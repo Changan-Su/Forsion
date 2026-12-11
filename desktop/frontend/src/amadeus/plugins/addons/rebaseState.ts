@@ -51,6 +51,8 @@ export interface RebaseSwappedInfo {
   adapted: boolean
   canRestore: boolean
   storeOrigin?: { version: string; digest: string }
+  /** 商店重装时留的底(不是适配):canRestore = 能「退回重装前」。 */
+  reinstalled?: boolean
 }
 
 export const REBASE_ACTIVE: readonly RebasePhase[] = ['running', 'waiting-approval', 'verifying']

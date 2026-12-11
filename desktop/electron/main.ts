@@ -34,7 +34,7 @@ import { createComputerUsePip, createPipAgentRelay, PIP_AGENT_CHANNELS, PIP_MARG
 import { createPluginSandbox, readSandboxManifest, sandboxSeedPlugins, type PluginSandboxUiSeed, type SandboxInstallResult } from './pluginSandbox'
 import { copyPluginPackage, createPluginStage, StageError, STAGE_MESSAGES } from './pluginStage'
 import { createAddonSampleRunner } from './addonSamples'
-import { createAddonRebase, sanitizeRebaseRecords, type RebaseJob } from './addonRebase'
+import { createAddonRebase, createFolderLock, sanitizeRebaseRecords, type RebaseJob } from './addonRebase'
 import { getProduct } from './productsRegistry'
 import { externalCreations } from './productTrust'
 import { isDevLoaded, readDevLoads } from './devLoadStore'
@@ -125,7 +125,7 @@ import { canonicalCloud, fetchCloudRoute } from '../../tangu-agent/src/contracts
 import { loadBuiltinDesktopEntries, type CloudHost } from './cloudHost'
 import { appUpdateProps, coreUpdateProps, createStartupTracker, createTelemetryHost, crashFromError, engineExitProps, processGoneProps, storeUpdateTelemetry, telemetryPackaged, updateProps } from './telemetryHost'
 import { npmDownloadCandidates, npmTarballToZip, type NpmInstallSnapshot } from './npmMarketInstall'
-import { installMarketZip, checkMarketPackage, assertAddonInstallTarget, detectMarketType, MARKET_SUBDIR, MARKET_MANIFEST, isSafeSlug, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, marketItemDir, downloadCandidates, downloadZip, packageIntegrityOf, GZIP_MAGIC, ZIP_MAGIC, type DownloadProgress } from './marketInstall'
+import { installMarketZip, writeStorePlugin, checkMarketPackage, assertAddonInstallTarget, detectMarketType, MARKET_SUBDIR, MARKET_MANIFEST, isSafeSlug, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, marketItemDir, downloadCandidates, downloadZip, packageIntegrityOf, GZIP_MAGIC, ZIP_MAGIC, type DownloadProgress } from './marketInstall'
 import { servePathRoot, serveInlineHtml, stopCodePreview, setForsionPreviewHooks, transpileForServe, MIME } from './codePreview'
 import { createCodeStudioProjectWatcher, createCodeStudioSnapshot, listCodeStudioSnapshots, restoreCodeStudioSnapshot } from './codeStudioProjects'
 import { installPreviewPersistence, previewOriginFor, registerProductsIpc } from './productsIpc'
@@ -4072,6 +4072,9 @@ app.whenReady().then(async () => {
     .catch((e) => console.warn('[store-sources] skill updates:', e))
   // The updater asks the source table whether an item's source is gone before swapping in a staged update.
   if (PRODUCT.market) await sources.load()
+  // 换上 / 换回 / 商店重装做到一半进程没了:先收拾(插件拓展关着时渲染层不会来载入作业)。
+  // 在商店启动换版之前:原位正挪在留底里时,换版会把它当「没装」跳过,收拾完再换才接得上
+  await addonRebase?.ready().catch(() => {})
   if (PRODUCT.market) await marketPluginUpdater.init().catch((e) => console.warn('[market-updates] initialization failed:', e))
   // 手动拷进插件目录的插件:每出现一个新版本就留一份,换版后能在 设置 → 插件 里回退。后台跑,排在安装 / 卸载同一条队列里。
   if (PRODUCT.market) void marketPluginUpdater.exclusive(() => marketPluginUpdater.keepLocalVersions()).catch((e) => console.warn('[market-updates] keep local versions:', e))
@@ -5823,7 +5826,7 @@ app.whenReady().then(async () => {
   // 安装进度推回发起窗口('market:installProgress',同 asr:localProgress 口径):市场住在独立浮窗里,
   // 全局通知在那里不渲染,按钮上的阶段/字节 + 市场自己的提示条是用户唯一看得见的反馈。
   // expect.ack = the scripts / audit warning the user confirmed for a source skill (counted again here from the package).
-  ipcMain.handle('market:install', async (e, id: string, version?: string, expect?: { type?: unknown; commit?: unknown; ack?: unknown }) => marketPluginUpdater.exclusive(async () => {
+  ipcMain.handle('market:install', async (e, id: string, version?: string, expect?: { type?: unknown; commit?: unknown; ack?: unknown }, extra?: { addonRecords?: unknown }) => marketPluginUpdater.exclusive(async () => {
     if (!isTrustedSender(e)) throw new Error('Untrusted sender')
     let lastSent = 0
     const report = (phase: 'resolve' | 'download' | 'install', p?: DownloadProgress): void => {
@@ -5876,15 +5879,28 @@ app.whenReady().then(async () => {
     // 只在本机「插件拓展」开着时问(关着 = 与没有拓展时同一组请求);服务端认内容拓展的前提是清单写了 extends + content,所以按清单的 extends 判要不要问
     if (effType === 'amadeus-plugin' && !isSourceCardId(id) && pluginAddonsEnabled()) await assertNotContentAddon(buf, id, marketItemKind)
     if (effType === 'amadeus-plugin') await assertAddonInstallTarget(buf, dest) // 插件拓展:不把装着的普通插件原地改成拓展(marketInstall.ts)
-    // 解压是原地覆盖:先把装着的那一版留进版本库(.plugin-versions),之后能一键回退。
-    if (effType === 'plugin' || effType === 'amadeus-plugin') await marketPluginUpdater.keepBeforeInstall(effType, info.installSlug, info.version)
     // 解压是原地覆盖:先删掉上一版留下的适配说明(这一版没有就不该再被读到;是符号链接也只删链接,不写穿到别处)。
     if (effType === 'skill') {
       // 技能文件夹本身是链接 / 联接点:删说明、解包都会落到别处,先拒(用户自己的文件夹不该被商店安装改写)
       if ((await lstat(dest).catch(() => null))?.isSymbolicLink()) throw new Error('install: destination is a link')
       await rm(join(dest, ADAPT_FILE), { force: true })
     }
-    const files = await installMarketZip(buf, dest, MARKET_MANIFEST[effType] || [])
+    // 写目录这一段按文件夹排队:和「让 Tangu 适配」的换上 / 换回不同时动同一个文件夹(addonRebase.ts folderLock)。
+    // 解压是原地覆盖:先把装着的那一版留进版本库(.plugin-versions),之后能一键回退;
+    // 本机适配过的商店拓展同版本重装:先留底、整目录换成商店的包(marketInstall.ts writeStorePlugin)
+    const rebase = effType === 'amadeus-plugin' && pluginAddonsEnabled() && addonRebase ? addonRebase : null
+    if (rebase) await rebase.ready() // 头一次载入会收拾中断的换上 / 换回(拿同一把锁):先载完再排队
+    const { files, kept: addonKept } = await pluginFolderLock(`${MARKET_SUBDIR[effType]}/${info.installSlug}`, async () => {
+      if (effType === 'amadeus-plugin') {
+        return writeStorePlugin({
+          buf, dest, slug: info.installSlug, rebase, isBuiltin: (x) => builtinPluginIds().has(x),
+          records: rebase ? sanitizeRebaseRecords(extra?.addonRecords, effectivePluginId(info.installSlug, occupant) ?? '') : null,
+          keepBefore: (replace) => marketPluginUpdater.keepBeforeInstall(effType, info.installSlug, info.version, replace),
+        })
+      }
+      if (effType === 'plugin') await marketPluginUpdater.keepBeforeInstall(effType, info.installSlug, info.version)
+      return { files: await installMarketZip(buf, dest, MARKET_MANIFEST[effType] || []), kept: undefined }
+    })
     // 插件家族:清掉同 slug 在「另一插件目录」里那份**误装的旧副本**(修复前 Forsion 插件被装进引擎位等),
     // 消除 split-brain 双份。⚠ 身份守卫:若那份带对方类型的合法 manifest(是恰好同 slug 的**另一个合法插件**),
     // 绝不删 —— 宁可留一份陈旧也不误删他人插件(install_slug 无全局唯一约束,跨类型可能撞名)。
@@ -5925,7 +5941,7 @@ app.whenReady().then(async () => {
       const pinned = !!version && (compareMarketVersions(version, latest?.latestVersion) ?? -1) < 0
       await marketPluginUpdater.recordInstall({ id, name: latest?.name, type: effType, slug: info.installSlug, pinned })
     } else await marketPluginUpdater.forget(effType, info.installSlug, false)
-    return { ok: true, path: dest, files, type: effType, slug: info.installSlug, ...(pluginId ? { id: pluginId } : {}) }
+    return { ok: true, path: dest, files, type: effType, slug: info.installSlug, ...(pluginId ? { id: pluginId } : {}), ...(addonKept ? { addonKept } : {}) }
   }))
 
   // 内容拓展(C7):放进当前打开的本机智库、按记录退掉;安装记录在本机(不跟智库同步)
@@ -5988,7 +6004,7 @@ app.whenReady().then(async () => {
     if (!isTrustedSender(e)) throw new Error('Untrusted sender')
     // 商店页知道这一项的商店 ID:还没被目录认领的也先登记上,回退后的固定才落得了盘。
     const identity = market && typeof market.id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(market.id) ? { id: market.id, name: typeof market.name === 'string' ? market.name.slice(0, 200) : undefined } : undefined
-    const r = await marketPluginUpdater.rollback(type, slug, version, identity)
+    const r = await pluginFolderLock(`${MARKET_SUBDIR[type]}/${slug}`, () => marketPluginUpdater.rollback(type, slug, version, identity))
     const dest = marketItemDir(tanguHomeDir(), r.type, r.slug)!
     const pluginId = r.type === 'amadeus-plugin'
       ? effectivePluginId(r.slug, await readFile(join(dest, 'manifest.json'), 'utf8').then((s) => JSON.parse(s)?.id, () => undefined))
@@ -6039,7 +6055,7 @@ app.whenReady().then(async () => {
     if (!existsSync(dir)) throw new Error('该项不在已安装目录中')
     // Space 带回配方 id(目录名可 ≠ id):各窗 ribbon 按它撤 —— loadUserSpaces 只增不撤用户 Space,删除一律走 space-removed。
     const spaceId = type === 'space' && /^market-[0-9a-f-]{36}$/.test(slug) ? slug : type === 'space' ? await readFile(join(dir, 'space.json'), 'utf8').then((s) => JSON.parse(s)?.id, () => undefined) : undefined
-    await rm(dir, { recursive: true, force: true })
+    await pluginFolderLock(`${MARKET_SUBDIR[type]}/${slug}`, () => rm(dir, { recursive: true, force: true }))
     // 来源技能自动更新留在旁边的上一版 / 中断残留(.skill-stage-<slug>.*)一起删
     if (type === 'skill') for (const n of await readdir(dirname(dir)).catch(() => [] as string[])) if (isSkillStageOf(n, slug)) await rm(join(dirname(dir), n), { recursive: true, force: true }).catch(() => {})
     await marketPluginUpdater.forget(type, slug)
@@ -7063,7 +7079,10 @@ ipcMain.handle('addons:runSamples', (e, req: unknown) => {
 })
 // ── 让 Tangu 适配(插件拓展第 2 期第 6 步,addonRebase.ts):作业的事实在主进程;核对和样例共用样例实例、排同一个队。
 // 动作只收主窗(卡上的按钮 / 主窗发起);列表和商店来源谁都能读(设置窗那一行的按钮状态、「本机适配过」标记)。
+// 插件文件夹的写排一个队(按文件夹):商店安装 / 回退 / 卸载和「让 Tangu 适配」的换上 / 换回 / 收拾不同时动同一个文件夹
+const pluginFolderLock = createFolderLock()
 const addonRebase = sampleSandbox && addonSampleRunner ? createAddonRebase({
+  folderLock: pluginFolderLock,
   forsionHome: forsionHomeDir,
   addonsEnabled: pluginAddonsEnabled,
   sandbox: sampleSandbox,

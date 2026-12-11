@@ -57,8 +57,8 @@ const unwrapIpcError = (e: unknown): never => {
 /** `expect`: for store-source items, what the user saw and confirmed (main refuses if the catalog changed it since).
  *  `ack` = the scripts / audit warning the user confirmed for a source skill; main counts the package and refuses more
  *  (`install: confirm-needed scripts=N audit=0|1`, see confirmNeededOf in marketCollected.ts). */
-export const installMarket = (id: string, version?: string, expect?: { type: string; commit?: string; ack?: { scripts: number; audit: boolean } }): Promise<{ ok: boolean; path: string; type: string; slug: string; id?: string }> =>
-  (expect ? bridge().marketInstall!(id, version, expect) : bridge().marketInstall!(id, version)).catch(unwrapIpcError)
+export const installMarket = (id: string, version?: string, expect?: { type: string; commit?: string; ack?: { scripts: number; audit: boolean } }, extra?: { addonRecords?: Record<string, string | null> }): Promise<{ ok: boolean; path: string; type: string; slug: string; id?: string; addonKept?: { jobId: string; records: Record<string, string | null> | null; adapted: boolean } }> =>
+  (extra ? bridge().marketInstall!(id, version, expect, extra) : expect ? bridge().marketInstall!(id, version, expect) : bridge().marketInstall!(id, version)).catch(unwrapIpcError)
 
 /** 订阅安装进度(旧主进程没有这个事件 → 空退订,按钮退化成只转圈)。 */
 export const onInstallProgress = (cb: (p: MarketInstallProgress) => void): (() => void) =>

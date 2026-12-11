@@ -52,6 +52,7 @@ import { AutoUpdateAllRow, PinnedChip, PluginVersionBlock, useMarketPluginUpdate
 import { ipcErrorText } from '../ipcError'
 import { compareMarketVersions, marketItemAddonHeld } from '../../../shared/marketPluginUpdates'
 import { addonsEnabled } from '../amadeus/plugins/addons/flag'
+import { restoreAddonRebaseRecords, snapshotAddonRebaseRecords } from '../amadeus/plugins/addons/control'
 import { ConnectorStore } from './Connectors'
 import { connectorsSupported } from '../services/connectorService'
 import { SkillAgentPicker, applySkillAgentChoice, skillAgentsSupported, useSkillAgents, type SkillAgentChoice } from './MarketSkillAgents'
@@ -502,7 +503,13 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
     const wasInstalled = isInstalled(c)
     const tele = trackMarketInstall(quiet ? 'deps' : 'store', c) // 匿名遥测:商店条目 id + 阶段 / 结果的枚举,报错原文不发
     try {
-      const res = await installMarket(c.id, version, isSourceCardId(c.id) ? { type: c.type, ...(isBuiltinCard(c) && c.commit ? { commit: c.commit } : {}), ...(opts.ack ? { ack: opts.ack } : {}) } : undefined)
+      // 本机适配过的商店拓展同版本重装:主进程先留底、整目录换成商店的包。此刻这个拓展的本机记录随底留着(「退回重装前」时交回去)
+      const mine = addonsEnabled() ? installedPlugin(c) : undefined
+      const addonRecords = mine?.extends?.length ? snapshotAddonRebaseRecords(mine) : undefined
+      const res = await installMarket(c.id, version, isSourceCardId(c.id) ? { type: c.type, ...(isBuiltinCard(c) && c.commit ? { commit: c.commit } : {}), ...(opts.ack ? { ack: opts.ack } : {}) } : undefined, addonRecords ? { addonRecords } : undefined)
+      // 留了底:换上之前的本机记录写回去(同「退回适配前」),重载后按商店原版重新体检
+      if (res?.addonKept?.records && mine) restoreAddonRebaseRecords(mine, res.addonKept.records)
+      const kept = res?.addonKept ? t(res.addonKept.adapted ? 'market.addonReinstallKept' : 'market.addonReinstallKeptOther', { name: c.name }) : null
       const effectiveType = ((res?.type as MarketType) || c.type)
       if (effectiveType === 'skill' && !wasInstalled && skillAgentsSupported()) {
         await applySkillAgentChoice(res?.slug || c.installSlug, skillChoice[c.id] ?? null)
@@ -516,7 +523,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
       // 装完 = 注意力在场:逐个实测新插件(连 check),第一个确有未满足的才弹检查卡。
       const state = usePluginStore.getState()
       for (const p of fresh) if (state.activeIds.includes(p.id) && isGate(p) && await promptIfPending(p.id)) break
-      if (quiet) { await scanCatalog(); return { ok: true, restart } }
+      if (quiet) { if (kept) toast(kept); await scanCatalog(); return { ok: true, restart } }
       if (restart) offerRestart(t('market.pluginInstalledRestartHint'))
       else if (effectiveType === 'space') toast(t('market.spaceInstalled', { name: c.name }))
       else if (effectiveType === 'theme') toast(t('market.themeInstalled', { name: c.name }))
@@ -527,7 +534,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
         if (p && plan.length) {
           const text = t('market.amadeusPluginNeedsDeps', { name: c.name, list: plan.map(depLabel).join(t('common.listSep')) })
           setNotice((cur) => (cur?.error ? cur : { text, error: false, hint: depsHint(plan), deps: installableDeps(plan).length ? p.id : undefined }))
-        } else toast(t('market.amadeusPluginInstalled', { name: c.name }))
+        } else toast(kept ?? t('market.amadeusPluginInstalled', { name: c.name }))
       }
       else if (effectiveType !== 'plugin') toast(t('market.installOk', { name: c.name })) // 引擎插件的结果 onPluginInstalled 已经说过
       await scanCatalog()

@@ -265,9 +265,14 @@ function rebaseAction(t: T, a: AmadeusPlugin): ReactNode {
     )
   }
   const swapped = addonRebaseSwapped(a.id)
+  // 商店重装时留了底(本机适配过的那份):「退回重装前」= 那条留底作业的换回
+  const reinstalled = useAddonRebase.getState().swapped[a.id]
   const restore = swapped?.canRestore ? (
     <button type="button" className="btn ghost sm" data-addon-rebase-restore={a.id}
       onClick={() => requestAddonRebase({ op: 'restore', jobId: swapped.jobId })}>{t('addonRebase.restore')}</button>
+  ) : reinstalled?.reinstalled && reinstalled.canRestore ? (
+    <button type="button" className="btn ghost sm" data-addon-rebase-undo-reinstall={a.id} title={t('addonRebase.undoReinstallHint')}
+      onClick={() => requestAddonRebase({ op: 'restore', jobId: reinstalled.jobId })}>{t('addonRebase.undoReinstall')}</button>
   ) : null
   const reason = addonRebaseReason(a, addonStatus(a))
   if (!reason) return restore
