@@ -256,7 +256,7 @@ async function main() {
       const elapsed = Date.now() - sentAt
       const after = await nativeContents()
       const dibAfter = await read('provider.dib-bytes').catch(() => '')
-      const editorAfter = await editorStatus('read')
+      const editorAfter = await editorStatus('inspect')
       const rendering = await read('provider.render').catch(() => '')
       const rendered = await read('provider.rendered').catch(() => '')
       const data = { mode, target, seeded, before, result, after, editor: editorAfter.text, elapsed, sentAt, rendering, rendered, availableMs,
@@ -351,7 +351,7 @@ async function main() {
         assert.deepEqual(result, { outcome: 'paste-failed', detail: 'clipboard empty state unverified' })
         assert.equal(after.sequence, before.sequence)
         assert.equal(after.text, prior)
-        const editorAfter = await editorStatus('read')
+        const editorAfter = await editorStatus('inspect')
         record.editor = editorAfter.text
         assert.equal(editorAfter.text, '')
       } finally {
@@ -378,7 +378,7 @@ async function main() {
       const result = await driver.call({ op: 'insert', target, text: transcript, quiet: 0.05, maxWait: 2, deadline: Date.now() + 15000 })
       await receipt('provider.released')
       const after = await nativeContents()
-      const editor = await editorStatus('read')
+      const editor = await editorStatus('inspect')
       artifacts.push({ mode: 'short-lock', before, after, result, editor: editor.text })
       assert.equal(before.text, prior)
       assert.equal(editor.text, transcript)

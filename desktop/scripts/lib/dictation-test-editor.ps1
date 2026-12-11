@@ -48,12 +48,17 @@ $utf8 = [Text.UTF8Encoding]::new($false)
 function Write-Frame([string]$Name, $State) {
     [IO.File]::WriteAllText((Join-Path $Evidence $Name), ($State | ConvertTo-Json -Compress), $utf8)
 }
-function Observe-Editor {
+function Observe-Editor([switch]$SkipClipboard) {
     $front = [DictationEditor]::GetForegroundWindow()
     $activeWindow = if ($otherWindow.Visible) { $otherWindow } else { $window }
     $activeEdit = if ($otherWindow.Visible) { $other } else { $edit }
-    @{ target = @{ pid = $PID; window = $activeWindow.Handle.ToInt64() }; foreground = ($front -eq $activeWindow.Handle); foregroundWindow = $front.ToInt64(); focused = $activeEdit.Focused; text = $edit.Text; otherText = $other.Text;
-       clipboard = [Windows.Forms.Clipboard]::GetText(); html = [Windows.Forms.Clipboard]::GetData('HTML Format'); clipboardSequence = [DictationEditor]::GetClipboardSequenceNumber() }
+    $state = @{ target = @{ pid = $PID; window = $activeWindow.Handle.ToInt64() }; foreground = ($front -eq $activeWindow.Handle); foregroundWindow = $front.ToInt64(); focused = $activeEdit.Focused; text = $edit.Text; otherText = $other.Text }
+    if (!$SkipClipboard) {
+        $state.clipboard = [Windows.Forms.Clipboard]::GetText()
+        $state.html = [Windows.Forms.Clipboard]::GetData('HTML Format')
+        $state.clipboardSequence = [DictationEditor]::GetClipboardSequenceNumber()
+    }
+    return $state
 }
 $window.Add_Shown({
     [void][DictationEditor]::SetForegroundWindow($window.Handle)
@@ -61,7 +66,7 @@ $window.Add_Shown({
     Write-Frame 'editor.json' (Observe-Editor)
 })
 $timer.Add_Tick({
-    foreach ($mode in 'seed', 'switch', 'read', 'close') {
+    foreach ($mode in 'seed', 'switch', 'read', 'inspect', 'close') {
         $request = Join-Path $Evidence "$mode.request"
         if (!(Test-Path -LiteralPath $request)) { continue }
         [IO.File]::Delete($request)
@@ -90,7 +95,7 @@ $timer.Add_Tick({
                 [void][DictationEditor]::SetForegroundWindow($otherWindow.Handle)
                 [void]$other.Focus()
             }
-            Write-Frame "$mode.json" (Observe-Editor)
+            Write-Frame "$mode.json" (Observe-Editor -SkipClipboard:($mode -eq 'inspect'))
         } catch { Write-Frame "$mode.json" @{ error=$_.Exception.Message } }
     }
 })
