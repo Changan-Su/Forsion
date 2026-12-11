@@ -32,6 +32,58 @@ const mark = (s) => { step = s; console.log(`· ${s}`) }
 let appPid = 0
 const watchdog = setTimeout(() => { console.error(`TIMEOUT at step: ${step}`); try { if (appPid) process.kill(appPid, 'SIGKILL') } catch {} process.exit(2) }, 240000)
 
+async function verifyWindowsDpi(app, win, petId, scale) {
+  const run = promisify(execFile)
+  const out = path.join(ROOT, 'outputs/desktop-window-native')
+  await win.evaluate(() => {
+    const d = window.__dw['dw-probe'].views[0].view.desktop
+    d.moveTo(d.workArea().x + 80, d.workArea().y + 80)
+  })
+  await pause(200)
+  const scene = await app.evaluate(async ({ BrowserWindow, screen }, id) => {
+    const pet = BrowserWindow.fromId(id)
+    const bounds = pet.getContentBounds()
+    const background = new BrowserWindow({
+      x: bounds.x - 25, y: bounds.y - 25, width: bounds.width + 50, height: bounds.height + 50,
+      frame: false, focusable: false, show: false, backgroundColor: '#37ae96',
+    })
+    try {
+      await background.loadURL('data:text/html,%3Cbody%20style%3D%22background%3A%2337ae96%22%3E')
+      background.showInactive()
+      return {
+        handle: pet.getNativeWindowHandle().readBigUInt64LE().toString(),
+        pid: process.pid, background: background.id, bounds, displays: screen.getAllDisplays(),
+      }
+    } catch (error) {
+      background.destroy()
+      throw error
+    }
+  }, petId)
+  try {
+    await pause(350)
+    const base = path.join(out, 'pet-' + scale)
+    const { stdout } = await run('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-File', path.join(__dirname, 'lib', 'plugin-windows-dpi.ps1'),
+      '-Action', 'Window', '-Hwnd', scene.handle, '-OwnerPid', String(scene.pid), '-Shot', base + '.png',
+    ], { windowsHide: true, timeout: 25000 })
+    const receipt = JSON.parse(stdout)
+    fs.writeFileSync(base + '.json', JSON.stringify({ scene, receipt }, null, 2))
+    const expectedPixels = 120 * scale / 100
+    const context = JSON.stringify({ bounds: scene.bounds, displays: scene.displays, receipt })
+    check('the 120 DIP pet has the expected physical client size at native Windows ' + scale + '%',
+      scene.displays.some(display => display.scaleFactor === scale / 100)
+        && receipt.dpi === 96 * scale / 100 && receipt.scale === scale
+        && scene.bounds.width === 120 && scene.bounds.height === 120
+        && receipt.width === expectedPixels && receipt.height === expectedPixels, context)
+    const backgroundRgb = 0x37ae96
+    check('all four corners expose the real window below the painted pet at ' + scale + '%',
+      receipt.backdrop.every(pixel => pixel === backgroundRgb) && receipt.corners.every(pixel => pixel === backgroundRgb)
+        && receipt.center !== backgroundRgb && receipt.center !== 0 && receipt.center !== 0xffffff, context)
+  } finally {
+    await app.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id)?.destroy(), scene.background)
+  }
+}
+
 async function verifyWin11Switcher(app, petId) {
   const run = promisify(execFile)
   const out = path.join(ROOT, 'outputs/desktop-window-native')
@@ -338,7 +390,8 @@ async function main() {
     await pause(200)
     check("setClickThrough('none'): the whole window catches", (await ign()).at(-1)?.ignore === false)
     await win.evaluate(() => window.__dw['dw-probe'].views[0].view.desktop.setClickThrough('shape'))
-    if (process.env.FORSION_PLUGIN_WINDOWS_SHELL_ONLY === '1') await verifyWin11Switcher(app, w1.id)
+    if (process.env.FORSION_PLUGIN_DPI_SCALE) await verifyWindowsDpi(app, win, w1.id, Number(process.env.FORSION_PLUGIN_DPI_SCALE))
+    else if (process.env.FORSION_PLUGIN_WINDOWS_SHELL_ONLY === '1') await verifyWin11Switcher(app, w1.id)
     else if (process.env.FORSION_PLUGIN_NATIVE_PROBE === '1') await verifyWindowsNativeInput(app, win, w1.id)
 
     // ⑤ 同 key 复用 + 上限

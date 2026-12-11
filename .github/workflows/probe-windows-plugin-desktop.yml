@@ -47,16 +47,41 @@ jobs:
         run: |
           node node_modules/vitest/vitest.mjs run shared/desktopWindow.test.ts electron/pluginDesktopWindows.test.ts frontend/src/pluginDesktopWindow.test.ts
           exit $LASTEXITCODE
-      - name: Verify native click-through, focus, and dragging
-        timeout-minutes: 5
+      - name: Verify the transparent window at native 150% scaling
+        timeout-minutes: 6
         working-directory: desktop
-        env:
-          FORSION_PLUGIN_WINDOWS_SHELL_ONLY: '1'
         run: |
-          New-Item -ItemType Directory -Force outputs/desktop-window-native | Out-Null
-          git rev-parse HEAD | Set-Content outputs/desktop-window-native/source-commit.txt
-          node scripts/desktop-window.check.cjs 2>&1 | Tee-Object -FilePath outputs/desktop-window-native/run.log
-          exit $LASTEXITCODE
+          $out = 'outputs/desktop-window-native'
+          $dpi = './scripts/lib/plugin-windows-dpi.ps1'
+          function Invoke-Dpi {
+            & powershell.exe -NoProfile -NonInteractive -File $dpi @args
+            if ($LASTEXITCODE -ne 0) { throw "The native display helper exited with $LASTEXITCODE." }
+          }
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          git rev-parse HEAD | Set-Content "$out/source-commit.txt"
+          $inventory = Invoke-Dpi -Action Inventory
+          $inventory | Set-Content "$out/display-before.json"
+          Write-Host $inventory
+          $primary = ($inventory | ConvertFrom-Json) | Where-Object primary
+          if (!$primary) { throw 'No active primary display reported by Windows.' }
+          try {
+            Invoke-Dpi -Action Set -Device $primary.device -Percent 150
+            Start-Sleep -Seconds 2
+            $inventory = Invoke-Dpi -Action Inventory
+            $inventory | Set-Content "$out/display-at-150.json"
+            Write-Host $inventory
+            $observed = ($inventory | ConvertFrom-Json) | Where-Object { $_.device -eq $primary.device }
+            if ($observed.scale -ne 150) { throw 'Windows did not apply 150% scaling.' }
+            $env:FORSION_PLUGIN_DPI_SCALE = '150'
+            node scripts/desktop-window.check.cjs 2>&1 | Tee-Object -FilePath "$out/run.log"
+            if ($LASTEXITCODE -ne 0) { throw "The desktop probe exited with $LASTEXITCODE." }
+          } finally {
+            Invoke-Dpi -Action Set -Device $primary.device -Percent $primary.scale
+            Start-Sleep -Seconds 2
+            Invoke-Dpi -Action Inventory | Set-Content "$out/display-restored.json"
+            $restored = (Get-Content "$out/display-restored.json" -Raw | ConvertFrom-Json) | Where-Object { $_.device -eq $primary.device }
+            if ($restored.scale -ne $primary.scale) { throw 'The original display scale did not restore.' }
+          }
       - uses: actions/upload-artifact@v7
         if: always()
         with:
