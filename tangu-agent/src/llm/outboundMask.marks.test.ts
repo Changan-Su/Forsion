@@ -11,7 +11,9 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import * as openaiCompat from './openaiCompat.js';
-import { maskPayload, type MaskSettings } from './outboundMask.js';
+import { maskPayload, withOutboundMasking, type MaskSettings } from './outboundMask.js';
+import { createHttpBrain } from '../adapters/standalone/httpBrain.js';
+import type { LlmBrain, StreamOpts } from '../seams/cloudBrain.js';
 
 const RULE = 'Engine payload markers (__tangu_* keys on the payload root) must never be scanned by outbound masking: '
   + 'they carry run, session and account ids whose digits can look like a card number, and the "block" level would then '
@@ -24,6 +26,10 @@ const NOT_PAYLOAD_MARKS = new Set([
 /** A version-4 UUID whose digits form a Luhn-valid card number (4111 1111 1111 1111 / 4115). */
 const CARD_UUID = '41111111-1111-4115-a111-111111111111';
 const BLOCK: MaskSettings = { secrets: true, personal: true, action: 'block' };
+const MASK: MaskSettings = { ...BLOCK, action: 'mask' };
+const RUN_ID_RULE = 'The hosted request carries the run id as `runId` on the payload root (httpBrain spreads BuildPayloadOpts onto '
+  + 'its lazy descriptor). Outbound masking must exempt `runId` there and only there: a card-shaped run id must not be masked '
+  + 'or block the request, while a `runId` deeper in the payload (message, tool arguments) is still scanned.';
 
 const MARKS = Object.entries(openaiCompat)
   .filter(([name, value]) => name.endsWith('_MARK') && typeof value === 'string')
@@ -80,5 +86,45 @@ describe('outbound masking skips engine payload markers', () => {
     const args = JSON.stringify({ [openaiCompat.RUN_MARK]: CARD_UUID });
     const inJson = maskPayload({ model: 'gpt', messages: [{ role: 'assistant', content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'x', arguments: args } }] }] }, BLOCK);
     expect(inJson.hits.map((h) => h.kind)).toContain('BANK_CARD');
+  });
+});
+
+/** The hosted (Forsion account) request as outbound masking sees it: httpBrain's lazy descriptor, built without network. */
+const hostedPayload = (messages: any[] = [{ role: 'user', content: 'Hello' }]) =>
+  createHttpBrain({ cloudUrl: 'https://cloud-nonet.test', token: 't' }).llm.buildProviderPayload({
+    model: { id: 'm', name: 'M', provider: 'openai' } as any, apiModelId: 'm', messages, projectSource: 'tangu', runId: CARD_UUID,
+  });
+
+describe('outbound masking skips the hosted run id on the payload root only', () => {
+  it('a card-shaped top-level runId passes the block and mask levels unchanged', async () => {
+    const payload = await hostedPayload();
+    expect(Object.keys(payload), 'the hosted descriptor should carry runId on its root').toContain('runId');
+    for (const s of [BLOCK, MASK]) {
+      const r = maskPayload(payload, s);
+      expect(r.hits, RUN_ID_RULE).toEqual([]);
+      expect(r.payload.runId, RUN_ID_RULE).toBe(CARD_UUID);
+    }
+    const sent: any[] = [];
+    const llm = withOutboundMasking({
+      streamProviderCompletion: async (o: StreamOpts) => { sent.push(o.payload); return { content: '', reasoning: '', toolCalls: [], usage: { prompt_tokens: 0, completion_tokens: 0 } }; },
+    } as unknown as LlmBrain, () => BLOCK);
+    await llm.streamProviderCompletion({ apiKey: '__cloud_proxy__', baseUrl: 'https://cloud-nonet.test', payload });
+    expect(sent.map((p) => p.runId), RUN_ID_RULE).toEqual([CARD_UUID]);
+  });
+
+  it('a runId below the root is still scanned', async () => {
+    const args = JSON.stringify({ runId: CARD_UUID });
+    const cases = [
+      [{ role: 'user', content: 'Hello', runId: CARD_UUID }],
+      [{ role: 'assistant', content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'x', arguments: args } }] }],
+      [{ role: 'user', content: `run ${CARD_UUID}` }],
+    ];
+    for (const messages of cases) {
+      const payload = await hostedPayload(messages);
+      expect(maskPayload(payload, BLOCK).hits.map((h) => h.kind), RUN_ID_RULE).toContain('BANK_CARD');
+      const masked = maskPayload(payload, MASK);
+      expect(masked.payload.runId, 'the root run id stays as is').toBe(CARD_UUID);
+      expect(JSON.stringify(masked.payload.messages), RUN_ID_RULE).not.toContain(CARD_UUID);
+    }
   });
 });

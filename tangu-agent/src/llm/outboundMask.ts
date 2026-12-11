@@ -246,8 +246,9 @@ export function readMaskLog(): MaskLogLine[] {
 const SKIP_KEYS = new Set(['tools', 'tool_choice', 'model', 'modelId', 'response_format', 'encrypted_content', 'signature', 'id', 'call_id', 'tool_call_id', 'tool_use_id', 'prompt_cache_key', 'cacheKey', SESSION_MARK]);
 /** 引擎标记(openaiCompat.ts 的 ENGINE_PAYLOAD_MARKS:直连 / 协议 / 账号 id / run id / 会话键 / 插件模型登记)。它们发出前被摘掉、
  *  变成请求头或只在本机分发,不进请求体;run / 账号 / 登记 id 是 UUID,数字段偶尔凑成合法卡号,扫了就让「拦截」档把整个请求拦下。
- *  只认 payload **根上**登记过的键:没登记的 `__tangu_*`、更深处或工具参数 JSON 里的同名键照常扫(按位置豁免)。仪器:outboundMask.marks.test.ts。 */
-const ROOT_MARKS = new Set(ENGINE_PAYLOAD_MARKS);
+ *  只认 payload **根上**登记过的键:没登记的 `__tangu_*`、更深处或工具参数 JSON 里的同名键照常扫(按位置豁免)。仪器:outboundMask.marks.test.ts。
+ *  runId:托管面(httpBrain)的惰性描述符把 BuildPayloadOpts 整体展开在根上,run UUID 随请求体发给云端;同理只豁免根上这一处。 */
+const ROOT_MARKS = new Set([...ENGINE_PAYLOAD_MARKS, 'runId']);
 /** 整串都是 base64 的图片 / 文件(可带 data: 头):随机字节里偶尔能凑出 AKIA… 的样子,不扫。只看开头会被「长前缀 + 密钥」绕过,所以整串核。 */
 const BLOB_RE = /^(?:data:[\w/+.-]{1,80};base64,)?[A-Za-z0-9+/=_-]+$/;
 const isBlob = (s: string) => s.length > 2000 && BLOB_RE.test(s);
