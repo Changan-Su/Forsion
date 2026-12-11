@@ -98,10 +98,11 @@ export function trackPair(down: Set<string>, e: Pick<KeyboardEvent, 'type' | 'co
   if (e.type === 'keyup') { down.delete(e.code); return null }
   const pair = pairOfCode(e.code, mac)
   if (!pair) { down.clear(); return null }
-  // Windows Chromium can mark the first press on the opposite side as a
-  // repeat because both keys share a virtual-key code. Match physical codes.
-  if (e.repeat && (mac || down.has(e.code) || ![...down].some((code) => pairOfCode(code, mac) === pair))) return null
-  if ([...down].some((c) => pairOfCode(c, mac) !== pair)) down.clear() // 换了一族修饰键:从这一个重新数
+  const samePair = [...down].every((code) => pairOfCode(code, mac) === pair)
+  // Windows Chromium can set repeat on the first press of the opposite side.
+  // Accept it only when the matching physical key on the other side is held.
+  if (e.repeat && (mac || !down.size || !samePair || down.has(e.code))) return null
+  if (!samePair) down.clear() // 换了一族修饰键:从这一个重新数
   down.add(e.code)
   if (down.size < 2) return null
   const own = pair === MOD_PAIR ? (mac ? 'metaKey' : 'ctrlKey') : pair === 'shift+shift' ? 'shiftKey' : 'altKey'
@@ -113,13 +114,7 @@ export function trackPair(down: Set<string>, e: Pick<KeyboardEvent, 'type' | 'co
 function installModPair(): void {
   if (pairInstalled || typeof window === 'undefined') return
   pairInstalled = true
-  const feed = (e: KeyboardEvent): void => {
-    const pair = trackPair(pairDown, e, isMacPlatform())
-    if (pair) pairEvents.set(e, pair)
-    if (e.key === 'Control') (window as Window & { __qa25?: { trace?: unknown[] } }).__qa25?.trace?.push({
-      step: 'modifier-capture', code: e.code, type: e.type, pair, down: [...pairDown], mac: isMacPlatform(),
-    })
-  }
+  const feed = (e: KeyboardEvent): void => { const pair = trackPair(pairDown, e, isMacPlatform()); if (pair) pairEvents.set(e, pair) }
   window.addEventListener('keydown', feed, true)
   window.addEventListener('keyup', feed, true)
   window.addEventListener('blur', () => pairDown.clear())
