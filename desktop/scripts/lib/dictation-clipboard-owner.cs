@@ -181,7 +181,7 @@ public sealed class DictationClipboardOwner : NativeWindow, IDisposable
         finally { GlobalUnlock(handle); }
     }
 
-    private static string DibHash()
+    private string DibHash()
     {
         var handle = GetClipboardData(Dib);
         if (handle == IntPtr.Zero) return "missing";
