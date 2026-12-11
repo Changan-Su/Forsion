@@ -217,6 +217,17 @@ describe('board edit write path', () => {
     expect(exec.sameVaultRoot('/Users/me/Vault', '/Users/me/Vault2')).toBe(false)
   })
 
+  it('a backslash in a POSIX root is part of the name, not a separator', () => {
+    expect(exec.sameVaultRoot('/Users/me/a\\b', '/Users/me/a/b')).toBe(false)
+    expect(exec.sameVaultRoot('/Users/me/a/b', '/Users/me/a\\b')).toBe(false)
+    expect(exec.sameVaultRoot('/Users/me/Vault\\', '/Users/me/Vault')).toBe(false)
+    expect(exec.sameVaultRoot('/Users/me/a\\b', '/Users/me//a\\b/')).toBe(true)
+    expect(exec.sameVaultRoot('/Users/me/Caf\u00e9', '/Users/me/Cafe\u0301')).toBe(true) // NFC
+    // Windows-style roots still fold separators and case
+    expect(exec.sameVaultRoot('D:\\Notes\\Vault', 'd:/notes/vault/')).toBe(true)
+    expect(exec.sameVaultRoot('//nas/share/Vault', '\\\\NAS\\Share\\vault')).toBe(true)
+  })
+
   it('answers unsupported when this Xuan has no agent core', async () => {
     const r = await exec.runBoardEdit({ path: PATH, expectedRevision: 'r1', runId: 'run-1', ops: [{ op: 'delete', ids: ['a'] }] }, ctx, null)
     expect(r).toMatchObject({ ok: false, code: 'unsupported' })

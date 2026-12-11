@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -309,6 +309,18 @@ describe('board_look', () => {
     fake(ctx2, () => ({ ok: true, text: JSON.stringify({ status: 'ok' }) }));
     expect((await call('board_look', { path: BOARD }, ctx2)).result).toMatch(/^Error: board_look: the app answered but no picture came back/);
   });
+
+  it('refuses frame and ids together (the app would draw the whole frame), without asking the app', async () => {
+    await writeBoard(fixtureElements());
+    const ctx = host();
+    const { seen } = fake(ctx, () => ({ ok: true, text: JSON.stringify({ status: 'ok', width: 800, height: 600 }), image: 'data:image/png;base64,iVBORw0KGgo=' }));
+    const r = await call('board_look', { path: BOARD, frame: 'Phase 1', ids: ['a1'] }, ctx);
+    expect(r.isError).toBe(true);
+    expect(r.result).toMatch(/^Error: board_look: give frame or ids, not both\./);
+    expect(seen).toEqual([]);
+    // An empty ids list still means "not given".
+    expect((await call('board_look', { path: BOARD, frame: 'Phase 1', ids: [] }, ctx)).result).toMatch(/^Rendered frame f1 "Phase 1"/);
+  });
 });
 
 describe('board_create', () => {
@@ -343,6 +355,43 @@ describe('board_create', () => {
     expect((await call('board_create', { path: '../Escape' }, ctx)).result).toMatch(/outside the Amadeus vault/);
     const plain = await call('board_create', { path: 'Boards/NoClient' }, ctx);
     expect(plain.result).toMatch(/not attached to a Forsion app window/);
+  });
+
+  // Runs `meanwhile` once, right after the embed's temp file was written (= between reading the note and replacing it).
+  const realWrite = fs.writeFile.bind(fs);
+  const raceEmbed = (meanwhile: () => Promise<void>) => {
+    let done = false;
+    return vi.spyOn(fs, 'writeFile').mockImplementation(async (...a: Parameters<typeof fs.writeFile>) => {
+      await realWrite(...a);
+      if (!done && String(a[0]).includes('.tmp-')) { done = true; await meanwhile(); }
+    });
+  };
+  const tmpLeft = async () => (await fs.readdir(path.join(root, 'Notes'))).filter((n) => n.includes('.tmp-'));
+
+  it('embedding re-reads the note right before replacing it: an editor save meanwhile is kept', async () => {
+    const saved = path.join(root, 'Notes/Race.md');
+    await realWrite(saved, 'Draft');
+    const spy = raceEmbed(() => realWrite(saved, 'Draft\nsaved by the editor meanwhile'));
+    try {
+      const r = await call('board_create', { path: 'Boards/Race', embedIn: 'Notes/Race' }, host());
+      expect(r.result).toContain('Embedded it at the end of "Notes/Race.md" (![[Race.excalidraw]]).');
+    } finally { spy.mockRestore(); }
+    expect(await fs.readFile(saved, 'utf8')).toBe('Draft\nsaved by the editor meanwhile\n\n![[Race.excalidraw]]\n');
+    expect(await tmpLeft()).toEqual([]);
+  });
+
+  it('embedding never recreates a note deleted meanwhile; the board stays created', async () => {
+    const gone = path.join(root, 'Notes/Gone.md');
+    await realWrite(gone, 'About to be deleted');
+    const spy = raceEmbed(() => fs.rm(gone));
+    try {
+      const r = await call('board_create', { path: 'Boards/Gone', embedIn: 'Notes/Gone' }, host());
+      expect(r.isError).toBe(false);
+      expect(r.result).toMatch(/Could not embed it in "Notes\/Gone.md": .*The board itself was created\./);
+    } finally { spy.mockRestore(); }
+    await expect(fs.stat(gone)).rejects.toThrow();
+    expect(await fs.readFile(path.join(root, 'Boards/Gone.excalidraw.md'), 'utf8')).toBe(blankDrawing(BLANK_SCENE_JSON));
+    expect(await tmpLeft()).toEqual([]);
   });
 
   it('appendEmbed keeps a blank line before the embed', () => {

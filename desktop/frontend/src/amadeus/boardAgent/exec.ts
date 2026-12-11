@@ -48,15 +48,18 @@ export function boardPath(v: unknown): string | null {
   return isDrawingPath(p) ? p : null
 }
 
-/** Same vault root on both sides: slashes and trailing separators normalized, Unicode NFC; case-insensitive for
- *  Windows-style roots (drive letter or UNC), whose file systems are. */
+/** Same vault root on both sides: duplicate / trailing slashes dropped, Unicode NFC. Windows-style roots (drive letter
+ *  or UNC) also fold `\` into `/` and compare case-insensitively, as their file systems do; on a POSIX root a backslash
+ *  is an ordinary character of a folder name, so `/v/a\b` and `/v/a/b` are two different vaults. */
 export function sameVaultRoot(a: string, b: string): boolean {
   const norm = (p: string): string => {
-    let s = p.trim().normalize('NFC').replace(/\\/g, '/')
+    let s = p.trim().normalize('NFC')
+    const windows = /^[a-zA-Z]:([\\/]|$)/.test(s) || s.startsWith('\\\\') || s.startsWith('//')
+    if (windows) s = s.replace(/\\/g, '/')
     const unc = s.startsWith('//')
     s = (unc ? '//' : '') + s.slice(unc ? 2 : 0).replace(/\/{2,}/g, '/')
     s = s.replace(/\/+$/, '') || '/'
-    return unc || /^[a-zA-Z]:(\/|$)/.test(s) ? s.toLowerCase() : s
+    return windows ? s.toLowerCase() : s
   }
   return norm(a) === norm(b)
 }

@@ -159,6 +159,82 @@ describe('board undo journal', () => {
     expect(byId.b).toMatchObject({ version: 3, boundElements: arrowRef })
   })
 
+  it('undo of a deleted arrow re-links it on an endpoint the user recoloured since (both sides agree), keeping the user\'s edit', async () => {
+    const arrowRef = [{ id: 'r', type: 'arrow' }]
+    const bound = scene([
+      el('a', 1, { x: 0, boundElements: arrowRef }), el('b', 1, { x: 300, boundElements: arrowRef }),
+      el('r', 1, { type: 'arrow', startBinding: { elementId: 'a', fixedPoint: [0.5, 0.5], mode: 'orbit' }, endBinding: { elementId: 'b', fixedPoint: [0.5, 0.5], mode: 'orbit' } }),
+    ])
+    // The agent deletes the arrow: both boxes drop it from boundElements.
+    const deleted = scene([el('a', 2, { x: 0, boundElements: [] }), el('b', 2, { x: 300, boundElements: [] }), el('r', 2, { ...bound.elements![2], version: 2, versionNonce: 20, isDeleted: true })])
+    journal.recordAgentWrite('run-1', PATH, bound, deleted, 'rAAA')
+    // The user recolours box a: its unit is skipped.
+    disk = blankDrawing(JSON.stringify(scene(deleted.elements!.map((e) => (e.id === 'a' ? { ...e, version: 3, versionNonce: 333, strokeColor: '#e03131' } : e)))))
+    const r = await journal.undoAgentRun('run-1', PATH)
+    expect(r).toEqual({ ok: true, outcome: { restored: 2, skipped: 1, tombstoned: 0 } })
+    const byId = Object.fromEntries(elementsOf(disk).map((e) => [e.id, e]))
+    expect(byId.r.isDeleted).toBeFalsy()
+    expect(byId.r).toMatchObject({ startBinding: { elementId: 'a' }, endBinding: { elementId: 'b' } })
+    expect(byId.b).toMatchObject({ version: 3, boundElements: arrowRef })
+    expect(byId.a).toMatchObject({ version: 4, strokeColor: '#e03131', x: 0, boundElements: arrowRef })
+    expect(byId.a.versionNonce).not.toBe(333)
+  })
+
+  it('undo of a deleted arrow drops its binding to an endpoint the user deleted since', async () => {
+    const arrowRef = [{ id: 'r', type: 'arrow' }]
+    const bound = scene([
+      el('a', 1, { boundElements: arrowRef }), el('b', 1, { x: 300, boundElements: arrowRef }),
+      el('r', 1, { type: 'arrow', startBinding: { elementId: 'a' }, endBinding: { elementId: 'b' } }),
+    ])
+    const deleted = scene([el('a', 2, { boundElements: [] }), el('b', 2, { x: 300, boundElements: [] }), el('r', 2, { ...bound.elements![2], version: 2, versionNonce: 20, isDeleted: true })])
+    journal.recordAgentWrite('run-1', PATH, bound, deleted, 'rAAA')
+    // The user deletes box b for good (no tombstone left either).
+    disk = blankDrawing(JSON.stringify(scene(deleted.elements!.filter((e) => e.id !== 'b'))))
+    expect(await journal.undoAgentRun('run-1', PATH)).toEqual({ ok: true, outcome: { restored: 2, skipped: 1, tombstoned: 0 } })
+    const byId = Object.fromEntries(elementsOf(disk).map((e) => [e.id, e]))
+    expect(byId.b).toBeUndefined()
+    expect(byId.r).toMatchObject({ startBinding: { elementId: 'a' }, endBinding: null })
+    expect(byId.a).toMatchObject({ boundElements: arrowRef })
+  })
+
+  it('undo brings back the bytes of an image the agent deleted, even after autosave dropped them from the board', async () => {
+    const png = { mimeType: 'image/png', id: 'f1', dataURL: 'data:image/png;base64,iVBORw0KGgo=', created: 1 }
+    const img = el('img', 1, { type: 'image', fileId: 'f1', status: 'saved' })
+    const before = { ...scene([img, el('c', 1)]), files: { f1: png } }
+    const after = { ...scene([{ ...img, version: 2, versionNonce: 20, isDeleted: true }, el('c', 1)]), files: { f1: png } }
+    journal.recordAgentWrite('run-1', PATH, before, after, 'rAAA')
+    await fresh() // the bytes survive a reload too
+    // The open board autosaved: the tombstoned image's file is gone from the scene.
+    disk = blankDrawing(JSON.stringify({ ...scene(after.elements!), files: {} }))
+    expect(await journal.undoAgentRun('run-1', PATH)).toEqual({ ok: true, outcome: { restored: 1, skipped: 0, tombstoned: 0 } })
+    const saved = JSON.parse(parseDrawing(disk)!.sceneJson)
+    expect(saved.elements.find((e: SceneElement) => e.id === 'img')).toMatchObject({ fileId: 'f1', version: 3 })
+    expect(saved.elements.find((e: SceneElement) => e.id === 'img').isDeleted).toBeFalsy()
+    expect(saved.files).toEqual({ f1: png })
+  })
+
+  it('image bytes that would push a run over the memory cap are not journaled; the run itself is kept', () => {
+    const huge = { mimeType: 'image/png', id: 'f1', dataURL: `data:image/png;base64,${'A'.repeat(journal.JOURNAL_MEMORY_BUDGET)}` }
+    const img = el('img', 1, { type: 'image', fileId: 'f1' })
+    journal.recordAgentWrite('run-1', PATH, { ...scene([img]), files: { f1: huge } }, scene([{ ...img, version: 2, isDeleted: true }]), 'rAAA')
+    const j = journal.getBoardJournal('run-1', PATH)!
+    expect(Object.keys(j.items)).toEqual(['img'])
+    expect(j.files?.f1).toBeUndefined()
+  })
+
+  it('image bytes too big for localStorage stay in memory only; other runs still survive a reload', async () => {
+    journal.recordAgentWrite('run-0', PATH, before, after, 'r0')
+    const big = { mimeType: 'image/png', id: 'f1', dataURL: `data:image/png;base64,${'A'.repeat(2_000_000)}` }
+    const img = el('img', 1, { type: 'image', fileId: 'f1' })
+    journal.recordAgentWrite('run-1', PATH, { ...scene([img]), files: { f1: big } }, scene([{ ...img, version: 2, isDeleted: true }]), 'r1')
+    expect(journal.getBoardJournal('run-1', PATH)!.files?.f1).toEqual(big)
+    await fresh()
+    expect(journal.findBoardJournal(PATH, ['r0'])?.runId).toBe('run-0')
+    const j = journal.findBoardJournal(PATH, ['r1'])!
+    expect(Object.keys(j.items)).toEqual(['img'])
+    expect(j.files).toBeUndefined()
+  })
+
   it('undo unbinds a kept arrow from a box it tombstones', async () => {
     // The agent adds box n and connects the user's box a to it; the user recolours the arrow; undo removes n.
     const arrowRef = [{ id: 'r', type: 'arrow' }]

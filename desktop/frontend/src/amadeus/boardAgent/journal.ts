@@ -49,6 +49,11 @@ export interface BoardJournal {
   /** Revisions this run wrote (the head line of each board_edit result carries one): the chat card finds its run by them. */
   revisions: string[]
   items: Record<string, JournalItem>
+  /** Bytes (scene.files entries) of images this run deleted, as they were before: the open board's autosave drops the
+   *  file of a deleted image, so undo puts back the ones the board no longer has. Left out when they would push the run
+   *  over JOURNAL_MEMORY_BUDGET (undo then restores the element alone, as before), and from localStorage when they do
+   *  not fit its budget. */
+  files?: Record<string, unknown>
   undone?: UndoOutcome & { at: number }
 }
 
@@ -87,8 +92,14 @@ function ensureLoaded(): void {
           items[id] = { pre: it.pre, version: num(it.version), nonce: num(it.nonce) }
         }
       }
+      const files = dict<unknown>()
+      if (j.files && typeof j.files === 'object' && !Array.isArray(j.files)) {
+        for (const [fid, f] of Object.entries(j.files)) if (f && typeof f === 'object') files[fid] = f
+      }
       const root = typeof j.root === 'string' ? j.root : null
-      entries.set(keyOf(root, j.runId, j.path), { ...j, root, at: num(j.at), revisions: j.revisions.filter((r) => typeof r === 'string'), items })
+      entries.set(keyOf(root, j.runId, j.path), {
+        ...j, root, at: num(j.at), revisions: j.revisions.filter((r) => typeof r === 'string'), items, files: Object.keys(files).length ? files : undefined,
+      })
     }
   } catch {
     /* unreadable journal = no undo on this device, never a reason to fail a write */
@@ -121,6 +132,11 @@ function persist(): void {
   }
   const store = storage()
   if (!store) return
+  // Image bytes are the first thing localStorage goes without: one big picture must not push every other run out.
+  if (total > STORAGE_BUDGET && list.some((j) => j.files)) {
+    jsons = list.map((j, i) => (j.files ? JSON.stringify({ ...j, files: undefined }) : jsons[i]))
+    total = jsons.reduce((n, t) => n + t.length + 1, 1)
+  }
   while (jsons.length && total > STORAGE_BUDGET) total -= jsons.shift()!.length + 1
   try {
     store.setItem(STORAGE_KEY, `[${jsons.join(',')}]`)
@@ -179,12 +195,28 @@ export function recordAgentWrite(runId: string, path: string, before: SceneLike,
       item.nonce = num(a.versionNonce)
     }
   }
+  journalDeletedImages(j, touched, before)
   if (!j.revisions.includes(revision)) j.revisions.push(revision)
   j.at = Date.now()
   delete j.undone
   entries.delete(key) // re-insert = newest
   entries.set(key, j)
   changed()
+}
+
+/** Images this write deleted whose pre-image undo would restore: keep their bytes from the pre-write scene. */
+function journalDeletedImages(j: BoardJournal, touched: readonly SceneElement[], before: SceneLike): void {
+  const had = before.files && typeof before.files === 'object' ? before.files : null
+  if (!had) return
+  const add = dict<unknown>()
+  for (const a of touched) {
+    const fid = a.isDeleted ? j.items[a.id]?.pre?.fileId : undefined
+    if (typeof fid === 'string' && Object.hasOwn(had, fid) && !(j.files && Object.hasOwn(j.files, fid))) add[fid] = clone(had[fid])
+  }
+  if (!Object.keys(add).length) return
+  const files = Object.assign(dict<unknown>(), j.files, add)
+  // Counted against the memory cap like the rest of the run; bytes that would push it over stay out (the run stays).
+  if (JSON.stringify({ ...j, files }).length <= JOURNAL_MEMORY_BUDGET) j.files = files
 }
 
 /** The journal of the run that wrote one of these revisions to this board (this vault, this device), newest first. */
@@ -210,7 +242,7 @@ const randomNonce = (): number => Math.floor(Math.random() * 2 ** 31)
 /** Undo plan against the board as it is now (pure; exported for tests). A journaled container and its journaled bound
  *  text are one unit: undone together or, if the user changed either since, left together (never a box without its
  *  label). Counted once per unit, so the numbers match what the user sees. */
-export function planUndo(j: BoardJournal, scene: SceneLike, now = Date.now()): { elements: SceneElement[]; outcome: UndoOutcome } {
+export function planUndo(j: BoardJournal, scene: SceneLike, now = Date.now()): { elements: SceneElement[]; files?: Record<string, unknown>; outcome: UndoOutcome } {
   const current = new Map((scene.elements ?? []).map((e) => [e.id, e]))
   const replaced = new Map<string, SceneElement>()
   const outcome: UndoOutcome = { restored: 0, skipped: 0, tombstoned: 0 }
@@ -245,7 +277,23 @@ export function planUndo(j: BoardJournal, scene: SceneLike, now = Date.now()): {
   }
   const restored = new Set([...replaced].filter(([id, e]) => !e.isDeleted && j.items[id]?.pre != null).map(([id]) => id))
   reconcileBindings(scene, current, replaced, restored, now)
-  return { elements: (scene.elements ?? []).map((e) => replaced.get(e.id) ?? e), outcome }
+  const elements = (scene.elements ?? []).map((e) => replaced.get(e.id) ?? e)
+  const files = missingFiles(j, scene, elements)
+  return { elements, outcome, ...(files ? { files } : {}) }
+}
+
+/** scene.files with the journaled bytes of live images put back where the board lost them (null = nothing missing). */
+function missingFiles(j: BoardJournal, scene: SceneLike, elements: readonly SceneElement[]): Record<string, unknown> | null {
+  if (!j.files) return null
+  const have = scene.files && typeof scene.files === 'object' ? scene.files : {}
+  let out: Record<string, unknown> | null = null
+  for (const e of elements) {
+    const fid = e.fileId
+    if (e.isDeleted || typeof fid !== 'string' || !Object.hasOwn(j.files, fid) || Object.hasOwn(have, fid)) continue
+    out ??= Object.assign(dict<unknown>(), have)
+    out[fid] = j.files[fid]
+  }
+  return out
 }
 
 type BoundRef = { id: string; type?: unknown }
@@ -263,7 +311,8 @@ const pointsAt = (t: SceneElement, id: string): boolean => t.containerId === id 
  *  1. a live arrow (restored, or kept because the user changed it) no longer binds to an element this undo tombstones;
  *     a kept arrow changed here gets version+1 and a new nonce like any other edit;
  *  2. a restored pre-image's boundElements lists exactly the elements that are live afterwards and still hang on it —
- *     e.g. the arrow the agent drew between two boxes, kept because the user recoloured it, stays listed on both. */
+ *     e.g. the arrow the agent drew between two boxes, kept because the user recoloured it, stays listed on both;
+ *  3. a restored arrow is listed on both its live ends and unbound from an end that is gone (see below). */
 function reconcileBindings(
   scene: SceneLike,
   current: Map<string, SceneElement>,
@@ -301,6 +350,27 @@ function reconcileBindings(
     }
     if (keep.length !== had.length || keep.some((r, i) => r.id !== had[i].id)) replaced.set(id, { ...el, boundElements: keep })
   }
+  // 3. a restored arrow and its ends agree: every live end lists the arrow — also an end the user changed since, which
+  //    the undo otherwise leaves alone (only its boundElements changes, with version+1 and a new nonce); an end whose
+  //    element is deleted or no longer on the board is unbound.
+  for (const id of restored) {
+    const arrow = replaced.get(id)!
+    let next = arrow
+    for (const end of ['startBinding', 'endBinding'] as const) {
+      const target = bindingTarget(next[end])
+      if (target === null) continue
+      const t = final(target)
+      if (!t || t.isDeleted) {
+        next = { ...next, [end]: null }
+        continue
+      }
+      if (boundRefs(t.boundElements).some((r) => r.id === id)) continue
+      const linked: SceneElement = { ...t, boundElements: [...(Array.isArray(t.boundElements) ? t.boundElements : []), { id, type: 'arrow' }] }
+      if (!replaced.has(target)) Object.assign(linked, { version: num(t.version) + 1, versionNonce: randomNonce(), updated: now })
+      replaced.set(target, linked)
+    }
+    if (next !== arrow) replaced.set(id, next)
+  }
 }
 
 export type UndoResult = { ok: true; outcome: UndoOutcome } | { ok: false; reason: 'nothing' | 'missing' | 'busy' | 'error'; error?: string }
@@ -313,12 +383,15 @@ export async function undoAgentRun(runId: string, path: string): Promise<UndoRes
   for (let attempt = 0; attempt < 3; attempt++) {
     const r = await writeDrawingConfirmed<UndoOutcome>(path, async ({ scene }) => {
       const plan = planUndo(j, scene)
-      return plan.outcome.restored || plan.outcome.tombstoned ? { scene: { ...scene, elements: plan.elements }, value: plan.outcome } : { value: plan.outcome }
+      return plan.outcome.restored || plan.outcome.tombstoned
+        ? { scene: { ...scene, elements: plan.elements, ...(plan.files ? { files: plan.files } : {}) }, value: plan.outcome }
+        : { value: plan.outcome }
     }, { hint: { agentTurn: `${runId}:undo` } })
     if (r.status === 'written' || r.status === 'declined') {
       j.undone = { ...r.value, at: Date.now() }
       // Consumed: a later write in the same run journals afresh instead of reviving these (now outdated) items.
       j.items = dict<JournalItem>()
+      delete j.files
       changed()
       return { ok: true, outcome: r.value }
     }

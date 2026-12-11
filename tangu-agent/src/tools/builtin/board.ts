@@ -567,6 +567,10 @@ const lookTool: ToolDef = {
     if (!ctx.collectImage) return 'Error: board_look: this environment has no image channel back to the model, so you cannot see the picture.';
     const r = resolveBoardPath(args.path, access);
     if ('error' in r) return `Error: board_look: ${r.error}`;
+    // Both would draw the whole frame while the reply names just the ids.
+    if (args.frame != null && args.ids != null && !(Array.isArray(args.ids) && !args.ids.length)) {
+      return 'Error: board_look: give frame or ids, not both. To look at some elements of a frame, pass just their ids.';
+    }
     const loaded = await loadBoard(access, r.rel);
     if ('error' in loaded) return `Error: board_look: ${loaded.error}`;
     const look: BoardLookArgs = { path: r.rel, vault: path.resolve(access.root) };
@@ -611,10 +615,38 @@ export function appendEmbed(note: string, line: string): string {
   return `${note}${sep}${line}\n`;
 }
 
-async function atomicWrite(abs: string, content: string): Promise<void> {
-  const tmp = `${abs}.tmp-${process.pid}-${Date.now()}`;
-  await fs.writeFile(tmp, content, 'utf8');
-  await fs.rename(tmp, abs);
+const EMBED_TRIES = 3;
+
+async function readIfExists(abs: string): Promise<string | null> {
+  try {
+    return await fs.readFile(abs, 'utf8');
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+    throw e;
+  }
+}
+
+/** 往笔记末尾追加嵌入,比较后交换:临时文件写好后、换上去之前再读一次笔记;编辑器这期间存过盘 → 重读重追加(最多 3 次),
+ *  绝不拿旧文本盖掉新的。笔记这期间没了 → 不重建。 */
+async function appendEmbedCas(abs: string, embed: string): Promise<'embedded' | 'gone' | 'busy'> {
+  for (let attempt = 0; attempt < EMBED_TRIES; attempt++) {
+    const text = await readIfExists(abs);
+    if (text === null) return 'gone';
+    const tmp = `${abs}.tmp-${process.pid}-${Date.now()}-${attempt}`;
+    let renamed = false;
+    try {
+      await fs.writeFile(tmp, appendEmbed(text, embed), 'utf8');
+      const now = await readIfExists(abs);
+      if (now === null) return 'gone';
+      if (now !== text) continue;
+      await fs.rename(tmp, abs);
+      renamed = true;
+      return 'embedded';
+    } finally {
+      if (!renamed) await fs.rm(tmp, { force: true }).catch(() => {});
+    }
+  }
+  return 'busy';
 }
 
 const createTool: ToolDef = {
@@ -679,9 +711,12 @@ const createTool: ToolDef = {
     if (note) {
       const embed = `![[${path.posix.basename(r.rel).replace(/\.md$/i, '')}]]`;
       try {
-        const noteAbs = path.join(access.root, note.rel);
-        await atomicWrite(noteAbs, appendEmbed(await fs.readFile(noteAbs, 'utf8'), embed));
-        lines.push(`Embedded it at the end of "${note.rel}" (${embed}).`);
+        const done = await appendEmbedCas(path.join(access.root, note.rel), embed);
+        lines.push(done === 'embedded'
+          ? `Embedded it at the end of "${note.rel}" (${embed}).`
+          : done === 'gone'
+            ? `Could not embed it in "${note.rel}": the note was deleted or moved meanwhile, so it was not recreated. The board itself was created.`
+            : `Could not embed it in "${note.rel}": the note kept changing while the embed was added (it is being edited). The board itself was created.`);
       } catch (e) {
         lines.push(`Could not embed it in "${note.rel}": ${clip((e as Error)?.message || e, 200)}. The board itself was created.`);
       }

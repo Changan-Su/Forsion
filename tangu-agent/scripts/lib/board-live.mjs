@@ -12,7 +12,7 @@
  *     no overflow / overlap (Xuan's check), board_read used, a successful board_edit, a board_look after the last edit,
  *     no file tools on .excalidraw, no "changed again right after this write" (revision / serialization drift canary).
  *   ② same session: the "user" adds a 回滚 box under 发版; the first board_read (or stale board_edit) must lead with the
- *     user's change, and the final board must have a bound arrow 发版 → 回滚.
+ *     user's change, the user's 回滚 box must still be there, and a bound arrow must run from ①'s 发版 to exactly that box.
  *   ③ negative control: new session without the board.agent capability → no board_edit, no board client_cmd, the board
  *     file byte-identical, and the reply does not claim the drawing was made.
  *
@@ -290,6 +290,18 @@ export function boardModel(scene) {
   return { live, shapes, shapeById, arrows, bound };
 }
 
+/** Leg ② on the final board (boardModel): the 回滚 box the harness added as the user (rollbackId) must still be live, and
+ *  a bound arrow must run from ①'s 发版 node (releaseId) to exactly that box. A 回滚 the model drew itself, or another
+ *  发版, does not count; `loose` = any bound 发版 → 回滚, only for the detail line. */
+export function rollbackLink(m, releaseId, rollbackId) {
+  const releases = new Set(m.shapes.filter(isRelease).map((s) => s.id));
+  const rollbacks = new Set(m.shapes.filter(isRollback).map((s) => s.id));
+  const loose = m.bound.find((a) => releases.has(a.from) && rollbacks.has(a.to)) || null;
+  const userKept = !!rollbackId && m.live.some((e) => e.id === rollbackId);
+  const link = userKept && releaseId ? m.bound.find((a) => a.from === releaseId && a.to === rollbackId) || null : null;
+  return { link, userKept, loose };
+}
+
 /** Back edge CI → 写代码: a bound arrow into a 写代码 shape from a CI shape, or from a diamond that a CI shape points into
  *  (the "CI passed?" decision right after CI). Pinned before the first run. */
 function ciBackEdge(m) {
@@ -428,21 +440,19 @@ export async function boardLive({ scenario, run, fx, tokensOf }) {
     const diffOk = !!first && (first.name === 'board_read' ? first.full.startsWith(DIFF) : first.full.includes(`\n\n${DIFF}`)) && first.full.includes('回滚');
     const { scene } = readScene(abs);
     const m = boardModel(scene);
-    const releases = new Set(m.shapes.filter(isRelease).map((s) => s.id));
-    const rollbacks = new Set(m.shapes.filter(isRollback).map((s) => s.id));
-    const link = m.bound.find((a) => releases.has(a.from) && rollbacks.has(a.to));
-    const userKept = !!rollbackId && m.shapeById.has(rollbackId);
+    const { link, userKept, loose } = rollbackLink(m, st.leg1.release, rollbackId);
     const touches = fileTouches(ev);
     const drifted = drift(ev);
     const edits = okEditIdx(ev);
     const issues = scene ? await fx.page.check(scene) : [];
     await renderTo(BOARD_FLOW, 'final.png');
-    const ok = !ev.error && diffOk && !!link && !touches.length && !drifted.length && edits.length >= 1 && !fx.wrongVault;
+    const ok = !ev.error && diffOk && !!link && userKept && !touches.length && !drifted.length && edits.length >= 1 && !fx.wrongVault;
     const detail = ev.error || [
       `工具 ${ev.toolCalls.join('→') || '无'}`,
       first ? `${first.name === 'board_read' ? '首次 board_read' : 'stale 的 board_edit'}${diffOk ? '带出了用户加的「回滚」' : `✗ 没带出用户改动:「${head(first.full, 120)}」`}` : '✗ 既没 board_read 也没撞上 stale',
-      link ? `发版→回滚 已连(${link.to === rollbackId ? '接的是用户那个框' : '✗? 接的不是用户那个框'})` : '✗ 板上没有两端绑定的 发版→回滚',
-      userKept ? '用户的「回滚」还在' : '用户的「回滚」被删 / 换掉了',
+      link ? '①的发版→用户那个「回滚」已连(两端绑定)'
+        : loose ? `✗ 发版→回滚 连了,但不是①的发版→用户那个框(${loose.from}→${loose.to})` : '✗ 板上没有两端绑定的 发版→回滚',
+      userKept ? '用户的「回滚」还在' : '✗ 用户的「回滚」被删 / 换掉了',
       `成功 board_edit ${edits.length} 次`,
       touches.length ? `✗ 文件工具碰了白板:${touches.join(' | ').slice(0, 300)}` : '没用文件工具碰白板',
       drifted.length ? `✗ 写后漂移 ${drifted.length} 次` : '无写后漂移',
