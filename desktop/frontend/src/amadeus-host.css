@@ -1171,6 +1171,11 @@ textarea.amx-title-input { display: block; resize: none; overflow: hidden; white
 .amx-draw.amx-draw-state { height: auto; }
 /* 画板内部自带完整 UI(工具栏/右键菜单/浮层),别让宿主的全局 :focus-visible 圈和滚动链干扰它。 */
 .amx-draw .excalidraw :focus-visible { outline: revert; }
+/* ⚠️ 上一条的 revert 回到的是浏览器自带的 `auto` 焦点圈(macOS 上取系统强调色,常见橙色),而且 (0,3,0) 压过了引擎自己的
+   `.excalidraw .popover { outline: none }`。右键菜单 / 取色器这类 `.popover` 打开时引擎会把焦点给容器本身(tabIndex -1),
+   刚在输入框里打过字(键盘模式)它就命中 :focus-visible → 整个菜单套一圈橙框(12-11 白板工具走查)。
+   容器不是控件,不画圈;菜单项自己的键盘焦点态(Xuan excalidrawTheme 的 .context-menu-item:focus-visible 底色)不受影响。 */
+.amx-draw .excalidraw .popover:focus-visible { outline: none; }
 .amx-draw .excalidraw { overscroll-behavior: contain; }
 /* 独立白板视图(AmadeusDrawingView):画布铺满 leaf,嵌入态的定高/边框在此不适用;
    .amx-pane 的 overflow:auto 也要关掉 —— 画布自己管平移缩放,外层滚动条只会抢滚轮。 */

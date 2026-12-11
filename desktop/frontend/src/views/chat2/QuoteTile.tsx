@@ -11,7 +11,7 @@ import { ClipboardList, MessageSquarePlus, MousePointerClick, Quote, X } from 'l
 import { OverlayAt, useExitGhost } from '@lcl/engine'
 import { WikiText } from '../../components/ChatWikiLink'
 import { registerMessages, useI18n } from '../../i18n'
-import { pasteTitle } from './quotes'
+import { boardQuoteSummary, pasteTitle } from './quotes'
 import { selectorTail, tileExcerpt, type ElementPick } from './elementPick'
 
 registerMessages({
@@ -32,7 +32,18 @@ registerMessages({
   'element.tile.sub': { zh: '网页元素 · {selector} · {host}', en: 'Element · {selector} · {host}' },
   'element.tile.open': { zh: '点一下看发给模型的内容', en: 'Click to see what the model gets' },
   'element.preview.title': { zh: '网页元素', en: 'Web element' },
+  'quote.board.title': { zh: '{name} · {n} 个元素', en: '{name} · {n} elements' },
+  'quote.board.titleOne': { zh: '{name} · 1 个元素', en: '{name} · 1 element' },
+  'quote.board.kind': { zh: '白板选区', en: 'Board selection' },
 })
+
+/** 引用卡第一行:白板选区显示「白板名 · N 个元素」,其余是摘录。 */
+export function quoteHead(text: string, t: (key: string, vars?: Record<string, string | number>) => string): { head: string; kind?: string } {
+  const board = boardQuoteSummary(text)
+  if (!board) return { head: text.replace(/\s+/g, ' ').trim() }
+  const head = board.count === 1 ? t('quote.board.titleOne', { name: board.name }) : t('quote.board.title', { name: board.name, n: board.count })
+  return { head, kind: t('quote.board.kind') }
+}
 
 const squash = (s: string): string => s.replace(/\s+/g, '')
 
@@ -63,7 +74,7 @@ export function QuoteTile({ text, note, onOpen, onRemove, removeTitle, title }: 
   title?: string
 }) {
   const { t } = useI18n()
-  const excerpt = text.replace(/\s+/g, ' ').trim()
+  const { head: excerpt, kind } = quoteHead(text, t)
   const said = note?.replace(/\s+/g, ' ').trim()
   return (
     <span className="att-tile att-tile--file att-tile--quote">
@@ -71,7 +82,7 @@ export function QuoteTile({ text, note, onOpen, onRemove, removeTitle, title }: 
         <span className="att-tile-badge" data-kind="quote" aria-hidden><Quote size={16} /></span>
         <span className="att-tile-meta">
           <span className="att-tile-name"><span className="att-tile-head">{said || excerpt}</span></span>
-          <span className="att-tile-sub">{said ? `${t('quote.tile.reply')} · ${excerpt}` : t('quote.tile.kind')}</span>
+          <span className="att-tile-sub">{said ? `${t('quote.tile.reply')} · ${excerpt}` : kind ?? t('quote.tile.kind')}</span>
         </span>
       </button>
       {/* 点了立刻删,不像附件磁贴那样淡出 130ms:引用按下标删、发送时也没有「正在淡出」的过滤,延迟删会删错 / 把删掉的发出去(Codex P2) */}

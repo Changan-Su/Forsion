@@ -18,6 +18,7 @@ import { amadeus } from '../api'
 import { loadXuanAgent, type XuanAgentCore } from '../blocks/excalidraw/xuanRuntime'
 import { drawingGeneration, useDrawStore, writeDrawingConfirmed } from '../store/drawingStore'
 import { usePageStore } from '../store/pageStore'
+import { rememberTurnScene } from './turnScenes'
 import { recordAgentWrite } from './journal'
 
 export interface BoardExecResult {
@@ -175,6 +176,7 @@ export async function runBoardEdit(raw: Record<string, unknown>, ctx: BoardCtx, 
       } catch {
         /* the write stands; only this device's undo is lost */
       }
+      rememberTurnScene(path, revision, r.scene) // the chat card's thumbnail of this turn
       const { idMap, changed, issues } = r.value.edit
       return { ok: true, text: fitReply({ status: 'ok', revision, idMap, changed, issues }) }
     }

@@ -2,7 +2,9 @@
  * 白板卡(Tangu 白板工具,方案 B;契约 tangu-agent/src/contracts/board.ts):一条消息里每块被 board_edit / board_create
  * 写成功的白板出一张宿主原生卡,挂在对这块板的**最后一次**成功写之后(同 WebCards:工具行照旧留着,卡排在那段工具末尾)。
  *  - 改动数 = 这条消息里对这块板每次成功写的结果首行(formatBoardHead → parseBoardHead)相加;只有 board_create = 「新白板」。
- *  - 缩略图 = 白板**现在**的样子(drawingStore 那份 entry,变了就重画;进视口才加载 Xuan),拿不到画图标。
+ *  - 缩略图 = 这一轮写完时白板的样子(白板还在那个 revision 就画现在那份,否则用本次会话记下的那份场景:turnScenes);
+ *    都没有(重开应用后、只有 board_create)才画白板现在的样子,并在图上标「现在的样子」。进视口才加载 Xuan,拿不到画图标。
+ *    图按框宽 × devicePixelRatio 出(2x 屏不发虚),框按图的宽高比定高(上下限内),超出的部分铺图的底色,不留灰边。
  *  - 「撤销这次修改」只在本机有这次 run 对这块板的日志时出(amadeus/boardAgent/journal;卡按结果首行里的 revision 认 run)。
  * ponytail: 没有分段的旧历史 / 语音整条朗读不出卡(同网页卡)。
  */
@@ -15,7 +17,7 @@ import { WebCard, type WebCardAction } from '../../components/WebCard'
 import { registerMessages, useI18n } from '../../i18n'
 import { isDrawingPath } from '@amadeus-shared/excalidraw/format'
 // The card's one host dependency (check:tanguboundary): board scene, thumbnail, undo journal, theme.
-import { findBoardJournal, journalVersion, renderBoardThumb, subscribeJournal, undoAgentRun, useBoardScene, useBoardTheme, type UndoOutcome, type UndoResult } from '../../amadeus/boardAgent/cardHost'
+import { findBoardJournal, journalVersion, renderBoardThumb, subscribeJournal, undoAgentRun, useBoardTheme, useCardScene, type BoardThumb, type CardSceneState, type UndoOutcome, type UndoResult } from '../../amadeus/boardAgent/cardHost'
 import '../../components/PluginToolCard.css'
 import './BoardCards.css'
 
@@ -36,6 +38,8 @@ registerMessages({
   'boardcard.undone.none': { zh: '没有可撤销的：这些改动你之后都改过了', en: 'Nothing to undo: you changed all of it since' },
   'boardcard.undoFailed': { zh: '没能撤销，稍后再试', en: 'Could not undo. Try again later' },
   'boardcard.gone': { zh: '白板不在了', en: 'Board is gone' },
+  'boardcard.now': { zh: '现在的样子', en: 'As it is now' },
+  'boardcard.now.title': { zh: '这一轮写完时的样子没有留下，这是白板现在的样子', en: 'The board as this turn left it was not kept; this is the board now' },
 })
 
 export interface BoardCardSpec {
@@ -48,6 +52,8 @@ export interface BoardCardSpec {
   edited: boolean
   /** Revisions this message's board_edit calls wrote: the journal lookup key (UI messages carry no run id). */
   revisions: string[]
+  /** Revision the message's last write to this board left (board_create included): the scene the thumbnail shows. */
+  lastRevision?: string
 }
 
 const BOARD_WRITES = new Set(['board_edit', 'board_create'])
@@ -74,6 +80,7 @@ export function planBoardCards(events: ToolEvent[] | undefined): Map<string, Boa
     if (!path) continue
     const cur = byPath.get(path) ?? { last: ev.id, spec: { path, added: 0, updated: 0, deleted: 0, created: false, edited: false, revisions: [] } }
     cur.last = ev.id
+    if (head) cur.spec.lastRevision = head.revision
     if (ev.name === 'board_create') cur.spec.created = true
     else if (head) {
       cur.spec.edited = true
@@ -119,27 +126,49 @@ function useVisible(): [RefObject<HTMLDivElement | null>, boolean] {
   return [ref, visible]
 }
 
-function useBoardThumb(path: string, visible: boolean): { url: string | null; gone: boolean } {
-  const { scene, gone } = useBoardScene(path, visible)
+/** Longest side (device px) to render the thumbnail at: the thumbnail box's width × devicePixelRatio, in steps of 160 so
+ *  a resize only redraws when it matters. */
+export function thumbMaxSize(boxWidth: number, dpr: number): number {
+  const px = Math.max(160, boxWidth) * Math.min(3, Math.max(1, dpr || 1))
+  return Math.min(2400, Math.ceil(px / 160) * 160)
+}
+
+function useThumbMaxSize(ref: RefObject<HTMLDivElement | null>, visible: boolean): number {
+  const [size, setSize] = useState(0)
+  useEffect(() => {
+    const box = ref.current?.querySelector('.wc-thumb')
+    if (!visible || !box) return
+    const measure = (): void => setSize(thumbMaxSize(box.getBoundingClientRect().width, window.devicePixelRatio))
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(measure)
+    ro.observe(box)
+    return () => ro.disconnect()
+  }, [ref, visible])
+  return size
+}
+
+function useBoardThumb(path: string, revision: string | undefined, visible: boolean, maxSize: number): { thumb: BoardThumb | null; state: CardSceneState; gone: boolean } {
+  const { scene, state, gone } = useCardScene(path, revision, visible)
   const theme = useBoardTheme()
-  const [url, setUrl] = useState<string | null>(null)
+  const [thumb, setThumb] = useState<BoardThumb | null>(null)
   const drawn = useRef(false)
   useEffect(() => {
-    if (!visible || !scene) return
+    if (!visible || !scene || !maxSize) return
     let live = true
     // The board may be open and being drawn on: redraw at most every ~1.2 s.
     const timer = setTimeout(() => {
-      void renderBoardThumb(scene, theme).then((u) => { if (live) { drawn.current = true; setUrl(u) } }, () => {})
+      void renderBoardThumb(scene, theme, maxSize).then((u) => { if (live) { drawn.current = true; setThumb(u) } }, () => {})
     }, drawn.current ? 1200 : 0)
     return () => { live = false; clearTimeout(timer) }
-  }, [visible, scene, theme])
-  return { url, gone }
+  }, [visible, scene, theme, maxSize])
+  return { thumb, state, gone }
 }
 
 export function BoardCard({ spec }: { spec: BoardCardSpec }) {
   const { t } = useI18n()
   const [ref, visible] = useVisible()
-  const thumb = useBoardThumb(spec.path, visible)
+  const thumb = useBoardThumb(spec.path, spec.lastRevision, visible, useThumbMaxSize(ref, visible))
   const jv = useSyncExternalStore(subscribeJournal, journalVersion, journalVersion)
   const revKey = spec.revisions.join(',')
   const journal = useMemo(() => findBoardJournal(spec.path, spec.revisions), [jv, spec.path, revKey]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -172,7 +201,19 @@ export function BoardCard({ spec }: { spec: BoardCardSpec }) {
           status={thumb.gone ? { label: t('boardcard.gone'), tone: 'muted' } : outcome ? { label: t('boardcard.undone'), tone: 'muted' } : undefined}
           address={{ text: spec.path, icon: 'file', struck: thumb.gone }}
           note={note}
-          placeholder={thumb.url ? <img className="board-card-thumb" src={thumb.url} alt="" draggable={false} /> : <PenTool size={22} strokeWidth={1.6} />}
+          placeholder={thumb.thumb ? (
+            <>
+              <img
+                className="board-card-thumb"
+                src={thumb.thumb.url}
+                alt=""
+                draggable={false}
+                data-thumb-state={thumb.state}
+                style={{ aspectRatio: `${thumb.thumb.width} / ${thumb.thumb.height}`, backgroundColor: thumb.thumb.paper }}
+              />
+              {thumb.state === 'now' && !thumb.gone && <span className="board-card-now" title={t('boardcard.now.title')}>{t('boardcard.now')}</span>}
+            </>
+          ) : <PenTool size={22} strokeWidth={1.6} />}
           actions={actions}
           trailing={trailing}
         />
