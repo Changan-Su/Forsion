@@ -32,6 +32,7 @@ describe('every catalogued component has a renderer branch', () => {
       expect(at, `${b.kind} ${b.id}`).toBeGreaterThan(0)
       expect(out.slice(out.indexOf('>', at) + 1).startsWith('</div>'), `${b.kind} ${b.id} rendered empty`).toBe(false)
     }
+    // 动作只钉「画出了可点的东西」:渲染端把不认识的动作也画成模型按钮,新动作种类缺分支在这里抓不到,要在它自己的测试里钉
     if (e.slot === 'action') expect(out).toMatch(/<(button|a)\b/)
   })
 })

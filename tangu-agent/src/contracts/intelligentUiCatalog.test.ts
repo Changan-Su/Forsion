@@ -20,14 +20,14 @@ describe('Intelligent UI catalog', () => {
       const kinds = e.slot === 'block' ? doc.blocks.map(b => b.kind) : e.slot === 'action' ? doc.blocks.flatMap(b => b.kind === 'actions' ? b.items.map(a => a.kind) : [])
         : e.slot === 'input' ? doc.inputs.map(i => i.kind) : doc.resources.map(r => r.kind)
       expect(kinds, `${e.slot} ${e.kind}`).toContain(e.kind)
-      if (e.gate.version === 2) expect(() => validateUIDocument(docOf(e, 1), { maxVersion: 1 }), `${e.slot} ${e.kind}`).toThrow()
+      if (e.gate.version === 2) expect(() => validateUIDocument(docOf(e, 1), { maxVersion: 1 }), `${e.slot} ${e.kind}`).toThrow(new RegExp(`unknown ${e.slot} kind`))
     }
   })
-  it('the validator reads only catalogued block kinds and names exactly those', () => {
-    for (const version of [1, 2] as const) {
-      const err = (() => { try { validateUIDocument({ version, id: 'a', title: 'A', inputs: [], resources: [], blocks: [{ id: 'b', kind: 'prose' }] }, { maxVersion: version }) } catch (e) { return String(e) } })()
-      expect(err).toContain(`use ${uiCatalogKinds('block', version).join(', ')}`)
-    }
+  // 报错里列的种类文字由金样钉住(intelligentUiGolden.test.ts);这里只钉「v1 不列 v2 的块」。
+  it('the validator names v2 blocks only to v2 documents', () => {
+    const err = (version: 1 | 2) => { try { validateUIDocument({ version, id: 'a', title: 'A', inputs: [], resources: [], blocks: [{ id: 'b', kind: 'prose' }] }, { maxVersion: version }) } catch (e) { return String(e) } return '' }
+    expect(err(1)).not.toMatch(/stats|table/)
+    for (const kind of uiCatalogKinds('block', 2)) expect(err(2)).toContain(kind)
     expect([...UI_V2_BLOCKS].sort()).toEqual(['stats', 'table'])
   })
   it('every catalogued contract reaches the prompt of a client that may use it', () => {
