@@ -33,9 +33,10 @@ public static class ForsionDictation {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
-  [DllImport("user32.dll")] private static extern bool OpenClipboard(IntPtr owner);
+  [DllImport("user32.dll", SetLastError = true)] private static extern bool OpenClipboard(IntPtr owner);
   [DllImport("user32.dll")] private static extern bool CloseClipboard();
-  [DllImport("user32.dll")] private static extern IntPtr GetClipboardData(uint format);
+  [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr GetClipboardData(uint format);
+  [DllImport("gdi32.dll")] private static extern uint GetObjectType(IntPtr handle);
   [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
   [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
@@ -51,9 +52,13 @@ public static class ForsionDictation {
   public static bool ModifiersDown() { foreach (int k in new int[] { 0x10, 0x11, 0x12, 0x5B, 0x5C }) { if ((GetAsyncKeyState(k) & 0x8000) != 0) return true; } return false; }
   public static Bitmap ReadClipboardBitmap() {
     const uint bitmapFormat = 2;
-    if (!OpenClipboard(IntPtr.Zero)) return null;
+    if (!OpenClipboard(IntPtr.Zero)) {
+      Console.Error.WriteLine("QA-BITMAP open failed " + Marshal.GetLastWin32Error());
+      return null;
+    }
     try {
       var handle = GetClipboardData(bitmapFormat);
+      Console.Error.WriteLine("QA-BITMAP handle " + handle.ToInt64() + " error " + Marshal.GetLastWin32Error() + " type " + GetObjectType(handle));
       // GDI+ copies the pixels. The borrowed HBITMAP stays owned by the
       // clipboard and is only used while the clipboard is open.
       return handle == IntPtr.Zero ? null : Image.FromHbitmap(handle);
@@ -164,7 +169,7 @@ function Invoke-Insert($req) {
     $d = $null
     try { $d = $old.GetData($fmt, $false) } catch {}
     if ($null -eq $d -and $fmt -eq [System.Windows.Forms.DataFormats]::Bitmap) {
-      try { $d = [ForsionDictation]::ReadClipboardBitmap() } catch {}
+      try { $d = [ForsionDictation]::ReadClipboardBitmap() } catch { [Console]::Error.WriteLine("QA-BITMAP read: $($_.Exception.Message)") }
     }
     if ($null -eq $d) { return @{ outcome = 'paste-failed'; detail = 'clipboard not fully readable' } }
     $snap.SetData($fmt, $false, $d)
