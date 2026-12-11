@@ -438,7 +438,7 @@ async function runC2() {
 //                        then a second fresh home (another device): S9 lists the account's collection with "1 new" → "Not now"
 //                        → 0 (screen and server), "Review" sends the whole seen list, unsubscribing from the collection keeps
 //                        every add-on subscription; an older server lists nothing there. Write bodies come from the main-process
-//                        fetch log (globalThis.addonsWrites).
+//                        fetch log (globalThis.addonsWrites). --expect-server=s9|old fails a run on the other kind of server.
 //   --collections-shots  screenshots only (card, rows, collections, a collection, the confirm card, the editor): --dark / --lang=en / --narrow
 const C6_MODE = flag('collections') ? 'flow' : flag('collections-shots') ? 'shots' : ''
 const C6 = C6_MODE && fs.existsSync(path.join(FIX, 'ids-c6.json')) ? read('ids-c6.json') : {}
@@ -486,6 +486,8 @@ async function runC6() {
   // C6b: which server this is (S9 = /market/mine says `collectionSubscriptions: true`); the desktop must follow it
   S9 = (await api('lin', 'GET', '/market/mine')).json?.collectionSubscriptions === true
   console.log(`server: ${S9 ? 'S9 (takes a skip list, lists the account\'s collections)' : 'older (no S9 bit): the old way'}`)
+  // --expect-server=s9|old: a run meant for one kind never passes quietly on the other
+  if (arg('expect-server') && arg('expect-server') !== (S9 ? 's9' : 'old')) throw new Error(`--expect-server=${arg('expect-server')} but the server is ${S9 ? 's9' : 'old'}`)
   const stub = await startStubEngine({ models: [{ id: 'm1', name: 'Stub', provider: 'stub', contextWindow: 128_000, thinkingLevels: ['off'] }] })
   const homes = []
   const logs = []

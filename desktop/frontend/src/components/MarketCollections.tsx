@@ -185,12 +185,13 @@ registerMessages({
   'market.coll.unsubDone': { zh: '已退订合集「{name}」，里面的拓展照常订阅。', en: 'Unsubscribed from "{name}"; its add-ons stay subscribed.' },
   'market.coll.subGone.deleted': { zh: '这个合集已经删除了。', en: 'This collection was deleted.' },
   'market.coll.subGone.parent_gone': { zh: '它所在的插件已经不在商店里了。', en: 'Its plugin is no longer in the Store.' },
-  'market.coll.subGone.parent_unavailable': { zh: '它所在的插件现在不在商店里。', en: 'Its plugin is not in the Store now.' },
+  'market.coll.subGone.parent_unavailable': { zh: '它所在的插件现在不在商店里，或不再能挂拓展。', en: 'Its plugin is not in the Store now, or can no longer have add-ons.' },
   'market.coll.subGone.parent_closed': { zh: '插件的作者关掉了拓展。', en: 'The plugin\'s author closed add-ons.' },
   'market.coll.subGone.unlisted': { zh: '这个合集已下架。', en: 'This collection was taken down.' },
   'market.coll.subGone.rejected': { zh: '这个合集没过审。', en: 'This collection was not approved.' },
   'market.coll.subGone.other': { zh: '这个合集现在用不了。', en: 'This collection is not available now.' },
   'market.coll.out.notInCollection': { zh: '跳过：已不在这个合集里', en: 'Skipped: no longer in this collection' },
+  'market.coll.seenFail': { zh: '没能把没订上的拓展留作「新增」：{error}。可以回到合集里逐个订阅。', en: 'Could not keep the add-ons that were not subscribed as new: {error}. You can subscribe to them one by one from the collection.' },
 })
 
 /** A subscribed collection that cannot be used now (S9 `reason`), as a sentence. */
@@ -479,8 +480,9 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, sub, store, acc
       const placedFolders: string[] = []
       const env = liveRunEnv({
         collectionId: c.id, mode, account, currentAccount,
-        // S9: the skip list goes only to a server that says now that it takes one
-        ...(mode === 'all' ? { takesSkip: collectionSubsNow } : {}),
+        // S9: the skip list goes only to a server that said so for this account and says so again now (an older server:
+        // no extra request, as before)
+        ...(mode === 'all' ? { takesSkip: async () => (await collectionSubsKnown(account)) === true && collectionSubsNow() } : {}),
         installBase: (card) => store.install(card), plugins: () => usePluginStore.getState().plugins,
         install: (card) => store.install(card), installed: (slug) => !!store.installed(slug) || !!pluginBySlug(slug),
         markHere: (id) => markInstalledHere(account, id),
@@ -517,13 +519,16 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, sub, store, acc
       if (mode === 'all') {
         // every other entry it has now counts as seen: only entries added later are "new" (only when the server recorded it)
         if (out.recorded) rememberCollection(account, { id: c.id, parentId, name: c.name }, [...(c.items ?? entries).map((x) => x.addonId), ...entries.map((x) => x.addonId)].filter((id) => !again.has(id)))
-        // S9: the server counted every entry as seen; the ones left to try again (and any the card did not show) are not
-        const seen = out.skipSent && out.answer ? seenAfterOneClick(out.answer, new Set(entries.map((x) => x.addonId)), again) : null
-        if (seen) await setCollectionSeen(c.id, seen).catch(() => {}) // not sent: they only stop being offered as new
+        // S9 (with or without the skip list: the server counts every entry as seen on any one click): the ones left to try
+        // again, and any the card did not show, are not. Written as this account only; a failure is said (they would
+        // drop out of every hint: not subscribed, and no longer new)
+        const seen = out.answer && (out.skipSent || (await collectionSubsKnown(account)) === true) ? seenAfterOneClick(out.answer, new Set(entries.map((x) => x.addonId)), again) : null
+        if (seen && (await currentAccount()) === account) await setCollectionSeen(c.id, seen).catch((e) => panelToast(t('market.coll.seenFail', { error: errText(e) }), true))
       } else {
         rememberCollection(account, { id: c.id, parentId, name: c.name }, out.results.filter((r) => !again.has(r.addonId)).map((r) => r.addonId))
         // S9: the whole seen list: what was seen before plus the ones handled now (left to try again: still new)
-        if (sub) await setCollectionSeen(c.id, seenAfterEach(sub, (c.items ?? entries).map((x) => x.addonId), new Set(out.results.filter((r) => !again.has(r.addonId)).map((r) => r.addonId)))).catch(() => {})
+        // (as this account only; not sent = the handled ones are offered again, nothing lost)
+        if (sub && (await currentAccount()) === account) await setCollectionSeen(c.id, seenAfterEach(sub, (c.items ?? entries).map((x) => x.addonId), new Set(out.results.filter((r) => !again.has(r.addonId)).map((r) => r.addonId)))).catch(() => {})
       }
       if (!alive.current) return
       setResults({ list: out.results, undoFailed: out.undoFailed })
@@ -812,11 +817,11 @@ function AccountCollections({ account, store, onChange }: { account: string; sto
   if (!list?.length) return null
   const dismiss = async (s: SubscribedCollection): Promise<void> => {
     setBusy(s.id)
-    try { await setCollectionSeen(s.id, seenAll(s)); reload() } catch (e) { panelToast(errText(e), true) } finally { setBusy(null) }
+    try { if ((await currentAccount()) === account) await setCollectionSeen(s.id, seenAll(s)); reload() } catch (e) { panelToast(errText(e), true) } finally { setBusy(null) }
   }
   const leave = async (s: SubscribedCollection): Promise<void> => {
     setLeaving(null); setBusy(s.id)
-    try { await unsubscribeCollection(s.id); panelToast(t('market.coll.unsubDone', { name: s.name })); reload() } catch (e) { panelToast(errText(e), true) } finally { setBusy(null) }
+    try { if ((await currentAccount()) !== account) { reload(); return } await unsubscribeCollection(s.id); panelToast(t('market.coll.unsubDone', { name: s.name })); reload() } catch (e) { panelToast(errText(e), true) } finally { setBusy(null) }
   }
   return <div className="mk-coll-subs" data-subscribed-collections={list.length} data-subscribed-collections-from="account">
     {head}

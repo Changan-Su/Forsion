@@ -584,11 +584,29 @@ describe('S9: subscribe to all with a skip list', () => {
     expect(calls('PUT', '/market/collections/c1/seen').map((r) => r.body)).toEqual([{ seen: ['a1', 'cx', 'gone'] }])
   })
 
-  it('no capability bit (an older server, or its switch off): no skip list; the skipped ones it subscribed come off one by one', async () => {
-    await mountTab() // GET /market/mine answers without the bit
+  it('an S9 account whose bit cannot be read again right before: no skip list (the old way), but the entries left to try again still come out of seen', async () => {
+    let n = 0
+    routes['GET /market/mine'] = () => (++n === 1 ? S9_MINE() : { status: 503, json: {} })
+    routes['POST /market/collections/c1/subscribe'] = () => ({ status: 200, json: { items: [
+      { addonId: 'a1', result: 'subscribed' }, { addonId: 'a2', result: 'limit' }, { addonId: 'cx', result: 'subscribed' }, { addonId: 'own1', result: 'subscribed' }, { addonId: 'gone', result: 'unavailable', reason: 'unlisted' },
+    ] } })
+    routes['PUT /market/collections/c1/seen'] = () => ({ status: 200, json: {} })
+    await mountTab()
     await click(q('[data-collection-open="c1"]'))
     await click(q('[data-collection-subscribe="c1"]'))
     await click(q('[data-collection-confirm-go]'))
+    expect(calls('POST').map((r) => r.body)).toEqual([undefined])
+    expect(calls('DELETE').map((r) => r.path)).toEqual(['/market/items/own1/subscription'])
+    expect(calls('PUT', '/market/collections/c1/seen').map((r) => r.body)).toEqual([{ seen: ['a1', 'cx', 'own1', 'gone'] }])
+  })
+
+  it('no capability bit (an older server, or its switch off): no skip list; the skipped ones it subscribed come off one by one; no extra read of the bit', async () => {
+    await mountTab() // GET /market/mine answers without the bit
+    await click(q('[data-collection-open="c1"]'))
+    await click(q('[data-collection-subscribe="c1"]'))
+    const before = calls('GET', '/market/mine').length
+    await click(q('[data-collection-confirm-go]'))
+    expect(calls('GET', '/market/mine').length).toBe(before) // the request set of the old way
     expect(calls('POST').map((r) => r.body)).toEqual([undefined])
     expect(calls('DELETE').map((r) => r.path)).toEqual(['/market/items/own1/subscription'])
     expect(calls('PUT', '/market/collections/c1/seen')).toHaveLength(0)
@@ -624,7 +642,7 @@ describe('S9: Store › Installed lists the account\'s collections', () => {
     expect(said).toEqual([
       ['Old set 0', 'deleted', 'This collection was deleted.'],
       ['Old set 1', 'parent_gone', 'Its plugin is no longer in the Store.'],
-      ['Old set 2', 'parent_unavailable', 'Its plugin is not in the Store now.'],
+      ['Old set 2', 'parent_unavailable', 'Its plugin is not in the Store now, or can no longer have add-ons.'],
       ['Old set 3', 'parent_closed', 'The plugin\'s author closed add-ons.'],
       ['Old set 4', 'unlisted', 'This collection was taken down.'],
       ['Old set 5', 'rejected', 'This collection was not approved.'],
@@ -640,6 +658,13 @@ describe('S9: Store › Installed lists the account\'s collections', () => {
     expect(calls('PUT', '/market/collections/c1/seen').map((r) => r.body)).toEqual([{ seen: ['a1', 'a2', 'cx', 'own1', 'gone'] }])
     expect(q('[data-subscribed-collection="c1"]')!.dataset.collectionNew).toBe('0')
     expect(collectionRecords('acc-1')).toEqual([]) // this device's record is not the truth here
+  })
+
+  it('another account is signed in now (the list still shows the last one): "Not now" writes nothing', async () => {
+    await mountInstalled()
+    ;(window as any).tangu.authStatus = async () => ({ loggedIn: true, accountId: 'acc-2', username: 'someone' })
+    await click(q('[data-collection-dismiss-new="c1"]'))
+    expect(calls('PUT')).toHaveLength(0)
   })
 
   it('"Review": the new one entry by entry, then the whole seen list (seen before + the one handled)', async () => {
