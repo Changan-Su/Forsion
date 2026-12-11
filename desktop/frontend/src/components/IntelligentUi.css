@@ -107,9 +107,9 @@
 .iui-list-head > div { margin-left: auto; display: flex; gap: 2px; }
 .intelligent-ui .iui-list-head button { width: 26px; height: 26px; min-height: 0; padding: 0; border: 0; border-radius: var(--radius-sm); color: var(--text-muted); }
 .intelligent-ui .iui-list-head button:hover:not(:disabled) { background: var(--bg-hover); color: var(--text); }
-.iui-checklist progress { display: block; appearance: none; width: 100%; height: 2px; border: 0; border-radius: 1px; overflow: hidden; margin-bottom: 6px; background: color-mix(in srgb, var(--border) 70%, transparent); }
-.iui-checklist progress::-webkit-progress-bar { background: color-mix(in srgb, var(--border) 70%, transparent); }
-.iui-checklist progress::-webkit-progress-value { background: var(--text-muted); transition: width var(--duration-slow) var(--ease-out); }
+.iui-checklist progress, .iui-plan-row progress { display: block; appearance: none; width: 100%; height: 2px; border: 0; border-radius: 1px; overflow: hidden; margin-bottom: 6px; background: color-mix(in srgb, var(--border) 70%, transparent); }
+.iui-checklist progress::-webkit-progress-bar, .iui-plan-row progress::-webkit-progress-bar { background: color-mix(in srgb, var(--border) 70%, transparent); }
+.iui-checklist progress::-webkit-progress-value, .iui-plan-row progress::-webkit-progress-value { background: var(--text-muted); transition: width var(--duration-slow) var(--ease-out); }
 .iui-check-rows { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 28px; }
 .iui-check-rows label { min-height: 36px; display: flex; align-items: center; gap: 10px; cursor: pointer; padding: 6px 0; min-width: 0; }
 .iui-check-rows label > span { min-width: 0; transition: color var(--duration-fast); }
@@ -212,9 +212,76 @@
   .intelligent-ui summary svg, .iui-choice label, .iui-choice label::after, .iui-pick-card, .iui-pick-card::before, .iui-pick-card::after, .intelligent-ui .iui-pick-tool, .iui-check-rows input, .iui-check-rows input::after, .iui-check-rows label > span, .iui-source > a > svg { transition: none; }
   /* Each on its own: an engine that does not know one of these pseudo-elements drops the whole selector list it sits in. */
   .iui-checklist progress::-webkit-progress-value { transition: none; }
+  .iui-plan-row progress::-webkit-progress-value { transition: none; }
+  .iui-checklist[data-mode="row"] .iui-list-body, .iui-checklist[data-mode="row"] .iui-list-body > div, .iui-list-row > svg { transition: none; }
   .intelligent-ui details::details-content { transition: none; }
   .iui-skeleton > i, .intelligent-ui[data-streamed] .iui-block { animation: none; }
 }
 
 /* Long equations scroll within their reading area, including narrow widget hosts. */
 .intelligent-ui .katex-display { max-width: 100%; overflow-x: auto; overflow-y: hidden; }
+
+/* A plan (#1097 IUI-10, design C): three or more one-sentence lists. One row for the whole plan (count, thin bar, copy /
+ * clear), the first unfinished list open, every other list one row that opens in place. Folded rows keep their
+ * checkboxes mounted (hidden) so a list that folds or opens never loses its nodes, focus or reading place. */
+.iui-plan-row { display: flex; align-items: center; gap: 10px; min-height: 28px; }
+.iui-plan-text { display: inline-flex; align-items: center; gap: 4px; flex: none; color: var(--text-muted); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); font-variant-numeric: tabular-nums; }
+.iui-plan-text b { color: var(--text); font-weight: 600; }
+.iui-plan-text > svg { color: var(--signal-mark); }
+.iui-plan-text .proc-dots { margin-right: 2px; }
+.iui-plan-row progress { flex: 1; width: auto; min-width: 40px; margin: 0; }
+.iui-plan-tools { display: flex; gap: 2px; }
+.intelligent-ui .iui-plan-tools button { width: 26px; height: 26px; min-height: 0; padding: 0; border: 0; border-radius: var(--radius-sm); color: var(--text-muted); }
+.intelligent-ui .iui-plan-tools button:hover:not(:disabled) { background: var(--bg-hover); color: var(--text); }
+.iui-block.iui-block-plan + .iui-block[data-plan] { margin-top: 22px; }
+.iui-block.iui-block[data-plan="row"] + .iui-block[data-plan="row"] { margin-top: 0; }
+.iui-block.iui-block[data-plan="focus"] + .iui-block[data-plan="row"] { margin-top: 18px; }
+.iui-block.iui-block[data-plan="row"] + .iui-block[data-plan="focus"] { margin-top: 16px; }
+.iui-block[data-plan="row"] { border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent); }
+.iui-block:not([data-plan="row"]) + .iui-block[data-plan="row"] { border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); }
+.iui-checklist[data-mode="focus"] .iui-list-head { margin-bottom: 4px; }
+.iui-checklist[data-mode="row"] .iui-list-head { margin-bottom: 0; }
+.intelligent-ui .iui-list-head .iui-list-row { flex: 1; width: 100%; height: auto; min-width: 0; min-height: 40px; padding: 6px 4px 6px 0; border: 0; border-radius: 0; background: none; color: var(--text); justify-content: flex-start; gap: 8px; text-align: left; font-weight: 500; }
+.intelligent-ui .iui-list-head .iui-list-row:hover:not(:disabled) { background: none; color: var(--text); }
+.iui-list-row:hover .iui-list-title { text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); text-underline-offset: 3px; }
+.iui-list-row > svg { flex: none; color: var(--text-muted); transition: transform var(--collapse-duration) var(--collapse-ease); }
+.iui-checklist[data-open] .iui-list-row > svg { transform: rotate(90deg); }
+.iui-list-title { flex: 1; min-width: 0; }
+.iui-list-row .iui-count { display: inline-flex; align-items: center; gap: 3px; flex: none; font-weight: 400; }
+.iui-checklist[data-all] .iui-list-title { color: var(--text-muted); }
+.iui-checklist[data-all] .iui-count > svg { color: var(--signal-mark); }
+.iui-list-body { display: grid; grid-template-rows: 1fr; }
+.iui-list-body > div { min-width: 0; min-height: 0; }
+.iui-checklist[data-mode="row"] .iui-list-body { grid-template-rows: 0fr; transition: grid-template-rows var(--collapse-duration) var(--collapse-ease); }
+.iui-checklist[data-mode="row"] .iui-list-body > div { overflow: hidden; visibility: hidden; padding-left: 22px; transition: visibility 0s var(--collapse-duration); }
+.iui-checklist[data-mode="row"][data-open] .iui-list-body { grid-template-rows: 1fr; }
+.iui-checklist[data-mode="row"][data-open] .iui-list-body > div { visibility: visible; padding-bottom: 8px; transition: none; }
+.iui-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (pointer: coarse) {
+  .intelligent-ui .iui-list-head .iui-list-row { min-height: 44px; }
+  .intelligent-ui .iui-plan-tools button { width: 44px; height: 44px; }
+}
+
+/* Card state a follow-up carried (#1097): quiet one-line receipts, no fill, no border (DESIGN「回执行」).
+ * On the carried card: a status line; on the card that continues it: what it continues and what was done there. */
+.iui-carry-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; margin: -4px 0 12px; color: var(--text-muted); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); }
+.iui-carry-meta > svg { flex: none; color: var(--text-faint); }
+.intelligent-ui .iui-carry-link { min-height: 0; padding: 0 4px; border: 0; border-radius: var(--radius-xs); background: none; color: var(--accent-ink); font-size: inherit; gap: 3px; }
+.intelligent-ui .iui-carry-link:hover { background: var(--bg-hover); }
+.iui-carry-history { display: flex; flex-wrap: wrap; gap: 2px 8px; margin-top: 10px; color: var(--text-muted); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); }
+.intelligent-ui > .iui-carry-history { margin: 0 0 12px; }
+.iui-carry-hk { display: inline-flex; align-items: center; gap: 5px; color: var(--text); font-weight: 500; }
+.iui-carry-hk > svg { color: var(--signal-mark); }
+.iui-carry-status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-height: 24px; margin-top: 4px; color: var(--text-muted); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); }
+.intelligent-ui > .iui-carry-status { margin: -4px 0 12px; }
+.iui-carry-status > svg { flex: none; }
+.iui-carry-status .proc-dots { margin-right: 2px; }
+.iui-carry-status[data-tone="sent"] > svg { color: var(--signal-mark); }
+.iui-carry-status:is([data-tone="failed"], [data-tone="cut"]) { color: var(--text); }
+.iui-carry-status:is([data-tone="failed"], [data-tone="cut"]) > svg { color: var(--danger); }
+.intelligent-ui .iui-carry-mini { min-height: 0; height: 24px; padding: 0 8px; margin-left: 4px; gap: 4px; border-radius: var(--radius-sm); font-size: var(--ui-font-meta); }
+/* Under the user's message: which card's ticks went along. */
+.t2-iui-carry { display: grid; justify-items: end; gap: 2px; margin-top: 6px; }
+.t2-iui-carry-line { display: flex; align-items: center; gap: 5px; color: var(--text-muted); font-family: var(--font-ui); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); text-align: right; }
+.t2-iui-carry-line > svg { flex: none; color: var(--signal-mark); }
+.t2-iui-carry-line[data-tone="unknown"] > svg { color: var(--text-muted); }

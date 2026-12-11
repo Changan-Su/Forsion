@@ -4,7 +4,7 @@ import { AUTOMATION_COMPOSE_TIMEOUT_MS } from '../../../../tangu-agent/src/contr
  * 统一 Bearer + JSON 错误,错误信息抛 Error(detail)。
  */
 import type {
-  AgentConfig, AgentScheduleEntry, AgentScheduleEntryUpsert, AgentScheduleInfo, AgentsMeta, AutomationActionCatalogItem, AutomationExecutionInfo, AutomationRunInfo, AutomationSessionInfo, ChannelKind, FailedRunRecord, HistorianActivityItem, MessageRecord, ModelsResponse, ProviderQuota, MuseAutomationSuggestion, MuseLibraryEntry, MuseStarter, MuseRoundInfo, MuseSpaceView, MusePlacementOp, MuseStatusInfo, MuseTodo, MuseTriggerInfo, MuseTriggerUpsert, PendingApprovalInfo, TriggerSourceInfo,
+  AgentConfig, AgentScheduleEntry, AgentScheduleEntryUpsert, AgentScheduleInfo, AgentsMeta, AutomationActionCatalogItem, AutomationExecutionInfo, AutomationRunInfo, AutomationSessionInfo, ChannelKind, FailedRunRecord, UIStateSeenRecord, HistorianActivityItem, MessageRecord, ModelsResponse, ProviderQuota, MuseAutomationSuggestion, MuseLibraryEntry, MuseStarter, MuseRoundInfo, MuseSpaceView, MusePlacementOp, MuseStatusInfo, MuseTodo, MuseTriggerInfo, MuseTriggerUpsert, PendingApprovalInfo, TriggerSourceInfo,
   BuiltinUpdate, GitIdentity, GitSettings, GitSummary, NormalAgentDef, ProjectContext, ProjectRepoInfo, ProjectMemoryView, ProjectMemoryOrganizeOutcome, ProjectSettings, ProjectSkillInfo, SessionRecord, SkillInfo, SkillCatalogEntry, SpecialAgentsConfig, StandInInfo,
   ToolsResponse, WorkspaceFileMeta, TeamDef } from '../types'
 import { authFetch } from './http'
@@ -350,9 +350,10 @@ export interface ChatPage {
   missing: boolean
 }
 
-type HistoryResponse = { messages: MessageRecord[]; failed_runs?: FailedRunRecord[]; page?: ChatPage }
-const decodeHistory = (r: HistoryResponse) =>
-  ({ messages: r.messages, failedRuns: Array.isArray(r.failed_runs) ? r.failed_runs : [], page: r.page })
+type HistoryResponse = { messages: MessageRecord[]; failed_runs?: FailedRunRecord[]; ui_state_seen?: UIStateSeenRecord[]; page?: ChatPage }
+// ui_state_seen: absent = an engine without card receipts (#1097), which is not the same as none.
+const decodeHistory = (r: HistoryResponse): { messages: MessageRecord[]; failedRuns: FailedRunRecord[]; uiStateSeen?: UIStateSeenRecord[]; page?: ChatPage } =>
+  ({ messages: r.messages, failedRuns: Array.isArray(r.failed_runs) ? r.failed_runs : [], ...(Array.isArray(r.ui_state_seen) ? { uiStateSeen: r.ui_state_seen } : {}), page: r.page })
 
 function historyPath(sessionId: string, limit: number, before?: number, cursor?: ChatPageCursor) {
   const q = new URLSearchParams({ limit: String(limit) })

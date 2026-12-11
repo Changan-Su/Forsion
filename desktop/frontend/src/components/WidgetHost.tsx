@@ -134,13 +134,13 @@ export function WidgetMeta({ saved, html, deleted, sessionSlug }: { saved: Saved
 
 /** 对话里的 intelligent_ui 调用:存成了小组件的,标题下多一行卡头;同一张改过几版,只有最新那次是活的,之前的压成一行。
  *  生成中与存好后是同一棵树(#1090 07a):结果回来才认出小组件,换一棵树会把生成中改过的值、焦点和选区都扔掉。 */
-export function ChatIntelligentUi({ event, live, stateScope, onAsk, sessionId }: { event: ToolEvent; live: boolean; stateScope?: string; onAsk?: (text: string) => void; sessionId?: string }): React.JSX.Element {
+export function ChatIntelligentUi({ event, live, stateScope, onAsk, sessionId, messageId }: { event: ToolEvent; live: boolean; stateScope?: string; onAsk?: (text: string) => void; sessionId?: string; messageId?: string }): React.JSX.Element {
   const saved = event.done && !event.isError && currentPlatform() === 'desktop' ? savedWidgetOf(event.result) : null
   if (!readTanguIntelligentUi()) return <></> // 只在 Tangu 的对话里用到,Tangu 激活时已交出渲染件
-  return <ChatWidgetCall event={event} live={live} onAsk={onAsk} saved={saved} sessionId={sessionId} stateScope={stateScope} />
+  return <ChatWidgetCall event={event} live={live} onAsk={onAsk} saved={saved} sessionId={sessionId} messageId={messageId} stateScope={stateScope} />
 }
 
-function ChatWidgetCall({ event, live, onAsk, saved, sessionId, stateScope }: { event: ToolEvent; live: boolean; onAsk?: (text: string) => void; saved: SavedWidget | null; sessionId?: string; stateScope?: string }): React.JSX.Element {
+function ChatWidgetCall({ event, live, onAsk, saved, sessionId, messageId, stateScope }: { event: ToolEvent; live: boolean; onAsk?: (text: string) => void; saved: SavedWidget | null; sessionId?: string; messageId?: string; stateScope?: string }): React.JSX.Element {
   const { t } = useI18n()
   const st = useWidget(saved?.id)
   const [peek, setPeek] = useState(false)
@@ -167,7 +167,7 @@ function ChatWidgetCall({ event, live, onAsk, saved, sessionId, stateScope }: { 
   // 存好后状态改存小组件自己的键(卡片区 / 仪表盘共用);生成中改过的那几项由 NativeDocument 交接过去。
   return (
     <div data-widget-id={saved?.id} data-widget-live={saved ? '' : undefined}>
-      <IntelligentUi event={event} live={live} onAsk={onAsk} records={records} stateScope={stateScope} stateKey={saved ? widgetStateKey(saved.id) : undefined}
+      <IntelligentUi event={event} live={live} onAsk={onAsk} records={records} stateScope={stateScope} stateKey={saved ? widgetStateKey(saved.id) : undefined} sessionId={sessionId} messageId={saved ? undefined : messageId}
         head={saved ? <WidgetMeta saved={saved} html={false} deleted={!!latest?.deletedAt} sessionSlug={sessionSlug} /> : undefined} />
     </div>
   )

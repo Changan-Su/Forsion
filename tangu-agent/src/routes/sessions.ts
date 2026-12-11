@@ -23,6 +23,7 @@ import { getDbType, messageTimeOrder, query } from '../core/db.js';
 import { liveRunStatus } from '../services/runStatus.js';
 import { chatCardRows, chatHistoryPage } from '../services/chatHistoryPage.js';
 import { failedRunsFor } from '../services/failedRuns.js';
+import { uiStateSeenFor } from '../services/uiStateSeen.js';
 import { normalizeSessionEmoji } from '../core/sessionEmoji.js';
 import { resolveProfile } from '../seams/appProfile.js';
 import { compactSession, getLatestSummary, rowCoverage, type Checkpoint } from '../services/compaction.js';
@@ -575,6 +576,8 @@ router.get('/agent/sessions/:id/messages', authMiddleware, async (req: AuthReque
     const body = JSON.stringify({
       ...(window && { page: window.page }),
       failed_runs: window ? window.failed : await failedRunsFor(req.params.id, rows),
+      // Card state each user message carried to the model (#1097): the receipt under the message, after a reopen.
+      ui_state_seen: window ? window.uiStateSeen : await uiStateSeenFor(req.params.id, rows),
       messages: rows.map((r) => ({
         ...r,
         tool_calls: parseMaybeJson(r.tool_calls),
