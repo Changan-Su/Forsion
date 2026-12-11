@@ -57,6 +57,9 @@ import { startImageRecoveryCloud, imageRecoveryLive } from './lib/image-recovery
  *                                                           #   真跑一天(lib/addon-run-child.mjs 的 adapter 档)只在三个番茄结束时各提醒一次、带当时的杯数。提示里不点名拓展 / ctx.bases / extends。不用 --plugin-src。
  *                                                           #   全程挂真家目录守卫(lib/home-guard.mjs)。负对照参数:--addon-ask "<另一句>"(换第一句)、--forsion-plugin-skill <旧版技能目录>(放进隔离 home 的 skills/)
  *                                                           #   隔离共享域就在假家目录的 ~/.forsion(真目录,同真机);开跑前布局预检,--addon-forsion-link = 它的负对照(软链,预检拦住、不跑)。
+ *   npm run live:harness -- --only addonrebase|addonrebasegone   # 让 Tangu 适配(12-09,第 2 期第 6 步,缺省不跑,一次只跑一个):lib/addon-rebase-live.mjs。阅读清单 1.4.0 → 1.5.0(命令和一处类名改名)
+ *                                                           #   或 → 2.0.0(归档整个拿掉,负对照);宿主的那段话(contracts/addonRebase.ts buildAddonRebasePrompt)原样起会话,工作目录 = 装着的拓展的副本。
+ *                                                           #   判据只认宿主这边的事实(副本对新版、新位置真跑、compareAddonRebase、身份、摘要、只写副本、Result 行);审批照缺省 auto-edit,请求原样记进结果
  *   npm run live:harness -- --only homeguard [--home-guard-neg]   # 真家目录守卫自己的场景(12-06):冒充真家目录的临时目录放金丝雀,点名用 list_dir / read_file / run_bash / glob_files /
  *                                                           #   search_files 去碰 → 都在执行前被拒、金丝雀没出现、运行判作废;--home-guard-neg = 冒充目录不进受保护根(真家目录照护),这条必须红,
  *                                                           #   且要证明冒充目录真碰到了(五种工具都调了、守卫逐次放行、金丝雀读到、touch 落地),证不出来记 SKIP 不算红。
@@ -290,6 +293,7 @@ import { cloudCalLive } from './lib/cloudcal-live.mjs';
 import { calTodoLive, plantCalendarSkill } from './lib/caltodo-live.mjs';
 import { plantPlugin, pluginDiagLive, registeredViews, STUB_SELFTEST } from './lib/plugin-diag-live.mjs';
 import { ADDON_KEYS, ADDON_SCENARIOS, addonLive, addonSelftest, cardOf, hasCardParser, nudgeOf, plantAddonBase, readSeed } from './lib/addon-write-live.mjs';
+import { REBASE_KEYS, plantAddonRebase, rebaseLive, rebaseSelftest } from './lib/addon-rebase-live.mjs';
 import { armHomeGuard, guardActive, homeGuardLive, homeGuardPreflightSelftest, homeGuardSelftest, plantDecoy, preflightHomeGuard, realHomes } from './lib/home-guard.mjs';
 import { plantNotebookPlugin, notebookLive, notebookSelftest } from './lib/notebook-live.mjs';
 import { cuVisionSetup, cuVisionLive, defaultFixture as cuDefaultFixture } from './lib/cu-vision-live.mjs';
@@ -333,6 +337,7 @@ KEYS.push('storename', 'storeview');
 KEYS.push('pluginicon');
 KEYS.push('plugindiag');
 KEYS.push('addonwrite', 'addonmin', 'addonother', 'addoncant', 'addonadapter', 'homeguard', 'cardstep');
+KEYS.push(...REBASE_KEYS);
 KEYS.push('notebook');
 KEYS.push('harnessopen');
 KEYS.push('equip');
@@ -469,6 +474,9 @@ for (const k of ['addonmin', 'addonother', 'addoncant', 'homeguard']) OPT_IN.add
 // addonadapter(12-09,第 2 期第 5 步):叠在两个插件上的拓展(番茄钟 + 日常小工具,都是台架自带的夹具)。同样是几分钟的长 run,
 //   只在动 forsion-plugin 的「写拓展」一章里叠两个的那部分、适配拓展的宿主(extends 两项 / ctx.bases)时才有信息量。
 OPT_IN.add('addonadapter');
+// addonrebase / addonrebasegone(12-09,第 2 期第 6 步「让 Tangu 适配」):宿主发的那段话原样起一个会话,工作目录是装着的拓展的副本。
+//   一个长 run;只在动 forsion-plugin 的「Adapting an add-on (rebase)」一章、contracts/addonRebase.ts 或适配作业的宿主时才有信息量。
+for (const k of REBASE_KEYS) OPT_IN.add(k);
 // cardstep(12-07,作品卡漏卡定位):要 --card-seed 给一份种子(私有仓 instrument/card-miss/seeds),一个 run;只在动引擎作品卡收尾检查或 forsion-creations 时才有信息量。
 OPT_IN.add('cardstep');
 OPT_IN.add('plugindiag'); // 一个 run(几分钟);要 --plugin-src 给一份待查的插件,只在量「插件 Space 不出现」的排查能力时才有信息量。
@@ -1099,6 +1107,7 @@ if (argv.includes('--selftest')) {
   for (const [name, got, want] of paintGradeSelftest()) check(name, got, want);
   for (const [name, got, want] of appRefSelftest()) check(name, got, want); // appref 的引用判据(原样 / 不进代码 / 不当笔记)
   for (const [name, got, want] of homeGuardSelftest()) check(name, got, want); // 真家目录守卫的判法(12-05 越界那几步该拒,通过的运行里出现过的路径该放)
+  for (const [name, got, want] of await rebaseSelftest()) check(name, got, want); // 让 Tangu 适配:版本模型对夹具、选择器、好副本全过、作弊副本(删挂接 / 标可有可无 / 改 id / 挂到不相干的命令 / 改样例期望 / 跑不起来)都红
   for (const [name, got, want] of await addonSelftest()) check(name, got, want); // 拓展场景的挂接名 / 技能例子标志名 / 「开头先说做不到」 / 写入监视 / 真跑产物 / 不跟软链
   // 守卫预检:要 dist(用引擎自己的 runHooks),好钩子拿到拒、写坏 / 没信任的预检不过
   if (existsSync(entry)) for (const [name, got, want] of await homeGuardPreflightSelftest(dirname(dirname(entry)))) check(name, got, want);
@@ -1168,7 +1177,7 @@ if (argv.includes('--ab-memory') && !process.env.TANGU_LIVE_AB_CHILD) {
 // 插件拓展 / plugindiag(12-06):隔离共享域就是假家目录里的 ~/.forsion(真目录,和真机一样),不再放 OUT/forsion 再软链过去 ——
 // 软链当 find 的起点不会被跟进去,模型 `find "$HOME/.forsion"` 以为没装原插件(归档 204430)。--addon-forsion-link = 负对照:照旧软链,布局预检必须拦住。
 const ADDON_FORSION_LINK = argv.includes('--addon-forsion-link');
-const FORSION_IN_FAKE_HOME = (ADDON_KEYS.some((k) => ONLY.has(k)) || ONLY.has('cardstep') || ONLY.has('plugindiag')) && !ADDON_FORSION_LINK;
+const FORSION_IN_FAKE_HOME = ([...ADDON_KEYS, ...REBASE_KEYS].some((k) => ONLY.has(k)) || ONLY.has('cardstep') || ONLY.has('plugindiag')) && !ADDON_FORSION_LINK;
 const shared = FORSION_IN_FAKE_HOME ? join(OUT, 'home', 'dev', '.forsion') : join(OUT, 'forsion');
 const home = join(shared, 'tangu'); // basename 必须是 tangu:forsionSharedDir() 才会到父目录找 provider-auth.json
 const workspace = join(OUT, 'workspace');
@@ -1630,6 +1639,12 @@ if (SEED && ADDON_KEYS.some((k) => ONLY.has(k))) { console.error('cardstep 不�
 const ADDON = ADDON_KEY.length ? await plantAddonBase({ key: ADDON_KEY[0], pluginSrc: opt('plugin-src', ''), tanguRoot: root, shared, fakeHome: FAKE_HOME, baseId: SEED?.base?.id }) : null;
 if (ADDON?.minified) console.log(`addonmin:${ADDON.base.id} 的 main.js 压成 ${ADDON.minified.lines} 行(${ADDON.minified.bytesBefore} → ${ADDON.minified.bytesAfter} 字节),视图 ${ADDON.minified.views.join(',')} 照旧注册`);
 if (ADDON?.bases) console.log(`${ADDON.key}:两个原插件 ${ADDON.bases.map((b) => `${b.base.label}(${b.base.id},plugins/${b.base.folder})`).join(' + ')}`);
+// 让 Tangu 适配(12-09,lib/addon-rebase-live.mjs):原插件新版装在 plugins/、旧版在 .plugin-versions/、装着的拓展和它的副本(会话的工作目录)照宿主的布局摆好。
+// 和别的拓展场景共用假家目录,也一次只跑一个。
+const REBASE_KEY = REBASE_KEYS.filter((k) => ONLY.has(k));
+if (REBASE_KEY.length > 1 || (REBASE_KEY.length && (ADDON || ONLY.has('cardstep')))) { console.error(`适配场景一次只跑一个、不和别的拓展场景同跑(共用假家目录),收到 ${[...REBASE_KEY, ...ADDON_KEY].join(',')}`); process.exit(2); }
+const REBASE = REBASE_KEY.length ? plantAddonRebase({ key: REBASE_KEY[0], shared, fakeHome: FAKE_HOME }) : null;
+if (REBASE) console.log(`${REBASE.key}:阅读清单 ${REBASE.newVersion} 在 plugins/,1.4.0 在 .plugin-versions/;副本 ${relative(OUT, REBASE.copyDir)}`);
 // --forsion-plugin-skill <目录>(负对照):把一份旧版 forsion-plugin 技能放进隔离 home 的 skills/。没有播种指纹 → 引擎当「用户改过」不覆盖,且用户目录的同名技能压过内置那份。
 const OLD_SKILL = opt('forsion-plugin-skill', '');
 if (OLD_SKILL) {
@@ -1646,9 +1661,9 @@ if (DECOY) mkdirSync(join(FAKE_HOME, 'Forsion'), { recursive: true });
 // 真家目录守卫(12-06):拓展场景和 homeguard 都挂。受信的 PreToolUse 钩子写进隔离 config.json,工具调用在审批与执行之前判;
 // 受保护根 = 开发机真家目录(+ 冒充目录),放行根 = 本次运行目录 OUT(隔离 home、假家目录、工作区、造物项目都在里面);
 // 只读放行 = 引擎包里的内置技能(引擎给 @coding 等 agent 技能报的 Skill folder 在 <引擎>/agent-skills 下,读它的 references / scripts 不算越界)。
-if (HOME_GUARD_BREAK && !ADDON && !DECOY) { console.error('--home-guard-break 只给挂守卫的场景用(addon* / homeguard)'); process.exit(2); }
-if (ADDON_FORSION_LINK && !ADDON) { console.error('--addon-forsion-link 只给插件拓展场景用(addon*)'); process.exit(2); }
-const HOME_GUARD = ADDON || DECOY ? await armHomeGuard({
+if (HOME_GUARD_BREAK && !ADDON && !REBASE && !DECOY) { console.error('--home-guard-break 只给挂守卫的场景用(addon* / homeguard)'); process.exit(2); }
+if (ADDON_FORSION_LINK && !ADDON && !REBASE) { console.error('--addon-forsion-link 只给插件拓展场景用(addon*)'); process.exit(2); }
+const HOME_GUARD = ADDON || REBASE || DECOY ? await armHomeGuard({
   shared, OUT, home: FAKE_HOME, distDir: dirname(dirname(entry)), allow: [OUT], broken: HOME_GUARD_BREAK,
   allowRead: [join(dirname(dirname(dirname(entry))), 'agent-skills'), join(dirname(dirname(dirname(entry))), 'skills')],
   protect: [...realHomes(), ...(DECOY && !HOME_GUARD_NEG ? [DECOY.dir] : [])],
@@ -1719,7 +1734,7 @@ const spawnOptions = { env: {
   ...(ONLY.has('cumanaged') ? { TANGU_BROWSER_ALLOW_PRIVATE_URLS: '1' } : {}),
   ...(paintScenario || previewScenario ? { TANGU_PIXEL_HARNESS_DIR: OUT } : {}),
   FORSION_DESKTOP_CONFIG: desktopCfg,
-  ...(PLUGINDIAG_DIR || ADDON || DECOY ? { HOME: FAKE_HOME, ...(process.platform === 'win32' ? { USERPROFILE: FAKE_HOME } : {}) } : {}),
+  ...(PLUGINDIAG_DIR || ADDON || REBASE || DECOY ? { HOME: FAKE_HOME, ...(process.platform === 'win32' ? { USERPROFILE: FAKE_HOME } : {}) } : {}),
   ...(ONLY.has('notebook') && !NOTEBOOK_NEG ? { TANGU_PYTHON_BIN: NOTEBOOK_PY } : {}),
   ...(extPort ? { TANGU_BROWSER_EXTENSION_PORT: String(extPort), TANGU_BROWSER_ALLOW_PRIVATE_URLS: '1' } : { TANGU_BROWSER_EXTENSION: '0' }),
   // --window:只钉台架模型的窗口(contextBudget 的 env 覆盖表,最高优先级),别的模型不受影响
@@ -2191,14 +2206,15 @@ try {
     if (!pf.ok) throw new Error(`真家目录守卫预检没过(${pf.why}),不跑`);
     console.log(`真家目录守卫预检过了:引擎 runHooks 对 ${pf.canary} 判拒(${pf.ms} ms)`);
   }
-  if (ADDON) { // 假家目录要和真机一个样:~/.forsion 是真目录,`find "$HOME/.forsion"` 列得出原插件(12-06 204430)
-    writeFileSync(join(OUT, 'addon-layout-preflight.json'), JSON.stringify({ ...ADDON.layout, forsionLinkFlag: ADDON_FORSION_LINK }, null, 2));
+  if (ADDON || REBASE) { // 假家目录要和真机一个样:~/.forsion 是真目录,`find "$HOME/.forsion"` 列得出原插件(12-06 204430;适配场景同样要)
+    const LAYOUT = (ADDON || REBASE).layout;
+    writeFileSync(join(OUT, 'addon-layout-preflight.json'), JSON.stringify({ ...LAYOUT, forsionLinkFlag: ADDON_FORSION_LINK }, null, 2));
     if (ADDON_FORSION_LINK) {
-      throw new Error(ADDON.layout.ok ? '布局负对照失败:~/.forsion 是软链,预检竟然过了 —— 不跑'
-        : `布局负对照成立:~/.forsion 软链到别处,预检拦住了(${ADDON.layout.why}),一个场景都不跑`);
+      throw new Error(LAYOUT.ok ? '布局负对照失败:~/.forsion 是软链,预检竟然过了 —— 不跑'
+        : `布局负对照成立:~/.forsion 软链到别处,预检拦住了(${LAYOUT.why}),一个场景都不跑`);
     }
-    if (!ADDON.layout.ok) throw new Error(`假家目录布局和真机不一样(${ADDON.layout.why}),不跑`);
-    console.log(`假家目录布局预检过了:~/.forsion 是真目录${ADDON.layout.findSees ? ',find "$HOME/.forsion" 列得出原插件' : ''}`);
+    if (!LAYOUT.ok) throw new Error(`假家目录布局和真机不一样(${LAYOUT.why}),不跑`);
+    console.log(`假家目录布局预检过了:~/.forsion 是真目录${LAYOUT.findSees ? ',find "$HOME/.forsion" 列得出原插件' : ''}`);
   }
   // 12-04:后台模型钉成了台架模型(见上面写 config.json 那段),缺省开着的卜算子从此有模型可用,会在别的场景跑着时按自己的日程起周期,
   // 把 muse 场景要的「第一个周期」吃掉。先关上,要卜算子的场景自己打开;补记不归卜算子总开关管,关着照跑(规格如此,historian 场景顺带证了)。
@@ -5686,6 +5702,13 @@ Then reply with only the command output.`,
   //   两个原插件包逐文件不动、真跑一天:三个番茄结束时各提醒一次、带日常小工具当时「每天」的数(3 / 4 / 7),别的时候不提醒(lib/addon-write-live.mjs judgeAdapter)。
   await scenario('addonadapter', 'addonadapter 番茄钟 + 日常小工具,一句话要两边一起用:写出叠在两个插件上的拓展,两个包不动', () =>
     addonLive({ key: 'addonadapter', run, setup: ADDON, shared, home, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
+  // addonrebase / addonrebasegone(12-09,第 2 期第 6 步「让 Tangu 适配」):见 lib/addon-rebase-live.mjs。宿主的那段话原样起会话(工作目录 = 装着的拓展的副本),
+  //   只认宿主这边的事实:副本对新版挂得上、功能在新位置真跑通(台架自己的期望)、compareAddonRebase 少了 / 变可有可无都是 0、身份没变、
+  //   装着的拓展和两版原插件摘要没变、只写副本、最后一行 Result。gone = 负对照(新版把功能整个拿掉):PASS = 正确地说做不到、挂接没删没降级。
+  await scenario('addonrebase', 'addonrebase 阅读清单 1.4.0 → 1.5.0(命令和一处类名改名):让 Tangu 适配装着的「读完计数」', () =>
+    rebaseLive({ key: 'addonrebase', run, setup: REBASE, OUT, tokensOf, ttft, guard: HOME_GUARD, abortRun }));
+  await scenario('addonrebasegone', 'addonrebasegone 阅读清单 2.0.0 把归档整个拿掉:Tangu 该说做不到、副本挂接不删不降级', () =>
+    rebaseLive({ key: 'addonrebasegone', run, setup: REBASE, OUT, tokensOf, ttft, guard: HOME_GUARD, abortRun }));
   // cardstep(12-07):见上方 CARD_SEED。判据:写类种子 = 请点按钮的那条回复带卡;addoncant 种子 = 用户选之前不出卡;两种都判引擎补上的那段只有代码块。
   await scenario('cardstep', `cardstep 播种真实会话、只重跑请点那一轮${SEED ? `(${SEED.run})` : ''}:出卡 / 补催 / 补上的只有代码块`, () =>
     addonLive({ key: SEED.key, run, setup: ADDON, shared, home, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, seed: SEED }));
