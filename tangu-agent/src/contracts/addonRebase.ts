@@ -155,13 +155,19 @@ export function compareAddonRebase(installed: AddonRebaseSide, copy: AddonRebase
 }
 
 /** extends 规整成 [{ id, minVersion? }](对象或一 / 两项的数组;别的形状 = []) */
+/** 最低版本的写法:与载入器同一条(desktop/shared/amadeus/ipc.ts 的 sanitizeExtends;desktop 的 rebase.test 对着它比)。
+ *  不合这个写法的,载入器当没写 —— 这里也当没写,不然写个 `2.invalid` 就把最低版本「升」没了。 */
+export const ADDON_MIN_VERSION_RE = /^v?\d+(\.\d+){0,3}(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/
+
+/** extends 里每一项的 id 和**生效的**最低版本(按载入器的读法:去首尾空白、截 32 字、合写法才算)。 */
 export function extendsEntries(m: Record<string, unknown> | null | undefined): { id: string; minVersion?: string }[] {
   const raw = m?.extends
   const list = Array.isArray(raw) ? raw : raw && typeof raw === 'object' ? [raw] : []
   return list.flatMap((x) => {
     const o = x && typeof x === 'object' ? (x as Record<string, unknown>) : null
     if (!o || typeof o.id !== 'string') return []
-    return [{ id: o.id, ...(typeof o.minVersion === 'string' ? { minVersion: o.minVersion } : {}) }]
+    const mv = typeof o.minVersion === 'string' && o.minVersion.trim() ? o.minVersion.trim().slice(0, 32) : undefined
+    return [{ id: o.id.trim(), ...(mv && ADDON_MIN_VERSION_RE.test(mv) ? { minVersion: mv } : {}) }]
   })
 }
 

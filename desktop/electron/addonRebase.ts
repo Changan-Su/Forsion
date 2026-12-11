@@ -23,7 +23,7 @@
  *    `addonStoreOrigin(addonId)` 和「本机适配过」标记用:标记只在当前文件夹就是换上的那份(摘要相同)时亮,回到原样 / 被商店新版换掉就没了;算不出来 = 保留。
  */
 import { randomBytes } from 'node:crypto'
-import { cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import {
   addonRebaseIdentity, compareAddonRebase, extendsEntries, samplesChangedCount,
@@ -111,6 +111,8 @@ export interface RebaseJob {
   inbox: string[]
   /** 最近一封信说的是哪一种结局(渲染层据此不重复发:'approval' / 'ready' / 'failed' / 'interrupted' / 'void' / 'restored')。 */
   noticed?: string
+  /** 重启前已核过 / 在核:会话早结束了,渲染层直接请重核(不看会话、不算超时)。 */
+  reverify?: true
   /** 换上 / 换回做到一半的记号(第一次动用户的文件之前落盘,做完清掉)。进程中途没了:下次载入先收拾(load → recover),
    *  收拾完之前不许「不要」、不许清留底。 */
   txn?: { op: 'swap' | 'restore'; at: number }
@@ -247,7 +249,8 @@ export function createAddonRebase(o: AddonRebaseDeps) {
     // 上次退出时还在核对的:核对是这里做的,进程没了就没核完 → 交还渲染层重新核(当成会话已结束)。
     // 「核过了」也不跨重启算数:job.json 和副本挨着放,重启后重新核一遍再给「换上」(会话已结束,渲染层看到就会请核)。
     // 别的「在跑」由渲染层看会话决定(引擎可能自动续跑)
-    for (const j of jobs.values()) if (j.phase === 'verifying' || j.phase === 'ready') { j.phase = 'running'; delete j.verify; await save(j).catch(() => {}) }
+    // reverify:会话早结束了,渲染层见到就直接请核,不再看会话、也不按开始时间算超时
+    for (const j of jobs.values()) if (j.phase === 'verifying' || j.phase === 'ready') { j.phase = 'running'; j.reverify = true; delete j.verify; await save(j).catch(() => {}) }
     await prune().catch(() => {})
   }
 
@@ -368,6 +371,8 @@ export function createAddonRebase(o: AddonRebaseDeps) {
       if (!(await o.sandbox.wipe(pkgId))) return { check: null, error: 'the sandbox folder could not be cleared' }
       try {
         const stage = join(sandboxPaths(o.forsionHome(), pkgId, 'samples').root, 'pkg')
+        // 上一份留下的不能混进来(装着的那份有文件 assets、副本里是文件夹 assets/ 时会撞)
+        await rm(join(stage, pkgId), { recursive: true, force: true })
         await copyTreeStrict(dir, join(stage, pkgId), j.source.kind === 'dev' ? REBASE_DEV_SKIP : [])
         // 沙箱里跑的就是这一份:摘要带回去,和核对时记下的比(排队那几十秒里副本又被改过 = 核的不是记下的那份)
         const staged = await (j.source.kind === 'dev' ? projectTreeDigest(join(stage, pkgId), [...REBASE_DEV_SKIP]) : addonFolderDigest(join(stage, pkgId)))
@@ -426,6 +431,7 @@ export function createAddonRebase(o: AddonRebaseDeps) {
     return serial(jobId, async () => {
       if (!['running', 'waiting-approval', 'verifying', 'failed', 'interrupted'].includes(j.phase)) return j
       j.phase = 'verifying'
+      delete j.reverify
       await save(j)
       const t = await touched(j)
       if (t.length) {
@@ -492,6 +498,16 @@ export function createAddonRebase(o: AddonRebaseDeps) {
     if (!a || !b) throw new RebaseError('files', 'the files could not be listed')
     const want = new Map(a.map((f) => [f.path, f.bytes]))
     for (const f of b) if (!want.has(f.path)) await rm(join(to, ...f.path.split('/')), { force: true })
+    // 目标里没有的文件夹(删空了的)也拿掉,深的先:文件夹换成同名文件、只改大小写的文件夹名(大小写不敏感的盘上
+    // 不拿掉就还是旧的写法)都靠这一步。里面还有跳过的东西(.git、node_modules)就不空,rmdir 失败照旧留着
+    const parentsOf = (list: Iterable<string>): Set<string> => {
+      const out = new Set<string>()
+      for (const p of list) { const parts = p.split('/'); for (let i = 1; i < parts.length; i++) out.add(parts.slice(0, i).join('/')) }
+      return out
+    }
+    const keepDirs = parentsOf(want.keys())
+    const gone = [...parentsOf(b.map((f) => f.path))].filter((d) => !keepDirs.has(d)).sort((x, y) => y.split('/').length - x.split('/').length)
+    for (const d of gone) await rmdir(join(to, ...d.split('/'))).catch(() => {})
     for (const [p, bytes] of want) {
       const out = join(to, ...p.split('/'))
       await mkdir(dirname(out), { recursive: true })
@@ -534,6 +550,20 @@ export function createAddonRebase(o: AddonRebaseDeps) {
 
   const devDigest = (dir: string): Promise<string | undefined> => projectTreeDigest(dir, [...REBASE_DEV_SKIP])
 
+  /** 收拾时的落点核对(同 sourceStillValid,但装着的那份此刻可以不在:换到一半它正挪在留底里)。 */
+  async function destinationValid(j: RebaseJob): Promise<boolean> {
+    if (j.source.kind === 'dev') {
+      const root = await o.devRootOf(j.addon.id).catch(() => null)
+      return !!root && root === j.source.dir
+    }
+    const folder = j.source.folder ?? ''
+    if (!SAFE_FOLDER(folder) || (j.source.kind === 'market') !== /^market-/.test(folder)) return false
+    const pr = await realpath(join(o.forsionHome(), 'plugins')).catch(() => null)
+    if (!pr || j.source.dir !== join(pr, folder)) return false
+    const st = await lstat(j.source.dir).catch(() => null)
+    return !st || st.isDirectory()
+  }
+
   /** 换上 / 换回做到一半进程没了(load 时调;也在「不要」前调):把装着的那份收拾回一个完整的状态。
    *  整目录换:原位没了 → 从 backup(换上中断)/ swapped-out(换回中断)挪回去。开发副本:原位既不是副本也不是原样 → 用留底写回原样。 */
   async function recover(j: RebaseJob): Promise<void> {
@@ -541,13 +571,21 @@ export function createAddonRebase(o: AddonRebaseDeps) {
     if (!t) return
     const backup = join(jobDir(j.id), 'backup')
     const out = join(jobDir(j.id), 'swapped-out')
+    // 往哪儿写先核:开发副本 = 这个拓展此刻的开发目录;装着的 = plugins/<文件夹>(此刻可能正挪在留底里、不在);对不上就一个字节不动、记号留着
+    if (!(await destinationValid(j))) { o.log(`[addon-rebase] job ${j.id}: recovery skipped: the add-on's place no longer matches the job`); return }
     if (j.source.kind === 'dev') {
       const cur = await devDigest(j.source.dir)
       if (cur !== j.verify?.copyDigest && cur !== j.installedDigest && (await devDigest(backup)) === j.installedDigest) await applyFiles(backup, j.source.dir, REBASE_DEV_SKIP)
     } else if (!(await exists(j.source.dir))) {
       const from = t.op === 'swap' ? backup : out
-      if (await exists(from)) await rename(from, j.source.dir)
+      // 挪回去的那份也先核:换上途中断的 = 开始时装着的那份;换回途中断的 = 换上的副本。残了就不拿它当「装着的」
+      const expect = t.op === 'swap' ? j.installedDigest : j.verify?.copyDigest
+      if (await exists(from)) {
+        if ((await addonFolderDigest(from)) !== expect) { o.log(`[addon-rebase] job ${j.id}: recovery skipped: the folder to move back is incomplete`); return }
+        await rename(from, j.source.dir)
+      }
     }
+    if (j.source.kind !== 'dev' && !(await exists(j.source.dir))) { o.log(`[addon-rebase] job ${j.id}: recovery left the add-on missing; keeping the journal`); return }
     const now = await installedDigestOf(j.source.kind, j.source.dir)
     if (t.op === 'swap') {
       if (now === j.verify?.copyDigest && now !== j.installedDigest) { j.phase = 'swapped'; j.swap = { at: t.at, ...(j.source.kind === 'market' ? { storeOrigin: { version: j.addon.version, digest: j.installedDigest } } : {}) } }
@@ -600,7 +638,11 @@ export function createAddonRebase(o: AddonRebaseDeps) {
           if ((await devDigest(backup)) !== j.installedDigest) throw new RebaseError('changed', 'the project changed just now; nothing was replaced')
           j.txn = { op: 'swap', at: now() }
           await save(j)
-          try { await applyFiles(stage, j.source.dir, REBASE_DEV_SKIP) } catch (e) { await applyFiles(backup, j.source.dir, REBASE_DEV_SKIP).catch(() => {}); throw e } finally { await rm(stage, { recursive: true, force: true }) }
+          try {
+            await applyFiles(stage, j.source.dir, REBASE_DEV_SKIP)
+            // 写完再核一遍:没落成核过的那一份(半新半旧)就当没换成,用留底写回去
+            if ((await devDigest(j.source.dir)) !== j.verify.copyDigest) throw new RebaseError('apply', 'the project did not end up matching the checked copy')
+          } catch (e) { await applyFiles(backup, j.source.dir, REBASE_DEV_SKIP).catch(() => {}); throw e } finally { await rm(stage, { recursive: true, force: true }) }
         } else {
           j.txn = { op: 'swap', at: now() }
           await save(j)
@@ -641,8 +683,10 @@ export function createAddonRebase(o: AddonRebaseDeps) {
       try {
         j.txn = { op: 'restore', at: now() }
         await save(j)
-        if (j.source.kind === 'dev') await applyFiles(backup, j.source.dir, REBASE_DEV_SKIP)
-        else await replaceDir(j.source.dir, backup, out, j.installedDigest, j.verify.copyDigest)
+        if (j.source.kind === 'dev') {
+          await applyFiles(backup, j.source.dir, REBASE_DEV_SKIP)
+          if ((await devDigest(j.source.dir)) !== j.installedDigest) throw new RebaseError('apply', 'the project did not end up matching the copy kept before the swap')
+        } else await replaceDir(j.source.dir, backup, out, j.installedDigest, j.verify.copyDigest)
       } catch (e) {
         await recover(j).catch(() => {})
         return { ok: false, code: e instanceof RebaseError ? e.code : 'io', error: msgOf(e), job: j }

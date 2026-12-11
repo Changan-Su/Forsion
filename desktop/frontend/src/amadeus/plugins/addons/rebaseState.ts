@@ -40,6 +40,7 @@ export interface RebaseJobView {
   swap?: { at: number; storeOrigin?: { version: string; digest: string }; backupPruned?: boolean }
   inbox: string[]
   noticed?: string
+  reverify?: boolean
 }
 
 export interface RebaseSwappedInfo {

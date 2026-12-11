@@ -519,6 +519,10 @@ function end(pluginId: string): { newLogs: Array<{ level: string; text: string }
 /** 「让 Tangu 适配」的宿主核对(第 2 期第 6 步,主进程 addonRebase.ts 经子进程 op 'addonCheck' 调):被测的拓展每条挂接的有效状态。
  *  界面锚点要等视图画出来才知道 —— 点名的视图逐个打开、等画面落定,界面锚点取**它的视图开着时**看到的状态
  *  (关掉之后宿主按历史算,新沙箱没有历史);别的挂接取最后一次。原插件按包名报(和装着的那份比)。 */
+let addonCheckSettleMs = 10_000
+/** 只给测试用:宿主核对等 setup 落定的上限。 */
+export function setAddonCheckSettleMsForTest(ms: number | null): void { addonCheckSettleMs = ms ?? 10_000 }
+
 async function addonCheck(pluginId: string, views: readonly string[]): Promise<{ state: string; setupError: string | null; hooks: { kind: string; base: string; target: string; selector?: string; optional: boolean; status: string }[]; views: string[] }> {
   const snapshot = () => {
     const s = usePluginStore.getState()
@@ -529,7 +533,9 @@ async function addonCheck(pluginId: string, views: readonly string[]): Promise<{
   // 不等的话挂接表里还是登记时的缺省 'ok' —— 一份没改的副本也会被读成「都对上了」(冒烟 RB 的负对照钉这一条)。
   const owners = [pluginId, ...baseIdsOf(pluginId).filter((b) => b !== pluginId)]
   const ready = (): boolean => { const s = usePluginStore.getState(); return owners.every((o) => pluginSetupSettled(o) || !!s.lastSetupError[o] || !s.activeIds.includes(o)) }
-  for (let i = 0; i < 40 && !ready(); i++) await new Promise((r) => setTimeout(r, 150))
+  for (const end = Date.now() + addonCheckSettleMs; Date.now() < end && !ready();) await new Promise((r) => setTimeout(r, 150))
+  // 10 秒还没落定:不往下读(挂接可能还没登记,读到的是缺省),直接算没过 —— 宿主核对据此判「setup 没跑完」(Codex 交付前评审)
+  const pending = !ready()
   runAddonCheckup()
   await settle()
   for (let i = 0; i < 12 && snapshot().some((h) => h.status === 'waiting'); i++) { await new Promise((r) => setTimeout(r, 500)); runAddonCheckup() }
@@ -547,7 +553,7 @@ async function addonCheck(pluginId: string, views: readonly string[]): Promise<{
   const st = p?.extends?.length ? addonStatus(p) : null
   return {
     state: st ? st.state : 'not-addon',
-    setupError: s.lastSetupError[pluginId] || st?.setupError || null,
+    setupError: s.lastSetupError[pluginId] || st?.setupError || (pending ? 'setup did not finish within 10 seconds' : null),
     hooks: snapshot().map(({ id, ...h }) => ({ ...h, status: seen.get(id) ?? h.status })),
     views: opened,
   }
@@ -706,7 +712,7 @@ export function installSandboxHook(): void {
     // 条目随 Space 注册 / 插件 Space 装卸而变,每变一次对一遍;pureRibbon 自己的增删会再触发一次,那一次什么也不改
     useRibbonStore.subscribe((st, prev) => { if (st.items !== prev.items) pureRibbon(pid) })
   }
-  ;(window as unknown as { __forsionSandbox: unknown }).__forsionSandbox = {
+  publishSandboxHook({
     status: () => status(pid),
     command: (id: string, args: unknown, allowPending?: boolean, settleMs?: number) => command(pid, id, args, allowPending === true, typeof settleMs === 'number' && settleMs > 0 ? settleMs : 0),
     openView: (view?: string) => openView(pid, view),
@@ -755,5 +761,17 @@ export function installSandboxHook(): void {
       pureRibbon(pid)
       window.tangu?.sandbox?.changed()
     },
-  }
+  })
+}
+
+let sandboxHook: object | null = null
+/** 主进程调的那个入口挂到 window 上,但插件改不了它:对象冻住,window 上的属性只读、不可重定义(读的是模块里这一份)。
+ *  插件和宿主同一个 JS 世界(new Function),不这样的话,宿主自动核对的那份插件(让 Tangu 适配的副本、样例)在 setup 里
+ *  一句 `window.__forsionSandbox.addonCheck = …` 就能替宿主报「都对上了」。同一个世界里别的篡改(改内置原型等)防不住,算已知局限。
+ *  同一扇窗再装一次(测试里)只换模块里的那一份。 */
+function publishSandboxHook(hook: object): void {
+  sandboxHook = Object.freeze(hook)
+  const d = Object.getOwnPropertyDescriptor(window, '__forsionSandbox')
+  if (d && !d.configurable) return
+  Object.defineProperty(window, '__forsionSandbox', { get: () => sandboxHook, set: () => {}, enumerable: false, configurable: false })
 }

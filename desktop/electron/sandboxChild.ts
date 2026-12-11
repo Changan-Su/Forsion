@@ -631,7 +631,7 @@ export function startSandboxChild(self: SandboxSelf, opts: {
       case 'addonCheck': {
         if (!samplesMode) return { error: 'unknown op' }
         const views = Array.isArray(args.views) ? (args.views as unknown[]).filter((v): v is string => typeof v === 'string').slice(0, 8) : []
-        const v = await hook(`addonCheck(${JSON.stringify(views)})`, 15_000 + views.length * 5_000)
+        const v = await hook(`addonCheck(${JSON.stringify(views)})`, 30_000 + views.length * 5_000) // 等 setup 落定最多 10 秒 + 体检 + 等登记
         return { check: v ?? null }
       }
       case 'screenshot': {

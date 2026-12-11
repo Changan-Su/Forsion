@@ -45,6 +45,9 @@ let started = false
 const seenRunning = new Set<string>()
 const finishing = new Set<string>()
 const notifying = new Set<string>()
+/** 信没发出去的作业 → 第几次、下次什么时候再试(引擎一时没连上;试满了才算说过,免得云端收件箱一直重试)。 */
+const postRetry = new Map<string, { n: number; next: number }>()
+const POST_RETRY_MAX = 5
 /** 正在换上(含换上后的再体检)的作业 → 那一趟;「退回适配前」等它落定再动,免得两边同时换回。 */
 const swapping = new Map<string, Promise<unknown>>()
 let pollTimer: ReturnType<typeof setInterval> | null = null
@@ -71,7 +74,7 @@ export function startAddonRebase(): void {
       .map((j) => `${j.id}:${s.runningBySession[j.sessionId!] ?? ''}:${(s.messagesBySession[j.sessionId!] ?? []).length}:${lastAssistant(s.messagesBySession[j.sessionId!])?.status ?? ''}:${pendingTool(s.messagesBySession[j.sessionId!]) ?? ''}`).join('|')
     if (sig !== lastSig) { lastSig = sig; watchLive() }
   })
-  pollTimer = setInterval(() => { void pollDetached() }, POLL_MS)
+  pollTimer = setInterval(() => { void pollDetached(); void notifyAll() }, POLL_MS) // 信没发出去的也在这里按时再试
   // 第一轮稍后做:引擎可能还在连
   setTimeout(() => { void pollDetached(); void notifyAll() }, 3000)
 }
@@ -130,6 +133,13 @@ function modelId(): string | null {
   return activeChatModelId({ ...s, activeSession }) || null
 }
 
+/** 适配会话的起步配置:本机执行、工作目录 = 副本;审批档沿用用户的缺省,但**最多到「替我批准」**(auto-edit)——
+ *  后台没人看着,full-auto / 自定义档会放过副本外的写(改到装着的那份、原插件、开发副本的源码),「换上」之前就动了。只读档更严,照旧。 */
+export function addonRebaseSessionConfig(dc: Parameters<typeof stickyDefaults>[0], copyDir: string): ReturnType<typeof stickyDefaults> & { execMode: 'host'; cwd: string } {
+  const sticky = stickyDefaults(dc, true)
+  return { ...sticky, approvalMode: sticky.approvalMode === 'readonly' ? 'readonly' : 'auto-edit', execMode: 'host', cwd: copyDir }
+}
+
 async function startJob(addonId: string): Promise<void> {
   const b = rebaseBridge()
   if (!b) return
@@ -167,7 +177,7 @@ async function startJob(addonId: string): Promise<void> {
   })
   try {
     const app = useApp.getState()
-    const config = { ...stickyDefaults(app.desktopConfig, true), execMode: 'host' as const, cwd: job.copyDir }
+    const config = addonRebaseSessionConfig(app.desktopConfig, job.copyDir)
     const session = await createSession(homeTarget(), {
       title: translate('addonRebase.sessionTitle', { name: a.name }), model_id: model, projectless: true, agent_config: config,
     })
@@ -217,6 +227,13 @@ function watchLive(): void {
 async function step(j: RebaseJobView, msgs: readonly Msg[] | undefined, running: boolean, detached = false): Promise<void> {
   const b = rebaseBridge()
   if (!b) return
+  // 重启前已经核过 / 在核:会话早结束了,直接重核(不算超时、不再看会话)
+  if (j.reverify) {
+    if (finishing.has(j.id)) return
+    finishing.add(j.id)
+    try { await verifyJob(j) } finally { finishing.delete(j.id) }
+    return
+  }
   if (Date.now() - j.createdAt > ADDON_REBASE_TIMEOUT_MS) {
     if (finishing.has(j.id)) return
     finishing.add(j.id)
@@ -263,6 +280,7 @@ async function pollDetached(): Promise<void> {
   const s = useApp.getState()
   for (const j of useAddonRebase.getState().jobs) {
     if (!REBASE_ACTIVE.includes(j.phase) || j.phase === 'verifying') continue
+    if (j.reverify) { await step(j, undefined, false, true); continue }
     if (!j.sessionId) {
       // 建会话之前就断了(主窗关了 / 崩了):过了一分钟还没有会话 = 被打断
       if (Date.now() - j.createdAt > 60_000) await rebaseBridge()?.report(j.id, { phase: 'interrupted' })
@@ -337,13 +355,22 @@ async function notifyAll(): Promise<void> {
   for (const j of useAddonRebase.getState().jobs) {
     const kind = rebaseNoticeKind(j)
     if (!kind || j.noticed === kind || notifying.has(j.id)) continue
+    const retry = postRetry.get(`${j.id}:${kind}`)
+    if (retry && Date.now() < retry.next) continue
     notifying.add(j.id)
     try {
       const msg = rebaseNotice(j, kind)
       const r = await postInboxMessage(homeTarget(), { title: msg.title, body: msg.body, sender_id: SENDER }).catch(() => ({ ok: false, id: '' }))
-      // 发不出去(云端收件箱 / 引擎没连上):弹一句,记下说过了(不然每次列表一变就再试一遍)
-      if (!r.ok || !r.id) toast(`${msg.title} — ${msg.body}`, kind !== 'ready' && kind !== 'approval')
-      await b.report(j.id, { noticed: kind, ...(r.ok && r.id ? { inbox: r.id } : {}) })
+      if (r.ok && r.id) {
+        postRetry.delete(`${j.id}:${kind}`)
+        await b.report(j.id, { noticed: kind, inbox: r.id })
+        continue
+      }
+      // 发不出去(引擎一时没连上 / 云端收件箱):第一次弹一句,之后按 1 / 2 / 4 / 8 分钟再试;试满了才记成说过了
+      const n = (retry?.n ?? 0) + 1
+      if (n === 1) toast(`${msg.title} — ${msg.body}`, kind !== 'ready' && kind !== 'approval')
+      if (n >= POST_RETRY_MAX) { postRetry.delete(`${j.id}:${kind}`); await b.report(j.id, { noticed: kind }) }
+      else postRetry.set(`${j.id}:${kind}`, { n, next: Date.now() + 60_000 * 2 ** (n - 1) })
     } finally { notifying.delete(j.id) }
   }
 }
@@ -494,7 +521,7 @@ function mountCard(el: HTMLElement, msg: { id: string }): () => void {
 /** 只给测试用。 */
 export function resetAddonRebaseForTest(): void {
   started = false
-  seenRunning.clear(); finishing.clear(); notifying.clear(); swapping.clear()
+  seenRunning.clear(); finishing.clear(); notifying.clear(); swapping.clear(); postRetry.clear()
   if (pollTimer) clearInterval(pollTimer)
   pollTimer = null
 }
