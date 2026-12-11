@@ -25,18 +25,20 @@ $utf8 = New-Object System.Text.UTF8Encoding $false
 [Console]::OutputEncoding = $utf8
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName UIAutomationClient
-Add-Type -ReferencedAssemblies System.Drawing,System -TypeDefinition @"
+Add-Type -TypeDefinition @"
 using System;
-using System.Drawing;
+using System.IO;
 using System.Runtime.InteropServices;
 public static class ForsionDictation {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
-  [DllImport("user32.dll", SetLastError = true)] private static extern bool OpenClipboard(IntPtr owner);
+  [DllImport("user32.dll")] private static extern bool OpenClipboard(IntPtr owner);
   [DllImport("user32.dll")] private static extern bool CloseClipboard();
-  [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr GetClipboardData(uint format);
-  [DllImport("gdi32.dll")] private static extern uint GetObjectType(IntPtr handle);
+  [DllImport("user32.dll")] private static extern IntPtr GetClipboardData(uint format);
+  [DllImport("kernel32.dll")] private static extern UIntPtr GlobalSize(IntPtr memory);
+  [DllImport("kernel32.dll")] private static extern IntPtr GlobalLock(IntPtr memory);
+  [DllImport("kernel32.dll")] private static extern bool GlobalUnlock(IntPtr memory);
   [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
   [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
@@ -50,18 +52,21 @@ public static class ForsionDictation {
   [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO p);
   public static uint IdleMs() { var i = new LASTINPUTINFO(); i.cbSize = (uint)Marshal.SizeOf(i); GetLastInputInfo(ref i); return unchecked((uint)Environment.TickCount - i.dwTime); }
   public static bool ModifiersDown() { foreach (int k in new int[] { 0x10, 0x11, 0x12, 0x5B, 0x5C }) { if ((GetAsyncKeyState(k) & 0x8000) != 0) return true; } return false; }
-  public static Bitmap ReadClipboardBitmap() {
-    const uint bitmapFormat = 2;
-    if (!OpenClipboard(IntPtr.Zero)) {
-      Console.Error.WriteLine("QA-BITMAP open failed " + Marshal.GetLastWin32Error());
-      return null;
-    }
+  public static MemoryStream ReadClipboardDib() {
+    const uint dibFormat = 8, maxBytes = 128 * 1024 * 1024;
+    if (!OpenClipboard(IntPtr.Zero)) return null;
     try {
-      var handle = GetClipboardData(bitmapFormat);
-      Console.Error.WriteLine("QA-BITMAP handle " + handle.ToInt64() + " error " + Marshal.GetLastWin32Error() + " type " + GetObjectType(handle));
-      // GDI+ copies the pixels. The borrowed HBITMAP stays owned by the
-      // clipboard and is only used while the clipboard is open.
-      return handle == IntPtr.Zero ? null : Image.FromHbitmap(handle);
+      var memory = GetClipboardData(dibFormat);
+      if (memory == IntPtr.Zero) return null;
+      var size = GlobalSize(memory).ToUInt64();
+      if (size == 0 || size > maxBytes) return null;
+      var address = GlobalLock(memory);
+      if (address == IntPtr.Zero) return null;
+      try {
+        var bytes = new byte[(int)size];
+        Marshal.Copy(address, bytes, 0, bytes.Length);
+        return new MemoryStream(bytes, false);
+      } finally { GlobalUnlock(memory); }
     } finally { CloseClipboard(); }
   }
   private static int Integrity(IntPtr process) {
@@ -167,12 +172,16 @@ function Invoke-Insert($req) {
   if ($null -ne $old) { $formats = @($old.GetFormats($false)) }
   foreach ($fmt in $formats) {
     $d = $null
+    $restoreFormat = $fmt
     try { $d = $old.GetData($fmt, $false) } catch {}
     if ($null -eq $d -and $fmt -eq [System.Windows.Forms.DataFormats]::Bitmap) {
-      try { $d = [ForsionDictation]::ReadClipboardBitmap() } catch { [Console]::Error.WriteLine("QA-BITMAP read: $($_.Exception.Message)") }
+      # The source HBITMAP can be unusable across processes. Preserve Windows'
+      # device-independent bytes instead; it supplies CF_BITMAP on demand.
+      try { $d = [ForsionDictation]::ReadClipboardDib() } catch {}
+      $restoreFormat = [System.Windows.Forms.DataFormats]::Dib
     }
     if ($null -eq $d) { return @{ outcome = 'paste-failed'; detail = 'clipboard not fully readable' } }
-    $snap.SetData($fmt, $false, $d)
+    $snap.SetData($restoreFormat, $false, $d)
   }
   if ((Seq) -ne $before) { return @{ outcome = 'paste-failed'; detail = 'clipboard changed' } }
   if (Test-Late $req) { return @{ outcome = 'paste-failed'; detail = 'deadline' } }
