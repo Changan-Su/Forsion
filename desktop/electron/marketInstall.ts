@@ -181,29 +181,39 @@ export interface StoreAddonRebase {
 }
 
 /**
+ * 手动安装交给 writeStorePlugin 的 keepBefore:incoming = writeStorePlugin 拿来比过的包内清单版本(给了就用它,和比的是同一个);
+ * 没给(没比过:开关关着 / 不是拓展)= 照以前用商店目录里的版本。
+ */
+export function storeKeepBefore<R>(keep: (type: string, slug: string, incoming: string | null | undefined, replace: boolean) => Promise<R>, type: string, slug: string, listed: string | null | undefined) {
+  return (replace: boolean, incoming?: string): Promise<R> => keep(type, slug, incoming === undefined ? listed : incoming, replace)
+}
+
+/**
  * 商店装 Forsion 插件写目录这一步(插件拓展,商店那一侧第 1 件,2026-12-11)。调用方拿着这个文件夹的锁
  * (和「让 Tangu 适配」的换上 / 换回排同一个队,addonRebase.ts folderLock)。
  * rebase 不给(插件拓展关着 / 没有那一面)、来的包或装着的不是拓展、这个文件夹没换上过(作业记录读得全、一条都没有)
  * → 和以前一字不差:keepBefore(false) 把装着的那一版留进版本库,再原地解压。
  * 有换上过的作业(或记录读不全 = 不知道,宁可多留一份底):
- *  - 同版本(重新安装;装着的读不出版本也算)→ 装着的那份进留底槽、整目录换成商店的包(storeReinstall),「退回重装前」放回;
- *    记录读不全、而这个文件夹 / 包本来就走不了留底(不是 market- 文件夹、认不准摘要)→ 照以前原地解压,不因读不全挡住重装;
+ *  - 同版本(重新安装;装着的读不出版本、或版本号比不了也算 = 不知道)→ 装着的那份进留底槽、整目录换成商店的包(storeReinstall),「退回重装前」放回;
+ *    记录读不全、而这个文件夹 / 包本来就走不了留底(不是 market- 文件夹、认不准摘要)或换到一半挪回了原样 → 照以前原地解压,不因读不全挡住重装;
+ *    留底槽写不进('slot')不回落:报错、目录不动;
  *  - 不同版本(手动更新)→ 照常原地解压,装着的那份进旧版;它此刻正是换上的副本('adapted')时,版本库里同版本号已有的那份换成它
  *    (本机适配的进旧版;不是副本时不换,别拿商店原版盖掉版本库里留着的适配那份)。
  * records = 渲染层此刻的本机记录原文(调用方已按这个拓展筛过),只跟着留底走。
+ * keepBefore 的第二个参数 = 比过的包内清单版本(只在比过时给;storeKeepBefore 据此判「同版本不留」,和这里比的是同一个)。
  */
 export async function writeStorePlugin(o: {
   buf: Buffer
   dest: string
   slug: string
-  keepBefore(replace: boolean): Promise<void>
+  keepBefore(replace: boolean, incoming?: string): Promise<unknown>
   rebase?: StoreAddonRebase | null
   records?: Record<string, string | null> | null
   isBuiltin(id: string): boolean
 }): Promise<{ files: number; kept?: { jobId: string; records: Record<string, string | null> | null; adapted: boolean } }> {
   const manifests = MARKET_MANIFEST['amadeus-plugin'] || []
-  const plain = async (replace: boolean): Promise<{ files: number }> => {
-    await o.keepBefore(replace)
+  const plain = async (replace: boolean, incoming?: string): Promise<{ files: number }> => {
+    await o.keepBefore(replace, incoming)
     return { files: await installMarketZip(o.buf, o.dest, manifests) }
   }
   if (!o.rebase) return plain(false)
@@ -218,9 +228,10 @@ export async function writeStorePlugin(o: {
   if (record === 'no') return plain(false)
   const version = normVer(incoming.version)
   const before = normVer(installed.version)
-  // 同版本按商店更新器的口径比(1.0 = 1.0.0),和 keepBeforeInstall 判「同版本不留」的那一处一致;比不了才按字面
+  // 同版本按商店更新器的口径比(1.0 = 1.0.0),和 keepBeforeInstall 判「同版本不留」的那一处一致;
+  // 比不了(如 1.0.0.1)= 不知道是不是同版本:和读不出版本一样走留底重装,不按字面判成不同版本后原地盖
   const cmp = version && before ? compareMarketVersions(version, before) : null
-  if (version && before && (cmp === null ? version !== before : cmp !== 0)) return plain(record === 'adapted')
+  if (version && before && cmp !== null && cmp !== 0) return plain(record === 'adapted', version)
   const addonId = effectivePluginId(o.slug, incoming.id)
   if (!addonId || o.isBuiltin(addonId)) throw new Error('install: builtin')
   if (typeof incoming.id !== 'string' || !version) throw new Error('install: invalid manifest')
@@ -233,9 +244,10 @@ export async function writeStorePlugin(o: {
       records: o.records ?? null,
     })
   } catch (e) {
-    // 'source' / 'digest' 在动目录之前报,'untouched' = 挪回去了、作业也撤了:只是「不知道」时别因此挡住重装
+    // 'source' / 'digest' 在动目录之前报,'untouched' = 换到一半挪回去了、作业也撤了:只是「不知道」时别因此挡住重装。
+    // 'slot'(留底槽写不进)不在这里:记录读不全往往和它同源,回落原地会把可能是适配的那份盖掉
     const code = (e as { code?: unknown })?.code
-    if (record === 'unknown' && (code === 'source' || code === 'digest' || code === 'untouched')) return plain(false)
+    if (record === 'unknown' && (code === 'source' || code === 'digest' || code === 'untouched')) return plain(false, version)
     throw e
   }
   return r.kept ? { files, kept: { jobId: r.jobId, records: r.records, adapted: r.adapted } } : { files }
