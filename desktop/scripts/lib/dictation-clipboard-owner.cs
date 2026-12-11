@@ -115,6 +115,7 @@ public sealed class DictationClipboardOwner : NativeWindow, IDisposable
         try
         {
             if (!EmptyClipboard()) throw new InvalidOperationException("EmptyClipboard failed.");
+            if (mode == "empty") return;
             if (!SetMemory(UnicodeText, Encoding.Unicode.GetBytes(Prior + "\0")))
                 throw new InvalidOperationException("Could not seed baseline Unicode text.");
             if (mode == "bitmap")

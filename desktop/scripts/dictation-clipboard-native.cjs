@@ -265,11 +265,12 @@ async function main() {
       return data
     }
 
-    await runCase('native HBITMAP survives Ctrl+V and clipboard restore', async () => {
+    await runCase('unreadable native HBITMAP leaves the original image and text intact', async () => {
       const data = await stage('bitmap', 'bitmap')
       assert.deepEqual({ type: data.before.type, pixels: data.before.pixels }, { type: 7, pixels: 'FFFF0000:FF00FF00' })
-      assert.equal(data.editor, transcript)
-      assert.deepEqual(data.result, { outcome: 'pasted', restored: true })
+      assert.equal(data.editor, '')
+      assert.deepEqual(data.result, { outcome: 'paste-failed', detail: 'clipboard not fully readable' })
+      assert.equal(data.after.sequence, data.before.sequence)
       assert.equal(data.after.type, 7)
       assert.equal(data.after.pixels, data.before.pixels)
       assert.equal(data.after.text, prior)
@@ -347,7 +348,7 @@ async function main() {
         const record = { mode: 'lock', seedSequence, target, before, result, after,
           lockedAt, unlockedAt, elapsed, started, diagnostic: lockDriver.getDiagnostics() }
         artifacts.push(record)
-        assert.equal(result.outcome, 'paste-failed')
+        assert.deepEqual(result, { outcome: 'paste-failed', detail: 'clipboard empty state unverified' })
         assert.equal(after.sequence, before.sequence)
         assert.equal(after.text, prior)
         const editorAfter = await editorStatus('read')
@@ -357,6 +358,14 @@ async function main() {
         await write('provider.unlock', 'clean up')
         lockDriver.close()
       }
+    })
+
+    await runCase('a verified empty native clipboard allows Ctrl+V and restores the empty clipboard', async () => {
+      const data = await stage('empty', 'empty', 15000, '')
+      assert.equal(data.editor, transcript)
+      assert.deepEqual(data.result, { outcome: 'pasted', restored: 'empty' })
+      assert.equal(data.after.text, '')
+      assert.equal(data.after.type, 0)
     })
   } finally {
     await write('clipboard-results.json', JSON.stringify({ artifacts, failures }, null, 2))
