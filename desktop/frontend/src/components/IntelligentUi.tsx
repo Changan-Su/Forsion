@@ -9,6 +9,7 @@ import { registerMessages, useI18n } from '../i18n'
 import { ChatWebLink } from './ChatWikiLink'
 import { ReadOnlyMarkdown } from './Markdown'
 import { deriveChecklist, emptyUIState, formatUIQuantity, inputValues, readUIState, stateVars, subscribeUIState, uiExpansionKey, uiStateKey, visible, writeUIState, type UIUserState } from './intelligentUiState'
+import { markUICardsSent, uiCardSignature, uiCardState, type UICardState } from './intelligentUiSnapshot'
 import './IntelligentUi.css'
 import { IntelligentAppCard } from './IntelligentAppCard'
 import { reducedMotion } from '@lcl/engine'
@@ -178,10 +179,19 @@ function reflow(root: HTMLElement | null, apply: () => void): void {
   }
 }
 
-/** A changed state value as one short line for the follow-up message: lists by count and first five items. */
-function brief(value: UIValue): string {
-  const one = (v: UIValue): string => { try { return uiText(v) } catch { return JSON.stringify(v).slice(0, 120) } }
-  return Array.isArray(value) ? `${value.length}: ${value.slice(0, 5).map(one).join(', ')}${value.length > 5 ? ', …' : ''}` : one(value)
+/** The card as the user left it, for the visible follow-up message: inputs, ticked and part-done items, changed state. */
+function cardStateLines(now: UICardState, t: (key: string, vars?: Record<string, string | number>) => string): string[] {
+  const lines = now.inputs.map(i => `${i.label}: ${i.value}`)
+  for (const c of now.checklists) {
+    const done = c.items.filter(i => i.done), part = c.items.filter(i => !i.done && i.remaining)
+    // Nothing ticked: the list is as the model wrote it.
+    if (!done.length && !part.length) continue
+    lines.push(`${c.title ? `${c.title} · ` : ''}${t('iui.progress', { done: done.length, total: c.items.length + (c.omitted || 0) })}`)
+    for (const i of done) lines.push(`☑ ${i.label}`)
+    for (const i of part) lines.push(`◐ ${i.label} (${t('iui.remaining', { quantity: i.remaining! })})`)
+  }
+  if (now.state.length) lines.push(`${t('iui.state')}:`, ...now.state.map(v => `${v.id}: ${v.value}`))
+  return lines
 }
 /** Folding key of a disclosure whose text is computed: new text starts folded again. */
 const contentKey = (text: string): string => { let h = 5381; for (let i = 0; i < text.length; i++) h = (h * 33 + text.charCodeAt(i)) | 0; return (h >>> 0).toString(36) }
@@ -336,9 +346,12 @@ export function NativeDocument({ doc, complete, live, stateKey, onAsk, head, rec
         : action.kind === 'set' ? <button type="button" key={action.id} disabled={live || (action.disabled !== undefined && (() => { const c = env.cell(action.disabled); return !c.ok || truthy(c.value) })())} onClick={() => runSteps(action.steps)}>{action.label}</button>
         // Same chip as the suggestions under an answer: it sends a visible user message.
         : <button type="button" key={action.id} className="t2-suggest-chip" disabled={!complete || !onAsk || live} title={t('iui.modelAction')} onClick={() => {
-          // Inputs as set, plus state the card's buttons changed; derived values stay out (the model computes its own).
-          const changed = (doc.state || []).filter(v => !sameValue(vars.get(v.id) ?? null, v.initial)).map(v => `${v.id}: ${brief(vars.get(v.id) ?? null)}`)
-          onAsk?.(`${action.prompt}\n\n${t('iui.current')} (${doc.title}):\n${doc.inputs.map(i => `${i.label}: ${i.kind === 'choice' ? i.options.find(o => o.id === values[i.id])?.label : values[i.id]}`).join('\n')}${changed.length ? `\n${t('iui.state')}:\n${changed.join('\n')}` : ''}`)
+          // Inputs as set, what is ticked, and state the card's buttons changed, in full (#1086 03a); derived values stay out
+          // (the model computes its own). The card counts as seen, so the next typed message does not send it again.
+          // Marked first: the send reads pending cards before it returns, and this card's state is already in the text.
+          const now = uiCardState(doc, state, locale === 'en' ? 'en' : 'zh', records)
+          if (stateKey) markUICardsSent([{ key: stateKey, signature: uiCardSignature(now) }])
+          onAsk?.(`${action.prompt}\n\n${t('iui.current')} (${doc.title}):\n${cardStateLines(now, t).join('\n')}`)
         }}><Zap size={13} />{action.label}</button>)}</div>
     }
   }
