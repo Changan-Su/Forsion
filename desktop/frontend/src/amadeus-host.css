@@ -42,10 +42,8 @@
 /* 顶栏(sticky, top:0)之上不留纸面空隙:top padding 归零,顶栏贴到纸卡最上沿、与正文同底色无缝(见 .amx-toolbar)。 */
 .amx-editor { padding: 0 0 40px; }
 /* 折叠正文缩短文档时的滚动余量；只在交互需要时由 callout.ts 设置。 */
-.am-app.amx-pane.amx-editor::after {
-  content: '';
-  display: block;
-  height: var(--amx-fold-scroll-buffer, 0px);
+.am-app.amx-pane.amx-editor > .amx-fold-scroll-buffer {
+  flex: none;
   pointer-events: none;
 }
 /* 独立 .db 数据库视图(AmadeusDbView):.amx-pane 已管高度/滚动,这里只给表格四周留白。 */

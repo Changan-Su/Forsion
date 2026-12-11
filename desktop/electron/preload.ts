@@ -660,6 +660,7 @@ const api = {
   transcribeAudioFile: (filePath: string, req?: { mime?: string; modelId?: string; backend?: 'local' | 'cloud'; language?: string; timestamps?: boolean }): Promise<string | { text: string; segments?: Array<{ start: number; end: number; text: string }> }> =>
     ipcRenderer.invoke('asr:transcribeFile', filePath, req),
   // 侧边拼接(App Dock,macOS):对话面板贴在别的 App 窗口旁边。open 任何窗口可调;其余只有面板窗口自己调得通。
+  appDockSupported: process.platform === 'darwin' || process.platform === 'win32',
   appDockOpen: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('appDock:open'),
   appDockReady: (): Promise<import('../shared/appDock').DockState> => ipcRenderer.invoke('appDock:ready'),
   appDockCandidates: (): Promise<{ windows: import('../shared/appDock').DockCandidate[]; error?: string }> => ipcRenderer.invoke('appDock:candidates'),
@@ -794,6 +795,8 @@ const api = {
       ipcRenderer.invoke('desktopWindow:prepare', req),
     setBounds: (id: string, rect: Partial<import('../shared/desktopWindow').DesktopRect>): void => ipcRenderer.send('desktopWindow:setBounds', id, rect),
     passThrough: (id: string, ignore: boolean): void => ipcRenderer.send('desktopWindow:passThrough', id, ignore),
+    captureCursor: (id: string, point: import('../shared/desktopWindow').DesktopPoint): Promise<boolean> =>
+      ipcRenderer.invoke('desktopWindow:captureCursor', id, point),
     released: (id: string): void => ipcRenderer.send('desktopWindow:released', id),
     close: (id: string): void => ipcRenderer.send('desktopWindow:close', id),
     closePlugin: (pluginId: string): void => ipcRenderer.send('desktopWindow:closePlugin', pluginId),
@@ -804,6 +807,11 @@ const api = {
       const listener = (_e: unknown, id: string): void => cb(id)
       ipcRenderer.on('desktopWindow:closed', listener)
       return () => ipcRenderer.removeListener('desktopWindow:closed', listener)
+    },
+    onCursor: (cb: (id: string, point: import('../shared/desktopWindow').DesktopPoint | null, observedAt: number) => void): (() => void) => {
+      const listener = (_e: unknown, id: string, point: import('../shared/desktopWindow').DesktopPoint | null, observedAt: number): void => cb(id, point, observedAt)
+      ipcRenderer.on('desktopWindow:cursor', listener)
+      return () => ipcRenderer.removeListener('desktopWindow:cursor', listener)
     },
     onScreensChanged: (cb: (screens: import('../shared/desktopWindow').DesktopScreen[], placed: Record<string, import('../shared/desktopWindow').DesktopRect>) => void): (() => void) => {
       const listener = (_e: unknown, screens: import('../shared/desktopWindow').DesktopScreen[], placed?: Record<string, import('../shared/desktopWindow').DesktopRect>): void => cb(screens, placed ?? {})
@@ -832,6 +840,12 @@ const api = {
     return () => ipcRenderer.removeListener('window:miniDockMotion', listener)
   },
   miniDockMotionDone: (id: number): void => ipcRenderer.send('window:miniDockMotionDone', id),
+  onMiniFreeResizeLayout: (cb: (layout: import('../shared/miniFreeResize').MiniFreeResizeLayout) => void): (() => void) => {
+    const listener = (_e: unknown, layout: import('../shared/miniFreeResize').MiniFreeResizeLayout): void => cb(layout)
+    ipcRenderer.on('window:miniFreeResizeLayout', listener)
+    return () => ipcRenderer.removeListener('window:miniFreeResizeLayout', listener)
+  },
+  miniFreeResizePainted: (id: number): void => ipcRenderer.send('window:miniFreeResizePainted', id),
   onComputerUseReturn: (cb: (sessionId: string) => void): (() => void) => {
     const listener = (_event: unknown, id: string) => cb(id)
     ipcRenderer.on('window:computerUseReturn', listener)
@@ -1042,6 +1056,10 @@ if (!cloudPresent().size) delete (api as Record<string, unknown>).cloudInvoke
 const hostRole = ipcRenderer.sendSync('host:role') as { machineOwner?: boolean; folderUnit?: boolean } | null
 if (hostRole?.machineOwner === false) delete (api as Record<string, unknown>).clipExtension
 if (hostRole?.folderUnit === true) delete (api as Record<string, unknown>).computerHistory
+if (process.platform === 'win32' && hostRole?.folderUnit === true && api.localUnits) {
+  const localUnits: LocalUnitsApi = api.localUnits
+  localUnits.setTaskbarIcon = (glyph, png) => ipcRenderer.invoke('localUnits:setTaskbarIcon', glyph, png)
+}
 
 // 插件沙箱(electron/pluginSandbox.ts / sandboxChild.ts):用户那份 Forsion 拿控制面 pluginSandbox;沙箱那份拿 sandbox(自身信息 +
 // 沙箱条按钮)。两者互斥:沙箱里不能再起沙箱。主进程两种身份都答 pluginSandbox:self(普通实例答 null),同步问一次就分得清。

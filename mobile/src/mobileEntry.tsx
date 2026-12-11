@@ -4,6 +4,8 @@
  * 在移动端 M0 自然不注册),但渲染 MobileRoot(单列 MobileShell)而非 desktop 的 Dockview Root。
  */
 import '@/styles/layers.css' // 层序:必须是第一份 CSS(forsion-guard 最先声明,见 styles/layers.css)
+import { seedSingleColumnSpaceWindow } from '@lcl/engine/singleColumnStore'
+import { WINDOW_SPACE_ID } from '@lcl/engine'
 import { createRoot } from 'react-dom/client'
 import { HostMotionConfig } from '@/theme/motionTheme'
 import { MobileRoot } from './MobileRoot'
@@ -60,6 +62,7 @@ try {
   // 那一刻的 displayName 是裸键且被快照进标签标题(desktop 实测:主页标签写着 `space.home`)。
   // ⚠️check:parity 抓不到这条(`setTr(translate)` 不是「导入名直接调用」那种形态,属它已登记的假阴性)。
   useApp.getState().setTr(translate)
+  seedSingleColumnSpaceWindow()
   installEngine(activateTangu)
   installNativeModelPicker()
   // Android 原生半屏(菜单 / 输入 / 确认)与原生顶栏:都是可选宿主,非 Android 或插件缺席时整段早退。
@@ -90,9 +93,9 @@ try {
   // 必须排在 installEngine 之后:Space 是在那里面注册的,早了发布出去是空名单。
   installSpaceShortcuts()
   // 桌面图标跟随设置里选的内置应用图标。
-  installLauncherIcon()
+  if (!WINDOW_SPACE_ID) installLauncherIcon()
   // 分享到 Forsion(系统分享面板送来的文字 / 文件 → 先出半屏挑去处:会话的输入框或一篇笔记)。同样排在 installEngine 之后:要用到 Space 与聊天视图。
-  installShareInbox()
+  if (!WINDOW_SPACE_ID) installShareInbox()
   // 互联设备入口(⋯ 菜单,Forsion Unit):数据桥在才上架 —— App(mobileShim)有 unitsList,
   // 设备页(unitShim)没有(设备页里不套设备页),自然隐藏。
   // 这台手机(本机引擎,第 1 期):原生 ForsionLocalEngine 在(带启动器的测试渠道包)才装上 window.tangu.localEngine,
@@ -100,12 +103,12 @@ try {
   installLocalEngine()
   installUnitsEntry()
   // 灵动岛:agent 在跑时把进度 / 待审批贴到各家的岛上(Android 16 Live Updates),点岛回到那个会话。
-  installLiveIsland()
+  if (!WINDOW_SPACE_ID) installLiveIsland()
   // 系统还原(后台被杀后回来)时放回上次开着的会话和没发的字;Space 由 resolveStartupTarget 回到上次那个。
   installRestoreSnapshot()
-  installCallKeep()
+  if (!WINDOW_SPACE_ID) installCallKeep()
   // 手机操控(T1):把原生 PhoneControl 登记成 client surface `phone`(设置行 + startRun 的能力声明)。
-  installPhoneControl()
+  if (!WINDOW_SPACE_ID) installPhoneControl()
   // 手机首次引导:把「在哪运行」「想让它做哪些事」两屏和名册预读登记给共用向导(只在手机 App 的包里,向导挂载前)。
   installPhoneGuideHost()
 } catch (err) {

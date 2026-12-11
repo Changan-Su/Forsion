@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { resolveWikiTarget } from './wikiTarget'
+import { resolveWikiTarget, unambiguousWikiFileEmbed } from './wikiTarget'
 
 const pages = ['a/Note.md', 'b/Note.md', 'b/Src.md', 'C# 日记.md']
 const files = ['docs/paper.pdf', 'data/tasks.db', 'boards/flow.excalidraw.md', 'maps/idea.mindmap.md', 'img/photo.png', 'media/lecture.mp4']
@@ -31,4 +31,12 @@ describe('resolveWikiTarget(双链右键菜单的目标;口径同 openWikiLink)'
     expect(at('gone.pdf#page=2')).toEqual({ kind: 'missing', name: 'gone.pdf' })
     expect(at('https://example.com/a.pdf')).toEqual({ kind: 'external' })
   })
+})
+
+it('requires the file menu and embed to point to the same unique target', () => {
+  const paths = ['assets/clip.mp4', 'b/assets/clip.mp4', 'boards/flow.excalidraw.md']
+  expect(unambiguousWikiFileEmbed('clip.mp4#t=3', paths[0], paths, 'b/Src.md')).toBe(false)
+  expect(unambiguousWikiFileEmbed('assets/clip.mp4', paths[0], paths, 'b/Src.md')).toBe(false)
+  expect(unambiguousWikiFileEmbed('assets/clip.mp4', paths[0], paths, 'a/Src.md')).toBe(true)
+  expect(unambiguousWikiFileEmbed('flow.excalidraw', paths[2], paths)).toBe(true)
 })

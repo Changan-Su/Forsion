@@ -201,6 +201,7 @@ const api: AmadeusApi = {
   listPageProps: (folder) => ipcRenderer.invoke(IPC.listPageProps, folder),
   setPageFrontmatter: (pagePath, patch, strict) => ipcRenderer.invoke(IPC.setPageFrontmatter, pagePath, patch, strict),
   renamePageFile: (oldPath, newBaseName, rememberOpened) => ipcRenderer.invoke(IPC.renamePageFile, oldPath, newBaseName, rememberOpened),
+  renameAttachmentFile: (oldPath, name) => ipcRenderer.invoke(IPC.renameAttachmentFile, oldPath, name),
   renameDbFile: (oldPath, newBaseName) => ipcRenderer.invoke(IPC.renameDbFile, oldPath, newBaseName),
 }
 

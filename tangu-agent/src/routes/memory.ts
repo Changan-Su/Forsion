@@ -15,7 +15,8 @@ import { getAgent, listAgents, resolveMemorySlug, isValidSlug } from '../agents/
 import { MemoryRepositoryError } from '../services/memoryRepository.js';
 import { AGENT_SYNC_SEALED, agentSyncDefault, agentSyncIdentity, agentSyncScope, contentSyncOwnership, setAgentSyncDefault, setContentSyncOwner, setContentSyncOwnership } from '../services/cloudSyncAccount.js';
 import { parseRemoteOrigin } from '../services/remoteOrigin.js';
-import { mirrorLegacyHuman } from '../agents/humanFolder.js';
+import { markHumanLibrary, mirrorLegacyHuman } from '../agents/humanFolder.js';
+import { drainHumanSync } from '../services/agentFileSync.js';
 import { factWithScope, runTagContext } from '../services/deviceTagContext.js';
 
 const router = Router();
@@ -57,6 +58,21 @@ router.get('/agent/sync/content-owner',authMiddleware,async(req:AuthRequest,res)
   const identity=contentOwnerIdentity(req,res);if(!identity)return;
   try{res.json(contentSyncOwnership(identity.scope));}
   catch(e){res.status(500).json({detail:'Content sync ownership unreadable'});}
+});
+/** 卡三 §6.2 第 2–3 步:把 human 交给新同步的 Human 库。和 PUT content-owner {human:true} 不同:
+ *  先记 Human 库标记(镜像换规矩)、再翻 human 那一位,不中止在途的旧通道请求,不跑镜像;等这个账号排着的同步轮次自然结束(最多 waitMs,
+ *  缺省 30 秒、上限 120 秒),回读两位和 uncertain(发出了写云请求、影子没跟上的 human/… 路径,新同步按「两边都动过」处理)。
+ *  每次都写(已经是 content 也写,revision +1);回包丢了宿主就抛,重试回同一批。 */
+router.post('/agent/sync/human-handover',authMiddleware,async(req:AuthRequest,res)=>{
+  const identity=contentOwnerIdentity(req,res);if(!identity)return;
+  const asked=Number(req.body?.waitMs);
+  const waitMs=Number.isFinite(asked)?Math.min(Math.max(asked,0),120_000):30_000;
+  try{await markHumanLibrary();setContentSyncOwnership(identity.scope,{human:true},{abort:false});}
+  catch(e){return void res.status(500).json({detail:'Content sync ownership failed'});}
+  const {drained,uncertain}=await drainHumanSync(identity.scope,waitMs);
+  let owns;
+  try{owns=contentSyncOwnership(identity.scope);}catch(e){return void res.status(500).json({detail:'Content sync ownership unreadable'});}
+  res.json({ok:true,...owns,drained,uncertain});
 });
 router.post('/agent/sync/content-touched',authMiddleware,async(req:AuthRequest,res)=>{
   const identity=contentOwnerIdentity(req,res);if(!identity)return;

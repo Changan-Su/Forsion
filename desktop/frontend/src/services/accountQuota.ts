@@ -13,6 +13,8 @@ export interface AccountQuotaView {
   weeklyRemaining?: number
   weeklyPercent?: number
   weeklyResetAt?: string
+  /** 单轮生成预支的上限占周期额度的百分比。旧服务端没有此字段。 */
+  runOverdraftPercent?: number
   resetCards?: number
   /** 额度用完后用积分继续(用户手动开,缺省关;2026-11-13 起服务端真按它扣积分,之前恒 false)。 */
   pointsAutoDeduct?: boolean
@@ -76,7 +78,12 @@ export function pointsBalanceOf(quota: AccountQuotaView | null | undefined): num
 export const ACCOUNT_QUOTA_EVENT = 'tangu:account-quota'
 
 /** 同步所有已挂载的账号额度 UI；只传无凭证的服务端视图。 */
-export function publishAccountQuota(quota: AccountQuotaView | null): void {
+let latestQuotaRevision = 0
+let quotaTransitioning = false
+
+export function publishAccountQuota(quota: AccountQuotaView | null, revision = pointsReadToken()): void {
+  if (quota && (quotaTransitioning || revision < latestQuotaRevision)) return
+  latestQuotaRevision = revision
   if (typeof window === 'undefined') return
   window.dispatchEvent(new CustomEvent<AccountQuotaView | null>(ACCOUNT_QUOTA_EVENT, { detail: quota }))
 }
@@ -117,6 +124,17 @@ export function formatRemaining(pct: number | null, unlimited: string): string {
   return pct > 0 && floor === 0 ? '<1%' : `${floor}%`
 }
 
+export function quotaOverdraftFor(quota: AccountQuotaView | null | undefined, period: QuotaAdvisory['period']) {
+  const percent = quota?.runOverdraftPercent
+  const limit = period === 'daily' ? quota?.dailyLimit : quota?.weeklyLimit
+  const used = period === 'daily' ? quota?.dailyUsed : quota?.weeklyUsed
+  if (percent == null || !Number.isFinite(percent) || percent <= 0 || percent > 100 || limit == null || !(limit > 0)) return null
+  const allowance = limit * percent / 100
+  const borrowed = used != null && Number.isFinite(used) ? Math.max(0, used - limit) : 0
+  const capped = used != null && used >= limit + allowance
+  return { percent, allowance, borrowed, capped }
+}
+
 /**
  * 今日和本周任一周期都会成为真实用量闸；选择剩余比例更低的那一个提醒。
  * 阈值用精确 remaining / limit 判定，不依赖服务端四舍五入后的 used percent。
@@ -128,7 +146,17 @@ export function quotaAdvisoryFor(quota: AccountQuotaView | null | undefined): Qu
     { period: 'weekly' as const, pct: remainingPercent(quota.weeklyLimit, quota.weeklyRemaining, quota.weeklyPercent) },
   ].filter((item): item is { period: 'daily' | 'weekly'; pct: number } => item.pct !== null)
   if (!candidates.length) return null
-  candidates.sort((a, b) => a.pct - b.pct)
+  const graceRemaining = (period: QuotaAdvisory['period']): number => {
+    const overdraft = quotaOverdraftFor(quota, period)
+    if (!overdraft) return Infinity
+    return overdraft.capped ? 0 : overdraft.allowance - overdraft.borrowed
+  }
+  candidates.sort((a, b) => {
+    if (a.pct !== 0 || b.pct !== 0) return a.pct - b.pct
+    const left = graceRemaining(a.period)
+    const right = graceRemaining(b.period)
+    return left === right ? 0 : left - right
+  })
   const tightest = candidates[0]
   const threshold = tightest.pct <= 0 ? 0
     : tightest.pct <= 5 ? 5
@@ -167,28 +195,68 @@ export function pickQuotaAdvisory(
 
 // ── 「用积分继续」开关的读写代数(2026-11-13)──────────────────────────────────────────────
 /**
- * 旧读取晚到不能盖掉已确认的开关状态(界面绝不能显示「关」而服务端其实开着)。
- * 每次写开关都推进代数;读额度视图的人在发请求前取一枚 pointsReadToken(),回来后经 reconcilePointsRead 合并:
- * 读取发出之后有过写,就用本地已确认的值(确认不了时留读到的值,由提醒条的「待定」态兜底)。
+ * 旧额度回包不能覆盖最近一次确认的积分开关。确认可以来自本窗口的写入，也可以来自设置窗口修改之后的一次读取。
+ * 每次请求发出前取序号。请求发出之后若发生写入或较新的读取已完成，就沿用已确认的值。
  * 放在这里(而不是写开关的模块里):账号菜单(宿主)与提醒条 / run 收尾(Tangu 界面)都要用,这是两边共用的额度接缝。
  */
+let pointsSequence = 0
 let pointsWriteGen = 0
+let pointsConfirmedGen = 0
 let pointsConfirmed: boolean | undefined
-export function pointsReadToken(): number { return pointsWriteGen }
-export function reconcilePointsRead<T extends AccountQuotaView | null | undefined>(view: T, token: number): T {
-  if (!view || token === pointsWriteGen || pointsConfirmed === undefined) return view
-  return { ...view, pointsAutoDeduct: pointsConfirmed }
-}
-/** 一次在所有写之后发出的读取拿到了服务端的真值:记为已确认。 */
-export function notePointsConfirmed(view: AccountQuotaView | null | undefined, token: number): void {
-  if (view && token === pointsWriteGen && typeof view.pointsAutoDeduct === 'boolean') pointsConfirmed = view.pointsAutoDeduct
+export function pointsReadToken(): number { return ++pointsSequence }
+export function isCurrentPointsRead(token: number): boolean { return token > pointsWriteGen && token >= pointsConfirmedGen }
+export function reconcilePointsRead<T extends Partial<AccountQuotaView> | null | undefined>(view: T, token: number): T {
+  if (!view) return view
+  if (!isCurrentPointsRead(token)) return pointsConfirmed === undefined ? view : { ...view, pointsAutoDeduct: pointsConfirmed }
+  if (typeof view.pointsAutoDeduct === 'boolean') {
+    pointsConfirmed = view.pointsAutoDeduct
+    pointsConfirmedGen = token
+  }
+  return view
 }
 /** 写开关开始:之前发出的读取都算旧的,已确认值作废。 */
-export function beginPointsWrite(): void { pointsWriteGen++; pointsConfirmed = undefined }
+export function beginPointsWrite(): void { pointsWriteGen = ++pointsSequence; pointsConfirmed = undefined }
 /** 写开关得到服务端回包:记下它说的值;写期间发出的读取也算旧的。 */
-export function confirmPointsWrite(value: boolean): void { pointsConfirmed = value; pointsWriteGen++ }
+export function confirmPointsWrite(value: boolean): void { pointsWriteGen = ++pointsSequence; pointsConfirmed = value }
 /** 仅测试用(换号时由 resetAccountQuotaScope 一并清)。 */
-export function resetPointsWriteState(): void { pointsWriteGen = 0; pointsConfirmed = undefined }
+export function resetPointsWriteState(): void { beginPointsWrite(); pointsConfirmedGen = 0 }
+
+// 按账号记住这一段积分续用已提醒，同一账号切会话或重启后也不重复。
+const pointsNoticeKey = 'tangu:points-continuation-notice:'
+const pointsNotices = new Map<string | null, string>()
+const BEIJING = 8 * 3600e3
+const DAY = 86400e3
+
+/** 托管额度按北京时间 0 点换日。 */
+export const msToDailyReset = (now: number): number => DAY - ((now + BEIJING) % DAY)
+
+export function pointsContinuationPeriod(quota: AccountQuotaView, now = Date.now()): string {
+  if (remainingPercent(quota.weeklyLimit, quota.weeklyRemaining, quota.weeklyPercent) === 0) {
+    return `weekly:${quota.weeklyResetAt ?? ''}`
+  }
+  return `daily:${now + msToDailyReset(now)}`
+}
+
+export function claimPointsContinuationNotice(account: string | null, period: string): boolean {
+  if (account) {
+    try {
+      const key = pointsNoticeKey + account
+      if (localStorage.getItem(key) === period) return false
+      localStorage.setItem(key, period)
+      return true
+    } catch { /* 存储不可用时在本次登录内去重。 */ }
+  }
+  if (pointsNotices.get(account) === period) return false
+  pointsNotices.set(account, period)
+  return true
+}
+
+export function clearPointsContinuationNotice(account: string | null): void {
+  pointsNotices.delete(account)
+  if (account) {
+    try { localStorage.removeItem(pointsNoticeKey + account) } catch { /* 存储不可用。 */ }
+  }
+}
 
 // ── 账号作用域(换号 / 登出)─────────────────────────────────────────────────────────────────
 /**
@@ -200,8 +268,10 @@ export function resetPointsWriteState(): void { pointsWriteGen = 0; pointsConfir
 export const ACCOUNT_QUOTA_SCOPE_EVENT = 'tangu:account-quota-scope'
 let accountEpoch = 0
 export function accountQuotaEpoch(): number { return accountEpoch }
-export function resetAccountQuotaScope(): void {
+export function resetAccountQuotaScope(transitioning = false): void {
+  quotaTransitioning = transitioning
   accountEpoch++
+  pointsNotices.clear()
   resetPointsWriteState()
   seenTrials = {}
   if (typeof window === 'undefined') return

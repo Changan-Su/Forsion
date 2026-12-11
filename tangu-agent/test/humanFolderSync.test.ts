@@ -10,11 +10,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { runAgentFilesSync } from '../src/services/agentFileSync.js';
-import { agentSyncScope, setAgentSyncDefault, setAgentSyncPermission } from '../src/services/cloudSyncAccount.js';
+import { drainHumanSync, runAgentFilesSync } from '../src/services/agentFileSync.js';
+import { agentSyncScope, contentSyncOwnership, setAgentSyncDefault, setAgentSyncPermission, setContentSyncOwnership } from '../src/services/cloudSyncAccount.js';
 import { listAgents, saveAgent } from '../src/agents/agentRegistry.js';
 import { readHuman, writeHuman } from '../src/agents/humanStore.js';
-import { mirrorLegacyHuman } from '../src/agents/humanFolder.js';
+import { markHumanLibrary, mirrorLegacyHuman } from '../src/agents/humanFolder.js';
 import { withDbLock } from '../src/services/amadeusDb.js';
 import { DEFAULT_AGENT_SLUG, humanDir, USER_MD_TEMPLATE, userMdFile } from '../src/core/tanguHome.js';
 import { AgentFileConflictError, type AgentFilesBrain } from '../src/seams/cloudBrain.js';
@@ -975,5 +975,170 @@ describe('sync shadow unreadable (12-09)', () => {
       await syncNow('u');
       expect(getSyncStatus('u').lastResult).not.toHaveProperty('unreadable');
     } finally { setSyncSources({ brain: null as any }); }
+  });
+});
+
+// 卡三(12-09):human/ 交给新同步的 Human 库。交接翻 owner 位但不中止在途请求(§6.2 D1),发出了写云请求、影子没跟上的路径报成 uncertain;
+// 交接之后镜像对库里的日历换规矩(§6.7):不补种、没有可验证的共同版本就不并,旧库那份留成原稿。
+describe('card 3: handing human/ to the Human library (12-09)', () => {
+  const WIDGET = 'WidgetData/w_1/data.db';
+  const WDB = (ids: string[]) => JSON.stringify({ version: 2, name: 'Ledger', columns: [{ id: 'n', name: 'n', type: 'text' }], rows: ids.map((id) => ({ id, cells: { n: id } })) });
+  /** 一台同步过一份小组件数据,然后本机删了它:下一轮旧通道要发删除。deleteFile 卡在 gate 上,放行前不落云。 */
+  async function deletingWidget() {
+    const cloud = fakeCloud(['human', 'human-folder', 'widget-data']);
+    const a = device('a'); made.push(a); await a.enroll(cloud);
+    mkdirSync(join(a.home, 'human', 'WidgetData', 'w_1'), { recursive: true });
+    writeFileSync(join(a.home, 'human', WIDGET), WDB(['x']));
+    await a.sync(cloud);
+    expect(cloud._rows.get(`__human__\0${WIDGET}`)?.deleted).toBe(false);
+    rmSync(join(a.home, 'human', WIDGET));
+    const scope = agentSyncScope(cloud, 'u')!;
+    const shadowFile = join(a.home, 'human', `.cloudsync-${scope}.json`);
+    let release!: () => void; let issued!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const started = new Promise<void>((r) => { issued = r; });
+    const del = cloud.deleteFile.bind(cloud); let signal: AbortSignal | undefined; const calls: string[] = [];
+    cloud.deleteFile = async (...args: Parameters<typeof del>) => { calls.push(`delete ${args[2]}`); signal = args[6]?.signal; issued(); await gate; return del(...args); };
+    const put = cloud.putFile.bind(cloud);
+    cloud.putFile = async (...args: Parameters<typeof put>) => { calls.push(`put ${args[2]}`); return put(...args); };
+    return { cloud, a, scope, shadowFile, release, started, calls, signal: () => signal };
+  }
+
+  it('the delete that lands after the owner bit flips is reported uncertain, not aborted, and nothing new is sent', async () => {
+    const t = await deletingWidget();
+    const round = runAgentFilesSync(t.cloud, 'u');
+    await t.started;
+    setContentSyncOwnership(t.scope, { human: true }, { abort: false });
+    // 上限到了它还在路上:没等完,路径在里面
+    expect(await drainHumanSync(t.scope, 20)).toEqual({ drained: false, uncertain: [`human/${WIDGET}`] });
+    expect(t.signal()?.aborted).toBe(false); // 不中止:中止了服务端照样可能收下,结果反而不明
+    const before = t.calls.length;
+    t.release(); await round;
+    expect(t.cloud._rows.get(`__human__\0${WIDGET}`)?.deleted).toBe(true); // 落了云
+    expect(JSON.parse(readFileSync(t.shadowFile, 'utf8')).files[WIDGET]).toBeTruthy(); // 影子却还写着「有」
+    expect(t.calls.slice(before)).toEqual([]); // 翻位之后一个新请求都没发
+    // 等完了也照样报(落了云、影子没跟上);重试回同一批
+    expect(await drainHumanSync(t.scope, 1000)).toEqual({ drained: true, uncertain: [`human/${WIDGET}`] });
+    expect(await drainHumanSync(t.scope, 0)).toEqual({ drained: true, uncertain: [`human/${WIDGET}`] });
+    // 交接之后的轮次不碰 human/
+    await runAgentFilesSync(t.cloud, 'u');
+    expect(t.calls.slice(before)).toEqual([]);
+  });
+
+  it('a delete that returns inside the wait is still uncertain: its shadow never caught up', async () => {
+    const t = await deletingWidget();
+    const round = runAgentFilesSync(t.cloud, 'u');
+    await t.started;
+    setContentSyncOwnership(t.scope, { human: true }, { abort: false });
+    setTimeout(() => t.release(), 10);
+    expect(await drainHumanSync(t.scope, 5000)).toEqual({ drained: true, uncertain: [`human/${WIDGET}`] });
+    await round;
+  });
+
+  it('a path whose next round settles normally drops out; a round with no human writes reports nothing', async () => {
+    const t = await deletingWidget();
+    t.release();
+    expect(await drainHumanSync(t.scope, 0)).toEqual({ drained: true, uncertain: [] });
+    await runAgentFilesSync(t.cloud, 'u');
+    expect(t.cloud._rows.get(`__human__\0${WIDGET}`)?.deleted).toBe(true);
+    expect(await drainHumanSync(t.scope, 1000)).toEqual({ drained: true, uncertain: [] });
+  });
+
+  it('a round that sends nothing for the path does not clear it: the lost delete may still land (Codex review)', async () => {
+    const t = await deletingWidget();
+    t.release();
+    // 第一次删除:服务端排着、回执丢了(这一刻还没落下)
+    const del = t.cloud.deleteFile; let late: () => Promise<unknown> = async () => {};
+    t.cloud.deleteFile = async (...args: Parameters<typeof del>) => { t.cloud.deleteFile = del; late = () => del(...args); throw new Error('socket hang up'); };
+    await runAgentFilesSync(t.cloud, 'u');
+    expect(await drainHumanSync(t.scope, 0)).toEqual({ drained: true, uncertain: [`human/${WIDGET}`] });
+    // 本机恢复成原样:下一轮两边都没动,一个请求都不发 —— 不能因此当成对齐了
+    writeFileSync(join(t.a.home, 'human', WIDGET), WDB(['x']));
+    const before = t.calls.length;
+    await runAgentFilesSync(t.cloud, 'u');
+    expect(t.calls.slice(before)).toEqual([]);
+    expect(await drainHumanSync(t.scope, 0)).toEqual({ drained: true, uncertain: [`human/${WIDGET}`] }); // 负对照红在这里
+    await late();
+    expect(t.cloud._rows.get(`__human__\0${WIDGET}`)?.deleted).toBe(true);
+  });
+
+  it('the old setter still aborts in-flight requests; only the handover keeps them', async () => {
+    const t = await deletingWidget();
+    const round = runAgentFilesSync(t.cloud, 'u');
+    await t.started;
+    setContentSyncOwnership(t.scope, { human: true });
+    expect(t.signal()?.aborted).toBe(true);
+    expect(contentSyncOwnership(t.scope).human).toBe(true);
+    t.release(); await round;
+  });
+
+  describe('the mirror once human/ belongs to the Human library', () => {
+    const held = (a: ReturnType<typeof device>) => { const dir = join(a.home, 'human', '.legacy-held'); return existsSync(dir) ? readdirSync(dir).map((f) => readFileSync(join(dir, f), 'utf8')) : []; };
+    it('does not seed a missing human/CALENDAR.db from the vault (the new sync pulls it from the cloud)', async () => {
+      const [a] = two(); a.use();
+      writeFileSync(a.calendar, CAL([['r1', 'Dentist']]));
+      await markHumanLibrary();
+      await mirrorLegacyHuman();
+      expect(existsSync(join(a.home, 'human', 'CALENDAR.db'))).toBe(false);
+      expect(rowNames(readFileSync(a.calendar, 'utf8'))).toEqual(['r1:Dentist']);
+    });
+    it('a swapped-in old vault holding a deleted row is not merged without a common version: the vault copy is held, human/ wins (D6)', async () => {
+      const [a] = two(); a.use();
+      writeFileSync(a.calendar, CAL([['r1', 'Dentist'], ['r2', 'Review']]));
+      await mirrorLegacyHuman();
+      a.editCalendar((rows) => rows.filter((r: any) => r.id !== 'r2')); await mirrorLegacyHuman(); // r2 删掉,两边都没了
+      expect(rowNames(a.human('CALENDAR.db'))).toEqual(['r1:Dentist']);
+      await markHumanLibrary();
+      // 换进一个别处来的旧库(新路径 = 查不到基线),里面还有 r2
+      const old = join(a.root, 'OldVault'); mkdirSync(old); const oldCal = join(old, 'Calendar.db');
+      const stale = CAL([['r1', 'Dentist'], ['r2', 'Review']]); writeFileSync(oldCal, stale);
+      process.env.FORSION_DEFAULT_CALENDAR = oldCal;
+      expect((await mirrorLegacyHuman()).conflicts).toBe(1);
+      expect(rowNames(a.human('CALENDAR.db'))).toEqual(['r1:Dentist']); // 负对照红在这里:r2 回到 human/
+      expect(readFileSync(oldCal, 'utf8')).toBe(a.human('CALENDAR.db')); // human → 旧库那一向照旧
+      expect(held(a)).toEqual([stale]);
+      // 同一份旧内容再出现一次:原稿不重复存
+      writeFileSync(oldCal, stale); await mirrorLegacyHuman();
+      expect(held(a)).toEqual([stale]);
+    });
+    it('with a verifiable common version a vault edit still comes in', async () => {
+      const [a] = two(); a.use();
+      writeFileSync(a.calendar, CAL([['r1', 'Dentist']]));
+      await mirrorLegacyHuman();
+      await markHumanLibrary();
+      a.editCalendar((rows) => [...rows, row('r3', 'Lunch')]);
+      expect((await mirrorLegacyHuman()).conflicts).toBe(0);
+      expect(rowNames(a.human('CALENDAR.db'))).toEqual(['r1:Dentist', 'r3:Lunch']);
+      expect(held(a)).toEqual([]);
+    });
+    it('a vault calendar replaced wholesale (the base is dropped) is not unioned in: held instead', async () => {
+      const [a] = two(); a.use();
+      writeFileSync(a.calendar, CAL([['r1', 'Dentist']]));
+      await mirrorLegacyHuman();
+      await markHumanLibrary();
+      const reseeded = CAL([['s1', 'Seed']], 'n2', 'd2'); writeFileSync(a.calendar, reseeded); // 删了又重新播种:行、列 id 全新
+      await mirrorLegacyHuman();
+      expect(rowNames(a.human('CALENDAR.db'))).toEqual(['r1:Dentist']);
+      expect(held(a)).toEqual([reseeded]);
+    });
+    it('a mirror waiting for the vault calendar lock picks up a marker written meanwhile, and does not seed (Codex review)', async () => {
+      const [a] = two(); a.use();
+      writeFileSync(a.calendar, CAL([['r1', 'Dentist']]));
+      let mirrored: Promise<unknown> | undefined;
+      await withDbLock(a.calendar, async () => {
+        mirrored = mirrorLegacyHuman(); // 在等库里日历那把锁
+        await new Promise((r) => setTimeout(r, 50));
+        await markHumanLibrary(); // 交接这时候写了标记
+      });
+      await mirrored;
+      expect(existsSync(join(a.home, 'human', 'CALENDAR.db'))).toBe(false); // 负对照红在这里:锁外读的标记是旧的,补种了
+    });
+    it('an unreadable marker still means the Human library rules', async () => {
+      const [a] = two(); a.use();
+      writeFileSync(a.calendar, CAL([['r1', 'Dentist']]));
+      mkdirSync(join(a.home, 'human'), { recursive: true }); writeFileSync(join(a.home, 'human', '.human-library.json'), '{');
+      await mirrorLegacyHuman();
+      expect(existsSync(join(a.home, 'human', 'CALENDAR.db'))).toBe(false);
+    });
   });
 });
