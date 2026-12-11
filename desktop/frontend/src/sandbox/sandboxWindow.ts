@@ -22,7 +22,7 @@ import { recordDevLog } from '../amadeus/plugins/devRecords'
 import { hiddenSpaceForAgent, hiddenSpacesOf } from '../pluginSpaceHealth'
 import { pluginSpaceOwner } from '../stores/spaceProgress'
 import { windowKind } from '../windowKind'
-import { addonHookStates, addonStatus, basesOfAddon } from '../amadeus/plugins/addons/control'
+import { addonHookStates, addonStatus, basesOfAddon, runAddonCheckup } from '../amadeus/plugins/addons/control'
 import { pluginDependencyIndex } from '../../../shared/pluginAliases'
 import { addonBaseMissingText } from './sandboxInstall'
 import { SANDBOX_OUTLINE_BUDGET, toSandboxCommandValue, type SandboxCommandValue, type SandboxStatus } from '../../../../tangu-agent/src/contracts/pluginSandbox'
@@ -525,12 +525,21 @@ async function addonCheck(pluginId: string, views: readonly string[]): Promise<{
     const pkg = (rid: string): string => { const b = s.plugins.find((x) => x.id === rid); return b ? (b.packageId ?? b.id) : rid }
     return addonHookStates(pluginId).map(({ record: h, status }) => ({ id: h.id, kind: h.kind, base: pkg(h.baseId), target: h.target.name, ...(h.target.selector ? { selector: h.target.selector } : {}), optional: !!h.optional, status: String(status) }))
   }
+  // 读之前让体检的结论落定:拓展和原插件的 setup 都落定(命令登记完),当场跑一遍体检;还有「等它登记」的再等一会儿(≤ 6 秒)。
+  // 不等的话挂接表里还是登记时的缺省 'ok' —— 一份没改的副本也会被读成「都对上了」(冒烟 RB 的负对照钉这一条)。
+  const owners = [pluginId, ...baseIdsOf(pluginId).filter((b) => b !== pluginId)]
+  const ready = (): boolean => { const s = usePluginStore.getState(); return owners.every((o) => pluginSetupSettled(o) || !!s.lastSetupError[o] || !s.activeIds.includes(o)) }
+  for (let i = 0; i < 40 && !ready(); i++) await new Promise((r) => setTimeout(r, 150))
+  runAddonCheckup()
+  await settle()
+  for (let i = 0; i < 12 && snapshot().some((h) => h.status === 'waiting'); i++) { await new Promise((r) => setTimeout(r, 500)); runAddonCheckup() }
   const seen = new Map<string, string>()
   const opened: string[] = []
   for (const v of views.slice(0, 8)) {
     if (!openView(pluginId, v)) continue
     opened.push(v)
     await settle()
+    runAddonCheckup()
     for (const h of snapshot()) if (h.kind.startsWith('view-') && h.target === v) seen.set(h.id, h.status)
   }
   const s = usePluginStore.getState()
