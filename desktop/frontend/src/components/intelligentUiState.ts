@@ -94,3 +94,27 @@ export function deriveChecklist(block: Extract<UIBlock, { kind: 'checklist' }>, 
   })
 }
 export function formatUIQuantity(value: number): string { return new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(value) }
+
+const FIELDS = ['values', 'purchased', 'expanded', 'vars'] as const
+/** Entries one view of a card changed, per field: what it hands on when the card moves to another storage key. */
+export type UITouched = Record<(typeof FIELDS)[number], Set<string>>
+export const noTouches = (): UITouched => ({ values: new Set(), purchased: new Set(), expanded: new Set(), vars: new Set() })
+export const touchedAny = (touched: UITouched): boolean => FIELDS.some(f => touched[f].size > 0)
+const sameEntry = (a: Record<string, unknown>, b: Record<string, unknown>, k: string): boolean =>
+  Object.hasOwn(a, k) ? Object.hasOwn(b, k) && (Object.is(a[k], b[k]) || JSON.stringify(a[k]) === JSON.stringify(b[k])) : !Object.hasOwn(b, k)
+export function noteUITouches(touched: UITouched, before: UIUserState, after: UIUserState): void {
+  for (const f of FIELDS) {
+    const a = before[f] as Record<string, unknown>, b = after[f] as Record<string, unknown>
+    if (a === b) continue
+    for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) if (!sameEntry(a, b, k)) touched[f].add(k)
+  }
+}
+/** The stored state with only the touched entries laid over it: set where the view has them, removed where it cleared them. */
+export function overlayUIState(stored: UIUserState, local: UIUserState, touched: UITouched): UIUserState {
+  const out: UIUserState = { values: { ...stored.values }, purchased: { ...stored.purchased }, expanded: { ...stored.expanded }, vars: { ...stored.vars } }
+  for (const f of FIELDS) {
+    const from = local[f] as Record<string, unknown>, to = out[f] as Record<string, unknown>
+    for (const k of touched[f]) { if (Object.hasOwn(from, k)) to[k] = from[k]; else delete to[k] }
+  }
+  return out
+}

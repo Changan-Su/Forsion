@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { Check, ChevronDown, Copy, ExternalLink, Maximize2, Minimize2, Minus, Plus, RotateCcw, Zap } from 'lucide-react'
 import { parseUIDraft, safeUIUrl, snapUIValue, UI_VERSION, validateUIDocument, type UIBlock, type UIDocument, type UIInput, type UIResource, type UISetStep } from '../../../../tangu-agent/src/contracts/intelligentUi'
@@ -8,7 +8,7 @@ import { streamingArgString } from '../views/streamingWrite'
 import { registerMessages, useI18n } from '../i18n'
 import { ChatWebLink } from './ChatWikiLink'
 import { ReadOnlyMarkdown } from './Markdown'
-import { deriveChecklist, emptyUIState, formatUIQuantity, inputValues, readUIState, stateVars, subscribeUIState, uiExpansionKey, uiStateKey, visible, writeUIState, type UIUserState } from './intelligentUiState'
+import { deriveChecklist, emptyUIState, formatUIQuantity, inputValues, noTouches, noteUITouches, overlayUIState, readUIState, stateVars, subscribeUIState, touchedAny, uiExpansionKey, uiStateKey, visible, writeUIState, type UIUserState } from './intelligentUiState'
 import { noteUICardInMessage, uiCardSignature, uiCardState, type UICardState } from './intelligentUiSnapshot'
 import './IntelligentUi.css'
 import { IntelligentAppCard } from './IntelligentAppCard'
@@ -67,7 +67,8 @@ export function IntelligentUi({ event, live, stateScope, onAsk, head, records, s
   if (newer) return <section className="intelligent-ui">{newer.title && <h3 className="iui-title">{newer.title}</h3>}{newer.lead && <div className="iui-prose"><RichText text={newer.lead} /></div>}<div className="iui-status" role="status">{t('iui.newer')}</div></section>
   if (!doc) return live && !event.done ? <div className="intelligent-ui"><Skeleton /></div> : <div className="iui-status" role="status">{t('iui.invalid')}</div>
   const key = stateKey ?? (stateScope ? uiStateKey(stateScope, event.id, doc.id) : undefined)
-  return <NativeDocument key={key ?? uiStateKey('', event.id, doc.id)} doc={doc} complete={current.complete} live={live && !event.done} stateKey={key} onAsk={onAsk} head={head} records={records} />
+  // Mounted once per call and document: the storage key may change under it (a chat card saved as a widget, #1090 07a).
+  return <NativeDocument key={uiStateKey('', event.id, doc.id)} doc={doc} complete={current.complete} live={live && !event.done} stateKey={key} onAsk={onAsk} head={head} records={records} />
 }
 
 type MdNode = { type: string; value?: string; url?: string; children?: MdNode[]; data?: { hChildren?: MdNode[] } }
@@ -219,6 +220,18 @@ export function NativeDocument({ doc, complete, live, stateKey, onAsk, head, rec
   const [notice, setNotice] = useState('')
   const root = useRef<HTMLElement>(null)
   const self = useRef({}).current
+  // What the user changed here, so a move to another storage key carries those entries and nothing else.
+  const touched = useRef(noTouches()).current
+  const heldKey = useRef(stateKey)
+  useLayoutEffect(() => {
+    if (heldKey.current === stateKey) return
+    heldKey.current = stateKey
+    if (!stateKey) return
+    // Before paint: the new key's stored state (a widget's, shared with its other places) under this view's own edits.
+    const next = overlayUIState(readUIState(stateKey), state, touched)
+    setState(next)
+    if (touchedAny(touched)) writeUIState(stateKey, next, undefined, self)
+  }, [stateKey]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => stateKey ? subscribeUIState((key, from) => { if (key === stateKey && from !== self) setState(readUIState(stateKey)) }) : undefined, [stateKey, self])
   // Blocks fade in only for a document that was seen arriving; replayed history stays still.
   const streamed = useRef(live).current
@@ -237,6 +250,7 @@ export function NativeDocument({ doc, complete, live, stateKey, onAsk, head, rec
   }))
   const update = (fn: (s: UIUserState) => UIUserState): void => setState(previous => {
     const next = fn(previous)
+    noteUITouches(touched, previous, next)
     if (stateKey) writeUIState(stateKey, next, undefined, self)
     return next
   })
@@ -355,7 +369,7 @@ export function NativeDocument({ doc, complete, live, stateKey, onAsk, head, rec
         }}><Zap size={13} />{action.label}</button>)}</div>
     }
   }
-  return <section ref={root} className="intelligent-ui" aria-label={doc.title} data-document-id={doc.id} data-complete={complete} data-streamed={streamed || undefined}>
+  return <section ref={root} className="intelligent-ui" aria-label={doc.title} data-document-id={doc.id} data-complete={complete} data-streamed={streamed || undefined} data-follow-hold="">
     <h3 className="iui-title">{doc.title}</h3>
     {head}
     {doc.blocks.filter(b => shows(b.when) && !(b.kind === 'gallery' && b.resourceIds.length && b.resourceIds.every(id => optionImages.has(id)))).map(block => <div key={block.id} className={`iui-block iui-block-${block.kind}`} data-block-id={block.id} data-flip={`b:${block.id}`}>
