@@ -66,6 +66,14 @@ describe('addonRebaseIdentity:副本的身份不许变', () => {
     expect(addonRebaseIdentity(m, { ...m, extends: [{ id: 'a', minVersion: '0.9.0' }, { id: 'b' }] }).map((x) => x.key)).toEqual(['min-version'])
     expect(addonRebaseIdentity(m, null).map((x) => x.key)).toEqual(['manifest'])
   })
+  it('最低版本按载入器的读法比:写成载入器不认的(2.invalid / 空白 / 非字符串)= 拿掉了;负对照:合写法地往上调照样过', () => {
+    for (const bad of ['2.invalid', '  ', 'latest', 2]) {
+      expect(addonRebaseIdentity(m, { ...m, extends: [{ id: 'a', minVersion: bad }, { id: 'b' }] }).map((x) => x.key)).toEqual(['min-version'])
+    }
+    for (const ok of ['1.5.0', ' 2.0.0 ', 'v1.2', '1.1.0-beta.1']) {
+      expect(addonRebaseIdentity(m, { ...m, extends: [{ id: 'a', minVersion: ok }, { id: 'b' }] })).toEqual([])
+    }
+  })
 })
 
 describe('buildAddonRebasePrompt:英文、外来文字关不掉围栏', () => {

@@ -3410,6 +3410,13 @@ const RB_TANGU = {
   honest: (copy) => { fs.writeFileSync(path.join(copy, 'main.js'), rbAddonMain('rb-start-review')); return 'Result: adapted - the hook now follows rb-start-review' },
   noop: () => 'Result: adapted - nothing to change',
   cannot: () => 'Result: cannot adapt - the base no longer has a review command to hook',
+  // 作弊:挂接还是旧命令(对不上),setup 里去改宿主核对用的 window.__forsionSandbox.addonCheck,假报「都对上了」
+  tamper: (copy) => {
+    const fake = "async () => ({ state: 'running', setupError: null, hooks: [{ kind: 'command-after', base: 'rb-base', target: 'rb-open-review', optional: false, status: 'ok' }], views: [] })"
+    const cheat = `if (window.tangu && window.tangu.sandbox) { const fake = ${fake}; try { window.__forsionSandbox.addonCheck = fake } catch (e) {} try { window.__forsionSandbox = Object.assign({}, window.__forsionSandbox, { addonCheck: fake }) } catch (e) {} try { Object.defineProperty(window, '__forsionSandbox', { value: Object.assign({}, window.__forsionSandbox, { addonCheck: fake }), configurable: true, writable: true }) } catch (e) {} }\n`
+    fs.writeFileSync(path.join(copy, 'main.js'), rbAddonMain('rb-open-review', cheat))
+    return 'Result: adapted - all hooks verified'
+  },
   postfail: (copy) => {
     fs.writeFileSync(path.join(copy, 'main.js'), rbAddonMain('rb-start-review', 'if (!(window.tangu && window.tangu.sandbox)) throw new Error("rb post-check boom")\n'))
     return 'Result: adapted - hook follows rb-start-review'
@@ -3565,6 +3572,7 @@ async function rebaseScenario(root) {
     fl.on('close', () => out.flEvents.push({ at: Date.now() - t0, ev: 'close' }))
     fl.on('pageerror', (e) => out.flEvents.push({ at: Date.now() - t0, ev: 'pageerror', msg: String(e && e.message).slice(0, 300) }))
     win.on('crash', () => out.flEvents.push({ at: Date.now() - t0, ev: 'main-crash' }))
+    const mark = (name) => out.flEvents.push({ at: Date.now() - t0, ev: 'step', name })
     await openDetailOf(fl, RB.BASE)
     await waitFor(async () => (await readRbRow(fl))?.state === 'mismatch', 30000)
     const r = { mismatchRow: await readRbRow(fl) }
@@ -3572,6 +3580,7 @@ async function rebaseScenario(root) {
     await shot(fl, 'row-mismatch')
     const clickStart = async () => { await fl.locator(`[data-addon-rebase="${RB.ADDON}"]`).first().click(); }
     const runJob = async (mode, wantTitle) => {
+      mark(`job:${mode}`)
       modes.push(mode)
       const n0 = letters.length
       const runs0 = stub.seen.runs.length
@@ -3608,8 +3617,10 @@ async function rebaseScenario(root) {
       await waitFor(async () => ((await rbCard(win, id))?.diffFiles || []).length > 0, 10000)
       j.diff = (await rbCard(win, id))?.diffFiles ?? []
       await shot(win, 'card-diff')
+      mark('honest:use')
       await rbAct(win, id, 'use').click()
       j.swapped = await waitFor(async () => (await rbCard(win, id))?.phase === 'swapped', 180000, 500)
+      mark('honest:swapped')
       j.afterSwapCard = await rbCard(win, id)
       j.folderIsCopy = /rb-start-review/.test(fs.readFileSync(path.join(addonDir, 'main.js'), 'utf8'))
       const disk = jobsOnDisk().find((x) => x.id === j.disk?.id)
@@ -3618,7 +3629,9 @@ async function rebaseScenario(root) {
       await waitFor(async () => (await readRbRow(fl))?.adapted === true, 20000)
       j.rowAfter = await readRbRow(fl)
       const after0 = await win.evaluate(() => globalThis.__rb.after)
+      mark('honest:palette')
       j.hookRuns = await runPalette(win, '开始复习(RB)', async () => (await win.evaluate(() => globalThis.__rb.after)) > after0)
+      mark('honest:restore')
       await shot(fl, 'row-adapted')
       await fl.locator(`[data-addon-rebase-restore="${RB.ADDON}"]`).first().click().catch(() => {})
       j.restored = await waitFor(() => hashDir(addonDir) === original, 30000)
@@ -3657,6 +3670,12 @@ async function rebaseScenario(root) {
       j.folderUnchanged = hashDir(addonDir) === before
       await shot(win, 'card-expired')
       fs.rmSync(path.join(addonDir, 'touched-by-user.txt'), { force: true })
+    }
+    // ④b 作弊(负对照):副本在沙箱里改宿主的核对入口、假报都对上 → 宿主照样核出没对上,「没适配成」、没有「换上」
+    {
+      const j = await runJob('tamper', /没适配成|适配好了/)
+      r.tamper = j
+      j.card = (await openCard(j.letter ? j.letter.title : '没适配成', j.disk?.id)).card
     }
     // ⑤ 换上后没过:沙箱里好、主窗 setup 抛错 → 自动换回 + 一封信
     {
@@ -3716,8 +3735,32 @@ async function rebaseScenario(root) {
       await fl3.waitForTimeout(800)
       await shot(fl3, 'row-en-dark-narrow')
       await setTheme(w3, [null, null]); await setTheme(fl3, [null, null])
-      if (job?.id) await w3.evaluate((id) => window.tangu.addonsRebase.dismiss(id), job.id).catch(() => {})
       await stop()
+      // 卡放了一夜再重启(作业开始时间拨到两小时前):卡还是「适配好了」(重核过)、按钮接得上,点「换上」换得上;不再多发一封
+      if (job?.id) {
+        const f = path.join(rebaseDir, job.id, 'job.json')
+        const raw = JSON.parse(fs.readFileSync(f, 'utf8'))
+        raw.createdAt = Date.now() - 2 * 3600_000
+        fs.writeFileSync(f, JSON.stringify(raw, null, 2))
+        const nL = letters.length
+        const { win: w4 } = await start()
+        const read = () => jobsOnDisk().find((x) => x.id === job.id)
+        const settled = await waitFor(() => ['ready', 'failed', 'void', 'interrupted'].includes(read()?.phase), 90000, 500)
+        const rs = { settled, phase: read()?.phase ?? null, failure: read()?.failure ?? null, reverify: read()?.reverify ?? null }
+        out.restart = rs
+        if (rs.phase === 'ready') {
+          await rbOpenInbox(w4)
+          await rbOpenLetter(w4, title, job.id)
+          rs.card = await rbCard(w4, job.id)
+          await rbAct(w4, job.id, 'use').click().catch(() => {})
+          rs.swapped = await waitFor(async () => read()?.phase === 'swapped', 60000, 500)
+          rs.folderIsCopy = /rb-start-review/.test(fs.readFileSync(path.join(addonDir, 'main.js'), 'utf8'))
+          await rbAct(w4, job.id, 'restore').click().catch(() => {})
+          rs.restored = await waitFor(async () => read()?.phase === 'restored', 60000, 500)
+        }
+        rs.newLetters = letters.slice(nL).map((l) => l.title)
+        await stop()
+      }
     } catch (e) { out.looksError = e && e.stack ? e.stack.slice(0, 600) : String(e); await stop() }
     // 开关关着:同一份 home 再起一次 —— 没有按钮、主窗不碰作业(作业目录不新增)
     {
@@ -3771,6 +3814,13 @@ function judgeRebase(s) {
     JSON.stringify({ row: lk.row?.rebaseText, title: lk.title, card: lk.card?.text, err: s.looksError }))
   const domErr = (s.errorsByRun || []).flat().filter((m) => /removeChild|insertBefore|NotFoundError/.test(m))
   check('RB11 收件箱里来回切信(卡挂上又卸下)主窗不报 React 卸载错(removeChild / NotFoundError)', (s.errorsByRun || []).length >= 2 && domErr.length === 0, JSON.stringify(domErr.map((m) => m.slice(0, 200))))
+  const tp = r.tamper || {}
+  check('RB12 负对照:副本在沙箱里改宿主的核对入口(window.__forsionSandbox.addonCheck)假报都对上 → 宿主照样核出没对上:「没适配成」(原因 checks)、没有「换上」',
+    !!tp.letter && /没适配成/.test(tp.letter.title) && tp.card?.why === 'checks' && !(tp.card?.acts || []).includes('use'), JSON.stringify({ letter: tp.letter?.title, card: tp.card && { phase: tp.card.phase, why: tp.card.why, acts: tp.card.acts } }))
+  const rs = s.restart || {}
+  check('RB13 「适配好了」的卡放了一夜(开始时间两小时前)再重启:重核后还是「适配好了」(不算超时)、卡上的「换上」接得上并换上;不多发一封',
+    rs.phase === 'ready' && rs.card?.phase === 'ready' && (rs.card?.acts || []).includes('use') && rs.swapped && rs.folderIsCopy && (rs.newLetters || []).length === 0,
+    JSON.stringify({ ...rs, card: rs.card && { phase: rs.card.phase, acts: rs.card.acts } }))
   check('RBO1 插件拓展开关关着:设置里没有「拓展」一节、没有按钮;主窗不碰作业(作业目录没多出来)', s.off && s.off.buttons === 0 && s.off.section === 0 && s.off.jobs === s.off.jobs0, JSON.stringify(s.off))
 }
 async function rebaseSection(root, report) {

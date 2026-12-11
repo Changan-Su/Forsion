@@ -12,7 +12,10 @@ import { join, relative } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { AmadeusPlugin } from '../types'
 import { addonRebaseReason, parseAddonRebaseRequest, type RebaseJobView } from './rebaseState'
-import { rebaseNotice, rebaseNoticeKind } from './rebase'
+import { addonRebaseSessionConfig, rebaseNotice, rebaseNoticeKind } from './rebase'
+import { sanitizeExtends } from '../../../../../shared/amadeus/ipc'
+import { extendsEntries } from '../../../../../../tangu-agent/src/contracts/addonRebase'
+import { stickyDefaults } from '../../../../../../tangu-agent/src/contracts/sessionDefaults'
 import { addonRebaseRecordKeys, restoreAddonRebaseRecords, snapshotAddonRebaseRecords } from './control'
 
 const addon = (over: Partial<AmadeusPlugin> = {}): AmadeusPlugin => ({
@@ -183,5 +186,25 @@ describe('⑤ 模型够不到「换上」(静态核对)', () => {
     const handler = main.slice(main.indexOf("ipcMain.handle('addons:rebase:swap'"), main.indexOf("ipcMain.handle('addons:rebase:restore'"))
     expect(handler).toContain('rebaseMain(e)')
     expect(main).toMatch(/const rebaseMain = \(e: Electron\.IpcMainInvokeEvent\): boolean => isTrustedSender\(e\) && !!addonRebase && !!mainWindow && !mainWindow\.isDestroyed\(\) && e\.sender === mainWindow\.webContents/)
+  })
+})
+
+describe('⑥ 交付前评审(Codex 12-11 第二轮)之后补的', () => {
+  it('后台会话的审批档最多到「替我批准」:full-auto / 自定义 → auto-edit,只读照旧;负对照:不封顶时 full-auto 原样过去', () => {
+    const cfg = (m: string | undefined) => addonRebaseSessionConfig(m ? { lastApprovalMode: m } as never : null, '/tmp/copy')
+    expect(cfg('full-auto')).toMatchObject({ approvalMode: 'auto-edit', execMode: 'host', cwd: '/tmp/copy' })
+    expect(cfg('custom').approvalMode).toBe('auto-edit')
+    expect(cfg('auto-edit').approvalMode).toBe('auto-edit')
+    expect(cfg('readonly').approvalMode).toBe('readonly')
+    expect(cfg(undefined).approvalMode).toBe('auto-edit')
+    // 负对照:起步档本身确实会把 full-auto 带过来(封顶是 addonRebaseSessionConfig 做的,不是 stickyDefaults 本来就不给)
+    expect(stickyDefaults({ lastApprovalMode: 'full-auto' } as never, true).approvalMode).toBe('full-auto')
+  })
+  it('最低版本的读法和载入器一字不差(契约 extendsEntries ↔ 载入器 sanitizeExtends)', () => {
+    for (const v of ['1.0.0', ' 2.0.0 ', 'v1.2', '1.1.0-beta.1', '1.0.0+build.1', '1.2.3.4', '1.2.3.4.5', '2.invalid', '', '  ', 'latest', `1.${'0'.repeat(40)}`]) {
+      const loader = sanitizeExtends({ id: 'a', minVersion: v }).bases[0]?.minVersion
+      const contract = extendsEntries({ extends: { id: 'a', minVersion: v } })[0]?.minVersion
+      expect({ v, contract }).toEqual({ v, contract: loader })
+    }
   })
 })

@@ -65,7 +65,7 @@ const UPGRADE_IDS = [...range('V', 1, 32), ...range('VO', 1, 7)] // V15 / V16:�
 const ADAPTER_IDS = range('AD', 1, 7)
 
 /** 第 2 期第 6 步(2026-12-11):让 Tangu 适配那一段(`--only rebase`,整套也跑)。整套时核用例集合用。 */
-const REBASE_IDS = [...range('RB', 1, 11), 'RBO1']
+const REBASE_IDS = [...range('RB', 1, 13), 'RBO1']
 
 /** 冒烟结果的 id:名字开头那一段(O1 / SO / UO1 / TO8 / OLDK3 / V2 …);「台架跑完」这类没有 id。 */
 const idOf = (name) => (String(name).match(/^([A-Z]{1,5}\d{0,3})(?=\s)/) || [])[1] || null
@@ -107,6 +107,7 @@ const UNIT_FILES = {
   rebaseContract: ['agent', 'src/contracts/addonRebase.test.ts'],
   rebase: ['desktop', 'electron/addonRebase.test.ts'],
   rebaseUi: ['desktop', 'frontend/src/amadeus/plugins/addons/rebase.test.ts'],
+  sampleStep: ['desktop', 'frontend/src/sandbox/sandboxSampleStep.test.ts'],
   bundles: ['agent', 'src/plugins/bundles.test.ts'],
   mobile: ['mobile', 'scripts/plugin-host.test.cjs'],
 }
@@ -271,14 +272,14 @@ const CLAUSES = [
   { n: 15, text: '(第 2 期第 6 步)让 Tangu 适配:Tangu 改副本,宿主自己核、出卡;只有用户点「换上」才换,换不好自动换回', parts: [
     { text: '入口:没对上 / 数据格式变了 / 样例没过 / 适配拓展一边必需的没对上才有按钮,和「仍然启用」同一层;同一个拓展一次一个作业;开关关着什么都没有',
       smoke: ['RB1', 'RBO1'], units: [ud('rebaseUi', '① 按钮什么时候出', 3), u('rebase', '同一个拓展同一时间只有一个作业')] },
-    { text: '后台会话:同「文档任务」建、加进列表不切过去;宿主写的是英文,作者写的更新说明 / 原文围在 <material-…> 里当材料;审批档不升(沿用用户的缺省)',
-      smoke: ['RB2'], units: [ud('rebaseContract', 'buildAddonRebasePrompt', 2)] },
+    { text: '后台会话:同「文档任务」建、加进列表不切过去;宿主写的是英文,作者写的更新说明 / 原文围在 <material-…> 里当材料;审批档沿用用户的缺省、但最多到「替我批准」(完全放行 / 自定义降下来,副本外的写都要批)',
+      smoke: ['RB2'], units: [ud('rebaseContract', 'buildAddonRebasePrompt', 2), u('rebaseUi', '后台会话的审批档最多到')] },
     { text: '被查的人不能改检查:身份(id / version / extends / 最低版本只升)、引擎那一半、变内容拓展、拓展闸、挂接在沙箱里逐条核、样例先用装着那份的(命令改名才用副本的并数改了几条)、作弊改期望不算数;副本在核对途中被改 = 不算',
-      smoke: ['RB8', 'RB3'], units: [ud('rebase', 'verify:宿主自己核', 12), u('rebase', '核对排队时副本又被改了'), ud('rebaseContract', 'addonRebaseIdentity', 2)] },
+      smoke: ['RB8', 'RB12', 'RB3'], units: [ud('rebase', 'verify:宿主自己核', 12), u('rebase', '核对排队时副本又被改了'), ud('rebaseContract', 'addonRebaseIdentity', 3), u('rebaseUi', '最低版本的读法和载入器一字不差'), u('sampleStep', 'setup 里改 window.__forsionSandbox', { d: '插件改不了' }), u('sampleStep', '上限内没落定', { d: '宿主核对' })] },
     { text: '宿主自己比出来的写在卡面上、标题跟着变:少了 / 改成可有可无 / 新加的 / 跟到新位置 / 清单多要的 / 样例改了 N 条;装着那份清单不知道就照实说对不了数',
       smoke: ['RB3'], units: [ud('rebaseContract', 'compareAddonRebase', 7), u('rebaseUi', '少了几处写进标题'), u('rebase', '删一条挂接')] },
     { text: '换上:点的那一刻再核(装着的那份、原插件、副本的摘要,身份和闸);留底不在 .plugin-versions、每个拓展留最近 2 次;整目录同盘 rename / 开发副本逐文件(大小写改名不丢);做到一半进程没了下次收拾回来;「核过了」不跨重启',
-      smoke: ['RB4', 'RB6'], units: [ud('rebase', 'swap / restore', 10), u('rebase', '换上做到一半进程没了'), u('rebase', '只改了大小写的文件名')] },
+      smoke: ['RB4', 'RB6', 'RB13'], units: [ud('rebase', 'swap / restore', 10), u('rebase', '换上做到一半进程没了'), u('rebase', '只改了大小写的文件名'), u('rebase', '文件 assets 换成文件夹'), u('rebase', '只改了大小写的文件夹名'), u('rebase', '收拾前先核落点'), u('rebase', '收拾时要挪回去的那份残了'), u('rebase', '重启前核过的')] },
     { text: '换上后在主窗再体检,没过自动换回并说;「退回适配前」只在当前还是换上的那份时换(商店新版盖上来就不动),留底残了不拿它盖;本机记录(熔断 / 样例 / 数据确认)换上前存原文、换回写回,只写这个拓展的 key',
       smoke: ['RB5', 'RB7'], units: [u('rebase', '留底残了'), u('rebase', '记录原文只收这个拓展的'), ud('rebaseUi', '④ 换上 / 换回时的本机记录', 1)] },
     { text: '三种来源(本机做的 / 手动装的 / 商店来的)都换得上;商店来的文件夹名、包 id 不变,记下原商店版本和包摘要(addonStoreOrigin),「本机适配过」按摘要自愈;读原插件数据的判定换上前后一致(给 / 不给 / 没表态三档)',
