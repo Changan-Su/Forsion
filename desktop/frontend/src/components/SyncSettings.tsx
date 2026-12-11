@@ -893,11 +893,17 @@ const HUMAN_DEFAULT_CADENCE: CadenceSetting = { kind: 'interval', seconds: 60 }
 const HUMAN_REASONS = new Set(['legacy_active', 'legacy_unreadable', 'migration_pending', 'b_unreadable', 'server_unsupported', 'server_unreachable', 'root_missing',
   'root_changed', 'root_overlap', 'owner_mismatch', 'generation_changed', 'state_unreadable', 'not_signed_in'])
 const HUMAN_PAUSES = new Set(['root-changed', 'owner-mismatch', 'ledger-lost', 'legacy-paused'])
-/** 认不出的码不塞进句子(和 vaultSyncText 同一口径):句子写通用的,原码放悬停提示。 */
+/** 行下那句原因。认不出的码不塞进句子(和 vaultSyncText 同一口径):不另起一行(状态那段已经写了「已暂停」/「暂时没在同步」),原码放状态那段的悬停提示。 */
 export function humanReasonText(h: Pick<HumanKindView, 'state' | 'reason' | 'paused'>, t: TFn): string | null {
-  if (h.state === 'paused') return h.paused && HUMAN_PAUSES.has(h.paused) ? t(`ssync.human.paused.${h.paused}`) : t('ssync.human.paused.unknown')
+  if (h.state === 'paused') return h.paused && HUMAN_PAUSES.has(h.paused) ? t(`ssync.human.paused.${h.paused}`) : null
   if (h.state !== 'waiting') return null
-  return h.reason && HUMAN_REASONS.has(h.reason) ? t(`ssync.human.reason.${h.reason}`) : t('ssync.human.notSyncing')
+  return h.reason && HUMAN_REASONS.has(h.reason) ? t(`ssync.human.reason.${h.reason}`) : null
+}
+/** 认不出的原因 / 暂停码(给状态那段的悬停提示);认得或没有就 null。 */
+export function humanUnknownCode(h: Pick<HumanKindView, 'state' | 'reason' | 'paused'>): string | null {
+  if (h.state === 'paused') return h.paused && !HUMAN_PAUSES.has(h.paused) ? h.paused : null
+  if (h.state === 'waiting') return h.reason && !HUMAN_REASONS.has(h.reason) ? h.reason : null
+  return null
 }
 /** 状态那一小段(和智库行同一套小标与色调)。 */
 export function humanWords(h: HumanKindView, now: number, t: TFn): { text: string; short: VaultSyncShort; tone: VaultSyncTone } {
@@ -917,7 +923,7 @@ export function humanWords(h: HumanKindView, now: number, t: TFn): { text: strin
  * 小组件删除确认卡 Extend 还没有通道,这里只照实写原因,不画点了没反应的按钮。
  * legacy = 引擎旧同步上一轮的结果:「我的资料」还在旧同步手里(waiting)时,它跳过的槽(同步记录读不懂)照实写。
  */
-function HumanRow({ human: h, data, legacy, busy, reload }: {
+export function HumanRow({ human: h, data, legacy, busy, reload }: {
   human: HumanKindView
   data: VaultSyncGet
   legacy: SyncRunResult | null
@@ -931,6 +937,7 @@ function HumanRow({ human: h, data, legacy, busy, reload }: {
   const on = h.state !== 'off'
   const words = humanWords(h, Date.now(), t)
   const reason = humanReasonText(h, t)
+  const unknownCode = humanUnknownCode(h)
   const raised = raisedText(h.cadence, data, t)
   const cadenceSeed = h.cadence.setting ?? h.cadence.effective
   const skipped = h.state === 'waiting' ? unreadableText(unreadableSlots(legacy).filter(isHumanSlot), t) : null
@@ -962,11 +969,11 @@ function HumanRow({ human: h, data, legacy, busy, reload }: {
               <>
                 <span>{t('ssync.target.penzor')}</span>
                 <span className="ssync-dot" aria-hidden="true">·</span>
-                <CadencePicker unitId={h.id} cadence={h.cadence} data={data} disabled={busy} title={t('ssync.human.cadenceChip')}
-                  followLabel={t('ssync.human.cadenceDefault', { every: durationText(HUMAN_DEFAULT_CADENCE.kind === 'interval' ? HUMAN_DEFAULT_CADENCE.seconds : 0, t) })}
+                <CadencePicker unitId={h.id} cadence={h.cadence} data={data} disabled={busy || h.state === 'waiting'} title={t('ssync.human.cadenceChip')}
+                  followLabel={t('ssync.human.cadenceDefault', { every: t('ssync.everyLower', { d: durationText(HUMAN_DEFAULT_CADENCE.kind === 'interval' ? HUMAN_DEFAULT_CADENCE.seconds : 0, t) }) })}
                   onPick={(c) => void setCadence(c)} onCustom={() => setCadenceDraft(minutesText(cadenceSeed))} />
                 <span className="ssync-dot" aria-hidden="true">·</span>
-                <span className={`ssync-vault-status tone-${words.tone}`} title={words.text}><Mark short={words.short} /><span>{words.text}</span></span>
+                <span className={`ssync-vault-status tone-${words.tone}`} title={unknownCode ?? words.text} data-ssync-human-code={unknownCode ?? undefined}><Mark short={words.short} /><span>{words.text}</span></span>
               </>
             ) : <span>{t('ssync.human.thisOnly')}</span>}
           </div>
@@ -981,7 +988,7 @@ function HumanRow({ human: h, data, legacy, busy, reload }: {
           <button type="button" className="btn ghost sm" disabled={busy || toggling} onClick={() => void setEnabled(true)}>{t('ssync.human.ask.turnOn')}</button>
         </div>
       )}
-      {reason && <div className="ssync-note ssync-warn" data-ssync-human-reason={h.state === 'paused' ? h.paused : h.reason} title={(h.state === 'paused' ? h.paused : h.reason) ?? undefined}>{reason}</div>}
+      {reason && <div className="ssync-note ssync-warn" data-ssync-human-reason={h.state === 'paused' ? h.paused : h.reason}>{reason}</div>}
       {skipped && <div className="ssync-note ssync-warn" data-ssync-human-unreadable="">{skipped}</div>}
       {/* errorScope 'files' = 只是有文件在退避,不算整库出错(Extend 12-09) */}
       {on && h.status.error && h.status.errorScope !== 'files' && <div className="ssync-note ssync-warn" data-ssync-human-error="">{syncErrorText(h.status.error, t, t('ssync.human.name'))}</div>}
