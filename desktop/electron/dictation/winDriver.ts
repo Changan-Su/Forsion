@@ -33,11 +33,11 @@ public static class ForsionDictation {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
-  [DllImport("user32.dll")] private static extern bool OpenClipboard(IntPtr owner);
+  [DllImport("user32.dll", SetLastError = true)] private static extern bool OpenClipboard(IntPtr owner);
   [DllImport("user32.dll")] private static extern bool CloseClipboard();
-  [DllImport("user32.dll")] private static extern IntPtr GetClipboardData(uint format);
-  [DllImport("kernel32.dll")] private static extern UIntPtr GlobalSize(IntPtr memory);
-  [DllImport("kernel32.dll")] private static extern IntPtr GlobalLock(IntPtr memory);
+  [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr GetClipboardData(uint format);
+  [DllImport("kernel32.dll", SetLastError = true)] private static extern UIntPtr GlobalSize(IntPtr memory);
+  [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr GlobalLock(IntPtr memory);
   [DllImport("kernel32.dll")] private static extern bool GlobalUnlock(IntPtr memory);
   [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
@@ -54,13 +54,19 @@ public static class ForsionDictation {
   public static bool ModifiersDown() { foreach (int k in new int[] { 0x10, 0x11, 0x12, 0x5B, 0x5C }) { if ((GetAsyncKeyState(k) & 0x8000) != 0) return true; } return false; }
   public static MemoryStream ReadClipboardDib() {
     const uint dibFormat = 8, maxBytes = 128 * 1024 * 1024;
-    if (!OpenClipboard(IntPtr.Zero)) return null;
+    if (!OpenClipboard(IntPtr.Zero)) {
+      Console.Error.WriteLine("QA-BITMAP DIB open failed " + Marshal.GetLastWin32Error());
+      return null;
+    }
     try {
       var memory = GetClipboardData(dibFormat);
+      Console.Error.WriteLine("QA-BITMAP DIB handle " + memory.ToInt64() + " error " + Marshal.GetLastWin32Error());
       if (memory == IntPtr.Zero) return null;
       var size = GlobalSize(memory).ToUInt64();
+      Console.Error.WriteLine("QA-BITMAP DIB length " + size + " error " + Marshal.GetLastWin32Error());
       if (size == 0 || size > maxBytes) return null;
       var address = GlobalLock(memory);
+      Console.Error.WriteLine("QA-BITMAP DIB lock " + (address != IntPtr.Zero) + " error " + Marshal.GetLastWin32Error());
       if (address == IntPtr.Zero) return null;
       try {
         var bytes = new byte[(int)size];
@@ -177,7 +183,7 @@ function Invoke-Insert($req) {
     if ($null -eq $d -and $fmt -eq [System.Windows.Forms.DataFormats]::Bitmap) {
       # The source HBITMAP can be unusable across processes. Preserve Windows'
       # device-independent bytes instead; it supplies CF_BITMAP on demand.
-      try { $d = [ForsionDictation]::ReadClipboardDib() } catch {}
+      try { $d = [ForsionDictation]::ReadClipboardDib() } catch { [Console]::Error.WriteLine("QA-BITMAP DIB read: $($_.Exception.Message)") }
       $restoreFormat = [System.Windows.Forms.DataFormats]::Dib
     }
     if ($null -eq $d) { return @{ outcome = 'paste-failed'; detail = 'clipboard not fully readable' } }
