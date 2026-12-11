@@ -4,6 +4,7 @@ const {execFile}=require('node:child_process'), {promisify}=require('node:util')
 const electron=require('./lib/launch-electron.cjs')
 const {startStubEngine}=require('./lib/stub-engine.cjs')
 const {skipOnboarding}=require('./lib/skip-onboarding.cjs')
+const {reserveSteadyNorthwest,readSteadyNorthwest,restoreSteadyNorthwest}=require('./lib/mini-steady-northwest.cjs')
 const run=promisify(execFile), pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 const ROOT=path.resolve(__dirname,'..'), output=path.join(ROOT,'outputs/mini-native-windows')
 async function main() {
@@ -73,7 +74,7 @@ async function main() {
         window.__nativeEdges.push({type,trusted:e.isTrusted,edge:e.target.closest('.mini-card-edge')?.dataset.edge,x:e.screenX,y:e.screenY,buttons:e.buttons})
       },true)
     })
-    const drag=async(edge,move,name,visualFixture,verifyHandoff=false,quickResize=false)=>{
+    const drag=async(edge,move,name,visualFixture,verifyHandoff=false,quickResize=false,keepLayout=false)=>{
       if(visualFixture) {
         await app.evaluate(({BrowserWindow},id)=>BrowserWindow.fromId(id).focus(),visualFixture.id)
         check(name+' owns the foreground before mouse down',
@@ -94,13 +95,14 @@ async function main() {
         if(!owner) throw Error('Missing owner for native geometry tracing')
         const rows=[], restore=[]
         for(const name of ['setContentBounds','setShape']) {
+          const descriptor=Object.getOwnPropertyDescriptor(owner,name)
           const original=owner[name]
           owner[name]=function(value) {
             const beginNs=Number(process.hrtime.bigint())
             try { return original.call(this,value) }
             finally { rows.push({name,beginNs,endNs:Number(process.hrtime.bigint()),value}) }
           }
-          restore.push(()=>{delete owner[name]})
+          restore.push(()=>{ if(descriptor) Object.defineProperty(owner,name,descriptor); else delete owner[name] })
         }
         globalThis.__miniNativeGeometry={rows,dispose:()=>restore.forEach(fn=>fn())}
       },before.hwnd)
@@ -120,7 +122,7 @@ async function main() {
         })
       }
       await pause(250)
-      await mini.waitForFunction(()=>!document.querySelector('.mini-card-shell')?.style.width,undefined,{timeout:2000})
+      if(!keepLayout) await mini.waitForFunction(()=>!document.querySelector('.mini-card-shell')?.style.width,undefined,{timeout:2000})
       const after=await geometry(), events=await mini.evaluate(start=>window.__nativeEdges.slice(start),start)
       check(name+' receives trusted down, held moves and up on the first gesture',
         events.some(e=>e.type==='pointerdown'&&e.trusted&&e.edge===edge)&&events.filter(e=>e.type==='pointermove'&&e.trusted&&e.buttons===1).length>=2&&events.some(e=>e.type==='pointerup'&&e.trusted),events)
@@ -316,6 +318,52 @@ async function main() {
           bad:quickWindow.filter(frame=>!visuallyWhole(frame)||!headerAligned(frame)),
           wrongOwner:quickCovered.filter(frame=>frame.hitOwner!==quick.hwnd),quickSettled},true)
       checkCoveredInput('quick northwest release',quick)
+
+      await place()
+      const radius=await mini.locator('.mini-card-shell').evaluate(card=>
+        parseFloat(getComputedStyle(card).borderTopLeftRadius)*card.getBoundingClientRect().width/card.offsetWidth)
+      const reserved=await reserveSteadyNorthwest(app,radius)
+      try {
+        const {start,actualBacking}=reserved
+        await mini.waitForFunction(({start,actualBacking})=>{
+          const card=document.querySelector('.mini-card-shell').getBoundingClientRect()
+          return Math.abs(card.x-(start.x-actualBacking.x))<1&&Math.abs(card.y-(start.y-actualBacking.y))<1&&
+            Math.abs(card.width-start.width)<1&&Math.abs(card.height-start.height)<1
+        },reserved,{timeout:2000})
+        const steady=await drag('nw',{dx:-120,dy:-60},'northwest-stationary-control',visualFixture,true,false,true)
+        const state=await readSteadyNorthwest(app)
+        const scale=receipt.displayScale
+        const raw={x:Math.round(actualBacking.x*scale),y:Math.round(actualBacking.y*scale),
+          width:Math.round(actualBacking.width*scale),height:Math.round(actualBacking.height*scale)}
+        const stable=steady.frames.filter(frame=>frame.stableGeometry)
+        const misses=steady.frames.filter(frame=>frame.phase!=='before'&&frame.hitOwner!==steady.hwnd)
+        const fixed=steady.frames.every(f=>f.clientX===raw.x&&f.clientY===raw.y&&f.clientWidth===raw.width&&f.clientHeight===raw.height&&
+          f.nextClientWidth===raw.width&&f.nextClientHeight===raw.height)
+        check('stationary viewport control resizes the real Mini without moving its native window',
+          state.backingObserved&&state.resetHeld&&state.updates>=5&&fixed&&stable.length>=steady.frames.length*.75&&
+          closeEnough(steady.after.x,steady.before.x-120)&&closeEnough(steady.after.y,steady.before.y-60)&&
+          closeEnough(steady.after.x+steady.after.width,steady.before.x+steady.before.width)&&
+          closeEnough(steady.after.y+steady.after.height,steady.before.y+steady.before.height)&&
+          stable.every(frame=>visuallyWhole(frame)&&headerAligned(frame))&&
+          steady.frames.every(frame=>!frame.coverHwnd)&&misses.length===0,
+          {raw,state,samples:steady.frames.length,stable:stable.length,misses,bad:stable.filter(frame=>!visuallyWhole(frame)||!headerAligned(frame))},true)
+
+        await mini.evaluate(()=>{
+          window.__steadyCenterClick=null
+          document.addEventListener('click',event=>{
+            window.__steadyCenterClick={trusted:event.isTrusted,inside:!!event.target.closest('.mini-card-shell'),x:event.screenX,y:event.screenY}
+          },{capture:true,once:true})
+        })
+        const x=Math.round(steady.after.x+steady.after.width/2),y=Math.round(steady.after.y+steady.after.height/2)
+        await native('click',['-Window',String(steady.hwnd),'-X',String(Math.round((x-actualBacking.x)*scale)),
+          '-Y',String(Math.round((y-actualBacking.y)*scale))])
+        const click=await mini.evaluate(()=>window.__steadyCenterClick)
+        check('stationary viewport control receives a trusted click in the released card center',
+          click?.trusted&&click.inside&&closeEnough(click.x,x)&&closeEnough(click.y,y),{click,x,y},true)
+      } finally {
+        await restoreSteadyNorthwest(app)
+        await mini.waitForFunction(()=>!document.querySelector('.mini-card-shell')?.style.width,undefined,{timeout:2000})
+      }
     } finally {
       await app.evaluate(({BrowserWindow},id)=>BrowserWindow.fromId(id)?.destroy(),visualFixture.id)
     }
