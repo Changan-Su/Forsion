@@ -38,6 +38,9 @@ const user32 = [
   '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h,int c);',
   '[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();',
   '[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);',
+  '[DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();',
+  '[DllImport("user32.dll")] public static extern bool AttachThreadInput(uint caller,uint other,bool attach);',
+  '[DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);',
   '[DllImport("user32.dll")] public static extern void keybd_event(byte v,byte s,uint f,IntPtr e);',
   "'",
 ].join('\n') + '\n'
@@ -101,6 +104,52 @@ async function pressBoth(pid, hwnd, interruption = '') {
     '  [QA.Probe]::keybd_event(0xa2,0x1d,2,[IntPtr]::Zero)',
     '}',
   ].join('\n'))
+}
+
+async function pressReboundShortcut(pid, hwnd) {
+  await native(targetGuard(pid, hwnd) + [
+    "if ([QA.Probe]::GetForegroundWindow() -ne $window) { throw 'Refusing keys outside the owned foreground.' }",
+    '[QA.Probe]::keybd_event(0xa2,0x1d,0,[IntPtr]::Zero)',
+    '[QA.Probe]::keybd_event(0xa4,0x38,0,[IntPtr]::Zero)',
+    'try {',
+    "  if ([QA.Probe]::GetForegroundWindow() -ne $window) { throw 'Focus changed before F8.' }",
+    '  [QA.Probe]::keybd_event(0x77,0x42,0,[IntPtr]::Zero)',
+    '  [QA.Probe]::keybd_event(0x77,0x42,2,[IntPtr]::Zero)',
+    '} finally {',
+    '  [QA.Probe]::keybd_event(0xa4,0x38,2,[IntPtr]::Zero)',
+    '  [QA.Probe]::keybd_event(0xa2,0x1d,2,[IntPtr]::Zero)',
+    '}',
+  ].join('\n'))
+}
+
+async function measureActivation(owner, fixture, fixturePid) {
+  const raw = await native(targetGuard(owner.pid, owner.hwnd) + [
+    '$fixture=[IntPtr]' + fixture.hwnd,
+    '$fixturePid=[uint32]0',
+    '$fixtureThread=[QA.Probe]::GetWindowThreadProcessId($fixture,[ref]$fixturePid)',
+    "if ($fixturePid -ne " + fixturePid + " -or [QA.Probe]::GetForegroundWindow() -ne $fixture) { throw 'Expected the fixture in the foreground.' }",
+    '$plain=[QA.Probe]::SetForegroundWindow($window)',
+    'Start-Sleep -Milliseconds 100',
+    '$plainFront=[QA.Probe]::GetForegroundWindow()',
+    '$attached=$false',
+    '$raised=$false',
+    '$requested=$false',
+    'if ($plainFront -eq $fixture) {',
+    '  $thread=[QA.Probe]::GetCurrentThreadId()',
+    '  $attached=[QA.Probe]::AttachThreadInput($thread,$fixtureThread,$true)',
+    '  if ($attached) {',
+    '    try {',
+    '      if ([QA.Probe]::GetForegroundWindow() -eq $fixture) {',
+    '        $raised=[QA.Probe]::BringWindowToTop($window)',
+    '        $requested=[QA.Probe]::SetForegroundWindow($window)',
+    '      }',
+    '    } finally { [void][QA.Probe]::AttachThreadInput($thread,$fixtureThread,$false) }',
+    '  }',
+    '}',
+    'Start-Sleep -Milliseconds 100',
+    '@{plainApi=$plain;plainForeground=$plainFront.ToInt64();attached=$attached;raised=$raised;requested=$requested;finalForeground=[QA.Probe]::GetForegroundWindow().ToInt64();target=$window.ToInt64();source=$fixture.ToInt64()} | ConvertTo-Json -Compress',
+  ].join('\n'))
+  return JSON.parse(raw)
 }
 
 function diagnostics() {
@@ -243,8 +292,23 @@ async function main() {
       await until(processIds, (ids) => !ids, 'The unsubscribed helper must exit', 85_000, 1_000)
       return { helperPid: Number(before), subscribers: updated.hotkeySubscribers, idleMs: Date.now() - started }
     })
+    await scenario('rebound-shortcut-from-notepad', async () => {
+      await win.evaluate(() => window.tangu.appRefs.setGlobalHotkey('mod+alt+f8'))
+      await activate(notepad.pid, fixture.hwnd, owner.pid)
+      await until(() => app.evaluate(({ globalShortcut }) => globalShortcut.isRegistered('CommandOrControl+Alt+F8')),
+        Boolean, 'The rebound shortcut must register through Electron')
+      await pressReboundShortcut(notepad.pid, fixture.hwnd)
+      const delivery = await until(read, (result) => result.events.length > 0, 'The native registered shortcut must deliver an app reference')
+      assert.equal(delivery.events.length, 1)
+      assert.ok(isNotepad(delivery.events[0]))
+      return { foreground: await focusedTarget(owner, fixture), events: delivery.events }
+    })
+    await scenario('guarded-native-activation', async () => {
+      await activate(notepad.pid, fixture.hwnd, owner.pid)
+      return measureActivation(owner, fixture, notepad.pid)
+    })
     assert.deepEqual(failures, [], 'Native product Ctrl-pair routes failed')
-    console.log('5/5 native product Ctrl-pair and helper lifecycle scenarios passed')
+    console.log('7 native product and foreground diagnostic scenarios ran')
   } finally {
     if (notepad) notepad.kill()
     await ctx.close()
