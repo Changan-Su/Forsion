@@ -92,7 +92,11 @@ async function main() {
       await app.evaluate(({BrowserWindow},b)=>{
         const w=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().includes('window=mini'))
         w.hide()
-        w.setContentBounds(b);w.showInactive()
+        w.setContentBounds(b)
+        // The fixture bypasses the product layout setter. Its new compact
+        // viewport must not inherit the preceding test's smaller region.
+        w.setShape([])
+        w.showInactive()
       },{x:receipt.area.x+200,y:receipt.area.y+100,width,height})
       await pause(350)
     }
