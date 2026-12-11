@@ -200,6 +200,7 @@ export function packageHasEngineHalf(names: Iterable<string>, dirs: Iterable<str
  * 一个 zip 条目边解压边数字节,超过 `limit` 就停;`keep` = 把字节留下(要交给用户的文件)。回 { n, bytes } / 'over' / null(读不出)。
  * 只用 jszip 公开的 ZipObject#internalStream(同服务端 streamCount)。
  */
+interface ZipStream { on(ev: string, fn: (x: Uint8Array) => void): unknown; pause(): unknown; resume(): unknown }
 function streamRead(file: JSZip.JSZipObject, limit: number, keep: boolean): Promise<{ n: number; bytes: Buffer | null } | 'over' | null> {
   return new Promise((resolve) => {
     let n = 0
@@ -208,10 +209,10 @@ function streamRead(file: JSZip.JSZipObject, limit: number, keep: boolean): Prom
     const finish = (v: { n: number; bytes: Buffer | null } | 'over' | null): void => { if (!done) { done = true; resolve(v) } }
     const open = (file as unknown as { internalStream?: (t: string) => unknown })?.internalStream
     if (typeof open !== 'function') { finish(null); return }
-    let s: { on: (ev: string, fn: (x: Uint8Array) => void) => unknown; pause: () => unknown; resume: () => unknown } | null = null
-    try { s = open.call(file, 'uint8array') as typeof s } catch { finish(null); return }
-    if (!s || typeof s.on !== 'function' || typeof s.resume !== 'function' || typeof s.pause !== 'function') { finish(null); return }
-    const stream = s
+    let raw: unknown
+    try { raw = open.call(file, 'uint8array') } catch { finish(null); return }
+    const stream = raw as ZipStream | null
+    if (!stream || typeof stream.on !== 'function' || typeof stream.resume !== 'function' || typeof stream.pause !== 'function') { finish(null); return }
     stream.on('data', (chunk: Uint8Array) => {
       if (done) return
       n += chunk.length

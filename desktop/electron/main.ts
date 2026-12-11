@@ -161,7 +161,9 @@ import { REMOTE_LOCK_FILE } from '../shared/remoteSafety' // P1-K2
 import { attachHostChannel, startP2pProxy, type P2pProxyHandle } from './unitP2p'
 import { P2pManager, DEFAULT_STUN } from './p2pWindow'
 import type { ExternalPluginSource } from '@amadeus-shared/ipc'
-import { gatePluginManifest } from '@amadeus-shared/ipc'
+import { gatePluginManifest, IPC as AMADEUS_IPC } from '@amadeus-shared/ipc'
+import { assertNotContentAddon, registerMarketContentIpc } from './marketContentIpc'
+import { currentOnlineOpened } from './amadeus/activeVault'
 import { bumpSyncOwnershipHumanGeneration, currentCloudAccountId as currentAmadeusAccountId, patchSyncOwnershipMirrorRetired, readConfig as readAmadeusConfig, readSyncOwnershipV2, writeSyncOwnershipV2 } from './amadeus/settings'
 import { cloudVaultDir } from './amadeus/cloudPaths'
 import { createOnlineLandingHost } from './amadeus/onlineLanding'
@@ -3726,6 +3728,14 @@ async function installedPluginIds(type: 'plugin' | 'amadeus-plugin'): Promise<Ar
   return out
 }
 
+/** 服务端对一个商店条目(这一版)的拓展种类(内容拓展 C7:内容拓展永远不走插件安装)。读不出 = null。 */
+async function marketItemKind(id: string, version?: string): Promise<{ kind: string | null } | null> {
+  const r = await desktopServiceFetch(`${await marketBase()}/api/market/items/${encodeURIComponent(id)}${version ? `?version=${encodeURIComponent(version)}` : ''}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(15_000) }).catch(() => null)
+  if (!r?.ok) return null
+  const j = await r.json().catch(() => null) as { addon?: { kind?: unknown } | null } | null
+  return j && typeof j === 'object' ? { kind: typeof j.addon?.kind === 'string' ? j.addon.kind : null } : null
+}
+
 async function downloadMarketPackage(id: string, report: (phase: 'resolve' | 'download' | 'install', progress?: DownloadProgress) => void = () => {}, version?: string, expectedCommit?: string): Promise<{ info: { type: string; installSlug: string; downloadUrl: string; source: string; version?: string; minAppVersion?: string; maxAppVersion?: string; platforms?: string[]; tags?: string[] } & Partial<NpmInstallSnapshot>; buf: Buffer; origin?: string; commit?: string | null; path?: string; adaptNote?: string | null; auditWarn?: boolean }> {
   if (isSourceCardId(id)) return downloadSourcePackage(id, { version, report, expectedCommit })
   const base = await marketBase()
@@ -5858,6 +5868,8 @@ app.whenReady().then(async () => {
       const incoming = effectivePluginId(info.installSlug, await packageManifestId(buf, effType))
       if (incoming && (await installedPluginIds(effType)).some((x) => x.id === incoming && x.slug !== info.installSlug)) throw new Error('install: plugin id taken')
     }
+    // 服务端标成内容的条目绝不当代码装(内容拓展 C7,不管包里的清单怎么写);种类读不出也不装
+    if (effType === 'amadeus-plugin' && !isSourceCardId(id)) await assertNotContentAddon(buf, id, version, marketItemKind)
     if (effType === 'amadeus-plugin') await assertAddonInstallTarget(buf, dest) // 插件拓展:不把装着的普通插件原地改成拓展(marketInstall.ts)
     // 解压是原地覆盖:先把装着的那一版留进版本库(.plugin-versions),之后能一键回退。
     if (effType === 'plugin' || effType === 'amadeus-plugin') await marketPluginUpdater.keepBeforeInstall(effType, info.installSlug, info.version)
@@ -5910,6 +5922,24 @@ app.whenReady().then(async () => {
     } else await marketPluginUpdater.forget(effType, info.installSlug, false)
     return { ok: true, path: dest, files, type: effType, slug: info.installSlug, ...(pluginId ? { id: pluginId } : {}) }
   }))
+
+  // 内容拓展(C7):放进当前打开的本机智库、按记录退掉;安装记录在本机(不跟智库同步)
+  registerMarketContentIpc(ipcMain, {
+    isTrusted: isTrustedSender,
+    vaultRoot: () => amadeusVaultFace?.root() ?? null,
+    onlineVault: () => !!currentOnlineOpened(),
+    trash: async (rel, root) => {
+      const face = amadeusVaultFace
+      const now = face?.root()
+      if (!face || !now || realpathSync(now) !== root) throw new Error('The active vault changed')
+      await face.call(AMADEUS_IPC.trashEntry, [rel], 'host:market-content')
+    },
+    kind: marketItemKind,
+    download: (itemId, report, version) => downloadMarketPackage(itemId, report, version),
+    ledgerFile: join(forsionHomeDir(), '.market-content', 'installs.json'),
+    failAt: () => (app.isPackaged ? 0 : Number(process.env.FORSION_TEST_CONTENT_FAIL_AT) || 0),
+    log: (line) => { if (!app.isPackaged) console.log(line) },
+  })
 
   ipcMain.handle('market:updateStatus', (e) => {
     if (!isTrustedSender(e)) throw new Error('Untrusted sender')
