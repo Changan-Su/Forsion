@@ -18,8 +18,8 @@ registerMessages({
 const SHOW_DELAY = 400
 const MAX_CHARS = 2500
 
-/** 按 2D 布局顺序拼接块内容(预览只要前一段,截断即可)。 */
-function clipContent(p: LoadedPage): string {
+/** 按 2D 布局顺序拼接块内容(预览只要前一段,截断即可)。⌘P 快速查找的笔记预览同用(quickFindPreview.tsx)。 */
+export function clipContent(p: LoadedPage): string {
   const parts: string[] = []
   let total = 0
   for (const row of p.manifest.root.children) {

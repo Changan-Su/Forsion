@@ -2,6 +2,7 @@ import { amadeusAvailable, sessionsAvailable } from './features/runtime'
 import { isDelegatedAdmin } from './services/delegatedAdmin'
 /** 全局快速查找(Notion quick-find 式,居中悬浮):按名称模糊搜 笔记 / 文件 / chat 会话,回车打开。
  *  另按正文搜会话:「对话内容」一段 + 右边预览最后 3 轮,⌘↵ 跳到命中那条(10-24 借鉴 Comma §2.8)。
+ *  右栏 12-11 起对笔记 / 多维表 / 图片 / PDF 首页 / 文本也出预览(quickFindPreview.tsx,懒加载)。
  *  空态显示最近(localStorage 记录,回退最近更新的会话)。ribbon 搜索图标 / ⌘P 唤起;挂在 Root。
  *
  *  分类胶囊(2026-08-20 用户要求):全部 / 笔记 / 文件 / 会话,←/→ 走。
@@ -12,7 +13,7 @@ import { isDelegatedAdmin } from './services/delegatedAdmin'
  *  不对称 —— 打完字光标本来就在最右,按 → 切得动,想按 ← 切回来却变成一路移光标(用户实报)。
  *  「全部」不是一个要按的格子,它就是**光标还在正文里**的状态(所以 →→ 就到「文件」,不多按一下)。
  *  多维表 .db 归「文件」——它有自己的视图,但用户找它时想的是「那个文件」。 */
-import React, { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { create } from 'zustand'
 import './quickFind.css'
 import { Search, FileText, Database, MessageSquare, File, Plus } from 'lucide-react'
@@ -28,6 +29,7 @@ import { registerMessages, useI18n } from './i18n'
 import { pageKey } from '@amadeus-shared/links'
 import { isImeKeyEvent, isMacPlatform, useExitGhost, useNativeChromeClaim, useNativeChromeInstalled, useSegDir, type NativeChromeClaim } from '@lcl/engine'
 import { useSegFlow } from '@lcl/engine/segFlow'
+import { previewKindFor } from './services/fileKinds'
 import { CHAT_PAGE_SIZE, getSessionDetail, listMessages, searchSessions, type SessionSearchHit } from './services/backendService'
 import { homeTarget, targetForSession } from './services/engine/targets'
 import type { MessageRecord } from './types'
@@ -61,8 +63,13 @@ registerMessages({
   'quickfind.secContent': { zh: '对话内容', en: 'In conversations' },
   'quickfind.footJump': { zh: '跳到这一条', en: 'Jump to message' },
   'quickfind.previewTurns': { zh: '最后 3 轮', en: 'Last 3 turns' },
-  'quickfind.previewEmpty': { zh: '选中一条对话内容，这里显示最后 3 轮', en: 'Select a conversation result to see its last 3 turns' },
+  'quickfind.previewEmpty': { zh: '选中一项，这里显示预览', en: 'Select a result to preview it' },
   'quickfind.previewHint': { zh: '↵ 打开对话 · {jump} 跳到这一条', en: '↵ open · {jump} jump to this message' },
+  'quickfind.previewOpenHint': { zh: '↵ 打开 · {newTab} 新标签打开', en: '↵ open · {newTab} open in new tab' },
+  'quickfind.pvNone': { zh: '这类文件暂不支持预览', en: 'No preview for this file type' },
+  'quickfind.pvFailed': { zh: '读不了这个文件', en: "Couldn't read this file" },
+  'quickfind.pvDbRows': { zh: '共 {n} 行', en: '{n} rows' },
+  'quickfind.pvDbFolder': { zh: '行来自文件夹 {folder}', en: 'Rows come from {folder}' },
 })
 
 /** ⌘P 正文搜索(10-24 借鉴 Comma §2.8)的查询串:不到 2 个字不搜(两个字的中文词也能搜),超过 128 字截到 128。
@@ -108,7 +115,8 @@ export function lastTurns(msgs: Pick<MessageRecord, 'id' | 'role' | 'content'>[]
 }
 
 type Turns = ReturnType<typeof lastTurns>
-function ContentPreview({ hit, q }: { hit: SessionSearchHit; q: string }) {
+/** 会话预览:正文命中(带 q 高亮、⌘↵ 跳到命中那条)与名称命中(无高亮、⌘↵ = 新标签)共用。 */
+function ContentPreview({ hit, q, jump }: { hit: Pick<SessionSearchHit, 'id' | 'title'>; q: string; jump: boolean }) {
   const { t } = useI18n()
   const [turns, setTurns] = useState<{ id: string; turns: Turns } | null>(null)
   useEffect(() => {
@@ -132,9 +140,27 @@ function ContentPreview({ hit, q }: { hit: SessionSearchHit; q: string }) {
           <div key={m.id} className={m.user ? 'amx-qf-pv-user' : 'amx-qf-pv-reply'}><Marked text={m.text} q={q} /></div>
         ))}
       </div>
-      <div className="amx-qf-pv-hint">{t('quickfind.previewHint', { jump: isMacPlatform() ? '⌘↵' : 'Ctrl+↵' })}</div>
+      <div className="amx-qf-pv-hint">{jump
+        ? t('quickfind.previewHint', { jump: isMacPlatform() ? '⌘↵' : 'Ctrl+↵' })
+        : t('quickfind.previewOpenHint', { newTab: isMacPlatform() ? '⌘↵' : 'Ctrl+↵' })}</div>
     </div>
   )
+}
+
+/** 笔记 / 多维表 / 文件的预览(pdf.js、只读编辑器)懒加载:面板不开、不选中它们就不进来。 */
+const QuickFilePreview = lazy(() => import('./quickFindPreview'))
+
+/** 右栏对一行出哪种预览。'none' = 照样占着栏、写「暂不支持预览」(栏不收起,免得上下走一格面板宽度跳)。
+ *  ⚠️ heic/heif 算 none:Chromium 画不了,挂上去只是一张碎图。音视频也 none:预览栏里自动出声 / 出控件都不合适。 */
+export type PreviewOf = 'session' | 'note' | 'db' | 'image' | 'pdf' | 'text' | 'none'
+export function previewOf(kind: string, path: string): PreviewOf {
+  if (kind === 'session' || kind === 'note' || kind === 'db') return kind
+  switch (previewKindFor('', path)) {
+    case 'image': return /\.(heic|heif)$/i.test(path) ? 'none' : 'image'
+    case 'pdf': return 'pdf'
+    case 'code': case 'text': case 'json': case 'csv': case 'markdown': case 'diff': case 'html': return 'text'
+    default: return 'none'
+  }
 }
 
 /** 选取模式(2026-08-25,仪表盘嵌卡要「挑一个文件」):同一个面板,回车不导航而是回调给调用方。
@@ -357,7 +383,11 @@ function QuickFindInner() {
   const sel = selectedKey === null ? 0 : Math.max(0, rowKeys.indexOf(selectedKey))
   const setSel = (index: number) => setSelectedKey(rowKeys[index] ?? null)
   const selHit = sel >= hit0 ? contentHits[sel - hit0] : undefined
-  const wide = !phone && contentHits.length > 0
+  const selItem = !selHit ? (sel >= title0 ? titleHits[sel - title0] : results[sel]) : undefined
+  // 右栏:有正文命中,或列表里有任何能预览的行就放宽(选取模式照旧不出 —— 那是挑卡片内容,不是找文件)。
+  // 按**列表**判、不按选中行判:选中走到不能预览的行时栏留着写「暂不支持」,面板宽度不跟着跳。
+  const wide = !phone && !pick && (contentHits.length > 0 || [...results, ...titleHits].some((it) => previewOf(it.kind, it.id) !== 'none'))
+  const selCreate = showCreate && sel === results.length
 
   useEffect(() => setSelectedKey(null), [q, pos])
   useEffect(() => inputRef.current?.focus(), [])
@@ -531,8 +561,14 @@ function QuickFindInner() {
           ))}
           {total === 0 && <div className="amx-qf-empty">{t(q.trim() ? 'quickfind.emptyNoMatch' : pick ? 'quickfind.emptyNoPickable' : 'quickfind.emptyNoRecent')}</div>}
         </div>
-        {/* 预览栏只在有「对话内容」时出;选中的不是正文命中就空着(栏不收起,免得上下走一格面板宽度跳一下)。窄于 760px 由 CSS 藏起。 */}
-        {wide && (selHit ? <ContentPreview hit={selHit} q={content!.q} /> : <div className="amx-qf-preview amx-qf-pv-empty" data-testid="qf-preview">{t('quickfind.previewEmpty')}</div>)}
+        {/* 右栏按选中行出预览:正文命中 = 最后 3 轮 + 高亮;会话名 = 最后 3 轮;笔记 / 多维表 / 文件 = quickFindPreview.tsx(12-11)。
+            「新建笔记」行与不能预览的行照样占着栏(不收起,免得上下走一格面板宽度跳一下)。窄于 760px 由 CSS 藏起。 */}
+        {wide && (selHit ? <ContentPreview hit={selHit} q={content!.q} jump />
+          : selItem?.kind === 'session' ? <ContentPreview hit={{ id: selItem.id, title: selItem.title }} q="" jump={false} />
+            : selItem && !selCreate ? <Suspense fallback={<div className="amx-qf-preview" data-testid="qf-preview" />}>
+              <QuickFilePreview kind={previewOf(selItem.kind, selItem.id)} path={selItem.id} title={selItem.title} sub={selItem.sub} />
+            </Suspense>
+              : <div className="amx-qf-preview amx-qf-pv-empty" data-testid="qf-preview">{t('quickfind.previewEmpty')}</div>)}
         </div>
         {!phone && <div className="amx-qf-foot">{pick
           ? <><kbd>↑↓</kbd> {t('quickfind.footSelect')} · <kbd>↵</kbd> {t('quickfind.footChoose')} · <kbd>esc</kbd> {t('quickfind.footCancel')}</>
