@@ -346,6 +346,20 @@ export function validateUIDocument(raw: unknown, options: { draft?: boolean; max
 
 /** Parse only complete JSON properties and complete array members. No repairs of model tokens.
  * The metadata must precede blocks. A truncated/invalid block cannot make later blocks interactive. */
+/** How renderers read a stored or streamed document (#1088): with the data kinds (and card actions, #1086 03b),
+ *  and when that fails, by the rules in force before the data kinds. A saved card the old reader drew (say an input whose `control` is not "slider", or a long
+ *  `unit`) still draws; a document that passes only the old rules has no chart or timeline, so it draws as before. */
+export function readUIDocument(raw: unknown): UIDocument {
+  try { return validateUIDocument(raw, { actions: true, data: true }) } catch (err) {
+    try { return validateUIDocument(raw, { actions: true }) } catch { throw err }
+  }
+}
+
+/** Streaming counterpart of readUIDocument. */
+export function readUIDraft(text: string): UIDocument | undefined {
+  return parseUIDraft(text, { actions: true, data: true }) ?? parseUIDraft(text, { actions: true })
+}
+
 export function parseUIDraft(text: string, options: { actions?: boolean; data?: boolean } = {}): UIDocument | undefined {
   if (uiDocumentTooLarge(text)) return undefined
   let quoted = false, escaped = false, depth = 0, arrayStart = -1

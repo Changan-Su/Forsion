@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { intelligentUiProvider, intelligentUiV2Section } from './builtin/intelligentUi.js'
 import { sketchTurnSignalFor } from './builtin/sketch.js'
 import { intelligentUiDataSection, uiDataAnnounced } from './builtin/intelligentUiData.js'
-import { validateUIDocument } from '../shared/intelligentUi.js'
+import { readUIDocument, readUIDraft, validateUIDocument } from '../shared/intelligentUi.js'
 import { uiChartRows, uiDocumentIssues } from '../shared/intelligentUiExpr.js'
 
 // #1088 原生图表 / 时间线 / 滑块:能力门、同源数据、来源性质、精确输入的边界。
@@ -56,6 +56,10 @@ describe('native data views (#1088)', () => {
     const ask = '帮我画个图表看看这几个月的开销'
     expect(sketchTurnSignalFor(ask, 'auto', true, true, false, true)?.section).toContain('bar and line charts')
     expect(sketchTurnSignalFor(ask, 'auto', true, true, false, false)?.section).toContain('cannot draw charts')
+    // Desktop (HTML cards too): the per-turn note no longer sends charts of figures to HTML for data clients (live 12-11).
+    const curve = '每月存 2000、年化 3%，画一下 10 年里累计金额怎么涨，我想调每月存多少'
+    expect(sketchTurnSignalFor(curve, 'auto', true, true, true, true)?.section).toContain('intelligent_ui for useful native interactions and for bar or line charts')
+    expect(sketchTurnSignalFor(curve, 'auto', true, true, true, false)?.section).toContain('intelligent_ui_html for charts, diagrams or simulations')
   })
   it('basis and sources: retrieved figures must name their sources', () => {
     const doc = (chart: Record<string, unknown>, resources: unknown[] = []) => ({ ...budget, resources, blocks: [budget.blocks[0], { id: 'c', kind: 'chart', chart: 'bar', data: [{ label: 'A', value: 1 }], ...chart }] })
@@ -86,5 +90,15 @@ describe('native data views (#1088)', () => {
     expect(validateUIDocument(tl([{ id: 'a', label: 'Start', at: 'Week 1' }, { id: 'b', label: 'Review', at: 'Week 2', detail: 'Recap' }]), { maxVersion: 1, data: true }).blocks[0]).toMatchObject({ kind: 'timeline' })
     expect(() => validateUIDocument(tl([{ id: 'a', label: 'x', at: '1' }, { id: 'a', label: 'y', at: '2' }]), { data: true })).toThrow(/duplicate/)
     expect(() => validateUIDocument(tl([{ id: 'a', label: 'x', at: '1' }]), { maxVersion: 1 })).toThrow(/unknown block kind "timeline"/)
+  })
+
+  it('renderers still read saved cards the old reader drew (review fix)', () => {
+    // A saved card from before #1088: the old reader ignored an unknown control, the data reader rejects it.
+    const legacy = { ...budget, version: 1, inputs: budget.inputs.map((i) => ({ ...i, control: 'stepper', unit: undefined })), blocks: budget.blocks.filter((b) => b.kind !== 'chart') }
+    expect(() => validateUIDocument(legacy, { data: true })).toThrow(/control/)
+    expect(readUIDocument(legacy).inputs?.[0]).toMatchObject({ id: 'income', initial: 8000 })
+    expect(readUIDraft(JSON.stringify(legacy))?.title).toBe('Monthly budget')
+    expect(readUIDocument(budget).blocks.find((b) => b.kind === 'chart')).toBeTruthy()
+    expect(() => readUIDocument({ ...budget, blocks: budget.blocks.map((b) => b.kind === 'chart' ? { ...b, chart: 'pie' } : b) })).toThrow(/chart/)
   })
 })

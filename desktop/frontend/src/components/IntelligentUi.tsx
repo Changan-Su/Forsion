@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { Check, ChevronDown, CircleAlert, Copy, ExternalLink, ListPlus, Maximize2, Minimize2, Minus, PencilLine, Plus, RotateCcw, Zap } from 'lucide-react'
-import { parseUIDraft, safeUIUrl, snapUIValue, UI_VERSION, validateUIDocument, type UIAction, type UIBlock, type UIDocument, type UIInput, type UIResource, type UISetStep } from '../../../../tangu-agent/src/contracts/intelligentUi'
+import { readUIDocument, readUIDraft, safeUIUrl, snapUIValue, UI_VERSION, type UIAction, type UIBlock, type UIDocument, type UIInput, type UIResource, type UISetStep } from '../../../../tangu-agent/src/contracts/intelligentUi'
 import { applyUISteps, documentEnv, sameValue, truthy, UI_SLOT, uiTableRows, uiText, type DocumentEnv, type UIRecordRow, type UIValue } from '../../../../tangu-agent/src/contracts/intelligentUiExpr'
 import type { ToolEvent } from '../../../../tangu-agent/src/contracts/clientTypes'
 import { streamingArgString } from '../views/streamingWrite'
@@ -58,11 +58,11 @@ export function intelligentDocumentOf(ev: ToolEvent, live: boolean): { doc?: UID
   if (ev.name !== 'intelligent_ui' || !ev.arguments) return { complete: false }
   const successful = ev.done && !ev.isError && typeof ev.result === 'string' && !/^Error[:\s]/i.test(ev.result)
   if (successful) {
-    try { return { doc: validateUIDocument(JSON.parse(JSON.parse(ev.arguments).document), { actions: true, data: true }), complete: true } } catch { /* preserve validated prefix below */ }
+    try { return { doc: readUIDocument(JSON.parse(JSON.parse(ev.arguments).document)), complete: true } } catch { /* preserve validated prefix below */ }
   }
   // Complete units survive cancellation too; no model actions until the whole call succeeds.
   const text = streamingArgString(ev.arguments, 'document')
-  return { doc: text ? parseUIDraft(text, { actions: true, data: true }) : undefined, complete: false }
+  return { doc: text ? readUIDraft(text) : undefined, complete: false }
 }
 
 /** head = 标题下一行(小组件卡头的版本、归属、去处);records = 小组件 data.db 的行(原生文档的只读 `records`);

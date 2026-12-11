@@ -29,5 +29,8 @@ input (typed by the user), retrieved (from a tool result or page: list them in s
 (illustrative, not real data). Never invent figures; leave a missing value out instead of guessing it.
 Budget or comparison: number inputs (slider) in controls, derived rows, a stats block (total,
 remaining), a bar chart of the rows, then a table of the same rows. A shortfall is shown as a
-negative remaining value, never hidden.`
+negative remaining value, never hidden.
+Growth over time (savings, loans): number inputs (slider) for the amounts and rate, one derived list
+with one point per year built with each(range(1, years), ...) and pow (at most 50 rows), a line chart of
+it, then a table of the same rows.`
 }

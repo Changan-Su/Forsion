@@ -3578,6 +3578,7 @@ try {
     const rows = await Promise.all(probes.map(async ([id, q, expect]) => {
       const ev = await run(`live-iuidata-${id}-${stamp}`, q, 300_000, {}, 'desktop/2.14.9', undefined, undefined, undefined, opts);
       return { id, q, expect, ...shape(ev), toolCalls: ev.toolCalls, error: ev.error, done: ev.done, content: ev.content, tokens: tokensOf(ev), ttftMs: ttft(ev), wallMs: ev.wallMs,
+        skills: ev.toolArgs.filter((c) => c.name === 'use_skill').map((c) => c.arguments),
         documents: ev.toolArgs.filter((c) => c.name === 'intelligent_ui').map((c) => c.arguments) };
     }));
     writeFileSync(join(OUT, 'iuidata-evidence.json'), JSON.stringify(rows, null, 2));
