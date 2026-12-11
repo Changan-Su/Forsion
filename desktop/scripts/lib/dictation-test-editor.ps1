@@ -9,9 +9,20 @@ Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class DictationEditor {
+    [StructLayout(LayoutKind.Sequential)] private struct Point { public int X, Y; }
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
+    [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] private static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
+    public static void ClickOwned(IntPtr hwnd, int x, int y) {
+        if (GetAncestor(WindowFromPoint(new Point { X = x, Y = y }), 2) != hwnd || !SetCursorPos(x, y)) return;
+        if (GetAncestor(WindowFromPoint(new Point { X = x, Y = y }), 2) != hwnd) return;
+        mouse_event(2, 0, 0, 0, UIntPtr.Zero);
+        mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+    }
 }
 '@
 $window = [Windows.Forms.Form]::new()
@@ -41,7 +52,7 @@ function Observe-Editor {
     $front = [DictationEditor]::GetForegroundWindow()
     $activeWindow = if ($otherWindow.Visible) { $otherWindow } else { $window }
     $activeEdit = if ($otherWindow.Visible) { $other } else { $edit }
-    @{ target = @{ pid = $PID; window = $activeWindow.Handle.ToInt64() }; foreground = ($front -eq $activeWindow.Handle); focused = $activeEdit.Focused; text = $edit.Text; otherText = $other.Text;
+    @{ target = @{ pid = $PID; window = $activeWindow.Handle.ToInt64() }; foreground = ($front -eq $activeWindow.Handle); foregroundWindow = $front.ToInt64(); focused = $activeEdit.Focused; text = $edit.Text; otherText = $other.Text;
        clipboard = [Windows.Forms.Clipboard]::GetText(); html = [Windows.Forms.Clipboard]::GetData('HTML Format'); clipboardSequence = [DictationEditor]::GetClipboardSequenceNumber() }
 }
 $window.Add_Shown({
@@ -62,6 +73,12 @@ $timer.Add_Tick({
                 $other.Clear()
                 [void][DictationEditor]::SetForegroundWindow($window.Handle)
                 [void]$edit.Focus()
+                if ($env:GITHUB_JOB -eq 'native-clipboard' -and [DictationEditor]::GetForegroundWindow() -ne $window.Handle) {
+                    $window.Activate()
+                    $hit = $edit.PointToScreen([Drawing.Point]::new(12, 12))
+                    [DictationEditor]::ClickOwned($window.Handle, $hit.X, $hit.Y)
+                    Start-Sleep -Milliseconds 120
+                }
                 $clipboard = [Windows.Forms.DataObject]::new()
                 $clipboard.SetText('synthetic prior clipboard')
                 $clipboard.SetData('HTML Format', '<b>synthetic prior clipboard</b>')
