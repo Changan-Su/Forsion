@@ -231,6 +231,16 @@ describe('i18n 覆盖', () => {
     expect(notTranslated, `en 词条仍含中文:\n  ${notTranslated.join('\n  ')}`).toEqual([])
   })
 
+  it('B2. zh / en 同一个键的 {var} 占位符集合逐字一致(拼错或漏掉一个,那种语言下就原样显示 {var} 或丢掉数值)', () => {
+    // 与 i18n.tsx 的 interpolate 用同一个正则:只有 {标识符} 会被替换。
+    const vars = (s: string): string => [...new Set([...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]))].sort().join(', ')
+    const mismatched = Object.keys(zh)
+      .filter((k) => k in en && typeof zh[k] === 'string' && typeof en[k] === 'string' && vars(zh[k]) !== vars(en[k]))
+      .map((k) => `${k}: zh {${vars(zh[k])}} ≠ en {${vars(en[k])}}`)
+      .sort()
+    expect(mismatched, `占位符不一致(去改词条,不要加豁免):\n  ${mismatched.join('\n  ')}`).toEqual([])
+  })
+
   it('C. 源码里用到的字面量键都在字典里(缺键会把 key 本身渲染出来)', () => {
     // t('a.b') / translate('a.b') / tr('a.b');只收字面量,模板串与变量键跳过(静态判不了)。
     const USE = /\b(?:t|tr|translate|engineTr)\(\s*(['"])([\w.-]+)\1/g

@@ -2,7 +2,7 @@
 import { startImageRecoveryCloud, imageRecoveryLive } from './lib/image-recovery-live.mjs';
 import { utf8Text } from './lib/utf8-stream.mjs';
 /**
- * 真模型 live 台架:真 standalone 引擎 × Codex 直连(缺省 codex/gpt-5.6-luna)× 隔离 home。
+ * 真模型 live 台架:真 standalone 引擎 × Codex 直连(缺省 codex/gpt-6-luna)× 隔离 home。
  * 补的是「假引擎 / vi.fn 模型」测不到的那一层:harness 稳定性(工具回合、压缩)、
  * Historian → 候选 → Dream 整固 → 新会话回忆、Muse 心跳周期。每条场景 PASS/FAIL + 墙钟 + 首帧,
  * 模型原话进 report.md 供人读(「实际体验」只能靠这个感知,几何断言看不出来)。
@@ -115,7 +115,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *                                                              Q 收到 relation="peer" 的消息并回发,S 收到回信里有答案。改 send_to_session / peer 规则后跑
  *   npm run live:harness -- --only ultra --model xai/grok-4.7  # Ultra 档(09-27):改 ULTRA_SECTION / delegate 描述 / 子代理成本闸后跑:可并行的题一轮派 ≥2 个且真并行、琐碎题 0 个、不开 Ultra 的对照只记数
  *   npm run live:harness -- --only fast --model codex/gpt-6-luna  # Fast 档(10-25,对标 Codex /fast):开了的会话 llm-debug 行带 service_tier=priority 且答题照常,没开的不带(改 Fast 下发 / Codex 目录解析后跑;只对目录列了 Fast 的 Codex 订阅模型有意义)
- *   TANGU_CONTEXT_WINDOW_TOKENS=100000 npm run live:harness -- --only ultra --model codex/gpt-5.6-luna  # Ultra 拉满上下文(09-27):上限压到 100k,族表 272k 的模型 Ultra 两跑窗口须 272k、对照 100k
+ *   TANGU_CONTEXT_WINDOW_TOKENS=100000 npm run live:harness -- --only ultra --model codex/gpt-6-luna  # Ultra 拉满上下文(09-27):上限压到 100k,族表 272k 的模型 Ultra 两跑窗口须 272k、对照 100k
  *   npm run live:harness -- --only churn                     # 同会话 6 连发的后续调用命中画像(不设命中率阈值,六个 run 须跑完)
  *   npm run live:harness -- --only ttft --ttft-rounds 5      # 首 token 延迟:preset(chat|work)× 思考档(off|medium)2×2,每格 N 会话 × 2 轮(冷/热缓存),交错跑
  *   npm run live:harness -- --only chanagentmode             # 通道 run 的审批档再按 Agent 自己设的档收紧(11-14):假通道 × 完全放行,Agent 只读 / 分身的本体只读 → 写之前要批;没设档 → 照通道直接写。改 channels/runApproval.ts / agentLoop 那处收紧后跑;负对照 = 还原那处收紧(--kind neg,前两条须红)
@@ -318,7 +318,7 @@ if (!existsSync(entry) && !process.argv.includes('--selftest')) { console.error(
 const argv = process.argv.slice(2);
 const opt = (name, def) => { const i = argv.indexOf(`--${name}`); return i >= 0 && argv[i + 1] !== undefined ? argv[i + 1] : def; };
 const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-const MODEL = opt('model', process.env.TANGU_LIVE_MODEL || 'codex/gpt-5.6-luna');
+const MODEL = opt('model', process.env.TANGU_LIVE_MODEL || 'codex/gpt-6-luna');
 const AUTH = resolve(opt('auth', process.env.TANGU_LIVE_AUTH || join(homedir(), '.forsion-dev', 'provider-auth.json')));
 const KEYS = ['realtime', 'voiceclone', 'personas', 'names', 'rename', 'selfschedule', 'selfmodel', 'chat', 'tool', 'remember', 'borrow', 'loop', 'group', 'teamdup', 'teamapproval', 'parked', 'parkedask', 'title', 'historian', 'dream', 'recall', 'compact', 'conflict', 'muse', 'musewake', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'suggest', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'emoji', 'visualize', 'visualfigures', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'control', 'phone', 'unattendedask', 'plugin', 'skillpick', 'pluginlook', 'settingsnav', 'appsettings', 'imgwindow', 'viewimage', 'imgtools', 'account', 'webpublish', 'nested', 'branch', 'musedm', 'humandims', 'pluginsandbox', 'sbxinstalled', 'musestarters', 'museautosugg', 'pluginui', 'pluginplan'];
 KEYS.push('bluebird');
