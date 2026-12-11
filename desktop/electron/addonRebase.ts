@@ -26,7 +26,8 @@
  *    verify.copyDigest 是商店的包),再整目录换成商店的包(点开头的临时目录 + 同盘 rename,第一次 rename 前落 txn)。
  *    「每个拓展留最近 2 次」照算;「退回重装前」就是这条作业的 restore。它不亮「本机适配过」、不带 storeOrigin。
  *  - 写插件文件夹的路(换上 / 换回 / 收拾 / 商店安装、回退、卸载)按文件夹排同一个队(folderLock,键 `plugins/<文件夹>`;
- *    开发副本 `dev:<拓展>`)。锁在作业的 serial 外面:先拿文件夹,再拿作业。
+ *    开发副本 `dev:<拓展>`)。顺序:先拿作业的 serial,再拿文件夹锁(只包住真动文件的那一段);拿着文件夹锁的
+ *    (商店重装、载入时的收拾)从不再要作业锁,商店在拿锁之前先 ready()(载入时的收拾也拿文件夹锁),所以不会互等。
  */
 import { randomBytes } from 'node:crypto'
 import { cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, writeFile } from 'node:fs/promises'
