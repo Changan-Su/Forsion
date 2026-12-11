@@ -81,8 +81,8 @@ export function DrawingCard({ target, pagePath, readOnly, height, onOpen, onResi
   height?: number
   /** 「在白板中打开」(= 嵌入层右上「打开」那一个动作,走 openWikiLink)。 */
   onOpen?: (newTab: boolean) => void
-  /** 拖完把手:写回 `|宽x高`。 */
-  onResize?: (width: number, height: number) => void
+  /** 拖完把手:写回 `|宽x高`。返回 false = 这次没写(段里还有别的内容,不能整段换文本),卡片弹回原高。 */
+  onResize?: (width: number, height: number) => boolean | void
 }): React.JSX.Element {
   const { t } = useI18n()
   const disabled = usePluginStore((s) => s.disabledIds.includes(XUAN_ID))
@@ -119,23 +119,47 @@ export function DrawingCard({ target, pagePath, readOnly, height, onOpen, onResi
     setFrozen(cardRef.current?.offsetHeight || null)
     setEditing(true)
   }, [canEdit])
-  /** 退出编辑。afterClick:点卡外退出时,卡高(冻住的那个)要等这一下点击走完再放开 —— 放早了卡片当场按新内容长高,
-   *  抬起与 click 落到已经挪位的正文上(点的是待办勾选框就点空了)。 */
+  /** 退出编辑(Esc /「完成」/ 点卡外三条路都走这里)。
+   *  · 正在改字:先让引擎把文字框提交进场景 —— 它的提交路径是 blur,而「完成」按下时 preventDefault 拦住了天然的 blur、
+   *    点卡外又在捕获相位就退出,文字框没提交就被卸载,改的字丢掉。所以显式 blur,等两帧(引擎 setState → onChange →
+   *    drawingStore.save)再卸载;卸载即冲刷,写盘里就有新字。
+   *  · afterClick(点卡外):卡高(冻住的那个)要等「已退出」和「这一下 click 走完」都到了再放开 —— 放早了卡片当场按新内容
+   *    长高,抬起与 click 落到已经挪位的正文上(点的是待办勾选框就点空了)。没有 click(右键、拖选)时 1s 兜底。 */
+  const leaving = useRef(false)
   const exit = useCallback((afterClick = false): void => {
-    setEditing(false)
-    if (!afterClick) { setFrozen(null); return }
-    let done = false
+    if (leaving.current) return
+    leaving.current = true
     const seq = freezeSeq.current
+    let exited = false
+    let clicked = !afterClick
+    let released = false
+    let timer = 0
     const release = (): void => {
-      if (done) return
-      done = true
+      if (released || !exited || !clicked) return
+      released = true
       window.removeEventListener('click', onClick, true)
       window.clearTimeout(timer)
       requestAnimationFrame(() => { if (freezeSeq.current === seq) setFrozen(null) })
     }
-    const onClick = (): void => { window.setTimeout(release, 0) }
-    window.addEventListener('click', onClick, true)
-    const timer = window.setTimeout(release, 1000) // 拖出去 / 按下后没有 click(右键、拖选)时兜底
+    const settle = (): void => { clicked = true; release() }
+    const onClick = (): void => { window.setTimeout(settle, 0) }
+    if (afterClick) {
+      window.addEventListener('click', onClick, true)
+      timer = window.setTimeout(settle, 1000)
+    }
+    const done = (): void => {
+      leaving.current = false
+      exited = true
+      setEditing(false)
+      release()
+    }
+    const card = cardRef.current
+    const active = document.activeElement
+    const text = card?.querySelector<HTMLTextAreaElement>('textarea.excalidraw-wysiwyg')
+      ?? (active instanceof HTMLTextAreaElement && card?.contains(active) ? active : null)
+    if (!text) { done(); return }
+    text.blur()
+    requestAnimationFrame(() => requestAnimationFrame(done))
   }, [])
   const exitRef = useRef(exit)
   exitRef.current = exit
@@ -173,17 +197,31 @@ export function DrawingCard({ target, pagePath, readOnly, height, onOpen, onResi
       e.preventDefault()
       exitRef.current()
     }
+    // 卡内按着的指针(笔 / 手指 / 鼠标):还有没抬起的,别的指针点卡外不退出 —— 平板上一边用笔画、一边手指碰到页边,
+    // 当场卸载会截断这一笔。卡上捕获 pointerdown 记,window 上 pointerup / pointercancel 销(画布的抬起可能被引擎拦,捕获相位先拿到)。
+    const pressed = new Set<number>()
+    const onCardDown = (e: PointerEvent): void => { pressed.add(e.pointerId) }
+    const onUp = (e: PointerEvent): void => { pressed.delete(e.pointerId) }
+    const onBlur = (): void => pressed.clear() // 窗口失焦(切走应用)时抬起事件可能收不到
     // 点卡外:document 捕获相位(画布的 pointerdown 在 Board 上被 stopPropagation 了),引擎挂到 body 上的弹层不算外。
     const onDown = (e: PointerEvent): void => {
-      if (outsideCard(e.target, card)) exitRef.current(true)
+      if (pressed.size === 0 && outsideCard(e.target, card)) exitRef.current(true)
     }
     window.addEventListener('keydown', onKey, true)
     window.addEventListener('keydown', onEscBubble)
+    card.addEventListener('pointerdown', onCardDown, true)
+    window.addEventListener('pointerup', onUp, true)
+    window.addEventListener('pointercancel', onUp, true)
+    window.addEventListener('blur', onBlur)
     document.addEventListener('pointerdown', onDown, true)
     return () => {
       cancelAnimationFrame(raf)
       window.removeEventListener('keydown', onKey, true)
       window.removeEventListener('keydown', onEscBubble)
+      card.removeEventListener('pointerdown', onCardDown, true)
+      window.removeEventListener('pointerup', onUp, true)
+      window.removeEventListener('pointercancel', onUp, true)
+      window.removeEventListener('blur', onBlur)
       document.removeEventListener('pointerdown', onDown, true)
     }
   }, [editing])
@@ -216,7 +254,10 @@ export function DrawingCard({ target, pagePath, readOnly, height, onOpen, onResi
       const next = commit ? at(ev.clientY) : startH
       if (commit && next !== startH) {
         setDragH(next)
-        onResize(Math.round(card.offsetWidth), next)
+        if (onResize(Math.round(card.offsetWidth), next) === false) {
+          setDragH(null)
+          card.style.height = startStyle
+        }
       } else card.style.height = startStyle
     }
     const up = (ev: PointerEvent): void => finish(ev, true)

@@ -32,6 +32,9 @@ describe('splitWiki', () => {
     expect(wikiLabel('板.excalidraw.md|720x420')).toBe('板.excalidraw.md')
     expect(wikiLabel('板.excalidraw.md|周会|720x420')).toBe('周会')
     expect(wikiLabel('报告|2024')).toBe('2024')
+    // 非白板链接的 `|宽x高` 就是别名,照旧显示
+    expect(wikiLabel('Print settings|1920x1080')).toBe('1920x1080')
+    expect(wikiLabel('板.excalidraw|720x420')).toBe('板.excalidraw')
     const [p] = splitWiki('[[Name#h2]]')
     expect(p.wiki?.target).toBe('Name')
   })

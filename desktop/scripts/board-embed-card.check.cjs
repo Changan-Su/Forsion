@@ -46,7 +46,10 @@ function check(name, ok, detail) {
 
 const NOTE = ['# 周会纪要', '', '这周把流程理了一遍，白板放在下面。', '', '![[Board.excalidraw.md]]', '', '## 待办', '',
   ...Array.from({ length: 40 }, (_, i) => `第 ${i + 1} 行占位，让笔记能滚。`)].join('\n\n')
-const url = (extra = '') => `${BASE}?upage&upane&udraw${extra}&useed=${encodeURIComponent(NOTE)}`
+// 混排:行内图片与白板同段(改高整段换文本会删掉图片)、别名带格式(会抹掉 marks)、纯文本对照;三条都是同一块板。
+const NOTE_MIXED = ['# 混排', '', '![Photo](photo.png) ![[Board.excalidraw.md]]', '', '![[Board.excalidraw.md|*Diagram*]]', '', '![[Board.excalidraw.md]]', '',
+  ...Array.from({ length: 30 }, (_, i) => `第 ${i + 1} 行占位。`)].join('\n\n')
+const url = (extra = '', note = NOTE) => `${BASE}?upage&upane&udraw${extra}&useed=${encodeURIComponent(note)}`
 
 // 卡片 = `.amx-drawcard`;没有它(改前的代码)就量嵌入画布本身 —— 负对照要能逐条跑红,不在开头就卡死。
 // querySelector 按文档序取第一个:卡在它里面那块 .amx-draw 之前。
@@ -89,10 +92,10 @@ const blueBox = (p) => p.evaluate((s) => {
   return x1 < 0 ? null : { x: Math.round(x0 / k), y: Math.round(y0 / k), w: Math.round((x1 - x0) / k), h: Math.round((y1 - y0) / k) }
 }, CARD)
 
-async function openPage(browser, extra = '', opts = {}) {
+async function openPage(browser, extra = '', { note, ...opts } = {}) {
   const p = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1100, height: 800 }, deviceScaleFactor: 1, ...opts })
   p.on('pageerror', (e) => console.log('  [pageerror]', e.message))
-  await p.goto(url(extra))
+  await p.goto(url(extra, note))
   await p.waitForSelector(`${CARD} .excalidraw canvas`, { timeout: 30000, state: 'attached' })
   await p.waitForTimeout(1200)
   return p
@@ -412,6 +415,132 @@ async function shoot(p, name) {
     await q.waitForTimeout(400)
     const opened = await q.evaluate(() => window.__opened)
     check('G2 点一下 = 打开整页白板(openWikiLink 收到白板路径)、不进编辑', opened.length === 1 && opened[0] === 'Board.excalidraw.md' && !(await editing(q)), JSON.stringify(opened))
+    await q.close()
+  })
+
+  // ── I 改字中直接退出:「完成」/ 点卡外都先让引擎把文字框提交进场景,再卸载(卸载即冲刷)—— 写盘里要有新字 ──
+  await seg('I', async () => {
+    const q = await openPage(browser)
+    for (const [label, how, word] of [['I1 改字中点「完成」', 'done', 'Alpha42'], ['I2 改字中点卡外', 'outside', 'Beta77']]) {
+      await q.evaluate((s) => { const pane = document.querySelector('.amx-pane'); pane.scrollTop += document.querySelector(s).getBoundingClientRect().top - 60 }, CARD)
+      await q.waitForTimeout(250)
+      const r = await cardRect(q)
+      await q.mouse.dblclick(r.x + r.w - 60, r.y + r.h - 60)
+      await q.waitForTimeout(700)
+      const b = await blueBox(q)
+      // 双击浅蓝框 = 给它加一段绑定文字(引擎的文字框)
+      await q.mouse.dblclick(r.x + b.x + b.w / 2, r.y + b.y + b.h / 2)
+      await q.waitForTimeout(400)
+      const ta = await q.evaluate(() => document.activeElement?.matches?.('textarea.excalidraw-wysiwyg') || false)
+      await q.keyboard.type(word)
+      await q.waitForTimeout(150)
+      const n0 = await q.evaluate(() => window.__upage.drawWrites.length)
+      if (how === 'done') await q.click('.amx-drawcard-done')
+      else await q.mouse.click(r.x + 30, r.y + r.h + 40)
+      await q.waitForTimeout(700)
+      const st = await q.evaluate((w) => {
+        const ws = window.__upage.drawWrites
+        return { n: ws.length, written: ws.some((x) => x.source.includes(w)), file: (window.__upage.drawings.get('Board.excalidraw.md') || '').includes(w) }
+      }, word)
+      check(`${label} → 退出、写盘带新字「${word}」`, ta && !(await editing(q)) && st.n > n0 && st.written && st.file, JSON.stringify({ 文字框有焦点: ta, ...st, n0 }))
+    }
+    await q.close()
+  })
+
+  // ── J 混排段:行内图片 / 别名带格式的白板段不给把手(改高要整段换文本);纯文本段照旧给,改高不碰同篇别的内容;每次改高单独一步撤销 ──
+  await seg('J', async () => {
+    const q = await openPage(browser, '', { note: NOTE_MIXED })
+    await q.waitForFunction(() => document.querySelectorAll('.amx-drawcard').length >= 2, null, { timeout: 15000 }).catch(() => {})
+    const info = await q.evaluate(() => [...document.querySelectorAll('.amx-drawcard')].map((c) => {
+      const host = c.closest('.unified-embed-host') || c.closest('p')
+      const own = (sel) => [...(host?.querySelectorAll(sel) || [])].some((el) => !el.closest('.unified-embed'))
+      return { img: own('img:not(.ProseMirror-separator)'), em: own('em') } // PM 在段尾 widget 后补的 separator 也是 <img>
+    }))
+    check('J0 行内图片 + 白板同段照样认成白板卡片(这正是整段换文本会删图片的段)', info.some((x) => x.img), JSON.stringify(info))
+    const nth = (i) => q.evaluate((i) => { const b = document.querySelectorAll('.amx-drawcard')[i].getBoundingClientRect(); return { x: b.x, y: b.y, w: b.width, h: b.height } }, i)
+    const anyEditing = () => q.evaluate(() => !!document.querySelector('.amx-drawcard[data-editing]'))
+    const grips = []
+    for (let i = 0; i < info.length; i++) {
+      await q.evaluate((i) => { const c = document.querySelectorAll('.amx-drawcard')[i]; document.querySelector('.amx-pane').scrollTop += c.getBoundingClientRect().top - 60 }, i)
+      await q.waitForTimeout(250)
+      const r = await nth(i)
+      await q.mouse.dblclick(r.x + r.w / 2, r.y + r.h / 2)
+      await q.waitForTimeout(600)
+      grips.push(await q.evaluate((i) => { const c = document.querySelectorAll('.amx-drawcard')[i]; return { ed: c.hasAttribute('data-editing'), grip: !!c.querySelector('.amx-drawcard-grip') } }, i))
+      for (let k = 0; k < 3 && (await anyEditing()); k++) { await q.keyboard.press('Escape'); await q.waitForTimeout(200) }
+    }
+    check('J1 只有纯文本的白板段给把手;有行内图片 / 别名带格式的段照样能编辑、不给把手',
+      info.length > 0 && info.every((x, i) => grips[i]?.ed && grips[i].grip === !(x.img || x.em)), JSON.stringify(grips))
+    // 纯文本那张:连拖两次(两次松手间隔远小于 500ms)
+    const pi = info.findIndex((x) => !x.img && !x.em)
+    if (pi < 0) { check('J2 找到纯文本白板段', false); await q.close(); return }
+    await q.evaluate((i) => { const c = document.querySelectorAll('.amx-drawcard')[i]; document.querySelector('.amx-pane').scrollTop += c.getBoundingClientRect().bottom - 560 }, pi)
+    await q.waitForTimeout(250)
+    const r = await nth(pi)
+    await q.mouse.dblclick(r.x + r.w / 2, r.y + r.h / 2)
+    await q.waitForTimeout(600)
+    const h0 = await q.evaluate((i) => document.querySelectorAll('.amx-drawcard')[i].offsetHeight, pi)
+    for (let k = 0; k < 2; k++) {
+      const g = await q.evaluate((i) => { const b = document.querySelectorAll('.amx-drawcard')[i].querySelector('.amx-drawcard-grip').getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 } }, pi)
+      await q.mouse.move(g.x, g.y)
+      await q.mouse.down()
+      await q.mouse.move(g.x, g.y + 30, { steps: 2 })
+      await q.mouse.move(g.x, g.y + 60, { steps: 2 })
+      await q.mouse.up()
+      await q.waitForTimeout(60)
+    }
+    const want2 = new RegExp(`!\\[\\[Board\\.excalidraw\\.md\\|\\d+x${h0 + 120}\\]\\]`)
+    await q.waitForFunction((src) => new RegExp(src).test(window.__upage.writes.slice(-1)[0]?.text || ''), want2.source, { timeout: 5000 }).catch(() => {})
+    const t2 = await md(q)
+    check('J2 纯文本段改高:只写这一条,同篇的行内图片与带格式的别名原样留着',
+      want2.test(t2 || '') && /!\[Photo\]\(photo\.png\) !\[\[Board\.excalidraw\.md\]\]/.test(t2 || '') && /!\[\[Board\.excalidraw\.md\|[*_]Diagram[*_]\]\]/.test(t2 || ''),
+      (t2 || '').split('\n').filter((l) => l.includes('excalidraw')).join(' ‖ '))
+    for (let k = 0; k < 3 && (await anyEditing()); k++) { await q.keyboard.press('Escape'); await q.waitForTimeout(200) }
+    // 焦点放回笔记正文,撤销一步 = 只撤第二次改高
+    const para = await q.evaluate(() => {
+      const p = [...document.querySelectorAll('.ProseMirror p')].find((x) => x.textContent.startsWith('第 ') && x.getBoundingClientRect().top > 40 && x.getBoundingClientRect().bottom < innerHeight - 40)
+      const b = p?.getBoundingClientRect()
+      return b ? { x: b.x + 30, y: b.y + b.height / 2 } : null
+    })
+    if (para) await q.mouse.click(para.x, para.y)
+    await q.waitForTimeout(150)
+    await q.keyboard.press('Meta+z')
+    const want1 = new RegExp(`!\\[\\[Board\\.excalidraw\\.md\\|\\d+x${h0 + 60}\\]\\]`)
+    await q.waitForFunction((src) => new RegExp(src).test(window.__upage.writes.slice(-1)[0]?.text || ''), want1.source, { timeout: 5000 }).catch(() => {})
+    const t1 = await md(q)
+    check('J3 两次改高各是一步撤销:撤一步回到第一次的高', !!para && want1.test(t1 || ''), (t1 || '').split('\n').filter((l) => l.includes('excalidraw')).join(' ‖ '))
+    await q.close()
+  })
+
+  // ── K 平板(触屏、宽于 820,可原地编辑):卡内的笔 / 手指还没抬起时,另一根手指点卡外不退出(不截断这一笔) ──
+  await seg('K', async () => {
+    const q = await openPage(browser, '', { hasTouch: true })
+    const phone = await q.evaluate(() => matchMedia('(pointer: coarse) and (max-width: 820px)').matches)
+    await q.evaluate((s) => { const pane = document.querySelector('.amx-pane'); pane.scrollTop += document.querySelector(s).getBoundingClientRect().top - 60 }, CARD)
+    await q.waitForTimeout(250)
+    const r = await cardRect(q)
+    await q.mouse.dblclick(r.x + r.w / 2, r.y + r.h / 2)
+    await q.waitForTimeout(700)
+    const ed0 = await editing(q)
+    await q.keyboard.press('p')
+    const cdp = await q.context().newCDPSession(q)
+    const touch = (type, touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints })
+    const A = (dx) => ({ x: r.x + 200 + dx, y: r.y + 300 + dx / 3, id: 1 })
+    const B = { x: r.x + 30, y: r.y + r.h + 40, id: 2 }
+    await touch('touchStart', [A(0)])
+    for (let i = 1; i <= 4; i++) { await touch('touchMove', [A(i * 15)]); await q.waitForTimeout(16) }
+    await touch('touchStart', [A(60), B]) // 第二根手指落在卡外(页边 / 下面的正文)
+    await q.waitForTimeout(250)
+    const mid = await editing(q)
+    await touch('touchEnd', [A(60)])
+    for (let i = 5; i <= 8; i++) { await touch('touchMove', [A(i * 15)]); await q.waitForTimeout(16) }
+    await touch('touchEnd', [])
+    await q.waitForTimeout(300)
+    const after = await editing(q)
+    check('K1 平板:卡内指针没抬起时,另一根手指点卡外不退出编辑', !phone && ed0 && mid && after, JSON.stringify({ phone, ed0, mid, after }))
+    await q.mouse.click(B.x, B.y)
+    await q.waitForTimeout(400)
+    check('K2 指针都抬起后点卡外照常退出', !(await editing(q)))
     await q.close()
   })
 

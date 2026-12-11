@@ -1,7 +1,8 @@
 // 聊天消息里的 [[双链]]:纯文本切分 + remark 插件(assistant 的 Markdown 与 user 纯文本气泡共用)。
 // 消息契约(Composer [[ 选笔记时插入):`[[<vault 绝对路径>|<笔记名>]]` —— 气泡显示笔记名,agent 读到路径。
-// 本模块保持纯净(只依赖 links.ts),解析/打开等副作用在 ChatWikiLink.tsx。
+// 本模块保持纯净(只依赖 links.ts 与 excalidraw/format 的路径判定),解析/打开等副作用在 ChatWikiLink.tsx。
 import { WIKILINK_RE, linkTarget } from '@amadeus-shared/links'
+import { isDrawingPath } from '@amadeus-shared/excalidraw/format'
 
 export interface WikiPiece {
   /** 原文片段(双链片段 = 含 [[ ]] 的原文)。 */
@@ -10,9 +11,10 @@ export interface WikiPiece {
 }
 
 /** [[Name|alias]] → alias;[[Name#h]] / [[Name]] → 原样内文(与编辑器 wikilink.ts 同规则)。
- *  末段是嵌入尺寸 `|宽x高`(笔记里白板卡片改过高,`![[x.excalidraw.md|720x420]]` 被原样贴进聊天)不当别名。 */
+ *  只对白板路径:末段是卡片尺寸 `|宽x高`(笔记里白板卡片改过高,`![[x.excalidraw.md|720x420]]` 被原样贴进聊天)不当别名。
+ *  别的链接 `|1920x1080` 就是别名(`[[打印设置|1920x1080]]` 显示 1920x1080)。 */
 export function wikiLabel(inner: string): string {
-  inner = inner.replace(/\|\s*\d{2,4}x\d{2,4}\s*$/, '')
+  if (isDrawingPath(inner.split('|')[0].trim())) inner = inner.replace(/\|\s*\d{2,4}x\d{2,4}\s*$/, '')
   const bar = inner.indexOf('|')
   const l = (bar === -1 ? inner : inner.slice(bar + 1)).trim()
   return l || inner.trim()

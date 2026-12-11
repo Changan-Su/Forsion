@@ -15,6 +15,7 @@
 import { Suspense, useEffect, useRef, useState, type ReactElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { $prose } from '@milkdown/kit/utils'
+import { closeHistory } from '@milkdown/kit/prose/history'
 import { NodeSelection, Plugin, TextSelection, type Transaction } from '@milkdown/kit/prose/state'
 import { Decoration, DecorationSet } from '@milkdown/kit/prose/view'
 import type { EditorView } from '@milkdown/kit/prose/view'
@@ -109,7 +110,8 @@ const URL_RE = /^https?:\/\/\S+$/i
 export type EmbedKind =
   | { k: 'db'; name: string; view: string | null }
   /** h = 末段 `|宽x高` 里的高(px,白板卡片;见 @amadeus-shared/pdfLink embedHeightOf)。宽恒跟栏宽,不读。 */
-  | { k: 'draw'; target: string; h?: number }
+  /** fixed:段里除了这条 `![[…]]` 还有别的节点(行内图片)或带格式(marks)—— 改高要整段换文本,这种段不给把手。 */
+  | { k: 'draw'; target: string; h?: number; fixed?: true }
   | { k: 'plugin'; target: string }
   /** loc = `#t=` 媒体时刻;badAnchor = 有 `#` 但解不开(照样渲播放器 + 提示,绝不「嵌入丢失」)。
    *  w = 末段 `|宽度`(px),与图片同款口径。 */
@@ -124,6 +126,14 @@ export type EmbedKind =
   | { k: 'sketch'; src: string }
   /** ```toc 页内目录块(选项见 @amadeus-shared/tocBlock):列本页标题,跟着别处的标题变(订阅文档,不靠本块重渲染)。 */
   | { k: 'toc'; src: string }
+
+/** 段里只有纯文本、没有 marks(没有行内图片等别的节点,别名也没带格式),且整段 trim 后正好是一条 `![[…]]`。
+ *  textContent 看不见行内图片节点、也看不见 marks:按它整段换文本会删掉图片、抹掉格式。 */
+export function isPlainEmbedText(node: ProseNode): boolean {
+  let plain = node.childCount > 0
+  node.forEach((c) => { if (!c.isText || c.marks.length) plain = false })
+  return plain && EMBED_RE.test(node.textContent.trim())
+}
 
 /** 段落/代码块 → 嵌入类别(不是嵌入 → null)。图片形态刻意返回 null(wikilink 行内层负责)。 */
 export function classifyEmbed(node: ProseNode): EmbedKind | null {
@@ -158,7 +168,9 @@ export function classifyEmbed(node: ProseNode): EmbedKind | null {
   if (!t.includes('#') && DB_EXT_RE.test(t)) return { k: 'db', name: t, view: extra?.trim() || null }
   if (!t.includes('#') && isDrawingPath(t)) {
     const h = embedHeightOf(target)
-    return h ? { k: 'draw', target: t, h } : { k: 'draw', target: t }
+    const draw: Extract<EmbedKind, { k: 'draw' }> = h ? { k: 'draw', target: t, h } : { k: 'draw', target: t }
+    if (!isPlainEmbedText(node)) draw.fixed = true
+    return draw
   }
   const renderers = usePluginStore.getState().embedRenderers
   if (findEmbedRenderer(renderers, target.trim())) return { k: 'plugin', target: target.trim() }
@@ -385,7 +397,7 @@ function EmbedBody({ kind, pagePath, replaceText, insertAfter, startTask, onOpen
   kind: EmbedKind
   pagePath: string
   /** 白板卡片拖完把手:把 `|宽x高` 写回本块源码(单事务)。 */
-  resizeDraw?: (width: number, height: number) => void
+  resizeDraw?: (width: number, height: number) => boolean
   /** 目录块读文档 / 订阅变化 / 跳转那一面(只有 toc 用)。 */
   toc: TocDocSource
   /** 与右上角「打开」键同一个动作(文件卡整张点击用);缺 = 这类嵌入不给打开。 */
@@ -417,7 +429,7 @@ function EmbedBody({ kind, pagePath, replaceText, insertAfter, startTask, onOpen
       )
     case 'draw':
       // 预览卡 + 原地编辑(卡片视图方案 A):打开 = 右上「打开」同一个动作;只读页不出「编辑」、也不改尺寸。
-      return <DrawingCard target={kind.target} pagePath={pagePath} readOnly={readOnly} height={kind.h} onOpen={onOpen} onResize={readOnly ? undefined : resizeDraw} />
+      return <DrawingCard target={kind.target} pagePath={pagePath} readOnly={readOnly} height={kind.h} onOpen={onOpen} onResize={readOnly || kind.fixed ? undefined : resizeDraw} />
     case 'plugin':
       return <PluginEmbed target={kind.target} pagePath={pagePath} />
     case 'file':
@@ -611,7 +623,9 @@ export function createEmbedLayer(opts: {
         if (pendingPos === pos) return
         const dkey = `${baseKey}#${nth}`
         const entry = roots.get(dkey)
-        const renderedText = kind.k === 'document-agent' ? `${kind.activeInstructions}:${node.textContent}` : node.textContent
+        // 白板段只改了 marks / 行内节点时 textContent 不变:把 fixed 也算进去,把手跟着出现 / 消失。
+        const renderedText = kind.k === 'document-agent' ? `${kind.activeInstructions}:${node.textContent}`
+          : kind.k === 'draw' && kind.fixed ? `fixed:${node.textContent}` : node.textContent
         if (entry && entry.text !== renderedText) {
           entry.text = renderedText
           entry.render(kind) // 包括撤销/外部回灌:更新 initialView,保留 React 组件身份。
@@ -705,16 +719,19 @@ export function createEmbedLayer(opts: {
                   attachResizeHandle(dom, dom, (width) => replaceText(`![[${withEmbedWidth(inner, width)}]]`))
                 }
               }
-              /** 白板卡片改高:按此刻的源码(闭包里的 node 已过期)换掉末段尺寸,写成 `|宽x高`。没变就不写。 */
-              const resizeDraw = (width: number, height: number): void => {
+              /** 白板卡片改高:按此刻的源码(闭包里的 node 已过期)换掉末段尺寸,写成 `|宽x高`。没变就不写。
+               *  整段换文本只在纯文本段上做(isPlainEmbedText):段里有行内图片 / 别名带格式时不写,返回 false(卡片弹回原高)。
+               *  每次改高单独一步撤销(closeHistory):两次松手落在 500ms 内也不并成一步。 */
+              const resizeDraw = (width: number, height: number): boolean => {
                 const v = viewRef
                 const hit = v ? findNth(v) : null
-                if (!hit) return
+                if (!v || !hit || !isPlainEmbedText(hit.node)) return false
                 const text = hit.node.textContent.trim()
                 const inner = EMBED_RE.exec(text)?.[1]
-                if (inner === undefined) return
+                if (inner === undefined) return false
                 const next = `![[${withEmbedSize(inner, width, height)}]]`
-                if (next !== text) replaceText(next)
+                if (next !== text) v.dispatch(closeHistory(v.state.tr.insertText(next, hit.at + 1, hit.at + hit.size - 1)))
+                return true
               }
               /** 「打开」:右上角键、文件卡整张、右键菜单共用。目标点击时现算(源码被改过,闭包里的 kind 已过期)。 */
               const openNow = (newTab: boolean): void => {
