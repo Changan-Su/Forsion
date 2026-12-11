@@ -154,16 +154,18 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
   handle(IPC.listFiles, () => vault.listFiles())
 
   handle(IPC.loadPage, async (_e, pagePath: string) => {
-    const page = await loadPage(vault.pageIO(pagePath), pagePath, nowIso(), { createIfMissing: false })
+    // 打开会落盘(旧格式迁移 / 补号):与同篇的 CAS 保存、改名、移动互斥,别在它们中间重写 note.md。
+    const page = await withPathLock(pagePath, () => loadPage(vault.pageIO(pagePath), pagePath, nowIso(), { createIfMissing: false }))
     await rememberPage(pagePath)
     return page
   })
 
-  // 只读加载(模板读取等):不写 lastPage,不当成「打开」;文件不存在直接报错——
-  // 编译器 loadPage 缺文件会 newPage 落盘,只读语义下不允许悄悄造文件。
+  // 只读加载(悬停预览、模板读取、远程锁定期间的读):不写 lastPage,不当成「打开」;文件不存在直接报错;
+  // persist:false —— 旧格式迁移与补号只在内存里做,一个字节都不写不删(读一眼不该改用户文件)。
+  // 仪器:electron/amadeus/fs/readPageNoWrite.test.ts。
   handle(IPC.readPage, async (_e, pagePath: string) => {
     const io = vault.pageIO(pagePath)
-    return loadPage(io, pagePath, nowIso(), { createIfMissing: false })
+    return loadPage(io, pagePath, nowIso(), { createIfMissing: false, persist: false })
   })
 
   handle(IPC.newPage, async (_e, pagePath: string) => {

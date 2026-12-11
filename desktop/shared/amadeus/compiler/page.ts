@@ -252,44 +252,85 @@ function parseV3(
   return { page: buildPage(pagePath, fm.amadeus_page, layout, blockTypes, contents, now, now, fmExtra, nextId, order), renumbered: healed }
 }
 
-/** Open a note: migrate v1/v2 if present, else parse v3, else adopt a foreign note, else create new. */
+/** Open a note: migrate v1/v2 if present, else parse v3, else adopt a foreign note, else create new.
+ *  `persist: false` = 只读加载(page:read:悬停预览、模板、远程只读通道):迁移 / 补号只在内存里做,
+ *  一个字节都不写、不删 —— 读一眼不该顺手改用户文件。缺文件照 createIfMissing 抛或建(只读调用方都传 false)。
+ *
+ *  旧格式迁移会重写 note.md 并删旧文件,所以「读不全 ≠ 空」:任何一块缺失 / 读失败、清单读不了、
+ *  或迁出来全空而 note.md 有正文,一律不迁 —— note.md 在就照它打开(不写不删,旧文件留着待恢复),
+ *  不在而又有块读失败就抛错。note.md 已声明 amadeus.page/3 时旧文件只是残留(上次清理没删干净、同步盘
+ *  复活了隐藏文件),v3 赢,绝不让旧内容盖回去。仪器:compiler/migrateSafety.test.ts。 */
 export async function loadPage(
   io: CompilerIO, pagePath: string, now: string,
-  options: { createIfMissing?: boolean } = {},
+  options: { createIfMissing?: boolean; persist?: boolean } = {},
 ): Promise<LoadedPage> {
-  const base = stripPageBasename(pagePath)
   const pageFile = pageFileName(pagePath)
+  const persist = options.persist !== false
 
   // 版本闸必须先于 v1/v2 迁移:残留的旧 sidecar/bundle 会让 migrate 直接重写 main.md,
   // 未来格式的笔记就这样被「修复」回 v3(Codex)。
+  // 存在却读不了的 note.md 在这里直接抛:不能当「没有 note.md」往下走去迁移 / 新建覆盖它。
   const raw = (await io.exists(pageFile)) ? await io.readFile(pageFile) : null
   // Navigation/reload can arrive after a move. Only an explicit creation flow
   // may materialize a missing path; even leftover legacy sidecars must not
   // resurrect the old note during a read.
   if (raw == null && options.createIfMissing === false) throw new Error(`Note not found: ${pagePath}`)
-  if (raw != null) {
-    const fm = parseFrontmatter(raw)
-    const major = schemaMajorOf(fm)
-    if (fm.amadeus_page && major != null && major > SCHEMA_MAJOR) {
-      return futureSchemaPage(pagePath, raw, fm, now)
-    }
+  const rawFm = raw != null ? parseFrontmatter(raw) : null
+  if (rawFm?.amadeus_page) {
+    const major = schemaMajorOf(rawFm)
+    if (major != null && major > SCHEMA_MAJOR) return futureSchemaPage(pagePath, raw!, rawFm, now)
   }
 
-  if (await io.exists(`.${base}.amadeus.json`)) return migrateV1(io, pagePath, now)
-  if (await io.exists(`${base}.amadeus/index.json`)) return migrateV2(io, pagePath, now)
-  if (raw == null) return newPage(io, pagePath, now)
+  // note.md 已是 v3 → 旧文件只是残留,不碰(也不删:留着不伤人,删错了收不回)。
+  const alreadyV3 = !!rawFm?.amadeus_page && schemaMajorOf(rawFm) === SCHEMA_MAJOR
+  let legacyHeld = false // 有旧文件但没迁(数据不全):这次打开整篇不落盘
+  if (!alreadyV3) {
+    const legacy = await readLegacy(io, pagePath, now, raw)
+    if (legacy.kind === 'unreadable') {
+      if (raw == null) throw legacy.error
+      legacyHeld = true
+    } else if (legacy.kind === 'ok') {
+      const { page, missing, failed, cleanup } = legacy
+      const contents = Object.values(page.blocks).map((b) => b.content)
+      const rawBody = raw != null ? stripFrontmatter(raw).trim() : ''
+      const blankOverBody = rawBody !== '' && contents.every((c) => c.trim() === '')
+      if (raw == null) {
+        // 没有 note.md 可盖:缺的块按空迁(文件确实不在了);读失败的块不知道是什么 → 抛,不写。
+        if (failed) throw new Error(`amadeus: legacy note data could not be read, not migrating: ${pagePath}`)
+        if (persist) {
+          await savePage(io, pagePath, page.manifest, { contents: contentsOf(page) })
+          if (!missing) await cleanup()
+        }
+        return page
+      }
+      if (!missing && !failed && !blankOverBody) {
+        if (persist) {
+          await savePage(io, pagePath, page.manifest, { contents: contentsOf(page) })
+          await cleanup()
+        }
+        return page
+      }
+      legacyHeld = true
+    }
+  }
+  if (legacyHeld) console.warn('[amadeus] legacy note data incomplete; opened note.md as-is without migrating', pagePath)
 
-  const fm = parseFrontmatter(raw)
+  if (raw == null) return newPage(io, pagePath, now)
+  const fm = rawFm!
   if (!fm.amadeus_page) return importForeign(pagePath, raw, now)
 
   const { page, renumbered } = parseV3(pagePath, raw, fm, now)
-  if (renumbered) {
+  if (renumbered && persist && !legacyHeld) {
     // Persist the one-time legacy-id cleanup so the file shows clean numbers too.
-    const contents: Record<BlockId, string> = {}
-    for (const [id, b] of Object.entries(page.blocks)) contents[id] = b.content
-    await savePage(io, pagePath, page.manifest, { contents })
+    await savePage(io, pagePath, page.manifest, { contents: contentsOf(page) })
   }
   return page
+}
+
+function contentsOf(page: LoadedPage): Record<BlockId, string> {
+  const contents: Record<BlockId, string> = {}
+  for (const [id, b] of Object.entries(page.blocks)) contents[id] = b.content
+  return contents
 }
 
 /** Parse a full page-source string (frontmatter + `<!-- a id -->` marker body, or foreign
@@ -303,40 +344,71 @@ export function parsePageSource(pagePath: string, raw: string, now: string): Loa
   return parseV3(pagePath, raw, fm, now).page
 }
 
-/** Migrate an old v1 page (`.<base>.amadeus.json` manifest + `.<base>.b_*.md` sidecars) inline. */
-async function migrateV1(io: CompilerIO, pagePath: string, now: string): Promise<LoadedPage> {
+type LegacyRead =
+  | { kind: 'none' }
+  /** 清单 / 索引存在但读不了或不是 JSON(断电后的零字节文件等):不知道里面是什么。 */
+  | { kind: 'unreadable'; error: unknown }
+  /** missing = 有块文件确实不在了;failed = 有块文件在但读失败。cleanup 删旧文件(只在读全且已写成 v3 后调)。 */
+  | { kind: 'ok'; page: LoadedPage; missing: boolean; failed: boolean; cleanup: () => Promise<void> }
+
+async function readLegacy(io: CompilerIO, pagePath: string, now: string, raw: string | null): Promise<LegacyRead> {
+  const base = stripPageBasename(pagePath)
+  if (await io.exists(`.${base}.amadeus.json`)) return readV1(io, pagePath, now, raw)
+  if (await io.exists(`${base}.amadeus/index.json`)) return readV2(io, pagePath, now, raw)
+  return { kind: 'none' }
+}
+
+async function readJson<T>(io: CompilerIO, relPath: string): Promise<{ ok: true; value: T } | { ok: false; error: unknown }> {
+  try {
+    const value = JSON.parse(await io.readFile(relPath)) as unknown
+    if (value == null || typeof value !== 'object' || Array.isArray(value)) throw new Error(`amadeus: legacy manifest is not an object: ${relPath}`)
+    return { ok: true, value: value as T }
+  } catch (error) {
+    return { ok: false, error }
+  }
+}
+
+/** 读一个旧块文件:不在 → missing;在但读不了 → failed(不知道 ≠ 空)。 */
+async function readLegacyBlock(io: CompilerIO, relPath: string): Promise<{ content: string; missing: boolean; failed: boolean }> {
+  try {
+    if (!(await io.exists(relPath))) return { content: '', missing: true, failed: false }
+    return { content: await io.readFile(relPath), missing: false, failed: false }
+  } catch {
+    return { content: '', missing: false, failed: true }
+  }
+}
+
+/** Read an old v1 page (`.<base>.amadeus.json` manifest + `.<base>.b_*.md` sidecars) into memory. */
+async function readV1(io: CompilerIO, pagePath: string, now: string, raw: string | null): Promise<LegacyRead> {
   const base = stripPageBasename(pagePath)
   const oldName = `.${base}.amadeus.json`
-  const old = JSON.parse(await io.readFile(oldName)) as {
+  const read = await readJson<{
     id?: string
     createdAt?: string
     root?: StackNode
     blocks?: Record<string, { type?: string; file?: string }>
-  }
+  }>(io, oldName)
+  if (!read.ok) return { kind: 'unreadable', error: read.error }
+  const old = read.value
   const blockTypes: Record<BlockId, string> = {}
   const contents: Record<BlockId, string> = {}
   const remap = new Map<string, string>()
-  let allRead = true
+  let missing = false
+  let failed = false
   let i = 0
   for (const [oldId, entry] of Object.entries(old.blocks ?? {})) {
     const id = String(++i) // migrate straight to clean numeric ids
     remap.set(oldId, id)
-    blockTypes[id] = entry.type ?? 'markdown'
-    try {
-      contents[id] = await io.readFile(entry.file ?? `.${base}.${oldId}.md`)
-    } catch {
-      contents[id] = ''
-      allRead = false
-    }
+    blockTypes[id] = entry?.type ?? 'markdown'
+    const r = await readLegacyBlock(io, entry?.file ?? `.${base}.${oldId}.md`)
+    contents[id] = r.content
+    missing ||= r.missing
+    failed ||= r.failed
   }
   // 迁移会立刻重写 main.md——外来 frontmatter(Obsidian properties)必须先捞出来,否则一次打开即销毁。
-  let fmExtra = ''
-  try {
-    fmExtra = extractFrontmatterExtra(await io.readFile(pageFileName(pagePath)))
-  } catch { /* v1 可能没有 main.md 投影 */ }
+  const fmExtra = raw != null ? extractFrontmatterExtra(raw) : '' // v1 可能没有 main.md 投影
   const page = buildPage(pagePath, old.id ?? generatePageId(), remapLayout(old.root ?? EMPTY_STACK, remap), blockTypes, contents, old.createdAt ?? now, now, fmExtra)
-  await savePage(io, pagePath, page.manifest, { contents })
-  if (allRead) {
+  const cleanup = async (): Promise<void> => {
     try {
       for (const n of await io.listDir()) {
         if (n === oldName || n.startsWith(`.${base}.b_`)) await io.deleteFile(n)
@@ -345,46 +417,47 @@ async function migrateV1(io: CompilerIO, pagePath: string, now: string): Promise
       /* best-effort cleanup */
     }
   }
-  return page
+  return { kind: 'ok', page, missing, failed, cleanup }
 }
 
-/** Migrate a v2 folder bundle (`<base>.amadeus/index.json` + `<id>.block.md` files) inline. */
-async function migrateV2(io: CompilerIO, pagePath: string, now: string): Promise<LoadedPage> {
+/** Read a v2 folder bundle (`<base>.amadeus/index.json` + `<id>.block.md` files) into memory. */
+async function readV2(io: CompilerIO, pagePath: string, now: string, raw: string | null): Promise<LegacyRead> {
   const base = stripPageBasename(pagePath)
   const folder = `${base}.amadeus`
-  const idx = JSON.parse(await io.readFile(`${folder}/index.json`)) as {
+  const read = await readJson<{
     ownerId?: string
     createdAt?: string
     blocks?: Record<string, { type?: string }>
-  }
+  }>(io, `${folder}/index.json`)
+  if (!read.ok) return { kind: 'unreadable', error: read.error }
+  const idx = read.value
   let layout: StackNode = EMPTY_STACK
   let fmExtra = ''
-  try {
-    const raw = await io.readFile(pageFileName(pagePath))
-    layout = parseLayout(parseFrontmatter(raw).amadeus_layout)
+  if (raw != null) {
+    try {
+      layout = parseLayout(parseFrontmatter(raw).amadeus_layout)
+    } catch {
+      layout = EMPTY_STACK // 排版坏了只丢几何,不丢内容(reconcileRoot 会把块接回去)
+    }
     fmExtra = extractFrontmatterExtra(raw) // 迁移即重写文件,外来 fm 必须保留
-  } catch {
-    layout = EMPTY_STACK
   }
   const blockTypes: Record<BlockId, string> = {}
   const contents: Record<BlockId, string> = {}
   const remap = new Map<string, string>()
-  let allRead = true
+  let missing = false
+  let failed = false
   let i = 0
   for (const [oldId, entry] of Object.entries(idx.blocks ?? {})) {
     const id = String(++i) // migrate straight to clean numeric ids
     remap.set(oldId, id)
-    blockTypes[id] = entry.type ?? 'markdown'
-    try {
-      contents[id] = await io.readFile(`${folder}/${oldId}.block.md`)
-    } catch {
-      contents[id] = ''
-      allRead = false
-    }
+    blockTypes[id] = entry?.type ?? 'markdown'
+    const r = await readLegacyBlock(io, `${folder}/${oldId}.block.md`)
+    contents[id] = r.content
+    missing ||= r.missing
+    failed ||= r.failed
   }
   const page = buildPage(pagePath, idx.ownerId ?? generatePageId(), remapLayout(layout, remap), blockTypes, contents, idx.createdAt ?? now, now, fmExtra)
-  await savePage(io, pagePath, page.manifest, { contents })
-  if (allRead) {
+  const cleanup = async (): Promise<void> => {
     try {
       if (io.removeDir) await io.removeDir(folder)
       else for (const n of await io.listDir(folder)) await io.deleteFile(`${folder}/${n}`)
@@ -392,5 +465,5 @@ async function migrateV2(io: CompilerIO, pagePath: string, now: string): Promise
       /* best-effort cleanup */
     }
   }
-  return page
+  return { kind: 'ok', page, missing, failed, cleanup }
 }
