@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict')
 const { execFile, spawn } = require('node:child_process')
-const { createHash } = require('node:crypto')
+const { createHash, randomUUID } = require('node:crypto')
 const fs = require('node:fs')
 const net = require('node:net')
 const os = require('node:os')
@@ -41,6 +41,7 @@ const user32 = [
   '[DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();',
   '[DllImport("user32.dll")] public static extern bool AttachThreadInput(uint caller,uint other,bool attach);',
   '[DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);',
+  '[DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h,int attribute,out int value,int size);',
   '[DllImport("user32.dll")] public static extern void keybd_event(byte v,byte s,uint f,IntPtr e);',
   "'",
 ].join('\n') + '\n'
@@ -150,6 +151,77 @@ async function measureActivation(owner, fixture, fixturePid) {
     '@{plainApi=$plain;plainForeground=$plainFront.ToInt64();attached=$attached;raised=$raised;requested=$requested;finalForeground=[QA.Probe]::GetForegroundWindow().ToInt64();target=$window.ToInt64();source=$fixture.ToInt64()} | ConvertTo-Json -Compress',
   ].join('\n'))
   return JSON.parse(raw)
+}
+
+async function virtualDesktopChord(pid, hwnd, key, scan, extended = false) {
+  const flags = Number(extended)
+  await native(targetGuard(pid, hwnd) + [
+    "if ([QA.Probe]::GetForegroundWindow() -ne $window) { throw 'Refusing keys outside the owned foreground.' }",
+    '[QA.Probe]::keybd_event(0x5b,0x5b,1,[IntPtr]::Zero)',
+    '[QA.Probe]::keybd_event(0xa2,0x1d,0,[IntPtr]::Zero)',
+    'try {',
+    '  [QA.Probe]::keybd_event(' + key + ',' + scan + ',' + flags + ',[IntPtr]::Zero)',
+    '  [QA.Probe]::keybd_event(' + key + ',' + scan + ',' + (flags + 2) + ',[IntPtr]::Zero)',
+    '} finally {',
+    '  [QA.Probe]::keybd_event(0xa2,0x1d,2,[IntPtr]::Zero)',
+    '  [QA.Probe]::keybd_event(0x5b,0x5b,3,[IntPtr]::Zero)',
+    '}',
+  ].join('\n'))
+}
+
+async function cloaking(pid, hwnd) {
+  const raw = await native(targetGuard(pid, hwnd) + [
+    '$value=[int]0',
+    "if ([QA.Probe]::DwmGetWindowAttribute($window,14,[ref]$value,4) -ne 0) { throw 'Unable to read native DWM cloaking.' }",
+    '$value',
+  ].join('\n'))
+  return Number(raw)
+}
+
+async function measureVirtualDesktop(win, owner, oldNotepad, output) {
+  const file = path.join(output, 'Virtual-desktop-' + randomUUID().slice(0, 8) + '.txt')
+  fs.writeFileSync(file, 'Forsion virtual desktop test fixture\n')
+  await activate(owner.pid, owner.hwnd, oldNotepad)
+  assert.equal(await cloaking(owner.pid, owner.hwnd), 0)
+  await virtualDesktopChord(owner.pid, owner.hwnd, 0x44, 0x20)
+  await until(() => cloaking(owner.pid, owner.hwnd), (value) => value === 2,
+    'The Windows shell must switch to a separate virtual desktop and cloak Forsion', 10000)
+  const doc = spawn(path.join(process.env.WINDIR, 'System32/notepad.exe'), [file], { stdio: 'ignore', windowsHide: false })
+  try {
+    await new Promise((resolve, reject) => { doc.once('spawn', resolve); doc.once('error', reject) })
+    const fixtureRaw = await until(() => ps("$process=Get-Process -Id " + doc.pid
+      + "; if ($process.MainWindowHandle -ne 0) { @{hwnd=$process.MainWindowHandle.ToInt64();title=$process.MainWindowTitle} | ConvertTo-Json -Compress }"),
+    Boolean, 'The second desktop Notepad needs an actual HWND')
+    const fixture = JSON.parse(fixtureRaw)
+    assert.ok(fixture.title.includes(path.basename(file, '.txt')))
+    assert.equal(await cloaking(doc.pid, fixture.hwnd), 0)
+    await until(front, (hwnd) => hwnd === fixture.hwnd, 'The newly launched test fixture needs the foreground')
+    const reference = await win.evaluate(async (title) => {
+      const { windows } = await window.tangu.appRefs.list()
+      const target = windows.find((entry) => entry.title === title)
+      return target && { kind: 'window', name: target.title, id: target.id }
+    }, fixture.title)
+    assert.ok(reference)
+    await virtualDesktopChord(doc.pid, fixture.hwnd, 0x25, 0x4b, true)
+    await until(() => cloaking(doc.pid, fixture.hwnd), (value) => value === 2,
+      'The Notepad must be cloaked on the second desktop after switching back')
+    assert.equal(await cloaking(owner.pid, owner.hwnd), 0)
+    await activate(owner.pid, owner.hwnd, oldNotepad)
+    const [status] = await win.evaluate((ref) => window.tangu.appRefs.status([ref]), reference)
+    const result = await win.evaluate((ref) => window.tangu.appRefs.open(ref), reference)
+    const foreground = await front()
+    const targetCloaking = await cloaking(doc.pid, fixture.hwnd)
+    const report = { status: status?.state, result, activated: foreground === fixture.hwnd, targetCloaking }
+    console.log(JSON.stringify({ scenario: 'virtual-desktop-observed', ...report }))
+    if (foreground === fixture.hwnd) await virtualDesktopChord(doc.pid, fixture.hwnd, 0x73, 0x3e)
+    assert.equal(status?.state, 'live')
+    assert.deepEqual(result, { ok: true, landed: 'window' })
+    assert.equal(report.activated, true)
+    assert.equal(report.targetCloaking, 0)
+    return report
+  } finally {
+    if (doc.pid) doc.kill()
+  }
 }
 
 function diagnostics() {
@@ -307,8 +379,10 @@ async function main() {
       await activate(notepad.pid, fixture.hwnd, owner.pid)
       return measureActivation(owner, fixture, notepad.pid)
     })
+    await scenario('open-referenced-window-from-other-virtual-desktop',
+      () => measureVirtualDesktop(win, owner, notepad.pid, output))
     assert.deepEqual(failures, [], 'Native product Ctrl-pair routes failed')
-    console.log('7 native product and foreground diagnostic scenarios ran')
+    console.log('8 native product, foreground, and virtual desktop scenarios ran')
   } finally {
     if (notepad) notepad.kill()
     await ctx.close()
