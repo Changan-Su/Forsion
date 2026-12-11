@@ -231,4 +231,10 @@ registerMessages({
     zh: '「{base}」{version} 已经有这个功能；你选了仍然启用。',
     en: '“{base}” {version} already has this built in; you chose to keep it on.',
   },
+  // #1203 走查:适配好了、卡已经进了收件箱,那一行别再回到「让 Tangu 适配」(换上 / 不要都在卡上)
+  'settings.amadeusPlugins.addons.rebaseReady': { zh: '适配好了，去收件箱看卡', en: 'Adapted. See the card in your inbox' },
+  'settings.amadeusPlugins.addons.rebaseReadyHint': {
+    zh: '换上还是不要，在收件箱那张卡上选。',
+    en: 'Choose whether to switch to it on that inbox card.',
+  },
 })

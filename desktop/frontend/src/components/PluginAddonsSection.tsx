@@ -38,7 +38,10 @@ import { isAdapterAddon, resolveAddonBases } from '../amadeus/plugins/addons/ada
 import type { AddonDataChange } from '../amadeus/plugins/addons/dataCheck'
 import type { AddonHookRecord } from '../amadeus/plugins/addons/types'
 import '../amadeus/plugins/addons/messages'
-import { addonRebaseActive, addonRebaseReason, addonRebaseSwapped, requestAddonRebase, startAddonRebaseSync, useAddonRebase } from '../amadeus/plugins/addons/rebaseState'
+import { addonRebaseActive, addonRebaseJob, addonRebaseReason, addonRebaseSwapped, requestAddonRebase, startAddonRebaseSync, useAddonRebase, type RebaseJobView } from '../amadeus/plugins/addons/rebaseState'
+import { setActiveSpace } from '@lcl/engine'
+import { windowKind } from '../windowKind'
+import { useInbox } from '../stores/inboxStore'
 import '../amadeus/plugins/addons/rebaseMessages'
 import { pluginDisplayName } from '../amadeus/plugins/display'
 import { registerMessages, useI18n } from '../i18n'
@@ -319,6 +322,17 @@ function rebaseAction(t: T, a: AmadeusPlugin): ReactNode {
   ) : null
   const reason = addonRebaseReason(a, addonStatus(a))
   if (!reason) return restore
+  // 适配好了、那封「适配好了」已经进了收件箱:换上 / 不要都在卡上,这一行指过去,不再回到「让 Tangu 适配」(#1203 走查)
+  const latest = addonRebaseReadyInInbox(a.id)
+  if (latest) {
+    return (
+      <>
+        {restore}
+        <button type="button" className="btn ghost sm" data-addon-rebase-ready={a.id} title={t('settings.amadeusPlugins.addons.rebaseReadyHint')}
+          onClick={() => openInboxAt(latest.inbox[latest.inbox.length - 1])}>{t('settings.amadeusPlugins.addons.rebaseReady')}</button>
+      </>
+    )
+  }
   return (
     <>
       {restore}
@@ -326,6 +340,20 @@ function rebaseAction(t: T, a: AmadeusPlugin): ReactNode {
         onClick={() => requestAddonRebase({ op: 'start', addonId: a.id })}>{t('addonRebase.button')}</button>
     </>
   )
+}
+
+/** 这个拓展最近一次适配作业是「适配好了」、那封信已经进了收件箱(记下了信的 id)→ 那个作业;否则 undefined。 */
+export function addonRebaseReadyInInbox(addonId: string, jobs = useAddonRebase.getState().jobs): RebaseJobView | undefined {
+  const latest = addonRebaseJob(addonId, jobs)
+  return latest?.phase === 'ready' && latest.noticed === 'ready' && latest.inbox.length > 0 ? latest : undefined
+}
+
+/** 打开收件箱(设置在单独的窗口里 → 请主窗切过去;在主窗里 → 切过去、选中那封、收起设置)。 */
+function openInboxAt(messageId?: string): void {
+  if (windowKind() !== 'main' && window.tangu?.requestMainAction) { window.tangu.requestMainAction('open-space', 'inbox'); return }
+  setActiveSpace('inbox')
+  if (messageId) useInbox.getState().select(messageId)
+  useApp.getState().closeSettings()
 }
 
 /** 状态小标签:和页头「外部」那枚同一种(细描边、小圆角),只换颜色。 */
