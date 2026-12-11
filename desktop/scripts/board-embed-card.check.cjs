@@ -35,6 +35,10 @@ function findChromium() {
 const BASE = process.env.HARNESS_URL || 'http://localhost:5173/harness.html'
 const SHOT = (process.argv.find((a) => a.startsWith('--shot=')) || '').slice('--shot='.length)
 const results = []
+/** 一段断言:中途抛错(改前的代码里找不到按钮之类)记成这一段红,接着跑下一段。 */
+async function seg(name, fn) {
+  try { await fn() } catch (e) { check(`${name} 段中途出错`, false, String(e.message || e).split('\n')[0]) }
+}
 function check(name, ok, detail) {
   results.push({ name, ok })
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  | ' + detail : ''}`)
@@ -44,7 +48,9 @@ const NOTE = ['# 周会纪要', '', '这周把流程理了一遍，白板放在�
   ...Array.from({ length: 40 }, (_, i) => `第 ${i + 1} 行占位，让笔记能滚。`)].join('\n\n')
 const url = (extra = '') => `${BASE}?upage&upane&udraw${extra}&useed=${encodeURIComponent(NOTE)}`
 
-const CARD = '.amx-drawcard'
+// 卡片 = `.amx-drawcard`;没有它(改前的代码)就量嵌入画布本身 —— 负对照要能逐条跑红,不在开头就卡死。
+// querySelector 按文档序取第一个:卡在它里面那块 .amx-draw 之前。
+const CARD = ':is(.amx-drawcard, .unified-embed .amx-draw)'
 const cardRect = (p) => p.evaluate((s) => {
   const r = document.querySelector(s)?.getBoundingClientRect()
   return r ? { x: r.x, y: r.y, w: r.width, h: r.height } : null
@@ -130,7 +136,7 @@ async function shoot(p, name) {
   const r0 = await cardRect(p)
 
   // ── A 预览态滚轮 ──
-  {
+  await seg('A', async () => {
     const box0 = await blueBox(p)
     await p.mouse.move(r0.x + r0.w / 2, r0.y + r0.h / 2)
     await p.mouse.wheel(0, 300)
@@ -143,10 +149,10 @@ async function shoot(p, name) {
     check('A3 缺省高度按内容比例算,落在 [240, 640]', auto >= 240 && auto <= 640, `h=${auto}`)
     await setPaneTop(p, 0)
     await p.waitForTimeout(200)
-  }
+  })
 
   // ── B 悬停 / 第一下点击 / 双击 ──
-  {
+  await seg('B', async () => {
     const r = await cardRect(p)
     await p.mouse.move(r.x + r.w / 2, r.y + r.h / 2)
     await p.waitForTimeout(350)
@@ -180,10 +186,10 @@ async function shoot(p, name) {
     await p.keyboard.press('v')
     await p.waitForTimeout(200)
     check('B6 编辑中按工具键不打进笔记', (await md(p)) === before)
-  }
+  })
 
   // ── C 编辑态滚轮 ──
-  {
+  await seg('C', async () => {
     const r = await cardRect(p)
     await p.mouse.move(r.x + r.w / 2, r.y + r.h / 2 + 40)
     const top0 = await paneTop(p)
@@ -201,7 +207,7 @@ async function shoot(p, name) {
     const box2 = await blueBox(p)
     check('C3 Ctrl+滚轮 → 画布缩放(框变大)', !!box2 && box2.w > box1.w + 4, `${JSON.stringify(box1)} → ${JSON.stringify(box2)}`)
     check('C4 Ctrl+滚轮也不滚笔记', (await paneTop(p)) === top0)
-  }
+  })
 
   // ── D 三条退出路 + 退出即保存 + 取色器 ──
   const exitCase = async (label, how, at) => {
@@ -217,7 +223,7 @@ async function shoot(p, name) {
     check(`${label} → 退出当下写盘(防抖窗 800ms 内,写到了新矩形)`, s1.n > s0.n && s1.els === s0.els + 1 && exitAt - drawnAt < 800 && gap >= 0 && gap < 250,
       `writes ${s0.n}→${s1.n} els ${s0.els}→${s1.els} 画完到退出 ${exitAt - drawnAt}ms 退出到写盘 ${gap}ms`)
   }
-  {
+  await seg('D', async () => {
     // D1 Esc:画完矩形是选中的 —— 第一下 Esc 只取消选中,第二下才退出
     await exitCase('D1 Esc', async () => {
       await p.keyboard.press('Escape')
@@ -232,12 +238,12 @@ async function shoot(p, name) {
     const r = await cardRect(p)
     await p.mouse.move(r.x + r.w / 2, r.y + r.h / 2)
     await p.waitForTimeout(300)
-    await p.click(`${CARD} .amx-drawcard-chip[data-act="edit"]`)
+    await p.click(`${CARD} .amx-drawcard-chip[data-act="edit"]`, { timeout: 3000 })
     await p.waitForTimeout(600)
     check('D2a 点「编辑」进编辑,焦点进画布', await p.evaluate((s) => { const c = document.querySelector(s); return c.hasAttribute('data-editing') && c.contains(document.activeElement) }, CARD))
     await exitCase('D2 「完成」', async () => {
       const t = await p.evaluate(() => Date.now())
-      await p.click(`${CARD} .amx-drawcard-done`)
+      await p.click(`${CARD} .amx-drawcard-done`, { timeout: 3000 })
       return t
     }, [140, 330])
 
@@ -272,10 +278,27 @@ async function shoot(p, name) {
       await p.mouse.click(para.x, para.y)
       return t
     }, [40, 420])
-  }
+  })
+
+  // ── D4 写字中按 Esc:让给引擎(收字),不退出 ──
+  await seg('D4', async () => {
+    const r = await cardRect(p)
+    await p.mouse.dblclick(r.x + r.w / 2, r.y + r.h / 2)
+    await p.waitForTimeout(600)
+    await p.keyboard.press('t')
+    await p.mouse.click(r.x + 60, r.y + r.h - 120)
+    await p.waitForTimeout(250)
+    await p.keyboard.type('hi')
+    const typing = await p.evaluate(() => document.activeElement?.tagName)
+    await p.keyboard.press('Escape')
+    await p.waitForTimeout(250)
+    check('D4 写字中按 Esc 只收字、不退出编辑', typing === 'TEXTAREA' && (await editing(p)), `焦点 ${typing}`)
+    for (let i = 0; i < 3 && (await editing(p)); i++) { await p.keyboard.press('Escape'); await p.waitForTimeout(200) }
+    check('D4b 再按 Esc(取消选中后)退出编辑', !(await editing(p)))
+  })
 
   // ── E 拖底边把手 ──
-  {
+  await seg('E', async () => {
     // 把卡底边滚进视口(把手在底边;视口外的指针按下 = 点卡外)
     await p.evaluate((s) => { const pane = document.querySelector('.amx-pane'); const b = document.querySelector(s).getBoundingClientRect(); pane.scrollTop += b.bottom - 640 }, CARD)
     await p.waitForTimeout(200)
@@ -301,11 +324,11 @@ async function shoot(p, name) {
     check('E3 拖动中只改 style、不写 md;松手一次写回', mid.n === 0 || !/\|\d+x\d+\]\]/.test(await p.evaluate((i) => window.__upage.writes[i - 1]?.text || '', mid.n)), `拖动中 style.height=${mid.h} 拖动中 writes=${mid.n} 带尺寸的写=${sized}`)
     await p.keyboard.press('Escape')
     await p.waitForTimeout(300)
-  }
+  })
   await p.close()
 
   // ── F 只读页 ──
-  {
+  await seg('F', async () => {
     const q = await openPage(browser, '&uro')
     const r = await cardRect(q)
     await q.mouse.move(r.x + r.w / 2, r.y + r.h / 2)
@@ -315,10 +338,10 @@ async function shoot(p, name) {
     await q.waitForTimeout(500)
     check('F1 只读页只有「在白板中打开」,双击不进编辑', chips.length === 1 && chips[0] === '在白板中打开' && !(await editing(q)), JSON.stringify(chips))
     await q.close()
-  }
+  })
 
   // ── G 手机宽 + 触屏 ──
-  {
+  await seg('G', async () => {
     const q = await openPage(browser, '', { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 })
     const coarse = await q.evaluate(() => matchMedia('(pointer: coarse) and (max-width: 820px)').matches)
     check('G0 台架真命中手机判据(粗指针 + 窄屏)', coarse)
@@ -340,7 +363,7 @@ async function shoot(p, name) {
     const opened = await q.evaluate(() => window.__opened)
     check('G2 点一下 = 打开整页白板(openWikiLink 收到白板路径)、不进编辑', opened.length === 1 && opened[0] === 'Board.excalidraw.md' && !(await editing(q)), JSON.stringify(opened))
     await q.close()
-  }
+  })
 
   // ── 截图:亮 / 暗 × 静止 / 悬停 / 编辑中;手机静止(--shot) ──
   if (SHOT) {

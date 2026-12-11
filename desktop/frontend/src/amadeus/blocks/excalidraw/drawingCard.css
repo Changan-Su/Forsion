@@ -1,12 +1,12 @@
 /* ── 笔记里的白板卡片(DrawingCard,卡片视图方案 A,2026-12-11)──
-   对象卡配方(DESIGN §5):--bg-card + --radius-md + --card-shadow;Genesis 去描边(genesis-glass/theme.css 那张对象卡表),
-   其他设计语言保留细描边。编辑中照「选中态强调带」:描边换主题色 + 0.5px 外环 = 1.5px,不加粗 border。
+   对象卡配方(DESIGN §5):--bg-card + --radius-md + --card-shadow,不描边 —— 去边写透明(保住 1px 盒模型,编辑态换个颜色就亮回来)。
+   编辑中照「选中态强调带」:描边换主题色 + 0.5px 外环 = 1.5px,不加粗 border。
    本文件跟组件按需加载,和 amadeus-host.css 的先后不定 —— 覆盖 `.amx-draw` 基础规则一律抬到 (0,3,0) 以上,不靠源码顺序。 */
 .am-app .amx-drawcard {
   position: relative;
   isolation: isolate; /* 挡板 / 按钮 / 把手关在卡自己的叠放上下文里,不跟外面比数字 */
   overflow: hidden;
-  border: var(--border-width, 1px) solid var(--border);
+  border: var(--border-width, 1px) solid transparent;
   border-radius: var(--radius-md);
   background: var(--bg-card);
   box-shadow: var(--card-shadow);
