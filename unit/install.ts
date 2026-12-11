@@ -1,6 +1,7 @@
 /** Installation copies a trusted local package into an immutable version directory, or references one in place. */
-import { cp, mkdir, readdir, realpath, rm, lstat, open, readlink, symlink } from 'node:fs/promises'
-import { dirname, resolve, sep, relative, isAbsolute } from 'node:path'
+import { constants } from 'node:fs'
+import { chmod, cp, mkdir, readdir, realpath, rm, lstat, open, readlink, symlink } from 'node:fs/promises'
+import { dirname, join, resolve, sep, relative, isAbsolute } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { readPackage, packagePath } from './packages'
@@ -43,6 +44,34 @@ export async function copyPackage(source: string, destination: string, version?:
   await cp(sourceRoot, destination, { recursive: true, verbatimSymlinks: true })
   await relocateLinks(destination, sourceRoot, destination)
   return readPackage(destination, version)
+}
+/**
+ * Plugin scripts may run as a separate system user (script isolation): it has to pass through the folders above an installed copy and
+ * read the copy itself, whatever umask the Unit runs with and whatever modes the source had (an uploaded release unpacks into a
+ * private folder). Packages are distributed code, and private `.env` files are refused before copying, so every copy the Unit makes is
+ * opened to others: folders o+rx, files o+r, executables o+x; setuid, setgid and sticky bits are dropped. Links are left as they are.
+ * Only the Unit writes inside a copy it is making. A referenced package is the operator's and is never changed. Not on Windows.
+ */
+async function openCopyToOthers(path: string): Promise<void> {
+  const st = await lstat(path), mode = st.mode & 0o7777
+  if (st.isDirectory()) {
+    const next = (mode & 0o777) | 0o005
+    if (next !== mode) await chmod(path, next)
+    for (const name of await readdir(path)) await openCopyToOthers(join(path, name))
+  } else if (st.isFile()) {
+    const next = (mode & 0o777) | 0o004 | (mode & 0o111 ? 0o001 : 0)
+    if (next !== mode) await chmod(path, next)
+  }
+}
+/** Lets others pass through (o+x, no listing) a folder the Unit owns; a link, or a folder someone else owns, is the deployment's. */
+async function letOthersPass(dir: string): Promise<void> {
+  let handle
+  try { handle = await open(dir, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_DIRECTORY ?? 0)) }
+  catch (error: any) { if (error?.code === 'ELOOP' || error?.code === 'ENOTDIR') return; throw error }
+  try {
+    const st = await handle.stat()
+    if (st.isDirectory() && st.uid === process.getuid?.() && !(st.mode & 0o001)) await handle.chmod((st.mode & 0o7777) | 0o001)
+  } finally { await handle.close() }
 }
 async function installDependencies(root: string, backendMain: string): Promise<void> {
   // The backend package.json is adjacent to the conventional backend/ directory.
@@ -93,9 +122,13 @@ export async function installPackage(configPath: string, source: string, options
       const installRoot = pluginInstallRoot(config, file)
       if (config.management?.installDir !== undefined) await assertInstallDir(installRoot, config.dataDir!)
       stage = resolve(installRoot, pack.manifest.id, `${pack.manifest.version}-${randomUUID()}`)
-      await mkdir(dirname(stage), { recursive: true, mode: 0o700 })
+      const made = await mkdir(dirname(stage), { recursive: true, mode: 0o711 })
       // The plugin's folder may already exist as a link elsewhere: check where the copy really lands.
       if (config.management?.installDir !== undefined) await assertInstallDir(dirname(stage), config.dataDir!)
+      // The plugin's own folder (an older Unit made it 0700) and any folder created just now above it: scripts pass through them.
+      if (process.platform !== 'win32') {
+        for (let dir = dirname(stage); ; dir = dirname(dir)) { await letOthersPass(dir); if (!made || dir === made || dirname(dir) === dir) break }
+      }
       await cp(sourceRoot, stage, { recursive: true, verbatimSymlinks: true })
       await relocateLinks(stage, sourceRoot, stage)
     }
@@ -107,6 +140,7 @@ export async function installPackage(configPath: string, source: string, options
     }
     await options.verify?.(target)
     if (pack.manifest.backend?.dependencies?.mode === 'npm-ci') await installDependencies(target, pack.manifest.backend.main)
+    if (stage && process.platform !== 'win32') await openCopyToOthers(stage)
     const ready = await readPackage(target, config.version)
     const installed = { id: ready.manifest.id, version: ready.manifest.version, path: target, ...(options.reference ? { reference: !stage } : {}) }
     if (existing) {

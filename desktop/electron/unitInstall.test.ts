@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
-import { mkdtemp, mkdir, readdir, writeFile, readFile, rm, symlink, realpath, stat } from 'node:fs/promises'
+import { mkdtemp, mkdir, readdir, writeFile, readFile, rm, symlink, realpath, stat, chmod, lstat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { installPackage } from '../../unit/install'
 import { readPackage } from '../../unit/packages'
 import { writeConfig, readConfig, installations, assertInstallDir } from '../../unit/config'
@@ -39,6 +39,57 @@ describe('portable Unit installation', () => {
       await expect(installPackage(file, staged.path, { releaseDigest: release.sha256 })).rejects.toThrow('changed during installation')
       expect(await readFile(file, 'utf8')).toBe(before)
       await expect(resolveRelease(data, release.releaseId, 'fixture', '3.0.0')).rejects.toThrow('content changed')
+    } finally { await rm(root, { recursive: true, force: true }) }
+  })
+  // A separate script user runs plugin scripts on isolated hosts: it must pass through the plugin's folder and read the copy, even when
+  // the source was private (an uploaded release unpacks into a 0700 folder) or an older Unit left the plugin's folder 0700.
+  it.skipIf(process.platform === 'win32')('opens every installed copy to others without touching the source or a referenced package', async () => {
+    const { root, source, file } = await fixture()
+    try {
+      await mkdir(join(source, 'scripts/lib'), { recursive: true })
+      await writeFile(join(source, 'scripts/run.sh'), '#!/bin/sh\necho ok\n')
+      await writeFile(join(source, 'scripts/lib/data.txt'), 'data')
+      await writeFile(join(source, 'scripts/setuid.sh'), '#!/bin/sh\n')
+      await symlink('run.sh', join(source, 'scripts/alias.sh'))
+      await chmod(join(source, 'scripts/run.sh'), 0o700)
+      await chmod(join(source, 'scripts/setuid.sh'), 0o4700)
+      for (const f of ['main.js', 'manifest.json', 'scripts/lib/data.txt']) await chmod(join(source, f), 0o600)
+      for (const d of ['scripts/lib', 'scripts', '.']) await chmod(join(source, d), 0o700)
+      const mode = async (path: string) => (await lstat(path)).mode & 0o7777
+      const before = await Promise.all(['.', 'main.js', 'scripts', 'scripts/run.sh', 'scripts/setuid.sh'].map((f) => mode(join(source, f))))
+      const pluginFolder = join(dirname(file), 'plugins/fixture')
+      await mkdir(pluginFolder, { recursive: true, mode: 0o700 })
+      await chmod(pluginFolder, 0o700) // what an older Unit left behind
+      const installed = await installPackage(file, source)
+      expect(dirname(installed.path)).toBe(pluginFolder)
+      expect(await mode(pluginFolder)).toBe(0o701) // others pass through, cannot list
+      for (const d of ['.', 'scripts', 'scripts/lib']) expect(await mode(join(installed.path, d)) & 0o005, d).toBe(0o005)
+      for (const f of ['main.js', 'manifest.json', 'scripts/lib/data.txt']) expect(await mode(join(installed.path, f)), f).toBe(0o604)
+      expect(await mode(join(installed.path, 'scripts/run.sh'))).toBe(0o705)
+      expect(await mode(join(installed.path, 'scripts/setuid.sh'))).toBe(0o705) // setuid dropped
+      expect((await lstat(join(installed.path, 'scripts/alias.sh'))).isSymbolicLink()).toBe(true)
+      expect(await Promise.all(['.', 'main.js', 'scripts', 'scripts/run.sh', 'scripts/setuid.sh'].map((f) => mode(join(source, f))))).toEqual(before)
+    } finally { await rm(root, { recursive: true, force: true }) }
+  })
+  it.skipIf(process.platform === 'win32')('creates a passable plugin folder and leaves a referenced package as the operator left it', async () => {
+    const { root, source, file } = await fixture()
+    try {
+      const mode = async (path: string) => (await lstat(path)).mode & 0o7777
+      await chmod(join(source, 'manifest.json'), 0o600)
+      await chmod(source, 0o700)
+      const fresh = await installPackage(file, source) // creates plugins/ and plugins/fixture/ now
+      expect(await mode(dirname(fresh.path)) & 0o001).toBe(0o001)
+      expect(await mode(dirname(dirname(fresh.path))) & 0o001).toBe(0o001)
+      expect(await mode(fresh.path) & 0o005).toBe(0o005)
+      const other = join(root, 'other')
+      await mkdir(other, { mode: 0o700 })
+      await chmod(other, 0o700)
+      await writeFile(join(other, 'main.js'), 'ui')
+      await writeFile(join(other, 'manifest.json'), JSON.stringify({ id: 'referenced', version: '1.0.0', apiVersion: 1, main: 'main.js' }), { mode: 0o600 })
+      const referenced = await installPackage(file, other, { reference: true })
+      expect(referenced.path).toBe(other)
+      expect(await mode(other)).toBe(0o700)
+      expect(await mode(join(other, 'manifest.json'))).toBe(0o600)
     } finally { await rm(root, { recursive: true, force: true }) }
   })
   it('copies a version independently, relocates internal absolute links, and replaces the configured version offline', async () => {
