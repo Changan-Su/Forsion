@@ -1185,8 +1185,11 @@ textarea.amx-title-input { display: block; resize: none; overflow: hidden; white
 .amx-drawhead { position: absolute; top: 12px; right: 0; z-index: 3; pointer-events: none; }
 .amx-drawhead > .lcl-viewhead { container-type: normal; }
 .amx-drawhead[data-fit='more'] .amx-drawhead-share { display: none; }
-/* 右栏的属性面板:Xuan 往里画引擎的完整属性面板,这里只给可滚动的纸面。 */
+/* 右栏的属性面板与素材库标签:Xuan 往里画自己的部件,这里只给可滚动的纸面和空态。 */
 .amx-boardprops { overflow: auto; }
+.amx-boardlib { height: 100%; min-height: 0; overflow: auto; }
+.amx-boardlib--empty { display: flex; align-items: center; justify-content: center; padding: 24px 20px; box-sizing: border-box; }
+.amx-boardlib-empty { margin: 0; max-width: 240px; text-align: center; color: var(--text-muted); font-size: var(--ui-font-meta, 12px); line-height: 1.6; }
 /* Desk 白板磁贴(走查续七 7.7 A,AmadeusDrawingView 的 params.preview):只画图 —— 引擎的工具条 / 菜单 / 提示 / 缩放栏全收,
    上面盖一层挡住选中、拖动和滚轮平移(双击 = 在白板中打开),右下角一颗「在白板中打开」。 */
 /* isolation:遮罩(4)/ 按钮(5)关在磁贴自己的叠放上下文里,不跟外面比数字 —— 白板在 Desk 上格时,
