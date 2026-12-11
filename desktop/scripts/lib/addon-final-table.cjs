@@ -66,7 +66,10 @@ const UPGRADE_IDS = [...range('V', 1, 32), ...range('VO', 1, 7)] // V15 / V16:�
 const ADAPTER_IDS = range('AD', 1, 7)
 
 /** 第 2 期第 6 步(2026-12-11):让 Tangu 适配那一段(`--only rebase`,整套也跑)。整套时核用例集合用。 */
-const REBASE_IDS = [...range('RB', 1, 13), 'RBO1']
+const REBASE_IDS = [...range('RB', 1, 14), 'RBO1']
+
+/** 12-11:引擎晚起时的汇总信那一段(`--only letter`,整套也跑;LT0 是夹具)。整套时核用例集合用。 */
+const LETTER_IDS = range('LT', 0, 3)
 
 /** 冒烟结果的 id:名字开头那一段(O1 / SO / UO1 / TO8 / OLDK3 / V2 …);「台架跑完」这类没有 id。 */
 const idOf = (name) => (String(name).match(/^([A-Z]{1,5}\d{0,3})(?=\s)/) || [])[1] || null
@@ -254,6 +257,8 @@ const CLAUSES = [
       units: [ud('rebaseUi', '⑦ 换上后的再体检等拓展和原插件的 setup 都落定才判过', 9)] },
     { text: '(第 2 期第 7 步补)结局信发不出去:第一次弹一句,之后按 1 / 2 / 4 / 8 分钟再试、不到点不试,第 5 次还不成记成说过(不带信的 id);发出去了清零,换一种结局重新算',
       units: [ud('rebaseUi', '⑧ 信发不出去', 2)] },
+    { text: '(12-11 走查补)卡上「Tangu：」那句:句末行内代码的收尾反引号不削掉;中文句子里的英文 hook 换成「挂接」(行内代码里的不动),英文照旧',
+      smoke: ['RB14'], units: [u('rebaseContract', '句末的行内代码保留收尾反引号'), ud('rebaseUi', '⑨ 卡上「Tangu：」那句', 1)] },
   ] },
   // 第 2 期第 1–4 步(第 7 步总检查 12-11 从第 6 条里拆出来单列;第 6 条只留方案第五节那几句,第 2 期第 4 步补上的「同名字段换了单位」仍在第 6 条)
   { n: 16, text: '(第 2 期第 1 步)地基:拓展的整体状态算成一处;原插件的「拓展面」按版本落盘', parts: [
@@ -277,7 +282,11 @@ const CLAUSES = [
         u('upgrade', '换版后读过的字段没了'), u('upgrade', '退回放行过的那一版 → 自动放开'), u('upgrade', '熔断停住的退回旧版照样停着'), u('upgrade', 'setup 里就读数据'), u('upgrade', '探出「不知道」')] },
     { text: '(第 2 期第 2 步)换版后一封汇总信:每次启动最多一封、只主窗、跨原插件合一封,等落定和数据探测;按 4.5 分类带名字;汇总说过的不再单发;发不出去下次启动再发',
       smoke: ['V4', 'V18'], units: [ud('summary', '换版汇总信', 6), u('upgrade', '两个原插件在同一次启动里都换了版'), u('upgrade', '等 async setup 落定才写'),
-        u('upgrade', '等数据核对的探测回来才写'), u('upgrade', '发不出去:这次运行不再试'), u('upgrade', '换版写不进 upgrades'), u('upgrade', '换版走第 1 期按原插件的那封')] },
+        u('upgrade', '等数据核对的探测回来才写'), u('upgrade', '整次运行都发不出去'), u('upgrade', '换版写不进 upgrades'), u('upgrade', '换版走第 1 期按原插件的那封')] },
+    // 12-11 走查:启动那一下托管引擎还没起来,汇总信被拒后这次运行不再试、下次启动又一样,信永远不来(真窗口 LT 那段在应用和假引擎之间放一个先不开门的口子)
+    { text: '(12-11)引擎晚起时信发不出去:同一次运行里按退避补发、引擎连上立刻补;同一批只发一封、发成功才清待发、补发期间第 1 期那封不抢先;读不出待发 = 不知道;开关关着不订阅不发',
+      smoke: ['LT1', 'LT2', 'LT3'], units: [u('upgrade', '发不出去(引擎还没起来)'), u('upgrade', '补发等过了 20 秒的让位上限'), u('upgrade', '补发时待发读不出来'),
+        u('upgrade', '引擎连上的那一刻'), u('control', '收件箱信发失败(引擎晚起')] },
   ] },
   { n: 18, text: '(第 2 期第 3 步)换版前先查,和按插件的「有拓展对不上时先别更新」', parts: [
     { text: '(第 2 期第 3 步)换版前先查:商店暂存了新版、还没换上时只按清单判(听的活动没了 / 门禁过不了 / 退回低于 minVersion),其余「换上后才知道」;只有会停时才发信、同一暂存版本一封;换上后只有汇总信',
@@ -569,7 +578,7 @@ function evaluate(report, drop = DROP) {
   // 用例 id 集合(只在整套时核):main 上的 75 条 + 带 --baseline 的 B1–B4 + 带 --old 的旧版几条 + V_SLOTS 里填了的
   let idCheck = null
   if (!flags.only) {
-    const want = [...new Set([...MAIN_IDS, ...(flags.baseline ? BASELINE_IDS : []), ...(flags.old ? OLD_IDS : []), ...UPGRADE_IDS, ...ADAPTER_IDS, ...REBASE_IDS, ...Object.values(V_SLOTS).flat()])]
+    const want = [...new Set([...MAIN_IDS, ...(flags.baseline ? BASELINE_IDS : []), ...(flags.old ? OLD_IDS : []), ...UPGRADE_IDS, ...ADAPTER_IDS, ...REBASE_IDS, ...LETTER_IDS, ...Object.values(V_SLOTS).flat()])]
     const ran = new Set([...byId.keys(), ...(report.gapProbes || []).map((g) => g.id)])
     idCheck = { want: want.length, missing: want.filter((id) => !ran.has(id)), extra: [...ran].filter((id) => !want.includes(id)) }
   }
@@ -652,7 +661,7 @@ function fromResult() {
   process.exit(t.clauses.some((c) => c.status === '红') || t.idCheck?.missing.length ? 1 : 0)
 }
 
-module.exports = { MAIN_IDS, BASELINE_IDS, OLD_IDS, UPGRADE_IDS, ADAPTER_IDS, REBASE_IDS, V_SLOTS, CLAUSES, UNIT_FILES, DROP, FROM, idOf, runUnits, judgeOldDesktop, probeOldModules, evaluate, printTable, finish, fromResult }
+module.exports = { MAIN_IDS, BASELINE_IDS, OLD_IDS, UPGRADE_IDS, ADAPTER_IDS, REBASE_IDS, LETTER_IDS, V_SLOTS, CLAUSES, UNIT_FILES, DROP, FROM, idOf, runUnits, judgeOldDesktop, probeOldModules, evaluate, printTable, finish, fromResult }
 
 if (require.main === module && process.argv[2] === '--probe-old') {
   probeOldChild(JSON.parse(process.argv[3])).then(

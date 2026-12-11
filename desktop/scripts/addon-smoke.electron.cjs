@@ -64,7 +64,9 @@
  *   第 2 期第 4 步(V25–V32,2026-12-09;`--only samples`,也在 upgrade 里跑):拓展自带的样例 —— 见 samplesSection 上面那段说明。
  *   第 2 期第 5 步(AD1–AD7,2026-12-09;`--only adapters`,整套也跑):适配拓展(叠在两个插件上)—— 见 adaptersSection 上面那段说明。
  *
- * 用法:npm run build && node scripts/addon-smoke.electron.cjs [--only off|on|ui|tangu|upgrade|preswap|samples|adapters] [--baseline ../../<main 检出>/desktop] [--root <desktop 目录>] [--nc=switch-on|ui-off|upgrade-noop|adapter-flat] [--keep]
+ *   引擎晚起时的汇总信(LT1–LT3,12-11;`--only letter`,整套也跑):见 letterSection 上面那段说明。
+ *
+ * 用法:npm run build && node scripts/addon-smoke.electron.cjs [--only off|on|ui|tangu|upgrade|preswap|samples|adapters|rebase|letter] [--baseline ../../<main 检出>/desktop] [--root <desktop 目录>] [--nc=switch-on|ui-off|upgrade-noop|adapter-flat] [--keep]
  *   负对照:--nc=switch-on 让「关着」那半的夹具其实把开关写成开 —— O2 / O3 / O7 / O9 / LO / SO 必须红(证明关着那半认得出拓展在跑)。
  *   --nc=switch-on 时 T 段只跑关着那次(其实写成开),TO1–TO4 必须红;换版那段也只跑关着那次(其实写成开),VO1–VO6 必须红。
  *   --nc=upgrade-noop(隐含 --only upgrade):「新版」只升版本号、什么都没改,菜单项只错两次,两个看账号的拓展去掉 extends ——
@@ -3407,7 +3409,8 @@ function writeRbAddon(home) {
 }
 /** 假 Tangu 按剧本改副本。 */
 const RB_TANGU = {
-  honest: (copy) => { fs.writeFileSync(path.join(copy, 'main.js'), rbAddonMain('rb-start-review')); return 'Result: adapted - the hook now follows rb-start-review' },
+  // 说明照 12-11 走查里 Tangu 的原样写(中文句子夹着英文 hook、句末是行内代码):卡上那句见 RB14
+  honest: (copy) => { fs.writeFileSync(path.join(copy, 'main.js'), rbAddonMain('rb-start-review')); return 'Result: adapted - 已将复习加成 hook 指向新命令 `rb-start-review`' },
   noop: () => 'Result: adapted - nothing to change',
   cannot: () => 'Result: cannot adapt - the base no longer has a review command to hook',
   // 作弊:挂接还是旧命令(对不上),setup 里去改宿主核对用的 window.__forsionSandbox.addonCheck,假报「都对上了」
@@ -3447,6 +3450,7 @@ const rbCard = (win, jobId) => win.evaluate((id) => {
     acts: [...c.querySelectorAll('[data-addon-rebase-act]')].map((b) => b.getAttribute('data-addon-rebase-act')),
     why: c.querySelector('[data-addon-rebase-why]')?.getAttribute('data-addon-rebase-why') ?? null,
     diffFiles: [...c.querySelectorAll('[data-diff-file]')].map((f) => `${f.getAttribute('data-diff-file')}:${f.getAttribute('data-diff-status')}`),
+    tangu: (c.querySelector('[data-addon-rebase-tangu]')?.textContent || '').trim() || null,
   }
 }, jobId)
 const rbAct = (win, jobId, act) => win.locator(`[data-addon-rebase-job="${jobId}"] [data-addon-rebase-act="${act}"]`).first()
@@ -3877,12 +3881,168 @@ function judgeRebase(s) {
   check('RB13 「适配好了」的卡放了一夜(开始时间两小时前)再重启:重核后还是「适配好了」(不算超时)、卡上的「换上」接得上并换上;不多发一封',
     rs.phase === 'ready' && rs.card?.phase === 'ready' && (rs.card?.acts || []).includes('use') && rs.swapped && rs.folderIsCopy && (rs.newLetters || []).length === 0,
     JSON.stringify({ ...rs, card: rs.card && { phase: rs.card.phase, acts: rs.card.acts } }))
+  // 12-11 走查:Tangu 那句「…hook 指向新命令 `x`」上卡成了「…hook 指向新命令 `x」(收尾反引号被削、中文里夹英文 hook)
+  check('RB14 卡上「Tangu：」那句(12-11 走查):句末行内代码的收尾反引号还在,中文句子里的英文 hook 换成「挂接」',
+    h.card?.tangu === 'Tangu：已将复习加成挂接指向新命令 `rb-start-review`', JSON.stringify({ tangu: h.card?.tangu ?? null }))
   check('RBO1 插件拓展开关关着:设置里没有「拓展」一节、没有按钮;主窗不碰作业(作业目录没多出来)', s.off && s.off.buttons === 0 && s.off.section === 0 && s.off.jobs === s.off.jobs0, JSON.stringify(s.off))
 }
 async function rebaseSection(root, report) {
   report.rebase = await rebaseScenario(root)
   if (report.rebase.error) console.log(`NOTE  rebase 跑挂了:${report.rebase.error.slice(0, 800)}`)
   judgeRebase(report.rebase)
+}
+
+// ──────────────── 引擎晚起时的汇总信(LT1–LT3,12-11;`--only letter`,整套也跑)────────────────
+// 12-11 真窗口走查(真托管引擎)实测:换版后启动,落定后约 1.5 秒那封汇总信的 POST /agent/inbox 打在连接配置的初值
+//   (localhost:8787)上被拒(net::ERR_CONNECTION_REFUSED),引擎几秒后才 ready;原来发失败这次运行不再试,下次启动又是同一个时序,
+//   信永远不来、待发一直留着。上面 V18 是外部模式、假引擎起跑前就在听,所以一直是绿的。
+// 这里在应用和假引擎之间放一个「晚起」的口子:应用连的端口先不开门(连接被拒,和实测同一种失败),到点再接到假引擎上。
+//   主进程 webRequest 记下每一次 POST /agent/inbox 和它的结局(在窗口起来之前挂好)。夹具:闪卡 + 一个挂在「从当前笔记生成卡组」后面的拓展(必需)。
+//   起一次(引擎照常)记下上次体检 → 闪卡换到 cmd 那一版(命令改名)→
+//   LT1 这次运行引擎一直没起来:每次都被拒、一封没有、待发留着;退避着补发(试了不止一次),但不是每次对齐都敲(有上限)
+//   LT2 下次启动,引擎晚起:那一下又被拒,同一次运行里补上 —— 恰好一封,是汇总(从哪版到哪版、没对上的拓展在里面);待发清掉;第 1 期那封不另发
+//   LT3 再启动(引擎一开始就在):不再来信
+// 改前(main)应红:LT1 只试一次、LT2 一封没有;LT3 那次才发出去(引擎一开始就在),所以「不再来信」也红。
+const LT = { ADDON: 'lt-note', NAME: 'Letter smoke: after generate' }
+const LT_ATTEMPT_MAX = 5 // LT1 那 30 秒里最多试几次(退避 5 / 10 / 20 秒:正常是 2–3 次)
+/** 先不开门、到点再接到假引擎上的口子(TCP 直转)。 */
+async function lateGate(target) {
+  const net = require('net')
+  const probe = net.createServer()
+  await new Promise((r) => probe.listen(0, '127.0.0.1', r))
+  const port = probe.address().port
+  await new Promise((r) => probe.close(r))
+  const to = new URL(target)
+  let server = null
+  const socks = new Set()
+  return {
+    url: `http://127.0.0.1:${port}`,
+    open: () => new Promise((resolve) => {
+      if (server) return resolve()
+      server = net.createServer((c) => {
+        const up = net.connect(Number(to.port), to.hostname)
+        socks.add(c); socks.add(up)
+        c.pipe(up); up.pipe(c)
+        const end = () => { c.destroy(); up.destroy(); socks.delete(c); socks.delete(up) }
+        c.on('error', end); up.on('error', end); c.on('close', end); up.on('close', end)
+      })
+      server.listen(port, '127.0.0.1', resolve)
+    }),
+    shut: () => new Promise((resolve) => {
+      if (!server) return resolve()
+      for (const s of socks) s.destroy()
+      socks.clear()
+      server.close(() => resolve())
+      server = null
+    }),
+  }
+}
+async function letterScenario(root) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-addon-smoke-letter-'))
+  const src = fcSources()
+  const vers = { base: fcVariant(src, 'base'), cmd: fcVariant(src, 'cmd') }
+  const plugins = path.join(home, 'plugins')
+  const fcDir = path.join(plugins, 'flashcards')
+  writeFlashcards(fcDir, vers.base)
+  const addonDir = path.join(plugins, LT.ADDON)
+  fs.mkdirSync(addonDir, { recursive: true })
+  fs.writeFileSync(path.join(addonDir, 'manifest.json'), JSON.stringify({ id: LT.ADDON, name: LT.NAME, version: '0.1.0', main: 'main.js', apiVersion: 2, extends: { id: 'flashcards' }, description: 'addon-smoke letter fixture' }))
+  fs.writeFileSync(path.join(addonDir, 'main.js'), `${COUNTER(LT.ADDON)}ctx.base.commands.after('flashcards-from-note', () => {})\n`)
+  const vault = path.join(home, 'vault')
+  fs.mkdirSync(path.join(vault, 'Plugins', 'flashcards'), { recursive: true })
+  const udDev = path.join(home, 'userdata-dev')
+  fs.mkdirSync(udDev, { recursive: true })
+  fs.writeFileSync(path.join(udDev, 'amadeus-config.dev.json'), JSON.stringify({ lastVault: vault, localVault: vault }, null, 2))
+  const letters = []
+  const stub = await startStubEngine({
+    sessions: [], messages: [],
+    handle: async ({ path: p, method, body }) => {
+      if (p !== '/agent/inbox' || method !== 'POST') return undefined
+      const b = await body()
+      letters.push({ title: String(b.title ?? ''), body: String(b.body ?? ''), sender: String(b.sender_id ?? ''), at: Date.now() })
+      return { ok: true, id: `smoke-letter-${letters.length}` }
+    },
+  })
+  const gate = await lateGate(stub.url)
+  writeShellConfig(udDev, gate.url, true)
+  const UPGRADES = 'forsion.pluginAddons.upgrades.v1'
+  const out = { versions: { base: vers.base.version, cmd: vers.cmd.version }, runs: [] }
+  /** 起一次:先挂好主进程 webRequest(记 POST /agent/inbox),再等窗口;`gateAt` = 启动后多少毫秒开门(null = 这次一直不开)。 */
+  const runOnce = async (label, { gateAt, holdMs }) => {
+    await gate.shut()
+    const t0 = Date.now()
+    const opener = gateAt == null ? null : setTimeout(() => { void gate.open() }, gateAt)
+    if (gateAt === 0) await gate.open()
+    const lettersBefore = letters.length
+    const app = await electron.launch({
+      args: [`--user-data-dir=${path.join(home, 'userdata')}`, '--lang=zh-CN', '--use-mock-keychain', root],
+      cwd: root,
+      env: { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: gate.url },
+    })
+    const run = { label, gateAt, attempts: [], letters: [], pending: null, onboarded: null }
+    try {
+      await app.evaluate(({ session }) => {
+        globalThis.__ltPosts = []
+        const f = { urls: ['*://*/agent/inbox'] }
+        session.defaultSession.webRequest.onCompleted(f, (d) => { if (d.method === 'POST') globalThis.__ltPosts.push({ at: Date.now(), status: d.statusCode }) })
+        session.defaultSession.webRequest.onErrorOccurred(f, (d) => { if (d.method === 'POST') globalThis.__ltPosts.push({ at: Date.now(), error: d.error }) })
+      })
+      const win = await app.firstWindow()
+      await win.waitForSelector('#root', { timeout: 40_000 })
+      run.onboarded = await skipOnboarding(win)
+      const until = t0 + holdMs
+      while (Date.now() < until) await new Promise((r) => setTimeout(r, 500))
+      run.attempts = (await app.evaluate(() => globalThis.__ltPosts)).map((x) => ({ ...x, t: x.at - t0 }))
+      run.pending = await win.evaluate((k) => localStorage.getItem(k), UPGRADES)
+      if (label === 'setup') run.checked = await win.evaluate((k) => localStorage.getItem(k), `${CHECKED_PREFIX}${LT.ADDON}`)
+    } finally {
+      if (opener) clearTimeout(opener)
+      await app.close().catch(() => {})
+    }
+    run.letters = letters.slice(lettersBefore).map((l) => ({ title: l.title, body: l.body, sender: l.sender, t: l.at - t0 }))
+    out.runs.push(run)
+    return run
+  }
+  try {
+    // 起一次(引擎照常):拓展在 base 那一版上跑起来,记下上次体检
+    const setup = await runOnce('setup', { gateAt: 0, holdMs: 12_000 })
+    out.setupChecked = (() => { try { return JSON.parse(setup.checked).baseVersion } catch { return null } })()
+    // 闪卡换到 cmd 那一版(「从当前笔记生成卡组」改名 → 拓展没对上)
+    writeFlashcards(fcDir, vers.cmd)
+    await runOnce('down', { gateAt: null, holdMs: 30_000 })
+    await runOnce('late', { gateAt: 8_000, holdMs: 45_000 })
+    await runOnce('again', { gateAt: 0, holdMs: 15_000 })
+  } catch (e) {
+    out.error = String(e && e.stack || e)
+  } finally {
+    await gate.shut()
+    stub.close()
+    if (!KEEP) fs.rmSync(home, { recursive: true, force: true })
+  }
+  return out
+}
+function judgeLetter(s) {
+  const run = (label) => (s.runs || []).find((r) => r.label === label) || { attempts: [], letters: [], pending: null }
+  const items = (raw) => { try { return Object.keys(JSON.parse(raw).items) } catch { return null } }
+  const refused = (r) => r.attempts.filter((a) => /CONNECTION_REFUSED/.test(a.error || '')).length
+  // 隔了多久又试(第一次到最后一次):改前汇总信被拒之后第 1 期那封紧跟着也发一次(同一毫秒两次),之后再不试 —— 次数凑得够,隔开的时间凑不够
+  const spread = (r) => (r.attempts.length ? r.attempts[r.attempts.length - 1].t - r.attempts[0].t : 0)
+  const down = run('down'), late = run('late'), again = run('again')
+  const from = s.versions && s.versions.base, to = s.versions && s.versions.cmd
+  const brief = (r) => JSON.stringify({ attempts: r.attempts.map((a) => `${(a.t / 1000).toFixed(1)}s ${a.error || a.status}`), letters: r.letters.map((l) => `${(l.t / 1000).toFixed(1)}s ${l.title}`), pending: items(r.pending) })
+  check(`LT0 夹具:起一次(引擎照常)拓展在 ${from} 上记下了上次体检`, s.setupChecked === from && !s.error, s.error || `checked=${s.setupChecked}`)
+  check(`LT1 换版后这次运行引擎一直没起来:汇总信每次都被拒(net::ERR_CONNECTION_REFUSED)、一封没有、待发留着;退避着补发(30 秒里隔开试了 2–${LT_ATTEMPT_MAX} 次,不是每次对齐都敲)`,
+    down.letters.length === 0 && refused(down) >= 2 && spread(down) >= 3000 && down.attempts.length <= LT_ATTEMPT_MAX && JSON.stringify(items(down.pending)) === JSON.stringify([LT.ADDON]), brief(down))
+  const letter = late.letters[0]
+  check(`LT2 下次启动引擎晚起 8 秒:那一下又被拒,同一次运行里补上 —— 恰好一封,是汇总(「从 ${from} 换到 ${to}」、「${LT.NAME}」在没对上里);待发清掉;第 1 期那封不另发`,
+    refused(late) >= 1 && late.letters.length === 1 && !!letter && isSummary(letter) && letter.body.includes(`从 ${from} 换到 ${to}`) && /没对上/.test(letter.body) && letter.body.includes(LT.NAME)
+      && JSON.stringify(items(late.pending)) === '[]', brief(late))
+  check('LT3 再启动(引擎一开始就在):不再来信,待发是空的', again.letters.length === 0 && JSON.stringify(items(again.pending)) === '[]', brief(again))
+}
+async function letterSection(root, report) {
+  report.letter = await letterScenario(root)
+  if (report.letter.error) console.log(`NOTE  letter 跑挂了:${report.letter.error.slice(0, 800)}`)
+  judgeLetter(report.letter)
 }
 
 async function main() {
@@ -3929,6 +4089,8 @@ async function main() {
     if (want('adapters') && (!NC || NC === 'adapter-flat')) await adaptersSection(ROOT, report)
     // 第 2 期第 6 步:让 Tangu 适配(假引擎扮 Tangu;真的样例沙箱核副本、真的换上 / 换回,见 rebaseSection)
     if ((!ONLY || ONLY === 'rebase') && !NC) await rebaseSection(ROOT, report)
+    // 12-11:引擎晚起时的汇总信补发(应用和假引擎之间放一个先不开门的口子,见 letterSection)
+    if ((!ONLY || ONLY === 'letter') && !NC) await letterSection(ROOT, report)
   } catch (e) {
     console.error('\n跑挂了:', e && e.stack ? e.stack : e)
     check('台架跑完', false, e && e.message)

@@ -13,7 +13,7 @@ import { join, relative } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AmadeusPlugin } from '../types'
 import { addonRebaseReason, parseAddonRebaseRequest, useAddonRebase, type RebaseJobView } from './rebaseState'
-import { addonRebaseSessionConfig, addonSetupUnsettled, notifyAll, postCheckAddon, rebaseNotice, rebaseNoticeKind, resetAddonRebaseForTest, type PostCheckIo } from './rebase'
+import { addonRebaseSessionConfig, addonSetupUnsettled, notifyAll, postCheckAddon, rebaseNotice, rebaseNoteText, rebaseNoticeKind, resetAddonRebaseForTest, type PostCheckIo } from './rebase'
 import { postInboxMessage } from '../../../services/backendService'
 import { useApp } from '../../../stores/appStore'
 
@@ -336,5 +336,17 @@ describe('⑧ 信发不出去(第 2 期第 7 步)', () => {
     expect(toast).toHaveBeenCalledTimes(2)
     await notifyAll() // 不到 1 分钟:不试
     expect(post).toHaveBeenCalledTimes(3)
+  })
+})
+
+describe('⑨ 卡上「Tangu：」那句(12-11 走查)', () => {
+  it('中文句子里的英文 hook 换成「挂接」,行内代码里的不动、收尾反引号还在;英文原样', async () => {
+    const { parseAddonRebaseResult } = await import('../../../../../../tangu-agent/src/contracts/addonRebase')
+    const r = parseAddonRebaseResult('已将“生成后提示”的必需命令 hook 改好了。\n\nResult: adapted - 已将生成后提示 hook 指向新命令 `flashcards-generate`')!
+    expect(rebaseNoteText(r.text)).toBe('已将生成后提示挂接指向新命令 `flashcards-generate`')
+    expect(rebaseNoteText('2 个 hooks 跟到了新命令，`ctx.base.hook` 没动')).toBe('2 个挂接跟到了新命令，`ctx.base.hook` 没动')
+    expect(rebaseNoteText('把 onReady hook 改成 after')).toBe('把 onReady 挂接改成 after')
+    expect(rebaseNoteText('pointed the hook at `flashcards-generate`')).toBe('pointed the hook at `flashcards-generate`')
+    expect(rebaseNoteText('Hooked 不算')).toBe('Hooked 不算')
   })
 })
