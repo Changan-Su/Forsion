@@ -560,6 +560,14 @@ async function runC6() {
       await openCollection(sp, C6.collection)
       const entry = (k) => sp.locator(`[data-collection-entries] [data-market-addon="${C6[k]}"]`)
       check('a taken-down entry stays, greyed, and says so', await entry('retired').getAttribute('data-addon-dim') !== null && (await entry('retired').innerText()).includes(S6.down))
+      // C6b: S9 sends what each entry touches beside its card, drawn as the Add-ons row (code: "has code", never
+      // "changes nothing"); an older server sends nothing, so the entries draw none
+      const touchOf = async (k) => (await entry(k).locator('[data-addon-touches]').count()) ? entry(k).locator('[data-addon-touches]').getAttribute('data-addon-touches') : null
+      const entryTouches = {}
+      for (const k of ['labels', 'plus', 'log', 'templates', 'retired']) entryTouches[k] = await touchOf(k)
+      if (S9) check('S9: the entries say what they touch, as the Add-ons rows (plus: code + commands, log: code, labels: commands; content / taken down: none)',
+        JSON.stringify(entryTouches) === JSON.stringify({ labels: 'commands', plus: 'code+commands', log: 'code', templates: null, retired: null }) && (await entry('plus').locator('[data-addon-touch-code]').innerText()).includes(S6.code), JSON.stringify(entryTouches))
+      else check('older server: the entries draw no touches (nothing beside the card)', Object.values(entryTouches).every((v) => v === null), JSON.stringify(entryTouches))
       await c6Shot(sp, '3-collection')
       // subscribe to all
       await sp.locator(`[data-collection-subscribe="${C6.collection}"]`).click()
