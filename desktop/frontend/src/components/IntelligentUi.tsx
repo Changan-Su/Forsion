@@ -218,27 +218,30 @@ function Table({ block, env }: { block: Extract<UIBlock, { kind: 'table' }>; env
   </table></div>
 }
 
-export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onAsk, head, records, carry, sessionId }: { doc: UIDocument; complete: boolean; live: boolean; stateKey?: string; handOffFrom?: string; onAsk?: (text: string) => void; head?: React.ReactNode; records?: readonly UIRecordRow[]; carry?: CardCarry; sessionId?: string }): React.JSX.Element {
+export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onAsk, head, records, carry, sessionId, contentRevision }: { doc: UIDocument; complete: boolean; live: boolean; stateKey?: string; handOffFrom?: string; contentRevision?: string | number; onAsk?: (text: string) => void; head?: React.ReactNode; records?: readonly UIRecordRow[]; carry?: CardCarry; sessionId?: string }): React.JSX.Element {
   const { t, locale } = useI18n()
   // Hydrate before the first paint. Model defaults are never written over the user's state.
   // A card first seen under its widget key picks up what was changed under its chat key while it streamed (the chat may
   // have been closed before the save result came back).
-  const [state, setState] = useState<UIUserState>(() => !stateKey ? emptyUIState() : handOffFrom ? handOffUIState(handOffFrom, stateKey) : readUIState(stateKey))
+  const [state, setState] = useState<UIUserState>(() => !stateKey ? emptyUIState() : handOffFrom ? handOffUIState(handOffFrom, stateKey, undefined, undefined, doc) : readUIState(stateKey, undefined, doc))
   const [notice, setNotice] = useState('')
   const root = useRef<HTMLElement>(null)
   const self = useRef({}).current
   // What the user changed here, so a move to another storage key carries those entries and nothing else.
   const touched = useRef(noTouches()).current
   const heldKey = useRef(stateKey)
+  // Fields stored under another shape (a revision changed them) read as unset for this document (#1091).
+  const docRef = useRef(doc)
+  docRef.current = doc
   useLayoutEffect(() => {
     const from = heldKey.current
     if (from === stateKey) return
     heldKey.current = stateKey
     if (!stateKey || !from) return
     // Before paint: the new key's stored state (a widget's, shared with its other places) under this view's own edits.
-    setState(handOffUIState(from, stateKey, { state, touched }))
+    setState(handOffUIState(from, stateKey, { state, touched }, undefined, doc))
   }, [stateKey]) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => stateKey ? subscribeUIState((key, from) => { if (key === stateKey && from !== self) setState(readUIState(stateKey)) }) : undefined, [stateKey, self])
+  useEffect(() => stateKey ? subscribeUIState((key, from) => { if (key === stateKey && from !== self) setState(readUIState(stateKey, undefined, docRef.current)) }) : undefined, [stateKey, self])
   // Blocks fade in only for a document that was seen arriving; replayed history stays still.
   const streamed = useRef(live).current
   const values = inputValues(doc, state)
@@ -270,7 +273,8 @@ export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onA
   const update = (fn: (s: UIUserState) => UIUserState): void => setState(previous => {
     const next = fn(previous)
     noteUITouches(touched, previous, next)
-    if (stateKey) writeUIState(stateKey, next, undefined, self)
+    // Only what this update changed goes over a fresh read: another view's or window's changes stay.
+    if (stateKey) writeUIState(stateKey, next, undefined, self, { doc, previous, contentRevision })
     return next
   })
   const copy = async (text: string): Promise<void> => {

@@ -121,8 +121,8 @@ export function seenUICards(cards: readonly PendingUICard[], receipt: readonly {
  * The key is the one the chat renders the card under (`${sessionId}:${messageId}`); saved widgets keep their
  * own key and are left to their own surface.
  */
-export function pendingUICards(sessionId: string, messages: readonly ScanMessage[], locale: Locale, opts: { skip?: (ev: ToolEvent) => boolean; read?: (key: string) => UIUserState } = {}): PendingUICard[] {
-  const read = opts.read ?? readUIState
+export function pendingUICards(sessionId: string, messages: readonly ScanMessage[], locale: Locale, opts: { skip?: (ev: ToolEvent) => boolean; read?: (key: string, doc: UIDocument) => UIUserState } = {}): PendingUICard[] {
+  const read = opts.read ?? ((key: string, doc: UIDocument) => readUIState(key, undefined, doc))
   const sent = sentMap()
   const out: PendingUICard[] = []
   for (let m = messages.length - 1, seen = 0; m >= 0 && seen < 40 && out.length < UI_STATE_LIMITS.cards; m--) {
@@ -135,7 +135,7 @@ export function pendingUICards(sessionId: string, messages: readonly ScanMessage
       const doc = intelligentDocOf(ev)
       if (!doc) continue
       const key = uiStateKey(`${sessionId}:${msg.id}`, ev.id, doc.id)
-      const now = uiCardState(doc, read(key), locale)
+      const now = uiCardState(doc, read(key, doc), locale)
       const signature = uiCardSignature(now)
       if (signature === (sent[key] ?? uiCardSignature(uiCardState(doc, emptyUIState(), locale)))) continue
       // Read once: this send carries the button's message, or the note is stale and the card goes as ui_state.
