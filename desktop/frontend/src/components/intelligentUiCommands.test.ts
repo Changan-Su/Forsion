@@ -225,6 +225,29 @@ describe('addTodos', () => {
   })
 })
 
+describe('addTodos keeps to one calendar (Codex review)', () => {
+  const todoTable = (): DbFile => table('Todo', [{ id: 'n', name: 'Name', type: 'text' }, { id: 'd', name: 'Date', type: 'calendarDate' }, { id: 'k', name: 'Done', type: 'checkbox' }])
+  it('a retry pinned to the calendar of an unconfirmed write goes there or nowhere, never to a newly resolved default', async () => {
+    disk['Work.db'] = { data: todoTable(), version: 1 }
+    usePageStore.setState({ files: ['Work.db'] })
+    // The first write went to Work.db; the default now resolves to My calendar.
+    expect(await addTodos({ identity: ID, items: ITEMS, path: 'Work.db' })).toEqual({ status: 'unknown' })
+    expect(humanWrite).not.toHaveBeenCalled()
+    expect(writeDatabaseCas).not.toHaveBeenCalled()
+    expect(await addTodos({ identity: ID, items: ITEMS, path: H })).toMatchObject({ status: 'success', added: 3 })
+  })
+  it('waits for the re-read of a calendar last seen missing instead of deciding on the stale entry', async () => {
+    disk['Todo.db'] = { data: todoTable(), version: 1 }
+    usePageStore.setState({ files: ['Todo.db'] })
+    // My calendar was missing last time; this time it answers, a little later.
+    useDbStore.setState((s) => ({ entries: { ...s.entries, [H]: { status: 'missing', path: null, data: null, reason: 'absent' } } }))
+    humanRead.mockImplementationOnce(() => new Promise((res) => setTimeout(() => res({ status: 'ok' as const, path: H, data: structuredClone(human), version: humanVersion }), 60)))
+    expect(await addTodos({ identity: ID, items: ITEMS })).toMatchObject({ status: 'success', added: 3, target: { path: H } })
+    expect(writeDatabaseCas).not.toHaveBeenCalled()
+    expect(human.rows).toHaveLength(3)
+  })
+})
+
 describe('probeTodos', () => {
   it('after a successful add finds every row; fresh ids find none; a mix counts only the ones there', async () => {
     await addTodos({ identity: ID, items: ITEMS })

@@ -629,6 +629,10 @@ export const Composer2: React.FC<{
     setHistPos(0); setCursorPos(0); setSlashSubMenu(null)
     return () => { if (histPosRef.current > 0) setDraftField(draftKey, 'text', histStash.current) }
   }, [draftKey])
+  // The draft changed from outside while a sent message was recalled (a card's compose action): that is a real edit too, the
+  // same as typing — leave recall so ↓ does not swap the edited text back for the stash.
+  const recalledRef = useRef<string | null>(null)
+  useEffect(() => { if (histPos > 0 && recalledRef.current !== null && draft !== recalledRef.current) setHistPos(0) }, [draft]) // eslint-disable-line react-hooks/exhaustive-deps
   const taRef = useRef<HTMLTextAreaElement>(null)
   const cardRef = useRef<HTMLDivElement>(null)
   const layout = useComposerLayout(cardRef)
@@ -953,6 +957,7 @@ export const Composer2: React.FC<{
     const r = pickRecall(sentHistory || [], histPos, older, histStash.current)
     if (!r) return
     setHistPos(r.pos)
+    recalledRef.current = r.val
     setDraft(r.val)
     requestAnimationFrame(() => {
       const ta = taRef.current

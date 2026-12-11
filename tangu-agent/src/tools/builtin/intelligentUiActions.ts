@@ -28,7 +28,9 @@ local to this message" no longer holds for a checklist that carries a todo.add b
   it. items "remaining" (default) skips ticked items; date is the day they are due (today if omitted).
   When the user wants to keep, save or add a plan's tasks to their to-dos or calendar, this button is
   how: put it in the same document, in an actions block after that checklist, labelled with what it
-  saves (e.g. "Add the remaining tasks to my to-dos"). Do not say it cannot be done, and do not ask the
+  saves (e.g. "Add the remaining tasks to my to-dos"). The host adds no save control of its own (only
+  copy, reset and progress): without this action there is nothing to press. With several checklists
+  (one per day, say), give each one its own todo.add. Do not say it cannot be done, and do not ask the
   user to tell you later. Offer it unasked only on a plan or task list worth keeping, once per checklist.
   It runs only when the user presses it and you are not told that it ran: never say the tasks are saved.
 - {id,label,kind:"compose",prompt}: puts the prompt in the user's message box to edit and send. Use it

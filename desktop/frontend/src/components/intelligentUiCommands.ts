@@ -115,9 +115,11 @@ async function resolveTarget(deadline: number): Promise<Resolution> {
   const paths = isMigrated(root, cfg) ? tables.filter((p) => memberOf(root, cfg, p)) : tables
   const all = [HUMAN_CAL, ...paths]
   // load() skips entries that are ok or already loading and re-reads missing ones, so a calendar the engine could not
-  // answer for last time gets another read here.
-  for (const p of all) void useDbStore.getState().load(p, p)
+  // answer for last time gets another read here. That re-read leaves the old 'missing' entry in place until it answers, so
+  // wait for the reads themselves too: deciding on the stale entry could pick another table now and this one next time.
+  const reads = Promise.all(all.map((p) => useDbStore.getState().load(p, p).catch(() => undefined)))
   const live = (): boolean => sameVault() && useDbStore.getState().gen === gen
+  if ((await beforeDeadline(reads, deadline)) === 'timeout') return { kind: 'unknown' }
   if (!(await until(() => !live() || all.every(finished), deadline)) || !live()) return { kind: 'unknown' }
   if (all.some(readFailed)) return { kind: 'unknown' }
   const byVault = useCalendarConfig.getState().byVault
@@ -161,7 +163,9 @@ async function confirmWritten(ref: string, gen: number, ids: string[], deadline:
   return ids.every((id) => have.has(id))
 }
 
-export async function addTodos(input: { identity: string; items: UITodoItem[]; date?: string }, opts?: { timeoutMs?: number }): Promise<UICommandResult> {
+/** path: the calendar an earlier, unconfirmed write of this card went to. A retry goes there or nowhere: row ids only dedupe
+ *  within one table, so writing to a newly starred default while the first write may still land would add the rows twice. */
+export async function addTodos(input: { identity: string; items: UITodoItem[]; date?: string; path?: string }, opts?: { timeoutMs?: number }): Promise<UICommandResult> {
   const deadline = Date.now() + (opts?.timeoutMs ?? DEFAULT_TIMEOUT_MS)
   if (input.date !== undefined && !DAY_RE.test(input.date)) return { status: 'error', reason: 'failed' }
   const items = normalizeItems(input.items)
@@ -169,6 +173,7 @@ export async function addTodos(input: { identity: string; items: UITodoItem[]; d
   if (resolved.kind === 'none') return { status: 'error', reason: 'no-target' }
   if (resolved.kind === 'unknown') return { status: 'error', reason: 'unavailable' }
   const { member, target, root, gen } = resolved
+  if (input.path !== undefined && input.path !== target.path) return { status: 'unknown' }
   if (!items.length) return { status: 'success', added: 0, kept: 0, target }
   const ids = await Promise.all(items.map((it) => todoRowId(input.identity, it.id)))
   const rows = items.map((it, i) => ({ id: ids[i], label: it.label }))

@@ -93,7 +93,8 @@ export function IntelligentUi({ event, live, stateScope, onAsk, onCompose, actio
   // Mounted once per call and document: the storage key may change under it (a chat card saved as a widget, #1090 07a).
   // Same card action, same to-do rows, whichever message id or storage key the card is shown under (#1086 03b).
   // Content too: some providers and the text fallback reuse call ids across turns (call_0, call_fb_0), and a revised card keeps its ids.
-  const actionIdentity = actionScope && current.complete ? JSON.stringify([actionScope, event.id, doc.id, contentKey(JSON.stringify(doc))]) : undefined
+  // The whole document, not a short hash of it: the row ids already come from SHA-256 over this, and a 32-bit hash collides.
+  const actionIdentity = actionScope && current.complete ? JSON.stringify([actionScope, event.id, doc.id, JSON.stringify(doc)]) : undefined
   return <NativeDocument key={uiStateKey('', event.id, doc.id)} handOffFrom={stateKey && chatKey !== stateKey ? chatKey : undefined} doc={doc} complete={current.complete} live={live && !event.done} stateKey={key} onAsk={onAsk} onCompose={onCompose} actionIdentity={actionIdentity} head={head} records={records} carry={carry} sessionId={sessionId} />
 }
 
@@ -268,9 +269,10 @@ function TodoCommand({ action, identity, ready, items, allIds }: { action: Extra
   }
   const run = (): Promise<void> => {
     const ids = items.map(i => i.id)
-    return settle({ phase: 'saving' }, () => addTodos({ identity: identity!, items, date: action.date }), r =>
+    const pinned = st.phase === 'unknown' ? st.path : undefined
+    return settle({ phase: 'saving' }, () => addTodos({ identity: identity!, items, date: action.date, path: pinned }), r =>
       r.status === 'success' ? (r.added ? { phase: 'saved', added: r.added, kept: r.kept, target: r.target } : { phase: 'there', count: r.kept, target: r.target })
-      : r.status === 'unknown' ? { phase: 'unknown', ids, path: r.target?.path } : { phase: 'error', reason: r.reason })
+      : r.status === 'unknown' ? { phase: 'unknown', ids, path: r.target?.path ?? pinned } : { phase: 'error', reason: r.reason })
   }
   const check = (ids: string[], path?: string): Promise<void> => settle({ phase: 'checking' }, () => probeTodos({ identity: identity!, itemIds: ids, path }), p =>
     // Some but not all of them there is not saved: pressing again adds only the missing ones.
