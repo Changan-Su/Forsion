@@ -842,12 +842,21 @@ export function cycleTrigger(x: { manual: boolean; fired: readonly { id: string 
   return x.heartbeatDue ? 'heartbeat' : null;
 }
 
-function cacheScope(): string {
-  return JSON.stringify([museUserId(), amadeusVaultPath(), memoryUse().remember]);
+// The local DB uses "local" for every desktop user. Pin the existing cloud account
+// namespace at start, for diagnostics filtering only. Never put it in the prompt or ledger.
+function museOwner(): string | null {
+  try {
+    const owner = deps().brain.amadeus?.accountNamespace?.();
+    return owner && /^[a-f0-9]{64}$/.test(owner) ? owner : null;
+  } catch { return null; }
+}
+function cacheScope(owner = museOwner()): string {
+  return JSON.stringify([museUserId(), amadeusVaultPath(), memoryUse().remember, owner]);
 }
 
 async function startCycle(cfg: MuseConfig, extraKickoff = '', trigger = 'heartbeat', quietSince = false): Promise<string> {
   const userId = museUserId();
+  const owner = museOwner();
   const hadCycle = lastCycleAt > 0;
   const sessionId = await ensureMuseSession(userId, cfg.modelId);
   await ensureMuseDirs().catch(() => {});
@@ -874,6 +883,7 @@ async function startCycle(cfg: MuseConfig, extraKickoff = '', trigger = 'heartbe
   const { message, ephemeralHint } = buildCycleMessages(cfg, { extraKickoff, hint, pending, quietSince, sleepNote: sleepNote(sleep, trigger), onboardingNote: await onboardingTurn(userId, hadCycle), spaceNote: await spaceUpgradeNote(hadCycle) },
     { memoryOff: !memoryUse().remember });
   const agentThinking = (await getAgent(MUSE_AGENT_SLUG).catch(() => null))?.thinkingLevel;
+  if (owner !== museOwner()) throw new Error('Muse account changed during setup');
   const runId = uuidv4();
   await createRun({
     id: runId,
@@ -891,6 +901,7 @@ async function startCycle(cfg: MuseConfig, extraKickoff = '', trigger = 'heartbe
       attachments: [],
       client: backgroundClientTag('muse'), // 后台用量归因(api_usage_logs.client),与用户 run 可分
       background: 'muse', // 引擎内部来源标记(路由组装 input 时不透传此键):agentLoop 只对它放行 approvalDeferral
+      museOwner: owner,
       museSettings: { mode: cfg.mode, heartbeatMinutes: cfg.heartbeatMinutes, cacheKeepalive: cfg.cacheKeepalive, cacheKeepaliveMinutes: cfg.cacheKeepaliveMinutes },
       museTrigger: trigger, // 这一轮怎么醒的(面板「最近几轮」读;模型看不到 input 里的这个键)
       agentConfig: museAgentConfig(cfg, agentThinking),
@@ -901,7 +912,7 @@ async function startCycle(cfg: MuseConfig, extraKickoff = '', trigger = 'heartbe
   void writeLastCycleAt(lastCycleAt, sessionId); // 落盘:进程重启后不再「开机 15s 必跑一个周期」;活动会话也记下(重启后 status 指回它)
   lastRunning = true;
   pendingJournal = { runId, sessionId, trigger, mode: cfg.mode, startedAt: lastCycleAt };
-  if (cfg.cacheKeepalive) beginMuseCache(cfg, runId, sessionId, cacheScope(), lastCycleAt);
+  if (cfg.cacheKeepalive) beginMuseCache(cfg, runId, sessionId, cacheScope(owner), lastCycleAt);
   else clearMuseCache();
   museCycleStarted(runId);
   // 叫醒的那轮不进这三类(账本键是和服务端对过的契约,不为它新加键;总数仍可由 cyclesModeX 加出来)

@@ -21,7 +21,9 @@ it('a cache refresh goes through Muse gates, shares the last real prefix and bud
   const { host, db } = createSqliteHost({ dataDir: 'memory', localToken: 't', userId: 'local' });
   const main: any[] = [];
   const refresh: any[] = [];
+  const owner = 'a'.repeat(64);
   const brain = {
+    amadeus: { accountNamespace: () => owner },
     llm: {
       resolveModelAndKey: async () => ({ model: { id: 'm', provider: 'test', name: 'test' }, apiKey: 'mock', baseUrl: 'https://example.invalid', apiModelId: 'm' }),
       buildProviderPayload: async (opts: any) => buildOpenAiCompatPayload(opts),
@@ -83,6 +85,9 @@ it('a cache refresh goes through Muse gates, shares the last real prefix and bud
       keepalive: { input: 1000, output: 2, reportedInput: 1000, cached: 900, calls: 1 },
     });
     expect(JSON.stringify(log)).not.toContain(head);
+    const stored = db.prepare('SELECT input FROM agent_runs').get() as { input: string };
+    expect(JSON.parse(stored.input).museOwner).toBe(owner);
+    expect(JSON.stringify({ log, main, refresh })).not.toContain(owner);
     await vi.waitFor(() => {
       const ledger = db.prepare("SELECT field, SUM(n) AS n FROM telemetry_ledger WHERE event = 'daily_muse' GROUP BY field").all() as any[];
       expect(Object.fromEntries(ledger.map(x => [x.field, x.n]))).toMatchObject({
