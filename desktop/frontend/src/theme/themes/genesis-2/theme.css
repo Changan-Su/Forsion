@@ -57,15 +57,17 @@
  * 只给四个表面 token,不逐个列类名。浓度刻意比 Glass 厚(菜单 86% / 弹窗 90%):Claude 的浮层近乎实色,
  * 磨砂只用来让身后的界面隐约有影子,不让字发飘。 */
 :root[data-theme='genesis-2']:not([data-glass='off']) {
-  --surface-menu: color-mix(in srgb, var(--bg-card) 86%, transparent);
-  --surface-float: color-mix(in srgb, var(--bg-card) 90%, transparent);
+  /* 浓度接设置滑块(theme.json settings → 宿主写成 :root 内联变量);兜底值与 theme.json default 逐字一致。 */
+  --surface-menu: color-mix(in srgb, var(--bg-card) var(--g2-float-pct, 86%), transparent);
+  --surface-float: color-mix(in srgb, var(--bg-card) min(calc(var(--g2-float-pct, 86%) + 4%), 100%), transparent);
   --surface-blur: blur(24px) saturate(150%);
 }
 
 /* ═══ 侧栏原生玻璃(仅 mac + 毛玻璃开)═══
  * 0 stage:一路透到窗口。html 的实色底是 index.html 的 FOUC 脚本用内联样式打的,只有 !important 压得过(同 Glass)。 */
 :root[data-theme='genesis-2'][data-platform='mac']:not([data-glass='off']) {
-  --g2-pane: color-mix(in srgb, var(--sidebar-bg) var(--g2-pane-pct, 84%), transparent);
+  /* 侧栏浓度 = 设置里的「侧栏浓度」滑块(缺省 30%);系统与应用明暗不一致时至少 84%(见下方媒体查询那段)。 */
+  --g2-pane: color-mix(in srgb, var(--sidebar-bg) max(var(--g2-pane-pct, 30%), 84%), transparent);
   background: transparent !important;
 }
 :root[data-theme='genesis-2'][data-platform='mac']:not([data-glass='off']) :is(body, .shell, .shell-top, .shell-work, .wb-dockview) {
@@ -77,13 +79,18 @@
   --dv-tabs-and-actions-container-background-color: transparent;
 }
 /* 原生材质跟系统明暗走(Electron 里 prefers-color-scheme 反映的就是系统 / nativeTheme)。系统与应用明暗一致时,
- * 材质本身就是对的深 / 浅,染色降到 40% 让玻璃真透出来(Claude 这时几乎不染);不一致时保持 84%,防暗色侧栏被浅色材质冲白。
- * 12-11 用户实看:深色系统 + 84% 「跟原来没什么区别」。 */
+ * 材质本身就是对的深 / 浅,直接用滑块值让玻璃透出来(Claude 这时几乎不染);不一致时上面那条取 max(滑块, 84%),
+ * 防暗色侧栏被浅色材质冲白。12-11 用户实看:深色系统 + 84%「跟原来没什么区别」,40% 仍「不够透」→ 缺省 30% 并接滑块。
+ * 宿主总会把滑块值(没调过 = default)写成内联变量,所以「一致 / 不一致」只能在 --g2-pane 这一层分,不能靠覆写 --g2-pane-pct。 */
 @media (prefers-color-scheme: dark) {
-  :root.dark[data-theme='genesis-2'][data-platform='mac']:not([data-glass='off']) { --g2-pane-pct: 40%; }
+  :root.dark[data-theme='genesis-2'][data-platform='mac']:not([data-glass='off']) {
+    --g2-pane: color-mix(in srgb, var(--sidebar-bg) var(--g2-pane-pct, 30%), transparent);
+  }
 }
 @media (prefers-color-scheme: light) {
-  :root:not(.dark)[data-theme='genesis-2'][data-platform='mac']:not([data-glass='off']) { --g2-pane-pct: 40%; }
+  :root:not(.dark)[data-theme='genesis-2'][data-platform='mac']:not([data-glass='off']) {
+    --g2-pane: color-mix(in srgb, var(--sidebar-bg) var(--g2-pane-pct, 30%), transparent);
+  }
 }
 
 /* 1 chrome + 2 pane:ribbon 与侧栏组同一层染色(连成一片,与 Claude 的侧栏一致);只染色,不 blur。 */

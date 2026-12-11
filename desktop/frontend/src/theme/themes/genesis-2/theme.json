@@ -9,6 +9,34 @@
   "windowMaterial": "system-glass",
   "tags": ["lcl", "paper", "mono"],
   "palette": "genesis2",
+  "settings": [
+    {
+      "key": "--g2-pane-pct",
+      "label": "侧栏浓度",
+      "labelEn": "Sidebar opacity",
+      "description": "仅 mac 且开着毛玻璃时生效。越小越透;系统与应用明暗不一致时至少 84%,防侧栏发白",
+      "descriptionEn": "macOS with glass on only. Lower values show more glass; stays at least 84% when the system and app appearance differ.",
+      "type": "number",
+      "default": 30,
+      "min": 0,
+      "max": 100,
+      "step": 2,
+      "unit": "%"
+    },
+    {
+      "key": "--g2-float-pct",
+      "label": "浮层浓度",
+      "labelEn": "Overlay opacity",
+      "description": "菜单的浓度;弹窗自动厚一档。开着毛玻璃时生效",
+      "descriptionEn": "Menus use this level and dialogs are slightly stronger. Applies when glass is on.",
+      "type": "number",
+      "default": 86,
+      "min": 50,
+      "max": 100,
+      "step": 2,
+      "unit": "%"
+    }
+  ],
   "preview": {
     "shape": "paper",
     "background": {
