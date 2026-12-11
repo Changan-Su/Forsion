@@ -587,9 +587,13 @@ async function verifyInitialBacking(app,mini,native,captures,check,reopen) {
     const newLeft=afterOverflow.client.x+Math.round(wide.x*afterOverflow.zoom)
     const active=frames.filter(frame=>frame.phase!=='before')
     const coverReads=active.filter(frame=>frame.coverCenterReadNs)
-    const missed=coverReads.filter(frame=>frame.coverCenterHit!==Number(beforeOverflow.hwnd))
+    const owner=Number(beforeOverflow.hwnd)
+    const missed=coverReads.filter(frame=>{
+      const samePoint=frame.coverCenterX===frame.x+Math.floor(frame.width/2)&&frame.coverCenterY===frame.y+Math.floor(frame.height/2)
+      return frame.coverCenterHit!==owner||(samePoint&&frame.hitOwner!==owner)
+    })
     fs.writeFileSync(path.join(output,'resize-beyond-original-viewport.json'),
-      JSON.stringify({beforeOverflow,afterOverflow,narrow,wide,newLeft,delta,frames},null,2))
+      JSON.stringify({beforeOverflow,afterOverflow,narrow,wide,newLeft,delta,backdrop,frames},null,2))
     check('westward resize can extend the card beyond the original native viewport',
       newLeft<beforeOverflow.client.x-20&&afterOverflow.hwnd===beforeOverflow.hwnd&&wide.width>=narrow.width+35,
       {beforeOverflow,afterOverflow,narrow,wide,newLeft,delta})

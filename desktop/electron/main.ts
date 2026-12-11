@@ -2864,6 +2864,7 @@ interface MiniEntry {
   resizeMaskActive: boolean
   retainedResizeScale?: number
   initialVisibility?: 'focus' | 'inactive' | 'hidden'
+  initialShowTimer?: ReturnType<typeof setTimeout>
   resizeUpdates: ReturnType<typeof createMiniResizeQueue>
   resizeBacking: ReturnType<typeof createMiniResizeBacking> | null
   freeResize: ReturnType<typeof createMiniFreeResize> | null
@@ -2959,6 +2960,8 @@ function presentMini(m: MiniEntry): void {
 function finishMiniInitialVisibility(m: MiniEntry): void {
   const visibility = m.initialVisibility
   m.initialVisibility = undefined
+  clearTimeout(m.initialShowTimer)
+  m.initialShowTimer = undefined
   if (m.win.isDestroyed() || !visibility || visibility === 'hidden') return
   // Win32 can report delayed movement on the first real show. That
   // notification must not dock a card just reopened at a saved edge.
@@ -3184,7 +3187,10 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
       m.movedTimer = setTimeout(() => { m.suppressMoved = false }, 60)
       return win.getContentBounds()
     },
-    setShape: (rects) => win.setShape(rects),
+    setShape: (rects) => {
+      win.setShape(rects)
+      m.resizeMaskActive = rects.length > 0
+    },
     send: (layout) => {
       if (!contents.isDestroyed() && !contents.isCrashed()) contents.send('window:miniFreeResizeLayout', layout)
     },
@@ -3205,6 +3211,13 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
   if (initialBacking && m.freeResize?.reserveBeforeShow(card, initialBacking, 16)) {
     m.retainedResizeScale = display?.scaleFactor
     m.initialVisibility = restored?.visible === false ? 'hidden' : QUIET_WINDOWS ? 'inactive' : 'focus'
+    // Renderer startup may fail without delivering miniReady or crashing its
+    // process. Preserve the ability to see, reload, or close that Mini.
+    m.initialShowTimer = setTimeout(() => {
+      m.freeResize?.compactRetained()
+      finishMiniInitialVisibility(m)
+    }, 4000)
+    m.initialShowTimer.unref()
   } else {
     if (process.platform === 'win32') win.setContentBounds(card)
     if (restored?.visible !== false) {
@@ -3258,6 +3271,7 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
   })
   win.on('resize', () => { if (!m.suppressMoved) clearIdleMiniResizeMask(m) })
   win.on('hide', () => {
+    if (m.initialVisibility) m.initialVisibility = 'hidden'
     m.freeResize?.finish()
     m.freeResize?.compactRetained()
     m.resizeUpdates.cancel()
@@ -3270,6 +3284,7 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
   win.on('page-title-updated', () => refreshTrayMenu())
   win.on('close', () => rememberMiniLayout(m))
   win.on('closed', () => {
+    clearTimeout(m.initialShowTimer)
     m.freeResize?.dispose()
     m.resizeUpdates.cancel()
     m.resizeBacking?.clear()
@@ -3439,6 +3454,7 @@ function openMiniWindow(opts?: MiniOpenOptions): MiniOpenResult {
   if (!opts) {
     const m = recentMini()
     if (!m) return createMini(undefined, miniEntityKey(undefined))
+    if (m.initialVisibility) m.initialVisibility = 'hidden'
     if (m.win.isVisible()) m.win.hide()
     else presentMini(m)
     return { ok: true, reused: true }

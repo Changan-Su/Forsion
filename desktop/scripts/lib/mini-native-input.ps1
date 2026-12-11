@@ -92,6 +92,7 @@ public static class MiniNativeInput {
     public int timeMs,durationMs,x,y,width,height,clientX,clientY,clientWidth,clientHeight,nextClientWidth,nextClientHeight,cursorX,cursorY,roundedCorners,filledSides,lightInterior,leftHeaderInk,rightHeaderInk;
     public bool stableGeometry,clearBackdrop,coverMatchesCard;
     public long coverHwnd,foreground,hitOwner;
+    public long hitOwnerReadNs;
     public GeometryRead beforeCapture,afterCapture;
     public long coverCenterReadNs,coverCenterHit;
     public int coverCenterX,coverCenterY;
@@ -206,6 +207,7 @@ public static class MiniNativeInput {
         frame.foreground=GetForegroundWindow().ToInt64();
         var center=new Point{x=card.X+card.Width/2,y=card.Y+card.Height/2};
         frame.hitOwner=GetAncestor(WindowFromPoint(center),2).ToInt64();
+        frame.hitOwnerReadNs=TimestampNs();
         Rect coverSize; var coverOrigin=new Point();
         if(coverAfter!=IntPtr.Zero&&GetClientRect(coverAfter,out coverSize)&&ClientToScreen(coverAfter,ref coverOrigin)) {
           coverOrigin.x+=coverSize.r/2; coverOrigin.y+=coverSize.b/2;
