@@ -52,6 +52,8 @@ export interface StartRunResult {
   runId: string
   assistantMessageId: string
   userMessageId: string
+  /** 引擎真写进本轮上下文的卡片状态(#1086 03a);老引擎不回这个字段。 */
+  uiStateSeen?: { callId: string; documentId: string }[]
 }
 
 // ── Special Agents（Historian / Muse;本地）──────────────────────────────────
