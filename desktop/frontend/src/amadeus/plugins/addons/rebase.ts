@@ -401,6 +401,8 @@ export interface PostCheckIo {
 /** 拓展自己和它叠着的原插件里,开着(activeIds)、这一趟 setup 还没落定的那几个。没开着的不算:原插件关着 / 只开着一边时拓展本来就起不来,
  *  算进来只会干等到超时再被换回。 */
 export function addonSetupUnsettled(a: AmadeusPlugin, s: Pick<ReturnType<typeof usePluginStore.getState>, 'plugins' | 'activeIds'> = usePluginStore.getState(), settled: (id: string) => boolean = pluginSetupSettled): string[] {
+  // 拓展自己没开(关着 / 只跑原版 / 原插件关着):这一趟它不起,不等原插件(评审 12-11)
+  if (!s.activeIds.includes(a.id)) return []
   const ids = [a.id, ...resolveAddonBases(a, s.plugins).flatMap((x) => (x.base ? [x.base.id] : []))]
   return ids.filter((id) => s.activeIds.includes(id) && !settled(id))
 }
@@ -427,6 +429,7 @@ export async function postCheckAddon(addonId: string, io: PostCheckIo = postChec
     const a = io.plugin(addonId)
     if (!a) return { pass: false, detail: translate('addonRebase.post.gone') }
     const s = io.status(a)
+    waitingOn = [] // 只记最后一次判到「就差落定」时还在等谁;之后状态又变了,超时原因就不是它们(评审 12-11)
     if (s.state !== 'sample-checking') {
       stable = s.state === prev ? stable + 1 : 0
       prev = s.state

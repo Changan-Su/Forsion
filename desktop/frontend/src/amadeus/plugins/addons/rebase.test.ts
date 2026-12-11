@@ -256,6 +256,11 @@ describe('⑦ 换上后的再体检等拓展和原插件的 setup 都落定才�
     expect(r.detail).toContain('Review boost') // 假读口里每个 id 都叫这个名字
     expect(r.detail).toContain('没起来完')
   })
+  it('等过落定、之后状态一直在变到超时:原因说超时,不说「没起来完」', async () => {
+    const r = await postCheckAddon('review-boost', io((t) => (t < 5_000 ? { state: 'waiting', unsettled: ['flashcards'] } : { state: Math.floor(t / 500) % 2 ? 'running' : 'partial' })))
+    expect(r.pass).toBe(false)
+    expect(r.detail).not.toContain('没起来完')
+  })
   it('真读口(addonSetupUnsettled):只算开着的;原插件关着 / 适配拓展只开着一边时不干等(负对照:不按开着过滤就会等关着的那个)', () => {
     const base = (id: string) => ({ id, name: id, version: '2.0.0', dir: id, setup: () => {} }) as unknown as AmadeusPlugin
     const pair = addon({ extends: [{ id: 'flashcards' }, { id: 'calendar' }] })
@@ -264,6 +269,8 @@ describe('⑦ 换上后的再体检等拓展和原插件的 setup 都落定才�
     expect(addonSetupUnsettled(pair, { plugins, activeIds: ['flashcards', 'calendar', 'review-boost'] }, notYet)).toEqual(['flashcards', 'calendar'])
     expect(addonSetupUnsettled(pair, { plugins, activeIds: ['flashcards', 'review-boost'] }, notYet)).toEqual(['flashcards'])
     expect(addonSetupUnsettled(pair, { plugins, activeIds: [] }, notYet)).toEqual([])
+    // 拓展自己没开(关着 / 只跑原版):不等开着的原插件(负对照:不先看拓展开没开就会等 flashcards)
+    expect(addonSetupUnsettled(pair, { plugins, activeIds: ['flashcards', 'calendar'] }, () => false)).toEqual([])
     expect(addonSetupUnsettled(addon(), { plugins: [base('flashcards'), addon()], activeIds: ['flashcards', 'review-boost'] }, () => true)).toEqual([])
     expect(addonSetupUnsettled(addon(), { plugins: [base('flashcards'), addon()], activeIds: ['flashcards', 'review-boost'] }, (id) => id === 'flashcards')).toEqual(['review-boost'])
   })
