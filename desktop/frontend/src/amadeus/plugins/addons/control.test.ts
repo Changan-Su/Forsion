@@ -608,6 +608,26 @@ describe('⑦ 评审补的几条', () => {
     expect(env.inbox).toHaveLength(1)
     expect(JSON.parse(localStorage.getItem('forsion.pluginAddons.notified')!).flashcards).toMatchObject({ version: '1.4.2' })
   })
+
+  it('收件箱信发失败(引擎晚起,12-11):同一次运行里按退避补发,补上之后记「发过」,同一结果不再发', async () => {
+    const { postInboxMessage } = await import('../../../services/backendService')
+    const post = vi.mocked(postInboxMessage)
+    post.mockClear()
+    post.mockRejectedValueOnce(new Error('offline'))
+    control.resetAddonControlForTest({ check: () => 'absent', inboxRetryMs: 20 })
+    env.hooksFor = { backup: [{ kind: 'command-after', target: { name: 'export' } }] }
+    env.sources = [BASE(), ADDON('backup')]
+    await st().loadExternal()
+    control.runAddonCheckup(); await tick()
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(env.inbox).toHaveLength(0)
+    for (let i = 0; i < 300 && env.inbox.length === 0; i++) await new Promise((r) => setTimeout(r, 10))
+    expect(env.inbox).toHaveLength(1)
+    expect(JSON.parse(localStorage.getItem('forsion.pluginAddons.notified')!).flashcards).toMatchObject({ version: '1.4.2' })
+    await new Promise((r) => setTimeout(r, 100))
+    control.runAddonCheckup(); await tick()
+    expect(post).toHaveBeenCalledTimes(2)
+  })
 })
 
 describe('⑧ 点名的活动信号:体检判法(12-05 补,去掉「信号一律不当真」那道闸)', () => {
