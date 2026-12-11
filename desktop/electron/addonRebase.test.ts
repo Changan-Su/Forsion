@@ -709,14 +709,14 @@ describe('商店同版本重装留底(商店那一侧第 1 件,12-11)', () => {
   it('互斥:重装拿着文件夹的锁时,「退回适配前」等它做完、不盖商店的包;负对照:不共用锁时它当场就换了', async () => {
     for (const shared of [true, false]) {
       const lock = createFolderLock()
-      let markRestoreQueued: () => void = () => {}
+      let markRestoreQueued: (key: string) => void = () => {}
       const folderLock: FolderLock = (key, operation) => {
         const pending = lock(key, operation)
-        markRestoreQueued()
+        markRestoreQueued(key)
         return pending
       }
       const s = await adapted(shared ? { folderLock } : {})
-      const restoreQueued = new Promise<void>((resolve) => { markRestoreQueued = resolve })
+      const restoreQueued = new Promise<string>((resolve) => { markRestoreQueued = resolve })
       let open: () => void = () => {}
       const gate = new Promise<void>((resolve) => { open = resolve })
       let markExtracting: () => void = () => {}
@@ -728,8 +728,8 @@ describe('商店同版本重装留底(商店那一侧第 1 件,12-11)', () => {
       const restore = s.rb.restore(s.j.id, 'user')
       try {
         if (shared) {
-          const first = await Promise.race([restoreQueued.then(() => 'queued'), restore.then(() => 'restored')])
-          expect(first).toBe('queued')
+          const first = await Promise.race([restoreQueued, restore.then(() => null)])
+          expect(first).toBe(pluginFolderKey(FOLDER))
         } else {
           expect(await restore).toMatchObject({ ok: true })
         }
