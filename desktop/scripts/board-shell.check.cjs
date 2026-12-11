@@ -10,6 +10,8 @@
 //   S6 右栏属性:浮条「⋯」开临时 View、引擎面板画进右栏;用户点 × 关 = 记下 dismissed。
 //   S7 素材库标签挂上 Xuan 的界面;两块白板时跟最近按下的那块(&two),来回各切一次。
 //   S8 窄 leaf:头行不压住工具岛(先收「共享」,再挪到条带正下方)。
+//   S9 ⌥/ 统计面板看得见:在白板里、头行下面(按 elementFromPoint 判,不只看矩形)。外壳态把它从 fixed 收回白板时,
+//      父元素 .mobile-misc-tools-container 只剩 1×2px 且 overflow:hidden,整块被裁掉(12-11 真窗口回归)。
 //
 // 用法:HARNESS_URL=http://localhost:<端口>/harness.html npm run check:boardshell(自带起停 vite;端口被别的检出占着会测错树)
 //   XUAN_ASSETS=<目录>:改用该目录里的 Xuan 构建(同 public/excalidraw 的布局),不动 public/ —— 负对照用旧版:
@@ -249,6 +251,27 @@ async function drawRect(page, box, x, y, w = 140, h = 90) {
   // ── S7 素材库标签 ──
   const lib = await p.evaluate(() => { const el = document.querySelector('.amx-boardlib[data-board-library]'); return el ? { leaf: el.getAttribute('data-board-library'), xuan: !!el.querySelector('[data-testid="board-library"]') } : null })
   check('S7 素材库标签挂上了 Xuan 的素材库(跟着 board-0)', !!lib && lib.leaf === 'board-0' && lib.xuan, JSON.stringify(lib))
+
+  // ── S9 ⌥/ 统计面板 ──
+  await p.mouse.click(box.x + box.w - 60, box.y + box.h - 140)
+  await p.keyboard.press('Escape')
+  await p.keyboard.press('Alt+Slash')
+  await p.waitForTimeout(500)
+  const s9 = await p.evaluate(() => {
+    const st = document.querySelector('.amx-drawview .excalidraw .exc-stats')
+    if (!st) return null
+    const b = st.getBoundingClientRect()
+    const board = document.querySelector('.amx-drawview .excalidraw').getBoundingClientRect()
+    const head = document.querySelector('.amx-drawhead .lcl-viewhead-actions')?.getBoundingClientRect()
+    // 三个点都要点得到它自己:被祖先裁掉 / 被别的层压住时 elementFromPoint 拿到的是别人
+    const pts = [[b.left + b.width / 2, b.top + 12], [b.left + 12, b.top + b.height / 2], [b.right - 12, b.bottom - 12]]
+    const hits = pts.map(([x, y]) => !!document.elementFromPoint(x, y)?.closest('.exc-stats'))
+    return { rect: [Math.round(b.left), Math.round(b.top), Math.round(b.width), Math.round(b.height)], hits,
+      inBoard: b.left >= board.left - 0.5 && b.right <= board.right + 0.5 && b.top >= board.top - 0.5 && b.bottom <= board.bottom + 0.5,
+      belowHead: !head || b.top >= head.bottom }
+  })
+  check('S9 ⌥/ 统计面板看得见(三点都点得到它)、在白板里、头行下面', !!s9 && s9.hits.every(Boolean) && s9.inBoard && s9.belowHead, JSON.stringify(s9))
+  await p.keyboard.press('Alt+Slash')
   await p.close()
 
   p = await open(browser, '&two', { width: 1700, height: 800 })
