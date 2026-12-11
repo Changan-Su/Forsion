@@ -42,6 +42,8 @@ export async function snapshotMuse(now = Date.now()): Promise<void> {
   ledger.set('daily_muse', 'gModeAuto', cfg.mode === 'auto' ? 1 : 0, { now });
   ledger.set('daily_muse', 'gNotifyDigest', cfg.notify === 'digest' ? 1 : 0, { now });
   ledger.set('daily_muse', 'gHeartbeatMin', Math.max(0, Math.floor(Number(cfg.heartbeatMinutes) || 0)), { now });
+  ledger.set('daily_muse', 'gKeepaliveEnabled', cfg.cacheKeepalive ? 1 : 0, { now });
+  ledger.set('daily_muse', 'gKeepaliveMin', cfg.cacheKeepaliveMinutes, { now });
   ledger.set('daily_muse', 'gMaxDmPerDay', Math.max(0, Math.floor(Number(cfg.maxDmPerDay) || 0)), { now });
   // 磨合期从 Muse 第一次开起来算(museState.MuseOnboarding.startedAt):开着的天数从这里数;第几天只在磨合期内有值
   const ob = await readMuseOnboarding().catch(() => null);

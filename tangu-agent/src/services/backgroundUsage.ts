@@ -13,6 +13,7 @@
  * ⚠ 只发事件,不调 consumeTokenPoints/logApiUsage:托管路由已按 usageSource 记过账,重复调=双扣。
  */
 import { deps } from '../seams/runtime.js';
+import { noteMuseUsage } from './museTelemetry.js';
 import { publish } from './eventBus.js';
 import { currentRunId } from '../seams/runContext.js';
 import { cacheWriteArg, cacheWriteOf } from '../seams/billing.js';
@@ -22,6 +23,7 @@ export type UsagePhase = 'compaction' | 'historian' | 'brainstorm' | 'muse-judge
 
 export interface BackgroundUsageInput {
   prompt_tokens?: number;
+  prompt_estimated?: boolean;
   completion_tokens?: number;
   /** provider 未上报缓存命中量时应为 undefined(不是 0)—— cacheReported 据此区分「0 命中」与「没报」。 */
   cached_tokens?: number;
@@ -54,12 +56,14 @@ export async function publishBackgroundUsage(
     try {
       cost = (await deps().billing.calculateCost(modelId, prompt, completion, opts?.model, cached, ...cacheWriteArg(cacheWriteOf(usage)))) || 0;
     } catch { /* 计价失败按 0 上报,事件本身不能丢 */ }
-    await publish(runId, 'usage', {
+    const payload = {
       phase,
       prompt,
       completion,
       cached,
       cacheReported: reported !== undefined && reported !== null,
+      ...(usage?.prompt_estimated ? { promptEstimated: true } : {}),
+      ...(usage?.cache_write_tokens ? { cacheWritten: usage.cache_write_tokens } : {}),
       // 与主循环同一判别:`!== undefined` 而非真值 ——「上游报了 0」和「上游没报」是两件事,
       // 真值判断会把两者并成「没报」,A3 的推理分账据此就分不开(Codex 评审三轮 #8)。
       // reasoning 与 reasoningTokens 同时发:前者是既有消费端的键,后者是本轮 usage 契约的键。
@@ -68,7 +72,9 @@ export async function publishBackgroundUsage(
         : {}),
       cost,
       ...(opts?.iteration != null ? { iteration: opts.iteration } : {}),
-    });
+    };
+    await publish(runId, 'usage', payload);
+    if (phase === 'muse-keepalive') noteMuseUsage(payload, 'keepalive');
   } catch { /* 台账绝不阻断后台任务 */ }
   return cost;
 }

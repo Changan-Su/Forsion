@@ -62,7 +62,7 @@ import { remoteLocked } from './remoteLock.js'; // P1-K2
 import { noteRemoteEntriesCarried } from './remoteCreated.js'; // P1-K2
 import { ledger } from './telemetryLedger.js';
 import { beginMuseCache, clearMuseCache, museCacheDue, refreshMuseCache } from './museCacheKeepalive.js';
-import { museCycleStarted, museCycleFinished } from './museTelemetry.js';
+import { museCycleStarted, museCycleFinished, museUsage } from './museTelemetry.js';
 import { museLibraryDir, museSpaceDir } from './museSpace.js';
 
 let timer: ReturnType<typeof setTimeout> | null = null;
@@ -842,12 +842,21 @@ export function cycleTrigger(x: { manual: boolean; fired: readonly { id: string 
   return x.heartbeatDue ? 'heartbeat' : null;
 }
 
-function cacheScope(): string {
-  return JSON.stringify([museUserId(), amadeusVaultPath(), memoryUse().remember]);
+// The local DB uses "local" for every desktop user. Pin the existing cloud account
+// namespace at start, for diagnostics filtering only. Never put it in the prompt or ledger.
+function museOwner(): string | null {
+  try {
+    const owner = deps().brain.amadeus?.accountNamespace?.();
+    return owner && /^[a-f0-9]{64}$/.test(owner) ? owner : null;
+  } catch { return null; }
+}
+function cacheScope(owner = museOwner()): string {
+  return JSON.stringify([museUserId(), amadeusVaultPath(), memoryUse().remember, owner]);
 }
 
 async function startCycle(cfg: MuseConfig, extraKickoff = '', trigger = 'heartbeat', quietSince = false): Promise<string> {
   const userId = museUserId();
+  const owner = museOwner();
   const hadCycle = lastCycleAt > 0;
   const sessionId = await ensureMuseSession(userId, cfg.modelId);
   await ensureMuseDirs().catch(() => {});
@@ -874,6 +883,7 @@ async function startCycle(cfg: MuseConfig, extraKickoff = '', trigger = 'heartbe
   const { message, ephemeralHint } = buildCycleMessages(cfg, { extraKickoff, hint, pending, quietSince, sleepNote: sleepNote(sleep, trigger), onboardingNote: await onboardingTurn(userId, hadCycle), spaceNote: await spaceUpgradeNote(hadCycle) },
     { memoryOff: !memoryUse().remember });
   const agentThinking = (await getAgent(MUSE_AGENT_SLUG).catch(() => null))?.thinkingLevel;
+  if (owner !== museOwner()) throw new Error('Muse account changed during setup');
   const runId = uuidv4();
   await createRun({
     id: runId,
@@ -891,6 +901,8 @@ async function startCycle(cfg: MuseConfig, extraKickoff = '', trigger = 'heartbe
       attachments: [],
       client: backgroundClientTag('muse'), // 后台用量归因(api_usage_logs.client),与用户 run 可分
       background: 'muse', // 引擎内部来源标记(路由组装 input 时不透传此键):agentLoop 只对它放行 approvalDeferral
+      museOwner: owner,
+      museSettings: { mode: cfg.mode, heartbeatMinutes: cfg.heartbeatMinutes, cacheKeepalive: cfg.cacheKeepalive, cacheKeepaliveMinutes: cfg.cacheKeepaliveMinutes },
       museTrigger: trigger, // 这一轮怎么醒的(面板「最近几轮」读;模型看不到 input 里的这个键)
       agentConfig: museAgentConfig(cfg, agentThinking),
     },
@@ -900,7 +912,7 @@ async function startCycle(cfg: MuseConfig, extraKickoff = '', trigger = 'heartbe
   void writeLastCycleAt(lastCycleAt, sessionId); // 落盘:进程重启后不再「开机 15s 必跑一个周期」;活动会话也记下(重启后 status 指回它)
   lastRunning = true;
   pendingJournal = { runId, sessionId, trigger, mode: cfg.mode, startedAt: lastCycleAt };
-  if (cfg.cacheKeepalive) beginMuseCache(cfg, runId, sessionId, cacheScope(), lastCycleAt);
+  if (cfg.cacheKeepalive) beginMuseCache(cfg, runId, sessionId, cacheScope(owner), lastCycleAt);
   else clearMuseCache();
   museCycleStarted(runId);
   // 叫醒的那轮不进这三类(账本键是和服务端对过的契约,不为它新加键;总数仍可由 cyclesModeX 加出来)
@@ -1362,14 +1374,14 @@ export interface MuseRound {
 /** 最近几轮周期(新 → 旧)。只取带 `input.background === 'muse'` 的后台周期:手聊进 Muse 会话的 run、
  *  input 读不出的老行都不算。按页往回翻(每页 40、最多 5 页),手聊再多也挤不掉后台轮次;
  *  input 在 PG 是 JSONB、在 SQLite 是文本,过滤放在 JS 里,SQL 两边通用。 */
-export async function museRecentRounds(limit = 3): Promise<MuseRound[]> {
+async function recentMuseRuns(limit: number) {
   const n = Math.min(20, Math.max(1, Math.floor(limit) || 3));
   const userId = museUserId();
   const PAGE = 40;
   const picked: { r: any; input: any }[] = [];
   for (let page = 0; page < 5 && picked.length < n; page++) {
     const rows = await query<any[]>(
-      `SELECT r.id, r.session_id, r.status, r.error, r.input, r.created_at, r.updated_at FROM agent_runs r
+      `SELECT r.id, r.session_id, r.status, r.error, r.input, r.model_id, r.created_at, r.updated_at FROM agent_runs r
        JOIN chat_sessions s ON s.id = r.session_id
        WHERE s.kind = 'muse' AND s.user_id = ? ORDER BY r.created_at DESC LIMIT ${PAGE} OFFSET ${page * PAGE}`,
       [userId],
@@ -1382,6 +1394,59 @@ export async function museRecentRounds(limit = 3): Promise<MuseRound[]> {
     }
     if ((rows || []).length < PAGE) break;
   }
+  return picked;
+}
+
+/** 本机运行日志。只读白名单字段，续缓存沿用已结束的 runId，不能按结束时间截断。 */
+export async function museRuntimeLog() {
+  const picked = await recentMuseRuns(20);
+  if (!picked.length) return [];
+  const rows = await query<any[]>(
+    `SELECT run_id, payload, created_at FROM agent_run_events
+     WHERE run_id IN (${picked.map(() => '?').join(',')}) AND type = 'usage' ORDER BY run_id, seq`,
+    picked.map(({ r }) => r.id),
+  );
+  type Usage = { input: number; output: number; cached: number; reportedInput: number; calls: number };
+  const empty = (): Usage => ({ input: 0, output: 0, cached: 0, reportedInput: 0, calls: 0 });
+  const byRun = new Map(picked.map(({ r }) => [r.id, {
+    run: empty(), keepalive: empty(), lastRefreshAt: null as number | null,
+  }]));
+  for (const row of rows) {
+    const group = byRun.get(row.run_id);
+    if (!group) continue;
+    const payload = usageOf(row.payload);
+    const usage = museUsage(payload);
+    if (!usage) continue;
+    const refresh = payload.phase === 'muse-keepalive';
+    const stats = refresh ? group.keepalive : group.run;
+    if (refresh) group.lastRefreshAt = dbTimeMs(row.created_at);
+    stats.calls++;
+    stats.input += usage.input;
+    stats.output += usage.output;
+    if (usage.cached !== null) {
+      stats.reportedInput += usage.input;
+      stats.cached += usage.cached;
+    }
+  }
+  return picked.map(({ r, input }) => {
+    const trigger = String(input.museTrigger || '').split(':')[0];
+    const cfg = input.museSettings;
+    return {
+      startedAt: dbTimeMs(r.created_at),
+      endedAt: ['queued', 'running'].includes(r.status) ? null : dbTimeMs(r.updated_at),
+      status: r.status,
+      model: r.model_id,
+      trigger: ['manual', 'heartbeat', 'rule', 'schedule'].includes(trigger) ? trigger : 'unknown',
+      settings: cfg ? { mode: cfg.mode, heartbeatMinutes: cfg.heartbeatMinutes, cacheKeepalive: cfg.cacheKeepalive,
+        cacheKeepaliveMinutes: cfg.cacheKeepaliveMinutes } : null,
+      ...byRun.get(r.id)!,
+    };
+  });
+}
+
+export async function museRecentRounds(limit = 3): Promise<MuseRound[]> {
+  const userId = museUserId();
+  const picked = await recentMuseRuns(limit);
   if (!picked.length) return [];
   // 待办按「这一轮」算:同一会话里、这轮开始到结束(在跑 = 到现在)后 60 秒内落的。老版本一个会话跑多轮、
   // 或这轮之后在会话里手聊又提的待办,都不算到这一轮头上。

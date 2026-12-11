@@ -304,6 +304,7 @@ export const ENGINE_ROUTES: readonly EngineRoute[] = [
   { method: 'GET', path: '/agent/special/muse/library/file', access: 'allow', src: 'routes/special.ts', why: 'Muse library file (read-only, realpath-bounded to the Library)' },
   { method: 'POST', path: '/agent/special/muse/messages/:id/feedback', access: 'allow', src: 'routes/special.ts', why: 'helpful / less-of-this under a Muse DM; an enum plus a message id, the engine writes the log line itself' },
   { method: 'GET', path: '/agent/special/muse/rounds', access: 'deny-remote', src: 'routes/special.ts', why: 'recent Muse rounds with raw run errors; local panel only, the route refuses remote origins too' },
+  { method: 'GET', path: '/agent/special/muse/runtime', access: 'deny-remote', src: 'routes/special.ts', why: 'Muse runtime usage and settings are local to the device' },
   { method: 'GET', path: '/agent/special/muse/space', access: 'deny-remote', src: 'routes/special.ts', why: 'Muse Today\'s brief layout; returns the Library\'s absolute path and reads local files; the route refuses remote origins too' },
   { method: 'POST', path: '/agent/special/muse/space/placement', access: 'deny-remote', src: 'routes/special.ts', why: 'rearranges the user\'s Muse Space (writes local layout state); the route refuses remote origins too' },
   { method: 'GET', path: '/agent/special/muse/starters', access: 'allow', src: 'routes/special.ts', why: 'Muse chat starters shown under the new-chat composer (read-only)' },

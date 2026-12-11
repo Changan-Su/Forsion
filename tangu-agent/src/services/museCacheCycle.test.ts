@@ -10,7 +10,7 @@ import { runMigration } from '../db/migrate.js';
 import { buildOpenAiCompatPayload } from '../llm/openaiCompat.js';
 import { createTanguProfile } from '../profiles/index.js';
 import { configureTangu } from '../seams/runtime.js';
-import { __museAliveBeatForTests, __museTickForTests, museStatus, stopMuseSupervisor, tokensInWindow } from './muse.js';
+import { __museAliveBeatForTests, __museTickForTests, museStatus, museRuntimeLog, stopMuseSupervisor, tokensInWindow } from './muse.js';
 import { setMuseSleep } from './museState.js';
 import { saveSpecialAgentsConfig } from './specialAgentsConfig.js';
 
@@ -21,7 +21,9 @@ it('a cache refresh goes through Muse gates, shares the last real prefix and bud
   const { host, db } = createSqliteHost({ dataDir: 'memory', localToken: 't', userId: 'local' });
   const main: any[] = [];
   const refresh: any[] = [];
+  const owner = 'a'.repeat(64);
   const brain = {
+    amadeus: { accountNamespace: () => owner },
     llm: {
       resolveModelAndKey: async () => ({ model: { id: 'm', provider: 'test', name: 'test' }, apiKey: 'mock', baseUrl: 'https://example.invalid', apiModelId: 'm' }),
       buildProviderPayload: async (opts: any) => buildOpenAiCompatPayload(opts),
@@ -74,6 +76,25 @@ it('a cache refresh goes through Muse gates, shares the last real prefix and bud
     expect(rows()).toEqual(counts);
     expect(await museStatus()).toMatchObject({ lastCycleAt: before.lastCycleAt, restartsThisWindow: before.restartsThisWindow });
     await vi.waitFor(async () => expect(await tokensInWindow('local', 5)).toEqual({ billable: budget.billable + 102, gross: budget.gross + 1000 }));
+    const log = await museRuntimeLog();
+    expect(log).toHaveLength(1);
+    expect(log[0]).toMatchObject({
+      model: 'm', status: 'done', trigger: expect.stringMatching(/^(heartbeat|schedule)$/),
+      settings: { heartbeatMinutes: 120, cacheKeepalive: true, cacheKeepaliveMinutes: 20 },
+      run: { input: 1000, output: 2, reportedInput: 1000, cached: 900, calls: 1 },
+      keepalive: { input: 1000, output: 2, reportedInput: 1000, cached: 900, calls: 1 },
+    });
+    expect(JSON.stringify(log)).not.toContain(head);
+    const stored = db.prepare('SELECT input FROM agent_runs').get() as { input: string };
+    expect(JSON.parse(stored.input).museOwner).toBe(owner);
+    expect(JSON.stringify({ log, main, refresh })).not.toContain(owner);
+    await vi.waitFor(() => {
+      const ledger = db.prepare("SELECT field, SUM(n) AS n FROM telemetry_ledger WHERE event = 'daily_muse' GROUP BY field").all() as any[];
+      expect(Object.fromEntries(ledger.map(x => [x.field, x.n]))).toMatchObject({
+        runCalls: 1, runInputTokens: 1000, runOutputTokens: 2, runReportedInputTokens: 1000, runCachedTokens: 900,
+        keepaliveCalls: 1, keepaliveInputTokens: 1000, keepaliveOutputTokens: 2, keepaliveReportedInputTokens: 1000, keepaliveCachedTokens: 900,
+      });
+    });
   } finally {
     stopMuseSupervisor();
     vi.useRealTimers();

@@ -12,6 +12,7 @@ import { LocaleProvider, setLocaleGlobal } from './i18n'
 import './i18n.generated'
 import './styles/base.css'
 import { applyTheme } from './theme/loader'
+import { ActivityLogView } from './views/ActivityLogView'
 import { SpecialAgentsTab } from './components/SpecialAgentsTab'
 import { MemorySettings } from './components/MemorySettings'
 import './components/settingsModal.css'
@@ -46,6 +47,21 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Res
   const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
   if (!url.startsWith(BACKEND)) return realFetch(input, init)
   const path = new URL(url).pathname
+  if (path === '/agent/special/muse/runtime') {
+    if (params.has('legacy')) return new Response(null, { status: 404 })
+    const empty = { input: 0, output: 0, calls: 0, cached: 0, reportedInput: 0 }
+    const now = Date.now()
+    return json({ rounds: params.has('empty') ? [] : [
+      { startedAt: now - 3900000, endedAt: now - 3840000, status: 'done', model: 'Luna Lite', trigger: 'heartbeat',
+        settings: { mode: 'ask', heartbeatMinutes: 120, cacheKeepalive: true, cacheKeepaliveMinutes: 20 },
+        run: { input: 24000, output: 350, calls: 2, cached: 18000, reportedInput: 20000 },
+        keepalive: { input: 42000, output: 10, calls: 2, cached: 40960, reportedInput: 42000 }, lastRefreshAt: now - 1500000 },
+      { startedAt: now - 10800000, endedAt: now - 10795000, status: 'done', model: 'Luna Lite', trigger: 'manual', settings: null,
+        run: { input: 10000, output: 20, calls: 1, cached: 0, reportedInput: 10000 }, keepalive: empty, lastRefreshAt: null },
+      { startedAt: now - 19200000, endedAt: now - 19196000, status: 'failed', model: 'Luna Lite', trigger: 'schedule', settings: null,
+        run: { input: 12000, output: 120, calls: 1, cached: 0, reportedInput: 0 }, keepalive: empty, lastRefreshAt: null },
+    ] })
+  }
   if (path === '/agent/special/config') {
     if (init?.method === 'POST') {
       const body = JSON.parse(String(init.body || '{}'))
@@ -95,7 +111,7 @@ const memoryNav = params.has('cloud')
 document.body.style.background = 'var(--bg)'
 createRoot(document.getElementById('root')!).render(
   <LocaleProvider>
-    {params.get('page') === 'memory'
+    {params.get('page') === 'activity' ? <ActivityLogView /> : params.get('page') === 'memory'
       ? <section className="settings-main" style={{ maxWidth: Number(params.get('w')) || 760, margin: '0 auto' }}>
         <div className="settings-body" style={{ padding: '24px 16px' }}>
           <div className="settings-sub settings-sub--memory">
