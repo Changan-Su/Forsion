@@ -255,16 +255,19 @@ async function verifyChrome() {
   const url = pathToFileURL(html).href
   const browser = spawn(exe, [
     '--user-data-dir=' + profile, '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check',
-    '--disable-background-networking', '--force-renderer-accessibility', '--new-window', url,
-  ], { windowsHide: false, stdio: 'ignore' })
+    '--disable-background-networking', '--disable-features=ChromeWhatsNewUI',
+    '--enable-logging=stderr', '--new-window', url,
+  ], { windowsHide: false, stdio: ['ignore', 'ignore', 'pipe'] })
+  let browserLog = ''
+  browser.stderr.setEncoding('utf8').on('data', line => { browserLog = (browserLog + line).slice(-4000) })
   let socket
   let driver
   try {
     await new Promise((resolve, reject) => { browser.once('spawn', resolve); browser.once('error', reject) })
     const ps = (args) => promisify(execFile)(windowsPowerShell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA',
       '-ExecutionPolicy', 'Bypass', ...args], { windowsHide: true, timeout: 15000 }).then(r => r.stdout.trim())
-    async function until(read, predicate, reason) {
-      const end = Date.now() + 16000
+    async function until(read, predicate, reason, timeout = 16000) {
+      const end = Date.now() + timeout
       let last
       do {
         last = await read()
@@ -275,7 +278,7 @@ async function verifyChrome() {
     }
     const window = await until(() => ps(['-Command', '$p=Get-Process -Id ' + browser.pid +
       ' -ErrorAction SilentlyContinue; if ($p) { $p.MainWindowHandle.ToInt64() }']).then(Number),
-    hwnd => hwnd > 0, 'The dedicated Chrome process never opened its native window')
+    hwnd => hwnd > 0, 'The dedicated Chrome process never opened its native window', 45000)
     const target = { pid: browser.pid, window }
     const inspect = (action) => ps(['-File', path.join(__dirname, 'lib/dictation-chrome-fixture.ps1'),
       '-BrowserPid', String(browser.pid), '-BrowserWindow', String(window), '-Action', action]).then(JSON.parse)
@@ -343,6 +346,7 @@ async function verifyChrome() {
       assert.equal((await nativeContents()).sequence, before.sequence)
     })
   } finally {
+    await write('chrome-fixture.log', browserLog)
     driver?.close()
     socket?.close()
     if (browser.pid && browser.exitCode === null) browser.kill()
