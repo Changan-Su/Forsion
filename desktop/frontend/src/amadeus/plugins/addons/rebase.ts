@@ -398,14 +398,16 @@ export interface PostCheckIo {
   sleep: (ms: number) => Promise<void>
   now: () => number
 }
+/** 拓展自己和它叠着的原插件里,开着(activeIds)、这一趟 setup 还没落定的那几个。没开着的不算:原插件关着 / 只开着一边时拓展本来就起不来,
+ *  算进来只会干等到超时再被换回。 */
+export function addonSetupUnsettled(a: AmadeusPlugin, s: Pick<ReturnType<typeof usePluginStore.getState>, 'plugins' | 'activeIds'> = usePluginStore.getState(), settled: (id: string) => boolean = pluginSetupSettled): string[] {
+  const ids = [a.id, ...resolveAddonBases(a, s.plugins).flatMap((x) => (x.base ? [x.base.id] : []))]
+  return ids.filter((id) => s.activeIds.includes(id) && !settled(id))
+}
 const postCheckIo: PostCheckIo = {
   plugin: (id) => pluginOf(id),
   status: (a) => addonStatus(a),
-  unsettled: (a) => {
-    const s = usePluginStore.getState()
-    const ids = [a.id, ...resolveAddonBases(a, s.plugins).flatMap((x) => (x.base ? [x.base.id] : []))]
-    return ids.filter((id) => s.activeIds.includes(id) && !pluginSetupSettled(id))
-  },
+  unsettled: (a) => addonSetupUnsettled(a),
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   now: () => Date.now(),
 }
@@ -419,6 +421,7 @@ export async function postCheckAddon(addonId: string, io: PostCheckIo = postChec
   const until = io.now() + POST_CHECK_MAX_MS
   let prev = ''
   let stable = 0
+  let waitingOn: string[] = []
   await io.sleep(1500)
   while (io.now() < until) {
     const a = io.plugin(addonId)
@@ -431,10 +434,15 @@ export async function postCheckAddon(addonId: string, io: PostCheckIo = postChec
         if (s.setupError) return { pass: false, detail: translate('addonRebase.post.setup', { error: s.setupError.slice(0, 200) }) }
         if (['failed', 'faulted', 'blocked', 'sample-failed', 'mismatch', 'data-changed'].includes(s.state)) return { pass: false, detail: translate('addonRebase.post.state', { state: s.state }) }
         if (s.mismatched.required.length) return { pass: false, detail: translate('addonRebase.post.required', { n: s.mismatched.required.length }) }
-        if (!io.unsettled(a).length) return { pass: true, detail: s.state }
+        waitingOn = io.unsettled(a)
+        if (!waitingOn.length) return { pass: true, detail: s.state }
       }
     }
     await io.sleep(500)
+  }
+  if (waitingOn.length) {
+    const names = waitingOn.map((id) => { const p = io.plugin(id); return p?.name || id }).join(', ')
+    return { pass: false, detail: translate('addonRebase.post.unsettled', { names }) }
   }
   return { pass: false, detail: translate('addonRebase.post.timeout') }
 }

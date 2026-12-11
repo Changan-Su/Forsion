@@ -13,7 +13,7 @@ import { join, relative } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AmadeusPlugin } from '../types'
 import { addonRebaseReason, parseAddonRebaseRequest, useAddonRebase, type RebaseJobView } from './rebaseState'
-import { addonRebaseSessionConfig, notifyAll, postCheckAddon, rebaseNotice, rebaseNoticeKind, resetAddonRebaseForTest, type PostCheckIo } from './rebase'
+import { addonRebaseSessionConfig, addonSetupUnsettled, notifyAll, postCheckAddon, rebaseNotice, rebaseNoticeKind, resetAddonRebaseForTest, type PostCheckIo } from './rebase'
 import { postInboxMessage } from '../../../services/backendService'
 import { useApp } from '../../../stores/appStore'
 
@@ -250,6 +250,22 @@ describe('⑦ 换上后的再体检等拓展和原插件的 setup 都落定才�
     expect(r.pass).toBe(false)
     expect(r.detail).toContain('boom')
     expect(f.t()).toBeLessThan(5_000)
+  })
+  it('一直不落定的那几个写进原因(说是谁没起来完)', async () => {
+    const r = await postCheckAddon('review-boost', io(() => ({ state: 'waiting', unsettled: ['flashcards'] })))
+    expect(r.detail).toContain('Review boost') // 假读口里每个 id 都叫这个名字
+    expect(r.detail).toContain('没起来完')
+  })
+  it('真读口(addonSetupUnsettled):只算开着的;原插件关着 / 适配拓展只开着一边时不干等(负对照:不按开着过滤就会等关着的那个)', () => {
+    const base = (id: string) => ({ id, name: id, version: '2.0.0', dir: id, setup: () => {} }) as unknown as AmadeusPlugin
+    const pair = addon({ extends: [{ id: 'flashcards' }, { id: 'calendar' }] })
+    const plugins = [base('flashcards'), base('calendar'), pair]
+    const notYet = (id: string) => id === 'review-boost' // settled():拓展自己落定了,两个原插件都还没
+    expect(addonSetupUnsettled(pair, { plugins, activeIds: ['flashcards', 'calendar', 'review-boost'] }, notYet)).toEqual(['flashcards', 'calendar'])
+    expect(addonSetupUnsettled(pair, { plugins, activeIds: ['flashcards', 'review-boost'] }, notYet)).toEqual(['flashcards'])
+    expect(addonSetupUnsettled(pair, { plugins, activeIds: [] }, notYet)).toEqual([])
+    expect(addonSetupUnsettled(addon(), { plugins: [base('flashcards'), addon()], activeIds: ['flashcards', 'review-boost'] }, () => true)).toEqual([])
+    expect(addonSetupUnsettled(addon(), { plugins: [base('flashcards'), addon()], activeIds: ['flashcards', 'review-boost'] }, (id) => id === 'flashcards')).toEqual(['review-boost'])
   })
   it('都落定了、照常跑:和以前一样,两次一样就判过', async () => {
     const f = io(() => ({ state: 'running' }))
