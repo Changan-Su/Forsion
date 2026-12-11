@@ -536,7 +536,7 @@ describe('writeStorePlugin(商店装 Forsion 插件写目录:本机适配过的�
   })
   it('有记录 / 记录读不全 + 同版本(或装着的读不出版本):走留底重装,带上筛过的记录', async () => {
     for (const record of ['adapted', 'yes', 'unknown'] as const) {
-      for (const installed of [addon(), { ...addon(), version: undefined }]) {
+      for (const installed of [addon(), { ...addon(), version: undefined }, { ...addon(), version: '1.0' }]) {
         const a = home(installed)
         const k = keepSpy()
         const f = fakeRebase(record)

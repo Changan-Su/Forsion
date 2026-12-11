@@ -11,6 +11,7 @@ import { verifyBundleSignature } from './bundleSignature'
 import { assertMarketplaceRequirements } from '../shared/marketplace'
 import { ADDON_ENGINE_HALF_REASON, ENGINE_HALF_DIRS, declaresExtends, hasEngineHalf } from '../shared/amadeus/ipc'
 import type { StoreRecord, StoreReinstallRequest, StoreReinstallResult } from './addonRebase'
+import { compareMarketVersions } from '../shared/marketPluginUpdates'
 import {
   MARKET_SUBDIR, MARKET_MANIFEST, isSafeSlug, isJunkPath, computeStripPrefix, safeEntryPath, planZipFiles,
   detectMarketTypeFromNames, toArchiveUrl, downloadCandidates, ZIP_MAGIC, GZIP_MAGIC, hasMagic, ZipPlanError,
@@ -217,7 +218,9 @@ export async function writeStorePlugin(o: {
   if (record === 'no') return plain(false)
   const version = normVer(incoming.version)
   const before = normVer(installed.version)
-  if (version && before && version !== before) return plain(record === 'adapted')
+  // 同版本按商店更新器的口径比(1.0 = 1.0.0),和 keepBeforeInstall 判「同版本不留」的那一处一致;比不了才按字面
+  const cmp = version && before ? compareMarketVersions(version, before) : null
+  if (version && before && (cmp === null ? version !== before : cmp !== 0)) return plain(record === 'adapted')
   const addonId = effectivePluginId(o.slug, incoming.id)
   if (!addonId || o.isBuiltin(addonId)) throw new Error('install: builtin')
   if (typeof incoming.id !== 'string' || !version) throw new Error('install: invalid manifest')
