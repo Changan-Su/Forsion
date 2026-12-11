@@ -87,7 +87,8 @@
           var langRaw = localStorage.getItem('forsion_theme_lang');
           var retired = localStorage.getItem('forsion_theme_retired_v1') !== '1' && langRaw && Object.prototype.hasOwnProperty.call(RETIRED, langRaw) ? RETIRED[langRaw] : '';
           var forced = retired ? null : localStorage.getItem('forsion_theme_forced_scheme');
-          var prefRaw = localStorage.getItem('forsion_theme_pref') || (retired ? 'system' : null);
+          var prefRaw = localStorage.getItem('forsion_theme_pref');
+          if (retired && prefRaw === null) prefRaw = 'system'; // 同迁移:只补「从没存过」的,存过的(哪怕是坏值)照常走下面的校验
           var legacy = localStorage.getItem('forsion_theme');
           var pref = VM[forced] ? forced : (VM[prefRaw] ? prefRaw : ((legacy === 'light' || legacy === 'dark') ? legacy : 'light'));
           // system → 立刻按系统明暗解析,避免首帧闪(store 合并磁盘 manifest 后会再核一次)。

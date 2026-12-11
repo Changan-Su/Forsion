@@ -109,6 +109,32 @@ describe('migrateRetiredLanguages', () => {
     expect(ls[RETIRED_FLAG]).toBe('1')
   })
 
+  it('补偏好那一步写失败:语言还没写,下次重来时偏好照样补上', () => {
+    glassUser()
+    const storage = g.localStorage as { setItem: (k: string, v: string) => void }
+    const real = storage.setItem
+    storage.setItem = (k, v) => { if (k === 'forsion_theme_pref') throw new Error('QuotaExceeded'); real(k, v) }
+    migrateRetiredLanguages()
+    expect(ls.forsion_theme_lang).toBe('genesis-glass')
+    expect(ls[RETIRED_FLAG]).toBeUndefined()
+    storage.setItem = real
+    migrateRetiredLanguages()
+    expect(ls.forsion_theme_pref).toBe('system')
+    expect(ls.forsion_theme_lang).toBe('genesis-2')
+  })
+
+  it('读某个 Space 时抛错:整段中止、不落标记(读失败 ≠ 没有)', () => {
+    glassUser()
+    const storage = g.localStorage as { getItem: (k: string) => string | null }
+    const real = storage.getItem
+    storage.getItem = (k) => { if (k === 'forsion_space_appearance.work') throw new Error('IO'); return real(k) }
+    migrateRetiredLanguages()
+    expect(ls[RETIRED_FLAG]).toBeUndefined()
+    storage.getItem = real
+    migrateRetiredLanguages()
+    expect(JSON.parse(ls['forsion_space_appearance.work']).lang).toBe('genesis-2')
+  })
+
   it('无存储(读就抛)不报错', () => {
     g.localStorage = { getItem: () => { throw new Error('denied') } }
     expect(() => migrateRetiredLanguages()).not.toThrow()
@@ -181,5 +207,7 @@ describe('首帧脚本(desktop / web / mobile index.html)', () => {
   it('desktop: 没存过偏好的 Glass 用户首帧跟随系统,存过 light 的按 light', () => {
     expect(runFirstFrame('../../index.html', { forsion_theme_lang: 'genesis-glass', forsion_theme_forced_scheme: 'system' }).mode).toBe('dark')
     expect(runFirstFrame('../../index.html', { forsion_theme_lang: 'genesis-glass', forsion_theme_forced_scheme: 'system', forsion_theme_pref: 'light' }).mode).toBe('light')
+    // 存了空串(坏值)= 不是「没存过」:和 store 一样落到老键,不补 system
+    expect(runFirstFrame('../../index.html', { forsion_theme_lang: 'genesis-glass', forsion_theme_pref: '', forsion_theme: 'light' }).mode).toBe('light')
   })
 })

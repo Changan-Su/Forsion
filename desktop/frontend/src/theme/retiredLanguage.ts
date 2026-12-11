@@ -37,16 +37,18 @@ export function migrateRetiredLanguages(): void {
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i)
       if (!key?.startsWith(SPACE_APPEARANCE_PREFIX)) continue
+      const text = localStorage.getItem(key) // 读本身抛错 = 整段中止、不落标记(外层 catch),不当成「这条没有」
       let raw: unknown
-      try { raw = JSON.parse(localStorage.getItem(key) || 'null') } catch { continue } // 解析不了 = 不知道,原样留着
+      try { raw = JSON.parse(text || 'null') } catch { continue } // 内容坏了(不是读失败):不知道原意,原样留着
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
       const to = retiredLanguageTarget((raw as { lang?: unknown }).lang as string)
       if (to) spaceWrites.push([key, JSON.stringify({ ...(raw as Record<string, unknown>), lang: to })])
     }
     if (target) {
-      localStorage.setItem('forsion_theme_lang', target)
-      localStorage.removeItem('forsion_theme_forced_scheme')
+      // 语言最后写:前面任一步抛错,下次启动看到的仍是退役 id,整段重来(先写语言的话,重来时会跳过补偏好)。
       if (localStorage.getItem('forsion_theme_pref') === null) localStorage.setItem('forsion_theme_pref', 'system')
+      localStorage.removeItem('forsion_theme_forced_scheme')
+      localStorage.setItem('forsion_theme_lang', target)
     }
     for (const [key, value] of spaceWrites) localStorage.setItem(key, value)
     localStorage.setItem(RETIRED_FLAG, '1')
