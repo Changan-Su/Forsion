@@ -21,7 +21,7 @@ async function main() {
     if (req.url === '/api/market/items?type=skill') {
       res.setHeader('Content-Type', 'application/json')
       return res.end(JSON.stringify({ items: [{ id: 'official-sample', type: 'skill', name: 'Forsion sample', source: 'zip',
-        author: 'Forsion', publisher: 'official', installSlug: 'market-sample', summary: 'Exact fixture match', latestVersion: '1.0.0', downloads: 1 }] }))
+        author: 'Forsion', publisher: 'official', installSlug: 'market-sample', summary: 'Exact fixture match', minAppVersion: '2.0.0', latestVersion: '1.0.0', downloads: 1 }] }))
     }
     const proxy = http.request(new URL(req.url, fixture), { method: req.method, headers: req.headers }, upstream => {
       res.writeHead(upstream.statusCode, upstream.headers)
@@ -64,6 +64,8 @@ async function main() {
     const section = panel.locator('[data-market-section="25aae625"]')
     const popular = section.locator('[data-market-live-skill]').first()
     await popular.waitFor()
+    const order = await panel.locator('[data-market-section]').evaluateAll(groups => groups.map(group => group.getAttribute('data-market-section')))
+    assert(order.indexOf('forsion') >= 0 && order.indexOf('forsion') < order.indexOf('25aae625'))
     await popular.locator('.mk-card-summary').waitFor()
     if (process.env.SHOT_DIR) await panel.screenshot({ path: path.join(process.env.SHOT_DIR, 'skills-sh-popular.png') })
     await popular.locator('.mk-card-title').click()
