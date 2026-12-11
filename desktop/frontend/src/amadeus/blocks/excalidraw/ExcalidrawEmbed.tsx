@@ -14,6 +14,7 @@ import { fileViewKey, readFileView, writeFileView } from '../../lib/fileViewMemo
 
 import { usePluginStore } from '../../plugins/pluginStore'
 import { XUAN_ID } from './xuanSource'
+import { sendToTanguProps } from './boardSendToTangu'
 declare global {
   interface Window {
     EXCALIDRAW_ASSET_PATH?: string
@@ -110,6 +111,8 @@ function Board({ target, settings, context, generation, readOnly = false, previe
             if (!readOnly && store.gen === generation) store.save(target, penDown ? readScene : readScene(), owner.current)
           }}
           registerApplier={(fn) => useDrawStore.getState().gen === generation ? registerDrawingApplier(target, fn) : () => {}}
+          // 右键「发给 Tangu」(boardSendToTangu.ts):放宽类型展开传,钉的 Xuan 0.1.0 类型里还没有这个 prop。
+          {...sendToTanguProps(path, readOnly)}
         />
       </Suspense>
     </div>
