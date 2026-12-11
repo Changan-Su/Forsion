@@ -13,6 +13,7 @@ import { retryImageDeliveries } from '../tools/builtin/imageDelivery.js';
 import { clearRunSecretEnv } from '../sandbox/runSecretEnv.js';
 import { hasMarketplaceCards, MARKETPLACE_CARDS_CAPABILITY, MARKETPLACE_RECOMMENDATION_TOOL } from '../shared/marketplace.js';
 import { normalizeUIAppCards } from '../shared/intelligentCards.js';
+import { normalizeUIStateSnapshots, uiStateContext } from '../contracts/intelligentUiSnapshot.js';
 import { computedUiEnabledFor, intelligentUiEnabledFor, INTELLIGENT_UI_SECTION, INTELLIGENT_UI_V2_SECTION, looksLikeLeakedUiDocument, UI_DOCUMENT_LEAK_CHECK } from '../tools/builtin/intelligentUi.js';
 import { withTaskProjectQueue } from './taskProjectQueue.js';
 import { HUMAN_GUIDANCE, readHuman, renderHumanContext } from '../agents/humanStore.js';
@@ -3511,6 +3512,14 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     {
       const hint = typeof input.ephemeralHint === 'string' ? input.ephemeralHint.trim() : '';
       if (hint) appendToLastUserMessage(hint);
+      // 用户在卡片上做过、模型还没看到的事(#1086 03a):作为数据附在本轮 user 尾部,不落 chat_messages、不进历史回放。
+      // 续跑沿用同一份(续跑答的仍是这一轮,块里写明「发这条消息时的样子」)。归一是幂等的,input 来自续跑 / 交接也照样归一。
+      // 日志只记 run、卡数与长度(live 台架据此断言注入),不记正文。
+      const uiState = uiStateContext(normalizeUIStateSnapshots(input.uiState));
+      if (uiState.text) {
+        appendToLastUserMessage(uiState.text);
+        console.log(`[intelligent-ui] card state injected run=${runId} cards=${uiState.seen.length} chars=${uiState.text.length}`);
+      }
       // 电脑历史摘要(Muse 周期专属,代码折叠最近 3h、整块不超过 COMPUTER_HISTORY_DIGEST_MAX):**在这里现算**,不经 muse.ts 塞进 input.ephemeralHint ——
       // 那会随 agent_runs.input 永久落进 state.db(不受 7 天保留、清除、关闭约束)。只认引擎内部的 input.background,
       // 请求体里的 agentConfig.muse 不算。日志只记长度(live 台架据此断言注入),绝不记正文。
