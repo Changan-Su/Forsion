@@ -4072,9 +4072,10 @@ app.whenReady().then(async () => {
     .catch((e) => console.warn('[store-sources] skill updates:', e))
   // The updater asks the source table whether an item's source is gone before swapping in a staged update.
   if (PRODUCT.market) await sources.load()
-  if (PRODUCT.market) await marketPluginUpdater.init().catch((e) => console.warn('[market-updates] initialization failed:', e))
-  // 换上 / 换回 / 商店重装做到一半进程没了:开窗之前先收拾(插件拓展关着时渲染层不会来载入作业)
+  // 换上 / 换回 / 商店重装做到一半进程没了:先收拾(插件拓展关着时渲染层不会来载入作业)。
+  // 在商店启动换版之前:原位正挪在留底里时,换版会把它当「没装」跳过,收拾完再换才接得上
   await addonRebase?.ready().catch(() => {})
+  if (PRODUCT.market) await marketPluginUpdater.init().catch((e) => console.warn('[market-updates] initialization failed:', e))
   // 手动拷进插件目录的插件:每出现一个新版本就留一份,换版后能在 设置 → 插件 里回退。后台跑,排在安装 / 卸载同一条队列里。
   if (PRODUCT.market) void marketPluginUpdater.exclusive(() => marketPluginUpdater.keepLocalVersions()).catch((e) => console.warn('[market-updates] keep local versions:', e))
   // Soft 已随包内置:旧版种进 themes/soft 的副本,没改过的原地让位,改过的另存成 soft-custom(见 themeMigrations.ts)。

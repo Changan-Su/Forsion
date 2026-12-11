@@ -497,7 +497,7 @@ describe('writeStorePlugin(商店装 Forsion 插件写目录:本机适配过的�
   }
   const storeZip = (m: Record<string, unknown> = addon()) => pkg({ 'manifest.json': JSON.stringify(m), 'main.js': 'store original' })
   /** 假的 rebase:记下调用;reinstall 照真的那样把包解进旁边的目录再整目录换。 */
-  function fakeRebase(record: 'yes' | 'no' | 'unknown') {
+  function fakeRebase(record: 'adapted' | 'yes' | 'no' | 'unknown', fail?: { code: string }) {
     const calls: { record: string[]; reinstall: Array<{ folder: string; addonId: string; version: string; records: unknown }> } = { record: [], reinstall: [] }
     return {
       calls,
@@ -505,6 +505,7 @@ describe('writeStorePlugin(商店装 Forsion 插件写目录:本机适配过的�
         storeRecord: async (f: string) => { calls.record.push(f); return record },
         storeReinstall: async (r: Parameters<NonNullable<Parameters<typeof writeStorePlugin>[0]['rebase']>['storeReinstall']>[0]) => {
           calls.reinstall.push({ folder: r.folder, addonId: r.addonId, version: r.version, records: r.records })
+          if (fail) throw Object.assign(new Error(`rebase ${fail.code}`), fail)
           const dir = join(dirname(join(tmpdir(), 'x')), `fake-${Date.now()}`) // 只为拿到文件数;真实换法在 addonRebase.test.ts
           await r.extract(dir); rmSync(dir, { recursive: true, force: true })
           return { kept: true as const, jobId: '0123456789abcdef', records: { k: 'v' } }
@@ -534,7 +535,7 @@ describe('writeStorePlugin(商店装 Forsion 插件写目录:本机适配过的�
     }
   })
   it('有记录 / 记录读不全 + 同版本(或装着的读不出版本):走留底重装,带上筛过的记录', async () => {
-    for (const record of ['yes', 'unknown'] as const) {
+    for (const record of ['adapted', 'yes', 'unknown'] as const) {
       for (const installed of [addon(), { ...addon(), version: undefined }]) {
         const a = home(installed)
         const k = keepSpy()
@@ -547,15 +548,34 @@ describe('writeStorePlugin(商店装 Forsion 插件写目录:本机适配过的�
       }
     }
   })
-  it('有记录 + 不同版本(手动更新):照常原地解压,装着的那份进旧版且同版本号已有的被它换掉(keepBefore(true))', async () => {
-    const a = home()
-    const k = keepSpy()
-    const f = fakeRebase('yes')
-    const r = await writeStorePlugin({ buf: await storeZip(addon('1.1.0')), dest: a.dest, slug: FOLDER, keepBefore: k.keepBefore, rebase: f.rebase, isBuiltin: () => false })
-    expect(r).toEqual({ files: 2 })
-    expect(k.calls).toEqual([true])
-    expect(f.calls.reinstall).toEqual([])
-    expect(tree(a.dest)['main.js']).toBe('store original')
+  it('有记录 + 不同版本(手动更新):照常原地解压、装着的那份进旧版;只有它此刻正是换上的副本(adapted)才换掉版本库里同版本号的那份', async () => {
+    for (const record of ['adapted', 'yes', 'unknown'] as const) {
+      const a = home()
+      const k = keepSpy()
+      const f = fakeRebase(record)
+      const r = await writeStorePlugin({ buf: await storeZip(addon('1.1.0')), dest: a.dest, slug: FOLDER, keepBefore: k.keepBefore, rebase: f.rebase, isBuiltin: () => false })
+      expect({ record, r, keep: k.calls, reinstall: f.calls.reinstall }).toEqual({ record, r: { files: 2 }, keep: [record === 'adapted'], reinstall: [] })
+      expect(tree(a.dest)['main.js']).toBe('store original')
+    }
+  })
+  it('记录读不全(unknown)而这份走不了留底(不是 market 文件夹 / 摘要认不准):照以前原地解压,不挡重装;有记录(yes)时照样报错、目录不动', async () => {
+    for (const code of ['source', 'digest']) {
+      for (const record of ['unknown', 'yes'] as const) {
+        const a = home(), b = home()
+        const buf = await storeZip()
+        const k = keepSpy()
+        const f = fakeRebase(record, { code })
+        const run = writeStorePlugin({ buf, dest: a.dest, slug: FOLDER, keepBefore: k.keepBefore, rebase: f.rebase, isBuiltin: () => false })
+        if (record === 'unknown') {
+          expect(await run).toEqual({ files: await installMarketZip(buf, b.dest, ['manifest.json']) })
+          expect(k.calls).toEqual([false])
+          expect(tree(a.dest)).toEqual(tree(b.dest))
+        } else {
+          await expect(run).rejects.toThrow(`rebase ${code}`)
+          expect(tree(a.dest)['main.js']).toBe('adapted')
+        }
+      }
+    }
   })
   it('来的包是内置 id(非 market 编号的文件夹):换之前就拒,目录不动', async () => {
     const h = mkdtempSync(join(tmpdir(), 'store-write-')); made.push(h)
