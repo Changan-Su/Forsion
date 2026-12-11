@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,6 +8,8 @@ import type { AddonSampleStepAnswer } from '../shared/addonSamples'
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'smp-'))
 const MARKET = 'market-7c1f0d2e-4b6a-4c3e-9f1a-2d5b8e6a0c41'
+
+afterEach(() => { if (vi.isFakeTimers()) vi.useRealTimers() })
 
 /** 用户那份里装着的原插件(商店装的,清单 id = flashcards)。 */
 function installBase(home: string, version = '2.0.0'): void {
@@ -211,13 +213,36 @@ describe('样例运行器', () => {
     writeFileSync(join(home, 'plugins', 'flashcards-other', 'manifest.json'), JSON.stringify({ ...m2, id: 'flashcards-other' }))
     const req2 = { ...req, folder: 'flashcards-other', id: 'flashcards-other' }
     let active = 0; let peak = 0
+    const markEntered: Array<() => void> = []
+    const entered = Array.from({ length: 2 }, () => new Promise<void>((resolve) => { markEntered.push(resolve) }))
     const slow = fakeSandbox(home, { startDelayMs: 120 })
-    const orig = slow.sandbox.startQuiet
-    slow.sandbox.startQuiet = async (dir: string) => { active++; peak = Math.max(peak, active); try { return await orig(dir) } finally { active-- } }
+    const start = slow.sandbox.startQuiet
+    slow.sandbox.startQuiet = async (dir: string) => {
+      active++
+      peak = Math.max(peak, active)
+      try {
+        const notify = markEntered[slow.starts.length]
+        const result = start(dir)
+        notify?.()
+        return await result
+      } finally { active-- }
+    }
     const { r } = runner(home, slow, { roundMs: 60 })
-    const [a, b] = await Promise.all([r.run(req), r.run(req2)])
-    expect(a).toMatchObject({ result: 'unrunnable', reason: 'timeout', detail: expect.stringMatching(/did not finish within 0 s/) })
-    expect(b).toMatchObject({ result: 'unrunnable', reason: 'timeout' })
+    // Let real filesystem staging finish before advancing the startup deadline.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const rounds = [r.run(req), r.run(req2)]
+      for (const [i, ready] of entered.entries()) {
+        await Promise.race([
+          ready,
+          rounds[i].then(() => { throw new Error('Samples round ' + (i + 1) + ' ended before the sandbox started') }),
+        ])
+        await vi.advanceTimersByTimeAsync(120)
+      }
+      const [a, b] = await Promise.all(rounds)
+      expect(a).toMatchObject({ result: 'unrunnable', reason: 'timeout', detail: expect.stringMatching(/did not finish within 0 s/) })
+      expect(b).toMatchObject({ result: 'unrunnable', reason: 'timeout' })
+    } finally { vi.useRealTimers() }
     expect(peak).toBe(1)
     // 每一轮都清了槽位(起之前一次、超时时一次、收尾一次),第二轮在第一轮收尾之后才起
     const starts = slow.log.flatMap((x, i) => (x.startsWith('start') ? [i] : []))

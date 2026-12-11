@@ -303,7 +303,7 @@ function runVitest(cwd, files, outFile) {
   try { json = JSON.parse(fs.readFileSync(outFile, 'utf8')) } catch (e) { return { error: `vitest 没写出 JSON(退出码 ${r.status}${r.error ? ' / ' + r.error.message : ''}),见 ${outFile}.log`, tests: [] } }
   const tests = []
   for (const tr of json.testResults || []) {
-    const rel = path.relative(cwd, tr.name)
+    const rel = path.relative(cwd, tr.name).split(path.sep).join('/')
     if (!tr.assertionResults?.length && tr.status === 'failed') tests.push({ file: rel, title: '(文件没跑起来)', d: '', status: 'failed', message: String(tr.message || '').slice(0, 300) })
     for (const a of tr.assertionResults || []) tests.push({ file: rel, title: a.title, d: (a.ancestorTitles || []).join(' > '), status: a.status })
   }
