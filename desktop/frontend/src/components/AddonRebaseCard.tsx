@@ -82,7 +82,8 @@ export const AddonRebaseCard: React.FC<{ msgId: string }> = ({ msgId }) => {
     setBusy(true); setErr(null)
     try {
       const r = await fn() as { ok?: boolean; code?: string; error?: string } | undefined
-      if (r && r.ok === false && r.code !== 'expired') setErr(t('addonRebase.card.swapFailed', { error: r.error || r.code || '?' }))
+      // 已过期 / 换上后没过已换回:卡面自己换成对应的样子,不再另报错;正在换 = 双击,不报
+      if (r && r.ok === false && !['expired', 'post-check', 'busy'].includes(r.code ?? '')) setErr(t('addonRebase.card.swapFailed', { error: r.error || r.code || '?' }))
     } catch (e) { setErr(e instanceof Error ? e.message : String(e)) } finally { setBusy(false) }
   }
   const btn = (key: string, act: string, fn: () => Promise<unknown>, primary = false): React.ReactNode => (

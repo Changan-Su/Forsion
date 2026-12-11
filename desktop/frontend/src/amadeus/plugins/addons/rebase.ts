@@ -14,7 +14,7 @@ import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { ADDON_REBASE_TIMEOUT_MS, buildAddonRebasePrompt, parseAddonRebaseResult, type AddonRebaseHook, type AddonRebasePromptBase } from '../../../../../../tangu-agent/src/contracts/addonRebase'
 import { stickyDefaults } from '../../../../../../tangu-agent/src/contracts/sessionDefaults'
-import { translate } from '../../../i18n'
+import { HostLocaleProvider, translate } from '../../../i18n'
 import { createSession, getSessionDetail, postInboxMessage } from '../../../services/backendService'
 import { bindSession, homeTarget } from '../../../services/engine/targets'
 import { activeChatModelId, useApp } from '../../../stores/appStore'
@@ -45,7 +45,8 @@ let started = false
 const seenRunning = new Set<string>()
 const finishing = new Set<string>()
 const notifying = new Set<string>()
-const swapping = new Set<string>()
+/** 正在换上(含换上后的再体检)的作业 → 那一趟;「退回适配前」等它落定再动,免得两边同时换回。 */
+const swapping = new Map<string, Promise<unknown>>()
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
 const name = (j: RebaseJobView): string => j.addon.name || j.addon.packageId
@@ -369,21 +370,21 @@ async function postCheck(addonId: string): Promise<{ pass: boolean; detail: stri
   await new Promise((r) => setTimeout(r, 1500))
   while (Date.now() < until) {
     const a = pluginOf(addonId)
-    if (!a) return { pass: false, detail: 'the add-on is no longer installed' }
+    if (!a) return { pass: false, detail: translate('addonRebase.post.gone') }
     const s = addonStatus(a)
     if (s.state !== 'sample-checking') {
       stable = s.state === prev ? stable + 1 : 0
       prev = s.state
       if (stable >= 2) {
-        if (s.setupError) return { pass: false, detail: `it failed to start: ${s.setupError.slice(0, 200)}` }
-        if (['failed', 'faulted', 'blocked', 'sample-failed', 'mismatch', 'data-changed'].includes(s.state)) return { pass: false, detail: `its state after the swap is "${s.state}"` }
-        if (s.mismatched.required.length) return { pass: false, detail: `${s.mismatched.required.length} required hook(s) do not match` }
+        if (s.setupError) return { pass: false, detail: translate('addonRebase.post.setup', { error: s.setupError.slice(0, 200) }) }
+        if (['failed', 'faulted', 'blocked', 'sample-failed', 'mismatch', 'data-changed'].includes(s.state)) return { pass: false, detail: translate('addonRebase.post.state', { state: s.state }) }
+        if (s.mismatched.required.length) return { pass: false, detail: translate('addonRebase.post.required', { n: s.mismatched.required.length }) }
         return { pass: true, detail: s.state }
       }
     }
     await new Promise((r) => setTimeout(r, 500))
   }
-  return { pass: false, detail: 'the add-on did not settle in time' }
+  return { pass: false, detail: translate('addonRebase.post.timeout') }
 }
 
 /** 「换上」:主进程再核一遍、留底、原子替换;这里改本机记录、重载、再体检,没过自动换回。 */
@@ -393,7 +394,8 @@ export async function swapAddonRebase(jobId: string): Promise<{ ok: boolean; cod
   if (!b || !job || swapping.has(jobId)) return { ok: false, code: 'busy' }
   const a = pluginOf(job.addon.id)
   if (!a) return { ok: false, code: 'missing', error: translate('addonRebase.err.notInstalled') }
-  swapping.add(jobId)
+  let done: () => void = () => {}
+  swapping.set(jobId, new Promise<void>((r) => { done = r }))
   try {
     const snap = snapshotAddonRebaseRecords(a)
     const r = await b.swap(jobId, snap ?? null) as { ok: boolean; code?: string; error?: string }
@@ -403,7 +405,7 @@ export async function swapAddonRebase(jobId: string): Promise<{ ok: boolean; cod
       confirmData: job.reason === 'data-changed',
     })
     const reloaded = await reloadAddon(a.id)
-    const check = reloaded ? await postCheck(a.id) : { pass: false, detail: 'the swapped-in copy could not be reloaded' }
+    const check = reloaded ? await postCheck(a.id) : { pass: false, detail: translate('addonRebase.post.reload') }
     if (!check.pass) {
       const back = await b.restore(jobId, 'post-check', check.detail) as { ok: boolean; error?: string; records?: Record<string, string | null> | null }
       const now = pluginOf(a.id) ?? a
@@ -413,10 +415,13 @@ export async function swapAddonRebase(jobId: string): Promise<{ ok: boolean; cod
       } else {
         toast(translate('addonRebase.restoreFailed', { name: name(job), error: back.error || '?' }), true)
       }
+      await refreshAddonRebaseSwapped()
+      // 换回去了:卡自己写「换上后没过」和原因,不再报错;没换回去才报
+      return back.ok ? { ok: false, code: 'post-check' } : { ok: false, code: 'restore-failed', error: back.error || '?' }
     }
     await refreshAddonRebaseSwapped()
-    return { ok: check.pass }
-  } finally { swapping.delete(jobId) }
+    return { ok: true }
+  } finally { swapping.delete(jobId); done() }
 }
 
 /** 「退回适配前」:当前那份还是换上的副本时换回留的底,记录写回换上前的原文。 */
@@ -424,7 +429,11 @@ export async function restoreAddonRebase(jobId: string): Promise<boolean> {
   const b = rebaseBridge()
   const job = useAddonRebase.getState().jobs.find((j) => j.id === jobId)
   if (!b || !job) return false
-  const r = await b.restore(jobId, 'user') as { ok: boolean; error?: string; records?: Record<string, string | null> | null }
+  const inflight = swapping.get(jobId)
+  if (inflight) await inflight.catch(() => {})
+  const r = await b.restore(jobId, 'user') as { ok: boolean; code?: string; error?: string; records?: Record<string, string | null> | null }
+  // 等的那一趟已经因为再体检没过换回去了:用户要的结果已经在了,不报错
+  if (!r.ok && inflight && r.code === 'not-swapped' && (r as { job?: { phase?: string } }).job?.phase === 'restored') { await refreshAddonRebaseSwapped(); return true }
   if (!r.ok) { toast(translate('addonRebase.restoreFailed', { name: name(job), error: r.error || '?' }), true); return false }
   const a = pluginOf(job.addon.id)
   if (a && r.records) restoreAddonRebaseRecords(a, r.records)
@@ -464,12 +473,22 @@ export async function addonRebaseDiff(jobId: string): Promise<RebaseDiffFile[] |
 function mountCard(el: HTMLElement, msg: { id: string }): () => void {
   let root: Root | null = null
   let dead = false
+  // 根挂在自己建的一层上:收件箱卸卡时先 el.replaceChildren() 再轮到这里,同步 unmount 又正赶上宿主那棵树在提交 ——
+  // React 会把卸载推后,推后时节点已被摘走 → removeChild 抛 NotFoundError。挂自己那层 + 推到下一拍卸,两头都不碰。
+  const host = document.createElement('div')
+  el.appendChild(host)
   void import('../../../components/AddonRebaseCard').then((m) => {
     if (dead) return
-    root = createRoot(el)
-    root.render(createElement(m.AddonRebaseCard, { msgId: msg.id }))
+    root = createRoot(host)
+    // 单独的 React 根:没有 HostLocaleProvider 就落到中文缺省(英文界面里卡上全是中文)
+    root.render(createElement(HostLocaleProvider, null, createElement(m.AddonRebaseCard, { msgId: msg.id })))
   }).catch((e) => console.error('[amadeus] add-on rebase card failed to load', e))
-  return () => { dead = true; root?.unmount() }
+  return () => {
+    dead = true
+    const r = root
+    root = null
+    if (r) setTimeout(() => r.unmount(), 0)
+  }
 }
 
 /** 只给测试用。 */
