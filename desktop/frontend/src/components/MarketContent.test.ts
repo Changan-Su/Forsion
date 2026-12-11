@@ -222,14 +222,29 @@ describe('Subscribed add-ons: content', () => {
     expect(bridge.marketContentInstall.mock.calls).toEqual([['c1', { folder: 'Plugins/market-c1', vault: '/real/Notes' }]])
   })
 
+  it('a recorded copy the user moved away or trashed no longer counts as placed: "Place in this vault" again', async () => {
+    vault = { ...vault, items: { c1: item({ records: [{ folder: 'Plugins/market-c1', version: '1.0.0', files: 3, bytes: 2048, present: 'absent' }], folder: 'absent' }) } }
+    routes['GET /market/subscriptions'] = () => list('1.1.0')
+    await mountList()
+    expect(q('[data-subscription="c1"]')!.dataset.subscriptionState).toBe('content-absent')
+    expect(q('[data-subscription-place="c1"]')).toBeTruthy()
+    expect(q('[data-subscription-save-new="c1"]')).toBeNull()
+  })
+
   it('placed, and a newer version is out: "Save a new copy" goes beside it (never over it); "Leave it" remembers that version', async () => {
-    vault = { ...vault, items: { c1: item({ records: [{ folder: 'Plugins/market-c1', version: '1.0.0', files: 3, bytes: 2048 }], folder: 'present' }) } }
+    vault = { ...vault, items: { c1: item({ records: [{ folder: 'Plugins/market-c1', version: '1.0.0', files: 3, bytes: 2048, present: 'present' }], folder: 'present' }) } }
     routes['GET /market/subscriptions'] = () => list('1.1.0')
     await mountList()
     expect(q('[data-subscription="c1"] .mk-subs-status')!.textContent).toBe('In this vault at Plugins/market-c1 · Version 1.1.0 is out')
     expect(q('[data-subscription-place="c1"]')).toBeNull()
     await click(q('[data-subscription-save-new="c1"]'))
+    // the same card: where it goes (beside the copy here), then the files
+    expect(q('[data-addon-confirm] .dialog-title')!.textContent).toBe('Place "N3 decks" v1.1.0 in this vault')
+    expect(q('[data-addon-confirm-row="content-folder"]')!.textContent).toContain('A separate copy')
+    expect(q('[data-addon-confirm-note="content-copy"]')).toBeTruthy()
+    await click(q('[data-addon-confirm-go]'))
     expect(bridge.marketContentInstall.mock.calls).toEqual([['c1', { folder: 'Plugins/market-c1', vault: '/real/Notes', version: '1.1.0', copy: true }]])
+    expect(writes()).toEqual([])
     await click(q('[data-subscription-leave="c1"]'))
     expect(bridge.marketContentDismiss.mock.calls).toEqual([['c1', '1.1.0']])
   })
@@ -240,10 +255,12 @@ describe('after placing: files too large for the vault sync', () => {
     const sizes = [{ path: 'a.png', bytes: 200 }, { path: 'b.mp3', bytes: 50 }, { path: 'c.md', bytes: 500 }]
     bridge.marketContentInstall.mockResolvedValue({ ok: true, folder: 'Plugins/market-c1', files: 3, bytes: 750, version: '1.0.0', sizes })
     useVaultSyncRaw.setState({ legacy: { mirror: { enabled: true, state: 'idle', lastSyncAt: null, pending: 0, conflicts: 0, skipped: [], error: null, maxFileBytes: 100 } } })
-    await placeAndReport({ itemId: 'c1', name: 'N3 decks', state: vault, subscribed: false })
+    await placeAndReport({ itemId: 'c1', name: 'N3 decks', state: vault, subscribed: false, syncOn: true })
     expect(lastToast()[0]).toBe('"N3 decks" is now in Plugins/market-c1. 1 of them is too large to sync to your other devices.')
+    await placeAndReport({ itemId: 'c1', name: 'N3 decks', state: vault, subscribed: false, syncOn: false }) // this vault does not sync
+    expect(lastToast()[0]).toBe('"N3 decks" is now in Plugins/market-c1.')
     useVaultSyncRaw.setState({ legacy: {} })
-    await placeAndReport({ itemId: 'c1', name: 'N3 decks', state: vault, subscribed: false })
+    await placeAndReport({ itemId: 'c1', name: 'N3 decks', state: vault, subscribed: false, syncOn: true })
     expect(lastToast()[0]).toBe('"N3 decks" is now in Plugins/market-c1.')
   })
 })

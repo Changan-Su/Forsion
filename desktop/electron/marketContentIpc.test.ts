@@ -59,11 +59,24 @@ describe('install', () => {
     expect(ledger.records[0]).toMatchObject({ vault: root, itemId: ITEM, folder: FOLDER, version: '1.0.0' })
     expect(ledger.records[0].files.map((f: { path: string }) => f.path)).toEqual(['N3/b.deck.md', 'a.deck.md'])
     const st = await handlers['market:contentState'](ev, [{ itemId: ITEM, folder: FOLDER }])
-    expect(st.items[ITEM]).toEqual({ records: [{ folder: FOLDER, version: '1.0.0', files: 2, bytes: 12 }], folder: 'present', dismissed: null })
+    expect(st.items[ITEM]).toEqual({ records: [{ folder: FOLDER, version: '1.0.0', files: 2, bytes: 12, present: 'present' }], folder: 'present', dismissed: null })
+    expect(st.vault).toEqual({ name: root.split('/').pop(), root, configured: root })
     // 同一个文件夹再放一次:不覆盖
     expect(await install()).toMatchObject({ ok: false, code: 'exists' })
     // 另存一份新的:旁边一个文件夹
     expect(await install({ copy: true })).toMatchObject({ ok: true, folder: `${FOLDER} (v1.0.0)` })
+    // 用户在树里把一份挪走了:那份的记录说它不在了(界面不再当「放过」)
+    renameSync(join(root, FOLDER), join(root, 'Plugins', 'moved'))
+    const again = await handlers['market:contentState'](ev, [{ itemId: ITEM, folder: FOLDER }])
+    expect(again.items[ITEM].records.map((r: { present: string }) => r.present)).toEqual(['absent', 'present'])
+  })
+
+  it('the plugin add-ons switch off on this device → nothing placed (nothing downloaded)', async () => {
+    deps.addonsOn = () => false
+    registerMarketContentIpc({ handle: (ch, fn) => { handlers[ch] = fn as never } }, deps)
+    expect(await install()).toEqual({ ok: false, code: 'addons-off' })
+    expect(deps.download).not.toHaveBeenCalled()
+    expect(vaultTree()).toEqual([])
   })
 
   it('only what the server says is content: another kind → not installed; the kind unreadable → not installed (nothing downloaded)', async () => {

@@ -3,11 +3,10 @@ import { capabilityLabels } from './pluginCapabilityLabels'
 import { marketplaceCompatibility } from '../../../shared/marketplace'
 import { MarketRequirements, marketPlatform, requirementsText, useMarketVersion } from './MarketRequirements'
 import { MarketDiscussion, MarketVersions } from './MarketDiscussion'
-import { AddonCountChip, AddonSubscribe, canSubscribeHere, MarketAddons, MarketSubscriptions, useAddonsLive, useMarketAddonsTab, type AddonStore } from './MarketAddons'
+import { AddonCountChip, AddonSubscribe, AddonSubscribeDialog, canSubscribeHere, MarketAddons, MarketSubscriptions, useAccount, useAddonsLive, useMarketAddonsTab, type AddonStore } from './MarketAddons'
 import { isContentAddon } from '../services/marketSubscriptions'
-import { canPlaceContent, contentHere, readContentState, revealInTree } from '../services/marketContent'
+import { canPlaceContent, revealInTree } from '../services/marketContent'
 import { windowKind } from '../windowKind'
-import { placeAndReport } from './MarketContent'
 import './MarketUpgrade.css'
 /**
  * Forsion 商店(原「应用市场」,2026-10-05 改名;标识符 / i18n key / CSS 类仍是 market / mk-*):
@@ -485,15 +484,9 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
     // the Store over the main window covers the tree: close it first; its own window leaves that to the main window
     reveal: (path) => { if (windowKind() === 'main') close(); revealInTree(path) },
   }
-  /** A content add-on's version from the versions tab (C7): its files into this vault, beside any copy already here. */
-  const placeContentVersion = async (c: MarketCard, version: string): Promise<void> => {
-    const state = await readContentState([c.id])
-    if (!state?.vault) { toast(t(state?.reason === 'online-vault' ? 'market.content.blockOnline' : state ? 'market.content.blockNoVault' : 'market.content.blockAsk'), true); return }
-    const here = contentHere(state, c.id)
-    if (here === 'unknown') { toast(t('market.content.blockUnknown'), true); return }
-    setInstalling((m) => ({ ...m, [c.id]: true }))
-    try { await placeAndReport({ itemId: c.id, name: c.name, state, subscribed: false, version, copy: here !== 'absent', reveal: addonStore.reveal }) } finally { setInstalling((m) => omit(m, c.id)) }
-  }
+  /** A content add-on's version from the versions tab (C7): the same confirm card, then its files into this vault (beside any copy here). */
+  const [contentVersion, setContentVersion] = useState<{ card: MarketCard; version: string } | null>(null)
+  const contentAccount = useAccount(!!detail && isContentAddon(detail))
 
   // 技能「装给哪些 Agent」:按条目记,缺省 null = 所有 Agent;只在首次安装时生效
   const [skillChoice, setSkillChoice] = useState<Record<string, SkillAgentChoice>>({})
@@ -1230,7 +1223,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
               <div className="mk-detail-hero"><div className="mk-detail-icon"><ItemIcon url={detail.iconUrl} type={detail.type} size={36} /></div><div className="mk-detail-intro"><span className="mk-detail-kind">{kindLabel[detail.type]}{!!requirementText(detail.collected, t) && <span className="mk-tier"> · {requirementText(detail.collected, t)}</span>}</span><h2>{detail.name}</h2><p>{detail.summary || t('market.summaryFallback')}</p><div className="mk-detail-byline">{!!detail.author && <>{t('market.author')} {detail.author} </>}<PublisherChip label={publisher(detail)} id={detail.id} />{!isSourceCardId(detail.id) ? <><span aria-hidden="true"> · </span>{t('market.downloads', { n: detail.downloads })}</> : isBuiltinCard(detail) && detail.collected ? <><span aria-hidden="true"> · </span>{t('market.count.installsLong', { n: compactCount(detail.downloads, locale) })}</> : null}{!!(detail as { addonCount?: unknown }).addonCount && <><span aria-hidden="true"> · </span><AddonCountChip n={(detail as { addonCount?: unknown }).addonCount} onOpen={addonsTab ? () => setDetailTab('addons') : undefined} /></>}</div></div></div>
               <div className="mk-detail-layout">
                 <main className="mk-detail-main"><nav className="mk-detail-tabs" aria-label={t('market.viewDetails')}>{(isSourceCardId(detail.id) ? ['overview', ...(detail.collected?.adapted || detail.adapt ? ['adapt'] : []), 'versions'] : ['overview', 'comments', ...(addonsTab ? ['addons'] : []), 'versions']).map(tab => <button key={tab} className={`btn sm ghost ${detailTab === tab ? 'active' : ''}`} aria-pressed={detailTab === tab} data-market-detail-tab={tab} onClick={() => setDetailTab(tab)}>{tab === 'adapt' ? t('market.adapt.tab') : t(`market.${tab}`)}</button>)}</nav>
-                  {detailTab === 'adapt' && detail.collected ? <AdaptationTab c={detail.collected} adapt={detail.adapt} prereqNames={Object.fromEntries((detail.prereqs ?? []).map((p) => [p.itemId, p.name]))} /> : detailTab === 'comments' ? <MarketDiscussion key={detail.id} item={detail} /> : detailTab === 'addons' && addonsTab ? <MarketAddons key={detail.id} item={detail} onOpen={openDetail} store={addonStore} /> : detailTab === 'versions' ? <MarketVersions key={detail.id} item={detail} appVersion={appVersion} installing={!!installing[detail.id] || (isContentAddon(detail) && (!canPlaceContent() || !addonsEnabled()))} onInstall={version => void (isContentAddon(detail) ? placeContentVersion(detail, version) : onInstall(detail, version))} installedVersion={installedEntry(detail)?.version} pinnedVersion={updateItem(detail)?.pinnedVersion} kept={keptOf(detail)} onRollback={version => void onRollback(detail, version)} /> : <><div className="mk-detail-section-title">{t('market.overview')}</div>{!!shownTags(detail).length && <div className="mk-tags">{shownTags(detail).map(tag => <span key={tag}>{tag}</span>)}</div>}{detail.description && <p className="mk-description">{detail.description}</p>}<div className="mk-readme md-body">{detail.readme ? <Markdown content={splitFrontmatter(detail.readme).body} /> : <span className="mk-muted">{t('market.readmeEmpty')}</span>}</div></>}
+                  {detailTab === 'adapt' && detail.collected ? <AdaptationTab c={detail.collected} adapt={detail.adapt} prereqNames={Object.fromEntries((detail.prereqs ?? []).map((p) => [p.itemId, p.name]))} /> : detailTab === 'comments' ? <MarketDiscussion key={detail.id} item={detail} /> : detailTab === 'addons' && addonsTab ? <MarketAddons key={detail.id} item={detail} onOpen={openDetail} store={addonStore} /> : detailTab === 'versions' ? <MarketVersions key={detail.id} item={detail} appVersion={appVersion} installing={!!installing[detail.id] || (isContentAddon(detail) && (!canPlaceContent() || !addonsEnabled()))} onInstall={version => (isContentAddon(detail) ? setContentVersion({ card: detail, version }) : void onInstall(detail, version))} installedVersion={installedEntry(detail)?.version} pinnedVersion={updateItem(detail)?.pinnedVersion} kept={keptOf(detail)} onRollback={version => void onRollback(detail, version)} /> : <><div className="mk-detail-section-title">{t('market.overview')}</div>{!!shownTags(detail).length && <div className="mk-tags">{shownTags(detail).map(tag => <span key={tag}>{tag}</span>)}</div>}{detail.description && <p className="mk-description">{detail.description}</p>}<div className="mk-readme md-body">{detail.readme ? <Markdown content={splitFrontmatter(detail.readme).body} /> : <span className="mk-muted">{t('market.readmeEmpty')}</span>}</div></>}
                 </main>
                 <aside className="mk-detail-sidebar">
                   <div className="mk-detail-actions">{confirming === detail.id && isSourceCardId(detail.id) && (!isInstalled(detail) || !!scriptsConfirm(detail))
@@ -1295,6 +1288,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
             )}
         </div>
       </section>
+      {contentVersion && contentAccount !== undefined && <AddonSubscribeDialog mode="install" version={contentVersion.version} card={contentVersion.card} store={addonStore} account={contentAccount ?? ''} onClose={() => setContentVersion(null)} onDone={() => {}} />}
     </div>
   )
 }

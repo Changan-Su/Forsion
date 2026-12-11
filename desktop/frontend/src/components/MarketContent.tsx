@@ -33,6 +33,9 @@ registerMessages({
   'market.content.pill.there': { zh: '已经在了', en: 'Already there' },
   'market.content.pill.placed': { zh: '这台放过', en: 'Placed here' },
   'market.content.pill.no': { zh: '放不了', en: 'Cannot place' },
+  'market.content.pill.copy': { zh: '旁边另存一份', en: 'A separate copy' },
+  'market.content.titleVersion': { zh: '把「{name}」v{version} 放进这个智库', en: 'Place "{name}" v{version} in this vault' },
+  'market.content.copyNote': { zh: '这个智库里已经有一份：这一版另存在旁边的新文件夹（名字带版本号），原来那份不动。', en: 'This vault already has a copy: this version goes into a new folder beside it (named with the version); the existing copy is not touched.' },
   'market.content.ownCopy': { zh: '放进去的是你自己的一份：作者以后更新不会改它，有新版本时只问你要不要另存一份。只有文件，不含代码，不会运行任何东西。', en: 'You get your own copy: the author\'s updates never change it, and a new version is only offered as a separate copy. Files only, no code: nothing runs.' },
   'market.content.openOnce': { zh: '有些插件要在它里面把这些文件各打开一次，才会把它们算进去。', en: 'Some plugins only count these files after you open each one in the plugin once.' },
   'market.content.syncPenzor': { zh: '会跟着智库同步，算进蓬洲云的存储用量（{size}）。', en: 'They sync with the vault and count toward your Penzor Cloud storage ({size}).' },
@@ -62,6 +65,7 @@ registerMessages({
   'market.content.err.outside': { zh: '那个文件夹指到了智库外面。', en: 'that folder leads outside the vault.' },
   'market.content.err.unreadable': { zh: '读不出那个位置。', en: 'that place could not be read.' },
   'market.content.err.ledger-unreadable': { zh: '这台的放置记录读不出来（放了以后没法按记录退掉）。', en: 'this device\'s placement record cannot be read (it could not be removed by the record later).' },
+  'market.content.err.addons-off': { zh: '「插件拓展」没打开。', en: 'plugin add-ons are turned off.' },
   'market.content.err.not-content': { zh: '商店现在不说它是内容拓展。', en: 'the Store no longer lists it as a content add-on.' },
   'market.content.err.code': { zh: '包里带代码，整包拒收。', en: 'the package contains code, so all of it was refused.' },
   'market.content.err.two_bases': { zh: '它叠在不止一个插件上，整包拒收。', en: 'it builds on more than one plugin, so all of it was refused.' },
@@ -108,7 +112,7 @@ export function useContentState(itemIds: readonly string[], on = true, tick = 0)
 }
 
 /** Whether the open vault syncs as a whole, and to Penzor Cloud. */
-function useContentSync(root: string | null): { on: boolean; penzor: boolean } {
+export function useContentSync(root: string | null): { on: boolean; penzor: boolean } {
   useEffect(() => { ensureVaultSyncSubscribed() }, [])
   const v = useVaultSync({ root, side: 'local' })
   return { on: !!root && v.state !== 'off' && v.state !== 'signed-out' && v.scope?.kind !== 'items', penzor: v.target === 'penzor' }
@@ -120,29 +124,35 @@ export interface ContentTarget {
   here: ContentHere | 'asking'
   folder: string
   blockers: string[]
+  /** The open vault syncs as a whole (and to Penzor Cloud). */
+  sync: { on: boolean; penzor: boolean }
+  /** A given version, with a copy already in this vault: it goes into a separate folder beside it. */
+  copy: boolean
 }
-export function useContentTarget(itemId: string, on: boolean): ContentTarget {
+/** `version` = placing that version (the versions tab, "Save a new copy"): beside any copy already here, never over it. */
+export function useContentTarget(itemId: string, on: boolean, version?: string): ContentTarget {
   const { t } = useI18n()
   const state = useContentState([itemId], on)
   const here: ContentHere | 'asking' = state === undefined ? 'asking' : contentHere(state, itemId)
   const blockers = here === 'noVault' ? [t(state?.reason === 'online-vault' ? 'market.content.blockOnline' : 'market.content.blockNoVault')]
     : here === 'unknown' ? [t(state ? 'market.content.blockUnknown' : 'market.content.blockAsk')] : []
-  return { state, here, folder: contentFolderOf(itemId), blockers }
+  const sync = useContentSync(state?.vault?.configured ?? null)
+  return { state, here, folder: contentFolderOf(itemId), blockers, sync, copy: !!version && (here === 'placed' || here === 'there') }
 }
 
 /** The confirm card's folder row and notes for a content add-on (no data-access row: it runs nothing). */
 export function ContentConfirmRows({ target, files, bytes }: { target: ContentTarget; files: number | null; bytes: number | null }) {
   const { t } = useI18n()
   const ic = { size: 15, strokeWidth: 1.8 }
-  const sync = useContentSync(target.state?.vault?.configured ?? null)
-  const pill = target.here === 'asking' ? null : target.here === 'absent' ? t('market.content.pill.new') : target.here === 'there' ? t('market.content.pill.there')
+  const sync = target.sync
+  const pill = target.here === 'asking' ? null : target.copy ? t('market.content.pill.copy') : target.here === 'absent' ? t('market.content.pill.new') : target.here === 'there' ? t('market.content.pill.there')
     : target.here === 'placed' ? t('market.content.pill.placed') : t('market.content.pill.no')
   return <>
     <div className="un-row" data-addon-confirm-row="content-folder" data-content-here={target.here}><FolderClosed {...ic} />
       <div className="un-tx">{target.state?.vault ? t('market.content.folderRow', { name: target.state.vault.name }) : t('market.content.folderRowNone')}
         <small><code>{target.folder}</code>{files !== null && bytes !== null ? ` · ${filesText(t, files, bytes)}` : ''}</small></div>
       {pill && <span className="un-pill" data-tone={target.here === 'absent' || target.here === 'there' || target.here === 'placed' ? 'keep' : 'del'}>{pill}</span>}</div>
-    {sync.on && bytes !== null && target.here === 'absent' && <div className="un-row" data-addon-confirm-row="content-sync"><Cloud {...ic} />
+    {sync.on && bytes !== null && (target.here === 'absent' || target.copy) && <div className="un-row" data-addon-confirm-row="content-sync"><Cloud {...ic} />
       <div className="un-tx">{t(sync.penzor ? 'market.content.syncPenzor' : 'market.content.sync', { size: sizeText(bytes) })}</div></div>}
   </>
 }
@@ -153,8 +163,9 @@ export function ContentConfirmNotes({ target }: { target: ContentTarget }) {
       <li data-content-note="own-copy">{t('market.content.ownCopy')}</li>
       <li data-content-note="open-once">{t('market.content.openOnce')}</li>
     </ul>
-    {target.here === 'there' && <p className="mk-addon-confirm-note" data-addon-confirm-note="content-there">{t('market.content.there', { folder: target.folder })}</p>}
-    {target.here === 'placed' && <p className="mk-addon-confirm-note" data-addon-confirm-note="content-placed">{t('market.content.placed')}</p>}
+    {target.copy && <p className="mk-addon-confirm-note" data-addon-confirm-note="content-copy">{t('market.content.copyNote')}</p>}
+    {!target.copy && target.here === 'there' && <p className="mk-addon-confirm-note" data-addon-confirm-note="content-there">{t('market.content.there', { folder: target.folder })}</p>}
+    {!target.copy && target.here === 'placed' && <p className="mk-addon-confirm-note" data-addon-confirm-note="content-placed">{t('market.content.placed')}</p>}
     {target.blockers.map((x) => <p key={x} className="mk-addon-confirm-note is-block" data-addon-confirm-note="content-blocked">{x}</p>)}
   </>
 }
@@ -176,7 +187,7 @@ export function CollectionContentNote({ vault, bytes }: { vault: ContentStateAns
  * tree"), how many files are too large for the vault sync (only when the sync engine says its limit). `subscribed` =
  * the subscription was just recorded (the toast says so).
  */
-export async function placeAndReport(o: { itemId: string; name: string; state: ContentStateAnswer; subscribed: boolean; version?: string; copy?: boolean; reveal?: (path: string) => void }): Promise<boolean> {
+export async function placeAndReport(o: { itemId: string; name: string; state: ContentStateAnswer; subscribed: boolean; version?: string; copy?: boolean; syncOn: boolean; reveal?: (path: string) => void }): Promise<boolean> {
   let r: ContentInstallResult
   try { r = await placeContentFiles(o.itemId, o.state, { version: o.version, copy: o.copy }) } catch (e) {
     panelToast(translate(o.subscribed ? 'market.content.doneNot' : 'market.content.notPlaced', { name: o.name, reason: ipcErrorText(e) }), true)
@@ -186,8 +197,9 @@ export async function placeAndReport(o: { itemId: string; name: string; state: C
     panelToast(translate(o.subscribed ? 'market.content.doneNot' : 'market.content.notPlaced', { name: o.name, reason: contentFailText(r) }), true)
     return false
   }
+  // only when this vault syncs (as the card said), against the limit the sync engine reports
   const root = o.state.vault?.configured ?? null
-  const limit = root ? syncFileLimit(useVaultSyncRaw.getState().legacy, root, sameVaultRoot) : null
+  const limit = root && o.syncOn ? syncFileLimit(useVaultSyncRaw.getState().legacy, root, sameVaultRoot) : null
   const big = overSyncLimit(r.sizes, limit)
   const text = [translate(o.subscribed ? 'market.content.done' : 'market.content.doneHere', { name: o.name, folder: r.folder }),
     big ? translate(big === 1 ? 'market.content.tooBigOne' : 'market.content.tooBig', { n: big }) : ''].filter(Boolean).join(' ')

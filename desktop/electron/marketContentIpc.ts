@@ -34,6 +34,8 @@ export interface MarketContentDeps {
   /** 商店的下载(含过审包哈希的校验与包的版本 / 平台要求)。 */
   download(itemId: string, report: Report, version?: string): Promise<{ info: { type: string; version?: string }; buf: Buffer }>
   ledgerFile: string
+  /** 本机「插件拓展」开关(启动时定的那个):关着不放。 */
+  addonsOn?: () => boolean
   /** 只给台架:第几个文件写之前假装失败(0 = 不)。打包后的应用恒为 0。 */
   failAt?: () => number
   log?: (line: string) => void
@@ -87,7 +89,7 @@ export function registerMarketContentIpc(ipc: { handle(channel: string, fn: (e: 
     for (const { itemId, folder } of list) {
       const records = (read?.records ?? []).filter((r) => r.itemId === itemId)
       out[itemId] = {
-        records: records.map((r) => ({ folder: r.folder, version: r.version, files: r.files.length, bytes: r.files.reduce((n, f) => n + f.bytes, 0) })),
+        records: await Promise.all(records.map(async (r) => ({ folder: r.folder, version: r.version, files: r.files.length, bytes: r.files.reduce((n, f) => n + f.bytes, 0), present: await folderState(v.root, r.folder) }))),
         folder: await folderState(v.root, folder),
         dismissed: read?.dismissed.find((d) => d.itemId === itemId)?.version ?? null,
         ...(read?.unclear.has(itemId) ? { unclear: true as const } : {}),
@@ -107,6 +109,7 @@ export function registerMarketContentIpc(ipc: { handle(channel: string, fn: (e: 
       lastSent = now
       if (!e.sender.isDestroyed()) e.sender.send('market:installProgress', { id: itemId, phase, ...p })
     }
+    if (deps.addonsOn && !deps.addonsOn()) return fail('addons-off')
     const folder = safeFolder(opts?.folder)
     if (!folder) return fail('bad-folder')
     const v = await vault()

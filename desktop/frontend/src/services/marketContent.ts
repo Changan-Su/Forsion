@@ -35,7 +35,9 @@ export function contentHere(state: ContentStateAnswer | null, itemId: string): C
   if (!state.vault) return 'noVault'
   const it: ContentItemState | undefined = state.items[itemId]
   if (!state.ledger || !it || it.unclear || it.folder === 'unknown') return 'unknown'
-  if (it.records.length) return 'placed'
+  // placed = a copy this device recorded is still there (one moved away or trashed in the tree no longer counts)
+  if (it.records.some((r) => r.present === 'present')) return 'placed'
+  if (it.records.some((r) => r.present === 'unknown')) return 'unknown'
   return it.folder === 'present' ? 'there' : 'absent'
 }
 
@@ -43,7 +45,7 @@ export function contentHere(state: ContentStateAnswer | null, itemId: string): C
 export async function placeContentFiles(itemId: string, state: ContentStateAnswer, opts: { version?: string; copy?: boolean } = {}): Promise<ContentInstallResult> {
   const place = window.tangu?.marketContentInstall
   if (!place || !state.vault) return { ok: false, code: state.reason ?? 'no-vault' }
-  return place(itemId, { folder: contentFolderOf(itemId), vault: state.vault.root, ...opts })
+  return place(itemId, { folder: contentFolderOf(itemId), vault: state.vault.root, ...(opts.version ? { version: opts.version } : {}), ...(opts.copy ? { copy: true } : {}) })
 }
 
 export async function contentRemovePlan(itemId: string, state: ContentStateAnswer | null): Promise<ContentRemovePlan> {
@@ -63,8 +65,9 @@ export const dismissContentVersion = (itemId: string, version: string): Promise<
 
 /** A newer release than every copy placed in this vault, not dismissed: offered as "save a new copy" / "leave it". */
 export function newerContent(it: ContentItemState | undefined, latest: string | null | undefined, compare: (a: string, b: string) => number | null): string | null {
-  if (!it || !latest || !it.records.length || it.dismissed === latest) return null
-  return it.records.every((r) => !r.version || (compare(latest, r.version) ?? 0) > 0) ? latest : null
+  const here = it?.records.filter((r) => r.present === 'present') ?? []
+  if (!it || !latest || !here.length || it.dismissed === latest) return null
+  return here.every((r) => !r.version || (compare(latest, r.version) ?? 0) > 0) ? latest : null
 }
 
 /**

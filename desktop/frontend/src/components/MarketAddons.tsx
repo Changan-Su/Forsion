@@ -471,8 +471,10 @@ type BaseRow = { p: AddonParentRef; name: string; localVersion: string | null; s
  * are installed first through the Store (each of an adapter's). `dataAccess` = the slot for the install card's
  * data-access row (C3); nothing fills it yet.
  */
-export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 'subscribe', dataAccess, onClose, onDone }: {
+export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 'subscribe', version, dataAccess, onClose, onDone }: {
   card: AddonCard; absorbed?: AddonAbsorbed | null; store: AddonStore; account: string; mode?: 'subscribe' | 'install'
+  /** A content add-on only (C7): place this version (the versions tab, "Save a new copy"), beside any copy already here. */
+  version?: string
   dataAccess?: ReactNode; onClose: () => void; onDone: () => void
 }) {
   const { t, locale } = useI18n()
@@ -490,7 +492,7 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
   const compat = marketplaceCompatibility(card, appVersion, marketPlatform())
   // A content add-on (C7): files copied into this vault, nothing installed as a plugin, nothing run
   const content = isContentAddon(card)
-  const target = useContentTarget(card.id, content)
+  const target = useContentTarget(card.id, content, content ? version : undefined)
   const facts = content ? contentFactsOf((card as { content?: unknown }).content) : null
   const bases: BaseRow[] = parents.map((p) => {
     const local = localBase(p.packageId, plugins)
@@ -507,7 +509,7 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
     ...(compat === 'platform' ? [t('market.subs.blockPlatform')] : []),
   ]
   // content: the vault must be known; "place here" only when it is not there yet (the card says why otherwise)
-  const contentBlocked = content && (target.here === 'asking' || target.blockers.length > 0 || (mode === 'install' && target.here !== 'absent'))
+  const contentBlocked = content && (target.here === 'asking' || target.blockers.length > 0 || (mode === 'install' && target.here !== 'absent' && !target.copy))
   const blocked = !switchOn || !loaded || blockers.length > 0 || contentBlocked
   const sep = t('common.listSep')
   const label = busy ? t('market.subs.working')
@@ -526,12 +528,13 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
       const now = usePluginStore.getState().plugins
       const still = parents.find((p) => baseState(p, now) !== null)
       if (still) throw new Error(t('market.subs.baseStill', { name: still.name || still.packageId }))
-      if ((await currentAccount()) !== account) throw new Error(t('market.subs.accountMoved')) // signed in as someone else meanwhile
+      // signed in as someone else meanwhile (placing a content add-on without subscribing writes nothing for the account)
+      if (!(content && mode === 'install') && (await currentAccount()) !== account) throw new Error(t('market.subs.accountMoved'))
       // "Install here" is for what the list says is subscribed: it does not subscribe again (that may have been undone elsewhere)
       if (mode === 'subscribe') await subscribeAddon(card.id)
       if (content) {
         // copied into the vault the card showed (main checks it is still the open one); already there = only subscribed
-        if (target.here === 'absent' && target.state?.vault) await placeAndReport({ itemId: card.id, name: card.name, state: target.state, subscribed: mode === 'subscribe', reveal: store.reveal })
+        if ((target.here === 'absent' || target.copy) && target.state?.vault) await placeAndReport({ itemId: card.id, name: card.name, state: target.state, subscribed: mode === 'subscribe', version, copy: target.copy, syncOn: target.sync.on, reveal: store.reveal })
         else panelToast(t('market.content.doneThere', { name: card.name }))
         onDone()
         onClose()
@@ -558,7 +561,7 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
     <div className="am-app tangu-lovable" style={{ display: 'contents' }} data-addon-confirm={card.id}>
       <DialogOverlay onMouseDown={() => { if (!busy) onClose() }}>
         <div className="dialog un-dlg mk-addon-confirm" role="dialog" aria-modal="true" aria-labelledby={titleId} onMouseDown={(e) => e.stopPropagation()}>
-          <div className="dialog-title" id={titleId}>{t(mode === 'install' ? (content ? 'market.content.titleHere' : 'market.subs.titleHere') : 'market.subs.title', { name: card.name })}</div>
+          <div className="dialog-title" id={titleId}>{t(mode === 'install' ? (content ? (version ? 'market.content.titleVersion' : 'market.content.titleHere') : 'market.subs.titleHere') : 'market.subs.title', { name: card.name, version: version ?? '' })}</div>
           {mode === 'subscribe' && <div className="dialog-msg">{t(content ? 'market.content.intro' : 'market.subs.intro')}</div>}
           <div className="un-list">
             <div className="un-row" data-addon-confirm-row="item"><Puzzle {...ic} /><div className="un-tx">{card.name}<small>{[card.author, card.latestVersion ? `v${card.latestVersion}` : ''].filter(Boolean).join(' · ')}</small></div>
@@ -626,12 +629,11 @@ export function MarketSubscriptions({ store }: { store: AddonStore }) {
   const [list, setList] = useState<SubscriptionList | null>(null)
   const [failed, setFailed] = useState(false)
   const [tick, setTick] = useState(0)
-  const [asking, setAsking] = useState<{ kind: 'install' | 'unsubscribe'; s: Subscription } | null>(null)
+  const [asking, setAsking] = useState<{ kind: 'install' | 'unsubscribe'; s: Subscription; version?: string } | null>(null)
   const [off, setOff] = useState(false)
   // Content add-ons (C7): how each stands in the vault open now (one read for all of them)
   const contentIds = useMemo(() => (list?.items ?? []).filter((s) => isContentAddon(s.item)).map((s) => s.itemId), [list])
   const cstate = useContentState(contentIds, live && !!account && canPlaceContent(), tick)
-  const [savingNew, setSavingNew] = useState<string | null>(null)
   useEffect(() => {
     setAsking(null) // a card opened for another account's list
     if (!live || !account) { setList(null); setFailed(false); setOff(false); return }
@@ -654,11 +656,6 @@ export function MarketSubscriptions({ store }: { store: AddonStore }) {
   const device = deviceRecord(account)
   const switchOn = addonsEnabled()
   const reload = () => { setTick((n) => n + 1); void store.refresh() }
-  const saveNew = async (s: Subscription, version: string): Promise<void> => {
-    if (!cstate?.vault || !s.item) return
-    setSavingNew(s.itemId)
-    try { await placeAndReport({ itemId: s.itemId, name: s.item.name, state: cstate, subscribed: false, version, copy: true, reveal: store.reveal }) } finally { setSavingNew(null); setTick((n) => n + 1) }
-  }
   const leave = async (s: Subscription, version: string): Promise<void> => { await dismissContentVersion(s.itemId, version); setTick((n) => n + 1) }
 
   const row = (s: Subscription) => {
@@ -710,7 +707,7 @@ export function MarketSubscriptions({ store }: { store: AddonStore }) {
         {canInstall && <button type="button" className="btn sm primary" data-subscription-install={s.itemId} onClick={() => setAsking({ kind: 'install', s })}>{fail && fail.n >= MAX_FAILS ? t('market.subs.retry') : t('market.subs.installHere')}</button>}
         {canPlace && <button type="button" className="btn sm primary" data-subscription-place={s.itemId} onClick={() => setAsking({ kind: 'install', s })}>{t('market.content.goHere')}</button>}
         {newer && switchOn && !!cstate?.vault && <>
-          <button type="button" className="btn sm" data-subscription-save-new={s.itemId} disabled={savingNew === s.itemId} onClick={() => void saveNew(s, newer)}>{savingNew === s.itemId && <Loader2 size={13} className="mk-spin" />}{t('market.content.saveNew')}</button>
+          <button type="button" className="btn sm" data-subscription-save-new={s.itemId} onClick={() => setAsking({ kind: 'install', s, version: newer })}>{t('market.content.saveNew')}</button>
           <button type="button" className="btn sm ghost" data-subscription-leave={s.itemId} onClick={() => void leave(s, newer)}>{t('market.content.leave')}</button></>}
         <button type="button" className="btn sm ghost" data-subscription-unsubscribe={s.itemId} onClick={() => setAsking({ kind: 'unsubscribe', s })}>{t('market.subs.unsubscribe')}</button>
       </div>
@@ -722,7 +719,7 @@ export function MarketSubscriptions({ store }: { store: AddonStore }) {
     {!switchOn && <p className="mk-addons-note" data-subscriptions-switch-off>{t('market.subs.switchOffList')}
       <button type="button" className="btn sm ghost" data-addon-open-setting onClick={() => store.openSettings(ADDONS_SETTING)}><Settings size={13} />{t('market.subs.openSetting')}</button></p>}
     <div className="mk-addon-list">{list.items.map(row)}</div>
-    {asking?.kind === 'install' && asking.s.item && <AddonSubscribeDialog mode="install" card={asking.s.item} absorbed={asking.s.absorbed[0] ? { version: asking.s.absorbed[0].version, match: 'unknown' } : null} store={store} account={account} onClose={() => setAsking(null)} onDone={reload} />}
+    {asking?.kind === 'install' && asking.s.item && <AddonSubscribeDialog mode="install" version={asking.version} card={asking.s.item} absorbed={asking.s.absorbed[0] ? { version: asking.s.absorbed[0].version, match: 'unknown' } : null} store={store} account={account} onClose={() => setAsking(null)} onDone={reload} />}
     {asking?.kind === 'unsubscribe' && (isContentAddon(asking.s.item)
       ? <ContentUnsubscribeDialog itemId={asking.s.itemId} name={asking.s.item?.name || t('market.subs.goneName')} onClose={() => setAsking(null)} onDone={reload} />
       : <AddonUnsubscribeDialog itemId={asking.s.itemId} name={asking.s.item?.name || t('market.subs.goneName')} slug={asking.s.install?.installSlug ?? asking.s.item?.installSlug ?? `market-${asking.s.itemId}`} store={store} account={account} onClose={() => setAsking(null)} onDone={reload} />)}

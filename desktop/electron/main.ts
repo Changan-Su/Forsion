@@ -5869,7 +5869,8 @@ app.whenReady().then(async () => {
       if (incoming && (await installedPluginIds(effType)).some((x) => x.id === incoming && x.slug !== info.installSlug)) throw new Error('install: plugin id taken')
     }
     // 服务端标成内容的条目绝不当代码装(内容拓展 C7,不管包里的清单怎么写);种类读不出也不装
-    if (effType === 'amadeus-plugin' && !isSourceCardId(id)) await assertNotContentAddon(buf, id, marketItemKind)
+    // 只在本机「插件拓展」开着时问(关着 = 与没有拓展时同一组请求);服务端认内容拓展的前提是清单写了 extends + content,所以按清单的 extends 判要不要问
+    if (effType === 'amadeus-plugin' && !isSourceCardId(id) && pluginAddonsEnabled()) await assertNotContentAddon(buf, id, marketItemKind)
     if (effType === 'amadeus-plugin') await assertAddonInstallTarget(buf, dest) // 插件拓展:不把装着的普通插件原地改成拓展(marketInstall.ts)
     // 解压是原地覆盖:先把装着的那一版留进版本库(.plugin-versions),之后能一键回退。
     if (effType === 'plugin' || effType === 'amadeus-plugin') await marketPluginUpdater.keepBeforeInstall(effType, info.installSlug, info.version)
@@ -5938,6 +5939,7 @@ app.whenReady().then(async () => {
     kind: marketItemKind,
     download: (itemId, report, version) => downloadMarketPackage(itemId, report, version),
     ledgerFile: join(forsionHomeDir(), '.market-content', 'installs.json'),
+    addonsOn: pluginAddonsEnabled,
     failAt: () => (app.isPackaged ? 0 : Number(process.env.FORSION_TEST_CONTENT_FAIL_AT) || 0),
     log: (line) => { if (!app.isPackaged) console.log(line) },
   })
