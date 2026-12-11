@@ -47,6 +47,9 @@ jobs:
           New-Item -ItemType Directory -Force $EvidenceDir | Out-Null
           git rev-parse HEAD | Set-Content (Join-Path $EvidenceDir 'source-commit.txt')
           & scripts/lib/dictation-clipboard-capabilities.ps1 $EvidenceDir
+      - name: Exercise delayed and native clipboard formats with synthetic data
+        working-directory: desktop
+        run: node scripts/dictation-clipboard-native.cjs outputs/windows-dictation-clipboard
       - uses: actions/upload-artifact@v7
         if: always()
         with:

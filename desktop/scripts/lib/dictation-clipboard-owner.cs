@@ -1,0 +1,193 @@
+using System;
+using System.Drawing;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+
+public sealed class DictationClipboardOwner : NativeWindow, IDisposable
+{
+    private const uint BitmapFormat = 2;
+    private const uint UnicodeText = 13;
+    private const string Prior = "Synthetic pre-dictation text";
+    private readonly string evidence;
+    private readonly uint custom;
+    private readonly System.Windows.Forms.Timer timer;
+    private int delay;
+    private bool declining;
+
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool OpenClipboard(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool CloseClipboard();
+    [DllImport("user32.dll")] private static extern bool EmptyClipboard();
+    [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr SetClipboardData(uint format, IntPtr data);
+    [DllImport("user32.dll")] private static extern IntPtr GetClipboardData(uint format);
+    [DllImport("user32.dll")] private static extern bool IsClipboardFormatAvailable(uint format);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern uint RegisterClipboardFormat(string name);
+    [DllImport("user32.dll")] private static extern uint GetClipboardSequenceNumber();
+    [DllImport("kernel32.dll")] private static extern IntPtr GlobalAlloc(uint flags, UIntPtr bytes);
+    [DllImport("kernel32.dll")] private static extern IntPtr GlobalLock(IntPtr memory);
+    [DllImport("kernel32.dll")] private static extern bool GlobalUnlock(IntPtr memory);
+    [DllImport("kernel32.dll")] private static extern IntPtr GlobalFree(IntPtr memory);
+    [DllImport("gdi32.dll")] private static extern uint GetObjectType(IntPtr handle);
+    [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr handle);
+
+    public DictationClipboardOwner(string folder)
+    {
+        evidence = folder;
+        custom = RegisterClipboardFormat("Forsion QA native delayed format");
+        if (custom == 0) throw new InvalidOperationException("RegisterClipboardFormat failed.");
+        CreateHandle(new CreateParams { Caption = "Forsion synthetic clipboard provider" });
+        timer = new System.Windows.Forms.Timer { Interval = 35 };
+        timer.Tick += Poll;
+        timer.Start();
+        Receipt("provider.ready", custom.ToString());
+    }
+
+    private void Receipt(string name, string value)
+    {
+        File.WriteAllText(Path.Combine(evidence, name), value, new UTF8Encoding(false));
+    }
+
+    private void Open()
+    {
+        for (int attempt = 0; attempt < 20; attempt++)
+        {
+            if (OpenClipboard(Handle)) return;
+            Thread.Sleep(25);
+        }
+        throw new InvalidOperationException("OpenClipboard failed.");
+    }
+
+    private static bool SetMemory(uint format, byte[] bytes)
+    {
+        var handle = GlobalAlloc(2, (UIntPtr)bytes.Length); // GMEM_MOVEABLE
+        if (handle == IntPtr.Zero) return false;
+        var address = GlobalLock(handle);
+        if (address != IntPtr.Zero)
+        {
+            Marshal.Copy(bytes, 0, address, bytes.Length);
+            GlobalUnlock(handle);
+            if (SetClipboardData(format, handle) != IntPtr.Zero) return true;
+        }
+        GlobalFree(handle);
+        return false;
+    }
+
+    private void Seed(string mode, int waitMs)
+    {
+        declining = mode == "unavailable";
+        delay = waitMs;
+        Open();
+        try
+        {
+            if (!EmptyClipboard()) throw new InvalidOperationException("EmptyClipboard failed.");
+            if (!SetMemory(UnicodeText, Encoding.Unicode.GetBytes(Prior + "\0")))
+                throw new InvalidOperationException("Could not seed baseline Unicode text.");
+            if (mode == "bitmap")
+            {
+                using (var image = new Bitmap(4, 4))
+                {
+                    image.SetPixel(0, 0, Color.Red);
+                    image.SetPixel(3, 3, Color.Lime);
+                    var handle = image.GetHbitmap();
+                    if (SetClipboardData(BitmapFormat, handle) == IntPtr.Zero)
+                    {
+                        DeleteObject(handle);
+                        throw new InvalidOperationException("Failed to seed a native HBITMAP.");
+                    }
+                }
+            }
+            if (mode == "delayed" || declining) SetClipboardData(custom, IntPtr.Zero);
+        }
+        finally { CloseClipboard(); }
+
+        if ((mode == "delayed" || declining) && !IsClipboardFormatAvailable(custom))
+            throw new InvalidOperationException("Windows did not register the delayed format on the clipboard.");
+    }
+
+    private void ReadClipboard()
+    {
+        Open();
+        try
+        {
+            var text = GetClipboardData(UnicodeText);
+            string value = text == IntPtr.Zero ? "" : ReadText(text);
+            var bitmap = GetClipboardData(BitmapFormat);
+            uint type = bitmap == IntPtr.Zero ? 0 : GetObjectType(bitmap);
+            string pixels = "";
+            if (bitmap != IntPtr.Zero && type == 7) // OBJ_BITMAP
+            {
+                using (var copy = Image.FromHbitmap(bitmap))
+                    pixels = copy.GetPixel(0, 0).ToArgb().ToString("X8") + ":" + copy.GetPixel(3, 3).ToArgb().ToString("X8");
+            }
+            Receipt("provider.read", string.Join("|", value, type.ToString(), pixels,
+                IsClipboardFormatAvailable(custom).ToString(), GetClipboardSequenceNumber().ToString()));
+        }
+        finally { CloseClipboard(); }
+    }
+
+    private static string ReadText(IntPtr handle)
+    {
+        var memory = GlobalLock(handle);
+        if (memory == IntPtr.Zero) return "";
+        try { return Marshal.PtrToStringUni(memory); }
+        finally { GlobalUnlock(handle); }
+    }
+
+    private void Poll(object sender, EventArgs args)
+    {
+        string request = Path.Combine(evidence, "provider.request");
+        if (!File.Exists(request)) return;
+        string[] parts = File.ReadAllText(request).Trim().Split(' ');
+        File.Delete(request);
+        try
+        {
+            switch (parts[0])
+            {
+                case "stop":
+                    Application.ExitThread();
+                    return;
+                case "read":
+                    ReadClipboard();
+                    return;
+                case "lock":
+                    Open();
+                    try
+                    {
+                        Receipt("provider.locked", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString());
+                        Thread.Sleep(int.Parse(parts[1]));
+                    }
+                    finally { CloseClipboard(); }
+                    Receipt("provider.released", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString());
+                    return;
+                default:
+                    Seed(parts[0], parts.Length == 2 ? int.Parse(parts[1]) : 0);
+                    Receipt("provider.seed", GetClipboardSequenceNumber().ToString());
+                    return;
+            }
+        }
+        catch (Exception error) { Receipt("provider.error", error.ToString()); }
+    }
+
+    protected override void WndProc(ref Message message)
+    {
+        const int RenderFormat = 0x0305;
+        if (message.Msg != RenderFormat || message.WParam.ToInt64() != custom)
+        {
+            base.WndProc(ref message);
+            return;
+        }
+        Receipt("provider.render", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString());
+        if (delay > 0) Thread.Sleep(delay);
+        bool sent = !declining && SetMemory(custom, new byte[] { 14, 51, 97, 117 });
+        Receipt("provider.rendered", sent.ToString() + ":" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        message.Result = IntPtr.Zero;
+    }
+
+    public void Dispose()
+    {
+        timer.Dispose();
+        DestroyHandle();
+    }
+}

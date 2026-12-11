@@ -1,7 +1,7 @@
 param([Parameter(Mandatory)][string]$Evidence)
 
 $ErrorActionPreference = 'Stop'
-if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_JOB -ne 'native-plugin') {
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_JOB -notin @('native-plugin','native-clipboard')) {
     throw 'Only run on the disposable Windows job.'
 }
 Add-Type -AssemblyName System.Windows.Forms
