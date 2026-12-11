@@ -674,16 +674,45 @@ export const WorkspaceHost: React.FC<{
         const er = edge.getBoundingClientRect()
         host.querySelectorAll<HTMLElement>('.dv-tabs-and-actions-container').forEach((el) => {
           // 标签头自己也盯着:侧栏开合是补间出来的,store 变的那一帧量到的还是旧位置(实测:左栏展开后主区标签头仍带着让位)。
-          if (!watched.has(el)) { watched.add(el); ro.observe(el) }
+          // dockview 判溢出、塞「∨ N」是在它自己的下一帧,标签头尺寸不变,RO 不会响 → 另盯右侧动作区的增删。
+          if (!watched.has(el)) {
+            watched.add(el); ro.observe(el)
+            const actions = el.querySelector('.dv-right-actions-container')
+            if (actions) mo.observe(actions, { childList: true })
+          }
           const r = el.getBoundingClientRect()
           const under = r.width > 0 && r.top < er.bottom && r.bottom > er.top && r.right > er.left && r.left < er.right
           el.classList.toggle('dv-under-edge', under)
+          // 让位只让「被压住的那一截」:浮钮组(Windows 上连着系统按钮)跨在两组上时,左边那组只压了右端一小段,
+          // 按整组宽度让位会把它的标签区挤成 0,唯一的标签被 dockview 收进「∨ 1」下拉(12-08 用户 Windows 截图)。
+          // 最右那组 r.right ≈ er.right + 6,算出来仍是 宽 + 10,与原来一致。border-box 不随 padding 变,不会来回跳。
+          const zoom = el.offsetWidth > 0 ? r.width / el.offsetWidth : 1
+          if (under) el.style.setProperty('--dv-edge-actions-w', `${Math.max(0, (r.right - er.left) / zoom) + 4}px`)
+          else el.style.removeProperty('--dv-edge-actions-w')
           // 浮钮组左边剩下的宽度放不下这条标签头的内容(Windows 上浮钮组还带着系统按钮的让位,窄右栏只剩几十 px)
           // → 标出来,engine.css 末尾让标签落到第二行。内容宽用 scrollWidth(不随让位缩),两边都换成布局 px 比:
           // 放下 / 不放下都不改这两个读数,不会来回跳。
-          const zoom = el.offsetWidth > 0 ? r.width / el.offsetWidth : 1
+          // 左内边距(交通灯 / ribbon 让位)也占这一行;dockview 溢出时塞进右侧动作区的「∨ N」不算内容本身。
+          const dropdown = el.querySelector<HTMLElement>('.dv-tabs-overflow-dropdown-root')
           const need = [...el.children].reduce((w, c) => c.classList.contains('dv-void-container') ? w : w + c.scrollWidth, 0)
-          el.classList.toggle('dv-edge-stacked', under && (er.left - r.left) / zoom < need + 8)
+            + (parseFloat(getComputedStyle(el).paddingLeft) || 0) - (dropdown?.offsetWidth ?? 0)
+          const avail = (er.left - r.left) / zoom
+          let stacked = under && avail < need + 8
+          // 兜底(12-08 Windows 真机 942 宽):预估说放得下,实际一张标签都露不出来(全收进「∨ N」)→ 照样落到第二行。
+          // 落下去后标签区变宽、下拉消失,预估又会说放得下 → 记住出事时的可用宽,宽出 40px 以上才回到一行,免得来回跳。
+          // 只认「一张都露不出来」:多标签组里挤掉几张属于正常溢出,照旧留在一行用下拉。
+          const tabsBox = el.querySelector<HTMLElement>('.dv-tabs-container')
+          const firstTab = tabsBox?.querySelector<HTMLElement>('.dv-tab')
+          const forcedAt = Number(el.dataset.edgeForcedAt)
+          if (under && !stacked) {
+            if (Number.isFinite(forcedAt) && avail < forcedAt + 40) stacked = true
+            else if (!el.classList.contains('dv-edge-stacked') && dropdown && tabsBox && firstTab && tabsBox.clientWidth < firstTab.offsetWidth) {
+              stacked = true
+              el.dataset.edgeForcedAt = String(avail)
+            }
+          }
+          if (!stacked) delete el.dataset.edgeForcedAt
+          el.classList.toggle('dv-edge-stacked', stacked)
           // mac 独立窗 / Space 窗口没有 ribbon,交通灯直接落在左上角那条标签头上 → 同样按几何标出来让位(engine.css 末尾)。
           // 不按「左栏开没开」猜:没有左栏组的 Space(主页)主区标签头就在最左,而 leftVisible 照样是 true。
           // 70×28 = 交通灯占的原生区域,不随界面缩放;getBoundingClientRect 也是缩放后的读数,两边同一把尺。
@@ -693,11 +722,12 @@ export const WorkspaceHost: React.FC<{
     }
     const watched = new WeakSet<Element>() // observe 同一个元素两次会重发首帧回调 → 记着,别重复挂
     const ro = new ResizeObserver(mark)
+    const mo = new MutationObserver(mark)
     mark()
     ro.observe(host)
     ro.observe(edge)
     const off = useWorkspace.subscribe(mark) // 组增删 / 侧栏开合 / 标签变化
-    return () => { cancelAnimationFrame(raf); ro.disconnect(); off() }
+    return () => { cancelAnimationFrame(raf); ro.disconnect(); mo.disconnect(); off() }
   }, [])
   // 小窗钮跟着宿主的 open-mini 命令走:只有桌面注册它(web 无 openMini)→ 引擎不碰 window.tangu。
   const miniCmd = useCommandStore((s) => s.commands.find((c) => c.id === 'open-mini'))
