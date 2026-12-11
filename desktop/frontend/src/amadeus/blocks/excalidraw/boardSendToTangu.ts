@@ -5,10 +5,10 @@
  *  白板一般占着主区,所以走侧栏而不是 quoteInMainChat(那条会在主区开聊天、把白板盖住)。
  *
  *  引用形状(纯函数 boardSelectionQuote,无中英文案,模型与用户读同一份):
- *    [[<库相对路径>]]                       ← 首行锚点,ChatWikiLink 点开即打开白板;也是 board_read 的 path
- *    - <type> <id>: <可见文字>              ← 每个选中元素一行(标签 / 文字 / frame 名,单行、截断);没有字就只写 type id
- *    … +N                                  ← 超过 BOARD_QUOTE_ITEMS 个的余数
- *    region {"x":…,"y":…,"width":…,"height":…} ← 选区外框,形状同 board_read 的 region 参数(元素太多时按区域读)
+ *    [[<库相对路径>]]                        ← 首行锚点,聊天里点开即打开白板(ChatWikiLink 的白板分支);也是 board_read 的 path
+ *    region {"x":…,"y":…,"width":…,"height":…} ← 选区外框,形状同 board_read 的 region 参数(宽高至少 1,那边拒 0)
+ *    - <type> <id>: <可见文字>               ← 前 BOARD_QUOTE_ITEMS 个元素各一行(标签 / 文字 / frame 名,单行、截断);没字只写 type id
+ *    ids ["…","…"]                          ← 其余元素只给 id(形状同 board_read 的 ids),整段不超上限、不截断半个 id
  *  模型据此 `board_read({ path, ids: [...] })` 读全文。 */
 import { readTangu } from '../../plugins/tanguSeam'
 
@@ -32,15 +32,23 @@ const oneLine = (s: string): string => {
 
 export function boardSelectionQuote(boardPath: string, ref: BoardSelectionRef): string {
   if (!boardPath || !ref.elements.length) return ''
-  const lines = [`[[${boardPath}]]`]
+  const { x, y, width, height } = ref.bounds
+  const lines = [`[[${boardPath}]]`, `region ${JSON.stringify({ x, y, width: Math.max(1, width), height: Math.max(1, height) })}`]
   for (const el of ref.elements.slice(0, BOARD_QUOTE_ITEMS)) {
     const text = el.text ? oneLine(el.text) : ''
     lines.push(`- ${el.type} ${el.id}${text ? `: ${text}` : ''}`)
   }
-  if (ref.elements.length > BOARD_QUOTE_ITEMS) lines.push(`… +${ref.elements.length - BOARD_QUOTE_ITEMS}`)
-  const { x, y, width, height } = ref.bounds
-  lines.push(`region ${JSON.stringify({ x, y, width, height })}`)
-  return lines.join('\n').slice(0, QUOTE_MAX)
+  let out = lines.join('\n').slice(0, QUOTE_MAX)
+  const rest: string[] = []
+  let room = QUOTE_MAX - out.length - '\nids []'.length
+  for (const el of ref.elements.slice(BOARD_QUOTE_ITEMS)) {
+    const cost = JSON.stringify(el.id).length + (rest.length ? 1 : 0)
+    if (cost > room) break
+    rest.push(el.id)
+    room -= cost
+  }
+  if (rest.length) out += `\nids ${JSON.stringify(rest)}`
+  return out
 }
 
 /** 交给 Xuan 画布的 prop(JSX 展开)。只读 / 预览 / 没路径 / 宿主不给 askInChat → 空对象 = 不出菜单项。
