@@ -3306,14 +3306,14 @@ try {
     const { validateUIDocument } = await import('../dist/shared/intelligentUi.js');
     const cases = [
       ['checklist', '我下周去东京三天，给我一份行前打包清单，我要能在手机上逐项勾选。', (blocks) => blocks.some(b => b.kind === 'checklist')],
-      ['comparison', '出差用的轻薄本，在 MacBook Air 15 和 ThinkPad X1 Carbon 之间帮我并排对比一下，最后给个建议。', (blocks) => blocks.some(b => b.kind === 'comparison')],
+      ['comparison', '出差用的轻薄本，在 MacBook Air 15 和 ThinkPad X1 Carbon 之间做一张对比卡，并排列出重量、续航、接口和价格，最后给个建议。', (blocks) => blocks.some(b => b.kind === 'comparison')],
       ['calculator', '我想试着改贷款本金、年利率和期数，立即看到月供和总利息。先用本金 20 万、年利率 4%、120 期作为起点。', (blocks, docs) => docs.some(d => d.version === 2)],
       ['picture', '用原生 Intelligent UI 做摄影封面选择：三张图并列、可展开原图，给出构图差异、本地单选控件和图片来源。只使用给定图片：https://cdn.jsdelivr.net/gh/sachinchoolur/lightGallery@9813e97837fddca82e4734bcbf4b77b0cd227772/site/static/images/demo/1-480.jpg 、同目录 4-480.jpg 和 13-480.jpg。来源：https://github.com/sachinchoolur/lightGallery 。必须先实际查看三张图片再比较构图；若无法查看就明确说明，不猜图中主体或拍摄地点。', (blocks, docs) => docs.some(d => d.inputs.some(i => i.kind === 'choice' && i.options.some(o => o.imageId))) && blocks.some(b => b.kind === 'sources')],
       ['diagram', '画一个流程图说明 TCP 三次握手。', null],
     ];
     const rows = [];
     for (const [id, prompt, contract] of cases) {
-      const ev = await run(`live-iuiphone-${id}-${Date.now()}`, prompt, 300_000, { preset: 'chat' }, 'mobile/2.14.7', undefined, undefined, undefined, opts);
+      const ev = await run(`live-iuiphone-${id}-${Date.now()}`, prompt, 300_000, { preset: 'chat', debugSystemPrompt: true }, 'mobile/2.14.7', undefined, undefined, undefined, opts);
       const docs = [], errors = [];
       for (const c of ev.toolArgs.filter(c => c.name === 'intelligent_ui')) {
         try { docs.push(validateUIDocument(JSON.parse(JSON.parse(c.arguments).document), { maxVersion: 2 })); } catch (e) { errors.push(String(e.message)); }
@@ -3325,7 +3325,8 @@ try {
       const nativeOffered = toolsOffered.includes('intelligent_ui');
       const success = ev.toolResults.some(r => r.name === 'intelligent_ui' && !r.isError && !/^Error:/i.test(r.result || ''));
       const unknownTool = ev.toolResults.some(r => /unknown tool|not available|not found/i.test(r.result || '') && r.isError);
-      const shapeOk = contract ? success && contract(blocks, docs) : !unknownTool;
+      // 流程图那句:手机画不了,也不该拿原生块假装一张(清单 / 对比冒充流程图),应当是 Markdown + 一句如实说明
+      const shapeOk = contract ? success && contract(blocks, docs) : !unknownTool && !ev.toolCalls.includes('intelligent_ui');
       const ok = !ev.error && ev.done && nativeOffered && !htmlOffered && htmlCalls === 0 && shapeOk;
       rows.push({ id, prompt, ok, nativeOffered, htmlOffered, htmlCalls, success, shapeOk, kinds: [...new Set(blocks.map(b => b.kind))], versions: docs.map(d => d.version), errors, content: ev.content, toolCalls: ev.toolCalls, toolsOffered, toolArgs: ev.toolArgs.filter(c => c.name === 'intelligent_ui'), error: ev.error });
     }

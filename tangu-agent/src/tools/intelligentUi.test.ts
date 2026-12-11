@@ -167,6 +167,7 @@ describe('native documents on the phone app (#1085)', () => {
     expect(drawn.kind).toBe('explicit') // 商店卡之后的重画守卫仍认它是「点名要图」
     expect(drawn.section).toContain('not available on this device')
     expect(drawn.section).not.toMatch(/do not substitute/i)
+    expect(drawn.section).toContain('do not imitate it with native blocks') // live 12-11:不说这句时模型拿 comparison 冒充了流程图
     // 「条件变化」那条要的是图:手机上不发,落到通用判断
     expect(sketchTurnSignalFor('把透镜逐渐移动到焦点以内，像会怎么变化？', 'auto', true, false, false)?.section).not.toContain('Changing conditions')
     // 两种卡都没有:不发任何信号

@@ -15,14 +15,14 @@ describe('sketchReadableText', () => {
     const text = sketchReadableText([
       json('fs-chart', { title: 'Sales', unit: 'k', data: [{ label: 'Q1', value: 12 }, { label: 'Q2', value: 15.5 }], caption: 'Source: report' }, ' type="bar"'),
       json('fs-compare', { options: [{ label: 'A', summary: 'Light', points: ['1.2 kg', 'Cheap'] }] }),
-      json('fs-flow', { steps: [{ label: 'Draft', detail: 'Write it' }] }),
+      json('fs-flow', { steps: [{ label: 'Draft', detail: 'Write it' }, { label: 'Check budget', branches: [{ label: 'Over limit', detail: 'Stop service' }, { label: 'Within limit' }] }] }),
       json('fs-choice', { question: 'Which one?', options: [{ label: 'Red' }, { label: 'Blue' }] }),
       json('fs-checklist', { items: [{ label: 'Book hotel', detail: 'Near station' }] }),
     ].join(''))
     expect(text.split('\n')).toEqual([
       'Sales', '• Q1: 12 k', '• Q2: 15.5 k', 'Source: report',
       '• A — Light — 1.2 kg — Cheap',
-      '• Draft — Write it',
+      '• Draft — Write it', '• Check budget', '↳ Over limit — Stop service', '↳ Within limit',
       'Which one?', '• Red', '• Blue',
       '• Book hotel — Near station',
     ])
@@ -34,6 +34,12 @@ describe('sketchReadableText', () => {
     expect(text).toBe('Result: 42\nRate')
     expect((globalThis as any).__sketchRan).toBe(false)
     expect(document.body.innerHTML).toBe('')
+  })
+
+  it('drops meta, link and base before parsing, so nothing in the card can touch the host page policy', () => {
+    const before = document.head.innerHTML
+    expect(sketchReadableText('<meta name="referrer" content="unsafe-url"><link rel="stylesheet" href="https://example.com/a.css"><base href="https://evil.example/"><p>Kept</p>')).toBe('Kept')
+    expect(document.head.innerHTML).toBe(before)
   })
 
   it('caps long cards and returns nothing for empty or unreadable input', () => {

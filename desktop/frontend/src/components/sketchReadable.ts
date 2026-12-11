@@ -31,6 +31,11 @@ function figureLines(data: Record<string, unknown>): string[] {
       const points = Array.isArray(item.points) ? item.points.slice(0, MAX_ITEMS).map(str) : []
       const parts = [head, str(item.summary), str(item.detail), ...points].filter(Boolean)
       if (parts.length) out.push(`• ${parts.join(' — ')}`)
+      // 流程图的分支(超限 → 停服 / 未超 → 继续):挂在所属步骤下面,一条一行
+      if (Array.isArray(item.branches)) for (const b of item.branches.slice(0, MAX_ITEMS)) {
+        const branch = b && typeof b === 'object' ? [str((b as Record<string, unknown>).label), str((b as Record<string, unknown>).detail)].filter(Boolean).join(' — ') : str(b)
+        if (branch) out.push(`↳ ${branch}`)
+      }
     }
   }
   if (str(data.caption)) out.push(str(data.caption))
@@ -49,7 +54,10 @@ function figureData(el: Element): Record<string, unknown> | undefined {
 export function sketchReadableText(html: string, max = 4000): string {
   if (!html || typeof DOMParser === 'undefined') return ''
   let doc: Document
-  try { doc = new DOMParser().parseFromString(html, 'text/html') } catch { return '' }
+  // 解析前先去掉 meta / link / base:它们不带可读文字,而部分 Chromium 版本解析惰性文档里的 <meta name="referrer"> 时
+  // 会改到宿主页面的 referrer 策略(Codex 12-11 评审);手机 WebView 版本参差,不赌惰性实现。
+  const source = html.replace(/<(?:meta|link|base)\b[^>]*>/gi, '')
+  try { doc = new DOMParser().parseFromString(source, 'text/html') } catch { return '' }
   const body = doc.body
   if (!body) return ''
   // 内置部件先换成它们数据的文字(JSON 在 script 里,下一步会被丢掉)

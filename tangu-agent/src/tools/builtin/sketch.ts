@@ -287,7 +287,7 @@ Use intelligent_ui for useful native interactions. Otherwise answer with no view
 const COMPUTED_SHAPES = 'When interaction is useful, version 2 supports local calculators, flashcards and quizzes. A request to teach or explain step by step alone does not ask for a quiz or stepper.';
 const SHAPE_NOTE_COMPUTED = SHAPE_NOTE + '\n' + COMPUTED_SHAPES;
 /** 手机 App 上点名要图:能用原生组件表达的才出卡,画图类如实说这台设备画不了,不逼模型拿清单凑一张流程图。 */
-const NATIVE_ONLY_EXPLICIT = 'The user asked for a visual. This client renders native `intelligent_ui` documents (checklists, comparisons, choices, picture cards, sources and calculators), not drawn charts or diagrams. If one of those components fits the request, call `intelligent_ui` before finishing. Otherwise answer in Markdown, using a table or list where it helps, and say in one short sentence that drawn charts and diagrams are not available on this device.';
+const NATIVE_ONLY_EXPLICIT = 'The user asked for a visual. This client renders only native `intelligent_ui` documents (checklists, comparisons of options, choices, picture cards, sources and calculators); it cannot draw charts, flowcharts or diagrams. If what they asked for is one of those native views, call `intelligent_ui` before finishing. For a chart, flowchart or diagram, do not imitate it with native blocks: answer in Markdown (numbered steps, a list or a table) and say in one short sentence that drawn charts and diagrams are not available on this device.';
 
 const SKETCH_DEFINITION: Tool = {
   type: 'function',
