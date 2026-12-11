@@ -111,7 +111,7 @@ describe('readContentPackage: the whole-package check, done again here', () => {
     expect(await verdictOf(await contentZip({ 'content/a:b.md': 'x', 'content/q?.md': 'x', 'content/trail /x.md': 'x' }))).toEqual(['content/a:b.md:path', 'content/q?.md:path', 'content/trail /x.md:path'])
     expect(((await verdictOf(await contentZip({ [`content/${'a'.repeat(200)}.md`]: 'x', 'content/1/2/3/4/5/6/7/8.md': 'x' }))) as string[]).map((x) => x.split(':').pop())).toEqual(['path', 'path'])
     // 穿越:JSZip 读出来的名字已经被洗过,原名(unsafeOriginalName)带 ..,照原名拒
-    expect(await verdictOf(await contentZip({ '../evil.md': 'x' }))).toEqual(['../evil.md:path'])
+    expect(await verdictOf(await contentZip({ '../evil.md': 'x' }))).toContain('../evil.md:path') // JSZip 另建的上级目录条目也被拒
     expect(await verdictOf(await contentZip({ 'content/Deck.md': 'x', 'content/deck.md': 'y' }))).toEqual(['content/deck.md:duplicate'])
     expect(await verdictOf(await contentZip({ 'content/caf\u00e9.md': 'x', 'content/cafe\u0301.md': 'y' }))).toEqual(['content/caf\u00e9.md:duplicate']) // NFC 与 NFD
     expect(await verdictOf(await contentZip({ 'content/link.md': '/etc/passwd' }, {}, { links: ['content/link.md'] }))).toEqual(['content/link.md:link'])
@@ -125,12 +125,22 @@ describe('readContentPackage: the whole-package check, done again here', () => {
     expect(await verdictOf(storedZip([['manifest.json', JSON.stringify(MANIFEST)], ['content/deck.json', Buffer.alloc(64)], ['content/deck.json', '{}']], 2))).toBe('unverified')
   })
 
-  it('stricter than the server: folders that differ only in case, and a file named like a folder, are duplicates', async () => {
-    expect(await verdictOf(await contentZip({ 'content/Deck/a.md': 'a', 'content/deck/b.md': 'b' }))).toEqual(['content/deck/b.md:duplicate'])
-    // 只差 NFC 的两种写法:这里一律写成 NFC,落盘就是同一个文件夹(各台一样),不算歧义
-    const nfc = await read(await contentZip({ 'content/caf\u00e9/a.md': 'a', 'content/cafe\u0301/b.md': 'b' }))
-    expect(nfc.ok && nfc.files.map((f) => f.rel).filter((r) => r.startsWith('caf'))).toEqual(['caf\u00e9/a.md', 'caf\u00e9/b.md'])
-    expect(await verdictOf(await contentZip({ 'content/x/LICENSE': 'a', 'content/x/license/b.md': 'b' }))).toEqual(['content/x/license/b.md:duplicate'])
+  it('stricter than the server: folders spelled two ways (case, or Unicode composition), and a file named like a folder, are duplicates', async () => {
+    // (JSZip 写文件时顺手建了目录条目:目录条目那条也算重名)
+    expect(await verdictOf(await contentZip({ 'content/Deck/a.md': 'a', 'content/deck/b.md': 'b' }))).toEqual(['content/deck/:duplicate', 'content/deck/b.md:duplicate'])
+    // 只差 Unicode 组合方式的两种写法:拷出来是一个文件夹还是两个看落到哪个文件系统 = 歧义,拒
+    expect(await verdictOf(await contentZip({ 'content/caf\u00e9/a.md': 'a', 'content/cafe\u0301/b.md': 'b' }))).toEqual(['content/cafe\u0301/:duplicate', 'content/caf\u00e9/b.md:duplicate'])
+    // 显式的目录条目也进撞名表:`a.md` 文件和 `a.md/` 目录同时在;目录条目和文件的目录写法不同
+    const z = new JSZip()
+    z.file('manifest.json', JSON.stringify(MANIFEST)); z.file('content/ok.md', 'ok'); z.file('content/a.md', 'x'); z.folder('content/a.md')
+    expect(await verdictOf(await z.generateAsync({ type: 'nodebuffer' }))).toEqual(['content/a.md:duplicate'])
+    const y = new JSZip()
+    y.file('manifest.json', JSON.stringify(MANIFEST)); y.file('content/ok.md', 'ok'); y.folder('content/cafe\u0301'); y.file('content/caf\u00e9/a.md', 'x')
+    expect(await verdictOf(await y.generateAsync({ type: 'nodebuffer' }))).toEqual(['content/caf\u00e9/:duplicate', 'content/caf\u00e9/a.md:duplicate'])
+    // 目录条目的原名带 `..` / 从根开始:JSZip 的键洗过,照原名拒
+    expect(await verdictOf(storedZip([['manifest.json', JSON.stringify(MANIFEST)], ['content/a.md', 'a'], ['content/d/../', '']]))).toEqual(['content/d/../:path'])
+    expect(await verdictOf(storedZip([['manifest.json', JSON.stringify(MANIFEST)], ['content/a.md', 'a'], ['/', '']]))).not.toBe('ok')
+    expect(await verdictOf(await contentZip({ 'content/x/LICENSE': 'a', 'content/x/license/b.md': 'b' }))).toEqual(['content/x/LICENSE:duplicate']) // 目录条目先进撞名表:被拒的是那个文件
     expect(await verdictOf(await contentZip({ 'content/notice/b.md': 'b', 'content/NOTICE': 'a' }))).toEqual(['content/NOTICE:duplicate'])
     // 同一个文件夹写法一样:不算
     expect(await verdictOf(await contentZip({ 'content/Deck/a.md': 'a', 'content/Deck/b.md': 'b' }))).toBe('ok')
@@ -314,5 +324,12 @@ describe('targetProblems: what would break once the files are in this vault', ()
     expect(C.targetProblems([rel], { vaultRoot: '/Users/someone/Vault', folder: 'Plugins/market-0b7c1f9e-4d2a-4c3b-9e8f-1a2b3c4d5e6f', platform: 'darwin' })).toEqual([])
     expect(C.targetProblems(['a.md'], { vaultRoot: `/${'v'.repeat(1020)}`, folder: 'P', platform: 'linux' })).toEqual([{ path: 'a.md', reason: 'too_long_here' }])
     expect(C.targetProblems([`${'語'.repeat(90)}.md`], { vaultRoot: '/v', folder: 'P', platform: 'darwin' })).toEqual([{ path: `${'語'.repeat(90)}.md`, reason: 'too_long_here' }])
+  })
+  it('the destination folder itself: a reserved segment is refused; the staging folder (longer leaf) counts for length', () => {
+    expect(C.targetProblems(['a.md'], { vaultRoot: '/v', folder: 'CON', platform: 'darwin' })).toEqual([{ path: 'CON', reason: 'reserved' }])
+    expect(C.targetProblems(['a.md'], { vaultRoot: '/v', folder: 'Notes/aux.txt/x', platform: 'linux' })).toEqual([{ path: 'Notes/aux.txt/x', reason: 'reserved' }])
+    const folder = `P/${'f'.repeat(230)}`
+    expect(C.targetProblems(['a.md'], { vaultRoot: '/v', folder, platform: 'darwin' })).toEqual([])
+    expect(C.targetProblems(['a.md'], { vaultRoot: '/v', folder, platform: 'darwin', leafExtra: 40 })).toEqual([{ path: 'a.md', reason: 'too_long_here' }])
   })
 })

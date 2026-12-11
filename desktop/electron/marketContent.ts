@@ -4,8 +4,9 @@
  *    目标已经在了绝不覆盖(拒),每个文件也是「只建新的」(wx)。
  *    暂存目录的名字两头都躲开:点开头(宿主的文件树、插件的 listFiles 不列),`.tmp-<数>-<数>-<数>` 结尾(Extend 智库同步的
  *    isIgnoredName 认这个尾巴,半截的包不会被同步上传)。
- *  - 退掉:按装的时候记下的每个文件的摘要比,没改过的进这个智库的回收站(可恢复,不硬删),改过的、读不出的留下;
- *    没有安装记录 = 一个文件都不动。
+ *  - 退掉:按装的时候记下的每个文件的摘要比,没改过的一个个进这个智库的回收站(可恢复,不硬删;核对和挪走在同一把路径写锁里),
+ *    改过的、读不出的、路上有链接的留下;没有安装记录 = 一个文件都不动。不整文件夹挪(核完到挪之间放进来的文件不会被一起带走)。
+ *  - 记录先写(放之前,预写),改名失败再撤;同一个文件夹(或它里面)的旧记录在放的时候作废:那里刚才还是空的,旧记录说的早不在了。
  * 安装记录在本机(不进智库、不跟同步走):`<Forsion home>/.market-content/installs.json`,按「智库(realpath)+ 商店条目」记
  * 哪个文件夹、哪一版、装时每个文件的 sha256 与大小;另记「这一版不再提示」。记录读不出 = 不知道:不写回、不删任何文件。
  * 纯 fs + 注入的回收站,不 import electron,便于单测。
@@ -38,12 +39,24 @@ export const SYNC_IGNORED_TMP = /\.tmp-\d+-\d+-\d+$/
 const STAGING_EXTRA = '.'.length + '.tmp-'.length + 10 + 1 + 13 + 1 + 9
 
 const sha256 = (b: Buffer): string => createHash('sha256').update(b).digest('hex')
+/** 记录里的相对路径:没有空段、`.`、`..`、反斜杠、绝对路径、NUL。 */
+const safeRel = (p: unknown): boolean => typeof p === 'string' && !!p && !p.includes('\\') && !p.includes('\0') && !p.startsWith('/') && !/^[A-Za-z]:/.test(p)
+  && p.split('/').every((x) => x && x !== '.' && x !== '..')
 const isRecord = (x: unknown): x is ContentRecord => {
   const r = x as ContentRecord
-  return !!r && typeof r === 'object' && typeof r.vault === 'string' && typeof r.itemId === 'string' && typeof r.folder === 'string'
+  return !!r && typeof r === 'object' && typeof r.vault === 'string' && typeof r.itemId === 'string' && typeof r.folder === 'string' && safeFolder(r.folder) === r.folder
     && (r.version === null || typeof r.version === 'string') && typeof r.installedAt === 'number' && Array.isArray(r.files)
-    && r.files.every((f) => f && typeof f.path === 'string' && typeof f.sha256 === 'string' && typeof f.bytes === 'number')
+    && r.files.every((f) => f && safeRel(f.path) && typeof f.sha256 === 'string' && /^[0-9a-f]{64}$/.test(f.sha256) && Number.isSafeInteger(f.bytes) && f.bytes >= 0)
 }
+/** 记录里说的是这个智库、这个条目,但别的说不清:这个条目在这个智库里当「不知道」(不放、不删)。 */
+const claimsItem = (x: unknown, vault: string): string | null => {
+  const r = x as { vault?: unknown; itemId?: unknown }
+  return !!r && typeof r === 'object' && r.vault === vault && typeof r.itemId === 'string' && !isRecord(x) ? r.itemId : null
+}
+/** 记录与记录同一份:智库、条目、文件夹、装的时刻都一样。 */
+export const sameRecord = (x: unknown, r: ContentRecord): boolean => { const y = x as ContentRecord; return !!y && y.vault === r.vault && y.itemId === r.itemId && y.folder === r.folder && y.installedAt === r.installedAt }
+/** `folder` 就是 `target`,或在它里面。 */
+export const folderWithin = (folder: string, target: string): boolean => folder === target || folder.startsWith(`${target}/`)
 const isDismissed = (x: unknown): x is { vault: string; itemId: string; version: string } => {
   const d = x as { vault?: unknown; itemId?: unknown; version?: unknown }
   return !!d && typeof d.vault === 'string' && typeof d.itemId === 'string' && typeof d.version === 'string'
@@ -59,7 +72,7 @@ export function safeFolder(raw: unknown): string | null {
 }
 
 export class ContentError extends Error {
-  constructor(readonly code: 'no-vault' | 'bad-folder' | 'exists' | 'outside' | 'invalid' | 'ledger-unreadable' | 'unreadable', readonly problems: ContentProblem[] = []) { super(`content: ${code}`) }
+  constructor(readonly code: 'no-vault' | 'bad-folder' | 'exists' | 'outside' | 'invalid' | 'ledger-unreadable' | 'unreadable' | 'vault-changed', readonly problems: ContentProblem[] = []) { super(`content: ${code}`) }
 }
 
 /** 本机的安装记录(一个文件,串行读改写)。读不出(不是「不存在」)= 不知道:读的人当不知道,写的人不写。 */
@@ -77,13 +90,14 @@ export function createContentLedger(file: string) {
     } catch { return { ok: false } }
   }
   return {
-    /** 这个智库里这些条目的记录;null = 记录读不出(不知道)。 */
-    async read(vault: string): Promise<{ records: ContentRecord[]; dismissed: Array<{ itemId: string; version: string }> } | null> {
+    /** 这个智库里的记录;null = 记录读不出(不知道)。`unclear` = 这个智库里记录坏了的条目(当不知道)。 */
+    async read(vault: string): Promise<{ records: ContentRecord[]; dismissed: Array<{ itemId: string; version: string }>; unclear: Set<string> } | null> {
       const r = await load()
       if (!r.ok) return null
       return {
         records: r.data.records.filter(isRecord).filter((x) => x.vault === vault),
         dismissed: r.data.dismissed.filter(isDismissed).filter((x) => x.vault === vault).map(({ itemId, version }) => ({ itemId, version })),
+        unclear: new Set(r.data.records.map((x) => claimsItem(x, vault)).filter((x): x is string => !!x)),
       }
     },
     /** 读改写一次(串行)。读不出就抛,绝不拿空的写回去;认不出的条目原样留着。 */
@@ -128,11 +142,9 @@ export async function folderState(root: string, folder: string): Promise<'presen
   try { await fs.lstat(path.join(root, ...folder.split('/'))); return 'present' } catch (e) { return (e as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'absent' : 'unknown' }
 }
 
-/** 拷之前另判(Windows 保留名、路径长度,含暂存目录比目标长出来的那一截)。 */
+/** 拷之前另判(Windows 保留名:文件和目标文件夹的每一段;路径长度,含暂存目录比目标长出来的那一截)。 */
 export function placeProblems(root: string, folder: string, rels: readonly string[], platform: NodeJS.Platform = process.platform): ContentProblem[] {
-  const segs = folder.split('/')
-  const longest = [...segs.slice(0, -1), `${segs[segs.length - 1]}${'x'.repeat(STAGING_EXTRA)}`].join('/')
-  return targetProblems(rels, { vaultRoot: root, folder: longest, platform })
+  return targetProblems(rels, { vaultRoot: root, folder, platform, leafExtra: STAGING_EXTRA })
 }
 
 export interface PlaceIo {
@@ -140,6 +152,10 @@ export interface PlaceIo {
   beforeWrite?: (i: number) => void
   /** 暂存目录建好后告诉调用方它叫什么(台架核名字)。 */
   onStaging?: (dir: string) => void
+  /** 改名之前:先把安装记录写下(预写)。抛错 = 不放。 */
+  commit?: () => Promise<void>
+  /** 记录已写、改名失败:把记录撤掉。 */
+  rollback?: () => Promise<void>
 }
 
 /**
@@ -153,11 +169,17 @@ export async function placeContent(root: string, folder: string, files: readonly
   const before = await folderState(root, folder)
   if (before !== 'absent') throw new ContentError(before === 'present' ? 'exists' : 'unreadable')
   const parent = path.dirname(target)
-  await fs.mkdir(parent, { recursive: true })
-  if (!inside(root, await fs.realpath(parent))) throw new ContentError('outside')
+  // 这次新建的上级目录(`Plugins/` 之类):失败时只收这几层,而且只收空的
+  const firstMade = await fs.mkdir(parent, { recursive: true })
+  const undoParents = async (): Promise<void> => {
+    if (!firstMade) return
+    for (let d = parent; inside(firstMade, d); d = path.dirname(d)) { if (await fs.rmdir(d).then(() => false, () => true)) break }
+  }
+  if (!inside(root, await fs.realpath(parent).catch(() => ''))) { await undoParents(); throw new ContentError('outside') }
   const staging = path.join(parent, stagingName(target))
-  await fs.mkdir(staging)
+  try { await fs.mkdir(staging) } catch (e) { await undoParents(); throw e }
   io.onStaging?.(staging)
+  let committed = false
   try {
     for (const [i, f] of files.entries()) {
       io.beforeWrite?.(i)
@@ -168,10 +190,14 @@ export async function placeContent(root: string, folder: string, files: readonly
     }
     // 改名前再看一眼:这段时间里有人(同步、用户)建了同名的文件夹,就不放
     if ((await folderState(root, folder)) !== 'absent') throw new ContentError('exists')
+    await io.commit?.()
+    committed = true
     await renameAtomic(staging, target)
     return files.length
   } catch (e) {
+    if (committed) await io.rollback?.().catch(() => {})
     await fs.rm(staging, { recursive: true, force: true }).catch(() => {})
+    await undoParents()
     throw e
   }
 }
@@ -190,13 +216,16 @@ export interface RemovalPlan {
   extra: number
 }
 
-/** 退之前看一眼:按记录逐个核摘要。只读。 */
+/** 退之前看一眼:按记录逐个核摘要。只读。`root` 必须是 realpath。路上有链接(文件夹本身、它里面哪一层、文件)= 读不出,留下。 */
 export async function planRemoval(root: string, record: ContentRecord): Promise<RemovalPlan> {
   const plan: RemovalPlan = { folder: record.folder, unchanged: [], modified: [], missing: [], unknown: [], extra: 0 }
   const base = path.join(root, ...record.folder.split('/'))
-  const known = new Set<string>()
+  const known = new Set<string>(record.files.map((f) => f.path))
+  // 文件夹走到的地方必须就是它自己(哪一层被换成链接 = 不跟着去别处挪东西)
+  const real = await fs.realpath(base).catch((e: NodeJS.ErrnoException) => (e?.code === 'ENOENT' ? 'gone' as const : null))
+  if (real === 'gone') { plan.missing.push(...known); return plan }
+  if (real !== base) { plan.unknown.push(...known); plan.extra = -1; return plan }
   for (const f of record.files) {
-    known.add(f.path)
     const abs = path.join(base, ...f.path.split('/'))
     if (!inside(base, abs) || abs === base) { plan.unknown.push(f.path); continue }
     let st
@@ -205,6 +234,7 @@ export async function planRemoval(root: string, record: ContentRecord): Promise<
       continue
     }
     if (!st.isFile()) { plan.modified.push(f.path); continue }
+    if ((await fs.realpath(abs).catch(() => null)) !== abs) { plan.unknown.push(f.path); continue }
     try { (sha256(await fs.readFile(abs)) === f.sha256 ? plan.unchanged : plan.modified).push(f.path) } catch { plan.unknown.push(f.path) }
   }
   // 装的时候没有的(用户自己放进去的、原插件写的):数一数,有就不整文件夹挪走
@@ -221,24 +251,29 @@ export async function planRemoval(root: string, record: ContentRecord): Promise<
   return plan
 }
 
+/** 有条件地进回收站:每个文件还是这个摘要才挪(核对和挪走由实现放在同一把路径写锁里);回每个挪没挪。 */
+export type TrashIfSame = (items: Array<{ rel: string; sha256: string }>) => Promise<boolean[]>
+
 /**
- * 退掉一份:动手前再核一遍(确认框之后文件可能又变了),没改过的进回收站。整个文件夹都是装时那样(没改、没少、没多)=
- * 整个文件夹一条进回收站;否则一个个挪,挪完把变空的文件夹收掉(只删空的)。`trash` = 智库回收站(相对智库根的路径)。
+ * 退掉一份:动手前再核一遍(确认框之后文件可能又变了),没改过的一个个进回收站(挪的那一刻再核一次),挪完把装的时候
+ * 建的、现在空了的文件夹收掉(只 rmdir,不空就留着)。`trash` = 智库回收站。
  */
-export async function removeContent(root: string, record: ContentRecord, trash: (rel: string) => Promise<void>): Promise<{ trashed: number; kept: number; missing: number }> {
+export async function removeContent(root: string, record: ContentRecord, trash: TrashIfSame): Promise<{ trashed: number; kept: number; missing: number }> {
   const plan = await planRemoval(root, record)
-  const kept = plan.modified.length + plan.unknown.length
-  if (!kept && !plan.missing.length && plan.extra === 0 && plan.unchanged.length) {
-    await trash(record.folder)
-    return { trashed: plan.unchanged.length, kept: 0, missing: 0 }
-  }
-  for (const p of plan.unchanged) await trash(`${record.folder}/${p}`)
-  // 变空的文件夹收掉:从最深的往上,只 rmdir(不空就留着)
+  const want = new Map(record.files.map((f) => [f.path, f.sha256]))
+  const moved = plan.unchanged.length ? await trash(plan.unchanged.map((p) => ({ rel: `${record.folder}/${p}`, sha256: want.get(p)! }))) : []
+  const trashed = moved.filter(Boolean).length
+  const kept = plan.modified.length + plan.unknown.length + (plan.unchanged.length - trashed)
+  // 装的时候建的文件夹(记录里文件的各层,加上文件夹本身),从最深的往上;链接不碰(rmdir 不跟链接)
   const dirs = new Set<string>()
-  for (const p of plan.unchanged) { const segs = p.split('/'); for (let i = segs.length - 1; i > 0; i--) dirs.add(segs.slice(0, i).join('/')) }
-  for (const d of [...dirs].sort((a, b) => b.split('/').length - a.split('/').length)) await fs.rmdir(path.join(root, ...record.folder.split('/'), ...d.split('/'))).catch(() => {})
-  await fs.rmdir(path.join(root, ...record.folder.split('/'))).catch(() => {})
-  return { trashed: plan.unchanged.length, kept, missing: plan.missing.length }
+  for (const p of record.files.map((f) => f.path)) { const segs = p.split('/'); for (let i = segs.length - 1; i > 0; i--) dirs.add(segs.slice(0, i).join('/')) }
+  const base = path.join(root, ...record.folder.split('/'))
+  const rmdirOwn = async (abs: string): Promise<void> => { if ((await fs.realpath(abs).catch(() => null)) === abs) await fs.rmdir(abs).catch(() => {}) }
+  if (plan.extra !== -1) {
+    for (const d of [...dirs].sort((a, b) => b.split('/').length - a.split('/').length)) await rmdirOwn(path.join(base, ...d.split('/')))
+    await rmdirOwn(base)
+  }
+  return { trashed, kept, missing: plan.missing.length }
 }
 
 /** 另存新版的文件夹:`<原文件夹> (v<版本>)`,占了就再加序号。版本号不像版本号时用日期。 */

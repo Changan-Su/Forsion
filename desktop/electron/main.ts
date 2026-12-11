@@ -3728,9 +3728,9 @@ async function installedPluginIds(type: 'plugin' | 'amadeus-plugin'): Promise<Ar
   return out
 }
 
-/** 服务端对一个商店条目(这一版)的拓展种类(内容拓展 C7:内容拓展永远不走插件安装)。读不出 = null。 */
-async function marketItemKind(id: string, version?: string): Promise<{ kind: string | null } | null> {
-  const r = await desktopServiceFetch(`${await marketBase()}/api/market/items/${encodeURIComponent(id)}${version ? `?version=${encodeURIComponent(version)}` : ''}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(15_000) }).catch(() => null)
+/** 服务端对一个商店条目的拓展种类(按现在那一版问;内容拓展 C7:内容拓展的哪一版都不走插件安装)。读不出 = null。 */
+async function marketItemKind(id: string): Promise<{ kind: string | null } | null> {
+  const r = await desktopServiceFetch(`${await marketBase()}/api/market/items/${encodeURIComponent(id)}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(15_000) }).catch(() => null)
   if (!r?.ok) return null
   const j = await r.json().catch(() => null) as { addon?: { kind?: unknown } | null } | null
   return j && typeof j === 'object' ? { kind: typeof j.addon?.kind === 'string' ? j.addon.kind : null } : null
@@ -5869,7 +5869,7 @@ app.whenReady().then(async () => {
       if (incoming && (await installedPluginIds(effType)).some((x) => x.id === incoming && x.slug !== info.installSlug)) throw new Error('install: plugin id taken')
     }
     // 服务端标成内容的条目绝不当代码装(内容拓展 C7,不管包里的清单怎么写);种类读不出也不装
-    if (effType === 'amadeus-plugin' && !isSourceCardId(id)) await assertNotContentAddon(buf, id, version, marketItemKind)
+    if (effType === 'amadeus-plugin' && !isSourceCardId(id)) await assertNotContentAddon(buf, id, marketItemKind)
     if (effType === 'amadeus-plugin') await assertAddonInstallTarget(buf, dest) // 插件拓展:不把装着的普通插件原地改成拓展(marketInstall.ts)
     // 解压是原地覆盖:先把装着的那一版留进版本库(.plugin-versions),之后能一键回退。
     if (effType === 'plugin' || effType === 'amadeus-plugin') await marketPluginUpdater.keepBeforeInstall(effType, info.installSlug, info.version)
@@ -5928,11 +5928,12 @@ app.whenReady().then(async () => {
     isTrusted: isTrustedSender,
     vaultRoot: () => amadeusVaultFace?.root() ?? null,
     onlineVault: () => !!currentOnlineOpened(),
-    trash: async (rel, root) => {
+    trash: async (items, root) => {
       const face = amadeusVaultFace
       const now = face?.root()
       if (!face || !now || realpathSync(now) !== root) throw new Error('The active vault changed')
-      await face.call(AMADEUS_IPC.trashEntry, [rel], 'host:market-content')
+      const moved = await face.call(AMADEUS_IPC.trashIfSame, [items], 'host:market-content')
+      return Array.isArray(moved) ? items.map((_, i) => moved[i] === true) : items.map(() => false)
     },
     kind: marketItemKind,
     download: (itemId, report, version) => downloadMarketPackage(itemId, report, version),

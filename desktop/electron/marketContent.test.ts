@@ -11,7 +11,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ContentFile } from './addonContent'
-import { ContentError, SYNC_IGNORED_TMP, copyFolderFor, createContentLedger, folderState, placeContent, planRemoval, recordFiles, removeContent, safeFolder, stagingName, type ContentRecord } from './marketContent'
+import { ContentError, SYNC_IGNORED_TMP, copyFolderFor, createContentLedger, folderState, placeContent, planRemoval, recordFiles, removeContent, safeFolder, stagingName, type ContentRecord, type TrashIfSame } from './marketContent'
 
 const file = (rel: string, text: string): ContentFile => { const bytes = Buffer.from(text); return { rel, bytes, sha256: createHash('sha256').update(bytes).digest('hex') } }
 const FILES = [file('a.deck.md', 'deck a'), file('N3/b.deck.md', 'deck b'), file('N3/audio/c.mp3', 'mp3')]
@@ -93,16 +93,33 @@ describe('placeContent: all or nothing', () => {
 
 describe('removal: only what is unchanged, only with a record', () => {
   const recordOf = (): ContentRecord => ({ vault: root, itemId: 'x', folder: FOLDER, version: '1.0.0', installedAt: 1, files: recordFiles(FILES) })
-  const trashLog = (): { calls: string[]; trash: (rel: string) => Promise<void> } => {
+  // 同宿主那条(vaultHandlers 的 trash:putIfSame):挪的那一刻再核一次摘要
+  const trashLog = (onCall?: () => void): { calls: string[]; trash: TrashIfSame } => {
     const calls: string[] = []
-    return { calls, trash: async (rel: string) => { calls.push(rel); rmSync(join(root, ...rel.split('/')), { recursive: true }) } }
+    return {
+      calls,
+      trash: async (items) => { onCall?.(); return items.map(({ rel, sha256 }) => {
+        const abs = join(root, ...rel.split('/'))
+        if (!existsSync(abs) || createHash('sha256').update(readFileSync(abs)).digest('hex') !== sha256) return false
+        calls.push(rel); rmSync(abs); return true
+      }) },
+    }
   }
 
-  it('untouched → the whole folder in one trash entry', async () => {
+  it('untouched → every file into the trash (file by file: a file put in after the check is never swept along); the folders it made go', async () => {
     await placeContent(root, FOLDER, FILES)
     const t = trashLog()
     expect(await removeContent(root, recordOf(), t.trash)).toEqual({ trashed: 3, kept: 0, missing: 0 })
-    expect(t.calls).toEqual([FOLDER])
+    expect(t.calls.sort()).toEqual([`${FOLDER}/N3/audio/c.mp3`, `${FOLDER}/N3/b.deck.md`, `${FOLDER}/a.deck.md`])
+    expect(tree()).toEqual(['Plugins/'])
+  })
+
+  it('changed between the check and the move (an edit, a sync) → that file stays; a file added meanwhile stays, and so does its folder', async () => {
+    await placeContent(root, FOLDER, FILES)
+    const t = trashLog(() => { writeFileSync(join(root, FOLDER, 'a.deck.md'), 'deck a\nedited'); writeFileSync(join(root, FOLDER, 'new.md'), 'mine') })
+    expect(await removeContent(root, recordOf(), t.trash)).toEqual({ trashed: 2, kept: 1, missing: 0 })
+    expect(readFileSync(join(root, FOLDER, 'a.deck.md'), 'utf8')).toBe('deck a\nedited')
+    expect(tree()).toEqual(['Plugins/', `${FOLDER}/`, `${FOLDER}/a.deck.md`, `${FOLDER}/new.md`])
   })
 
   it('a deck with review progress written into it stays; the rest goes file by file; emptied folders go, kept ones stay', async () => {
@@ -134,7 +151,7 @@ describe('the install record (on this device)', () => {
   it('missing = empty; corrupt = unknown: read says so, update refuses and leaves the file as it was', async () => {
     const f = join(tmp, 'state', 'installs.json')
     const ledger = createContentLedger(f)
-    expect(await ledger.read(root)).toEqual({ records: [], dismissed: [] })
+    expect(await ledger.read(root)).toEqual({ records: [], dismissed: [], unclear: new Set() })
     await ledger.update((d) => { d.records.push({ vault: root, itemId: 'x', folder: FOLDER, version: '1', installedAt: 1, files: [] }, { vault: '/other', itemId: 'y', folder: 'P/y', version: null, installedAt: 1, files: [] }, { junk: true }) })
     expect((await ledger.read(root))?.records.map((r) => r.itemId)).toEqual(['x'])
     await ledger.update((d) => { d.records.splice(0, 1) })

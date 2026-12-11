@@ -15,7 +15,7 @@ import JSZip from 'jszip'
 import { createHash } from 'crypto'
 import { join } from 'path'
 import { ENGINE_HALF_DIRS } from '../shared/amadeus/ipc'
-import { zipRecordsCheck } from './zipRaw'
+import { rawZipNames, zipRecordsCheck } from './zipRaw'
 
 /** 契约版本(机读版 `version`)。 */
 export const CONTENT_CONTRACT_VERSION = 1
@@ -118,15 +118,30 @@ export interface CheckedEntries<T> {
 }
 
 /**
- * 整包的名字 / 类型 / 路径 / 链接 / 个数检查(不解压),同服务端 checkEntries,另加目录名大小写撞名。
+ * 整包的名字 / 类型 / 路径 / 链接 / 个数检查(不解压),同服务端 checkEntries,另加(本机从严):
+ *  - 同一层目录的两种写法(只差大小写,或只差 Unicode 的组合方式)= 重名:拷出来是一个文件夹还是两个,看落到哪个文件系统;
+ *  - 显式的目录条目(`dirNames`,zip 里以 `/` 结尾的那些)也过路径检查,也进撞名表:`a.md` 和 `a.md/` 同时在 = 重名。
  * 回 null = 认不准包根(没有 / 不止一份最浅的 manifest.json):调用方当核不了。
  */
-export function checkEntries<T>(entries: ReadonlyArray<ContentEntry<T>>, root: string): CheckedEntries<T> | null {
+export function checkEntries<T>(entries: ReadonlyArray<ContentEntry<T>>, root: string, dirNames: readonly string[] = []): CheckedEntries<T> | null {
   const problems: ContentProblem[] = []
   const files: Array<{ segs: string[]; path: string; ref: T }> = []
   const seen = new Set<string>()
-  const folded = new Set<string>() // 收下的文件,小写的全路径
-  const dirs = new Map<string, string>() // 收下的文件所在的每一层目录:小写 → 第一次见到的原样
+  const folded = new Set<string>() // 收下的文件,NFC 后小写的全路径
+  const dirs = new Map<string, string>() // 每一层目录:NFC 后小写 → 第一次见到的原样(不 NFC)
+  const dirKey = (raw: string): string => raw.normalize('NFC').toLowerCase()
+  const dirFits = (raw: string): boolean => { const had = dirs.get(dirKey(raw)); return had === undefined || had === raw }
+  const prefixesOf = (segs: readonly string[]): string[] => segs.map((_, i) => segs.slice(0, i + 1).join('/'))
+  for (const d of dirNames) {
+    const raw = d.replace(/\\/g, '/')
+    const shown = d.slice(0, 300)
+    if (!raw || raw.includes('\0') || raw.startsWith('/') || /^[A-Za-z]:/.test(raw)) { problems.push({ path: shown, reason: 'path' }); continue }
+    const segs = raw.split('/').filter((s) => s && s !== '.')
+    if (!segs.length || segs.includes('..')) { problems.push({ path: shown, reason: 'path' }); continue }
+    const prefixes = prefixesOf(segs)
+    if (prefixes.some((p) => !dirFits(p))) { problems.push({ path: shown, reason: 'duplicate' }); continue }
+    for (const p of prefixes) if (!dirs.has(dirKey(p))) dirs.set(dirKey(p), p)
+  }
   for (const e of entries) {
     const raw = (e.original ?? e.name).replace(/\\/g, '/')
     const shown = (e.original ?? e.name).slice(0, 300)
@@ -145,13 +160,13 @@ export function checkEntries<T>(entries: ReadonlyArray<ContentEntry<T>>, root: s
     if (!typeAllowed(segs[segs.length - 1])) { problems.push({ path, reason: 'type' }); continue }
     const lower = path.toLowerCase()
     const nsegs = path.split('/')
-    const prefixes = nsegs.slice(0, -1).map((_, i) => nsegs.slice(0, i + 1).join('/'))
-    // 重名:同一个路径;只差大小写;它所在的哪一层目录和已有的只差大小写;一个文件和一个文件夹同名(两个方向)
+    const prefixes = prefixesOf(segs.slice(0, -1)) // 原样(不 NFC):写法不同的同一层目录要认出来
+    // 重名:同一个路径(NFC);只差大小写;它所在的哪一层目录和已有的写法不同;一个文件和一个文件夹同名(两个方向)
     const clash = seen.has(path) || folded.has(lower) || dirs.has(lower)
-      || prefixes.some((p) => { const had = dirs.get(p.toLowerCase()); return (had !== undefined && had !== p) || folded.has(p.toLowerCase()) })
+      || prefixes.some((p) => !dirFits(p) || folded.has(dirKey(p)))
     if (clash) { problems.push({ path, reason: 'duplicate' }); continue }
     seen.add(path); folded.add(lower)
-    for (const p of prefixes) if (!dirs.has(p.toLowerCase())) dirs.set(p.toLowerCase(), p)
+    for (const p of prefixes) if (!dirs.has(dirKey(p))) dirs.set(dirKey(p), p)
     files.push({ segs: nsegs, path, ref: e.ref })
   }
   if (files.length > CONTENT_LIMITS.files) problems.push({ path: '', reason: 'too_many_files' })
@@ -264,7 +279,9 @@ async function readPackage(buf: Buffer): Promise<ContentPackage> {
   const records = zipRecordsCheck(buf)
   if (records.state === 'unreadable') return refuse('unverified')
   if (records.state === 'duplicate') return refuse('invalid', records.names.map((n) => ({ path: n.slice(0, 300), reason: 'duplicate' as const })))
-  const checked = checkEntries(entries, intent.root)
+  // 目录条目照中央目录里的原名查(JSZip 给目录条目的键已经把 `..` 退掉了,也不留原名)
+  const rawDirs = (rawZipNames(buf) ?? []).filter((n) => n.endsWith('/'))
+  const checked = checkEntries(entries, intent.root, rawDirs)
   if (!checked) return refuse('unverified')
   if (checked.problems.length) return refuse('invalid', checked.problems)
   // 读的那份清单要正好在检查认的包根上(否则说的不是同一个包)
@@ -299,16 +316,20 @@ const SEGMENT_BYTES = 255
  * 拷之前另判:这些文件放进 `<vault>/<folder>/` 以后会不会出问题。Windows 保留名一律拒(智库会同步到别的设备);
  * 路径长度按这台的系统判(Windows:整条路径 259 个字符;别的:1023 字节),每一段不超过 255 字节。
  */
-export function targetProblems(rels: readonly string[], target: { vaultRoot: string; folder: string; platform?: NodeJS.Platform }): ContentProblem[] {
+export function targetProblems(rels: readonly string[], target: { vaultRoot: string; folder: string; platform?: NodeJS.Platform; leafExtra?: number }): ContentProblem[] {
   const platform = target.platform ?? process.platform
   const out: ContentProblem[] = []
   const folderSegs = target.folder.split('/').filter(Boolean)
+  // 目标文件夹自己的每一段也不许是保留名(自定义的工作文件夹可以是任何名字)
+  if (folderSegs.some((s) => RESERVED.test(s))) return [{ path: target.folder, reason: 'reserved' }]
+  // 长度按最长的那条算:`leafExtra` = 暂存目录比目标的最后一段长出来的字数(先写进暂存目录,再改名)
+  const lenSegs = target.leafExtra && folderSegs.length ? [...folderSegs.slice(0, -1), `${folderSegs[folderSegs.length - 1]}${'x'.repeat(target.leafExtra)}`] : folderSegs
   for (const rel of rels) {
     const segs = rel.split('/')
     if (segs.some((s) => RESERVED.test(s))) { out.push({ path: rel, reason: 'reserved' }); continue }
-    const abs = join(target.vaultRoot, ...folderSegs, ...segs)
+    const abs = join(target.vaultRoot, ...lenSegs, ...segs)
     const tooLong = platform === 'win32' ? abs.length > 259 : Buffer.byteLength(abs) > 1023
-    if (tooLong || [...folderSegs, ...segs].some((s) => Buffer.byteLength(s) > SEGMENT_BYTES)) out.push({ path: rel, reason: 'too_long_here' })
+    if (tooLong || [...lenSegs, ...segs].some((s) => Buffer.byteLength(s) > SEGMENT_BYTES)) out.push({ path: rel, reason: 'too_long_here' })
   }
   return out
 }
