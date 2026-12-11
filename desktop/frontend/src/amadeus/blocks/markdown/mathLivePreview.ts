@@ -5,8 +5,9 @@
 // 为什么用装饰而非节点:节点是原子,光标进不去、编辑=删了重打;装饰不动文档,源码就是原生文本,光标天然可编辑,
 // 序列化/撤销/其它插件全部无感。整页编辑器只在文档改变时重建全套装饰，移动选区只重画显隐或语法着色受影响的段落。
 import { $prose, $remark } from '@milkdown/kit/utils'
-import { Plugin, PluginKey, TextSelection, type EditorState } from '@milkdown/kit/prose/state'
+import { Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from '@milkdown/kit/prose/state'
 import { Decoration, DecorationSet, type EditorView } from '@milkdown/kit/prose/view'
+import { ReplaceStep } from '@milkdown/kit/prose/transform'
 import type { Mark, Node as PMNode } from '@milkdown/kit/prose/model'
 import katex from 'katex'
 import 'katex/dist/katex.min.css'
@@ -30,7 +31,11 @@ const BREAK_NAMES = new Set(['hardbreak', 'hard_break', 'break'])
 
 /** 把一个 textblock 的内联内容抟成与文档位置 1:1 对齐的字符串:text 原样;code 文本抹成等长空格(不参与公式匹配);
  *  硬换行→'\n'(挡行内公式跨行);其它内联原子(size 1)→ '￼'(绝不是 `$`)。offset i ↔ 文档位 contentStart+i。 */
+const blockStrings = new WeakMap<PMNode, string>()
+
 export function buildBlockString(block: PMNode): string {
+  const cached = blockStrings.get(block)
+  if (cached !== undefined) return cached
   let s = ''
   block.forEach((child) => {
     if (child.isText) {
@@ -46,6 +51,7 @@ export function buildBlockString(block: PMNode): string {
       s += '￼'.repeat(child.nodeSize) // 非文本内联占位:按 nodeSize 补齐,保 offset↔文档位严格 1:1(内联原子通常 size=1)
     }
   })
+  blockStrings.set(block, s)
   return s
 }
 
@@ -933,7 +939,17 @@ export function remarkMathEscapes(this: any): (tree: MdNode, file: any) => void 
 export const mathEscapeRemark = $remark('amadeusMathEscapes', () => remarkMathEscapes)
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
-const mathKey = new PluginKey('amadeus-math-live-preview')
+// Keep only the information required to map a single textblock edit. Structure
+// changes, external replacements and transactions skipped by the view rebuild.
+function localMathEdit(tr: Transaction) {
+  const step = tr.steps[0]
+  if (tr.steps.length !== 1 || !(step instanceof ReplaceStep) || step.slice.openStart || step.slice.openEnd) return null
+  const before = tr.before.resolve(step.from), after = tr.doc.resolve(step.from)
+  if (!before.parent.isTextblock || !before.sameParent(tr.before.resolve(step.to)) ||
+      !after.parent.isTextblock || !after.sameParent(tr.doc.resolve(step.from + step.slice.size))) return null
+  return { doc: tr.before, map: tr.mapping, oldFrom: before.start(), oldTo: before.end(), from: after.start(), to: after.end() }
+}
+const mathKey = new PluginKey<ReturnType<typeof localMathEdit>>('amadeus-math-live-preview')
 
 /** 渲染后的公式要包进的行内标记(背景色 / 文字色 / 下划线 / 删除线等):公式源码整段都带着的那几个。
  *  渲染件是挂在源码前的 widget,PM 缺省只给 side ≥ 0 的 widget 套后一段文字的标记;side -1 的拿不到 ——
@@ -1043,7 +1059,22 @@ function cachedMathDecorations(): (state: EditorState) => DecorationSet {
   return (state) => {
     const selection = editorFocused(state) ? state.selection : null
     if (state.doc === doc && previous?.from === selection?.from && previous?.to === selection?.to) return decorations
-    if (state.doc !== doc) {
+    const edit = mathKey.getState(state)
+    if (edit && doc === edit.doc && state.doc !== doc &&
+        ((!previous || (previous.from >= edit.oldFrom && previous.to <= edit.oldTo)) &&
+         (!selection || (selection.from >= edit.from && selection.to <= edit.to)) ||
+         (previous && selection && edit.map.map(previous.from) === selection.from && edit.map.map(previous.to) === selection.to))) {
+      const fresh: Decoration[] = []
+      collectMathDecorations(state.doc, selection, edit.from, edit.to, fresh)
+      const mapped = decorations.map(edit.map, state.doc)
+      if (formulaBlocks) formulaBlocks = { from: edit.map.map(formulaBlocks.from, -1), to: edit.map.map(formulaBlocks.to) }
+      if (fresh.length) formulaBlocks = {
+        from: Math.min(formulaBlocks?.from ?? edit.from, edit.from),
+        to: Math.max(formulaBlocks?.to ?? edit.to, edit.to),
+      }
+      decorations = mapped.remove(mapped.find(edit.from, edit.to)).add(state.doc, fresh)
+      doc = state.doc
+    } else if (state.doc !== doc) {
       const all: Decoration[] = []
       collectMathDecorations(state.doc, selection, 0, state.doc.content.size, all)
       // Blocks are visited in document order. Capture the bounds before create consumes the array.
@@ -1076,6 +1107,7 @@ export function mathLivePreviewPlugin() {
     () =>
       new Plugin({
         key: mathKey,
+        state: { init: () => null, apply: localMathEdit },
         props: {
           handleTextInput: (view, from, to, text) => mathDollarInput(view, from, to, text) || mathBracketInput(view, from, to, text),
           handleKeyDown: (view, event) => mathPairBackspace(view, event) || mathBracketBackspace(view, event) || inlinePreviewEdgeKeyDown(view, event),

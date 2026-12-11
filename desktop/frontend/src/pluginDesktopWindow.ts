@@ -20,7 +20,7 @@ import { pluginText } from '@amadeus/plugins/pluginText'
 import type { PluginDesktopWindowController, PluginViewLayout } from '@amadeus/plugins/types'
 import { currentLocale } from './i18n'
 import { windowKind } from './windowKind'
-import { clampDesktopBounds, desktopWindowIdent, screenOf, type DesktopRect, type DesktopScreen } from '../../shared/desktopWindow'
+import { clampDesktopBounds, desktopWindowIdent, screenOf, type DesktopPoint, type DesktopRect, type DesktopScreen } from '../../shared/desktopWindow'
 
 type Api = NonNullable<NonNullable<typeof window.tangu>['desktopWindow']>
 
@@ -31,6 +31,7 @@ interface Rec {
   win: Window
   params: Record<string, unknown>
   setParams(next: Record<string, unknown>): void
+  sampleCursor(point: DesktopPoint | null, observedAt: number): void
   close(): void
   closed: Promise<void>
 }
@@ -49,6 +50,7 @@ function wire(a: Api): void {
   if (wired) return
   wired = true
   a.onClosed((id) => byId.get(id)?.close())
+  a.onCursor((id, point, observedAt) => byId.get(id)?.sampleCursor(point, observedAt))
   a.onScreensChanged((screens, placed) => { latestScreens = screens; for (const fn of screenListeners) fn(placed ?? {}) })
 }
 let latestScreens: DesktopScreen[] = []
@@ -184,6 +186,7 @@ function mount(
 
   // ── 点穿:'shape' = 鼠标在视图里的元素上才接住,空白处落到下面的应用;'none' = 整扇接住;'all' = 整扇点穿 ──
   let mode: 'shape' | 'none' | 'all' = canClickThrough ? 'shape' : 'none'
+  let modeRevision = 0
   let hitTest: ((x: number, y: number) => boolean) | null = null
   let ignoring: boolean | null = null
   let pressed = false
@@ -207,8 +210,16 @@ function mount(
   }
   // 鼠标停着不动、宠物自己走到它底下(或走开):没有 mousemove,定时按最后的位置再判一次(鼠标离开窗口就停)
   let lastPt: { x: number; y: number } | null = null
-  const onMove = (e: MouseEvent): void => { lastPt = { x: e.clientX, y: e.clientY }; evaluate(e.clientX, e.clientY) }
-  const onLeave = (): void => { lastPt = null; if (!pressed && mode === 'shape') setIgnore(true) }
+  let lastMouseAt = 0
+  let cursorCapturePending = false
+  let sampledPoint: DesktopPoint | null = null
+  const onMove = (e: MouseEvent): void => {
+    lastMouseAt = Date.now()
+    lastPt = { x: e.clientX, y: e.clientY }
+    evaluate(e.clientX, e.clientY)
+  }
+  const clearHover = (): void => { lastPt = null; if (!pressed && mode === 'shape') setIgnore(true) }
+  const onLeave = (): void => { lastMouseAt = Date.now(); clearHover() }
   const rehit = win.setInterval(() => { if (lastPt && mode === 'shape') evaluate(lastPt.x, lastPt.y) }, 100)
   // 拖动:跟着鼠标在屏幕上的位移挪窗(窗口跟着指针走,指针一直在它上面)
   let drag: { sx: number; sy: number; bx: number; by: number; pointer?: number } | null = null
@@ -222,6 +233,7 @@ function mount(
     if (e.isTrusted) notePluginGesture(pluginId)
   }
   const onUp = (e: PointerEvent): void => {
+    lastMouseAt = Date.now()
     pressed = false
     drag = null
     a.released(id) // mac:把这一下点击激活的 Forsion 交还给原来的应用
@@ -258,6 +270,8 @@ function mount(
       check()
       if (next !== 'shape' && next !== 'none' && next !== 'all') throw new TypeError("setClickThrough takes 'shape', 'none' or 'all'")
       mode = canClickThrough ? next : 'none'
+      modeRevision++
+      sampledPoint = null
       ignoring = null
       setIgnore(mode === 'all' ? true : mode === 'shape')
     },
@@ -305,6 +319,22 @@ function mount(
     ident, id, pluginId, win, closed, close,
     get params() { return params },
     setParams(next) { params = { ...next }; for (const fn of paramListeners) fn({ ...params }) },
+    sampleCursor(point, observedAt) {
+      if (!ignoring || pressed || mode !== 'shape' || observedAt <= lastMouseAt) return
+      sampledPoint = point
+      if (!point) { clearHover(); return }
+      if (cursorCapturePending || !isHit(point.x, point.y)) return
+      cursorCapturePending = true
+      const revision = modeRevision
+      void a.captureCursor(id, point).then(accepted => {
+        if (!accepted || !alive || modeRevision !== revision) return
+        ignoring = false
+        hoverPing = Date.now()
+        if (lastMouseAt <= observedAt) lastPt = sampledPoint?.x === point.x && sampledPoint?.y === point.y ? point : null
+        if (lastPt) evaluate(lastPt.x, lastPt.y)
+        else clearHover()
+      }).catch(() => {}).finally(() => { cursorCapturePending = false })
+    },
   }
   recs.set(ident, rec)
   byId.set(id, rec)

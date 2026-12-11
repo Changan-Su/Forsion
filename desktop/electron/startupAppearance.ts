@@ -14,7 +14,7 @@ let gpuReported = false
 app.on('gpu-info-update', () => { gpuReported = true })
 
 /** Initialized before any windows/preloads. One serialized writer for every app window. */
-export async function registerStartupAppearance(isTrusted: (e: Electron.IpcMainInvokeEvent) => boolean): Promise<void> {
+export async function registerStartupAppearance(isTrusted: (e: Electron.IpcMainInvokeEvent) => boolean): Promise<(win: BrowserWindow, icon: Electron.NativeImage) => void> {
   const file = join(app.getPath('userData'), 'startup-appearance.json')
   const defaultIcon = nativeImage.createFromPath(app.isPackaged ? join(process.resourcesPath, 'tray.png') : join(__dirname, '../../build/icon.png'))
   let state: StartupAppearance = { ...DEFAULT_APPEARANCE }
@@ -38,10 +38,15 @@ export async function registerStartupAppearance(isTrusted: (e: Electron.IpcMainI
   }
   let activeIcon = defaultIcon
   try { activeIcon = decode(state) } catch { state = { ...state, icon: null } }
-  const apply = (icon: Electron.NativeImage): void => {
-    if (icon.isEmpty()) return
-    if (process.platform === 'darwin') app.dock?.setIcon(icon)
-    else for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.setIcon(icon)
+  const windowIcons = new WeakMap<BrowserWindow, Electron.NativeImage>()
+  const applyWindowIcon = (win: BrowserWindow): void => {
+    const icon = windowIcons.get(win) ?? activeIcon
+    if (!icon.isEmpty()) win.setIcon(icon)
+  }
+  const apply = (): void => {
+    if (process.platform === 'darwin') {
+      if (!activeIcon.isEmpty()) app.dock?.setIcon(activeIcon)
+    } else for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) applyWindowIcon(win)
   }
   // The icon set above dies with the process: the same picture also goes to the system (see systemIcon.ts), again on
   // every launch because an update undoes it. Packaged builds only — in development the bundle is Electron's own.
@@ -72,12 +77,12 @@ export async function registerStartupAppearance(isTrusted: (e: Electron.IpcMainI
       }
     }).catch((error) => console.error('[appearance] System icon not saved', error))
   }
-  apply(activeIcon)
+  apply()
   keep(true)
   // Electron may recreate a legacy Start menu link when initializing notifications.
   if (process.platform === 'win32') await keeping
   app.on('browser-window-created', (_event, win) => {
-    if (process.platform !== 'darwin' && !activeIcon.isEmpty()) win.setIcon(activeIcon)
+    if (process.platform !== 'darwin') applyWindowIcon(win)
   })
   // Read-only public visual data, also available in preload before its page has a URL.
   ipcMain.on('appearance:initial', (event) => { event.returnValue = state })
@@ -107,10 +112,15 @@ export async function registerStartupAppearance(isTrusted: (e: Electron.IpcMainI
       await writePrivateJson(file, next)
       state = next
       activeIcon = icon
-      apply(icon)
+      apply()
       keep()
       for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send('appearance:changed', state)
       return state
     })
   })
+  return (win, icon) => {
+    if (win.isDestroyed()) return
+    windowIcons.set(win, icon)
+    applyWindowIcon(win)
+  }
 }

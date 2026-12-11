@@ -84,7 +84,12 @@ async function closeApp(app) {
 }
 
 async function main() {
-  if (process.platform !== 'darwin') { console.log('SKIP  侧边拼接只支持 macOS'); process.exit(0) }
+  if (process.platform === 'win32') {
+    const helperIndex = argv.indexOf('--native-helper')
+    await require('./app-dock-windows.e2e.cjs')(helperIndex >= 0 ? argv[helperIndex + 1] : undefined)
+    return
+  }
+  if (process.platform !== 'darwin') { console.log('SKIP App Dock requires macOS or Windows'); return }
   const mainJs = path.join(ROOT, 'out/main/main.js')
   if (!fs.existsSync(mainJs) || !fs.readFileSync(mainJs, 'utf8').includes('appDock:open')) {
     console.error('out/main/main.js 缺失或是旧的(没有 appDock:open)—— 先跑 npm run build'); process.exit(1)

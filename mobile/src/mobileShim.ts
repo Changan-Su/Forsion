@@ -13,7 +13,7 @@
  * 共享 UI(bootstrap 的启动静默检查→自动弹「更新」页、设置-关于的按钮)全靠可选链探测,移动端缺席
  * = 装了旧版也永远没有任何提示。安装仍由系统完成(下载 APK 手动安装),故不实现 installUpdate。
  */
-import { registerPlugin } from '@capacitor/core'
+import { Capacitor, registerPlugin } from '@capacitor/core'
 import { App } from '@capacitor/app'
 import { Browser } from '@capacitor/browser'
 import { InAppBrowser, ToolbarPosition, iOSViewStyle, iOSAnimation } from '@capacitor/inappbrowser'
@@ -23,7 +23,7 @@ import { isNewer, isPrerelease } from '../../desktop/shared/updateVersion'
 import { parseMainland, parseWebsiteInstallers, selectGitHubRelease, sourceOrder } from '../../desktop/shared/updateSource'
 import { quotaEntry } from '../../desktop/shared/telemetryKeys'
 import { clearCloudAccountCache, syncCloudAccountCache } from '@/services/cloudAccountCache'
-import { isNative, apiBase, forsionWebOrigin, getStoredToken, clearStoredToken, startNativeLogin, bindDeepLinkAuth, refreshStoredToken, clientTag } from './capacitorAuth'
+import { isNative, apiBase, forsionWebOrigin, getStoredToken, clearStoredToken, startNativeLogin, bindDeepLinkAuth, NATIVE_AUTH_CHANGE, refreshStoredToken, clientTag } from './capacitorAuth'
 import { createUnitBridge, type ForsionUnitPlugin } from './unitBridge'
 import { NATIVE_DOWNLOAD_MAX_BYTES } from '@/services/nativeDownload'
 import { cloudVoiceInput } from '@/services/voiceInputStream'
@@ -81,7 +81,8 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
   const origFetch = window.fetch.bind(window)
   // P1-K8:手机作为 Unit —— 远端引擎请求经原生中继(调用方票只在原生)+ 本机登记三件。启动即握手:断言原生 apiBase === cloudApiBase、
   // 并让原生收掉上一个页面遗留的在途中继。web 路径(dev / preview)不装中继(没有原生身份,同 Genesis web 走原 fetch)。
-  const unit = createUnitBridge(cloudApiBase, native ? registerPlugin<ForsionUnitPlugin>('ForsionUnit') : null, location.origin)
+  const nativeUnit = native ? registerPlugin<ForsionUnitPlugin>('ForsionUnit') : null
+  const unit = createUnitBridge(cloudApiBase, nativeUnit, location.origin)
   syncCloudAccountCache(cloudApiBase, token)
   const authListeners = new Set<() => void>()
 
@@ -102,12 +103,12 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
   }
 
   const login = async (): Promise<void> => { if (native) await startNativeLogin(true); else gotoWebLogin(true) }
-  const logout = async (): Promise<void> => {
+  const logout = async (expected?: string): Promise<void> => {
+    if (native && !await clearStoredToken(expected)) { location.reload(); return }
     token = ''
     clearCloudAccountCache()
     authListeners.forEach((listener) => { try { listener() } catch { /* isolated */ } })
-    if (native) await clearStoredToken()
-    else { try { localStorage.removeItem(TOKEN_KEY) } catch { /* ignore */ } }
+    if (!native) { try { localStorage.removeItem(TOKEN_KEY) } catch { /* ignore */ } }
     await login()
   }
 
@@ -335,6 +336,7 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
     cloudFetch: createCloudFetch({ cloudApiBase: () => cloudApiBase, token: () => token, fetch: (input, init) => origFetch(input, init) }),
     openExternal,
     openUnitPage,
+    ...(nativeUnit && Capacitor.getPlatform() === 'android' ? { openOwnUnitPage: (opts: Parameters<NonNullable<ForsionUnitPlugin['openOwnPage']>>[0]) => nativeUnit.openOwnPage!(opts) } : {}),
     checkForUpdates,
     // 订阅即补发最近一次状态:设置-关于只在挂载时 subscribe(不重新检查),不补发就永远停在 idle。
     onUpdaterStatus: (cb: (st: UpdStatus) => void) => {
@@ -401,12 +403,12 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
     const res = await origFetch(input, init)
     try {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-      if (requestToken && requestToken === token && res.status === 401 && (url.includes('/api/agent/') || url.includes('/api/amadeus/'))) { void logout() }
+      if (requestToken && requestToken === token && res.status === 401 && (url.includes('/api/agent/') || url.includes('/api/amadeus/'))) { void logout(requestToken) }
     } catch { /* ignore */ }
     return res
   }
-  if (!native) window.addEventListener('storage', (event) => {
-    if (event.key !== TOKEN_KEY || event.oldValue === event.newValue) return
+  window.addEventListener('storage', (event) => {
+    if (event.key !== (native ? NATIVE_AUTH_CHANGE : TOKEN_KEY) || event.oldValue === event.newValue) return
     token = ''
     clearCloudAccountCache()
     authListeners.forEach((listener) => { try { listener() } catch { /* isolated */ } })
@@ -425,7 +427,8 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
 async function showSignInWelcome(): Promise<void> {
   const keys = readPhoneGuideKeys()
   const returning = keys === null || keys.done
-  if (returning) await startNativeLogin()
+  const autoLogin = returning && !new URLSearchParams(location.search).has('space') && !document.hidden
+  if (autoLogin) await startNativeLogin()
   try {
     const el = document.getElementById('root')
     if (!el) throw new Error('#root missing')
@@ -442,7 +445,7 @@ async function showSignInWelcome(): Promise<void> {
     })
   } catch (err) {
     console.error('[tangu-mobile] sign-in welcome failed:', err)
-    if (!returning) await startNativeLogin()
+    if (!autoLogin && !document.hidden) await startNativeLogin()
   }
 }
 
@@ -452,7 +455,12 @@ export async function installMobileShim(): Promise<boolean> {
     // 深链回跳:拿到 token 后 reload,本函数再跑一遍即带 token 挂载。
     bindDeepLinkAuth(() => { location.reload() })
     const token = await getStoredToken()
-    if (!token) { await showSignInWelcome(); return false }
+    if (!token) {
+      // Login callbacks always return to the main Activity, including logins begun in a Space.
+      window.addEventListener('storage', (event) => { if (event.key === NATIVE_AUTH_CHANGE) location.reload() })
+      await showSignInWelcome()
+      return false
+    }
     // 滑动续期(2 周窗口):不阻塞启动——本次仍用手上这枚(还有效,续期不吊销旧的),换来的下次启动吃到。
     void refreshStoredToken()
     setWindowTangu(apiBase(), token, true)

@@ -12,6 +12,7 @@
  *   带 `detail.probe` 的那一种只是问「你接不接」:preventDefault 作答,**不许动手**(新加监听方照这个写)。
  * mobile 构建直接渲染它(MobileRoot);desktop/web 由 Shell 在 UI_MODE==='mobile' 时套「手机框」渲染。
  */
+import { WINDOW_SPACE_ID } from './uiMode'
 import { Suspense, createElement, isValidElement, startTransition, useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import { PanelLeft, PanelRight, X, MoreHorizontal, Plus, Zap, SlidersHorizontal } from 'lucide-react'
@@ -686,7 +687,7 @@ useWorkspace.subscribe((s, p) => { if (s.activeMainId !== p.activeMainId) closeP
 /** 手机:宿主画底部导航栏 × 竖屏单列。平板横屏(并排左栏)、抽屉形态的网页 / 手机框都不算。 */
 const phoneNow = (): boolean => nativeChromeDrawsSpaces() && !useWorkspace.getState().wideMode
 /** 手机上 Dock 是固定五格(主页 · 对话 · 笔记 · 应用 · 我,phoneDock.ts):平台装了「应用」「我」两页才是。 */
-const phoneDockOn = (): boolean => phoneNow() && phonePagesInstalled()
+const phoneDockOn = (): boolean => !WINDOW_SPACE_ID && phoneNow() && phonePagesInstalled()
 /** 「应用」「我」那一页此刻盖在壳上(横过来时不画,不算)。系统返回(mobile 的 planBack)据此先收它。 */
 export const phonePageShown = (): boolean => phoneDockOn() && !!usePhonePage.getState().page
 /** 「⋯」里的全局项此刻各归哪里(moreSheet.ts 的 MoreSeats)。Dock 有没有「全部」那一格 = Space 比它的格数多(同 spaceDock / Kotlin 的 dock)。 */
@@ -1223,7 +1224,7 @@ export const SingleColumnHost: React.FC<{ dark?: boolean; soft?: boolean; buildD
         tabCount: ws.mainTabs.length || 1,
         labels: toList ? { ...labels, left: back } : labels,
         // 底栏只在每个 Space 的第一层:列表层,或没有列表层的 Space(主页 / 日历…)的主区。
-        ...(drawsSpaces && !toList ? { spaces: nativeSpaceList(trRef.current, notices), allLabel: trRef.current('lcl.mobile.allSpaces') } : {}),
+        ...(drawsSpaces && !WINDOW_SPACE_ID && !toList ? { spaces: nativeSpaceList(trRef.current, notices), allLabel: trRef.current('lcl.mobile.allSpaces') } : {}),
         // 当前这一层的视图给顶栏加的东西(搜索钮、标题的第二段、左胶囊的宽度上限),见 useNativeChromeExtras。
         ...(extras?.search ? { search: extras.search.label } : {}),
         ...(extras?.title ? { titleSub: extras.title.sub, ...(extras.title.run ? { titleTap: true } : {}) } : {}),

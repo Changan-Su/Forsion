@@ -537,7 +537,9 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
         return { ok: false, restart: false }
       }
       setFailed((m) => ({ ...m, [c.id]: true }))
-      toast(t('market.installFailNamed', { name: c.name, e: sourceErrorText(e, t) ?? (e?.message || String(e)) }), true, c.source === 'github' && e?.stage !== 'resolve' ? t('market.installHintGithub') : undefined)
+      // 包和商店审过的那份对不上不是网络问题:不附「开代理 / 开镜像」那条 GitHub 指引
+      const integrityRefused = /install: package integrity mismatch/.test(String(e?.raw || e?.message || e))
+      toast(t('market.installFailNamed', { name: c.name, e: sourceErrorText(e, t) ?? (e?.message || String(e)) }), true, c.source === 'github' && e?.stage !== 'resolve' && !integrityRefused ? t('market.installHintGithub') : undefined)
       return { ok: false, restart: false }
     } finally {
       setInstalling((m) => omit(m, c.id))

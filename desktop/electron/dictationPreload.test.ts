@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { DICTATION_CAPSULE_CHANNELS } from '../shared/dictation'
 
-const read = (f: string) => readFileSync(join(__dirname, f), 'utf8')
+const read = (f: string) => readFileSync(join(__dirname, f), 'utf8').replace(/\r\n/g, '\n')
 
 describe('dictation capsule preload', () => {
   const capsule = read('dictationPreload.ts')

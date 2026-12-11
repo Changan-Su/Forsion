@@ -60,15 +60,18 @@ async function liveBackend() {
     const proxy = http.request(stub.url + req.url, { method: req.method, headers: req.headers }, (incoming) => {
       res.writeHead(incoming.statusCode, incoming.headers); incoming.pipe(res)
     })
-    proxy.on('error', () => { res.writeHead(502); res.end() }); req.pipe(proxy)
+    res.once('close', () => proxy.destroy())
+    proxy.on('error', () => { if (!res.destroyed) { res.writeHead(502); res.end() } }); req.pipe(proxy)
   })
   await new Promise((r) => server.listen(0, '127.0.0.1', r))
   return { url: `http://127.0.0.1:${server.address().port}`, runs, emit,
-    close: async () => { for (const run of runs) for (const res of run.clients) res.end(); server.closeAllConnections(); server.close(); await stub.close() } }
+    close: async () => { for (const run of runs) for (const res of run.clients) res.end(); server.close(); server.closeAllConnections(); await stub.close() } }
 }
 
 async function main() {
-  if (process.platform !== 'darwin') { console.log('SKIP automatic Mini requires the macOS foreground helper'); return }
+  const isWindows = process.platform === 'win32'
+  if (isWindows && !nativePath) throw new Error('Pass --native-helper <windows-bridge.exe> on Windows')
+  if (!isWindows && process.platform !== 'darwin') { console.log('SKIP automatic Mini requires the macOS foreground helper'); return }
   const backend = await liveBackend(), userData = path.join(temp, 'userdata'), shots = path.join(temp, 'screenshots')
   fs.mkdirSync(userData + '-dev', { recursive: true }); fs.mkdirSync(shots)
   fs.writeFileSync(path.join(userData + '-dev', 'tangu-desktop-config.json'), JSON.stringify({ mode: 'external', backendUrl: backend.url, token: 'mini-auto-test-token' }))
@@ -77,6 +80,9 @@ async function main() {
     const w = new BrowserWindow({ width: 540, height: 240, title: 'Mini automatic test — foreground fixture' });
     w.loadURL('data:text/html,<h2>Computer Use foreground fixture</h2><p>Isolated test window for Mini Panel.</p>');
   });`)
+  const isolatedExe = isWindows ? path.join(temp, 'windows-bridge.exe') : null
+  if (isolatedExe) fs.copyFileSync(nativeExecutable, isolatedExe)
+  let windowsHelper
   let cleanupSpaceFixture
   let app, external, independent, mockSocket, externalPid, heartbeat, nativeHelper, nativeAsk, nativeStarted = false
   const signal = () => { const now = Date.now(); fs.writeFileSync(path.join(temp, 'foreground.json'), JSON.stringify({ v: 1, active: true, updatedAt: now, expiresAt: now + 2500, helperPid: process.pid, targetPid: externalPid })) }
@@ -85,7 +91,7 @@ async function main() {
   try {
     app = await electron.launch({ args: [`--user-data-dir=${userData}`, '--lang=zh-CN', ROOT], cwd: ROOT,
       // Focus semantics are the subject here (restore on run end), so opt out of harness-quiet windows.
-      env: { ...process.env, TANGU_HARNESS_QUIET: '0', TANGU_HOME: temp, TANGU_BACKEND_URL: backend.url, PI_CU_SOCKET_PATH: path.join(temp, 'bridge.sock') } })
+      env: { ...process.env, TANGU_HARNESS_QUIET: '0', TANGU_HOME: temp, TANGU_BACKEND_URL: backend.url, PI_CU_SOCKET_PATH: path.join(temp, 'bridge.sock'), ...(isolatedExe && { PI_COMPUTER_USE_WINDOWS_HELPER_PATH: isolatedExe }) } })
     const win = await app.firstWindow(), errors = []
     app.on('window', (page) => page.on('pageerror', (e) => errors.push(e.message)))
     win.on('pageerror', (e) => errors.push(e.message))
@@ -123,6 +129,69 @@ async function main() {
     await external.firstWindow(); await focusExternal(); await pause(500)
     check('external focus without physical input does not open Mini', (await autoWindows()).length === 0)
     const savedMini = await win.evaluate(() => { localStorage.setItem('forsion_mini_active_space', 'amadeus'); return Object.fromEntries(Object.entries(localStorage).filter(([k]) => /mini/.test(k))) })
+    if (isWindows) {
+      windowsHelper = require('node:child_process').spawn(isolatedExe, [], {
+        stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true,
+      })
+      const lines = require('node:readline').createInterface({ input: windowsHelper.stdout })[Symbol.asyncIterator]()
+      let id = 0
+      const ask = async (cmd, args = {}) => {
+        windowsHelper.stdin.write(JSON.stringify({ protocolVersion: 4, id: String(++id), cmd, args }) + '\n')
+        const { value } = await lines.next()
+        const result = JSON.parse(value)
+        if (!result.ok || result.id !== String(id)) throw new Error(JSON.stringify(result))
+        return result.result
+      }
+      const frontPid = async () => (await ask('getFrontmost')).pid
+      const targetWindow = async () => (await ask('listRoots', { pid: externalPid })).roots.find((root) => root.pid === externalPid)
+      let target = await targetWindow()
+      check('native Windows helper discovers the fixture HWND', Number.isSafeInteger(target?.windowId))
+      const input = async (current) => {
+        const look = await ask('look', { pid: externalPid, windowId: target.windowId, includeImage: true, readText: 'never' })
+        await until(async () => await frontPid() === externalPid)
+        return ask('act', { pid: externalPid, lookId: look.lookId, runId: current.id,
+          action: 'moveMouse', target: { x: 120, y: 100 }, policy: 'foreground', deferRootDelta: true })
+      }
+      check('native Windows input used the foreground route', (await input(run)).performed?.delivery === 'hid')
+      await until(autoVisible)
+      const mini = await until(() => app.windows().find((w) => w.url().includes('transient=1')))
+      await mini.getByText('Working in the foreground (r1).', { exact: true }).waitFor()
+      await mini.screenshot({ path: path.join(shots, 'windows-native-mini.png') })
+      const lease = JSON.parse(fs.readFileSync(path.join(temp, 'foreground.json'), 'utf8'))
+      check('Windows native lease names the exact origin run and target PID', lease.runId === run.id && lease.targetPid === externalPid)
+      check('automatic Mini preserves target focus', await frontPid() === externalPid && !(await autoVisible()).focused)
+      await until(() => Date.now() >= lease.expiresAt)
+      check('the current conversation persists after the short lease expires', !!await autoVisible())
+      const mainPid = await app.evaluate(() => process.pid)
+      backend.emit(run, 'done', {})
+      await until(async () => (await autoWindows()).length === 0)
+      check('run completion closes automatic Mini and returns OS focus to the originating window', await until(async () => await frontPid() === mainPid))
+      console.log(JSON.stringify({ run: run.id, fixtureHwnd: target.windowId, previousForeground: externalPid, foreground: await frontPid(), origin: mainPid }))
+      check('the originating conversation is visible after handback', await win.locator(`[data-chat-surface="chat"][data-session-id="${run.sessionId}"]`).first().isVisible())
+      run = await send()
+      // A newly opened fixture takes foreground as a normal user application.
+      await external.close()
+      external = await electron.launch({
+        args: [`--user-data-dir=${path.join(temp, 'second-target-data')}`, externalEntry], cwd: ROOT,
+      })
+      await external.firstWindow()
+      externalPid = await external.evaluate(() => process.pid)
+      target = await targetWindow()
+      check('a second fixture takes foreground for the second run', await until(async () => await frontPid() === externalPid))
+      await input(run)
+      await until(autoVisible)
+      independent = await electron.launch({ args: [`--user-data-dir=${path.join(temp, 'independent-data')}`, externalEntry], cwd: ROOT })
+      await independent.firstWindow()
+      const independentPid = await independent.evaluate(() => process.pid)
+      check('a third fixture takes foreground before the run completes', await until(async () => await frontPid() === independentPid))
+      backend.emit(run, 'done', {})
+      await until(async () => (await autoWindows()).length === 0)
+      await pause(1000)
+      check('handback preserves a third application chosen by the user', await frontPid() === independentPid)
+      check('no renderer errors', errors.length === 0)
+      console.log(`SCREENSHOTS ${shots}\n${results.filter(Boolean).length}/${results.length} passed (real Windows helper)`)
+      return
+    }
     if (nativeExecutable) {
       // The native executable alone owns foreground.json and the physical cursor.
       // Keep a real running-session SSE fixture so no model/provider is needed.
@@ -305,9 +374,11 @@ async function main() {
     check('no renderer errors', errors.length === 0)
     console.log(`SCREENSHOTS ${shots}`)
   } catch (e) {
+    console.error(e)
     if (app) for (const [i, page] of app.windows().entries()) { await page.screenshot({ path: path.join(shots, `failure-${i}.png`) }).catch(() => {}); console.log((await page.locator('body').innerText().catch(() => '')).slice(0, 2200)) }
     console.error(`FAILURE_SCREENSHOTS ${shots}`); throw e
   } finally {
+    windowsHelper?.kill()
     if (cleanupSpaceFixture) await cleanupSpaceFixture()
     if (nativeHelper || nativeStarted) {
       await nativeAsk({ cmd: 'shutdown' }).catch(() => {}); await pause(300)

@@ -7,7 +7,8 @@ import path from 'node:path'
 import { IPC, type DbReadResult, type DrawingReadResult, type PageProps, type TextWriteOptions } from '@amadeus-shared/ipc'
 import { dbFileSchema, parseDb, serializeDb } from '@amadeus-shared/db/schema'
 import { dbRenameBareNames, rewriteDbRefs, snapshotDbRefs } from '@amadeus-shared/db/rewriteDbRefs'
-import { fileRenameTargets } from '@amadeus-shared/fileRenameTargets'
+import { fileRenameTargets, markdownAttachmentTarget } from '@amadeus-shared/fileRenameTargets'
+import { attachmentRenamePath } from '@amadeus-shared/attachmentRenamePath'
 import { rewriteNoteRefs } from '@amadeus-shared/rewriteNoteRefs'
 import { rebaseFileRefs } from '@amadeus-shared/assets'
 import { createStructureQueue, movedUnder, STRUCTURE_OPS } from '@amadeus-shared/propagateNoteRenames'
@@ -72,6 +73,7 @@ export const VAULT_WRITE_EVENTS: Record<string, (a: unknown[], isPagePath: (rel:
   [IPC.deleteTrashEntry]: () => [IPC.structureChange],
   [IPC.emptyTrash]: () => [IPC.structureChange],
   [IPC.renamePageFile]: () => [IPC.structureChange],
+  [IPC.renameAttachmentFile]: () => [IPC.structureChange],
   [IPC.renameDbFile]: () => [IPC.structureChange],
   [IPC.restorePageHistory]: (a) => [IPC.externalChange, a[0]], // 版本历史恢复 = 一次笔记写(C-20)
   [IPC.saveAttachment]: () => [IPC.structureChange],
@@ -203,8 +205,9 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
     const backMap = new Map([...pairs].map(([o, n]) => [n, o]))
     const before = pagesBefore.map(norm).sort()
     const after = before.map((p) => pairs.get(p) ?? p).sort()
-    const moved = folder ? movedUnder(folder) : null
-    const fileTarget = filesBefore && fileRenameTargets(filesBefore, moved ?? (p => pairs.get(p) ?? p))
+    const moved = folder ? movedUnder(folder) : filesBefore ? (p: string) => pairs.get(p) ?? p : null
+    const fileTarget = filesBefore && moved ? fileRenameTargets(filesBefore, moved) : undefined
+    const attachmentTarget = !folder && filesBefore ? markdownAttachmentTarget(filesBefore) : undefined
     for (const p of after) {
       const changed = await withPathLock(p, async () => {
         let raw: string
@@ -214,7 +217,7 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
           return false
         }
         const src = backMap.get(p) ?? p
-        const links = rewriteNoteRefs(raw, src, p, { pairs, pagesBefore: before, pagesAfter: after, fileTarget })
+        const links = rewriteNoteRefs(raw, src, p, { pairs, pagesBefore: before, pagesAfter: after, fileTarget, attachmentTarget })
         const next = await rebaseFileRefs(links, src, p, moved, (f) => vault.pathExists(f))
         if (next === raw) return false
         await vault.writeTextFile(p, next)
@@ -518,6 +521,26 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
     if (rememberOpened) await rememberPage(newPath)
     await propagateRenames({ [oldPath]: newPath }, pagesBefore, undefined, filesBefore)
     return newPath
+  })
+
+  handle(IPC.renameAttachmentFile, async (_e, oldPath: string, name: string): Promise<{ newPath: string; rewriteError?: string }> => {
+    const root = vault.getRoot()
+    const newPath = attachmentRenamePath(oldPath, name)
+    if (!newPath) throw new Error('Invalid attachment name')
+    if (newPath === oldPath) return { newPath }
+    const filesBefore = await vault.listFiles()
+    if (!filesBefore.includes(oldPath)) throw new Error('Attachment no longer exists')
+    const pagesBefore = await vault.listPages()
+    await withPathLocks([oldPath, newPath], () => vault.moveEntry(oldPath, newPath, 'A file with that name already exists'))
+    try {
+      await propagateRenames({ [oldPath]: newPath }, pagesBefore, undefined, filesBefore)
+    } catch (err) {
+      // The move has committed. Open viewers must follow the new path even if reindexing a reference failed.
+      return { newPath, rewriteError: err instanceof Error ? err.message : String(err) }
+    } finally {
+      if (!_e && root) notifyAll(IPC.pathGone, { from: oldPath, to: newPath, kind: 'file', root })
+    }
+    return { newPath }
   })
 
   handle(IPC.renameDbFile, async (_e, oldPath: string, newBaseName: string): Promise<{ newPath: string; rewrittenPages: string[] }> => {

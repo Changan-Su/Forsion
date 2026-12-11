@@ -122,12 +122,15 @@ export function contentSyncOwnership(scope: string): ContentOwns {
   if (!/^[a-f0-9]{64}$/.test(scope)) throw new Error('invalid cloud account scope');
   return contentOwnsOf(readDefaultsStrict()[scope]);
 }
-/** 只改给的那一位或两位(智库同步第 2 步:human 单独交接、单独读回)。 */
-export function setContentSyncOwnership(scope: string, patch: Partial<ContentOwns>): void {
+/** 只改给的那一位或两位(智库同步第 2 步:human 单独交接、单独读回)。
+ *  abort:false(卡三交接 human 给 Human 库,§6.2 D1):不中止在途的同步请求,让它们自然结束 —— 中止的请求服务端照样可能收下,
+ *  结果反而不明。revision 照样 +1:在途那一轮下一次 guard() 就抛(总闸那份同意比 revision、按 Agent 的 human 共享在 owner 位翻了时读作关),不再发新请求。 */
+export function setContentSyncOwnership(scope: string, patch: Partial<ContentOwns>, opts: { abort?: boolean } = {}): void {
   if (!/^[a-f0-9]{64}$/.test(scope)) throw new Error('invalid cloud account scope');
   const accounts = readDefaultsStrict();
   accounts[scope] = withContentOwns(accounts[scope], patch);
-  atomicSyncWrite(agentsDir(), defaultFile(), JSON.stringify({ accounts }, null, 2)); invalidateAgentSyncOperations();
+  atomicSyncWrite(agentsDir(), defaultFile(), JSON.stringify({ accounts }, null, 2));
+  if (opts.abort !== false) invalidateAgentSyncOperations();
 }
 /** Exclusive ownership prevents legacy per-agent discovery from bypassing folder rules.
  *  老接口(旧 claim):两位一起改,落盘形状和第 2 步之前一字不差(开 = 只有 owner:'content',关 = 都不写;见 withLegacyContentOwner)。
