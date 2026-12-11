@@ -8,7 +8,8 @@
  *    node and its focus (#1090 07a);
  *  - step 2: the receipt under the user's message, the carried card's status (re-planning → continued below), the
  *    answer card's "continues" + done-items line; after a reopen the same from the messages endpoint; an engine without
- *    receipts shows nothing (absent ≠ unconfirmed); which lists are open never goes to the model.
+ *    receipts shows nothing (absent ≠ unconfirmed); which lists are open never goes to the model; the 回到原计划 and
+ *    续排在下方 links land on their message and stay; a failed follow-up offers 重试, which carries the ticks again.
  * Shots for comparing with the chosen mockup frames go to outputs/iui-plan/ (C-1, C-2, C-4, C-2n, C-4n).
  * Run after `npm run build`, under the dev lock:
  *   node ../../.claude/hooks/devlock.cjs run --vehicle=e2e --what="IUI-10 plan check" --eta=5 -- node scripts/iui-plan.check.cjs
@@ -145,6 +146,22 @@ async function main() {
     // The lower half of the mockup's C-4: the receipt under the message and the answer card's "continues" lines.
     await scrollTo('.t2-iui-carry', 330, true)
     await shot('C-4b')
+    // The two jump links, clicked in the real app: the target message lands in view, and following the bottom must not
+    // pull it back down a second later.
+    const msgTop = sel => win.locator(sel).first().evaluate(el => { const m = el.closest('[id^="tocmsg-"]'); return m ? { top: Math.round(m.getBoundingClientRect().top), vh: innerHeight } : null }).catch(() => null)
+    const landed = async (sel, before) => {
+      await win.waitForTimeout(1500); const a = await msgTop(sel); await win.waitForTimeout(1000); const b = await msgTop(sel)
+      const inView = p => !!p && p.top >= 0 && p.top < p.vh * 0.6
+      return { ok: !inView(before) && inView(a) && inView(b) && Math.abs(b.top - a.top) < 4, detail: JSON.stringify({ before, a, b }) }
+    }
+    const backFrom = await msgTop(OLD)
+    await win.locator(`${NEW} .iui-carry-meta .iui-carry-link`).first().click()
+    const back = await landed(OLD, backFrom)
+    check('"back to the original plan" scrolls up to the old plan and stays there', back.ok, back.detail)
+    const belowFrom = await msgTop(NEW)
+    await win.locator(`${OLD} .iui-carry-status .iui-carry-link`).first().click()
+    const below = await landed(NEW, belowFrom)
+    check('"continued below" scrolls down to the answer and stays there', below.ok, below.detail)
 
     // —— Reopen: the same from the messages endpoint; an engine without receipts says nothing ——
     stub.state.uiStateSeen = [{ user_message_id: 'u-r1', cards: [{ callId: 'call1', documentId: D0.id, title: D0.title, lists: 7, done: 2, total: 27, doneLabels: carried ? carried.checklists.flatMap(c => c.items).filter(i => i.done).map(i => i.label) : [] }] }]
@@ -177,6 +194,25 @@ async function main() {
     await shot('C-4n')
     await scrollTo('.t2-iui-carry', 260, true)
     await shot('C-4bn')
+
+    // —— Retry, clicked in the real app: a follow-up that fails offers 重试 on the plan it carried, and the retry carries
+    // that plan's ticks again (they were marked sent with the failed run) ——
+    await cdp.send('Emulation.clearDeviceMetricsOverride').catch(() => {}); narrow = false
+    await win.waitForTimeout(800)
+    const runsBefore = stub.seen.runs.length
+    stub.script([{ type: 'error', delay: 200, payload: { error: 'upstream 400: bad request', aborted: false, content: '' } }])
+    await ta.fill('再细一点'); await ta.press('Enter')
+    const carriesNew = run => !!run?.uiState?.some(c => c.documentId === D1.id)
+    const failedRun = await (async () => { for (let i = 0; i < 20 && stub.seen.runs.length === runsBefore; i++) await win.waitForTimeout(250); return stub.seen.runs.at(-1) })()
+    check('a follow-up carries the answer plan\'s tick', carriesNew(failedRun) && stub.seen.runs.length === runsBefore + 1)
+    const retry = win.locator(`${NEW} .iui-carry-status .iui-carry-mini`)
+    await retry.first().waitFor({ timeout: 10000 }).catch(() => {})
+    check('the failed follow-up offers 重试 on that plan', (await retry.count()) === 1 && (await text(`${NEW} .iui-carry-status`)).includes('重试'), await text(`${NEW} .iui-carry-status`))
+    stub.script([{ type: '__hold' }])
+    if (await retry.count()) await retry.first().click()
+    for (let i = 0; i < 20 && stub.seen.runs.length === runsBefore + 1; i++) await win.waitForTimeout(250)
+    const retried = stub.seen.runs.at(-1)
+    check('重试 starts one new run that carries the ticks again', stub.seen.runs.length === runsBefore + 2 && carriesNew(retried), JSON.stringify({ runs: stub.seen.runs.length - runsBefore, message: retried?.message?.slice(0, 20), cards: retried?.uiState?.map(c => c.documentId) }))
   } finally {
     await app.close().catch(() => {}); await stub.close(); fs.rmSync(home, { recursive: true, force: true })
   }
