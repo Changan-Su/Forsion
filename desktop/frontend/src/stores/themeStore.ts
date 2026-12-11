@@ -21,6 +21,7 @@ import { useSpaceAppearance, receiveSpaceAppearance, setSpaceAppearance } from '
 import { resolveSpaceAppearance } from '../theme/spaceAppearance'
 import { adoptMigratedLanguage, markLanguageChosen } from '../theme/migratedLanguage'
 import { paletteForLanguageSwitch } from '../theme/languagePalette'
+import { glassDefaultFor, hostPlatform, resolveGlass } from '../theme/glassDefault'
 import '../theme/calm' // 「呼吸感」三个外观开关:落 <html data-calm-*>,每个窗口加载一次(见该文件)
 import { suggestMotionTheme } from '../theme/motionTheme' // 动效主题:落 <html data-motion-theme>,每个窗口加载一次(见该文件)
 import { reducedMotion } from '@lcl/engine/spring'
@@ -128,7 +129,8 @@ function readSignal(): string {
   try { return localStorage.getItem('forsion_theme_signal') || '' } catch { return '' }
 }
 function readGlass(): boolean {
-  try { return localStorage.getItem('forsion_glass') !== 'off' } catch { return true }
+  // 读不到 ≠ 用户选了关:按平台缺省走,也不写回(规则见 theme/glassDefault.ts)。
+  try { return resolveGlass(localStorage.getItem('forsion_glass'), hostPlatform()) } catch { return glassDefaultFor(hostPlatform()) }
 }
 function readFlat(): boolean {
   try { return localStorage.getItem('forsion_theme_flat') === '1' } catch { return false }
@@ -190,9 +192,11 @@ export const useTheme = create<ThemeState>((set, get) => {
     } catch { /* 无 preload */ }
   }
   // glass 只是 <html> 上的属性;抽出来给「本窗动作」和「跨窗重放」共用(后者不能带 notify)。
-  const applyGlass = (on: boolean): void => {
+  // persist=false 给跨窗重放用:发方是用户动作时已写过同源 localStorage;收方再写一遍会把「没设过、走平台缺省」
+  // 定格成用户值(notify 每次换外观都带着 glass),以后平台缺省就再也落不到这台机器上。
+  const applyGlass = (on: boolean, persist = true): void => {
     try { document.documentElement.dataset.glass = on ? 'on' : 'off' } catch { /* ignore */ }
-    try { localStorage.setItem('forsion_glass', on ? 'on' : 'off') } catch { /* ignore */ }
+    if (persist) { try { localStorage.setItem('forsion_glass', on ? 'on' : 'off') } catch { /* ignore */ } }
     syncWindowMaterial()
     set({ glass: on })
   }
@@ -220,7 +224,7 @@ export const useTheme = create<ThemeState>((set, get) => {
     const bgSeed = typeof p?.bgSeed === 'string' ? p.bgSeed : s.bgSeed
     set({ bgSeed })
     apply(lang, skin, bg, pref, seed, bgSeed)
-    if (typeof p?.glass === 'boolean') applyGlass(p.glass)
+    if (typeof p?.glass === 'boolean') applyGlass(p.glass, false)
     if (typeof p?.flat === 'boolean') applyFlat(p.flat)
     if (typeof p?.signal === 'string') set({ signal: p.signal }) // 发方已写同源 localStorage
   }
@@ -247,6 +251,10 @@ export const useTheme = create<ThemeState>((set, get) => {
   } catch { /* 无 matchMedia:system 偏好退化为首屏解析后固定 */ }
 
   const initialLang = resolveInitialLang()
+  // 首帧脚本读 localStorage 抛错时会整段跳过、不设 data-glass(CSS 当它开着);这里按同一规则补上,
+  // 免得 Windows 上设置显示「关」而界面在磨砂。只落 DOM,不写存储。
+  const initialGlass = readGlass()
+  try { document.documentElement.dataset.glass = initialGlass ? 'on' : 'off' } catch { /* ignore */ }
   return {
     lang: initialLang,
     skin: resolveInitialSkin(),
@@ -259,7 +267,7 @@ export const useTheme = create<ThemeState>((set, get) => {
     seed: readSeed(),
     bgSeed: readBgSeed(),
     signal: readSignal(),
-    glass: readGlass(),
+    glass: initialGlass,
     flat: readFlat(),
     ambient: readAmbient(),
     themesVersion: 0,

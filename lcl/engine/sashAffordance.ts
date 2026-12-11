@@ -8,11 +8,21 @@
 
 import { zoomOf } from './menuAnchor'
 
-/** 主区浮卡的内缩量;与 engine.css 主区卡规则的 padding: 8px 保持同步。 */
-const CARD_INSET = 8
+/** 主区浮卡的内缩量:与 engine.css 主区卡规则同读 --lcl-card-inset(缺省 8px;Genesis 2.0 摊平成 0)。 */
+const DEFAULT_CARD_INSET = 8
+function cardInset(): number {
+  try {
+    const raw = getComputedStyle(document.documentElement).getPropertyValue('--lcl-card-inset').trim()
+    if (!raw) return DEFAULT_CARD_INSET
+    const n = parseFloat(raw)
+    return Number.isFinite(n) && n >= 0 ? n : DEFAULT_CARD_INSET
+  } catch { return DEFAULT_CARD_INSET }
+}
 
-const shiftOf = (sash: HTMLElement): number =>
-  sash.dataset.lclShift === 'end' ? CARD_INSET : sash.dataset.lclShift === 'start' ? -CARD_INSET : 0
+const shiftOf = (sash: HTMLElement): number => {
+  const inset = cardInset()
+  return sash.dataset.lclShift === 'end' ? inset : sash.dataset.lclShift === 'start' ? -inset : 0
+}
 
 /** 全量校准:对每个 sash,几何匹配紧贴两侧的组,浮卡侧(tab 无图标=主区)记为线的偏移方向。 */
 function calibrate(): void {
@@ -37,6 +47,7 @@ function calibrate(): void {
       if (after === null && Math.abs(gLo - c) <= EPS) after = g.papery
     }
     // 仅一侧浮卡才偏(双浮卡=分屏,线居中等距两卡缘;双平铺=侧栏内部,线即贴边界)。
+    // 方向照常标(换语言时不重算);主区满铺(inset 0)时 CSS 与 shiftOf 自然偏 0。
     const shift = before === false && after === true ? 'end' : before === true && after === false ? 'start' : ''
     if (shift) sash.dataset.lclShift = shift
     else delete sash.dataset.lclShift

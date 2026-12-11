@@ -1,11 +1,12 @@
 {
   "id": "genesis-2",
   "name": "Genesis 2.0",
-  "description": "结构同 Genesis;选它会换上 Genesis 2.0 配色:暗色主区最深、侧栏亮一档、卡片再亮一档,浅色同经典。之后仍可换配色。",
-  "descriptionEn": "Same layout as Genesis, with the Genesis 2.0 palette: in dark mode the main view is darkest, with a lighter sidebar and cards. Light mode matches Classic. You can still change the palette.",
+  "description": "Genesis 纸感结构,外框换成侧栏平铺、主区满铺,中间一根细线;mac 上侧栏透出系统毛玻璃。选它会换上 Genesis 2.0 配色(暗色主区最深、侧栏亮一档、卡片再亮一档,浅色同经典),之后仍可换配色。",
+  "descriptionEn": "Genesis paper layout with a flatter frame: a flat sidebar, an edge-to-edge main view and a hairline between them; on macOS the sidebar shows system glass. Comes with the Genesis 2.0 palette (in dark mode the main view is darkest, with a lighter sidebar and cards; light mode matches Classic). You can still change the palette.",
   "version": "1.0.0",
   "author": "Forsion",
   "supportsDarkMode": true,
+  "windowMaterial": "system-glass",
   "tags": ["lcl", "paper", "mono"],
   "palette": "genesis2",
   "preview": {

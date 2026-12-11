@@ -615,7 +615,9 @@ html[lang^='en'] .rb { --rb-w-expanded: 168px; } /* 写在 .rb 上(不只展开�
      → 底部回 4px(比其他三边窄 4px,可忽略),零副作用。 */
   /* 顶边距 0:纸卡直接吊在 tab 栏下沿(tab 与其内容归属更明确,也把主区上边界从 44 提到 32)。
      左右/底部仍留 8px —— 浮卡观感靠这三边 + 圆角维持。 */
-  padding: 0 8px calc(4px + var(--sb-h, 0px));
+  /* 内缩量走 --lcl-card-inset(缺省 8px):设计语言可把主区摊平成满铺纸面(Genesis 2.0 = 0)。
+     sashAffordance.ts 的 tick 偏移读同一个变量,两边一起跟。 */
+  padding: 0 var(--lcl-card-inset, 8px) calc(var(--lcl-card-gap-bottom, 4px) + var(--sb-h, 0px));
 }
 .dockview-theme-lcl .dv-groupview:not(:has(.wb-tab--icon)) .dv-content-container > .dv-react-part {
   border-radius: var(--radius-lg, 16px);
@@ -656,14 +658,14 @@ html[lang^='en'] .rb { --rb-w-expanded: 168px; } /* 写在 .rb 上(不只展开�
 }
 /* 邻侧为主区浮卡时线与热区贴到卡缘(±8px 与主区卡 padding 同步;data-lcl-shift 由 sashAffordance 校准,
    end=浮卡在右/下,start=浮卡在左/上;热区只扩到卡缘为止,不侵入卡内滚动条)。 */
-.dockview-theme-lcl .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash[data-lcl-shift='end']::after { left: calc(50% + 8px); }
-.dockview-theme-lcl .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash[data-lcl-shift='start']::after { left: calc(50% - 8px); }
-.dockview-theme-lcl .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash[data-lcl-shift='end']::before { right: -6px; }
-.dockview-theme-lcl .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash[data-lcl-shift='start']::before { left: -6px; }
-.dockview-theme-lcl .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash[data-lcl-shift='end']::after { top: calc(50% + 8px); }
-.dockview-theme-lcl .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash[data-lcl-shift='start']::after { top: calc(50% - 8px); }
-.dockview-theme-lcl .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash[data-lcl-shift='end']::before { bottom: -6px; }
-.dockview-theme-lcl .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash[data-lcl-shift='start']::before { top: -6px; }
+.dockview-theme-lcl .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash[data-lcl-shift='end']::after { left: calc(50% + var(--lcl-card-inset, 8px)); }
+.dockview-theme-lcl .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash[data-lcl-shift='start']::after { left: calc(50% - var(--lcl-card-inset, 8px)); }
+.dockview-theme-lcl .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash[data-lcl-shift='end']::before { right: calc(-1 * max(3px, var(--lcl-card-inset, 8px) - 2px)); }
+.dockview-theme-lcl .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash[data-lcl-shift='start']::before { left: calc(-1 * max(3px, var(--lcl-card-inset, 8px) - 2px)); }
+.dockview-theme-lcl .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash[data-lcl-shift='end']::after { top: calc(50% + var(--lcl-card-inset, 8px)); }
+.dockview-theme-lcl .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash[data-lcl-shift='start']::after { top: calc(50% - var(--lcl-card-inset, 8px)); }
+.dockview-theme-lcl .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash[data-lcl-shift='end']::before { bottom: calc(-1 * max(3px, var(--lcl-card-inset, 8px) - 2px)); }
+.dockview-theme-lcl .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash[data-lcl-shift='start']::before { top: calc(-1 * max(3px, var(--lcl-card-inset, 8px) - 2px)); }
 .dockview-theme-lcl .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash.dv-enabled {
   cursor: col-resize;
 }
@@ -1122,7 +1124,7 @@ html[data-space-switch-axis='x'][data-space-switch]::view-transition-new(space-w
 }
 .dv-render-overlay[data-lcl-visible='false'] { display: none !important; visibility: hidden !important; pointer-events: none !important; }
 .dockview-theme-lcl .dv-render-overlay:is([data-lcl-loc='main'], [data-lcl-loc='bottom']) {
-  padding: 0 8px calc(4px + var(--sb-h, 0px));
+  padding: 0 var(--lcl-card-inset, 8px) calc(var(--lcl-card-gap-bottom, 4px) + var(--sb-h, 0px));
 }
 .dockview-theme-lcl .dv-render-overlay:is([data-lcl-loc='main'], [data-lcl-loc='bottom']) > .dv-react-part {
   border-radius: var(--radius-lg, 16px); overflow: hidden; background: var(--bg);
