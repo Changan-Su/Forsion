@@ -178,49 +178,80 @@ async function cloaking(pid, hwnd) {
   return Number(raw)
 }
 
-async function measureVirtualDesktop(win, owner, oldNotepad, output) {
-  const file = path.join(output, 'Virtual-desktop-' + randomUUID().slice(0, 8) + '.txt')
-  fs.writeFileSync(file, 'Forsion virtual desktop test fixture\n')
-  await activate(owner.pid, owner.hwnd, oldNotepad)
+async function compileReferenceFixture() {
+  // A test-owned GUI executable keeps the HWND and PID stable across runner
+  // images. Recent Windows updates can redirect Notepad.exe to another process.
+  const dir = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP, 'forsion-appref-fixture-'))
+  const exe = path.join(dir, 'ForsionQAReference.exe')
+  await ps([
+    "$ErrorActionPreference='Stop'",
+    "Add-Type -ReferencedAssemblies System.Windows.Forms -OutputType WindowsApplication -OutputAssembly '" + exe.replaceAll("'", "''") + "' -TypeDefinition @'",
+    'using System;',
+    'using System.Windows.Forms;',
+    'public static class ReferenceFixture {',
+    '  [STAThread] public static void Main(string[] args) {',
+    '    Application.EnableVisualStyles();',
+    '    using (var form = new Form { Text = args[0], Width = 480, Height = 300 }) {',
+    '      form.Controls.Add(new TextBox { Multiline = true, Dock = DockStyle.Fill, Text = "Forsion QA app reference" });',
+    '      Application.Run(form);',
+    '    }',
+    '  }',
+    '}',
+    "'@",
+  ].join('\n'))
+  return exe
+}
+
+async function startReferenceFixture(exe) {
+  const title = 'Forsion QA App Reference ' + randomUUID().slice(0, 8)
+  const child = spawn(exe, [title], { stdio: 'ignore', windowsHide: false })
+  try {
+    await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject) })
+    const hwnd = await until(
+      () => ps("$process=Get-Process -Id " + child.pid + " -ErrorAction SilentlyContinue; if ($process) { $process.MainWindowHandle.ToInt64() }").then(Number),
+      Boolean, 'The owned reference fixture must have a native HWND')
+    return { child, pid: child.pid, hwnd, title }
+  } catch (error) {
+    if (child.pid) child.kill()
+    throw error
+  }
+}
+
+async function measureVirtualDesktop(win, owner, primaryFixture, exe) {
+  await activate(owner.pid, owner.hwnd, primaryFixture.pid)
   assert.equal(await cloaking(owner.pid, owner.hwnd), 0)
   await virtualDesktopChord(owner.pid, owner.hwnd, 0x44, 0x20)
   await until(() => cloaking(owner.pid, owner.hwnd), (value) => value === 2,
     'The Windows shell must switch to a separate virtual desktop and cloak Forsion', 10000)
-  const doc = spawn(path.join(process.env.WINDIR, 'System32/notepad.exe'), [file], { stdio: 'ignore', windowsHide: false })
+  const doc = await startReferenceFixture(exe)
   try {
-    await new Promise((resolve, reject) => { doc.once('spawn', resolve); doc.once('error', reject) })
-    const fixtureRaw = await until(() => ps("$process=Get-Process -Id " + doc.pid
-      + "; if ($process.MainWindowHandle -ne 0) { @{hwnd=$process.MainWindowHandle.ToInt64();title=$process.MainWindowTitle} | ConvertTo-Json -Compress }"),
-    Boolean, 'The second desktop Notepad needs an actual HWND')
-    const fixture = JSON.parse(fixtureRaw)
-    assert.ok(fixture.title.includes(path.basename(file, '.txt')))
-    assert.equal(await cloaking(doc.pid, fixture.hwnd), 0)
-    await until(front, (hwnd) => hwnd === fixture.hwnd, 'The newly launched test fixture needs the foreground')
+    assert.equal(await cloaking(doc.pid, doc.hwnd), 0)
+    await until(front, (hwnd) => hwnd === doc.hwnd, 'The newly launched test fixture needs the foreground')
     const reference = await win.evaluate(async (title) => {
       const { windows } = await window.tangu.appRefs.list()
       const target = windows.find((entry) => entry.title === title)
       return target && { kind: 'window', name: target.title, id: target.id }
-    }, fixture.title)
+    }, doc.title)
     assert.ok(reference)
-    await virtualDesktopChord(doc.pid, fixture.hwnd, 0x25, 0x4b, true)
-    await until(() => cloaking(doc.pid, fixture.hwnd), (value) => value === 2,
-      'The Notepad must be cloaked on the second desktop after switching back')
+    await virtualDesktopChord(doc.pid, doc.hwnd, 0x25, 0x4b, true)
+    await until(() => cloaking(doc.pid, doc.hwnd), (value) => value === 2,
+      'The reference fixture must be cloaked on the second desktop after switching back')
     assert.equal(await cloaking(owner.pid, owner.hwnd), 0)
-    await activate(owner.pid, owner.hwnd, oldNotepad)
+    await activate(owner.pid, owner.hwnd, primaryFixture.pid)
     const [status] = await win.evaluate((ref) => window.tangu.appRefs.status([ref]), reference)
     const result = await win.evaluate((ref) => window.tangu.appRefs.open(ref), reference)
     const foreground = await front()
-    const targetCloaking = await cloaking(doc.pid, fixture.hwnd)
-    const report = { status: status?.state, result, activated: foreground === fixture.hwnd, targetCloaking }
+    const targetCloaking = await cloaking(doc.pid, doc.hwnd)
+    const report = { status: status?.state, result, activated: foreground === doc.hwnd, targetCloaking }
     console.log(JSON.stringify({ scenario: 'virtual-desktop-observed', ...report }))
-    if (foreground === fixture.hwnd) await virtualDesktopChord(doc.pid, fixture.hwnd, 0x73, 0x3e)
+    if (foreground === doc.hwnd) await virtualDesktopChord(doc.pid, doc.hwnd, 0x73, 0x3e)
     assert.equal(status?.state, 'live')
     assert.deepEqual(result, { ok: true, landed: 'window' })
     assert.equal(report.activated, true)
     assert.equal(report.targetCloaking, 0)
     return report
   } finally {
-    if (doc.pid) doc.kill()
+    doc.child.kill()
   }
 }
 
@@ -255,7 +286,7 @@ async function until(read, expected, what, timeout = 14000, interval = 130) {
 async function main() {
   const output = shotDir('windows-appref-native')
   const ctx = await launch({ tag: 'appref-native', overrideHome: true })
-  let notepad
+  let fixture
   try {
     const { app, win } = ctx
     await boot(app, win, { space: 'tangu', width: 820, height: 620 })
@@ -286,11 +317,8 @@ async function main() {
     const subscriber = await until(diagnostics, (d) => d?.hotkeySubscribers === 1, 'The product must subscribe to the locked real helper')
     console.log(JSON.stringify({ helperVersion, helperSha, subscribers: subscriber.hotkeySubscribers, owner }))
 
-    notepad = spawn(path.join(process.env.WINDIR, 'System32/notepad.exe'), [], { stdio: 'ignore', windowsHide: false })
-    await new Promise((resolve, reject) => { notepad.once('spawn', resolve); notepad.once('error', reject) })
-    const fixtureRaw = await until(() => ps("$p=Get-Process -Id " + notepad.pid + "; if ($p.MainWindowHandle -ne 0) { @{hwnd=$p.MainWindowHandle.ToInt64();title=$p.MainWindowTitle} | ConvertTo-Json -Compress }"),
-      Boolean, 'The disposable Notepad needs an actual HWND')
-    const fixture = JSON.parse(fixtureRaw)
+    const fixtureExe = await compileReferenceFixture()
+    fixture = await startReferenceFixture(fixtureExe)
     const chip = win.locator('.t2c-card .attach-chip[data-ref-kind="window"]').first()
     const failures = []
     const scenario = async (name, runScenario) => {
@@ -302,10 +330,10 @@ async function main() {
         console.error(JSON.stringify({ scenario: name, error: error.message, ...await read() }))
       }
     }
-    const isNotepad = (ref) => ref?.kind === 'window' && ref.name === fixture.title
+    const isFixture = (ref) => ref?.kind === 'window' && ref.name === fixture.title
     await scenario('forsion-foreground', async () => {
-      await activate(notepad.pid, fixture.hwnd, owner.pid)
-      await activate(owner.pid, owner.hwnd, notepad.pid)
+      await activate(fixture.pid, fixture.hwnd, owner.pid)
+      await activate(owner.pid, owner.hwnd, fixture.pid)
       await textarea.focus()
       const previous = await win.evaluate(() => window.tangu.appRefs.frontmost())
       console.log(JSON.stringify({ scenario: 'forsion-foreground-before-keys', expectedPrevious: fixture.title, previous }))
@@ -319,28 +347,28 @@ async function main() {
       const local = await read()
       assert.equal(local.events.length, 1)
       assert.equal(local.global.length, 0)
-      assert.ok(isNotepad(local.events[0]))
+      assert.ok(isFixture(local.events[0]))
       assert.equal(await front(), owner.hwnd)
       await chip.screenshot({ path: path.join(output, 'focused-forsion.png') })
       return { foregroundHwnd: owner.hwnd, previousHwnd: fixture.hwnd, ...local }
     })
-    await scenario('notepad-foreground', async () => {
-      await activate(notepad.pid, fixture.hwnd, owner.pid)
-      await pressBoth(notepad.pid, fixture.hwnd)
+    await scenario('external-fixture-foreground', async () => {
+      await activate(fixture.pid, fixture.hwnd, owner.pid)
+      await pressBoth(fixture.pid, fixture.hwnd)
       await until(read, (result) => result.events.length >= 1 && result.global.length >= 1, 'External-focus shortcut must reach the actual product input')
       await sleep(500)
       const global = await read()
       assert.equal(global.events.length, 1)
       assert.equal(global.global.length, 1)
       assert.deepEqual(global.global[0], global.events[0])
-      assert.ok(isNotepad(global.events[0]))
+      assert.ok(isFixture(global.events[0]))
       await chip.screenshot({ path: path.join(output, 'external-foreground.png') })
       const foreground = await focusedTarget(owner, fixture)
       return { sourceHwnd: fixture.hwnd, expectedHwnd: owner.hwnd, foreground, ...global }
     })
     for (const interruption of ['KeyC', 'ShiftLeft']) {
       await scenario('forsion-foreground-interrupted-' + interruption, async () => {
-        await activate(owner.pid, owner.hwnd, notepad.pid)
+        await activate(owner.pid, owner.hwnd, fixture.pid)
         await textarea.focus()
         await pressBoth(owner.pid, owner.hwnd, interruption)
         await sleep(500)
@@ -364,27 +392,27 @@ async function main() {
       await until(processIds, (ids) => !ids, 'The unsubscribed helper must exit', 85_000, 1_000)
       return { helperPid: Number(before), subscribers: updated.hotkeySubscribers, idleMs: Date.now() - started }
     })
-    await scenario('rebound-shortcut-from-notepad', async () => {
+    await scenario('rebound-shortcut-from-external-fixture', async () => {
       await win.evaluate(() => window.tangu.appRefs.setGlobalHotkey('mod+alt+f8'))
-      await activate(notepad.pid, fixture.hwnd, owner.pid)
+      await activate(fixture.pid, fixture.hwnd, owner.pid)
       await until(() => app.evaluate(({ globalShortcut }) => globalShortcut.isRegistered('CommandOrControl+Alt+F8')),
         Boolean, 'The rebound shortcut must register through Electron')
-      await pressReboundShortcut(notepad.pid, fixture.hwnd)
+      await pressReboundShortcut(fixture.pid, fixture.hwnd)
       const delivery = await until(read, (result) => result.events.length > 0, 'The native registered shortcut must deliver an app reference')
       assert.equal(delivery.events.length, 1)
-      assert.ok(isNotepad(delivery.events[0]))
+      assert.ok(isFixture(delivery.events[0]))
       return { foreground: await focusedTarget(owner, fixture), events: delivery.events }
     })
     await scenario('guarded-native-activation', async () => {
-      await activate(notepad.pid, fixture.hwnd, owner.pid)
-      return measureActivation(owner, fixture, notepad.pid)
+      await activate(fixture.pid, fixture.hwnd, owner.pid)
+      return measureActivation(owner, fixture, fixture.pid)
     })
     await scenario('open-referenced-window-from-other-virtual-desktop',
-      () => measureVirtualDesktop(win, owner, notepad.pid, output))
+      () => measureVirtualDesktop(win, owner, fixture, fixtureExe))
     assert.deepEqual(failures, [], 'Native product Ctrl-pair routes failed')
     console.log('8 native product, foreground, and virtual desktop scenarios ran')
   } finally {
-    if (notepad) notepad.kill()
+    if (fixture) fixture.child.kill()
     await ctx.close()
   }
 }
