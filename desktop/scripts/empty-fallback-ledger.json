@@ -1,0 +1,180 @@
+{
+  "desktop/frontend/src/services/backendService.ts": [
+    {
+      "site": "changesDiff | r.files || []",
+      "why": "待修:changesDiff 的 files 不是列表时应抛错让界面显示错误 / 重试,而不是显示「暂无」"
+    },
+    {
+      "site": "decodeHistory | Array.isArray(r.failed_runs) ? r.failed_runs : []",
+      "why": "可选字段:旧引擎不返回 failed_runs,缺省 = 没有失败记录(messages 不走这里)"
+    },
+    {
+      "site": "getCustomCommands | r.custom || []",
+      "why": "待修:getCustomCommands 的 custom 不是列表时应抛错让界面显示错误 / 重试,而不是显示「暂无」"
+    },
+    {
+      "site": "getEngineCapabilities | r.commands || []",
+      "why": "待修:getEngineCapabilities 的 commands 不是列表时应抛错让界面显示错误 / 重试,而不是显示「暂无」"
+    },
+    {
+      "site": "getEngineCapabilities | r.models || []",
+      "why": "待修:getEngineCapabilities 的 models 不是列表时应抛错让界面显示错误 / 重试,而不是显示「暂无」"
+    },
+    {
+      "site": "getMissingProjects | Array.isArray(r?.missing) ? r.missing : []",
+      "why": "待修:getMissingProjects 的 missing 不是列表时应抛错让界面显示错误 / 重试,而不是显示「暂无」"
+    },
+    {
+      "site": "getMuseStarters | r.starters || []",
+      "why": "待修:getMuseStarters 的 starters 不是列表时应抛错让界面显示错误 / 重试,而不是显示「暂无」"
+    },
+    {
+      "site": "getSessionActivity | r.activity || []",
+      "why": "待修:getSessionActivity 的 activity 不是列表时应抛错让界面显示错误 / 重试,而不是显示「暂无」"
+    },
+    {
+      "site": "getSessionTimeline | r.runs || []",
+      "why": "待修:getSessionTimeline 的 runs 不是列表时应抛错让界面显示错误 / 重试,而不是显示「暂无」"
+    },
+    {
+      "site": "listAsides | r.asides || []",
+      "why": "待修:listAsides 的 asides 不是列表时应抛错让界面显示错误 / 重试,而不是显示「暂无」"
+    },
+    {
+      "site": "listChanges | r.windows || []",
+      "why": "待修:listChanges 的 windows 不是列表时应抛错让界面显示错误 / 重试,而不是显示「暂无」"
+    },
+    {
+      "site": "listCheckpoints | r.checkpoints || []",
+      "why": "待修:listCheckpoints 的 checkpoints 不是列表时应抛错让界面显示错误 / 重试,而不是显示「暂无」"
+    },
+    {
+      "site": "listEngineAssets | r.mcp || []",
+      "why": "待修:listEngineAssets 的 mcp 不是列表时应抛错让界面显示错误 / 重试,而不是显示「暂无」"
+    },
+    {
+      "site": "listEngineAssets | r.skills || []",
+      "why": "待修:listEngineAssets 的 skills 不是列表时应抛错让界面显示错误 / 重试,而不是显示「暂无」"
+    },
+    {
+      "site": "listEngineProcesses | r.processes || []",
+      "why": "待修:listEngineProcesses 的 processes 不是列表时应抛错让界面显示错误 / 重试,而不是显示「暂无」"
+    },
+    {
+      "site": "listEngines | r.engines || []",
+      "why": "待修:listEngines 的 engines 不是列表时应抛错让界面显示错误 / 重试,而不是显示「暂无」"
+    },
+    {
+      "site": "listPlugins | r.plugins ?? []",
+      "why": "待修:listPlugins 的 plugins 不是列表时应抛错让界面显示错误 / 重试,而不是显示「暂无」"
+    },
+    {
+      "site": "listStandIns | r.standIns || []",
+      "why": "待修:listStandIns 的 standIns 不是列表时应抛错让界面显示错误 / 重试,而不是显示「暂无」"
+    },
+    {
+      "site": "listTeams | Array.isArray(r?.teams) ? r.teams : []",
+      "why": "待修:listTeams 的 teams 不是列表时应抛错让界面显示错误 / 重试,而不是显示「暂无」"
+    },
+    {
+      "site": "searchSessions | r.hits || []",
+      "why": "待修:searchSessions 的 hits 不是列表时应抛错让界面显示错误 / 重试,而不是显示「暂无」"
+    },
+    {
+      "site": "uploadWorkspaceFiles | r.errors || []",
+      "why": "可选字段:成功的批次不带 errors,缺省就是没有错误"
+    }
+  ],
+  "desktop/frontend/src/services/connectorService.ts": [
+    {
+      "site": "connectConnector | (await listTools(homeTarget())).mcp ?? []",
+      "why": "待修:引擎工具列表的 mcp 不是列表时应抛错让界面显示错误 / 重试,而不是显示「暂无」"
+    },
+    {
+      "site": "connectorRows | (await listTools(homeTarget())).mcp ?? []",
+      "why": "待修:引擎工具列表的 mcp 不是列表时应抛错让界面显示错误 / 重试,而不是显示「暂无」"
+    }
+  ],
+  "desktop/frontend/src/services/engine/hostFs.ts": [
+    {
+      "site": "unitHostFs | ((await r.json()) as { entries?: Awaited<ReturnType<HostFs['listDir']>> }).entries || []",
+      "why": "待修:宿主目录列表 entries 不是列表时应抛错让界面显示错误 / 重试,而不是显示「暂无」"
+    }
+  ],
+  "desktop/frontend/src/services/humanCollaboration.ts": [
+    {
+      "site": "readIds | Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []",
+      "why": "本机 localStorage 缓存,读坏了当「没记过」,不是远端响应"
+    }
+  ],
+  "desktop/frontend/src/services/localInbox.ts": [
+    {
+      "site": "loadAll | Array.isArray(raw) ? raw : []",
+      "why": "本机 localStorage 缓存,读坏了当「没记过」,不是远端响应"
+    },
+    {
+      "site": "pull | data.broadcasts || []",
+      "why": "待修:广播接口返回的 broadcasts 不是列表时应抛错让界面显示错误 / 重试,而不是显示「暂无」"
+    }
+  ],
+  "desktop/frontend/src/services/marketAddons.ts": [
+    {
+      "site": "touchesOf | Array.isArray(c?.names) ? c!.names.filter((x): x is string => typeof x === 'string' && !!x).slice(0, 16) : []",
+      "why": "已校验条目里的可选子字段,缺省就是没有;顶层列表在别处校验"
+    }
+  ],
+  "desktop/frontend/src/services/marketCollected.ts": [
+    {
+      "site": "chatItemExtras | Array.isArray(q.apiKeys) ? q.apiKeys.filter((k): k is string => typeof k === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(k)).slice(0, 8) : []",
+      "why": "已校验条目里的可选子字段,缺省就是没有;顶层列表在别处校验"
+    }
+  ],
+  "desktop/frontend/src/services/marketCollections.ts": [
+    {
+      "site": "ids | Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && !!x) : []",
+      "why": "已校验条目里的可选子字段,缺省就是没有;顶层列表在别处校验"
+    },
+    {
+      "site": "planCollection | Array.isArray(card.addon.parents) ? card.addon.parents : []",
+      "why": "已校验条目里的可选子字段,缺省就是没有;顶层列表在别处校验"
+    },
+    {
+      "site": "runCollectionPlan | answer?.skipIgnored ?? []",
+      "why": "answer 为 null 已表示「没回答」;skipIgnored 是回答里的可选字段,缺省就是没有"
+    }
+  ],
+  "desktop/frontend/src/services/marketService.ts": [
+    {
+      "site": "listMarket | r.items || []",
+      "why": "待修:商店列表 items 不是列表时应抛错让界面显示错误 / 重试,而不是显示「暂无」"
+    }
+  ],
+  "desktop/frontend/src/services/marketSubscriptions.ts": [
+    {
+      "site": "mineAnswerOf | Array.isArray(j?.items) ? j.items : []",
+      "why": "待修:GET /market/mine 的 items 不是列表时应抛错让界面显示错误 / 重试,而不是显示「暂无」"
+    },
+    {
+      "site": "parseList | Array.isArray(ins.platforms) ? ins.platforms.filter((x): x is string => typeof x === 'string') : []",
+      "why": "已校验条目里的可选子字段,缺省就是没有;顶层列表在别处校验"
+    },
+    {
+      "site": "parseList | Array.isArray(ins.tags) ? ins.tags.filter((x): x is string => typeof x === 'string') : []",
+      "why": "已校验条目里的可选子字段,缺省就是没有;顶层列表在别处校验"
+    },
+    {
+      "site": "parseList | Array.isArray(r.absorbedBy) ? r.absorbedBy : []",
+      "why": "已校验条目里的可选子字段,缺省就是没有;顶层列表在别处校验"
+    },
+    {
+      "site": "readDevice | Array.isArray(r?.seen) ? r.seen.filter((x: unknown) => typeof x === 'string') : []",
+      "why": "本机 localStorage 缓存,读坏了当「没记过」,不是远端响应"
+    }
+  ],
+  "desktop/frontend/src/services/selfUpdates.ts": [
+    {
+      "site": "memoryChanges | r?.kind === 'human_update' && Array.isArray(r.moved) ? r.moved : []",
+      "why": "工具结果 JSON 里 kind 不是 human_update 时本来就没有 moved;解析失败已在外层 catch"
+    }
+  ]
+}

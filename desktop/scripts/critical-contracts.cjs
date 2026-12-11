@@ -44,5 +44,5 @@ for (const [project, files] of Object.entries(suites)) {
   else run(project, ['node_modules/vitest/vitest.mjs', 'run', '--maxWorkers=2', ...files]);
 }
 if (!process.argv.includes('--list')) {
-  run('desktop', ['--test', 'build/runtime-policy.test.cjs', 'scripts/dependency-security.test.cjs', 'scripts/release-security.test.cjs']);
+  run('desktop', ['--test', 'build/runtime-policy.test.cjs', 'scripts/dependency-security.test.cjs', 'scripts/release-security.test.cjs', 'scripts/empty-fallback.test.cjs']);
 }

@@ -44,7 +44,7 @@ registerMessages({
   'agentSelect.hintOne': { zh: '{name} 将处理这条消息', en: '{name} will handle this message' },
   'agentSelect.team': { zh: '团队模式 · {n} 人', en: 'Team mode · {n} people' },
   // 芯片上的团队:zh 说总人数,en 说另外几位(方案页定稿的两种写法,故占位符不同:n = 总数,m = n - 1)
-  'agentSelect.chipTeam': { zh: '{name} 等 {n} 位', en: '{name} +{m}' },
+  'agentSelect.chipTeam': { zh: '{name} 等 {n} 位', en: '{name} · {n} people' },
   'agentSelect.default': { zh: '默认 Agent', en: 'Default agent' },
   'agentSelect.defaultTag': { zh: '默认', en: 'Default' },
   'agentSelect.sessionTag': { zh: '本会话', en: 'This session' },
@@ -275,7 +275,7 @@ export function AgentSelectStrip({ sessionId, cfg }: { sessionId: string | null;
     : picked[0] ? pillIcon(picked[0])
       : dispatch.kind === 'team' ? <Users size={13} />
         : defaultAgent ? pillIcon(defaultAgent) : <EngineIcon engineId="" size={16} />
-  const chipName = isTeam ? t('agentSelect.chipTeam', { name: picked[0].name, n: picked.length, m: picked.length - 1 })
+  const chipName = isTeam ? t('agentSelect.chipTeam', { name: picked[0].name, n: picked.length })
     : picked[0] ? picked[0].name
       : dispatch.kind === 'team' ? t('agentSelect.team', { n: dispatch.count })
         : defaultAgent?.name || t('agentSelect.default')
