@@ -68,7 +68,7 @@ async function writer() {
       return child
     })
     result.front = await client.front()
-    assert.deepEqual(result.front, spec.target, 'Windows foreground must match the owned editor process and HWND')
+    assert.deepEqual(result.front, spec.foreground, 'Windows foreground must match the owned editor process and HWND')
     result.insert = await client.insert({ target: spec.target, text })
   } catch (error) {
     result.error = error.message
@@ -97,14 +97,24 @@ async function main() {
     { windowsHide: true, stdio: 'inherit' })
   let limitedWriterPid
   const writerArgs = ['--experimental-strip-types', __filename, evidence, 'writer']
-  async function run(lower, unavailable = false) {
-    for (const name of ['seed.json', 'read.json', 'writer.json']) await fs.rm(path.join(evidence, name), { force: true })
+  async function run({ lower = false, unavailable = false, switchWindow = false } = {}) {
+    for (const name of ['seed.json', 'switch.json', 'read.json', 'writer.json']) await fs.rm(path.join(evidence, name), { force: true })
     await fs.writeFile(path.join(evidence, 'seed.request'), '')
     const before = await receive('seed.json')
     assert.equal(before.error, undefined)
     assert.equal(before.foreground, true, JSON.stringify(before))
     assert.equal(before.focused, true)
-    await json('writer-spec.json', { target: before.target, worker: sourceFile, requireLower: lower, integrity: parentIntegrity, assembly, unavailable })
+    let foreground = before
+    if (switchWindow) {
+      await fs.writeFile(path.join(evidence, 'switch.request'), '')
+      foreground = await receive('switch.json')
+      assert.equal(foreground.error, undefined)
+      assert.equal(foreground.foreground, true, JSON.stringify(foreground))
+      assert.equal(foreground.focused, true)
+      assert.equal(foreground.target.pid, before.target.pid)
+      assert.notEqual(foreground.target.window, before.target.window)
+    }
+    await json('writer-spec.json', { target: before.target, foreground: foreground.target, worker: sourceFile, requireLower: lower, integrity: parentIntegrity, assembly, unavailable })
     if (lower) {
       const launcher = path.join(__dirname, 'lib/dictation-limited-writer.ps1')
       limitedWriterPid = Number(psCall(`& ${quote(launcher)} -Node ${quote(process.execPath)} -Script ${quote(__filename)} -Evidence ${quote(evidence)}`).trim())
@@ -127,14 +137,14 @@ async function main() {
   }
   try {
     await receive('editor.json')
-    const positive = await run(false)
+    const positive = await run()
     await json('equal-integrity.json', positive)
     confirmEditor(positive)
     assert.equal(positive.writer.integrity, parentIntegrity)
     assert.deepEqual(positive.writer.insert, { outcome: 'pasted', restored: true })
     assert.equal(positive.after.text, text)
     console.log('PASS normal Ctrl+V reached the synthetic native editor and restored text and HTML')
-    const limited = await run(true)
+    const limited = await run({ lower: true })
     await json('lower-integrity.json', limited)
     confirmEditor(limited)
     if (limited.writer.integrity >= parentIntegrity) {
@@ -146,13 +156,22 @@ async function main() {
     assert.deepEqual(limited.writer.insert, { outcome: 'paste-failed', detail: 'target has higher integrity' })
     assert.equal(limited.after.clipboardSequence, limited.before.clipboardSequence, 'A refused paste must not write the clipboard')
     console.log('PASS medium integrity refused the elevated editor before any clipboard mutation')
-    const unavailable = await run(false, true)
+    const unavailable = await run({ unavailable: true })
     await json('unknown-integrity.json', unavailable)
     confirmEditor(unavailable)
     assert.deepEqual(unavailable.writer.insert, { outcome: 'paste-failed', detail: 'target integrity unavailable' })
     assert.equal(unavailable.after.text, '')
     assert.equal(unavailable.after.clipboardSequence, unavailable.before.clipboardSequence)
     console.log('PASS injected integrity lookup error kept clipboard untouched and selected Copy')
+    const switched = await run({ switchWindow: true })
+    await json('switched-window.json', switched)
+    confirmEditor(switched)
+    assert.deepEqual(switched.after.target, switched.writer.front)
+    assert.deepEqual(switched.writer.insert, { outcome: 'target-changed', detail: 'window' })
+    assert.equal(switched.after.text, '')
+    assert.equal(switched.after.otherText, '')
+    assert.equal(switched.after.clipboardSequence, switched.before.clipboardSequence)
+    console.log('PASS genuine foreground change between two windows in one process refused paste')
   } finally {
     if (limitedWriterPid) try { process.kill(limitedWriterPid, 0) } catch { limitedWriterPid = undefined }
     if (limitedWriterPid) try { process.kill(limitedWriterPid) } catch { /* already exited */ }

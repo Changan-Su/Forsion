@@ -24,6 +24,13 @@ $edit.AccessibleName = 'Forsion synthetic plain text field'
 $edit.Dock = 'Fill'
 $edit.Multiline = $true
 $window.Controls.Add($edit)
+$otherWindow = [Windows.Forms.Form]::new()
+$otherWindow.TopMost = $true
+$otherWindow.Text = 'Forsion second synthetic dictation window'
+$other = [Windows.Forms.TextBox]::new()
+$other.AccessibleName = 'Forsion second synthetic plain text field'
+$other.Dock = 'Fill'
+$otherWindow.Controls.Add($other)
 $timer = [Windows.Forms.Timer]::new()
 $timer.Interval = 100
 $utf8 = [Text.UTF8Encoding]::new($false)
@@ -31,7 +38,10 @@ function Write-Frame([string]$Name, $State) {
     [IO.File]::WriteAllText((Join-Path $Evidence $Name), ($State | ConvertTo-Json -Compress), $utf8)
 }
 function Observe-Editor {
-    @{ target = @{ pid = $PID; window = $window.Handle.ToInt64() }; foreground = ([DictationEditor]::GetForegroundWindow() -eq $window.Handle); focused = $edit.Focused; text = $edit.Text;
+    $front = [DictationEditor]::GetForegroundWindow()
+    $activeWindow = if ($otherWindow.Visible) { $otherWindow } else { $window }
+    $activeEdit = if ($otherWindow.Visible) { $other } else { $edit }
+    @{ target = @{ pid = $PID; window = $activeWindow.Handle.ToInt64() }; foreground = ($front -eq $activeWindow.Handle); focused = $activeEdit.Focused; text = $edit.Text; otherText = $other.Text;
        clipboard = [Windows.Forms.Clipboard]::GetText(); html = [Windows.Forms.Clipboard]::GetData('HTML Format'); clipboardSequence = [DictationEditor]::GetClipboardSequenceNumber() }
 }
 $window.Add_Shown({
@@ -40,20 +50,28 @@ $window.Add_Shown({
     Write-Frame 'editor.json' (Observe-Editor)
 })
 $timer.Add_Tick({
-    foreach ($mode in 'seed', 'read', 'close') {
+    foreach ($mode in 'seed', 'switch', 'read', 'close') {
         $request = Join-Path $Evidence "$mode.request"
         if (!(Test-Path -LiteralPath $request)) { continue }
         [IO.File]::Delete($request)
         if ($mode -eq 'close') { $window.Close(); return }
         try {
             if ($mode -eq 'seed') {
+                $otherWindow.Hide()
                 $edit.Clear()
+                $other.Clear()
                 [void][DictationEditor]::SetForegroundWindow($window.Handle)
                 [void]$edit.Focus()
                 $clipboard = [Windows.Forms.DataObject]::new()
                 $clipboard.SetText('synthetic prior clipboard')
                 $clipboard.SetData('HTML Format', '<b>synthetic prior clipboard</b>')
                 [Windows.Forms.Clipboard]::SetDataObject($clipboard, $true, 0, 0)
+            }
+            if ($mode -eq 'switch') {
+                $otherWindow.Show()
+                $otherWindow.Activate()
+                [void][DictationEditor]::SetForegroundWindow($otherWindow.Handle)
+                [void]$other.Focus()
             }
             Write-Frame "$mode.json" (Observe-Editor)
         } catch { Write-Frame "$mode.json" @{ error=$_.Exception.Message } }
@@ -65,5 +83,6 @@ try {
 } finally {
     $timer.Dispose()
     $window.Dispose()
+    $otherWindow.Dispose()
     [Windows.Forms.Clipboard]::Clear()
 }
