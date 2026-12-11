@@ -371,6 +371,7 @@
     "check:board": "node scripts/board-paper.check.cjs",
     "check:boardlive": "node scripts/e2e-editor.cjs --check=board-live",
     "check:boardpen": "node scripts/e2e-editor.cjs --check=board-pen",
+    "check:boardshell": "node scripts/e2e-editor.cjs --check=board-shell",
     "check:fileviewmemory": "node scripts/file-view-memory.electron.cjs",
     "check:wsfileflush": "node scripts/wsfile-close-flush.check.cjs",
     "check:boardtools": "node scripts/board-tools.electron.cjs",
