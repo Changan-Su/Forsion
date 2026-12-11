@@ -1,5 +1,6 @@
 import { useEffect, useId, useState, type ReactNode } from 'react'
-import { Check, ChevronRight, FolderPlus, Loader2, Sparkles, X } from 'lucide-react'
+import { tooltipProps } from '@lcl/components'
+import { Check, ChevronRight, CircleAlert, FolderPlus, Loader2, Sparkles, X } from 'lucide-react'
 import { useApp } from '../stores/appStore'
 import { getSpecialConfig, saveSpecialConfig, listModels, listAgents } from '../services/backendService'
 import { museSettingTelemetry, quotaPromptTelemetry } from '../telemetrySend'
@@ -42,6 +43,16 @@ registerMessages({
   'specialUi.inboxCat.store': { zh: '商店上新', en: 'Store news' },
   'specialUi.inboxCat.maintenance': { zh: '维护通知', en: 'Maintenance' },
   'specialUi.addFolder': { zh: '添加文件夹', en: 'Add folder' },
+  'specialUi.cacheKeepalive': { zh: '延续提示词缓存（实验性）', en: 'Keep prompt cache warm (experimental)' },
+  'specialUi.cacheHint': {
+    zh: '从下一轮开始，定期向同一模型重发上轮请求的固定前缀，不执行任务。间隔应短于缓存有效期。请求可能计费，不保证命中。',
+    en: 'Between cycles, Muse resends the stable prefix of its last request to the same model without running tasks. Choose an interval shorter than the cache lifetime. Requests may cost money even on a miss.',
+  },
+  'specialUi.cacheUnsupported': { zh: '当前引擎不支持延续提示词缓存，请先更新引擎。', en: 'Update the engine to use prompt cache refresh.' },
+  'specialUi.cacheInterval': { zh: '续缓存间隔（分钟）', en: 'Cache refresh interval (minutes)' },
+  'specialUi.cacheEvery': { zh: '每', en: 'Every' },
+  'specialUi.cacheMinutes': { zh: '分钟', en: 'min' },
+  'specialUi.cachePaused': { zh: '已暂停。开启心跳并将续缓存间隔设得比心跳短即可生效。', en: 'Paused. Enable heartbeats and choose a shorter interval than the heartbeat.' },
   'specialUi.startHour': { zh: '开始时间（小时）', en: 'Start time (hour)' },
   'specialUi.endHour': { zh: '结束时间（小时）', en: 'End time (hour)' },
   'bgQuota.title': { zh: '后台额度', en: 'Background quota' },
@@ -63,11 +74,15 @@ function Field({ label, children, hint }: { label: string; children: ReactNode; 
   const id = useId()
   return <div className="special-field" role="group" aria-labelledby={id}><span id={id}>{label}</span>{children}{hint && <p>{hint}</p>}</div>
 }
-function NumberField({ label, value, onChange, min, max, hint }: { label: string; value: number; onChange: (n: number) => void; min: number; max: number; hint?: string }) {
+type NumberProps = { label: string; value: number; onChange: (n: number) => void; min: number; max: number; disabled?: boolean }
+function NumberInput({ label, value, onChange, min, max, disabled }: NumberProps) {
   const [text, setText] = useState(String(value))
   useEffect(() => setText(String(value)), [value])
   const commit = () => { const next = text.trim() && Number.isFinite(Number(text)) ? Math.min(max, Math.max(min, Math.floor(Number(text)))) : value; setText(String(next)); onChange(next) }
-  return <Field label={label} hint={hint}><input aria-label={label} type="number" min={min} max={max} value={text} onChange={(e) => setText(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commit() } }} /></Field>
+  return <input aria-label={label} disabled={disabled} type="number" min={min} max={max} value={text} onChange={(e) => setText(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commit() } }} />
+}
+function NumberField({ hint, ...props }: NumberProps & { hint?: string }) {
+  return <Field label={props.label} hint={hint}><NumberInput {...props} /></Field>
 }
 
 /**
@@ -152,6 +167,11 @@ export function SpecialAgentsTab({ cfg, localHost = false, onOpenMemory }: { cfg
     try {
       const museDiff = diff(next, baseline.muse)
       const saved = await saveSpecialConfig(homeTarget(), { muse: museDiff })
+      if ((museDiff.cacheKeepalive !== undefined && saved.muse.cacheKeepalive !== museDiff.cacheKeepalive) ||
+          (museDiff.cacheKeepaliveMinutes !== undefined && saved.muse.cacheKeepaliveMinutes !== museDiff.cacheKeepaliveMinutes)) {
+        setError(t('specialUi.cacheUnsupported'))
+        return
+      }
       museSettingTelemetry(museDiff)
       if (!baseline.muse.enabled && saved.muse.enabled) track('special.enable')
       setConf(saved); setBaseline(saved); setFolders(saved.muse.allowedFolders.join('\n')); setNotice(t('specialUi.saved'))
@@ -172,6 +192,8 @@ export function SpecialAgentsTab({ cfg, localHost = false, onOpenMemory }: { cfg
   if (!conf || !baseline) return <div className="special-loading" role="alert">{error}<button className="btn" onClick={() => setRetry((n) => n + 1)}>{t('specialUi.retry')}</button></div>
   if (cloud) return <div className="special-agents"><p className="special-intro">{t('specialUi.cloudNone')}</p>{onOpenMemory && <button type="button" className="btn ghost sm" onClick={onOpenMemory}>{t('specialUi.fillInOpen')} <ChevronRight size={12} aria-hidden="true" /></button>}</div>
   const m = conf.muse
+  const heartbeat = m.heartbeatMinutes ?? ((m.heartbeatHours ?? 2) * 60)
+  const cacheMinutes = m.cacheKeepaliveMinutes ?? 20
   const museMode = m.mode || 'ask'
   const choice = (label: string, value: string, options: { id: string; label: string }[], onChange: (v: string) => void, searchLabel?: string) => <CapabilityMenu label={label} selection searchLabel={searchLabel} items={options.map((o) => ({ ...o, selected: o.id === value, onSelect: () => onChange(o.id) }))}><span>{options.find((o) => o.id === value)?.label || value}</span><ChevronRight size={13} /></CapabilityMenu>
   // 和引导、「设置 → 模型」同一个分组选择器(11-09 方案 A);计入后台额度的模型贴标签,读不到额度 = 不贴
@@ -203,10 +225,23 @@ export function SpecialAgentsTab({ cfg, localHost = false, onOpenMemory }: { cfg
           {localHost && window.tangu?.pickDirectory && <button type="button" className="special-text-action" onClick={() => void window.tangu!.pickDirectory!().then((path) => { if (path) setFolders((text) => text.trim() ? `${text.trim()}\n${path}` : path) })}><FolderPlus size={14} />{t('specialUi.addFolder')}</button>}
         </Field>
         <div className="special-section-title">{t('settings.special.m.secRhythm')}</div>
-        <div className="special-field-grid"><NumberField label={t('settings.special.m.heartbeat')} value={m.heartbeatMinutes ?? ((m.heartbeatHours ?? 2) * 60)} min={0} max={10080} onChange={(heartbeatMinutes) => changeMuse({ heartbeatMinutes })} hint={t('settings.special.m.heartbeatHint')} />
+        <div className="special-field-grid"><NumberField label={t('settings.special.m.heartbeat')} value={heartbeat} min={0} max={10080} onChange={(heartbeatMinutes) => changeMuse({ heartbeatMinutes })} hint={t('settings.special.m.heartbeatHint')} />
           <Field label={t('settings.special.m.activeHours')}>{choice(t('settings.special.m.activeHours'), m.activeHours ? 'custom' : 'all', [{ id: 'all', label: t('settings.special.m.activeAllDay') }, { id: 'custom', label: t('settings.special.custom') }], (id) => changeMuse({ activeHours: id === 'custom' ? { start: 9, end: 22 } : null }))}
             {m.activeHours && <div className="special-hours"><NumberField label={t('specialUi.startHour')} value={m.activeHours.start} min={0} max={23} onChange={(start) => changeMuse({ activeHours: { ...m.activeHours!, start } })} /><NumberField label={t('specialUi.endHour')} value={m.activeHours.end} min={0} max={23} onChange={(end) => changeMuse({ activeHours: { ...m.activeHours!, end } })} /></div>}
           </Field></div>
+        <div className="special-toggle-row special-cache" data-setting-anchor="muse-cache-keepalive">
+          <div>
+            <strong>{t('specialUi.cacheKeepalive')}</strong>
+            <button type="button" className="special-cache-help" aria-label={t('specialUi.cacheHint')} {...tooltipProps(t('specialUi.cacheHint'), { className: 'special-cache-tip' })}><CircleAlert size={15} aria-hidden="true" /></button>
+            {m.cacheKeepalive && cacheMinutes >= heartbeat && <p>{t('specialUi.cachePaused')}</p>}
+          </div>
+          <span className="special-cache-interval">
+            {t('specialUi.cacheEvery')}
+            <NumberInput label={t('specialUi.cacheInterval')} value={cacheMinutes} min={1} max={10080} disabled={!m.cacheKeepalive} onChange={(cacheKeepaliveMinutes) => changeMuse({ cacheKeepaliveMinutes })} />
+            {t('specialUi.cacheMinutes')}
+          </span>
+          <Toggle label={t('specialUi.cacheKeepalive')} value={!!m.cacheKeepalive} onChange={(cacheKeepalive) => changeMuse({ cacheKeepalive })} />
+        </div>
         {toggleRow(t('settings.special.m.chatStarters'), m.chatStarters !== false, (chatStarters) => changeMuse({ chatStarters }), t('settings.special.m.chatStartersHint'))}
         {toggleRow(t('settings.special.m.autoSuggestions'), m.automationSuggestions !== false, (automationSuggestions) => changeMuse({ automationSuggestions }), t('settings.special.m.autoSuggestionsHint'))}
         <BackgroundQuotaSection quota={quota} museModelId={museQuotaModel} modelLabel={(id) => models.find((item) => item.id === id)?.name || id} />

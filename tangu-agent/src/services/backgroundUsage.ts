@@ -18,7 +18,7 @@ import { currentRunId } from '../seams/runContext.js';
 import { cacheWriteArg, cacheWriteOf } from '../seams/billing.js';
 
 /** 后台阶段名(C-5 固定枚举;主循环调用不带 phase)。 */
-export type UsagePhase = 'compaction' | 'historian' | 'brainstorm' | 'muse-judge' | 'delegate';
+export type UsagePhase = 'compaction' | 'historian' | 'brainstorm' | 'muse-judge' | 'muse-keepalive' | 'delegate';
 
 export interface BackgroundUsageInput {
   prompt_tokens?: number;

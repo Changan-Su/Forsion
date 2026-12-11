@@ -117,6 +117,7 @@ import { replayAssistantHistory, replayUserContext, stepLlmResponse, loadReplayS
 import { looksLikeToolCallText } from '../llm/textToolCalls.js';
 import { isRetryableLlmError, isAuthExpiredLlmError, isQuotaExhaustedLlmError, isForeignReasoningLlmError, isRateLimitedLlmError, withLlmRetry, MODEL_MAX_RETRIES, sleepOrAbort, LlmRetryChain, llmBackoffMs, isOverloadedLlmError, retryAfterVerdict, probeBeforeResume, awaitNetwork, createRunNetLedger, MIDSTREAM_MAX_FREE_RESUMES, type LlmRetryPlan, type LlmNetworkHooks } from '../llm/retry.js';
 import { relaySettings, noteQuotaExhausted, quotaExhaustedUntil, quotaAskSuffix } from '../llm/quotaRelay.js';
+import { rememberMusePrefix } from './museCacheKeepalive.js';
 import { acquireChannel, channelKeyOf, type ChannelSlot } from '../llm/channelGate.js';
 import { classifyRunError } from '../llm/runErrorKind.js';
 import { runCostCeiling, isOverRunCost } from './runBudget.js';
@@ -2814,6 +2815,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     const harnessFold = foldNote(harnessTagged.skipped);
     if (harnessBlock || harnessFold) systemParts.push([harnessBlock || '## My Evolution Record (self-curated)', harnessFold].filter(Boolean).join('\n'));
     ctxMark('harness');
+    const beforeHuman = systemParts.length;
     // HUMAN is collaboration context, including projectless Chat and Coding. It never
     // changes tool permissions. All documents are read anew at each user turn.
     const humanCorrections: string[] = [];
@@ -2893,6 +2895,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       if (sketchTurnSignal && volatilePlacement === 'system') systemParts.push(sketchTurnSignal.section);
     }
     ctxMark('guidance');
+    // Muse 延续只取第一段用户资料之前的连续前缀。遗忘记忆、清空画像后不能靠缓存再发出去。
+    const museHead = input.background === 'muse'
+      ? systemParts.slice(0, humanCurrentBlocks.length ? beforeHuman : systemParts.length).join('\n\n') : '';
     // 4) 人的文件夹 human/(所有 agent 可见,半稳定):人写给所有 Agent 的 AGENT.md、人自己写的 MEMORY.md(原 USER.md)、
     //    Agent 们对人的认识 SOUL.md。替换原来那段 USER.md,不并排加(提示词体量)。HUMAN.md 共识走下面协作说明那段。读失败不阻断。
     //    连着聊天通道的会话(别人也可能在读)不注入人的本子和画像,只留 AGENT.md 那段要求(10-29 画像写入方案 细节 5)。
@@ -4784,6 +4789,10 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
 
       // 供应商可能在取消之后才返回成功;不允许迟到的结果启动工具/续跑或发布 done。
       ac.signal.throwIfAborted();
+      if (museHead && !res.streamEndedEarly && workingMessages[0]?.role === 'system' &&
+          typeof workingMessages[0].content === 'string' && workingMessages[0].content.startsWith(museHead)) {
+        rememberMusePrefix(runId, callModelId, { model, apiModelId, baseUrl, apiKey }, museHead, thinkingLevel, lastIter ? undefined : toolDefs);
+      }
       contextUsage.observe(workingMessages, res.usage.prompt_tokens || 0);
       // A4/C-2:「上游没报缓存」与「真 0 命中」必须分得开 —— 解析层不报时给 undefined,这里才落 0。
       const cacheReported = res.usage.cached_tokens !== undefined;
