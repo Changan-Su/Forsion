@@ -28,6 +28,10 @@ describe('splitWiki', () => {
   })
   it('label 回退:空 alias 用整段内文;#heading 不进 target', () => {
     expect(wikiLabel('Name|')).toBe('Name|')
+    // 白板卡片的尺寸段 `|宽x高` 不是别名;别名后再跟尺寸,仍取别名
+    expect(wikiLabel('板.excalidraw.md|720x420')).toBe('板.excalidraw.md')
+    expect(wikiLabel('板.excalidraw.md|周会|720x420')).toBe('周会')
+    expect(wikiLabel('报告|2024')).toBe('2024')
     const [p] = splitWiki('[[Name#h2]]')
     expect(p.wiki?.target).toBe('Name')
   })

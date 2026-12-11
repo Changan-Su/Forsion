@@ -5,7 +5,7 @@
  *  这里正面钉住。 */
 import { describe, it, expect } from 'vitest'
 import { classifyEmbed } from './embedLayer'
-import { embedWidthOf, withEmbedWidth, embedUrlOf, wikiSafeUrl } from '@amadeus-shared/pdfLink'
+import { embedWidthOf, withEmbedWidth, embedUrlOf, wikiSafeUrl, embedHeightOf, withEmbedSize } from '@amadeus-shared/pdfLink'
 import { hostLabel } from '../blocks/markdown/MarkdownBlock'
 import type { Node as ProseNode } from '@milkdown/kit/prose/model'
 
@@ -33,6 +33,31 @@ describe('embedWidthOf / withEmbedWidth', () => {
     expect(withEmbedWidth('a.mp4#t=95', 600)).toBe('a.mp4#t=95|600')
     expect(withEmbedWidth('x.db|看板', 600)).toBe('x.db|看板|600')
     expect(withEmbedWidth('a.mp4|400', null)).toBe('a.mp4')
+  })
+})
+
+describe('embedHeightOf / withEmbedSize(白板卡片 `|宽x高`)', () => {
+  it('只读 `|WxH` 的 H;`|W`(Obsidian 的宽)不当高度', () => {
+    expect(embedHeightOf('板.excalidraw.md|720x420')).toBe(420)
+    expect(embedHeightOf('板.excalidraw.md|720')).toBeUndefined()
+    expect(embedHeightOf('板.excalidraw.md')).toBeUndefined()
+    expect(embedHeightOf('板.excalidraw.md|别名')).toBeUndefined()
+    expect(embedHeightOf('板.excalidraw.md|720x5')).toBeUndefined()
+    expect(embedHeightOf('板.excalidraw.md|720x12345')).toBeUndefined()
+  })
+  it('回写:补尺寸 / 换掉老的 `|宽` 或 `|宽x高`,前面的段不动', () => {
+    expect(withEmbedSize('板.excalidraw.md', 720, 420)).toBe('板.excalidraw.md|720x420')
+    expect(withEmbedSize('板.excalidraw.md|600', 720, 420)).toBe('板.excalidraw.md|720x420')
+    expect(withEmbedSize('板.excalidraw.md|720x300', 704.4, 512.6)).toBe('板.excalidraw.md|704x513')
+    expect(withEmbedSize('板.excalidraw.md|别名', 720, 420)).toBe('板.excalidraw.md|别名|720x420')
+  })
+  it('embedWidthOf 不认 `WxH`(web / 文件的宽度口径不受影响)', () => {
+    expect(embedWidthOf('板.excalidraw.md|720x420')).toBeUndefined()
+  })
+  it('classifyEmbed:带尺寸仍判成白板,路径不含尺寸,h 只取 `WxH`', () => {
+    expect(classifyEmbed(para('![[板.excalidraw.md|720x420]]'))).toEqual({ k: 'draw', target: '板.excalidraw.md', h: 420 })
+    expect(classifyEmbed(para('![[板.excalidraw.md|720]]'))).toEqual({ k: 'draw', target: '板.excalidraw.md' })
+    expect(classifyEmbed(para('![[板.excalidraw|720x420]]'))).toEqual({ k: 'draw', target: '板.excalidraw', h: 420 })
   })
 })
 

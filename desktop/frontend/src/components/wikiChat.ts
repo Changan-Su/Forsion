@@ -9,8 +9,10 @@ export interface WikiPiece {
   wiki?: { inner: string; label: string; target: string }
 }
 
-/** [[Name|alias]] → alias;[[Name#h]] / [[Name]] → 原样内文(与编辑器 wikilink.ts 同规则)。 */
+/** [[Name|alias]] → alias;[[Name#h]] / [[Name]] → 原样内文(与编辑器 wikilink.ts 同规则)。
+ *  末段是嵌入尺寸 `|宽x高`(笔记里白板卡片改过高,`![[x.excalidraw.md|720x420]]` 被原样贴进聊天)不当别名。 */
 export function wikiLabel(inner: string): string {
+  inner = inner.replace(/\|\s*\d{2,4}x\d{2,4}\s*$/, '')
   const bar = inner.indexOf('|')
   const l = (bar === -1 ? inner : inner.slice(bar + 1)).trim()
   return l || inner.trim()

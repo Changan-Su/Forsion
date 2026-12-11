@@ -1,0 +1,121 @@
+/* ── 笔记里的白板卡片(DrawingCard,卡片视图方案 A,2026-12-11)──
+   对象卡配方(DESIGN §5):--bg-card + --radius-md + --card-shadow;Genesis 去描边(genesis-glass/theme.css 那张对象卡表),
+   其他设计语言保留细描边。编辑中照「选中态强调带」:描边换主题色 + 0.5px 外环 = 1.5px,不加粗 border。
+   本文件跟组件按需加载,和 amadeus-host.css 的先后不定 —— 覆盖 `.amx-draw` 基础规则一律抬到 (0,3,0) 以上,不靠源码顺序。 */
+.am-app .amx-drawcard {
+  position: relative;
+  isolation: isolate; /* 挡板 / 按钮 / 把手关在卡自己的叠放上下文里,不跟外面比数字 */
+  overflow: hidden;
+  border: var(--border-width, 1px) solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  box-shadow: var(--card-shadow);
+  transition: border-color var(--duration-fast) ease, box-shadow var(--duration-fast) ease;
+}
+.am-app .amx-drawcard[data-editing] {
+  border-color: var(--accent-ink);
+  box-shadow: var(--card-shadow), 0 0 0 0.5px var(--accent-ink);
+}
+/* 卡里的画布铺满卡片,原 `.amx-draw` 的定高 460 / 1px 描边 / 圆角在卡里不要(卡自己有)。状态行(读取中等)不在卡里。 */
+/* position + z-index:0 把引擎整棵(画布自带 z-index 的几层)收进一个叠放上下文,下面的挡板才压得住它。 */
+.am-app .amx-drawcard > .amx-draw:not(.amx-draw-state) { position: relative; z-index: 0; height: 100%; border-width: 0; border-radius: 0; }
+
+/* 预览态(查看模式)下引擎在手机布局里另挂一颗「退出查看模式」铅笔钮,不在 .layer-ui__wrapper 里、收不掉 ——
+   卡片上它像「编辑」却点不到(挡板盖着),收掉。 */
+.am-app .amx-drawcard .amx-boardhost[data-preview] .excalidraw .disable-view-mode { display: none; }
+
+/* 预览挡板:盖住画布 —— 滚轮落在卡上照样滚笔记,也选不中、拖不动(同 Desk 磁贴的 .amx-drawpreview-shield,类名另起)。 */
+.am-app .amx-drawcard-shield { position: absolute; inset: 0; z-index: 1; cursor: default; }
+.am-app .amx-drawcard[data-phone] .amx-drawcard-shield { cursor: pointer; }
+
+/* 右上的按钮:悬停出现。可编辑时 `</>`(嵌入层挂在卡外壳右上)在最右,按钮排在它左边;只读页没有 `</>`,靠右。 */
+.am-app .amx-drawcard-chips,
+.am-app .amx-drawcard-done {
+  position: absolute;
+  top: 8px;
+  right: 48px;
+  z-index: 2;
+}
+.am-app .amx-drawcard[data-ro] .amx-drawcard-chips { right: 8px; }
+.am-app .amx-drawcard-chips {
+  display: flex;
+  gap: 6px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-fast) ease;
+}
+.am-app .amx-drawcard:hover > .amx-drawcard-chips,
+.am-app .amx-drawcard-chips:focus-within {
+  opacity: 1;
+  pointer-events: auto;
+}
+.am-app .amx-drawcard-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--ui-control-height, 28px);
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--ui-font-meta, 12px);
+  line-height: 1;
+  white-space: nowrap;
+  box-shadow: var(--btn-shadow);
+  cursor: pointer;
+  transition: background var(--duration-fast) ease;
+}
+.am-app .amx-drawcard-chip svg { color: var(--text-muted); flex: none; }
+.am-app .amx-drawcard-chip:hover { background: color-mix(in srgb, var(--bg-card) 92%, var(--text)); }
+/* 「完成」= 深色 chip(方案图 .chip.dark):正文色作底、卡片色作字。 */
+.am-app .amx-drawcard-chip.amx-drawcard-done { border-color: transparent; background: var(--text); color: var(--bg-card); }
+.am-app .amx-drawcard-chip.amx-drawcard-done:hover { background: color-mix(in srgb, var(--text) 86%, var(--bg-card)); }
+
+/* 编辑中底边中间的短横:上下拖改高。命中区比那道 4px 的线大一圈。 */
+.am-app .amx-drawcard-grip {
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  z-index: 2;
+  width: 56px;
+  height: 14px;
+  translate: -50% 0;
+  cursor: ns-resize;
+  touch-action: none;
+}
+.am-app .amx-drawcard-grip::after {
+  content: '';
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 5px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--text-faint);
+  opacity: 0.5;
+}
+.am-app .amx-drawcard-grip:hover::after,
+.am-app .amx-drawcard[data-resizing] .amx-drawcard-grip::after { opacity: 0.85; }
+
+/* 手机:卡下一行小字说明能点(免得以为是图片)。 */
+.am-app .amx-drawcard-caption {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  color: var(--text-muted);
+  font-size: var(--ui-font-meta, 12px);
+  line-height: var(--ui-line-meta, 18px);
+}
+.am-app .amx-drawcard-caption svg { flex: none; }
+
+/* 嵌入层的 `</>` 在白板卡上往里收一点,和按钮行的中线对齐(按钮 28 高、top 8 → 中线 22)。 */
+.am-app .unified-embed--draw > .amx-src-btn--block { top: 12px; right: 10px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .am-app .amx-drawcard,
+  .am-app .amx-drawcard-chips,
+  .am-app .amx-drawcard-chip { transition: none; }
+}

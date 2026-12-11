@@ -21,7 +21,11 @@ declare global {
   }
 }
 
-const ExcalidrawCanvas = lazyRetry(() => import('./ExcalidrawCanvas'))
+const ExcalidrawCanvasLazy = lazyRetry(() => import('./ExcalidrawCanvas'))
+/** Xuan 的 `chrome` 档(笔记卡片里的精简工具岛)。Genesis 钉的 npm 版类型里还没有它 —— 放宽类型传;
+ *  旧 Xuan 忽略这个 prop,编辑态退回整套界面,照样能用。 */
+type CanvasWithChrome = React.ComponentType<React.ComponentProps<typeof ExcalidrawCanvasLazy> & { chrome?: 'full' | 'embed' }>
+const ExcalidrawCanvas = ExcalidrawCanvasLazy as unknown as CanvasWithChrome
 
 // 嵌入层(unified/embedLayer)的独立 React 根也渲染本组件 —— 那里靠 HostLocaleProvider 拿到 useI18n(评审 R-15)。
 registerMessages({
@@ -33,8 +37,17 @@ registerMessages({
   'drawembed.loadingEditor': { zh: '加载画板编辑器…', en: 'Loading drawing editor…' },
 })
 
-/** preview:Desk 磁贴的只读缩略(整张适配、引擎界面全收);同样一笔不写。 */
-export function ExcalidrawEmbed({ target, pagePath, readOnly = false, preview = false }: { target: string; pagePath: string; readOnly?: boolean; preview?: boolean }): React.JSX.Element {
+/** preview:Desk 磁贴 / 笔记卡片的只读缩略(整张适配、引擎界面全收);同样一笔不写。
+ *  chrome:交给 Xuan 的界面档(笔记卡片编辑态 = 'embed');不传 = 引擎缺省(整套)。
+ *  rememberViewport=false:不读也不写 fileViewMemory 的视口(笔记卡片每次从整张适配开始)。 */
+export function ExcalidrawEmbed({ target, pagePath, readOnly = false, preview = false, chrome, rememberViewport = true }: {
+  target: string
+  pagePath: string
+  readOnly?: boolean
+  preview?: boolean
+  chrome?: 'full' | 'embed'
+  rememberViewport?: boolean
+}): React.JSX.Element {
   const disabled = usePluginStore(s => s.disabledIds.includes(XUAN_ID))
   const entry = useDrawStore((s) => s.entries[fileReferenceKey(pagePath, target)])
   const generation = useDrawStore((s) => s.gen)
@@ -68,20 +81,29 @@ export function ExcalidrawEmbed({ target, pagePath, readOnly = false, preview = 
       </div>
     )
   }
-  return <Board key={`${generation}:${entry.identity ?? target}`} target={entry.identity ?? fileReferenceKey(pagePath, target)} settings={entry.settings} context={pagePath === entry.path ? '' : pagePath} generation={generation} readOnly={readOnly || preview} preview={preview} />
+  return <Board key={`${generation}:${entry.identity ?? target}`} target={entry.identity ?? fileReferenceKey(pagePath, target)} settings={entry.settings} context={pagePath === entry.path ? '' : pagePath} generation={generation} readOnly={readOnly || preview} preview={preview} chrome={chrome} rememberViewport={rememberViewport} />
 }
 
 /** 只在 entry 成 ok 后挂载,好把 initialData 一次性定种:<Excalidraw> 挂载后自持编辑态,
  *  initialData 之后再变它也不看。种子必须取 seedFor(最新落盘态,含防抖窗内的 pending)——
  *  取初次载入的旧 scene 就是「白板关掉重开回到旧内容」,旧种子再画一笔还会盖掉磁盘新内容。 */
-function Board({ target, settings, context, generation, readOnly = false, preview = false }: { target: string; settings: BoardSettings; context: string; generation: number; readOnly?: boolean; preview?: boolean }): React.JSX.Element {
+function Board({ target, settings, context, generation, readOnly = false, preview = false, chrome, rememberViewport = true }: {
+  target: string
+  settings: BoardSettings
+  context: string
+  generation: number
+  readOnly?: boolean
+  preview?: boolean
+  chrome?: 'full' | 'embed'
+  rememberViewport?: boolean
+}): React.JSX.Element {
   const owner = useRef({})
   const [seed] = useState(() => useDrawStore.getState().seedFor(target) ?? {})
   const [initialTools] = useState(() => useDrawStore.getState().toolsFor(target))
   const root = usePageStore((s) => s.vaultRoot)
   const path = useDrawStore((s) => s.entries[target]?.path ?? '')
   const memoryKey = fileViewKey('drawing', root, path, context)
-  const [viewport] = useState(() => readFileView('drawing', memoryKey))
+  const [viewport] = useState(() => (rememberViewport ? readFileView('drawing', memoryKey) : null))
   // 卸载即冲刷:防抖里的最后一笔立即落盘,scene 种子随之推进,下次挂载才拿得到最新内容。
   // 只读(分享页)一笔都没写过,不冲刷也不接任何写回调 —— 桥的 writeDrawing 本就会拒,这里在源头就不发。
   useEffect(() => () => {
@@ -96,7 +118,7 @@ function Board({ target, settings, context, generation, readOnly = false, previe
           initialData={seed}
           initialTools={initialTools}
           initialViewport={viewport}
-          onViewportChange={(view) => { if (!readOnly && useDrawStore.getState().gen === generation) writeFileView('drawing', memoryKey, view) }}
+          onViewportChange={(view) => { if (rememberViewport && !readOnly && useDrawStore.getState().gen === generation) writeFileView('drawing', memoryKey, view) }}
           theme={mode}
           // ⚠️ 画布加载语言包时会伸手改 `document.documentElement` 的 lang 与 dir(它自己的全局约定)。
           // 而本 App 的 i18n(i18n.tsx:1910)也在写 html[lang] —— 必须喂同一个 locale,两边才不打架。
@@ -104,6 +126,7 @@ function Board({ target, settings, context, generation, readOnly = false, previe
           settings={settings}
           viewMode={readOnly}
           preview={preview}
+          {...(chrome ? { chrome } : {})}
           onSettings={(patch) => { if (!readOnly && useDrawStore.getState().gen === generation) void useDrawStore.getState().setSettings(target, patch) }}
           onSceneChange={(readScene, penDown) => {
             const store = useDrawStore.getState()
