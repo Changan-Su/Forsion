@@ -1125,7 +1125,7 @@ declare global {
       marketSetAutoUpdateAll?(on: boolean): Promise<import('../../shared/marketPluginUpdates').MarketPluginUpdates>
       marketRollback?(type: string, slug: string, version: string, market?: { id: string; name?: string }): Promise<import('../../shared/marketPluginUpdates').PluginRollbackResult & { path: string; id?: string }>
       onMarketUpdateStatus?(cb: (state: import('../../shared/marketPluginUpdates').MarketPluginUpdates) => void): () => void
-      marketInstall?(id: string, version?: string, expect?: { type: string; commit?: string; ack?: { scripts: number; audit: boolean } }): Promise<{ ok: boolean; path: string; files: number; type: string; slug: string; id?: string }>
+      marketInstall?(id: string, version?: string, expect?: { type: string; commit?: string; ack?: { scripts: number; audit: boolean } }, extra?: { addonRecords?: Record<string, string | null> }): Promise<{ ok: boolean; path: string; files: number; type: string; slug: string; id?: string; addonKept?: { jobId: string; records: Record<string, string | null> | null } }>
       /** 内容拓展(C7,只在桌面):当前本机智库里的样子 / 放进去 / 退之前看一眼 / 退掉 / 这一版不再提示。 */
       marketContentState?(items: Array<{ itemId: string; folder: string }>): Promise<import('../../shared/marketContent').ContentStateAnswer>
       marketContentInstall?(itemId: string, opts: { folder: string; vault: string; version?: string; copy?: boolean }): Promise<import('../../shared/marketContent').ContentInstallResult>

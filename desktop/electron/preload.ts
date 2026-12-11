@@ -599,8 +599,8 @@ const api = {
   },
   /** `expect.type`: for store-source items, the type the user confirmed; main refuses the install if it changed.
    *  `expect.ack`: the scripts / audit warning the user confirmed for a source skill (main counts again and refuses more). */
-  marketInstall: (id: string, version?: string, expect?: { type: string; commit?: string; ack?: { scripts: number; audit: boolean } }): Promise<{ ok: boolean; path: string; files: number; type: string; slug: string }> =>
-    ipcRenderer.invoke('market:install', id, version, expect),
+  marketInstall: (id: string, version?: string, expect?: { type: string; commit?: string; ack?: { scripts: number; audit: boolean } }, extra?: { addonRecords?: Record<string, string | null> }): Promise<{ ok: boolean; path: string; files: number; type: string; slug: string; addonKept?: { jobId: string; records: Record<string, string | null> | null } }> =>
+    extra ? ipcRenderer.invoke('market:install', id, version, expect, extra) : ipcRenderer.invoke('market:install', id, version, expect),
   // 内容拓展(C7):放进当前打开的本机智库 / 按本机记录退掉(只动没改过的,进智库回收站)
   marketContentState: (items: Array<{ itemId: string; folder: string }>): Promise<import('../shared/marketContent').ContentStateAnswer> => ipcRenderer.invoke('market:contentState', items),
   marketContentInstall: (itemId: string, opts: { folder: string; vault: string; version?: string; copy?: boolean }): Promise<import('../shared/marketContent').ContentInstallResult> => ipcRenderer.invoke('market:contentInstall', itemId, opts),

@@ -19,6 +19,11 @@ registerMessages({
   'addonRebase.adapted': { zh: '本机适配过', en: 'Adapted here' },
   'addonRebase.adaptedHint': { zh: '这个拓展换上过 Tangu 在本机改的那份', en: 'This add-on runs a copy Tangu adapted on this device' },
   'addonRebase.restore': { zh: '退回适配前', en: 'Undo adaptation' },
+  'addonRebase.undoReinstall': { zh: '退回重装前', en: 'Undo reinstall' },
+  'addonRebase.undoReinstallHint': {
+    zh: '从商店重新安装时，本机适配过的那份留了一份；点这里换回去。',
+    en: 'The copy adapted on this device was kept when you reinstalled from the Store. Click to put it back.',
+  },
   'addonRebase.startFailed': { zh: '没能开始适配：{error}', en: 'Couldn’t start adapting: {error}' },
   // 换上后再体检没过的原因(落进作业、信和卡;按当时的界面语言)
   'addonRebase.post.gone': { zh: '拓展已经不在了', en: 'the add-on is no longer installed' },
