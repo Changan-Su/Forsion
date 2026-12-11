@@ -78,6 +78,39 @@ async function verifyWin11Switcher(app, petId) {
   }
 }
 
+async function verifyWindowsTray(app, petId) {
+  const run = promisify(execFile)
+  const evidence = path.join(ROOT, 'outputs/desktop-window-native', 'plugin-tray.json')
+  const owner = await app.evaluate(({ BrowserWindow }, id) => {
+    const main = BrowserWindow.getAllWindows().find(window => window.id !== id && !window.getParentWindow())
+    const wasVisible = main?.isVisible()
+    main?.hide()
+    return { main: main?.id, wasVisible, pid: process.pid }
+  }, petId)
+  const state = () => app.evaluate(({ BrowserWindow }, id) => {
+    const pet = BrowserWindow.fromId(id)
+    return { exists: !!pet, visible: pet?.isVisible() ?? false, hwnd: pet?.getNativeWindowHandle().readBigUInt64LE().toString() }
+  }, petId)
+  const start = await state()
+  const observed = []
+  try {
+    for (const operation of ['hide', 'show', 'close']) {
+      const { stdout } = await run('powershell.exe', [
+        '-NoProfile', '-NonInteractive', '-STA', '-File', path.join(__dirname, 'lib/plugin-windows-tray.ps1'),
+        '-OwnerPid', String(owner.pid), '-Operation', operation,
+      ], { windowsHide: true, timeout: 21000 })
+      await pause(250)
+      observed.push({ ...JSON.parse(stdout), ...await state() })
+    }
+    check('real tray clicks hide, show and close the same visible plugin window with the main window hidden',
+      start.visible && observed[0].exists && !observed[0].visible && observed[0].hwnd === start.hwnd &&
+      observed[1].visible && observed[1].hwnd === start.hwnd && !observed[2].exists, JSON.stringify(observed))
+  } finally {
+    fs.writeFileSync(evidence, JSON.stringify({ start, observed }, null, 2))
+    if (owner.wasVisible) await app.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id)?.showInactive(), owner.main)
+  }
+}
+
 async function verifyWindowsNativeInput(app, win, petId) {
   if (process.platform !== 'win32' || process.env.GITHUB_ACTIONS !== 'true' ||
       process.env.RUNNER_ENVIRONMENT !== 'github-hosted' || process.env.GITHUB_WORKFLOW !== 'probe-windows-plugin-desktop' ||
@@ -398,6 +431,10 @@ async function main() {
     // ⑪ 带着一只开着的宠物退出:先开一扇、挪个位置,收尾时退出要干净、位置要落盘
     mark('⑪ 开着小窗退出')
     await win.waitForFunction(() => !!window.__dw?.['dw-probe']?.ctx?.workspace?.open, null, { timeout: 30000 })
+    if (process.env.FORSION_PLUGIN_WINDOWS_SHELL_ONLY === '1') {
+      const trayPet = await wopen('dw-probe', { layer: { float: 'desktop' }, form: 'bare', key: 'tray', size: { width: 120, height: 120 } })
+      await verifyWindowsTray(app, trayPet.window?.id ?? (await desktopWins())[0]?.id)
+    }
     const rq = await wopen('dw-probe', { layer: { float: 'desktop' }, form: 'bare', key: 'q', size: { width: 120, height: 120 } })
     await pause(800)
     quitMoved = await win.evaluate(() => { const d = window.__dw['dw-probe'].views.at(-1).view.desktop; d.moveTo(d.workArea().x + 300, d.workArea().y + 250); return d.bounds() })
