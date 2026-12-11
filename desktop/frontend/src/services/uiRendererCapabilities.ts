@@ -18,12 +18,15 @@ export const NATIVE_UI_CAPABILITIES = ['intelligent-ui.v1', 'intelligent-ui.v2']
 export const IUI_LIBS_CAPABILITY = 'intelligent-ui-libs.v1'
 export const IUI_RECEIPTS_CAPABILITY = 'intelligent-ui-receipts.v1'
 export const WIDGET_CAPABILITY = 'widget.v1'
+/** 卡片的 compose / todo.add 动作(#1086 03b)。只在桌面报:todo.add 写的是本机引擎上的默认日历,网页 / 手机那条路(server 的日历接口)
+ *  还没验过;没报的端引擎既不教、也不收这两种动作,老客户端照旧只见 model / copy / open / set。 */
+export const INTELLIGENT_UI_ACTIONS_CAPABILITY = 'intelligent-ui-actions.v1'
 
 export function uiRendererCapabilities(platform: ClientPlatform): string[] {
   return [
     ...NATIVE_UI_CAPABILITIES,
     ...(platform !== 'mobile' ? [IUI_LIBS_CAPABILITY, IUI_RECEIPTS_CAPABILITY] : []),
-    ...(platform === 'desktop' ? [WIDGET_CAPABILITY] : []),
+    ...(platform === 'desktop' ? [WIDGET_CAPABILITY, INTELLIGENT_UI_ACTIONS_CAPABILITY] : []),
   ]
 }
 

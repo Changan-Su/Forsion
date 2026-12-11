@@ -30,11 +30,28 @@ export type UIBlock = BlockBase & (
   | { kind: 'stats'; items: { label: string; value: string }[] }
   /** rows: an expression giving one list of cells per row, or the rows written out (cell text may hold {{ }}). */
   | { kind: 'table'; columns: string[]; rows: string | string[][] }
-  | { kind: 'actions'; items: ({ id: string; label: string } & (
-      | { kind: 'model'; prompt: string } | { kind: 'copy'; text: string } | { kind: 'open'; resourceId: string }
-      | { kind: 'set'; steps: UISetStep[]; disabled?: string }
-    ))[] }
+  | { kind: 'actions'; items: UIAction[] }
 )
+/** model = send a follow-up now (continue-conversation); compose = put the prompt in the user's message box to edit first;
+ *  set = change this card only (local-update); command = one host-registered domain command (#1086 03b). compose and command
+ *  are read only with `actions: true` (clients that announce intelligent-ui-actions.v1); older clients never get them. */
+export type UIAction = { id: string; label: string } & (
+  | { kind: 'model'; prompt: string } | { kind: 'copy'; text: string } | { kind: 'open'; resourceId: string }
+  | { kind: 'set'; steps: UISetStep[]; disabled?: string }
+  | { kind: 'compose'; prompt: string }
+  | { kind: 'command'; command: UICommandId; checklist: string; items: 'remaining' | 'all'; date?: string }
+)
+/** The closed set of domain commands a card may name. The host maps each to its own registered code; a card never names a tool. */
+export const UI_COMMANDS = ['todo.add'] as const
+export type UICommandId = typeof UI_COMMANDS[number]
+const UI_DATE = /^(\d{4})-(\d{2})-(\d{2})$/
+/** A real calendar day written YYYY-MM-DD (no time, no range). */
+export function validUIDate(x: unknown): x is string {
+  const m = typeof x === 'string' ? UI_DATE.exec(x) : null
+  if (!m) return false
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])))
+  return d.getUTCFullYear() === Number(m[1]) && d.getUTCMonth() === Number(m[2]) - 1 && d.getUTCDate() === Number(m[3])
+}
 export type UIDocument = { version: 1 | 2; id: string; title: string; inputs: UIInput[]; state?: UIStateVar[]; derived?: UIDerived[]; resources: UIResource[]; blocks: UIBlock[] }
 /** Highest document version this build reads. Engines accept 2 only from clients that announce intelligent-ui.v2. */
 export const UI_VERSION = 2
@@ -87,7 +104,9 @@ function usesVersion2(d: Record<string, unknown>): boolean {
     || (Array.isArray(b.items) && b.items.some((a: Record<string, unknown>) => a?.kind === 'set' || exprWhen(a?.when)
       || (b.kind === 'checklist' && typeof a?.label === 'string' && a.label.includes('{{'))))))
 }
-export function validateUIDocument(raw: unknown, options: { draft?: boolean; maxVersion?: number } = {}): UIDocument {
+/** actions: also read compose and command actions (see UIAction). The engine passes it only for clients that announce them;
+ *  renderers that draw them pass it everywhere they read a stored document. */
+export function validateUIDocument(raw: unknown, options: { draft?: boolean; maxVersion?: number; actions?: boolean } = {}): UIDocument {
   if (uiDocumentTooLarge(JSON.stringify(raw) || '')) fail('document', 'too large')
   const d = obj(raw, 'document')
   const maxVersion = options.maxVersion ?? UI_VERSION
@@ -260,6 +279,13 @@ export function validateUIDocument(raw: unknown, options: { draft?: boolean; max
           if (!steps.length) fail(`${q}.steps`, 'expected at least one step')
           return { ...base, kind: 'set' as const, steps, ...(a.disabled === undefined ? {} : { disabled: expr(a.disabled, `${q}.disabled`, scope) }) }
         }
+        if (a.kind === 'compose' && options.actions) return { ...base, kind: 'compose' as const, prompt: str(a.prompt, `${q}.prompt`, 2000) }
+        if (a.kind === 'command' && options.actions) {
+          if (!(UI_COMMANDS as readonly unknown[]).includes(a.command)) fail(`${q}.command`, `expected one of ${UI_COMMANDS.join(', ')}`)
+          if (a.items !== undefined && a.items !== 'remaining' && a.items !== 'all') fail(`${q}.items`, 'expected "remaining" or "all"')
+          if (a.date !== undefined && !validUIDate(a.date)) fail(`${q}.date`, 'expected a day as YYYY-MM-DD')
+          return { ...base, kind: 'command' as const, command: a.command as UICommandId, checklist: id(a.checklist, `${q}.checklist`), items: (a.items ?? 'remaining') as 'remaining' | 'all', ...(a.date === undefined ? {} : { date: a.date as string }) }
+        }
         return fail(q, 'unknown action kind')
       }), `${p}.items`) }
     }
@@ -278,6 +304,9 @@ export function validateUIDocument(raw: unknown, options: { draft?: boolean; max
   })
   const controls = blocks.filter((b): b is Extract<UIBlock, { kind: 'controls' }> => b.kind === 'controls')
   if (blocks.reduce((n, b) => n + (b.kind === 'checklist' ? b.items.length : 0), 0) > 200) fail('checklist', 'max 200 items per document')
+  // A command acts on a checklist of this document. While streaming, the checklist may still be on its way (the button stays off until complete).
+  const checklists = new Set(blocks.filter(b => b.kind === 'checklist').map(b => b.id))
+  if (!options.draft) for (const b of blocks) if (b.kind === 'actions') for (const a of b.items) if (a.kind === 'command' && !checklists.has(a.checklist)) fail(`${b.id}.${a.id}.checklist`, 'expected the id of a checklist block in this document')
   const boundInputs = controls.flatMap(b => b.inputIds)
   if (!options.draft && inputs.some(i => !boundInputs.includes(i.id))) fail('controls', 'every declared input must be included in a controls block')
   const head = { id: id(d.id, 'id'), title: str(d.title, 'title', 200), inputs }
@@ -286,7 +315,7 @@ export function validateUIDocument(raw: unknown, options: { draft?: boolean; max
 
 /** Parse only complete JSON properties and complete array members. No repairs of model tokens.
  * The metadata must precede blocks. A truncated/invalid block cannot make later blocks interactive. */
-export function parseUIDraft(text: string): UIDocument | undefined {
+export function parseUIDraft(text: string, options: { actions?: boolean } = {}): UIDocument | undefined {
   if (uiDocumentTooLarge(text)) return undefined
   let quoted = false, escaped = false, depth = 0, arrayStart = -1
   const ends: number[] = []
@@ -307,7 +336,7 @@ export function parseUIDraft(text: string): UIDocument | undefined {
   if (arrayStart < 0) return undefined
   // The same recovery works during streaming and persisted replay: keep the longest valid prefix.
   for (const end of [...ends.reverse(), arrayStart]) {
-    try { return validateUIDocument(JSON.parse(text.slice(0, end + 1) + ']}'), { draft: true }) } catch { /* try the previous complete unit */ }
+    try { return validateUIDocument(JSON.parse(text.slice(0, end + 1) + ']}'), { ...options, draft: true }) } catch { /* try the previous complete unit */ }
   }
   return undefined
 }

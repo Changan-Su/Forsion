@@ -6,6 +6,7 @@ import { saveCardWidget, WIDGET_PARAMS, widgetsEnabledFor } from './manageWidget
 import { uiDocumentTooLarge, validateUIDocument } from '../../shared/intelligentUi.js'
 import { uiDocumentIssues } from '../../shared/intelligentUiExpr.js'
 import { uiCatalogEntry, uiCatalogFor, type UICatalogSlot } from '../../contracts/intelligentUiCatalog.js'
+import { uiActionsAnnounced } from './intelligentUiActions.js'
 
 export const INTELLIGENT_UI_CAPABILITY = 'intelligent-ui.v1'
 /** The client also renders version 2 (state, derived values, expressions). Sent alongside v1. */
@@ -214,7 +215,7 @@ export const intelligentUiProvider: ToolProvider = {
       try {
         if (args.widget != null && !widgetsEnabledFor(ctx)) return 'Error: widgets cannot be saved in this session. Call intelligent_ui without widget.'
         if (typeof args.document !== 'string' || uiDocumentTooLarge(args.document)) return 'Error: document must be a JSON string up to 64 KiB.'
-        const doc = validateUIDocument(JSON.parse(args.document), { maxVersion: computedUiEnabledFor(ctx) ? 2 : 1 })
+        const doc = validateUIDocument(JSON.parse(args.document), { maxVersion: computedUiEnabledFor(ctx) ? 2 : 1, actions: uiActionsAnnounced(ctx) })
         for (const block of doc.blocks) if (block.kind === 'app-card') {
           const card = ctx.uiCards?.find(c => c.id === block.cardId)
           // 没有目录(手机 App 不报 ui_cards)时 list_intelligent_cards 不在工具表里,别让模型去调它

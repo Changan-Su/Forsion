@@ -16,6 +16,7 @@ import { normalizeUIAppCards } from '../shared/intelligentCards.js';
 import { normalizeUIStateSnapshots, uiStateContext } from '../contracts/intelligentUiSnapshot.js';
 import { computedUiEnabledFor, intelligentUiEnabledFor, intelligentUiSection, intelligentUiV2Section, looksLikeLeakedUiDocument, UI_DOCUMENT_LEAK_CHECK } from '../tools/builtin/intelligentUi.js';
 import { awaitRenderReceipts, closeRenderReceipts, takeRenderRepairNote } from './renderReceipts.js';
+import { INTELLIGENT_UI_ACTIONS_SECTION, uiActionsAnnounced } from '../tools/builtin/intelligentUiActions.js';
 import { withTaskProjectQueue } from './taskProjectQueue.js';
 import { HUMAN_GUIDANCE, readHuman, renderHumanContext } from '../agents/humanStore.js';
 import { humanProjectScope } from './humanContext.js';
@@ -2884,6 +2885,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 段各跟各的工具(提示段在场 ⟺ 工具在场);两者都在时次序与改造前相同(HTML → 原生 → v2 → 小组件 → less)。
     if (sketchEnabled) systemParts.push(SKETCH_SECTION);
     if (nativeUiEnabled) systemParts.push(intelligentUiSection({ html: sketchEnabled, appCards: appCardsEnabled }));
+    // 卡片动作(#1086 03b):compose / todo.add 只教给报了 intelligent-ui-actions.v1 的客户端;没报的提示与改造前逐字相同。
+    if (nativeUiEnabled && uiActionsAnnounced({ clientCapabilities })) systemParts.push(INTELLIGENT_UI_ACTIONS_SECTION);
     if (computedUiEnabled) systemParts.push(intelligentUiV2Section(sketchEnabled));
     if (anyVisualTool) {
       // 小组件只在桌面报 widget.v1,而桌面恒有 HTML 卡;放在 sketchEnabled 下与改造前一致,manage_widget 的说明里也点名了 intelligent_ui_html

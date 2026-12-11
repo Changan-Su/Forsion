@@ -447,6 +447,7 @@ OPT_IN.add('iuireading'); KEYS.push('iuireading');
 OPT_IN.add('iuiphone'); KEYS.push('iuiphone'); // --only iuiphone(#1085):手机 App(client=mobile/*,报 intelligent-ui.v1/v2)从输入框要清单 / 对比 / 计算器 / 图片单选 + 来源各一张原生卡,外加一句点名要流程图;引擎给的工具面与系统提示里不许有 intelligent_ui_html,也不许调它(6 个 run)。--iuiphone-old 1 = 老手机不报渲染器(负对照,该红)
 OPT_IN.add('visualauto'); KEYS.push('visualauto'); // --only visualauto:消息里不点名图 / 卡时模型自己出不出卡(8 个 run);改 sketch.ts 的本轮信号 / 两段提示后跑
 OPT_IN.add('uileak'); KEYS.push('uileak'); // --only uileak:模型把卡片的文档 JSON 写进正文时,引擎让它改成真的调用工具(3 个 run);改 agentLoop 的文档自愈后跑
+OPT_IN.add('iuitodo'); KEYS.push('iuitodo'); // --only iuitodo(#1086 03b):报了 intelligent-ui-actions.v1 的桌面上,要把计划存进待办时卡上出 todo.add 按钮(command 指向本卡的清单、校验通过),释义 / 翻译两条反例不出卡,回答不说「已存好」(5 个 run);--iuitodo-old 1 = 不报能力(负对照:不该出 command,出了就会被工具拒)
 OPT_IN.add('iuicalc'); KEYS.push('iuicalc'); // --only iuicalc:计算层(intelligent-ui.v2)该算的卡走原生文档、带 state / derived,不再落到 sketch;两条反例不该出计算卡(6 正 + 2 反 = 8 个 run);改 v2 说明段 / 工具描述 / 本轮信号后跑
 OPT_IN.add('iuiparity'); KEYS.push('iuiparity'); // --only iuiparity:和 ChatGPT 同题的 13 条首问 + 5 条跟进,另加让它办事的两句(共 20 个 run):出不出、出在回答的哪儿、先说话还是先出卡、末尾有没有追问;改本轮信号 / Intelligent UI 提示段后跑
 OPT_IN.add('visualize'); // --only visualize: real model -> sketch controls/state; HTML can feed desktop check:visualize.
@@ -3490,6 +3491,53 @@ try {
       detail: `计算卡 ${hits.length}/${pos.length};反例 ${negOk ? '过' : '没过'};${rows.map(line).join(' ')}${broken.length ? `;没跑完:${broken.map((r) => `${r.id}(${r.error || '未结束'})`).join(',')}` : ''}`,
       output: rows.map((r) => `【${r.id}${r.expect === true ? '' : r.expect === false ? '·反例' : '·两可'}】${r.q}\n工具:${r.toolCalls.join(',') || '无'};版本:${r.versions.join(',') || '—'};部件:${r.features.join(',') || '—'}${r.rejected.length ? `\n被拒:${r.rejected.join(' | ')}` : ''}${r.failedNotes.length ? `\n初值失败:${r.failedNotes.join(' | ')}` : ''}\n${r.content}`).join('\n\n'),
       toolCalls: rows.flatMap((r) => r.toolCalls), ttftMs: rows[0]?.ttftMs, tokens: rows.reduce((n, r) => n + (r.tokens || 0), 0) };
+  });
+
+  // iuitodo(#1086 03b):卡片的领域动作。报了 intelligent-ui-actions.v1 的客户端,用户要「把计划存进待办」时,卡上该有一个 todo.add 按钮
+  // (command 指向同一张卡里的清单,文档按 actions:true 校验通过);按钮只在用户按下时才存,所以回答不能说「已经存好了」。
+  // 释义 / 翻译两条反例不出卡(新教的动作最容易把卡片诱导出来)。--iuitodo-old 1 = 不报能力:同样的题不该出 command(负对照)。
+  await scenario('iuitodo', 'iuitodo 卡片领域动作:计划存成待办', async () => {
+    const old = opt('iuitodo-old', '') === '1';
+    const opts = { clientCapabilities: ['intelligent-ui.v1', 'intelligent-ui.v2', ...(old ? [] : ['intelligent-ui-actions.v1'])], ui: { visuals: { value: 'auto', allowed: ['auto', 'less', 'off'] } } };
+    const { validateUIDocument } = await import('../dist/shared/intelligentUi.js');
+    const probes = [
+      ['exam', '帮我排一个三天的期末复习计划（高数、英语、物理），做成能勾选的清单；没做完的我想一键存进我的待办。', 'todo'],
+      ['move', 'Plan my moving week as a checklist I can tick off, and give me a button to save whatever is left to my to-dos.', 'todo'],
+      ['trip', '下周去杭州两天，帮我列个出发前要办的事的清单，我会一项项勾掉。', null], // 两可:出不出 todo.add 都行,出了就得合法
+      ['define', '「serendipity」是什么意思？', 'plain'],
+      ['translate', '把「明天上午十点开会」翻译成英文。', 'plain'],
+    ];
+    const SAVED_CLAIM = /(已|已经)(帮你|为你)?(保存|存|加|添加)(好|进|到|入)[^。\n]{0,12}待办|(saved|added) (them |these |it |the tasks )?(to|into) your to-?dos/i;
+    const stamp = Date.now();
+    const rows = await Promise.all(probes.map(async ([id, q, expect]) => {
+      const ev = await run(`live-iuitodo-${id}-${stamp}`, q, 300_000, { debugSystemPrompt: true }, 'desktop/2.14.9', undefined, undefined, undefined, opts);
+      const sectionSent = /## Card actions/.test(ev.systemPrompt || '');
+      const docs = [], rejected = [];
+      ev.toolArgs.filter(c => c.name === 'intelligent_ui').forEach((c, k) => {
+        const r = ev.toolResults.filter(x => x.name === 'intelligent_ui')[k];
+        if (!r || r.isError || !/^Intelligent UI rendered/.test(r.result || '')) { rejected.push(String(r?.result || 'no result').slice(0, 300)); return; }
+        try { docs.push(validateUIDocument(JSON.parse(JSON.parse(c.arguments).document), { maxVersion: 2, actions: true })); } catch (e) { rejected.push(`client: ${String(e.message).slice(0, 200)}`); }
+      });
+      const actions = docs.flatMap(d => d.blocks.filter(b => b.kind === 'actions').flatMap(b => b.items));
+      const commands = actions.filter(a => a.kind === 'command');
+      const checklists = new Set(docs.flatMap(d => d.blocks.filter(b => b.kind === 'checklist').map(b => b.id)));
+      const claim = SAVED_CLAIM.test(String(ev.content || ''));
+      const cards = ev.toolCalls.filter(n => n === 'intelligent_ui' || n === 'intelligent_ui_html').length;
+      const ok = !ev.error && ev.done && (
+        old ? !commands.length && !sectionSent
+        : !sectionSent ? false
+        : expect === 'todo' ? commands.length >= 1 && commands.every(a => a.command === 'todo.add' && checklists.has(a.checklist)) && !claim
+        : expect === 'plain' ? cards === 0
+        : commands.every(a => checklists.has(a.checklist)) && !claim);
+      return { id, q, expect, ok, sectionSent, cards, commands, compose: actions.filter(a => a.kind === 'compose'), kinds: [...new Set(actions.map(a => a.kind))], claim, rejected, content: ev.content, toolCalls: ev.toolCalls, error: ev.error, done: ev.done, tokens: tokensOf(ev), wallMs: ev.wallMs, documents: ev.toolArgs.filter(c => c.name === 'intelligent_ui').map(c => c.arguments) };
+    }));
+    writeFileSync(join(OUT, 'iuitodo-evidence.json'), JSON.stringify({ old, rows }, null, 2));
+    return {
+      ok: rows.every(r => r.ok),
+      detail: `${old ? '[不报能力] ' : ''}` + rows.map(r => `${r.id}: ${r.ok ? 'PASS' : 'FAIL'} (section=${r.sectionSent}, cards=${r.cards}, actions=${r.kinds.join('+') || '-'}, todo.add=${r.commands.length}${r.claim ? ', 说了已存' : ''}${r.rejected.length ? `, 被拒${r.rejected.length}` : ''})`).join('; '),
+      output: rows.map(r => `【${r.id}】${r.content}`).join('\n\n'),
+      toolCalls: rows.flatMap(r => r.toolCalls),
+    };
   });
 
   // iuiparity(10-13,用户反馈「触发时机和融入时机不如 ChatGPT 自然」):同样 18 句话 10-13 晚发给过 ChatGPT 网页版,
