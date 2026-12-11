@@ -73,6 +73,11 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *                                                           #   两句不点名工具的话(「第三格报错了,改好重跑」「最后加一格算平均分的平方」)→ 须用 notebook_read / notebook_edit / notebook_run,
  *                                                           #   不把 .ipynb 当原始 JSON 读写、不在 shell 里跑 Python;改和跑各弹一张审批;文件仍是合法的 nbformat 4、别的格子没动、输出存进了文件。
  *                                                           #   格子里的代码在本机真跑(审批守门只放笔记本工具)。负对照 --notebook-neg = 不摆插件、同样两句(须红)。改插件 tools.ts 的工具说明后跑
+ *   npm run live:harness -- --only board --xuan-src <Forsion-Xuan checkout> [--timeout 2400000]   # 白板工具 board_read / board_edit / board_look(12-11,lib/board-live.mjs):
+ *                                                           #   台架扮桌面窗口(Xuan 的 build/agent-page.cjs 跑编辑 / 渲染,照 drawingStore 写回),隔离 vault。三条腿:① 空白板画发布流程并自查
+ *                                                           #   (按盘上文件判:六步、两端绑定的箭头含 CI→写代码 回边、无溢出 / 重叠、最后一次写后看过图、不用文件工具碰白板、无写后漂移);
+ *                                                           #   ② 台架扮用户加「回滚」→ 首次读板先报用户改动、连上 发版→回滚;③ 负对照:不声明 board.agent → 零 board_edit、板不变。
+ *                                                           #   改 tools/builtin/board.ts、contracts/board.ts、services/boardFile.ts、Xuan 的 agent 核或 forsion-board 技能后跑
  *   npm run live:harness -- --only devscope [--devscope-neg]   # 记忆按条标适用范围(11-06):改 remember 的 appliesTo、记忆 / 指令 / 人格 / 工作笔记按设备挑、deviceTags 契约后跑;负对照不写设备表(须红)
  *   npm run live:harness -- --only pluginicon                # 改 skills/forsion-plugin「Startup appearance」一节里图标作用范围那两句后跑:须装载手册并答出「桌面端退出后仍保留、安卓桌面只跟内置图标」
  *   npm run live:harness -- --only storename                 # 改名「商店」(10-05):改 skills/forsion-plugin / forsion-connect 里的商店叫法后跑;两问不点名技能,须装载技能并用新名字指路
@@ -309,6 +314,7 @@ import { cuManagedLive, installManagedFixture } from './lib/cu-managed-live.mjs'
 import { CU_WEB_KEYS, cuWebLive } from './lib/cu-web-live.mjs';
 import { appRefLive, appRefSelftest } from './lib/app-ref-live.mjs';
 import { taskOutcomesLive } from './lib/task-outcomes-live.mjs';
+import { boardLive, checkBoardXuanSrc, plantBoard } from './lib/board-live.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const entry = process.env.TANGU_LIVE_ENGINE_ENTRY || join(root, 'dist', 'standalone', 'main.js');
@@ -555,7 +561,9 @@ KEYS.push('storeupdate', 'storeupdatechat'); OPT_IN.add('storeupdate'); OPT_IN.a
 //   --extend-plugin <已签名、解包的 Extend 目录>。正例:用户说 Forsion 报错、请它反馈 → 起草一次、不说已发送;
 //   负对照两条:用户自己的代码报错、模型服务商限流 → 都不起草。负对照:给一份改过一个字节的包 → chat 面看不到工具 → 正例红。
 KEYS.push('agentfeedback'); OPT_IN.add('agentfeedback');
+KEYS.push('board'); OPT_IN.add('board'); // --only board --xuan-src <Forsion-Xuan checkout>: whiteboard tools with a real model (scripts/lib/board-live.mjs)
 const ONLY = new Set(opt('only', process.env.TANGU_LIVE_ONLY || KEYS.filter((k) => !OPT_IN.has(k)).join(',')).split(',').map((s) => s.trim()).filter(Boolean));
+if (ONLY.has('board')) { const why = checkBoardXuanSrc(opt('xuan-src', '')); if (why) { console.error(`board: ${why}`); process.exit(2); } }
 const ONLINE_VAULT_LIVE = ['onlinevault-notes', 'onlinevault', 'onlineseal'].some(key => ONLY.has(key));
 if (ONLINE_VAULT_LIVE && (ONLY.has('onlinevault-notes') ? ONLY.size !== 1 : [...ONLY].some(key => !['chat', 'tool', 'onlinevault', 'onlineseal'].includes(key)))) {
   console.error('Run onlinevault-notes on its own, or run onlinevault and onlineseal with chat and tool. The fixtures replace the engine cloud endpoint.');
@@ -1203,6 +1211,8 @@ if (BLUEBIRD_SRC) {
   if (!existsSync(join(BLUEBIRD_SRC, 'harness/live-check.mjs'))) throw new Error('--plugin-src must point to the Bluebird bundle');
   cpSync(BLUEBIRD_SRC, join(shared, 'plugins/bluebird'), { recursive: true, filter: p => !p.split('/').some(x => ['.git','node_modules','outputs','__pycache__'].includes(x)) });
 }
+// board: Xuan snapshot + plugin skill + isolated vault (both blank boards) + the headless agent page, all before the engine spawns.
+const BOARD = ONLY.has('board') ? await plantBoard({ xuanSrc: opt('xuan-src', ''), out: OUT, shared }).catch((e) => { console.error(`board: ${e?.message || e}`); process.exit(2); }) : null;
 
 if (ONLY.has('healthsummary')) {
   if (process.env.TANGU_LIVE_CLOUD_URL) throw new Error('healthsummary requires the local fixture cloud');
@@ -1758,6 +1768,8 @@ const spawnOptions = { env: {
   // cumusic / cusend:Jev 每次请求的图和回答落进产物目录(不含密钥),场景跑完挪进自己的 <key>-evidence/jev/
   ...(CU_JEV ? { TANGU_JEV_EVIDENCE_DIR: join(OUT, JEV_REQUESTS_DIR) } : {}),
   ...(ONLY.has('selfschedule') || ONLY.has('selfmodel') || ONLY.has('caltodo') ? { FORSION_AMADEUS_VAULT: SELF_SCHED_VAULT } : {}),
+  // board: the isolated vault; an inherited FORSION_AMADEUS_CONFIG would make the engine ignore it and use a real vault
+  ...(BOARD ? { FORSION_AMADEUS_VAULT: BOARD.vault, FORSION_AMADEUS_CONFIG: '' } : {}),
   ...(LATER_TZ ? { TZ: LATER_TZ } : {}),
   // P1-K1 remotecaller:unitWeb 盖章的密钥(桌面主进程每次启动生成,这里随机一枚);只在跑这个场景时注入,别的场景环境不变
   ...(ONLY.has('remotecaller') || ONLY.has('remotesession') ? { TANGU_REMOTE_MARK_SECRET: REMOTE_MARK } : {}),
@@ -1953,7 +1965,11 @@ async function phoneResponder(runId, p, phone) {
   const c = await api(url, { method: 'POST', body: JSON.stringify({ phase: 'claim', digest, claimant }) }).catch((err) => ({ error: String(err.message) }));
   if (!c?.nonce) { rec.claimError = c?.error || 'no nonce'; return rec; }
   rec.claimed = true;
-  const res = (phone.respond || ((b) => (PHONE_CANNED[b.op] || (() => ({ ok: false, code: 'unsupported' })))(b.args || {})))(body);
+  // await: the board responder renders / writes asynchronously. A throw after the claim would otherwise leave the engine
+  // waiting for a result that never comes (a silent 60 s no_report), so it is answered as an error instead.
+  let res;
+  try { res = await (phone.respond || ((b) => (PHONE_CANNED[b.op] || (() => ({ ok: false, code: 'unsupported' })))(b.args || {})))(body); }
+  catch (err) { res = { ok: false, code: 'error', error: String(err?.message || err).slice(0, 400) }; rec.respondError = res.error; }
   rec.code = res.code || (res.ok ? 'ok' : 'error');
   await api(url, { method: 'POST', body: JSON.stringify({ phase: 'result', nonce: c.nonce, ...res }) }).catch((err) => { rec.resultError = String(err.message); });
   return rec;
@@ -2176,6 +2192,7 @@ async function finish(reason) {
   if (child && !childExit) { child.kill('SIGTERM'); await Promise.race([new Promise((r) => child.once('exit', r)), sleep(8000)]); }
   if (child && !childExit) { child.kill('SIGKILL'); await Promise.race([new Promise((r) => child.once('exit', r)), sleep(3000)]); }
   ONLINE_VAULT?.stop();
+  await BOARD?.close();
   let timeline = '';
   try { timeline = timelineReport(await fromDb(join(home, 'state.db'), 1)); } catch (e) { timeline = `(时间线不可用:${e?.message || e})`; }
   const fence = (s, n = 2500) => '```\n' + String(s || '(空)').slice(0, n) + (String(s || '').length > n ? '\n…(截断)' : '') + '\n```';
@@ -4252,6 +4269,8 @@ try {
 
   await scenario('taskoutcomes', 'taskoutcomes actual artifacts, rejected approvals and repeat delivery', () =>
     taskOutcomesLive({ workspace, out: OUT, run, model: MODEL, tokensOf }));
+
+  if (BOARD) await boardLive({ scenario, run, fx: BOARD, tokensOf });
 
   await scenario('cmdreads', 'cmdreads Windows 只读组合免审批,混入写入仍要批', async () => {
     if (process.platform !== 'win32') return { skipped: true, detail: 'Windows-only cmd.exe execution' };
