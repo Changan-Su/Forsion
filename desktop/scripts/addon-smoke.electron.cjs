@@ -3428,16 +3428,33 @@ const readRbRow = (fl) => fl.evaluate((id) => {
     restore: !!row.querySelector('[data-addon-rebase-restore]'),
   }
 }, RB.ADDON)
-const rbCard = (win) => win.evaluate(() => {
-  const c = document.querySelector('[data-addon-rebase-card]:not([data-addon-rebase-card="old"])')
+/** 读某个作业的卡(收件箱按发信人归成一串,同一发信人的几封都在页面上 → 必须按作业 id 找)。 */
+const rbCard = (win, jobId) => win.evaluate((id) => {
+  const c = document.querySelector(`[data-addon-rebase-job="${CSS.escape(id || '')}"]:not([data-addon-rebase-card="old"])`)
   if (!c) return null
   return {
+    job: c.getAttribute('data-addon-rebase-job'),
+    err: (c.querySelector('.ibx-approval-err')?.textContent || '').trim() || null,
     phase: c.getAttribute('data-addon-rebase-card'),
     text: (c.textContent || '').replace(/\s+/g, ' ').trim(),
     acts: [...c.querySelectorAll('[data-addon-rebase-act]')].map((b) => b.getAttribute('data-addon-rebase-act')),
     why: c.querySelector('[data-addon-rebase-why]')?.getAttribute('data-addon-rebase-why') ?? null,
     diffFiles: [...c.querySelectorAll('[data-diff-file]')].map((f) => `${f.getAttribute('data-diff-file')}:${f.getAttribute('data-diff-status')}`),
   }
+}, jobId)
+const rbAct = (win, jobId, act) => win.locator(`[data-addon-rebase-job="${jobId}"] [data-addon-rebase-act="${act}"]`).first()
+/** 任务原文在主窗哪儿露出来了(逐个文本节点,往上记几层类名)—— 判「没切过去」用。 */
+const rbPromptWhere = (win) => win.evaluate(() => {
+  const out = []
+  const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+  for (let n = w.nextNode(); n && out.length < 6; n = w.nextNode()) {
+    if (!(n.nodeValue || '').includes('Adapt the add-on')) continue
+    const chain = []
+    for (let e = n.parentElement; e && e !== document.body && chain.length < 12; e = e.parentElement) chain.push(e.tagName.toLowerCase() + (typeof e.className === 'string' && e.className.trim() ? '.' + e.className.trim().split(/\s+/).slice(0, 3).join('.') : ''))
+    const r = n.parentElement.getBoundingClientRect()
+    out.push({ chain: chain.join(' < '), visible: r.width > 0 && r.height > 0 })
+  }
+  return out
 })
 async function rbOpenInbox(win) {
   const ok = await win.evaluate(() => {
@@ -3448,19 +3465,29 @@ async function rbOpenInbox(win) {
   await win.waitForTimeout(1200)
   return ok
 }
-/** 收件箱里点开标题含 title 的那封(列表按发信人归组、收着的先摊开);找不到就重进一次收件箱(列表是进来时拉的)。 */
-async function rbOpenLetter(win, title) {
-  for (let i = 0; i < 4; i++) {
+/** 收件箱里点开某个作业的那封(列表按发信人归组、收着的先摊开;同名的几封挨个点,直到读信区出现这个作业的卡);
+ *  列表是进来时拉的,还没有这封就点「拉取新消息」再找。 */
+async function rbOpenLetter(win, title, jobId) {
+  const has = async () => !!(await rbCard(win, jobId))
+  for (let i = 0; i < 8; i++) {
+    if (await has()) return true
     for (let k = 0; k < 20; k++) {
       const shut = win.locator('.t2sw-plug-list .t2sw-plug-ghead[aria-expanded="false"], .t2sw-plug-list .t2s-viewmore').first()
       if (!(await shut.count())) break
       await shut.click().catch(() => {}); await win.waitForTimeout(80)
     }
-    const row = win.locator('.t2sw-plug-list .t2s-srow', { hasText: title }).first()
-    if (await row.count()) { await row.click(); await win.waitForTimeout(1200); return true }
-    await rbOpenInbox(win)
+    const rows = win.locator('.t2sw-plug-list .t2s-srow', { hasText: title })
+    const n = await rows.count()
+    for (let k = 0; k < n; k++) {
+      await rows.nth(k).click().catch(() => {})
+      if (await waitFor(has, 1500, 150)) return true
+    }
+    const pull = win.locator('button', { hasText: /拉取新消息|Check for new/ }).first()
+    if (await pull.count()) await pull.click().catch(() => {})
+    else await rbOpenInbox(win)
+    await win.waitForTimeout(1200)
   }
-  return false
+  return has()
 }
 async function rebaseScenario(root) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-addon-smoke-'))
@@ -3508,7 +3535,8 @@ async function rebaseScenario(root) {
   writeShellConfig(udDev, stub.url, true)
   const out = { runs: {}, letters, tangu }
   let app = null
-  const start = async () => { const run = await launch(root, home, stub, 'zh-CN'); app = run.app; return run }
+  out.errorsByRun = []
+  const start = async (lang = 'zh-CN') => { const run = await launch(root, home, stub, lang); app = run.app; out.errorsByRun.push(run.errors); return run }
   const stop = async () => { if (app) await app.close().catch(() => {}); app = null }
   const shot = (page, name) => page.screenshot({ path: path.join(OUT, `rebase-${name}.png`) }).catch(() => {})
   const rebaseDir = path.join(home, 'addon-rebase')
@@ -3530,6 +3558,13 @@ async function rebaseScenario(root) {
     const original = hashDir(addonDir)
     const { win } = await start()
     const fl = await openSettings(app, win, 'amadeus-plugins')
+    // 设置窗半路没了时留个底(崩了 / 被关了 / 哪一步之后)
+    out.flEvents = []
+    const t0 = Date.now()
+    fl.on('crash', () => out.flEvents.push({ at: Date.now() - t0, ev: 'crash' }))
+    fl.on('close', () => out.flEvents.push({ at: Date.now() - t0, ev: 'close' }))
+    fl.on('pageerror', (e) => out.flEvents.push({ at: Date.now() - t0, ev: 'pageerror', msg: String(e && e.message).slice(0, 300) }))
+    win.on('crash', () => out.flEvents.push({ at: Date.now() - t0, ev: 'main-crash' }))
     await openDetailOf(fl, RB.BASE)
     await waitFor(async () => (await readRbRow(fl))?.state === 'mismatch', 30000)
     const r = { mismatchRow: await readRbRow(fl) }
@@ -3546,31 +3581,36 @@ async function rebaseScenario(root) {
       await waitFor(async () => stub.seen.runs.length > runs0, 20000)
       job.runningRow = await waitFor(async () => (await readRbRow(fl))?.running === true, 6000) ? await readRbRow(fl) : await readRbRow(fl)
       job.mainShowsPrompt = await win.evaluate(() => (document.body.innerText || '').includes('Adapt the add-on'))
+      job.promptWhere = await rbPromptWhere(win)
+      // 首页的「在跑的」卡片和工作列表里露出这条任务 = 加进了列表;别处(对话区)露出 = 切过去了
+      job.switched = job.promptWhere.some((w) => !/\bhp-root\b|\bt2s-srow\b/.test(w.chain))
+      job.create = stub.seen.sessionCreates[stub.seen.sessionCreates.length - 1] || null
       job.letter = await waitFor(() => !!letterOf(wantTitle, n0), 240000, 500) ? letterOf(wantTitle, n0) : null
       job.letters = letters.slice(n0).map((l) => l.title)
       job.disk = jobsOnDisk().sort((a, b) => b.createdAt - a.createdAt)[0] || null
       return job
     }
-    const openCard = async (title) => {
+    const openCard = async (title, jobId) => {
       await rbOpenInbox(win)
-      const opened = await rbOpenLetter(win, title)
-      await waitFor(async () => !!(await rbCard(win)), 8000)
-      return { opened, card: await rbCard(win) }
+      const opened = await rbOpenLetter(win, title, jobId)
+      await waitFor(async () => !!(await rbCard(win, jobId)), 8000)
+      return { opened, card: await rbCard(win, jobId) }
     }
     // ① honest:按钮 → 后台会话 → 卡 → 看改了什么 → 换上 → 拓展照常;再「退回适配前」
     {
       const j = await runJob('honest', /适配好了/)
       r.honest = j
-      const c = await openCard(j.letter ? j.letter.title : '适配好了')
+      const id = j.disk?.id
+      const c = await openCard(j.letter ? j.letter.title : '适配好了', id)
       j.card = c.card
       await shot(win, 'card-ready')
-      await win.locator('[data-addon-rebase-act="diff"]').first().click().catch(() => {})
-      await waitFor(async () => ((await rbCard(win))?.diffFiles || []).length > 0, 10000)
-      j.diff = (await rbCard(win))?.diffFiles ?? []
+      await rbAct(win, id, 'diff').click().catch(() => {})
+      await waitFor(async () => ((await rbCard(win, id))?.diffFiles || []).length > 0, 10000)
+      j.diff = (await rbCard(win, id))?.diffFiles ?? []
       await shot(win, 'card-diff')
-      await win.locator('[data-addon-rebase-act="use"]').first().click()
-      j.swapped = await waitFor(async () => (await rbCard(win))?.phase === 'swapped', 180000, 500)
-      j.afterSwapCard = await rbCard(win)
+      await rbAct(win, id, 'use').click()
+      j.swapped = await waitFor(async () => (await rbCard(win, id))?.phase === 'swapped', 180000, 500)
+      j.afterSwapCard = await rbCard(win, id)
       j.folderIsCopy = /rb-start-review/.test(fs.readFileSync(path.join(addonDir, 'main.js'), 'utf8'))
       const disk = jobsOnDisk().find((x) => x.id === j.disk?.id)
       j.backupIsOriginal = !!disk && hashDir(path.join(rebaseDir, disk.id, 'backup')) === original
@@ -3584,49 +3624,101 @@ async function rebaseScenario(root) {
       j.restored = await waitFor(() => hashDir(addonDir) === original, 30000)
       await waitFor(async () => (await readRbRow(fl))?.state === 'mismatch', 30000)
       j.rowRestored = await readRbRow(fl)
+      // 「退回适配前」点得比换上后的再体检还快:等那一趟落定再换回,卡上不该冒「没换上」、也不该多一封「换上后没过」
+      await waitFor(async () => (await rbCard(win, id))?.phase === 'restored', 20000)
+      await win.waitForTimeout(3000)
+      j.restoredCard = await rbCard(win, id)
+      j.restoredLetters = letters.filter((l) => /换上后没过/.test(l.title)).length
     }
     // ② noop(负对照):说改好了、其实没改 → 没适配成(宿主核出挂接没对上),卡上没有「换上」
     {
       const j = await runJob('noop', /没适配成/)
       r.noop = j
-      j.card = (await openCard(j.letter ? j.letter.title : '没适配成')).card
+      j.card = (await openCard(j.letter ? j.letter.title : '没适配成', j.disk?.id)).card
       await shot(win, 'card-failed-noop')
     }
     // ③ cannot:Tangu 说做不到 → 没适配成,原因是它说的那句
     {
       const j = await runJob('cannot', /没适配成/)
       r.cannot = j
-      j.card = (await openCard(j.letter ? j.letter.title : '没适配成')).card
+      j.card = (await openCard(j.letter ? j.letter.title : '没适配成', j.disk?.id)).card
     }
     // ④ 已过期:适配好了之后装着的那份被改 → 点「换上」= 已过期,什么都没换
     {
       const j = await runJob('honest', /适配好了/)
       r.expired = j
-      await openCard(j.letter ? j.letter.title : '适配好了')
+      const id = j.disk?.id
+      await openCard(j.letter ? j.letter.title : '适配好了', id)
       fs.writeFileSync(path.join(addonDir, 'touched-by-user.txt'), 'x')
       const before = hashDir(addonDir)
-      await win.locator('[data-addon-rebase-act="use"]').first().click()
-      j.expired = await waitFor(async () => (await rbCard(win))?.phase === 'expired', 30000)
-      j.card = await rbCard(win)
+      await rbAct(win, id, 'use').click()
+      j.expired = await waitFor(async () => (await rbCard(win, id))?.phase === 'expired', 30000)
+      j.card = await rbCard(win, id)
       j.folderUnchanged = hashDir(addonDir) === before
       await shot(win, 'card-expired')
+      fs.rmSync(path.join(addonDir, 'touched-by-user.txt'), { force: true })
     }
     // ⑤ 换上后没过:沙箱里好、主窗 setup 抛错 → 自动换回 + 一封信
     {
       const before = hashDir(addonDir)
       const j = await runJob('postfail', /适配好了/)
       r.postfail = j
-      await openCard(j.letter ? j.letter.title : '适配好了')
+      const id = j.disk?.id
+      await openCard(j.letter ? j.letter.title : '适配好了', id)
       const n1 = letters.length
-      await win.locator('[data-addon-rebase-act="use"]').first().click()
+      await rbAct(win, id, 'use').click()
       j.restoredLetter = await waitFor(() => !!letterOf(/换上后没过/, n1), 180000, 500) ? letterOf(/换上后没过/, n1) : null
       j.folderBack = await waitFor(() => hashDir(addonDir) === before, 20000)
-      j.card = await rbCard(win)
+      // 点「换上」的那封卡退成「有更新的一封」,结局在新来的那封「换上后没过」上
+      j.oldCard = await win.evaluate((x) => document.querySelector(`[data-addon-rebase-job="${x}"]`)?.getAttribute('data-addon-rebase-card') ?? null, id)
+      await openCard(j.restoredLetter ? j.restoredLetter.title : '换上后没过', id)
+      await waitFor(async () => (await rbCard(win, id))?.phase === 'restored', 20000)
+      j.card = await rbCard(win, id)
       await shot(win, 'card-restored')
     }
     out.jobs = jobsOnDisk().map((x) => ({ id: x.id, phase: x.phase, kind: x.source?.kind, failure: x.failure ?? null, noticed: x.noticed ?? null, inbox: x.inbox }))
     out.sessionCreates = stub.seen.sessionCreates
     await stop()
+    // 观感(只截图、不判):英文界面再跑一个老实的 → 设置那一行(没对上 / 适配中…)和「适配好了」卡,浅色 / 深色 / 窄屏
+    try {
+      const { win: w3 } = await start('en-US')
+      const fl3 = await openSettings(app, w3, 'amadeus-plugins')
+      await openDetailOf(fl3, RB.BASE)
+      await waitFor(async () => (await fl3.locator(`[data-addon-rebase="${RB.ADDON}"]`).count()) === 1, 30000)
+      out.looks = { row: await readRbRow(fl3) }
+      await shot(fl3, 'row-en')
+      modes.push('honest')
+      const n0 = letters.length
+      await fl3.locator(`[data-addon-rebase="${RB.ADDON}"]`).first().click()
+      await waitFor(async () => (await readRbRow(fl3))?.running === true, 10000)
+      await shot(fl3, 'row-running-en')
+      await waitFor(() => letters.length > n0, 60000, 500)
+      const job = jobsOnDisk().sort((a, b) => b.createdAt - a.createdAt)[0]
+      const title = letters[letters.length - 1]?.title || ''
+      const openEn = async () => { await rbOpenInbox(w3); await rbOpenLetter(w3, title, job?.id) }
+      await openEn()
+      Object.assign(out.looks, { title, card: await rbCard(w3, job?.id) })
+      await shot(w3, 'card-ready-en')
+      await rbAct(w3, job?.id, 'diff').click().catch(() => {})
+      await waitFor(async () => ((await rbCard(w3, job?.id))?.diffFiles || []).length > 0, 10000)
+      await shot(w3, 'card-diff-en')
+      await setTheme(w3, ['dark', 'dark']); await w3.reload(); await w3.waitForSelector('.dv-groupview', { timeout: 40000 }).catch(() => {}); await w3.waitForTimeout(1200)
+      await openEn()
+      await shot(w3, 'card-ready-en-dark')
+      await w3.setViewportSize({ width: 760, height: 820 }).catch(() => {})
+      await w3.waitForTimeout(800)
+      await shot(w3, 'card-ready-en-dark-narrow')
+      await setTheme(fl3, ['dark', 'dark']); await fl3.reload(); await fl3.waitForTimeout(800)
+      await openDetailOf(fl3, RB.BASE).catch(() => false)
+      await fl3.waitForTimeout(800)
+      await shot(fl3, 'row-en-dark')
+      await fl3.setViewportSize({ width: 520, height: 820 }).catch(() => {})
+      await fl3.waitForTimeout(800)
+      await shot(fl3, 'row-en-dark-narrow')
+      await setTheme(w3, [null, null]); await setTheme(fl3, [null, null])
+      if (job?.id) await w3.evaluate((id) => window.tangu.addonsRebase.dismiss(id), job.id).catch(() => {})
+      await stop()
+    } catch (e) { out.looksError = e && e.stack ? e.stack.slice(0, 600) : String(e); await stop() }
     // 开关关着:同一份 home 再起一次 —— 没有按钮、主窗不碰作业(作业目录不新增)
     {
       const jobs0 = jobsOnDisk().length
@@ -3651,25 +3743,34 @@ function judgeRebase(s) {
   const h = r.honest || {}
   check('RB1 入口:原插件 1.0.0 对得上时那一行没有「让 Tangu 适配」;换到 2.0.0(命令改名)→「已暂停 · 没对上」那一行有按钮(原因 mismatch),和「仍然启用」同一层', s.runs?.first?.row && !s.runs.first.row.rebase && r.mismatchRow?.state === 'mismatch' && r.mismatchRow?.rebase === 'mismatch' && /让 Tangu 适配/.test(r.mismatchRow?.rebaseText || ''), JSON.stringify({ first: s.runs?.first?.row, second: r.mismatchRow }))
   const t0 = s.tangu?.[0] || {}
-  const sc = (s.sessionCreates || [])[0] || {}
-  check('RB2 点了 → 后台建一个会话(工作目录 = 作业的副本,本机执行、审批档沿用用户的缺省)、加进列表不切过去(主窗里看不到这条任务);任务是英文、材料围在 <material-…> 里;那一行变「适配中…」',
-    t0.mode === 'honest' && /addon-rebase[\\/][a-f0-9]{16}[\\/]copy$/.test(sc.agent_config?.cwd || '') && sc.agent_config?.execMode === 'host' && sc.agent_config?.approvalMode === 'auto-edit' && t0.fenced && t0.english && h.mainShowsPrompt === false && h.runningRow?.running === true,
-    JSON.stringify({ head: t0.head, cfg: sc.agent_config, mainShowsPrompt: h.mainShowsPrompt, running: h.runningRow }))
+  const sc = h.create || {}
+  check('RB2 点了 → 后台建一个会话(工作目录 = 作业的副本,本机执行、审批档沿用用户的缺省、不挂项目)、加进列表不切过去(任务只露在首页的「在跑的」和列表里,对话区里没有);任务是英文、材料围在 <material-…> 里;那一行变「适配中…」',
+    t0.mode === 'honest' && /addon-rebase[\\/][a-f0-9]{16}[\\/]copy$/.test(sc.agent_config?.cwd || '') && sc.agent_config?.execMode === 'host' && sc.agent_config?.approvalMode === 'auto-edit' && sc.projectless === true && t0.fenced && t0.english && h.switched === false && h.runningRow?.running === true,
+    JSON.stringify({ head: t0.head, title: sc.title, cfg: sc.agent_config, projectless: sc.projectless, switched: h.switched, where: h.promptWhere, running: h.runningRow }))
   check('RB3 结局一封信(发件人 plugin:@addon-rebase)「适配好了」;卡面:在新版上核过、按钮「换上 / 看改了什么 / 不要」;看改了什么 = 逐文件(main.js 改了)',
     !!h.letter && h.card?.phase === 'ready' && /核过/.test(h.card?.text || '') && ['use', 'diff', 'discard'].every((a) => (h.card?.acts || []).includes(a)) && (h.diff || []).includes('main.js:changed'),
     JSON.stringify({ letter: h.letter?.title, card: h.card, diff: h.diff }))
   check('RB4 换上:装着的那份 = 改好的副本、留底在作业目录(= 换上前那份,不在 .plugin-versions);那一行「本机适配过」+「退回适配前」;改名后的命令跑一次,拓展那一步跟着跑',
     h.swapped && h.folderIsCopy && h.backupIsOriginal && !h.pluginVersionsTouched && h.rowAfter?.adapted && h.rowAfter?.restore && h.rowAfter?.state !== 'mismatch' && h.hookRuns,
     JSON.stringify({ swapped: h.swapped, folderIsCopy: h.folderIsCopy, backup: h.backupIsOriginal, pv: h.pluginVersionsTouched, row: h.rowAfter, hook: h.hookRuns }))
-  check('RB5 「退回适配前」:装着的那份回到换上前(逐字节),那一行回到「没对上」、标记没了', h.restored && h.rowRestored?.state === 'mismatch' && !h.rowRestored?.adapted, JSON.stringify(h.rowRestored))
+  check('RB5 「退回适配前」(点得比换上后的再体检还快):装着的那份回到换上前(逐字节),那一行回到「没对上」、标记没了;卡变「已退回」、不冒「没换上」、不多一封「换上后没过」',
+    h.restored && h.rowRestored?.state === 'mismatch' && !h.rowRestored?.adapted && h.restoredCard?.phase === 'restored' && !h.restoredCard?.err && h.restoredLetters === 0,
+    JSON.stringify({ row: h.rowRestored, card: h.restoredCard && { phase: h.restoredCard.phase, err: h.restoredCard.err }, restoredLetters: h.restoredLetters }))
   const e = r.expired || {}
   check('RB6 已过期:适配好了之后装着的那份被改 → 点「换上」卡变「已过期」+「重新适配」,装着的那份一个字节没动', e.expired && (e.card?.acts || []).includes('retry') && !(e.card?.acts || []).includes('use') && e.folderUnchanged, JSON.stringify(e.card))
   const p = r.postfail || {}
-  check('RB7 换上后没过(主窗里 setup 抛错)→ 自动换回 + 一封「换上后没过，已换回去」,装着的那份回到换上前', !!p.restoredLetter && p.folderBack && p.card?.phase === 'restored', JSON.stringify({ letter: p.restoredLetter?.title, body: p.restoredLetter?.body, card: p.card }))
+  check('RB7 换上后没过(主窗里 setup 抛错)→ 自动换回 + 一封「换上后没过，已换回去」,装着的那份回到换上前;卡上写原因、不另冒「没换上」', !!p.restoredLetter && p.folderBack && p.card?.phase === 'restored' && !p.card?.err, JSON.stringify({ letter: p.restoredLetter?.title, body: p.restoredLetter?.body, oldCard: p.oldCard, card: p.card }))
   const n = r.noop || {}
   check('RB8 负对照:Tangu 说改好了、副本其实没改 → 宿主核出挂接没对上 →「没适配成」(原因 checks),卡上没有「换上」', !!n.letter && n.card?.phase === 'failed' && n.card?.why === 'checks' && !(n.card?.acts || []).includes('use'), JSON.stringify({ letter: n.letter?.title, card: n.card }))
   const c = r.cannot || {}
   check('RB9 Tangu 说做不到 →「没适配成」,原因写它说的那句,卡上有「去会话」「重新适配」「不要」、没有「换上」', !!c.letter && c.card?.why === 'cannot' && /review command/.test(c.card?.text || '') && ['open', 'retry', 'discard'].every((a) => (c.card?.acts || []).includes(a)) && !(c.card?.acts || []).includes('use'), JSON.stringify(c.card))
+  const lk = s.looks || {}
+  const cjk = (x) => /[一-鿿「」]/.test(String(x || '').split('复习加成(RB)').join('').split('复习台(RB)').join(''))
+  check('RB10 英文界面:那一行的按钮、「适配好了」那封信和卡(正文、按钮)都是英文(拓展名照原样)',
+    lk.row?.rebaseText === 'Let Tangu adapt' && /is adapted/.test(lk.title || '') && lk.card?.phase === 'ready' && !cjk(lk.card?.text) && !cjk(lk.title),
+    JSON.stringify({ row: lk.row?.rebaseText, title: lk.title, card: lk.card?.text, err: s.looksError }))
+  const domErr = (s.errorsByRun || []).flat().filter((m) => /removeChild|insertBefore|NotFoundError/.test(m))
+  check('RB11 收件箱里来回切信(卡挂上又卸下)主窗不报 React 卸载错(removeChild / NotFoundError)', (s.errorsByRun || []).length >= 2 && domErr.length === 0, JSON.stringify(domErr.map((m) => m.slice(0, 200))))
   check('RBO1 插件拓展开关关着:设置里没有「拓展」一节、没有按钮;主窗不碰作业(作业目录没多出来)', s.off && s.off.buttons === 0 && s.off.section === 0 && s.off.jobs === s.off.jobs0, JSON.stringify(s.off))
 }
 async function rebaseSection(root, report) {
