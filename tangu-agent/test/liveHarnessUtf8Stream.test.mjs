@@ -3,6 +3,7 @@
  * 原来逐块各自 toString('utf8'),跨块的多字节字符会变成 U+FFFD,台架抓到的系统提示、模型原话里的中文出现乱码。
  * 网络分块的位置不确定,真模型跑一轮未必撞上,所以这里在每个字节位置都切一刀。
  */
+import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import { utf8Text } from '../scripts/lib/utf8-stream.mjs';
 
@@ -51,8 +52,24 @@ describe('utf8Text', () => {
     expect(closed).toBe(true);
   });
 
+  it('流出错(台架超时 abort)照样抛给消费方,不当成正常结束', async () => {
+    const boom = new Error('aborted');
+    const body = new ReadableStream({ start(c) { c.enqueue(BYTES.slice(0, MID_CHAR)); c.error(boom); } });
+    await expect(collect(body)).rejects.toBe(boom);
+  });
+
   it('开头的 BOM 原样保留,和原来的 Buffer#toString 一致', async () => {
     const withBom = Uint8Array.of(0xef, 0xbb, 0xbf, ...new TextEncoder().encode('完'));
     expect(await collect(chunks(withBom.subarray(0, 2), withBom.subarray(2)))).toBe('\uFEFF完');
+  });
+});
+
+describe('live-harness.mjs 的读流循环', () => {
+  it('响应体一律经 utf8Text 解码,不再直接遍历 .body 逐块 toString', () => {
+    // 新场景常照抄旧的读循环;照抄回去,中文又会跨块成乱码
+    const src = readFileSync(new URL('../scripts/live-harness.mjs', import.meta.url), 'utf8');
+    expect(src.match(/for await \(const \w+ of [\w.]+\.body\)/g) ?? []).toEqual([]);
+    expect(src.match(/Buffer\.from\(\w+\)\.toString\(['"]utf-?8['"]\)/g) ?? []).toEqual([]);
+    expect((src.match(/for await \(const \w+ of utf8Text\(/g) ?? []).length).toBeGreaterThan(0);
   });
 });
