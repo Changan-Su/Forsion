@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { MiniFreeResizeLayout } from '../shared/miniFreeResize'
 import { createMiniFreeResize, miniFreeResizeEnvelope } from './miniFreeResize'
-import { resizeFromEdge, type Rect } from './windowGeometry'
+import { pointInRect, resizeFromEdge, type Rect } from './windowGeometry'
 
 const start = { x: 100, y: 190, width: 350, height: 290 }
 const area = { x: -200, y: 40, width: 950, height: 760 }
@@ -154,7 +154,18 @@ describe('Windows Mini free resize surface', () => {
       expect(gesture.request(visible)).toBe(true)
       await vi.advanceTimersByTimeAsync(0)
       ack()
-      expect(surface.setBounds.mock.calls).toEqual([[envelope]])
+      const middle = { x: -45, y: 115, width: 495, height: 365 }
+      expect(surface.setBounds.mock.calls).toEqual([[middle], [envelope]])
+      const center = { x: start.x + start.width / 2, y: start.y + start.height / 2 }
+      for (const [index, owners] of [[start, middle], [middle, envelope]].entries()) {
+        const [mask] = surface.setShape.mock.calls[index + 1][0] as Rect[]
+        expect(surface.setShape.mock.invocationCallOrder[index + 1]).toBeLessThan(surface.setBounds.mock.invocationCallOrder[index])
+        for (const owner of owners) {
+          expect(pointInRect(center.x - owner.x, center.y - owner.y, mask)).toBe(true)
+          expect(pointInRect(owner.x + mask.x, owner.y + mask.y, start)).toBe(true)
+          expect(pointInRect(owner.x + mask.x + mask.width, owner.y + mask.y + mask.height, start)).toBe(true)
+        }
+      }
       ack()
       expect(removeOpening).not.toHaveBeenCalled()
       await vi.advanceTimersByTimeAsync(48)
@@ -162,16 +173,16 @@ describe('Windows Mini free resize surface', () => {
       expect(surface.setShape.mock.invocationCallOrder.at(-1)!).toBeLessThan(removeOpening.mock.invocationCallOrder[0])
       ack()
       gesture.release()
-      expect(surface.setBounds).toHaveBeenCalledTimes(1)
+      expect(surface.setBounds).toHaveBeenCalledTimes(2)
       await vi.advanceTimersByTimeAsync(0)
-      expect(surface.setBounds).toHaveBeenCalledTimes(1)
+      expect(surface.setBounds).toHaveBeenCalledTimes(2)
       expect(surface.send.mock.lastCall![0]).toMatchObject({
         rect: { ...visible, x: 0, y: 0 },
         viewport: { width: envelope.width, height: envelope.height },
       })
       ack()
       await vi.advanceTimersByTimeAsync(48)
-      expect(surface.setBounds.mock.calls).toEqual([[envelope], [visible]])
+      expect(surface.setBounds.mock.calls).toEqual([[middle], [envelope], [visible]])
       expect(surface.send.mock.lastCall![0].rect).toBeNull()
       ack()
       expect(removeClosing).not.toHaveBeenCalled()
@@ -191,6 +202,7 @@ describe('Windows Mini free resize surface', () => {
       const cover = vi.fn().mockResolvedValueOnce(opening).mockResolvedValueOnce(closing)
       const gesture = createMiniFreeResize({ ...surface, cover })
       const requested = resizeFromEdge(start, 'nw', -20, -30, min, max, area)
+      const middle = { x: -45, y: 115, width: 495, height: 365 }
       const ack = () => gesture.painted(surface.send.mock.lastCall![0].id)
       gesture.start(start, envelope, 16, 'nw')
       gesture.request(requested)
@@ -209,12 +221,12 @@ describe('Windows Mini free resize surface', () => {
       expect(surface.send.mock.lastCall![0]).toMatchObject({ rect: { ...requested, x: 0, y: 0 } })
       gesture.release()
       gesture.painted(priming)
-      expect(surface.setBounds.mock.calls).toEqual([[envelope]])
+      expect(surface.setBounds.mock.calls).toEqual([[middle], [envelope]])
       ack()
       await vi.advanceTimersByTimeAsync(48)
       const compact = surface.send.mock.lastCall![0].id
       gesture.painted(priming)
-      expect(surface.setBounds.mock.calls).toEqual([[envelope], [requested]])
+      expect(surface.setBounds.mock.calls).toEqual([[middle], [envelope], [requested]])
       expect(surface.send.mock.lastCall![0]).toEqual({ id: compact, rect: null,
         viewport: { width: requested.width, height: requested.height } })
       expect(closing).not.toHaveBeenCalled()

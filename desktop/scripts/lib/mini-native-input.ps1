@@ -156,12 +156,11 @@ public static class MiniNativeInput {
     }
     return IntPtr.Zero;
   }
-  static bool CoversCard(IntPtr cover,Rectangle card) {
-    if(cover==IntPtr.Zero) return false;
+  static Rectangle CoverBounds(IntPtr cover) {
+    if(cover==IntPtr.Zero) return Rectangle.Empty;
     Rect size; Point position=new Point();
-    if(!GetClientRect(cover,out size)||!ClientToScreen(cover,ref position)) return false;
-    return Math.Abs(position.x-card.X)<=2&&Math.Abs(position.y-card.Y)<=2&&
-      Math.Abs(position.x+size.r-card.Right)<=2&&Math.Abs(position.y+size.b-card.Bottom)<=2;
+    if(!GetClientRect(cover,out size)||!ClientToScreen(cover,ref position)) return Rectangle.Empty;
+    return new Rectangle(position.x,position.y,size.r,size.b);
   }
   static Frame Sample(long window,Rectangle backdrop,string phase,int time,bool useRegion,bool verifyHandoff,out Bitmap image) {
     var hwnd=new IntPtr(window); Rect client; Point pointer;
@@ -171,15 +170,18 @@ public static class MiniNativeInput {
     if(!GetCursorPos(out pointer)) throw new Exception("Cannot sample the pointer");
     var origin=Resolve(window,0,0);
     if(beforeCapture!=null) beforeCapture.originReadNs=TimestampNs();
-    var card=VisibleBounds(hwnd,origin,client,useRegion,beforeCapture);
-    var validGeometry=!card.IsEmpty;
-    if(!validGeometry) card=new Rectangle(origin.x,origin.y,client.r,client.b);
+    var nativeCard=VisibleBounds(hwnd,origin,client,useRegion,beforeCapture);
+    var validGeometry=!nativeCard.IsEmpty;
+    if(!validGeometry) nativeCard=new Rectangle(origin.x,origin.y,client.r,client.b);
     var coverBefore=verifyHandoff?VisibleOwnedCoverAbove(hwnd):IntPtr.Zero;
-    bool coverBeforeMatches=CoversCard(coverBefore,card);
+    var coverRect=CoverBounds(coverBefore);
+    var card=coverRect.IsEmpty?nativeCard:coverRect;
     var frame=new Frame{phase=phase,timeMs=time,x=card.X,y=card.Y,width=card.Width,height=card.Height,
       clientX=origin.x,clientY=origin.y,clientWidth=client.r,clientHeight=client.b,cursorX=pointer.x,cursorY=pointer.y,beforeCapture=beforeCapture};
     if(!backdrop.Contains(card)) throw new Exception("The capture escaped the owned backdrop");
-    var clip=Rectangle.Intersect(Rectangle.Inflate(card,6,6),backdrop);
+    // The cover shows the complete card even when the owner uses a smaller
+    // region. Inspect the owner's extent too, since a stray frame can escape it.
+    var clip=Rectangle.Intersect(Rectangle.Inflate(Rectangle.Union(card,nativeCard),6,6),backdrop);
     var bitmap=new Bitmap(clip.Width,clip.Height);
     try {
       using(var graphics=Graphics.FromImage(bitmap)) graphics.CopyFromScreen(clip.X,clip.Y,0,0,bitmap.Size);
@@ -193,11 +195,13 @@ public static class MiniNativeInput {
       frame.nextClientWidth=next.r; frame.nextClientHeight=next.b;
       frame.stableGeometry=validGeometry&&haveNext&&next.r==client.r&&next.b==client.b&&
         nextOrigin.x==origin.x&&nextOrigin.y==origin.y&&
-        nextCard==card;
+        nextCard==nativeCard;
       if(verifyHandoff) {
         var coverAfter=VisibleOwnedCoverAbove(hwnd);
         frame.coverHwnd=coverAfter.ToInt64();
-        frame.coverMatchesCard=validGeometry&&coverBefore==coverAfter&&coverBeforeMatches&&CoversCard(coverAfter,card);
+        var expandedCover=Rectangle.Inflate(coverRect,2,2);
+        frame.coverMatchesCard=validGeometry&&!coverRect.IsEmpty&&coverBefore==coverAfter&&CoverBounds(coverAfter)==coverRect&&
+          expandedCover.Contains(nativeCard)&&expandedCover.Contains(nextCard)&&!nextCard.IsEmpty;
         frame.stableGeometry=frame.stableGeometry&&coverBefore==coverAfter;
         frame.foreground=GetForegroundWindow().ToInt64();
         var center=new Point{x=card.X+card.Width/2,y=card.Y+card.Height/2};
@@ -307,12 +311,12 @@ public static class MiniNativeInput {
       RequireMiniAtPointer(window);
       Send(2);
       try {
-        Thread.Sleep(quickResize?30:150);
+        Thread.Sleep(quickResize?5:150);
         if(recorder!=null) recorder.phase="drag";
         int steps=quickResize?5:recorder==null?24:40;
         for(int i=1;i<=steps;i++) {
           Move(start.x+(end.x-start.x)*i/steps,start.y+(end.y-start.y)*i/steps);
-          Thread.Sleep(quickResize?15:25);
+          Thread.Sleep(quickResize?12:25);
           // Keep the fast native moves and give the independent recorder
           // time at several distinct intermediate rects before the next burst.
           if(recorder!=null && !quickResize && i<steps && i%4==0) Thread.Sleep(220);

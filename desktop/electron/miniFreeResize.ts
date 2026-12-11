@@ -1,6 +1,6 @@
 import type { MiniFreeResizeLayout } from '../shared/miniFreeResize'
 import { miniResizeShape } from './miniResizeShape'
-import { resizeFromEdge, type Rect } from './windowGeometry'
+import { growRect, resizeFromEdge, visibleRect, type Rect } from './windowGeometry'
 
 const WAIT_MS = 500
 const COVER_WAIT_MS = 250
@@ -69,6 +69,32 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
     surface.setShape(rounded.length
       ? rounded.map(row => ({ ...row, x: row.x + x, y: row.y + y }))
       : [{ x, y, width: rect.width, height: rect.height }])
+  }
+  const openCoveredBacking = (visible: Rect, target: Rect, radius: number): Rect | undefined => {
+    // Win32 can use either origin with the same region while it applies new
+    // bounds. Keep that region inside the covered card at both positions.
+    const interior = growRect(visible, -Math.ceil(radius) - 1)
+    const stepX = Math.floor(interior.width / 2) - 2
+    const stepY = Math.floor(interior.height / 2) - 2
+    if (stepX < 1 || stepY < 1) return surface.setBounds(target)
+    const count = Math.ceil(Math.max(Math.abs(visible.x - target.x) / stepX, Math.abs(visible.y - target.y) / stepY, 1))
+    let previous = visible
+    for (let step = 1; step <= count; step++) {
+      const towards = (start: number, end: number): number => start + Math.round((end - start) * step / count)
+      const x = towards(visible.x, target.x), y = towards(visible.y, target.y)
+      const upcoming = {
+        x, y,
+        width: towards(visible.x + visible.width, target.x + target.width) - x,
+        height: towards(visible.y + visible.height, target.y + target.height) - y,
+      }
+      const safe = visibleRect(relative(interior, previous), relative(interior, upcoming))
+      if (safe.width < 1 || safe.height < 1) return
+      surface.setShape([safe])
+      const actual = surface.setBounds(upcoming)
+      if (!actual) return
+      previous = actual
+    }
+    return previous
   }
   const dropCover = (current: Gesture): void => {
     current.coverAttempt?.abort()
@@ -226,7 +252,9 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
         return
       }
       if (!current.backing) {
-        const actual = surface.setBounds(current.envelope)
+        const actual = current.cover
+          ? openCoveredBacking(current.start, current.envelope, current.radius)
+          : surface.setBounds(current.envelope)
         if (!actual || !coversRoundedEnvelope(actual, current.envelope)) { compact(current, true); return }
         current.backing = actual
         setShape(current.start, actual, current.radius)
