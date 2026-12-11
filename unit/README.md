@@ -282,6 +282,7 @@ Admin Panel MCP 新增 `unit_status`、`unit_releases`、`unit_operations`、`un
 
 `installDir` 可选：安装与更新（本地 CLI 和远程任务都算）把包复制到哪里，相对 `unit.json` 所在目录解析，缺省是 `unit.json` 旁边的 `plugins/`（和以前一样）；保存回 `unit.json` 时写成绝对路径。
 它不能和 `<dataDir>/plugins`（各插件的数据目录，访客引擎的账号文件夹也在里面）、`<dataDir>/accounts`（访客存储）以及 Unit 自己管的 `<dataDir>/releases`、`<dataDir>/release-uploads` 重叠，里外都不行、经软链也不行（插件自己那层目录是软链指过去的也拒绝）；配错了 Unit 拒绝启动，CLI 安装 / 更新直接报错。
+开了脚本隔离（配了 `visitorEngine.deviceCredential`）时，脚本用户要读包里的脚本，所以复制出来的副本做完后对其他人只读（目录 o+rx、文件 o+r、原本可执行的 o+x，去掉组和其他人的写权限与 setuid / setgid），复制、验证、装依赖期间副本目录一直是 0700；插件自己那层目录和缺省的 `plugins/` 给其他人穿过（o+x，不能列出；以前的版本建成 0700 的，下次安装 / 更新时补上）。原地引用的包不改；以前的版本装好的副本，要等这个插件下次更新才换成新口径。配置的 `installDir` 本身和它的上级归部署方，要让其他人穿过。没开脚本隔离时照旧：插件目录 0700、副本保留源的权限。
 `maxUploadMB` 可选：上传发行包 ZIP 的大小上限，1–1024 的整数，缺省 50；格式不对时 Unit 拒绝启动。
 
 ```json
@@ -292,7 +293,13 @@ Admin Panel MCP 新增 `unit_status`、`unit_releases`、`unit_operations`、`un
 `unit.json`, defaults to `plugins/` next to it as before, and is saved back as an absolute path. It must not overlap `<dataDir>/plugins` (every
 plugin's data folder, the visitor engine's account folders included), `<dataDir>/accounts` (visitor storage) or the Unit's own `<dataDir>/releases`
 and `<dataDir>/release-uploads`, in either direction or through a link (a plugin folder that links there is refused too): the Unit refuses to
-start and CLI install / update fail. `maxUploadMB` (optional, a whole number from 1 to 1024, default 50) caps an
+start and CLI install / update fail. With script isolation (`visitorEngine.deviceCredential`) the script user reads the
+package's scripts, so each copy is made read-only to others once it is complete (folders o+rx, files o+r, executables o+x; group and
+others lose write, setuid / setgid dropped) and stays 0700 while it is copied, verified and given its dependencies; others may pass
+through (o+x, no listing) each plugin's own folder and the default `plugins/`, fixing ones an older version left 0700 on the next
+install or update. Referenced packages are left alone, and copies an older version made keep their modes until the plugin is updated.
+A configured `installDir` and its parents belong to the deployment and must let others pass. Without script isolation nothing changes:
+plugin folders stay 0700 and copies keep their source modes. `maxUploadMB` (optional, a whole number from 1 to 1024, default 50) caps an
 uploaded release ZIP; an invalid value stops the Unit from starting.
 
 默认关闭。重启 Unit 后生效；该配置不下发浏览器。Unit 自己接管 `/api/admin/unit/*`，使用活动账户提供者重新验证原 Bearer、当前 ADMIN 账户与令牌权限，拒绝普通用户/伪造身份，并在提交与实际执行前再次验证。服务端校验不依赖模型传入的角色。
