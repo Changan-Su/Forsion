@@ -77,13 +77,15 @@ try {
   [PluginWin11Switcher]::keybd_event(0x09, 0x0F, 2, [UIntPtr]::Zero)
   Start-Sleep -Milliseconds 650
   Save-Screen $Shot
-  foreach ($class in 'XamlExplorerHostIslandWindow', 'MultitaskingViewFrame') {
-    $candidate = [PluginWin11Switcher]::FindWindowW($class, 'Task Switching')
+  $foreground = [PluginWin11Switcher]::GetForegroundWindow()
+  foreach ($class in 'XamlExplorerHostIslandWindow', 'MultitaskingViewFrame', 'MultitaskingViewFrameWindow', 'TaskSwitcherWnd') {
+    $candidate = [PluginWin11Switcher]::FindWindowW($class, $null)
     if ($candidate -ne [IntPtr]::Zero -and [PluginWin11Switcher]::IsWindowVisible($candidate)) {
       $shell = $candidate
       break
     }
   }
+  if ($shell -eq [IntPtr]::Zero -and $foreground -ne $owner) { $shell = $foreground }
   if ($shell -ne [IntPtr]::Zero) { $names = @(Read-Names $shell | Sort-Object -Unique) }
 } finally {
   [PluginWin11Switcher]::keybd_event(0x1b, 0x01, 0, [UIntPtr]::Zero)
