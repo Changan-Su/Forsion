@@ -96,9 +96,12 @@ export function PlanRow({ plan, lists, arriving, onCopy, onClear, canClear, stat
   const all = plan.total > 0 && plan.done === plan.total
   const vars = { done: plan.done, total: plan.total, lists }
   const unit = plan.days ? '' : 'Lists'
-  // The figures in the sentence stand out; the sentence itself comes whole from the dictionary (word order differs).
-  const emph = (key: string): React.ReactNode[] => t(key, { done: '\u0001', total: '\u0002', lists: '\u0003' }).split(/([\u0001-\u0003])/).map((part, i) =>
-    part === '\u0001' ? <b key={i}>{plan.done}</b> : part === '\u0002' ? <b key={i}>{plan.total}</b> : part === '\u0003' ? <b key={i}>{lists}</b> : part)
+  // The progress ("2/27", "2 of 27") stands out; the sentence comes whole from the dictionary (word order differs).
+  const emph = (key: string): React.ReactNode => {
+    const text = t(key, { done: '\u0001', total: '\u0002', lists }), a = text.indexOf('\u0001'), b = text.indexOf('\u0002')
+    if (a < 0 || b < a) return t(key, vars)
+    return <>{text.slice(0, a)}<b>{`${plan.done}${text.slice(a + 1, b)}${plan.total}`}</b>{text.slice(b + 1)}</>
+  }
   return <>
     <div className="iui-plan-row">
       {/* Not a live region: while the plan arrives it would read out every day; PlanReady says it once when it is complete. */}

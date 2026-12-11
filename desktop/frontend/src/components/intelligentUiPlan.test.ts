@@ -52,7 +52,7 @@ describe('Intelligent UI plan layout (#1097 design C)', () => {
   it('draws one plan row, the focus list open, the other lists as one row each', () => {
     const html = render(week(), ticked(week(), [['day1', 'd10'], ['day1', 'd11']]))
     expect(html.match(/iui-plan-row/g)).toHaveLength(1)
-    expect(html).toContain('已完成 <b>2</b>/<b>27</b> · <b>7</b> 天')
+    expect(html).toContain('已完成 <b>2/27</b> · 7 天')
     // One copy / clear pair for the whole plan, one progress bar.
     expect(html.match(/<progress/g)).toHaveLength(1)
     expect(html.match(/aria-label="复制清单"/g)).toBeNull()
@@ -68,7 +68,7 @@ describe('Intelligent UI plan layout (#1097 design C)', () => {
   it('counts lists, not days, when the lists are not days', () => {
     const phases = validateUIDocument({ ...week(3), id: 'phases', blocks: week(3).blocks.map(b => b.kind === 'checklist' ? { ...b, title: `Phase ${b.id}` } : b) })
     expect(planOf(listsOf(phases, emptyUIState()))?.days).toBe(false)
-    expect(render(phases)).toContain('已完成 <b>0</b>/<b>12</b> · <b>3</b> 组')
+    expect(render(phases)).toContain('已完成 <b>0/12</b> · 3 组')
     expect(planOf(listsOf(week(3), emptyUIState()))?.days).toBe(true)
   })
   it('opens a row in place from its stored display state', () => {

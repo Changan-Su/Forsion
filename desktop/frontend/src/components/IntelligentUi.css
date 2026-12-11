@@ -233,9 +233,9 @@
 .iui-plan-tools { display: flex; gap: 2px; }
 .intelligent-ui .iui-plan-tools button { width: 26px; height: 26px; min-height: 0; padding: 0; border: 0; border-radius: var(--radius-sm); color: var(--text-muted); }
 .intelligent-ui .iui-plan-tools button:hover:not(:disabled) { background: var(--bg-hover); color: var(--text); }
-.iui-block.iui-block-plan + .iui-block[data-plan] { margin-top: 12px; }
+.iui-block.iui-block-plan + .iui-block[data-plan] { margin-top: 22px; }
 .iui-block.iui-block[data-plan="row"] + .iui-block[data-plan="row"] { margin-top: 0; }
-.iui-block.iui-block[data-plan="focus"] + .iui-block[data-plan="row"] { margin-top: 14px; }
+.iui-block.iui-block[data-plan="focus"] + .iui-block[data-plan="row"] { margin-top: 18px; }
 .iui-block.iui-block[data-plan="row"] + .iui-block[data-plan="focus"] { margin-top: 16px; }
 .iui-block[data-plan="row"] { border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent); }
 .iui-block:not([data-plan="row"]) + .iui-block[data-plan="row"] { border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); }

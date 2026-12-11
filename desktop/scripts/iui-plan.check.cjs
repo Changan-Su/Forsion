@@ -95,7 +95,6 @@ async function main() {
     check('a row opens in place', (await row.getAttribute('aria-expanded')) === 'true' && openH > 60, `height ${Math.round(openH)}`)
     await row.click(); await win.waitForTimeout(450)
     check('and closes again', (await row.getAttribute('aria-expanded')) === 'false' && (await win.locator(`${OLD} [data-block-id="day3"] .iui-list-body`).evaluate(el => el.getBoundingClientRect().height)) < 2)
-    await row.click(); await win.waitForTimeout(300) // left open: display state only
 
     // —— Step 2: the follow-up ——
     stub.state.messages = [...BASE, user('u-r1', T1.prompt, t0 + 120000), model('a-r1', 'call2', T1.content, D1, t0 + 149000)]
@@ -143,6 +142,9 @@ async function main() {
     await verify('live')
     await scrollTo(`${OLD} .iui-carry-status`, 150)
     await shot('C-4')
+    // The lower half of the mockup's C-4: the receipt under the message and the answer card's "continues" lines.
+    await scrollTo('.t2-iui-carry', 330, true)
+    await shot('C-4b')
 
     // —— Reopen: the same from the messages endpoint; an engine without receipts says nothing ——
     stub.state.uiStateSeen = [{ user_message_id: 'u-r1', cards: [{ callId: 'call1', documentId: D0.id, title: D0.title, lists: 7, done: 2, total: 27, doneLabels: carried ? carried.checklists.flatMap(c => c.items).filter(i => i.done).map(i => i.label) : [] }] }]
@@ -173,6 +175,8 @@ async function main() {
     await shot('C-2n')
     await scrollTo(`${OLD} .iui-carry-status`, 150)
     await shot('C-4n')
+    await scrollTo('.t2-iui-carry', 260, true)
+    await shot('C-4bn')
   } finally {
     await app.close().catch(() => {}); await stub.close(); fs.rmSync(home, { recursive: true, force: true })
   }
