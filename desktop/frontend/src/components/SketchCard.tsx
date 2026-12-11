@@ -148,6 +148,8 @@ const SketchFrame: React.FC<SketchFrameProps & { rev: number; onReload: () => vo
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // 「重新加载」前同步落盘:新实例在渲染期就读存值(mountState),早于旧实例卸载时那次 flush —— 不先存,200ms 内的改动会被旧值盖回(评审 12-11)
+  const flushRef = useRef<(() => void) | null>(null)
   useEffect(() => {
     let pending: string | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -156,6 +158,7 @@ const SketchFrame: React.FC<SketchFrameProps & { rev: number; onReload: () => vo
       pending = undefined
       timer = undefined
     }
+    flushRef.current = flush
     const onMsg = (e: MessageEvent): void => {
       if (!frameRef.current || e.source !== frameRef.current.contentWindow) return
       const d: any = e.data
@@ -241,7 +244,7 @@ const SketchFrame: React.FC<SketchFrameProps & { rev: number; onReload: () => vo
       {failed && (
         <>
           <div className="sketch-card-note" role="status" data-sketch-error="">{t('sketch.loadError')}</div>
-          <button type="button" className="sketch-card-toggle" data-sketch-reload="" onClick={onReload}>{t('sketch.reload')}</button>
+          <button type="button" className="sketch-card-toggle" data-sketch-reload="" onClick={() => { flushRef.current?.(); onReload() }}>{t('sketch.reload')}</button>
         </>
       )}
     </div>

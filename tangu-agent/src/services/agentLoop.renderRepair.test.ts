@@ -6,9 +6,11 @@
  *   ④ 没报回执能力 → 不登记、不等;报了能力但客户端一直不回 → 有界地等,不回灌。
  *   ⑤ 与「文档 JSON 写成正文」那道纠正共用一次预算(两个方向各一条)。
  *   ⑥ 迟到的回执(done 之后)被登记表拒,不会再起模型调用。
+ *   ⑦ 等回执的那几秒里用户按停 → 走中止(aborted),不假 done;用户插话 → 先答插话,不以 done 收尾丢掉它(Codex 评审 12-11)。
  * 真内存 SQLite + 真 agentLoop + 脚本化 fake llm(套路同 agentLoop.lengthResume.test.ts);回执由 tool_result 订阅者扮客户端回报,
  * 用的是事件里的工具调用 id —— 顺带证明它就是工具执行时的 ctx.toolCallId。
- * 负对照:删掉 agentLoop 收尾边界里 takeRenderRepairNote 那段 → ① 红;去掉 `!uiDocumentRecovered` → ② ⑤ 红。
+ * 负对照:删掉 agentLoop 收尾边界里 takeRenderRepairNote 那段 → ① 红;去掉 `!uiDocumentRecovered` → ② ⑤ 红;
+ * 删掉等完之后的 abort 判定 / 补取插话 → ⑦ 两条各自红。
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -23,7 +25,7 @@ import { runMigration } from '../db/migrate.js';
 import { query } from '../core/db.js';
 import { createRun, getRun } from './runStore.js';
 import { subscribe } from './eventBus.js';
-import { enqueueRun } from './agentLoop.js';
+import { abortRun, enqueueRun, enqueueSteer } from './agentLoop.js';
 import { RENDER_RECEIPTS_CAP, RENDER_WAIT, resolveRenderReceipt } from './renderReceipts.js';
 
 const USER = 'u1';
@@ -89,8 +91,9 @@ const ERR = { phase: 'error', stage: 'runtime', message: "TypeError: Cannot read
 type Reply = Record<string, unknown> | null;
 let runSeq = 0;
 /** replies[i] = 第 i 张卡的 tool_result 一到就回的回执(null = 客户端不回)。 */
-async function runToEnd(replies: Reply[], caps: string[] = [RENDER_RECEIPTS_CAP]): Promise<{ runId: string; status: string; done: any; statuses: any[]; toolResults: any[]; lateOk: boolean | null; ms: number }> {
+async function runToEnd(replies: Reply[], caps: string[] = [RENDER_RECEIPTS_CAP], onRunId?: (runId: string) => void): Promise<{ runId: string; status: string; done: any; statuses: any[]; toolResults: any[]; lateOk: boolean | null; ms: number }> {
   const runId = `RR${++runSeq}`;
+  onRunId?.(runId);
   await createRun({
     id: runId, sessionId: 'S', userId: USER, appId: 'tangu', modelId: 'm1', assistantMessageId: `${runId}-a`,
     input: { message: 'draw a chart', userMessageId: `${runId}-u`, attachments: [], client: 'desktop/2.14.0', clientCapabilities: caps, agentConfig: { execMode: 'sandbox', cwd: home } },
@@ -215,4 +218,31 @@ describe('HTML card render receipts at the finish boundary', () => {
     expect(repairs(r.statuses)).toBe(1);
     expect(r.statuses.some((s) => s?.phase === 'ui_document_recovery')).toBe(false);
   });
+
+  it('a stop pressed while waiting for receipts ends the run as aborted, not done', async () => {
+    RENDER_WAIT.finishMs = 2500;
+    let id = '';
+    script = [card('A'), async (o: any) => { setTimeout(() => abortRun(id, { byUser: true }), 300); return say('Done.')(o); }];
+    const r = await runToEnd([null], undefined, (runId) => { id = runId; });
+    expect(r.status).toBe('aborted');
+    expect(streamCalls).toBe(2);
+  });
+
+  it('a follow-up sent while waiting for receipts is answered before the run finishes', async () => {
+    RENDER_WAIT.finishMs = 2500;
+    let id = '';
+    let steeredAt = 0;
+    let answeredAt = 0;
+    script = [
+      card('A'),
+      async (o: any) => { setTimeout(() => { steeredAt = Date.now(); enqueueSteer(id, { id: 'st1', content: 'Thanks, keep it short.' }); }, 300); return say('Done.')(o); },
+      async (o: any) => { answeredAt = Date.now(); return say('Sure, short it is.')(o); },
+      say('No new card needed.'), // 插话后的新一段没有卡 → 原有的视觉补催(sketch_delivery_nudge)再催一次,与本条无关
+    ];
+    const r = await runToEnd([null], undefined, (runId) => { id = runId; });
+    expect(r.status).toBe('done');
+    expect(streamCalls, 'card, text, answer to the follow-up (+ the pre-existing visual nudge)').toBe(4);
+    expect(seenMessages[2].some((m) => m.role === 'user' && String(m.content).includes('Thanks, keep it short.'))).toBe(true);
+    expect(answeredAt - steeredAt, 'the follow-up wakes the wait instead of queueing behind it').toBeLessThan(1000);
+  }, 20_000);
 });
