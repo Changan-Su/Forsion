@@ -745,8 +745,8 @@ export async function startStageEngine(
       const b = await body()
       const run = runs.get(seg(3))
       const inquiryId = seg(5)
-      // ui_ 开头的是界面动作回执(sendUiAck 借这条路),不是在答询问:不续播
-      if (run && !inquiryId.startsWith('ui_')) {
+      // ui_ 开头的是界面动作回执(sendUiAck 借这条路)、rr_ 开头的是 HTML 卡渲染回执(#1089),都不是在答询问:不续播
+      if (run && !inquiryId.startsWith('ui_') && !inquiryId.startsWith('rr_')) {
         if (run.status === 'held') resume(run, 'inquiry_result', { inquiryId, answer: b.answer })
         else if (run.status === 'running' && run.later.length && !run.early) run.early = { type: 'inquiry_result', payload: { inquiryId, answer: b.answer } }
       }

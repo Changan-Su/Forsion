@@ -8,9 +8,9 @@ describe('uiRendererCapabilities', () => {
     expect(uiRendererCapabilities('mobile')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2'])
     expect(sendsAppCardCatalog('mobile')).toBe(false)
   })
-  it('keeps desktop and web exactly as before', () => {
-    expect(uiRendererCapabilities('desktop')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-libs.v1', 'widget.v1'])
-    expect(uiRendererCapabilities('web')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-libs.v1'])
+  it('keeps desktop and web as before, plus HTML card render receipts (#1089)', () => {
+    expect(uiRendererCapabilities('desktop')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-libs.v1', 'intelligent-ui-receipts.v1', 'widget.v1'])
+    expect(uiRendererCapabilities('web')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-libs.v1', 'intelligent-ui-receipts.v1'])
     expect(sendsAppCardCatalog('desktop')).toBe(true)
     expect(sendsAppCardCatalog('web')).toBe(true)
   })

@@ -15,6 +15,7 @@ import { hasMarketplaceCards, MARKETPLACE_CARDS_CAPABILITY, MARKETPLACE_RECOMMEN
 import { normalizeUIAppCards } from '../shared/intelligentCards.js';
 import { normalizeUIStateSnapshots, uiStateContext } from '../contracts/intelligentUiSnapshot.js';
 import { computedUiEnabledFor, intelligentUiEnabledFor, intelligentUiSection, intelligentUiV2Section, looksLikeLeakedUiDocument, UI_DOCUMENT_LEAK_CHECK } from '../tools/builtin/intelligentUi.js';
+import { awaitRenderReceipts, closeRenderReceipts, takeRenderRepairNote } from './renderReceipts.js';
 import { withTaskProjectQueue } from './taskProjectQueue.js';
 import { HUMAN_GUIDANCE, readHuman, renderHumanContext } from '../agents/humanStore.js';
 import { humanProjectScope } from './humanContext.js';
@@ -566,7 +567,7 @@ function startRunInAccount(runId: string): void {
     if (settledSessionId) amadeusWorkLifecycle()?.turnEnded(settledSessionId);
     releaseRunCompaction(runId);
     if (!exiting) void deps().mcp?.reloadConfig?.().catch(e => console.warn('[mcp] settings reload failed:', e?.message));
-    clearRunRemoteTaint(runId); unregisterRun(runId); abortReasons.delete(runId); interruptReasons.delete(runId);
+    clearRunRemoteTaint(runId); closeRenderReceipts(runId, ac.signal.aborted); unregisterRun(runId); abortReasons.delete(runId); interruptReasons.delete(runId);
     // 父子会话:子会话这一轮的结果送回主会话 / 主会话收它名下积着的回报(终态已落库、队列已推进)。
     if (!exiting) void onChildRunSettled(runId).catch((e) => console.error('[agent-core] child session report failed:', e?.message || e));
     // 长命令不挡插话:这一轮没取走的被移交命令结局(它收尾时命令还在跑 / 它不是能取的那类轮)→ 会话空了就起一轮交回
@@ -4236,7 +4237,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     let auditNudged = false; // 完成度审计只审一次:第二次收尾放行,避免「审计→敷衍收尾→再审计」死循环
     let planNudged = false; // 计划提交只催一次(理由同上;plan 模式也用于问答,催两次就成了逼它编计划)
     let sketchNudged = false; // 本轮已命中强视觉信号却没画:收尾前只补催一次,二次仍拒绝则放行
-    let uiDocumentRecovered = false; // 文档 JSON 写成了正文、没调用 intelligent_ui:只纠正一次,第二次原样放行
+    let uiDocumentRecovered = false; // 文档 JSON 写成了正文、没调用 intelligent_ui:只纠正一次,第二次原样放行。也是 HTML 卡渲染修复的那一次(#1089:两道共用一次)
     let actionNudged = false; // 零工具调用却在承诺 / 声称动作:收尾前只催一次(services/actionDeliveryCheck.ts)
     let creationNudged = false; // 装载了 forsion-creations、回复里没作品卡:收尾前只催一次(services/creationCardCheck.ts)
     // 刚催过作品卡、紧接着那一发还没回来:这一发是「试探」—— 不直播(token / 思考都不发,也不算屏上看过的半截),
@@ -5022,6 +5023,19 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           if (lastIter) iteration -= 1; // accepted input must be answered even at the final boundary
           continue;
         }
+        // HTML 卡渲染回执(#1089):收尾前有界地等还没回报的卡(≤3s,见 renderReceipts),有画坏的就回灌一次修复提示(不落库不上屏)。
+        // 与上面文档写成正文的纠正共用一次预算;下一轮要能再画一张,所以同样不能是收尾轮。迟到的回执登记表直接拒,起不了调用。
+        if (!uiDocumentRecovered && !lastIter && iteration < maxIterations - 2 && !(consumed && consumed.ok === false)) {
+          await awaitRenderReceipts(runId, ac.signal);
+          const renderRepair = ac.signal.aborted ? null : takeRenderRepairNote(runId);
+          if (renderRepair) {
+            uiDocumentRecovered = true;
+            pushTurn();
+            workingMessages.push({ role: 'user', content: renderRepair } as ChatMessage);
+            void publish(runId, 'status', { phase: 'ui_render_repair', iteration });
+            continue;
+          }
+        }
         // 被移交进后台的命令在这一轮收尾前就结束了:结局进这一轮(不等还在跑的 —— 那些等它结束再起一轮交回,见 steerHandoff.ts)
         if (!lastIter && handoffAllowed() && hasHandoffUpdates(sessionId)) {
           const { rows, taken } = takeBgRows(false);
@@ -5384,6 +5398,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         await publish(runId, 'status', { phase: 'tool_failure_loop', iteration, failures: MAX_REPEATED_TOOL_FAILURES });
       }
     }
+    closeRenderReceipts(runId); // 主循环结束 = 不会再起模型调用:done 发出之前就让迟到的渲染回执拿 410
 
     await settleAmadeusWork(true);
     const finalOrigin = safetyStopped ? SAFETY_STOP_ORIGIN : undefined;
@@ -5566,6 +5581,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     steerListeners.delete(runId);
     steerClosed.delete(runId);
     clearRunRemoteTaint(runId); // 远端 steer 染的色随 run 收尾(表长 = 在飞 run 数)
+    closeRenderReceipts(runId, ac.signal.aborted); // 失败 / 中止路径(正常收尾在主循环后已关过,这里是空操作)
     takeRunThinking(runId); // 末轮才改的思考档没被取走 → 丢弃(会话存值已写,下一个 run 照样生效)
     runSession.delete(runId);
     advanceQueue(sessionId); // 推进同会话队列：起下一个排队 run（正常完成/失败/中止都经此）

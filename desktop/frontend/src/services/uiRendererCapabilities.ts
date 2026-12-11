@@ -6,6 +6,8 @@
  *   报了 v1 也意味着本端会随续问带卡片状态 ui_state(#1086 03a),引擎只在报了 v1 时收。
  * - 随包可视化库 intelligent-ui-libs.v1:只给 HTML 卡用;手机 App 不跑模型 HTML(Capacitor 原生桥对子 iframe 可见,
  *   见 SketchCard 的 isCapacitorNative 与引擎 sketch.ts 头注),不报。HTML 卡本身由引擎按 client 标签(desktop|web)放行。
+ * - HTML 卡渲染回执 intelligent-ui-receipts.v1(#1089):与随包库同一道边界 —— 只有跑 HTML 卡的端(桌面 / 网页)才回报卡画没画成
+ *   (SketchCard → components/sketchReceipts → POST /inquiries/rr_<callId>)。报了它,引擎才登记回执、在收尾前有界地等一下。
  * - 小组件 widget.v1:只在桌面(网页端的引擎在云端、没有 agents/ 文件夹,手机不画卡片区 / 仪表盘 / 主页里的小组件)。
  * - 应用卡目录 ui_cards:手机先不送 —— 数据读取与导航要按卡片分别验收(#1085「不直接全量放开」),
  *   不送目录引擎就不给 list_intelligent_cards、提示里也不教 app-card。
@@ -14,12 +16,13 @@ import type { ClientPlatform } from './platform'
 
 export const NATIVE_UI_CAPABILITIES = ['intelligent-ui.v1', 'intelligent-ui.v2'] as const
 export const IUI_LIBS_CAPABILITY = 'intelligent-ui-libs.v1'
+export const IUI_RECEIPTS_CAPABILITY = 'intelligent-ui-receipts.v1'
 export const WIDGET_CAPABILITY = 'widget.v1'
 
 export function uiRendererCapabilities(platform: ClientPlatform): string[] {
   return [
     ...NATIVE_UI_CAPABILITIES,
-    ...(platform !== 'mobile' ? [IUI_LIBS_CAPABILITY] : []),
+    ...(platform !== 'mobile' ? [IUI_LIBS_CAPABILITY, IUI_RECEIPTS_CAPABILITY] : []),
     ...(platform === 'desktop' ? [WIDGET_CAPABILITY] : []),
   ]
 }

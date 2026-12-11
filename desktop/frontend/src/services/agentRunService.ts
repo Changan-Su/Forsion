@@ -358,6 +358,29 @@ export async function sendUiAck(
 }
 
 /**
+ * HTML 卡的渲染回执(#1089):这张卡在本窗口里画没画成。同样借 `/inquiries/` 这条路(引擎按 `rr_` 前缀分流)。
+ * 网络异常 / 5xx 重试一次;4xx(含 410:run 已收尾、这张卡已有终态)是终局。永不抛 —— 回执是附加能力,发丢了引擎按「未确认」收尾。
+ */
+export async function sendRenderReceipt(
+  t: EngineTarget,
+  runId: string,
+  callId: string,
+  body: { phase: string; stage?: string; message?: string; count?: number; rev?: number; beforeAccept?: boolean; blank?: boolean },
+): Promise<string> {
+  const path = `/agent/runs/${encodeURIComponent(runId)}/inquiries/${encodeURIComponent(`rr_${callId}`)}`
+  let outcome = 'network'
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const r = await engineRequest(t, path, { method: 'POST', body: JSON.stringify(body) })
+      outcome = String(r.status)
+      if (r.ok || (r.status >= 400 && r.status < 500)) return outcome
+    } catch { outcome = 'network' }
+    if (attempt === 0) await delay(400)
+  }
+  return outcome
+}
+
+/**
  * 客户端动作(`client_cmd`)的 claim / result 电文(契约 tangu-agent/docs/phone-control.md §3.2)。目前只有桌面的插件沙箱
  * 在 JS 里回执(services/pluginSandboxSurface.ts);手机那边由原生自己发。网络异常 / 5xx 重试一次,4xx(含 410)是终局。
  * 返回响应体(2xx)或 null(其余一切)。
