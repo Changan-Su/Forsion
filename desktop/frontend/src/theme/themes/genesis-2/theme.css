@@ -93,8 +93,10 @@
   }
 }
 
-/* 1 chrome + 2 pane:ribbon 与侧栏组同一层染色(连成一片,与 Claude 的侧栏一致);只染色,不 blur。 */
-:root[data-theme='genesis-2'][data-platform='mac']:not([data-glass='off']) :is(.rb, .dockview-theme-lcl .dv-groupview:has(.wb-tab--icon)) {
+/* 1 chrome + 2 pane:ribbon 与侧栏组同一层染色(连成一片,与 Claude 的侧栏一致);只染色,不 blur。
+ * 「外壳随内容取色」开着时不刷这几块:取色层(spaceAmbient.css 的 .shell::before / ::after)要透上来,
+ * 否则这里的特异性更高,把取色整片盖成侧栏灰(12-11 用户:「问题在于你不取色」)。.shell 仍按上面置透明,原生玻璃垫在取色层底下。 */
+:root[data-theme='genesis-2'][data-platform='mac']:not([data-glass='off']):not([data-ambient='on']) :is(.rb, .dockview-theme-lcl .dv-groupview:has(.wb-tab--icon)) {
   background: var(--g2-pane);
 }
 /* 侧栏里自己铺了侧栏色的视图置透明,否则在半透的组上叠出一块实色补丁(同 Glass)。 */
