@@ -9,6 +9,7 @@ const suites = {
     'src/mcp/redirects.test.ts', 'src/mcp/manager.test.ts',
     'src/tools/registryCancellation.test.ts', 'src/tools/registrySandbox.test.ts',
     'src/tools/registryArgs.test.ts', 'test/taskOutcomes.test.ts',
+    'test/liveHarnessUtf8Stream.test.mjs',
   ],
   desktop: [
     'electron/remotesync/uploadConsistency.test.ts', 'frontend/src/services/cloudHttpBody.test.ts',
