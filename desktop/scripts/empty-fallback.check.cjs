@@ -28,7 +28,8 @@ const REPO = path.resolve(DESKTOP, '..')
 const SCAN_ROOT = path.join(DESKTOP, 'frontend/src/services')
 const LEDGER = path.join(__dirname, 'empty-fallback-ledger.json')
 const SKIP_FILE = /\.(test|spec)\.tsx?$|\.d\.ts$/
-const EXEMPT = /\/\/\s*empty-fallback-ok:\s*\S/
+const EXEMPT_AT = /\/\/\s*empty-fallback-ok:\s*\S/
+const PRINTER = ts.createPrinter({ removeComments: true })
 const RULE = '远端返回的不是数组时要抛错让界面显示错误 / 重试,不要换成 [] 显示「暂无」(参照 services/marketAddons.ts);' +
   '字段本来就可选的,在同一行或上一行写 `// empty-fallback-ok: <理由>`;实在要留进 scripts/empty-fallback-ledger.json 写理由'
 
@@ -57,19 +58,27 @@ const rootOf = (n) => {
   return n
 }
 const isThenCallback = (fn) => {
-  const call = fn.parent
-  return !!call && ts.isCallExpression(call) && call.arguments[0] === fn &&
+  let a = fn
+  while (a.parent && ts.isParenthesizedExpression(a.parent)) a = a.parent
+  const call = a.parent
+  return !!call && ts.isCallExpression(call) && call.arguments[0] === a &&
     ts.isPropertyAccessExpression(call.expression) && call.expression.name.text === 'then'
 }
-// 这个函数里哪些名字装的是远端结果
+// 绑定里的名字:r、{ items }、[a, { b }]
+const bindNames = (name, set = new Set()) => {
+  if (ts.isIdentifier(name)) set.add(name.text)
+  else if (ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name)) for (const el of name.elements) if (ts.isBindingElement(el)) bindNames(el.name, set)
+  return set
+}
+// 这个函数里哪些名字装的是远端结果(按函数算,不分块作用域)
 const remoteNamesCache = new WeakMap()
 function remoteNames(fn) {
   if (remoteNamesCache.has(fn)) return remoteNamesCache.get(fn)
   const names = new Set()
-  if (isThenCallback(fn) && fn.parameters[0] && ts.isIdentifier(fn.parameters[0].name)) names.add(fn.parameters[0].name.text)
+  if (isThenCallback(fn) && fn.parameters[0]) bindNames(fn.parameters[0].name, names)
   const visit = (n) => {
     if (n !== fn && isFn(n)) return // 内层函数自己管
-    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer && isAwaitCall(n.initializer)) names.add(n.name.text)
+    if (ts.isVariableDeclaration(n) && n.initializer && isAwaitCall(n.initializer)) bindNames(n.name, names)
     if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(n.left) && isAwaitCall(n.right)) names.add(n.left.text)
     ts.forEachChild(n, visit)
   }
@@ -85,7 +94,7 @@ function isRemote(expr) {
   for (let p = expr.parent; p; p = p.parent) {
     if (!isFn(p)) continue
     // 名字在这一层被参数遮住了(且不是 then 回调的那个参数)→ 不是远端结果
-    const shadow = p.parameters.some((q) => ts.isIdentifier(q.name) && q.name.text === root.text)
+    const shadow = p.parameters.some((q) => bindNames(q.name).has(root.text))
     if (remoteNames(p).has(root.text)) return true
     if (shadow) return false
   }
@@ -93,7 +102,11 @@ function isRemote(expr) {
 }
 function enclosingName(n) {
   for (let p = n.parent; p; p = p.parent) {
-    if ((ts.isFunctionDeclaration(p) || ts.isMethodDeclaration(p) || ts.isClassDeclaration(p)) && p.name) return p.name.getText()
+    if ((ts.isMethodDeclaration(p) || ts.isGetAccessorDeclaration(p)) && p.name) {
+      const owner = ts.isClassLike(p.parent) && p.parent.name ? p.parent.name.text + '.' : ''
+      return owner + p.name.getText()
+    }
+    if ((ts.isFunctionDeclaration(p) || ts.isClassDeclaration(p)) && p.name) return p.name.getText()
     if (ts.isVariableDeclaration(p) && ts.isIdentifier(p.name) && p.initializer && (isFn(unwrap(p.initializer)) || ts.isCallExpression(unwrap(p.initializer)))) {
       // 顶层 const foo = (...) => … 才算名字;函数体里的局部变量继续往外找
       let q = p.parent
@@ -114,16 +127,32 @@ function scan(src, file = 'x.ts') {
   const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, file.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS)
   const lines = src.split('\n')
   const out = []
+  // 豁免必须是真注释:字符串 / 模板 / 正则 / JSX 文字里出现同样的字不算
+  const literal = []
+  const collectLiterals = (n) => {
+    if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n) || ts.isTemplateExpression(n) || ts.isRegularExpressionLiteral(n) || ts.isJsxText(n)) literal.push([n.getStart(sf), n.getEnd()])
+    ts.forEachChild(n, collectLiterals)
+  }
+  collectLiterals(sf)
+  const exemptOn = (i) => {
+    const m = EXEMPT_AT.exec(lines[i] || '')
+    if (!m) return null
+    const pos = sf.getPositionOfLineAndCharacter(i, m.index)
+    return literal.some(([a, b]) => pos >= a && pos < b) ? null : m
+  }
   const exempt = (node) => {
     const l = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line
     const e = sf.getLineAndCharacterOfPosition(node.getEnd()).line
-    for (let i = l; i <= e; i++) if (EXEMPT.test(lines[i] || '')) return true
+    // 只认这一处的首行 / 末行;跨行表达式中间那行的注释是给里面别的东西写的
+    if (exemptOn(l) || exemptOn(e)) return true
     // 上一行只认「整行就是这条注释」,免得上一处的行尾豁免顺带豁免了下一行
-    return l > 0 && /^\s*\/\/\s*empty-fallback-ok:\s*\S/.test(lines[l - 1] || '')
+    const prev = l > 0 ? exemptOn(l - 1) : null
+    return !!prev && !lines[l - 1].slice(0, prev.index).trim()
   }
   const hit = (node) => {
     if (exempt(node)) return
-    const text = node.getText(sf).replace(/\s+/g, ' ').trim()
+    // 用打印器重排一遍再压空白:只改空格 / 换行不会变成「新的一处」
+    const text = PRINTER.printNode(ts.EmitHint.Expression, node, sf).replace(/\s+/g, ' ').trim()
     out.push({ site: `${enclosingName(node)} | ${text.length > 160 ? text.slice(0, 157) + '…' : text}`, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1 })
   }
   const visit = (n) => {
@@ -166,7 +195,7 @@ const multisetDiff = (now, was) => {
   for (const s of now) { const i = left.indexOf(s); if (i >= 0) left.splice(i, 1); else extra.push(s) }
   return { extra, gone: left }
 }
-const badWhy = (w) => !w || !String(w).trim() || /^TODO\b/.test(String(w).trim())
+const badWhy = (w) => typeof w !== 'string' || !w.trim() || /^TODO\b/.test(w.trim())
 
 /** 拿扫描结果对台账:{ fails, notes } */
 function compare(sites, ledger) {

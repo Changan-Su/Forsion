@@ -97,7 +97,7 @@
   ],
   "desktop/frontend/src/services/engine/hostFs.ts": [
     {
-      "site": "unitHostFs | ((await r.json()) as { entries?: Awaited<ReturnType<HostFs['listDir']>> }).entries || []",
+      "site": "unitHostFs | ((await r.json()) as { entries?: Awaited<ReturnType<HostFs['listDir']>>; }).entries || []",
       "why": "待修:宿主目录列表 entries 不是列表时应抛错让界面显示错误 / 重试,而不是显示「暂无」"
     }
   ],

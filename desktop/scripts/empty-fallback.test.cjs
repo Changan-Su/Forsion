@@ -15,6 +15,10 @@ test('a remote list defaulted to [] outside the ledger fails', () => {
     "export async function listThings() { const j = await getJson('/x'); return j.items ?? [] }",
     "export async function listThings() { return ((await fetchIt()) as { items?: string[] }).items || [] }",
     "export async function listThings() { const j = await getJson('/x'); return !Array.isArray(j) ? [] : j }",
+    // 解构 / 多包一层括号的写法也要抓到
+    "export const listThings = (t) => request(t, '/things').then(({ items }) => items ?? [])",
+    "export const listThings = (t) => request(t, '/things').then(((r) => r.items ?? []))",
+    "export async function listThings() { const { items } = await getJson('/x'); return items ?? [] }",
   ]
   for (const src of srcs) {
     const { fails } = compare(sitesOf(src), {})
@@ -65,6 +69,14 @@ test('an explicit exemption comment with a reason passes; without a reason it do
     "export const f = (t) => request(t, '/x').then((r) => r.tags ?? []) // empty-fallback-ok: optional",
     "export const g = (t) => request(t, '/y').then((r) => r.items ?? [])",
   ].join('\n')), ['g | r.items ?? []'])
+  // 字符串里的同样字样不是注释
+  assert.equal(sites("export const f = (t) => request(t, '/x').then((r) => r.tags ?? []); const note = '// empty-fallback-ok: nope'").length, 1)
+  // 跨行表达式中间那行给里面写的豁免,不顶外层那一处
+  assert.deepEqual(sites([
+    "export const f = (t) => request(t, '/x').then((r) => Array.isArray(r.items)",
+    '  ? r.items.map((x) => x.tags ?? []) // empty-fallback-ok: per-item optional',
+    '  : [])',
+  ].join('\n')).length, 1)
 })
 
 test('ordinary defaults on inputs and local values are not flagged', () => {
@@ -82,6 +94,19 @@ test('ordinary defaults on inputs and local values are not flagged', () => {
 test('sites carry no line numbers, so unrelated edits do not churn the ledger', () => {
   const body = "export const listThings = (t) => request(t, '/things').then((r) => r.items || [])"
   assert.deepEqual(sites(body), sites('\n\n// a comment\nimport x from "y"\n' + body))
+  // 只改空格也不算新的一处
+  assert.deepEqual(sites(body), sites(body.replace('r.items || []', 'r.items||[]')))
+})
+
+test('methods are keyed with their class, so moving a site between same-named methods is a new site', () => {
+  const src = (cls) => `export class ${cls} { async load() { const r = await getJson('/x'); return r.items ?? [] } }`
+  assert.deepEqual(sites(src('A')), ['A.load | r.items ?? []'])
+  assert.equal(compare(sitesOf(src('B')), { [F]: [{ site: 'A.load | r.items ?? []', why: '待修' }] }).fails.length, 1)
+})
+
+test('a non-string reason fails', () => {
+  const src = "export const listThings = (t) => request(t, '/things').then((r) => r.items || [])"
+  assert.equal(compare(sitesOf(src), { [F]: [{ site: 'listThings | r.items || []', why: {} }] }).fails.length, 1)
 })
 
 test('the real services/ tree matches the committed ledger', () => {
