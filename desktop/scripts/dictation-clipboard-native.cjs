@@ -367,6 +367,24 @@ async function main() {
       assert.equal(data.after.text, '')
       assert.equal(data.after.type, 0)
     })
+
+    await runCase('an ordinarily cleared clipboard lock allows paste after a complete snapshot', async () => {
+      const target = (await editorStatus('seed')).target
+      await provider('text', 'provider.seed')
+      const before = await nativeContents()
+      await remove('provider.released')
+      await remove('provider.unlock')
+      await provider('lock 250', 'provider.locked')
+      const result = await driver.call({ op: 'insert', target, text: transcript, quiet: 0.05, maxWait: 2, deadline: Date.now() + 15000 })
+      await receipt('provider.released')
+      const after = await nativeContents()
+      const editor = await editorStatus('read')
+      artifacts.push({ mode: 'short-lock', before, after, result, editor: editor.text })
+      assert.equal(before.text, prior)
+      assert.equal(editor.text, transcript)
+      assert.deepEqual(result, { outcome: 'pasted', restored: true })
+      assert.equal(after.text, prior)
+    })
   } finally {
     await write('clipboard-results.json', JSON.stringify({ artifacts, failures }, null, 2))
     driver?.close()
