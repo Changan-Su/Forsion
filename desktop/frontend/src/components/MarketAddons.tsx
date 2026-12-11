@@ -18,6 +18,7 @@ import { useEscape } from '@amadeus/components/Dialogs'
 import { addonsEnabled } from '@amadeus/plugins/addons/flag'
 import { addonDataChoice, loadAddonDataChoices, setAddonDataChoices, useAddonDataChoices } from '@amadeus/plugins/addons/dataAccess'
 import { SEALED_BASES } from '../../../shared/addonDataAccess'
+import { MARKET_ITEM_ID } from '../../../shared/products'
 import { pluginDisplayName } from '@amadeus/plugins/display'
 import { externalPluginsLoaded, usePluginStore } from '@amadeus/plugins/pluginStore'
 import { marketplaceCompatibility } from '../../../shared/marketplace'
@@ -539,7 +540,7 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
   })
   const missing = bases.filter((b) => b.state === 'missing')
   // C3: read each original's saved data? (code add-ons, "Plugin add-ons" on, a Store add-on folder)
-  const slug = typeof card.installSlug === 'string' && /^market-/.test(card.installSlug) ? card.installSlug : undefined
+  const slug = typeof card.installSlug === 'string' && MARKET_ITEM_ID.test(card.installSlug) ? card.installSlug : undefined
   const dataRowsOn = switchOn && !content && !dataAccess && parents.length > 0 && !!slug
   // what the card starts from follows this device's choices as they load; a box the user touched stays as they set it
   useAddonDataChoices() // re-render when they load / change
@@ -581,7 +582,15 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
       const data = shown ? Object.fromEntries(parents.map((p) => [p.packageId, !SEALED_BASES.has(p.packageId) && shown[p.packageId] !== false])) : null
       if (data && slug) await setAddonDataChoices(slug, data).catch(() => panelToast(t('market.subs.data.notSaved', { name: card.name }), true))
       // "Install here" is for what the list says is subscribed: it does not subscribe again (that may have been undone elsewhere)
-      if (mode === 'subscribe') await subscribeAddon(card.id, data ? Object.fromEntries(parents.map((p) => [p.id, data[p.packageId]])) : undefined)
+      if (mode === 'subscribe') {
+        const choice = data ? Object.fromEntries(parents.map((p) => [p.id, data[p.packageId]])) : undefined
+        await subscribeAddon(card.id, choice).catch((e: unknown) => {
+          // the card's originals no longer match the Store's (it changed since the card was read): subscribe as before; this
+          // device keeps the choice, the account has none for now (another device asks again)
+          if (choice && e instanceof SubscriptionError && e.code === 'market_subscription_choice_invalid') return subscribeAddon(card.id)
+          throw e
+        })
+      }
       // Install here: tell the account too, only while it still subscribes (keeps its answer for an original not shown here)
       else if (data && slug) void pushDataAccess(card.id, slug, parents).catch(() => {})
       if (content) {

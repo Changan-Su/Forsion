@@ -373,30 +373,40 @@ describe('C3 读取原插件数据的选择', () => {
     expect(await pushDataAccess('a1', ADDON, ADAPTER_PARENTS)).toBe('nothing')
     expect(puts.length).toBe(1)
   })
+  // Store add-on folders are market-<uuid>: the choice is only kept for those
+  const X1 = '00000000-0000-4000-8000-0000000000a1', X2 = '00000000-0000-4000-8000-0000000000a2'
   it('换设备装回不放宽本机设过的「不给」(账号说给也不改);本机读不出 → 照装(什么也读不到);别的写失败 → 这一轮不装', async () => {
     const run = async (local: Record<string, boolean> | null, fail?: string) => {
       localStorage.clear() // 这台设备的「装过」记录每次从头来
       const sets: unknown[] = []
-      const e = env({ items: [sub('x1', { dataAccess: { 'p-tally': true } })] })
+      const e = env({ items: [sub(X1, { dataAccess: { 'p-tally': true } })] })
       e.localDataAccess = async () => local
       e.setDataAccess = vi.fn(async (_a: string, patch: Record<string, boolean | null>) => { if (fail) throw new Error(fail); sets.push(patch) })
       await restoreSubscriptions(e)
       return { sets, installs: e.installs }
     }
-    expect(await run({ tally: false })).toEqual({ sets: [{}], installs: ['x1'] })
-    expect(await run({})).toEqual({ sets: [{ tally: true }], installs: ['x1'] })
-    expect(await run(null, 'addon data access: the saved choices could not be read; not overwriting them')).toEqual({ sets: [], installs: ['x1'] })
+    expect(await run({ tally: false })).toEqual({ sets: [{}], installs: [X1] })
+    expect(await run({})).toEqual({ sets: [{ tally: true }], installs: [X1] })
+    expect(await run(null, 'addon data access: the saved choices could not be read; not overwriting them')).toEqual({ sets: [], installs: [X1] })
     expect(await run({}, 'ENOSPC: no space left on device')).toEqual({ sets: [], installs: [] })
   })
   it('换设备装回:服务端有表态的照它写进本机,没表态的清掉(问之前不给读),在装之前写;封存的原插件不写 true', async () => {
     expect(dataAccessFromServer([...ADAPTER_PARENTS, { id: 'p-admin', name: 'A', packageId: 'server-admin', minVersion: null }], { 'p-cards': true, 'p-admin': true, 'p-old': true }))
       .toEqual({ flashcards: true, 'reading-log': null, 'server-admin': false })
     const order: string[] = []
-    const e = env({ items: [sub('x1', { dataAccess: { 'p-tally': false } }), sub('x2')] })
+    const e = env({ items: [sub(X1, { dataAccess: { 'p-tally': false } }), sub(X2)] })
     e.setDataAccess = vi.fn(async (addonId: string, patch: Record<string, boolean | null>) => { order.push(`set ${addonId} ${JSON.stringify(patch)}`) })
     const install = e.install
     e.install = vi.fn(async (itemId: string) => { order.push(`install ${itemId}`); return install(itemId) })
     await restoreSubscriptions(e)
-    expect(order).toEqual(['set market-x1 {"tally":false}', 'install x1', 'set market-x2 {"tally":null}', 'install x2'])
+    expect(order).toEqual([`set market-${X1} {"tally":false}`, `install ${X1}`, `set market-${X2} {"tally":null}`, `install ${X2}`])
+  })
+  it('换设备装回:不是 market-<uuid> 的旧式文件夹名不写选择(主进程会拒),照装(什么也读不到),不卡住这一轮', async () => {
+    const e = env({ items: [sub('legacy', { dataAccess: { 'p-tally': true } })] })
+    e.localDataAccess = async () => ({})
+    e.setDataAccess = vi.fn(async () => { throw new Error('addon data access: bad add-on id (only Store add-ons)') })
+    await restoreSubscriptions(e)
+    expect(e.setDataAccess).not.toHaveBeenCalled()
+    expect(e.installs).toEqual(['legacy'])
   })
 })

@@ -12,6 +12,7 @@
  * Default (switch on): walks the tab — rows and marks, kind chips, sort, paging, empty, closed, a failed load and its
  * retry, opening an add-on's own page, a narrow window — with screenshots.
  * --reinstall: B1 — a locally adapted Store add-on reinstalled at the same version (kept, clean, "Undo reinstall"); see its section.
+ * --data-access: C3 — may a Store add-on read its original's saved data: the card's row, Settings, an adapter, another device; see its section.
  * --off: the switch must be off; asserts the detail page has no "Add-ons" tab and writes the page's normalised DOM and
  * the cloud requests it made to <out>, so two builds (--app=…) can be diffed.
  * Run it under the GUI lock: node <repo root>/.claude/hooks/devlock.cjs run --vehicle=e2e --what=market-addons --eta=5 -- node scripts/market-addons.check.cjs
@@ -1247,6 +1248,218 @@ async function runC7() {
   process.exit(failed ? 1 : 0)
 }
 
+// ───────────────────────── C3: may an add-on read its original plugin's saved data (--data-access) ─────────────────────────
+// Publishes its own fixtures on the bed (a fresh tag each run): two originals "Abacus" and "Beads" (mori; each saves data
+// at load), "Abacus reader" (kai, on Abacus) and the adapter "Abacus bridge" (kai, on both). The add-ons only expose
+// re-read functions on globalThis.__c3 (ctx.base.data.read() / ctx.bases[pkg].data.read()), so a choice changed in
+// Settings is seen without a reload. Signed in as lin, "Plugin add-ons" on.
+//   home 1: subscribe "Abacus reader" with its data row UNticked → the add-on can't read; the main process refuses the
+//     same read asked directly (peek + storage with `addon`) → Settings › Abacus › its "Read data" switch on → reads,
+//     main gives it, the account has the choice → subscribe "Abacus bridge" with the Beads row unticked → Abacus side
+//     reads, Beads side refused (renderer and main) → Settings › Beads › on → the account keeps both sides
+//   home 2 (another device): the account says nothing for "Abacus reader" and Abacus-no / Beads-yes for the bridge →
+//     restored: the reader can't read, its switch says "Your call"; the bridge reads only the Beads side
+// INFO lines: what the channels the gate does not cover answer (readPluginData, storage without `addon`).
+// Screenshots: <out>/<lang>-<mode>-c3-*.png (the confirm card with its data row, the settings section).
+// Negative control: a build whose main-process gate (assertAddonMayRead) is a no-op turns the direct-IPC checks red.
+const C3_MODE = flag('data-access')
+const C3T = { tag: Date.now().toString(36) }
+async function c3Publish(who, name, manifest, code, parents) {
+  const JSZip = require(path.join(APP, 'node_modules/jszip'))
+  const z = new JSZip()
+  z.file('manifest.json', JSON.stringify({ main: 'main.js', version: '1.0.0', ...manifest }, null, 2))
+  z.file('main.js', 'const c3 = (globalThis.__c3 = globalThis.__c3 || {})\n' + code)
+  const fd = new FormData()
+  for (const [k, v] of Object.entries({ type: 'amadeus-plugin', source: 'zip', name, summary: name, minAppVersion: '2.0.0', ...(parents ? { parents: JSON.stringify(parents) } : {}) })) fd.append(k, v)
+  fd.append('zip', new Blob([await z.generateAsync({ type: 'nodebuffer' })], { type: 'application/zip' }), `${manifest.id}.zip`)
+  const r = await fetch(`${SERVER}/api/market/submit`, { method: 'POST', headers: { Authorization: `Bearer ${TOKENS[who].token}` }, body: fd })
+  const j = await r.json().catch(() => null)
+  if (!r.ok || !j?.id) throw new Error(`submit ${name} → ${r.status} ${JSON.stringify(j)}`)
+  const ok = await api('admin', 'POST', `/admin/market/items/${j.id}/review`, { action: 'approve', note: '', ...(parents ? { parents } : {}) })
+  if (ok.status !== 200) throw new Error(`approve ${name} → ${ok.status} ${JSON.stringify(ok.json)}`)
+  return j.id
+}
+const c3Read = (fn) => `c3.${fn} = () => Promise.resolve().then(() => READ).then((v) => 'ok:' + JSON.stringify(v), (e) => 'denied:' + ((e && (e.reason || e.code)) || String(e)))\n`
+async function c3Seed() {
+  const t = C3T.tag
+  const P = { abacus: `abacus-${t}`, beads: `beads-${t}` }
+  const ids = { P }
+  ids.abacus = await c3Publish('mori', `Abacus ${t}`, { id: P.abacus, name: `Abacus ${t}`, apiVersion: 1 }, 'void ctx.saveData?.({ beads: 3 })\n')
+  ids.beads = await c3Publish('mori', `Beads ${t}`, { id: P.beads, name: `Beads ${t}`, apiVersion: 1 }, 'void ctx.saveData?.({ rows: 7 })\n')
+  ids.reader = await c3Publish('kai', `Abacus reader ${t}`, { id: `abacus-reader-${t}`, name: `Abacus reader ${t}`, apiVersion: 2, extends: { id: P.abacus } },
+    c3Read('reader').replace('READ', 'ctx.base.data.read()') + 'c3.readerUp = 1\n', { [P.abacus]: ids.abacus })
+  ids.bridge = await c3Publish('kai', `Abacus bridge ${t}`, { id: `abacus-bridge-${t}`, name: `Abacus bridge ${t}`, apiVersion: 2, extends: [{ id: P.abacus }, { id: P.beads }] },
+    c3Read('bridgeA').replace('READ', `ctx.bases[${JSON.stringify(P.abacus)}].data.read()`) + c3Read('bridgeB').replace('READ', `ctx.bases[${JSON.stringify(P.beads)}].data.read()`) + 'c3.bridgeUp = 1\n',
+    { [P.abacus]: ids.abacus, [P.beads]: ids.beads })
+  const card = (await api('lin', 'GET', `/market/items/${ids.abacus}/addons`)).json?.items?.find((x) => x.id === ids.bridge)
+  if ((card?.addon?.parents || []).length !== 2) throw new Error(`the adapter card does not list two originals: ${JSON.stringify(card?.addon)}`)
+  return ids
+}
+async function c3Shot(page, name) {
+  await page.waitForTimeout(350)
+  const f = path.join(OUT, `${LANG}-${MODE}-c3-${name}.png`)
+  await page.screenshot({ path: f })
+  console.log('shot', f)
+}
+async function runC3() {
+  fs.mkdirSync(OUT, { recursive: true })
+  if ((await (await fetch(`${SERVER}/api/features`)).json()).market_addons !== true) throw new Error('the server switch must be on')
+  const ids = await c3Seed()
+  const { P } = ids
+  const M = (id) => `market-${id}`
+  console.log('fixtures', JSON.stringify(ids))
+  const stub = await startStubEngine({ models: [{ id: 'm1', name: 'Stub', provider: 'stub', contextWindow: 128_000, thinkingLevels: ['off'] }] })
+  const homes = []
+  const logs = []
+  const errors = []
+  let app = null, sp = null, win = null, home = null
+  const close = async () => { if (app) await app.close().catch(() => {}); app = null; sp = null }
+  const watch = (w) => w.on('pageerror', (e) => errors.push(String(e?.message || e)))
+  // in the main window, where the plugins run
+  const readFn = (fn) => win.evaluate(async (f) => { const g = globalThis.__c3?.[f]; return g ? await g() : 'not-loaded' }, fn)
+  const waitRead = async (fn, want, ms = 15_000) => { let last = ''; const ok = await waitUntil(async () => want.test(last = await readFn(fn)), ms); return { ok, last } }
+  const peek = (base, addon) => win.evaluate(async ([b, a]) => { try { return 'ok:' + await window.amadeusLocal.peekPluginData(b, a) } catch (e) { return 'err:' + String(e?.message || e) } }, [base, addon])
+  const storage = (base, addon) => win.evaluate(async ([b, a]) => { try { return 'ok:' + JSON.stringify(await window.amadeusLocal.pluginStorage({ id: b, op: 'list', path: '', ...(a === null ? {} : { addon: a }) })) } catch (e) { return 'err:' + String(e?.message || e) } }, [base, addon])
+  const DENIED = /addon-data-denied: not-allowed/
+  const fileChoices = () => { try { return JSON.parse(fs.readFileSync(path.join(home, 'addon-data-access.json'), 'utf8')).choices || {} } catch { return null } }
+  const cell = async (id) => ((await api('lin', 'GET', '/market/subscriptions')).json?.items || []).find((x) => x.itemId === id)?.dataAccess
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+  const settingsAt = async (baseId, sel) => {
+    await win.evaluate((t) => window.tangu.openFloatingPanel({ id: 'settings', title: 'Settings', builtin: 'settings', params: { tab: t, nonce: Date.now() } }), `fplugin:${M(baseId)}`)
+    let st = null
+    await waitUntil(async () => { for (const w of app.windows()) if (w.url().includes('window=floating') && await w.locator(sel).count()) { st = w; return true } return false }, 20_000)
+    if (st) { watch(st); await st.emulateMedia({ colorScheme: MODE }) }
+    return st
+  }
+  const dataSwitch = (st, addonId, pkg) => st.locator(`[data-addon-data="${M(addonId)}"][data-addon-data-base="${pkg}"]`)
+  try {
+    // ── home 1 ──
+    home = c2Home(stub.url); homes.push(home)
+    ;({ app, win } = await c2Launch(home, stub.url, logs)); watch(win)
+    await settle(app, win)
+    sp = await detailOf(app, win, ids.abacus, `Abacus ${C3T.tag}`); watch(sp)
+    await c2Resize(app, sp, 1280, 900)
+    await addonsTab(sp)
+    // "Abacus reader": the card has one data row for Abacus, ticked; untick it and subscribe (Abacus is installed first)
+    await row(sp, ids.reader).locator('[data-addon-subscribe]').click(); await sp.locator('[data-addon-confirm]').waitFor()
+    const readerRow = sp.locator(`[data-addon-confirm] [data-addon-data-row="${P.abacus}"]`)
+    await readerRow.waitFor({ timeout: 10_000 })
+    check('card: one data row per original, ticked by default', await sp.locator('[data-addon-confirm] [data-addon-data-row]').count() === 1 && await readerRow.getAttribute('data-addon-data-on') === 'on' && await readerRow.locator('input[type="checkbox"]').isChecked())
+    await c3Shot(sp, '1-card')
+    await readerRow.locator('input[type="checkbox"]').click()
+    check('card: unticked', await readerRow.getAttribute('data-addon-data-on') === 'off')
+    await sp.locator('[data-addon-confirm-go]').click()
+    check('reader installed (Abacus first)', await waitUntil(async () => { const h = await installedHere(win); return h.includes(M(ids.reader)) && h.includes(M(ids.abacus)) }, 60_000))
+    check('Abacus saved its data', await waitUntil(async () => fs.existsSync(path.join(home, 'plugins-data', `${M(ids.abacus)}.json`)), 30_000))
+    check('reader loaded in the main window', await waitUntil(async () => await win.evaluate(() => !!globalThis.__c3?.reader), 30_000))
+    check('unticked: kept on this device as "no" (addon-data-access.json)', await waitUntil(async () => same(fileChoices()?.[M(ids.reader)], { [P.abacus]: false }), 10_000), JSON.stringify(fileChoices()))
+    check('unticked: the account has "no" for Abacus', await waitUntil(async () => same(await cell(ids.reader), { [ids.abacus]: false }), 10_000), JSON.stringify(await cell(ids.reader)))
+    let r = await waitRead('reader', /^denied:/)
+    check('unticked: ctx.base.data.read() is refused (not-allowed)', r.ok && /not-allowed/.test(r.last), r.last)
+    let x = await peek(M(ids.abacus), M(ids.reader))
+    check('unticked: main refuses the same read asked directly (peek with the add-on id)', DENIED.test(x), x)
+    x = await storage(M(ids.abacus), M(ids.reader))
+    check('unticked: main refuses the data folder asked directly (storage with `addon`)', DENIED.test(x), x)
+    x = await peek(M(ids.abacus), undefined)
+    check('peek without an add-on id is refused (no-addon)', /addon-data-denied: no-addon/.test(x), x)
+    // ungated by design (see the PR): what they answer today
+    console.log('INFO readPluginData(Abacus) from the window:', (await win.evaluate(async (b) => { try { return 'ok:' + JSON.stringify(await window.amadeusLocal.readPluginData(b)) } catch (e) { return 'err:' + String(e?.message || e) } }, M(ids.abacus))).slice(0, 160))
+    console.log('INFO storage list without `addon` (a plugin\'s own folder):', (await storage(M(ids.abacus), null)).slice(0, 160))
+    x = await peek(M(ids.abacus), 'c3-local-addon')
+    check('a non-Store add-on id: main leaves it as before (the renderer judges "made here")', x.startsWith('ok:') && x.includes('"beads":3'), x.slice(0, 120))
+
+    // Settings › Abacus › the reader's "Read data" switch: off → on
+    let st = await settingsAt(ids.abacus, `[data-addon-data="${M(ids.reader)}"]`)
+    check('settings: the reader has a "Read data" switch on Abacus\'s page, off', !!st && await dataSwitch(st, ids.reader, P.abacus).getAttribute('data-addon-data-state') === 'off')
+    if (st) {
+      await dataSwitch(st, ids.reader, P.abacus).scrollIntoViewIfNeeded().catch(() => {})
+      await c3Shot(st, '2-settings')
+      await dataSwitch(st, ids.reader, P.abacus).locator('[data-addon-data-switch]').click()
+      check('settings: switched on', await waitUntil(async () => await dataSwitch(st, ids.reader, P.abacus).getAttribute('data-addon-data-state') === 'on', 10_000))
+    }
+    check('switched on: kept on this device', await waitUntil(async () => same(fileChoices()?.[M(ids.reader)], { [P.abacus]: true }), 10_000), JSON.stringify(fileChoices()))
+    r = await waitRead('reader', /^ok:/)
+    check('switched on: the reader reads at once (no restart)', r.ok && r.last.includes('"beads":3'), r.last)
+    x = await peek(M(ids.abacus), M(ids.reader))
+    check('switched on: main gives the same read asked directly', x.startsWith('ok:') && x.includes('"beads":3'), x.slice(0, 120))
+    check('switched on: the account has "yes"', await waitUntil(async () => same(await cell(ids.reader), { [ids.abacus]: true }), 10_000), JSON.stringify(await cell(ids.reader)))
+
+    // "Abacus bridge" (an adapter): two rows; untick Beads; Beads is installed first
+    sp = await detailOf(app, win, ids.abacus, `Abacus ${C3T.tag}`); watch(sp)
+    await addonsTab(sp)
+    await row(sp, ids.bridge).locator('[data-addon-subscribe]').click(); await sp.locator('[data-addon-confirm]').waitFor()
+    await sp.locator(`[data-addon-confirm] [data-addon-data-row="${P.beads}"]`).waitFor({ timeout: 10_000 })
+    const rows = await sp.locator('[data-addon-confirm] [data-addon-data-row]').evaluateAll((els) => els.map((e) => [e.getAttribute('data-addon-data-row'), e.getAttribute('data-addon-data-on')]))
+    check('adapter card: a row for each original, both ticked', same(rows, [[P.abacus, 'on'], [P.beads, 'on']]), JSON.stringify(rows))
+    await sp.locator(`[data-addon-confirm] [data-addon-data-row="${P.beads}"] input[type="checkbox"]`).click()
+    await c3Shot(sp, '3-card-adapter')
+    await sp.locator('[data-addon-confirm-go]').click()
+    check('bridge installed (Beads first)', await waitUntil(async () => { const h = await installedHere(win); return h.includes(M(ids.bridge)) && h.includes(M(ids.beads)) }, 60_000))
+    check('Beads saved its data', await waitUntil(async () => fs.existsSync(path.join(home, 'plugins-data', `${M(ids.beads)}.json`)), 30_000))
+    check('bridge loaded', await waitUntil(async () => await win.evaluate(() => !!globalThis.__c3?.bridgeA), 30_000))
+    check('adapter: kept here side by side', await waitUntil(async () => same(fileChoices()?.[M(ids.bridge)], { [P.abacus]: true, [P.beads]: false }), 10_000), JSON.stringify(fileChoices()))
+    check('adapter: the account has both sides', await waitUntil(async () => same(await cell(ids.bridge), { [ids.abacus]: true, [ids.beads]: false }), 10_000), JSON.stringify(await cell(ids.bridge)))
+    r = await waitRead('bridgeA', /^ok:/)
+    check('adapter, ticked side (Abacus): reads', r.ok && r.last.includes('"beads":3'), r.last)
+    r = await waitRead('bridgeB', /^denied:/)
+    check('adapter, unticked side (Beads): refused', r.ok && /not-allowed/.test(r.last), r.last)
+    x = await peek(M(ids.abacus), M(ids.bridge))
+    check('adapter: main gives the ticked side asked directly', x.startsWith('ok:') && x.includes('"beads":3'), x.slice(0, 120))
+    x = await peek(M(ids.beads), M(ids.bridge))
+    check('adapter: main refuses the unticked side asked directly', DENIED.test(x), x)
+    x = await peek(M(ids.beads), M(ids.reader))
+    check('the reader (not on Beads) is refused Beads by main (not-extended)', /addon-data-denied: not-extended/.test(x), x)
+    // Settings › Beads › the bridge's switch on: the account keeps both sides
+    st = await settingsAt(ids.beads, `[data-addon-data="${M(ids.bridge)}"]`)
+    check('settings on Beads\'s page: the bridge\'s Beads switch, off', !!st && await dataSwitch(st, ids.bridge, P.beads).getAttribute('data-addon-data-state') === 'off')
+    if (st) await dataSwitch(st, ids.bridge, P.beads).locator('[data-addon-data-switch]').click()
+    check('adapter, switched on in Settings: the account keeps both sides', await waitUntil(async () => same(await cell(ids.bridge), { [ids.abacus]: true, [ids.beads]: true }), 10_000), JSON.stringify(await cell(ids.bridge)))
+    r = await waitRead('bridgeB', /^ok:/)
+    check('adapter, Beads side switched on: reads', r.ok && r.last.includes('"rows":7'), r.last)
+    await close()
+
+    // ── home 2 (another device): the account says nothing for the reader, Abacus-no / Beads-yes for the bridge ──
+    check('(account: no stance for the reader)', (await api('lin', 'PUT', `/market/items/${ids.reader}/subscription`, { dataAccess: {} })).status === 200 && same(await cell(ids.reader), {}))
+    check('(account: the bridge Abacus-no, Beads-yes)', (await api('lin', 'PUT', `/market/items/${ids.bridge}/subscription`, { dataAccess: { [ids.abacus]: false, [ids.beads]: true } })).status === 200)
+    home = c2Home(stub.url); homes.push(home)
+    ;({ app, win } = await c2Launch(home, stub.url, logs)); watch(win)
+    await settle(app, win)
+    await win.evaluate((id) => window.tangu.marketInstall(id), ids.abacus)
+    await win.evaluate((id) => window.tangu.marketInstall(id), ids.beads)
+    await close()
+    ;({ app, win } = await c2Launch(home, stub.url, logs)); watch(win)
+    check('another device: both add-ons restored', await waitUntil(async () => { const h = await installedHere(win); return h.includes(M(ids.reader)) && h.includes(M(ids.bridge)) }, 90_000))
+    check('another device: originals saved their data', await waitUntil(async () => fs.existsSync(path.join(home, 'plugins-data', `${M(ids.abacus)}.json`)) && fs.existsSync(path.join(home, 'plugins-data', `${M(ids.beads)}.json`)), 30_000))
+    check('another device: add-ons loaded', await waitUntil(async () => await win.evaluate(() => !!(globalThis.__c3?.reader && globalThis.__c3?.bridgeA)), 30_000))
+    const fc = fileChoices()
+    check('another device: the account\'s answers kept here; none for the reader', fc !== null && (!fc[M(ids.reader)] || !(P.abacus in fc[M(ids.reader)])) && same(fc[M(ids.bridge)], { [P.abacus]: false, [P.beads]: true }), JSON.stringify(fc))
+    r = await waitRead('reader', /^denied:/)
+    check('another device, no stance: the reader can\'t read until asked', r.ok && /not-allowed/.test(r.last), r.last)
+    x = await peek(M(ids.abacus), M(ids.reader))
+    check('another device, no stance: main refuses it too', DENIED.test(x), x)
+    r = await waitRead('bridgeA', /^denied:/)
+    const rb = await waitRead('bridgeB', /^ok:/)
+    check('another device, adapter: Abacus side refused, Beads side reads (as the account said)', r.ok && rb.ok && rb.last.includes('"rows":7'), `${r.last} | ${rb.last}`)
+    st = await settingsAt(ids.abacus, `[data-addon-data="${M(ids.reader)}"]`)
+    check('another device: the reader\'s switch says "Your call" (undecided)', !!st && await dataSwitch(st, ids.reader, P.abacus).getAttribute('data-addon-data-state') === 'undecided' && await dataSwitch(st, ids.reader, P.abacus).locator('[data-addon-state="data-undecided"]').count() === 1)
+    if (st) { await dataSwitch(st, ids.reader, P.abacus).scrollIntoViewIfNeeded().catch(() => {}); await c3Shot(st, '4-settings-undecided') }
+    check('no page errors', errors.length === 0, errors.join(' | '))
+  } catch (e) {
+    failed++
+    console.error('FAIL ', e?.stack || e)
+    console.error(logs.slice(-30).join(''))
+    if (sp) await sp.screenshot({ path: path.join(OUT, `${LANG}-${MODE}-c3-FAIL.png`) }).catch(() => {})
+  } finally {
+    await close()
+    await stub.close?.()
+    for (const k of ['reader', 'bridge']) await api('lin', 'DELETE', `/market/items/${ids[k]}/subscription`).catch(() => {})
+  }
+  console.log(failed ? `${failed} FAILED` : 'ALL PASS')
+  if (failed) console.log('temp homes kept:', homes.join(' '))
+  else for (const h of homes) for (const d of [h, `${h}-workspace`]) fs.rmSync(d, { recursive: true, force: true })
+  process.exit(failed ? 1 : 0)
+}
+
 // ───────────────────────── B1: Store reinstall of a locally adapted add-on (--reinstall) ─────────────────────────
 // Needs ids-c2.json (seed-c2.mjs). Signed in as lin, "Plugin add-ons" on. Installs "Tally" and "Tally extra" through the
 // real Store IPC, then forges what step 6 ("Let Tangu adapt") leaves after a swap, without a model: a swapped job in
@@ -1388,7 +1601,8 @@ async function runB1() {
   process.exit(failed ? 1 : 0)
 }
 
-if (B1_MODE) void runB1()
+if (C3_MODE) void runC3()
+else if (B1_MODE) void runB1()
 else if (C7_MODE) void runC7()
 else if (C6_MODE) void runC6()
 else if (C2_MODE) void runC2()

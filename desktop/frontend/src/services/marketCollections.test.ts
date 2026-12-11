@@ -201,6 +201,11 @@ describe('running it', () => {
     e3.subscribeAll = vi.fn(async () => { who = 'acc-2'; return { items: [{ addonId: 'a1', result: 'subscribed' as const, reason: null }] } })
     await runCollectionPlan(planCollection([entry('a1')], ctx()), e3)
     expect(e3.saveDataAccess).not.toHaveBeenCalled()
+    // one by one: the server says the account already had it (created: false) → its choice stays as it was
+    const e4 = env({ mode: 'each', saveDataAccess: vi.fn(async () => {}), subscribeOne: vi.fn(async (id: string) => ({ itemId: id, subscribed: true, created: id !== 'had' })) })
+    const out4 = await runCollectionPlan(planCollection([entry('had'), entry('n1')], ctx()), e4)
+    expect((e4.saveDataAccess as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0].id)).toEqual(['n1'])
+    expect(out4.results.map((r) => [r.addonId, r.outcome])).toEqual([['had', 'installed'], ['n1', 'installed']])
   })
 
   it('content add-ons (C7): placed in the vault, never installed as a plugin; already there = only subscribed; a failed placement keeps the others', async () => {

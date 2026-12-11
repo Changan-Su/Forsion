@@ -21,6 +21,7 @@
 import { compareAppVersions, marketplaceCompatibility } from '../../../shared/marketplace'
 import { addonsEnabled } from '../amadeus/plugins/addons/flag'
 import { addonDataChoicesOf, loadAddonDataChoices, setAddonDataChoices } from '../amadeus/plugins/addons/dataAccess'
+import { MARKET_ITEM_ID } from '../../../shared/products'
 import { SEALED_BASES } from '../../../shared/addonDataAccess'
 import { externalPluginsLoaded, usePluginStore } from '../amadeus/plugins/pluginStore'
 import type { AmadeusPlugin } from '../amadeus/plugins/types'
@@ -135,10 +136,11 @@ export function dataAccessForServer(addonId: string, parents: readonly Pick<Addo
 }
 
 /** After a change here (Settings, "Install here"): send this device's choices to the account, only while the account still
- *  subscribes to it (never subscribe again through this). The server replaces the whole cell, so a parent with no choice here
- *  keeps the account's answer for it (read from "Subscribed add-ons"); an empty cell is never sent.
+ *  subscribes to it (never subscribe again through this). The server replaces the whole cell: the originals just changed here
+ *  (`changed`, package ids; absent = all) go as this device has them; the others keep the account's answer (read from
+ *  "Subscribed add-ons"; another device may have changed it since), else this device's. An empty cell is never sent.
  *  'unknown' = this device's choices could not be read (nothing sent). */
-export async function pushDataAccess(itemId: string, addonId: string, parents: readonly Pick<AddonParentRef, 'id' | 'packageId'>[]): Promise<'pushed' | 'not-subscribed' | 'unknown' | 'nothing'> {
+export async function pushDataAccess(itemId: string, addonId: string, parents: readonly Pick<AddonParentRef, 'id' | 'packageId'>[], changed?: readonly string[]): Promise<'pushed' | 'not-subscribed' | 'unknown' | 'nothing'> {
   await loadAddonDataChoices()
   const mine = dataAccessForServer(addonId, parents)
   if (!mine) return 'unknown'
@@ -147,8 +149,9 @@ export async function pushDataAccess(itemId: string, addonId: string, parents: r
   const theirs = sub.dataAccess ?? {}
   const body: Record<string, boolean> = {}
   for (const p of parents) {
-    if (typeof mine[p.id] === 'boolean') body[p.id] = mine[p.id]
-    else if (typeof theirs[p.id] === 'boolean') body[p.id] = theirs[p.id]
+    const order = !changed || changed.includes(p.packageId) ? [mine[p.id], theirs[p.id]] : [theirs[p.id], mine[p.id]]
+    const v = order.find((x) => typeof x === 'boolean')
+    if (typeof v === 'boolean') body[p.id] = v
   }
   if (!Object.keys(body).length) return 'nothing'
   await subscribeAddon(itemId, body)
@@ -280,7 +283,7 @@ export async function unsubscribeAndRemove(account: string, itemId: string, slug
   await unsubscribeAddon(itemId)
   forgetHere(account, itemId)
   // C3: the data choice made when subscribing goes with the subscription (subscribing again asks again)
-  if (/^market-/.test(slug) && addonsEnabled()) await setAddonDataChoices(slug, null).catch(() => {})
+  if (MARKET_ITEM_ID.test(slug) && addonsEnabled()) await setAddonDataChoices(slug, null).catch(() => {})
   // A Store window that opened a moment ago may not have read its plugins yet: wait for them rather than miss the copy.
   for (let i = 0; i < 25 && !externalPluginsLoaded(); i++) await new Promise((r) => setTimeout(r, 200))
   const p = pluginBySlug(slug)
@@ -350,7 +353,7 @@ export async function restoreSubscriptions(env: RestoreEnv): Promise<RestoreResu
       // the account's data-access choice first (C3): what it answered is used here, the rest is asked again (nothing reads it meanwhile).
       // A "no" set on this device is never widened by the account's "yes". This device's choices unreadable = the write is
       // refused and nothing reads it either: the add-on still installs. Any other failed write: not installed this round.
-      if (env.setDataAccess && /^market-/.test(s.install.installSlug)) {
+      if (env.setDataAccess && MARKET_ITEM_ID.test(s.install.installSlug)) {
         const slug = s.install.installSlug
         const patch = dataAccessFromServer(item.addon.parents, s.dataAccess ?? {})
         const local = env.localDataAccess ? await env.localDataAccess(slug).catch(() => null) : null

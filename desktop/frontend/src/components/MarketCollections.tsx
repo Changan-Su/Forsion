@@ -25,8 +25,9 @@ import {
 } from '../services/marketCollections'
 import { currentAccount, isContentAddon, localBase, markInstalledHere, myItemIds, myItemIdsKnown, pluginBySlug, subscribeAddon, SubscriptionError } from '../services/marketSubscriptions'
 import { ADDONS_SETTING, AddonDataRows, AddonRow, AddonSubscribe, canSubscribeHere, initialDataChoices, sizeText, useAccount, usePluginsLoaded, type AddonStore } from './MarketAddons'
-import { setAddonDataChoices } from '@amadeus/plugins/addons/dataAccess'
+import { addonDataChoicesOf, loadAddonDataChoices, setAddonDataChoices } from '@amadeus/plugins/addons/dataAccess'
 import { SEALED_BASES } from '../../../shared/addonDataAccess'
+import { MARKET_ITEM_ID } from '../../../shared/products'
 import { CollectionContentNote, contentFailText, useContentState } from './MarketContent'
 import { canPlaceContent, contentHere, placeContentFiles, revealInTree } from '../services/marketContent'
 import { marketPlatform, useMarketVersion } from './MarketRequirements'
@@ -438,7 +439,7 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, store, account,
   const dataParents = useMemo(() => {
     const seen = new Map<string, { id: string; packageId: string; name: string }>()
     for (const e of plan.entries) {
-      if (e.action === 'skip' || isContentAddon(e.card) || !/^market-/.test(e.card?.installSlug ?? '')) continue
+      if (e.action === 'skip' || isContentAddon(e.card) || !MARKET_ITEM_ID.test(e.card?.installSlug ?? '')) continue
       for (const p of e.card?.addon?.parents ?? []) if (!seen.has(p.packageId)) seen.set(p.packageId, { id: p.id, packageId: p.packageId, name: baseName(p) })
     }
     return [...seen.values()]
@@ -461,8 +462,11 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, store, account,
         ...(switchOn ? { saveDataAccess: async (card) => {
           const slug = card.installSlug
           const parents = card.addon?.parents ?? []
-          if (!slug || !/^market-/.test(slug) || isContentAddon(card) || !parents.length) return
-          const data = Object.fromEntries(parents.map((p) => [p.packageId, !SEALED_BASES.has(p.packageId) && dataValue[p.packageId] !== false]))
+          if (!slug || !MARKET_ITEM_ID.test(slug) || isContentAddon(card) || !parents.length) return
+          // the card's rows are per original, not per add-on: never widen a "no" this device already has for this add-on
+          await loadAddonDataChoices()
+          const local = addonDataChoicesOf(slug)
+          const data = Object.fromEntries(parents.map((p) => [p.packageId, !SEALED_BASES.has(p.packageId) && dataValue[p.packageId] !== false && local?.[p.packageId] !== false]))
           await setAddonDataChoices(slug, data).catch(() => panelToast(t('market.subs.data.notSaved', { name: card.name }), true))
           await subscribeAddon(card.id, Object.fromEntries(parents.map((p) => [p.id, data[p.packageId]])))
         } } satisfies Partial<Parameters<typeof liveRunEnv>[0]> : {}),

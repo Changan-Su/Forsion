@@ -72,13 +72,14 @@ describe('C3: the "Read data" switch on the original plugin\'s page', () => {
     expect(puts).toEqual([{ path: `/market/items/${ITEM}/subscription`, method: 'PUT', body: { dataAccess: { 'p-tally': true, 'p-aux': true } } }])
   })
 
-  it('an adapter: one switch per original, each on its own', async () => {
+  it('an adapter: one switch per original, each on its own; only the side changed goes as this device has it', async () => {
     choices = { [ID]: { tally: true, aux: false } }
     await mount(['tally', 'aux'])
     expect([el('tally')!.dataset.addonDataState, el('aux')!.dataset.addonDataState]).toEqual(['on', 'off'])
     await act(async () => { sw('tally').click() }); await settle()
     expect(choices[ID]).toEqual({ tally: false, aux: false })
-    expect(cloudFetch.mock.calls.map((c) => c[0]).filter((r) => r.method === 'PUT')[0].body).toEqual({ dataAccess: { 'p-tally': false, 'p-aux': false } })
+    // Aux was turned on from another device since (the account says yes): this device's older "no" does not overwrite it
+    expect(cloudFetch.mock.calls.map((c) => c[0]).filter((r) => r.method === 'PUT')[0].body).toEqual({ dataAccess: { 'p-tally': false, 'p-aux': true } })
   })
 
   it('this device\'s choices can\'t be read: greyed out, nothing written', async () => {

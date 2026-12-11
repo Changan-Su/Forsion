@@ -319,7 +319,7 @@ export function AddonDataSwitch({ addon, pkg, baseName }: { addon: AmadeusPlugin
       await setAddonDataChoices(addon.id, { [pkg]: on })
       const itemId = addon.id.slice('market-'.length)
       const parents = ((await getMarketDetail(itemId).catch(() => null)) as { addon?: { parents?: AddonParentRef[] } } | null)?.addon?.parents ?? []
-      if (parents.length) await pushDataAccess(itemId, addon.id, parents).catch(() => {})
+      if (parents.length) await pushDataAccess(itemId, addon.id, parents, [pkg]).catch(() => {}) // only this side; the other keeps the account's answer
     } catch (e) { setErr(ipcErrorText(e)) } finally { setBusy(false) }
   }
   const state = !known ? 'unknown' : value === undefined ? 'undecided' : value ? 'on' : 'off'

@@ -38,11 +38,12 @@ async function click(el: Element | null) { expect(el, 'element').toBeTruthy(); a
 
 const plugin = (id: string, version: string, packageId?: string) => ({ id, name: packageId ?? id, version, packageId, setup: () => {} }) as AmadeusPlugin
 const tally = plugin('market-p-tally', '1.2.0', 'tally')
-const addon = (id: string, extra: Record<string, unknown> = {}, parent: Record<string, unknown> = {}) => ({
+const baseAddon = (id: string, extra: Record<string, unknown> = {}, parent: Record<string, unknown> = {}) => ({
   id, name: `Add-on ${id}`, type: 'amadeus-plugin', installSlug: `market-${id}`, summary: 's', author: 'demo-kai', latestVersion: '1.0.0', minAppVersion: '2.0.0',
   addon: { kind: 'feature', parents: [{ id: 'p-tally', name: 'Tally', packageId: 'tally', minVersion: '1.0.0', ...parent }] },
   subscribers: 3, subscribed: false, absorbedBy: [], ...extra,
 })
+const addon = baseAddon
 const tallyCard = { id: 'p-tally', name: 'Tally', type: 'amadeus-plugin', installSlug: 'market-p-tally', latestVersion: '1.2.0', minAppVersion: '2.0.0' }
 
 beforeEach(() => {
@@ -127,8 +128,7 @@ describe('the subscribe button', () => {
     expect(q('[data-addon-confirm-note]')).toBeNull()
     await click(q('[data-addon-confirm-go="subscribe"]'))
     const put = cloudFetch.mock.calls.find((c) => c[0].method === 'PUT')![0]
-    // C3: the card's data row (ticked by default) goes with the subscription, keyed by the original's Store id
-    expect(put).toEqual({ path: '/market/items/a1/subscription', method: 'PUT', body: { dataAccess: { 'p-tally': true } } })
+    expect(put).toEqual({ path: '/market/items/a1/subscription', method: 'PUT' })
     expect(store.install).toHaveBeenCalledTimes(1)
     expect(store.install.mock.calls[0][0]).toMatchObject({ id: 'a1' })
     expect(dialog()).toBeNull()
@@ -330,6 +330,9 @@ function dataBridge(initial: Record<string, Record<string, boolean>> = {}) {
 }
 
 describe('C3: reading the original plugin\'s saved data', () => {
+  // a Store add-on's folder is market-<uuid> (the choice is only kept for those)
+  const SLUG = 'market-0f0e0d0c-0b0a-4908-8706-050403020100'
+  const addon = (id: string, extra: Record<string, unknown> = {}, parent: Record<string, unknown> = {}) => baseAddon(id, { installSlug: id === 'a1' ? SLUG : `market-${id}`, ...extra }, parent)
   let bridge: ReturnType<typeof dataBridge>
   const aux = plugin('market-p-aux', '1.0.0', 'aux')
   const adapter = () => { const a = addon('a1'); a.addon.parents.push({ id: 'p-aux', name: 'Aux', packageId: 'aux', minVersion: '1.0.0' }); return a }
@@ -348,9 +351,9 @@ describe('C3: reading the original plugin\'s saved data', () => {
     await click(box)
     expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('off')
     await click(q('[data-addon-confirm-go="subscribe"]'))
-    expect(bridge.set).toHaveBeenCalledWith('market-a1', { tally: false })
-    expect(bridge.choices['market-a1']).toEqual({ tally: false })
-    expect(addonDataChoice('market-a1', 'tally')).toBe(false)
+    expect(bridge.set).toHaveBeenCalledWith(SLUG, { tally: false })
+    expect(bridge.choices[SLUG]).toEqual({ tally: false })
+    expect(addonDataChoice(SLUG, 'tally')).toBe(false)
     expect(puts()).toEqual([{ path: '/market/items/a1/subscription', method: 'PUT', body: { dataAccess: { 'p-tally': false } } }])
     // kept here before the add-on is installed (its first read already sees the choice)
     expect(bridge.set.mock.invocationCallOrder[0]).toBeLessThan(store.install.mock.invocationCallOrder[0])
@@ -363,7 +366,7 @@ describe('C3: reading the original plugin\'s saved data', () => {
     expect([...document.querySelectorAll<HTMLElement>('[data-addon-data-row]')].map((r) => [r.dataset.addonDataRow, r.dataset.addonDataOn])).toEqual([['tally', 'on'], ['aux', 'on']])
     await click(q('[data-addon-data-row="aux"] input[type="checkbox"]'))
     await click(q('[data-addon-confirm-go="subscribe"]'))
-    expect(bridge.choices['market-a1']).toEqual({ tally: true, aux: false })
+    expect(bridge.choices[SLUG]).toEqual({ tally: true, aux: false })
     expect(puts()[0].body).toEqual({ dataAccess: { 'p-tally': true, 'p-aux': false } })
   })
 
@@ -375,12 +378,12 @@ describe('C3: reading the original plugin\'s saved data', () => {
     expect(q('[data-addon-data-row="server-admin"]')!.dataset.addonDataOn).toBe('off')
     expect(q('[data-addon-data-row="server-admin"] input')).toBeNull()
     await click(q('[data-addon-confirm-go="subscribe"]'))
-    expect(bridge.choices['market-a1']).toEqual({ tally: true, 'server-admin': false })
+    expect(bridge.choices[SLUG]).toEqual({ tally: true, 'server-admin': false })
     expect(puts()[0].body).toEqual({ dataAccess: { 'p-tally': true, 'p-admin': false } })
   })
 
   it('the card starts from what this device already has', async () => {
-    bridge = dataBridge({ 'market-a1': { tally: false } }); (window as any).tangu.addonDataAccess = bridge
+    bridge = dataBridge({ [SLUG]: { tally: false } }); (window as any).tangu.addonDataAccess = bridge
     await mountOne(addon('a1'))
     await click(q('[data-addon-subscribe="off"]'))
     expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('off')
@@ -407,6 +410,17 @@ describe('C3: reading the original plugin\'s saved data', () => {
     await click(q('[data-addon-confirm-go]'))
     expect(bridge.set).not.toHaveBeenCalled()
     expect(puts()).toEqual([{ path: '/market/items/cx/subscription', method: 'PUT' }])
+  })
+
+  it('the Store\'s originals changed since the card was read (the server refuses the choice): subscribed as before, the choice kept here', async () => {
+    routes['PUT /market/items/a1/subscription'] = (req) => (req.body ? { status: 400, json: { error: 'market_subscription_choice_invalid', detail: 'x' } } : { status: 200, json: { itemId: 'a1', subscribed: true, created: true } })
+    await mountOne(addon('a1'))
+    await click(q('[data-addon-subscribe="off"]'))
+    await click(q('[data-addon-confirm-go="subscribe"]'))
+    expect(puts().map((r) => r.body)).toEqual([{ dataAccess: { 'p-tally': true } }, undefined])
+    expect(store.install).toHaveBeenCalledTimes(1)
+    expect(bridge.choices[SLUG]).toEqual({ tally: true })
+    expect(dialog()).toBeNull()
   })
 
   it('this device\'s store cannot be written: says so, the account still gets the choice', async () => {

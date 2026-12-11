@@ -358,7 +358,8 @@ export async function runCollectionPlan(plan: CollectionPlan, env: RunEnv): Prom
   const putEach = async (list: readonly PlanEntry[]): Promise<void> => {
     for (const e of list) {
       if (moved || !(await same())) { moved = true; server.set(e.addonId, { result: 'moved' }); continue }
-      try { await env.subscribeOne(e.addonId); server.set(e.addonId, { result: 'subscribed' }) } catch (err) { server.set(e.addonId, { result: 'error', error: err instanceof Error ? err.message : String(err) }) }
+      // the server says whether this PUT made the subscription (`created`): one the account already had is not "subscribed by this run"
+      try { const made = await env.subscribeOne(e.addonId); server.set(e.addonId, { result: (made as { created?: unknown } | null)?.created === false ? 'already' : 'subscribed' }) } catch (err) { server.set(e.addonId, { result: 'error', error: err instanceof Error ? err.message : String(err) }) }
     }
   }
   if (env.mode === 'all') {

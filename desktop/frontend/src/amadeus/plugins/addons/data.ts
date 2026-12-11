@@ -46,6 +46,7 @@ import type { AddonFacadeEnv, AddonHookRecord, AddonPresence } from './types'
 import { addonDataChoice, loadAddonDataChoices } from './dataAccess'
 import { addonsEnabled } from './flag'
 import { SEALED_BASES } from '../../../../../shared/addonDataAccess'
+import { MARKET_ITEM_ID } from '../../../../../shared/products'
 
 export interface AddonDataMembers {
   /** 库里的文件:按 glob 列出库相对路径(如 `'**\/*.deck.md'`;笔记 + 文件树里的其他文件,点开头的不列)。内容用 `ctx.app.readFile` 读。 */
@@ -105,7 +106,7 @@ export function addonBaseDataAllowed(self: Pick<AmadeusPlugin, 'id' | 'packageId
   }
   if (addonMadeHere(self, plugins)) return true
   // 用户的选择只管商店来的拓展(market-<条目 id>);手放进插件文件夹的照旧不给
-  return !!self && /^market-/.test(self.id) && !!basePackageId && grantOf(self.id, basePackageId) === true
+  return !!self && MARKET_ITEM_ID.test(self.id) && !!basePackageId && grantOf(self.id, basePackageId) === true
 }
 
 /** 测试用的接缝(第 2 期第 6 步「换上前后读数据的判定一致」那条要喂三档:给 / 不给 / 没表态);产品里恒为 addonDataGrant。 */
@@ -367,7 +368,7 @@ export function createDataMembers(env: AddonFacadeEnv): AddonDataMembers {
     const self = plugins.find((p) => p.id === env.addonId)
     if (!addonBaseDataAllowed(self, plugins, env.base.packageId)) {
       // 商店来的(market-<条目 id>):看用户在订阅卡 / 设置里给没给这一边
-      if (self && /^market-/.test(self.id)) throw new AddonDataError('not-allowed', `This add-on is not allowed to read the base plugin's ${what} (Settings › Plugins › ${env.base.packageId} › Add-ons)`)
+      if (self && MARKET_ITEM_ID.test(self.id)) throw new AddonDataError('not-allowed', `This add-on is not allowed to read the base plugin's ${what} (Settings › Plugins › ${env.base.packageId} › Add-ons)`)
       throw new AddonDataError('not-local', `Only add-ons made on this device can read the base plugin's ${what} for now`)
     }
     touch(what)
