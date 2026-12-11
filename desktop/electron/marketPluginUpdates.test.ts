@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, rename, symlink, lstat, chmod } from 'node:fs/promises'
@@ -295,6 +295,36 @@ it('keeping the adapted copy fails (version store unwritable): with replace the 
     warn.mockRestore()
     expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('old')
   }
+})
+// Store add-on packages (manifest `extends`, add-on API 2): compatible only while "Plugin add-ons" is on for this launch.
+describe('add-on packages and the "Plugin add-ons" switch', () => {
+  const addon = (version: string) => ({ id: 'different-id', version, apiVersion: 2, extends: { id: 'flashcards' } })
+  async function addonFixture(on: boolean) {
+    const f = await catalogFixture()
+    await writeFile(join(f.target, 'manifest.json'), JSON.stringify(addon('1.0.0')))
+    f.offer(addon('1.1.0'))
+    const options = { ...f.options, addonsOn: async () => on }
+    const updater = createMarketPluginUpdater(options); await updater.init()
+    return { ...f, options, updater }
+  }
+  it.each([true, false])('automatic update (switch on: %s): on → staged and swapped in at the next launch; off → refused as before', async (on) => {
+    const f = await addonFixture(on)
+    await f.updater.setAutoUpdate(f.item.id, true); await f.updater.check()
+    expect(f.updater.snapshot().items[0]).toMatchObject(on ? { phase: 'staged', pendingVersion: '1.1.0' } : { phase: 'error' })
+    const next = createMarketPluginUpdater(f.options); await next.init()
+    expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe(on ? 'new' : 'old')
+  })
+  it.each([true, false])('a kept add-on version (switch on: %s): listed as compatible and rolled back only when on', async (on) => {
+    const f = await addonFixture(on)
+    const at = kept(f.home, 'amadeus-plugin', 'test-plugin', '0.9.0')
+    await mkdir(at, { recursive: true })
+    await writeFile(join(at, 'manifest.json'), JSON.stringify(addon('0.9.0'))); await writeFile(join(at, 'main.js'), 'kept 0.9.0')
+    await f.updater.check(); await f.updater.refresh()
+    expect(f.updater.snapshot().items[0].keptVersions).toMatchObject([{ version: '0.9.0', compatible: on }])
+    const run = f.updater.rollback('amadeus-plugin', 'test-plugin', '0.9.0')
+    if (on) await run; else await expect(run).rejects.toThrow('incompatible')
+    expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe(on ? 'kept 0.9.0' : 'old')
+  })
 })
 it('a kept version this Forsion cannot run is listed as incompatible and refused', async () => {
   const f = await catalogFixture()
