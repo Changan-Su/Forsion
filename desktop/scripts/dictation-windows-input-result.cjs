@@ -137,7 +137,7 @@ async function main() {
     assert.equal(limited.after.text, '')
     console.log('Lower-integrity readback:', JSON.stringify(limited.writer))
     assert.notEqual(limited.writer.insert?.outcome, 'pasted', 'The unfed native editor must not report successful insertion')
-    assert.deepEqual(limited.writer.insert, { outcome: 'paste-failed', detail: 'keyboard input rejected', restored: true })
+    assert.deepEqual(limited.writer.insert, { outcome: 'paste-failed', detail: 'keyboard input rejected' })
   } finally {
     if (limitedWriterPid) try { process.kill(limitedWriterPid, 0) } catch { limitedWriterPid = undefined }
     if (limitedWriterPid) try { process.kill(limitedWriterPid) } catch { /* already exited */ }
