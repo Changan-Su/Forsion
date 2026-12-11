@@ -5,16 +5,27 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import ts from 'typescript';
 import { OAUTH_PROVIDERS } from '../src/llm/providerOAuth.js';
 
 const ONBOARDING = join(__dirname, '../../desktop/frontend/src/components/OnboardingWizard.tsx');
 
-/** Keys of `export const SUB_PROVIDER_LABELS ... = { a: '...', 'b-c': '...' }` in the onboarding wizard. */
+/** Keys of the `SUB_PROVIDER_LABELS` object literal in the onboarding wizard (read with the TypeScript parser). */
 function subProviderKeys(): string[] {
-  const src = readFileSync(ONBOARDING, 'utf8');
-  const body = /export const SUB_PROVIDER_LABELS\b[^=]*=\s*\{([^}]*)\}/.exec(src)?.[1];
-  if (body === undefined) return [];
-  return [...body.matchAll(/(?:^|,)\s*(?:'([^']+)'|"([^"]+)"|([A-Za-z_$][\w$-]*))\s*:/g)].map((m) => m[1] ?? m[2] ?? m[3]);
+  const sf = ts.createSourceFile(ONBOARDING, readFileSync(ONBOARDING, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  let keys: string[] = [];
+  const visit = (n: ts.Node): void => {
+    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === 'SUB_PROVIDER_LABELS' && n.initializer) {
+      let init: ts.Expression = n.initializer;
+      while (ts.isAsExpression(init) || ts.isSatisfiesExpression(init) || ts.isParenthesizedExpression(init)) init = init.expression;
+      if (ts.isObjectLiteralExpression(init)) {
+        keys = init.properties.map((p) => (p.name && (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) ? p.name.text : `<${ts.SyntaxKind[p.kind]}>`));
+      }
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return keys;
 }
 
 describe('subscription (OAuth) providers', () => {

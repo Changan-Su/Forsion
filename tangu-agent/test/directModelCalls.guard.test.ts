@@ -14,7 +14,8 @@ import ts from 'typescript';
 
 const SRC = join(__dirname, '../src');
 const RULE = 'Every direct model call must pass thinkingLevel to buildProviderPayload explicitly: leaving it out silently '
-  + "turns thinking off. Pass the level the task needs (or 'off'), and list the call in tangu-agent/docs/direct-model-calls.md.";
+  + 'turns thinking off (models that cannot turn it off fall back to their lowest level). Choose the level the task needs '
+  + "(or 'off'), and list the call in tangu-agent/docs/direct-model-calls.md.";
 
 /** Call sites that still rely on "omitted = off" (file#enclosing function → count). Their callers are user-facing
  *  quick answers or a vision helper where omitting differs from an explicit 'off' for plugin models and the hosted
@@ -57,12 +58,35 @@ function hasThinkingLevel(obj: ts.ObjectLiteralExpression): boolean {
   let found = false;
   const visit = (n: ts.Node): void => {
     if (found) return;
-    if ((ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n)) && n.name && ts.isIdentifier(n.name) && n.name.text === 'thinkingLevel') { found = true; return; }
+    if ((ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n)) && n.name && (ts.isIdentifier(n.name) || ts.isStringLiteral(n.name)) && n.name.text === 'thinkingLevel') { found = true; return; }
     // descend into the object itself and into conditional spreads, not into nested call arguments
     if (n === obj || ts.isSpreadAssignment(n) || ts.isParenthesizedExpression(n) || ts.isConditionalExpression(n) || ts.isBinaryExpression(n) || ts.isObjectLiteralExpression(n)) ts.forEachChild(n, visit);
   };
   for (const prop of obj.properties) visit(prop);
   return found;
+}
+
+/** `x.buildProviderPayload`, `x?.buildProviderPayload`, `x['buildProviderPayload']`, bare `buildProviderPayload`. */
+function isTarget(e: ts.Expression): boolean {
+  e = unwrap(e);
+  if (ts.isIdentifier(e)) return e.text === 'buildProviderPayload';
+  if (ts.isPropertyAccessExpression(e)) return e.name.text === 'buildProviderPayload';
+  if (ts.isElementAccessExpression(e)) return ts.isStringLiteralLike(e.argumentExpression) && e.argumentExpression.text === 'buildProviderPayload';
+  return false;
+}
+/** The function is taken under another name (`const f = llm.buildProviderPayload`, `.bind(...)`, renamed destructuring),
+ *  so later calls would not be recognised. */
+function isAlias(n: ts.Node): boolean {
+  if (ts.isBindingElement(n)) {
+    const prop = n.propertyName;
+    return !!prop && (ts.isIdentifier(prop) || ts.isStringLiteral(prop)) && prop.text === 'buildProviderPayload' && !(ts.isIdentifier(n.name) && n.name.text === 'buildProviderPayload');
+  }
+  if (!(ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) || !isTarget(n)) return false;
+  let p = n.parent;
+  while (p && (ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isNonNullExpression(p))) p = p.parent;
+  if (ts.isVariableDeclaration(p) || ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && p.right === n) return true;
+  if (ts.isPropertyAccessExpression(p) && ['bind', 'call', 'apply'].includes(p.name.text)) return true;
+  return ts.isCallExpression(p) && p.arguments.some((a) => a === n);
 }
 
 interface Call { where: string; fn: string; arg: 'literal-with' | 'literal-without' | 'forward' }
@@ -74,19 +98,17 @@ function scan(): Call[] {
     const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
     const rel = relative(SRC, file).split(sep).join('/');
     const visit = (n: ts.Node): void => {
-      if (ts.isCallExpression(n)) {
-        const callee = n.expression;
-        const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : '';
-        if (name === 'buildProviderPayload') {
-          const arg = n.arguments[0] ? unwrap(n.arguments[0]) : undefined;
-          const fn = enclosing(n);
-          const line = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
-          calls.push({
-            where: `${rel}:${line} in ${fn}()`,
-            fn: `${rel}#${fn}`,
-            arg: arg && ts.isObjectLiteralExpression(arg) ? (hasThinkingLevel(arg) ? 'literal-with' : 'literal-without') : 'forward',
-          });
-        }
+      const fn = (): string => enclosing(n);
+      const where = (): string => `${rel}:${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1} in ${fn()}()`;
+      if (ts.isCallExpression(n) && isTarget(n.expression)) {
+        const arg = n.arguments[0] ? unwrap(n.arguments[0]) : undefined;
+        calls.push({
+          where: where(),
+          fn: `${rel}#${fn()}`,
+          arg: arg && ts.isObjectLiteralExpression(arg) ? (hasThinkingLevel(arg) ? 'literal-with' : 'literal-without') : 'forward',
+        });
+      } else if (isAlias(n)) {
+        calls.push({ where: where(), fn: `${rel}#${fn()}`, arg: 'forward' }); // treated like forwarding: only inside buildProviderPayload
       }
       ts.forEachChild(n, visit);
     };
@@ -113,8 +135,8 @@ describe('direct model calls pass thinkingLevel', () => {
     expect(stale, 'These call sites now pass thinkingLevel: lower or remove their entry in OMITS_THINKING_LEVEL (the list may only shrink).').toEqual([]);
   });
 
-  it('non-literal arguments only appear in forwarding layers', () => {
+  it('non-literal arguments and aliases only appear in forwarding layers', () => {
     const loose = calls.filter((c) => c.arg === 'forward' && !c.fn.endsWith('#buildProviderPayload')).map((c) => c.where);
-    expect(loose, `${RULE} Build the options as an object literal at the call site so the thinkingLevel decision is visible; only a function that is itself named buildProviderPayload may forward its options.`).toEqual([]);
+    expect(loose, `${RULE} Call buildProviderPayload by that name with an object literal, so the thinkingLevel decision is visible at the call site; only a function that is itself named buildProviderPayload may forward its options or hold the function under another name.`).toEqual([]);
   });
 });

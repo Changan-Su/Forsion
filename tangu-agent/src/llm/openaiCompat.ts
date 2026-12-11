@@ -33,6 +33,11 @@ export const RUN_MARK = '__tangu_run';
 /** 会话键(BuildPayloadOpts.cacheKey 原值)透传:opencode.ai 据此发 x-opencode-session(见 opencodeGo.ts)。
  *  与 prompt_cache_key 分开:后者按 agent 取键且只给官方 OpenAI,OpenCode 文档要的是「每段会话」一个。 */
 export const SESSION_MARK = '__tangu_session';
+/** 插件模型登记({ key, generation },见 pluginModels.ts):只在本机分发给插件,不上 wire。 */
+export const PLUGIN_MODEL_MARK = '__tangu_plugin_model';
+/** payload 根上的全部引擎标记。出站脱敏(outboundMask.ts)只豁免这张表里的根键 —— 新加一个 *_MARK 必须登记在这里,
+ *  且先确认它离开 payload 的方式(发出前摘掉 / 变成请求头 / 本机分发),绝不进请求体。仪器:outboundMask.marks.test.ts。 */
+export const ENGINE_PAYLOAD_MARKS: readonly string[] = [DIRECT_MARK, PROTOCOL_MARK, ACCOUNT_MARK, RUN_MARK, SESSION_MARK, PLUGIN_MODEL_MARK];
 
 /**
  * 缓存路由键(prompt_cache_key / Codex 的 session_id 头)的取值域闸门。

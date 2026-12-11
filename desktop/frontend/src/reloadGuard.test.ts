@@ -12,7 +12,8 @@ const ALLOWED = new Set([
   'desktop/frontend/src/reloadWindow.ts', // the helper itself (fallback when there is no host bridge)
   'desktop/frontend/src/staleBuild.ts', // installed only by the web entry (web/src/main.tsx)
 ])
-const RELOAD = /\blocation\s*(?:\?\.|\.)\s*reload\b|\blocation\s*(?:\?\.)?\s*\[\s*['"`]reload['"`]\s*\]/
+/** `location.reload`, `location?.reload`, `window['location'].reload`, `location['reload']` (code only: comments are stripped). */
+const RELOAD = /\blocation\b['"`]?\s*\]?\s*(?:\?\.|\.)\s*reload\b|\blocation\b['"`]?\s*\]?\s*(?:\?\.)?\s*\[\s*['"`]reload['"`]\s*\]/
 
 describe('full-window reload goes through reloadWindow()', () => {
   const hits = codeMentioning(['desktop/frontend/src', 'lcl'], 'reload').filter((f) => RELOAD.test(f.code)).map((f) => f.rel)
