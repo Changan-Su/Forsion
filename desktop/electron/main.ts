@@ -7092,7 +7092,7 @@ const addonDataAccess = createAddonDataAccess({
   home: forsionHomeDir,
   broadcast: (r) => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send('addons:dataAccess:changed', r) },
 })
-ipcMain.handle('addons:dataAccess:get', (e) => (isTrustedSender(e) ? addonDataAccess.read() : { ok: false }))
+ipcMain.handle('addons:dataAccess:get', (e) => (isTrustedSender(e) && pluginAddonsEnabled() ? addonDataAccess.read() : { ok: false }))
 // 只收主窗、商店窗(确认卡;桌面上商店是 id 为 market 的浮窗)和设置窗(原插件页「拓展」一节),插件拓展开着时
 ipcMain.handle('addons:dataAccess:set', (e, addonId: unknown, patch: unknown) => {
   const builtinWin = (id: 'settings' | 'market'): BrowserWindow | null => {

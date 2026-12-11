@@ -386,6 +386,16 @@ describe('C3: reading the original plugin\'s saved data', () => {
     expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('off')
   })
 
+  it('"Plugin add-ons" off: no data row and this device\'s choices are never read (no IPC)', async () => {
+    setAddonsEnabledForTest(false)
+    await mountOne(addon('a1'))
+    await click(q('[data-addon-subscribe="off"]'))
+    expect(dialog()).toBeTruthy()
+    expect(q('[data-addon-data-row]')).toBeNull()
+    expect(bridge.get).not.toHaveBeenCalled()
+    expect(bridge.set).not.toHaveBeenCalled()
+  })
+
   it('a content add-on: no data row, the subscription goes without a choice', async () => {
     routes['PUT /market/items/cx/subscription'] = () => ({ status: 200, json: { itemId: 'cx', subscribed: true, created: true } })
     ;(window as any).tangu.marketContentState = vi.fn(async () => ({ vault: { name: 'Notes', root: '/v', configured: '/v' }, ledger: true, items: { cx: { records: [], folder: 'absent', dismissed: null } } }))

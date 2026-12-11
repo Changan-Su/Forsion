@@ -8,6 +8,7 @@ import { AddonDataSwitch } from './PluginAddonsSection'
 import { LocaleProvider } from '../i18n'
 import { addonDataChoice, resetAddonDataChoicesForTest } from '../amadeus/plugins/addons/dataAccess'
 import type { AmadeusPlugin } from '../amadeus/plugins/types'
+import { setAddonsEnabledForTest } from '../amadeus/plugins/addons/flag'
 
 const ID = 'market-0f0e0d0c-0b0a-4908-8706-050403020100'
 const ITEM = ID.slice('market-'.length)
@@ -27,7 +28,7 @@ const sw = (pkg: string) => el(pkg)!.querySelector<HTMLButtonElement>('[data-add
 beforeEach(() => {
   ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
   localStorage.clear(); localStorage.setItem('tangu_locale', 'en')
-  resetAddonDataChoicesForTest()
+  resetAddonDataChoicesForTest(); setAddonsEnabledForTest(true)
   choices = {}; getOk = true; account = { 'p-aux': true }
   cloudFetch = vi.fn(async (req: Req) => {
     if ((req.method || 'GET') === 'GET' && req.path === '/market/subscriptions') return { status: 200, json: { limit: 500, items: [{ itemId: ITEM, available: true, item: { id: ITEM }, dataAccess: account }] } }
@@ -48,7 +49,7 @@ beforeEach(() => {
 })
 afterEach(async () => {
   await act(async () => root.unmount()); host.remove()
-  resetAddonDataChoicesForTest(); delete (window as any).tangu
+  resetAddonDataChoicesForTest(); setAddonsEnabledForTest(undefined); delete (window as any).tangu
 })
 
 async function mount(pkgs: string[]) {

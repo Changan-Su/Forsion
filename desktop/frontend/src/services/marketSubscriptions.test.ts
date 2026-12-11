@@ -321,6 +321,7 @@ describe('starting', () => {
 
 describe('C3 读取原插件数据的选择', () => {
   const ADAPTER_PARENTS = [{ id: 'p-cards', name: 'Cards', packageId: 'flashcards', minVersion: null }, { id: 'p-log', name: 'Log', packageId: 'reading-log', minVersion: null }]
+  beforeEach(() => { setAddonsEnabledForTest(true) })
   afterEach(() => { resetAddonDataChoicesForTest() })
   it('订阅带 dataAccess 时 PUT 有 body(两边都带);不带时照旧没有 body;「我订阅的」读回每项的 dataAccess(只收布尔)', async () => {
     const calls: Array<{ path: string; method?: string; body?: unknown }> = []

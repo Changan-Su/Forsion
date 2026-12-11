@@ -2,10 +2,11 @@
 /**
  * C3「读取原插件另存的数据」渲染层这一份:缓存跟主进程走、读不出 = 不知道、addonDataGrant 三档、闸按原插件各算各的。
  */
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AmadeusPlugin } from '../types'
 import { addonBaseDataAllowed, addonDataGrant, setAddonDataGrantForTest } from './data'
 import { addonDataChoice, addonDataChoicesOf, choicesStateOf, loadAddonDataChoices, resetAddonDataChoicesForTest, setAddonDataChoices } from './dataAccess'
+import { setAddonsEnabledForTest } from './flag'
 
 const ADDON = 'market-0f8f3c1e-2d4b-4c6a-9b1e-7a2f5d3c4b1a'
 const p = (id: string, extra: Partial<AmadeusPlugin> = {}) => ({ id, name: id, version: '1.0.0', setup: () => {}, ...extra }) as AmadeusPlugin
@@ -30,7 +31,8 @@ function fakeBridge(initial: unknown) {
   return b
 }
 
-afterEach(() => { resetAddonDataChoicesForTest(); setAddonDataGrantForTest(null); delete (window as any).tangu })
+beforeEach(() => { setAddonsEnabledForTest(true) })
+afterEach(() => { resetAddonDataChoicesForTest(); setAddonDataGrantForTest(null); setAddonsEnabledForTest(undefined); delete (window as any).tangu })
 
 describe('缓存', () => {
   it('主进程回来的形状不对 / ok:false = 不知道;封存的原插件里的 true 不信', () => {
@@ -86,5 +88,16 @@ describe('闸认它(addonBaseDataAllowed 按原插件各算各的)', () => {
     fakeBridge({ ok: false })
     await loadAddonDataChoices()
     expect(addonBaseDataAllowed(plugins[2], plugins, 'flashcards')).toBe(false)
+  })
+})
+
+describe('「插件拓展」关着', () => {
+  it('一次也不读主进程那份(不发 IPC):状态是不知道,闸不给', async () => {
+    setAddonsEnabledForTest(false)
+    const b = fakeBridge({ ok: true, choices: { [ADDON]: { flashcards: true } } })
+    await loadAddonDataChoices()
+    expect(b.get).not.toHaveBeenCalled()
+    expect(addonDataChoice(ADDON, 'flashcards')).toBeUndefined()
+    expect(addonDataChoicesOf(ADDON)).toBeNull()
   })
 })

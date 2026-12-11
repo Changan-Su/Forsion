@@ -11,6 +11,7 @@
  */
 import { useSyncExternalStore } from 'react'
 import { SEALED_BASES, type AddonDataChoices } from '../../../../../shared/addonDataAccess'
+import { addonsEnabled } from './flag'
 
 export type AddonDataChoicesState = { status: 'loading' } | { status: 'unknown' } | { status: 'ok'; choices: AddonDataChoices }
 
@@ -39,11 +40,12 @@ function bridge(): NonNullable<NonNullable<typeof window.tangu>['addonDataAccess
 }
 
 /** 读一次主进程那份并跟上它的广播(同时来的等同一趟)。没有这座桥(网页 / 手机)= 不知道。
- *  读不出 = 这一次不知道:下一次用到时再读一遍(别让启动那一下的失败管一整次运行)。 */
+ *  读不出 = 这一次不知道:下一次用到时再读一遍(别让启动那一下的失败管一整次运行)。「插件拓展」关着 = 不读,当不知道。 */
 let gen = 0
 export function loadAddonDataChoices(): Promise<void> {
   if (loading) return loading
-  const b = bridge()
+  // 「插件拓展」关着:一次也不读(不发 IPC、不碰那份文件),和没有这项功能时一样
+  const b = addonsEnabled() ? bridge() : null
   if (!b) { if (state.status !== 'unknown') { state = { status: 'unknown' }; emit() } return Promise.resolve() }
   unsubscribe ??= b.onChanged((r) => { gen++; state = choicesStateOf(r); emit() })
   const g = gen
