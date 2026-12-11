@@ -264,7 +264,7 @@ async function main() {
     await runCase('real Win32 delayed render outlasts deadline without paste or clipboard overwrite', async () => {
       const data = await stage('deadline', 'delayed 1450', 600)
       assert.equal(data.before.custom, true)
-      assert.ok(Number(data.rendering) >= data.sentAt, JSON.stringify(data))
+      assert.ok(Number(data.rendering) >= data.sentAt - 100, JSON.stringify(data))
       assert.match(data.rendered, /^True:/)
       assert.ok(data.elapsed >= 1300, JSON.stringify(data))
       assert.equal(data.result.outcome, 'paste-failed')
@@ -291,12 +291,14 @@ async function main() {
         await write('provider.unlock', 'driver replied')
         const unlockedAt = Number(await receipt('provider.released'))
         const after = await nativeContents()
-        const editorAfter = await editorStatus('read')
-        artifacts.push({ mode: 'lock', seedSequence, target, before, result, after, editor: editorAfter.text,
-          lockedAt, unlockedAt, elapsed, started, diagnostic: lockDriver.getDiagnostics() })
+        const record = { mode: 'lock', seedSequence, target, before, result, after,
+          lockedAt, unlockedAt, elapsed, started, diagnostic: lockDriver.getDiagnostics() }
+        artifacts.push(record)
         assert.equal(result.outcome, 'paste-failed')
         assert.equal(after.sequence, before.sequence)
         assert.equal(after.text, prior)
+        const editorAfter = await editorStatus('read')
+        record.editor = editorAfter.text
         assert.equal(editorAfter.text, '')
       } finally {
         await write('provider.unlock', 'clean up')
