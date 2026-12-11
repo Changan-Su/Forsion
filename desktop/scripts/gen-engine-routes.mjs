@@ -49,6 +49,7 @@ export const CLASSIFICATION = {
   // ── 应用级 ──
   'GET /health': [A, 'unauthenticated liveness probe'],
   'POST /agent/amadeus/cutover/:action': [D, 'seals or unseals desktop online working copies during vault cutover for the local host only (the route itself returns 403 for remote origins)'],
+  'PUT /agent/phone/human-sync': [D, 'phone-owned human sync preference; only the local Android launcher can apply it'],
 
   // ── runs.ts:远程会话的主干 ──
   'POST /agent/runs': [A, 'start a run (field / approval-mode clamping is engine-side, P0 ④)'],
@@ -436,6 +437,7 @@ export const CLASSIFICATION = {
   'POST /agent/inbox': [D, 'posts a system-sender message and forwards it to channels'],
   'PATCH /agent/inbox/:id': [A, 'mark read / star'],
   'POST /agent/inbox/read-all': [A, 'mark all read'],
+  'POST /agent/inbox/mirror': [A, 'copy cloud inbox read / archived flags onto the local copies (only ever marks read / archived)'],
   'DELETE /agent/inbox/:id': [A, 'soft-delete an inbox message'],
   'POST /agent/inbox/:id/claim': [A, 'claim a reward for the same account'],
   'POST /agent/inbox/pull': [A, 'pull cloud broadcasts'],

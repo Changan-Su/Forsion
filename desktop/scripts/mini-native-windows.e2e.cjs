@@ -73,7 +73,7 @@ async function main() {
         window.__nativeEdges.push({type,trusted:e.isTrusted,edge:e.target.closest('.mini-card-edge')?.dataset.edge,x:e.screenX,y:e.screenY,buttons:e.buttons})
       },true)
     })
-    const drag=async(edge,move,name,visualFixture)=>{
+    const drag=async(edge,move,name,visualFixture,verifyHandoff=false,quickResize=false)=>{
       if(visualFixture) {
         await app.evaluate(({BrowserWindow},id)=>BrowserWindow.fromId(id).focus(),visualFixture.id)
         check(name+' owns the foreground before mouse down',
@@ -92,17 +92,26 @@ async function main() {
       let frames
       try {
         const trace=await native('drag',['-Window',before.hwnd,'-X',String(x),'-Y',String(y),'-Dx',String(dx),'-Dy',String(dy),
-          ...(visualFixture?['-FrameDir',frameDir,'-BackdropWindow',visualFixture.hwnd]:[])])
+          ...(visualFixture?['-FrameDir',frameDir,'-BackdropWindow',visualFixture.hwnd,'-VisibleRegion']:[]),
+          ...(verifyHandoff?['-VerifyHandoff']:[]),...(quickResize?['-QuickResize']:[])])
         if(visualFixture) frames=JSON.parse(trace.stdout.trim())
       } finally {
         if(visualFixture&&fs.existsSync(frameDir)) fs.cpSync(frameDir,path.join(output,name),{recursive:true})
       }
       await pause(250)
+      await mini.waitForFunction(()=>!document.querySelector('.mini-card-shell')?.style.width,undefined,{timeout:2000})
       const after=await geometry(), events=await mini.evaluate(start=>window.__nativeEdges.slice(start),start)
       check(name+' receives trusted down, held moves and up on the first gesture',
         events.some(e=>e.type==='pointerdown'&&e.trusted&&e.edge===edge)&&events.filter(e=>e.type==='pointermove'&&e.trusted&&e.buttons===1).length>=2&&events.some(e=>e.type==='pointerup'&&e.trusted),events)
+      if(visualFixture) {
+        const held=events.findLast(e=>e.type==='pointermove'&&e.trusted&&e.buttons===1)
+        const end=frames.find(frame=>frame.phase==='released')
+        check(name+' still delivers native held movement at the end of the gesture',
+          held&&end&&closeEnough(held.x*receipt.displayScale,end.cursorX)&&closeEnough(held.y*receipt.displayScale,end.cursorY),
+          {held,end},true)
+      }
       fs.writeFileSync(path.join(output,name+'.json'),JSON.stringify({before,after,events,frames},null,2))
-      return {before:before.bounds,after:after.bounds,frames}
+      return {before:before.bounds,after:after.bounds,frames,hwnd:Number(before.hwnd)}
     }
     const closeEnough=(a,b)=>Math.abs(a-b)<=2
     for(const edge of ['s','n','e','w','se','sw','ne','nw']) {
@@ -129,10 +138,37 @@ async function main() {
       w.show()
       return { id:w.id,hwnd:w.getNativeWindowHandle().readBigUInt64LE().toString() }
     },receipt.area)
+    const visuallyWhole=frame=>frame.clearBackdrop&&frame.roundedCorners===4&&frame.filledSides===4&&frame.lightInterior>=23
+    const headerAligned=frame=>frame.leftHeaderInk>=30&&frame.rightHeaderInk>=30
+    const handoffFrames=({before,after,frames})=>{
+      const isBacking=(width,height)=>width>Math.round(Math.max(before.width,after.width)*receipt.displayScale)&&
+        height>Math.round(Math.max(before.height,after.height)*receipt.displayScale)
+      const isCompact=(width,height)=>closeEnough(width,Math.round(after.width*receipt.displayScale))&&
+        closeEnough(height,Math.round(after.height*receipt.displayScale))
+      // Preserve the sample straddling the transition and also require the
+      // first independent copy already in the new native viewport.
+      const crossing=(samples,match)=>samples.find(frame=>match(frame.clientWidth,frame.clientHeight)||
+        match(frame.nextClientWidth,frame.nextClientHeight))
+      const inViewport=(samples,match)=>samples.find(frame=>match(frame.clientWidth,frame.clientHeight)&&
+        match(frame.nextClientWidth,frame.nextClientHeight))
+      const firstBacking=crossing(frames,isBacking)
+      const backed=inViewport(frames,isBacking)
+      const afterBacking=frames.slice(frames.indexOf(backed)+1)
+      return {firstBacking,backed,firstCompact:crossing(afterBacking,isCompact),compacted:inViewport(afterBacking,isCompact)}
+    }
+    const coveredHandoffs=frames=>Object.values(frames).every(frame=>frame?.coverMatchesCard&&visuallyWhole(frame)&&headerAligned(frame))
+    const backingDuringDrag=stable=>{
+      const active=stable.filter(frame=>frame.phase==='drag'||frame.phase==='clamped')
+      const start=active.findIndex(frame=>frame.width<frame.clientWidth&&frame.height<frame.clientHeight)
+      const reserved=start<0?[]:active.slice(start)
+      const widths=new Set(reserved.filter(frame=>frame.phase==='drag').map(frame=>frame.width)).size
+      const clients=[...new Set(reserved.map(frame=>[frame.clientX,frame.clientY,frame.clientWidth,frame.clientHeight].join(',')))]
+      return { samples:reserved.length,widths,clients }
+    }
     try {
       for(const direction of ['minimum','maximum']) {
-        await place()
         const inward=direction==='minimum'
+        await (inward ? place(500,460) : place(290,300))
         const toLimit=(bounds,x,y)=>{
           const rightLimit=inward?bounds.x+260:bounds.x+640
           const bottomLimit=inward?bounds.y+160:Math.min(bounds.y+900,receipt.area.y+receipt.area.height)
@@ -149,11 +185,13 @@ async function main() {
         const held=frames.filter(frame=>frame.phase==='clamped')
         const moving=stable.filter(frame=>frame.phase==='drag')
         const active=frames.filter(frame=>frame.phase==='drag'||frame.phase==='clamped')
+        const backing=backingDuringDrag(stable)
         // GDI may spend longer on its first capture before any mouse movement.
-        const gap=Math.max(...active.slice(1).map((frame,i)=>frame.timeMs-active[i].timeMs))
+        const intervals=active.slice(1).map((frame,i)=>({gap:frame.timeMs-active[i].timeMs, sampleDuration:active[i].durationMs}))
+        const slowest=intervals.sort((a,b)=>b.gap-a.gap)[0]
+        const gap=slowest?.gap??0
         const physicalWidth=Math.round((inward?260:640)*receipt.displayScale)
         const physicalHeight=Math.round((inward?160:Math.min(900,receipt.area.y+receipt.area.height-before.y))*receipt.displayScale)
-        const visuallyWhole=frame=>frame.clearBackdrop&&frame.roundedCorners===4&&frame.filledSides===4&&frame.lightInterior>=23
         check(direction+' compositor has a bright rounded Mini surrounded by a dark fixture before resizing',first&&visuallyWhole(first),first,true)
         check(direction+' reaches the expected resize limit',
           inward ? after.width===260&&after.height===160 : after.width===640&&closeEnough(after.y+after.height,receipt.area.y+receipt.area.height),after)
@@ -164,10 +202,84 @@ async function main() {
               (inward ? frame.cursorX<frame.x+frame.width-8&&frame.cursorY<frame.y+frame.height-8 :
                 frame.cursorX>frame.x+frame.width+8&&frame.cursorY>frame.y+frame.height+8)),held)
         check(direction+' timestamped independent compositor samples observe the moving native card',
-          frames.length>=40&&moving.length>=12&&new Set(moving.map(frame=>frame.width)).size>=5&&gap<=65,{samples:frames.length,moving:moving.length,gap},true)
+          frames.length>=40&&moving.length>=12&&new Set(moving.map(frame=>frame.width)).size>=5&&gap<=65,
+          {samples:frames.length,moving:moving.length,gap,slowest},true)
+        check(direction+' active gesture keeps one native backing size around the changing visible region',
+          backing.widths>=5&&backing.clients.length===1,backing,true)
         check(direction+' stable-geometry compositor samples show filled sides and rounded corner contours',
           last&&stable.length>=frames.length*.75&&stable.every(visuallyWhole),stable.filter(frame=>!visuallyWhole(frame)),true)
+        check(direction+' keeps both ToDo header capsules inside each stable compositor frame',
+          stable.length>0&&stable.every(headerAligned),stable.filter(frame=>!headerAligned(frame)),true)
       }
+      await place()
+      const northwest=await drag('nw',{dx:-120,dy:-60},'northwest-compositor',visualFixture,true)
+      const {before,after,frames,hwnd}=northwest
+      const firstRelease=frames.find(frame=>frame.phase==='released')
+      const originalWindow=frames.filter(frame=>frame.phase!=='released'||(firstRelease&&frame.timeMs-firstRelease.timeMs<200))
+      const stable=originalWindow.filter(frame=>frame.stableGeometry)
+      const backing=backingDuringDrag(stable)
+      check('northwest compositor follows the pointer while both opposite edges stay anchored',
+        closeEnough(after.x,before.x-120)&&closeEnough(after.y,before.y-60)&&
+        closeEnough(after.x+after.width,before.x+before.width)&&closeEnough(after.y+after.height,before.y+before.height),
+        {before,after},true)
+      check('northwest keeps moving painted edges within one fixed backing with the correct visible position',
+        backing.widths>=5&&backing.clients.length===1&&stable.length>=originalWindow.length*.75&&stable.every(visuallyWhole),
+        {samples:frames.length,backing,bad:stable.filter(frame=>!visuallyWhole(frame))},true)
+      check('northwest keeps both ToDo header capsules in place through the native viewport handoffs',
+        stable.length>0&&stable.every(headerAligned),stable.filter(frame=>!headerAligned(frame)),true)
+      const handoffs=handoffFrames(northwest)
+      const active=frames.filter(frame=>frame.stableGeometry&&frame.coverHwnd)
+      const lastCovered=frames.findLastIndex(frame=>frame.phase==='released'&&frame.coverHwnd)
+      const settled=lastCovered<0?[]:frames.slice(lastCovered+1).filter(frame=>frame.phase==='released'&&frame.stableGeometry)
+      check('production cover protects both first native handoff frames',coveredHandoffs(handoffs),handoffs,true)
+      check('production covers do not focus or intercept Windows input',
+        active.length>=2&&active.every(frame=>frame.hitOwner===hwnd)&&
+          active.every(frame=>frames.every(sample=>sample.foreground!==frame.coverHwnd)),
+        {active:active.map(frame=>({phase:frame.phase,cover:frame.coverHwnd,focus:frame.foreground,hit:frame.hitOwner}))},true)
+      check('production cover is cleared after compact paint',
+        settled.length>=2&&settled.every(frame=>!frame.coverHwnd&&visuallyWhole(frame)&&headerAligned(frame))&&
+          frames[lastCovered].timeMs-firstRelease.timeMs<=350,
+        {firstRelease,lastCover:frames[lastCovered],settled},true)
+      await place()
+      const quickHandle=(await geometry()).hwnd
+      await app.evaluate(({BrowserWindow,ipcMain},hwnd)=>{
+        const owner=BrowserWindow.getAllWindows().find(w=>w.getNativeWindowHandle().readBigUInt64LE().toString()===hwnd)
+        if(!owner) throw Error('Missing owner for quick release observation')
+        const channel='window:miniResize'
+        const trace=globalThis.__quickMiniRelease={
+          bounds:null,
+          dispose:()=>ipcMain.removeListener(channel,observe),
+        }
+        function observe(event,edge) {
+          if(event.sender!==owner.webContents||edge!==null) return
+          trace.bounds=owner.getContentBounds()
+          trace.dispose()
+        }
+        ipcMain.prependListener(channel,observe)
+      },quickHandle)
+      let quick,releaseBounds
+      try {
+        quick=await drag('nw',{dx:-72,dy:-48},'northwest-quick-release',visualFixture,true,true)
+      } finally {
+        releaseBounds=await app.evaluate(()=>{
+          const trace=globalThis.__quickMiniRelease
+          trace.dispose()
+          delete globalThis.__quickMiniRelease
+          return trace.bounds
+        })
+      }
+      const quickHandoffs=handoffFrames(quick)
+      const quickWindow=quick.frames.filter(frame=>frame.stableGeometry)
+      const quickSettled=quickWindow.at(-1)
+      check('quick northwest release completes both viewports with the correct card and cleans up',
+        releaseBounds&&Object.keys(quick.before).every(key=>releaseBounds[key]===quick.before[key])&&
+        quickHandoffs.firstBacking?.phase==='released'&&coveredHandoffs(quickHandoffs)&&
+        quickWindow.every(frame=>visuallyWhole(frame)&&headerAligned(frame))&&quickSettled&&!quickSettled.coverHwnd&&
+        closeEnough(quick.after.x,quick.before.x-72)&&closeEnough(quick.after.y,quick.before.y-48)&&
+        closeEnough(quick.after.x+quick.after.width,quick.before.x+quick.before.width)&&
+        closeEnough(quick.after.y+quick.after.height,quick.before.y+quick.before.height),
+        {handoffs:quickHandoffs,before:quick.before,releaseBounds,after:quick.after,
+          bad:quickWindow.filter(frame=>!visuallyWhole(frame)||!headerAligned(frame)),quickSettled},true)
     } finally {
       await app.evaluate(({BrowserWindow},id)=>BrowserWindow.fromId(id)?.destroy(),visualFixture.id)
     }

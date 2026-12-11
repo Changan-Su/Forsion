@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from 'vitest';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -629,6 +629,10 @@ describe('cloud default calendar (brain.amadeus → /agent/human/CALENDAR.db)', 
   const runCloud = (name: string, args: Record<string, any> = {}, ctx: Record<string, unknown> = {}): Promise<string> =>
     Promise.resolve(tools[name].execute(args, { execMode: 'sandbox', ...ctx } as any));
   const calendarsListed = async (): Promise<string[]> => JSON.parse(await runCloud('amadeus_list_calendars')).map((c: any) => c.path);
+  const localCalendar = () => fs.readFile(path.join(humanDir(), 'CALENDAR.db'), 'utf8').catch((error) => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
 
   beforeEach(() => {
     vault = new Map();
@@ -637,6 +641,75 @@ describe('cloud default calendar (brain.amadeus → /agent/human/CALENDAR.db)', 
     writes = [];
     beforeWrite = () => {};
     configureTangu({ host: {} as any, brain: { amadeus: facet } as any, billing: {} as any, profile: createTanguProfile({ sandboxMode: 'docker' }) });
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([
+    ['host', '1'], ['host', '0'], ['sandbox', '1'], ['sandbox', '0'],
+  ])('phone %s uses the cloud default with human sync %s', async (execMode, humanSync) => {
+    vi.stubEnv('TANGU_PHONE', '1');
+    vi.stubEnv('TANGU_PHONE_HUMAN_SYNC', humanSync);
+    const before = await localCalendar();
+    const ctx = { execMode };
+    await runCloud('amadeus_create_event', { title: 'Account event', start: '2099-01-01' }, ctx);
+    expect(await runCloud('amadeus_list_events', { calendar: 'human://CALENDAR.db' }, ctx)).toContain('Account event');
+    expect(writes).toHaveLength(1);
+    expect(await localCalendar()).toBe(before);
+  });
+
+  it('keeps phone host vault calendars local and refuses default writes while offline', async () => {
+    vi.stubEnv('TANGU_PHONE', '1');
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'phone-calendar-vault-'));
+    const name = 'Project.db';
+    const project = path.join(root, name);
+    const localBefore = await localCalendar();
+    try {
+      const content = JSON.stringify(cloudCal());
+      await fs.writeFile(project, content);
+      const ctx = { execMode: 'host', amadeusVault: { kind: 'local', root } };
+      human = { data: { ...cloudCal(), name }, version: 'v0', legacy: null };
+      await runCloud('amadeus_create_event', { title: 'At the vault path', start: '2099-01-01', calendar: name }, ctx);
+      expect(writes).toHaveLength(0);
+      const localProject = await fs.readFile(project, 'utf8');
+      readError = new Error('offline');
+      await expect(runCloud('amadeus_create_event', { title: 'Default event', start: '2099-01-01' }, ctx))
+        .rejects.toThrow('The cloud calendar is temporarily unavailable');
+      expect(await fs.readFile(project, 'utf8')).toBe(localProject);
+      expect(await localCalendar()).toBe(localBefore);
+      await runCloud('amadeus_create_event', { title: 'Project event', start: '2099-01-01', calendar: name }, ctx);
+      expect(await runCloud('amadeus_list_events', { calendar: name }, ctx)).toContain('Project event');
+      expect(writes).toEqual([]);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a phone sandbox vault unchanged when the account calendar is offline', async () => {
+    vi.stubEnv('TANGU_PHONE', '1');
+    vault.set('Calendar.db', { content: JSON.stringify(cloudCal()), seq: 1 });
+    readError = new Error('offline');
+    await expect(runCloud('amadeus_create_event', { title: 'Should not land in the mirror', start: '2099-01-01', calendar: 'Calendar.db' }))
+      .rejects.toThrow('The cloud calendar is temporarily unavailable');
+    expect(JSON.parse(vault.get('Calendar.db')!.content).rows).toEqual([]);
+  });
+
+  it('leaves phone validation errors intact and skips a cloud write after cancellation', async () => {
+    vi.stubEnv('TANGU_PHONE', '1');
+    await expect(runCloud('amadeus_create_event', { title: 'Invalid date', start: 'nonsense' }, { execMode: 'host' }))
+      .rejects.not.toThrow('The cloud calendar is temporarily unavailable');
+    const abort = new AbortController();
+    let reads = 0;
+    configureTangu({
+      host: {} as any,
+      brain: { amadeus: { ...facet, readHumanCalendar: async () => {
+        if (++reads === 2) abort.abort(new Error('tool canceled'));
+        return human;
+      } } } as any,
+      billing: {} as any, profile: createTanguProfile({ sandboxMode: 'docker' }),
+    });
+    await expect(runCloud('amadeus_create_event', { title: 'Canceled', start: '2099-01-01' }, { execMode: 'host', signal: abort.signal }))
+      .rejects.toThrow('tool canceled');
+    expect(writes).toEqual([]);
   });
 
   it('a new user has no calendar file: the first event creates it with the fixed column ids, the vault stays empty', async () => {

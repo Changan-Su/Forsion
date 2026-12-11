@@ -1,3 +1,4 @@
+import { migrateSingleColumnSpaceWindow } from '@lcl/engine/singleColumnKey'
 import { addSpaceToDesktop } from './spaceShortcut'
 import { windowKind } from './windowKind'
 /** 用户自定义 Space(L0 数据 Space):~/.tangu/spaces/<slug>/space.json → registerSpace。
@@ -124,6 +125,10 @@ const toPanels = (list: SpacePanelSpec[]): PersistedPanel[] => list.map((p) => (
  *  只在 version 真的变化时动手:用户自己调的布局照常保存,不受影响。 */
 const RECIPE_VER_KEY = 'forsion_space_recipe_ver'
 function migrateRecipeLayout(spec: SpaceSpec): void {
+  if (WINDOW_SPACE_ID && window.tangu?.mobile) {
+    migrateSingleColumnSpaceWindow(spec.id, spec.version)
+    return
+  }
   if (windowKind() === 'mini') return // Mini never migrates or resets full workspace layouts.
   if (!spec.version) return // 没声明版本 = 老配方,不介入(丢布局的代价比不更新大)
   let map: Record<string, string> = {}

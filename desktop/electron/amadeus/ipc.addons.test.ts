@@ -2,7 +2,7 @@
  * 插件拓展(manifest `extends`,2026-12-05+)在主进程插件装载器里的那一半(检查第 9 条的桌面一半 + 第 1 步的装载口径)。钉:
  *  ① 「插件拓展」关着(缺省):拓展包列成 blocked 'api'、代码一行不读,原因写明是开关关着 —— 和旧宿主的处理一样;
  *  ② 开着:合规的拓展照常发代码,extends 原样带出;没写 main、也没有 main.js 的(纯数据调整)照样装(代码为空);
- *  ③ 开着也拒:带引擎那一半的、叠两个原插件的、apiVersion 不是 2 的,代码都不读;
+ *  ③ 开着也拒:带引擎那一半的、叠三个及以上原插件的(两个是适配拓展,12-09 起收)、apiVersion 不是 2 的,代码都不读;
  *  ④ 开发副本(Sandbox / 本机做的拓展走这条)同一套:合规的装、没有 main.js 的装、带引擎那一半的拒;
  *  ⑤ 普通插件:开关开不开,列出来的东西逐字一样。
  * 负对照(12-05 实跑,脚本思路见 PR):主进程闸不查引擎那一半 → ③ 红。
@@ -95,20 +95,23 @@ it('② 开着:合规的拓展发代码;纯数据调整(没写 main、没有 mai
   expect(p['flashcards-rename'].blocked).toBeUndefined()
 })
 
-it('③ 开着也拒:带引擎那一半 / 叠两个原插件 / apiVersion 1 / 写了 main 却读不到', async () => {
+it('③ 开着也拒:带引擎那一半 / 叠三个原插件(两个是适配拓展,12-09 起收)/ apiVersion 1 / 写了 main 却读不到', async () => {
   env.addons = true
   await installed('flashcards', BASE)
   await installed('with-engine', { ...ADDON, id: 'with-engine' }, { 'main.js': 'x', 'tangu-plugins/k/tangu-plugin.json': JSON.stringify({ id: 'k' }) })
   await installed('with-skill', { ...ADDON, id: 'with-skill' }, { 'main.js': 'x', 'skills/s/SKILL.md': '---\nname: s\n---' })
   await installed('two-bases', { ...ADDON, id: 'two-bases', extends: [{ id: 'flashcards' }, { id: 'calendar' }] })
+  await installed('three-bases', { ...ADDON, id: 'three-bases', extends: [{ id: 'flashcards' }, { id: 'calendar' }, { id: 'notes' }] })
   await installed('api-one', { ...ADDON, id: 'api-one', apiVersion: 1 })
   await installed('lost-main', { ...ADDON, id: 'lost-main', main: 'dist/main.js' })
   const p = await list()
   expect(p['with-engine']).toMatchObject({ blocked: 'invalid', code: '' })
   expect(p['with-engine'].blockedReason).toMatch(/engine content/)
   expect(p['with-skill']).toMatchObject({ blocked: 'invalid', code: '' })
-  expect(p['two-bases']).toMatchObject({ blocked: 'invalid', code: '' })
-  expect(p['two-bases'].blockedReason).toMatch(/two plugins/)
+  expect(p['two-bases'].blocked ?? null).toBeNull() // 适配拓展(第 2 期第 5 步)
+  expect(p['two-bases'].code).toBeTruthy()
+  expect(p['three-bases']).toMatchObject({ blocked: 'invalid', code: '' })
+  expect(p['three-bases'].blockedReason).toMatch(/more than 2 plugins/)
   expect(p['api-one']).toMatchObject({ blocked: 'api', code: '', blockedReason: 'add-ons must declare "apiVersion": 2' })
   expect(p['lost-main']).toBeUndefined() // 显式声明的 main 读不到:与普通插件同口径,整个不列
 })

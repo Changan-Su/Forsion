@@ -25,6 +25,13 @@ export function vaultScopeKey(state: VaultIdentity): string {
 export const vaultRouteSide = (state: VaultIdentity): 'local' | 'cloud' =>
   vaultKindOf(state) === 'local' ? 'local' : 'cloud'
 
+/** 桌面左栏的会话 / 文件侧过滤。在线打开智库只换笔记从哪读;引擎、agents/、human/ 都还在这台电脑,
+ *  而且在线时「本地 | 云端」滑块是藏掉的,没法换侧 —— 所以不过滤:本机 Agent、本机项目、云端 Project 都列。
+ *  只有旧的云端镜像那一侧还按「云端」过滤。 */
 export function workspaceVaultFilter(state: VaultIdentity, desktop: boolean, left: boolean): 'local' | 'cloud' | undefined {
-  return desktop && left && vaultKindOf(state) !== 'shared' ? vaultRouteSide(state) : undefined
+  if (!desktop || !left) return undefined
+  const kind = vaultKindOf(state)
+  if (kind === 'local') return 'local'
+  if (kind === 'legacy-mirror') return 'cloud'
+  return undefined
 }

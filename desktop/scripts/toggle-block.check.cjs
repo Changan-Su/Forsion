@@ -42,11 +42,11 @@ async function clickText(page, selector, end = false) {
 async function main() {
   const browser = await chromium.launch({ executablePath: chromiumPath(), headless: true })
   const errors = []
-  const fresh = async (seed, locale = 'zh-CN') => {
+  const fresh = async (seed, locale = 'zh-CN', selector = FOLD) => {
     const p = await browser.newPage({ locale, viewport: { width: 1200, height: 860 } })
     p.on('pageerror', (e) => errors.push(e.message))
     await p.goto(`${URL}?upage&upane&useed=${encodeURIComponent(seed)}`)
-    await p.waitForSelector(FOLD)
+    await p.waitForSelector(selector)
     return p
   }
   const saved = async (p) => {
@@ -67,6 +67,22 @@ async function main() {
     check('编辑标题不露隐藏令牌', await tokenWidth(p) === 0)
     const md = await saved(p)
     check('标题编辑保留完整内容与 Markdown 令牌', md.includes('[!fold]-') && md.includes('edited') && md.includes('内容二'), md)
+    const heights = await p.locator(FOLD).evaluate(async el => {
+      const body = el.children[1]
+      const sample = async () => {
+        el.querySelector('.callout-chevron').click()
+        const start = performance.now(), values = []
+        do {
+          await new Promise(requestAnimationFrame)
+          values.push(body.getBoundingClientRect().height)
+        } while (performance.now() - start < 300)
+        return values
+      }
+      return { opening: await sample(), closing: await sample() }
+    })
+    const fullHeight = heights.opening.at(-1)
+    check('折叠块展开和收起都经过中间高度', fullHeight > 0 && heights.closing.at(-1) === 0 &&
+      [heights.opening, heights.closing].every(frames => frames.some(h => h > 0 && h < fullHeight)), heights)
     await p.locator(ARROW).click()
     const after = await p.locator(ARROW).boundingBox()
     await p.locator(`${FOLD} > p`).nth(1).waitFor({ state: 'visible' })
@@ -225,6 +241,35 @@ async function main() {
         && await p.evaluate(() => window.__upage.probe.view().state.selection.toJSON().type === 'node'), await structure(p))
       await p.close()
     }
+
+    p = await fresh('Start\n\n> [!note]- Test\n>\n> alpha**secret**omega\n\nEnd', 'zh-CN', '.callout-note')
+    await p.evaluate(() => window.__openFind({ replace: true }))
+    const query = p.locator('.amx-findbar input').first()
+    const count = p.locator('.amx-findbar-count')
+    await query.fill('secret')
+    await count.filter({ hasText: '1/1' }).waitFor()
+    await query.fill('alphaomega')
+    await count.filter({ hasText: /^0$/ }).waitFor()
+    check('收起的有色标注仍可搜索加粗正文，替换不会跨过中间的字', await p.locator('.amx-findbar-act').last().isDisabled() &&
+      (await p.locator('.callout').textContent()).includes('alphasecretomega'))
+    await p.close()
+
+    // Collapse near the bottom while the pane would otherwise clamp scrollTop.
+    p = await fresh('> [!fold]+ Long section\n>\n' + Array.from({ length: 100 }, (_, i) => '> Paragraph ' + i).join('\n>\n') + '\n\nTail')
+    const anchor = await p.evaluate(async () => {
+      const pane = document.querySelector('.amx-pane.amx-editor')
+      pane.scrollTop = pane.scrollHeight
+      const before = pane.scrollTop
+      pane.querySelector('.callout-chevron').click()
+      await new Promise(r => setTimeout(r, 350))
+      const held = pane.scrollTop
+      pane.scrollTop = 0
+      await new Promise(requestAnimationFrame)
+      await new Promise(requestAnimationFrame)
+      return { before, held, released: pane.scrollHeight <= pane.clientHeight + 1 }
+    })
+    check('收起长块保留页底滚动位置，向上滚动后释放余量', anchor.before > 0 && Math.abs(anchor.held - anchor.before) <= 1 && anchor.released, JSON.stringify(anchor))
+    await p.close()
 
     p = await fresh('> [!fold]+ Source\n>\n> Body\n\nAfter')
     await p.locator(HEAD).hover()

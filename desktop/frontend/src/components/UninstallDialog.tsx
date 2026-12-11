@@ -96,6 +96,11 @@ registerMessages({
   'uninstall.plugin.done': { zh: '已卸载插件「{name}」', en: 'Plugin “{name}” uninstalled' },
   // 商店版取代了同一个包的旧普通目录:卸商店版时那一行 / 单独清理旧副本的对话框
   'uninstall.plugin.superseded': { zh: '本机旧的本地安装 v{version}', en: 'Older local install v{version} on this device' },
+  // 第 2 期第 5 步:叠在两个插件上的拓展(适配拓展)。两个都卸了才跟着进回收站;还剩一个就留着,等它装回来
+  'uninstall.plugin.adapterGoes': { zh: '适配拓展「{name}」', en: 'Adapter add-on “{name}”' },
+  'uninstall.plugin.adapterGoesSub': { zh: '它叠的两个插件都不在了，跟着一起走', en: 'Neither plugin it sits on is left, so it goes too' },
+  'uninstall.plugin.adapterStays': { zh: '适配拓展「{name}」', en: 'Adapter add-on “{name}”' },
+  'uninstall.plugin.adapterStaysSub': { zh: '它还叠在「{other}」上：先留着，再装回来就照常用', en: 'It still sits on “{other}”, so it stays and works again once you reinstall' },
   'uninstall.plugin.supersededSub': { zh: '已停用。不一起移走的话，卸掉商店版后它会重新运行', en: 'Turned off. If you keep it, it starts running again once you uninstall the store version' },
   'uninstall.plugin.keepOld': { zh: '保留旧副本', en: 'Keep the old copy' },
   'uninstall.superseded.title': { zh: '把旧的本地安装「{name} v{version}」移到回收站？', en: 'Move the older local install of “{name}” (v{version}) to the Trash?' },
@@ -327,7 +332,7 @@ export function SkillUninstallDialog({ skillKey, agentSlug, name: fallbackName, 
 
 /** 卸载插件(Forsion 插件与引擎插件;设置页与商店共用)。框只收集选择,真正的卸载(停内嵌引擎插件、重载、重扫)由调用方做。
  *  vaultFolder:库里的工作文件夹(pluginStore.pluginVaultFolder 算出,库里没有就不传);skills / agents:捆绑包里带的。 */
-export function PluginUninstallDialog({ name, warning, vaultFolder, cloudData, dataBytes, skills = 0, agents = [], superseded, onConfirm, onClose }: {
+export function PluginUninstallDialog({ name, warning, vaultFolder, cloudData, dataBytes, skills = 0, agents = [], superseded, adapters = [], onConfirm, onClose }: {
   name: string
   /** 还有别的插件依赖它时的提醒,排在正文前面。 */
   warning?: string
@@ -341,6 +346,9 @@ export function PluginUninstallDialog({ name, warning, vaultFolder, cloudData, d
   agents?: string[]
   /** 这份商店安装取代的旧普通目录(AmadeusPlugin.supersedes):缺省一起进回收站,勾「保留旧副本」才留下(留下就是重新运行它)。 */
   superseded?: { version: string } | null
+  /** 叠在它上面的适配拓展(第 2 期第 5 步,control.ts adapterUninstallPlan):goes = 两个原插件都不在了,跟着进回收站;
+   *  否则留着(写它还叠在哪一个上)。调用方按同一份计划把 goes 的那几个交给 uninstallForsionPlugin。 */
+  adapters?: { name: string; goes: boolean; other?: string }[]
   /** reason:用户在框里选的卸载理由(可不选 = 不带);调用方原样交给 pluginUninstall,随 plugin_lifecycle 报。 */
   onConfirm: (opts: { keepSettings: boolean; moveVault: boolean; keepOld: boolean; reason?: LifecycleReason }) => void
   onClose: () => void
@@ -357,6 +365,9 @@ export function PluginUninstallDialog({ name, warning, vaultFolder, cloudData, d
     ...(skills ? [{ icon: <Sparkles {...ic} />, title: t('uninstall.plugin.skills', { n: skills }), dest: t('uninstall.plugin.skillsGo') }] : []),
     ...agents.map((a) => ({ icon: <Bot {...ic} />, title: t('uninstall.plugin.agent', { name: a }), sub: t('uninstall.plugin.agentSub'), dest: t('uninstall.keep'), tone: 'keep' as const })),
     ...(superseded ? [{ icon: <Package {...ic} />, title: t('uninstall.plugin.superseded', { version: superseded.version }), sub: t('uninstall.plugin.supersededSub'), dest: t('uninstall.trash30'), check: { key: 'keepOld', label: t('uninstall.plugin.keepOld'), checkedDest: t('uninstall.keep'), checkedTone: 'keep' as const } }] : []),
+    ...adapters.map((a) => (a.goes
+      ? { icon: <Package {...ic} />, title: t('uninstall.plugin.adapterGoes', { name: a.name }), sub: t('uninstall.plugin.adapterGoesSub'), dest: t('uninstall.trash30') }
+      : { icon: <Package {...ic} />, title: t('uninstall.plugin.adapterStays', { name: a.name }), sub: t('uninstall.plugin.adapterStaysSub', { other: a.other ?? '' }), dest: t('uninstall.keep'), tone: 'keep' as const })),
   ]
   return <UninstallDialog
     title={t('uninstall.plugin.title', { name })} message={warning ? `${warning} ${t('uninstall.plugin.msg')}` : t('uninstall.plugin.msg')} rows={rows}

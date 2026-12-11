@@ -20,7 +20,7 @@ const status = (over: Partial<SandboxStatus> = {}): SandboxStatus => ({
   v: 1, state: 'running', pluginId: 'reading-log', name: 'Reading log', version: '0.1.0', dir: '/work/proj/reading-log',
   views: ['shelf'], spaces: [], hiddenSpaces: [], setupError: null, blocked: null, mountErrors: [],
   logs: [{ level: 'warn', text: 'workFolder() not granted' }], warnCount: 1, errorCount: 0, loads: 1, windowVisible: false,
-  vault: '/home/sandbox/reading-log/vault', activeSpace: null, notices: [], dialog: null, filesArmed: null, installed: null, addon: null, ...over,
+  vault: '/home/sandbox/reading-log/vault', activeSpace: null, notices: [], dialog: null, filesArmed: null, installed: null, addon: null, addons: [], ...over,
 });
 
 const call = (name: string, args: Record<string, unknown>, ctx: ToolContext) =>
@@ -166,6 +166,27 @@ describe('插件说的话圈成数据区', () => {
     const plain = describeStatus(status({ installed: { state: 'none', version: '', changed: 0, folder: '' } }));
     expect(plain).not.toMatch(/add-on|Plugin add-ons|Load into Forsion/);
     expect(plain).toMatch(/installs it with Install/);
+  });
+
+  it('adapter add-ons (12-09): one sentence per base from addons; the switch once; a single base reads exactly as before, with or without addons', () => {
+    const a = { base: 'flashcards', found: true, folder: 'market-7c1f', version: '1.3.0', hostSwitch: true };
+    const b = { base: 'reading-log', found: true, folder: 'reading-log', version: '2.0.0', hostSwitch: true };
+    // 单原插件:和以前一字不差(手写的原句);新桌面报 addons = [addon]、老桌面没有 addons,两样说的一样
+    const before = 'This is an add-on on "flashcards": the sandbox also loaded that base plugin, copied from the user\'s own Forsion (plugins/market-7c1f, version 1.3.0; its package only, none of its data), '
+      + 'with Plugin add-ons switched on inside the sandbox. Open the base\'s Space or views to see your hooks; "command" also runs the base\'s commands. Plugin add-ons is on in the user\'s own Forsion.';
+    expect(describeStatus(status({ addon: a })).split('\n')).toContain(before);
+    expect(describeStatus(status({ addon: a, addons: [a] })).split('\n')).toContain(before);
+    const both = describeStatus(status({ addon: a, addons: [a, b] }));
+    expect(both).toContain('This is an adapter add-on on "flashcards" and "reading-log" (it sits on two plugins at once)');
+    expect(both).toContain('"flashcards" was copied in from the user\'s own Forsion (plugins/market-7c1f, version 1.3.0; its package only, none of its data).');
+    expect(both).toContain('"reading-log" was copied in from the user\'s own Forsion (plugins/reading-log, version 2.0.0; its package only, none of its data).');
+    expect(both).toMatch(/Plugin add-ons is switched on inside the sandbox\. Open either base's Space or views.*"command" also runs both bases' commands\./);
+    expect(both.match(/Plugin add-ons is on in the user's own Forsion/g)).toHaveLength(1);
+    expect(both).not.toContain('the sandbox also loaded that base plugin');
+    const half = describeStatus(status({ addon: a, addons: [a, { ...b, found: false, folder: '', version: '' }].map((x) => ({ ...x, hostSwitch: false })) }));
+    expect(half).toMatch(/no installed plugin with the id "reading-log", so the sandbox has no copy of it and the add-on does not start/);
+    expect(half).not.toMatch(/switched on inside the sandbox/);
+    expect(half.match(/Plugin add-ons is OFF/g)).toHaveLength(1);
   });
 });
 
@@ -378,6 +399,14 @@ describe('契约', () => {
     expect(parseSandboxStatus({ ...old, addon: { base: 'Bad Id', found: true } })?.addon).toBeNull();
     expect(parseSandboxStatus({ ...old, addon: { base: 'flashcards', found: 1, folder: 'a/b', version: '1.3.0', hostSwitch: 'yes' } })?.addon)
       .toEqual({ base: 'flashcards', found: false, folder: '', version: '1.3.0', hostSwitch: null });
+    // addons(12-09):老桌面 / 普通插件不报 = [];逐项过 parseSandboxAddon,坏的那项丢掉;最多两项;不是数组 = []
+    expect(parseSandboxStatus(old)?.addons).toEqual([]);
+    const fa = { base: 'flashcards', found: true, folder: 'market-7c1f', version: '1.3.0', hostSwitch: true };
+    const rb = { base: 'reading-log', found: false, folder: '', version: '', hostSwitch: null };
+    expect(parseSandboxStatus({ ...old, addons: [fa, rb] })?.addons).toEqual([fa, rb]);
+    expect(parseSandboxStatus({ ...old, addons: [{ base: 'Bad Id' }, fa, 'x', null] })?.addons).toEqual([fa]);
+    expect(parseSandboxStatus({ ...old, addons: [fa, rb, { ...fa, base: 'third' }] })?.addons).toEqual([fa, rb]);
+    expect(parseSandboxStatus({ ...old, addons: { 0: fa } })?.addons).toEqual([]);
     expect(parseSandboxAction({ outline: 'x' })).toBeNull();
     expect(parseSandboxAction({ did: 'clicked', newLogs: Array.from({ length: 60 }, (_, i) => ({ level: 'x', text: `${i}` })) })!.newLogs).toHaveLength(40);
   });

@@ -136,45 +136,51 @@ exports.default = async function afterPack(context) {
     // fs.stat,在 signIgnore 之前)直接 ENOENT 退出。
     const dangling = removeDanglingSymlinks(appPath);
     if (dangling.length) console.log(`[afterPack] 删除 ${dangling.length} 个悬空软链接:${dangling.slice(0, 5).map((p) => path.relative(appPath, p)).join(', ')}${dangling.length > 5 ? ' …' : ''}`);
+    // The signed release hook runs the office gate on the Developer ID application
+    // during Apple's processing window. Local and unsigned builds still need ad-hoc signing here.
+    if (packager.config.afterSign === './build/notarize-update-zip.cjs') return;
     console.log(`[afterPack] codesign ad-hoc(--force --deep --sign -)→ ${appPath}`);
     execFileSync('codesign', ['--force', '--deep', '--sign', '-', appPath], { stdio: 'inherit' });
     console.log('[afterPack] ad-hoc 签名完成');
   }
 
+  if (product.agentBackend) verifyPackagedOffice(context, resourcesDir());
+};
+
+function verifyPackagedOffice({appOutDir, packager, electronPlatformName, arch}, resources) {
   // ⑤ 随包 LibreOffice 转换引擎闸:用**打包出来的 app 本体**(ELECTRON_RUN_AS_NODE —— 引擎就跑在它上面;
   //    CI 的 setup-node 是 20,够不上 kit 要的 ≥22.19)把现写的最小 docx 真转成 PDF。放在 ② 签名之后:
   //    --deep 会重签 Resources 里嵌套的 LibreOfficeDev.app,要验的是签完的样子。
   //    ⚠️ 验不到:Windows 的 VC++ 运行库是否真走 app-local(runner 自带 VC++);这里只能查 DLL 在位。
-  if (product.agentBackend) {
-    const { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require('fs');
-    const { kitEntry, enginePackage, VC_DLLS } = require('./fetch-office.cjs');
-    const officeRoot = path.join(resourcesDir(), 'office');
-    if (existsSync(path.join(__dirname, 'office', '.skipped'))) {
-      console.log('[afterPack] LibreOffice 转换引擎已跳过(.skipped)→ 跳过转换检查');
-    } else {
-      if (electronPlatformName === 'win32') {
-        const bin = path.join(officeRoot, 'node_modules', '@deepseek-ai', enginePackage('win32', require('electron-builder').Arch[arch]), 'bin');
-        for (const dll of VC_DLLS) if (!existsSync(path.join(bin, dll))) throw new Error(`[afterPack] 随包 LibreOffice 缺 app-local ${dll}`);
-      }
-      const name = packager.appInfo.productFilename;
-      const exe = electronPlatformName === 'darwin' ? path.join(appOutDir, `${name}.app`, 'Contents', 'MacOS', name)
-        : electronPlatformName === 'win32' ? path.join(appOutDir, `${name}.exe`)
-          : path.join(appOutDir, packager.executableName);
-      const tmp = mkdtempSync(path.join(require('os').tmpdir(), 'forsion-office-gate-'));
-      try {
-        const script = path.join(tmp, 'gate.mjs');
-        writeFileSync(script, OFFICE_GATE);
-        execFileSync(exe, [script, kitEntry(officeRoot), path.join(tmp, 'gate.docx'), path.join(tmp, 'gate.pdf')],
-          { stdio: 'inherit', env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 600_000 });
-        const pdf = readFileSync(path.join(tmp, 'gate.pdf'));
-        if (pdf.length < 1000 || pdf.subarray(0, 5).toString() !== '%PDF-') throw new Error(`[afterPack] 随包 LibreOffice 产出的不是 PDF(${pdf.length} B)`);
-        console.log(`[afterPack] 随包 LibreOffice 转换 docx→PDF ✓ (${pdf.length} B)`);
-      } finally {
-        rmSync(tmp, { recursive: true, force: true });
-      }
+  const { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require('fs');
+  const { kitEntry, enginePackage, VC_DLLS } = require('./fetch-office.cjs');
+  const officeRoot = path.join(resources, 'office');
+  if (existsSync(path.join(__dirname, 'office', '.skipped'))) {
+    console.log('[afterPack] LibreOffice 转换引擎已跳过(.skipped)→ 跳过转换检查');
+  } else {
+    if (electronPlatformName === 'win32') {
+      const bin = path.join(officeRoot, 'node_modules', '@deepseek-ai', enginePackage('win32', require('electron-builder').Arch[arch]), 'bin');
+      for (const dll of VC_DLLS) if (!existsSync(path.join(bin, dll))) throw new Error(`[afterPack] 随包 LibreOffice 缺 app-local ${dll}`);
+    }
+    const name = packager.appInfo.productFilename;
+    const exe = electronPlatformName === 'darwin' ? path.join(appOutDir, `${name}.app`, 'Contents', 'MacOS', name)
+      : electronPlatformName === 'win32' ? path.join(appOutDir, `${name}.exe`)
+        : path.join(appOutDir, packager.executableName);
+    const tmp = mkdtempSync(path.join(require('os').tmpdir(), 'forsion-office-gate-'));
+    try {
+      const script = path.join(tmp, 'gate.mjs');
+      writeFileSync(script, OFFICE_GATE);
+      execFileSync(exe, [script, kitEntry(officeRoot), path.join(tmp, 'gate.docx'), path.join(tmp, 'gate.pdf')],
+        { stdio: 'inherit', env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 600_000 });
+      const pdf = readFileSync(path.join(tmp, 'gate.pdf'));
+      if (pdf.length < 1000 || pdf.subarray(0, 5).toString() !== '%PDF-') throw new Error(`[afterPack] 随包 LibreOffice 产出的不是 PDF(${pdf.length} B)`);
+      console.log(`[afterPack] 随包 LibreOffice 转换 docx→PDF ✓ (${pdf.length} B)`);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
     }
   }
-};
+}
+exports.verifyPackagedOffice = verifyPackagedOffice;
 
 /** ⑤ 的检查脚本:用 kit 自带的 fflate 现拼一份最小 docx(不依赖内置 Python 是否降级),再让 kit 转 PDF。 */
 const OFFICE_GATE = `import { createRequire } from 'node:module';

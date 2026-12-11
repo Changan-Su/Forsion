@@ -24,6 +24,7 @@ registerMessages({
   'amxbridge.dbRefsIncomplete': { zh: '请检查这些表的名称和关联列，部分更新失败：{paths}', en: 'Some database updates failed. Check the names and relation columns in {paths}.' },
   'amxbridge.dbRenameIncomplete': { zh: '文件已改名为「{path}」，请检查表的标题和笔记中的引用。', en: 'File renamed to “{path}”. Check the database title and its references in your notes.' },
   'amxbridge.fileExists': { zh: '目标文件已存在', en: 'A file with that name already exists' },
+  'amxbridge.fileMissing': { zh: '目标文件已不存在', en: 'The file no longer exists' },
   // ── 云端桥(web)────────────────────────────────────────────────────────────
   'amxbridge.desktopOnly': { zh: '此操作仅桌面端可用', en: 'This action is only available in the desktop app' },
   'amxbridge.conflictReloaded': { zh: '云端已有更新，已加载最新版本（本次未保存的修改被覆盖）', en: 'A newer version was in the cloud, so it was loaded (your unsaved edits were overwritten)' },

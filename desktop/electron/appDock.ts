@@ -76,8 +76,8 @@ export function panelRectFor(target: Rectangle, side: DockSide, panelWidth: numb
  * 用户动了面板 → 目标该去哪。尺寸没变 = 整体拖动(目标只挪不缩放);尺寸变了 = 拉边:
  * 上下沿两边同步;拉的是贴着目标的那条缝 → 目标跟着变宽/变窄;拉的是外沿 → 只改面板自己的宽度。
  */
-export function targetRectFor(prevPanel: Rectangle, panel: Rectangle, target: Rectangle, side: DockSide): { rect: Rectangle; resized: boolean } {
-  const resized = panel.width !== prevPanel.width || panel.height !== prevPanel.height
+export function targetRectFor(prevPanel: Rectangle, panel: Rectangle, target: Rectangle, side: DockSide, tolerance = 0): { rect: Rectangle; resized: boolean } {
+  const resized = Math.abs(panel.width - prevPanel.width) > tolerance || Math.abs(panel.height - prevPanel.height) > tolerance
   if (!resized) {
     const x = side === 'right' ? panel.x - target.width : panel.x + panel.width
     return { rect: { x, y: panel.y, width: target.width, height: target.height }, resized: false }
@@ -92,8 +92,9 @@ export function targetRectFor(prevPanel: Rectangle, panel: Rectangle, target: Re
   return { rect: { x: seam, y: panel.y, width: Math.max(MIN_TARGET_WIDTH / 2, right - seam), height: panel.height }, resized: true }
 }
 
-const sameRect = (a: Rectangle | null, b: Rectangle | null): boolean =>
-  !!a && !!b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
+const sameRect = (a: Rectangle | null, b: Rectangle | null, tolerance = 0): boolean =>
+  !!a && !!b && Math.abs(a.x - b.x) <= tolerance && Math.abs(a.y - b.y) <= tolerance
+    && Math.abs(a.width - b.width) <= tolerance && Math.abs(a.height - b.height) <= tolerance
 
 interface Probe { exists: boolean; onScreen: boolean; rect: Rectangle; frontPid: number }
 
@@ -118,6 +119,8 @@ export interface DockFollowDeps {
   /** 目标关了 / helper 没了。调用方负责收面板。 */
   onGone(reason: 'closed' | 'helper'): void
   intervalMs?: number
+  raiseInactive?(): void
+  boundsTolerance?: number
 }
 
 export function startDockFollow(deps: DockFollowDeps): () => void {
@@ -130,7 +133,7 @@ export function startDockFollow(deps: DockFollowDeps): () => void {
   /** 我们自己 setBounds 摆的位置:move/resize 事件里与它相同 = 程序化,不算用户。 */
   let placed: Rectangle | null = null
   /** 面板最近一次的已知位置(程序化或用户),用来区分「拖」与「拉边」。 */
-  let lastPanel: Rectangle | null = null
+  let lastPanel = win.getBounds()
   let placedAt = 0
   let userUntil = 0
   let panelWidth = win.getBounds().width
@@ -144,7 +147,7 @@ export function startDockFollow(deps: DockFollowDeps): () => void {
   const STABLE_PROBES = 3
 
   const place = (rect: Rectangle): void => {
-    if (win.isDestroyed() || sameRect(rect, win.getBounds())) return
+    if (win.isDestroyed() || sameRect(rect, win.getBounds(), deps.boundsTolerance)) return
     placed = rect
     lastPanel = rect
     placedAt = Date.now()
@@ -170,13 +173,13 @@ export function startDockFollow(deps: DockFollowDeps): () => void {
     const b = win.getBounds()
     // 我们自己摆的。系统可能把摆的位置再夹一下(实际 bounds ≠ 请求的),所以刚摆完的一小会儿也不算用户 ——
     // 否则被夹过的位置会被当成「用户拖了面板」再推给目标,两边互相推着跑。
-    if (sameRect(b, placed) || Date.now() - placedAt < 80) return
+    if (sameRect(b, placed, deps.boundsTolerance) || Date.now() - placedAt < 80) return
     placed = null
-    const prev = lastPanel ?? b
+    const prev = lastPanel
     lastPanel = b
     userUntil = Date.now() + USER_SETTLE_MS
-    if (b.width !== prev.width) panelWidth = Math.max(DOCK_PANEL_MIN_WIDTH, b.width)
-    if (target_) pushTarget(targetRectFor(prev, b, target_, side))
+    if (Math.abs(b.width - prev.width) > (deps.boundsTolerance ?? 0)) panelWidth = Math.max(DOCK_PANEL_MIN_WIDTH, b.width)
+    if (target_) pushTarget(targetRectFor(prev, b, target_, side, deps.boundsTolerance))
   }
   win.on('move', onUserChange)
   win.on('resize', onUserChange)
@@ -188,7 +191,7 @@ export function startDockFollow(deps: DockFollowDeps): () => void {
     probing = true
     let probe: Probe
     try {
-      probe = normalizeProbe(await deps.request({ cmd: 'dockProbe', windowId: target.windowId }))
+      probe = normalizeProbe(await deps.request({ cmd: 'dockProbe', pid: target.pid, windowId: target.windowId }))
       failures = 0
     } catch {
       if (++failures >= MAX_PROBE_FAILURES) { stop(); deps.onGone('helper') }
@@ -218,6 +221,7 @@ export function startDockFollow(deps: DockFollowDeps): () => void {
     // 目标 App 刚到前台 → 面板跟着提到最前(不抢焦点)。藏着的这时一并露面。
     const cameForward = probe.frontPid === target.pid && lastFront !== target.pid
     if (!win.isVisible() || cameForward) win.showInactive()
+    if (cameForward) deps.raiseInactive?.()
     lastFront = probe.frontPid
   }
 

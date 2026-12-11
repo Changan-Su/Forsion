@@ -129,6 +129,7 @@ export const ENGINE_ROUTES: readonly EngineRoute[] = [
   { method: 'DELETE', path: '/agent/inbox/:id', access: 'allow', src: 'routes/inbox.ts', why: 'soft-delete an inbox message' },
   { method: 'PATCH', path: '/agent/inbox/:id', access: 'allow', src: 'routes/inbox.ts', why: 'mark read / star' },
   { method: 'POST', path: '/agent/inbox/:id/claim', access: 'allow', src: 'routes/inbox.ts', why: 'claim a reward for the same account' },
+  { method: 'POST', path: '/agent/inbox/mirror', access: 'allow', src: 'routes/inbox.ts', why: 'copy cloud inbox read / archived flags onto the local copies (only ever marks read / archived)' },
   { method: 'POST', path: '/agent/inbox/pull', access: 'allow', src: 'routes/inbox.ts', why: 'pull cloud broadcasts' },
   { method: 'POST', path: '/agent/inbox/read-all', access: 'allow', src: 'routes/inbox.ts', why: 'mark all read' },
   { method: 'GET', path: '/agent/inbox/unread-count', access: 'allow', src: 'routes/inbox.ts', why: 'inbox badge' },
@@ -364,5 +365,6 @@ export const ENGINE_ROUTES: readonly EngineRoute[] = [
   { method: 'GET', path: '/agent/workspace/read', access: 'allow', src: 'routes/workspace.ts', why: 'session workspace read' },
   { method: 'POST', path: '/agent/workspace/upload', access: 'allow', src: 'routes/workspace.ts', why: 'attachments from the remote device (design §6.6)' },
   { method: 'POST', path: '/agent/amadeus/cutover/:action', access: 'deny-remote', src: 'standalone/main.ts', why: 'seals or unseals desktop online working copies during vault cutover for the local host only (the route itself returns 403 for remote origins)' },
+  { method: 'PUT', path: '/agent/phone/human-sync', access: 'deny-remote', src: 'standalone/main.ts', why: 'phone-owned human sync preference; only the local Android launcher can apply it' },
   { method: 'GET', path: '/health', access: 'allow', delegatedAdmin: true, src: 'standalone/main.ts', why: 'unauthenticated liveness probe' },
 ]

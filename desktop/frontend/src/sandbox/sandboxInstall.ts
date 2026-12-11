@@ -115,12 +115,25 @@ export const addonNotCreationText = (t: T): string => t('sandbox.addon.notCreati
 export const addonBaseMissingText = (base: string): string =>
   `this add-on extends "${base}", but no plugin with that id is installed in the sandbox (the user's own Forsion has none to copy), so it has nothing to sit on and does not start`
 
-/** 拓展在卡片上的事实行:叠在谁上面(没找到原插件 = 坏);用户那份没开「插件拓展」= 警告。拓展没有自己的视图是正常的,不报。 */
-export function addonFacts(addon: SandboxAddon, t: T): Array<{ kind: 'ok' | 'warn' | 'bad'; text: string }> {
-  const out: Array<{ kind: 'ok' | 'warn' | 'bad'; text: string }> = [addon.found
-    ? { kind: 'ok', text: t('sandbox.addon.on', { base: addon.base, version: ver(addon.version) }) }
-    : { kind: 'bad', text: t('sandbox.addon.noBase', { base: addon.base }) }]
-  if (addon.hostSwitch === false) out.push({ kind: 'warn', text: t('sandbox.addon.switchOff') })
+/** 状态里被测拓展的全部原插件(12-09 起 addons;老桌面没有 addons → 回落 addon;普通插件 = [])。 */
+export function statusAddons(st: { addon?: SandboxAddon | null; addons?: SandboxAddon[] | null } | null | undefined): SandboxAddon[] {
+  if (!st) return []
+  return st.addons?.length ? st.addons : st.addon ? [st.addon] : []
+}
+
+/** 子进程写进 setupError 的就是「某个原插件没拷进来」那句(卡片上另说人话,不再原样摆一遍)。适配拓展缺的可能是第二个(12-09)。 */
+export function isAddonBaseMissingError(st: { setupError?: string | null; addon?: SandboxAddon | null; addons?: SandboxAddon[] | null } | null | undefined): boolean {
+  return !!st?.setupError && statusAddons(st).some((a) => !a.found && st.setupError === addonBaseMissingText(a.base))
+}
+
+/** 拓展在卡片上的事实行:叠在谁上面(没找到原插件 = 坏);用户那份没开「插件拓展」= 警告。拓展没有自己的视图是正常的,不报。
+ *  给一个列表(状态的 addons,适配拓展两项;12-09)= 逐个原插件一行,开关的警告只出一次;给单个 = 和以前一样。 */
+export function addonFacts(addon: SandboxAddon | readonly SandboxAddon[], t: T): Array<{ kind: 'ok' | 'warn' | 'bad'; text: string }> {
+  const list: readonly SandboxAddon[] = Array.isArray(addon) ? addon : [addon as SandboxAddon]
+  const out: Array<{ kind: 'ok' | 'warn' | 'bad'; text: string }> = list.map((a) => (a.found
+    ? { kind: 'ok' as const, text: t('sandbox.addon.on', { base: a.base, version: ver(a.version) }) }
+    : { kind: 'bad' as const, text: t('sandbox.addon.noBase', { base: a.base }) }))
+  if (list.some((a) => a.hostSwitch === false)) out.push({ kind: 'warn', text: t('sandbox.addon.switchOff') })
   return out
 }
 

@@ -61,6 +61,9 @@ const V_SLOTS = {
 /** V / VO 段合进来之后在这里列它跑出来的全部 id(含不对到 13 条的,比如真鼠标拖动排序):整套时核用例集合用,缺一条就红。 */
 const UPGRADE_IDS = [...range('V', 1, 32), ...range('VO', 1, 7)] // V15 / V16:第 2 期第 1 步(按版本落盘的两份记录);V17 / V18:第 2 期第 2 步(数据格式变了、换版汇总信);V19–V24 / VO7:第 2 期第 3 步(换版前先查、先别更新);V25–V32:第 2 期第 4 步(拓展自带的样例;V29–V32 为 12-09 补的落点 / 读数据闸 / 异步 setup / 对话框)
 
+/** 第 2 期第 5 步(2026-12-09):适配拓展那一段(`--only adapters`,整套也跑)。整套时核用例集合用。 */
+const ADAPTER_IDS = range('AD', 1, 7)
+
 /** 冒烟结果的 id:名字开头那一段(O1 / SO / UO1 / TO8 / OLDK3 / V2 …);「台架跑完」这类没有 id。 */
 const idOf = (name) => (String(name).match(/^([A-Z]{1,5}\d{0,3})(?=\s)/) || [])[1] || null
 
@@ -93,6 +96,9 @@ const UNIT_FILES = {
   samples: ['desktop', 'frontend/src/amadeus/plugins/addons/samples.test.ts'],
   sandboxChild: ['desktop', 'electron/sandboxChild.test.ts'],
   sandboxTool: ['agent', 'src/tools/builtin/pluginSandbox.test.ts'],
+  // 第 2 期第 5 步(2026-12-09):适配拓展 —— ctx.bases、等它装上、两边各算各的、卸载、读数据的闸、防绕圈;门禁;沙箱窗口
+  adapter: ['desktop', 'frontend/src/amadeus/plugins/addons/adapter.test.ts'],
+  sandboxAdapter: ['desktop', 'frontend/src/sandbox/sandboxAdapter.test.ts'],
   bundles: ['agent', 'src/plugins/bundles.test.ts'],
   mobile: ['mobile', 'scripts/plugin-host.test.cjs'],
 }
@@ -236,6 +242,22 @@ const CLAUSES = [
     { text: '没声明账号请求:ctx.account 上没有 request,ctx.base 上也没有', smoke: ['N3'], units: [u('addons', '检查第 13 条'), u('data', 'ctx.base 上没有钥匙串、没有账号请求')] },
     { text: '声明了但用户没点头的也没有(第 1 期没有声明 / 点头机制:拓展一律没有 request,比这条更严)', v: ['accountDecl'], units: [u('addons', '检查第 13 条')] },
     { text: '叠在 Extend 上的拓展同样', v: ['extendBase'], units: [u('addons', '检查第 13 条')] },
+  ] },
+  // 第 2 期第 5 步(2026-12-09)不在方案第五节那 13 条里,单列一条
+  { n: 14, text: '(第 2 期第 5 步)适配拓展:叠在两个插件上,两边各算各的', parts: [
+    { text: '两边都装:两个都装着、都开着才跑;ctx.bases 两份、ctx.base 报错点名 ctx.bases;两边的挂接都接得上;清单里写三个及以上 / 适配拓展写 manifest overlay 拒收',
+      smoke: ['AD1'], units: [u('adapter', '两边各一份门面'), u('adapter', 'ctx.bases[包名] 就是 ctx.base'), u('adapter', '一项写包名、一项写那份安装的 market-<UUID> → 拒载'), u('gate', '两项的数组(适配拓展,12-09 起收)'), u('gate', '适配拓展写 manifest overlay')] },
+    { text: '少一边:「等〈那个插件的名字〉装上」,不跑、不算出错、不进出错计数、不发信;装上就照常起来;优先级表里排在 base-missing 之后、base-off 之前',
+      smoke: ['AD2'], units: [u('adapter', '等它装上'), ud('state', '① 优先级表', 100)] },
+    { text: '卸一边:适配拓展留着、变成等它装上(确认框写明);两个都卸了才跟着进回收站;另一边认不准(别名有歧义)时宁可留着;开发副本永远留着', smoke: ['AD3'], units: [u('adapter', '另一个还装着 → 留着'), u('adapter', '另一边认不准')] },
+    { text: '一边升级只查一边:只停挂在换了版那边的挂接,另一边照跑,整体「部分在跑」;体检 / 基线 / 汇总按 <拓展>~<原插件> 分开记,汇总信不重复数;单原插件的 key 不变',
+      smoke: ['AD4'], units: [u('adapter', '闪卡删了它接着的命令')] },
+    { text: '两边详情页都列出:「和〈另一个〉一起用」,一个开关;任一边「只跑原版」整个停并写明是哪一边', smoke: ['AD5'], units: [u('adapter', '任一边开着 → 整个停')] },
+    { text: '样例带两个原插件:按「拓展版本 @ 两个原插件版本」记,任何一边换版都重跑;样例沙箱和开发沙箱都把两个原插件拷进去',
+      smoke: ['AD6'], units: [ud('samplesRunner', '样例运行器 · 适配拓展', 6), ud('sandbox', '适配拓展', 6), ud('sandboxAdapter', '沙箱窗口:适配拓展', 3), u('sandboxTool', 'adapter add-ons (12-09)')] },
+    { text: '读数据的闸按原插件分别判(样例沙箱里按 baseDataBy 那一项,只认自有属性),不把两边绑在一起', units: [u('adapter', '按 baseDataBy 的那一项'), u('adapter', '只认自有的 baseData / baseDataBy')] },
+    { text: '防绕圈:事件带 cause;自己引起的不报回给自己(同步帧 + 投给它的信号回调没落定 / 结束后 300 毫秒,命令前后 / 界面 / 菜单只压帧);链上满 4 个不再投;两边轮流紧挨着连着换边 8 次先压住(同一边连着 4 次以上从头数)、只有换边的事续上、静 1.5 秒恢复;单原插件的拓展照收',
+      smoke: ['AD1', 'AD7'], units: [ud('adapter', '⑦ 防绕圈', 10)] },
   ] },
 ]
 
@@ -497,7 +519,7 @@ function evaluate(report, drop = DROP) {
   // 用例 id 集合(只在整套时核):main 上的 75 条 + 带 --baseline 的 B1–B4 + 带 --old 的旧版几条 + V_SLOTS 里填了的
   let idCheck = null
   if (!flags.only) {
-    const want = [...new Set([...MAIN_IDS, ...(flags.baseline ? BASELINE_IDS : []), ...(flags.old ? OLD_IDS : []), ...UPGRADE_IDS, ...Object.values(V_SLOTS).flat()])]
+    const want = [...new Set([...MAIN_IDS, ...(flags.baseline ? BASELINE_IDS : []), ...(flags.old ? OLD_IDS : []), ...UPGRADE_IDS, ...ADAPTER_IDS, ...Object.values(V_SLOTS).flat()])]
     const ran = new Set([...byId.keys(), ...(report.gapProbes || []).map((g) => g.id)])
     idCheck = { want: want.length, missing: want.filter((id) => !ran.has(id)), extra: [...ran].filter((id) => !want.includes(id)) }
   }
@@ -506,7 +528,7 @@ function evaluate(report, drop = DROP) {
 
 function printTable(t, report) {
   const flags = report.flags || {}
-  console.log(`\n════════ 方案第五节 13 条(${flags.only ? `--only ${flags.only}` : '整套'}${t.drop ? `,负对照 drop-case=${t.drop}` : ''})════════`)
+  console.log(`\n════════ 方案第五节 13 条 + 第 2 期第 5 步第 14 条(${flags.only ? `--only ${flags.only}` : '整套'}${t.drop ? `,负对照 drop-case=${t.drop}` : ''})════════`)
   for (const c of t.clauses) {
     console.log(`第 ${c.n} 条  ${c.status}`)
     for (const p of c.parts) {
@@ -535,7 +557,8 @@ function printTable(t, report) {
       + `${t.idCheck.extra.length ? `;表外另跑了 ${t.idCheck.extra.join(' ')}` : ''}`)
   }
   const red = t.clauses.filter((c) => c.status === '红').length
-  console.log(`13 条:过 ${13 - red} / 红 ${red}${t.idCheck?.missing.length ? ' · 用例集合缺条' : ''}`)
+  const n = t.clauses.length // 方案第五节 13 条 + 第 2 期第 5 步单列的第 14 条
+  console.log(`${n} 条:过 ${n - red} / 红 ${red}${t.idCheck?.missing.length ? ' · 用例集合缺条' : ''}`)
 }
 
 /**
@@ -579,7 +602,7 @@ function fromResult() {
   process.exit(t.clauses.some((c) => c.status === '红') || t.idCheck?.missing.length ? 1 : 0)
 }
 
-module.exports = { MAIN_IDS, BASELINE_IDS, OLD_IDS, UPGRADE_IDS, V_SLOTS, CLAUSES, UNIT_FILES, DROP, FROM, idOf, runUnits, judgeOldDesktop, probeOldModules, evaluate, printTable, finish, fromResult }
+module.exports = { MAIN_IDS, BASELINE_IDS, OLD_IDS, UPGRADE_IDS, ADAPTER_IDS, V_SLOTS, CLAUSES, UNIT_FILES, DROP, FROM, idOf, runUnits, judgeOldDesktop, probeOldModules, evaluate, printTable, finish, fromResult }
 
 if (require.main === module && process.argv[2] === '--probe-old') {
   probeOldChild(JSON.parse(process.argv[3])).then(

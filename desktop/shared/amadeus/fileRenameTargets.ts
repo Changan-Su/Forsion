@@ -1,4 +1,28 @@
 import { normPath, relPath } from './assets'
+import { resolveVaultPath } from './vaultPath'
+import { isPdfLinkInner } from './pdfLink'
+
+/** Resolve Markdown attachment destinations that have a unique pre-move identity. */
+export function markdownAttachmentTarget(files: readonly string[]) {
+  const paths = new Set(files)
+  const bare = new Map<string, string | null>()
+  for (const file of files) {
+    if (file.split('/').some(part => part.startsWith('.') || part === 'node_modules')) continue
+    const name = file.split('/').at(-1)!.toLowerCase()
+    bare.set(name, bare.has(name) ? null : file)
+  }
+  return (href: string, page: string): string | null => {
+    let name: string
+    try { name = decodeURIComponent(href.split(/[?#]/)[0]) } catch { return null }
+    if (!name || name.startsWith('/') || name.includes('\\')) return null
+    if (!name.includes('/')) return bare.get(name.toLowerCase()) ?? null
+    const dir = page.split('/').slice(0, -1).join('/')
+    const relative = normPath(`${dir}/${name}`)
+    const rooted = normPath(name)
+    if (paths.has(relative)) return relative !== rooted && paths.has(rooted) ? null : relative
+    return paths.has(rooted) ? rooted : null
+  }
+}
 
 /** List only non-page files. Paths here are never treated as documents to read or rewrite. */
 export function fileRenameTargets(
@@ -13,11 +37,15 @@ export function fileRenameTargets(
   const dir = (p: string) => p.slice(0, Math.max(0, p.lastIndexOf('/')))
   function index(paths: readonly string[]) {
     const exact = new Set(paths)
+    const byName = new Map<string, string[]>()
     // A basename collision has different winners for a link and an embed, and across hosts.
     const bare = new Map<string, string | null>()
     for (const path of paths) {
       const name = leaf(path).toLowerCase()
       bare.set(name, bare.has(name) ? null : path)
+      const matches = byName.get(name) ?? []
+      matches.push(path)
+      byName.set(name, matches)
     }
     return (target: string, page: string, embed: boolean): string | null => {
       const qualified = target.includes('/')
@@ -25,13 +53,19 @@ export function fileRenameTargets(
       const names = [target]
       // Excalidraw and registered compound document types allow omission of the final .md.
       if (!/\.md$/i.test(target) && /\.[\w-]+$/.test(target)) names.push(target + '.md')
+      // PDF embeds receive a vault path from the same source-relative resolver as PDF links.
+      if (!embed || isPdfLinkInner(target)) {
+        for (const name of names) {
+          const match = resolveVaultPath(name, byName.get(leaf(name).toLowerCase()) ?? [], page)
+          if (match) return match
+        }
+        return null
+      }
       for (const name of names) {
         if (qualified) {
           if (exact.has(name)) candidates.add(name)
-          if (embed) {
-            const local = normPath(dir(page) + '/' + name)
-            if (exact.has(local)) candidates.add(local)
-          }
+          const local = normPath(dir(page) + '/' + name)
+          if (exact.has(local)) candidates.add(local)
         } else {
           const hit = bare.get(name.toLowerCase())
           if (hit === null) return null

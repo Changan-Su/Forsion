@@ -28,6 +28,7 @@ export interface LegacyClients { families: string[]; seenAt: number | null }
 /** 没有基线时两份文本怎么合:见 contracts/agentSyncRules.ts(同步和镜像共用)。 */
 export { joinFirstContact } from '../contracts/agentSyncRules.js';
 import { joinFirstContact } from '../contracts/agentSyncRules.js';
+import { savePhoneHumanOriginals } from '../services/phoneHumanRecovery.js';
 
 interface MirrorPair { key: string; legacy: string; legacyRoot: string; human: string; db: boolean }
 
@@ -57,7 +58,13 @@ function humanLibraryMarked(home: string, dir: string): boolean {
  *  不经过同步的调用也读它。只有明确收到「没有旧客户端在用 USER.md」才停 USER.md 那一对,而且只停「human/ → 旧位置」:
  *  旧位置自己变了照样并进来。不是永久停:旧客户端再出现,下一次同步就恢复,拿停之前的基线三方合并。日历那一对每次都镜像:新版都读 human/,但老用户库里的 Calendar.db 还在,旧版客户端也只认它;新用户没有这份文件,这一对什么都不做。
  *  返回出了几份冲突副本;skipped = 镜像记录在但读不懂,这一轮什么都没做(不算失败,下一轮再试)。 */
-export async function mirrorLegacyHuman(opts: { legacy?: LegacyClients | null } = {}): Promise<{ conflicts: number; skipped?: true }> {
+type CloudRevision = { seq?: number; hash?: string | null };
+export async function mirrorLegacyHuman(opts: {
+  legacy?: LegacyClients | null;
+  assertActive?: () => void;
+  authoritativeHuman?: ReadonlyMap<string, CloudRevision>;
+} = {}): Promise<{ conflicts: number; skipped?: true }> {
+  opts.assertActive?.();
   ensureHumanFolder();
   const home = tanguHome(); const dir = humanDir();
   const pairs: MirrorPair[] = [{ key: 'USER.md', legacy: userMdFile(), legacyRoot: home, human: join(dir, 'MEMORY.md'), db: false }];
@@ -73,6 +80,7 @@ export async function mirrorLegacyHuman(opts: { legacy?: LegacyClients | null } 
   let skipped = false;
   // USER.md 在家目录根上,同步落它时拿的是家目录那把锁;human/ 的同步落盘和 humanStore 拿的是 human/ 那把
   const run = (): void => withMemoryDirectoryLock(home, () => withMemoryDirectoryLock(dir, () => {
+    opts.assertActive?.();
     const statePath = join(dir, MIRROR_STATE);
     const library = humanLibraryMarked(home, dir); // 在锁里读:交接写标记拿的是同一把锁
     const read = readMirrorState(home, statePath);
@@ -88,8 +96,13 @@ export async function mirrorLegacyHuman(opts: { legacy?: LegacyClients | null } 
       // 停着只是不再往旧位置写(USER.md 成了不再更新的快照,基线留着等恢复时三方合并);旧位置自己变了 —— 第一次从云端拉下来、
       // 上次没拉成这次才拉到、旧客户端 / Echo / 账户中心刚改过 —— 照样并进 human/,不然画像就到不了新版
       if (userMdPaused && !pair.db && state[pair.key] !== undefined && readSyncBytes(pair.legacyRoot, pair.legacy)?.toString('utf8') === state[pair.key]) continue;
-      try { conflicts += mirrorPair(pair, state, home, dir, library); }
-      catch (e) { console.warn(`[human mirror] ${pair.key}: ${e instanceof Error ? e.message : String(e)}`); } // 下次同步 / 启动再来
+      const authoritative = opts.authoritativeHuman?.get(basename(pair.human));
+      try {
+        conflicts += mirrorPair(pair, state, home, dir, library, authoritative, opts.assertActive);
+      } catch (e) {
+        if (authoritative) throw e;
+        console.warn(`[human mirror] ${pair.key}: ${e instanceof Error ? e.message : String(e)}`);
+      }
     }
     atomicSyncWrite(home, statePath, JSON.stringify(state));
   }));
@@ -144,9 +157,11 @@ function backfillUserMdShadowBase(home: string): void {
 }
 
 /** library = human/ 已归 Human 库(§6.7):库里的日历只在有可验证的共同版本时并进 human/;不补种;没法并时旧库那份留成原稿、human/ 那份照旧写回旧库。 */
-function mirrorPair(p: MirrorPair, state: Record<string, string>, home: string, dir: string, library = false): number {
+function mirrorPair(p: MirrorPair, state: Record<string, string>, home: string, dir: string, library = false,
+  authoritative?: CloudRevision, guard?: () => void): number {
   const read = (root: string, file: string): string | null => readSyncBytes(root, file)?.toString('utf8') ?? null;
-  const L = read(p.legacyRoot, p.legacy);
+  const legacyBytes = readSyncBytes(p.legacyRoot, p.legacy);
+  const L = legacyBytes?.toString('utf8') ?? null;
   const H = read(home, p.human);
   const B = typeof state[p.key] === 'string' ? state[p.key] : null;
   // MEMORY.md 走人的本子那套修改记录(能撤销);日历是数据库文件,直接落盘
@@ -190,6 +205,14 @@ function mirrorPair(p: MirrorPair, state: Record<string, string>, home: string, 
     delete state[p.key]; return 0;
   }
   if (L === H) { settle(H); return 0; }
+  if (authoritative?.hash && legacyBytes && H !== null && createHash('sha256').update(H).digest('hex') === authoritative.hash) {
+    // The phone just restored the primary file or it still matches the cloud. Keep the former mirror in recovery.
+    savePhoneHumanOriginals(home, basename(p.legacy), 'conflict', [{ side: 'local', bytes: legacyBytes }], authoritative, guard ?? (() => {}));
+    guard?.();
+    writeLegacy(H);
+    settle(H);
+    return 1;
+  }
   if (library && p.db) {
     // 有基线、合并器也认这份基线(没把它放下)才三方合并;没有基线(比如换进了别处来的旧库,按新路径查不到)或基线被放下 →
     // 不并:库里那份先留成原稿,再用 human/ 那份写回库里(human → 旧库那一向照旧),基线记成 human/ 那份

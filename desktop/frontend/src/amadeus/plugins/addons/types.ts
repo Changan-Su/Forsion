@@ -102,6 +102,9 @@ export type AddonState =
   | 'base-too-old'
   /** 原插件没装。 */
   | 'base-missing'
+  /** 等〈那个插件〉装上(第 2 期第 5 步,适配拓展):叠的两个插件少装了一个、另一个装着。不算出错、不进出错计数、不发通知;
+   *  装上就照常起来。两个都没装才是 'base-missing'。 */
+  | 'base-waiting'
   /** 原插件(或别的前置)没在跑,拓展跟着停。 */
   | 'base-off'
   /** 已暂停 · 样例没过(第 2 期第 4 步):原插件换版后拓展自带的样例没过;要用户点「仍然启用」。 */
@@ -186,10 +189,16 @@ export interface AddonBaseInfo {
  */
 export interface AddonBase extends AddonBaseInfo, AddonCommandsMembers, AddonSignalsMembers, AddonDataMembers, AddonViewMembers, AddonMenuMembers {}
 
+/** `ctx.bases`:extends 里每个原插件一份门面,按 extends 里写的包名索引(第 2 期第 5 步)。 */
+export type AddonBases = Readonly<Record<string, AddonBase>>
+
 /** 各门面工厂拿到的环境(context.ts 组装)。 */
 export interface AddonFacadeEnv {
   addonId: string
   base: AddonBaseInfo
+  /** 按原插件分开记的记录用哪把 key(数据格式的基线 / 放行、读过的字段):单原插件 = 拓展的运行身份;适配拓展 =
+   *  `<拓展>~<原插件运行身份>`(adapter.ts addonPairKey)。没给 = addonId。 */
+  recordKey?: string
   /** 拓展这一次装载那本账(登记的挂接记在上面,停用时一并撤)。 */
   scope: import('../effectScope').EffectScope
 }

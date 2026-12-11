@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client'
 import { HostMotionConfig } from './theme/motionTheme'
 import { Root } from './Root'
 import { ErrorBoundary } from './components/ErrorBoundary'
+import { installLocalUnitTaskbarIcon } from './components/localUnits'
 import './styles/base.css'
 import './amadeus-host.css' // Amadeus Space:vendored 渲染层样式(均 scoped,不碰 Tangu :root)
 import { applyTheme, preloadAllThemes } from './theme/loader'
@@ -56,6 +57,7 @@ const isPreview = (() => { try { return location.hash === '#preview' } catch { r
 // 多窗口分流:主进程开卫星窗时经 ?window= 注入(detached=无 ribbon dockview / mini=悬浮卡片)。
 const kind = windowKind()
 try { document.documentElement.dataset.window = kind } catch { /* ignore */ }
+if (!isPreview && kind === 'main') installLocalUnitTaskbarIcon()
 
 // 首屏即按持久化 locale 设 <html lang>(同 FOUC 主题)。
 try { document.documentElement.lang = resolveInitialLocale() === 'zh' ? 'zh-CN' : 'en' } catch { /* ignore */ }

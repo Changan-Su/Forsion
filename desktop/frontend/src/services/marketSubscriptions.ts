@@ -28,7 +28,7 @@ import { useApp } from '../stores/appStore'
 import type { MarketCard } from '../types'
 import { windowKind } from '../windowKind'
 import { marketAddonsSupported } from './marketAddons'
-import { installMarket, listInstalled, type InstalledItem } from './marketService'
+import { getMarketDetail, installMarket, listInstalled, type InstalledItem } from './marketService'
 
 registerMessages({
   'market.subs.restored': { zh: '装回了 {n} 个订阅的拓展。', en: 'Installed {n} subscribed add-ons on this device.' },
@@ -59,10 +59,11 @@ export class SubscriptionError extends Error {
   constructor(public status: number, public code: string | null, message: string) { super(message) }
 }
 
-async function call<T>(path: string, method = 'GET'): Promise<T> {
+/** A signed-in Store request (no body unless given): a non-2xx answer throws `SubscriptionError` with the server's wording. */
+export async function accountCall<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
   const fetch = window.tangu?.cloudFetch
   if (!fetch) throw new SubscriptionError(401, 'not_signed_in', translate('market.subs.requestFailed', { status: 401 }))
-  const r = await fetch({ path, method })
+  const r = await fetch({ path, method, ...(body !== undefined ? { body } : {}) })
   if (r.status >= 200 && r.status < 300) return r.json as T
   const j = (r.json && typeof r.json === 'object' ? r.json : {}) as { detail?: unknown; detailEn?: unknown; error?: unknown }
   const en = currentLocale() !== 'zh'
@@ -71,6 +72,7 @@ async function call<T>(path: string, method = 'GET'): Promise<T> {
     typeof text === 'string' && text ? text : translate('market.subs.requestFailed', { status: r.status }))
 }
 
+const call = accountCall
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 function parseList(json: unknown): SubscriptionList {
   if (!json || typeof json !== 'object' || !Array.isArray((json as { items?: unknown }).items)) throw new SubscriptionError(0, 'bad_answer', translate('market.subs.requestFailed', { status: 0 }))
@@ -122,17 +124,19 @@ export async function subscribedTo(itemId: string): Promise<boolean | null> {
   } catch { return null }
 }
 
-let mine: { account: string; ids: Promise<Set<string>> } | null = null
-/** Store items this account submitted (its own add-ons need no subscription). Read once per account; empty on failure. */
-export function myItemIds(account: string): Promise<Set<string>> {
+let mine: { account: string; ids: Promise<Set<string> | null> } | null = null
+/** Store items this account submitted, or null when that could not be read (not known ≠ none). Read once per account. */
+export function myItemIdsKnown(account: string): Promise<Set<string> | null> {
   if (mine?.account === account) return mine.ids
   const ids = call<{ items?: Array<{ id?: unknown }> }>('/market/mine')
     .then((j) => new Set((Array.isArray(j?.items) ? j.items : []).map((x) => str(x?.id)).filter(Boolean)))
-  const entry = { account, ids: ids.catch(() => new Set<string>()) }
+  const entry = { account, ids: ids.catch(() => null) }
   mine = entry
   ids.catch(() => { if (mine === entry) mine = null })
   return entry.ids
 }
+/** Store items this account submitted (its own add-ons need no subscription); empty on failure. */
+export const myItemIds = async (account: string): Promise<Set<string>> => (await myItemIdsKnown(account)) ?? new Set<string>()
 export function forgetMyItemIds(): void { mine = null }
 
 // ── This device's memory, per account: which subscribed add-ons it has had, and failed installs ──
@@ -166,6 +170,9 @@ function noteFailure(account: string, itemId: string, reason: string): void {
   writeDevice(account, (r) => { const f = r.failed[itemId]; r.failed[itemId] = { n: (f?.n ?? 0) + 1, reason: reason.slice(0, 300), at: Date.now() } })
 }
 
+/** A content add-on (files handed to the original plugin, C7): never installed through the plugin install path. */
+export const isContentAddon = (card: object | null | undefined): boolean => (card as { addon?: { kind?: unknown } } | null | undefined)?.addon?.kind === 'content'
+
 // ── Local facts ──
 /** The base plugin with this package id, as it runs here (a store install, a local one or a dev copy). */
 export function localBase(packageId: string, plugins: readonly AmadeusPlugin[] = usePluginStore.getState().plugins): AmadeusPlugin | undefined {
@@ -177,6 +184,32 @@ export function baseState(parent: Pick<AddonParentRef, 'packageId' | 'minVersion
   if (!p) return 'missing'
   if (parent.minVersion && (compareAppVersions(p.version, parent.minVersion) ?? -1) < 0) return 'old' // cannot compare = cannot say it is new enough
   return null
+}
+/** Missing originals read from the Store before any is installed: all fine → their cards, in order; otherwise the first problem. */
+export type MissingBases = { ok: true; cards: MarketCard[] } | { ok: false; problem: 'incompatible'; name: string } | { ok: false; problem: 'storeOld'; name: string; version: string; need: string }
+/**
+ * Read every missing original from the Store first: one that cannot be installed here, or whose Store version is below
+ * what the add-on needs, stops the whole thing before anything is installed (an adapter must not end up with half its
+ * originals). A Store version that cannot be compared (none given) is left to the re-check after installing.
+ */
+export async function readMissingBases(missing: ReadonlyArray<{ p: AddonParentRef; name: string }>, appVersion: string, detail: (id: string) => Promise<MarketCard> = getMarketDetail): Promise<MissingBases> {
+  const cards: MarketCard[] = []
+  for (const b of missing) {
+    const r = await readMissingBase(b, appVersion, detail)
+    if (!r.ok) return r
+    cards.push(r.card)
+  }
+  return { ok: true, cards }
+}
+export type BaseRead = { ok: true; card: MarketCard } | Exclude<MissingBases, { ok: true }>
+/** One missing original read from the Store: installable here and new enough (when the Store says its version)? */
+export async function readMissingBase(b: { p: AddonParentRef; name: string }, appVersion: string, detail: (id: string) => Promise<MarketCard> = getMarketDetail): Promise<BaseRead> {
+  const base = await detail(b.p.id)
+  const fit = marketplaceCompatibility(base, appVersion, marketPlatform())
+  if (fit === 'version' || fit === 'platform') return { ok: false, problem: 'incompatible', name: b.name }
+  const cmp = b.p.minVersion && base.latestVersion ? compareAppVersions(base.latestVersion, b.p.minVersion) : null
+  if (cmp !== null && cmp < 0) return { ok: false, problem: 'storeOld', name: b.name, version: base.latestVersion!, need: b.p.minVersion! }
+  return { ok: true, card: base }
 }
 /** The local copy installed from the Store under this slug (the market install record). */
 export const installedBySlug = (installed: Record<string, InstalledItem[]>, slug: string): InstalledItem | undefined =>
@@ -244,6 +277,8 @@ export async function restoreSubscriptions(env: RestoreEnv): Promise<RestoreResu
     const skip = (why: string) => { out.skipped[s.itemId] = why }
     // only what this account subscribes to, listed in the Store now, and an add-on of the note-plugin kind
     if (!s.available || !s.install || !item || item.id !== s.itemId || item.type !== 'amadeus-plugin' || s.install.type !== 'amadeus-plugin' || s.install.id !== s.itemId || !item.addon?.parents?.length) { skip('unavailable'); continue }
+    // a content add-on is files for the original plugin, not a plugin: the plugin install path never takes it (C7 does)
+    if (isContentAddon(item)) { skip('content'); continue }
     if (installedBySlug(installed, s.install.installSlug)) { markInstalledHere(account, s.itemId); skip('here'); continue }
     if (device.seen.includes(s.itemId)) { skip('removed-here'); continue }
     if ((device.failed[s.itemId]?.n ?? 0) >= MAX_FAILS) { skip('failed'); continue }
