@@ -177,7 +177,7 @@ describe('board_edit', () => {
     const ops = [{ op: 'add', tempId: 'a', type: 'rectangle', label: 'Billing', at: { below: 'r1' } }];
     const r = await call('board_edit', { path: 'Plans/Arch', expectedRevision: boardRevision(before), ops }, ctx);
     expect(r.isError).toBe(false);
-    expect(seen).toEqual([{ ns: 'board', op: 'edit', args: { path: BOARD, runId: 'run-1', expectedRevision: boardRevision(before), ops } }]);
+    expect(seen).toEqual([{ ns: 'board', op: 'edit', args: { path: BOARD, vault: path.resolve(root), runId: 'run-1', expectedRevision: boardRevision(before), ops } }]);
     expect(parseBoardHead(r.result)).toEqual({ path: BOARD, added: 1, updated: 0, deleted: 0, revision: boardRevision(written) });
     expect(r.result).toContain('New ids: a → n1');
     expect(r.result).toContain('- overlap n1, r1: n1 overlaps r1');
@@ -250,6 +250,38 @@ describe('board_edit', () => {
     expect(noReport.result).toMatch(/may or may not have changed\. Call board_read before retrying/);
     expect((await send({ ok: false, code: 'not_picked_up' })).result).toMatch(/did not pick this up, so nothing was done/);
     expect((await send({ ok: true, text: 'done' })).result).toMatch(/not a board reply .* Call board_read/);
+    const wrongVault = await send({ ok: false, code: 'wrong_vault', error: 'x' });
+    expect(wrongVault.result).toMatch(/^Error: board_edit: The Forsion app has another library open, not the one this conversation works in, so nothing was done\./);
+    expect(wrongVault.result).not.toMatch(/unknown whether/);
+    expect((await send({ ok: false, code: 'constructor', error: 'odd' })).result).toMatch(/^Error: board_edit: odd It is unknown whether/);
+  });
+
+  it('a big change: the head uses the exact counts; "first N shown" only for what the model reads and was cut', async () => {
+    const before = fixtureElements();
+    await writeBoard(before);
+    const ids = (n: number, p: string) => Array.from({ length: n }, (_, i) => `${p}${i}`);
+    const idMap = Object.fromEntries(ids(150, 't').map((t, i) => [t, `n${i}`]));
+    const edit = async (over: Record<string, unknown>) => {
+      const ctx = host();
+      fake(ctx, () => okReply(before, over));
+      return (await call('board_edit', { path: BOARD, expectedRevision: boardRevision(before), ops: [{ op: 'delete', ids: ['f1'] }] }, ctx)).result;
+    };
+    // Lists capped (truncated) but the idMap complete: no "first N shown".
+    const capped = await edit({ idMap, changed: { added: ids(200, 'n'), updated: ids(200, 'u'), deleted: [] }, counts: { added: 3000, updated: 4100, deleted: 0 }, truncated: true });
+    expect(parseBoardHead(capped)).toMatchObject({ added: 3000, updated: 4100, deleted: 0 });
+    expect(capped).toContain('New ids: t0 → n0, ');
+    expect(capped).not.toMatch(/first \d+ shown|more \(board_read/);
+    // idMap and issues cut by the app: say how much there was.
+    const cut = await edit({ idMap, issues: [{ kind: 'overlap', ids: ['n1', 'r1'], note: 'n1 overlaps r1' }], counts: { added: 3000, updated: 0, deleted: 0 }, truncated: true, totals: { idMap: 3000, issues: 45 } });
+    expect(cut).toContain('New ids (first 150 shown): t0 → n0, ');
+    expect(cut).toContain(', … and 2850 more (board_read lists the board)');
+    expect(cut).toContain('… and 44 more');
+    // Everything but the counts dropped (last resort).
+    const bare = await edit({ idMap: undefined, issues: undefined, changed: undefined, counts: { added: 5, updated: 0, deleted: 0 }, truncated: true, totals: { idMap: 5 } });
+    expect(bare).toContain('New ids: 5 were left out of the app\'s reply to keep it small; board_read lists the board.');
+    // An older client (no counts): the list lengths.
+    const old = await edit({ changed: { added: ['a', 'b'], updated: [], deleted: ['c'] } });
+    expect(parseBoardHead(old)).toMatchObject({ added: 2, updated: 0, deleted: 1 });
   });
 });
 
@@ -261,7 +293,7 @@ describe('board_look', () => {
     const { seen, images } = fake(ctx, () => ({ ok: true, text: JSON.stringify({ status: 'ok', width: 800, height: 600 }), image: png }));
     const r = await call('board_look', { path: BOARD, frame: 'Phase 1', maxSize: 9999 }, ctx);
     expect(r.isError).toBe(false);
-    expect(seen).toEqual([{ ns: 'board', op: 'look', args: { path: BOARD, frame: 'f1', maxSize: 2400 } }]);
+    expect(seen).toEqual([{ ns: 'board', op: 'look', args: { path: BOARD, vault: path.resolve(root), frame: 'f1', maxSize: 2400 } }]);
     expect(images).toHaveLength(1);
     expect(r.result).not.toContain('data:');
     expect(r.result).toMatch(/^Rendered frame f1 "Phase 1" of "Plans\/Arch.excalidraw.md" at 800×600 px; the picture is attached/);

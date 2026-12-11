@@ -18,6 +18,8 @@ import { BOARD_CAPABILITY, BOARD_NS, isBoardClientOp } from '../../../../../tang
 import { currentXuanSource } from '../blocks/excalidraw/xuanSource'
 import { loadedXuanAgent } from '../blocks/excalidraw/xuanRuntime'
 import { amadeus } from '../api'
+// Static on purpose: the vault-switch subscriber that bumps the generation must be installed before a command is claimed.
+import { drawingGeneration } from '../store/drawingStore'
 
 /** First Forsion-Xuan release whose renderer exposes `agent` (v1). */
 export const AGENT_MIN_XUAN = '0.2.0'
@@ -57,6 +59,8 @@ export async function execBoardCommand({ runId, ackId, body }: { runId: string; 
   if (cmd.runId !== runId || cmd.ackId !== ackId || cmd.ns !== BOARD_NS) return
   const sessionId = typeof cmd.sessionId === 'string' ? cmd.sessionId : undefined
   const target = targetForSession(sessionId)
+  // Pinned at claim time: exec refuses (wrong_vault) if this window switches vaults before the write.
+  const generation = drawingGeneration()
   const claim = await postClientAction(target, runId, ackId, { phase: 'claim', digest: await sha256Hex(body), claimant: claimantId() })
   const nonce = typeof claim?.nonce === 'string' ? claim.nonce : ''
   if (!nonce) return
@@ -65,7 +69,7 @@ export async function execBoardCommand({ runId, ackId, body }: { runId: string; 
   const op = cmd.op
   const r = isBoardClientOp(op)
     ? await import('./exec')
-      .then((m) => m.runBoardOp(op, args, { runId, deadline }))
+      .then((m) => m.runBoardOp(op, args, { runId, deadline, generation }))
       .catch((e: unknown) => ({ ok: false, code: 'error', error: e instanceof Error ? e.message : String(e) }))
     : { ok: false, code: 'unsupported', error: `unknown board action "${String(op)}"` }
   // Past the engine's deadline it has already settled the call (no_report); a late answer would only 410.

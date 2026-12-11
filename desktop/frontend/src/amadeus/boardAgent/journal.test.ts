@@ -140,6 +140,89 @@ describe('board undo journal', () => {
     expect(JSON.parse(ls.get('forsion.boardAgent.journal.v1')!)).toHaveLength(journal.JOURNAL_RUNS)
   })
 
+  it('undo keeps both sides of a binding the user still relies on: the agent connects two boxes, the user recolours the arrow', async () => {
+    const arrowRef = [{ id: 'r', type: 'arrow' }]
+    const boxes = scene([el('a', 1, { x: 0 }), el('b', 1, { x: 300 })])
+    const connected = scene([
+      el('a', 2, { x: 0, boundElements: arrowRef }), el('b', 2, { x: 300, boundElements: arrowRef }),
+      el('r', 1, { type: 'arrow', startBinding: { elementId: 'a', fixedPoint: [0.5, 0.5], mode: 'orbit' }, endBinding: { elementId: 'b', fixedPoint: [0.5, 0.5], mode: 'orbit' } }),
+    ])
+    journal.recordAgentWrite('run-1', PATH, boxes, connected, 'rAAA')
+    // The user recolours the arrow: its unit is skipped, the boxes are still the agent's.
+    disk = blankDrawing(JSON.stringify(scene(connected.elements!.map((e) => (e.id === 'r' ? { ...e, version: 2, versionNonce: 222, strokeColor: '#e03131' } : e)))))
+    const r = await journal.undoAgentRun('run-1', PATH)
+    expect(r).toEqual({ ok: true, outcome: { restored: 2, skipped: 1, tombstoned: 0 } })
+    const byId = Object.fromEntries(elementsOf(disk).map((e) => [e.id, e]))
+    expect(byId.r).toMatchObject({ version: 2, strokeColor: '#e03131', startBinding: { elementId: 'a' }, endBinding: { elementId: 'b' } })
+    expect(byId.r.isDeleted).toBeFalsy()
+    expect(byId.a).toMatchObject({ version: 3, boundElements: arrowRef })
+    expect(byId.b).toMatchObject({ version: 3, boundElements: arrowRef })
+  })
+
+  it('undo unbinds a kept arrow from a box it tombstones', async () => {
+    // The agent adds box n and connects the user's box a to it; the user recolours the arrow; undo removes n.
+    const arrowRef = [{ id: 'r', type: 'arrow' }]
+    const pre = scene([el('a', 1)])
+    const post = scene([
+      el('a', 2, { boundElements: arrowRef }), el('n', 1, { x: 300, boundElements: arrowRef }),
+      el('r', 1, { type: 'arrow', startBinding: { elementId: 'a' }, endBinding: { elementId: 'n' } }),
+    ])
+    journal.recordAgentWrite('run-1', PATH, pre, post, 'rAAA')
+    disk = blankDrawing(JSON.stringify(scene(post.elements!.map((e) => (e.id === 'r' ? { ...e, version: 2, versionNonce: 222 } : e)))))
+    const r = await journal.undoAgentRun('run-1', PATH)
+    expect(r).toEqual({ ok: true, outcome: { restored: 1, skipped: 1, tombstoned: 1 } })
+    const byId = Object.fromEntries(elementsOf(disk).map((e) => [e.id, e]))
+    expect(byId.n.isDeleted).toBe(true)
+    expect(byId.r).toMatchObject({ version: 3, startBinding: { elementId: 'a' }, endBinding: null })
+    expect(byId.r.versionNonce).not.toBe(222)
+    expect(byId.a).toMatchObject({ version: 3, boundElements: arrowRef })
+  })
+
+  it('an id the user removed for good and the agent re-adds is journaled as added (undo never resurrects the old one)', async () => {
+    journal.recordAgentWrite('run-1', PATH, scene([el('x', 1, { x: 0 })]), scene([el('x', 2, { x: 50 })]), 'r1')
+    // The user removed x and its tombstone; the same run then adds a new element under the preferred id x.
+    journal.recordAgentWrite('run-1', PATH, scene([]), scene([el('x', 1, { x: 900, versionNonce: 5 })]), 'r2')
+    expect(journal.getBoardJournal('run-1', PATH)!.items.x).toMatchObject({ pre: null, version: 1, nonce: 5 })
+    disk = blankDrawing(JSON.stringify(scene([el('x', 1, { x: 900, versionNonce: 5 })])))
+    expect(await journal.undoAgentRun('run-1', PATH)).toEqual({ ok: true, outcome: { restored: 0, skipped: 0, tombstoned: 1 } })
+    expect(elementsOf(disk)[0]).toMatchObject({ id: 'x', isDeleted: true, x: 900 })
+  })
+
+  it('ids named like Object.prototype members are journaled, survive a reload and undo', async () => {
+    const pre = scene([el('constructor', 1, { x: 0 })])
+    const post = scene([el('constructor', 2, { x: 50 }), el('__proto__', 1), el('toString', 1)])
+    journal.recordAgentWrite('run-1', PATH, pre, post, 'rAAA')
+    expect(Object.keys(journal.getBoardJournal('run-1', PATH)!.items).sort()).toEqual(['__proto__', 'constructor', 'toString'])
+    await fresh() // through localStorage
+    const items = journal.getBoardJournal('run-1', PATH)!.items
+    expect(Object.keys(items).sort()).toEqual(['__proto__', 'constructor', 'toString'])
+    expect(Object.getPrototypeOf(items)).toBeNull()
+    expect(items.constructor).toMatchObject({ pre: { id: 'constructor', version: 1 } })
+    disk = blankDrawing(JSON.stringify(post))
+    expect(await journal.undoAgentRun('run-1', PATH)).toEqual({ ok: true, outcome: { restored: 1, skipped: 0, tombstoned: 2 } })
+    const find = (id: string) => elementsOf(disk).find((e) => e.id === id)!
+    expect(find('constructor')).toMatchObject({ x: 0, version: 3 })
+    expect(find('__proto__').isDeleted).toBe(true)
+    expect(find('toString').isDeleted).toBe(true)
+  })
+
+  it('memory is capped too: oldest runs go first, a run too big on its own is not kept (nor journaled again later)', () => {
+    const big = (id: string, chars: number) => scene([el(id, 1, { note: 'x'.repeat(chars) })])
+    const third = Math.floor(journal.JOURNAL_MEMORY_BUDGET / 3)
+    // Three runs whose pre-images together exceed the budget: the oldest is dropped.
+    for (const run of ['run-1', 'run-2', 'run-3']) journal.recordAgentWrite(run, PATH, big('a', third), scene([el('a', 2)]), `r-${run}`)
+    expect(journal.getBoardJournal('run-1', PATH)).toBeNull()
+    expect(journal.getBoardJournal('run-2', PATH)).not.toBeNull()
+    expect(journal.getBoardJournal('run-3', PATH)).not.toBeNull()
+    // One run alone over the budget: only it goes; its later (small) writes are not journaled as a partial run.
+    journal.recordAgentWrite('run-huge', PATH, big('h', journal.JOURNAL_MEMORY_BUDGET), scene([el('h', 2)]), 'r-h1')
+    expect(journal.getBoardJournal('run-huge', PATH)).toBeNull()
+    expect(journal.getBoardJournal('run-3', PATH)).not.toBeNull()
+    journal.recordAgentWrite('run-huge', PATH, scene([el('h', 2)]), scene([el('h', 3)]), 'r-h2')
+    expect(journal.getBoardJournal('run-huge', PATH)).toBeNull()
+    expect(journal.findBoardJournal(PATH, ['r-h2'])).toBeNull()
+  })
+
   it('an unwritable localStorage never breaks recording', async () => {
     vi.stubGlobal('localStorage', { getItem: () => { throw new Error('denied') }, setItem: () => { throw new Error('quota') } })
     expect(() => journal.recordAgentWrite('run-1', PATH, before, after, 'rAAA')).not.toThrow()

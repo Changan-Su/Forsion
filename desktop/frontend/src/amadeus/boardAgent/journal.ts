@@ -10,6 +10,8 @@
  * Kept in memory + localStorage (last JOURNAL_RUNS entries, size-capped), scoped by vault root, so it survives a reload
  * on this device and never touches a same-named board in another vault. No window / localStorage access at module load:
  * the chat (EditorialMessage → BoardCards) imports this and is loaded by node-env tests.
+ * Element ids are arbitrary strings ("constructor", "__proto__"): every id-keyed object here has a null prototype,
+ * including the ones rebuilt from localStorage.
  */
 import type { SceneElement, SceneLike } from '@amadeus-shared/excalidraw/reconcile'
 import { usePageStore } from '../store/pageStore'
@@ -19,6 +21,11 @@ export const JOURNAL_RUNS = 50
 const STORAGE_KEY = 'forsion.boardAgent.journal.v1'
 /** localStorage budget for the whole journal (chars); runs over it stay in memory only. */
 const STORAGE_BUDGET = 1_500_000
+/** In-memory budget (chars of JSON): oldest runs are dropped first; a single run larger than this is not kept at all. */
+export const JOURNAL_MEMORY_BUDGET = 3_000_000
+/** Runs dropped from the journal (keys), remembered so a later write in the same run does not start a partial journal
+ *  whose undo would silently restore only the run's tail. Small and memory-only. */
+const EVICTED_MAX = 200
 
 interface JournalItem {
   /** Element before the agent first touched it in this run; null = the agent added it. */
@@ -46,6 +53,7 @@ export interface BoardJournal {
 }
 
 const entries = new Map<string, BoardJournal>()
+const evicted = new Set<string>()
 let loaded = false
 let version = 0
 const listeners = new Set<() => void>()
@@ -54,6 +62,8 @@ const keyOf = (root: string | null, runId: string, path: string): string => `${r
 const currentRoot = (): string | null => usePageStore.getState().vaultRoot ?? null
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T
 const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+/** Id-keyed record without a prototype: `items.constructor` is undefined unless an element is called that. */
+const dict = <T>(): Record<string, T> => Object.create(null) as Record<string, T>
 
 function storage(): Storage | null {
   try {
@@ -70,35 +80,53 @@ function ensureLoaded(): void {
     const raw = storage()?.getItem(STORAGE_KEY)
     const list = raw ? (JSON.parse(raw) as BoardJournal[]) : []
     for (const j of Array.isArray(list) ? list : []) {
-      if (j && typeof j.runId === 'string' && typeof j.path === 'string' && j.items && Array.isArray(j.revisions)) {
-        entries.set(keyOf(j.root ?? null, j.runId, j.path), j)
+      if (!j || typeof j.runId !== 'string' || typeof j.path !== 'string' || !j.items || typeof j.items !== 'object' || !Array.isArray(j.revisions)) continue
+      const items = dict<JournalItem>()
+      for (const [id, it] of Object.entries(j.items as Record<string, JournalItem>)) {
+        if (it && typeof it === 'object' && (it.pre === null || (typeof it.pre === 'object' && !Array.isArray(it.pre)))) {
+          items[id] = { pre: it.pre, version: num(it.version), nonce: num(it.nonce) }
+        }
       }
+      const root = typeof j.root === 'string' ? j.root : null
+      entries.set(keyOf(root, j.runId, j.path), { ...j, root, at: num(j.at), revisions: j.revisions.filter((r) => typeof r === 'string'), items })
     }
   } catch {
     /* unreadable journal = no undo on this device, never a reason to fail a write */
   }
 }
 
+function evict(j: BoardJournal): void {
+  const key = keyOf(j.root, j.runId, j.path)
+  entries.delete(key)
+  evicted.delete(key)
+  evicted.add(key)
+  while (evicted.size > EVICTED_MAX) evicted.delete(evicted.values().next().value!)
+}
+
 function persist(): void {
-  // Oldest first; keep the newest JOURNAL_RUNS in memory too.
-  const list = [...entries.values()].sort((a, b) => a.at - b.at)
-  while (list.length > JOURNAL_RUNS) {
-    const old = list.shift()!
-    entries.delete(keyOf(old.root, old.runId, old.path))
+  // Oldest first; each run serialized once, its size counted against both budgets.
+  let list = [...entries.values()].sort((a, b) => a.at - b.at)
+  let jsons = list.map((j) => JSON.stringify(j))
+  // A run that alone exceeds the memory budget can never be kept: drop just it, not everything older.
+  if (jsons.some((t) => t.length > JOURNAL_MEMORY_BUDGET)) {
+    list.forEach((j, i) => { if (jsons[i].length > JOURNAL_MEMORY_BUDGET) evict(j) })
+    const keep = jsons.map((t) => t.length <= JOURNAL_MEMORY_BUDGET)
+    list = list.filter((_, i) => keep[i])
+    jsons = jsons.filter((_, i) => keep[i])
+  }
+  let total = jsons.reduce((n, t) => n + t.length + 1, 1)
+  while (list.length && (list.length > JOURNAL_RUNS || total > JOURNAL_MEMORY_BUDGET)) {
+    evict(list.shift()!)
+    total -= jsons.shift()!.length + 1
   }
   const store = storage()
   if (!store) return
-  let kept = list
-  let json = JSON.stringify(kept)
-  while (json.length > STORAGE_BUDGET && kept.length) {
-    kept = kept.slice(1)
-    json = JSON.stringify(kept)
-  }
+  while (jsons.length && total > STORAGE_BUDGET) total -= jsons.shift()!.length + 1
   try {
-    store.setItem(STORAGE_KEY, json)
+    store.setItem(STORAGE_KEY, `[${jsons.join(',')}]`)
   } catch {
     try {
-      store.setItem(STORAGE_KEY, JSON.stringify(kept.slice(Math.ceil(kept.length / 2))))
+      store.setItem(STORAGE_KEY, `[${jsons.slice(Math.ceil(jsons.length / 2)).join(',')}]`)
     } catch {
       /* quota: memory only */
     }
@@ -134,13 +162,17 @@ export function recordAgentWrite(runId: string, path: string, before: SceneLike,
   if (!touched.length) return
   const root = currentRoot()
   const key = keyOf(root, runId, path)
-  const j = entries.get(key) ?? { root, runId, path, at: 0, revisions: [], items: {} }
+  // This run's journal was dropped (budget): journaling only its tail would make "undo" restore part of the change.
+  if (evicted.has(key)) return
+  const j = entries.get(key) ?? { root, runId, path, at: 0, revisions: [], items: dict<JournalItem>() }
   for (const a of touched) {
     const b = prior.get(a.id)
     const item = j.items[a.id]
     // Touched again in the same run after the user changed it in between (the agent re-read after a stale answer):
-    // the user's version becomes the pre-image, so undo does not wipe that edit.
-    if (!item || (b && (num(b.version) !== item.version || num(b.versionNonce) !== item.nonce))) {
+    // the user's version becomes the pre-image, so undo does not wipe that edit. Absent from the pre-write scene
+    // (the user removed it for good, the agent re-added the id) → added in this write: undo tombstones it, never
+    // resurrects an older pre-image.
+    if (!item || !b || num(b.version) !== item.version || num(b.versionNonce) !== item.nonce) {
       j.items[a.id] = { pre: b ? clone(b) : null, version: num(a.version), nonce: num(a.versionNonce) }
     } else {
       item.version = num(a.version)
@@ -211,7 +243,64 @@ export function planUndo(j: BoardJournal, scene: SceneLike, now = Date.now()): {
       }
     }
   }
+  const restored = new Set([...replaced].filter(([id, e]) => !e.isDeleted && j.items[id]?.pre != null).map(([id]) => id))
+  reconcileBindings(scene, current, replaced, restored, now)
   return { elements: (scene.elements ?? []).map((e) => replaced.get(e.id) ?? e), outcome }
+}
+
+type BoundRef = { id: string; type?: unknown }
+const bindingTarget = (b: unknown): string | null => {
+  const id = b && typeof b === 'object' ? (b as { elementId?: unknown }).elementId : undefined
+  return typeof id === 'string' ? id : null
+}
+const boundRefs = (v: unknown): BoundRef[] =>
+  Array.isArray(v) ? v.filter((r): r is BoundRef => !!r && typeof r === 'object' && typeof (r as BoundRef).id === 'string') : []
+/** Does `t` hang on `id` (label in a container, or an arrow end bound to it)? */
+const pointsAt = (t: SceneElement, id: string): boolean => t.containerId === id || bindingTarget(t.startBinding) === id || bindingTarget(t.endBinding) === id
+
+/** Both sides of every binding the undo touches agree afterwards (the undo acts per unit, the user may have changed
+ *  one side since):
+ *  1. a live arrow (restored, or kept because the user changed it) no longer binds to an element this undo tombstones;
+ *     a kept arrow changed here gets version+1 and a new nonce like any other edit;
+ *  2. a restored pre-image's boundElements lists exactly the elements that are live afterwards and still hang on it —
+ *     e.g. the arrow the agent drew between two boxes, kept because the user recoloured it, stays listed on both. */
+function reconcileBindings(
+  scene: SceneLike,
+  current: Map<string, SceneElement>,
+  replaced: Map<string, SceneElement>,
+  restored: ReadonlySet<string>,
+  now: number,
+): void {
+  const final = (id: string): SceneElement | undefined => replaced.get(id) ?? current.get(id)
+  const killed = new Set<string>()
+  for (const [id, e] of replaced) if (e.isDeleted && !current.get(id)?.isDeleted) killed.add(id)
+  if (killed.size) {
+    for (const { id } of scene.elements ?? []) {
+      const el = final(id)
+      if (!el || el.isDeleted) continue
+      const start = bindingTarget(el.startBinding)
+      const end = bindingTarget(el.endBinding)
+      const dropStart = start !== null && killed.has(start)
+      const dropEnd = end !== null && killed.has(end)
+      if (!dropStart && !dropEnd) continue
+      const next: SceneElement = { ...el, ...(dropStart ? { startBinding: null } : {}), ...(dropEnd ? { endBinding: null } : {}) }
+      if (!replaced.has(id)) Object.assign(next, { version: num(el.version) + 1, versionNonce: randomNonce(), updated: now })
+      replaced.set(id, next)
+    }
+  }
+  for (const id of restored) {
+    const el = replaced.get(id)!
+    const had = boundRefs(el.boundElements)
+    const seen = new Set<string>()
+    const keep: BoundRef[] = []
+    for (const r of [...had, ...boundRefs(current.get(id)?.boundElements)]) {
+      if (seen.has(r.id)) continue
+      seen.add(r.id)
+      const t = final(r.id)
+      if (t && !t.isDeleted && pointsAt(t, id)) keep.push(r)
+    }
+    if (keep.length !== had.length || keep.some((r, i) => r.id !== had[i].id)) replaced.set(id, { ...el, boundElements: keep })
+  }
 }
 
 export type UndoResult = { ok: true; outcome: UndoOutcome } | { ok: false; reason: 'nothing' | 'missing' | 'busy' | 'error'; error?: string }
@@ -229,7 +318,7 @@ export async function undoAgentRun(runId: string, path: string): Promise<UndoRes
     if (r.status === 'written' || r.status === 'declined') {
       j.undone = { ...r.value, at: Date.now() }
       // Consumed: a later write in the same run journals afresh instead of reviving these (now outdated) items.
-      j.items = {}
+      j.items = dict<JournalItem>()
       changed()
       return { ok: true, outcome: r.value }
     }
@@ -244,6 +333,7 @@ export async function undoAgentRun(runId: string, path: string): Promise<UndoRes
 /** Tests only. */
 export function __resetJournalForTest(): void {
   entries.clear()
+  evicted.clear()
   listeners.clear()
   loaded = false
   version = 0

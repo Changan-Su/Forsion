@@ -237,11 +237,13 @@ export function formatBoardFailure(tool: 'board_edit' | 'board_look', r: ClientA
       ? 'The Forsion app accepted the edit but did not report back in time, so the board may or may not have changed. Call board_read before retrying.'
       : 'The Forsion app accepted the request but did not send the picture back in time. Try once more, or carry on without it.',
     aborted: 'Cancelled before the app picked it up; nothing was done.',
+    wrong_vault: 'The Forsion app has another library open, not the one this conversation works in, so nothing was done. '
+      + 'Ask the user to switch the app back to that library, then try again; do not retry before that.',
     aborted_claimed: edit
       ? 'Cancelled after the app had accepted the edit, so the board may or may not have changed. Call board_read before retrying.'
       : 'Cancelled after the app had accepted it; no picture came back.',
   };
-  if (said[code]) return `Error: ${tool}: ${said[code]}`;
+  if (Object.hasOwn(said, code)) return `Error: ${tool}: ${said[code]}`;
   if (code === 'invalid_args') return `Error: ${tool}: the request was refused before it was sent (${clip(r.error, 300) || 'invalid'}); nothing was done.`;
   return `Error: ${tool}: ${clip(r.error, 500) || code}${edit ? ' It is unknown whether the board changed; call board_read before retrying.' : ''}`;
 }
@@ -254,22 +256,46 @@ function staleText(rel: string, expected: string, fresh: Loaded, changes: string
   return `${head}\n\n${changes}${listing}`;
 }
 
+/** Exact change counts: the client's `counts` (its id lists may be cut to fit the reply), else the list lengths (older clients). */
+export function replyCounts(reply: BoardEditReply): { added: number; updated: number; deleted: number } {
+  const list = (v: unknown): number => (Array.isArray(v) ? v.filter((x) => typeof x === 'string').length : 0);
+  const n = (v: unknown, fallback: number): number => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : fallback);
+  const c: Record<string, unknown> = isObj(reply.counts) ? reply.counts : {};
+  return {
+    added: n(c.added, list(reply.changed?.added)),
+    updated: n(c.updated, list(reply.changed?.updated)),
+    deleted: n(c.deleted, list(reply.changed?.deleted)),
+  };
+}
+
 function okText(rel: string, reply: BoardEditReply, content: EditContent, revision: string, drift: string): string {
   const list = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
-  const added = list(reply.changed?.added);
-  const lines = [formatBoardHead(rel, { added: added.length, updated: list(reply.changed?.updated).length, deleted: list(reply.changed?.deleted).length }, revision)];
+  const counts = replyCounts(reply);
+  const lines = [formatBoardHead(rel, counts, revision)];
+  // totals = full sizes the client had to cut to fit its reply (contract BoardEditReply.totals); `truncated` alone only means
+  // capped `changed` lists, which are never shown here (the counts above are exact).
+  const totals: Record<string, unknown> = isObj(reply.totals) ? reply.totals : {};
+  const full = (v: unknown, have: number): number => (typeof v === 'number' && Number.isSafeInteger(v) && v > have ? v : have);
   const ids = Object.entries(isObj(reply.idMap) ? reply.idMap : {}).filter(([, v]) => typeof v === 'string');
+  const idTotal = full(totals.idMap, ids.length);
   if (ids.length) {
-    lines.push(`New ids: ${ids.slice(0, 300).map(([k, v]) => `${clip(k, 80)} → ${clip(v, 80)}`).join(', ')}${ids.length > 300 ? `, … and ${ids.length - 300} more` : ''}`);
+    const shown = Math.min(ids.length, 300);
+    const more = idTotal - shown;
+    lines.push(`New ids${more > 0 ? ` (first ${shown} shown)` : ''}: ${ids.slice(0, shown).map(([k, v]) => `${clip(k, 80)} → ${clip(v, 80)}`).join(', ')}`
+      + (more > 0 ? `, … and ${more} more (board_read lists the board)` : ''));
+  } else if (idTotal) {
+    lines.push(`New ids: ${idTotal} were left out of the app's reply to keep it small; board_read lists the board.`);
   }
   const issues = Array.isArray(reply.issues) ? reply.issues.filter(isObj) : [];
-  if (issues.length) {
+  const issueTotal = full(totals.issues, issues.length);
+  if (issueTotal) {
     lines.push('Layout problems in what you just drew (fix them with another board_edit, or tell the user why not):');
     for (const i of issues.slice(0, 20)) lines.push(`- ${clip(i.kind, 20)} ${list(i.ids).slice(0, 6).join(', ')}: ${clip(i.note, 200)}`);
-    if (issues.length > 20) lines.push(`… and ${issues.length - 20} more`);
+    const shown = Math.min(issues.length, 20);
+    if (issueTotal > shown) lines.push(`… and ${issueTotal - shown} more${issues.length ? '' : ' (look with board_look)'}`);
   }
   if (drift) lines.push(drift);
-  if (movesThings(content, added.length)) lines.push('Look at the result with board_look before telling the user it is done.');
+  if (movesThings(content, counts.added)) lines.push('Look at the result with board_look before telling the user it is done.');
   return lines.join('\n');
 }
 
@@ -373,7 +399,7 @@ const editTool: ToolDef = {
         'Change an Amadeus whiteboard in one batch. The Forsion app applies it (sizes text, binds arrows, saves; an open board updates live). '
         + 'expectedRevision = the revision from board_read or from your previous board_edit; if the board changed since, nothing is written '
         + 'and you get the current board to re-plan against. Give ops (add / update / delete / connect / group / move; a tempId names a new '
-        + 'element for later ops in the same batch), mermaid (flowchart, sequence, class, ER or state diagram) or graph (nodes + edges, laid out for you). '
+        + 'element for later ops in the same batch), mermaid (flowchart or state diagram) or graph (nodes + edges, laid out for you). '
         + 'Prefer graph, mermaid and relative placement (at) over computing coordinates. Load the `forsion-board` skill before the first edit.',
       parameters: {
         type: 'object',
@@ -409,7 +435,7 @@ const editTool: ToolDef = {
               required: ['op'],
             },
           },
-          mermaid: { type: 'string', description: 'Mermaid source, converted into editable elements.' },
+          mermaid: { type: 'string', description: 'Mermaid flowchart (graph) or stateDiagram source, converted into editable elements.' },
           graph: {
             type: 'object',
             description: 'Nodes and edges; the app lays them out. Node ids work as tempIds.',
@@ -456,7 +482,8 @@ const editTool: ToolDef = {
       return staleText(r.rel, content.expectedRevision, loaded, userChanges(key, loaded.scene), typeof listing === 'string' ? listing : '');
     }
     if (!ctx.requestClientAction) return 'Error: board_edit: this conversation has no live link to a Forsion app window, so the board cannot be changed here. Nothing was written.';
-    const editArgs: BoardEditArgs = { path: r.rel, runId: ctx.runId ?? '', ...content };
+    // vault: the window refuses (wrong_vault) when it has another library open, so the edit never lands in a same-named board there.
+    const editArgs: BoardEditArgs = { path: r.rel, vault: path.resolve(access.root), runId: ctx.runId ?? '', ...content };
     if (JSON.stringify(editArgs).length > EDIT_ARGS_MAX_CHARS) {
       return 'Error: board_edit: this batch is too large to send in one call. Split it into several board_edit calls (each reply gives the revision for the next). Nothing was written.';
     }
@@ -542,7 +569,7 @@ const lookTool: ToolDef = {
     if ('error' in r) return `Error: board_look: ${r.error}`;
     const loaded = await loadBoard(access, r.rel);
     if ('error' in loaded) return `Error: board_look: ${loaded.error}`;
-    const look: BoardLookArgs = { path: r.rel };
+    const look: BoardLookArgs = { path: r.rel, vault: path.resolve(access.root) };
     let what = `the whole board "${r.rel}"`;
     if (args.frame != null) {
       if (typeof args.frame !== 'string' || !args.frame.trim()) return 'Error: board_look: frame must be a frame id or name.';

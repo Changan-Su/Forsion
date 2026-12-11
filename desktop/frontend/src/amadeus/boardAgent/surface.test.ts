@@ -82,6 +82,12 @@ describe('board surface exec', () => {
     expect(posts).toEqual([])
   })
 
+  it('a command for another vault is refused after the claim, before Xuan is even asked', async () => {
+    xuan.agent = core
+    await surface.execBoardCommand({ runId: 'run-1', ackId: 'ack-1', body: body('edit', { path: 'B.excalidraw.md', vault: '/other', expectedRevision: 'r1', runId: 'run-1', ops: [{ op: 'delete', ids: ['a'] }] }) })
+    expect(posts[1]).toMatchObject({ phase: 'result', nonce: 'n-1', ok: false, code: 'wrong_vault' })
+  })
+
   it('a look on a board that is not there answers missing', async () => {
     xuan.agent = core
     await surface.execBoardCommand({ runId: 'run-1', ackId: 'ack-1', body: body('look', { path: 'Gone.excalidraw.md' }) })

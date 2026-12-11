@@ -103,11 +103,15 @@ export interface BoardGraph {
 export interface BoardEditArgs {
   /** Vault-relative path of the `.excalidraw.md`, forward slashes (engine-resolved). */
   path: string;
+  /** Absolute root of the vault the engine resolved `path` in (its local Amadeus vault). The client refuses with
+   *  `code: 'wrong_vault'` (nothing written) when its window has another vault open; absent (older engines) = not checked. */
+  vault?: string;
   expectedRevision: string;
   /** The run that makes the change: the client journals pre-images per (runId, path) for the "undo this change" card. */
   runId: string;
   ops?: BoardOp[];
-  /** Mermaid source (flowchart / sequence / class / ER / state); converted to editable elements where the converter can. */
+  /** Mermaid source: flowchart / graph or stateDiagram, converted to editable elements offline. Other diagram types come
+   *  back as errors; subgraph / classDef lines are ignored; RL / BT are drawn as LR / TB. */
   mermaid?: string;
   graph?: BoardGraph;
   /** Where mermaid / graph output goes. Default: to the right of the existing content. Graph node ids become tempIds. */
@@ -124,9 +128,18 @@ export interface BoardEditReply {
   status: 'ok' | 'stale' | 'invalid' | 'missing';
   /** Revision of the scene as written (ok) or as found on disk (stale). */
   revision?: string;
-  /** tempId (or a rejected preferred id) → real id. Graph node ids appear here too. */
+  /** tempId (or a rejected preferred id) → real id. Graph node ids appear here too. May be cut to fit (see `truncated`). */
   idMap?: Record<string, string>;
+  /** Real ids per kind of change, each list at most BOARD_REPLY_MAX_IDS long (`updated` also holds shapes whose only change
+   *  was arrow-binding bookkeeping). Lists may be cut or dropped to fit; `counts` stays exact. */
   changed?: { added: string[]; updated: string[]; deleted: string[] };
+  /** Exact numbers behind `changed` (absent from older clients: then use the list lengths). */
+  counts?: { added: number; updated: number; deleted: number };
+  /** Something was left out to keep the reply small: `changed` lists (capped at BOARD_REPLY_MAX_IDS or dropped; `counts`
+   *  stays exact), idMap entries, issues or errors. */
+  truncated?: boolean;
+  /** Full sizes of the parts the model reads, set only when the client cut them: the engine says "first N shown". */
+  totals?: { idMap?: number; issues?: number };
   issues?: BoardLayoutIssue[];
   /** Per-op problems ("op 3: no element e9"). With status 'invalid' nothing was written. */
   errors?: string[];
@@ -134,6 +147,8 @@ export interface BoardEditReply {
 
 export interface BoardLookArgs {
   path: string;
+  /** As BoardEditArgs.vault. */
+  vault?: string;
   /** Frame id: render just that frame. */
   frame?: string;
   /** Render just these elements (plus what is bound to them). */
@@ -148,25 +163,39 @@ export interface BoardLookReply {
   height?: number;
 }
 
+/** Most ids per `changed` list in a BoardEditReply (the client caps them; `counts` carries the exact numbers). */
+export const BOARD_REPLY_MAX_IDS = 200;
+
 type RevisionElement = { id?: unknown; version?: unknown; versionNonce?: unknown; isDeleted?: unknown };
 
-/** Content revision of a scene: FNV-1a 32 over the sorted `id:version:versionNonce:deleted` lines. Viewport / appState
- *  changes do not move it; every element change does (the editor bumps version + versionNonce on each change). Both the
- *  engine (from disk) and the client (before and after a write) compute it with this one function. */
+/** Content revision of a scene: two independent hashes (FNV-1a 32 and cyrb53, 85 bits together) over the sorted
+ *  `"id":version:versionNonce:deleted` lines, fixed-width base36, then the element count. Viewport / appState changes do
+ *  not move it; every element change does (the editor bumps version + versionNonce on each change). Both the engine
+ *  (from disk) and the client (before and after a write) compute it with this one function. Synchronous and
+ *  dependency-free on purpose (the renderer imports this file directly). */
 export function boardRevision(elements: readonly RevisionElement[] | null | undefined): string {
   const lines: string[] = [];
   for (const e of elements ?? []) {
     if (!e || typeof e.id !== 'string') continue;
-    lines.push(`${e.id}:${Number(e.version) || 0}:${Number(e.versionNonce) || 0}:${e.isDeleted === true ? 1 : 0}`);
+    lines.push(`${JSON.stringify(e.id)}:${Number(e.version) || 0}:${Number(e.versionNonce) || 0}:${e.isDeleted === true ? 1 : 0}`);
   }
   lines.sort();
-  let h = 0x811c9dc5;
   const s = lines.join('\n');
+  let f = 0x811c9dc5;
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
   for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 0x01000193) >>> 0;
+    const c = s.charCodeAt(i);
+    f = Math.imul(f ^ c, 0x01000193);
+    h1 = Math.imul(h1 ^ c, 2654435761);
+    h2 = Math.imul(h2 ^ c, 1597334677);
   }
-  return `r${h.toString(36)}${lines.length.toString(36)}`;
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507);
+  h1 ^= Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507);
+  h2 ^= Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  const cyrb = 4294967296 * (2097151 & h2) + (h1 >>> 0);
+  return `r${(f >>> 0).toString(36).padStart(7, '0')}${cyrb.toString(36).padStart(11, '0')}${lines.length.toString(36)}`;
 }
 
 /** First line of a successful board_edit / board_create tool result. The chat card (desktop views/chat2/BoardCards.tsx)

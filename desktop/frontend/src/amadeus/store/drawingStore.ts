@@ -56,6 +56,9 @@ interface DrawStoreState {
 }
 
 let generation = 0
+/** Root generation now: bumps synchronously when the window's vault root changes (subscriber at the end of this file).
+ *  The board agent pins it when it claims a command (boardAgent/surface) and hands it to writeDrawingConfirmed. */
+export const drawingGeneration = (): number => generation
 const identityOf = (ref: string): string => useDrawStore.getState().entries[ref]?.identity ?? ref
 const pendingSettings = new Map<string, Partial<BoardSettings>>()
 function updateEntry(ref: string, patch: Partial<DrawEntry>): void {
@@ -262,13 +265,16 @@ export type ConfirmedDrawingWrite<T> =
  *  4. 写前再看一眼:build 期间画布上又有了元素级改动(unsavedElementEdits)→ changed;过了期限(引擎已不再等)→ deadline;
  *  5. CAS 写(base = 刚读到原文的 textFingerprint)。输了 → 重读一次、再调一次 build(revision 变了它会拒写);再输 → conflict;
  *  6. 写成:去重基线、在途笔画并入已提交场景、entry(source / scene / settings)与 persistNow 成功分支一致,再带 hint 扇出给活画布。
- *  build 在写队列槽内运行:里面不许再调本 store 的 flush / setSettings(同一路径会死锁)。 */
+ *  build 在写队列槽内运行:里面不许再调本 store 的 flush / setSettings(同一路径会死锁)。
+ *  opts.generation:调用方更早钉住的根代数(Agent 认领命令那一刻,drawingGeneration());那之后换过库 → 一开始就
+ *  failed/root、一笔不读不写(否则命令等 Xuan 加载期间切到另一个库,就落进那个库里同名的板)。 */
 export async function writeDrawingConfirmed<T>(
   path: string,
   build: (disk: { scene: SceneLike; source: string }, attempt: number) => Promise<{ scene?: SceneLike; value: T }>,
-  opts: { hint?: DrawingApplyHint; deadline?: number } = {},
+  opts: { hint?: DrawingApplyHint; deadline?: number; generation?: number } = {},
 ): Promise<ConfirmedDrawingWrite<T>> {
-  const gen = generation
+  const gen = opts.generation ?? generation
+  if (gen !== generation) return { status: 'failed', reason: 'root' }
   try {
     await useDrawStore.getState().load(path, path)
     if (gen !== generation) return { status: 'failed', reason: 'root' }

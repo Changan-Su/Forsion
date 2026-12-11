@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { boardRevision } from '../contracts/board.js';
+import { boardRevision, formatBoardHead, parseBoardHead } from '../contracts/board.js';
 import {
   BLANK_SCENE_JSON, blankDrawing, boardSnapshot, diffBoardSnapshots, findFrame, formatUserChanges, parseBoardScene, parseDrawing, renderBoardListing,
   type RawElement,
@@ -23,6 +23,18 @@ describe('file format (copy of desktop format.ts)', () => {
     const s = parseBoardScene(compressedBoard(els))!;
     expect(s.elements).toHaveLength(els.length);
     expect(s.revision).toBe(boardRevision(els));
+  });
+
+  it('revision: ≥ 64 bits, so element versions that collided under FNV-1a 32 alone now differ; head line still parses', () => {
+    // Under the old single FNV-1a 32 both of these were "r21dx1h1" (review finding): a stale edit passed the check.
+    const a = boardRevision([{ id: 'shape', version: 1, versionNonce: 1893934050 }]);
+    const b = boardRevision([{ id: 'shape', version: 2, versionNonce: 2095039382 }]);
+    expect(a).not.toBe(b);
+    for (const r of [a, b, boardRevision([])]) expect(r).toMatch(/^r[0-9a-z]{18}[0-9a-z]+$/);
+    expect(boardRevision([{ id: 'x', version: 3, versionNonce: 7 }, { id: 'y', version: 1, versionNonce: 2 }]))
+      .toBe(boardRevision([{ id: 'y', version: 1, versionNonce: 2 }, { id: 'x', version: 3, versionNonce: 7 }])); // order-free
+    expect(boardRevision([{ id: 'a:1', version: 1, versionNonce: 1 }])).not.toBe(boardRevision([{ id: 'a', version: 1, versionNonce: 1 }]));
+    expect(parseBoardHead(formatBoardHead('B.excalidraw.md', { added: 1, updated: 0, deleted: 0 }, a))?.revision).toBe(a);
   });
 
   it('refuses what is not a board (no Drawing section, damaged JSON, no elements array)', () => {
