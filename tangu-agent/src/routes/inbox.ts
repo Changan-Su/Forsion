@@ -72,7 +72,7 @@ type Thread =
   | { kind: 'market-comment'; itemId: string; commentId: string; itemName?: string }
   | AddonProposalThread;
 
-/** 上限照服务端(proposals.ts / addons.ts):说明 4000、作者的话 1000、拓展名 100(一行)、版本号 64、提议人附的挂接清单 256 项 × 16 个字段。 */
+/** 上限照服务端(proposals.ts / addons.ts):说明 4000、作者的话 1000、拓展名 100(一行)、插件名 255(商店条目名)、版本号 64、提议人附的挂接清单 256 项 × 16 个字段。 */
 export const ADDON_PROPOSAL_MESSAGE_MAX = 4000;
 export const ADDON_PROPOSAL_NOTE_MAX = 1000;
 export const ADDON_PROPOSAL_REPORTED_MAX = 256;
@@ -141,7 +141,7 @@ export function parseAddonProposalThread(p: unknown): AddonProposalThread | null
   if (typeof p.proposalId !== 'string' || !UUID.test(p.proposalId)) return null;
   if (typeof p.itemId !== 'string' || !ITEM_ID.test(p.itemId)) return null;
   const parent = p.parent, addon = p.addon, proposer = p.proposer;
-  if (!isObj(parent) || parent.id !== p.itemId || !nullable(parent.name, (x): x is string => text(x, 200))) return null;
+  if (!isObj(parent) || parent.id !== p.itemId || !nullable(parent.name, (x): x is string => text(x, 255))) return null;
   if (!isObj(addon) || !text(addon.name, 100, true) || !addon.name.trim()) return null;
   if (!nullable(addon.packageId, (x): x is string => typeof x === 'string' && PLUGIN_ID.test(x))) return null;
   if (!nullable(addon.version, (x): x is string => text(x, 64, true))) return null;

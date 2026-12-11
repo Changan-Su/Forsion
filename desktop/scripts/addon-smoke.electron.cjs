@@ -4052,7 +4052,8 @@ async function letterSection(root, report) {
 // ── 第 3 期 C5(2026-12-11):已并入原版(`--only absorbs`,整套也跑)────────────────────────────────────────────
 // 闪卡 + 两个拓展照常跑一次 → 闪卡出新版(只升版本号)、manifest 的 absorbs 写上两个拓展的 ft1 摘要(台架自己算),其中一个本机改一个字节
 // → 没改过的那个被宿主停了(「已并入原版」、开关不拨)、改过的照跑只提示「类似」,汇总信说一句;再启动不再发信、它一开始就不起来;
-// 退回不带 absorbs 的旧版 → 自动恢复。英文界面另跑一遍前两步拍图。负对照:主进程把摘要比较改成恒等 →「改过一个字节的照跑」那条红。
+// 退回不带 absorbs 的旧版 → 自动恢复。英文界面另跑一遍前两步拍图。
+// 负对照(改源码、重新构建再跑,不走 --nc):electron/addonAbsorbs.ts 的摘要比较改成恒等 →「改过一个字节的照跑」(AB2 / ABE2)红。
 const ABS = { ADDON: 'abs-merged', NAME: '并入样例', TWEAK: 'abs-tweaked', TWEAK_NAME: '改过的样例' }
 const ABSORBED_PREFIX = 'forsion.pluginAddons.absorbed.v1.'
 /** 台架自己的 ft1(和 electron/addonDigest.ts 同一套算法;夹具文件夹里只有普通文件、ASCII 路径)。 */
@@ -4229,9 +4230,9 @@ function judgeAbsorbs(s, en) {
     !ab.rows?.[ABS.TWEAK]?.state && ab.rows?.[ABS.TWEAK]?.switch === 'true' && ab.up?.[ABS.TWEAK] >= 1 && !!ab.ui?.note
       && rec(ab, ABS.TWEAK)?.verdict === 'different' && rec(ab, ABS.TWEAK)?.local === s.tweaked && rec(ab, ABS.TWEAK)?.declared === s.declared?.tweak, brief(ab))
   check(`${P}3 换版汇总信恰好一封:没改过的那个写「已做进这一版，已停用，可以移除」、改过的那个写「类似的功能」${en ? '(英文界面)' : ''}`,
-    sum.length === 1 && mergedRe.test(sum[0].body) && sum[0].body.includes(ABS.NAME) && similarRe.test(sum[0].body) && sum[0].body.includes(ABS.TWEAK_NAME) && ab.opened === true, brief(ab))
+    sum.length === 1 && (ab.letters || []).length === 1 && mergedRe.test(sum[0].body) && sum[0].body.includes(ABS.NAME) && similarRe.test(sum[0].body) && sum[0].body.includes(ABS.TWEAK_NAME) && ab.opened === true, brief(ab))
   if (en) return
-  check('AB4 再启动:它一开始就不起来(没跑过一次)、照样「已并入原版」,不再来信', !again.up?.[ABS.ADDON] && (again.letters || []).length === 0
+  check('AB4 再启动:它一开始就不起来(没跑过一次;改过的那个照跑)、照样「已并入原版」,不再来信', !again.up?.[ABS.ADDON] && again.up?.[ABS.TWEAK] >= 1 && (again.letters || []).length === 0
     && rec(again, ABS.ADDON)?.verdict === 'same', brief(again))
   check('AB5 退回不带 absorbs 的旧版 → 自动恢复:两个都照常跑、设置页没有「已并入」;信里不说「已做进」', back.up?.[ABS.ADDON] >= 1 && back.up?.[ABS.TWEAK] >= 1
     && !back.rows?.[ABS.ADDON]?.state && back.rows?.[ABS.ADDON]?.switch === 'true' && !back.ui?.remove

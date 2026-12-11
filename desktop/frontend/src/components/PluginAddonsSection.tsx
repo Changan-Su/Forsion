@@ -322,14 +322,17 @@ function rebaseAction(t: T, a: AmadeusPlugin): ReactNode {
   ) : null
   const reason = addonRebaseReason(a, addonStatus(a))
   if (!reason) return restore
-  // 适配好了、那封「适配好了」已经进了收件箱:换上 / 不要都在卡上,这一行指过去,不再回到「让 Tangu 适配」(#1203 走查)
-  const latest = addonRebaseReadyInInbox(a.id)
+  // 适配好了、那封「适配好了」已经进了收件箱:换上 / 不要都在卡上,这一行先指过去(#1203 走查);
+  // 「重新适配」照样留着(信被删了、卡找不到时还有路,独立评审 12-11)
+  const latest = addonRebaseReadyInInbox(a, usePluginStore.getState().plugins)
   if (latest) {
     return (
       <>
         {restore}
         <button type="button" className="btn ghost sm" data-addon-rebase-ready={a.id} title={t('settings.amadeusPlugins.addons.rebaseReadyHint')}
           onClick={() => openInboxAt(latest.inbox[latest.inbox.length - 1])}>{t('settings.amadeusPlugins.addons.rebaseReady')}</button>
+        <button type="button" className="btn ghost sm" data-addon-rebase={a.id} data-addon-rebase-reason={reason} title={t('addonRebase.buttonHint')}
+          onClick={() => requestAddonRebase({ op: 'start', addonId: a.id })}>{t('addonRebase.card.retry')}</button>
       </>
     )
   }
@@ -342,10 +345,13 @@ function rebaseAction(t: T, a: AmadeusPlugin): ReactNode {
   )
 }
 
-/** 这个拓展最近一次适配作业是「适配好了」、那封信已经进了收件箱(记下了信的 id)→ 那个作业;否则 undefined。 */
-export function addonRebaseReadyInInbox(addonId: string, jobs = useAddonRebase.getState().jobs): RebaseJobView | undefined {
-  const latest = addonRebaseJob(addonId, jobs)
-  return latest?.phase === 'ready' && latest.noticed === 'ready' && latest.inbox.length > 0 ? latest : undefined
+/** 这个拓展最近一次适配作业是「适配好了」、那封信已经进了收件箱(记下了信的 id)、作业核对的还是此刻装着的版本
+ *  (拓展和每个原插件;之后又换了版的,卡上换上只会变「已过期」,这一行就不往那儿指)→ 那个作业;否则 undefined。 */
+export function addonRebaseReadyInInbox(a: Pick<AmadeusPlugin, 'id' | 'version'>, plugins: readonly Pick<AmadeusPlugin, 'id' | 'version'>[], jobs = useAddonRebase.getState().jobs): RebaseJobView | undefined {
+  const latest = addonRebaseJob(a.id, jobs)
+  if (latest?.phase !== 'ready' || latest.noticed !== 'ready' || !latest.inbox.length) return undefined
+  if (latest.addon.version !== a.version) return undefined
+  return latest.bases.every((b) => plugins.find((p) => p.id === b.id)?.version === b.version) ? latest : undefined
 }
 
 /** 打开收件箱(设置在单独的窗口里 → 请主窗切过去;在主窗里 → 切过去、选中那封、收起设置)。 */

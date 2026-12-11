@@ -281,7 +281,7 @@ describe('thread: addon-proposal(插件拓展提议卡,第 3 期 C5)', () => {
       ['itemId 形状', { itemId: 'a/b', parent: { id: 'a/b', name: null } }],
       ['itemId 超长', { itemId: long(129), parent: { id: long(129), name: null } }],
       ['parent.id 和 itemId 不一致', { parent: { id: 'other', name: null } }],
-      ['parent.name 超长', { parent: { id: 'item-1', name: long(201) } }],
+      ['parent.name 超长(商店条目名最长 255)', { parent: { id: 'item-1', name: long(256) } }],
       ['event 不在枚举里', { event: 'hacked' }],
       ['status 不在枚举里', { status: 'merged' }],
       ['addon.name 超长', { addon: { name: long(101), packageId: null, version: null, kind: 'feature' } }],

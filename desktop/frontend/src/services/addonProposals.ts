@@ -107,7 +107,7 @@ export function parseAddonProposalThread(p: unknown): AddonProposalThread | null
   if (typeof p.proposalId !== 'string' || !UUID.test(p.proposalId)) return null
   if (typeof p.itemId !== 'string' || !ITEM_ID.test(p.itemId)) return null
   const { parent, addon, proposer } = p
-  if (!isObj(parent) || parent.id !== p.itemId || !nullable(parent.name, (x): x is string => text(x, 200))) return null
+  if (!isObj(parent) || parent.id !== p.itemId || !nullable(parent.name, (x): x is string => text(x, 255))) return null
   if (!isObj(addon) || !text(addon.name, 100, true) || !addon.name.trim()) return null
   if (!nullable(addon.packageId, (x): x is string => typeof x === 'string' && PLUGIN_ID.test(x))) return null
   if (!nullable(addon.version, (x): x is string => text(x, 64, true))) return null
