@@ -32,6 +32,44 @@ const mark = (s) => { step = s; console.log(`· ${s}`) }
 let appPid = 0
 const watchdog = setTimeout(() => { console.error(`TIMEOUT at step: ${step}`); try { if (appPid) process.kill(appPid, 'SIGKILL') } catch {} process.exit(2) }, 240000)
 
+async function verifyWin11Switcher(app, petId) {
+  const run = promisify(execFile)
+  const out = path.join(ROOT, 'outputs/desktop-window-native')
+  fs.mkdirSync(out, { recursive: true })
+  const scene = await app.evaluate(async ({ BrowserWindow }, id) => {
+    const pet = BrowserWindow.fromId(id)
+    const title = pet.getTitle()
+    pet.setTitle('Forsion QA pet should be absent')
+    const colors = ['#6637a1', '#124c8b']
+    const controls = colors.map((_color, index) => new BrowserWindow({ width: 360, height: 240, x: 280 + index * 120, y: 110, show: false }))
+    await Promise.all(controls.map((control, index) => {
+      const caption = 'Forsion QA Control ' + (index + 1)
+      return control.loadURL('data:text/html,' + encodeURIComponent(
+        '<title>' + caption + '</title><body style="color:white;background:' + colors[index] + '"><h1>' + caption + '</h1></body>'))
+    }))
+    controls.forEach(control => control.show())
+    return { controls: controls.map(control => control.id), primary: controls[1].getNativeWindowHandle().readBigUInt64LE().toString(),
+      title, pid: process.pid, petVisible: pet.isVisible(), petTitle: pet.getTitle() }
+  }, petId)
+  try {
+    const invoke = (script, args) => run('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-File', path.join(__dirname, 'lib', script), ...args],
+      { windowsHide: true, timeout: 25000 })
+    await invoke('mini-native-input.ps1', ['-Action', 'activate', '-Window', scene.primary])
+    const { stdout } = await invoke('plugin-win11-switcher.ps1',
+      ['-Window', scene.primary, '-OwnerPid', String(scene.pid), '-Shot', path.join(out, 'win11-alt-tab.png')])
+    const observed = JSON.parse(stdout.trim())
+    fs.writeFileSync(path.join(out, 'win11-alt-tab.json'), JSON.stringify({ ...observed, petVisible: scene.petVisible }, null, 2))
+    check('the actual Windows Task Switcher omits the visible pet and shows both ordinary control windows',
+      scene.petVisible && observed.switcher > 0 && ['Forsion QA Control 1', 'Forsion QA Control 2'].every(caption => observed.names.includes(caption))
+        && !observed.names.includes(scene.petTitle), JSON.stringify(observed))
+  } finally {
+    await app.evaluate(({ BrowserWindow }, { id, scene }) => {
+      BrowserWindow.fromId(id)?.setTitle(scene.title)
+      scene.controls.forEach(control => BrowserWindow.fromId(control)?.destroy())
+    }, { id: petId, scene })
+  }
+}
+
 async function verifyWindowsNativeInput(app, win, petId) {
   if (process.platform !== 'win32' || process.env.GITHUB_ACTIONS !== 'true' ||
       process.env.RUNNER_ENVIRONMENT !== 'github-hosted' || process.env.GITHUB_WORKFLOW !== 'probe-windows-plugin-desktop' ||
@@ -251,7 +289,10 @@ async function main() {
     await pause(200)
     check("setClickThrough('none'): the whole window catches", (await ign()).at(-1)?.ignore === false)
     await win.evaluate(() => window.__dw['dw-probe'].views[0].view.desktop.setClickThrough('shape'))
-    if (process.env.FORSION_PLUGIN_NATIVE_PROBE === '1') await verifyWindowsNativeInput(app, win, w1.id)
+    if (process.env.FORSION_PLUGIN_NATIVE_PROBE === '1') {
+      await verifyWindowsNativeInput(app, win, w1.id)
+      if (process.env.RUNNER_ARCH === 'ARM64') await verifyWin11Switcher(app, w1.id)
+    }
 
     // ⑤ 同 key 复用 + 上限
     mark('⑤ 同 key 复用 + 上限')
