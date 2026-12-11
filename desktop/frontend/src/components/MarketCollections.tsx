@@ -23,8 +23,10 @@ import {
   myCollections, newEntries, planCollection, readPlanBases, rememberCollection, replaceCollectionItems, reportCollection, REPORT_DETAIL_MAX, REPORT_REASONS,
   retryLater, runCollectionPlan, type CollectionDetail, type CollectionEntry, type CollectionPlan, type CollectionRecord, type CollectionSummary, type MyCollection, type PlanBaseRead, type PlanEntry, type RunResult,
 } from '../services/marketCollections'
-import { currentAccount, isContentAddon, localBase, markInstalledHere, myItemIds, myItemIdsKnown, pluginBySlug, SubscriptionError } from '../services/marketSubscriptions'
-import { ADDONS_SETTING, AddonRow, AddonSubscribe, canSubscribeHere, sizeText, useAccount, usePluginsLoaded, type AddonStore } from './MarketAddons'
+import { currentAccount, isContentAddon, localBase, markInstalledHere, myItemIds, myItemIdsKnown, pluginBySlug, subscribeAddon, SubscriptionError } from '../services/marketSubscriptions'
+import { ADDONS_SETTING, AddonDataRows, AddonRow, AddonSubscribe, canSubscribeHere, initialDataChoices, sizeText, useAccount, usePluginsLoaded, type AddonStore } from './MarketAddons'
+import { setAddonDataChoices } from '@amadeus/plugins/addons/dataAccess'
+import { SEALED_BASES } from '../../../shared/addonDataAccess'
 import { CollectionContentNote, contentFailText, useContentState } from './MarketContent'
 import { canPlaceContent, contentHere, placeContentFiles, revealInTree } from '../services/marketContent'
 import { marketPlatform, useMarketVersion } from './MarketRequirements'
@@ -432,6 +434,17 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, store, account,
   const placingBytes = placing.reduce((n, e) => n + (contentFactsOf((e.card as { content?: unknown } | null)?.content)?.bytes ?? 0), 0)
   const switchOn = addonsEnabled()
   const takeN = plan.entries.filter((e) => e.action !== 'skip').length
+  // C3: one data row per original plugin the code add-ons to subscribe sit on (an adapter's two each count), ticked by default
+  const dataParents = useMemo(() => {
+    const seen = new Map<string, { id: string; packageId: string; name: string }>()
+    for (const e of plan.entries) {
+      if (e.action === 'skip' || isContentAddon(e.card) || !/^market-/.test(e.card?.installSlug ?? '')) continue
+      for (const p of e.card?.addon?.parents ?? []) if (!seen.has(p.packageId)) seen.set(p.packageId, { id: p.id, packageId: p.packageId, name: baseName(p) })
+    }
+    return [...seen.values()]
+  }, [plan, baseName])
+  const [readData, setReadData] = useState<Record<string, boolean>>({})
+  const dataValue = useMemo(() => ({ ...initialDataChoices(dataParents, undefined), ...readData }), [dataParents, readData])
   const goneName = t('market.subs.goneName')
   const nameOf = (e: { addonId: string; card: { name?: string } | null }) => e.card?.name || goneName
 
@@ -444,6 +457,15 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, store, account,
         installBase: (card) => store.install(card), plugins: () => usePluginStore.getState().plugins,
         install: (card) => store.install(card), installed: (slug) => !!store.installed(slug) || !!pluginBySlug(slug),
         markHere: (id) => markInstalledHere(account, id),
+        // C3: the card's data choice, per original, for each code add-on this run subscribed: here first, then on the account
+        ...(switchOn ? { saveDataAccess: async (card) => {
+          const slug = card.installSlug
+          const parents = card.addon?.parents ?? []
+          if (!slug || !/^market-/.test(slug) || isContentAddon(card) || !parents.length) return
+          const data = Object.fromEntries(parents.map((p) => [p.packageId, !SEALED_BASES.has(p.packageId) && dataValue[p.packageId] !== false]))
+          await setAddonDataChoices(slug, data).catch(() => panelToast(t('market.subs.data.notSaved', { name: card.name }), true))
+          await subscribeAddon(card.id, Object.fromEntries(parents.map((p) => [p.id, data[p.packageId]])))
+        } } satisfies Partial<Parameters<typeof liveRunEnv>[0]> : {}),
         // into the vault this card showed (main checks it is still the open one)
         placeContent: async (card) => {
           if (!cstate?.vault) return { ok: false, error: t('market.content.err.no-vault') }
@@ -516,6 +538,7 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, store, account,
                 {ab !== undefined && <small className="mk-coll-absorbed" data-collection-confirm-absorbed>{ab ? t('market.coll.sub.absorbed', { version: ab }) : t('market.coll.sub.absorbedNoVersion')}</small>}</div>
               {entryPill(e)}</div>
           })}
+          {!results && switchOn && <AddonDataRows rows={dataParents} value={dataValue} onChange={setReadData} disabled={busy} />}
         </div>
         {!results && ready && placing.length > 0 && <CollectionContentNote vault={cstate?.vault ?? null} bytes={placingBytes} />}
         {!results && !switchOn && <p className="mk-addon-confirm-note is-block" data-addon-confirm-note="switch-off">{t('market.subs.switchOff')}

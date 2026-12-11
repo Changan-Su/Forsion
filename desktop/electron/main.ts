@@ -7093,10 +7093,13 @@ const addonDataAccess = createAddonDataAccess({
   broadcast: (r) => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send('addons:dataAccess:changed', r) },
 })
 ipcMain.handle('addons:dataAccess:get', (e) => (isTrustedSender(e) ? addonDataAccess.read() : { ok: false }))
-// 只收主窗(商店的确认卡)和设置窗(原插件页「拓展」一节),插件拓展开着时
+// 只收主窗、商店窗(确认卡;桌面上商店是 id 为 market 的浮窗)和设置窗(原插件页「拓展」一节),插件拓展开着时
 ipcMain.handle('addons:dataAccess:set', (e, addonId: unknown, patch: unknown) => {
-  const settings = floatingWindows.get('settings')
-  const fromUi = (!!mainWindow && !mainWindow.isDestroyed() && e.sender === mainWindow.webContents) || (!!settings && !settings.isDestroyed() && e.sender === settings.webContents)
+  const builtinWin = (id: 'settings' | 'market'): BrowserWindow | null => {
+    const w = floatingTargets.get(id)?.builtin === id ? floatingWindows.get(id) : undefined
+    return w && !w.isDestroyed() ? w : null
+  }
+  const fromUi = [mainWindow, builtinWin('settings'), builtinWin('market')].some((w) => !!w && !w.isDestroyed() && e.sender === w.webContents)
   if (!isTrustedSender(e) || !fromUi || !pluginAddonsEnabled()) throw new Error('not available here')
   if (typeof addonId !== 'string' || (patch !== null && (!patch || typeof patch !== 'object' || Array.isArray(patch)))) throw new Error('bad request')
   return addonDataAccess.update(addonId, patch as AddonDataPatch)

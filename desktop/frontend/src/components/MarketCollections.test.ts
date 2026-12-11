@@ -225,7 +225,9 @@ describe('collections in the Add-ons tab', () => {
     expect(q('[data-collection-confirm-go]')!.textContent).toBe('Subscribe to 3')
     await click(q('[data-collection-confirm-go]'))
     const order = cloudFetch.mock.calls.map((c) => c[0]).filter((r) => r.method && r.method !== 'GET').map((r) => `${r.method} ${r.path}`)
-    expect(order).toEqual(['POST /market/collections/c1/subscribe', 'DELETE /market/items/own1/subscription'])
+    // C3: each code add-on this run subscribed then gets the card's data choice on the account (content: no row, nothing sent)
+    expect(order).toEqual(['POST /market/collections/c1/subscribe', 'DELETE /market/items/own1/subscription', 'PUT /market/items/a1/subscription', 'PUT /market/items/a2/subscription'])
+    expect(calls('PUT').map((r) => r.body)).toEqual([{ dataAccess: { 'p-tally': true } }, { dataAccess: { 'p-tally': true } }])
     expect(store.install.mock.calls.map((c) => c[0].id)).toEqual(['a1', 'a2']) // never the plugin install for content
     expect((window as any).tangu.marketContentInstall.mock.calls).toEqual([['cx', { folder: 'Plugins/market-cx', vault: '/v' }]])
     expect(q('[data-collection-confirm-entry="a1"]')!.dataset.collectionConfirmOutcome).toBe('installed')
@@ -234,6 +236,24 @@ describe('collections in the Add-ons tab', () => {
     expect(collectionRecords('acc-1')[0]).toMatchObject({ id: 'c1', parentId: 'p-tally', known: ['a1', 'a2', 'cx', 'own1', 'gone'] })
     await click(q('[data-collection-confirm-done]'))
     expect(q('[data-collection-confirm]')).toBeNull()
+  })
+
+  it('C3: one data row per original the code add-ons sit on (content: none); unticked → kept here and on the account as "no" for each one subscribed', async () => {
+    const choices: Record<string, Record<string, boolean>> = {}
+    ;(window as any).tangu.addonDataAccess = {
+      get: vi.fn(async () => ({ ok: true, choices })),
+      set: vi.fn(async (addonId: string, patch: Record<string, boolean>) => { choices[addonId] = { ...(choices[addonId] ?? {}), ...patch }; return { ok: true, choices } }),
+      onChanged: () => () => {},
+    }
+    await mountTab()
+    await click(q('[data-collection-open="c1"]'))
+    await click(q('[data-collection-subscribe="c1"]'))
+    expect(qa('[data-collection-confirm] [data-addon-data-row]').map((r) => [r.dataset.addonDataRow, r.dataset.addonDataOn])).toEqual([['tally', 'on']])
+    await click(q('[data-addon-data-row="tally"] input[type="checkbox"]'))
+    expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('off')
+    await click(q('[data-collection-confirm-go]'))
+    expect(choices).toEqual({ 'market-a1': { tally: false }, 'market-a2': { tally: false } })
+    expect(calls('PUT').map((r) => [r.path, r.body])).toEqual([['/market/items/a1/subscription', { dataAccess: { 'p-tally': false } }], ['/market/items/a2/subscription', { dataAccess: { 'p-tally': false } }]])
   })
 
   it('content add-ons (C7): no local vault, an unreadable placement record → skipped and why; already in this vault → only subscribed, nothing copied', async () => {
@@ -432,7 +452,8 @@ describe('Store › Installed: subscribed collections', () => {
     await click(q('[data-collection-look-new="c1"]'))
     expect(qa('[data-collection-confirm-entry]').map((x) => x.dataset.collectionConfirmEntry)).toEqual(['a2'])
     await click(q('[data-collection-confirm-go]'))
-    expect(calls('PUT').map((r) => r.path)).toEqual(['/market/items/a2/subscription'])
+    // the entry's subscription, then (C3) the card's data choice for it
+    expect(calls('PUT').map((r) => [r.path, r.body])).toEqual([['/market/items/a2/subscription', undefined], ['/market/items/a2/subscription', { dataAccess: { 'p-tally': true } }]])
     expect(calls('POST')).toHaveLength(0) // not the one click again: it would bring back what was dropped
     expect(store.install.mock.calls.map((c) => c[0].id)).toEqual(['a2'])
     expect(collectionRecords('acc-1')[0].known).toContain('a2')

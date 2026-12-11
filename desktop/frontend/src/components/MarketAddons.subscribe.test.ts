@@ -4,17 +4,20 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('./pluginUninstall', () => ({ uninstallForsionPlugin: vi.fn(async () => true) }))
+vi.mock('./PanelNotice', async (orig) => { const m = await orig<typeof import('./PanelNotice')>(); return { ...m, panelToast: vi.fn(m.panelToast) } })
 // The Store window has read its plugins (in the app: FloatingRoot → ensureAmadeusReady).
 vi.mock('../amadeus/plugins/pluginStore', async (orig) => ({ ...(await orig<typeof import('../amadeus/plugins/pluginStore')>()), externalPluginsLoaded: () => true }))
 
 import { AddonSubscribe, MarketAddons, MarketSubscriptions, type AddonStore } from './MarketAddons'
 import { uninstallForsionPlugin } from './pluginUninstall'
+import { panelToast } from './PanelNotice'
 import { LocaleProvider } from '../i18n'
 import { setAddonsEnabledForTest } from '../amadeus/plugins/addons/flag'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
 import type { AmadeusPlugin } from '../amadeus/plugins/types'
 import { resetMarketAddonsSupport } from '../services/marketAddons'
 import { deviceRecord, markInstalledHere, resetSubscriptionsForTest } from '../services/marketSubscriptions'
+import { addonDataChoice, resetAddonDataChoicesForTest } from '../amadeus/plugins/addons/dataAccess'
 
 type Req = { path: string; method?: string; body?: unknown }
 let routes: Record<string, (req: Req) => { status: number; json?: any }>
@@ -124,7 +127,8 @@ describe('the subscribe button', () => {
     expect(q('[data-addon-confirm-note]')).toBeNull()
     await click(q('[data-addon-confirm-go="subscribe"]'))
     const put = cloudFetch.mock.calls.find((c) => c[0].method === 'PUT')![0]
-    expect(put).toEqual({ path: '/market/items/a1/subscription', method: 'PUT' })
+    // C3: the card's data row (ticked by default) goes with the subscription, keyed by the original's Store id
+    expect(put).toEqual({ path: '/market/items/a1/subscription', method: 'PUT', body: { dataAccess: { 'p-tally': true } } })
     expect(store.install).toHaveBeenCalledTimes(1)
     expect(store.install.mock.calls[0][0]).toMatchObject({ id: 'a1' })
     expect(dialog()).toBeNull()
@@ -306,5 +310,101 @@ describe('Store › Installed: subscribed add-ons', () => {
     await mountList()
     expect(host.innerHTML).toBe('')
     expect(cloudFetch.mock.calls.filter((c) => c[0].path === '/market/subscriptions')).toHaveLength(1) // only the first mount asked
+  })
+})
+
+// C3: the main process's store of "may this add-on read that original's saved data", as an in-memory stand-in
+function dataBridge(initial: Record<string, Record<string, boolean>> = {}) {
+  const choices: Record<string, Record<string, boolean>> = JSON.parse(JSON.stringify(initial))
+  const snap = () => ({ ok: true, choices: JSON.parse(JSON.stringify(choices)) })
+  return {
+    choices,
+    get: vi.fn(async () => snap()),
+    set: vi.fn(async (addonId: string, patch: Record<string, boolean | null> | null) => {
+      if (!patch) delete choices[addonId]
+      else { const row = { ...(choices[addonId] ?? {}) }; for (const [k, v] of Object.entries(patch)) { if (v === null) delete row[k]; else row[k] = v } choices[addonId] = row }
+      return snap()
+    }),
+    onChanged: () => () => {},
+  }
+}
+
+describe('C3: reading the original plugin\'s saved data', () => {
+  let bridge: ReturnType<typeof dataBridge>
+  const aux = plugin('market-p-aux', '1.0.0', 'aux')
+  const adapter = () => { const a = addon('a1'); a.addon.parents.push({ id: 'p-aux', name: 'Aux', packageId: 'aux', minVersion: '1.0.0' }); return a }
+  const puts = () => cloudFetch.mock.calls.map((c) => c[0]).filter((r) => r.method === 'PUT')
+  beforeEach(() => { resetAddonDataChoicesForTest(); bridge = dataBridge(); (window as any).tangu.addonDataAccess = bridge })
+  afterEach(() => { resetAddonDataChoicesForTest() })
+
+  it('one row per original, ticked by default; unticked → this device keeps "no" and the account gets "no"', async () => {
+    await mountOne(addon('a1'))
+    await click(q('[data-addon-subscribe="off"]'))
+    const row = q('[data-addon-data-row="tally"]')!
+    expect(row.dataset.addonDataOn).toBe('on')
+    expect(row.textContent).toContain('Read the data "tally" saves (read-only)')
+    const box = row.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    expect(box.checked).toBe(true)
+    await click(box)
+    expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('off')
+    await click(q('[data-addon-confirm-go="subscribe"]'))
+    expect(bridge.set).toHaveBeenCalledWith('market-a1', { tally: false })
+    expect(bridge.choices['market-a1']).toEqual({ tally: false })
+    expect(addonDataChoice('market-a1', 'tally')).toBe(false)
+    expect(puts()).toEqual([{ path: '/market/items/a1/subscription', method: 'PUT', body: { dataAccess: { 'p-tally': false } } }])
+    // kept here before the add-on is installed (its first read already sees the choice)
+    expect(bridge.set.mock.invocationCallOrder[0]).toBeLessThan(store.install.mock.invocationCallOrder[0])
+  })
+
+  it('an adapter: a row for each of its two originals, each kept on its own; both go to the account', async () => {
+    usePluginStore.setState({ plugins: [tally, aux] })
+    await mountOne(adapter())
+    await click(q('[data-addon-subscribe="off"]'))
+    expect([...document.querySelectorAll<HTMLElement>('[data-addon-data-row]')].map((r) => [r.dataset.addonDataRow, r.dataset.addonDataOn])).toEqual([['tally', 'on'], ['aux', 'on']])
+    await click(q('[data-addon-data-row="aux"] input[type="checkbox"]'))
+    await click(q('[data-addon-confirm-go="subscribe"]'))
+    expect(bridge.choices['market-a1']).toEqual({ tally: true, aux: false })
+    expect(puts()[0].body).toEqual({ dataAccess: { 'p-tally': true, 'p-aux': false } })
+  })
+
+  it('a sealed original has no box and is never sent as "yes"', async () => {
+    usePluginStore.setState({ plugins: [tally, plugin('market-p-admin', '1.0.0', 'server-admin')] })
+    const a = addon('a1'); a.addon.parents.push({ id: 'p-admin', name: 'Admin', packageId: 'server-admin', minVersion: '1.0.0' })
+    await mountOne(a)
+    await click(q('[data-addon-subscribe="off"]'))
+    expect(q('[data-addon-data-row="server-admin"]')!.dataset.addonDataOn).toBe('off')
+    expect(q('[data-addon-data-row="server-admin"] input')).toBeNull()
+    await click(q('[data-addon-confirm-go="subscribe"]'))
+    expect(bridge.choices['market-a1']).toEqual({ tally: true, 'server-admin': false })
+    expect(puts()[0].body).toEqual({ dataAccess: { 'p-tally': true, 'p-admin': false } })
+  })
+
+  it('the card starts from what this device already has', async () => {
+    bridge = dataBridge({ 'market-a1': { tally: false } }); (window as any).tangu.addonDataAccess = bridge
+    await mountOne(addon('a1'))
+    await click(q('[data-addon-subscribe="off"]'))
+    expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('off')
+  })
+
+  it('a content add-on: no data row, the subscription goes without a choice', async () => {
+    routes['PUT /market/items/cx/subscription'] = () => ({ status: 200, json: { itemId: 'cx', subscribed: true, created: true } })
+    ;(window as any).tangu.marketContentState = vi.fn(async () => ({ vault: { name: 'Notes', root: '/v', configured: '/v' }, ledger: true, items: { cx: { records: [], folder: 'absent', dismissed: null } } }))
+    ;(window as any).tangu.marketContentInstall = vi.fn(async (_id: string, o: { folder: string }) => ({ ok: true, folder: o.folder, files: 1, bytes: 10, version: '1.0.0', sizes: [] }))
+    await mountOne(addon('cx', { addon: { kind: 'content', parents: [{ id: 'p-tally', name: 'Tally', packageId: 'tally', minVersion: null }] }, content: { files: 1, bytes: 10 } }))
+    await click(q('[data-addon-subscribe="off"]'))
+    expect(dialog()).toBeTruthy()
+    expect(q('[data-addon-data-row]')).toBeNull()
+    await click(q('[data-addon-confirm-go]'))
+    expect(bridge.set).not.toHaveBeenCalled()
+    expect(puts()).toEqual([{ path: '/market/items/cx/subscription', method: 'PUT' }])
+  })
+
+  it('this device\'s store cannot be written: says so, the account still gets the choice', async () => {
+    bridge.set.mockImplementation(async () => { throw new Error('the add-on data choices file could not be read') })
+    await mountOne(addon('a1'))
+    await click(q('[data-addon-subscribe="off"]'))
+    await click(q('[data-addon-confirm-go="subscribe"]'))
+    expect(vi.mocked(panelToast).mock.calls.some(([text, error]) => error === true && text.includes('was not saved on this device'))).toBe(true)
+    expect(puts()[0].body).toEqual({ dataAccess: { 'p-tally': true } })
   })
 })

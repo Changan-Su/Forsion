@@ -44,7 +44,7 @@ let gen = 0
 export function loadAddonDataChoices(): Promise<void> {
   if (loading) return loading
   const b = bridge()
-  if (!b) { state = { status: 'unknown' }; emit(); return Promise.resolve() }
+  if (!b) { if (state.status !== 'unknown') { state = { status: 'unknown' }; emit() } return Promise.resolve() }
   unsubscribe ??= b.onChanged((r) => { gen++; state = choicesStateOf(r); emit() })
   const g = gen
   const p: Promise<void> = b.get().then((r) => { if (gen === g) state = choicesStateOf(r) }, () => { if (gen === g) state = { status: 'unknown' } }).finally(() => {
@@ -81,8 +81,10 @@ export async function setAddonDataChoices(addonId: string, patch: Record<string,
 }
 
 /** React:选择变了就重渲染(第一次用时顺带读一次)。 */
+const subscribe = (l: () => void): (() => void) => { listeners.add(l); void loadAddonDataChoices(); return () => { listeners.delete(l) } }
+const snapshot = (): AddonDataChoicesState => state
 export function useAddonDataChoices(): AddonDataChoicesState {
-  return useSyncExternalStore((l) => { listeners.add(l); void loadAddonDataChoices(); return () => { listeners.delete(l) } }, () => state, () => state)
+  return useSyncExternalStore(subscribe, snapshot, snapshot)
 }
 
 /** 只给测试用。 */

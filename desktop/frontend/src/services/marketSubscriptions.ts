@@ -139,6 +139,7 @@ export function dataAccessForServer(addonId: string, parents: readonly Pick<Addo
  *  keeps the account's answer for it (read from "Subscribed add-ons"); an empty cell is never sent.
  *  'unknown' = this device's choices could not be read (nothing sent). */
 export async function pushDataAccess(itemId: string, addonId: string, parents: readonly Pick<AddonParentRef, 'id' | 'packageId'>[]): Promise<'pushed' | 'not-subscribed' | 'unknown' | 'nothing'> {
+  await loadAddonDataChoices()
   const mine = dataAccessForServer(addonId, parents)
   if (!mine) return 'unknown'
   const sub = (await listSubscriptions()).items.find((x) => x.itemId === itemId)
@@ -278,6 +279,8 @@ export const pluginBySlug = (slug: string, plugins: readonly AmadeusPlugin[] = u
 export async function unsubscribeAndRemove(account: string, itemId: string, slug: string, name: string): Promise<{ here: boolean; removed: boolean }> {
   await unsubscribeAddon(itemId)
   forgetHere(account, itemId)
+  // C3: the data choice made when subscribing goes with the subscription (subscribing again asks again)
+  if (/^market-/.test(slug) && addonsEnabled()) await setAddonDataChoices(slug, null).catch(() => {})
   // A Store window that opened a moment ago may not have read its plugins yet: wait for them rather than miss the copy.
   for (let i = 0; i < 25 && !externalPluginsLoaded(); i++) await new Promise((r) => setTimeout(r, 200))
   const p = pluginBySlug(slug)
