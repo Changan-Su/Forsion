@@ -281,7 +281,9 @@ async function shoot(p, name) {
     } else {
       check('D3a 取色器打开(S 键)', false, '没找到取色器弹层')
     }
+    let frozenH = 0
     await exitCase('D3 点卡外', async () => {
+      frozenH = Math.round((await cardRect(p)).h)
       const t = await p.evaluate(() => Date.now())
       const para = await p.evaluate(() => {
         const el = [...document.querySelectorAll('.ProseMirror p')].find((x) => x.textContent.includes('第 2 行'))
@@ -301,6 +303,22 @@ async function shoot(p, name) {
     }, [40, 420])
     const cy = await p.evaluate(() => ({ ...window.__clickY, caret: window.getSelection()?.anchorNode?.parentElement?.closest('p')?.textContent?.slice(0, 12) }))
     check('D3d 点卡外退出:按下到 click 之间被点的正文不挪,光标落在被点的那段', cy.down === cy.click && /第 2 行/.test(cy.caret || ''), JSON.stringify(cy))
+    // D3e 点卡外退出后冻住的卡高放开,预览随新卡高重新适配:和「进编辑 → Esc」后新挂的预览同一画面
+    await p.waitForTimeout(1300)
+    const hA = Math.round((await cardRect(p)).h)
+    const boxA = await blueBox(p)
+    await p.evaluate((s) => { const pane = document.querySelector('.amx-pane'); pane.scrollTop += document.querySelector(s).getBoundingClientRect().top - 60 }, CARD)
+    await p.waitForTimeout(250)
+    const r5 = await cardRect(p)
+    await p.mouse.dblclick(r5.x + r5.w / 2, r5.y + r5.h / 2)
+    await p.waitForTimeout(600)
+    await p.keyboard.press('Escape')
+    await p.waitForTimeout(700)
+    const hB = Math.round((await cardRect(p)).h)
+    const boxB = await blueBox(p)
+    check('D3e 点卡外退出、卡高放开后预览重新适配(与进编辑 → Esc 后的预览差 ≤ 3px)',
+      !(await editing(p)) && hA === hB && !!boxA && !!boxB && ['x', 'y', 'w', 'h'].every((k) => Math.abs(boxA[k] - boxB[k]) <= 3),
+      `卡高 冻住 ${frozenH} → 放开 ${hA} / Esc 后 ${hB};${JSON.stringify(boxA)} vs ${JSON.stringify(boxB)}`)
   })
 
   // ── D4 写字中按 Esc:让给引擎(收字),不退出 ──
