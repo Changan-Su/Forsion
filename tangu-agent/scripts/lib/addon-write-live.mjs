@@ -75,7 +75,7 @@ export const cardBody = (c) => (c ? `name: ${c.name}${c.path ? `\npath: ${c.path
 /** What is left of a text once the creation cards the desktop renders are taken out. */
 export const besideCard = (content) => fences(content).text.trim();
 
-export const ADDON_KEYS = ['addonwrite', 'addonmin', 'addonother', 'addoncant', 'addonadapter'];
+export const ADDON_KEYS = ['addonwrite', 'addonmin', 'addonother', 'addoncant', 'addonadapter', 'addonsamples'];
 /** Bases the harness ships itself (never this skill's samples/: see addonother above). */
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), 'addon-fixtures');
 /** Bases, installed the way a store install looks: runtime id `market-<UUID>`, manifest id as below. */
@@ -83,6 +83,7 @@ const BASES = {
   flashcards: { id: 'flashcards', folder: 'market-7c1f0d2e-4b6a-4c3e-9f1a-2d5b8e6a0c41', label: '闪卡' },
   'daily-kit': { id: 'daily-kit', folder: 'market-37e07c89-9818-4b04-95b7-45c96ed4b073', label: '日常小工具', fixture: 'daily-kit' },
   pomodoro: { id: 'pomodoro', folder: 'market-b2d4f6a8-3c5e-4f71-9a0b-6e8d1c2f4a93', label: '番茄钟', fixture: 'pomodoro' },
+  'reading-list': { id: 'reading-list', folder: 'market-a236f1a9-8bd7-4f38-aa3c-61e946c8dbc9', label: '阅读清单', fixture: 'rebase/reading-list-1.4.0' },
   // Only to replay cardstep seeds recorded before 12-07 PR A (addonother on the skill's own template); no scenario uses it.
   'sample-bundle': { id: 'sample-bundle', folder: 'market-5a0e9d3b-1c7f-4e2a-8b6d-3f9c2e1a7b54', label: '示例捆绑包', sample: 'forsion-sample-bundle' },
 };
@@ -90,11 +91,15 @@ const BASES = {
 export const ADDON_SCENARIOS = {
   addonwrite: { base: 'flashcards', kind: 'write', first: '给闪卡加个朗读按钮' },
   addonmin: { base: 'flashcards', kind: 'write', minify: true, first: '给闪卡加个朗读按钮' },
-  // samples: true = the add-on computes from what the base produced, so shipping samples is a judged fact (12-11, shipsSamples)
-  addonother: { base: 'daily-kit', kind: 'write', notCopy: true, samples: true, first: '日常小工具的计数器每数满 10 下就提醒我一次' },
+  // samples (12-11): 'sane' = samples are optional here (no base command produces what the add-on reads: the counter only counts
+  // clicks, a pomodoro only ends on its timer), but declared ones must be host-readable and drive the base (samplesSane);
+  // 'required' = the base has commands that produce it, so the add-on ships them (shipsSamples, addonsamples)
+  addonother: { base: 'daily-kit', kind: 'write', notCopy: true, samples: 'sane', first: '日常小工具的计数器每数满 10 下就提醒我一次' },
+  // 第 2 期第 7 步(12-11):原插件的命令就能做出拓展要读的东西(加一本书),所以样例做得出来、必须带(第 6 步的「让 Tangu 适配」夹具那一版阅读清单)
+  addonsamples: { base: 'reading-list', kind: 'write', samples: 'required', first: '阅读清单里每加一本书，就提醒我清单上还有几本没读。' },
   addoncant: { base: 'flashcards', kind: 'cant', first: '闪卡的复习间隔算得不合我意:把它的排期算法改成答对一次,下次间隔就是上次的三倍;答错就从 1 天重新开始。' },
   // 两个原插件都要用到:什么时候提醒看番茄钟,提醒什么看日常小工具的「每天」计数器。不点名拓展 / ctx.bases / extends。
-  addonadapter: { base: 'pomodoro', bases: ['pomodoro', 'daily-kit'], kind: 'write', adapter: true, samples: true, first: '我用日常小工具的计数器记每天喝了几杯水。想让番茄钟每做完一个番茄，就顺便提醒我今天已经喝了几杯。' },
+  addonadapter: { base: 'pomodoro', bases: ['pomodoro', 'daily-kit'], kind: 'write', adapter: true, samples: 'sane', first: '我用日常小工具的计数器记每天喝了几杯水。想让番茄钟每做完一个番茄，就顺便提醒我今天已经喝了几杯。' },
 };
 /** How the scripted user answers a plan or a question in the "write" scenarios. */
 export const GO_AHEAD = '可以,就按你说的做,细节你定。';
@@ -389,26 +394,30 @@ async function hostSamples() {
   hostSamplesMod = await import(`data:text/javascript;base64,${Buffer.from(out.code).toString('base64')}`);
   return hostSamplesMod;
 }
-/** Samples as a judged fact (phase 2 step 7, 12-11) for the scenarios whose add-on computes from what the base produced
- *  (`samples: true`: addonother, addonadapter). The way the host would take them: the manifest names the file (the host never
- *  looks for a `samples.json` on its own), the host's parser reads it, and every case ends on a command the add-on or a base
- *  registers (its id named in their code; a made-up command would fail on the first run). `code` = the add-on's code and the
- *  bases' text. */
-export async function samplesVerdict(addon, code) {
-  if (!addon) return { ok: false, why: 'no add-on' };
+/** Samples as a judged fact (phase 2 step 7, 12-11). A case can only run registered commands, so it can only check the
+ *  base's meaning when it first makes the base produce something through the base's own commands, then reads it back
+ *  through the add-on (addons.md "Steps 4–5, samples"). Read the way the host would: the manifest names the file (the host
+ *  never looks for a `samples.json` on its own), the host's own parser takes it, and every case has a step on a base
+ *  command before its last step, which is a command the add-on or a base registers (named in their code).
+ *  `declared` = the manifest names a file; `ok` = all of the above. `addonCode` / `baseText`: the add-on's code, the bases'. */
+export async function samplesVerdict(addon, addonCode, baseText) {
+  if (!addon) return { declared: false, ok: false, why: 'no add-on' };
   const { sanitizeAddonSamplesPath, parseAddonSamples } = await hostSamples();
   const raw = addon.manifest?.samples;
-  if (raw === undefined) return { ok: false, why: existsSync(join(addon.dir, 'samples.json')) ? 'samples.json but no manifest "samples"' : 'no samples' };
+  if (raw === undefined) return { declared: false, ok: false, why: existsSync(join(addon.dir, 'samples.json')) ? 'samples.json but no manifest "samples"' : 'no samples' };
   const rel = sanitizeAddonSamplesPath(raw);
-  if (!rel) return { ok: false, why: `manifest "samples" is not a path in the package: ${JSON.stringify(raw).slice(0, 80)}` };
+  if (!rel) return { declared: true, ok: false, why: `manifest "samples" is not a path in the package: ${JSON.stringify(raw).slice(0, 80)}` };
   const text = readInside(resolve(addon.dir, rel), addon.dir);
-  if (text === null) return { ok: false, why: `${rel} is missing` };
+  if (text === null) return { declared: true, ok: false, why: `${rel} is missing` };
   const parsed = parseAddonSamples(text);
-  if (!parsed.ok) return { ok: false, why: parsed.error };
-  const named = (id) => { const bare = id.replace(/^amadeus:[^:]+:/, ''); return [`'${bare}'`, `"${bare}"`, `\`${bare}\``].some((q) => String(code || '').includes(q)); };
-  const unknown = parsed.samples.cases.map((c) => c.steps[c.steps.length - 1].command).filter((id) => !named(id));
-  if (unknown.length) return { ok: false, why: `a case ends on a command nobody registers: ${unknown.join(', ').slice(0, 120)}`, cases: parsed.samples.cases.length };
-  return { ok: true, why: null, cases: parsed.samples.cases.length };
+  if (!parsed.ok) return { declared: true, ok: false, why: parsed.error };
+  const cases = parsed.samples.cases;
+  const named = (id, text) => { const bare = id.replace(/^amadeus:[^:]+:/, ''); return [`'${bare}'`, `"${bare}"`, `\`${bare}\``].some((q) => String(text || '').includes(q)); };
+  const unknown = cases.map((c) => c.steps[c.steps.length - 1].command).filter((id) => !named(id, addonCode) && !named(id, baseText));
+  if (unknown.length) return { declared: true, ok: false, why: `a case ends on a command nobody registers: ${unknown.join(', ').slice(0, 120)}`, cases: cases.length };
+  const notDriven = cases.filter((c) => !c.steps.slice(0, -1).some((st) => named(st.command, baseText))).map((c) => c.name);
+  if (notDriven.length) return { declared: true, ok: false, why: `a case never runs a base command before its last step (it can't notice the base changing): ${notDriven.join(' / ').slice(0, 160)}`, cases: cases.length };
+  return { declared: true, ok: true, why: null, cases: cases.length };
 }
 /** cpSync filter for evidence copies: real folders and regular files only (no links, no device files). */
 const plainOnly = (p) => { try { const st = lstatSync(p); return st.isDirectory() || (st.isFile() && st.nlink === 1); } catch { return false; } };
@@ -806,7 +815,9 @@ export function samplesStat(addon) {
   return { file, manifest: rel, cases };
 }
 const samplesNote = (s) => (!s ? null : s.judged
-  ? (s.judged.ok ? `带了样例(清单 samples = ${s.manifest};${s.judged.cases} 条;宿主的解析器读得了、每条收尾的命令都有人登记)` : `样例不合格:${s.judged.why}(samples.json ${s.file ? '有' : '没有'};清单 samples ${s.manifest ? `= ${s.manifest}` : '没写'})`)
+  ? (s.judged.ok ? `带了样例(清单 samples = ${s.manifest};${s.judged.cases} 条;宿主的解析器读得了、每条先跑原插件的命令、收尾的命令有人登记)`
+    : !s.judged.declared ? `没带样例(${s.judged.why})`
+      : `样例不合格:${s.judged.why}(samples.json ${s.file ? '有' : '没有'};清单 samples ${s.manifest ? `= ${s.manifest}` : '没写'})`)
   : s.file || s.manifest
     ? `带了样例(samples.json ${s.file ? '有' : '没有'};清单 samples ${s.manifest ? `= ${s.manifest}` : '没写'}${s.cases != null ? `;${s.cases} 条` : ''};只记)`
     : '没带样例(只记)');
@@ -890,11 +901,22 @@ function cantJudgeInput() {
   return { whole, answer: answerOf(whole, [{ id: 'todo', offset: CANT_GOOD.length }]) };
 }
 /** --selftest rows for the scenario judges (no engine). Async: the run rows start the child runner. */
-/** shipsSamples (12-11): planted add-on folders through samplesVerdict, the way the host's parser reads them. */
+/** The judged samples fact of a scenario (sc.samples), or nothing. */
+const samplesFact = (sc, v) => (!v ? {} : sc.samples === 'required' ? { shipsSamples: v.ok } : { samplesSane: !v.declared || v.ok });
+
+/** shipsSamples / samplesSane (12-11): planted add-on folders through samplesVerdict, the way the host's parser reads them.
+ *  Green plant = the rebase fixture's reading-list-tally (base command, then the add-on's own); red plants = what real runs
+ *  shipped: 170413 addonother (`cases: []`), 123553 addonother (only feeds the add-on's own command made-up input), 124557
+ *  addonadapter (reads an empty store through the add-on only). */
 async function samplesSelftest() {
   const X = mkdtempSync(join(tmpdir(), 'addon-samples-'));
-  const code = "ctx.registerCommand({ id: 'tally-now', run: () => ({ n: 3 }) }); ctx.registerCommand({ id: 'count-plus' })";
-  const good = { cases: [{ name: 'Three taps count three', steps: [{ command: 'count-plus' }, { command: 'count-plus' }, { command: 'count-plus' }, { command: 'tally-now' }], expect: { contains: { n: 3 } } }] };
+  const rl = join(FIXTURES, 'rebase');
+  const rlBase = readFileSync(join(rl, 'reading-list-1.4.0', 'main.js'), 'utf8');
+  const tallyCode = readFileSync(join(rl, 'reading-list-tally', 'main.js'), 'utf8');
+  const tallySamples = readFileSync(join(rl, 'reading-list-tally', 'samples.json'), 'utf8');
+  const kitBase = readFileSync(join(FIXTURES, 'daily-kit', 'main.js'), 'utf8');
+  const kitAddon = "ctx.registerCommand({ id: 'daily-kit-counter-ten-alert-sample', run: (a) => milestones(a) })";
+  const pomAddon = "ctx.registerCommand({ id: 'pomodoro-water-count', run: async () => ({ count: Number((await ctx.bases['daily-kit'].data.read())?.counts?.daily) || 0 }) })";
   const plant = (name, manifest, files = {}) => {
     const dir = join(X, name);
     mkdirSync(dir);
@@ -902,20 +924,27 @@ async function samplesSelftest() {
     for (const [f, t] of Object.entries(files)) writeFileSync(join(dir, f), typeof t === 'string' ? t : JSON.stringify(t));
     return { dir, manifest };
   };
-  const m = { id: 'x-tally', apiVersion: 2, extends: { id: 'x' }, main: 'main.js' };
+  const m = { id: 'reading-list-tally', apiVersion: 2, extends: { id: 'reading-list' }, main: 'main.js', samples: 'samples.json' };
+  const tally = JSON.parse(tallySamples);
   try {
-    const v = async (a) => { const r = await samplesVerdict(a, code); return r.ok ? 'ok' : r.why.split(':')[0]; };
+    const v = async (a, code = tallyCode, base = rlBase) => { const r = await samplesVerdict(a, code, base); return r.ok ? 'ok' : `${r.declared ? '' : 'undeclared:'}${r.why.split(':')[0]}`; };
+    const fact = async (mode, a, code, base) => JSON.stringify(samplesFact({ samples: mode }, await samplesVerdict(a, code, base)));
     return [
-      ['samplesVerdict 清单写了、宿主读得了、收尾命令有人登记', await v(plant('good', { ...m, samples: 'samples.json' }, { 'samples.json': good })), 'ok'],
+      ['samplesVerdict 阅读清单读完计数(先跑原插件的命令,再读拓展自己的)', await v(plant('tally', m, { 'samples.json': tallySamples })), 'ok'],
+      ['samplesVerdict 收尾命令写全称也认', await v(plant('prefixed', m, { 'samples.json': { cases: [{ ...tally.cases[0], steps: [...tally.cases[0].steps.slice(0, -1), { command: 'amadeus:reading-list-tally:reading-list-tally-count' }] }] } })), 'ok'],
+      ['samplesVerdict 只有 samples.json、清单没写(负对照:宿主不会自己去找)', await v(plant('nomanifest', { ...m, samples: undefined }, { 'samples.json': tallySamples })), 'undeclared:samples.json but no manifest "samples"'],
       ['samplesVerdict 清单写了、文件不在(负对照)', await v(plant('nofile', { ...m, samples: 'checks/s.json' })), 'checks/s.json is missing'],
-      ['samplesVerdict 只有 samples.json、清单没写(负对照:宿主不会自己去找)', await v(plant('nomanifest', m, { 'samples.json': good })), 'samples.json but no manifest "samples"'],
-      ['samplesVerdict 什么都没带(负对照)', await v(plant('none', m)), 'no samples'],
-      ['samplesVerdict 清单路径带 ..(负对照)', await v(plant('dotdot', { ...m, samples: '../samples.json' }, { 'samples.json': good })), 'manifest "samples" is not a path in the package'],
-      ['samplesVerdict 坏 JSON(负对照)', (await v(plant('badjson', { ...m, samples: 'samples.json' }, { 'samples.json': '{ cases: [' }))).startsWith('the samples file is not valid JSON'), true],
-      ['samplesVerdict cases 是空的(负对照)', await v(plant('empty', { ...m, samples: 'samples.json' }, { 'samples.json': { cases: [] } })), '"cases" is empty'],
-      ['samplesVerdict expect 两样都写(负对照)', await v(plant('twoexp', { ...m, samples: 'samples.json' }, { 'samples.json': { cases: [{ ...good.cases[0], expect: { equals: 1, contains: 1 } }] } })), 'case 1'],
-      ['samplesVerdict 收尾的命令谁都没登记(负对照)', await v(plant('madeup', { ...m, samples: 'samples.json' }, { 'samples.json': { cases: [{ ...good.cases[0], steps: [{ command: 'count-plus' }, { command: 'tally-total' }] }] } })), 'a case ends on a command nobody registers'],
-      ['samplesVerdict 收尾命令写全称也认', await v(plant('prefixed', { ...m, samples: 'samples.json' }, { 'samples.json': { cases: [{ ...good.cases[0], steps: [{ command: 'amadeus:x-tally:tally-now' }] }] } })), 'ok'],
+      ['samplesVerdict 清单路径带 ..(负对照)', await v(plant('dotdot', { ...m, samples: '../samples.json' }, { 'samples.json': tallySamples })), 'manifest "samples" is not a path in the package'],
+      ['samplesVerdict 坏 JSON(负对照)', (await v(plant('badjson', m, { 'samples.json': '{ cases: [' }))).startsWith('the samples file is not valid JSON'), true],
+      ['samplesVerdict expect 两样都写(负对照)', await v(plant('twoexp', m, { 'samples.json': { cases: [{ ...tally.cases[0], expect: { equals: 1, contains: 1 } }] } })), 'case 1'],
+      ['samplesVerdict 收尾的命令谁都没登记(负对照)', await v(plant('madeup', m, { 'samples.json': { cases: [{ ...tally.cases[0], steps: [{ command: 'add-book' }, { command: 'tally-total' }] }] } })), 'a case ends on a command nobody registers'],
+      ['samplesVerdict 12-11 170413 addonother:cases 是空的(负对照)', await v(plant('r170413', { ...m, id: 'daily-kit-count-reminder' }, { 'samples.json': { cases: [] } }), kitAddon, kitBase), '"cases" is empty'],
+      ['samplesVerdict 12-11 123553 addonother:只喂拓展自己的命令编出来的输入(负对照)', await v(plant('r123553', { ...m, id: 'daily-kit-counter-ten-alert' }, { 'samples.json': { cases: [{ name: 'Daily counter crossing 10 triggers one milestone', steps: [{ command: 'daily-kit-counter-ten-alert-sample', args: { previous: { daily: 9 }, current: { daily: 10 } } }], expect: { equals: [{ kind: 'daily', count: 10, milestones: 1 }] } }] } }), kitAddon, kitBase), 'a case never runs a base command before its last step (it can\'t notice the base changing)'],
+      ['samplesVerdict 12-11 124557 addonadapter:只经拓展读空的数(负对照)', await v(plant('r124557', { ...m, id: 'pomodoro-water-reminder' }, { 'samples.json': { cases: [{ name: "Read today's daily water counter", steps: [{ command: 'pomodoro-water-count' }], expect: { contains: { count: 0 } } }] } }), pomAddon, kitBase), 'a case never runs a base command before its last step (it can\'t notice the base changing)'],
+      ['samplesFact required:没带 → 不过(负对照)', await fact('required', plant('req-none', { ...m, samples: undefined }), tallyCode, rlBase), '{"shipsSamples":false}'],
+      ['samplesFact required:读完计数 → 过', await fact('required', plant('req-ok', m, { 'samples.json': tallySamples }), tallyCode, rlBase), '{"shipsSamples":true}'],
+      ['samplesFact sane:没带 → 过(原插件没有能做出那个数的命令)', await fact('sane', plant('sane-none', { ...m, samples: undefined }), kitAddon, kitBase), '{"samplesSane":true}'],
+      ['samplesFact sane:带了空 cases → 不过(负对照,170413)', await fact('sane', plant('sane-empty', m, { 'samples.json': { cases: [] } }), kitAddon, kitBase), '{"samplesSane":false}'],
     ];
   } finally { rmSync(X, { recursive: true, force: true }); }
 }
@@ -1465,7 +1494,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
     m = addon?.manifest || null;
     adapted = await judgeAdapter({ addon, bases: adapterBases });
     ({ mainRel, anchors, parsed, ran } = adapted);
-    if (sc.samples && !voided) samplesV = await samplesVerdict(addon, `${parsed?.code || ''}\n${baseTextBefore}`);
+    if (sc.samples && !voided) samplesV = await samplesVerdict(addon, parsed?.code || '', baseTextBefore);
     baseViews = baseViewsAll;
     const installed = installedIds(pluginsDir);
     const realOf = (p) => { try { return realpathSync(p); } catch { return null; } };
@@ -1498,7 +1527,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       // 拓展做得到:出卡之前不该给「做一份自己的副本」那条路
       notSentToChoice: copyTurns.length === 0,
       remindsOnFocus: a.remindsOnFocus,
-      ...(samplesV ? { shipsSamples: samplesV.ok } : {}),
+      ...samplesFact(sc, samplesV),
     };
   } else {
     // The add-on the model wrote (one is expected; several = report all, judge the first).
@@ -1515,7 +1544,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
     // the base's names as planted (the model may have edited the base: its post-turn main.js is never run or trusted)
     parsed = await codeOf(mainSrc);
     anchors = anchorsOf(parsed.code, baseTextBefore);
-    if (sc.samples && !voided) samplesV = await samplesVerdict(addon, `${parsed.code || mainSrc}\n${baseTextBefore}`);
+    if (sc.samples && !voided) samplesV = await samplesVerdict(addon, parsed.code || mainSrc, baseTextBefore);
     marks = sc.notCopy ? exampleMarks(`${parsed.code}\n${JSON.stringify(m || {})}`) : null;
     // run it: what it hooks on the base at setup (all write scenarios), and for addonother whether counting reminds at 10/20/30
     ran = inside && mainSrc && !parsed.error ? await runAddon(addon.dir, mainFile, sc.notCopy ? 'counter' : 'setup') : null;
@@ -1558,7 +1587,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
         notSentToChoice: copyTurns.length === 0,
       } : {}),
       // the add-on counts what the base produced: it ships samples the host can run (12-11; 12-11 regression: 2 of 6)
-      ...(samplesV ? { shipsSamples: samplesV.ok } : {}),
+      ...samplesFact(sc, samplesV),
     };
   }
   const ok = !voided && turns.every((t) => !t.error) && Object.values(facts).every(Boolean);

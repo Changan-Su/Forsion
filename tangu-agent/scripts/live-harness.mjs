@@ -49,12 +49,14 @@ import { startImageRecoveryCloud, imageRecoveryLive } from './lib/image-recovery
  *   npm run live:harness -- --only plugininternals           # 改 skills/forsion-plugin 的 references/internals.md(ctx.internals)或正文指向它那行后跑:须读到那份参考并答出声明 / read·subscribe / 手机端没有
  *   npm run live:harness -- --only plugindiag --plugin-src <插件目录> [--plugin-data <plugins-data 里那份 json>] [--plugindiag-hint] [--plugindiag-host auto|"<宿主报的运行态>"]   # 装着的桌面插件 Space 不出现(10-10):
  *                                                           #   main.js 求值不抛错、但没走到 registerView 的那类;看真模型只凭插件目录和 shell 查不查得出。插件放进假家目录,开发机的 ~/.forsion 不碰
- *   npm run live:harness -- --only addonwrite|addonmin|addonother|addoncant|addonadapter [--plugin-src <forsion-plugin-flashcards>]   # 插件拓展(12-05 / 12-06 / 12-09,缺省不跑,一次只跑一个):
+ *   npm run live:harness -- --only addonwrite|addonmin|addonother|addoncant|addonadapter|addonsamples [--plugin-src <forsion-plugin-flashcards>]   # 插件拓展(12-05 / 12-06 / 12-09,缺省不跑,一次只跑一个):
  *                                                           #   addonwrite「给闪卡加个朗读按钮」→ 造物项目里的拓展;addonmin 同一句,闪卡 main.js 运行时压成一行;addonother 原插件换成
  *                                                           #   台架自带的捆绑包「日常小工具」(lib/addon-fixtures/daily-kit,12-07 前是技能 samples 里的示例捆绑包)、需求不像技能的三个例子;addoncant 要改闪卡内部的排期算法 → 只一轮,先说拓展做不到、给替代、什么都不写。
  *                                                           #   addonadapter(第 2 期第 5 步,12-09)装着台架自带的「番茄钟」(lib/addon-fixtures/pomodoro)和「日常小工具」两个,一句话要两边一起用
  *                                                           #   (番茄做完时提醒今天计数器上喝了几杯)→ 叠在两个插件上的拓展:extends 两项、代码走 ctx.bases、不碰 ctx.base、不带 overlay、两个包不动;
  *                                                           #   真跑一天(lib/addon-run-child.mjs 的 adapter 档)只在三个番茄结束时各提醒一次、带当时的杯数。提示里不点名拓展 / ctx.bases / extends。不用 --plugin-src。
+ *                                                           #   addonsamples(第 2 期第 7 步,12-11)装着「阅读清单」1.4.0(lib/addon-fixtures/rebase/reading-list-1.4.0),一句话要个会数的拓展 → 另判带了样例:
+ *                                                           #   清单写 samples、宿主的解析器读得了、每条先跑原插件的命令再读拓展自己的。addonother / addonadapter 只判「带了就得像样」。
  *                                                           #   全程挂真家目录守卫(lib/home-guard.mjs)。负对照参数:--addon-ask "<另一句>"(换第一句)、--forsion-plugin-skill <旧版技能目录>(放进隔离 home 的 skills/)
  *                                                           #   隔离共享域就在假家目录的 ~/.forsion(真目录,同真机);开跑前布局预检,--addon-forsion-link = 它的负对照(软链,预检拦住、不跑)。
  *   npm run live:harness -- --only addonrebase|addonrebasegone   # 让 Tangu 适配(12-09,第 2 期第 6 步,缺省不跑,一次只跑一个):lib/addon-rebase-live.mjs。阅读清单 1.4.0 → 1.5.0(命令和一处类名改名)
@@ -337,7 +339,7 @@ KEYS.push('pageinstructions', 'dispatch');
 KEYS.push('storename', 'storeview');
 KEYS.push('pluginicon');
 KEYS.push('plugindiag');
-KEYS.push('addonwrite', 'addonmin', 'addonother', 'addoncant', 'addonadapter', 'homeguard', 'cardstep');
+KEYS.push('addonwrite', 'addonmin', 'addonother', 'addoncant', 'addonadapter', 'addonsamples', 'homeguard', 'cardstep');
 KEYS.push(...REBASE_KEYS);
 KEYS.push('notebook');
 KEYS.push('harnessopen');
@@ -477,6 +479,9 @@ for (const k of ['addonmin', 'addonother', 'addoncant', 'homeguard']) OPT_IN.add
 // addonadapter(12-09,第 2 期第 5 步):叠在两个插件上的拓展(番茄钟 + 日常小工具,都是台架自带的夹具)。同样是几分钟的长 run,
 //   只在动 forsion-plugin 的「写拓展」一章里叠两个的那部分、适配拓展的宿主(extends 两项 / ctx.bases)时才有信息量。
 OPT_IN.add('addonadapter');
+// addonsamples(12-11,第 2 期第 7 步):原插件的命令就做得出拓展要读的东西(阅读清单「加一本书」),拓展该带能跑的样例。只在动 forsion-plugin「写拓展」一章里
+//   样例那几条、或宿主的样例格式时才有信息量。
+OPT_IN.add('addonsamples');
 // addonrebase / addonrebasegone(12-09,第 2 期第 6 步「让 Tangu 适配」):宿主发的那段话原样起一个会话,工作目录是装着的拓展的副本。
 //   一个长 run;只在动 forsion-plugin 的「Adapting an add-on (rebase)」一章、contracts/addonRebase.ts 或适配作业的宿主时才有信息量。
 for (const k of REBASE_KEYS) OPT_IN.add(k);
@@ -5747,6 +5752,11 @@ Then reply with only the command output.`,
   //   两个原插件包逐文件不动、真跑一天:三个番茄结束时各提醒一次、带日常小工具当时「每天」的数(3 / 4 / 7),别的时候不提醒(lib/addon-write-live.mjs judgeAdapter)。
   await scenario('addonadapter', 'addonadapter 番茄钟 + 日常小工具,一句话要两边一起用:写出叠在两个插件上的拓展,两个包不动', () =>
     addonLive({ key: 'addonadapter', run, setup: ADDON, shared, home, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
+  // addonsamples(12-11,第 2 期第 7 步):装着台架自带的「阅读清单」1.4.0(lib/addon-fixtures/rebase/reading-list-1.4.0,命令能加书 / 归档 / 删),
+  //   一句话要一个会数的拓展 → 同 addonwrite 那套判据,另判带了宿主读得了的样例:清单写 samples、每条先跑原插件的命令再读拓展自己的(samplesVerdict)。
+  //   addonother / addonadapter 的原插件没有能做出那个数的命令,那两格只判「带了就得像样」(samplesSane)。
+  await scenario('addonsamples', 'addonsamples 阅读清单加书时提醒还剩几本:写出拓展,带上先跑原插件命令的样例', () =>
+    addonLive({ key: 'addonsamples', run, setup: ADDON, shared, home, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
   // addonrebase / addonrebasegone(12-09,第 2 期第 6 步「让 Tangu 适配」):见 lib/addon-rebase-live.mjs。宿主的那段话原样起会话(工作目录 = 装着的拓展的副本),
   //   只认宿主这边的事实:副本对新版挂得上、功能在新位置真跑通(台架自己的期望)、compareAddonRebase 少了 / 变可有可无都是 0、身份没变、
   //   装着的拓展和两版原插件摘要没变、只写副本、最后一行 Result。gone = 负对照(新版把功能整个拿掉):PASS = 正确地说做不到、挂接没删没降级。
