@@ -178,6 +178,14 @@ async function main() {
       return {firstBacking,backed,firstCompact:crossing(afterBacking,isCompact),compacted:inViewport(afterBacking,isCompact)}
     }
     const coveredHandoffs=frames=>Object.values(frames).every(frame=>frame?.coverMatchesCard&&visuallyWhole(frame)&&headerAligned(frame))
+    const checkCoveredInput=(name,{frames,hwnd})=>{
+      // A capture can cross bounds or region changes while the passive cover
+      // stays visible. Its screen-space center is still a valid point to hit-test.
+      const samples=frames.filter(frame=>frame.phase!=='before'&&frame.coverCenterReadNs)
+      check(`${name} keeps the visible cover center on the Mini during viewport handoffs`,
+        samples.length>0&&samples.every(frame=>frame.coverCenterHit===hwnd),
+        {owner:hwnd,samples:samples.length,wrongOwner:samples.filter(frame=>frame.coverCenterHit!==hwnd)},true)
+    }
     const backingDuringDrag=stable=>{
       const active=stable.filter(frame=>frame.phase==='drag'||frame.phase==='clamped')
       const start=active.findIndex(frame=>frame.width<frame.clientWidth&&frame.height<frame.clientHeight)
@@ -257,6 +265,7 @@ async function main() {
         active.length>=2&&active.every(frame=>frame.hitOwner===hwnd)&&
           active.every(frame=>frames.every(sample=>sample.foreground!==frame.coverHwnd)),
         {active:active.map(frame=>({phase:frame.phase,cover:frame.coverHwnd,focus:frame.foreground,hit:frame.hitOwner}))},true)
+      checkCoveredInput('northwest drag',northwest)
       check('production cover is cleared after compact paint',
         settled.length>=2&&settled.every(frame=>!frame.coverHwnd&&visuallyWhole(frame)&&headerAligned(frame))&&
           frames[lastCovered].timeMs-firstRelease.timeMs<=350,
@@ -306,6 +315,7 @@ async function main() {
         {handoffs:quickHandoffs,before:quick.before,releaseBounds,after:quick.after,
           bad:quickWindow.filter(frame=>!visuallyWhole(frame)||!headerAligned(frame)),
           wrongOwner:quickCovered.filter(frame=>frame.hitOwner!==quick.hwnd),quickSettled},true)
+      checkCoveredInput('quick northwest release',quick)
     } finally {
       await app.evaluate(({BrowserWindow},id)=>BrowserWindow.fromId(id)?.destroy(),visualFixture.id)
     }
