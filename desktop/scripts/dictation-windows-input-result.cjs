@@ -53,7 +53,13 @@ async function writer() {
     // A deliberately restricted CI token cannot start CodeDOM's compiler.
     // Load the exact worker class compiled by the runner before lowering its
     // token. The clipboard, HWND checks, UIA and key calls all run as the child.
-    const script = spec.requireLower ? WIN_DRIVER_SCRIPT.replace(nativeType, 'Add-Type -Path ' + quote(spec.assembly)) : WIN_DRIVER_SCRIPT
+    let script = spec.requireLower ? WIN_DRIVER_SCRIPT.replace(nativeType, 'Add-Type -Path ' + quote(spec.assembly)) : WIN_DRIVER_SCRIPT
+    if (spec.unavailable) {
+      const lookup = '[ForsionDictation]::HigherIntegrity([uint32]$req.target.pid)'
+      assert.ok(script.includes(lookup))
+      // Force a real invalid-process error only at the PID lookup seam. Focus and clipboard use the real window.
+      script = script.replace(lookup, '[ForsionDictation]::HigherIntegrity([uint32]0)')
+    }
     client = createWinDriver(() => {
       const child = spawn(ps, ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass',
         '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
@@ -91,14 +97,14 @@ async function main() {
     { windowsHide: true, stdio: 'inherit' })
   let limitedWriterPid
   const writerArgs = ['--experimental-strip-types', __filename, evidence, 'writer']
-  async function run(lower) {
+  async function run(lower, unavailable = false) {
     for (const name of ['seed.json', 'read.json', 'writer.json']) await fs.rm(path.join(evidence, name), { force: true })
     await fs.writeFile(path.join(evidence, 'seed.request'), '')
     const before = await receive('seed.json')
     assert.equal(before.error, undefined)
     assert.equal(before.foreground, true, JSON.stringify(before))
     assert.equal(before.focused, true)
-    await json('writer-spec.json', { target: before.target, worker: sourceFile, requireLower: lower, integrity: parentIntegrity, assembly })
+    await json('writer-spec.json', { target: before.target, worker: sourceFile, requireLower: lower, integrity: parentIntegrity, assembly, unavailable })
     if (lower) {
       const launcher = path.join(__dirname, 'lib/dictation-limited-writer.ps1')
       limitedWriterPid = Number(psCall(`& ${quote(launcher)} -Node ${quote(process.execPath)} -Script ${quote(__filename)} -Evidence ${quote(evidence)}`).trim())
@@ -140,6 +146,13 @@ async function main() {
     assert.deepEqual(limited.writer.insert, { outcome: 'paste-failed', detail: 'target has higher integrity' })
     assert.equal(limited.after.clipboardSequence, limited.before.clipboardSequence, 'A refused paste must not write the clipboard')
     console.log('PASS medium integrity refused the elevated editor before any clipboard mutation')
+    const unavailable = await run(false, true)
+    await json('unknown-integrity.json', unavailable)
+    confirmEditor(unavailable)
+    assert.deepEqual(unavailable.writer.insert, { outcome: 'paste-failed', detail: 'target integrity unavailable' })
+    assert.equal(unavailable.after.text, '')
+    assert.equal(unavailable.after.clipboardSequence, unavailable.before.clipboardSequence)
+    console.log('PASS injected integrity lookup error kept clipboard untouched and selected Copy')
   } finally {
     if (limitedWriterPid) try { process.kill(limitedWriterPid, 0) } catch { limitedWriterPid = undefined }
     if (limitedWriterPid) try { process.kill(limitedWriterPid) } catch { /* already exited */ }

@@ -9,7 +9,7 @@
  *     序号还是我们写的那个才还原。每次写之前都重核序号,不用 SetDataObject 自带的重试(它会在用户刚复制的东西上再写一遍)。
  *   - 截止时间:请求带 deadline,worker 在写剪贴板前、按 Ctrl+V 前各看一次,过了就不动;主进程超时(比 deadline 晚)才杀进程,
  *     免得「主进程已经报失败、worker 卡在慢的剪贴板提供方后面又粘了一次」。
- *   - 检测到前台进程的完整性级别高于驱动时只给「复制」,防止 UIPI 丢弃 Ctrl+V 后误报成功。
+ *   - 前台进程的完整性级别高于驱动或无法核实时只给「复制」,防止 UIPI 丢弃 Ctrl+V 后误报成功。
  *     延迟渲染 / 非 HGLOBAL 的格式(Office 的嵌入对象之类)读不回来时也只给「复制」。
  * Add-Type 编译一次 C# 要几百毫秒:插件开着(有租约)时进程常驻(keepWarm),按下快捷键那一刻取前台窗口不用等冷启动;没租约时闲 2 分钟自己退。
  * 听写的文字走 stdin,不进命令行参数。
@@ -64,13 +64,15 @@ public static class ForsionDictation {
       } finally { Marshal.FreeHGlobal(info); }
     } finally { CloseHandle(token); }
   }
-  public static bool HigherIntegrity(uint pid) {
+  public static bool? HigherIntegrity(uint pid) {
     const uint queryLimitedInformation = 0x1000;
     var target = OpenProcess(queryLimitedInformation, false, pid);
-    if (target == IntPtr.Zero) return false;
+    if (target == IntPtr.Zero) return null;
     try {
       var sender = Integrity(GetCurrentProcess());
-      return sender >= 0 && Integrity(target) > sender;
+      var receiver = Integrity(target);
+      if (sender < 0 || receiver < 0) return null;
+      return receiver > sender;
     } finally { CloseHandle(target); }
   }
   public static void Paste() { keybd_event(0x11, 0, 0, UIntPtr.Zero); keybd_event(0x56, 0, 0, UIntPtr.Zero); keybd_event(0x56, 0, 2, UIntPtr.Zero); keybd_event(0x11, 0, 2, UIntPtr.Zero); }
@@ -119,7 +121,11 @@ function Restore-Clip($snap, $count, $mine) {
 }
 function Invoke-Insert($req) {
   $bad = Test-Target $req; if ($bad) { return $bad }
-  if ([ForsionDictation]::HigherIntegrity([uint32]$req.target.pid)) {
+  $higherIntegrity = [ForsionDictation]::HigherIntegrity([uint32]$req.target.pid)
+  if ($null -eq $higherIntegrity) {
+    return @{ outcome = 'paste-failed'; detail = 'target integrity unavailable' }
+  }
+  if ($higherIntegrity) {
     return @{ outcome = 'paste-failed'; detail = 'target has higher integrity' }
   }
   $quiet = if ($req.quiet) { [int]($req.quiet * 1000) } else { 350 }
