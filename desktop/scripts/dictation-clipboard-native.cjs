@@ -45,7 +45,7 @@ function launch(args) {
   })
 }
 
-async function rawWorker({ includeInHistory = false, inspectBitmap = false, coordinateLock = false, observeHistoryOnly = false } = {}) {
+async function rawWorker({ includeInHistory = false, inspectBitmap = false, coordinateLock = false, coordinateEmptyLock = false, observeHistoryOnly = false } = {}) {
   const worker = path.join(evidence, 'worker.mts')
   await fs.copyFile(path.join(__dirname, '../electron/dictation/winDriver.ts'), worker)
   const { WIN_DRIVER_SCRIPT } = await import(pathToFileURL(worker).href)
@@ -86,6 +86,19 @@ async function rawWorker({ includeInHistory = false, inspectBitmap = false, coor
       '',
     ].join('\n')
     script = script.replace(point, sync + point)
+  }
+  if (coordinateEmptyLock) {
+    const quote = name => "'" + path.join(evidence, name).replaceAll("'", "''") + "'"
+    const point = '      $empty = [ForsionDictation]::IsClipboardEmpty($before)'
+    assert.ok(script.includes(point))
+    const sync = [
+      '      if ($i -eq 0) {',
+      '        [IO.File]::WriteAllText(' + quote('provider.request') + ", 'lock 160')",
+      '        for ($try = 0; $try -lt 200 -and ![IO.File]::Exists(' + quote('provider.locked') + '); $try++) { Start-Sleep -Milliseconds 5 }',
+      '      }',
+      '',
+    ].join('\n')
+    script = script.replace(point, sync + point + '\n      [Console]::Error.WriteLine("QA-LOCK native empty probe attempt $i returned null: $($null -eq $empty)")')
   }
   const child = launch(['-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')])
   let stderr = ''
@@ -384,6 +397,29 @@ async function main() {
       assert.equal(editor.text, transcript)
       assert.deepEqual(result, { outcome: 'pasted', restored: true })
       assert.equal(after.text, prior)
+    })
+
+    await runCase('an after-snapshot lock can clear without blocking a genuinely empty clipboard', async () => {
+      const target = (await editorStatus('seed')).target
+      await provider('empty', 'provider.seed')
+      await remove('provider.locked')
+      await remove('provider.released')
+      await remove('provider.unlock')
+      const emptyDriver = await rawWorker({ coordinateEmptyLock: true })
+      try {
+        const result = await emptyDriver.call({ op: 'insert', target, text: transcript, quiet: 0.05, maxWait: 2, deadline: Date.now() + 15000 })
+        const started = Number(await receipt('provider.locked'))
+        const released = Number(await receipt('provider.released'))
+        const after = await nativeContents()
+        const editor = await editorStatus('inspect')
+        const diagnostic = emptyDriver.getDiagnostics()
+        artifacts.push({ mode: 'empty-lock', started, released, after, result, editor: editor.text, diagnostic })
+        assert.ok(released - started >= 120)
+        assert.ok(diagnostic.some(line => line.includes('attempt 0 returned null: True')), JSON.stringify(diagnostic))
+        assert.deepEqual(result, { outcome: 'pasted', restored: 'empty' })
+        assert.equal(editor.text, transcript)
+        assert.equal(after.text, '')
+      } finally { emptyDriver.close() }
     })
   } finally {
     await write('clipboard-results.json', JSON.stringify({ artifacts, failures }, null, 2))

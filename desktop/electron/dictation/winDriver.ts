@@ -49,8 +49,8 @@ public static class ForsionDictation {
   [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO p);
   public static uint IdleMs() { var i = new LASTINPUTINFO(); i.cbSize = (uint)Marshal.SizeOf(i); GetLastInputInfo(ref i); return unchecked((uint)Environment.TickCount - i.dwTime); }
   public static bool ModifiersDown() { foreach (int k in new int[] { 0x10, 0x11, 0x12, 0x5B, 0x5C }) { if ((GetAsyncKeyState(k) & 0x8000) != 0) return true; } return false; }
-  public static bool IsClipboardEmpty(uint expected) {
-    if (!OpenClipboard(IntPtr.Zero)) return false;
+  public static bool? IsClipboardEmpty(uint expected) {
+    if (!OpenClipboard(IntPtr.Zero)) return null;
     try {
       if (GetClipboardSequenceNumber() != expected) return false;
       SetLastError(0);
@@ -154,10 +154,16 @@ function Invoke-Insert($req) {
   $snap = New-Object System.Windows.Forms.DataObject
   $formats = @()
   if ($null -ne $old) { $formats = @($old.GetFormats($false)) }
-  # An exhausted or empty OLE snapshot is not proof that the clipboard is
-  # empty. Confirm the native format count under the same sequence and lock.
-  if ($formats.Count -eq 0 -and -not [ForsionDictation]::IsClipboardEmpty($before)) {
-    return @{ outcome = 'paste-failed'; detail = 'clipboard empty state unverified' }
+  if ($formats.Count -eq 0) {
+    # An empty OLE snapshot isn't proof. Verify under the native clipboard
+    # lock, retrying only if Windows won't open it and the sequence is current.
+    $empty = $null
+    for ($i = 0; $i -lt 10 -and $null -eq $empty; $i++) {
+      if ((Test-Late $req) -or (Seq) -ne $before) { break }
+      $empty = [ForsionDictation]::IsClipboardEmpty($before)
+      if ($null -eq $empty) { Start-Sleep -Milliseconds 30 }
+    }
+    if ($empty -ne $true) { return @{ outcome = 'paste-failed'; detail = 'clipboard empty state unverified' } }
   }
   foreach ($fmt in $formats) {
     $d = $null
