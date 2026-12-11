@@ -107,7 +107,7 @@ async function rawWorker({ includeInHistory = false, inspectBitmap = false, coor
       assert.equal(result.error, undefined, stderr)
       return result
     },
-    getDiagnostics() { return stderr.split(/\r?\n/).filter(line => line.includes('QA-FORMAT') || line.includes('QA-LOCK')) },
+    getDiagnostics() { return stderr.split(/\r?\n/).filter(line => /QA-(FORMAT|LOCK|BITMAP)/.test(line)) },
     close() { child.kill() },
   }
 }
