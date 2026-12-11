@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { AgentModel, ChatMessage, ResolvedModel, ThinkingLevel, Tool } from '../core/types.js';
 import { fimUnsupportedError, type CloudBrainServices, type StreamOpts, type StreamResult } from '../seams/cloudBrain.js';
 import { clampThinkingLevel, isThinkingLevel, resolveModelCapability } from './modelCapabilities.js';
+import { PLUGIN_MODEL_MARK } from './openaiCompat.js';
 import { currentRequestIsRemote, currentRunCwd, currentRunId, currentRunIsRemote, currentRunSessionId, currentRunUserId } from '../seams/runContext.js';
 import { effectiveRemote, onRunTainted } from '../services/remoteOrigin.js';
 
@@ -50,7 +51,7 @@ export interface PluginModelProvider {
 
 const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export const PLUGIN_MODEL_PREFIX = 'plugin:';
-const MARK = '__tangu_plugin_model';
+const MARK = PLUGIN_MODEL_MARK; // registered in ENGINE_PAYLOAD_MARKS: outbound masking leaves it alone
 const READ_TIMEOUT_MS = 5_000;
 interface Registration { key: string; generation: string; provider: PluginModelProvider; abort: AbortController }
 const providers = new Map<string, Registration>();
