@@ -28,7 +28,9 @@ const pipe = '\\\\.\\pipe\\tangu-computer-use-recorder-' + key + '-' + helperSha
 const run = promisify(execFile)
 const ps = (body) => run(path.join(process.env.WINDIR, 'System32/WindowsPowerShell/v1.0/powershell.exe'), [
   '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(body, 'utf16le').toString('base64'),
-], { windowsHide: true, timeout: 12000 }).then(({ stdout }) => stdout.trim())
+], { windowsHide: true, timeout: 12000 }).then(({ stdout }) => stdout.trim(), (error) => {
+  throw new Error(error.stderr?.trim() || 'The native probe failed: ' + error.code)
+})
 
 // Same Win32 APIs and right-Control extended bit as the upstream helper probe.
 const user32 = [
@@ -185,7 +187,7 @@ async function compileReferenceFixture() {
   const exe = path.join(dir, 'ForsionQAReference.exe')
   await ps([
     "$ErrorActionPreference='Stop'",
-    "Add-Type -ReferencedAssemblies System.Windows.Forms -OutputType WindowsApplication -OutputAssembly '" + exe.replaceAll("'", "''") + "' -TypeDefinition @'",
+    "Add-Type -ReferencedAssemblies System,System.Drawing,System.Windows.Forms -OutputType WindowsApplication -OutputAssembly '" + exe.replaceAll("'", "''") + "' -TypeDefinition @'",
     'using System;',
     'using System.Windows.Forms;',
     'public static class ReferenceFixture {',
