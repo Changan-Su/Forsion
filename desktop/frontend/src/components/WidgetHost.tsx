@@ -1,6 +1,6 @@
 // 小组件(对话里做出来的卡)的宿主:对话卡头第二行(版本 · 归属 · 三个去处)+ 卡片区 / 仪表盘 / 主页按 id 画同一份原件。
 // 这一版只开原生文档型;网页型三个去处灰着,只在对话里用(卡内 WebRTC 外泄,要等隔离方案)。
-// 界面状态(滑杆、勾选、按钮改过的值)按小组件 id 存本机一份,四处共用、换版本不清。
+// 界面状态(滑杆、勾选、按钮改过的值)按小组件 id 存本机一份,四处共用、换版本不清;形状变了的字段(数值↔选项、选项集、初值类型)按新版初值显示,不按名沿用(#1091)。
 import { useState } from 'react'
 import { Check, Ellipsis, House, LayoutDashboard, LayoutGrid, PanelRight } from 'lucide-react'
 import { validateUIDocument, type UIDocument } from '../../../../tangu-agent/src/contracts/intelligentUi'
@@ -203,7 +203,7 @@ export function WidgetHost({ id, onRemove, titled }: { id: string; onRemove?: ()
   if (!doc || !NativeDocument) return <WidgetPlaceholder kind="unreadable" id={id} />
   return (
     <div className={`wgt-host${titled ? ' wgt-titled' : ''}`} data-widget-id={id}>
-      <NativeDocument key={`${id}:${w.rev}`} doc={doc} complete live={false} stateKey={widgetStateKey(id)} records={rowsOf(w)} />
+      <NativeDocument key={`${id}:${w.rev}`} doc={doc} complete live={false} stateKey={widgetStateKey(id)} contentRevision={w.rev} records={rowsOf(w)} />
       {w.records.status === 'error' && <div className="wgt-note">{t('widget.recordsUnreadable')}</div>}
     </div>
   )

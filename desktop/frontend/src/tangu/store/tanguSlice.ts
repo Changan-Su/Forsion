@@ -42,7 +42,7 @@ import { isRunErrorKind } from '../../../../../tangu-agent/src/contracts/runErro
 import { turnResumeMarker, isContinuationRow, isInterruptReason, parseInterruptedNotice, type InterruptReason, type TurnResumeReason } from '../../../../../tangu-agent/src/contracts/turnResume'
 import { inflightFromResult, markUnfinishedInflight, type ToolEventWithInflight } from '../inflightTool'
 import { forgetUICardsSent, markUICardsSent, pendingUICards, seenUICards } from '../../components/intelligentUiSnapshot'
-import { uiStateKey } from '../../components/intelligentUiState'
+import { forgetUIStateForSession, uiStateKey } from '../../components/intelligentUiState'
 import { uiStateReceipt } from '../../../../../tangu-agent/src/contracts/intelligentUiReceipt'
 import { savedWidgetOf } from '../../services/widgetClient'
 import { interruptedRunError, isInterruptedRunError } from '../../views/chat2/continueTurn'
@@ -3265,6 +3265,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     try {
       await api.deleteSession(targetForSession(id), id)
       forgetSession(id)
+      forgetUIStateForSession(id) // 卡片状态跟着会话走;存成小组件的按小组件存,不受影响(#1091)
       set((s) => ({ sessions: s.sessions.filter((x) => x.id !== id), archivedSessions: s.archivedSessions.filter((x) => x.id !== id) }))
       forgetHistory(id)
       if (get().activeId === id) get().setActiveId(null)
@@ -3333,6 +3334,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       await Promise.all(targets.map((s) => api.deleteSession(targetForSession(s.id), s.id)))
       const ids = new Set(targets.map((s) => s.id))
       ids.forEach(forgetSession)
+      ids.forEach((id) => forgetUIStateForSession(id))
       set((s) => ({ sessions: s.sessions.filter((x) => !ids.has(x.id)), archivedSessions: s.archivedSessions.filter((x) => !ids.has(x.id)) }))
       ids.forEach((id) => forgetHistory(id))
       if (get().activeId && ids.has(get().activeId!)) get().setActiveId(null)
