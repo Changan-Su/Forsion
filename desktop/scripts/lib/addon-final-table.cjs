@@ -64,6 +64,9 @@ const UPGRADE_IDS = [...range('V', 1, 32), ...range('VO', 1, 7)] // V15 / V16:�
 /** 第 2 期第 5 步(2026-12-09):适配拓展那一段(`--only adapters`,整套也跑)。整套时核用例集合用。 */
 const ADAPTER_IDS = range('AD', 1, 7)
 
+/** 第 2 期第 6 步(2026-12-11):让 Tangu 适配那一段(`--only rebase`,整套也跑)。整套时核用例集合用。 */
+const REBASE_IDS = [...range('RB', 1, 9), 'RBO1']
+
 /** 冒烟结果的 id:名字开头那一段(O1 / SO / UO1 / TO8 / OLDK3 / V2 …);「台架跑完」这类没有 id。 */
 const idOf = (name) => (String(name).match(/^([A-Z]{1,5}\d{0,3})(?=\s)/) || [])[1] || null
 
@@ -99,6 +102,11 @@ const UNIT_FILES = {
   // 第 2 期第 5 步(2026-12-09):适配拓展 —— ctx.bases、等它装上、两边各算各的、卸载、读数据的闸、防绕圈;门禁;沙箱窗口
   adapter: ['desktop', 'frontend/src/amadeus/plugins/addons/adapter.test.ts'],
   sandboxAdapter: ['desktop', 'frontend/src/sandbox/sandboxAdapter.test.ts'],
+  // 第 2 期第 6 步(2026-12-11):让 Tangu 适配 —— 摘要契约、宿主自己比的那几样、主进程的作业(核对 / 换上 / 换回)、渲染层(入口 / 信 / 记录 / 读数据判定 / 模型够不到换上)
+  digest: ['desktop', 'electron/addonDigest.test.ts'],
+  rebaseContract: ['agent', 'src/contracts/addonRebase.test.ts'],
+  rebase: ['desktop', 'electron/addonRebase.test.ts'],
+  rebaseUi: ['desktop', 'frontend/src/amadeus/plugins/addons/rebase.test.ts'],
   bundles: ['agent', 'src/plugins/bundles.test.ts'],
   mobile: ['mobile', 'scripts/plugin-host.test.cjs'],
 }
@@ -258,6 +266,29 @@ const CLAUSES = [
     { text: '读数据的闸按原插件分别判(样例沙箱里按 baseDataBy 那一项,只认自有属性),不把两边绑在一起', units: [u('adapter', '按 baseDataBy 的那一项'), u('adapter', '只认自有的 baseData / baseDataBy')] },
     { text: '防绕圈:事件带 cause;自己引起的不报回给自己(同步帧 + 投给它的信号回调没落定 / 结束后 300 毫秒,命令前后 / 界面 / 菜单只压帧);链上满 4 个不再投;两边轮流紧挨着连着换边 8 次先压住(同一边连着 4 次以上从头数)、只有换边的事续上、静 1.5 秒恢复;单原插件的拓展照收',
       smoke: ['AD1', 'AD7'], units: [ud('adapter', '⑦ 防绕圈', 10)] },
+  ] },
+  // 第 2 期第 6 步(2026-12-11):让 Tangu 适配(代码里叫 rebase),单列一条
+  { n: 15, text: '(第 2 期第 6 步)让 Tangu 适配:Tangu 改副本,宿主自己核、出卡;只有用户点「换上」才换,换不好自动换回', parts: [
+    { text: '入口:没对上 / 数据格式变了 / 样例没过 / 适配拓展一边必需的没对上才有按钮,和「仍然启用」同一层;同一个拓展一次一个作业;开关关着什么都没有',
+      smoke: ['RB1', 'RBO1'], units: [ud('rebaseUi', '① 按钮什么时候出', 3), u('rebase', '同一个拓展同一时间只有一个作业')] },
+    { text: '后台会话:同「文档任务」建、加进列表不切过去;宿主写的是英文,作者写的更新说明 / 原文围在 <material-…> 里当材料;审批档不升(沿用用户的缺省)',
+      smoke: ['RB2'], units: [ud('rebaseContract', 'buildAddonRebasePrompt', 2)] },
+    { text: '被查的人不能改检查:身份(id / version / extends / 最低版本只升)、引擎那一半、变内容拓展、拓展闸、挂接在沙箱里逐条核、样例先用装着那份的(命令改名才用副本的并数改了几条)、作弊改期望不算数;副本在核对途中被改 = 不算',
+      smoke: ['RB8', 'RB3'], units: [ud('rebase', 'verify:宿主自己核', 12), u('rebase', '核对排队时副本又被改了'), ud('rebaseContract', 'addonRebaseIdentity', 2)] },
+    { text: '宿主自己比出来的写在卡面上、标题跟着变:少了 / 改成可有可无 / 新加的 / 跟到新位置 / 清单多要的 / 样例改了 N 条;装着那份清单不知道就照实说对不了数',
+      smoke: ['RB3'], units: [ud('rebaseContract', 'compareAddonRebase', 7), u('rebaseUi', '少了几处写进标题'), u('rebase', '删一条挂接')] },
+    { text: '换上:点的那一刻再核(装着的那份、原插件、副本的摘要,身份和闸);留底不在 .plugin-versions、每个拓展留最近 2 次;整目录同盘 rename / 开发副本逐文件(大小写改名不丢);做到一半进程没了下次收拾回来;「核过了」不跨重启',
+      smoke: ['RB4', 'RB6'], units: [ud('rebase', 'swap / restore', 10), u('rebase', '换上做到一半进程没了'), u('rebase', '只改了大小写的文件名')] },
+    { text: '换上后在主窗再体检,没过自动换回并说;「退回适配前」只在当前还是换上的那份时换(商店新版盖上来就不动),留底残了不拿它盖;本机记录(熔断 / 样例 / 数据确认)换上前存原文、换回写回,只写这个拓展的 key',
+      smoke: ['RB5', 'RB7'], units: [u('rebase', '留底残了'), u('rebase', '记录原文只收这个拓展的'), ud('rebaseUi', '④ 换上 / 换回时的本机记录', 1)] },
+    { text: '三种来源(本机做的 / 手动装的 / 商店来的)都换得上;商店来的文件夹名、包 id 不变,记下原商店版本和包摘要(addonStoreOrigin),「本机适配过」按摘要自愈;读原插件数据的判定换上前后一致(给 / 不给 / 没表态三档)',
+      units: [u('rebase', '商店来的'), u('rebase', '开发副本:逐文件换'), u('rebase', '手动装的'), ud('rebaseUi', '④b 商店来的拓展', 2), ud('digest', '商店解压出来的文件夹', 1), ud('digest', 'ft1 对着文件夹算', 4)] },
+    { text: '模型够不到「换上」:不是工具、不是命令、不在 ctx 里;渲染层只有收件箱卡调它;主进程只收主窗;设置窗交给主窗的请求里没有「换上」',
+      units: [ud('rebaseUi', '⑤ 模型够不到「换上」', 4), u('rebaseUi', '没有「换上」这一种')] },
+    { text: '每个作业都以卡收尾:适配好了 / 没适配成(做不到 / 核不过 / 出错 / 超时)/ 等你处理 / 被打断了 / 作废(装着的那份或原插件中途被动过,不自动还原)',
+      smoke: ['RB3', 'RB8', 'RB9'], units: [u('rebaseUi', '每种结局一种信'), u('rebaseUi', '没适配成:写原因'), u('rebase', '适配期间装着的那份 / 原插件被动过')] },
+    { text: '本机适配过的商店拓展点「重新安装」(同版本)会半新半旧:商店的同版本重装原地覆盖、不删多余文件(所有插件都这样,老问题,这一步不修);等第 3 期 C5 合进来按摘要认',
+      status: 'GAP', note: '已知缺口(协调者 12-09 定):同版本重装不删多余文件是所有插件的老问题;C5 合并前本机适配过的拓展点重新安装会半新半旧' },
   ] },
 ]
 
@@ -519,7 +550,7 @@ function evaluate(report, drop = DROP) {
   // 用例 id 集合(只在整套时核):main 上的 75 条 + 带 --baseline 的 B1–B4 + 带 --old 的旧版几条 + V_SLOTS 里填了的
   let idCheck = null
   if (!flags.only) {
-    const want = [...new Set([...MAIN_IDS, ...(flags.baseline ? BASELINE_IDS : []), ...(flags.old ? OLD_IDS : []), ...UPGRADE_IDS, ...ADAPTER_IDS, ...Object.values(V_SLOTS).flat()])]
+    const want = [...new Set([...MAIN_IDS, ...(flags.baseline ? BASELINE_IDS : []), ...(flags.old ? OLD_IDS : []), ...UPGRADE_IDS, ...ADAPTER_IDS, ...REBASE_IDS, ...Object.values(V_SLOTS).flat()])]
     const ran = new Set([...byId.keys(), ...(report.gapProbes || []).map((g) => g.id)])
     idCheck = { want: want.length, missing: want.filter((id) => !ran.has(id)), extra: [...ran].filter((id) => !want.includes(id)) }
   }
@@ -528,7 +559,7 @@ function evaluate(report, drop = DROP) {
 
 function printTable(t, report) {
   const flags = report.flags || {}
-  console.log(`\n════════ 方案第五节 13 条 + 第 2 期第 5 步第 14 条(${flags.only ? `--only ${flags.only}` : '整套'}${t.drop ? `,负对照 drop-case=${t.drop}` : ''})════════`)
+  console.log(`\n════════ 方案第五节 13 条 + 第 2 期第 5 步第 14 条 + 第 6 步第 15 条(${flags.only ? `--only ${flags.only}` : '整套'}${t.drop ? `,负对照 drop-case=${t.drop}` : ''})════════`)
   for (const c of t.clauses) {
     console.log(`第 ${c.n} 条  ${c.status}`)
     for (const p of c.parts) {
@@ -602,7 +633,7 @@ function fromResult() {
   process.exit(t.clauses.some((c) => c.status === '红') || t.idCheck?.missing.length ? 1 : 0)
 }
 
-module.exports = { MAIN_IDS, BASELINE_IDS, OLD_IDS, UPGRADE_IDS, ADAPTER_IDS, V_SLOTS, CLAUSES, UNIT_FILES, DROP, FROM, idOf, runUnits, judgeOldDesktop, probeOldModules, evaluate, printTable, finish, fromResult }
+module.exports = { MAIN_IDS, BASELINE_IDS, OLD_IDS, UPGRADE_IDS, ADAPTER_IDS, REBASE_IDS, V_SLOTS, CLAUSES, UNIT_FILES, DROP, FROM, idOf, runUnits, judgeOldDesktop, probeOldModules, evaluate, printTable, finish, fromResult }
 
 if (require.main === module && process.argv[2] === '--probe-old') {
   probeOldChild(JSON.parse(process.argv[3])).then(
