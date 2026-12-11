@@ -251,6 +251,7 @@ async function verifyChrome() {
   const html = path.join(evidence, 'dictation-chrome.html')
   const profile = await fs.mkdtemp(path.join(process.env.RUNNER_TEMP, 'dictation-chrome-profile-'))
   await fs.writeFile(html, '<!doctype html><meta charset="utf-8"><title>Forsion QA Dictation</title>' +
+    '<style>label{display:block;position:relative;margin:80px 0 45px 40px}input{width:280px;height:68px;display:block}</style>' +
     '<label>QA ordinary text<input id="ordinary"></label><label>QA password<input id="password" type="password"></label>')
   const url = pathToFileURL(html).href
   const browser = spawn(exe, [
@@ -280,8 +281,8 @@ async function verifyChrome() {
       ' -ErrorAction SilentlyContinue; if ($p) { $p.MainWindowHandle.ToInt64() }']).then(Number),
     hwnd => hwnd > 0, 'The dedicated Chrome process never opened its native window', 45000)
     const target = { pid: browser.pid, window }
-    const inspect = (action) => ps(['-File', path.join(__dirname, 'lib/dictation-chrome-fixture.ps1'),
-      '-BrowserPid', String(browser.pid), '-BrowserWindow', String(window), '-Action', action]).then(JSON.parse)
+    const inspect = (action, extra = []) => ps(['-File', path.join(__dirname, 'lib/dictation-chrome-fixture.ps1'),
+      '-BrowserPid', String(browser.pid), '-BrowserWindow', String(window), '-Action', action, ...extra]).then(JSON.parse)
     const port = await until(() => fs.readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')
       .then(text => Number(text.split('\n')[0])).catch(() => 0), n => n > 0, 'Chrome did not open its local debugger')
     const debugUrl = 'http://127.0.0.1:' + port + '/json/list'
@@ -307,6 +308,22 @@ async function verifyChrome() {
       })
     }
     const readDom = (expression) => cdp('Runtime.evaluate', { expression, returnByValue: true }).then(r => r.result.value)
+    async function focusContent(id, name) {
+      const { x, y } = await readDom(`(() => {
+        const field = document.getElementById(${JSON.stringify(id)})
+        field.scrollIntoView({block:'center'})
+        const rect = field.getBoundingClientRect()
+        return {
+          x: Math.round((rect.left + rect.width/2)*devicePixelRatio),
+          y: Math.round((rect.top + rect.height/2 + outerHeight - innerHeight - 8)*devicePixelRatio),
+        }
+      })()`)
+      await inspect('content', ['-X', String(x), '-Y', String(y)])
+      await until(() => readDom('document.activeElement.id'), active => active === id,
+        'The native click must focus the specified fixture element')
+      return until(() => inspect('read'), state => state.name === name || (id === 'password' && state.password),
+        'The focused field was not visible to native accessibility')
+    }
     await inspect('activate')
     driver = await rawWorker()
     await runCase('native dictation pastes into the Chrome address bar and restores the clipboard', async () => {
@@ -324,8 +341,8 @@ async function verifyChrome() {
       assert.equal((await nativeContents()).text, before.text)
     })
     await runCase('native dictation pastes and restores the clipboard in an actual Chrome web field', async () => {
-      await readDom("document.querySelector('#ordinary').focus(); true")
-      await until(() => inspect('read'), state => state.name === 'QA ordinary text', 'The named HTML text field did not acquire native focus')
+      const field = await focusContent('ordinary', 'QA ordinary text')
+      assert.equal(field.password, false)
       const before = await nativeContents()
       const response = await driver.call({ op: 'insert', target, text: transcript, quiet: 0.08, maxWait: 2, deadline: Date.now() + 12000 })
       const text = await readDom("document.querySelector('#ordinary').value")
@@ -335,8 +352,8 @@ async function verifyChrome() {
       assert.equal((await nativeContents()).text, before.text)
     })
     await runCase('native dictation refuses the actual Chrome password field without writing to the clipboard', async () => {
-      await readDom("document.querySelector('#password').focus(); true")
-      const password = await until(() => inspect('read'), state => state.password, 'The named HTML password field did not acquire native focus')
+      const password = await focusContent('password', 'QA password')
+      assert.equal(password.password, true)
       const before = await nativeContents()
       const response = await driver.call({ op: 'insert', target, text: transcript, quiet: 0.08, maxWait: 2, deadline: Date.now() + 12000 })
       const text = await readDom("document.querySelector('#password').value")

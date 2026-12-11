@@ -1,4 +1,4 @@
-param([int]$BrowserPid,[long]$BrowserWindow,[ValidateSet('activate','address','read')][string]$Action)
+param([int]$BrowserPid,[long]$BrowserWindow,[ValidateSet('activate','address','content','read')][string]$Action,[int]$X,[int]$Y)
 
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_JOB -ne 'native-clipboard') {
@@ -54,6 +54,23 @@ if ($Action -eq 'address') {
     [DictationChromeFixture]::keybd_event(0x4c,0x26,0,[UIntPtr]::Zero)
     [DictationChromeFixture]::keybd_event(0x4c,0x26,2,[UIntPtr]::Zero)
   } finally { [DictationChromeFixture]::keybd_event(0xa2,0x1d,2,[UIntPtr]::Zero) }
+  Start-Sleep -Milliseconds 200
+}
+if ($Action -eq 'content') {
+  [DictationChromeFixture]::keybd_event(0x1b,0x01,0,[UIntPtr]::Zero)
+  [DictationChromeFixture]::keybd_event(0x1b,0x01,2,[UIntPtr]::Zero)
+  Start-Sleep -Milliseconds 150
+  $point = New-Object DictationChromeFixture+Point
+  $point.x = $X
+  $point.y = $Y
+  if ([DictationChromeFixture]::GetForegroundWindow() -ne $owner -or
+      ![DictationChromeFixture]::ClientToScreen($owner,[ref]$point) -or
+      [DictationChromeFixture]::GetAncestor([DictationChromeFixture]::WindowFromPoint($point),2) -ne $owner -or
+      ![DictationChromeFixture]::SetCursorPos($point.x,$point.y)) {
+    throw 'The synthetic page target is not exposed in the owned Chrome window.'
+  }
+  [DictationChromeFixture]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+  [DictationChromeFixture]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
   Start-Sleep -Milliseconds 200
 }
 $field = [Windows.Automation.AutomationElement]::FocusedElement
