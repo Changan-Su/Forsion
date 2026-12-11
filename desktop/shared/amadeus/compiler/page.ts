@@ -281,9 +281,10 @@ export async function loadPage(
     if (major != null && major > SCHEMA_MAJOR) return futureSchemaPage(pagePath, raw!, rawFm, now)
   }
 
-  // note.md 已是 v3 → 旧文件只是残留,不碰(也不删:留着不伤人,删错了收不回)。判据 = 声明 amadeus.page/3
-  // 且正文里真有 `<!-- a id -->` 块标记(v3 编译器每块都写);只有头字段、正文仍是旧投影的照旧迁移。
-  const alreadyV3 = rawFm != null && schemaMajorOf(rawFm) === SCHEMA_MAJOR && parseBody(stripFrontmatter(raw!)).some((b) => b.id != null)
+  // note.md 已声明 amadeus.page/3 → 旧文件只是残留,不碰(也不删:留着不伤人,删错了收不回)。
+  // 不看正文里有没有块标记:外部编辑器删掉标记、零块页都还是 v3,拿旧文件盖它就是丢新正文;
+  // 宁可让极少数「头是 v3、正文仍是旧投影」的笔记显示投影(旧文件原样在盘上),也不冒覆盖的险。
+  const alreadyV3 = rawFm != null && schemaMajorOf(rawFm) === SCHEMA_MAJOR
   let legacyHeld = false // 有旧文件但没迁(数据不全):这次打开整篇不落盘
   if (!alreadyV3) {
     const legacy = await readLegacy(io, pagePath, now, raw)
@@ -293,7 +294,7 @@ export async function loadPage(
     } else if (legacy.kind === 'ok') {
       const { page, missing, failed, cleanup } = legacy
       const contents = Object.values(page.blocks).map((b) => b.content)
-      const rawBody = raw != null ? legacyProjectionBody(raw) : ''
+      const rawBody = raw != null ? legacyProjectionBody(raw, stripPageBasename(pagePath)) : ''
       const blankOverBody = rawBody !== '' && contents.every((c) => c.trim() === '')
       if (raw == null) {
         // 没有 note.md 可盖。读失败的块不知道是什么 → 抛,不写。缺块(或清单外还有块文件)→ 只在内存里给,
@@ -329,13 +330,13 @@ export async function loadPage(
   return page
 }
 
-/** 旧投影 note.md 去掉指向旧块文件的嵌入(`![[note.amadeus/x.block.md]]`、`![[.note.b_x.md]]`)和标记后剩下的正文:
- *  完整但内容为空的旧笔记,其投影只有这些自动生成的链接,不算「有正文」(Codex 评审 P2)。 */
-function legacyProjectionBody(raw: string): string {
-  return stripFrontmatter(raw)
-    .replace(/!\[\[[^\]\n]*(?:\.amadeus\/[^\]\n]*\.block\.md|\.b_[^\]\n]*\.md)[^\]\n]*\]\]/g, '')
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .trim()
+/** 旧投影 note.md 去掉**本页**旧块文件的嵌入(`![[note.amadeus/x.block.md]]`、`![[.note.b_x.md]]`)和
+ *  `<!-- a id -->` 块标记后剩下的正文:完整但内容为空的旧笔记,其投影只有这些自动生成的东西,不算「有正文」
+ *  (Codex 评审 P2)。别的页的嵌入、普通 HTML 注释都是用户正文,一律留着算数。 */
+function legacyProjectionBody(raw: string, base: string): string {
+  const b = base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const ownEmbed = new RegExp(`!\\[\\[(?:[^\\]\\n|]*/)?(?:${b}\\.amadeus/[^\\]\\n|/]+\\.block\\.md|\\.${b}\\.b_[^\\]\\n|/]+\\.md)(?:\\|[^\\]\\n]*)?\\]\\]`, 'g')
+  return stripFrontmatter(raw).replace(ownEmbed, '').replace(/<!--\s*a\s+\S+\s*-->/g, '').trim()
 }
 
 function contentsOf(page: LoadedPage): Record<BlockId, string> {
@@ -376,7 +377,25 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 /** 旧布局树至少得是 `{type:'stack', children: []}`,否则 remapLayout 会抛 TypeError(note.md 永远打不开);
  *  不像样就丢几何,块由 reconcileRoot 按序接回。 */
 function legacyRoot(root: unknown): StackNode {
-  return isPlainObject(root) && root.type === 'stack' && Array.isArray(root.children) ? (root as unknown as StackNode) : EMPTY_STACK
+  return isPlainObject(root) && Array.isArray(root.children) ? ({ ...root, type: 'stack' } as unknown as StackNode) : EMPTY_STACK
+}
+
+/** remapLayout 对坏几何会抛:先按原样试,抛了就丢几何(块由 reconcileRoot 按序接回),内容不受影响。 */
+function remapLayoutSafe(root: StackNode, remap: Map<string, string>): StackNode {
+  try {
+    return remapLayout(root, remap)
+  } catch {
+    return EMPTY_STACK
+  }
+}
+
+/** 旧系统文件不算「清单外的块」(Finder / 资源管理器自己生成的)。 */
+const OS_JUNK = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini'])
+
+/** 清单里的侧车路径 → 笔记文件夹里的文件名;带子路径 / `..` 的一律不认(不会被当成已读,更不会被清理删掉)。 */
+function sidecarName(file: string): string | null {
+  const n = file.replace(/^(?:\.\/)+/, '')
+  return /[\\/]/.test(n) || n === '..' ? null : n
 }
 
 async function readJson<T>(io: CompilerIO, relPath: string): Promise<{ ok: true; value: T } | { ok: false; error: unknown }> {
@@ -429,7 +448,8 @@ async function readV1(io: CompilerIO, pagePath: string, now: string, raw: string
     blockTypes[id] = typeof entry.type === 'string' ? entry.type : 'markdown'
     const file = typeof entry.file === 'string' ? entry.file : `.${base}.${oldId}.md`
     const r = await readLegacyBlock(io, file)
-    if (!r.missing && !r.failed) readFiles.add(file)
+    const name = sidecarName(file)
+    if (!r.missing && !r.failed && name) readFiles.add(name)
     contents[id] = r.content
     missing ||= r.missing
     failed ||= r.failed
@@ -444,14 +464,15 @@ async function readV1(io: CompilerIO, pagePath: string, now: string, raw: string
   const fmExtra = raw != null ? extractFrontmatterExtra(raw) : '' // v1 可能没有 main.md 投影
   let page: LoadedPage
   try {
-    page = buildPage(pagePath, typeof old.id === 'string' ? old.id : generatePageId(), remapLayout(legacyRoot(old.root), remap), blockTypes, contents, typeof old.createdAt === 'string' ? old.createdAt : now, now, fmExtra)
+    page = buildPage(pagePath, typeof old.id === 'string' ? old.id : generatePageId(), remapLayoutSafe(legacyRoot(old.root), remap), blockTypes, contents, typeof old.createdAt === 'string' ? old.createdAt : now, now, fmExtra)
   } catch (error) {
     return { kind: 'unreadable', error }
   }
-  // 只删清单本身和这次真读进来的块侧车(按旧前缀),清单外的文件一个不碰。
+  // 只删清单本身和这次真读进来的块侧车(文件名形如 `.<base>.b_*.md`,不带路径),清单外的文件一个不碰。
+  const pageFile = pageFileName(pagePath)
   const cleanup = async (): Promise<void> => {
     try {
-      for (const n of [...readFiles].filter((f) => f.startsWith(`.${base}.b_`))) await io.deleteFile(n)
+      for (const n of [...readFiles].filter((f) => f.startsWith(`.${base}.b_`) && f.endsWith('.md') && f !== pageFile)) await io.deleteFile(n)
       await io.deleteFile(oldName)
     } catch {
       /* best-effort cleanup */
@@ -500,20 +521,26 @@ async function readV2(io: CompilerIO, pagePath: string, now: string, raw: string
   }
   // 目录里还有清单外的文件:迁不全 → 不写不删(下面的清理是整目录删除,必须先确认里面只剩读过的)。
   try {
-    if ((await io.listDir(folder)).some((n) => !readFiles.has(n))) missing = true
+    if ((await io.listDir(folder)).some((n) => !readFiles.has(n) && !OS_JUNK.has(n))) missing = true
   } catch {
     missing = true
   }
   let page: LoadedPage
   try {
-    page = buildPage(pagePath, typeof idx.ownerId === 'string' ? idx.ownerId : generatePageId(), remapLayout(layout, remap), blockTypes, contents, typeof idx.createdAt === 'string' ? idx.createdAt : now, now, fmExtra)
+    page = buildPage(pagePath, typeof idx.ownerId === 'string' ? idx.ownerId : generatePageId(), remapLayoutSafe(layout, remap), blockTypes, contents, typeof idx.createdAt === 'string' ? idx.createdAt : now, now, fmExtra)
   } catch (error) {
     return { kind: 'unreadable', error }
   }
+  // 逐个删读过的文件;删完复查目录里只剩系统杂项才整目录移除 —— 检查之后同步才落下的块不会被一并删掉。
   const cleanup = async (): Promise<void> => {
     try {
-      if (io.removeDir) await io.removeDir(folder)
-      else for (const n of await io.listDir(folder)) await io.deleteFile(`${folder}/${n}`)
+      for (const n of readFiles) if (n !== 'index.json') await io.deleteFile(`${folder}/${n}`)
+      await io.deleteFile(`${folder}/index.json`)
+      const rest = await io.listDir(folder)
+      if (rest.every((n) => OS_JUNK.has(n))) {
+        if (io.removeDir) await io.removeDir(folder)
+        else for (const n of rest) await io.deleteFile(`${folder}/${n}`)
+      }
     } catch {
       /* best-effort cleanup */
     }
