@@ -11,6 +11,7 @@ using System.Runtime.InteropServices;
 public static class DictationEditor {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
 }
 '@
 $window = [Windows.Forms.Form]::new()
@@ -31,7 +32,7 @@ function Write-Frame([string]$Name, $State) {
 }
 function Observe-Editor {
     @{ target = @{ pid = $PID; window = $window.Handle.ToInt64() }; foreground = ([DictationEditor]::GetForegroundWindow() -eq $window.Handle); focused = $edit.Focused; text = $edit.Text;
-       clipboard = [Windows.Forms.Clipboard]::GetText(); html = [Windows.Forms.Clipboard]::GetData('HTML Format') }
+       clipboard = [Windows.Forms.Clipboard]::GetText(); html = [Windows.Forms.Clipboard]::GetData('HTML Format'); clipboardSequence = [DictationEditor]::GetClipboardSequenceNumber() }
 }
 $window.Add_Shown({
     [void][DictationEditor]::SetForegroundWindow($window.Handle)

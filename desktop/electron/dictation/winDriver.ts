@@ -9,7 +9,7 @@
  *     序号还是我们写的那个才还原。每次写之前都重核序号,不用 SetDataObject 自带的重试(它会在用户刚复制的东西上再写一遍)。
  *   - 截止时间:请求带 deadline,worker 在写剪贴板前、按 Ctrl+V 前各看一次,过了就不动;主进程超时(比 deadline 晚)才杀进程,
  *     免得「主进程已经报失败、worker 卡在慢的剪贴板提供方后面又粘了一次」。
- *   - SendInput 未接受完整 Ctrl+V 时还原剪贴板并只给「复制」(例如 UIPI 阻止跨完整性级别输入)。
+ *   - 检测到前台进程的完整性级别高于驱动时只给「复制」,防止 UIPI 丢弃 Ctrl+V 后误报成功。
  *     延迟渲染 / 非 HGLOBAL 的格式(Office 的嵌入对象之类)读不回来时也只给「复制」。
  * Add-Type 编译一次 C# 要几百毫秒:插件开着(有租约)时进程常驻(keepWarm),按下快捷键那一刻取前台窗口不用等冷启动;没租约时闲 2 分钟自己退。
  * 听写的文字走 stdin,不进命令行参数。
@@ -33,55 +33,47 @@ public static class ForsionDictation {
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
   [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
-  [DllImport("user32.dll")] private static extern uint SendInput(uint count, [In] INPUT[] inputs, int inputSize);
-  [StructLayout(LayoutKind.Sequential)] private struct KEYBDINPUT {
-    public ushort vk, scan;
-    public uint flags, time;
-    public UIntPtr extra;
-  }
-  [StructLayout(LayoutKind.Sequential)] private struct MOUSEINPUT {
-    public int x, y;
-    public uint data, flags, time;
-    public UIntPtr extra;
-  }
-  // INPUT uses a pointer-aligned union, sized by MOUSEINPUT on both x86 and x64.
-  [StructLayout(LayoutKind.Explicit)] private struct INPUTDATA {
-    [FieldOffset(0)] public KEYBDINPUT keyboard;
-    [FieldOffset(0)] public MOUSEINPUT mouse;
-  }
-  [StructLayout(LayoutKind.Sequential)] private struct INPUT {
-    public uint type;
-    public INPUTDATA data;
-  }
+  [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+  [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
+  [DllImport("kernel32.dll")] private static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+  [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
+  [DllImport("advapi32.dll")] private static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+  [DllImport("advapi32.dll")] private static extern bool GetTokenInformation(IntPtr token, int kind, IntPtr info, int size, out int actualSize);
+  [DllImport("advapi32.dll")] private static extern IntPtr GetSidSubAuthorityCount(IntPtr sid);
+  [DllImport("advapi32.dll")] private static extern IntPtr GetSidSubAuthority(IntPtr sid, uint index);
   [StructLayout(LayoutKind.Sequential)] public struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
   [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO p);
   public static uint IdleMs() { var i = new LASTINPUTINFO(); i.cbSize = (uint)Marshal.SizeOf(i); GetLastInputInfo(ref i); return unchecked((uint)Environment.TickCount - i.dwTime); }
   public static bool ModifiersDown() { foreach (int k in new int[] { 0x10, 0x11, 0x12, 0x5B, 0x5C }) { if ((GetAsyncKeyState(k) & 0x8000) != 0) return true; } return false; }
-  private static INPUT Key(ushort key, uint flags) {
-    return new INPUT { type = 1, data = new INPUTDATA { keyboard = new KEYBDINPUT { vk = key, flags = flags } } };
+  private static int Integrity(IntPtr process) {
+    const uint tokenQuery = 0x0008;
+    const int tokenIntegrityLevel = 25;
+    IntPtr token;
+    if (!OpenProcessToken(process, tokenQuery, out token)) return -1;
+    try {
+      int size;
+      GetTokenInformation(token, tokenIntegrityLevel, IntPtr.Zero, 0, out size);
+      if (size <= 0) return -1;
+      var info = Marshal.AllocHGlobal(size);
+      try {
+        if (!GetTokenInformation(token, tokenIntegrityLevel, info, size, out size)) return -1;
+        // TOKEN_MANDATORY_LABEL starts with the SID pointer. Its final subauthority is the integrity RID.
+        var sid = Marshal.ReadIntPtr(info);
+        var count = Marshal.ReadByte(GetSidSubAuthorityCount(sid));
+        return count > 0 ? Marshal.ReadInt32(GetSidSubAuthority(sid, (uint)(count - 1))) : -1;
+      } finally { Marshal.FreeHGlobal(info); }
+    } finally { CloseHandle(token); }
   }
-  private static uint SendKeys(params INPUT[] keys) {
-    return SendInput((uint)keys.Length, keys, Marshal.SizeOf(typeof(INPUT)));
+  public static bool HigherIntegrity(uint pid) {
+    const uint queryLimitedInformation = 0x1000;
+    var target = OpenProcess(queryLimitedInformation, false, pid);
+    if (target == IntPtr.Zero) return false;
+    try {
+      var sender = Integrity(GetCurrentProcess());
+      return sender >= 0 && Integrity(target) > sender;
+    } finally { CloseHandle(target); }
   }
-  private static bool Release(INPUT key) {
-    for (var attempt = 0; attempt < 3; attempt++) {
-      if (SendKeys(key) == 1) return true;
-      System.Threading.Thread.Sleep(10);
-    }
-    return false;
-  }
-  public static uint Paste(out bool keysReleased) {
-    const ushort control = 0x11, v = 0x56;
-    const uint keyUp = 2;
-    var controlUp = Key(control, keyUp);
-    var vUp = Key(v, keyUp);
-    var sent = SendKeys(Key(control, 0), Key(v, 0), vUp, controlUp);
-    keysReleased = true;
-    // A partial insertion can leave keys down. Send only the missing releases, never another paste.
-    if (sent == 2) keysReleased = Release(vUp);
-    if (sent > 0 && sent < 4) keysReleased = Release(controlUp) && keysReleased;
-    return sent;
-  }
+  public static void Paste() { keybd_event(0x11, 0, 0, UIntPtr.Zero); keybd_event(0x56, 0, 0, UIntPtr.Zero); keybd_event(0x56, 0, 2, UIntPtr.Zero); keybd_event(0x11, 0, 2, UIntPtr.Zero); }
 }
 "@
 function Get-Front {
@@ -127,6 +119,9 @@ function Restore-Clip($snap, $count, $mine) {
 }
 function Invoke-Insert($req) {
   $bad = Test-Target $req; if ($bad) { return $bad }
+  if ([ForsionDictation]::HigherIntegrity([uint32]$req.target.pid)) {
+    return @{ outcome = 'paste-failed'; detail = 'target has higher integrity' }
+  }
   $quiet = if ($req.quiet) { [int]($req.quiet * 1000) } else { 350 }
   $maxWait = if ($req.maxWait) { [int]($req.maxWait * 1000) } else { 4000 }
   $waited = 0
@@ -164,18 +159,11 @@ function Invoke-Insert($req) {
   $bad = Test-Target $req
   if (-not $bad -and (Test-Late $req)) { $bad = @{ outcome = 'paste-failed'; detail = 'deadline' } }
   if ($bad) { [void](Restore-Clip $snap $formats.Count $mine); return $bad }
-  $keysReleased = $false
-  $sent = [ForsionDictation]::Paste([ref]$keysReleased)
-  # Even a partial batch may have queued V down, so let the target read the clipboard before restoring it.
-  if ($sent -ge 2) {
-    $settle = if ($req.settle) { [int]($req.settle * 1000) } else { 400 }
-    Start-Sleep -Milliseconds $settle
-  }
+  [ForsionDictation]::Paste()
+  $settle = if ($req.settle) { [int]($req.settle * 1000) } else { 400 }
+  Start-Sleep -Milliseconds $settle
+  if ((Seq) -ne $mine) { return @{ outcome = 'pasted'; restored = 'changed' } }
   $r = Restore-Clip $snap $formats.Count $mine
-  if ($sent -ne 4) {
-    $detail = if ($keysReleased) { 'keyboard input rejected' } else { 'keyboard input and key release interrupted' }
-    return @{ outcome = 'paste-failed'; detail = $detail }
-  }
   if ($r -eq 'empty') { return @{ outcome = 'pasted'; restored = 'empty' } }
   if ($r -eq 'changed') { return @{ outcome = 'pasted'; restored = 'changed' } }
   return @{ outcome = 'pasted'; restored = ($r -eq 'ok') }

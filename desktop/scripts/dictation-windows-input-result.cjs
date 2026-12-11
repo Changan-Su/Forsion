@@ -137,7 +137,9 @@ async function main() {
     assert.equal(limited.after.text, '')
     console.log('Lower-integrity readback:', JSON.stringify(limited.writer))
     assert.notEqual(limited.writer.insert?.outcome, 'pasted', 'The unfed native editor must not report successful insertion')
-    assert.deepEqual(limited.writer.insert, { outcome: 'paste-failed', detail: 'keyboard input rejected' })
+    assert.deepEqual(limited.writer.insert, { outcome: 'paste-failed', detail: 'target has higher integrity' })
+    assert.equal(limited.after.clipboardSequence, limited.before.clipboardSequence, 'A refused paste must not write the clipboard')
+    console.log('PASS medium integrity refused the elevated editor before any clipboard mutation')
   } finally {
     if (limitedWriterPid) try { process.kill(limitedWriterPid, 0) } catch { limitedWriterPid = undefined }
     if (limitedWriterPid) try { process.kill(limitedWriterPid) } catch { /* already exited */ }
