@@ -3766,9 +3766,14 @@ try {
       const sid = `live-iuireceipts-${leg}-${Date.now()}`;
       const posts = []; // { callId, phase, status }
       let cardIdx = 0;
+      const seen = new Set(); let dupResults = 0;
       const onToolResult = async (p, ev) => {
         if (p.name !== 'sketch' || p.isError) return;
         const callId = String(p.id || '');
+        // 同一张卡的 tool_result 在事件流里可能到两次(引擎只落一条;12-11 首跑见过,重复那次的回执拿到 404):
+        // 跟真客户端一样按 callId 只回一次,重复次数留在证据里
+        if (seen.has(callId)) { dupResults++; return; }
+        seen.add(callId);
         const reply = leg === 'ok' ? { phase: 'ready', rev: 0 }
           : leg === 'err' ? (cardIdx === 0 ? ERR : { phase: 'ready', rev: 0 })
             : leg === 'neg' ? ERR
@@ -3798,7 +3803,7 @@ try {
             : leg === 'late' ? repairs === 0 && late?.status === 410 && late.runs.length === 1 && late.runs[0].status === 'done'
               : /* neg */ repairs === 0 && posts.every((x) => x.status === 410) && texts.every((t) => t === 'HTML card accepted and sent to the conversation.'));
       cards.forEach((t, i) => { const a = ev.toolArgs.find((x) => x.id === t.id); if (a) writeFileSync(join(OUT, `iuireceipts-${leg}-${i}.html`), (() => { try { return JSON.parse(a.arguments || '{}').html || ''; } catch { return ''; } })()); });
-      rows.push({ leg, pass, q: Q, caps, content: ev.content, done: ev.done, error: ev.error, toolCalls: ev.toolCalls, cards: cards.length, repairs, posts, late, toolTexts: texts, tokens: tokensOf(ev), wallMs: ev.wallMs });
+      rows.push({ leg, pass, q: Q, caps, content: ev.content, done: ev.done, error: ev.error, toolCalls: ev.toolCalls, cards: cards.length, repairs, posts, dupResults, late, toolTexts: texts, tokens: tokensOf(ev), wallMs: ev.wallMs });
     }
     writeFileSync(join(OUT, 'iuireceipts-evidence.json'), JSON.stringify(rows, null, 2));
     return {
