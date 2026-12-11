@@ -255,6 +255,19 @@ it('manual installs keep the replaced version, the store keeps the two most rece
   await f.updater.exclusive(() => f.updater.forget('amadeus-plugin', 'test-plugin'))
   await expect(lstat(join(f.home, '.plugin-versions', 'amadeus-plugin', 'test-plugin'))).rejects.toMatchObject({ code: 'ENOENT' })
 })
+it('automatic update of a locally adapted add-on (applied at startup): the adapted copy goes to the old versions, over a same-version copy kept there (as on main)', async () => {
+  const f = await fixture()
+  const at = kept(f.home, 'amadeus-plugin', 'test-plugin', '1.0.0')
+  await mkdir(at, { recursive: true })
+  await writeFile(join(at, 'manifest.json'), JSON.stringify({ id: 'different-id', version: '1.0.0', apiVersion: 1 })); await writeFile(join(at, 'main.js'), 'store original')
+  await writeFile(join(f.target, 'main.js'), 'adapted'); await writeFile(join(f.target, 'adapted-extra.js'), 'x')
+  await f.updater.setAutoUpdate(f.item.id, true); await f.updater.check()
+  const next = createMarketPluginUpdater(f.options); await next.init()
+  expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('new')
+  await expect(lstat(join(f.target, 'adapted-extra.js'))).rejects.toMatchObject({ code: 'ENOENT' }) // whole-folder swap: nothing left over
+  expect(await readFile(join(at, 'main.js'), 'utf8')).toBe('adapted')
+  expect(await readFile(join(at, 'adapted-extra.js'), 'utf8')).toBe('x')
+})
 it('manual update of a locally adapted add-on: its copy replaces the one already kept under that version (adapted goes to the old versions); without replace the kept one stays', async () => {
   for (const replace of [false, true]) {
     const f = await catalogFixture()
