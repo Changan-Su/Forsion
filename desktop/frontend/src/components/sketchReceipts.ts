@@ -40,7 +40,8 @@ export type SketchReceiptSink = (run: LiveSketchRun, callId: string, body: Sketc
 
 const TERMINAL: ReadonlySet<SketchReceiptPhase> = new Set(['ready', 'error', 'cancelled'])
 const EARLY_MAX = 50
-export const CANCEL_DELAY_MS = 1500
+// 要比卡内运行时最晚的结论(空白宽限:初始化后 2s 再加一拍)更晚:卸了马上又挂上的新实例报的 blank 得赶在旧实例的 cancelled 之前(评审 12-11)
+export const CANCEL_DELAY_MS = 2500
 
 let sink: SketchReceiptSink | null = null
 /** 键(sketchReceiptKey;下面各表同)→ 它所属的直播 run。参数名沿用 callId,传的都是键。 */

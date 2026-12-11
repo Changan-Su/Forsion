@@ -5026,8 +5026,24 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // HTML 卡渲染回执(#1089):收尾前有界地等还没回报的卡(≤3s,见 renderReceipts),有画坏的就回灌一次修复提示(不落库不上屏)。
         // 与上面文档写成正文的纠正共用一次预算;下一轮要能再画一张,所以同样不能是收尾轮。迟到的回执登记表直接拒,起不了调用。
         if (!uiDocumentRecovered && !lastIter && iteration < maxIterations - 2 && !(consumed && consumed.ok === false)) {
-          await awaitRenderReceipts(runId, ac.signal);
-          const renderRepair = ac.signal.aborted ? null : takeRenderRepairNote(runId);
+          // 插话一到就不等了(用户的话不该排在卡的回执后面);按停同理。
+          const waitAc = new AbortController();
+          const wakeWait = (): void => waitAc.abort();
+          ac.signal.addEventListener('abort', wakeWait, { once: true });
+          const offSteerWake = onSteerArrival(runId, wakeWait);
+          if (ac.signal.aborted) waitAc.abort(); // 上一个 await(计费 / 用量日志)期间就按了停:监听挂上时事件早过了
+          try { await awaitRenderReceipts(runId, waitAc.signal); } finally { offSteerWake(); ac.signal.removeEventListener('abort', wakeWait); }
+          // 等的这一会儿(≤3s)用户按了停:走中止路径(同验证命令那条),别带着这一轮的回复假 done(评审 12-11 #1)。
+          if (ac.signal.aborted) throw new AbortLikeError();
+          // 等的这一会儿用户插了话:上面那次 drain 已经过去,不再取一次就会以 done 收尾、插话被丢回输入框(附件丢,评审 #2)。
+          // 先答插话;画坏的卡还没报过、留在登记表里,下一次收尾边界照样取得到修复提示。
+          const steeredDuringWait = drainSteer(runId);
+          if (steeredDuringWait.length) {
+            pushTurn();
+            await applySteering(steeredDuringWait);
+            continue;
+          }
+          const renderRepair = takeRenderRepairNote(runId);
           if (renderRepair) {
             uiDocumentRecovered = true;
             pushTurn();
