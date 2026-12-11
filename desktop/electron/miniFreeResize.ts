@@ -24,6 +24,18 @@ export function miniFreeResizeEnvelope(start: Rect, edge: string, min: RectSize,
   if (contains(workArea, envelope) && contains(envelope, start)) return envelope
 }
 
+/** Reserve all eight grip envelopes before showing the Mini. */
+export function miniInitialResizeBacking(card: Rect, max: RectSize, workArea: Rect): Rect | undefined {
+  if (!contains(workArea, card)) return
+  const right = card.x + card.width
+  const bottom = card.y + card.height
+  const x = Math.max(workArea.x, right - max.width)
+  const y = Math.max(workArea.y, bottom - max.height)
+  return { x, y,
+    width: Math.min(workArea.x + workArea.width, card.x + max.width) - x,
+    height: Math.min(workArea.y + workArea.height, card.y + max.height) - y }
+}
+
 // A fractional-DPI HWND can round its content rect out by one DIP. All
 // logical rectangles must still fit inside it and stay at their screen anchors.
 const coversRoundedEnvelope = (actual: Rect, envelope: Rect): boolean =>
@@ -34,10 +46,11 @@ const coversRoundedEnvelope = (actual: Rect, envelope: Rect): boolean =>
 const relative = (rect: Rect, origin: Rect): Rect => ({ ...rect, x: rect.x - origin.x, y: rect.y - origin.y })
 
 interface FreeResizeSurface {
+  readBacking?(): Rect | undefined
   setBounds(rect: Rect): Rect | undefined
   setShape(rects: Rect[]): void
   send(layout: MiniFreeResizeLayout): void
-  finished(rect: Rect, radius: number): void
+  finished(rect: Rect, radius: number, retained?: true): void
   cover?(rect: Rect, backing: Rect, radius: number, signal: AbortSignal): Promise<(() => void) | undefined>
 }
 
@@ -60,6 +73,8 @@ interface Gesture {
 
 export function createMiniFreeResize(surface: FreeResizeSurface) {
   let gesture: Gesture | undefined
+  let retained: { local: Rect; radius: number } | undefined
+  let initialPaint: { id: number; show: () => void } | undefined
   let sequence = 0
   let deadline: ReturnType<typeof setTimeout> | undefined
 
@@ -108,6 +123,25 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
     gesture = undefined
     clearTimeout(deadline)
     dropCover(current)
+  }
+  const parkedBounds = (origin = surface.readBacking?.()): Rect | undefined => {
+    if (!retained || !origin) return
+    const { local } = retained
+    return { ...local, x: local.x + origin.x, y: local.y + origin.y }
+  }
+  const compactRetained = (): void => {
+    const rect = parkedBounds(), radius = retained?.radius
+    retained = undefined
+    if (!rect || radius === undefined) return
+    const actual = surface.setBounds(rect)
+    if (!actual) return
+    setShape(actual, actual, radius)
+    surface.send({ id: ++sequence, rect: null })
+    surface.finished(actual, radius)
+  }
+  const retainedLayout = (origin: Rect): MiniFreeResizeLayout | undefined => {
+    if (!retained) return
+    return { id: ++sequence, rect: retained.local, viewport: { width: origin.width, height: origin.height } }
   }
   const arm = (callback: () => void): void => {
     clearTimeout(deadline)
@@ -173,7 +207,7 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
     const layout: MiniFreeResizeLayout = { id, rect: relative(rect, origin) }
     if (current.anchorRight) layout.right = origin.x + origin.width - rect.x - rect.width
     if (current.anchorBottom) layout.bottom = origin.y + origin.height - rect.y - rect.height
-    if (current.cover && current.backing) layout.viewport = { width: origin.width, height: origin.height }
+    if ((current.cover || surface.readBacking) && current.backing) layout.viewport = { width: origin.width, height: origin.height }
     surface.send(layout)
   }
   const stageCompact = (current: Gesture, backing: Rect): void => {
@@ -192,19 +226,56 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
     if (!same(current.requested, current.painted)) {
       askToPaint(current, current.requested, backing)
     } else if (current.released) {
-      if (originMoves(backing, current.requested)) {
+      if (surface.readBacking) {
+        // Keep the painted viewport after release. Moving or shrinking its
+        // HWND would let Windows switch composited pixels and hit-testing apart.
+        retained = { local: relative(current.painted, backing), radius: current.radius }
+        end(current)
+        surface.finished(current.painted, current.radius, true)
+      } else if (originMoves(backing, current.requested)) {
         takeCover(current, current.painted, backing, () => stageCompact(current, backing))
       } else compact(current, false)
     }
   }
 
   return {
+    reserveBeforeShow(card: Rect, backing: Rect, radius: number): boolean {
+      const actual = surface.setBounds(backing)
+      if (!actual || !contains(actual, card)) {
+        surface.setBounds(card)
+        return false
+      }
+      retained = { local: relative(card, actual), radius }
+      setShape(card, actual, radius)
+      return true
+    },
+    waitForInitialPaint(show: () => void): void {
+      if (initialPaint || gesture) return
+      const origin = surface.readBacking?.()
+      const layout = origin && retainedLayout(origin)
+      if (!layout) { show(); return }
+      initialPaint = { id: layout.id, show }
+      arm(() => {
+        initialPaint = undefined
+        compactRetained()
+        show()
+      })
+      surface.send(layout)
+    },
     start(start: Rect, envelope: Rect, radius: number, edge: string): void {
       const current: Gesture = {
         start, envelope, requested: start, painted: start, radius, released: false,
         anchorRight: edge.includes('w'), anchorBottom: edge.includes('n'),
       }
       gesture = current
+      const backing = retained && surface.readBacking?.()
+      if (backing && contains(backing, envelope)) {
+        retained = undefined
+        current.backing = backing
+        setShape(start, backing, radius)
+        return
+      }
+      compactRetained()
       // Mask the old HWND before painting the opaque backing into its viewport.
       setShape(start, start, radius)
       const prime = () => {
@@ -236,6 +307,13 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
       return true
     },
     painted(id: number): void {
+      if (initialPaint?.id === id) {
+        const { show } = initialPaint
+        initialPaint = undefined
+        clearTimeout(deadline)
+        show()
+        return
+      }
       const current = gesture
       if (!current) return
       if (current.compactPaint !== undefined) {
@@ -274,8 +352,21 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
       if (current.cover) holdPaint(current, commit)
       else commit()
     },
-    bounds: () => gesture?.requested,
+    bounds: () => gesture?.requested ?? parkedBounds(),
+    active: () => gesture !== undefined,
+    hasRetained: () => retained !== undefined,
+    refreshRetainedShape(): void {
+      if (!retained) return
+      const origin = surface.readBacking?.(), rect = parkedBounds(origin)
+      if (origin && rect) setShape(rect, origin, retained.radius)
+    },
+    compactRetained,
     finish,
-    dispose(): void { if (gesture) end(gesture) },
+    dispose(): void {
+      if (gesture) end(gesture)
+      clearTimeout(deadline)
+      initialPaint = undefined
+      retained = undefined
+    },
   }
 }

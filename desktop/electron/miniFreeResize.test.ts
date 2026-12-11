@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { MiniFreeResizeLayout } from '../shared/miniFreeResize'
-import { createMiniFreeResize, miniFreeResizeEnvelope } from './miniFreeResize'
+import { createMiniFreeResize, miniFreeResizeEnvelope, miniInitialResizeBacking } from './miniFreeResize'
 import { pointInRect, resizeFromEdge, type Rect } from './windowGeometry'
 
 const start = { x: 100, y: 190, width: 350, height: 290 }
@@ -18,6 +18,41 @@ function resizeFixture() {
 }
 
 describe('Windows Mini free resize surface', () => {
+  it('prepares all eight grip envelopes before showing and retains the painted viewport on release', () => {
+    const { surface } = resizeFixture()
+    const backing = miniInitialResizeBacking(start, max, area)!
+    const cover = vi.fn()
+    const resize = createMiniFreeResize({ ...surface, cover, readBacking: () => backing })
+    expect(resize.reserveBeforeShow(start, backing, 0)).toBe(true)
+    const local = { ...start, x: start.x - backing.x, y: start.y - backing.y }
+    expect(surface.setShape).toHaveBeenCalledExactlyOnceWith([local])
+    const show = vi.fn()
+    resize.waitForInitialPaint(show)
+    const initial = surface.send.mock.lastCall![0]
+    expect(initial.rect).toEqual(local)
+    expect(show).not.toHaveBeenCalled()
+    resize.painted(initial.id)
+    expect(show).toHaveBeenCalledOnce()
+    for (const edge of ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']) {
+      const grip = miniFreeResizeEnvelope(start, edge, min, max, area)!
+      expect(grip.x).toBeGreaterThanOrEqual(backing.x)
+      expect(grip.y).toBeGreaterThanOrEqual(backing.y)
+      expect(grip.x + grip.width).toBeLessThanOrEqual(backing.x + backing.width)
+      expect(grip.y + grip.height).toBeLessThanOrEqual(backing.y + backing.height)
+    }
+    const envelope = miniFreeResizeEnvelope(start, 'nw', min, max, area)!
+    const last = resizeFromEdge(start, 'nw', -50, -60, min, max, area)
+    resize.start(start, envelope, 0, 'nw')
+    expect(resize.request(last)).toBe(true)
+    expect(resize.release()).toBe(true)
+    resize.painted(surface.send.mock.lastCall![0].id)
+    expect(surface.setBounds).toHaveBeenCalledExactlyOnceWith(backing)
+    expect(cover).not.toHaveBeenCalled()
+    expect(surface.finished).toHaveBeenCalledExactlyOnceWith(last, 0, true)
+    expect(resize.bounds()).toEqual(last)
+    expect(resize.active()).toBe(false)
+  })
+
   it('encloses each legal rect for the eight grips, including the work-area clamps', () => {
     for (const edge of ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']) {
       const surface = miniFreeResizeEnvelope(start, edge, min, max, area)!

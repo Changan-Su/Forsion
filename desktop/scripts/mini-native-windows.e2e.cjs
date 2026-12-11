@@ -30,6 +30,7 @@ async function main() {
       env:{...process.env,TANGU_HOME:home,TANGU_BACKEND_URL:stub.url,FORSION_TEST_DESKTOP:'',TANGU_HARNESS_QUIET:'0'}})
     const win=await app.firstWindow()
     check('real application exits onboarding',await skipOnboarding(win))
+    if (process.env.FORSION_MINI_STATIONARY_ONLY==='1') await win.evaluate(()=>localStorage.setItem('forsion_theme_pref','light'))
     const openCalendar=()=>win.evaluate(()=>window.tangu.openMini({spaceId:'calendar'}))
     const waitForMini=async()=>{
       for(let i=0;i<200;i++){
@@ -42,6 +43,12 @@ async function main() {
     mini=await waitForMini()
     assert.ok(mini,'Real Mini window exists')
     await mini.locator('.mini-todo .amx-todo').waitFor({timeout:30000})
+    if (process.env.FORSION_MINI_STATIONARY_ONLY==='1') {
+      await mini.waitForFunction(()=>document.documentElement.dataset.mode==='light')
+      await verifyInitialBacking(app,mini,native,captures,check)
+      console.log(checks.filter(result=>result.ok).length+'/'+checks.length+' checks passed')
+      return
+    }
     await mini.evaluate(()=>localStorage.setItem('forsion_theme_pref','light'))
     await mini.reload()
     await mini.locator('.mini-todo .amx-todo').waitFor({timeout:30000})
@@ -389,6 +396,79 @@ async function main() {
       if(child.exitCode===null)await run('taskkill.exe',['/PID',String(child.pid),'/T','/F'],{windowsHide:true,timeout:10000}).catch(()=>{})
     }
     await stub.close()
+  }
+}
+
+async function verifyInitialBacking(app,mini,native,captures,check) {
+  const card=mini.locator('.mini-card-shell')
+  await mini.waitForFunction(()=>document.querySelector('.mini-card-shell')?.style.width,undefined,{timeout:5000})
+  const geometry=()=>app.evaluate(({BrowserWindow,screen})=>{
+    const window=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().includes('window=mini'))
+    const client=window.getContentBounds()
+    const hwnd=window.getNativeWindowHandle().readBigUInt64LE().toString()
+    return {client,hwnd,zoom:window.webContents.getZoomFactor(),scale:screen.getDisplayMatching(client).scaleFactor,visible:window.isVisible()}
+  })
+  const backdrop=await app.evaluate(async ({BrowserWindow,screen})=>{
+    const window=new BrowserWindow({...screen.getPrimaryDisplay().workArea,frame:false,show:false,backgroundColor:'#161820'})
+    await window.loadURL('data:text/html,<body style="margin:0;background:%23161820">')
+    window.show()
+    return {id:window.id,hwnd:window.getNativeWindowHandle().readBigUInt64LE().toString()}
+  })
+  await mini.evaluate(()=>{
+    window.__fixedNativeInputs=[]
+    for(const event of ['pointerdown','pointermove','pointerup','click']) document.addEventListener(event,e=>{
+      if(event==='pointermove'&&!e.buttons)return
+      window.__fixedNativeInputs.push({event,trusted:e.isTrusted,edge:e.target.closest('.mini-card-edge')?.dataset.edge})
+    },true)
+  })
+  try {
+    const scenario=async (name,fast)=>{
+      await app.evaluate(({BrowserWindow},id)=>BrowserWindow.fromId(id).focus(),backdrop.id)
+      check(name+' starts with the dark control in the foreground',
+        (await native('foreground',['-Window',backdrop.hwnd])).stdout.trim()==='True')
+      const before=await geometry(), initial=await card.boundingBox()
+      const edge=await mini.locator('.mini-card-edge[data-edge="nw"]').boundingBox()
+      const x=Math.round((edge.x+edge.width-2)*before.zoom),y=Math.round((edge.y+edge.height-2)*before.zoom)
+      await mini.evaluate(()=>{window.__fixedNativeInputs.length=0})
+      const dir=path.join(captures,name)
+      const delta=fast?[-42,-13]:[-58,-16]
+      const trace=await native('drag',['-Window',before.hwnd,'-X',String(x),'-Y',String(y),'-Dx',String(delta[0]),'-Dy',String(delta[1]),
+        '-FrameDir',dir,'-BackdropWindow',backdrop.hwnd,'-VisibleRegion','-VerifyHandoff',...(fast?['-QuickResize']:[])])
+      fs.cpSync(dir,path.join(output,name),{recursive:true})
+      const frames=JSON.parse(trace.stdout.trim())
+      await pause(450)
+      const after=await geometry(), final=await card.boundingBox()
+      const active=frames.filter(frame=>frame.phase!=='before')
+      const stable=active.filter(frame=>frame.stableGeometry)
+      const last=stable.findLast(frame=>frame.phase==='released')
+      const events=await mini.evaluate(()=>window.__fixedNativeInputs)
+      fs.writeFileSync(path.join(output,name+'.json'),JSON.stringify({before,after,initial,final,frames,events},null,2))
+      check(name+' preserves the native window before, during, and after the first real drag',
+        before.visible&&after.visible&&JSON.stringify(before.client)===JSON.stringify(after.client)&&
+        active.length>0&&frames.every(frame=>frame.clientX===frames[0].clientX&&frame.clientY===frames[0].clientY&&
+          frame.clientWidth===frames[0].clientWidth&&frame.clientHeight===frames[0].clientHeight&&
+          frame.nextClientWidth===frame.clientWidth&&frame.nextClientHeight===frame.clientHeight),
+        {before,after})
+      check(name+' receives trusted down, held motion and release',
+        events.some(e=>e.event==='pointerdown'&&e.trusted&&e.edge==='nw')&&
+        events.filter(e=>e.event==='pointermove'&&e.trusted).length>=2&&events.some(e=>e.event==='pointerup'&&e.trusted),events)
+      check(name+' stays rounded, painted and clickable without a covering window',
+        last&&active.every(frame=>frame.hitOwner===Number(before.hwnd)&&!frame.coverHwnd)&&
+        stable.every(frame=>frame.roundedCorners===4&&frame.filledSides===4),
+        {misses:active.filter(frame=>frame.hitOwner!==Number(before.hwnd)),last})
+      check(name+' keeps the opposite corner anchored and expands the actual card',
+        final.width>initial.width+10&&final.height>initial.height+4&&
+        Math.abs(final.x+final.width-initial.x-initial.width)<=2&&Math.abs(final.y+final.height-initial.y-initial.height)<=2,
+        {initial,final})
+      await native('click',['-Window',after.hwnd,'-X',String(Math.round((final.x+final.width/2)*after.zoom)),
+        '-Y',String(Math.round((final.y+final.height/2)*after.zoom))])
+      check(name+' receives a trusted real click after the gesture',
+        await mini.evaluate(()=>window.__fixedNativeInputs.some(e=>e.event==='click'&&e.trusted)))
+    }
+    await scenario('startup-northwest-slow',false)
+    await scenario('same-backing-northwest-quick',true)
+  } finally {
+    await app.evaluate(({BrowserWindow},id)=>BrowserWindow.fromId(id)?.destroy(),backdrop.id)
   }
 }
 main().catch(error=>{console.error(error);process.exitCode=1})
