@@ -37,6 +37,7 @@
  *  Prints `RESULT <token> <json>`: { setupError, hooks, notes: [{ n, via, text }], errors }.
  *  argv: <main.js path> <drive> */
 import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 
 const [, , mainFile, drive = 'counter', basesArg = '[]'] = process.argv;
 const token = readFileSync(0, 'utf8').trim(); // before any add-on code runs
@@ -253,7 +254,8 @@ if (REBASE) {
   // samples (12-11): the host runs an installed add-on's samples with the base's saved data closed to it
   // (electron/addonSamples.ts installedAddonBaseDataGrant → false; rebase verification starts with baseData: false), so
   // reads throw what addons/context.ts throws, the way a denied read fails a case there (smoke V30)
-  const read = (name) => { hook('data-read', name, undefined, undefined, true); attached += 1; if (REBASE.samples) throw new Error(DATA_DENIED); };
+  // (vault files are not behind that gate: `files` stays open)
+  const read = (name, gated = true) => { hook('data-read', name, undefined, undefined, true); attached += 1; if (gated && REBASE.samples) throw new Error(DATA_DENIED); };
   const viewOf = (id) => withLoose({
     insert: (sel, el, opts) => {
       if (!el || typeof el !== 'object') throw new TypeError('ctx.base.view().insert(): el must be an element');
@@ -278,7 +280,7 @@ if (REBASE) {
     view: viewOf,
     data: withLoose({ read: async () => { read('data'); return clone(saved); } }, 'base.data'),
     storage: withLoose({ readText: async () => { read('storage'); return null; }, list: async () => { read('storage'); return []; } }, 'base.storage'),
-    files: async (glob) => { read(`files:${String(glob ?? '')}`); return []; },
+    files: async (glob) => { read(`files:${String(glob ?? '')}`, false); return []; },
     style: (css) => { if (String(css || '').trim()) hook('style', 'style', undefined, undefined); return () => {}; },
     menu: (m) => withLoose({ add: (item, opts) => { if (item) hook('menu-add', typeof m === 'string' ? m : JSON.stringify(m), undefined, opts); return () => {}; } }, 'base.menu'),
     commands: withLoose({
@@ -406,9 +408,22 @@ const deliverSig = (ev) => {
 // the answers in call order ({ ok, error } | { ok, result: SandboxCommandValue }); the parent compares them with the host's
 // own code, first failure stops.
 if (!out.setupError && REBASE?.samples) {
+  // the host's own reading of a return value (tangu-agent contracts toSandboxCommandValue: Date / Map / NaN / too large … are
+  // "not plain data"), from the built contract the parent lets this process read; a plain JSON round trip if it isn't there
+  let toValue = null;
+  try { if (REBASE.contract) ({ toSandboxCommandValue: toValue } = await import(pathToFileURL(String(REBASE.contract)).href)); } catch (e) { err('contract', e); }
+  if (typeof toValue !== 'function') out.samplesValue = 'json';
   const valueOf = (v) => {
+    if (typeof toValue === 'function') return toValue(v);
     if (v === undefined) return { kind: 'undefined' };
     try { return { kind: 'value', value: JSON.parse(JSON.stringify(v)) }; } catch (e) { return { kind: 'not-serializable', reason: String(e?.message || e).slice(0, 120) }; }
+  };
+  // `amadeus:<owner>:<id>` only for the add-on's own runtime id / the base's (sandboxWindow.ts: `amadeus:${owner}:${id}`)
+  const OWN_IDS = (Array.isArray(REBASE.ownIds) ? REBASE.ownIds : []).map(String);
+  const BASE_IDS = [String(REBASE.id || ''), String(REBASE.packageId || '')].filter(Boolean);
+  const lookup = (raw) => {
+    const m = /^amadeus:([^:]+):(.+)$/.exec(raw);
+    return m ? { id: m[2], own: OWN_IDS.includes(m[1]), base: BASE_IDS.includes(m[1]) } : { id: raw, own: true, base: true };
   };
   let n = 0;
   const at = (id) => (id ? saved.books.findIndex((b) => b.id === id) : 0);
@@ -422,13 +437,13 @@ if (!out.setupError && REBASE?.samples) {
   for (const c of Array.isArray(REBASE.samples) ? REBASE.samples : []) {
     const answers = [];
     for (const st of Array.isArray(c?.steps) ? c.steps : []) {
-      const id = String(st?.command || '').replace(/^amadeus:[^:]+:/, '');
+      const { id, own, base: onBase } = lookup(String(st?.command || ''));
       const args = st?.args ?? {};
       current = `${c?.name}:${id}`;
       let a;
-      if (ownRuns.has(id)) {
+      if (own && ownRuns.has(id)) {
         try { a = { ok: true, result: valueOf(await ownRuns.get(id)(clone(args))) }; } catch (e) { a = { ok: false, error: String(e?.message || e).slice(0, 200) }; }
-      } else if (Object.prototype.hasOwnProperty.call(baseRun, id)) {
+      } else if (onBase && Object.prototype.hasOwnProperty.call(baseRun, id)) {
         let cancelled = false;
         for (const [w, hid, fn] of rbSteps) {
           if (w !== 'before' || hid !== id) continue;
@@ -440,7 +455,7 @@ if (!out.setupError && REBASE?.samples) {
             if (w !== 'after' || hid !== id) continue;
             try { const r = fn(clone(args), clone(receipt)); r?.catch?.((e) => err(`after ${hid}`, e)); } catch (e) { err(`after ${hid}`, e); }
           }
-          setTimeout(() => deliverSig({ route: 'data' }), 1);
+          if (id !== 'reading-list-open') setTimeout(() => deliverSig({ route: 'data' }), 1); // opening the view saves nothing
         }
         a = { ok: true, result: valueOf(receipt) };
       } else a = { ok: false, error: `no command "${String(st?.command)}"` };

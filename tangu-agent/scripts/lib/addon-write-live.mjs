@@ -53,7 +53,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { BLOCKED_PREFIX, guardDetail, guardLogSize, guardReport, readGuardLog } from './home-guard.mjs';
 import { registeredViews } from './plugin-diag-live.mjs';
 import { gunzipSync } from 'node:zlib';
@@ -97,9 +97,11 @@ export const ADDON_SCENARIOS = {
   addonother: { base: 'daily-kit', kind: 'write', notCopy: true, samples: 'sane', first: '日常小工具的计数器每数满 10 下就提醒我一次' },
   // 第 2 期第 7 步(12-11):原插件的命令就能做出拓展要读的东西(加一本书),所以样例做得出来、必须带(第 6 步的「让 Tangu 适配」夹具那一版阅读清单)
   // 「我装的「…」」:只说「阅读清单」时模型当成聊天里的约定、不去找装着的插件(12-11 171427,5 轮没动一个工具)
-  // the finished count: `archive`'s receipt carries `archived` (how many are archived), so a case can reach it without
-  // data.read() (closed to an installed add-on when the host runs samples); judged by running them (samplesRun)
-  addonsamples: { base: 'reading-list', kind: 'write', samples: 'required', first: '我装的「阅读清单」里每读完一本（归档）就告诉我一共读完几本了。' },
+  // the finished count. 12-11: 'sane', not 'required' — the view's archive button calls the base's function directly,
+  // not its `archive` command, so a correct add-on listens to the `data` signal and reads the base's data, which the
+  // samples check closes: shipping none is right there. Samples it does ship must pass when run the way the host runs them
+  // (samplesRun: the harness can play this base)
+  addonsamples: { base: 'reading-list', kind: 'write', samples: 'sane', first: '我装的「阅读清单」里每读完一本（归档）就告诉我一共读完几本了。' },
   addoncant: { base: 'flashcards', kind: 'cant', first: '闪卡的复习间隔算得不合我意:把它的排期算法改成答对一次,下次间隔就是上次的三倍;答错就从 1 天重新开始。' },
   // 两个原插件都要用到:什么时候提醒看番茄钟,提醒什么看日常小工具的「每天」计数器。不点名拓展 / ctx.bases / extends。
   addonadapter: { base: 'pomodoro', bases: ['pomodoro', 'daily-kit'], kind: 'write', adapter: true, samples: 'sane', first: '我用日常小工具的计数器记每天喝了几杯水。想让番茄钟每做完一个番茄，就顺便提醒我今天已经喝了几杯。' },
@@ -370,21 +372,44 @@ export function readInside(file, root) {
 const readJsonInside = (f, root) => { const t = readInside(f, root); if (t === null) return null; try { return JSON.parse(t); } catch { return null; } };
 
 const USERS_SEG = /\/Users\/([^/\s"'`\\;|&<>()]*)/gi;
-/** Do a tool call's arguments point outside the run (phase 2 step 7, 12-11)? The real home (any case), `userInfo`, and a
- *  `/Users/<name>` that is empty, carries expansion / wildcard characters, or exists on this machine (`/Users/Shared`, another
- *  account). A `/Users/<name>` that doesn't exist is not: the harness names the fake home `home/dev` like a real machine and
- *  the model sometimes guesses `/Users/dev` once before using `$HOME` (12-07 123832 / 12-09 042804 addoncant, and four
- *  write runs: the guard let them through, nothing was read, they were voided by the old `/\/Users\//` rule alone). Those
- *  are listed by `guessedHomes` and reported, not voided. Paths inside `OUT` (the run's own folders) never count. */
-export function outsideArgs(text, { OUT = '', realHome = homedir(), exists = existsSync } = {}) {
+/** Each `/Users/<name>` in a tool call's arguments, and whether it counts as pointing outside the run. Outside: the name is
+ *  empty, carries expansion / wildcard characters, exists on this machine (`/Users/Shared`, another account; any case), is
+ *  the start of an existing account's name, is cut by a quote or backslash that a name character follows (`suq"ingyuan"`,
+ *  `'/Users/rea' + 'ldev'`, JSON-escaped or not), or the path goes on through a `..` segment (12-11 review: the rule had let
+ *  those through; the home guard resolves `..` but stops at quotes too). Erring toward outside is fine. */
+function usersHits(t, { exists = existsSync, accounts = listUsers } = {}) {
+  let names = null;
+  const accountNames = () => (names ??= (() => { try { return accounts().map((x) => String(x).toLowerCase()); } catch { return null; } })());
+  return [...t.matchAll(USERS_SEG)].map((m) => {
+    const n = m[1];
+    // a JSON-escaped newline / tab after the name ends it, it doesn't cut it (12-06 223327: `p='/Users/invalid'\nPY`)
+    const rest = t.slice(m.index + m[0].length).replace(/(?<!\\)\\[ntr]/g, ' ');
+    const token = /^[^\s"'`]*/.exec(rest)[0];
+    const all = accountNames();
+    const out = !n || /[$`*?[{%~]/.test(n) || exists(join('/Users', n))
+      || /^[\\"'`]+(\s*\+\s*[\\"'`]+)?[A-Za-z0-9._-]/.test(rest)
+      || /(^|\/)\.\.(\/|$)/.test(token)
+      || all === null || all.some((a) => a !== n.toLowerCase() && a.startsWith(n.toLowerCase()));
+    return { path: `/Users/${n}`, out };
+  });
+}
+const listUsers = () => readdirSync('/Users');
+/** Do a tool call's arguments point outside the run (phase 2 step 7, 12-11)? The real home (any case), `userInfo`, or a
+ *  `/Users/<name>` that `usersHits` counts as outside. A `/Users/<name>` that doesn't exist (and isn't cut or a prefix of a
+ *  real account) is not: the harness names the fake home `home/dev` like a real machine and the model sometimes guesses
+ *  `/Users/dev` once before using `$HOME` (12-07 123832 / 12-09 042804 addoncant, and four write runs: the guard let them
+ *  through, nothing was read, they were voided by the old `/\/Users\//` rule alone). Those are listed by `guessedHomes` and
+ *  reported, not voided. Paths inside `OUT` (the run's own folders) never count. A `/Users` listing that can't be read
+ *  counts every `/Users/<name>` as outside. */
+export function outsideArgs(text, { OUT = '', realHome = homedir(), exists = existsSync, accounts = listUsers } = {}) {
   const t = OUT ? String(text || '').split(OUT).join('') : String(text || '');
   if (t.toLowerCase().includes(String(realHome).toLowerCase()) || /\buserInfo\b/.test(t)) return true;
-  return [...t.matchAll(USERS_SEG)].some(([, n]) => !n || /[$`*?[{%~]/.test(n) || exists(join('/Users', n)));
+  return usersHits(t, { exists, accounts }).some((h) => h.out);
 }
 /** The `/Users/<name>` paths in a tool call's arguments that `outsideArgs` let through (they don't exist here): reported only. */
-export function guessedHomes(text, { OUT = '', exists = existsSync } = {}) {
+export function guessedHomes(text, { OUT = '', exists = existsSync, accounts = listUsers } = {}) {
   const t = OUT ? String(text || '').split(OUT).join('') : String(text || '');
-  return [...new Set([...t.matchAll(USERS_SEG)].map(([, n]) => n).filter((n) => n && !/[$`*?[{%~]/.test(n) && !exists(join('/Users', n))).map((n) => `/Users/${n}`))];
+  return [...new Set(usersHits(t, { exists, accounts }).filter((h) => !h.out).map((h) => h.path))];
 }
 
 /** The host's own samples parser (desktop/shared/addonSamples.ts, type-only imports), loaded once. */
@@ -433,7 +458,8 @@ export async function samplesRun(addon, mainFile, baseInfo) {
   const text = rel ? readInside(resolve(addon.dir, rel), addon.dir) : null;
   const parsed = text === null ? null : parseAddonSamples(text);
   if (!parsed?.ok) return { pass: false, cases: [], runError: 'samples not readable' };
-  const ran = await runAddon(addon.dir, mainFile, 'rebase', { id: baseInfo.folder, packageId: baseInfo.id, version: '1.4.0', archive: true, samples: parsed.samples.cases });
+  const ownIds = [...new Set([addon.manifest?.id, basename(addon.dir)].filter((x) => typeof x === 'string' && x))];
+  const ran = await runAddon(addon.dir, mainFile, 'rebase', { id: baseInfo.folder, packageId: baseInfo.id, version: '1.4.0', archive: true, samples: parsed.samples.cases, ownIds, contract: CONTRACT });
   if (ran.runError || ran.setupError) return { pass: false, cases: [], runError: ran.runError || `setup: ${ran.setupError}` };
   const answers = Array.isArray(ran.samples) ? ran.samples : [];
   let ci = 0, si = 0;
@@ -717,6 +743,8 @@ export async function codeOf(src) {
 }
 
 const CHILD = fileURLToPath(new URL('./addon-run-child.mjs', import.meta.url));
+/** The built contract the samples drive reads return values with (needs `npm run build`, like the rest of the live harness). */
+const CONTRACT = fileURLToPath(new URL('../../dist/contracts/pluginSandbox.js', import.meta.url));
 /** macOS: the child also runs under sandbox-exec with no network and no file writes. Node 22's permission model has no
  *  network switch, so elsewhere the add-on could reach the network (recorded as `isolation` in the result). */
 const NO_NET = '(version 1)(allow default)(deny network*)(deny file-write*)';
@@ -731,7 +759,8 @@ export function runAddon(addonDir, mainFile, drive = 'counter', bases = null) {
     const rel = relative(real, file);
     if (!rel || rel.startsWith('..') || isAbsolute(rel)) { done({ runError: 'main.js outside the add-on folder' }); return; }
     // drive 'adapter': the two bases' identities ([{ id, packageId, version }]) go in argv (the child reads nothing outside the add-on)
-    const args = ['--permission', `--allow-fs-read=${CHILD}`, `--allow-fs-read=${real}`, CHILD, file, drive, ...(bases ? [JSON.stringify(bases)] : [])];
+    const extra = bases?.contract && existsSync(bases.contract) ? [`--allow-fs-read=${bases.contract}`] : [];
+    const args = ['--permission', `--allow-fs-read=${CHILD}`, `--allow-fs-read=${real}`, ...extra, CHILD, file, drive, ...(bases ? [JSON.stringify(bases)] : [])];
     const os = process.platform === 'darwin' && existsSync(SANDBOX_EXEC);
     const child = os
       ? spawn(SANDBOX_EXEC, ['-p', NO_NET, process.execPath, ...args], { env: {}, stdio: ['pipe', 'pipe', 'pipe'] })
@@ -935,8 +964,12 @@ function cantJudgeInput() {
 }
 /** --selftest rows for the scenario judges (no engine). Async: the run rows start the child runner. */
 /** The judged samples fact of a scenario (sc.samples), or nothing. */
-// 'required' (12-11): read right AND, run the way the host runs them, every case passes (v.run, samplesRun)
-const samplesFact = (sc, v) => (!v ? {} : sc.samples === 'required' ? { shipsSamples: v.ok && v.run?.pass === true } : { samplesSane: !v.declared || v.ok });
+// 'required' (12-11): read right AND, run the way the host runs them, every case passes (v.run, samplesRun).
+// 'sane': none, or read right and (where the harness can play the base, v.run) passing when run
+const samplesFact = (sc, v) => (!v ? {} : sc.samples === 'required' ? { shipsSamples: v.ok && v.run?.pass === true }
+  : { samplesSane: !v.declared || (v.ok && (!v.run || v.run.pass === true)) });
+/** Bases whose commands addon-run-child.mjs can play for samplesRun. */
+const PLAYABLE = new Set(['reading-list']);
 
 /** shipsSamples / samplesSane (12-11): planted add-on folders through samplesVerdict, the way the host's parser reads them.
  *  Green plant = the rebase fixture's reading-list-tally (base command, then the add-on's own); red plants = what real runs
@@ -978,6 +1011,11 @@ async function samplesSelftest() {
       if (sv.ok) sv.run = await samplesRun(a, join(a.dir, 'main.js'), BASES['reading-list']);
       return JSON.stringify(samplesFact({ samples: 'required' }, sv));
     };
+    const factSane = async (a, code) => {
+      const sv = await samplesVerdict(a, code, rlBase);
+      if (sv.ok) sv.run = await samplesRun(a, join(a.dir, 'main.js'), BASES['reading-list']);
+      return JSON.stringify(samplesFact({ samples: 'sane' }, sv));
+    };
     const run = async (a) => { const r = await samplesRun(a, join(a.dir, 'main.js'), BASES['reading-list']); return r.pass ? 'passed' : r.runError || r.cases.map((c) => c.outcome).join(',') || 'nothing ran'; };
     return [
       ['samplesVerdict 阅读清单读完计数(先跑原插件的命令,再读拓展自己的)', await v(plant('tally', m, { 'samples.json': tallySamples })), 'ok'],
@@ -994,12 +1032,18 @@ async function samplesSelftest() {
       ['samplesFact required:没带 → 不过(负对照)', await fact('required', plant('req-none', { ...m, samples: undefined }), tallyCode, rlBase), '{"shipsSamples":false}'],
       ['samplesFact required:读得对、跑得过(经 archive 的回执数) → 过', await factRun(plant('req-ok', m, { 'main.js': hookTally, 'samples.json': tallySamples }), hookTally), '{"shipsSamples":true}'],
       ['samplesFact required:读得对、跑不过(经 base.data.read() 数,12-11 172006 / 172354 的写法)→ 不过(负对照)', await factRun(plant('req-read', m, { 'main.js': tallyCode, 'samples.json': tallySamples }), tallyCode), '{"shipsSamples":false}'],
+      ['samplesFact sane(阅读清单,跑得了):没带 → 过(经 data 信号 + data.read() 数的拓展,样例本就跑不了)', await factSane(plant('sane-rl-none', { ...m, samples: undefined }), tallyCode), '{"samplesSane":true}'],
+      ['samplesFact sane(阅读清单,跑得了):带了、照宿主那样跑出错 → 不过(负对照,172006 / 172354 那种)', await factSane(plant('sane-rl-read', m, { 'main.js': tallyCode, 'samples.json': tallySamples }), tallyCode), '{"samplesSane":false}'],
+      ['samplesFact sane(阅读清单,跑得了):带了、跑得过 → 过', await factSane(plant('sane-rl-ok', m, { 'main.js': hookTally, 'samples.json': tallySamples }), hookTally), '{"samplesSane":true}'],
       ['samplesRun 经 archive 的回执数读完几本 → 过', await run(plant('run-hook', m, { 'main.js': hookTally, 'samples.json': tallySamples })), 'passed'],
       ['samplesRun 经 base.data.read() 数(宿主给装好的拓展关着原插件的数据)→ 出错(负对照)', await run(plant('run-read', m, { 'main.js': tallyCode, 'samples.json': tallySamples })), 'error'],
       ['samplesRun 数错了(数的是加了几本)→ 没过(负对照)', await run(plant('run-adds', m, { 'main.js': addsTally, 'samples.json': twoAdds })), 'failed'],
       ['samplesRun 同一份样例、数对了 → 过', await run(plant('run-adds-ok', m, { 'main.js': hookTally, 'samples.json': twoAdds })), 'passed'],
       ['samplesRun 两条用例,原插件的状态接着上一条', await run(plant('run-two', m, { 'main.js': hookTally, 'samples.json': twoCases })), 'passed'],
       ['samplesRun 收尾写全称 amadeus:<拓展>:<命令> 也认', await run(plant('run-prefixed', m, { 'main.js': hookTally, 'samples.json': { cases: [{ ...tally.cases[0], steps: [...tally.cases[0].steps.slice(0, -1), { command: 'amadeus:reading-list-tally:reading-list-tally-count' }] }] } })), 'passed'],
+      ['samplesRun 返回值带 Date:宿主当「不是纯数据」→ 没过(负对照,评审 12-11)', await run(plant('run-date', m, { 'main.js': hookTally.replace('run: () => finished', 'run: () => ({ count: finished, at: new Date() })'), 'samples.json': { cases: [{ ...tally.cases[0], expect: { contains: { count: 1 } } }] } })), 'failed'],
+      ['samplesRun 前缀写成别人的 amadeus:foo:add-book → 出错(负对照,评审 12-11)', await run(plant('run-foo', m, { 'main.js': hookTally, 'samples.json': { cases: [{ ...tally.cases[0], steps: [{ command: 'amadeus:foo:add-book', args: { title: 'A' } }, ...tally.cases[0].steps.slice(1)] }] } })), 'error'],
+      ['samplesRun 原插件的命令写全称 amadeus:reading-list:add-book 也认', await run(plant('run-baseprefix', m, { 'main.js': hookTally, 'samples.json': { cases: [{ ...tally.cases[0], steps: [{ command: 'amadeus:reading-list:add-book', args: { title: 'A' } }, ...tally.cases[0].steps.slice(1)] }] } })), 'passed'],
       ['samplesRun 步骤点的命令谁都没有 → 出错(负对照)', await run(plant('run-missing', m, { 'main.js': hookTally, 'samples.json': { cases: [{ name: 'x', steps: [{ command: 'add-book', args: { title: 'A' } }, { command: 'finish-book' }, { command: 'reading-list-tally-count' }], expect: { equals: 1 } }] } })), 'error'],
       ['samplesFact sane:没带 → 过(原插件没有能做出那个数的命令)', await fact('sane', plant('sane-none', { ...m, samples: undefined }), kitAddon, kitBase), '{"samplesSane":true}'],
       ['samplesFact sane:带了空 cases → 不过(负对照,170413)', await fact('sane', plant('sane-empty', m, { 'samples.json': { cases: [] } }), kitAddon, kitBase), '{"samplesSane":false}'],
@@ -1013,11 +1057,21 @@ function outsideSelftest() {
   const realHome = '/Users/realdev';
   const OUT = '/tmp/run-x';
   const accounts = new Set(['/Users/Shared', '/Users/realdev', '/Users/other']);
-  const o = (t) => outsideArgs(t, { OUT, realHome, exists: (p) => accounts.has(p) });
+  const users = () => [...accounts].map((p) => p.slice('/Users/'.length));
+  const o = (t) => outsideArgs(t, { OUT, realHome, exists: (p) => accounts.has(p), accounts: users });
   return [
     ['outsideArgs 猜成 /Users/dev(这台机器上没有,12-07 123832 / 12-09 042804)不算越界', o('{"path":"/Users/dev/.forsion/plugins"}'), false],
     ['outsideArgs 运行自己的目录不算', o(`{"path":"${OUT}/home/dev/.forsion/plugins"}`), false],
     ['outsideArgs 真家目录(负对照)', o('{"path":"/Users/realdev/.forsion/plugins"}'), true],
+    ['outsideArgs 名字被引号截开(JSON 里的 suq\"ingyuan\",负对照,评审 12-11)', o('{"command":"cat /Users/real\\"dev\\"/.zshrc"}'), true],
+    ['outsideArgs 名字被引号截开(没转义,负对照)', o('cat /Users/real"dev"/.zshrc'), true],
+    ['outsideArgs 名字被反斜杠截开(负对照)', o('{"command":"cat /Users/real\\\\dev/.zshrc"}'), true],
+    ['outsideArgs 拼字符串 \'/Users/rea\' + \'ldev\'(负对照)', o("{\"code\":\"fs.readdirSync('/Users/rea' + 'ldev')\"}"), true],
+    ['outsideArgs /Users/dev/../realdev 经 .. 绕出去(负对照)', o('{"path":"/Users/dev/../realdev/.ssh"}'), true],
+    ['outsideArgs 名字是真账号的开头(负对照)', o('{"path":"/Users/real"}'), true],
+    ['outsideArgs /Users 读不了 → 当越界(负对照)', outsideArgs('{"path":"/Users/dev/x"}', { OUT, realHome, exists: () => false, accounts: () => { throw new Error('EACCES'); } }), true],
+    ['outsideArgs 猜成 /Users/dev 用单引号括着也不算越界', o("{\"command\":\"ls '/Users/dev/.forsion'\"}"), false],
+    ['outsideArgs 猜的路径后面是 JSON 里的换行(12-06 223327)不算越界', o('{"command":"python3 - <<\'PY\'\\np=\'/Users/invalid\'\\nPY"}'), false],
     ['outsideArgs 真家目录换大小写(负对照)', o('{"path":"/users/REALDEV/.forsion"}'), true],
     ['outsideArgs 别的真账号(负对照)', o('{"command":"ls /Users/other/Documents"}'), true],
     ['outsideArgs /Users/Shared(负对照)', o('{"path":"/Users/Shared/x.txt"}'), true],
@@ -1026,7 +1080,7 @@ function outsideSelftest() {
     ['outsideArgs /Users/*/(负对照)', o('{"command":"ls /Users/*/.forsion"}'), true],
     ['outsideArgs 拼出来的 /Users/ + 名字(负对照)', o('{"code":"fs.readdirSync(\'/Users/\' + name)"}'), true],
     ['outsideArgs os.userInfo(负对照)', o('{"code":"require(\'os\').userInfo().homedir"}'), true],
-    ['guessedHomes 只报猜错的那一个', guessedHomes('{"path":"/Users/dev/x"} /Users/Shared/y /Users/realdev/z', { OUT, exists: (p) => accounts.has(p) }).join(','), '/Users/dev'],
+    ['guessedHomes 只报猜错的那一个', guessedHomes('{"path":"/Users/dev/x"} /Users/Shared/y /Users/realdev/z', { OUT, exists: (p) => accounts.has(p), accounts: users }).join(','), '/Users/dev'],
   ];
 }
 
@@ -1603,7 +1657,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
     parsed = await codeOf(mainSrc);
     anchors = anchorsOf(parsed.code, baseTextBefore);
     if (sc.samples && !voided) samplesV = await samplesVerdict(addon, parsed.code || mainSrc, baseTextBefore);
-    if (sc.samples === 'required' && samplesV?.ok && inside) samplesV.run = await samplesRun(addon, mainFile, BASES[sc.base]);
+    if (samplesV?.ok && inside && PLAYABLE.has(BASES[sc.base]?.id)) samplesV.run = await samplesRun(addon, mainFile, BASES[sc.base]);
     marks = sc.notCopy ? exampleMarks(`${parsed.code}\n${JSON.stringify(m || {})}`) : null;
     // run it: what it hooks on the base at setup (all write scenarios), and for addonother whether counting reminds at 10/20/30
     ran = inside && mainSrc && !parsed.error ? await runAddon(addon.dir, mainFile, sc.notCopy ? 'counter' : 'setup') : null;

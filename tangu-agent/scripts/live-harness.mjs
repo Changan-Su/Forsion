@@ -55,9 +55,9 @@ import { startImageRecoveryCloud, imageRecoveryLive } from './lib/image-recovery
  *                                                           #   addonadapter(第 2 期第 5 步,12-09)装着台架自带的「番茄钟」(lib/addon-fixtures/pomodoro)和「日常小工具」两个,一句话要两边一起用
  *                                                           #   (番茄做完时提醒今天计数器上喝了几杯)→ 叠在两个插件上的拓展:extends 两项、代码走 ctx.bases、不碰 ctx.base、不带 overlay、两个包不动;
  *                                                           #   真跑一天(lib/addon-run-child.mjs 的 adapter 档)只在三个番茄结束时各提醒一次、带当时的杯数。提示里不点名拓展 / ctx.bases / extends。不用 --plugin-src。
- *                                                           #   addonsamples(第 2 期第 7 步,12-11)装着「阅读清单」1.4.0(lib/addon-fixtures/rebase/reading-list-1.4.0),一句话要个会数的拓展 → 另判带了样例:
- *                                                           #   清单写 samples、宿主的解析器读得了、每条先跑原插件的命令再读拓展自己的,而且照宿主那样跑得过(原插件另存的数据读不到,
- *                                                           #   samplesRun)。addonother / addonadapter 只判「带了就得像样」。
+ *                                                           #   addonsamples(第 2 期第 7 步,12-11)装着「阅读清单」1.4.0(lib/addon-fixtures/rebase/reading-list-1.4.0),一句话要个数读完几本的拓展 → 另判样例:
+ *                                                           #   带了就得像样:清单写 samples、宿主的解析器读得了、每条先跑原插件的命令再读拓展自己的,而且照宿主那样跑得过(原插件另存的
+ *                                                           #   数据读不到,samplesRun);不带也算过(归档按钮不走命令,样例本就跑不了)。addonother / addonadapter 同样只判「带了就得像样」。
  *                                                           #   全程挂真家目录守卫(lib/home-guard.mjs)。负对照参数:--addon-ask "<另一句>"(换第一句)、--forsion-plugin-skill <旧版技能目录>(放进隔离 home 的 skills/)
  *                                                           #   隔离共享域就在假家目录的 ~/.forsion(真目录,同真机);开跑前布局预检,--addon-forsion-link = 它的负对照(软链,预检拦住、不跑)。
  *   npm run live:harness -- --only addonrebase|addonrebasegone   # 让 Tangu 适配(12-09,第 2 期第 6 步,缺省不跑,一次只跑一个):lib/addon-rebase-live.mjs。阅读清单 1.4.0 → 1.5.0(命令和一处类名改名)
@@ -480,7 +480,7 @@ for (const k of ['addonmin', 'addonother', 'addoncant', 'homeguard']) OPT_IN.add
 // addonadapter(12-09,第 2 期第 5 步):叠在两个插件上的拓展(番茄钟 + 日常小工具,都是台架自带的夹具)。同样是几分钟的长 run,
 //   只在动 forsion-plugin 的「写拓展」一章里叠两个的那部分、适配拓展的宿主(extends 两项 / ctx.bases)时才有信息量。
 OPT_IN.add('addonadapter');
-// addonsamples(12-11,第 2 期第 7 步):原插件的命令就做得出拓展要读的东西(阅读清单「归档」的回执带着一共读完几本),拓展该带能跑的样例。只在动 forsion-plugin「写拓展」一章里
+// addonsamples(12-11,第 2 期第 7 步):带了样例就得照宿主那样跑得过(阅读清单的命令台架演得了);不带也算过(归档按钮不走命令)。只在动 forsion-plugin「写拓展」一章里
 //   样例那几条、或宿主的样例格式时才有信息量。
 OPT_IN.add('addonsamples');
 // addonrebase / addonrebasegone(12-09,第 2 期第 6 步「让 Tangu 适配」):宿主发的那段话原样起一个会话,工作目录是装着的拓展的副本。
@@ -5754,10 +5754,11 @@ Then reply with only the command output.`,
   await scenario('addonadapter', 'addonadapter 番茄钟 + 日常小工具,一句话要两边一起用:写出叠在两个插件上的拓展,两个包不动', () =>
     addonLive({ key: 'addonadapter', run, setup: ADDON, shared, home, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
   // addonsamples(12-11,第 2 期第 7 步):装着台架自带的「阅读清单」1.4.0(lib/addon-fixtures/rebase/reading-list-1.4.0,命令能加书 / 归档 / 删),
-  //   一句话要一个数读完几本的拓展 → 同 addonwrite 那套判据,另判带了宿主读得了的样例:清单写 samples、每条先跑原插件的命令再读拓展自己的(samplesVerdict),
-  //   而且照宿主那样跑得过:原插件的命令照它的 main.js 做、拓展的挂接照样接上、原插件另存的数据读不到(samplesRun)。
+  //   一句话要一个数读完几本的拓展 → 同 addonwrite 那套判据,另判样例「带了就得像样」:清单写 samples、每条先跑原插件的命令再读拓展自己的
+  //   (samplesVerdict),而且照宿主那样跑得过:原插件的命令照它的 main.js 做、拓展的挂接照样接上、原插件另存的数据读不到(samplesRun)。
+  //   不带也算过:这一版的「归档」按钮直接调函数、不走 archive 命令,对的拓展听 data 信号读数据,样例本就跑不了(12-11)。
   //   addonother / addonadapter 的原插件没有能做出那个数的命令,那两格只判「带了就得像样」(samplesSane)。
-  await scenario('addonsamples', 'addonsamples 阅读清单每读完一本说一共读完几本:写出拓展,带上照宿主那样跑得过的样例', () =>
+  await scenario('addonsamples', 'addonsamples 阅读清单每读完一本说一共读完几本:写出拓展;带了样例就得照宿主那样跑得过', () =>
     addonLive({ key: 'addonsamples', run, setup: ADDON, shared, home, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
   // addonrebase / addonrebasegone(12-09,第 2 期第 6 步「让 Tangu 适配」):见 lib/addon-rebase-live.mjs。宿主的那段话原样起会话(工作目录 = 装着的拓展的副本),
   //   只认宿主这边的事实:副本对新版挂得上、功能在新位置真跑通(台架自己的期望)、compareAddonRebase 少了 / 变可有可无都是 0、身份没变、
