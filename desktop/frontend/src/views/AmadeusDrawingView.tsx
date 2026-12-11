@@ -34,9 +34,12 @@ export function AmadeusDrawingView({ leaf, extendView }: ViewProps) {
   const { t } = useI18n()
   // Desk 磁贴(走查续七 7.7 A):只读预览,只画图;要改就「在白板中打开」或双击,进主区那块白板。
   const preview = leaf.params.preview === true
-  // Host-drawn shell (plan B + D): not in a Desk preview, not in the phone shell (PR ③). A canvas that cannot draw it never
-  // sends a handle (old Xuan, read-only), and then the head row stays away and the canvas keeps its own menu.
-  const shellHost = !preview && !inSingleColumnShell()
+  // Host-drawn shell (plan B + D): only in the main area of a view that can extend into the right panel — the Library tab and the
+  // right-panel properties follow the main area's front whiteboard. In a side panel, a Desk preview / card, Mini (no extendView) or the
+  // phone shell (PR ③) the canvas keeps its own in-canvas shell (menu and library buttons). leaf.loc comes from the panel params, which
+  // a move between the main area and a side panel rewrites: the canvas then drops / re-registers its handle and the head row follows.
+  // A canvas that cannot draw the shell never sends a handle (old Xuan, read-only), and then the head row stays away too.
+  const shellHost = !preview && !inSingleColumnShell() && !!extendView && leaf.loc === 'main'
   const [shell, setShell] = useState<BoardShell | null>(null)
   const registerShell = useCallback((next: BoardShell) => {
     setShell(next)
@@ -68,6 +71,11 @@ export function AmadeusDrawingView({ leaf, extendView }: ViewProps) {
       })
     } catch (error) { console.warn('[drawview] properties panel did not open', error) }
   }, [extendView])
+  // Left the main area with the properties open: the canvas takes its panel back, and the extension would stay behind empty
+  // (in a side panel it covers the whiteboard). Close it — reason 'close', not remembered as the person dismissing it.
+  useEffect(() => {
+    if (!shellHost && propsEl) extendView?.close()
+  }, [shellHost, propsEl, extendView])
   // navigateLeaf 会把标题重置为 displayName,挂载/参数变化后设回文件名(AmadeusDbView 同款)。
   useEffect(() => {
     if (drawingPath) leaf.setTitle(drawBase(drawingPath))
@@ -85,9 +93,9 @@ export function AmadeusDrawingView({ leaf, extendView }: ViewProps) {
         e.preventDefault()
       } : undefined}>
       <ExcalidrawEmbed target={drawingPath} pagePath={drawingPath} preview={preview}
-        // Properties go to the right panel only from the main area: in a side panel the extension would cover the whiteboard itself
-        // (inline extension), so there the canvas keeps its own left-side panel.
-        registerShell={shellHost ? registerShell : undefined} onRequestProps={shellHost && extendView && leaf.loc === 'main' ? onRequestProps : undefined} />
+        // Both only from the main area (shellHost): in a side panel the extension would cover the whiteboard itself (inline
+        // extension) and the Library tab follows the main area, so there the canvas keeps its own menu, library and left-side panel.
+        registerShell={shellHost ? registerShell : undefined} onRequestProps={shellHost ? onRequestProps : undefined} />
       {shellHost && shell && <BoardHead leafId={leaf.id} path={drawingPath} shell={shell} t={t} />}
       {preview && <>
         {/* 盖一层:磁贴里不选、不拖、滚轮不平移画布(滚的是外面的对话) */}
