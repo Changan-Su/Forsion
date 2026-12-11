@@ -184,3 +184,8 @@
 .ssync-del-row { display: flex; gap: 8px; min-width: 0; font-size: var(--ui-font-caption); }
 .ssync-del-row > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ssync-del-side { flex: none; color: var(--text-faint); }
+
+/* 「我的资料」行(卡三 §9):在等(旧同步还管着、迁移中、读不出…)时开关开着但不能点,要看得出灰。
+ * 全局 .settings-switch:disabled 只换光标,不压暗就和旁边能点的智库开关一模一样。只管在等:保存中的短暂禁用不闪。
+ * 透明度同设置行的 .is-disabled。 */
+.ssync-human[data-ssync-human='waiting'] .settings-switch:disabled { opacity: .48; }

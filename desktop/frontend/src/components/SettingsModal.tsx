@@ -33,6 +33,7 @@ import {
   getLocalWebSearch, type LocalWebSearchRedacted,
 } from '../services/backendService'
 import { ChannelsTab } from './ChannelsTab'
+import { unreadableSlots, unreadableText } from '../sync/legacyUnreadable'
 import { DecisionGateField, disableDecisionGate } from './DecisionGateField'
 import { buildSessionLogPayload, sessionLogFilename } from '../services/sessionLog'
 import type {
@@ -1016,12 +1017,16 @@ export const SettingsModal: React.FC<{
       const r = await backendSyncNow(homeTarget())
       if (request !== syncRequest.current) return
       if (r.ok) {
-        setSyncMsg(t('settings.forsion.syncOk', { memory: r.memory, logs: r.logs.length }) + (r.agents ? ` · ${r.agents} agent ↑${r.pushed ?? 0} ↓${r.pulled ?? 0}` : ''))
+        // 引擎 #1105:读不懂同步记录的槽这一轮整个跳过、ok 照旧是 true —— 不能只报「已同步」
+        const skipped = unreadableText(unreadableSlots(r), t)
+        setSyncMsg(t('settings.forsion.syncOk', { memory: r.memory, logs: r.logs.length }) + (r.agents ? ` · ${r.agents} agent ↑${r.pushed ?? 0} ↓${r.pulled ?? 0}` : '') + (skipped ? `\n${skipped}` : ''))
         if (window.tangu?.setConfig) void window.tangu.setConfig({ forsionLastSyncedAt: Date.now(), forsionSyncAccountId: accountId }).then((value) => {
           if (request === syncRequest.current) setStored(value)
         })
       } else {
-        setSyncMsg(t('settings.forsion.syncFail', { e: r.error || '?' }))
+        // 失败的那一轮也可能另有跳过的槽:一起说(Codex 评审)
+        const skipped = unreadableText(unreadableSlots(r), t)
+        setSyncMsg(t('settings.forsion.syncFail', { e: r.error || '?' }) + (skipped ? `\n${skipped}` : ''))
       }
       refreshSyncStatus()
     } catch (e: any) {
@@ -2448,7 +2453,12 @@ export const SettingsModal: React.FC<{
                               </button>
                             )}
                           />
-                          {syncMsg && <div className="settings-row-notes"><div className="hint">{syncMsg}</div></div>}
+                          {syncMsg ? (
+                            <div className="settings-row-notes">{syncMsg.split('\n').map((line, i) => <div key={i} className={i ? 'hint is-warning' : 'hint'} data-sync-unreadable={i ? '' : undefined}>{line}</div>)}</div>
+                          ) : unreadableSlots(syncSt?.lastResult).length > 0 && (
+                            /* 上一轮(可能是后台自动那一轮)有跳过的槽:照实说,别让「上次同步」读起来像全都同步了 */
+                            <div className="settings-row-notes"><div className="hint is-warning" data-sync-unreadable="">{unreadableText(unreadableSlots(syncSt?.lastResult), t)}</div></div>
+                          )}
                         </div>
                       </SettingsPanel>
                     )}
