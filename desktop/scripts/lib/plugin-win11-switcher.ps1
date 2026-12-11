@@ -25,19 +25,31 @@ public static class PluginWin11Switcher {
 }
 '@
 
+function Save-Screen([string]$File) {
+  $bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
+  $bitmap = [Drawing.Bitmap]::new($bounds.Width, $bounds.Height)
+  try {
+    $graphics = [Drawing.Graphics]::FromImage($bitmap)
+    try { $graphics.CopyFromScreen($bounds.Location, [Drawing.Point]::Empty, $bounds.Size) }
+    finally { $graphics.Dispose() }
+    $bitmap.Save($File, [Drawing.Imaging.ImageFormat]::Png)
+  } finally { $bitmap.Dispose() }
+}
+
 $owner = [IntPtr]$Window
 $actualPid = 0
 if ([PluginWin11Switcher]::GetWindowThreadProcessId($owner, [ref]$actualPid) -eq 0 -or
     $actualPid -ne $OwnerPid) { throw 'Unexpected window owner for the positive control.' }
 [void][PluginWin11Switcher]::SetThreadDpiAwarenessContext([IntPtr](-4))
 if ([PluginWin11Switcher]::GetForegroundWindow() -ne $owner) {
+  Save-Screen ([IO.Path]::ChangeExtension($Shot,'.before.png'))
   $point = New-Object PluginWin11Switcher+Point
   $point.x = 150
   $point.y = 110
   if (![PluginWin11Switcher]::ClientToScreen($owner,[ref]$point) -or
       ![PluginWin11Switcher]::SetCursorPos($point.x,$point.y) -or
       [PluginWin11Switcher]::GetAncestor([PluginWin11Switcher]::WindowFromPoint($point),2) -ne $owner) {
-    throw 'The disposable positive control is covered.'
+    throw ('The control {0} is covered at {1},{2}; observed top-level window {3}' -f $Window,$point.x,$point.y,[PluginWin11Switcher]::GetAncestor([PluginWin11Switcher]::WindowFromPoint($point),2).ToInt64())
   }
   [PluginWin11Switcher]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
   [PluginWin11Switcher]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
@@ -64,14 +76,7 @@ try {
   [PluginWin11Switcher]::keybd_event(0x09, 0x0F, 0, [UIntPtr]::Zero)
   [PluginWin11Switcher]::keybd_event(0x09, 0x0F, 2, [UIntPtr]::Zero)
   Start-Sleep -Milliseconds 650
-  $bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
-  $bitmap = [Drawing.Bitmap]::new($bounds.Width, $bounds.Height)
-  try {
-    $graphics = [Drawing.Graphics]::FromImage($bitmap)
-    try { $graphics.CopyFromScreen($bounds.Location, [Drawing.Point]::Empty, $bounds.Size) }
-    finally { $graphics.Dispose() }
-    $bitmap.Save($Shot, [Drawing.Imaging.ImageFormat]::Png)
-  } finally { $bitmap.Dispose() }
+  Save-Screen $Shot
   foreach ($class in 'XamlExplorerHostIslandWindow', 'MultitaskingViewFrame') {
     $candidate = [PluginWin11Switcher]::FindWindowW($class, 'Task Switching')
     if ($candidate -ne [IntPtr]::Zero -and [PluginWin11Switcher]::IsWindowVisible($candidate)) {

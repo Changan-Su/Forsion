@@ -36,21 +36,28 @@ async function verifyWin11Switcher(app, petId) {
   const run = promisify(execFile)
   const out = path.join(ROOT, 'outputs/desktop-window-native')
   fs.mkdirSync(out, { recursive: true })
-  const scene = await app.evaluate(async ({ BrowserWindow }, id) => {
+  const scene = await app.evaluate(async ({ BrowserWindow, screen }, id) => {
     const pet = BrowserWindow.fromId(id)
     const title = pet.getTitle()
     pet.setTitle('Forsion QA pet should be absent')
+    const main = BrowserWindow.getAllWindows().find(window => window.id !== id && !window.getParentWindow())
+    const mainWasVisible = main?.isVisible()
+    main?.hide()
+    const area = screen.getPrimaryDisplay().workArea
     const colors = ['#6637a1', '#124c8b']
-    const controls = colors.map((_color, index) => new BrowserWindow({ width: 360, height: 240, x: 280 + index * 120, y: 110, show: false }))
+    const controls = colors.map((_color, index) => new BrowserWindow({
+      width: 280, height: 220, x: area.x + 32 + index * 300, y: area.y + 24, show: false,
+    }))
     await Promise.all(controls.map((control, index) => {
       const caption = 'Forsion QA Control ' + (index + 1)
       return control.loadURL('data:text/html,' + encodeURIComponent(
         '<title>' + caption + '</title><body style="color:white;background:' + colors[index] + '"><h1>' + caption + '</h1></body>'))
     }))
     controls.forEach(control => control.show())
+    controls[1].moveTop()
     controls[1].focus()
     return { controls: controls.map(control => control.id), primary: controls[1].getNativeWindowHandle().readBigUInt64LE().toString(),
-      title, pid: process.pid, petVisible: pet.isVisible(), petTitle: pet.getTitle() }
+      title, pid: process.pid, petVisible: pet.isVisible(), petTitle: pet.getTitle(), mainId: main?.id, mainWasVisible }
   }, petId)
   try {
     const invoke = (script, args) => run('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-File', path.join(__dirname, 'lib', script), ...args],
@@ -66,6 +73,7 @@ async function verifyWin11Switcher(app, petId) {
     await app.evaluate(({ BrowserWindow }, { id, scene }) => {
       BrowserWindow.fromId(id)?.setTitle(scene.title)
       scene.controls.forEach(control => BrowserWindow.fromId(control)?.destroy())
+      if (scene.mainWasVisible) BrowserWindow.fromId(scene.mainId)?.showInactive()
     }, { id: petId, scene })
   }
 }
