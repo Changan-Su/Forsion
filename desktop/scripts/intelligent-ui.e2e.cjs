@@ -237,6 +237,26 @@ async function main() {
     }
     stub.state.messages = records
     await win.reload(); await openSession(win)
+    // Just opened, following the bottom, the historical Sketch (last record) in view: a reader wheels up with the pointer
+    // over its iframe. The wheel fires inside the frame, so the chat used to keep following and snapped back to the
+    // bottom on the next growth (12-11). The card runtime forwards the gesture; growth below must now leave the reader be.
+    if (!evidence) {
+      const frame = win.locator('iframe.sketch-frame').first()
+      await frame.waitFor()
+      await win.waitForTimeout(500)
+      const box = await frame.boundingBox()
+      const gap = () => win.evaluate(() => { const el = document.querySelector('.t2-stream'); return Math.round(el.scrollHeight - el.scrollTop - el.clientHeight) })
+      const hit = await win.evaluate(([x, y]) => document.elementFromPoint(x, y)?.tagName, [box.x + box.width / 2, box.y + box.height / 2])
+      assert.ok(hit === 'IFRAME' && await gap() < 40, `setup: following the bottom with the pointer over the Sketch (hit=${hit})`)
+      await win.mouse.move(box.x + box.width / 2, box.y + box.height / 2); await win.mouse.wheel(0, -600); await win.waitForTimeout(400)
+      const up = await gap()
+      await win.evaluate(() => { const d = document.createElement('div'); d.id = 'grow-probe'; d.style.height = '400px'; document.querySelector('.t2-stream-inner').appendChild(d) })
+      await win.waitForTimeout(400)
+      const after = await gap()
+      await win.evaluate(() => document.getElementById('grow-probe')?.remove())
+      console.log(`  Sketch wheel: gap after wheel=${up}, after growth=${after}`)
+      check('wheeling up over a Sketch card releases bottom-following', up > 300 && after > up)
+    }
     const media = win.locator('.intelligent-ui[data-document-id="images"]')
     // Reach the card the way a reader does: reveal() starts with a real upward wheel, which releases bottom-following.
     // A bare scrollIntoView does not, so the chat follows the content as it grows and pulls the card back out of view,

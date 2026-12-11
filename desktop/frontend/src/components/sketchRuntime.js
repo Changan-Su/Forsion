@@ -258,6 +258,21 @@
     if (tabs[next]) selectTab(tabs[next])
   })
 
+  // Wheel over the card, forwarded to the host (12-11). A wheel event inside this frame never reaches the chat outside:
+  // scroll chaining still moves the chat, but the chat cannot tell a reader scrolled, keeps following the bottom and is
+  // pulled back down as soon as content grows. Only the direction goes out, at most once a frame; the host re-dispatches
+  // it as a bubbling wheel on the iframe element. Pinch zoom (ctrl + wheel) is not reading.
+  let wheelDir = 0, wheelFrame = 0
+  window.addEventListener('wheel', (event) => {
+    if (!event.deltaY || event.ctrlKey) return
+    const dir = event.deltaY < 0 ? -1 : 1
+    if (wheelFrame && dir === wheelDir) return
+    wheelDir = dir
+    cancelAnimationFrame(wheelFrame)
+    wheelFrame = requestAnimationFrame(() => { wheelFrame = 0 })
+    send({ type: 'sketch-wheel', dir })
+  }, { passive: true, capture: true })
+
   function ready() {
     window.__fsLoadedAt = Date.now() // 台架用:整张卡只加载一次(草稿 → 终稿不重载)
     if (window.ResizeObserver) new ResizeObserver(measure).observe(document.body)
