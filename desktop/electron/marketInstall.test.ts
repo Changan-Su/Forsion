@@ -1,13 +1,14 @@
 /**
  * Market 安装解压单测:重点是**安全边界**(路径穿越拒绝)+ GitHub source zip 的剥顶层。
  */
+import { createHash } from 'crypto'
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { mkdtempSync, readFileSync, existsSync, mkdirSync, writeFileSync, statSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import JSZip from 'jszip'
 import { planZipFiles, planZipEntries, ZipPlanError } from '../shared/marketPackage'
-import { HEALTH_STORE_SLUG, installMarketZip, skillVersion, isSafeSlug, isJunkPath, computeStripPrefix, safeEntryPath, extractZipToDir, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, detectMarketType, marketItemDir, toArchiveUrl, downloadCandidates, downloadZip, DownloadFailed, type DownloadProgress } from './marketInstall'
+import { HEALTH_STORE_SLUG, installMarketZip, skillVersion, isSafeSlug, isJunkPath, computeStripPrefix, safeEntryPath, extractZipToDir, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, detectMarketType, marketItemDir, toArchiveUrl, downloadCandidates, downloadZip, DownloadFailed, matchesIntegrity, INTEGRITY_MISMATCH, packageIntegrityOf, type DownloadProgress } from './marketInstall'
 
 async function zipOf(names: string[]): Promise<Buffer> {
   const z = new JSZip()
@@ -380,6 +381,51 @@ describe('downloadZip(每个候选有超时,失败带逐个原因)', () => {
       { host: 'reset.test', reason: 'ECONNRESET' },
     ])
     expect(err.message).toBe('h404.test: HTTP 404 · hang.test: timeout · html.test: not a zip · stall.test: stalled · reset.test: ECONNRESET')
+  })
+
+  // 商店给锁版 GitHub 条目下发过审那份包的哈希:作者过审后在同一个 tag 下换了资产,下到的字节对不上 → 拒装
+  describe('integrity(商店过审那份包的哈希)', () => {
+    const sri = (b: Buffer, alg = 'sha256') => `${alg}-${createHash(alg).update(b).digest('base64')}`
+    const OTHER = Buffer.from('PK\x03\x04 swapped after review')
+    const serve = (b: Buffer) => (): Promise<Response> => Promise.resolve(new Response(body([b]), { status: 200 }))
+
+    it('matchesIntegrity:sha256 / sha512 都认、多值任一对上即可;不认识的算法或格式 → false', () => {
+      expect(matchesIntegrity(ZIP, sri(ZIP))).toBe(true)
+      expect(matchesIntegrity(ZIP, sri(ZIP, 'sha512'))).toBe(true)
+      expect(matchesIntegrity(ZIP, `${sri(OTHER)} ${sri(ZIP, 'sha384')}`)).toBe(true)
+      expect(matchesIntegrity(ZIP, sri(OTHER))).toBe(false)
+      expect(matchesIntegrity(ZIP, `md5-${createHash('md5').update(ZIP).digest('base64')}`)).toBe(false)
+      expect(matchesIntegrity(ZIP, 'garbage')).toBe(false)
+    })
+
+    it('对得上 → 照常返回;第一个候选(代理站)给的字节不对 → 换下一个', async () => {
+      expect((await downloadZip(['https://a.test/x'], serve(ZIP), () => {}, undefined, sri(ZIP))).equals(ZIP)).toBe(true)
+      const fetchFn = (u: string) => (u.includes('proxy') ? serve(OTHER)() : serve(ZIP)())
+      expect((await downloadZip(['https://proxy.test/x', 'https://github.test/x'], fetchFn, () => {}, undefined, sri(ZIP))).equals(ZIP)).toBe(true)
+    })
+
+    it('所有候选下到的都不是过审那份 → 抛 INTEGRITY_MISMATCH(拒装,不报成网络问题)', async () => {
+      const err = await downloadZip(['https://github.test/x', 'https://proxy.test/x'], serve(OTHER), () => {}, undefined, sri(ZIP)).catch((e) => e)
+      expect(err).not.toBeInstanceOf(DownloadFailed)
+      expect(err.message).toBe(INTEGRITY_MISMATCH)
+      // 一个超时、一个对不上:照样是拒装(对不上的那份说明源头字节变了)
+      const mixed = await downloadZip(['https://hang.test/x', 'https://github.test/x'], (u) => (u.includes('hang') ? hang() : serve(OTHER)()), () => {}, undefined, sri(ZIP)).catch((e) => e)
+      expect(mixed.message).toBe(INTEGRITY_MISMATCH)
+    })
+
+    it('packageIntegrityOf:github 直连和镜像(zip)回包带了就核;npm 交给 npmTarballToZip;没给 / 不是字符串 → 不核', () => {
+      expect(packageIntegrityOf({ source: 'github', integrity: 'sha256-AAAA' })).toBe('sha256-AAAA')
+      expect(packageIntegrityOf({ source: 'zip', integrity: 'sha256-AAAA' })).toBe('sha256-AAAA')
+      expect(packageIntegrityOf({ source: 'npm', integrity: 'sha512-AAAA' })).toBeNull()
+      expect(packageIntegrityOf({ source: 'github' })).toBeNull()
+      expect(packageIntegrityOf({ source: 'github', integrity: '' })).toBeNull()
+      expect(packageIntegrityOf({ source: 'github', integrity: 42 })).toBeNull()
+    })
+
+    it('没给哈希(老服务端 / 存量条目)→ 不核,和以前一样', async () => {
+      expect((await downloadZip(['https://a.test/x'], serve(OTHER))).equals(OTHER)).toBe(true)
+      expect((await downloadZip(['https://a.test/x'], serve(OTHER), () => {}, undefined, null)).equals(OTHER)).toBe(true)
+    })
   })
 })
 

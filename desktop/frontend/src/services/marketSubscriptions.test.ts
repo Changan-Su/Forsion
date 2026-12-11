@@ -124,6 +124,15 @@ describe('restore on this device', () => {
     expect(e.said).toEqual([])
   })
 
+  it('never installs a content add-on through the plugin install path (files for the original plugin, installed another way)', async () => {
+    const content = { ...sub('c1').item!, addon: { kind: 'content', parents: [{ id: 'p-tally', name: 'Tally', packageId: 'tally', minVersion: null }] } } as Subscription['item']
+    const e = env({ items: [sub('c1', { item: content }), sub('f1')] })
+    const out = await restoreSubscriptions(e)
+    expect(e.installs).toEqual(['f1'])
+    expect(out!.skipped).toEqual({ c1: 'content' })
+    expect(deviceRecord('acc-1').failed).toEqual({})
+  })
+
   it('leaves for later: original plugin missing / too old / a placeholder; an add-on that does not fit this app', async () => {
     const parent = (extra: object) => ({ addon: { kind: 'feature', parents: [{ id: 'p-tally', name: 'Tally', packageId: 'tally', minVersion: '1.0.0', ...extra }] } })
     const item = (id: string, extra: object) => ({ ...sub(id).item!, ...parent(extra) }) as Subscription['item']

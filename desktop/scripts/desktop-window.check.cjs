@@ -17,6 +17,8 @@
  *  npx electron-vite build && node ../../.claude/hooks/devlock.cjs run --vehicle=e2e -- npm run check:desktopwindow
  *  隔离的假引擎 / 笔记库 / 插件;不往别的应用发任何输入(鼠标事件是页面里合成的)。 */
 const fs = require('fs'), os = require('os'), path = require('path')
+const { execFile } = require('node:child_process')
+const { promisify } = require('node:util')
 const electron = require('./lib/launch-electron.cjs')
 const { startStubEngine } = require('./lib/stub-engine.cjs')
 const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
@@ -29,6 +31,97 @@ const mark = (s) => { step = s; console.log(`· ${s}`) }
 // 哪一步挂住就报哪一步,不让整轮无声地等到外面的超时
 let appPid = 0
 const watchdog = setTimeout(() => { console.error(`TIMEOUT at step: ${step}`); try { if (appPid) process.kill(appPid, 'SIGKILL') } catch {} process.exit(2) }, 240000)
+
+async function verifyWindowsNativeInput(app, win, petId) {
+  if (process.platform !== 'win32' || process.env.GITHUB_ACTIONS !== 'true' ||
+      process.env.RUNNER_ENVIRONMENT !== 'github-hosted' || process.env.GITHUB_WORKFLOW !== 'probe-windows-plugin-desktop' ||
+      process.env.GITHUB_JOB !== 'native-plugin') throw new Error('Native input requires the dedicated GitHub-hosted Windows runner')
+  const run = promisify(execFile)
+  const native = async (action, args = []) => (await run('powershell.exe', [
+    '-NoProfile', '-NonInteractive', '-STA', '-File', path.join(__dirname, 'lib/mini-native-input.ps1'), '-Action', action, ...args,
+  ], { windowsHide: true, timeout: 20000 })).stdout.trim()
+  const scene = await app.evaluate(async ({ BrowserWindow }, id) => {
+    const pet = BrowserWindow.fromId(id)
+    const main = BrowserWindow.getAllWindows().find(w => !w.webContents.getURL().includes('window=') && w.webContents.getURL() !== 'about:blank')
+    const wasVisible = main.isVisible()
+    main.hide()
+    const start = pet.getContentBounds()
+    const backdrop = new BrowserWindow({ x: start.x - 80, y: start.y - 100, width: 440, height: 350, show: false })
+    await backdrop.loadURL('data:text/html,<title>Native backdrop</title><body style="background:%2370ada9; margin:0">Click-through target</body>')
+    await backdrop.webContents.executeJavaScript(`window.nativeClicks = []; addEventListener('click', e => window.nativeClicks.push({ trusted: e.isTrusted, x: e.clientX, y: e.clientY }))`)
+    backdrop.show()
+    const hwnd = w => w.getNativeWindowHandle().readBigUInt64LE().toString()
+    return { pet: hwnd(pet), start, backdrop: hwnd(backdrop), backdropId: backdrop.id, under: backdrop.getContentBounds(), mainId: main.id, wasVisible }
+  }, petId)
+  try {
+    await win.evaluate(() => {
+      const r = window.__dw['dw-probe'].views[0]
+      r.nativeInput = []
+      r.pet.addEventListener('click', e => r.nativeInput.push({ type: 'click', trusted: e.isTrusted }))
+      r.pet.addEventListener('pointerdown', e => {
+        r.nativeInput.push({ type: 'pointerdown', trusted: e.isTrusted })
+        if (r.nativeDrag) r.view.desktop.drag(e)
+      })
+      r.pet.addEventListener('pointermove', e => {
+        if (e.buttons === 1) r.nativeInput.push({ type: 'drag', trusted: e.isTrusted })
+      })
+      r.pet.addEventListener('pointerup', e => r.nativeInput.push({ type: 'pointerup', trusted: e.isTrusted }))
+    })
+    await native('activate', ['-Window', scene.backdrop])
+    const ownsFocus = async () => (await native('foreground', ['-Window', scene.backdrop])) === 'True'
+    const underClicks = () => app.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).webContents.executeJavaScript('window.nativeClicks'), scene.backdropId)
+    const petEvents = () => win.evaluate(() => window.__dw['dw-probe'].views[0].nativeInput)
+    const click = (hwnd, x, y, hoverMs = 100) =>
+      native('click', ['-Window', hwnd, '-X', String(x), '-Y', String(y), '-HoverMs', String(hoverMs)])
+    check('native backdrop starts with actual foreground focus', await ownsFocus())
+    await click(scene.pet, 3, 3)
+    const empty = await underClicks()
+    check('native click on the transparent corner reaches the window underneath', empty.length === 1 && empty[0].trusted &&
+      Math.abs(empty[0].x - (scene.start.x + 3 - scene.under.x)) <= 2 && Math.abs(empty[0].y - (scene.start.y + 3 - scene.under.y)) <= 2 && await ownsFocus(), JSON.stringify(empty))
+    await click(scene.pet, 60, 60)
+    const painted = await petEvents()
+    check('native click on the painted pet reaches the plugin without taking foreground focus',
+      painted.some(e => e.type === 'click' && e.trusted) && (await underClicks()).length === 1 && await ownsFocus(), JSON.stringify(painted))
+    await win.evaluate(() => {
+      const r = window.__dw['dw-probe'].views[0]
+      r.nativeInput = []
+      r.nativeDrag = true
+    })
+    await native('drag', ['-Window', scene.pet, '-X', '60', '-Y', '60', '-Dx', '68', '-Dy', '50'])
+    const moved = await app.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).getContentBounds(), petId)
+    const dragged = await petEvents()
+    check('trusted held motion drags the native plugin window and retains underlying focus',
+      ['pointerdown', 'drag', 'pointerup'].every(type => dragged.some(e => e.type === type && e.trusted)) &&
+      Math.abs(moved.x - scene.start.x - 68) <= 2 && Math.abs(moved.y - scene.start.y - 50) <= 2 &&
+      moved.width === scene.start.width && moved.height === scene.start.height && await ownsFocus(), JSON.stringify({ moved, dragged }))
+    await click(scene.pet, 3, 3)
+    const afterDrag = await underClicks()
+    check('native click-through resumes immediately after dragging the pet', afterDrag.length === 2 &&
+      afterDrag[1].trusted && Math.abs(afterDrag[1].x - (moved.x + 3 - scene.under.x)) <= 2 &&
+      Math.abs(afterDrag[1].y - (moved.y + 3 - scene.under.y)) <= 2 && await ownsFocus(), JSON.stringify(afterDrag))
+    // Re-enter the painted region from a genuinely click-through corner, rather than dragging again at the same point.
+    await win.evaluate(() => { window.__dw['dw-probe'].views[0].nativeDrag = false })
+    const beforeReentry = (await petEvents()).length
+    await click(scene.pet, 60, 60, 45)
+    const reentry = (await petEvents()).slice(beforeReentry)
+    check('native painted click after a 45 ms re-entry reaches the plugin and retains foreground focus',
+      reentry.some(e => e.type === 'click' && e.trusted) && (await underClicks()).length === 2 && await ownsFocus(), JSON.stringify(reentry))
+    const evidence = path.join(ROOT, 'outputs/desktop-window-native')
+    fs.mkdirSync(evidence, { recursive: true })
+    fs.writeFileSync(path.join(evidence, 'input.json'), JSON.stringify({ scene, empty, painted, moved, dragged, afterDrag, reentry }, null, 2))
+    await native('capture', ['-Path', path.join(evidence, 'native-desktop.png')])
+  } finally {
+    await app.evaluate(({ BrowserWindow }, { backdropId, mainId, wasVisible }) => {
+      BrowserWindow.fromId(backdropId)?.destroy()
+      if (wasVisible) BrowserWindow.fromId(mainId)?.showInactive()
+    }, scene)
+    await win.evaluate(({ x, y }) => {
+      const r = window.__dw['dw-probe'].views[0]
+      r.nativeDrag = false
+      r.view.desktop.moveTo(x, y)
+    }, scene.start)
+  }
+}
 
 const probeMain = (tag) => `
   window.__dw = window.__dw || {};
@@ -158,6 +251,7 @@ async function main() {
     await pause(200)
     check("setClickThrough('none'): the whole window catches", (await ign()).at(-1)?.ignore === false)
     await win.evaluate(() => window.__dw['dw-probe'].views[0].view.desktop.setClickThrough('shape'))
+    if (process.env.FORSION_PLUGIN_NATIVE_PROBE === '1') await verifyWindowsNativeInput(app, win, w1.id)
 
     // ⑤ 同 key 复用 + 上限
     mark('⑤ 同 key 复用 + 上限')
@@ -265,8 +359,15 @@ async function main() {
   } finally {
     check('no renderer errors', errors.length === 0, errors.join(' | '))
     mark('closing')
-    const pid = app.process().pid
-    const closed = await Promise.race([app.close().then(() => true, () => true), pause(20000).then(() => false)])
+    const child = app.process()
+    const pid = child.pid
+    const exit = child.exitCode === null
+      ? new Promise(resolve => child.once('exit', code => resolve(code === 0)))
+      : Promise.resolve(child.exitCode === 0)
+    void app.evaluate(({ app }) => { setImmediate(() => app.quit()) }).catch(() => {})
+    let timeout
+    const closed = await Promise.race([exit, new Promise(resolve => { timeout = setTimeout(() => resolve(false), 20000) })])
+    clearTimeout(timeout)
     if (!closed) { // 退不掉:采样主进程看卡在哪,再按 PID 收掉
       const out = path.join(temp, 'quit-sample.txt')
       try { require('child_process').execFileSync('sample', [String(pid), '1', '-file', out], { stdio: 'ignore' }) } catch {}

@@ -11,7 +11,7 @@
  * 一个不确定,另一个也不再给「用积分继续」。只有服务端确认(写成功的回包,或写之后发出的一次读取)才清。换号时清空。
  */
 import {
-  accountQuotaEpoch, beginPointsWrite, confirmPointsWrite, mergeQuotaView, pointsReadToken, publishAccountQuota,
+  accountQuotaEpoch, beginPointsWrite, confirmPointsWrite, isCurrentPointsRead, mergeQuotaView, publishAccountQuota,
   resetAccountQuotaScope, resetPointsWriteState, subscribeAccountQuotaScope, type AccountQuotaView,
 } from '../services/accountQuota'
 
@@ -132,10 +132,10 @@ export async function recoverPointsState(): Promise<{ ok: true; quota: AccountQu
 
 /**
  * 别处的普通读取拿到了服务端值:只有在「不确定」时、且这份读取是在最后一次写 / 不确定之后才发出的(token 仍是当前代数),
- * 才算服务端确认,清掉 unknown。写期间发出的读取 token 已过期,不算。
+ * 才算服务端确认,清掉 unknown。写期间发出的读取或已被更新读取覆盖的回包不算。
  */
 export function settlePointsFromRead(view: AccountQuotaView | null | undefined, token: number): void {
-  if (phase !== 'unknown' || !view || typeof view.pointsAutoDeduct !== 'boolean' || token !== pointsReadToken()) return
+  if (phase !== 'unknown' || !view || typeof view.pointsAutoDeduct !== 'boolean' || !isCurrentPointsRead(token)) return
   confirmPointsWrite(view.pointsAutoDeduct)
   setPhase('idle')
 }

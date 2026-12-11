@@ -8,7 +8,7 @@
  *   · 本进程自己的写操作做完立刻核一次。
  * 每次都算一遍快照、和上一次比,真变了才广播(一次广播 = 渲染层重新 list 一次)。
  */
-import { BrowserWindow, app, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron'
+import { BrowserWindow, app, dialog, ipcMain, nativeImage, shell, type IpcMainInvokeEvent } from 'electron'
 import { existsSync, unwatchFile, watch, watchFile } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { LocalUnitChannel, LocalUnitsResult, LocalUnitsSnapshot } from '../shared/localUnits'
@@ -16,10 +16,10 @@ import { LOCAL_UNIT_MARKER, LOCAL_UNIT_REGISTRY } from '../shared/localUnits'
 import { defineMainMessages, mt } from './mainI18n'
 import {
   LOCAL_UNIT_RUN_FILE, addExistingLocalUnit, createLocalUnit, isLocalUnitId, listLocalUnits, localUnitDisplayPath, localUnitPaths,
-  lookupLocalUnit, quitLocalUnitsForInstall, readLocalUnitRegistry, removeLocalUnit, renameLocalUnit, type LocalUnitsContext,
+  lookupLocalUnit, quitLocalUnitsForInstall, readLocalUnitMarker, readLocalUnitRegistry, removeLocalUnit, renameLocalUnit, type LocalUnitsContext,
 } from './localUnits'
 import type { PathGuard } from './pathOverlap'
-import type { WindowShortcutResult } from './spaceShortcut'
+import { iconPngFromDataUrl, type WindowShortcutResult } from './spaceShortcut'
 
 export const LOCAL_UNITS_MESSAGES = defineMainMessages({
   'main.localUnits.refuseTitle': { zh: '无法打开这台 Unit', en: "Can't open this Unit" },
@@ -32,6 +32,7 @@ export const LOCAL_UNITS_MESSAGES = defineMainMessages({
   'main.localUnits.refuse.unsafe': { zh: '这台 Unit 的文件夹里有指向别处的链接。为了不和别的 Unit 共用数据，暂时不能打开。', en: "This Unit's folder contains links to other places. To avoid sharing data with another Unit, it can't be opened." },
   'main.localUnits.refuse.overlap': { zh: '这台 Unit 的文件夹和这台电脑自己的 Forsion 数据（或你的用户文件夹）重叠，打开它会共用数据，所以不能打开。', en: "This Unit's folder overlaps this computer's own Forsion data (or your home folder). Opening it would share data, so it can't be opened." },
   'main.localUnits.refuse.unwritable': { zh: '无法写入这台 Unit 的文件夹，所以不能打开它。请检查这个文件夹的权限，以及磁盘是否已满。', en: "Can't write to this Unit's folder, so it can't be opened. Check the folder's permissions and free disk space." },
+  'main.localUnits.refuse.registry_busy': { zh: 'Unit 列表正在更新。请稍后再打开。', en: 'The Unit list is being updated. Try opening this Unit again in a moment.' },
   'main.localUnits.refuse.env_outside': { zh: '这台 Unit 的设置文件 {file} 里，{key} 指向这台 Unit 文件夹以外的位置。为了不和别的 Unit 共用账号或数据，暂时不能打开。把这一行改成文件夹里的路径或删掉后再打开。', en: "In this Unit's settings file {file}, {key} points outside this Unit's folder. To avoid sharing an account or data with another Unit, it can't be opened. Change that line to a path inside the folder, or delete it, then open the Unit again." },
   'main.localUnits.removeRunning': { zh: '这台 Unit 正开着（或无法确认它已关掉）。请先关掉它，再从列表移除。', en: 'This Unit is open (or Forsion can\'t confirm it\'s closed). Close it before removing it from the list.' },
   'main.localUnits.overlapsDefault': { zh: '这个文件夹和这台电脑自己的 Forsion 数据（或你的用户文件夹）重叠，不能用作 Unit。', en: "This folder overlaps this computer's own Forsion data or your home folder, so it can't be used as a Unit." },
@@ -61,6 +62,7 @@ export interface LocalUnitsHostDeps {
   /** 发起方是主窗(且可信)。 */
   isMainSender: (e: IpcMainInvokeEvent) => boolean
   mainWindow: () => BrowserWindow | null
+  setTaskbarIcon?: (window: BrowserWindow, icon: Electron.NativeImage) => void
   showMainWindow: () => void
   /** 拉起一份 Forsion(不给 unitId = 默认那台;quit = 叫那台退出)。拉不起来 = false。 */
   spawnInstance: (o: { unitId?: string; quit?: boolean }) => boolean
@@ -211,6 +213,27 @@ export function createLocalUnitsHost(d: LocalUnitsHostDeps): LocalUnitsHost {
     if (r.ok) return { ok: true }
     return { ok: false, code: 'io', detail: 'detail' in r && r.detail ? `${r.code}: ${r.detail}` : r.code }
   })
+  const { self, setTaskbarIcon } = d
+  if (process.platform === 'win32' && self && setTaskbarIcon) {
+    ipcMain.handle('localUnits:setTaskbarIcon', (e, glyph: unknown, png: unknown): boolean => {
+      if (!d.isMainSender(e) || typeof glyph !== 'string') return false
+      const win = d.mainWindow()
+      if (!win) return false
+      const data = iconPngFromDataUrl(png, 1024 * 1024)
+      if (!data) return false
+      const width = data.readUInt32BE(16)
+      const height = data.readUInt32BE(20)
+      if (width < 1 || width > 1024 || height !== width) return false
+      const image = nativeImage.createFromBuffer(data)
+      if (image.isEmpty()) return false
+      const resized = image.resize({ width: 256, height: 256, quality: 'best' })
+      // Rendering and decoding can outlast a rename from another Unit window.
+      const marker = readLocalUnitMarker(self.dir)
+      if (marker?.id !== self.id || marker.channel !== d.channel || marker.icon !== glyph) return false
+      setTaskbarIcon(win, resized)
+      return true
+    })
+  }
 
   return {
     async quitRunningForInstall(timeoutMs = 15_000) {

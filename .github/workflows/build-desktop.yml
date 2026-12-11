@@ -4,14 +4,26 @@ name: build-desktop
 # 原生模块 better-sqlite3 必须在各自系统上编译,所以用 GitHub 的三种 runner 各编各的。
 #
 # 触发(刻意收紧——日常 push / PR 一律不触发,只在发布时跑):
-#   - 推送 v* 版本 tag:测试与构建同时跑 → 两者都绿才自动创建/更新该 tag 的 GitHub Release 并附六个桌面安装包。
-#   - 手动(Actions 页 Run workflow):测试与构建同时跑,产物在 Artifacts 里,不发 Release。
+#   - 推 v* tag 时从 main 上同一提交的全绿候选发布；无可用候选时重新构建。
+#   - 手动默认只构建候选。rehearse_promotion 在同一分支复用候选，仅供草稿 Release 演练。
 # 测试是**发布**的门禁,不再是构建的前置:测试不过照样会打包(白花那几十分钟机器时间),但 release 不跑、
 # 不发出任何包。推 tag 前本地已按 forsion-release 技能跑过同一套测试,串行等它只是让整轮多 12 分钟(10-25 实测)。
 
 on:
   workflow_dispatch:
     inputs:
+      rehearse_promotion:
+        description: Use an existing complete candidate on this branch to stage a draft Release
+        type: boolean
+        default: false
+      rehearsal_draft_id:
+        description: Optional ID of the empty, exact-commit rehearsal draft created by the operator
+        type: string
+        required: false
+      prefetch_candidate_run:
+        description: Start preparing the specified candidate's draft while its jobs are still running
+        type: string
+        required: false
       build_target:
         description: Candidate platform scope (all release gates still run)
         type: choice
@@ -25,6 +37,32 @@ permissions:
   contents: read
 
 jobs:
+  candidate:
+    if: github.event_name == 'push' || inputs.rehearse_promotion
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      attestations: read
+    outputs:
+      run: ${{ steps.lookup.outputs.run }}
+      ids: ${{ steps.lookup.outputs.ids }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - id: lookup
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_BRANCH: ${{ github.event_name == 'push' && github.event.repository.default_branch || github.ref_name }}
+          PREFETCH: ${{ github.event_name == 'workflow_dispatch' && inputs.rehearse_promotion && inputs.prefetch_candidate_run || '' }}
+          DRAFT_ID: ${{ inputs.rehearsal_draft_id }}
+        run: |
+          if [[ -n "$PREFETCH" ]]; then
+            [[ "$PREFETCH" =~ ^[0-9]+$ && "$DRAFT_ID" =~ ^[0-9]+$ ]] || exit 1
+            echo "run=$PREFETCH" >> "$GITHUB_OUTPUT"
+          else
+            node desktop/scripts/find-release-candidate.cjs
+          fi
+
   # 门禁一:发版身份(纯 node,不装依赖)。全量单测在 unit-tests.yml(下面 unit-tests 经 workflow_call 调它)。
   # 任一失败则 release 不执行(build 与它们并行,不等它们)。
   test:
@@ -42,7 +80,7 @@ jobs:
           node-version: 24.22.1
 
       - name: Independent release policy tests
-        run: node --test scripts/engine-release-gate.test.mjs scripts/check-dist-lf.test.mjs ../desktop/scripts/release-channel.test.mjs ../desktop/scripts/release-merge-materials.test.mjs ../mobile/scripts/update-fixture.test.mjs
+        run: node --test scripts/engine-release-gate.test.mjs scripts/check-dist-lf.test.mjs ../desktop/scripts/find-release-candidate.test.cjs ../desktop/scripts/release-channel.test.mjs ../desktop/scripts/check-staged-release.test.cjs ../desktop/scripts/release-merge-materials.test.mjs ../mobile/scripts/update-fixture.test.mjs
 
       # Desktop and engine versions are independent; validate the bundled engine in its own release history.
       - name: Desktop and bundled engine release identities
@@ -56,10 +94,18 @@ jobs:
 
   # 门禁二:引擎 + 桌面全量单测(两个并行 job,定义在 unit-tests.yml;main 上每次合并也跑同一份)。
   unit-tests:
+    needs: candidate
+    if: >-
+      !cancelled() && (needs.candidate.result == 'skipped' || (needs.candidate.result == 'success' && !needs.candidate.outputs.run))
     uses: ./.github/workflows/unit-tests.yml
 
   build:
-    if: github.event_name != 'workflow_dispatch' || inputs.build_target != 'android'
+    permissions:
+      contents: read
+      actions: read
+    needs: candidate
+    if: >-
+      !cancelled() && (needs.candidate.result == 'skipped' || (needs.candidate.result == 'success' && !needs.candidate.outputs.run)) && (github.event_name != 'workflow_dispatch' || inputs.build_target != 'android')
     name: ${{ matrix.os }} (${{ matrix.distribution }})
     runs-on: ${{ matrix.os }}
     # 正常最慢的 Windows 默认版 ~15 分钟。不设就是 GitHub 缺省 360 分钟:11-08 fetch-git 卡死时两个 Windows job 一直挂着。
@@ -96,6 +142,8 @@ jobs:
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # actions/setup-node@v7.1.0
@@ -114,7 +162,16 @@ jobs:
         run: Get-MpComputerStatus | Select-Object AMServiceEnabled, AntivirusEnabled, RealTimeProtectionEnabled, OnAccessProtectionEnabled | Format-List
 
       # ① 后端(standalone):编译出 dist/,会被 extraResources 打进 app 的 tangu-server/
+      - name: Prepare macOS shell and native runtimes
+        if: runner.os == 'macOS'
+        timeout-minutes: 15
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SHELL_ARTIFACT: portable-shell-${{ matrix.distribution }}-${{ github.run_attempt }}
+        run: bash desktop/scripts/prepare-mac-release.sh
+
       - name: Build backend
+        if: runner.os != 'macOS'
         working-directory: tangu-agent
         run: |
           npm ci --no-audit --no-fund
@@ -122,12 +179,14 @@ jobs:
 
       # 引擎产物里一个 \r 都不许有:有 = 检出又被转成了 CRLF,这份安装包会拒收所有引擎热更新(见上面 Windows 检出那一步)
       - name: Engine build output has LF line endings
+        if: runner.os != 'macOS'
         working-directory: tangu-agent
         run: node scripts/check-dist-lf.mjs dist
 
       # ② 桌面壳(renderer/main/preload)→ out/;先出 unit-web-dist(设备页静态壳)——
       #    electron-builder 配置**装载即验**该产物(unit 捆包闸),缺了直接 throw。
       - name: Build desktop shell
+        if: runner.os != 'macOS'
         working-directory: desktop
         timeout-minutes: 15 # 正常 1–3 分钟
         # ⚠️ 必须钉 bash:Windows 默认 pwsh **前一条命令失败不中断**,build:unitweb 挂了照样往下跑、
@@ -138,6 +197,23 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build:unitweb
           npm run build
+
+      # Only JS and static web assets cross platforms. Native runtime and dependencies
+      # are installed and verified on each destination runner.
+      - name: Share compiled desktop shell for this distribution
+        continue-on-error: true # Mac falls back to its local build if sharing is unavailable.
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: portable-shell-${{ matrix.distribution }}-${{ github.run_attempt }}
+          retention-days: 1
+          compression-level: 1
+          include-hidden-files: true
+          if-no-files-found: error
+          path: |
+            desktop/out/
+            desktop/unit-web-dist/
+            tangu-agent/ui/main.js
 
       # Windows 文件系统语义闸:test 门禁只在 ubuntu 上跑,2.10.0–2.10.2 的「目录 fsync → EPERM」因此在
       # Windows 上坏了三个版本、由用户撞见。这里只跑持久化写入相关的测试文件(2026-09-11 在 windows-2022
@@ -209,6 +285,7 @@ jobs:
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: |
           if [ -z "$MAC_CSC_LINK" ] || [ -z "$MAC_CSC_KEY_PASSWORD" ] || [ -z "$APPLE_API_KEY_P8" ] || [ -z "$APPLE_API_KEY_ID" ] || [ -z "$APPLE_API_ISSUER" ]; then
+            if [ "$GITHUB_REPOSITORY" = Changan-Su/Forsion ]; then echo "::error::Developer ID credentials are required"; exit 1; fi
             echo "::warning::No Developer ID secrets: this macOS build ships ad-hoc signed and not notarized"
             exit 0
           fi
@@ -228,7 +305,10 @@ jobs:
           security import "$RUNNER_TEMP/DeveloperIDG2CA.cer" -k "$kc" || true
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kcpw" "$kc" > /dev/null
           security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
-          security find-identity -v -p codesigning "$kc" | grep -q "Developer ID Application" || { echo "::error::Developer ID Application identity not found after import"; exit 1; }
+          team=$(security find-identity -v -p codesigning "$kc" | sed -nE 's/.*Developer ID Application: .*\(([A-Z0-9]{10})\)".*/\1/p')
+          [[ "$team" =~ ^[A-Z0-9]{10}$ ]] || { echo "::error::Expected one Developer ID Application after import"; exit 1; }
+          if [[ "$GITHUB_REPOSITORY" == Changan-Su/Forsion && "$team" != F3DBC75233 ]]; then echo "::error::Unexpected Forsion Developer ID team"; exit 1; fi
+          echo "team=$team" >> "$GITHUB_OUTPUT"
           key="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
           printf '%s\n' "$APPLE_API_KEY_P8" > "$key"
           chmod 600 "$key"
@@ -243,34 +323,13 @@ jobs:
         timeout-minutes: ${{ matrix.os == 'macos-latest' && 50 || 20 }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          FORSION_MAC_UPDATE_ZIP: ${{ steps.macsign.outputs.signed }}
+          FORSION_MAC_TEAM: ${{ steps.macsign.outputs.team }}
           CSC_KEYCHAIN: ${{ steps.macsign.outputs.keychain }}
           APPLE_API_KEY: ${{ steps.macsign.outputs.key }}
           APPLE_API_KEY_ID: ${{ steps.macsign.outputs.signed == '1' && secrets.APPLE_API_KEY_ID || '' }}
           APPLE_API_ISSUER: ${{ steps.macsign.outputs.signed == '1' && secrets.APPLE_API_ISSUER || '' }}
-        run: npx electron-builder --config electron-builder.config.cjs ${{ matrix.ebargs }} --publish never
-
-      # 签了 Developer ID 的包:签名链完整、Gatekeeper 认、公证票据已钉进 .app(离线也能过)。
-      - name: Verify macOS Developer ID signature and notarization
-        if: steps.macsign.outputs.signed == '1'
-        working-directory: desktop
-        run: |
-          app=$(find dist -maxdepth 2 -name '*.app' -type d | head -1)
-          test -n "$app" || { echo "no .app under dist/"; exit 1; }
-          codesign --verify --deep --strict --verbose=2 "$app"
-          codesign -dv --verbose=2 "$app" 2>&1 | grep -E '^(Authority|TeamIdentifier|Runtime Version|flags)'
-          spctl --assess --type execute --verbose=4 "$app"
-          xcrun stapler validate "$app"
-          # 应用内自动更新下的是 zip:解出来的 .app 也要过同一套(签名、Gatekeeper、票据),Squirrel.Mac 换包时才认
-          zip=$(find dist -maxdepth 1 -name '*.zip' | head -1)
-          test -n "$zip" || { echo "::error::no .zip under dist/ (mac auto-update target missing)"; exit 1; }
-          x="$RUNNER_TEMP/zip-check"; rm -rf "$x"; mkdir -p "$x"
-          ditto -x -k "$zip" "$x"
-          zapp=$(find "$x" -maxdepth 1 -name '*.app' -type d | head -1)
-          test -n "$zapp" || { echo "::error::no .app inside $zip"; exit 1; }
-          codesign --verify --deep --strict --verbose=2 "$zapp"
-          spctl --assess --type execute --verbose=4 "$zapp"
-          xcrun stapler validate "$zapp"
-          rm -rf "$x"
+        run: ${{ steps.macsign.outputs.signed == '1' && 'bash scripts/package-signed-mac.sh' || format('npx electron-builder --config electron-builder.config.cjs {0} --publish never', matrix.ebargs) }}
 
       - name: Verify permission and Computer Use delivery
         working-directory: desktop
@@ -281,6 +340,7 @@ jobs:
       # 本机只验得了 macOS + 系统 Node;Windows 的盘符路径 / file URL 只有这里测得出。
       # 用的是脚本当场生成的测试钥匙(换掉临时包根里的公钥),不碰发版私钥 —— 那把只在 publish-engine.yml 里用。
       - name: Engine hot-update end-to-end on the packaged runtime
+        if: steps.macsign.outputs.signed != '1'
         working-directory: desktop
         run: node scripts/engine-overlay-packaged.check.cjs
 
@@ -322,7 +382,7 @@ jobs:
           test -f "$manifest" || { echo "::error::缺少 $manifest — 该发行版的更新 feed 未生成"; exit 1; }
           echo "$manifest"
           if [ "$RUNNER_OS" = "macOS" ]; then
-            grep -E '^ *- url: .+\.zip$' "$manifest" > /dev/null || { echo "::error::$manifest 里没有 zip"; cat "$manifest"; exit 1; }
+            node scripts/check-mac-feed.cjs
           fi
           cat "$manifest"
 
@@ -359,7 +419,9 @@ jobs:
           fi
 
       - name: Packaged Extend upgrade and cloud UI acceptance
-        if: runner.os != 'Windows' || steps.extendpin.outputs.run != 'false'
+        env:
+          VERIFY_MAC_DMG_SIGNATURE: ${{ steps.macsign.outputs.signed }}
+        if: steps.macsign.outputs.signed != '1' && (runner.os != 'Windows' || steps.extendpin.outputs.run != 'false')
         timeout-minutes: 15 # 正常 0.5–5 分钟
         working-directory: desktop
         shell: bash
@@ -386,6 +448,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7.0.2
         with:
           name: forsion-${{ matrix.os }}-${{ matrix.distribution }}
+          compression-level: 0
           path: |
             desktop/dist/*.AppImage
             desktop/dist/*.dmg
@@ -411,7 +474,9 @@ jobs:
   # 未配 → debug 签名包(文件名带 -debug,可直接安装)。versionCode=run_number(升级安装恒递增),
   # versionName=tag 去 v 前缀。
   build-android:
-    if: github.event_name != 'workflow_dispatch' || inputs.build_target != 'desktop'
+    needs: candidate
+    if: >-
+      !cancelled() && (needs.candidate.result == 'skipped' || (needs.candidate.result == 'success' && !needs.candidate.outputs.run)) && (github.event_name != 'workflow_dispatch' || inputs.build_target != 'desktop')
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -427,6 +492,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+          cache: gradle
 
       # mobile 经 vite alias 复用 desktop 渲染层/lcl/web 云模块 → 必须先装 desktop 依赖
       # (其 postinstall 顺带 link-lcl + 自托管 excalidraw 字体);web 云模块零外部依赖,无需装 web。
@@ -546,6 +612,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7.0.2
         with:
           name: forsion-android
+          compression-level: 0
           path: mobile/android/Forsion-Tangu-*.apk
 
       - name: Upload Android build materials
@@ -602,32 +669,87 @@ jobs:
   # 仅在推 v* tag 时(手动触发一律不发,哪怕 ref 选的是 tag):收集三平台 × 两种桌面发行版(+APK)→ 创建/更新对应 Release 并附件。
   # APK 是「顺便」:build-android 失败不挡桌面发版(always + 只硬依赖 test、unit-tests、build 成功)。
   # test / unit-tests 与 build 并行,这里是测试唯一的闸:任一不绿,装好的包一件都不发。
+  candidate-receipt:
+    needs: [test, unit-tests, build, build-android, release-metadata]
+    if: >-
+      !cancelled() && github.event_name == 'workflow_dispatch' && inputs.build_target == 'all' && !inputs.rehearse_promotion &&
+      needs.test.result == 'success' && needs.unit-tests.result == 'success' && needs.build.result == 'success' &&
+      needs.build-android.result == 'success' && needs.release-metadata.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Record immutable candidate archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ github.run_id }}
+        run: node desktop/scripts/release-candidate.cjs record
+      - id: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-path: candidate.json
+      - env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: cp "$BUNDLE" candidate.sigstore.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-candidate
+          path: |
+            candidate.json
+            candidate.sigstore.json
+
   release:
     permissions:
+      actions: read
       contents: write
       id-token: write
       attestations: write
-    needs: [test, unit-tests, build, build-android, release-metadata]
+    needs: [candidate, test, unit-tests, build, build-android, release-metadata]
     # 只认 tag 的 push:手动触发也能选 tag 当 ref(--ref v2.13.8-beta.4),光看 ref 会让预跑把 Release 发出去(Codex 评审 11-08)。
-    if: always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.test.result == 'success' && needs.unit-tests.result == 'success' && needs.build.result == 'success' && needs.release-metadata.result == 'success'
+    if: >-
+      !cancelled() && needs.test.result == 'success' &&
+      ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+       (github.event_name == 'workflow_dispatch' && inputs.rehearse_promotion)) &&
+      ((needs.candidate.result == 'success' && needs.candidate.outputs.run != '') ||
+       (needs.unit-tests.result == 'success' && needs.build.result == 'success' && needs.release-metadata.result == 'success'))
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && inputs.prefetch_candidate_run != '' && 75 || 20 }}
     concurrency:
-      group: desktop-github-release
+      group: ${{ github.event_name == 'push' && 'desktop-github-release' || format('desktop-draft-{0}', inputs.rehearsal_draft_id || github.run_id) }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+      - name: Prefetch archives and verify the completed candidate's signed receipt
+        if: github.event_name == 'workflow_dispatch' && inputs.prefetch_candidate_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ needs.candidate.outputs.run }}
+        run: python3 desktop/scripts/prefetch-release.py
       - name: Download all installers
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # actions/download-artifact@v8.0.2
+        if: github.event_name != 'workflow_dispatch' || !inputs.prefetch_candidate_run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          path: artifacts
-          pattern: forsion-*
-          merge-multiple: true   # 六个桌面 artifact + APK + forsion-release-metadata;安装包和 feed 名均区分发行版,不互相覆盖
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.candidate.outputs.run || github.run_id }}
+          artifact-ids: ${{ needs.candidate.outputs.ids }}
+          pattern: ${{ !needs.candidate.outputs.run && 'forsion-*' || '' }}
+          path: downloads
+      - name: Check the complete installer set
+        env:
+          SOURCE_RUN: ${{ needs.candidate.outputs.run || github.run_id }}
+          PROMOTED: ${{ needs.candidate.outputs.run != '' }}
+        run: node desktop/scripts/release-candidate.cjs collect
 
       - name: Record release materials
         run: node desktop/scripts/release-materials.cjs artifacts
       # 各平台 sbom 没挂上去的前提是「和这份 release-sbom.json 字节相同」:release 与构建检出的是同一个 commit 才成立,不同就别发。
       - name: Check release SBOM matches the build SBOMs
+        env:
+          SOURCE_RUN: ${{ needs.candidate.outputs.run || github.run_id }}
         run: |
           node -e '
             const fs = require("fs"), crypto = require("crypto");
@@ -646,19 +768,76 @@ jobs:
           '
           ls -la artifacts
       - name: Attest release artifacts
+        if: github.event_name == 'push'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: artifacts/*
 
+      - name: Upload draft rehearsal
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_ID: ${{ inputs.rehearsal_draft_id }}
+          SOURCE_RUN: ${{ needs.candidate.outputs.run }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [[ -n "$DRAFT_ID" ]]; then
+            [[ "$DRAFT_ID" =~ ^[0-9]+$ ]]
+            metadata=$(gh api "repos/$GITHUB_REPOSITORY/releases/$DRAFT_ID")
+            draft=$(jq -er --arg sha "$GITHUB_SHA" 'select(.draft and .target_commitish == $sha) | .tag_name' <<<"$metadata")
+            if [[ "$draft" != "rehearsal-$SOURCE_RUN" ]]; then
+              version=$(node -p "require('./desktop/package.json').version")
+              [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" && "$draft" == "v$version" ]] || exit 1
+              # Only a future release can be staged; an existing Git tag owns its release.
+              tag_refs=$(git ls-remote --tags origin "refs/tags/$draft")
+              [[ -z "$tag_refs" ]] || exit 1
+            fi
+            export TAG="$draft"
+            node desktop/scripts/check-staged-release.cjs --resume <<<"$metadata" > "$RUNNER_TEMP/draft-files"
+            mapfile -t files < "$RUNNER_TEMP/draft-files"
+            if (( ${#files[@]} )); then gh release upload "$draft" "${files[@]}" --clobber; fi
+            gh api "repos/$GITHUB_REPOSITORY/releases/$DRAFT_ID" | node desktop/scripts/check-staged-release.cjs --final
+            if [[ "$draft" != "rehearsal-$SOURCE_RUN" ]]; then
+              material_id=$(gh api "repos/$GITHUB_REPOSITORY/releases/$DRAFT_ID/assets" --jq '.[] | select(.name == "build-materials.json") | .id')
+              [[ "$material_id" =~ ^[0-9]+$ ]] || exit 1
+              gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/assets/$material_id" -f label="Verified candidate $SOURCE_RUN $GITHUB_SHA" > /dev/null
+            fi
+          else
+            draft="rehearsal-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            gh release create "$draft" artifacts/* --draft --target "$GITHUB_SHA" --title "Packaging rehearsal $GITHUB_RUN_ID" --notes "Full-platform timing rehearsal."
+          fi
       - name: Create / update GitHub Release
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
+          SOURCE_RUN: ${{ needs.candidate.outputs.run }}
         run: |
           # Fail closed if the current latest cannot be read. Backfilled older versions must not replace it.
           LATEST_TAG=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
           RELEASE_FLAGS=$(node desktop/scripts/release-channel.mjs "$TAG" "$LATEST_TAG")
+          # A version draft can be prepared privately during preflight. The tag
+          # still independently verifies and attests the candidate before publication.
+          staged=$(node desktop/scripts/check-staged-release.cjs --id)
+          if [[ -n "$staged" ]]; then
+            # Only publish a draft that the operator staged through this verified candidate.
+            verified=$(gh api "repos/$GH_REPO/releases/$staged/assets" --jq '.[] | select(.name == "build-materials.json") | .label')
+            [[ -n "$SOURCE_RUN" && "$verified" == "Verified candidate $SOURCE_RUN $GITHUB_SHA" ]] || { echo "::error::Version draft candidate changed"; exit 1; }
+            gh api "repos/$GH_REPO/releases/$staged" | node desktop/scripts/check-staged-release.cjs --tag
+            gh release upload "$TAG" artifacts/release-materials.json --clobber
+            gh api "repos/$GH_REPO/releases/$staged" | node desktop/scripts/check-staged-release.cjs --final
+            # Resolve annotated and lightweight remote tags immediately before publishing the verified release ID.
+            remote=$(git ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}")
+            target=$(awk 'NR == 1 {sha=$1} /\^\{\}$/ {sha=$1} END {print sha}' <<<"$remote")
+            [[ "$target" == "$GITHUB_SHA" ]] || { echo "::error::Release tag moved"; exit 1; }
+            prerelease=false
+            latest=false
+            [[ "$RELEASE_FLAGS" != *--prerelease* ]] || prerelease=true
+            [[ "$RELEASE_FLAGS" != "--latest" ]] || latest=true
+            gh api -X PATCH "repos/$GH_REPO/releases/$staged" -F draft=false -F prerelease="$prerelease" -f make_latest="$latest" > /dev/null
+            exit 0
+          fi
           # 已存在则补传并覆盖资产(支持重跑);不存在则新建(自动生成发布说明)。
           gh release create "$TAG" artifacts/* --title "Forsion $TAG" --generate-notes $RELEASE_FLAGS \
             || gh release upload "$TAG" artifacts/* --clobber

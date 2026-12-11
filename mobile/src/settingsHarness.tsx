@@ -7,6 +7,7 @@
  *   ?pg=wizard|panel|welcome 看手机首次引导的真组件(假原生能力,参数见 mountPhoneGuideHarness;scripts/phone-guide.e2e.cjs 用)
  *   ?parts 看设置零件(ctx.ui.mountSettingsPage 那套)的演示页:额度条、步进器、输入框 + 按钮、「选了就执行」→ 手机半屏
  *   ?desktop&vaultsync&tab=sync/s-remote 看「设置 › 同步」(假引擎:三个智库 + 自定义间隔;=old 是老 Extend 的样子),见 vaultSyncHarnessFixture.ts
+ *   ?phoneengine=stopped|running|old|relay-error 看「这台手机」详情里的资料同步开关
  *
  * 裸挂生产 SettingsModal + 生产主题/CSS,绕过移动端登录与后端启动,供两层 IA 截图和触控回归。
  * Vite 的 build 入口只有 index.html,本文件不进 APK 产物。
@@ -31,6 +32,10 @@ import { setTanguPrefs } from '@/amadeus/plugins/tanguSeam'
 import { isChatAvatarsOn, setChatAvatarsOn } from '@tangu/ui/views/chat2/chatAvatars'
 import { isPromptSuggestOn, setPromptSuggest } from '@tangu/ui/views/chat2/promptSuggest'
 import { installVaultSyncFixture } from './vaultSyncHarnessFixture'
+import { PhoneEngineRow } from './PhoneEngineRow'
+import { setPhoneEngineState, type PhoneEngineState } from '@/services/engine/phoneEngine'
+import '@/components/mobileSheet.css'
+import './unitsSheet.css'
 import '@tangu/ui/tangu/store/standalone' // 不走 installEngine:自己装 Tangu 的 store 半身(界面热更新 3c);排在最后,别早于上面那些打桩的 import
 
 // 裸挂绕过了 installEngine:Tangu 交给设置页的偏好槽(核心插件化 2e-2)照 features/tangu.tsx 注入一份,聊天头像 / 输入建议开关才摆得出来
@@ -41,6 +46,7 @@ const desktop = new URLSearchParams(location.search).has('desktop')
 const onboarding = new URLSearchParams(location.search).has('onboarding')
 const phone = new URLSearchParams(location.search).has('phone')
 const parts = new URLSearchParams(location.search).has('parts')
+const phoneEngine = new URLSearchParams(location.search).get('phoneengine')
 const initialTab = new URLSearchParams(location.search).get('tab') ?? undefined
 const initialMode = dark ? 'dark' : 'light'
 const initialLang = resolveInitialLang()
@@ -74,6 +80,39 @@ applyTheme(initialLang, initialSkin, initialBg, initialMode)
 const vaultSyncFlavor = new URLSearchParams(location.search).get('vaultsync')
 if (desktop && vaultSyncFlavor !== null) installVaultSyncFixture(vaultSyncFlavor)
 
+function installPhoneEngineFixture(mode: string) {
+  const phone: PhoneEngineState = {
+    available: true, configured: true, installed: true, signedIn: true, phase: 'idle',
+    engine: mode === 'stopped' ? 'stopped' : 'running', engineVersion: '0.1.0', baseVersion: '1',
+  }
+  let on = true
+  const state = async () => phone
+  const stop = async () => {
+    phone.engine = 'stopped'
+    setPhoneEngineState({ ...phone })
+    return phone
+  }
+  const host = window.tangu
+  if (!host) throw new Error('Settings harness host is missing')
+  host.localEngine = {
+    state, check: state, install: state, update: state, pause: state, resume: state, start: state, stop,
+    remove: async () => undefined,
+    usage: async () => ({ environment: 750, home: 42 }),
+    metered: async () => ({ metered: false }),
+    configure: async () => undefined,
+    onState: () => () => {},
+    humanSync: async () => ({ on, accountSession: 'harness' }),
+    setHumanSync: async (next) => {
+      on = next
+      if (mode === 'relay-error' && phone.engine === 'running') await stop()
+      return { on }
+    },
+  }
+  setPhoneEngineState({ ...phone })
+}
+
+if (phoneEngine) installPhoneEngineFixture(phoneEngine)
+
 function SettingsHarness() {
   const [cfg, setCfg] = useState<TanguDesktopConfig>({ backendUrl: `${location.origin}/api`, token: 'harness', modelId: '' })
   const [lang, setLang] = useState(initialLang)
@@ -82,6 +121,10 @@ function SettingsHarness() {
   const [flat, setFlat] = useState(false)
   const [glass, setGlass] = useState(true)
   const [seed, setSeed] = useState('#8b7fd6')
+
+  if (phoneEngine) {
+    return <div className="us-section"><PhoneEngineRow selected={false} onPick={() => {}} /></div>
+  }
 
   const onTheme = (nextLang: string, nextSkin: string, nextMode: 'light' | 'dark' | 'system'): void => {
     const effective = nextMode === 'system' ? mode : nextMode

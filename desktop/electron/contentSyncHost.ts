@@ -1,5 +1,5 @@
 import { SETTINGS_ACCOUNT_PARTITION, SETTINGS_SYNC_SHADOW, settingsAccountKeyOf } from '../../tangu-agent/src/contracts/forsionAccount'
-import { readFileSync,existsSync,mkdirSync,writeFileSync,renameSync,realpathSync,openSync,closeSync,unlinkSync,lstatSync,readdirSync,constants } from 'node:fs'
+import { readFileSync,existsSync,mkdirSync,writeFileSync,renameSync,realpathSync,openSync,closeSync,unlinkSync,lstatSync,readdirSync,constants,type Stats } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { basename,dirname,join,parse as parsePath,relative,resolve as resolvePath,sep } from 'node:path'
 import { diff3Merge } from 'node-diff3'
@@ -12,6 +12,8 @@ import { isMemoryDetailPath } from '../../tangu-agent/src/contracts/memoryLayers
 import { contentOwnsOf,withContentOwns,withLegacyContentOwner,type ContentOwns } from '../../tangu-agent/src/contracts/contentSyncOwner'
 import type { MirrorRetirementPatch, SyncOwnershipV2 } from './amadeus/settings'
 import { defaultSyncOwnership } from './amadeus/cloudSeam'
+import { parseSyncShadow,syncShadowVersionOf,humanShadowKeyUsed,type SyncShadowVersion } from '../../tangu-agent/src/contracts/agentSyncShadow'
+import { HUMAN_LIBRARY_MARKER,parseHumanLibraryMarker,serializeHumanLibraryMarker } from '../../tangu-agent/src/contracts/humanLibrary'
 import { agentSlugLocalOnly,dropForgottenFacts,mergeAgentSyncContent,isSettingsPath,mergeTombstoneLists,parseAgentContentPath,parseTombstones,sameTombstones,serializeTombstones,validAgentSyncSlug,MEMORY_TOMBSTONES,type WireTombstone } from '../../tangu-agent/src/contracts/agentSyncRules'
 const mergeText3=(ours:string,base:string,theirs:string)=>mergeText3With(ours,base,theirs,diff3Merge)
 const sha256=(b:Buffer|string)=>createHash('sha256').update(b).digest('hex')
@@ -158,6 +160,14 @@ export function setOfflineContentOwner(memoryBase:string,identity:string,owned:b
     const temp=file+`.tmp-${process.pid}-${Date.now()}`;writeFileSync(temp,JSON.stringify(state),{mode:0o600});renameSync(temp,file)
   })
 }
+/** external 引擎模式下的交接(卡三 §6.7):和引擎 markHumanLibrary 同一份标记(contracts/humanLibrary.ts),在翻 owner 位之前写。已经有、读得懂就不动。 */
+export function markOfflineHumanLibrary(memoryBase:string,now=Date.now()):void{
+  const dir=join(memoryBase,'human'),file=join(dir,HUMAN_LIBRARY_MARKER)
+  let bytes:Buffer|null=null
+  try{bytes=readFileSync(file)}catch(e:any){if(e?.code!=='ENOENT')throw e}
+  if(parseHumanLibraryMarker(bytes)==='library')return
+  mkdirSync(dir,{recursive:true});atomicWrite(file,serializeHumanLibraryMarker(now))
+}
 /** external 引擎模式下读回两位:没有文件 = 都归引擎;读不了 / 坏了就抛。 */
 export function readOfflineContentOwns(memoryBase:string,identity:string):ContentOwns{
   const scope=ownerScope(identity),file=join(memoryBase,'agents','.cloudsync-default.json')
@@ -232,17 +242,22 @@ export interface SyncOwnershipHost extends ContentSyncOwnershipHost {
   entryRoots(account:string):Promise<string[]>
   /** 老的全局认领(新同步状态文件的 .owned),严格读。 */
   legacyOwned(account:string):boolean
+  /** 卡三:V2 记 human:'content'、交接代次 +1,回新代次(settings.bumpSyncOwnershipHumanGeneration)。没有 → 不提供 handoverHuman。 */
+  bumpHumanGeneration?(account:string):Promise<number>
   log?(m:string):void
 }
+/** 交接时引擎最多等在途那一轮多久(引擎 POST /agent/sync/human-handover 的 waitMs);宿主那次请求的超时比它多 15 秒。 */
+export const HUMAN_HANDOVER_WAIT_MS=30_000
 
 const validOwnership=(o:unknown):o is SyncOwnershipV2=>{
   const v=o as SyncOwnershipV2
   return !!v&&typeof v==='object'&&Array.isArray(v.entryRoots)&&v.entryRoots.every(r=>typeof r==='string'&&r.length>0)
     &&(v.mirror==='keep'||v.mirror==='off')&&(v.human==='engine'||v.human==='content')
 }
-/** 规整:根去重排序;get 只在退役时带 mirrorRetired:true。 */
+/** 规整:根去重排序;get 只在退役时带 mirrorRetired:true;交接过才带 humanGeneration(写的时候宿主一律用盘上的,不看传来的)。 */
 const normalizeOwnership=(o:SyncOwnershipV2,retired=o.mirrorRetired===true):SyncOwnershipV2=>
-  ({entryRoots:[...new Set(o.entryRoots.map(canonRoot))].sort(),mirror:o.mirror,human:o.human,...(retired?{mirrorRetired:true}:{})})
+  ({entryRoots:[...new Set(o.entryRoots.map(canonRoot))].sort(),mirror:o.mirror,human:o.human,...(retired?{mirrorRetired:true}:{}),
+    ...(typeof o.humanGeneration==='number'?{humanGeneration:o.humanGeneration}:{})})
 
 export function contentSyncOwnershipV2(host:SyncOwnershipHost){
   function assertAccount(identity:string|null|undefined):asserts identity is string{if(!identity||host.accountId()!==identity)throw Error('account_changed')}
@@ -311,9 +326,48 @@ export function contentSyncOwnershipV2(host:SyncOwnershipHost){
     return defaultSyncOwnership()
   }
 
+  /** 卡三 §6.2 第 2–3 步(D1):把 human 交给新同步的 Human 库。每次都写(V2 已经是 content 也写),写完读回;
+   *  引擎:先记 Human 库标记、再翻 human 那一位,不中止在途请求、不跑镜像,等它那一轮自然结束(最多 HUMAN_HANDOVER_WAIT_MS),
+   *  回 uncertain(发出了写云请求、影子没跟上的 human/… 路径);external 模式宿主直接写这两样文件,没有在途请求。
+   *  然后 V2 记 human:'content'、代次 +1,读回核对。回包丢了 / 读回对不上就抛(不当成 uncertain 为空);老引擎(404)抛,不回落到 PUT content-owner(那条会中止请求、跑镜像)。
+   *  引擎那位翻了、V2 没写成:不回滚 —— 两边都停着(没有写者),重试就补上。和 set() 同一个队列。 */
+  async function handoverHuman(identity:string|null|undefined=host.accountId()):Promise<{generation:number;uncertain:string[]}>{
+    assertAccount(identity)
+    const account=identity
+    const bump=host.bumpHumanGeneration!
+    return serialized(account,async()=>{
+      // 引擎在跑就别重启它(ensureBackend 会先停再起):停掉的进程带走在途请求和它记的 uncertain(Codex 复核)。没在跑才拉起来
+      const up=(s:{state:string;url:string|null})=>s.state==='ready'&&!!s.url
+      if(!up(host.backendStatus())){await host.ensureBackend();assertAccount(account)}
+      const status=host.backendStatus()
+      let uncertain:string[]=[]
+      if(status.state==='ready'&&status.url){
+        const r=await fetch(status.url.replace(/\/+$/,'')+'/agent/sync/human-handover',{method:'POST',headers:headers(),
+          body:JSON.stringify({expectedAccount:account,waitMs:HUMAN_HANDOVER_WAIT_MS}),signal:AbortSignal.timeout(HUMAN_HANDOVER_WAIT_MS+15000)})
+        assertAccount(account)
+        if(r.status===404)throw Error('engine_owner_unverifiable')
+        if(!r.ok)throw Error(`Human handover failed (${r.status})`)
+        const j=await r.json() as {human?:unknown;uncertain?:unknown}
+        if(j?.human!==true||!Array.isArray(j.uncertain)||!j.uncertain.every((p)=>typeof p==='string'&&p.startsWith('human/')))throw Error('engine_owner_unverifiable')
+        uncertain=[...new Set(j.uncertain as string[])].sort()
+      }else{
+        const config=await host.loadConfig();assertAccount(account)
+        if(config.mode!=='external')throw Error('Local engine unavailable')
+        markOfflineHumanLibrary(host.dataDir())
+        setOfflineContentOwner(host.dataDir(),account,{human:true})
+      }
+      if(!(await engineOwns(account)).human)throw Error('engine_owner_mismatch')
+      const generation=await bump(account);assertAccount(account)
+      const back=await host.readV2(account);assertAccount(account)
+      if(back?.human!=='content'||back.humanGeneration!==generation)throw Error('ownership_readback_mismatch')
+      return {generation,uncertain}
+    })
+  }
+
   const patch = host.patchMirrorRetired
   return {
     get,
+    ...(host.bumpHumanGeneration && { handoverHuman }),
     ...(patch && {
       async patchMirrorRetired(account: string, change: MirrorRetirementPatch, canCommit: () => boolean): Promise<boolean> {
         // Order the disk transaction with set(), which reads before entering the config write queue.
@@ -337,6 +391,8 @@ export function contentSyncOwnershipV2(host:SyncOwnershipHost){
         // Only patchMirrorRetired changes the bit. A caller may have an older get() snapshot.
         const next=normalizeOwnership(o,prevV2?.mirrorRetired===true)
         const cur=await get(account)
+        // 交接过之后,要改 human 得带上当前代次:拿交接之前 get() 的快照(还写着 engine)来改库根,不能顺手把 human 还给旧通道(Codex 复核)
+        if(next.human!==cur.human&&cur.humanGeneration!==undefined&&o.humanGeneration!==cur.humanGeneration)throw Error('ownership_stale')
         if(next.human!==cur.human){
           if(next.human==='content'){
             // 引擎 → 新同步:先停引擎(写位并读回),再给新同步。给不成就把引擎那位还回去;还不回去 = 两边都停着,没有两个写者
@@ -418,6 +474,60 @@ function localTombstones(dir:string):WireTombstone[]{
  * 宿主只引契约目录(check:tanguboundary):记忆仓库的文件格式在这里只读,写只写投影那一个文件。
  */
 export interface AgentFileBaseline { seq:number; hash:string; base?:string; pending:boolean; accountKey?:string }
+/** 卡三 §6.4 / §10.2a(12-09):B(引擎旧同步)两份影子严格读出来的版本号。
+ *  键 = 逻辑路径(human/CALENDAR.db、human/WidgetData/<id>/data.db、human/Settings/<名>.db),只含引擎真拿来当过基线的键
+ *  (contracts/agentSyncShadow.humanShadowKeyUsed:human 那份里分区之前的 Settings/* 旧账丢掉);seq / hash 有 null = 合法但缺字段的旧记录,不可比较。
+ *  settings = null:这个 scope 不是当前账号,宿主找不到它的设置分区(分区按账号串算,scope 推不出来)。
+ *  snapshot:冻结存档用 —— file = 影子文件绝对路径,sha256 = 这次判过的整份字节的哈希(文件不在 = null)。Extend 原样复制 file 后核这个哈希。 */
+export interface HumanShadowVersions {
+  human:Record<string,SyncShadowVersion>
+  settings:Record<string,SyncShadowVersion>|null
+  snapshot:{human:{file:string;sha256:string|null};settings:{file:string;sha256:string|null}|null}
+}
+/** 读一份影子的字节,和引擎 readSyncBytes(assertSyncPath)同一个规矩:从数据根本身起,路径上每一层不在 = null(还没有);
+ *  是符号链接、不是目录 / 普通文件、读出错 = 抛(读坏)。数据根本身是链接也算(引擎拒同步这样的根,这里不能照读、更不能把断链读成空)。
+ *  打开之后把每一层再核一遍:途中某一层被换成链接(还原备份时),O_NOFOLLOW 只管最后一层,读到的可能是链接那头 —— 换了就按读坏(Codex 复核)。 */
+function readShadowBytes(memoryBase:string,parts:string[]):Buffer|null{
+  const chain=[memoryBase,...parts.map((_,i)=>join(memoryBase,...parts.slice(0,i+1)))]
+  /** null = 某一层不在;其余异常照抛。 */
+  const walk=():'ok'|null=>{
+    for(let i=0;i<chain.length;i++){
+      let st:Stats
+      try{st=lstatSync(chain[i])}catch(e:any){if(e?.code==='ENOENT')return null;throw e}
+      if(st.isSymbolicLink())throw Error('shadow path contains a symlink')
+      if(i<chain.length-1?!st.isDirectory():!st.isFile())throw Error('shadow path is not a regular file')
+    }
+    return 'ok'
+  }
+  if(walk()===null)return null
+  const file=chain[chain.length-1]
+  let fd:number|undefined,bytes:Buffer|null
+  try{fd=openSync(file,constants.O_RDONLY|constants.O_NOFOLLOW);bytes=readFileSync(fd)}
+  catch(e:any){if(e?.code!=='ENOENT')throw e;bytes=null}
+  finally{if(fd!==undefined)closeSync(fd)}
+  // 再核一遍:读到的那份(或那次 ENOENT)要和一条干净的路径对得上
+  const after=walk()
+  if(after===null&&bytes===null)return null
+  if(after===null||bytes===null)throw Error('shadow path changed while reading')
+  return bytes
+}
+/** 账号串(`<origin>::<userId>`)对不对得上这个 scope。origin(IPv6 地址)和 userId 里都可能有 `::`,逐个切点试,不只认最后一个(Codex 复核)。 */
+function accountMatchesScope(account:string,scope:string):boolean{
+  for(let i=account.indexOf('::');i>=0;i=account.indexOf('::',i+1))
+    if(sha256(JSON.stringify([account.slice(0,i),account.slice(i+2)]))===scope)return true
+  return false
+}
+/** 严格读一份:读坏抛固定码 shadow_unreadable:<which>(不带文件内容)。 */
+function readShadowVersions(memoryBase:string,parts:string[],which:'human'|'settings'):{entries:Record<string,SyncShadowVersion>;file:string;sha256:string|null}{
+  const file=join(memoryBase,...parts)
+  let bytes:Buffer|null
+  try{bytes=readShadowBytes(memoryBase,parts)}catch{throw Error(`shadow_unreadable:${which}`)}
+  const parsed=parseSyncShadow(bytes)
+  if(!parsed.ok)throw Error(`shadow_unreadable:${which}`)
+  const entries:Record<string,SyncShadowVersion>={}
+  for(const [key,entry] of Object.entries(parsed.files))if(humanShadowKeyUsed(key,which))entries[`human/${key}`]=syncShadowVersionOf(entry)
+  return {entries,file,sha256:bytes===null?null:sha256(bytes)}
+}
 export function agentContentHooks(memoryBase:string,identity:()=>string|null){
   const agentsRoot=join(memoryBase,'agents')
   /** 要写的投影;不用写 / 拿不准(读不了、坏了)= null。盘上那份已经包含仓库里的全部(语义上)就不写,省得每轮重传。 */
@@ -428,6 +538,18 @@ export function agentContentHooks(memoryBase:string,identity:()=>string|null){
     return merged.length&&!sameTombstones(merged,disk)?serializeTombstones(merged):null
   }
   return {
+    /** 卡三 §6.4 / §10.2a:B 的两份影子(human/.cloudsync-<scope>.json + 设置分区那份)严格读,只回 {seq, hash, pending}。
+     *  scope = B 的 scope(sha256(JSON.stringify([规范化 origin, userId])),同 cloudSyncAccount.cloudAccountScope);不是 64 位 hex 抛 invalid_scope。
+     *  是当前账号的 scope 才读设置分区(分区按当前账号串算);别的 scope(根归属核别的账号的痕迹)settings 回 null。
+     *  任一份读坏抛 shadow_unreadable:human / shadow_unreadable:settings,不回半份(读坏 = 不迁)。只有文件不在(ENOENT)算空。 */
+    async shadowVersions(scope:string):Promise<HumanShadowVersions>{
+      if(typeof scope!=='string'||!/^[a-f0-9]{64}$/.test(scope))throw Error('invalid_scope')
+      const id=identity(),current=id!==null&&accountMatchesScope(id,scope)
+      const human=readShadowVersions(memoryBase,['human',`.cloudsync-${scope}.json`],'human')
+      const settings=current?readShadowVersions(memoryBase,['human',SETTINGS_ACCOUNT_PARTITION,settingsAccountKeyOf(createHash('sha256').update(id!,'utf8').digest()),SETTINGS_SYNC_SHADOW],'settings'):null
+      return {human:human.entries,settings:settings?.entries??null,
+        snapshot:{human:{file:human.file,sha256:human.sha256},settings:settings?{file:settings.file,sha256:settings.sha256}:null}}
+    },
     async prepare():Promise<void>{
       let names:string[]=[];try{names=readdirSync(agentsRoot)}catch{return}
       for(const slug of names){

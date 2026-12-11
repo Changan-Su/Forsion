@@ -74,7 +74,8 @@ import { joinRel, toAssetUrl, toDisplayMarkdown, toStoredMarkdown, fromAssetUrl 
 import { ATTACHMENT_CLIP_MIME, recentAttachmentCopy, rememberAttachmentCopy } from '../../lib/attachmentClipboard'
 import { writeImageToClipboard } from '../../../lib/imageClipboard'
 import { tabsToEntities, entitiesToTabs } from '@amadeus-shared/indentIo'
-import { linkTarget, resolvePageName, unescapeWikiOutsideFences, normalizeUrlLiterals } from '@amadeus-shared/links'
+import { resolveRenderPage } from '../../lib/renderPageLink'
+import { linkTarget, unescapeWikiOutsideFences, normalizeUrlLiterals } from '@amadeus-shared/links'
 import { resolveFileLink } from '../../lib/vaultFiles'
 import { wikiFilesEnabled } from '../../lib/wikiFiles'
 import { emptyDb, emptyNoteView, serializeDb } from '@amadeus-shared/db/schema'
@@ -2385,9 +2386,9 @@ export function MarkdownBlock({
           onSlashPick={applySlash}
           getFiles={() => (wikiFilesEnabled() ? ps.getState().files : [])}
           isWikiResolved={(n) =>
-            !!resolvePageName(n, getPageNames(), pagePath) || !!resolveFileLink(n, ps.getState().files, pagePath)}
+            !!resolveRenderPage(n, getPageNames(), pagePath) || !!resolveFileLink(n, ps.getState().files, pagePath)}
           wikiIcon={(n) => {
-            const p = resolvePageName(n, getPageNames(), pagePath)
+            const p = resolveRenderPage(n, getPageNames(), pagePath)
             return p ? ps.getState().icons[p] : undefined
           }}
           focusPlace={focusPlace}
@@ -2421,7 +2422,7 @@ export function MarkdownBlock({
 /** 插件视图里点双链:笔记开在旁边那半屏(⌘/Ctrl → 新标签页),别就地换掉插件那个标签;文件 / PDF / 未解析交 openWikiLink(同样开在旁边)。 */
 function openVaultWiki(name: string, o?: { newTab?: boolean }): void {
   const ps = usePageStore.getState()
-  const note = resolvePageName(linkTarget(name), ps.pages)
+  const note = resolveRenderPage(linkTarget(name), ps.pages)
   if (note) {
     const where = o?.newTab ? { newTab: true } : { split: true }
     const { subpath } = splitLinkInner(name)
@@ -2646,11 +2647,11 @@ export function PlainMarkdownEditor({ initial, onChange, readOnly = false, immed
           getFiles={vault ? () => (wikiFilesEnabled() ? usePageStore.getState().files : []) : undefined}
           isWikiResolved={vault ? (n) => {
             const { pages, files } = usePageStore.getState()
-            return !!resolvePageName(n, pages) || !!resolveFileLink(n, files)
+            return !!resolveRenderPage(n, pages) || !!resolveFileLink(n, files)
           } : undefined}
           wikiIcon={vault ? (n) => {
             const { pages, icons } = usePageStore.getState()
-            const p = resolvePageName(n, pages)
+            const p = resolveRenderPage(n, pages)
             return p ? icons[p] : undefined
           } : undefined}
           focusPlace={null}

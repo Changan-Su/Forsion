@@ -125,10 +125,10 @@ function displayLabel(inner: string, anchor: { target: string; subpath: string }
  *  它是 React 组件,所以每枚部件自己挂一棵独立的根(同 unified/embedLayer 的做法),部件销毁时卸掉。
  *  外壳仍带 .wikilink:跨块选区的反馈(syncPicked)、画布卡片里的点击放行、框选命中都按这个类认行内链接部件。 */
 const appRefRoots = new WeakMap<Node, Root>()
-function appRefWidget(ref: AppRef, getPos: () => number | undefined, len: number): HTMLElement {
+function appRefWidget(view: EditorView, ref: AppRef, getPos: () => number | undefined, len: number): HTMLElement {
   const el = document.createElement('span')
   el.className = 'wikilink amx-app-ref'
-  stampSrc(el, getPos, len)
+  registerSpan(view, el, getPos, len)
   // React 的首次提交晚一拍:先放一枚同尺寸的静态芯片(提交时被整个换掉),光标离行那一帧不跳版。
   const hold = document.createElement('span')
   hold.className = 'app-ref'
@@ -177,6 +177,7 @@ function buildDecorations(
   const focus = editorFocused(state)
   const sourceFrom = wikiKey.getState(state)?.sourceFrom ?? null
   const decos: Decoration[] = []
+  const starts: number[] = []
   const selFrom = state.selection.from
   const selTo = state.selection.to
   state.doc.descendants((node, pos) => {
@@ -258,6 +259,7 @@ function buildDecorations(
       }
       if (img && onActiveLine && sourceFrom === from) continue
       if (img) {
+        starts.push(from)
         const len = spTo - spFrom
         decos.push(Decoration.inline(from, to, { class: 'wikilink-src-hidden' }))
         decos.push(
@@ -271,7 +273,7 @@ function buildDecorations(
               // ⚠️ 位置戳在 DOM 上:选中态由插件的 view.update 就地同步(见 syncPicked),
               // **绝不能**把 picked 写进装饰 key —— 那样一点击就换一份 DOM,后果见下面 key 处的注释。
               // key 也不带位置(P-04):同一份 DOM 会跨位置复用,戳记由 syncPicked 按 getPos 每次事务刷新。
-              stampSrc(wrap, getPos, len)
+              registerSpan(view, wrap, getPos, len)
               /** 本 widget 此刻的源码区间(复用后 from/to 已过期,一律现算)。 */
               const span = (): { from: number; to: number } | null => {
                 const at = getPos()
@@ -351,10 +353,11 @@ function buildDecorations(
       // 应用 / 窗口引用:先认这个前缀,再去查笔记(shared/appRefs.ts 的口径)。
       const appRef = parseAppRefInner(m[1])
       if (appRef) {
+        starts.push(from)
         const len = spTo - spFrom
         decos.push(Decoration.inline(from, to, { class: 'wikilink-src-hidden' }))
         decos.push(
-          Decoration.widget(from, (_view, getPos) => appRefWidget(appRef, getPos, len), {
+          Decoration.widget(from, (view, getPos) => appRefWidget(view, appRef, getPos, len), {
             side: -1,
             ignoreSelection: true,
             // key 同双链:只带源码原文,不带位置(P-04);状态(开着 / 关了)由芯片自己订阅,不靠换 key 重建。
@@ -366,6 +369,7 @@ function buildDecorations(
         )
         continue
       }
+      starts.push(from)
       const target = linkTarget(m[1])
       const fileAnchor = isPdfLinkInner(m[1]) || !!parseMediaLinkInner(m[1])
       // 笔记内锚点(评审 L-05):`[[笔记#标题]]` / `[[笔记#^块]]` / `[[#标题]]`。空笔记名 = 本页,恒算已解析
@@ -393,7 +397,7 @@ function buildDecorations(
             el.className = ok ? (pageRow ? 'wikilink wikilink-page' : 'wikilink') : 'wikilink wikilink-unresolved' // 未解析 → 黯淡,点击询问创建
             el.setAttribute('role', 'link') // 读屏认得是链接(L-20;键盘跟随走 Alt+Enter,不给 tabindex —— 焦点留在正文里)
             el.setAttribute('data-wiki', target)
-            stampSrc(el, getPos, spTo - spFrom)
+            registerSpan(view, el, getPos, spTo - spFrom)
             if (emoji) {
               const ic = document.createElement('span')
               ic.className = 'wikilink-emoji' // inline-block 逃逸下划线传播(text-decoration 子元素关不掉)
@@ -426,7 +430,7 @@ function buildDecorations(
           },
           // key 带解析态与 emoji:同 key 的 widget DOM 会被 ProseMirror 复用,状态翻转必须换 key 才会重建。
           // ⚠️ key **不带位置**(评审 P-04):带 from 的话在上方打一个字,下游 240 条双链每键整批重建。
-          //    闭包里只留与位置无关的东西(openArg / label);位置戳由 stampSrc + syncPicked 现算。
+          //    闭包里只留与位置无关的东西(openArg / label);位置戳由 syncPicked 刷新。
           { side: -1, ignoreSelection: true, key: `w:${m[0]}:${ok ? 1 : 0}:${emoji ?? ''}:${pageRow ? 1 : 0}` },
         ),
       )
@@ -434,6 +438,7 @@ function buildDecorations(
     }
     return false // 不深入内联
   })
+  widgetStarts.set(state, starts)
   return decos.length ? DecorationSet.create(state.doc, decos) : DecorationSet.empty
 }
 
@@ -442,28 +447,36 @@ function buildDecorations(
  *  双击就此失灵(长注释见 buildDecorations 里 key 那一处)。 */
 const handles = new WeakMap<HTMLElement, () => void>()
 const marked = new WeakMap<EditorView, HTMLElement>()
-/** widget DOM → 取自己当前位置的函数 + 源码长度。key 不带位置,DOM 会跨位置复用(P-04),
- *  所以 data-src-from/to 不能在构建时定死:syncPicked 每次事务先按它刷新,再拿来比选区。 */
-const srcOf = new WeakMap<HTMLElement, { getPos: () => number | undefined; len: number }>()
-function stampSrc(el: HTMLElement, getPos: () => number | undefined, len: number): void {
-  srcOf.set(el, { getPos, len })
+// The decoration builder already knows each widget's position in document
+// order. Calling every widget's getPos() again walks preceding siblings for
+// each one. Keep getPos for views whose custom node views hide some widgets.
+const widgetStarts = new WeakMap<EditorState, number[]>()
+const srcOf = new WeakMap<HTMLElement, { view: EditorView; getPos: () => number | undefined; len: number }>()
+
+function setSpan(el: HTMLElement, start: number, len: number): void {
+  if (el.dataset.srcFrom !== String(start)) el.dataset.srcFrom = String(start)
+  if (el.dataset.srcTo !== String(start + len)) el.dataset.srcTo = String(start + len)
+}
+function registerSpan(view: EditorView, el: HTMLElement, getPos: () => number | undefined, len: number): void {
+  el.classList.add('amx-wiki-widget')
+  srcOf.set(el, { view, getPos, len })
   const at = getPos()
-  if (at == null) return
-  el.dataset.srcFrom = String(at)
-  el.dataset.srcTo = String(at + len)
+  if (at != null) setSpan(el, at, len)
 }
 function syncPicked(view: EditorView): void {
   const { from, to } = view.state.selection
   const focus = editorFocused(view.state)
-  // widget 的源码段被 display:none 藏住,浏览器原生 ::selection 涂不到渲染后的链接/图片。
-  // 就地标记相交的 widget,只给它本身反馈,不把所在段落整块染色。(先刷新位置戳再比;一次查询,长笔记里每次事务查整篇 DOM)
-  for (const el of view.dom.querySelectorAll<HTMLElement>('.wikilink[data-src-from], .wiki-inline-img-wrap[data-src-from]')) {
-    const s = srcOf.get(el)
-    if (s) stampSrc(el, s.getPos, s.len)
-    const start = Number(el.dataset.srcFrom)
-    const end = Number(el.dataset.srcTo)
-    if (from !== to && from < end && to > start) el.dataset.rangeSelected = ''
-    else delete el.dataset.rangeSelected
+  const widgets = Array.from(view.dom.getElementsByClassName('amx-wiki-widget'))
+    .filter((el): el is HTMLElement => el instanceof HTMLElement && srcOf.get(el)?.view === view)
+  const starts = widgetStarts.get(view.state)
+  for (let i = 0; i < widgets.length; i++) {
+    const el = widgets[i]
+    const source = srcOf.get(el)!
+    const start = starts?.length === widgets.length ? starts[i] : source.getPos()
+    if (start == null) continue
+    setSpan(el, start, source.len)
+    const selected = from !== to && from < start + source.len && to > start
+    if (selected !== el.hasAttribute('data-range-selected')) el.toggleAttribute('data-range-selected', selected)
   }
   const prev = marked.get(view) ?? null
   // 独占段图片选中外层 textblock(含标题):点击与选中态同步须用同一个范围;
@@ -523,25 +536,36 @@ function syncPicked(view: EditorView): void {
 function adjacentPlainWiki(view: EditorView, dir: 'up' | 'down'): number | null {
   const sel = view.state.selection
   if (!(sel instanceof TextSelection) || !sel.empty || !sel.$head.parent.isTextblock) return null
-  try {
-    const caret = view.coordsAtPos(sel.head)
-    const edge = view.coordsAtPos(dir === 'up' ? sel.$head.start() : sel.$head.end())
-    if (Math.abs(caret.top - edge.top) > Math.max(2, caret.bottom - caret.top)) return null
-  } catch {
-    if (dir === 'up' ? sel.$head.parentOffset !== 0 : sel.$head.parentOffset !== sel.$head.parent.content.size) return null
+  const backwards = dir === 'up'
+  const doc = view.state.doc
+  let at = backwards ? sel.$head.before() : sel.$head.after()
+  while (at >= 0 && at <= doc.content.size) {
+    const boundary = doc.resolve(at)
+    const neighbor = backwards ? boundary.nodeBefore : boundary.nodeAfter
+    if (neighbor?.isTextblock) {
+      const text = buildBlockString(neighbor)
+      if (!text.startsWith('[[')) return null
+      WIKILINK_RE.lastIndex = 0
+      const link = WIKILINK_RE.exec(text)
+      if (!link || link[0].length !== text.length) return null
+      // Only a standalone link can intercept the native arrow. Avoid forcing
+      // layout on every key in ordinary prose.
+      try {
+        const caret = view.coordsAtPos(sel.head)
+        const edge = view.coordsAtPos(backwards ? sel.$head.start() : sel.$head.end())
+        if (Math.abs(caret.top - edge.top) > Math.max(2, caret.bottom - caret.top)) return null
+      } catch {
+        if (sel.$head.parentOffset !== (backwards ? 0 : sel.$head.parent.content.size)) return null
+      }
+      return (backwards ? at : at + neighbor.nodeSize) - 1
+    }
+    if (!neighbor && !boundary.depth) break
+    // Enter the adjacent container, step over an empty/leaf block, or leave
+    // the current container. This also visits nested list and table cells.
+    const step = neighbor && !neighbor.childCount ? neighbor.nodeSize : 1
+    at += backwards ? -step : step
   }
-  const blocks: Array<{ pos: number; size: number; solo: boolean }> = []
-  view.state.doc.descendants((node, pos) => {
-    if (!node.isTextblock) return true
-    const s = buildBlockString(node)
-    WIKILINK_RE.lastIndex = 0
-    const m = WIKILINK_RE.exec(s)
-    blocks.push({ pos, size: node.nodeSize, solo: !!m && m.index === 0 && m[0].length === s.length })
-    return false
-  })
-  const cur = blocks.findIndex((b) => sel.head > b.pos && sel.head < b.pos + b.size)
-  const target = blocks[cur + (dir === 'up' ? -1 : 1)]
-  return target?.solo ? target.pos + target.size - 1 : null
+  return null
 }
 
 /** ←/→ 贴着一条普通双链:自己走进它的源码一格(`]|]` / `[|[`),不交给浏览器。双链只在光标进到里面时才露源码(11-03),

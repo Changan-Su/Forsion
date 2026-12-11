@@ -28,6 +28,8 @@ let pollTimer: number | null = null
 let unsubConn: (() => void) | null = null
 let unsubLocale: (() => void) | null = null
 let inboxGeneration = 0
+/** refreshList 的序号:只让最后发起的那次落地(12-06,Codex 评审:慢的旧请求晚回来会把刚标的已读盖回未读)。 */
+let listSeq = 0
 let lastRevision: string | undefined
 let unsubChannel: (() => void) | null = null
 let stopClientPull: (() => void) | null = null
@@ -117,12 +119,20 @@ export const useInbox = create<InboxState>((set, get) => ({
 
   refreshList: async () => {
     const generation = inboxGeneration
+    const seq = ++listSeq
     set({ loading: true })
     try {
-      const messages = await listInbox(homeTarget(), 'all')
-      if (generation === inboxGeneration) set({ messages, listLoaded: true })
+      for (let tries = 0; ; tries++) {
+        const held = get().messages
+        const messages = await listInbox(homeTarget(), 'all')
+        if (generation !== inboxGeneration || seq !== listSeq) return // 账号换了,或后面又发起了一次:交给它
+        // 拉的这会儿本地又动过(点开即已读 / 标记 / 删除):这份快照可能早于那次改动,盖回去会把已读改回未读 —— 再拉一次
+        if (get().messages !== held && tries < 2) continue
+        set({ messages, listLoaded: true })
+        return
+      }
     } catch { /* 静默:断连/老后端 404 */ } finally {
-      set({ loading: false })
+      if (seq === listSeq) set({ loading: false })
     }
   },
 
@@ -197,6 +207,12 @@ export const useInbox = create<InboxState>((set, get) => ({
       // Muse 替你标过的信,你点开就是你读的了:清掉归属,之后 Muse 撤回已读不会动它
       set((s) => mapBoth(s, (x) => (x.id === id ? { ...x, read_by: null } : x)))
       void patchInboxMessage(homeTarget(), id, { read: true }).catch(() => {})
+    } else if (!m) {
+      // 手上的列表里还没有这封(12-06:从 Muse 私聊的收件箱清单点「打开」时,收件箱可能这次启动还没拉过):
+      // 从前这里什么都不做,信一直未读,Muse 第二天又提一遍。照样告诉引擎读了,再按引擎刷新列表和红点。
+      void patchInboxMessage(homeTarget(), id, { read: true })
+        .then(async () => { await get().refreshList(); await get().refreshUnread() })
+        .catch(() => {})
     }
   },
 

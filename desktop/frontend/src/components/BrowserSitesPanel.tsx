@@ -25,6 +25,12 @@ registerMessages({
 
 const hostOf = (origin: string): string => { try { return new URL(origin).host } catch { return origin } }
 
+const sitesOf = (body: unknown): BrowserSiteGrant[] => {
+  const sites = (body as { sites?: unknown } | null)?.sites
+  if (!Array.isArray(sites)) throw new Error('missing sites list')
+  return sites.filter((s): s is BrowserSiteGrant => typeof (s as BrowserSiteGrant | null)?.origin === 'string')
+}
+
 /**
  * 设置 → 浏览器控制:按网站放行的名单(12-07,引擎 services/browserSiteGrants.ts)。审批卡上点「允许 <网站>」加进来,
  * 这里逐个撤销。名单读不了 ≠ 空:照实说读不了、所有网站照旧问(引擎那边也是这么判的),不显示成「还没有放行任何网站」。
@@ -42,7 +48,8 @@ export function BrowserSitesPanel({ cfg }: { cfg: TanguDesktopConfig }): React.R
     const mine = gen.current
     try {
       const r = await listBrowserSites(homeTarget())
-      if (mine === gen.current) { setSites(r.sites); setError(null) }
+      const next = sitesOf(r)
+      if (mine === gen.current) { setSites(next); setError(null) }
     } catch (e: unknown) {
       if (mine !== gen.current) return
       const status = (e as { status?: number })?.status
@@ -63,7 +70,8 @@ export function BrowserSitesPanel({ cfg }: { cfg: TanguDesktopConfig }): React.R
     setBusy(origin); setNote('')
     try {
       const r = await revokeBrowserSite(homeTarget(), origin)
-      if (mine === gen.current) { gen.current++; setSites(r.sites) }
+      const next = sitesOf(r)
+      if (mine === gen.current) { gen.current++; setSites(next) }
     } catch (e: unknown) {
       setNote(t('settings.browserSites.revokeFailed', { error: String((e as Error)?.message || e) }))
       void load()

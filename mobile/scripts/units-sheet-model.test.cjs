@@ -514,12 +514,10 @@ const rowOf = (out, now) => runRows([U(DESK)], null, HOME, {}, { [DESK]: out.sti
     assert.equal(switched.sticky[other], undefined, '点的这一行从零开始')
   })
 
-  await check('25 KF 评审 P2 UnitsSheet.tsx:每行两张表只经 beginAttempt / noteAttempt / endAttempts 改(不许再直接 setProbes / setSticky)', async () => {
+  await check('25 设备切换直接订阅共享探针，确认中、取消和结束都写回这张表', async () => {
     const tsx = fs.readFileSync(path.resolve(__dirname, '../src/UnitsSheet.tsx'), 'utf8')
-    assert.doesNotMatch(tsx, /setProbes|setSticky/, '还有直接改探针 / 粘滞表的地方')
-    assert.match(tsx, /setMarks\(\(m\) => beginAttempt\(m, row\.id\)\)/, 'pick() 没从零开始')
-    assert.match(tsx, /setMarks\(\(m\) => noteAttempt\(m, row\.id, p\)\)/, 'note() 没走 noteAttempt')
-    assert.match(tsx, /setMarks\(endAttempts\)/, '关弹层 / 选云端没收「请允许」')
+    for (const call of ['useDeviceMarks()', 'beginDeviceAttempt(unitId)', 'noteDeviceAttempt(unitId, p)', 'endDeviceAttempts()'])
+      assert.ok(tsx.includes(call), call)
   })
 
   console.log(fails.length ? `\n${fails.length} failed` : '\nall passed')

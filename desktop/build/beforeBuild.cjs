@@ -18,6 +18,11 @@ exports.default = async function beforeBuild(context) {
   if (!product.agentBackend) return true; // 本变体不捆后端 → 不拉内置运行时;true=保留默认依赖处理
   const platformName = context.platform.nodeName; // 'darwin' | 'win32' | 'linux'
   const archName = context.arch;                   // 'x64' | 'arm64' | 'armv7l'
+  if (platformName === 'darwin' && archName === 'arm64' && process.env.GITHUB_RUN_ID &&
+      process.env.GITHUB_RUN_ATTEMPT && process.env.FORSION_PREPARED_MAC_RUNTIMES ===
+      `${process.env.GITHUB_RUN_ID}/${process.env.GITHUB_RUN_ATTEMPT}`) {
+    return true; // This job already finished all four fetchers; afterPack checks the actual delivery.
+  }
   await fetchPython({ platformName, archName });
   await fetchNode({ platformName, archName });
   await fetchGit({ platformName, archName });

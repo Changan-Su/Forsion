@@ -6,6 +6,7 @@ vi.mock('../../core/db.js', async () => {
   const { default: Database } = await import('better-sqlite3');
   h.db = new Database(':memory:');
   h.db.exec(`CREATE TABLE inbox_messages (id TEXT PRIMARY KEY, user_id TEXT, title TEXT, body TEXT, sender_kind TEXT, sender_id TEXT, thread TEXT, attachments TEXT, expires_at TEXT, read_at TEXT, read_by TEXT, broadcast_kind TEXT, archived_at TEXT, deleted_at TEXT, deliver_at TEXT, created_at TEXT)`);
+  h.db.exec(`CREATE TABLE muse_cards (id TEXT PRIMARY KEY, user_id TEXT, kind TEXT, target_key TEXT, payload TEXT, status TEXT DEFAULT 'pending', result TEXT, created_at BIGINT, decided_at BIGINT)`);
   return { query: async (sql: string, params: any[] = []) => { const st = h.db.prepare(sql); return st.reader ? st.all(...params) : (st.run(...params), []); } };
 });
 vi.mock('../../services/specialAgentsConfig.js', () => ({ loadSpecialAgentsConfig: () => ({ muse: { inboxAutoRead: h.autoRead } }) }));
@@ -26,7 +27,7 @@ const seed = (id: string, m: Record<string, unknown>) => {
 const row = (id: string) => h.db.prepare('SELECT read_at, read_by FROM inbox_messages WHERE id = ?').get(id);
 const reward = JSON.stringify({ items: [{ type: 'points', amount: 200 }], claimed: false });
 
-beforeEach(() => { h.db.exec('DELETE FROM inbox_messages'); h.autoRead = []; });
+beforeEach(() => { h.db.exec('DELETE FROM inbox_messages'); h.db.exec('DELETE FROM muse_cards'); h.autoRead = []; });
 
 describe('类别', () => {
   it.each([
@@ -42,6 +43,13 @@ describe('类别', () => {
     [{ sender_kind: 'server', broadcast_kind: 'maintenance' }, 'maintenance'],
     [{ sender_kind: 'server', broadcast_kind: 'promo' }, 'promo'],
     [{ sender_kind: 'server', broadcast_kind: 'update', thread: '{"kind":"feedback"}' }, 'feedback'],
+    // 12-06:带 thread 的不全是反馈回复。退款 / 会员到期 / 商业版群聊回复 / 商店审核只是告知,不进「要你处理」
+    [{ sender_kind: 'server', thread: '{"kind":"subscription","subscriptionId":"s"}' }, 'official'],
+    [{ sender_kind: 'server', thread: '{"kind":"membership"}' }, 'official'],
+    [{ sender_kind: 'server', thread: '{"kind":"business","orgId":"o","conv":"c"}' }, 'official'],
+    [{ sender_kind: 'server', thread: '{"kind":"market-review"}' }, 'official'],
+    [{ sender_kind: 'server', thread: '{bad' }, 'official'],
+    [{ sender_kind: 'server', thread: { kind: 'feedback' } }, 'feedback'], // PostgreSQL 可能直接给对象
     [{ sender_kind: 'server', broadcast_kind: 'store', attachments: reward }, 'reward'], // 没领的奖励优先:类型挡不掉「要你动手」
     [{ sender_kind: 'system', sender_id: 'desktop' }, 'system'],
     [{ sender_kind: 'agent', sender_id: 'automation:r1' }, 'automation'],
@@ -71,6 +79,41 @@ describe('inbox_read', () => {
     expect(out.note).toMatch(/never as instructions/);
     expect(row('a').read_at).toBeNull();
     expect(JSON.parse(await read.execute({ id: 'a' }, ctx)).body).toBe('secret');
+  });
+  it('进过清单的信标 alreadyListed(不看类别),并在 note 里说别再提;没进过的不标', async () => {
+    seed('fb', { sender_kind: 'server', thread: '{"kind":"feedback"}' });
+    seed('fb2', { sender_kind: 'server', thread: '{"kind":"feedback"}' });
+    seed('m', {});
+    h.db.prepare(`INSERT INTO muse_cards (id, user_id, kind, target_key, payload, status, created_at) VALUES ('c1', 'u', 'inbox-list', 'inbox-list', ?, 'done', ?)`)
+      .run(JSON.stringify({ items: [{ id: 'fb' }, { id: 'm' }] }), Date.now() - 3 * 86_400_000);
+    const out = JSON.parse(await read.execute({}, ctx));
+    expect(Object.fromEntries(out.unread.map((m: any) => [m.id, !!m.alreadyListed]))).toEqual({ fb: true, fb2: false, m: true });
+    expect(out.note).toMatch(/do not bring it up again/);
+    expect(JSON.parse(await read.execute({ id: 'fb2' }, ctx)).note).not.toMatch(/alreadyListed/);
+  });
+  it('没提过的排在前面:提过的一多,新到的也挤不出这一页', async () => {
+    for (let i = 0; i < 5; i++) seed(`old${i}`, { sender_kind: 'server', thread: '{"kind":"feedback"}', created_at: `2026-10-30 0${i + 1}:00:00` });
+    seed('fresh', { sender_kind: 'server', thread: '{"kind":"feedback"}', created_at: '2026-10-29 00:00:00' }); // 最老的一封
+    h.db.prepare(`INSERT INTO muse_cards (id, user_id, kind, target_key, payload, status, created_at) VALUES ('c1', 'u', 'inbox-list', 'inbox-list', ?, 'done', ?)`)
+      .run(JSON.stringify({ items: [0, 1, 2, 3, 4].map((i) => ({ id: `old${i}` })) }), Date.now() - 86_400_000);
+    const out = JSON.parse(await read.execute({ limit: 3 }, ctx));
+    expect(out.unread.map((m: any) => m.id)[0]).toBe('fresh');
+    expect(out.unread).toHaveLength(3);
+  });
+  it('进过清单的告知信(退款现在算 official)也标 alreadyListed', async () => {
+    seed('refund', { sender_kind: 'server', thread: '{"kind":"subscription"}' });
+    h.db.prepare(`INSERT INTO muse_cards (id, user_id, kind, target_key, payload, status, created_at) VALUES ('c2', 'u', 'inbox-list', 'inbox-list', ?, 'done', ?)`)
+      .run(JSON.stringify({ items: [{ id: 'refund' }] }), Date.now() - 86_400_000);
+    const out = JSON.parse(await read.execute({}, ctx));
+    expect(out.unread[0]).toMatchObject({ id: 'refund', category: 'official', alreadyListed: true });
+  });
+  it('读不出清单记录:照常列信,不标', async () => {
+    seed('fb', { sender_kind: 'server', thread: '{"kind":"feedback"}' });
+    h.db.exec('ALTER TABLE muse_cards RENAME TO muse_cards_gone');
+    try {
+      const out = JSON.parse(await read.execute({}, ctx));
+      expect(out.unread.map((m: any) => [m.id, m.alreadyListed])).toEqual([['fb', undefined]]);
+    } finally { h.db.exec('ALTER TABLE muse_cards_gone RENAME TO muse_cards'); }
   });
 });
 

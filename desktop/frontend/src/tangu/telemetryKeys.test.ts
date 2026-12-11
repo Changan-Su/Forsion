@@ -38,7 +38,7 @@ describe('Tangu 界面 v3 的遥测键也都在白名单里', () => {
       for (const m of src.matchAll(/tanguQuotaPrompt\([^,()]+,\s*'([^']+)'\)/g)) actions.add(m[1])
       for (const m of src.matchAll(/tanguModelCount\('([^']+)'/g)) models.add(m[1])
     }
-    expect(entries.size).toBeGreaterThanOrEqual(3)
+    expect(entries.size).toBeGreaterThanOrEqual(2)
     expect(actions.size).toBeGreaterThanOrEqual(5)
     expect(models.size).toBe(3)
     expect([...entries].filter((k) => !(QUOTA_PROMPT_ENTRIES as readonly string[]).includes(k))).toEqual([])

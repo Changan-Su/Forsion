@@ -9,4 +9,11 @@
     <string name="local_engine_running">Forsion is running on this phone</string>
     <string name="local_engine_running_text">Stops by itself after 10 minutes with nothing to do</string>
     <string name="local_engine_stop">Stop</string>
+    <string name="unit_view_close">Close</string>
+    <string name="unit_view_lan">Connecting to %1$s…</string>
+    <string name="unit_view_relay">Opening %1$s via relay…</string>
+    <string name="unit_view_failed">Could not open this device. Check that it is online and device sharing is enabled.</string>
+    <string name="unit_view_auth">Sign in again to open this device.</string>
+    <string name="unit_view_retry">Retry</string>
+    <string name="unit_view_missing">This device is no longer in your account.</string>
 </resources>

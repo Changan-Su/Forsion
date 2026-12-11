@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import type { Server } from 'node:http';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -8,7 +8,7 @@ import { agentSyncDefault, cloudAccountScope, contentSyncOwnership, registerAgen
 import { agentsDir } from '../core/tanguHome.js';
 import type { AgentFilesBrain } from '../seams/cloudBrain.js';
 
-const state = vi.hoisted(() => ({ hostExec: true, brain: {} as AgentFilesBrain, mirror: vi.fn(async () => {}) }));
+const state = vi.hoisted(() => ({ hostExec: true, brain: {} as AgentFilesBrain, mirror: vi.fn(async () => {}), mark: vi.fn(() => {}), drain: vi.fn(async (_scope: string, _ms: number) => ({ drained: true, uncertain: [] as string[] })) }));
 vi.mock('../core/http.js', () => ({
   authMiddleware: (req: express.Request & { user?: { userId: string } }, _res: express.Response, next: express.NextFunction) => {
     req.user = { userId: 'local' }; next();
@@ -17,7 +17,8 @@ vi.mock('../core/http.js', () => ({
 vi.mock('../seams/runtime.js', () => ({
   deps: () => ({ profile: { capabilities: { hostExec: state.hostExec } }, brain: { agentFiles: state.brain } }),
 }));
-vi.mock('../agents/humanFolder.js', () => ({ mirrorLegacyHuman: state.mirror }));
+vi.mock('../agents/humanFolder.js', () => ({ mirrorLegacyHuman: state.mirror, markHumanLibrary: state.mark }));
+vi.mock('../services/agentFileSync.js', () => ({ drainHumanSync: state.drain }));
 vi.mock('../services/memorySyncService.js', () => ({ syncNow: vi.fn(), getSyncStatus: vi.fn() }));
 vi.mock('../agents/agentRegistry.js', () => ({}));
 const { default: router } = await import('./memory.js');
@@ -47,7 +48,7 @@ beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), 'forsion-content-owner-'));
   vi.stubEnv('TANGU_HOME', home);
   state.brain = {} as AgentFilesBrain;
-  state.hostExec = true;
+  state.hostExec = true; state.mark.mockReset(); state.drain.mockClear();
   state.mirror.mockClear();
   currentToken = token('alpha');
   registerAgentSyncIdentity(state.brain, origin + '/', () => currentToken);
@@ -157,4 +158,38 @@ it('a new-body change already on disk is not reported as failed when only the mi
   expect(r.status).toBe(200);
   expect(await r.json()).toMatchObject({ ok: true, human: true, agents: false });
   expect(contentSyncOwnership(alpha)).toEqual({ human: true, agents: false });
+});
+
+describe('card 3: POST human-handover (12-09)', () => {
+  const file = () => join(agentsDir(), '.cloudsync-default.json');
+  const revision = () => JSON.parse(readFileSync(file(), 'utf8')).accounts[alpha].revision as number;
+  it('writes the Human library marker first, flips only the human bit, never mirrors, waits for the round and returns what it says', async () => {
+    let bitAtMark: boolean | undefined;
+    state.mark.mockImplementation(() => { bitAtMark = contentSyncOwnership(alpha).human; });
+    state.drain.mockResolvedValueOnce({ drained: false, uncertain: ['human/WidgetData/w_1/data.db'] });
+    const r = await call('POST', '/agent/sync/human-handover', { expectedAccount: origin + '::alpha' });
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ ok: true, human: true, agents: false, drained: false, uncertain: ['human/WidgetData/w_1/data.db'] });
+    expect(bitAtMark).toBe(false); // 先记标记,再翻位
+    expect(state.mirror).not.toHaveBeenCalled();
+    expect(state.drain).toHaveBeenCalledWith(alpha, 30_000);
+    expect(contentSyncOwnership(beta)).toEqual({ human: false, agents: false });
+  });
+  it('writes again when human already belongs to the new sync (revision moves), and clamps the wait', async () => {
+    expect((await call('POST', '/agent/sync/human-handover', {})).status).toBe(200);
+    const first = revision();
+    expect((await call('POST', '/agent/sync/human-handover', { waitMs: 999_999 })).status).toBe(200);
+    expect(revision()).toBe(first + 1);
+    expect(state.drain).toHaveBeenLastCalledWith(alpha, 120_000);
+    await call('POST', '/agent/sync/human-handover', { waitMs: -5 });
+    expect(state.drain).toHaveBeenLastCalledWith(alpha, 0);
+  });
+  it('refuses a stale account and a marker it cannot write, before touching the owner file', async () => {
+    const before = readFileSync(file(), 'utf8');
+    expect((await call('POST', '/agent/sync/human-handover', { expectedAccount: origin + '::beta' })).status).toBe(409);
+    state.mark.mockImplementation(() => { throw new Error('disk full'); });
+    expect((await call('POST', '/agent/sync/human-handover', {})).status).toBe(500);
+    expect(readFileSync(file(), 'utf8')).toBe(before);
+    expect(state.drain).not.toHaveBeenCalled();
+  });
 });
