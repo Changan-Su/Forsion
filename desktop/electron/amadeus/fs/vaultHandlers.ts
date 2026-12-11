@@ -69,6 +69,7 @@ export const VAULT_WRITE_EVENTS: Record<string, (a: unknown[], isPagePath: (rel:
   [IPC.deleteFolder]: () => [IPC.structureChange],
   [IPC.moveFolder]: () => [IPC.structureChange],
   [IPC.trashEntry]: () => [IPC.structureChange],
+  [IPC.trashIfSame]: () => [IPC.structureChange],
   [IPC.restoreTrash]: () => [IPC.structureChange],
   [IPC.deleteTrashEntry]: () => [IPC.structureChange],
   [IPC.emptyTrash]: () => [IPC.structureChange],
@@ -106,7 +107,7 @@ export interface VaultHandlerDependencies {
 export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
   const { vault, index, rememberPage: persistLastPage, notifyAll } = deps
   const serializeStructure = createStructureQueue()
-  const structureChannels = new Set<string>(STRUCTURE_OPS.map((name) => IPC[name]))
+  const structureChannels = new Set<string>([...STRUCTURE_OPS.map((name) => IPC[name]), IPC.trashIfSame])
   const handle: VaultHandlerDependencies['handle'] = (channel, fn) => {
     deps.handle(channel, (event, ...args) => {
       const invoke = () => fn(event, ...args)
@@ -742,6 +743,32 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
   handle(IPC.trashEntry, async (_e, rel: string) => {
     await withPathLock(rel, () => vault.trashEntry(rel)) // 锁同改名(P0-3):笔记删除走这条;文件夹的键碰不上任何笔记写,无害
     await index.build()
+  })
+  // 内容拓展退订(C7,主进程经 vaultFace 调):每个文件还和装的时候一模一样(摘要对得上、是普通文件、路上没有链接)才进回收站。
+  // 核对与挪走在同一把路径写锁里:同篇的保存排在它前面或后面,不会夹在「核完」和「挪走」之间。回每个挪没挪。
+  handle(IPC.trashIfSame, async (_e, items: unknown) => {
+    const list = Array.isArray(items) ? items.slice(0, 5000) : []
+    const root = vault.getRoot()
+    const realRoot = root ? await fs.realpath(root).catch(() => null) : null
+    if (!root || !realRoot) return list.map(() => false)
+    const out: boolean[] = []
+    let failed = false // 核对过了、挪的时候出错(回收站读不出、换了库……):不能当「改过、留下」报,整次报错,记录留着可以再退
+    for (const it of list) {
+      const { rel, sha256 } = (it ?? {}) as { rel?: unknown; sha256?: unknown }
+      if (typeof rel !== 'string' || typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256)) { out.push(false); continue }
+      out.push(await withPathLock(rel, async () => {
+        const abs = vault.absPath(rel)
+        const st = await fs.lstat(abs).catch(() => null)
+        if (!st?.isFile()) return false
+        if ((await fs.realpath(abs).catch(() => null)) !== path.join(realRoot, path.relative(root, abs))) return false
+        if (createHash('sha256').update(await fs.readFile(abs)).digest('hex') !== sha256) return false
+        try { await vault.trashEntry(rel, root) } catch { failed = true; return false }
+        return true
+      }).catch(() => false))
+    }
+    if (out.some(Boolean)) await index.build()
+    if (failed) throw new Error('trash: some unchanged files could not be moved to the trash')
+    return out
   })
   handle(IPC.listTrash, async () => vault.listTrash())
   handle(IPC.restoreTrash, async (_e, name: string) => {

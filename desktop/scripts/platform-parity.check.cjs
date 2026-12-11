@@ -83,6 +83,7 @@ const SKIP = {
   SyncQuitCard: '退出卡问的是桌面主进程的退出门禁(window.remoteSync.quitGate,智库同步第 2 步 5C);手机不落盘、没有本机同步引擎,退出不用等',
   SyncSetupHost: '首登同步卡片管的是本地库远程同步(window.remoteSync,桌面专属);手机没有同步引擎、直接读云端(云同步开启方案 2026-10-20 第六节)',
   pluginOfSpace: '只给 mainAction open-plugin 用(插件沙箱「在我的 Forsion 打开」):这条只由桌面主进程从沙箱安装流程发出,手机没有插件沙箱',
+  revealHere: '只给 mainAction reveal-in-tree 用(商店浮窗放好内容拓展后「在文件树里看看」,C7):放内容拓展只在桌面(手机商店只读,写不了本机智库)',
   // —— 启动序列 ——
   loadTanguEntry: 'Tangu 界面热更新只做桌面(落地计划 §2):桌面 / 网页经它在界面包与编进宿主的那份之间挑;手机照旧静态编进 APK,mobileEntry 直接静态 import activateTangu 交给 installEngine',
   installMultiWindow: '移动端无卫星窗;实现本身对非 electron 天然 no-op',

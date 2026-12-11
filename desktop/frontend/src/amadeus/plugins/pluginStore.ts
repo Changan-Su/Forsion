@@ -345,6 +345,12 @@ function configuredWorkFolder(pluginId: string): string | null {
   return path && !path.split('/').some(part => !part.trim() || part === '.' || part === '..') ? path : null
 }
 
+/** 一个生效 id 的工作文件夹(相对库根),与 ctx.app.workFolder({ preferId: true }) 同口径:用户自定义的优先,否则 `Plugins/<id>`。
+ *  内容拓展(商店的 `market-<条目 id>`,C7)放文件就按它取 —— 不按显示名、不手拼路径。 */
+export function pluginWorkFolder(pluginId: string): string {
+  return configuredWorkFolder(pluginId) ?? defaultWorkFolder(pluginId)
+}
+
 /** Use the actual plugin catalog and ownership ledger. Users may keep ordinary notes alongside plugin folders. */
 export function pluginNoteOwnership(root: string): (path: string) => boolean {
   const plugins = usePluginStore.getState().plugins
