@@ -81,7 +81,7 @@ describe('hand-off between storage keys', () => {
   it('the view doing the move hands over its touches, cleared entries included', () => {
     const storage = memory(), touched = noTouches()
     writeUIState('widget', { ...emptyUIState(), purchased: { x: true }, values: { main: 'beef' } }, storage)
-    const before = { ...emptyUIState(), purchased: { x: true } }, after = { ...emptyUIState(), values: { people: 5 } }
+    const before: UIUserState = { ...emptyUIState(), purchased: { x: true } }, after: UIUserState = { ...emptyUIState(), values: { people: 5 } }
     noteUITouches(touched, before, after)
     expect(handOffUIState('chat', 'widget', { state: after, touched }, storage)).toEqual({ ...emptyUIState(), values: { main: 'beef', people: 5 } })
   })
