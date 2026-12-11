@@ -130,6 +130,9 @@ describe('readContentPackage: the whole-package check, done again here', () => {
     expect(await verdictOf(await contentZip({ 'content/Deck/a.md': 'a', 'content/deck/b.md': 'b' }))).toEqual(['content/deck/:duplicate', 'content/deck/b.md:duplicate'])
     // 只差 Unicode 组合方式的两种写法:拷出来是一个文件夹还是两个看落到哪个文件系统 = 歧义,拒
     expect(await verdictOf(await contentZip({ 'content/caf\u00e9/a.md': 'a', 'content/cafe\u0301/b.md': 'b' }))).toEqual(['content/cafe\u0301/:duplicate', 'content/caf\u00e9/b.md:duplicate'])
+    // 只小写认不出的大小写对(ς / σ):折叠大小写的文件系统上是同一个文件夹
+    const sigma = await verdictOf(await contentZip({ 'content/\u03c3/a.md': 'a', 'content/\u03c2/b.md': 'b' }))
+    expect(Array.isArray(sigma) && sigma.length > 0 && sigma.every((x) => x.endsWith(':duplicate'))).toBe(true)
     // 显式的目录条目也进撞名表:`a.md` 文件和 `a.md/` 目录同时在;目录条目和文件的目录写法不同
     const z = new JSZip()
     z.file('manifest.json', JSON.stringify(MANIFEST)); z.file('content/ok.md', 'ok'); z.file('content/a.md', 'x'); z.folder('content/a.md')
@@ -317,6 +320,7 @@ describe('targetProblems: what would break once the files are in this vault', ()
     const t = { vaultRoot: '/v', folder: 'Plugins/market-x', platform: 'darwin' as const }
     expect(C.targetProblems(['a/CON.md', 'nul', 'com1.txt', 'Lpt9.md', 'COM¹.md', 'ok/console.md', 'aux2.md', 'prn/x.md'], t).map((p) => `${p.path}:${p.reason}`))
       .toEqual(['a/CON.md:reserved', 'nul:reserved', 'com1.txt:reserved', 'Lpt9.md:reserved', 'COM¹.md:reserved', 'prn/x.md:reserved'])
+    expect(C.targetProblems(['CONOUT$/notes.md', 'conin$.md', 'console.md'], t).map((p) => `${p.path}:${p.reason}`)).toEqual(['CONOUT$/notes.md:reserved', 'conin$.md:reserved'])
   })
   it('path length is judged for this system: Windows 259 characters for the whole path; elsewhere 1023 bytes; any segment 255 bytes', () => {
     const rel = `${'d'.repeat(100)}/${'f'.repeat(90)}.md`

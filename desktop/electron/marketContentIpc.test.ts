@@ -154,6 +154,51 @@ describe('install', () => {
     expect(trashed).toEqual([])
     expect(readFileSync(join(root, FOLDER, 'a.deck.md'), 'utf8')).toBe('deck a')
   })
+
+  it('placing inside an older copy\'s folder: the older record forgets the files under it (never trashes the new copy\'s)', async () => {
+    await install({ folder: 'Plugins/A' }) // A: a.deck.md, N3/b.deck.md
+    rmSync(join(root, 'Plugins/A/N3'), { recursive: true }) // the user moved N3 away
+    const OTHER = '9a8b7c6d-1111-4222-8333-444455556666'
+    deps.download = vi.fn(async () => ({ info: { type: 'amadeus-plugin' }, buf: await zip({ 'manifest.json': JSON.stringify(MANIFEST), 'content/b.deck.md': 'deck b' }) }))
+    expect(await install({ folder: 'Plugins/A/N3' }, OTHER)).toMatchObject({ ok: true, folder: 'Plugins/A/N3' })
+    const recs = JSON.parse(readFileSync(deps.ledgerFile, 'utf8')).records as Array<{ itemId: string; folder: string; files: Array<{ path: string }> }>
+    expect(recs.map((r) => [r.itemId === ITEM ? 'A' : 'B', r.folder, r.files.map((f) => f.path)])).toEqual([['A', 'Plugins/A', ['a.deck.md']], ['B', 'Plugins/A/N3', ['b.deck.md']]])
+    await remove() // unsubscribing A: its a.deck.md only
+    expect(trashed).toEqual(['Plugins/A/a.deck.md'])
+    expect(readFileSync(join(root, 'Plugins/A/N3/b.deck.md'), 'utf8')).toBe('deck b')
+  })
+
+  it('a record written ahead but never confirmed (stopped before the rename) claims nothing', async () => {
+    const ledger = deps.ledgerFile
+    mkdirSync(join(tmp, 'home', '.market-content'), { recursive: true })
+    const sha = createHash('sha256').update('deck a').digest('hex')
+    writeFileSync(ledger, JSON.stringify({ v: 1, dismissed: [], records: [{ vault: root, itemId: ITEM, folder: FOLDER, version: '1.0.0', installedAt: 1, pending: true, files: [{ path: 'a.deck.md', sha256: sha, bytes: 6 }] }] }))
+    mkdirSync(join(root, FOLDER), { recursive: true }); writeFileSync(join(root, FOLDER, 'a.deck.md'), 'deck a') // the same files arrived from elsewhere
+    const st = await handlers['market:contentState'](ev, [{ itemId: ITEM, folder: FOLDER }])
+    expect(st.items[ITEM]).toMatchObject({ records: [], folder: 'present' })
+    expect(await remove()).toEqual({ vault: true, trashed: 0, kept: 0, folders: [] })
+    expect(existsSync(join(root, FOLDER, 'a.deck.md'))).toBe(true)
+    // a placement that finishes confirms its record
+    await install({ folder: 'Plugins/fresh' })
+    expect(JSON.parse(readFileSync(ledger, 'utf8')).records.find((r: { folder: string }) => r.folder === 'Plugins/fresh').pending).toBeUndefined()
+  })
+
+  it('a link on the way to the folder, even one back into the vault, or a saved copy whose name would be too long → not placed', async () => {
+    mkdirSync(join(root, 'Real'))
+    symlinkSync(join(root, 'Real'), join(root, 'Alias'))
+    expect(await install({ folder: 'Alias/decks' })).toEqual({ ok: false, code: 'bad-folder' })
+    expect(readdirSync(join(root, 'Real'))).toEqual([])
+    const long = `Plugins/${'d'.repeat(188)}`
+    expect(await install({ folder: long })).toMatchObject({ ok: true })
+    expect(await install({ folder: long, copy: true, version: '1.2.0' })).toEqual({ ok: false, code: 'bad-folder' })
+  })
+
+  it('a file where the folder would be: not "present" (nothing claims it is placed or there)', async () => {
+    mkdirSync(join(root, 'Plugins')); writeFileSync(join(root, FOLDER), 'a file')
+    const st = await handlers['market:contentState'](ev, [{ itemId: ITEM, folder: FOLDER }])
+    expect(st.items[ITEM].folder).toBe('unknown')
+    expect(await install()).toMatchObject({ ok: false })
+  })
 })
 
 describe('remove', () => {

@@ -28,6 +28,8 @@ export interface ContentRecord {
   version: string | null
   installedAt: number
   files: ContentRecordFile[]
+  /** 预写的记录:改名成功前一直带着。带着它的记录不算放过(崩在改名前后都不会把别处来的一份当成自己放的去删)。 */
+  pending?: true
 }
 interface LedgerData { v: 1; records: unknown[]; dismissed: unknown[] }
 
@@ -45,7 +47,8 @@ const safeRel = (p: unknown): boolean => typeof p === 'string' && !!p && !p.incl
 const isRecord = (x: unknown): x is ContentRecord => {
   const r = x as ContentRecord
   return !!r && typeof r === 'object' && typeof r.vault === 'string' && typeof r.itemId === 'string' && typeof r.folder === 'string' && safeFolder(r.folder) === r.folder
-    && (r.version === null || typeof r.version === 'string') && typeof r.installedAt === 'number' && Array.isArray(r.files)
+    && (r.version === null || typeof r.version === 'string') && typeof r.installedAt === 'number' && Array.isArray(r.files) && r.files.length > 0
+    && (r.pending === undefined || r.pending === true)
     && r.files.every((f) => f && safeRel(f.path) && typeof f.sha256 === 'string' && /^[0-9a-f]{64}$/.test(f.sha256) && Number.isSafeInteger(f.bytes) && f.bytes >= 0)
 }
 /** 记录里说的是这个智库、这个条目,但别的说不清:这个条目在这个智库里当「不知道」(不放、不删)。 */
@@ -57,6 +60,22 @@ const claimsItem = (x: unknown, vault: string): string | null => {
 export const sameRecord = (x: unknown, r: ContentRecord): boolean => { const y = x as ContentRecord; return !!y && y.vault === r.vault && y.itemId === r.itemId && y.folder === r.folder && y.installedAt === r.installedAt }
 /** `folder` 就是 `target`,或在它里面。 */
 export const folderWithin = (folder: string, target: string): boolean => folder === target || folder.startsWith(`${target}/`)
+/**
+ * 要往 `target` 里放新的一份了(那里刚才还是空的):这个智库里说那儿有东西的旧记录都作废 —— 记录的文件夹就是它或在它里面的,
+ * 整条作废;文件夹在它外面一层层包着它的,只摘掉落在它里面的那些文件(那些文件早不在了,不能让旧记录去认新放的这一份)。
+ */
+export function voidUnder(records: readonly unknown[], vault: string, target: string): unknown[] {
+  const out: unknown[] = []
+  for (const x of records) {
+    const r = x as ContentRecord
+    if (!isRecord(x) || r.vault !== vault) { out.push(x); continue }
+    if (folderWithin(r.folder, target)) continue
+    if (!folderWithin(target, r.folder)) { out.push(x); continue }
+    const files = r.files.filter((f) => !folderWithin(`${r.folder}/${f.path}`, target))
+    if (files.length) out.push({ ...r, files })
+  }
+  return out
+}
 const isDismissed = (x: unknown): x is { vault: string; itemId: string; version: string } => {
   const d = x as { vault?: unknown; itemId?: unknown; version?: unknown }
   return !!d && typeof d.vault === 'string' && typeof d.itemId === 'string' && typeof d.version === 'string'
@@ -95,7 +114,7 @@ export function createContentLedger(file: string) {
       const r = await load()
       if (!r.ok) return null
       return {
-        records: r.data.records.filter(isRecord).filter((x) => x.vault === vault),
+        records: r.data.records.filter(isRecord).filter((x) => x.vault === vault && !x.pending),
         dismissed: r.data.dismissed.filter(isDismissed).filter((x) => x.vault === vault).map(({ itemId, version }) => ({ itemId, version })),
         unclear: new Set(r.data.records.map((x) => claimsItem(x, vault)).filter((x): x is string => !!x)),
       }
@@ -129,7 +148,8 @@ async function resolveInVault(root: string, folder: string): Promise<string> {
   let probe = path.dirname(abs)
   for (;;) {
     const real = await fs.realpath(probe).catch((e: NodeJS.ErrnoException) => (e?.code === 'ENOENT' ? null : Promise.reject(new ContentError('unreadable'))))
-    if (real !== null) { if (!inside(root, real)) throw new ContentError('outside'); break }
+    // 已经在的那一层必须就是它自己:路上有链接(哪怕指回智库里)就不放 —— 记下的路径以后退订时也会因为对不上而退不掉
+    if (real !== null) { if (real !== probe) throw new ContentError(inside(root, real) ? 'bad-folder' : 'outside'); break }
     const up = path.dirname(probe)
     if (up === probe) throw new ContentError('outside')
     probe = up
@@ -137,9 +157,9 @@ async function resolveInVault(root: string, folder: string): Promise<string> {
   return abs
 }
 
-/** 文件夹在不在:'present' / 'absent' / 'unknown'(读不出)。 */
+/** 文件夹在不在:'present'(是个文件夹)/ 'absent' / 'unknown'(读不出,或那里是个文件、链接之类的别的东西)。 */
 export async function folderState(root: string, folder: string): Promise<'present' | 'absent' | 'unknown'> {
-  try { await fs.lstat(path.join(root, ...folder.split('/'))); return 'present' } catch (e) { return (e as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'absent' : 'unknown' }
+  try { return (await fs.lstat(path.join(root, ...folder.split('/')))).isDirectory() ? 'present' : 'unknown' } catch (e) { return (e as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'absent' : 'unknown' }
 }
 
 /** 拷之前另判(Windows 保留名:文件和目标文件夹的每一段;路径长度,含暂存目录比目标长出来的那一截)。 */
@@ -175,7 +195,7 @@ export async function placeContent(root: string, folder: string, files: readonly
     if (!firstMade) return
     for (let d = parent; inside(firstMade, d); d = path.dirname(d)) { if (await fs.rmdir(d).then(() => false, () => true)) break }
   }
-  if (!inside(root, await fs.realpath(parent).catch(() => ''))) { await undoParents(); throw new ContentError('outside') }
+  if ((await fs.realpath(parent).catch(() => '')) !== parent) { await undoParents(); throw new ContentError('outside') }
   const staging = path.join(parent, stagingName(target))
   try { await fs.mkdir(staging) } catch (e) { await undoParents(); throw e }
   io.onStaging?.(staging)
@@ -281,6 +301,7 @@ export async function copyFolderFor(root: string, folder: string, version: strin
   const tag = version && /^[0-9A-Za-z][0-9A-Za-z.+-]{0,39}$/.test(version) ? `v${version}` : new Date().toISOString().slice(0, 10)
   for (let n = 1; n < 10; n++) {
     const candidate = `${folder} (${tag})${n > 1 ? ` ${n}` : ''}`
+    if (safeFolder(candidate) !== candidate) throw new ContentError('bad-folder') // 长出来的名字记录里认不了(太长):不放,免得放了退不掉
     if ((await folderState(root, candidate)) === 'absent') return candidate
   }
   throw new ContentError('exists')

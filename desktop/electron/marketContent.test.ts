@@ -152,7 +152,7 @@ describe('the install record (on this device)', () => {
     const f = join(tmp, 'state', 'installs.json')
     const ledger = createContentLedger(f)
     expect(await ledger.read(root)).toEqual({ records: [], dismissed: [], unclear: new Set() })
-    await ledger.update((d) => { d.records.push({ vault: root, itemId: 'x', folder: FOLDER, version: '1', installedAt: 1, files: [] }, { vault: '/other', itemId: 'y', folder: 'P/y', version: null, installedAt: 1, files: [] }, { junk: true }) })
+    await ledger.update((d) => { d.records.push({ vault: root, itemId: 'x', folder: FOLDER, version: '1', installedAt: 1, files: [{ path: 'a.md', sha256: 'a'.repeat(64), bytes: 1 }] }, { vault: '/other', itemId: 'y', folder: 'P/y', version: null, installedAt: 1, files: [] }, { junk: true }) })
     expect((await ledger.read(root))?.records.map((r) => r.itemId)).toEqual(['x'])
     await ledger.update((d) => { d.records.splice(0, 1) })
     expect(JSON.parse(readFileSync(f, 'utf8')).records).toEqual([{ vault: '/other', itemId: 'y', folder: 'P/y', version: null, installedAt: 1, files: [] }, { junk: true }]) // 认不出的原样留着

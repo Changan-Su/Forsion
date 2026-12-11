@@ -127,9 +127,10 @@ export function checkEntries<T>(entries: ReadonlyArray<ContentEntry<T>>, root: s
   const problems: ContentProblem[] = []
   const files: Array<{ segs: string[]; path: string; ref: T }> = []
   const seen = new Set<string>()
-  const folded = new Set<string>() // 收下的文件,NFC 后小写的全路径
-  const dirs = new Map<string, string>() // 每一层目录:NFC 后小写 → 第一次见到的原样(不 NFC)
-  const dirKey = (raw: string): string => raw.normalize('NFC').toLowerCase()
+  const folded = new Set<string>() // 收下的文件,折叠大小写后的全路径
+  const dirs = new Map<string, string>() // 每一层目录:折叠大小写后 → 第一次见到的原样(不 NFC)
+  // 折叠大小写:NFC,先大写再小写(ς / σ、ß / ss 这类只小写认不出的也并到一起;只会多拒)
+  const dirKey = (raw: string): string => raw.normalize('NFC').toUpperCase().toLowerCase().normalize('NFC')
   const dirFits = (raw: string): boolean => { const had = dirs.get(dirKey(raw)); return had === undefined || had === raw }
   const prefixesOf = (segs: readonly string[]): string[] => segs.map((_, i) => segs.slice(0, i + 1).join('/'))
   for (const d of dirNames) {
@@ -158,7 +159,7 @@ export function checkEntries<T>(entries: ReadonlyArray<ContentEntry<T>>, root: s
     if (segs.some((s) => CONTROL.test(s) || [...CONTENT_FORBIDDEN_SEGMENT_CHARS].some((ch) => s.includes(ch)) || /[ .]$/.test(s))
       || path.length > CONTENT_LIMITS.pathLength || segs.length > CONTENT_LIMITS.depth) { problems.push({ path, reason: 'path' }); continue }
     if (!typeAllowed(segs[segs.length - 1])) { problems.push({ path, reason: 'type' }); continue }
-    const lower = path.toLowerCase()
+    const lower = dirKey(path)
     const nsegs = path.split('/')
     const prefixes = prefixesOf(segs.slice(0, -1)) // 原样(不 NFC):写法不同的同一层目录要认出来
     // 重名:同一个路径(NFC);只差大小写;它所在的哪一层目录和已有的写法不同;一个文件和一个文件夹同名(两个方向)
@@ -308,7 +309,7 @@ async function readPackage(buf: Buffer): Promise<ContentPackage> {
 }
 
 /** Windows 的保留设备名(不分大小写,带不带扩展名都算):放进智库后在 Windows 上建不出来,同步过去也落不了盘。 */
-const RESERVED = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?$/i
+const RESERVED = /^(con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?$/i
 /** 一段名字的字节上限(各家文件系统都是 255)。 */
 const SEGMENT_BYTES = 255
 

@@ -11,7 +11,7 @@
 import type { IpcMainInvokeEvent } from 'electron'
 import type { DownloadProgress } from './marketInstall'
 import { readContentPackage, type ContentProblem } from './addonContent'
-import { ContentError, copyFolderFor, createContentLedger, folderState, folderWithin, placeContent, planRemoval, recordFiles, removeContent, safeFolder, sameRecord, vaultRealRoot, type ContentRecord, type TrashIfSame } from './marketContent'
+import { ContentError, copyFolderFor, createContentLedger, folderState, placeContent, planRemoval, recordFiles, removeContent, safeFolder, sameRecord, vaultRealRoot, voidUnder, type ContentRecord, type TrashIfSame } from './marketContent'
 import { createSerialQueue } from './configWrite'
 import JSZip from 'jszip'
 import { planZipFiles } from '../shared/marketPackage'
@@ -139,10 +139,12 @@ export function registerMarketContentIpc(ipc: { handle(channel: string, fn: (e: 
         // 记录先写(预写):写不下就不放。那个文件夹(和它里面)的旧记录作废 —— 那里刚才还是空的,旧记录说的东西早不在了
         commit: async () => {
           if (!sameVault(await vault(), v.root)) throw new ContentError('vault-changed')
-          await ledger.update((d) => { d.records = d.records.filter((x) => { const y = x as ContentRecord; return !(y?.vault === v.root && typeof y.folder === 'string' && folderWithin(y.folder, target)) }); d.records.push(record) })
+          await ledger.update((d) => { d.records = voidUnder(d.records, v.root, target); d.records.push({ ...record, pending: true }) })
         },
         rollback: () => ledger.update((d) => { d.records = d.records.filter((x) => !sameRecord(x, record)) }),
       })
+      // 改名成功:记录转正。写不下 = 这一份留成「已经在了」(没记录,退订时不动它),不当失败报
+      await ledger.update((d) => { for (const x of d.records) if (sameRecord(x, record)) delete (x as ContentRecord).pending }).catch(() => {})
       return { ok: true, folder: target, files: pkg.files.length, bytes: pkg.bytes, sizes: pkg.files.map((f) => ({ path: f.rel, bytes: f.bytes.length })), version: got }
     } catch (err) {
       if (err instanceof ContentError) return fail(err.code, err.problems)

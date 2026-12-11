@@ -89,3 +89,10 @@ it('a save queued first on the same file finishes before the check: the edited f
   expect(moved).toEqual([false])
   expect(await fs.readFile(path.join(local, DIR, 'a.deck.md'), 'utf8')).toBe('deck a\nreview progress')
 })
+
+it('the trash cannot be written (its record unreadable): an error, never "changed, kept" (the caller keeps its install record)', async () => {
+  await fs.mkdir(path.join(local, '.trash'), { recursive: true })
+  await fs.writeFile(path.join(local, '.trash', '.meta.json'), '{ not json')
+  await expect(runtime.vaultFace.call(IPC.trashIfSame, [[{ rel: `${DIR}/a.deck.md`, sha256: sha('deck a') }]], 'host:market-content')).rejects.toThrow(/could not be moved/)
+  expect(await exists(`${DIR}/a.deck.md`)).toBe(true)
+})

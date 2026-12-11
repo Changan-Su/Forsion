@@ -18,7 +18,8 @@ import { useEscape } from '@amadeus/components/Dialogs'
 import { addonsEnabled } from '@amadeus/plugins/addons/flag'
 import { pluginDisplayName } from '@amadeus/plugins/display'
 import { externalPluginsLoaded, usePluginStore } from '@amadeus/plugins/pluginStore'
-import { compareAppVersions, marketplaceCompatibility } from '../../../shared/marketplace'
+import { marketplaceCompatibility } from '../../../shared/marketplace'
+import { compareMarketVersions } from '../../../shared/marketPluginUpdates'
 import { registerMessages, useI18n } from '../i18n'
 import { ipcErrorText } from '../ipcError'
 import type { MarketCard } from '../types'
@@ -669,7 +670,7 @@ export function MarketSubscriptions({ store }: { store: AddonStore }) {
     const content = isContentAddon(s.item)
     const here = content ? (cstate === undefined ? 'asking' : contentHere(cstate, s.itemId)) : null
     const placedHere = content ? cstate?.items[s.itemId] : undefined
-    const newer = content && s.available ? newerContent(placedHere, s.item?.latestVersion, compareAppVersions) : null
+    const newer = content && s.available ? newerContent(placedHere, s.item?.latestVersion, compareMarketVersions) : null
     let status: string
     let tone: 'ok' | 'warn' | 'muted' = 'muted'
     // a content add-on: files in this vault (never a plugin); only clicks here place or remove them

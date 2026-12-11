@@ -83,6 +83,7 @@ registerMessages({
   'market.content.unsubMsg': { zh: '其他设备上的那几份不会动。', en: 'Copies on your other devices are not touched.' },
   'market.content.unsubDone': { zh: '已退订「{name}」：{n} 个文件进了回收站，{m} 个改过的留着。', en: 'Unsubscribed from "{name}". Moved to the trash: {n}; changed and kept: {m}.' },
   'market.content.unsubDoneNone': { zh: '已退订「{name}」，这个智库里的文件没动。', en: 'Unsubscribed from "{name}"; the files in this vault were not touched.' },
+  'market.content.unsubTrashFailed': { zh: '已退订「{name}」，但有的文件没能挪进回收站，留在了原处。', en: 'Unsubscribed from "{name}", but some files could not be moved to the trash; they stay where they are.' },
 })
 
 const filesText = (t: (k: string, v?: Record<string, unknown>) => string, files: number, bytes: number): string =>
@@ -237,7 +238,11 @@ export function ContentUnsubscribeDialog({ itemId, name, onClose, onDone }: { it
     try {
       await unsubscribeAddon(itemId)
       // only this device's copy in the vault the card was about, by the record; none / not known = nothing touched
-      const res = none ? null : await removeContentFiles(itemId, state ?? null)
+      let res: Awaited<ReturnType<typeof removeContentFiles>> | null = null
+      if (!none) {
+        // the trash failed part way: the record stays (subscribing again and unsubscribing retries); never reported as "changed"
+        try { res = await removeContentFiles(itemId, state ?? null) } catch { onDone(); panelToast(t('market.content.unsubTrashFailed', { name }), true); return }
+      }
       onDone()
       panelToast(res && res.vault && !res.unknown && res.folders.length ? t('market.content.unsubDone', { name, n: res.trashed, m: res.kept }) : t('market.content.unsubDoneNone', { name }))
     } catch (e) {

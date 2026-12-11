@@ -752,6 +752,7 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
     const realRoot = root ? await fs.realpath(root).catch(() => null) : null
     if (!root || !realRoot) return list.map(() => false)
     const out: boolean[] = []
+    let failed = false // 核对过了、挪的时候出错(回收站读不出、换了库……):不能当「改过、留下」报,整次报错,记录留着可以再退
     for (const it of list) {
       const { rel, sha256 } = (it ?? {}) as { rel?: unknown; sha256?: unknown }
       if (typeof rel !== 'string' || typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256)) { out.push(false); continue }
@@ -761,11 +762,12 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
         if (!st?.isFile()) return false
         if ((await fs.realpath(abs).catch(() => null)) !== path.join(realRoot, path.relative(root, abs))) return false
         if (createHash('sha256').update(await fs.readFile(abs)).digest('hex') !== sha256) return false
-        await vault.trashEntry(rel)
+        try { await vault.trashEntry(rel, root) } catch { failed = true; return false }
         return true
       }).catch(() => false))
     }
     if (out.some(Boolean)) await index.build()
+    if (failed) throw new Error('trash: some unchanged files could not be moved to the trash')
     return out
   })
   handle(IPC.listTrash, async () => vault.listTrash())

@@ -981,6 +981,13 @@ function stagingLeft(vault) {
   try { walk(vault, '') } catch { /* no vault */ }
   return out
 }
+/** Every path under the vault except its trash (to see that a failed copy left nothing, whatever it was called). */
+function vaultTree(vault) {
+  const out = []
+  const walk = (dir, rel) => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) { if (!rel && e.name === '.trash') continue; const r = rel ? `${rel}/${e.name}` : e.name; out.push(r); if (e.isDirectory()) walk(path.join(dir, e.name), r) } }
+  try { walk(vault, '') } catch { /* no vault */ }
+  return out.sort()
+}
 const trashOriginals = (vault) => { try { return Object.values(JSON.parse(fs.readFileSync(path.join(vault, '.trash', '.meta.json'), 'utf8'))).map((m) => m.original).sort() } catch { return [] } }
 /** The temp-name rules of the Extend bundled with this build (its two vault-sync engines), read from the bundle itself. */
 function extendSkipRules() {
@@ -1107,6 +1114,7 @@ async function runC7Flow(stub, homes, logs, errors) {
     check('C7-7b "Leave it": 1.2.0 is not offered again in this vault (nothing copied)', await sp.locator(`[data-subscription-save-new="${C7.n3}"]`).count() === 0 && !fs.existsSync(path.join(vault, `${folder} (v1.2.0)`)))
     // ── C7-8 a failure half way (test seam, unpackaged builds only): nothing left ──
     logs.length = 0
+    const treeBefore = vaultTree(vault)
     await app.evaluate(() => { process.env.FORSION_TEST_CONTENT_FAIL_AT = '2' })
     sp = await detailOf(app, win, C7.n3, C7.n3Name || 'N3 decks')
     await sp.locator('[data-market-detail-tab="versions"]').click()
@@ -1115,7 +1123,9 @@ async function runC7Flow(stub, homes, logs, errors) {
     const failedText = await notice(sp).innerText({ timeout: 20_000 }).catch(() => '')
     await app.evaluate(() => { delete process.env.FORSION_TEST_CONTENT_FAIL_AT })
     const failStaged = stagingLogged(logs)
-    check('C7-8a a copy failing half way: the user is told; no folder, no staging folder left in the vault', /injected failure/.test(failedText) && !fs.existsSync(path.join(vault, `${folder} (v1.0.0)`)) && stagingLeft(vault).length === 0, `${failedText.replace(/\s+/g, ' ')} | left ${stagingLeft(vault).join(',')}`)
+    const treeAfter = vaultTree(vault)
+    const leftOver = treeAfter.filter((x) => !treeBefore.includes(x))
+    check('C7-8a a copy failing half way: the user is told; the vault is exactly as before (no folder, no staging folder, whatever its name)', /injected failure/.test(failedText) && !fs.existsSync(path.join(vault, `${folder} (v1.0.0)`)) && leftOver.length === 0 && treeAfter.length === treeBefore.length, `${failedText.replace(/\s+/g, ' ')} | left ${leftOver.join(',')}`)
     check('C7-8b the staging folder it used is named so both sync engines of the bundled Extend skip it (never queued for upload)', failStaged.length === 1 && rules.every((re) => re.test(path.basename(failStaged[0]))), failStaged.map((d) => path.basename(d)).join(','))
     check('C7-8c nothing recorded for the failed copy', ledgerOf(home)?.records?.length === 2)
     // ── C7-9 a collection with a content entry ──
