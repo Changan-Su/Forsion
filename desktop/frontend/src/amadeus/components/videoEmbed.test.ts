@@ -107,38 +107,43 @@ describe('封面位永远在(2026-08-29 用户实报「书签卡没有封面」)
  *  桌面早就放了这两个源,网页那份漏了(网页端笔记和插件里的视频都被拦)。插件(青鸟)按同一张白名单嵌同两家播放器。
  *  手机 App 有意不放:框进来的外站页面在老内核上碰得到原生桥(mobile/index.html 头注;mobile 的 e2e:csp 实测拦截)。 */
 describe('宿主 CSP 放行播放器(桌面 / 网页放,手机 App 不放)', () => {
+  const DESKTOP = '../../../index.html'
+  const WEB = '../../../../../web/index.html'
+  const MOBILE = '../../../../../mobile/index.html'
   const frameSrc = (rel: string): string[] => {
-    const html = readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8')
+    // 先去掉注释:被注释掉的旧 meta 不能顶替真的那条
+    const html = readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8').replace(/<!--[\s\S]*?-->/g, '')
     const csp = /<meta[^>]*http-equiv="Content-Security-Policy"[^>]*content="([^"]*)"/i.exec(html)?.[1]
     expect(csp, rel).toBeTruthy()
     const dir = csp!.split(';').map((d) => d.trim().split(/\s+/)).find((d) => d[0] === 'frame-src')
     expect(dir, `${rel} frame-src`).toBeTruthy()
     return dir!.slice(1)
   }
-  const playerOrigins = async (): Promise<string[]> => {
-    const out: string[] = []
+  it('播放器组件产出的两个源,桌面与网页都放行', async () => {
+    const origins: string[] = []
     for (const url of [YT, BILI]) {
       await mount(createElement(VideoIframe, { url }))
-      out.push(new URL(host().querySelector('iframe')!.getAttribute('src')!).origin)
+      origins.push(new URL(host().querySelector('iframe')!.getAttribute('src')!).origin)
       await act(async () => root?.unmount()); root = null
     }
-    return out
-  }
-  it('桌面与网页的 frame-src 都放行播放器的源(逐个写明,不用通配)', async () => {
-    const origins = await playerOrigins()
     expect(origins).toEqual(['https://www.youtube-nocookie.com', 'https://player.bilibili.com'])
-    for (const rel of ['../../../index.html', '../../../../../web/index.html']) {
-      const srcs = frameSrc(rel)
-      for (const o of origins) expect(srcs, rel).toContain(o)
-      expect(srcs.filter((s) => s === 'https:' || s === '*' || s.includes('*.bilibili') || s.includes('*.youtube')), rel).toEqual([])
-    }
+    for (const rel of [DESKTOP, WEB]) for (const o of origins) expect(frameSrc(rel), rel).toContain(o)
   })
-  it('网页另放 B 站手机版播放器的路径(手机浏览器里 player.html 用脚本跳去 mbplayer.html),只放这一个路径', () => {
-    const srcs = frameSrc('../../../../../web/index.html')
-    expect(srcs).toContain('https://www.bilibili.com/blackboard/webplayer/')
-    expect(srcs.filter((s) => /^https:\/\/www\.bilibili\.com\/?$/.test(s))).toEqual([])
+  // 整组相等:通配、裸 https: / http:、整站 www.bilibili.com、data: / blob: 之类的放宽都会让这里变红。
+  // 改白名单 = 改这里,并在 index.html 的注释里写清为什么。
+  it('网页的 frame-src 就是这几项(B 站手机版播放器只写到 /blackboard/webplayer/ 这个路径)', () => {
+    expect(frameSrc(WEB)).toEqual([
+      "'self'", 'https://www.youtube-nocookie.com', 'https://player.bilibili.com',
+      'https://www.bilibili.com/blackboard/webplayer/', 'https://open.weixin.qq.com', 'https://api.forsion.net',
+    ])
+  })
+  it('桌面的 frame-src 就是这几项', () => {
+    expect(frameSrc(DESKTOP)).toEqual([
+      "'self'", 'amadeus-asset:', 'https://www.youtube-nocookie.com', 'https://player.bilibili.com',
+      'http://127.0.0.1:*', 'http://localhost:*', 'http://*.localhost:*', 'https://open.weixin.qq.com', 'https://api.forsion.net',
+    ])
   })
   it('手机 App 的 frame-src 仍只有本页(要放得先换掉原生桥的暴露面,不是在这里加域名)', () => {
-    expect(frameSrc('../../../../../mobile/index.html')).toEqual(["'self'"])
+    expect(frameSrc(MOBILE)).toEqual(["'self'"])
   })
 })
