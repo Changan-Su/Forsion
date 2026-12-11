@@ -319,51 +319,58 @@ async function main() {
           wrongOwner:quickCovered.filter(frame=>frame.hitOwner!==quick.hwnd),quickSettled},true)
       checkCoveredInput('quick northwest release',quick)
 
-      await place()
-      const radius=await mini.locator('.mini-card-shell').evaluate(card=>
-        parseFloat(getComputedStyle(card).borderTopLeftRadius)*card.getBoundingClientRect().width/card.offsetWidth)
-      const reserved=await reserveSteadyNorthwest(app,radius)
-      try {
-        const {start,actualBacking}=reserved
-        await mini.waitForFunction(({start,actualBacking})=>{
-          const card=document.querySelector('.mini-card-shell').getBoundingClientRect()
-          return Math.abs(card.x-(start.x-actualBacking.x))<1&&Math.abs(card.y-(start.y-actualBacking.y))<1&&
-            Math.abs(card.width-start.width)<1&&Math.abs(card.height-start.height)<1
-        },reserved,{timeout:2000})
-        const steady=await drag('nw',{dx:-120,dy:-60},'northwest-stationary-control',visualFixture,true,false,true)
-        const state=await readSteadyNorthwest(app)
-        const scale=receipt.displayScale
-        const raw={x:Math.round(actualBacking.x*scale),y:Math.round(actualBacking.y*scale),
-          width:Math.round(actualBacking.width*scale),height:Math.round(actualBacking.height*scale)}
-        const stable=steady.frames.filter(frame=>frame.stableGeometry)
-        const misses=steady.frames.filter(frame=>frame.phase!=='before'&&frame.hitOwner!==steady.hwnd)
-        const fixed=steady.frames.every(f=>f.clientX===raw.x&&f.clientY===raw.y&&f.clientWidth===raw.width&&f.clientHeight===raw.height&&
-          f.nextClientWidth===raw.width&&f.nextClientHeight===raw.height)
-        check('stationary viewport control resizes the real Mini without moving its native window',
-          state.backingObserved&&state.resetHeld&&state.updates>=5&&fixed&&stable.length>=steady.frames.length*.75&&
-          closeEnough(steady.after.x,steady.before.x-120)&&closeEnough(steady.after.y,steady.before.y-60)&&
-          closeEnough(steady.after.x+steady.after.width,steady.before.x+steady.before.width)&&
-          closeEnough(steady.after.y+steady.after.height,steady.before.y+steady.before.height)&&
-          stable.every(frame=>visuallyWhole(frame)&&headerAligned(frame))&&
-          steady.frames.every(frame=>!frame.coverHwnd)&&misses.length===0,
-          {raw,state,samples:steady.frames.length,stable:stable.length,misses,bad:stable.filter(frame=>!visuallyWhole(frame)||!headerAligned(frame))},true)
+      const checkStationary=async (label,delta,fast)=>{
+        await place()
+        const radius=await mini.locator('.mini-card-shell').evaluate(card=>
+          parseFloat(getComputedStyle(card).borderTopLeftRadius)*card.getBoundingClientRect().width/card.offsetWidth)
+        const reserved=await reserveSteadyNorthwest(app,radius)
+        try {
+          const {start,actualBacking}=reserved
+          await mini.waitForFunction(({start,actualBacking})=>{
+            const card=document.querySelector('.mini-card-shell').getBoundingClientRect()
+            return Math.abs(card.x-(start.x-actualBacking.x))<1&&Math.abs(card.y-(start.y-actualBacking.y))<1&&
+              Math.abs(card.width-start.width)<1&&Math.abs(card.height-start.height)<1
+          },reserved,{timeout:2000})
+          const steady=await drag('nw',delta,label,visualFixture,true,fast,true)
+          const state=await readSteadyNorthwest(app)
+          const scale=receipt.displayScale
+          const raw={x:Math.round(actualBacking.x*scale),y:Math.round(actualBacking.y*scale),
+            width:Math.round(actualBacking.width*scale),height:Math.round(actualBacking.height*scale)}
+          const stable=steady.frames.filter(frame=>frame.stableGeometry)
+          const misses=steady.frames.filter(frame=>frame.phase!=='before'&&frame.hitOwner!==steady.hwnd)
+          const fixed=steady.frames.every(f=>f.clientX===raw.x&&f.clientY===raw.y&&f.clientWidth===raw.width&&f.clientHeight===raw.height&&
+            f.nextClientWidth===raw.width&&f.nextClientHeight===raw.height)
+          const measured=(frame,rect)=>frame&&['x','y','width','height'].every(key=>closeEnough(frame[key],Math.round(rect[key]*scale)))
+          const first=stable.find(frame=>frame.phase==='before'),last=stable.findLast(frame=>frame.phase==='released')
+          check(`${label} resizes the real Mini without moving its native window`,
+            state.resetHeld&&(fast||(state.backingObserved&&state.updates>=5))&&fixed&&stable.length>=steady.frames.length*.75&&
+            measured(first,steady.before)&&measured(last,steady.after)&&
+            closeEnough(steady.after.x,steady.before.x+delta.dx)&&closeEnough(steady.after.y,steady.before.y+delta.dy)&&
+            closeEnough(steady.after.x+steady.after.width,steady.before.x+steady.before.width)&&
+            closeEnough(steady.after.y+steady.after.height,steady.before.y+steady.before.height)&&
+            stable.every(frame=>visuallyWhole(frame)&&headerAligned(frame))&&
+            steady.frames.every(frame=>!frame.coverHwnd)&&misses.length===0,
+            {raw,state,first,last,samples:steady.frames.length,stable:stable.length,misses,bad:stable.filter(frame=>!visuallyWhole(frame)||!headerAligned(frame))},true)
 
-        await mini.evaluate(()=>{
-          window.__steadyCenterClick=null
-          document.addEventListener('click',event=>{
-            window.__steadyCenterClick={trusted:event.isTrusted,inside:!!event.target.closest('.mini-card-shell'),x:event.screenX,y:event.screenY}
-          },{capture:true,once:true})
-        })
-        const x=Math.round(steady.after.x+steady.after.width/2),y=Math.round(steady.after.y+steady.after.height/2)
-        await native('click',['-Window',String(steady.hwnd),'-X',String(Math.round((x-actualBacking.x)*scale)),
-          '-Y',String(Math.round((y-actualBacking.y)*scale))])
-        const click=await mini.evaluate(()=>window.__steadyCenterClick)
-        check('stationary viewport control receives a trusted click in the released card center',
-          click?.trusted&&click.inside&&closeEnough(click.x,x)&&closeEnough(click.y,y),{click,x,y},true)
-      } finally {
-        await restoreSteadyNorthwest(app)
-        await mini.waitForFunction(()=>!document.querySelector('.mini-card-shell')?.style.width,undefined,{timeout:2000})
+          await mini.evaluate(()=>{
+            window.__steadyCenterClick=null
+            document.addEventListener('click',event=>{
+              window.__steadyCenterClick={trusted:event.isTrusted,inside:!!event.target.closest('.mini-card-shell'),x:event.screenX,y:event.screenY}
+            },{capture:true,once:true})
+          })
+          const x=Math.round(steady.after.x+steady.after.width/2),y=Math.round(steady.after.y+steady.after.height/2)
+          await native('click',['-Window',String(steady.hwnd),'-X',String(Math.round((x-actualBacking.x)*scale)),
+            '-Y',String(Math.round((y-actualBacking.y)*scale))])
+          const click=await mini.evaluate(()=>window.__steadyCenterClick)
+          check(`${label} receives a trusted click in the released card center`,
+            click?.trusted&&click.inside&&closeEnough(click.x,x)&&closeEnough(click.y,y),{click,x,y},true)
+        } finally {
+          await restoreSteadyNorthwest(app)
+          await mini.waitForFunction(()=>!document.querySelector('.mini-card-shell')?.style.width,undefined,{timeout:2000})
+        }
       }
+      await checkStationary('northwest-stationary-control',{dx:-120,dy:-60},false)
+      await checkStationary('northwest-stationary-quick-release',{dx:-72,dy:-48},true)
     } finally {
       await app.evaluate(({BrowserWindow},id)=>BrowserWindow.fromId(id)?.destroy(),visualFixture.id)
     }

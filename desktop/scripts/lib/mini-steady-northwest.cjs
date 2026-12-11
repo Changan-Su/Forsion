@@ -44,8 +44,7 @@ async function reserveSteadyNorthwest(app, radius) {
     contents.capturePage = async () => nativeImage.createEmpty()
     win.getContentBounds = () => released ?? (backingObserved ? getNative() : { ...start })
     win.setContentBounds = (rect) => {
-      if (!backingObserved) {
-        if (!same(rect, envelope)) throw Error('Production gesture did not request the expected backing')
+      if (!backingObserved && same(rect, envelope)) {
         backingObserved = true
       } else {
         if (released || !within(rect)) throw Error('Unexpected compact release bounds')
@@ -53,15 +52,15 @@ async function reserveSteadyNorthwest(app, radius) {
       }
     }
     win.setShape = (rects) => {
-      if (!backingObserved) return
-      if (!released) setClip(rects)
-      else setClip(rects.map(row => ({ ...row, x: row.x + released.x - envelope.x, y: row.y + released.y - envelope.y })))
+      if (released) setClip(rects.map(row => ({ ...row, x: row.x + released.x - envelope.x, y: row.y + released.y - envelope.y })))
+      else if (backingObserved) setClip(rects)
     }
     contents.send = (channel, ...args) => {
       if (channel === 'window:miniFreeResizeLayout') {
         if (args[0].rect === null) {
           resetHeld = true
-          return
+          const {id}=args[0]
+          return send(channel,{id,rect:offset(released??start,envelope),viewport:{width:envelope.width,height:envelope.height}})
         }
         updates++
       }
