@@ -703,7 +703,11 @@ export function applyAddonRebaseSwap(a: AmadeusPlugin, o: { samples?: AddonSampl
 /** 换回之后:把换上前的原文写回去,丢掉这个窗口的内存结论,重新对齐、体检。 */
 export function restoreAddonRebaseRecords(a: AmadeusPlugin, snap: Record<string, string | null>): boolean {
   let ok = true
+  // 只写回这个拓展的那几种 key(主进程交回来的也再筛一遍)
+  const mine = new Set(addonRebaseRecordKeys(a))
+  const pair = `${ADDON_DATA_OK_PREFIX}${a.id}~`
   for (const [k, v] of Object.entries(snap)) {
+    if (!mine.has(k) && !(k.startsWith(pair) && !/[.~/\\]/.test(k.slice(pair.length)))) continue
     try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v) } catch { ok = false }
   }
   memHolds.delete(a.id)

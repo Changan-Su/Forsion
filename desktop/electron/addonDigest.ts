@@ -56,6 +56,10 @@ async function listTree(root: string, skip: ReadonlySet<string>): Promise<Ft1Fil
       out.push({ path: [...rel, name].join('/').normalize('NFC'), bytes })
     }
   }
+  // 根本身是链接 = 认不准(readdir 会跟着走出去;Codex 12-11 中途评审 P1-7)
+  let rootSt
+  try { rootSt = await lstat(root) } catch { throw new Unknown('unreadable root') }
+  if (rootSt.isSymbolicLink() || !rootSt.isDirectory()) throw new Unknown('root is not a plain folder')
   await walk(root, [])
   return out
 }

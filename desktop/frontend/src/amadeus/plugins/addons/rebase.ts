@@ -351,10 +351,13 @@ async function notifyAll(): Promise<void> {
 
 const pluginOf = (id: string): AmadeusPlugin | undefined => usePluginStore.getState().plugins.find((p) => p.id === id)
 
-async function reloadAddon(id: string): Promise<void> {
-  await usePluginStore.getState().reloadOne(id, { force: true }).catch((e) => console.warn(`[amadeus] add-on ${id} reload after rebase failed`, e))
+/** 重载这一个(主窗强制重读代码),再广播给别的窗口。重载失败 = false(换上后的再体检据此判没过:旧的那份可能还在跑)。 */
+async function reloadAddon(id: string): Promise<boolean> {
+  let ok = true
+  await usePluginStore.getState().reloadOne(id, { force: true, strict: true }).catch((e) => { ok = false; console.warn(`[amadeus] add-on ${id} reload after rebase failed`, e) })
   const { announceExtensionsChanged } = await import('../../../amadeusPlugins')
   announceExtensionsChanged('amadeus-plugin', [id])
+  return ok
 }
 
 /** 换上后的再体检:状态落定(不在核对样例、连续两次一样)后,必需的挂接有没对上的、加载失败、熔断、样例没过、被闸挡 → 没过。
@@ -399,8 +402,8 @@ export async function swapAddonRebase(jobId: string): Promise<{ ok: boolean; cod
       samples: job.verify?.samples.result === 'passed' ? { result: 'passed', cases: job.verify.samples.cases ?? 0 } : undefined,
       confirmData: job.reason === 'data-changed',
     })
-    await reloadAddon(a.id)
-    const check = await postCheck(a.id)
+    const reloaded = await reloadAddon(a.id)
+    const check = reloaded ? await postCheck(a.id) : { pass: false, detail: 'the swapped-in copy could not be reloaded' }
     if (!check.pass) {
       const back = await b.restore(jobId, 'post-check', check.detail) as { ok: boolean; error?: string; records?: Record<string, string | null> | null }
       const now = pluginOf(a.id) ?? a
