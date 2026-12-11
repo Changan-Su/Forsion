@@ -70,22 +70,22 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
       ? rounded.map(row => ({ ...row, x: row.x + x, y: row.y + y }))
       : [{ x, y, width: rect.width, height: rect.height }])
   }
-  const openCoveredBacking = (visible: Rect, target: Rect, radius: number): Rect | undefined => {
+  const resizeUnderCover = (from: Rect, target: Rect, visible: Rect, radius: number): Rect | undefined => {
     // Win32 can use either origin with the same region while it applies new
     // bounds. Keep that region inside the covered card at both positions.
     const interior = growRect(visible, -Math.ceil(radius) - 1)
     const stepX = Math.floor(interior.width / 2) - 2
     const stepY = Math.floor(interior.height / 2) - 2
     if (stepX < 1 || stepY < 1) return surface.setBounds(target)
-    const count = Math.ceil(Math.max(Math.abs(visible.x - target.x) / stepX, Math.abs(visible.y - target.y) / stepY, 1))
-    let previous = visible
+    const count = Math.ceil(Math.max(Math.abs(from.x - target.x) / stepX, Math.abs(from.y - target.y) / stepY, 1))
+    let previous = from
     for (let step = 1; step <= count; step++) {
       const towards = (start: number, end: number): number => start + Math.round((end - start) * step / count)
-      const x = towards(visible.x, target.x), y = towards(visible.y, target.y)
+      const x = towards(from.x, target.x), y = towards(from.y, target.y)
       const upcoming = {
         x, y,
-        width: towards(visible.x + visible.width, target.x + target.width) - x,
-        height: towards(visible.y + visible.height, target.y + target.height) - y,
+        width: towards(from.x + from.width, target.x + target.width) - x,
+        height: towards(from.y + from.height, target.y + target.height) - y,
       }
       const safe = visibleRect(relative(interior, previous), relative(interior, upcoming))
       if (safe.width < 1 || safe.height < 1) return
@@ -126,7 +126,9 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
     current.released = true
     current.pending = undefined
     if (!keepCover || !same(current.requested, current.painted)) dropCover(current)
-    const actual = surface.setBounds(current.requested)
+    const actual = current.cover && current.backing
+      ? resizeUnderCover(current.backing, current.requested, current.requested, current.radius)
+      : surface.setBounds(current.requested)
     if (!actual) { end(current); return }
     setShape(actual, actual, current.radius)
     const id = ++sequence
@@ -253,7 +255,7 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
       }
       if (!current.backing) {
         const actual = current.cover
-          ? openCoveredBacking(current.start, current.envelope, current.radius)
+          ? resizeUnderCover(current.start, current.envelope, current.start, current.radius)
           : surface.setBounds(current.envelope)
         if (!actual || !coversRoundedEnvelope(actual, current.envelope)) { compact(current, true); return }
         current.backing = actual

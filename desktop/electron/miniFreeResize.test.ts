@@ -182,7 +182,9 @@ describe('Windows Mini free resize surface', () => {
       })
       ack()
       await vi.advanceTimersByTimeAsync(48)
-      expect(surface.setBounds.mock.calls).toEqual([[middle], [envelope], [visible]])
+      const middleClosing = { x: -55, y: 100, width: 505, height: 380 }
+      expect(surface.setBounds.mock.calls).toEqual([[middle], [envelope], [middleClosing], [visible]])
+      expect(surface.setShape.mock.lastCall![0]).toEqual([{ ...visible, x: 0, y: 0 }])
       expect(surface.send.mock.lastCall![0].rect).toBeNull()
       ack()
       expect(removeClosing).not.toHaveBeenCalled()
@@ -226,7 +228,8 @@ describe('Windows Mini free resize surface', () => {
       await vi.advanceTimersByTimeAsync(48)
       const compact = surface.send.mock.lastCall![0].id
       gesture.painted(priming)
-      expect(surface.setBounds.mock.calls).toEqual([[middle], [envelope], [requested]])
+      const middleClosing = { x: -55, y: 100, width: 505, height: 380 }
+      expect(surface.setBounds.mock.calls).toEqual([[middle], [envelope], [middleClosing], [requested]])
       expect(surface.send.mock.lastCall![0]).toEqual({ id: compact, rect: null,
         viewport: { width: requested.width, height: requested.height } })
       expect(closing).not.toHaveBeenCalled()
