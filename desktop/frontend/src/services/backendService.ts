@@ -107,6 +107,8 @@ export interface SyncRunResult {
   memory: 'pushed' | 'pulled' | 'in-sync' | 'skipped'
   logs: Array<{ date: string; pushed: number; pulled: number }>
   error?: string
+  /** 本机同步记录读不懂、这一轮整个跳过的槽(引擎 #1105):'USER.md' / 'human/' / 'human/Settings/' / 'human/.legacy-mirror.json' / 'agents/<slug>/'。没有就不带。 */
+  unreadable?: string[]
 }
 export interface SyncStatusResult {
   available: boolean

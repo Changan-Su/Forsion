@@ -17,6 +17,7 @@ import './engine/messages'
 import { currentPlatform } from './platform'
 import { collectClientCapabilities } from './clientSurfaces'
 import { collectIntelligentCards } from './intelligentCardCatalog'
+import type { UIStateSnapshot } from '../../../../tangu-agent/src/contracts/intelligentUiSnapshot'
 import { MARKETPLACE_CARDS_CAPABILITY, MARKETPLACE_LIVE_SKILLS_CAPABILITY } from '../../../shared/marketplace'
 
 registerMessages({
@@ -151,6 +152,8 @@ export async function startRun(
     agentConfig?: AgentConfig
     /** 额度用完「先问我」卡上点了「改用 X」:这一轮直接用设置里的后备模型。 */
     quotaFallback?: boolean
+    /** 用户改过、模型还没看到的原生卡片状态(#1086 03a);引擎只在本端报了 intelligent-ui.v1 时收。 */
+    uiState?: UIStateSnapshot[]
   },
 ): Promise<StartRunResult> {
   // 模型:目标不带模型,回退链只在调用方(appStore.send 的 sessionModelId:会话的 → 按目标的缺省 → 目录 defaultModelId,
@@ -178,6 +181,7 @@ export async function startRun(
       attachments: params.attachments || [],
       agent_config: params.agentConfig || {},
       ...(params.quotaFallback ? { quota_fallback: true } : {}),
+      ...(params.uiState?.length ? { ui_state: params.uiState } : {}),
     }),
   })
   // 远端拒绝码(设备页的工作目录落在受保护位置 → REMOTE_CWD_FORBIDDEN 等)换成本地化提示;其余照旧取 detail / 原文

@@ -8,7 +8,7 @@
  * 数据与动作一律经 sync/v2/client.ts(两层回复:外层 {ok,value|error},内层软失败 {error})。
  */
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Check, ChevronDown, ChevronRight, Cloud, Folder, Lock, RefreshCw } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight, Cloud, Folder, Lock, RefreshCw, UserRound } from 'lucide-react'
 import { OverlayAt } from '@lcl/engine'
 import { amadeus } from '@amadeus/api'
 import type { LocalVaultRow } from '@amadeus-shared/ipc'
@@ -18,7 +18,10 @@ import { SettingsPage, type HostSettingsGroup, type HostSettingsItem } from './S
 import { SettingsSwitch } from './SettingsPrimitives'
 import { Mark } from '../sync/VaultSyncChip'
 import { ensureVaultSyncSubscribed, refreshVaultSync, useVaultSync, useVaultSyncRaw } from '../sync/vaultSyncStore'
-import { vaultSyncWords } from '../sync/vaultSyncText'
+import { agoText, vaultSyncWords, type VaultSyncShort, type VaultSyncTone } from '../sync/vaultSyncText'
+import { isHumanSlot, unreadableSlots, unreadableText } from '../sync/legacyUnreadable'
+import { getSyncStatus, type SyncRunResult } from '../services/backendService'
+import { homeTarget } from '../services/engine/targets'
 import { SyncRecordsDialogHost } from '../sync/SyncRecordList'
 import { CHANNEL_MISSING, EXTEND_UNAVAILABLE, deviceName, vaultSync } from '../sync/v2/client'
 import { modeFrom, setSyncMode } from '../sync/v2/mode'
@@ -33,7 +36,7 @@ import { DownloadVaultDialog } from './DownloadVaultDialog'
 import type { SyncFocus } from '../sync/v2/openSyncSettings'
 import type { StatusBindingExtras } from '../sync/v2/feed'
 import { PENZOR_SPACE_ID } from '../services/syncSetup'
-import { CREATE_CANDIDATE, type RemoteDirHolder, type TakeoverHoldReason, type TakeoverView } from '../sync/v2/types'
+import { CREATE_CANDIDATE, type HumanKindView, type RemoteDirHolder, type TakeoverHoldReason, type TakeoverView } from '../sync/v2/types'
 import { useApp } from '../stores/appStore'
 import { panelToast } from './PanelNotice'
 import { addFolderTarget, canAuth, cancelAuth, currentTargetKey, finishAuth, hasTargets, listTargets, onAuth, isUnsupportedKind, previewTargetOf, startAuth, targetErrorKey, targetIdentity, type AuthEvent, type AuthKind } from '../sync/v2/targets'
@@ -710,12 +713,26 @@ function SyncSettingsFull({ data, reload, retryMirror, isCurrentAccount, focus, 
     ]
   }
 
+  // 卡三 §9:「我的资料」那一行(Extend 声明了种类才有);它还在旧同步手里时读旧同步上一轮的结果,好照实写跳过的槽
+  // 状态推送(每轮都更新)优先,get() 那份只在推送还没到时用;get() 没带 kinds = 宿主没声明这个种类,不画(Codex 评审)
+  const human = data.kinds?.human ? (v2?.kinds?.human ?? data.kinds.human) : undefined
+  const [legacyResult, setLegacyResult] = useState<SyncRunResult | null>(null)
+  useEffect(() => {
+    if (human?.state !== 'waiting') { setLegacyResult(null); return }
+    let alive = true
+    void getSyncStatus(homeTarget()).then((st) => { if (alive) setLegacyResult(st?.lastResult ?? null) }).catch(() => { if (alive) setLegacyResult(null) })
+    return () => { alive = false }
+  }, [human?.state, human?.reason, data]) // 每次重新读页面(切回窗口、操作之后)也重读:旧同步可能又跑了一轮(Codex 评审)
+  const humanItems: HostSettingsItem[] = human ? [{ type: 'block' as const, id: 'human', anchor: 'ssync-human', node: (
+    <HumanRow key="human" human={human} data={data} legacy={legacyResult} busy={busy} reload={reload} />
+  ) }] : []
+
   const groups: HostSettingsGroup[] = [
     {
       id: 'ssync-vaults', anchor: 'ssync-vaults', icon: <Cloud size={16} />, title: t('ssync.vaults'),
       desc: deviceLabel ? t('ssync.device', { name: deviceLabel }) : t('ssync.deviceUnknown'),
       headActions: (
-        <button type="button" className="btn sm" disabled={!data.bindings.some((b) => b.enabled)} onClick={() => {
+        <button type="button" className="btn sm" disabled={!data.bindings.some((b) => b.enabled) && human?.state !== 'running'} onClick={() => {
           if (!isCurrentAccount()) return
           void vaultSync.run().then(() => {
             if (!isCurrentAccount()) return
@@ -726,7 +743,7 @@ function SyncSettingsFull({ data, reload, retryMirror, isCurrentAccount, focus, 
           <RefreshCw size={12} aria-hidden="true" /> {t('ssync.syncNow')}
         </button>
       ),
-      items: rows.map((r) => ({
+      items: [...humanItems, ...rows.map((r) => ({
         type: 'block' as const, id: `vault:${r.root}`, node: (
           <VaultRow key={r.root} row={r} binding={bindingOf(r.root)} data={data} names={names[r.root]} message={msg[r.root]}
             busy={busy || pending?.root === r.root} expanded={expanded === r.root} entries={r.current && entries?.root === r.root ? entries : null}
@@ -762,7 +779,7 @@ function SyncSettingsFull({ data, reload, retryMirror, isCurrentAccount, focus, 
             })()}
             reload={reload} say={(text) => say(r.root, text)} onRecovery={() => setRecKey((k) => k + 1)} />
         ),
-      })),
+      }))],
     },
     ...(cloudOnly.length ? [{
       id: 'ssync-cloud', anchor: 'ssync-cloud', title: t('ssync.cloudOnly'), desc: t(canOpenOnline ? 'ssync.cloudOnlyOnlineHint' : canDownload ? 'ssync.cloudOnlyHint' : 'landing.onlineUnavailable'),
@@ -872,6 +889,136 @@ function SyncSettingsFull({ data, reload, retryMirror, isCurrentAccount, focus, 
 /** 一个库一行:名字 / 位置 · 状态 · 同步到 · 范围 · 开关;下面挂提示、要你选的、等你定、接手卡。 */
 interface AuthState { root: string; bindingId: string; attempt: string; mode: 'auto' | 'manual'; kind: AuthKind; reauth: boolean }
 
+/** 「我的资料」自己的缺省间隔(Extend kinds.ts HUMAN_CADENCE_DEFAULT,设计稿 §1:60 秒)。get() 还不带它,先写在这里;两边同改。 */
+const HUMAN_DEFAULT_CADENCE: CadenceSetting = { kind: 'interval', seconds: 60 }
+const HUMAN_REASONS = new Set(['legacy_active', 'legacy_unreadable', 'migration_pending', 'b_unreadable', 'server_unsupported', 'server_unreachable', 'root_missing',
+  'root_changed', 'root_overlap', 'owner_mismatch', 'generation_changed', 'state_unreadable', 'not_signed_in'])
+const HUMAN_PAUSES = new Set(['root-changed', 'owner-mismatch', 'ledger-lost', 'legacy-paused'])
+/** 行下那句原因。认不出的码不塞进句子(和 vaultSyncText 同一口径):不另起一行(状态那段已经写了「已暂停」/「暂时没在同步」),原码放状态那段的悬停提示。 */
+export function humanReasonText(h: Pick<HumanKindView, 'state' | 'reason' | 'paused'>, t: TFn): string | null {
+  if (h.state === 'paused') return h.paused && HUMAN_PAUSES.has(h.paused) ? t(`ssync.human.paused.${h.paused}`) : null
+  if (h.state !== 'waiting') return null
+  return h.reason && HUMAN_REASONS.has(h.reason) ? t(`ssync.human.reason.${h.reason}`) : null
+}
+/** 认不出的原因 / 暂停码(给状态那段的悬停提示);认得或没有就 null。 */
+export function humanUnknownCode(h: Pick<HumanKindView, 'state' | 'reason' | 'paused'>): string | null {
+  if (h.state === 'paused') return h.paused && !HUMAN_PAUSES.has(h.paused) ? h.paused : null
+  if (h.state === 'waiting') return h.reason && !HUMAN_REASONS.has(h.reason) ? h.reason : null
+  return null
+}
+/** 状态那一小段(和智库行同一套小标与色调)。 */
+export function humanWords(h: HumanKindView, now: number, t: TFn): { text: string; short: VaultSyncShort; tone: VaultSyncTone } {
+  if (h.state === 'paused') return { text: t('vsync.paused'), short: { kind: 'text', text: t('vsync.paused') }, tone: 'muted' }
+  if (h.state === 'waiting') return { text: t('ssync.human.notSyncing'), short: { kind: 'dot', n: 0 }, tone: 'warning' }
+  const s = h.status
+  if (s.phase === 'checking' || s.phase === 'transferring') return { text: t('vsync.syncing'), short: { kind: 'ring', pct: null }, tone: 'accent' }
+  if ((s.phase === 'error' || s.error) && s.errorScope !== 'files') return { text: t('vsync.error'), short: { kind: 'error' }, tone: 'danger' }
+  if (s.lastSyncAt) return { text: t('vsync.synced', { ago: agoText(s.lastSyncAt, now, t) }), short: { kind: 'check' }, tone: 'muted' }
+  return { text: t('ssync.human.firstSync'), short: { kind: 'text', text: t('ssync.human.firstSync') }, tone: 'muted' }
+}
+
+/**
+ * 卡三 §9:设置 › 同步「我的资料」那一行,排在智库之前。数据是 Extend 的 get().kinds.human(宿主声明 libraryKinds 才有)。
+ * Extend 第 1 步接住的:读状态、按单元改间隔(setBindingCadence('kind-human'))、立即同步(run)。
+ * 开关和「打开同步」走 setEnabled('kind-human')(要 Extend 认这个单元 id,同间隔);整库暂停的出口、逐份两个动作、
+ * 小组件删除确认卡 Extend 还没有通道,这里只照实写原因,不画点了没反应的按钮。
+ * legacy = 引擎旧同步上一轮的结果:「我的资料」还在旧同步手里(waiting)时,它跳过的槽(同步记录读不懂)照实写。
+ */
+export function HumanRow({ human: h, data, legacy, busy, reload }: {
+  human: HumanKindView
+  data: VaultSyncGet
+  legacy: SyncRunResult | null
+  busy: boolean
+  reload: () => Promise<void>
+}) {
+  const { t } = useI18n()
+  const [message, setMessage] = useState<string | null>(null)
+  const [toggling, setToggling] = useState(false)
+  const [cadenceDraft, setCadenceDraft] = useState<string | null>(null)
+  // 转进「在等」(文件夹不见了、写权变了…)就收起没存的间隔草稿:那时不该再写(Codex 评审)
+  useEffect(() => { if (h.state === 'waiting') setCadenceDraft(null) }, [h.state])
+  const on = h.state !== 'off'
+  const words = humanWords(h, Date.now(), t)
+  const reason = humanReasonText(h, t)
+  const unknownCode = humanUnknownCode(h)
+  const raised = raisedText(h.cadence, data, t)
+  const cadenceSeed = h.cadence.setting ?? h.cadence.effective
+  const skipped = h.state === 'waiting' ? unreadableText(unreadableSlots(legacy).filter(isHumanSlot), t) : null
+  const setEnabled = async (next: boolean): Promise<void> => {
+    setToggling(true)
+    try {
+      const r = await vaultSync.setEnabled(h.id, next)
+      setMessage(r.ok ? null : syncErrorText(r.error, t, t('ssync.human.name')))
+      await reload()
+    } finally { setToggling(false) }
+  }
+  const setCadence = async (c: CadenceSetting | null): Promise<void> => {
+    const r = await vaultSync.setBindingCadence(h.id, c)
+    setMessage(r.ok ? null : syncErrorText(r.error, t, t('ssync.human.name')))
+    if (r.ok) setCadenceDraft(null)
+    await reload()
+  }
+  return (
+    <div className="ssync-vault ssync-human" data-ssync-human={h.state} data-on={on || undefined}>
+      <div className="ssync-vault-main">
+        <UserRound size={15} aria-hidden="true" className="ssync-vault-icon" />
+        <div className="ssync-vault-id">
+          <div className="ssync-vault-line">
+            <b className="ssync-vault-name">{t('ssync.human.name')}</b>
+            {h.root && <span className="ssync-faint ssync-vault-path" title={h.root}>{h.root}</span>}
+          </div>
+          <div className="ssync-vault-line ssync-vault-meta">
+            {on ? (
+              <>
+                <span>{t('ssync.target.penzor')}</span>
+                <span className="ssync-dot" aria-hidden="true">·</span>
+                <CadencePicker unitId={h.id} cadence={h.cadence} data={data} disabled={busy || h.state === 'waiting'} title={t('ssync.human.cadenceChip')}
+                  followLabel={t('ssync.human.cadenceDefault', { every: t('ssync.everyLower', { d: durationText(HUMAN_DEFAULT_CADENCE.kind === 'interval' ? HUMAN_DEFAULT_CADENCE.seconds : 0, t) }) })}
+                  onPick={(c) => void setCadence(c)} onCustom={() => setCadenceDraft(minutesText(cadenceSeed))} />
+                <span className="ssync-dot" aria-hidden="true">·</span>
+                <span className={`ssync-vault-status tone-${words.tone}`} title={unknownCode ?? words.text} data-ssync-human-code={unknownCode ?? undefined}><Mark short={words.short} /><span>{words.text}</span></span>
+              </>
+            ) : <span>{t('ssync.human.thisOnly')}</span>}
+          </div>
+        </div>
+        {/* 没在跑、在等(旧同步还管着、迁移中、读不出…):没有可开关的单元,灰着 */}
+        <SettingsSwitch checked={on} disabled={busy || toggling || h.state === 'waiting'} label={t('ssync.human.switch')}
+          onChange={(next) => void setEnabled(next)} />
+      </div>
+      {h.state === 'off' && h.ask && (
+        <div className="ssync-note" data-ssync-human-ask={h.ask}>
+          <span>{t(h.ask === 'partial' ? 'ssync.human.ask.partial' : 'ssync.human.ask.unknownOff')}</span>
+          <button type="button" className="btn ghost sm" disabled={busy || toggling} onClick={() => void setEnabled(true)}>{t('ssync.human.ask.turnOn')}</button>
+        </div>
+      )}
+      {reason && <div className="ssync-note ssync-warn" data-ssync-human-reason={h.state === 'paused' ? h.paused : h.reason}>{reason}</div>}
+      {skipped && <div className="ssync-note ssync-warn" data-ssync-human-unreadable="">{skipped}</div>}
+      {/* errorScope 'files' = 只是有文件在退避,不算整库出错(Extend 12-09) */}
+      {on && h.status.error && h.status.errorScope !== 'files' && <div className="ssync-note ssync-warn" data-ssync-human-error="">{syncErrorText(h.status.error, t, t('ssync.human.name'))}</div>}
+      {on && h.status.held > 0 && <div className="ssync-note ssync-faint" data-ssync-human-held="">{t('ssync.human.held', { n: h.status.held })}</div>}
+      {h.renamedByOld > 0 && <div className="ssync-note ssync-faint" data-ssync-human-renamed="">{t('ssync.human.renamedByOld', { n: h.renamedByOld })}</div>}
+      {on && raised && <div className="ssync-note ssync-faint" data-ssync-cadence-raised={h.cadence.raisedBy}>{raised}</div>}
+      {on && h.state !== 'waiting' && cadenceDraft !== null && (
+        <div className="ssync-note ssync-cadence-edit" data-ssync-cadence-edit={h.id}>
+          <span>{t('ssync.cadence.customPre')}</span>
+          <input className="ssync-cadence-input" type="number" inputMode="decimal" min={CUSTOM_MIN_MINUTES} max={CUSTOM_MAX_MINUTES} step="any" autoFocus
+            value={cadenceDraft} aria-label={t('ssync.cadence.customRow')} onChange={(e) => setCadenceDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') setCadenceDraft(null)
+              if (e.key === 'Enter') { const c = settingOfMinutes(cadenceDraft, cadenceSeed); if (c) void setCadence(c) }
+            }} />
+          <span>{t('ssync.cadence.customUnit')}</span>
+          <span className="ssync-grow" />
+          <button type="button" className="btn primary sm" disabled={busy || !settingOfMinutes(cadenceDraft, cadenceSeed)}
+            onClick={() => { const c = settingOfMinutes(cadenceDraft, cadenceSeed); if (c) void setCadence(c) }}>{t('ssync.cadence.save')}</button>
+          <button type="button" className="btn sm" onClick={() => setCadenceDraft(null)}>{t('ssync.cadence.cancel')}</button>
+        </div>
+      )}
+      {message && <div className="ssync-note" role="status">{message}</div>}
+    </div>
+  )
+}
+
 function VaultRow({ row, binding: b, data, names, message, busy, expanded, entries, v2, onExpand, onToggle, onScope, onPair, onNewVault, reload, say, onRecovery, targets, auth, onTarget, onAddFolder, onConnect, onAuthCancel, onAuthCode, onOpenDrive, onReupload, onRepoint }: {
   row: { root: string; name: string; display: string; current: boolean; exists: boolean }
   binding: BindingView | undefined
@@ -962,7 +1109,7 @@ function VaultRow({ row, binding: b, data, names, message, busy, expanded, entri
                 {cadence && (
                   <>
                     <span className="ssync-dot" aria-hidden="true">·</span>
-                    <CadencePicker binding={b} cadence={cadence} data={data} disabled={busy}
+                    <CadencePicker unitId={b.id} cadence={cadence} data={data} disabled={busy}
                       onPick={(c) => void setCadence(c)} onCustom={() => setCadenceDraft(minutesText(cadenceSeed ?? cadence.effective))} />
                   </>
                 )}
@@ -1256,8 +1403,11 @@ function AuthPanel({ auth, onCancel, onCode }: { auth: AuthState; onCancel: () =
  *  换去处先出汇总卡(引擎状态按新去处从零开始,不删任何一边,契约 E-4 第 54 行)。旧主进程没有去处接缝:网盘项灰掉、写还用原来的方式。 */
 /** 「· 每 5 分钟 ⌄」:这个库多久同步一次(2026-12-08,新版 Extend 才有)。跟默认 / 三个预设档 / 只手动 / 自定义…(自定义在行下填分钟)。
  *  按钮上写实际间隔(被下限抬高了就是抬高后的,原因写在行下)。 */
-function CadencePicker({ binding: b, cadence, data, disabled, onPick, onCustom }: {
-  binding: BindingView
+/** unitId:智库是绑定 id,「我的资料」是单元 id kind-human。followLabel:「跟默认」那一项的写法(「我的资料」跟的是它自己的缺省,不是整机的)。 */
+function CadencePicker({ unitId, followLabel, title, cadence, data, disabled, onPick, onCustom }: {
+  unitId: string
+  followLabel?: string
+  title?: string
   cadence: NonNullable<BindingView['cadence']>
   data: VaultSyncGet
   disabled: boolean
@@ -1281,7 +1431,7 @@ function CadencePicker({ binding: b, cadence, data, disabled, onPick, onCustom }
   const lower = def.kind === 'manual' ? t('ssync.handover.manual') : t('ssync.everyLower', { d: durationText(def.seconds, t) })
   const labels: Record<string, string> = { 300: t('ssync.cadence.5min'), 600: t('ssync.cadence.10min'), 1800: t('ssync.cadence.30min') }
   const options: Array<{ key: string; label: string; hint?: string }> = [
-    { key: 'follow', label: t('ssync.cadence.follow', { every: lower }) },
+    { key: 'follow', label: followLabel ?? t('ssync.cadence.follow', { every: lower }) },
     ...CADENCE_PRESETS.map((s) => ({ key: String(s), label: labels[s]! })),
     { key: 'manual', label: t('ssync.cadence.manual') },
     { key: 'custom', label: t('ssync.cadence.custom'), ...(cur === 'custom' && cadence.setting ? { hint: everyText(cadence.setting, t) } : {}) },
@@ -1296,7 +1446,7 @@ function CadencePicker({ binding: b, cadence, data, disabled, onPick, onCustom }
   const Radio = ({ on }: { on: boolean }) => <Check size={14} aria-hidden="true" style={{ visibility: on ? 'visible' : 'hidden' }} />
   return (
     <>
-      <button ref={btn} type="button" className="ssync-target-btn" aria-haspopup="menu" aria-expanded={!!at} title={t('ssync.cadence.chip')} disabled={disabled} data-ssync-cadence={b.id}
+      <button ref={btn} type="button" className="ssync-target-btn" aria-haspopup="menu" aria-expanded={!!at} title={title ?? t('ssync.cadence.chip')} disabled={disabled} data-ssync-cadence={unitId}
         onClick={() => { const r = btn.current!.getBoundingClientRect(); setAt((v) => (v ? null : { x: r.left, y: r.bottom + 4, top: r.top })) }}>
         {/* 按钮写用户选的那个(存的值);被下限抬高时实际值和原因写在行下那句 */}
         <b>{cadence.setting === null ? options[0]!.label : everyText(cadence.setting, t)}</b> <ChevronDown size={12} aria-hidden="true" />
