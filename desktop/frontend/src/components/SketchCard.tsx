@@ -168,8 +168,9 @@ const SketchFrame: React.FC<SketchFrameProps & { rev: number; onReload: () => vo
       }
       // Wheel inside the card (sketchRuntime.js): re-dispatch it on the iframe element so the chat around it sees the
       // reader's gesture, as it would over any other message (ChatView releases / resumes bottom-following on wheel).
-      // Synthetic, so it scrolls nothing; a forged one can at most stop the chat following, which a real wheel does too.
-      if (d?.type === 'sketch-wheel' && (d.dir === -1 || d.dir === 1)) {
+      // Synthetic, so it scrolls nothing. Only the runtime's own (nonce; it forwards trusted wheels only), and only inside
+      // the chat stream: canvases (chat canvas, notes canvas) pan on wheel, and a ±1 re-dispatch would make them crawl.
+      if (d?.type === 'sketch-wheel' && d.nonce === nonce.current && (d.dir === -1 || d.dir === 1) && frameRef.current.closest('.t2-stream')) {
         frameRef.current.dispatchEvent(new WheelEvent('wheel', { deltaY: d.dir, bubbles: true }))
       }
       if (d && d.type === 'sketch-height' && Number.isFinite(Number(d.height))) {

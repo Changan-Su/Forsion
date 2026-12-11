@@ -264,7 +264,7 @@
   // it as a bubbling wheel on the iframe element. Pinch zoom (ctrl + wheel) is not reading.
   let wheelDir = 0, wheelFrame = 0
   window.addEventListener('wheel', (event) => {
-    if (!event.deltaY || event.ctrlKey) return
+    if (!event.isTrusted || !event.deltaY || event.ctrlKey) return // card script cannot fake a reader's gesture
     const dir = event.deltaY < 0 ? -1 : 1
     if (wheelFrame && dir === wheelDir) return
     wheelDir = dir

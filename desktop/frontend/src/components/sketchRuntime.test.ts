@@ -124,19 +124,25 @@ describe('sketch runtime wheel forwarding', () => {
     window.addEventListener('message', onMsg)
     const frame = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => r()))
     const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 0))
+    // A reader's wheel is trusted; one dispatched by card script is not and must not be forwarded.
+    const wheel = (deltaY: number, extra: Record<string, unknown> = { isTrusted: true }): void => {
+      const e = new WheelEvent('wheel', { deltaY, bubbles: true })
+      for (const [k, value] of Object.entries(extra)) Object.defineProperty(e, k, { value }) // happy-dom drops ctrlKey from WheelEventInit
+      document.body.dispatchEvent(e)
+    }
     try {
       await frame()
-      document.body.dispatchEvent(new WheelEvent('wheel', { deltaY: -40, bubbles: true }))
-      document.body.dispatchEvent(new WheelEvent('wheel', { deltaY: -40, bubbles: true }))
+      wheel(-40, {}) // forged by card script
+      await settle()
+      expect(seen).toEqual([])
+      wheel(-40); wheel(-40)
       await settle()
       expect(seen).toEqual([{ type: 'sketch-wheel', dir: -1, nonce: 'test-nonce' }])
-      document.body.dispatchEvent(new WheelEvent('wheel', { deltaY: 40, bubbles: true }))
+      wheel(40)
       await settle()
       expect(seen.at(-1)).toMatchObject({ dir: 1 })
       await frame()
-      const pinch = new WheelEvent('wheel', { deltaY: -40, ctrlKey: true, bubbles: true })
-      Object.defineProperty(pinch, 'ctrlKey', { value: true }) // happy-dom drops ctrlKey from WheelEventInit
-      document.body.dispatchEvent(pinch)
+      wheel(-40, { isTrusted: true, ctrlKey: true })
       await settle()
       expect(seen.length).toBe(2)
     } finally { window.removeEventListener('message', onMsg) }
