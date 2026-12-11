@@ -474,7 +474,7 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, store, account,
           })) as Record<string, boolean>
           if (!Object.keys(data).length) return
           await setAddonDataChoices(slug, data).catch(() => panelToast(t('market.subs.data.notSaved', { name: card.name }), true))
-          await subscribeAddon(card.id, Object.fromEntries(parents.filter((p) => p.packageId in data).map((p) => [p.id, data[p.packageId]])))
+          await subscribeAddon(card.id, Object.fromEntries(parents.filter((p) => Object.hasOwn(data, p.packageId)).map((p) => [p.id, data[p.packageId]])))
         } } satisfies Partial<Parameters<typeof liveRunEnv>[0]> : {}),
         // into the vault this card showed (main checks it is still the open one)
         placeContent: async (card) => {
