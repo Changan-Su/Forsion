@@ -22,7 +22,7 @@ import { recordDevLog } from '../amadeus/plugins/devRecords'
 import { hiddenSpaceForAgent, hiddenSpacesOf } from '../pluginSpaceHealth'
 import { pluginSpaceOwner } from '../stores/spaceProgress'
 import { windowKind } from '../windowKind'
-import { basesOfAddon } from '../amadeus/plugins/addons/control'
+import { addonHookStates, addonStatus, basesOfAddon } from '../amadeus/plugins/addons/control'
 import { pluginDependencyIndex } from '../../../shared/pluginAliases'
 import { addonBaseMissingText } from './sandboxInstall'
 import { SANDBOX_OUTLINE_BUDGET, toSandboxCommandValue, type SandboxCommandValue, type SandboxStatus } from '../../../../tangu-agent/src/contracts/pluginSandbox'
@@ -516,6 +516,34 @@ function end(pluginId: string): { newLogs: Array<{ level: string; text: string }
   }
 }
 
+/** 「让 Tangu 适配」的宿主核对(第 2 期第 6 步,主进程 addonRebase.ts 经子进程 op 'addonCheck' 调):被测的拓展每条挂接的有效状态。
+ *  界面锚点要等视图画出来才知道 —— 点名的视图逐个打开、等画面落定,界面锚点取**它的视图开着时**看到的状态
+ *  (关掉之后宿主按历史算,新沙箱没有历史);别的挂接取最后一次。原插件按包名报(和装着的那份比)。 */
+async function addonCheck(pluginId: string, views: readonly string[]): Promise<{ state: string; setupError: string | null; hooks: { kind: string; base: string; target: string; selector?: string; optional: boolean; status: string }[]; views: string[] }> {
+  const snapshot = () => {
+    const s = usePluginStore.getState()
+    const pkg = (rid: string): string => { const b = s.plugins.find((x) => x.id === rid); return b ? (b.packageId ?? b.id) : rid }
+    return addonHookStates(pluginId).map(({ record: h, status }) => ({ id: h.id, kind: h.kind, base: pkg(h.baseId), target: h.target.name, ...(h.target.selector ? { selector: h.target.selector } : {}), optional: !!h.optional, status: String(status) }))
+  }
+  const seen = new Map<string, string>()
+  const opened: string[] = []
+  for (const v of views.slice(0, 8)) {
+    if (!openView(pluginId, v)) continue
+    opened.push(v)
+    await settle()
+    for (const h of snapshot()) if (h.kind.startsWith('view-') && h.target === v) seen.set(h.id, h.status)
+  }
+  const s = usePluginStore.getState()
+  const p = s.plugins.find((x) => x.id === pluginId)
+  const st = p?.extends?.length ? addonStatus(p) : null
+  return {
+    state: st ? st.state : 'not-addon',
+    setupError: s.lastSetupError[pluginId] || st?.setupError || null,
+    hooks: snapshot().map(({ id, ...h }) => ({ ...h, status: seen.get(id) ?? h.status })),
+    views: opened,
+  }
+}
+
 function openView(pluginId: string, view?: string): boolean {
   const s = usePluginStore.getState()
   const own = s.views.filter((v) => v.pluginId === pluginId).map((v) => v.item.id)
@@ -673,6 +701,7 @@ export function installSandboxHook(): void {
     status: () => status(pid),
     command: (id: string, args: unknown, allowPending?: boolean, settleMs?: number) => command(pid, id, args, allowPending === true, typeof settleMs === 'number' && settleMs > 0 ? settleMs : 0),
     openView: (view?: string) => openView(pid, view),
+    addonCheck: (views: unknown) => addonCheck(pid, Array.isArray(views) ? views.filter((v): v is string => typeof v === 'string').slice(0, 8) : []),
     openSettings: () => openSettings(pid),
     /** 设置窗口:插件在这扇窗里落定了没有(详情页要等它)。setup 还在 await 时不算(设置面板可能还没注册);
      *  抛了错 / 没激活(停用、被拒载)也算落定:详情页照样画得出来,画的是它为什么没跑。 */

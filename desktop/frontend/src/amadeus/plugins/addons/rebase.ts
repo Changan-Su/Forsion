@@ -1,0 +1,478 @@
+/**
+ * 「让 Tangu 适配」(插件拓展第 2 期第 6 步)主窗这一半:开会话交给 Tangu、盯着它、出卡、换上 / 换回。
+ *
+ * 分工:
+ * - 主进程 electron/addonRebase.ts —— 作业的事实、副本、核对(摘要、身份、闸、沙箱里的挂接和样例)、换上 / 换回(备份、原子替换)。
+ * - 这里(只在主窗)—— 建后台会话(同「文档任务」:建、加进列表、不切过去、再发)、看会话怎么结束、发信、
+ *   换上前后的本机记录(熔断 / 样例 / 数据确认,control.ts)、重载、换上后的再体检(没过自动换回)。
+ * - rebaseState.ts —— 谁都能读的镜像;设置窗的按钮经它交到这里。
+ *
+ * 模型够不到「换上」:换上只在卡上的按钮(这里的 swapAddonRebase)→ 主窗专用的 IPC;不是工具、不是命令、不在 ctx 里,
+ * 沙箱窗口的请求主进程不收(check:addons 有一条静态核对)。
+ */
+import { createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { ADDON_REBASE_TIMEOUT_MS, buildAddonRebasePrompt, parseAddonRebaseResult, type AddonRebaseHook, type AddonRebasePromptBase } from '../../../../../../tangu-agent/src/contracts/addonRebase'
+import { stickyDefaults } from '../../../../../../tangu-agent/src/contracts/sessionDefaults'
+import { translate } from '../../../i18n'
+import { createSession, getSessionDetail, postInboxMessage } from '../../../services/backendService'
+import { bindSession, homeTarget } from '../../../services/engine/targets'
+import { activeChatModelId, useApp } from '../../../stores/appStore'
+import { windowKind } from '../../../windowKind'
+import { setInboxCard } from '../inboxCards'
+import { usePluginStore } from '../pluginStore'
+import type { AmadeusPlugin } from '../types'
+import { resolveAddonBases } from './adapter'
+import { addonHookStates, addonStatus, applyAddonRebaseSwap, restoreAddonRebaseRecords, snapshotAddonRebaseRecords } from './control'
+import { changelogSection } from './preswap'
+import { addonSurfaceRecord, compareAddonSurface } from './surface'
+import type { AddonHookRecord } from './types'
+import {
+  REBASE_ACTIVE, addonRebaseActive, addonRebaseReason, normalizeRebaseJobs, parseAddonRebaseRequest, rebaseBridge, refreshAddonRebaseSwapped,
+  startAddonRebaseSync, useAddonRebase, type AddonRebaseRequest, type RebaseJobView,
+} from './rebaseState'
+import './rebaseMessages'
+
+/** 收件箱卡的登记名(发件人 `plugin:@addon-rebase`;`@` 不会出现在插件 id 里,冒用不了一个真插件的卡)。 */
+export const ADDON_REBASE_CARD = '@addon-rebase'
+const SENDER = `plugin:${ADDON_REBASE_CARD}`
+/** 后台盯会话的间隔(会话不在这个窗口里订阅时:重启之后、引擎自动接着跑的)。 */
+const POLL_MS = 15_000
+/** 换上后的再体检最多等多久(样例要重跑时也在里面)。 */
+const POST_CHECK_MAX_MS = 120_000
+
+let started = false
+const seenRunning = new Set<string>()
+const finishing = new Set<string>()
+const notifying = new Set<string>()
+const swapping = new Set<string>()
+let pollTimer: ReturnType<typeof setInterval> | null = null
+
+const name = (j: RebaseJobView): string => j.addon.name || j.addon.packageId
+const isMainWindow = (): boolean => windowKind() === 'main' && !window.tangu?.sandbox
+const toast = (text: string, error = false): void => { try { useApp.getState().toast(text, error) } catch { /* 没有 app store(测试)*/ } }
+
+/** 控制面(control.ts startAddonControl)在每个窗口都调一次:镜像作业;主窗再接上编排。 */
+export function startAddonRebase(): void {
+  startAddonRebaseSync()
+  if (started || !rebaseBridge() || !isMainWindow()) return
+  started = true
+  setInboxCard(ADDON_REBASE_CARD, { sender: () => translate('addonRebase.sender'), mount: mountCard })
+  window.tangu?.onMainAction?.((action, payload) => {
+    if (action !== 'addon-rebase') return
+    const req = parseAddonRebaseRequest(payload)
+    if (req) void handleAddonRebaseRequest(req)
+  })
+  useAddonRebase.subscribe(() => { void notifyAll() })
+  let lastSig = ''
+  useApp.subscribe((s) => {
+    const sig = useAddonRebase.getState().jobs.filter((j) => j.sessionId && REBASE_ACTIVE.includes(j.phase))
+      .map((j) => `${j.id}:${s.runningBySession[j.sessionId!] ?? ''}:${(s.messagesBySession[j.sessionId!] ?? []).length}:${lastAssistant(s.messagesBySession[j.sessionId!])?.status ?? ''}:${pendingTool(s.messagesBySession[j.sessionId!]) ?? ''}`).join('|')
+    if (sig !== lastSig) { lastSig = sig; watchLive() }
+  })
+  pollTimer = setInterval(() => { void pollDetached() }, POLL_MS)
+  // 第一轮稍后做:引擎可能还在连
+  setTimeout(() => { void pollDetached(); void notifyAll() }, 3000)
+}
+
+export async function handleAddonRebaseRequest(req: AddonRebaseRequest): Promise<void> {
+  if (req.op === 'start') return startJob(req.addonId)
+  const job = useAddonRebase.getState().jobs.find((j) => j.id === req.jobId)
+  if (!job) return
+  if (req.op === 'open') return openJobSession(job)
+  if (req.op === 'cancel') return cancelJob(job)
+  if (req.op === 'restore') { await restoreAddonRebase(job.id); return }
+}
+
+// ── 开始 ────────────────────────────────────────────────────────────────────────
+
+const pkgOf = (a: AmadeusPlugin, runtimeBaseId: string, plugins: readonly AmadeusPlugin[]): string =>
+  resolveAddonBases(a, plugins).find((x) => x.base?.id === runtimeBaseId)?.ext.id ?? runtimeBaseId
+
+const hookOf = (a: AmadeusPlugin, h: AddonHookRecord, plugins: readonly AmadeusPlugin[]): AddonRebaseHook => ({
+  kind: h.kind, base: pkgOf(a, h.baseId, plugins), target: h.target.name, ...(h.target.selector ? { selector: h.target.selector } : {}), optional: !!h.optional,
+})
+
+/** 主窗挂接表里这个拓展的挂接(按包名;给主进程当基线的后备)。 */
+function installedHooks(a: AmadeusPlugin): AddonRebaseHook[] {
+  const plugins = usePluginStore.getState().plugins
+  return addonHookStates(a.id).map((x) => hookOf(a, x.record, plugins))
+}
+
+function surfaceOf(base: AmadeusPlugin): { oldVersion: string | null; surface: AddonRebasePromptBase['surface'] } {
+  const r = addonSurfaceRecord(base.id)
+  if (r.kind !== 'ok') return { oldVersion: null, surface: null }
+  const prev = [...r.value.versions].filter((v) => v.version !== base.version).sort((x, y) => y.seen - x.seen)[0]
+  if (!prev) return { oldVersion: null, surface: null }
+  const c = compareAddonSurface(base.id, prev.version, base.version, { dev: !!base.dev })
+  if (!c.known) return { oldVersion: prev.version, surface: null }
+  return { oldVersion: prev.version, surface: { commands: { added: c.commands.added, removed: c.commands.removed }, views: { added: c.views.added, removed: c.views.removed }, events: { added: c.events.added, removed: c.events.removed } } }
+}
+
+function sampleLine(s: ReturnType<typeof addonStatus>['sample']): string | null {
+  if (!s) return null
+  if (s.kind === 'failed') return `failed: case "${s.run.case}" expected ${s.run.expected}, got ${s.run.got}`
+  if (s.kind === 'passed') return `passed (${s.cases} cases)`
+  if (s.kind === 'unrunnable') return `could not run (${s.reason}${s.detail ? `: ${s.detail}` : ''})`
+  return s.kind
+}
+
+function randomFence(): string {
+  const b = new Uint8Array(8)
+  crypto.getRandomValues(b)
+  return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('')
+}
+
+function modelId(): string | null {
+  const s = useApp.getState()
+  const activeSession = s.sessions.find((x) => x.id === s.activeId) ?? s.archivedSessions.find((x) => x.id === s.activeId) ?? null
+  return activeChatModelId({ ...s, activeSession }) || null
+}
+
+async function startJob(addonId: string): Promise<void> {
+  const b = rebaseBridge()
+  if (!b) return
+  if (addonRebaseActive(addonId)) return
+  const plugins = usePluginStore.getState().plugins
+  const a = plugins.find((p) => p.id === addonId)
+  if (!a?.extends?.length) return
+  const status = addonStatus(a)
+  const reason = addonRebaseReason(a, status)
+  if (!reason) return
+  const bases = resolveAddonBases(a, plugins)
+  if (bases.some((x) => !x.base)) { toast(translate('addonRebase.startFailed', { error: translate('addonRebase.err.baseMissing') }), true); return }
+  const model = modelId()
+  if (!model) { toast(translate('addonRebase.startFailed', { error: translate('addonRebase.err.noModel') }), true); return }
+  const r = await b.start({
+    addonId: a.id, packageId: a.packageId || a.id, name: a.name, version: a.version, source: a.dev ? 'dev' : 'installed', folder: a.dir,
+    bases: bases.map((x) => ({ id: x.ext.id, version: x.base!.version })), reason,
+  }).catch((e: unknown) => ({ ok: false, error: e instanceof Error ? e.message : String(e) })) as { ok: boolean; job?: unknown; error?: string }
+  const job = r.ok ? normalizeRebaseJobs([r.job])[0] : undefined
+  if (!job) { toast(translate('addonRebase.startFailed', { error: r.error || '?' }), true); return }
+  const all = [...status.mismatched.required, ...status.mismatched.optional]
+  const prompt = buildAddonRebasePrompt({
+    addon: { id: a.id, packageId: job.addon.packageId, name: a.name, version: a.version },
+    copyDir: job.copyDir,
+    bases: bases.map((x) => {
+      const s = surfaceOf(x.base!)
+      const jb = (job.bases as { id: string; dir: string; changelog?: string }[]).find((y) => y.id === x.ext.id)
+      return { id: x.ext.id, name: x.base!.name, oldVersion: s.oldVersion, newVersion: x.base!.version, dir: jb?.dir ?? '', surface: s.surface, changelog: changelogSection(jb?.changelog, x.base!.version, 4000) ?? null }
+    }),
+    reason,
+    mismatched: all.map((h) => hookOf(a, h, plugins)),
+    ...(status.dataChanges?.length ? { dataChanges: status.dataChanges } : {}),
+    ...(a.samples ? { samples: { file: a.samples, lastResult: sampleLine(status.sample) } } : {}),
+    fence: randomFence(),
+  })
+  try {
+    const app = useApp.getState()
+    const config = { ...stickyDefaults(app.desktopConfig, true), execMode: 'host' as const, cwd: job.copyDir }
+    const session = await createSession(homeTarget(), {
+      title: translate('addonRebase.sessionTitle', { name: a.name }), model_id: model, projectless: true, agent_config: config,
+    })
+    bindSession(session.id, { kind: 'home' })
+    // 加进会话列表、不切过去(同文档任务):用户手上的会话不动
+    useApp.getState().adoptSession(session, { fresh: true })
+    await b.report(job.id, { sessionId: session.id })
+    seenRunning.add(job.id)
+    const sent = await useApp.getState().send(prompt, [], undefined, undefined, undefined, session.id)
+    if (!sent) await b.report(job.id, { phase: 'failed', failure: { code: 'send' } })
+  } catch (e) {
+    await b.report(job.id, { phase: 'failed', failure: { code: 'error', detail: e instanceof Error ? e.message : String(e) } })
+  }
+}
+
+async function cancelJob(job: RebaseJobView): Promise<void> {
+  const b = rebaseBridge()
+  if (!b || !REBASE_ACTIVE.includes(job.phase)) return
+  if (job.sessionId && useApp.getState().runningBySession[job.sessionId]) await useApp.getState().stop(job.sessionId).catch(() => false)
+  await b.dismiss(job.id)
+}
+
+async function openJobSession(job: RebaseJobView): Promise<void> {
+  if (!job.sessionId) return
+  const { openSession } = await import('../../../sessionNav')
+  openSession(job.sessionId)
+}
+
+// ── 盯会话 ──────────────────────────────────────────────────────────────────────
+
+type Msg = { role: string; content: string; status?: string; error?: string; approvals?: { status: string; name: string }[] }
+const lastAssistant = (msgs: readonly Msg[] | undefined): Msg | undefined => [...(msgs ?? [])].reverse().find((m) => m.role === 'assistant')
+const pendingTool = (msgs: readonly Msg[] | undefined): string | undefined => lastAssistant(msgs)?.approvals?.find((x) => x.status === 'pending')?.name
+
+/** 这个窗口订阅着的会话:状态一变就看一眼。 */
+function watchLive(): void {
+  const s = useApp.getState()
+  for (const j of useAddonRebase.getState().jobs) {
+    if (!j.sessionId || !REBASE_ACTIVE.includes(j.phase) || j.phase === 'verifying') continue
+    const msgs = s.messagesBySession[j.sessionId] as Msg[] | undefined
+    const running = !!s.runningBySession[j.sessionId]
+    if (running) seenRunning.add(j.id)
+    void step(j, msgs, running)
+  }
+}
+
+async function step(j: RebaseJobView, msgs: readonly Msg[] | undefined, running: boolean, detached = false): Promise<void> {
+  const b = rebaseBridge()
+  if (!b) return
+  if (Date.now() - j.createdAt > ADDON_REBASE_TIMEOUT_MS) {
+    if (finishing.has(j.id)) return
+    finishing.add(j.id)
+    try {
+      if (j.sessionId && useApp.getState().runningBySession[j.sessionId]) await useApp.getState().stop(j.sessionId).catch(() => false)
+      await b.report(j.id, { phase: 'failed', failure: { code: 'timeout' } })
+    } finally { finishing.delete(j.id) }
+    return
+  }
+  const tool = pendingTool(msgs)
+  if (tool && j.phase !== 'waiting-approval') { await b.report(j.id, { phase: 'waiting-approval', failure: { code: 'approval', detail: tool } }); return }
+  if (!tool && j.phase === 'waiting-approval' && running) { await b.report(j.id, { phase: 'running' }); return }
+  if (running) return
+  const last = lastAssistant(msgs)
+  if (!last || !last.status || last.status === 'streaming') {
+    // 后台看过、引擎不在跑、也没有收尾的回答:被重启打断了
+    if (detached && msgs) await b.report(j.id, { phase: 'interrupted' })
+    return
+  }
+  if (finishing.has(j.id)) return
+  finishing.add(j.id)
+  try {
+    if (last.status !== 'done') {
+      // 这个窗口亲眼看着它跑的:停下 / 出错照实说;只在重启后看到的:算被打断
+      if (!seenRunning.has(j.id) || detached) await b.report(j.id, { phase: 'interrupted' })
+      else await b.report(j.id, { phase: 'failed', failure: last.status === 'error' ? { code: 'error', detail: (last.error || '').slice(0, 300) } : { code: 'stopped' } })
+      return
+    }
+    const r = parseAddonRebaseResult(last.content || '')
+    if (r?.outcome === 'cannot') { await b.report(j.id, { phase: 'failed', failure: { code: 'cannot', tangu: r.text } }); return }
+    if (r?.text) await b.report(j.id, { failure: { code: 'note', tangu: r.text } })
+    await verifyJob(j)
+  } finally { finishing.delete(j.id) }
+}
+
+async function verifyJob(j: RebaseJobView): Promise<void> {
+  const b = rebaseBridge()
+  const a = usePluginStore.getState().plugins.find((p) => p.id === j.addon.id)
+  await b?.verify(j.id, a ? installedHooks(a) : null)
+}
+
+/** 不在这个窗口里订阅的会话(重启之后 / 引擎自动接着跑的):隔一阵问一次引擎。 */
+async function pollDetached(): Promise<void> {
+  const s = useApp.getState()
+  for (const j of useAddonRebase.getState().jobs) {
+    if (!REBASE_ACTIVE.includes(j.phase) || j.phase === 'verifying') continue
+    if (!j.sessionId) {
+      // 建会话之前就断了(主窗关了 / 崩了):过了一分钟还没有会话 = 被打断
+      if (Date.now() - j.createdAt > 60_000) await rebaseBridge()?.report(j.id, { phase: 'interrupted' })
+      continue
+    }
+    if (s.runningBySession[j.sessionId]) continue
+    try {
+      const detail = await getSessionDetail(homeTarget(), j.sessionId)
+      if (detail?.busy) { if (Date.now() - j.createdAt > ADDON_REBASE_TIMEOUT_MS) await step(j, undefined, false, true); continue }
+      await useApp.getState().loadSessionHistory(j.sessionId)
+      const fresh = useAddonRebase.getState().jobs.find((x) => x.id === j.id)
+      if (!fresh || !REBASE_ACTIVE.includes(fresh.phase)) continue
+      await step(fresh, useApp.getState().messagesBySession[j.sessionId] as Msg[] | undefined, !!useApp.getState().runningBySession[j.sessionId], !seenRunning.has(j.id))
+    } catch { /* 引擎没连上:下一轮再问 */ }
+  }
+}
+
+// ── 信 ──────────────────────────────────────────────────────────────────────────
+
+/** 这个作业此刻该说哪一种结局(说过的不再说)。 */
+export function rebaseNoticeKind(j: Pick<RebaseJobView, 'phase' | 'failure'>): string | null {
+  switch (j.phase) {
+    case 'waiting-approval': return 'approval'
+    case 'ready': return 'ready'
+    case 'failed': return 'failed'
+    case 'interrupted': return 'interrupted'
+    case 'void': return 'void'
+    case 'restored': return j.failure?.code === 'post-check' ? 'restored' : null
+    default: return null
+  }
+}
+
+export interface RebaseNotice { title: string; body: string }
+
+/** 信的标题和正文(卡另画;卡不在时正文自己也说得清)。 */
+export function rebaseNotice(j: RebaseJobView, kind: string): RebaseNotice {
+  const n = name(j)
+  const c = j.verify?.changes
+  if (kind === 'ready') {
+    const lost = c?.lost.length ?? 0
+    const demoted = c?.demoted.length ?? 0
+    const title = lost ? translate('addonRebase.title.readyLost', { name: n, n: lost })
+      : demoted ? translate('addonRebase.title.readyDemoted', { name: n, n: demoted })
+        : c?.declarations.length ? translate('addonRebase.title.readyDeclared', { name: n, n: c.declarations.length })
+          : translate('addonRebase.title.ready', { name: n })
+    return { title, body: translate('addonRebase.body.ready') }
+  }
+  if (kind === 'approval') return { title: translate('addonRebase.title.approval', { name: n }), body: translate('addonRebase.body.approval', { tool: j.failure?.detail || '?' }) }
+  if (kind === 'interrupted') return { title: translate('addonRebase.title.interrupted', { name: n }), body: translate('addonRebase.body.interrupted') }
+  if (kind === 'void') return { title: translate('addonRebase.title.void', { name: n }), body: translate('addonRebase.body.void') }
+  if (kind === 'restored') return { title: translate('addonRebase.title.restored', { name: n }), body: translate('addonRebase.body.restored', { reason: j.failure?.detail || '?' }) }
+  return { title: translate('addonRebase.title.failed', { name: n }), body: rebaseFailureText(j) }
+}
+
+/** 没适配成的原因(卡面和正文同一句)。 */
+export function rebaseFailureText(j: Pick<RebaseJobView, 'failure' | 'verify'>): string {
+  const f = j.failure
+  switch (f?.code) {
+    case 'cannot': return translate('addonRebase.why.cannot', { text: f.tangu || '?' })
+    case 'checks': return translate('addonRebase.why.checks', { text: (j.verify?.problems.map((p) => p.detail).join('; ') || f.detail || '?').slice(0, 600) })
+    case 'error': return translate('addonRebase.why.error', { text: f.detail || '?' })
+    case 'stopped': return translate('addonRebase.why.stopped')
+    case 'timeout': return translate('addonRebase.why.timeout', { min: Math.round(ADDON_REBASE_TIMEOUT_MS / 60_000) })
+    case 'send': return translate('addonRebase.why.send')
+    default: return translate('addonRebase.why.other', { text: f?.detail || f?.code || '?' })
+  }
+}
+
+async function notifyAll(): Promise<void> {
+  const b = rebaseBridge()
+  if (!b) return
+  for (const j of useAddonRebase.getState().jobs) {
+    const kind = rebaseNoticeKind(j)
+    if (!kind || j.noticed === kind || notifying.has(j.id)) continue
+    notifying.add(j.id)
+    try {
+      const msg = rebaseNotice(j, kind)
+      const r = await postInboxMessage(homeTarget(), { title: msg.title, body: msg.body, sender_id: SENDER }).catch(() => ({ ok: false, id: '' }))
+      // 发不出去(云端收件箱 / 引擎没连上):弹一句,记下说过了(不然每次列表一变就再试一遍)
+      if (!r.ok || !r.id) toast(`${msg.title} — ${msg.body}`, kind !== 'ready' && kind !== 'approval')
+      await b.report(j.id, { noticed: kind, ...(r.ok && r.id ? { inbox: r.id } : {}) })
+    } finally { notifying.delete(j.id) }
+  }
+}
+
+// ── 卡上的动作 ──────────────────────────────────────────────────────────────────
+
+const pluginOf = (id: string): AmadeusPlugin | undefined => usePluginStore.getState().plugins.find((p) => p.id === id)
+
+async function reloadAddon(id: string): Promise<void> {
+  await usePluginStore.getState().reloadOne(id, { force: true }).catch((e) => console.warn(`[amadeus] add-on ${id} reload after rebase failed`, e))
+  const { announceExtensionsChanged } = await import('../../../amadeusPlugins')
+  announceExtensionsChanged('amadeus-plugin', [id])
+}
+
+/** 换上后的再体检:状态落定(不在核对样例、连续两次一样)后,必需的挂接有没对上的、加载失败、熔断、样例没过、被闸挡 → 没过。
+ *  「还没出现」「等它登记」不算没过(视图在沙箱里打开核过)。 */
+async function postCheck(addonId: string): Promise<{ pass: boolean; detail: string }> {
+  const until = Date.now() + POST_CHECK_MAX_MS
+  let prev = ''
+  let stable = 0
+  await new Promise((r) => setTimeout(r, 1500))
+  while (Date.now() < until) {
+    const a = pluginOf(addonId)
+    if (!a) return { pass: false, detail: 'the add-on is no longer installed' }
+    const s = addonStatus(a)
+    if (s.state !== 'sample-checking') {
+      stable = s.state === prev ? stable + 1 : 0
+      prev = s.state
+      if (stable >= 2) {
+        if (s.setupError) return { pass: false, detail: `it failed to start: ${s.setupError.slice(0, 200)}` }
+        if (['failed', 'faulted', 'blocked', 'sample-failed', 'mismatch', 'data-changed'].includes(s.state)) return { pass: false, detail: `its state after the swap is "${s.state}"` }
+        if (s.mismatched.required.length) return { pass: false, detail: `${s.mismatched.required.length} required hook(s) do not match` }
+        return { pass: true, detail: s.state }
+      }
+    }
+    await new Promise((r) => setTimeout(r, 500))
+  }
+  return { pass: false, detail: 'the add-on did not settle in time' }
+}
+
+/** 「换上」:主进程再核一遍、留底、原子替换;这里改本机记录、重载、再体检,没过自动换回。 */
+export async function swapAddonRebase(jobId: string): Promise<{ ok: boolean; code?: string; error?: string }> {
+  const b = rebaseBridge()
+  const job = useAddonRebase.getState().jobs.find((j) => j.id === jobId)
+  if (!b || !job || swapping.has(jobId)) return { ok: false, code: 'busy' }
+  const a = pluginOf(job.addon.id)
+  if (!a) return { ok: false, code: 'missing', error: translate('addonRebase.err.notInstalled') }
+  swapping.add(jobId)
+  try {
+    const snap = snapshotAddonRebaseRecords(a)
+    const r = await b.swap(jobId, snap ?? null) as { ok: boolean; code?: string; error?: string }
+    if (!r.ok) return r
+    applyAddonRebaseSwap(a, {
+      samples: job.verify?.samples.result === 'passed' ? { result: 'passed', cases: job.verify.samples.cases ?? 0 } : undefined,
+      confirmData: job.reason === 'data-changed',
+    })
+    await reloadAddon(a.id)
+    const check = await postCheck(a.id)
+    if (!check.pass) {
+      const back = await b.restore(jobId, 'post-check', check.detail) as { ok: boolean; error?: string; records?: Record<string, string | null> | null }
+      const now = pluginOf(a.id) ?? a
+      if (back.ok) {
+        restoreAddonRebaseRecords(now, back.records ?? snap ?? {})
+        await reloadAddon(a.id)
+      } else {
+        toast(translate('addonRebase.restoreFailed', { name: name(job), error: back.error || '?' }), true)
+      }
+    }
+    await refreshAddonRebaseSwapped()
+    return { ok: check.pass }
+  } finally { swapping.delete(jobId) }
+}
+
+/** 「退回适配前」:当前那份还是换上的副本时换回留的底,记录写回换上前的原文。 */
+export async function restoreAddonRebase(jobId: string): Promise<boolean> {
+  const b = rebaseBridge()
+  const job = useAddonRebase.getState().jobs.find((j) => j.id === jobId)
+  if (!b || !job) return false
+  const r = await b.restore(jobId, 'user') as { ok: boolean; error?: string; records?: Record<string, string | null> | null }
+  if (!r.ok) { toast(translate('addonRebase.restoreFailed', { name: name(job), error: r.error || '?' }), true); return false }
+  const a = pluginOf(job.addon.id)
+  if (a && r.records) restoreAddonRebaseRecords(a, r.records)
+  if (a) await reloadAddon(a.id)
+  await refreshAddonRebaseSwapped()
+  return true
+}
+
+export async function dismissAddonRebase(jobId: string): Promise<void> {
+  await rebaseBridge()?.dismiss(jobId)
+}
+
+/** 「重新适配」「重新来」:旧的丢掉(没换上的),再开一个。 */
+export async function retryAddonRebase(jobId: string): Promise<void> {
+  const job = useAddonRebase.getState().jobs.find((j) => j.id === jobId)
+  if (!job) return
+  if (job.phase !== 'swapped') await rebaseBridge()?.dismiss(jobId)
+  await startJob(job.addon.id)
+}
+
+export async function openAddonRebaseSession(jobId: string): Promise<void> {
+  const job = useAddonRebase.getState().jobs.find((j) => j.id === jobId)
+  if (job) await openJobSession(job)
+}
+
+export type RebaseDiffFile = { path: string; status: 'added' | 'removed' | 'changed'; before?: string; after?: string; binary?: boolean }
+export async function addonRebaseDiff(jobId: string): Promise<RebaseDiffFile[] | { error: string }> {
+  const r = await rebaseBridge()?.diff(jobId).catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }))
+  if (!r || typeof r !== 'object') return { error: 'unavailable' }
+  if ('error' in (r as object)) return { error: String((r as { error: unknown }).error) }
+  const files = (r as { files?: unknown }).files
+  return Array.isArray(files) ? files as RebaseDiffFile[] : { error: 'unavailable' }
+}
+
+// ── 卡 ──────────────────────────────────────────────────────────────────────────
+
+function mountCard(el: HTMLElement, msg: { id: string }): () => void {
+  let root: Root | null = null
+  let dead = false
+  void import('../../../components/AddonRebaseCard').then((m) => {
+    if (dead) return
+    root = createRoot(el)
+    root.render(createElement(m.AddonRebaseCard, { msgId: msg.id }))
+  }).catch((e) => console.error('[amadeus] add-on rebase card failed to load', e))
+  return () => { dead = true; root?.unmount() }
+}
+
+/** 只给测试用。 */
+export function resetAddonRebaseForTest(): void {
+  started = false
+  seenRunning.clear(); finishing.clear(); notifying.clear(); swapping.clear()
+  if (pollTimer) clearInterval(pollTimer)
+  pollTimer = null
+}

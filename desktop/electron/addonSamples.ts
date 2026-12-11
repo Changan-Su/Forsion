@@ -221,6 +221,12 @@ export function createAddonSampleRunner(o: AddonSampleRunnerDeps) {
 
   return {
     run,
+    /** 别的活(「让 Tangu 适配」的宿主核对,addonRebase.ts;第 2 期第 6 步)和样例排同一个队、用同一个沙箱实例,互不顶掉。 */
+    enqueue: <T>(fn: () => Promise<T>): Promise<T> => {
+      const p = chain.then(() => (disposed ? Promise.reject(new Error('Forsion is quitting')) : fn()))
+      chain = p.catch(() => {})
+      return p
+    },
     /** 退出时:后面排着的不再跑,正在跑的那个随沙箱一起收掉(main.ts 退出时也会 dispose 沙箱实例)。 */
     dispose: (): void => { disposed = true },
   }
