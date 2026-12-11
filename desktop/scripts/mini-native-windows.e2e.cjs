@@ -557,6 +557,45 @@ async function verifyInitialBacking(app,mini,native,captures,check,reopen) {
     const actual=await reopenedCard.boundingBox()
     check('the same Mini reopens at the saved logical dimensions',
       Math.abs(actual.width-logical.width)<=1&&Math.abs(actual.height-logical.height)<=1,{logical,actual})
+
+    // A narrower card leaves more room to grow on its other side. This
+    // deliberately requests a legal left edge outside the original backing.
+    const dragReopenedSide=async(edge,dx,frameDir)=>{
+      const state=await geometry()
+      const grip=await opened.locator('.mini-card-edge[data-edge="'+edge+'"]').boundingBox()
+      const args=['-Window',state.hwnd,'-X',String(Math.round((grip.x+grip.width/2)*state.zoom)),
+        '-Y',String(Math.round((grip.y+grip.height/2)*state.zoom)),'-Dx',String(dx),'-Dy','0']
+      if(frameDir) args.push('-FrameDir',frameDir,'-BackdropWindow',backdrop.hwnd,'-VisibleRegion','-VerifyHandoff')
+      const result=await native('drag',args)
+      return frameDir?JSON.parse(result.stdout.trim()):[]
+    }
+    await dragReopenedSide('e',-100)
+    await pause(450)
+    const beforeOverflow=await geometry(),narrow=await reopenedCard.boundingBox()
+    check('the first resize fits within the original backing and changes logical width',
+      narrow.width<=actual.width-90, {actual,narrow,beforeOverflow})
+    const delta=-Math.round(narrow.x*beforeOverflow.zoom)-40
+    const overflowFrames=path.join(captures,'resize-beyond-original-viewport')
+    let frames
+    try {
+      frames=await dragReopenedSide('w',delta,overflowFrames)
+    } finally {
+      if(fs.existsSync(overflowFrames)) fs.cpSync(overflowFrames,path.join(output,'resize-beyond-original-viewport'),{recursive:true})
+    }
+    await pause(450)
+    const afterOverflow=await geometry(),wide=await reopenedCard.boundingBox()
+    const newLeft=afterOverflow.client.x+Math.round(wide.x*afterOverflow.zoom)
+    const active=frames.filter(frame=>frame.phase!=='before')
+    const coverReads=active.filter(frame=>frame.coverCenterReadNs)
+    const missed=coverReads.filter(frame=>frame.coverCenterHit!==Number(beforeOverflow.hwnd))
+    fs.writeFileSync(path.join(output,'resize-beyond-original-viewport.json'),
+      JSON.stringify({beforeOverflow,afterOverflow,narrow,wide,newLeft,delta,frames},null,2))
+    check('westward resize can extend the card beyond the original native viewport',
+      newLeft<beforeOverflow.client.x-20&&afterOverflow.hwnd===beforeOverflow.hwnd&&wide.width>=narrow.width+35,
+      {beforeOverflow,afterOverflow,narrow,wide,newLeft,delta})
+    check('the visible Mini center remains hittable even while the backing has to move',
+      coverReads.length>0&&missed.length===0&&active.filter(frame=>frame.stableGeometry).every(frame=>frame.hitOwner===Number(beforeOverflow.hwnd)),
+      {owner:beforeOverflow.hwnd,coverReads:coverReads.length,missed})
   } finally {
     await app.evaluate(({BrowserWindow},id)=>BrowserWindow.fromId(id)?.destroy(),backdrop.id)
   }
