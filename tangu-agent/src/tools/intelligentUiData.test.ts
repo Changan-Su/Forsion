@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { intelligentUiProvider, intelligentUiV2Section } from './builtin/intelligentUi.js'
+import { intelligentUiProvider, intelligentUiV2Section, missingQuoteAfter } from './builtin/intelligentUi.js'
 import { sketchTurnSignalFor } from './builtin/sketch.js'
-import { intelligentUiDataSection, uiDataAnnounced } from './builtin/intelligentUiData.js'
+import { intelligentUiDataSection, uiDataAnnounced, uiDataReadout } from './builtin/intelligentUiData.js'
 import { readUIDocument, readUIDraft, validateUIDocument } from '../shared/intelligentUi.js'
-import { uiChartRows, uiDocumentIssues } from '../shared/intelligentUiExpr.js'
+import { compileExpr, documentEnv, evaluate, uiChartRows, uiDocumentIssues } from '../shared/intelligentUiExpr.js'
 
 // #1088 原生图表 / 时间线 / 滑块:能力门、同源数据、来源性质、精确输入的边界。
 const caps = ['intelligent-ui.v1', 'intelligent-ui.v2']
@@ -100,5 +100,62 @@ describe('native data views (#1088)', () => {
     expect(readUIDraft(JSON.stringify(legacy))?.title).toBe('Monthly budget')
     expect(readUIDocument(budget).blocks.find((b) => b.kind === 'chart')).toBeTruthy()
     expect(() => readUIDocument({ ...budget, blocks: budget.blocks.map((b) => b.kind === 'chart' ? { ...b, chart: 'pie' } : b) })).toThrow(/chart/)
+  })
+})
+
+// #1213:模型自己写的式子算错数(多乘 12、range 多一年、漏利息)。引擎给 fv(),并在工具结果里回报初值下的首末行。
+const savings = (rows: string) => ({
+  version: 2, id: 'save', title: 'Savings',
+  inputs: [{ id: 'm', kind: 'number', label: 'Monthly', initial: 2000, min: 0, max: 20000, step: 100, control: 'slider', unit: 'CNY' },
+    { id: 'rate', kind: 'number', label: 'Rate %', initial: 3, min: 0, max: 10, step: 0.1, control: 'slider' }],
+  derived: [{ id: 'rows', expr: rows }], resources: [],
+  blocks: [{ id: 'in', kind: 'controls', inputIds: ['m', 'rate'] },
+    { id: 'sum', kind: 'stats', items: [{ label: 'Year 10', value: "{{format(rows[count(rows) - 1].value, 'number', 0)}} CNY" }] },
+    { id: 'line', kind: 'chart', chart: 'line', data: 'rows', unit: 'CNY', basis: 'computed' }],
+})
+describe('computed values the model can check (#1213)', () => {
+  const run = (src: string) => evaluate(compileExpr(src, { inputs: new Set(), names: new Set() }), documentEnv({ inputs: [], derived: [] }, {}, new Map(), 'en'))
+  it('fv is the balance after level deposits, and plain deposits at rate 0', () => {
+    expect(run('fv(0.03 / 12, 120, 2000)') as number).toBeCloseTo(279_482.7, 0)
+    expect(run('fv(0, 12, 100)')).toBe(1200)
+    expect(run('fv(0.01, 0, 100)')).toBe(0)
+    expect(() => run('fv(0.01, -1, 100)')).toThrow(/periods/)
+  })
+  it('a data client sees each chart\'s first and last row and the stats at the initial inputs', async () => {
+    const right = savings("each(range(1, 10), 'y', {label: y + '', value: fv(rate / 100 / 12, 12 * y, m)})")
+    const out = await call(right, data)
+    expect(out).toMatch(/^Intelligent UI rendered: Savings \(3 blocks\)\.\nAt the initial inputs the card shows:/)
+    expect(out).toContain('- chart line: 10 rows; first "1" = 24,332.77; last "10" = 279,482.84')
+    expect(out).toContain('- Year 10: 279,483 CNY')
+    // 归档里的三种错:readout 把它们摆到模型眼前
+    const extra12 = uiDataReadout(validateUIDocument(savings("each(range(1, 10), 'y', {label: y + '', value: m * 12 * (pow(1 + rate / 100 / 12, 12 * y) - 1) / (rate / 100 / 12)})"), { data: true }))
+    expect(extra12[1]).toContain('last "10" = 3,353,79')
+    const offByOne = uiDataReadout(validateUIDocument(savings("each(range(0, 10), 'y', {label: y + 1 + '', value: fv(rate / 100 / 12, 12 * (y + 1), m)})"), { data: true }))
+    expect(offByOne[1]).toMatch(/^chart line: 11 rows; first "1" = .*; last "11" = /)
+    const noInterest = uiDataReadout(validateUIDocument(savings("each(range(1, 10), 'y', {label: y + '', value: m * 12 * y})"), { data: true }))
+    expect(noInterest[1]).toContain('last "10" = 240,000')
+  })
+  it('clients without the data capability get the result unchanged', async () => {
+    const plainV2 = { ...budget, blocks: budget.blocks.filter((b) => b.kind !== 'chart') }
+    expect(await call(plainV2, plain)).toBe('Intelligent UI rendered: Monthly budget (3 blocks).')
+    expect(await call(plainV2, data)).toBe('Intelligent UI rendered: Monthly budget (3 blocks).\nAt the initial inputs the card shows:\n- Left: 3,000\nCheck these against the user\'s numbers. If one is wrong, call intelligent_ui again with the whole corrected document; otherwise do not repeat them.')
+  })
+  it('names the expression that lost its closing double quote (live 223238, twice in a row)', async () => {
+    const good = JSON.stringify({ ...budget, blocks: budget.blocks.map((b) => b.kind === 'stats' ? { ...b, items: [{ label: 'Left', value: "format(income - rent, 'number', 0) + ' CNY'" }, { label: 'Rent', value: "format(rent, 'number', 0)" }] } : b) })
+    const broken = good.replace(`+ ' CNY'"}`, `+ ' CNY'}`)
+    expect(broken).not.toBe(good)
+    const out = await intelligentUiProvider.tools()[0].execute({ document: broken }, data) as string
+    expect(out).toContain(`The expression ending "e - rent, 'number', 0) + ' CNY'" is missing its closing double quote: put " right after that last single quote.`)
+    // 别的 JSON 错不乱指:没有可补的单引号就返回 -1
+    expect(missingQuoteAfter('{"a":1,,}', 7)).toBe(-1)
+    // 表达式里本来就有的 '…'} 不被当成漏引号(补了也解析不过去)
+    const legit = JSON.stringify({ x: "[{label:'a'}]" }).replace('}]"}', '}]"},')
+    expect(missingQuoteAfter(legit, legit.length - 1)).toBe(-1)
+  })
+  it('the data section gives fv and moves units out of the expression', () => {
+    const text = intelligentUiDataSection(true)
+    expect(text).toContain("fv(r / 12, 12 * y, m)")
+    expect(text).toContain(`"value":"{{format(left, 'number', 0)}} 元"`)
+    expect(text).not.toContain('pow(1 + r/12')
   })
 })

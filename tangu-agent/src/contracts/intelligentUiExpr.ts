@@ -205,6 +205,13 @@ const FNS = new Map<string, Fn>([
     if (periods <= 0) throw new Error('payment needs a positive number of periods')
     return finite(rate === 0 ? p / periods : p * rate / (1 - (1 + rate) ** -periods))
   } }],
+  // Balance after level deposits (FV): rate per period, number of periods, deposit per period, paid at
+  // each period's end. Charts of savings (#1213): the hand-written annuity formula was the common slip.
+  ['fv', { min: 3, max: 3, run: ([r, n, pmt]) => {
+    const rate = num(r), periods = num(n), p = num(pmt)
+    if (periods < 0) throw new Error('fv needs a number of periods of 0 or more')
+    return finite(rate === 0 ? p * periods : p * ((1 + rate) ** periods - 1) / rate)
+  } }],
   ['format', { min: 1, max: 3, run: ([x, style, d], locale) => {
     if (style !== undefined && typeof style !== 'string') throw new Error('format style must be text')
     return formatUINumber(num(x), style ?? 'number', digits(d, undefined), locale)

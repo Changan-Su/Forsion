@@ -3582,7 +3582,9 @@ try {
         return rows.at(-1)?.value;
       } catch { return undefined; } }).filter((v) => v !== undefined);
       return {
-        last: lasts.at(-1), cards: calls.map((c) => c.name), kinds: [...new Set(blocks.map((b) => b.kind))], charts: charts.length, shared: shared.length,
+        // first:第一份画出的文档的末值。12-11 #1213 起工具结果回报首末行,模型可能再调一次改对;判据照旧看最后一份,
+        // 但「一次就对」和「自己改对」分开记(改对前那张错卡用户也看得到)。
+        last: lasts.at(-1), first: lasts[0], drawn: lasts.length, cards: calls.map((c) => c.name), kinds: [...new Set(blocks.map((b) => b.kind))], charts: charts.length, shared: shared.length,
         bases: charts.map((b) => b.basis), sliders: docs.flatMap((d) => d.inputs || []).filter((i) => i.control === 'slider').length,
         timelines: blocks.filter((b) => b.kind === 'timeline').length,
         rejected: results.filter((r) => r.isError || /^Error/.test(r.result || '')).map((r) => String(r.result || '').slice(0, 300)),
@@ -3602,7 +3604,7 @@ try {
     // curve 判值:每月 2000、年化 3%、10 年,第 10 年 ≈ 279,483(月末存)/ 280,182(月初存)/ 278,896(折算月利率),给 270k–290k。
     const valueOk = (r) => r.id !== 'curve' || (typeof r.last === 'number' && r.last >= 270_000 && r.last <= 290_000);
     const posOk = old ? rows.every((r) => !r.charts) : pos.every((r) => r.shared > 0 && valueOk(r));
-    const line = (r) => `${r.id}=${r.cards.join('+') || '无'}${r.kinds.length ? `(${r.kinds.join(',')})` : ''}${r.charts ? `[图${r.charts}/同源${r.shared}/${r.bases.join(',')}]` : ''}${r.id === 'curve' && r.last !== undefined ? `[末值${Math.round(r.last)}]` : ''}${r.sliders ? `[滑块${r.sliders}]` : ''}${r.rejected.length ? `[被拒${r.rejected.length}]` : ''}`;
+    const line = (r) => `${r.id}=${r.cards.join('+') || '无'}${r.kinds.length ? `(${r.kinds.join(',')})` : ''}${r.charts ? `[图${r.charts}/同源${r.shared}/${r.bases.join(',')}]` : ''}${r.id === 'curve' && r.last !== undefined ? `[末值${r.drawn > 1 && Math.round(r.first) !== Math.round(r.last) ? `${Math.round(r.first)}→` : ''}${Math.round(r.last)}${r.drawn > 1 ? `,画了${r.drawn}份` : ''}]` : ''}${r.sliders ? `[滑块${r.sliders}]` : ''}${r.rejected.length ? `[被拒${r.rejected.length}]` : ''}`;
     return { ok: !broken.length && posOk && negOk,
       detail: `${old ? '负对照(不报能力):' : ''}正例 ${old ? (posOk ? '无图表块,过' : '出了图表块,没过') : `${pos.filter((r) => r.shared > 0 && valueOk(r)).length}/${pos.length} 同源图表且值对`};反例 ${negOk ? '过' : '没过'};${rows.map(line).join(' ')}${broken.length ? `;没跑完:${broken.map((r) => `${r.id}(${r.error || '未结束'})`).join(',')}` : ''}`,
       output: rows.map((r) => `【${r.id}${r.expect === true ? '' : r.expect === false ? '·反例' : '·两可'}】${r.q}\n工具:${r.toolCalls.join(',') || '无'};块:${r.kinds.join(',') || '—'}${r.rejected.length ? `\n被拒:${r.rejected.join(' / ')}` : ''}\n${String(r.content || '').slice(0, 600)}`).join('\n\n'),

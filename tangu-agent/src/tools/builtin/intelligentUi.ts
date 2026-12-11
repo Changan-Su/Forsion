@@ -5,7 +5,7 @@ import { sketchEnabledFor, presentationChoice, visualSurfaceOpen } from './sketc
 import { saveCardWidget, WIDGET_PARAMS, widgetsEnabledFor } from './manageWidget.js'
 import { uiDocumentTooLarge, validateUIDocument } from '../../shared/intelligentUi.js'
 import { uiDocumentIssues } from '../../shared/intelligentUiExpr.js'
-import { uiDataAnnounced } from './intelligentUiData.js'
+import { uiDataAnnounced, uiDataReadoutText } from './intelligentUiData.js'
 import { uiCatalogEntry, uiCatalogFor, type UICatalogSlot } from '../../contracts/intelligentUiCatalog.js'
 import { uiActionsAnnounced } from './intelligentUiActions.js'
 
@@ -210,6 +210,24 @@ function withData(d: Tool, html: boolean): Tool {
   return withoutHtml(out, 'comparisons, checklists or computed cards', 'comparisons, checklists, charts, timelines or computed cards')
 }
 
+/** Where a v2 document lost the double quote that closes an expression ending in quoted text, as in
+ *  "format(x,'number',0)+' 元'},{… (live #1213: the same slip twice in a row, after the general hint).
+ *  JSON.parse fails later, where the runaway string meets the next key, so the general "Near" snippet
+ *  points past the mistake. Tries a " after each nearby ' that a }, ] or , follows, closest first, and
+ *  returns the first whose fix gets the parse past the old error. Only names the spot; the document is
+ *  not repaired, since the client renders the arguments exactly as the model wrote them. -1 = not found. */
+export function missingQuoteAfter(doc: string, at: number): number {
+  const errorAt = (text: string): number => { try { JSON.parse(text); return Infinity } catch (e) { return Number(/position (\d+)/.exec(e instanceof Error ? e.message : '')?.[1] ?? NaN) } }
+  let tried = 0
+  for (let i = Math.min(at, doc.length) - 1; i >= Math.max(0, at - 400) && tried < 12; i--) {
+    if (doc[i] !== "'" || !/^\s*[}\],]/.test(doc.slice(i + 1, i + 8))) continue
+    tried++
+    const next = errorAt(`${doc.slice(0, i + 1)}"${doc.slice(i + 1)}`)
+    if (next === Infinity || next > at + 1) return i
+  }
+  return -1
+}
+
 export const intelligentUiProvider: ToolProvider = {
   id: 'builtin:intelligent-ui',
   tools: () => [{
@@ -222,7 +240,8 @@ export const intelligentUiProvider: ToolProvider = {
       try {
         if (args.widget != null && !widgetsEnabledFor(ctx)) return 'Error: widgets cannot be saved in this session. Call intelligent_ui without widget.'
         if (typeof args.document !== 'string' || uiDocumentTooLarge(args.document)) return 'Error: document must be a JSON string up to 64 KiB.'
-        const doc = validateUIDocument(JSON.parse(args.document), { maxVersion: computedUiEnabledFor(ctx) ? 2 : 1, actions: uiActionsAnnounced(ctx), data: computedUiEnabledFor(ctx) && uiDataAnnounced(ctx) })
+        const data = computedUiEnabledFor(ctx) && uiDataAnnounced(ctx)
+        const doc = validateUIDocument(JSON.parse(args.document), { maxVersion: computedUiEnabledFor(ctx) ? 2 : 1, actions: uiActionsAnnounced(ctx), data })
         for (const block of doc.blocks) if (block.kind === 'app-card') {
           const card = ctx.uiCards?.find(c => c.id === block.cardId)
           // 没有目录(手机 App 不报 ui_cards)时 list_intelligent_cards 不在工具表里,别让模型去调它
@@ -230,13 +249,17 @@ export const intelligentUiProvider: ToolProvider = {
           if (!card || (block.query !== undefined && !card.acceptsQuery)) return 'Error: unavailable app card or unsupported query. Call list_intelligent_cards and use its catalog.'
         }
         const issues = uiDocumentIssues(doc)
-        const rendered = `Intelligent UI rendered: ${doc.title} (${doc.blocks.length} blocks).${issues.length ? `\nThese values show "—" at the initial values; fix them with a corrected call unless that is intended:\n- ${issues.join('\n- ')}` : ''}`
+        // 报了数据能力的客户端:再附上初值下图表首末行与读数,模型才看得到自己的式子算出了什么(#1213);没报的结果逐字不变
+        const rendered = `Intelligent UI rendered: ${doc.title} (${doc.blocks.length} blocks).${issues.length ? `\nThese values show "—" at the initial values; fix them with a corrected call unless that is intended:\n- ${issues.join('\n- ')}` : ''}${data ? uiDataReadoutText(doc) : ''}`
         return args.widget == null ? rendered : saveCardWidget(args, ctx, { entry: 'widget.json', title: doc.title, content: args.document }).then((r) => r.startsWith('Error') ? r : `${rendered}\n${r}`)
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e)
         // JSON 写坏时带上出错那几个字;v2 的表达式本身是 JSON 字符串,里面的文字用单引号,收尾的双引号常被漏(live 10-20 AA 分账连错两次)
         const at = e instanceof SyntaxError && typeof args.document === 'string' ? Number(/position (\d+)/.exec(msg)?.[1]) : NaN
-        const near = Number.isFinite(at) ? ` Near: ${JSON.stringify((args.document as string).slice(Math.max(0, at - 40), at + 10))}.${computedUiEnabledFor(ctx) ? ' An expression is itself a JSON string: text inside it uses single quotes, and the expression still ends with a double quote.' : ''}` : ''
+        const quote = Number.isFinite(at) && computedUiEnabledFor(ctx) ? missingQuoteAfter(args.document as string, at) : -1
+        const near = quote >= 0
+          ? ` The expression ending ${JSON.stringify((args.document as string).slice(Math.max(0, quote - 30), quote + 1))} is missing its closing double quote: put " right after that last single quote.`
+          : Number.isFinite(at) ? ` Near: ${JSON.stringify((args.document as string).slice(Math.max(0, at - 40), at + 10))}.${computedUiEnabledFor(ctx) ? ' An expression is itself a JSON string: text inside it uses single quotes, and the expression still ends with a double quote.' : ''}` : ''
         return `Error: invalid Intelligent UI document. ${msg}.${near} Correct the document or answer in readable prose.`
       }
     },
