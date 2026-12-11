@@ -263,10 +263,20 @@ async function step(j: RebaseJobView, msgs: readonly Msg[] | undefined, running:
       return
     }
     const r = parseAddonRebaseResult(last.content || '')
-    if (r?.outcome === 'cannot') { await b.report(j.id, { phase: 'failed', failure: { code: 'cannot', tangu: r.text } }); return }
-    if (r?.text) await b.report(j.id, { failure: { code: 'note', tangu: r.text } })
+    if (r?.outcome === 'cannot') { await b.report(j.id, { phase: 'failed', failure: { code: 'cannot', tangu: rebaseNoteText(r.text) } }); return }
+    if (r?.text) await b.report(j.id, { failure: { code: 'note', tangu: rebaseNoteText(r.text) } })
     await verifyJob(j)
   } finally { finishing.delete(j.id) }
+}
+
+/** 卡上「Tangu：」那句(Result 行的说明):模型照对话的语言写,中文句子里常夹着英文 hook(12-11 走查)。中文的换成界面上的「挂接」,
+ *  行内代码里的不动;没有汉字的(英文)原样。 */
+export function rebaseNoteText(text: string): string {
+  if (!/[\u3400-\u9fff]/.test(text)) return text
+  const latin = (c: string | undefined): boolean => !!c && /[A-Za-z0-9]/.test(c)
+  // 只换单独的词:`ctx.base.hooks`、`pre-hook` 这类没包反引号的标识符不动
+  return text.split(/(`[^`]*`)/).map((seg, i) => (i % 2 ? seg : seg.replace(/(\s*)(?<![\w.\-/])hooks?(?![\w.\-/])(\s*)/gi, (_m, a: string, b: string, at: number, all: string) =>
+    `${a && latin(all[at - 1]) ? ' ' : ''}挂接${b && latin(all[at + _m.length]) ? ' ' : ''}`))).join('')
 }
 
 async function verifyJob(j: RebaseJobView): Promise<void> {
