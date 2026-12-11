@@ -271,15 +271,15 @@ describe('extractZipToDir', () => {
 
 // ── marketItemDir:卸载的安全面(2026-08-25)──────────────────────────────
 describe('marketItemDir', () => {
-  const HOME = '/tmp/forsion-home'
+  const HOME = join(tmpdir(), 'forsion-home')
 
   it('六类各自落到自己的安装目录', () => {
-    expect(marketItemDir(HOME, 'skill', 'my-skill')).toBe(`${HOME}/tangu/skills/my-skill`)
-    expect(marketItemDir(HOME, 'agent', 'my-agent')).toBe(`${HOME}/tangu/agents/my-agent`)
-    expect(marketItemDir(HOME, 'plugin', 'my-plugin')).toBe(`${HOME}/tangu/plugins/my-plugin`)
-    expect(marketItemDir(HOME, 'space', 'my-space')).toBe(`${HOME}/spaces/my-space`)
-    expect(marketItemDir(HOME, 'theme', 'my-theme')).toBe(`${HOME}/themes/my-theme`)
-    expect(marketItemDir(HOME, 'amadeus-plugin', 'my-fp')).toBe(`${HOME}/plugins/my-fp`)
+    expect(marketItemDir(HOME, 'skill', 'my-skill')).toBe(join(HOME, 'tangu', 'skills', 'my-skill'))
+    expect(marketItemDir(HOME, 'agent', 'my-agent')).toBe(join(HOME, 'tangu', 'agents', 'my-agent'))
+    expect(marketItemDir(HOME, 'plugin', 'my-plugin')).toBe(join(HOME, 'tangu', 'plugins', 'my-plugin'))
+    expect(marketItemDir(HOME, 'space', 'my-space')).toBe(join(HOME, 'spaces', 'my-space'))
+    expect(marketItemDir(HOME, 'theme', 'my-theme')).toBe(join(HOME, 'themes', 'my-theme'))
+    expect(marketItemDir(HOME, 'amadeus-plugin', 'my-fp')).toBe(join(HOME, 'plugins', 'my-fp'))
   })
 
   it('未知 type 一律拒绝 —— 不许把任意子目录拼进 rm 的目标', () => {
