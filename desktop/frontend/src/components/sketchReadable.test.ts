@@ -1,0 +1,47 @@
+// @vitest-environment happy-dom
+// #1085:手机 App 不跑 HTML 卡,看历史时给出卡里能读的文字。钉:正文与内置部件的数据都读得出来、控件和脚本不进文字、
+// 解析过程不执行脚本也不碰页面、超长截断、什么都读不出时给空串(界面回落到原来那句说明)。
+import { describe, expect, it } from 'vitest'
+import { sketchReadableText } from './sketchReadable'
+
+describe('sketchReadableText', () => {
+  it('reads headings, paragraphs, list items and table cells, one block per line', () => {
+    const text = sketchReadableText('<h3>Plan</h3><p>Leave at <b>8:00</b>.</p><ul><li>Passport</li><li>Adapter</li></ul><table><tr><td>Day 1</td><td>Asakusa</td></tr></table>')
+    expect(text).toBe('Plan\nLeave at 8:00.\nPassport\nAdapter\nDay 1 · Asakusa')
+  })
+
+  it('turns the built-in parts into readable lines from their data', () => {
+    const json = (tag: string, data: unknown, attrs = '') => `<${tag}${attrs}><script type="application/json">${JSON.stringify(data)}</script></${tag}>`
+    const text = sketchReadableText([
+      json('fs-chart', { title: 'Sales', unit: 'k', data: [{ label: 'Q1', value: 12 }, { label: 'Q2', value: 15.5 }], caption: 'Source: report' }, ' type="bar"'),
+      json('fs-compare', { options: [{ label: 'A', summary: 'Light', points: ['1.2 kg', 'Cheap'] }] }),
+      json('fs-flow', { steps: [{ label: 'Draft', detail: 'Write it' }] }),
+      json('fs-choice', { question: 'Which one?', options: [{ label: 'Red' }, { label: 'Blue' }] }),
+      json('fs-checklist', { items: [{ label: 'Book hotel', detail: 'Near station' }] }),
+    ].join(''))
+    expect(text.split('\n')).toEqual([
+      'Sales', '• Q1: 12 k', '• Q2: 15.5 k', 'Source: report',
+      '• A — Light — 1.2 kg — Cheap',
+      '• Draft — Write it',
+      'Which one?', '• Red', '• Blue',
+      '• Book hotel — Near station',
+    ])
+  })
+
+  it('leaves out scripts, styles and controls, and runs nothing', () => {
+    ;(globalThis as any).__sketchRan = false
+    const text = sketchReadableText('<style>p{color:red}</style><p>Result: 42</p><button>Reset</button><label>Rate <input type="range" value="3"></label><select><option>One</option></select><script>globalThis.__sketchRan = true; document.title = "x"</script><img src="https://example.com/x.png" onerror="globalThis.__sketchRan = true">')
+    expect(text).toBe('Result: 42\nRate')
+    expect((globalThis as any).__sketchRan).toBe(false)
+    expect(document.body.innerHTML).toBe('')
+  })
+
+  it('caps long cards and returns nothing for empty or unreadable input', () => {
+    const long = sketchReadableText(`<p>${'a'.repeat(5000)}</p>`, 100)
+    expect(long).toHaveLength(100)
+    expect(long.endsWith('…')).toBe(true)
+    expect(sketchReadableText('')).toBe('')
+    expect(sketchReadableText('<script>1</script><button>Go</button>')).toBe('')
+    expect(sketchReadableText('<fs-chart><script type="application/json">{broken</script></fs-chart>')).toBe('')
+  })
+})

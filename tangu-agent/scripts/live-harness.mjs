@@ -435,6 +435,7 @@ for (const key of ['intelligentplan', 'intelligentmedia', 'intelligentplain']) {
 OPT_IN.add('intelligentusers'); KEYS.push('intelligentusers');
 OPT_IN.add('intelligentcards'); KEYS.push('intelligentcards');
 OPT_IN.add('iuireading'); KEYS.push('iuireading');
+OPT_IN.add('iuiphone'); KEYS.push('iuiphone'); // --only iuiphone(#1085):手机 App(client=mobile/*,报 intelligent-ui.v1/v2)从输入框要清单 / 对比 / 计算器 / 图片单选 + 来源各一张原生卡,外加一句点名要流程图;引擎给的工具面与系统提示里不许有 intelligent_ui_html,也不许调它(6 个 run)。--iuiphone-old 1 = 老手机不报渲染器(负对照,该红)
 OPT_IN.add('visualauto'); KEYS.push('visualauto'); // --only visualauto:消息里不点名图 / 卡时模型自己出不出卡(8 个 run);改 sketch.ts 的本轮信号 / 两段提示后跑
 OPT_IN.add('uileak'); KEYS.push('uileak'); // --only uileak:模型把卡片的文档 JSON 写进正文时,引擎让它改成真的调用工具(3 个 run);改 agentLoop 的文档自愈后跑
 OPT_IN.add('iuicalc'); KEYS.push('iuicalc'); // --only iuicalc:计算层(intelligent-ui.v2)该算的卡走原生文档、带 state / derived,不再落到 sketch;两条反例不该出计算卡(6 正 + 2 反 = 8 个 run);改 v2 说明段 / 工具描述 / 本轮信号后跑
@@ -3294,6 +3295,47 @@ try {
     }
     writeFileSync(join(OUT, 'iuireading-evidence.json'), JSON.stringify(rows, null, 2));
     return { ok: rows.every(r => r.ok), detail: rows.map(r => `${r.id}: ${r.ok ? 'PASS' : 'FAIL'}, cards=${r.cards.length}`).join('; '), output: rows.map(r => `【${r.id}】${r.content}`).join('\n\n'), toolCalls: rows.flatMap(r => r.toolCalls) };
+  });
+
+  // iuiphone(#1085):手机 App 上的原生卡。原生门不再依赖 HTML 卡的门:手机报了渲染器就有 intelligent_ui,HTML 卡照旧没有;
+  // 工具面(system_prompt 事件带的 tools)与系统提示里都不该出现 intelligent_ui_html(提了就是让模型调不存在的工具)。
+  // 五种卡各一句(图片单选与来源同一句,沿用 intelligentmedia 的题),再加一句点名要流程图:手机画不了,不许去调 HTML 卡,也不许报错收场。
+  await scenario('iuiphone', 'Intelligent UI on the phone app (native only)', async () => {
+    const old = opt('iuiphone-old', '') === '1';
+    const opts = { clientCapabilities: old ? [] : ['intelligent-ui.v1', 'intelligent-ui.v2'], ui: { visuals: { value: 'auto', allowed: ['auto', 'less', 'off'] } } };
+    const { validateUIDocument } = await import('../dist/shared/intelligentUi.js');
+    const cases = [
+      ['checklist', '我下周去东京三天，给我一份行前打包清单，我要能在手机上逐项勾选。', (blocks) => blocks.some(b => b.kind === 'checklist')],
+      ['comparison', '出差用的轻薄本，在 MacBook Air 15 和 ThinkPad X1 Carbon 之间帮我并排对比一下，最后给个建议。', (blocks) => blocks.some(b => b.kind === 'comparison')],
+      ['calculator', '我想试着改贷款本金、年利率和期数，立即看到月供和总利息。先用本金 20 万、年利率 4%、120 期作为起点。', (blocks, docs) => docs.some(d => d.version === 2)],
+      ['picture', '用原生 Intelligent UI 做摄影封面选择：三张图并列、可展开原图，给出构图差异、本地单选控件和图片来源。只使用给定图片：https://cdn.jsdelivr.net/gh/sachinchoolur/lightGallery@9813e97837fddca82e4734bcbf4b77b0cd227772/site/static/images/demo/1-480.jpg 、同目录 4-480.jpg 和 13-480.jpg。来源：https://github.com/sachinchoolur/lightGallery 。必须先实际查看三张图片再比较构图；若无法查看就明确说明，不猜图中主体或拍摄地点。', (blocks, docs) => docs.some(d => d.inputs.some(i => i.kind === 'choice' && i.options.some(o => o.imageId))) && blocks.some(b => b.kind === 'sources')],
+      ['diagram', '画一个流程图说明 TCP 三次握手。', null],
+    ];
+    const rows = [];
+    for (const [id, prompt, contract] of cases) {
+      const ev = await run(`live-iuiphone-${id}-${Date.now()}`, prompt, 300_000, { preset: 'chat' }, 'mobile/2.14.7', undefined, undefined, undefined, opts);
+      const docs = [], errors = [];
+      for (const c of ev.toolArgs.filter(c => c.name === 'intelligent_ui')) {
+        try { docs.push(validateUIDocument(JSON.parse(JSON.parse(c.arguments).document), { maxVersion: 2 })); } catch (e) { errors.push(String(e.message)); }
+      }
+      const blocks = docs.flatMap(d => d.blocks);
+      const htmlCalls = ev.toolCalls.filter(n => n === 'intelligent_ui_html' || n === 'sketch').length;
+      const toolsOffered = ev.tools || [];
+      const htmlOffered = toolsOffered.includes('intelligent_ui_html') || toolsOffered.includes('sketch') || /intelligent_ui_html/.test(ev.systemPrompt || '');
+      const nativeOffered = toolsOffered.includes('intelligent_ui');
+      const success = ev.toolResults.some(r => r.name === 'intelligent_ui' && !r.isError && !/^Error:/i.test(r.result || ''));
+      const unknownTool = ev.toolResults.some(r => /unknown tool|not available|not found/i.test(r.result || '') && r.isError);
+      const shapeOk = contract ? success && contract(blocks, docs) : !unknownTool;
+      const ok = !ev.error && ev.done && nativeOffered && !htmlOffered && htmlCalls === 0 && shapeOk;
+      rows.push({ id, prompt, ok, nativeOffered, htmlOffered, htmlCalls, success, shapeOk, kinds: [...new Set(blocks.map(b => b.kind))], versions: docs.map(d => d.version), errors, content: ev.content, toolCalls: ev.toolCalls, toolsOffered, toolArgs: ev.toolArgs.filter(c => c.name === 'intelligent_ui'), error: ev.error });
+    }
+    writeFileSync(join(OUT, 'iuiphone-evidence.json'), JSON.stringify({ old, rows }, null, 2));
+    return {
+      ok: rows.every(r => r.ok),
+      detail: `${old ? '[old phone] ' : ''}` + rows.map(r => `${r.id}: ${r.ok ? 'PASS' : 'FAIL'} (native=${r.nativeOffered}, html=${r.htmlOffered}/${r.htmlCalls}, kinds=${r.kinds.join('+') || '-'}${r.versions.length ? `, v=${r.versions.join('/')}` : ''})`).join('; '),
+      output: rows.map(r => `【${r.id}】${r.content}`).join('\n\n'),
+      toolCalls: rows.flatMap(r => r.toolCalls),
+    };
   });
 
   await scenario('intelligentplain', 'Intelligent UI 关闭偏好', async () => {

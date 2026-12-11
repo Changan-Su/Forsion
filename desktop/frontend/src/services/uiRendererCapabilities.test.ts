@@ -1,0 +1,20 @@
+// #1085:每端只报自己渲染得了的卡片能力。手机 App 报原生文档 v1 / v2(同一份 IntelligentUi 渲染件),
+// 不报 HTML 卡的随包库、不报小组件、不送应用卡目录;桌面 / 网页与改造前逐项相同。
+import { describe, expect, it } from 'vitest'
+import { sendsAppCardCatalog, uiRendererCapabilities } from './uiRendererCapabilities'
+
+describe('uiRendererCapabilities', () => {
+  it('reports native documents on the phone app, and nothing that needs model HTML or widgets', () => {
+    expect(uiRendererCapabilities('mobile')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2'])
+    expect(sendsAppCardCatalog('mobile')).toBe(false)
+  })
+  it('keeps desktop and web exactly as before', () => {
+    expect(uiRendererCapabilities('desktop')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-libs.v1', 'widget.v1'])
+    expect(uiRendererCapabilities('web')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-libs.v1'])
+    expect(sendsAppCardCatalog('desktop')).toBe(true)
+    expect(sendsAppCardCatalog('web')).toBe(true)
+  })
+  it('fits the engine handshake format, which drops anything else silently', () => {
+    for (const p of ['desktop', 'web', 'mobile'] as const) for (const c of uiRendererCapabilities(p)) expect(c).toMatch(/^[a-z][a-z0-9-]{0,23}\.[a-z0-9-]{1,16}$/)
+  })
+})
