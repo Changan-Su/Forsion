@@ -281,8 +281,9 @@ export async function loadPage(
     if (major != null && major > SCHEMA_MAJOR) return futureSchemaPage(pagePath, raw!, rawFm, now)
   }
 
-  // note.md 已是 v3 → 旧文件只是残留,不碰(也不删:留着不伤人,删错了收不回)。
-  const alreadyV3 = !!rawFm?.amadeus_page && schemaMajorOf(rawFm) === SCHEMA_MAJOR
+  // note.md 已是 v3 → 旧文件只是残留,不碰(也不删:留着不伤人,删错了收不回)。判据 = 声明 amadeus.page/3
+  // 且正文里真有 `<!-- a id -->` 块标记(v3 编译器每块都写);只有头字段、正文仍是旧投影的照旧迁移。
+  const alreadyV3 = rawFm != null && schemaMajorOf(rawFm) === SCHEMA_MAJOR && parseBody(stripFrontmatter(raw!)).some((b) => b.id != null)
   let legacyHeld = false // 有旧文件但没迁(数据不全):这次打开整篇不落盘
   if (!alreadyV3) {
     const legacy = await readLegacy(io, pagePath, now, raw)
@@ -292,14 +293,15 @@ export async function loadPage(
     } else if (legacy.kind === 'ok') {
       const { page, missing, failed, cleanup } = legacy
       const contents = Object.values(page.blocks).map((b) => b.content)
-      const rawBody = raw != null ? stripFrontmatter(raw).trim() : ''
+      const rawBody = raw != null ? legacyProjectionBody(raw) : ''
       const blankOverBody = rawBody !== '' && contents.every((c) => c.trim() === '')
       if (raw == null) {
-        // 没有 note.md 可盖:缺的块按空迁(文件确实不在了);读失败的块不知道是什么 → 抛,不写。
+        // 没有 note.md 可盖。读失败的块不知道是什么 → 抛,不写。缺块(或清单外还有块文件)→ 只在内存里给,
+        // 不落盘:等缺的块同步回来,下次打开还能完整迁移;用户真编辑了才由保存写出 v3(旧文件仍留着)。
         if (failed) throw new Error(`amadeus: legacy note data could not be read, not migrating: ${pagePath}`)
-        if (persist) {
+        if (persist && !missing) {
           await savePage(io, pagePath, page.manifest, { contents: contentsOf(page) })
-          if (!missing) await cleanup()
+          await cleanup()
         }
         return page
       }
@@ -325,6 +327,15 @@ export async function loadPage(
     await savePage(io, pagePath, page.manifest, { contents: contentsOf(page) })
   }
   return page
+}
+
+/** 旧投影 note.md 去掉指向旧块文件的嵌入(`![[note.amadeus/x.block.md]]`、`![[.note.b_x.md]]`)和标记后剩下的正文:
+ *  完整但内容为空的旧笔记,其投影只有这些自动生成的链接,不算「有正文」(Codex 评审 P2)。 */
+function legacyProjectionBody(raw: string): string {
+  return stripFrontmatter(raw)
+    .replace(/!\[\[[^\]\n]*(?:\.amadeus\/[^\]\n]*\.block\.md|\.b_[^\]\n]*\.md)[^\]\n]*\]\]/g, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .trim()
 }
 
 function contentsOf(page: LoadedPage): Record<BlockId, string> {
@@ -358,10 +369,25 @@ async function readLegacy(io: CompilerIO, pagePath: string, now: string, raw: st
   return { kind: 'none' }
 }
 
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return v != null && typeof v === 'object' && !Array.isArray(v)
+}
+
+/** 旧布局树至少得是 `{type:'stack', children: []}`,否则 remapLayout 会抛 TypeError(note.md 永远打不开);
+ *  不像样就丢几何,块由 reconcileRoot 按序接回。 */
+function legacyRoot(root: unknown): StackNode {
+  return isPlainObject(root) && root.type === 'stack' && Array.isArray(root.children) ? (root as unknown as StackNode) : EMPTY_STACK
+}
+
 async function readJson<T>(io: CompilerIO, relPath: string): Promise<{ ok: true; value: T } | { ok: false; error: unknown }> {
   try {
     const value = JSON.parse(await io.readFile(relPath)) as unknown
-    if (value == null || typeof value !== 'object' || Array.isArray(value)) throw new Error(`amadeus: legacy manifest is not an object: ${relPath}`)
+    if (!isPlainObject(value)) throw new Error(`amadeus: legacy manifest is not an object: ${relPath}`)
+    // 清单里每个块条目都得是对象:`"b_aa": null` 之类说明清单坏了,按读不了处理(旧代码在这里也会抛)。
+    const blocks = value.blocks
+    if (blocks !== undefined && (!isPlainObject(blocks) || !Object.values(blocks).every(isPlainObject))) {
+      throw new Error(`amadeus: legacy manifest has malformed block entries: ${relPath}`)
+    }
     return { ok: true, value: value as T }
   } catch (error) {
     return { ok: false, error }
@@ -393,26 +419,40 @@ async function readV1(io: CompilerIO, pagePath: string, now: string, raw: string
   const blockTypes: Record<BlockId, string> = {}
   const contents: Record<BlockId, string> = {}
   const remap = new Map<string, string>()
+  const readFiles = new Set<string>()
   let missing = false
   let failed = false
   let i = 0
   for (const [oldId, entry] of Object.entries(old.blocks ?? {})) {
     const id = String(++i) // migrate straight to clean numeric ids
     remap.set(oldId, id)
-    blockTypes[id] = entry?.type ?? 'markdown'
-    const r = await readLegacyBlock(io, entry?.file ?? `.${base}.${oldId}.md`)
+    blockTypes[id] = typeof entry.type === 'string' ? entry.type : 'markdown'
+    const file = typeof entry.file === 'string' ? entry.file : `.${base}.${oldId}.md`
+    const r = await readLegacyBlock(io, file)
+    if (!r.missing && !r.failed) readFiles.add(file)
     contents[id] = r.content
     missing ||= r.missing
     failed ||= r.failed
   }
+  // 清单外还躺着块侧车(清单坏了 / 半截写入):它们的内容迁不进来 → 按不完整处理,不写不删。
+  try {
+    if ((await io.listDir()).some((n) => n.startsWith(`.${base}.b_`) && !readFiles.has(n))) missing = true
+  } catch {
+    missing = true
+  }
   // 迁移会立刻重写 main.md——外来 frontmatter(Obsidian properties)必须先捞出来,否则一次打开即销毁。
   const fmExtra = raw != null ? extractFrontmatterExtra(raw) : '' // v1 可能没有 main.md 投影
-  const page = buildPage(pagePath, old.id ?? generatePageId(), remapLayout(old.root ?? EMPTY_STACK, remap), blockTypes, contents, old.createdAt ?? now, now, fmExtra)
+  let page: LoadedPage
+  try {
+    page = buildPage(pagePath, typeof old.id === 'string' ? old.id : generatePageId(), remapLayout(legacyRoot(old.root), remap), blockTypes, contents, typeof old.createdAt === 'string' ? old.createdAt : now, now, fmExtra)
+  } catch (error) {
+    return { kind: 'unreadable', error }
+  }
+  // 只删清单本身和这次真读进来的块侧车(按旧前缀),清单外的文件一个不碰。
   const cleanup = async (): Promise<void> => {
     try {
-      for (const n of await io.listDir()) {
-        if (n === oldName || n.startsWith(`.${base}.b_`)) await io.deleteFile(n)
-      }
+      for (const n of [...readFiles].filter((f) => f.startsWith(`.${base}.b_`))) await io.deleteFile(n)
+      await io.deleteFile(oldName)
     } catch {
       /* best-effort cleanup */
     }
@@ -447,16 +487,29 @@ async function readV2(io: CompilerIO, pagePath: string, now: string, raw: string
   let missing = false
   let failed = false
   let i = 0
+  const readFiles = new Set<string>(['index.json'])
   for (const [oldId, entry] of Object.entries(idx.blocks ?? {})) {
     const id = String(++i) // migrate straight to clean numeric ids
     remap.set(oldId, id)
-    blockTypes[id] = entry?.type ?? 'markdown'
+    blockTypes[id] = typeof entry.type === 'string' ? entry.type : 'markdown'
     const r = await readLegacyBlock(io, `${folder}/${oldId}.block.md`)
+    if (!r.missing && !r.failed) readFiles.add(`${oldId}.block.md`)
     contents[id] = r.content
     missing ||= r.missing
     failed ||= r.failed
   }
-  const page = buildPage(pagePath, idx.ownerId ?? generatePageId(), remapLayout(layout, remap), blockTypes, contents, idx.createdAt ?? now, now, fmExtra)
+  // 目录里还有清单外的文件:迁不全 → 不写不删(下面的清理是整目录删除,必须先确认里面只剩读过的)。
+  try {
+    if ((await io.listDir(folder)).some((n) => !readFiles.has(n))) missing = true
+  } catch {
+    missing = true
+  }
+  let page: LoadedPage
+  try {
+    page = buildPage(pagePath, typeof idx.ownerId === 'string' ? idx.ownerId : generatePageId(), remapLayout(layout, remap), blockTypes, contents, typeof idx.createdAt === 'string' ? idx.createdAt : now, now, fmExtra)
+  } catch (error) {
+    return { kind: 'unreadable', error }
+  }
   const cleanup = async (): Promise<void> => {
     try {
       if (io.removeDir) await io.removeDir(folder)

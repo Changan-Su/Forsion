@@ -12,15 +12,21 @@ vi.mock('electron', () => ({ dialog: {} }))
 const { VaultManager } = await import('./vaultManager')
 const { VaultIndex } = await import('./vaultIndex')
 const { registerVaultHandlers } = await import('./vaultHandlers')
+const { withTextWriteLock } = await import('./textWriteLock')
 
 type Handler = (event: unknown, ...args: unknown[]) => unknown
 
-async function setup(files: Record<string, string>) {
+async function makeVault(files: Record<string, string>): Promise<string> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'amx-readpage-'))
   for (const [rel, text] of Object.entries(files)) {
     await fs.mkdir(path.dirname(path.join(root, rel)), { recursive: true })
     await fs.writeFile(path.join(root, rel), text)
   }
+  return root
+}
+
+async function setup(files: Record<string, string>) {
+  const root = await makeVault(files)
   const vault = new VaultManager()
   vault.setRoot(root)
   const index = new VaultIndex(vault)
@@ -46,7 +52,7 @@ async function setup(files: Record<string, string>) {
     await walk(root)
     return out
   }
-  return { call, snapshot }
+  return { call, snapshot, vault, root }
 }
 
 const text = (page: unknown): string =>
@@ -104,5 +110,21 @@ describe('IPC.loadPage:旧块缺失不覆盖正文', () => {
     expect(Object.keys(after)).toEqual(['note.md'])
     expect(after['note.md']).toContain('amadeus_schema: amadeus.page/3')
     expect(after['note.md']).toContain('侧车里的正文')
+  })
+
+  it('等同篇锁期间切了库 → 这次打开只碰发起时的库,不迁移新库里的同名笔记(Codex 评审 P1)', async () => {
+    const t = await setup(v1)
+    const otherRoot = await makeVault({ ...v1, '.note.b_aa.md': '另一个库的正文' })
+    let release!: () => void
+    const held = withTextWriteLock(path.join(t.root, 'note.md'), () => new Promise<void>((r) => { release = r }))
+    const pending = t.call(IPC.loadPage, 'note.md')
+    await new Promise((r) => setTimeout(r, 20))
+    t.vault.setRoot(otherRoot)
+    release()
+    await held
+    const page = await pending
+    expect(text(page)).toBe('侧车里的正文')
+    expect(await fs.readFile(path.join(otherRoot, '.note.b_aa.md'), 'utf8')).toBe('另一个库的正文')
+    expect(await fs.readFile(path.join(otherRoot, 'note.md'), 'utf8')).toBe(v1['note.md'])
   })
 })

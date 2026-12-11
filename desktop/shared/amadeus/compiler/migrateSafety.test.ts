@@ -199,3 +199,90 @@ describe('只读加载(persist:false,page:read):零写入', () => {
     expect(fs.writes).toEqual([])
   })
 })
+
+describe('Codex 评审返修', () => {
+  it('P1 清单条目为 null + 清单外还有侧车 → 不写不删(清单外的 B 是唯一副本)', async () => {
+    const fs = memFs({
+      'note.md': foreignNote,
+      '.note.amadeus.json': JSON.stringify({ blocks: { b_aa: null } }),
+      '.note.b_aa.md': 'A',
+      '.note.b_bb.md': 'B 的唯一副本',
+    })
+    await loadPage(fs.io, 'note.md', NOW)
+    expect(fs.writes).toEqual([])
+    expect(fs.deletes).toEqual([])
+  })
+
+  it('P1 清单读全了、但清单外还有块侧车 → 不迁、不删清单外文件', async () => {
+    const fs = memFs({
+      'note.md': foreignNote,
+      '.note.amadeus.json': JSON.stringify({ blocks: { b_aa: {} } }),
+      '.note.b_aa.md': 'A',
+      '.note.b_bb.md': 'B 的唯一副本',
+    })
+    await loadPage(fs.io, 'note.md', NOW)
+    expect(fs.writes).toEqual([])
+    expect(fs.files.get('.note.b_bb.md')).toBe('B 的唯一副本')
+  })
+
+  it('P1 v2 index.json 为 {}、note.md 空白、目录里有非空块 → 不写空页、不删目录', async () => {
+    const fs = memFs({ 'note.md': '\n', 'note.amadeus/index.json': '{}', 'note.amadeus/b_aa.block.md': '目录里唯一的正文' })
+    await loadPage(fs.io, 'note.md', NOW)
+    expect(fs.writes).toEqual([])
+    expect(fs.files.get('note.amadeus/b_aa.block.md')).toBe('目录里唯一的正文')
+  })
+
+  it('P1 没有 note.md、A 在 B 缺 → 只在内存里给,不落盘(B 回来后还能完整迁移)', async () => {
+    const files = { '.note.amadeus.json': JSON.stringify({ blocks: { b_aa: {}, b_bb: {} } }), '.note.b_aa.md': 'A' }
+    const fs = memFs(files)
+    const page = await loadPage(fs.io, 'note.md', NOW)
+    expect(text(page)).toContain('A')
+    expect(fs.writes).toEqual([])
+    expect(fs.deletes).toEqual([])
+    fs.files.set('.note.b_bb.md', 'B')
+    const again = await loadPage(fs.io, 'note.md', NOW)
+    expect(text(again)).toBe('A\nB')
+    expect(fs.files.get('note.md')).toContain('B')
+  })
+
+  it('P1 note.md 头字段是 v3 但正文只是旧投影链接 → 照旧迁移', async () => {
+    const projection = ['---', 'amadeus_page: pg_2', 'amadeus_schema: amadeus.page/3', '---', '', '![[note.amadeus/b_aa.block.md]]', ''].join('\n')
+    const fs = memFs({
+      'note.md': projection,
+      'note.amadeus/index.json': JSON.stringify({ ownerId: 'pg_2', blocks: { b_aa: {} } }),
+      'note.amadeus/b_aa.block.md': '目录里的正文',
+    })
+    const page = await loadPage(fs.io, 'note.md', NOW)
+    expect(text(page)).toBe('目录里的正文')
+    expect(fs.files.get('note.md')).toContain('<!-- a 1 -->')
+  })
+
+  it('P1 声明 page/3 且有块标记、缺 amadeus_page → 仍算 v3,旧侧车不得盖回来', async () => {
+    const current = ['---', 'amadeus_schema: amadeus.page/3', '---', '', '<!-- a 1 -->', '新正文', ''].join('\n')
+    const fs = memFs({
+      'note.md': current,
+      '.note.amadeus.json': JSON.stringify({ blocks: { b_aa: {} } }),
+      '.note.b_aa.md': '旧正文',
+    })
+    await loadPage(fs.io, 'note.md', NOW)
+    expect(fs.files.get('note.md')).toBe(current)
+  })
+
+  it('P2 完整的空 v2 笔记(投影只有自动生成的嵌入链接)→ 正常迁成空白块', async () => {
+    const fs = memFs({
+      'note.md': '![[note.amadeus/b_aa.block.md]]\n',
+      'note.amadeus/index.json': JSON.stringify({ ownerId: 'pg_2', blocks: { b_aa: {} } }),
+      'note.amadeus/b_aa.block.md': '',
+    })
+    const page = await loadPage(fs.io, 'note.md', NOW)
+    expect(text(page)).toBe('')
+    expect(fs.files.get('note.md')).toContain('amadeus.page/3')
+    expect(fs.files.has('note.amadeus/index.json')).toBe(false)
+  })
+
+  it('v1 清单 root 不像样({})→ 不抛 TypeError,块照样迁', async () => {
+    const fs = memFs({ '.note.amadeus.json': JSON.stringify({ root: {}, blocks: { b_aa: {} } }), '.note.b_aa.md': 'A' })
+    const page = await loadPage(fs.io, 'note.md', NOW)
+    expect(text(page)).toBe('A')
+  })
+})

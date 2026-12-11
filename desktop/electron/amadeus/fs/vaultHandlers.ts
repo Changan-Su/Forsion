@@ -155,7 +155,9 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
 
   handle(IPC.loadPage, async (_e, pagePath: string) => {
     // 打开会落盘(旧格式迁移 / 补号):与同篇的 CAS 保存、改名、移动互斥,别在它们中间重写 note.md。
-    const page = await withPathLock(pagePath, () => loadPage(vault.pageIO(pagePath), pagePath, nowIso(), { createIfMissing: false }))
+    // io 在排队前取定:等锁期间切了库,这次打开仍只碰发起时那个库(Codex 评审 P1)。
+    const io = vault.pageIO(pagePath)
+    const page = await withPathLock(pagePath, () => loadPage(io, pagePath, nowIso(), { createIfMissing: false }))
     await rememberPage(pagePath)
     return page
   })
