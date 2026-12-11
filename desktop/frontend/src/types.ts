@@ -974,6 +974,7 @@ declare global {
       openExternal?(url: string): Promise<void>
       /** 设备页开在 app 内的 WebView(移动端垫片独有;桌面走 UnitRemoteSurface,web 无此桥)。
        *  缺席即回落 openExternal —— 消费点必须保留那条链,否则旧壳上点了没反应。 */
+      openOwnUnitPage?(opts: { unitId: string; name: string; lanUrl?: string | null }): Promise<void>
       openUnitPage?(url: string): Promise<{ ok: boolean }>
       /** 拉外部日历订阅(.ics);走主进程绕开 CORS(订阅地址一律不发 CORS 头)。 */
       fetchIcs?(url: string): Promise<{ ok: boolean; text?: string; error?: string }>
@@ -1042,6 +1043,7 @@ declare global {
       }
       /** 侧边拼接(App Dock,仅 macOS):对话面板贴在别的 App 窗口旁边。open 任何窗口可调(打开面板,先挑窗口);
        *  其余只在面板窗口自己里调得通,别处调回空结果。 */
+      appDockSupported?: boolean
       appDockOpen?(): Promise<{ ok: boolean; error?: string }>
       appDockReady?(): Promise<import('../../shared/appDock').DockState>
       appDockCandidates?(): Promise<{ windows: import('../../shared/appDock').DockCandidate[]; error?: string }>
@@ -1172,6 +1174,7 @@ declare global {
         prepare(req: import('../../shared/desktopWindow').DesktopWindowPrepareRequest): Promise<import('../../shared/desktopWindow').DesktopWindowPrepareReply>
         setBounds(id: string, rect: Partial<import('../../shared/desktopWindow').DesktopRect>): void
         passThrough(id: string, ignore: boolean): void
+        captureCursor(id: string, point: import('../../shared/desktopWindow').DesktopPoint): Promise<boolean>
         released(id: string): void
         close(id: string): void
         closePlugin(pluginId: string): void
@@ -1179,6 +1182,7 @@ declare global {
         grant(pluginId: string): Promise<import('../../shared/desktopWindow').DesktopWindowGrant>
         revoke(pluginId: string): Promise<boolean>
         onClosed(cb: (id: string) => void): () => void
+        onCursor(cb: (id: string, point: import('../../shared/desktopWindow').DesktopPoint | null, observedAt: number) => void): () => void
         onScreensChanged(cb: (screens: import('../../shared/desktopWindow').DesktopScreen[], placed: Record<string, import('../../shared/desktopWindow').DesktopRect>) => void): () => void
       }
       openFloatingPanel?(opts: import('../../shared/floatingPanel').FloatingPanelOpenOptions): Promise<{ id: string } | undefined>
@@ -1188,6 +1192,8 @@ declare global {
       onMiniTarget?(cb: (opts: import('../../shared/miniPanel').MiniOpenOptions) => void): () => void
       onMiniDockMotion?(cb: (request: import('../../shared/miniDock').MiniDockMotion) => void): () => void
       miniDockMotionDone?(id: number): void
+      onMiniFreeResizeLayout?(cb: (layout: import('../../shared/miniFreeResize').MiniFreeResizeLayout) => void): () => void
+      miniFreeResizePainted?(id: number): void
       /** 关闭当前(卫星)窗口。 */
       miniReady?(): void
       onComputerUseReturn?(cb: (sessionId: string) => void): () => void

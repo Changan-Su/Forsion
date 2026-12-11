@@ -11,6 +11,7 @@ import type { MiniOpenOptions } from '../../shared/miniPanel'
 import { DockRoot } from './mini/DockRoot'
 import { track } from './achievements/store'
 import { installMiniDockMotion } from './mini/dockMotion'
+import { installMiniFreeResize } from './mini/freeResize'
 import { QuickFind, useQuickFind } from './quickFind'
 import { openMiniWindow, setMiniNoticeSink } from './mini/openMiniWindow'
 import { VOICE_CALL_VIEW } from '../../shared/miniPanel'
@@ -70,6 +71,7 @@ export function MiniRoot() {
 function MiniPanelRoot() {
   const { t } = useI18n()
   useEffect(installMiniDockMotion, [])
+  useEffect(installMiniFreeResize, [])
   const [direct, setDirect] = useState<MiniOpenOptions | null>(null)
   const transient = new URLSearchParams(location.search).has('transient')
   // Mini 多开:同一实体被再开一次 → 轻跳;开满了 → 卡片里一行提示(这扇窗没有通知宿主)

@@ -502,9 +502,9 @@ export interface AmadeusBrain extends AmadeusNotes {
   library?(ref: { libraryId: string; vaultId: string; prefix: string }, account: string, signal?: AbortSignal): Promise<AmadeusNotes | null>;
   /** 读默认日历 human/CALENDAR.db(对端 /api/agent/human/CALENDAR.db)。data=null = 还没有这个文件;legacy = 它的旧位置
    *  (`cloud://<vault>/Calendar.db`)。返回 null = 用不了(旧云端 / 文件坏了);其余失败抛错,不当成没有。 */
-  readHumanCalendar?(): Promise<{ data: unknown; version: string | null; legacy: string | null } | null>;
+  readHumanCalendar?(opts?: { signal?: AbortSignal }): Promise<{ data: unknown; version: string | null; legacy: string | null } | null>;
   /** 比对交换写;version=null = 新建。409 → HumanCalendarConflictError。 */
-  writeHumanCalendar?(data: unknown, version: string | null): Promise<void>;
+  writeHumanCalendar?(data: unknown, version: string | null, opts?: { signal?: AbortSignal }): Promise<void>;
 }
 
 /** cloud.request 的一次请求。path 以 /api/ 开头(可带查询串);body 按 JSON 发。 */

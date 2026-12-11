@@ -25,11 +25,22 @@ export function unclaimedAttachment(r: Pick<InboxRow, 'attachments'>): boolean {
   } catch { return false; }
 }
 
+/** 服务端信的 thread.kind(feedback / subscription / membership / business / market-review …;脏值或没有 → '')。 */
+function threadKind(thread: unknown): string {
+  if (!thread) return '';
+  try {
+    const p = typeof thread === 'string' ? JSON.parse(thread) : thread;
+    return typeof p?.kind === 'string' ? p.kind : '';
+  } catch { return ''; }
+}
+
 export function inboxCategory(r: InboxRow): InboxCategory {
   if (String(r.body || '').includes('```forsion-approval')) return 'approval';
   if (unclaimedAttachment(r)) return 'reward';
   if (r.sender_kind === 'server') {
-    if (r.thread) return 'feedback';
+    // 只有反馈工单的回复算 feedback(要用户去看)。会员到期 / 退款(membership / subscription)、商业版群聊回复(business,
+    // 那边有自己的提醒)、商店审核这些带 thread 的信只是告知:12-06 之前一律算 feedback,退款通知被当成「要你处理」天天提。
+    if (threadKind(r.thread) === 'feedback') return 'feedback';
     const kind = broadcastKind(r.broadcast_kind);
     return kind === 'other' ? 'official' : kind as InboxCategory;
   }

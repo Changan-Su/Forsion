@@ -417,6 +417,250 @@ async function runC2() {
   process.exit(failed ? 1 : 0)
 }
 
+// ───────────────────────── C6: collections, touches, content add-ons, "N add-ons" (--collections / --collections-shots) ─────────────────────────
+// Needs ids-c6.json (seed-c6.mjs) on a fresh seed. Signed in as lin; part two signs in as mori (Ledger's author).
+//   --collections        "N add-ons" on the Ledger card → lands on the Add-ons tab; touches / content facts on the rows; the
+//                        collection (a taken-down entry greyed); subscribe to all (Ledger installed first; content / own /
+//                        too new / taken down skipped and not left subscribed); Store › Installed: the collection, then
+//                        "1 new" after kai adds one → subscribe to it; a new collection of lin's → review → approved →
+//                        mori sees it; lin edits its text (in review again); mori reports the starter collection.
+//   --collections-shots  screenshots only (card, rows, collections, a collection, the confirm card, the editor): --dark / --lang=en / --narrow
+const C6_MODE = flag('collections') ? 'flow' : flag('collections-shots') ? 'shots' : ''
+const C6 = C6_MODE && fs.existsSync(path.join(FIX, 'ids-c6.json')) ? read('ids-c6.json') : {}
+const S6 = LANG === 'en'
+  ? { plugins: 'Plugins', count: '8 add-ons', cmd: 'Changes how 1 command looks', code: 'Has code', files: '2 files · ', down: 'Taken down', go: 'Subscribe to 3', noNew: 'Nothing new', oneNew: '1 new', pending: 'until it is approved only you can see it', textPending: 'Your new name or description is in review', reported: 'Report sent', unreadable: 'could not read "Ledger aux" from the Store; try again later', noFit: 'cannot be installed', content: 'Skipped: a content add-on', mine: 'Skipped: you made it', version: 'Skipped: needs a newer Forsion' }
+  : { plugins: '插件', count: '8 个拓展', cmd: '改了 1 条命令的样子', code: '带代码', files: '2 个文件 · ', down: '已下架', go: '订阅 3 个', noNew: '没有新增', oneNew: '新增了 1 个', pending: '过审前只有你看得到', textPending: '改过的名称或说明在审核中', reported: '举报已提交', unreadable: '读不到「Ledger aux」的信息，稍后再试', noFit: '装不了', content: '跳过：内容拓展', mine: '跳过：你自己做的', version: '跳过：要更新的 Forsion' }
+async function c6Shot(sp, name) {
+  await sp.waitForTimeout(350)
+  const f = path.join(OUT, `${LANG}-${MODE}${NARROW ? '-narrow' : ''}-c6-${name}.png`)
+  await sp.screenshot({ path: f })
+  const wide = await sp.evaluate(() => { const vw = document.documentElement.clientWidth; return [...document.querySelectorAll('.mk-addons *, .mk-subs *, .mk-addon-confirm *, .mk-coll-editor *, .mk-card *')].filter((e) => e.getBoundingClientRect().right > vw + 1).length })
+  console.log('shot', f, wide ? `overflow in ${wide} element(s)` : '')
+  return wide
+}
+/** The Store's plugin list with the Ledger card on it. */
+async function ledgerCard(app, win) {
+  const sp = await c2Store(app, win, {}, async (w) => await w.locator('.mk-body').count() > 0 && await w.locator('.mk-detail').count() === 0)
+  await sp.locator('.settings-nav-group button', { hasText: S6.plugins }).first().click()
+  const card = sp.locator('.mk-card', { has: sp.locator('.mk-card-title', { hasText: /^Ledger$/ }) }).first()
+  await card.waitFor({ timeout: 20_000 })
+  await card.scrollIntoViewIfNeeded()
+  return { sp, card }
+}
+async function collectionsView(sp) {
+  await sp.locator('[data-addons-view-pick="collections"]').click()
+  await sp.locator('[data-market-collections]').waitFor({ timeout: 15_000 })
+}
+async function openCollection(sp, id) {
+  await sp.locator(`[data-collection-open="${id}"]`).waitFor({ timeout: 15_000 })
+  await sp.locator(`[data-collection-open="${id}"]`).click()
+  await sp.locator(`[data-collection-view="${id}"] [data-collection-entries], [data-collection-view="${id}"] .mk-coll-head`).first().waitFor({ timeout: 15_000 })
+}
+const linSubs = async () => ((await api('lin', 'GET', '/market/subscriptions')).json?.items || []).map((x) => x.itemId)
+
+async function runC6() {
+  fs.mkdirSync(OUT, { recursive: true })
+  if ((await (await fetch(`${SERVER}/api/features`)).json()).market_addons !== true) throw new Error('the server switch must be on')
+  if (!C6.ledger) throw new Error('ids-c6.json missing: run seed-c6.mjs')
+  const stub = await startStubEngine({ models: [{ id: 'm1', name: 'Stub', provider: 'stub', contextWindow: 128_000, thinkingLevels: ['off'] }] })
+  const homes = []
+  const logs = []
+  let app = null, sp = null
+  const close = async () => { if (app) await app.close().catch(() => {}); app = null; sp = null }
+  const errors = []
+  const watch = (w) => w.on('pageerror', (e) => errors.push(String(e?.message || e)))
+  try {
+    if (C6_MODE === 'shots') {
+      const home = c2Home(stub.url); homes.push(home)
+      const L = await c2Launch(home, stub.url, logs); app = L.app
+      await settle(app, L.win)
+      let got = await ledgerCard(app, L.win); sp = got.sp; watch(sp)
+      await c2Resize(app, sp, NARROW ? 390 : 1280, NARROW ? 844 : 900)
+      got = await ledgerCard(app, L.win); sp = got.sp
+      check('card: "N add-ons" fits', await c6Shot(sp, '0-card') === 0)
+      await got.card.locator('[data-addon-count]').click()
+      await sp.locator('[data-market-addon]').first().waitFor({ timeout: 20_000 })
+      await sp.locator(`[data-market-addon="${C6.labels}"] details summary`).click().catch(() => {})
+      check('rows with touches: nothing sticks out sideways', await c6Shot(sp, '1-rows') === 0)
+      await collectionsView(sp)
+      check('collections: nothing sticks out sideways', await c6Shot(sp, '2-collections') === 0)
+      await openCollection(sp, C6.collection)
+      check('a collection: nothing sticks out sideways', await c6Shot(sp, '3-collection') === 0)
+      await sp.locator(`[data-collection-subscribe="${C6.collection}"]`).click()
+      await sp.locator('[data-collection-confirm]').waitFor()
+      await waitUntil(async () => await sp.locator('[data-collection-confirm-base="checking"]').count() === 0 && await sp.locator('[data-collection-confirm-go]').getAttribute('data-collection-confirm-go') !== null, 15_000)
+      check('the confirm card: nothing sticks out sideways', await c6Shot(sp, '4-confirm') === 0)
+      await sp.keyboard.press('Escape')
+      await sp.locator('[data-collection-back]').click()
+      await sp.locator('[data-collection-new]').click()
+      await sp.locator('[data-collection-editor]').waitFor()
+      await sp.locator('[data-collection-field="name"]').fill(LANG === 'en' ? 'My ledger set' : '我的记账组合')
+      await sp.locator(`[data-collection-add="${C6.labels}"]`).click()
+      await sp.locator(`[data-collection-add="${C6.log}"]`).click()
+      check('the editor: nothing sticks out sideways', await c6Shot(sp, '5-editor') === 0)
+      await sp.keyboard.press('Escape')
+      if (LANG === 'en') check('English: no Chinese in the Add-ons tab', !CJK.test(await sp.locator('[data-market-collections]').innerText()))
+    } else {
+      // ── part one: lin ──
+      const home = c2Home(stub.url); homes.push(home)
+      const L = await c2Launch(home, stub.url, logs); app = L.app
+      const win = L.win
+      await settle(app, win)
+      const got = await ledgerCard(app, win); sp = got.sp; watch(sp)
+      await c2Resize(app, sp, 1280, 900)
+      check('the Ledger card says "8 add-ons"', (await got.card.locator('[data-addon-count]').innerText()).trim() === S6.count)
+      await c6Shot(sp, '0-card')
+      await got.card.locator('[data-addon-count]').click()
+      check('"N add-ons" lands on the Add-ons tab', await waitUntil(async () => (await sp.locator('[data-market-detail-tab="addons"]').getAttribute('aria-pressed')) === 'true' && await sp.locator('[data-market-addon]').count() > 0, 20_000))
+      check('the detail header says "8 add-ons" too', (await sp.locator('.mk-detail-byline [data-addon-count]').innerText()).trim() === S6.count)
+      const r = (k) => row(sp, C6[k])
+      check('labels: changes 1 command, no code', (await r('labels').locator('[data-addon-touches]').getAttribute('data-addon-touches')) === 'commands' && (await r('labels').locator('details summary').innerText()).trim() === S6.cmd)
+      await r('labels').locator('details summary').click()
+      check('labels: the command it changes is named', await waitUntil(async () => (await r('labels').locator('details[open] code').textContent())?.trim() === 'ledger-add', 5000))
+      check('plus: code + commands ("has code", never "changes nothing")', (await r('plus').locator('[data-addon-touches]').getAttribute('data-addon-touches')) === 'code+commands' && (await r('plus').locator('[data-addon-touch-code]').innerText()).includes(S6.code))
+      check('log: code only', (await r('log').locator('[data-addon-touches]').getAttribute('data-addon-touches')) === 'code')
+      check('templates: content facts, no touches, no subscribe button', (await r('templates').locator('[data-addon-content-facts]').innerText()).startsWith(S6.files) && await r('templates').locator('[data-addon-touches]').count() === 0 && await r('templates').locator('[data-addon-subscribe]').count() === 0)
+      check('row buttons are the quiet kind', (await r('plus').locator('[data-addon-subscribe]').getAttribute('class')).includes('ghost') && !(await r('plus').locator('[data-addon-subscribe]').getAttribute('class')).includes('primary'))
+      await c6Shot(sp, '1-rows')
+      await sp.locator('[data-addons-kind="content"]').click()
+      check('the Content chip lists the content add-on only', await waitUntil(async () => JSON.stringify(await sp.locator('[data-market-addon]').evaluateAll((els) => els.map((e) => e.getAttribute('data-market-addon')))) === JSON.stringify([C6.templates]), 10_000))
+      await sp.locator('[data-addons-kind="all"]').click()
+      // collections
+      await collectionsView(sp)
+      check('the starter collection is listed', (await sp.locator(`[data-collection="${C6.collection}"]`).innerText()).includes('Ledger starter'))
+      await c6Shot(sp, '2-collections')
+      check('take "Ledger retired" down (admin)', (await api('admin', 'POST', `/admin/market/items/${C6.retired}/unlist`)).status < 300)
+      await openCollection(sp, C6.collection)
+      const entry = (k) => sp.locator(`[data-collection-entries] [data-market-addon="${C6[k]}"]`)
+      check('a taken-down entry stays, greyed, and says so', await entry('retired').getAttribute('data-addon-dim') !== null && (await entry('retired').innerText()).includes(S6.down))
+      await c6Shot(sp, '3-collection')
+      // subscribe to all
+      await sp.locator(`[data-collection-subscribe="${C6.collection}"]`).click()
+      await sp.locator('[data-collection-confirm]').waitFor()
+      await waitUntil(async () => await sp.locator('[data-collection-confirm-base="checking"]').count() === 0 && (await sp.locator('[data-collection-confirm-go]').innerText()).trim() === S6.go, 20_000)
+      const action = async (k) => sp.locator(`[data-collection-confirm-entry="${C6[k]}"]`).getAttribute('data-collection-confirm-action')
+      const plan = {}
+      for (const k of ['labels', 'plus', 'log', 'templates', 'future', 'mine', 'retired']) plan[k] = await action(k)
+      check('the card: Ledger first; labels / plus / log install; content / own / too new / taken down skipped', await sp.locator('[data-collection-confirm-base="install"]').count() === 1
+        && JSON.stringify(plan) === JSON.stringify({ labels: 'install', plus: 'install', log: 'install', templates: 'skip:content', future: 'skip:version', mine: 'skip:mine', retired: 'skip:unavailable' }), JSON.stringify(plan))
+      check('the card says why each is skipped', (await sp.locator(`[data-collection-confirm-entry="${C6.templates}"]`).innerText()).includes(S6.content) && (await sp.locator(`[data-collection-confirm-entry="${C6.mine}"]`).innerText()).includes(S6.mine) && (await sp.locator(`[data-collection-confirm-entry="${C6.future}"]`).innerText()).includes(S6.version))
+      await c6Shot(sp, '4-confirm')
+      await sp.locator('[data-collection-confirm-go]').click()
+      check('ran: a result per entry, then "Done"', await waitUntil(async () => await sp.locator('[data-collection-confirm-done]').count() === 1, 120_000))
+      const outcome = async (k) => sp.locator(`[data-collection-confirm-entry="${C6[k]}"]`).getAttribute('data-collection-confirm-outcome')
+      check('labels / plus / log subscribed and installed', (await outcome('labels')) === 'installed' && (await outcome('plus')) === 'installed' && (await outcome('log')) === 'installed', `${await outcome('labels')} ${await outcome('plus')} ${await outcome('log')}`)
+      await c6Shot(sp, '5-result')
+      const slugs = await installedHere(win)
+      check('installed through the Store: Ledger, then the three', ['ledger', 'labels', 'plus', 'log'].every((k) => slugs.includes(`market-${C6[k]}`)) && !['templates', 'future', 'mine', 'retired'].some((k) => slugs.includes(`market-${C6[k]}`)), JSON.stringify(slugs))
+      const subs = await linSubs()
+      check('on the account: the three; the skipped ones are not left subscribed', ['labels', 'plus', 'log'].every((k) => subs.includes(C6[k])) && !['templates', 'future', 'mine', 'retired'].some((k) => subs.includes(C6[k])), JSON.stringify(subs.map((x) => Object.entries(C6).find(([, v]) => v === x)?.[0] ?? x)))
+      check('the code add-ons run in the main window', await waitUntil(async () => { const st = await win.evaluate(() => ({ ...(globalThis.__c6 || {}) })); return (st.plusUp || 0) >= 1 && (st.logUp || 0) >= 1 }, 30_000), JSON.stringify(await win.evaluate(() => globalThis.__c6 || null)))
+      const facts = await win.evaluate(async (ids) => (await window.amadeus.listPlugins()).filter((p) => ids.includes(p.dir || p.id)).map((p) => ({ dir: p.dir, packageId: p.packageId, extends: p.extends ?? null, overlay: !!p.overlay, blocked: p.blocked ?? null, blockedReason: p.blockedReason ?? null })), ['labels', 'plus', 'log'].map((k) => `market-${C6[k]}`))
+      fs.writeFileSync(path.join(OUT, 'c6-install-facts.json'), JSON.stringify(facts, null, 2))
+      console.log('installed add-ons as the host sees them', JSON.stringify(facts))
+      await sp.locator('[data-collection-confirm-done]').click()
+      // Store › Installed: the collection; then kai adds one → "1 new" → subscribe to it
+      sp = await installedTab(app, win); watch(sp)
+      await sp.locator(`[data-subscribed-collection="${C6.collection}"]`).waitFor({ timeout: 15_000 })
+      check('Store › Installed lists the collection, nothing new', await waitUntil(async () => (await sp.locator(`[data-subscribed-collection="${C6.collection}"] .mk-subs-status`).innerText()).trim() === S6.noNew, 10_000))
+      const owner = (await api('kai', 'GET', `/market/collections/${C6.collection}`)).json
+      const put = await api('kai', 'PUT', `/market/collections/${C6.collection}/items`, { items: [...owner.items.map((e) => ({ addonId: e.addonId })), { addonId: C6.late }], rev: owner.rev })
+      check('kai adds "Ledger late" to the collection', put.status === 200, JSON.stringify(put.json))
+      sp = await installedTab(app, win)
+      check('Store › Installed: "1 new" on the collection, nothing installed on its own', await waitUntil(async () => (await sp.locator(`[data-subscribed-collection="${C6.collection}"]`).getAttribute('data-collection-new')) === '1', 15_000) && !(await installedHere(win)).includes(`market-${C6.late}`))
+      await c6Shot(sp, '6-installed-new')
+      await sp.locator(`[data-collection-look-new="${C6.collection}"]`).click()
+      await sp.locator('[data-collection-confirm]').waitFor()
+      await waitUntil(async () => (await sp.locator('[data-collection-confirm-go]').getAttribute('data-collection-confirm-go')) === '1', 15_000)
+      check('the card lists only the new one', JSON.stringify(await sp.locator('[data-collection-confirm-entry]').evaluateAll((els) => els.map((e) => e.getAttribute('data-collection-confirm-entry')))) === JSON.stringify([C6.late]))
+      await sp.locator('[data-collection-confirm-go]').click()
+      await waitUntil(async () => await sp.locator('[data-collection-confirm-done]').count() === 1, 60_000)
+      check('the new one subscribed (alone) and installed', (await linSubs()).includes(C6.late) && (await installedHere(win)).includes(`market-${C6.late}`))
+      await sp.locator('[data-collection-confirm-done]').click()
+      check('then nothing new', await waitUntil(async () => (await sp.locator(`[data-subscribed-collection="${C6.collection}"]`).getAttribute('data-collection-new')) === '0', 10_000))
+      // lin's own collection: create → in review → approved (admin) → another account sees it; then a text change → in review again
+      sp = await detailOf(app, win, C6.ledger, 'Ledger')
+      await sp.locator('[data-market-detail-tab="addons"]').click()
+      await collectionsView(sp)
+      await sp.locator('[data-collection-new]').click()
+      await sp.locator('[data-collection-editor]').waitFor()
+      await sp.locator('[data-collection-field="name"]').fill('Lin picks')
+      await sp.locator('[data-collection-field="summary"]').fill('Two I use')
+      await sp.locator(`[data-collection-add="${C6.labels}"]`).click()
+      await sp.locator(`[data-collection-add="${C6.mine}"]`).click()
+      await sp.locator(`[data-collection-up="${C6.mine}"]`).click()
+      await c6Shot(sp, '7-editor')
+      await sp.locator('[data-collection-save]').click()
+      await sp.locator('[data-collection-view][data-collection-status="pending"]').waitFor({ timeout: 15_000 })
+      const linPicks = await sp.locator('[data-collection-view]').getAttribute('data-collection-view')
+      check('saved: in review, only lin sees it', (await sp.locator('[data-collection-own-note]').innerText()).includes(S6.pending) && JSON.stringify((await api('lin', 'GET', `/market/collections/${linPicks}`)).json?.items?.map((e) => e.addonId)) === JSON.stringify([C6.mine, C6.labels]) && (await api('mori', 'GET', `/market/collections/${linPicks}`)).status === 404)
+      await c6Shot(sp, '8-pending')
+      const adm = (await api('admin', 'GET', `/admin/market/collections/${linPicks}`)).json
+      check('approved on the test bed\'s admin route', (await api('admin', 'POST', `/admin/market/collections/${linPicks}/review`, { action: 'approve', rev: adm.rev })).status === 200)
+      check('another account (mori) now sees it under Ledger', ((await api('mori', 'GET', `/market/items/${C6.ledger}/collections`)).json?.items || []).some((c) => c.id === linPicks))
+      await sp.locator('[data-collection-back]').click()
+      await openCollection(sp, linPicks)
+      await sp.locator(`[data-collection-edit="${linPicks}"]`).click()
+      await sp.locator('[data-collection-editor]').waitFor()
+      await sp.locator('[data-collection-field="summary"]').fill('Two I use every day')
+      await sp.locator('[data-collection-save]').click()
+      check('a text change on a public one: in review again, others still see the old text', await waitUntil(async () => (await sp.locator('[data-collection-own-note]').innerText().catch(() => '')).includes(S6.textPending), 15_000)
+        && ((await api('mori', 'GET', `/market/collections/${linPicks}`)).json?.summary === 'Two I use'))
+      await c6Shot(sp, '9-text-review')
+      // An original whose Store page went away after its collection was opened: the card cannot read it. That is "try
+      // again later" (not known), never "does not fit" / "cannot be installed"; and the entry is not counted as seen.
+      if (C6.auxCollection) {
+        sp = await detailOf(app, win, C6.aux, 'Ledger aux')
+        await sp.locator('[data-market-detail-tab="addons"]').click()
+        await collectionsView(sp)
+        await openCollection(sp, C6.auxCollection)
+        check('take "Ledger aux" down after its collection was opened (admin)', (await api('admin', 'POST', `/admin/market/items/${C6.aux}/unlist`)).status < 300)
+        await sp.locator(`[data-collection-subscribe="${C6.auxCollection}"]`).click()
+        await sp.locator('[data-collection-confirm]').waitFor()
+        const ax = sp.locator(`[data-collection-confirm-entry="${C6.auxExtra}"]`)
+        const said = async () => (await ax.innerText().catch(() => '')).replace(/\s+/g, ' ')
+        check('an original that cannot be read: "try again later", not "cannot be installed"', await waitUntil(async () => (await ax.getAttribute('data-collection-confirm-action')) === 'skip:baseUnreadable' && (await said()).includes(S6.unreadable), 15_000)
+          && !(await said()).includes(S6.noFit), `${await ax.getAttribute('data-collection-confirm-action')} | ${await said()}`)
+        check('nothing to subscribe there yet', await sp.locator('[data-collection-confirm-go]').isDisabled())
+        await c6Shot(sp, '11-unreadable')
+        await sp.keyboard.press('Escape')
+      }
+      fs.writeFileSync(path.join(OUT, 'c6-ids.json'), JSON.stringify({ ...C6, linPicks }, null, 2))
+      await close()
+      // ── part two: mori (Ledger's author) reports the starter collection, and sees lin's ──
+      const home2 = c2Home(stub.url, { who: 'mori' }); homes.push(home2)
+      const M = await c2Launch(home2, stub.url, logs); app = M.app
+      await settle(app, M.win)
+      sp = await detailOf(app, M.win, C6.ledger, 'Ledger'); watch(sp)
+      await c2Resize(app, sp, 1280, 900)
+      await sp.locator('[data-market-detail-tab="addons"]').click()
+      await collectionsView(sp)
+      check('mori sees lin\'s collection in the Store', await waitUntil(async () => await sp.locator(`[data-collection="${linPicks}"]`).count() === 1, 15_000))
+      await openCollection(sp, C6.collection)
+      check('the plugin\'s author gets the quiet report link', await waitUntil(async () => await sp.locator(`[data-collection-report="${C6.collection}"]`).count() === 1, 10_000))
+      await sp.locator(`[data-collection-report="${C6.collection}"]`).click()
+      await sp.locator('[data-collection-report-form] select').selectOption('misleading')
+      await c6Shot(sp, '10-report')
+      await sp.locator('[data-collection-report-form] button[type="submit"]').click()
+      check('report sent', await waitUntil(async () => (await sp.locator('[data-collection-report-done]').innerText().catch(() => '')).includes(S6.reported), 10_000))
+    }
+    console.log('cancelled requests to forsion.net', JSON.stringify(app ? await app.evaluate(() => globalThis.addonsBlocked) : []))
+    check('no page errors', errors.length === 0, errors.join(' | '))
+  } catch (e) {
+    failed++
+    console.error('FAIL ', e?.stack || e)
+    console.error(logs.slice(-30).join(''))
+    if (sp) await sp.screenshot({ path: path.join(OUT, `${LANG}-${MODE}-c6-FAIL.png`) }).catch(() => {})
+  } finally {
+    await close()
+    await stub.close?.()
+  }
+  console.log(failed ? `${failed} FAILED` : 'ALL PASS')
+  if (failed) console.log('temp homes kept:', homes.join(' '))
+  else for (const h of homes) for (const d of [h, `${h}-workspace`]) fs.rmSync(d, { recursive: true, force: true })
+  process.exit(failed ? 1 : 0)
+}
+
 const runC1 = async () => {
   fs.mkdirSync(OUT, { recursive: true })
   const features = (await (await fetch(`${SERVER}/api/features`)).json()).market_addons === true
@@ -504,6 +748,12 @@ const runC1 = async () => {
       }
       if (!sp) throw new Error('the store window never opened')
       await sp.emulateMedia({ colorScheme: MODE })
+      // C6: the Store's plugin list (cards would carry "N add-ons" with the switch on)
+      await sp.locator('.settings-nav-group button', { hasText: LANG === 'en' ? 'Plugins' : '插件' }).first().click()
+      await sp.locator('.mk-card').first().waitFor({ timeout: 20_000 })
+      await sp.waitForTimeout(1500)
+      check('switch off: no "N add-ons" on the cards', await sp.locator('[data-addon-count]').count() === 0)
+      fs.writeFileSync(path.join(OUT, `${tag}-off-list.html`), normHtml(await sp.locator('.mk-body').evaluate((el) => el.innerHTML)))
       await sp.locator('.settings-nav-group button', { hasText: LANG === 'en' ? 'Installed' : '已安装' }).first().click()
       await sp.waitForTimeout(2500)
       check('switch off: Store › Installed has no subscribed list', await sp.locator('[data-market-subscriptions]').count() === 0)
@@ -628,5 +878,6 @@ const runC1 = async () => {
   process.exit(failed ? 1 : 0)
 }
 
-if (C2_MODE) void runC2()
+if (C6_MODE) void runC6()
+else if (C2_MODE) void runC2()
 else void runC1()

@@ -1,3 +1,4 @@
+import { useI18n } from '@/i18n'
 import { useSpaceAmbient } from '@/theme/spaceAmbient'
 import { amadeusAvailable } from '@/features/runtime'
 /**
@@ -37,11 +38,12 @@ import { installNotificationWiring } from '@/stores/notificationWiring'
 import { ensureAmadeusReady } from '@/amadeusPlugins'
 import { AnimatePresence, motion } from 'framer-motion'
 import { useShallow } from 'zustand/react/shallow'
-import { SingleColumnHost, listFirstNow, useCommandStore, useWorkspace, useNav, useNativeChromeClaim, useNativeChromeSpaces, useRibbonStore, useSpaceStore, setActiveSpace, drawerPreview, phonePageShown, closePhonePage, usePhonePage, returnTripOrigin, returnFromTrip, subscribeReturnTrip, type NativeChromeClaim } from '@lcl/engine'
+import { SingleColumnHost, WINDOW_SPACE_ID, listFirstNow, useCommandStore, useWorkspace, useNav, useNativeChromeClaim, useNativeChromeSpaces, useRibbonStore, useSpaceStore, setActiveSpace, drawerPreview, phonePageShown, closePhonePage, usePhonePage, returnTripOrigin, returnFromTrip, subscribeReturnTrip, type NativeChromeClaim } from '@lcl/engine'
 // 命令面板:desktop 由 `Shell.tsx` 渲染,而移动端把 Shell 换成了空壳(vite.config engineSwap)——
 // 于是 ribbon 的 rb-cmd 项(无条件注册,移动端经头像菜单 / 「⋯」可点)点了只是把 paletteOpen 置 true,
 // 没有任何东西渲染它。宿主责任随外壳一起被换掉了,得在这儿接回来。
 import { CommandPalette } from '@lcl/engine/CommandPalette'
+import { useWindowSpace } from '@/useWindowSpace'
 import { buildDefaultLayout } from '@/bootstrapEngine'
 import { MobileUnitsSheet, useUnitsSheet } from './UnitsSheet'
 import { exitHint, onBackGesture } from './nativeBack'
@@ -63,7 +65,7 @@ let exitArmedAt = 0
 function leaveOrHome(): void {
   const { spaces, activeSpaceId } = useSpaceStore.getState()
   const home = spaces[0]?.id
-  if (home && activeSpaceId !== home && spaces.some((x) => x.id === activeSpaceId)) { setActiveSpace(home); return }
+  if (!WINDOW_SPACE_ID && home && activeSpaceId !== home && spaces.some((x) => x.id === activeSpaceId)) { setActiveSpace(home); return }
   const now = Date.now()
   if (now - exitArmedAt < EXIT_WINDOW_MS || !exitHint()) { exitArmedAt = 0; void CapApp.minimizeApp(); return }
   exitArmedAt = now
@@ -80,7 +82,7 @@ function closePhonePageToHome(): void {
  *     壳和各浮层靠 `forsion:mobile-back` 接返回 —— 先派一个 `detail.probe` 的,监听方只答「我接」不动手。 */
 function rootBack(): BrowserBackPlan {
   const { spaces, activeSpaceId } = useSpaceStore.getState()
-  return { run: leaveOrHome, boundary: !spaces[0] || activeSpaceId === spaces[0].id }
+  return { run: leaveOrHome, boundary: !!WINDOW_SPACE_ID || !spaces[0] || activeSpaceId === spaces[0].id }
 }
 
 function planBack(): BrowserBackPlan & { slide?: 'left' | 'right' } {
@@ -278,13 +280,17 @@ export function MobileRoot() {
   useEffect(() => setPopupsBlocked(!!a.onboarding), [a.onboarding])
   // 原生外壳(Android)把账号入口画成顶栏右侧的头像,左栏底部那一排不再渲染 —— 账号卡在这儿隐身挂着:
   // 它自管登录态与菜单,头像显示什么、点了做什么由它发布(services/accountChip.ts → mobile/src/nativeChrome.ts)。
+  const spaceState = useWindowSpace()
+  const { t } = useI18n()
   const nativeSpaces = useNativeChromeSpaces()
   const AccountC = useRibbonStore((s) => s.items.find((i) => i.id === 'rb-account'))?.component
 
   return (
     <>
       <div className="shell-host">
-        <SingleColumnHost dark={visualTheme.mode === 'dark'} buildDefault={buildDefaultLayout} />
+        {spaceState === 'stuck' && <p role="status">{t('spaceWindow.stuck')}</p>}
+        {(spaceState === 'plain' || spaceState === 'ready') &&
+          <SingleColumnHost dark={visualTheme.mode === 'dark'} buildDefault={buildDefaultLayout} />}
       </div>
       {nativeSpaces && AccountC && <div hidden><AccountC expanded={false} /></div>}
       {browserChromeInstalled() && <BrowserChrome />}

@@ -54,7 +54,11 @@ interface UnitHttp {
     final class UrlConnection implements UnitHttp {
         private static final int CONNECT_MS = 10_000;
         private static final int READ_MS = 15_000;
-        private static final int MAX_BODY = 64 * 1024;
+        private final int maxBody;
+
+        UrlConnection() { this(64 * 1024); }
+
+        UrlConnection(int maxBody) { this.maxBody = maxBody; }
 
         @Override
         public Resp send(String method, String url, Map<String, String> headers, String body) throws IOException {
@@ -93,13 +97,13 @@ interface UnitHttp {
             }
         }
 
-        private static String read(InputStream in) throws IOException {
+        private String read(InputStream in) throws IOException {
             try (InputStream s = in) {
                 ByteArrayOutputStream out = new ByteArrayOutputStream();
                 byte[] buf = new byte[4096];
                 for (int n; (n = s.read(buf)) > 0; ) {
                     out.write(buf, 0, n);
-                    if (out.size() > MAX_BODY) throw new IOException("response too large");
+                    if (out.size() > maxBody) throw new IOException("response too large");
                 }
                 return new String(out.toByteArray(), StandardCharsets.UTF_8);
             }

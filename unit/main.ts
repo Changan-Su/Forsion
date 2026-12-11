@@ -1,4 +1,4 @@
-import { mkdir, readFile, open, rm } from 'node:fs/promises'
+import { mkdir, open } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
@@ -13,6 +13,7 @@ import desktop from '../desktop/package.json'
 import { stageRelease, releaseSignature, UNTRUSTED_RELEASE } from './releases'
 import type { ManagementCommand } from './management'
 import { OperationError } from './errors'
+import { acquireRunLock, releaseRunLock } from './runLock'
 
 const dist = dirname(fileURLToPath(import.meta.url))
 const args = process.argv.slice(2)
@@ -104,17 +105,7 @@ async function run() {
   if (process.env.UNIT_PORT) config.port = Number(process.env.UNIT_PORT)
   await mkdir(config.dataDir!, { recursive: true, mode: 0o700 })
   const lockPath = resolve(config.dataDir!, 'run.lock')
-  let lock
-  try { lock = await open(lockPath, 'wx', 0o600) }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-    const pid = Number(await readFile(lockPath, 'utf8'))
-    if (!Number.isInteger(pid) || pid <= 0) throw new Error('Unit startup is locked; inspect data/run.lock')
-    try { process.kill(pid, 0); throw new Error('This Unit is already running') }
-    catch (failure) { if ((failure as NodeJS.ErrnoException).code !== 'ESRCH') throw failure }
-    await rm(lockPath); lock = await open(lockPath, 'wx', 0o600)
-  }
-  await lock.writeFile(String(process.pid)); await lock.close()
+  await acquireRunLock(lockPath)
   let unit: Awaited<ReturnType<typeof startBasicUnit>> | undefined
   let control: Awaited<ReturnType<typeof startControl>> | undefined
   let executeManagement: ((command: ManagementCommand, authorize: () => Promise<void>) => Promise<unknown>) | undefined
@@ -213,13 +204,13 @@ async function run() {
       stopping = true
       let failure = false
       try { await unit!.closeManagement(); await control!.close(); await queue; await unit!.close() } catch (error) { console.error(error); failure = true }
-      finally { await rm(lockPath, { force: true }); process.exit(failure ? 1 : 0) }
+      finally { await releaseRunLock(lockPath); process.exit(failure ? 1 : 0) }
     }
     requestStop = stop
     if (shutdownRequested) await stop()
   } catch (error) {
     for (const signal of ['SIGINT', 'SIGTERM'] as const) process.off(signal, onSignal)
-    try { await control?.close() } finally { try { await unit?.close() } finally { await rm(lockPath, { force: true }) } }
+    try { await control?.close() } finally { try { await unit?.close() } finally { await releaseRunLock(lockPath) } }
     throw error
   }
 }

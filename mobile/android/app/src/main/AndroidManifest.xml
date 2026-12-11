@@ -51,6 +51,23 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".SpaceShortcutActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay" />
+
+        <!-- A Space URI identifies one document task. The main app, auth and shares retain their own task. -->
+        <activity
+            android:name=".SpaceActivity"
+            android:exported="false"
+            android:documentLaunchMode="intoExisting"
+            android:taskAffinity="${applicationId}.spaces"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation"
+            android:theme="@style/AppTheme.NoActionBarLaunch" />
+
         <!-- 桌面入口 = 应用图标。Android 只能在这里声明过的入口之间切换(LauncherIconPlugin 一次只开一个),
              所以只有内置图标能上桌面;上传的图片 / 插件图标只在 App 内显示。
              ⚠️ 默认入口的名字恒为 `.MainActivity`(2.13 及以前真正的 Activity 就叫这个):用户桌面上已有的图标、

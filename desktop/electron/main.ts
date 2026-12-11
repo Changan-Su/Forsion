@@ -20,8 +20,11 @@ import { startMiniPassThrough, readComputerUseForeground, topRightPosition } fro
 import { createMiniResizeQueue } from './miniResizeQueue'
 import { miniResizeShape } from './miniResizeShape'
 import { createMiniResizeBacking, miniFrameCoversEdges } from './miniResizeBacking'
+import { createMiniFreeResize, miniFreeResizeEnvelope } from './miniFreeResize'
+import { showMiniResizeCover } from './miniResizeCover'
 import { protectWindowsAudioClock } from './windowsAudioClock'
 import { startMiniAutoPanel } from './miniAutoPanel'
+import { WindowsCuLink } from './windowsCuLink'
 import { createDesktopFloat } from './desktopFloat'
 import { createPluginDesktopWindows, type PluginDesktopWindows } from './pluginDesktopWindows'
 import { confirmDesktopWindow } from './pluginDesktopDialog'
@@ -118,7 +121,7 @@ import { canonicalCloud, fetchCloudRoute } from '../../tangu-agent/src/contracts
 import { loadBuiltinDesktopEntries, type CloudHost } from './cloudHost'
 import { appUpdateProps, coreUpdateProps, createStartupTracker, createTelemetryHost, crashFromError, engineExitProps, processGoneProps, storeUpdateTelemetry, telemetryPackaged, updateProps } from './telemetryHost'
 import { npmDownloadCandidates, npmTarballToZip, type NpmInstallSnapshot } from './npmMarketInstall'
-import { installMarketZip, checkMarketPackage, assertAddonInstallTarget, detectMarketType, MARKET_SUBDIR, MARKET_MANIFEST, isSafeSlug, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, marketItemDir, downloadCandidates, downloadZip, GZIP_MAGIC, ZIP_MAGIC, type DownloadProgress } from './marketInstall'
+import { installMarketZip, checkMarketPackage, assertAddonInstallTarget, detectMarketType, MARKET_SUBDIR, MARKET_MANIFEST, isSafeSlug, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, marketItemDir, downloadCandidates, downloadZip, packageIntegrityOf, GZIP_MAGIC, ZIP_MAGIC, type DownloadProgress } from './marketInstall'
 import { servePathRoot, serveInlineHtml, stopCodePreview, setForsionPreviewHooks, transpileForServe, MIME } from './codePreview'
 import { createCodeStudioProjectWatcher, createCodeStudioSnapshot, listCodeStudioSnapshots, restoreCodeStudioSnapshot } from './codeStudioProjects'
 import { installPreviewPersistence, previewOriginFor, registerProductsIpc } from './productsIpc'
@@ -159,7 +162,7 @@ import { attachHostChannel, startP2pProxy, type P2pProxyHandle } from './unitP2p
 import { P2pManager, DEFAULT_STUN } from './p2pWindow'
 import type { ExternalPluginSource } from '@amadeus-shared/ipc'
 import { gatePluginManifest } from '@amadeus-shared/ipc'
-import { currentCloudAccountId as currentAmadeusAccountId, patchSyncOwnershipMirrorRetired, readConfig as readAmadeusConfig, readSyncOwnershipV2, writeSyncOwnershipV2 } from './amadeus/settings'
+import { bumpSyncOwnershipHumanGeneration, currentCloudAccountId as currentAmadeusAccountId, patchSyncOwnershipMirrorRetired, readConfig as readAmadeusConfig, readSyncOwnershipV2, writeSyncOwnershipV2 } from './amadeus/settings'
 import { cloudVaultDir } from './amadeus/cloudPaths'
 import { createOnlineLandingHost } from './amadeus/onlineLanding'
 import { createOnlineLandingEngine } from './amadeus/onlineLandingEngine'
@@ -168,7 +171,7 @@ import { createActiveVaultHost } from './amadeus/activeVault'
 import { syncVaultRoot } from './amadeus/vaultList'
 import { legacyRemoteSync, registerRemoteSync } from './remotesyncIpc'
 import { createSyncTargets, registerSyncTargetsIpc } from './syncTargets'
-import { flushSyncRecords, registerSyncRecordsIpc, syncRecordSink } from './syncRecordsIpc'
+import { flushPendingSyncRecords, flushSyncRecords, registerSyncRecordsIpc, syncRecordSink } from './syncRecordsIpc'
 import { registerRemoteSyncBackend } from './remotesync/backends'
 import { logActivity, setActivityLogEnabled, pruneActivity, exportActivity, flushAllNoteEdits } from './activityLog'
 import { createSampler, nativeProbe } from './activeWindow'
@@ -192,7 +195,7 @@ import { SPACE_SHORTCUT, createSpaceShortcut, createWindowShortcut, iconPngFromD
 import { UNIT_SHORTCUT, handleUnitAddToDesktop, isUnitId, parseRosterResponse, parseUnitWindowState, unitWindowIdFromUrl, type RosterRead, type UnitShortcutResult, type UnitWindowEntry } from './unitShortcut'
 import { isMachineOwner, setHostRole } from './hostRole'
 import { LOCAL_UNIT_QUIT_ARG } from '../shared/localUnits'
-import { LOCAL_UNIT_SHORTCUT, clearLocalUnitRunRecord, defaultUserDataDir, dropStaleLocalUnitRunRecord, localUnitAppUserModelId, localUnitChannel, localUnitEnvOutside, localUnitGuard, localUnitPaths, localUnitRegistryFile, localUnitRunState, localUnitSpawnArgs, localUnitSpawnEnv, localUnitsDefaultParent, macAppBundleOf, parseLocalUnitArgs, readLocalUnitRegistry, resolveLocalUnitLaunch, writeLocalUnitRunRecord, type LocalUnitLaunchRefusal } from './localUnits'
+import { LOCAL_UNIT_SHORTCUT, clearLocalUnitRunRecord, defaultUserDataDir, dropStaleLocalUnitRunRecord, localUnitAppUserModelId, localUnitChannel, localUnitEnvOutside, localUnitGuard, localUnitRegistryFile, localUnitSpawnArgs, localUnitSpawnEnv, localUnitsDefaultParent, localUnitsMayBeRunning, localUnitsRunning, macAppBundleOf, parseLocalUnitArgs, readLocalUnitRegistry, registerLocalUnitRun, reserveLocalUnitInstall, resolveLocalUnitLaunch, type LocalUnitLaunchRefusal } from './localUnits'
 import { createLocalUnitsHost, showInstallBlocked, type LocalUnitsHost } from './localUnitsHost'
 import { clearDataPaths, verifyClearTarget, type ClearDataInput } from './clearDataPaths'
 import { dirIdentity } from './dirIdentity'
@@ -295,11 +298,14 @@ else if (LOCAL_UNIT) {
   if (LOCAL_UNIT_ARGS.quit) { dropStaleLocalUnitRunRecord(LOCAL_UNIT.paths.appData); app.releaseSingleInstanceLock(); process.exit(0) }
   const appData = LOCAL_UNIT.paths.appData
   // 写不进运行记录就不往下跑:别的实例(装更新、从列表移除)靠它判「这台开着」,没有记录会被当成没开
-  try { writeLocalUnitRunRecord(appData, process.pid) } catch (e) {
+  let reason: LocalUnitLaunchRefusal | null
+  try {
+    reason = registerLocalUnitRun({ id: LOCAL_UNIT.id, registryFile: LOCAL_UNIT_REGISTRY_FILE, channel: LOCAL_UNIT_CHANNEL, guard: LOCAL_UNIT_GUARD, paths: LOCAL_UNIT.paths })
+  } catch (e) {
     console.error('[local-units] run record not written:', e)
-    app.releaseSingleInstanceLock()
-    refuseLocalUnitLaunch('unwritable')
+    reason = 'unwritable'
   }
+  if (reason) { app.releaseSingleInstanceLock(); refuseLocalUnitLaunch(reason) }
   process.on('exit', () => clearLocalUnitRunRecord(appData, process.pid))
 }
 // Windows uses this to match the running process and notifications to the installer shortcuts.
@@ -1174,6 +1180,17 @@ function desktopWindows(): PluginDesktopWindows {
     mainContents: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null),
     screens: () => screen.getAllDisplays().map((d) => ({ id: d.id, bounds: d.bounds, workArea: d.workArea, scaleFactor: d.scaleFactor })),
     cursorWorkArea: () => screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea,
+    windowsCursor: process.platform === 'win32' ? {
+      screenPoint: () => screen.dipToScreenPoint(screen.getCursorScreenPoint()),
+      clientPoint: (win, point) => {
+        const dip = win.getContentBounds()
+        const pixels = screen.dipToScreenRect(win, dip)
+        const x = point.x - pixels.x, y = point.y - pixels.y
+        if (x < 0 || y < 0 || x >= pixels.width || y >= pixels.height) return null
+        const zoom = win.webContents.getZoomFactor()
+        return { x: x * dip.width / pixels.width / zoom, y: y * dip.height / pixels.height / zoom }
+      },
+    } : undefined,
     confirm: (plugin) => confirmDesktopWindow(mainWindow, plugin),
     onChanged: () => refreshTrayMenu(),
     mac: process.platform === 'darwin' ? createMacDriver() : null,
@@ -2836,11 +2853,12 @@ interface MiniEntry {
   movedTimer: NodeJS.Timeout | null
   pollTimer: NodeJS.Timeout | null
   /** 正在拖缩放边:起手时的窗口与光标;null = 没在拖。 */
-  resizeFrom: { bounds: Rect; cursor: Electron.Point; radius: number } | null
+  resizeFrom: { bounds: Rect; cursor: Electron.Point; radius: number; edge: string; envelope?: Rect } | null
   resizeDock: MiniDockState | null
   resizeMaskActive: boolean
   resizeUpdates: ReturnType<typeof createMiniResizeQueue>
   resizeBacking: ReturnType<typeof createMiniResizeBacking> | null
+  freeResize: ReturnType<typeof createMiniFreeResize> | null
   stopPassThrough: (() => void) | null
 }
 const minis = new Map<string, MiniEntry>()
@@ -2968,9 +2986,20 @@ async function returnToConversation(sessionId: string, targetPid: number): Promi
   const origin = computerChat
   const owner = origin?.window ?? mainWindow
   if (!owner || owner.isDestroyed()) return
+  const ready = () => origin === computerChat && !owner.isDestroyed() && owner.isVisible()
+    && computerSession().sessionId === sessionId && !computerSession().runId
+  if (process.platform === 'win32') {
+    if (!ready() || BrowserWindow.getFocusedWindow()) return
+    const handle = owner.getNativeWindowHandle()
+    const windowId = handle.length === 8 ? Number(handle.readBigUInt64LE()) : handle.readUInt32LE()
+    const link = new WindowsCuLink(800)
+    const reply = await link.request({ cmd: 'focusDesktopWindow', pid: process.pid, windowId, expectedForegroundPid: targetPid })
+      .catch(() => null).finally(() => link.close()) as { focused?: boolean } | null
+    if (reply?.focused && ready()) owner.webContents.send('window:computerUseReturn', sessionId)
+    return
+  }
   const front = await askHelper(helperSocketPath(), { cmd: 'getFrontmost', pidOnly: true }, 800).catch(() => null) as { pid?: number } | null
-  if (front?.pid !== targetPid || origin !== computerChat || owner.isDestroyed() || !owner.isVisible()
-    || computerSession().sessionId !== sessionId || computerSession().runId || BrowserWindow.getFocusedWindow()) return
+  if (front?.pid !== targetPid || !ready() || BrowserWindow.getFocusedWindow()) return
   owner.webContents.send('window:computerUseReturn', sessionId)
   if (!QUIET_WINDOWS) app.focus({ steal: true })
   present(owner)
@@ -3104,8 +3133,40 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
   const m: MiniEntry = {
     id, win, key, target: opts, gen: 0, dock: null, pinned, dockMotion: null, suppressMoved: false, dragging: false,
     settleTimer: null, movedTimer: null, pollTimer: null, resizeFrom: null, resizeDock: null, resizeMaskActive: false,
-    resizeUpdates: createMiniResizeQueue((bounds) => setMiniBounds(m, bounds, false)), resizeBacking, stopPassThrough: null,
+    resizeUpdates: createMiniResizeQueue((bounds) => {
+      if (m.freeResize?.request(bounds)) return
+      const from = m.resizeFrom, envelope = from?.envelope
+      if (from && envelope && (bounds.width !== from.bounds.width || bounds.height !== from.bounds.height)) {
+        from.envelope = undefined
+        m.freeResize?.start(from.bounds, envelope, from.radius, from.edge)
+        m.resizeBacking?.begin()
+        if (m.freeResize?.request(bounds)) return
+      }
+      setMiniBounds(m, bounds, false)
+    }),
+    resizeBacking, freeResize: null, stopPassThrough: null,
   }
+  if (process.platform === 'win32') m.freeResize = createMiniFreeResize({
+    cover: (rect, backing, radius, signal) => showMiniResizeCover(win, rect, backing, radius, signal),
+    setBounds: (rect) => {
+      if (win.isDestroyed()) return
+      m.suppressMoved = true
+      win.setContentBounds(rect)
+      if (m.movedTimer) clearTimeout(m.movedTimer)
+      m.movedTimer = setTimeout(() => { m.suppressMoved = false }, 60)
+      return win.getContentBounds()
+    },
+    setShape: (rects) => win.setShape(rects),
+    send: (layout) => {
+      if (!contents.isDestroyed() && !contents.isCrashed()) contents.send('window:miniFreeResizeLayout', layout)
+    },
+    finished: (bounds, radius) => {
+      m.resizeMaskActive = true
+      if (!m.resizeFrom) rememberMiniLayout(m, true)
+      const scale = screen.getDisplayMatching(bounds).scaleFactor
+      m.resizeBacking?.settle(screen.dipToScreenRect(win, bounds), radius * scale)
+    },
+  })
   minis.set(id, m)
   touchMini(m)
   // The transparent Windows HWND can start a few DIP larger than constructor
@@ -3118,6 +3179,7 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
   hardenNav(win.webContents)
   win.webContents.on('did-finish-load', () => {
     m.resizeUpdates.cancel()
+    m.freeResize?.finish()
     m.resizeBacking?.clear()
     m.resizeFrom = null // 拖到一半页面重载:收不到松手,这里收场
     m.resizeDock = null
@@ -3130,20 +3192,30 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
   if (process.platform === 'win32') m.dockMotion = createMiniDockMotion(win)
   win.webContents.on('did-start-navigation', (_e, _url, isInPlace, isMainFrame) => {
     if (!isMainFrame || isInPlace) return // SketchCard/media iframe loads are not Mini reloads
+    m.freeResize?.finish()
     m.resizeBacking?.clear()
     m.resizeUpdates.cancel(); m.resizeFrom = null; m.resizeDock = null
     if (m.dock && !m.dockMotion) setMiniBounds(m, expandedBounds(miniBounds(m), m.dock.edge, m.dock.workArea), false)
     m.dockMotion?.reset(false); m.dock = null; stopMiniPoll(m)
   })
+  win.webContents.on('render-process-gone', () => {
+    m.freeResize?.finish()
+    m.resizeUpdates.cancel()
+    m.resizeFrom = null
+    m.resizeDock = null
+    m.resizeBacking?.clear()
+  })
   win.on('move', () => onMiniMoved(m))
   // Chromium stores this region in physical pixels. Drop it BEFORE ordinary
   // native dragging can cross to a monitor with another scale.
   win.on('will-move', () => {
+    if (!m.resizeFrom && !m.suppressMoved) m.freeResize?.finish()
     if (!m.resizeFrom) m.resizeBacking?.clear()
     clearIdleMiniResizeMask(m)
   })
   win.on('resize', () => { if (!m.suppressMoved) clearIdleMiniResizeMask(m) })
   win.on('hide', () => {
+    m.freeResize?.finish()
     m.resizeUpdates.cancel()
     m.resizeFrom = null
     m.resizeDock = null
@@ -3154,6 +3226,7 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
   win.on('page-title-updated', () => refreshTrayMenu())
   win.on('close', () => rememberMiniLayout(m))
   win.on('closed', () => {
+    m.freeResize?.dispose()
     m.resizeUpdates.cancel()
     m.resizeBacking?.clear()
     m.resizeMaskActive = false
@@ -3191,13 +3264,37 @@ function saveOpenMiniWindows(): void {
 
 // ══ 侧边拼接(App Dock):对话面板贴在别的 App 窗口旁边,像一个窗口那样一起动(跟随见 electron/appDock.ts)══
 // 面板本身是一扇 Mini 形态的窗口(?window=mini&dock=1):先列出屏上的窗口让用户挑,挑中后贴过去、里面开一段新对话,
-// 默认引用这个 App。全程经 CU helper(本机辅助 App)看位置、挪窗口、读划线;只支持 macOS(Windows 的 helper 桌面够不着)。
+// 默认引用这个 App。全程经 CU helper 看位置、挪窗口、读划线。Windows 单独启动仅供宿主窗口操作的 stdio 模式。
 let dockWindow: BrowserWindow | null = null
 let dockTarget: DockWindow | null = null
 let stopDockFollow: (() => void) | null = null
-let dockLink: HelperLink | null = null
+let dockLink: HelperLink | WindowsCuLink | null = null
 /** 每次贴 / 撤都 +1。attach 每个 await 之后核一次:连点两行、或贴到一半关了面板,旧的那次就地作废,不会留下第二个跟随器。 */
 let dockGen = 0
+
+function getDockLink(): HelperLink | WindowsCuLink {
+  return dockLink ??= process.platform === 'win32' ? new WindowsCuLink() : new HelperLink(helperSocketPath())
+}
+
+function dockProbeInDip(raw: unknown): unknown {
+  if (process.platform !== 'win32') return raw
+  const probe = normalizeProbe(raw)
+  if (!probe.exists) return raw
+  const rect = screen.screenToDipRect(null, probe.rect)
+  return { ...raw as Record<string, unknown>, x: rect.x, y: rect.y, w: rect.width, h: rect.height }
+}
+
+async function requestDock(link: HelperLink | WindowsCuLink, input: Record<string, unknown>): Promise<unknown> {
+  if (process.platform !== 'win32') return link.request(input)
+  if (input.cmd === 'dockProbe') return dockProbeInDip(await link.request(input))
+  if (input.cmd === 'focusWindow') return link.request({ ...input, cmd: 'focusDesktopWindow' })
+  if (input.cmd !== 'setWindowFrame' || typeof input.x !== 'number' || typeof input.y !== 'number') return link.request(input)
+  if (typeof input.width !== 'number' || typeof input.height !== 'number') {
+    return link.request({ ...input, ...screen.dipToScreenPoint({ x: input.x, y: input.y }) })
+  }
+  const rect = screen.dipToScreenRect(null, { x: input.x, y: input.y, width: input.width, height: input.height })
+  return link.request({ ...input, ...rect })
+}
 /** 最近一次列给用户挑的窗口(pid:windowId)。attach 只认这里面的 —— dock 窗里也跑插件代码,不能让它绕过挑选,
  *  随手报一个 pid 就贴过去、再读那个 App 的选区。 */
 let dockOffered = new Set<string>()
@@ -3219,20 +3316,22 @@ function openDockWindow(): void {
   const win = new BrowserWindow({
     width, height, x: Math.round(wa.x + (wa.width - width) / 2), y: Math.round(wa.y + (wa.height - height) / 2),
     minWidth: DOCK_PANEL_MIN_WIDTH, minHeight: DOCK_PANEL_MIN_HEIGHT,
-    frame: false, transparent: true, resizable: true, hasShadow: true, skipTaskbar: true,
+    frame: false, transparent: process.platform !== 'win32', resizable: true, hasShadow: true, skipTaskbar: true,
     minimizable: false, maximizable: false, fullscreenable: false,
     // 目标 App 在前台时第一下点面板就要能拖 / 能点进输入框(见 miniForeground 那轮实测)
     acceptFirstMouse: true,
-    backgroundColor: '#00000000', show: !QUIET_WINDOWS,
+    backgroundColor: process.platform === 'win32' ? '#fbf8f5' : '#00000000',
+    show: !QUIET_WINDOWS,
     webPreferences: satelliteWebPreferences(),
   })
   dockWindow = win
+  dockOffered.clear()
   if (QUIET_WINDOWS) win.showInactive()
   win.webContents.setWindowOpenHandler(openUrlHandler(win.webContents))
   hardenNav(win.webContents)
   win.on('closed', () => {
     if (dockWindow !== win) return
-    detachDock(); dockWindow = null
+    detachDock(); dockWindow = null; dockOffered.clear()
     dockLink?.close(); dockLink = null
   })
   console.log('[win] dock open')
@@ -3245,9 +3344,10 @@ async function attachDock(target: DockWindow): Promise<{ ok: boolean; error?: st
   detachDock()
   const gen = dockGen
   const superseded = (): boolean => gen !== dockGen || win.isDestroyed()
-  dockLink ??= new HelperLink(helperSocketPath())
-  const link = dockLink
-  let probe = normalizeProbe(await link.request({ cmd: 'dockProbe', windowId: target.windowId }).catch(() => null))
+  const link = getDockLink()
+  const request = (payload: Record<string, unknown>) => requestDock(link, payload)
+  const readTarget = async () => normalizeProbe(await request({ cmd: 'dockProbe', pid: target.pid, windowId: target.windowId }))
+  let probe = await readTarget()
   if (superseded()) return { ok: false, error: 'superseded' }
   if (!probe.exists) return { ok: false, error: 'window_gone' }
   const panelWidth = Math.max(DOCK_PANEL_MIN_WIDTH, win.getBounds().width)
@@ -3255,18 +3355,23 @@ async function attachDock(target: DockWindow): Promise<{ ok: boolean; error?: st
   const side = chooseSide(probe.rect, panelWidth, wa)
   const room = makeRoom(probe.rect, panelWidth, wa)
   if (room && side === 'right') {
-    await link.request({ cmd: 'setWindowFrame', pid: target.pid, windowId: target.windowId, x: room.x, y: room.y, width: room.width, height: room.height }).catch(() => {})
-    probe = normalizeProbe(await link.request({ cmd: 'dockProbe', windowId: target.windowId }).catch(() => null))
+    await request({ cmd: 'setWindowFrame', pid: target.pid, windowId: target.windowId, x: room.x, y: room.y, width: room.width, height: room.height }).catch(() => {})
+    probe = await readTarget()
     if (superseded()) return { ok: false, error: 'superseded' }
+    if (!probe.exists) return { ok: false, error: 'window_gone' }
   }
   win.setBounds(panelRectFor(probe.rect, side, panelWidth))
   dockTarget = target
   // 把这一对一起带到前面:目标拿前台(用户接着就要在里面干活),面板随后由跟随循环提上来。
-  await link.request({ cmd: 'focusWindow', pid: target.pid, windowId: target.windowId }).catch(() => {})
+  await request({ cmd: 'focusWindow', pid: target.pid, windowId: target.windowId,
+    ...(process.platform === 'win32' && { expectedForegroundPid: process.pid }) }).catch(() => {})
   if (superseded()) return { ok: false, error: 'superseded' }
   stopDockFollow = startDockFollow({
     win, target, side,
-    request: (payload) => link.request(payload),
+    request,
+    raiseInactive: process.platform === 'win32' ? () => win.moveTop() : undefined,
+    // Electron rounds HWND bounds back to DIP at fractional display scales.
+    boundsTolerance: process.platform === 'win32' ? 2 : undefined,
     displayBoundsOf: (rect) => screen.getDisplayMatching(rect).bounds,
     onGone: () => { if (!win.isDestroyed()) win.close() }, // 目标关了:对话已在会话列表里,面板一并收起
     intervalMs: Number(process.env.DOCK_FOLLOW_MS) || undefined, // 只给台架负对照用(e2e:appdock --nc=nofollow)
@@ -3332,7 +3437,7 @@ function createMini(target: MiniOpenOptions | undefined, key: string): MiniOpenR
 
 /** Windows getBounds encloses fractional-DPI rounding; content bounds match the painted card. */
 function miniBounds(m: MiniEntry): Rect {
-  return process.platform === 'win32' ? m.win.getContentBounds() : m.win.getBounds()
+  return m.freeResize?.bounds() ?? (process.platform === 'win32' ? m.win.getContentBounds() : m.win.getBounds())
 }
 
 /** Native geometry changes only for snap/drag/resize. Windows docking animation stays in the renderer. */
@@ -3368,7 +3473,7 @@ function setMiniBounds(m: MiniEntry, r: Rect, animate = true): void {
 
 // moved 连发 = 用户在拖窗;只在**停稳 200ms 后**才判贴边(拖拽过程中绝不折叠 → 能自由拖出)。
 function onMiniMoved(m: MiniEntry): void {
-  if (m.win.isDestroyed() || m.suppressMoved || m.resizeFrom) return // 程序化移动 / 拖缩放边不算用户拖窗
+  if (m.win.isDestroyed() || m.suppressMoved || m.resizeFrom || m.freeResize?.bounds()) return // 程序化移动 / 拖缩放边不算用户拖窗
   m.resizeBacking?.clear()
   clearIdleMiniResizeMask(m)
   if (m.dock) { m.dockMotion?.reset(); m.dock = null; stopMiniPoll(m) }
@@ -3637,7 +3742,9 @@ async function downloadMarketPackage(id: string, report: (phase: 'resolve' | 'do
   const github = info.source === 'github'
   const npm = info.source === 'npm'
   const candidates = npm ? npmDownloadCandidates(info, stored.mirror) : github ? downloadCandidates(info.downloadUrl, stored.mirror, process.env.TANGU_GITHUB_PROXY || '') : [info.downloadUrl]
-  const archive = await downloadZip(candidates, (u, init) => github || u.startsWith(NPM_OFFICIAL) ? net.fetch(u, init) : fetch(u, init), (p) => report('download', p), npm ? GZIP_MAGIC : ZIP_MAGIC)
+  // 锁版 GitHub 条目:服务端下发过审那份包的哈希(直连和大陆镜像都带)。逐个候选核对,作者过审后在同一个 tag 下换了资产 → 拒装。
+  const reviewedIntegrity = packageIntegrityOf(info)
+  const archive = await downloadZip(candidates, (u, init) => github || u.startsWith(NPM_OFFICIAL) ? net.fetch(u, init) : fetch(u, init), (p) => report('download', p), npm ? GZIP_MAGIC : ZIP_MAGIC, reviewedIntegrity)
   const buf = npm ? await npmTarballToZip(archive, info, info.type) : archive
   assertMarketplaceRequirements(info, app.getVersion(), marketPlatform())
   const effType = await detectMarketType(buf, info.type)
@@ -3690,7 +3797,7 @@ app.whenReady().then(async () => {
   loadMiniLayouts() // Mini 按实体键记的位置和大小:放在最前、同步读,任何窗口 / 快捷键能开 Mini 之前就读完
   miniSessionFile = miniSessionState(join(app.getPath('userData'), 'mini-session.json'))
   savedMiniSession = miniSessionFile.read()
-  await registerStartupAppearance(isTrustedSender)
+  const setWindowIcon = await registerStartupAppearance(isTrustedSender)
   const desktopPermissions = registerDesktopPermissions({
     isTrustedSender, computerUseAvailable: PRODUCT.agentBackend, returnToApp: showMainWindow,
     // 电脑历史开着时,运行中的 helper 协议太老也判「需要更新」→ 权限卡的「更新并重启助手」把老进程换掉。
@@ -4128,6 +4235,7 @@ app.whenReady().then(async () => {
           dataDir: tanguDataDir, stopSync: () => stopAmadeusSync?.(), restartSync: () => restartAmadeusSync?.(),
           readV2: (account) => readSyncOwnershipV2(account),
           writeV2: (account, next) => writeSyncOwnershipV2(account, next),
+          bumpHumanGeneration: (account) => bumpSyncOwnershipHumanGeneration(account), // 卡三:ownership.handoverHuman
           patchMirrorRetired: (account, patch, canCommit) => patchSyncOwnershipMirrorRetired(account, patch, canCommit, cloudVaultDir, contentSyncOwnedStrict),
           entryRoots: async (account) => (await readAmadeusConfig(account)).entrySync?.map((v) => v.vaultRoot) ?? [],
           legacyOwned: (account) => contentSyncOwnedStrict(account),
@@ -4922,6 +5030,7 @@ app.whenReady().then(async () => {
     home: homedir(),
     isMainSender: (e) => isTrustedSender(e) && !!mainWindow && !mainWindow.isDestroyed() && e.sender === mainWindow.webContents,
     mainWindow: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null),
+    setTaskbarIcon: LOCAL_UNIT && process.platform === 'win32' ? setWindowIcon : undefined,
     showMainWindow,
     spawnInstance: (o) => spawnForsionInstance(o),
     addToDesktop: (unit, o) => createWindowShortcut(LOCAL_UNIT_SHORTCUT, unit, {
@@ -5293,7 +5402,7 @@ app.whenReady().then(async () => {
   // ── 侧边拼接(App Dock):open 谁都能调(命令面板入口);候选 / 贴靠 / 读划线只认面板窗口自己 ──
   ipcMain.handle('appDock:open', (e) => {
     if (!isTrustedSender(e)) return { ok: false }
-    if (process.platform !== 'darwin') return { ok: false, error: 'unsupported_platform' }
+    if (process.platform !== 'darwin' && process.platform !== 'win32') return { ok: false, error: 'unsupported_platform' }
     openDockWindow()
     return { ok: true }
   })
@@ -5301,13 +5410,18 @@ app.whenReady().then(async () => {
   ipcMain.handle('appDock:candidates', async (e) => {
     if (!dockSender(e)) return { windows: [] }
     try {
-      await ensureHelperRunning()
-      const windows = normalizeDockCandidates(await askHelper(helperSocketPath(), { cmd: 'dockCandidates', excludePids: [process.pid] }, 5_000))
+      const request = { cmd: 'dockCandidates', excludePids: [process.pid] }
+      if (process.platform === 'darwin') await ensureHelperRunning()
+      const raw = process.platform === 'win32' ? await getDockLink().request(request) : await askHelper(helperSocketPath(), request, 5_000)
+      if (!dockSender(e)) return { windows: [] }
+      const windows = normalizeDockCandidates(raw).map((candidate) => process.platform === 'win32'
+        ? { ...candidate, ...screen.screenToDipRect(null, candidate) } : candidate)
       dockOffered = new Set(windows.map((w) => `${w.pid}:${w.windowId}`))
       return { windows }
     } catch (err) {
       const code = (err as { code?: string }).code
-      return { windows: [], error: code === 'unknown_command' ? 'unsupported_helper' : code || 'unavailable' }
+      if (code === 'ENOENT') return { windows: [], error: 'helper_not_installed' }
+      return { windows: [], error: code === 'unknown_command' || code === 'unsupported_command' ? 'unsupported_helper' : code || 'unavailable' }
     }
   })
   ipcMain.handle('appDock:attach', async (e, raw: unknown) => {
@@ -5324,7 +5438,11 @@ app.whenReady().then(async () => {
     if (!dockSender(e) || !dockTarget) return {}
     try {
       // 单独一条连接:读 AX 最慢要 1s,走跟随那条长连接会把这 1s 的位置更新全堵在后面。
-      return normalizeDockSelection(await askHelper(helperSocketPath(), { cmd: 'selection', pid: dockTarget.pid, windowId: dockTarget.windowId }, 3_000))
+      const target = dockTarget
+      const request = { cmd: 'selection', pid: target.pid, windowId: target.windowId }
+      const link = process.platform === 'win32' ? new WindowsCuLink() : null
+      const raw = await (link ? link.request(request) : askHelper(helperSocketPath(), request, 3_000)).finally(() => link?.close())
+      return dockTarget === target && dockSender(e) ? normalizeDockSelection(raw) : {}
     } catch (err) {
       return { error: (err as { code?: string }).code || 'unavailable' }
     }
@@ -5543,11 +5661,9 @@ app.whenReady().then(async () => {
     extendBusy: () => quitGuards.peek(),
     // A running folder Unit shares this installation. The interactive install asks it to quit (with its own quit dialog);
     // unattended, nobody is there to answer that, so refuse instead. Unreadable registry / run state = running.
-    otherInstancesRunning: () => {
-      const read = readLocalUnitRegistry(LOCAL_UNIT_REGISTRY_FILE)
-      if (read.state !== 'ok') return true
-      return read.registry.units.some((u) => u.id !== LOCAL_UNIT?.id && localUnitRunState(localUnitPaths(u.path).appData).state !== 'stopped')
-    },
+    otherInstancesRunning: () => localUnitsRunning(LOCAL_UNIT_REGISTRY_FILE),
+    otherInstancesMayBeRunning: () => localUnitsMayBeRunning(LOCAL_UNIT_REGISTRY_FILE),
+    reserveInstall: process.platform === 'win32' ? () => reserveLocalUnitInstall(LOCAL_UNIT_REGISTRY_FILE) : undefined,
     engine: async () => {
       const eng = managedEngine()
       return eng ? { state: 'ready', activity: await readRestartActivity(eng.url, eng.token) } : { state: 'not_ready' }
@@ -5560,7 +5676,7 @@ app.whenReady().then(async () => {
       return hold.ok ? { ...hold, valid: () => (hold.valid?.() ?? false) && managedEngine()?.url === eng.url } : hold
     },
     needsElevation: () => process.platform === 'win32' && !installDirWritable(),
-    prepare: () => prepareInstall(),
+    prepare: process.platform === 'darwin' ? prepareInstall : undefined,
     // 无人值守:冲刷没超时、新同步也不是「还在同步」才装(同步门禁不弹卡,syncQuitGate.unattended)
     flush: async () => (await contentFlush.quit()) !== 'timeout' && await syncQuitGate.unattended(),
     resetFlush: () => contentFlush.reset(),
@@ -6215,6 +6331,8 @@ app.whenReady().then(async () => {
   ipcMain.handle(DESKTOP_WINDOW_CHANNELS.prepare, (e, raw: unknown) => (isTrustedSender(e) ? desktopWindows().prepare(e.sender, raw) : { ok: false, reason: 'unavailable' }))
   ipcMain.on(DESKTOP_WINDOW_CHANNELS.setBounds, (e, id: unknown, rect: unknown) => { if (isTrustedSender(e)) desktopWindows().setBounds(e.sender, id, rect) })
   ipcMain.on(DESKTOP_WINDOW_CHANNELS.passThrough, (e, id: unknown, ignore: unknown) => { if (isTrustedSender(e)) desktopWindows().passThrough(e.sender, id, ignore) })
+  ipcMain.handle(DESKTOP_WINDOW_CHANNELS.captureCursor, (e, id: unknown, point: unknown) =>
+    isTrustedSender(e) && desktopWindows().captureCursor(e.sender, id, point))
   ipcMain.on(DESKTOP_WINDOW_CHANNELS.released, (e, id: unknown) => { if (isTrustedSender(e)) desktopWindows().released(e.sender, id) })
   ipcMain.on(DESKTOP_WINDOW_CHANNELS.close, (e, id: unknown) => {
     if (isTrustedSender(e) && e.sender === mainWindow?.webContents && typeof id === 'string') desktopWindows().close(id)
@@ -6249,6 +6367,10 @@ app.whenReady().then(async () => {
     const m = isTrustedSender(e) ? miniBySender(e.sender) : undefined
     if (m && typeof id === 'number' && Number.isSafeInteger(id)) m.dockMotion?.finish(id)
   })
+  ipcMain.on('window:miniFreeResizePainted', (e, id: unknown) => {
+    const m = isTrustedSender(e) ? miniBySender(e.sender) : undefined
+    if (m && typeof id === 'number' && Number.isSafeInteger(id)) m.freeResize?.painted(id)
+  })
   // 屏幕坐标不受界面缩放影响;保留读光标的兼容路径。edge 不合法 = 松手。
   ipcMain.on('window:miniResize', (e, edge: unknown, start: unknown, point: unknown) => {
     const m = isTrustedSender(e) ? miniBySender(e.sender) : undefined
@@ -6259,6 +6381,7 @@ app.whenReady().then(async () => {
       const radius = m.resizeFrom?.radius ?? 16
       m.resizeFrom = null
       m.resizeDock = null
+      if (m.freeResize?.release()) return
       if (dock) {
         const display = screen.getAllDisplays().find(d => d.id === dock.displayId)
         // Resizing an expanded docked card pauses docking only for the gesture.
@@ -6284,12 +6407,18 @@ app.whenReady().then(async () => {
       ? { x: Math.round(p.x!), y: Math.round(p.y!) } : screen.getCursorScreenPoint()
     if (start === true || !m.resizeFrom) {
       m.resizeUpdates.flush()
+      m.freeResize?.finish()
       // 刚拖到边上、还没判贴边就开始拉:那次判定作废,免得拉到一半被折叠
       if (m.settleTimer) { clearTimeout(m.settleTimer); m.settleTimer = null }
       m.dragging = false
       m.resizeDock = m.dock ? { ...m.dock } : null
       m.dockMotion?.reset(); m.dock = null; stopMiniPoll(m)
-      m.resizeFrom = { bounds: miniBounds(m), cursor, radius: p && Number.isFinite(p.radius) ? Math.max(0, Math.min(64, p.radius!)) : 16 }
+      const bounds = miniBounds(m)
+      const radius = p && Number.isFinite(p.radius) ? Math.max(0, Math.min(64, p.radius!)) : 16
+      const envelope = m.freeResize && !m.resizeDock
+        ? miniFreeResizeEnvelope(bounds, edge, MINI_MIN, MINI_MAX, screen.getDisplayMatching(bounds).workArea)
+        : undefined
+      m.resizeFrom = { bounds, cursor, radius, edge, envelope }
     }
     const from = m.resizeFrom
     const next = resizeFromEdge(from.bounds, edge, cursor.x - from.cursor.x, cursor.y - from.cursor.y, MINI_MIN, MINI_MAX,
@@ -6573,7 +6702,7 @@ app.whenReady().then(async () => {
   // ⚠️必须**先于** createWindow / restoreDetachedWindows:恢复的终端 tab 一挂载就 pty:spawn,
   // 那时 handler 还没注册的话 IPC 直接「No handler registered」,视图落进已退出态且不会重试。
   registerPtyIpc(isTrustedSender)
-  if (PRODUCT.agentBackend && process.platform === 'darwin' && MACHINE_OWNER) {
+  if (PRODUCT.agentBackend && (process.platform === 'darwin' || process.platform === 'win32') && MACHINE_OWNER) {
     miniAutoPanel = startMiniAutoPanel({
       readForeground: readChatForeground,
       // 用户按住自动 Mini 拖走时焦点落在它自己身上 —— 不算「回到 Forsion」,否则一拖就收起。
@@ -6980,7 +7109,6 @@ function installHostTelemetry(): void {
 let exitChain: Promise<void> | null = null
 app.on('before-quit', (e) => {
   telemetry.flushCounts() // 本小时还没发的计数先交给 Extend(退出被拦下也无妨:之后的照常再攒)
-  void flushSyncRecords() // 刚交上来、还在 300ms 合并窗里的同步记录
   if (exitChain) { e.preventDefault(); return }
   // 第一件事:有插件说还没做完就拦下问(别先做下面那些收尾 —— 取消的话应用还要接着用)。
   // 托盘「退出」在 app.quit() 之前就把 isQuitting 置了 true:拦下时还原,否则取消后关窗就真关了
@@ -7004,6 +7132,17 @@ app.on('before-quit', (e) => {
       syncGateChain = null
       console.warn('[quit-gate] failed, quitting as before:', (err as Error)?.message || err)
       syncGatePassed = true
+      app.quit()
+    })
+    return
+  }
+  const savingSyncRecords = flushPendingSyncRecords()
+  if (savingSyncRecords) {
+    e.preventDefault()
+    // Wait before teardown, then resume the normal native quit. An idle external
+    // engine can otherwise let Electron exit while the recorder is still saving.
+    exitChain = savingSyncRecords.catch(() => {}).then(() => {
+      exitChain = null
       app.quit()
     })
     return
@@ -7045,9 +7184,11 @@ app.on('before-quit', (e) => {
   if (flushing || saving || st === 'ready' || st === 'starting') {
     e.preventDefault()
     exitChain = Promise.all([flushing, saving])
-      .then(() => flushSyncRecords().catch(() => {})) // 冲刷那一轮刚交上来的同步记录也落盘
       .then(() => { const now = backend.getStatus().state; return now === 'ready' || now === 'starting' ? backend.stop('app_quit') : undefined })
-      .finally(() => app.exit(0))
+      .finally(async () => {
+        await flushSyncRecords().catch(() => {}) // 关引擎期间交来的同步记录也落盘
+        app.exit(0)
+      })
     void exitChain
   }
 })

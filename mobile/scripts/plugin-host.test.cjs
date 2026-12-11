@@ -1295,6 +1295,17 @@ const test = async (name, fn) => {
     assert.deepEqual(names(fs), [])
   })
 
+  await test('a Space falls back from a rejected core without changing the installed files', async () => {
+    const fs = memFs()
+    await checkWith(fs, npm('0.1.5', tgzOf(calFiles('0.1.5'))))
+    await core.prepareCoreUpdates(fs, [CAL], '2.13.9', () => {})
+    assert.deepEqual(ver(await core.readActiveCoreUpdates(fs, [CAL], '2.13.9')), [['forsion-calendar', '0.1.5']])
+    await core.rejectCoreRuntime(fs, 'forsion-calendar', '0.1.5')
+    assert.deepEqual(ver(await core.readActiveCoreUpdates(fs, [CAL], '2.13.9')), [])
+    assert.equal(dec(fs.files.get('plugins/forsion-calendar/main.js')), '/* 0.1.5 */')
+    assert.equal(dec(fs.files.get('plugins/.core-boot-forsion-calendar/version')), '0.1.5 1')
+  })
+
   await test('核心插件更新:连续两次用下载版启动没起来 → 删掉下载版、记坏版本、退回随包;这一版不再下载,更高的照常', async () => {
     const fs = memFs()
     await checkWith(fs, npm('0.1.5', tgzOf(calFiles('0.1.5'))))

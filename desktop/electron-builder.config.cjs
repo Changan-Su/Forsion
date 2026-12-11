@@ -35,7 +35,16 @@ if (product.agentBackend && !existsSync(join(__dirname, 'unit-web-dist', 'index.
   throw new Error('缺 unit-web-dist(设备页 web 构建):先跑 node scripts/build-unit-web.mjs')
 }
 
+// This CI path has a complete Developer ID identity, App Store Connect key and
+// the Genesis artifact naming policy. Other local/product builds keep the stock targets.
+const reuseNotaryZip = process.env.FORSION_MAC_UPDATE_ZIP === '1' && macDeveloperId &&
+  product.id === 'forsion' && Boolean(process.env.APPLE_API_KEY && process.env.APPLE_API_KEY_ID && process.env.APPLE_API_ISSUER)
+
 module.exports = {
+  ...(reuseNotaryZip ? {
+    afterSign: './build/notarize-update-zip.cjs',
+    artifactBuildCompleted: './build/finalize-mac-dmg.cjs',
+  } : {}),
   appId: product.appId,
   productName: product.productName,
   beforeBuild: 'build/beforeBuild.cjs',
@@ -74,6 +83,9 @@ module.exports = {
     'out/**/*',
     'node_modules/**/*',
     '!node_modules/.bin',
+    // MSVC incremental-link intermediates change on every Windows build.
+    // node-pty loads the emitted .node/.dll/.exe files.
+    '!node_modules/node-pty/build/**/*.{iobj,ipdb,tlog,obj}',
     '!node_modules/**/*.{d.ts,map,md,markdown}',
     '!node_modules/typescript/**',
     '!node_modules/vite/**',
@@ -162,7 +174,7 @@ module.exports = {
   mac: {
     // dmg = 新用户 / 官网下载;zip = 应用内自动更新(Squirrel.Mac 只吃 zip,electron-builder 有 zip 才写 latest-mac.yml)。
     // 架构跟 CLI(CI 是 --mac --arm64),两个目标同一个架构;zip 里的 .app 与 dmg 里的是同一份已签名、已公证、钉了票据的包。
-    target: ['dmg', 'zip'],
+    target: reuseNotaryZip ? ['dmg'] : ['dmg', 'zip'],
     icon: 'build/icon.icns',
     // Developer ID signing + notarization only when macDeveloperId (certificate: CSC_KEYCHAIN prepared by CI from the
     // MAC_CSC_LINK secret, or CSC_LINK / CSC_NAME locally; notarization: APPLE_API_KEY / _KEY_ID / _ISSUER or APPLE_KEYCHAIN_PROFILE).
@@ -171,7 +183,8 @@ module.exports = {
     hardenedRuntime: true,
     entitlements: 'build/entitlements.mac.plist',
     entitlementsInherit: 'build/entitlements.mac.plist',
-    notarize: macDeveloperId,
+    ...(macDeveloperId ? { sign: './build/sign-mac.cjs' } : {}),
+    notarize: macDeveloperId && !reuseNotaryZip,
     // 三条 TCC 用途说明。缺了对应那条 = 首次请求权限时**直接崩**(不是弹窗被拒,是进程挂掉)。
     // NSCamera 不写的话 Electron 基础 plist 里那句英文默认文案会顶上来,英文出现在中文界面里。
     extendInfo: {
@@ -183,7 +196,7 @@ module.exports = {
   },
   // 安装窗口的背景图与图标位置(含「窗口大小跟着背景图走」那条坑)见 build/dmg-layout.cjs。
   // 背景图和说明文件里写的是「Forsion」:单品变体(目前都不出 mac 安装包)用 dmg-builder 的缺省窗口,要发时各配一套。
-  ...(product.id === 'forsion' ? { dmg: require('./build/dmg-layout.cjs') } : {}),
+  ...(product.id === 'forsion' ? { dmg: { ...require('./build/dmg-layout.cjs'), ...(reuseNotaryZip ? {format: 'ULFO', writeUpdateInfo: false} : {}) } } : {}),
   win: { target: 'nsis', icon: 'build/icon.ico' },
   // 卸载时询问是否清除用户数据(~/.forsion、~/Forsion、%APPDATA%\Forsion);见 build/installer.nsh。
   nsis: {

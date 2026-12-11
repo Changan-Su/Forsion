@@ -16,8 +16,9 @@
  */
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { accountHome, engineRoot, isMultiAccount, requireAccountId } from './accountScope.js';
+import { phoneMode } from './phoneMode.js';
 
 export function tanguHome(): string {
   // 多账号模式:每个账号一个 home(<engineRoot>/accounts/<id>);不在账号上下文里就抛,绝不落进共用目录(core/accountScope.ts)。
@@ -144,6 +145,11 @@ export function ensureHumanFolder(): void {
   mkdirSync(humanDir(), { recursive: true });
   if (lstatSync(humanDir()).isSymbolicLink()) return; // 和 store 一样不认软链:别把画像复制到链过去的别处
   if (existsSync(join(humanDir(), 'MEMORY.md')) || !existsSync(userMdFile())) return;
+  if (phoneMode()) {
+    // A synced note must stay missing until recovery. USER.md may be a stale mirror.
+    try { if (readdirSync(humanDir()).some((name) => /^\.cloudsync-[a-f0-9]{64}\.json$/.test(name))) return; }
+    catch { return; }
+  }
   try { copyFileSync(userMdFile(), join(humanDir(), 'MEMORY.md'), constants.COPYFILE_EXCL); }
   catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; }
 }

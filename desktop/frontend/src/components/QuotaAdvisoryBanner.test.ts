@@ -2,10 +2,10 @@
 import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { LocaleProvider } from '../i18n'
+import { LocaleProvider, setLocaleGlobal } from '../i18n'
 import { QuotaAdvisoryBanner } from './QuotaAdvisoryBanner'
 import { pointsWritePhase, recoverPointsState, resetAccountQuotaScope, resetPointsAutoDeductBridge, setPointsAutoDeduct } from '../tangu/pointsAutoDeduct'
-import { pointsReadToken, reconcilePointsRead } from '../services/accountQuota'
+import { confirmPointsWrite, pointsReadToken, publishAccountQuota, reconcilePointsRead, subscribeAccountQuota } from '../services/accountQuota'
 
 let host: HTMLDivElement
 let root: Root
@@ -15,6 +15,9 @@ const tick = () => act(async () => { await new Promise((resolve) => setTimeout(r
 beforeEach(() => {
   ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
   onToast.mockReset()
+  localStorage.removeItem('tangu:points-continuation-notice:test-account')
+  setLocaleGlobal('zh')
+  resetAccountQuotaScope()
   resetPointsAutoDeductBridge()
   window.tangu = {
     accountQuota: vi.fn().mockResolvedValue({
@@ -42,9 +45,9 @@ afterEach(async () => {
   delete window.tangu
 })
 
-async function mount(loggedIn = true): Promise<void> {
+async function mount(loggedIn = true, messageAnchor = 'reply-1', account = 'test-account', atTail = true, tailHost?: HTMLDivElement): Promise<void> {
   await act(async () => root.render(React.createElement(LocaleProvider, {
-    children: React.createElement(QuotaAdvisoryBanner, { loggedIn, onToast }),
+    children: React.createElement(QuotaAdvisoryBanner, { loggedIn, account, messageAnchor, atTail, tailHost, onToast }),
   })))
   await tick()
 }
@@ -138,6 +141,24 @@ describe('background quota (Muse / automations)', () => {
     expect(host.textContent).toContain('今日后台额度已用尽，正在用 AI 额度继续')
   })
 
+  it('a delayed background conversion preserves a later confirmed points setting', async () => {
+    window.tangu!.accountQuota = vi.fn().mockResolvedValue(bgQuota()) as any
+    ;(window.tangu as any).backendStatus = vi.fn()
+    const response = { status: 200, json: { success: true, quota: { ...bgQuota().json, pointsAutoDeduct: true } } }
+    let complete!: (value: typeof response) => void
+    ;(window.tangu as any).accountBgConvert = vi.fn(() => new Promise<typeof response>((resolve) => { complete = resolve }))
+    const onQuota = vi.fn()
+    const off = subscribeAccountQuota(onQuota)
+    try {
+      await mount()
+      await act(async () => button('从 AI 额度转入 10%').click())
+      await act(async () => button('再次点击确认').click())
+      confirmPointsWrite(false)
+      await act(async () => complete(response))
+      expect(onQuota).toHaveBeenLastCalledWith(expect.objectContaining({ pointsAutoDeduct: false }))
+    } finally { off() }
+  })
+
   it('never shows the background bucket where Muse cannot run (no local engine)', async () => {
     window.tangu!.accountQuota = vi.fn().mockResolvedValue(bgQuota()) as any
     await mount()
@@ -153,6 +174,22 @@ describe('额度用完:用重置卡 / 用积分继续两条路', () => {
   const has = (text: string) => [...host.querySelectorAll('button')].some((el) => el.textContent?.includes(text))
   const banner = () => host.querySelector<HTMLElement>('.t2-quota-advisory')
 
+  it('shows recorded overdraft and reopens the reminder at the server limit', async () => {
+    const current = exhausted({ weeklyLimit: 2000, weeklyUsed: 2240, runOverdraftPercent: 20 })
+    window.tangu!.accountQuota = vi.fn().mockResolvedValue(current) as any
+    await mount()
+    expect(host.textContent).toContain('已预支 240 / 400 点（上限 20%）')
+    await act(async () => publishAccountQuota({ ...current.json, weeklyUsed: 2399, dailyUsed: 105, dailyRemaining: 0 }))
+    expect(host.textContent).toContain('已预支 399 / 400 点')
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="关闭额度提示"]')?.click())
+    expect(banner()).toBeNull()
+    await act(async () => publishAccountQuota({ ...current.json, weeklyUsed: 2400, dailyUsed: 100, dailyRemaining: 0 }))
+    expect(host.textContent).toContain('本周 AI 额度已用尽，预支已达上限')
+    await act(async () => publishAccountQuota({ ...current.json, weeklyUsed: 2400, pointsAutoDeduct: true }))
+    expect(host.textContent).toContain('已开启「用积分继续」')
+    expect(host.textContent).not.toContain('已预支 400 / 400 点')
+  })
+
   it('开关没开、有卡有积分:两条路都给;用积分要再点一次确认,成功后变成普通提示带余额', async () => {
     window.tangu!.accountQuota = vi.fn().mockResolvedValue(exhausted()) as any
     const cloudInvoke = vi.fn().mockResolvedValue({ status: 200, json: { success: true, pointsAutoDeduct: true, quota: exhausted({ pointsAutoDeduct: true, resetCards: undefined, pointsBalance: undefined }).json } })
@@ -166,11 +203,94 @@ describe('额度用完:用重置卡 / 用积分继续两条路', () => {
     await act(async () => button('确认用积分继续').click())
     await tick()
     expect(cloudInvoke).toHaveBeenCalledWith('account:pointsAutoDeduct', true, 'chat-banner')
-    expect(host.textContent).toContain('本周 AI 额度已用完，正在用积分继续')
+    expect(host.textContent).toContain('本周 AI 额度已用完，已开启「用积分继续」')
     expect(host.textContent).toContain('积分余额 500') // 回包不含余额,沿用读到的那份
     expect(banner()?.dataset.level).toBe('info')
     expect(has('用积分继续')).toBe(false)
-    expect(has('使用额度重置卡（2）')).toBe(true) // 卡张数也没被回包冲掉
+    expect(has('使用额度重置卡（2）')).toBe(false) // 积分续用的确认是独立的简短通知
+  })
+
+  it('积分续用每段只提醒一次，扣费、切消息和重挂后不重复，积分用尽后可再次提醒', async () => {
+    const current = exhausted({ pointsAutoDeduct: true, pointsBalance: 300 })
+    window.tangu!.accountQuota = vi.fn().mockResolvedValue(current) as any
+    await mount(true, 'reply-1', 'test-account', false)
+    expect(banner()).toBeNull()
+    await mount()
+    expect(host.textContent).toContain('积分余额 300')
+
+    await act(async () => publishAccountQuota({ ...current.json, pointsBalance: 290 }))
+    expect(host.textContent).toContain('积分余额 300')
+    await mount(true, 'reply-2')
+    expect(banner()).toBeNull()
+    await act(async () => root.unmount())
+    root = createRoot(host)
+    await mount(true, 'other-chat-reply')
+    expect(banner()).toBeNull()
+
+    await act(async () => publishAccountQuota({ ...current.json, pointsBalance: 0 }))
+    expect(host.textContent).toContain('积分也用完了')
+    await act(async () => publishAccountQuota(current.json))
+    expect(host.textContent).toContain('已开启「用积分继续」')
+  })
+
+  it('旧的焦点读取不会在新额度用尽之后重新开启同一段积分提示', async () => {
+    let finish!: (response: unknown) => void
+    const old = new Promise((resolve) => { finish = resolve })
+    const current = exhausted({ pointsAutoDeduct: true })
+    window.tangu!.accountQuota = vi.fn().mockReturnValue(old) as any
+    await mount()
+    await act(async () => publishAccountQuota(current.json))
+    expect(banner()?.dataset.points).toBe('on')
+    await act(async () => finish(exhausted({ weeklyRemaining: 50 })))
+    await mount(true, 'reply-2')
+    await act(async () => publishAccountQuota(current.json))
+    expect(banner()).toBeNull()
+  })
+
+  it('会话切换时仍结算旧消息下发起的重置卡操作', async () => {
+    let finish!: (response: unknown) => void
+    window.tangu!.accountUseResetCard = vi.fn(() => new Promise((resolve) => { finish = resolve })) as any
+    const previous = document.createElement('div')
+    const current = document.createElement('div')
+    await mount()
+    host.append(previous, current)
+    await mount(true, 'reply-1', 'test-account', true, previous)
+    await act(async () => button('使用额度重置卡（2）').click())
+    await act(async () => button('再次点击确认').click())
+    await mount(true, 'reply-2', 'test-account', true, current)
+    await act(async () => finish({ status: 200, json: { success: true, quota: exhausted({ weeklyRemaining: 100 }).json, resetCards: 1 } }))
+    expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('重置卡剩余 1 张')
+  })
+
+  it('跨到新的周额度周期时可以再次提示，且换号预备期间的额度不会被发布', async () => {
+    const current = exhausted({ pointsAutoDeduct: true, weeklyResetAt: '2026-12-11' })
+    window.tangu!.accountQuota = vi.fn().mockResolvedValue(current) as any
+    await mount()
+    expect(banner()?.dataset.points).toBe('on')
+    await mount(true, 'reply-2')
+    window.tangu!.accountQuota = vi.fn().mockResolvedValue(null) as any
+    await act(async () => resetAccountQuotaScope(true))
+    await act(async () => publishAccountQuota(exhausted({ pointsAutoDeduct: true, weeklyResetAt: '2026-12-18' }).json))
+    expect(banner()).toBeNull()
+    await act(async () => resetAccountQuotaScope())
+    await act(async () => publishAccountQuota(current.json))
+    expect(banner()).toBeNull()
+    await act(async () => publishAccountQuota(exhausted({ pointsAutoDeduct: true, weeklyResetAt: '2026-12-18' }).json))
+    expect(banner()?.dataset.points).toBe('on')
+  })
+
+  it('开着积分仍遇到额度拦截时保留用卡入口，恢复后再提示积分续用', async () => {
+    window.tangu!.accountQuota = vi.fn().mockResolvedValue(exhausted({ pointsAutoDeduct: true })) as any
+    await act(async () => root.render(React.createElement(LocaleProvider, {
+      children: React.createElement(QuotaAdvisoryBanner, {
+        loggedIn: true, account: 'test-account', messageAnchor: 'blocked-reply', blocked: true, onToast,
+      }),
+    })))
+    await tick()
+    expect(has('使用额度重置卡（2）')).toBe(true)
+    expect(host.textContent).not.toContain('已开启「用积分继续」')
+    await mount()
+    expect(host.textContent).toContain('已开启「用积分继续」')
   })
 
   it('没卡、积分为 0:不挂灰色的重置卡按钮,积分那条换成「充值积分」打开支付中心', async () => {
@@ -236,7 +356,7 @@ describe('额度用完:用重置卡 / 用积分继续两条路', () => {
     await tick()
     expect(onToast).not.toHaveBeenCalled()
     expect(window.tangu!.accountQuota).toHaveBeenCalled()
-    expect(host.textContent).toContain('正在用积分继续')
+    expect(host.textContent).toContain('已开启「用积分继续」')
   })
 
   const deferred = <T,>() => { let resolve!: (v: T) => void; const promise = new Promise<T>((r) => { resolve = r }); return { promise, resolve } }
@@ -252,13 +372,13 @@ describe('额度用完:用重置卡 / 用积分继续两条路', () => {
     await mount()
     await confirmPoints()
     expect(host.textContent).toContain('本周 AI 额度已用尽')
-    expect(host.textContent).not.toContain('正在用积分继续')
+    expect(host.textContent).not.toContain('已开启「用积分继续」')
     const busy = [...host.querySelectorAll<HTMLButtonElement>('button.points')][0]
     expect(busy.disabled).toBe(true)
     expect(busy.querySelector('svg')?.classList.contains('spin')).toBe(true)
     await act(async () => { d.resolve({ status: 200, json: { success: true, pointsAutoDeduct: false, quota: exhausted({ pointsAutoDeduct: false }).json } }) })
     await tick()
-    expect(host.textContent).not.toContain('正在用积分继续')
+    expect(host.textContent).not.toContain('已开启「用积分继续」')
     expect(banner()?.dataset.points).toBe('off')
   })
 
@@ -276,7 +396,7 @@ describe('额度用完:用重置卡 / 用积分继续两条路', () => {
     expect(onToast).not.toHaveBeenCalled()
     await act(async () => button('重试').click())
     await tick()
-    expect(host.textContent).toContain('正在用积分继续')
+    expect(host.textContent).toContain('已开启「用积分继续」')
   })
 
   it('503 没带 points_fallback_unavailable 也算确定不了:重读', async () => {
@@ -286,7 +406,7 @@ describe('额度用完:用重置卡 / 用积分继续两条路', () => {
     await mount()
     await confirmPoints()
     await tick()
-    expect(host.textContent).toContain('正在用积分继续')
+    expect(host.textContent).toContain('已开启「用积分继续」')
     expect(onToast).not.toHaveBeenCalled()
   })
 
@@ -299,10 +419,10 @@ describe('额度用完:用重置卡 / 用积分继续两条路', () => {
     await act(async () => { window.dispatchEvent(new Event('focus')) }) // 一次读取在途(读到的是开关之前的状态)
     await confirmPoints()
     await tick()
-    expect(host.textContent).toContain('正在用积分继续')
+    expect(host.textContent).toContain('已开启「用积分继续」')
     await act(async () => { stale.resolve(exhausted({ pointsAutoDeduct: false })) })
     await tick()
-    expect(host.textContent).toContain('正在用积分继续')
+    expect(host.textContent).toContain('已开启「用积分继续」')
   })
 })
 
@@ -338,7 +458,7 @@ describe('评审第三轮:开关绝不显示「关」而服务端其实开着', 
     expect(window.tangu!.accountUseResetCard).not.toHaveBeenCalled()
     await act(async () => { write.resolve({ status: 200, json: { success: true, pointsAutoDeduct: true, quota: view({ pointsAutoDeduct: true }) } }) })
     await tick()
-    expect(host.textContent).toContain('正在用积分继续')
+    expect(host.textContent).toContain('已开启「用积分继续」')
   })
 
   it('3 分栏两条提醒条共享在途 / 不确定:一条在途另一条也禁用;不确定时两条都显示「状态未知」', async () => {
@@ -376,7 +496,7 @@ describe('评审第三轮:开关绝不显示「关」而服务端其实开着', 
     write.resolve({ status: 200, json: { success: true, pointsAutoDeduct: true, quota: view({ pointsAutoDeduct: true }) } })
     expect(await pending).toMatchObject({ ok: false, reason: 'stale' })
     expect(reconcilePointsRead(view({ pointsAutoDeduct: false }), bRead)?.pointsAutoDeduct).toBe(false)
-    expect(has('正在用积分继续')).toBe(false)
+    expect(has('已开启「用积分继续」')).toBe(false)
   })
 })
 
