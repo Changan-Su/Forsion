@@ -32,6 +32,10 @@ public static class ForsionDictation {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
+  [DllImport("user32.dll")] private static extern bool OpenClipboard(IntPtr owner);
+  [DllImport("user32.dll")] private static extern bool CloseClipboard();
+  [DllImport("user32.dll", SetLastError = true)] private static extern int CountClipboardFormats();
+  [DllImport("kernel32.dll")] private static extern void SetLastError(uint code);
   [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
   [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
@@ -45,6 +49,14 @@ public static class ForsionDictation {
   [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO p);
   public static uint IdleMs() { var i = new LASTINPUTINFO(); i.cbSize = (uint)Marshal.SizeOf(i); GetLastInputInfo(ref i); return unchecked((uint)Environment.TickCount - i.dwTime); }
   public static bool ModifiersDown() { foreach (int k in new int[] { 0x10, 0x11, 0x12, 0x5B, 0x5C }) { if ((GetAsyncKeyState(k) & 0x8000) != 0) return true; } return false; }
+  public static bool? IsClipboardEmpty(uint expected) {
+    if (!OpenClipboard(IntPtr.Zero)) return null;
+    try {
+      if (GetClipboardSequenceNumber() != expected) return false;
+      SetLastError(0);
+      return CountClipboardFormats() == 0 && Marshal.GetLastWin32Error() == 0;
+    } finally { CloseClipboard(); }
+  }
   private static int Integrity(IntPtr process) {
     const uint tokenQuery = 0x0008;
     const int tokenIntegrityLevel = 25;
@@ -142,6 +154,17 @@ function Invoke-Insert($req) {
   $snap = New-Object System.Windows.Forms.DataObject
   $formats = @()
   if ($null -ne $old) { $formats = @($old.GetFormats($false)) }
+  if ($formats.Count -eq 0) {
+    # An empty OLE snapshot isn't proof. Verify under the native clipboard
+    # lock, retrying only if Windows won't open it and the sequence is current.
+    $empty = $null
+    for ($i = 0; $i -lt 10 -and $null -eq $empty; $i++) {
+      if ((Test-Late $req) -or (Seq) -ne $before) { break }
+      $empty = [ForsionDictation]::IsClipboardEmpty($before)
+      if ($null -eq $empty) { Start-Sleep -Milliseconds 30 }
+    }
+    if ($empty -ne $true) { return @{ outcome = 'paste-failed'; detail = 'clipboard empty state unverified' } }
+  }
   foreach ($fmt in $formats) {
     $d = $null
     try { $d = $old.GetData($fmt, $false) } catch {}
