@@ -36,6 +36,17 @@ async function reveal(win, target) {
   await win.waitForTimeout(250)
   assert.ok(await heading.evaluate(el => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom < innerHeight }), 'screenshot shows the intended document heading')
 }
+/** Wait until a card's images have all loaded. The options go in the third slot: page.waitForFunction(fn, arg, options);
+ * in the second they are the predicate's argument and the default 30s applies. On timeout, say which image is missing. */
+async function imagesLoaded(win, id, count, timeout = 20000) {
+  await win.waitForFunction(([id, count]) => {
+    const imgs = [...document.querySelectorAll(`[data-document-id="${id}"] img`)]
+    return imgs.length === count && imgs.every(i => i.complete && i.naturalWidth > 0)
+  }, [id, count], { timeout }).catch(async error => {
+    const state = await win.evaluate(id => [...document.querySelectorAll(`[data-document-id="${id}"] img`)].map(i => ({ src: (i.getAttribute('src') || '').split('/').pop(), complete: i.complete, naturalWidth: i.naturalWidth, top: Math.round(i.getBoundingClientRect().top) })), id).catch(() => null)
+    throw new Error(`${id}: ${count} images did not load in ${timeout}ms (viewport height ${await win.evaluate(() => innerHeight).catch(() => '?')}): ${JSON.stringify(state)}\n${error.message}`)
+  })
+}
 async function checkFailedRetry(win, stub, check) {
   const originalMessages = stub.state.messages
   const failed = { version: 1, id: 'retry-failed', title: 'Retry drawing', inputs: [], resources: [], blocks: [{ id: 'text', kind: 'text', markdown: 'FAILED-CARD-CONTENT' }] }
@@ -227,9 +238,13 @@ async function main() {
     stub.state.messages = records
     await win.reload(); await openSession(win)
     const media = win.locator('.intelligent-ui[data-document-id="images"]')
-    await media.scrollIntoViewIfNeeded()
-    await win.waitForFunction(() => [...document.querySelectorAll('[data-document-id="images"] img')].length === 3 && [...document.querySelectorAll('[data-document-id="images"] img')].every(i => i.complete && i.naturalWidth > 0), { timeout: 20000 })
+    // Reach the card the way a reader does: reveal() starts with a real upward wheel, which releases bottom-following.
+    // A bare scrollIntoView does not, so the chat follows the content as it grows and pulls the card back out of view,
+    // and the third (lazy) image never starts loading.
+    await reveal(win, media)
+    await imagesLoaded(win, 'images', 3)
     check('three real remote images load in native renderer', await media.locator('img').count() === 3)
+    check('the card stays where the reader scrolled while its images load', await media.locator('.iui-title').evaluate(el => { const r = el.getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight }))
     await media.locator('.iui-image-toggle').first().click()
     check('image expands at original ratio', await media.locator('.iui-picture[data-expanded]').count() === 1)
     await media.locator('.iui-image-toggle').first().click()
@@ -245,7 +260,7 @@ async function main() {
     // Picture options: one row of selectable cards. Looking closer must never change the choice.
     const pick = win.locator('.intelligent-ui[data-document-id="cover-pick"]'), cards = pick.locator('.iui-pick-card')
     await reveal(win, pick)
-    await win.waitForFunction(() => [...document.querySelectorAll('[data-document-id="cover-pick"] img')].length === 3 && [...document.querySelectorAll('[data-document-id="cover-pick"] img')].every(i => i.complete && i.naturalWidth > 0), { timeout: 20000 })
+    await imagesLoaded(win, 'cover-pick', 3)
     const tops = await cards.evaluateAll(es => es.map(e => Math.round(e.getBoundingClientRect().top)))
     check('picture options sit in one row', tops.length === 3 && new Set(tops).size === 1 && await pick.locator('.iui-gallery, .iui-comparison').count() === 0)
     await cards.nth(1).click()

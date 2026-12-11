@@ -113,10 +113,8 @@ export function createMarketPluginUpdater(o: {
     if (type === 'plugin' && m.apiVersion !== 1) throw new Error('install: incompatible plugin API')
     return m as Manifest
   }
-  // An add-on package (manifest `extends`, add-on API) is compatible only while "Plugin add-ons" is on for this launch
-  // (read once in init, like the holds); off or not read yet = the same check as before add-ons existed.
   const assertCompatible = (type: MarketPluginType, m: Manifest) => {
-    if (type === 'amadeus-plugin' && gatePluginManifest(m, o.appVersion, addonsRead && addonsOn ? { addons: true } : undefined)) throw new Error('install: incompatible plugin')
+    if (type === 'amadeus-plugin' && gatePluginManifest(m, o.appVersion)) throw new Error('install: incompatible plugin')
     assertMarketplaceRequirements(m, o.appVersion, platform)
   }
   const validate = (x: Entry, old: Manifest, next: Manifest, downgrade = false) => {
@@ -136,8 +134,6 @@ export function createMarketPluginUpdater(o: {
   const active = (id: string) => { const x = items.find((it) => it.id === id); return !!x && effective(x) }
   /** The staged version stays staged at this launch: the switch is on, the hold names exactly this version, not waived. */
   let addonsOn = true
-  /** init has read the switch (before that, add-on packages are checked as with the switch off). */
-  let addonsRead = false
   const addonHeld = (x: Entry) => marketItemAddonHeld(x, addonsOn)
   /** Fields that only mean something for the version that is staged now. */
   const NO_HOLD = { addonHold: undefined, addonHoldWaived: undefined } as const
@@ -286,7 +282,6 @@ export function createMarketPluginUpdater(o: {
     await recoverSwaps()
     // Read once per launch, like the renderer's copy of the switch. Can't tell → off: holds don't block (the default never blocks updates).
     try { addonsOn = o.addonsOn ? (await o.addonsOn()) === true : true } catch { addonsOn = false }
-    addonsRead = true
     // Activation happens before engine/renderer discovery. Keep a recoverable old directory until commit.
     for (const x of items) {
       const target = dest(x), backup = join(root, x.type, `.${x.slug}.previous`)
