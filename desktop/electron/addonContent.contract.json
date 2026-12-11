@@ -1,0 +1,32 @@
+{
+  "contract": "forsion-addon-content",
+  "version": 1,
+  "manifestField": "content",
+  "root": {
+    "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$",
+    "maxLength": 120
+  },
+  "codeFields": ["main", "overlay", "samples"],
+  "codeFileNames": ["tangu-plugin.json"],
+  "codeDirNames": ["tangu-plugins"],
+  "engineHalfDirs": ["tangu-plugins", "skills", "agents"],
+  "allowedExtensions": {
+    "text": ["md", "markdown", "txt", "json", "csv", "tsv", "yaml", "yml", "ics"],
+    "image": ["png", "jpg", "jpeg", "gif", "webp"],
+    "audio": ["mp3", "m4a", "ogg", "oga", "wav", "flac"]
+  },
+  "allowedBareNames": ["license", "copying", "notice"],
+  "junk": {
+    "names": [".ds_store", "thumbs.db", "desktop.ini"],
+    "prefix": "._"
+  },
+  "forbiddenSegmentChars": "<>:\"|?*",
+  "limits": {
+    "files": 500,
+    "fileBytes": 10485760,
+    "totalBytes": 52428800,
+    "pathLength": 200,
+    "depth": 8,
+    "listedProblems": 20
+  }
+}

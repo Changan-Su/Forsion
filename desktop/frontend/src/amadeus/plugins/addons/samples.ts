@@ -299,6 +299,18 @@ export function waiveAddonSamples(a: AmadeusPlugin, base: AddonSampleBase, now =
   return setRaw(k, JSON.stringify(next))
 }
 
+/** 「让 Tangu 适配」换上之后(第 2 期第 6 步,rebase.ts;只主窗):同版本换了代码,这一对的旧结论不再作数 ——
+ *  记下宿主在样例沙箱里拿换上的那份跑出来的结果(核对时跑的就是这一套:同一个样例运行器、同一份样例文件)。 */
+export function recordAddonSampleResultForRebase(a: Pick<AmadeusPlugin, 'id' | 'version'>, base: AddonSampleBase, run: AddonSampleRun): void {
+  if (!base.version) return
+  record(a.id, base.id, pairKey(a.version, base.version), run)
+}
+
+/** 换回去时(rebase.ts 把本机记录原样写回之后):这个窗口内存里另记的结果也不能再用。 */
+export function forgetAddonSampleMemory(addonId: string): void {
+  memResults.delete(addonId)
+}
+
 /** 只给测试用。 */
 export function resetAddonSamplesForTest(): void {
   memResults.clear()

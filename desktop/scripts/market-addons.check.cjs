@@ -11,6 +11,7 @@
  *
  * Default (switch on): walks the tab — rows and marks, kind chips, sort, paging, empty, closed, a failed load and its
  * retry, opening an add-on's own page, a narrow window — with screenshots.
+ * --reinstall: B1 — a locally adapted Store add-on reinstalled at the same version (kept, clean, "Undo reinstall"); see its section.
  * --off: the switch must be off; asserts the detail page has no "Add-ons" tab and writes the page's normalised DOM and
  * the cloud requests it made to <out>, so two builds (--app=…) can be diffed.
  * Run it under the GUI lock: node <repo root>/.claude/hooks/devlock.cjs run --vehicle=e2e --what=market-addons --eta=5 -- node scripts/market-addons.check.cjs
@@ -428,8 +429,8 @@ async function runC2() {
 const C6_MODE = flag('collections') ? 'flow' : flag('collections-shots') ? 'shots' : ''
 const C6 = C6_MODE && fs.existsSync(path.join(FIX, 'ids-c6.json')) ? read('ids-c6.json') : {}
 const S6 = LANG === 'en'
-  ? { plugins: 'Plugins', count: '8 add-ons', cmd: 'Changes how 1 command looks', code: 'Has code', files: '2 files · ', down: 'Taken down', go: 'Subscribe to 3', noNew: 'Nothing new', oneNew: '1 new', pending: 'until it is approved only you can see it', textPending: 'Your new name or description is in review', reported: 'Report sent', unreadable: 'could not read "Ledger aux" from the Store; try again later', noFit: 'cannot be installed', content: 'Skipped: a content add-on', mine: 'Skipped: you made it', version: 'Skipped: needs a newer Forsion' }
-  : { plugins: '插件', count: '8 个拓展', cmd: '改了 1 条命令的样子', code: '带代码', files: '2 个文件 · ', down: '已下架', go: '订阅 3 个', noNew: '没有新增', oneNew: '新增了 1 个', pending: '过审前只有你看得到', textPending: '改过的名称或说明在审核中', reported: '举报已提交', unreadable: '读不到「Ledger aux」的信息，稍后再试', noFit: '装不了', content: '跳过：内容拓展', mine: '跳过：你自己做的', version: '跳过：要更新的 Forsion' }
+  ? { plugins: 'Plugins', count: '8 add-ons', cmd: 'Changes how 1 command looks', code: 'Has code', files: '2 files · ', down: 'Taken down', go: 'Subscribe to 4', noNew: 'Nothing new', oneNew: '1 new', pending: 'until it is approved only you can see it', textPending: 'Your new name or description is in review', reported: 'Report sent', unreadable: 'could not read "Ledger aux" from the Store; try again later', noFit: 'cannot be installed', placeFiles: 'Subscribe and place 2 files', mine: 'Skipped: you made it', version: 'Skipped: needs a newer Forsion' }
+  : { plugins: '插件', count: '8 个拓展', cmd: '改了 1 条命令的样子', code: '带代码', files: '2 个文件 · ', down: '已下架', go: '订阅 4 个', noNew: '没有新增', oneNew: '新增了 1 个', pending: '过审前只有你看得到', textPending: '改过的名称或说明在审核中', reported: '举报已提交', unreadable: '读不到「Ledger aux」的信息，稍后再试', noFit: '装不了', placeFiles: '订阅并放 2 个文件', mine: '跳过：你自己做的', version: '跳过：要更新的 Forsion' }
 async function c6Shot(sp, name) {
   await sp.waitForTimeout(350)
   const f = path.join(OUT, `${LANG}-${MODE}${NARROW ? '-narrow' : ''}-c6-${name}.png`)
@@ -519,7 +520,8 @@ async function runC6() {
       check('labels: the command it changes is named', await waitUntil(async () => (await r('labels').locator('details[open] code').textContent())?.trim() === 'ledger-add', 5000))
       check('plus: code + commands ("has code", never "changes nothing")', (await r('plus').locator('[data-addon-touches]').getAttribute('data-addon-touches')) === 'code+commands' && (await r('plus').locator('[data-addon-touch-code]').innerText()).includes(S6.code))
       check('log: code only', (await r('log').locator('[data-addon-touches]').getAttribute('data-addon-touches')) === 'code')
-      check('templates: content facts, no touches, no subscribe button', (await r('templates').locator('[data-addon-content-facts]').innerText()).startsWith(S6.files) && await r('templates').locator('[data-addon-touches]').count() === 0 && await r('templates').locator('[data-addon-subscribe]').count() === 0)
+      // C7 turned this round: a content add-on is subscribed (its files placed into the vault) on the desktop, so its row has the button
+      check('templates: content facts, no touches; a subscribe button (C7: content add-ons are placed on the desktop)', (await r('templates').locator('[data-addon-content-facts]').innerText()).startsWith(S6.files) && await r('templates').locator('[data-addon-touches]').count() === 0 && await r('templates').locator('[data-addon-subscribe]').count() === 1)
       check('row buttons are the quiet kind', (await r('plus').locator('[data-addon-subscribe]').getAttribute('class')).includes('ghost') && !(await r('plus').locator('[data-addon-subscribe]').getAttribute('class')).includes('primary'))
       await c6Shot(sp, '1-rows')
       await sp.locator('[data-addons-kind="content"]').click()
@@ -541,19 +543,20 @@ async function runC6() {
       const action = async (k) => sp.locator(`[data-collection-confirm-entry="${C6[k]}"]`).getAttribute('data-collection-confirm-action')
       const plan = {}
       for (const k of ['labels', 'plus', 'log', 'templates', 'future', 'mine', 'retired']) plan[k] = await action(k)
-      check('the card: Ledger first; labels / plus / log install; content / own / too new / taken down skipped', await sp.locator('[data-collection-confirm-base="install"]').count() === 1
-        && JSON.stringify(plan) === JSON.stringify({ labels: 'install', plus: 'install', log: 'install', templates: 'skip:content', future: 'skip:version', mine: 'skip:mine', retired: 'skip:unavailable' }), JSON.stringify(plan))
-      check('the card says why each is skipped', (await sp.locator(`[data-collection-confirm-entry="${C6.templates}"]`).innerText()).includes(S6.content) && (await sp.locator(`[data-collection-confirm-entry="${C6.mine}"]`).innerText()).includes(S6.mine) && (await sp.locator(`[data-collection-confirm-entry="${C6.future}"]`).innerText()).includes(S6.version))
+      // C7 turned this round: the content entry is placed into the open vault (was "skip:content")
+      check('the card: Ledger first; labels / plus / log install; the content one placed (C7); own / too new / taken down skipped', await sp.locator('[data-collection-confirm-base="install"]').count() === 1
+        && JSON.stringify(plan) === JSON.stringify({ labels: 'install', plus: 'install', log: 'install', templates: 'install', future: 'skip:version', mine: 'skip:mine', retired: 'skip:unavailable' }), JSON.stringify(plan))
+      check('the card says why each is skipped; the content one says its files are placed', (await sp.locator(`[data-collection-confirm-entry="${C6.templates}"]`).innerText()).includes(S6.placeFiles) && (await sp.locator(`[data-collection-confirm-entry="${C6.mine}"]`).innerText()).includes(S6.mine) && (await sp.locator(`[data-collection-confirm-entry="${C6.future}"]`).innerText()).includes(S6.version))
       await c6Shot(sp, '4-confirm')
       await sp.locator('[data-collection-confirm-go]').click()
       check('ran: a result per entry, then "Done"', await waitUntil(async () => await sp.locator('[data-collection-confirm-done]').count() === 1, 120_000))
       const outcome = async (k) => sp.locator(`[data-collection-confirm-entry="${C6[k]}"]`).getAttribute('data-collection-confirm-outcome')
-      check('labels / plus / log subscribed and installed', (await outcome('labels')) === 'installed' && (await outcome('plus')) === 'installed' && (await outcome('log')) === 'installed', `${await outcome('labels')} ${await outcome('plus')} ${await outcome('log')}`)
+      check('labels / plus / log subscribed and installed; templates subscribed and placed (C7)', (await outcome('labels')) === 'installed' && (await outcome('plus')) === 'installed' && (await outcome('log')) === 'installed' && (await outcome('templates')) === 'installed', `${await outcome('labels')} ${await outcome('plus')} ${await outcome('log')} ${await outcome('templates')}`)
       await c6Shot(sp, '5-result')
       const slugs = await installedHere(win)
       check('installed through the Store: Ledger, then the three', ['ledger', 'labels', 'plus', 'log'].every((k) => slugs.includes(`market-${C6[k]}`)) && !['templates', 'future', 'mine', 'retired'].some((k) => slugs.includes(`market-${C6[k]}`)), JSON.stringify(slugs))
       const subs = await linSubs()
-      check('on the account: the three; the skipped ones are not left subscribed', ['labels', 'plus', 'log'].every((k) => subs.includes(C6[k])) && !['templates', 'future', 'mine', 'retired'].some((k) => subs.includes(C6[k])), JSON.stringify(subs.map((x) => Object.entries(C6).find(([, v]) => v === x)?.[0] ?? x)))
+      check('on the account: the three and templates (C7); the skipped ones are not left subscribed', ['labels', 'plus', 'log', 'templates'].every((k) => subs.includes(C6[k])) && !['future', 'mine', 'retired'].some((k) => subs.includes(C6[k])), JSON.stringify(subs.map((x) => Object.entries(C6).find(([, v]) => v === x)?.[0] ?? x)))
       check('the code add-ons run in the main window', await waitUntil(async () => { const st = await win.evaluate(() => ({ ...(globalThis.__c6 || {}) })); return (st.plusUp || 0) >= 1 && (st.logUp || 0) >= 1 }, 30_000), JSON.stringify(await win.evaluate(() => globalThis.__c6 || null)))
       const facts = await win.evaluate(async (ids) => (await window.amadeus.listPlugins()).filter((p) => ids.includes(p.dir || p.id)).map((p) => ({ dir: p.dir, packageId: p.packageId, extends: p.extends ?? null, overlay: !!p.overlay, blocked: p.blocked ?? null, blockedReason: p.blockedReason ?? null })), ['labels', 'plus', 'log'].map((k) => `market-${C6[k]}`))
       fs.writeFileSync(path.join(OUT, 'c6-install-facts.json'), JSON.stringify(facts, null, 2))
@@ -878,6 +881,515 @@ const runC1 = async () => {
   process.exit(failed ? 1 : 0)
 }
 
-if (C6_MODE) void runC6()
+// ───────────────────────── C7: content add-ons (--content[=probe|flow|novault|shots]) ─────────────────────────
+// Needs ids-c7.json (seed-c7.mjs). Signed in as lin; an isolated vault; the real Flashcards plugin.
+//   probe    step 0 (below)
+//   flow     subscribe from the add-on's page (card facts, files land byte for byte, no plugin, record, account) →
+//            "Show in file tree" → Flashcards opens the deck → the plugin install path refuses it → unsubscribe (a changed
+//            deck stays, the rest to the vault trash) → subscribed from elsewhere: folder there without a record = "already
+//            there"; gone = "Place in this vault" → a new version: "Save a new copy" beside it; "Leave it" → a failure half
+//            way (test seam): nothing left, no staging folder, the staging name is one the bundled Extend's sync skips →
+//            a collection with a content entry → a fresh home (another device): the restore never places content
+//   novault  no vault open: the card says so and cannot go
+//   shots    the confirm card, the unsubscribe card, Subscribed add-ons, a collection's card (--dark / --lang=en / --narrow)
+// probe (step 0): the real Flashcards plugin × a deck written into the content add-on's folder (Plugins/market-<id>/) of an
+// isolated vault: the file tree lists it as a Flashcards deck right away; Flashcards' own lists (deck count on the review
+// board, the deck list) pick a deck up only once that deck has been opened, as with any deck Flashcards did not write
+// itself (its index learns decks it created, opened or reviewed; it does not scan the vault). Two decks, one opened.
+const C7_MODE = arg('content') || (flag('content') ? 'all' : '')
+const REPO_ROOT = path.resolve(__dirname, '../../..')
+const FLASHCARDS_SRC = process.env.FLASHCARDS_PLUGIN || [
+  path.join(REPO_ROOT, 'Forsion-Instrumentality-Project/forsion-plugin-flashcards'),
+  path.join(REPO_ROOT, '../Forsion-Instrumentality-Project/forsion-plugin-flashcards'),
+  path.join(REPO_ROOT, '../../Forsion-Instrumentality-Project/forsion-plugin-flashcards'),
+].find((p) => fs.existsSync(path.join(p, 'manifest.json')))
+const FC_ROOT = ':is(.forsion-flashcards, .fc-root)'
+/** c2Home + the real Flashcards plugin + an isolated vault (all four config files: an unpackaged run reads `<dir>-dev`). */
+function c7Home(stubUrl, { addonsOn = true, who = 'lin', flashcards = true } = {}) {
+  const home = c2Home(stubUrl, { addonsOn, who })
+  if (flashcards) {
+    if (!FLASHCARDS_SRC) throw new Error('the Flashcards plugin checkout is missing (set FLASHCARDS_PLUGIN)')
+    const fc = path.join(home, 'plugins', 'flashcards')
+    fs.mkdirSync(fc, { recursive: true })
+    for (const f of ['manifest.json', 'main.js', 'icon.png']) if (fs.existsSync(path.join(FLASHCARDS_SRC, f))) fs.copyFileSync(path.join(FLASHCARDS_SRC, f), path.join(fc, f))
+  }
+  const vault = path.join(home, 'Vault')
+  fs.mkdirSync(vault, { recursive: true })
+  fs.writeFileSync(path.join(vault, 'Welcome.md'), '# Welcome\n')
+  for (const dir of [path.join(home, 'userdata'), path.join(home, 'userdata-dev')]) {
+    fs.mkdirSync(dir, { recursive: true })
+    for (const f of ['amadeus-config.json', 'amadeus-config.dev.json']) fs.writeFileSync(path.join(dir, f), JSON.stringify({ lastVault: vault, localVault: vault }))
+  }
+  return { home, vault }
+}
+const deckText = (name, n) => { const l = ['---', `deck: ${name}`, 'fsrs: {}', '---', '']; for (let i = 1; i <= n; i++) l.push(`<!-- card:c${i} -->`, `Q: ${name} question ${i}`, `A: Answer ${i}`, ''); return l.join('\n') }
+async function notesSpace(win) {
+  await win.waitForSelector('.dv-groupview', { timeout: 40_000 })
+  await win.locator(`.rb-space[aria-label="${LANG === 'en' ? 'Notes' : '笔记'}"]`).first().click({ timeout: 15_000 })
+  await win.waitForSelector('.amx-tree .t2s-search input', { timeout: 20_000 })
+}
+async function treeFind(win, q) {
+  const input = win.locator('.amx-tree .t2s-search input').first()
+  await input.fill(''); await input.fill(q); await win.waitForTimeout(600)
+  return win.locator('.amx-tree .t2s-srow', { hasText: q })
+}
+async function reviewBoard(win) {
+  const ok = await runPalette(win, LANG === 'en' ? 'Open review board' : '打开复习台', async () => (await win.locator(`[data-plugin-view-host] ${FC_ROOT} [data-count]`).count()) > 0)
+  if (!ok) return null
+  await win.waitForFunction((sel) => /\d/.test(document.querySelector(sel)?.textContent || ''), `[data-plugin-view-host] ${FC_ROOT} [data-count]`, { timeout: 15_000 }).catch(() => {})
+  return (await win.locator(`[data-plugin-view-host] ${FC_ROOT} [data-count]`).first().innerText()).trim()
+}
+
+async function runC7Probe(stub, homes, logs, errors) {
+  const ITEM = '0b7c1f9e-4d2a-4c3b-9e8f-1a2b3c4d5e6f'
+  const folder = `Plugins/market-${ITEM}`
+  const { home, vault } = c7Home(stub.url, { who: null }); homes.push(home)
+  fs.mkdirSync(path.join(vault, folder, 'N3'), { recursive: true })
+  fs.writeFileSync(path.join(vault, folder, 'N3', 'Probe verbs.deck.md'), deckText('Probe verbs', 3))
+  fs.writeFileSync(path.join(vault, folder, 'N3', 'Probe nouns.deck.md'), deckText('Probe nouns', 2))
+  const { app, win } = await c2Launch(home, stub.url, logs)
+  win.on('pageerror', (e) => errors.push(String(e?.message || e)))
+  try {
+    await settle(app, win, 1500, 15_000)
+    await notesSpace(win)
+    const rows = await treeFind(win, 'Probe verbs')
+    const listed = await rows.count()
+    const listedFiles = await win.evaluate(async () => (await window.amadeus.listPlugins()).map((p) => p.id))
+    check('P0a the real Flashcards plugin is loaded', listedFiles.includes('flashcards'), listedFiles.join(','))
+    check(`P0b the file tree lists the deck in ${folder.replace(ITEM, '<id>')}/N3/`, listed === 1, `rows ${listed}`)
+    const before = await reviewBoard(win)
+    check('P0c before it is opened, Flashcards\' own count does not include it (its index only learns decks it wrote, opened or reviewed)', before !== null && /(^|\D)0(\D|$)/.test(before), before)
+    await (await treeFind(win, 'Probe verbs')).first().click()
+    const opened = await waitUntil(async () => (await win.locator(`${FC_ROOT} .fc-cardbox`).count()) === 3, 20_000)
+    check('P0d clicking it opens Flashcards\' deck view (a Flashcards file type, not a plain note)', opened)
+    await win.waitForTimeout(1500)
+    const after = await reviewBoard(win)
+    check('P0e after one open, Flashcards counts that deck only (review board: 1 deck; the other deck in the same folder, never opened, is not counted)', after !== null && /(^|\D)1(\D|$)/.test(after), after)
+    check('P0g the unopened deck is still listed by the file tree', (await (await treeFind(win, 'Probe nouns')).count()) === 1)
+    const index = (() => { try { return JSON.parse(fs.readFileSync(path.join(vault, 'Plugins', 'flashcards', '.deck-index.json'), 'utf8')) } catch { return null } })()
+    check('P0f Flashcards\' index points at the opened deck where it lies, and only at it', !!index && index.decks.length === 1 && index.decks[0].path === `${folder}/N3/Probe verbs.deck.md`, JSON.stringify(index?.decks?.map((d) => d.path)))
+    await win.screenshot({ path: path.join(OUT, `${LANG}-${MODE}-c7-probe.png`) })
+  } finally { await app.close().catch(() => {}) }
+}
+
+const C7 = C7_MODE && C7_MODE !== 'probe' && fs.existsSync(path.join(FIX, 'ids-c7.json')) ? read('ids-c7.json') : {}
+const contentFolder = (id) => `Plugins/market-${id}`
+const ledgerOf = (home) => { try { return JSON.parse(fs.readFileSync(path.join(home, '.market-content', 'installs.json'), 'utf8')) } catch { return null } }
+/** Every name under the vault (the trash excluded) that looks like a staging folder or a file in one. */
+function stagingLeft(vault) {
+  const out = []
+  const walk = (dir, rel) => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) { if (e.name === '.trash') continue; const r = rel ? `${rel}/${e.name}` : e.name; if (/\.tmp-/.test(e.name)) out.push(r); if (e.isDirectory()) walk(path.join(dir, e.name), r) } }
+  try { walk(vault, '') } catch { /* no vault */ }
+  return out
+}
+/** Every path under the vault except its trash (to see that a failed copy left nothing, whatever it was called). */
+function vaultTree(vault) {
+  const out = []
+  const walk = (dir, rel) => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) { if (!rel && e.name === '.trash') continue; const r = rel ? `${rel}/${e.name}` : e.name; out.push(r); if (e.isDirectory()) walk(path.join(dir, e.name), r) } }
+  try { walk(vault, '') } catch { /* no vault */ }
+  return out.sort()
+}
+const trashOriginals = (vault) => { try { return Object.values(JSON.parse(fs.readFileSync(path.join(vault, '.trash', '.meta.json'), 'utf8'))).map((m) => m.original).sort() } catch { return [] } }
+/** The temp-name rules of the Extend bundled with this build (its two vault-sync engines), read from the bundle itself. */
+function extendSkipRules() {
+  const file = path.join(APP, 'node_modules/@forsion/extend/dist/desktop.mjs')
+  const src = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : ''
+  const rules = []
+  for (const lit of ['/\\.tmp-\\d+-\\d+-\\d+$/', '/\\.tmp-[0-9]|\\.lock$|-(wal|shm)$/']) if (src.includes(lit)) rules.push(new RegExp(lit.slice(1, -1)))
+  return rules
+}
+const stagingLogged = (logs) => logs.join('').split('\n').map((l) => /\[market-content\] staging (.+)$/.exec(l)?.[1]?.trim()).filter(Boolean)
+/** Publish a new version of a content add-on as kai, approved by admin (light review: the content ref the list shows). */
+async function publishContent(id, manifest, files) {
+  const JSZip = require(path.join(APP, 'node_modules/jszip'))
+  const z = new JSZip()
+  z.file('manifest.json', JSON.stringify(manifest, null, 2))
+  for (const [p, body] of Object.entries(files)) z.file(p, body)
+  const fd = new FormData()
+  fd.append('parents', JSON.stringify({ flashcards: C7.flashcards }))
+  fd.append('zip', new Blob([await z.generateAsync({ type: 'nodebuffer' })], { type: 'application/zip' }), 'update.zip')
+  const r = await fetch(`${SERVER}/api/market/mine/${id}/update`, { method: 'POST', headers: { Authorization: `Bearer ${TOKENS.kai.token}` }, body: fd })
+  if (!r.ok) throw new Error(`update ${id} → ${r.status} ${await r.text()}`)
+  const list = (await api('admin', 'GET', '/admin/market/items?status=pending&pageSize=100')).json
+  const x = (list?.items || []).find((y) => y.id === id)
+  const ref = x?.pendingUpdate?.content?.ref ?? x?.content?.ref
+  const ok = await api('admin', 'POST', `/admin/market/items/${id}/review`, { action: 'approve', note: '', parents: { flashcards: C7.flashcards }, ...(ref ? { contentRef: ref } : {}) })
+  if (ok.status !== 200) throw new Error(`approve ${id} → ${ok.status} ${JSON.stringify(ok.json)}`)
+}
+const n3Manifest = (version) => ({ id: C7.n3Package || 'flashcards-n3', name: 'N3 decks', version, apiVersion: 2, extends: { id: 'flashcards' }, content: { root: 'content' } })
+const n3Package = (version) => Object.fromEntries([...Object.entries(C7.n3Files).map(([p, b]) => [`content/${p}`, version === '1.0.0' ? b : `${b}\n<!-- ${version} -->\n`]), ['content/cover.png', Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64')]])
+const notice = (sp) => sp.locator('[data-panel-notice]').first()
+async function c7Shot(sp, name) {
+  await sp.waitForTimeout(400)
+  const f = path.join(OUT, `${LANG}-${MODE}${NARROW ? '-narrow' : ''}-c7-${name}.png`)
+  await sp.screenshot({ path: f })
+  const wide = await sp.evaluate(() => { const vw = document.documentElement.clientWidth; return [...document.querySelectorAll('.mk-addon-confirm *, .un-dlg *, .mk-subs *, .mk-coll-confirm *')].filter((e) => e.getBoundingClientRect().right > vw + 1).length })
+  console.log('shot', f, wide ? `overflow in ${wide} element(s)` : '')
+  return wide
+}
+
+async function runC7Flow(stub, homes, logs, errors) {
+  if (!C7.n3) throw new Error('ids-c7.json missing: run seed-c7.mjs')
+  for (const id of [C7.n3, C7.kana]) await api('lin', 'DELETE', `/market/items/${id}/subscription`)
+  const folder = contentFolder(C7.n3)
+  const { home, vault } = c7Home(stub.url, { who: 'lin' }); homes.push(home)
+  const { app, win } = await c2Launch(home, stub.url, logs)
+  win.on('pageerror', (e) => errors.push(String(e?.message || e)))
+  const at = (...p) => path.join(vault, folder, ...p)
+  try {
+    await settle(app, win, 1500, 15_000)
+    // ── C7-1 subscribe from its own page ──
+    let sp = await detailOf(app, win, C7.n3, C7.n3Name || 'N3 decks')
+    sp.on('pageerror', (e) => errors.push(String(e?.message || e)))
+    await sp.locator('.mk-detail-actions [data-addon-subscribe="off"]').first().click({ timeout: 15_000 })
+    const card = sp.locator(`[data-addon-confirm="${C7.n3}"]`)
+    await card.locator('[data-addon-confirm-row="content-folder"][data-content-here="absent"]').waitFor({ timeout: 15_000 })
+    const folderText = await card.locator('[data-addon-confirm-row="content-folder"]').innerText()
+    check('C7-1a the card names the target folder (the work folder of market-<id>), the file count and size', folderText.includes(folder) && /3 (个文件|files) · \d/.test(folderText), folderText.replace(/\s+/g, ' '))
+    check('C7-1b the card says: your own copy, nothing runs, some plugins want each file opened once; no data-access row',
+      await card.locator('[data-content-note="own-copy"]').count() === 1 && await card.locator('[data-content-note="open-once"]').count() === 1 && await card.locator('[data-addon-confirm-row="data-access"], [data-data-access]').count() === 0)
+    await card.locator('[data-addon-confirm-go]').click()
+    const landed = await waitUntil(async () => fs.existsSync(at('N3', 'Verbs.deck.md')) && fs.existsSync(at('cover.png')), 30_000)
+    const same = landed && Object.entries(C7.n3Files).every(([p, b]) => fs.readFileSync(at(...p.split('/')), 'utf8') === b)
+    check('C7-1c the files land in the folder byte for byte (only what is under content.root)', same && !fs.existsSync(at('README.md')) && !fs.existsSync(at('manifest.json')), fs.existsSync(path.join(vault, folder)) ? fs.readdirSync(path.join(vault, folder), { recursive: true }).join(',') : 'no folder')
+    check('C7-1d never installed as a plugin (no plugin folder, not in the install records)', !fs.existsSync(path.join(home, 'plugins', `market-${C7.n3}`)) && !(await installedHere(win)).includes(`market-${C7.n3}`))
+    const led = ledgerOf(home)
+    check('C7-1e the record is on this device, for this vault (realpath), with each file\'s digest', led?.records?.length === 1 && led.records[0].folder === folder && led.records[0].vault === fs.realpathSync(vault) && led.records[0].files.length === 3, JSON.stringify(led?.records?.map((r) => [r.folder, r.files.length])))
+    check('C7-1f subscribed on the account', (await subscribedIds()).includes(C7.n3))
+    const staged = stagingLogged(logs)
+    const rules = extendSkipRules()
+    check('C7-1g the staging folder\'s name is one both sync engines of the bundled Extend skip, and nothing of it is left', staged.length >= 1 && rules.length === 2 && staged.every((d) => rules.every((re) => re.test(path.basename(d))) && path.basename(d).startsWith('.')) && stagingLeft(vault).length === 0, `${staged.map((d) => path.basename(d)).join(',')} rules ${rules.length}`)
+    // ── C7-2 Show in file tree (a cross-window path: the Store's own window asks the main window) ──
+    // first put the main window on a Space with no note tree, so the switch is the main window's own doing
+    const treeShown = () => win.locator('.amx-tree').evaluateAll((els) => els.some((e) => e.getClientRects().length > 0)).catch(() => false)
+    const notesOn = () => win.locator('.rb-space[data-space-id="amadeus"].on').count().then((n) => n > 0)
+    const others = await win.locator('.rb-space[data-space-id]:not([data-space-id="amadeus"])').evaluateAll((els) => els.map((e) => e.getAttribute('data-space-id')))
+    let away = ''
+    for (const id of others) {
+      await win.locator(`.rb-space[data-space-id="${id}"]`).first().click({ timeout: 5000 }).catch(() => {})
+      await win.waitForTimeout(700)
+      if (!(await notesOn()) && !(await treeShown())) { away = id; break }
+    }
+    check('C7-2a before: the main window is on another Space with no note tree', !!away && !(await notesOn()) && !(await treeShown()), `on ${away || '(none found)'} of ${others.join(',')}`)
+    await notice(sp).locator('.mk-notice-action').click({ timeout: 10_000 })
+    const flashed = await win.waitForSelector('.amx-tree .t2s-group.amx-flash', { timeout: 10_000 }).then((e) => e.innerText()).catch(() => '')
+    const rowSeen = await win.locator('.amx-tree .t2s-group', { hasText: `market-${C7.n3}` }).first().evaluate((e) => { const r = e.getBoundingClientRect(); return r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight }).catch(() => false)
+    check('C7-2b "Show in file tree" clicked in the Store\'s own window: the main window switches to Notes, shows its tree, the folder row is in view and flashes', (await notesOn()) && (await treeShown()) && rowSeen && flashed.includes(`market-${C7.n3}`), `notes ${await notesOn()} · tree ${await treeShown()} · row in view ${rowSeen} · flashed "${flashed}"`)
+    await win.screenshot({ path: path.join(OUT, `${LANG}-${MODE}-c7-revealed.png`) })
+    // the test account may still owe the terms notice ("Got it"): it sits over the main window
+    const terms = win.locator('.terms-backdrop button.primary')
+    if (await terms.count()) await terms.click()
+    await notesSpace(win)
+    await (await treeFind(win, 'Verbs')).first().click()
+    check('C7-3 Flashcards opens the placed deck (its deck view, 3 cards)', await waitUntil(async () => (await win.locator(`${FC_ROOT} .fc-cardbox`).count()) === 3, 20_000))
+    // ── C7-6 the plugin install path refuses what the server marks as content ──
+    const guard = await win.evaluate(async (id) => { try { await window.tangu.marketInstall(id); return 'installed' } catch (e) { return String(e?.message || e) } }, C7.n3)
+    check('C7-6 installing it as a plugin is refused (main asks the server for the kind)', /content add-on/.test(guard) && !fs.existsSync(path.join(home, 'plugins', `market-${C7.n3}`)), guard)
+    // ── C7-4 unsubscribe: a deck with the user's change stays ──
+    fs.appendFileSync(at('N3', 'Verbs.deck.md'), '\nmy note\n')
+    sp = await installedTab(app, win)
+    await sp.locator(`[data-subscription="${C7.n3}"][data-subscription-state="content-placed"]`).waitFor({ timeout: 15_000 })
+    await sp.locator(`[data-subscription-unsubscribe="${C7.n3}"]`).click()
+    const dlg = sp.locator('[data-uninstall-dialog]')
+    await dlg.locator('.un-row').nth(3).waitFor({ timeout: 15_000 })
+    const rows = (await dlg.locator('.un-row').allInnerTexts()).map((x) => x.replace(/\s+/g, ' '))
+    check('C7-4a the card counts this vault\'s files: 2 unchanged to the trash, 1 changed kept', /(没改过的 2 个文件|^2 unchanged files)/.test(rows[1]) && /(^改过的 1 个文件|^1 changed file)/.test(rows[2]) && rows.length === 4, rows.join(' | '))
+    await c7Shot(sp, 'unsubscribe-counts')
+    await dlg.locator('[data-danger]').click()
+    await waitUntil(async () => !fs.existsSync(at('N3', 'Nouns.deck.md')), 15_000)
+    const trashed = trashOriginals(vault)
+    check('C7-4b unchanged files went to this vault\'s trash (restorable); the changed deck stayed as the user left it', !fs.existsSync(at('cover.png')) && fs.readFileSync(at('N3', 'Verbs.deck.md'), 'utf8').endsWith('my note\n') && trashed.includes(`${folder}/N3/Nouns.deck.md`) && trashed.includes(`${folder}/cover.png`), trashed.join(','))
+    check('C7-4c off the account; the record is gone', !(await subscribedIds()).includes(C7.n3) && ledgerOf(home)?.records?.length === 0)
+    // ── C7-5 subscribed elsewhere (another device): the folder there without a record = already there; gone = place ──
+    await api('lin', 'PUT', `/market/items/${C7.n3}/subscription`)
+    sp = await installedTab(app, win)
+    const there = await sp.locator(`[data-subscription="${C7.n3}"][data-subscription-state="content-there"]`).waitFor({ timeout: 15_000 }).then(() => true, () => false)
+    check('C7-5a its folder is here without a record: "already there", nothing offered to copy or delete', there && await sp.locator(`[data-subscription-place="${C7.n3}"]`).count() === 0)
+    fs.rmSync(path.join(vault, folder), { recursive: true, force: true })
+    sp = await installedTab(app, win)
+    await sp.locator(`[data-subscription-place="${C7.n3}"]`).click({ timeout: 15_000 })
+    await sp.locator('[data-addon-confirm-go][data-addon-confirm-content="absent"]').click({ timeout: 15_000 })
+    check('C7-5b gone: "Place in this vault" → the same card → the files again', await waitUntil(async () => fs.existsSync(at('N3', 'Nouns.deck.md')), 30_000) && ledgerOf(home)?.records?.length === 1)
+    // ── C7-7 a new version: offered only; "Save a new copy" beside it; "Leave it" remembers that version ──
+    await publishContent(C7.n3, n3Manifest('1.1.0'), n3Package('1.1.0'))
+    sp = await installedTab(app, win)
+    await sp.locator(`[data-subscription-save-new="${C7.n3}"]`).click({ timeout: 15_000 })
+    const title = await sp.locator(`[data-addon-confirm="${C7.n3}"] .dialog-title`).innerText()
+    await sp.locator('[data-addon-confirm-go][data-addon-confirm-content="placed"]').click({ timeout: 15_000 })
+    const copyDir = path.join(vault, `${folder} (v1.1.0)`)
+    const copied = await waitUntil(async () => fs.existsSync(path.join(copyDir, 'N3', 'Verbs.deck.md')), 30_000)
+    check('C7-7a "Save a new copy" (v1.1.0) goes into a new folder beside it; the first copy is not touched', copied && title.includes('1.1.0') && fs.readFileSync(path.join(copyDir, 'N3', 'Verbs.deck.md'), 'utf8').includes('1.1.0') && fs.readFileSync(at('N3', 'Verbs.deck.md'), 'utf8') === C7.n3Files['N3/Verbs.deck.md'], title)
+    await publishContent(C7.n3, n3Manifest('1.2.0'), n3Package('1.2.0'))
+    sp = await installedTab(app, win)
+    await sp.locator(`[data-subscription-leave="${C7.n3}"]`).click({ timeout: 15_000 })
+    await sp.waitForTimeout(800)
+    sp = await installedTab(app, win)
+    await sp.locator(`[data-subscription="${C7.n3}"]`).waitFor({ timeout: 15_000 })
+    check('C7-7b "Leave it": 1.2.0 is not offered again in this vault (nothing copied)', await sp.locator(`[data-subscription-save-new="${C7.n3}"]`).count() === 0 && !fs.existsSync(path.join(vault, `${folder} (v1.2.0)`)))
+    // ── C7-8 a failure half way (test seam, unpackaged builds only): nothing left ──
+    logs.length = 0
+    const treeBefore = vaultTree(vault)
+    await app.evaluate(() => { process.env.FORSION_TEST_CONTENT_FAIL_AT = '2' })
+    sp = await detailOf(app, win, C7.n3, C7.n3Name || 'N3 decks')
+    await sp.locator('[data-market-detail-tab="versions"]').click()
+    await sp.locator('[data-market-version="1.0.0"] button').click({ timeout: 15_000 })
+    await sp.locator('[data-addon-confirm-go]').click({ timeout: 15_000 })
+    const failedText = await notice(sp).innerText({ timeout: 20_000 }).catch(() => '')
+    await app.evaluate(() => { delete process.env.FORSION_TEST_CONTENT_FAIL_AT })
+    const failStaged = stagingLogged(logs)
+    const treeAfter = vaultTree(vault)
+    const leftOver = treeAfter.filter((x) => !treeBefore.includes(x))
+    check('C7-8a a copy failing half way: the user is told; the vault is exactly as before (no folder, no staging folder, whatever its name)', /injected failure/.test(failedText) && !fs.existsSync(path.join(vault, `${folder} (v1.0.0)`)) && leftOver.length === 0 && treeAfter.length === treeBefore.length, `${failedText.replace(/\s+/g, ' ')} | left ${leftOver.join(',')}`)
+    check('C7-8b the staging folder it used is named so both sync engines of the bundled Extend skip it (never queued for upload)', failStaged.length === 1 && rules.every((re) => re.test(path.basename(failStaged[0]))), failStaged.map((d) => path.basename(d)).join(','))
+    check('C7-8c nothing recorded for the failed copy', ledgerOf(home)?.records?.length === 2)
+    // ── C7-9 a collection with a content entry ──
+    sp = await detailOf(app, win, C7.flashcards, 'Flashcards')
+    await addonsTab(sp)
+    await sp.locator('[data-addons-view-pick="collections"]').click()
+    await openCollection(sp, C7.collection)
+    await sp.locator(`[data-collection-subscribe="${C7.collection}"]`).click()
+    const entry = sp.locator(`[data-collection-confirm-entry="${C7.kana}"]`)
+    await entry.waitFor({ timeout: 15_000 })
+    await sp.waitForFunction((id) => document.querySelector(`[data-collection-confirm-entry="${id}"]`)?.getAttribute('data-collection-confirm-action') === 'install', C7.kana, { timeout: 15_000 }).catch(() => {})
+    const pill = await entry.innerText()
+    check('C7-9a the collection\'s card: the content entry will be placed, with its file count and size', (await entry.getAttribute('data-collection-confirm-action')) === 'install' && /1 (个文件|file) · /.test(pill), pill.replace(/\s+/g, ' '))
+    await sp.locator('[data-collection-confirm-go]').click()
+    const kanaAt = path.join(vault, contentFolder(C7.kana), 'Kana.deck.md')
+    const placedKana = await waitUntil(async () => fs.existsSync(kanaAt), 30_000)
+    await waitUntil(async () => await sp.locator('[data-collection-confirm-done]').count() === 1, 60_000)
+    const kanaOut = await entry.getAttribute('data-collection-confirm-outcome')
+    const clozeOut = await sp.locator(`[data-collection-confirm-entry="${C7.cloze}"]`).getAttribute('data-collection-confirm-outcome')
+    check('C7-9b subscribing to it places the content entry (never the plugin install); the feature one goes its own way (installed, or already here)', placedKana && kanaOut === 'installed' && !fs.existsSync(path.join(home, 'plugins', `market-${C7.kana}`)) && (await subscribedIds()).includes(C7.kana) && ['installed', 'here'].includes(clozeOut) && (await subscribedIds()).includes(C7.cloze), `kana ${kanaOut} cloze ${clozeOut}`)
+  } finally { await app.close().catch(() => {}) }
+  // ── C7-10 another device: the restore never places content ──
+  const other = c7Home(stub.url, { who: 'lin' }); homes.push(other.home)
+  const o = await c2Launch(other.home, stub.url, logs)
+  o.win.on('pageerror', (e) => errors.push(String(e?.message || e)))
+  try {
+    await settle(o.app, o.win, 3000, 30_000)
+    await o.win.waitForTimeout(4000)
+    check('C7-10a a fresh device with these subscriptions: nothing placed into its vault, nothing installed as a plugin', !fs.existsSync(path.join(other.vault, 'Plugins', `market-${C7.n3}`)) && !fs.existsSync(path.join(other.vault, 'Plugins', `market-${C7.kana}`)) && !fs.existsSync(path.join(other.home, 'plugins', `market-${C7.n3}`)))
+    const sp = await installedTab(o.app, o.win)
+    check('C7-10b Subscribed add-ons there offers "Place in this vault"', await sp.locator(`[data-subscription="${C7.n3}"][data-subscription-state="content-absent"] [data-subscription-place]`).waitFor({ timeout: 15_000 }).then(() => true, () => false))
+  } finally { await o.app.close().catch(() => {}) }
+}
+
+async function runC7NoVault(stub, homes, logs, errors) {
+  await api('lin', 'DELETE', `/market/items/${C7.n3}/subscription`)
+  // No vault configured, and the default one cannot be made (its workspace is a plain file): no local vault is open
+  const home = c2Home(stub.url, { who: 'lin' }); homes.push(home)
+  fs.writeFileSync(`${home}-workspace`, 'not a folder\n')
+  const { app, win } = await c2Launch(home, stub.url, logs)
+  win.on('pageerror', (e) => errors.push(String(e?.message || e)))
+  try {
+    await settle(app, win, 1500, 15_000)
+    const sp = await detailOf(app, win, C7.n3, C7.n3Name || 'N3 decks')
+    await sp.locator('.mk-detail-actions [data-addon-subscribe="off"]').first().click({ timeout: 15_000 })
+    const note = await sp.locator('[data-addon-confirm-note="content-blocked"]').innerText({ timeout: 15_000 }).catch(() => '')
+    check('C7-11 no vault open: the card says so and cannot go (nothing subscribed)', !!note && await sp.locator('[data-addon-confirm-go]').isDisabled() && !(await subscribedIds()).includes(C7.n3), note)
+  } finally { await app.close().catch(() => {}) }
+}
+
+async function runC7Shots(stub, homes, logs, errors) {
+  await api('lin', 'DELETE', `/market/items/${C7.kana}/subscription`)
+  await api('lin', 'PUT', `/market/items/${C7.n3}/subscription`)
+  const { home } = c7Home(stub.url, { who: 'lin' }); homes.push(home)
+  const { app, win } = await c2Launch(home, stub.url, logs)
+  win.on('pageerror', (e) => errors.push(String(e?.message || e)))
+  let wide = 0
+  try {
+    await settle(app, win, 1500, 15_000)
+    let sp = await detailOf(app, win, C7.kana, C7.kanaName || 'Kana decks')
+    if (NARROW) await c2Resize(app, sp, 390, 820)
+    await sp.locator('.mk-detail-actions [data-addon-subscribe="off"]').first().click({ timeout: 15_000 })
+    await sp.locator('[data-addon-confirm-row="content-folder"][data-content-here="absent"]').waitFor({ timeout: 15_000 })
+    wide += await c7Shot(sp, 'confirm')
+    await sp.keyboard.press('Escape')
+    sp = await installedTab(app, win)
+    if (NARROW) await c2Resize(app, sp, 390, 820)
+    await sp.locator(`[data-subscription="${C7.n3}"][data-subscription-state="content-absent"]`).waitFor({ timeout: 15_000 })
+    await sp.locator(`[data-subscription="${C7.n3}"]`).scrollIntoViewIfNeeded()
+    wide += await c7Shot(sp, 'subscribed')
+    await sp.locator(`[data-subscription-unsubscribe="${C7.n3}"]`).click()
+    await sp.locator('[data-uninstall-dialog] .un-row').nth(2).waitFor({ timeout: 15_000 })
+    wide += await c7Shot(sp, 'unsubscribe')
+    await sp.keyboard.press('Escape')
+    sp = await detailOf(app, win, C7.flashcards, 'Flashcards')
+    if (NARROW) await c2Resize(app, sp, 390, 820)
+    await addonsTab(sp)
+    await sp.locator('[data-addons-view-pick="collections"]').click()
+    await openCollection(sp, C7.collection)
+    await sp.locator(`[data-collection-subscribe="${C7.collection}"]`).click()
+    await sp.locator(`[data-collection-confirm-entry="${C7.kana}"][data-collection-confirm-action="install"]`).waitFor({ timeout: 15_000 })
+    wide += await c7Shot(sp, 'collection')
+    check('C7 shots: nothing overflows sideways', wide === 0, `${wide}`)
+  } finally { await app.close().catch(() => {}) }
+}
+
+async function runC7() {
+  fs.mkdirSync(OUT, { recursive: true })
+  const stub = await startStubEngine({ models: [{ id: 'm1', name: 'Stub', provider: 'stub', contextWindow: 128_000, thinkingLevels: ['off'] }] })
+  const homes = [], logs = [], errors = []
+  try {
+    if (C7_MODE === 'probe' || C7_MODE === 'all') await runC7Probe(stub, homes, logs, errors)
+    if (C7_MODE === 'flow' || C7_MODE === 'all') await runC7Flow(stub, homes, logs, errors)
+    if (C7_MODE === 'novault' || C7_MODE === 'all') await runC7NoVault(stub, homes, logs, errors)
+    if (C7_MODE === 'shots') await runC7Shots(stub, homes, logs, errors)
+    check('no page errors', errors.length === 0, errors.join(' | '))
+  } catch (e) {
+    failed++
+    console.error('FAIL ', e?.stack || e)
+    console.error(logs.slice(-30).join(''))
+  } finally { await stub.close?.() }
+  console.log(failed ? `${failed} FAILED` : 'ALL PASS')
+  if (failed) console.log('temp homes kept:', homes.join(' '))
+  else for (const h of homes) for (const d of [h, `${h}-workspace`]) fs.rmSync(d, { recursive: true, force: true })
+  process.exit(failed ? 1 : 0)
+}
+
+// ───────────────────────── B1: Store reinstall of a locally adapted add-on (--reinstall) ─────────────────────────
+// Needs ids-c2.json (seed-c2.mjs). Signed in as lin, "Plugin add-ons" on. Installs "Tally" and "Tally extra" through the
+// real Store IPC, then forges what step 6 ("Let Tangu adapt") leaves after a swap, without a model: a swapped job in
+// <home>/addon-rebase/<job> (backup = the Store copy, copy = the adapted copy, its local records before the swap) and the
+// adapted copy in the plugin folder (one changed file + one file only it has). Next launch:
+//   badge "Adapted here" → Store › Tally extra › Reinstall → the adapted copy is kept in a new job's backup, the folder is
+//   exactly the Store package (the extra file is gone), the notice says so, the pre-swap local records are written back →
+//   Settings › Tally › the add-on's row: no badge, "Undo reinstall" → the adapted copy is back (badge again, records back).
+// Screenshots: <out>/<lang>-<mode>-b1-*.png. Against a build without the fix the same run goes red (kept / clean / undo).
+const B1_MODE = flag('reinstall')
+const B1T = LANG === 'en'
+  ? { reinstall: 'Reinstall', kept: 'Undo reinstall', adapted: 'Adapted here' }
+  : { reinstall: '重新安装', kept: '退回重装前', adapted: '本机适配过' }
+
+/** ft1 of a folder (desktop/electron/addonDigest.ts, bundled on the fly; the same code the app runs). */
+function ft1() {
+  const out = path.join(os.tmpdir(), `b1-addon-digest-${process.pid}.cjs`)
+  require(path.join(APP, 'node_modules/esbuild')).buildSync({ entryPoints: [path.join(APP, 'electron/addonDigest.ts')], outfile: out, bundle: true, platform: 'node', format: 'cjs', logLevel: 'error' })
+  try { return require(out) } finally { fs.rmSync(out, { force: true }) }
+}
+/** path → content of every file in a folder (to compare folders file by file). */
+function treeOf(dir) {
+  const out = {}
+  const walk = (d, rel) => { for (const n of fs.readdirSync(d)) { const p = path.join(d, n), r = rel ? `${rel}/${n}` : n; if (fs.statSync(p).isDirectory()) walk(p, r); else out[r] = fs.readFileSync(p, 'utf8') } }
+  walk(dir, '')
+  return out
+}
+const same = (a, b) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort())
+
+async function runB1() {
+  fs.mkdirSync(OUT, { recursive: true })
+  const C2x = read('ids-c2.json')
+  if ((await (await fetch(`${SERVER}/api/features`)).json()).market_addons !== true) throw new Error('the server switch must be on')
+  const { addonFolderDigest } = ft1()
+  const stub = await startStubEngine({ models: [{ id: 'm1', name: 'Stub', provider: 'stub', contextWindow: 128_000, thinkingLevels: ['off'] }] })
+  const homes = [], logs = [], errors = []
+  let app = null
+  const watch = (w) => w.on('pageerror', (e) => errors.push(String(e?.message || e)))
+  const mainOf = async (a) => a.windows().find((w) => !w.url().includes('window=')) || a.firstWindow()
+  const shot = async (page, name) => { const f = path.join(OUT, `${LANG}-${MODE}-b1-${name}.png`); await page.waitForTimeout(400); await page.screenshot({ path: f }); console.log('shot', f) }
+  try {
+    const home = c2Home(stub.url); homes.push(home)
+    const addon = `market-${C2x.extra}`
+    const folder = path.join(home, 'plugins', addon)
+    const okKey = `forsion.pluginAddons.samplesOk.v1.${addon}`
+    // 1) install Tally + Tally extra through the Store's own IPC
+    ;({ app } = await c2Launch(home, stub.url, logs))
+    let win = await mainOf(app)
+    await settle(app, win)
+    for (const id of [C2x.tally, C2x.extra]) await win.evaluate((x) => window.tangu.marketInstall(x), id)
+    check('installed Tally and Tally extra', (await installedHere(win)).includes(addon) && (await installedHere(win)).includes(`market-${C2x.tally}`))
+    await app.close(); app = null
+    // 2) forge step 6's swap: backup = the Store copy, copy = adapted, the folder = adapted
+    const store = treeOf(folder)
+    const job = require('crypto').randomBytes(8).toString('hex')
+    const jd = path.join(home, 'addon-rebase', job)
+    fs.cpSync(folder, path.join(jd, 'backup'), { recursive: true })
+    fs.writeFileSync(path.join(folder, 'main.js'), `${store['main.js']}\ns.adaptedHere = 1\n`)
+    fs.writeFileSync(path.join(folder, 'adapted-helper.js'), '// only the adapted copy has this file\n')
+    fs.cpSync(folder, path.join(jd, 'copy'), { recursive: true })
+    const adapted = treeOf(folder)
+    const m = JSON.parse(store['manifest.json'])
+    const tallyDir = path.join(home, 'plugins', `market-${C2x.tally}`)
+    const realDir = fs.realpathSync(folder)
+    const swapAt = Date.now() - 60_000
+    fs.writeFileSync(path.join(jd, 'records.json'), JSON.stringify({ [okKey]: null })) // before the swap: no record
+    fs.writeFileSync(path.join(jd, 'job.json'), JSON.stringify({
+      v: 1, id: job, addon: { id: addon, packageId: m.id, name: m.name, version: m.version }, source: { kind: 'market', dir: realDir, folder: addon },
+      copyDir: path.join(jd, 'copy'), bases: [{ id: JSON.parse(fs.readFileSync(path.join(tallyDir, 'manifest.json'), 'utf8')).id, version: '1.2.0', dir: fs.realpathSync(tallyDir), digest: await addonFolderDigest(tallyDir) }],
+      installedDigest: await addonFolderDigest(path.join(jd, 'backup')), reason: 'mismatch', createdAt: swapAt - 60_000, updatedAt: swapAt, phase: 'swapped',
+      verify: { at: swapAt, copyDigest: await addonFolderDigest(folder), pass: true, problems: [], check: null, samples: { source: 'none', result: 'none' }, changes: { baseline: 'unknown', lost: [], demoted: [], added: [], retargeted: [], declarations: [], samplesChanged: 0 } },
+      swap: { at: swapAt, storeOrigin: { version: m.version, digest: await addonFolderDigest(path.join(jd, 'backup')) } }, inbox: [],
+    }, null, 2))
+    // 3) next launch: "Adapted here"; the adapted state has a local record of its own
+    ;({ app } = await c2Launch(home, stub.url, logs)); win = await mainOf(app); watch(win)
+    await settle(app, win)
+    const rA = JSON.stringify({ v: 1, base: JSON.parse(fs.readFileSync(path.join(tallyDir, 'manifest.json'), 'utf8')).id, versions: { [`${m.version}@1.2.0`]: { at: 1 } } })
+    await win.evaluate(([k, v]) => localStorage.setItem(k, v), [okKey, rA])
+    const sw0 = await win.evaluate((id) => window.tangu.addonsRebase.swapped().then((x) => x[id]), addon)
+    check('before: the forged swap is "Adapted here"', sw0?.adapted === true && sw0?.jobId === job, JSON.stringify(sw0))
+    const settingsAt = async () => {
+      await win.evaluate((t) => window.tangu.openFloatingPanel({ id: 'settings', title: 'Settings', builtin: 'settings', params: { tab: t, nonce: Date.now() } }), `fplugin:market-${C2x.tally}`)
+      let st = null
+      await waitUntil(async () => { for (const w of app.windows()) if (w.url().includes('window=floating') && await w.locator(`[data-setting-anchor^="plugin-addon:"]`).count()) { st = w; return true } return false }, 20_000)
+      if (st) { watch(st); await st.emulateMedia({ colorScheme: MODE }); await st.waitForTimeout(600) }
+      return st
+    }
+    let st = await settingsAt()
+    check('before: the row says "Adapted here"', !!st && await waitUntil(async () => await st.locator(`[data-addon-rebase-adapted="${addon}"]`).count() === 1, 15_000))
+    if (st) await shot(st, '1-before-settings')
+    // 4) Store › Tally extra › Reinstall
+    let sp = await detailOf(app, win, C2x.extra, 'Tally extra'); watch(sp)
+    await c2Resize(app, sp, 1280, 900)
+    const btn = sp.locator(`.mk-wide-btn[data-market-install="${C2x.extra}"]`)
+    check('the Store offers "Reinstall"', (await btn.innerText()).trim() === B1T.reinstall, await btn.innerText())
+    await shot(sp, '2-before-store')
+    const jobsBefore = new Set(fs.readdirSync(path.join(home, 'addon-rebase')))
+    await btn.click()
+    const noticed = await waitUntil(async () => (await sp.locator('body').innerText()).includes(B1T.kept), 30_000)
+    check('after reinstall: the notice says the adapted copy was kept and how to put it back', noticed)
+    await shot(sp, '3-after-store')
+    const fresh = fs.readdirSync(path.join(home, 'addon-rebase')).filter((n) => !jobsBefore.has(n) && /^[a-f0-9]{16}$/.test(n))
+    const kept = fresh.map((n) => JSON.parse(fs.readFileSync(path.join(home, 'addon-rebase', n, 'job.json'), 'utf8'))).find((j) => j.origin === 'store-reinstall')
+    check('kept: one new job holds the adapted copy as its backup', !!kept && same(treeOf(path.join(home, 'addon-rebase', kept.id, 'backup')), adapted), fresh.join(','))
+    check('clean: the folder is exactly the Store package (the adapted-only file is gone)', same(treeOf(folder), store), Object.keys(treeOf(folder)).join(','))
+    check('the folder\'s ft1 = the Store package\'s', (await addonFolderDigest(folder)) === (await addonFolderDigest(path.join(jd, 'backup'))))
+    check('no stage folder left next to it', !fs.readdirSync(path.join(home, 'plugins')).some((n) => n.startsWith('.')))
+    const recordsKept = kept ? JSON.parse(fs.readFileSync(path.join(home, 'addon-rebase', kept.id, 'records.json'), 'utf8')) : {}
+    check('the local records of the adapted state went with the backup', recordsKept[okKey] === rA, JSON.stringify(recordsKept))
+    check('the pre-swap local records are written back', await waitUntil(async () => (await win.evaluate((k) => localStorage.getItem(k), okKey)) === null, 10_000))
+    const sw1 = await win.evaluate((id) => window.tangu.addonsRebase.swapped().then((x) => x[id]), addon)
+    check('"Adapted here" is gone; "Undo reinstall" is possible', sw1?.adapted === false && sw1?.reinstalled === true && sw1?.canRestore === true && !sw1?.storeOrigin, JSON.stringify(sw1))
+    // 5) Settings › Tally › the row: "Undo reinstall"
+    st = await settingsAt()
+    const undo = st?.locator(`[data-addon-rebase-undo-reinstall="${addon}"]`)
+    check('the row: no badge, "Undo reinstall"', !!st && await waitUntil(async () => await undo.count() === 1, 15_000) && await st.locator(`[data-addon-rebase-adapted="${addon}"]`).count() === 0)
+    if (st) await shot(st, '4-after-settings')
+    if (st && await undo.count()) {
+      check('its label', (await undo.innerText()).trim() === B1T.kept)
+      await undo.click()
+      check('undo: the adapted copy is back', await waitUntil(async () => same(treeOf(folder), adapted), 30_000))
+      check('undo: "Adapted here" again', await waitUntil(async () => (await win.evaluate((id) => window.tangu.addonsRebase.swapped().then((x) => x[id]?.adapted === true), addon)), 15_000))
+      check('undo: the adapted state\'s local records are back', await waitUntil(async () => (await win.evaluate((k) => localStorage.getItem(k), okKey)) === rA, 10_000))
+      st = await settingsAt()
+      if (st) { await waitUntil(async () => await st.locator(`[data-addon-rebase-adapted="${addon}"]`).count() === 1, 10_000); await shot(st, '5-undone-settings') }
+    }
+    check('no page errors', errors.length === 0, errors.join(' | '))
+  } catch (e) {
+    failed++
+    console.error('FAIL ', e?.stack || e)
+    console.error(logs.slice(-30).join(''))
+  } finally {
+    if (app) await app.close().catch(() => {})
+    await stub.close?.()
+  }
+  console.log(failed ? `${failed} FAILED` : 'ALL PASS')
+  if (failed) console.log('temp homes kept:', homes.join(' '))
+  else for (const h of homes) for (const d of [h, `${h}-workspace`]) fs.rmSync(d, { recursive: true, force: true })
+  process.exit(failed ? 1 : 0)
+}
+
+if (B1_MODE) void runB1()
+else if (C7_MODE) void runC7()
+else if (C6_MODE) void runC6()
 else if (C2_MODE) void runC2()
 else void runC1()

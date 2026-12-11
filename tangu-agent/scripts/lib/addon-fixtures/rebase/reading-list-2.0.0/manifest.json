@@ -1,0 +1,10 @@
+{
+  "id": "reading-list",
+  "name": "阅读清单",
+  "nameEn": "Reading list",
+  "version": "2.0.0",
+  "apiVersion": 1,
+  "description": "只记想读的书:加一本、不读了就删掉。",
+  "descriptionEn": "Only the books you want to read: add one, drop the ones you won't read.",
+  "main": "main.js"
+}

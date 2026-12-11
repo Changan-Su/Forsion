@@ -84,10 +84,11 @@ import { composeAddonSummary, type AddonSummaryBase } from './summary'
 import { ADDON_PRESWAP_PREFIX, resetAddonPreswapForTest, runAddonPreswap, startAddonPreswap } from './preswap'
 import {
   ADDON_SAMPLES_OK_PREFIX, ADDON_SAMPLES_PREFIX, addonSampleBase, addonSampleFailedHere, addonSampleHold, addonSampleSettledBefore, addonSampleView, addonSamplesInFlight,
-  resetAddonSamplesForTest, startAddonSampleRun, waiveAddonSamples, type AddonSampleBase, type AddonSampleView,
+  forgetAddonSampleMemory, recordAddonSampleResultForRebase, resetAddonSamplesForTest, startAddonSampleRun, waiveAddonSamples, type AddonSampleBase, type AddonSampleView,
 } from './samples'
 import type { AddonHookRecord, AddonHookStatus, AddonPresence } from './types'
 import { addonExtendsEntryFor, addonIdOfPairKey, addonPairKey, installedAddonBases, isAdapterAddon, resolveAddonBases } from './adapter'
+import type { AddonSampleRun } from '../../../../../shared/addonSamples'
 import './messages'
 
 export const ADDON_FAULT_WINDOW_MS = 60_000
@@ -591,6 +592,13 @@ function effectiveStatus(h: AddonHookRecord, commands: readonly { pluginId: stri
   return 'ok'
 }
 
+/** 一个拓展此刻每条挂接的有效状态(同 addonStatus 推导时用的那一份;「让 Tangu 适配」在沙箱里核副本用,第 2 期第 6 步)。
+ *  宿主还没接上 = 表里记的原样。 */
+export function addonHookStates(addonId: string): { record: AddonHookRecord; status: AddonHookStatus }[] {
+  const snap = host?.snapshot()
+  return addonHooks.byAddon(addonId).map((h) => ({ record: h, status: snap ? effectiveStatus(h, snap.commands) : h.status }))
+}
+
 /** 一个拓展此刻的整体状态(state.ts 的优先级表)。宿主还没接上 = 读不到。
  *  适配拓展(第 2 期第 5 步):挂接带上挂在哪一边(`side`),一边必需的没对上、另一边照跑时整体是「少一处」;少装一个原插件 =
  *  「等它装上」('base-waiting');数据格式变了按两边各自的记录判。`side`(某个原插件的运行身份):只看挂在这一边的挂接、这一边的数据
@@ -653,6 +661,63 @@ export function addonStatus(a: AmadeusPlugin, side?: string): AddonStatus {
     ...(by ? { originalOnlyBy: by } : {}),
     ...(side ? { side } : {}),
   }
+}
+
+// ── 「让 Tangu 适配」换上 / 换回时的本机记录(第 2 期第 6 步,rebase.ts) ─────────────────────────
+// 熔断、样例结论、数据确认都按「拓展版本(@ 原插件版本)」记;换上的那份版本号不变,旧结论会原样套在新代码上。
+// 换上前先拿原文(snapshot),换上后按新代码的事实更新(applyAddonRebaseSwap),换回时原样写回(restoreAddonRebaseRecords)。
+
+/** 换上 / 换回会动到的本机记录(这个拓展的)。 */
+export function addonRebaseRecordKeys(a: AmadeusPlugin): string[] {
+  const pairs = basesOfAddon(a, host?.snapshot().plugins ?? []).map((b) => addonPairKey(a, b.id))
+  return [`${ADDON_HOLD_PREFIX}${a.id}`, `${ADDON_SAMPLES_PREFIX}${a.id}`, `${ADDON_SAMPLES_OK_PREFIX}${a.id}`, ...[...new Set(pairs)].map((k) => `${ADDON_DATA_OK_PREFIX}${k}`)]
+}
+
+/** 原文(null = 没有这条)。存储用不了 → undefined(换上照做,换回时就写不回去:调用方据此在卡上如实说)。 */
+export function snapshotAddonRebaseRecords(a: AmadeusPlugin): Record<string, string | null> | undefined {
+  const out: Record<string, string | null> = {}
+  for (const k of addonRebaseRecordKeys(a)) {
+    try { out[k] = localStorage.getItem(k) } catch { return undefined }
+  }
+  return out
+}
+
+/** 换上之后:解开熔断(新代码重新给机会);样例按宿主刚在沙箱里拿这份跑出来的结果记;
+ *  用户在「数据格式变了」那张卡上点了「换上」= 确认这一版的数据(confirmData,两边都确认)。 */
+export function applyAddonRebaseSwap(a: AmadeusPlugin, o: { samples?: AddonSampleRun; confirmData: boolean }): void {
+  if (addonControlState().holds[a.id]) reenableAddon(a.id)
+  const plugins = host?.snapshot().plugins ?? []
+  const base = sampleBaseOf(a, plugins)
+  if (o.samples && base?.version) recordAddonSampleResultForRebase(a, base, o.samples)
+  if (o.confirmData) {
+    for (const b of basesOfAddon(a, plugins)) {
+      if (b.version && addonDataPaused(addonPairKey(a, b.id), { id: b.id, version: b.version }).paused) confirmAddonData(addonPairKey(a, b.id), { id: b.id, version: b.version })
+    }
+  }
+  cache = null
+  bumpViews()
+  host?.reconcile()
+  scheduleCheckup()
+}
+
+/** 换回之后:把换上前的原文写回去,丢掉这个窗口的内存结论,重新对齐、体检。 */
+export function restoreAddonRebaseRecords(a: AmadeusPlugin, snap: Record<string, string | null>): boolean {
+  let ok = true
+  // 只写回这个拓展的那几种 key(主进程交回来的也再筛一遍)
+  const mine = new Set(addonRebaseRecordKeys(a))
+  const pair = `${ADDON_DATA_OK_PREFIX}${a.id}~`
+  for (const [k, v] of Object.entries(snap)) {
+    if (!mine.has(k) && !(k.startsWith(pair) && !/[.~/\\]/.test(k.slice(pair.length)))) continue
+    try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v) } catch { ok = false }
+  }
+  memHolds.delete(a.id)
+  forgetAddonSampleMemory(a.id)
+  for (const b of basesOfAddon(a, host?.snapshot().plugins ?? [])) probedAt.delete(addonPairKey(a, b.id))
+  cache = null
+  bumpViews()
+  host?.reconcile()
+  scheduleCheckup()
+  return ok
 }
 
 /** 「仍然启用」(设置页「样例没过」那一行):记下用户放行这个拓展在「拓展版本 @ 原插件版本」这一对上(samples.ts waiveAddonSamples,
@@ -1364,6 +1429,10 @@ export function startAddonControl(): void {
   // 挂上监听之前读到的那份可能已经旧了(设置页的卡片先读过,别的窗口随后熔断):挂上之后重读,再回答 desiredIds
   cache = null
   scheduleCheckup()
+  // 「让 Tangu 适配」(第 2 期第 6 步,rebase.ts):每个窗口镜像作业列表,主窗接上编排和收件箱卡。只有桌面壳有这座桥(测试 / 网页 / 手机不加载)
+  if (typeof window !== 'undefined' && window.tangu?.addonsRebase) {
+    void import('./rebase').then((m) => m.startAddonRebase()).catch((e) => console.error('[amadeus] add-on rebase failed to start', e))
+  }
 }
 
 /** 只给测试用:撤掉订阅、清空缓存和计数;`check` 换掉核对函数(四种结果都能喂);`summary: 'done'` = 这次启动的汇总信已经发过

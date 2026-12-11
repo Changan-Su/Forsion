@@ -26,6 +26,8 @@ let host: HTMLDivElement
 let root: Root
 let store: AddonStore & { install: ReturnType<typeof vi.fn> }
 let have: Set<string>
+let contentHere: Record<string, 'present' | 'absent'> = {}
+let contentVault: 'open' | 'none' | 'unreadable' = 'open'
 const tick = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
 const settle = async () => { for (let i = 0; i < 6; i++) await tick() }
 const q = <T extends Element = HTMLElement>(sel: string) => document.body.querySelector<T>(sel)
@@ -80,10 +82,17 @@ beforeEach(() => {
     'DELETE /market/items/cx/subscription': () => ({ status: 200, json: { subscribed: false } }),
     'DELETE /market/items/own1/subscription': () => ({ status: 200, json: { subscribed: false } }),
   }
+  contentHere = {}
   ;(window as any).tangu = {
     cloudFetch, marketInstall: vi.fn(), marketDetail: vi.fn(async () => null), appVersion: async () => '2.15.0',
     authStatus: async () => ({ loggedIn: true, accountId: 'acc-1', username: 'demo-lin' }), onAuthChanged: () => () => {},
+    // the desktop's content add-on bridge (C7): a local vault "Notes" is open; nothing placed yet unless a test says so
+    marketContentState: vi.fn(async (items: Array<{ itemId: string }>) => contentVault === 'none' ? { vault: null, reason: 'no-vault', ledger: true, items: {} }
+      : { vault: { name: 'Notes', root: '/v', configured: '/v' }, ledger: contentVault !== 'unreadable', items: Object.fromEntries(items.map(({ itemId }) => [itemId, { records: [], folder: contentHere[itemId] ?? 'absent', dismissed: null }])) }),
+    marketContentInstall: vi.fn(async (_id: string, o: { folder: string }) => ({ ok: true, folder: o.folder, files: 3, bytes: 2048, version: '1.0.0', sizes: [] })),
+    marketContentRemovePlan: vi.fn(async () => ({ vault: true, records: [] })), marketContentRemove: vi.fn(), marketContentDismiss: vi.fn(async () => true),
   }
+  contentVault = 'open'
   usePluginStore.setState({ plugins: [tally] })
   store = {
     install: vi.fn(async (c: { installSlug: string }) => { have.add(c.installSlug); return { ok: true } }),
@@ -126,7 +135,9 @@ describe('what an add-on touches (S7b) and content add-ons', () => {
       expect(q('[data-addon-touches]')).toBeNull()
     }
   })
-  it('a content add-on shows its files and size, not touches, and gets no subscribe button in the tab', async () => {
+  // C7 flipped this (it used to say "no subscribe button"): content add-ons are subscribed like the others where content can
+  // be placed (the desktop); without that bridge (phones, the web) the row stays read only
+  it('a content add-on shows its files and size, not touches; it gets the subscribe button where content can be placed', async () => {
     await render(addon('c', { addon: { kind: 'content', parents: [] }, content: { files: 12, bytes: 3 * 1024 * 1024 }, touches: { code: true } }))
     expect(q('[data-addon-content-facts]')!.textContent).toBe('12 files · 3 MB')
     expect(q('[data-addon-touches]')).toBeNull()
@@ -135,8 +146,15 @@ describe('what an add-on touches (S7b) and content add-ons', () => {
     await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketAddons, { item: { id: 'p-tally' }, store }))) })
     await settle()
     expect(q('[data-market-addon="a1"] [data-addon-subscribe]')).toBeTruthy()
-    expect(q('[data-market-addon="c"] [data-addon-subscribe]')).toBeNull()
+    expect(q('[data-market-addon="c"] [data-addon-subscribe]')).toBeTruthy()
     expect(q('[data-market-addon="c"] [data-addon-content-facts]')!.textContent).toBe('1 file · 10 B')
+    // no content bridge: read only
+    await act(async () => root.unmount()); root = createRoot(host)
+    delete (window as any).tangu.marketContentInstall
+    await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketAddons, { item: { id: 'p-tally' }, store }))) })
+    await settle()
+    expect(q('[data-market-addon="a1"] [data-addon-subscribe]')).toBeTruthy()
+    expect(q('[data-market-addon="c"] [data-addon-subscribe]')).toBeNull()
   })
   it('the Content chip: its own chip (never "Other"), its own empty state; a kind this client does not know falls into "Other"', async () => {
     routes['GET /market/items/p-tally/addons'] = (req) => {
@@ -189,7 +207,7 @@ describe('collections in the Add-ons tab', () => {
     expect(q('[data-market-addon="gone"]')!.hasAttribute('data-addon-dim')).toBe(true)
     expect(q('[data-market-addon="gone"] [data-addon-mark="unavailable"]')!.textContent).toBe('Taken down')
     expect(q('[data-market-addon="gone"] button.mk-addon-name')).toBeNull()
-    expect(q('[data-market-addon="cx"] [data-addon-subscribe]')).toBeNull() // content: read only
+    expect(q('[data-market-addon="cx"] [data-addon-subscribe]')).toBeTruthy() // content: subscribed like the others (C7 flipped "read only")
     expect(q('[data-collection-report]')).toBeNull() // not the plugin's author
   })
 
@@ -198,18 +216,45 @@ describe('collections in the Add-ons tab', () => {
     await click(q('[data-collection-open="c1"]'))
     await click(q('[data-collection-subscribe="c1"]'))
     const action = (id: string) => q(`[data-collection-confirm-entry="${id}"]`)!.dataset.collectionConfirmAction
-    expect(['a1', 'a2', 'cx', 'own1', 'gone'].map(action)).toEqual(['install', 'install', 'skip:content', 'skip:mine', 'skip:unavailable'])
+    // C7 flipped cx from "skip:content": a content add-on is placed in the open vault, and the card says how many files, how large
+    expect(['a1', 'a2', 'cx', 'own1', 'gone'].map(action)).toEqual(['install', 'install', 'install', 'skip:mine', 'skip:unavailable'])
+    expect(q('[data-collection-confirm-entry="cx"]')!.textContent).toContain('Subscribe and place 3 files · 2 KB')
+    expect(q('[data-collection-confirm-note="content"]')!.textContent).toContain('"Notes"')
     expect(q('[data-collection-confirm-entry="a2"] [data-collection-confirm-absorbed]')!.textContent).toContain('1.5.0')
     expect(q('[data-collection-confirm-entry="gone"]')!.textContent).toContain('Skipped: Taken down')
-    expect(q('[data-collection-confirm-go]')!.textContent).toBe('Subscribe to 2')
+    expect(q('[data-collection-confirm-go]')!.textContent).toBe('Subscribe to 3')
     await click(q('[data-collection-confirm-go]'))
     const order = cloudFetch.mock.calls.map((c) => c[0]).filter((r) => r.method && r.method !== 'GET').map((r) => `${r.method} ${r.path}`)
-    expect(order).toEqual(['POST /market/collections/c1/subscribe', 'DELETE /market/items/cx/subscription', 'DELETE /market/items/own1/subscription'])
-    expect(store.install.mock.calls.map((c) => c[0].id)).toEqual(['a1', 'a2'])
+    expect(order).toEqual(['POST /market/collections/c1/subscribe', 'DELETE /market/items/own1/subscription'])
+    expect(store.install.mock.calls.map((c) => c[0].id)).toEqual(['a1', 'a2']) // never the plugin install for content
+    expect((window as any).tangu.marketContentInstall.mock.calls).toEqual([['cx', { folder: 'Plugins/market-cx', vault: '/v' }]])
     expect(q('[data-collection-confirm-entry="a1"]')!.dataset.collectionConfirmOutcome).toBe('installed')
+    expect(q('[data-collection-confirm-entry="cx"]')!.dataset.collectionConfirmOutcome).toBe('installed')
+    expect(q('[data-collection-confirm-entry="cx"]')!.textContent).toContain('Subscribed and placed in the vault')
     expect(collectionRecords('acc-1')[0]).toMatchObject({ id: 'c1', parentId: 'p-tally', known: ['a1', 'a2', 'cx', 'own1', 'gone'] })
     await click(q('[data-collection-confirm-done]'))
     expect(q('[data-collection-confirm]')).toBeNull()
+  })
+
+  it('content add-ons (C7): no local vault, an unreadable placement record → skipped and why; already in this vault → only subscribed, nothing copied', async () => {
+    const actionOf = async () => {
+      await mountTab(); await click(q('[data-collection-open="c1"]')); await click(q('[data-collection-subscribe="c1"]'))
+      const a = q('[data-collection-confirm-entry="cx"]')!.dataset.collectionConfirmAction
+      const text = q('[data-collection-confirm-entry="cx"]')!.textContent
+      await act(async () => root.unmount()); root = createRoot(host)
+      return [a, text]
+    }
+    contentVault = 'none'
+    expect(await actionOf()).toEqual(['skip:noVault', expect.stringContaining('Skipped: no local vault is open')])
+    contentVault = 'unreadable'
+    expect(await actionOf()).toEqual(['skip:contentUnknown', expect.stringContaining('Skipped: unclear whether it is in this vault')])
+    contentVault = 'open'; contentHere = { cx: 'present' }
+    await mountTab(); await click(q('[data-collection-open="c1"]')); await click(q('[data-collection-subscribe="c1"]'))
+    expect(q('[data-collection-confirm-entry="cx"]')!.dataset.collectionConfirmAction).toBe('here')
+    expect(q('[data-collection-confirm-entry="cx"]')!.textContent).toContain('Already in this vault')
+    await click(q('[data-collection-confirm-go]'))
+    expect((window as any).tangu.marketContentInstall).not.toHaveBeenCalled()
+    expect(q('[data-collection-confirm-entry="cx"]')!.dataset.collectionConfirmOutcome).toBe('here')
   })
 
   it('which add-ons are your own could not be read: the card says so and subscribes nothing (not known is not "none")', async () => {

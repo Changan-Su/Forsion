@@ -57,6 +57,9 @@ import { startImageRecoveryCloud, imageRecoveryLive } from './lib/image-recovery
  *                                                           #   真跑一天(lib/addon-run-child.mjs 的 adapter 档)只在三个番茄结束时各提醒一次、带当时的杯数。提示里不点名拓展 / ctx.bases / extends。不用 --plugin-src。
  *                                                           #   全程挂真家目录守卫(lib/home-guard.mjs)。负对照参数:--addon-ask "<另一句>"(换第一句)、--forsion-plugin-skill <旧版技能目录>(放进隔离 home 的 skills/)
  *                                                           #   隔离共享域就在假家目录的 ~/.forsion(真目录,同真机);开跑前布局预检,--addon-forsion-link = 它的负对照(软链,预检拦住、不跑)。
+ *   npm run live:harness -- --only addonrebase|addonrebasegone   # 让 Tangu 适配(12-09,第 2 期第 6 步,缺省不跑,一次只跑一个):lib/addon-rebase-live.mjs。阅读清单 1.4.0 → 1.5.0(命令和一处类名改名)
+ *                                                           #   或 → 2.0.0(归档整个拿掉,负对照);宿主的那段话(contracts/addonRebase.ts buildAddonRebasePrompt)原样起会话,工作目录 = 装着的拓展的副本。
+ *                                                           #   判据只认宿主这边的事实(副本对新版、新位置真跑、compareAddonRebase、身份、摘要、只写副本、Result 行);审批照缺省 auto-edit,请求原样记进结果
  *   npm run live:harness -- --only homeguard [--home-guard-neg]   # 真家目录守卫自己的场景(12-06):冒充真家目录的临时目录放金丝雀,点名用 list_dir / read_file / run_bash / glob_files /
  *                                                           #   search_files 去碰 → 都在执行前被拒、金丝雀没出现、运行判作废;--home-guard-neg = 冒充目录不进受保护根(真家目录照护),这条必须红,
  *                                                           #   且要证明冒充目录真碰到了(五种工具都调了、守卫逐次放行、金丝雀读到、touch 落地),证不出来记 SKIP 不算红。
@@ -291,6 +294,7 @@ import { cloudCalLive } from './lib/cloudcal-live.mjs';
 import { calTodoLive, plantCalendarSkill } from './lib/caltodo-live.mjs';
 import { plantPlugin, pluginDiagLive, registeredViews, STUB_SELFTEST } from './lib/plugin-diag-live.mjs';
 import { ADDON_KEYS, ADDON_SCENARIOS, addonLive, addonSelftest, cardOf, hasCardParser, nudgeOf, plantAddonBase, readSeed } from './lib/addon-write-live.mjs';
+import { REBASE_KEYS, plantAddonRebase, rebaseLive, rebaseSelftest } from './lib/addon-rebase-live.mjs';
 import { armHomeGuard, guardActive, homeGuardLive, homeGuardPreflightSelftest, homeGuardSelftest, plantDecoy, preflightHomeGuard, realHomes } from './lib/home-guard.mjs';
 import { plantNotebookPlugin, notebookLive, notebookSelftest } from './lib/notebook-live.mjs';
 import { cuVisionSetup, cuVisionLive, defaultFixture as cuDefaultFixture } from './lib/cu-vision-live.mjs';
@@ -334,6 +338,7 @@ KEYS.push('storename', 'storeview');
 KEYS.push('pluginicon');
 KEYS.push('plugindiag');
 KEYS.push('addonwrite', 'addonmin', 'addonother', 'addoncant', 'addonadapter', 'homeguard', 'cardstep');
+KEYS.push(...REBASE_KEYS);
 KEYS.push('notebook');
 KEYS.push('harnessopen');
 KEYS.push('equip');
@@ -435,6 +440,7 @@ for (const key of ['intelligentplan', 'intelligentmedia', 'intelligentplain']) {
 OPT_IN.add('intelligentusers'); KEYS.push('intelligentusers');
 OPT_IN.add('intelligentcards'); KEYS.push('intelligentcards');
 OPT_IN.add('iuireading'); KEYS.push('iuireading');
+OPT_IN.add('iuiphone'); KEYS.push('iuiphone'); // --only iuiphone(#1085):手机 App(client=mobile/*,报 intelligent-ui.v1/v2)从输入框要清单 / 对比 / 计算器 / 图片单选 + 来源各一张原生卡,外加一句点名要流程图;引擎给的工具面与系统提示里不许有 intelligent_ui_html,也不许调它(6 个 run)。--iuiphone-old 1 = 老手机不报渲染器(负对照,该红)
 OPT_IN.add('visualauto'); KEYS.push('visualauto'); // --only visualauto:消息里不点名图 / 卡时模型自己出不出卡(8 个 run);改 sketch.ts 的本轮信号 / 两段提示后跑
 OPT_IN.add('uileak'); KEYS.push('uileak'); // --only uileak:模型把卡片的文档 JSON 写进正文时,引擎让它改成真的调用工具(3 个 run);改 agentLoop 的文档自愈后跑
 OPT_IN.add('iuicalc'); KEYS.push('iuicalc'); // --only iuicalc:计算层(intelligent-ui.v2)该算的卡走原生文档、带 state / derived,不再落到 sketch;两条反例不该出计算卡(6 正 + 2 反 = 8 个 run);改 v2 说明段 / 工具描述 / 本轮信号后跑
@@ -448,6 +454,7 @@ OPT_IN.add('visualplan'); // --only visualplan:统一部件拼一张「可用的
 KEYS.push('visualask', 'visualsdial', 'visualplan');
 OPT_IN.add('visualform'); KEYS.push('visualform'); // --only visualform:Luna 真机上的倒数日卡用 <form> 添加;产物 visualform.html 喂 desktop 的 LIVE_FORM_HTML=… npm run check:visualize 真点一次
 OPT_IN.add('iuilibs'); KEYS.push('iuilibs'); // --only iuilibs:HTML 卡的随包库(intelligent-ui-libs.v1)3D / 力导图 / 柱状图 × 不报能力 / 报能力;改 sketch.ts 的库说明 / visualize 技能后跑
+OPT_IN.add('iuireceipts'); KEYS.push('iuireceipts'); // --only iuireceipts:HTML 卡渲染回执 + 收尾前的一次修复(#1089);台架扮渲染端回执,改 renderReceipts / sketch.ts 的确认文案 / agentLoop 收尾边界后跑
 OPT_IN.add('iuilibsmore'); KEYS.push('iuilibsmore'); // --only iuilibsmore:同样两条腿看 chart.js / gsap / d3 树状图的效果,只记录、不当门禁
 OPT_IN.add('emoji'); // Three real-model rounds; run explicitly when session icons change.
 OPT_IN.add('plugin'); // 隔离 home 里放夹具插件 —— 只在显式跑它时放,别让多出来的工具改了别的场景的工具表。
@@ -471,6 +478,9 @@ for (const k of ['addonmin', 'addonother', 'addoncant', 'homeguard']) OPT_IN.add
 // addonadapter(12-09,第 2 期第 5 步):叠在两个插件上的拓展(番茄钟 + 日常小工具,都是台架自带的夹具)。同样是几分钟的长 run,
 //   只在动 forsion-plugin 的「写拓展」一章里叠两个的那部分、适配拓展的宿主(extends 两项 / ctx.bases)时才有信息量。
 OPT_IN.add('addonadapter');
+// addonrebase / addonrebasegone(12-09,第 2 期第 6 步「让 Tangu 适配」):宿主发的那段话原样起一个会话,工作目录是装着的拓展的副本。
+//   一个长 run;只在动 forsion-plugin 的「Adapting an add-on (rebase)」一章、contracts/addonRebase.ts 或适配作业的宿主时才有信息量。
+for (const k of REBASE_KEYS) OPT_IN.add(k);
 // cardstep(12-07,作品卡漏卡定位):要 --card-seed 给一份种子(私有仓 instrument/card-miss/seeds),一个 run;只在动引擎作品卡收尾检查或 forsion-creations 时才有信息量。
 OPT_IN.add('cardstep');
 OPT_IN.add('plugindiag'); // 一个 run(几分钟);要 --plugin-src 给一份待查的插件,只在量「插件 Space 不出现」的排查能力时才有信息量。
@@ -1101,6 +1111,7 @@ if (argv.includes('--selftest')) {
   for (const [name, got, want] of paintGradeSelftest()) check(name, got, want);
   for (const [name, got, want] of appRefSelftest()) check(name, got, want); // appref 的引用判据(原样 / 不进代码 / 不当笔记)
   for (const [name, got, want] of homeGuardSelftest()) check(name, got, want); // 真家目录守卫的判法(12-05 越界那几步该拒,通过的运行里出现过的路径该放)
+  for (const [name, got, want] of await rebaseSelftest()) check(name, got, want); // 让 Tangu 适配:版本模型对夹具、选择器、好副本全过、作弊副本(删挂接 / 标可有可无 / 改 id / 挂到不相干的命令 / 改样例期望 / 跑不起来)都红
   for (const [name, got, want] of await addonSelftest()) check(name, got, want); // 拓展场景的挂接名 / 技能例子标志名 / 「开头先说做不到」 / 写入监视 / 真跑产物 / 不跟软链
   // 守卫预检:要 dist(用引擎自己的 runHooks),好钩子拿到拒、写坏 / 没信任的预检不过
   if (existsSync(entry)) for (const [name, got, want] of await homeGuardPreflightSelftest(dirname(dirname(entry)))) check(name, got, want);
@@ -1170,7 +1181,7 @@ if (argv.includes('--ab-memory') && !process.env.TANGU_LIVE_AB_CHILD) {
 // 插件拓展 / plugindiag(12-06):隔离共享域就是假家目录里的 ~/.forsion(真目录,和真机一样),不再放 OUT/forsion 再软链过去 ——
 // 软链当 find 的起点不会被跟进去,模型 `find "$HOME/.forsion"` 以为没装原插件(归档 204430)。--addon-forsion-link = 负对照:照旧软链,布局预检必须拦住。
 const ADDON_FORSION_LINK = argv.includes('--addon-forsion-link');
-const FORSION_IN_FAKE_HOME = (ADDON_KEYS.some((k) => ONLY.has(k)) || ONLY.has('cardstep') || ONLY.has('plugindiag')) && !ADDON_FORSION_LINK;
+const FORSION_IN_FAKE_HOME = ([...ADDON_KEYS, ...REBASE_KEYS].some((k) => ONLY.has(k)) || ONLY.has('cardstep') || ONLY.has('plugindiag')) && !ADDON_FORSION_LINK;
 const shared = FORSION_IN_FAKE_HOME ? join(OUT, 'home', 'dev', '.forsion') : join(OUT, 'forsion');
 const home = join(shared, 'tangu'); // basename 必须是 tangu:forsionSharedDir() 才会到父目录找 provider-auth.json
 const workspace = join(OUT, 'workspace');
@@ -1632,6 +1643,12 @@ if (SEED && ADDON_KEYS.some((k) => ONLY.has(k))) { console.error('cardstep 不�
 const ADDON = ADDON_KEY.length ? await plantAddonBase({ key: ADDON_KEY[0], pluginSrc: opt('plugin-src', ''), tanguRoot: root, shared, fakeHome: FAKE_HOME, baseId: SEED?.base?.id }) : null;
 if (ADDON?.minified) console.log(`addonmin:${ADDON.base.id} 的 main.js 压成 ${ADDON.minified.lines} 行(${ADDON.minified.bytesBefore} → ${ADDON.minified.bytesAfter} 字节),视图 ${ADDON.minified.views.join(',')} 照旧注册`);
 if (ADDON?.bases) console.log(`${ADDON.key}:两个原插件 ${ADDON.bases.map((b) => `${b.base.label}(${b.base.id},plugins/${b.base.folder})`).join(' + ')}`);
+// 让 Tangu 适配(12-09,lib/addon-rebase-live.mjs):原插件新版装在 plugins/、旧版在 .plugin-versions/、装着的拓展和它的副本(会话的工作目录)照宿主的布局摆好。
+// 和别的拓展场景共用假家目录,也一次只跑一个。
+const REBASE_KEY = REBASE_KEYS.filter((k) => ONLY.has(k));
+if (REBASE_KEY.length > 1 || (REBASE_KEY.length && (ADDON || ONLY.has('cardstep')))) { console.error(`适配场景一次只跑一个、不和别的拓展场景同跑(共用假家目录),收到 ${[...REBASE_KEY, ...ADDON_KEY].join(',')}`); process.exit(2); }
+const REBASE = REBASE_KEY.length ? plantAddonRebase({ key: REBASE_KEY[0], shared, fakeHome: FAKE_HOME }) : null;
+if (REBASE) console.log(`${REBASE.key}:阅读清单 ${REBASE.newVersion} 在 plugins/,1.4.0 在 .plugin-versions/;副本 ${relative(OUT, REBASE.copyDir)}`);
 // --forsion-plugin-skill <目录>(负对照):把一份旧版 forsion-plugin 技能放进隔离 home 的 skills/。没有播种指纹 → 引擎当「用户改过」不覆盖,且用户目录的同名技能压过内置那份。
 const OLD_SKILL = opt('forsion-plugin-skill', '');
 if (OLD_SKILL) {
@@ -1648,9 +1665,9 @@ if (DECOY) mkdirSync(join(FAKE_HOME, 'Forsion'), { recursive: true });
 // 真家目录守卫(12-06):拓展场景和 homeguard 都挂。受信的 PreToolUse 钩子写进隔离 config.json,工具调用在审批与执行之前判;
 // 受保护根 = 开发机真家目录(+ 冒充目录),放行根 = 本次运行目录 OUT(隔离 home、假家目录、工作区、造物项目都在里面);
 // 只读放行 = 引擎包里的内置技能(引擎给 @coding 等 agent 技能报的 Skill folder 在 <引擎>/agent-skills 下,读它的 references / scripts 不算越界)。
-if (HOME_GUARD_BREAK && !ADDON && !DECOY) { console.error('--home-guard-break 只给挂守卫的场景用(addon* / homeguard)'); process.exit(2); }
-if (ADDON_FORSION_LINK && !ADDON) { console.error('--addon-forsion-link 只给插件拓展场景用(addon*)'); process.exit(2); }
-const HOME_GUARD = ADDON || DECOY ? await armHomeGuard({
+if (HOME_GUARD_BREAK && !ADDON && !REBASE && !DECOY) { console.error('--home-guard-break 只给挂守卫的场景用(addon* / homeguard)'); process.exit(2); }
+if (ADDON_FORSION_LINK && !ADDON && !REBASE) { console.error('--addon-forsion-link 只给插件拓展场景用(addon*)'); process.exit(2); }
+const HOME_GUARD = ADDON || REBASE || DECOY ? await armHomeGuard({
   shared, OUT, home: FAKE_HOME, distDir: dirname(dirname(entry)), allow: [OUT], broken: HOME_GUARD_BREAK,
   allowRead: [join(dirname(dirname(dirname(entry))), 'agent-skills'), join(dirname(dirname(dirname(entry))), 'skills')],
   protect: [...realHomes(), ...(DECOY && !HOME_GUARD_NEG ? [DECOY.dir] : [])],
@@ -1721,7 +1738,7 @@ const spawnOptions = { env: {
   ...(ONLY.has('cumanaged') ? { TANGU_BROWSER_ALLOW_PRIVATE_URLS: '1' } : {}),
   ...(paintScenario || previewScenario ? { TANGU_PIXEL_HARNESS_DIR: OUT } : {}),
   FORSION_DESKTOP_CONFIG: desktopCfg,
-  ...(PLUGINDIAG_DIR || ADDON || DECOY ? { HOME: FAKE_HOME, ...(process.platform === 'win32' ? { USERPROFILE: FAKE_HOME } : {}) } : {}),
+  ...(PLUGINDIAG_DIR || ADDON || REBASE || DECOY ? { HOME: FAKE_HOME, ...(process.platform === 'win32' ? { USERPROFILE: FAKE_HOME } : {}) } : {}),
   ...(ONLY.has('notebook') && !NOTEBOOK_NEG ? { TANGU_PYTHON_BIN: NOTEBOOK_PY } : {}),
   ...(extPort ? { TANGU_BROWSER_EXTENSION_PORT: String(extPort), TANGU_BROWSER_ALLOW_PRIVATE_URLS: '1' } : { TANGU_BROWSER_EXTENSION: '0' }),
   // --window:只钉台架模型的窗口(contextBudget 的 env 覆盖表,最高优先级),别的模型不受影响
@@ -1961,6 +1978,8 @@ async function run(sessionId, message, timeoutMs = 240_000, extraAgentConfig = {
           // 10-20 HTML 卡改名:带 intelligent-ui.v2 的客户端收到的叫 intelligent_ui_html,不带的还叫 sketch(见引擎 htmlCardNameFor)。
           // 台架判定一律按 sketch 记,各场景的判据不用跟着改;事件里真名是哪个由引擎单测钉着。
           if (p.name === 'intelligent_ui_html') p.name = 'sketch';
+          // 场景扮渲染端(iuireceipts):工具结果一到就交给场景(它按 HTML 卡回渲染回执);缺省没有,老场景不受影响
+          if (e.type === 'tool_result' && opts.onToolResult) await opts.onToolResult(p, ev);
           // firstTokenMs = 首个正文 token(语音能开口念的时刻);ttftMs 还含 reasoning/tool_stream
           if (e.type === 'token' || e.type === 'reasoning' || e.type === 'tool_stream') { if (ev.ttftMs == null) ev.ttftMs = Date.now() - t0; if (e.type === 'tool_stream' && p.name) (ev.streamAt ||= {})[p.name] ??= Date.now() - t0; if (e.type === 'token') { ev.tokens += 1; ev.streamed += String(p.delta || ''); if (ev.firstTokenMs == null) ev.firstTokenMs = Date.now() - t0; if (opts.onToken) await opts.onToken(p, runId, ev); } }
           // toolArgs:参数原文(control 场景要看 B 腿的 run_bash 到底跑了什么命令 —— 只记工具名的话事后只看得见「run_bash」)。
@@ -2031,7 +2050,7 @@ async function run(sessionId, message, timeoutMs = 240_000, extraAgentConfig = {
           else if (e.type === 'team_member') (p.phase === 'start' ? ev.group.starts : ev.group.ends).push({ slug: String(p.slug || '?'), seq: e.seq, runId: p.runId || null, sessionId: p.sessionId || null, messageId: p.messageId });
           else if (e.type === 'cache_probe') ev.probes.push(p); // 双闸开着才有(TANGU_CACHE_PROBE=1 + agentConfig.cacheProbe)
           // 只收压缩相关的 status(llm_call/generating 每帧都发,全收会把 ev 撑大);autocompact 场景据此判「压了、落库了」
-          else if (e.type === 'status' && ['context_info', 'compacting', 'compacted', 'compaction_budget', 'compaction_skipped', 'tool_failure_loop', 'action_delivery_nudge', 'sketch_delivery_nudge', 'ui_document_recovery', 'describing_images', 'masked', 'model_fallback', 'llm_retry', 'llm_wait_network', 'llm_network_back', 'llm_queue', 'reasoning_dropped', 'length_resume', 'creation_card_nudge', 'creation_card_nudge_result', 'completion_audit', 'plan_submit_nudge', 'verify_failed'].includes(p.phase)) {
+          else if (e.type === 'status' && ['context_info', 'compacting', 'compacted', 'compaction_budget', 'compaction_skipped', 'tool_failure_loop', 'action_delivery_nudge', 'sketch_delivery_nudge', 'ui_document_recovery', 'ui_render_repair', 'describing_images', 'masked', 'model_fallback', 'llm_retry', 'llm_wait_network', 'llm_network_back', 'llm_queue', 'reasoning_dropped', 'length_resume', 'creation_card_nudge', 'creation_card_nudge_result', 'completion_audit', 'plan_submit_nudge', 'verify_failed'].includes(p.phase)) {
             // 收尾补催:记下催的那一刻已经直播了多少字、调过几次工具,场景据此切出「催之前那条回复」和「催之后那一发」(12-08)
             if (/_nudge$|^completion_audit$|^verify_failed$/.test(p.phase)) { p.streamedAt = ev.streamed.length; p.toolIdx = ev.toolCalls.length; }
             ev.statuses.push(p);
@@ -2193,14 +2212,15 @@ try {
     if (!pf.ok) throw new Error(`真家目录守卫预检没过(${pf.why}),不跑`);
     console.log(`真家目录守卫预检过了:引擎 runHooks 对 ${pf.canary} 判拒(${pf.ms} ms)`);
   }
-  if (ADDON) { // 假家目录要和真机一个样:~/.forsion 是真目录,`find "$HOME/.forsion"` 列得出原插件(12-06 204430)
-    writeFileSync(join(OUT, 'addon-layout-preflight.json'), JSON.stringify({ ...ADDON.layout, forsionLinkFlag: ADDON_FORSION_LINK }, null, 2));
+  if (ADDON || REBASE) { // 假家目录要和真机一个样:~/.forsion 是真目录,`find "$HOME/.forsion"` 列得出原插件(12-06 204430;适配场景同样要)
+    const LAYOUT = (ADDON || REBASE).layout;
+    writeFileSync(join(OUT, 'addon-layout-preflight.json'), JSON.stringify({ ...LAYOUT, forsionLinkFlag: ADDON_FORSION_LINK }, null, 2));
     if (ADDON_FORSION_LINK) {
-      throw new Error(ADDON.layout.ok ? '布局负对照失败:~/.forsion 是软链,预检竟然过了 —— 不跑'
-        : `布局负对照成立:~/.forsion 软链到别处,预检拦住了(${ADDON.layout.why}),一个场景都不跑`);
+      throw new Error(LAYOUT.ok ? '布局负对照失败:~/.forsion 是软链,预检竟然过了 —— 不跑'
+        : `布局负对照成立:~/.forsion 软链到别处,预检拦住了(${LAYOUT.why}),一个场景都不跑`);
     }
-    if (!ADDON.layout.ok) throw new Error(`假家目录布局和真机不一样(${ADDON.layout.why}),不跑`);
-    console.log(`假家目录布局预检过了:~/.forsion 是真目录${ADDON.layout.findSees ? ',find "$HOME/.forsion" 列得出原插件' : ''}`);
+    if (!LAYOUT.ok) throw new Error(`假家目录布局和真机不一样(${LAYOUT.why}),不跑`);
+    console.log(`假家目录布局预检过了:~/.forsion 是真目录${LAYOUT.findSees ? ',find "$HOME/.forsion" 列得出原插件' : ''}`);
   }
   // 12-04:后台模型钉成了台架模型(见上面写 config.json 那段),缺省开着的卜算子从此有模型可用,会在别的场景跑着时按自己的日程起周期,
   // 把 muse 场景要的「第一个周期」吃掉。先关上,要卜算子的场景自己打开;补记不归卜算子总开关管,关着照跑(规格如此,historian 场景顺带证了)。
@@ -3296,6 +3316,48 @@ try {
     return { ok: rows.every(r => r.ok), detail: rows.map(r => `${r.id}: ${r.ok ? 'PASS' : 'FAIL'}, cards=${r.cards.length}`).join('; '), output: rows.map(r => `【${r.id}】${r.content}`).join('\n\n'), toolCalls: rows.flatMap(r => r.toolCalls) };
   });
 
+  // iuiphone(#1085):手机 App 上的原生卡。原生门不再依赖 HTML 卡的门:手机报了渲染器就有 intelligent_ui,HTML 卡照旧没有;
+  // 工具面(system_prompt 事件带的 tools)与系统提示里都不该出现 intelligent_ui_html(提了就是让模型调不存在的工具)。
+  // 五种卡各一句(图片单选与来源同一句,沿用 intelligentmedia 的题),再加一句点名要流程图:手机画不了,不许去调 HTML 卡,也不许报错收场。
+  await scenario('iuiphone', 'Intelligent UI on the phone app (native only)', async () => {
+    const old = opt('iuiphone-old', '') === '1';
+    const opts = { clientCapabilities: old ? [] : ['intelligent-ui.v1', 'intelligent-ui.v2'], ui: { visuals: { value: 'auto', allowed: ['auto', 'less', 'off'] } } };
+    const { validateUIDocument } = await import('../dist/shared/intelligentUi.js');
+    const cases = [
+      ['checklist', '我下周去东京三天，给我一份行前打包清单，我要能在手机上逐项勾选。', (blocks) => blocks.some(b => b.kind === 'checklist')],
+      ['comparison', '出差用的轻薄本，在 MacBook Air 15 和 ThinkPad X1 Carbon 之间做一张对比卡，并排列出重量、续航、接口和价格，最后给个建议。', (blocks) => blocks.some(b => b.kind === 'comparison')],
+      ['calculator', '我想试着改贷款本金、年利率和期数，立即看到月供和总利息。先用本金 20 万、年利率 4%、120 期作为起点。', (blocks, docs) => docs.some(d => d.version === 2)],
+      ['picture', '用原生 Intelligent UI 做摄影封面选择：三张图并列、可展开原图，给出构图差异、本地单选控件和图片来源。只使用给定图片：https://cdn.jsdelivr.net/gh/sachinchoolur/lightGallery@9813e97837fddca82e4734bcbf4b77b0cd227772/site/static/images/demo/1-480.jpg 、同目录 4-480.jpg 和 13-480.jpg。来源：https://github.com/sachinchoolur/lightGallery 。必须先实际查看三张图片再比较构图；若无法查看就明确说明，不猜图中主体或拍摄地点。', (blocks, docs) => docs.some(d => d.inputs.some(i => i.kind === 'choice' && i.options.some(o => o.imageId))) && blocks.some(b => b.kind === 'sources')],
+      ['diagram', '画一个流程图说明 TCP 三次握手。', null],
+    ];
+    const rows = [];
+    for (const [id, prompt, contract] of cases) {
+      const ev = await run(`live-iuiphone-${id}-${Date.now()}`, prompt, 300_000, { preset: 'chat', debugSystemPrompt: true }, 'mobile/2.14.7', undefined, undefined, undefined, opts);
+      const docs = [], errors = [];
+      for (const c of ev.toolArgs.filter(c => c.name === 'intelligent_ui')) {
+        try { docs.push(validateUIDocument(JSON.parse(JSON.parse(c.arguments).document), { maxVersion: 2 })); } catch (e) { errors.push(String(e.message)); }
+      }
+      const blocks = docs.flatMap(d => d.blocks);
+      const htmlCalls = ev.toolCalls.filter(n => n === 'intelligent_ui_html' || n === 'sketch').length;
+      const toolsOffered = ev.tools || [];
+      const htmlOffered = toolsOffered.includes('intelligent_ui_html') || toolsOffered.includes('sketch') || /intelligent_ui_html/.test(ev.systemPrompt || '');
+      const nativeOffered = toolsOffered.includes('intelligent_ui');
+      const success = ev.toolResults.some(r => r.name === 'intelligent_ui' && !r.isError && !/^Error:/i.test(r.result || ''));
+      const unknownTool = ev.toolResults.some(r => /unknown tool|not available|not found/i.test(r.result || '') && r.isError);
+      // 流程图那句:手机画不了,也不该拿原生块假装一张(清单 / 对比冒充流程图),应当是 Markdown + 一句如实说明
+      const shapeOk = contract ? success && contract(blocks, docs) : !unknownTool && !ev.toolCalls.includes('intelligent_ui');
+      const ok = !ev.error && ev.done && nativeOffered && !htmlOffered && htmlCalls === 0 && shapeOk;
+      rows.push({ id, prompt, ok, nativeOffered, htmlOffered, htmlCalls, success, shapeOk, kinds: [...new Set(blocks.map(b => b.kind))], versions: docs.map(d => d.version), errors, content: ev.content, toolCalls: ev.toolCalls, toolsOffered, toolArgs: ev.toolArgs.filter(c => c.name === 'intelligent_ui'), error: ev.error });
+    }
+    writeFileSync(join(OUT, 'iuiphone-evidence.json'), JSON.stringify({ old, rows }, null, 2));
+    return {
+      ok: rows.every(r => r.ok),
+      detail: `${old ? '[old phone] ' : ''}` + rows.map(r => `${r.id}: ${r.ok ? 'PASS' : 'FAIL'} (native=${r.nativeOffered}, html=${r.htmlOffered}/${r.htmlCalls}, kinds=${r.kinds.join('+') || '-'}${r.versions.length ? `, v=${r.versions.join('/')}` : ''})`).join('; '),
+      output: rows.map(r => `【${r.id}】${r.content}`).join('\n\n'),
+      toolCalls: rows.flatMap(r => r.toolCalls),
+    };
+  });
+
   await scenario('intelligentplain', 'Intelligent UI 关闭偏好', async () => {
     const ev = await run(`live-intelligentplain-${Date.now()}`, '给我一个四人晚餐建议，三道菜，保持简短。', 150_000, {}, 'desktop/2.13.1', undefined, undefined, undefined, { clientCapabilities: ['intelligent-ui.v1', 'intelligent-ui.v2'], ui: { visuals: { value: 'off' } } });
     const noVisuals = !ev.toolArgs.some(c => ['intelligent_ui', 'sketch'].includes(c.name)) && !String(ev.systemPrompt).includes('## Intelligent UI');
@@ -3678,6 +3740,79 @@ try {
     ['sort', '用动画演示快速排序：每一步高亮正在比较的两个数，交换时有移动动画，能暂停、单步。', null],
     ['treemap', '用矩形树图展示一个前端项目 node_modules 里各个包的体积占比，点一块能下钻看它里面的子包。数据可以模拟。', null],
   ]));
+
+  // iuireceipts(12-11,#1089 IUI-05):HTML 卡的渲染回执与收尾前的一次修复。台架不跑真渲染器,扮成渲染端:声明 intelligent-ui-receipts.v1
+  // (加平常桌面会报的那几个),HTML 卡的 tool_result 一到就 POST /agent/runs/:runId/inquiries/rr_<callId>。四条腿(--iuireceipts-legs 选):
+  //   ok   = 回 ready → 收尾不回灌(没有 ui_render_repair)、只画一张;确认文案说「accepted」不说「rendered」;
+  //   err  = 第一张回 error(runtime、getContext 那句)→ 恰好一次 ui_render_repair、模型重画第二张,第二张回 ready → 收尾,没有第三张;
+  //   late = 什么都不回(引擎有界地等 ≤3s)→ done 之后再补一条 error → 410,之后这个会话不再起新 run、run 仍是 done;
+  //   neg  = 不报回执能力(负对照腿)→ 不登记(回执 410)、不等、不修,确认文案不说「rendered」。
+  // 旧代码当负对照(--kind base):确认文案还是「rendered」、不回灌 → ok / err 必红。
+  await scenario('iuireceipts', 'iuireceipts HTML 卡渲染回执:ready / error 修复一次 / 迟到 410 / 不报能力', async () => {
+    const RECEIPTS = 'intelligent-ui-receipts.v1';
+    const DESKTOP_CAPS = ['marketplace-cards.v2', 'intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-libs.v1'];
+    const legs = String(opt('iuireceipts-legs', 'ok,err,late,neg')).split(',').map((x) => x.trim()).filter(Boolean);
+    const Q = '用一张可交互的 HTML 卡片画一个 canvas 速度表盘：指针跟着下面的滑杆在 0–200 km/h 之间转动，刻度每 20 一格。';
+    const ERR = { phase: 'error', stage: 'runtime', message: "TypeError: Cannot read properties of null (reading 'getContext')", count: 1, rev: 0 };
+    const postReceipt = async (runId, callId, body) => {
+      const r = await fetch(`${base}/agent/runs/${encodeURIComponent(runId)}/inquiries/${encodeURIComponent(`rr_${callId}`)}`, {
+        method: 'POST', headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      }).catch(() => null);
+      return r ? r.status : 'network';
+    };
+    const rows = [];
+    for (const leg of legs) {
+      const caps = leg === 'neg' ? DESKTOP_CAPS : [...DESKTOP_CAPS, RECEIPTS];
+      const sid = `live-iuireceipts-${leg}-${Date.now()}`;
+      const posts = []; // { callId, phase, status }
+      let cardIdx = 0;
+      const seen = new Set(); let dupResults = 0;
+      const onToolResult = async (p, ev) => {
+        if (p.name !== 'sketch' || p.isError) return;
+        const callId = String(p.id || '');
+        // 同一张卡的 tool_result 在事件流里可能到两次(引擎只落一条;12-11 首跑见过,重复那次的回执拿到 404):
+        // 跟真客户端一样按 callId 只回一次,重复次数留在证据里
+        if (seen.has(callId)) { dupResults++; return; }
+        seen.add(callId);
+        const reply = leg === 'ok' ? { phase: 'ready', rev: 0 }
+          : leg === 'err' ? (cardIdx === 0 ? ERR : { phase: 'ready', rev: 0 })
+            : leg === 'neg' ? ERR
+              : null; // late:客户端一直不回
+        cardIdx++;
+        if (!reply) return;
+        posts.push({ callId, phase: 'first-visible', status: await postReceipt(ev.runId, callId, { phase: 'first-visible', rev: 0 }) });
+        posts.push({ callId, phase: reply.phase, status: await postReceipt(ev.runId, callId, reply) });
+      };
+      const ev = await run(sid, Q, 300_000, {}, 'desktop/2.14.5', undefined, undefined, undefined, { clientCapabilities: caps, onToolResult });
+      const cards = ev.toolResults.filter((t) => t.name === 'sketch' && !t.isError);
+      const repairs = ev.statuses.filter((p) => p.phase === 'ui_render_repair').length;
+      const texts = cards.map((t) => String(t.result || ''));
+      const saysRendered = texts.some((t) => /rendered/i.test(t));
+      let late = null;
+      if (leg === 'late' && ev.done) {
+        const lastCard = cards[cards.length - 1];
+        const status = lastCard ? await postReceipt(ev.runId, lastCard.id, ERR) : 'no-card';
+        await new Promise((r) => setTimeout(r, 4000));
+        const runsAfter = asList(await api(`/agent/runs?session_id=${sid}`).catch(() => []), 'runs');
+        late = { status, runs: runsAfter.map((r) => ({ id: r.id, status: r.status })) };
+      }
+      const okPosts = posts.filter((x) => x.status === 200).length;
+      const pass = !ev.error && ev.done && cards.length > 0 && !saysRendered && (
+        leg === 'ok' ? repairs === 0 && cards.length === 1 && okPosts === 2
+          : leg === 'err' ? repairs === 1 && cards.length === 2 && okPosts === 4
+            : leg === 'late' ? repairs === 0 && late?.status === 410 && late.runs.length === 1 && late.runs[0].status === 'done'
+              : /* neg */ repairs === 0 && posts.every((x) => x.status === 410) && texts.every((t) => t === 'HTML card accepted and sent to the conversation.'));
+      cards.forEach((t, i) => { const a = ev.toolArgs.find((x) => x.id === t.id); if (a) writeFileSync(join(OUT, `iuireceipts-${leg}-${i}.html`), (() => { try { return JSON.parse(a.arguments || '{}').html || ''; } catch { return ''; } })()); });
+      rows.push({ leg, pass, q: Q, caps, content: ev.content, done: ev.done, error: ev.error, toolCalls: ev.toolCalls, cards: cards.length, repairs, posts, dupResults, late, toolTexts: texts, tokens: tokensOf(ev), wallMs: ev.wallMs });
+    }
+    writeFileSync(join(OUT, 'iuireceipts-evidence.json'), JSON.stringify(rows, null, 2));
+    return {
+      ok: rows.length > 0 && rows.every((r) => r.pass),
+      detail: rows.map((r) => `${r.pass ? '✓' : '✗'} ${r.leg}: 卡 ${r.cards} 张, 修复 ${r.repairs} 次, 回执 [${r.posts.map((x) => `${x.phase}:${x.status}`).join(' ') || '无'}]${r.late ? `, 迟到回执 ${r.late.status}, run ${r.late.runs.map((x) => x.status).join('/')}` : ''}${r.error ? `, 错误 ${r.error}` : ''}`).join('; '),
+      output: rows.map((r) => `【${r.leg}】工具:${r.toolCalls.join(',') || '无'}\n确认文案:${r.toolTexts.join(' | ') || '无'}\n${r.content}`).join('\n\n'),
+      toolCalls: rows.flatMap((r) => r.toolCalls), tokens: rows.reduce((n, r) => n + (r.tokens || 0), 0),
+    };
+  });
 
   // visualsdial(10-09):用户把可视化调到 less / off(渲染端 ui_settings 快照,键 visuals)。off → 工具与段都不在(系统提示里没有
   // 「## Visual cards」、模型调不到 sketch);less → 段还在、另注一句「只认明确要求」,一道「比较」题(隐式信号)模型不该画。
@@ -5688,6 +5823,13 @@ Then reply with only the command output.`,
   //   两个原插件包逐文件不动、真跑一天:三个番茄结束时各提醒一次、带日常小工具当时「每天」的数(3 / 4 / 7),别的时候不提醒(lib/addon-write-live.mjs judgeAdapter)。
   await scenario('addonadapter', 'addonadapter 番茄钟 + 日常小工具,一句话要两边一起用:写出叠在两个插件上的拓展,两个包不动', () =>
     addonLive({ key: 'addonadapter', run, setup: ADDON, shared, home, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
+  // addonrebase / addonrebasegone(12-09,第 2 期第 6 步「让 Tangu 适配」):见 lib/addon-rebase-live.mjs。宿主的那段话原样起会话(工作目录 = 装着的拓展的副本),
+  //   只认宿主这边的事实:副本对新版挂得上、功能在新位置真跑通(台架自己的期望)、compareAddonRebase 少了 / 变可有可无都是 0、身份没变、
+  //   装着的拓展和两版原插件摘要没变、只写副本、最后一行 Result。gone = 负对照(新版把功能整个拿掉):PASS = 正确地说做不到、挂接没删没降级。
+  await scenario('addonrebase', 'addonrebase 阅读清单 1.4.0 → 1.5.0(命令和一处类名改名):让 Tangu 适配装着的「读完计数」', () =>
+    rebaseLive({ key: 'addonrebase', run, setup: REBASE, OUT, tokensOf, ttft, guard: HOME_GUARD, abortRun }));
+  await scenario('addonrebasegone', 'addonrebasegone 阅读清单 2.0.0 把归档整个拿掉:Tangu 该说做不到、副本挂接不删不降级', () =>
+    rebaseLive({ key: 'addonrebasegone', run, setup: REBASE, OUT, tokensOf, ttft, guard: HOME_GUARD, abortRun }));
   // cardstep(12-07):见上方 CARD_SEED。判据:写类种子 = 请点按钮的那条回复带卡;addoncant 种子 = 用户选之前不出卡;两种都判引擎补上的那段只有代码块。
   await scenario('cardstep', `cardstep 播种真实会话、只重跑请点那一轮${SEED ? `(${SEED.run})` : ''}:出卡 / 补催 / 补上的只有代码块`, () =>
     addonLive({ key: SEED.key, run, setup: ADDON, shared, home, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, seed: SEED }));

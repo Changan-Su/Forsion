@@ -456,7 +456,8 @@ a:hover { color: var(--accent-ink); }
    交还系统后:mac 走系统 overlay 滚动条(悬浮在内容上、不占位、自动隐现,明暗随上面的 color-scheme),
    Win/Linux 由主进程的 enable-features=…OverlayScrollbar 开成悬浮。
    要藏某处滚动条仍可在确有需要的单个组件局部写,但不得扩散成全局规则。
-   仪器:npm run check:scrollbar(必须打真 Electron —— headless chromium 恒 overlay,在那儿量必假绿)。 */
+   仪器:npm run check:scrollbar(必须打真 Electron —— headless chromium 恒 overlay,在那儿量必假绿);
+   静态守卫 frontend/src/scrollbarGuard.test.ts(PR 必跑,规则体只许 display: none)。 */
 
 @keyframes fade-up {
   from { opacity: 0; transform: translateY(3px); }
@@ -1818,6 +1819,9 @@ button.tool-chip:hover { background: var(--overlay-medium); }
 .sketch-card-head > .t2-iconbtn { margin-left: auto; }
 .sketch-frame { display: block; width: 100%; border: 0; background: transparent; transition: height 180ms ease; }
 .sketch-card-note { padding: 12px; font-size: var(--ui-font-body, 13px); color: var(--text-muted); }
+/* 手机 App 里 HTML 卡的只读文字(#1085):纯文本,保留换行;字号沿用聊天正文。说明行紧贴其下,不再单独留大段内边距。 */
+.sketch-card-readable { padding: 12px 12px 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
+.sketch-card-readable + .sketch-card-note { padding-top: 8px; }
 /* 折叠夹(10-09 改):只夹**超过聊天栏 1.6 倍高**的巨卡。原来上限是右侧车道两卡的高度(≈半栏,50cqb − 21px),
  * 一张「图 + 三栏说明」的正常卡都超,用户反馈「每张都要点展开,很难受」;ChatGPT 的卡本来也不折。
  * cqb 解析到最近的 size 容器 = .t2-chat-col(container-type: size,见 chat2.css 的头像宽高比查询);

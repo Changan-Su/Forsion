@@ -34,6 +34,7 @@ function sseLines(events) {
 async function startStubEngine(data = {}) {
   const seen = {
     runs: [], configs: [], inquiries: [], approvals: [], approvalRules: [], search: [], checkpoints: 0, restore: [], messagesDeleted: [], sessionCreates: [],
+    receipts: [], // HTML 卡渲染回执(#1089,POST /inquiries/rr_<callId>):{ runId, callId, body }
   };
   const queue = [];
   const state = {
@@ -147,7 +148,9 @@ async function startStubEngine(data = {}) {
     if (/^\/agent\/runs\/[^/]+\/inquiries\/[^/]+$/.test(p)) {
       const b = await body();
       const runId = p.split('/')[3];
-      const inquiryId = p.split('/').pop();
+      const inquiryId = decodeURIComponent(p.split('/').pop());
+      // 渲染回执借的是这条路,不是在答询问:只记下来,不续播、不收尾挂住的 run(与真引擎 routes/approvals.ts 的 rr_ 分支同口径)
+      if (inquiryId.startsWith('rr_')) { seen.receipts.push({ runId, callId: inquiryId.slice(3), body: b }); return json({ ok: true }); }
       seen.inquiries.push({ inquiryId, answer: b.answer });
       // 与真引擎同序:兑现 → 广播 inquiry_result → run 收尾
       const o = open.get(runId);

@@ -3,12 +3,12 @@
  */
 import { createHash } from 'crypto'
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
-import { mkdtempSync, readFileSync, existsSync, mkdirSync, writeFileSync, statSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, existsSync, mkdirSync, writeFileSync, statSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import JSZip from 'jszip'
 import { planZipFiles, planZipEntries, ZipPlanError } from '../shared/marketPackage'
-import { HEALTH_STORE_SLUG, installMarketZip, skillVersion, isSafeSlug, isJunkPath, computeStripPrefix, safeEntryPath, extractZipToDir, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, detectMarketType, marketItemDir, toArchiveUrl, downloadCandidates, downloadZip, DownloadFailed, matchesIntegrity, INTEGRITY_MISMATCH, packageIntegrityOf, type DownloadProgress } from './marketInstall'
+import { HEALTH_STORE_SLUG, installMarketZip, skillVersion, isSafeSlug, isJunkPath, computeStripPrefix, safeEntryPath, extractZipToDir, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, detectMarketType, marketItemDir, toArchiveUrl, downloadCandidates, downloadZip, DownloadFailed, matchesIntegrity, INTEGRITY_MISMATCH, packageIntegrityOf, writeStorePlugin, type DownloadProgress } from './marketInstall'
 
 async function zipOf(names: string[]): Promise<Buffer> {
   const z = new JSZip()
@@ -462,4 +462,129 @@ it('only replaces the Health store installation with a fully verified archive', 
     expect(readFileSync(join(dest, 'main.js'))).toEqual(original)
     expect(existsSync(join(dest, 'unsigned.js'))).toBe(false)
   } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+describe('writeStorePlugin(商店装 Forsion 插件写目录:本机适配过的拓展同版本重装先留底、整目录换)', () => {
+  const FOLDER = 'market-0f8f3c1e-2d4b-4c6a-9b1e-7a2f5d3c4b1a'
+  const addon = (version = '1.0.0', id = 'review-boost') => ({ id, name: 'Review boost', version, extends: { id: 'flashcards' } })
+  async function pkg(files: Record<string, string>): Promise<Buffer> {
+    const z = new JSZip()
+    for (const [n, t] of Object.entries(files)) z.file(n, t)
+    return Buffer.from(await z.generateAsync({ type: 'nodebuffer' }))
+  }
+  function tree(dir: string): Record<string, string> {
+    const out: Record<string, string> = {}
+    const walk = (d: string, rel: string): void => {
+      for (const n of readdirSync(d)) {
+        const p = join(d, n), r = rel ? `${rel}/${n}` : n
+        if (statSync(p).isDirectory()) walk(p, r); else out[r] = readFileSync(p, 'utf8')
+      }
+    }
+    walk(dir, '')
+    return out
+  }
+  /** 装着的 = 本机适配过的那份(多一个文件);商店的包 = 同版本原版。 */
+  const made: string[] = []
+  afterAll(() => { for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true }) })
+  function home(installed: Record<string, unknown> = addon()): { dest: string; plugins: string } {
+    const h = mkdtempSync(join(tmpdir(), 'store-write-')); made.push(h)
+    const plugins = join(h, 'plugins'), dest = join(plugins, FOLDER)
+    mkdirSync(dest, { recursive: true })
+    writeFileSync(join(dest, 'manifest.json'), JSON.stringify(installed))
+    writeFileSync(join(dest, 'main.js'), 'adapted')
+    writeFileSync(join(dest, 'adapted-extra.js'), 'only in the adapted copy')
+    return { dest, plugins }
+  }
+  const storeZip = (m: Record<string, unknown> = addon()) => pkg({ 'manifest.json': JSON.stringify(m), 'main.js': 'store original' })
+  /** 假的 rebase:记下调用;reinstall 照真的那样把包解进旁边的目录再整目录换。 */
+  function fakeRebase(record: 'adapted' | 'yes' | 'no' | 'unknown', fail?: { code: string }) {
+    const calls: { record: string[]; reinstall: Array<{ folder: string; addonId: string; version: string; records: unknown }> } = { record: [], reinstall: [] }
+    return {
+      calls,
+      rebase: {
+        storeRecord: async (f: string) => { calls.record.push(f); return record },
+        storeReinstall: async (r: Parameters<NonNullable<Parameters<typeof writeStorePlugin>[0]['rebase']>['storeReinstall']>[0]) => {
+          calls.reinstall.push({ folder: r.folder, addonId: r.addonId, version: r.version, records: r.records })
+          if (fail) throw Object.assign(new Error(`rebase ${fail.code}`), fail)
+          const dir = join(dirname(join(tmpdir(), 'x')), `fake-${Date.now()}`) // 只为拿到文件数;真实换法在 addonRebase.test.ts
+          await r.extract(dir); rmSync(dir, { recursive: true, force: true })
+          return { kept: true as const, jobId: '0123456789abcdef', records: { k: 'v' }, adapted: true }
+        },
+      },
+    }
+  }
+  const keepSpy = () => { const calls: boolean[] = []; return { calls, keepBefore: async (replace: boolean) => { calls.push(replace) } } }
+
+  it('没给 rebase(开关关着 / 沙箱实例)、记录 = no、来的或装着的不是拓展:和以前一字不差(keepBefore(false) + 原地解压,多出来的文件还在)', async () => {
+    const cases: Array<{ name: string; rebase: 'none' | 'yes' | 'no'; installed?: Record<string, unknown>; incoming?: Record<string, unknown> }> = [
+      { name: 'off', rebase: 'none' },
+      { name: 'no record', rebase: 'no' },
+      { name: 'plain plugin', rebase: 'yes', installed: { id: 'review-boost', version: '1.0.0' }, incoming: { id: 'review-boost', version: '1.0.0' } },
+      { name: 'incoming not an add-on', rebase: 'yes', incoming: { id: 'review-boost', version: '1.0.0' } },
+    ]
+    for (const c of cases) {
+      const a = home(c.installed), b = home(c.installed)
+      const buf = await storeZip(c.incoming)
+      const k = keepSpy()
+      const f = c.rebase === 'none' ? null : fakeRebase(c.rebase)
+      const r = await writeStorePlugin({ buf, dest: a.dest, slug: FOLDER, keepBefore: k.keepBefore, rebase: f?.rebase ?? null, isBuiltin: () => false })
+      const legacy = await installMarketZip(buf, b.dest, ['manifest.json']) // 今天的那一行
+      expect({ name: c.name, r, keep: k.calls, reinstall: f?.calls.reinstall ?? [] }).toEqual({ name: c.name, r: { files: legacy }, keep: [false], reinstall: [] })
+      expect(tree(a.dest)).toEqual(tree(b.dest))
+      expect(tree(a.dest)['adapted-extra.js']).toBe('only in the adapted copy')
+    }
+  })
+  it('有记录 / 记录读不全 + 同版本(或装着的读不出版本):走留底重装,带上筛过的记录', async () => {
+    for (const record of ['adapted', 'yes', 'unknown'] as const) {
+      for (const installed of [addon(), { ...addon(), version: undefined }, { ...addon(), version: '1.0' }]) {
+        const a = home(installed)
+        const k = keepSpy()
+        const f = fakeRebase(record)
+        const r = await writeStorePlugin({ buf: await storeZip(), dest: a.dest, slug: FOLDER, keepBefore: k.keepBefore, rebase: f.rebase, records: { x: 'y' }, isBuiltin: () => false })
+        expect(r).toEqual({ files: 2, kept: { jobId: '0123456789abcdef', records: { k: 'v' }, adapted: true } })
+        expect(k.calls).toEqual([]) // 同版本:不进 .plugin-versions(同版本号两份会互相盖)
+        expect(f.calls.reinstall).toEqual([{ folder: FOLDER, addonId: FOLDER, version: '1.0.0', records: { x: 'y' } }])
+        expect(tree(a.dest)['main.js']).toBe('adapted') // 换法交给 rebase(这里是假的,没动目录)
+      }
+    }
+  })
+  it('有记录 + 不同版本(手动更新):照常原地解压、装着的那份进旧版;只有它此刻正是换上的副本(adapted)才换掉版本库里同版本号的那份', async () => {
+    for (const record of ['adapted', 'yes', 'unknown'] as const) {
+      const a = home()
+      const k = keepSpy()
+      const f = fakeRebase(record)
+      const r = await writeStorePlugin({ buf: await storeZip(addon('1.1.0')), dest: a.dest, slug: FOLDER, keepBefore: k.keepBefore, rebase: f.rebase, isBuiltin: () => false })
+      expect({ record, r, keep: k.calls, reinstall: f.calls.reinstall }).toEqual({ record, r: { files: 2 }, keep: [record === 'adapted'], reinstall: [] })
+      expect(tree(a.dest)['main.js']).toBe('store original')
+    }
+  })
+  it('记录读不全(unknown)而这份走不了留底(不是 market 文件夹 / 摘要认不准):照以前原地解压,不挡重装;有记录(yes)时照样报错、目录不动', async () => {
+    for (const code of ['source', 'digest', 'untouched']) {
+      for (const record of ['unknown', 'yes'] as const) {
+        const a = home(), b = home()
+        const buf = await storeZip()
+        const k = keepSpy()
+        const f = fakeRebase(record, { code })
+        const run = writeStorePlugin({ buf, dest: a.dest, slug: FOLDER, keepBefore: k.keepBefore, rebase: f.rebase, isBuiltin: () => false })
+        if (record === 'unknown') {
+          expect(await run).toEqual({ files: await installMarketZip(buf, b.dest, ['manifest.json']) })
+          expect(k.calls).toEqual([false])
+          expect(tree(a.dest)).toEqual(tree(b.dest))
+        } else {
+          await expect(run).rejects.toThrow(`rebase ${code}`)
+          expect(tree(a.dest)['main.js']).toBe('adapted')
+        }
+      }
+    }
+  })
+  it('来的包是内置 id(非 market 编号的文件夹):换之前就拒,目录不动', async () => {
+    const h = mkdtempSync(join(tmpdir(), 'store-write-')); made.push(h)
+    const dest = join(h, 'plugins', 'flashcards-pro')
+    mkdirSync(dest, { recursive: true })
+    writeFileSync(join(dest, 'manifest.json'), JSON.stringify(addon('1.0.0', 'core-pkg'))); writeFileSync(join(dest, 'main.js'), 'adapted')
+    const f = fakeRebase('yes')
+    await expect(writeStorePlugin({ buf: await storeZip(addon('1.0.0', 'core-pkg')), dest, slug: 'flashcards-pro', keepBefore: async () => {}, rebase: f.rebase, isBuiltin: (x) => x === 'core-pkg' })).rejects.toThrow('install: builtin')
+    expect(f.calls.reinstall).toEqual([])
+    expect(readFileSync(join(dest, 'main.js'), 'utf8')).toBe('adapted')
+  })
 })

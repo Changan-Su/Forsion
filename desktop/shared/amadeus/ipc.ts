@@ -59,6 +59,8 @@ export const IPC = {
   deleteFolder: 'folder:delete',
   moveFolder: 'folder:move',
   trashEntry: 'trash:put',
+  /** 主进程专用(内容拓展退订,C7):每个文件还是给的摘要才进回收站;不进渲染层的桥,也不给远端。 */
+  trashIfSame: 'trash:putIfSame',
   listTrash: 'trash:list',
   restoreTrash: 'trash:restore',
   deleteTrashEntry: 'trash:delete',

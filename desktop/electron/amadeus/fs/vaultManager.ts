@@ -603,10 +603,11 @@ export class VaultManager {
     return name
   }
 
-  /** 移入回收站(文件或文件夹)。 */
-  trashEntry(rel: string): Promise<void> { return this.trashTransaction(() => this.performTrashEntry(rel)) }
+  /** 移入回收站(文件或文件夹)。`expectedRoot`:轮到它时打开的必须还是这个库(内容拓展退订按库核过摘要,换了库就不挪)。 */
+  trashEntry(rel: string, expectedRoot?: string): Promise<void> { return this.trashTransaction(() => this.performTrashEntry(rel, expectedRoot)) }
 
-  private async performTrashEntry(rel: string): Promise<void> {
+  private async performTrashEntry(rel: string, expectedRoot?: string): Promise<void> {
+    if (expectedRoot !== undefined && this.getRoot() !== expectedRoot) throw new Error('The vault changed')
     const srcAbs = this.resolveInVault(rel)
     if (srcAbs === this.requireRoot()) throw new Error('Refusing to trash the vault root')
     await fs.mkdir(this.trashDir(), { recursive: true })

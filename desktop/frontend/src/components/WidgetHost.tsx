@@ -132,26 +132,23 @@ export function WidgetMeta({ saved, html, deleted, sessionSlug }: { saved: Saved
   )
 }
 
-/** 对话里的 intelligent_ui 调用:存成了小组件的,标题下多一行卡头;同一张改过几版,只有最新那次是活的,之前的压成一行。 */
+/** 对话里的 intelligent_ui 调用:存成了小组件的,标题下多一行卡头;同一张改过几版,只有最新那次是活的,之前的压成一行。
+ *  生成中与存好后是同一棵树(#1090 07a):结果回来才认出小组件,换一棵树会把生成中改过的值、焦点和选区都扔掉。 */
 export function ChatIntelligentUi({ event, live, stateScope, onAsk, sessionId }: { event: ToolEvent; live: boolean; stateScope?: string; onAsk?: (text: string) => void; sessionId?: string }): React.JSX.Element {
-  const saved = event.done && !event.isError ? savedWidgetOf(event.result) : null
-  const desktop = currentPlatform() === 'desktop'
-  const ui = readTanguIntelligentUi()
-  if (!ui) return <></> // 只在 Tangu 的对话里用到,Tangu 激活时已交出渲染件
-  const { IntelligentUi } = ui
-  if (!saved || !desktop) return <IntelligentUi event={event} live={live} stateScope={stateScope} onAsk={onAsk} />
-  return <ChatWidgetCall event={event} live={live} onAsk={onAsk} saved={saved} sessionId={sessionId} />
+  const saved = event.done && !event.isError && currentPlatform() === 'desktop' ? savedWidgetOf(event.result) : null
+  if (!readTanguIntelligentUi()) return <></> // 只在 Tangu 的对话里用到,Tangu 激活时已交出渲染件
+  return <ChatWidgetCall event={event} live={live} onAsk={onAsk} saved={saved} sessionId={sessionId} stateScope={stateScope} />
 }
 
-function ChatWidgetCall({ event, live, onAsk, saved, sessionId }: { event: ToolEvent; live: boolean; onAsk?: (text: string) => void; saved: SavedWidget; sessionId?: string }): React.JSX.Element {
+function ChatWidgetCall({ event, live, onAsk, saved, sessionId, stateScope }: { event: ToolEvent; live: boolean; onAsk?: (text: string) => void; saved: SavedWidget | null; sessionId?: string; stateScope?: string }): React.JSX.Element {
   const { t } = useI18n()
-  const st = useWidget(saved.id)
+  const st = useWidget(saved?.id)
   const [peek, setPeek] = useState(false)
-  const projectPath = useApp((s) => (sessionId ? [...s.sessions, ...s.archivedSessions].find((x) => x.id === sessionId)?.project_path : undefined))
-  const sessionSlug = useSessionAgentSlug(sessionId)
-  if (saved.scope === 'project') rememberWidgetProject(saved.id, projectPath)
-  const latest = st.status === 'ok' ? st.widget : null
-  if (latest && latest.rev > saved.rev) {
+  const projectPath = useApp((s) => (saved && sessionId ? [...s.sessions, ...s.archivedSessions].find((x) => x.id === sessionId)?.project_path : undefined))
+  const sessionSlug = useSessionAgentSlug(saved ? sessionId : undefined)
+  if (saved?.scope === 'project') rememberWidgetProject(saved.id, projectPath)
+  const latest = saved && st.status === 'ok' ? st.widget : null
+  if (saved && latest && latest.rev > saved.rev) {
     const jump = (): void => {
       const live = [...document.querySelectorAll<HTMLElement>(`[data-widget-id="${saved.id}"][data-widget-live]`)].at(-1)
       if (live) live.scrollIntoView({ block: 'center', behavior: 'smooth' }); else setPeek((v) => !v)
@@ -164,13 +161,14 @@ function ChatWidgetCall({ event, live, onAsk, saved, sessionId }: { event: ToolE
       </div>
     )
   }
-  const records = latest && latest.rev === saved.rev ? rowsOf(latest) : undefined
+  const records = saved && latest && latest.rev === saved.rev ? rowsOf(latest) : undefined
   const IntelligentUi = readTanguIntelligentUi()?.IntelligentUi
   if (!IntelligentUi) return <></>
+  // 存好后状态改存小组件自己的键(卡片区 / 仪表盘共用);生成中改过的那几项由 NativeDocument 交接过去。
   return (
-    <div data-widget-id={saved.id} data-widget-live="">
-      <IntelligentUi event={event} live={live} onAsk={onAsk} records={records} stateKey={widgetStateKey(saved.id)}
-        head={<WidgetMeta saved={saved} html={false} deleted={!!latest?.deletedAt} sessionSlug={sessionSlug} />} />
+    <div data-widget-id={saved?.id} data-widget-live={saved ? '' : undefined}>
+      <IntelligentUi event={event} live={live} onAsk={onAsk} records={records} stateScope={stateScope} stateKey={saved ? widgetStateKey(saved.id) : undefined}
+        head={saved ? <WidgetMeta saved={saved} html={false} deleted={!!latest?.deletedAt} sessionSlug={sessionSlug} /> : undefined} />
     </div>
   )
 }

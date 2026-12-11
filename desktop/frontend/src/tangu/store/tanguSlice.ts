@@ -17,7 +17,8 @@ import { bindSession, focusRef, focusTarget, forgetSession, homeTarget, inheritB
 import { capsForRef } from '../../services/engine/targetCaps'
 import { healthOf, isTerminal } from '../../services/engine/health'
 import { isProjectWorkspace, newSessionConfig, projectDefaultsForNewSession, settleModes, settlePlanMode } from '../../stores/projectSettings'
-import { abortRunAndWait, cancelSteer, currentPlatform, expediteSteer, listActiveRuns, resolveApproval, resolveInquiry, startRun, steerRun, subscribeRunEvents } from '../../services/agentRunService'
+import { abortRunAndWait, cancelSteer, currentPlatform, expediteSteer, listActiveRuns, resolveApproval, resolveInquiry, sendRenderReceipt, startRun, steerRun, subscribeRunEvents } from '../../services/agentRunService'
+import { forgetSketchRun, markLiveSketch, setSketchReceiptSink, sketchReceiptKey } from '../../components/SketchCard' // 经 SketchCard 转出:不加新的宿主依赖(见那边的注释)
 import { effectiveTtsConfig, speakMessage, stopSpeaking, ttsState } from '../../services/ttsService'
 import { splitSuggestions } from '../../views/chat2/suggest'
 import { clearSuggestion, requestSuggestion } from '../../views/chat2/promptSuggest'
@@ -33,13 +34,15 @@ import { AGENT_WRITE_TOOLS, DESK_EDIT_TOOLS, DESK_PERSIST_KEY, agentSlot, agentW
 import { deskAcceptsFiles } from '../../amadeus/plugins/deskCompanion'
 import { HUMAN_DESK_PERSIST_KEY, adoptHumanDesk, deskSideOf, humanDeskPauseMs, humanDeskReduce, humanDeskSessionsChanged, humanWatching, packHumanDeskMap, unpackHumanDeskMap, type DeskSide, type HumanDeskAction, type HumanDeskCore, type HumanDeskState } from '../../stores/humanDeskPlan'
 import { usePageStore } from '../../amadeus/store/pageStore'
-import { registerMessages, translate, translationValues } from '../../i18n'
+import { currentLocale, registerMessages, translate, translationValues } from '../../i18n'
 import { pointsReadToken, publishAccountQuota, reconcilePointsRead } from '../../services/accountQuota'
 import { sanitizeAnswerBy, sanitizeApprovalBrowser, sanitizeApprovalPreviewI18n, sanitizeApprovalReason, sanitizeApprovalRemote } from '../../approvalReason'
 import { normalizeSessionEmoji } from '../../../../../tangu-agent/src/contracts/sessionEmoji'
 import { isRunErrorKind } from '../../../../../tangu-agent/src/contracts/runErrorKind'
 import { turnResumeMarker, isContinuationRow, isInterruptReason, parseInterruptedNotice, type InterruptReason, type TurnResumeReason } from '../../../../../tangu-agent/src/contracts/turnResume'
 import { inflightFromResult, markUnfinishedInflight, type ToolEventWithInflight } from '../inflightTool'
+import { markUICardsSent, pendingUICards, seenUICards } from '../../components/intelligentUiSnapshot'
+import { savedWidgetOf } from '../../services/widgetClient'
 import { interruptedRunError, isInterruptedRunError } from '../../views/chat2/continueTurn'
 import { isEngineModelNoApiKey } from '../../../../../tangu-agent/src/contracts/engineModelError'
 import { DEFAULT_APPROVAL, applyPreset, stickyDefaults, withAmadeusWorkspace } from '../../../../../tangu-agent/src/contracts/sessionDefaults'
@@ -492,6 +495,9 @@ const planAutoStart = new Set<string>()
  * 所有终结路径统一在 endRun 清理(同 planAutoStart)。
  */
 const uiActionOwnedRuns = new Set<string>()
+// HTML 卡渲染回执(#1089)的出口:只有本窗口发起的 run 的卡会被 markLiveSketch(同 G2 归属),回执打到会话所在的引擎。
+// 热更新的界面包跑在旧宿主上时这几个导出是 undefined(旧宿主也不报回执能力,引擎不会等):先判再调。
+if (typeof setSketchReceiptSink === 'function') setSketchReceiptSink((run, callId, body) => { void sendRenderReceipt(targetForSession(run.sessionId), run.runId, callId, body) })
 /**
  * G3 · 已处理过的 ackId。**G2 的按 run 归属挡不住这一格**:
  * 云端 worker 上报事件是**至少一次**语义 —— `httpStateStore` 的注释写得很直白:server 已提交但
@@ -1777,6 +1783,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         const owner = list.find((m) => m.id === assistantId)?.toolEvents?.some((tt) => tt.id === pl.id)
           ? assistantId
           : [...list].reverse().find((m) => m.toolEvents?.some((tt) => tt.id === pl.id))?.id ?? assistantId
+        let liveSketch = ''
         patchMessage(sessionId, owner, (m) => {
           const evs = (m.toolEvents || []).slice()
           const i = evs.findIndex((tt) => tt.id === pl.id)
@@ -1792,11 +1799,14 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
             // sketch 完成即上卡(挂 tool_result 不挂 tool_call:引擎尺寸闸拒掉的不画;callId 去重防 SSE 重放双画)
             const sk = sketchFromToolEvent(evs[i])
             if (sk && !(m.sketches || []).some((s) => s.callId === sk.callId)) {
+              liveSketch = sk.callId
               return { ...m, toolEvents: evs, sketches: [...(m.sketches || []), sk] }
             }
           }
           return { ...m, toolEvents: evs }
         })
+        // 渲染回执(#1089):本窗口发起、没在停止的 run 里新画出的卡,从此回报画没画成(历史回放不走这条,不回报)
+        if (liveSketch && uiActionOwnedRuns.has(runId) && !stoppedRuns.has(runId) && typeof markLiveSketch === 'function' && typeof sketchReceiptKey === 'function') markLiveSketch(sketchReceiptKey(`${sessionId}:${owner}`, liveSketch), { runId, sessionId, callId: liveSketch }) // 键与 EditorialMessage 给卡的 stateScope(会话:消息)同形
         host.noteAgentWriteEnd(String(pl.id), !pl.isError) // 归属账本:成功 → 宽限期;失败 → 立即撤销(不是写类工具的 id 查不到,无操作)
         if (!pl.isError) get().deskAutoShow(sessionId, String(pl.id)) // 成功:磁盘真身顶格(覆盖直播格)
         // 插件结果卡片声明落点 desk 的:直播到达这一刻进 Desk 一次(按需加载:卡片模块拉着插件宿主,store 不静态引它)
@@ -3763,8 +3773,18 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       : (get().sessions.find((s) => s.id === sessionId)?.model_id || useChildChat.getState().sessions[sessionId]?.model_id || defaultModelOf(get(), refForSession(sessionId)) || get().modelsResp?.defaultModelId || undefined)
     const quotaFallback = Date.now() - (quotaFallbackNext.get(sessionId) ?? 0) < 15_000
     quotaFallbackNext.delete(sessionId)
+    // 卡片上用户做过、模型还没看到的(勾选 / 输入 / 按钮改过的值,#1086 03a):随这条消息带给引擎,只进本轮上下文。
+    // 小组件卡的状态归小组件自己(对话 / 卡片区 / 仪表盘共用一份),这里不带。读不了就不带,不挡发送。
+    let cards: ReturnType<typeof pendingUICards> = []
     try {
-      const r = await startRun(targetForSession(sessionId), { sessionId, message: text, modelId: sessionModelId, attachments, agentConfig, ...(quotaFallback ? { quotaFallback } : {}) })
+      const desktop = currentPlatform() === 'desktop'
+      cards = pendingUICards(sessionId, get().messagesBySession[sessionId] || [], currentLocale() === 'en' ? 'en' : 'zh', { skip: (ev) => desktop && !!savedWidgetOf(ev.result) })
+    } catch { cards = [] }
+    try {
+      const uiState = cards.filter((c) => !c.carried).map((c) => c.snapshot)
+      const r = await startRun(targetForSession(sessionId), { sessionId, message: text, modelId: sessionModelId, attachments, agentConfig, ...(quotaFallback ? { quotaFallback } : {}), ...(uiState.length ? { uiState } : {}) })
+      // 只记引擎回执写进上下文的卡(+ 本条正文自带状态的卡);老引擎不回执 → 留到下次再带,无害。
+      markUICardsSent(seenUICards(cards, r.uiStateSeen))
       if (typeof window !== 'undefined') window.tangu?.reportComputerUseChat?.('start', sessionId, r.runId)
       uiActionOwnedRuns.add(r.runId) // G2:本窗口是这条 run 的发起者 → 只有本窗口执行它的界面动作
       if (seedFrom) set((st) => { const next = { ...st.seedOnceBySession }; delete next[sessionId]; return { seedOnceBySession: next } })
@@ -4570,6 +4590,7 @@ function endRun(set: (fn: (s: AppState) => Partial<AppState>) => void, get: () =
   planAutoStart.delete(runId)
   if (typeof window !== 'undefined') window.tangu?.reportComputerUseChat?.('end', sessionId, runId)
   uiActionOwnedRuns.delete(runId) // G2 归属标记随 run 终结释放(同 planAutoStart,统一在此清理)
+  if (typeof forgetSketchRun === 'function') forgetSketchRun(runId) // 这条 run 的卡不再回报渲染回执(引擎那头也已收尾)
   host.notifyClientSurfaces('runEnd', runId) // 能力面(手机操控)随 run 终结收尾;尽力而为,原生对未知 runId 应无操作
   const wd = runWatchdogs.get(runId)
   if (wd) { clearInterval(wd); runWatchdogs.delete(runId) }

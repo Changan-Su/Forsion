@@ -200,7 +200,7 @@ export function BookmarkCard({ url, onChangeUrl, onEmbed }: {
 
 /** 嵌入形态 `![[https://youtu.be/…]]` 的播放器。**裸 URL 走不到这里**(那是书签卡)。
  *
- *  ⚠️ frame-src 是**死白名单**(desktop index.html),这两个域已在册。再加平台 = 一次桌面发版,
+ *  ⚠️ frame-src 是**死白名单**(desktop 与 web 两份 index.html,手机 App 有意不放;videoEmbed.test.ts 钉住),这两个域已在册。再加平台 = 一次桌面发版,
  *  且旧安装版会是静默黑框(1.4.1 的 B 站前科)。别顺手加 Vimeo/抖音。
  *  非这两家的网页嵌入一律 <webview>(WebEmbed),见 webhost.test.ts。 */
 export function VideoIframe({ url, toCard }: { url: string; toCard?: () => void }): ReactElement | null {
