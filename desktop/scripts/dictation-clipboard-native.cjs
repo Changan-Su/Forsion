@@ -214,7 +214,8 @@ async function verifyHistory() {
     assert.equal(record.after.positive, true)
     assert.equal(record.after.protected, false)
     try {
-      record.panel = await historyAction('panel', ...markers, '-TargetHandle', String(record.protectedInsert.target.window))
+      const panelTarget = await editorStatus('seed', false)
+      record.panel = await historyAction('panel', ...markers, '-TargetHandle', String(panelTarget.target.window))
     } catch (error) { record.panel = { observed: false, cause: error.message } }
     if (record.panel.observed) {
       assert.equal(record.panel.protected, false)

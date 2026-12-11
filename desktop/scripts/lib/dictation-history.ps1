@@ -81,14 +81,15 @@ if ([DictationHistoryPanel]::GetForegroundWindow().ToInt64() -ne $TargetHandle) 
     @{ observed = $false; cause = 'owned editor is not foreground' } | ConvertTo-Json -Compress
     exit
 }
-[DictationHistoryPanel]::keybd_event(0x5B, 0, 0, [UIntPtr]::Zero)
-[DictationHistoryPanel]::keybd_event(0x56, 0, 0, [UIntPtr]::Zero)
-[DictationHistoryPanel]::keybd_event(0x56, 0, 2, [UIntPtr]::Zero)
-[DictationHistoryPanel]::keybd_event(0x5B, 0, 2, [UIntPtr]::Zero)
+[DictationHistoryPanel]::keybd_event(0x5B, 0x5B, 1, [UIntPtr]::Zero)
+try {
+    [DictationHistoryPanel]::keybd_event(0x56, 0x2F, 0, [UIntPtr]::Zero)
+    [DictationHistoryPanel]::keybd_event(0x56, 0x2F, 2, [UIntPtr]::Zero)
+} finally { [DictationHistoryPanel]::keybd_event(0x5B, 0x5B, 3, [UIntPtr]::Zero) }
 Start-Sleep -Milliseconds 850
 
 $panelFacts = [ordered]@{ observed = $false; positive = $false; protected = $false }
-$shellNames = @('TextInputHost','ShellExperienceHost','WindowsInternal.ComposableShell.Experiences.TextInput.InputApp')
+$shellNames = @('TextInputHost','ShellExperienceHost','WindowsInternal.ComposableShell.Experiences.TextInput.InputApp','explorer')
 foreach ($shell in @(Get-Process -Name $shellNames -ErrorAction SilentlyContinue)) {
     $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, [int]$shell.Id)
     $roots = [System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $condition)
