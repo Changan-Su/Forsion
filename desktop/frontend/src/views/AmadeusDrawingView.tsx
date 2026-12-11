@@ -3,7 +3,7 @@
  *  resolveAttachment 页相对落空会回退按 vault 根解析;与笔记内嵌 `![[X.excalidraw]]` 共享 drawingStore。 */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { MoreHorizontal, PenTool, Share2 } from 'lucide-react'
-import { inSingleColumnShell, UI_ZOOM_EVENT, type ViewProps } from '@lcl/engine'
+import { inSingleColumnShell, useNativeChromeExtras, usePhoneForm, UI_ZOOM_EVENT, type NativeChromePageAction, type ViewProps } from '@lcl/engine'
 import { ViewHead } from '@lcl/components'
 import { registerMessages, translate, useI18n } from '../i18n'
 import { openNote } from '../amadeusNav'
@@ -35,17 +35,40 @@ export function AmadeusDrawingView({ leaf, extendView }: ViewProps) {
   // Desk 磁贴(走查续七 7.7 A):只读预览,只画图;要改就「在白板中打开」或双击,进主区那块白板。
   const preview = leaf.params.preview === true
   // Host-drawn shell (plan B + D): only in the main area of a view that can extend into the right panel — the Library tab and the
-  // right-panel properties follow the main area's front whiteboard. In a side panel, a Desk preview / card, Mini (no extendView) or the
-  // phone shell (PR ③) the canvas keeps its own in-canvas shell (menu and library buttons). leaf.loc comes from the panel params, which
+  // right-panel properties follow the main area's front whiteboard. In a side panel, a Desk preview / card or Mini (no extendView) the
+  // canvas keeps its own in-canvas shell (menu and library buttons); the phone shell is pageShell below. leaf.loc comes from the panel params, which
   // a move between the main area and a side panel rewrites: the canvas then drops / re-registers its handle and the head row follows.
   // A canvas that cannot draw the shell never sends a handle (old Xuan, read-only), and then the head row stays away too.
   const shellHost = !preview && !inSingleColumnShell() && !!extendView && leaf.loc === 'main'
+  // Phone shell (phone B): the page's own More menu lists the canvas menu's rows (shellMode 'page'). Only while that menu lists
+  // a page's rows at all — the phone's form (the shell only reads `more` there); held sideways / wide the handle goes away and the
+  // canvas takes its own menu button back. Invariant: canvas menu button hidden ⇔ its rows are in the page's More menu.
+  const phoneForm = usePhoneForm()
+  const pageShell = !preview && inSingleColumnShell() && phoneForm && leaf.loc === 'main'
   const [shell, setShell] = useState<BoardShell | null>(null)
   const registerShell = useCallback((next: BoardShell) => {
     setShell(next)
     const off = registerBoardShell(leaf.id, next)
     return () => { off(); setShell((cur) => (cur === next ? null : cur)) }
   }, [leaf.id])
+  // The phone's handle stays here: the right panel's Library tab and properties are not served in the phone shell (the library
+  // is a row of the More menu), so it never goes into the registry the Library tab follows.
+  const registerPageShell = useCallback((next: BoardShell) => {
+    setShell(next)
+    return () => setShell((cur) => (cur === next ? null : cur))
+  }, [])
+  // The rows, read fresh each time the menu opens (a getter on the object itself: the engine keeps reading `more` through it,
+  // so a toggle's check follows). A handle without menuItems (a Xuan that cannot do the page shell) lists nothing.
+  const menuShell = pageShell && typeof shell?.menuItems === 'function' ? shell : null
+  useNativeChromeExtras(menuShell ? {
+    where: 'main',
+    get more(): NativeChromePageAction[] {
+      return (menuShell.menuItems?.() ?? []).map((row) => ({
+        id: row.id, label: row.label, run: () => row.run(),
+        ...(row.icon ? { icon: row.icon } : {}), ...(row.on !== undefined ? { on: row.on } : {}), ...(row.section !== undefined ? { section: row.section } : {}),
+      }))
+    },
+  } : null)
   // Right-panel properties: the extension hands us a container; whichever shell is current paints into it (a canvas that
   // remounts registers a new handle, and the open panel follows it).
   const [propsEl, setPropsEl] = useState<HTMLElement | null>(null)
@@ -83,7 +106,7 @@ export function AmadeusDrawingView({ leaf, extendView }: ViewProps) {
   if (!drawingPath) return <div className="amx-draw-state">{t('drawview.noFile')}</div>
   return (
     /* 编辑器同款契约域(.am-app+bridge 取色,镜像 mode/flat);.amx-drawview 让画布铺满 leaf */
-    <div className="am-app tangu-lovable amx-pane amx-drawview" data-mode={mode} onPointerDownCapture={shell ? () => touchBoardShell(leaf.id) : undefined}
+    <div className="am-app tangu-lovable amx-pane amx-drawview" data-mode={mode} onPointerDownCapture={shellHost && shell ? () => touchBoardShell(leaf.id) : undefined}
       onKeyDown={propsEl ? (e) => {
         // Esc on the canvas ends a tool / edit or clears the selection there (the canvas has already handled it). The extension
         // host would also take it as the person closing the right-panel properties, and remember that. Marked handled, it does not.
@@ -95,7 +118,9 @@ export function AmadeusDrawingView({ leaf, extendView }: ViewProps) {
       <ExcalidrawEmbed target={drawingPath} pagePath={drawingPath} preview={preview}
         // Both only from the main area (shellHost): in a side panel the extension would cover the whiteboard itself (inline
         // extension) and the Library tab follows the main area, so there the canvas keeps its own menu, library and left-side panel.
-        registerShell={shellHost ? registerShell : undefined} onRequestProps={shellHost ? onRequestProps : undefined} />
+        // The phone shell gets a handle too (pageShell), for the page's More menu only: no head row, no right-panel properties.
+        registerShell={shellHost ? registerShell : pageShell ? registerPageShell : undefined} shellMode={pageShell ? 'page' : undefined}
+        onRequestProps={shellHost ? onRequestProps : undefined} />
       {shellHost && shell && <BoardHead leafId={leaf.id} path={drawingPath} shell={shell} t={t} />}
       {preview && <>
         {/* 盖一层:磁贴里不选、不拖、滚轮不平移画布(滚的是外面的对话) */}
