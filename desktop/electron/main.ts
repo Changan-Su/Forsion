@@ -4073,7 +4073,8 @@ app.whenReady().then(async () => {
   // The updater asks the source table whether an item's source is gone before swapping in a staged update.
   if (PRODUCT.market) await sources.load()
   // 换上 / 换回 / 商店重装做到一半进程没了:先收拾(插件拓展关着时渲染层不会来载入作业)。
-  // 在商店启动换版之前:原位正挪在留底里时,换版会把它当「没装」跳过,收拾完再换才接得上
+  // 在商店启动换版之前:原位正挪在留底里时,换版会把它当「没装」跳过,收拾完再换才接得上。
+  // 这时开关还没定(initPluginAddons 在后面),只做必要的两件;开着的在 initPluginAddons 之后补上其余(见那里)
   await addonRebase?.ready().catch(() => {})
   if (PRODUCT.market) await marketPluginUpdater.init().catch((e) => console.warn('[market-updates] initialization failed:', e))
   // 手动拷进插件目录的插件:每出现一个新版本就留一份,换版后能在 设置 → 插件 里回退。后台跑,排在安装 / 卸载同一条队列里。
@@ -4420,6 +4421,8 @@ app.whenReady().then(async () => {
     void pruneActivity()
     logActivity('app.start', { v: app.getVersion() })
   } catch { /* 装饰性,不阻塞启动 */ }
+  // 上面那次收拾时开关还没定(initPluginAddons 在这里):插件拓展开着的,开窗前补上「核过了」降回重核和清扫(addonRebase.ts load 第二段)
+  if (pluginAddonsEnabled()) await addonRebase?.ready().catch(() => {})
   // 电脑历史:按配置开录 / 保持关闭;7 天保留期启动时与每小时各清一次。配置读挂了也要 start(IPC 在等 ready),按全关起步。
   if (computerHistory) {
     const ch = computerHistory

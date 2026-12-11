@@ -305,7 +305,8 @@ export function createAddonRebase(o: AddonRebaseDeps) {
 
   /** 只载一次;同时来的都等同一趟(先来的还在收拾时,后来的不能当已经载完)。
    *  分两段:收拾(删商店重装的暂存目录、读作业、把做到一半的换上 / 换回挪回原位)开关关着也做 —— 商店启动换版要求原位先归位;
-   *  「核过了」降回重核和清留底 / 旧作业只在插件拓展开着时做(关着不写 job.json、不删底),开关后来才打开的,第一次载入时补上。
+   *  「核过了」降回重核和清留底 / 旧作业只在插件拓展开着时做(关着不写 job.json、不删底),开关后来才打开的,第一次载入时补上
+   *  (main.ts 启动时第一次 ready() 在开关定下来之前,开着的在 initPluginAddons 之后再 ready() 一次补上)。
    *  两段都在任何读写作业的入口之前跑完(每个入口先 await load())。 */
   const load = async (): Promise<void> => {
     await (loading ??= loadOnce().catch((e) => { unreadable = true; o.log(`[addon-rebase] load failed: ${msgOf(e)}`) }).finally(() => { loadDone = true }))
