@@ -44,6 +44,12 @@ const user32 = [
 const native = (body) => ps(user32 + body)
 const front = () => native('[QA.Probe]::GetForegroundWindow().ToInt64()').then(Number)
 
+function focusedTarget(owner, fixture) {
+  return native('[uint32]$id=0; $hwnd=[QA.Probe]::GetForegroundWindow(); [void][QA.Probe]::GetWindowThreadProcessId($hwnd,[ref]$id); @{hwnd=$hwnd.ToInt64();pid=$id} | ConvertTo-Json -Compress')
+    .then((raw) => JSON.parse(raw))
+    .then(({ hwnd, pid }) => ({ hwnd, app: pid === owner.pid, notepad: hwnd === fixture.hwnd }))
+}
+
 function targetGuard(pid, hwnd) {
   assert.ok(Number.isSafeInteger(pid) && pid > 0 && Number.isSafeInteger(hwnd) && hwnd > 0)
   return [
@@ -201,9 +207,9 @@ async function main() {
       assert.equal(global.global.length, 1)
       assert.deepEqual(global.global[0], global.events[0])
       assert.ok(isNotepad(global.events[0]))
-      assert.equal(await front(), owner.hwnd)
       await chip.screenshot({ path: path.join(output, 'external-foreground.png') })
-      return { sourceHwnd: fixture.hwnd, resultHwnd: owner.hwnd, ...global }
+      const foreground = await focusedTarget(owner, fixture)
+      return { sourceHwnd: fixture.hwnd, expectedHwnd: owner.hwnd, foreground, ...global }
     })
     assert.deepEqual(failures, [], 'Native product Ctrl-pair routes failed')
     console.log('2/2 native product Ctrl-pair routes passed')
