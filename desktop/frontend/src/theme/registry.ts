@@ -107,7 +107,7 @@ const SKINS: SkinInfo[] = [
   { id: 'cream', accent: '#1c1c1c', accentDark: '#f8f7f6', bg: '#f8f7f6', bgDark: '#2a292b', bgSeed: '#9a8f84' },
   { id: 'ink', accent: '#2b2723', accentDark: '#ecebe7', bg: '#f7f6f3', bgDark: '#201f1d', bgSeed: '#3a332b' },
   // 12-11:Genesis 2.0 —— 暗色参考 Claude(主区最深、侧栏亮一档),浅色同经典;设计语言 genesis-2 选中时自动切过来。
-  { id: 'genesis2', accent: '#1c1c1c', accentDark: '#f1f0ed', bg: '#f8f7f6', bgDark: '#1a1a19', bgSeed: '#6f6c68' },
+  { id: 'genesis2', accent: '#1c1c1c', accentDark: '#f1f1f1', bg: '#f8f7f6', bgDark: '#1a1a1a', bgSeed: '#6f6c68' },
   { id: 'teal', accent: '#4d8794', accentDark: '#5fa3b2', bg: '#dff1ea', bgDark: '#272a2a', bgSeed: '#4d8794' },
   { id: 'sage', accent: '#638c6d', accentDark: '#93bd9d', bg: '#ecf3e9', bgDark: '#232723', bgSeed: '#638c6d' },
   { id: 'zhi', accent: '#5485b0', accentDark: '#8db6db', bg: '#eaf3f9', bgDark: '#21272c', bgSeed: '#5485b0' },
