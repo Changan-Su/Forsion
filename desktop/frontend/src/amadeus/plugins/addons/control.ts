@@ -74,6 +74,7 @@ import { addonFaults, clearAddonFaults, onAddonFault, type AddonFault } from './
 import { addonsEnabled } from './flag'
 import { checkCommandTarget } from './commands'
 import { addonBaseDataAllowed, addonDataFieldsAt, baseSealed } from './data'
+import { loadAddonDataChoices } from './dataAccess'
 import { ADDON_DATA_OK_PREFIX, ADDON_DATA_PREFIX, addonDataBaseline, addonDataPaused, confirmAddonData, judgeAddonData, onAddonDataJudged, type AddonDataChange } from './dataCheck'
 import { addonHooks } from './hookTable'
 import { checkHookTarget, type AddonPresenceEnv } from './presence'
@@ -1408,6 +1409,8 @@ export function attachAddonStoreHost(h: AddonStoreHost): void {
 export function startAddonControl(): void {
   if (started || !host) return
   started = true
+  // 用户的读数据选择(C3)尽早读一次:体检 / 样例请求同步看闸,别在还没读到时当成没表态。走到这里时这个窗口已问过开关
+  void loadAddonDataChoices()
   addonHooks.setOrder((baseId) => addonControlState().order[baseId])
   offs = [
     onAddonFault(onFault),

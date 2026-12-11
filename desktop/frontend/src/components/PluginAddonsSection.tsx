@@ -44,6 +44,7 @@ import { registerMessages, useI18n } from '../i18n'
 import { setAddonDataChoices, useAddonDataChoices } from '../amadeus/plugins/addons/dataAccess'
 import { addonExtendsEntryFor } from '../amadeus/plugins/addons/adapter'
 import { SEALED_BASES } from '../../../shared/addonDataAccess'
+import { MARKET_ITEM_ID } from '../../../shared/products'
 import { getMarketDetail } from '../services/marketService'
 import { pushDataAccess, type AddonParentRef } from '../services/marketSubscriptions'
 import { ipcErrorText } from '../ipcError'
@@ -54,7 +55,7 @@ import './pluginManagement.css'
 
 type T = (k: string, vars?: Record<string, string | number>) => string
 
-const isMarketInstall = (p: AmadeusPlugin): boolean => /^market-[0-9a-f-]{36}$/.test(p.id)
+const isMarketInstall = (p: AmadeusPlugin): boolean => MARKET_ITEM_ID.test(p.id)
 
 /** 挂接表变了 / 停住、排序变了 → 重画。 */
 function useAddonRevisions(): void {

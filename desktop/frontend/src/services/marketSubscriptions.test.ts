@@ -373,6 +373,39 @@ describe('C3 读取原插件数据的选择', () => {
     expect(await pushDataAccess('a1', ADDON, ADAPTER_PARENTS)).toBe('nothing')
     expect(puts.length).toBe(1)
   })
+  it('同一个拓展两边先后改、推送还在路上:后一次等前一次的 PUT 落地再读账号那一格(两边都是本机的「不给」,不复活旧的「给」)', async () => {
+    const ADDON = 'market-a1'
+    let account: Record<string, boolean> = { 'p-cards': true, 'p-log': true }
+    let local: Record<string, boolean> = { flashcards: false, 'reading-log': true }
+    const gates: Array<() => void> = []
+    const sent: unknown[] = []
+    ;(window as any).tangu = {
+      addonDataAccess: { get: async () => ({ ok: true, choices: { [ADDON]: local } }), set: vi.fn(), onChanged: () => () => {} },
+      cloudFetch: async (req: { path: string; method?: string; body?: { dataAccess: Record<string, boolean> } }) => {
+        if (req.method === 'PUT') {
+          sent.push(req.body)
+          await new Promise<void>((resolve) => gates.push(resolve)) // the PUT is still on its way
+          account = { ...req.body!.dataAccess }
+          return { status: 200, json: {} }
+        }
+        return { status: 200, json: { limit: 500, items: [{ itemId: 'a1', available: true, item: { id: 'a1' }, install: null, dataAccess: account }] } }
+      },
+    }
+    await loadAddonDataChoices()
+    const first = pushDataAccess('a1', ADDON, ADAPTER_PARENTS, ['flashcards']) // cards switched off
+    await vi.waitFor(() => expect(gates.length).toBe(1))
+    local = { flashcards: false, 'reading-log': false } // then log switched off, while the first PUT is on its way
+    resetAddonDataChoicesForTest(); await loadAddonDataChoices()
+    const second = pushDataAccess('a1', ADDON, ADAPTER_PARENTS, ['reading-log'])
+    await new Promise((r) => setTimeout(r, 20))
+    expect(gates.length).toBe(1) // the second waits for the first to land before it reads the account
+    gates[0]()
+    await vi.waitFor(() => expect(gates.length).toBe(2))
+    gates[1]()
+    expect([await first, await second]).toEqual(['pushed', 'pushed'])
+    expect(sent).toEqual([{ dataAccess: { 'p-cards': false, 'p-log': true } }, { dataAccess: { 'p-cards': false, 'p-log': false } }])
+    expect(account).toEqual({ 'p-cards': false, 'p-log': false })
+  })
   // Store add-on folders are market-<uuid>: the choice is only kept for those
   const X1 = '00000000-0000-4000-8000-0000000000a1', X2 = '00000000-0000-4000-8000-0000000000a2'
   it('换设备装回不放宽本机设过的「不给」(账号说给也不改);本机读不出 → 照装(什么也读不到);别的写失败 → 这一轮不装', async () => {
@@ -388,6 +421,8 @@ describe('C3 读取原插件数据的选择', () => {
     expect(await run({ tally: false })).toEqual({ sets: [{}], installs: [X1] })
     expect(await run({})).toEqual({ sets: [{ tally: true }], installs: [X1] })
     expect(await run(null, 'addon data access: the saved choices could not be read; not overwriting them')).toEqual({ sets: [], installs: [X1] })
+    // this device's choices unknown (the cache could not read them) but the write goes through: no "yes" is written
+    expect(await run(null)).toEqual({ sets: [{}], installs: [X1] })
     expect(await run({}, 'ENOSPC: no space left on device')).toEqual({ sets: [], installs: [] })
   })
   it('换设备装回:服务端有表态的照它写进本机,没表态的清掉(问之前不给读),在装之前写;封存的原插件不写 true', async () => {

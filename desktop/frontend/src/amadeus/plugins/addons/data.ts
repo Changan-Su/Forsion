@@ -44,7 +44,6 @@ import { ENUMERATED_SUFFIX, PROBED_SUFFIX, addonDataPaused, judgeAddonData, unio
 import { globToRegExp, normalizeVaultPath } from './glob'
 import type { AddonFacadeEnv, AddonHookRecord, AddonPresence } from './types'
 import { addonDataChoice, loadAddonDataChoices } from './dataAccess'
-import { addonsEnabled } from './flag'
 import { SEALED_BASES } from '../../../../../shared/addonDataAccess'
 import { MARKET_ITEM_ID } from '../../../../../shared/products'
 
@@ -65,8 +64,6 @@ export interface AddonDataMembers {
 /** 封存名单(按原插件包名):C3 起和主进程的读口共用 shared/addonDataAccess.ts 那一份(依据写在那里)。 */
 export { SEALED_BASES }
 
-// 用户的读数据选择尽早读一次(主窗体检 / 样例请求同步看闸,别在还没读到时当成没表态)
-try { if (typeof window !== 'undefined' && window.tangu?.addonDataAccess && addonsEnabled()) void loadAddonDataChoices() } catch { /* 没有这座桥:用到时再说 */ }
 
 /** 读被拒 / 读不到时的错误。`reason`:not-local = 不是本机做的拓展;not-allowed = 商店来的拓展,用户没点「给」(订阅时取消了那一格、
  *  在设置里关了,或还没表态,C3);sealed = 原插件在封存名单上;

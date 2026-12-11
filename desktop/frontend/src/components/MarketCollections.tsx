@@ -463,12 +463,18 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, store, account,
           const slug = card.installSlug
           const parents = card.addon?.parents ?? []
           if (!slug || !MARKET_ITEM_ID.test(slug) || isContentAddon(card) || !parents.length) return
-          // the card's rows are per original, not per add-on: never widen a "no" this device already has for this add-on
+          // the card's rows are per original, not per add-on: never widen a "no" this device already has for this add-on;
+          // this device's choices unknown → only the card's "no"s are kept (a "yes" could widen a "no" it can't see)
           await loadAddonDataChoices()
           const local = addonDataChoicesOf(slug)
-          const data = Object.fromEntries(parents.map((p) => [p.packageId, !SEALED_BASES.has(p.packageId) && dataValue[p.packageId] !== false && local?.[p.packageId] !== false]))
+          const data = Object.fromEntries(parents.flatMap((p) => {
+            const yes = !SEALED_BASES.has(p.packageId) && dataValue[p.packageId] !== false
+            if (yes && local === null) return []
+            return [[p.packageId, yes && local?.[p.packageId] !== false]]
+          })) as Record<string, boolean>
+          if (!Object.keys(data).length) return
           await setAddonDataChoices(slug, data).catch(() => panelToast(t('market.subs.data.notSaved', { name: card.name }), true))
-          await subscribeAddon(card.id, Object.fromEntries(parents.map((p) => [p.id, data[p.packageId]])))
+          await subscribeAddon(card.id, Object.fromEntries(parents.filter((p) => p.packageId in data).map((p) => [p.id, data[p.packageId]])))
         } } satisfies Partial<Parameters<typeof liveRunEnv>[0]> : {}),
         // into the vault this card showed (main checks it is still the open one)
         placeContent: async (card) => {

@@ -8,6 +8,7 @@ vi.mock('../amadeus/plugins/pluginStore', async (orig) => ({ ...(await orig<type
 
 import { AddonCountChip, AddonRow, MarketAddons, MarketSubscriptions, type AddonStore } from './MarketAddons'
 import { LocaleProvider } from '../i18n'
+import { resetAddonDataChoicesForTest } from '../amadeus/plugins/addons/dataAccess'
 import { setAddonsEnabledForTest } from '../amadeus/plugins/addons/flag'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
 import type { AmadeusPlugin } from '../amadeus/plugins/types'
@@ -103,7 +104,7 @@ beforeEach(() => {
   host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host)
 })
 afterEach(async () => {
-  await act(async () => root.unmount()); host.remove()
+  await act(async () => root.unmount()); host.remove(); resetAddonDataChoicesForTest()
   delete (window as any).tangu; setAddonsEnabledForTest(undefined); usePluginStore.setState({ plugins: [] })
 })
 async function mountTab(extra: Record<string, unknown> = {}) {
@@ -258,6 +259,29 @@ describe('collections in the Add-ons tab', () => {
     await click(q('[data-collection-confirm-go]'))
     expect(choices).toEqual({ [SL('a1')]: { tally: true }, [SL('a2')]: { tally: false } })
     expect(calls('PUT').map((r) => [r.path, r.body])).toEqual([['/market/items/a1/subscription', { dataAccess: { 'p-tally': true } }], ['/market/items/a2/subscription', { dataAccess: { 'p-tally': false } }]])
+  })
+
+  it('C3: this device\'s choices can\'t be read → no "yes" is written for any add-on (here or on the account); a "no" still is', async () => {
+    const SL = (id: string) => `market-00000000-0000-4000-8000-0000000000${id === 'a1' ? '01' : '02'}`
+    const set = vi.fn(async () => ({ ok: true, choices: {} }))
+    ;(window as any).tangu.addonDataAccess = { get: vi.fn(async () => ({ ok: false })), set, onChanged: () => () => {} }
+    routes['GET /market/collections/c1'] = () => ({ status: 200, json: { ...DETAIL, items: DETAIL.items.map((it) => (it.addonId === 'a1' || it.addonId === 'a2' ? { ...it, item: { ...it.item, installSlug: SL(it.addonId) } } : it)) } })
+    await mountTab()
+    await click(q('[data-collection-open="c1"]'))
+    await click(q('[data-collection-subscribe="c1"]'))
+    await click(q('[data-collection-confirm-go]'))
+    expect(set).not.toHaveBeenCalled()
+    expect(calls('PUT')).toEqual([])
+    expect(store.install.mock.calls.map((c) => c[0].id)).toEqual(['a1', 'a2']) // installed all the same: they just can't read
+    // unticked: the "no" is kept even so
+    await act(async () => root.unmount()); root = createRoot(host); resetAddonDataChoicesForTest(); cloudFetch.mockClear(); have = new Set()
+    await mountTab()
+    await click(q('[data-collection-open="c1"]'))
+    await click(q('[data-collection-subscribe="c1"]'))
+    await click(q('[data-addon-data-row="tally"] input[type="checkbox"]'))
+    await click(q('[data-collection-confirm-go]'))
+    expect(set.mock.calls).toEqual([[SL('a1'), { tally: false }], [SL('a2'), { tally: false }]])
+    expect(calls('PUT').map((r) => r.body)).toEqual([{ dataAccess: { 'p-tally': false } }, { dataAccess: { 'p-tally': false } }])
   })
 
   it('content add-ons (C7): no local vault, an unreadable placement record → skipped and why; already in this vault → only subscribed, nothing copied', async () => {

@@ -101,3 +101,18 @@ describe('「插件拓展」关着', () => {
     expect(addonDataChoicesOf(ADDON)).toBeNull()
   })
 })
+
+describe('只是加载这些模块', () => {
+  it('不问开关、不读选择(开关关着的窗口里和 main 一样:没有多出的 sendSync / IPC)', async () => {
+    const pluginAddonsEnabled = vi.fn(() => true)
+    const get = vi.fn(async () => ({ ok: true, choices: {} }))
+    ;(window as any).tangu = { pluginAddonsEnabled, addonDataAccess: { get, set: vi.fn(), onChanged: () => () => {} } }
+    setAddonsEnabledForTest(undefined)
+    vi.resetModules()
+    await import('./data')
+    await import('./dataAccess')
+    await new Promise((r) => setTimeout(r, 0))
+    expect(pluginAddonsEnabled).not.toHaveBeenCalled()
+    expect(get).not.toHaveBeenCalled()
+  })
+})

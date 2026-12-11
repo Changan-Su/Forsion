@@ -140,7 +140,17 @@ export function dataAccessForServer(addonId: string, parents: readonly Pick<Addo
  *  (`changed`, package ids; absent = all) go as this device has them; the others keep the account's answer (read from
  *  "Subscribed add-ons"; another device may have changed it since), else this device's. An empty cell is never sent.
  *  'unknown' = this device's choices could not be read (nothing sent). */
-export async function pushDataAccess(itemId: string, addonId: string, parents: readonly Pick<AddonParentRef, 'id' | 'packageId'>[], changed?: readonly string[]): Promise<'pushed' | 'not-subscribed' | 'unknown' | 'nothing'> {
+export function pushDataAccess(itemId: string, addonId: string, parents: readonly Pick<AddonParentRef, 'id' | 'packageId'>[], changed?: readonly string[]): Promise<'pushed' | 'not-subscribed' | 'unknown' | 'nothing'> {
+  // one at a time per item: a push reads the account's cell after the previous PUT landed, so two quick changes (each side of
+  // an adapter) never send a cell built from the account's answer as it was before the first one
+  const run = (pushQueue.get(itemId) ?? Promise.resolve()).then(() => pushOnce(itemId, addonId, parents, changed))
+  const tail = run.then(() => {}, () => {})
+  pushQueue.set(itemId, tail)
+  void tail.then(() => { if (pushQueue.get(itemId) === tail) pushQueue.delete(itemId) })
+  return run
+}
+const pushQueue = new Map<string, Promise<void>>()
+async function pushOnce(itemId: string, addonId: string, parents: readonly Pick<AddonParentRef, 'id' | 'packageId'>[], changed?: readonly string[]): Promise<'pushed' | 'not-subscribed' | 'unknown' | 'nothing'> {
   await loadAddonDataChoices()
   const mine = dataAccessForServer(addonId, parents)
   if (!mine) return 'unknown'
@@ -357,7 +367,8 @@ export async function restoreSubscriptions(env: RestoreEnv): Promise<RestoreResu
         const slug = s.install.installSlug
         const patch = dataAccessFromServer(item.addon.parents, s.dataAccess ?? {})
         const local = env.localDataAccess ? await env.localDataAccess(slug).catch(() => null) : null
-        for (const [base, v] of Object.entries(patch)) if (v === true && local?.[base] === false) delete patch[base]
+        // this device's choices unknown (null): no "yes" is written either (it could widen a "no" this device has)
+        for (const [base, v] of Object.entries(patch)) if (v === true && (local === null || local[base] === false)) delete patch[base]
         const wrote = await env.setDataAccess(slug, patch).then(() => true, (e) => /could not be read/.test(ipcErrorText(e)))
         if (!wrote) { skip('data-access'); continue }
       }

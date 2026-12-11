@@ -151,10 +151,15 @@ it('⑨ 要求先另存 → 现有那份另存成 .replaced-<时间> 再写;没�
 // 插件拓展读原插件那份(2026-12-05,addons/data.ts):只读口 plugins:data-peek 和 read 回的一样,但读到坏内容不记账 ——
 // 原插件之后那次写照常、不另存(记了账的话另存不成就会拒写)。负对照:peek 改成走 read 的记账 → 这条红。
 it('⑩ 只读口 peek:开关关着拒;不存在 → null、读出错照抛、坏内容原文照回、符号链接拒;读到坏内容不记账,原插件之后的写不另存', async () => {
-  const peek = (id: string) => invoke('plugins:data-peek', id) as Promise<string | null>
+  // C3(12-11):peek 只为插件拓展存在(addons/data.ts 的门面与 control.ts 的格式探测),调用时带上代哪个拓展读;
+  // 这里用一个本机做的(非商店)拓展 id —— 主进程对它照旧放行,商店拓展的选择另见 addonDataAccess.test.ts
+  const peek = (id: string) => invoke('plugins:data-peek', id, 'demo-addon') as Promise<string | null>
   await expect(peek('demo')).rejects.toThrow(/turned off/) // 「插件拓展」关着(启动快照缺省关)
   ;(await import('../pluginAddonsFlag')).initPluginAddons(true)
   expect(await peek('demo')).toBeNull()
+  // 不说代哪个拓展读 → 拒(没有别的调用方);封存的原插件 → 拒
+  await expect(invoke('plugins:data-peek', 'demo')).rejects.toThrow(/addon-data-denied: no-addon/)
+  await expect(invoke('plugins:data-peek', 'server-admin', 'demo-addon')).rejects.toThrow(/addon-data-denied: sealed/)
   await fs.writeFile(path.join(dataDir(), 'demo.json'), '{"half":')
   expect(await peek('demo')).toBe('{"half":')
   await write('demo', '{"a":1}')
