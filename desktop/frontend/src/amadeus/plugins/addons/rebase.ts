@@ -274,7 +274,8 @@ async function step(j: RebaseJobView, msgs: readonly Msg[] | undefined, running:
 export function rebaseNoteText(text: string): string {
   if (!/[\u3400-\u9fff]/.test(text)) return text
   const latin = (c: string | undefined): boolean => !!c && /[A-Za-z0-9]/.test(c)
-  return text.split(/(`[^`]*`)/).map((seg, i) => (i % 2 ? seg : seg.replace(/(\s*)\bhooks?\b(\s*)/gi, (_m, a: string, b: string, at: number, all: string) =>
+  // 只换单独的词:`ctx.base.hooks`、`pre-hook` 这类没包反引号的标识符不动
+  return text.split(/(`[^`]*`)/).map((seg, i) => (i % 2 ? seg : seg.replace(/(\s*)(?<![\w.\-/])hooks?(?![\w.\-/])(\s*)/gi, (_m, a: string, b: string, at: number, all: string) =>
     `${a && latin(all[at - 1]) ? ' ' : ''}挂接${b && latin(all[at + _m.length]) ? ' ' : ''}`))).join('')
 }
 

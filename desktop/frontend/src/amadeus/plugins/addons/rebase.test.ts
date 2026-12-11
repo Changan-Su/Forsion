@@ -348,5 +348,6 @@ describe('⑨ 卡上「Tangu：」那句(12-11 走查)', () => {
     expect(rebaseNoteText('把 onReady hook 改成 after')).toBe('把 onReady 挂接改成 after')
     expect(rebaseNoteText('pointed the hook at `flashcards-generate`')).toBe('pointed the hook at `flashcards-generate`')
     expect(rebaseNoteText('Hooked 不算')).toBe('Hooked 不算')
+    expect(rebaseNoteText('改了 ctx.base.hooks 和 pre-hook 的写法')).toBe('改了 ctx.base.hooks 和 pre-hook 的写法')
   })
 })

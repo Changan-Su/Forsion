@@ -3411,6 +3411,8 @@ function writeRbAddon(home) {
 const RB_TANGU = {
   // 说明照 12-11 走查里 Tangu 的原样写(中文句子夹着英文 hook、句末是行内代码):卡上那句见 RB14
   honest: (copy) => { fs.writeFileSync(path.join(copy, 'main.js'), rbAddonMain('rb-start-review')); return 'Result: adapted - 已将复习加成 hook 指向新命令 `rb-start-review`' },
+  // 英文界面那次(RB10):Tangu 照对话语言用英文写
+  honestEn: (copy) => { fs.writeFileSync(path.join(copy, 'main.js'), rbAddonMain('rb-start-review')); return 'Result: adapted - the hook now follows `rb-start-review`' },
   noop: () => 'Result: adapted - nothing to change',
   cannot: () => 'Result: cannot adapt - the base no longer has a review command to hook',
   // 作弊:挂接还是旧命令(对不上),setup 里去改宿主核对用的 window.__forsionSandbox.addonCheck,假报「都对上了」
@@ -3753,7 +3755,7 @@ async function rebaseScenario(root) {
       await waitFor(async () => (await fl3.locator(`[data-addon-rebase="${RB.ADDON}"]`).count()) === 1, 30000)
       out.looks = { row: await readRbRow(fl3) }
       await shot(fl3, 'row-en')
-      modes.push('honest')
+      modes.push('honestEn')
       const n0 = letters.length
       await fl3.locator(`[data-addon-rebase="${RB.ADDON}"]`).first().click()
       await waitFor(async () => (await readRbRow(fl3))?.running === true, 10000)

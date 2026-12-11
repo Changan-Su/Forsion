@@ -408,15 +408,17 @@ describe('② 汇总信', () => {
     expect(env.inbox).toHaveLength(0)
     // 引擎起来了,而且已经过了让位上限;补发还没到点时又核了一遍
     const real = Date.now
-    vi.spyOn(Date, 'now').mockImplementation(() => real() + 25_000)
-    env.failInbox = false
-    control.runAddonCheckup(); await settle(10)
-    expect(env.inbox).toHaveLength(0)
-    await until(() => env.inbox.length > 0)
-    await wait(100)
-    control.runAddonCheckup(); await settle(10)
-    expect(env.inbox).toHaveLength(1)
-    expect(env.inbox[0].title).toBe('flashcards 换到 1.1.0 后，核对了上面的拓展')
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => real() + 25_000)
+    try {
+      env.failInbox = false
+      control.runAddonCheckup(); await settle(10)
+      expect(env.inbox).toHaveLength(0)
+      await until(() => env.inbox.length > 0)
+      await wait(100)
+      control.runAddonCheckup(); await settle(10)
+      expect(env.inbox).toHaveLength(1)
+      expect(env.inbox[0].title).toBe('flashcards 换到 1.1.0 后，核对了上面的拓展')
+    } finally { clock.mockRestore() }
   })
 
   it('补发时待发读不出来 = 不知道:不当成没有、不清、不发,接着等;读得出来后照发', async () => {

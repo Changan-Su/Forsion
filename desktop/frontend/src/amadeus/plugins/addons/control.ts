@@ -1106,8 +1106,8 @@ function deferToSummary(base: AmadeusPlugin, snap: ReturnType<AddonStoreHost['sn
   const addons = addonsOf(base.id, snap.plugins)
   if (addons.some((a) => probing.has(addonPairKey(a, base.id)))) return true
   if (summaryPhase === 'done') return false
-  // 汇总信在路上 / 发失败等补发:换版这一轮的原插件一直让位,不按上限放行 —— 不然补发成功前它先发出去,同一件事说两遍(12-11)。
-  // 待发读不出来 = 不知道:照下面原来的判法
+  // 汇总信在发 / 发失败等补发:换版这一轮的原插件一直让位,不按上限放行 —— 不然补发那一下(或等补发时)它先发出去,同一件事说两遍(12-11)。
+  // 代价:汇总信的请求挂住不回时第 1 期那封也压着(待发留着,下次启动照发)。待发读不出来 = 不知道:照下面原来的判法
   if (summaryPhase !== 'open') {
     const pending = readUpgrades()
     if (pending && Object.values(pending.items).some((x) => x.base === base.id && x.to === base.version)) return true
@@ -1130,6 +1130,7 @@ function deferToSummary(base: AmadeusPlugin, snap: ReturnType<AddonStoreHost['sn
 function markNotified(base: AmadeusPlugin, result: string): void {
   if (!result) return
   inboxTried.add(`${base.id}@${base.version}|${result}`)
+  failedLetters.delete(`${base.id}@${base.version}|${result}`) // 等补发的同一封已经说过了(汇总信说的):到点别删掉这个记号再发一遍
   updateJson<Notified>(NOTIFIED_KEY, parseNotified, () => ({}), (n) => {
     const cur = n[base.id]?.version === base.version ? n[base.id] : { version: base.version, sent: [] }
     if (cur.sent.includes(result) && n[base.id] === cur) return false
