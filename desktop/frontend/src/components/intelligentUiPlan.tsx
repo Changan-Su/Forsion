@@ -8,7 +8,7 @@
  * Which lists are open is display state, stored with the folds (`expanded`), never sent to the model.
  * The model's document is unchanged: same blocks, same ids, same order.
  */
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { Check, ChevronRight, Copy, RotateCcw } from 'lucide-react'
 import type { UIBlock } from '../../../../tangu-agent/src/contracts/intelligentUi'
 import { registerMessages, useI18n } from '../i18n'
@@ -92,7 +92,8 @@ export function PlanRow({ plan, lists, arriving, onCopy, onClear, canClear, stat
     part === '\u0001' ? <b key={i}>{plan.done}</b> : part === '\u0002' ? <b key={i}>{plan.total}</b> : part === '\u0003' ? <b key={i}>{lists}</b> : part)
   return <>
     <div className="iui-plan-row">
-      <span className="iui-plan-text" aria-live="polite">{arriving ? <><span className="proc-dots" aria-hidden="true"><i /><i /><i /></span>{emph('iui.plan.arriving')}</>
+      {/* Not a live region: while the plan arrives it would read out every day; PlanReady says it once when it is complete. */}
+      <span className="iui-plan-text">{arriving ? <><span className="proc-dots" aria-hidden="true"><i /><i /><i /></span>{emph('iui.plan.arriving')}</>
         : <>{all && <Check size={13} />}{emph(all ? 'iui.plan.allDone' : 'iui.plan.done')}</>}</span>
       <progress value={plan.done} max={Math.max(1, plan.total)} aria-label={t(all ? 'iui.plan.allDone' : 'iui.plan.done', vars)} />
       <div className="iui-plan-tools">
@@ -127,7 +128,8 @@ export function Checklist({ block, rows, mode, open, state, update, onToggle, on
   const all = rows.length > 0 && done === rows.length
   const prose = proseRows(rows)
   const count = <span className="iui-count" aria-live="polite">{mode === 'row' && all && <Check size={13} />}{block.title || mode !== 'flat' ? `${done}/${rows.length}` : t('iui.progress', { done, total: rows.length })}</span>
-  const bodyId = `iui-list-${block.id}`
+  // Two versions of a plan on one page share block ids; the DOM id must not.
+  const bodyId = useId()
   return <div className="iui-checklist" data-mode={mode === 'flat' ? undefined : mode} data-open={mode === 'row' && open ? '' : undefined} data-all={all || undefined}>
     <div className="iui-list-head">{mode === 'row'
       ? <button type="button" className="iui-list-row" aria-expanded={open} aria-controls={bodyId} onClick={onToggle}><ChevronRight size={14} /><span className="iui-list-title">{block.title}</span>{count}</button>

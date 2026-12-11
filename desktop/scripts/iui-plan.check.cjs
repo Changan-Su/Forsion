@@ -1,0 +1,183 @@
+/**
+ * check:iui-plan — the learning-plan through-line of #1097 (IUI-10, design C) in real isolated Electron.
+ *
+ * Generate → tick two items → type a follow-up → the answer streams in → reopen. Stub engine, replaying two real GPT-6 Luna
+ * documents (fixtures/iui-plan.json, from the intelligentusers live run). Checks:
+ *  - step 1: a card of ≥3 one-sentence lists is a plan (one plan row, the first unfinished list open, one row per other
+ *    list, opens in place, 44px rows on touch); a card that becomes a plan while it streams keeps the ticked checkbox
+ *    node and its focus (#1090 07a);
+ *  - step 2: the receipt under the user's message, the carried card's status (re-planning → continued below), the
+ *    answer card's "continues" + done-items line; after a reopen the same from the messages endpoint; an engine without
+ *    receipts shows nothing (absent ≠ unconfirmed); which lists are open never goes to the model.
+ * Shots for comparing with the chosen mockup frames go to outputs/iui-plan/ (C-1, C-2, C-4, C-2n, C-4n).
+ * Run after `npm run build`, under the dev lock:
+ *   node ../../.claude/hooks/devlock.cjs run --vehicle=e2e --what="IUI-10 plan check" --eta=5 -- node scripts/iui-plan.check.cjs
+ */
+const electron = require('./lib/launch-electron.cjs')
+const { startStubEngine } = require('./lib/stub-engine.cjs')
+const { enterSpace } = require('./lib/uiux-electron.cjs')
+const fs = require('node:fs'), os = require('node:os'), path = require('node:path')
+const ROOT = path.resolve(__dirname, '..'), OUT = path.join(ROOT, 'outputs/iui-plan')
+fs.mkdirSync(OUT, { recursive: true })
+const [T0, T1] = require('./fixtures/iui-plan.json').turns
+const D0 = T0.doc, D1 = T1.doc
+const OLD = `[data-document-id="${D0.id}"]`, NEW = `[data-document-id="${D1.id}"]`
+const W = 1512, H = 950
+const SESSION = { id: 's1', title: '线性代数复习计划', summary: '', model_id: 'm1', archived: false, agent_config: null, project_path: '/tmp/iui-plan', project_name: 'Tangu', created_at: '2026-12-11 09:00:00', updated_at: '2026-12-11 09:00:00' }
+const argsOf = doc => JSON.stringify({ document: JSON.stringify(doc) })
+const t0 = Date.parse('2026-12-11T09:00:00Z')
+const user = (id, content, t) => ({ id, role: 'user', content, timestamp: t })
+const model = (id, callId, content, doc, t) => ({ id, role: 'model', content, timestamp: t, tool_calls: [{ id: callId, type: 'function', function: { name: 'intelligent_ui', arguments: argsOf(doc) }, ui_content_offset: content.length }], tool_results: [{ tool_call_id: callId, name: 'intelligent_ui', content: `Intelligent UI rendered: ${doc.title}.`, isError: false }] })
+const BASE = [user('u1', T0.prompt, t0), model('m1', 'call1', T0.content, D0, t0 + 28000)]
+const results = []
+const check = (name, ok, detail = '') => { results.push({ name, ok: !!ok }); console.log(`${ok ? '✓' : '✗'} ${name}${detail ? ` — ${detail}` : ''}`) }
+
+async function main() {
+  const stub = await startStubEngine({ sessions: [SESSION], messages: BASE, models: [{ id: 'm1', name: 'gpt-6-luna', provider: 'stub', contextWindow: 128000 }] })
+  stub.state.uiStateReceipts = true
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-iui-plan-'))
+  for (const dir of [path.join(home, 'userdata'), path.join(home, 'userdata-dev')]) {
+    fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'tangu-desktop-config.json'), JSON.stringify({ mode: 'external', backendUrl: stub.url, token: 'test' }))
+  }
+  const app = await electron.launch({ args: [`--user-data-dir=${path.join(home, 'userdata')}`, '--lang=zh-CN', ROOT], cwd: ROOT, env: { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: stub.url, TANGU_HARNESS_QUIET: '1' } })
+  let narrow = false
+  try {
+    const win = await app.firstWindow()
+    await app.evaluate(({ BrowserWindow }, s) => { BrowserWindow.getAllWindows()[0].setContentSize(s.W, s.H) }, { W, H })
+    await win.waitForSelector('#root')
+    await win.evaluate(version => { localStorage.setItem('forsion_tangu_onboarding_version', version); localStorage.setItem('tangu_locale', 'zh'); localStorage.setItem('forsion_theme_pref', 'light'); localStorage.setItem('forsion_default_space', 'tangu'); localStorage.setItem('forsion_tangu_onboarding_done', '1') }, require(path.join(ROOT, 'package.json')).version)
+    const open = async () => {
+      await win.reload()
+      for (const label of ['跳过引导', 'Skip']) { const b = win.getByText(label, { exact: true }); if (await b.count()) await b.first().click().catch(() => {}) }
+      await win.waitForSelector('.dv-groupview', { timeout: 30000 })
+      await enterSpace(win, 'tangu')
+      if (!(await win.locator('.t2s-search input').first().isVisible().catch(() => false))) await win.locator('.dv-edge-left').click().catch(() => {})
+      await win.locator('.t2s-srow[data-sel-id="s1"]').first().click({ timeout: 15000 })
+      await win.locator(OLD).first().waitFor({ timeout: 20000 })
+      await win.waitForTimeout(800)
+    }
+    await open()
+    const shot = async (name, wait = 450) => {
+      await win.mouse.move(narrow ? 370 : 1170, narrow ? 300 : 600).catch(() => {})
+      await win.waitForTimeout(wait)
+      await win.screenshot({ path: path.join(OUT, `${name}.png`), ...(narrow ? { clip: { x: 0, y: 0, width: 375, height: 812 } } : {}) })
+      console.log('shot', name)
+    }
+    // Scroll the chat so `sel`'s top sits `offset` below the scroller's top (one real wheel first releases following).
+    const scrollTo = async (sel, offset = 64, last = false) => {
+      await win.mouse.move(narrow ? 360 : 1170, narrow ? 300 : 400).catch(() => {}); await win.mouse.wheel(0, -300).catch(() => {}); await win.waitForTimeout(300)
+      for (let i = 0; i < 2; i++) {
+        await win.evaluate(({ sel, offset, last }) => {
+          const all = [...document.querySelectorAll(sel)], el = last ? all.at(-1) : all[0]
+          let sc = el?.parentElement
+          while (sc && !(sc.scrollHeight > sc.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(sc).overflowY))) sc = sc.parentElement
+          if (sc) sc.scrollTop += el.getBoundingClientRect().top - sc.getBoundingClientRect().top - offset
+        }, { sel, offset, last })
+        await win.waitForTimeout(350)
+      }
+    }
+    const text = sel => win.locator(sel).first().textContent().catch(() => '')
+
+    // —— Step 1: the generated plan ——
+    await scrollTo(`${OLD} .iui-title`)
+    check('one plan row with the overall count', (await win.locator(`${OLD} .iui-plan-row`).count()) === 1 && (await text(`${OLD} .iui-plan-text`)).includes('已完成 0/27 · 7 天'), await text(`${OLD} .iui-plan-text`))
+    check('the first list is open, the six others are one row each', (await win.locator(`${OLD} [data-plan="focus"]`).count()) === 1 && (await win.locator(`${OLD} [data-plan="focus"]`).getAttribute('data-block-id')) === 'day1' && (await win.locator(`${OLD} .iui-list-row[aria-expanded="false"]`).count()) === 6)
+    check('one progress bar and one copy / clear pair for the whole plan', (await win.locator(`${OLD} progress`).count()) === 1 && (await win.locator(`${OLD} button[aria-label="复制清单"]`).count()) === 0 && (await win.locator(`${OLD} .iui-plan-tools button`).count()) === 2)
+    check('the main action is on the first screen', await win.locator(`${OLD} .t2-suggest-chip`).first().evaluate(el => el.getBoundingClientRect().bottom < innerHeight))
+    await shot('C-1')
+    const boxes = win.locator(`${OLD} [data-block-id="day1"] input[type=checkbox]`)
+    await boxes.nth(0).click(); await win.waitForTimeout(250); await boxes.nth(1).click(); await win.waitForTimeout(300)
+    check('ticks move the plan row', (await text(`${OLD} .iui-plan-text`)).includes('已完成 2/27'), await text(`${OLD} .iui-plan-text`))
+    await shot('C-2', 700)
+    const row = win.locator(`${OLD} [data-block-id="day3"] .iui-list-row`)
+    await row.click(); await win.waitForTimeout(450)
+    const openH = await win.locator(`${OLD} [data-block-id="day3"] .iui-list-body`).evaluate(el => el.getBoundingClientRect().height)
+    check('a row opens in place', (await row.getAttribute('aria-expanded')) === 'true' && openH > 60, `height ${Math.round(openH)}`)
+    await row.click(); await win.waitForTimeout(450)
+    check('and closes again', (await row.getAttribute('aria-expanded')) === 'false' && (await win.locator(`${OLD} [data-block-id="day3"] .iui-list-body`).evaluate(el => el.getBoundingClientRect().height)) < 2)
+    await row.click(); await win.waitForTimeout(300) // left open: display state only
+
+    // —— Step 2: the follow-up ——
+    stub.state.messages = [...BASE, user('u-r1', T1.prompt, t0 + 120000), model('a-r1', 'call2', T1.content, D1, t0 + 149000)]
+    stub.script([{ type: '__hold' }])
+    const ta = win.locator('.t2c-ta').first()
+    await ta.fill(T1.prompt); await ta.press('Enter')
+    await win.waitForTimeout(1500)
+    const sent = stub.seen.runs.at(-1)
+    const carried = sent?.uiState?.[0]
+    check('the follow-up carries the plan\'s ticks', !!carried && carried.documentId === D0.id && carried.checklists.flatMap(c => c.items).filter(i => i.done).length === 2)
+    check('which lists are open stays out of what the model gets', !!carried && !JSON.stringify(sent.uiState).includes('"list"') && !JSON.stringify(sent.uiState).includes('expanded'))
+    check('receipt under the message', (await text('.t2-iui-carry-line')).includes(`带上了「${D0.title}」的勾选 · 2 项已完成`), await text('.t2-iui-carry-line'))
+    check('the carried card says it is being re-planned', (await text(`${OLD} .iui-carry-status`)).includes('正在按勾选进度续排'), await text(`${OLD} .iui-carry-status`))
+    const runId = sent?.runId || 'r1'
+    // Streams in block by block: one list (flat), then three (a plan). A box ticked and focused before the switch survives it.
+    const full = argsOf(D1), at = id => full.indexOf(`{\\"id\\":\\"${id}\\"`)
+    stub.emit(runId, [{ type: 'token', payload: { delta: T1.content } }, { type: 'tool_stream', payload: { id: 'call2', name: 'intelligent_ui', delta: full.slice(0, at('day2')) } }])
+    await win.locator(`${NEW} [data-block-id="tomorrow"] input[type=checkbox]`).first().waitFor({ timeout: 15000 })
+    check('one list arriving is drawn flat', (await win.locator(`${NEW} .iui-plan-row`).count()) === 0)
+    const first = win.locator(`${NEW} [data-block-id="tomorrow"] input[type=checkbox]`).first()
+    await first.evaluate(el => { el.__iuiMark = 1 })
+    await first.click(); await win.waitForTimeout(200)
+    stub.emit(runId, [{ type: 'tool_stream', payload: { id: 'call2', name: 'intelligent_ui', delta: full.slice(at('day2'), at('day4')) } }])
+    await win.locator(`${NEW} .iui-plan-row`).waitFor({ timeout: 10000 })
+    check('three lists make it a plan, still arriving', (await text(`${NEW} .iui-plan-text`)).includes('正在排 · 已到 3 天'), await text(`${NEW} .iui-plan-text`))
+    const kept = () => win.locator(`${NEW} [data-block-id="tomorrow"] input[type=checkbox]`).first().evaluate(el => ({ same: el.__iuiMark === 1, checked: el.checked, focused: document.activeElement === el }))
+    const k1 = await kept()
+    check('the ticked box keeps its node, tick and focus through the switch', k1.same && k1.checked && k1.focused, JSON.stringify(k1))
+    stub.finish(runId, [
+      { type: 'tool_stream', payload: { id: 'call2', name: 'intelligent_ui', delta: full.slice(at('day4')) } },
+      { type: 'tool_call', payload: { id: 'call2', name: 'intelligent_ui', arguments: full } },
+      { type: 'tool_result', payload: { id: 'call2', result: `Intelligent UI rendered: ${D1.title}.` } },
+      { type: 'done', payload: {} },
+    ])
+    await win.locator(`${NEW}[data-complete="true"]`).waitFor({ timeout: 15000 })
+    await win.waitForTimeout(800)
+    const k2 = await kept()
+    check('and through completion', k2.same && k2.checked, JSON.stringify(k2))
+    const verify = async (tag) => {
+      check(`${tag}: receipt under the message`, (await text('.t2-iui-carry-line')).includes(`带上了「${D0.title}」的勾选 · 2 项已完成`), await text('.t2-iui-carry-line'))
+      check(`${tag}: the carried card says it was carried and continued below`, (await text(`${OLD} .iui-carry-status`)).includes('已带上勾选进度（2 项已完成）') && (await text(`${OLD} .iui-carry-status`)).includes('续排在下方'), await text(`${OLD} .iui-carry-status`))
+      check(`${tag}: the answer card says what it continues`, (await text(`${NEW} .iui-carry-meta`)).includes(`接续「${D0.title}」`), await text(`${NEW} .iui-carry-meta`))
+      check(`${tag}: and what was done there`, (await text(`${NEW} .iui-carry-history`)).includes('上一版已完成 2 项，不再列出'), await text(`${NEW} .iui-carry-history`))
+    }
+    await verify('live')
+    await scrollTo(`${OLD} .iui-carry-status`, 150)
+    await shot('C-4')
+
+    // —— Reopen: the same from the messages endpoint; an engine without receipts says nothing ——
+    stub.state.uiStateSeen = [{ user_message_id: 'u-r1', cards: [{ callId: 'call1', documentId: D0.id, title: D0.title, lists: 7, done: 2, total: 27, doneLabels: carried ? carried.checklists.flatMap(c => c.items).filter(i => i.done).map(i => i.label) : [] }] }]
+    await open()
+    await win.locator(`${NEW}[data-complete="true"]`).waitFor({ timeout: 15000 })
+    await verify('reopened')
+    stub.state.uiStateSeen = undefined
+    await open()
+    await win.locator(`${NEW}[data-complete="true"]`).waitFor({ timeout: 15000 })
+    check('older engine: no receipt and no "not confirmed" after a reopen', (await win.locator('.t2-iui-carry-line').count()) === 0 && (await win.locator('.iui-carry-status').count()) === 0)
+    stub.state.uiStateSeen = [{ user_message_id: 'u-r1', cards: [{ callId: 'call1', documentId: D0.id, title: D0.title, lists: 7, done: 2, total: 27, doneLabels: [] }] }]
+    await open()
+    await win.locator(`${NEW}[data-complete="true"]`).waitFor({ timeout: 15000 })
+
+    // —— 375 wide, touch ——
+    const cdp = await win.context().newCDPSession(win)
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 375, height: 812, deviceScaleFactor: 2, mobile: true })
+    try { await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 }) } catch { /* not every build */ }
+    narrow = true
+    await win.evaluate(() => { const s = document.querySelector('.rb-strip'); if (!s) return; let el = s; while (el.parentElement && el.parentElement.getBoundingClientRect().width < 90) el = el.parentElement; el.style.display = 'none' })
+    await win.waitForTimeout(1200)
+    await win.evaluate(() => { const b = [...document.querySelectorAll('button[aria-label], button[title]')].find(x => /左侧栏/.test(x.getAttribute('aria-label') || x.title || '')); if (b && b.getBoundingClientRect().width) b.click() })
+    await win.waitForTimeout(800)
+    const coarse = await win.evaluate(() => matchMedia('(pointer: coarse)').matches)
+    const rowH = await win.locator(`${OLD} .iui-list-row`).first().evaluate(el => el.getBoundingClientRect().height)
+    check('touch: list rows are at least 44px', !coarse || rowH >= 43.5, `coarse=${coarse} height=${rowH}`)
+    await scrollTo(`${OLD} .iui-title`, 56)
+    await shot('C-2n')
+    await scrollTo(`${OLD} .iui-carry-status`, 150)
+    await shot('C-4n')
+  } finally {
+    await app.close().catch(() => {}); await stub.close(); fs.rmSync(home, { recursive: true, force: true })
+  }
+  const failed = results.filter(r => !r.ok)
+  console.log(`\n${results.length - failed.length}/${results.length} passed${failed.length ? ` — failed: ${failed.map(f => f.name).join('; ')}` : ''}`)
+  process.exit(failed.length ? 1 : 0)
+}
+main().catch(e => { console.error(e); process.exit(1) })
