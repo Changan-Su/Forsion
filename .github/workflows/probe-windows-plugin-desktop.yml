@@ -34,7 +34,13 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+      - name: Observe real Windows paste acceptance and integrity levels
+        if: github.ref_name == 'codex/qa-535-input-result'
+        timeout-minutes: 4
+        working-directory: desktop
+        run: node scripts/dictation-windows-input-result.cjs outputs/windows-dictation-native/windows-input-result
       - name: Install dependencies and build the desktop
+        if: github.ref_name != 'codex/qa-535-input-result'
         run: |
           npm ci --prefix desktop --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -43,6 +49,7 @@ jobs:
           npm run build --prefix desktop
           exit $LASTEXITCODE
       - name: Verify Windows dictation safeguards and state machine
+        if: github.ref_name != 'codex/qa-535-input-result'
         timeout-minutes: 9
         working-directory: desktop
         env:

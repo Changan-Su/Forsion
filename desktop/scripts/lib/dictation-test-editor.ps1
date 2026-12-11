@@ -1,0 +1,68 @@
+param([Parameter(Mandatory)][string]$Evidence)
+
+$ErrorActionPreference = 'Stop'
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_JOB -ne 'native-plugin') {
+    throw 'Only run on the disposable Windows job.'
+}
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class DictationEditor {
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
+}
+'@
+$window = [Windows.Forms.Form]::new()
+$window.TopMost = $true
+$window.Text = 'Forsion dictation input result fixture'
+$window.Width = 500
+$window.Height = 160
+$edit = [Windows.Forms.TextBox]::new()
+$edit.AccessibleName = 'Forsion synthetic plain text field'
+$edit.Dock = 'Fill'
+$edit.Multiline = $true
+$window.Controls.Add($edit)
+$timer = [Windows.Forms.Timer]::new()
+$timer.Interval = 100
+$utf8 = [Text.UTF8Encoding]::new($false)
+function Write-Frame([string]$Name, $State) {
+    [IO.File]::WriteAllText((Join-Path $Evidence $Name), ($State | ConvertTo-Json -Compress), $utf8)
+}
+function Observe-Editor {
+    @{ target = @{ pid = $PID; window = $window.Handle.ToInt64() }; foreground = ([DictationEditor]::GetForegroundWindow() -eq $window.Handle); focused = $edit.Focused; text = $edit.Text;
+       clipboard = [Windows.Forms.Clipboard]::GetText(); html = [Windows.Forms.Clipboard]::GetData('HTML Format') }
+}
+$window.Add_Shown({
+    [void][DictationEditor]::SetForegroundWindow($window.Handle)
+    [void]$edit.Focus()
+    Write-Frame 'editor.json' (Observe-Editor)
+})
+$timer.Add_Tick({
+    foreach ($mode in 'seed', 'read', 'close') {
+        $request = Join-Path $Evidence "$mode.request"
+        if (!(Test-Path -LiteralPath $request)) { continue }
+        [IO.File]::Delete($request)
+        if ($mode -eq 'close') { $window.Close(); return }
+        try {
+            if ($mode -eq 'seed') {
+                $edit.Clear()
+                [void][DictationEditor]::SetForegroundWindow($window.Handle)
+                [void]$edit.Focus()
+                $clipboard = [Windows.Forms.DataObject]::new()
+                $clipboard.SetText('synthetic prior clipboard')
+                $clipboard.SetData('HTML Format', '<b>synthetic prior clipboard</b>')
+                [Windows.Forms.Clipboard]::SetDataObject($clipboard, $true, 0, 0)
+            }
+            Write-Frame "$mode.json" (Observe-Editor)
+        } catch { Write-Frame "$mode.json" @{ error=$_.Exception.Message } }
+    }
+})
+try {
+    $timer.Start()
+    [Windows.Forms.Application]::Run($window)
+} finally {
+    $timer.Dispose()
+    $window.Dispose()
+    [Windows.Forms.Clipboard]::Clear()
+}
