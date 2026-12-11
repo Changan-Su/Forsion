@@ -68,7 +68,7 @@ async function main() {
   const parentIntegrity = integrity()
   const editor = spawn(ps, ['-NoProfile', '-NonInteractive', '-STA', '-File', path.join(__dirname, 'lib/dictation-test-editor.ps1'), evidence],
     { windowsHide: true, stdio: 'inherit' })
-  const taskName = 'ForsionDictationQa-' + process.pid
+  let limitedWriterPid
   const writerArgs = ['--experimental-strip-types', __filename, evidence, 'writer']
   async function run(lower) {
     for (const name of ['seed.json', 'read.json', 'writer.json']) await fs.rm(path.join(evidence, name), { force: true })
@@ -79,15 +79,9 @@ async function main() {
     assert.equal(before.focused, true)
     await json('writer-spec.json', { target: before.target, worker: sourceFile, requireLower: lower, integrity: parentIntegrity })
     if (lower) {
-      const job = ['GITHUB_ACTIONS', 'RUNNER_ENVIRONMENT', 'GITHUB_JOB', 'GITHUB_WORKFLOW'].map(name => '$env:' + name + '=' + quote(process.env[name])).join('\n')
-      const command = job + '\n& ' + [process.execPath, ...writerArgs].map(quote).join(' ')
-      const commandBase64 = Buffer.from(command, 'utf16le').toString('base64')
-      psCall(`$ErrorActionPreference='Stop'
-        $identity=[Security.Principal.WindowsIdentity]::GetCurrent().Name
-        $action=New-ScheduledTaskAction -Execute ${quote(ps)} -Argument '-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ${commandBase64}'
-        $principal=New-ScheduledTaskPrincipal -UserId $identity -LogonType Interactive -RunLevel Limited
-        Register-ScheduledTask -TaskName '${taskName}' -Action $action -Principal $principal | Out-Null
-        Start-ScheduledTask -TaskName '${taskName}'`)
+      const launcher = path.join(__dirname, 'lib/dictation-limited-writer.ps1')
+      limitedWriterPid = Number(psCall(`& ${quote(launcher)} -Node ${quote(process.execPath)} -Script ${quote(__filename)} -Evidence ${quote(evidence)}`).trim())
+      assert.ok(Number.isSafeInteger(limitedWriterPid) && limitedWriterPid > 0)
     } else {
       const child = spawn(process.execPath, writerArgs, { windowsHide: true, stdio: 'inherit' })
       child.on('error', error => console.error(error.message))
@@ -95,23 +89,27 @@ async function main() {
     const writerResult = await receive('writer.json')
     await fs.writeFile(path.join(evidence, 'read.request'), '')
     const after = await receive('read.json')
-    assert.equal(after.error, undefined)
-    assert.equal(after.foreground, true, JSON.stringify(after))
-    assert.equal(after.focused, true)
-    assert.equal(after.clipboard, before.clipboard)
-    assert.equal(after.html, before.html)
     return { before, writer: writerResult, after }
+  }
+  function confirmEditor(result) {
+    assert.equal(result.after.error, undefined)
+    assert.equal(result.after.foreground, true, JSON.stringify(result.after))
+    assert.equal(result.after.focused, true)
+    assert.equal(result.after.clipboard, result.before.clipboard)
+    assert.equal(result.after.html, result.before.html)
   }
   try {
     await receive('editor.json')
     const positive = await run(false)
     await json('equal-integrity.json', positive)
+    confirmEditor(positive)
     assert.equal(positive.writer.integrity, parentIntegrity)
     assert.deepEqual(positive.writer.insert, { outcome: 'pasted', restored: true })
     assert.equal(positive.after.text, text)
     console.log('PASS normal Ctrl+V reached the synthetic native editor and restored text and HTML')
     const limited = await run(true)
     await json('lower-integrity.json', limited)
+    confirmEditor(limited)
     if (limited.writer.integrity >= parentIntegrity) {
       throw new Error('Windows did not supply a lower interactive token; no protected-window paste was attempted')
     }
@@ -120,7 +118,8 @@ async function main() {
     assert.notEqual(limited.writer.insert?.outcome, 'pasted', 'The unfed native editor must not report successful insertion')
     assert.ok(['paste-failed', 'no-field'].includes(limited.writer.insert?.outcome), JSON.stringify(limited.writer))
   } finally {
-    try { psCall(`$ErrorActionPreference='SilentlyContinue'; Stop-ScheduledTask -TaskName '${taskName}'; Unregister-ScheduledTask -TaskName '${taskName}' -Confirm:$false`) } catch { /* runner is disposable */ }
+    if (limitedWriterPid) try { process.kill(limitedWriterPid, 0) } catch { limitedWriterPid = undefined }
+    if (limitedWriterPid) try { process.kill(limitedWriterPid) } catch { /* already exited */ }
     await fs.writeFile(path.join(evidence, 'close.request'), '')
     for (let i = 0; i < 20 && editor.exitCode === null; i++) await delay(100)
     if (editor.exitCode === null) editor.kill()
