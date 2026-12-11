@@ -119,8 +119,8 @@ async function provider(command, output) {
 }
 
 async function nativeContents() {
-  const [text, type, pixels, custom, sequence, history, roaming, dibHash] = (await provider('read', 'provider.read')).split('|')
-  return { text, type: Number(type), pixels, custom: custom === 'True', sequence: Number(sequence), history, roaming, dibHash }
+  const [text, type, pixels, custom, sequence, history, roaming, dibHash, files] = (await provider('read', 'provider.read')).split('|')
+  return { text, type: Number(type), pixels, custom: custom === 'True', sequence: Number(sequence), history, roaming, dibHash, files }
 }
 
 async function editorStatus(mode, requireForeground = true) {
@@ -292,6 +292,14 @@ async function main() {
       assert.equal(data.editor, transcript)
       assert.deepEqual(data.result, { outcome: 'pasted', restored: true })
       assert.deepEqual({ type: data.after.type, pixels: data.after.pixels }, { type: data.before.type, pixels: data.before.pixels })
+    })
+
+    await runCase('the original native Unicode file list survives Ctrl+V and clipboard restore', async () => {
+      const data = await stage('filedrop', 'filedrop', 15000, '')
+      assert.equal(data.before.files, 'Forsion A.txt;Forsion \u4e2d\u6587.txt')
+      assert.equal(data.editor, transcript)
+      assert.deepEqual(data.result, { outcome: 'pasted', restored: true })
+      assert.equal(data.after.files, data.before.files)
     })
 
     await runCase('unreadable delayed Windows format offers Copy without writing', async () => {

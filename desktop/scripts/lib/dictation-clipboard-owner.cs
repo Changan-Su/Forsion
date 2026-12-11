@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Specialized;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -13,6 +14,7 @@ public sealed class DictationClipboardOwner : NativeWindow, IDisposable
     private const uint BitmapFormat = 2;
     private const uint Dib = 8;
     private const uint UnicodeText = 13;
+    private const uint FileDrop = 15;
     private const string Prior = "Synthetic pre-dictation text";
     private readonly string evidence;
     private readonly uint custom;
@@ -37,6 +39,7 @@ public sealed class DictationClipboardOwner : NativeWindow, IDisposable
     [DllImport("kernel32.dll")] private static extern UIntPtr GlobalSize(IntPtr memory);
     [DllImport("gdi32.dll")] private static extern uint GetObjectType(IntPtr handle);
     [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr handle);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] private static extern uint DragQueryFile(IntPtr drop, uint index, StringBuilder path, uint capacity);
 
     public DictationClipboardOwner(string folder)
     {
@@ -94,6 +97,18 @@ public sealed class DictationClipboardOwner : NativeWindow, IDisposable
                 image.SetPixel(3, 3, Color.Lime);
                 Clipboard.SetImage(image);
             }
+            return;
+        }
+        if (mode == "filedrop")
+        {
+            var files = new StringCollection();
+            foreach (string file in new[] { "Forsion A.txt", "Forsion \\u4e2d\\u6587.txt" })
+            {
+                string fullPath = Path.Combine(evidence, file);
+                File.WriteAllText(fullPath, "Synthetic clipboard fixture");
+                files.Add(fullPath);
+            }
+            Clipboard.SetFileDropList(files);
             return;
         }
         Open();
@@ -157,7 +172,7 @@ public sealed class DictationClipboardOwner : NativeWindow, IDisposable
             string dibHash = DibHash();
             Receipt("provider.read", string.Join("|", value, type.ToString(), pixels,
                 IsClipboardFormatAvailable(custom).ToString(), GetClipboardSequenceNumber().ToString(),
-                ReadDword(historyFormat), ReadDword(roamingFormat), dibHash));
+                ReadDword(historyFormat), ReadDword(roamingFormat), dibHash, ReadFileDrop()));
         }
         finally { CloseClipboard(); }
     }
@@ -198,6 +213,22 @@ public sealed class DictationClipboardOwner : NativeWindow, IDisposable
                 return BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-", "");
         }
         finally { GlobalUnlock(handle); }
+    }
+
+    private static string ReadFileDrop()
+    {
+        var drop = GetClipboardData(FileDrop);
+        if (drop == IntPtr.Zero) return "";
+        uint count = DragQueryFile(drop, uint.MaxValue, null, 0);
+        var files = new string[count];
+        for (uint i = 0; i < count; i++)
+        {
+            uint length = DragQueryFile(drop, i, null, 0);
+            var name = new StringBuilder((int)length + 1);
+            DragQueryFile(drop, i, name, (uint)name.Capacity);
+            files[i] = Path.GetFileName(name.ToString());
+        }
+        return string.Join(";", files);
     }
 
     private void Poll(object sender, EventArgs args)
