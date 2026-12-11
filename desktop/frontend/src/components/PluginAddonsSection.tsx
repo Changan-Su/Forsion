@@ -31,8 +31,9 @@ import { addonsEnabled } from '../amadeus/plugins/addons/flag'
 import { addonHooks } from '../amadeus/plugins/addons/hookTable'
 import {
   ADDON_FAULT_LIMIT, addonControlRevision, addonStatus, addonsOf, baseOfAddon, confirmAddonDataChange, originalOnly,
-  reenableAddon, sampleBaseOf, setAddonOrder, setOriginalOnly, subscribeAddonControl, waiveAddonSampleFailure, type AddonStatus,
+  reenableAddon, sampleBaseOf, setAddonOrder, setOriginalOnly, subscribeAddonControl, waiveAddonMerged, waiveAddonSampleFailure, type AddonStatus,
 } from '../amadeus/plugins/addons/control'
+import { useApp } from '../stores/appStore'
 import { isAdapterAddon, resolveAddonBases } from '../amadeus/plugins/addons/adapter'
 import type { AddonDataChange } from '../amadeus/plugins/addons/dataCheck'
 import type { AddonHookRecord } from '../amadeus/plugins/addons/types'
@@ -142,6 +143,8 @@ interface RowView {
   action?: ReactNode
   /** 那行下面另起一行的小字(样例没法自动检查;第 2 期第 4 步)+ 悬停看的详细原因。 */
   note?: { text: string; title?: string }
+  /** 已并入原版那件事的小字(第 3 期 C5):原版这一版有类似的功能 / 用户选了仍然启用。 */
+  absorbed?: string
 }
 
 /** 样例跑不起来的原因 → 那一行小字里的说法。 */
@@ -170,7 +173,20 @@ function dataChangedView(t: T, a: AmadeusPlugin, changes: readonly AddonDataChan
   }
 }
 
+/** 已并入原版(第 3 期 C5)那行小字:停着的那种写在那一行正文里,这里只管在跑的两种。 */
+function absorbedNote(t: T, s: AddonStatus, locale: 'zh' | 'en'): string | undefined {
+  const v = s.absorbed
+  if (!v || v.kind === 'merged') return undefined
+  return t(v.kind === 'similar' ? 'settings.amadeusPlugins.addons.note.similar' : 'settings.amadeusPlugins.addons.note.waived', { base: pluginDisplayName(v.base, locale), version: v.base.version })
+}
+
 function rowView(t: T, a: AmadeusPlugin, base: AmadeusPlugin, baseName: string, blockedLabel: (p: AmadeusPlugin) => string, locale: 'zh' | 'en'): RowView {
+  const view = rowViewOf(t, a, base, baseName, blockedLabel, locale)
+  const absorbed = absorbedNote(t, addonStatus(a), locale)
+  return absorbed ? { ...view, absorbed } : view
+}
+
+function rowViewOf(t: T, a: AmadeusPlugin, base: AmadeusPlugin, baseName: string, blockedLabel: (p: AmadeusPlugin) => string, locale: 'zh' | 'en'): RowView {
   const s = addonStatus(a)
   const plugins = usePluginStore.getState().plugins
   const adapter = isAdapterAddon(a)
@@ -208,6 +224,27 @@ function rowView(t: T, a: AmadeusPlugin, base: AmadeusPlugin, baseName: string, 
       if (s.dataChanges?.length) return { ...dataView(), badge: { text: t('settings.amadeusPlugins.loadFailed'), tone: 'danger', state: 'failed' } }
       return { badge: { text: t('settings.amadeusPlugins.loadFailed'), tone: 'danger', state: 'failed' }, line: s.setupError ?? '' }
     case 'base-too-old': return { badge: { text: t('settings.amadeusPlugins.addons.badge.tooOld'), tone: 'warn', state: 'too-old' }, line: '', faded: true }
+    case 'merged': {
+      // 已并入原版(第 3 期 C5):宿主停着它(没卸、没拨开关)。「移除…」去它自己的详情页走现成的卸载(进回收站);「仍然启用」= 放行这一版
+      const into = s.absorbed?.kind === 'merged' ? s.absorbed.base : base
+      return {
+        badge: { text: t('settings.amadeusPlugins.addons.badge.merged'), state: 'merged' },
+        line: t('settings.amadeusPlugins.addons.touch.merged', { name: pluginDisplayName(a, locale), base: pluginDisplayName(into, locale), version: into.version }),
+        faded: true,
+        action: (
+          <>
+            <button type="button" className="btn ghost sm" data-addon-remove-merged={a.id} title={t('settings.amadeusPlugins.addons.removeHint')}
+              onClick={() => useApp.getState().openSettings(`fplugin:${a.id}`)}>
+              {t('settings.amadeusPlugins.addons.remove')}
+            </button>
+            <button type="button" className="btn ghost sm" data-addon-keep-merged={a.id} title={t('settings.amadeusPlugins.addons.keepMergedHint')}
+              onClick={() => { waiveAddonMerged(a) }}>
+              {t('settings.amadeusPlugins.addons.confirmData')}
+            </button>
+          </>
+        ),
+      }
+    }
     case 'sample-checking': return {
       badge: { text: t('settings.amadeusPlugins.addons.badge.sampleChecking'), state: 'sample-checking' },
       line: t('settings.amadeusPlugins.addons.touch.sampleChecking', { base: pair.name, version: pair.version }), faded: true,
@@ -480,10 +517,11 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, renderSwitch, b
                       {addonRebaseSwapped(a.id) && <span title={t('addonRebase.adaptedHint')} data-addon-rebase-adapted={a.id}><Badge>{t('addonRebase.adapted')}</Badge></span>}
                     </span>
                   )}
-                  description={view.line || view.note || withText ? (
+                  description={view.line || view.note || view.absorbed || withText ? (
                     <>
                       {view.line && <span data-addon-touched={a.id}>{view.line}</span>}
                       {view.note && <span className="plugin-addon-note" data-addon-samples-note={a.id} title={view.note.title}>{view.note.text}</span>}
+                      {view.absorbed && <span className="plugin-addon-note" data-addon-absorbed-note={a.id}>{view.absorbed}</span>}
                       {withText && <span className="plugin-addon-note" data-addon-with={a.id}>{withText}</span>}
                     </>
                   ) : undefined}
@@ -617,6 +655,7 @@ export const PluginAddonHeldBadge = whenOn<{ p: AmadeusPlugin }>(({ p }) => {
   const { state } = addonStatus(p)
   if (state === 'faulted') return <Badge tone="danger" state="faulted">{t('settings.amadeusPlugins.addons.badge.faulted')}</Badge>
   if (state === 'original-only') return <Badge state="original-only">{t('settings.amadeusPlugins.addons.badge.originalOnly')}</Badge>
+  if (state === 'merged') return <Badge state="merged">{t('settings.amadeusPlugins.addons.badge.merged')}</Badge>
   if (state === 'sample-failed') return <Badge tone="warn" state="sample-failed">{t('settings.amadeusPlugins.addons.badge.sampleFailed')}</Badge>
   if (state === 'sample-checking') return <Badge state="sample-checking">{t('settings.amadeusPlugins.addons.badge.sampleChecking')}</Badge>
   if (state === 'base-waiting') {

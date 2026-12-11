@@ -76,4 +76,17 @@ describe('换版汇总信', () => {
       + ' Hooks in screens get checked when you open them: 1 (“Panel”).')
     expect(r?.body).not.toMatch(/[一-鿿]/)
   })
+
+  it('已并入原版(第 3 期 C5):「已做进这一版，已停用，可以移除」一类排在样例之后、没在跑之前;本机改过的另起一句「类似的功能」;英文一份', () => {
+    const r = composeAddonSummary([{ name: '闪卡', from: '1.0.0', to: '2.0.0', addons: [
+      A('统计', 'running'), { ...A('改过的', 'running'), similar: true }, A('Anki 同步', 'merged'), A('下次复习', 'sample-failed'), A('旧拓展', 'base-too-old'),
+    ] }])
+    expect(r?.body.split('\n\n')[0]).toBe('闪卡 从 1.0.0 换到 2.0.0：2 个照常（「统计」、「改过的」）；1 个样例没过，已暂停（「下次复习」）；'
+      + '1 个已做进这一版，已停用，可以移除（「Anki 同步」）；1 个没在跑（「旧拓展」）。这一版已经有类似的功能（「改过的」），你那份改过，照常在用。')
+    setLocale('en')
+    const en = composeAddonSummary([{ name: 'Flashcards', from: '1.0.0', to: '2.0.0', addons: [A('Anki sync', 'merged'), { ...A('Mine', 'running'), similar: true }] }])
+    expect(en?.body.split('\n\n')[0]).toBe('Flashcards moved from 1.0.0 to 2.0.0: 1 working as usual (“Mine”); 1 now built into this version and turned off, so you can remove them (“Anki sync”).'
+      + ' This version already has features similar to “Mine”; your changed copies keep running.')
+    expect(en?.body).not.toMatch(/[一-鿿]/)
+  })
 })

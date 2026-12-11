@@ -206,4 +206,29 @@ registerMessages({
     zh: '{base} {version} 起来后核对了上面的拓展：{list}。{base}本身照常；在 设置 › 插件 › {base} 里能看到是哪几处。',
     en: 'Forsion checked the add-ons on {base} {version}: {list}. {base} itself works as usual; see which hooks in Settings › Plugins › {base}.',
   },
+  // 第 3 期 C5:已并入原版(原插件这一版声明已含这个拓展,absorbs.ts)
+  'pluginhost.addonSummary.merged': { zh: '{n} 个已做进这一版，已停用，可以移除（{names}）', en: '{n} now built into this version and turned off, so you can remove them ({names})' },
+  'pluginhost.addonSummary.similar': {
+    zh: '这一版已经有类似的功能（{names}），你那份改过，照常在用。',
+    en: ' This version already has features similar to {names}; your changed copies keep running.',
+  },
+  'settings.amadeusPlugins.addons.badge.merged': { zh: '已并入原版', en: 'Built into the original' },
+  'settings.amadeusPlugins.addons.touch.merged': {
+    zh: '「{name}」已做进「{base}」{version}，已停用，可以移除。',
+    en: '“{name}” is now built into “{base}” {version}, so it is turned off. You can remove it.',
+  },
+  'settings.amadeusPlugins.addons.remove': { zh: '移除…', en: 'Remove…' },
+  'settings.amadeusPlugins.addons.removeHint': { zh: '到它自己的详情页卸载（会进回收站）', en: 'Uninstall it from its own page (it goes to the Trash)' },
+  'settings.amadeusPlugins.addons.keepMergedHint': {
+    zh: '原版这一版已经有这个功能；仍然启用就两份一起跑。',
+    en: 'This version already has it built in; keeping it on runs both.',
+  },
+  'settings.amadeusPlugins.addons.note.similar': {
+    zh: '「{base}」{version} 已经有类似的功能；你这份改过，照常在用。',
+    en: '“{base}” {version} already has a similar feature; your copy was changed, so it keeps running.',
+  },
+  'settings.amadeusPlugins.addons.note.waived': {
+    zh: '「{base}」{version} 已经有这个功能；你选了仍然启用。',
+    en: '“{base}” {version} already has this built in; you chose to keep it on.',
+  },
 })
