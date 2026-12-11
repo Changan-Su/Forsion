@@ -267,6 +267,12 @@ describe('⑦ 换上后的再体检等拓展和原插件的 setup 都落定才�
     expect(addonSetupUnsettled(addon(), { plugins: [base('flashcards'), addon()], activeIds: ['flashcards', 'review-boost'] }, () => true)).toEqual([])
     expect(addonSetupUnsettled(addon(), { plugins: [base('flashcards'), addon()], activeIds: ['flashcards', 'review-boost'] }, (id) => id === 'flashcards')).toEqual(['review-boost'])
   })
+  it('留着(第 2 期第 7 步记下,没改):拓展换上后停在关着 / 原插件关着 / 只跑原版 / 原插件没装,再体检照旧判过 —— 钉住现状,改这条要连同说明一起改', async () => {
+    for (const state of ['off', 'base-off', 'original-only', 'base-missing']) {
+      const r = await postCheckAddon('review-boost', io(() => ({ state })))
+      expect(r).toEqual({ pass: true, detail: state })
+    }
+  })
   it('都落定了、照常跑:和以前一样,两次一样就判过', async () => {
     const f = io(() => ({ state: 'running' }))
     expect(await postCheckAddon('review-boost', f)).toEqual({ pass: true, detail: 'running' })
