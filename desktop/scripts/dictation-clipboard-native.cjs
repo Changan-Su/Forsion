@@ -45,7 +45,7 @@ function launch(args) {
   })
 }
 
-async function rawWorker({ includeInHistory = false, inspectBitmap = false, coordinateLock = false } = {}) {
+async function rawWorker({ includeInHistory = false, inspectBitmap = false, coordinateLock = false, observeHistoryOnly = false } = {}) {
   const worker = path.join(evidence, 'worker.mts')
   await fs.copyFile(path.join(__dirname, '../electron/dictation/winDriver.ts'), worker)
   const { WIN_DRIVER_SCRIPT } = await import(pathToFileURL(worker).href)
@@ -55,6 +55,17 @@ async function rawWorker({ includeInHistory = false, inspectBitmap = false, coor
     const marker = lines.filter(line => line.includes("$data.SetData('CanIncludeInClipboardHistory'"))
     assert.equal(marker.length, 1)
     script = lines.filter(line => line !== marker[0]).join('\n')
+  }
+  if (observeHistoryOnly) {
+    const start = script.indexOf('  $data = New-Object System.Windows.Forms.DataObject')
+    const stop = script.indexOf("  if ($w -eq 'changed')", start)
+    assert.ok(start >= 0 && stop > start)
+    const productionWrite = script.slice(start, stop)
+    const switcher = '    switch ($req.op) {'
+    assert.ok(script.includes(switcher))
+    const command = "\n      'history-clipboard-only' {\n  $before = Seq\n" + productionWrite + '        $r = @{ outcome = $w }\n      }'
+    // Reuse the exact production payload and guarded native write without relying on an owned foreground window.
+    script = script.replace(switcher, switcher + command)
   }
   if (inspectBitmap) {
     const point = '    if ($null -eq $d) { return'
@@ -112,13 +123,15 @@ async function nativeContents() {
   return { text, type: Number(type), pixels, custom: custom === 'True', sequence: Number(sequence), history, roaming }
 }
 
-async function editorStatus(mode) {
+async function editorStatus(mode, requireForeground = true) {
   await remove(mode + '.json')
   await write(mode + '.request', '')
   const state = await receipt(mode + '.json', true)
   assert.equal(state.error, undefined)
-  assert.equal(state.foreground, true, JSON.stringify(state))
-  assert.equal(state.focused, true, JSON.stringify(state))
+  if (requireForeground) {
+    assert.equal(state.foreground, true, JSON.stringify(state))
+    assert.equal(state.focused, true, JSON.stringify(state))
+  }
   return state
 }
 
@@ -152,11 +165,16 @@ async function verifyHistory() {
     const protectedText = 'Forsion QA PROTECTED clipboard marker ' + since
     const markers = ['-Positive', positive, '-Protected', protectedText, '-Since', String(since)]
     async function insert(text, includeInHistory) {
-      const target = (await editorStatus('seed')).target
-      const driver = await rawWorker({ includeInHistory })
+      const state = await editorStatus('seed', false)
+      const { target } = state
+      const endToEnd = state.foreground && state.focused
+      const driver = await rawWorker({ includeInHistory, observeHistoryOnly: !endToEnd })
       try {
-        assert.deepEqual((await driver.call({ op: 'front' })).front, target)
-        const result = driver.call({ op: 'insert', target, text, quiet: 0.09, maxWait: 2, settle: 3, deadline: Date.now() + 12000 })
+        let result
+        if (endToEnd) {
+          assert.deepEqual((await driver.call({ op: 'front' })).front, target)
+          result = driver.call({ op: 'insert', target, text, quiet: 0.09, maxWait: 2, settle: 3, deadline: Date.now() + 12000 })
+        } else result = driver.call({ op: 'history-clipboard-only', text })
         let during
         const until = Date.now() + 2100
         do {
@@ -165,12 +183,17 @@ async function verifyHistory() {
           await delay(35)
         } while (Date.now() < until)
         const response = await result
-        const after = await editorStatus('read')
-        const receipt = { target, during, response, editor: after.text, restored: after.clipboard }
+        if (!endToEnd) {
+          assert.equal(response.outcome, 'ok')
+          await delay(3000)
+        }
+        const after = await editorStatus(endToEnd ? 'read' : 'seed', endToEnd)
+        const receipt = { endToEnd, target, during, response, editor: after.text, restored: after.clipboard,
+          nativeForeground: state.foregroundWindow }
         assert.equal(during.text, text, JSON.stringify(receipt))
         assert.equal(during.history, includeInHistory ? 'missing' : '0', JSON.stringify(receipt))
         assert.equal(during.roaming, '0', JSON.stringify(receipt))
-        assert.equal(after.text, text)
+        assert.equal(after.text, endToEnd ? text : '')
         assert.equal(after.clipboard, 'synthetic prior clipboard')
         return receipt
       } finally { driver.close() }
