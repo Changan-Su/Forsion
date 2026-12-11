@@ -27,6 +27,7 @@
     "replay:intelligent-ui": "node scripts/intelligent-ui-replay.cjs",
     "check:intelligent-ui-setting": "node scripts/intelligent-ui-setting.check.cjs",
     "check:iui-stream": "node scripts/intelligent-ui-stream.check.cjs",
+    "check:iui-plan": "node scripts/iui-plan.check.cjs",
     "demo:sketch": "node scripts/sketch-demo.record.cjs",
     "check:column-width": "node scripts/e2e-editor.cjs --check=column-width",
     "check:interactions-nov12": "node scripts/e2e-editor.cjs --check=interactions-nov12",

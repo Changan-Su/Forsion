@@ -1,0 +1,166 @@
+/** Intelligent UI component catalog (#1087 IUI-06). One registry for every input, resource, block and action kind a
+ *  native document may use: the schema text the model reads, what the component is for and not for, what the host owns,
+ *  which client gate it needs, and a minimal example. The tool section's schema lines, the validator's kind list and the
+ *  v2 block set are read from here, so adding a component (#1088) is one entry plus its parser and renderer branch,
+ *  not another copy of the prompt. Drift tests: tangu-agent `intelligentUiCatalog.test.ts`, desktop `intelligentUiCatalog.test.ts`.
+ *
+ *  Pure data: no imports, so the validator, the engine prompt and the renderers can all read it. */
+
+export type UICatalogSlot = 'input' | 'resource' | 'block' | 'action'
+/** What a client must announce before a model may use the component. version 2 = intelligent-ui.v2; appCards = the run
+ *  has an app-card catalog (list_intelligent_cards); capability = one more renderer capability (format of runs.ts
+ *  CLIENT_CAP_RE: one dot, e.g. `intelligent-ui-data.v1`). Absent gates mean intelligent-ui.v1 is enough. */
+export type UICatalogGate = { version: 1 | 2; appCards?: boolean; capability?: string }
+/** A partial document the drift test merges into an empty one of the entry's version. */
+export type UICatalogExample = { inputs?: unknown[]; resources?: unknown[]; state?: unknown[]; derived?: unknown[]; blocks: unknown[] }
+export type UICatalogEntry = {
+  slot: UICatalogSlot
+  kind: string
+  gate: UICatalogGate
+  /** Schema text exactly as the model reads it (no leading "- "; blocks are shown as `- kind: contract`). */
+  contract: string
+  /** When the component helps the task. */
+  use: string
+  /** When it does not: these stay prose or a Markdown table. */
+  avoid?: string
+  /** What the host renderer owns so the model never writes it: layout, theme, keyboard, screen reader, state. */
+  host: string
+  example: UICatalogExample
+}
+
+const NUMBER = { id: 'n', kind: 'number', label: 'People', initial: 2, min: 1, max: 8, step: 1 }
+const CHOICE = { id: 'c', kind: 'choice', label: 'Level', initial: 'a', options: [{ id: 'a', label: 'Easy' }, { id: 'b', label: 'Hard' }] }
+const SOURCE = { id: 's', kind: 'source', url: 'https://example.com/a', title: 'Example' }
+const IMAGE = { id: 'i', kind: 'image', url: 'https://example.com/a.png', alt: 'Example' }
+const controls = (...inputIds: string[]) => ({ id: 'controls', kind: 'controls', inputIds })
+const actions = (item: Record<string, unknown>) => ({ id: 'act', kind: 'actions', items: [{ id: 'a', label: 'Go', ...item }] })
+
+/** Order = the order the validator names block kinds in its "unknown block kind" error. */
+export const UI_CATALOG: readonly UICatalogEntry[] = [
+  { slot: 'input', kind: 'number', gate: { version: 1 },
+    contract: '{id,kind:"number",label,initial:number,min:number,max:number,step:number}: nonnegative, initial on step grid.',
+    use: 'A quantity the user tunes (people, budget, years) that scales or recomputes what the card shows.',
+    avoid: 'A number the user never changes; state it in prose.',
+    host: 'Stepper buttons, keyboard arrows, snapping to the step grid, min/max clamping.',
+    example: { inputs: [NUMBER], blocks: [controls('n')] } },
+  { slot: 'input', kind: 'choice', gate: { version: 1 },
+    contract: '{id,kind:"choice",label,initial:optionId,options:[{id,label,description?:string,imageId?:imageId}]}: local radio\n  selection. imageId goes on all options or none; with it the options are picture cards. Options\n  that stand for pictures MUST carry imageId.',
+    use: 'An assumption that changes the answer (audience, level, taste), or picking one candidate, including among pictures.',
+    avoid: 'A yes/no the user already answered; options that do not change anything on the card.',
+    host: 'Radio semantics, picture cards with expandable originals, keyboard selection.',
+    example: { inputs: [CHOICE], blocks: [controls('c')] } },
+  { slot: 'resource', kind: 'source', gate: { version: 1 },
+    contract: '{id,kind:"source",url,title,description?:string}',
+    use: 'A real, supplied or retrieved page the answer rests on, shown as a linked summary.',
+    avoid: 'Invented or unverified citations; a live embedded website.',
+    host: 'Opens through the host link route; public HTTPS only.',
+    example: { resources: [SOURCE], blocks: [{ id: 'src', kind: 'sources', resourceIds: ['s'] }] } },
+  { slot: 'resource', kind: 'image', gate: { version: 1 },
+    contract: '{id,kind:"image",url,alt,sourceId?:sourceId}',
+    use: 'A real picture the user should see or pick from.',
+    avoid: 'Pictures you have not been given or retrieved; describing pixels you have not inspected.',
+    host: 'Lazy loading, expansion, alt text.',
+    example: { resources: [IMAGE], blocks: [{ id: 'g', kind: 'gallery', resourceIds: ['i'] }] } },
+
+  { slot: 'block', kind: 'text', gate: { version: 1 },
+    contract: 'markdown:string (math and [[file#page=N|label]] / [[note]] links supported; no HTML/images)',
+    use: 'A short label, assumption or result line that belongs inside the card.',
+    avoid: 'The explanation itself; continuous prose stays in the chat answer.',
+    host: 'Markdown, math and wiki links rendered with the chat renderer.',
+    example: { blocks: [{ id: 't', kind: 'text', markdown: 'Hello' }] } },
+  { slot: 'block', kind: 'controls', gate: { version: 1 },
+    contract: 'inputIds:string[]',
+    use: 'Where the declared inputs appear, before the data they affect.',
+    host: 'Every input shown once, always visible.',
+    example: { inputs: [NUMBER], blocks: [controls('n')] } },
+  { slot: 'block', kind: 'stats', gate: { version: 2 },
+    contract: '{items:[{label,value:expr}]} for 1-4 headline figures',
+    use: 'One to four headline figures that recompute locally (total, per person, monthly payment).',
+    avoid: 'Fixed numbers that never change; state them in prose.',
+    host: 'Number formatting and "—" for values that cannot be computed.',
+    example: { inputs: [NUMBER], blocks: [controls('n'), { id: 'st', kind: 'stats', items: [{ label: 'Double', value: 'n * 2' }] }] } },
+  { slot: 'block', kind: 'table', gate: { version: 2 },
+    contract: '{columns:[...],rows} where\nrows is an expression giving one list of cells per row, or the rows written out (max 50)',
+    use: 'Rows that recompute, filter or sort as the user changes inputs.',
+    avoid: 'A static table; that is a Markdown table in the answer.',
+    host: 'Scrolling, column headers, plain-text cells.',
+    example: { inputs: [NUMBER], blocks: [controls('n'), { id: 'tb', kind: 'table', columns: ['Item', 'Count'], rows: "[['a', n]]" }] } },
+  { slot: 'block', kind: 'gallery', gate: { version: 1 },
+    contract: 'resourceIds:imageId[] (only pictures that are NOT choice options)',
+    use: 'Pictures to look at that are not options to pick.',
+    avoid: 'Repeating pictures that are already choice options or comparison images.',
+    host: 'Grid layout and expansion.',
+    example: { resources: [IMAGE], blocks: [{ id: 'g', kind: 'gallery', resourceIds: ['i'] }] } },
+  { slot: 'block', kind: 'sources', gate: { version: 1 },
+    contract: 'resourceIds:sourceId[]',
+    use: 'The pages the answer rests on.',
+    host: 'Linked summaries; opening goes through the host.',
+    example: { resources: [SOURCE], blocks: [{ id: 'src', kind: 'sources', resourceIds: ['s'] }] } },
+  { slot: 'block', kind: 'comparison', gate: { version: 1 },
+    contract: 'items:[{id,title,description,imageId?:imageId,facts:string[]}] (2-6 options; no imageId for a picture that is a choice option)',
+    use: 'Two to six options compared on the same facts.',
+    avoid: 'A single option, or a comparison already shown by picture choice cards.',
+    host: 'Side-by-side layout that wraps on narrow screens.',
+    example: { blocks: [{ id: 'cmp', kind: 'comparison', items: [{ id: 'x', title: 'X', description: 'x', facts: ['1'] }, { id: 'y', title: 'Y', description: 'y', facts: ['2'] }] }] } },
+  { slot: 'block', kind: 'checklist', gate: { version: 1 },
+    contract: 'items:[{id,label,itemKey?:string,when?:Condition,quantity?:Quantity}]',
+    use: 'Steps or items the user ticks off; quantities that scale with an input.',
+    avoid: 'A list the user only reads; that is a Markdown list.',
+    host: 'Ticks, progress, copy and reset; ticks are local to this message, not saved tasks.',
+    example: { blocks: [{ id: 'ck', kind: 'checklist', items: [{ id: 'one', label: 'Buy rice' }] }] } },
+  { slot: 'block', kind: 'disclosure', gate: { version: 1 },
+    contract: 'title:string,markdown:string',
+    use: 'A worked answer or detail the user opens on demand, so the card stays scannable.',
+    host: 'Expand/collapse with keyboard and screen-reader state.',
+    example: { blocks: [{ id: 'd', kind: 'disclosure', title: 'More', markdown: 'Detail' }] } },
+  { slot: 'block', kind: 'actions', gate: { version: 1 },
+    contract: 'items:Action[] (the action kinds below)',
+    use: 'At most a few buttons with a clear effect; usually one.',
+    host: 'Buttons, focus and disabled state.',
+    example: { blocks: [actions({ kind: 'copy', text: 'x' })] } },
+  { slot: 'block', kind: 'app-card', gate: { version: 1, appCards: true },
+    contract: 'cardId:string,query?:string (only IDs from list_intelligent_cards; query only if acceptsQuery)',
+    use: 'Showing the user their existing calendar events, tasks or bookmarks, live.',
+    avoid: 'Reading or analysing those records (use domain tools); saving generated content.',
+    host: 'Renders the live view of the user\'s own data; the model never sees the records.',
+    example: { blocks: [{ id: 'cal', kind: 'app-card', cardId: 'native:calendar' }] } },
+
+  { slot: 'action', kind: 'model', gate: { version: 1 },
+    contract: '{id,label,kind:"model",prompt:string}',
+    use: 'Genuinely new reasoning for the picked values (redo the answer for another assumption).',
+    avoid: 'Anything the card can do locally: choices, quantities, ticks, expansion, recomputation.',
+    host: 'Sends the prompt with the card\'s current inputs and state.',
+    example: { blocks: [actions({ kind: 'model', prompt: 'Again' })] } },
+  { slot: 'action', kind: 'copy', gate: { version: 1 },
+    contract: '{id,label,kind:"copy",text:string}',
+    use: 'Text the user will paste elsewhere.',
+    host: 'Clipboard and confirmation.',
+    example: { blocks: [actions({ kind: 'copy', text: 'x' })] } },
+  { slot: 'action', kind: 'open', gate: { version: 1 },
+    contract: '{id,label,kind:"open",resourceId:sourceId}',
+    use: 'Opening one cited source.',
+    host: 'The host link route.',
+    example: { resources: [SOURCE], blocks: [actions({ kind: 'open', resourceId: 's' })] } },
+  { slot: 'action', kind: 'set', gate: { version: 2 },
+    contract: '{id,label,kind:"set",steps,disabled?:expr}',
+    use: 'A button that changes only the card (next card, score, reveal) without calling the model.',
+    host: 'Runs the steps locally in order.',
+    example: { state: [{ id: 'k', initial: 0 }], blocks: [actions({ kind: 'set', steps: [{ set: 'k', to: 'k + 1' }] })] } },
+]
+
+/** Entries a client with these gates may use, in catalog order. */
+export function uiCatalogFor(gate: { version: 1 | 2; appCards?: boolean; capabilities?: readonly string[] }): UICatalogEntry[] {
+  return UI_CATALOG.filter(e => e.gate.version <= gate.version && (!e.gate.appCards || !!gate.appCards)
+    && (!e.gate.capability || !!gate.capabilities?.includes(e.gate.capability)))
+}
+/** Kinds of one slot readable at a document version (ignores appCards / capability: those are checked where the data is). */
+export function uiCatalogKinds(slot: UICatalogSlot, version: 1 | 2): string[] {
+  return UI_CATALOG.filter(e => e.slot === slot && e.gate.version <= version && !e.gate.capability).map(e => e.kind)
+}
+export function uiCatalogEntry(slot: UICatalogSlot, kind: string): UICatalogEntry {
+  const e = UI_CATALOG.find(x => x.slot === slot && x.kind === kind)
+  if (!e) throw new Error(`Intelligent UI catalog has no ${slot} ${kind}`)
+  return e
+}
+/** Blocks that only exist from version 2 (a version 1 document using one is read as version 2 where allowed). */
+export const UI_V2_BLOCKS: ReadonlySet<string> = new Set(UI_CATALOG.filter(e => e.slot === 'block' && e.gate.version === 2).map(e => e.kind))

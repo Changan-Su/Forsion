@@ -1,0 +1,88 @@
+// @vitest-environment happy-dom
+import { describe, expect, it } from 'vitest'
+import { cardCarryOf, continues } from './intelligentUiCarry'
+import { forgetUICardsSent, markUICardsSent, pendingUICards, uiCardSignature, uiCardState } from './intelligentUiSnapshot'
+import { emptyUIState, uiStateKey, writeUIState } from './intelligentUiState'
+import { withUICarry } from '../tangu/store/tanguSlice'
+import { validateUIDocument, type UIDocument } from '../../../../tangu-agent/src/contracts/intelligentUi'
+import type { ToolEvent, UiMessage } from '../../../../tangu-agent/src/contracts/clientTypes'
+
+const list = (id: string, labels: string[]) => ({ id, kind: 'checklist', title: id, items: labels.map((label, i) => ({ id: `${id}-${i}`, label })) })
+const doc = (id: string, blocks: unknown[]): UIDocument => validateUIDocument({ version: 1, id, title: id, inputs: [], resources: [], blocks })
+const WEEK = doc('week', [list('day1', ['Eigenvalues: definition', 'Two exercises', 'Summary']), list('day2', ['Diagonalise', 'Review']), list('day3', ['Mock exam'])])
+const REST = doc('rest', [list('tomorrow', ['Summary', 'Quick review']), list('day2', ['Diagonalise', 'Review']), list('day3', ['Mock exam'])])
+const QUIZ = doc('quiz', [{ id: 'q', kind: 'text', markdown: 'What is an eigenvalue?' }])
+const OTHER = doc('other', [list('a', ['Buy milk', 'Call mum']), list('b', ['Laundry'])])
+const ev = (id: string, d: UIDocument, extra: Partial<ToolEvent> = {}): ToolEvent => ({ id, name: 'intelligent_ui', done: true, result: 'Intelligent UI rendered.', arguments: JSON.stringify({ document: JSON.stringify(d) }), ...extra } as ToolEvent)
+const receipt = { callId: 'c1', documentId: 'week', title: 'week', lists: 3, done: 2, total: 6, doneLabels: ['Eigenvalues: definition', 'Two exercises'] }
+const chat = (answer: Partial<UiMessage>[], carry: UiMessage['uiCarry'] = { cards: [receipt] }): UiMessage[] => [
+  { id: 'u1', role: 'user', content: 'plan my week', timestamp: 1 },
+  { id: 'a1', role: 'assistant', content: '', status: 'done', toolEvents: [ev('c1', WEEK)], timestamp: 2 },
+  { id: 'u2', role: 'user', content: 'schedule the rest', timestamp: 3, uiCarry: carry },
+  ...answer.map((m, i) => ({ id: `a2-${i}`, role: 'assistant', content: '', timestamp: 4 + i, ...m } as UiMessage)),
+]
+const old = (l: UiMessage[]) => cardCarryOf(l, 'a1', 'c1', WEEK)
+const fresh = (l: UiMessage[], d = REST, call = 'c2') => cardCarryOf(l, 'a2-0', call, d)
+
+describe('carried card state (#1097 step 2)', () => {
+  it('follows the answer on the carried card: pending, then continued below', () => {
+    expect(old(chat([{ status: 'streaming' }]))?.status).toMatchObject({ tone: 'pending', done: 2 })
+    expect(old(chat([]))?.status?.tone).toBe('pending')
+    expect(old(chat([{ status: 'done', toolEvents: [ev('c2', REST)] }]))?.status).toEqual({ tone: 'sent', done: 2, continued: true, answerId: 'a2-0' })
+  })
+  it('says failed, stopped or unconfirmed as such', () => {
+    expect(old(chat([{ status: 'error' }]))?.status?.tone).toBe('failed')
+    expect(old(chat([{ status: 'done', toolEvents: [ev('c2', REST, { isError: true, result: 'Error: invalid document' })] }]))?.status?.tone).toBe('failed')
+    expect(old(chat([{ status: 'stopped' }]))?.status?.tone).toBe('cut')
+    expect(old([...chat([{ status: 'done' }]), { id: 'x', role: 'user', content: '<turn_interrupted>', timestamp: 9 }])?.status?.tone).toBe('cut')
+    expect(old(chat([{ status: 'done' }], { cards: [], unconfirmed: [{ callId: 'c1', documentId: 'week', title: 'week', lists: 3 }] }))?.status?.tone).toBe('unknown')
+  })
+  it('is no longer stopped once Continue brought an answer, and offers Retry only at the end', () => {
+    const resumed = [...chat([{ status: 'done' }]), { id: 'x', role: 'user', content: '<turn_interrupted>', timestamp: 9 }, { id: 'y', role: 'user', content: '<turn_resume>', timestamp: 10 }, { id: 'z', role: 'assistant', content: '', status: 'done', toolEvents: [ev('c3', REST)], timestamp: 11 }] as UiMessage[]
+    expect(old(resumed)?.status).toMatchObject({ tone: 'sent', continued: true })
+    expect(old(chat([{ status: 'error' }]))?.status?.retry).toBe(true)
+    const later = [...chat([{ status: 'error' }]), { id: 'u3', role: 'user', content: 'thanks', timestamp: 20 }, { id: 'a3', role: 'assistant', content: '', status: 'done', timestamp: 21 }] as UiMessage[]
+    expect(old(later)?.status).toMatchObject({ tone: 'failed' })
+    expect(old(later)?.status?.retry).toBeUndefined()
+  })
+  it('marks the answer card as continuing only on evidence, and lists what was done', () => {
+    const l = chat([{ status: 'done', toolEvents: [ev('c2', REST)] }])
+    expect(fresh(l)?.from).toEqual({ title: 'week', done: 2, doneLabels: ['Eigenvalues: definition', 'Two exercises'], unknown: false, omitted: true, messageId: 'a1' })
+    // The new plan lists a done item again: no "not listed again".
+    const again = doc('rest', [list('tomorrow', ['Two exercises', 'Summary']), list('day2', ['Diagonalise', 'Review']), list('day3', ['Mock exam'])])
+    expect(fresh(chat([{ status: 'done', toolEvents: [ev('c2', again)] }]), again)?.from?.omitted).toBe(false)
+    // A receipt label carries the quantity or a length cut: still recognised as listed.
+    const qty = chat([{ status: 'done', toolEvents: [ev('c2', again)] }], { cards: [{ ...receipt, doneLabels: ['Two exercises 2 sets'] }] })
+    expect(fresh(qty, again)?.from?.omitted).toBe(false)
+  })
+  it('claims nothing for an unrelated answer to a message that happened to carry ticks', () => {
+    const quiz = chat([{ status: 'done', toolEvents: [ev('c2', QUIZ)] }])
+    expect(fresh(quiz, QUIZ)).toBeNull()
+    expect(old(quiz)?.status).toMatchObject({ tone: 'sent', continued: false })
+    const other = chat([{ status: 'done', toolEvents: [ev('c2', OTHER)] }])
+    expect(fresh(other, OTHER)).toBeNull()
+    expect(continues(WEEK, OTHER)).toBe(false)
+  })
+  it('gives no line for a card carried for its inputs alone', () => {
+    expect(old(chat([{ status: 'done' }], { cards: [{ ...receipt, lists: 0, done: 0, total: 0, doneLabels: [] }] }))).toBeNull()
+  })
+  it('merges receipts from a reopen by id, never wiping what is shown', () => {
+    const rows: UiMessage[] = [{ id: 'u2', role: 'user', content: 'x', timestamp: 1, uiCarry: { cards: [receipt] } }, { id: 'u3', role: 'user', content: 'y', timestamp: 2 }]
+    expect(withUICarry(rows, undefined)).toBe(rows)
+    expect(withUICarry(rows, [])).toBe(rows)
+    const same = withUICarry(rows, [{ user_message_id: 'u2', cards: [receipt] }])
+    expect(same[0]).toBe(rows[0])
+    expect(withUICarry(rows, [{ user_message_id: 'u3', cards: [receipt] }])[1].uiCarry?.cards).toEqual([receipt])
+  })
+  it('lets a retried message carry the ticks again', () => {
+    const key = uiStateKey('s:a1', 'c1', 'week')
+    const state = { ...emptyUIState(), purchased: { [JSON.stringify(['day1', 'day1-0', null])]: true as const } }
+    writeUIState(key, state)
+    const messages = [{ id: 'a1', role: 'assistant', toolEvents: [ev('c1', WEEK)] }]
+    expect(pendingUICards('s', messages, 'en')).toHaveLength(1)
+    markUICardsSent([{ key, signature: uiCardSignature(uiCardState(WEEK, state, 'en')) }])
+    expect(pendingUICards('s', messages, 'en')).toHaveLength(0)
+    forgetUICardsSent([key])
+    expect(pendingUICards('s', messages, 'en')).toHaveLength(1)
+  })
+})

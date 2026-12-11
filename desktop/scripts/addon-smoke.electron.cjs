@@ -3574,6 +3574,43 @@ async function rebaseScenario(root) {
     fl.on('pageerror', (e) => out.flEvents.push({ at: Date.now() - t0, ev: 'pageerror', msg: String(e && e.message).slice(0, 300) }))
     win.on('crash', () => out.flEvents.push({ at: Date.now() - t0, ev: 'main-crash' }))
     const mark = (name) => out.flEvents.push({ at: Date.now() - t0, ev: 'step', name })
+    // 第 2 期第 7 步(12-11):RB4 里设置窗偶发没了(约 1/10)的观测 —— 主进程里每个窗口的 close / closed / 渲染进程没了、
+    // 谁调了 close() / destroy() / hide()(调用栈)、设置窗最近收到的 IPC;设置窗里 window.close 的调用栈经 console 带出来。
+    // 结果进 result.json 的 rebase.mainObs / rebase.flEvents,judgeRebase 有窗口没了时打一行 NOTE。
+    await app.evaluate(({ BrowserWindow, app: eapp }, t0) => {
+      const g = globalThis
+      if (g.__rbObs) return
+      g.__rbObs = []
+      const push = (e) => { try { if (g.__rbObs.length < 400) g.__rbObs.push({ at: Date.now() - t0, ...e }) } catch { /* 观测不拖累被测 */ } }
+      const tag = (w) => { try { return (w.webContents.getURL().split('?')[1] || w.webContents.getURL()).slice(0, 100) } catch { return '?' } }
+      for (const fn of ['close', 'destroy', 'hide']) {
+        const orig = BrowserWindow.prototype[fn]
+        if (typeof orig !== 'function') continue
+        BrowserWindow.prototype[fn] = function (...a) { push({ ev: `call:${fn}`, win: tag(this), stack: String(new Error().stack).split('\n').slice(2, 10).map((x) => x.trim()).join(' | ') }); return orig.apply(this, a) }
+      }
+      const ipc = new WeakMap()
+      const watch = (w) => {
+        const u = tag(w)
+        ipc.set(w, [])
+        w.on('close', () => push({ ev: 'close', win: u, recentIpc: (ipc.get(w) || []).slice(-12) }))
+        w.on('closed', () => push({ ev: 'closed', win: u }))
+        w.webContents.on('render-process-gone', (_e, d) => push({ ev: 'gone', win: u, reason: d && d.reason, code: d && d.exitCode }))
+        w.webContents.on('ipc-message', (_e, ch) => { const l = ipc.get(w); if (l) { l.push(`${Date.now() - t0}:${ch}`); if (l.length > 40) l.shift() } })
+        w.webContents.on('did-start-navigation', (_e, url, inPlace, isMain) => { if (isMain && !inPlace) push({ ev: 'navigate', win: u, to: String(url).split('?')[1]?.slice(0, 100) || String(url).slice(0, 100) }) })
+      }
+      for (const w of BrowserWindow.getAllWindows()) watch(w)
+      eapp.on('browser-window-created', (_e, w) => { push({ ev: 'created' }); setTimeout(() => watch(w), 0) })
+    }, t0).catch((e) => out.flEvents.push({ at: Date.now() - t0, ev: 'obs-failed', msg: String(e && e.message).slice(0, 200) }))
+    const flClose = () => fl.evaluate(() => {
+      if (window.__rbObsClose) return
+      window.__rbObsClose = true
+      const c = window.close
+      window.close = function () { console.warn('[rb-obs] window.close ' + String(new Error().stack).split('\n').slice(1, 9).map((x) => x.trim()).join(' | ')); return c.call(window) }
+    }).catch(() => {})
+    fl.on('console', (m) => { const t = m.text(); if (t.startsWith('[rb-obs]')) out.flEvents.push({ at: Date.now() - t0, ev: 'renderer', msg: t.slice(0, 900) }) })
+    fl.on('load', () => { out.flEvents.push({ at: Date.now() - t0, ev: 'fl-load' }); flClose() })
+    await flClose()
+    const dumpObs = async () => { if (app) { const o = await app.evaluate(() => globalThis.__rbObs || null).catch(() => null); if (o) out.mainObs = o } }
     await openDetailOf(fl, RB.BASE)
     await waitFor(async () => (await readRbRow(fl))?.state === 'mismatch', 30000)
     const r = { mismatchRow: await readRbRow(fl) }
@@ -3621,6 +3658,8 @@ async function rebaseScenario(root) {
       j.diff = (await rbCard(win, id))?.diffFiles ?? []
       await shot(win, 'card-diff')
       mark('honest:use')
+      // 观测自己的负对照(12-11):ADDON_SMOKE_RB_CLOSE=1 时点「换上」后由设置窗自己 window.close() —— 时间线里得有渲染层的栈和主进程那一侧的 close
+      if (process.env.ADDON_SMOKE_RB_CLOSE === '1') await fl.evaluate(() => { setTimeout(() => window.close(), 300) }).catch(() => {})
       await rbAct(win, id, 'use').click()
       j.swapped = await waitFor(async () => (await rbCard(win, id))?.phase === 'swapped', 180000, 500)
       mark('honest:swapped')
@@ -3645,6 +3684,7 @@ async function rebaseScenario(root) {
       await win.waitForTimeout(3000)
       j.restoredCard = await rbCard(win, id)
       j.restoredLetters = letters.filter((l) => /换上后没过/.test(l.title)).length
+      await dumpObs()
     }
     // ② noop(负对照):说改好了、其实没改 → 没适配成(宿主核出挂接没对上),卡上没有「换上」
     {
@@ -3778,13 +3818,25 @@ async function rebaseScenario(root) {
     }
   } catch (e) {
     out.error = e && e.stack ? e.stack : String(e)
+    if (app) { const o = await app.evaluate(() => globalThis.__rbObs || null).catch(() => null); if (o) out.mainObs = o }
   } finally {
     await stop()
     stub.close()
   }
   return out
 }
+/** RB4 偶发设置窗没了的观测(12-11):有窗口关掉 / 渲染进程没了 / 设置窗里调了 window.close 时打一行时间线(不判)。 */
+function noteRebaseObs(s) {
+  const obs = s.mainObs || []
+  const fl = (s.flEvents || []).filter((e) => e.ev !== 'step')
+  const bad = obs.filter((e) => /^(close|closed|gone|call:close|call:destroy)$/.test(e.ev)).concat(fl.filter((e) => /close|crash|renderer|main-crash/.test(e.ev)))
+  if (!bad.length && !s.error) return
+  const steps = (s.flEvents || []).filter((e) => e.ev === 'step').map((e) => `${e.at}ms ${e.name}`)
+  console.log(`NOTE  rebase 窗口时间线(RB4 观测,不判):步骤 ${steps.join(' → ')}`)
+  for (const e of [...obs, ...fl].sort((a, b) => a.at - b.at).slice(0, 60)) console.log(`NOTE    ${e.at}ms ${e.ev}${e.win ? ` [${e.win}]` : ''}${e.reason ? ` ${e.reason}/${e.code}` : ''}${e.stack ? `  栈:${e.stack.slice(0, 500)}` : ''}${e.recentIpc ? `  最近 IPC:${e.recentIpc.join(' ')}` : ''}${e.msg ? `  ${e.msg.slice(0, 500)}` : ''}${e.to ? ` → ${e.to}` : ''}`)
+}
 function judgeRebase(s) {
+  noteRebaseObs(s)
   const r = s.runs?.second || {}
   const h = r.honest || {}
   check('RB1 入口:原插件 1.0.0 对得上时那一行没有「让 Tangu 适配」;换到 2.0.0(命令改名)→「已暂停 · 没对上」那一行有按钮(原因 mismatch),和「仍然启用」同一层', s.runs?.first?.row && !s.runs.first.row.rebase && r.mismatchRow?.state === 'mismatch' && r.mismatchRow?.rebase === 'mismatch' && /让 Tangu 适配/.test(r.mismatchRow?.rebaseText || ''), JSON.stringify({ first: s.runs?.first?.row, second: r.mismatchRow }))

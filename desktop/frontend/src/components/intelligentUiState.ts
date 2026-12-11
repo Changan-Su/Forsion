@@ -13,7 +13,8 @@ const STORAGE = 'forsion_intelligent_ui_v1'
 const MAX_STATE = 65_536
 type Entry = { key: string; state: UIUserState }
 export const uiStateKey = (scope: string, callId: string, documentId: string): string => JSON.stringify([scope, callId, documentId, 1])
-export const uiExpansionKey = (kind: 'source' | 'disclosure' | 'image', blockId: string, resourceId?: string): string => JSON.stringify([kind, blockId, resourceId || null])
+/** list = a plan's checklist opened from its one-line row (#1097); display state like the rest, never sent to the model. */
+export const uiExpansionKey = (kind: 'source' | 'disclosure' | 'image' | 'list', blockId: string, resourceId?: string): string => JSON.stringify([kind, blockId, resourceId || null])
 function stateOf(raw: unknown): UIUserState {
   const out = emptyUIState()
   if (!raw || typeof raw !== 'object') return out

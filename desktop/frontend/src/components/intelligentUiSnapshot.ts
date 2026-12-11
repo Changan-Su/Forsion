@@ -88,6 +88,17 @@ export function markUICardsSent(entries: readonly { key: string; signature: stri
   } catch { /* storage denied: the next message may resend the same state, which is harmless */ }
 }
 
+/** The message that carried these cards is gone (retry, edit and resend, regenerate): its run's context went with it, so they
+ *  count as unseen again and the resend carries them (#1097). */
+export function forgetUICardsSent(keys: readonly string[]): void {
+  if (!keys.length) return
+  try {
+    const map = sentMap()
+    for (const k of keys) delete map[k]
+    localStorage.setItem(SENT, JSON.stringify(map))
+  } catch { /* storage denied: the resend may go without the card; the next message carries it */ }
+}
+
 export function intelligentDocOf(ev: ToolEvent): UIDocument | undefined {
   if (ev.name !== 'intelligent_ui' || !ev.done || ev.isError || typeof ev.result !== 'string' || /^Error[:\s]/i.test(ev.result) || !ev.arguments) return undefined
   try { return validateUIDocument(JSON.parse(JSON.parse(ev.arguments).document)) } catch { return undefined }
