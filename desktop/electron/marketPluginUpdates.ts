@@ -204,18 +204,22 @@ export function createMarketPluginUpdater(o: {
     }
     return walk(dir).catch(() => false)
   }
-  /** Copy the live package into the store (the live folder stays). Skips a version already kept. */
-  async function copyIntoStore(type: MarketPluginType, slug: string, dir: string, version: string): Promise<void> {
+  /** Copy the live package into the store (the live folder stays). Skips a version already kept, unless `replace`
+   *  (a locally adapted add-on: its copy wins over the one kept under the same version number, like `stash`). */
+  async function copyIntoStore(type: MarketPluginType, slug: string, dir: string, version: string, replace = false): Promise<void> {
     if (!isKeepableVersion(version)) return
     const store = storeDir(type, slug), at = join(store, version)
-    if (await exists(at)) return
+    if (!replace && await exists(at)) return
     if (!await sizeWithin(dir, LOCAL_COPY_CAP)) return
     const tmp = join(store, `.copy-${randomUUID()}`)
     await mkdir(store, { recursive: true })
     try {
       await cp(dir, tmp, { recursive: true, verbatimSymlinks: true })
-      await rename(tmp, at)
-      const now = new Date(); await utimes(at, now, now).catch(() => {})
+      if (replace) await stash(type, slug, tmp, version)
+      else {
+        await rename(tmp, at)
+        const now = new Date(); await utimes(at, now, now).catch(() => {})
+      }
     } finally { await rm(tmp, { recursive: true, force: true }).catch(() => {}) }
     await prune(type, slug)
   }
@@ -462,13 +466,15 @@ export function createMarketPluginUpdater(o: {
 
   // ── Calls below run inside `exclusive` (the caller holds it), like manual installation. ──
 
-  /** Before a manual install overwrites the folder in place, keep the version that is there now. */
-  async function keepBeforeInstall(type: string, slug: string, incoming?: string | null): Promise<void> {
+  /** Before a manual install overwrites the folder in place, keep the version that is there now.
+   *  `replace`: the installed copy was adapted on this device (plugin add-ons) — it replaces a copy already kept under the
+   *  same version number (otherwise the adapted one would be lost to the Store original). */
+  async function keepBeforeInstall(type: string, slug: string, incoming?: string | null, replace = false): Promise<void> {
     if (!pluginType(type) || !isSafeSlug(slug)) return
     const dir = dest({ type, slug })
     const m = await manifest(type, dir).catch(() => null)
     if (!m || (incoming && compareMarketVersions(m.version, incoming) === 0)) return
-    await copyIntoStore(type, slug, dir, m.version).catch((e) => console.warn('[market-updates] keep before install:', errorText(e)))
+    await copyIntoStore(type, slug, dir, m.version, replace).catch((e) => console.warn('[market-updates] keep before install:', errorText(e)))
   }
 
   /** A manual install from the store: remember the identity; installing an older version pins it. */

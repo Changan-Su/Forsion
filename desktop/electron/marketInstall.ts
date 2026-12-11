@@ -10,6 +10,7 @@ import { effectivePluginId } from '../shared/products'
 import { verifyBundleSignature } from './bundleSignature'
 import { assertMarketplaceRequirements } from '../shared/marketplace'
 import { ADDON_ENGINE_HALF_REASON, ENGINE_HALF_DIRS, declaresExtends, hasEngineHalf } from '../shared/amadeus/ipc'
+import type { StoreReinstallRequest, StoreReinstallResult } from './addonRebase'
 import {
   MARKET_SUBDIR, MARKET_MANIFEST, isSafeSlug, isJunkPath, computeStripPrefix, safeEntryPath, planZipFiles,
   detectMarketTypeFromNames, toArchiveUrl, downloadCandidates, ZIP_MAGIC, GZIP_MAGIC, hasMagic, ZipPlanError,
@@ -170,6 +171,61 @@ export async function assertAddonInstallTarget(zipBuffer: Buffer, dest: string):
   if (!current || typeof current !== 'object' || !declaresExtends(current as { extends?: unknown })) {
     throw new Error('install: an installed plugin cannot be turned into an add-on in place; uninstall it first')
   }
+}
+
+/** 「让 Tangu 适配」那一面(addonRebase.ts)里商店安装要用的两样。 */
+export interface StoreAddonRebase {
+  storeRecord(folder: string): Promise<'yes' | 'no' | 'unknown'>
+  storeReinstall(req: StoreReinstallRequest): Promise<StoreReinstallResult>
+}
+
+/**
+ * 商店装 Forsion 插件写目录这一步(插件拓展,商店那一侧第 1 件,2026-12-11)。调用方拿着这个文件夹的锁
+ * (和「让 Tangu 适配」的换上 / 换回排同一个队,addonRebase.ts folderLock)。
+ * rebase 不给(插件拓展关着 / 没有那一面)、来的包或装着的不是拓展、这个文件夹没换上过(作业记录读得全、一条都没有)
+ * → 和以前一字不差:keepBefore(false) 把装着的那一版留进版本库,再原地解压。
+ * 有换上过的作业(或记录读不全 = 不知道,宁可多留一份底):
+ *  - 同版本(重新安装;装着的读不出版本也算)→ 装着的那份进留底槽、整目录换成商店的包(storeReinstall),「退回重装前」放回;
+ *  - 不同版本(手动更新)→ 照常原地解压,装着的那份进旧版;版本库里同版本号已有一份时换成这份(本机适配的进旧版)。
+ * records = 渲染层此刻的本机记录原文(调用方已按这个拓展筛过),只跟着留底走。
+ */
+export async function writeStorePlugin(o: {
+  buf: Buffer
+  dest: string
+  slug: string
+  keepBefore(replace: boolean): Promise<void>
+  rebase?: StoreAddonRebase | null
+  records?: Record<string, string | null> | null
+  isBuiltin(id: string): boolean
+}): Promise<{ files: number; kept?: { jobId: string; records: Record<string, string | null> | null } }> {
+  const manifests = MARKET_MANIFEST['amadeus-plugin'] || []
+  const plain = async (replace: boolean): Promise<{ files: number }> => {
+    await o.keepBefore(replace)
+    return { files: await installMarketZip(o.buf, o.dest, manifests) }
+  }
+  if (!o.rebase) return plain(false)
+  const zip = await JSZip.loadAsync(o.buf)
+  const entry = planZipFiles(Object.values(zip.files), manifests).find((f) => f.rel === 'manifest.json')
+  let incoming: Record<string, unknown> | null = null
+  try { const v = entry ? JSON.parse(await zip.files[entry.name].async('string')) : null; incoming = v && typeof v === 'object' && !Array.isArray(v) ? v : null } catch { /* 清单好坏 checkMarketPackage 判过 */ }
+  let installed: Record<string, unknown> | null = null
+  try { const v = JSON.parse(await readFile(join(o.dest, 'manifest.json'), 'utf8')); installed = v && typeof v === 'object' && !Array.isArray(v) ? v : null } catch { /* 没装 / 读不出:assertAddonInstallTarget 已经挡过读不出的 */ }
+  if (!incoming || !installed || !declaresExtends(incoming) || !declaresExtends(installed)) return plain(false)
+  const record = await o.rebase.storeRecord(o.slug)
+  if (record === 'no') return plain(false)
+  const version = normVer(incoming.version)
+  const before = normVer(installed.version)
+  if (version && before && version !== before) return plain(true)
+  const addonId = effectivePluginId(o.slug, incoming.id)
+  if (!addonId || o.isBuiltin(addonId)) throw new Error('install: builtin')
+  if (typeof incoming.id !== 'string' || !version) throw new Error('install: invalid manifest')
+  let files = 0
+  const r = await o.rebase.storeReinstall({
+    folder: o.slug, addonId, packageId: incoming.id, name: typeof incoming.name === 'string' ? incoming.name : incoming.id, version,
+    extract: async (dir) => { files = await extractZipToDir(o.buf, dir, manifests) },
+    records: o.records ?? null,
+  })
+  return r.kept ? { files, kept: { jobId: r.jobId, records: r.records } } : { files }
 }
 
 /** 解压 zip 到 destRoot(manifest 感知重定根 + 防穿越)。返回写入文件数。遇到穿越 / 绝对路径条目直接抛错(写盘之前)。

@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, mkdir, writeFile, readFile, rm, rename, symlink, lstat, chmod } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, rename, symlink, lstat, chmod } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import JSZip from 'jszip'
@@ -254,6 +254,21 @@ it('manual installs keep the replaced version, the store keeps the two most rece
   expect(f.updater.snapshot().items[0].keptVersions!.map((v) => v.version)).toEqual(['1.2.0-next', '1.1.0-next'])
   await f.updater.exclusive(() => f.updater.forget('amadeus-plugin', 'test-plugin'))
   await expect(lstat(join(f.home, '.plugin-versions', 'amadeus-plugin', 'test-plugin'))).rejects.toMatchObject({ code: 'ENOENT' })
+})
+it('manual update of a locally adapted add-on: its copy replaces the one already kept under that version (adapted goes to the old versions); without replace the kept one stays', async () => {
+  for (const replace of [false, true]) {
+    const f = await catalogFixture()
+    const at = kept(f.home, 'amadeus-plugin', 'test-plugin', '1.0.0')
+    // the Store original of 1.0.0 is already in the version store (an earlier rollback / deferred swap left it there)
+    await mkdir(at, { recursive: true })
+    await writeFile(join(at, 'manifest.json'), JSON.stringify({ id: 'different-id', version: '1.0.0', apiVersion: 1 })); await writeFile(join(at, 'main.js'), 'store original')
+    // the live folder is the copy adapted on this device (same version number)
+    await writeFile(join(f.target, 'main.js'), 'adapted')
+    await f.updater.exclusive(() => f.updater.keepBeforeInstall('amadeus-plugin', 'test-plugin', '1.1.0', replace))
+    expect(await readFile(join(at, 'main.js'), 'utf8')).toBe(replace ? 'adapted' : 'store original')
+    expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('adapted') // the live folder is only copied
+    expect((await readdir(join(f.home, '.plugin-versions', 'amadeus-plugin', 'test-plugin'))).filter((n) => n.startsWith('.'))).toEqual([]) // no leftovers
+  }
 })
 it('a kept version this Forsion cannot run is listed as incompatible and refused', async () => {
   const f = await catalogFixture()
