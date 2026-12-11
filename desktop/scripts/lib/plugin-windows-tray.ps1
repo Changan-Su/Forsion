@@ -27,7 +27,7 @@ $byName = [Windows.Automation.AutomationElement]::NameProperty
 
 function Named-Child($container, [string]$name) {
   if ($null -eq $container) { return }
-  $condition = [Windows.Automation.PropertyCondition]::new($byName, $name)
+  $condition = [Windows.Automation.PropertyCondition]::new($byName, $name, [Windows.Automation.PropertyConditionFlags]::IgnoreCase)
   $item = $container.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
   if ($item -and !$item.Current.IsOffscreen -and !$item.Current.BoundingRectangle.IsEmpty) { $item }
 }
