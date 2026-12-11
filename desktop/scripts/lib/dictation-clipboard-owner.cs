@@ -102,7 +102,7 @@ public sealed class DictationClipboardOwner : NativeWindow, IDisposable
         if (mode == "filedrop")
         {
             var files = new StringCollection();
-            foreach (string file in new[] { "Forsion A.txt", "Forsion \\u4e2d\\u6587.txt" })
+            foreach (string file in new[] { "Forsion A.txt", "Forsion \u4e2d\u6587.txt" })
             {
                 string fullPath = Path.Combine(evidence, file);
                 File.WriteAllText(fullPath, "Synthetic clipboard fixture");
