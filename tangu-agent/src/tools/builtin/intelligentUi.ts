@@ -216,14 +216,18 @@ function withData(d: Tool, html: boolean): Tool {
  *  points past the mistake. Tries a " after each nearby ' that a }, ] or , follows, closest first, and
  *  returns the first whose fix gets the parse past the old error. Only names the spot; the document is
  *  not repaired, since the client renders the arguments exactly as the model wrote them. -1 = not found. */
-export function missingQuoteAfter(doc: string, at: number): number {
+export function missingQuoteAfter(doc: string, at: number, depth = 0): number {
   const errorAt = (text: string): number => { try { JSON.parse(text); return Infinity } catch (e) { return Number(/position (\d+)/.exec(e instanceof Error ? e.message : '')?.[1] ?? NaN) } }
+  // The fix must make the whole document parse, allowing the same slip in at most two more places
+  // (several stats values written alike); a fix that only moves the error on is not named (Codex 12-11:
+  // a missing comma after an apostrophe would otherwise be called a missing quote).
   let tried = 0
-  for (let i = Math.min(at, doc.length) - 1; i >= Math.max(0, at - 400) && tried < 12; i--) {
+  for (let i = Math.min(at, doc.length) - 1; i >= Math.max(0, at - 400) && tried < (depth ? 3 : 12); i--) {
     if (doc[i] !== "'" || !/^\s*[}\],]/.test(doc.slice(i + 1, i + 8))) continue
     tried++
-    const next = errorAt(`${doc.slice(0, i + 1)}"${doc.slice(i + 1)}`)
-    if (next === Infinity || next > at + 1) return i
+    const fixed = `${doc.slice(0, i + 1)}"${doc.slice(i + 1)}`
+    const next = errorAt(fixed)
+    if (next === Infinity || (depth < 2 && next > at + 1 && missingQuoteAfter(fixed, next, depth + 1) >= 0)) return i
   }
   return -1
 }

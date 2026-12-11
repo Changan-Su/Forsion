@@ -120,6 +120,7 @@ describe('computed values the model can check (#1213)', () => {
     expect(run('fv(0, 12, 100)')).toBe(1200)
     expect(run('fv(0.01, 0, 100)')).toBe(0)
     expect(() => run('fv(0.01, -1, 100)')).toThrow(/periods/)
+    expect(run('fv(1e-16, 12, 100)') as number).toBeCloseTo(1200, 6)
   })
   it('a data client sees each chart\'s first and last row and the stats at the initial inputs', async () => {
     const right = savings("each(range(1, 10), 'y', {label: y + '', value: fv(rate / 100 / 12, 12 * y, m)})")
@@ -132,13 +133,16 @@ describe('computed values the model can check (#1213)', () => {
     expect(extra12[1]).toContain('last "10" = 3,353,79')
     const offByOne = uiDataReadout(validateUIDocument(savings("each(range(0, 10), 'y', {label: y + 1 + '', value: fv(rate / 100 / 12, 12 * (y + 1), m)})"), { data: true }))
     expect(offByOne[1]).toMatch(/^chart line: 11 rows; first "1" = .*; last "11" = /)
+    // 初值下被条件藏起来的图不报,也不占名额
+    const hidden = validateUIDocument({ ...right, blocks: [...right.blocks.slice(0, 2), ...[1, 2, 3, 4].map((k) => ({ id: `h${k}`, kind: 'chart', chart: 'bar', data: 'rows', basis: 'computed', when: { expr: 'false' } })), right.blocks[2]] }, { data: true })
+    expect(uiDataReadout(hidden).filter((l) => l.startsWith('chart'))).toEqual([expect.stringMatching(/^chart line: 10 rows/)])
     const noInterest = uiDataReadout(validateUIDocument(savings("each(range(1, 10), 'y', {label: y + '', value: m * 12 * y})"), { data: true }))
     expect(noInterest[1]).toContain('last "10" = 240,000')
   })
   it('clients without the data capability get the result unchanged', async () => {
     const plainV2 = { ...budget, blocks: budget.blocks.filter((b) => b.kind !== 'chart') }
     expect(await call(plainV2, plain)).toBe('Intelligent UI rendered: Monthly budget (3 blocks).')
-    expect(await call(plainV2, data)).toBe('Intelligent UI rendered: Monthly budget (3 blocks).\nAt the initial inputs the card shows:\n- Left: 3,000\nCheck these against the user\'s numbers. If one is wrong, call intelligent_ui again with the whole corrected document; otherwise do not repeat them.')
+    expect(await call(plainV2, data)).toBe('Intelligent UI rendered: Monthly budget (3 blocks).\nAt the initial inputs the card shows:\n- Left: 3,000\nNumbers are formatted in English here. Check them against the user\'s numbers. If one is wrong, call intelligent_ui again with the whole corrected document; otherwise do not repeat them.')
   })
   it('names the expression that lost its closing double quote (live 223238, twice in a row)', async () => {
     const good = JSON.stringify({ ...budget, blocks: budget.blocks.map((b) => b.kind === 'stats' ? { ...b, items: [{ label: 'Left', value: "format(income - rent, 'number', 0) + ' CNY'" }, { label: 'Rent', value: "format(rent, 'number', 0)" }] } : b) })
@@ -148,6 +152,12 @@ describe('computed values the model can check (#1213)', () => {
     expect(out).toContain(`The expression ending "e - rent, 'number', 0) + ' CNY'" is missing its closing double quote: put " right after that last single quote.`)
     // 别的 JSON 错不乱指:没有可补的单引号就返回 -1
     expect(missingQuoteAfter('{"a":1,,}', 7)).toBe(-1)
+    // 真正缺的是逗号时不冒称漏引号(Codex 12-11)
+    const comma = '{"state":["ready\', " 123]}'
+    expect(missingQuoteAfter(comma, (() => { try { JSON.parse(comma) } catch (e) { return Number(/position (\\d+)/.exec(String(e))?.[1]) } return -1 })())).toBe(-1)
+    // 同样的漏引号出现两处,也点名第一处
+    const twice = good.replace(`+ ' CNY'"}`, `+ ' CNY'}`).replace(`"format(rent, 'number', 0)"`, `"format(rent, 'number', 0) + ' CNY'`)
+    expect(await intelligentUiProvider.tools()[0].execute({ document: twice }, data)).toContain('is missing its closing double quote')
     // 表达式里本来就有的 '…'} 不被当成漏引号(补了也解析不过去)
     const legit = JSON.stringify({ x: "[{label:'a'}]" }).replace('}]"}', '}]"},')
     expect(missingQuoteAfter(legit, legit.length - 1)).toBe(-1)

@@ -1,7 +1,7 @@
 import type { ToolContext } from '../toolTypes.js'
 import { UI_CATALOG, UI_DATA_CAPABILITY } from '../../contracts/intelligentUiCatalog.js'
 import type { UIDocument } from '../../contracts/intelligentUi.js'
-import { documentEnv, formatUINumber, uiChartRows } from '../../contracts/intelligentUiExpr.js'
+import { documentEnv, formatUINumber, truthy, uiChartRows } from '../../contracts/intelligentUiExpr.js'
 
 /** 原生图表 / 时间线 / 滑块(#1088 IUI-04)。能力名照 runs.ts CLIENT_CAP_RE 只有一个点。只报给画得了它们的客户端:
  *  没报的客户端提示与改造前逐字相同,validator 也照旧拒这几种块。 */
@@ -21,7 +21,16 @@ export function uiDataReadout(doc: UIDocument): string[] {
   const env = documentEnv(doc, Object.fromEntries(doc.inputs.map(i => [i.id, i.initial])), new Map((doc.state || []).map(s => [s.id, s.initial])), 'en')
   const out: string[] = []
   let charts = 0, stats = 0
+  const initial = Object.fromEntries(doc.inputs.map(i => [i.id, i.initial]))
+  // Only what the card shows at the initial inputs (same rule as the renderer and uiDocumentIssues).
+  const shown = (when: UIDocument['blocks'][number]['when']): boolean => {
+    if (!when) return true
+    if (!('expr' in when)) return initial[when.input] === when.equals
+    const c = env.cell(when.expr)
+    return c.ok && truthy(c.value)
+  }
   for (const b of doc.blocks) {
+    if (!shown(b.when)) continue
     if (b.kind === 'chart' && charts < 4) {
       charts++
       try {
@@ -43,7 +52,7 @@ export function uiDataReadout(doc: UIDocument): string[] {
 /** The readout as it follows "Intelligent UI rendered" in the tool result; empty when there is nothing to show. */
 export function uiDataReadoutText(doc: UIDocument): string {
   const lines = uiDataReadout(doc)
-  return lines.length ? `\nAt the initial inputs the card shows:\n- ${lines.join('\n- ')}\nCheck these against the user's numbers. If one is wrong, call intelligent_ui again with the whole corrected document; otherwise do not repeat them.` : ''
+  return lines.length ? `\nAt the initial inputs the card shows:\n- ${lines.join('\n- ')}\nNumbers are formatted in English here. Check them against the user's numbers. If one is wrong, call intelligent_ui again with the whole corrected document; otherwise do not repeat them.` : ''
 }
 
 /** 段里的组件行从目录读(#1087):contract + 用在哪 + 不用在哪,同一份也是 validator 认的种类与渲染端的测试来源。

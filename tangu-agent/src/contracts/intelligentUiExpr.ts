@@ -210,7 +210,9 @@ const FNS = new Map<string, Fn>([
   ['fv', { min: 3, max: 3, run: ([r, n, pmt]) => {
     const rate = num(r), periods = num(n), p = num(pmt)
     if (periods < 0) throw new Error('fv needs a number of periods of 0 or more')
-    return finite(rate === 0 ? p * periods : p * ((1 + rate) ** periods - 1) / rate)
+    if (rate <= -1) throw new Error('fv needs a rate above -1')
+    // expm1/log1p keep a tiny nonzero rate from rounding 1 + rate to 1 (Codex 12-11)
+    return finite(rate === 0 || periods === 0 || p === 0 ? p * periods : p * Math.expm1(periods * Math.log1p(rate)) / rate)
   } }],
   ['format', { min: 1, max: 3, run: ([x, style, d], locale) => {
     if (style !== undefined && typeof style !== 'string') throw new Error('format style must be text')
