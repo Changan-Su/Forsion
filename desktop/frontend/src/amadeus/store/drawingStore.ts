@@ -76,8 +76,11 @@ const lastSceneJson = new Map<string, string>()
 const SAVE_DELAY = 800
 
 /** 活画布的「远端场景应用器」:由 ExcalidrawCanvas 注册(合并逻辑在 lazy chunk 内,
- *  这里绝不 import @excalidraw/excalidraw)。同一画板多处嵌入 → 多个应用器。 */
-export type DrawingRemoteApplier = (remote: SceneLike) => void
+ *  这里绝不 import @excalidraw/excalidraw)。同一画板多处嵌入 → 多个应用器。
+ *  第二个参数只在 Agent 写(board_edit / 聊天卡「撤销这次修改」,见 writeDrawingConfirmed)时给:
+ *  新 Xuan 据 agentTurn 把同一轮的改动并成一步画布历史;旧 Xuan 的应用器只收一个参数,自然忽略。 */
+export interface DrawingApplyHint { agentTurn?: string }
+export type DrawingRemoteApplier = (remote: SceneLike, hint?: DrawingApplyHint) => void
 const appliers = new Map<string, Set<DrawingRemoteApplier>>()
 export function registerDrawingApplier(ref: string, fn: DrawingRemoteApplier): () => void {
   ref = identityOf(ref)
@@ -93,10 +96,10 @@ export function registerDrawingApplier(ref: string, fn: DrawingRemoteApplier): (
   }
 }
 
-const fanoutRemote = (ref: string, remote: SceneLike): void => {
+const fanoutRemote = (ref: string, remote: SceneLike, hint?: DrawingApplyHint): void => {
   for (const fn of appliers.get(ref) ?? []) {
     try {
-      fn(remote)
+      fn(remote, hint)
     } catch {
       /* 画布侧异常不打断 store */
     }
@@ -222,6 +225,102 @@ async function persistNow(ref: string): Promise<void> {
     } catch {
       return // pending is retained; strict flush reports failure.
     }
+  }
+}
+
+/** 画布上还没落盘的场景与盘面相比有没有元素级改动:版本 / nonce 不同、盘上没有的新元素、盘上活着的元素画布里没了。
+ *  只差视口 / appState(平移缩放)不算 —— 不该因此拒掉 Agent 的写。 */
+function unsavedElementEdits(pending: SceneLike, disk: SceneLike): boolean {
+  const onDisk = new Map((disk.elements ?? []).map(e => [e.id, e]))
+  const seen = new Set<string>()
+  for (const e of pending.elements ?? []) {
+    const d = onDisk.get(e.id)
+    seen.add(e.id)
+    if (!d || (d.version ?? 0) !== (e.version ?? 0) || (d.versionNonce ?? 0) !== (e.versionNonce ?? 0)) return true
+  }
+  return (disk.elements ?? []).some(d => !d.isDeleted && !seen.has(d.id))
+}
+
+export type ConfirmedDrawingWrite<T> =
+  | { status: 'written'; value: T; scene: SceneLike }
+  | { status: 'declined'; value: T }
+  /** 文件不在 / 被挪走 / 解析出的路径不是请求的那份。 */
+  | { status: 'missing' }
+  /** 文件在,但认不出 Drawing 段:绝不回写。 */
+  | { status: 'corrupt' }
+  /** 算新场景期间画布上有了还没落盘的元素改动(用户在画):没写。调用方按 stale 处理(重读再来)。 */
+  | { status: 'changed' }
+  | { status: 'failed'; reason: 'conflict' | 'deadline' | 'root' | 'error'; error?: string }
+
+/** Agent 写画板(board_edit 与聊天卡的撤销;调用方 amadeus/boardAgent)。与 persistNow 的区别 = **绝不静默合并**:
+ *  persistNow 遇到盘面变了就 mergeScenes 后照写、失败只留 pending 不报;Agent 写必须基于「此刻盘上 + 画布上的全部改动」,
+ *  对不上就不写,并把确切结果告诉调用方(引擎要据此回答模型)。
+ *  1. load 进 store(没开过的板也走同一套 entry / 队列),flush 清计时器、冲掉待写笔画;
+ *  2. 进本路径的写队列(serialize,与 persist / setSettings 互斥),槽内再补冲一次 flush 之后才到的笔画
+ *     (直接调 persistNow —— 在槽内调 flush 会排到自己后面、死锁);
+ *  3. 读盘 → build(盘面场景) —— build 自己做版本比对,返回无 scene = 拒写(stale / invalid);
+ *  4. 写前再看一眼:build 期间画布上又有了元素级改动(unsavedElementEdits)→ changed;过了期限(引擎已不再等)→ deadline;
+ *  5. CAS 写(base = 刚读到原文的 textFingerprint)。输了 → 重读一次、再调一次 build(revision 变了它会拒写);再输 → conflict;
+ *  6. 写成:去重基线、在途笔画并入已提交场景、entry(source / scene / settings)与 persistNow 成功分支一致,再带 hint 扇出给活画布。
+ *  build 在写队列槽内运行:里面不许再调本 store 的 flush / setSettings(同一路径会死锁)。 */
+export async function writeDrawingConfirmed<T>(
+  path: string,
+  build: (disk: { scene: SceneLike; source: string }, attempt: number) => Promise<{ scene?: SceneLike; value: T }>,
+  opts: { hint?: DrawingApplyHint; deadline?: number } = {},
+): Promise<ConfirmedDrawingWrite<T>> {
+  const gen = generation
+  try {
+    await useDrawStore.getState().load(path, path)
+    if (gen !== generation) return { status: 'failed', reason: 'root' }
+    const e = useDrawStore.getState().entries[path]
+    if (!e || e.path !== path || e.status === 'missing' || e.status === 'loading') return { status: 'missing' }
+    if (e.status !== 'ok') return { status: 'corrupt' }
+    const ref = identityOf(path)
+    await useDrawStore.getState().flush(ref)
+    const out = await serialize(ref, async (): Promise<ConfirmedDrawingWrite<T>> => {
+      const lost = (): ConfirmedDrawingWrite<T> | null =>
+        gen !== generation ? { status: 'failed', reason: 'root' } : useDrawStore.getState().entries[ref]?.path !== path ? { status: 'missing' } : null
+      captureInk(ref)
+      if (pendingScene.has(ref)) await persistNow(ref)
+      for (let attempt = 0; attempt < 2; attempt++) {
+        let gone = lost()
+        if (gone) return gone
+        const fresh = await amadeus.readDrawing(path, path)
+        if ((gone = lost())) return gone
+        if (fresh.status !== 'ok' || fresh.path.replace(/\\/g, '/') !== path) return { status: 'missing' }
+        const parsed = parseDrawing(fresh.source)
+        const disk = parsed ? tryParseScene(parsed.sceneJson) : null
+        if (!disk) return { status: 'corrupt' }
+        const built = await build({ scene: disk, source: fresh.source }, attempt)
+        if ((gone = lost())) return gone
+        if (!built.scene) return { status: 'declined', value: built.value }
+        const sceneJson = JSON.stringify(built.scene)
+        const next = withSceneJson(fresh.source, sceneJson)
+        if (!next) return { status: 'corrupt' }
+        captureInk(ref)
+        const pending = pendingScene.has(ref) ? tryParseScene(pendingScene.get(ref)!) : null
+        if (pending && unsavedElementEdits(pending, disk)) return { status: 'changed' }
+        if (opts.deadline !== undefined && Date.now() > opts.deadline) return { status: 'failed', reason: 'deadline' }
+        const result = await amadeus.writeDrawing(path, next, textFingerprint(fresh.source))
+        if ((gone = lost())) return { status: 'failed', reason: 'root', error: 'the vault changed while the board was being written' }
+        if (result?.ok === false) continue
+        // 以下与 persistNow 成功分支同构:新盘面成为去重基线;写的同时画进来的笔画保留为 pending,
+        // 但并入已提交的场景 —— 否则下次 persist 时 fresh.source === entry.source,会把不含 Agent 改动的旧画布整份写回。
+        const scene = tryParseScene(sceneJson)!
+        lastSceneJson.set(ref, sceneJson)
+        captureInk(ref)
+        const remaining = pendingScene.get(ref)
+        if (remaining) pendingScene.set(ref, JSON.stringify(mergeScenes(tryParseScene(remaining) ?? {}, scene)))
+        updateEntry(ref, { source: next, scene, settings: readBoard(next) })
+        fanoutRemote(ref, scene, opts.hint)
+        return { status: 'written', value: built.value, scene }
+      }
+      return { status: 'failed', reason: 'conflict' }
+    })
+    // serialize 在根已换代时不跑 fn、回 undefined:当失败,不当写成。
+    return out ?? { status: 'failed', reason: 'root' }
+  } catch (err) {
+    return { status: 'failed', reason: 'error', error: err instanceof Error ? err.message : String(err) }
   }
 }
 

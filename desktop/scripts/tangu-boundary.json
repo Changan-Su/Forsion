@@ -109,6 +109,7 @@
       "desktop/frontend/src/achievements/store.ts",
       "desktop/frontend/src/agentName.ts",
       "desktop/frontend/src/amadeus/blocks/sketch/format.ts",
+      "desktop/frontend/src/amadeus/boardAgent/cardHost.ts",
       "desktop/frontend/src/amadeus/chrome/pageChrome.tsx",
       "desktop/frontend/src/amadeus/components/Dialogs.tsx",
       "desktop/frontend/src/amadeus/components/askString.tsx",

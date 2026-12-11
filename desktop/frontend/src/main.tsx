@@ -38,9 +38,11 @@ import { installAccountTransition } from './services/accountTransition'
 import { installTabTitleBar, installMacTrafficLights } from './tabTitleBar'
 import { installSandboxHook } from './sandbox/sandboxWindow'
 import { installPluginSandboxSurface } from './services/pluginSandboxSurface'
+import { installBoardAgentSurface } from './amadeus/boardAgent/surface'
 
 installSandboxHook() // 插件沙箱那份:主进程经 executeJavaScript 调的钩子(普通实例 no-op)
 installPluginSandboxSurface() // 用户那份:声明 plugin.sandbox,接 plugin_sandbox 工具的 client_cmd
+installBoardAgentSurface() // Tangu 白板工具:Xuan 带 agent 核心时声明 board.agent,接 board_edit / board_look 的 client_cmd
 
 // Register for all desktop windows before workspace/Amadeus initialization.
 installAccountTransition()

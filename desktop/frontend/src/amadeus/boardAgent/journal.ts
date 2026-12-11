@@ -1,0 +1,250 @@
+/**
+ * Undo journal for Tangu's whiteboard writes (board_edit), per (run, board) — what the chat card's "Undo this change" uses.
+ * Design: scratchpad DESIGN.md "Undo" / contract tangu-agent/src/contracts/board.ts.
+ *
+ * For every element the agent touched in a run: the pre-image at first touch (null = the agent added it) and the
+ * version + nonce the agent last wrote. Undo re-reads the board and, per element: still the agent's version → restore
+ * the pre-image (or tombstone what it added) with version+1; anything else → the user changed it since → skip.
+ * Applied through the same confirmed write as the agent's own edits (drawingStore.writeDrawingConfirmed).
+ *
+ * Kept in memory + localStorage (last JOURNAL_RUNS entries, size-capped), scoped by vault root, so it survives a reload
+ * on this device and never touches a same-named board in another vault. No window / localStorage access at module load:
+ * the chat (EditorialMessage → BoardCards) imports this and is loaded by node-env tests.
+ */
+import type { SceneElement, SceneLike } from '@amadeus-shared/excalidraw/reconcile'
+import { usePageStore } from '../store/pageStore'
+import { writeDrawingConfirmed } from '../store/drawingStore'
+
+export const JOURNAL_RUNS = 50
+const STORAGE_KEY = 'forsion.boardAgent.journal.v1'
+/** localStorage budget for the whole journal (chars); runs over it stay in memory only. */
+const STORAGE_BUDGET = 1_500_000
+
+interface JournalItem {
+  /** Element before the agent first touched it in this run; null = the agent added it. */
+  pre: SceneElement | null
+  /** What the agent last wrote: undo only acts while the element is still exactly this. */
+  version: number
+  nonce: number
+}
+
+export interface UndoOutcome {
+  restored: number
+  skipped: number
+  tombstoned: number
+}
+
+export interface BoardJournal {
+  root: string | null
+  runId: string
+  path: string
+  at: number
+  /** Revisions this run wrote (the head line of each board_edit result carries one): the chat card finds its run by them. */
+  revisions: string[]
+  items: Record<string, JournalItem>
+  undone?: UndoOutcome & { at: number }
+}
+
+const entries = new Map<string, BoardJournal>()
+let loaded = false
+let version = 0
+const listeners = new Set<() => void>()
+
+const keyOf = (root: string | null, runId: string, path: string): string => `${root ?? ''}\n${runId}\n${path}`
+const currentRoot = (): string | null => usePageStore.getState().vaultRoot ?? null
+const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T
+const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+
+function storage(): Storage | null {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage
+  } catch {
+    return null
+  }
+}
+
+function ensureLoaded(): void {
+  if (loaded) return
+  loaded = true
+  try {
+    const raw = storage()?.getItem(STORAGE_KEY)
+    const list = raw ? (JSON.parse(raw) as BoardJournal[]) : []
+    for (const j of Array.isArray(list) ? list : []) {
+      if (j && typeof j.runId === 'string' && typeof j.path === 'string' && j.items && Array.isArray(j.revisions)) {
+        entries.set(keyOf(j.root ?? null, j.runId, j.path), j)
+      }
+    }
+  } catch {
+    /* unreadable journal = no undo on this device, never a reason to fail a write */
+  }
+}
+
+function persist(): void {
+  // Oldest first; keep the newest JOURNAL_RUNS in memory too.
+  const list = [...entries.values()].sort((a, b) => a.at - b.at)
+  while (list.length > JOURNAL_RUNS) {
+    const old = list.shift()!
+    entries.delete(keyOf(old.root, old.runId, old.path))
+  }
+  const store = storage()
+  if (!store) return
+  let kept = list
+  let json = JSON.stringify(kept)
+  while (json.length > STORAGE_BUDGET && kept.length) {
+    kept = kept.slice(1)
+    json = JSON.stringify(kept)
+  }
+  try {
+    store.setItem(STORAGE_KEY, json)
+  } catch {
+    try {
+      store.setItem(STORAGE_KEY, JSON.stringify(kept.slice(Math.ceil(kept.length / 2))))
+    } catch {
+      /* quota: memory only */
+    }
+  }
+}
+
+function changed(): void {
+  version++
+  persist()
+  for (const fn of listeners) {
+    try {
+      fn()
+    } catch {
+      /* a card's listener never breaks the journal */
+    }
+  }
+}
+
+export function subscribeJournal(fn: () => void): () => void {
+  listeners.add(fn)
+  return () => listeners.delete(fn)
+}
+export const journalVersion = (): number => version
+
+/** Record one confirmed agent write: `before` = the scene the edit was computed on (as read from disk), `after` = what was written. */
+export function recordAgentWrite(runId: string, path: string, before: SceneLike, after: SceneLike, revision: string): void {
+  ensureLoaded()
+  const prior = new Map((before.elements ?? []).map((e) => [e.id, e]))
+  const touched = (after.elements ?? []).filter((a) => {
+    const b = prior.get(a.id)
+    return !b || num(b.version) !== num(a.version) || num(b.versionNonce) !== num(a.versionNonce) || !!b.isDeleted !== !!a.isDeleted
+  })
+  if (!touched.length) return
+  const root = currentRoot()
+  const key = keyOf(root, runId, path)
+  const j = entries.get(key) ?? { root, runId, path, at: 0, revisions: [], items: {} }
+  for (const a of touched) {
+    const b = prior.get(a.id)
+    const item = j.items[a.id]
+    // Touched again in the same run after the user changed it in between (the agent re-read after a stale answer):
+    // the user's version becomes the pre-image, so undo does not wipe that edit.
+    if (!item || (b && (num(b.version) !== item.version || num(b.versionNonce) !== item.nonce))) {
+      j.items[a.id] = { pre: b ? clone(b) : null, version: num(a.version), nonce: num(a.versionNonce) }
+    } else {
+      item.version = num(a.version)
+      item.nonce = num(a.versionNonce)
+    }
+  }
+  if (!j.revisions.includes(revision)) j.revisions.push(revision)
+  j.at = Date.now()
+  delete j.undone
+  entries.delete(key) // re-insert = newest
+  entries.set(key, j)
+  changed()
+}
+
+/** The journal of the run that wrote one of these revisions to this board (this vault, this device), newest first. */
+export function findBoardJournal(path: string, revisions: readonly string[]): BoardJournal | null {
+  ensureLoaded()
+  if (!revisions.length) return null
+  const root = currentRoot()
+  let hit: BoardJournal | null = null
+  for (const j of entries.values()) {
+    if (j.root !== root || j.path !== path || !j.revisions.some((r) => revisions.includes(r))) continue
+    if (!hit || j.at > hit.at) hit = j
+  }
+  return hit
+}
+
+export function getBoardJournal(runId: string, path: string): BoardJournal | null {
+  ensureLoaded()
+  return entries.get(keyOf(currentRoot(), runId, path)) ?? null
+}
+
+const randomNonce = (): number => Math.floor(Math.random() * 2 ** 31)
+
+/** Undo plan against the board as it is now (pure; exported for tests). A journaled container and its journaled bound
+ *  text are one unit: undone together or, if the user changed either since, left together (never a box without its
+ *  label). Counted once per unit, so the numbers match what the user sees. */
+export function planUndo(j: BoardJournal, scene: SceneLike, now = Date.now()): { elements: SceneElement[]; outcome: UndoOutcome } {
+  const current = new Map((scene.elements ?? []).map((e) => [e.id, e]))
+  const replaced = new Map<string, SceneElement>()
+  const outcome: UndoOutcome = { restored: 0, skipped: 0, tombstoned: 0 }
+  const unitOf = (id: string): string => {
+    const el = current.get(id) ?? j.items[id]?.pre
+    const container = typeof el?.containerId === 'string' ? el.containerId : null
+    return container && j.items[container] ? container : id
+  }
+  const units = new Map<string, string[]>()
+  for (const id of Object.keys(j.items)) units.set(unitOf(id), [...(units.get(unitOf(id)) ?? []), id])
+  for (const [unit, ids] of units) {
+    const intact = ids.every((id) => {
+      const cur = current.get(id)
+      return !!cur && num(cur.version) === j.items[id].version && num(cur.versionNonce) === j.items[id].nonce
+    })
+    if (!intact) {
+      outcome.skipped++
+      continue
+    }
+    for (const id of ids) {
+      const cur = current.get(id)!
+      const pre = j.items[id].pre
+      if (pre === null) {
+        if (cur.isDeleted) continue // added and deleted again within the run: nothing to undo
+        replaced.set(id, { ...cur, isDeleted: true, version: num(cur.version) + 1, versionNonce: randomNonce(), updated: now })
+        if (id === unit) outcome.tombstoned++
+      } else {
+        replaced.set(id, { ...clone(pre), version: num(cur.version) + 1, versionNonce: randomNonce(), updated: now })
+        if (id === unit) outcome.restored++
+      }
+    }
+  }
+  return { elements: (scene.elements ?? []).map((e) => replaced.get(e.id) ?? e), outcome }
+}
+
+export type UndoResult = { ok: true; outcome: UndoOutcome } | { ok: false; reason: 'nothing' | 'missing' | 'busy' | 'error'; error?: string }
+
+/** "Undo this change" for one run on one board. Works with the board closed (drawingStore loads it). */
+export async function undoAgentRun(runId: string, path: string): Promise<UndoResult> {
+  ensureLoaded()
+  const j = getBoardJournal(runId, path)
+  if (!j || j.undone) return { ok: false, reason: 'nothing' }
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const r = await writeDrawingConfirmed<UndoOutcome>(path, async ({ scene }) => {
+      const plan = planUndo(j, scene)
+      return plan.outcome.restored || plan.outcome.tombstoned ? { scene: { ...scene, elements: plan.elements }, value: plan.outcome } : { value: plan.outcome }
+    }, { hint: { agentTurn: `${runId}:undo` } })
+    if (r.status === 'written' || r.status === 'declined') {
+      j.undone = { ...r.value, at: Date.now() }
+      // Consumed: a later write in the same run journals afresh instead of reviving these (now outdated) items.
+      j.items = {}
+      changed()
+      return { ok: true, outcome: r.value }
+    }
+    // The user drew while the undo was computed / another writer won the race: plan again on the fresh board.
+    if (r.status === 'changed' || (r.status === 'failed' && r.reason === 'conflict')) continue
+    if (r.status === 'missing') return { ok: false, reason: 'missing' }
+    return { ok: false, reason: 'error', error: r.status === 'failed' ? r.error ?? r.reason : r.status }
+  }
+  return { ok: false, reason: 'busy' }
+}
+
+/** Tests only. */
+export function __resetJournalForTest(): void {
+  entries.clear()
+  listeners.clear()
+  loaded = false
+  version = 0
+}
