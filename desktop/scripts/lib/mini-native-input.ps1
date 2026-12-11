@@ -1,4 +1,4 @@
-param([ValidateSet('drag','activate','capture','fixture','click','hotkey','foreground')] [string]$Action,
+param([ValidateSet('drag','activate','capture','fixture','click','hover','hotkey','foreground')] [string]$Action,
   [string]$Window, [int]$X, [int]$Y, [int]$Dx, [int]$Dy, [string]$Path, [string]$FrameDir, [string]$BackdropWindow,
   [ValidateRange(20,500)][int]$HoverMs=100, [switch]$VisibleRegion, [switch]$VerifyHandoff, [switch]$QuickResize)
 $ErrorActionPreference='Stop'
@@ -341,6 +341,10 @@ public static class MiniNativeInput {
     var p=Resolve(window,x,y);Move(p.x,p.y);System.Threading.Thread.Sleep(hoverMs);
     Send(2);System.Threading.Thread.Sleep(40);Send(4);
   }
+  public static void Hover(long window,int x,int y) {
+    var point=Resolve(window,x,y);
+    Move(point.x,point.y);
+  }
   public static bool IsForeground(long window) {return GetForegroundWindow()==new IntPtr(window);}
 }
 '@
@@ -362,6 +366,7 @@ if ($Action -eq 'drag') {
   if ($FrameDir) { ConvertTo-Json -Compress -Depth 3 -InputObject @($frames) }
 }
 if ($Action -eq 'click') { [MiniNativeInput]::Click([long]::Parse($Window),$X,$Y,$HoverMs) }
+if ($Action -eq 'hover') { [MiniNativeInput]::Hover([long]::Parse($Window),$X,$Y) }
 if ($Action -eq 'foreground') { [MiniNativeInput]::IsForeground([long]::Parse($Window)) }
 if ($Action -eq 'hotkey') {
   [MiniNativeInput]::Activate([long]::Parse($Window))

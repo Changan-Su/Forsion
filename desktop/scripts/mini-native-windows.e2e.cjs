@@ -77,13 +77,21 @@ async function main() {
     fs.writeFileSync(path.join(output,'runtime.json'),JSON.stringify({commit:process.env.GITHUB_SHA,...receipt},null,2))
     fixture=JSON.parse((await native('fixture')).stdout.trim())
     fs.writeFileSync(path.join(output,'foreground-fixture.json'),JSON.stringify(fixture,null,2))
-    const geometry=()=>app.evaluate(({BrowserWindow})=>{
-      const w=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().includes('window=mini'))
-      return {bounds:w.getContentBounds(),hwnd:w.getNativeWindowHandle().readBigUInt64LE().toString(),zoom:w.webContents.getZoomFactor(),focused:w.isFocused(),visible:w.isVisible()}
-    })
+    const geometry=async()=>{
+      const nativeState=await app.evaluate(({BrowserWindow})=>{
+        const w=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().includes('window=mini'))
+        return {client:w.getContentBounds(),hwnd:w.getNativeWindowHandle().readBigUInt64LE().toString(),zoom:w.webContents.getZoomFactor(),focused:w.isFocused(),visible:w.isVisible()}
+      })
+      const {client,zoom}=nativeState
+      const card=await mini.locator('.mini-card-shell').boundingBox()
+      assert.ok(card,'The painted Mini must have an observable logical rectangle')
+      return {...nativeState,bounds:{x:client.x+Math.round(card.x*zoom),y:client.y+Math.round(card.y*zoom),
+        width:Math.round(card.width*zoom),height:Math.round(card.height*zoom)}}
+    }
     const place=async(width=340,height=340)=>{
       await app.evaluate(({BrowserWindow},b)=>{
         const w=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().includes('window=mini'))
+        w.hide()
         w.setContentBounds(b);w.showInactive()
       },{x:receipt.area.x+200,y:receipt.area.y+100,width,height})
       await pause(350)
@@ -108,7 +116,7 @@ async function main() {
         {x:edge.includes('w')?box.x+box.width-2:box.x+2,y:edge.includes('n')?box.y+box.height-2:box.y+2}
       check(name+' shows the correct resize cursor',await target.evaluate(el=>getComputedStyle(el).cursor)===(edge.length===1?(edge==='s'||edge==='n'?'ns-resize':'ew-resize'):(edge==='ne'||edge==='sw'?'nesw-resize':'nwse-resize')))
       const x=Math.round(point.x*before.zoom),y=Math.round(point.y*before.zoom)
-      const {dx,dy}=typeof move==='function'?move(before.bounds,x,y):move
+      const {dx,dy}=typeof move==='function'?move(before.bounds,x+before.client.x-before.bounds.x,y+before.client.y-before.bounds.y):move
       const start=await mini.evaluate(()=>window.__nativeEdges.length)
       const frameDir=path.join(captures,name)
       if(verifyHandoff) await app.evaluate(({BrowserWindow},hwnd)=>{
@@ -141,8 +149,7 @@ async function main() {
           return trace.rows
         })
       }
-      await pause(250)
-      await mini.waitForFunction(()=>!document.querySelector('.mini-card-shell')?.style.width,undefined,{timeout:2000})
+      await pause(450)
       const after=await geometry(), events=await mini.evaluate(start=>window.__nativeEdges.slice(start),start)
       check(name+' receives trusted down, held moves and up on the first gesture',
         events.some(e=>e.type==='pointerdown'&&e.trusted&&e.edge===edge)&&events.filter(e=>e.type==='pointermove'&&e.trusted&&e.buttons===1).length>=2&&events.some(e=>e.type==='pointerup'&&e.trusted),events)
@@ -186,8 +193,6 @@ async function main() {
     const handoffFrames=({before,after,frames})=>{
       const isBacking=(width,height)=>width>Math.round(Math.max(before.width,after.width)*receipt.displayScale)&&
         height>Math.round(Math.max(before.height,after.height)*receipt.displayScale)
-      const isCompact=(width,height)=>closeEnough(width,Math.round(after.width*receipt.displayScale))&&
-        closeEnough(height,Math.round(after.height*receipt.displayScale))
       // Preserve the sample straddling the transition and also require the
       // first independent copy already in the new native viewport.
       const crossing=(samples,match)=>samples.find(frame=>match(frame.clientWidth,frame.clientHeight)||
@@ -196,8 +201,7 @@ async function main() {
         match(frame.nextClientWidth,frame.nextClientHeight))
       const firstBacking=crossing(frames,isBacking)
       const backed=inViewport(frames,isBacking)
-      const afterBacking=frames.slice(frames.indexOf(backed)+1)
-      return {firstBacking,backed,firstCompact:crossing(afterBacking,isCompact),compacted:inViewport(afterBacking,isCompact)}
+      return {firstBacking,backed}
     }
     const coveredHandoffs=frames=>Object.values(frames).every(frame=>frame?.coverMatchesCard&&visuallyWhole(frame)&&headerAligned(frame))
     const checkCoveredInput=(name,{frames,hwnd})=>{
@@ -280,17 +284,18 @@ async function main() {
         stable.length>0&&stable.every(headerAligned),stable.filter(frame=>!headerAligned(frame)),true)
       const handoffs=handoffFrames(northwest)
       const active=frames.filter(frame=>frame.stableGeometry&&frame.coverHwnd)
-      const lastCovered=frames.findLastIndex(frame=>frame.phase==='released'&&frame.coverHwnd)
+      const lastCovered=frames.findLastIndex(frame=>frame.coverHwnd)
       const settled=lastCovered<0?[]:frames.slice(lastCovered+1).filter(frame=>frame.phase==='released'&&frame.stableGeometry)
-      check('production cover protects both first native handoff frames',coveredHandoffs(handoffs),handoffs,true)
+      check('the production cover protects the first two opening handoff samples',coveredHandoffs(handoffs),handoffs,true)
       check('production covers do not focus or intercept Windows input',
         active.length>=2&&active.every(frame=>frame.hitOwner===hwnd)&&
           active.every(frame=>frames.every(sample=>sample.foreground!==frame.coverHwnd)),
         {active:active.map(frame=>({phase:frame.phase,cover:frame.coverHwnd,focus:frame.foreground,hit:frame.hitOwner}))},true)
       checkCoveredInput('northwest drag',northwest)
-      check('production cover is cleared after compact paint',
+      check('production cover is cleared while the released card retains its painted backing',
         settled.length>=2&&settled.every(frame=>!frame.coverHwnd&&visuallyWhole(frame)&&headerAligned(frame))&&
-          frames[lastCovered].timeMs-firstRelease.timeMs<=350,
+          frames[lastCovered].timeMs-firstRelease.timeMs<=350&&settled.every(frame=>frame.clientX===handoffs.backed?.clientX&&
+            frame.clientY===handoffs.backed?.clientY&&frame.clientWidth===handoffs.backed?.clientWidth&&frame.clientHeight===handoffs.backed?.clientHeight),
         {firstRelease,lastCover:frames[lastCovered],settled},true)
       await place()
       const quickHandle=(await geometry()).hwnd
@@ -326,7 +331,7 @@ async function main() {
       const quickSettled=quickWindow.at(-1)
       // A capture can start with the button held and finish in the backing
       // viewport after release. The release IPC independently observes the old bounds.
-      check('quick northwest release completes both viewports with the correct card and cleans up',
+      check('quick northwest release keeps the new painted viewport and clears its cover',
         releaseBounds&&Object.keys(quick.before).every(key=>releaseBounds[key]===quick.before[key])&&
         quickHandoffs.firstBacking?.phaseAfter==='released'&&quickHandoffs.backed?.phase==='released'&&
         coveredHandoffs(quickHandoffs)&&quickCovered.every(frame=>frame.hitOwner===quick.hwnd)&&
@@ -420,7 +425,8 @@ async function verifyInitialBacking(app,mini,native,captures,check,reopen) {
     const window=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().includes('window=mini'))
     const client=window.getContentBounds()
     const hwnd=window.getNativeWindowHandle().readBigUInt64LE().toString()
-    return {client,hwnd,zoom:window.webContents.getZoomFactor(),scale:screen.getDisplayMatching(client).scaleFactor,visible:window.isVisible()}
+    const display=screen.getDisplayMatching(client)
+    return {client,hwnd,zoom:window.webContents.getZoomFactor(),scale:display.scaleFactor,area:display.workArea,visible:window.isVisible()}
   })
   let startupGeometry=await geometry()
   const readyAt=Date.now()+3000
@@ -507,6 +513,34 @@ async function verifyInitialBacking(app,mini,native,captures,check,reopen) {
       {logical,popover})
     await mini.keyboard.press('Escape')
     await search.waitFor({state:'hidden'})
+    const dragTitle=async(dx,dy)=>{
+      const state=await geometry(),bar=await mini.locator('.mini-card-chrome').boundingBox()
+      await native('drag',['-Window',state.hwnd,'-X',String(Math.round((bar.x+bar.width*.55)*state.zoom)),
+        '-Y',String(Math.round((bar.y+bar.height/2)*state.zoom)),'-Dx',String(dx),'-Dy',String(dy)])
+    }
+    const startDock=await geometry()
+    const toRight=startDock.area.x+startDock.area.width-(startDock.client.x+Math.round((logical.x+logical.width)*startDock.zoom))-4
+    await dragTitle(toRight,80)
+    await mini.waitForFunction(()=>{
+      const mini=document.querySelector('.mini-card-shell')
+      const transform=getComputedStyle(mini).transform
+      return transform!=='none'&&new DOMMatrix(transform).m41>mini.getBoundingClientRect().width-20
+    },undefined,{timeout:4500})
+    const docked=await geometry()
+    await native('capture',['-Path',path.join(output,'stationary-dock-collapsed.png')])
+    await native('hover',['-Window',docked.hwnd,'-X',String(docked.client.width-6),'-Y',String(Math.round(docked.client.height/2))])
+    await mini.waitForFunction(()=>{
+      const transform=getComputedStyle(document.querySelector('.mini-card-shell')).transform
+      return transform==='none'||Math.abs(new DOMMatrix(transform).m41)<2
+    },undefined,{timeout:4500})
+    await dragTitle(-70,0)
+    await pause(550)
+    const undocked=await geometry(),afterDock=await card.boundingBox()
+    check('the native dock can collapse, open from the handle, and release the card when dragged away',
+      undocked.hwnd===docked.hwnd&&undocked.client.x<docked.client.x-50&&
+      Math.abs(afterDock.width-logical.width)<=2&&Math.abs(afterDock.height-logical.height)<=2,
+      {startDock,docked,undocked,logical,afterDock})
+    await native('capture',['-Path',path.join(output,'stationary-dock-released.png')])
     const nativeBeforeClose=await geometry(),close=await mini.locator('.mini-card-close').boundingBox()
     await native('click',['-Window',nativeBeforeClose.hwnd,'-X',String(Math.round((close.x+close.width/2)*nativeBeforeClose.zoom)),
       '-Y',String(Math.round((close.y+close.height/2)*nativeBeforeClose.zoom))])

@@ -2959,9 +2959,14 @@ function presentMini(m: MiniEntry): void {
 function finishMiniInitialVisibility(m: MiniEntry): void {
   const visibility = m.initialVisibility
   m.initialVisibility = undefined
-  if (m.win.isDestroyed()) return
+  if (m.win.isDestroyed() || !visibility || visibility === 'hidden') return
+  // Win32 can report delayed movement on the first real show. That
+  // notification must not dock a card just reopened at a saved edge.
+  m.suppressMoved = true
+  if (m.movedTimer) clearTimeout(m.movedTimer)
   if (visibility === 'focus') present(m.win)
   if (visibility === 'inactive') m.win.showInactive()
+  m.movedTimer = setTimeout(() => { m.suppressMoved = false }, 60)
 }
 /** 改置顶(带目标再开时按那次的请求)。撤置顶时若正贴边:先展开、解除吸附,再撤 —— 折着的卡压到别的窗口下面就够不着了。 */
 function setMiniPinned(m: MiniEntry, pinned: boolean): void {
