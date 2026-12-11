@@ -208,7 +208,7 @@ Signatures and details: [references/host-ui-mounts.md](references/host-ui-mounts
 - **不要硬编码颜色**:配色由 skin 提供,主题只定结构,消费 `var(--bg)`/`var(--text)`/`var(--accent)` 等词表 token —— 这样任意配色/明暗都成立。
 - **正文行距、段距和切视图的时长归用户的外观开关管**(references/view-runtime-rules.md「外观开关:跟着宿主走」):主题别用更高权重的规则把笔记 / 对话正文的
   `line-height`、段间距或 `wb-view-enter` 的时长写死 —— 写死了,用户拨那几个开关就没有反应。
-- 可选 `settings[]`(number/select/boolean/color)让用户在设置页调主题内参数:`key` **就是** CSS 自定义属性名,宿主把值写进 `:root` 内联变量,主题用 `var(--key, 默认值)` 消费。参考本仓内置 `genesis-2` 主题(`desktop/frontend/src/theme/themes/genesis-2/`,两个 number 滑块 `--g2-pane-pct` / `--g2-float-pct`)。
+- 可选 `settings[]`(number/select/boolean/color)让用户在设置页调主题内参数:`key` **就是** CSS 自定义属性名,宿主把值写进 `:root` 内联变量,主题用 `var(--key, 默认值)` 消费。参考本仓内置 `genesis-2` 主题(`desktop/frontend/src/theme/themes/genesis-2/`)。
 - **动效归宿主管,主题别碰**:装进来时宿主先过一遍 `theme.css` —— 动效 token(`--duration-*`、`--ease-*`、`--menu-enter/exit-*`、`--droplet-duration`、`--collapse-*`、`--tip-*`、`--hovercard-*`、`--switch-edge-*` 等)的声明在任何选择器上都删掉,`@property` 注册它们的整块也删;`settings[]` 用这些名字的项不生效;主题自己的 `@keyframes` 与 `@layer` 名加前缀 `t-<id>-`(`animation` / `animation-name` 里的引用一起改写,经 `var()` 转手的不改写);`@import` 一律删(谷歌字体写 `theme.json` 的 `fonts.google`);处理完浏览器再读一遍,还漏着就整套样式不加载;系统「减少动态效果」在宿主最先声明的层里,`!important` 也压不过。设置页会提示「N 项动效已忽略」。主题在自己选择器上直接写的 `transition` / `animation` 不在收口范围内,照常生效(减少动态效果下动画停、过渡只剩短的颜色 / 透明度)。
   动效主题(设置 → 外观,`<html data-motion-theme>` = genesis / droplet / stretch / glide,外加 `data-motion-fade="on"`「只淡入淡出」)归用户:`theme.json` 可写 `"motionTheme": "<四者之一>"` 建议一套,只在用户从没选过时生效;插件不读不写这两个属性,也别写死某一种效果 —— 用宿主的分段胶囊 / 开关 / `ctx.ui` 零件,自动跟着走。
 
