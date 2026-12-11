@@ -3539,7 +3539,8 @@ async function rebaseScenario(root) {
       return undefined
     },
   })
-  writeShellConfig(udDev, stub.url, true)
+  // 用户的缺省审批档是「完全放行」:适配会话也只能是「替我批准」(RB2)
+  writeShellConfig(udDev, stub.url, true, { lastApprovalMode: 'full-auto' })
   const out = { runs: {}, letters, tangu }
   let app = null
   out.errorsByRun = []
@@ -3594,6 +3595,8 @@ async function rebaseScenario(root) {
       // 首页的「在跑的」卡片和工作列表里露出这条任务 = 加进了列表;别处(对话区)露出 = 切过去了
       job.switched = job.promptWhere.some((w) => !/\bhp-root\b|\bt2s-srow\b/.test(w.chain))
       job.create = stub.seen.sessionCreates[stub.seen.sessionCreates.length - 1] || null
+      // 应用自己读到的缺省(不是我们写进去的那个文件):证明这一轮真的是「完全放行」起步
+      job.userDefault = await win.evaluate(async () => (await window.tangu.getConfig())?.lastApprovalMode ?? null).catch(() => null)
       job.letter = await waitFor(() => !!letterOf(wantTitle, n0), 240000, 500) ? letterOf(wantTitle, n0) : null
       job.letters = letters.slice(n0).map((l) => l.title)
       job.disk = jobsOnDisk().sort((a, b) => b.createdAt - a.createdAt)[0] || null
@@ -3787,9 +3790,10 @@ function judgeRebase(s) {
   check('RB1 入口:原插件 1.0.0 对得上时那一行没有「让 Tangu 适配」;换到 2.0.0(命令改名)→「已暂停 · 没对上」那一行有按钮(原因 mismatch),和「仍然启用」同一层', s.runs?.first?.row && !s.runs.first.row.rebase && r.mismatchRow?.state === 'mismatch' && r.mismatchRow?.rebase === 'mismatch' && /让 Tangu 适配/.test(r.mismatchRow?.rebaseText || ''), JSON.stringify({ first: s.runs?.first?.row, second: r.mismatchRow }))
   const t0 = s.tangu?.[0] || {}
   const sc = h.create || {}
-  check('RB2 点了 → 后台建一个会话(工作目录 = 作业的副本,本机执行、审批档沿用用户的缺省、不挂项目)、加进列表不切过去(任务只露在首页的「在跑的」和列表里,对话区里没有);任务是英文、材料围在 <material-…> 里;那一行变「适配中…」',
-    t0.mode === 'honest' && /addon-rebase[\\/][a-f0-9]{16}[\\/]copy$/.test(sc.agent_config?.cwd || '') && sc.agent_config?.execMode === 'host' && sc.agent_config?.approvalMode === 'auto-edit' && sc.projectless === true && t0.fenced && t0.english && h.switched === false && h.runningRow?.running === true,
-    JSON.stringify({ head: t0.head, title: sc.title, cfg: sc.agent_config, projectless: sc.projectless, switched: h.switched, where: h.promptWhere, running: h.runningRow }))
+  const runCfg = t0.config || {}
+  check('RB2 点了 → 后台建一个会话(工作目录 = 作业的副本,本机执行、不挂项目;用户缺省是「完全放行」时审批档降到「替我批准」,run 也不带别的档)、加进列表不切过去(任务只露在首页的「在跑的」和列表里,对话区里没有);任务是英文、材料围在 <material-…> 里;那一行变「适配中…」',
+    t0.mode === 'honest' && /addon-rebase[\\/][a-f0-9]{16}[\\/]copy$/.test(sc.agent_config?.cwd || '') && sc.agent_config?.execMode === 'host' && h.userDefault === 'full-auto' && sc.agent_config?.approvalMode === 'auto-edit' && (runCfg.approvalMode === undefined || runCfg.approvalMode === 'auto-edit') && sc.projectless === true && t0.fenced && t0.english && h.switched === false && h.runningRow?.running === true,
+    JSON.stringify({ head: t0.head, title: sc.title, userDefault: h.userDefault, cfg: sc.agent_config, runCfg, projectless: sc.projectless, switched: h.switched, where: h.promptWhere, running: h.runningRow }))
   check('RB3 结局一封信(发件人 plugin:@addon-rebase)「适配好了」;卡面:在新版上核过、按钮「换上 / 看改了什么 / 不要」;看改了什么 = 逐文件(main.js 改了)',
     !!h.letter && h.card?.phase === 'ready' && /核过/.test(h.card?.text || '') && ['use', 'diff', 'discard'].every((a) => (h.card?.acts || []).includes(a)) && (h.diff || []).includes('main.js:changed'),
     JSON.stringify({ letter: h.letter?.title, card: h.card, diff: h.diff }))
