@@ -785,6 +785,13 @@ export function ChatView({ leaf, params }: ViewProps) {
       onInsertNote: canInsertNote ? (text) => void insertReplyToNote(text, askOriginOf(env().transcript.rows, id)) : undefined,
       // 插件结果卡片的 call.quote:同划线「引用」,挂进这块输入框
       onQuote: (text) => { const sid = env().activeId ?? null; setQuoteDraft((prev) => quoteAdded(prev, sid, text)) },
+      // 原生卡的 compose 动作(#1086 03b):接在已写的字后面、不发送,光标落进输入框。卡片改过的状态由发送时的 ui_state 带(03a),这里不重复写进字里。
+      onCompose: readOnly ? undefined : (text) => {
+        const sid = env().activeId
+        if (!sid) return
+        setDraftField(sid, 'text', (previous) => [previous, text].filter(Boolean).join('\n\n'))
+        requestAnimationFrame(() => { const el = composerRef.current?.querySelector<HTMLTextAreaElement>('textarea'); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length) } })
+      },
       ...(ttsEnabled ? { onSpeak: (text: string) => env().speak(id, text) } : {}),
     }
     handlerCache.set(id, h)

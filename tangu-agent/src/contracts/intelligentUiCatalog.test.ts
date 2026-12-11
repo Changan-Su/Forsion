@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { UI_CATALOG, UI_V2_BLOCKS, uiCatalogFor, uiCatalogKinds, type UICatalogEntry } from './intelligentUiCatalog.js'
 import { validateUIDocument } from './intelligentUi.js'
 import { intelligentUiSection, intelligentUiV2Section } from '../tools/builtin/intelligentUi.js'
+import { INTELLIGENT_UI_ACTIONS_CAPABILITY, INTELLIGENT_UI_ACTIONS_SECTION } from '../tools/builtin/intelligentUiActions.js'
 
 // 组件目录(#1087)与运行时验证、提示段、技能示例不漂移:目录是唯一来源,这里把三处都对一遍。
 const docOf = (e: UICatalogEntry, version: 1 | 2) => ({ version, id: 'doc', title: 'Doc', inputs: [], resources: [], ...e.example })
@@ -16,7 +17,9 @@ describe('Intelligent UI catalog', () => {
   })
   it('every example validates at its gate and is refused below it', () => {
     for (const e of UI_CATALOG) {
-      const doc = validateUIDocument(docOf(e, e.gate.version), { maxVersion: e.gate.version })
+      const actions = e.gate.capability === INTELLIGENT_UI_ACTIONS_CAPABILITY
+      const doc = validateUIDocument(docOf(e, e.gate.version), { maxVersion: e.gate.version, actions })
+      if (actions) expect(() => validateUIDocument(docOf(e, e.gate.version), { maxVersion: e.gate.version }), `${e.slot} ${e.kind}`).toThrow()
       const kinds = e.slot === 'block' ? doc.blocks.map(b => b.kind) : e.slot === 'action' ? doc.blocks.flatMap(b => b.kind === 'actions' ? b.items.map(a => a.kind) : [])
         : e.slot === 'input' ? doc.inputs.map(i => i.kind) : doc.resources.map(r => r.kind)
       expect(kinds, `${e.slot} ${e.kind}`).toContain(e.kind)
@@ -37,6 +40,11 @@ describe('Intelligent UI catalog', () => {
       expect(e.gate.version === 1 ? v1 : v2, `${e.slot} ${e.kind}`).toContain(e.contract)
     }
     expect(intelligentUiSection({ html: true, appCards: false })).not.toContain(UI_CATALOG.find(e => e.kind === 'app-card')!.contract)
+    // Capability-gated actions (#1086 03b): only the Card actions section names them, never the section every client gets.
+    for (const e of UI_CATALOG.filter(x => x.gate.capability === INTELLIGENT_UI_ACTIONS_CAPABILITY)) {
+      expect(INTELLIGENT_UI_ACTIONS_SECTION, `${e.slot} ${e.kind}`).toContain(e.contract)
+      expect(v2, `${e.slot} ${e.kind}`).not.toContain(e.contract)
+    }
   })
   it('every worked example in the intelligent-ui skill validates', () => {
     const skill = readFileSync(join(__dirname, '../../skills/intelligent-ui/SKILL.md'), 'utf8')

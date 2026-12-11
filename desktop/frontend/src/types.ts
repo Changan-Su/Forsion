@@ -89,6 +89,8 @@ export interface MuseConfig {
   mode?: 'ask' | 'agent' | 'auto'
   /** 心跳间隔(分钟;0=只按日程/规则醒来)。2026-09-11 由小时改分钟;旧引擎仍回 heartbeatHours,读端 ×60 兜底。 */
   heartbeatMinutes?: number
+  cacheKeepalive?: boolean
+  cacheKeepaliveMinutes?: number
   /** @deprecated 旧引擎字段(小时),只读不写。 */
   heartbeatHours?: number
   /** 通知策略:immediate=逐条进收件箱 / digest=只发日报。 */
@@ -199,6 +201,24 @@ export interface MuseStatusInfo {
 
 /** Muse Space「今日简报」的布局协议(引擎与宿主共用一份契约,见 tangu-agent/src/contracts/museSpace.ts)。 */
 export type { MuseSpaceView, MusePlacementOp, MuseSpaceCard, MuseCardRef, MuseBuiltinCard, MuseSpaceProposal } from '../../../tangu-agent/src/contracts/museSpace'
+export interface MuseUsageStats {
+  calls: number
+  input: number
+  output: number
+  reportedInput: number
+  cached: number
+}
+export interface MuseRuntimeRound {
+  startedAt: number
+  endedAt: number | null
+  status: string
+  model: string | null
+  trigger: 'heartbeat' | 'rule' | 'schedule' | 'manual' | 'unknown'
+  settings: Pick<MuseConfig, 'mode' | 'heartbeatMinutes' | 'cacheKeepalive' | 'cacheKeepaliveMinutes'> | null
+  run: MuseUsageStats
+  keepalive: MuseUsageStats
+  lastRefreshAt: number | null
+}
 /** GET /agent/special/muse/rounds 的一行(面板「最近几轮」,2026-11-08)。trigger = 引擎 cycleTrigger 的原串:
  *  manual / heartbeat / rule:<id>+<id> / schedule:<名字>+<名字>;升级前跑的轮次没记 → null。 */
 export interface MuseRoundInfo {

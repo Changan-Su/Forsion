@@ -146,6 +146,20 @@ export const UI_CATALOG: readonly UICatalogEntry[] = [
     use: 'A button that changes only the card (next card, score, reveal) without calling the model.',
     host: 'Runs the steps locally in order.',
     example: { state: [{ id: 'k', initial: 0 }], blocks: [actions({ kind: 'set', steps: [{ set: 'k', to: 'k + 1' }] })] } },
+  // #1086 03b: read only with validateUIDocument(…, { actions: true }); their schema text is the hand-written "Card actions"
+  // section (tools/builtin/intelligentUiActions.ts), pushed only to clients that announce the capability.
+  { slot: 'action', kind: 'compose', gate: { version: 1, capability: 'intelligent-ui-actions.v1' },
+    contract: '{id,label,kind:"compose",prompt}',
+    use: 'A follow-up the user should finish first (which day, what changed) before sending.',
+    avoid: 'A follow-up that needs no editing: kind "model" sends at once.',
+    host: 'Appends the prompt to this chat\'s message box and focuses it; nothing is sent.',
+    example: { blocks: [actions({ kind: 'compose', prompt: 'Move it to ' })] } },
+  { slot: 'action', kind: 'command', gate: { version: 1, capability: 'intelligent-ui-actions.v1' },
+    contract: '{id,label,kind:"command",command:"todo.add",checklist:checklistBlockId,items?:"remaining"|"all",date?:"YYYY-MM-DD"}',
+    use: 'Saving a plan checklist\'s items as the user\'s to-dos when they press it.',
+    avoid: 'Lists not worth keeping; claiming the tasks are saved (the model is not told that it ran).',
+    host: 'The registered command: row ids from card and item (no duplicates), the user\'s calendar, pending / saved / unknown result.',
+    example: { blocks: [{ id: 'ck', kind: 'checklist', items: [{ id: 'one', label: 'Buy rice' }] }, actions({ kind: 'command', command: 'todo.add', checklist: 'ck' })] } },
 ]
 
 /** Entries a client with these gates may use, in catalog order. */

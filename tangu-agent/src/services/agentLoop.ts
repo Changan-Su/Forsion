@@ -16,6 +16,7 @@ import { normalizeUIAppCards } from '../shared/intelligentCards.js';
 import { normalizeUIStateSnapshots, uiStateContext } from '../contracts/intelligentUiSnapshot.js';
 import { computedUiEnabledFor, intelligentUiEnabledFor, intelligentUiSection, intelligentUiV2Section, looksLikeLeakedUiDocument, UI_DOCUMENT_LEAK_CHECK } from '../tools/builtin/intelligentUi.js';
 import { awaitRenderReceipts, closeRenderReceipts, takeRenderRepairNote } from './renderReceipts.js';
+import { INTELLIGENT_UI_ACTIONS_SECTION, uiActionsAnnounced } from '../tools/builtin/intelligentUiActions.js';
 import { withTaskProjectQueue } from './taskProjectQueue.js';
 import { HUMAN_GUIDANCE, readHuman, renderHumanContext } from '../agents/humanStore.js';
 import { humanProjectScope } from './humanContext.js';
@@ -34,7 +35,8 @@ import { LlmError, type ThinkingLevel, type ChatMessage, type ToolCall } from '.
 import { clampThinkingLevel, resolveModelCapability } from '../llm/modelCapabilities.js';
 import { PROTOCOL_MARK, DIRECT_MARK, ACCOUNT_MARK } from '../llm/openaiCompat.js';
 import { existsSync, mkdirSync, realpathSync } from 'node:fs';
-import { publish, drain, cleanup } from './eventBus.js';
+import { noteMuseUsage } from './museTelemetry.js';
+import { publish, drain, cleanup, subscribe } from './eventBus.js';
 import { makeUiSettingsUpdater } from './uiAck.js';
 import { gateToolCall, requestApproval, normalizeApprovalMode, USER_REJECT_REASON, setApprovalTray, setRunApprovalCap, type ApprovalDecision, type ApprovalMode } from './approvals.js';
 import { PARKED_USER_REJECT_REASON } from '../contracts/toolRejection.js';
@@ -117,6 +119,7 @@ import { replayAssistantHistory, replayUserContext, stepLlmResponse, loadReplayS
 import { looksLikeToolCallText } from '../llm/textToolCalls.js';
 import { isRetryableLlmError, isAuthExpiredLlmError, isQuotaExhaustedLlmError, isForeignReasoningLlmError, isRateLimitedLlmError, withLlmRetry, MODEL_MAX_RETRIES, sleepOrAbort, LlmRetryChain, llmBackoffMs, isOverloadedLlmError, retryAfterVerdict, probeBeforeResume, awaitNetwork, createRunNetLedger, MIDSTREAM_MAX_FREE_RESUMES, type LlmRetryPlan, type LlmNetworkHooks } from '../llm/retry.js';
 import { relaySettings, noteQuotaExhausted, quotaExhaustedUntil, quotaAskSuffix } from '../llm/quotaRelay.js';
+import { rememberMusePrefix } from './museCacheKeepalive.js';
 import { acquireChannel, channelKeyOf, type ChannelSlot } from '../llm/channelGate.js';
 import { classifyRunError } from '../llm/runErrorKind.js';
 import { runCostCeiling, isOverRunCost } from './runBudget.js';
@@ -722,6 +725,11 @@ async function dispatchRun(runId: string, ac: AbortController): Promise<void> {
       // P1-K2 单一扼流点(方案 §6.5):锁定时非本机 run 一律不起 —— 覆盖新起的远程 / 通道 / 无人值守 run、锁定前已排队的、
       // 引擎重启后 recoverQueuedRuns 捡回的,以及以后新加的任何生产者。先登记(活动快照 / 急停看得见),收尾在 startRun 的 finally。
       registerRun(runId, run.session_id, input);
+      // Subscribe after claiming the persisted run, including queued work recovered on restart.
+      // cleanup() removes the listener. Refreshes can arrive later and account for themselves.
+      if (input.background === 'muse') subscribe(runId, (ev) => {
+        if (ev.type === 'usage' && ev.payload?.phase !== 'muse-keepalive') noteMuseUsage(ev.payload, 'run');
+      });
       await onChildRunStart(run.session_id, input, runId).catch(() => {}); // 清「等你」;记下待送的回报;用户自己发的一轮归零自动接着做的计数
       if (lockedOut(input, runId)) {
         abortReasons.set(runId, 'remote_locked');
@@ -2814,6 +2822,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     const harnessFold = foldNote(harnessTagged.skipped);
     if (harnessBlock || harnessFold) systemParts.push([harnessBlock || '## My Evolution Record (self-curated)', harnessFold].filter(Boolean).join('\n'));
     ctxMark('harness');
+    const beforeHuman = systemParts.length;
     // HUMAN is collaboration context, including projectless Chat and Coding. It never
     // changes tool permissions. All documents are read anew at each user turn.
     const humanCorrections: string[] = [];
@@ -2884,6 +2893,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 段各跟各的工具(提示段在场 ⟺ 工具在场);两者都在时次序与改造前相同(HTML → 原生 → v2 → 小组件 → less)。
     if (sketchEnabled) systemParts.push(SKETCH_SECTION);
     if (nativeUiEnabled) systemParts.push(intelligentUiSection({ html: sketchEnabled, appCards: appCardsEnabled }));
+    // 卡片动作(#1086 03b):compose / todo.add 只教给报了 intelligent-ui-actions.v1 的客户端;没报的提示与改造前逐字相同。
+    if (nativeUiEnabled && uiActionsAnnounced({ clientCapabilities })) systemParts.push(INTELLIGENT_UI_ACTIONS_SECTION);
     if (computedUiEnabled) systemParts.push(intelligentUiV2Section(sketchEnabled));
     if (anyVisualTool) {
       // 小组件只在桌面报 widget.v1,而桌面恒有 HTML 卡;放在 sketchEnabled 下与改造前一致,manage_widget 的说明里也点名了 intelligent_ui_html
@@ -2893,6 +2904,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       if (sketchTurnSignal && volatilePlacement === 'system') systemParts.push(sketchTurnSignal.section);
     }
     ctxMark('guidance');
+    // Muse 延续只取第一段用户资料之前的连续前缀。遗忘记忆、清空画像后不能靠缓存再发出去。
+    const museHead = input.background === 'muse'
+      ? systemParts.slice(0, humanCurrentBlocks.length ? beforeHuman : systemParts.length).join('\n\n') : '';
     // 4) 人的文件夹 human/(所有 agent 可见,半稳定):人写给所有 Agent 的 AGENT.md、人自己写的 MEMORY.md(原 USER.md)、
     //    Agent 们对人的认识 SOUL.md。替换原来那段 USER.md,不并排加(提示词体量)。HUMAN.md 共识走下面协作说明那段。读失败不阻断。
     //    连着聊天通道的会话(别人也可能在读)不注入人的本子和画像,只留 AGENT.md 那段要求(10-29 画像写入方案 细节 5)。
@@ -3352,6 +3366,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     const thinkingEffective = clampThinkingLevel(
       resolveModelCapability({
         thinkingLevels: model?.pluginThinkingLevels,
+        hosted: !(model as any)?.[DIRECT_MARK],
         baseUrl: (model as any)?.defaultBaseUrl || baseUrl,
         provider: model?.provider,
         modelId: apiModelId || modelId,
@@ -4609,9 +4624,17 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           // 先放掉槽位:秒级限流 → 整条通道暂停到报错给出的时刻(别的会话排队,不各自去撞);然后才去退避 / 等网 / 续写
           if (slot) { slot.failed(err); slot.release(); slot = undefined; }
           rateLimitedLast = isRateLimitedLlmError(err);
+          const failedUsage = (err as LlmError)?.partialUsage;
+          // Muse also pays for partial streams. Record the observed tokens once before retry or abort.
+          // The cost gate below already prices them. Do not trigger a second billing call.
+          if (input.background === 'muse' && (failedUsage?.prompt_tokens || failedUsage?.completion_tokens)) {
+            await publish(runId, 'usage', {
+              phase: 'muse-partial', iteration, prompt: failedUsage.prompt_tokens || 0, completion: failedUsage.completion_tokens || 0,
+              cached: failedUsage.cached_tokens ?? 0, cacheReported: failedUsage.cached_tokens != null, cacheWritten: failedUsage.cache_write_tokens,
+            }).catch(() => {});
+          }
           if (ac.signal.aborted) throw err;
           // 失败尝试已知的用量(流里先报了 usage 再断,如 Anthropic message_start 之后断流):记进本 run 成本,重发前的成本闸据此判
-          const failedUsage = (err as LlmError)?.partialUsage;
           if (failedUsage && (failedUsage.prompt_tokens || failedUsage.completion_tokens)) {
             costTotal += await calculateCost(callModelId, failedUsage.prompt_tokens, failedUsage.completion_tokens, undefined, failedUsage.cached_tokens, cacheWriteOf(failedUsage)).catch(() => 0);
           }
@@ -4784,6 +4807,10 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
 
       // 供应商可能在取消之后才返回成功;不允许迟到的结果启动工具/续跑或发布 done。
       ac.signal.throwIfAborted();
+      if (museHead && !res.streamEndedEarly && workingMessages[0]?.role === 'system' &&
+          typeof workingMessages[0].content === 'string' && workingMessages[0].content.startsWith(museHead)) {
+        rememberMusePrefix(runId, callModelId, { model, apiModelId, baseUrl, apiKey }, museHead, thinkingLevel, lastIter ? undefined : toolDefs);
+      }
       contextUsage.observe(workingMessages, res.usage.prompt_tokens || 0);
       // A4/C-2:「上游没报缓存」与「真 0 命中」必须分得开 —— 解析层不报时给 undefined,这里才落 0。
       const cacheReported = res.usage.cached_tokens !== undefined;
@@ -4819,6 +4846,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         prompt: res.usage.prompt_tokens || 0,
         completion: res.usage.completion_tokens || 0,
         cached: cachedTokens,
+        ...(input.background === 'muse' ? { cacheWritten: res.usage.cache_write_tokens, promptEstimated: res.usage.prompt_estimated } : {}),
         // 首帧/上传/整次调用毫秒 + 上传字节:scripts/stall-timeline.mjs 据此把「等模型」的秒数归属到上传 vs 上游
         ...llmTiming,
         requestBytes,

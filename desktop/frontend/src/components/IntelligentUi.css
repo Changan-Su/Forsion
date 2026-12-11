@@ -142,6 +142,11 @@
 .intelligent-ui details::details-content { block-size: 0; overflow: clip; opacity: 0; transition: block-size var(--duration-slow) var(--ease-out), opacity var(--duration-slow), content-visibility var(--duration-slow) allow-discrete; }
 .intelligent-ui details[open]::details-content { block-size: auto; opacity: 1; }
 .iui-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+/* A domain action's outcome (#1086 03b): its own line under all the buttons (order: it is rendered next to its own button), quiet; a problem only changes the icon colour. */
+.iui-action-result { order: 1; flex-basis: 100%; display: flex; align-items: center; gap: 6px; color: var(--text-muted); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); }
+.iui-action-result[data-tone="warn"] svg { color: var(--danger); }
+.intelligent-ui .iui-action-result button.iui-inline { min-height: 0; padding: 0; border: 0; background: none; color: var(--text); text-decoration: underline; text-underline-offset: 2px; }
+.intelligent-ui .iui-action-result button.iui-inline:hover { background: none; }
 .iui-gallery { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .iui-picture { min-width: 0; margin: 0; }
 .iui-picture[data-expanded] { grid-column: 1 / -1; }

@@ -13,20 +13,28 @@
  *   PUT    /market/collections/:id/items                 { items: [{ addonId }], rev } (takes effect at once, no review)
  *   DELETE /market/collections/:id
  *   POST   /market/collections/:id/subscribe             one click: subscribes every entry available now, records the collection
+ *                                                        S9: body { skip: [ids] } = not these (never sent unless the server says it takes it)
  *   POST   /market/mine/:parentId/collections/:id/report the original plugin's author only
+ *   S9, only once GET /market/mine says `collectionSubscriptions: true`:
+ *   GET    /market/subscriptions/collections             { items: [{ collectionId, available, reason, collection, seen, items, newItems }] }
+ *   PUT    /market/collections/:id/seen                  { seen: [ids] } replaces the whole list (only ids still in the collection)
+ *   DELETE /market/collections/:id/subscription          the collection only; its add-ons stay subscribed
  *
  * Subscribing to a collection (`runCollectionPlan`): the plan says per entry what happens on this device (installs,
  * already here, or skipped and why: taken down, your own, does not fit here, its original cannot be installed; a content
  * add-on with no local vault open or an unreadable placement record). Missing originals are installed first; then the
- * one-click call records the collection and subscribes; the entries this device skipped but the server just subscribed
- * are taken off the account again (never ones that were subscribed before); then each entry installs through the Store,
- * one by one, the account checked before each (a content add-on: its files go into the vault the card showed, C7; one
- * already in this vault is only subscribed). A failed entry does not undo the others.
+ * one-click call records the collection and subscribes. A server that takes a skip list (S9, asked right before the call)
+ * gets the entries this device skips and never subscribes them; an older one subscribes them too, and they are taken off
+ * the account again (never ones that were subscribed before; anything the server subscribed that the card did not show
+ * is taken off on either kind). Then each entry installs through the Store, one by one, the account checked before each
+ * (a content add-on: its files go into the vault the card showed, C7; one already in this vault is only subscribed). A
+ * failed entry does not undo the others.
  *
- * "N new" on a subscribed collection: the server does not list the collections an account subscribed to, so this device
- * remembers, per account, which entries each collection had when it was subscribed. New entries are offered, never
- * installed quietly; subscribing to them goes entry by entry (another one-click call would subscribe again what the
- * user dropped since). The restore never reads collections.
+ * "N new" on a subscribed collection: an S9 server lists the account's subscribed collections with their new entries
+ * (the same on every device) and keeps what was seen (`seen`, replaced whole). An older one does not, so this device
+ * remembers, per account, which entries each collection had when it was subscribed (still written on S9, never read
+ * there). New entries are offered, never installed quietly; subscribing to them goes entry by entry (another one-click
+ * call would subscribe again what the user dropped since). The restore never reads collections.
  */
 import { compareAppVersions, marketplaceCompatibility } from '../../../shared/marketplace'
 import type { AmadeusPlugin } from '../amadeus/plugins/types'
@@ -41,7 +49,11 @@ export type CollectionStatus = 'pending' | 'approved' | 'rejected'
 /** A card in an entry: the add-on as listed now, or its last public snapshot (no `addon`) once it was taken down. */
 export type CollectionCard = MarketCard & { addon?: { kind?: string; parents?: AddonParentRef[] }; subscribed?: boolean; absorbedBy?: unknown }
 export interface CollectionSummary { id: string; name: string; summary: string; owner: string; items: number; available: number; subscribers: number }
-export interface CollectionEntry { addonId: string; note: string | null; available: boolean; reason: string | null; item: CollectionCard | null }
+export interface CollectionEntry {
+  addonId: string; note: string | null; available: boolean; reason: string | null; item: CollectionCard | null
+  /** S9: what the server read for the add-on row (`absorbedBy`, `touches`), beside the card; absent on older servers. */
+  facts?: { absorbedBy?: unknown; touches?: unknown }
+}
 export interface CollectionParent { id: string; name: string; installSlug: string | null; packageId: string | null }
 export interface CollectionReview {
   status: CollectionStatus
@@ -60,8 +72,14 @@ export interface CollectionDetail extends Omit<CollectionSummary, 'items' | 'ava
   mine: (CollectionReview) | null
 }
 export interface MyCollection extends CollectionSummary, CollectionReview { parent: CollectionParent | null }
-export type OneClickResult = 'subscribed' | 'already' | 'unavailable' | 'limit'
-export interface OneClickAnswer { items: Array<{ addonId: string; result: OneClickResult; reason: string | null }> }
+/** `skipped` only comes back when a skip list was sent (S9). */
+export type OneClickResult = 'subscribed' | 'already' | 'unavailable' | 'limit' | 'skipped'
+export interface OneClickAnswer {
+  items: Array<{ addonId: string; result: OneClickResult; reason: string | null }>
+  /** Only when the server took a skip list: how many it skipped, and the skipped ids no longer in the collection. */
+  skipped?: number
+  skipIgnored?: string[]
+}
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0)
@@ -100,7 +118,9 @@ export function parseCollectionDetail(json: unknown): CollectionDetail {
       const r = obj(x)
       if (!r || !str(r.addonId)) return []
       const item = obj(r.item) && str((r.item as { id?: unknown }).id) ? r.item as CollectionCard : null
-      return [{ addonId: str(r.addonId), note: str(r.note) || null, available: r.available === true, reason: str(r.reason) || null, item }]
+      const facts = Object.hasOwn(r, 'absorbedBy') || Object.hasOwn(r, 'touches')
+        ? { ...(Object.hasOwn(r, 'absorbedBy') ? { absorbedBy: r.absorbedBy } : {}), ...(Object.hasOwn(r, 'touches') ? { touches: r.touches } : {}) } : null
+      return [{ addonId: str(r.addonId), note: str(r.note) || null, available: r.available === true, reason: str(r.reason) || null, item, ...(facts ? { facts } : {}) }]
     }),
     mine: j.mine === true ? reviewOf(j) : null,
   }
@@ -113,6 +133,7 @@ export function parseMyCollections(json: unknown): { limit: number; itemsMax: nu
     items: j.items.flatMap((x) => { const r = obj(x); return r && str(r.id) ? [{ ...summaryOf(r), ...reviewOf(r), parent: parentOf(r.parent) }] : [] }),
   }
 }
+const ONE_CLICK: readonly string[] = ['subscribed', 'already', 'unavailable', 'limit', 'skipped']
 export function parseOneClick(json: unknown): OneClickAnswer {
   const j = obj(json)
   if (!j || !Array.isArray(j.items)) throw bad()
@@ -120,9 +141,11 @@ export function parseOneClick(json: unknown): OneClickAnswer {
     items: j.items.flatMap((x) => {
       const r = obj(x)
       const result = r?.result
-      if (!r || !str(r.addonId) || (result !== 'subscribed' && result !== 'already' && result !== 'unavailable' && result !== 'limit')) return []
-      return [{ addonId: str(r.addonId), result, reason: str(r.reason) || null }]
+      if (!r || !str(r.addonId) || typeof result !== 'string' || !ONE_CLICK.includes(result)) return []
+      return [{ addonId: str(r.addonId), result: result as OneClickResult, reason: str(r.reason) || null }]
     }),
+    ...(typeof j.skipped === 'number' ? { skipped: num(j.skipped) } : {}),
+    ...(Array.isArray(j.skipIgnored) ? { skipIgnored: j.skipIgnored.filter((x): x is string => typeof x === 'string' && !!x) } : {}),
   }
 }
 
@@ -140,12 +163,75 @@ export const editCollectionText = async (id: string, text: Partial<CollectionTex
 export const replaceCollectionItems = async (id: string, items: string[], rev: number) =>
   parseCollectionDetail(await accountCall<unknown>(`/market/collections/${enc(id)}/items`, 'PUT', { items: items.map((addonId) => ({ addonId })), rev }))
 export const deleteCollection = (id: string) => accountCall<unknown>(`/market/collections/${enc(id)}`, 'DELETE')
-export const subscribeCollection = async (id: string) => parseOneClick(await accountCall<unknown>(`/market/collections/${enc(id)}/subscribe`, 'POST'))
+/** `skip` (S9) only when the server said it takes one (`collectionSubsNow`): an older server ignores it and subscribes them too. */
+export const subscribeCollection = async (id: string, skip?: readonly string[] | null) => {
+  const path = `/market/collections/${enc(id)}/subscribe`
+  return parseOneClick(await (skip ? accountCall<unknown>(path, 'POST', { skip: [...skip] }) : accountCall<unknown>(path, 'POST')))
+}
 /** The same reasons as reporting an add-on (server ADDON_REPORT_REASONS). */
 export const REPORT_REASONS = ['spam', 'malicious', 'broken', 'misleading', 'infringement', 'other'] as const
 export const REPORT_DETAIL_MAX = 2000
 export const reportCollection = (parentId: string, id: string, reason: typeof REPORT_REASONS[number], detail: string) =>
   accountCall<{ duplicate?: boolean }>(`/market/mine/${enc(parentId)}/collections/${enc(id)}/report`, 'POST', { reason, ...(detail.trim() ? { detail: detail.trim() } : {}) })
+
+// ── The account's subscribed collections (S9) ──
+/** Why a subscribed collection cannot be used now (server `followReason`). */
+export const SUBSCRIBED_GONE = ['deleted', 'parent_gone', 'parent_unavailable', 'parent_closed', 'unlisted', 'rejected'] as const
+export interface SubscribedCollection {
+  id: string
+  subscribedAt: string
+  available: boolean
+  reason: string | null
+  /** The name / summary / owner as now; for one that cannot be used, as when it was last subscribed. */
+  name: string
+  summary: string
+  owner: string
+  parentId: string | null
+  parent: CollectionParent | null
+  seen: string[]
+  /** Its entries now; null = it cannot be used (not known, which is not "none"). */
+  items: string[] | null
+  newItems: string[]
+}
+const ids = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && !!x) : [])
+export function parseSubscribedCollections(json: unknown): SubscribedCollection[] {
+  const j = obj(json)
+  if (!j || !Array.isArray(j.items)) throw bad()
+  return j.items.flatMap((x): SubscribedCollection[] => {
+    const r = obj(x)
+    const id = str(r?.collectionId)
+    if (!r || !id) return []
+    const c = obj(r.collection) ?? {}
+    const available = r.available === true
+    const items = available && Array.isArray(r.items) ? ids(r.items) : null
+    return [{
+      id, subscribedAt: str(r.subscribedAt), available, reason: available ? null : str(r.reason) || 'unknown',
+      name: str(c.name) || id, summary: str(c.summary), owner: str(c.owner), parentId: str(c.parentId) || null, parent: parentOf(c.parent),
+      seen: ids(r.seen), items, newItems: items ? ids(r.newItems).filter((n) => items.includes(n)) : [],
+    }]
+  })
+}
+export const listSubscribedCollections = async () => parseSubscribedCollections(await accountCall<unknown>('/market/subscriptions/collections'))
+/** Replaces the whole seen list (the server keeps only ids still in the collection). */
+export const setCollectionSeen = (id: string, seen: readonly string[]) => accountCall<unknown>(`/market/collections/${enc(id)}/seen`, 'PUT', { seen: [...new Set(seen)] })
+/** The collection only: the add-ons in it stay subscribed. */
+export const unsubscribeCollection = (id: string) => accountCall<unknown>(`/market/collections/${enc(id)}/subscription`, 'DELETE')
+/** "Not now" on a collection's new entries: everything in it now is seen. */
+export const seenAll = (s: SubscribedCollection): string[] => [...(s.items ?? [])]
+/** After subscribing to its new entries one by one: what was seen before plus the ones handled now (not those left to
+ *  try again), in the collection's order, only ids in it now (`current`). Anything else stays new. */
+export const seenAfterEach = (s: SubscribedCollection, current: readonly string[], handled: ReadonlySet<string>): string[] =>
+  current.filter((id) => s.seen.includes(id) || handled.has(id))
+/**
+ * After the one click with a skip list: the server counted every entry it has now as seen. Entries left to try again, and
+ * any the card did not show (added meanwhile), are not seen yet: the whole list without them, or null when nothing
+ * differs (no request).
+ */
+export function seenAfterOneClick(answer: OneClickAnswer, shown: ReadonlySet<string>, again: ReadonlySet<string>): string[] | null {
+  const all = answer.items.map((x) => x.addonId)
+  const seen = all.filter((id) => shown.has(id) && !again.has(id))
+  return seen.length === all.length ? null : seen
+}
 
 // ── This device's record of subscribed collections, per account ──
 const KEY = 'forsion.addonCollections.v1'
@@ -303,7 +389,11 @@ export type RunOutcome =
   | 'accountMoved' // subscribed, but the signed-in account changed before installing it here
   | 'movedBefore' // not subscribed: the signed-in account changed before its turn (entry by entry, or a limit retry)
   | 'skipped' // the plan skipped it
-export interface RunResult { addonId: string; outcome: RunOutcome; skip: PlanSkip | null; error?: string }
+export interface RunResult {
+  addonId: string; outcome: RunOutcome; skip: PlanSkip | null; error?: string
+  /** A skipped entry the server no longer has in the collection (its `skipIgnored`). */
+  notInCollection?: true
+}
 export interface RunEnv {
   account: string
   currentAccount: () => Promise<string | null>
@@ -313,7 +403,10 @@ export interface RunEnv {
   plugins: () => readonly AmadeusPlugin[]
   /** all = the one-click call (records the collection); each = entry by entry (new entries of a subscribed collection). */
   mode: 'all' | 'each'
-  subscribeAll: () => Promise<OneClickAnswer>
+  /** S9: does the server take a skip list? Asked once, right before the one click; absent = no (the old way). */
+  takesSkip?: () => Promise<boolean>
+  /** `skip` = the entries this device skips; null = none sent. */
+  subscribeAll: (skip: string[] | null) => Promise<OneClickAnswer>
   subscribeOne: (addonId: string) => Promise<unknown>
   unsubscribe: (addonId: string) => Promise<unknown>
   install: (card: MarketCard) => Promise<{ ok: boolean }>
@@ -331,12 +424,13 @@ export class AccountMovedError extends Error { constructor() { super('account mo
  * Carry out a plan (see the header). Throws before anything is subscribed when the account moved or the one-click call
  * failed; otherwise every entry gets a result. `undoFailed` = entries the server subscribed that this device skips but
  * could not take off the account again (or the account changed before it could). `recorded` = the server recorded the
- * collection on the account (the one click records it only when it subscribed something or found it subscribed).
+ * collection on the account (an older server records it only when it subscribed something or found it subscribed; one
+ * that took the skip list always does). `answer` = the one click's answer; `skipSent` = it carried a skip list.
  *
  * The account is checked again right before each later write (each take-off, each entry-by-entry subscribe, each
  * install): the Store's requests go out as whoever is signed in at that moment, so a run stops writing once it changed.
  */
-export async function runCollectionPlan(plan: CollectionPlan, env: RunEnv): Promise<{ results: RunResult[]; undoFailed: string[]; recorded: boolean }> {
+export async function runCollectionPlan(plan: CollectionPlan, env: RunEnv): Promise<{ results: RunResult[]; undoFailed: string[]; recorded: boolean; answer: OneClickAnswer | null; skipSent: boolean }> {
   const same = async (): Promise<boolean> => (await env.currentAccount()) === env.account
   if (!(await same())) throw new AccountMovedError()
   const failedBases = new Set<string>()
@@ -349,12 +443,16 @@ export async function runCollectionPlan(plan: CollectionPlan, env: RunEnv): Prom
   // an entry whose originals are still not ready here is not subscribed (as for one add-on)
   const blocked = (e: PlanEntry) => e.action === 'install' && (e.needs.some((n) => failedBases.has(n)) || notReady(e, now))
   const take = plan.entries.filter((e) => e.action !== 'skip' && !blocked(e))
+  const wanted = new Set(take.map((e) => e.addonId))
+  // S9: the skip list only to a server that says it takes one (an older one would subscribe them all the same)
+  const skip = env.mode === 'all' && env.takesSkip && (await env.takesSkip()) ? plan.entries.filter((e) => !wanted.has(e.addonId)).map((e) => e.addonId) : null
   if (!(await same())) throw new AccountMovedError()
 
   const server = new Map<string, { result: OneClickResult | 'error' | 'moved'; error?: string }>()
   const undoFailed: string[] = []
   let recorded = true
   let moved = false
+  let answer: OneClickAnswer | null = null
   const putEach = async (list: readonly PlanEntry[]): Promise<void> => {
     for (const e of list) {
       if (moved || !(await same())) { moved = true; server.set(e.addonId, { result: 'moved' }); continue }
@@ -363,11 +461,12 @@ export async function runCollectionPlan(plan: CollectionPlan, env: RunEnv): Prom
     }
   }
   if (env.mode === 'all') {
-    const receipt = (await env.subscribeAll()).items
+    answer = await env.subscribeAll(skip)
+    const receipt = answer.items
     for (const x of receipt) server.set(x.addonId, { result: x.result })
-    recorded = receipt.some((x) => x.result === 'subscribed' || x.result === 'already')
-    // skipped here but just subscribed by the one click: off the account again (never what was subscribed before)
-    const wanted = new Set(take.map((e) => e.addonId))
+    recorded = !!skip || receipt.some((x) => x.result === 'subscribed' || x.result === 'already')
+    // skipped here but just subscribed by the one click: off the account again (never what was subscribed before). With
+    // a skip list taken nothing is left to take off, unless the collection gained an entry after the card was drawn.
     let freed = 0
     for (const [id, r] of server) {
       if (r.result !== 'subscribed' || wanted.has(id)) continue
@@ -381,8 +480,12 @@ export async function runCollectionPlan(plan: CollectionPlan, env: RunEnv): Prom
   }
 
   const results: RunResult[] = []
+  const ignored = new Set(answer?.skipIgnored ?? [])
   for (const e of plan.entries) {
-    if (e.action === 'skip') { results.push({ addonId: e.addonId, outcome: 'skipped', skip: e.skip }); continue }
+    if (e.action === 'skip') {
+      results.push({ addonId: e.addonId, outcome: 'skipped', skip: e.skip, ...(ignored.has(e.addonId) ? { notInCollection: true as const } : {}) })
+      continue
+    }
     if (blocked(e)) { results.push({ addonId: e.addonId, outcome: 'baseFailed', skip: null }); continue }
     const r = server.get(e.addonId)
     if (!r || r.result === 'unavailable') { results.push({ addonId: e.addonId, outcome: 'unavailable', skip: null }); continue }
@@ -409,10 +512,10 @@ export async function runCollectionPlan(plan: CollectionPlan, env: RunEnv): Prom
     if (ok) env.markHere(e.addonId)
     results.push({ addonId: e.addonId, outcome: ok ? 'installed' : 'notInstalled', skip: null })
   }
-  return { results, undoFailed, recorded }
+  return { results, undoFailed, recorded, answer, skipSent: !!skip }
 }
 
 /** The live pieces for a run from the Store. */
-export function liveRunEnv(o: Pick<RunEnv, 'account' | 'currentAccount' | 'installBase' | 'plugins' | 'install' | 'installed' | 'markHere' | 'mode' | 'placeContent' | 'saveDataAccess'> & { collectionId: string }): RunEnv {
-  return { ...o, subscribeAll: () => subscribeCollection(o.collectionId), subscribeOne: (id) => subscribeAddon(id), unsubscribe: (id) => unsubscribeAddon(id) }
+export function liveRunEnv(o: Pick<RunEnv, 'account' | 'currentAccount' | 'installBase' | 'plugins' | 'install' | 'installed' | 'markHere' | 'mode' | 'placeContent' | 'saveDataAccess' | 'takesSkip'> & { collectionId: string }): RunEnv {
+  return { ...o, subscribeAll: (skip) => subscribeCollection(o.collectionId, skip), subscribeOne: (id) => subscribeAddon(id), unsubscribe: (id) => unsubscribeAddon(id) }
 }
