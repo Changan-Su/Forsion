@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { Check, ChevronDown, Copy, ExternalLink, Maximize2, Minimize2, Minus, Plus, RotateCcw, Zap } from 'lucide-react'
 import { parseUIDraft, safeUIUrl, snapUIValue, UI_VERSION, validateUIDocument, type UIBlock, type UIDocument, type UIInput, type UIResource, type UISetStep } from '../../../../tangu-agent/src/contracts/intelligentUi'
@@ -8,7 +8,7 @@ import { streamingArgString } from '../views/streamingWrite'
 import { registerMessages, useI18n } from '../i18n'
 import { ChatWebLink } from './ChatWikiLink'
 import { ReadOnlyMarkdown } from './Markdown'
-import { deriveChecklist, emptyUIState, formatUIQuantity, inputValues, readUIState, stateVars, subscribeUIState, uiExpansionKey, uiStateKey, visible, writeUIState, type UIUserState } from './intelligentUiState'
+import { deriveChecklist, emptyUIState, formatUIQuantity, handOffUIState, inputValues, noTouches, noteUITouches, readUIState, stateVars, subscribeUIState, uiExpansionKey, uiStateKey, visible, writeUIState, type UIUserState } from './intelligentUiState'
 import { noteUICardInMessage, uiCardSignature, uiCardState, type UICardState } from './intelligentUiSnapshot'
 import './IntelligentUi.css'
 import { IntelligentAppCard } from './IntelligentAppCard'
@@ -66,8 +66,10 @@ export function IntelligentUi({ event, live, stateScope, onAsk, head, records, s
   }, [doc, event.done, event.arguments])
   if (newer) return <section className="intelligent-ui">{newer.title && <h3 className="iui-title">{newer.title}</h3>}{newer.lead && <div className="iui-prose"><RichText text={newer.lead} /></div>}<div className="iui-status" role="status">{t('iui.newer')}</div></section>
   if (!doc) return live && !event.done ? <div className="intelligent-ui"><Skeleton /></div> : <div className="iui-status" role="status">{t('iui.invalid')}</div>
-  const key = stateKey ?? (stateScope ? uiStateKey(stateScope, event.id, doc.id) : undefined)
-  return <NativeDocument key={key ?? uiStateKey('', event.id, doc.id)} doc={doc} complete={current.complete} live={live && !event.done} stateKey={key} onAsk={onAsk} head={head} records={records} />
+  const chatKey = stateScope ? uiStateKey(stateScope, event.id, doc.id) : undefined
+  const key = stateKey ?? chatKey
+  // Mounted once per call and document: the storage key may change under it (a chat card saved as a widget, #1090 07a).
+  return <NativeDocument key={uiStateKey('', event.id, doc.id)} handOffFrom={stateKey && chatKey !== stateKey ? chatKey : undefined} doc={doc} complete={current.complete} live={live && !event.done} stateKey={key} onAsk={onAsk} head={head} records={records} />
 }
 
 type MdNode = { type: string; value?: string; url?: string; children?: MdNode[]; data?: { hChildren?: MdNode[] } }
@@ -212,13 +214,26 @@ function Table({ block, env }: { block: Extract<UIBlock, { kind: 'table' }>; env
   </table></div>
 }
 
-export function NativeDocument({ doc, complete, live, stateKey, onAsk, head, records }: { doc: UIDocument; complete: boolean; live: boolean; stateKey?: string; onAsk?: (text: string) => void; head?: React.ReactNode; records?: readonly UIRecordRow[] }): React.JSX.Element {
+export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onAsk, head, records }: { doc: UIDocument; complete: boolean; live: boolean; stateKey?: string; handOffFrom?: string; onAsk?: (text: string) => void; head?: React.ReactNode; records?: readonly UIRecordRow[] }): React.JSX.Element {
   const { t, locale } = useI18n()
   // Hydrate before the first paint. Model defaults are never written over the user's state.
-  const [state, setState] = useState<UIUserState>(() => stateKey ? readUIState(stateKey) : emptyUIState())
+  // A card first seen under its widget key picks up what was changed under its chat key while it streamed (the chat may
+  // have been closed before the save result came back).
+  const [state, setState] = useState<UIUserState>(() => !stateKey ? emptyUIState() : handOffFrom ? handOffUIState(handOffFrom, stateKey) : readUIState(stateKey))
   const [notice, setNotice] = useState('')
   const root = useRef<HTMLElement>(null)
   const self = useRef({}).current
+  // What the user changed here, so a move to another storage key carries those entries and nothing else.
+  const touched = useRef(noTouches()).current
+  const heldKey = useRef(stateKey)
+  useLayoutEffect(() => {
+    const from = heldKey.current
+    if (from === stateKey) return
+    heldKey.current = stateKey
+    if (!stateKey || !from) return
+    // Before paint: the new key's stored state (a widget's, shared with its other places) under this view's own edits.
+    setState(handOffUIState(from, stateKey, { state, touched }))
+  }, [stateKey]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => stateKey ? subscribeUIState((key, from) => { if (key === stateKey && from !== self) setState(readUIState(stateKey)) }) : undefined, [stateKey, self])
   // Blocks fade in only for a document that was seen arriving; replayed history stays still.
   const streamed = useRef(live).current
@@ -237,6 +252,7 @@ export function NativeDocument({ doc, complete, live, stateKey, onAsk, head, rec
   }))
   const update = (fn: (s: UIUserState) => UIUserState): void => setState(previous => {
     const next = fn(previous)
+    noteUITouches(touched, previous, next)
     if (stateKey) writeUIState(stateKey, next, undefined, self)
     return next
   })
@@ -343,7 +359,7 @@ export function NativeDocument({ doc, complete, live, stateKey, onAsk, head, rec
         ? <ChatWebLink key={action.id} href={resources.get(action.resourceId)!.url} quote="">{action.label}<ExternalLink size={14} /></ChatWebLink>
         : action.kind === 'copy' ? <button type="button" key={action.id} onClick={() => void copy(action.text)}>{action.label}<Copy size={14} /></button>
         // Changes this card only: no message, no model. A condition that fails keeps the button off.
-        : action.kind === 'set' ? <button type="button" key={action.id} disabled={live || (action.disabled !== undefined && (() => { const c = env.cell(action.disabled); return !c.ok || truthy(c.value) })())} onClick={() => runSteps(action.steps)}>{action.label}</button>
+        : action.kind === 'set' ? <button type="button" key={action.id} disabled={live || !complete || (action.disabled !== undefined && (() => { const c = env.cell(action.disabled); return !c.ok || truthy(c.value) })())} onClick={() => runSteps(action.steps)}>{action.label}</button>
         // Same chip as the suggestions under an answer: it sends a visible user message.
         : <button type="button" key={action.id} className="t2-suggest-chip" disabled={!complete || !onAsk || live} title={t('iui.modelAction')} onClick={() => {
           // Inputs as set, what is ticked, and state the card's buttons changed, in full (#1086 03a); derived values stay out
@@ -352,10 +368,12 @@ export function NativeDocument({ doc, complete, live, stateKey, onAsk, head, rec
           const now = uiCardState(doc, state, locale === 'en' ? 'en' : 'zh', records)
           if (stateKey) noteUICardInMessage(stateKey, uiCardSignature(now))
           onAsk?.(`${action.prompt}\n\n${t('iui.current')} (${doc.title}):\n${cardStateLines(now, t).join('\n')}`)
+          // Done with the card: the transcript may follow the answer again (focus inside a card pauses following).
+          if (document.activeElement instanceof HTMLElement && root.current?.contains(document.activeElement)) document.activeElement.blur()
         }}><Zap size={13} />{action.label}</button>)}</div>
     }
   }
-  return <section ref={root} className="intelligent-ui" aria-label={doc.title} data-document-id={doc.id} data-complete={complete} data-streamed={streamed || undefined}>
+  return <section ref={root} className="intelligent-ui" aria-label={doc.title} data-document-id={doc.id} data-complete={complete} data-streamed={streamed || undefined} data-follow-hold="">
     <h3 className="iui-title">{doc.title}</h3>
     {head}
     {doc.blocks.filter(b => shows(b.when) && !(b.kind === 'gallery' && b.resourceIds.length && b.resourceIds.every(id => optionImages.has(id)))).map(block => <div key={block.id} className={`iui-block iui-block-${block.kind}`} data-block-id={block.id} data-flip={`b:${block.id}`}>

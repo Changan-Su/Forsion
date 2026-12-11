@@ -178,6 +178,11 @@ export function ChatView({ leaf, params }: ViewProps) {
   const [quotaTailHost, setQuotaTailHost] = useState<HTMLDivElement | null>(null)
   const streamingNodeRef = useRef<HTMLDivElement | null>(null)
   const stickToBottom = useRef(true)
+  // Following pauses while the user presses anything in the transcript or works inside a card that opts in
+  // ([data-follow-hold], e.g. Intelligent UI): what they are operating must not slide away under them (#1090 07a).
+  // A pause never turns following off; only an upward gesture does. It ends on release, when focus leaves the card
+  // (a card's own follow-up button lets go of it), or when the window loses focus, and then catches up.
+  const followHold = useRef({ pointer: false, focus: false })
   const readingPosition = useRef<ChatReadingController | null>(null)
   const ownerSpace = useRef(useSpaceStore.getState().activeSpaceId).current
   const isActiveSpace = useSpaceStore(state => state.activeSpaceId === ownerSpace)
@@ -613,6 +618,9 @@ export function ChatView({ leaf, params }: ViewProps) {
     let pointerDown = false
     let resumeOnDown = false
     const release = (): void => { readingPosition.current?.cancel(); stickToBottom.current = false; resumeOnDown = false; setShowJump(true) }
+    const hold = followHold.current
+    hold.pointer = hold.focus = false
+    const holding = (): boolean => hold.pointer || hold.focus
     const update = (): void => {
       const top = el.scrollTop
       const atBottom = el.scrollHeight - top - el.clientHeight < 40
@@ -622,7 +630,7 @@ export function ChatView({ leaf, params }: ViewProps) {
       }
       if (atBottom && resumeOnDown && !el.querySelector('[data-history-newer]')) stickToBottom.current = true
       previousTop = top
-      setShowJump((!atBottom || !!el.querySelector('[data-history-newer]')) && !stickToBottom.current)
+      setShowJump((!atBottom || !!el.querySelector('[data-history-newer]')) && (!stickToBottom.current || holding()))
     }
     const onWheel = (e: WheelEvent): void => { if (e.deltaY < 0) release(); else if (e.deltaY > 0) resumeOnDown = true }
     let touchY = 0
@@ -632,19 +640,25 @@ export function ChatView({ leaf, params }: ViewProps) {
       if (y > touchY) release(); else if (y < touchY) resumeOnDown = true
       touchY = y
     }
-    const down = (e: PointerEvent): void => { pointerDown = e.pointerType !== 'touch'; previousTop = el.scrollTop }
-    const up = (): void => { pointerDown = false }
+    const down = (e: PointerEvent): void => { pointerDown = e.pointerType !== 'touch'; previousTop = el.scrollTop; hold.pointer = true }
+    const up = (): void => { pointerDown = false; if (hold.pointer) { hold.pointer = false; follow() } }
+    // A release in another app never reaches this window.
+    const away = (): void => { up() }
+    const inCard = (n: EventTarget | null): boolean => n instanceof Element && el.contains(n) && !!n.closest('[data-follow-hold]')
+    const focusIn = (e: FocusEvent): void => { hold.focus = inCard(e.target) }
+    const focusOut = (e: FocusEvent): void => { if (hold.focus && !inCard(e.relatedTarget)) { hold.focus = false; follow() } }
     const onKey = (e: KeyboardEvent): void => {
       if (e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement || (e.target as HTMLElement)?.isContentEditable) return
       if (['ArrowUp', 'PageUp', 'Home'].includes(e.key) || (e.key === ' ' && e.shiftKey)) release()
       else if (['ArrowDown', 'PageDown', 'End', ' '].includes(e.key)) resumeOnDown = true
     }
-    const follow = (): void => {
+    function follow(): void {
       if (readingPosition.current?.restoring) return
-      if (stickToBottom.current && el.isConnected && el.clientHeight > 0) {
-        el.scrollTop = el.scrollHeight
-        setShowJump(false)
-      }
+      if (!stickToBottom.current || !el!.isConnected || el!.clientHeight <= 0) return
+      // Paused: stay put, and offer the way down once new content has gone past the bottom.
+      if (holding()) { if (el!.scrollHeight - el!.scrollTop - el!.clientHeight >= 40) setShowJump(true); return }
+      el!.scrollTop = el!.scrollHeight
+      setShowJump(false)
     }
     // 高度在排版后变化时当帧贴底。再排一个 rAF 会让一帧先按旧的滚动位置画出来。
     const ro = new ResizeObserver(follow)
@@ -658,23 +672,30 @@ export function ChatView({ leaf, params }: ViewProps) {
     el.addEventListener('touchmove', onTouchMove, { passive: true })
     el.addEventListener('pointerdown', down)
     el.addEventListener('keydown', onKey)
+    el.addEventListener('focusin', focusIn)
+    el.addEventListener('focusout', focusOut)
     el.addEventListener(SCROLL_TO_ELEMENT_EVENT, release)
     window.addEventListener('pointerup', up)
     window.addEventListener('pointercancel', up)
+    window.addEventListener('blur', away)
     return () => {
       ro.disconnect()
       el.removeEventListener('scroll', update); el.removeEventListener('wheel', onWheel)
       el.removeEventListener('touchstart', onTouchStart); el.removeEventListener('touchmove', onTouchMove)
       el.removeEventListener('pointerdown', down); el.removeEventListener('keydown', onKey)
+      el.removeEventListener('focusin', focusIn); el.removeEventListener('focusout', focusOut)
+      hold.pointer = hold.focus = false
       el.removeEventListener(SCROLL_TO_ELEMENT_EVENT, release)
       window.removeEventListener('pointerup', up)
       window.removeEventListener('pointercancel', up)
+      window.removeEventListener('blur', away)
     }
   }, [activeId])
 
   const compactingOn = s.compacting !== undefined
   useLayoutEffect(() => {
-    if (!waitingForTail && stickToBottom.current && !s.jumpTarget && !readingPosition.current?.restoring) scrollToBottom()
+    const held = followHold.current.pointer || followHold.current.focus
+    if (!waitingForTail && stickToBottom.current && !s.jumpTarget && !readingPosition.current?.restoring && !held) scrollToBottom()
   }, [activeMessages, historyLoading, waitingForTail, scrollToBottom, compactingOn])
 
   // 新计划待拍板时强制定位到底部:拍板区在输入框上方的托盘里,但计划正文在流里,得让人看得到。
@@ -684,7 +705,7 @@ export function ChatView({ leaf, params }: ViewProps) {
     for (const m of activeMessages) {
       pending += m.planProposal ? m.inquiries?.filter((q) => q.status === 'pending' && q.kind === 'plan').length || 0 : 0
     }
-    if (pending > pendingCountRef.current && stickToBottom.current) scrollToBottom(true)
+    if (pending > pendingCountRef.current && stickToBottom.current && !followHold.current.pointer && !followHold.current.focus) scrollToBottom(true)
     pendingCountRef.current = pending
   }, [activeMessages, scrollToBottom])
 
