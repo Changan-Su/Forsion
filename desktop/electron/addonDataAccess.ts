@@ -2,8 +2,9 @@
  * 「读取原插件另存的数据」的用户选择 —— 主进程这一份(插件拓展 第 3 期 C3,2026-12-11)。形状与封存名单在 shared/addonDataAccess.ts。
  *
  *  - 存在 <forsionHome>/addon-data-access.json:`{ v: 1, choices: { "<拓展运行身份>": { "<原插件包名>": true | false } } }`。
- *    没有这一项 = 没表态。写是「读 → 改 → 整份原子写(临时文件 + rename)」,一个接一个排队;读不出来(不是「没有这个文件」)= 不知道:
- *    读的一方当谁都不给,写的一方拒写(绝不拿「不知道」写回去盖掉原来那份)。封存的原插件不收 true。
+ *    没有这一项 = 没表态。写是「读 → 只改目标那一行 → 整份原子写(临时文件 + rename)」,一个接一个排队,别的行(哪怕这一版看不懂)原样留着;
+ *    读不出来(不是「没有这个文件」)= 不知道:读的一方当谁都不给,写的一方拒写(绝不拿「不知道」写回去盖掉原来那份)。
+ *    只收商店来的拓展(market-<条目 id>);封存的原插件不收 true。
  *  - 闸(`addonReadAllowed`):主进程代拓展读原插件那份 JSON(pluginDataPeek)/ 数据文件夹(pluginStorage 带 addon)时调,
  *    自己读这份文件,不信渲染层带来的结论;只能收窄:
  *      · 封存的原插件一律不给;
@@ -11,11 +12,11 @@
  *      · 商店来的拓展(market-<条目 id>):它的文件夹在 plugins/ 下、清单 extends 写着这个原插件、用户在这份选择里点过「给」才给;
  *      · 别的拓展(本机做的开发副本、手放进插件文件夹的):这份选择不管它们,照以前(渲染层按「本机做的」判)。
  */
-import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { extendsEntries } from '../../tangu-agent/src/contracts/addonRebase'
-import { effectivePluginId, MARKET_ITEM_ID } from '../shared/products'
+import { MARKET_ITEM_ID } from '../shared/products'
 import { SEALED_BASES, parseAddonDataChoices, validAddonId, validBasePackage, type AddonDataChoices } from '../shared/addonDataAccess'
 
 export const ADDON_DATA_ACCESS_FILE = 'addon-data-access.json'
@@ -41,29 +42,38 @@ export function createAddonDataAccess(o: { home(): string; broadcast?(r: AddonDa
   /** 改一个拓展的选择(拓展 × 原插件包名)。读不出原来那份 → 拒写(抛)。返回改后的整份。 */
   function update(addonId: string, patch: AddonDataPatch): Promise<AddonDataChoicesRead> {
     return serial(async () => {
-      if (!validAddonId(addonId)) throw new Error('addon data access: bad add-on id')
+      if (!validAddonId(addonId) || !MARKET_ITEM_ID.test(addonId)) throw new Error('addon data access: bad add-on id (only Store add-ons)')
       const entries = patch === null ? [] : Object.entries(patch)
       for (const [base, value] of entries) {
         if (!validBasePackage(base) || (value !== null && typeof value !== 'boolean')) throw new Error('addon data access: bad choice')
         if (value === true && SEALED_BASES.has(base)) throw new Error(`addon data access: "${base}" keeps credentials in its data; add-ons can't read it`)
       }
-      const now = await read()
-      if (!now.ok) throw new Error('addon data access: the saved choices could not be read; not overwriting them')
-      const choices = now.choices
-      if (patch === null) delete choices[addonId]
-      else {
-        const row = Object.assign(Object.create(null) as Record<string, boolean>, choices[addonId] ?? {})
-        for (const [base, value] of entries) { if (value === null) delete row[base]; else row[base] = value }
-        if (Object.keys(row).length) choices[addonId] = row
-        else delete choices[addonId]
+      // 在原文上只动目标那一行(别的行、这一行里看不懂的键原样留着);读不出 / 形状不对 = 不知道,拒写
+      let raw: { v: 1; choices: Record<string, unknown> } & Record<string, unknown>
+      try {
+        const text = await readFile(file(), 'utf8')
+        parseAddonDataChoices(text) // 形状核一遍(不对就抛)
+        raw = JSON.parse(text)
+      } catch (e) {
+        if (!isMissing(e)) throw new Error('addon data access: the saved choices could not be read; not overwriting them')
+        raw = { v: 1, choices: {} }
       }
+      const was = raw.choices[addonId]
+      const row: Record<string, unknown> = was && typeof was === 'object' && !Array.isArray(was) ? { ...(was as Record<string, unknown>) } : {}
+      if (patch === null) delete raw.choices[addonId]
+      else {
+        for (const [base, value] of entries) { if (value === null) delete row[base]; else row[base] = value }
+        if (Object.keys(row).length) raw.choices[addonId] = row
+        else delete raw.choices[addonId]
+      }
+      const text = JSON.stringify(raw, null, 2)
       await mkdir(o.home(), { recursive: true })
       const tmp = `${file()}.${randomBytes(4).toString('hex')}.tmp`
       try {
-        await writeFile(tmp, JSON.stringify({ v: 1, choices }, null, 2))
+        await writeFile(tmp, text)
         await rename(tmp, file())
       } catch (e) { await rm(tmp, { force: true }).catch(() => {}); throw e }
-      const out: AddonDataChoicesRead = { ok: true, choices }
+      const out: AddonDataChoicesRead = { ok: true, choices: parseAddonDataChoices(text) }
       o.broadcast?.(out)
       return out
     })
@@ -90,20 +100,12 @@ async function manifestOf(dir: string): Promise<Record<string, unknown> | null> 
   } catch { return null }
 }
 
-/** 装在 <home>/plugins 下、运行身份是 runtimeId 的那份插件的包名(清单 id;没写合法 id 的回落目录名)。找不到 / 读不出 = null。 */
+/** 运行身份是 runtimeId 的那份插件的包名。不是商店装的:运行身份就是包名(effectivePluginId:清单 id,没写合法 id 的回落目录名),
+ *  不用扫目录;商店装的(market-<条目 id>):读它的清单 id,读不出 = null(调用方当不知道,不给)。 */
 export async function installedPackageOf(home: string, runtimeId: string): Promise<string | null> {
-  const plugins = join(home, 'plugins')
-  const pkgOf = (dir: string, m: Record<string, unknown>): string | null => (validBasePackage(m.id) ? m.id : validBasePackage(dir) ? dir : null)
-  if (MARKET_ITEM_ID.test(runtimeId)) {
-    const m = await manifestOf(join(plugins, runtimeId))
-    return m ? pkgOf(runtimeId, m) : null
-  }
-  for (const name of await readdir(plugins).catch(() => [] as string[])) {
-    if (name.startsWith('.') || MARKET_ITEM_ID.test(name)) continue
-    const m = await manifestOf(join(plugins, name))
-    if (m && effectivePluginId(name, m.id) === runtimeId) return pkgOf(name, m)
-  }
-  return null
+  if (!MARKET_ITEM_ID.test(runtimeId)) return validBasePackage(runtimeId) ? runtimeId : null
+  const m = await manifestOf(join(home, 'plugins', runtimeId))
+  return m && validBasePackage(m.id) ? m.id : null
 }
 
 export interface AddonReadGateInput {
@@ -125,6 +127,8 @@ export async function addonReadAllowed(o: AddonReadGateInput): Promise<AddonRead
   if (!validAddonId(o.addonId)) return { ok: false, reason: 'no-addon' }
   const addonId = o.addonId
   const basePkg = await installedPackageOf(o.home, o.baseRuntimeId)
+  // 商店装的原插件读不出包名 = 不知道它是不是封存的那几个:不给
+  if (!basePkg && MARKET_ITEM_ID.test(o.baseRuntimeId)) return { ok: false, reason: 'sealed' }
   if (SEALED_BASES.has(o.baseRuntimeId) || (basePkg && SEALED_BASES.has(basePkg))) return { ok: false, reason: 'sealed' }
   const samples = o.sandbox?.samples
   if (o.sandbox && samples) {

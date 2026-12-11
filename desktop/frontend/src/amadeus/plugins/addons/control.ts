@@ -1181,7 +1181,7 @@ function probeData(snap: ReturnType<AddonStoreHost['snapshot']>, settledBases: r
       if (!bridge) continue
       probedAt.set(pk, `${base.id}@${base.version}`)
       probing.add(pk)
-      void readLocalPluginData(base.id, () => bridge.call(amadeus, base.id))
+      void readLocalPluginData(base.id, () => bridge.call(amadeus, base.id, a.id)) // 代哪个拓展读:主进程的闸按它判(C3)
         .then((raw) => {
           const now = host?.snapshot().plugins.find((p) => p.id === base.id)
           if (raw == null || now?.version !== base.version) return // 没存过 = 不知道;读的当中又换了版:下一轮再比

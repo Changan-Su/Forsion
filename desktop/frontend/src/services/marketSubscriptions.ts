@@ -20,7 +20,7 @@
  */
 import { compareAppVersions, marketplaceCompatibility } from '../../../shared/marketplace'
 import { addonsEnabled } from '../amadeus/plugins/addons/flag'
-import { addonDataChoicesOf, setAddonDataChoices } from '../amadeus/plugins/addons/dataAccess'
+import { addonDataChoicesOf, loadAddonDataChoices, setAddonDataChoices } from '../amadeus/plugins/addons/dataAccess'
 import { SEALED_BASES } from '../../../shared/addonDataAccess'
 import { externalPluginsLoaded, usePluginStore } from '../amadeus/plugins/pluginStore'
 import type { AmadeusPlugin } from '../amadeus/plugins/types'
@@ -134,12 +134,22 @@ export function dataAccessForServer(addonId: string, parents: readonly Pick<Addo
   return Object.fromEntries(parents.filter((p) => typeof local[p.packageId] === 'boolean').map((p) => [p.id, local[p.packageId]]))
 }
 
-/** After a change here (Settings, "Install here"): send this device's choices for every parent to the account, only while the
- *  account still subscribes to it (never subscribe again through this). 'unknown' = this device's choices could not be read. */
-export async function pushDataAccess(itemId: string, addonId: string, parents: readonly Pick<AddonParentRef, 'id' | 'packageId'>[]): Promise<'pushed' | 'not-subscribed' | 'unknown'> {
-  const body = dataAccessForServer(addonId, parents)
-  if (!body) return 'unknown'
-  if ((await subscribedTo(itemId)) !== true) return 'not-subscribed'
+/** After a change here (Settings, "Install here"): send this device's choices to the account, only while the account still
+ *  subscribes to it (never subscribe again through this). The server replaces the whole cell, so a parent with no choice here
+ *  keeps the account's answer for it (read from "Subscribed add-ons"); an empty cell is never sent.
+ *  'unknown' = this device's choices could not be read (nothing sent). */
+export async function pushDataAccess(itemId: string, addonId: string, parents: readonly Pick<AddonParentRef, 'id' | 'packageId'>[]): Promise<'pushed' | 'not-subscribed' | 'unknown' | 'nothing'> {
+  const mine = dataAccessForServer(addonId, parents)
+  if (!mine) return 'unknown'
+  const sub = (await listSubscriptions()).items.find((x) => x.itemId === itemId)
+  if (!sub) return 'not-subscribed'
+  const theirs = sub.dataAccess ?? {}
+  const body: Record<string, boolean> = {}
+  for (const p of parents) {
+    if (typeof mine[p.id] === 'boolean') body[p.id] = mine[p.id]
+    else if (typeof theirs[p.id] === 'boolean') body[p.id] = theirs[p.id]
+  }
+  if (!Object.keys(body).length) return 'nothing'
   await subscribeAddon(itemId, body)
   return 'pushed'
 }
@@ -296,6 +306,8 @@ export interface RestoreEnv {
   install: (itemId: string) => Promise<{ type: string; id?: string }>
   /** Write this device's data-access choices for an add-on before it is installed (C3; absent = not written). */
   setDataAccess?: (addonId: string, patch: Record<string, boolean | null>) => Promise<void>
+  /** This device's choices for an add-on (null = could not be read). */
+  localDataAccess?: (addonId: string) => Promise<Record<string, boolean> | null>
   after: (res: { type: string; id?: string }) => Promise<void>
   say: (text: string, error?: boolean) => void
   /** Bumped when the account changes; a round stops as soon as it moves. */
@@ -333,8 +345,16 @@ export async function restoreSubscriptions(env: RestoreEnv): Promise<RestoreResu
     if (env.epoch() !== started || (await env.account()) !== account) break // the account moved while this was checked
     try {
       // the account's data-access choice first (C3): what it answered is used here, the rest is asked again (nothing reads it meanwhile).
-      // Not written (this device's choices unreadable) = nothing reads it either: the add-on still installs.
-      if (env.setDataAccess) await env.setDataAccess(s.install.installSlug, dataAccessFromServer(item.addon.parents, s.dataAccess ?? {})).catch(() => {})
+      // A "no" set on this device is never widened by the account's "yes". This device's choices unreadable = the write is
+      // refused and nothing reads it either: the add-on still installs. Any other failed write: not installed this round.
+      if (env.setDataAccess && /^market-/.test(s.install.installSlug)) {
+        const slug = s.install.installSlug
+        const patch = dataAccessFromServer(item.addon.parents, s.dataAccess ?? {})
+        const local = env.localDataAccess ? await env.localDataAccess(slug).catch(() => null) : null
+        for (const [base, v] of Object.entries(patch)) if (v === true && local?.[base] === false) delete patch[base]
+        const wrote = await env.setDataAccess(slug, patch).then(() => true, (e) => /could not be read/.test(ipcErrorText(e)))
+        if (!wrote) { skip('data-access'); continue }
+      }
       const res = await env.install(s.itemId)
       await env.after(res)
       markInstalledHere(account, s.itemId)
@@ -377,6 +397,7 @@ function liveEnv(): RestoreEnv {
     },
     install: (itemId) => installMarket(itemId),
     setDataAccess: (addonId, patch) => setAddonDataChoices(addonId, patch),
+    localDataAccess: async (addonId) => { await loadAddonDataChoices(); return addonDataChoicesOf(addonId) },
     after: async (res) => { await afterMarketInstall(res.type, res, false, () => {}) },
     say: sayAfterOnboarding,
     epoch: () => authEpoch,

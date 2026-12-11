@@ -103,7 +103,8 @@ export function addonBaseDataAllowed(self: Pick<AmadeusPlugin, 'id' | 'packageId
     return (self.extends?.length ?? 0) < 2 && sbx.samples.baseData === true
   }
   if (addonMadeHere(self, plugins)) return true
-  return !!self && !!basePackageId && grantOf(self.id, basePackageId) === true
+  // 用户的选择只管商店来的拓展(market-<条目 id>);手放进插件文件夹的照旧不给
+  return !!self && /^market-/.test(self.id) && !!basePackageId && grantOf(self.id, basePackageId) === true
 }
 
 /** 测试用的接缝(第 2 期第 6 步「换上前后读数据的判定一致」那条要喂三档:给 / 不给 / 没表态);产品里恒为 addonDataGrant。 */
@@ -123,8 +124,9 @@ export function addonDataGrant(addonId: string, basePackageId: string): boolean 
 function mainDenial(e: unknown, pkg: string): AddonDataError | null {
   const m = /addon-data-denied: ([a-z-]+)/.exec(e instanceof Error ? e.message : String(e))
   if (!m) return null
-  return m[1] === 'sealed' ? new AddonDataError('sealed', `"${pkg}" keeps credentials in its data; add-ons can't read it`)
-    : new AddonDataError('not-allowed', `This add-on is not allowed to read the saved data of "${pkg}" (Settings › Plugins › ${pkg} › Add-ons)`)
+  if (m[1] === 'sealed') return new AddonDataError('sealed', `"${pkg}" keeps credentials in its data (or can't be identified); add-ons can't read it`)
+  if (m[1] === 'not-allowed') return new AddonDataError('not-allowed', `This add-on is not allowed to read the saved data of "${pkg}" (Settings › Plugins › ${pkg} › Add-ons)`)
+  return new AddonDataError('not-allowed', `The host refused to read the saved data of "${pkg}" for this add-on (${m[1]})`)
 }
 
 /** 模块装载时就拿住(插件代码还没跑):沙箱里的插件改写 Object.prototype.hasOwnProperty 也换不掉这一份。 */

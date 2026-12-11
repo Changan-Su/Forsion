@@ -33,9 +33,10 @@ vi.mock('../../api', () => ({
     listFiles: async () => { env.calls.push('listFiles'); if (env.failList) throw env.failList; return env.files },
     readTextFile: async () => '', statPath: async () => null, writeTextFile: async () => { env.calls.push('writeTextFile') },
     readPluginData: async (id: string) => { env.calls.push(`readPluginData:${id}`); return env.data.get(id) ?? null },
-    peekPluginData: async (id: string) => { env.calls.push(`peekPluginData:${id}`); if (env.failRead) throw env.failRead; return env.data.get(id) ?? null },
+    peekPluginData: async (id: string, addonId?: string) => { if (!addonId) throw new Error('addon-data-denied: no-addon'); env.calls.push(`peekPluginData:${id}`); if (env.failRead) throw env.failRead; return env.data.get(id) ?? null },
     writePluginData: async (id: string) => { env.calls.push(`writePluginData:${id}`) },
-    pluginStorage: async (req: { id: string; op: string; path: string }) => {
+    pluginStorage: async (req: { id: string; op: string; path: string; addon?: string }) => {
+      if (!req.addon) throw new Error('addon-data-denied: no-addon') // 代拓展读要带上是谁(C3:主进程的闸按它判)
       env.calls.push(`storage:${req.op}:${req.id}:${req.path}`)
       if (req.op === 'readText') return env.storage.get(`${req.id}/${req.path}`) ?? null
       if (req.op === 'list') return [...env.storage.keys()].filter((k) => k.startsWith(`${req.id}/`)).map((k) => ({ name: k.split('/').pop(), path: k.slice(req.id.length + 1), kind: 'file', size: 1, mtime: 0 }))

@@ -75,9 +75,18 @@ describe('存取', () => {
     await s.update(ADDON, { 'server-admin': false })
     await expect(s.update(ADDON, { 'Bad Id': true })).rejects.toThrow(/bad choice/)
     await expect(s.update('../x', { flashcards: true })).rejects.toThrow(/bad add-on id/)
+    await expect(s.update('review-boost', { flashcards: true })).rejects.toThrow(/only Store add-ons/) // 手装的不收
     writeFileSync(join(h, ADDON_DATA_ACCESS_FILE), JSON.stringify({ v: 1, choices: { [ADDON]: { 'server-admin': true, flashcards: 'yes', ok: true } } }))
     expect(await s.read()).toEqual({ ok: true, choices: { [ADDON]: { 'server-admin': false, ok: true } } })
   })
+})
+
+it('写只动目标那一行:别的行、这一行里看不懂的键、这一版看不懂的顶层字段原样留着', async () => {
+  const h = home()
+  const other = { [ADAPTER]: { 'Future-Key': 'x', flashcards: true }, ['way-too-long-id-'.padEnd(140, 'x')]: { a: true } }
+  writeFileSync(join(h, ADDON_DATA_ACCESS_FILE), JSON.stringify({ v: 1, note: 'kept', choices: { ...other, [ADDON]: { tally: true, extra: 1 } } }))
+  await createAddonDataAccess({ home: () => h }).update(ADDON, { flashcards: false })
+  expect(JSON.parse(readFileSync(join(h, ADDON_DATA_ACCESS_FILE), 'utf8'))).toEqual({ v: 1, note: 'kept', choices: { ...other, [ADDON]: { tally: true, extra: 1, flashcards: false } } })
 })
 
 describe('主进程读闸', () => {
@@ -89,7 +98,17 @@ describe('主进程读闸', () => {
     const h = world()
     expect(await installedPackageOf(h, 'flashcards')).toBe('flashcards')
     expect(await installedPackageOf(h, BASE_STORE)).toBe('reading-log')
-    expect(await installedPackageOf(h, 'nope')).toBeNull()
+    expect(await installedPackageOf(h, 'nope')).toBe('nope') // 不是商店装的:运行身份就是包名(不扫目录)
+    expect(await installedPackageOf(h, 'market-00000000-0000-4000-8000-000000000000')).toBeNull() // 商店装的读不出清单
+  })
+  it('商店装的原插件读不出清单(认不出包名,可能就是封存的那几个)→ 不给;负对照:读得出就照常判', async () => {
+    const h = world()
+    const s = createAddonDataAccess({ home: () => h })
+    await s.update(ADAPTER, { 'reading-log': true })
+    expect(await gate(h, { addonId: ADAPTER, baseRuntimeId: BASE_STORE })).toEqual({ ok: true })
+    writeFileSync(join(h, 'plugins', BASE_STORE, 'manifest.json'), '{ broken')
+    expect(await gate(h, { addonId: ADAPTER, baseRuntimeId: BASE_STORE })).toEqual({ ok: false, reason: 'sealed' })
+    expect(await gate(h, { addonId: 'dev-addon', baseRuntimeId: BASE_STORE })).toEqual({ ok: false, reason: 'sealed' })
   })
   it('商店来的拓展三档:给 → 读得到;不给 / 没表态 / 读不出 → 不给(not-allowed)', async () => {
     const h = world()

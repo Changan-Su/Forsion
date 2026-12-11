@@ -38,14 +38,21 @@ function bridge(): NonNullable<NonNullable<typeof window.tangu>['addonDataAccess
   try { return (typeof window !== 'undefined' && window.tangu?.addonDataAccess) || null } catch { return null }
 }
 
-/** 读一次主进程那份并跟上它的广播(多次调用同一趟)。没有这座桥(网页 / 手机)= 不知道。 */
+/** 读一次主进程那份并跟上它的广播(同时来的等同一趟)。没有这座桥(网页 / 手机)= 不知道。
+ *  读不出 = 这一次不知道:下一次用到时再读一遍(别让启动那一下的失败管一整次运行)。 */
+let gen = 0
 export function loadAddonDataChoices(): Promise<void> {
   if (loading) return loading
   const b = bridge()
-  if (!b) { state = { status: 'unknown' }; emit(); return (loading = Promise.resolve()) }
-  unsubscribe ??= b.onChanged((r) => { state = choicesStateOf(r); emit() })
-  loading = b.get().then((r) => { if (state.status === 'loading') state = choicesStateOf(r) }, () => { if (state.status === 'loading') state = { status: 'unknown' } }).finally(emit)
-  return loading
+  if (!b) { state = { status: 'unknown' }; emit(); return Promise.resolve() }
+  unsubscribe ??= b.onChanged((r) => { gen++; state = choicesStateOf(r); emit() })
+  const g = gen
+  const p: Promise<void> = b.get().then((r) => { if (gen === g) state = choicesStateOf(r) }, () => { if (gen === g) state = { status: 'unknown' } }).finally(() => {
+    if (state.status === 'unknown' && loading === p) loading = null
+    emit()
+  })
+  loading = p
+  return p
 }
 
 /** 此刻缓存里「拓展 × 原插件包名」的选择:true / false / undefined(没表态,或还不知道)。 */

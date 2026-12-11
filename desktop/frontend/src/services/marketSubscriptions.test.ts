@@ -331,7 +331,7 @@ describe('C3 读取原插件数据的选择', () => {
     } }
     await subscribeAddon('a1', { 'p-cards': true, 'p-log': false })
     await subscribeAddon('a1')
-    expect(calls).toEqual([
+    expect(calls).toStrictEqual([
       { path: '/market/items/a1/subscription', method: 'PUT', body: { dataAccess: { 'p-cards': true, 'p-log': false } } },
       { path: '/market/items/a1/subscription', method: 'PUT' },
     ])
@@ -349,22 +349,43 @@ describe('C3 读取原插件数据的选择', () => {
     await loadAddonDataChoices()
     expect(dataAccessForServer(ADDON, ADAPTER_PARENTS)).toBeNull()
   })
-  it('设置里改了推给账号:只在还订阅着时推(不借此重新订阅);本机读不出就不推', async () => {
+  it('设置里改了推给账号:只在还订阅着时推(不借此重新订阅);本机没表态的那边带上账号那份(整格换掉时别抹掉);空格不发', async () => {
     const ADDON = 'market-a1'
     const puts: unknown[] = []
     let subscribed = false
+    let local: Record<string, boolean> = { flashcards: false }
     ;(window as any).tangu = {
-      addonDataAccess: { get: async () => ({ ok: true, choices: { [ADDON]: { flashcards: false } } }), set: vi.fn(), onChanged: () => () => {} },
+      addonDataAccess: { get: async () => ({ ok: true, choices: { [ADDON]: local } }), set: vi.fn(), onChanged: () => () => {} },
       cloudFetch: async (req: { path: string; method?: string; body?: unknown }) => {
         if (req.method === 'PUT') { puts.push(req.body); return { status: 200, json: {} } }
-        return { status: 200, json: { id: 'a1', subscribed } }
+        return { status: 200, json: { limit: 500, items: subscribed ? [{ itemId: 'a1', available: true, item: { id: 'a1' }, install: null, dataAccess: { 'p-cards': true, 'p-log': true } }] : [] } }
       },
     }
     await loadAddonDataChoices()
     expect(await pushDataAccess('a1', ADDON, ADAPTER_PARENTS)).toBe('not-subscribed')
     subscribed = true
     expect(await pushDataAccess('a1', ADDON, ADAPTER_PARENTS)).toBe('pushed')
-    expect(puts).toEqual([{ dataAccess: { 'p-cards': false } }])
+    expect(puts).toEqual([{ dataAccess: { 'p-cards': false, 'p-log': true } }]) // 本机只设了 cards:log 照账号那份
+    resetAddonDataChoicesForTest(); local = {}
+    ;(window as any).tangu.cloudFetch = async (req: { method?: string }) => (req.method === 'PUT' ? (puts.push('x'), { status: 200, json: {} }) : { status: 200, json: { limit: 500, items: [{ itemId: 'a1', available: true, item: { id: 'a1' }, install: null }] } })
+    await loadAddonDataChoices()
+    expect(await pushDataAccess('a1', ADDON, ADAPTER_PARENTS)).toBe('nothing')
+    expect(puts.length).toBe(1)
+  })
+  it('换设备装回不放宽本机设过的「不给」(账号说给也不改);本机读不出 → 照装(什么也读不到);别的写失败 → 这一轮不装', async () => {
+    const run = async (local: Record<string, boolean> | null, fail?: string) => {
+      localStorage.clear() // 这台设备的「装过」记录每次从头来
+      const sets: unknown[] = []
+      const e = env({ items: [sub('x1', { dataAccess: { 'p-tally': true } })] })
+      e.localDataAccess = async () => local
+      e.setDataAccess = vi.fn(async (_a: string, patch: Record<string, boolean | null>) => { if (fail) throw new Error(fail); sets.push(patch) })
+      await restoreSubscriptions(e)
+      return { sets, installs: e.installs }
+    }
+    expect(await run({ tally: false })).toEqual({ sets: [{}], installs: ['x1'] })
+    expect(await run({})).toEqual({ sets: [{ tally: true }], installs: ['x1'] })
+    expect(await run(null, 'addon data access: the saved choices could not be read; not overwriting them')).toEqual({ sets: [], installs: ['x1'] })
+    expect(await run({}, 'ENOSPC: no space left on device')).toEqual({ sets: [], installs: [] })
   })
   it('换设备装回:服务端有表态的照它写进本机,没表态的清掉(问之前不给读),在装之前写;封存的原插件不写 true', async () => {
     expect(dataAccessFromServer([...ADAPTER_PARENTS, { id: 'p-admin', name: 'A', packageId: 'server-admin', minVersion: null }], { 'p-cards': true, 'p-admin': true, 'p-old': true }))
