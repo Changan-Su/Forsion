@@ -14,6 +14,7 @@ const ps = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/po
 const root = path.resolve(__dirname, '..')
 const evidence = path.resolve(process.argv[2])
 const text = 'Forsion synthetic transcript'
+const nativeType = /Add-Type -TypeDefinition @"\r?\n([\s\S]+?)\r?\n"@/
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
 const json = (name, value) => fs.writeFile(path.join(evidence, name), JSON.stringify(value, null, 2))
 const quote = value => "'" + value.replaceAll("'", "''") + "'"
@@ -48,12 +49,14 @@ async function writer() {
   try {
     if (spec.requireLower && result.integrity >= spec.integrity) return
     const { createWinDriver, WIN_DRIVER_SCRIPT } = await import(pathToFileURL(spec.worker).href)
-    // CodeDOM compiles into the writer's temporary directory. Give each token
-    // a directory it creates itself, rather than using the elevated job's temp.
     const workerTemp = await fs.mkdtemp(path.join(evidence, 'worker-temp-'))
+    // A deliberately restricted CI token cannot start CodeDOM's compiler.
+    // Load the exact worker class compiled by the runner before lowering its
+    // token. The clipboard, HWND checks, UIA and key calls all run as the child.
+    const script = spec.requireLower ? WIN_DRIVER_SCRIPT.replace(nativeType, 'Add-Type -Path ' + quote(spec.assembly)) : WIN_DRIVER_SCRIPT
     client = createWinDriver(() => {
       const child = spawn(ps, ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass',
-        '-EncodedCommand', Buffer.from(WIN_DRIVER_SCRIPT, 'utf16le').toString('base64')],
+        '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
       { windowsHide: true, env: { ...process.env, TEMP: workerTemp, TMP: workerTemp } })
       child.stderr.setEncoding('utf8').on('data', chunk => { workerErrors = (workerErrors + chunk).slice(-3800) })
       return child
@@ -76,6 +79,13 @@ async function main() {
   const sourceFile = path.join(evidence, 'worker.mts')
   await fs.mkdir(evidence, { recursive: true })
   await fs.copyFile(source, sourceFile)
+  const { WIN_DRIVER_SCRIPT } = await import(pathToFileURL(sourceFile).href)
+  const nativeSource = nativeType.exec(WIN_DRIVER_SCRIPT)?.[1]
+  assert.ok(nativeSource)
+  const code = path.join(evidence, 'bridge.cs')
+  const assembly = path.join(evidence, 'bridge.dll')
+  await fs.writeFile(code, nativeSource)
+  psCall(`$ErrorActionPreference='Stop'; Add-Type -Path ${quote(code)} -OutputAssembly ${quote(assembly)}`)
   const parentIntegrity = integrity()
   const editor = spawn(ps, ['-NoProfile', '-NonInteractive', '-STA', '-File', path.join(__dirname, 'lib/dictation-test-editor.ps1'), evidence],
     { windowsHide: true, stdio: 'inherit' })
@@ -88,7 +98,7 @@ async function main() {
     assert.equal(before.error, undefined)
     assert.equal(before.foreground, true, JSON.stringify(before))
     assert.equal(before.focused, true)
-    await json('writer-spec.json', { target: before.target, worker: sourceFile, requireLower: lower, integrity: parentIntegrity })
+    await json('writer-spec.json', { target: before.target, worker: sourceFile, requireLower: lower, integrity: parentIntegrity, assembly })
     if (lower) {
       const launcher = path.join(__dirname, 'lib/dictation-limited-writer.ps1')
       limitedWriterPid = Number(psCall(`& ${quote(launcher)} -Node ${quote(process.execPath)} -Script ${quote(__filename)} -Evidence ${quote(evidence)}`).trim())

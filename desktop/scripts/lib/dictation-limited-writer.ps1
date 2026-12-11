@@ -42,35 +42,25 @@ public static class DictationLimitedWriter {
         if (!ok) throw new Win32Exception(Marshal.GetLastWin32Error(), api);
     }
 
-    private static IntPtr SidBuffer(string text, uint flags, out int size) {
-        var sid = new SecurityIdentifier(text);
-        var bytes = new byte[sid.BinaryLength];
-        sid.GetBinaryForm(bytes, 0);
-        var offset = Marshal.SizeOf(typeof(SidAndAttributes));
-        size = offset + bytes.Length;
-        var buffer = Marshal.AllocHGlobal(size);
-        var sidPointer = IntPtr.Add(buffer, offset);
-        Marshal.Copy(bytes, 0, sidPointer, bytes.Length);
-        Marshal.StructureToPtr(new SidAndAttributes { Sid = sidPointer, Attributes = flags }, buffer, false);
-        return buffer;
-    }
-
     public static uint Start(string node, string script, string evidence) {
         var token = IntPtr.Zero;
         var restricted = IntPtr.Zero;
         var label = IntPtr.Zero;
-        var adminGroup = IntPtr.Zero;
         using (var current = Process.GetCurrentProcess()) {
             try {
                 const uint tokenAccess = 0x008B; // ASSIGN_PRIMARY | DUPLICATE | QUERY | ADJUST_DEFAULT
                 Check(OpenProcessToken(current.Handle, tokenAccess, out token), "OpenProcessToken");
-                int unusedSize;
-                adminGroup = SidBuffer("S-1-5-32-544", 0, out unusedSize);
-                Check(CreateRestrictedToken(token, 0, 1, adminGroup, 0, IntPtr.Zero, 0, IntPtr.Zero,
-                    out restricted), "CreateRestrictedToken(deny-only Administrators)");
-                int labelSize;
-                label = SidBuffer("S-1-16-8192", 0x20, out labelSize);
-                Check(SetTokenInformation(restricted, 25, label, labelSize), "SetTokenInformation(TokenIntegrityLevel)");
+                Check(CreateRestrictedToken(token, 1, 0, IntPtr.Zero, 0, IntPtr.Zero, 0, IntPtr.Zero,
+                    out restricted), "CreateRestrictedToken(DISABLE_MAX_PRIVILEGE)");
+                var sid = new SecurityIdentifier("S-1-16-8192");
+                var bytes = new byte[sid.BinaryLength];
+                sid.GetBinaryForm(bytes, 0);
+                var offset = Marshal.SizeOf(typeof(SidAndAttributes));
+                label = Marshal.AllocHGlobal(offset + bytes.Length);
+                var sidPointer = IntPtr.Add(label, offset);
+                Marshal.Copy(bytes, 0, sidPointer, bytes.Length);
+                Marshal.StructureToPtr(new SidAndAttributes { Sid = sidPointer, Attributes = 0x20 }, label, false);
+                Check(SetTokenInformation(restricted, 25, label, offset + bytes.Length), "SetTokenInformation(TokenIntegrityLevel)");
                 var startup = new StartupInfo { cb = (uint)Marshal.SizeOf(typeof(StartupInfo)), desktop = "winsta0\\default" };
                 var command = new StringBuilder("\"" + node + "\" --experimental-strip-types \"" + script + "\" \"" + evidence + "\" writer");
                 ProcessInfo child;
@@ -80,7 +70,6 @@ public static class DictationLimitedWriter {
                 CloseHandle(child.thread);
                 return child.processId;
             } finally {
-                if (adminGroup != IntPtr.Zero) Marshal.FreeHGlobal(adminGroup);
                 if (label != IntPtr.Zero) Marshal.FreeHGlobal(label);
                 if (restricted != IntPtr.Zero) CloseHandle(restricted);
                 if (token != IntPtr.Zero) CloseHandle(token);
