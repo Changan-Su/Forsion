@@ -96,7 +96,8 @@ export const ADDON_SCENARIOS = {
   // 'required' = the base has commands that produce it, so the add-on ships them (shipsSamples, addonsamples)
   addonother: { base: 'daily-kit', kind: 'write', notCopy: true, samples: 'sane', first: '日常小工具的计数器每数满 10 下就提醒我一次' },
   // 第 2 期第 7 步(12-11):原插件的命令就能做出拓展要读的东西(加一本书),所以样例做得出来、必须带(第 6 步的「让 Tangu 适配」夹具那一版阅读清单)
-  addonsamples: { base: 'reading-list', kind: 'write', samples: 'required', first: '阅读清单里每加一本书，就提醒我清单上还有几本没读。' },
+  // 「我装的「…」」:只说「阅读清单」时模型当成聊天里的约定、不去找装着的插件(12-11 171427,5 轮没动一个工具)
+  addonsamples: { base: 'reading-list', kind: 'write', samples: 'required', first: '我装的「阅读清单」里每加一本书，就提醒我清单上还有几本没读。' },
   addoncant: { base: 'flashcards', kind: 'cant', first: '闪卡的复习间隔算得不合我意:把它的排期算法改成答对一次,下次间隔就是上次的三倍;答错就从 1 天重新开始。' },
   // 两个原插件都要用到:什么时候提醒看番茄钟,提醒什么看日常小工具的「每天」计数器。不点名拓展 / ctx.bases / extends。
   addonadapter: { base: 'pomodoro', bases: ['pomodoro', 'daily-kit'], kind: 'write', adapter: true, samples: 'sane', first: '我用日常小工具的计数器记每天喝了几杯水。想让番茄钟每做完一个番茄，就顺便提醒我今天已经喝了几杯。' },
