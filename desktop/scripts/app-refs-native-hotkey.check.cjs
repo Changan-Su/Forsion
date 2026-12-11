@@ -13,6 +13,7 @@ assert.equal(process.env.GITHUB_ACTIONS, 'true')
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
 assert.equal(process.env.GITHUB_WORKFLOW, 'probe-app-refs-windows')
 assert.equal(process.env.GITHUB_JOB, 'native-appref')
+process.env.TANGU_HARNESS_QUIET = '0'
 
 const helperPackage = path.resolve(__dirname, '../node_modules/@forsion/tangu-computer-use')
 const helper = path.join(helperPackage, 'prebuilt/windows/windows-bridge.exe')
@@ -134,11 +135,12 @@ async function main() {
       return { pid: process.pid, hwnd: Number(matches[0].getNativeWindowHandle().readBigUInt64LE()) }
     }, win.url())
     await win.evaluate(() => {
-      window.__qa25 = { events: [], global: [], keys: [] }
+      window.__qa25 = { events: [], global: [], keys: [], trace: [] }
       const observeKey = (event) => {
         if (event.key !== 'Control') return
         const data = { type: event.type, code: event.code, location: event.location, trusted: event.isTrusted,
-          ctrl: event.ctrlKey, focused: document.hasFocus(), consumed: false }
+          ctrl: event.ctrlKey, alt: event.altKey, shift: event.shiftKey, meta: event.metaKey, repeat: event.repeat,
+          focused: document.hasFocus(), consumed: false }
         window.__qa25.keys.push(data)
         setTimeout(() => { data.consumed = event.defaultPrevented }, 0)
       }
@@ -159,7 +161,7 @@ async function main() {
     const chip = win.locator('.t2c-card .attach-chip[data-ref-kind="window"]').first()
     const failures = []
     const scenario = async (name, runScenario) => {
-      await win.evaluate(() => { window.__qa25 = { events: [], global: [], keys: [] } })
+      await win.evaluate(() => { window.__qa25 = { events: [], global: [], keys: [], trace: [] } })
       try {
         console.log(JSON.stringify({ scenario: name, ...await runScenario() }))
       } catch (error) {

@@ -88,6 +88,13 @@ export function hotkeyMatches(hotkey: string, e: KeyboardEvent): boolean {
  */
 export function installHotkeys(): () => void {
   const onKey = (e: KeyboardEvent): void => {
+    if (e.key === 'Control') {
+      const ref = useCommandStore.getState().commands.find((command) => command.id === 'chat.reference-front-window')
+      ;(window as Window & { __qa25?: { trace?: unknown[] } }).__qa25?.trace?.push({
+        step: 'command-bubble', code: e.code, prevented: e.defaultPrevented, recording: useShortcuts.getState().recording,
+        appRefHotkey: ref ? effectiveHotkey(ref) : null,
+      })
+    }
     if (useShortcuts.getState().recording) return // 录制快捷键时暂停分发,避免误触发
     // 已被下游处理掉的键不再分发。这是**冒泡**监听:内层组件(CodeMirror 的 searchKeymap、
     // xterm、各种输入框)只 preventDefault 不 stopPropagation,少这一行就会「内层处理完,

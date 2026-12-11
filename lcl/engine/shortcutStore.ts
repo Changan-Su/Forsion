@@ -111,7 +111,13 @@ export function trackPair(down: Set<string>, e: Pick<KeyboardEvent, 'type' | 'co
 function installModPair(): void {
   if (pairInstalled || typeof window === 'undefined') return
   pairInstalled = true
-  const feed = (e: KeyboardEvent): void => { const pair = trackPair(pairDown, e, isMacPlatform()); if (pair) pairEvents.set(e, pair) }
+  const feed = (e: KeyboardEvent): void => {
+    const pair = trackPair(pairDown, e, isMacPlatform())
+    if (pair) pairEvents.set(e, pair)
+    if (e.key === 'Control') (window as Window & { __qa25?: { trace?: unknown[] } }).__qa25?.trace?.push({
+      step: 'modifier-capture', code: e.code, type: e.type, pair, down: [...pairDown], mac: isMacPlatform(),
+    })
+  }
   window.addEventListener('keydown', feed, true)
   window.addEventListener('keyup', feed, true)
   window.addEventListener('blur', () => pairDown.clear())
