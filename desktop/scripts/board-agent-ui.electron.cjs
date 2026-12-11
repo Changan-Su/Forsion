@@ -212,7 +212,7 @@ async function main() {
     await card.getByText(/已撤销|Undone/).first().waitFor()
     await delay(2500) // past the thumbnail's 1.2 s redraw throttle
     const thU = await thumbOf(card)
-    check('after the undo the card still shows that turn\'s drawing', thU.state === 'turn' && !thU.now && thU.nw === th1.nw && thU.nh === th1.nh, thU)
+    check('after the undo the card still shows that turn\'s drawing', thU.state === 'turn' && !thU.now && thU.nw === th1.nw && thU.nh === th1.nh && thU.len === th1.len, thU)
     await shot('card-undone', card)
 
     // redraw for C and b
@@ -222,7 +222,7 @@ async function main() {
     check('redraw: drawing back', s3.live >= 6, { live: s3.live })
     await delay(2500)
     const th3 = await thumbOf(card)
-    check('a later turn does not change the first card\'s thumbnail', th3.state === 'turn' && th3.nw === th1.nw && th3.nh === th1.nh, th3)
+    check('a later turn does not change the first card\'s thumbnail', th3.state === 'turn' && th3.nw === th1.nw && th3.nh === th1.nh && th3.len === th1.len, th3)
 
     // Bring a node to a known spot: a plain wheel pans the content by -delta screen px at any zoom.
     const box = await canvas.boundingBox()

@@ -151,18 +151,19 @@ function useThumbMaxSize(ref: RefObject<HTMLDivElement | null>, visible: boolean
 function useBoardThumb(path: string, revision: string | undefined, visible: boolean, maxSize: number): { thumb: BoardThumb | null; state: CardSceneState; gone: boolean } {
   const { scene, state, gone } = useCardScene(path, revision, visible)
   const theme = useBoardTheme()
-  const [thumb, setThumb] = useState<BoardThumb | null>(null)
+  // The picture and the state it was drawn for travel together: the "As it is now" badge never sits on an older picture.
+  const [thumb, setThumb] = useState<(BoardThumb & { state: CardSceneState }) | null>(null)
   const drawn = useRef(false)
   useEffect(() => {
     if (!visible || !scene || !maxSize) return
     let live = true
     // The board may be open and being drawn on: redraw at most every ~1.2 s.
     const timer = setTimeout(() => {
-      void renderBoardThumb(scene, theme, maxSize).then((u) => { if (live) { drawn.current = true; setThumb(u) } }, () => {})
+      void renderBoardThumb(scene, theme, maxSize).then((u) => { if (live) { drawn.current = true; setThumb(u && { ...u, state }) } }, () => {})
     }, drawn.current ? 1200 : 0)
     return () => { live = false; clearTimeout(timer) }
-  }, [visible, scene, theme, maxSize])
-  return { thumb, state, gone }
+  }, [visible, scene, state, theme, maxSize])
+  return { thumb, state: thumb?.state ?? state, gone }
 }
 
 export function BoardCard({ spec }: { spec: BoardCardSpec }) {
