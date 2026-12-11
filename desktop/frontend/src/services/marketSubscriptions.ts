@@ -189,17 +189,32 @@ export async function subscribedTo(itemId: string): Promise<boolean | null> {
   } catch { return null }
 }
 
-let mine: { account: string; ids: Promise<Set<string> | null> } | null = null
-/** Store items this account submitted, or null when that could not be read (not known ≠ none). Read once per account. */
-export function myItemIdsKnown(account: string): Promise<Set<string> | null> {
-  if (mine?.account === account) return mine.ids
-  const ids = call<{ items?: Array<{ id?: unknown }> }>('/market/mine')
-    .then((j) => new Set((Array.isArray(j?.items) ? j.items : []).map((x) => str(x?.id)).filter(Boolean)))
-  const entry = { account, ids: ids.catch(() => null) }
+/** What GET /market/mine says besides the items: `collectionSubscriptions` (S9) = the one click takes a skip list and the
+ *  account's subscribed collections are listed by the server. Only `true` counts; absent = an older server (or its
+ *  switch is off). */
+interface MineAnswer { ids: Set<string>; collectionSubscriptions: boolean }
+const mineAnswerOf = (j: { items?: Array<{ id?: unknown }>; collectionSubscriptions?: unknown } | null): MineAnswer => ({
+  ids: new Set((Array.isArray(j?.items) ? j.items : []).map((x) => str(x?.id)).filter(Boolean)),
+  collectionSubscriptions: j?.collectionSubscriptions === true,
+})
+const readMine = () => call<{ items?: Array<{ id?: unknown }>; collectionSubscriptions?: unknown } | null>('/market/mine').then(mineAnswerOf)
+let mine: { account: string; answer: Promise<MineAnswer | null> } | null = null
+function mineKnown(account: string): Promise<MineAnswer | null> {
+  if (mine?.account === account) return mine.answer
+  const answer = readMine()
+  const entry = { account, answer: answer.catch(() => null) }
   mine = entry
-  ids.catch(() => { if (mine === entry) mine = null })
-  return entry.ids
+  answer.catch(() => { if (mine === entry) mine = null })
+  return entry.answer
 }
+/** Store items this account submitted, or null when that could not be read (not known ≠ none). Read once per account. */
+export const myItemIdsKnown = async (account: string): Promise<Set<string> | null> => (await mineKnown(account))?.ids ?? null
+/** Does this server list subscribed collections and take a skip list (S9)? From the same read as `myItemIdsKnown`;
+ *  null = could not be read (the caller keeps to the old way). */
+export const collectionSubsKnown = async (account: string): Promise<boolean | null> => { const a = await mineKnown(account); return a ? a.collectionSubscriptions : null }
+/** The same, read again now (not the remembered answer): right before the one click, so a skip list never goes to a
+ *  server that stopped saying it takes one. A failed read = no (the old way: subscribe, then take the skipped ones off). */
+export const collectionSubsNow = (): Promise<boolean> => readMine().then((a) => a.collectionSubscriptions, () => false)
 /** Store items this account submitted (its own add-ons need no subscription); empty on failure. */
 export const myItemIds = async (account: string): Promise<Set<string>> => (await myItemIdsKnown(account)) ?? new Set<string>()
 export function forgetMyItemIds(): void { mine = null }
