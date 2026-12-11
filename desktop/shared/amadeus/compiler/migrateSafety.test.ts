@@ -359,4 +359,15 @@ describe('Codex 复评返修', () => {
     const page = await loadPage(fs.io, 'note.md', NOW)
     expect(page.manifest.root.children[0].columns).toHaveLength(2)
   })
+
+  it('v2 块 id 带 `../` → 按坏清单处理,不写不删(清理不会删到目录外)', async () => {
+    const fs = memFs({
+      'note.md': foreignNote,
+      'note.amadeus/index.json': JSON.stringify({ blocks: { '../x': {} } }),
+      'x.block.md': '目录外的文件',
+    })
+    await loadPage(fs.io, 'note.md', NOW)
+    expect(fs.writes).toEqual([])
+    expect(fs.deletes).toEqual([])
+  })
 })

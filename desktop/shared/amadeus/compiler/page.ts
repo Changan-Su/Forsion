@@ -404,7 +404,8 @@ async function readJson<T>(io: CompilerIO, relPath: string): Promise<{ ok: true;
     if (!isPlainObject(value)) throw new Error(`amadeus: legacy manifest is not an object: ${relPath}`)
     // 清单里每个块条目都得是对象:`"b_aa": null` 之类说明清单坏了,按读不了处理(旧代码在这里也会抛)。
     const blocks = value.blocks
-    if (blocks !== undefined && (!isPlainObject(blocks) || !Object.values(blocks).every(isPlainObject))) {
+    // 块 id 会拼进文件路径(v2 的 `<folder>/<id>.block.md` 还会被清理删掉):带路径分隔或 `..` 的按坏清单处理。
+    if (blocks !== undefined && (!isPlainObject(blocks) || !Object.values(blocks).every(isPlainObject) || Object.keys(blocks).some((k) => /[\\/]|\.\./.test(k)))) {
       throw new Error(`amadeus: legacy manifest has malformed block entries: ${relPath}`)
     }
     return { ok: true, value: value as T }

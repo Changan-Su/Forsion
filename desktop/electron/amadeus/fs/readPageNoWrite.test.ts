@@ -112,6 +112,19 @@ describe('IPC.loadPage:旧块缺失不覆盖正文', () => {
     expect(after['note.md']).toContain('侧车里的正文')
   })
 
+  it('v2 读全了:真盘上迁移落盘、整个旧目录清掉', async () => {
+    const t = await setup({
+      'note.md': '![[note.amadeus/b_aa.block.md]]\n',
+      'note.amadeus/index.json': JSON.stringify({ ownerId: 'pg_2', blocks: { b_aa: {} } }),
+      'note.amadeus/b_aa.block.md': '目录里的正文',
+    })
+    await t.call(IPC.loadPage, 'note.md')
+    const after = await t.snapshot()
+    expect(Object.keys(after)).toEqual(['note.md'])
+    expect(after['note.md']).toContain('目录里的正文')
+    await expect(fs.stat(path.join(t.root, 'note.amadeus'))).rejects.toThrow()
+  })
+
   it('等同篇锁期间切了库 → 这次打开只碰发起时的库,不迁移新库里的同名笔记(Codex 评审 P1)', async () => {
     const t = await setup(v1)
     const otherRoot = await makeVault({ ...v1, '.note.b_aa.md': '另一个库的正文' })
