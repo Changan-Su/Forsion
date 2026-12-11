@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { describe, it, expect } from 'vitest'
 import { parseUIDraft, validateUIDocument } from '../../../../tangu-agent/src/contracts/intelligentUi'
 import { streamingArgString } from '../views/streamingWrite'
-import { emptyUIState, noteUITouches, noTouches, overlayUIState, touchedAny, type UIUserState } from './intelligentUiState'
+import { emptyUIState, handOffUIState, noteUITouches, noTouches, overlayUIState, readUIState, touchedAny, writeUIState, type UIUserState } from './intelligentUiState'
 
 // #1090 07a: whatever chunk boundary the stream stops at, the card shows a growing prefix of the final blocks.
 const fixtures = JSON.parse(readFileSync(new URL('../../../scripts/fixtures/intelligent-ui.json', import.meta.url), 'utf8'))
@@ -63,5 +63,26 @@ describe('a card moving to another storage key carries only what the user change
     })
     // Nothing touched: the stored state as it is.
     expect(overlayUIState(stored, local, noTouches())).toEqual(stored)
+  })
+})
+
+describe('hand-off between storage keys', () => {
+  const memory = (): Storage => { const m = new Map<string, string>(); return { getItem: k => m.get(k) ?? null, setItem: (k, v) => { m.set(k, v) }, removeItem: k => { m.delete(k) }, clear: () => m.clear(), key: i => [...m.keys()][i] ?? null, get length() { return m.size } } }
+  it('a card that was not on screen when it got saved still carries what was changed while it streamed, once', () => {
+    const storage = memory()
+    writeUIState('chat', { ...emptyUIState(), values: { people: 6 } }, storage)
+    writeUIState('widget', { ...emptyUIState(), values: { people: 2, main: 'tofu' } }, storage)
+    expect(handOffUIState('chat', 'widget', undefined, storage).values).toEqual({ people: 6, main: 'tofu' })
+    expect(readUIState('widget', storage).values).toEqual({ people: 6, main: 'tofu' })
+    // The chat entry is gone: a later change on the widget is not overridden on the next mount.
+    writeUIState('widget', { ...emptyUIState(), values: { people: 3, main: 'tofu' } }, storage)
+    expect(handOffUIState('chat', 'widget', undefined, storage).values).toEqual({ people: 3, main: 'tofu' })
+  })
+  it('the view doing the move hands over its touches, cleared entries included', () => {
+    const storage = memory(), touched = noTouches()
+    writeUIState('widget', { ...emptyUIState(), purchased: { x: true }, values: { main: 'beef' } }, storage)
+    const before = { ...emptyUIState(), purchased: { x: true } }, after = { ...emptyUIState(), values: { people: 5 } }
+    noteUITouches(touched, before, after)
+    expect(handOffUIState('chat', 'widget', { state: after, touched }, storage)).toEqual({ ...emptyUIState(), values: { main: 'beef', people: 5 } })
   })
 })

@@ -180,10 +180,9 @@ export function ChatView({ leaf, params }: ViewProps) {
   const stickToBottom = useRef(true)
   // Following pauses while the user presses anything in the transcript or works inside a card that opts in
   // ([data-follow-hold], e.g. Intelligent UI): what they are operating must not slide away under them (#1090 07a).
-  // A pause never turns following off; only an upward gesture does. It ends on release, when focus leaves the card,
-  // or when the user sends, and then catches up.
+  // A pause never turns following off; only an upward gesture does. It ends on release, when focus leaves the card
+  // (a card's own follow-up button lets go of it), or when the window loses focus, and then catches up.
   const followHold = useRef({ pointer: false, focus: false })
-  const sentCount = useRef(-1)
   const readingPosition = useRef<ChatReadingController | null>(null)
   const ownerSpace = useRef(useSpaceStore.getState().activeSpaceId).current
   const isActiveSpace = useSpaceStore(state => state.activeSpaceId === ownerSpace)
@@ -643,6 +642,8 @@ export function ChatView({ leaf, params }: ViewProps) {
     }
     const down = (e: PointerEvent): void => { pointerDown = e.pointerType !== 'touch'; previousTop = el.scrollTop; hold.pointer = true }
     const up = (): void => { pointerDown = false; if (hold.pointer) { hold.pointer = false; follow() } }
+    // A release in another app never reaches this window.
+    const away = (): void => { up() }
     const inCard = (n: EventTarget | null): boolean => n instanceof Element && el.contains(n) && !!n.closest('[data-follow-hold]')
     const focusIn = (e: FocusEvent): void => { hold.focus = inCard(e.target) }
     const focusOut = (e: FocusEvent): void => { if (hold.focus && !inCard(e.relatedTarget)) { hold.focus = false; follow() } }
@@ -676,6 +677,7 @@ export function ChatView({ leaf, params }: ViewProps) {
     el.addEventListener(SCROLL_TO_ELEMENT_EVENT, release)
     window.addEventListener('pointerup', up)
     window.addEventListener('pointercancel', up)
+    window.addEventListener('blur', away)
     return () => {
       ro.disconnect()
       el.removeEventListener('scroll', update); el.removeEventListener('wheel', onWheel)
@@ -686,15 +688,12 @@ export function ChatView({ leaf, params }: ViewProps) {
       el.removeEventListener(SCROLL_TO_ELEMENT_EVENT, release)
       window.removeEventListener('pointerup', up)
       window.removeEventListener('pointercancel', up)
+      window.removeEventListener('blur', away)
     }
   }, [activeId])
 
   const compactingOn = s.compacting !== undefined
   useLayoutEffect(() => {
-    // A message the user sent ends any pause (a card's follow-up button keeps focus inside the card).
-    const sent = activeMessages.reduce((n, m) => n + (m.role === 'user' ? 1 : 0), 0)
-    if (sent > sentCount.current) followHold.current.pointer = followHold.current.focus = false
-    sentCount.current = sent
     const held = followHold.current.pointer || followHold.current.focus
     if (!waitingForTail && stickToBottom.current && !s.jumpTarget && !readingPosition.current?.restoring && !held) scrollToBottom()
   }, [activeMessages, historyLoading, waitingForTail, scrollToBottom, compactingOn])
@@ -706,7 +705,7 @@ export function ChatView({ leaf, params }: ViewProps) {
     for (const m of activeMessages) {
       pending += m.planProposal ? m.inquiries?.filter((q) => q.status === 'pending' && q.kind === 'plan').length || 0 : 0
     }
-    if (pending > pendingCountRef.current && stickToBottom.current) scrollToBottom(true)
+    if (pending > pendingCountRef.current && stickToBottom.current && !followHold.current.pointer && !followHold.current.focus) scrollToBottom(true)
     pendingCountRef.current = pending
   }, [activeMessages, scrollToBottom])
 

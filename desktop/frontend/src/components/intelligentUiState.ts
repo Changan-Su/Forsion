@@ -118,3 +118,23 @@ export function overlayUIState(stored: UIUserState, local: UIUserState, touched:
   }
   return out
 }
+/** A card moves from one storage key to another (a chat card saved as a widget): the entries changed under the old key
+ *  go over the new key's stored state, once; the old entry is then dropped so it cannot override later changes.
+ *  `local` = the state and touches of the view doing the move (covers cleared entries too); without it, what the old
+ *  key stored (the card was not on screen when it moved). */
+export function handOffUIState(from: string, to: string, local?: { state: UIUserState; touched: UITouched }, storage?: Storage): UIUserState {
+  const target = storage ?? localStorage
+  const stored = readUIState(to, target)
+  let had = false
+  try { had = entries(target).some(e => e.key === from) } catch { /* storage denied */ }
+  let next = stored
+  if (local && touchedAny(local.touched)) next = overlayUIState(stored, local.state, local.touched)
+  else if (had) {
+    const old = readUIState(from, target), touched = noTouches()
+    for (const f of FIELDS) for (const k of Object.keys(old[f])) touched[f].add(k)
+    next = overlayUIState(stored, old, touched)
+  }
+  if (next !== stored) writeUIState(to, next, target)
+  if (had) try { target.setItem(STORAGE, JSON.stringify(entries(target).filter(e => e.key !== from))) } catch { /* storage denied */ }
+  return next
+}
