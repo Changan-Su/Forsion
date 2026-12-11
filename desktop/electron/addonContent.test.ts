@@ -133,6 +133,8 @@ describe('readContentPackage: the whole-package check, done again here', () => {
     // 只小写认不出的大小写对(ς / σ):折叠大小写的文件系统上是同一个文件夹
     const sigma = await verdictOf(await contentZip({ 'content/\u03c3/a.md': 'a', 'content/\u03c2/b.md': 'b' }))
     expect(Array.isArray(sigma) && sigma.length > 0 && sigma.every((x) => x.endsWith(':duplicate'))).toBe(true)
+    const sharpS = await verdictOf(await contentZip({ 'content/\u1e9e/a.md': 'a', 'content/\u00df/b.md': 'b' })) // ẞ / ß
+    expect(Array.isArray(sharpS) && sharpS.length > 0 && sharpS.every((x) => x.endsWith(':duplicate'))).toBe(true)
     // 显式的目录条目也进撞名表:`a.md` 文件和 `a.md/` 目录同时在;目录条目和文件的目录写法不同
     const z = new JSZip()
     z.file('manifest.json', JSON.stringify(MANIFEST)); z.file('content/ok.md', 'ok'); z.file('content/a.md', 'x'); z.folder('content/a.md')

@@ -14,7 +14,7 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { createHash, randomInt } from 'node:crypto'
-import { targetProblems, type ContentFile, type ContentProblem } from './addonContent'
+import { foldCase, targetProblems, type ContentFile, type ContentProblem } from './addonContent'
 import { renameAtomic } from './amadeus/fs/renameAtomic'
 import { createSerialQueue, writePrivateJson } from './configWrite'
 
@@ -69,9 +69,11 @@ export function voidUnder(records: readonly unknown[], vault: string, target: st
   for (const x of records) {
     const r = x as ContentRecord
     if (!isRecord(x) || r.vault !== vault) { out.push(x); continue }
-    if (folderWithin(r.folder, target)) continue
-    if (!folderWithin(target, r.folder)) { out.push(x); continue }
-    const files = r.files.filter((f) => !folderWithin(`${r.folder}/${f.path}`, target))
+    // 按折叠大小写比:只差大小写的两种写法在多数系统上是同一个文件夹(多作废只会少删)
+    const t = foldCase(target), folder = foldCase(r.folder)
+    if (folderWithin(folder, t)) continue
+    if (!folderWithin(t, folder)) { out.push(x); continue }
+    const files = r.files.filter((f) => !folderWithin(foldCase(`${r.folder}/${f.path}`), t))
     if (files.length) out.push({ ...r, files })
   }
   return out

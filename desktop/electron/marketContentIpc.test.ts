@@ -168,6 +168,16 @@ describe('install', () => {
     expect(readFileSync(join(root, 'Plugins/A/N3/b.deck.md'), 'utf8')).toBe('deck b')
   })
 
+  it('the same, with the new folder spelled in another case: the older record still forgets those files', async () => {
+    await install({ folder: 'Plugins/A' })
+    rmSync(join(root, 'Plugins/A/N3'), { recursive: true })
+    const OTHER = '9a8b7c6d-1111-4222-8333-444455556666'
+    deps.download = vi.fn(async () => ({ info: { type: 'amadeus-plugin' }, buf: await zip({ 'manifest.json': JSON.stringify(MANIFEST), 'content/b.deck.md': 'deck b' }) }))
+    expect(await install({ folder: 'Plugins/A/n3' }, OTHER)).toMatchObject({ ok: true })
+    const recs = JSON.parse(readFileSync(deps.ledgerFile, 'utf8')).records as Array<{ itemId: string; files: Array<{ path: string }> }>
+    expect(recs.find((r) => r.itemId === ITEM)!.files.map((f) => f.path)).toEqual(['a.deck.md'])
+  })
+
   it('a record written ahead but never confirmed (stopped before the rename) claims nothing', async () => {
     const ledger = deps.ledgerFile
     mkdirSync(join(tmp, 'home', '.market-content'), { recursive: true })

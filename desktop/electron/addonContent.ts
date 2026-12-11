@@ -118,6 +118,11 @@ export interface CheckedEntries<T> {
 }
 
 /**
+ * 折叠大小写:NFC,小写、大写、再小写 —— ς / σ、ß / ẞ / ss 这类只小写或只大写认不出的也并到一起(只会多拒,不会多收)。
+ */
+export const foldCase = (raw: string): string => raw.normalize('NFC').toLowerCase().toUpperCase().toLowerCase().normalize('NFC')
+
+/**
  * 整包的名字 / 类型 / 路径 / 链接 / 个数检查(不解压),同服务端 checkEntries,另加(本机从严):
  *  - 同一层目录的两种写法(只差大小写,或只差 Unicode 的组合方式)= 重名:拷出来是一个文件夹还是两个,看落到哪个文件系统;
  *  - 显式的目录条目(`dirNames`,zip 里以 `/` 结尾的那些)也过路径检查,也进撞名表:`a.md` 和 `a.md/` 同时在 = 重名。
@@ -129,8 +134,7 @@ export function checkEntries<T>(entries: ReadonlyArray<ContentEntry<T>>, root: s
   const seen = new Set<string>()
   const folded = new Set<string>() // 收下的文件,折叠大小写后的全路径
   const dirs = new Map<string, string>() // 每一层目录:折叠大小写后 → 第一次见到的原样(不 NFC)
-  // 折叠大小写:NFC,先大写再小写(ς / σ、ß / ss 这类只小写认不出的也并到一起;只会多拒)
-  const dirKey = (raw: string): string => raw.normalize('NFC').toUpperCase().toLowerCase().normalize('NFC')
+  const dirKey = foldCase
   const dirFits = (raw: string): boolean => { const had = dirs.get(dirKey(raw)); return had === undefined || had === raw }
   const prefixesOf = (segs: readonly string[]): string[] => segs.map((_, i) => segs.slice(0, i + 1).join('/'))
   for (const d of dirNames) {
