@@ -121,12 +121,12 @@ export async function refreshMuseCache(cfg: MuseConfig, scope: string, poll: () 
           apiKey, baseUrl, payload, provider: model.provider, signal, maskScope: sessionId,
           onToken: limit, onReasoning: limit, onToolCallDelta: () => c.request?.abort(),
         });
-        if (res.usage?.prompt_tokens) await publishBackgroundUsage('muse-keepalive', modelId, res.usage, { runId, model });
-        else if (cycle === c) clearMuseCache(); // 没拿到用量时本轮不再续，避免重复产生不可核算的开销
+        if (res.usage?.prompt_tokens || res.usage?.completion_tokens) await publishBackgroundUsage('muse-keepalive', modelId, res.usage, { runId, model });
+        if (!res.usage?.prompt_tokens && cycle === c) clearMuseCache(); // 没拿到输入用量时本轮不再续，避免重复产生不可核算的开销
       } catch (e) {
         const partial = (e as LlmError)?.partialUsage;
-        if (partial?.prompt_tokens) await publishBackgroundUsage('muse-keepalive', modelId, partial, { runId, model });
-        else if (cycle === c) clearMuseCache();
+        if (partial?.prompt_tokens || partial?.completion_tokens) await publishBackgroundUsage('muse-keepalive', modelId, partial, { runId, model });
+        if (!partial?.prompt_tokens && cycle === c) clearMuseCache();
         throw e;
       } finally {
         // 终态 run 的事件总线已在 30 秒后释放；追加 usage 会重新打开它。

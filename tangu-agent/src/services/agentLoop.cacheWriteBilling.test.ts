@@ -66,11 +66,11 @@ afterEach(() => {
 });
 
 let runSeq = 0;
-async function runToEnd(): Promise<string> {
+async function runToEnd(muse = false): Promise<string> {
   const runId = `CW${++runSeq}`;
   await createRun({
     id: runId, sessionId: 'S', userId: USER, appId: 'tangu', modelId: 'm1', assistantMessageId: `${runId}-a`,
-    input: { message: 'go', userMessageId: `${runId}-u`, attachments: [], agentConfig: { execMode: 'sandbox', cwd: home } },
+    input: { ...(muse ? { background: 'muse' } : {}), message: 'go', userMessageId: `${runId}-u`, attachments: [], agentConfig: { execMode: 'sandbox', cwd: home } },
   });
   enqueueRun('S', runId);
   const t0 = Date.now();
@@ -122,6 +122,21 @@ describe('cache-write usage reaches the billing seam', () => {
     const logs = callsWithPrompt(logApiUsage, 4, 1000);
     expect(logs).toHaveLength(1);
     expect(logs[0]).toHaveLength(12);
+  }, 20_000);
+
+  it('Muse records the interrupted attempt separately without billing it twice', async () => {
+    const outage = new LlmError(502, 'upstream disconnected');
+    outage.partialUsage = { prompt_tokens: 777, completion_tokens: 2 };
+    script = [async () => { throw outage; }, reply({ prompt_tokens: 1000, completion_tokens: 20 })];
+    expect(await runToEnd(true)).toBe('done');
+    const rows = await query<any[]>("SELECT payload FROM agent_run_events WHERE type = 'usage' ORDER BY seq");
+    const partial = rows.map(r => JSON.parse(r.payload)).filter(p => p.phase === 'muse-partial');
+    expect(partial).toEqual([expect.objectContaining({ prompt: 777, completion: 2, cacheReported: false })]);
+    expect(callsWithPrompt(calculateCost, 1, 777)).toHaveLength(1);
+    // No supervisor in this fixture. A run recovered from the queue follows this same entry point.
+    const counters = await query<any[]>("SELECT field, SUM(n) AS n FROM telemetry_ledger WHERE event = 'daily_muse' GROUP BY field");
+    expect(Object.fromEntries(counters.map(row => [row.field, row.n]))).toMatchObject({ runCalls: 2, runInputTokens: 1777 });
+
   }, 20_000);
 
   it('retry: partial usage of the failed attempt carries its writes into the run cost', async () => {

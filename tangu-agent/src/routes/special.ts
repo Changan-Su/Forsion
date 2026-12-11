@@ -10,6 +10,7 @@
  *   POST     /agent/special/muse/todos/inject { todoIds, sessionId }  注入选中 TODO 到会话并起 run
  *   GET      /agent/special/muse/status                Muse 运行态 + 本窗口预算余量
  *   POST     /agent/special/muse/wake                  面板「叫醒」:下一次巡检当作到点(清休眠、不看心跳与运行时段;额度 / 次数 / 让位 / 急停照守;只认本机)
+ *   GET      /agent/special/muse/runtime               最近 20 轮的用量和配置快照（本机）
  *   GET      /agent/special/muse/rounds?limit=3        最近几轮周期(怎么醒的 / 用时 / 写了几个文件 / 提了几条待办;只认本机)
  *   GET      /agent/special/muse/space                 今日简报的有效布局(卜算子那份 × 你的摆放合成,契约 contracts/museSpace.ts;只认本机)
  *   POST     /agent/special/muse/space/placement { expectedRev, op }  你在页上做的一下(挪 / 藏 / 显 / 添加 / 接受 / 拒绝提议 / 恢复默认):
@@ -64,7 +65,7 @@ import { parseRemoteOrigin, sanitizeRemoteAgentConfig, remoteCwdViolation, remot
 import { enqueueRun } from '../services/agentLoop.js';
 import { loadSpecialAgentsConfig, saveSpecialAgentsConfig, DEFAULT_HISTORIAN_PROMPT, legacyMusePrompt, SPECIAL_AGENTS_DEFAULTS, type SpecialAgentsConfig } from '../services/specialAgentsConfig.js';
 import { loadUserHistorianConfig, saveUserHistorianConfig, type UserHistorianConfig } from '../services/historianConfig.js';
-import { museStatus, kickMuse, getAutomationNotices, requestMuseWake, museRecentRounds } from '../services/muse.js';
+import { museStatus, kickMuse, getAutomationNotices, requestMuseWake, museRecentRounds, museRuntimeLog } from '../services/muse.js';
 import { listActiveStarters, markStarter } from '../services/museStarters.js';
 import { listActiveSuggestions, markSuggestion } from '../services/museAutomationSuggestions.js';
 import { loadTriggers, removeTrigger, validateTriggerInput, upsertTrigger, nextRunAt, isPluginTriggerId, precheckWatchCols, needsWatchColPrecheck, triggerUnmet, triggerRev, type DbLike, type MuseTrigger } from '../services/museTriggers.js';
@@ -477,6 +478,16 @@ router.post('/agent/special/muse/wake', authMiddleware, async (req: AuthRequest,
     res.status(kicked ? 200 : 202).json({ status: await museStatus() });
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'wake failed' });
+  }
+});
+
+router.get('/agent/special/muse/runtime', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureLocal(res)) return;
+  if (parseRemoteOrigin(req.headers)) return void res.status(403).json({ detail: 'Only on this computer' });
+  try {
+    res.json({ rounds: await museRuntimeLog() });
+  } catch {
+    res.status(500).json({ detail: 'Muse runtime log unavailable' });
   }
 });
 

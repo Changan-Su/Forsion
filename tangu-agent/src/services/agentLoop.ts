@@ -34,7 +34,8 @@ import { LlmError, type ThinkingLevel, type ChatMessage, type ToolCall } from '.
 import { clampThinkingLevel, resolveModelCapability } from '../llm/modelCapabilities.js';
 import { PROTOCOL_MARK, DIRECT_MARK, ACCOUNT_MARK } from '../llm/openaiCompat.js';
 import { existsSync, mkdirSync, realpathSync } from 'node:fs';
-import { publish, drain, cleanup } from './eventBus.js';
+import { noteMuseUsage } from './museTelemetry.js';
+import { publish, drain, cleanup, subscribe } from './eventBus.js';
 import { makeUiSettingsUpdater } from './uiAck.js';
 import { gateToolCall, requestApproval, normalizeApprovalMode, USER_REJECT_REASON, setApprovalTray, setRunApprovalCap, type ApprovalDecision, type ApprovalMode } from './approvals.js';
 import { PARKED_USER_REJECT_REASON } from '../contracts/toolRejection.js';
@@ -723,6 +724,11 @@ async function dispatchRun(runId: string, ac: AbortController): Promise<void> {
       // P1-K2 单一扼流点(方案 §6.5):锁定时非本机 run 一律不起 —— 覆盖新起的远程 / 通道 / 无人值守 run、锁定前已排队的、
       // 引擎重启后 recoverQueuedRuns 捡回的,以及以后新加的任何生产者。先登记(活动快照 / 急停看得见),收尾在 startRun 的 finally。
       registerRun(runId, run.session_id, input);
+      // Subscribe after claiming the persisted run, including queued work recovered on restart.
+      // cleanup() removes the listener. Refreshes can arrive later and account for themselves.
+      if (input.background === 'muse') subscribe(runId, (ev) => {
+        if (ev.type === 'usage' && ev.payload?.phase !== 'muse-keepalive') noteMuseUsage(ev.payload, 'run');
+      });
       await onChildRunStart(run.session_id, input, runId).catch(() => {}); // 清「等你」;记下待送的回报;用户自己发的一轮归零自动接着做的计数
       if (lockedOut(input, runId)) {
         abortReasons.set(runId, 'remote_locked');
@@ -4614,9 +4620,17 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           // 先放掉槽位:秒级限流 → 整条通道暂停到报错给出的时刻(别的会话排队,不各自去撞);然后才去退避 / 等网 / 续写
           if (slot) { slot.failed(err); slot.release(); slot = undefined; }
           rateLimitedLast = isRateLimitedLlmError(err);
+          const failedUsage = (err as LlmError)?.partialUsage;
+          // Muse also pays for partial streams. Record the observed tokens once before retry or abort.
+          // The cost gate below already prices them. Do not trigger a second billing call.
+          if (input.background === 'muse' && (failedUsage?.prompt_tokens || failedUsage?.completion_tokens)) {
+            await publish(runId, 'usage', {
+              phase: 'muse-partial', iteration, prompt: failedUsage.prompt_tokens || 0, completion: failedUsage.completion_tokens || 0,
+              cached: failedUsage.cached_tokens ?? 0, cacheReported: failedUsage.cached_tokens != null, cacheWritten: failedUsage.cache_write_tokens,
+            }).catch(() => {});
+          }
           if (ac.signal.aborted) throw err;
           // 失败尝试已知的用量(流里先报了 usage 再断,如 Anthropic message_start 之后断流):记进本 run 成本,重发前的成本闸据此判
-          const failedUsage = (err as LlmError)?.partialUsage;
           if (failedUsage && (failedUsage.prompt_tokens || failedUsage.completion_tokens)) {
             costTotal += await calculateCost(callModelId, failedUsage.prompt_tokens, failedUsage.completion_tokens, undefined, failedUsage.cached_tokens, cacheWriteOf(failedUsage)).catch(() => 0);
           }
@@ -4828,6 +4842,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         prompt: res.usage.prompt_tokens || 0,
         completion: res.usage.completion_tokens || 0,
         cached: cachedTokens,
+        ...(input.background === 'muse' ? { cacheWritten: res.usage.cache_write_tokens, promptEstimated: res.usage.prompt_estimated } : {}),
         // 首帧/上传/整次调用毫秒 + 上传字节:scripts/stall-timeline.mjs 据此把「等模型」的秒数归属到上传 vs 上游
         ...llmTiming,
         requestBytes,

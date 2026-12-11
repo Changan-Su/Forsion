@@ -110,6 +110,16 @@ describe('Muse prompt cache', () => {
     expect(llm.buildProviderPayload.mock.calls[0][0].cacheKey).toBeUndefined();
   });
 
+  it('preserves reported output while suspending refreshes without input usage', async () => {
+    capture();
+    vi.advanceTimersByTime(20 * minute);
+    llm.streamProviderCompletion.mockResolvedValueOnce({ usage: { completion_tokens: 5 } });
+    await refresh();
+    expect(appendEvent).toHaveBeenCalledWith('run', 'usage', expect.objectContaining({ prompt: 0, completion: 5, cacheReported: false }));
+    vi.advanceTimersByTime(20 * minute);
+    expect(due()).toBe(false);
+  });
+
   it('stops an unbounded stream and suspends refresh for the cycle if there is no usage', async () => {
     capture();
     vi.advanceTimersByTime(20 * minute);

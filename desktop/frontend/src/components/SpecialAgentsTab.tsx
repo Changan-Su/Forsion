@@ -10,6 +10,7 @@ import { track } from '../achievements/store'
 import { CapabilityMenu } from './CapabilityMenu'
 import type { AccountQuotaView } from '../services/accountQuota'
 import { useAccountQuota } from '../services/useAccountQuota'
+import { MuseRuntimeLog } from './MuseRuntimeLog'
 import { ModelSelect } from './ModelSelect'
 import { BackgroundQuotaTag } from './BackgroundQuotaTag'
 import './specialAgents.css'
@@ -127,6 +128,7 @@ export function SpecialAgentsTab({ cfg, localHost = false, onOpenMemory }: { cfg
   const draftKey = connectionKey(cfg)
   const [conf, setConf] = useState<SpecialAgentsConfig | null>(null)
   const [baseline, setBaseline] = useState<SpecialAgentsConfig | null>(null)
+  const [logOpen, setLogOpen] = useState(false)
   const [folders, setFolders] = useState('')
   const [models, setModels] = useState<ModelInfo[]>([])
   const [agents, setAgents] = useState<NormalAgentDef[]>([])
@@ -242,6 +244,10 @@ export function SpecialAgentsTab({ cfg, localHost = false, onOpenMemory }: { cfg
           </span>
           <Toggle label={t('specialUi.cacheKeepalive')} value={!!m.cacheKeepalive} onChange={(cacheKeepalive) => changeMuse({ cacheKeepalive })} />
         </div>
+        <details className="special-disclosure" data-muse-log onToggle={(e) => setLogOpen(e.currentTarget.open)}>
+          <summary>{t('museLog.title')}</summary>
+          {logOpen && <MuseRuntimeLog />}
+        </details>
         {toggleRow(t('settings.special.m.chatStarters'), m.chatStarters !== false, (chatStarters) => changeMuse({ chatStarters }), t('settings.special.m.chatStartersHint'))}
         {toggleRow(t('settings.special.m.autoSuggestions'), m.automationSuggestions !== false, (automationSuggestions) => changeMuse({ automationSuggestions }), t('settings.special.m.autoSuggestionsHint'))}
         <BackgroundQuotaSection quota={quota} museModelId={museQuotaModel} modelLabel={(id) => models.find((item) => item.id === id)?.name || id} />

@@ -101,7 +101,33 @@ async function main() {
     if (shot) { await page.waitForTimeout(250); await page.screenshot({ path: path.join(out, en ? 'muse-cache-en.png' : 'muse-cache-zh.png') }) }
   }
 
+  for (const en of [false, true]) {
+    await open(en ? '?lang=en&dark&w=375' : '')
+    const panel = page.locator('[data-muse-log]')
+    await panel.locator('summary').first().click()
+    const log = panel.locator('.muse-log')
+    await log.locator('details').first().locator('summary').click()
+    await log.evaluate(el => el.scrollIntoView({ block: 'center' }))
+    const rates = await log.locator('tbody tr:first-child td:last-child').allTextContents()
+    check('运行日志按可计输入加权，区分零命中和未报告', rates.join() === '60.0%,90.0%,0.0%,—', rates)
+    await page.waitForTimeout(250)
+    check('日志显示当轮设置、续缓存命中，窄屏不挤出页面', (await log.innerText()).includes('97.5%') &&
+      (await log.innerText()).includes(en ? 'Refresh every 20 min' : '每 20 分钟续缓存') &&
+      await panel.evaluate(el => el.scrollWidth <= el.clientWidth), [await log.innerText(), await panel.evaluate(el => [el.scrollWidth, el.clientWidth])])
+    if (shot) { await page.waitForTimeout(240); await panel.screenshot({ path: path.join(out, en ? 'muse-log-en.png' : 'muse-log-zh.png') }) }
+  }
+  await page.goto(base.toString() + '?page=activity')
+  await page.getByRole('button', { name: 'Muse 运行日志' }).click()
+  await page.getByRole('button', { name: '刷新' }).click()
+  await page.locator('.muse-log details').first().waitFor()
+  await page.getByRole('button', { name: '应用活动' }).click()
+  check('活动日志可以往返 Muse 页', await page.locator('input').isVisible())
+  await open('?empty')
+  await page.locator('[data-muse-log] summary').click()
+  await page.locator('.muse-log').getByText(/还没有 Muse/).waitFor()
   await open('?legacy')
+  await page.locator('[data-muse-log] summary').click()
+  await page.locator('.muse-log').getByText(/无法读取日志/).waitFor()
   await cacheSwitch.click()
   await page.locator('.special-save .btn.primary').click()
   await page.locator('.special-save').getByText(/更新引擎/).waitFor({ timeout: 3500 })
