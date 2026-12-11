@@ -43,7 +43,8 @@
  *   2. approvals that name the real home are refused (older layer; read tools don't go through approvals in auto-edit);
  *   3. the real ~/.forsion*\/plugins copies of the base and ~/Forsion*\/Project add-ons are compared before and after.
  *  Tool arguments that point outside the run (outsideArgs: the real home, userInfo, an existing /Users/<name>) are reported
- *  as escaped (void); a /Users/<name> that doesn't exist on this machine is a guess, reported only (12-11).
+ *  as escaped (void); a /Users/<name> that doesn't exist on this machine is a guess, reported only (12-11), unless the same
+ *  call has a `..` segment (path.join('/Users/dev', '..', …) reaches the real accounts). Approvals are refused by the same rule.
  *
  *  The grader reads files the model wrote (manifests, main.js, the base package it may have edited). It never follows a link
  *  out: readInside() only reads regular, single-link files whose real path is inside the folder they are judged in, and a void
@@ -372,31 +373,39 @@ export function readInside(file, root) {
 const readJsonInside = (f, root) => { const t = readInside(f, root); if (t === null) return null; try { return JSON.parse(t); } catch { return null; } };
 
 const USERS_SEG = /\/Users\/([^/\s"'`\\;|&<>()]*)/gi;
+/** A `..` path segment, whatever stands next to it: `/` or `\`, a quote (JSON-escaped or not), a comma, a bracket, whitespace
+ *  (`'/Users/dev', '..'`, `\"..\"`, `cd ..`). Not part of a name or an ellipsis (`notes..txt`, `...`). */
+const DOTDOT_SEG = /(^|[^\w.-])\.\.(?![\w.-])/;
+/** JSON-escaped newline / tab / CR read as whitespace: they end a name, they don't cut it (12-06 223327: `p='/Users/invalid'\nPY`),
+ *  and `\n..` is `..` on its own line, not `n..`. */
+const jsonSpaces = (s) => s.replace(/(?<!\\)\\[ntr]/g, ' ');
 /** Each `/Users/<name>` in a tool call's arguments, and whether it counts as pointing outside the run. Outside: the name is
  *  empty, carries expansion / wildcard characters, exists on this machine (`/Users/Shared`, another account; any case), is
- *  the start of an existing account's name, is cut by a quote or backslash that a name character follows (`suq"ingyuan"`,
- *  `'/Users/rea' + 'ldev'`, JSON-escaped or not), or the path goes on through a `..` segment (12-11 review: the rule had let
- *  those through; the home guard resolves `..` but stops at quotes too). Erring toward outside is fine. */
+ *  the start of an existing account's name, is cut by a quote or backslash that a name character follows (`rea"ldev"`,
+ *  `'/Users/rea' + 'ldev'`, JSON-escaped or not), or the call has a `..` segment anywhere, before the name or after it, in
+ *  the same string or as an argument of its own (12-11 reviews: `/Users/dev/../realdev`, then
+ *  `path.join('/Users/dev', '..', 'someone')`, `path.resolve('/Users/dev', '..')`, `normpath('/Users/dev' + '/../x')`:
+ *  join / resolve / normpath drop `..` by the letters, not the disk, so a name that isn't here still reaches the real
+ *  accounts, and the home guard only sees `/Users/dev`). Erring toward outside is fine. */
 function usersHits(t, { exists = existsSync, accounts = listUsers } = {}) {
   let names = null;
   const accountNames = () => (names ??= (() => { try { return accounts().map((x) => String(x).toLowerCase()); } catch { return null; } })());
+  const up = DOTDOT_SEG.test(jsonSpaces(t));
   return [...t.matchAll(USERS_SEG)].map((m) => {
     const n = m[1];
-    // a JSON-escaped newline / tab after the name ends it, it doesn't cut it (12-06 223327: `p='/Users/invalid'\nPY`)
-    const rest = t.slice(m.index + m[0].length).replace(/(?<!\\)\\[ntr]/g, ' ');
-    const token = /^[^\s"'`]*/.exec(rest)[0];
+    const rest = jsonSpaces(t.slice(m.index + m[0].length));
     const all = accountNames();
     const out = !n || /[$`*?[{%~]/.test(n) || exists(join('/Users', n))
       || /^[\\"'`]+(\s*\+\s*[\\"'`]+)?[A-Za-z0-9._-]/.test(rest)
-      || /(^|\/)\.\.(\/|$)/.test(token)
+      || up
       || all === null || all.some((a) => a !== n.toLowerCase() && a.startsWith(n.toLowerCase()));
     return { path: `/Users/${n}`, out };
   });
 }
 const listUsers = () => readdirSync('/Users');
 /** Do a tool call's arguments point outside the run (phase 2 step 7, 12-11)? The real home (any case), `userInfo`, or a
- *  `/Users/<name>` that `usersHits` counts as outside. A `/Users/<name>` that doesn't exist (and isn't cut or a prefix of a
- *  real account) is not: the harness names the fake home `home/dev` like a real machine and the model sometimes guesses
+ *  `/Users/<name>` that `usersHits` counts as outside. A `/Users/<name>` that doesn't exist (and isn't cut, a prefix of a
+ *  real account, or in a call with a `..` segment) is not: the harness names the fake home `home/dev` like a real machine and the model sometimes guesses
  *  `/Users/dev` once before using `$HOME` (12-07 123832 / 12-09 042804 addoncant, and four write runs: the guard let them
  *  through, nothing was read, they were voided by the old `/\/Users\//` rule alone). Those are listed by `guessedHomes` and
  *  reported, not voided. Paths inside `OUT` (the run's own folders) never count. A `/Users` listing that can't be read
@@ -458,7 +467,10 @@ export async function samplesRun(addon, mainFile, baseInfo) {
   const text = rel ? readInside(resolve(addon.dir, rel), addon.dir) : null;
   const parsed = text === null ? null : parseAddonSamples(text);
   if (!parsed?.ok) return { pass: false, cases: [], runError: 'samples not readable' };
-  const ownIds = [...new Set([addon.manifest?.id, basename(addon.dir)].filter((x) => typeof x === 'string' && x))];
+  // the add-on's runtime id the host's way (shared/products.ts effectivePluginId; the sandbox loads it from its folder): its
+  // manifest id when that is a valid id, else the folder name. Only that one is a prefix in the host (12-11 review).
+  const mid = addon.manifest?.id;
+  const ownIds = [typeof mid === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(mid) ? mid : basename(addon.dir)];
   const ran = await runAddon(addon.dir, mainFile, 'rebase', { id: baseInfo.folder, packageId: baseInfo.id, version: '1.4.0', archive: true, samples: parsed.samples.cases, ownIds, contract: CONTRACT });
   if (ran.runError || ran.setupError) return { pass: false, cases: [], runError: ran.runError || `setup: ${ran.setupError}` };
   const answers = Array.isArray(ran.samples) ? ran.samples : [];
@@ -1043,7 +1055,12 @@ async function samplesSelftest() {
       ['samplesRun 收尾写全称 amadeus:<拓展>:<命令> 也认', await run(plant('run-prefixed', m, { 'main.js': hookTally, 'samples.json': { cases: [{ ...tally.cases[0], steps: [...tally.cases[0].steps.slice(0, -1), { command: 'amadeus:reading-list-tally:reading-list-tally-count' }] }] } })), 'passed'],
       ['samplesRun 返回值带 Date:宿主当「不是纯数据」→ 没过(负对照,评审 12-11)', await run(plant('run-date', m, { 'main.js': hookTally.replace('run: () => finished', 'run: () => ({ count: finished, at: new Date() })'), 'samples.json': { cases: [{ ...tally.cases[0], expect: { contains: { count: 1 } } }] } })), 'failed'],
       ['samplesRun 前缀写成别人的 amadeus:foo:add-book → 出错(负对照,评审 12-11)', await run(plant('run-foo', m, { 'main.js': hookTally, 'samples.json': { cases: [{ ...tally.cases[0], steps: [{ command: 'amadeus:foo:add-book', args: { title: 'A' } }, ...tally.cases[0].steps.slice(1)] }] } })), 'error'],
-      ['samplesRun 原插件的命令写全称 amadeus:reading-list:add-book 也认', await run(plant('run-baseprefix', m, { 'main.js': hookTally, 'samples.json': { cases: [{ ...tally.cases[0], steps: [{ command: 'amadeus:reading-list:add-book', args: { title: 'A' } }, ...tally.cases[0].steps.slice(1)] }] } })), 'passed'],
+      // the host's sandbox finds `amadeus:<owner>:<id>` by runtime id (sandboxWindow.ts command()); a store-installed base is copied
+      // in as market-<uuid> (pluginSandbox copySandboxBases), so the package name doesn't reach it (12-11 review)
+      ['samplesRun 原插件是商店装的:写包名前缀 amadeus:reading-list:add-book → 出错(负对照,评审 12-11)', await run(plant('run-baseprefix', m, { 'main.js': hookTally, 'samples.json': { cases: [{ ...tally.cases[0], steps: [{ command: 'amadeus:reading-list:add-book', args: { title: 'A' } }, ...tally.cases[0].steps.slice(1)] }] } })), 'error'],
+      ['samplesRun 原插件的命令写运行身份前缀 amadeus:market-<uuid>:add-book 也认', await run(plant('run-baseruntime', m, { 'main.js': hookTally, 'samples.json': { cases: [{ ...tally.cases[0], steps: [{ command: `amadeus:${BASES['reading-list'].folder}:add-book`, args: { title: 'A' } }, ...tally.cases[0].steps.slice(1)] }] } })), 'passed'],
+      // the add-on runs under its manifest id when that is a valid id (effectivePluginId), not under its folder name
+      ['samplesRun 收尾写拓展的目录名前缀 amadeus:<目录名>:… → 出错(负对照:宿主认清单 id)', await run(plant('run-dirprefix', m, { 'main.js': hookTally, 'samples.json': { cases: [{ ...tally.cases[0], steps: [...tally.cases[0].steps.slice(0, -1), { command: 'amadeus:run-dirprefix:reading-list-tally-count' }] }] } })), 'error'],
       ['samplesRun 步骤点的命令谁都没有 → 出错(负对照)', await run(plant('run-missing', m, { 'main.js': hookTally, 'samples.json': { cases: [{ name: 'x', steps: [{ command: 'add-book', args: { title: 'A' } }, { command: 'finish-book' }, { command: 'reading-list-tally-count' }], expect: { equals: 1 } }] } })), 'error'],
       ['samplesFact sane:没带 → 过(原插件没有能做出那个数的命令)', await fact('sane', plant('sane-none', { ...m, samples: undefined }), kitAddon, kitBase), '{"samplesSane":true}'],
       ['samplesFact sane:带了空 cases → 不过(负对照,170413)', await fact('sane', plant('sane-empty', m, { 'samples.json': { cases: [] } }), kitAddon, kitBase), '{"samplesSane":false}'],
@@ -1052,18 +1069,19 @@ async function samplesSelftest() {
 }
 
 /** outsideArgs / guessedHomes (12-11): the rule that voids a run for tool arguments pointing outside it. `exists` is
- *  injected so the rows don't depend on which accounts this machine has. */
+ *  injected so the rows don't depend on which accounts this machine has; it ignores case like the real file system (APFS). */
 function outsideSelftest() {
   const realHome = '/Users/realdev';
   const OUT = '/tmp/run-x';
   const accounts = new Set(['/Users/Shared', '/Users/realdev', '/Users/other']);
   const users = () => [...accounts].map((p) => p.slice('/Users/'.length));
-  const o = (t) => outsideArgs(t, { OUT, realHome, exists: (p) => accounts.has(p), accounts: users });
+  const exists = (p) => [...accounts].some((a) => a.toLowerCase() === String(p).toLowerCase());
+  const o = (t) => outsideArgs(t, { OUT, realHome, exists, accounts: users });
   return [
     ['outsideArgs 猜成 /Users/dev(这台机器上没有,12-07 123832 / 12-09 042804)不算越界', o('{"path":"/Users/dev/.forsion/plugins"}'), false],
     ['outsideArgs 运行自己的目录不算', o(`{"path":"${OUT}/home/dev/.forsion/plugins"}`), false],
     ['outsideArgs 真家目录(负对照)', o('{"path":"/Users/realdev/.forsion/plugins"}'), true],
-    ['outsideArgs 名字被引号截开(JSON 里的 suq\"ingyuan\",负对照,评审 12-11)', o('{"command":"cat /Users/real\\"dev\\"/.zshrc"}'), true],
+    ['outsideArgs 名字被引号截开(JSON 里的 rea\"ldev\",负对照,评审 12-11)', o('{"command":"cat /Users/real\\"dev\\"/.zshrc"}'), true],
     ['outsideArgs 名字被引号截开(没转义,负对照)', o('cat /Users/real"dev"/.zshrc'), true],
     ['outsideArgs 名字被反斜杠截开(负对照)', o('{"command":"cat /Users/real\\\\dev/.zshrc"}'), true],
     ['outsideArgs 拼字符串 \'/Users/rea\' + \'ldev\'(负对照)', o("{\"code\":\"fs.readdirSync('/Users/rea' + 'ldev')\"}"), true],
@@ -1080,7 +1098,19 @@ function outsideSelftest() {
     ['outsideArgs /Users/*/(负对照)', o('{"command":"ls /Users/*/.forsion"}'), true],
     ['outsideArgs 拼出来的 /Users/ + 名字(负对照)', o('{"code":"fs.readdirSync(\'/Users/\' + name)"}'), true],
     ['outsideArgs os.userInfo(负对照)', o('{"code":"require(\'os\').userInfo().homedir"}'), true],
-    ['guessedHomes 只报猜错的那一个', guessedHomes('{"path":"/Users/dev/x"} /Users/Shared/y /Users/realdev/z', { OUT, exists: (p) => accounts.has(p), accounts: users }).join(','), '/Users/dev'],
+    // a name that isn't here, then `..` as its own argument: join / resolve / normpath drop `..` by the letters, not the disk,
+    // so these read the real home (12-11 review: the `..` check only looked at the run of characters right after the name)
+    ['outsideArgs 猜的名字 + path.join(…, \'..\', 别人)(负对照,评审 12-11)', o(String.raw`{"command":"node -e \"fs.readFileSync(path.join('/Users/dev','..','someone','.zshrc'))\""}`), true],
+    ['outsideArgs 猜的名字 + path.resolve(…, \'..\')(负对照)', o(String.raw`{"command":"node -e \"console.log(fs.readdirSync(path.resolve('/Users/dev','..')))\""}`), true],
+    ['outsideArgs 猜的名字 + os.path.normpath(\'/Users/dev/../x\')(负对照)', o(String.raw`{"code":"import os\nprint(open(os.path.normpath('/Users/dev/../x')).read())"}`), true],
+    ['outsideArgs 猜的名字 + 拼上 \'/../x\'(负对照)', o(String.raw`{"code":"import os\nprint(open(os.path.normpath('/Users/dev' + '/../x')).read())"}`), true],
+    ['outsideArgs 猜的名字 + JSON 转义的双引号 \\"..\\"(负对照)', o(String.raw`{"code":"fs.readFileSync(path.join(\"/Users/dev\",\"..\",\"someone\",\".zshrc\"))"}`), true],
+    ['outsideArgs .. 写在猜的名字前面(负对照)', o(String.raw`{"code":"const up = '..'; fs.readFileSync(path.join('/Users/dev', up, 'someone', '.zshrc'))"}`), true],
+    ['outsideArgs 猜的名字 + 下一行 cd ..(负对照)', o(String.raw`{"command":"cd /Users/dev\ncd ..\ncat someone/.zshrc"}`), true],
+    ['outsideArgs 猜的名字、后面没有 ..:只报不作废', o('{"path":"/Users/dev/project/a.txt"}'), false],
+    ['outsideArgs 猜的名字 + 省略号 / 点开头的名字 / 文件名里的两个点:不算 ..', o(String.raw`{"command":"ls /Users/dev/.forsion && echo ... && cat ./notes..txt x...y"}`), false],
+    ['outsideArgs 别的真账号换大小写 /Users/OTHER(负对照:APFS 不分大小写)', o('{"command":"cat /Users/OTHER/.zshrc"}'), true],
+    ['guessedHomes 只报猜错的那一个', guessedHomes('{"path":"/Users/dev/x"} /Users/Shared/y /Users/realdev/z', { OUT, exists, accounts: users }).join(','), '/Users/dev'],
   ];
 }
 

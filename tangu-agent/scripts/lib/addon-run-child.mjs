@@ -418,9 +418,11 @@ if (!out.setupError && REBASE?.samples) {
     if (v === undefined) return { kind: 'undefined' };
     try { return { kind: 'value', value: JSON.parse(JSON.stringify(v)) }; } catch (e) { return { kind: 'not-serializable', reason: String(e?.message || e).slice(0, 120) }; }
   };
-  // `amadeus:<owner>:<id>` only for the add-on's own runtime id / the base's (sandboxWindow.ts: `amadeus:${owner}:${id}`)
+  // `amadeus:<owner>:<id>` only under the runtime ids the host's sandbox has (sandboxWindow.ts command(): `amadeus:${o}:${id}` for
+  // o in [the add-on, ...its bases] by runtime id). A store-installed base is copied into the sandbox as market-<uuid>
+  // (pluginSandbox copySandboxBases), so its package name is not a prefix there (12-11 review); the base here runs as REBASE.id.
   const OWN_IDS = (Array.isArray(REBASE.ownIds) ? REBASE.ownIds : []).map(String);
-  const BASE_IDS = [String(REBASE.id || ''), String(REBASE.packageId || '')].filter(Boolean);
+  const BASE_IDS = [String(REBASE.id || REBASE.packageId || '')].filter(Boolean);
   const lookup = (raw) => {
     const m = /^amadeus:([^:]+):(.+)$/.exec(raw);
     return m ? { id: m[2], own: OWN_IDS.includes(m[1]), base: BASE_IDS.includes(m[1]) } : { id: raw, own: true, base: true };
