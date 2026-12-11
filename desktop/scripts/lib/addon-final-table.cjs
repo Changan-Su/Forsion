@@ -279,7 +279,7 @@ const CLAUSES = [
     { text: '宿主自己比出来的写在卡面上、标题跟着变:少了 / 改成可有可无 / 新加的 / 跟到新位置 / 清单多要的 / 样例改了 N 条;装着那份清单不知道就照实说对不了数',
       smoke: ['RB3'], units: [ud('rebaseContract', 'compareAddonRebase', 7), u('rebaseUi', '少了几处写进标题'), u('rebase', '删一条挂接')] },
     { text: '换上:点的那一刻再核(装着的那份、原插件、副本的摘要,身份和闸);留底不在 .plugin-versions、每个拓展留最近 2 次;整目录同盘 rename / 开发副本逐文件(大小写改名不丢);做到一半进程没了下次收拾回来;「核过了」不跨重启',
-      smoke: ['RB4', 'RB6', 'RB13'], units: [ud('rebase', 'swap / restore', 10), u('rebase', '换上做到一半进程没了'), u('rebase', '只改了大小写的文件名'), u('rebase', '文件 assets 换成文件夹'), u('rebase', '只改了大小写的文件夹名'), u('rebase', '收拾前先核落点'), u('rebase', '收拾时要挪回去的那份残了'), u('rebase', '重启前核过的')] },
+      smoke: ['RB4', 'RB6', 'RB13'], units: [ud('rebase', 'swap / restore', 9), u('rebase', '换上做到一半进程没了'), u('rebase', '只改了大小写的文件名'), u('rebase', '文件 assets 换成文件夹'), u('rebase', '只改了大小写的文件夹名'), u('rebase', '收拾前先核落点'), u('rebase', '收拾时要挪回去的那份残了'), u('rebase', '重启前核过的')] },
     { text: '换上后在主窗再体检,没过自动换回并说;「退回适配前」只在当前还是换上的那份时换(商店新版盖上来就不动),留底残了不拿它盖;本机记录(熔断 / 样例 / 数据确认)换上前存原文、换回写回,只写这个拓展的 key',
       smoke: ['RB5', 'RB7'], units: [u('rebase', '留底残了'), u('rebase', '记录原文只收这个拓展的'), ud('rebaseUi', '④ 换上 / 换回时的本机记录', 1)] },
     { text: '三种来源(本机做的 / 手动装的 / 商店来的)都换得上;商店来的文件夹名、包 id 不变,记下原商店版本和包摘要(addonStoreOrigin),「本机适配过」按摘要自愈;读原插件数据的判定换上前后一致(给 / 不给 / 没表态三档)',
