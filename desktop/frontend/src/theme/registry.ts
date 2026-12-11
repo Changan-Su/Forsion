@@ -3,7 +3,7 @@
  * 主题注册表:**设计语言(data-theme)× 主题色(data-skin)× 背景色(data-bg)× 明暗(data-mode)**。
  * - 语言 = 文件夹主题(themes/<id>/{theme.json,theme.css}),构建期 import.meta.glob 收集,只管 UI 结构(圆角/字体/阴影/布局)。
  *   bundle 语言按目录自动发现,磁盘语言在运行时合并。
- * - 主题色 / 背景色 = 纯颜色,见 theme/skins.css 的 [data-skin] / [data-bg] 两组块(cream/coral/teal/lavender/zhi/sage/ink);
+ * - 主题色 / 背景色 = 纯颜色,见 theme/skins.css 的 [data-skin] / [data-bg] 两组块(cream/coral/teal/lavender/zhi/sage/ink/genesis2);
  *   两轴各有 custom,走内联 seed 变量。**两轴同 id = 拆轴前的整套配色**,故老用户默认观感不变。
  * 旧单轴 preset(lovable/echo/qbird/dreamer/custom)首启自动迁移到 (lang, skin);背景色缺省承接 skin。
  */
@@ -88,7 +88,7 @@ export const DEFAULT_SEED = '#8b7fd6';
 /** 配色条目(纯颜色;CSS 在 theme/skins.css)。**同一张表供两根轴用**:主题色轴取 `accent`,背景色轴取 `bg`
  *  —— 它们本来就是同一套调色板被拆成的两半。swatch 仅供设置面板色卡预览。custom 用 seed 动态取色。 */
 export interface SkinInfo {
-  id: 'cream' | 'coral' | 'teal' | 'lavender' | 'zhi' | 'sage' | 'ink' | 'custom';
+  id: 'cream' | 'coral' | 'teal' | 'lavender' | 'zhi' | 'sage' | 'ink' | 'genesis2' | 'custom';
   /** 强调色(主题色轴的色卡点) */
   accent: string;
   /** 暗色下的强调色 */
@@ -106,6 +106,8 @@ const SKINS: SkinInfo[] = [
   // 10-17 色彩体系:陶土 / 暮紫 / 雾蓝 / 苔绿 四套按 OKLCH 重生成(值见 skins.css),id 沿用;顺序照方案页。
   { id: 'cream', accent: '#1c1c1c', accentDark: '#f8f7f6', bg: '#f8f7f6', bgDark: '#2a292b', bgSeed: '#9a8f84' },
   { id: 'ink', accent: '#2b2723', accentDark: '#ecebe7', bg: '#f7f6f3', bgDark: '#201f1d', bgSeed: '#3a332b' },
+  // 12-11:Genesis 2.0 —— 暗色参考 Claude(主区最深、侧栏亮一档),浅色同经典;设计语言 genesis-2 选中时自动切过来。
+  { id: 'genesis2', accent: '#1c1c1c', accentDark: '#f1f0ed', bg: '#f8f7f6', bgDark: '#1a1a19', bgSeed: '#6f6c68' },
   { id: 'teal', accent: '#4d8794', accentDark: '#5fa3b2', bg: '#dff1ea', bgDark: '#272a2a', bgSeed: '#4d8794' },
   { id: 'sage', accent: '#638c6d', accentDark: '#93bd9d', bg: '#ecf3e9', bgDark: '#232723', bgSeed: '#638c6d' },
   { id: 'zhi', accent: '#5485b0', accentDark: '#8db6db', bg: '#eaf3f9', bgDark: '#21272c', bgSeed: '#5485b0' },

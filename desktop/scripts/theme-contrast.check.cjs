@@ -27,7 +27,7 @@ const read = (p) => fs.readFileSync(path.join(SRC, p), 'utf8')
 const zhiCandidate = path.resolve(__dirname, '../../../Forsion-Instrumentality-Project/forsion-theme-zhi/theme.css')
 const hasZhiCandidate = fs.existsSync(zhiCandidate)
 const LANGS = ['lovable', 'genesis-glass', 'soft', ...(hasZhiCandidate ? ['zhi'] : [])]
-const SKINS = ['cream', 'coral', 'teal', 'lavender', 'zhi', 'sage', 'ink']
+const SKINS = ['cream', 'coral', 'teal', 'lavender', 'zhi', 'sage', 'ink', 'genesis2']
 const COLOR_TOKENS = [
   'bg', 'bg-card', 'bg-glass', 'sidebar-bg', 'sidebar-card-bg', 'text', 'text-light', 'text-muted', 'text-faint', 'text-ghost',
   'border', 'shadow', 'accent', 'accent-ink', 'accent-hover', 'accent-light', 'accent-rgb', 'on-accent',
@@ -308,7 +308,9 @@ function filesUnder(dir, out = []) {
       if (distance < closestLightBackgrounds.distance) closestLightBackgrounds = { distance, id: `${a}-${b}` }
       // 10-17 色彩体系:门槛 3 → 1.5。3 只能靠抬彩度凑(当年的珊瑚 / 晴蓝就是这么来的);低彩纸面靠色相分辨,1.5 已一眼可分。
       // 墨色(ink)的身份在暗色(10-03 用户定 d1),浅色刻意只比经典略暖,照旧豁免。
-      if (distance < 1.5 && !(a === 'ink' || b === 'ink')) backgroundAestheticFailures.push(`light/${a}-${b} distance=${distance.toFixed(2)}`)
+      // Genesis 2.0(genesis2,12-11 用户定)的浅色就是经典原样,身份只在暗色,同样豁免。
+      const darkOnly = (id) => id === 'ink' || id === 'genesis2'
+      if (distance < 1.5 && !(darkOnly(a) || darkOnly(b))) backgroundAestheticFailures.push(`light/${a}-${b} distance=${distance.toFixed(2)}`)
     }
   }
   let darkestMaxChroma = { value: 0, id: '' }
@@ -323,8 +325,10 @@ function filesUnder(dir, out = []) {
     const cardLift = perceptualLightness(sample.card) - baseL
     const sidebarLift = perceptualLightness(sample.sidebar) - baseL
     // 10-03 用户定:墨色是更深的一档(L≈24),下限放到 22;侧栏可以比主区暗(经典 d3 / 墨色都是侧栏最深),只要求与主区拉开 1.5–5。
-    if (baseL < 22 || baseL > 30) backgroundAestheticFailures.push(`dark/${bg}/base L=${baseL.toFixed(2)}`)
-    if (cardLift < 3 || cardLift > 7) backgroundAestheticFailures.push(`dark/${bg}/card lift=${cardLift.toFixed(2)}`)
+    // 12-11 用户定 Genesis 2.0(参考 Claude 桌面端,主区 #1a1a19 最深、侧栏亮一档):主区 L≈21.7、卡片台阶 ≈7.2,
+    // 下限 22 → 21、卡片台阶上限 7 → 7.5。卡片那档是方案 E 刻意比 Claude(#303030)收小后的值,再压就读不出卡。
+    if (baseL < 21 || baseL > 30) backgroundAestheticFailures.push(`dark/${bg}/base L=${baseL.toFixed(2)}`)
+    if (cardLift < 3 || cardLift > 7.5) backgroundAestheticFailures.push(`dark/${bg}/card lift=${cardLift.toFixed(2)}`)
     if (Math.abs(sidebarLift) < 1.5 || Math.abs(sidebarLift) > 5) backgroundAestheticFailures.push(`dark/${bg}/sidebar lift=${sidebarLift.toFixed(2)}`)
   }
   const backgroundAestheticOk = pass('背景观感：浅色可辨，暗色保持低彩度炭黑层级', backgroundAestheticFailures.length === 0,

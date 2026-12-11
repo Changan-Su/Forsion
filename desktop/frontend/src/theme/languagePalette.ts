@@ -1,0 +1,67 @@
+/**
+ * 设计语言自带配色(manifest.palette,12-11 Genesis 2.0 起)。
+ *
+ * 颜色仍只在配色轴(skins.css 的 [data-skin] / [data-bg]),语言 CSS 不声明颜色(DESIGN §1)。
+ * 这里只做「选语言时顺手切配色」这一个用户动作:
+ * - 换到带配色的语言:两轴切成它的配色;切之前的两轴存起来(本来就是它就不存)。
+ * - 从带配色的语言换走:两轴若仍是那套配色,还原成存下的;用户期间自己换过配色,就不动、存的作废。
+ * 只在用户显式换语言的路径里调(themeStore.setLang / setTheme、Space 外观面板),启动 / 跨窗同步不调。
+ */
+import { getLanguage, hasSkin } from './registry'
+
+const STASH_KEY = 'forsion_theme_palette_before_lang'
+
+/** 语言自带的配色 id;磁盘 manifest 不可信,不认识的 id 与 custom 一律当没写。 */
+export function languagePalette(lang: string | undefined): string | undefined {
+  if (!lang) return undefined
+  const id = getLanguage(lang)?.manifest.palette
+  return typeof id === 'string' && id !== 'custom' && hasSkin(id) ? id : undefined
+}
+
+function readStash(): { skin: string; bg: string } | null {
+  try {
+    const raw = JSON.parse(localStorage.getItem(STASH_KEY) || 'null') as { skin?: unknown; bg?: unknown } | null
+    if (raw && typeof raw.skin === 'string' && typeof raw.bg === 'string' && hasSkin(raw.skin) && hasSkin(raw.bg)) {
+      return { skin: raw.skin, bg: raw.bg }
+    }
+  } catch { /* 读不出 = 不知道,不还原 */ }
+  return null
+}
+function writeStash(v: { skin: string; bg: string } | null): void {
+  try {
+    if (v) localStorage.setItem(STASH_KEY, JSON.stringify(v))
+    else localStorage.removeItem(STASH_KEY)
+  } catch { /* private mode */ }
+}
+
+/** 全局:换语言时两轴该落到哪。prev === next 时原样返回。 */
+export function paletteForLanguageSwitch(prev: string, next: string, skin: string, bg: string): { skin: string; bg: string } {
+  if (prev === next) return { skin, bg }
+  const from = languagePalette(prev)
+  const to = languagePalette(next)
+  const onFrom = !!from && skin === from && bg === from
+  if (to) {
+    // 从另一套带配色的语言直接换过来:原先存的那份才是用户自己的配色,保留它
+    if (!onFrom && !(skin === to && bg === to)) writeStash({ skin, bg })
+    return { skin: to, bg: to }
+  }
+  if (onFrom) {
+    const saved = readStash()
+    writeStash(null)
+    return saved ?? { skin, bg }
+  }
+  if (from) writeStash(null) // 期间用户自己换过配色:按用户的来,存的作废
+  return { skin, bg }
+}
+
+/** Space 外观:覆盖是稀疏的,换到带配色的语言就把两轴一起覆盖;换走时两轴仍是那套就清掉(回到跟随全局)。 */
+export function spacePaletteForLanguageSwitch(
+  prevLang: string | undefined, nextLang: string | undefined, skin: string | undefined, bg: string | undefined,
+): { skin: string | undefined; bg: string | undefined } {
+  if (prevLang === nextLang) return { skin, bg }
+  const to = languagePalette(nextLang)
+  if (to) return { skin: to, bg: to }
+  const from = languagePalette(prevLang)
+  if (from && skin === from && bg === from) return { skin: undefined, bg: undefined }
+  return { skin, bg }
+}

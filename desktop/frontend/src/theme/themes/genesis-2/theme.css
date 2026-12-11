@@ -1,0 +1,12 @@
+/**
+ * Genesis 2.0(id: genesis-2)—— 设计语言:结构同 Genesis(纸感,侧栏与外框连成一片,主区一张圆角纸卡)。
+ * 三轴模型:本文件**不设任何颜色**。它的身份是配色 genesis2(skins.css;暗色参考 Claude 桌面端:主区最深、侧栏亮一档),
+ * 由 theme.json 的 palette 字段在用户选这套语言时把主题色 / 背景色两轴切过去、换走时还原(theme/languagePalette.ts)。
+ * 用户之后仍可自己换配色;任意 配色 × 明暗 照样成立。
+ */
+
+[data-theme='genesis-2'] {
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+}

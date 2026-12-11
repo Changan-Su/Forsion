@@ -41,6 +41,7 @@ const COMBOS = [
   { id: 'zhi', label: '雾蓝' },
   { id: 'sage', label: '苔绿' },
   { id: 'ink', label: '墨色' },
+  { id: 'genesis2', label: 'Genesis 2.0' },
   { id: 'custom', label: '自定紫', accent: '#8b7fd6' },
   { id: 'custom', label: '敌意色', accent: '#ffffff', bg: '#000000' },
 ]

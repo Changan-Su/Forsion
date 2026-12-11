@@ -20,6 +20,7 @@ import { useSpaceStore } from '@lcl/engine/spaceRegistry'
 import { useSpaceAppearance, receiveSpaceAppearance, setSpaceAppearance } from './spaceAppearanceStore'
 import { resolveSpaceAppearance } from '../theme/spaceAppearance'
 import { adoptMigratedLanguage, markLanguageChosen } from '../theme/migratedLanguage'
+import { paletteForLanguageSwitch } from '../theme/languagePalette'
 import '../theme/calm' // 「呼吸感」三个外观开关:落 <html data-calm-*>,每个窗口加载一次(见该文件)
 import { suggestMotionTheme } from '../theme/motionTheme' // 动效主题:落 <html data-motion-theme>,每个窗口加载一次(见该文件)
 import { reducedMotion } from '@lcl/engine/spring'
@@ -262,7 +263,12 @@ export const useTheme = create<ThemeState>((set, get) => {
     flat: readFlat(),
     ambient: readAmbient(),
     themesVersion: 0,
-    setLang: (lang) => { if (lang !== get().lang) markLanguageChosen(); themeTelemetry(get(), { lang }); apply(lang, get().skin, get().bg, get().modePref, get().seed); notify() },
+    // 换语言时顺手切 / 还原语言自带的配色(manifest.palette,Genesis 2.0;见 theme/languagePalette.ts)。只在这两个用户动作里。
+    setLang: (lang) => {
+      if (lang !== get().lang) markLanguageChosen()
+      const { skin, bg } = paletteForLanguageSwitch(get().lang, lang, get().skin, get().bg)
+      themeTelemetry(get(), { lang }); apply(lang, skin, bg, get().modePref, get().seed); notify()
+    },
     // 成就打点只在用户显式换主题/配色的动作里(setTheme/setSkin/setBg);严禁挪进 apply——启动初始化也走 apply 会误计。
     // 遥测的设置改动(themeTelemetry)同理:只在这几个用户动作里报,启动 / 跨窗同步(initThemes / syncFromWindow)不报。
     setSkin: (skin) => { track('theme.change'); themeTelemetry(get(), { skin }); apply(get().lang, skin, get().bg, get().modePref, get().seed); notify() },
@@ -276,7 +282,11 @@ export const useTheme = create<ThemeState>((set, get) => {
       persistPref(pref)
       return withModeTransition(() => { apply(get().lang, get().skin, get().bg, pref, get().seed); notify() })
     },
-    setTheme: (lang, skin, bg, pref) => { if (lang !== get().lang) markLanguageChosen(); track('theme.change'); themeTelemetry(get(), { lang, skin, bg, pref }); persistPref(pref); apply(lang, skin, bg, pref, get().seed); notify() },
+    setTheme: (lang, skin0, bg0, pref) => {
+      if (lang !== get().lang) markLanguageChosen()
+      const { skin, bg } = paletteForLanguageSwitch(get().lang, lang, skin0, bg0)
+      track('theme.change'); themeTelemetry(get(), { lang, skin, bg, pref }); persistPref(pref); apply(lang, skin, bg, pref, get().seed); notify()
+    },
     setSeed: (seed) => { apply(get().lang, 'custom', get().bg, get().modePref, seed); notify() },
     // 只更新 seed 值 + 持久化(若当前是 custom 则即时重应用);不强行切到 custom——对齐 App.tsx onSeedChange。
     setSeedValue: (seed) => {

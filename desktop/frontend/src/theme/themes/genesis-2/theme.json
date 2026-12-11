@@ -1,0 +1,23 @@
+{
+  "id": "genesis-2",
+  "name": "Genesis 2.0",
+  "description": "结构同 Genesis;选它会换上 Genesis 2.0 配色:暗色主区最深、侧栏亮一档、卡片再亮一档,浅色同经典。之后仍可换配色。",
+  "descriptionEn": "Same layout as Genesis, with the Genesis 2.0 palette: in dark mode the main view is darkest, with a lighter sidebar and cards. Light mode matches Classic. You can still change the palette.",
+  "version": "1.0.0",
+  "author": "Forsion",
+  "supportsDarkMode": true,
+  "tags": ["lcl", "paper", "mono"],
+  "palette": "genesis2",
+  "preview": {
+    "shape": "paper",
+    "background": {
+      "light": "linear-gradient(135deg, #f8f7f6 0%, #efeeec 100%)",
+      "dark": "linear-gradient(135deg, #1a1a19 0%, #2c2b2a 100%)"
+    },
+    "accent": "#1c1c1c",
+    "title": { "text": "Genesis 2.0" },
+    "tagline": "深色主区最深 · 试用",
+    "taglineEn": "Darkest main view · preview",
+    "swatches": ["#1c1c1c", "#f8f7f6", "#1a1a19", "#2c2b2a"]
+  }
+}
