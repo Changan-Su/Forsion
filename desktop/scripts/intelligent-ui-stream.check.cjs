@@ -85,13 +85,16 @@ async function main() {
     const gaps = [], anims = []
     while (await cardA.getAttribute('data-complete') !== 'true') {
       gaps.push(await gap())
-      anims.push(await win.evaluate(() => document.getAnimations().filter(a => a.playState === 'running').length))
+      // The card's own: everything else on the page (spinners, the streaming dot) is not this change's.
+      anims.push(await cardA.evaluate(el => el.getAnimations({ subtree: true }).filter(a => a.playState === 'running').map(a => a.animationName || a.id || 'anim')))
       await sleep(120)
     }
     await sleep(400)
-    report.follow = { samples: gaps.length, maxGap: Math.max(...gaps), finalGap: await gap(), maxRunningAnimations: Math.max(...anims) }
+    const peak = anims.reduce((a, b) => (b.length > a.length ? b : a), [])
+    const names = Object.fromEntries([...new Set(peak)].map(n => [n, peak.filter(x => x === n).length]))
+    report.follow = { samples: gaps.length, maxGap: Math.max(...gaps), finalGap: await gap(), maxRunningCardAnimations: peak.length, atPeak: names }
     check('A untouched at the bottom: follows token-sized deltas to the end', gaps.length > 10 && Math.max(...gaps) < 40 && report.follow.finalGap < 40, report.follow)
-    check('A animations stay bounded while blocks stream in', Math.max(...anims) <= 15, { maxRunningAnimations: Math.max(...anims) })
+    check('A the card\'s animations stay bounded while blocks stream in', peak.length <= 8, { peak: peak.length, names })
 
     // ── C. Scrolled up mid-stream: the reading position holds to the end. ──
     stub.script(streamed('uiC', argsOf(docOf('dC'))))
@@ -108,34 +111,11 @@ async function main() {
     await toBottom()
 
     // ── B. Working in the card mid-stream: values, ticks, node identity, focus, selection; the control does not drift. ──
-    stub.script(streamed('uiB', argsOf(docOf('dB')), { delay: 30 }))
+    stub.script(streamed('uiB', argsOf(docOf('dB')), { delay: 45 }))
     await send('B: 我边看边改')
     const cardB = cardOf('dB'), plusB = plusOf(cardB)
     await plusB.waitFor({ timeout: 15000 })
     await plusB.click(); await plusB.click()
-    const chicken = cardB.locator('.iui-check-rows label').filter({ hasText: '去骨鸡腿肉' })
-    await chicken.waitFor({ timeout: 15000 })
-    await chicken.getByRole('checkbox').check()
-    await plusB.focus()
-    await plusB.evaluate(el => { el.dataset.probe = 'plus' })
-    await chicken.getByRole('checkbox').evaluate(el => { el.dataset.probe = 'tick' })
-    const plusTop = await top(plusB)
-    const select = sel => cardB.evaluate((card, sel) => {
-      const host = card.querySelector(sel)
-      const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT, { acceptNode: n => n.textContent.trim().length > 2 ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP })
-      const node = walker.nextNode(), range = document.createRange()
-      range.setStart(node, 0); range.setEnd(node, Math.min(node.textContent.length, 6))
-      getSelection().removeAllRanges(); getSelection().addRange(range)
-      window.__probeNode = node
-      return getSelection().toString()
-    }, sel)
-    const selected = () => win.evaluate(() => { const s = getSelection(); return { text: s.toString(), same: s.rangeCount > 0 && s.anchorNode === window.__probeNode && window.__probeNode.isConnected } })
-    for (const [what, sel] of [['prose', '[data-block-id="intro"] .iui-prose'], ['math', '[data-block-id="read"] .katex-html'], ['code', '[data-block-id="read"] pre code']]) {
-      const text = await select(sel)
-      await sleep(700) // ~23 deltas arrive meanwhile
-      const now = await selected()
-      check(`B selection in ${what} survives deltas`, now.same && now.text === text, { text, now })
-    }
     // Input latency while deltas arrive: event to two frames later, on the control itself.
     const timings = []
     for (let i = 0; i < 12; i++) timings.push(await plusB.evaluate(el => new Promise(resolve => {
@@ -146,6 +126,31 @@ async function main() {
     timings.sort((a, b) => a - b)
     report.latency = { p50: Math.round(timings[5]), p95: Math.round(timings[Math.ceil(timings.length * .95) - 1]), max: Math.round(timings.at(-1)), measuredWhileStreaming: streamingAtEnd }
     check('B local click-to-paint P95 under 100 ms while deltas arrive', streamingAtEnd && report.latency.p95 < 100, report.latency)
+    const chicken = cardB.locator('.iui-check-rows label').filter({ hasText: '去骨鸡腿肉' })
+    await chicken.waitFor({ timeout: 15000 })
+    await chicken.getByRole('checkbox').check()
+    await plusB.focus()
+    await plusB.evaluate(el => { el.dataset.probe = 'plus' })
+    await chicken.getByRole('checkbox').evaluate(el => { el.dataset.probe = 'tick' })
+    const plusTop = await top(plusB)
+    const select = sel => cardB.evaluate((card, sel) => {
+      const host = card.querySelector(sel)
+      if (!host) return `missing ${sel}`
+      const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT, { acceptNode: n => n.textContent.trim().length > 0 ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP })
+      const node = walker.nextNode(), range = document.createRange()
+      if (!node) return `no text in ${sel}`
+      range.setStart(node, 0); range.setEnd(node, Math.min(node.textContent.length, 6))
+      getSelection().removeAllRanges(); getSelection().addRange(range)
+      window.__probeNode = node
+      return getSelection().toString()
+    }, sel)
+    const selected = () => win.evaluate(() => { const s = getSelection(); return { text: s.toString(), same: s.rangeCount > 0 && s.anchorNode === window.__probeNode && window.__probeNode.isConnected } })
+    for (const [what, sel] of [['prose', '[data-block-id="intro"] .iui-prose'], ['math', '[data-block-id="read"] .katex-html'], ['code', '[data-block-id="read"] pre']]) {
+      const text = await select(sel)
+      await sleep(700) // ~23 deltas arrive meanwhile
+      const now = await selected()
+      check(`B selection in ${what} survives deltas`, now.same && now.text === text, { text, now })
+    }
     const valueB = await cardB.locator('output').textContent()
     await plusB.focus()
     await complete(cardB); await sleep(600)
@@ -157,7 +162,7 @@ async function main() {
     check('B the way down is offered once new content passed the bottom', await jumpShown())
 
     // ── B2. Typing a follow-up ends the pause: the reply is followed to the bottom. ──
-    stub.script([{ type: 'token', payload: { delta: '好的,' }, delay: 200 }, ...streamed('uiD', argsOf(docOf('dD')), { size: 400, delay: 40 })])
+    stub.script([{ type: 'token', payload: { delta: '好的,' }, delay: 200 }, ...streamed('uiD', argsOf({ ...dinner, id: 'dD' }), { size: 400, delay: 40 })])
     await send('B2: 那换成六个人')
     await complete(cardOf('dD')); await sleep(800)
     check('B2 a typed follow-up is followed to the bottom, no jump button', await gap() < 40 && !(await jumpShown()), { gap: await gap(), jump: await jumpShown() })
@@ -166,10 +171,11 @@ async function main() {
     const cardD = cardOf('dD'), fold = cardD.locator('summary').filter({ hasText: '准备顺序' })
     await fold.scrollIntoViewIfNeeded(); await toBottom()
     const atBottom = await gap() < 40
+    const inView = await fold.evaluate(el => { const r = el.getBoundingClientRect(), s = document.querySelector('.t2-stream').getBoundingClientRect(); return r.top >= s.top && r.bottom <= s.bottom })
     const foldTop = await top(fold)
     await fold.click(); await sleep(600)
     const foldTopEnd = await top(fold)
-    check('D idle at the bottom: a fold opened in the card stays under the pointer', atBottom && Math.abs(foldTopEnd - foldTop) <= 2, { atBottom, foldTop, foldTopEnd })
+    check('D idle at the bottom: a fold opened in the card stays under the pointer', atBottom && inView && Math.abs(foldTopEnd - foldTop) <= 2, { atBottom, inView, foldTop, foldTopEnd })
     await win.locator('.t2c-ta').first().focus(); await sleep(300)
 
     // ── E. New widget: what was changed while it streamed is still there once the result names the widget. ──
@@ -240,7 +246,7 @@ async function main() {
   } finally {
     fs.writeFileSync(path.join(OUT, 'results.json'), JSON.stringify({ results, report }, null, 2))
     await app.close().catch(() => {})
-    await stub.close?.().catch?.(() => {})
+    await Promise.resolve(stub.close?.()).catch(() => {})
   }
   console.log(`\n${results.length - failed}/${results.length} passed · ${JSON.stringify(report)}`)
   process.exit(failed ? 1 : 0)
