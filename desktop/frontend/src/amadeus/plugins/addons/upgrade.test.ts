@@ -403,7 +403,7 @@ describe('② 汇总信', () => {
     env.sources = ONE('1.0.0')
     await st().loadExternal(); await settle()
     env.failInbox = true
-    await relaunch(ONE('1.1.0', ['start-review']), { inboxRetryMs: 300 }) // 必需的 export 没了 → 没对上
+    await relaunch(ONE('1.1.0', ['start-review']), { inboxRetryMs: 1500 }) // 必需的 export 没了 → 没对上(补发留足余量:先核完「还没发」再到点)
     expect(state('anki')).toBe('mismatch')
     expect(env.inbox).toHaveLength(0)
     // 引擎起来了,而且已经过了让位上限;补发还没到点时又核了一遍
