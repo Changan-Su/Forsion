@@ -8,6 +8,11 @@ on:
         type: choice
         default: windows-2022
         options: [windows-2022, windows-11-arm]
+      probe:
+        description: Native clipboard or clipboard history
+        type: choice
+        default: native
+        options: [native, history, inventory]
   pull_request:
     paths:
       - '.github/workflows/probe-windows-plugin-desktop.yml'
@@ -48,8 +53,13 @@ jobs:
           git rev-parse HEAD | Set-Content (Join-Path $EvidenceDir 'source-commit.txt')
           & scripts/lib/dictation-clipboard-capabilities.ps1 $EvidenceDir
       - name: Exercise delayed and native clipboard formats with synthetic data
+        if: inputs.probe == 'native'
         working-directory: desktop
         run: node scripts/dictation-clipboard-native.cjs outputs/windows-dictation-clipboard
+      - name: Compare ordinary and protected clipboard history on the isolated desktop
+        if: inputs.probe == 'history'
+        working-directory: desktop
+        run: node scripts/dictation-clipboard-native.cjs outputs/windows-dictation-clipboard history
       - uses: actions/upload-artifact@v7
         if: always()
         with:

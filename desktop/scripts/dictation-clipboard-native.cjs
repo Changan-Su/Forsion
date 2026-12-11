@@ -1,10 +1,11 @@
 const assert = require('node:assert/strict')
-const { spawn } = require('node:child_process')
+const { execFile, spawn } = require('node:child_process')
 const fs = require('node:fs/promises')
 const path = require('node:path')
 const { createInterface } = require('node:readline')
 const { pathToFileURL } = require('node:url')
 const { setTimeout: delay } = require('node:timers/promises')
+const { promisify } = require('node:util')
 
 assert.equal(process.platform, 'win32')
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
@@ -20,6 +21,7 @@ const read = name => fs.readFile(path.join(evidence, name), 'utf8')
 const remove = name => fs.rm(path.join(evidence, name), { force: true })
 const artifacts = []
 const failures = []
+const historyMode = process.argv[3] === 'history'
 
 async function receipt(name, json = false) {
   const end = Date.now() + 25000
@@ -43,11 +45,25 @@ function launch(args) {
   })
 }
 
-async function rawWorker() {
+async function rawWorker({ includeInHistory = false, inspectBitmap = false } = {}) {
   const worker = path.join(evidence, 'worker.mts')
   await fs.copyFile(path.join(__dirname, '../electron/dictation/winDriver.ts'), worker)
   const { WIN_DRIVER_SCRIPT } = await import(pathToFileURL(worker).href)
-  const child = launch(['-EncodedCommand', Buffer.from(WIN_DRIVER_SCRIPT, 'utf16le').toString('base64')])
+  let script = WIN_DRIVER_SCRIPT
+  if (includeInHistory) {
+    const lines = script.split('\n')
+    const marker = lines.filter(line => line.includes("$data.SetData('CanIncludeInClipboardHistory'"))
+    assert.equal(marker.length, 1)
+    script = lines.filter(line => line !== marker[0]).join('\n')
+  }
+  if (inspectBitmap) {
+    const point = '    if ($null -eq $d) { return'
+    assert.ok(script.includes(point))
+    const inspect = '    $formatType = if ($null -eq $d) { "null" } else { $d.GetType().FullName }' + '\n' +
+      '    [Console]::Error.WriteLine("QA-FORMAT $fmt $formatType")' + '\n'
+    script = script.replace(point, inspect + point)
+  }
+  const child = launch(['-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')])
   let stderr = ''
   child.stderr.setEncoding('utf8').on('data', data => { stderr = (stderr + data).slice(-3000) })
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
@@ -67,6 +83,7 @@ async function rawWorker() {
       assert.equal(result.error, undefined, stderr)
       return result
     },
+    getDiagnostics() { return stderr.split(/\r?\n/).filter(line => line.includes('QA-FORMAT')) },
     close() { child.kill() },
   }
 }
@@ -78,8 +95,8 @@ async function provider(command, output) {
 }
 
 async function nativeContents() {
-  const [text, type, pixels, custom, sequence] = (await provider('read', 'provider.read')).split('|')
-  return { text, type: Number(type), pixels, custom: custom === 'True', sequence: Number(sequence) }
+  const [text, type, pixels, custom, sequence, history, roaming] = (await provider('read', 'provider.read')).split('|')
+  return { text, type: Number(type), pixels, custom: custom === 'True', sequence: Number(sequence), history, roaming }
 }
 
 async function editorStatus(mode) {
@@ -102,6 +119,76 @@ async function runCase(name, action) {
   }
 }
 
+async function historyAction(mode, ...extra) {
+  const { stdout } = await promisify(execFile)(windowsPowerShell, [
+    '-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File',
+    path.join(__dirname, 'lib/dictation-history.ps1'), '-Evidence', evidence, '-Mode', mode, ...extra,
+  ], { windowsHide: true, timeout: 25000 })
+  return JSON.parse(stdout.trim())
+}
+
+async function verifyHistory() {
+  const record = { mode: 'clipboard-history' }
+  artifacts.push(record)
+  try {
+    record.settings = await historyAction('enable')
+    assert.equal(record.settings.enabled, true, JSON.stringify(record.settings))
+    assert.equal(record.settings.roaming, false)
+    const since = Date.now() - 1000
+    const positive = 'Forsion QA PUBLIC clipboard marker ' + since
+    const protectedText = 'Forsion QA PROTECTED clipboard marker ' + since
+    const markers = ['-Positive', positive, '-Protected', protectedText, '-Since', String(since)]
+    async function insert(text, includeInHistory) {
+      const target = (await editorStatus('seed')).target
+      const driver = await rawWorker({ includeInHistory })
+      try {
+        assert.deepEqual((await driver.call({ op: 'front' })).front, target)
+        const result = driver.call({ op: 'insert', target, text, quiet: 0.09, maxWait: 2, settle: 3, deadline: Date.now() + 12000 })
+        let during
+        const until = Date.now() + 2100
+        do {
+          during = await nativeContents()
+          if (during.text === text) break
+          await delay(35)
+        } while (Date.now() < until)
+        const response = await result
+        const after = await editorStatus('read')
+        const receipt = { target, during, response, editor: after.text, restored: after.clipboard }
+        assert.equal(during.text, text, JSON.stringify(receipt))
+        assert.equal(during.history, includeInHistory ? 'missing' : '0', JSON.stringify(receipt))
+        assert.equal(during.roaming, '0', JSON.stringify(receipt))
+        assert.equal(after.text, text)
+        assert.equal(after.clipboard, 'synthetic prior clipboard')
+        return receipt
+      } finally { driver.close() }
+    }
+    record.publicInsert = await insert(positive, true)
+    const end = Date.now() + 9000
+    do {
+      record.before = await historyAction('query', ...markers)
+      assert.equal(record.before.status, 'Success', JSON.stringify(record.before))
+      if (record.before.positive) break
+      await delay(300)
+    } while (Date.now() < end)
+    assert.equal(record.before.positive, true, 'Windows did not retain the eligible control marker')
+    record.protectedInsert = await insert(protectedText, false)
+    await delay(1900)
+    record.after = await historyAction('query', ...markers)
+    assert.equal(record.after.status, 'Success')
+    assert.equal(record.after.positive, true)
+    assert.equal(record.after.protected, false)
+    try {
+      record.panel = await historyAction('panel', ...markers, '-TargetHandle', String(record.protectedInsert.target.window))
+    } catch (error) { record.panel = { observed: false, cause: error.message } }
+    if (record.panel.observed) {
+      assert.equal(record.panel.protected, false)
+      console.log('Win+V shell panel observed. Positive marker visible by UI Automation: ' + record.panel.positive)
+    } else console.log('Windows history API passed. The Win+V shell panel was not observable.')
+  } finally {
+    record.restoredSettings = await historyAction('restore').catch(error => ({ error: error.message }))
+  }
+}
+
 async function main() {
   await fs.mkdir(evidence, { recursive: true })
   const editor = launch(['-File', path.join(__dirname, 'lib/dictation-test-editor.ps1'), evidence])
@@ -111,7 +198,12 @@ async function main() {
   try {
     await receipt('editor.json', true)
     await receipt('provider.ready')
-    driver = await rawWorker()
+    if (historyMode) {
+      await runCase('real Windows history shows eligible insertion and excludes protected insertion', verifyHistory)
+      if (failures.length) process.exitCode = 1
+      return
+    }
+    driver = await rawWorker({ inspectBitmap: true })
 
     async function stage(mode, providerCommand, availableMs = 15000) {
       const target = (await editorStatus('seed')).target
@@ -128,7 +220,8 @@ async function main() {
       const editorAfter = await editorStatus('read')
       const rendering = await read('provider.render').catch(() => '')
       const rendered = await read('provider.rendered').catch(() => '')
-      const data = { mode, target, seeded, before, result, after, editor: editorAfter.text, elapsed, sentAt, rendering, rendered, availableMs }
+      const data = { mode, target, seeded, before, result, after, editor: editorAfter.text, elapsed, sentAt, rendering, rendered, availableMs,
+        formatTypes: driver.getDiagnostics() }
       artifacts.push(data)
       return data
     }

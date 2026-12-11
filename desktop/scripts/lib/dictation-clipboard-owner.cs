@@ -13,6 +13,8 @@ public sealed class DictationClipboardOwner : NativeWindow, IDisposable
     private const string Prior = "Synthetic pre-dictation text";
     private readonly string evidence;
     private readonly uint custom;
+    private readonly uint historyFormat;
+    private readonly uint roamingFormat;
     private readonly System.Windows.Forms.Timer timer;
     private int delay;
     private bool declining;
@@ -29,6 +31,7 @@ public sealed class DictationClipboardOwner : NativeWindow, IDisposable
     [DllImport("kernel32.dll")] private static extern IntPtr GlobalLock(IntPtr memory);
     [DllImport("kernel32.dll")] private static extern bool GlobalUnlock(IntPtr memory);
     [DllImport("kernel32.dll")] private static extern IntPtr GlobalFree(IntPtr memory);
+    [DllImport("kernel32.dll")] private static extern UIntPtr GlobalSize(IntPtr memory);
     [DllImport("gdi32.dll")] private static extern uint GetObjectType(IntPtr handle);
     [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr handle);
 
@@ -36,6 +39,8 @@ public sealed class DictationClipboardOwner : NativeWindow, IDisposable
     {
         evidence = folder;
         custom = RegisterClipboardFormat("Forsion QA native delayed format");
+        historyFormat = RegisterClipboardFormat("CanIncludeInClipboardHistory");
+        roamingFormat = RegisterClipboardFormat("CanUploadToCloudClipboard");
         if (custom == 0) throw new InvalidOperationException("RegisterClipboardFormat failed.");
         CreateHandle(new CreateParams { Caption = "Forsion synthetic clipboard provider" });
         timer = new System.Windows.Forms.Timer { Interval = 35 };
@@ -122,7 +127,8 @@ public sealed class DictationClipboardOwner : NativeWindow, IDisposable
                     pixels = copy.GetPixel(0, 0).ToArgb().ToString("X8") + ":" + copy.GetPixel(3, 3).ToArgb().ToString("X8");
             }
             Receipt("provider.read", string.Join("|", value, type.ToString(), pixels,
-                IsClipboardFormatAvailable(custom).ToString(), GetClipboardSequenceNumber().ToString()));
+                IsClipboardFormatAvailable(custom).ToString(), GetClipboardSequenceNumber().ToString(),
+                ReadDword(historyFormat), ReadDword(roamingFormat)));
         }
         finally { CloseClipboard(); }
     }
@@ -132,6 +138,17 @@ public sealed class DictationClipboardOwner : NativeWindow, IDisposable
         var memory = GlobalLock(handle);
         if (memory == IntPtr.Zero) return "";
         try { return Marshal.PtrToStringUni(memory); }
+        finally { GlobalUnlock(handle); }
+    }
+
+    private static string ReadDword(uint format)
+    {
+        var handle = GetClipboardData(format);
+        if (handle == IntPtr.Zero) return "missing";
+        if (GlobalSize(handle).ToUInt64() < sizeof(int)) return "short";
+        var memory = GlobalLock(handle);
+        if (memory == IntPtr.Zero) return "locked";
+        try { return Marshal.ReadInt32(memory).ToString(); }
         finally { GlobalUnlock(handle); }
     }
 
