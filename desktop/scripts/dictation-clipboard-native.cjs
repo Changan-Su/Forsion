@@ -45,7 +45,7 @@ function launch(args) {
   })
 }
 
-async function rawWorker({ includeInHistory = false, inspectBitmap = false } = {}) {
+async function rawWorker({ includeInHistory = false, inspectBitmap = false, coordinateLock = false } = {}) {
   const worker = path.join(evidence, 'worker.mts')
   await fs.copyFile(path.join(__dirname, '../electron/dictation/winDriver.ts'), worker)
   const { WIN_DRIVER_SCRIPT } = await import(pathToFileURL(worker).href)
@@ -62,6 +62,19 @@ async function rawWorker({ includeInHistory = false, inspectBitmap = false } = {
     const inspect = '    $formatType = if ($null -eq $d) { "null" } else { $d.GetType().FullName }' + '\n' +
       '    [Console]::Error.WriteLine("QA-FORMAT $fmt $formatType")' + '\n'
     script = script.replace(point, inspect + point)
+  }
+  if (coordinateLock) {
+    const quote = name => "'" + path.join(evidence, name).replaceAll("'", "''") + "'"
+    const point = '  $snap = New-Object System.Windows.Forms.DataObject'
+    assert.ok(script.includes(point))
+    // All clipboard reads still run against a genuine, held Win32 clipboard. This only schedules its release.
+    const sync = [
+      '  [Console]::Error.WriteLine("QA-LOCK read returned null: $($null -eq $old)")',
+      "  [IO.File]::WriteAllText(" + quote('provider.unlock') + ", 'snapshot phase ended')",
+      '  for ($try = 0; $try -lt 200 -and ![IO.File]::Exists(' + quote('provider.released') + '); $try++) { Start-Sleep -Milliseconds 10 }',
+      '',
+    ].join('\n')
+    script = script.replace(point, sync + point)
   }
   const child = launch(['-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')])
   let stderr = ''
@@ -83,7 +96,7 @@ async function rawWorker({ includeInHistory = false, inspectBitmap = false } = {
       assert.equal(result.error, undefined, stderr)
       return result
     },
-    getDiagnostics() { return stderr.split(/\r?\n/).filter(line => line.includes('QA-FORMAT')) },
+    getDiagnostics() { return stderr.split(/\r?\n/).filter(line => line.includes('QA-FORMAT') || line.includes('QA-LOCK')) },
     close() { child.kill() },
   }
 }
@@ -259,6 +272,36 @@ async function main() {
       assert.equal(data.after.custom, true)
       assert.equal(data.after.text, prior)
       assert.equal(data.editor, '')
+    })
+
+    await runCase('temporarily locked clipboard cannot be misread as empty', async () => {
+      const target = (await editorStatus('seed')).target
+      const seedSequence = Number(await provider('text', 'provider.seed'))
+      const before = await nativeContents()
+      assert.equal(before.text, prior)
+      const lockDriver = await rawWorker({ coordinateLock: true })
+      try {
+        assert.deepEqual((await lockDriver.call({ op: 'front' })).front, target)
+        await remove('provider.released')
+        await remove('provider.unlock')
+        const lockedAt = Number(await provider('lock 14500', 'provider.locked'))
+        const started = Date.now()
+        const result = await lockDriver.call({ op: 'insert', target, text: transcript, quiet: 0.05, maxWait: 2, deadline: started + 18000 })
+        const elapsed = Date.now() - started
+        await write('provider.unlock', 'driver replied')
+        const unlockedAt = Number(await receipt('provider.released'))
+        const after = await nativeContents()
+        const editorAfter = await editorStatus('read')
+        artifacts.push({ mode: 'lock', seedSequence, target, before, result, after, editor: editorAfter.text,
+          lockedAt, unlockedAt, elapsed, started, diagnostic: lockDriver.getDiagnostics() })
+        assert.equal(result.outcome, 'paste-failed')
+        assert.equal(after.sequence, before.sequence)
+        assert.equal(after.text, prior)
+        assert.equal(editorAfter.text, '')
+      } finally {
+        await write('provider.unlock', 'clean up')
+        lockDriver.close()
+      }
     })
   } finally {
     await write('clipboard-results.json', JSON.stringify({ artifacts, failures }, null, 2))

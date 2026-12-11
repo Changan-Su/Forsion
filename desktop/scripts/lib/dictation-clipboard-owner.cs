@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -173,7 +174,10 @@ public sealed class DictationClipboardOwner : NativeWindow, IDisposable
                     try
                     {
                         Receipt("provider.locked", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString());
-                        Thread.Sleep(int.Parse(parts[1]));
+                        var hold = Stopwatch.StartNew();
+                        var unlock = Path.Combine(evidence, "provider.unlock");
+                        int duration = int.Parse(parts[1]);
+                        while (hold.ElapsedMilliseconds < duration && !File.Exists(unlock)) Thread.Sleep(10);
                     }
                     finally { CloseClipboard(); }
                     Receipt("provider.released", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString());
