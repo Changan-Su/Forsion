@@ -385,6 +385,23 @@ const api = {
   pluginAddonsEnabled: (): boolean => { try { return ipcRenderer.sendSync('plugins:addonsEnabled') === true } catch { return false } },
   /** 拓展自带的样例跑一轮(插件拓展第 2 期第 4 步;主进程 addonSamples.ts 在样例自己的沙箱槽位里排队跑)。只有主窗调。 */
   addonsRunSamples: (req: { folder: string; id: string; version: string; baseVersion: string; baseData: boolean; bases?: { id: string; version: string }[]; baseDataBy?: Record<string, boolean> }): Promise<unknown> => ipcRenderer.invoke('addons:runSamples', req),
+  /** 让 Tangu 适配(插件拓展第 2 期第 6 步,electron/addonRebase.ts):动作只有主窗收;list / swapped / onChanged 谁都能用。 */
+  addonsRebase: {
+    list: (): Promise<unknown> => ipcRenderer.invoke('addons:rebase:list'),
+    swapped: (): Promise<unknown> => ipcRenderer.invoke('addons:rebase:swapped'),
+    start: (req: unknown): Promise<unknown> => ipcRenderer.invoke('addons:rebase:start', req),
+    verify: (id: string, hooks: unknown): Promise<unknown> => ipcRenderer.invoke('addons:rebase:verify', id, hooks),
+    swap: (id: string, records?: Record<string, string | null> | null): Promise<unknown> => ipcRenderer.invoke('addons:rebase:swap', id, records ?? null),
+    restore: (id: string, why: 'post-check' | 'user', detail?: string): Promise<unknown> => ipcRenderer.invoke('addons:rebase:restore', id, why, detail),
+    report: (id: string, patch: unknown): Promise<unknown> => ipcRenderer.invoke('addons:rebase:report', id, patch),
+    dismiss: (id: string): Promise<unknown> => ipcRenderer.invoke('addons:rebase:dismiss', id),
+    diff: (id: string): Promise<unknown> => ipcRenderer.invoke('addons:rebase:diff', id),
+    onChanged: (cb: (jobs: unknown) => void): (() => void) => {
+      const h = (_e: Electron.IpcRendererEvent, jobs: unknown): void => cb(jobs)
+      ipcRenderer.on('addons:rebase:changed', h)
+      return () => { ipcRenderer.removeListener('addons:rebase:changed', h) }
+    },
+  },
   /** 本窗口订阅着的在飞 run 数(「有会话运行时不休眠」,开关与判定在主进程 keepAwake.ts)。 */
   reportRunningSessions: (count: number): void => ipcRenderer.send('power:running', count),
   /** 在跑 / 等你的会话(托盘 / 菜单栏列出,借鉴 Comma 2.6);各窗口各报一份、主进程按窗口并起来,清洗在 tray.ts sanitizeTraySessions。 */

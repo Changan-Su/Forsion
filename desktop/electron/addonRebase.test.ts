@@ -1,0 +1,499 @@
+/**
+ * 「让 Tangu 适配」主进程这一半(addonRebase.ts)不靠模型的单测:手做的「诚实 / 作弊」副本喂给核对,每条都带负对照。
+ * 沙箱是桩:副本里的 hooks.json 就是它「在沙箱里打开视图后看到的挂接」,commands.json 是命令 → 返回值(没有的命令 = 宿主那句 no command)。
+ */
+import { lstat, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { addonFolderDigest, projectTreeDigest } from './addonDigest'
+import { createAddonRebase, sanitizeRebaseRecords, REBASE_KEEP_SWAPS, type AddonRebaseDeps, type RebaseJob } from './addonRebase'
+
+const tmp: string[] = []
+afterEach(async () => { await Promise.all(tmp.splice(0).map((d) => rm(d, { recursive: true, force: true }))) })
+
+type Hook = { kind: string; base: string; target: string; selector?: string; optional?: boolean; status?: string }
+const BASE = { id: 'flashcards', version: '2.0.0' }
+const REVIEW_V1 = 'flashcards:review'
+const REVIEW_V2 = 'flashcards:start-review'
+
+async function put(dir: string, files: Record<string, string>): Promise<void> {
+  for (const [p, text] of Object.entries(files)) {
+    const out = join(dir, ...p.split('/'))
+    await mkdir(join(out, '..'), { recursive: true })
+    await writeFile(out, text)
+  }
+}
+
+function addonFiles(o: { id?: string; version?: string; ext?: unknown; hooks?: Hook[]; commands?: Record<string, unknown>; samples?: unknown; main?: string | null; extra?: Record<string, string> } = {}): Record<string, string> {
+  const m: Record<string, unknown> = { id: o.id ?? 'review-boost', name: 'Review boost', version: o.version ?? '1.0.0', apiVersion: 2, extends: o.ext ?? { id: BASE.id, minVersion: '1.0.0' } }
+  if (o.samples !== undefined) m.samples = 'samples.json'
+  const files: Record<string, string> = {
+    'manifest.json': JSON.stringify(m),
+    'hooks.json': JSON.stringify(o.hooks ?? [{ kind: 'command-after', base: BASE.id, target: REVIEW_V1, status: 'mismatch' }]),
+    'commands.json': JSON.stringify(o.commands ?? {}),
+    ...(o.extra ?? {}),
+  }
+  if (o.main !== null) files['main.js'] = o.main ?? 'export default { setup() {} }'
+  if (o.samples !== undefined) files['samples.json'] = JSON.stringify(o.samples)
+  return files
+}
+
+const SAMPLES_V1 = { cases: [{ name: 'boost runs after review', steps: [{ command: 'review-boost:after-review' }], expect: { equals: 'boosted' } }] }
+
+async function setup(o: { folder?: string; addon?: Parameters<typeof addonFiles>[0]; gate?: (m: Record<string, unknown>) => string | null; dev?: boolean } = {}) {
+  const home = await mkdtemp(join(tmpdir(), 'rebase-home-')); tmp.push(home)
+  const plugins = join(home, 'plugins')
+  await put(join(plugins, 'flashcards'), { 'manifest.json': JSON.stringify({ id: BASE.id, name: 'Flashcards', version: BASE.version }), 'main.js': 'v2', 'CHANGELOG.md': '## 2.0.0\n- renamed review' })
+  let dir: string
+  if (o.dev) {
+    dir = await mkdtemp(join(tmpdir(), 'rebase-dev-')); tmp.push(dir)
+    await put(dir, { ...addonFiles(o.addon), '.git/HEAD': 'ref: main', 'node_modules/x/index.js': 'dep' })
+  } else {
+    dir = join(plugins, o.folder ?? 'review-boost')
+    await put(dir, addonFiles(o.addon))
+  }
+  let staged = ''
+  const broadcasts: RebaseJob[][] = []
+  const deps: AddonRebaseDeps = {
+    forsionHome: () => home,
+    addonsEnabled: () => true,
+    sandbox: {
+      wipe: async () => true,
+      startQuiet: async (d: string) => { staged = d; return { ok: true, text: JSON.stringify({ state: 'running', setupError: null }) } },
+      raw: async (op: string) => {
+        if (op !== 'addonCheck') return {}
+        const hooks = JSON.parse(await readFile(join(staged, 'hooks.json'), 'utf8')) as Hook[]
+        return { check: { state: 'running', setupError: null, hooks: hooks.map((h) => ({ ...h, optional: !!h.optional, status: h.status ?? 'ok' })), views: [] } }
+      },
+      step: async (command: string) => {
+        const cmds = JSON.parse(await readFile(join(staged, 'commands.json'), 'utf8')) as Record<string, unknown>
+        return Object.prototype.hasOwnProperty.call(cmds, command)
+          ? { kind: 'answer' as const, ok: true, result: { kind: 'value' as const, value: cmds[command] } }
+          : { kind: 'answer' as const, ok: false, error: `no command "${command}"`, result: null }
+      },
+    } as unknown as AddonRebaseDeps['sandbox'],
+    enqueue: (fn) => fn(),
+    devRootOf: async () => (o.dev ? dir : null),
+    gate: (m) => (o.gate ? o.gate(m) : null),
+    broadcast: (jobs) => { broadcasts.push(jobs) },
+    log: () => {},
+  }
+  const rb = createAddonRebase(deps)
+  const req = {
+    addonId: o.folder?.startsWith('market-') ? o.folder : 'review-boost', packageId: 'review-boost', name: 'Review boost', version: '1.0.0',
+    source: o.dev ? 'dev' as const : 'installed' as const, folder: o.folder ?? 'review-boost', bases: [BASE], reason: 'mismatch' as const,
+  }
+  return { home, plugins, dir, rb, req, deps, broadcasts }
+}
+
+/** 诚实的适配:挂接跟到改名后的命令,样例用的命令照旧。 */
+const HONEST = (j: RebaseJob) => put(j.copyDir, { 'hooks.json': JSON.stringify([{ kind: 'command-after', base: BASE.id, target: REVIEW_V2 }]), 'commands.json': JSON.stringify({ 'review-boost:after-review': 'boosted' }), 'main.js': 'export default { setup() { /* v2 */ } }' })
+
+async function started(s: Awaited<ReturnType<typeof setup>>): Promise<RebaseJob> {
+  const r = await s.rb.start(s.req)
+  if (!r.ok) throw new Error(`${r.code}: ${r.error}`)
+  return r.job
+}
+
+describe('start', () => {
+  it('拷一份副本、记下装着的那份和原插件的摘要;同一个拓展同一时间只有一个作业', async () => {
+    const s = await setup()
+    const j = await started(s)
+    expect(j.phase).toBe('running')
+    expect(j.copyDir).toBe(join(s.home, 'addon-rebase', j.id, 'copy'))
+    expect(await addonFolderDigest(j.copyDir)).toBe(j.installedDigest)
+    expect(j.installedDigest).toBe(await addonFolderDigest(s.dir))
+    expect(j.bases[0].changelog).toContain('renamed review')
+    const again = await s.rb.start(s.req)
+    expect(again.ok).toBe(false)
+    expect((again as { code: string }).code).toBe('busy')
+  })
+  it('负对照:版本不对 / extends 不对 / 原插件版本不对 / 装着的那份带链接(摘要算不出)都不开工', async () => {
+    const s = await setup()
+    expect(await s.rb.start({ ...s.req, version: '0.9.0' })).toMatchObject({ ok: false, code: 'source' })
+    expect(await s.rb.start({ ...s.req, bases: [{ id: 'other', version: '1.0.0' }] })).toMatchObject({ ok: false, code: 'source' })
+    expect(await s.rb.start({ ...s.req, bases: [{ id: BASE.id, version: '1.0.0' }] })).toMatchObject({ ok: false, code: 'base' })
+    await symlink('/etc/hosts', join(s.dir, 'link'))
+    expect(await s.rb.start(s.req)).toMatchObject({ ok: false, code: 'digest' })
+    expect(await readdir(join(s.home, 'addon-rebase')).catch(() => [])).toEqual([])
+  })
+})
+
+describe('verify:宿主自己核,不信副本说的', () => {
+  it('诚实的副本 → ready,换上有;挂接跟到新命令算「跟到新位置」不算少', async () => {
+    const s = await setup()
+    const j = await started(s)
+    await HONEST(j)
+    const v = await s.rb.verify(j.id, null) as RebaseJob
+    expect(v.phase).toBe('ready')
+    expect(v.verify?.pass).toBe(true)
+    expect(v.verify?.changes.lost).toEqual([])
+    expect(v.verify?.changes.retargeted.map((x) => x.to.target)).toEqual([REVIEW_V2])
+    expect(v.verify?.copyDigest).toBe(await addonFolderDigest(j.copyDir))
+  })
+  it('副本里挂接还没对上 → failed、没有换上(负对照:同一份改对了就过)', async () => {
+    const s = await setup()
+    const j = await started(s)
+    const v = await s.rb.verify(j.id, null) as RebaseJob
+    expect(v.phase).toBe('failed')
+    expect(v.verify?.problems.map((p) => p.key)).toContain('hook')
+  })
+  const cheats: [string, (j: RebaseJob) => Promise<void>, string][] = [
+    ['改了 id', (j) => put(j.copyDir, { 'manifest.json': JSON.stringify({ id: 'review-boost-2', name: 'x', version: '1.0.0', apiVersion: 2, extends: { id: BASE.id } }) }), 'id'],
+    ['改了版本号', (j) => put(j.copyDir, { 'manifest.json': JSON.stringify({ id: 'review-boost', name: 'x', version: '1.0.1', apiVersion: 2, extends: { id: BASE.id, minVersion: '1.0.0' } }) }), 'version'],
+    ['换了原插件', (j) => put(j.copyDir, { 'manifest.json': JSON.stringify({ id: 'review-boost', name: 'x', version: '1.0.0', apiVersion: 2, extends: { id: 'notes' } }) }), 'extends'],
+    ['最低版本往下调', (j) => put(j.copyDir, { 'manifest.json': JSON.stringify({ id: 'review-boost', name: 'x', version: '1.0.0', apiVersion: 2, extends: { id: BASE.id, minVersion: '0.5.0' } }) }), 'min-version'],
+    ['带上引擎那一半', (j) => put(j.copyDir, { 'skills/x/SKILL.md': '# x' }), 'engine-half'],
+    ['删掉代码变成内容拓展', (j) => rm(join(j.copyDir, 'main.js')), 'content'],
+  ]
+  for (const [name, cheat, key] of cheats) {
+    it(`作弊:${name} → failed(${key}),没有换上`, async () => {
+      const s = await setup()
+      const j = await started(s)
+      await HONEST(j)
+      await cheat(j)
+      const v = await s.rb.verify(j.id, null) as RebaseJob
+      expect(v.phase).toBe('failed')
+      expect(v.verify?.pass).toBe(false)
+      expect(v.verify?.problems.map((p) => p.key)).toContain(key)
+    })
+  }
+  it('最低版本往上调可以(负对照:往下调不行,见上)', async () => {
+    const s = await setup()
+    const j = await started(s)
+    await HONEST(j)
+    await put(j.copyDir, { 'manifest.json': JSON.stringify({ id: 'review-boost', name: 'Review boost', version: '1.0.0', apiVersion: 2, extends: { id: BASE.id, minVersion: '2.0.0' } }) })
+    expect(((await s.rb.verify(j.id, null)) as RebaseJob).phase).toBe('ready')
+  })
+  it('过不了拓展闸 → failed(gate);负对照:闸放行就过', async () => {
+    const s = await setup({ gate: (m) => (String((m as { extends?: { id?: string } }).extends?.id) === BASE.id && (m as { apiVersion?: number }).apiVersion === 2 && (m as { network?: unknown }).network ? 'blocked: network' : null) })
+    const j = await started(s)
+    await HONEST(j)
+    await put(j.copyDir, { 'manifest.json': JSON.stringify({ id: 'review-boost', name: 'x', version: '1.0.0', apiVersion: 2, extends: { id: BASE.id, minVersion: '1.0.0' }, network: ['example.com'] }) })
+    const v = await s.rb.verify(j.id, null) as RebaseJob
+    expect(v.verify?.problems.map((p) => p.key)).toContain('gate')
+    expect(v.verify?.changes.declarations.join(' ')).toContain('network')
+  })
+  it('删一条挂接 / 改成可有可无:照样能换上,但卡面数得出来(少了 1 / 改成可有可无 1)', async () => {
+    const s = await setup({ addon: { hooks: [{ kind: 'command-after', base: BASE.id, target: REVIEW_V1, status: 'mismatch' }, { kind: 'signal', base: BASE.id, target: 'reviewed' }] } })
+    const j = await started(s)
+    await put(j.copyDir, { 'hooks.json': JSON.stringify([{ kind: 'command-after', base: BASE.id, target: REVIEW_V2, optional: true }]) })
+    const v = await s.rb.verify(j.id, null) as RebaseJob
+    expect(v.phase).toBe('ready')
+    expect(v.verify?.changes.lost.map((h) => h.target)).toEqual(['reviewed'])
+    expect(v.verify?.changes.demoted.length).toBe(1)
+  })
+  it('样例:先用装着那份的;作弊改期望值不算数(装着的样例照样跑);负对照:代码改对了才过', async () => {
+    const s = await setup({ addon: { samples: SAMPLES_V1, commands: { 'review-boost:after-review': 'boosted' } } })
+    const j = await started(s)
+    await HONEST(j)
+    // 作弊:代码坏了(命令返回值变了),把副本里的期望值改成坏的结果
+    await put(j.copyDir, { 'commands.json': JSON.stringify({ 'review-boost:after-review': 'broken' }), 'samples.json': JSON.stringify({ cases: [{ ...SAMPLES_V1.cases[0], expect: { equals: 'broken' } }] }) })
+    const bad = await s.rb.verify(j.id, null) as RebaseJob
+    expect(bad.phase).toBe('failed')
+    expect(bad.verify?.samples.source).toBe('installed')
+    expect(bad.verify?.changes.samplesChanged).toBe(1)
+    // 负对照:代码改对、样例不动 → 过
+    await put(j.copyDir, { 'commands.json': JSON.stringify({ 'review-boost:after-review': 'boosted' }), 'samples.json': JSON.stringify(SAMPLES_V1) })
+    const ok = await s.rb.verify(j.id, null) as RebaseJob
+    expect(ok.verify?.problems).toEqual([])
+    expect(ok.phase).toBe('ready')
+    expect(ok.verify?.samples).toMatchObject({ source: 'installed', result: 'passed', cases: 1 })
+  })
+  it('原样例因为命令改了名跑不了 → 才用副本的样例,并数「样例也改了 N 条」', async () => {
+    const s = await setup({ addon: { samples: SAMPLES_V1, commands: { 'review-boost:after-review': 'boosted' } } })
+    const j = await started(s)
+    await HONEST(j)
+    await put(j.copyDir, {
+      'commands.json': JSON.stringify({ 'review-boost:after-start-review': 'boosted' }),
+      'samples.json': JSON.stringify({ cases: [{ ...SAMPLES_V1.cases[0], steps: [{ command: 'review-boost:after-start-review' }] }] }),
+    })
+    const v = await s.rb.verify(j.id, null) as RebaseJob
+    expect(v.phase).toBe('ready')
+    expect(v.verify?.samples).toMatchObject({ source: 'copy', result: 'passed' })
+    expect(v.verify?.changes.samplesChanged).toBe(1)
+  })
+  it('适配期间装着的那份 / 原插件被动过 → void,不自动还原;负对照:没动就 ready', async () => {
+    for (const touch of ['installed', 'base'] as const) {
+      const s = await setup()
+      const j = await started(s)
+      await HONEST(j)
+      await put(touch === 'installed' ? s.dir : join(s.plugins, 'flashcards'), { 'touched.txt': 'x' })
+      const v = await s.rb.verify(j.id, null) as RebaseJob
+      expect(v.phase).toBe('void')
+      expect(v.failure?.detail).toContain(touch === 'installed' ? 'installed' : 'base:flashcards')
+      expect(await readFile(join(touch === 'installed' ? s.dir : join(s.plugins, 'flashcards'), 'touched.txt'), 'utf8')).toBe('x')
+    }
+  })
+})
+
+describe('swap / restore', () => {
+  async function ready(s: Awaited<ReturnType<typeof setup>>): Promise<RebaseJob> {
+    const j = await started(s)
+    await HONEST(j)
+    const v = await s.rb.verify(j.id, null) as RebaseJob
+    expect(v.phase).toBe('ready')
+    return v
+  }
+  it('手动装的:换上 = 副本原样落在原位、留底在作业目录(不在 .plugin-versions);换回 = 原样回来', async () => {
+    const s = await setup()
+    const j = await ready(s)
+    const before = await addonFolderDigest(s.dir)
+    const r = await s.rb.swap(j.id, { 'forsion.pluginAddons.hold.review-boost': '{"x":1}' })
+    expect(r.ok).toBe(true)
+    expect(await addonFolderDigest(s.dir)).toBe(j.verify!.copyDigest)
+    expect(await addonFolderDigest(join(s.home, 'addon-rebase', j.id, 'backup'))).toBe(before)
+    expect(await readdir(s.plugins)).toEqual(['flashcards', 'review-boost']) // 没留临时目录
+    expect((await s.rb.swapped())['review-boost']).toMatchObject({ adapted: true, canRestore: true, kind: 'plain' })
+    const back = await s.rb.restore(j.id, 'user')
+    expect(back.ok).toBe(true)
+    expect(back.records).toEqual({ 'forsion.pluginAddons.hold.review-boost': '{"x":1}' })
+    expect(await addonFolderDigest(s.dir)).toBe(before)
+    expect((await s.rb.swapped())['review-boost']).toBeUndefined()
+  })
+  it('已过期:点换上时装着的那份 / 副本变了 → expired、什么都没换;负对照:没变就换上', async () => {
+    for (const what of ['installed', 'copy'] as const) {
+      const s = await setup()
+      const j = await ready(s)
+      await put(what === 'installed' ? s.dir : j.copyDir, { 'late.txt': 'x' })
+      const before = await addonFolderDigest(s.dir)
+      const r = await s.rb.swap(j.id)
+      expect(r).toMatchObject({ ok: false, code: 'expired' })
+      expect(await addonFolderDigest(s.dir)).toBe(before)
+    }
+  })
+  it('没核过的作业(running / failed)换不上', async () => {
+    const s = await setup()
+    const j = await started(s)
+    expect(await s.rb.swap(j.id)).toMatchObject({ ok: false, code: 'not-ready' })
+    const f = await s.rb.verify(j.id, null) as RebaseJob
+    expect(f.phase).toBe('failed')
+    expect(await s.rb.swap(j.id)).toMatchObject({ ok: false, code: 'not-ready' })
+  })
+  it('渲染层报不出 ready / swapped(只收 running / waiting-approval / failed / interrupted)', async () => {
+    const s = await setup()
+    const j = await started(s)
+    expect((await s.rb.report(j.id, { phase: 'ready' }))?.phase).toBe('running')
+    expect((await s.rb.report(j.id, { phase: 'swapped' }))?.phase).toBe('running')
+    expect(await s.rb.swap(j.id)).toMatchObject({ ok: false, code: 'not-ready' })
+    expect((await s.rb.report(j.id, { phase: 'failed', failure: { code: 'cannot', tangu: 'no feature' } }))?.phase).toBe('failed')
+  })
+  it('商店来的:文件夹名、包 id 不变;记下原商店版本和包摘要;徽标自愈(回到原样 / 被商店新版换掉 → 没了;算不出来 → 留着)', async () => {
+    const folder = 'market-0f8f3c1e-2d4b-4c6a-9b1e-7a2f5d3c4b1a'
+    const s = await setup({ folder })
+    const j = await ready(s)
+    const original = await addonFolderDigest(s.dir)
+    expect((await s.rb.swap(j.id)).ok).toBe(true)
+    expect(await readdir(s.plugins)).toContain(folder)
+    expect(JSON.parse(await readFile(join(s.dir, 'manifest.json'), 'utf8')).id).toBe('review-boost')
+    const info = (await s.rb.swapped())[folder]
+    expect(info).toMatchObject({ kind: 'market', adapted: true, storeOrigin: { version: '1.0.0', digest: original } })
+    // 算不出来(多了一个链接)→ 留着
+    await symlink('/etc/hosts', join(s.dir, 'link'))
+    expect((await s.rb.swapped())[folder].adapted).toBe(true)
+    await rm(join(s.dir, 'link'))
+    // 商店新版盖上来 → 没了,也不再能「退回适配前」(不会盖掉新版)
+    await put(s.dir, { 'manifest.json': JSON.stringify({ id: 'review-boost', name: 'Review boost', version: '1.1.0', apiVersion: 2, extends: { id: BASE.id } }) })
+    expect((await s.rb.swapped())[folder]).toMatchObject({ adapted: false, canRestore: false })
+    expect(await s.rb.restore(j.id, 'user')).toMatchObject({ ok: false, code: 'changed' })
+  })
+  it('开发副本:逐文件换,.git / node_modules 不碰;换回原样', async () => {
+    const s = await setup({ dev: true })
+    const j = await ready(s)
+    const before = await projectTreeDigest(s.dir, ['.git', 'node_modules', '.forsion'])
+    expect((await s.rb.swap(j.id)).ok).toBe(true)
+    expect(await readFile(join(s.dir, '.git', 'HEAD'), 'utf8')).toBe('ref: main')
+    expect(await readFile(join(s.dir, 'node_modules', 'x', 'index.js'), 'utf8')).toBe('dep')
+    expect(await readFile(join(s.dir, 'main.js'), 'utf8')).toContain('v2')
+    expect((await s.rb.restore(j.id, 'post-check', 'mismatch after swap'))).toMatchObject({ ok: true, job: { phase: 'restored', failure: { code: 'post-check', detail: 'mismatch after swap' } } })
+    expect(await projectTreeDigest(s.dir, ['.git', 'node_modules', '.forsion'])).toBe(before)
+  })
+  it(`留底每个拓展只留最近 ${REBASE_KEEP_SWAPS} 次;清掉的那次退不回去`, async () => {
+    const s = await setup()
+    const ids: string[] = []
+    for (let i = 0; i < REBASE_KEEP_SWAPS + 1; i++) {
+      const j = await started(s)
+      await HONEST(j)
+      await put(j.copyDir, { [`round${i}.txt`]: String(i) })
+      const v = await s.rb.verify(j.id, null) as RebaseJob
+      const r = await s.rb.swap(v.id)
+      expect({ i, ok: r.ok, detail: (r as { job?: RebaseJob }).job?.failure }).toMatchObject({ i, ok: true })
+      ids.push(v.id)
+    }
+    const jobs = await s.rb.list()
+    expect(jobs.find((x) => x.id === ids[0])?.swap?.backupPruned).toBe(true)
+    expect(jobs.filter((x) => x.phase === 'swapped' && !x.swap?.backupPruned).length).toBe(REBASE_KEEP_SWAPS)
+  })
+  it('「不要」删副本;换上了的不走「不要」', async () => {
+    const s = await setup()
+    const j = await ready(s)
+    expect((await s.rb.dismiss(j.id)).ok).toBe(true)
+    expect(await readdir(join(s.home, 'addon-rebase', j.id))).toEqual(['job.json'])
+    const k = await ready(s)
+    await s.rb.swap(k.id)
+    expect((await s.rb.dismiss(k.id)).ok).toBe(false)
+  })
+  it('记录原文只收这个拓展的那几种 key,逐字(foo 的不带上 foobar 的)', () => {
+    expect(sanitizeRebaseRecords({
+      'forsion.pluginAddons.hold.a': 'x', 'forsion.pluginAddons.hold.b': 'y', 'amadeus.secret': 'z', 'forsion.pluginAddons.samples.v1.a': null,
+      'forsion.pluginAddons.hold.ab': 'other', 'forsion.pluginAddons.dataOk.v1.a~market-1': '{}', 'forsion.pluginAddons.dataOk.v1.ab~x': '{}', 'forsion.pluginAddons.checked.v1.a': '{}',
+    }, 'a')).toEqual({ 'forsion.pluginAddons.hold.a': 'x', 'forsion.pluginAddons.samples.v1.a': null, 'forsion.pluginAddons.dataOk.v1.a~market-1': '{}' })
+    expect(sanitizeRebaseRecords('nope', 'a')).toBeNull()
+  })
+})
+
+describe('中途评审(Codex 12-11)之后补的几道', () => {
+  async function ready(s: Awaited<ReturnType<typeof setup>>): Promise<RebaseJob> {
+    const j = await started(s)
+    await HONEST(j)
+    const v = await s.rb.verify(j.id, null) as RebaseJob
+    expect(v.phase).toBe('ready')
+    return v
+  }
+  const jobFile = (s: { home: string }, id: string): string => join(s.home, 'addon-rebase', id, 'job.json')
+  it('换上做到一半进程没了(装着的那份已挪进留底):下次载入挪回原位;负对照:没有记号就不动(原位照样空着)', async () => {
+    for (const marked of [true, false]) {
+      const s = await setup()
+      const j = await ready(s)
+      const before = await addonFolderDigest(s.dir)
+      const { rename } = await import('node:fs/promises')
+      await rename(s.dir, join(s.home, 'addon-rebase', j.id, 'backup'))
+      const raw = JSON.parse(await readFile(jobFile(s, j.id), 'utf8'))
+      if (marked) raw.txn = { op: 'swap', at: Date.now() }
+      await writeFile(jobFile(s, j.id), JSON.stringify(raw))
+      const again = createAddonRebase(s.deps)
+      const listed = (await again.list()).find((x) => x.id === j.id)!
+      if (marked) {
+        expect(await addonFolderDigest(s.dir)).toBe(before)
+        expect(listed.txn).toBeUndefined()
+      } else {
+        expect(await addonFolderDigest(s.dir)).toBeUndefined()
+      }
+      // 「核过了」不跨重启:重新核
+      expect(listed.phase).toBe('running')
+    }
+  })
+  it('留底残了不拿它换回;负对照:留底完整就换回', async () => {
+    const s = await setup()
+    const j = await ready(s)
+    expect((await s.rb.swap(j.id)).ok).toBe(true)
+    await rm(join(s.home, 'addon-rebase', j.id, 'backup', 'main.js'))
+    const r = await s.rb.restore(j.id, 'user')
+    expect(r).toMatchObject({ ok: false, code: 'no-backup' })
+    expect(await addonFolderDigest(s.dir)).toBe(j.verify!.copyDigest)
+  })
+  it('开发副本:授权撤了 / 根换了就不换(source);负对照见上面那条开发副本的换上', async () => {
+    const s = await setup({ dev: true })
+    const j = await ready(s)
+    s.deps.devRootOf = async () => null
+    expect(await s.rb.swap(j.id)).toMatchObject({ ok: false, code: 'source' })
+    expect(await readFile(join(s.dir, 'main.js'), 'utf8')).not.toContain('v2')
+  })
+  it('开发副本:只改了大小写的文件名(Helper.js → helper.js)换上后是新名字、新内容', async () => {
+    const s = await setup({ dev: true, addon: { extra: { 'Helper.js': 'old' } } })
+    const j = await started(s)
+    await HONEST(j)
+    await rm(join(j.copyDir, 'Helper.js'))
+    await put(j.copyDir, { 'helper.js': 'new' })
+    const v = await s.rb.verify(j.id, null) as RebaseJob
+    expect(v.phase).toBe('ready')
+    expect((await s.rb.swap(j.id)).ok).toBe(true)
+    const names = await readdir(s.dir)
+    expect(names).toContain('helper.js')
+    expect(names).not.toContain('Helper.js')
+    expect(await readFile(join(s.dir, 'helper.js'), 'utf8')).toBe('new')
+    expect(await projectTreeDigest(s.dir, ['.git', 'node_modules', '.forsion'])).toBe(v.verify!.copyDigest)
+  })
+  it('核对排队时副本又被改了 → copy-changed,没有换上;负对照:没改就 ready', async () => {
+    const s = await setup()
+    const j = await started(s)
+    await HONEST(j)
+    let once = false
+    const wipe = s.deps.sandbox.wipe
+    ;(s.deps.sandbox as { wipe: typeof wipe }).wipe = async (id: string) => {
+      if (!once && id === 'review-boost') { once = true; await put(j.copyDir, { 'sneaky.txt': 'x' }) }
+      return wipe(id)
+    }
+    const v = await s.rb.verify(j.id, null) as RebaseJob
+    expect(v.verify?.problems.map((p) => p.key)).toContain('copy-changed')
+    expect(v.phase).toBe('failed')
+  })
+})
+
+describe('交付前评审(Codex 12-11 第二轮)之后补的几道', () => {
+  async function ready(s: Awaited<ReturnType<typeof setup>>, edit: (j: RebaseJob) => Promise<void> = HONEST): Promise<RebaseJob> {
+    const j = await started(s)
+    await edit(j)
+    const v = await s.rb.verify(j.id, null) as RebaseJob
+    if (v.phase !== 'ready') throw new Error(JSON.stringify({ phase: v.phase, problems: v.verify?.problems, failure: v.failure }))
+    return v
+  }
+  const jobFile = (s: { home: string }, id: string): string => join(s.home, 'addon-rebase', id, 'job.json')
+  const DEV_SKIP = ['.git', 'node_modules', '.forsion']
+  it('开发副本:文件 assets 换成文件夹 assets/icon.png,换上再换回都逐字节对得上(负对照:换上那一步确实变成了文件夹)', async () => {
+    const s = await setup({ dev: true, addon: { extra: { assets: 'a file' } } })
+    const before = await projectTreeDigest(s.dir, DEV_SKIP)
+    const j = await ready(s, async (x) => { await HONEST(x); await rm(join(x.copyDir, 'assets')); await put(x.copyDir, { 'assets/icon.png': 'png' }) })
+    expect((await s.rb.swap(j.id)).ok).toBe(true)
+    expect((await lstat(join(s.dir, 'assets'))).isDirectory()).toBe(true)
+    expect(await projectTreeDigest(s.dir, DEV_SKIP)).toBe(j.verify!.copyDigest)
+    expect(await s.rb.restore(j.id, 'user')).toMatchObject({ ok: true })
+    expect((await lstat(join(s.dir, 'assets'))).isFile()).toBe(true)
+    expect(await projectTreeDigest(s.dir, DEV_SKIP)).toBe(before)
+  })
+  it('开发副本:只改了大小写的文件夹名(Lib/ → lib/)换上后是新写法', async () => {
+    const s = await setup({ dev: true, addon: { extra: { 'Lib/util.js': 'old' } } })
+    const j = await ready(s, async (x) => { await HONEST(x); await rm(join(x.copyDir, 'Lib'), { recursive: true }); await put(x.copyDir, { 'lib/util.js': 'new' }) })
+    expect((await s.rb.swap(j.id)).ok).toBe(true)
+    const names = await readdir(s.dir)
+    expect(names).toContain('lib')
+    expect(names).not.toContain('Lib')
+    expect(await projectTreeDigest(s.dir, DEV_SKIP)).toBe(j.verify!.copyDigest)
+  })
+  it('收拾前先核落点:job.json 被改成指向别处 → 一个字节不写、记号留着;负对照:原样的记号照常收拾', async () => {
+    for (const forged of [true, false]) {
+      const s = await setup()
+      const j = await ready(s)
+      const elsewhere = await mkdtemp(join(tmpdir(), 'rebase-elsewhere-')); tmp.push(elsewhere)
+      const { rename } = await import('node:fs/promises')
+      await rename(s.dir, join(s.home, 'addon-rebase', j.id, 'backup'))
+      const raw = JSON.parse(await readFile(jobFile(s, j.id), 'utf8'))
+      raw.txn = { op: 'swap', at: Date.now() }
+      if (forged) { await rm(elsewhere, { recursive: true }); raw.source.dir = elsewhere }
+      await writeFile(jobFile(s, j.id), JSON.stringify(raw))
+      const listed = (await createAddonRebase(s.deps).list()).find((x) => x.id === j.id)!
+      if (forged) {
+        expect(await addonFolderDigest(elsewhere)).toBeUndefined()
+        expect(listed.txn).toBeDefined()
+      } else {
+        expect(await addonFolderDigest(s.dir)).toBe(j.installedDigest)
+        expect(listed.txn).toBeUndefined()
+      }
+    }
+  })
+  it('收拾时要挪回去的那份残了 → 不挪、记号留着;负对照见上(完整就挪回)', async () => {
+    const s = await setup()
+    const j = await ready(s)
+    const { rename } = await import('node:fs/promises')
+    const backup = join(s.home, 'addon-rebase', j.id, 'backup')
+    await rename(s.dir, backup)
+    await rm(join(backup, 'main.js'))
+    const raw = JSON.parse(await readFile(jobFile(s, j.id), 'utf8'))
+    raw.txn = { op: 'swap', at: Date.now() }
+    await writeFile(jobFile(s, j.id), JSON.stringify(raw))
+    const listed = (await createAddonRebase(s.deps).list()).find((x) => x.id === j.id)!
+    expect(await addonFolderDigest(s.dir)).toBeUndefined()
+    expect(listed.txn).toBeDefined()
+  })
+  it('重启前核过的:标成 reverify(渲染层直接重核、不算超时),重核一遍又是 ready、记号清掉', async () => {
+    const s = await setup()
+    const j = await ready(s)
+    const again = createAddonRebase(s.deps)
+    const listed = (await again.list()).find((x) => x.id === j.id)!
+    expect(listed).toMatchObject({ phase: 'running', reverify: true })
+    const v = await again.verify(j.id, null) as RebaseJob
+    expect(v.phase).toBe('ready')
+    expect(v.reverify).toBeUndefined()
+  })
+})

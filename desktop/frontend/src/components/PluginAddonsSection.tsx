@@ -23,7 +23,7 @@
  * 一边关了两边都关);「它碰了什么」只写挂在这一边的;少装一个原插件 → 一枚中性标签「等〈它〉装上」;另一边开着「只跑原版」→ 那行说是哪一边;
  * 没对上 / 少一处的那几处前面标上是哪一边。拓展自己的详情页说它叠在哪两个上面。
  */
-import React, { useState, useSyncExternalStore, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
+import React, { useEffect, useState, useSyncExternalStore, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { AlertCircle, GripVertical, Layers } from 'lucide-react'
 import { usePluginStore } from '@amadeus/plugins/pluginStore'
 import type { AmadeusPlugin } from '@amadeus/plugins/types'
@@ -37,6 +37,8 @@ import { isAdapterAddon, resolveAddonBases } from '../amadeus/plugins/addons/ada
 import type { AddonDataChange } from '../amadeus/plugins/addons/dataCheck'
 import type { AddonHookRecord } from '../amadeus/plugins/addons/types'
 import '../amadeus/plugins/addons/messages'
+import { addonRebaseActive, addonRebaseReason, addonRebaseSwapped, requestAddonRebase, startAddonRebaseSync, useAddonRebase } from '../amadeus/plugins/addons/rebaseState'
+import '../amadeus/plugins/addons/rebaseMessages'
 import { pluginDisplayName } from '../amadeus/plugins/display'
 import { useI18n } from '../i18n'
 import { ipcErrorText } from '../ipcError'
@@ -248,6 +250,36 @@ function withOther(t: T, a: AmadeusPlugin, base: AmadeusPlugin, locale: 'zh' | '
   return t('settings.amadeusPlugins.addons.with', { other: other.base ? pluginDisplayName(other.base, locale) : other.ext.name || other.ext.id })
 }
 
+/** 「让 Tangu 适配」(第 2 期第 6 步):和「仍然启用」同一行同一层级。没对上 / 数据格式变了 / 样例没过 → 按钮;
+ *  正在适配 → 「适配中…」(点了去会话)+ 取消;换上过、还能退 → 「退回适配前」。作业在主窗编排,这里只发请求。 */
+function rebaseAction(t: T, a: AmadeusPlugin): ReactNode {
+  const active = addonRebaseActive(a.id)
+  if (active) {
+    return (
+      <>
+        <button type="button" className="btn ghost sm" data-addon-rebase-running={a.id} title={t('addonRebase.runningHint')}
+          onClick={() => requestAddonRebase({ op: 'open', jobId: active.id })}>{t('addonRebase.running')}</button>
+        <button type="button" className="btn ghost sm" data-addon-rebase-cancel={a.id}
+          onClick={() => requestAddonRebase({ op: 'cancel', jobId: active.id })}>{t('addonRebase.cancel')}</button>
+      </>
+    )
+  }
+  const swapped = addonRebaseSwapped(a.id)
+  const restore = swapped?.canRestore ? (
+    <button type="button" className="btn ghost sm" data-addon-rebase-restore={a.id}
+      onClick={() => requestAddonRebase({ op: 'restore', jobId: swapped.jobId })}>{t('addonRebase.restore')}</button>
+  ) : null
+  const reason = addonRebaseReason(a, addonStatus(a))
+  if (!reason) return restore
+  return (
+    <>
+      {restore}
+      <button type="button" className="btn ghost sm" data-addon-rebase={a.id} data-addon-rebase-reason={reason} title={t('addonRebase.buttonHint')}
+        onClick={() => requestAddonRebase({ op: 'start', addonId: a.id })}>{t('addonRebase.button')}</button>
+    </>
+  )
+}
+
 /** 状态小标签:和页头「外部」那枚同一种(细描边、小圆角),只换颜色。 */
 const Badge: React.FC<{ tone?: Tone; state?: string; children: React.ReactNode }> = ({ tone, state, children }) => (
   <span className={`plugin-addon-badge${tone ? ` plugin-addon-badge--${tone}` : ''}`} data-addon-state={state}>{children}</span>
@@ -279,6 +311,9 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, renderSwitch, b
   const market = useMarketPluginUpdates()
   useSyncExternalStore(subscribeAddonPreswap, addonPreswapRevision)
   const [holdError, setHoldError] = useState<string | null>(null)
+  useAddonRebase((s) => s.jobs)
+  useAddonRebase((s) => s.swapped)
+  useEffect(() => { startAddonRebaseSync() }, [])
   if (base.extends?.length) return null
   const plugins = usePluginStore.getState().plugins
   const addons = addonsOf(base.id, plugins)
@@ -393,6 +428,7 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, renderSwitch, b
                       )}
                       <span>{name}</span>
                       <Badge>{t(isMarketInstall(a) ? 'settings.amadeusPlugins.addons.source.subscribed' : 'settings.amadeusPlugins.addons.source.mine')}</Badge>
+                      {addonRebaseSwapped(a.id) && <span title={t('addonRebase.adaptedHint')} data-addon-rebase-adapted={a.id}><Badge>{t('addonRebase.adapted')}</Badge></span>}
                     </span>
                   )}
                   description={view.line || view.note || withText ? (
@@ -405,6 +441,7 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, renderSwitch, b
                   control={(
                     <span className="plugin-addon-controls" data-addon-controls={a.id}>
                       {view.action}
+                      {rebaseAction(t, a)}
                       {view.badge && <Badge tone={view.badge.tone} state={view.badge.state}>{view.badge.text}</Badge>}
                       {renderSwitch(a)}
                     </span>

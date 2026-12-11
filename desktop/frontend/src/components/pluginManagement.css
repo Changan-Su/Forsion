@@ -42,12 +42,13 @@
  * 行与行之间细分隔线(零件自带),控件在右。卡本身不再加内衬,内衬交给行。状态小标签和页头「外部」同一种(细描边、小圆角)。 */
 .plugin-card.plugin-addons { padding: 0; overflow: hidden; }
 .plugin-addons .settings-control-row { min-height: 52px; padding: 9px 14px; }
-.plugin-addons .settings-row-control { flex: 0 0 auto; }
+/* 窄窗时控件那一格换到下一行:按行宽封顶,里面的按钮 / 标签 / 开关再自己换行(不然开关被卡片切掉) */
+.plugin-addons .settings-row-control { flex: 0 0 auto; max-width: 100%; min-width: 0; }
 .plugin-addons-only { display: inline-flex; align-items: center; gap: 8px; color: var(--text-muted); font-size: var(--ui-font-meta); white-space: nowrap; }
 .plugin-addon-name { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; font-weight: 500; }
 .plugin-addons .settings-control-copy strong { font-weight: 400; }
 .plugin-addons .settings-control-copy small { max-width: none; }
-.plugin-addon-controls { display: inline-flex; align-items: center; gap: 10px; }
+.plugin-addon-controls { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; row-gap: 6px; max-width: 100%; }
 .plugin-addon-badge { font-size: var(--ui-font-caption); font-weight: 400; color: var(--text-faint); border: var(--border-width) solid var(--overlay-medium, rgba(127, 127, 127, 0.12)); border-radius: var(--radius-xs); padding: 0 4px; white-space: nowrap; line-height: 1.5; }
 .plugin-addon-badge--warn { color: var(--warn, #b8860b); border-color: var(--warn, #b8860b); }
 .plugin-addon-badge--danger { color: var(--danger, #c0392b); border-color: var(--danger, #c0392b); }

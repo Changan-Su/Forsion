@@ -946,6 +946,33 @@ The checkup only checks that anchors are still there. If a new base version chan
 
 While the samples run, the add-on stays off and Settings shows "Checking samples". The summary after a version change waits for the samples (up to 10 minutes), and failed add-ons go under "paused because their samples failed". When only the add-on changed version (not the base) and its samples fail, the user gets a "some add-ons no longer match" message for that base.
 
+### When the base changes: Let Tangu adapt (2026-12-11+, experimental)
+
+When an add-on's row says "Paused · no longer matches", "Data format changed · Needs your OK", or "Paused · Samples failed", or when an adapter has a required hook that no longer matches on one side, the row gets a "Let Tangu adapt" button next to "Turn on anyway". Clicking it:
+
+1. The host copies the installed add-on and starts a background session for Tangu. The session joins the session list, but the window doesn't switch to it. Tangu gets the material: how the base's surface changed between the two versions, the hooks that no longer match, the data fields that changed, the samples and their last result, and the start of the base's `CHANGELOG.md` when there is one. Anything written by authors is passed as material, never as instructions. Tangu edits only the copy. The session uses your default approval mode, capped at "Approve for me": if you normally use "Full access" or a custom mode, this session drops to "Approve for me", so any write outside the copy needs your approval. Meanwhile the row says "Adapting…"; click it to open the session, or click "Cancel" to stop and delete the copy.
+2. When the session ends, the host checks the copy itself and ignores what the session claims:
+   - the copy's `id`, `version` and the plugins in `extends` must not change; `minVersion` may only go up;
+   - no `tangu-plugins/`, `skills/` or `agents/`, no turning into a content add-on without code, and it must pass the add-on gate;
+   - it runs in the samples sandbox against the installed new base, and every required hook must attach;
+   - the installed add-on's samples run first; the copy's samples are used only when the original ones can't run because a command was renamed, and the card then says how many samples changed.
+3. A card arrives in the inbox:
+   - Checks passed: "is adapted". The card lists what the host found: hooks gone, hooks made optional, hooks added, and permissions, network or dependencies newly requested in the manifest. Hooks gone go into the title, for example "is adapted, but 1 hook(s) are gone". Buttons: "Use it", "See changes", "Discard".
+   - Checks failed, Tangu said it can't, the session failed, or it ran over 30 minutes: "Couldn't adapt", with the reason and no "Use it".
+   - The session stopped on an approval: "waiting for you". Forsion restarted before it finished: "was interrupted", with "Start over" or "Discard".
+   - If the installed add-on or the base changed during the adaptation, the result is discarded and nothing is replaced.
+4. "Use it" checks again: the installed add-on and the base must match what they were at the start, and the copy must match what was checked; otherwise the card says "Expired" and offers "Adapt again". After that the host keeps a backup, replaces the folder as a whole, reloads, and checks again in the main window. If that check fails, it puts the previous copy back and sends a message. After a swap the row shows "Adapted here" with "Undo adaptation".
+
+What authors can do:
+
+- Ship `samples.json` (see the previous section). The host uses it to tell whether Tangu's change works; without samples it can only check that the hooks attach.
+- Base authors: say in `CHANGELOG.md` which command ids, class names and activity names changed in each version. Tangu reads it first when adapting.
+- A store add-on keeps its folder, package id and version after a swap, and its access to the base's data is judged the same way. A new store version still updates as usual; the locally adapted copy goes into the previous versions, so the user can roll back to it.
+
+The backup lives in `~/.forsion/addon-rebase/<job>/backup`, not in `.plugin-versions`. The last 2 swaps per add-on keep a backup; it is deleted when used by "Undo adaptation" or when the job is cleared.
+
+Known gap: reinstalling the same version of a locally adapted store add-on overwrites in place without removing extra files, so the result can be a mix of old and new files. Same-version reinstalls behave this way for every plugin.
+
 ### Complete examples
 
 Three add-ons on Flashcards 1.3.0. Its manifest id is `flashcards`; its review desk view is `review`: header `.fc-hdr`, card `.fc-card` with the question in the first `.fc-face` and, after flipping, the answer in `.fc-divider + .fc-face`, and `.fc-cele` when the round is done. Decks are `*.deck.md` vault files: each card is a `<!-- card:ID -->` line followed by a `Q:` block and an `A:` block.
