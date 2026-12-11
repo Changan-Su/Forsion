@@ -107,3 +107,12 @@
 :root[data-theme='genesis-2'][data-platform='mac']:not([data-glass='off']) .dockview-theme-lcl .dv-groupview:not(:has(.wb-tab--icon)) {
   background: var(--bg);
 }
+
+/* 取色开着时，去掉 spaceAmbient.css 的 .shell::after 盖板(仅 mac 玻璃)。
+ * 那层是 46–58% 的 --sidebar-bg + backdrop-filter,把原生玻璃整片盖成同一种紫灰：换 hud / window 材质读数都不变。
+ * 去掉以后，取色的 ::before 渐变直接叠在原生玻璃上，既带内容色又透得出壁纸。
+ * 12-11 用户看了真窗口对比，选了方案 1(docs/ToBeImproved/Genesis2侧栏玻璃材质对比_2026-12-11)。
+ * 这样外壳层也不再挂 backdrop-filter(DESIGN §4 第 1 条)。非 mac 没有原生玻璃，盖板照旧。 */
+:root[data-theme='genesis-2'][data-platform='mac'][data-ambient='on']:not([data-glass='off']) .shell::after {
+  display: none;
+}
