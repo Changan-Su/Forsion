@@ -63,6 +63,10 @@
 真模型回归 `--only iuireading` 覆盖五段式教学→微观态交互→教材阅读→主动即时计算→五段式推导；
 `visualauto` 记录可选卡片使用情况，不再要求至少 4/6 出卡。
 
+报了 `intelligent-ui-form.v1` 的客户端用 `answerForm.ts` 在本地选择本轮提醒，替换原先的逐轮段。释义、翻译、改写、简答和指定文字格式走正文，清单、计划、选项取舍与可调参数优先用原生文档，示意图和仿真用 HTML。手机不调用 HTML 工具。修改同一份计划时优先沿用本轮 `ui_state` 中的进度，不建立持久版本关系。
+
+在 `tangu-agent` 构建后运行 `npm run live:harness -- --only iuiform --model codex/gpt-6-luna`。五题各开一对独立会话，仅切换形式能力。逐题检查文字回答没有调用卡片工具、正例有对应工具的成功回执、主循环发送次数与完成回合数均不增加。`--iuiform-old 1` 单跑旧路径，明细见 `iuiform-evidence.json`。
+
 ### 文档 JSON 写进了正文
 
 模型偶尔把文档 JSON 当正文写出来、不调用工具,用户看到的是回答里夹一大段 JSON、没有卡。agentLoop 在收尾前认这种正文

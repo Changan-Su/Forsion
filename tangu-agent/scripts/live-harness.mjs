@@ -280,6 +280,7 @@ import { fromDb, report as timelineReport } from './stall-timeline.mjs';
 import { bootWithLiveModel } from './lib/live-engine-boot.mjs';
 import { launchChromePipe, pairExtension } from './lib/chrome-pipe.mjs';
 import { pageInstructionsLive } from './lib/page-instructions-live.mjs';
+import { iuiFormLive } from './lib/iui-form-live.mjs';
 import { realUseLive } from './lib/real-use-live.mjs';
 import { humanRealLive } from './lib/human-real-live.mjs';
 import { humanPortraitLive } from './lib/human-portrait-live.mjs';
@@ -445,6 +446,7 @@ for (const key of ['intelligentplan', 'intelligentmedia', 'intelligentplain']) {
 OPT_IN.add('intelligentusers'); KEYS.push('intelligentusers');
 OPT_IN.add('intelligentcards'); KEYS.push('intelligentcards');
 OPT_IN.add('iuireading'); KEYS.push('iuireading');
+OPT_IN.add('iuiform'); KEYS.push('iuiform'); // --only iuiform (#1087):五题分新旧会话配对，逐题核对卡片和主循环请求数。--iuiform-old 1 只跑不报形式能力的对照。
 OPT_IN.add('iuiphone'); KEYS.push('iuiphone'); // --only iuiphone(#1085):手机 App(client=mobile/*,报 intelligent-ui.v1/v2)从输入框要清单 / 对比 / 计算器 / 图片单选 + 来源各一张原生卡,外加一句点名要流程图;引擎给的工具面与系统提示里不许有 intelligent_ui_html,也不许调它(6 个 run)。--iuiphone-old 1 = 老手机不报渲染器(负对照,该红)
 OPT_IN.add('visualauto'); KEYS.push('visualauto'); // --only visualauto:消息里不点名图 / 卡时模型自己出不出卡(8 个 run);改 sketch.ts 的本轮信号 / 两段提示后跑
 OPT_IN.add('uileak'); KEYS.push('uileak'); // --only uileak:模型把卡片的文档 JSON 写进正文时,引擎让它改成真的调用工具(3 个 run);改 agentLoop 的文档自愈后跑
@@ -2048,6 +2050,7 @@ async function run(sessionId, message, timeoutMs = 240_000, extraAgentConfig = {
             if (id) await api(`/agent/runs/${p.runId || runId}/inquiries/${id}`, { method: 'POST', body: JSON.stringify({ answer }) }).catch((err) => { ev.inquiryError = String(err.message); });
           }
           else if (e.type === 'usage') ev.usages.push(p);
+          else if (e.type === 'status' && p.phase === 'llm_call' && p.stage === 'sending') ev.modelRequests = (ev.modelRequests || 0) + 1;
           else if (e.type === 'session_title') ev.sessionTitle = { title: String(p.title || ''), atMs: Date.now() - t0 };
           // 团队运行模式(群聊分叉):发言序 + 收场原因是 group 场景的唯一观测点;done 的 content 恒空,靠 ev.done 判链路走通。
           else if (e.type === 'group_speaker' && p.phase === 'start') ev.group.speakers.push(String(p.slug || '?'));
@@ -3303,6 +3306,9 @@ try {
       return { ok: !ev.error && ev.done && success && contract && noPayloadEcho && groundedImages, detail: ev.error || `groundedImages=${groundedImages}; noPayloadEcho=${noPayloadEcho}; documents=${documents.length}; contract=${contract}; pickRow=${key === 'intelligentmedia' ? `${pickRow}; repeats=${repeats}` : 'n/a'}; correctedErrors=${errors.length}`, output: ev.content, toolCalls: ev.toolCalls, ttftMs: ttft(ev), tokens: tokensOf(ev) };
     });
   }
+  await scenario('iuiform', 'Intelligent UI answer forms and model requests', () =>
+    iuiFormLive({ run, OUT, oldOnly: opt('iuiform-old', '') === '1' }));
+
   // Real model: teaching, useful interaction, then a reading follow-up in the same chat.
   await scenario('iuireading', 'Intelligent UI reading and local interaction', async () => {
     const opts = { clientCapabilities: ['intelligent-ui.v1', 'intelligent-ui.v2'], ui: { visuals: { value: 'auto' } } };

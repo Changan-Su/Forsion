@@ -91,12 +91,12 @@ const ERR = { phase: 'error', stage: 'runtime', message: "TypeError: Cannot read
 type Reply = Record<string, unknown> | null;
 let runSeq = 0;
 /** replies[i] = 第 i 张卡的 tool_result 一到就回的回执(null = 客户端不回)。 */
-async function runToEnd(replies: Reply[], caps: string[] = [RENDER_RECEIPTS_CAP], onRunId?: (runId: string) => void): Promise<{ runId: string; status: string; done: any; statuses: any[]; toolResults: any[]; lateOk: boolean | null; ms: number }> {
+async function runToEnd(replies: Reply[], caps: string[] = [RENDER_RECEIPTS_CAP], onRunId?: (runId: string) => void, turn: { message: string; uiState?: unknown[] } = { message: 'draw a chart' }): Promise<{ runId: string; status: string; done: any; statuses: any[]; toolResults: any[]; lateOk: boolean | null; ms: number }> {
   const runId = `RR${++runSeq}`;
   onRunId?.(runId);
   await createRun({
     id: runId, sessionId: 'S', userId: USER, appId: 'tangu', modelId: 'm1', assistantMessageId: `${runId}-a`,
-    input: { message: 'draw a chart', userMessageId: `${runId}-u`, attachments: [], client: 'desktop/2.14.0', clientCapabilities: caps, agentConfig: { execMode: 'sandbox', cwd: home } },
+    input: { ...turn, userMessageId: `${runId}-u`, attachments: [], client: 'desktop/2.14.0', clientCapabilities: caps, agentConfig: { execMode: 'sandbox', cwd: home } },
   });
   let done: any = null;
   let lateOk: boolean | null = null;
@@ -135,6 +135,48 @@ async function runToEnd(replies: Reply[], caps: string[] = [RENDER_RECEIPTS_CAP]
 const lastPersisted = (): string => { const c = finalizeSpy.mock.calls; return String(c[c.length - 1]?.[0]?.content ?? ''); };
 const lastUserText = (msgs: any[]): string => String([...msgs].reverse().find((m) => m.role === 'user')?.content ?? '');
 const repairs = (statuses: any[]): number => statuses.filter((s) => s?.phase === 'ui_render_repair').length;
+
+describe('answer form at the model boundary', () => {
+  const caps = ['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-data.v1'];
+  const form = 'intelligent-ui-form.v1';
+  it.each([false, true])('uses a single turn note and no classification request (opted in: %s)', async optedIn => {
+    script = [say('A short explanation.')];
+    const r = await runToEnd([], optedIn ? [...caps, form] : caps, undefined, { message: '这个词什么意思' });
+    expect(r.status).toBe('done');
+    expect(streamCalls).toBe(1);
+    expect(r.statuses.filter(s => s.phase === 'llm_call' && s.stage === 'sending')).toHaveLength(streamCalls);
+    const prompt = seenMessages[0].map(m => m.content).join('\n');
+    expect(prompt.includes('## Presentation choice for this turn')).toBe(!optedIn);
+    expect(prompt.includes('## Answer form for this turn')).toBe(optedIn);
+    expect(prompt.includes('Do not call any card tool.')).toBe(optedIn);
+  });
+
+  it('uses exactly the state carried into this turn for a revision', async () => {
+    script = [say('Updated.')];
+    const r = await runToEnd([], [...caps, form], undefined, {
+      message: '剩下的重排一下', uiState: [{ v: 1, callId: 'c', documentId: 'plan', title: 'Study' }],
+    });
+    expect(r.status).toBe('done');
+    expect(streamCalls).toBe(1);
+    const text = lastUserText(seenMessages[0]);
+    expect(text).toContain('Revise the matching card');
+    expect(text).toContain('<ui_state>');
+    expect(text).toContain('document plan');
+  });
+
+  it('honors a text-only steer without a stale visual delivery check', async () => {
+    let id = '';
+    script = [card('A'), async o => {
+      enqueueSteer(id, { id: 'st2', content: '改成表格就行' });
+      return say('Done.')(o);
+    }, say('A table.')];
+    const r = await runToEnd([], [...caps, form], runId => { id = runId; });
+    expect(r.status).toBe('done');
+    expect(streamCalls).toBe(3);
+    expect(lastUserText(seenMessages[2])).toContain('Do not call any card tool.');
+    expect(r.statuses.some(s => s.phase === 'sketch_delivery_nudge')).toBe(false);
+  });
+});
 
 describe('HTML card render receipts at the finish boundary', () => {
   it('feeds one repair note back when the card failed to load, then finishes', async () => {

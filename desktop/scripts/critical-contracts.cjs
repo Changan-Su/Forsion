@@ -15,6 +15,8 @@ const suites = {
     'src/services/museCacheKeepalive.test.ts', 'src/services/museCacheCycle.test.ts',
     'test/liveHarnessUtf8Stream.test.mjs',
     'src/contracts/intelligentUiSurface.test.ts', 'src/contracts/intelligentUiDraft.test.ts',
+    'src/tools/intelligentUiGolden.test.ts', 'src/tools/answerForm.test.ts',
+    'src/services/agentLoop.renderRepair.test.ts', 'test/iuiFormLive.test.mjs',
   ],
   desktop: [
     'electron/remotesync/uploadConsistency.test.ts', 'frontend/src/services/cloudHttpBody.test.ts',
@@ -36,6 +38,7 @@ const suites = {
     'frontend/src/components/intelligentUiData.test.ts', 'frontend/src/components/SubChatsTab.test.ts',
     'frontend/src/stores/appStore.continue.test.ts',
     'frontend/src/services/agentRunService.renew.test.ts', 'frontend/src/stores/appStore.streamBatch.test.ts',
+    'frontend/src/services/uiRendererCapabilities.test.ts', 'frontend/src/services/agentRunService.client.test.ts',
   ],
 };
 function run(project, args) {

@@ -18,6 +18,7 @@ import { computedUiEnabledFor, intelligentUiEnabledFor, intelligentUiSection, in
 import { intelligentUiDataSection, uiDataAnnounced } from '../tools/builtin/intelligentUiData.js';
 import { awaitRenderReceipts, closeRenderReceipts, takeRenderRepairNote } from './renderReceipts.js';
 import { INTELLIGENT_UI_ACTIONS_SECTION, uiActionsAnnounced } from '../tools/builtin/intelligentUiActions.js';
+import { ANSWER_FORM_CAPABILITY, answerTurnSignalFor } from '../tools/builtin/answerForm.js';
 import { withTaskProjectQueue } from './taskProjectQueue.js';
 import { HUMAN_GUIDANCE, readHuman, renderHumanContext } from '../agents/humanStore.js';
 import { humanProjectScope } from './humanContext.js';
@@ -2885,7 +2886,14 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 应用卡:与 list_intelligent_cards 同一判定(有目录才在),没有目录的端(手机)段里也不教 app-card。
     const appCardsEnabled = nativeUiEnabled && uiCards.length > 0;
     const anyVisualTool = sketchEnabled || nativeUiEnabled;
-    const sketchTurnSignal = anyVisualTool ? sketchTurnSignalFor(String(input.message || ''), visualsPref, nativeUiEnabled, computedUiEnabled, sketchEnabled, uiDataAnnounced({ clientCapabilities })) : undefined;
+    // #1087:判定和下文实际发给模型的卡片状态共用同一份限长结果。形式提醒替换原来的本轮段，不加模型回合。
+    const uiState = uiStateContext(normalizeUIStateSnapshots(input.uiState));
+    const formEnabled = anyVisualTool && clientCapabilities?.includes(ANSWER_FORM_CAPABILITY);
+    const formGates = { visuals: visualsPref, nativeUi: nativeUiEnabled, computed: computedUiEnabled, html: sketchEnabled, data: uiDataAnnounced({ clientCapabilities }) };
+    const sketchTurnSignal = answerTurnSignalFor({
+      ...formGates, message: String(input.message || ''), uiState: uiState.seen,
+      history: formEnabled && currentUserIndex >= 0 ? history.slice(0, currentUserIndex) : undefined,
+    }, clientCapabilities);
     // 商店卡片之后的重画守卫(10-17):本段出过商店卡片 + 用户没点名要图 → sketch / intelligent_ui 不执行。
     // 单个调用一完成就置位;纯续写分段(applySteering([]))保留,真用户转向开新段时清零、按新消息重算「点名要图」。
     let marketplaceCardsShown = false;
@@ -3540,7 +3548,6 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // 用户在卡片上做过、模型还没看到的事(#1086 03a):作为数据附在本轮 user 尾部,不落 chat_messages、不进历史回放。
       // 续跑沿用同一份(续跑答的仍是这一轮,块里写明「发这条消息时的样子」)。归一是幂等的,input 来自续跑 / 交接也照样归一。
       // 日志只记 run、卡数与长度(live 台架据此断言注入),不记正文。
-      const uiState = uiStateContext(normalizeUIStateSnapshots(input.uiState));
       if (uiState.text) {
         appendToLastUserMessage(uiState.text);
         console.log(`[intelligent-ui] card state injected run=${runId} cards=${uiState.seen.length} chars=${uiState.text.length}`);
@@ -3568,7 +3575,15 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       const firstUser = msgs.findIndex(m => !m.machine);
       for (const message of msgs) if (message.receivedTurn) scope.pending.delete(message.receivedTurn);
       actionAskText += msgs.map((m) => `\n${String(m.content || '')}`).join('');
-      if (msgs.length) { marketplaceCardsShown = false; visualAsked = msgs.some((m) => sketchTurnSignalFor(String(m.content || ''), visualsPref, nativeUiEnabled, computedUiEnabled, sketchEnabled, uiDataAnnounced({ clientCapabilities }))?.kind === 'explicit'); }
+      // 插话也按最新用户意图选一次。机器结局行不算提问，旧客户端仍走原来的商店卡守卫。
+      const steerSignal = formEnabled && firstUser >= 0 ? answerTurnSignalFor({
+        ...formGates, message: msgs.filter(m => !m.machine).map(m => m.content).join('\n'),
+        history: msgs.some(m => m.newTopic) ? undefined : workingMessages,
+      }, clientCapabilities) : undefined;
+      if (msgs.length) {
+        marketplaceCardsShown = false;
+        visualAsked = steerSignal ? steerSignal.kind === 'explicit' : msgs.some((m) => sketchTurnSignalFor(String(m.content || ''), visualsPref, nativeUiEnabled, computedUiEnabled, sketchEnabled, formGates.data)?.kind === 'explicit');
+      }
       toolFailureGuard.reset(); repeatedToolFailure = false; windowRecoveryExhausted = false;
       const finalizedId = currentAssistantId;
       const finalizedContent = finalContent;
@@ -3612,6 +3627,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         const ts = await messageTimestamp(m.id); // 刚落库的转向消息也是已落库行
         if (ts) tagMessageSource(pushed, { id: m.id, ts });
       }
+      if (steerSignal) workingMessages.push({ role: 'user', content: steerSignal.section });
       finalContent = '';
       uiLeakRollback = null; // 换了回合:留着的那条已经随上一条消息落库,不再退
       nudgeRestore = null; // 换了回合:催之前那条回复已随上一段落库
@@ -5182,7 +5198,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         //    只催一次:模型二次检查仍认为图是噪声时允许收尾;用户的「纯文字/不要画」在信号层已排除。——
         //    Only explicit visual requests get a delivery reminder; inferred shapes never force a card.
         // 只在有 HTML 卡时催:手机 App 只有原生文档,点名要的图多半画不出来,本轮信号已让它如实说明,不再逼一张卡
-        if (sketchEnabled && sketchTurnSignal && sketchTurnSignal.kind === 'explicit' && !sketchNudged && !lastIter && !(clientCapabilities?.includes(MARKETPLACE_CARDS_CAPABILITY) && hasMarketplaceCards(allToolResults)) && !allToolCalls.some((c) => isHtmlCardTool(c.function.name) || c.function.name === 'intelligent_ui')) {
+        if (sketchEnabled && sketchTurnSignal && sketchTurnSignal.kind === 'explicit' && (!formEnabled || visualAsked) && !sketchNudged && !lastIter && !(clientCapabilities?.includes(MARKETPLACE_CARDS_CAPABILITY) && hasMarketplaceCards(allToolResults)) && !allToolCalls.some((c) => isHtmlCardTool(c.function.name) || c.function.name === 'intelligent_ui')) {
           sketchNudged = true;
           const replyMsg = pushTurn();
           const nudgeMsg = {
