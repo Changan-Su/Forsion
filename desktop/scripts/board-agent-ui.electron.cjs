@@ -5,7 +5,7 @@
  *
  *   cd tangu-agent && npm run build && cd ../desktop && npm run build
  *   node scripts/board-agent-ui.electron.cjs [--xuan-src <Forsion-Xuan dir with built assets/>] [--model codex/gpt-6-luna]
- *        [--auth ~/.forsion-dev/provider-auth.json] [--out <dir>]
+ *        [--auth ~/.forsion-dev/provider-auth.json] [--out <dir>] [--theme dark]
  *
  * --xuan-src: until Genesis pins a Xuan with the agent core, plant a local build. Its manifest version must be above the
  * bundled one (builtin seeding never downgrades) and must equal the renderer banner (xuanRuntime refuses a mismatch), so
@@ -38,6 +38,8 @@ const ROOT = path.resolve(__dirname, '..')
 const argv = process.argv.slice(2)
 const opt = (name, dflt) => { const i = argv.indexOf('--' + name); return i >= 0 ? argv[i + 1] : dflt }
 const MODEL = opt('model', 'codex/gpt-6-luna')
+/** light / dark: the app's own colour-mode preference (localStorage forsion_theme_pref), set before the board opens. */
+const THEME = opt('theme', '')
 const AUTH = path.resolve(opt('auth', path.join(os.homedir(), '.forsion-dev', 'provider-auth.json')))
 const XUAN = opt('xuan-src', '') && path.resolve(opt('xuan-src'))
 const OUT = path.resolve(opt('out', path.join(ROOT, 'outputs/board-agent-ui', new Date().toISOString().replace(/[:.]/g, '-'))))
@@ -105,6 +107,16 @@ async function main() {
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1600, 1000))
     await win.waitForSelector('.dv-groupview', { state: 'attached', timeout: 90_000 })
     check('onboarding skipped', await skipOnboarding(win))
+    if (THEME) {
+      // The app's own light / dark preference (themeStore persistPref), read at startup: set it, reload, confirm.
+      await win.evaluate((m) => localStorage.setItem('forsion_theme_pref', m), THEME)
+      await win.reload()
+      await win.waitForSelector('.dv-groupview', { state: 'attached', timeout: 90_000 })
+      await delay(1500)
+      const mode = await win.evaluate(() => document.documentElement.classList.contains('dark') ? 'dark' : (document.querySelector('.am-app')?.getAttribute('data-mode') || document.documentElement.dataset.mode || 'light'))
+      report.theme = { asked: THEME, applied: mode }
+      check(`the app is in ${THEME} mode`, mode === THEME || (THEME === 'light' && mode !== 'dark'), report.theme)
+    }
     // The managed engine may still be starting on a busy machine: wait for it rather than checking once.
     let cfg = await win.evaluate(() => window.tangu.getConfig())
     for (const t0 = Date.now(); cfg.backendState?.state === 'starting' && Date.now() - t0 < 90_000;) { await delay(1000); cfg = await win.evaluate(() => window.tangu.getConfig()) }
@@ -126,7 +138,13 @@ async function main() {
     const panel = win.locator('[data-chat-surface="chat-panel"]')
     await panel.locator('.t2c-ta').first().waitFor()
     const sash = await win.evaluate(() => { const p = document.querySelector('[data-chat-surface="chat-panel"]').getBoundingClientRect(); return { x: p.left - 1, y: p.top + p.height / 2 } })
+    const canvasWidth = async () => (await canvas.boundingBox())?.width ?? 0
+    const w0 = await canvasWidth()
     await win.mouse.move(sash.x, sash.y); await win.mouse.down(); await win.mouse.move(sash.x - 170, sash.y, { steps: 12 }); await win.mouse.up()
+    // The camera fit (Xuan agentView) is computed for the canvas size at write time: let the layout settle first.
+    for (const t0 = Date.now(); w0 - (await canvasWidth()) < 120 && Date.now() - t0 < 5000;) await delay(200)
+    await delay(500)
+    report.layout = { canvasBefore: w0, canvasAfter: await canvasWidth() }
 
     async function ask(msg, { midShot } = {}) {
       const startLive = snap('before:' + msg.slice(0, 16)).live
@@ -141,7 +159,7 @@ async function main() {
         status = sql(`select status from agent_runs where id='${runId}'`)[0]?.status
         if (/^(done|completed|failed|error|cancelled|canceled|aborted)$/.test(status || '')) break
         if (sql(`select count(*) n from pending_approvals where run_id='${runId}'`)[0]?.n) { await shot('unexpected-approval'); throw new Error('an approval is pending; this check expects the default auto-approve mode') }
-        if (midShot && !mid && snap('poll').live > startLive) { report.snaps.pop(); mid = await shot(midShot) } else if (midShot && !mid) report.snaps.pop()
+        if (midShot && !mid && snap('poll').live > startLive) { report.snaps.pop(); report.midCanvas = await canvas.boundingBox(); mid = await shot(midShot) } else if (midShot && !mid) report.snaps.pop()
         await delay(600)
       }
       await delay(1500)
@@ -258,6 +276,26 @@ async function main() {
     report.menuFocus = ring
     const ringed = (x) => !!x && !/^none /.test(x.outline) && !/ 0px /.test(x.outline)
     check('the right-click menu has no focus outline', !ringed(ring.popover) && !ringed(ring.ul) && !(ring.activeInMenu && ringed(ring.active)), ring)
+    // Negative control: without amadeus-host.css's `.amx-draw .excalidraw .popover:focus-visible` rule the same focused
+    // wrapper gets the browser's auto ring back (the `outline: revert` rule above it); put the rule back afterwards.
+    const control = await win.evaluate(() => {
+      const pop = document.querySelector('.context-menu-popover:not([data-amx-exit])')
+      for (const sheet of document.styleSheets) {
+        let rules
+        try { rules = sheet.cssRules } catch { continue }
+        for (let i = 0; i < rules.length; i++) {
+          if (rules[i].selectorText !== '.amx-draw .excalidraw .popover:focus-visible') continue
+          const text = rules[i].cssText
+          sheet.deleteRule(i)
+          const without = getComputedStyle(pop).outlineStyle
+          sheet.insertRule(text, i)
+          return { without, with: getComputedStyle(pop).outlineStyle, focused: document.activeElement === pop }
+        }
+      }
+      return null
+    })
+    report.menuFocusControl = control
+    check('negative control: removing the rule brings the auto ring back on the focused menu', !!control && control.focused && control.without === 'auto' && control.with === 'none', control)
     check('「发给 Tangu」 is the first context menu item', first === 'sendToAgent', first)
     await menu.locator('li[data-testid="sendToAgent"] button').click()
     const tile = panel.locator('.att-tile--quote').filter({ hasText: 'Release flow' }).first()
@@ -288,6 +326,24 @@ async function main() {
     check('the first board_read after the move starts with the "user changed" block naming it', read4.startsWith(USER_CHANGED) && new RegExp('moved ' + targetId).test(read4), read4.slice(0, 300))
     await shot('user-moved-answer')
     check('no renderer errors', errors.length === 0, errors)
+
+    // After a reload nothing of this session's per-turn scenes is left: the first card (whose turn the board has long
+    // moved past) shows the board as it is now, marked as such. The app reopens on Home; "continue" on the Tangu tile
+    // opens the conversation in the main area, which is also the wide card layout (WebCard container over 680 px).
+    await win.reload()
+    await win.waitForSelector('.dv-groupview', { state: 'attached', timeout: 90_000 })
+    const resume = win.getByText(/继续：|Continue:/).first()
+    const title = (await resume.innerText()).replace(/^.*?(继续：|Continue:)\s*/, '').trim()
+    await resume.click() // opens the Tangu space (on a new chat); the conversation is in its sidebar under its title
+    await win.getByText(title, { exact: true }).first().click()
+    const card2 = win.locator('[data-board-card]').first()
+    await card2.waitFor({ timeout: 60_000 })
+    await card2.scrollIntoViewIfNeeded()
+    await delay(1500)
+    const thR = await thumbOf(card2)
+    report.thumbAfterReload = { ...thR, cardWidth: await card2.evaluate((c) => c.getBoundingClientRect().width) }
+    await shot('card-after-reload-wide', card2)
+    check('after a reload the first card is marked "现在的样子"', thR.state === 'now' && thR.now && await card2.locator('.board-card-now').isVisible(), report.thumbAfterReload)
     console.log('PASS board agent UI; screenshots + evidence in', OUT)
   } catch (e) {
     if (win) await shot('failure').catch(() => {})
