@@ -21,14 +21,15 @@ async function start(): Promise<void> {
     const modules = document.querySelectorAll<HTMLMetaElement>('meta[name="desktop-module"]')
     await Promise.all([
       ...Array.from(modules, preload),
-      window.tangu.standbySource?.().then((source) => {
+      window.tangu.standbySource?.().then(async (source) => {
         if (source) {
           prepareTanguCode(source)
           const shared = document.querySelectorAll<HTMLMetaElement>('meta[name="desktop-shared-module"]')
-          return Promise.all(Array.from(shared, preload))
+          await Promise.all(Array.from(shared, preload))
+        } else {
+          const module = document.querySelector<HTMLMetaElement>('meta[name="desktop-tangu-module"]')
+          if (module) await preload(module)
         }
-        const module = document.querySelector<HTMLMetaElement>('meta[name="desktop-tangu-module"]')
-        if (module) return preload(module)
       }),
     ])
     document.documentElement.dataset.standby = 'ready'
