@@ -30,6 +30,7 @@
       "desktop/frontend/src/components/IntelligentAppCard.tsx",
       "desktop/frontend/src/components/IntelligentUi.css",
       "desktop/frontend/src/components/IntelligentUi.tsx",
+      "desktop/frontend/src/components/IntelligentUiInputs.tsx",
       "desktop/frontend/src/components/PluginToolCard.css",
       "desktop/frontend/src/components/PluginToolCard.tsx",
       "desktop/frontend/src/components/ProjectIcon.tsx",

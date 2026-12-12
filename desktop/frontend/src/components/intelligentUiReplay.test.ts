@@ -360,6 +360,23 @@ describe('Intelligent UI version presentation', () => {
 })
 
 describe('Intelligent UI arguments and transcript replay', () => {
+  it('uses only the owning answer’s structured web results, inline and in unsegmented history', async () => {
+    const url = 'https://example.org/guide'
+    const card = { version: 1, id: 'ref', title: 'Guide', inputs: [],
+      resources: [{ id: 's', kind: 'source', url, title: 'Supplied', sourceRef: 'w' }],
+      blocks: [{ id: 'list', kind: 'sources', resourceIds: ['s'] }] }
+    const msg = recordToUi({ ...row,
+      tool_calls: [{ id: 'w', function: { name: 'web_search', arguments: '{}' }, ui_content_offset: 7 },
+        { id: 'call_0', function: { name: 'intelligent_ui', arguments: JSON.stringify({ document: JSON.stringify(card) }) }, ui_content_offset: 7 }],
+      tool_results: [{ tool_call_id: 'w', content: 'Results', metadata: { sources: [{ url, title: 'From metadata', retrievedAt: Date.UTC(2026, 1, 1) }] } }, ...row.tool_results],
+    })
+    for (const segments of [msg.segments, undefined]) {
+      await render({ ...msg, segments })
+      expect(host.querySelector('.iui-source')?.textContent).toMatch(/From metadata.*example.org.*2026/)
+      await render({ ...msg, segments, toolEvents: msg.toolEvents?.slice(1) })
+      expect(host.querySelector('.iui-source')?.textContent).toMatch(/Supplied.*(链接|Link)/)
+    }
+  })
   it('keeps the body, each block once and the edited value through a duplicate, rewind, malformed tail and completion', async () => {
     const prefix = args.slice(0, -4)
     await stream(prefix)

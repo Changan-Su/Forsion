@@ -92,4 +92,14 @@ describe('ui state receipts on reopen', () => {
     expect(receiptOfRunInput([])).toEqual([]);
     expect(receiptOfRunInput([card('c1', { checklists: [], inputs: [{ id: 'n', label: 'People', value: '4' }] })])[0]).toMatchObject({ lists: 0, done: 0, total: 0, doneLabels: [] });
   });
+  it('reconstructs the included field ids without copying the answers into history receipts', () => {
+    const inputs = [
+      ...Array.from({ length: 8 }, (_, i) => ({ id: 'p'.repeat(38) + i, label: 'P'.repeat(160), value: Array(8).fill('A'.repeat(160)).join(' · ') })),
+      ...Array.from({ length: 6 }, (_, i) => ({ id: 'form:' + 'f'.repeat(38) + i, label: 'F'.repeat(160), value: 'answer'.repeat(83) + '-' + i })),
+    ];
+    const [receipt] = receiptOfRunInput([card('call', { title: 'T'.repeat(150), inputs, checklists: [] })]);
+    expect(receipt.inputIds).toEqual(inputs.slice(0, 12).map(i => i.id));
+    expect(receipt.pendingInputs).toBe(2);
+    expect(JSON.stringify(receipt)).not.toContain('answer');
+  });
 });

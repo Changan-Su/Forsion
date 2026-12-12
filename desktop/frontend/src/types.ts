@@ -9,6 +9,7 @@ import type { ComputerHistoryApi } from '../../shared/computerHistory'
 import type { LocalUnitsApi } from '../../shared/localUnits'
 export type { DesktopPermissionId, DesktopPermissionRequestOptions, DesktopPermissionsSnapshot, DesktopPermissionState } from '../../shared/desktopPermissions'
 import type { MuseTodoEvidence } from '../../../tangu-agent/src/contracts/clientTypes'
+import type { UIStateSeen } from '../../../tangu-agent/src/contracts/intelligentUiSnapshot'
 // 核心插件化第 2b 步:与 Tangu 共用的数据形状搬进了契约(tangu-agent/src/contracts/clientTypes.ts),这里原样转出,宿主的 import 方不动。
 export type { ThinkingLevel, DefaultModelSlot, VisionMode, TanguDesktopConfig, AgentRunEvent, SubChatSeg, SubChat, SessionRecord, PendingApprovalInfo, HistorianActivityItem, AutomationActionSpec, AutomationWhere, MuseTriggerInfo, AgentScheduleEntry, TeamDef, NormalAgentDef, StandInInfo, BuiltinUpdate, BuiltinUpdateField, AgentConfig, ChannelKind, WorkspaceDescriptor, MessageRecord, FailedRunRecord, UIStateSeenRecord, ModelInfo, ModelsResponse, ProviderQuota, ProjectSettings, ProjectDocInfo, ProjectSkillInfo, ProjectPlanInfo, GitRemoteInfo, GitCommitInfo, GitChangeInfo, GitSummary, GitIdentity, ProjectContext, ProjectRepoInfo, ProjectMemoryView, ProjectMemoryOrganizeOutcome, SkillInfo, SkillCatalogEntry, ToolsResponse, WorkspaceFileMeta, Attachment, DisplayFile, CtxInfo, ToolEvent, MsgSeg, ApprovalRequest, AnswerBy, ApprovalBrowser, ApprovalRemote, ApprovalReason, ApprovalPreviewI18n, InquiryRequest, MuseTodoEvidence, MuseTodoEvidenceKind, SketchItem, TodoItem, TeamWork, LiveWait, UiMessage, BackendStatusInfo, StoredDesktopConfig, UnitInfo } from '../../../tangu-agent/src/contracts/clientTypes'
 export { THINKING_LEVELS, isHomeSession, SHOW_SYSTEM_PROMPT_KEY, isTeamImageAvatar, isIndependentOrbitConfig, CLOUD_WORKSPACE_KEY, ROOTLESS_WORKSPACE_KEY, DEFAULT_LOCAL_WORKSPACE_KEY, DEFAULT_CLOUD_PROJECT, cloudProjectKey, sessionWorkspaceKey, isProjectIconFile } from '../../../tangu-agent/src/contracts/clientTypes'
@@ -53,7 +54,7 @@ export interface StartRunResult {
   assistantMessageId: string
   userMessageId: string
   /** 引擎真写进本轮上下文的卡片状态(#1086 03a);老引擎不回这个字段。 */
-  uiStateSeen?: { callId: string; documentId: string }[]
+  uiStateSeen?: UIStateSeen[]
 }
 
 // ── Special Agents（Historian / Muse;本地）──────────────────────────────────

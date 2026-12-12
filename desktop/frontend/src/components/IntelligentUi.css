@@ -328,6 +328,22 @@
 .t2-iui-carry-line > svg { flex: none; color: var(--signal-mark); }
 .t2-iui-carry-line[data-tone="unknown"] > svg { color: var(--text-muted); }
 
+/* Native inputs use the existing choice grid, action row and focus ring. */
+.iui-choice legend small { font-weight: 400; }
+.iui-choice label:has(input:disabled) { opacity: .55; }
+.iui-choice input:disabled { cursor: default; }
+.iui-form, .iui-form-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
+.iui-form { gap: 14px; }
+.iui-form :is(input, select) { width: 100%; min-width: 0; min-height: 36px; padding: 6px 10px; font: inherit; color: var(--text); background: var(--bg-card); border: var(--border-width, 1px) solid var(--border); border-radius: var(--radius-sm); }
+.iui-form select:focus-visible { outline: var(--focus-ring) solid var(--signal-line); outline-offset: 2px; }
+.iui-form [aria-invalid="true"] { border-color: var(--danger); }
+.intelligent-ui .iui-field-error { color: var(--danger); }
+.iui-chart-basis > a { display: inline-flex; flex-wrap: wrap; gap: 0 8px; min-width: 0; align-items: baseline; }
+@media (pointer: coarse) {
+  .intelligent-ui .iui-form :is(input, select, button), .iui-choice label, .iui-source > a, .iui-source summary, .iui-chart-basis > a { min-height: 44px; }
+  .intelligent-ui .iui-choice :is(.iui-pick-tool, .iui-field-error button) { min-height: 44px; min-width: 44px; }
+}
+
 /* #1097: the original card stays in its message. The shared collapse motion handles the height
    only when the old body was on screen. Keep the streaming and widget layouts intact. */
 .iui10-body[data-instant] { transition: none; }

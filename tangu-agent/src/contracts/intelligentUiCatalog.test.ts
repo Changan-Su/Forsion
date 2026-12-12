@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { INTELLIGENT_UI_INPUTS_SECTION } from '../tools/builtin/intelligentUiInputs.js'
 import { intelligentUiDataSection } from '../tools/builtin/intelligentUiData.js'
-import { UI_CATALOG, UI_DATA_CAPABILITY, UI_V2_BLOCKS, uiCatalogFor, uiCatalogKinds, type UICatalogEntry } from './intelligentUiCatalog.js'
+import { UI_CATALOG, UI_DATA_CAPABILITY, UI_INPUTS_CAPABILITY, UI_V2_BLOCKS, uiCatalogFor, uiCatalogKinds, type UICatalogEntry } from './intelligentUiCatalog.js'
 import { validateUIDocument } from './intelligentUi.js'
 import { intelligentUiSection, intelligentUiV2Section } from '../tools/builtin/intelligentUi.js'
 import { INTELLIGENT_UI_ACTIONS_CAPABILITY, INTELLIGENT_UI_ACTIONS_SECTION } from '../tools/builtin/intelligentUiActions.js'
@@ -20,9 +21,10 @@ describe('Intelligent UI catalog', () => {
     for (const e of UI_CATALOG) {
       const actions = e.gate.capability === INTELLIGENT_UI_ACTIONS_CAPABILITY
       const data = e.gate.capability === UI_DATA_CAPABILITY
-      const doc = validateUIDocument(docOf(e, e.gate.version), { maxVersion: e.gate.version, actions, data })
+      const inputs = e.gate.capability === UI_INPUTS_CAPABILITY
+      const doc = validateUIDocument(docOf(e, e.gate.version), { maxVersion: e.gate.version, actions, data, inputs })
       // 能力门:没报能力的客户端(引擎不传 actions / data)照旧拒
-      if (actions) expect(() => validateUIDocument(docOf(e, e.gate.version), { maxVersion: e.gate.version }), `${e.slot} ${e.kind}`).toThrow()
+      if (actions || inputs) expect(() => validateUIDocument(docOf(e, e.gate.version), { maxVersion: e.gate.version }), `${e.slot} ${e.kind}`).toThrow()
       if (data) expect(() => validateUIDocument(docOf(e, e.gate.version), { maxVersion: e.gate.version }), `${e.slot} ${e.kind}`).toThrow(new RegExp(`unknown ${e.slot} kind`))
       const kinds = e.slot === 'block' ? doc.blocks.map(b => b.kind) : e.slot === 'action' ? doc.blocks.flatMap(b => b.kind === 'actions' ? b.items.map(a => a.kind) : [])
         : e.slot === 'input' ? doc.inputs.map(i => i.kind) : doc.resources.map(r => r.kind)
@@ -45,6 +47,13 @@ describe('Intelligent UI catalog', () => {
       expect(e.gate.version === 1 ? v1 : v2, `${e.slot} ${e.kind}`).toContain(e.contract)
     }
     expect(intelligentUiSection({ html: true, appCards: false })).not.toContain(UI_CATALOG.find(e => e.kind === 'app-card')!.contract)
+    for (const e of UI_CATALOG) {
+      const extra = e.gate.capability === UI_INPUTS_CAPABILITY ? e.contract : e.extension?.contract
+      if (extra) {
+        expect(INTELLIGENT_UI_INPUTS_SECTION).toContain(extra)
+        expect(v2).not.toContain(extra)
+      }
+    }
     // Capability-gated actions (#1086 03b): only the Card actions section names them, never the section every client gets.
     for (const e of UI_CATALOG.filter(x => x.gate.capability === INTELLIGENT_UI_ACTIONS_CAPABILITY)) {
       expect(INTELLIGENT_UI_ACTIONS_SECTION, `${e.slot} ${e.kind}`).toContain(e.contract)

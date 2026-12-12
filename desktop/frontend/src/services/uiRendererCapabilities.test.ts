@@ -5,12 +5,12 @@ import { sendsAppCardCatalog, uiRendererCapabilities } from './uiRendererCapabil
 
 describe('uiRendererCapabilities', () => {
   it('reports native documents on the phone app, and nothing that needs model HTML or widgets', () => {
-    expect(uiRendererCapabilities('mobile')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-data.v1', 'intelligent-ui-form.v1'])
+    expect(uiRendererCapabilities('mobile')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-data.v1', 'intelligent-ui-inputs.v1', 'intelligent-ui-form.v1'])
     expect(sendsAppCardCatalog('mobile')).toBe(false)
   })
   it('announces answer form selection on desktop and web and withholds cloud actions before discovery', () => {
-    expect(uiRendererCapabilities('desktop')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-data.v1', 'intelligent-ui-libs.v1', 'intelligent-ui-receipts.v1', 'widget.v1', 'intelligent-ui-actions.v1', 'intelligent-ui-form.v1'])
-    expect(uiRendererCapabilities('web')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-data.v1', 'intelligent-ui-libs.v1', 'intelligent-ui-receipts.v1', 'intelligent-ui-form.v1'])
+    expect(uiRendererCapabilities('desktop')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-data.v1', 'intelligent-ui-inputs.v1', 'intelligent-ui-libs.v1', 'intelligent-ui-receipts.v1', 'widget.v1', 'intelligent-ui-actions.v1', 'intelligent-ui-form.v1'])
+    expect(uiRendererCapabilities('web')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-data.v1', 'intelligent-ui-inputs.v1', 'intelligent-ui-libs.v1', 'intelligent-ui-receipts.v1', 'intelligent-ui-form.v1'])
     expect(sendsAppCardCatalog('desktop')).toBe(true)
     expect(sendsAppCardCatalog('web')).toBe(true)
   })

@@ -5,6 +5,7 @@ import { sketchEnabledFor, presentationChoice, visualSurfaceOpen } from './sketc
 import { saveCardWidget, WIDGET_PARAMS, widgetsEnabledFor } from './manageWidget.js'
 import { uiDocumentTooLarge, validateUIDocument } from '../../shared/intelligentUi.js'
 import { uiDocumentIssues } from '../../shared/intelligentUiExpr.js'
+import { uiInputsAnnounced, uiInputsReadout } from './intelligentUiInputs.js'
 import { uiDataAnnounced, uiDataReadoutText } from './intelligentUiData.js'
 import { uiCatalogEntry, uiCatalogFor, type UICatalogSlot } from '../../contracts/intelligentUiCatalog.js'
 import { uiActionsAnnounced } from './intelligentUiActions.js'
@@ -245,7 +246,8 @@ export const intelligentUiProvider: ToolProvider = {
         if (args.widget != null && !widgetsEnabledFor(ctx)) return 'Error: widgets cannot be saved in this session. Call intelligent_ui without widget.'
         if (typeof args.document !== 'string' || uiDocumentTooLarge(args.document)) return 'Error: document must be a JSON string up to 64 KiB.'
         const data = computedUiEnabledFor(ctx) && uiDataAnnounced(ctx)
-        const doc = validateUIDocument(JSON.parse(args.document), { maxVersion: computedUiEnabledFor(ctx) ? 2 : 1, actions: uiActionsAnnounced(ctx), data })
+        const inputs = intelligentUiEnabledFor(ctx) && uiInputsAnnounced(ctx)
+        const doc = validateUIDocument(JSON.parse(args.document), { maxVersion: computedUiEnabledFor(ctx) ? 2 : 1, actions: uiActionsAnnounced(ctx), data, inputs, widget: args.widget != null })
         for (const block of doc.blocks) if (block.kind === 'app-card') {
           const card = ctx.uiCards?.find(c => c.id === block.cardId)
           // 没有目录(手机 App 不报 ui_cards)时 list_intelligent_cards 不在工具表里,别让模型去调它
@@ -254,7 +256,7 @@ export const intelligentUiProvider: ToolProvider = {
         }
         const issues = uiDocumentIssues(doc)
         // 报了数据能力的客户端:再附上初值下图表首末行与读数,模型才看得到自己的式子算出了什么(#1213);没报的结果逐字不变
-        const rendered = `Intelligent UI rendered: ${doc.title} (${doc.blocks.length} blocks).${issues.length ? `\nThese values show "—" at the initial values; fix them with a corrected call unless that is intended:\n- ${issues.join('\n- ')}` : ''}${data ? uiDataReadoutText(doc) : ''}`
+        const rendered = `Intelligent UI rendered: ${doc.title} (${doc.blocks.length} blocks).${issues.length ? `\nThese values show "—" at the initial values; fix them with a corrected call unless that is intended:\n- ${issues.join('\n- ')}` : ''}${data ? uiDataReadoutText(doc) : ''}${inputs ? uiInputsReadout(doc) : ''}`
         return args.widget == null ? rendered : saveCardWidget(args, ctx, { entry: 'widget.json', title: doc.title, content: args.document }).then((r) => r.startsWith('Error') ? r : `${rendered}\n${r}`)
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e)

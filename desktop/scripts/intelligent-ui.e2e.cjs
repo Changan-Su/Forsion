@@ -4,6 +4,7 @@
 const electron = require('./lib/launch-electron.cjs')
 const { startStubEngine } = require('./lib/stub-engine.cjs')
 const { enterSpace } = require('./lib/uiux-electron.cjs')
+const { reducedCheckboxMotion } = require('./lib/intelligent-ui-probes.cjs')
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), assert = require('node:assert/strict'), crypto = require('node:crypto')
 const ROOT = path.resolve(__dirname, '..'), OUT = path.join(ROOT, 'outputs/intelligent-ui')
 const fixtures = require('./fixtures/intelligent-ui.json')
@@ -396,6 +397,112 @@ async function main() {
       fs.writeFileSync(path.join(OUT, 'reading-results.json'), JSON.stringify({ checks }, null, 2));
       return;
     }
+    // #1088: real transcript hydration, keyboard input and local confirmation. No live provider.
+    if (process.argv.includes('--inputs-only')) {
+      const options = [{ id: 'walk', label: '徒步' }, { id: 'art', label: '看展' }, { id: 'music', label: '听音乐' }]
+      const url = 'https://example.org/guide'
+      const inputs = record('preferences', 'input-call', {
+        version: 2, id: 'preferences', title: '周末行程', resources: [],
+        inputs: [{ id: 'likes', kind: 'choice', label: '活动偏好', multiple: true, min: 1, max: 2, options }],
+        blocks: [{ id: 'controls', kind: 'controls', inputIds: ['likes'] },
+          { id: 'form', kind: 'form', fields: [
+            { id: 'place', kind: 'text', label: '目的地', maxLength: 60, required: true },
+            { id: 'size', kind: 'number', label: '同行人数', min: 1, max: 8, step: 1, required: true },
+            { id: 'day', kind: 'date', label: '出发日期', required: true },
+            { id: 'first', kind: 'choice', label: '第一站', options },
+          ] }],
+      })
+      const research = record('research', 'source-call', {
+        version: 2, id: 'references', title: '活动参考', inputs: [],
+        resources: [{ id: 's', kind: 'source', title: 'Supplied', url, sourceRef: 'search' },
+          { id: 'other', kind: 'source', title: '另一条参考链接', url: 'https://example.org/other' }],
+        blocks: [{ id: 'plot', kind: 'chart', chart: 'bar', basis: 'retrieved', sourceIds: ['s'], data: [{ label: '展览', value: 3 }] },
+          { id: 'refs', kind: 'sources', resourceIds: ['s', 'other'] }],
+      })
+      research.tool_calls.unshift({ id: 'search', type: 'function', function: { name: 'web_search', arguments: '{}' }, ui_content_offset: 0 })
+      research.tool_results.unshift({ tool_call_id: 'search', name: 'web_search', content: 'Results', metadata: {
+        sources: [{ url, title: 'Weekend guide', retrievedAt: Date.UTC(2026, 9, 21) }],
+      } })
+      stub.state.messages = [inputs, research]
+      await win.reload(); await openSession(win)
+      const card = win.locator('[data-document-id="preferences"]'), refs = win.locator('[data-document-id="references"]')
+      const boxes = card.locator('input[type=checkbox]'), fields = card.locator('form input')
+      const submit = card.locator('button[type=submit]')
+      await card.waitFor()
+      const sent = stub.seen.runs.length
+      // This launch has a fresh, isolated profile. Simulate an unreadable record for this card only.
+      const storageKey = await boxes.first().evaluate(el => {
+        if (!el.name.endsWith(':likes')) throw new Error('Missing multi-select state key')
+        const key = 'forsion_iui_state:' + el.name.slice(0, -':likes'.length)
+        if (localStorage.getItem(key) !== null) throw new Error('Expected a new test card')
+        localStorage.setItem(key, '{incomplete')
+        return key
+      })
+      await boxes.nth(0).press('Space')
+      const unsaved = card.locator('.iui-choice [role=alert]')
+      await unsaved.waitFor()
+      check('failed save keeps the edit and labels it unsaved', await boxes.first().isChecked() &&
+        (await unsaved.innerText()).includes('尚未保存') && await win.evaluate(k => localStorage.getItem(k) === '{incomplete', storageKey))
+      await reveal(win, card); await win.screenshot({ path: path.join(OUT, 'inputs-unsaved.png') })
+      await win.evaluate(k => { if (localStorage.getItem(k) === '{incomplete') localStorage.removeItem(k) }, storageKey)
+      // Hold this card's real origin lock as a competing view while the keyboard retry queues.
+      const release = await win.evaluateHandle(k => new Promise((resolve, reject) => {
+        navigator.locks.request(k, () => new Promise(unlock => resolve(unlock))).catch(reject)
+      }), storageKey)
+      try {
+        await unsaved.getByRole('button').press('Enter')
+        await card.locator('.iui-choice[aria-busy=true]').waitFor()
+        check('retry waits for the card lock', await win.evaluate(k => localStorage.getItem(k) === null, storageKey))
+      } finally {
+        await release.evaluate(unlock => unlock())
+        await release.dispose()
+      }
+      await card.locator('.iui-choice[aria-busy=true]').waitFor({ state: 'detached' })
+      check('retry saves the selection and clears the warning', !await unsaved.count() &&
+        await win.evaluate(k => JSON.parse(localStorage.getItem(k))?.sem.values.likes.join() === 'walk', storageKey))
+      await boxes.nth(1).press('Space')
+      await card.locator('.iui-choice[aria-busy=true]').waitFor({ state: 'detached' })
+      check('keyboard multi-select stops at max', await boxes.nth(2).isDisabled())
+      await fields.nth(0).fill('Work'); await fields.nth(1).fill('0'); await fields.nth(2).fill('2026-02-29')
+      await submit.press('Enter')
+      check('focus and errors stay local, typed text stays put', await card.locator('form [role=alert]').count() === 2 &&
+        await fields.nth(1).evaluate(el => el === document.activeElement) && await fields.nth(0).inputValue() === 'Work')
+      await reveal(win, card); await win.screenshot({ path: path.join(OUT, 'inputs-errors.png') })
+      await fields.nth(1).fill('3'); await fields.nth(2).fill('2028-02-29'); await card.locator('select').selectOption('art')
+      await submit.press('Enter')
+      check('confirmation starts no run', stub.seen.runs.length === sent && !await card.locator('form [role=alert]').count())
+      check('metadata wins over supplied title on both surfaces', await refs.getByText('Weekend guide', { exact: true }).count() === 2 &&
+        (await refs.locator('.iui-source').first().innerText()).includes('2026'))
+      check('unmatched resource is a link only', (await refs.locator('.iui-source small').last().innerText()).includes('链接'))
+      for (const theme of ['light', 'dark']) {
+        const dark = theme === 'dark'
+        await win.evaluate(({ theme, dark }) => { localStorage.setItem('forsion_theme_pref', theme); localStorage.setItem('tangu_locale', dark ? 'en' : 'zh') }, { theme, dark })
+        await win.emulateMedia({ reducedMotion: dark ? 'reduce' : 'no-preference' })
+        await win.reload(); await openSession(win)
+        await card.waitFor()
+        check(`confirmed inputs survive reload (${theme})`, await fields.nth(2).inputValue() === '2028-02-29' &&
+          await card.locator('select').inputValue() === 'art' && await card.locator('input:checked').count() === 2)
+        if (dark) check('reduced motion removes checkbox transitions that move or scale', await boxes.evaluateAll(reducedCheckboxMotion))
+        for (const width of [320, 375, 768]) {
+          for (const [name, c] of [['form', card], ['sources', refs]]) {
+            const fits = await c.evaluate((el, { width, dark }) => {
+              el.style.width = `${width}px`; el.style.maxWidth = 'none'
+              if (dark) for (const k of ['body', 'meta', 'heading']) {
+                const token = `--ui-font-${k}`
+                el.style.removeProperty(token)
+                el.style.setProperty(token, `calc(${getComputedStyle(el).getPropertyValue(token)} * 1.25)`)
+              }
+              return el.clientWidth === width && el.scrollWidth <= el.clientWidth + 1
+            }, { width, dark })
+            check(`${name} fits ${width}px (${theme})`, fits)
+            await reveal(win, c)
+            await win.screenshot({ path: path.join(OUT, `inputs-${name}-${theme}-${width}.png`) })
+          }
+        }
+      }
+      fs.writeFileSync(path.join(OUT, 'inputs-results.json'), JSON.stringify({ checks }, null, 2))
+      return
+    }
     // #1088 原生数据视图:预算(滑块 + 读数 + 条形图 + 同源表格)、存钱曲线(折线)、备考时间线。亮 / 暗 × 375 / 720 截图,
     // 拖滑块后图表、表格、读数同步重算(0 次模型调用),超支画成负条。
     if (process.argv.includes('--data-only')) {
@@ -704,12 +811,12 @@ async function main() {
       await new Promise(resolve => app.on('close', resolve))
     }
   } catch (error) {
-    if (win) await win.screenshot({ path: path.join(OUT, 'failure.png') }).catch(() => {})
+    if (win) await win.screenshot({ path: path.join(OUT, process.argv.includes('--inputs-only') ? 'inputs-failure.png' : 'failure.png') }).catch(() => {})
     throw error
   } finally { await app.close().catch(() => {}); await stub.close(); fs.rmSync(home, { recursive: true, force: true }) }
 }
 // The todo / compose case runs after the full flow (its own launch); --todo-only and the negative control run it alone.
-const FULL = !PREVIEW && !RETRY_ONLY && !DEMO && !process.argv.includes('--reading-only')
+const FULL = !process.argv.includes('--inputs-only') && !PREVIEW && !RETRY_ONLY && !DEMO && !process.argv.includes('--reading-only')
 // A red in the main flow still lets the independent todo launch run; the main error is reported after it.
 ;(async () => {
   let failed

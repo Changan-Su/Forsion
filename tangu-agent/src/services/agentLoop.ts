@@ -15,6 +15,7 @@ import { hasMarketplaceCards, MARKETPLACE_CARDS_CAPABILITY, MARKETPLACE_RECOMMEN
 import { normalizeUIAppCards } from '../shared/intelligentCards.js';
 import { normalizeUIStateSnapshots, uiStateContext } from '../contracts/intelligentUiSnapshot.js';
 import { computedUiEnabledFor, intelligentUiEnabledFor, intelligentUiSection, intelligentUiV2Section, looksLikeLeakedUiDocument, UI_DOCUMENT_LEAK_CHECK } from '../tools/builtin/intelligentUi.js';
+import { INTELLIGENT_UI_INPUTS_SECTION, uiInputsAnnounced } from '../tools/builtin/intelligentUiInputs.js';
 import { intelligentUiDataSection, uiDataAnnounced } from '../tools/builtin/intelligentUiData.js';
 import { awaitRenderReceipts, closeRenderReceipts, takeRenderRepairNote } from './renderReceipts.js';
 import { INTELLIGENT_UI_ACTIONS_SECTION, uiActionsAnnounced } from '../tools/builtin/intelligentUiActions.js';
@@ -2914,6 +2915,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     if (computedUiEnabled) systemParts.push(intelligentUiV2Section(sketchEnabled, uiDataAnnounced({ clientCapabilities })));
     // 原生图表 / 时间线 / 滑块(#1088):只教给报了 intelligent-ui-data.v1 的客户端;没报的提示与改造前逐字相同。
     if (computedUiEnabled && uiDataAnnounced({ clientCapabilities })) systemParts.push(intelligentUiDataSection(sketchEnabled));
+    if (nativeUiEnabled && uiInputsAnnounced({ clientCapabilities })) systemParts.push(INTELLIGENT_UI_INPUTS_SECTION);
     if (anyVisualTool) {
       // 小组件只在桌面报 widget.v1,而桌面恒有 HTML 卡;放在 sketchEnabled 下与改造前一致,manage_widget 的说明里也点名了 intelligent_ui_html
       if (sketchEnabled && widgetsEnabledFor({ ...visualGate, execMode, clientCapabilities })) systemParts.push(WIDGET_SECTION);
