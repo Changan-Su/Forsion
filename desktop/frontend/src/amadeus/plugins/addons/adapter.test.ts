@@ -27,7 +27,7 @@ vi.mock('../../api', () => ({
     listPlugins: async () => env.sources, listPages: async () => [], listFiles: async () => [],
     readTextFile: async () => '', statPath: async () => null, writeTextFile: async () => {},
     readPluginData: async (id: string) => env.data.get(id) ?? null,
-    peekPluginData: async (id: string) => env.data.get(id) ?? null,
+    peekPluginData: async (id: string, addonId?: string) => { if (!addonId) throw new Error('addon-data-denied: no-addon'); return env.data.get(id) ?? null },
     writePluginData: async () => {},
   },
 }))

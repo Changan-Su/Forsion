@@ -1262,7 +1262,7 @@ if (new URLSearchParams(location.search).has('dock')) {
   // 模型 / Effort 菜单:真组件裸挂,肉眼/截图核对三行结构与 Max 特效(几何契约由 scripts/model-menu.check.cjs 钉)。
   const modelPillParams = new URLSearchParams(location.search)
   const modelPillMode = modelPillParams.has('dark') ? 'dark' : 'light'
-  if (modelPillParams.has('glass')) applyRealTheme('genesis-glass', resolveInitialSkin(), resolveInitialBg(), modelPillMode)
+  if (modelPillParams.has('glass')) applyRealTheme('genesis-2', resolveInitialSkin(), resolveInitialBg(), modelPillMode)
   else if (modelPillMode === 'dark') {
     document.documentElement.dataset.mode = 'dark'
     document.documentElement.classList.add('dark')
@@ -1786,7 +1786,7 @@ if (new URLSearchParams(location.search).has('dock')) {
   const foldMode = new URLSearchParams(location.search).has('tablefold')
   // ?tablemount&tablewidth:自适应列宽对着真字体复核 —— 主内容就是 autoColumnWidth.test.ts 里那份实测样本
   // (数字多 / 全大写 / 全角标点 / m、w 多),第一格带头像。加 &sysfont 把界面字体换成系统字体
-  // (genesis-glass 主题的那一套)。两套字体下都不许有主内容被截。
+  // (-apple-system / system-ui,macOS 上是 SF)。两套字体下都不许有主内容被截。
   // ⚠️ 一个样本一列:列宽取同列各行的最大值,样本竖着排在一列里,最长的那条会把别的全盖住 ——
   //    负对照实跑过,估算退回旧版照样全绿。
   const widthMode = new URLSearchParams(location.search).has('tablewidth')

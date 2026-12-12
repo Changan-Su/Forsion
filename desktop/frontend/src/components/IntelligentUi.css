@@ -107,9 +107,9 @@
 .iui-list-head > div { margin-left: auto; display: flex; gap: 2px; }
 .intelligent-ui .iui-list-head button { width: 26px; height: 26px; min-height: 0; padding: 0; border: 0; border-radius: var(--radius-sm); color: var(--text-muted); }
 .intelligent-ui .iui-list-head button:hover:not(:disabled) { background: var(--bg-hover); color: var(--text); }
-.iui-checklist progress { display: block; appearance: none; width: 100%; height: 2px; border: 0; border-radius: 1px; overflow: hidden; margin-bottom: 6px; background: color-mix(in srgb, var(--border) 70%, transparent); }
-.iui-checklist progress::-webkit-progress-bar { background: color-mix(in srgb, var(--border) 70%, transparent); }
-.iui-checklist progress::-webkit-progress-value { background: var(--text-muted); transition: width var(--duration-slow) var(--ease-out); }
+.iui-checklist progress, .iui-plan-row progress { display: block; appearance: none; width: 100%; height: 2px; border: 0; border-radius: 1px; overflow: hidden; margin-bottom: 6px; background: color-mix(in srgb, var(--border) 70%, transparent); }
+.iui-checklist progress::-webkit-progress-bar, .iui-plan-row progress::-webkit-progress-bar { background: color-mix(in srgb, var(--border) 70%, transparent); }
+.iui-checklist progress::-webkit-progress-value, .iui-plan-row progress::-webkit-progress-value { background: var(--text-muted); transition: width var(--duration-slow) var(--ease-out); }
 .iui-check-rows { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 28px; }
 .iui-check-rows label { min-height: 36px; display: flex; align-items: center; gap: 10px; cursor: pointer; padding: 6px 0; min-width: 0; }
 .iui-check-rows label > span { min-width: 0; transition: color var(--duration-fast); }
@@ -142,6 +142,11 @@
 .intelligent-ui details::details-content { block-size: 0; overflow: clip; opacity: 0; transition: block-size var(--duration-slow) var(--ease-out), opacity var(--duration-slow), content-visibility var(--duration-slow) allow-discrete; }
 .intelligent-ui details[open]::details-content { block-size: auto; opacity: 1; }
 .iui-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+/* A domain action's outcome (#1086 03b): its own line under all the buttons (order: it is rendered next to its own button), quiet; a problem only changes the icon colour. */
+.iui-action-result { order: 1; flex-basis: 100%; display: flex; align-items: center; gap: 6px; color: var(--text-muted); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); }
+.iui-action-result[data-tone="warn"] svg { color: var(--danger); }
+.intelligent-ui .iui-action-result button.iui-inline { min-height: 0; padding: 0; border: 0; background: none; color: var(--text); text-decoration: underline; text-underline-offset: 2px; }
+.intelligent-ui .iui-action-result button.iui-inline:hover { background: none; }
 .iui-gallery { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .iui-picture { min-width: 0; margin: 0; }
 .iui-picture[data-expanded] { grid-column: 1 / -1; }
@@ -182,6 +187,43 @@
 .iui-stats > div { min-width: 0; padding-top: 8px; border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); }
 .iui-stats dt { color: var(--text-muted); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); }
 .iui-stats dd { margin: 2px 0 0; font-size: var(--ui-font-display); line-height: 1.3; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+/* Data views (#1088): charts, timelines, slider inputs. Flat like stats: no card face, hairlines, accent marks only.
+ * Bar geometry mirrors the HTML card's fs-chart (zero baseline for negatives); the line plot stretches, its text stays HTML. */
+.iui-chart { margin: 0; display: grid; gap: 8px; }
+.iui-chart-bars { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr) max-content; gap: 8px 12px; align-items: center; }
+.iui-chart-row { display: contents; }
+.iui-chart-label { color: var(--text-muted); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); overflow-wrap: anywhere; }
+.iui-chart-value { font-variant-numeric: tabular-nums; font-weight: 600; text-align: right; }
+.iui-chart-track { position: relative; height: 10px; border-radius: var(--radius-pill); background: var(--overlay-light); }
+.iui-chart-track::before { content: ""; position: absolute; left: var(--iui-zero, 0%); top: -3px; bottom: -3px; width: 1px; background: var(--border); }
+.iui-chart-bar { position: absolute; top: 0; bottom: 0; border-radius: var(--radius-pill); background: var(--accent); min-width: 2px; }
+.iui-chart-bar[data-negative] { background: var(--danger); }
+.iui-chart-line { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px; }
+.iui-chart-axis { display: flex; flex-direction: column; justify-content: space-between; padding-bottom: 22px; color: var(--text-muted); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); font-variant-numeric: tabular-nums; text-align: right; }
+.iui-chart-plot { min-width: 0; }
+.iui-chart-plot svg { display: block; width: 100%; height: 160px; overflow: visible; border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent); }
+.iui-chart-plot polyline { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.iui-chart-zero { stroke: var(--border); stroke-width: 1; }
+.iui-chart-dot { stroke: var(--accent); stroke-width: 8; stroke-linecap: round; }
+.iui-chart-ends { display: flex; justify-content: space-between; gap: 8px; margin-top: 4px; color: var(--text-muted); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); }
+.iui-chart-basis { margin: 0; color: var(--text-muted); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.iui-chart-data > summary { cursor: pointer; color: var(--text-muted); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); }
+.iui-chart-data[open] > summary { margin-bottom: 6px; }
+.iui-timeline { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; }
+.iui-timeline > li { display: grid; grid-template-columns: minmax(72px, max-content) minmax(0, 1fr); gap: 4px 14px; position: relative; padding: 0 0 12px; }
+.iui-timeline > li > div { position: relative; padding-left: 16px; border-left: 1px solid color-mix(in srgb, var(--border) 70%, transparent); display: grid; gap: 2px; }
+.iui-timeline > li:last-child > div { border-left-color: transparent; }
+.iui-timeline > li > div::before { content: ""; position: absolute; left: -4px; top: .45em; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.iui-timeline-at { color: var(--text-muted); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); font-variant-numeric: tabular-nums; text-align: right; }
+.iui-slider { flex-wrap: wrap; }
+.iui-slider-row { display: flex; align-items: center; gap: 12px; flex: 1 1 220px; min-width: 0; }
+.iui-slider-row input[type="range"] { flex: 1 1 auto; min-width: 0; accent-color: var(--accent); }
+.iui-slider-field { display: inline-flex; align-items: center; gap: 4px; padding: 2px 10px; border: var(--border-width, 1px) solid var(--border); border-radius: var(--radius-pill); }
+.iui-slider-field[data-invalid] { border-color: var(--danger); }
+.intelligent-ui .iui-slider-field input { width: 7ch; min-height: 0; padding: 4px 0; border: 0; background: transparent; color: var(--text); font: inherit; font-variant-numeric: tabular-nums; text-align: right; outline: none; }
+.iui-slider-field:focus-within { border-color: var(--accent); }
+.iui-slider-unit { color: var(--text-muted); font-size: var(--ui-font-meta); }
+.iui-slider-error { flex-basis: 100%; color: var(--danger); }
 /* While the answer is arriving: a placeholder for what is still to come, and arriving blocks fade in. */
 .iui-skeleton { display: grid; gap: 10px; margin-top: 26px; }
 .iui-skeleton:first-child { margin-top: 0; }
@@ -198,7 +240,7 @@
   .iui-seg .iui-parallel { display: grid; }
   .iui-seg label + label { border-left-width: 0; border-top: var(--border-width, 1px) solid var(--overlay-medium); }
 }
-@container (max-width: 420px) { .iui-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container (max-width: 420px) { .iui-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } .iui-timeline > li { grid-template-columns: 1fr; } .iui-timeline-at { text-align: left; padding-left: 16px; } }
 @container (max-width: 400px) { .iui-check-rows { grid-template-columns: 1fr; } }
 /* Fingers need the larger targets the compact pointer layout gives up; the corner tool cannot rely on hover. */
 @media (pointer: coarse) {
@@ -212,9 +254,76 @@
   .intelligent-ui summary svg, .iui-choice label, .iui-choice label::after, .iui-pick-card, .iui-pick-card::before, .iui-pick-card::after, .intelligent-ui .iui-pick-tool, .iui-check-rows input, .iui-check-rows input::after, .iui-check-rows label > span, .iui-source > a > svg { transition: none; }
   /* Each on its own: an engine that does not know one of these pseudo-elements drops the whole selector list it sits in. */
   .iui-checklist progress::-webkit-progress-value { transition: none; }
+  .iui-plan-row progress::-webkit-progress-value { transition: none; }
+  .iui-checklist[data-mode="row"] .iui-list-body, .iui-checklist[data-mode="row"] .iui-list-body > div, .iui-list-row > svg { transition: none; }
   .intelligent-ui details::details-content { transition: none; }
   .iui-skeleton > i, .intelligent-ui[data-streamed] .iui-block { animation: none; }
 }
 
 /* Long equations scroll within their reading area, including narrow widget hosts. */
 .intelligent-ui .katex-display { max-width: 100%; overflow-x: auto; overflow-y: hidden; }
+
+/* A plan (#1097 IUI-10, design C): three or more one-sentence lists. One row for the whole plan (count, thin bar, copy /
+ * clear), the first unfinished list open, every other list one row that opens in place. Folded rows keep their
+ * checkboxes mounted (hidden) so a list that folds or opens never loses its nodes, focus or reading place. */
+.iui-plan-row { display: flex; align-items: center; gap: 10px; min-height: 28px; }
+.iui-plan-text { display: inline-flex; align-items: center; gap: 4px; flex: none; color: var(--text-muted); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); font-variant-numeric: tabular-nums; }
+.iui-plan-text b { color: var(--text); font-weight: 600; }
+.iui-plan-text > svg { color: var(--signal-mark); }
+.iui-plan-text .proc-dots { margin-right: 2px; }
+.iui-plan-row progress { flex: 1; width: auto; min-width: 40px; margin: 0; }
+.iui-plan-tools { display: flex; gap: 2px; }
+.intelligent-ui .iui-plan-tools button { width: 26px; height: 26px; min-height: 0; padding: 0; border: 0; border-radius: var(--radius-sm); color: var(--text-muted); }
+.intelligent-ui .iui-plan-tools button:hover:not(:disabled) { background: var(--bg-hover); color: var(--text); }
+.iui-block.iui-block-plan + .iui-block[data-plan] { margin-top: 22px; }
+.iui-block.iui-block[data-plan="row"] + .iui-block[data-plan="row"] { margin-top: 0; }
+.iui-block.iui-block[data-plan="focus"] + .iui-block[data-plan="row"] { margin-top: 18px; }
+.iui-block.iui-block[data-plan="row"] + .iui-block[data-plan="focus"] { margin-top: 16px; }
+.iui-block[data-plan="row"] { border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent); }
+.iui-block:not([data-plan="row"]) + .iui-block[data-plan="row"] { border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); }
+.iui-checklist[data-mode="focus"] .iui-list-head { margin-bottom: 4px; }
+.iui-checklist[data-mode="row"] .iui-list-head { margin-bottom: 0; }
+.intelligent-ui .iui-list-head .iui-list-row { flex: 1; width: 100%; height: auto; min-width: 0; min-height: 40px; padding: 6px 4px 6px 0; border: 0; border-radius: 0; background: none; color: var(--text); justify-content: flex-start; gap: 8px; text-align: left; font-weight: 500; }
+.intelligent-ui .iui-list-head .iui-list-row:hover:not(:disabled) { background: none; color: var(--text); }
+.iui-list-row:hover .iui-list-title { text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); text-underline-offset: 3px; }
+.iui-list-row > svg { flex: none; color: var(--text-muted); transition: transform var(--collapse-duration) var(--collapse-ease); }
+.iui-checklist[data-open] .iui-list-row > svg { transform: rotate(90deg); }
+.iui-list-title { flex: 1; min-width: 0; }
+.iui-list-row .iui-count { display: inline-flex; align-items: center; gap: 3px; flex: none; font-weight: 400; }
+.iui-checklist[data-all] .iui-list-title { color: var(--text-muted); }
+.iui-checklist[data-all] .iui-count > svg { color: var(--signal-mark); }
+.iui-list-body { display: grid; grid-template-rows: 1fr; }
+.iui-list-body > div { min-width: 0; min-height: 0; }
+.iui-checklist[data-mode="row"] .iui-list-body { grid-template-rows: 0fr; transition: grid-template-rows var(--collapse-duration) var(--collapse-ease); }
+.iui-checklist[data-mode="row"] .iui-list-body > div { overflow: hidden; visibility: hidden; padding-left: 22px; transition: visibility 0s var(--collapse-duration); }
+.iui-checklist[data-mode="row"][data-open] .iui-list-body { grid-template-rows: 1fr; }
+.iui-checklist[data-mode="row"][data-open] .iui-list-body > div { visibility: visible; padding-bottom: 8px; transition: none; }
+.iui-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (pointer: coarse) {
+  .intelligent-ui .iui-list-head .iui-list-row { min-height: 44px; }
+  .intelligent-ui .iui-plan-tools button { width: 44px; height: 44px; }
+}
+
+/* Card state a follow-up carried (#1097): quiet one-line receipts, no fill, no border (DESIGN「回执行」).
+ * On the carried card: a status line; on the card that continues it: what it continues and what was done there. */
+.iui-carry-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; margin: -4px 0 12px; color: var(--text-muted); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); }
+.iui-carry-meta > svg { flex: none; color: var(--text-faint); }
+.intelligent-ui .iui-carry-link { min-height: 0; padding: 0 4px; border: 0; border-radius: var(--radius-xs); background: none; color: var(--accent-ink); font-size: inherit; gap: 3px; }
+.intelligent-ui .iui-carry-link:hover { background: var(--bg-hover); }
+.iui-carry-history { display: flex; flex-wrap: wrap; gap: 2px 8px; margin-top: 10px; color: var(--text-muted); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); }
+.intelligent-ui > .iui-carry-history { margin: 0 0 12px; }
+.iui-carry-hk { display: inline-flex; align-items: center; gap: 5px; color: var(--text); font-weight: 500; }
+.iui-carry-hk > svg { color: var(--signal-mark); }
+.iui-carry-status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-height: 24px; margin-top: 4px; color: var(--text-muted); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); }
+.intelligent-ui > .iui-carry-status { margin: -4px 0 12px; }
+.iui-carry-status > svg { flex: none; }
+.iui-carry-status .proc-dots { margin-right: 2px; }
+.iui-carry-status[data-tone="sent"] > svg { color: var(--signal-mark); }
+.iui-carry-status:is([data-tone="failed"], [data-tone="cut"]) { color: var(--text); }
+.iui-carry-status:is([data-tone="failed"], [data-tone="cut"]) > svg { color: var(--danger); }
+.intelligent-ui .iui-carry-mini { min-height: 0; height: 24px; padding: 0 8px; margin-left: 4px; gap: 4px; border-radius: var(--radius-sm); font-size: var(--ui-font-meta); }
+/* Under the user's message: which card's ticks went along. */
+.t2-iui-carry { display: grid; justify-items: end; gap: 2px; margin-top: 6px; }
+.t2-iui-carry-line { display: flex; align-items: center; gap: 5px; color: var(--text-muted); font-family: var(--font-ui); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); text-align: right; }
+.t2-iui-carry-line > svg { flex: none; color: var(--signal-mark); }
+.t2-iui-carry-line[data-tone="unknown"] > svg { color: var(--text-muted); }

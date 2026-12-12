@@ -14,14 +14,16 @@ export interface TreeNode {
 export function buildTree(pages: string[], folders: string[] = []): TreeNode {
   const root: TreeNode = { name: '', path: '', kind: 'folder', children: [] }
 
-  const ensureFolder = (relPath: string): TreeNode => {
+  const byPath = new Map<string, TreeNode>()
+  const ensureFolder = (segments: string[]): TreeNode => {
     let node = root
     let prefix = ''
-    for (const seg of relPath.split(/[\\/]/).filter(Boolean)) {
+    for (const seg of segments) {
       prefix = prefix ? `${prefix}/${seg}` : seg
-      let child = node.children.find((c) => c.kind === 'folder' && c.name === seg)
+      let child = byPath.get(prefix)
       if (!child) {
         child = { name: seg, path: prefix, kind: 'folder', children: [] }
+        byPath.set(prefix, child)
         node.children.push(child)
       }
       node = child
@@ -29,15 +31,12 @@ export function buildTree(pages: string[], folders: string[] = []): TreeNode {
     return node
   }
 
-  for (const f of folders) if (f) ensureFolder(f)
-
+  const parts = (p: string) => p.split(/[\\/]/).filter(Boolean)
+  for (const folder of folders) ensureFolder(parts(folder))
   for (const page of pages) {
-    const segs = page.split(/[\\/]/).filter(Boolean)
-    if (segs.length === 0) continue
-    const fileSeg = segs[segs.length - 1]
-    const folderPath = segs.slice(0, -1).join('/')
-    const parent = folderPath ? ensureFolder(folderPath) : root
-    parent.children.push({ name: fileSeg, path: page, kind: 'file', children: [] })
+    const segments = parts(page)
+    const name = segments.pop()
+    if (name) ensureFolder(segments).children.push({ name, path: page, kind: 'file', children: [] })
   }
 
   sortTree(root)
@@ -86,16 +85,18 @@ export function mergeFdNotes(root: TreeNode): TreeNode {
       n.children.filter((c) => c.kind === 'folder' && c.name.endsWith('.fd')).map((c) => [c.name, c] as const),
     )
     if (fdByName.size) {
+      const merged = new Set<TreeNode>()
       for (const c of n.children) {
         if (c.kind !== 'file' || !/\.md$/i.test(c.name)) continue
         const fd = fdByName.get(c.name.replace(/\.md$/i, '.fd'))
         if (fd) {
           c.children = fd.children
-          n.children = n.children.filter((x) => x !== fd)
+          merged.add(fd)
         }
       }
+      if (merged.size) n.children = n.children.filter(c => !merged.has(c))
     }
-    for (const c of n.children) walk(c) // 合并后的 file.children 也递归 → .fd 套 .fd 自然生效
+    for (const c of n.children) if (c.children.length) walk(c) // 合并后的 file.children 也递归 → .fd 套 .fd 自然生效
   }
   walk(root)
   return root

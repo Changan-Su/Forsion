@@ -218,6 +218,24 @@ async function main() {
     await plusG.waitFor({ timeout: 15000 })
     await cardG.locator('[data-block-id="shopping"]').waitFor({ timeout: 15000 })
     for (let i = 0; i < 3; i++) await plusG.click()
+    // G2. Replay cumulative arguments for the same call. Each following token is a delivery barrier.
+    const prefix = argsG.slice(0, cutG), short = prefix.slice(0, prefix.indexOf(String.raw`\"id\":\"shopping\"`))
+    const blockIds = () => cardG.locator('[data-block-id]').evaluateAll(nodes => nodes.map(n => n.dataset.blockId))
+    const ids = await blockIds()
+    await plusG.evaluate(el => { el.dataset.probe = 'replay' })
+    for (const [i, raw] of [prefix, short, prefix + 'oops}', prefix].entries()) {
+      const marker = `ReplayFrame${i}`
+      if (!stub.emit('r7', [
+        { type: 'tool_call', payload: { id: 'uiG', name: 'intelligent_ui', arguments: raw } },
+        { type: 'token', payload: { delta: marker + '\n\n' } },
+      ])) throw new Error('Expected the interrupted card stream to remain open')
+      await win.locator('.t2-stream').filter({ hasText: marker }).first().waitFor({ state: 'attached', timeout: 10000 })
+      const now = await blockIds()
+      check(`G2 replay ${i}: blocks, text and edited control stay`, short.length > 0 && short.length < prefix.length
+        && ids.includes('shopping') && new Set(now).size === now.length && JSON.stringify(now) === JSON.stringify(ids)
+        && await plusG.getAttribute('data-probe') === 'replay' && await cardG.locator('output').textContent() === '7'
+        && (await win.locator('.t2-stream').first().textContent()).split('ReplayFrame0').length === 2, now)
+    }
     await win.locator('.t2c-stop').first().click()
     await win.locator('.t2c-stop').first().waitFor({ state: 'detached', timeout: 15000 }).catch(() => {})
     await sleep(800)

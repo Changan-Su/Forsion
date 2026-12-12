@@ -5,6 +5,7 @@ import { promises as fs } from 'node:fs'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { IPC, type DbReadResult, type DrawingReadResult, type PageProps, type TextWriteOptions } from '@amadeus-shared/ipc'
+import { renameDbMetadata } from '@amadeus-shared/db/renameMetadata'
 import { dbFileSchema, parseDb, serializeDb } from '@amadeus-shared/db/schema'
 import { dbRenameBareNames, rewriteDbRefs, snapshotDbRefs } from '@amadeus-shared/db/rewriteDbRefs'
 import { fileRenameTargets, markdownAttachmentTarget } from '@amadeus-shared/fileRenameTargets'
@@ -573,13 +574,19 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
     const refsBefore = await snapshotDbRefs(bareNames, refIo, oldRel)
     await vault.moveEntry(oldRel, newPath)
 
-    // title 同步:name = 新 basename。parseDb 失败(损坏文件)只移动不动内容。
-    try {
-      const parsed = parseDb(await fs.readFile(vault.absPath(newPath), 'utf8'))
-      if (parsed.ok && parsed.data.name !== base) {
-        await vault.writeTextFile(newPath, serializeDb({ ...parsed.data, name: base }))
-      }
-    } catch { /* corrupt: 跳过 name 同步 */ }
+    const moved = (ref: string) => ref === oldRel ? newPath : ref
+    const readTable = async (file: string) => Buffer.from(await vault.readVaultBytes(file)).toString('utf8')
+    // Re-read under the same lock as automation and CAS saves. A rename changes
+    // only the title and relation paths, including a self-reference in the table.
+    const patchTable = (file: string, title?: string) => withDbLock(vault.absPath(file), async () => {
+      const raw = await readTable(file)
+      const next = renameDbMetadata(raw, moved, title)
+      if (next === raw) return false
+      await vault.writeTextFile(file, next)
+      return true
+    })
+    // The move already succeeded. A temporarily unreadable title must not block page rewrites.
+    await patchTable(newPath, base).catch(e => console.warn('[amadeus] db title update failed', e))
 
     // 引用重写(纯函数 rewriteDbRefs,规则见其注释)。
     // ponytail: 朴素全库扫描,个人 vault 规模足够;[名](rel.db) 形式的 md 链接 v1 不重写。
@@ -607,17 +614,10 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
     for (const f of await vault.listFiles()) {
       const fRel = norm(f)
       if (!/\.db$/i.test(fRel) || fRel === newPath) continue
-      let parsed: ReturnType<typeof parseDb>
-      try { parsed = parseDb(await fs.readFile(vault.absPath(fRel), 'utf8')) } catch { continue }
-      if (!parsed.ok) continue
-      let hit = false
-      const columns = parsed.data.columns.map((c) => {
-        if (c.refDb && norm(c.refDb) === oldRel) { hit = true; return { ...c, refDb: newPath } }
-        return c
-      })
-      if (!hit) continue
-      await vault.writeTextFile(fRel, serializeDb({ ...parsed.data, columns }))
-      notifyAll(IPC.dbChange, fRel)
+      let raw: string
+      try { raw = await readTable(fRel) } catch { continue }
+      // Do not acquire a cross-process lock for every unrelated table.
+      if (renameDbMetadata(raw, moved) !== raw && await patchTable(fRel)) notifyAll(IPC.dbChange, fRel)
     }
     return { newPath, rewrittenPages }
   })

@@ -80,7 +80,8 @@ async function boot(kind: 'dock' | 'single', files: string[]) {
   vi.doMock('@lcl/engine', async () => {
     const { useWorkspace } = kind === 'single' ? await import('@lcl/engine/singleColumnStore') : await import('@lcl/engine/dockviewStore')
     const { remapNav } = await import('@lcl/engine/navStore') // 页内历史一起跟(followPathGone 的 followNavHistory)
-    return { Skeleton: () => null, useWorkspace, remapNav }
+    const { remapPreview } = await import('@lcl/engine/linkPreview')
+    return { Skeleton: () => null, useWorkspace, remapNav, remapPreview }
   })
   const disk = new Set(files)
   const under = (x: string, p: string): boolean => x === p || x.startsWith(`${p}/`)

@@ -303,9 +303,19 @@ export function createAddonRebase(o: AddonRebaseDeps) {
     o.broadcast([...jobs.values()])
   }
 
-  /** 只载一次;同时来的都等同一趟(先来的还在收拾时,后来的不能当已经载完)。 */
-  const load = (): Promise<void> => (loading ??= loadOnce().catch((e) => { unreadable = true; o.log(`[addon-rebase] load failed: ${msgOf(e)}`) }).finally(() => { loadDone = true }))
+  /** 只载一次;同时来的都等同一趟(先来的还在收拾时,后来的不能当已经载完)。
+   *  分两段:收拾(删商店重装的暂存目录、读作业、把做到一半的换上 / 换回挪回原位)开关关着也做 —— 商店启动换版要求原位先归位;
+   *  「核过了」降回重核和清留底 / 旧作业只在插件拓展开着时做(关着不写 job.json、不删底),开关后来才打开的,第一次载入时补上
+   *  (main.ts 启动时第一次 ready() 在开关定下来之前,开着的在 initPluginAddons 之后再 ready() 一次补上)。
+   *  两段都在任何读写作业的入口之前跑完(每个入口先 await load())。 */
+  const load = async (): Promise<void> => {
+    await (loading ??= loadOnce().catch((e) => { unreadable = true; o.log(`[addon-rebase] load failed: ${msgOf(e)}`) }).finally(() => { loadDone = true }))
+    if (o.addonsEnabled()) await (settling ??= settleOnce().catch((e) => o.log(`[addon-rebase] settle failed: ${msgOf(e)}`)))
+  }
   let loadDone = false
+  let settling: Promise<void> | null = null
+  /** 载入时(上次运行留下的)在核 / 核过了的作业:settleOnce 降回重核;这一趟里重新核过的(verify)不算。 */
+  const staleVerified = new Set<string>()
   async function loadOnce(): Promise<void> {
     const isMissing = (e: unknown): boolean => (e as NodeJS.ErrnoException)?.code === 'ENOENT'
     // 商店重装解到一半 / 两次 rename 之间被杀留下的点开头暂存目录(只认这里起的名字):删掉
@@ -324,12 +334,20 @@ export function createAddonRebase(o: AddonRebaseDeps) {
     }
     // 换上 / 换回做到一半进程没了:先收拾(装着的那份可能正挪在留底里)。拿这个文件夹的锁,和商店那边不同时动
     for (const j of jobs.values()) if (j.txn) await locked(j, () => recover(j)).catch((e) => o.log(`[addon-rebase] job ${j.id}: recovery failed: ${msgOf(e)}`))
-    // 上次退出时还在核对的:核对是这里做的,进程没了就没核完 → 交还渲染层重新核(当成会话已结束)。
-    // 「核过了」也不跨重启算数:job.json 和副本挨着放,重启后重新核一遍再给「换上」(会话已结束,渲染层看到就会请核)。
-    // 别的「在跑」由渲染层看会话决定(引擎可能自动续跑)
-    // reverify:会话早结束了,渲染层见到就直接请核,不再看会话、也不按开始时间算超时
-    for (const j of jobs.values()) if (j.phase === 'verifying' || j.phase === 'ready') { j.phase = 'running'; j.reverify = true; delete j.verify; await save(j).catch(() => {}) }
-    await prune().catch(() => {})
+    for (const j of jobs.values()) if (j.phase === 'verifying' || j.phase === 'ready') staleVerified.add(j.id)
+  }
+  /** 载入的第二段(插件拓展开着时):上次退出时还在核对的:核对是这里做的,进程没了就没核完 → 交还渲染层重新核(当成会话已结束)。
+   *  「核过了」也不跨重启算数:job.json 和副本挨着放,重启后重新核一遍再给「换上」(会话已结束,渲染层看到就会请核)。
+   *  别的「在跑」由渲染层看会话决定(引擎可能自动续跑)。
+   *  reverify:会话早结束了,渲染层见到就直接请核,不再看会话、也不按开始时间算超时。然后清留底 / 旧作业。 */
+  async function settleOnce(): Promise<void> {
+    for (const j of jobs.values()) {
+      if (!staleVerified.has(j.id)) continue
+      staleVerified.delete(j.id)
+      if (j.phase === 'verifying' || j.phase === 'ready') { j.phase = 'running'; j.reverify = true; delete j.verify; await save(j).catch(() => {}) }
+    }
+    // 按文件夹各清各的、拿那把锁:开关后来才打开时,关着那段里起的换回可能正读着某个底
+    for (const key of new Set([...jobs.values()].map(lockKey))) await folderLock(key, () => prune(key)).catch(() => {})
   }
 
   /** 清:每个拓展只留最近 REBASE_KEEP_SWAPS 次换上的底;没换上且结束超过 7 天的作业整个删。
@@ -510,6 +528,7 @@ export function createAddonRebase(o: AddonRebaseDeps) {
     return serial(jobId, async () => {
       if (!['running', 'waiting-approval', 'verifying', 'failed', 'interrupted'].includes(j.phase)) return j
       j.phase = 'verifying'
+      staleVerified.delete(j.id) // 这一趟里核的:不再当上次留下的降回去
       delete j.reverify
       await save(j)
       const t = await touched(j)
@@ -945,7 +964,9 @@ export function createAddonRebase(o: AddonRebaseDeps) {
       } catch (e) {
         jobs.delete(id)
         await rm(jobDir(id), { recursive: true, force: true }).catch(() => {})
-        throw new RebaseError('untouched', msgOf(e))
+        // 留底槽写不进(还没挪任何目录):报错、目录不动、这次不装。不报 'untouched' —— 商店那边「不知道」时会因它回落原地解压,
+        // 而记录读不全往往和槽写不进同源(根目录读写不了),正是最可能藏着适配那份的时候
+        throw new RebaseError('slot', `the copy that is installed can't be kept (the backup folder can't be written), so nothing was replaced: ${msgOf(e)}`)
       }
       const backup = join(jobDir(id), 'backup')
       try {

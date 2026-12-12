@@ -194,7 +194,7 @@ const amadeusSpace: SpaceDefinition = {
   // 笔记 / PDF 会被带到这里来开(引擎的 onePageRedirect)。全是没带身份参数的 entity 视图,启动器按 launchable 滤掉,不多出格子。
   launcherViews: [...Object.keys(VIEW_FILE_MATCH), 'amadeus-media', 'amadeus-plugin-file'].map((type) => ({ type, params: {} })),
   // 左栏(笔记/搜索/标签)= 可自由拖宽 + 记住宽度(否则每次钉回黄金分割默认,折叠再开也丢用户调节的宽度)。
-  resizableSides: { left: true },
+  resizableSides: { left: true, right: true, elastic: true },
   // 主区没有硬规则时(启动器/搜索/图谱/日历…)左栏回笔记树,而不是全局默认的会话。
   autoWorkspaceMode: 'notes',
   // 手机的列表层只画笔记列表:标签是它里面的一档,点标签 / 检索集合出来的全文检索也画在它里面(AmadeusPagesView),

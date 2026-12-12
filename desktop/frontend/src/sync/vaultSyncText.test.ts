@@ -20,8 +20,21 @@ describe('failure wording', () => {
     expect(failureText(failed('CLOUD_CHANGED'), 'penzor', zh)).toBe('云端那份刚被改过，会自己再试')
     expect(failureText(failed('CLOUD_CHANGED'), 'penzor', en)).toBe('The cloud copy was just changed; will retry')
   })
+  it.each([
+    ['ADDRESS_MOVED', 'vsync.code.moved'],
+    ['PATH_MOVED', 'vsync.code.moved'],
+    ['BACKING_MISMATCH', 'vsync.code.backingMismatch'],
+    ['BACKING_UNSUPPORTED', 'vsync.code.backingUnsupported'],
+  ])('%s maps to %s in both languages', (code, key) => {
+    expect(failureCodeKey(code)).toBe(key)
+    for (const t of [zh, en]) {
+      expect(t(key)).not.toBe(key)
+      expect(failureText(failed(code), 'penzor', t)).toBe(t(key))
+    }
+  })
   it('an unknown code never goes into the sentence; it stays in the detail line', () => {
     for (const code of ['Content sync unavailable', 'SOMETHING_ODD', undefined]) {
+      expect(failureCodeKey(code)).toBeNull()
       const text = failureText(failed(code), 'penzor', zh)
       expect(text).toBe('出了点问题，会自己再试')
       expect(text).not.toMatch(/[A-Za-z（(]/)

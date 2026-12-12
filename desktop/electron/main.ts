@@ -2,7 +2,10 @@ import { skillsShHits, skillsShRef } from '../../tangu-agent/src/contracts/skill
 import type { WindowDropPoint, WindowView } from '../shared/windowDrop'
 import { applyMcpSnapshot, mergeMcpImport, parseMcpInput } from '../shared/mcpConfig'
 import { assertMarketplaceRequirements } from '../shared/marketplace'
-import { mergeSyncContent,withContentWriteLock,contentSyncOwnership,contentSyncOwnershipV2,contentSyncOwnedStrict,agentContentHooks,CONTENT_MERGE_FAMILIES,CONTENT_SETTINGS_PARTITION,MIRROR_RETIRE } from './contentSyncHost'
+import { mergeSyncContent,withContentWriteLock,contentSyncOwnership,contentSyncOwnershipV2,contentSyncOwnedStrict,agentContentHooks,recoverHumanRows,CONTENT_MERGE_FAMILIES,CONTENT_SETTINGS_PARTITION,MIRROR_RETIRE } from './contentSyncHost'
+import { createLegacyHumanGate,gateLegacyContentSync } from './legacyHumanGate'
+/** 卡三 §7:旧的账号级内容同步跟不上 Human 库时的最低 Extend 版本闸(记录在 forsionHome;装载 Extend 时记下实际版本)。 */
+const legacyHumanGate = createLegacyHumanGate(() => forsionHomeDir())
 import { asrBackendFor } from './asrSelection'
 import { qwenVoiceInputUrl, registerVoiceInputStream } from './voiceInputStream'
 import { voiceInputCloudUrl } from '../shared/voiceInputStream'
@@ -35,6 +38,7 @@ import { createPluginSandbox, readSandboxManifest, sandboxSeedPlugins, type Plug
 import { copyPluginPackage, createPluginStage, StageError, STAGE_MESSAGES } from './pluginStage'
 import { createAddonSampleRunner } from './addonSamples'
 import { createAddonRebase, createFolderLock, sanitizeRebaseRecords, type RebaseJob } from './addonRebase'
+import { createAddonDataAccess, type AddonDataPatch } from './addonDataAccess'
 import { getProduct } from './productsRegistry'
 import { externalCreations } from './productTrust'
 import { isDevLoaded, readDevLoads } from './devLoadStore'
@@ -125,7 +129,7 @@ import { canonicalCloud, fetchCloudRoute } from '../../tangu-agent/src/contracts
 import { loadBuiltinDesktopEntries, type CloudHost } from './cloudHost'
 import { appUpdateProps, coreUpdateProps, createStartupTracker, createTelemetryHost, crashFromError, engineExitProps, processGoneProps, storeUpdateTelemetry, telemetryPackaged, updateProps } from './telemetryHost'
 import { npmDownloadCandidates, npmTarballToZip, type NpmInstallSnapshot } from './npmMarketInstall'
-import { installMarketZip, writeStorePlugin, checkMarketPackage, assertAddonInstallTarget, detectMarketType, MARKET_SUBDIR, MARKET_MANIFEST, isSafeSlug, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, marketItemDir, downloadCandidates, downloadZip, packageIntegrityOf, GZIP_MAGIC, ZIP_MAGIC, type DownloadProgress } from './marketInstall'
+import { installMarketZip, writeStorePlugin, storeKeepBefore, checkMarketPackage, assertAddonInstallTarget, detectMarketType, MARKET_SUBDIR, MARKET_MANIFEST, isSafeSlug, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, marketItemDir, downloadCandidates, downloadZip, packageIntegrityOf, GZIP_MAGIC, ZIP_MAGIC, type DownloadProgress } from './marketInstall'
 import { servePathRoot, serveInlineHtml, stopCodePreview, setForsionPreviewHooks, transpileForServe, MIME } from './codePreview'
 import { createCodeStudioProjectWatcher, createCodeStudioSnapshot, listCodeStudioSnapshots, restoreCodeStudioSnapshot } from './codeStudioProjects'
 import { installPreviewPersistence, previewOriginFor, registerProductsIpc } from './productsIpc'
@@ -2230,6 +2234,9 @@ function createWindow(): void {
   const stage = SANDBOX?.stage
   const stageDark = (SANDBOX?.ui as { storage?: Record<string, string> } | undefined)?.storage?.forsion_theme === 'dark'
   mainWindow = new BrowserWindow({
+    // mac 原生玻璃(设计语言的 windowMaterial: system-glass)缺省「窗口不激活就变实心灰」;用户边看别的窗口边用(或在 Claude 里
+    // 说话时看它)整片侧栏都是死灰,壁纸颜色透不上来(12-11 实拍)。照 Claude 桌面端常亮。没开原生材质时这项不起作用。
+    visualEffectState: 'active',
     width: stage ? stage.window.width : 1200,
     height: stage ? stage.window.height : 820,
     minWidth: stage ? 640 : MAIN_WINDOW_MIN_WIDTH,
@@ -2543,6 +2550,7 @@ function createDetachedWindow(opts: { id?: string; views?: ViewDesc[]; bounds?: 
   }
   if (opts.views?.length) pendingDetachedViews.set(id, opts.views)
   const win = new BrowserWindow({
+    visualEffectState: 'active', // 同主窗:原生玻璃不随窗口失焦变灰
     width: opts.bounds?.width ?? (space || unit ? 1100 : 900),
     height: opts.bounds?.height ?? (space || unit ? 760 : 680),
     x: opts.bounds?.x,
@@ -4073,7 +4081,8 @@ app.whenReady().then(async () => {
   // The updater asks the source table whether an item's source is gone before swapping in a staged update.
   if (PRODUCT.market) await sources.load()
   // 换上 / 换回 / 商店重装做到一半进程没了:先收拾(插件拓展关着时渲染层不会来载入作业)。
-  // 在商店启动换版之前:原位正挪在留底里时,换版会把它当「没装」跳过,收拾完再换才接得上
+  // 在商店启动换版之前:原位正挪在留底里时,换版会把它当「没装」跳过,收拾完再换才接得上。
+  // 这时开关还没定(initPluginAddons 在后面),只做必要的两件;开着的在 initPluginAddons 之后补上其余(见那里)
   await addonRebase?.ready().catch(() => {})
   if (PRODUCT.market) await marketPluginUpdater.init().catch((e) => console.warn('[market-updates] initialization failed:', e))
   // 手动拷进插件目录的插件:每出现一个新版本就留一份,换版后能在 设置 → 插件 里回退。后台跑,排在安装 / 卸载同一条队列里。
@@ -4178,6 +4187,8 @@ app.whenReady().then(async () => {
     if (firstBootPrefetch !== 'skipped') corePluginUpdater.reset()
     activeVaultHost.register(ipcMain)
     onlineLandingHost.register(ipcMain)
+    const contentAccountId = (): string | null => { const c = loadTanguCreds(); return forsionAccountId(c.cloudUrl || '', c.token || '') }
+    const agentHooks = agentContentHooks(tanguDataDir(), contentAccountId)
     const host: CloudHost = {
       serviceRoutesReady: () => { extendServiceRoutesReady = true },
       vaultRoutePreference: async () => (await deviceRoutes.get()).preferences.vault || 'auto',
@@ -4234,17 +4245,17 @@ app.whenReady().then(async () => {
       // ── 智库同步第 1 步起:两套引擎每轮交一行同步记录(存取在 syncRecords.ts,按账号一份)──
       syncRecords: syncRecordSink,
       contentSync: {
-        roots: async () => {
+        // 卡三 §7:roots / claim / changed 套上最低 Extend 版本闸(低于记下的版本:roots 回空,claim / changed 抛 extend_too_old)
+        ...gateLegacyContentSync(legacyHumanGate, async () => {
           const cfg=await readAmadeusConfig()
           return [{prefix:'',root:forsionWorkspaceDir()},{prefix:'agents',root:join(tanguDataDir(),'agents')},
             {prefix:'human',root:join(tanguDataDir(),'human')},{prefix:'Amadeus',root:syncVaultRoot(cfg)??join(forsionWorkspaceDir(),'Amadeus')}] // 切库不换同步根(vaultList.ts)
-        },
-        ...contentSyncOwnership({
+        }, contentSyncOwnership({
           accountId: () => { const c = loadTanguCreds(); return forsionAccountId(c.cloudUrl || '', c.token || '') },
           // 认领同步归属要等新引擎起来再写:不延后(engine_restart)
           ensureBackend: () => ensureBackend('engine_restart'), loadConfig, backendStatus: () => backend.getStatus(), engineToken: () => backend.getToken(),
           dataDir: tanguDataDir, stopSync: () => stopAmadeusSync?.(), restartSync: () => restartAmadeusSync?.(),
-        }),
+        })),
         // 智库同步第 2 步:按库根认领(契约 §3.7)。新 Extend 有它就不调上面的 claim / changed
         ownership: contentSyncOwnershipV2({
           accountId: () => { const c = loadTanguCreds(); return forsionAccountId(c.cloudUrl || '', c.token || '') },
@@ -4253,6 +4264,7 @@ app.whenReady().then(async () => {
           readV2: (account) => readSyncOwnershipV2(account),
           writeV2: (account, next) => writeSyncOwnershipV2(account, next),
           bumpHumanGeneration: (account) => bumpSyncOwnershipHumanGeneration(account), // 卡三:ownership.handoverHuman
+          humanLocked: () => legacyHumanGate.blocked(), // 卡三 §7:低于最低版本的 Extend 不许把 human 改回去
           patchMirrorRetired: (account, patch, canCommit) => patchSyncOwnershipMirrorRetired(account, patch, canCommit, cloudVaultDir, contentSyncOwnedStrict),
           entryRoots: async (account) => (await readAmadeusConfig(account)).entrySync?.map((v) => v.vaultRoot) ?? [],
           legacyOwned: (account) => contentSyncOwnedStrict(account),
@@ -4262,7 +4274,11 @@ app.whenReady().then(async () => {
         mergeFamilies: CONTENT_MERGE_FAMILIES,
         settingsPartition: CONTENT_SETTINGS_PARTITION,
         mirrorRetire: MIRROR_RETIRE, // 智库同步第 3 步:认 ownership 的 mirrorRetired(只停镜像)
-        agentFiles: agentContentHooks(tanguDataDir(),()=>{const c=loadTanguCreds();return forsionAccountId(c.cloudUrl||'',c.token||'')}),
+        agentFiles: agentHooks,
+        // 卡三:找回区「放回被换掉的那几条」、小组件删除意图、发布前记最低 Extend 版本
+        recoverRows: (o) => recoverHumanRows(tanguDataDir(), contentAccountId, o),
+        widgetPurgeIntents: () => agentHooks.widgetPurgeIntents(),
+        retireLegacyHuman: (o) => legacyHumanGate.retire(o),
         withWriteLock:(path,commit)=>withContentWriteLock(path,tanguDataDir(),commit),
         trash: (p) => shell.trashItem(p),
       },
@@ -4276,7 +4292,8 @@ app.whenReady().then(async () => {
     const off = (await loadConfig()).disabledBundles
     initBundleSwitches(Array.isArray(off) ? off.filter((x): x is string => typeof x === 'string') : [])
     for (const s of bundleSources) if (s.desktop && bundleOff(s.id)) console.log(`[cloud-host] ${s.id} 已在插件页停用,不装载主进程半身`)
-    const loaded = await loadBuiltinDesktopEntries({ pluginsRoot: join(forsionHomeDir(), 'plugins'), sources: bundleSources.filter((s) => !bundleOff(s.id)), appVersion: app.getVersion(), host, tempRoot: app.getPath('userData') })
+    const loaded = await loadBuiltinDesktopEntries({ pluginsRoot: join(forsionHomeDir(), 'plugins'), sources: bundleSources.filter((s) => !bundleOff(s.id)), appVersion: app.getVersion(), host, tempRoot: app.getPath('userData'),
+      beforeRegister: (id, version) => { if (id === 'forsion-extend') legacyHumanGate.setLoadedExtend(version) } }) // 卡三 §7:按验签通过、实际装载的版本放闸
     if (!loaded.includes('forsion-extend')) { cloudChannels.clear(); unitsListHandler = null }
     // 旧 remotesync 的握手(remotesync/legacySeal.ts):Extend 不在 = 这次启动没有新同步,交还给 remotesync;在 = 等它在 60 秒内握手
     legacyRemoteSync.extendLoaded(loaded.includes('forsion-extend'))
@@ -4420,6 +4437,8 @@ app.whenReady().then(async () => {
     void pruneActivity()
     logActivity('app.start', { v: app.getVersion() })
   } catch { /* 装饰性,不阻塞启动 */ }
+  // 上面那次收拾时开关还没定(initPluginAddons 在这里):插件拓展开着的,开窗前补上「核过了」降回重核和清扫(addonRebase.ts load 第二段)
+  if (pluginAddonsEnabled()) await addonRebase?.ready().catch(() => {})
   // 电脑历史:按配置开录 / 保持关闭;7 天保留期启动时与每小时各清一次。配置读挂了也要 start(IPC 在等 ready),按全关起步。
   if (computerHistory) {
     const ch = computerHistory
@@ -5895,7 +5914,8 @@ app.whenReady().then(async () => {
         return writeStorePlugin({
           buf, dest, slug: info.installSlug, rebase, isBuiltin: (x) => builtinPluginIds().has(x),
           records: rebase ? sanitizeRebaseRecords(extra?.addonRecords, effectivePluginId(info.installSlug, occupant) ?? '') : null,
-          keepBefore: (replace) => marketPluginUpdater.keepBeforeInstall(effType, info.installSlug, info.version, replace),
+          // 留不留同版本按包内清单的版本判(和 writeStorePlugin 比的是同一个),不用商店目录里的 info.version
+          keepBefore: storeKeepBefore(marketPluginUpdater.keepBeforeInstall, effType, info.installSlug, info.version),
         })
       }
       if (effType === 'plugin') await marketPluginUpdater.keepBeforeInstall(effType, info.installSlug, info.version)
@@ -5921,7 +5941,7 @@ app.whenReady().then(async () => {
       : null
     // 包内 manifest 的 id 是内置 id(slug 不同的第二份同 id 副本,两边加载器谁先扫到谁赢)→ 也拒;上面已保证 dest 不是内置那份,删它安全。
     if (pluginId && builtinPluginIds().has(pluginId)) {
-      await rm(dest, { recursive: true, force: true }).catch(() => {})
+      await pluginFolderLock(`${MARKET_SUBDIR[effType]}/${info.installSlug}`, () => rm(dest, { recursive: true, force: true })).catch(() => {})
       throw new Error('install: builtin')
     }
     // 来源装的(所有类型):先记下出处,再交给更新器 —— 没有出处记录的条目不会被自动更新(换出处保护靠它)。
@@ -7086,7 +7106,25 @@ const sampleSandbox = SANDBOX ? null : createPluginSandbox({
   idleMs: 5 * 60_000,
   base: 'samples',
 })
+// 「读取原插件另存的数据」的用户选择(插件拓展 C3,addonDataAccess.ts):主进程这一份;改了广播给所有窗口(渲染层的闸读缓存)
+const addonDataAccess = createAddonDataAccess({
+  home: forsionHomeDir,
+  broadcast: (r) => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send('addons:dataAccess:changed', r) },
+})
+ipcMain.handle('addons:dataAccess:get', (e) => (isTrustedSender(e) && pluginAddonsEnabled() ? addonDataAccess.read() : { ok: false }))
+// 只收主窗、商店窗(确认卡;桌面上商店是 id 为 market 的浮窗)和设置窗(原插件页「拓展」一节),插件拓展开着时
+ipcMain.handle('addons:dataAccess:set', (e, addonId: unknown, patch: unknown) => {
+  const builtinWin = (id: 'settings' | 'market'): BrowserWindow | null => {
+    const w = floatingTargets.get(id)?.builtin === id ? floatingWindows.get(id) : undefined
+    return w && !w.isDestroyed() ? w : null
+  }
+  const fromUi = [mainWindow, builtinWin('settings'), builtinWin('market')].some((w) => !!w && !w.isDestroyed() && e.sender === w.webContents)
+  if (!isTrustedSender(e) || !fromUi || !pluginAddonsEnabled()) throw new Error('not available here')
+  if (typeof addonId !== 'string' || (patch !== null && (!patch || typeof patch !== 'object' || Array.isArray(patch)))) throw new Error('bad request')
+  return addonDataAccess.update(addonId, patch as AddonDataPatch)
+})
 const addonSampleRunner = sampleSandbox ? createAddonSampleRunner({
+  dataGrant: (addonId, basePackage) => addonDataAccess.grant(addonId, basePackage),
   sandbox: sampleSandbox,
   forsionHome: forsionHomeDir,
   addonsEnabled: pluginAddonsEnabled,

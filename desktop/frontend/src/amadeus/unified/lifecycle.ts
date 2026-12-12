@@ -120,10 +120,10 @@ export function registerUnifiedPipe(h: UnifiedPipeHandle): () => void {
 /** path 上的实例,**最近用过的在前**(评审 G1-02)。此前一律 `for…of handles` 取第一个登记的:同篇双开时在 B 里
  *  插模板,内容进了 A、焦点被抢到 A;大纲给的是 A 的标题;拖进 B 的文件插进 A、紧接着被 B 的写入盖掉。
  *  Obsidian 的命令都作用于当前活动的 leaf —— 这里的「活动」由实例自己报(lastActive),同分(都没被用过)按登记序。 */
-function byRecency(path?: string): UnifiedPipeHandle[] {
+function byRecency(path?: string, scope?: string): UnifiedPipeHandle[] {
   const hit: Array<{ h: UnifiedPipeHandle; at: number; i: number }> = []
   let i = 0
-  for (const h of handles) if (path == null || h.path === path) hit.push({ h, at: h.lastActive?.() ?? 0, i: i++ })
+  for (const h of handles) if ((path == null || h.path === path) && (scope == null || h.scope === scope)) hit.push({ h, at: h.lastActive?.() ?? 0, i: i++ })
   return hit.sort((a, b) => b.at - a.at || a.i - b.i).map((x) => x.h)
 }
 
@@ -267,8 +267,8 @@ export function subscribeUnifiedStats(f: () => void): () => void {
 }
 
 /** 只读面板问 path 上那篇的大纲;没有 v4 实例 → null(调用方回落 v3 的 manifest/blocks)。 */
-export function unifiedHeadings(path: string): Array<{ level: number; text: string; pos: number }> | null {
-  for (const h of byRecency(path)) if (h.headings) return h.headings()
+export function unifiedHeadings(path: string, scope?: string): Array<{ level: number; text: string; pos: number }> | null {
+  for (const h of byRecency(path, scope)) if (h.headings) return h.headings()
   return null
 }
 
@@ -349,8 +349,8 @@ export function unifiedFmNow(path: string): string | null {
 
 /** 块锚点击:让 path 上那篇把尾部挂着 `^id` 的块滚进视野。没有 v4 实例、或那篇里没有这个块 →
  *  false(调用方 openNoteAtBlock 据此重试几拍再放弃 —— 实例挂上但 doc 还空是常态)。 */
-export function unifiedRevealBlock(path: string, id: string, flash = false): boolean {
-  for (const h of byRecency(path)) if (h.revealBlock) return h.revealBlock(id, flash)
+export function unifiedRevealBlock(path: string, id: string, flash = false, scope?: string): boolean {
+  for (const h of byRecency(path, scope)) if (h.revealBlock) return h.revealBlock(id, flash)
   return false
 }
 
@@ -364,8 +364,8 @@ export function unifiedRevealText(path: string, needles: string[], opts?: { tag?
 /** 大纲点击:让 path 上那篇把第 index 个标题(文本须为 text)滚进视野;没接住返回 false。
  *  flash:落点闪一下(聊天里的 `[[笔记#标题]]` 引用条走这条 —— 那处没有常驻高亮,不闪等于零反馈)。
  *  大纲点击不传:那是用户自己在导航,知道自己点了哪条,不需要提醒。 */
-export function unifiedRevealHeading(path: string, index: number, text: string, flash = false): boolean {
-  for (const h of byRecency(path)) {
+export function unifiedRevealHeading(path: string, index: number, text: string, flash = false, scope?: string): boolean {
+  for (const h of byRecency(path, scope)) {
     if (h.revealHeading) {
       h.revealHeading(index, text, flash)
       return true

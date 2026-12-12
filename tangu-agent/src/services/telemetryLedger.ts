@@ -15,11 +15,14 @@ import { deps } from '../seams/runtime.js';
 import { DEFAULT_AGENT_SLUG } from '../core/tanguHome.js';
 import type { MuseCardKind } from '../contracts/clientTypes.js';
 
-/** 白名单 v2(telemetry-schema.json version 2)里五个 daily_* 事件的 int 字段,逐字手抄。改这里先改 schema(两仓逐字节副本)。 */
+/** 白名单 v3(telemetry-schema.json version 3)里五个 daily_* 事件的 int 字段,逐字手抄。改这里先改 schema(两仓逐字节副本)。 */
 export const LEDGER_FIELDS = {
   daily_muse: [
     'cyclesRule', 'cyclesSchedule', 'cyclesHeartbeat', 'cyclesRunEnd', 'cyclesModeAsk', 'cyclesModeAgent', 'cyclesModeAuto',
     'cyclesDone', 'cyclesError', 'cyclesAborted', 'cyclesSilent', 'cycleTokens', 'cycleMs',
+    'runCalls', 'runInputTokens', 'runOutputTokens', 'runReportedInputTokens', 'runCachedTokens',
+    'keepaliveCalls', 'keepaliveInputTokens', 'keepaliveOutputTokens', 'keepaliveReportedInputTokens', 'keepaliveCachedTokens',
+    'gKeepaliveEnabled', 'gKeepaliveMin',
     'producedCards', 'producedDms', 'producedTodos', 'producedStarters', 'inboxMarked', 'inboxUnmarked',
     'skipNoModel', 'skipOutsideHours', 'skipUserActive', 'skipNothingDue', 'skipAlreadyRunning', 'skipBudgetBillable',
     'skipBudgetGross', 'skipRestartCap', 'skipRemoteLock', 'skipSleepCleared',
@@ -135,6 +138,30 @@ function warn(e: unknown): void {
 }
 function localEngine(): boolean {
   try { return !!deps().profile.capabilities.hostExec; } catch { return false; }
+}
+
+// One UPSERT per usage event. Zero cache hits are observations too (ordinary inc skips zeros).
+// Store the numerator and denominator together, or omit both when the provider didn't report them.
+export function recordMuseUsage(kind: 'run' | 'keepalive', usage: { input: number; output: number; cached: number | null }): void {
+  try {
+    if (!localEngine()) return;
+    const day = utcDay();
+    const cells: [LedgerCounter<'daily_muse'>, number][] = [
+      [`${kind}Calls`, 1], [`${kind}InputTokens`, usage.input], [`${kind}OutputTokens`, usage.output],
+    ];
+    if (usage.cached !== null) cells.push([`${kind}ReportedInputTokens`, usage.input], [`${kind}CachedTokens`, usage.cached]);
+    if (cells.some(([field, n]) => !FIELD_SETS.daily_muse.has(field) || !Number.isSafeInteger(n) || n < 0)) return;
+    const host = deps().host;
+    setImmediate(() => {
+      try {
+        void host.query(
+          `INSERT INTO telemetry_ledger (day, event, dim, field, n) VALUES ${cells.map(() => "(?, 'daily_muse', '', ?, ?)").join(', ')}
+           ON CONFLICT (day, event, dim, field) DO UPDATE SET n = telemetry_ledger.n + excluded.n`,
+          cells.flatMap(([field, n]) => [day, field, n]),
+        ).catch(warn);
+      } catch (e) { warn(e); }
+    });
+  } catch (e) { warn(e); }
 }
 
 function write(mode: 'inc' | 'set', event: LedgerEvent, field: string, n: unknown, dim: unknown, now: unknown): void {

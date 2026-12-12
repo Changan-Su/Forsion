@@ -40,7 +40,13 @@ import '../amadeus/plugins/addons/messages'
 import { addonRebaseActive, addonRebaseReason, addonRebaseSwapped, requestAddonRebase, startAddonRebaseSync, useAddonRebase } from '../amadeus/plugins/addons/rebaseState'
 import '../amadeus/plugins/addons/rebaseMessages'
 import { pluginDisplayName } from '../amadeus/plugins/display'
-import { useI18n } from '../i18n'
+import { registerMessages, useI18n } from '../i18n'
+import { setAddonDataChoices, useAddonDataChoices } from '../amadeus/plugins/addons/dataAccess'
+import { addonExtendsEntryFor } from '../amadeus/plugins/addons/adapter'
+import { SEALED_BASES } from '../../../shared/addonDataAccess'
+import { MARKET_ITEM_ID } from '../../../shared/products'
+import { getMarketDetail } from '../services/marketService'
+import { pushDataAccess, type AddonParentRef } from '../services/marketSubscriptions'
 import { ipcErrorText } from '../ipcError'
 import { addonPreswapNotice, addonPreswapRevision, composeAddonPreswapText, marketItemOfBase, subscribeAddonPreswap } from '../amadeus/plugins/addons/preswap'
 import { useMarketPluginUpdates } from './MarketPluginAutoUpdate'
@@ -49,7 +55,7 @@ import './pluginManagement.css'
 
 type T = (k: string, vars?: Record<string, string | number>) => string
 
-const isMarketInstall = (p: AmadeusPlugin): boolean => /^market-[0-9a-f-]{36}$/.test(p.id)
+const isMarketInstall = (p: AmadeusPlugin): boolean => MARKET_ITEM_ID.test(p.id)
 
 /** 挂接表变了 / 停住、排序变了 → 重画。 */
 function useAddonRevisions(): void {
@@ -290,6 +296,44 @@ const Badge: React.FC<{ tone?: Tone; state?: string; children: React.ReactNode }
   <span className={`plugin-addon-badge${tone ? ` plugin-addon-badge--${tone}` : ''}`} data-addon-state={state}>{children}</span>
 )
 
+registerMessages({
+  'settings.amadeusPlugins.addons.data.label': { zh: '读取数据', en: 'Read data' },
+  'settings.amadeusPlugins.addons.data.hint': { zh: '读取「{name}」另存的数据（只读）', en: 'Read the data "{name}" saves (read-only)' },
+  'settings.amadeusPlugins.addons.data.decide': { zh: '要你决定', en: 'Your call' },
+  'settings.amadeusPlugins.addons.data.decideHint': { zh: '这台设备还没定它能不能读「{name}」另存的数据；定之前读不到。', en: 'This device has not decided whether it may read the data "{name}" saves; until then it can\'t.' },
+  'settings.amadeusPlugins.addons.data.unknown': { zh: '读不出这台设备上的选择，暂时都读不到。', en: 'The choices on this device can\'t be read, so nothing can read it for now.' },
+})
+
+/** C3:商店来的拓展在这个原插件页上的「读取数据」开关(适配拓展两边各一个,在各自原插件的页上)。没表态 = 关 + 「要你决定」;
+ *  这台设备的选择读不出 = 开关灰着(不往回写)。改了立刻生效于闸(主进程那份 + 广播),再推给账号(只在还订阅着时,带全两边)。 */
+export function AddonDataSwitch({ addon, pkg, baseName }: { addon: AmadeusPlugin; pkg: string; baseName: string }) {
+  const { t } = useI18n()
+  const st = useAddonDataChoices()
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+  if (SEALED_BASES.has(pkg)) return null
+  const known = st.status === 'ok'
+  const value = known ? st.choices[addon.id]?.[pkg] : undefined
+  const set = async (on: boolean): Promise<void> => {
+    setBusy(true); setErr('')
+    try {
+      await setAddonDataChoices(addon.id, { [pkg]: on })
+      const itemId = addon.id.slice('market-'.length)
+      const parents = ((await getMarketDetail(itemId).catch(() => null)) as { addon?: { parents?: AddonParentRef[] } } | null)?.addon?.parents ?? []
+      if (parents.length) await pushDataAccess(itemId, addon.id, parents, [pkg]).catch(() => {}) // only this side; the other keeps the account's answer
+    } catch (e) { setErr(ipcErrorText(e)) } finally { setBusy(false) }
+  }
+  const state = !known ? 'unknown' : value === undefined ? 'undecided' : value ? 'on' : 'off'
+  const title = !known ? t('settings.amadeusPlugins.addons.data.unknown') : value === undefined ? t('settings.amadeusPlugins.addons.data.decideHint', { name: baseName }) : t('settings.amadeusPlugins.addons.data.hint', { name: baseName })
+  return (
+    <span className="plugin-addons-only" data-addon-data={addon.id} data-addon-data-base={pkg} data-addon-data-state={state} title={err || title}>
+      {state === 'undecided' && <Badge tone="warn" state="data-undecided">{t('settings.amadeusPlugins.addons.data.decide')}</Badge>}
+      <span>{t('settings.amadeusPlugins.addons.data.label')}</span>
+      <SettingsSwitch data-addon-data-switch={addon.id} checked={value === true} disabled={!known || busy} label={t('settings.amadeusPlugins.addons.data.hint', { name: baseName })} onChange={(on) => void set(on)} />
+    </span>
+  )
+}
+
 type SectionProps = {
   base: AmadeusPlugin
   /** 拓展的开关:和插件卡同一颗(停用先问理由、按意图翻、亲手打开时解开熔断)。 */
@@ -448,6 +492,7 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, renderSwitch, b
                       {view.action}
                       {rebaseAction(t, a)}
                       {view.badge && <Badge tone={view.badge.tone} state={view.badge.state}>{view.badge.text}</Badge>}
+                      {isMarketInstall(a) && <AddonDataSwitch addon={a} pkg={addonExtendsEntryFor(a, base.id, usePluginStore.getState().plugins)?.id ?? base.packageId ?? base.id} baseName={baseName} />}
                       {renderSwitch(a)}
                     </span>
                   )} />

@@ -93,6 +93,9 @@ async function main() {
         status: 200, contentType: 'application/json',
         body: JSON.stringify({ platforms: { android: { version, filename: `Forsion-Tangu-${version}-android.apk` } } }),
       }))
+      await ctxPage.route('**/website/releases', r => r.fulfill({ json: { releases: [
+        { version, date: '2026-12-09', markdown: { zh: '## 笔记更新\n\n笔记改名时，指向它的双链会同步更新。', en: '## Notes\n\nLinks follow renamed notes.' } },
+      ] } }))
       // 「下载更新」在 web 分支走 window.open —— 截下来看落点。
       await ctxPage.addInitScript(() => {
         window.__opened = []
@@ -121,6 +124,58 @@ async function main() {
       const urls = await page.evaluate(() => window.__opened || [])
       if (urls.some((u) => /\/website\/download\/android$/.test(u))) pass('「下载更新」落到网关安卓下载端点', urls.join(' '))
       else fail('「下载更新」落到网关安卓下载端点', urls.join(' ') || '(没开任何链接)')
+      await ctx.close()
+    }
+
+    // A second source is only offered for the identical tag. Opening history
+    // must not retarget the installer, and browser handoff must not install.
+    for (const same of [true, false]) {
+      const gh = 'https://example.test/Forsion-99.0.0-android.apk'
+      const { ctx, page } = await open(NEWER, { github: {
+        tag_name: same ? 'v' + NEWER : 'v98.0.0',
+        assets: [{ name: 'Forsion-99.0.0-android.apk', browser_download_url: gh }],
+      } })
+      const modal = page.locator(WHATS_NEW)
+      await modal.waitFor()
+      const swap = modal.locator('.upd-src-switch')
+      if (!same) {
+        if (await swap.count()) fail('Different tag must not offer a switch')
+        else pass('Different tag stays single-source')
+        await ctx.close()
+        continue
+      }
+      await swap.waitFor()
+      const output = path.join(root, 'outputs/update-version')
+      fs.mkdirSync(output, { recursive: true })
+      const capture = name => page.screenshot({ path: path.join(output, name + '.png') })
+      await page.evaluate(() => { document.body.style.zoom = '1.1'; document.documentElement.style.setProperty('--uiz', '1.1') })
+      for (const width of [320, 390]) {
+        await page.setViewportSize({ width, height: width === 320 ? 568 : 844 })
+        const fits = await modal.evaluate(el => {
+          const box = el.getBoundingClientRect()
+          return Math.abs(box.x) < 2 && Math.abs(box.width - innerWidth) < 2 &&
+            [...el.querySelectorAll('.wn-head,.wn-foot,.wn-actions,.wn-actions button')].every(b =>
+              b.scrollWidth <= b.clientWidth + 1 && b.getBoundingClientRect().bottom <= innerHeight + 1)
+        })
+        if (!fits) fail('Full-screen phone layout ' + width)
+        else pass('Full-screen phone layout ' + width)
+        await capture('mobile-' + width)
+      }
+      await modal.locator('.wn-history').click()
+      await modal.locator('.wn-vers.expanded .wn-ver').nth(1).click()
+      await swap.click()
+      await capture('mobile-sources')
+      await modal.locator('.wn-option').last().click()
+      await modal.locator('.wn-actions .primary').click()
+      if ((await page.evaluate(() => window.__opened)).at(-1) === gh) pass('Same-version GitHub APK via the dialog')
+      else fail('Dialog used the wrong package')
+      await capture('mobile-browser')
+      await modal.locator('.wn-actions .primary').click()
+      await swap.click()
+      await modal.locator('.wn-option').first().click()
+      await modal.locator('.wn-actions .primary').click()
+      if (/website\/download\/android$/.test((await page.evaluate(() => window.__opened)).at(-1))) pass('Auto restores regional default')
+      else fail('Auto did not restore regional default')
       await ctx.close()
     }
 

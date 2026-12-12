@@ -375,7 +375,7 @@ export class VaultManager {
       deleteFile: async (n) => { try { await fs.unlink(within(n)); this.lastWritten.delete(within(n)) } catch { /* gone */ } },
       exists: async (n) => { try { await fs.access(within(n)); return true } catch { return false } },
       listDir: async (rel) => { try { return await fs.readdir(rel ? within(rel) : folderAbs) } catch { return [] } },
-      removeDir: async (rel) => { try { await fs.rm(within(rel), { recursive: true, force: true }) } catch { /* gone */ } },
+      removeEmptyDir: (rel) => fs.rmdir(within(rel)),
     }
   }
 }

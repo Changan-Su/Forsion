@@ -89,6 +89,39 @@ describe('continue after a failed turn', () => {
   })
 })
 
+describe('retry with a saved card-only answer', () => {
+  beforeEach(() => {
+    useApp.setState({ messagesBySession: { s: [failed[0], { ...failed[1], content: '' }] }, send: vi.fn(async () => true) })
+    service.list.mockResolvedValue([
+      { id: 'u1', role: 'user', content: 'plan' },
+      { id: 'a1', role: 'model', content: '', tool_calls: [{ id: 'c', function: { name: 'intelligent_ui' } }] },
+    ])
+  })
+  it('branches before deleting the original, even with no text', async () => {
+    service.branch.mockResolvedValue({ id: 'backup', title: 'Previous' })
+    expect(await useApp.getState().truncateAndResend(0, 'plan', [], 's')).toBe(true)
+    expect(service.branch).toHaveBeenCalledOnce()
+    expect(service.del).toHaveBeenCalledOnce()
+    expect(service.branch.mock.invocationCallOrder[0]).toBeLessThan(service.del.mock.invocationCallOrder[0])
+  })
+  it('protects a card outside the last page when persistence is unknown', async () => {
+    useApp.setState({ messagesBySession: { s: [failed[0], { ...failed[1], content: '',
+      toolEvents: [{ id: 'c', name: 'intelligent_ui', arguments: '{}', done: true }] }] } })
+    service.list.mockResolvedValue(Array.from({ length: 500 }, (_, i) => ({ id: 'later-' + i, role: 'user', content: 'later' })))
+    service.branch.mockRejectedValue(new Error('unavailable'))
+    expect(await useApp.getState().truncateAndResend(0, 'plan', [], 's')).toBe(false)
+    expect(service.branch).toHaveBeenCalledOnce()
+    expect(service.del).not.toHaveBeenCalled()
+  })
+  it('leaves the original untouched if the backup fails', async () => {
+    service.branch.mockRejectedValue(new Error('unavailable'))
+    expect(await useApp.getState().truncateAndResend(0, 'plan', [], 's')).toBe(false)
+    expect(service.del).not.toHaveBeenCalled()
+    expect(useApp.getState().send).not.toHaveBeenCalled()
+    expect(useApp.getState().messagesBySession.s.map(m => m.id)).toEqual(['u1', 'a1'])
+  })
+})
+
 describe('turnHasOutput', () => {
   const u = (id: string, content: string): UiMessage => ({ id, role: 'user', content, timestamp: 0, status: 'done' })
   const a = (id: string, content: string, extra: Partial<UiMessage> = {}): UiMessage => ({ id, role: 'assistant', content, timestamp: 0, status: 'error', ...extra })

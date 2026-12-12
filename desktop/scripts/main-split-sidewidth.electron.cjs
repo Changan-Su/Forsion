@@ -85,6 +85,7 @@ async function run(mode) {
   try {
     await boot(app, win, { space: 'amadeus', width: 1512, height: 950 })
     if (mode === 'plugins') {
+      await win.evaluate(() => localStorage.setItem('forsion.linkPreview', 'off')) // exercise the legacy file split
       await win.evaluate(() => localStorage.setItem('forsion_ui_zoom', '1.1'))
       await win.reload({ waitUntil: 'domcontentloaded' })
       await win.waitForSelector('.dv-groupview')
