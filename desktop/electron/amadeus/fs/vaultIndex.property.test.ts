@@ -186,5 +186,10 @@ it('ad3bbfba9 • encoded Markdown punctuation never selects the filename prefix
       expect((await index.relatedClosure('n.md', 'page')).files).toEqual([name])
       expect(await index.exclusiveAssets('n.md')).toEqual([name])
     })
+    await withVault({ 'n.md': image, 'other.md': '![](' + name + ')', [name]: 'shared', [other]: 'unrelated' },
+      async index => {
+        expect(await index.exclusiveAssets('n.md')).toEqual([])
+        expect(await index.exclusiveAssets('other.md')).toEqual([])
+      })
   }), runs)
 })

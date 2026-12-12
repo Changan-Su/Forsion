@@ -390,16 +390,18 @@ export async function rebaseFileRefs(
  *  同一套判据,别再抄第二份。 */
 export function assetRefs(text: string, syntax?: 'wiki' | 'markdown'): string[] {
   const out: string[] = []
-  const add = (raw: string, markdown = false): void => {
+  const add = (raw: string, kind: 'wiki' | 'link' | 'image'): void => {
     // Parse syntax before decoding. An encoded # or | belongs to the filename.
-    const target = raw.split('|')[0].split('#')[0].trim().replace(/^<|>$/g, '')
-    const r = markdown ? decodeSafe(target) : target
+    // Image destinations also accept literal punctuation. Alias and anchor
+    // delimiters belong to wiki references and ordinary links.
+    const target = (kind === 'image' ? raw : raw.split('|')[0].split('#')[0]).trim().replace(/^<|>$/g, '')
+    const r = kind === 'wiki' ? target : decodeSafe(target)
     if (!r || /^[a-z][a-z0-9+.-]*:/i.test(r)) return // http(s)/data/amadeus-asset… 一律不是 vault 附件
     if (!/\.[a-z0-9]{1,12}$/i.test(r) || /\.md$/i.test(r)) return // 无扩展名 = 笔记名;.md = 笔记/画板,不删
     if (!out.includes(r)) out.push(r)
   }
-  if (syntax !== 'markdown') for (const m of text.matchAll(/!?\[\[([^\]\n]+)\]\]/g)) add(m[1])
-  if (syntax !== 'wiki') for (const m of text.matchAll(/!?\[[^\]\n]*\]\(([^)\s]+)/g)) add(m[1], true)
+  if (syntax !== 'markdown') for (const m of text.matchAll(/!?\[\[([^\]\n]+)\]\]/g)) add(m[1], 'wiki')
+  if (syntax !== 'wiki') for (const m of text.matchAll(/!?\[[^\]\n]*\]\(([^)\s]+)/g)) add(m[1], m[0][0] === '!' ? 'image' : 'link')
   return out
 }
 
