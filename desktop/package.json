@@ -450,6 +450,7 @@
     "check:arrowtrap": "node scripts/arrow-trap.check.cjs",
     "check:wikisuggest": "node scripts/e2e-editor.cjs --check=wiki-suggest",
     "check:wikicaret": "node scripts/e2e-editor.cjs --check=wikilink-caret",
+    "e2e:linkpreview": "node scripts/link-preview.e2e.cjs",
     "e2e:wikinav": "node scripts/wikilink-nav.e2e.cjs",
     "check:tagtree": "node scripts/e2e-editor.cjs --check=tag-tree",
     "check:qfentry": "node scripts/e2e-editor.cjs --check=quickfind-entry",

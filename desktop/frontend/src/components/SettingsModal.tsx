@@ -20,7 +20,7 @@ import { X, Shapes, ArrowLeft, ChevronRight, Loader2, RefreshCw, MonitorCog, Rot
 import { PhoneEngineLicenses } from './PhoneEngineLicenses'
 import { AppearanceSettings } from './AppearanceSettings'
 import { RibbonSettings } from './RibbonSettings'
-import { UI_MODE, useNativeChromeClaim, useNativeChromeInstalled, useWorkspace } from '@lcl/engine' // 工作区引擎:恢复默认布局 + 移动预览模式;原生顶栏(Android 可选宿主)
+import { linkPreviewEnabled, setLinkPreviewEnabled, UI_MODE, useNativeChromeClaim, useNativeChromeInstalled, useWorkspace } from '@lcl/engine' // 工作区引擎:恢复默认布局 + 移动预览模式;原生顶栏(Android 可选宿主)
 import { useApp, defaultModelOf } from '../stores/appStore' // Agent Desk 开关改动即时回流(desktopConfig 平时只在 boot/后端就绪时刷新)
 import { testConnection } from '../services/agentRunService'
 import { listClientSurfaces } from '../services/clientSurfaces'
@@ -139,6 +139,8 @@ import { addonsEnabled } from '../amadeus/plugins/addons/flag'
 
 // 本文件自带的文案片段(命名空间 `settingsmodal.*`,不与 i18n.generated.ts 的 `settings.*` 相交)。
 registerMessages({
+  'settings.notes.openLinks': { zh: '先预览链接', en: 'Preview links first' },
+  'settings.notes.openLinksHint': { zh: '在浮层中打开笔记、附件和插件链接。关闭后沿用原来的打开方式。', en: 'Open notes, attachments and plugin links in a floating panel. Turn off to restore previous behavior.' },
   'settingsmodal.configRecovered': { zh: '上次的设置文件损坏，已恢复到 {time} 的版本', en: 'Your settings file was damaged. Restored the version from {time}.' },
   'settingsmodal.mcp.tokens': { zh: '每个请求约 {n} token', en: '~{n} tokens per request' },
   'settingsmodal.mcp.notConnected': { zh: '未连接', en: 'Not connected' },
@@ -532,6 +534,7 @@ export const SettingsModal: React.FC<{
   const hoverCapable = !!window.matchMedia?.('(hover: hover)').matches
   // 画布双击聚焦(默认开;纯本机视口偏好，不进笔记/桌面后端配置)。
   const [canvasDoubleClickFocus, setCanvasDoubleClickFocus] = useState<boolean>(canvasDoubleClickFocusEnabled)
+  const [previewLinks, setPreviewLinks] = useState(linkPreviewEnabled)
   const [aiSpaceTrigger, setAiSpaceTrigger] = useState<boolean>(aiSpaceTriggerEnabled) // 正文 AI 空行空格唤起(G3-07,缺省关,本机)
   const notesSpellcheck = useNotesSpellcheck() // 笔记拼写检查(本机偏好,G4-07)
   const bracketAutoPair = useBracketAutoPair() // 正文 + 代码块括号 / 引号自动成对(本机偏好,R-27 的 key)
@@ -2294,6 +2297,7 @@ export const SettingsModal: React.FC<{
 
                     <SettingsPanel icon={<NotebookPen size={16} />} title={t('settings.notes.behaviorTitle')} description={t('settings.notes.behaviorDescription')}>
                       <div className="settings-control-list">
+                        <SettingsRow label={t('settings.notes.openLinks')} description={t('settings.notes.openLinksHint')} control={<SettingsSwitch checked={previewLinks} onChange={(on) => { setPreviewLinks(on); setLinkPreviewEnabled(on) }} label={t('settings.notes.openLinks')} />} />
                         <SettingsRow label={t('settings.notes.previewLabel')} description={t('settings.notes.previewHint')} control={<SettingsSwitch checked={stored.notesImportPreview !== false} onChange={(on) => void window.tangu!.setConfig({ notesImportPreview: on }).then(setStored)} label={t('settings.notes.previewLabel')} />} />
                         <SettingsRow label={t('settings.notes.upgradeV4Label')} description={t('settings.notes.upgradeV4Hint')} control={<SettingsSwitch checked={stored.notesUpgradeV4 !== false} onChange={(on) => { setUpgradeV4Enabled(on); void window.tangu!.setConfig({ notesUpgradeV4: on }).then(setStored) }} label={t('settings.notes.upgradeV4Label')} />} />
                         <SettingsRow label={t('settings.notes.wikiFilesLabel')} description={t('settings.notes.wikiFilesHint')} control={<SettingsSwitch checked={stored.notesWikiIncludeFiles !== false} onChange={(on) => { setWikiFilesEnabled(on); void window.tangu!.setConfig({ notesWikiIncludeFiles: on }).then(setStored) }} label={t('settings.notes.wikiFilesLabel')} />} />

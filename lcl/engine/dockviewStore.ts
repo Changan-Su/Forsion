@@ -861,7 +861,7 @@ interface WorkspaceState {
    *  见下方 singleton 分支上的注释);主区默认**就地替换**当前活动 leaf(浏览器/Obsidian 式,
    *  opts.newTab 显式新建);侧栏同侧同类型复用。返回 leaf。 */
   /** opts.split(只对主区):开在旁边那半屏,没有就向右分屏(见 besidePanePosition);与 newTab 同给时 newTab 优先。 */
-  openView(type: string, params?: Record<string, unknown>, loc?: ViewLocation, opts?: { newTab?: boolean; split?: boolean; groupId?: string; background?: boolean }): Leaf | null
+  openView(type: string, params?: Record<string, unknown>, loc?: ViewLocation, opts?: { newTab?: boolean; split?: boolean; groupId?: string; background?: boolean; sourceId?: string }): Leaf | null
   /** 就地把某 leaf 切换为另一视图类型(同 tab 内导航的原语)。旧视图参数全清,不残留。 */
   navigateLeaf(leafId: string, type: string, params?: Record<string, unknown>): Leaf | null
   getActiveLeaf(): Leaf | null
@@ -1469,6 +1469,17 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     if (loc !== 'main') {
       const c = layoutCoordinator(api)
       if (c) revealCoordinatedSidebar(api, loc)
+    }
+    // 链接明确指定的落点绑定发起时的主栏。保存 / 切焦点后也不会替换另一半。
+    if (loc === 'main' && opts?.sourceId) {
+      const cur = api.getPanel(opts.sourceId)
+      if (!cur || locOfPanel(cur) !== 'main') return null
+      if (opts.split) return openTabBeside(api, cur, type, params, besidePanePosition(api, cur))
+      if (!opts.newTab) {
+        if (panelType(cur) !== type && guarded(api, cur)) return openTabBeside(api, cur, type, params)
+        return swapLeaf(api, cur, type, params)
+      }
+      opts = { newTab: true, groupId: cur.group.id }
     }
     // 「开在当前标签旁边」那一档(见 openBeside.ts)先于单例复用:单例带 reuseKey:'primary' 时复用会把参数并进已开着的那份 ——
     // 主区开着 Agent A 的资料页,卡里点 Agent B,A 就地变成 B(Codex 评审实证)。这一档只认参数一致的那份。

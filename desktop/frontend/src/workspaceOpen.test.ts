@@ -21,6 +21,8 @@ import { liveLayoutOwner, scheduleWorkspaceSave } from '@lcl/engine/dockviewStor
 import { loadNamedLayout, saveNamedLayout, type PersistedFloat } from '@lcl/engine/layoutPersist'
 import { registerView, unregisterView } from '@lcl/engine/viewRegistry'
 import { resetFloatsForTest } from '@lcl/engine/floatLayer'
+import { closePreview, linkMode, movePreview, previewSnapshot, setLinkPreviewEnabled } from '@lcl/engine/linkPreview'
+import { setDetachApi } from '@lcl/engine/detachSeam'
 import { useSpaceStore } from '@lcl/engine/spaceRegistry'
 import { useWorkspace } from '@lcl/engine/workspaceStore'
 import type { ViewForms } from '@lcl/engine/types'
@@ -181,6 +183,68 @@ describe('workspaceOpen', () => {
   })
   const ws0 = useWorkspace.getState()
   afterEach(() => { resetWorkspaceOpenForTest(); resetFloatsForTest(); unregisterView('v'); unregisterView('v.mini'); unregisterView('w'); useWorkspace.setState(ws0, true) })
+
+  it('link preference and explicit placement are independent of view type and Space', async () => {
+    const openView = vi.fn(() => ({ close: vi.fn() }))
+    useWorkspace.setState({ openView } as never)
+    const unmount = registerFloatViewRenderer()
+    expect((await workspaceOpen({ type: 'v' })).ok).toBe(true)
+    expect(previewSnapshot()?.entries[0].type).toBe('v')
+    expect(openView).not.toHaveBeenCalled()
+    expect(floatViewsSnapshot()).toHaveLength(0)
+    await workspaceOpen({ type: 'v' }, { mode: 'current', event: { ctrlKey: true } })
+    expect(openView).toHaveBeenCalledWith('v', {}, 'main', expect.objectContaining({ newTab: true }))
+    expect(previewSnapshot()).toBeNull()
+    setLinkPreviewEnabled(false)
+    expect(linkMode({})).toBeUndefined()
+    await workspaceOpen({ type: 'v' })
+    expect(openView).toHaveBeenCalledTimes(2)
+    expect(linkMode({ mode: 'split' })).toBe('split')
+    expect(linkMode({ layer: { dock: 'main' } })).toBeUndefined()
+    expect(linkMode({ mode: 'preview', event: { metaKey: true } })).toBe('newTab')
+    await workspaceOpen({ type: 'v' }, { mode: 'preview' })
+    expect(previewSnapshot()).not.toBeNull()
+    unmount()
+    expect(() => workspaceOpen({ type: 'v' }, { mode: 'other' as never })).toThrow(TypeError)
+    expect(() => workspaceOpen({ type: 'v' }, { mode: 'preview', form: 'main' })).toThrow(TypeError)
+  })
+
+  it('one ephemeral stack, forward branch discarded, plugin handles scoped to their own entries', async () => {
+    registerFloatViewRenderer()
+    registerView({ type: 'w', displayName: 'W', factory })
+    const a = await workspaceOpen({ type: 'v', params: { i: 1 } })
+    const b = await workspaceOpen({ type: 'w' })
+    movePreview(-1)
+    await Promise.resolve()
+    expect(previewSnapshot()?.index).toBe(0)
+    await workspaceOpen({ type: 'v', params: { i: 3 } })
+    if (b.ok) await b.closed
+    expect(previewSnapshot()?.entries.map(e => e.params.i)).toEqual([1, 3])
+    if (a.ok) a.close?.()
+    expect(previewSnapshot()?.entries.map(e => e.params.i)).toEqual([3])
+    unregisterView('v')
+    expect(previewSnapshot()).toBeNull()
+  })
+
+  it('a failed save or transfer leaves the editable preview intact', async () => {
+    registerFloatViewRenderer()
+    await workspaceOpen({ type: 'v' })
+    const entry = previewSnapshot()!.entries[0]
+    entry.beforeLeave = async () => { throw new Error('disk full') }
+    const fail = await workspaceOpen({ type: 'v' }, { mode: 'current' })
+    expect(fail.ok).toBe(false)
+    expect(previewSnapshot()?.error).toBe('save')
+    entry.beforeLeave = undefined
+    setDetachApi({ detach() {}, openWindow: async () => false })
+    try {
+      await workspaceOpen({ type: 'v' }, { mode: 'newWindow' })
+      expect(previewSnapshot()?.error).toBe('open')
+      expect(previewSnapshot()?.entries[0]).toBe(entry)
+      closePreview()
+      await entry.closed
+      expect(previewSnapshot()).toBeNull()
+    } finally { setDetachApi(null) }
+  })
 
   it('参数不对同步抛(不是 reject)', () => {
     expect(() => workspaceOpen({ type: 'v' }, { form: 'tiny' } as never)).toThrow(TypeError)

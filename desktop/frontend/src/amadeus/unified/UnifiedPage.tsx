@@ -1,3 +1,4 @@
+import { requestLink } from '@amadeus/lib/linkRequest'
 import { Image as CoverImageIcon, Smile as PageSmileIcon } from 'lucide-react'
 // ── v4 统一实例编辑器(生产路径,spec §9 step 3 绞杀者)────────────────────────────
 // 服务对象:v4 素文件(含一切外来 md)与 v4 结构化文件;v3 标记文件不进这里(router.ts 分流)。
@@ -1125,7 +1126,7 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
         saveFiles={saveFiles}
         uploadImage={(f: File) => uploadIntoBody([f], true)}
         // 没带修饰键的点击 / 「打开光标处链接」:文件类目标开在旁边那半屏(openWikiLink 的 split;笔记目标不认它,照旧就地)。
-        onOpenWiki={(name, o) => void store.getState().openWikiLink(name, path, o ?? { split: true })}
+        onOpenWiki={(name, o) => void store.getState().openWikiLink(name, path, o ?? { legacySplit: true })}
         getPageNames={() => store.getState().pages}
         slashOpsRef={slashOps}
         onSlashPick={applySlash}
@@ -1914,7 +1915,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       ),
       ...createEmbedLayer({ path, readOnly, flash: flashCiteTip,
         // 「打开」键 = 点双链同一口径:没带修饰键时文件类开在旁边那半屏,笔记就地开(见 MarkdownBlock 的 onOpenWiki)。
-        open: (target, o) => void scoped.getState().openWikiLink(target, path, o ?? { split: true }),
+        open: (target, o) => void scoped.getState().openWikiLink(target, path, o ?? { legacySplit: true }),
         alive: () => !pipe.dead && !pipe.retired && !pipe.readOnly && !srcRef.current,
         flush: async () => {
           if (pipe.dead || pipe.retired || pipe.readOnly || srcRef.current) throw new Error(translate('documentTask.sourceGone'))
@@ -4339,7 +4340,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
             if (heading) revealBlockAtTop(heading)
           } else if (hrefKind(href) === 'external') window.open(normalizeHref(href)!, '_blank', 'noopener,noreferrer')
           else if (hrefKind(href) === 'note') void scoped.getState().openWikiLink(noteLinkTarget(href, path, scoped.getState().pages), path)
-          else if (hrefKind(href) === 'file') void amadeus.openAttachment(path, href)
+          else if (hrefKind(href) === 'file' && !requestLink({ inner: href, src: path, attachment: true })) void amadeus.openAttachment(path, href)
         }}
       />}
       {/* Source and reading surfaces leave the owning editor mounted, preserving undo and pending transactions. */}
