@@ -524,6 +524,7 @@ export function contentSyncOwnershipV2(host:SyncOwnershipHost){
     ...(host.bumpHumanGeneration && { handoverHuman }),
     ...(patch && {
       async patchMirrorRetired(account: string, change: MirrorRetirementPatch, canCommit: () => boolean): Promise<boolean> {
+        // Strict config reads or shape checks may reject. Extend treats rejection like false.
         // Order the disk transaction with set(), which reads before entering the config write queue.
         const snapshot = { ...change }
         const changed = await serialized(account, () => patch(account, snapshot, canCommit))

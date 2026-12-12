@@ -3,6 +3,7 @@ import {createHash} from 'node:crypto'
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,readdirSync,rmSync,existsSync,symlinkSync,renameSync,lstatSync,realpathSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join,dirname} from 'node:path'
+import type { CloudHost } from './cloudHost'
 const mutation = vi.hoisted(() => ({ beforeTemp: undefined as (() => void) | undefined, afterWrite: undefined as (() => void) | undefined }))
 vi.mock('node:crypto', async (importOriginal) => {
  const crypto = await importOriginal<typeof import('node:crypto')>()
@@ -133,8 +134,9 @@ it('attaches the partition key only to a baseline read from that account partiti
   const baselineA = make(a, 4)
   const baselineB = make(b, 7)
   let active: string | null = b
-  const { baseline } = agentContentHooks(home, () => active)
+  const { baseline }: NonNullable<NonNullable<CloudHost['contentSync']>['agentFiles']> = agentContentHooks(home, () => active)
   const path = 'human/Settings/calendar.db'
+  expect((await baseline(path))?.accountKey).toBe(baselineB.accountKey)
   expect(await baseline(path)).toEqual(baselineB)
   active = a
   expect(await baseline(path)).toEqual(baselineA)
