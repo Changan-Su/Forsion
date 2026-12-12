@@ -343,6 +343,58 @@ it('the 30-day clean-up never removes a folder put at a set-aside name right aft
   expect(await markersOf(f.home)).toEqual([])
 })
 
+it.each(['none', 'previous', 'slot'])('switch off: a readable spaced .previous frees the staged swap and survives the sweep (EIO: %s)', async (fault) => {
+  const f = await fixture({ addonsOn: false })
+  await f.updater.check()
+  expect(f.updater.snapshot().items[0]).toMatchObject({ phase: 'staged', pendingVersion: '1.1.0' })
+  const slot = keptDir(f.home, '0.9.0'), previous = prevDir(f.home)
+  await fillSlot(f.home, '0.9.0')
+  await writePrev(f.home, { id: 'different-id', version: '0.9.0 ', apiVersion: 1 }, 'spaced copy')
+  if (fault !== 'none') {
+    const file = join(fault === 'previous' ? previous : slot, 'manifest.json')
+    fsHook.readFile = failing((p) => p === file, 'EIO', 'open')
+    const deferred = createMarketPluginUpdater(f.options)
+    await deferred.init()
+    fsHook.readFile = null
+    expect(deferred.snapshot().items[0]).toMatchObject({ phase: 'staged', pendingVersion: '1.1.0' })
+    expect(await mainJs(f)).toBe('old')
+    expect(await readFile(join(previous, 'main.js'), 'utf8')).toBe('spaced copy')
+    expect(await readFile(join(slot, 'main.js'), 'utf8')).toBe('good kept')
+    expect(await asideOf(f.home)).toEqual([])
+    expect(await markersOf(f.home)).toEqual([])
+  }
+
+  const t0 = Date.now()
+  const next = createMarketPluginUpdater({ ...f.options, now: () => t0 })
+  await next.init()
+  expect(next.snapshot().items[0]).toMatchObject({ phase: 'current', installedVersion: '1.1.0' })
+  expect(next.snapshot().items[0].pendingVersion).toBeUndefined()
+  expect(await mainJs(f)).toBe('new')
+  await expect(lstat(previous)).rejects.toMatchObject({ code: 'ENOENT' })
+  expect(await readFile(join(slot, 'main.js'), 'utf8')).toBe('good kept')
+  const copies = await asideOf(f.home)
+  expect(copies).toHaveLength(1)
+  expect(await markersOf(f.home)).toEqual([])
+  const saved = join(dirname(previous), copies[0])
+  expect(JSON.parse(await readFile(join(saved, 'manifest.json'), 'utf8')).version).toBe('0.9.0 ')
+  await createMarketPluginUpdater({ ...f.options, now: () => t0 + 31 * 24 * 3600_000 }).init()
+  expect(await readFile(join(saved, 'main.js'), 'utf8')).toBe('spaced copy')
+})
+
+it('switch off: a readable spaced .previous also protects the occupied slot when the live version matches', async () => {
+  const f = await fixture({ addonsOn: false })
+  await f.updater.check()
+  await fillSlot(f.home, '1.0.0')
+  await writePrev(f.home, { id: 'different-id', version: '1.0.0 ', apiVersion: 1 }, 'spaced copy')
+  await createMarketPluginUpdater(f.options).init()
+  expect(await mainJs(f)).toBe('new')
+  expect(await readFile(join(keptDir(f.home, '1.0.0'), 'main.js'), 'utf8')).toBe('good kept')
+  const copies = await asideOf(f.home)
+  const saved = await Promise.all(copies.map((name) => readFile(join(dirname(prevDir(f.home)), name, 'main.js'), 'utf8')))
+  expect(saved.sort()).toEqual(['old', 'spaced copy'])
+  expect(await markersOf(f.home)).toEqual([])
+})
+
 it('switch off: an untrimmed code-less .previous does not block a staged ordinary update or enter the sweep', async () => {
   const f = await fixture({ addonsOn: false })
   await f.updater.check()

@@ -28,7 +28,8 @@ import { assertMarketplaceRequirements, type MarketplaceRequirements } from '../
  *   automatic update is cleared as before. Old copies: a code-less add-on (it fails the full check with the switch off) is filed by
  *   the version its raw manifest names, into a free slot only. Versions are kept as the version check reads them (trimmed).
  * - Follow-up G (12-12): a version is trimmed once, when its manifest is read; storing, listing and rolling back use that one key, and a
- *   copy whose version needed trimming never replaces a good copy already kept under it. Recovery leaves conflicting copies in place.
+ *   copy whose version needed trimming never replaces a good copy already kept under it. An automatic update with add-ons off
+ *   can move a conflicting `.previous` out of the way without registering it for cleanup.
  *   An unreadable slot or copy defers recovery. A `.previous` that fails the install / update gate never replaces a kept copy.
  *   Only unusable copies are registered when set aside (device + inode + time, `.market-updates/.aside/`) and removed
  *   only when registered, still the same folder and 30 days on; nothing is ever removed by its name. While "Plugin add-ons" is on, each
@@ -96,6 +97,7 @@ type Entry = Omit<MarketPluginUpdate, 'autoUpdate' | 'autoUpdateChoice' | 'keptV
 type Removed = { id: string; type: MarketPluginType; slug: string; autoUpdate?: boolean; pinnedVersion?: string; holdOnAddonMismatch?: boolean; at: number }
 const REMOVED_TTL = 31 * 24 * 3600_000
 type Manifest = { id: string; version: string; apiVersion?: unknown; minAppVersion?: unknown } & MarketplaceRequirements
+type VersionConflict = { conflictVersion: string }
 
 export function createMarketPluginUpdater(o: {
   home: string
@@ -257,7 +259,7 @@ export function createMarketPluginUpdater(o: {
     const raw = await codeLessAddonVersion(type, dir)
     return { m, version: raw?.version, spaced: raw?.spaced }
   }
-  /** A valid copy displaced by a completed swap is kept indefinitely. Only confirmed unusable copies enter the 30-day sweep. */
+  /** A valid copy displaced by a swap is kept indefinitely. Only confirmed unusable copies enter the 30-day sweep. */
   const setAside = async (type: MarketPluginType, slug: string, dir: string, disposition: 'keep' | 'expire'): Promise<void> => {
     const name = `.${slug}.previous.unreadable-${now()}-${randomUUID().slice(0, 8)}`
     const to = join(root, type, name)
@@ -372,8 +374,8 @@ export function createMarketPluginUpdater(o: {
     for (const v of older.slice(KEPT_VERSIONS)) await rm(join(store, v.version), { recursive: true, force: true })
   }
   /** Move a complete package directory into the store as `version` (newest copy wins). `spaced`: the copy's manifest wrote its version
-   *  with stray spaces. On collision, defer crash recovery or keep a completed swap's displaced copy outside the sweep. */
-  async function stash(type: MarketPluginType, slug: string, dir: string, version: string, opts: { spaced?: boolean; recovering?: boolean } = {}): Promise<void | 'deferred'> {
+   *  with stray spaces. Report a confirmed collision during recovery, leaving both copies in place until a swap needs the path. */
+  async function stash(type: MarketPluginType, slug: string, dir: string, version: string, opts: { spaced?: boolean; recovering?: boolean } = {}): Promise<void | 'deferred' | VersionConflict> {
     // The same reading as the version check (compareMarketVersions trims): "1.0.0 " passed it, so it is kept as 1.0.0, not deleted (round 3)
     version = typeof version === 'string' ? version.trim() : version
     if (!isKeepableVersion(version)) { await rm(dir, { recursive: true, force: true }); return }
@@ -382,7 +384,7 @@ export function createMarketPluginUpdater(o: {
       const slot = await slotOf(at)
       if (slot === 'unknown') return 'deferred'
       if (slot === 'taken' && (await inspectCopy(type, at)).version === version) {
-        if (opts.recovering) return 'deferred'
+        if (opts.recovering) return { conflictVersion: version }
         await setAside(type, slug, dir, 'keep')
         return
       }
@@ -498,7 +500,7 @@ export function createMarketPluginUpdater(o: {
   }
 
   /** Recovery must finish before activation can reuse the .previous name. Keep the pending update on any uncertain read. */
-  async function recoverPrevious(x: Entry, backup: string, target: string): Promise<'ready' | 'deferred'> {
+  async function recoverPrevious(x: Entry, backup: string, target: string): Promise<'ready' | 'deferred' | VersionConflict> {
     const previous = await slotOf(backup)
     if (previous === 'free') return 'ready'
     if (previous === 'unknown') return 'deferred'
@@ -517,6 +519,7 @@ export function createMarketPluginUpdater(o: {
     if (m && gate === 'pass') {
       const result = await stash(x.type, x.slug, backup, m.version, { spaced, recovering: true })
       if (result === 'deferred') return result
+      if (result) return !addonsOn && x.pendingVersion && !x.pendingRollback ? result : 'deferred'
     } else if (version && slot === 'free') {
       await stash(x.type, x.slug, backup, version)
     } else if (!m && version) {
@@ -565,7 +568,7 @@ export function createMarketPluginUpdater(o: {
         const recovery = await recoverPrevious(x, backup, target).catch((e) => {
           if (!pluginReadFailed(e)) throw e
           console.warn('[market-updates] recover previous:', errorText(e))
-          return 'deferred'
+          return 'deferred' as const
         })
         if (recovery === 'deferred') { x.phase = x.pendingVersion ? 'staged' : 'idle'; continue }
         // "Plugin add-ons" is off at this launch and the staged package is an add-on that passes with it on: defer, don't discard —
@@ -616,6 +619,7 @@ export function createMarketPluginUpdater(o: {
         // Same home/filesystem, atomic names. Plugin settings/data live outside these package roots.
         await mkdir(join(root, x.type), { recursive: true })
         try {
+          if (recovery !== 'ready') await setAside(x.type, x.slug, backup, 'keep')
           await rename(target, backup)
           try { await rename(pending(x), target) }
           catch (e) { await rename(backup, target); throw e }
@@ -624,8 +628,11 @@ export function createMarketPluginUpdater(o: {
           x.phase = 'error'; x.error = errorText(e); continue
         }
         x.installedVersion = next.version; x.pendingVersion = undefined; x.pendingRollback = undefined; Object.assign(x, NO_HOLD); x.phase = 'current'; x.error = undefined
-        // A failed move leaves `.previous` behind; the recovery above files it on the next startup.
-        await stash(x.type, x.slug, backup, old.version, { spaced: spacedVersion.has(old) }).catch((e) => console.warn('[market-updates] keep old version:', errorText(e)))
+        // The displaced live copy may also match the slot we just protected. Keep it outside the sweep too.
+        const keepOld = recovery !== 'ready' && recovery.conflictVersion === old.version
+          ? setAside(x.type, x.slug, backup, 'keep')
+          : stash(x.type, x.slug, backup, old.version, { spaced: spacedVersion.has(old) })
+        await keepOld.catch((e) => console.warn('[market-updates] keep old version:', errorText(e)))
       } catch (e) {
         // A read error (EIO, EACCES…: not "missing", not a bad file), in the manifest or the entry check, = don't know: for a rollback
         // (its intent and pin) or an add-on item, the staged package, intent, pin and holds all stay for the next launch (they used to
