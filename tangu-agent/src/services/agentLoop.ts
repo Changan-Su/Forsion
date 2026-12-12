@@ -29,6 +29,7 @@ import { humanProjectScope } from './humanContext.js';
  * 执行工具 → 回灌 → 直到无 tool_calls；finalize 把最终 assistant 消息写回 chat_messages（共享层）。
  */
 import { v4 as uuidv4 } from 'uuid';
+import { usageSessionKeyOf } from '../core/usageSession.js';
 import { deps } from '../seams/runtime.js';
 import { cacheWriteArg, cacheWriteOf, cacheWriteLogTail, type CacheWriteUsage } from '../seams/billing.js';
 import { resolveProfile } from '../seams/appProfile.js';
@@ -1850,6 +1851,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     : undefined;
   const modelId = run.model_id || '';
   const input = typeof run.input === 'string' ? safeParse(run.input) : run.input || {};
+  const usageSessionKey = !input.background ? usageSessionKeyOf(sessionId) : undefined;
   const agentConfig = plainObject(input.agentConfig); // 非普通对象(字符串/数组)一律当 {}:下面会直接给它赋字段
   // 记忆 / 会话召回的查询句:自动续跑那一轮(trigger: recovery)的消息是续跑行,召回按被续的那一句(runResume.buildResumeInput 带的 resumeQuery)
   const recallQuery = input.trigger === 'recovery' && typeof input.resumeQuery === 'string' ? input.resumeQuery
@@ -4514,6 +4516,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // Fast 档只给主循环:压缩 / Historian / 子代理等后台调用不跟(多数模型的 Fast 额度消耗更快)。
         fast: agentConfig.fast === 'ultra' ? 'ultra' : agentConfig.fast === true,
         stream: true,
+        usageSessionKey,
         cacheKey: sessionId, // OpenAI prompt_cache_key:同会话粘同机,提升自动前缀缓存命中(P2)
         // B4 两个实验闸的身份载体(缺省档两者都不读它们,行为零变化):
         // ② TANGU_CACHE_KEY_SCOPE='agent' 时按 agent+模型 取缓存路由键 —— 必须与 cache_probe 的
@@ -4550,6 +4553,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // scripts/stall-timeline.mjs 据此归属;status:llm_call 让客户端把等待画成「发送 N KB / 等首帧 + 秒数」。
       let requestBytes = 0;
       try { requestBytes = Buffer.byteLength(JSON.stringify(payload), 'utf-8'); } catch { /* ignore */ }
+      let firstResponseMs: number | undefined;
       let llmTiming: { ttftMs?: number; uploadMs?: number; llmMs?: number } = {};
       const retryChain = new LlmRetryChain(); // 本次模型调用的重试链:次数、预算、等网络(llm/retry.ts)
       retryChain.gated = true; // 限流的重发不自己睡,回闸前排队首(llm/retry.ts LlmRetryChain.gated)
@@ -4567,6 +4571,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         let attemptStart = Date.now();
         let acceptedAt = 0;
         let firstFrameAt = 0;
+        let firstTextAt = 0;
         let slot: ChannelSlot | undefined;
         const markFrame = (): void => { if (!firstFrameAt) firstFrameAt = Date.now(); slot?.opened(); };
         const sampling = new AbortController();
@@ -4615,7 +4620,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
               acceptedAt = Date.now();
               void publish(runId, 'status', { phase: 'llm_call', stage: 'accepted', iteration, bytes: requestBytes, uploadMs: acceptedAt - attemptStart });
             },
-            onToken: (d) => { if (sampling.signal.aborted) return; emitted = turnStarted = true; markFrame(); partialText += d; if (creationFollowUp) return; inflightText += d; void publish(runId, 'token', { delta: d }); },
+            onToken: (d) => { if (sampling.signal.aborted) return; if (d && !firstTextAt) firstTextAt = Date.now(); emitted = turnStarted = true; markFrame(); partialText += d; if (creationFollowUp) return; inflightText += d; void publish(runId, 'token', { delta: d }); },
             onReasoning: (d) => { if (sampling.signal.aborted) return; emitted = turnStarted = true; markFrame(); if (creationFollowUp) return; void publish(runId, 'reasoning', { delta: d }); },
             // 会话钉着的模型已被 admin 停用、服务端改用了别的:记进时间线(诊断导出可见),每个 run 只记一次。
             onNotice: (n) => {
@@ -4644,6 +4649,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           heldSlot.release();
           slot = undefined;
           sampling.signal.throwIfAborted();
+          firstResponseMs = firstTextAt ? Math.max(0, firstTextAt - attemptStart) : undefined;
           llmTiming = {
             llmMs: Date.now() - attemptStart,
             ...(firstFrameAt ? { ttftMs: firstFrameAt - attemptStart } : {}),
@@ -4924,10 +4930,14 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         });
       }
       const consumed = await consumeTokenPoints(user.id, cost).catch(() => ({ ok: true } as any));
+      const usageAnalytics = usageSessionKey || Number.isFinite(consumed?.chargedFromQuota)
+        ? { sessionKey: usageSessionKey, firstResponseMs, funding: consumed }
+        : undefined;
       await logApiUsage(
         user.username, callModelId, model.name, model.provider,
         res.usage.prompt_tokens, res.usage.completion_tokens, true, undefined, appId, cost,
-        cachedTokens, clientTag, ...cacheWriteLogTail(cacheWrite),
+        cachedTokens, clientTag,
+        ...(usageAnalytics ? [undefined, undefined, undefined, cacheWrite, usageAnalytics] : cacheWriteLogTail(cacheWrite)),
       ).catch(() => {});
 
       // 每-run 累计成本硬上限(多轮累计失控的护栏;入站闸门只挡单条入站)。越限即终止本 run，

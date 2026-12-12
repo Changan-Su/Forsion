@@ -21,6 +21,8 @@ const buildOpts = {
   messages: [],
   projectSource: 'tangu',
   client: 'desktop/9.9.9',
+  cacheKey: 'existing-cache-key',
+  usageSessionKey: 'a'.repeat(64),
 }
 
 const done = 'data: ' + JSON.stringify({
@@ -68,6 +70,8 @@ describe('httpBrain 上报 client', () => {
     expect(seen['build-and-stream']?.client).toBe('desktop/9.9.9')
     expect(seen['build-and-stream']?.projectSource).toBe('tangu')
     expect(seen['build-and-stream']?.modelId).toBe('m')
+    expect(seen['build-and-stream']?.usageSessionKey).toBe(buildOpts.usageSessionKey)
+    expect(seen['build-and-stream']?.cacheKey).toBe(buildOpts.cacheKey)
     expect(seen['build-payload']).toBeUndefined() // 合并端点可用时不再走老两步
   })
 
@@ -75,7 +79,11 @@ describe('httpBrain 上报 client', () => {
     const seen = await runOnce(false)
     expect(seen['build-payload']?.client).toBe('desktop/9.9.9')
     expect(seen['build-payload']?.projectSource).toBe('tangu')
+    expect(seen['build-payload']?.usageSessionKey).toBeUndefined()
+    expect(seen['build-payload']?.cacheKey).toBe(buildOpts.cacheKey)
     expect(seen['stream']?.payload?.built).toBe(true)
+    expect(seen['stream']?.payload?.usageSessionKey).toBeUndefined()
+    expect(seen['stream']?.usageSessionKey).toBe(buildOpts.usageSessionKey)
   })
 })
 

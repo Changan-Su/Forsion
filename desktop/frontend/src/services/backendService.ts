@@ -184,6 +184,12 @@ export async function synthesizeTts(
 export const listSessions = (t: EngineTarget, archived = false) =>
   request<{ sessions: SessionRecord[] }>(t, `/agent/sessions?archived=${archived}&app_id=${encodeURIComponent(AGENT_APP_ID)}`).then((r) => r.sessions)
 
+export const resolveLocalUsageChats = (target: EngineTarget, keys: readonly string[]) =>
+  request<{ sessions: Array<Pick<SessionRecord, 'id' | 'title' | 'project_path' | 'project_name' | 'projectless'> & { key: string }> }>(
+    target, '/agent/sessions/usage-matches', {
+      method: 'POST', body: JSON.stringify({ app_id: AGENT_APP_ID, keys }),
+    }).then((result) => result.sessions)
+
 export const createSession = (
   t: EngineTarget,
   init?: { title?: string; model_id?: string; emoji?: string; project_path?: string; project_name?: string; projectless?: boolean; agent_config?: AgentConfig },
