@@ -151,17 +151,25 @@ async function main() {
     await p.screenshot({ path: path.join(SHOTS, 'sidebar-children.png') })
 
     // 页面行和带后缀的笔记都沿用附件的强调色与悬停样式，保留各自的图标。
-    await row('Links').click()
     const editor = p.locator(`${PM}:visible`).filter({ has: p.locator('[data-wiki="Atlas"]') })
     const links = editor.locator('.wikilink[data-wiki]')
-    await editor.locator('[data-wiki="List.txt"]:not(.wikilink-unresolved)').waitFor({ timeout: 8000 })
-    await editor.locator('.wikilink-page .wikilink-emoji').waitFor({ timeout: 8000 })
-    for (const mode of ['dark', 'light']) {
-      if (await p.evaluate(() => document.documentElement.dataset.mode) !== mode) {
-        await p.locator('.rb-slot[data-id="rb-mode"] button').first().click()
-      }
+    for (const [mode, signal, expected] of [['dark', 'blue', 'rgb(143, 180, 227)'], ['light', 'lavender', 'rgb(97, 88, 137)']]) {
+      await p.evaluate(({ mode, signal }) => {
+        localStorage.setItem('forsion_theme_pref', mode)
+        localStorage.setItem('forsion_theme_signal', signal)
+        localStorage.setItem('forsion_default_space', 'amadeus')
+        localStorage.setItem('forsion_ui_zoom', '1.1')
+      }, { mode, signal })
+      await p.reload({ waitUntil: 'domcontentloaded' })
+      // 重载可能先恢复 Links，再异步填充附件和图标索引。等树就绪后从别页进入。
+      await row('Weekly').click()
+      await p.locator(`${PM} h2`, { hasText: 'Plan' }).waitFor()
+      await row('List.txt').waitFor()
+      await p.locator('.t2s-srow', { hasText: '🌍' }).waitFor()
+      await row('Links').click()
       await p.locator(`.amx-editor[data-mode="${mode}"] [data-wiki="Atlas"]`).waitFor({ timeout: 8000 })
-      if (mode === 'light') await p.evaluate(() => document.documentElement.style.setProperty('--signal-pick', 'rgb(135, 60, 150)'))
+      await editor.locator('[data-wiki="List.txt"]:not(.wikilink-unresolved)').waitFor({ timeout: 8000 })
+      await editor.locator('.wikilink-page .wikilink-emoji').waitFor({ timeout: 8000 })
       await p.mouse.move(1, 1)
       const styles = await links.evaluateAll((els) => els.map((el) => {
         const s = getComputedStyle(el), icon = el.querySelector('svg.wikilink-ic')
@@ -172,7 +180,7 @@ async function main() {
       const [note, atlas, version, file, missing] = styles
       check(`${mode} 页面行、版本号笔记和附件同色同字重，默认无下划线`, styles.length === 5 &&
         [note, atlas, version, file].every((s) => !s.unresolved && s.color === file.color && s.weight === file.weight && s.line === 'none') &&
-        missing.unresolved && missing.color !== file.color && (mode !== 'light' || file.color === 'rgb(135, 60, 150)'), styles)
+        missing.unresolved && missing.color !== file.color && file.color === expected, styles)
       check(`${mode} 页面图标跟随链接色，自定义 emoji 保留`, note?.page && note.icon === note.color && atlas?.emoji === '🌍')
       await p.screenshot({ path: path.join(SHOTS, `links-${mode}.png`) })
       await links.first().hover()
