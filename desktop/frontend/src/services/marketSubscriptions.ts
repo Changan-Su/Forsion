@@ -419,6 +419,7 @@ export const pluginBySlug = (slug: string, plugins: readonly AmadeusPlugin[] = u
 export async function unsubscribeAndRemove(account: string, itemId: string, slug: string, name: string): Promise<{ here: boolean; removed: boolean }> {
   await unsubscribeAddon(itemId)
   forgetHere(account, itemId)
+  clearPendingDataChoice(account, itemId) // a choice still on its way belonged to that subscription
   // C3: the data choice made when subscribing goes with the subscription (subscribing again asks again)
   if (MARKET_ITEM_ID.test(slug) && addonsEnabled()) await setAddonDataChoices(slug, null).catch(() => {})
   // A Store window that opened a moment ago may not have read its plugins yet: wait for them rather than miss the copy.
