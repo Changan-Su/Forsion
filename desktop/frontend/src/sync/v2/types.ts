@@ -70,6 +70,8 @@ export type BindingRole = 'primary' | 'backup'
 export type SyncDirection = 'both' | 'push' | 'pull'
 export type BindingReason =
   | 'non_default_vault' | 'no_backing_identity' | 'too_large_for_new_sync' | 'cross_namespace_rules' | 'double_engine'
+  | 'notes_device_rule' | 'notes_cross_partition' | 'notes_unexpressible' | 'notes_vault_name'
+  | 'notes_overlap' | 'notes_default_taken' | 'notes_cloud_default_unknown'
   | 'root_missing' | 'root_renamed' | 'server_unsupported' | 'state_unreadable' | 'takeover_failed' | 'remote_same_root'
   | 'remote_dir_in_use' | 'move_in_progress' | 'cloud_deleted' | 'vault_moving' | 'vault_moved_duplicate'
 

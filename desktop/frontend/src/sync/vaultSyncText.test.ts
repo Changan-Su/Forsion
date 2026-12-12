@@ -32,6 +32,22 @@ describe('failure wording', () => {
       expect(failureText(failed(code), 'penzor', t)).toBe(t(key))
     }
   })
+  it.each([
+    ['notes_device_rule', '只在这台设备上同步', 'only on this device'],
+    ['notes_cross_partition', '把笔记和其他数据分开', 'separate notes from other data'],
+    ['notes_unexpressible', '无法完全保留', 'can’t match your rules for notes exactly'],
+    ['notes_vault_name', 'My Vault', 'isn’t named “My Vault”'],
+    ['notes_overlap', '其他同步文件夹或智库重叠', 'overlaps another synced folder or vault'],
+    ['notes_default_taken', '已关联其他文件夹', 'already linked to another folder'],
+    ['notes_cloud_default_unknown', '下次启动时会自动重试', 'retry next time you open Forsion'],
+  ])('explains %s in the sync notice in both languages', (code, zhText, enText) => {
+    expect(failureCodeKey(code)).toBe(`ssync.reason.${code}`)
+    for (const [t, reason] of [[zh, zhText], [en, enText]] as const) {
+      const text = notice(failed(code), t)
+      expect(text).toContain(reason)
+      expect(text).not.toContain(code)
+    }
+  })
   it('an unknown code never goes into the sentence; it stays in the detail line', () => {
     for (const code of ['Content sync unavailable', 'SOMETHING_ODD', undefined]) {
       expect(failureCodeKey(code)).toBeNull()
