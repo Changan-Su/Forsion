@@ -16,7 +16,7 @@
  *   拓展这次没在跑(挂接表里拿不到它点名的事件)。门禁 / 版本那两条照判。
  *
  * 结论落盘(`forsion.pluginAddons.preswap.v1.<原插件运行身份>`,只主窗写;读不出来 = 不知道:不当成「没有」,要写前先另存原文):
- * 设置页「拓展」一节顶上那行提示读它(设置浮窗是另一个窗口);同一个暂存版本的信只发一次(`notified`)。换上了 / 暂存的版本变了 → 删。
+ * 设置页「拓展」一节顶上那行提示读它(设置浮窗是另一个窗口);同一轮暂存的同一结论只发一次(`notified`)。换上了 / 暂存的版本变了 → 删。
  *
  * 告诉用户:只有存在「会停」时才发一封收件箱信、设置页那行提示才出现(没有就不打扰)。
  *
@@ -32,6 +32,7 @@
  * ⚠️ 开关(插件拓展)关着:control.ts 不起,这里一个 key 不写、一个监听不挂、不请主进程挡任何版本。
  * 测试:preswap.test.ts。
  */
+import { nanoid } from 'nanoid'
 import { cmpVersion } from '@amadeus-shared/ipc'
 import { marketItemAddonHeld, type MarketAddonHold, type MarketAddonHoldReason, type MarketPluginUpdate, type MarketPluginUpdates, type StagedPluginInfo } from '../../../../../shared/marketPluginUpdates'
 import { currentLocale, translate } from '../../../i18n'
@@ -164,6 +165,8 @@ export function changelogSection(text: string | undefined, version: string, max 
 
 // ── 落盘的结论 ──────────────────────────────────────────────────────────────────
 
+interface PreswapLetter { scope: string; idempotencyKey: string; notified?: boolean }
+
 export interface AddonPreswapRecord {
   v: 1
   /** 商店条目 id(state.json 那一项)。 */
@@ -174,12 +177,23 @@ export interface AddonPreswapRecord {
   stop: AddonPreswapAddon[]
   partial: AddonPreswapAddon[]
   later: number
-  /** 这个暂存版本的信发过了。 */
+  /** 当前结论的回执和键。 */
   notified?: boolean
+  idempotencyKey?: string
+  /** 同一轮暂存的结论可能来回变化，临时关闭拓展也保留原信。 */
+  letters?: PreswapLetter[]
+}
+
+// 只认核对结论和实际挡放状态，挂接顺序、显示语言和核对时间不参与。
+function preswapScope(rec: AddonPreswapRecord, held: boolean): string {
+  const group = (addons: AddonPreswapAddon[]) => addons.map((a) =>
+    JSON.stringify([a.id, a.reasons.map((r) => JSON.stringify(r)).sort()])).sort()
+  return JSON.stringify([rec.rollback, held, group(rec.stop), group(rec.partial), rec.later])
 }
 
 const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x)
 const isStr = (x: unknown): x is string => typeof x === 'string'
+const isPreswapKey = (x: unknown): x is string => isStr(x) && /^addon\.preswap\.[A-Za-z0-9_-]{21}$/.test(x)
 function parseReason(x: unknown): AddonPreswapReason | null {
   if (!isObj(x)) return null
   if (x.kind === 'event-gone' && isStr(x.event)) return { kind: 'event-gone', event: x.event }
@@ -204,7 +218,18 @@ export function parseAddonPreswapRecord(v: unknown): AddonPreswapRecord | null {
     || typeof v.later !== 'number' || !Number.isFinite(v.later) || (v.notified !== undefined && typeof v.notified !== 'boolean')) return null
   const stop = parseAddons(v.stop), partial = parseAddons(v.partial)
   if (!stop || !partial) return null
-  return { v: 1, item: v.item, version: v.version, rollback: v.rollback, at: v.at, stop, partial, later: v.later, ...(v.notified ? { notified: true } : {}) }
+  const key = v.idempotencyKey
+  if (key !== undefined && !isPreswapKey(key)) return null
+  const letters: PreswapLetter[] = []
+  if (v.letters !== undefined) {
+    if (!Array.isArray(v.letters)) return null
+    for (const l of v.letters) {
+      if (!isObj(l) || !isStr(l.scope) || !isPreswapKey(l.idempotencyKey) || (l.notified !== undefined && typeof l.notified !== 'boolean')) return null
+      letters.push({ scope: l.scope, idempotencyKey: l.idempotencyKey, ...(l.notified ? { notified: true } : {}) })
+    }
+  }
+  return { v: 1, item: v.item, version: v.version, rollback: v.rollback, at: v.at, stop, partial, later: v.later,
+    ...(v.notified ? { notified: true } : {}), ...(key ? { idempotencyKey: key } : {}), ...(letters.length ? { letters } : {}) }
 }
 
 export type AddonPreswapRead = { kind: 'ok'; value: AddonPreswapRecord } | { kind: 'none' } | { kind: 'unknown'; raw?: string }
@@ -288,9 +313,9 @@ const retryTimers = new Set<ReturnType<typeof setTimeout>>()
  *  那一项变了(用户拨了开关、点了「仍然更新」、暂存了新版本 …,每变一次主进程都广播一份)→ 忘掉,照样再请。 */
 const holdAsked = new Map<string, string>()
 const holdBusy = new Set<string>()
-/** 这次运行试过发信的(`原插件@版本`):在路上的、发成了的不再发;发不出去的进 failedLetters,宿主到点补发时删掉记号再发。 */
+/** 这次运行试过的预告信幂等键:在路上的、发成了的不再发;发不出去的进 failedLetters,宿主到点补发时删掉记号再发。 */
 const tried = new Set<string>()
-/** 发不出去、等补发的(`原插件@版本`;G-ui 12,同第 1 期那封 / 汇总信,#1242):宿主按退避到点(或引擎连上)调 retryAddonPreswapLetters。 */
+/** 发不出去、等补发的预告信幂等键(G-ui 12,同第 1 期那封 / 汇总信,#1242):宿主按退避到点(或引擎连上)调 retryAddonPreswapLetters。 */
 const failedLetters = new Set<string>()
 
 /** 宿主补发(control.ts retryInbox):发不出去的那几封删掉「试过」的记号,下一次体检照那一刻的结论再发。 */
@@ -352,7 +377,7 @@ export interface AddonPreswapEnv {
   /** 拓展的 extends 里对到 `baseId` 的那一项的最低版本(适配拓展两项各有各的)。 */
   minVersionOn?(addon: AmadeusPlugin, baseId: string): string | undefined
   /** 发一封收件箱信。宿主带期限(control.ts sendInbox):回包挂住过了期限只记一笔、不补发(引擎可能已经写进去了)。 */
-  inbox(senderPluginId: string | null, title: string, body: string): Promise<boolean>
+  inbox(senderPluginId: string | null, title: string, body: string, idempotencyKey: string): Promise<boolean>
   /** 这封信最后发不出去:宿主排一次补发(按退避;到点调 retryAddonPreswapLetters)。没有 = 这次运行不再试,下次启动再试。 */
   failed?(): void
 }
@@ -434,14 +459,33 @@ export function runAddonPreswap(env: AddonPreswapEnv): void {
       ...(item.addonHold?.version === version ? item.addonHold.addons.map(fromHoldEntry) : []),
     ].filter((x, i, all) => result.unknown.includes(x.id) && all.findIndex((y) => y.id === x.id) === i)
     const stop = [...result.stop, ...carried]
+    const previous = was.kind === 'ok' && was.value.version === version && was.value.item === item.id ? was.value : null
     const rec: AddonPreswapRecord = {
       v: 1, item: item.id, version, rollback: result.rollback, at: Date.now(), stop, partial: result.partial, later: result.later,
-      ...(was.kind === 'ok' && was.value.version === version && was.value.item === item.id && was.value.notified ? { notified: true } : {}),
     }
+    const held = addonPreswapHeld(item, version)
+    const letters = previous?.letters ?? []
+    // 旧版会覆盖结论却沿用旧键和回执，无法还原发信时的结论。空 scope 留存旧键，不匹配任何新结论。
+    if (!letters.length && previous?.idempotencyKey) {
+      letters.push({ scope: '', idempotencyKey: previous.idempotencyKey, notified: previous.notified })
+    }
+    if (stop.length) {
+      const scope = preswapScope(rec, held)
+      let letter = letters.find((l) => l.scope === scope)
+      // 沿用上次的「会停」或暂存包读不到时，partial / later 可能暂时缺失。即使能独立判定退回版本太低，也不为残缺结论另发一封。
+      if (!letter && (!previous || (info && result.stop.length))) {
+        letter = { scope, idempotencyKey: `addon.preswap.${nanoid()}` }
+        letters.push(letter)
+      }
+      if (letter) rec.idempotencyKey = letter.idempotencyKey
+      if (letter?.notified) rec.notified = true
+    }
+    if (letters.length) rec.letters = letters
     const sig = JSON.stringify({ ...rec, at: 0 })
+    let saved = !rec.idempotencyKey || previous?.idempotencyKey === rec.idempotencyKey
     if (wroteSig.get(base.id) !== sig || was.kind !== 'ok') {
-      if (!stop.length && !rec.notified) { if (was.kind === 'ok') dropAddonPreswap(base.id, was); wroteSig.set(base.id, sig) }
-      else if (writeAddonPreswap(base.id, rec, was)) wroteSig.set(base.id, sig)
+      if (!stop.length && !letters.length) { if (was.kind === 'ok') dropAddonPreswap(base.id, was); wroteSig.set(base.id, sig) }
+      else if (writeAddonPreswap(base.id, rec, was)) { wroteSig.set(base.id, sig); saved = true }
     }
     // 「有拓展对不上时先别更新」:开着、不是退回、没点过「仍然更新」、有会停的 → 挡;否则放
     const want = item.holdOnAddonMismatch === true && !item.pendingRollback && item.addonHoldWaived !== version && stop.length > 0
@@ -449,7 +493,8 @@ export function runAddonPreswap(env: AddonPreswapEnv): void {
     // 和此刻记着的不一样就请主进程改;请了在路上 → 信等结果出来再写(挡住了写「先没换上」)。同一份请过被拒(比如刚换了暂存版本)→ 照没挡写信
     if (holdSig(hold) !== holdSig(item.addonHold?.version === version ? item.addonHold : null) && askHold(item, hold)) continue
     if (holdBusy.has(item.id)) continue
-    notify(base, item, rec, env)
+    if (saved) notify(base, item, rec, env)
+    else env.failed?.()
   }
 }
 
@@ -468,8 +513,8 @@ function askHold(item: MarketPluginUpdate, hold: MarketAddonHold | null): boolea
 }
 
 function notify(base: AmadeusPlugin, item: MarketPluginUpdate, rec: AddonPreswapRecord, env: AddonPreswapEnv): void {
-  if (!rec.stop.length || rec.notified) return
-  const key = `${base.id}@${rec.version}`
+  if (!rec.stop.length || rec.notified || !rec.idempotencyKey) return
+  const key = rec.idempotencyKey
   if (tried.has(key)) return
   tried.add(key)
   const locale = currentLocale()
@@ -480,13 +525,16 @@ function notify(base: AmadeusPlugin, item: MarketPluginUpdate, rec: AddonPreswap
   const log = changelogSection(info?.changelog, rec.version)
   const text = log ? `${body}\n\n${translate('pluginhost.addonPreswap.changelog', { text: log })}` : body
   const failed = (): void => { failedLetters.add(key); env.failed?.() }
-  void env.inbox(base.id, title, text).then((ok) => {
+  void env.inbox(base.id, title, text, key).then((ok) => {
     if (!ok) { failed(); return } // 发不出去:宿主按退避补发(没有宿主补发 = 下次启动再试)
     const cur = readAddonPreswap(base.id)
-    if (cur.kind === 'ok' && cur.value.version === rec.version && cur.value.item === rec.item) {
-      writeAddonPreswap(base.id, { ...cur.value, notified: true }, cur)
-      wroteSig.delete(base.id)
-    }
+    if (cur.kind !== 'ok' || cur.value.version !== rec.version || cur.value.item !== rec.item) return
+    const sent = cur.value.letters?.find((l) => l.idempotencyKey === key)
+    if (!sent) return
+    sent.notified = true
+    if (cur.value.idempotencyKey === key) cur.value.notified = true
+    writeAddonPreswap(base.id, cur.value, cur)
+    wroteSig.delete(base.id)
   }, failed)
 }
 

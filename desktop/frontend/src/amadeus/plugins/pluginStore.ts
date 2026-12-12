@@ -3917,7 +3917,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
     isMain: () => windowKind() === 'main',
     toast: (n) => { notifyApp({ ...n, level: 'error' }) },
     // pluginId = null:跨原插件的那封拓展汇总信(不是哪一个插件发的),发件人留给引擎缺省
-    inbox: (pluginId, title, body) => postInboxMessage(homeTarget(), { title, body, ...(pluginId ? { sender_id: `plugin:${pluginId}` } : {}) })
+    inbox: (pluginId, title, body, idempotencyKey) => postInboxMessage(homeTarget(), { title, body, idempotencyKey, ...(pluginId ? { sender_id: `plugin:${pluginId}` } : {}) })
       .then(() => {
         void import('../../stores/inboxStore').then((m) => { void m.useInbox.getState().refreshList(); void m.useInbox.getState().refreshUnread() })
         return true

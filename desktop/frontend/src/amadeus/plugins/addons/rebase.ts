@@ -410,7 +410,8 @@ export async function notifyAll(): Promise<void> {
     }
     // 在路上的这一封(notifying)不会再发;结果出来才放开
     const done = Promise.resolve()
-      .then(() => postInboxMessage(homeTarget(), { title: msg.title, body: msg.body, sender_id: SENDER }))
+      // job.json 里的作业 id 唯一对应这次拓展及版本，重启后同一结局沿用原键。
+      .then(() => postInboxMessage(homeTarget(), { title: msg.title, body: msg.body, sender_id: SENDER, idempotencyKey: `addon.rebase.${j.id}.${kind}` }))
       .then((r) => r as { ok: boolean; id: string }, () => ({ ok: false, id: '' }))
       .then(settled)
       .catch((e) => console.warn('[amadeus] add-on rebase letter: recording the result failed', e))

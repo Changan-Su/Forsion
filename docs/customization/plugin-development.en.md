@@ -947,6 +947,7 @@ The base belongs to someone else and can update at any time: the command ids you
 - At most one summary per launch, with every base that changed in the same one; what the summary said is not sent again as a separate "some add-ons no longer match" message for that base version.
 - After the summary has gone out, a later version change in the same run, or a result found later (for example, a screen hook missing after 3 openings), still gets a "{base}: some add-ons no longer match" message per base, once per result.
 - When only the add-on changed version (not the base) and its samples fail, the user gets that per-base message too.
+- The host includes an optional `idempotencyKey` (1–128 ASCII letters, digits or `_ . : -`) when sending add-on notifications to the local engine via `POST /agent/inbox`. While the original message is stored, engines that support this field return its ID for retries with the same user, sender and key without delivering or forwarding it again.
 
 ### Optional hooks (2026-12-08+)
 
