@@ -8,7 +8,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import JSZip from 'jszip'
 import { planZipFiles, planZipEntries, ZipPlanError } from '../shared/marketPackage'
-import { HEALTH_STORE_SLUG, installMarketZip, skillVersion, isSafeSlug, isJunkPath, computeStripPrefix, safeEntryPath, extractZipToDir, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, detectMarketType, marketItemDir, toArchiveUrl, downloadCandidates, downloadZip, DownloadFailed, matchesIntegrity, INTEGRITY_MISMATCH, packageIntegrityOf, writeStorePlugin, storeKeepBefore, type DownloadProgress } from './marketInstall'
+import { HEALTH_STORE_SLUG, installMarketZip, skillVersion, isSafeSlug, isJunkPath, computeStripPrefix, safeEntryPath, extractZipToDir, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, detectMarketType, marketItemDir, toArchiveUrl, downloadCandidates, downloadZip, DownloadFailed, matchesIntegrity, INTEGRITY_MISMATCH, packageIntegrityOf, writeStorePlugin, storeKeepBefore, removeStaleCrossTypeCopy, ADDON_KEEP_FAILED, type DownloadProgress } from './marketInstall'
+import { createFolderLock, type FolderLock } from './addonRebase'
 
 async function zipOf(names: string[]): Promise<Buffer> {
   const z = new JSZip()
@@ -558,22 +559,19 @@ describe('writeStorePlugin(商店装 Forsion 插件写目录:本机适配过的�
       expect(tree(a.dest)['main.js']).toBe('store original')
     }
   })
-  it('记录读不全(unknown)而这份走不了留底(不是 market 文件夹 / 摘要认不准):照以前原地解压,不挡重装;有记录(yes)时照样报错、目录不动', async () => {
+  // 12-12 返修 E(R1 P0-1)翻面:以前 unknown 时这三种回落原地解压(本机改过的文件被商店的包盖掉),现在一律不装、报 ADDON_KEEP_FAILED
+  it('记录读不全(unknown)而这份走不了留底(不是 market 文件夹 / 摘要认不准 / 换到一半挪回了原样):不回落原地解压 —— 报 ADDON_KEEP_FAILED、keepBefore 没调、目录不动;有记录(yes)时照样报原错', async () => {
     for (const code of ['source', 'digest', 'untouched']) {
       for (const record of ['unknown', 'yes'] as const) {
-        const a = home(), b = home()
-        const buf = await storeZip()
+        const a = home()
+        const before = tree(a.dest)
         const k = keepSpy()
         const f = fakeRebase(record, { code })
-        const run = writeStorePlugin({ buf, dest: a.dest, slug: FOLDER, keepBefore: k.keepBefore, rebase: f.rebase, isBuiltin: () => false })
-        if (record === 'unknown') {
-          expect(await run).toEqual({ files: await installMarketZip(buf, b.dest, ['manifest.json']) })
-          expect(k.calls).toEqual([false])
-          expect(tree(a.dest)).toEqual(tree(b.dest))
-        } else {
-          await expect(run).rejects.toThrow(`rebase ${code}`)
-          expect(tree(a.dest)['main.js']).toBe('adapted')
-        }
+        const run = writeStorePlugin({ buf: await storeZip(), dest: a.dest, slug: FOLDER, keepBefore: k.keepBefore, rebase: f.rebase, isBuiltin: () => false })
+        if (record === 'unknown') await expect(run).rejects.toMatchObject({ message: `${ADDON_KEEP_FAILED}: rebase ${code}`, code })
+        else await expect(run).rejects.toThrow(`rebase ${code}`)
+        expect({ code, record, keep: k.calls }).toEqual({ code, record, keep: [] })
+        expect(tree(a.dest)).toEqual(before)
       }
     }
   })
@@ -589,7 +587,7 @@ describe('writeStorePlugin(商店装 Forsion 插件写目录:本机适配过的�
   })
 
   // ── B1 收尾(12-11 独立评审的 P2)──
-  it('留底槽写不进(slot):记录读不全(unknown)时也不回落原地解压 —— 报错、keepBefore 没调、目录不动(只有 rename 那一级的 untouched 才回落)', async () => {
+  it('留底槽写不进(slot):记录读不全(unknown)时也不回落原地解压 —— 报错、keepBefore 没调、目录不动', async () => {
     for (const record of ['unknown', 'yes', 'adapted'] as const) {
       const a = home()
       const before = tree(a.dest)
@@ -615,17 +613,68 @@ describe('writeStorePlugin(商店装 Forsion 插件写目录:本机适配过的�
   it('keepBefore 拿到的版本 = 比过的包内清单版本(不是商店目录里的);没比过(开关关着 / 不是拓展)不给,调用方照旧用目录里的', async () => {
     const seen: Array<[boolean, string | undefined]> = []
     const keepBefore = async (replace: boolean, incoming?: string) => { seen.push([replace, incoming]) }
-    // 比过:不同版本(手动更新)、记录读不全时的回落
+    // 比过:不同版本(手动更新)。记录读不全时留底走不了不再回落原地解压(R1 P0-1),keepBefore 不调
     await writeStorePlugin({ buf: await storeZip(addon('v1.1.0')), dest: home().dest, slug: FOLDER, keepBefore, rebase: fakeRebase('adapted').rebase, isBuiltin: () => false })
-    await writeStorePlugin({ buf: await storeZip(), dest: home().dest, slug: FOLDER, keepBefore, rebase: fakeRebase('unknown', { code: 'digest' }).rebase, isBuiltin: () => false })
+    await expect(writeStorePlugin({ buf: await storeZip(), dest: home().dest, slug: FOLDER, keepBefore, rebase: fakeRebase('unknown', { code: 'digest' }).rebase, isBuiltin: () => false })).rejects.toThrow(ADDON_KEEP_FAILED)
     // 没比过
     await writeStorePlugin({ buf: await storeZip(addon('1.1.0')), dest: home().dest, slug: FOLDER, keepBefore, rebase: null, isBuiltin: () => false })
     await writeStorePlugin({ buf: await storeZip(addon('1.1.0')), dest: home().dest, slug: FOLDER, keepBefore, rebase: fakeRebase('no').rebase, isBuiltin: () => false })
-    expect(seen).toEqual([[true, '1.1.0'], [false, '1.0.0'], [false, undefined], [false, undefined]])
+    expect(seen).toEqual([[true, '1.1.0'], [false, undefined], [false, undefined]])
     // main.ts 的那一行:给了用给的,没给用商店目录里的
     const calls: unknown[][] = []
     const kb = storeKeepBefore(async (...a: unknown[]) => { calls.push(a) }, 'amadeus-plugin', FOLDER, '1.0.0')
     await kb(true, '1.1.0'); await kb(false)
     expect(calls).toEqual([['amadeus-plugin', FOLDER, '1.1.0', true], ['amadeus-plugin', FOLDER, '1.0.0', false]])
+  })
+})
+
+
+// 返修 E(12-12,Codex 补评 R1 P1-1):装同 slug 的另一类插件后清「误装的旧副本」:判定(对方类型的清单不存在)和删除包在对方文件夹那把锁里
+// (和「让 Tangu 适配」的换上 / 换回、商店重装同一把,addonRebase.ts folderLock)。以前不拿锁:对方正被挪开换新的时读到 ENOENT,
+// 等 rm 时新的已经落进来,合法插件被删。负对照写在同一条里:不排队的锁(= 改前)在换到一半时当场判成误装。
+describe('removeStaleCrossTypeCopy(R1 P1-1)', () => {
+  const fresh = (): string => { const d = mkdtempSync(join(tmpdir(), 'cross-type-')); return d }
+  it('对方文件夹正在被换(挪走 → 新的落进来):排在换的后面再判,新换上的合法插件不删;负对照:不排队的锁当场判成误装', async () => {
+    for (const queued of [true, false]) {
+      const home = fresh()
+      try {
+        const dir = join(home, 'plugins', 'shared-slug')
+        mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'manifest.json'), '{"id":"shared-slug","version":"1.0.0"}')
+        const shared = createFolderLock()
+        const lock: FolderLock = queued ? shared : (_key, fn) => fn()
+        let open: () => void = () => {}
+        const gate = new Promise<void>((r) => { open = r })
+        let away: () => void = () => {}
+        const movedAway = new Promise<void>((r) => { away = r })
+        const { rename, rm, mkdir, writeFile } = await import('node:fs/promises')
+        const swapping = shared('plugins/shared-slug', async () => {
+          await rename(dir, `${dir}.aside`); away(); await gate
+          await mkdir(dir); await writeFile(join(dir, 'manifest.json'), '{"id":"shared-slug","version":"2.0.0"}'); await rm(`${dir}.aside`, { recursive: true })
+        })
+        await movedAway
+        const cleanup = removeStaleCrossTypeCopy(home, 'plugin', 'shared-slug', lock)
+        if (queued) { open(); await swapping; expect(await cleanup).toBe(false) } else { expect(await cleanup).toBe(true); open(); await swapping }
+        if (queued) expect(JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')).version).toBe('2.0.0')
+      } finally { rmSync(home, { recursive: true, force: true }) }
+    }
+  })
+  it('真误装的(对方类型的清单确实不在)照旧删;读到合法清单的、读不出(不是不存在)的不删;非插件类型不碰', async () => {
+    const home = fresh()
+    try {
+      const lock = createFolderLock()
+      const engineDir = join(home, 'tangu', 'plugins', 'old-copy')
+      mkdirSync(engineDir, { recursive: true }); writeFileSync(join(engineDir, 'index.mjs'), 'stale')
+      expect(await removeStaleCrossTypeCopy(home, 'amadeus-plugin', 'old-copy', lock)).toBe(true)
+      expect(existsSync(engineDir)).toBe(false)
+      const legit = join(home, 'tangu', 'plugins', 'legit')
+      mkdirSync(legit, { recursive: true }); writeFileSync(join(legit, 'tangu-plugin.json'), '{"id":"legit"}')
+      expect(await removeStaleCrossTypeCopy(home, 'amadeus-plugin', 'legit', lock)).toBe(false)
+      expect(existsSync(legit)).toBe(true)
+      const odd = join(home, 'plugins', 'odd')
+      mkdirSync(join(odd, 'manifest.json'), { recursive: true }) // 读出 EISDIR:不知道,不删
+      expect(await removeStaleCrossTypeCopy(home, 'plugin', 'odd', lock)).toBe(false)
+      expect(existsSync(odd)).toBe(true)
+      expect(await removeStaleCrossTypeCopy(home, 'skill', 'odd', lock)).toBe(false)
+    } finally { rmSync(home, { recursive: true, force: true }) }
   })
 })

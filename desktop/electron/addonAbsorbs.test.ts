@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { checkAddonAbsorbed, checkAddonAbsorbedShared, judgeAbsorbs, parseManifestAbsorbs, safeFolder } from './addonAbsorbs'
 import { addonFolderDigest } from './addonDigest'
+import { createFolderLock, pluginFolderKey, type FolderLock } from './addonRebase'
 
 const tmp: string[] = []
 const fresh = async (): Promise<string> => { const d = await mkdtemp(join(tmpdir(), 'absorbs-')); tmp.push(d); return d }
@@ -119,5 +120,54 @@ describe('checkAddonAbsorbed(真文件夹)', () => {
     expect(p1).toBe(p2)
     expect((await p1).verdict.kind).toBe('none')
     expect(checkAddonAbsorbedShared(root, 'flashcards', 'anki')).not.toBe(p1)
+  })
+})
+
+
+// 返修 E(12-12,C5 复核余下 P1-3):主进程读原插件清单、算拓展摘要,和换上 / 换回 / 商店重装、原地解压排同一把文件夹锁(addonRebase.ts
+// folderLock,键 plugins/<文件夹>),读不到换到一半的目录;等不到锁 = 不知道(不是「不同」)。
+describe('与换目录串行(C5 复核 P1-3)', () => {
+  /** 拓展正被原地解压:清单已是新的,main.js 还是旧的(写到一半),写完 = 原插件声明的那份。 */
+  async function halfWritten(root: string) {
+    const dir = await plugin(root, 'review-boost', { id: 'review-boost', version: '1.1.0', extends: { id: 'flashcards' } }, { 'main.js': 'v2 code' })
+    const declared = await addonFolderDigest(dir)
+    await plugin(root, 'flashcards', { id: 'flashcards', version: '2.0.0', absorbs: [{ addon: 'review-boost', digest: declared }] })
+    await writeFile(join(dir, 'main.js'), 'v1 code')
+    return dir
+  }
+  // 负对照写在同一条里:不排队的锁(= 改前不拿锁)当场算,读到写到一半的那份 → different(错的结论)
+  it('拓展写到一半时排在写的后面:读到写完的那份(same);负对照:不排队就当场算成 different', async () => {
+    for (const queued of [true, false]) {
+      const root = await fresh()
+      const dir = await halfWritten(root)
+      const shared = createFolderLock()
+      const lock: FolderLock = queued ? shared : (_key, fn) => fn()
+      let open: () => void = () => {}
+      const gate = new Promise<void>((r) => { open = r })
+      const writing = shared(pluginFolderKey('review-boost'), async () => { await gate; await writeFile(join(dir, 'main.js'), 'v2 code') })
+      const check = checkAddonAbsorbedShared(root, 'flashcards', 'review-boost', { lock })
+      if (queued) {
+        const early = await Promise.race([check.then(() => 'answered'), new Promise((r) => setTimeout(() => r('waiting'), 150))])
+        expect(early).toBe('waiting')
+        open(); await writing
+        expect((await check).verdict.kind).toBe('same')
+      } else {
+        expect((await check).verdict.kind).toBe('different')
+        open(); await writing
+      }
+    }
+  })
+  it('等不到原插件或拓展的锁 = 不知道(folder busy),不当「不同」;锁放开后照常', async () => {
+    for (const busy of ['flashcards', 'review-boost']) {
+      const root = await fresh()
+      await halfWritten(root)
+      const lock = createFolderLock()
+      let open: () => void = () => {}
+      const held = lock(pluginFolderKey(busy), () => new Promise<void>((r) => { open = r }))
+      const r = await checkAddonAbsorbed(root, 'flashcards', 'review-boost', { lock, waitMs: 40 })
+      expect({ busy, verdict: r.verdict }).toEqual({ busy, verdict: { kind: 'unknown', reason: 'folder busy' } })
+      open(); await held
+      expect((await checkAddonAbsorbed(root, 'flashcards', 'review-boost', { lock, waitMs: 40 })).verdict.kind).toBe('different')
+    }
   })
 })
