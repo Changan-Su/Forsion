@@ -163,7 +163,7 @@ function executable() {
       const unclassified = usage.getByRole('button', { name: new RegExp(zh ? '未归类' : 'Unclassified') })
       await tap(unclassified)
       await tap(usage.getByRole('button', { name: /Tangu/ }))
-      await usage.getByText(zh ? '输入 tokens' : 'Input tokens', { exact: false }).waitFor()
+      await usage.getByText(zh ? /^输入 tokens/ : /^Input tokens/).waitFor()
       assert.equal(await usage.getByRole('button', { name: zh ? '打开本机会话' : 'Open local chat', exact: true }).count(), 0)
       await tap(usage.getByRole('radio', { name: zh ? '使用习惯' : 'Activity', exact: true }))
       await usage.getByText(zh ? '活跃日历' : 'Activity calendar', { exact: true }).waitFor()
