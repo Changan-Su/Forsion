@@ -44,7 +44,7 @@ const { usePluginStore } = await import('../pluginStore')
 const { setAddonsEnabledForTest } = await import('./flag')
 const { resetAddonFaultsForTest } = await import('./attribution')
 const { resetAddonDataForTest } = await import('./data')
-const { ADDON_ABSORBED_PREFIX, ADDON_ABSORBED_OK_PREFIX } = await import('./absorbs')
+const { ADDON_ABSORBED_PREFIX, ADDON_ABSORBED_OK_PREFIX, ADDON_ABSORBS_REASK_LIMIT } = await import('./absorbs')
 const control = await import('./control')
 
 type G = { __ups: Record<string, number> }
@@ -89,7 +89,7 @@ function installBridge(): void {
   }
 }
 
-async function relaunch(sources: ExternalPluginSource[], opts: { disabled?: string[]; inboxRetryMs?: number; absorbsTimeoutMs?: number; absorbsRetryMs?: number } = {}): Promise<void> {
+async function relaunch(sources: ExternalPluginSource[], opts: { disabled?: string[]; inboxRetryMs?: number; absorbsTimeoutMs?: number; absorbsRetryMs?: number; absorbsReaskMs?: number } = {}): Promise<void> {
   await settle(2)
   const kept = Object.entries({ ...localStorage }).filter(([k]) => k.startsWith('forsion.pluginAddons.'))
   for (const id of [...st().activeIds].reverse()) st().disable(id)
@@ -98,7 +98,7 @@ async function relaunch(sources: ExternalPluginSource[], opts: { disabled?: stri
   usePluginStore.setState({ plugins: [], activeIds: [], disabledIds: opts.disabled ?? [], disposers: {}, lastSetupError: {}, initialized: false, commands: [], views: [], settings: [] })
   resetAddonDataForTest()
   resetAddonFaultsForTest()
-  control.resetAddonControlForTest({ summarySettleMs: 0, ...(opts.inboxRetryMs ? { inboxRetryMs: opts.inboxRetryMs } : {}), ...(opts.absorbsTimeoutMs ? { absorbsTimeoutMs: opts.absorbsTimeoutMs } : {}), ...(opts.absorbsRetryMs ? { absorbsRetryMs: opts.absorbsRetryMs } as object : {}) })
+  control.resetAddonControlForTest({ summarySettleMs: 0, ...(opts.inboxRetryMs ? { inboxRetryMs: opts.inboxRetryMs } : {}), ...(opts.absorbsTimeoutMs ? { absorbsTimeoutMs: opts.absorbsTimeoutMs } : {}), ...(opts.absorbsRetryMs ? { absorbsRetryMs: opts.absorbsRetryMs } as object : {}), ...(opts.absorbsReaskMs ? { absorbsReaskMs: opts.absorbsReaskMs } as object : {}) })
   g.__ups = {}
   calls.length = 0
   env.sources = sources
@@ -570,6 +570,44 @@ describe('④ 适配拓展', () => {
     expect(calls.sort()).toEqual(['calendar|bridge', 'flashcards|bridge'])
     expect(env.inbox[0].body).toContain('闪卡 从 1.0.0 换到 2.0.0：1 个已做进这一版，已停用，可以移除（「桥」）。')
     expect(localStorage.getItem(`${ADDON_ABSORBED_PREFIX}bridge~flashcards`)).toContain('"verdict":"same"')
+  })
+})
+
+describe('暂时性的「不知道」隔一阵再问(F2 追加:主进程拿不到文件夹锁回 unknown / folder busy)', () => {
+  const asked = () => calls.filter((k) => k === 'flashcards|anki').length
+
+  it('第一次回「folder busy」→ 不记成这次运行判过:隔一阵再问,拿到「相同」→ 停用', async () => {
+    await startOnV1()
+    verdicts.set('flashcards|anki', { kind: 'unknown', reason: 'folder busy' })
+    await relaunch(V2(), { absorbsReaskMs: 30 })
+    await until(() => asked() >= 1)
+    await settle(10)
+    expect(active('anki')).toBe(true) // 不知道 = 不停
+    verdicts.set('flashcards|anki', { kind: 'same', declared: SAME, local: SAME })
+    // 负对照:unknown 也记进这次运行判过的 → 整场不再问,一直照跑
+    await until(() => status('anki').state === 'merged')
+    expect(status('anki').state).toBe('merged')
+    expect(active('anki')).toBe(false)
+    expect(asked()).toBe(2)
+  })
+
+  it('一直「folder busy」:有上限地再问(不一直问);确定的「不知道」(前缀不认识)这次运行不再问', async () => {
+    await startOnV1()
+    verdicts.set('flashcards|anki', { kind: 'unknown', reason: 'folder busy' })
+    await relaunch(V2(), { absorbsReaskMs: 10 })
+    await until(() => asked() >= 1 + ADDON_ABSORBS_REASK_LIMIT)
+    await wait(300)
+    expect(asked()).toBe(1 + ADDON_ABSORBS_REASK_LIMIT)
+    expect(active('anki')).toBe(true)
+    fresh()
+    verdicts.clear()
+    await startOnV1()
+    verdicts.set('flashcards|anki', { kind: 'unknown', reason: 'unknown digest prefix' })
+    await relaunch(V2(), { absorbsReaskMs: 10 })
+    await until(() => asked() >= 1)
+    await wait(200)
+    expect(asked()).toBe(1)
+    expect(active('anki')).toBe(true)
   })
 })
 

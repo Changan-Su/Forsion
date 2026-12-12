@@ -4238,6 +4238,107 @@ function judgeAbsorbs(s, en) {
     && !back.rows?.[ABS.ADDON]?.state && back.rows?.[ABS.ADDON]?.switch === 'true' && !back.ui?.remove
     && !(back.letters || []).some((l) => mergedRe.test(l.body)), brief(back))
 }
+// C5 复核 P2-8(F2 返修,12-12):同一行既「样例没过」又「已并入、放行记录读不出来」→ 两颗「仍然启用」都在、「原版已有」那颗字分得清。
+// 「已并入」是主进程真判的(原插件新版 absorbs × 本机拓展文件夹的 ft1),「没过」是真样例沙箱跑出来的(点「仍然启用」放开并入之后,
+// 换版触发的样例照常跑);只有「放行记录读不出来」是台架把那条记录改坏的(读失败那条路)。中英各拍一张那一行(absorbs-both-<zh|en>-row.png)。
+const ABS_BOTH = { ID: 'abs-both', NAME: '两件事样例', NAME_EN: 'Two-issue sample' }
+async function absorbsBothScenario(root, lang = 'zh-CN') {
+  const en = lang.startsWith('en')
+  const tag = en ? 'en' : 'zh'
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-addon-smoke-absboth-'))
+  const src = fcSources()
+  const base = fcVariant(src, 'base')
+  const next = fcVariant(src, 'cmd', true) // 只升版本号,代码一字不改
+  const fcDir = path.join(home, 'plugins', 'flashcards')
+  writeFlashcards(fcDir, base)
+  const dir = path.join(home, 'plugins', ABS_BOTH.ID)
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ id: ABS_BOTH.ID, name: ABS_BOTH.NAME, nameEn: ABS_BOTH.NAME_EN, version: '0.1.0', main: 'main.js', apiVersion: 2, extends: { id: 'flashcards' }, samples: 'samples.json', description: 'addon-smoke absorbs + samples fixture' }))
+  fs.writeFileSync(path.join(dir, 'main.js'), `${COUNTER(ABS_BOTH.ID)}ctx.base.commands.after('flashcards-from-note', () => {})\nctx.registerCommand({ id: 'both-value', title: 'both value', run: () => ({ v: 1 }) })\n`)
+  fs.writeFileSync(path.join(dir, 'samples.json'), JSON.stringify({ cases: [{ name: 'v is 2', steps: [{ command: 'both-value' }], expect: { equals: { v: 2 } } }] }, null, 2))
+  const digest = absFt1(dir)
+  const vault = path.join(home, 'vault')
+  fs.mkdirSync(path.join(vault, 'Plugins', 'flashcards'), { recursive: true })
+  const udDev = path.join(home, 'userdata-dev')
+  fs.mkdirSync(udDev, { recursive: true })
+  fs.writeFileSync(path.join(udDev, 'amadeus-config.dev.json'), JSON.stringify({ lastVault: vault, localVault: vault }, null, 2))
+  const stub = await startStubEngine({
+    sessions: [], messages: [],
+    handle: async ({ path: p, method, body }) => {
+      if (p === '/agent/inbox' && method === 'POST') { await body(); return { ok: true, id: `abs-both-${Date.now()}` } }
+      if (p === '/agent/inbox' && method === 'GET') return { messages: [] }
+      if (p === '/agent/inbox/unread-count') return { count: 0, latestId: null }
+      return undefined
+    },
+  })
+  writeShellConfig(udDev, stub.url, true)
+  const out = { lang, digest, runs: {} }
+  const okKey = `forsion.pluginAddons.absorbedOk.v1.${ABS_BOTH.ID}`
+  const rowSel = `[data-setting-anchor="plugin-addon:${ABS_BOTH.ID}"]`
+  const rowOf = async (fl) => (await readAddonRows(fl, [ABS_BOTH.ID]))[ABS_BOTH.ID]
+  const settingsOf = async (run) => {
+    const fl = await openSettings(run.app, run.win, 'amadeus-plugins')
+    await openPluginDetail(fl, 'flashcards')
+    await waitFor(async () => (await fl.locator(rowSel).count()) > 0, 8000)
+    return fl
+  }
+  const buttons = (fl) => fl.evaluate((id) => ({
+    samples: (document.querySelector(`[data-addon-confirm-samples="${id}"]`)?.textContent || '').trim() || null,
+    merged: (document.querySelector(`[data-addon-keep-merged="${id}"]`)?.textContent || '').trim() || null,
+    note: (document.querySelector(`[data-addon-absorbed-note="${id}"]`)?.textContent || '').trim(),
+  }), ABS_BOTH.ID)
+  try {
+    // 1) 旧版上照常跑一次(记下上次体检)
+    let run = await launch(root, home, stub, lang)
+    try { await run.win.waitForTimeout(10_000); out.runs.setup = { up: (await smoke(run.win)).up } } finally { await run.app.close().catch(() => {}) }
+    // 2) 原插件新版声明并入它(摘要相同)→ 已并入停着;点「仍然启用」→ 换版触发的样例在沙箱里跑、没过 → 样例没过停着;再把放行记录改坏
+    next.manifest.absorbs = [{ addon: ABS_BOTH.ID, digest }]
+    writeFlashcards(fcDir, next)
+    run = await launch(root, home, stub, lang)
+    try {
+      await run.win.waitForTimeout(8_000)
+      const fl = await settingsOf(run)
+      const r = { merged: await waitFor(async () => (await rowOf(fl))?.state === 'merged', 20_000, 300) }
+      r.before = await rowOf(fl)
+      await fl.locator(`[data-addon-keep-merged="${ABS_BOTH.ID}"]`).first().click()
+      r.failed = await waitFor(async () => (await rowOf(fl))?.state === 'sample-failed', 90_000, 500)
+      r.after = await rowOf(fl)
+      r.waive = await run.win.evaluate((k) => localStorage.getItem(k), okKey)
+      await run.win.evaluate((k) => localStorage.setItem(k, '{"broken'), okKey)
+      out.runs.merged = r
+    } finally { await run.app.close().catch(() => {}) }
+    // 3) 再启动:放行记录读不出来(unsure)+ 样例没过 → 同一行两颗「仍然启用」,拍那一行
+    run = await launch(root, home, stub, lang)
+    try {
+      await run.win.waitForTimeout(8_000)
+      const fl = await settingsOf(run)
+      await waitFor(async () => (await buttons(fl)).merged !== null, 15_000, 300)
+      await fl.waitForTimeout(600)
+      const r = { row: await rowOf(fl), buttons: await buttons(fl) }
+      const row = fl.locator(rowSel).first()
+      await row.scrollIntoViewIfNeeded().catch(() => {})
+      await fl.waitForTimeout(400)
+      await row.screenshot({ path: path.join(OUT, `absorbs-both-${tag}-row.png`) }).catch(() => {})
+      await fl.screenshot({ path: path.join(OUT, `absorbs-both-${tag}-settings.png`) }).catch(() => {})
+      out.runs.both = r
+    } finally { await run.app.close().catch(() => {}) }
+  } catch (e) {
+    out.error = String(e && e.stack || e)
+  } finally {
+    stub.close()
+    if (!KEEP) fs.rmSync(home, { recursive: true, force: true })
+  }
+  return out
+}
+function judgeAbsorbsBoth(s, en) {
+  const P = en ? 'ABE' : 'AB'
+  const m = (s.runs || {}).merged || {}, b = (s.runs || {}).both || {}
+  const T = en ? { samples: 'Turn on anyway', merged: 'Turn on anyway (built in)' } : { samples: '仍然启用', merged: '仍然启用（原版已有）' }
+  check(`${P}6 已并入停着 → 点「仍然启用」→ 换版触发的样例在沙箱里真跑、没过 → 样例没过停着${en ? '(英文界面)' : ''}`,
+    m.merged === true && m.before?.state === 'merged' && m.failed === true && m.after?.state === 'sample-failed' && !!m.waive, JSON.stringify({ m, err: s.error }))
+  check(`${P}7 放行记录读不出来 + 样例没过:同一行样例那颗和「已并入」那颗「仍然启用」都在,「原版已有」那颗字分得清(C5 复核 P2-8)${en ? '(英文界面)' : ''}`,
+    b.row?.state === 'sample-failed' && b.buttons?.samples === T.samples && b.buttons?.merged === T.merged && !!b.buttons?.note, JSON.stringify({ b, err: s.error }))
+}
 async function absorbsSection(root, report) {
   report.absorbs = await absorbsScenario(root, 'zh-CN', true)
   if (report.absorbs.error) console.log(`NOTE  absorbs 跑挂了:${report.absorbs.error.slice(0, 800)}`)
@@ -4245,6 +4346,13 @@ async function absorbsSection(root, report) {
   report.absorbsEn = await absorbsScenario(root, 'en-US', false)
   if (report.absorbsEn.error) console.log(`NOTE  absorbs(英文)跑挂了:${report.absorbsEn.error.slice(0, 800)}`)
   judgeAbsorbs(report.absorbsEn, true)
+  // C5 复核 P2-8:同一行两颗「仍然启用」(中英各一遍)
+  report.absorbsBoth = await absorbsBothScenario(root, 'zh-CN')
+  if (report.absorbsBoth.error) console.log(`NOTE  absorbs-both 跑挂了:${report.absorbsBoth.error.slice(0, 800)}`)
+  judgeAbsorbsBoth(report.absorbsBoth, false)
+  report.absorbsBothEn = await absorbsBothScenario(root, 'en-US')
+  if (report.absorbsBothEn.error) console.log(`NOTE  absorbs-both(英文)跑挂了:${report.absorbsBothEn.error.slice(0, 800)}`)
+  judgeAbsorbsBoth(report.absorbsBothEn, true)
 }
 
 async function main() {

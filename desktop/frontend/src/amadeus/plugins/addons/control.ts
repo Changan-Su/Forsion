@@ -1703,7 +1703,7 @@ export function startAddonControl(): void {
 
 /** 只给测试用:撤掉订阅、清空缓存和计数;`check` 换掉核对函数(四种结果都能喂);`summary: 'done'` = 这次启动的汇总信已经发过
  *  (换版走第 1 期按原插件那封);`summarySettleMs` 换掉合成前等的那一段;`inboxRetryMs` 换掉发信失败后补发的退避起点。 */
-export function resetAddonControlForTest(opts?: { check?: Checker; summary?: 'open' | 'done'; summarySettleMs?: number; inboxRetryMs?: number; inboxTimeoutMs?: number; choicesRetryMs?: number; absorbsTimeoutMs?: number; absorbsRetryMs?: number }): void {
+export function resetAddonControlForTest(opts?: { check?: Checker; summary?: 'open' | 'done'; summarySettleMs?: number; inboxRetryMs?: number; inboxTimeoutMs?: number; choicesRetryMs?: number; absorbsTimeoutMs?: number; absorbsRetryMs?: number; absorbsReaskMs?: number }): void {
   for (const off of offs) off()
   offs = []
   started = false
@@ -1745,7 +1745,7 @@ export function resetAddonControlForTest(opts?: { check?: Checker; summary?: 'op
   summaryWaitsForSamples = false
   resetAddonPreswapForTest()
   resetAddonSamplesForTest()
-  resetAddonAbsorbsForTest(opts?.absorbsTimeoutMs, opts?.absorbsRetryMs)
+  resetAddonAbsorbsForTest(opts?.absorbsTimeoutMs, opts?.absorbsRetryMs, opts?.absorbsReaskMs)
 }
 
 /** 只给测试用:此刻有没有挂上订阅。 */

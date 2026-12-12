@@ -230,6 +230,31 @@ const probed = new Map<string, string>()
 const inFlight = new Set<string>()
 /** 换包代次(拓展 id → 次数):换上 / 换回适配副本时加一,在问的那一次回来时对不上就不作数。 */
 const gens = new Map<string, number>()
+/** 主进程回的「不知道」里这几种是确定的(文件不变就一直这样):这次运行里不再问。其余的(拿不到文件夹锁 'folder busy'、读不到清单 / 文件、
+ *  算不出本机摘要、没写原因)和桥抛错算暂时的:不记成这次运行判过,隔一阵再问,最多 ADDON_ABSORBS_REASK_LIMIT 次(F2 追加:一次锁忙
+ *  就让本该「已并入」的拓展整场照跑)。超时、回的形状不对不再问(主进程卡住 / 协议对不上,再问也一样)。 */
+const DEFINITE_UNKNOWN = new Set(['absorbs is malformed', 'unknown digest prefix', 'bad folder'])
+export const ADDON_ABSORBS_REASK_LIMIT = 3
+/** 第一次再问隔多久(之后翻倍)。 */
+export const ADDON_ABSORBS_REASK_MS = 5_000
+let absorbsReaskMs = ADDON_ABSORBS_REASK_MS
+/** 记录 key → 判的那一对插件对象 + 已经再问了几次(换了对象从头数)。 */
+const reasks = new Map<string, { sig: string; n: number }>()
+const reaskTimers = new Set<ReturnType<typeof setTimeout>>()
+/** 暂时性的「不知道」:隔一阵把这一对从「判过」里拿掉、再体检一次(体检里重新问)。到上限就不再问(照旧按「不知道」照跑)。 */
+function reaskLater(key: string, sig: string, done: () => void): void {
+  const prev = reasks.get(key)
+  const n = prev && prev.sig === sig ? prev.n : 0
+  if (n >= ADDON_ABSORBS_REASK_LIMIT) return
+  reasks.set(key, { sig, n: n + 1 })
+  const t = setTimeout(() => {
+    reaskTimers.delete(t)
+    if (probed.get(key) !== sig || inFlight.has(key)) return // 已经换了对象 / 失效过 / 又在问了:那边自己会问
+    probed.delete(key)
+    done()
+  }, absorbsReaskMs * 2 ** n)
+  reaskTimers.add(t)
+}
 /** 落盘失败后多久再试。 */
 export const ADDON_ABSORBS_RETRY_MS = 30_000
 let absorbsRetryMs = ADDON_ABSORBS_RETRY_MS
@@ -240,10 +265,11 @@ export function addonAbsorbsInFlight(key?: string): boolean {
 }
 
 /** 主进程回来的东西 → 结论;形状不对 = null(当没问到)。 */
-function parseCheck(r: unknown): { baseVersion: string; addonVersion: string; verdict: AbsorbedVerdict; declared?: string; local?: string } | null {
+function parseCheck(r: unknown): { baseVersion: string; addonVersion: string; verdict: AbsorbedVerdict; declared?: string; local?: string; reason?: string } | null {
   if (!isObj(r) || !isStr(r.baseVersion) || !isStr(r.addonVersion) || !isObj(r.verdict)) return null
   const kind = r.verdict.kind
-  if (kind === 'none' || kind === 'unknown') return { baseVersion: r.baseVersion, addonVersion: r.addonVersion, verdict: kind }
+  if (kind === 'none') return { baseVersion: r.baseVersion, addonVersion: r.addonVersion, verdict: kind }
+  if (kind === 'unknown') return { baseVersion: r.baseVersion, addonVersion: r.addonVersion, verdict: kind, ...(isStr(r.verdict.reason) ? { reason: r.verdict.reason } : {}) }
   if ((kind === 'same' || kind === 'different') && isStr(r.verdict.declared) && FT1.test(r.verdict.declared) && isStr(r.verdict.local) && FT1.test(r.verdict.local)) {
     if (kind === 'same' && r.verdict.declared !== r.verdict.local) return null
     return { baseVersion: r.baseVersion, addonVersion: r.addonVersion, verdict: kind, declared: r.verdict.declared, local: r.verdict.local }
@@ -269,8 +295,8 @@ export function probeAddonAbsorbs(a: AmadeusPlugin, base: AmadeusPlugin, opts: {
   const at0 = effective(key)?.at ?? 0
   let over = false
   let timer: ReturnType<typeof setTimeout> | null = null
-  /** `r` = null:问不到 / 形状不对 / 超时(当 unknown 记)。 */
-  const finish = (r: ReturnType<typeof parseCheck>): void => {
+  /** `r` = null:问不到 / 形状不对 / 超时(当 unknown 记)。`thrown` = 桥抛错(暂时的,隔一阵再问)。 */
+  const finish = (r: ReturnType<typeof parseCheck>, thrown = false): void => {
     if (over) return
     over = true
     if (timer) clearTimeout(timer)
@@ -288,6 +314,8 @@ export function probeAddonAbsorbs(a: AmadeusPlugin, base: AmadeusPlugin, opts: {
       if (commitVerdict(key, { v: 1, base: base.id, baseVersion: base.version, addonVersion: a.version, verdict, ...(r?.declared ? { declared: r.declared } : {}), ...(r?.local ? { local: r.local } : {}), at: Date.now() })) {
         opts.changed()
       }
+      // 暂时性的「不知道」:记下了(不知道 = 不停),但不算这次运行判过,隔一阵再问
+      if (verdict === 'unknown' && (thrown || (r !== null && !DEFINITE_UNKNOWN.has(r.reason ?? '')))) reaskLater(key, sig, opts.done)
     } finally {
       inFlight.delete(key)
       opts.done()
@@ -298,7 +326,7 @@ export function probeAddonAbsorbs(a: AmadeusPlugin, base: AmadeusPlugin, opts: {
   try { asked = ask({ base: base.dir!, addon: a.dir! }) } catch (e) { asked = Promise.reject(e) }
   void Promise.resolve(asked).then(
     (raw) => finish(parseCheck(raw)),
-    (e) => { console.warn(`[amadeus] add-on absorbs check failed (${key}); treated as unknown`, e); finish(null) },
+    (e) => { console.warn(`[amadeus] add-on absorbs check failed (${key}); treated as unknown`, e); finish(null, true) },
   )
   return true
 }
@@ -359,6 +387,7 @@ function armRetry(): void {
 export function invalidateAddonAbsorbs(addonId: string, keys: readonly string[]): void {
   gens.set(addonId, (gens.get(addonId) ?? 0) + 1)
   for (const k of [...probed.keys()]) if (k === addonId || k.startsWith(`${addonId}~`)) probed.delete(k)
+  for (const k of [...reasks.keys()]) if (k === addonId || k.startsWith(`${addonId}~`)) reasks.delete(k)
   for (const key of new Set(keys)) {
     const v = effective(key)
     if (!v || (v.verdict !== 'same' && v.verdict !== 'different')) continue
@@ -384,9 +413,13 @@ export function noteAddonLoad(a: AmadeusPlugin, keys: readonly string[]): boolea
 }
 
 /** 只给测试用。 */
-export function resetAddonAbsorbsForTest(timeoutMs = ADDON_ABSORBS_TIMEOUT_MS, retryMs = ADDON_ABSORBS_RETRY_MS): void {
+export function resetAddonAbsorbsForTest(timeoutMs = ADDON_ABSORBS_TIMEOUT_MS, retryMs = ADDON_ABSORBS_RETRY_MS, reaskMs = ADDON_ABSORBS_REASK_MS): void {
   absorbsTimeoutMs = timeoutMs
   absorbsRetryMs = retryMs
+  absorbsReaskMs = reaskMs
+  for (const t of reaskTimers) clearTimeout(t)
+  reaskTimers.clear()
+  reasks.clear()
   seenLoads.clear()
   probed.clear()
   inFlight.clear()
