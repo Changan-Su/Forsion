@@ -10,13 +10,14 @@
 // 屏幕短边 < 600,见 Xuan src/prepare.ts getObsidianDevice)。所以上下文给 Android UA + screen,开跑先断言这几样(P0)。
 //
 //   S0 新版画布:`.amx-boardhost[data-phone][data-shell="page"]`(只有带手机外壳的 Xuan 才有)。旧 Xuan 这条红 = 整支的负对照;
-//      后面各条在没有新版画布时一并记红、不白等超时。
+//      后面各条(S5 除外)在没有新版画布时一并记红、不白等超时。S0 之前另有一条不计分的台架自检:「⋯」开得出半屏、点遮罩收得起。
 //   S1 画布自己的汉堡钮(.main-menu-trigger)藏掉了。
 //   S2 顶栏有「⋯」(状态 more 没被关),点开半屏列出画布菜单那批行:export / copy-png / find / library / grid / snap / view / canvas
 //      (网页版半屏的行 data-page-action="<id>";Tangu Web 的浏览器半屏 data-sheet-item="page:<id>" 也认)。
-//   S3 点「网格」:画布的网格开关翻转(白板设置 gridH / gridV 落进 drawingStore),再开「⋯」那一行的勾跟着变(getter 现取)。
+//   S3 点「网格」:画布的网格开关翻转 —— 再开「⋯」那一行的勾跟着变(勾 = 画布自己的网格模型,宿主 getter 每次开菜单现取);
+//      存储里的网格(无限画布在场景 appState.gridModeEnabled,纸张在设置 gridH / gridV)只打在旁证里。
 //   S4 底部工具岛 `.amx-toolbar[data-phone]`:7 颗 [data-tool] + 1 颗 [data-more]。
-//   S5 右栏抽屉在手机上开得出来(状态 right = 顶栏有右栏钮;另有右缘左滑),但白板不带「素材库」标签(features/amadeus.tsx:单列壳不给 board-library)。
+//   S5(在 S0 之前跑,不看 Xuan 版本)右栏抽屉在手机上开得出来(状态 right = 顶栏有右栏钮;另有右缘左滑),但白板不带「素材库」标签(features/amadeus.tsx:单列壳不给 board-library)。
 //   S6 选中一个形状 → 出 `[data-testid="board-phone-drawer"]`。
 //
 // 用法(desktop 目录):npm run check:boardphone(自起 mobile 的 vite,空闲端口;跑完自己关)
@@ -173,11 +174,14 @@ async function closeSheet(page) {
   await page.mouse.click(SCREEN.width / 2, 12)
   await page.waitForTimeout(400)
 }
-/** The board's grid as its settings have it (what the canvas writes back through onSettings): on = a line spacing above 0. */
+/** The board's grid as the store has it (detail only): the infinite canvas keeps it in the scene's appState, paper in settings. */
 const gridOn = (page) => page.evaluate(async ({ url, board }) => {
   const { useDrawStore } = await import(/* @vite-ignore */ url)
-  const entry = Object.values(useDrawStore.getState().entries).find((e) => e?.path === board && e.settings)
-  return entry ? { on: (entry.settings.gridH || 0) > 0 || (entry.settings.gridV || 0) > 0, h: entry.settings.gridH, v: entry.settings.gridV } : null
+  const store = useDrawStore.getState()
+  const entry = Object.values(store.entries).find((e) => e?.path === board && e.settings)
+  if (!entry) return null
+  const scene = entry.identity ? store.seedFor(entry.identity) : null
+  return { engine: scene?.appState?.gridModeEnabled ?? null, h: entry.settings.gridH, v: entry.settings.gridV }
 }, { url: MOD.draw(), board: BOARD })
 
 async function main() {
@@ -267,6 +271,31 @@ async function main() {
     check('白板画布挂上了(主区、手机形态)', canvasUp, canvasUp ? '' : `没等到画布;nav=${await page.evaluate(() => document.querySelector('.mb-shell')?.getAttribute('data-nav'))}`)
     await page.screenshot({ path: path.join(OUT, '1-board.png') })
 
+    // ── S5 右栏抽屉:开得出来,没有素材库标签(不看 Xuan 版本,先跑)──
+    const rightBtn = !!(await chromeState(page)).right
+    let s5 = null
+    if (rightBtn) {
+      await chromeAction(page, 'right')
+      await page.waitForTimeout(300)
+      s5 = await page.evaluate(async (url) => {
+        const ws = (await import(/* @vite-ignore */ url)).useWorkspace.getState()
+        return { open: ws.rightVisible, types: ws.rightLeaves.map((l) => l.type), drawer: !!document.querySelector('.mb-drawer--right.open') }
+      }, MOD.ws())
+      await page.screenshot({ path: path.join(OUT, '3-right.png') })
+      if (s5.open) { await page.evaluate(async (url) => (await import(/* @vite-ignore */ url)).useWorkspace.getState().toggleSidebar('right'), MOD.ws()); await page.waitForTimeout(600) }
+    }
+    check('S5 手机上右栏抽屉开得出来(顶栏右栏钮),白板不带素材库标签', rightBtn && !!s5 && s5.open && !s5.types.includes('board-library'), JSON.stringify({ rightBtn, ...s5 }))
+
+    // 台架自检(不计分):「⋯」那一下开得出半屏、点遮罩收得起。旧 Xuan 的白板页没有自己的行(more:false),壳的 openMore
+    // 这时直接早退、不开空半屏 —— 那就只记一笔跳过。
+    if ((await chromeState(page)).more !== false) {
+      await openMore(page)
+      const opened = await visible(page, SHEET)
+      const kinds = [...new Set((await sheetRows(page)).map((r) => r.kind))]
+      await closeSheet(page)
+      console.log(`INFO  台架自检:派 more 后半屏开了=${opened}(页面行:${kinds.join(',') || '无'});点遮罩后收起=${!(await visible(page, SHEET))}`)
+    } else console.log('INFO  台架自检:这一页没有「⋯」(状态 more:false,壳不开空半屏),跳过')
+
     // ── S0 新版画布 ──
     const s0 = await page.evaluate((HOST) => {
       const h = document.querySelector(HOST)
@@ -277,7 +306,7 @@ async function main() {
     if (!fresh) {
       const burger = await visible(page, '.excalidraw .main-menu-trigger, .excalidraw [data-testid="main-menu-trigger"]')
       for (const n of ['S1 画布汉堡钮藏掉', 'S2 页面「⋯」列出画布菜单那批行', 'S3 「网格」翻转画布网格、勾跟着变', 'S4 底部工具岛 7 + 1',
-        'S5 右栏抽屉没有素材库标签', 'S6 选中形状出抽屉']) check(n, false, `无新版画布(画布汉堡钮${burger ? '还在' : '不在'})`)
+        'S6 选中形状出抽屉']) check(n, false, `无新版画布(画布汉堡钮${burger ? '还在' : '不在'})`)
       return
     }
 
@@ -305,11 +334,12 @@ async function main() {
       await page.click(`[data-sheet-item="page:grid"], [data-page-action="grid"]`)
       await page.waitForTimeout(700)
       const after = await gridOn(page)
-      check('S3 点「网格」:画布网格开关翻转(白板设置的 gridH / gridV)', !!before && !!after && before.on !== after.on, JSON.stringify({ before, after }))
       await closeSheet(page)
       await openMore(page)
       const rowAfter = (await sheetRows(page)).find((r) => r.id === 'grid')?.on
-      check('S3 再开「⋯」:「网格」那行的勾跟着变(每次开菜单现取)', rowAfter !== undefined && rowAfter !== rowBefore && rowAfter === after?.on, JSON.stringify({ rowBefore, rowAfter }))
+      // 勾 = 画布自己的网格模型(Xuan useBoardGrid 的 model.on),每次开菜单现取:翻了 = 开关真翻了、且「⋯」读到的是新值。
+      // 存储那边(无限画布 = 场景 appState.gridModeEnabled,纸张 = 设置 gridH / gridV)只作旁证:场景写盘有防抖,不拿它判。
+      check('S3 点「网格」:画布网格开关翻转,再开「⋯」那行的勾跟着变', rowAfter !== undefined && rowAfter !== rowBefore, JSON.stringify({ rowBefore, rowAfter, before, after }))
       // 复原,别把网格留给后面几条
       await page.click(`[data-sheet-item="page:grid"], [data-page-action="grid"]`)
       await page.waitForTimeout(500)
@@ -326,27 +356,12 @@ async function main() {
     })
     check('S4 底部工具岛 .amx-toolbar[data-phone]:7 颗 [data-tool] + 1 颗 [data-more]', !!s4 && s4.tools.length === 7 && s4.more === 1, JSON.stringify(s4))
 
-    // ── S5 右栏抽屉:开得出来,没有素材库标签 ──
-    const rightBtn = !!(await chromeState(page)).right
-    let s5 = null
-    if (rightBtn) {
-      await chromeAction(page, 'right')
-      await page.waitForTimeout(300)
-      s5 = await page.evaluate(async (url) => {
-        const ws = (await import(/* @vite-ignore */ url)).useWorkspace.getState()
-        return { open: ws.rightVisible, types: ws.rightLeaves.map((l) => l.type), drawer: !!document.querySelector('.mb-drawer--right.open') }
-      }, MOD.ws())
-      await page.screenshot({ path: path.join(OUT, '3-right.png') })
-      if (s5.open) { await page.evaluate(async (url) => (await import(/* @vite-ignore */ url)).useWorkspace.getState().toggleSidebar('right'), MOD.ws()); await page.waitForTimeout(600) }
-    }
-    check('S5 手机上右栏抽屉开得出来(顶栏右栏钮),白板不带素材库标签', rightBtn && !!s5 && s5.open && !s5.types.includes('board-library'), JSON.stringify({ rightBtn, ...s5 }))
-
     // ── S6 选中形状 → 抽屉 ──
     const box = await rectOf(page, CANVAS)
     let s6 = { tapped: null, drawer: false }
     if (box) {
-      // 种的矩形在场景 (40,40) 起 200×140、实心:点它中间(画布没平移缩放时 = 画布左上 + 140,110)
-      await page.touchscreen.tap(box.x + 140, box.y + 110)
+      // 画布打开时按内容适配、唯一那个实心矩形落在画布正中:点中间
+      await page.touchscreen.tap(box.x + box.w / 2, box.y + box.h / 2)
       await page.waitForTimeout(600)
       s6 = { tapped: 'touch', drawer: await visible(page, '[data-testid="board-phone-drawer"]') }
       if (!s6.drawer) {
