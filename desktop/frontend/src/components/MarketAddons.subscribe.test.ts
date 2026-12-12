@@ -431,4 +431,99 @@ describe('C3: reading the original plugin\'s saved data', () => {
     expect(vi.mocked(panelToast).mock.calls.some(([text, error]) => error === true && text.includes('was not saved on this device'))).toBe(true)
     expect(puts()[0].body).toEqual({ dataAccess: { 'p-tally': true } })
   })
+
+  it('R2 P0-4 unticked over a "yes" this device keeps, and the "no" can\'t be saved: nothing subscribed or installed, the card says so', async () => {
+    bridge = dataBridge({ [SLUG]: { tally: true } }); (window as any).tangu.addonDataAccess = bridge
+    bridge.set.mockImplementation(async () => { throw new Error('EACCES: permission denied, rename') })
+    await mountOne(addon('a1'))
+    await click(q('[data-addon-subscribe="off"]'))
+    expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('on')
+    await click(q('[data-addon-data-row="tally"] input[type="checkbox"]'))
+    await click(q('[data-addon-confirm-go="subscribe"]'))
+    expect(bridge.set).toHaveBeenCalledWith(SLUG, { tally: false })
+    expect(puts()).toEqual([])
+    expect(store.install).not.toHaveBeenCalled()
+    expect(dialog()).toBeTruthy()
+    expect(q('[data-addon-confirm-note="error"]')!.textContent).toBe('Could not keep "don\'t read its data" for "Add-on a1" on this device (an earlier "yes" may still be kept here), so nothing was subscribed or installed. Try again later.')
+    expect(q('[data-addon-subscribe="on"]')).toBeNull()
+  })
+
+  it('R2 P0-4 a "no" over nothing kept here that can\'t be saved: nothing can read it anyway — subscribed and installed as before, with the notice', async () => {
+    bridge.set.mockImplementation(async () => { throw new Error('EACCES: permission denied, rename') })
+    await mountOne(addon('a1'))
+    await click(q('[data-addon-subscribe="off"]'))
+    await click(q('[data-addon-data-row="tally"] input[type="checkbox"]'))
+    await click(q('[data-addon-confirm-go="subscribe"]'))
+    expect(puts()[0].body).toEqual({ dataAccess: { 'p-tally': false } })
+    expect(store.install).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(panelToast).mock.calls.some(([text, error]) => error === true && text.includes('was not saved on this device'))).toBe(true)
+  })
+
+  it('R2 P0-4 Install here: unticked over a "yes" kept here, the "no" can\'t be saved: not installed; the account (which said "yes") gets the "no"', async () => {
+    bridge = dataBridge({ [SLUG]: { tally: true } }); (window as any).tangu.addonDataAccess = bridge
+    bridge.set.mockImplementation(async () => { throw new Error('EACCES: permission denied, rename') })
+    let cell: Record<string, boolean> = { 'p-tally': true }
+    routes['GET /market/subscriptions'] = () => ({ status: 200, json: { limit: 500, items: [{ itemId: 'a1', available: true, reason: null, item: addon('a1'), install: { id: 'a1', installSlug: SLUG, type: 'amadeus-plugin', version: '1.0.0' }, dataAccess: cell }] } })
+    routes['PUT /market/items/a1/subscription'] = (req) => { cell = (req.body as { dataAccess: Record<string, boolean> }).dataAccess; return { status: 200, json: {} } }
+    await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketSubscriptions, { store }))) })
+    await settle()
+    await click(q('[data-subscription-install="a1"]'))
+    expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('on')
+    await click(q('[data-addon-data-row="tally"] input[type="checkbox"]'))
+    await click(q('[data-addon-confirm-go="install"]'))
+    expect(store.install).not.toHaveBeenCalled()
+    expect(q('[data-addon-confirm-note="error"]')!.textContent).toContain('so it was not installed here')
+    expect(cell).toEqual({ 'p-tally': false })
+    expect(puts().map((r) => r.body)).toEqual([{ dataAccess: { 'p-tally': false } }])
+  })
+
+  it('R2 P1-3 this device\'s choices can\'t be read and the account has no answer: "Your call" (unticked); untouched → nothing kept here, nothing sent', async () => {
+    bridge.get.mockImplementation(async () => ({ ok: false }) as any)
+    await mountOne(addon('a1'))
+    await click(q('[data-addon-subscribe="off"]'))
+    const row = q('[data-addon-data-row="tally"]')!
+    expect(row.dataset.addonDataOn).toBe('undecided')
+    expect(row.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(false)
+    expect(row.querySelector('[data-addon-data-undecided]')!.textContent).toBe('Your call')
+    expect(row.textContent).toContain('The choices on this device can\'t be read right now')
+    await click(q('[data-addon-confirm-go="subscribe"]'))
+    expect(bridge.set).not.toHaveBeenCalled()
+    expect(puts()).toEqual([{ path: '/market/items/a1/subscription', method: 'PUT' }]) // no body: the account's cell stays as it is
+    expect(store.install).toHaveBeenCalledTimes(1)
+  })
+
+  it('R2 P1-3 the same, ticked by hand: that is the user\'s choice and goes to the account; an adapter\'s other, untouched side does not', async () => {
+    bridge.get.mockImplementation(async () => ({ ok: false }) as any)
+    usePluginStore.setState({ plugins: [tally, aux] })
+    await mountOne(adapter())
+    await click(q('[data-addon-subscribe="off"]'))
+    expect([...document.querySelectorAll<HTMLElement>('[data-addon-data-row]')].map((r) => r.dataset.addonDataOn)).toEqual(['undecided', 'undecided'])
+    await click(q('[data-addon-data-row="tally"] input[type="checkbox"]'))
+    expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('on')
+    expect(q('[data-addon-data-row="tally"] [data-addon-data-undecided]')).toBeNull()
+    await click(q('[data-addon-confirm-go="subscribe"]'))
+    expect(bridge.set).toHaveBeenCalledWith(SLUG, { tally: true })
+    expect(puts()[0].body).toEqual({ dataAccess: { 'p-tally': true } })
+  })
+
+  it('R2 P1-3 can\'t read here but the account answered (Install here): the card starts from the account\'s answer, nothing undecided', async () => {
+    bridge.get.mockImplementation(async () => ({ ok: false }) as any)
+    routes['GET /market/subscriptions'] = () => ({ status: 200, json: { limit: 500, items: [{ itemId: 'a1', available: true, reason: null, item: addon('a1'), install: { id: 'a1', installSlug: SLUG, type: 'amadeus-plugin', version: '1.0.0' }, dataAccess: { 'p-tally': false } }] } })
+    await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketSubscriptions, { store }))) })
+    await settle()
+    await click(q('[data-subscription-install="a1"]'))
+    expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('off')
+    expect(q('[data-addon-data-undecided]')).toBeNull()
+  })
+
+  it('关态:「插件拓展」关着时,Store › Installed 记着待补发的选择也不发、不读本机那份(请求与改前相同)', async () => {
+    setAddonsEnabledForTest(false)
+    localStorage.setItem('forsion.addonDataAccessPending.v1', JSON.stringify({ 'acc-1': { a1: { itemId: 'a1', want: { 'p-tally': false }, was: {}, at: 1 } } }))
+    routes['GET /market/subscriptions'] = () => ({ status: 200, json: { limit: 500, items: [{ itemId: 'a1', available: true, reason: null, item: addon('a1'), install: { id: 'a1', installSlug: SLUG, type: 'amadeus-plugin', version: '1.0.0' } }] } })
+    await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketSubscriptions, { store }))) })
+    await settle()
+    expect(cloudFetch.mock.calls.map((c) => `${c[0].method || 'GET'} ${c[0].path}`)).toEqual(['GET /features', 'GET /market/subscriptions'])
+    expect(bridge.get).not.toHaveBeenCalled()
+    expect(bridge.set).not.toHaveBeenCalled()
+  })
 })
