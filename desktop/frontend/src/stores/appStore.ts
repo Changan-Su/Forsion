@@ -22,6 +22,7 @@ import { catalogFor, ensureCatalog, forgetCatalog, rememberCatalog } from '../se
 import { unitHostProfile } from '../services/engine/hostFs'
 import '../services/engine/messages'
 import { testConnection } from '../services/agentRunService'
+import { probeTodoAdd } from '../services/todoAdd'
 import { currentPlatform } from '../services/platform'
 import { recordUiAction } from '../diag'
 import { getClientSurface, notifyClientSurfaces } from '../services/clientSurfaces'
@@ -464,6 +465,7 @@ export const useApp = create<AppState>((set, get) => ({
       return
     }
     lastOkConnectKey = connectKey(c)
+    if (target.via === 'cloud' && !isDelegatedAdmin()) void probeTodoAdd()
     // 委托管理员只管 Agent:会话 / 项目 / 外部引擎 / 后台 Agent 配置 / 团队都在那台设备的白名单外 —— 不发,只拉 Agent 管理要的三份目录。
     if (isDelegatedAdmin()) {
       connectedOnce = true

@@ -17,7 +17,7 @@ const cfg = {
 
 async function sentBody(): Promise<any> {
   await startRun(connectionTarget(cfg), { sessionId: 's', message: 'hello' })
-  const init = vi.mocked(fetch).mock.calls[0]?.[1]
+  const init = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith('/agent/runs'))?.[1]
   return JSON.parse(String(init?.body || '{}'))
 }
 

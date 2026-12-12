@@ -528,7 +528,7 @@ export function visible(when: UICondition | undefined, values: Record<string, UI
   if ('expr' in when) { const c = env?.cell(when.expr); return !!c?.ok && truthy(c.value) }
   return own(values, when.input) === when.equals
 }
-export type ShoppingRow = { key: string; label: string; amount?: number; unit?: string; checked: boolean; shortfall?: number }
+export type ShoppingRow = { key: string; itemId?: string; label: string; amount?: number; unit?: string; checked: boolean; shortfall?: number }
 export function deriveChecklist(block: Extract<UIBlock, { kind: 'checklist' }>, values: Record<string, UIInputValue>, state: UIUserState, env?: DocumentEnv): ShoppingRow[] {
   const rows = new Map<string, ShoppingRow>()
   for (const item of block.items) {
@@ -538,7 +538,8 @@ export function deriveChecklist(block: Extract<UIBlock, { kind: 'checklist' }>, 
     const amount = q ? q.value * (q.scaleBy ? Number(own(values, q.scaleBy)) / q.base! : 1) : undefined
     const previous = rows.get(key)
     const label = env && item.label.includes('{{') ? env.text(item.label) : item.label // v2:条目文字里的 {{ }} 按当前值算成纯文字
-    rows.set(key, { key, label: previous?.label || label, amount: amount === undefined ? undefined : amount + (previous?.amount || 0), unit: q?.unit, checked: false })
+    // A merged row has no single source id. Never substitute the grouping key for a document item id.
+    rows.set(key, { key, itemId: previous ? undefined : item.id, label: previous?.label || label, amount: amount === undefined ? undefined : amount + (previous?.amount || 0), unit: q?.unit, checked: false })
   }
   return [...rows.values()].map(row => {
     const bought = own(state.purchased, row.key)

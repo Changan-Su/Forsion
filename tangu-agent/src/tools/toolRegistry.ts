@@ -225,10 +225,13 @@ export function isSubAgentDenied(ctx: Pick<ToolContext, 'subAgentDepth' | 'subAg
 }
 
 /** 客户端能力工具只给**发起端自己**的 run,按能力的命名空间认端:缺省 = 手机端(phone.* 与插件挂的别的命名空间,
- *  远程驱动阶段再放宽);列在 CLIENT_FOR_NS 里的另认 —— plugin.*(插件沙箱,契约 tangu-agent/docs/plugin-sandbox.md)= 桌面端。
+ *  远程驱动阶段再放宽);列在 CLIENT_FOR_NS 里的另认 —— plugin.*(插件沙箱,契约 tangu-agent/docs/plugin-sandbox.md)= 桌面端,
+ *  board.*(白板)= 桌面与手机。
  *  按命名空间而不是放宽成「手机或桌面」:桌面端带着 phone.* 能力来的 run 照旧一个 phone_* 都看不到。 */
 const MOBILE_CLIENT_RE = /^mobile\//;
-const CLIENT_FOR_NS: Readonly<Record<string, RegExp>> = { plugin: /^desktop\// };
+// board.*(白板 board_edit / board_look,契约 contracts/board.ts)= 跑 Forsion-Xuan 的渲染端:桌面与手机(web 暂不认:它连的是云端 worker,
+// 写白板第一期只在本机 vault 上做)。
+const CLIENT_FOR_NS: Readonly<Record<string, RegExp>> = { plugin: /^desktop\//, board: /^(desktop|mobile)\// };
 
 /**
  * 客户端能力工具(ToolDef.clientCapability)的中央闸,default-deny。四条同时满足才可见:

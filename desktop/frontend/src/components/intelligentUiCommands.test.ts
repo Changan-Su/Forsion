@@ -245,6 +245,20 @@ describe('addTodos', () => {
 
 describe('addTodos keeps to one calendar (Codex review)', () => {
   const todoTable = (): DbFile => table('Todo', [{ id: 'n', name: 'Name', type: 'text' }, { id: 'd', name: 'Date', type: 'calendarDate' }, { id: 'k', name: 'Done', type: 'checkbox' }])
+  it('uses the current desktop star on each confirmed press and replays a file CAS conflict', async () => {
+    const input = { identity: ID, items: ITEMS }
+    expect(await addTodos(input)).toMatchObject({ status: 'success', target: { path: H } })
+    disk['Work.db'] = { data: todoTable(), version: 1 }
+    usePageStore.setState({ files: ['Work.db'] })
+    useCalendarConfig.setState({ byVault: { '/V': { colors: {}, hidden: [], defaultDbPath: 'Work.db', members: {} } } })
+    await useDbStore.getState().load('Work.db', 'Work.db')
+    disk['Work.db'].data.rows[0].cells.n = 'Edited'
+    disk['Work.db'].version++
+    expect(await addTodos(input)).toMatchObject({ status: 'success', added: 3, target: { path: 'Work.db' } })
+    expect(writeDatabaseCas).toHaveBeenCalledTimes(2)
+    expect(disk['Work.db'].data.rows[0].cells.n).toBe('Edited')
+    expect(ids(disk['Work.db'].data.rows).slice(1)).toEqual(ids(human.rows))
+  })
   it('a retry pinned to the calendar of an unconfirmed write goes there or nowhere, never to a newly resolved default', async () => {
     disk['Work.db'] = { data: todoTable(), version: 1 }
     usePageStore.setState({ files: ['Work.db'] })

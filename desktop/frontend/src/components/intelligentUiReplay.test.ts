@@ -14,7 +14,7 @@ import { readUIState, uiStateKey } from './intelligentUiState'
 
 const effects = vi.hoisted(() => ({ add: vi.fn(), probe: vi.fn(async () => ({ status: 'absent' })), ask: vi.fn(), compose: vi.fn() }))
 vi.mock('./intelligentUiCommands', () => ({
-  useTodoCommandAvailable: () => true, probeTodos: effects.probe, addTodos: effects.add,
+  useTodoCommandAvailability: () => ({ available: true }), probeTodos: effects.probe, addTodos: effects.add,
 }))
 const doc = {
   version: 1, id: 'plan', title: 'Plan', resources: [],
