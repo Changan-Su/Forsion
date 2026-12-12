@@ -72,7 +72,7 @@ const REBASE_IDS = [...range('RB', 1, 14), 'RBO1']
 const LETTER_IDS = range('LT', 0, 3)
 
 /** 第 3 期 C5(2026-12-11):已并入原版那一段(`--only absorbs`,整套也跑;AB0 是夹具,ABE 是英文界面那一遍)。整套时核用例集合用。 */
-const ABSORBS_IDS = [...range('AB', 0, 5), ...range('ABE', 1, 3)]
+const ABSORBS_IDS = [...range('AB', 0, 8), ...range('ABE', 1, 3), ...range('ABE', 6, 8)]
 
 /** 冒烟结果的 id:名字开头那一段(O1 / SO / UO1 / TO8 / OLDK3 / V2 …);「台架跑完」这类没有 id。 */
 const idOf = (name) => (String(name).match(/^([A-Z]{1,5}\d{0,3})(?=\s)/) || [])[1] || null
