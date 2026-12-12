@@ -122,7 +122,7 @@ async function run(){
    if(views.length>1&&!views.at(-1).classList.contains('visible'))out.push({kind:'tail',bg:getComputedStyle(sashes.at(-1),'::after').backgroundColor})
    return out}))
   assert(seam.some(s=>s.kind==='head')&&seam.filter(s=>s.kind==='head').every(s=>Math.abs(s.line-s.seam)<0.6&&s.bg==='rgb(1, 2, 3)'),'Genesis 2.0 draws the collapsed-sidebar hairline on the seam, not inside the paper',seam)
-  assert(seam.filter(s=>s.kind==='tail').every(s=>s.bg==='rgba(0, 0, 0, 0)'),'Genesis 2.0 draws no hairline against a collapsed trailing edge',seam)
+  assert(seam.some(s=>s.kind==='tail')&&seam.filter(s=>s.kind==='tail').every(s=>s.bg==='rgba(0, 0, 0, 0)'),'Genesis 2.0 draws no hairline against a collapsed trailing edge',seam)
   await page.evaluate(()=>document.documentElement.style.removeProperty('--border'))
   await page.screenshot({path:path.join(out,'workspace.png')})
   assert(!errors.length,'no uncaught runtime errors',errors)
