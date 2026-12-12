@@ -32,6 +32,7 @@
 }
 .lcl-preview-body > * { flex: 1; min-height: 0; min-width: 0; }
 .lcl-preview-head {
+  container-type: inline-size;
   padding: 7px 10px;
   display: flex;
   align-items: center;
@@ -72,7 +73,14 @@
 @media (max-width: 560px) {
   .lcl-preview-head { padding-inline: 4px; }
   .lcl-preview-head button { padding-inline: 4px; }
-  .lcl-preview-head button[data-mode] svg { display: none; }
+}
+@container (max-width: 535px) {
+  .lcl-preview-mask:not([data-sheet]) .lcl-preview-head button[data-mode] span { display: none; }
+  .lcl-preview-mask:not([data-sheet]) .lcl-preview-head button[data-mode] { min-width: 30px; }
+  .lcl-preview-mask[data-sheet] .lcl-preview-head button[data-mode] svg { display: none; }
+}
+@container (max-width: 320px) {
+  .lcl-preview-source { margin-inline: 0; }
 }
 /* Fade a single composite. Keep desktop text at its final pixels from the first frame. */
 .lcl-preview-mask {

@@ -17,6 +17,8 @@ export const LCL_MESSAGES: Record<string, { zh: string; en: string }> = {
   'lcl.preview.forward': { zh: '前进', en: 'Forward' },
   'lcl.preview.current': { zh: '当前页', en: 'Open here' },
   'lcl.preview.open': { zh: '打开', en: 'Open' },
+  'lcl.preview.tab': { zh: '新标签页', en: 'New tab' },
+  'lcl.preview.openInTab': { zh: '在新标签页打开', en: 'Open in new tab' },
   'lcl.preview.split': { zh: '分屏', en: 'Split' },
   'lcl.preview.window': { zh: '新窗口', en: 'New window' },
   'lcl.preview.saveError': { zh: '保存失败。请检查更改后重试。', en: 'Could not save. Check your edits and try again.' },

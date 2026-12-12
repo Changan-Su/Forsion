@@ -1,8 +1,9 @@
 import { Suspense, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { ChevronLeft, ChevronRight, Columns2, Expand, SquareArrowOutUpRight, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Columns2, Expand, Plus, SquareArrowOutUpRight, X } from 'lucide-react'
 import { Skeleton, ViewErrorBoundary, skeletonVariantOf } from './Skeleton'
 import { useEngineI18n } from './i18nSeam'
+import { singleColumnTabsAllowed, usePhoneForm } from './listFirst'
 import { useNativeChromeClaim } from './nativeChrome'
 import { isImeKeyEvent } from './ime'
 import { formatHotkey, hotkeyKeyOf, isMacPlatform } from './shortcutStore'
@@ -43,6 +44,11 @@ function Panel({ stack }: { stack: Stack }): ReactElement {
   const mobile = useWorkspace(s => 'activeMainId' in s)
   useNativeChromeClaim(mobile ? { mode: 'hidden' } : null)
   const copy = viewCopyable(entry.type)
+  const phone = usePhoneForm()
+  const currentLabel = t(mobile ? 'lcl.preview.open' : 'lcl.preview.current')
+  const newTab = !mobile || singleColumnTabsAllowed(phone)
+  // Browsers reserve Cmd/Ctrl+T for their own tabs. Only advertise it in the desktop app.
+  const tabShortcut = newTab && copy.window
   const split = !mobile && copy.split
   const detach = !mobile && copy.window
   const open = (mode: LinkMode): void => { void openLinkMode(entry, mode, entry.title) }
@@ -79,6 +85,9 @@ function Panel({ stack }: { stack: Stack }): ReactElement {
       if (mod && e.shiftKey && !e.altKey && e.key === 'Enter') action = () => open('current')
       if (mod && e.altKey && !e.shiftKey && detach && hotkeyKeyOf(e) === 'n') action = () => open('newWindow')
       if (mod && !e.altKey && !e.shiftKey) {
+        // On macOS Ctrl+T belongs to text editing (transpose).
+        const tabMod = isMacPlatform() ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
+        if (tabShortcut && tabMod && hotkeyKeyOf(e) === 't') action = () => open('newTab')
         if (split && (e.key === '\\' || e.code === 'Backslash' || e.code === 'IntlBackslash')) action = () => open('split')
         if (e.key === '[') action = () => movePreview(-1)
         if (e.key === ']') action = () => movePreview(1)
@@ -109,7 +118,7 @@ function Panel({ stack }: { stack: Stack }): ReactElement {
       window.removeEventListener('keydown', shortcuts, true)
       document.removeEventListener('keydown', escape)
     }
-  }, [entry, split, detach])
+  }, [entry, tabShortcut, split, detach])
 
   return createPortal(
     <div className="lcl-preview-mask" data-sheet={mobile || undefined}
@@ -120,9 +129,19 @@ function Panel({ stack }: { stack: Stack }): ReactElement {
           <button type="button" aria-label={t('lcl.preview.back')} title={tip('lcl.preview.back', 'mod+[')} disabled={!index || busy} onClick={() => movePreview(-1)}><ChevronLeft size={16} /></button>
           <button type="button" aria-label={t('lcl.preview.forward')} title={tip('lcl.preview.forward', 'mod+]')} disabled={index === entries.length - 1 || busy} onClick={() => movePreview(1)}><ChevronRight size={16} /></button>
           <span className="lcl-preview-source">{from ? t('lcl.preview.from', { name: from }) : t('lcl.preview.label')}</span>
-          <button type="button" data-mode="current" disabled={busy} title={tip('lcl.preview.current', 'mod+shift+enter')} onClick={() => open('current')}><Expand size={14} />{t(mobile ? 'lcl.preview.open' : 'lcl.preview.current')}</button>
-          {split && <button type="button" data-mode="split" disabled={busy} title={tip('lcl.preview.split', 'mod+\\')} onClick={() => open('split')}><Columns2 size={14} />{t('lcl.preview.split')}</button>}
-          {detach && <button type="button" data-mode="newWindow" disabled={busy} title={tip('lcl.preview.window', 'mod+alt+n')} onClick={() => open('newWindow')}><SquareArrowOutUpRight size={14} />{t('lcl.preview.window')}</button>}
+          <button type="button" data-mode="current" disabled={busy} aria-label={currentLabel} title={tip('lcl.preview.current', 'mod+shift+enter')} onClick={() => open('current')}>
+            <Expand size={14} /><span>{currentLabel}</span>
+          </button>
+          {newTab && <button type="button" data-mode="newTab" disabled={busy} aria-label={t('lcl.preview.openInTab')}
+            title={tabShortcut ? tip('lcl.preview.openInTab', 'mod+t') : t('lcl.preview.openInTab')} onClick={() => open('newTab')}>
+            <Plus size={14} /><span>{t('lcl.preview.tab')}</span>
+          </button>}
+          {split && <button type="button" data-mode="split" disabled={busy} aria-label={t('lcl.preview.split')} title={tip('lcl.preview.split', 'mod+\\')} onClick={() => open('split')}>
+            <Columns2 size={14} /><span>{t('lcl.preview.split')}</span>
+          </button>}
+          {detach && <button type="button" data-mode="newWindow" disabled={busy} aria-label={t('lcl.preview.window')} title={tip('lcl.preview.window', 'mod+alt+n')} onClick={() => open('newWindow')}>
+            <SquareArrowOutUpRight size={14} /><span>{t('lcl.preview.window')}</span>
+          </button>}
           <i />
           <button type="button" aria-label={t('lcl.tab.close')} disabled={busy} title={tip('lcl.tab.close', 'escape')} onClick={closePreview}><X size={16} /></button>
         </header>

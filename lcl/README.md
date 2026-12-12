@@ -101,6 +101,8 @@ Chat 的阅读位置按 Space / View / 会话 / 引擎分开记消息 ID、消�
 
 `mode` 可以直接指定 `preview`、`current`、`newTab`、`split` 或 `newWindow`。它和底层布局参数 `layer`、`form`、`dock` 互斥。只有支持 `main` 的视图能预览。单栏不分屏，网页和手机没有独立窗口。点名不可用的位置时返回 `ok: false`。没有指定去向时沿用宿主回落规则。
 
+预览工具栏的「新标签页」会保留发起预览的标签，在同一分栏打开并激活预览中的内容。桌面应用内可按 `⌘/Ctrl + T`，网页端保留浏览器的快捷键。单栏布局沿用标签切换器的规则。
+
 `SpaceFloatLayer` 统一挂载 `LinkPreview`，同一窗口内复用一个临时历史栈，切换 Space 时清理，布局存档不记录。内容复用注册工厂，正常用 `leaf.setParams` 更新参数。需要在离开时确认保存的编辑器可注册 `leaf.preview.beforeLeave`，拒绝时保留当前预览。
 
 ## 统一打开入口 `workspace.open`(第三期,2026-11-08)
