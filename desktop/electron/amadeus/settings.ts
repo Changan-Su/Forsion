@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { app } from 'electron'
 import { isDevMode } from '../forsionHome'
+import { contentSyncOwnedStrict, legacySyncOwnership } from '../legacySyncOwnership'
 import { publishSyncRootConfig } from '../syncRootAdmission'
 import { loadTanguCreds } from '../forsionAuth'
 import { forsionAccountId } from '../../shared/forsionAccount'
@@ -116,6 +117,8 @@ const corruptConfigPrefix = (file: string): string => `${file}.corrupt-`
 
 async function missingConfig(file: string): Promise<StoredConfig> {
   try {
+    // readFile 也会对悬空链接报 ENOENT。目录项还在就不能用空配置替换它。
+    if (lstatSync(file, { throwIfNoEntry: false })) throw new Error('amadeus-config-unreadable')
     const prefix = path.basename(corruptConfigPrefix(file))
     const names = await fs.readdir(path.dirname(file))
     // Startup can be interrupted between quarantining the file and writing the replacement.
@@ -247,6 +250,20 @@ export function writeSyncOwnershipV2(accountId: string, next: SyncOwnershipV2 | 
   return work
 }
 
+function legacyEntryRoots(disk: StoredConfig, account: CloudAccountConfig | undefined): string[] {
+  if (disk.vaultRegistryRecoveryPending) throw new Error('amadeus-config-unreadable')
+  const roots = entrySyncListStrict(account?.entrySync).map(entry => entry.vaultRoot)
+  if (roots.some(root => !path.isAbsolute(root) || root.includes('\0'))) throw new Error('amadeus-config-malformed')
+  return roots
+}
+
+/** ownership.get 和首次交接都从严格读盘的账号配置推导旧认领。 */
+export async function readLegacyEntryRoots(accountId: string): Promise<string[]> {
+  await writes
+  const disk = await storedConfigStrict()
+  return legacyEntryRoots(disk, strictCloudAccounts(disk)[cloudAccountNamespace(accountId)])
+}
+
 /** 卡三 §6.2 第 3 步(ownership.handoverHuman):human 记成 content、交接代次 +1,一次落盘;回新代次。
  *  在写队列里严格读盘(读不出 / 形状不对就抛、不写);别的字段(库根、镜像、退役位)原样。不是当前账号就抛 account_changed。 */
 export function bumpSyncOwnershipHumanGeneration(accountId: string): Promise<number> {
@@ -256,7 +273,10 @@ export function bumpSyncOwnershipHumanGeneration(accountId: string): Promise<num
     const key = cloudAccountNamespace(accountId)
     const accounts = strictCloudAccounts(disk)
     const account: CloudAccountConfig = { ...accounts[key] }
-    const cur = storedOwnership(account) ?? defaultSyncOwnership()
+    // 和 ownership.get 同一个旧认领,但根从写队列里这份底稿取,不能重读缓存或等自己的写。
+    const cur = storedOwnership(account) ?? (contentSyncOwnedStrict(accountId)
+      ? legacySyncOwnership(legacyEntryRoots(disk, account))
+      : defaultSyncOwnership())
     const generation = (cur.humanGeneration ?? 0) + 1
     account.syncOwnershipV2 = { ...cur, human: 'content', humanGeneration: generation }
     await writeStored({ ...disk, cloudAccounts: { ...accounts, [key]: account } })

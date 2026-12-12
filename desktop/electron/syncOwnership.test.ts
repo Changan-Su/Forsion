@@ -5,7 +5,7 @@
  * - syncOwnershipV2 落盘:读坏的配置不当成「没认领」,也不被这一写盖掉;别的账号、条目同步注册表原样留着。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join, parse, resolve } from 'node:path'
@@ -18,7 +18,7 @@ vi.mock('../shared/forsionAccount', () => ({ forsionAccountId: () => env.account
 vi.mock('./amadeus/fs/vaultHandlers', () => ({ withTextWriteLock: async (_p: string, fn: () => Promise<void>) => fn() }))
 
 import { canonRoot, contentSyncOwnedStrict, contentSyncOwnership, contentSyncOwnershipV2, maskAmadeusConfig, readMaskedAmadeusConfig, readOfflineContentOwns, setOfflineContentOwner, type OwnershipRead } from './contentSyncHost'
-import { bumpSyncOwnershipHumanGeneration, cloudAccountNamespace, readConfig, readSyncOwnershipV2, writeConfig, writeSyncOwnershipV2, type SyncOwnershipV2 } from './amadeus/settings'
+import { bumpSyncOwnershipHumanGeneration, cloudAccountNamespace, readConfig, readLegacyEntryRoots, readSyncOwnershipV2, writeConfig, writeSyncOwnershipV2, type SyncOwnershipV2 } from './amadeus/settings'
 
 let dir = ''
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'forsion-owner-')); env.userData = dir; env.account = 'https://cloud.test/api::alice' })
@@ -444,6 +444,70 @@ describe('card 3: human handover generation and handoverHuman (12-09)', () => {
     vi.stubGlobal('fetch', fetchFixture)
     return { host, calls, engine, stored: () => stored, seam: contentSyncOwnershipV2(host) }
   }
+
+  it('keeps the legacy mask through handover and removal of the owned ledger', async () => {
+    const cfg = { cloudSync: { enabled: true, vaultId: 'v' }, entrySync: [entry(vaultB), entry(vaultA + '/'), entry(vaultA)] }
+    const ledger = join(dir, 'content-sync', cloudAccountNamespace(A) + '.json')
+    mkdirSync(join(dir, 'content-sync'))
+    writeFileSync(ledger, '{"owned":true}')
+    await writeSyncOwnershipV2(A, null) // Warm the loose cache before a config restore.
+    writeFileSync(join(dir, 'amadeus-config.json'), JSON.stringify({ cloudAccounts: { [cloudAccountNamespace(A)]: cfg } }))
+    const seam = contentSyncOwnershipV2({
+      ...handoverFixture().host, readV2: readSyncOwnershipV2, bumpHumanGeneration: bumpSyncOwnershipHumanGeneration,
+      legacyOwned: contentSyncOwnedStrict, entryRoots: readLegacyEntryRoots,
+    })
+    const masked = async () => {
+      const value = await readSyncOwnershipV2(A)
+      return maskAmadeusConfig(cfg, value ? { kind: 'v2', value } : { kind: 'none' }, contentSyncOwnedStrict(A))
+    }
+    const before = await masked(), claim = await seam.get(A)
+    expect(before).toEqual({ cloudSync: { enabled: false, vaultId: 'v' }, entrySync: [] })
+    expect(claim).toEqual({ entryRoots: [vaultA, vaultB].map(canonRoot).sort(), mirror: 'off', human: 'content' })
+    await seam.handoverHuman!(A)
+    expect(await masked()).toEqual(before)
+    rmSync(ledger)
+    expect(await masked()).toEqual(before)
+    expect(await readSyncOwnershipV2(A)).toEqual({ ...claim, humanGeneration: 1 })
+  })
+  it('refuses a broken legacy claim without writing a default generation', async () => {
+    mkdirSync(join(dir, 'content-sync'))
+    writeFileSync(join(dir, 'content-sync', cloudAccountNamespace(A) + '.json'), '{"owned":"true"}')
+    await expect(bumpSyncOwnershipHumanGeneration(A)).rejects.toThrow('malformed')
+    expect(await readSyncOwnershipV2(A)).toBeNull()
+    expect(existsSync(join(dir, 'amadeus-config.json'))).toBe(false)
+  })
+  it('refuses a legacy handover while the original registry is quarantined', async () => {
+    mkdirSync(join(dir, 'content-sync'))
+    writeFileSync(join(dir, 'content-sync', cloudAccountNamespace(A) + '.json'), '{"owned":true}')
+    writeFileSync(join(dir, 'amadeus-config.json.corrupt-fixture'), '{')
+    await expect(bumpSyncOwnershipHumanGeneration(A)).rejects.toThrow('amadeus-config-unreadable')
+    expect(existsSync(join(dir, 'amadeus-config.json'))).toBe(false)
+  })
+  it('refuses a legacy handover through a dangling config link without replacing it', async () => {
+    const file = join(dir, 'amadeus-config.json'), target = join(dir, 'missing.json')
+    mkdirSync(join(dir, 'content-sync'))
+    writeFileSync(join(dir, 'content-sync', cloudAccountNamespace(A) + '.json'), '{"owned":true}')
+    symlinkSync(target, file, 'file')
+    const link = readlinkSync(file)
+    await expect(bumpSyncOwnershipHumanGeneration(A)).rejects.toThrow('amadeus-config-unreadable')
+    await expect(readLegacyEntryRoots(A)).rejects.toThrow('amadeus-config-unreadable')
+    expect(lstatSync(file).isSymbolicLink()).toBe(true)
+    expect(readlinkSync(file)).toBe(link)
+    expect(existsSync(target)).toBe(false)
+    rmSync(file)
+    expect(await readLegacyEntryRoots(A)).toEqual([])
+    expect(await bumpSyncOwnershipHumanGeneration(A)).toBe(1)
+  })
+  it.each(['relative', vaultA + '\0bad'])('refuses an invalid legacy root %j before canonicalizing it', async root => {
+    mkdirSync(join(dir, 'content-sync'))
+    writeFileSync(join(dir, 'content-sync', cloudAccountNamespace(A) + '.json'), '{"owned":true}')
+    const file = join(dir, 'amadeus-config.json')
+    const before = JSON.stringify({ cloudAccounts: { [cloudAccountNamespace(A)]: { entrySync: [entry(root)] } } })
+    writeFileSync(file, before)
+    await expect(bumpSyncOwnershipHumanGeneration(A)).rejects.toThrow('amadeus-config-malformed')
+    await expect(readLegacyEntryRoots(A)).rejects.toThrow('amadeus-config-malformed')
+    expect(readFileSync(file, 'utf8')).toBe(before)
+  })
 
   it('posts the handover (no PUT content-owner, no restart), reads the bit back, then bumps and reads back the generation', async () => {
     const f = handoverFixture()
