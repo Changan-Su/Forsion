@@ -36,6 +36,10 @@ async function main() {
   const child = path.join(vault, 'Weekly.fd', 'Research.md')
   fs.writeFileSync(weekly, '# Weekly\n\nIntro line.\n\n## Research\n\nResearch body.\n\n## Plan\n\nPlan body.\n')
   fs.writeFileSync(other, 'See [[Weekly#Research]] and [[Weekly#Plan]].\n')
+  fs.writeFileSync(path.join(vault, 'Links.md'), 'Index\n\n[[Weekly]]\n\n[[Atlas]]\n\n[[Release v2.10.x]]\n\n[[List.txt]]\n\n[[Missing]]\n')
+  fs.writeFileSync(path.join(vault, 'Atlas.md'), '---\nicon: 🌍\n---\nMap\n')
+  fs.writeFileSync(path.join(vault, 'Release v2.10.x.md'), 'Release notes\n')
+  fs.writeFileSync(path.join(vault, 'List.txt'), 'List\n')
   const read = (f) => { try { return fs.readFileSync(f, 'utf8') } catch { return null } }
   const stub = await startStubEngine({ sessions: [], messages: [], agents: [], engines: [] })
   for (const dir of [userdata, `${userdata}-dev`]) {
@@ -112,6 +116,8 @@ async function main() {
 
     // ⑤ 点页面行进子页面,⌘⇧U 回父页
     await p.locator(`${PM} p.amx-pagerow .wikilink`).first().click()
+    // 默认先打开链接预览。转到当前页后才能验证返回父页的快捷键。
+    await p.locator('.lcl-preview [data-mode=current]').click({ timeout: 8000 })
     const inChild = await until(() => p.locator(PM).first().innerText().then((t) => t.includes('Research body.') && !t.includes('Plan body.')), 5000)
     check('点页面行打开子页面', inChild)
     if (inChild) {
@@ -143,6 +149,43 @@ async function main() {
     await row('Weekly').click()
     await p.waitForTimeout(800)
     await p.screenshot({ path: path.join(SHOTS, 'sidebar-children.png') })
+
+    // 页面行和带后缀的笔记都沿用附件的强调色与悬停样式，保留各自的图标。
+    const editor = p.locator(`${PM}:visible`).filter({ has: p.locator('[data-wiki="Atlas"]') })
+    const links = editor.locator('.wikilink[data-wiki]')
+    for (const [mode, signal, expected] of [['dark', 'blue', 'rgb(143, 180, 227)'], ['light', 'lavender', 'rgb(97, 88, 137)']]) {
+      await p.evaluate(({ mode, signal }) => {
+        localStorage.setItem('forsion_theme_pref', mode)
+        localStorage.setItem('forsion_theme_signal', signal)
+        localStorage.setItem('forsion_default_space', 'amadeus')
+        localStorage.setItem('forsion_ui_zoom', '1.1')
+      }, { mode, signal })
+      await p.reload({ waitUntil: 'domcontentloaded' })
+      // 重载可能先恢复 Links，再异步填充附件和图标索引。等树就绪后从别页进入。
+      await row('Weekly').click()
+      await p.locator(`${PM} h2`, { hasText: 'Plan' }).waitFor()
+      await row('List.txt').waitFor()
+      await p.locator('.t2s-srow', { hasText: '🌍' }).waitFor()
+      await row('Links').click()
+      await p.locator(`.amx-editor[data-mode="${mode}"] [data-wiki="Atlas"]`).waitFor({ timeout: 8000 })
+      await editor.locator('[data-wiki="List.txt"]:not(.wikilink-unresolved)').waitFor({ timeout: 8000 })
+      await editor.locator('.wikilink-page .wikilink-emoji').waitFor({ timeout: 8000 })
+      await p.mouse.move(1, 1)
+      const styles = await links.evaluateAll((els) => els.map((el) => {
+        const s = getComputedStyle(el), icon = el.querySelector('svg.wikilink-ic')
+        return { color: s.color, line: s.textDecorationLine, weight: s.fontWeight,
+          page: el.classList.contains('wikilink-page'), unresolved: el.classList.contains('wikilink-unresolved'),
+          icon: icon && getComputedStyle(icon).color, emoji: el.querySelector('.wikilink-emoji')?.textContent }
+      }))
+      const [note, atlas, version, file, missing] = styles
+      check(`${mode} 页面行、版本号笔记和附件同色同字重，默认无下划线`, styles.length === 5 &&
+        [note, atlas, version, file].every((s) => !s.unresolved && s.color === file.color && s.weight === file.weight && s.line === 'none') &&
+        missing.unresolved && missing.color !== file.color && file.color === expected, styles)
+      check(`${mode} 页面图标跟随链接色，自定义 emoji 保留`, note?.page && note.icon === note.color && atlas?.emoji === '🌍')
+      await p.screenshot({ path: path.join(SHOTS, `links-${mode}.png`) })
+      await links.first().hover()
+      check(`${mode} 页面行悬停才显示下划线`, await links.first().evaluate((el) => getComputedStyle(el).textDecorationLine === 'underline'))
+    }
   } catch (e) {
     console.log('ERROR', e && e.message)
     check('脚本跑完', false)
