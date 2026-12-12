@@ -93,6 +93,8 @@ export interface SyncFailure {
   path: string
   reason: SyncFailureReason
   code?: string
+  /** Extend is waiting to retry this file. Defer only its notification. */
+  quiet?: boolean
   /** 下次自动再试的时刻(ms);null = 不会自己再试 */
   retryAt?: number | null
   size?: number
@@ -117,8 +119,14 @@ export interface SyncFeedReport {
   rateLimitedUntil: number | null
   review: SyncReviewItem[]
   failures: SyncFailure[]
+  /** A binding may report a count without listing every failed path. */
+  failuresTotal?: number
   /** 整轮的原因码(phase 为 error / signed-out 时);语言中立,渲染层套文案 */
   error: string | null
+  /** Stable code or transient class, independent of the displayed error detail. */
+  errorCode?: string
+  /** Extend marked the first temporary round failure. Keep showing the error in the vault. */
+  errorQuiet?: boolean
   /** 点「立即同步」对它有没有用 */
   canSyncNow: boolean
   /** 第 2 步留的位置(接手 / 要用户选 / 要汇总卡 / 拒绝,见 step2-contract §3.11);第 1 步没有哪一路会给 */

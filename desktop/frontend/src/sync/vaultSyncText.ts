@@ -211,7 +211,7 @@ const FAILURE_CODE_TEXT: Record<string, string> = {
   STORAGE_QUOTA_EXCEEDED: 'vsync.code.quota', QUOTA: 'vsync.code.quota',
   STORAGE_BUSY: 'vsync.code.cloudBusy', STORAGE_RECONCILIATION_REQUIRED: 'vsync.code.cloudBusy',
   ETIMEDOUT: 'vsync.code.timeout', timeout: 'vsync.code.timeout',
-  ENOSPC: 'vsync.code.diskFull', EBUSY: 'vsync.code.fileBusy', EACCES: 'vsync.code.noAccess', EPERM: 'vsync.code.noAccess',
+  ENOSPC: 'vsync.code.diskFull', EBUSY: 'vsync.code.fileBusy', ETXTBSY: 'vsync.code.fileBusy', EACCES: 'vsync.code.noAccess', EPERM: 'vsync.code.noAccess',
   CLIENT_UPGRADE_REQUIRED: 'vsync.code.upgrade',
 }
 /** 认得出来的失败码对应的词条;认不出 = null(界面用不带原码的那句)。服务器 5xx(新同步 content_http_5xx / 旧同步 http 5xx)按类认。 */
