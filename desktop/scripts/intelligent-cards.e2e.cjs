@@ -77,7 +77,7 @@ async function main() {
     await win.reload(); await win.waitForTimeout(1500)
     for (const label of ['跳过引导', 'Skip']) { const b = win.getByText(label, { exact: true }); if (await b.count()) { await b.first().click(); break } }
     async function openChat() {
-      await win.waitForSelector('.dv-groupview'); await enterSpace(win, 'tangu')
+      await win.waitForSelector('.dv-groupview:visible'); await enterSpace(win, 'tangu')
       const tab = win.locator('.dv-tab').filter({ hasText: '原生卡片验收' }).first()
       if (await tab.isVisible().catch(() => false)) { await tab.click(); return }
       const row = win.locator(`.t2s-srow[data-sel-id="${sid}"]`).first()

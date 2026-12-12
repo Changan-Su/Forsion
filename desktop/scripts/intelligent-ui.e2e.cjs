@@ -26,7 +26,7 @@ async function send(win, text) {
   await ta.waitFor({ timeout: 15000 }); await ta.fill(text); await ta.press('Enter')
 }
 async function openSession(win) {
-  await win.waitForSelector('.dv-groupview', { timeout: 30000 })
+  await win.waitForSelector('.dv-groupview:visible', { timeout: 30000 })
   await enterSpace(win, 'tangu')
   if (!(await win.locator('.t2s-search input').first().isVisible().catch(() => false))) await win.locator('.dv-edge-left').click().catch(() => {})
   await win.locator('.t2s-srow[data-sel-id="s1"]').first().click({ timeout: 15000 })

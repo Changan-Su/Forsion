@@ -29,7 +29,7 @@ const only = arg('only')?.split(',')
 const SESSION = { id: 's1', title: 'Intelligent UI replay', summary: '', model_id: 'm1', archived: false, agent_config: null, project_path: '/tmp/intelligent-ui-replay', project_name: 'Replay', created_at: '2026-10-13 09:00:00', updated_at: '2026-10-13 09:00:00' }
 
 async function openSession(win) {
-  await win.waitForSelector('.dv-groupview', { timeout: 30000 })
+  await win.waitForSelector('.dv-groupview:visible', { timeout: 30000 })
   await enterSpace(win, 'tangu')
   if (!(await win.locator('.t2s-search input').first().isVisible().catch(() => false))) await win.locator('.dv-edge-left').click().catch(() => {})
   await win.locator('.t2s-srow[data-sel-id="s1"]').first().click({ timeout: 15000 })
