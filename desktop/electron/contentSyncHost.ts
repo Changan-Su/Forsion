@@ -8,7 +8,7 @@ import { basename,dirname,isAbsolute,join,relative,sep } from 'node:path'
 import { diff3Merge } from 'node-diff3'
 import { withDbLock } from './amadeus/fs/dbLock'
 import { withTextWriteLock } from './amadeus/fs/vaultHandlers'
-import { canonRoot,legacySyncOwnership,normalizeOwnershipRoots } from './legacySyncOwnership'
+import { canonRoot,normalizeOwnershipRoots } from './legacySyncOwnership'
 import { realPathLoose } from './pathOverlap'
 import { mergeDbFile,type DbMergeDetails } from '../../tangu-agent/src/contracts/dbRowMerge'
 import { mergeText3With,splitLogBlocks,mergeBlocks,mergeLogHeaders } from '../../tangu-agent/src/contracts/contentMerge'
@@ -418,10 +418,12 @@ export function contentSyncOwnership(host: ContentSyncOwnershipHost) {
 /** 契约 §3.7 的按根认领(新 Extend 用,替代全局的 claim / changed)。宿主侧落盘在 amadeus-config 账号下的 syncOwnershipV2。 */
 export interface SyncOwnershipHost extends ContentSyncOwnershipHost {
   readV2(account:string):Promise<SyncOwnershipV2|null>
+  /** Recheck the ledger and fold the legacy mask into an existing V2 record in the config queue. */
+  foldLegacyOwnership(account:string):Promise<SyncOwnershipV2|null>
   writeV2(account:string,next:SyncOwnershipV2|null):Promise<void>
   patchMirrorRetired?(account:string,patch:MirrorRetirementPatch,canCommit:()=>boolean):Promise<boolean>
-  /** 这个账号磁盘上的条目同步根(不遮罩)。 */
-  entryRoots(account:string):Promise<string[]>
+  /** Older adapters may still supply this. The queued fold reads roots together with V2. */
+  entryRoots?(account:string):Promise<string[]>
   /** 老的全局认领(新同步状态文件的 .owned),严格读。 */
   legacyOwned(account:string):boolean
   /** 卡三:V2 记 human:'content'、交接代次 +1,回新代次(settings.bumpSyncOwnershipHumanGeneration)。没有 → 不提供 handoverHuman。 */
@@ -509,10 +511,8 @@ export function contentSyncOwnershipV2(host:SyncOwnershipHost){
     const wasOwned=host.legacyOwned(identity)
     let v2=await host.readV2(identity);assertAccount(identity)
     if(wasOwned||host.legacyOwned(identity)){
-      const roots=await host.entryRoots(identity);assertAccount(identity)
-      if(host.legacyOwned(identity))return ownershipView(legacySyncOwnership(roots,v2))
-      // The ledger moved during the read. Only the persisted fold can distinguish roots added afterwards.
-      v2=await host.readV2(identity);assertAccount(identity)
+      // A V2 record may have appeared or the ledger may have moved during the first read.
+      v2=await host.foldLegacyOwnership(identity);assertAccount(identity)
     }
     return v2?normalizeOwnership(v2):defaultSyncOwnership()
   }
@@ -581,12 +581,14 @@ export function contentSyncOwnershipV2(host:SyncOwnershipHost){
       if(!validOwnership(o))throw Error('invalid ownership')
       assertAccount(identity)
       const account=identity
+      let restartOnFailure=false
       await serialized(account,async()=>{
         assertAccount(account)
+        const cur=await get(account)
+        // get may have repaired the persisted mask. Take the rollback snapshot afterwards.
         const prevV2=await host.readV2(account);assertAccount(account)
         // Only patchMirrorRetired changes the bit. A caller may have an older get() snapshot.
         const next=normalizeOwnership(o,prevV2?.mirrorRetired===true)
-        const cur=await get(account)
         // 低于最低版本的 Extend 不懂 Human 库:不许它把 human 改回去(否则旧通道复工,和 Human 库两个写者)
         if(next.human!==cur.human&&host.humanLocked?.())throw Error('extend_too_old')
         // 交接过之后,要改 human 得带上当前代次:拿交接之前 get() 的快照(还写着 engine)来改库根,不能顺手把 human 还给旧通道(Codex 复核)
@@ -608,11 +610,21 @@ export function contentSyncOwnershipV2(host:SyncOwnershipHost){
               try{await setEngineHuman(account,true);engineBack=true}catch(err){logRollback(err)}
               // A first 'off' survives rollback. Restore the legacy Human owner without granting any V2 roots.
               const previous=prevV2??(next.mirror==='off'?{...cur,entryRoots:[]}:null)
-              await host.writeV2(account,engineBack?previous:{...cur,human:'engine'}).catch(logRollback)
+              restartOnFailure=cur.mirror==='keep'&&next.mirror==='off'
+              await host.writeV2(account,engineBack?previous:{...cur,human:'engine'}).catch(err=>{
+                restartOnFailure=true
+                logRollback(err)
+              })
               throw e
             }
           }
         }else await host.writeV2(account,next)
+      }).catch(async err=>{
+        // A sticky 'off' can outlive a failed transfer. Restart outside both queues and preserve the transfer error.
+        if(restartOnFailure&&host.accountId()===account){
+          try{await host.restartSync()}catch(restartError){logRollback(restartError)}
+        }
+        throw err
       })
       assertAccount(account)
       await host.restartSync()

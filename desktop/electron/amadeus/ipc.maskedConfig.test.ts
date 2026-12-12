@@ -449,13 +449,13 @@ describe('mirrorRetired: only the mirror stops (H3 final interface §1)', () => 
     await fs.writeFile(cfgFile(), JSON.stringify(claim({ mirrorRetired: true })))
     const deps = await hostDeps()
     const { contentSyncOwnershipV2 } = await import('../contentSyncHost')
-    const { readSyncOwnershipV2, writeSyncOwnershipV2, readConfig } = await import('./settings')
+    const { readSyncOwnershipV2, writeSyncOwnershipV2, foldLegacySyncOwnership } = await import('./settings')
     const restartSync = vi.fn(async () => {})
     const seam = contentSyncOwnershipV2({
       accountId: () => ACCOUNT, ensureBackend: async () => {}, backendStatus: () => ({ state: 'stopped', url: null }), engineToken: () => 't',
       loadConfig: async () => ({ mode: 'managed' }), dataDir: () => env.root, stopSync: async () => {}, restartSync,
-      readV2: readSyncOwnershipV2, writeV2: writeSyncOwnershipV2,
-      entryRoots: async (a) => (await readConfig(a)).entrySync?.map((v) => v.vaultRoot) ?? [], legacyOwned: () => false,
+      readV2: readSyncOwnershipV2, writeV2: writeSyncOwnershipV2, foldLegacyOwnership: foldLegacySyncOwnership,
+      legacyOwned: () => false,
     })
     await seam.set({ entryRoots: [vaultA], mirror: 'keep', human: 'engine', mirrorRetired: false }, ACCOUNT)
     expect(restartSync).toHaveBeenCalledOnce()
@@ -481,7 +481,7 @@ describe('ownership.patchMirrorRetired', () => {
       accountId: settings.currentCloudAccountId, ensureBackend: async () => {}, backendStatus: () => ({ state: 'stopped', url: null }),
       engineToken: () => '', loadConfig: async () => ({ mode: 'managed' }), dataDir: () => env.root, stopSync: async () => {},
       restartSync, readV2: settings.readSyncOwnershipV2, writeV2: vi.fn(settings.writeSyncOwnershipV2),
-      entryRoots: async (account: string) => (await settings.readConfig(account)).entrySync?.map((v) => v.vaultRoot) ?? [],
+      foldLegacyOwnership: settings.foldLegacySyncOwnership,
       legacyOwned: contentSyncOwnedStrict,
     }
     const seam = contentSyncOwnershipV2({

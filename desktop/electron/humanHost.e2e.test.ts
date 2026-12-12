@@ -99,9 +99,10 @@ async function startEngine(creds: { cloudUrl: string; token: string }) {
 }
 
 it.skipIf(process.env.HUMAN_HOST_E2E !== '1').each([
-  { scenario: 'no V2', hasV2: false },
-  { scenario: 'pre-existing V2 with mirror keep', hasV2: true },
-])('migrates the legacy Human library through Genesis and the engine ($scenario)', async ({ hasV2 }) => {
+  { scenario: 'no V2', hasV2: false, resume: false },
+  { scenario: 'pre-existing V2 with mirror keep', hasV2: true, resume: false },
+  { scenario: 'resume after handover on the previous host', hasV2: true, resume: true },
+])('migrates the legacy Human library through Genesis and the engine ($scenario)', async ({ hasV2, resume }) => {
   vi.resetModules() // Each migration has its own home, config cache and engine.
   const temp = realpathSync(mkdtempSync(join(tmpdir(), 'human-host-')))
   onTestFinished(() => {
@@ -164,11 +165,11 @@ it.skipIf(process.env.HUMAN_HOST_E2E !== '1').each([
   const { createSyncTargets } = await import('./syncTargets')
   const { readMaskedAmadeusConfig } = await import('./contentSyncHost')
   const legacy = await import('./legacySyncOwnership')
-  if (hasV2 && negative === 'skip-fold') {
-    // Reproduce the old get and bump preference for stored V2 without changing the mask or the ledger.
-    const synthesize = legacy.legacySyncOwnership
-    vi.spyOn(legacy, 'legacySyncOwnership').mockImplementation((roots, v2) => v2 ?? synthesize(roots))
-  }
+  // Reproduce the old get and bump preference for stored V2 without changing the mask or the ledger.
+  const synthesize = legacy.legacySyncOwnership
+  const oldHost = resume || (hasV2 && negative === 'skip-fold')
+    ? vi.spyOn(legacy, 'legacySyncOwnership').mockImplementation((roots, v2) => v2 ?? synthesize(roots))
+    : undefined
   const masked = () => readMaskedAmadeusConfig({
     readConfig: cfg.readConfig, looseReadFailed: cfg.looseConfigReadFailed,
     readV2: cfg.readSyncOwnershipV2, legacyOwned: legacy.contentSyncOwnedStrict,
@@ -189,7 +190,7 @@ it.skipIf(process.env.HUMAN_HOST_E2E !== '1').each([
   expect(await cfg.readSyncOwnershipV2(account)).toEqual(stored)
   const claim = await sync.ownership.get(account)
   const roots = hasV2 ? [entry, other].sort() : [entry]
-  expect.soft(claim, 'effective ownership before handover').toEqual({ entryRoots: roots, mirror: 'off', human: hasV2 ? 'engine' : 'content' })
+  expect.soft(claim, 'effective ownership before handover').toEqual(resume ? stored : { entryRoots: roots, mirror: 'off', human: hasV2 ? 'engine' : 'content' })
   const generation = (claim.humanGeneration ?? 0) + 1
   const expected = { entryRoots: roots, mirror: 'off', human: 'content', humanGeneration: generation }
   const consent = vi.spyOn(sync.agentFiles, 'humanConsent')
@@ -198,12 +199,13 @@ it.skipIf(process.env.HUMAN_HOST_E2E !== '1').each([
     // Only the bump reads .owned during handover. Leave discovery and the ledger itself intact.
     if (!hasV2 && negative === 'ignore-owned') vi.spyOn(legacy, 'contentSyncOwnedStrict').mockReturnValueOnce(false)
     const receipt = await handover(id)
-    if (hasV2) {
+    // A later get can repair a bad bump, so inspect the raw record before Extend validates the receipt.
+    if (!resume) {
       expect.soft(legacy.contentSyncOwnedStrict(account)).toBe(true)
       expect.soft(await masked(), 'old-sync mask at handover').toEqual(before)
       expect.soft(await cfg.readSyncOwnershipV2(account), 'persisted mask at handover').toEqual(expected)
     }
-    if (negative !== 'drop-drained') return receipt
+    if (resume || negative !== 'drop-drained') return receipt
     const damaged = { ...receipt }
     Reflect.deleteProperty(damaged, 'drained')
     return damaged
@@ -236,10 +238,36 @@ it.skipIf(process.env.HUMAN_HOST_E2E !== '1').each([
   // Keep unrelated vault discovery and heartbeats offline, as in Extend's journeys.
   const offline = async () => { throw Object.assign(Error('offline'), { status: 0 }) }
   const api = { snapshot: () => ({ account, api }), libraries: offline, libraryList: offline, devices: async () => [], putDevice: async () => {} }
-  const rt = registerVaultSync(host, {
-    api: () => api, watch: false, startDelayMs: 1e9, heartbeatMs: 1e9,
-    humanCrash: (at: string) => at === 'copy-state' ? writeSettings() : undefined,
+  const boot = (humanCrash: (at: string) => Promise<void>) => registerVaultSync(host, {
+    api: () => api, watch: false, startDelayMs: 1e9, heartbeatMs: 1e9, humanCrash,
   })
+  if (resume) {
+    const interrupted = boot(async at => { if (at === 'copy-state') throw Error('interrupted after handover') })
+    try {
+      await interrupted.started
+      const { migration } = await fixture.readSide({ kindsFile })
+      expect(migration.steps).toContainEqual(expect.objectContaining({ name: 'handover', done: true }))
+      expect(migration.steps.at(-1)).toMatchObject({ name: 'freeze', done: false })
+      expect(legacy.contentSyncOwnedStrict(account)).toBe(true)
+      expect(await cfg.readSyncOwnershipV2(account)).toEqual({ ...stored, human: 'content', humanGeneration: generation })
+    } finally { await interrupted.close() }
+    oldHost!.mockRestore()
+    handover.mockClear()
+    // Inspect the move itself. A later cold-start ownership check can request another handover.
+    const atMove = vi.fn(async () => ({
+      handovers: handover.mock.calls.length, ownership: await cfg.readSyncOwnershipV2(account), mask: await masked(),
+    }))
+    const resumed = boot(async at => { if (at === 'legacy-renamed') await atMove() })
+    try {
+      await resumed.started
+      expect(atMove).toHaveBeenCalledOnce()
+      expect(await atMove.mock.results[0].value).toEqual({ handovers: 0, ownership: expected, mask: before })
+      expect(existsSync(fixture.legacyFile(home, account))).toBe(false)
+      expect(await masked()).toEqual(before)
+    } finally { await resumed.close() }
+    return
+  }
+  const rt = boot(async at => { if (at === 'copy-state') await writeSettings() })
   try {
     await rt.started
     const cloudInvoke = (name: string, ...args: unknown[]) => handlers.get(name)!({}, ...args)
