@@ -366,7 +366,9 @@ export const bgSchema = $markSchema('amadeusBg', () => ({
     if (!bg) return ['mark', { 'data-amx-bg': '' }, 0]
     const { name, ink } = highlightAppearance(bg)
     const style = `background:${bg}` + (ink ? `;--amx-mark-ink:${ink}` : '')
-    return ['mark', { style, 'data-amx-bg': bg, ...(name ? { 'data-hl': name } : {}) }, 0]
+    return ['mark', {
+      style, 'data-amx-bg': bg, ...(name ? { 'data-hl': name } : {}), ...(ink ? { 'data-amx-contrast': '' } : {}),
+    }, 0]
   },
   parseMarkdown: {
     match: (node) => node.type === BG,

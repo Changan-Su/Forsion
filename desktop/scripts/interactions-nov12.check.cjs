@@ -37,7 +37,8 @@ async function checkHighlights(p, saved) {
     '<span style="color:#b9450a"><mark style="background:#fff0d1">Orange</mark></span> ' +
     '<span style="color:#ffcc88"><mark style="background:#223344">Custom</mark></span>\n\n' +
     'See [[#Highlights|Alias]] and ==[[#Another|More]]==\n\n' +
-    '<span style="color:#2159d3">Text [[Missing]]</span> <mark style="background:#fff0d1">[[#Bright]]</mark>\n'
+    '<span style="color:#2159d3">Text [[Missing]]</span> <mark style="background:#fff0d1">[[#Bright]]</mark> ' +
+    '<mark style="background:currentColor">[[#Dynamic]]</mark>\n'
   await load(p, 'Highlights.md', sample)
   await select(p, '[[#Highlights|Alias]]')
   await p.locator('[data-panel="color"]').click()
@@ -54,6 +55,12 @@ async function checkHighlights(p, saved) {
   const reopened = await p.evaluate(() => window.__upage.probe.serializeNow())
   check('redo preserves the wiki anchor and alias', reopened.includes('[[#Highlights|Alias]]</mark>'))
   await load(p, 'ReopenHighlights.md', reopened)
+  const more = p.locator(pm + ' .wikilink.amx-obs-hl')
+  const resting = await more.evaluate(e => getComputedStyle(e).backgroundColor)
+  await select(p, '[[#Another|More]]')
+  check('selection stays visible over ==wiki highlights==', await more.evaluate((e, bg) =>
+    e.hasAttribute('data-range-selected') && getComputedStyle(e).backgroundColor !== bg, resting))
+  await p.keyboard.press('ArrowRight')
   for (const mode of ['dark', 'light']) {
     await p.evaluate(async mode => {
       document.documentElement.style.removeProperty('--signal-pick')
@@ -70,6 +77,7 @@ async function checkHighlights(p, saved) {
       check(`${mode} ${surface} wiki highlights survive reopen`, wiki.Alias.fill === 'accent' && wiki.More.obs)
       check(`${mode} ${surface} wiki text respects foreground and fixed fill`,
         wiki.Missing.ink === wiki.Missing.parent && wiki.Bright.ink === 'rgb(0, 0, 0)')
+      check(`${mode} ${surface} currentColor fill does not hide wiki text`, wiki.Dynamic.ink !== wiki.Dynamic.parent)
       const marks = await p.locator(surface + ' mark').evaluateAll(els => Object.fromEntries(els.map(el => [el.textContent, {
         ink: getComputedStyle(el).color, parent: getComputedStyle(el.parentElement).color, bg: getComputedStyle(el).backgroundColor,
       }])))

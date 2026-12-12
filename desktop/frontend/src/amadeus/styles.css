@@ -1417,7 +1417,7 @@ body.amx-marquee-active * {
   margin-right: 0.35em;
 }
 /* 双链默认保留链接色。指定字色或固定底色时，源码和渲染态都沿用外层的字色。 */
-.am-app .milkdown .ProseMirror :is([data-amx-fg], mark[style]:not([data-hl])) :is(.wikilink[data-wiki], .wikilink-src) {
+.am-app .milkdown .ProseMirror :is([data-amx-fg], mark[data-amx-contrast]) :is(.wikilink[data-wiki], .wikilink-src) {
   color: inherit;
 }
 .am-app .milkdown .ProseMirror strong .wikilink.wikilink-page { font-weight: inherit; }
@@ -3316,6 +3316,10 @@ body.amx-marquee-active * {
 .am-app .unified-body .ProseMirror .wikilink[data-range-selected] {
   border-radius: 3px;
   background: color-mix(in srgb, var(--primary) 18%, transparent);
+}
+/* ==高亮== 与选区在同一个元素上，叠加两层 18% 的底色。 */
+.am-app .unified-body .ProseMirror .wikilink.amx-obs-hl[data-range-selected] {
+  background: color-mix(in srgb, var(--primary) 33%, transparent);
 }
 .am-app .unified-body .ProseMirror[data-blocksel='true']::selection,
 .am-app .unified-body .ProseMirror[data-blocksel='true'] *::selection {
