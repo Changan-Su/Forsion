@@ -16,7 +16,7 @@ import { setAddonsEnabledForTest } from '../amadeus/plugins/addons/flag'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
 import type { AmadeusPlugin } from '../amadeus/plugins/types'
 import { resetMarketAddonsSupport } from '../services/marketAddons'
-import { deviceRecord, markInstalledHere, resetSubscriptionsForTest } from '../services/marketSubscriptions'
+import { deviceRecord, markInstalledHere, notePendingDataChoice, pendingDataChoices, resetSubscriptionsForTest } from '../services/marketSubscriptions'
 import { addonDataChoice, resetAddonDataChoicesForTest } from '../amadeus/plugins/addons/dataAccess'
 
 type Req = { path: string; method?: string; body?: unknown }
@@ -228,6 +228,7 @@ describe('the subscribe button', () => {
     usePluginStore.setState({ plugins: [tally, { ...plugin('market-a1', '1.0.0', 'tally-extra'), dir: 'market-a1' } as AmadeusPlugin] })
     installedSlugs.add('market-a1')
     markInstalledHere('acc-1', 'a1')
+    notePendingDataChoice('acc-1', 'a1', { tally: false }) // a choice still on its way belongs to that subscription
     await mountOne(addon('a1', { subscribed: true }))
     await click(q('[data-addon-subscribe="on"]'))
     const d = q('[data-uninstall-dialog]')!
@@ -239,6 +240,8 @@ describe('the subscribe button', () => {
     expect(vi.mocked(uninstallForsionPlugin).mock.calls[0][2]).toEqual({ keepSettings: true, moveVault: false })
     expect(q('[data-addon-subscribe]')!.dataset.addonSubscribe).toBe('off')
     expect(deviceRecord('acc-1').seen).toEqual([])
+    expect(pendingDataChoices('acc-1')).toEqual([])
+    expect(cloudFetch.mock.calls.filter((c) => c[0].method === 'PUT')).toEqual([])
   })
 })
 
@@ -485,7 +488,7 @@ describe('C3: reading the original plugin\'s saved data', () => {
     expect(row.dataset.addonDataOn).toBe('undecided')
     expect(row.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(false)
     expect(row.querySelector('[data-addon-data-undecided]')!.textContent).toBe('Your call')
-    expect(row.textContent).toContain('The choices on this device can\'t be read right now')
+    expect(row.textContent).toContain('The choices on this device can\'t be read right now. Left unticked, this device keeps what it has and your account gets nothing')
     await click(q('[data-addon-confirm-go="subscribe"]'))
     expect(bridge.set).not.toHaveBeenCalled()
     expect(puts()).toEqual([{ path: '/market/items/a1/subscription', method: 'PUT' }]) // no body: the account's cell stays as it is

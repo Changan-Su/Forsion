@@ -89,7 +89,7 @@ registerMessages({
   'market.subs.data.sealed': { zh: '这个插件的数据里存着登录信息，拓展读不到。', en: 'This plugin keeps sign-in details in its data, so add-ons can\'t read it.' },
   'market.subs.data.notSaved': { zh: '「{name}」读数据的选择没在本机存下来，它暂时读不到原插件的数据；可在 设置 › 插件 里再设。', en: 'The data choice for "{name}" was not saved on this device, so it can\'t read the original plugin\'s data for now. You can set it in Settings › Plugins.' },
   'market.subs.data.decide': { zh: '要你决定', en: 'Your call' },
-  'market.subs.data.unknownHint': { zh: '这台设备上的选择暂时读不出来：不勾就先不给读，之后可在 设置 › 插件 里定。', en: 'The choices on this device can\'t be read right now. Leave it unticked and nothing reads it; you can decide later in Settings › Plugins.' },
+  'market.subs.data.unknownHint': { zh: '这台设备上的选择暂时读不出来：不勾就保持这台原来的选择，也不告诉账号；之后可在 设置 › 插件 里定。', en: 'The choices on this device can\'t be read right now. Left unticked, this device keeps what it has and your account gets nothing; decide later in Settings › Plugins.' },
   'market.subs.data.revokeNotSaved': { zh: '没能在本机存下「{name}」不读取数据的选择（这台可能还留着之前的「可以读」），这次没有订阅也没有装。稍后再试。', en: 'Could not keep "don\'t read its data" for "{name}" on this device (an earlier "yes" may still be kept here), so nothing was subscribed or installed. Try again later.' },
   'market.subs.data.revokeNotSavedHere': { zh: '没能在本机存下「{name}」不读取数据的选择（这台可能还留着之前的「可以读」），这次没有装到这台。稍后再试。', en: 'Could not keep "don\'t read its data" for "{name}" on this device (an earlier "yes" may still be kept here), so it was not installed here. Try again later.' },
   'market.subs.intro': { zh: '订阅 = 装上并跟着更新；换台设备登录同一个账号，会自动装回来。', en: 'Subscribing installs it and keeps it updated; sign in on another device and it is installed there too.' },

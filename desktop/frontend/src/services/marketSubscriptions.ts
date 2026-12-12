@@ -21,7 +21,8 @@
  *
  * A data choice on its way to the account (a collection's add-on just subscribed, "Install here") is noted on this device
  * first, per account, and dropped once it landed: one that did not land is sent again at the next restore round and when
- * Store › Installed opens, only while the same account is signed in and still subscribes (`replayDataChoices`).
+ * Store › Installed opens, only while the same account is signed in and still subscribes (`replayDataChoices`). A restore
+ * round does not install an add-on whose choice is still noted after that (the account's cell for it is not that choice yet).
  */
 import { compareAppVersions, marketplaceCompatibility } from '../../../shared/marketplace'
 import { addonsEnabled } from '../amadeus/plugins/addons/flag'
@@ -222,8 +223,13 @@ export function clearPendingDataChoice(account: string, itemId: string, only?: P
   // a newer note for the same add-on (written while this one was on its way) stays
   writePending(account, (r) => { if (!only || r[itemId]?.at === only.at) delete r[itemId] })
 }
-/** A refusal that sending again will not change (the add-on's originals changed, a bad cell): the note is dropped. */
-const definitive = (e: unknown): boolean => e instanceof SubscriptionError && [400, 403, 409, 410, 422].includes(e.status)
+/** A refusal that sending again will not change (the item is gone, the add-on's originals changed, a bad cell): the note is
+ *  dropped. A 404 counts only when the Store says the item is gone (the switch off answers 404 too: that one waits). */
+const definitive = (e: unknown): boolean => e instanceof SubscriptionError &&
+  ([400, 403, 409, 410, 422].includes(e.status) || (e.status === 404 && e.code === 'market_not_found'))
+/** Not about this item (offline, signed out, the Store busy or its add-on switch off): the round stops, every note kept. */
+const notThisItem = (e: unknown): boolean => !(e instanceof SubscriptionError) || e.status === 0 || e.status === 401 ||
+  e.status === 408 || e.status === 429 || e.status >= 500 || e.code === 'market_addon_disabled'
 const sameCell = (a: Record<string, boolean>, b: Record<string, boolean>): boolean =>
   Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([k, v]) => b[k] === v)
 
@@ -280,7 +286,8 @@ async function replayOne(account: string, p: PendingDataChoice): Promise<'ok' | 
     clearPendingDataChoice(account, p.itemId, p)
   } catch (e) {
     if (definitive(e)) clearPendingDataChoice(account, p.itemId, p)
-    else return 'stop'
+    else if (notThisItem(e)) return 'stop'
+    // anything else about this one item: its note stays for next time, the notes after it still go
   }
   return 'ok'
 }
@@ -472,6 +479,8 @@ export async function restoreSubscriptions(env: RestoreEnv): Promise<RestoreResu
   try { list = await env.list() } catch { return null } // signed out / switch off / offline: nothing to do this round
   // The list is whoever the token belonged to when it was asked: if the account moved meanwhile, it is not this account's.
   if (env.epoch() !== started || (await env.account()) !== account) return null
+  // still noted after that = the account's cell for it is not the choice made here yet: not installed from it this round
+  const held = new Set(env.replayPending ? pendingDataChoices(account).map((p) => p.itemId) : [])
   const out: RestoreResult = { installed: [], failed: [], skipped: {} }
   const device = readDevice(account)
   let installed = await env.installed()
@@ -484,6 +493,7 @@ export async function restoreSubscriptions(env: RestoreEnv): Promise<RestoreResu
     // a content add-on is files for the original plugin, not a plugin: the plugin install path never takes it (C7 does)
     if (isContentAddon(item)) { skip('content'); continue }
     if (installedBySlug(installed, s.install.installSlug)) { markInstalledHere(account, s.itemId); skip('here'); continue }
+    if (held.has(s.itemId)) { skip('data-access'); continue }
     if (device.seen.includes(s.itemId)) { skip('removed-here'); continue }
     if ((device.failed[s.itemId]?.n ?? 0) >= MAX_FAILS) { skip('failed'); continue }
     if (item.addon.parents.some((p) => p.placeholder || baseState(p, env.plugins()) !== null)) { skip('base'); continue }

@@ -6,7 +6,7 @@ import { useApp } from '../stores/appStore'
 import {
   baseState, deviceRecord, forgetHere, listSubscriptions, markInstalledHere, MAX_FAILS, myItemIds, resetSubscriptionsForTest, restoreSubscriptions, runRestore,
   sayAfterOnboarding, startSubscriptionRestore, subscribeAddon, SubscriptionError, unsubscribeAddon, type RestoreEnv, type Subscription, type SubscriptionList,
-  dataAccessForServer, dataAccessFromServer, pushDataAccess, liveEnv, notePendingDataChoice, pendingDataChoices, replayDataChoices, sendNewDataChoice,
+  dataAccessForServer, dataAccessFromServer, pushDataAccess, liveEnv, notePendingDataChoice, pendingDataChoices, replayDataChoices, sendNewDataChoice, clearPendingDataChoice,
 } from './marketSubscriptions'
 import { loadAddonDataChoices, resetAddonDataChoicesForTest } from '../amadeus/plugins/addons/dataAccess'
 
@@ -555,6 +555,54 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
     await replayDataChoices('acc-1')
     expect(puts()).toHaveLength(1)
     expect(pendingDataChoices('acc-1')).toEqual([])
+  })
+
+  it('a refusal about one item does not hold up the notes after it; one not about the item (switch off, 5xx) stops the round, every note kept', async () => {
+    const Y = '00000000-0000-4000-8000-0000000000b2', Z = '00000000-0000-4000-8000-0000000000b3'
+    const cells: Record<string, Record<string, boolean>> = { [X]: {}, [Y]: {}, [Z]: {} }
+    const fail: Record<string, { status: number; error: string } | undefined> = {}
+    ;(window as any).tangu.cloudFetch = vi.fn(async (req: { path: string; method?: string; body?: any }) => {
+      calls.push(req)
+      const id = decodeURIComponent(/items\/([^/]+)\/subscription/.exec(req.path)?.[1] ?? '')
+      if (req.method === 'PUT') {
+        const f = fail[id]
+        if (f) return { status: f.status, json: { error: f.error } }
+        cells[id] = { ...req.body.dataAccess }
+        return { status: 200, json: {} }
+      }
+      return { status: 200, json: { limit: 500, items: Object.entries(cells).map(([itemId, c]) => ({ itemId, available: true, item: { id: itemId }, install: null, dataAccess: c })) } }
+    })
+    const noted = () => pendingDataChoices('acc-1').map((p) => p.itemId)
+    for (const id of [X, Y, Z]) notePendingDataChoice('acc-1', id, { 'p-tally': false })
+    // X is gone from the Store (dropped); Y answers something else about itself (kept); Z still goes
+    fail[X] = { status: 404, error: 'market_not_found' }
+    fail[Y] = { status: 404, error: 'route_missing' }
+    await replayDataChoices('acc-1')
+    expect(cells[Z]).toEqual({ 'p-tally': false })
+    expect(noted()).toEqual([Y])
+    // the Store's add-on switch is off (also a 404) or it is busy: nothing after the first is tried, every note stays
+    notePendingDataChoice('acc-1', Z, { 'p-tally': true })
+    for (const f of [{ status: 404, error: 'market_addon_disabled' }, { status: 503, error: 'x' }]) {
+      fail[Y] = f
+      const before = calls.filter((c) => c.method === 'PUT').length
+      await replayDataChoices('acc-1')
+      expect(calls.filter((c) => c.method === 'PUT').length - before).toBe(1)
+      expect(noted()).toEqual([Y, Z])
+    }
+    expect(cells[Z]).toEqual({ 'p-tally': false })
+  })
+
+  it('a restore round does not install an add-on whose choice is still noted after the replay (its account cell is not that choice yet)', async () => {
+    const e = env({ items: [sub('a1'), sub('a2')] })
+    e.replayPending = vi.fn(async () => {}) // did not land
+    notePendingDataChoice('acc-1', 'a1', { 'p-tally': false })
+    notePendingDataChoice('acc-2', 'a2', { 'p-tally': false }) // another account's note: not this round's business
+    const out = await restoreSubscriptions(e)
+    expect(e.installs).toEqual(['a2'])
+    expect(out?.skipped.a1).toBe('data-access')
+    // landed next time: installed from the account's cell
+    e.replayPending = vi.fn(async (account: string) => { for (const p of pendingDataChoices(account)) clearPendingDataChoice(account, p.itemId) })
+    expect((await restoreSubscriptions(e))?.installed).toEqual(['a1'])
   })
 
   it('the account changes between reading its cell and the PUT: not sent', async () => {
