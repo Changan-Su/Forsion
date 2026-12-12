@@ -1,5 +1,5 @@
 import { FileText, BookOpen, Database, PenTool, LayoutDashboard, FileImage, FileVideo, Link2, Replace, Search, Hash, Waypoints, Library } from 'lucide-react'
-import { registerView } from '@lcl/engine'
+import { inSingleColumnShell, registerView } from '@lcl/engine'
 import { useApp } from '../stores/appStore'
 import { translate } from '../i18n'
 import { AmadeusEditorView, AmadeusBacklinksView, NoteTabIcon } from '../amadeusViews'
@@ -24,8 +24,11 @@ const app = () => useApp.getState()
 const SIDE_CHAT = { type: 'chat-panel', params: { followActive: true } }
 const NOTE_RIGHT = [SIDE_CHAT, { type: 'outline', params: {} }, { type: 'amadeus-backlinks', params: {} }, { type: 'amadeus-graph', params: {} }]
 const FILE_RIGHT = [SIDE_CHAT]
-/** 白板另带素材库标签(外壳 B):素材库从画布右上的按钮挪进右栏,跟着主区前台那块白板。FILE_RIGHT 多视图共用,别往里加。 */
+/** 白板另带素材库标签(外壳 B):素材库从画布右上的按钮挪进右栏,跟着主区前台那块白板。FILE_RIGHT 多视图共用,别往里加。
+ *  单列壳(手机 App / 手机 Web)不带:那里右栏抽屉开得出来(顶栏右栏钮、右缘左滑),但标签永远拿不到句柄 —— 手机形态的素材库
+ *  在页面「⋯」→「素材库」(外壳手机 B),横屏 / 宽屏时画布自带素材库钮;标签只会是一句指路的空态。壳的形态整程不变,注册时定一次即可。 */
 const DRAWING_RIGHT = [SIDE_CHAT, { type: 'board-library', params: {} }]
+const drawingRight = () => (inSingleColumnShell() ? FILE_RIGHT : DRAWING_RIGHT)
 
 /** Editor helpers share compiled implementations; their package grants activation. */
 export function registerAmadeusViews(): void {
@@ -51,7 +54,7 @@ export function registerAmadeusViews(): void {
     })
     // 独立白板视图(多实例,params.drawingPath 认领文件;树上点 .excalidraw.md / 笔记里点 [[X.excalidraw]] 打开,见 amadeusNav.openDrawing)。
     registerView({
-      type: 'amadeus-drawing', kind: 'entity', rightCompanions: DRAWING_RIGHT, embeddable: true, idParam: 'drawingPath', fileMatch: VIEW_FILE_MATCH['amadeus-drawing'],
+      type: 'amadeus-drawing', kind: 'entity', rightCompanions: drawingRight(), embeddable: true, idParam: 'drawingPath', fileMatch: VIEW_FILE_MATCH['amadeus-drawing'],
       displayName: () => app().tr('view.drawing'), icon: PenTool, factory: (props) => <AmadeusDrawingView {...props} />,
       dashboard: { sizes: ['full', 'workspace'], defaultSize: 'workspace', surface: 'workspace' },
     })
