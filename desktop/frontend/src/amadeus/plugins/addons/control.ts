@@ -94,7 +94,7 @@ import { composeAddonSummary, type AddonSummaryBase } from './summary'
 import { ADDON_PRESWAP_PREFIX, resetAddonPreswapForTest, runAddonPreswap, startAddonPreswap } from './preswap'
 import {
   ADDON_SAMPLES_OK_PREFIX, ADDON_SAMPLES_PREFIX, addonSampleBase, addonSampleFailedHere, addonSampleHold, addonSampleSettledBefore, addonSampleView, addonSamplesInFlight,
-  forgetAddonSampleMemory, recordAddonSampleResultForRebase, resetAddonSamplesForTest, startAddonSampleRun, waiveAddonSamples, type AddonSampleBase, type AddonSampleGrant, type AddonSampleView,
+  ADDON_SAMPLE_GRANT_UNKNOWN, forgetAddonSampleMemory, recordAddonSampleResultForRebase, resetAddonSamplesForTest, startAddonSampleRun, waiveAddonSamples, type AddonSampleBase, type AddonSampleGrant, type AddonSampleView,
 } from './samples'
 import type { AddonHookRecord, AddonHookStatus, AddonPresence } from './types'
 import { addonExtendsEntryFor, addonIdOfPairKey, addonPairKey, installedAddonBases, isAdapterAddon, resolveAddonBases } from './adapter'
@@ -484,8 +484,15 @@ export function setOriginalOnly(baseId: string, on: boolean): void {
   host?.reconcile()
 }
 
-/** 「重新启用」:解开熔断,清掉它的错账(这个窗口的;别的窗口经 storage 事件各自清)。 */
+/** 「重新启用」:解开熔断,清掉它的错账(这个窗口的;别的窗口经 storage 事件各自清)。用户亲手点的:换上适配副本时钉住的旧对象一并放开
+ *  (重载、换回都没成、旧对象还在时,不让它按换上前的原因一直停着)。 */
 export function reenableAddon(addonId: string): void {
+  swapPins.delete(addonId)
+  unhold(addonId)
+}
+
+/** 解开熔断(不碰换上时的钉子:applyAddonRebaseSwap 自己解熔断时旧对象还得钉着)。 */
+function unhold(addonId: string): void {
   if (addonControlState().holds[addonId]) {
     memHolds.delete(addonId)
     setHold(addonId, null)
@@ -499,6 +506,7 @@ export function reenableAddon(addonId: string): void {
  *  开关关着 / 不是拓展:什么都不做(不读不写存储)。 */
 export function addonUserEnabled(p: AmadeusPlugin): void {
   if (!addonsEnabled() || !p.extends?.length) return
+  swapPins.delete(p.id) // 用户亲手打开:换上时钉住的旧对象不再替他停着
   forgetFaults(p.id)
   if (p.dev) return // 开发副本本来就不吃停住记录;别替它把同 id 安装版的那条解了
   cache = null // 别的窗口可能刚写下停住、storage 事件还没到:重读一遍再判
@@ -736,7 +744,7 @@ export function applyAddonRebaseSwap(a: AmadeusPlugin, o: { samples?: AddonSampl
   const old = before.find((p) => p.id === a.id) ?? a
   const was = addonHoldReason(old, before)
   if (was) swapPins.set(a.id, { obj: old, reason: was })
-  if (addonControlState().holds[a.id]) reenableAddon(a.id)
+  if (addonControlState().holds[a.id]) unhold(a.id)
   const plugins = host?.snapshot().plugins ?? []
   // 同版本换了代码:「已并入」的旧结论立刻失效、在问的那一次不作数,下一轮按换上的这份重新判(第 3 期 C5;Codex 12-12)
   invalidateAddonAbsorbs(a.id, basesOfAddon(a, plugins).map((b) => addonPairKey(a, b.id)))
@@ -790,7 +798,7 @@ export function waiveAddonSampleFailure(a: AmadeusPlugin): boolean {
   const base = host ? sampleBaseOf(a, host.snapshot().plugins) : undefined
   if (!base?.version) return false
   const ok = waiveAddonSamples(a, base)
-  if (ok) { bumpViews(); host?.reconcile(); scheduleCheckup() }
+  if (ok) { swapPins.delete(a.id); bumpViews(); host?.reconcile(); scheduleCheckup() }
   return ok
 }
 
@@ -802,7 +810,7 @@ export function waiveAddonMerged(a: AmadeusPlugin): boolean {
   const base = v.kind === 'merged' || v.kind === 'unsure' ? v.base : undefined
   if (!base) return false
   const ok = waiveAddonAbsorbed(a, base)
-  if (ok) { bumpViews(); host?.reconcile(); scheduleCheckup() }
+  if (ok) { swapPins.delete(a.id); bumpViews(); host?.reconcile(); scheduleCheckup() }
   return ok
 }
 
@@ -1001,7 +1009,8 @@ export function runAddonCheckup(): void {
       // 适配拓展(第 2 期第 5 步):它出现在两个原插件各自的检查里;另一边还有在跑的挂接时,这一边对不上只算「少一处」
       otherSideRunning: (addonId, baseId) => addonHooks.byAddon(addonId).some((x) => x.baseId !== baseId && (x.status === 'ok' || x.status === 'waiting' || x.status === 'not-shown')),
       minVersionOn: (a, baseId) => addonExtendsEntryFor(a, baseId, snap.plugins)?.minVersion,
-      inbox: (sender, title, body) => h.inbox(sender, title, body),
+      // 同汇总信:有期限(sendInbox);挂住到期限 = 发不出去,这次运行不再试、下次启动再发(preswap.ts notify)
+      inbox: (sender, title, body) => sendInbox(sender, title, body),
     })
   } catch (e) { console.warn('[amadeus] add-on pre-swap check skipped', e) }
 }
@@ -1396,15 +1405,22 @@ function sampleRunnable(a: AmadeusPlugin, snap: ReturnType<AddonStoreHost['snaps
  *  别拿「没表态」去发样例 / 探数据(按「不给」跑出来的结果会被记下、一直套在这一对上)。读不出来的隔一阵再读(retryChoicesSoon)。 */
 const choicesPending = (a: AmadeusPlugin): boolean => MARKET_ITEM_ID.test(a.id) && addonDataChoicesState().status !== 'ok'
 
-/** 样例沙箱该照哪一档读原插件的数据(同 startSamples 发出去的那份):单原插件一个布尔,适配拓展按原插件包名一张表(两边各判各的)。
- *  商店拓展的选择此刻不知道 = undefined(addonSampleView 那边就不拿存着的结果比这一档)。 */
-function sampleGrant(a: AmadeusPlugin, base: AddonSampleBase, plugins: readonly AmadeusPlugin[]): AddonSampleGrant | undefined {
-  if (choicesPending(a)) return undefined
+/** 此刻读原插件数据的闸给不给(data.ts addonBaseDataAllowed;选择不知道时商店拓展 = 不给):单原插件一个布尔,适配拓展按原插件包名一张表。 */
+function sampleGate(a: AmadeusPlugin, base: AddonSampleBase, plugins: readonly AmadeusPlugin[]): AddonSampleGrant {
   return base.parts
     ? Object.fromEntries(base.parts.map((x) => [x.packageId, addonBaseDataAllowed(a, plugins, x.packageId)]))
     : addonBaseDataAllowed(a, plugins, addonExtendsEntryFor(a, base.id, plugins)?.id)
 }
 
+/** 样例沙箱该照哪一档读原插件的数据(同 startSamples 发出去的那份)。商店拓展的选择此刻不知道 = undefined
+ *  (addonSampleView 那边就不拿存着的结果比这一档)。 */
+function sampleGrant(a: AmadeusPlugin, base: AddonSampleBase, plugins: readonly AmadeusPlugin[]): AddonSampleGrant | undefined {
+  return choicesPending(a) ? undefined : sampleGate(a, base, plugins)
+}
+
+/** 选择一直读不出来时最多再读几次(再读不出来就照此刻的闸 —— 不给 —— 跑一次,结果记成「不知道那一档」,读到选择后不再作数、重跑)。
+ *  不设上限的话,授权文件坏了的那台上带样例的商店拓展会一直「正在核对样例」,汇总信每次启动等满上限、说一遍「还在核对」。 */
+export const ADDON_CHOICES_RETRY_LIMIT = 4
 /** 选择读不出来时隔多久再读一次(之后翻倍,封顶 ADDON_INBOX_RETRY_MAX_MS;读到了归零)。 */
 export const ADDON_CHOICES_RETRY_MS = 5_000
 let choicesRetryMs = ADDON_CHOICES_RETRY_MS
@@ -1412,7 +1428,7 @@ let choicesRetryFails = 0
 let choicesRetryTimer: ReturnType<typeof setTimeout> | null = null
 /** 有商店拓展的样例在等这台设备的读数据选择、那份读不出来(主进程回 ok:false / 抛错)→ 隔一阵再读一次;读到后体检接上(R2 P1-5)。 */
 function retryChoicesSoon(): void {
-  if (choicesRetryTimer || addonDataChoicesState().status !== 'unknown') return
+  if (choicesRetryTimer || addonDataChoicesState().status !== 'unknown' || choicesRetryFails >= ADDON_CHOICES_RETRY_LIMIT) return
   const ms = Math.min(choicesRetryMs * 2 ** choicesRetryFails, ADDON_INBOX_RETRY_MAX_MS)
   choicesRetryFails += 1
   choicesRetryTimer = setTimeout(() => {
@@ -1423,6 +1439,9 @@ function retryChoicesSoon(): void {
     })
   }, ms)
 }
+
+/** 选择读了上限那么多次(最后一次也回来了)还是读不出来。 */
+const choicesGaveUp = (): boolean => addonDataChoicesState().status === 'unknown' && choicesRetryFails >= ADDON_CHOICES_RETRY_LIMIT && !choicesRetryTimer
 
 /** 这一轮还有样例没跑完(在跑的,或该跑还没发起的)。 */
 function samplesPending(snap: ReturnType<AddonStoreHost['snapshot']>): boolean {
@@ -1437,9 +1456,16 @@ function startSamples(snap: ReturnType<AddonStoreHost['snapshot']>): void {
     // 带上这个拓展在这一份里读原插件数据的真实结论:样例沙箱照它放行 / 拒绝(不按开发副本给「本机做的」)。
     // 适配拓展按原插件各给一项(两边各判各的,第 3 期安装卡上的两行勾选接在这里)
     const allowed = sampleGrant(a, base, snap.plugins)
-    // 商店拓展:用户的读数据选择还没读到 / 读不出来,这一轮不发(读到后体检再发;读不出来的隔一阵再读,R2 P1-5)
-    if (allowed === undefined) { retryChoicesSoon(); continue }
-    startAddonSampleRun(a, base, () => { bumpViews(); host?.reconcile(); scheduleCheckup() }, allowed)
+    const after = (): void => { bumpViews(); host?.reconcile(); scheduleCheckup() }
+    if (allowed === undefined) {
+      // 商店拓展:用户的读数据选择还没读到 / 读不出来,这一轮不发(读到后体检再发;读不出来的隔一阵再读,R2 P1-5)。
+      // 读了 ADDON_CHOICES_RETRY_LIMIT 次还读不出来:照此刻的闸(不给)跑一次,结果记成「不知道那一档」(ADDON_SAMPLE_GRANT_UNKNOWN),
+      // 读到选择以后它就不再作数、按那一档重跑
+      if (choicesGaveUp()) startAddonSampleRun(a, base, after, sampleGate(a, base, snap.plugins), { grant: ADDON_SAMPLE_GRANT_UNKNOWN })
+      else retryChoicesSoon()
+      continue
+    }
+    startAddonSampleRun(a, base, after, allowed)
   }
 }
 

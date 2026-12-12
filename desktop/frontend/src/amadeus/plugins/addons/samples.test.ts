@@ -452,6 +452,41 @@ describe('C3:商店拓展读原插件数据要看用户的选择', () => {
     resetAddonDataChoicesForTest()
   })
 
+  it('选择一直读不出来:读满几次后照此刻的闸(不给)跑一次、结果记成「不知道那一档」;之后读到「给」→ 那个结果不再作数,按「给」重跑', async () => {
+    let readable = true
+    let changed: ((r: unknown) => void) | null = null
+    const get = vi.fn(async () => (readable ? { ok: true, choices: { [MID]: { flashcards: true } } } : { ok: false }))
+    ;(window as unknown as { tangu: Record<string, unknown> }).tangu.addonDataAccess = { get, set: vi.fn(), onChanged: (cb: (r: unknown) => void) => { changed = cb; return () => {} } }
+    resetAddonDataChoicesForTest()
+    env.sources = [BASE('1.0.0'), MADDON()]
+    await st().loadExternal(); await settle()
+    readable = false
+    resetAddonDataChoicesForTest()
+    await relaunch([BASE('2.0.0'), MADDON()], { choicesRetryMs: 5 })
+    expect(runs).toHaveLength(0)
+    // 负对照:不设上限时这里一直等下去(runs 一直是空的,汇总信每次启动等满上限)
+    await until(() => runs.length > 0)
+    const reads = get.mock.calls.length
+    expect(reads).toBeLessThanOrEqual(2 + control.ADDON_CHOICES_RETRY_LIMIT) // 首次启动一次 + 换版后一次 + 至多再读上限那么多次
+    expect(runs.map((r) => [r.req.id, r.req.baseData])).toEqual([[MID, false]])
+    await wait(120)
+    expect(get.mock.calls.length).toBe(reads) // 到了上限就不再隔一阵读一次
+    runs[0].resolve(FAILED)
+    await settle(12)
+    expect(status(MID)).toMatchObject({ state: 'sample-failed', holdReason: 'sample-failed' })
+    const stored = JSON.parse(localStorage.getItem(`${ADDON_SAMPLES_PREFIX}${MID}`)!) as { results: Record<string, { grant?: string }> }
+    expect(Object.values(stored.results).map((r) => r.grant)).toEqual(['?'])
+    // 后来读到了(主进程广播):照「不知道」跑出来的那个结果不再作数,按「给」重跑
+    readable = true
+    changed!({ ok: true, choices: { [MID]: { flashcards: true } } })
+    await until(() => runs.length > 1)
+    expect(runs.map((r) => [r.req.id, r.req.baseData])).toEqual([[MID, false], [MID, true]])
+    runs[1].resolve({ result: 'passed', cases: 1 })
+    await settle(12)
+    expect(active(MID)).toBe(true)
+    resetAddonDataChoicesForTest()
+  })
+
   it('开关关着(关态逐字不变):选择读不出来也一次不读、不重试、不发样例、一个 key 不写', async () => {
     setAddonsEnabledForTest(false)
     const get = vi.fn(async () => ({ ok: false }))

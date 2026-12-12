@@ -1,0 +1,81 @@
+// @vitest-environment happy-dom
+/**
+ * 换上后的再体检(R3 P1-8)走真读口:真 pluginStore + 真 control,postCheckAddon 用缺省的读口(lastSetupError、pluginSetupSettled、addonStatus),
+ * 只有原插件的 async setup 由测试决定什么时候 reject。钉:这一趟等过的原插件 setup 失败了 → store 里确实记下 lastSetupError,
+ * 再体检据此判没过(原因写原插件的名字和报错),不因为拓展跟着停成 base-off、自己没有报错就判过。
+ * 负对照(实跑,见 PR):把缺省读口的 setupError 那一项拿掉 → 这条红(判成 base-off 过了)。
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ExternalPluginSource } from '@amadeus-shared/ipc'
+
+const env = vi.hoisted(() => ({ sources: [] as ExternalPluginSource[] }))
+vi.mock('../../api', () => ({
+  amadeus: {
+    listPlugins: async () => env.sources, listPages: async () => [], listFiles: async () => [],
+    readTextFile: async () => '', statPath: async () => null, writeTextFile: async () => {},
+    readPluginData: async () => null, peekPluginData: async () => null, writePluginData: async () => {},
+  },
+}))
+vi.mock('../../../services/backendService', async (importOriginal) => ({
+  ...await importOriginal<object>(),
+  postInboxMessage: vi.fn(async () => ({ id: 'm' })),
+}))
+vi.mock('../../../stores/notificationStore', async (importOriginal) => ({
+  ...await importOriginal<object>(),
+  notifyApp: vi.fn(() => 'n'),
+}))
+
+const { usePluginStore, pluginSetupSettled } = await import('../pluginStore')
+const { setAddonsEnabledForTest } = await import('./flag')
+const { resetAddonFaultsForTest } = await import('./attribution')
+const { resetAddonDataForTest } = await import('./data')
+const { postCheckAddon } = await import('./rebase')
+const control = await import('./control')
+
+type G = { __rejectBase?: (e: Error) => void }
+const g = globalThis as unknown as G
+const st = () => usePluginStore.getState()
+const src = (id: string, code: string, over: Partial<ExternalPluginSource> = {}): ExternalPluginSource => ({ name: id, version: '1.0.0', apiVersion: 1, code, ...over, id })
+/** 原插件:命令同步登记,setup 交回一个由测试 reject 的 Promise。 */
+const BASE = (): ExternalPluginSource => src('flashcards', `ctx.registerCommand({ id: 'export', title: 'export', run: () => 'ok' })
+  return new Promise((_, reject) => { globalThis.__rejectBase = reject })`, { name: '闪卡', dir: 'flashcards' })
+const ADDON = (): ExternalPluginSource => src('anki', `ctx.base.commands.after('export', () => {})`, { apiVersion: 2, extends: [{ id: 'flashcards' }], dir: 'anki', name: 'Anki 同步' })
+const tick = () => new Promise<void>((r) => setTimeout(r, 0))
+const settle = async (n = 8) => { for (let i = 0; i < n; i++) await tick() }
+const active = (id: string) => st().activeIds.includes(id)
+
+beforeEach(() => {
+  localStorage.clear()
+  usePluginStore.setState({ plugins: [], activeIds: [], disabledIds: [], disposers: {}, lastSetupError: {}, initialized: false, commands: [], views: [], settings: [] })
+  env.sources = []
+  delete g.__rejectBase
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  vi.spyOn(console, 'info').mockImplementation(() => {})
+  setAddonsEnabledForTest(true)
+  control.resetAddonControlForTest({ summarySettleMs: 0 })
+})
+afterEach(() => {
+  for (const id of [...st().activeIds].reverse()) st().disable(id)
+  setAddonsEnabledForTest(undefined)
+  resetAddonFaultsForTest()
+  resetAddonDataForTest()
+  vi.restoreAllMocks()
+})
+
+describe('换上后的再体检:原插件 setup 失败(R3 P1-8,真读口)', () => {
+  it('等着的原插件 async setup reject → lastSetupError 记下,再体检判没过,原因写原插件和报错', async () => {
+    env.sources = [BASE(), ADDON()]
+    await st().loadExternal()
+    await settle()
+    expect(active('flashcards')).toBe(true)
+    expect(active('anki')).toBe(true)
+    expect(pluginSetupSettled('flashcards')).toBe(false) // 原插件还在 setup:再体检得等它
+    const check = postCheckAddon('anki')
+    setTimeout(() => g.__rejectBase!(new Error('base exploded')), 200)
+    const r = await check
+    expect(st().lastSetupError.flashcards).toBe('base exploded')
+    expect(active('anki')).toBe(false) // 拓展跟着停了(base-off,自己没有报错)
+    expect(r).toEqual({ pass: false, detail: '原插件「闪卡」启动时出错：base exploded' })
+  }, 10_000)
+})

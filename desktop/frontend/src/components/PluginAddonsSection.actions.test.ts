@@ -58,8 +58,8 @@ describe('设置行:「已并入」放行记录读不出来时的「仍然启用
     })
     await render()
     const c = controls()!
-    expect(c.querySelector('[data-addon-confirm-samples="anki"]')).toBeTruthy()
-    expect(c.querySelector('[data-addon-keep-merged="anki"]')?.textContent).toBe('仍然启用')
+    expect(c.querySelector('[data-addon-confirm-samples="anki"]')?.textContent).toBe('仍然启用')
+    expect(c.querySelector('[data-addon-keep-merged="anki"]')?.textContent).toBe('仍然启用（原版已有）') // 两颗并排:字不一样,分得清
     expect(document.body.querySelector('[data-addon-absorbed-note="anki"]')?.textContent).toContain('读不出你之前是否选了仍然启用')
   })
 
@@ -67,14 +67,15 @@ describe('设置行:「已并入」放行记录读不出来时的「仍然启用
     env.status = status({ state: 'data-changed', absorbed: unsure, dataChanges: [{ path: '$.cards', was: 'array', now: 'missing' }] as never })
     await render()
     const c = controls()!
-    expect(c.querySelector('[data-addon-confirm-data="anki"]')).toBeTruthy()
-    expect(c.querySelector('[data-addon-keep-merged="anki"]')?.textContent).toBe('仍然启用')
+    expect(c.querySelector('[data-addon-confirm-data="anki"]')?.textContent).toBe('仍然启用')
+    expect(c.querySelector('[data-addon-keep-merged="anki"]')?.textContent).toBe('仍然启用（原版已有）')
   })
 
   it('只有放行记录读不出来(照常跑):照旧一颗「仍然启用」', async () => {
     env.status = status({ absorbed: unsure })
     await render()
     expect(controls()!.querySelectorAll('[data-addon-keep-merged="anki"]')).toHaveLength(1)
+    expect(controls()!.querySelector('[data-addon-keep-merged="anki"]')?.textContent).toBe('仍然启用') // 单独一颗:字照旧(和那行小字说的一致)
     expect(controls()!.querySelector('[data-addon-confirm-samples], [data-addon-confirm-data]')).toBeNull()
   })
 })

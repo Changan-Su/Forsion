@@ -529,6 +529,30 @@ describe('换上适配副本:先重载再对齐,中间不让旧对象起来(C5 �
     await settle(10)
     expect(active('anki')).toBe(true)
   })
+
+  it('重载一直没换成、旧对象还钉着:用户亲手点「重新启用」/ 打开 → 钉子撤掉,不再按换上前的原因停着', async () => {
+    await startOnV1()
+    localStorage.setItem(`${control.ADDON_HOLD_PREFIX}anki`, JSON.stringify({ reason: 'faulted', version: '0.1.0', at: Date.now(), errors: ['boom'] }))
+    await relaunch([BASE('flashcards', '1.0.0', '闪卡'), ADDON('anki', ['flashcards'], { name: 'Anki 同步' })])
+    control.applyAddonRebaseSwap(plugin('anki'), { confirmData: false })
+    await settle(10)
+    expect(active('anki')).toBe(false)
+    expect(status('anki').holdReason).toBe('faulted') // 钉着:熔断记录已经解开,旧对象照旧按换上前的原因停着
+    expect(localStorage.getItem(`${control.ADDON_HOLD_PREFIX}anki`)).toBeNull()
+    control.reenableAddon('anki') // 负对照:不撤钉子 → 这一下什么都不变,用户点了也起不来
+    await settle(10)
+    expect(active('anki')).toBe(true)
+    expect(status('anki').holdReason).toBeNull()
+    // 用户从插件开关亲手打开(flipPlugin → addonUserEnabled)也撤钉子
+    st().disable('anki')
+    control.applyAddonRebaseSwap(plugin('anki'), { confirmData: false })
+    expect(status('anki').holdReason).toBeNull() // 换上前没停着 → 不钉
+    localStorage.setItem(`${control.ADDON_HOLD_PREFIX}anki`, JSON.stringify({ reason: 'faulted', version: '0.1.0', at: Date.now(), errors: ['boom'] }))
+    control.applyAddonRebaseSwap(plugin('anki'), { confirmData: false })
+    expect(status('anki').holdReason).toBe('faulted')
+    control.addonUserEnabled(plugin('anki'))
+    expect(status('anki').holdReason).toBeNull()
+  })
 })
 
 describe('④ 适配拓展', () => {

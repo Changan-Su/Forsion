@@ -191,12 +191,13 @@ function rowView(t: T, a: AmadeusPlugin, base: AmadeusPlugin, baseName: string, 
   const absorbed = absorbedNote(t, s, locale)
   if (!absorbed) return view
   // 放行记录读不出来(Codex 12-12):照常跑,给「仍然启用」重新确认(写之前照旧先另存读不出来的原文)。
-  // 同一行已经有样例没过 / 数据确认的那颗「仍然启用」时两颗都出(C5 复核 P2-8:原来这一颗被藏掉),各管各的
+  // 同一行已经有样例没过 / 数据确认的那颗「仍然启用」时两颗都出(C5 复核 P2-8:原来这一颗被藏掉),各管各的;
+  // 两颗并排时这一颗写明管的是「原版已有」那件事(否则两颗一模一样,分不清点哪颗)
   if (s.absorbed?.kind === 'unsure') {
     const keep = (
       <button type="button" className="btn ghost sm" data-addon-keep-merged={a.id} title={t('settings.amadeusPlugins.addons.keepMergedHint')}
         onClick={() => { waiveAddonMerged(a) }}>
-        {t('settings.amadeusPlugins.addons.confirmData')}
+        {t(view.action ? 'settings.amadeusPlugins.addons.keepMergedBeside' : 'settings.amadeusPlugins.addons.confirmData')}
       </button>
     )
     return { ...view, absorbed, action: view.action ? <>{view.action}{keep}</> : keep }
@@ -383,6 +384,8 @@ const Badge: React.FC<{ tone?: Tone; state?: string; children: React.ReactNode }
 )
 
 registerMessages({
+  // 「仍然启用」和样例没过 / 数据确认的那颗并排时,「原版已有」这一颗的字(C5 复核 P2-8)
+  'settings.amadeusPlugins.addons.keepMergedBeside': { zh: '仍然启用（原版已有）', en: 'Turn on anyway (built in)' },
   'settings.amadeusPlugins.addons.data.label': { zh: '读取数据', en: 'Read data' },
   'settings.amadeusPlugins.addons.data.hint': { zh: '读取「{name}」另存的数据（只读）', en: 'Read the data "{name}" saves (read-only)' },
   'settings.amadeusPlugins.addons.data.decide': { zh: '要你决定', en: 'Your call' },
