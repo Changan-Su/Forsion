@@ -47,7 +47,6 @@ registerMessages({
   'iui.todo.there': { zh: '这张卡的 {count} 条待办在「{target}」里', en: '{count} to-dos from this card are in {target}' },
   'iui.todo.unknown': { zh: '还没确认有没有存上。', en: 'Not confirmed yet whether they were saved.' },
   'iui.todo.pending': { zh: '上一次结果还不确定，请再查一次或按原来的勾选重试。', en: 'The last result is still uncertain. Check again or retry with the original selection.' },
-  'iui.todo.lost': { zh: '这张卡原来写入的日历找不到了。', en: 'The calendar this card originally used could not be found.' },
   'iui.todo.check': { zh: '再查一次', en: 'Check again' },
   'iui.todo.notSaved': { zh: '没有存上，可以再试一次。', en: 'They were not saved. You can try again.' },
   'iui.todo.noTarget': { zh: '没有能写入待办的日历。', en: 'There is no calendar to add to-dos to.' },
@@ -254,9 +253,9 @@ function TodoCommand({ action, identity, source, ready, items, allIds }: { actio
   const { t } = useI18n()
   const [st, setSt] = useState<TodoPhase>({ phase: 'idle' })
   const running = useRef(false)
-  const { available: supported, blocked, cloud } = useTodoCommandAvailability(source, items, identity)
+  const { available: supported, blocked, cloud } = useTodoCommandAvailability(source, items)
   const [replayed, setReplayed] = useState<string>()
-  const available = supported && !!identity && !(st.phase === 'error' && st.reason === 'lost')
+  const available = supported && !!identity
   const context = { source, items, date: action.date }
   const receiptKey = st.phase === 'unknown' ? st.receiptKey : undefined
   const idsKey = allIds.join('\u0000')
@@ -473,7 +472,7 @@ export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onA
         : action.kind === 'compose' ? <button type="button" key={action.id} disabled={!complete || !onCompose || live} title={t('iui.compose')} onClick={() => onCompose?.(action.prompt)}><PencilLine size={14} />{action.label}</button>
         // Keyed by the checklist, not the button: two buttons on one list (remaining / all, or repeated) share row ids.
         : action.kind === 'command' ? <TodoCommand key={action.id} action={action} identity={actionIdentity && JSON.stringify([actionIdentity, action.checklist])}
-          source={todoCall && actionIdentity ? { ...todoCall, cardIdentity: actionIdentity, documentId: doc.id, checklistId: action.checklist } : undefined} ready={complete && !live} items={todoItems(action)} allIds={todoItems({ ...action, items: 'all' }).map(i => i.id)} />
+          source={todoCall && actionIdentity ? { ...todoCall, documentId: doc.id, checklistId: action.checklist } : undefined} ready={complete && !live} items={todoItems(action)} allIds={todoItems({ ...action, items: 'all' }).map(i => i.id)} />
         // Same chip as the suggestions under an answer: it sends a visible user message.
         : <button type="button" key={action.id} className="t2-suggest-chip" disabled={!complete || !onAsk || live} title={t('iui.modelAction')} onClick={() => {
           // Inputs as set, what is ticked, and state the card's buttons changed, in full (#1086 03a); derived values stay out

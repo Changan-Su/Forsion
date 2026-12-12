@@ -1340,7 +1340,7 @@ export interface AmadeusApi {
   writeDatabase(dbPath: string, data: DbFile): Promise<void>
   /** 比对交换写(仅本地 vault 宿主提供;缺席=该宿主没有并发写者,渲染端退回 writeDatabase)。
    *  baseVersion 与磁盘现状不符 → 不写,回 { ok:false } 与磁盘最新 version,由调用方重载+重放。 */
-  writeDatabaseCas?(dbPath: string, data: DbFile, baseVersion: string, existingOnly?: boolean): Promise<{ ok: boolean; version: string }>
+  writeDatabaseCas?(dbPath: string, data: DbFile, baseVersion: string): Promise<{ ok: boolean; version: string }>
   /** Excalidraw 画板(`.excalidraw.md` / 裸 `.excalidraw`)读原文;ref 与附件同一 basename 语义。 */
   readDrawing(pagePath: string, ref: string): Promise<DrawingReadResult>
   /** 按 `drawing:read` 返回的确切 vault 相对路径原子写回(记自写账本,watcher 不把自己的写当外部改动)。 */

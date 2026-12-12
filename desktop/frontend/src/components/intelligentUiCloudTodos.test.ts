@@ -4,7 +4,6 @@ import { createHash } from 'node:crypto'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as calendarSettings from '../amadeus/store/calendarConfigStore'
-import { todoPinKey } from './todoCommandState'
 import { calendarMirrorKey, useCalendarConfig } from '../amadeus/store/calendarConfigStore'
 import { HUMAN_CAL } from '../amadeus/store/humanCalendarIo'
 import { usePageStore } from '../amadeus/store/pageStore'
@@ -45,7 +44,7 @@ const items = [
   { id: JSON.stringify(['tasks', 'group', 'pages']), itemId: 'one', label: 'Read 2 pages' },
   { id: JSON.stringify(['tasks', 'two', null]), itemId: 'two', label: 'Write' },
 ]
-const input = { source: { ...source, cardIdentity }, identity, items }
+const input = { source, identity, items }
 const calls: { method: string; url: string }[] = []
 const posts: TodoRequest[] = []
 const runs: string[][] = []
@@ -135,7 +134,7 @@ describe.each(['web', 'mobile'])('%s cloud calendar capability', client => {
     }
     expect(posts).toHaveLength(0)
   })
-  it('starts just one run on double send without waiting for discovery', async () => {
+  it('accepts two independent identical sends while discovery is pending', async () => {
     platform(client === 'mobile')
     let answer: ((response: Response) => void) | undefined
     capability = () => new Promise(resolve => { answer = resolve })
@@ -150,18 +149,18 @@ describe.each(['web', 'mobile'])('%s cloud calendar capability', client => {
     try {
       expect(calls.filter(c => c.url.endsWith('/capabilities'))).toHaveLength(1)
       await until(() => runs.length > 0)
-      expect(runs).toHaveLength(1)
-      expect(runs[0]).not.toContain(actions)
+      expect(runs).toHaveLength(2)
+      expect(runs.every(caps => !caps.includes(actions))).toBe(true)
     } finally {
       answer?.(json(support))
       if (answer) await probeTodoAdd('s')
       await both
       useApp.setState(initial, true)
     }
-    expect(await both).toEqual([true, false])
-    expect(runs).toHaveLength(1)
+    expect(await both).toEqual([true, true])
+    expect(runs).toHaveLength(2)
     await startRun(homeTarget(), { sessionId: 's', message: 'Next' })
-    expect(runs[1]).toContain(actions)
+    expect(runs[2]).toContain(actions)
   })
   it('blocks while restoring a vault and then honors the restored star', async () => {
     platform(client === 'mobile')
@@ -204,31 +203,6 @@ describe('cloud todo.add', () => {
     expect(star).toHaveBeenCalledTimes(2)
     expect(posts).toHaveLength(0)
     expect(localStorage.length).toBe(0)
-  })
-  it('keeps the desktop button disabled until the account mirror is loaded', async () => {
-    Object.assign(window, { tangu: {} })
-    vi.spyOn(targets, 'accountStorageId').mockReturnValue('account')
-    usePageStore.setState({ vaultRoot: '/Notes', vaultSide: 'local', filesPendingFor: null })
-    await render()
-    await until(() => !!line()?.includes('暂时读不到'))
-    expect(button().disabled).toBe(true)
-    const owner = createHash('sha256').update('account').digest('hex').slice(0, 32)
-    const cfg = { colors: {}, hidden: [], members: {}, defaultDbPath: 'Work.db', owner }
-    localStorage.setItem(calendarMirrorKey(owner, '/Notes'), JSON.stringify({ '/Notes': cfg }))
-    await act(async () => useCalendarConfig.setState({ byVault: { '/Notes': cfg } }))
-    await until(() => !button().disabled)
-    await act(async () => root.render(null))
-    expect(localStorage.getItem(await todoPinKey(cardIdentity))).toBeNull()
-    expect(posts).toHaveLength(0)
-  })
-  it('disables the desktop button and explains a lost original calendar', async () => {
-    Object.assign(window, { tangu: {} })
-    usePageStore.setState({ vaultRoot: '/Notes', vaultSide: 'local', files: [], filesPendingFor: null })
-    localStorage.setItem(await todoPinKey(cardIdentity), JSON.stringify({ v: 1, root: '/Notes', path: 'Work.db', side: 'local' }))
-    await render()
-    await until(() => !!line()?.includes('这张卡原来写入的日历找不到了'))
-    expect(button().disabled).toBe(true)
-    expect(calls).toHaveLength(0)
   })
   it('reads a cold account mirror without activating calendar sync and never treats a failed read as no star', async () => {
     vi.spyOn(targets, 'accountStorageId').mockReturnValue('account')
@@ -398,24 +372,75 @@ describe('cloud todo.add', () => {
     await until(() => !!line())
     expect(line()).toContain('没有能写入待办的日历')
     expect(posts).toHaveLength(1)
+    submit = body => json(success(body))
+    await act(async () => host.querySelector<HTMLInputElement>('.iui-checklist input')!.click())
+    await press()
+    await until(() => posts.length === 2)
+    expect(posts[1].items).toHaveLength(1)
+    expect(posts[1].idempotencyKey).not.toBe(posts[0].idempotencyKey)
+    await until(() => !!line()?.includes('已加进'))
+  })
+  it.each([429, 503, 409, 422])('keeps an earlier timeout locked when the same-key retry returns %i', async code => {
+    submit = () => { throw new DOMException('Timed out', 'TimeoutError') }
+    expect(await addTodos(input)).toMatchObject({ status: 'unknown' })
+    const first = posts[0]
+    submit = () => json({ error: code === 422 ? 'IUI_NO_TARGET' : 'BUSY' }, code)
+    expect(await addTodos(input)).toMatchObject({ status: 'error' })
+    const changed = { ...input, items: items.slice(1) }
+    expect(await addTodos(changed)).toEqual({ status: 'unknown', receiptKey: first.idempotencyKey })
+    expect(posts).toEqual([first, first])
+    lookup = () => json({ status: 'done', result: success(first) })
+    expect(await probeTodos({ ...changed, itemIds: [] })).toMatchObject({ status: 'found', found: 2 })
+    expect(calls.at(-1)?.url).toBe(endpoint + '/' + first.idempotencyKey)
+    submit = body => json(success(body))
+    expect(await addTodos(changed)).toMatchObject({ status: 'success' })
+    expect(posts[2].idempotencyKey).not.toBe(first.idempotencyKey)
+  })
+  it.each(['automatic', 'manual'] as const)('unlocks on a terminal failure from the original key during %s lookup', async mode => {
+    submit = () => { throw new TypeError('Offline') }
+    const failed = () => json({ status: 'error', result: { status: 'error', reason: 'failed', error: 'HUMAN_CALENDAR_TOO_LARGE' } })
+    if (mode === 'automatic') lookup = failed
+    const initial = await addTodos(input)
+    const key = posts[0].idempotencyKey
+    const changed = { ...input, items: items.slice(1) }
+    if (mode === 'manual') {
+      expect(initial).toEqual({ status: 'unknown', receiptKey: key })
+      lookup = failed
+      expect(await probeTodos({ ...changed, itemIds: [], receiptKey: key })).toEqual({ status: 'error', reason: 'too-large' })
+    } else {
+      expect(initial).toEqual({ status: 'error', reason: 'too-large' })
+    }
+    expect(calls.at(-1)).toEqual({ method: 'GET', url: endpoint + '/' + key })
+    submit = body => json(success(body))
+    expect(await addTodos(changed)).toMatchObject({ status: 'success', added: 1 })
+    expect(posts[1].idempotencyKey).not.toBe(key)
+  })
+  it('does not release the current selection for an older key or a mismatched success receipt', async () => {
+    await addTodos(input)
+    const first = posts[0]
+    const changed = { ...input, items: items.slice(1) }
+    submit = () => json({ status: 'unknown' })
+    lookup = () => json({ status: 'done', result: success(first) })
+    expect(await addTodos(changed)).toMatchObject({ status: 'unknown' })
+    const pending = { status: 'unknown', receiptKey: posts[1].idempotencyKey }
+    expect(await probeTodos({ ...changed, itemIds: [] })).toEqual(pending)
+    lookup = () => json({ status: 'error', result: { status: 'no-target' } })
+    expect(await probeTodos({ ...input, itemIds: [], receiptKey: first.idempotencyKey })).toEqual({ status: 'error', reason: 'no-target' })
+    expect(await addTodos(input)).toEqual(pending)
+    expect(posts).toHaveLength(2)
   })
   it.each([
     [400, 'IUI_INVALID_REQUEST', 'invalid'], [404, 'IUI_CALL_NOT_FOUND', 'not-found'], [409, 'IDEMPOTENCY_CONFLICT', 'conflict'],
     [413, 'HUMAN_CALENDAR_TOO_LARGE', 'too-large'], [422, 'IUI_CALL_AMBIGUOUS', 'ambiguous'], [422, 'IUI_NO_TARGET', 'no-target'],
-    [403, 'FORBIDDEN', 'denied'], [503, 'BUSY', 'busy'],
+    [403, 'FORBIDDEN', 'denied'], [429, 'RATE_LIMITED', 'busy'], [503, 'BUSY', 'busy'],
   ] as const)('reports %s %s without automatic retries', async (code, error, reason) => {
     submit = () => json({ error }, code)
     expect(await addTodos(input)).toEqual({ status: 'error', reason })
     expect(calls.map(c => c.method)).toEqual(['GET', 'POST'])
-    if (code === 503) {
-      expect(await addTodos({ ...input, items: items.slice(1) })).toMatchObject({ status: 'unknown' })
-      submit = body => json(success(body))
-      expect(await addTodos(input)).toMatchObject({ status: 'success' })
-      expect(posts[1]).toEqual(posts[0])
-    } else {
-      await addTodos({ ...input, items: items.slice(1) })
-      expect(posts[1].idempotencyKey).not.toBe(posts[0].idempotencyKey)
-    }
+    expect(await addTodos({ ...input, items: items.slice(1) })).toEqual({ status: 'unknown', receiptKey: posts[0].idempotencyKey })
+    submit = body => json(success(body))
+    expect(await addTodos(input)).toMatchObject({ status: 'success' })
+    expect(posts[1]).toEqual(posts[0])
   })
   it('does not choose a source id for a merged checklist row', async () => {
     const first = doc.blocks[0].items[0]

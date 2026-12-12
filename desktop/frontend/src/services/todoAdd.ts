@@ -58,7 +58,7 @@ export type TodoRequest = TodoSource & {
 export type TodoFailure = 'no-target' | 'conflict' | 'invalid' | 'not-found' | 'too-large' | 'ambiguous' | 'denied' | 'busy' | 'unavailable'
 type Outcome =
   | { status: 'success'; added: number; kept: number }
-  | { status: 'error'; reason: TodoFailure; rejected?: boolean }
+  | { status: 'error'; reason: TodoFailure; terminalKey?: string }
   | { status: 'unknown' }
 type Receipt = Outcome | { status: 'none' }
 
@@ -86,15 +86,17 @@ function outcome(body: Reply | null, expected?: TodoRequest['items']): Outcome {
   return { status: 'success', added, kept }
 }
 
-export async function lookupTodoAdd(key: string): Promise<Receipt> {
+export async function lookupTodoAdd(key: string, expected?: TodoRequest['items']): Promise<Receipt> {
   if (!TODO_ADD_KEY.test(key)) return { status: 'unknown' }
   try {
     const r = await engineFetch(homeTarget(), ENDPOINT + '/' + key, GET, TIMEOUT)
     const body = await r.json()
     if (r.status === 404 && body?.status === 'none') return { status: 'none' }
     if (r.ok && (body?.status === 'done' || body?.status === 'error')) {
-      const result = outcome(body.result)
-      if (body.status === 'done' ? result.status === 'success' : result.status === 'error') return result
+      const result = outcome(body.result, expected)
+      if (body.status === 'done' && result.status === 'success') return result
+      // Only a terminal entry in this key's ledger proves that no write landed.
+      if (body.status === 'error' && result.status === 'error') return { ...result, terminalKey: key }
     }
   } catch { /* an unreadable receipt cannot disprove a write */ }
   return { status: 'unknown' }
@@ -108,16 +110,14 @@ export async function submitTodoAdd(request: TodoRequest, scope: string): Promis
     const r = await engineFetch(homeTarget(), ENDPOINT, { method: 'POST', body: JSON.stringify(request) }, TIMEOUT)
     const body = await r.json().catch(() => null)
     if (!live()) return { status: 'unknown' }
-    if (r.status === 503) return failure(r.status, body)
-    if (r.status >= 400 && r.status < 500 && !(r.status === 404 && body?.status === 'none')) {
-      return { ...failure(r.status, body), rejected: true }
-    }
+    // A rejected retry (including 429) says nothing about an earlier POST still in flight.
+    if (r.status === 503 || (r.status >= 400 && r.status < 500 && !(r.status === 404 && body?.status === 'none'))) return failure(r.status, body)
     if (r.ok) {
       const result = outcome(body, request.items)
       if (result.status !== 'unknown') return result
     }
   } catch { /* lost response: look up this exact request once */ }
   if (!live()) return { status: 'unknown' }
-  const receipt = await lookupTodoAdd(request.idempotencyKey)
+  const receipt = await lookupTodoAdd(request.idempotencyKey, request.items)
   return live() && receipt.status !== 'none' ? receipt : { status: 'unknown' }
 }

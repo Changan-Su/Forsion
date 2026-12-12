@@ -33,7 +33,6 @@ import { flushNoteViewProps } from './noteViewStore'
 import { awaitTypingQuiet, installTypingGuard, noteLocalEdit } from './typingGuard'
 import { flushUnifiedPath, flushUnifiedScopes, holdUnifiedPath, pathHit, retireUnifiedPath, unifiedPatchFm } from '../unified/lifecycle'
 import { remapNotePageStylePrefix, remapNoteViewMemory } from '../unified/viewMemory'
-import { remapTodoPins } from '../lib/todoTargetPins'
 import { remapFileViews } from '../lib/fileViewMemory'
 import { mergeMovedText, toastRenameCopy, toastSaveFailed, writeConflictCopy } from '../unified/writeSafety'
 import { track } from '../../achievements/store'
@@ -2277,10 +2276,6 @@ export function onNotePathGone(f: PathGoneListener): () => void {
   return () => pathGoneListeners.delete(f)
 }
 function emitNotePathGone(from: string, kind: 'file' | 'prefix', to: string | null): void {
-  if (!relayingRemote) {
-    const { vaultRoot, vaultSide } = usePageStore.getState()
-    remapTodoPins(vaultRoot, vaultSide, from, kind, to)
-  }
   for (const f of pathGoneListeners) f(from, kind, to)
   // 分离窗 / Mini 卡各是独立的 JS realm,这条广播只在本窗里跑;主进程那边只发不带路径的 structureChange。
   // 经主进程转给其它窗口,那边的标签 / scope / 多维表白板条目才跟得上(见下面的 onPathGone)。

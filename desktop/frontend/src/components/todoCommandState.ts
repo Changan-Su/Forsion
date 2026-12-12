@@ -1,6 +1,5 @@
 /** Local display state, separate from the card's editable values, widget hand-off and model snapshot.
  * Never put card text in storage keys. A missing record is distinct from unreadable storage or a newer format. */
-import { readTodoPin, TODO_PIN_PREFIX, type TodoPin } from '../amadeus/lib/todoTargetPins'
 import { defaultLock } from '../amadeus/store/calendarSettingsSync'
 import { TODO_ADD_KEY, type TodoRequest, type TodoSource } from '../services/todoAdd'
 import { fmtStamp, startOfDay } from '../views/calendar/dateUtils'
@@ -13,22 +12,6 @@ async function sha256(text: string): Promise<string> {
 /** Keep the desktop identity and row key byte-for-byte on every platform. */
 export async function todoRowId(identity: string, rowKey: string): Promise<string> {
   return 'iui-' + (await sha256(identity + '\u0000' + rowKey)).slice(0, 20)
-}
-
-export { readTodoPin, type TodoPin }
-export const todoPinKey = async (card: string): Promise<string> => TODO_PIN_PREFIX + await sha256(card)
-
-/** Reserve the destination before handing a mutation to the write queue. Two windows may have resolved different stars. */
-export async function pinTodoTarget(key: string, target: TodoPin, canReserve: () => Promise<boolean>): Promise<boolean> {
-  try {
-    return await defaultLock()(key, async () => {
-      if (!await canReserve()) return false
-      const pin = readTodoPin(key)
-      if (pin === null) localStorage.setItem(key, JSON.stringify({ v: 1, ...target }))
-      const saved = pin === null ? readTodoPin(key) : pin
-      return !!saved && !saved.deleted && saved.root === target.root && saved.path === target.path && saved.side === target.side
-    })
-  } catch { return false }
 }
 
 type Selection = { identity: string; source: TodoSource; items: { id: string; itemId?: string }[]; date?: string }
@@ -106,9 +89,11 @@ export async function settleTodoAdd(scope: string, identity: string, receiptKey:
 }
 
 /** On a new device try the current selection and local day, read-only. */
-export async function todoReplayKey(scope: string, input: Selection): Promise<{ key: string; pending: boolean } | null> {
+export async function todoReplayKey(scope: string, input: Selection, receiptKey?: string): Promise<{ key: string; pending: boolean; items?: TodoRequest['items'] } | null> {
   const prior = history(await historyKey(scope, input.identity))
-  if (prior) return { key: prior.last, pending: prior.pending !== null }
+  if (receiptKey && receiptKey !== prior?.last) return { key: receiptKey, pending: true }
+  if (prior) return { key: prior.last, pending: prior.pending !== null, items: prior.pending?.items }
   if (!input.items.length || input.items.some(i => !i.itemId)) return null
-  return { key: (await requestFor(input, null, await orderedItems(input))).request.idempotencyKey, pending: false }
+  const items = await orderedItems(input)
+  return { key: (await requestFor(input, null, items)).request.idempotencyKey, pending: false, items }
 }

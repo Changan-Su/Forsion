@@ -39,9 +39,8 @@ const disk: Record<string, { data: DbFile; version: number }> = {}
 const readDatabase = vi.fn(async (p: string) => (disk[p]
   ? { status: 'ok' as const, path: p, data: structuredClone(disk[p].data), version: `v${disk[p].version}` }
   : { status: 'missing' as const }))
-const writeDatabaseCas = vi.fn(async (p: string, data: DbFile, version: string, existingOnly?: boolean) => {
+const writeDatabaseCas = vi.fn(async (p: string, data: DbFile, version: string) => {
   const cur = disk[p]
-  if (existingOnly && !cur) return { ok: false, version: '' }
   if (cur && `v${cur.version}` !== version) return { ok: false, version: `v${cur.version}` }
   disk[p] = { data: structuredClone(data), version: (cur?.version ?? 0) + 1 }
   return { ok: true, version: `v${disk[p].version}` }
@@ -49,29 +48,19 @@ const writeDatabaseCas = vi.fn(async (p: string, data: DbFile, version: string, 
 vi.mock('../amadeus/api', () => ({
   amadeus: {
     readDatabase: (p: string) => readDatabase(p),
-    writeDatabaseCas: (p: string, d: DbFile, v: string, existingOnly?: boolean) => writeDatabaseCas(p, d, v, existingOnly),
+    writeDatabaseCas: (p: string, d: DbFile, v: string) => writeDatabaseCas(p, d, v),
     writeDatabase: async () => { throw new Error('unconditional write not expected') },
     onDbExternalChange: undefined,
-    deletePage: async (path: string) => { delete disk[path] },
-    renameDbFile: async (path: string, name: string) => {
-      const newPath = name + '.db'
-      disk[newPath] = disk[path]
-      delete disk[path]
-      return { newPath, rewrittenPages: [] }
-    },
   },
 }))
 vi.mock('../amadeus/store/automationKick', () => ({ kickAutomation: () => {}, setAutomationKick: () => {} }))
 vi.mock('../amadeusPlugins', () => ({ ensureAmadeusReady: () => {} }))
 
 const { useDbStore } = await import('../amadeus/store/dbStore')
-const { usePageStore, trashVaultFiles } = await import('../amadeus/store/pageStore')
-const targets = await import('../services/engine/targets')
-const { renameDb } = await import('../amadeus/lib/dbFileOps')
-const { useCalendarConfig, calendarMirrorKey } = await import('../amadeus/store/calendarConfigStore')
+const { usePageStore } = await import('../amadeus/store/pageStore')
+const { useCalendarConfig } = await import('../amadeus/store/calendarConfigStore')
 const { fmtStamp, startOfDay } = await import('../views/calendar/dateUtils')
 const { addTodos, probeTodos, todoRowId, todoCommandAvailable } = await import('./intelligentUiCommands')
-const { todoPinKey } = await import('./todoCommandState')
 
 const calendar = (rows: DbFile['rows'] = []): DbFile => ({
   version: 2, name: 'My calendar',
@@ -87,7 +76,6 @@ const expectedId = (identity: string, item: string): string => `iui-${createHash
 
 beforeEach(() => {
   vi.clearAllMocks()
-  localStorage.clear()
   human = calendar(); humanVersion = 'h1'; humanMissing = null; humanWriteImpl = null
   for (const k of Object.keys(disk)) delete disk[k]
   // A gen bump also retires queued writes, save timers and in-flight writes left by the previous test.
@@ -239,177 +227,19 @@ describe('addTodos', () => {
 
 describe('addTodos keeps to one calendar (Codex review)', () => {
   const todoTable = (): DbFile => table('Todo', [{ id: 'n', name: 'Name', type: 'text' }, { id: 'd', name: 'Date', type: 'calendarDate' }, { id: 'k', name: 'Done', type: 'checkbox' }])
-  const work = { colors: {}, hidden: [], defaultDbPath: 'Work.db', members: { 'Work.db': { dateCol: 'd', checkboxCol: 'k' } }, migrated: true }
-  const press = () => addTodos({ identity: ID, items: ITEMS })
-  async function pinWork() {
-    disk['Work.db'] = { data: todoTable(), version: 1 }
-    usePageStore.setState({ files: ['Work.db'] })
-    useCalendarConfig.setState({ byVault: { '/V': work } })
-    expect(await press()).toMatchObject({ status: 'success', target: { path: 'Work.db' } })
-    writeDatabaseCas.mockClear()
-  }
-  it('follows a database rename even when a new table takes the old name', async () => {
-    await pinWork()
-    const refresh = usePageStore.getState().refreshStructure
-    usePageStore.setState({ refreshStructure: async () => { usePageStore.setState({ files: Object.keys(disk) }) } })
-    try { await renameDb('Work.db', 'Team') } finally { usePageStore.setState({ refreshStructure: refresh }) }
-    disk['Work.db'] = { data: todoTable(), version: 1 }
-    usePageStore.setState({ files: Object.keys(disk) })
-    useDbStore.setState(s => ({ entries: {}, gen: s.gen + 1 }))
-    expect(await addTodos({ identity: ID, items: [...ITEMS, { id: 'd', label: 'Pack' }] }))
-      .toMatchObject({ status: 'success', target: { path: 'Team.db' }, added: 1, kept: 3 })
-    expect(writeDatabaseCas.mock.calls.map(([path]) => path)).toEqual(['Team.db'])
-    expect(disk['Work.db'].data.rows).toHaveLength(1)
-    expect(humanWrite).not.toHaveBeenCalled()
-  })
-  it.each(['cached', 'reloaded', 'deleted'] as const)('rejects same-name replacements (%s)', async mode => {
-    await pinWork()
-    const copy = structuredClone(disk['Work.db'])
-    if (mode === 'deleted') await trashVaultFiles(['Work.db'])
-    if (mode === 'reloaded') useDbStore.setState(s => ({ entries: {}, gen: s.gen + 1 }))
-    disk['Work.db'] = mode === 'deleted' ? copy : { data: todoTable(), version: 2 }
-    expect(await press()).toMatchObject({ status: 'error', reason: 'lost' })
-    expect(await probeTodos({ identity: ID, itemIds: ['a'] })).toEqual({ status: 'unknown' })
-    expect(writeDatabaseCas).not.toHaveBeenCalled()
-    expect(humanWrite).not.toHaveBeenCalled()
-  })
-  it('keeps a file rename waiting for the in-flight existing-only write', async () => {
-    await pinWork()
-    let finish!: () => void
-    writeDatabaseCas.mockImplementationOnce((path, data) => new Promise(resolve => {
-      finish = () => {
-        disk[path] = { data, version: 3 }
-        resolve({ ok: true, version: 'v3' })
-      }
-    }))
-    const write = addTodos({ identity: ID, items: [{ id: 'd', label: 'Pack' }] })
-    await vi.waitFor(() => expect(finish).toBeDefined())
-    let flushed = false
-    const flush = useDbStore.getState().flushAll(true).then(() => { flushed = true })
-    await new Promise(resolve => setTimeout(resolve, 0))
-    expect(flushed).toBe(false)
-    finish()
-    expect(await write).toMatchObject({ status: 'success', added: 1 })
-    await flush
-    expect(flushed).toBe(true)
-  })
-  it('never replays a rejected calendar CAS into a replacement', async () => {
-    await pinWork()
-    writeDatabaseCas.mockImplementationOnce(async () => {
-      disk['Work.db'] = { data: todoTable(), version: 3 }
-      return { ok: false, version: 'v3' }
-    })
-    expect(await addTodos({ identity: ID, items: [{ id: 'd', label: 'Pack' }] })).toMatchObject({ status: 'unknown' })
-    await useDbStore.getState().flushAll()
-    expect(writeDatabaseCas).toHaveBeenCalledTimes(1)
-    expect(writeDatabaseCas.mock.calls[0][3]).toBe(true)
-    expect(disk['Work.db'].data.rows).toHaveLength(1)
-    expect(await press()).toMatchObject({ reason: 'lost' })
-  })
-  it('keeps path-only legacy pins closed without proof of table identity', async () => {
-    const key = await todoPinKey(ID)
-    const old = JSON.stringify({ v: 1, root: '/V', side: 'local', path: 'Work.db' })
-    localStorage.setItem(key, old)
-    disk['Work.db'] = { data: todoTable(), version: 1 }
-    usePageStore.setState({ files: ['Work.db'] })
-    expect(await press()).toMatchObject({ status: 'error', reason: 'lost' })
-    expect(localStorage.getItem(key)).toBe(old)
-    expect(writeDatabaseCas).not.toHaveBeenCalled()
-  })
-  it('does not recreate a missing pinned database with a stale file list', async () => {
-    await pinWork()
-    delete disk['Work.db']
-    expect(await press()).toMatchObject({ status: 'error', reason: 'lost' })
-    expect(writeDatabaseCas).not.toHaveBeenCalled()
-  })
-  it.each([null, '{', '{}'] as const)('waits for a readable desktop account mirror (%j) before selecting or pinning', async raw => {
-    const spy = vi.spyOn(targets, 'accountStorageId').mockReturnValue('account')
-    try {
-      const owner = createHash('sha256').update('account').digest('hex').slice(0, 32)
-      const key = calendarMirrorKey(owner, '/V')
-      if (raw !== null) localStorage.setItem(key, raw)
-      disk['Work.db'] = { data: todoTable(), version: 1 }
-      usePageStore.setState({ files: ['Work.db'] })
-      expect(await press()).toMatchObject({ status: 'error', reason: 'unavailable' })
-      expect(localStorage.getItem(await todoPinKey(ID))).toBeNull()
-      expect(localStorage.getItem(key)).toBe(raw)
-      expect(humanWrite).not.toHaveBeenCalled()
-      expect(writeDatabaseCas).not.toHaveBeenCalled()
-      localStorage.setItem(key, JSON.stringify({ '/V': { ...work, owner } }))
-      expect(await press()).toMatchObject({ status: 'success', target: { path: 'Work.db' } })
-      expect(humanWrite).not.toHaveBeenCalled()
-    } finally { spy.mockRestore() }
-  })
-  it('does not fall back when the confirmed star is not a writable member', async () => {
-    useCalendarConfig.setState({ byVault: { '/V': work } })
-    expect(await press()).toMatchObject({ status: 'error', reason: 'no-target' })
-    expect(localStorage.getItem(await todoPinKey(ID))).toBeNull()
-    expect(humanWrite).not.toHaveBeenCalled()
-  })
-  it('refuses incomplete or contradictory star settings even with an empty in-memory default', async () => {
-    useCalendarConfig.setState({ byVault: { '/V': { ...work, defaultDbPath: null } } })
-    for (const value of [{}, work]) {
-      localStorage.setItem('amadeus.calendar.cfg', JSON.stringify({ '/V': value }))
-      expect(await press()).toMatchObject({ status: 'error', reason: 'unavailable' })
-    }
-    expect(humanWrite).not.toHaveBeenCalled()
-    expect(localStorage.getItem(await todoPinKey(ID))).toBeNull()
-  })
-  it('remembers the first vault and table across reloads, changed stars and other lists on the card', async () => {
-    disk['Work.db'] = { data: todoTable(), version: 1 }
-    usePageStore.setState({ files: ['Work.db'] })
-    const source = { cardIdentity: 'card', sessionId: 's', callId: 'call', documentId: 'doc', checklistId: 'tasks' }
-    const input = { identity: ID, source, items: ITEMS }
-    useCalendarConfig.setState({ byVault: { '/V': { colors: {}, hidden: [], defaultDbPath: 'Work.db', members: {} } } })
-    expect(await addTodos(input)).toMatchObject({ status: 'success', target: { path: 'Work.db' } })
-    const key = await todoPinKey('card')
-    expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({ root: '/V', path: 'Work.db', side: 'local' })
-    useDbStore.setState(s => ({ entries: {}, gen: s.gen + 1 }))
-    useCalendarConfig.setState({ byVault: {} })
-    expect(await probeTodos({ identity: ID, source, itemIds: ['a'] })).toMatchObject({ status: 'found', target: { path: 'Work.db' } })
-    expect(await addTodos(input)).toMatchObject({ status: 'success', added: 0, kept: 3 })
-    expect(await addTodos({ ...input, source: { ...source, checklistId: 'more' }, identity: 'more' }))
-      .toMatchObject({ status: 'success', added: 3, target: { path: 'Work.db' } })
-    const writes = writeDatabaseCas.mock.calls.length
-    usePageStore.setState({ vaultRoot: '/Notes' })
-    expect(await probeTodos({ identity: ID, source, itemIds: ['a'] })).toEqual({ status: 'unknown' })
-    expect(await addTodos(input)).toMatchObject({ status: 'error', reason: 'lost' })
-    usePageStore.setState({ vaultRoot: '/V', files: [] })
-    expect(await addTodos(input)).toMatchObject({ status: 'error', reason: 'lost' })
-    expect(humanWrite).not.toHaveBeenCalled()
-    expect(writeDatabaseCas).toHaveBeenCalledTimes(writes)
-  })
-  it.each(['', '{', 'null', '{"v":2}', '{"v":1,"root":"/V","path":"Work.db"}'])('leaves unreadable or unsupported pin %j untouched', async raw => {
-    const key = await todoPinKey(ID)
-    localStorage.setItem(key, raw)
-    expect(await probeTodos({ identity: ID, itemIds: ['a'] })).toEqual({ status: 'unknown' })
-    expect(await addTodos({ identity: ID, items: ITEMS })).toMatchObject({ status: 'error', reason: 'unavailable' })
-    expect(localStorage.getItem(key)).toBe(raw)
-    expect(humanWrite).not.toHaveBeenCalled()
-    expect(writeDatabaseCas).not.toHaveBeenCalled()
-  })
-  it.each(['getItem', 'setItem'] as const)('stops before mutation when localStorage.%s throws', async method => {
-    const storage = localStorage
-    vi.stubGlobal('localStorage', {
-      getItem: storage.getItem.bind(storage), setItem: storage.setItem.bind(storage),
-      [method]: () => { throw new Error('Storage unavailable') },
-    })
-    try {
-      expect(await addTodos({ identity: ID, items: ITEMS })).toMatchObject({ status: 'error', reason: 'unavailable' })
-      expect(humanWrite).not.toHaveBeenCalled()
-      expect(writeDatabaseCas).not.toHaveBeenCalled()
-    } finally { vi.unstubAllGlobals() }
-  })
-  it('keeps a pin when a queued write times out and another calendar becomes the default', async () => {
-    humanWriteImpl = async () => { throw new Error('Busy') }
-    expect(await addTodos({ identity: ID, items: ITEMS }, { timeoutMs: 150 })).toMatchObject({ status: 'unknown' })
-    useDbStore.setState(s => ({ entries: {}, gen: s.gen + 1 }))
+  it('uses the current desktop star on each confirmed press and replays a file CAS conflict', async () => {
+    const input = { identity: ID, items: ITEMS }
+    expect(await addTodos(input)).toMatchObject({ status: 'success', target: { path: H } })
     disk['Work.db'] = { data: todoTable(), version: 1 }
     usePageStore.setState({ files: ['Work.db'] })
     useCalendarConfig.setState({ byVault: { '/V': { colors: {}, hidden: [], defaultDbPath: 'Work.db', members: {} } } })
-    humanWriteImpl = null
-    expect(await addTodos({ identity: ID, items: ITEMS })).toMatchObject({ status: 'success', target: { path: H } })
-    expect(writeDatabaseCas).not.toHaveBeenCalled()
+    await useDbStore.getState().load('Work.db', 'Work.db')
+    disk['Work.db'].data.rows[0].cells.n = 'Edited'
+    disk['Work.db'].version++
+    expect(await addTodos(input)).toMatchObject({ status: 'success', added: 3, target: { path: 'Work.db' } })
+    expect(writeDatabaseCas).toHaveBeenCalledTimes(2)
+    expect(disk['Work.db'].data.rows[0].cells.n).toBe('Edited')
+    expect(ids(disk['Work.db'].data.rows).slice(1)).toEqual(ids(human.rows))
   })
   it('a retry pinned to the calendar of an unconfirmed write goes there or nowhere, never to a newly resolved default', async () => {
     disk['Work.db'] = { data: todoTable(), version: 1 }
