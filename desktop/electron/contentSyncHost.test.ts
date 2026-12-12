@@ -4,6 +4,7 @@ import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,readdirSync,rmSync,exis
 import {tmpdir} from 'node:os'
 import {basename,join,dirname} from 'node:path'
 import type { CloudHost } from './cloudHost'
+import { createContentSyncHost } from './createContentSyncHost'
 import { createLegacyHumanGate,gateLegacyContentSync } from './legacyHumanGate'
 import { syncVaultRoot } from './amadeus/vaultList'
 const mutation = vi.hoisted(() => ({ beforeTemp: undefined as (() => void) | undefined, afterWrite: undefined as (() => void) | undefined }))
@@ -23,6 +24,7 @@ vi.mock('node:fs', async (importOriginal) => {
  }
 })
 afterEach(() => { mutation.beforeTemp = mutation.afterWrite = undefined })
+vi.mock('electron', () => ({ app: { getPath: () => home } }))
 vi.mock('./amadeus/fs/vaultHandlers',()=>import('./amadeus/fs/textWriteLock'))
 import {setOfflineContentOwner,mergeSyncContent,withContentWriteLock,agentContentHooks,recoverHumanRows,type HumanLost,contentSyncRoots,contentSyncOwnership,CONTENT_MERGE_FAMILIES,CONTENT_SETTINGS_PARTITION,MIRROR_RETIRE} from './contentSyncHost'
 import {createMemoryRepository} from '../../tangu-agent/src/services/memoryRepository'
@@ -384,6 +386,13 @@ describe('content sync ownership at the desktop host boundary', () => {
  }
 
  afterEach(() => vi.unstubAllGlobals())
+
+ it('declares only the Human library for Extend sync', () => {
+  const sync = createContentSyncHost({
+   ...ownership().host, gate: createLegacyHumanGate(() => home), workspaceDir: () => home, trash: async () => {},
+  })
+  expect(sync.libraryKinds).toEqual(['human'])
+ })
 
  it('stale managed claim waits for startup but cannot claim the replacement account', async () => {
   const f = ownership(), startup = gate()

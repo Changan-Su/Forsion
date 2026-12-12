@@ -126,7 +126,7 @@ it.skipIf(process.env.HUMAN_HOST_E2E !== '1').each([
     app: { getPath: () => home }, ipcMain: { handle() {} }, BrowserWindow: { getAllWindows: () => [] },
   }))
   const negative = process.env.HUMAN_HOST_NEG ?? ''
-  if (!['', 'drop-drained', 'ignore-owned', 'skip-fold'].includes(negative)) throw Error('HUMAN_HOST_NEG must be drop-drained, ignore-owned or skip-fold')
+  if (!['', 'drop-drained', 'ignore-owned', 'skip-fold', 'no-kinds'].includes(negative)) throw Error('HUMAN_HOST_NEG must be drop-drained, ignore-owned, skip-fold or no-kinds')
   const { fixture, version, registerVaultSync, setAmadeusWriteLock } = await loadExtend()
   const { origin, token, account, profile, cal, settings, oldDb } = fixture
   const cloud = fixture.fakeHumanServer()
@@ -221,13 +221,14 @@ it.skipIf(process.env.HUMAN_HOST_E2E !== '1').each([
     Reflect.deleteProperty(damaged, 'drained')
     return damaged
   }
+  if (negative === 'no-kinds') Reflect.deleteProperty(sync, 'libraryKinds')
   type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown>
   const handlers = new Map<string, Handler>()
   const host = {
     homeDir: paths.forsionHomeDir, readCreds: loadTanguCreds, accountId: cfg.currentCloudAccountId,
     handle: (name: string, fn: Handler) => handlers.set(name, fn),
     syncRecords: { append() {} }, log: console.info, appVersion: () => 'test', isTrustedSender: () => true,
-    syncTargets: createSyncTargets(), contentSync: { ...sync, libraryKinds: ['human'] },
+    syncTargets: createSyncTargets(), contentSync: sync,
   }
   setAmadeusWriteLock(host.contentSync.withWriteLock)
   const key = sha(account).slice(0, 32), partition = join(human, '.account-settings', key)

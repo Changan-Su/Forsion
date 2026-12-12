@@ -59,6 +59,8 @@ export interface CloudHost {
     recoverRows?(o:import('./contentSyncHost').HumanRecoveryRequest): Promise<{restored:number;skipped:number}>
     /** 12-09 起(可选,卡三 §10.2a):小组件数据的删除意图;同 agentFiles.widgetPurgeIntents。 */
     widgetPurgeIntents?(): Promise<Array<{id:string;at:number}>>
+    /** 卡三起:宿主声明交给 Extend 新同步的库(现在是 ['human'],即「我的资料」)。老宿主没有 → Extend 不接手 human/。 */
+    libraryKinds?: readonly string[]
     /** 12-09 起(可选,卡三 §7 D7):发布 Human 库之前记下最低能跟上的 Extend 版本;之后低于它的 Extend 拿到的 roots() 为空、claim / changed 被拒。 */
     retireLegacyHuman?(o:{minExtend:string}): Promise<void>
     /** 智库同步第 2 步起(可选):按库根的认领(契约 §3.7、实现期修订 H-1 第 5 条;contentSyncHost.contentSyncOwnershipV2)。
