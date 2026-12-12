@@ -152,9 +152,9 @@ const IMG_RE = /(!\[[^\]]*\]\()(<[^>\n]*>|[^)\s]+)((?:\s+"(?:[^"\\]|\\[\s\S])*")
  *  转义 → 盘上永久变成 `!\[]\(…)` 一行死字,图片再也回不来。
  *
  *  编码而不是用 `<...>` 包裹:Obsidian 自己写的就是 `%20`,这条是兼容口径。
- *  ⚠️ 天花板:文件名里**字面**含 `%20` 这种串,读回时会被解码成空格(与 Obsidian 同一处歧义)。 */
+ *  输入是已解码的文件路径。字面百分号也转义一次,让 a%20b.png 与 a b.png 在读回时仍是两个文件。 */
 function encodeDest(rel: string): string {
-  return rel.replace(/[ ()<>]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase())
+  return rel.replace(/[% ()<>]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase())
 }
 
 function isExternal(url: string): boolean {
@@ -226,8 +226,8 @@ const escapedAt = (s: string, i: number): boolean => {
   while (s[i - 1 - n] === '\\') n++
   return n % 2 === 1
 }
-/** 新写进地址里的目录名:读的一侧会解码,`%`、`#` 得先转义才还原得回来(encodeDest 只管空格和括号)。 */
-const encodeSeg = (seg: string): string => encodeDest(seg.replace(/%/g, '%25')).replace(/#/g, '%23')
+/** 新写进地址里的目录名:还需转义 #,否则会被读成锚点。 */
+const encodeSeg = (seg: string): string => encodeDest(seg).replace(/#/g, '%23')
 
 /** 笔记换了目录、或它引用的文件换了位置之后,正文里**按相对路径写的图片 / 附件引用**照新位置重算
  *  (改名 / 移动的全库重写调它:主进程 vaultHandlers.propagateRenames、云端与手机本地桥的 propagateNoteRenames)。

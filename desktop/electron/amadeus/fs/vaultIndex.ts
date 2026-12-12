@@ -92,7 +92,9 @@ export class VaultIndex extends LocalVaultIndex<VaultManager> {
       IMG_RE.lastIndex = 0
       while ((m = IMG_RE.exec(e.text))) {
         const u = m[1].trim()
-        if (!isExternal(u)) await addFile(p, u)
+        // Bare names use a literal basename lookup. Encoded Markdown images
+        // need the page-relative resolver, which decodes the target once.
+        if (!isExternal(u)) await addFile(p, !u.includes('/') && /%[a-f0-9]{2}/i.test(u) ? './' + u : u)
       }
     }
     return {
@@ -136,7 +138,9 @@ export class VaultIndex extends LocalVaultIndex<VaultManager> {
     }
     const out: string[] = []
     for (const ref of mine) {
-      if (shared.has(assetKey(ref))) continue
+      // assetRefs has already decoded Markdown once. A second decode in
+      // resolveAttachment could nominate a different file for deletion.
+      if (shared.has(assetKey(ref)) || /%[a-f0-9]{2}/i.test(ref)) continue
       const abs = await this.vault.resolveAttachment(pagePath, ref)
       if (!abs) continue
       // 附件只认普通文件:引用解析到目录(`[子](x.fd)`)时整棵连带删是误删(Codex 评审 09-17)

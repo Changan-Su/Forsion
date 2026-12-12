@@ -54,18 +54,21 @@ function matches(ref: string, rel: string): boolean {
  *  `![[x.pdf]]` 本来就是段落里的字面文本;`[名](x.png)` 的目标在 link mark 上;图片 src 在编辑器里
  *  是显示用的 amadeus-asset:// URL,这里换回 vault 相对路径。 */
 export function refTextOf(content: Fragment): string {
+  // assetRefs decodes Markdown destinations once. Keep a literal percent
+  // escape in a decoded protocol path distinct from the file it resembles.
+  const target = (url: string) => fromDefaultAssetUrl(url)?.replace(/%/g, '%25') ?? url
   const parts: string[] = []
   const walk = (n: ProseNode): void => {
     if (n.isText) {
       parts.push(n.text ?? '')
       for (const m of n.marks) {
         const href = String(m.attrs?.href ?? '')
-        if (m.type.name === 'link' && href) parts.push(`[](${fromDefaultAssetUrl(href) ?? href})`)
+        if (m.type.name === 'link' && href) parts.push(`[](${target(href)})`)
       }
       return
     }
     const src = String(n.attrs?.src ?? '')
-    if (src) parts.push(`![](${fromDefaultAssetUrl(src) ?? src})`)
+    if (src) parts.push(`![](${target(src)})`)
     n.forEach(walk)
   }
   content.forEach(walk)

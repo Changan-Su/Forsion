@@ -119,3 +119,18 @@ it('19920aa98 • edits, rename, remove and rebuild keep nearby embeds, legacy b
     })
   }), runs)
 }, 15000)
+
+it('ad3bbfba9 • sync selects the literal percent filename and deletion never proposes its decoded sibling', async () => {
+  await fc.assert(fc.asyncProperty(fc.nat(), fc.constantFrom('%20', '%41', '%25'), async (id, escape) => {
+    const name = 'a' + escape + id + '.png', other = decodeURIComponent(name)
+    const image = '![](' + encodeURIComponent(name) + ')'
+    await withVault({ 'n.md': image, 'Other.md': image.replace('](', '](dir/'),
+      [name]: 'literal', [other]: 'other', ['dir/' + name]: 'literal', ['dir/' + other]: 'other' },
+      async index => {
+        expect((await index.relatedClosure('n.md', 'page')).files).toEqual([name])
+        expect((await index.relatedClosure('Other.md', 'page')).files).toEqual(['dir/' + name])
+      })
+    await withVault({ 'n.md': image.replace('](', '](dir/'), ['dir/' + name]: 'literal', ['dir/' + other]: 'other' },
+      async index => expect(await index.exclusiveAssets('n.md')).not.toContain('dir/' + other))
+  }), runs)
+})

@@ -21,6 +21,7 @@ const suites = {
     'frontend/src/views/AgentProfile.sealed.test.ts',
     'frontend/src/amadeus/lib/pageTree.test.ts', 'shared/amadeus/links.property.test.ts',
     'electron/amadeus/fs/vaultIndex.property.test.ts', 'frontend/src/mobileVaultIndex.test.ts',
+    'frontend/src/services/cloudAssetsRoundtrip.test.ts', 'frontend/src/amadeus/unified/assetDelete.refs.test.ts',
     'electron/amadeus/fs/vaultIntegrity.test.ts', 'electron/amadeus/fs/trashLock.test.ts', 'electron/amadeus/fs/textWriteCas.test.ts',
     'electron/amadeus/fs/renameAtomic.test.ts', 'electron/amadeus/fs/watcher.ledger.test.ts',
     'electron/amadeus/ipc.unitEvents.test.ts',
