@@ -230,8 +230,8 @@ async function main() {
           if (isPlan) check('展开的清单至少有两项可勾选', await unchecked.count() >= 2)
           check('学习任务按单列排列', await current.locator('.iui-check-rows').first().evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length === 1))
           // Finishing a list moves focus to the next one. Read the label from the same visible box before ticking it.
-          const tickNext = async () => {
-            const box = unchecked.first()
+          const tickNext = async (choices = unchecked) => {
+            const box = choices.first()
             const label = await box.evaluate(el => el.labels[0].querySelector('span').firstChild?.textContent?.trim() || '')
             await box.check()
             return label
@@ -256,16 +256,35 @@ async function main() {
           r.relisted = relisted
           check('新计划没把勾掉的两项重新排成待办', relisted.length === 0 && proseLines.every(line => /完成|做完|已勾|✓|☑|✅|done/i.test(line)))
           check('没有要用户重述进度', !/(完成了哪些|做完了哪些|哪些(已经|已)?完成|进度如何|告诉我.{0,12}(完成|进度))/.test(String(next.ev.content || '')))
+          const stub = original.locator('.iui10-stubwrap')
+          check('原卡收成一行版本记录', await stub.locator('.iui10-stub[aria-expanded="false"]').isVisible() && await stub.locator('.iui10-link').isVisible())
+          check('原卡没有可勾选的任务', await original.locator('input[type=checkbox]:enabled').count() === 0)
           check('后续回复不清掉原回答已勾任务', await original.locator('input[type=checkbox]:checked').count() === 2)
-          const action = original.locator('.iui-actions button').filter({ hasNotText: /复制/ }).first()
-          check('存在继续细化的入口', await action.count() > 0)
-          // The card's own button: its message names what is ticked, and the typed-message path does not send the card again.
-          const third = await tickNext()
+          // The two versions can share a document id. Only the confirmed tip has a version key and no previous-card marker.
+          const latest = win.locator('.intelligent-ui[data-complete="true"][data-iui-key]:not(.iui10-previous)')
+          check('最新版接续上一版的两项已完成记录', await latest.count() === 1 && await latest.locator('.iui10-meta').filter({ hasText: /第 \d+ 版 · 接续上一版，带入已完成 2 项/ }).isVisible())
+          const [, latestCallId, latestId] = JSON.parse(await latest.getAttribute('data-iui-key'))
+          check('最新版的调用和文档可识别', latestCallId && latestId === await latest.getAttribute('data-document-id'))
+          const latestIsPlan = await latest.locator('.iui-plan-row progress').count() > 0
+          if (latestIsPlan) {
+            const history = await latest.locator('.iui-carry-history').allTextContents()
+            check('新版计划把先前勾掉的两项列为历史', sentDone.every(t => history.some(line => line.includes(t))))
+          }
+          const active = latestIsPlan ? latest.locator('[data-plan="focus"]') : latest
+          const remaining = active.getByRole('checkbox', { checked: false, disabled: false })
+          check('最新版有下一项可勾选', await remaining.first().isVisible())
+          const newlyTicked = await tickNext(remaining)
+          // Only an ask action starts a run. Local actions and compose buttons must not make turn() wait for a request.
+          const actions = latest.locator('.iui-actions button.t2-suggest-chip:enabled:visible').filter({ hasNotText: /复制/ })
+          const refine = actions.filter({ hasText: /细化/ })
+          const action = (await refine.count() ? refine : actions).first()
+          const available = await action.isVisible()
+          check(available ? '最新版存在继续细化的入口' : '最新版没有可用的继续细化追问入口', available)
           await center(action)
           const asked = await turn(c, r, null, () => action.click())
           check('卡内追问真实进入新模型轮次', requests.length === before + 2)
-          check('卡内追问写明三项已完成', [...ticked, third].every(t => asked.req.message.includes(`☑ ${t}`)))
-          check('卡内追问不重复带这张卡的状态', !(asked.req.ui_state || []).some(s => s.documentId === originalId && s.callId === sent?.callId))
+          check('卡内追问写明最新版新勾选的任务已完成', newlyTicked && asked.req.message.includes(`☑ ${newlyTicked}`))
+          check('卡内追问不重复带最新版的状态', !(asked.req.ui_state || []).some(s => s.documentId === latestId && s.callId === latestCallId))
         } else if (c.kind === 'pick') {
           const expectedImages = c.images.map(img), n = expectedImages.length
           await win.waitForFunction(n => { const imgs = [...document.querySelectorAll('.intelligent-ui img')]; return imgs.length >= n && imgs.every(i => i.complete && i.naturalWidth > 0) }, n, { timeout: 30000 })
