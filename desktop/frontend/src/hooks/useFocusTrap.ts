@@ -5,6 +5,9 @@
  *
  * `root` = the element that carries role="dialog" (everything that belongs to the modal, menus included).
  * `scope` = optional innermost open layer (e.g. a menu inside the dialog): while it is mounted, Tab cycles there.
+ * `initial` = where focus goes on open (default: `root`). Point it at the scrolling content (tabIndex={-1}) rather
+ * than making an ancestor of that content focusable: a focusable ancestor catches clicks on plain text and then
+ * PageDown / arrows no longer scroll the content.
  *
  * Shared on purpose — FeedbackModal / ExternalImport / RowPeek each carry an inline copy of this; new modals use this.
  */
@@ -22,12 +25,13 @@ export function tabbables(box: HTMLElement): HTMLElement[] {
     && getComputedStyle(el).visibility !== 'hidden')
 }
 
-export function useFocusTrap(root: RefObject<HTMLElement | null>, scope?: RefObject<HTMLElement | null>): void {
+export function useFocusTrap(root: RefObject<HTMLElement | null>, opts: { scope?: RefObject<HTMLElement | null>; initial?: RefObject<HTMLElement | null> } = {}): void {
+  const { scope, initial } = opts
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null
     const box = (): HTMLElement | null => scope?.current ?? root.current
     // Move focus in on open, unless something inside (an autoFocus control) already took it.
-    if (root.current && !root.current.contains(document.activeElement)) root.current.focus({ preventScroll: true })
+    if (root.current && !root.current.contains(document.activeElement)) (initial?.current ?? root.current).focus({ preventScroll: true })
 
     const keydown = (e: KeyboardEvent): void => {
       const area = box()
@@ -38,7 +42,9 @@ export function useFocusTrap(root: RefObject<HTMLElement | null>, scope?: RefObj
       if (at && root.current && !root.current.contains(at) && at.closest('[aria-modal="true"]')) return
       const i = at ? list.indexOf(at) : -1
       if (!list.length) { e.preventDefault(); area.focus({ preventScroll: true }); return }
-      // Focus not on a known stop (the container itself, or outside): enter from the matching end.
+      // Inside the area but not on a stop (scroll container, text): the native order is right; focusin catches an exit.
+      if (i < 0 && at && at !== area && area.contains(at)) return
+      // Outside, or on the container itself: enter from the matching end.
       if (i < 0) { e.preventDefault(); (e.shiftKey ? list[list.length - 1] : list[0]).focus(); return }
       if (e.shiftKey && i === 0) { e.preventDefault(); list[list.length - 1].focus() }
       else if (!e.shiftKey && i === list.length - 1) { e.preventDefault(); list[0].focus() }
@@ -58,5 +64,5 @@ export function useFocusTrap(root: RefObject<HTMLElement | null>, scope?: RefObj
       document.removeEventListener('focusin', focusin, true)
       if (opener && opener !== document.body && opener.isConnected) opener.focus({ preventScroll: true })
     }
-  }, [root, scope])
+  }, [root, scope, initial])
 }

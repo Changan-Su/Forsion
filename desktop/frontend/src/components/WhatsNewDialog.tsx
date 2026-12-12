@@ -144,7 +144,8 @@ function WhatsNewDialog({ onClose }: { onClose: () => void }) {
   // aria-modal 的焦点陷阱:Tab 在遮罩层(面板 + 菜单)里转,菜单开着就只在菜单里转;关掉弹窗焦点还给打开它的按钮。
   const backdropRef = useRef<HTMLDivElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
-  useFocusTrap(backdropRef, menuRef)
+  const scrollRef = useRef<HTMLDivElement>(null) // 打开时焦点落在正文滚动区:键盘直接能翻页,遮罩本身不可聚焦
+  useFocusTrap(backdropRef, { scope: menuRef, initial: scrollRef })
   // Discovering a second APK may finish while the user is reading history.
   useEffect(() => {
     setLayer(open => open === 'history' ? open : null)
@@ -201,7 +202,7 @@ function WhatsNewDialog({ onClose }: { onClose: () => void }) {
 
   return (
     // 对话框语义挂在遮罩这一层:它同时包住面板和下面的「更多操作」菜单,菜单里的「跳过」仍在 aria-modal 范围内。
-    <div ref={backdropRef} tabIndex={-1} className="u-backdrop wn-backdrop" onMouseDown={onClose}
+    <div ref={backdropRef} className="u-backdrop wn-backdrop" onMouseDown={onClose}
       role="dialog" aria-modal="true" aria-label={t('whatsNew.title')}>
       <div ref={modalRef} className={`modal wn-modal${compact ? ' wn-compact' : ''}${window.tangu?.mobile ? ' wn-phone' : ''}`}
         onMouseDown={e => e.stopPropagation()}>
@@ -221,7 +222,7 @@ function WhatsNewDialog({ onClose }: { onClose: () => void }) {
             {history.length > 0 && <div className="wn-group">{t('whatsNew.groupHistory')}</div>}
             {history.map(item)}
           </nav>
-          <div className="wn-scroll" key={current?.version}>
+          <div ref={scrollRef} tabIndex={-1} className="wn-scroll" key={current?.version}>
             {website === null && <div className="wn-note">{t('whatsNew.offline')}</div>}
             {target && target !== current && <button className="btn ghost sm wn-return" onClick={() => select(target.version)}>{t('wn.return', { version: target.version })}</button>}
             {current && <WhatsNewArticle entry={current} installed={installed} loading={website === undefined} />}

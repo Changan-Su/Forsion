@@ -45,8 +45,11 @@ const press = async (key: string, shiftKey = false) => {
   const e = new KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true })
   await act(async () => { target.dispatchEvent(e) })
   if (key !== 'Tab' || e.defaultPrevented) return
-  const all = tabbables(document.body), i = all.indexOf(active()!)
-  const next = all[shiftKey ? (i <= 0 ? all.length - 1 : i - 1) : (i + 1) % all.length]
+  // Next / previous stop in document order relative to the focused element (which need not be a stop itself).
+  const all = tabbables(document.body), at = active() ?? document.body
+  const after = (el: HTMLElement) => !!(at.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) && !at.contains(el)
+  const before = (el: HTMLElement) => !!(at.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING)
+  const next = shiftKey ? ([...all].reverse().find(before) ?? all.at(-1)) : (all.find((el) => after(el) || at.contains(el) && el !== at) ?? all[0])
   await act(async () => next?.focus())
 }
 const cycle = async (shiftKey: boolean, times = 14) => {
@@ -65,6 +68,7 @@ for (const mobile of [false, true]) {
   it(`${label}: focus moves into the dialog and Tab / Shift+Tab cycle inside it`, async () => {
     await open(mobile)
     expect(inDialog()).toBe(true)
+    expect(active()?.classList.contains('wn-scroll')).toBe(true) // opens on the scrolling article, keyboard paging works at once
     const stops = tabbables(dialog()!).length
     expect(stops).toBeGreaterThan(2)
     // More presses than stops, so both directions have to wrap around at least once.
