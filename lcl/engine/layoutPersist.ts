@@ -5,6 +5,7 @@
  */
 
 /** 侧栏收起时必须一并持久化的可重建 panel。 */
+import { windowLayoutKey } from './windowSpace'
 import { contentStorageKey } from './contentStorageScope'
 
 export interface PersistedPanel {
@@ -103,7 +104,7 @@ function computeLayoutKey(): string {
   } catch { /* 无 location(node/测试)*/ }
   return 'tangu2_layout_v4'
 }
-export const LAYOUT_KEY = contentStorageKey(computeLayoutKey())
+export const LAYOUT_KEY = contentStorageKey(windowLayoutKey(computeLayoutKey()))
 export const LEGACY_LAYOUT_KEY = contentStorageKey('tangu2_layout_v3')
 export const NAMED_LAYOUTS_KEY = contentStorageKey('tangu2_named_layouts')
 

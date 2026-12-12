@@ -33,6 +33,7 @@ const suites = {
     'electron/remotesync/uploadConsistency.test.ts', 'frontend/src/services/cloudHttpBody.test.ts',
     'frontend/src/services/cloudBridgeCas.test.ts',
     'frontend/src/views/AgentProfile.sealed.test.ts',
+    'frontend/src/views/agentProfileDock.test.ts', 'frontend/src/spaceWindowLanding.test.ts',
     'frontend/src/spaces.startup.test.ts', 'frontend/src/views/agentProfileNav.test.ts',
     'frontend/src/views/OrbitsView.test.ts', 'frontend/src/views/workspaceMode.test.ts',
     'frontend/src/amadeus/store/noteViewStore.test.ts',

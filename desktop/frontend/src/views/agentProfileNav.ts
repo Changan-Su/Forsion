@@ -39,10 +39,25 @@ export function openPhoneAgentsRoster(): void {
   keepListVisible()
 }
 
+// focusedChatLeafId 只记一项,后台关闭它后无法恢复前一项。两种壳都通过 mainTabs 报告实际激活。
+let recentChats: string[] = []
+export function trackChatActivations(): () => void {
+  recentChats = []
+  return useWorkspace.subscribe(({ mainTabs }, prev) => {
+    if (mainTabs === prev.mainTabs) return
+    const chats = mainTabs.filter(tab => tab.type === 'chat')
+    const active = chats.find(tab => tab.active)
+    const live = new Set(chats.map(tab => tab.id))
+    recentChats = recentChats.filter(id => id !== active?.id && live.has(id))
+    if (active) recentChats.unshift(active.id)
+  })
+}
+
 export function backToChats(phone: boolean): void {
   const ws = useWorkspace.getState()
   const chats = ws.mainTabs.filter((tab) => tab.type === 'chat')
-  const last = chats.find((tab) => tab.id === ws.focusedChatLeafId) ?? chats[0]
+  const last = chats.find(tab => tab.id === recentChats[0])
+    ?? chats.find(tab => tab.id === ws.focusedChatLeafId) ?? chats[0]
   if (last) ws.activateLeaf(last.id)
   else openNewChatTab()
   if (phone) keepListVisible()

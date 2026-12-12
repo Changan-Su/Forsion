@@ -5,7 +5,8 @@ import { hasNativeFeature, amadeusAvailable, inboxAvailable } from './features/r
  *  Tangu Space = 会话/对话/Agent 管理/主体详情/文件/目录;独立 Agents Space 只给委托管理员。 */
 import { Bot, Inbox, NotebookText, Code2, Workflow, Rocket, Users } from 'lucide-react'
 import { INBOX_WORKSPACE_MODE } from './views/workspaceMode'
-import { registerSpace, addRibbonIcon, useSpaceStore, useWorkspace, deleteNamedLayout, clearLayout, resetSpaceLayouts, WINDOW_SPACE_ID, loadLayout, loadNamedLayout, spaceLayoutName, BOOT_ACTIVE_SPACE_ID } from '@lcl/engine'
+import { adoptSingleColumnLayoutCold } from '@lcl/engine/singleColumnStore'
+import { setActiveSpaceCold, adoptSpaceLayoutCold, registerSpace, addRibbonIcon, useSpaceStore, useWorkspace, deleteNamedLayout, clearLayout, resetSpaceLayouts, WINDOW_SPACE_ID, loadLayout, loadNamedLayout, spaceLayoutName, BOOT_ACTIVE_SPACE_ID } from '@lcl/engine'
 import type { SpaceDefinition, PersistedPanel, SidebarDefaults } from '@lcl/engine'
 import { useApp } from './stores/appStore'
 import { VIEW_FILE_MATCH } from './viewFileMatch'
@@ -24,6 +25,8 @@ import { artificialAvailable, artificialSpace } from './builtins/artificial'
 import { homeSlotChoice, homeSlotSpaceId, installHomeSlot } from './homeSlot'
 import { windowKind } from './windowKind'
 import { isDelegatedAdmin } from './services/delegatedAdmin'
+import { resolveSpaceLanding } from './spaceLanding'
+import { spaceWindowLanding } from './spaceWindowLanding'
 import { openAgentsSpace } from './views/agentProfileNav'
 
 const ws = () => useWorkspace.getState()
@@ -49,17 +52,31 @@ export function startupSpacePref(): string {
 export const launchRestored = (): boolean => (window as { __forsionRestored?: boolean }).__forsionRestored === true
 
 /** 冷启动和异步补定位共用。旧 Agents 落点要在主位 / 未注册 Space 回落之前认出来。
- *  只改落点,不迁移主位、启动偏好或上次活动 id。 */
+ *  解析本身不写盘。主位和启动偏好始终保留原值。 */
 export function resolveStartupLanding(lastExit: string, restore = launchRestored()) {
   if (isDelegatedAdmin()) return { id: agentsSpace.id, agents: false, waitingFor: null }
   const pref = restore ? LAST_EXIT_SPACE : startupSpacePref()
   const named = pref === HOME_SLOT_SPACE ? homeSlotChoice() : pref === LAST_EXIT_SPACE ? lastExit : pref
   const has = (id: string) => useSpaceStore.getState().spaces.some((s) => s.id === id)
-  if (named === agentsSpace.id && has(tanguSpace.id)) return { id: tanguSpace.id, agents: true, waitingFor: null }
+  const landing = named && resolveSpaceLanding(named)
+  if (landing && landing.agents && has(landing.id)) return { ...landing, waitingFor: null }
   if (pref === LAST_EXIT_SPACE) return { id: lastExit, agents: false, waitingFor: null }
   const waitingFor = named && !has(named) ? named : null
   const id = pref === HOME_SLOT_SPACE ? homeSlotSpaceId() ?? PRODUCT.defaultSpace : waitingFor ? PRODUCT.defaultSpace : pref
   return { id, agents: false, waitingFor }
+}
+
+/** 活动键记录实际布局的主人,不是启动偏好。只有等异步注册的临时回落和委托管理员不落盘。
+ *  窄屏网页只认上次退出,且只交接单列布局。手机 App 经引擎替换走常规交接。 */
+export function applyStartupLanding(lastExit: string, narrowWeb = false) {
+  const landing = resolveStartupLanding(lastExit, narrowWeb || launchRestored())
+  const { id, agents, waitingFor } = landing
+  if (narrowWeb && !agents) return landing
+  setActiveSpaceCold(id, waitingFor === null && !isDelegatedAdmin())
+  if (narrowWeb) adoptSingleColumnLayoutCold(lastExit, id, id)
+  else adoptSpaceLayoutCold(lastExit, id)
+  if (agents) openStartupAgents()
+  return landing
 }
 
 export function resolveStartupTarget(lastExit: string): string {
@@ -341,6 +358,7 @@ export function registerSpaces(): void {
   // 必须在上面那轮 addRibbonIcon 之后 —— 它靠 upsert 覆盖刚注册的那一份。
   // 委托管理员只有一个 Space、Ribbon 只读:不装主位槽(它的右键菜单会改主位指向)
   if (!isDelegatedAdmin()) installHomeSlot()
+  if (spaceWindowLanding?.agents) openStartupAgents()
   // 活动 Space 不在本产品档案里 → 回落档案默认(单品变体首启:localStorage 可能存着全家桶的 'tangu')。
   // ⚠️ 只改内存,**不写 localStorage**:此刻不在表里的 id 多半是异步注册的用户 / 插件 Space,盘上那个值是「上次退出在哪」
   // 的唯一记录(下次启动的 BOOT_ACTIVE_SPACE_ID)。写回由真正定了位的人做 —— bootstrapEngine 的 setActiveSpaceCold、

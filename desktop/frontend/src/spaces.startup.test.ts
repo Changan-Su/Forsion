@@ -2,10 +2,14 @@
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { registerView, useRibbonStore, useSpaceStore, useWorkspace } from '@lcl/engine'
+import { loadNamedLayout, saveLayout, saveNamedLayout, type LayoutBlob } from '@lcl/engine/layoutPersist'
+import { SpacesTab } from './components/SpacesTab'
+import { setLocaleGlobal } from './i18n'
+import { installSpaceObject, spaceRef } from './objects/space'
+import { executeAction, setDetachApi, registerView, useRibbonStore, useSpaceStore, useWorkspace } from '@lcl/engine'
 import { HOME_SLOT_KEY, homeSlotSpaceId, setHomeSlotSpace, syncHomeSlot } from './homeSlot'
 import {
-  awaitedStartupSpace, DEFAULT_SPACE_KEY, HOME_SLOT_SPACE, LAST_EXIT_SPACE, openStartupAgents, registerSpaces,
+  applyStartupLanding, awaitedStartupSpace, DEFAULT_SPACE_KEY, HOME_SLOT_SPACE, LAST_EXIT_SPACE, openStartupAgents, registerSpaces,
   resolveStartupLanding, resolveStartupTarget, startupSpacePref,
 } from './spaces'
 import { openAgentsSpace } from './views/agentProfileNav'
@@ -13,6 +17,8 @@ import { loadUserSpaces, settleAsyncStartupSpace } from './userSpaces'
 import { installTanguSlice } from './stores/appStore'
 import { TANGU_SLICE } from './tangu/store/tanguSlice'
 
+vi.mock('./components/SpaceAppearancePanel', () => ({ SpaceAppearancePanel: () => null }))
+vi.mock('./objects/install', () => ({ installObjectLayer: vi.fn() }))
 vi.mock('./views/agentProfileNav', () => ({ openAgentsSpace: vi.fn() }))
 
 beforeEach(() => {
@@ -22,7 +28,7 @@ beforeEach(() => {
   useSpaceStore.setState({ activeSpaceId: 'tangu', spaces: [] })
   registerSpaces()
 })
-afterEach(() => { vi.unstubAllGlobals() })
+afterEach(() => { setDetachApi(null); vi.unstubAllGlobals() })
 
 it('registers Tangu without a separate Agents Space or ribbon slot', () => {
   const ids = useSpaceStore.getState().spaces.map((s) => s.id)
@@ -138,4 +144,88 @@ it('does not pull a user back if they already switched away', async () => {
   useSpaceStore.setState({ activeSpaceId: 'home' })
   await Promise.resolve()
   expect(openAgentsSpace).not.toHaveBeenCalled()
+})
+
+const activeKey = 'forsion_tangu_active_space'
+it('archives the latest desktop tabs when startup changes from Agents to Home', async () => {
+  const layout = (tabs: string[]): LayoutBlob => ({
+    version: 4, space: 'tangu', dockview: { tabs },
+    sidebars: { left: { visible: true, stash: [] }, right: { visible: false, stash: [] } },
+  })
+  localStorage.setItem(activeKey, 'agents')
+  localStorage.setItem(DEFAULT_SPACE_KEY, 'agents')
+  localStorage.setItem(HOME_SLOT_KEY, 'agents')
+  saveNamedLayout('space:tangu', layout(['A']))
+  ready()
+  applyStartupLanding('agents')
+  await Promise.resolve()
+  expect(openAgentsSpace).toHaveBeenCalledOnce()
+  expect(startupSpacePref()).toBe('agents')
+  expect(localStorage.getItem(HOME_SLOT_KEY)).toBe('agents')
+  const latest = layout(['A', 'B'])
+  saveLayout(latest)
+  localStorage.setItem(DEFAULT_SPACE_KEY, 'home')
+  applyStartupLanding(localStorage.getItem(activeKey)!)
+  expect(loadNamedLayout('space:tangu')).toEqual(latest)
+})
+
+it.each(['zh', 'en'] as const)('shows the saved Agents startup option only until explicit selection (%s)', async (locale) => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  setLocaleGlobal(locale)
+  localStorage.setItem(DEFAULT_SPACE_KEY, 'agents')
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  try {
+    await act(async () => root.render(React.createElement(SpacesTab, { phone: true })))
+    const select = host.querySelector('select')!
+    expect(select.value).toBe('agents')
+    expect(select.selectedOptions[0].textContent).toBe('Agents')
+    expect(startupSpacePref()).toBe('agents')
+    await act(async () => {
+      select.value = 'tangu'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(startupSpacePref()).toBe('tangu')
+    expect(select.querySelector('option[value="agents"]')).toBeNull()
+  } finally {
+    await act(async () => root.unmount())
+    setLocaleGlobal('zh')
+  }
+})
+
+it('carries the old home slot intent through Cmd and Ctrl clicks', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  installTanguSlice(TANGU_SLICE)
+  const openSpace = vi.fn()
+  setDetachApi({ detach: vi.fn(), openSpace })
+  setHomeSlotSpace('agents')
+  const slot = useRibbonStore.getState().items.find(i => i.id === 'space:tangu')!
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  try {
+    await act(async () => root.render(React.createElement(slot.component!, { expanded: false })))
+    const click = (key: string) => host.querySelector('button')!.dispatchEvent(new MouseEvent('click', { bubbles: true, [key]: true }))
+    click('metaKey')
+    click('ctrlKey')
+    setHomeSlotSpace('tangu')
+    click('metaKey')
+    expect(openSpace.mock.calls).toEqual([['agents'], ['agents'], ['tangu']])
+    expect(openAgentsSpace).not.toHaveBeenCalled()
+  } finally {
+    await act(async () => root.unmount())
+  }
+})
+
+it.each(['space.open', 'space.openInNewWindow'])('resolves the old home slot in %s from another Space', async action => {
+  installSpaceObject()
+  const openSpace = vi.fn()
+  setDetachApi({ detach: vi.fn(), openSpace })
+  setHomeSlotSpace('agents')
+  useSpaceStore.setState({ activeSpaceId: 'home' })
+  const caps = { openWindow: true, desktopShortcut: true, pinHome: false, revealFile: false, singleColumn: false }
+  const [result] = await executeAction(action, [spaceRef('tangu')], { place: { kind: 'home-slot' }, caps })
+  expect(result.ok).toBe(true)
+  if (action === 'space.open') expect(openAgentsSpace).toHaveBeenCalledOnce()
+  else expect(openSpace).toHaveBeenCalledWith('agents')
+  expect(localStorage.getItem(HOME_SLOT_KEY)).toBe('agents')
 })

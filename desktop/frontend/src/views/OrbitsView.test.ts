@@ -11,6 +11,7 @@ import { registerTanguViews } from '../features/tangu'
 import { setLocaleGlobal, translate } from '../i18n'
 import { installTanguSlice, useApp } from '../stores/appStore'
 import { TANGU_SLICE } from '../tangu/store/tanguSlice'
+import { backToChats, openAgentsSpace, trackChatActivations } from './agentProfileNav'
 import { WorkspaceView } from './WorkspaceView'
 import { showDetails } from '../stores/detailsSubject'
 
@@ -62,14 +63,14 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-async function renderSidebar(phone = false) {
+async function renderSidebar(phone = false, mode = 'orbits') {
   if (phone) {
     vi.stubGlobal('React', React) // LCL lives outside the desktop JSX compiler configuration.
     document.documentElement.dataset.nativeWide = '0'
     detach = installNativeChromeHost({ spaces: true, render() {} })
   }
   ws().openView('chat', { reuseKey: 'primary' }, 'main')
-  const leaf = ws().openView('workspace', { mode: 'orbits' }, 'left')!
+  const leaf = ws().openView('workspace', { mode }, 'left')!
   ws().initializeSidebar('left', true)
   await act(async () => root.render(phone
     ? React.createElement(SingleColumnHost)
@@ -172,4 +173,36 @@ it('navigates phone list → roster → profile and back one level at a time wit
   expect(ws().leftVisible).toBe(true)
   expect(ws().mainLeaves.filter((l) => l.type === 'agent-profile')).toHaveLength(1)
   expect(find('.t2o-agents-entry')).toBeTruthy()
+})
+
+it.each(['sessions', 'orbits'])('restores the saved %s sidebar after leaving Agents', async (mode) => {
+  await renderSidebar(false, mode)
+  const sidebar = find('.t2sw-body')!.firstElementChild!.className
+  await act(async () => openAgentsSpace())
+  expect(find('.agents-roster')).toBeTruthy()
+  expect(ws().leftLeaves[0].params.mode).toBe(mode)
+  await click(back)
+  expect(find('.agents-roster')).toBeNull()
+  expect(find('.t2sw-body')!.firstElementChild!.className).toBe(sidebar)
+  expect(ws().leftLeaves[0].params.mode).toBe(mode)
+})
+
+it('returns to the last surviving chat on the single-column shell', () => {
+  const stop = trackChatActivations()
+  try {
+    const a = ws().openView('chat', { reuseKey: 'primary' }, 'main')!
+    const b = ws().openView('chat', { sessionId: 'B', followActive: false }, 'main', { newTab: true, sourceId: a.id })!
+    const c = ws().openView('chat', { sessionId: 'C', followActive: false }, 'main', { newTab: true, sourceId: b.id })!
+    expect(ws().mainTabs).toHaveLength(3)
+    ws().activateLeaf(c.id)
+    ws().activateLeaf(b.id)
+    openAgentsSpace()
+    ws().closeLeaf(b.id)
+    expect(ws().activeMainId).toBe(profile().id)
+    backToChats(true)
+    expect(ws().activeMainId).toBe(c.id)
+    expect(ws().leftVisible).toBe(true)
+  } finally {
+    stop()
+  }
 })
