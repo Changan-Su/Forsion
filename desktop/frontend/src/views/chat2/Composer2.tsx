@@ -62,7 +62,7 @@ import { useCapsuleSlide } from '../../components/capsuleTabs'
 import { PASTE_TILE_MIN, composePastes, composeQuotes, noteOf } from './quotes'
 import { ElementTile, PasteTile, QuotePreview, QuoteTile } from './QuoteTile'
 import { ELEMENT_EVENT, ELEMENT_TARGET_ATTR, composeElements, elementImages, formatElementBlock, markComposerUsed, type ElementPick } from './elementPick'
-import { NEW_CHAT_DRAFT, clearDraft, moveDraft, setDraftField, useComposerDrafts, useDraftField } from './composerDrafts'
+import { NEW_CHAT_DRAFT, bindDraftRecall, clearDraft, moveDraft, setDraftField, useComposerDrafts, useDraftField } from './composerDrafts'
 import { pinWithScope, prunePinsForScope } from './useScopedSkills'
 import { dropSend, fadeOutDraft, noteSend } from './sendFlight'
 import { announceSend } from './freshLayout'
@@ -632,6 +632,12 @@ export const Composer2: React.FC<{
   // The draft changed from outside while a sent message was recalled (a card's compose action): that is a real edit too, the
   // same as typing — leave recall so ↓ does not swap the edited text back for the stash.
   const recalledRef = useRef<string | null>(null)
+  useLayoutEffect(() => bindDraftRecall(draftKey, () => {
+    if (!histPosRef.current) return
+    if (useComposerDrafts.getState()[draftKey]?.text === recalledRef.current) setDraftField(draftKey, 'text', histStash.current)
+    histPosRef.current = 0
+    setHistPos(0)
+  }), [draftKey])
   useEffect(() => { if (histPos > 0 && recalledRef.current !== null && draft !== recalledRef.current) setHistPos(0) }, [draft]) // eslint-disable-line react-hooks/exhaustive-deps
   const taRef = useRef<HTMLTextAreaElement>(null)
   const cardRef = useRef<HTMLDivElement>(null)
@@ -1635,7 +1641,7 @@ export const Composer2: React.FC<{
       const cur = useComposerDrafts.getState()[sentKey]
       const keep = (list: Attachment[] = []) => list.filter((a) => !sent.has(a) && !isLeaving(a))
       const lateAtts = keep(cur?.attachments), lateWs = keep(cur?.wsFiles)
-      clearDraft(sentKey, !!override) // 引用里自动那条不在草稿里 —— 它是 activePage 的派生量,下一条消息照旧自动挂上
+      clearDraft(sentKey, !!override, draft) // 引用里自动那条不在草稿里 —— 它是 activePage 的派生量,下一条消息照旧自动挂上
       if (lateAtts.length) setDraftField(sentKey, 'attachments', lateAtts)
       if (lateWs.length) setDraftField(sentKey, 'wsFiles', lateWs)
       if (!override) { setHistPos(0); nativeHaptic('tick') } // 手机:自己发出去的那一下给个轻震(桌面 / 网页无宿主,空操作)

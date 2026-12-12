@@ -193,6 +193,7 @@ export const ENGINE_ROUTES: readonly EngineRoute[] = [
   { method: 'POST', path: '/agent/project-context/git/publish', access: 'deny-remote', src: 'routes/projectContext.ts', why: 'adds a remote and pushes with the signed-in account credentials' },
   { method: 'POST', path: '/agent/project-context/git/publish-github', access: 'deny-remote', src: 'routes/projectContext.ts', why: 'creates a GitHub repository with the linked account, adds a remote and pushes' },
   { method: 'POST', path: '/agent/project-context/git/pull', access: 'deny-remote', src: 'routes/projectContext.ts', why: 'git fetch + fast-forward with local credentials (runs repository hooks)' },
+  { method: 'GET', path: '/agent/project-context/git/pull-review', access: 'deny-remote', src: 'routes/projectContext.ts', why: 'host-only: reads repository checks and patches with the linked account' },
   { method: 'POST', path: '/agent/project-context/git/push', access: 'deny-remote', src: 'routes/projectContext.ts', why: 'git push with local credentials' },
   { method: 'POST', path: '/agent/project-context/git/push-target', access: 'deny-remote', src: 'routes/projectContext.ts', why: 'git repository config write (which remote the current branch pushes to)' },
   { method: 'POST', path: '/agent/project-context/git/remote', access: 'deny-remote', src: 'routes/projectContext.ts', why: 'writes the repo config and contacts the remote (may send the signed-in account credentials)' },
