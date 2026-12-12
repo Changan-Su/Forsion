@@ -300,6 +300,12 @@ ctx.registerSettingsPage?.({ title, keywords, mount(page) { page.update({ groups
 
 ### 统一打开入口 `ctx.workspace.open`(2.13.8 起)
 
+**视图里的链接**可以在点击回调中调用 `ctx.workspace.open({ view: 'board', params: { id } }, { event })`。工作台默认把已有主视图放进可编辑的居中预览，连续点链接共用一份前进、后退记录。转到其他位置时带走最新视图参数。预览不会写入 Space 布局。
+
+要直接分屏，传 `{ mode: 'split', event }`。`mode` 支持 `preview`（预览）、`current`（当前页）、`newTab`（新标签）、`split`（分屏）和 `newWindow`（独立窗口）。传入点击事件后，用户的 ⌘／Ctrl 点击优先开新标签。省略 `mode` 时采用用户的「先预览链接」设置，关闭后沿用原来的停靠方式。显式指定 `layer` 或 `form` 也沿用原规则，不要和 `mode` 同时传。
+
+仍然只能打开自己注册的视图。预览要求支持 `main`，结果为 `layer.float === 'space'` 和 `form === 'main'`。分屏需要多栏布局和可复制的视图，新窗口需要支持独立窗口的桌面宿主。指定位置不可用时请处理 `ok: false`。旧宿主可能忽略 `mode`。
+
 上面几种打开方式(`openView` 停靠、`openMiniPanel` 小窗、`openFloatingPanel` 浮窗)现在是同一个入口的几种写法:**放在哪**(`layer`)和**长什么样**(`form`)分开写。旧的三个照旧可用,宿主内部转到这里;新代码可以直接写:
 
 ```js

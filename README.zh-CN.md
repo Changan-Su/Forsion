@@ -208,6 +208,7 @@ npm run dev
 | `desktop/` | `npm run dev` | 启动桌面开发环境。 |
 | `desktop/` | `npm run typecheck` | 检查桌面端类型。 |
 | `desktop/` | `npm test` | 运行桌面端单元测试。 |
+| `desktop/` | `npm run bench:vault` | 用临时笔记测量本地建索引和链接查询，`NOTES` 和 `ROUNDS` 可调笔记数与轮次。 |
 | `desktop/` | `npm run build` | 构建 Electron 主进程、preload 与渲染层。 |
 | `desktop/` | `npm run dist` | 为当前平台生成安装包。 |
 | `desktop/` | `npm run e2e:editor` | 运行 Amadeus 编辑器端到端测试。 |

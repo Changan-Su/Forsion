@@ -207,7 +207,7 @@ export function keepMainOnly(api: DockviewApi): number {
   return side.length
 }
 
-export function captureSideWidths(api: DockviewApi, userGesture = false, onlySide?: DockSide): void {
+export function captureSideWidths(api: DockviewApi, userGesture = false, onlySide?: DockSide, committedWidth?: number): void {
   if (layoutCoordinator(api) && !userGesture) return
   const st = useWorkspace.getState()
   if (!st.sideProfileKey) return
@@ -215,7 +215,8 @@ export function captureSideWidths(api: DockviewApi, userGesture = false, onlySid
   const next: Record<DockSide, number | null> = { ...st.sideWidths }
   for (const loc of ['left', 'right'] as const) {
     if ((onlySide && onlySide !== loc) || !st.sideFree[loc] || sidebarAnimating[loc]) continue
-    const w = (panelsAt(api, loc)[0] as { group?: SizableGroup } | undefined)?.group?.api?.width
+    // During spring return the group still has a preview width. Only persist the resolved target.
+    const w = committedWidth ?? (panelsAt(api, loc)[0] as { group?: SizableGroup } | undefined)?.group?.api?.width
     if (typeof w !== 'number') continue
     // 「这是不是用户拖出来的、该记的宽」抽到 sideCapture.shouldRecordSideWidth(纯函数,可单测)。
     // 关键:pinPending 期(pinSides 延迟落地前的过渡宽)绝不记,否则污染 → 抽风(见 sideCapture 注释)。
@@ -414,7 +415,11 @@ const panelRefs = (api: DockviewApi): PanelRef[] => api.panels.map((p) => ({ loc
 
 /** 固定 View 里「区内最后一个」:关不掉、拖不出本区、不被别的类型顶掉(判定见 pinnedViews.ts)。 */
 function guarded(api: DockviewApi, panel: IDockviewPanel): boolean {
-  return isLastPinned(useWorkspace.getState().pinned, panelRefs(api), locOfPanel(panel), panelType(panel))
+  const loc = locOfPanel(panel), type = panelType(panel)
+  // Every mounted Tab subscribes. Most types aren't pinned: never materialize
+  // the entire Dockview panel list for those subscriptions.
+  return isPinned(useWorkspace.getState().pinned, loc, type)
+    && !api.panels.some(p => p.id !== panel.id && locOfPanel(p) === loc && panelType(p) === type)
 }
 
 /** 提示层与提交层共用：固定 View 不许跨区，唯一标签拖回本组也没有可执行的移动。 */
@@ -775,6 +780,7 @@ interface WorkspaceState {
   /** 可自由拖宽 + 持久化的侧栏。**2026-08-14 起默认两侧全开**(用户要求「拖过就常驻」);
    *  SpaceDefinition.resizableSides 从「开哪侧」变成「关哪侧」(显式 false 才钉黄金分割)。 */
   sideFree: Record<'left' | 'right', boolean>
+  elasticSides: boolean
   /** 记住的侧栏宽度(仅 sideFree 侧生效;null=用「黄金分割 × sideScale」默认宽)。按当前 Space 从 localStorage 载。
    *  bottom 存的是**高**(恒生效,底部无 free 开关)。 */
   sideWidths: Record<DockSide, number | null>
@@ -798,7 +804,7 @@ interface WorkspaceState {
   setSidebarDefaults(defaults: SidebarDefaults): void
   /** 设置「可自由拖宽」侧栏画像(切 Space 时调):载入该 Space 记住的宽度。
    *  free 缺省 = true(两侧都记宽);只有显式传 false 的那侧才回到「钉黄金分割」。 */
-  setSideProfile(key: string, free: { left?: boolean; right?: boolean }, scale?: { left?: number; right?: number }, bottomSpan?: BottomSpan): void
+  setSideProfile(key: string, free: { left?: boolean; right?: boolean; elastic?: boolean }, scale?: { left?: number; right?: number }, bottomSpan?: BottomSpan): void
   initializeSidebar(side: DockSide, visible: boolean): void
   setFocusedLeaf(panel: IDockviewPanel | null | undefined): void
   registerChatSurface(leafId: string, el: HTMLDivElement | null): void
@@ -861,7 +867,7 @@ interface WorkspaceState {
    *  见下方 singleton 分支上的注释);主区默认**就地替换**当前活动 leaf(浏览器/Obsidian 式,
    *  opts.newTab 显式新建);侧栏同侧同类型复用。返回 leaf。 */
   /** opts.split(只对主区):开在旁边那半屏,没有就向右分屏(见 besidePanePosition);与 newTab 同给时 newTab 优先。 */
-  openView(type: string, params?: Record<string, unknown>, loc?: ViewLocation, opts?: { newTab?: boolean; split?: boolean; groupId?: string; background?: boolean }): Leaf | null
+  openView(type: string, params?: Record<string, unknown>, loc?: ViewLocation, opts?: { newTab?: boolean; split?: boolean; groupId?: string; background?: boolean; sourceId?: string }): Leaf | null
   /** 就地把某 leaf 切换为另一视图类型(同 tab 内导航的原语)。旧视图参数全清,不残留。 */
   navigateLeaf(leafId: string, type: string, params?: Record<string, unknown>): Leaf | null
   getActiveLeaf(): Leaf | null
@@ -892,6 +898,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   stashActive: { left: null, right: null, bottom: null },
   sidebarDefaults: { left: [], right: [], bottom: [] },
   defaultBuilder: null,
+  elasticSides: false,
   sideFree: { left: false, right: false },
   sideWidths: { left: null, right: null, bottom: null },
   sideScale: { left: 1, right: 1 },
@@ -927,6 +934,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     restoredOwner = undefined // 画像重设 = 屏上的布局从此归这个 Space(调用方紧接着还原 / 重建 / 认领它)
     set({
       sideProfileKey: key,
+      elasticSides: !!free.elastic,
       sideFree: { left: free.left !== false, right: free.right !== false },
       sideWidths: widths,
       sideScale: { left: scale?.left ?? 1, right: scale?.right ?? 1 },
@@ -1469,6 +1477,17 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     if (loc !== 'main') {
       const c = layoutCoordinator(api)
       if (c) revealCoordinatedSidebar(api, loc)
+    }
+    // 链接明确指定的落点绑定发起时的主栏。保存 / 切焦点后也不会替换另一半。
+    if (loc === 'main' && opts?.sourceId) {
+      const cur = api.getPanel(opts.sourceId)
+      if (!cur || locOfPanel(cur) !== 'main') return null
+      if (opts.split) return openTabBeside(api, cur, type, params, besidePanePosition(api, cur))
+      if (!opts.newTab) {
+        if (panelType(cur) !== type && guarded(api, cur)) return openTabBeside(api, cur, type, params)
+        return swapLeaf(api, cur, type, params)
+      }
+      opts = { newTab: true, groupId: cur.group.id }
     }
     // 「开在当前标签旁边」那一档(见 openBeside.ts)先于单例复用:单例带 reuseKey:'primary' 时复用会把参数并进已开着的那份 ——
     // 主区开着 Agent A 的资料页,卡里点 Agent B,A 就地变成 B(Codex 评审实证)。这一档只认参数一致的那份。
@@ -2108,13 +2127,18 @@ export function attachLayoutCoordinator(api: DockviewApi, viewport: HTMLElement,
       const st = useWorkspace.getState()
       const saved = requested ?? st.sideWidths[side]
       const key = side === 'bottom' ? 'preferredHeight' : 'preferredWidth'
-      const preferred = Math.max(0, ...api.panels.filter(p => locOfPanel(p) === side).map(p => getView(panelType(p))?.layout?.[key] ?? 0).filter(n => Number.isFinite(n) && n > 0 && n <= 4096))
-      if (saved == null && preferred) return preferred
+      const preferred = saved == null && Math.max(0, ...api.panels.filter(p => locOfPanel(p) === side).map(p => getView(panelType(p))?.layout?.[key] ?? 0).filter(n => Number.isFinite(n) && n > 0 && n <= 4096))
+      if (preferred) return preferred
       if (side === 'bottom') return computeBottomHeight(size.height, saved)
       return saved == null && extensions[side]?.defaultWidth != null ? extensions[side]!.defaultWidth!
         : computeSideWidth(size.width, side, { free: st.sideFree[side], saved, scale: st.sideScale[side] })
     },
-    didResize: (side) => { if (side) captureSideWidths(api, true, side) },
+    elastic: side => {
+      const st = useWorkspace.getState()
+      return side !== 'bottom' && st.elasticSides && st.sideFree[side] && !IS_VIEW_WINDOW
+    },
+    toggle: side => useWorkspace.getState().toggleSidebar(side),
+    didResize: (side, width) => { if (side) captureSideWidths(api, true, side, width) },
     settled: () => { useWorkspace.getState().syncPanelState(); scheduleWorkspaceSave() },
   })
 }

@@ -382,7 +382,7 @@ interface WS {
   syncPanelState(): void
   refreshTabs(): void
   /** opts.split:单列壳没有分屏,不认(照旧就地打开);签名与 dockviewStore 对齐。 */
-  openView(type: string, params?: Record<string, unknown>, loc?: ViewLocation, opts?: { newTab?: boolean; split?: boolean; groupId?: string; background?: boolean }): Leaf | null
+  openView(type: string, params?: Record<string, unknown>, loc?: ViewLocation, opts?: { newTab?: boolean; split?: boolean; groupId?: string; background?: boolean; sourceId?: string }): Leaf | null
   navigateLeaf(leafId: string, type: string, params?: Record<string, unknown>): Leaf | null
   getActiveLeaf(): Leaf | null
   getActiveSideLeaf(side: 'left' | 'right'): Leaf | null
@@ -621,8 +621,16 @@ export const useWorkspace = create<WS>((set, get) => {
       // 可能同步换了 Space(moved):下面一律现读 get()
       const moved = loc === 'main' && !IS_MINI_PANEL && beforeMainOpen?.(type) === true
       const def = getView(type)
+      // A link handoff may have awaited an editor save. Only a deliberate Space redirect
+      // may change its destination. Never replace a different tab that happened to get focus.
+      if (loc === 'main' && opts?.sourceId && !moved && !opts.newTab) {
+        const origin = find(opts.sourceId)
+        if (origin?.loc !== 'main') return null
+        setActive('main', origin.id)
+        return get().navigateLeaf(origin.id, type, params)
+      }
       // singleton 复用(跨桶;reuseKey 语义对齐桌面)
-      if (def?.singleton) {
+      if (def?.singleton && !(opts?.sourceId && opts.newTab)) {
         const reuseKey = params.reuseKey
         const existing = allRecs().find((r) => {
           if (r.type !== type) return false
@@ -653,7 +661,7 @@ export const useWorkspace = create<WS>((set, get) => {
       }
       // 新建 leaf
       const rec: LeafRec = {
-        id: def?.singleton ? type : makeId(type, allRecs().map((r) => r.id)),
+        id: def?.singleton && !find(type) ? type : makeId(type, allRecs().map((r) => r.id)),
         type, loc, params, title: def ? label(def.displayName) : type,
       }
       set((s) => ({ [bucketOf(loc)]: [...s[bucketOf(loc)], rec] } as Partial<WS>))

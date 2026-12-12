@@ -1,0 +1,72 @@
+// @vitest-environment happy-dom
+import React, { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { expect, it, vi } from 'vitest'
+import fc from 'fast-check'
+import { AgentsSpaceView } from './AgentProfileView'
+import { translate } from '../i18n'
+
+const api = vi.hoisted(() => {
+  const agent = { slug: 'writer', name: 'Writer', systemPrompt: 'Write well', shareDefaultMemory: false, cloudSync: true, activityAccess: false }
+  return { agent, save: vi.fn(async (_target: unknown, patch: Record<string, unknown>) => ({ ...agent, ...patch })) }
+})
+vi.mock('../services/backendService', () => ({
+  listAgents: async () => [api.agent], saveAgentDef: api.save,
+  listSkills: async () => [], listTools: async () => ({}), getAgentHarness: async () => ({}), getBuiltinUpdate: async () => null,
+}))
+vi.mock('../stores/appStore', () => {
+  const state = { agentDefs: [api.agent], agentAvatars: {}, sessions: [], runningBySession: {}, engines: [], refreshAgents: vi.fn() }
+  return { useApp: Object.assign((select: (s: typeof state) => unknown) => select(state), { getState: () => state, setState: vi.fn() }) }
+})
+vi.mock('@lcl/engine', () => ({
+  ViewErrorBoundary: ({ children }: React.PropsWithChildren) => children,
+  useWorkspace: { getState: () => ({ leftLeaves: [{ type: 'agents-roster' }] }) },
+}))
+vi.mock('../services/engine/targets', () => ({ homeTarget: () => ({}), accountStorageId: () => null }))
+vi.mock('../achievements/store', () => ({ track: vi.fn() }))
+// Keep unrelated profile panels and their stores out of this test.
+vi.mock('./ProjectProfile', () => ({}))
+vi.mock('./HumanProfile', () => ({}))
+vi.mock('./TeamProfile', () => ({}))
+vi.mock('./AgentSkillsPanel', () => ({}))
+vi.mock('../components/Markdown', () => ({}))
+vi.mock('../components/AgentMemoryPanel', () => ({}))
+vi.mock('../components/AgentMemoryModal', () => ({}))
+vi.mock('../components/AgentLogPanel', () => ({}))
+vi.mock('../components/AgentHarnessPanel', () => ({}))
+vi.mock('../components/AgentSchedulePanel', () => ({}))
+vi.mock('../components/HumanCollaborationPanel', () => ({}))
+vi.mock('../components/UninstallDialog', () => ({}))
+vi.mock('./EngineHarnessRows', () => ({}))
+vi.mock('../components/phoneList', () => ({}))
+vi.mock('./agentProfileNav', () => ({}))
+vi.mock('../components/CapabilityMenu', () => ({ CapabilityMenu: () => null }))
+vi.mock('./AgentStandIns', () => ({ AgentStandInGroup: () => null }))
+
+it('5a94325a9 • editing the active profile never changes a sealed sync preference', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('tangu', { authStatus: async () => ({ loggedIn: true }) })
+  try {
+    await fc.assert(fc.asyncProperty(fc.boolean(), fc.boolean(), fc.boolean(), async (cloudSync, activityAccess, shareDefaultMemory) => {
+      Object.assign(api.agent, { cloudSync, activityAccess, shareDefaultMemory })
+      api.save.mockClear()
+      const host = document.body.appendChild(document.createElement('div'))
+      const root = createRoot(host)
+      try {
+        const props = { params: { agentSlug: 'writer' }, leaf: { setParams: vi.fn() } } as unknown as React.ComponentProps<typeof AgentsSpaceView>
+        await act(async () => root.render(React.createElement(AgentsSpaceView, props)))
+        const field = host.querySelector('[data-field="cloudSync"][data-sealed]')!
+        expect(field.textContent).toContain(translate('sync.sealed'))
+        expect(field.querySelector('input,button')).toBeNull()
+        await act(async () => host.querySelector<HTMLInputElement>('[data-field="activityAccess"] input')!.click())
+        await act(async () => host.querySelector<HTMLButtonElement>('.agent-profile-save button.primary')!.click())
+        expect(api.save).toHaveBeenCalledTimes(1)
+        expect(api.save.mock.calls[0][1]).toEqual({ activityAccess: !activityAccess })
+        await expect(api.save.mock.results[0].value).resolves.toMatchObject({ cloudSync, shareDefaultMemory, systemPrompt: 'Write well' })
+      } finally {
+        await act(async () => root.unmount())
+        host.remove()
+      }
+    }), { seed: 27112026, numRuns: 12 })
+  } finally { vi.unstubAllGlobals() }
+}, 20000)

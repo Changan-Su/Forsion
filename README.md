@@ -208,6 +208,7 @@ Common commands:
 | `desktop/` | `npm run dev` | Start the desktop dev environment. |
 | `desktop/` | `npm run typecheck` | Check desktop types. |
 | `desktop/` | `npm test` | Run desktop unit tests. |
+| `desktop/` | `npm run bench:vault` | Measure local vault indexing and link queries on temporary notes. Set `NOTES` and `ROUNDS` to vary the workload. |
 | `desktop/` | `npm run build` | Build the Electron main process, preload and renderer. |
 | `desktop/` | `npm run dist` | Produce an installer for the current platform. |
 | `desktop/` | `node scripts/dmg-layout-preview.cjs` | macOS only. Build a tiny DMG around an empty app shell to check the installer window (background, icon positions) in Finder without a full build. |

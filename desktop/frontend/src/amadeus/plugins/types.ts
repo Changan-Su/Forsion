@@ -1003,7 +1003,10 @@ export type PluginOpenLayer =
  *  2. Floating: `form` defaults to 'mini' ('side' / 'bottom' count as 'main'). 'mini' unsupported → 'main'; 'main' (the view
  *     itself) unsupported → 'mini'. The Mini look shows `forms.mini.view` when set, otherwise the view itself. */
 export interface PluginOpenOptions {
-  /** Default `{ dock: 'main' }`. */
+  /** Alternative to layer/form. Omit both for the user's default link behavior. */
+  mode?: 'preview' | 'current' | 'newTab' | 'split' | 'newWindow'
+  /** Pass the click so Cmd/Ctrl+click overrides the requested placement. */
+  event?: { metaKey?: boolean; ctrlKey?: boolean }
   layer?: PluginOpenLayer
   form?: PluginViewForm
   /** Which one of this view (Mini windows and floating cards): the same view + key opens the one already there and gives it

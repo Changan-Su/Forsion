@@ -1,3 +1,4 @@
+import { requestLink } from '@amadeus/lib/linkRequest'
 import { Image as CoverImageIcon, Smile as PageSmileIcon } from 'lucide-react'
 // ── v4 统一实例编辑器(生产路径,spec §9 step 3 绞杀者)────────────────────────────
 // 服务对象:v4 素文件(含一切外来 md)与 v4 结构化文件;v3 标记文件不进这里(router.ts 分流)。
@@ -254,7 +255,7 @@ async function saveOneFile(page: string, f: File): Promise<string | null> {
  *  ⚠️ **不能给 PM 渲染出来的节点直接加 class**:ProseMirror 的 DOMObserver 把 contenteditable 里的
  *  外来 DOM 改动当脏数据,同一拍就把节点重绘回去 —— 实测类是挂上了(MutationObserver 抓得到),
  *  但同一个元素在下一个 setTimeout(0) 里已经 isConnected:false,屏幕上一帧都没闪。
- *  所以画一片贴在 body 上的 fixed 覆盖片(和 PDF 引语高亮同思路):不碰文档、不碰编辑器 DOM。
+ *  所以画一片贴在预览容器或 body 上的 fixed 覆盖片(和 PDF 引语高亮同思路):不碰文档、不碰编辑器 DOM。
  *
  *  三条纪律(Codex 评审):①全局单例,连点两条只留最后一片;②端级 zoom 下 rect 是视口 px 而写进
  *  style 的长度会再乘一次 zoom,必须反补偿(老坑);③fixed 跟不了滚动 —— 用户一滚就撤,比错位地
@@ -270,13 +271,15 @@ function dropCiteTip(): void {
   citeTip.el.remove()
   citeTip = null
 }
-function flashCiteTip(r: DOMRect): void {
+function flashCiteTip(r: DOMRect, target: Element | null): void {
   dropCiteTip()
   if (r.width < 1 || r.height < 1) return
   const el = document.createElement('div')
   el.className = 'am-citeflash'
   el.style.cssText = 'position:fixed;pointer-events:none;z-index:60;left:0;top:0'
-  document.body.appendChild(el)
+  // Keep the flash above its own editor and remove it when the preview changes entry.
+  const layer = target?.closest('.lcl-preview-body') ?? document.body
+  layer.appendChild(el)
   const z = (el as HTMLElement & { currentCSSZoom?: number }).currentCSSZoom || 1
   el.style.left = `${(r.left - 4) / z}px`
   el.style.top = `${(r.top - 2) / z}px`
@@ -819,7 +822,7 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
     if (!(el instanceof HTMLElement)) return
     const r = el.getBoundingClientRect()
     if (r.top < 0 || r.top > window.innerHeight - 40) revealBlockAtTop(el)
-    flashCiteTip(el.getBoundingClientRect())
+    flashCiteTip(el.getBoundingClientRect(), el)
   }
 
   /** 异步 slash 项的锚(评审 G3-06,见 pendingInsert.ts):'/query' 消费掉之后**当场**在光标处钉住,结果回来插到那里 ——
@@ -1125,7 +1128,7 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
         saveFiles={saveFiles}
         uploadImage={(f: File) => uploadIntoBody([f], true)}
         // 没带修饰键的点击 / 「打开光标处链接」:文件类目标开在旁边那半屏(openWikiLink 的 split;笔记目标不认它,照旧就地)。
-        onOpenWiki={(name, o) => void store.getState().openWikiLink(name, path, o ?? { split: true })}
+        onOpenWiki={(name, o) => void store.getState().openWikiLink(name, path, o ?? { legacySplit: true })}
         getPageNames={() => store.getState().pages}
         slashOpsRef={slashOps}
         onSlashPick={applySlash}
@@ -1912,9 +1915,9 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         // 折叠失败时这个回调根本不会被调,清零动作放在它里面就永远等不到。
         (refs) => { for (const r of refs) pipe.ownedCards.add(r) },
       ),
-      ...createEmbedLayer({ path, readOnly, flash: flashCiteTip,
+      ...createEmbedLayer({ path, readOnly, flash: rect => flashCiteTip(rect, bodyRef.current),
         // 「打开」键 = 点双链同一口径:没带修饰键时文件类开在旁边那半屏,笔记就地开(见 MarkdownBlock 的 onOpenWiki)。
-        open: (target, o) => void scoped.getState().openWikiLink(target, path, o ?? { split: true }),
+        open: (target, o) => void scoped.getState().openWikiLink(target, path, o ?? { legacySplit: true }),
         alive: () => !pipe.dead && !pipe.retired && !pipe.readOnly && !srcRef.current,
         flush: async () => {
           if (pipe.dead || pipe.retired || pipe.readOnly || srcRef.current) throw new Error(translate('documentTask.sourceGone'))
@@ -3710,7 +3713,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         revealBlockAtTop(el)
         // 引用条落点闪一下 —— 覆盖片走 flashCiteTip(为什么不能直接给标题节点加类,见那边的注释)。
         // 位置同步读:上面的滚动是同步写 scrollTop,此刻的 rect 就是最终位置。
-        if (flash) flashCiteTip(el.getBoundingClientRect())
+        if (flash) flashCiteTip(el.getBoundingClientRect(), el)
       },
       revealBlock: (id, flash) => {
         const v = liveView()
@@ -3736,7 +3739,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
           const el = readingCounterpart(v.dom, readingRoot.current, v.nodeDOM(pos))
           if (!el) return false
           revealBlockAtTop(el)
-          if (flash) flashCiteTip(el.getBoundingClientRect())
+          if (flash) flashCiteTip(el.getBoundingClientRect(), el)
           return true
         }
         // 先 focus、再放选区、显式贴顶滚动 —— 理由同 revealHeading(C-03)。
@@ -3746,7 +3749,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         if (el instanceof HTMLElement) {
           revealBlockAtTop(el)
           // 位置同步读:滚动是同步写 scrollTop,此刻的 rect 就是最终位置(同标题锚)。
-          if (flash) flashCiteTip(el.getBoundingClientRect())
+          if (flash) flashCiteTip(el.getBoundingClientRect(), el)
         }
         return true
       },
@@ -3772,7 +3775,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
           const el = readingCounterpart(v.dom, readingRoot.current, v.nodeDOM(hit.block))
           if (!el) return false
           revealBlockAtTop(el)
-          if (opts?.flash) flashCiteTip(el.getBoundingClientRect())
+          if (opts?.flash) flashCiteTip(el.getBoundingClientRect(), el)
           return true
         }
         // 顺序是死的(G4-01 / C-03):① 先展开藏着命中的会话折叠 —— 两个折叠插件的光标守卫会把放进隐藏区的
@@ -3790,7 +3793,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         }
         if (!(el instanceof HTMLElement) || el === v.dom) return true
         revealBlockAtTop(el)
-        if (opts?.flash) flashCiteTip(el.getBoundingClientRect())
+        if (opts?.flash) flashCiteTip(el.getBoundingClientRect(), el)
         return true
       },
       retire: (movedTo) => {
@@ -4339,7 +4342,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
             if (heading) revealBlockAtTop(heading)
           } else if (hrefKind(href) === 'external') window.open(normalizeHref(href)!, '_blank', 'noopener,noreferrer')
           else if (hrefKind(href) === 'note') void scoped.getState().openWikiLink(noteLinkTarget(href, path, scoped.getState().pages), path)
-          else if (hrefKind(href) === 'file') void amadeus.openAttachment(path, href)
+          else if (hrefKind(href) === 'file' && !requestLink({ inner: href, src: path, attachment: true })) void amadeus.openAttachment(path, href)
         }}
       />}
       {/* Source and reading surfaces leave the owning editor mounted, preserving undo and pending transactions. */}

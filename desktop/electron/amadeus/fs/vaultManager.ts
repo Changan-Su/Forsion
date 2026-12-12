@@ -733,9 +733,9 @@ export class VaultManager {
           return []
         }
       },
-      removeDir: async (rel) => {
+      removeEmptyDir: async (rel) => {
         try {
-          await fs.rm(within(rel), { recursive: true, force: true })
+          await fs.rmdir(within(rel))
           this.forgetTree(within(rel))
           this.emitMutate(within(rel), 'remove')
         } catch {

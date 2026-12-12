@@ -1,3 +1,4 @@
+import { followFile } from './linkNavigation'
 /** 反链面板(右栏 tab;评审 2026-09-27 L-16):
  *  - 已链接:按来源笔记分组,**逐处**列出上下文(索引给的 hits,摘录已去 md 语法;属性区的链接标「属性」)。
  *    旧宿主(云端 / Unit 旧版)没有 hits → 退回单条 snippet。
@@ -90,11 +91,11 @@ export function AmadeusBacklinksView() {
             <div className="amx-list">
               {refs.map((r) => (
                 <div key={r.path} className="amx-backlink-group">
-                  <button className="amx-list-item amx-backlink-src" onClick={(e) => void openNote(r.path, newTabOf(e))} title={r.path}>
+                  <button className="amx-list-item amx-backlink-src" onClick={(e) => go(r.path, newTabOf(e))} title={r.path}>
                     {r.title}
                   </button>
                   {(r.hits ?? (r.snippet ? [{ line: 1, text: r.snippet }] : [])).map((h, i) => (
-                    <button key={`${h.line}:${i}`} className="amx-list-item amx-backlink-hit" onClick={(e) => void openNote(r.path, newTabOf(e))}>
+                    <button key={`${h.line}:${i}`} className="amx-list-item amx-backlink-hit" onClick={(e) => go(r.path, newTabOf(e))}>
                       {h.line === 0 && <span className="amx-backlink-prop">{t('amxbl.prop')}</span>}
                       {h.text}
                     </button>
@@ -115,12 +116,12 @@ export function AmadeusBacklinksView() {
                 <div className="amx-list">
                   {unlinked.map((m) => (
                     <div key={m.path} className="amx-backlink-group">
-                      <button className="amx-list-item amx-backlink-src" onClick={(e) => void openNote(m.path, newTabOf(e))} title={m.path}>
+                      <button className="amx-list-item amx-backlink-src" onClick={(e) => go(m.path, newTabOf(e))} title={m.path}>
                         {m.title}
                       </button>
                       {m.hits.map((h, i) => (
                         <div key={`${h.line}:${i}`} className="amx-backlink-hit amx-mention">
-                          <button className="amx-list-item amx-mention-text" onClick={(e) => void openNote(m.path, newTabOf(e))}>
+                          <button className="amx-list-item amx-mention-text" onClick={(e) => go(m.path, newTabOf(e))}>
                             <MentionText h={h} />
                           </button>
                           {amadeus.linkMention && h.col !== undefined && h.match && (
@@ -144,4 +145,8 @@ export function AmadeusBacklinksView() {
       )}
     </div>
   )
+}
+
+function go(path: string, nt?: { newTab: true }): void {
+  if (!followFile(path, undefined, nt?.newTab)) void openNote(path, nt)
 }
