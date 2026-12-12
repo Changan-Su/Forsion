@@ -134,8 +134,33 @@ async function run(){
   assert(await page.evaluate(()=>{const e=document.querySelector('.dv-render-overlay[data-lcl-loc="main"][data-lcl-visible="true"]');return getComputedStyle(e).paddingLeft==='0px'&&getComputedStyle(e.firstElementChild).borderRadius==='0px'}),'Genesis 2.0 theme lays stable content edge-to-edge (no inset, square paper)')
   await page.evaluate(()=>document.documentElement.dataset.theme='light')
   assert(await page.evaluate(()=>{const e=document.querySelector('.dv-render-overlay[data-lcl-loc="main"][data-lcl-visible="true"]');return getComputedStyle(e).paddingLeft==='8px'&&getComputedStyle(e.firstElementChild).borderRadius!=='0px'}),'default theme restores the inset rounded paper on stable content')
+  // Genesis 2.0 的 sash 静止也画发丝线。逐根分类(sash i 夹在视图 i、i+1 之间):两侧都可见 = 真分界,线居中骑缝;
+  // 前面全不可见(左栏收起)= 线贴主区第一列;后面全不可见(右 / 底收起)= 不画。12-12 实报「左栏收起后边界多一条线」:停着的 sash 线落进主区 2px。
+  const sashLines=()=>page.evaluate(()=>[...document.querySelectorAll('.dockview-theme-lcl .dv-split-view-container')].flatMap(c=>{
+   const h=c.classList.contains('dv-horizontal'),views=[...c.querySelectorAll(':scope>.dv-view-container>.dv-view')],vis=views.map(v=>v.classList.contains('visible')),first=views.find(v=>v.classList.contains('visible'))?.getBoundingClientRect()
+   return [...c.querySelectorAll(':scope>.dv-sash-container>.dv-sash')].map((s,i)=>{
+    const a=getComputedStyle(s,'::after'),m=new DOMMatrix(a.transform==='none'?undefined:a.transform),r=s.getBoundingClientRect()
+    const kind=!vis.slice(i+1).some(Boolean)?'trailing':!vis.slice(0,i+1).some(Boolean)?(h?'leading':'other'):vis[i]&&vis[i+1]?'between':'other'
+    return{axis:h?'h':'v',kind,line:h?r.left+parseFloat(a.left)+m.m41:r.top+parseFloat(a.top)+m.m42,size:parseFloat(h?a.width:a.height),center:h?r.left+r.width/2:r.top+r.height/2,seam:first?(h?first.left:first.top):null,bg:a.backgroundColor}
+   })}))
+  const CLEAR='rgba(0, 0, 0, 0)',settle=()=>page.waitForTimeout(450) // 引擎 ::after 的 background 有 150ms 过渡
+  const g2ok=l=>l.kind==='trailing'?l.bg===CLEAR:l.kind==='leading'?l.bg!==CLEAR&&l.size>=1&&Math.abs(l.line-l.seam)<0.5:l.kind==='between'?l.bg!==CLEAR&&l.size>=1&&Math.abs(l.line+l.size/2-l.center)<0.5:true
+  const g2=async(label,need)=>{await page.evaluate(()=>document.documentElement.dataset.theme='genesis-2');await settle();const lines=await sashLines();const bad=lines.filter(l=>!g2ok(l));assert(!bad.length&&Object.entries(need).every(([k,n])=>lines.filter(l=>l.kind===k).length>=n),`Genesis 2.0 hairlines: ${label}`,bad.length?{bad}:{lines})}
+  await g2('left open: real boundaries centered, parked sashes hidden',{between:1})
   await page.emulateMedia({reducedMotion:'reduce'});await sample(false)
   assert(!(await state()).groups.find(g=>g.loc==='left').visible,'reduced motion reaches collapsed state')
+  await g2('collapsed left: hairline sits on the ribbon seam, not inside main',{leading:1})
+  // 右栏 / 底栏收起:末位停着的组把 sash 推到窗口右缘 / 底缘,不许露半根线。
+  for(const side of ['right','bottom']){if(!(await page.evaluate(s=>probe.ws.getState()[`${s}Visible`],side))){await page.evaluate(s=>probe.ws.getState().toggleSidebar(s),side);await settle()}await page.evaluate(s=>probe.ws.getState().toggleSidebar(s),side);await settle()}
+  await g2('collapsed right / bottom: no hairline at the window edge',{leading:1,trailing:2})
+  // 底栏向下拆成两格再收起:两根停着的 sash 一根在底缘、一根落到主区顶上,都不许画。
+  await page.evaluate(()=>{const ws=probe.ws.getState();if(!ws.bottomVisible)ws.toggleSidebar('bottom')});await settle()
+  await page.evaluate(()=>{const ws=probe.ws.getState();ws.api.groups.find(g=>g.panels[0]?.params.__loc==='bottom').api.setActive();ws.splitActive('down')});await settle()
+  await page.evaluate(()=>probe.ws.getState().toggleSidebar('bottom'));await settle()
+  await g2('collapsed split bottom: no stray hairlines',{trailing:3})
+  await page.evaluate(()=>document.documentElement.dataset.theme='light');await settle()
+  const parked=(await sashLines()).filter(l=>l.kind!=='between')
+  assert(parked.length>=3&&parked.every(l=>l.bg===CLEAR),'default theme keeps parked sashes invisible at rest',parked)
   await page.screenshot({path:path.join(out,'workspace.png')})
   assert(!errors.length,'no uncaught runtime errors',errors)
   console.log(`Artifacts: ${out}`)
