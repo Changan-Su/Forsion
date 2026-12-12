@@ -4,12 +4,12 @@
  */
 import JSZip from 'jszip'
 import { createHash } from 'crypto'
-import { mkdir, writeFile, readFile, readdir, chmod, mkdtemp, rename, rm } from 'fs/promises'
+import { access, mkdir, writeFile, readFile, readdir, chmod, mkdtemp, rename, rm } from 'fs/promises'
 import { join, dirname, basename } from 'path'
 import { effectivePluginId } from '../shared/products'
 import { verifyBundleSignature } from './bundleSignature'
 import { assertMarketplaceRequirements } from '../shared/marketplace'
-import { ADDON_ENGINE_HALF_REASON, ENGINE_HALF_DIRS, declaresExtends, gateDesktopPlugin, hasEngineHalf } from '../shared/amadeus/ipc'
+import { ADDON_ENGINE_HALF_REASON, ENGINE_HALF_DIRS, declaresExtends, gateDesktopPlugin, hasEngineHalf, type PluginBundleInfo } from '../shared/amadeus/ipc'
 import type { FolderLock, StoreRecord, StoreReinstallRequest, StoreReinstallResult } from './addonRebase'
 import { compareMarketVersions } from '../shared/marketPluginUpdates'
 import {
@@ -202,6 +202,47 @@ export async function gateInstalledPlugin(
 }
 
 /**
+ * 捆绑包(bundle)内嵌内容清点:标志文件识别,manifest 无新增字段。引擎插件取 tangu-plugin.json 的真 id
+ * (目录名可与 id 不同;启停级联/引擎列表去重都按 id 对齐),其余三类取目录名 slug。点开头的子目录不算。
+ * 桌面已安装装载器(amadeus/ipc.ts)和商店更新器认「是不是捆绑包」都用这一个,别各写一份:更新器以前另有一套认法(认点开头的子目录),
+ * 会把装载器拒载的包换上去(12-12 返修 E 第二轮第 9 条,A7)。
+ */
+export async function readPluginBundle(pdir: string): Promise<PluginBundleInfo | undefined> {
+  const subDirs = async (sub: string): Promise<string[]> => {
+    try {
+      return (await readdir(join(pdir, sub), { withFileTypes: true }))
+        .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
+        .map((e) => e.name)
+    } catch {
+      return [] // 子目录不存在 = 该类内容为空
+    }
+  }
+  const withMarker = async (sub: string, marker: string): Promise<string[]> => {
+    const out: string[] = []
+    for (const name of await subDirs(sub)) {
+      try { await access(join(pdir, sub, name, marker)); out.push(name) } catch { /* 无标志文件跳过 */ }
+    }
+    return out.sort()
+  }
+  const enginePlugins: string[] = []
+  for (const name of await subDirs('tangu-plugins')) {
+    try {
+      const m = JSON.parse(await readFile(join(pdir, 'tangu-plugins', name, 'tangu-plugin.json'), 'utf8')) as { id?: string }
+      enginePlugins.push(m.id || name)
+    } catch { /* 无/坏 manifest 跳过(引擎侧同样不认) */ }
+  }
+  enginePlugins.sort()
+  const [agents, skills, spaces] = await Promise.all([
+    withMarker('agents', 'config.toml'),
+    withMarker('skills', 'SKILL.md'),
+    withMarker('spaces', 'space.json'),
+  ])
+  return enginePlugins.length || agents.length || skills.length || spaces.length
+    ? { dir: basename(pdir), enginePlugins, agents, skills, spaces }
+    : undefined
+}
+
+/**
  * 代码入口可以没有(读出来是空代码,setup 什么都不做):没写 main,且是捆绑包,或是拓展、入口文件确实不存在(只有「不存在」算没有,
  * 别的读失败照样是读失败)。写了 main 的读不到一律不行。桌面装载器和商店更新器同一条(R1 P1-4)。
  */
@@ -302,8 +343,10 @@ export async function writeStorePlugin(o: {
     })
   } catch (e) {
     // 不回落原地解压:记录读不全 = 不知道这份是不是本机适配过的,原地解压会把它盖掉(读失败 ≠ 空)。storeReinstall 报错时目录没动
-    // ('source' / 'digest' 在动目录之前、'untouched' 挪回了原样、'slot' 留底槽写不进);code 照带着,渲染层认 message 里的码
-    if (record === 'unknown') throw Object.assign(new Error(`${ADDON_KEEP_FAILED}: ${(e as Error)?.message ?? String(e)}`), { code: (e as { code?: unknown })?.code })
+    // ('source' / 'digest' 在动目录之前、'untouched' 挪回了原样、'slot' 留底槽写不进),只有 'moved' 例外:装着的那份挪开了、
+    // 正在作业的留底里(下次启动挪回)—— 那条不包「什么都没换」,原样报(返修 E 第二轮第 8 条)。code 照带着,渲染层认 message 里的码
+    const code = (e as { code?: unknown })?.code
+    if (record === 'unknown' && code !== 'moved') throw Object.assign(new Error(`${ADDON_KEEP_FAILED}: ${(e as Error)?.message ?? String(e)}`), { code })
     throw e
   }
   return r.kept ? { files, kept: { jobId: r.jobId, records: r.records, adapted: r.adapted } } : { files }

@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, safeStorage, shell } from 'electron'
 import { declaredSourcesOf } from '../../shared/storeSources'
-import { IPC, declaresExtends, gateDesktopPlugin, gatePluginManifest, sanitizeGuide, sanitizeOnboarding, sanitizeEvents, sanitizeRequiresPlugins, sanitizeInternalsVerified, PLUGIN_CAPABILITIES,type OnlineVaultRef, type ExternalPluginSource, type PluginBundleInfo, type SupersededInstall } from '@amadeus-shared/ipc'
+import { IPC, declaresExtends, gateDesktopPlugin, gatePluginManifest, sanitizeGuide, sanitizeOnboarding, sanitizeEvents, sanitizeRequiresPlugins, sanitizeInternalsVerified, PLUGIN_CAPABILITIES,type OnlineVaultRef, type ExternalPluginSource, type SupersededInstall } from '@amadeus-shared/ipc'
 import { parseOnlineLandingRound } from '@amadeus-shared/onlineLanding'
 import { addonOverlayOf, addonSamplesOf, extendsOf, installedPluginFields, type InstalledPluginManifest } from '@amadeus-shared/pluginSource'
 import { pluginAddonsEnabled } from '../pluginAddonsFlag'
@@ -47,7 +47,7 @@ import { createManifestPatternLookup, pluginNetRequest } from '../pluginNet'
 import { createPluginSecrets, type PluginSecrets } from '../pluginSecrets'
 import { createPluginStorageHost } from './pluginStorage'
 import { addonReadAllowed, createAddonDataAccess } from '../addonDataAccess'
-import { engineHalfIn, gateInstalledPlugin, pluginEntryOptional } from '../marketInstall'
+import { engineHalfIn, gateInstalledPlugin, pluginEntryOptional, readPluginBundle } from '../marketInstall'
 import { sandboxSelf } from '../sandboxChild'
 import { currentOnlineRoot } from './activeVault'
 import type { PluginStorageRequest } from '@amadeus-shared/pluginStorage'
@@ -677,42 +677,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   }
   ipcMain.handle(IPC.pluginFileExtensions, () => registeredPluginExts)
 
-  // 捆绑包(bundle)内嵌内容清点:标志文件识别,manifest 无新增字段。引擎插件取 tangu-plugin.json 的真 id
-  // (目录名可与 id 不同;启停级联/引擎列表去重都按 id 对齐),其余三类取目录名 slug。
-  const collectBundleInfo = async (pdir: string): Promise<PluginBundleInfo | undefined> => {
-    const subDirs = async (sub: string): Promise<string[]> => {
-      try {
-        return (await fs.readdir(path.join(pdir, sub), { withFileTypes: true }))
-          .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
-          .map((e) => e.name)
-      } catch {
-        return [] // 子目录不存在 = 该类内容为空
-      }
-    }
-    const withMarker = async (sub: string, marker: string): Promise<string[]> => {
-      const out: string[] = []
-      for (const name of await subDirs(sub)) {
-        try { await fs.access(path.join(pdir, sub, name, marker)); out.push(name) } catch { /* 无标志文件跳过 */ }
-      }
-      return out.sort()
-    }
-    const enginePlugins: string[] = []
-    for (const name of await subDirs('tangu-plugins')) {
-      try {
-        const m = JSON.parse(await fs.readFile(path.join(pdir, 'tangu-plugins', name, 'tangu-plugin.json'), 'utf8')) as { id?: string }
-        enginePlugins.push(m.id || name)
-      } catch { /* 无/坏 manifest 跳过(引擎侧同样不认) */ }
-    }
-    enginePlugins.sort()
-    const [agents, skills, spaces] = await Promise.all([
-      withMarker('agents', 'config.toml'),
-      withMarker('skills', 'SKILL.md'),
-      withMarker('spaces', 'space.json'),
-    ])
-    return enginePlugins.length || agents.length || skills.length || spaces.length
-      ? { dir: path.basename(pdir), enginePlugins, agents, skills, spaces }
-      : undefined
-  }
+  // 捆绑包(bundle)内嵌内容清点:marketInstall.ts 的 readPluginBundle,商店更新器认「是不是捆绑包」用同一个(12-12 返修 E 第二轮第 9 条,A7)。
+  const collectBundleInfo = readPluginBundle
   // 拓展包带没带引擎那一半(engineHalfIn)、已安装的门禁(gateInstalledPlugin)、入口可省(pluginEntryOptional)在 marketInstall.ts:
   // 商店更新器暂存 / 换上 / 回退用同一份(12-12 返修 E,R1 P1-4)。按顶层名判、不按 collectBundleInfo 的认法,因为引擎还认点开头的技能目录、跟符号链接。
   /** 拓展没写 main 时 main.js 可以没有;只有「文件不存在」算没有,别的读失败照样报错(读失败 ≠ 空)。 */

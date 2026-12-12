@@ -56,7 +56,8 @@ export async function assertNotContentAddon(buf: Buffer, itemId: string, kind: M
   } catch { return } // 包的好坏 checkMarketPackage 判过
   if (!manifest || typeof manifest !== 'object' || !declaresExtends(manifest as { extends?: unknown })) return
   const k = await kind(itemId)
-  if (!k) throw new Error('resolve: add-on kind unreadable')
+  // 服务端答了、却没说种类({ kind: null },详情里没有 addon 那一格)同样是不知道:不放行(12-12 返修 E 第二轮第 4 条)
+  if (!k || typeof k.kind !== 'string' || !k.kind) throw new Error('resolve: add-on kind unreadable')
   if (k.kind === 'content') throw new Error('install: content add-on')
 }
 
