@@ -20,6 +20,7 @@
 //   S5(在 S0 之前跑,不看 Xuan 版本)右栏抽屉在手机上开得出来(状态 right = 顶栏有右栏钮;另有右缘左滑),但白板不带「素材库」标签(features/amadeus.tsx:单列壳不给 board-library)。
 //   S6 选中一个形状 → 出 `[data-testid="board-phone-drawer"]`。
 //   S7 右栏抽屉开着时「⋯」→「画布与纸张」:右栏先收起,出 `[data-testid="board-phone-canvas"]` 底部抽屉(不压在抽屉底下)。
+//   S7b 抽屉里点画布背景(引擎取色器的触发钮):完整色板浮层出来,且压在抽屉之上(色块中心 elementFromPoint 落在它自己身上)。
 //   S8 「⋯」→「素材库」:出引擎自己的素材库侧栏(.layer-ui__library / .library-menu)。
 //
 // 用法(desktop 目录):npm run check:boardphone(自起 mobile 的 vite,空闲端口;跑完自己关)
@@ -408,6 +409,25 @@ async function main() {
       const rightAfter = await rightOpen()
       check('S7 右栏开着时「⋯」→「画布与纸张」:右栏先收起,出 [data-testid="board-phone-canvas"] 底部抽屉', !!s7 && rightBefore && !rightAfter, JSON.stringify({ rightBefore, rightAfter, sheet: s7 }))
       await shot('3-canvas')
+      // S7b:手机档的引擎取色器只有一颗触发钮,点开才是色板 —— 浮层得在抽屉之上,点得到
+      const trig = await rectOf(page, '[data-testid="board-phone-canvas"] .color-picker-container button')
+      let s7b = { trigger: !!trig }
+      if (trig) {
+        await page.touchscreen.tap(trig.x + trig.w / 2, trig.y + trig.h / 2)
+        await page.waitForTimeout(600)
+        s7b = { ...s7b, ...(await page.evaluate(() => {
+          const sw = [...document.querySelectorAll('.color-picker-content--default .color-picker__button')].find((e) => e.getClientRects().length)
+          if (!sw) return { swatches: 0 }
+          const r = sw.getBoundingClientRect()
+          const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)
+          return { swatches: document.querySelectorAll('.color-picker-content--default .color-picker__button').length, onTop: !!hit && (hit === sw || sw.contains(hit)) }
+        })) }
+        await page.screenshot({ path: path.join(OUT, '3b-canvas-picker.png') })
+        await shot('3b-canvas-picker')
+        await page.keyboard.press('Escape')
+        await page.waitForTimeout(400)
+      }
+      check('S7b 抽屉里点画布背景:完整色板浮层出来、在抽屉之上', !!s7b.swatches && s7b.onTop === true, JSON.stringify(s7b))
       const grip = await rectOf(page, '[data-testid="board-phone-canvas"] .amx-sheet-grip')
       if (grip) { await page.touchscreen.tap(grip.x + grip.w / 2, grip.y + grip.h / 2); await page.waitForTimeout(500) }
     } else check('S7 「⋯」→「画布与纸张」底部抽屉', false, '半屏里没有 canvas 行')
