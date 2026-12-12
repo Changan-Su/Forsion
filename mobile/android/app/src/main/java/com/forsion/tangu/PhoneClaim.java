@@ -25,7 +25,7 @@ import java.util.Locale;
  * - token 每次现读(NativeConfig.token),日志只记 phase 与状态码,不写载荷、不写 token。
  * 全部是阻塞调用,只在 PhoneControlPlugin 自己的线程池上跑(每条指令一个实例,实例不跨线程共享)。
  */
-final class PhoneClaim {
+final class PhoneClaim implements AutoCloseable {
     private static final String TAG = "PhoneControl";
     private static final int CONNECT_MS = 10_000;
     private static final int READ_MS = 15_000;
@@ -55,10 +55,37 @@ final class PhoneClaim {
         }
     }
 
-    PhoneClaim(Context ctx, String apiBase, String runId, String ackId) {
+    private final UnitRelay.Local engine;
+    private final String localToken;
+
+    static PhoneClaim open(Context ctx, boolean local, String runId, String ackId) {
+        if (!local) {
+            String base = NativeConfig.apiBase(ctx);
+            return base == null ? null : new PhoneClaim(ctx, base, runId, ackId, null, null);
+        }
+        // Pin this exact running process for all phases. Never restart or fall back to the cloud.
+        return openLocal(ctx, UnitPlugin.localEngineRoute(ctx), runId, ackId);
+    }
+
+    static PhoneClaim openLocal(Context ctx, UnitRelay.Local engine, String runId, String ackId) {
+        if (engine == null) return null;
+        UnitRelay.Endpoint ep = engine.acquire(false);
+        if (ep == null) return null;
+        return new PhoneClaim(ctx, "http://127.0.0.1:" + ep.port, runId, ackId, engine, ep.token);
+    }
+
+    String accountKey() { return PhoneVerbs.leaseKey(localToken); }
+
+    @Override public void close() {
+        if (engine != null) engine.ended();
+    }
+
+    private PhoneClaim(Context ctx, String apiBase, String runId, String ackId, UnitRelay.Local engine, String localToken) {
+        this.engine = engine;
+        this.localToken = localToken;
         this.ctx = ctx.getApplicationContext();
         this.ackId = ackId;
-        this.url = apiBase + "/agent/runs/" + enc(runId) + "/inquiries/" + enc(ackId);
+        this.url = apiBase + "/agent/runs/" + enc(runId) + (ackId == null ? "/abort" : "/inquiries/" + enc(ackId));
         byte[] b = new byte[16];
         RNG.nextBytes(b);
         StringBuilder hex = new StringBuilder(32);
@@ -104,14 +131,14 @@ final class PhoneClaim {
 
     private JSONObject post(JSONObject body, String phase, boolean retry) {
         for (int attempt = 0; attempt < (retry ? 2 : 1); attempt++) {
-            String token = NativeConfig.token(ctx);
+            String token = engine == null ? NativeConfig.token(ctx) : localToken;
             if (token == null) {
                 Log.w(TAG, "[phone] " + phase + " skipped: not signed in (" + ackId + ")");
                 return null;
             }
             HttpURLConnection c = null;
             try {
-                c = (HttpURLConnection) new URL(url).openConnection();
+                c = (HttpURLConnection) (engine == null ? new URL(url).openConnection() : new URL(url).openConnection(java.net.Proxy.NO_PROXY));
                 c.setConnectTimeout(CONNECT_MS);
                 c.setReadTimeout(READ_MS);
                 c.setRequestMethod("POST");
@@ -143,6 +170,14 @@ final class PhoneClaim {
         }
         return null;
     }
+
+    static void abortLocal(Context ctx, String runId) {
+        try (PhoneClaim wire = open(ctx, true, runId, null)) {
+            if (wire != null) wire.abort();
+        }
+    }
+
+    void abort() { post(new JSONObject(), "abort", false); }
 
     private static String read(InputStream in) throws IOException {
         try (InputStream s = in) {

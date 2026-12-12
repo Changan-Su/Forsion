@@ -159,7 +159,10 @@
     <!-- 手机操控的包可见性(Android 11+):只声明要用的几类 Intent,不申请 QUERY_ALL_PACKAGES。
          LAUNCHER 让「按名字打开 App」与目标 App 的显示名可见;其余让 resolveActivity 能判定接手者(R1/R3 分级)。
          ⚠️ 带 <data> 的过滤器只匹配同样带 data 的查询:DIAL/SENDTO 必须写 scheme,SEND 必须写 mimeType。 -->
+    <!-- The companion declares this signature permission. -->
+    <uses-permission android:name="com.forsion.tangu.permission.DRIVE_HANDS" />
     <queries>
+        <package android:name="com.forsion.tangu.hands" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />

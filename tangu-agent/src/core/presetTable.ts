@@ -93,8 +93,9 @@ export const CHAT_PRESET_DEFERRED: ReadonlySet<string> = new Set([
   'read_plugin_settings', // Explicit read-only plugin fields; source capability is checked independently.
   'session_status', // 只读:本会话的上下文占用 / 已花 token / 用时(「上下文还剩多少」多半就是在聊天里问的)
   'forsion_account', 'forsion_account_action', 'publish_web_page', // Forsion 账号:读额度 / 积分 / 套餐;动作每次由用户在卡上确认(approval:'always',聊天会话照样问)
-  // 手机操控 T1(clientCapability 中央闸另管可见性;带能力的工具在 chat 面按能力放行,这里列名是让内置五件按需装载)
+  // 手机操控 T1 / Mobile Use(可见性另由 clientCapability 中央闸控制)
   'phone_open', 'phone_navigate', 'phone_compose', 'phone_system', 'phone_control',
+  'phone_observe', 'phone_tap', 'phone_type', 'phone_scroll', 'phone_key',
   'get_marketplace_plugin', // 商店条目详情:搜完拿到 ID、用户追问才用(搜索结果通常够推荐),不常驻
   // 商店投稿更新(官方 Forsion Extend 捆绑包里的引擎插件提供,见 CHAT_PRESET_OFFICIAL_PLUGIN):查 / 提交作者自己条目的新版本。
   // 提交那件每次由用户在卡上确认(approval:'always');定义与目录行文案(英文)在插件里。

@@ -225,10 +225,16 @@ function PartsDemo() {
  * 假 web 实现(Capacitor 同名插件先注册者赢),再按生产的组件与状态源登记 surface —— 开关读的仍是「原生」回报。
  */
 async function mountPhoneRow(): Promise<void> {
-  let enabled = false
+  // ?phone=engine_missing|engine_update|missing|signature_mismatch|proto_mismatch|disabled|ready
+  const hands = new URLSearchParams(location.search).get('phone') || undefined
+  let enabled = !!hands
   registerPlugin('PhoneControl', {
     web: {
-      status: async () => ({ enabled, capabilities: enabled ? ['phone.intents'] : [], foreground: true, proto: 1 }),
+      status: async () => ({
+        enabled, hands, capabilities: enabled ? ['phone.intents', ...(hands === 'ready' ? ['phone.hands'] : [])] : [],
+        foreground: true, proto: 1,
+      }),
+      openAccessibilitySettings: async () => { console.info('[harness] openAccessibilitySettings') },
       setEnabled: async (o: { enabled: boolean }) => { enabled = o.enabled; return { enabled } },
       configure: async () => ({}),
       exec: async () => ({ accepted: false }),
@@ -236,7 +242,7 @@ async function mountPhoneRow(): Promise<void> {
   })
   const [{ setPhoneControlEnabled }, { PhoneControlRow }] = await Promise.all([import('./phoneControl'), import('./PhoneControlRow')])
   registerClientSurface('phone', { capabilities: () => [], exec: () => undefined, SettingsRow: PhoneControlRow })
-  await setPhoneControlEnabled(false) // 顺带拉一次状态
+  await setPhoneControlEnabled(enabled) // 顺带拉一次状态
 }
 
 /**

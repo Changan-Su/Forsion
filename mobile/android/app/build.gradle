@@ -26,7 +26,8 @@ def localEngineBaseSrc = { ->
 android {
     namespace "com.forsion.tangu"
     compileSdk rootProject.ext.compileSdkVersion
-    buildFeatures { compose true; buildConfig true }
+    buildFeatures { compose true; buildConfig true; aidl true }
+    sourceSets { main { aidl.srcDirs += '../aidl' } }
     kotlinOptions { jvmTarget = '21' }
     // 原生栏的布局 / 读屏语义单测(NativeChromeBarLayoutTest)让 Compose 跑在 JVM 上(Robolectric),要用到应用的资源与清单。
     testOptions { unitTests { includeAndroidResources = true } }
@@ -61,18 +62,6 @@ android {
         // the base is already xz: stored, not deflated again (and readable as a plain stream)
         androidResources { noCompress += ['xz'] }
     }
-    signingConfigs {
-        // 正式签名走环境变量(CI 由 secrets 注入,见 build-desktop.yml);变量缺席时该配置为空、
-        // release 不挂签名(CI 那时改出 debug 包),本地 Android Studio 流程不受影响。
-        release {
-            if (System.getenv("ANDROID_KEYSTORE_PATH")) {
-                storeFile file(System.getenv("ANDROID_KEYSTORE_PATH"))
-                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
-                keyAlias System.getenv("ANDROID_KEY_ALIAS")
-                keyPassword System.getenv("ANDROID_KEY_PASSWORD")
-            }
-        }
-    }
     buildTypes {
         debug {
             // 并装预览(debug 签名,不碰正式 keystore):
@@ -97,14 +86,13 @@ android {
         release {
             buildConfigField 'boolean', 'NATIVE_PREVIEW_SAMPLE', 'false'
             buildConfigField 'boolean', 'WEBVIEW_INSPECTABLE', 'false'
-            if (System.getenv("ANDROID_KEYSTORE_PATH")) {
-                signingConfig signingConfigs.release
-            }
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
     }
 }
+
+apply from: '../signing.gradle'
 
 repositories {
     flatDir{
@@ -205,6 +193,8 @@ tasks.matching { it.name ==~ /package(Debug|Release)/ }.configureEach { t ->
         apks.each { apk ->
             def zip = new java.util.zip.ZipFile(apk)
             try {
+                def schema = zip.getEntry('assets/phoneMcp.json')
+                if (schema == null) throw new GradleException("${apk.name}: missing phone MCP tool catalog")
                 def entries = zip.entries().toList().findAll { it.name.startsWith('assets/local-engine/') }
                 if (localEngine) {
                     def e = zip.getEntry('assets/local-engine/base.tar.xz')
@@ -222,4 +212,23 @@ tasks.matching { it.name ==~ /package(Debug|Release)/ }.configureEach { t ->
             }
         }
     }
+}
+
+// The on-device MCP service and the agent must publish the very same tool schemas.
+abstract class StagePhoneCatalog extends DefaultTask {
+    @InputFile @PathSensitive(PathSensitivity.RELATIVE)
+    abstract RegularFileProperty getCatalog()
+    @OutputDirectory
+    abstract DirectoryProperty getOutputDirectory()
+    @TaskAction void stage() {
+        outputDirectory.file('phoneMcp.json').get().asFile.bytes = catalog.get().asFile.bytes
+    }
+}
+def phoneSchemas = tasks.register('stagePhoneMcp', StagePhoneCatalog) {
+    catalog.set(layout.projectDirectory.file('../../../tangu-agent/src/contracts/phoneMcp.json'))
+}
+androidComponents {
+    onVariants(selector().all(), { variant ->
+        variant.sources.assets.addGeneratedSourceDirectory(phoneSchemas) { it.outputDirectory }
+    } as Action)
 }

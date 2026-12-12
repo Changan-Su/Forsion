@@ -161,6 +161,15 @@ public final class LocalEngine {
         }
     }
 
+    /** Advisory only. The real device handshake compares the complete tool schemas. */
+    public String handsRequirement() {
+        LocalEngineInstaller.Installed installed = installerFor().installed();
+        if (installed == null) return "engine_missing";
+        String version = installed.bad.contains(installed.engineVersion) ? installed.prevVersion : installed.engineVersion;
+        return version != null && new File(paths.engineDir(version), "dist/contracts/phoneMcp.json").isFile()
+                ? null : "engine_update";
+    }
+
     public boolean available() { return paths.launcherBundled(); }
 
     public void addListener(Listener l) { listeners.add(l); }

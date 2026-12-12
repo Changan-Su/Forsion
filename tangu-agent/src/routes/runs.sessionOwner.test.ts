@@ -21,6 +21,7 @@ import runsRouter from './runs.js';
 const sessions = new Map<string, string>(); // 会话 id → 归属
 const runs: Array<{ sessionId: string; userId: string }> = [];
 let ownerReads = 0;
+let clientCaps: string[] | undefined;
 /** 非空时:接下来的 left 次「读归属」各自先读完,再等到全部到齐才返回 —— 几个请求都在别人插入之前读到了「没有」。 */
 let together: { left: number; go: Array<() => void> } | null = null;
 
@@ -48,7 +49,7 @@ beforeAll(() => {
       },
       // INSERT … ON CONFLICT (id) DO NOTHING
       autoCreateSession: async (s: { id: string; userId: string }) => { if (!sessions.has(s.id)) sessions.set(s.id, s.userId); },
-      createRun: async (r: { sessionId: string; userId: string }) => { runs.push({ sessionId: r.sessionId, userId: r.userId }); },
+      createRun: async (r: { sessionId: string; userId: string; input: { clientCapabilities?: string[] } }) => { clientCaps = r.input.clientCapabilities; runs.push({ sessionId: r.sessionId, userId: r.userId }); },
     }),
   });
   const app = express();
@@ -104,4 +105,24 @@ describe('POST /agent/runs:会话归属', () => {
     expect(runs).toEqual([{ sessionId: 's-race', userId: owner }]);
     expect(enqueueRun).toHaveBeenCalledTimes(1);
   });
+});
+
+it('Mobile Use is accepted only on the loopback phone engine from mobile, with no remote provenance', async () => {
+  const post = async (client: string, headers: Record<string, string> = {}) => {
+    const r = await fetch(`${base}/agent/runs`, {
+      method: 'POST', headers: { Authorization: 'Bearer u1', 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify({ session_id: 'mobile', model_id: 'm1', message: 'hello', client,
+        client_capabilities: ['phone.intents', 'phone.hands'] }),
+    });
+    expect(r.status).toBe(200);
+    return clientCaps;
+  };
+  try {
+    vi.stubEnv('TANGU_PHONE', undefined);
+    expect(await post('mobile/1')).toEqual(['phone.intents']);
+    vi.stubEnv('TANGU_PHONE', '1');
+    expect(await post('desktop/1')).toEqual(['phone.intents']);
+    expect(await post('mobile/1', { 'x-forsion-remote': 'lan' })).toEqual(['phone.intents']);
+    expect(await post('mobile/1')).toEqual(['phone.hands', 'phone.intents']);
+  } finally { vi.unstubAllEnvs(); }
 });

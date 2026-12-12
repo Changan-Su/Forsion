@@ -12,6 +12,8 @@
  */
 import { getRawSection } from './config.js';
 
+export const PHONE_HANDS = 'phone.hands';
+
 export function phoneMode(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.TANGU_PHONE === '1';
 }

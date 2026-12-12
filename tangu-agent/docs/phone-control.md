@@ -1,6 +1,6 @@
 # 手机操控(Phone control)· 接缝契约
 
-> 状态:MVP-1(T1 快通道)实现中。方案与取舍见 Forsion 仓根
+> 范围为 T1 快通道与 Android 本机 Mobile Use。最初的方案与取舍见 Forsion 仓根
 > `docs/ToBeImproved/PokeClaw_安卓版地基评估_2026-09-25.md` 与实施计划。
 > 本文件是**三层之间的唯一契约**:引擎(`tangu-agent`)、共享渲染层(`desktop/frontend`)、
 > 移动端(`mobile/src` + `mobile/android`)。改线协议必须同时改本文件。
@@ -17,7 +17,7 @@ model → phone_* 工具 (tangu-agent, builtin) → ctx.requestClientAction
 
 - **引擎的 pending 表是唯一权威**:原生没 claim 到 nonce 就绝不执行。重放、至少一次投递、
   worker 重启、JS 伪造,都在 claim 这一步 fail closed(410)。
-- **token 与 apiBase 由原生自取**,绝不接受 JS 传入:token 读 SharedPreferences
+- **token 与 apiBase 由原生自取**,绝不接受 JS 传入。本机请求使用 §9.1 的引擎地址和本地令牌。云端 T1 的 token 读 SharedPreferences
   `CapacitorStorage` 的 `forsion_token`;apiBase 读 APK 内 `assets/public/forsion-native.json`
   (vite 构建时生成,与 `mobile/src/capacitorAuth.ts` 的 `apiBase()` 同一规则)。
 - **开关在原生**:`setEnabled(true)` 必须经原生对话框确认,存原生自有 SharedPreferences
@@ -28,17 +28,17 @@ model → phone_* 工具 (tangu-agent, builtin) → ctx.requestClientAction
 - run 请求体字段 `client_capabilities: string[]`(`POST /agent/runs`)。
 - 引擎消毒:数组、≤16 项、每项 `/^[a-z][a-z0-9-]{0,23}\.[a-z0-9-]{1,16}$/`、去重、排序 →
   `input.clientCapabilities`。不合法项静默丢弃。
-- 已定义能力:`phone.intents`(T1)、`phone.ui`(T2,伴随包健康时才声明)、`plugin.sandbox`(桌面插件沙箱,
+- 已定义能力:`phone.intents`(T1)、`phone.hands`(Mobile Use,仅本机 Android,见 §9)、`plugin.sandbox`(桌面插件沙箱,
   契约 [plugin-sandbox.md](plugin-sandbox.md))。
 - 工具闸(`toolRegistry.ts` 中央闸,default-deny):`ctx.client` 匹配该 ns 的端(`CLIENT_FOR_NS`:`plugin` → `^desktop/`,
   其余缺省 `^mobile/`)**且**
   `ctx.clientCapabilities` 含该工具的 `clientCapability` **且** 非子代理 / 计划模式 / 通道会话 /
   讨论 **且** 工具名以 `<ns>_` 开头(`phone.intents` → `phone_`)。chat 预设按「带 clientCapability」
-  放行,不看工具来源(内置与插件等价)。
+  放行,通常不看工具来源。设备 MCP 的 `phone.hands` 只给内置工具。
 - 请求通道按工具收窄(`toolRegistry.bindClientActionToTool`,由 `registry.executeTool` 每次调用套上):
   agentLoop 装配的 `ctx.requestClientAction` 是 run 级原件(只按本 run 的能力判 ns);工具执行时,
   **没声明 `clientCapability` 的工具拿到 undefined**,声明了的只能发自己能力的 ns(`phone.intents` → `phone`),
-  别的 ns 立即 `undeclared`、不发事件。工具的 `isEnabledFor` 一律拿不到它。否则同 run 里任何插件工具都能
+  别的 ns 立即 `undeclared`、不发事件。`phone.mcp` 另核 exact capability,仅 `phone.hands` 可用。工具的 `isEnabledFor` 一律拿不到它。否则同 run 里任何插件工具都能
   直调 `requestClientAction({ns:'phone',…})` 绕过上面的中央闸。
 
 ## 3. 线协议
@@ -151,7 +151,7 @@ ackId 不在本机 LRU(256)。任何一条不符 → 不 claim、不执行、不
 ```ts
 registerClientSurface(ns: string, s: {
   capabilities(): string[]                         // 同步;移动端读原生 status 的缓存
-  exec(req: { runId: string; ackId: string; body: string }): void | Promise<void>
+  exec(req: { runId: string; ackId: string; body: string; local?: boolean }): void | Promise<void>
   onRunEnd?(runId: string): void                   // 尽力而为
   onReset?(): void                                 // 登出 / 鉴权重置(不走 endRun 的路径)
   SettingsRow?: React.ComponentType                // 设置 → 高级 页里渲染
@@ -166,13 +166,16 @@ collectClientCapabilities(): string[]              // startRun body 用;web 为 
 
 | 方法 | 入参 | 返回 |
 |---|---|---|
-| `status` | — | `{enabled, capabilities: string[], foreground: boolean, proto: 1}` |
+| `status` | — | `{enabled, capabilities: string[], foreground: boolean, proto: 1, hands?: string, sdk: number}` |
 | `setEnabled` | `{enabled}` | `{enabled}`(开启需原生确认框;用户拒绝返回 `enabled:false`) |
 | `configure` | `{strings: Record<string,string>}` | `{}` |
-| `exec` | `{runId, ackId, body}` | 立即 resolve `{accepted: boolean}`;执行与回执在原生线程异步完成 |
+| `exec` | `{runId, ackId, body, local?}` | 立即 resolve `{accepted: boolean}`;执行与回执在原生线程异步完成 |
 
 `configure.strings` 键:`enableTitle`、`enableBody`、`enableConfirm`、`cancel`、`confirmTitle`、
-`confirmBody`(含 `{app}` `{target}`)、`confirmAllow`、`confirmDeny`。
+`confirmBody`(含 `{app}` `{target}`)、`confirmAllow`、`confirmDeny`。另外传入
+`leaseTitle`、`leaseBody`(含 `{minutes}`)、`leaseAllow`、`leaseDeny`、`pillLabel`、`pillStop`。
+`openAccessibilitySettings()` 打开 Android 设置供用户手动授权。
+`endRun({runId})` 结束该任务的控制。`resetHands()` 用于登出或重置。
 
 ## 7. 后台存活(依赖灵动岛前台服务)
 
@@ -188,3 +191,74 @@ dataSync 前台服务**(`LiveIslandService`,有 run 在跑时由 `mobile/src/liv
 - live:`cd tangu-agent && npm run build && npm run live:harness -- --only phone --exec-mode sandbox`。
 - 模拟器:`mobile/scripts/phone-control-emu.cjs`(AVD + CDP + 假引擎)。含 commit 慢回过期、确认后按 Home、
   确认框挂着时另一条指令的 claim / 排队 / 排队超期(假引擎的 `commitDelayMs` 旋钮)。
+
+- Mobile Use 回归可在 `tangu-agent` 运行 `npm test -- phoneUiTools clientAck clientCapabilityGate runs.sessionOwner toolImages.mcp`。
+  真模型台架单独跑 `npm run live:harness -- --only phonehands --model codex/gpt-6-luna`。此场景启用手机模式，
+  真实引擎和模型经 SSE 和 HTTP 回执操作模拟手机，答案只在点击后的屏幕出现。它不验证 Android 无障碍和真机后台存活。
+
+## 9. Android 本机 Mobile Use
+
+### 9.1 可用范围与传输
+
+- 手机开关打开、本机引擎可用、同签名的 Forsion Hands 伴随包协议兼容且无障碍服务就绪时，原生报告
+  `phone.hands`。只有选择本机手机引擎时渲染层才发送此能力。云端 T1 仍可用。
+- 引擎在 `POST /agent/runs` 校验 `TANGU_PHONE=1`、回环连接、`mobile/*` 和无远程来源。
+  工具目录、装载与按名执行经同一个能力闸，拒绝子代理、讨论、计划、通道、Muse 和自动化。
+  远程插话会撤销正在等待的手机 MCP 请求，并阻止本次任务继续发起新请求。
+- 主包的 `PhoneMcpServer` 是内嵌服务，不开放新端口。消息经 §3.1 的 `ns="phone", op="mcp"` 传输，
+  `args` 为完整 JSON-RPC 2.0 消息。每条都单独走 §3.2 的 claim 和 result。手机使用原生绑定的当前
+  引擎端口与本地令牌，直连 `http://127.0.0.1:<port>/agent/runs/…`。本机不可用时拒绝，禁止回落云端。
+
+### 9.2 握手与调用
+
+每个 run 首次使用时依次发 `initialize` (协议 `2025-06-18`)、无 id 的 `notifications/initialized`、
+`tools/list`，之后用 `tools/call`。请求 id 为独立随机字符串。通知只返回传输层 `ok:true`。
+其余成功传输的 `text` 为完整 JSON-RPC 响应，必须核对 id 和版本。引擎校验
+[共享工具定义](../src/contracts/phoneMcp.json)的名称与输入结构，忽略设备额外提供的工具及提示。
+
+```json
+{"jsonrpc":"2.0","id":"a1","method":"tools/call","params":{"name":"phone_tap","arguments":{"node":3,"obs":42}}}
+```
+
+`result` 带 `content:[{type:"text",text:…}]`、`isError` 及 `structuredContent:{code?,error?}`。
+可选截图使用外层回执的 `image`，避免在 48000 字符的 JSON 文本中编码。调用与 T1 共用串行执行道，
+`phone_open` 等交接后优先观察前台应用。T1 启动应用仍受 Android 前台限制。
+
+| 工具 | 行为 |
+|---|---|
+| `phone_observe` | 读取前台应用和元素，仅在文字不足时请求 `screenshot:true` |
+| `phone_tap` | 优先 `node,obs`，无句柄时可用 `x,y`，支持 `long` |
+| `phone_type` | 指定文本框或使用当前焦点，`text` 最长 5000 字符，支持 `append`，不自动提交 |
+| `phone_scroll` | `direction` 取上下左右，可指定滚动区域 |
+| `phone_key` | `back`、`home`、`recents`、`notifications` |
+
+### 9.3 观察与隐私
+
+变更后返回新观察。最多 250 个元素、12000 字符。使用编号 `[n]` 时必须附上该屏幕的 `obs`。
+原生可按节点签名重新匹配并在首行报告 `n12 (obs 6) re-bound to n15`。无法唯一匹配时重新观察。
+第三方文字放入 `<phone_data>`，中和尖括号并明确标为不可信。截图走 `collectImage` 的不可信路径。
+成功结果仅在本轮模型上下文提供原始屏幕文本，工具记录使用 `persistPlaceholder`。失败不转交屏幕、
+截图和原始异常。所选模型或辅助视觉模型仍可收到屏幕数据。工具参数、输入文字和模型引用可能进入记录。
+
+### 9.4 操作限制
+
+原生检查受保护应用、权限和安全设置，遮蔽密码与敏感支付应用，限制只读应用的操作，拒绝可识别的
+发送、拨号、保存、提交、删除或付款等最终按钮。策略为启发式，可能遗漏图标、语言或应用。
+模型也必须停在最终确认之前，密码、验证码和支付信息交给用户处理。
+
+### 9.5 同意、停止与超时
+
+授权只属于当前引擎和 run，最长 10 分钟。每个屏幕动作都先经原生授权检查，再由主包确认
+`commit`，随后交给伴随包执行。界面保留停止入口。引擎对握手消息给 10 秒执行时间，
+对每次工具调用给 90 秒，包含用户阅读确认的时间。领取前与领取后的中止语义沿用 §3.4。
+
+### 9.6 失败指引
+
+- `hands_missing`、`hands_disabled`、`hands_signature_mismatch`、`mcp_incompatible` 要求用户检查安装或设置。
+- `locked`、`lease_declined`、`protected_app`、`read_only_app`、`redacted`、`commit_target` 停止操作，交还用户。
+- `stale_handle` 先重新观察。`mcp_invalid`、`outcome_unknown` 和已领取但未报告结果的动作需要先核实，禁止盲重试。
+
+### 9.7 生命周期
+
+主包以当前本地令牌的摘要和 run id 绑定任务。切换账号、关闭开关或结束任务时取消对应控制。
+引擎只在该次运行的冻结能力对象上关联握手状态，不在跨任务缓存保存屏幕或截图。

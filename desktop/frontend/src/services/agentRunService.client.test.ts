@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { startRun } from './agentRunService'
-import { connectionTarget } from './engine/targets'
+import { connectionTarget, installEngineHost, targetForRef } from './engine/targets'
+import { PHONE_REF } from './engine/phoneEngine'
 import { __resetClientSurfacesForTest, registerClientSurface } from './clientSurfaces'
 import { uiRendererCapabilities } from './uiRendererCapabilities'
 
@@ -15,8 +16,8 @@ const cfg = {
   modelId: 'model',
 } as any
 
-async function sentBody(): Promise<any> {
-  await startRun(connectionTarget(cfg), { sessionId: 's', message: 'hello' })
+async function sentBody(target = connectionTarget(cfg)): Promise<any> {
+  await startRun(target, { sessionId: 's', message: 'hello' })
   const init = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith('/agent/runs'))?.[1]
   return JSON.parse(String(init?.body || '{}'))
 }
@@ -60,11 +61,29 @@ describe('startRun client tag', () => {
   })
 
   it('client_capabilities 取请求时已注册能力面的并集', async () => {
+    vi.stubGlobal('window', { tangu: { mobile: true } })
+    const mobile = ['marketplace-cards.v2', ...uiRendererCapabilities('mobile')]
     let on = false
     registerClientSurface('phone', { capabilities: () => (on ? ['phone.intents'] : []), exec: () => {} })
-    expect((await sentBody()).client_capabilities).toEqual(DESKTOP)
+    expect((await sentBody()).client_capabilities).toEqual(mobile)
     on = true // 移动端开关随时会变:不能在注册时冻结
     vi.mocked(fetch).mockClear()
-    expect((await sentBody()).client_capabilities).toEqual(['phone.intents', ...DESKTOP])
+    expect((await sentBody()).client_capabilities).toEqual(['phone.intents', ...mobile])
+  })
+
+  it('only the on-device engine can use hands, and remote units receive no phone capabilities', async () => {
+    vi.stubGlobal('window', { tangu: { mobile: true, localEngine: {} } })
+    installEngineHost({ cfg: () => cfg, desktopConfig: () => ({ cloudApiBase: cfg.backendUrl }) })
+    registerClientSurface('phone', { capabilities: () => ['phone.intents', 'phone.hands'], exec: () => {} })
+    registerClientSurface('watch', { capabilities: () => ['watch.tap'], exec: () => {} })
+    const common = ['watch.tap', 'marketplace-cards.v2', ...uiRendererCapabilities('mobile')]
+    const local = await sentBody(targetForRef(PHONE_REF)!)
+    expect(local.client).toMatch(/^mobile\//)
+    expect(local.client_capabilities).toEqual(['phone.hands', 'phone.intents', ...common])
+    vi.mocked(fetch).mockClear()
+    expect((await sentBody()).client_capabilities).toEqual(['phone.intents', ...common])
+    vi.mocked(fetch).mockClear()
+    const unit = targetForRef({ kind: 'unit', unitId: '00000000-0000-4000-8000-000000000002' })!
+    expect((await sentBody(unit)).client_capabilities).toEqual(common)
   })
 })
