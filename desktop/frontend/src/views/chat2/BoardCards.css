@@ -1,0 +1,2 @@
+/* 白板卡(views/chat2/BoardCards.tsx):卡身是 WebCard;缩略图是整块白板 → 整张放进框里,不像网页截图那样裁顶部。 */
+.board-card-host .wc-thumb img.board-card-thumb { object-fit: contain; object-position: center; }

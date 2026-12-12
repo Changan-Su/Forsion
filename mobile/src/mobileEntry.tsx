@@ -37,6 +37,7 @@ import { browserChromeInstalled, installBrowserChrome } from './browserChrome'
 import { installNativeFilePicker } from './nativeFiles'
 import { installShareInbox } from './shareInbox'
 import { installPhoneControl } from './phoneControl'
+import { installBoardAgentSurface } from '@/amadeus/boardAgent/surface'
 import { installLocalEngine } from './localEngine'
 import { installPhoneGuideHost } from './phoneGuide'
 import { installTapRipple } from './tapRipple'
@@ -109,6 +110,8 @@ try {
   if (!WINDOW_SPACE_ID) installCallKeep()
   // 手机操控(T1):把原生 PhoneControl 登记成 client surface `phone`(设置行 + startRun 的能力声明)。
   if (!WINDOW_SPACE_ID) installPhoneControl()
+  // Tangu 白板工具(同 desktop main.tsx):Xuan 带 agent 核心时声明 board.agent;发起这条 run 的那个窗口执行,所以每个窗口都装。
+  installBoardAgentSurface()
   // 手机首次引导:把「在哪运行」「想让它做哪些事」两屏和名册预读登记给共用向导(只在手机 App 的包里,向导挂载前)。
   installPhoneGuideHost()
 } catch (err) {
