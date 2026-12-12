@@ -562,13 +562,13 @@ async function syncHumanSlot(cloud: AgentFilesBrain, uid: string, scope: string,
     const writes = humanWritesOf(scope);
     for (const p of files(prev)) {
       guard();
-      const key = `human/${p}`; let done = false, wrote = false;
-      try { await reconcileFile(cloud, uid, HUMAN_SLOT, dir, p, remote.get(p), prev, signal, guard, result, home, { plain: true, merge: true, text: true, persist, localFile: localFile?.(p), onRepair: onRepair && (() => onRepair(p)), issued: () => { wrote = true; writes.add(key); } }); done = true; }
+      const key = `human/${p}`, before = prev.files[p];
+      try { await reconcileFile(cloud, uid, HUMAN_SLOT, dir, p, remote.get(p), prev, signal, guard, result, home, { plain: true, merge: true, text: true, persist, localFile: localFile?.(p), onRepair: onRepair && (() => onRepair(p)), issued: () => writes.add(key) }); }
       catch (e) { fail(result, e); }
       guard(); persist();
-      // 只在这一轮自己发的写正常走完、影子落了盘时才去掉。这一轮没发写(比如断掉的删除之后本机又恢复成原样、走了「两边都没动」)
-      // 不算对齐:那次删除可能还会晚些落下(Codex 复核),留着报给交接,多报只会让新同步按「两边都动过」合并
-      if (done && wrote) writes.delete(key);
+      // record() replaces the entry, and a settled deletion removes it. A no-op leaves
+      // the same entry in place, so a delayed request can still land after this round.
+      if (prev.files[p] !== before && !prev.files[p]?.pending) writes.delete(key);
     }
     return true;
   };
@@ -609,14 +609,13 @@ async function reconcileFile(cloud: AgentFilesBrain, uid: string, slug: string, 
   // - seq 正好 +1、却不是这边推的任何一份 → 那一位被别的设备占了,这边从旧 seq 带 CAS 的推送再也落不下:撤标记照用
   // - 其余拿不准落没落成,当没有影子(第一次见面,取并集)
   if (pushes.length && stored!.seq !== undefined && live?.seq === stored!.seq + 1 && live.hash != null && !pushes.includes(live.hash)) delete stored!.pending;
-  // A tombstone (or absent row) and no local file settle the deletion. Let decide drop
-  // the old shadow here, otherwise hiding the pending entry would yield 'none' forever.
-  const humanDeleteSettled = slug === HUMAN_SLOT && initial === null && !live;
-  const pe = !stored?.pending || live?.seq === stored.seq || humanDeleteSettled ? stored : undefined;
+  const pe = !stored?.pending || live?.seq === stored.seq ? stored : undefined;
   const modern = !live || (typeof live.seq === 'number' && live.hash != null);
   if ((phoneHuman || phoneSeedAware) && !modern) throw new Error(`cloud upgrade required for safe phone sync: ${p}`);
   let decision: Decision;
-  if (modern) decision = decide(hash, pe?.seq != null && pe.hash ? { seq: pe.seq, hash: pe.hash } : null, live ? { seq: live.seq!, hash: live.hash ?? null } : null);
+  // Both copies are gone even if the pending legacy entry lacks a comparable hash or seq.
+  if (slug === HUMAN_SLOT && stored?.pending && initial === null && !live) decision = { kind: 'dropShadow' };
+  else if (modern) decision = decide(hash, pe?.seq != null && pe.hash ? { seq: pe.seq, hash: pe.hash } : null, live ? { seq: live.seq!, hash: live.hash ?? null } : null);
   else if (initial === null) decision = { kind: 'pull' };
   else if (Math.floor(statSync(abs).mtimeMs) > live!.mtimeMs) decision = { kind: 'push', baseSeq: -1 };
   else if (Math.floor(statSync(abs).mtimeMs) < live!.mtimeMs) decision = { kind: 'conflict' };

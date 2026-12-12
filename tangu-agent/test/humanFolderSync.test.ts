@@ -1088,6 +1088,7 @@ describe('card 3: handing human/ to the Human library (12-09)', () => {
     expect((await runAgentFilesSync(t.cloud, 'u')).error).toContain('socket hang up');
     const entry = () => JSON.parse(readFileSync(t.shadowFile, 'utf8')).files[WIDGET];
     expect(entry().pending).toBeDefined();
+    expect((await drainHumanSync(t.scope, 0)).uncertain).toEqual([`human/${WIDGET}`]);
     const old = t.cloud._rows.get(WIDGET_KEY);
     const content = WDB(['new']);
     if (edited) await t.cloud.putFile('u', '__human__', WIDGET, { ...old, baseSeq: old.seq, content });
@@ -1104,6 +1105,38 @@ describe('card 3: handing human/ to the Human library (12-09)', () => {
       expect(entry()).toBeUndefined();
       expect(t.calls).toEqual([`delete ${WIDGET}`]);
     }
+    expect((await drainHumanSync(t.scope, 0)).uncertain).toEqual([]);
+  });
+
+  it('a tombstone settles a lost delete reply for handover without another write', async () => {
+    const t = await deletingWidget();
+    t.release();
+    const del = t.cloud.deleteFile;
+    vi.spyOn(t.cloud, 'deleteFile').mockImplementationOnce(async (...args) => {
+      await del(...args);
+      throw new Error('lost delete reply');
+    });
+    expect((await runAgentFilesSync(t.cloud, 'u')).error).toContain('lost delete reply');
+    expect(t.cloud._rows.get(WIDGET_KEY)?.deleted).toBe(true);
+    expect((await drainHumanSync(t.scope, 0)).uncertain).toEqual([`human/${WIDGET}`]);
+    t.calls.length = 0;
+    await t.a.sync(t.cloud);
+    expect(t.calls).toEqual([]);
+    expect(JSON.parse(readFileSync(t.shadowFile, 'utf8')).files[WIDGET]).toBeUndefined();
+    expect((await drainHumanSync(t.scope, 0)).uncertain).toEqual([]);
+  });
+
+  it('drops a pending legacy shadow without a hash when both copies are absent', async () => {
+    const t = await deletingWidget();
+    t.release();
+    t.cloud._rows.delete(WIDGET_KEY);
+    const shadow = JSON.parse(readFileSync(t.shadowFile, 'utf8'));
+    shadow.files[WIDGET] = { seq: 1, pending: {} };
+    writeFileSync(t.shadowFile, JSON.stringify(shadow));
+    expect((await t.a.sync(t.cloud)).unreadable).toBeUndefined();
+    expect(t.calls).toEqual([]);
+    expect(existsSync(join(t.a.home, 'human', WIDGET))).toBe(false);
+    expect(JSON.parse(readFileSync(t.shadowFile, 'utf8')).files[WIDGET]).toBeUndefined();
   });
 
   it.each([false, true])('a rejected delete restores the previous shadow on a CAS conflict (prior pending=%s)', async (prior) => {
@@ -1165,7 +1198,7 @@ describe('card 3: handing human/ to the Human library (12-09)', () => {
     expect(await drainHumanSync(t.scope, 1000)).toEqual({ drained: true, uncertain: [] });
   });
 
-  it('a round that sends nothing for the path does not clear it: the lost delete may still land (Codex review)', async () => {
+  it('a no-op round keeps the path uncertain while the lost delete may still land', async () => {
     const t = await deletingWidget();
     t.release();
     // 第一次删除:服务端排着、回执丢了(这一刻还没落下)
