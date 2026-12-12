@@ -1,6 +1,8 @@
 import type { DockviewApi } from 'dockview-react'
 import type { DockSide } from './types'
 import { getView, subscribeViews } from './viewRegistry'
+import { engineTr } from './i18nSeam'
+import { SidebarDrag, previewTree, settleDuration, settleEase } from './sidebarDrag'
 import { reducedMotion } from './spring'
 import { minimum, nodeKey, nodeLocation, requestedMinimum, solveLayout, type LayoutBox, type LayoutNode, type LayoutRatios, type LayoutRect } from './layoutGeometry'
 
@@ -13,6 +15,7 @@ export const layoutHints = (value: ViewLayoutHints | undefined, loc = 'main'): R
 }
 const coordinators = new WeakMap<DockviewApi, LayoutCoordinator>()
 export const layoutCoordinator = (api: DockviewApi | null | undefined): LayoutCoordinator | undefined => api ? coordinators.get(api) : undefined
+const foldEase = bezier([0.32, 0.72, 0, 1])
 const sides: DockSide[] = ['left', 'right', 'bottom']
 type LayoutGroup = NonNullable<ReturnType<DockviewApi['getGroup']>>
 const location = (g: LayoutGroup): string => g.panels[0]?.params?.__loc ?? 'main'
@@ -23,7 +26,7 @@ const leafIds = (n: LayoutNode): string[] => 'id' in n ? [n.id] : n.children.fla
 
 /** One clock for the entire workspace. Dockview remains the geometry/hit-testing authority:
  * every frame sizes its real grid, with exact frame constraints, then releases them for sash input.
- * No screenshot layers, transforms, opacity, DOM reparenting or content remounts. */
+ * No screenshot layers, transforms, DOM reparenting or content remounts. */
 export class LayoutCoordinator {
   private ratios: LayoutRatios = {}
   private ratioBranches = new Map<string, { axis: string; children: string[] }>()
@@ -45,16 +48,17 @@ export class LayoutCoordinator {
   private dragSide: DockSide | null = null
   private dragKey: string | null = null
   private dragStart = new Map<string, LayoutRect>()
-  /** A sidebar sash drag owned here: every pointer move re-solves the whole workspace, so Views follow live and release changes nothing. */
+  /** A sidebar sash drag owned here: every pointer move re-solves the whole workspace. Only release can commit a preference. */
   private sideDrag: { side: DockSide; axis: 'width' | 'height'; sign: 1 | -1; origin: number; pos: number; start: number; min: number; zoom: number
-    tree: LayoutNode; branch: LayoutBranch; sash: HTMLElement; pointerId: number } | null = null
+    tree: LayoutNode; branch: LayoutBranch; sash: HTMLElement; pointerId: number; elastic?: SidebarDrag; interrupted: boolean } | null = null
   private overlayFrame = 0
   private reassertFrame = 0
   private targetSignature = ''
   private clippedContent = new Map<string, Partial<LayoutBox>>()
   private extent: LayoutBox = { width: 0, height: 0 }
   constructor(readonly api: DockviewApi, private viewport: HTMLElement, private canvas: HTMLElement,
-    private options: { sideSize(side: DockSide, viewport: LayoutBox, requested?: number): number; didResize(side: DockSide | null): void; settled(): void }) {
+    private options: { sideSize(side: DockSide, viewport: LayoutBox, requested?: number): number; elastic(side: DockSide): boolean; toggle(side: DockSide): void
+      didResize(side: DockSide | null, width?: number): void; settled(): void }) {
     coordinators.set(api, this)
     this.observer = new ResizeObserver(() => {
       if (this.sideDrag) this.dragTo(this.sideDrag.pos) // A held sidebar keeps its requested size in the new window.
@@ -67,7 +71,12 @@ export class LayoutCoordinator {
     this.observer.observe(viewport)
     this.subscriptions.push(api.onWillMutateLayout(e => {
       if (this.applying) return
-      if (e.kind === 'clear' || e.kind === 'load') { this.cancel(); this.skipMotion = true; this.ratios = {}; this.ratioBranches.clear(); this.activeRatioKeys.clear(); this.intent.clear(); this.rendered.clear() }
+      // Structural changes can detach a captured sash without delivering lostpointercapture
+      // to it. Discard the stale tree before Dockview changes its groups.
+      if (this.sideDrag?.elastic) this.resetDrag()
+      if (e.kind === 'clear' || e.kind === 'load') {
+        this.cancel(); this.skipMotion = true; this.ratios = {}; this.ratioBranches.clear(); this.activeRatioKeys.clear(); this.intent.clear(); this.rendered.clear()
+      }
     }), api.onDidMutateLayout(() => this.request()), api.onDidActivePanelChange(() => { this.updateOverlays(); this.request() }),
       api.onDidLayoutChange(() => this.updateOverlays()))
     const watch = (panel: DockviewApi['panels'][number]) => {
@@ -78,6 +87,8 @@ export class LayoutCoordinator {
     this.subscriptions.push(api.onDidAddPanel(watch), api.onDidRemovePanel(panel => { this.panelSubscriptions.get(panel.id)?.dispose(); this.panelSubscriptions.delete(panel.id) }),
       { dispose: subscribeViews(() => this.request()) })
     viewport.addEventListener('pointerdown', this.pointerDown, true)
+    window.addEventListener('keydown', this.onKey, true)
+    window.addEventListener('blur', this.onBlur)
     window.addEventListener('pointerup', this.pointerUp, true)
     window.addEventListener('pointercancel', this.pointerUp, true)
   }
@@ -89,36 +100,88 @@ export class LayoutCoordinator {
   }
   initialize(): void { this.ready = true; this.refresh(false) }
   private cancel(): void { ++this.generation; cancelAnimationFrame(this.frame); this.frame = 0; this.targetSignature = '' }
-  private pointerDown = (e: PointerEvent): void => {
-    if (!(e.target instanceof Element) || !e.target.closest('.dv-sash')) return
-    if (this.sideDrag) {
-      // One sidebar gesture at a time: a second finger never takes over (or orphans) the held sash.
-      if (e.pointerId !== this.sideDrag.pointerId) { e.stopPropagation(); return }
-      this.endSideDrag() // Same pointer pressing again: the earlier gesture lost its release.
-    }
-    this.cancel(); this.dragging = true
-    this.clippedContent.clear() // An interrupted open/close no longer owns any content size.
-    this.dragStart = new Map(this.api.groups.map(g => [g.id, box(g)]))
-    const split = e.target.closest('.dv-split-view-container')
+  private divider(sash: HTMLElement, tree: LayoutNode | null) {
+    const split = sash.closest('.dv-split-view-container')
     const ids = this.api.groups.filter(g => g.panels.length && split?.contains(g.element)).map(g => g.id).sort().join(',')
-    const tree = this.readTree()
     const axis = split?.classList.contains('dv-horizontal') ? 'width' : 'height'
     const find = (n: LayoutNode): LayoutBranch | null => 'id' in n ? null : n.axis === axis && leafIds(n).sort().join(',') === ids ? n : n.children.map(find).find(Boolean) ?? null
     const branch = tree ? find(tree) : null
-    this.dragKey = branch?.key ?? null
-    const sash = e.target.closest<HTMLElement>('.dv-sash')!
     const index = [...sash.parentElement!.children].indexOf(sash)
     const adjacent = branch?.children.slice(index, index + 2) ?? []
-    this.dragSide = sides.find(side => adjacent.some(c => nodeLocation(c) === side) && branch && nodeLocation(branch) !== side && (side === 'bottom' ? axis === 'height' : axis === 'width')) ?? null
+    const side = sides.find(side => adjacent.some(c => nodeLocation(c) === side) && branch && nodeLocation(branch) !== side && (side === 'bottom' ? axis === 'height' : axis === 'width')) ?? null
+    const node = side ? adjacent.find(c => nodeLocation(c) === side) : undefined
+    const sign = node && adjacent.indexOf(node) === 0 ? 1 : -1
+    return { branch, side, node, axis, sign } as const
+  }
+  private syncDividers(tree: LayoutNode): void {
+    const enabled = this.options.elastic('left') || this.options.elastic('right')
+    for (const sash of this.viewport.querySelectorAll<HTMLElement>(enabled ? '.dv-sash' : '[data-lcl-elastic]')) {
+      const { side, node } = this.divider(sash, tree)
+      if (!side || !node || !this.options.elastic(side) || !this.visible(side)) {
+        if (sash.dataset.lclElastic) {
+          delete sash.dataset.lclElastic
+          for (const attr of ['tabindex', 'role', 'aria-label', 'aria-orientation', 'aria-valuenow']) sash.removeAttribute(attr)
+        }
+        continue
+      }
+      sash.dataset.lclElastic = side
+      sash.tabIndex = 0
+      sash.setAttribute('role', 'separator')
+      sash.setAttribute('aria-orientation', 'vertical')
+      sash.setAttribute('aria-label', engineTr(side === 'left' ? 'lcl.mobile.leftPanel' : 'lcl.mobile.rightPanel'))
+      const rects = leafIds(node).map(id => this.rendered.get(id)!)
+      const width = Math.max(...rects.map(r => r.x + r.width)) - Math.min(...rects.map(r => r.x))
+      sash.setAttribute('aria-valuenow', String(Math.round(100 * width / this.extent.width)))
+    }
+  }
+  private onKey = (e: KeyboardEvent): void => {
+    if (this.sideDrag?.elastic && e.key === 'Escape') {
+      e.preventDefault(); e.stopImmediatePropagation(); this.abortSideDrag(); return
+    }
+    if (this.dragging || e.altKey || e.metaKey || e.ctrlKey || !(e.target instanceof HTMLElement) ||
+        !e.target.dataset.lclElastic || !this.viewport.contains(e.target)) return
+    const tree = this.readTree()
+    const { side, node, sign, branch } = this.divider(e.target, tree)
+    if (!tree || !side || !node || !branch || !this.options.elastic(side) || !this.visible(side)) return
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault(); e.stopPropagation(); if (!e.repeat) this.options.toggle(side)
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault(); e.stopPropagation()
+      const min = minimum(node).width
+      // During a return the rendered width can still be outside either stop.
+      const start = this.frame ? this.options.sideSize(side, { width: this.viewport.clientWidth, height: this.viewport.clientHeight }) : node.size.width
+      const { max } = this.dragBounds({ tree, branch, side, min, axis: 'width', start })
+      const width = Math.min(max, Math.max(min, start + sign * (e.key === 'ArrowRight' ? 12 : -12)))
+      this.options.didResize(side, width)
+      this.refresh(false)
+    }
+  }
+  private pointerDown = (e: PointerEvent): void => {
+    if (!(e.target instanceof Element) || !e.target.closest('.dv-sash') || e.button !== 0) return
+    if (this.sideDrag) {
+      // One sidebar gesture at a time: a second finger never takes over (or orphans) the held sash.
+      if (e.pointerId !== this.sideDrag.pointerId) { e.stopPropagation(); return }
+      this.abortSideDrag() // Same pointer pressing again: the earlier gesture lost its release.
+    }
+    const interrupted = !!this.frame
+    this.cancel(); this.dragging = true
+    this.clippedContent.clear() // An interrupted open/close no longer owns any content size.
+    this.dragStart = new Map(this.api.groups.map(g => [g.id, box(g)]))
+    const sash = e.target.closest<HTMLElement>('.dv-sash')!
+    const tree = this.readTree()
+    const { branch, side, node, axis, sign } = this.divider(sash, tree)
+    this.dragKey = branch?.key ?? null
+    this.dragSide = side
     this.viewport.dataset.layoutPhase = 'transition' // Expensive Views refit once the drag settles (viewLayout contract).
-    const node = this.dragSide ? adjacent.find(c => nodeLocation(c) === this.dragSide) : undefined
-    if (tree && branch && node && this.dragSide && e.button === 0 && this.visible(this.dragSide)) {
+    if (tree && branch && node && this.dragSide && this.visible(this.dragSide)) {
       // A sidebar sash requests that sidebar's size; it is not a trade with one neighbour. Dockview would hand the whole
       // delta to the adjacent Main View and release would then re-split Main, so the gesture stays here and each frame is final.
       e.stopPropagation()
+      const elastic = this.options.elastic(this.dragSide) ? new SidebarDrag(node.size.width, minimum(node).width) : undefined
+      if (elastic) e.preventDefault() // Suppress native mouse/drag events over draggable rows.
       const rect = this.viewport.getBoundingClientRect()
       const origin = axis === 'width' ? e.clientX : e.clientY
-      this.sideDrag = { side: this.dragSide, axis, sign: adjacent.indexOf(node) === 0 ? 1 : -1, origin, pos: origin,
+      this.sideDrag = { side: this.dragSide, axis, sign, origin, pos: origin, elastic, interrupted: !!elastic && interrupted,
         start: node.size[axis], min: minimum(node)[axis], zoom: (this.viewport.offsetWidth && rect.width / this.viewport.offsetWidth) || 1, tree, branch, sash, pointerId: e.pointerId }
       try { sash.setPointerCapture(e.pointerId) } catch { /* synthetic pointer */ }
       sash.dataset.lclDragging = ''
@@ -136,12 +199,8 @@ export class LayoutCoordinator {
     const d = this.sideDrag
     if (d && e.pointerId === d.pointerId) this.dragTo(d.axis === 'width' ? e.clientX : e.clientY)
   }
-  private dragTo(pos: number): void {
-    const d = this.sideDrag
-    if (!d) return
-    d.pos = pos
+  private dragBounds(d: { tree: LayoutNode; branch: LayoutBranch; side: DockSide; axis: 'width' | 'height'; min: number; start: number; interrupted?: boolean }) {
     const viewport = { width: this.viewport.clientWidth, height: this.viewport.clientHeight }
-    if (!viewport.width || !viewport.height) return
     const others = Object.fromEntries(sides.map(s => [s, s === d.side ? 0 : this.options.sideSize(s, viewport)]))
     // Room inside the branch holding this sash once its other regions keep their minimums and the other sidebars their
     // sizes; parallel branches (a stacked sidebar beside a bottom panel) don't count. A canvas that already scrolls keeps
@@ -149,15 +208,59 @@ export class LayoutCoordinator {
     const floor = solveLayout(d.tree, viewport, this.ratios, { ...others, [d.side]: d.min })
     const spans = leafIds(d.branch).map(id => floor.boxes.get(id)).filter((r): r is LayoutRect => !!r)
     const lo = Math.min(...spans.map(r => d.axis === 'width' ? r.x : r.y)), hi = Math.max(...spans.map(r => d.axis === 'width' ? r.x + r.width : r.y + r.height))
-    const ceiling = Math.max(d.start, d.min + hi - lo - requestedMinimum(d.branch, others)[d.axis])
-    const requested = Math.round(Math.min(ceiling, Math.max(d.min, d.start + (pos - d.origin) * d.sign / d.zoom)))
-    // The host clamps exactly as it will once the size is remembered, so release cannot snap.
-    const target = solveLayout(d.tree, viewport, this.ratios, { ...others, [d.side]: this.options.sideSize(d.side, viewport, requested) })
-    this.apply(d.tree, target.boxes, target.size)
+    // Grabbing during the return must not turn overshoot into permanent room.
+    const prior = d.interrupted ? this.options.sideSize(d.side, viewport) : d.start
+    const ceiling = Math.max(prior, d.min + hi - lo - requestedMinimum(d.branch, others)[d.axis])
+    const max = Math.max(d.min, this.options.sideSize(d.side, viewport, Math.round(ceiling)))
+    return { viewport, others, max, ceiling }
+  }
+  private dragTo(pos: number): void {
+    const d = this.sideDrag
+    if (!d) return
+    d.pos = pos
+    if (!this.viewport.clientWidth || !this.viewport.clientHeight) return
+    const { elastic } = d
+    const { viewport, others, max, ceiling } = this.dragBounds(d)
+    const raw = d.start + (pos - d.origin) * d.sign / d.zoom
+    let tree = d.tree, width: number
+    if (elastic) {
+      elastic.move(raw, max, performance.now(), foldEase, reducedMotion())
+      width = elastic.width
+      tree = previewTree(tree, d.side, width, d.min, max)
+      for (const group of this.api.groups) if (location(group) === d.side) {
+        if (width < d.min) this.clippedContent.set(group.id, { width: d.min })
+        else this.clippedContent.delete(group.id)
+      }
+      if (elastic.animating && !this.frame) this.frame = requestAnimationFrame(() => {
+        this.frame = 0
+        if (this.sideDrag === d) this.dragTo(d.pos)
+      })
+    } else {
+      const requested = Math.round(Math.min(ceiling, Math.max(d.min, raw)))
+      width = this.options.sideSize(d.side, viewport, requested)
+    }
+    const target = solveLayout(tree, viewport, this.ratios, { ...others, [d.side]: width })
+    this.apply(tree, target.boxes, target.size)
+  }
+  private onBlur = (): void => {
+    if (this.sideDrag?.elastic) this.abortSideDrag()
+  }
+  private abortSideDrag = (): void => {
+    if (!this.sideDrag) return
+    this.resetDrag()
+    this.refresh(true)
+  }
+  private resetDrag(): void {
+    this.dragging = false
+    this.dragKey = null; this.dragSide = null
+    this.dragStart.clear()
+    this.endSideDrag()
+    cancelAnimationFrame(this.overlayFrame); this.overlayFrame = 0
   }
   private endSideDrag(): void {
     const d = this.sideDrag
     if (!d) return
+    if (d.elastic) this.cancel()
     this.sideDrag = null
     window.removeEventListener('pointermove', this.sideMove, true)
     d.sash.removeEventListener('lostpointercapture', this.pointerUp)
@@ -168,6 +271,21 @@ export class LayoutCoordinator {
   private pointerUp = (e?: Event): void => {
     if (!this.dragging) return
     if (this.sideDrag && e instanceof PointerEvent && e.pointerId !== this.sideDrag.pointerId) return // another finger lifted
+    const d = this.sideDrag
+    if (d?.elastic) {
+      if (!(e instanceof PointerEvent) || e.type !== 'pointerup' || !this.viewport.contains(d.sash)) { this.abortSideDrag(); return }
+      if (e.clientX !== d.pos) this.dragTo(e.clientX)
+      const { closed, commit, animating, width } = d.elastic
+      const moved = d.pos !== d.origin || closed || animating
+      this.resetDrag()
+      if (closed && this.visible(d.side)) this.options.toggle(d.side)
+      else if (moved && commit !== undefined) this.options.didResize(d.side, commit)
+      const settling = !closed && (commit === undefined || Math.abs(width - commit) > 0.5)
+      this.refresh(animating || settling, animating
+        ? { duration: d.elastic.remaining, ease: foldEase }
+        : { duration: settleDuration, ease: settleEase })
+      return
+    }
     this.dragging = false
     this.endSideDrag()
     cancelAnimationFrame(this.overlayFrame); this.overlayFrame = 0
@@ -199,6 +317,7 @@ export class LayoutCoordinator {
     queueMicrotask(() => { this.queued = false; if (!this.disposed) this.refresh(true) })
   }
   setVisible(side: DockSide, visible: boolean, done?: () => void): void {
+    if (this.sideDrag?.elastic) this.resetDrag()
     this.intent.set(side, visible)
     if (done) this.completions.set(side, done)
     if (visible) for (const g of this.api.groups) if (location(g) === side && !g.api.isVisible) g.api.setVisible(true)
@@ -266,7 +385,7 @@ export class LayoutCoordinator {
     this.activeRatioKeys = nextKeys
     return tree
   }
-  refresh(animate = true): void {
+  refresh(animate = true, motion?: { duration: number; ease(t: number): number }): void {
     if (!this.ready || this.disposed || this.dragging || this.applying) return
     animate = animate && !this.skipMotion
     const tree = this.readTree()
@@ -299,9 +418,9 @@ export class LayoutCoordinator {
     cancelAnimationFrame(this.frame); this.frame = 0
     const style = getComputedStyle(this.viewport)
     const token = style.getPropertyValue('--collapse-duration').trim()
-    const duration = Math.max(0, parseFloat(token) * (token.endsWith('ms') ? 1 : 1000)) || 200
+    const duration = motion?.duration ?? (Math.max(0, parseFloat(token) * (token.endsWith('ms') ? 1 : 1000)) || 200)
     const curve = style.getPropertyValue('--collapse-ease').match(/cubic-bezier\(([^)]+)\)/)?.[1].split(',').map(Number) ?? [0.32, 0.72, 0, 1]
-    const ease = bezier(curve)
+    const ease = motion?.ease ?? bezier(curve)
     const different = [...target.boxes].some(([id, r]) => Math.abs(r.width - from.get(id)!.width) > 0.5 || Math.abs(r.height - from.get(id)!.height) > 0.5)
     const finish = (): void => {
       this.frame = 0
@@ -312,6 +431,7 @@ export class LayoutCoordinator {
       this.applying = true
       try { this.api.layout(this.extent.width, this.extent.height, true); this.updateOverlays() } finally { this.applying = false }
       this.clippedContent.clear(); this.updateOverlays()
+      this.syncDividers(tree)
       this.viewport.dataset.layoutPhase = 'settled'
       const callbacks = [...this.completions.values()]; this.completions.clear(); callbacks.forEach(f => f())
       this.options.settled()
@@ -356,11 +476,19 @@ export class LayoutCoordinator {
       if (!overlay || !reference) continue
       const content = overlay.firstElementChild as HTMLElement | null, clipped = this.clippedContent.get(group.id)
       if (content) { content.style.minWidth = clipped?.width ? `${clipped.width}px` : ''; content.style.minHeight = clipped?.height ? `${Math.max(0, clipped.height - (group.api.height - reference.clientHeight))}px` : '' }
+      // The stable overlay lives outside the native group. Clip it too, or a zero-width
+      // sidebar can still paint its entire readable child across the document.
+      const loc = location(group)
+      const preview = this.sideDrag?.side === loc ? this.sideDrag.elastic : null
+      const clip = !!clipped?.width && (loc === 'left' || loc === 'right') && this.options.elastic(loc)
+      overlay.toggleAttribute('data-lcl-clip', clip)
+      const folding = preview?.closed ?? (clip && overlay.hasAttribute('data-lcl-folding') && !this.visible(loc as DockSide))
+      overlay.toggleAttribute('data-lcl-folding', folding)
       overlay.dataset.lclGroup = group.id
-      overlay.dataset.lclLoc = location(group)
+      overlay.dataset.lclLoc = loc
       overlay.dataset.lclVisible = String(panel.api.isVisible)
       overlay.dataset.lclActive = String(panel.api.isVisible && this.api.activePanel === panel)
-      overlay.inert = !panel.api.isVisible
+      overlay.inert = !panel.api.isVisible || folding
       if (!panel.api.isVisible) continue
       const root = overlay.parentElement!, rr = root.getBoundingClientRect(), r = reference.getBoundingClientRect()
       const zoom = root.offsetWidth ? rr.width / root.offsetWidth : 1
@@ -374,6 +502,8 @@ export class LayoutCoordinator {
   dispose(): void {
     this.disposed = true; this.cancel(); this.endSideDrag(); cancelAnimationFrame(this.overlayFrame); cancelAnimationFrame(this.reassertFrame); this.observer.disconnect(); this.subscriptions.forEach(s => s.dispose())
     this.viewport.removeEventListener('pointerdown', this.pointerDown, true)
+    window.removeEventListener('keydown', this.onKey, true)
+    window.removeEventListener('blur', this.onBlur)
     window.removeEventListener('pointerup', this.pointerUp, true); window.removeEventListener('pointercancel', this.pointerUp, true)
     this.panelSubscriptions.forEach(s => s.dispose()); this.panelSubscriptions.clear()
     const completions = [...this.completions.values()]; this.completions.clear(); completions.forEach(done => done())

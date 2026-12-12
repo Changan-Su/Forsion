@@ -207,7 +207,7 @@ export function keepMainOnly(api: DockviewApi): number {
   return side.length
 }
 
-export function captureSideWidths(api: DockviewApi, userGesture = false, onlySide?: DockSide): void {
+export function captureSideWidths(api: DockviewApi, userGesture = false, onlySide?: DockSide, committedWidth?: number): void {
   if (layoutCoordinator(api) && !userGesture) return
   const st = useWorkspace.getState()
   if (!st.sideProfileKey) return
@@ -215,7 +215,8 @@ export function captureSideWidths(api: DockviewApi, userGesture = false, onlySid
   const next: Record<DockSide, number | null> = { ...st.sideWidths }
   for (const loc of ['left', 'right'] as const) {
     if ((onlySide && onlySide !== loc) || !st.sideFree[loc] || sidebarAnimating[loc]) continue
-    const w = (panelsAt(api, loc)[0] as { group?: SizableGroup } | undefined)?.group?.api?.width
+    // During spring return the group still has a preview width. Only persist the resolved target.
+    const w = committedWidth ?? (panelsAt(api, loc)[0] as { group?: SizableGroup } | undefined)?.group?.api?.width
     if (typeof w !== 'number') continue
     // 「这是不是用户拖出来的、该记的宽」抽到 sideCapture.shouldRecordSideWidth(纯函数,可单测)。
     // 关键:pinPending 期(pinSides 延迟落地前的过渡宽)绝不记,否则污染 → 抽风(见 sideCapture 注释)。
@@ -775,6 +776,7 @@ interface WorkspaceState {
   /** 可自由拖宽 + 持久化的侧栏。**2026-08-14 起默认两侧全开**(用户要求「拖过就常驻」);
    *  SpaceDefinition.resizableSides 从「开哪侧」变成「关哪侧」(显式 false 才钉黄金分割)。 */
   sideFree: Record<'left' | 'right', boolean>
+  elasticSides: boolean
   /** 记住的侧栏宽度(仅 sideFree 侧生效;null=用「黄金分割 × sideScale」默认宽)。按当前 Space 从 localStorage 载。
    *  bottom 存的是**高**(恒生效,底部无 free 开关)。 */
   sideWidths: Record<DockSide, number | null>
@@ -798,7 +800,7 @@ interface WorkspaceState {
   setSidebarDefaults(defaults: SidebarDefaults): void
   /** 设置「可自由拖宽」侧栏画像(切 Space 时调):载入该 Space 记住的宽度。
    *  free 缺省 = true(两侧都记宽);只有显式传 false 的那侧才回到「钉黄金分割」。 */
-  setSideProfile(key: string, free: { left?: boolean; right?: boolean }, scale?: { left?: number; right?: number }, bottomSpan?: BottomSpan): void
+  setSideProfile(key: string, free: { left?: boolean; right?: boolean; elastic?: boolean }, scale?: { left?: number; right?: number }, bottomSpan?: BottomSpan): void
   initializeSidebar(side: DockSide, visible: boolean): void
   setFocusedLeaf(panel: IDockviewPanel | null | undefined): void
   registerChatSurface(leafId: string, el: HTMLDivElement | null): void
@@ -892,6 +894,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   stashActive: { left: null, right: null, bottom: null },
   sidebarDefaults: { left: [], right: [], bottom: [] },
   defaultBuilder: null,
+  elasticSides: false,
   sideFree: { left: false, right: false },
   sideWidths: { left: null, right: null, bottom: null },
   sideScale: { left: 1, right: 1 },
@@ -927,6 +930,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     restoredOwner = undefined // 画像重设 = 屏上的布局从此归这个 Space(调用方紧接着还原 / 重建 / 认领它)
     set({
       sideProfileKey: key,
+      elasticSides: !!free.elastic,
       sideFree: { left: free.left !== false, right: free.right !== false },
       sideWidths: widths,
       sideScale: { left: scale?.left ?? 1, right: scale?.right ?? 1 },
@@ -2114,7 +2118,12 @@ export function attachLayoutCoordinator(api: DockviewApi, viewport: HTMLElement,
       return saved == null && extensions[side]?.defaultWidth != null ? extensions[side]!.defaultWidth!
         : computeSideWidth(size.width, side, { free: st.sideFree[side], saved, scale: st.sideScale[side] })
     },
-    didResize: (side) => { if (side) captureSideWidths(api, true, side) },
+    elastic: side => {
+      const st = useWorkspace.getState()
+      return side !== 'bottom' && st.elasticSides && st.sideFree[side] && !IS_VIEW_WINDOW
+    },
+    toggle: side => useWorkspace.getState().toggleSidebar(side),
+    didResize: (side, width) => { if (side) captureSideWidths(api, true, side, width) },
     settled: () => { useWorkspace.getState().syncPanelState(); scheduleWorkspaceSave() },
   })
 }

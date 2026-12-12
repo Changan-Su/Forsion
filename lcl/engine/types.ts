@@ -278,7 +278,12 @@ export interface SpaceDefinition {
   newPage?(target?: { groupId?: string; open(type: string, params?: Record<string, unknown>): Leaf | null }): void
   /** 哪些侧栏「可自由拖宽 + 持久化」。**2026-08-14 起缺省两侧都开**(用户要求:拖过的宽度要常驻,
    *  折叠/展开、切 Space、重启都不丢)——本字段因此变成**opt-out**:显式写 false 的那侧才钉黄金分割。 */
-  resizableSides?: { left?: boolean; right?: boolean }
+  resizableSides?: {
+    left?: boolean
+    right?: boolean
+    /** Enable resistance and drag-to-fold on the desktop outer dividers. */
+    elastic?: boolean
+  }
   /** 侧栏「首次无记录」的默认宽 = 黄金分割 × 本系数;**缺省 1 = 与其他 Space 同宽**。
    *  只有确实需要更宽起手的 Space 才设(如 Coding 对话栏 1.2)。用户拖过之后一律以记住的宽度为准。 */
   sideDefaultScale?: { left?: number; right?: number }
