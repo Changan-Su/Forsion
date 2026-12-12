@@ -101,7 +101,7 @@ describe('作者那封', () => {
   it('推荐 / 做进下一版直接打 respond;婉拒要写一句话才发得出去', async () => {
     await show(msg(thread()))
     await click(btn('recommend'))
-    expect(calls.at(-1)).toEqual({ path: `/market/proposals/${PID}/respond`, method: 'POST', body: { action: 'recommend' } })
+    expect(calls.at(-1)).toEqual({ expectAccountId: 'https://cloud.test::author-1', path: `/market/proposals/${PID}/respond`, method: 'POST', body: { action: 'recommend' } })
     expect(card()!.dataset.proposalStatus).toBe('recommended')
     await click(btn('plan'))
     expect(calls.at(-1)!.body).toEqual({ action: 'plan' })
@@ -114,7 +114,7 @@ describe('作者那封', () => {
       input.dispatchEvent(new Event('input', { bubbles: true }))
     })
     await click(btn('decline-send'))
-    expect(calls.at(-1)).toEqual({ path: `/market/proposals/${PID}/respond`, method: 'POST', body: { action: 'decline', note: '这次先不做。' } })
+    expect(calls.at(-1)).toEqual({ expectAccountId: 'https://cloud.test::author-1', path: `/market/proposals/${PID}/respond`, method: 'POST', body: { action: 'decline', note: '这次先不做。' } })
     expect(card()!.dataset.proposalStatus).toBe('declined')
     expect(card()!.textContent).toContain('作者的话：这次先不做。')
   })
@@ -197,7 +197,7 @@ describe('操作只认鉴权后的详情(Codex 12-12 P0-1)', () => {
     expect(card()!.textContent).toContain('「kai」给「记忆闪卡」提了一个拓展')
     // 推荐:请求打的是详情里的那条提议(C5 复核补的:原来这一条只点了屏蔽)
     await click(btn('recommend'))
-    expect(calls.at(-1)).toEqual({ path: `/market/proposals/${d.id}/respond`, method: 'POST', body: { action: 'recommend' } })
+    expect(calls.at(-1)).toEqual({ expectAccountId: 'https://cloud.test::author-1', path: `/market/proposals/${d.id}/respond`, method: 'POST', body: { action: 'recommend' } })
     expect(card()!.dataset.proposalStatus).toBe('recommended')
     await click(btn('block'))
     expect(calls.at(-1)).toMatchObject({ path: '/market/mine/item-2/proposal-blocks/user-7', method: 'PUT' })
@@ -287,4 +287,26 @@ describe('降级:不挂卡、没有按钮(信照普通消息显示)', () => {
       expect(card()).toBeNull()
     }
   })
+})
+
+it.each(['recommend', 'block'])('G2 B13 %s rejected at dispatch resets the card and reloads as proposer', async (action) => {
+  await show(msg(thread()))
+  const success = reply
+  reply = (r) => {
+    if (r.method === 'GET') return success(r)
+    env.me = 'user-9'
+    return { status: 0, error: 'account_changed' }
+  }
+  await click(btn(action))
+  expect(calls.filter((r) => r.method !== 'GET')).toEqual([expect.objectContaining({ expectAccountId: 'https://cloud.test::author-1' })])
+  expect(calls.filter((r) => r.method === 'GET')).toHaveLength(2)
+  expect(btn('recommend')).toBeNull()
+  expect(btn('block')).toBeNull()
+})
+
+it.each(['cloudWeb', 'mobile'])('G2 B13 %s session hosts omit the account field', async (key) => {
+  ;(window.tangu as any)[key] = true
+  await show(msg(thread()))
+  await click(btn('recommend'))
+  expect(calls.at(-1)).toEqual({ path: `/market/proposals/${PID}/respond`, method: 'POST', body: { action: 'recommend' } })
 })

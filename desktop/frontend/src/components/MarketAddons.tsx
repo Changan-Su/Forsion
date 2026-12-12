@@ -33,7 +33,7 @@ import {
 import type { InstalledItem } from '../services/marketService'
 import {
   baseState, currentAccount, dataChoicesNow, deviceRecord, isContentAddon, listSubscriptions, localBase, markInstalledHere, MAX_FAILS, myItemIds, notePendingDataChoice, pluginBySlug, readMissingBases, replayDataChoices, subscribeAddon, subscribedTo,
-  SubscriptionError, unsubscribeAndRemove, type AddonParentRef, type Subscription, type SubscriptionList,
+  STORE_ACCOUNT_CHANGED, SubscriptionError, unsubscribeAndRemove, type AddonParentRef, type Subscription, type SubscriptionList,
 } from '../services/marketSubscriptions'
 import { canPlaceContent, contentHere, dismissContentVersion, newerContent } from '../services/marketContent'
 import { MarketCollections, SubscribedCollections } from './MarketCollections'
@@ -395,10 +395,18 @@ export function useAccount(on = true): string | null | undefined {
   useEffect(() => {
     if (!on) return
     let alive = true
-    const read = (): void => { void currentAccount().then((a) => { if (alive) setAcc(a) }) }
+    let generation = 0
+    const read = (rejected?: string): void => {
+      const id = ++generation
+      setAcc(undefined)
+      // If authStatus is behind the dispatch check, stay read-only until the auth broadcast.
+      void currentAccount().then((a) => { if (alive && id === generation && a !== rejected) setAcc(a) })
+    }
+    const invalidate = (e: Event) => read((e as CustomEvent<string>).detail)
     read()
+    window.addEventListener(STORE_ACCOUNT_CHANGED, invalidate)
     const off = window.tangu?.onAuthChanged?.(() => read())
-    return () => { alive = false; off?.() }
+    return () => { alive = false; off?.(); window.removeEventListener(STORE_ACCOUNT_CHANGED, invalidate) }
   }, [on])
   return acc
 }
@@ -439,8 +447,11 @@ export function AddonSubscribe({ card, absorbed, store, wide, fallback, onChange
   // not, so it asks the signed-in detail once.
   const [subscribed, setSubscribed] = useState<boolean | null>(typeof card.subscribed === 'boolean' ? card.subscribed : null)
   const [asking, setAsking] = useState<'subscribe' | 'unsubscribe' | null>(null)
+  const listedFor = useRef(account)
   useEffect(() => {
-    if (typeof card.subscribed === 'boolean') { setSubscribed(card.subscribed); return }
+    setAsking(null)
+    if (!listedFor.current && account) listedFor.current = account
+    if (typeof card.subscribed === 'boolean' && account === listedFor.current) { setSubscribed(card.subscribed); return }
     if (!account || !canSubscribeHere()) return
     let alive = true
     setSubscribed(null)
@@ -459,7 +470,7 @@ export function AddonSubscribe({ card, absorbed, store, wide, fallback, onChange
       : <button type="button" className={wide ? `${cls} primary` : cls} data-addon-subscribe="off" aria-pressed="false" onClick={() => setAsking('subscribe')}>{t('market.subs.subscribe')}</button>}
     {asking === 'subscribe' && <AddonSubscribeDialog card={card} absorbed={absorbed ?? absorbedOfCard(card)} store={store} account={account} onClose={() => setAsking(null)} onDone={() => done(true)} />}
     {asking === 'unsubscribe' && (content
-      ? <ContentUnsubscribeDialog itemId={card.id} name={card.name} onClose={() => setAsking(null)} onDone={() => done(false)} />
+      ? <ContentUnsubscribeDialog account={account} itemId={card.id} name={card.name} onClose={() => setAsking(null)} onDone={() => done(false)} />
       : <AddonUnsubscribeDialog itemId={card.id} name={card.name} slug={card.installSlug} store={store} account={account} onClose={() => setAsking(null)} onDone={() => done(false)} />)}
   </>
 }
@@ -633,10 +644,10 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
       // "Install here" is for what the list says is subscribed: it does not subscribe again (that may have been undone elsewhere)
       if (mode === 'subscribe') {
         const choice = cell && Object.keys(cell).length ? cell : undefined // nothing decided: no body (an empty cell would wipe it)
-        await subscribeAddon(card.id, choice).catch((e: unknown) => {
+        await subscribeAddon(card.id, choice, account).catch((e: unknown) => {
           // the card's originals no longer match the Store's (it changed since the card was read): subscribe as before; this
           // device keeps the choice, the account has none for now (another device asks again)
-          if (choice && e instanceof SubscriptionError && e.code === 'market_subscription_choice_invalid') return subscribeAddon(card.id)
+          if (choice && e instanceof SubscriptionError && e.code === 'market_subscription_choice_invalid') return subscribeAddon(card.id, undefined, account)
           throw e
         })
       }
@@ -833,7 +844,7 @@ export function MarketSubscriptions({ store }: { store: AddonStore }) {
     <div className="mk-addon-list">{list.items.map(row)}</div>
     {asking?.kind === 'install' && asking.s.item && <AddonSubscribeDialog mode="install" version={asking.version} card={asking.s.item} absorbed={asking.s.absorbed[0] ? { version: asking.s.absorbed[0].version, match: 'unknown' } : null} initialData={asking.s.dataAccess ?? null} store={store} account={account} onClose={() => setAsking(null)} onDone={reload} />}
     {asking?.kind === 'unsubscribe' && (isContentAddon(asking.s.item)
-      ? <ContentUnsubscribeDialog itemId={asking.s.itemId} name={asking.s.item?.name || t('market.subs.goneName')} onClose={() => setAsking(null)} onDone={reload} />
+      ? <ContentUnsubscribeDialog account={account} itemId={asking.s.itemId} name={asking.s.item?.name || t('market.subs.goneName')} onClose={() => setAsking(null)} onDone={reload} />
       : <AddonUnsubscribeDialog itemId={asking.s.itemId} name={asking.s.item?.name || t('market.subs.goneName')} slug={asking.s.install?.installSlug ?? asking.s.item?.installSlug ?? `market-${asking.s.itemId}`} store={store} account={account} onClose={() => setAsking(null)} onDone={reload} />)}
   </section>{collections}</>
 }

@@ -320,12 +320,34 @@ describe('换上适配副本:别的窗口(G-ui ⑪)', () => {
     expect(g.__ups.anki).toBe(1)
   })
 
-  it('换上还在进行(这个窗口没有发起):「重新启用」照旧不放开换上前那一代', async () => {
+  it('G2 A5/A9 换上还在进行(这个窗口没有发起):「重新启用」照旧不放开换上前那一代', async () => {
     await startHeld('faulted')
-    fromOtherWindow(swapKey, JSON.stringify({ v: 1, at: Date.now() }))
+    // IPC 先触发对齐,换上广播还没到。共享屏障已经在了。
+    localStorage.setItem(swapKey, JSON.stringify({ v: 1, at: Date.now() }))
     control.reenableAddon('anki')
     await settle(10)
     expect(active('anki')).toBe(false)
     expect(g.__ups.anki).toBeUndefined()
+  })
+
+  it.each(['slow', 'failed'])('G2 A5 keep the old setup pinned across a %s retry', async (mode) => {
+    await startHeld('faulted')
+    fromOtherWindow(swapKey, JSON.stringify({ v: 1, at: Date.now() }))
+    fromOtherWindow(swapKey, null)
+    env.sources = [BASE(), ADAPTED()]
+    const pause = gate()
+    if (mode === 'slow') env.listGate = pause
+    else env.listFailOnce = true
+    control.reenableAddon('anki')
+    await settle()
+    control.setOriginalOnly('flashcards', false) // reconcile from another event
+    await settle()
+    const old = g.__ups.anki
+    pause.release()
+    if (mode === 'failed') control.reenableAddon('anki')
+    await until(() => !!g.__ups['anki-new'], 500)
+    expect(old).toBeUndefined()
+    expect(g.__ups.anki).toBeUndefined()
+    expect(g.__ups['anki-new']).toBe(1)
   })
 })

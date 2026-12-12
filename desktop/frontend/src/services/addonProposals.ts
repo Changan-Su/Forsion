@@ -14,6 +14,7 @@
  * 信里的 thread 只用来画;按钮只认鉴权后的详情(GET /market/proposals/:id 成功之后才给按钮;respond / 屏蔽用详情里的
  * 提议 id、父条目、提议人,角色按详情里的提议人和本机登录的账号判 —— Codex 12-12:信是渲染层读来的,不能拿它当操作依据)。
  */
+import { currentPlatform } from './platform'
 import type { InboxMessage } from './backendService'
 import { forsionAccountIdForUser } from '../../../../tangu-agent/src/contracts/forsionAccount'
 
@@ -197,12 +198,16 @@ export function parseProposalDetail(j: unknown): ProposalDetail | null {
   }
 }
 
-async function call<T>(path: string, method: string, body: unknown, pick: (json: unknown) => T | null): Promise<ProposalCall<T>> {
+async function call<T>(path: string, method: string, body: unknown, pick: (json: unknown) => T | null, account?: string): Promise<ProposalCall<T>> {
   const fetch = typeof window !== 'undefined' ? window.tangu?.cloudFetch : undefined
   if (!fetch) return { ok: false, off: true, status: 0, code: null, detail: '', detailEn: null }
-  let r: { status: number; json?: any; error?: string }
-  try { r = await fetch({ path, method, ...(body !== undefined ? { body } : {}) }) } catch (e) {
+  const bind = !!account && currentPlatform() === 'desktop'
+  let r: { status: number; json?: any; error?: string; accountChecked?: true }
+  try { r = await fetch({ path, method, ...(body !== undefined ? { body } : {}), ...(bind ? { expectAccountId: account } : {}) }) } catch (e) {
     return { ok: false, off: false, status: 0, code: null, detail: e instanceof Error ? e.message : String(e), detailEn: null }
+  }
+  if (r.error === 'account_changed' || (account && !(bind && r.accountChecked) && (await currentAccount())?.accountId !== account)) {
+    return { ok: false, off: false, status: 0, code: 'account_changed', detail: '', detailEn: null }
   }
   const json = isObj(r.json) ? r.json : {}
   const code = typeof json.error === 'string' ? json.error : null
@@ -223,9 +228,9 @@ export function fetchProposal(id: string): Promise<ProposalCall<ProposalDetail>>
 }
 
 /** 作者回提议。婉拒必须带一句话(服务端也核);note 只在有字时带。 */
-export function respondProposal(id: string, action: AddonProposalAction, note?: string): Promise<ProposalCall<ProposalDetail>> {
+export function respondProposal(id: string, action: AddonProposalAction, note?: string, account?: string): Promise<ProposalCall<ProposalDetail>> {
   const n = note?.trim()
-  return call(`/market/proposals/${encodeURIComponent(id)}/respond`, 'POST', { action, ...(n ? { note: n } : {}) }, parseProposalDetail)
+  return call(`/market/proposals/${encodeURIComponent(id)}/respond`, 'POST', { action, ...(n ? { note: n } : {}) }, parseProposalDetail, account)
 }
 
 /** 本机此刻登录的是哪个账号(Extend 的 authStatus:accountId 是 forsionAccountId = `<云端>::<用户 id>`;读不到 = null,卡只读)。 */
@@ -241,7 +246,7 @@ export async function currentAccount(): Promise<SignedInAccount | null> {
 export const isSignedInAs = (acct: SignedInAccount, userId: string): boolean => forsionAccountIdForUser(acct.cloudUrl, userId) === acct.accountId
 
 /** 作者:不再收(blocked = true)/ 恢复收这个人给这个插件的提议。 */
-export function setProposalBlock(parentId: string, proposerId: string, blocked: boolean): Promise<ProposalCall<{ blocked: boolean }>> {
+export function setProposalBlock(parentId: string, proposerId: string, blocked: boolean, account?: string): Promise<ProposalCall<{ blocked: boolean }>> {
   return call(`/market/mine/${encodeURIComponent(parentId)}/proposal-blocks/${encodeURIComponent(proposerId)}`, blocked ? 'PUT' : 'DELETE', undefined,
-    (j) => (isObj(j) && typeof j.blocked === 'boolean' ? { blocked: j.blocked } : null))
+    (j) => (isObj(j) && typeof j.blocked === 'boolean' ? { blocked: j.blocked } : null), account)
 }

@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // 换上后的重载:列插件那一下抛错(重载失败 → 体检没过 → 换回);重载后的广播不发
 vi.mock('../../api', () => ({ amadeus: { listPlugins: async () => { throw new Error('list failed') } } }))
 vi.mock('../../../amadeusPlugins', () => ({ announceExtensionsChanged: vi.fn() }))
-import { ADDON_KEEP_FAILED } from '../../../../../electron/marketInstall'
+import { ADDON_KEEP_FAILED, PLUGIN_KEEP_FAILED } from '../../../../../electron/marketInstall'
 import { setLocaleGlobal } from '../../../i18n'
 import { useApp } from '../../../stores/appStore'
 import type { AmadeusPlugin } from '../types'
@@ -29,6 +29,23 @@ const ENGLISH = /(?!Forsion\b)\b[A-Za-z]{4,}/
 
 describe('① 认得的几句 → 人话;认不出 → 通用的一句,原文进开发日志', () => {
   afterEach(() => { setLocaleGlobal('zh'); vi.restoreAllMocks() })
+  it.each([true, false])('G2 PLUGIN_KEEP_FAILED ordinary updates are localized, switch %s', (on) => {
+    setAddonsEnabledForTest(on)
+    try {
+      const fallback = (e: unknown) => (e as Error).message
+      for (const suffix of [' (unreadable)', ' (failed)']) {
+        const e = IPC(PLUGIN_KEEP_FAILED + suffix)
+        const text = marketAddonFailText(e, false, fallback)
+        expect(text).toBe('没能备份旧版本，所以这次没有更新。装着的那份没动，可以稍后再试。')
+        expect(text).not.toMatch(ENGLISH)
+      }
+      const other = IPC(UNREADABLE)
+      expect(marketAddonFailText(other, false, fallback)).toBe(other.message)
+      if (!on) expect(marketAddonFailText(other, true, fallback)).toBe(other.message)
+      setLocaleGlobal('en')
+      expect(marketAddonFailText(IPC(PLUGIN_KEEP_FAILED + ' (failed)'), false, fallback)).toContain('The installed copy is unchanged.')
+    } finally { setAddonsEnabledForTest(undefined) }
+  })
   it('三句英文原文(含主进程那份常量)在中文界面下都换成中文,一个英文词都不剩', () => {
     for (const raw of [`${ADDON_KEEP_FAILED}: the copy that is installed can't be kept (the backup folder can't be written), so nothing was replaced: EACCES`, MOVED, UNREADABLE]) {
       const text = knownAddonFailure(IPC(raw))!

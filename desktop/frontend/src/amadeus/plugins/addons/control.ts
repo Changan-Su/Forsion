@@ -448,9 +448,16 @@ export function addonHoldReason(p: AmadeusPlugin, plugins: readonly AmadeusPlugi
   // 正在换上适配副本、换上前停着的那一代(按 setup 认):照旧按换上前的原因停着,等重载换成新的(见 beginAddonRebaseSwap)
   const stale = staleGens.get(p.id)
   if (stale && stale.setup === p.setup) return stale.reason
+  // Reconcile can arrive over IPC before the storage notification. Pin the last held setup while the barrier is up.
+  const seen = typeof p.setup === 'function' ? heldAs.get(p.setup) : undefined
+  if (seen && !stale && !absorbSnaps.has(p.id) && !host?.snapshot().activeIds.includes(p.id) && swapInProgress(p.id)) {
+    staleGens.set(p.id, { setup: p.setup, reason: seen })
+    return seen
+  }
   const reason = liveHoldReason(p, plugins)
   // 这个窗口见过这一代停着(G-ui ⑪a):别的窗口的「在换上」晚到、那时共享记录已经改了,照这里见过的原因记下这一代(noteStale)
-  if (reason && typeof p.setup === 'function') heldAs.set(p.setup, reason)
+  // A setup first seen during the swap can already be the replacement. Never mark that setup as the old one.
+  if (reason && typeof p.setup === 'function' && !swapInProgress(p.id)) heldAs.set(p.setup, reason)
   return reason
 }
 
@@ -503,9 +510,8 @@ export function reenableAddon(addonId: string): void {
     changed()
   }
   forgetFaults(addonId)
-  // 换上那一段已经过去(G-ui ⑪b):收尾时没说结局(旧版本的窗口 / 写不进去),这个窗口还钉着换上前那一代 —— 放开它,
-  // 重读盘上那份真的跑一次 setup(盘上可能已经是换上的副本,不拿内存里的旧包起)
-  if (releaseStaleGen(addonId)) { host?.retry(addonId); return }
+  // Keep the old setup pinned during the forced read, including on failure. Only a replacement setup can run.
+  if (canRetryStaleGen(addonId)) { host?.retry(addonId); return }
   host?.reconcile()
 }
 
@@ -759,17 +765,18 @@ function noteStale(cur: AmadeusPlugin, plugins: readonly AmadeusPlugin[], active
   const reason = addonHoldReason(cur, plugins) ?? seen
   if (reason) staleGens.set(cur.id, { setup: cur.setup, reason })
 }
-/** 这个窗口手上还是换上前记下的那一代、而且换上这一段已经过去(发起的窗口不是这里、存储里没有「在换上」):放开它(回 true)。
- *  「在换上」读不出来 = 不知道,当还在换。 */
-function releaseStaleGen(id: string): boolean {
-  const s = staleGens.get(id)
-  const cur = s ? host?.snapshot().plugins.find((p) => p.id === id) : undefined
-  if (!s || !cur || cur.setup !== s.setup || absorbSnaps.has(id)) return false
-  let swapping = true
-  try { swapping = localStorage.getItem(`${ADDON_SWAP_PREFIX}${id}`) !== null } catch { /* 读不出来:当还在换 */ }
-  if (swapping) return false
-  staleGens.delete(id)
-  return true
+function swapInProgress(id: string): boolean {
+  if (absorbSnaps.has(id)) return true
+  try {
+    const raw = localStorage.getItem(`${ADDON_SWAP_PREFIX}${id}`)
+    if (raw === null) return false
+    const mark = JSON.parse(raw)
+    return mark?.restored !== true && mark?.aborted !== true
+  } catch { return true }
+}
+function canRetryStaleGen(id: string): boolean {
+  const stale = staleGens.get(id)
+  return !!stale && host?.snapshot().plugins.find((p) => p.id === id)?.setup === stale.setup && !swapInProgress(id)
 }
 /** 这个窗口里已经换成别的 setup(重载过了)/ 卸掉了的不再记着。 */
 function pruneStale(): void {
@@ -1649,6 +1656,8 @@ function sendSummary(): void {
       name: pluginDisplayName(base, locale), from, to: base.version,
       addons: addonsOf(base.id, snap.plugins).flatMap((a) => {
         if (listed.has(a.id)) return []
+        if (said[base.id]?.version === base.version && said[base.id].sent.includes(`${addonPairKey(a, base.id)}:${STALLED_TOLD}`)
+          && addonHoldReason(a, snap.plugins) === 'sample-checking' && sampleStalled(a)) return []
         const both = isAdapterAddon(a) && basesOfAddon(a, snap.plugins).filter((b) => upgradedBases.has(b.id)).length > 1
         const st = isAdapterAddon(a) && !both ? addonStatus(a, base.id) : addonStatus(a)
         // 适配拓展的「已并入」只算在并入它的那个原插件下(Codex 12-12):那个原插件这一轮也换了版 → 留给那一段说;

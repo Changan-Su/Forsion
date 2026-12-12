@@ -5,8 +5,8 @@
  *  最后失败了才进原来的 1 / 2 / 4 / 8 分钟退避。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { useAddonRebase, type RebaseJobView } from './rebaseState'
-import { notifyAll, resetAddonRebaseForTest } from './rebase'
+import { parseAddonRebaseRequest, useAddonRebase, type RebaseJobView } from './rebaseState'
+import { handleAddonRebaseRequest, notifyAll, resetAddonRebaseForTest } from './rebase'
 import { postInboxMessage } from '../../../services/backendService'
 import { useApp } from '../../../stores/appStore'
 
@@ -78,5 +78,41 @@ describe('G-ui 12 结局信的收件箱期限', () => {
     await notifyAll()
     expect(post).toHaveBeenCalledTimes(2)
     expect(report).toHaveBeenLastCalledWith(A, { noticed: 'ready', inbox: 'letter-2' })
+  })
+
+  it('G2 A6 the first pass reads B again after another pass delivered it', async () => {
+    post.mockImplementationOnce(() => new Promise(() => {}) as never).mockResolvedValue({ ok: true, id: 'b' } as never)
+    const a = job({ phase: 'ready' }), b = job({ id: B, phase: 'ready' })
+    useAddonRebase.setState({ jobs: [a, b] })
+    const first = notifyAll()
+    await notifyAll()
+    expect(report).toHaveBeenCalledWith(B, { noticed: 'ready', inbox: 'b' })
+    useAddonRebase.setState({ jobs: [a, { ...b, noticed: 'ready' }] })
+    await first
+    expect(post).toHaveBeenCalledTimes(2)
+  })
+
+  it('G2 A8 the fallback toast omits the main process check details', async () => {
+    post.mockRejectedValueOnce(Error('offline'))
+    useAddonRebase.setState({ jobs: [job({ phase: 'failed', failure: { code: 'checks', detail: 'local copy failed verification' } })] })
+    await notifyAll()
+    expect(toast).toHaveBeenCalledOnce()
+    expect(toast.mock.calls[0][0]).not.toContain('local copy failed verification')
+  })
+
+  it.each([
+    [{ ok: true, outcome: 'released' }, '好了。原来那份再留 7 天，之后自动清掉。'],
+    [{ ok: true, outcome: 'resolved' }, '核对上了，已照常收尾。'],
+    [{ ok: false, reason: 'busy' }, '现在核对不了，稍后再试。'],
+    [{ ok: false, reason: 'unknown' }, '现在核对不了，稍后再试。'],
+  ] as const)('G2 B6 settings requests release through the main window %j', async (reply, expected) => {
+    const req = parseAddonRebaseRequest(JSON.stringify({ op: 'release', jobId: A }))
+    expect(req).toEqual({ op: 'release', jobId: A })
+    const release = vi.fn(async () => reply)
+    ;(window.tangu as any).addonsRebase.releaseStuck = release
+    useAddonRebase.setState({ jobs: [{ ...job({ phase: 'ready' }), stuck: 'digest-unreadable' }] })
+    await handleAddonRebaseRequest(req!)
+    expect(release).toHaveBeenCalledWith(A)
+    expect(toast.mock.calls[0][0]).toBe(expected)
   })
 })

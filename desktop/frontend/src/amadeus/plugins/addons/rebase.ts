@@ -10,6 +10,7 @@
  * 模型够不到「换上」:换上只在卡上的按钮(这里的 swapAddonRebase)→ 主窗专用的 IPC;不是工具、不是命令、不在 ctx 里,
  * 沙箱窗口的请求主进程不收(check:addons 有一条静态核对)。
  */
+import { REBASE_RELEASED_KEEP_DAYS } from '../../../../../shared/addonRebaseIpc'
 import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { ADDON_REBASE_TIMEOUT_MS, buildAddonRebasePrompt, parseAddonRebaseResult, type AddonRebaseHook, type AddonRebasePromptBase } from '../../../../../../tangu-agent/src/contracts/addonRebase'
@@ -86,6 +87,14 @@ export async function handleAddonRebaseRequest(req: AddonRebaseRequest): Promise
   if (!job) return
   if (req.op === 'open') return openJobSession(job)
   if (req.op === 'cancel') return cancelJob(job)
+  if (req.op === 'release') {
+    if (job.stuck !== 'digest-unreadable') return
+    const result = await rebaseBridge()?.releaseStuck?.(job.id).catch(() => null)
+    if (!result?.ok) toast(translate('addonRebase.tryLater'), true)
+    else if (result.outcome === 'released') toast(translate('addonRebase.released', { days: REBASE_RELEASED_KEEP_DAYS }))
+    else toast(translate('addonRebase.resolved'))
+    return
+  }
   if (req.op === 'restore') { await restoreAddonRebase(job.id); return }
 }
 
@@ -368,7 +377,10 @@ let inboxTimeoutMs = ADDON_INBOX_TIMEOUT_MS
 export async function notifyAll(): Promise<void> {
   const b = rebaseBridge()
   if (!b) return
-  for (const j of useAddonRebase.getState().jobs) {
+  for (const { id } of useAddonRebase.getState().jobs) {
+    // A second poll may have already delivered this job while the previous letter was in flight.
+    const j = useAddonRebase.getState().jobs.find((x) => x.id === id)
+    if (!j) continue
     const kind = rebaseNoticeKind(j)
     if (!kind || j.noticed === kind || notifying.has(j.id)) continue
     const retry = postRetry.get(`${j.id}:${kind}`)
@@ -384,7 +396,12 @@ export async function notifyAll(): Promise<void> {
       }
       // 发不出去(引擎一时没连上 / 云端收件箱):第一次弹一句,之后按 1 / 2 / 4 / 8 分钟再试;试满了才记成说过了
       const n = (retry?.n ?? 0) + 1
-      if (n === 1) toast(`${msg.title} — ${msg.body}`, kind !== 'ready' && kind !== 'approval')
+      if (n === 1) {
+        // Diagnostic details belong in the letter, never in the short fallback notice.
+        const body = kind === 'failed' && j.failure?.code === 'checks' ? translate('addonRebase.checkFailedToast')
+          : kind === 'failed' || kind === 'restored' ? '' : msg.body
+        toast(body ? `${msg.title} — ${body}` : msg.title, kind !== 'ready' && kind !== 'approval')
+      }
       if (n >= POST_RETRY_MAX) { postRetry.delete(`${j.id}:${kind}`); await b.report(j.id, { noticed: kind }) }
       else postRetry.set(`${j.id}:${kind}`, { n, next: Date.now() + 60_000 * 2 ** (n - 1) })
     }

@@ -66,7 +66,7 @@ const UPGRADE_IDS = [...range('V', 1, 32), ...range('VO', 1, 7)] // V15 / V16:�
 const ADAPTER_IDS = range('AD', 1, 7)
 
 /** 第 2 期第 6 步(2026-12-11):让 Tangu 适配那一段(`--only rebase`,整套也跑)。整套时核用例集合用。 */
-const REBASE_IDS = [...range('RB', 1, 14), 'RBO1']
+const REBASE_IDS = [...range('RB', 1, 14), 'RBO1', 'RBG1', 'RBG2']
 
 /** 12-11:引擎晚起时的汇总信那一段(`--only letter`,整套也跑;LT0 是夹具)。整套时核用例集合用。 */
 const LETTER_IDS = range('LT', 0, 3)
@@ -99,6 +99,7 @@ const UNIT_FILES = {
   // 第 2 期第 3 步(2026-12-09):换版前先查(渲染层)、「先别更新」的落盘与换上(主进程商店更新器)
   preswap: ['desktop', 'frontend/src/amadeus/plugins/addons/preswap.test.ts'],
   marketUpdates: ['desktop', 'electron/marketPluginUpdates.test.ts'],
+  marketUpdateFaults: ['desktop', 'electron/marketPluginUpdates.faults.test.ts'],
   // 第 2 期第 4 步(2026-12-09):拓展自带的样例 —— 格式与比对、命令的返回值(共用)、主进程的运行器、样例自己的沙箱槽位、渲染层的先扣着再启用、plugin_sandbox 工具
   samplesShared: ['desktop', 'shared/addonSamples.test.ts'],
   samplesRunner: ['desktop', 'electron/addonSamples.test.ts'],

@@ -8,6 +8,15 @@ registerMessages({
   'addonRebase.sender': { zh: '插件拓展', en: 'Plugin add-ons' },
   'addonRebase.sessionTitle': { zh: '适配「{name}」', en: 'Adapt "{name}"' },
   // 设置 › 插件 › 详情页「拓展」那一行
+  'addonRebase.stuck': {
+    zh: '上次换上 Tangu 适配的那份没收尾：读不出文件来核对，原来那份一直留着。',
+    en: "The last switch to the copy Tangu adapted didn't finish: its files couldn't be read to check it, so the original is still kept.",
+  },
+  'addonRebase.release': { zh: '就用现在这份', en: 'Keep current copy' },
+  'addonRebase.released': { zh: '好了。原来那份再留 {days} 天，之后自动清掉。', en: 'Done. The original is kept for {days} more days, then removed.' },
+  'addonRebase.resolved': { zh: '核对上了，已照常收尾。', en: 'Checked. Finished as usual.' },
+  'addonRebase.tryLater': { zh: '现在核对不了，稍后再试。', en: "Can't check right now. Try again later." },
+  'addonRebase.checkFailedToast': { zh: '核对没通过，装着的那份没动。可以稍后再试。', en: 'The checks failed. The installed copy is unchanged. Try again later.' },
   'addonRebase.button': { zh: '让 Tangu 适配', en: 'Let Tangu adapt' },
   'addonRebase.buttonHint': {
     zh: '交给 Tangu 在一份副本里改，宿主先在沙箱里核过；换不换由你在收件箱的卡上定。',

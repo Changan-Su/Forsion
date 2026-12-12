@@ -930,8 +930,10 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
     expect(pendingDataChoices('acc-1').map((p) => p.itemId)).toEqual([X])
   })
 
-  it('G 11 a noted "no" is never let go that way (its save here may have failed: holding it back is what keeps the old "yes" from being used)', async () => {
+  it('G2 A9 G 11 a noted "no" is never let go that way (its save here may have failed: holding it back is what keeps the old "yes" from being used)', async () => {
     took({ 'p-tally': false })
+    // Another parent is noted while the first revocation is still waiting.
+    took({ 'p-aux': true })
     local = null
     const e = env({ items: [sub(X, { dataAccess: { 'p-tally': true } })] })
     e.replayPending = replayDataChoices
@@ -939,5 +941,128 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
     e.localDataAccess = async () => null
     for (let i = 0; i < 6; i++) expect((await restoreSubscriptions(e))?.skipped[X]).toBe('data-access')
     expect(e.installs).toEqual([])
+  })
+  it('G2 A1 binds the settings PUT to the deciding account and keeps its note on account_changed', async () => {
+    resetAddonDataChoicesForTest()
+    local![SX] = { tally: false }
+    const t = window.tangu! as any
+    const send = t.cloudFetch
+    t.cloudFetch = vi.fn(async (r) => r.method === 'PUT' && r.expectAccountId === who ? { status: 0, error: 'account_changed' } : send(r))
+    await pushDataAccess(X, SX, P, ['tally'], who).catch(() => {})
+    expect(cell).toEqual({})
+    expect(t.cloudFetch.mock.calls.filter(([r]: any[]) => r.method === 'PUT')).toEqual([[expect.objectContaining({ expectAccountId: who })]])
+    expect(pendingDataChoices(who)[0]?.want).toEqual({ 'p-tally': false })
+  })
+
+  it('G2 A1 an unchecked success after switching accounts cannot settle the old note', async () => {
+    took({ 'p-tally': false })
+    const t = window.tangu! as any
+    const send = t.cloudFetch
+    t.cloudFetch = async (r: any) => { const ans = await send(r); if (r.method === 'PUT') who = 'acc-2'; return ans }
+    await replayDataChoices(who)
+    expect(puts()).toHaveLength(1)
+    expect(pendingDataChoices('acc-1')).toHaveLength(1)
+    expect(pendingDataChoices('acc-2')).toHaveLength(0)
+  })
+
+  it('G2 A1 an unchecked PUT cannot use a username as proof when accountId disappeared', async () => {
+    took({ 'p-tally': false })
+    const t = window.tangu! as any
+    const send = t.cloudFetch
+    t.cloudFetch = async (r: any) => {
+      const reply = await send(r)
+      if (r.method === 'PUT') t.authStatus = async () => ({ loggedIn: true, username: who })
+      return reply
+    }
+    await replayDataChoices(who)
+    expect(puts()).toHaveLength(1)
+    expect(pendingDataChoices(who)).toHaveLength(1)
+  })
+
+  it('G2 B8 checked success is final even when the user switches after dispatch', async () => {
+    const t = window.tangu! as any
+    const send = t.cloudFetch
+    t.cloudFetch = vi.fn(async (r) => { const ans = await send(r); who = 'acc-2'; return { ...ans, accountChecked: true } })
+    expect(await sendNewDataChoice(who, X, { 'p-tally': false }, { parents: P, slug: SX, here: {} })).toBe(true)
+    expect(t.cloudFetch.mock.calls[0][0].expectAccountId).toBe('acc-1')
+    expect(pendingDataChoices('acc-1')).toEqual([])
+  })
+
+  it('G2 A2 while the PUT waits a new choice for another parent survives, only the sent parent leaves', async () => {
+    resetAddonDataChoicesForTest()
+    local![SX] = { aux: false }
+    const t = window.tangu! as any
+    const send = t.cloudFetch
+    t.cloudFetch = async (r: any) => { if (r.method === 'PUT') took({ 'p-tally': false }); return send(r) }
+    await pushDataAccess(X, SX, P, ['aux'], who)
+    expect(pendingDataChoices(who).map((p) => p.want)).toEqual([{ 'p-tally': false }])
+    expect(pendingDataChoices(who)[0]?.pkg).toEqual({ 'p-tally': 'tally' })
+  })
+
+  it('G2 A2 a same-parent reversal during a PUT is not acknowledged by the older PUT', async () => {
+    resetAddonDataChoicesForTest()
+    local![SX] = { aux: true }
+    const t = window.tangu! as any
+    const send = t.cloudFetch
+    t.cloudFetch = async (r: any) => { if (r.method === 'PUT') { took({ 'p-tally': false }); took({ 'p-aux': false }) } return send(r) }
+    await pushDataAccess(X, SX, P, ['aux'], who)
+    expect(pendingDataChoices(who)[0]?.want).toEqual({ 'p-tally': false, 'p-aux': false })
+  })
+
+  it('G2 A3 unknown baselines fill only unanswered parents in either direction', async () => {
+    cell = { 'p-tally': true, 'p-aux': false }
+    local![SX] = { tally: false, aux: true, third: false }
+    notePendingDataChoice(who, X, { 'p-tally': false, 'p-aux': true, 'p-third': false }, { parents: P, slug: SX, here: local![SX] }, { wasUnknown: true })
+    await replayDataChoices(who)
+    expect(cell).toEqual({ 'p-tally': true, 'p-aux': false, 'p-third': false })
+    expect(local![SX].tally).toBe(false)
+  })
+
+  it('G2 A4 a readable choice with failed delivery never counts towards release', async () => {
+    took({ 'p-tally': true })
+    putFail = { status: 503 }
+    const e = env({ items: [sub(X)], replayPending: replayDataChoices, localDataAccess: async () => ({ tally: true }) })
+    for (let i = 0; i < 5; i++) await restoreSubscriptions(e)
+    expect(e.installs).toEqual([])
+    expect(pendingDataChoices(who)[0].holds).toBeUndefined()
+  })
+
+  it.each(['fits', 'write', 'unreadable'])('G2 A4/A9 a released yes cannot race a new no or a failed read at %s', async (stage) => {
+    took({ 'p-aux': true })
+    const e = env({ items: [sub(X, { dataAccess: { 'p-tally': true } })], replayPending: async () => {}, localDataAccess: async () => null })
+    for (let i = 0; i < 3; i++) await restoreSubscriptions(e)
+    const revoke = () => note(who, X, { 'p-tally': false })
+    e.fits = async () => {
+      if (stage === 'fits') revoke()
+      if (stage === 'unreadable') {
+        const get = localStorage.getItem.bind(localStorage)
+        vi.spyOn(localStorage, 'getItem').mockImplementation((k) => { if (k === 'forsion.addonDataAccessPending.v1') throw Error(); return get(k) })
+      }
+      return true
+    }
+    e.localDataAccess = async () => ({})
+    e.setDataAccess = vi.fn(async () => { if (stage === 'write') revoke() })
+    const out = await restoreSubscriptions(e)
+    expect(out?.skipped[X]).toBe('data-access')
+    if (stage !== 'write') expect(e.setDataAccess).not.toHaveBeenCalled()
+    expect(e.installs).toEqual([])
+  })
+
+  it('G2 A8 storage getter throwing blocks restore', async () => {
+    const e = env({ items: [sub(X)], replayPending: replayDataChoices })
+    const desc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, get() { throw Error('storage denied') } })
+    try { expect((await restoreSubscriptions(e))?.skipped[X]).toBe('data-access') }
+    finally { if (desc) Object.defineProperty(globalThis, 'localStorage', desc); else Reflect.deleteProperty(globalThis, 'localStorage') }
+  })
+
+  it.each(['changed', 'unreadable'])('G2 B16 a refused choice uses compare-and-set and respects %s', async (reason) => {
+    local![SX] = { tally: true }
+    note(who, X, { 'p-tally': false })
+    putFail = { status: 404 }
+    const set = (window.tangu as any).addonDataAccess.set.mockResolvedValue({ ok: false, reason, current: { tally: null } })
+    await replayDataChoices(who)
+    expect(set).toHaveBeenCalledExactlyOnceWith(SX, { tally: false }, { tally: true })
+    expect(pendingDataChoices(who)).toHaveLength(reason === 'changed' ? 0 : 1)
   })
 })

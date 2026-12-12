@@ -46,3 +46,9 @@ describe('installMarket 的错误文案', () => {
     await expect(installMarket('x')).rejects.toMatchObject({ stage: 'resolve' }) // 界面据此不附 GitHub 网络指引
   })
 })
+
+it('G2 PLUGIN_KEEP_FAILED install errors are localized before reaching any store card, preserving the diagnostic', async () => {
+  const raw = 'install: the installed version could not be kept, so nothing was replaced (unreadable)'
+  withInstallError(`Error invoking remote method 'market:install': Error: ${raw}`)
+  await expect(installMarket('ordinary')).rejects.toMatchObject({ raw, message: '没能备份旧版本，所以这次没有更新。装着的那份没动，可以稍后再试。' })
+})

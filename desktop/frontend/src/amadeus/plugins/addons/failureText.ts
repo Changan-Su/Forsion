@@ -7,7 +7,7 @@
  *    留底槽写不进('slot')、摘要算不出('digest')、装着的普通插件不能原地改成拓展;
  *  · 「让 Tangu 适配」换上 / 换回(rebase.ts、AddonRebaseCard)回包里的 `code`。
  * 认得的按机器码换成中英成对的一句:发生了什么、装着的那份动没动、用户能做什么;认不出的给一句通用的,原文只进开发日志。
- * 只在拓展那几条路上用(调用方判:插件拓展开着、是拓展):商店别的条目、开关关着时照旧显示原来那一句(逐字不变)。
+ * 普通插件更新留底失败不分开关。其余只在拓展开着且是拓展时换词。
  * 英文是接在「Couldn’t install X: 」这类冒号后面的半句,首字母小写。
  */
 import { registerMessages, translate } from '../../../i18n'
@@ -15,6 +15,10 @@ import { ipcErrorText } from '../../../ipcError'
 import { addonsEnabled } from './flag'
 
 registerMessages({
+  'addonFail.pluginKeepFailed': {
+    zh: '没能备份旧版本，所以这次没有更新。装着的那份没动，可以稍后再试。',
+    en: 'couldn’t back up the previous version, so the update was skipped. The installed copy is unchanged. Try again later.',
+  },
   'addonFail.keepFailed': {
     zh: '没能先给装着的那份留一份底，所以没有重装。装着的那份原样没动，可以稍后再试。',
     en: 'couldn’t keep a backup of the installed copy first, so nothing was reinstalled. The installed copy is unchanged; try again later.',
@@ -79,6 +83,9 @@ function rawOf(e: unknown): string {
 
 // 主进程原文里稳定的那几段(marketInstall.ts / addonRebase.ts / marketPluginUpdates.ts),按出现的先后认:
 // ADDON_KEEP_FAILED 后面接着 storeReinstall 自己的原文(可能是 'slot' / 'digest' 那几句),所以它排最前。
+export const pluginKeepFailed = (e: unknown): boolean =>
+  (e as { code?: unknown } | null)?.code === 'PLUGIN_KEEP_FAILED' ||
+  rawOf(e).startsWith('install: the installed version could not be kept, so nothing was replaced')
 const MESSAGES: Array<[RegExp, string]> = [
   [/install: the installed copy could not be kept, so nothing was replaced/, 'addonFail.keepFailed'],
   [/the installed copy was moved aside and could not be put back yet/, 'addonFail.moved'],
@@ -104,6 +111,7 @@ const CODES: Record<string, string> = {
 
 /** 认得的失败 → 那一句(当前语言);认不出 = null。`e` = 抛出来的错,或 rebase 的回包 `{ code, error }`。 */
 export function knownAddonFailure(e: unknown): string | null {
+  if (pluginKeepFailed(e)) return translate('addonFail.pluginKeepFailed')
   const msg = rawOf(e)
   for (const [re, key] of MESSAGES) if (re.test(msg)) return translate(key)
   const code = (e as { code?: unknown } | null | undefined)?.code
@@ -129,6 +137,6 @@ export function ipcLocalized(e: unknown): string | null {
 /** 商店那两处(MarketModal 装 / 退回)取词:插件拓展开着、这一项是拓展 → 认得的人话 > 原来就有中英文案的原因码(`localized`,
  *  如 sourceErrorText)> 通用的一句(原文进开发日志);否则 `fallback(e)` —— 原来那一句,逐字不变(关态 / 商店别的条目)。 */
 export function marketAddonFailText(e: unknown, addon: boolean, fallback: (e: unknown) => string, localized?: (e: unknown) => string | null): string {
-  if (!addon || !addonsEnabled()) return fallback(e)
+  if (!addon || !addonsEnabled()) return pluginKeepFailed(e) ? translate('addonFail.pluginKeepFailed') : fallback(e)
   return addonFailureText(e, 'store', localized)
 }

@@ -190,10 +190,13 @@ function ProposalCard({ thread }: { thread: AddonProposalThread }) {
     t('inbox.addonProposal.fail', { e: (locale === 'en' && r.detailEn) || r.detail || `HTTP ${r.status}` })
 
   /** 点按钮那一刻再读一次账号:还是拉详情时那一个才发;换了号 → 不发,卡回到只读、重新拉详情。 */
+  const reloadAccount = () => {
+    setDetail(null); setMe(null); setDeclining(false); setNote(''); setBlocked(false); setState('loading'); setReload((n) => n + 1)
+  }
   const stillSameAccount = async (): Promise<boolean> => {
     const now = await currentAccount()
     if (now && me && sameAccount(now, me)) return true
-    setDetail(null); setMe(null); setDeclining(false); setBlocked(false); setState('loading'); setReload((n) => n + 1)
+    reloadAccount()
     return false
   }
   const respond = async (action: AddonProposalAction): Promise<void> => {
@@ -201,9 +204,10 @@ function ProposalCard({ thread }: { thread: AddonProposalThread }) {
     setBusy(action); setErr('')
     try {
       if (!(await stillSameAccount())) return
-      const r = await respondProposal(detail.id, action, action === 'decline' ? note : undefined)
+      const r = await respondProposal(detail.id, action, action === 'decline' ? note : undefined, me?.accountId)
       if (r.ok) { take(r.value); setDeclining(false); setNote(''); setState('ready') }
       else {
+        if (r.code === 'account_changed') return reloadAccount()
         if (r.off) { setState('off'); return }
         setErr(failText(r))
         // 409:提议人刚撤回 / 已经并入了 —— 拉一次此刻的状态,按钮跟着收
@@ -216,8 +220,9 @@ function ProposalCard({ thread }: { thread: AddonProposalThread }) {
     setBusy(on ? 'block' : 'unblock'); setErr('')
     try {
       if (!(await stillSameAccount())) return
-      const r = await setProposalBlock(detail.parentId, detail.proposer.id, on)
+      const r = await setProposalBlock(detail.parentId, detail.proposer.id, on, me?.accountId)
       if (r.ok) setBlocked(r.value.blocked)
+      else if (r.code === 'account_changed') reloadAccount()
       else if (r.off) setState('off')
       else setErr(failText(r))
     } finally { setBusy(null) }

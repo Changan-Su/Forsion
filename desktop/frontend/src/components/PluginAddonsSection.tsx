@@ -51,7 +51,7 @@ import { SEALED_BASES } from '../../../shared/addonDataAccess'
 import { MARKET_ITEM_ID } from '../../../shared/products'
 import { getMarketDetail } from '../services/marketService'
 import { marketAddonsSupported } from '../services/marketAddons'
-import { accountKeyOf, pushDataAccess, type AddonParentRef } from '../services/marketSubscriptions'
+import { accountKeyOf, notePendingDataChoice, pushDataAccess, SubscriptionError, type AddonParentRef } from '../services/marketSubscriptions'
 import { addonFailureText, ipcLocalized } from '../amadeus/plugins/addons/failureText'
 import { addonPreswapNotice, addonPreswapRevision, composeAddonPreswapText, marketItemOfBase, subscribeAddonPreswap } from '../amadeus/plugins/addons/preswap'
 import { useMarketPluginUpdates } from './MarketPluginAutoUpdate'
@@ -434,20 +434,29 @@ export function AddonDataSwitch({ addon, pkg, baseName }: { addon: AmadeusPlugin
       const who = await asked
       const itemId = addon.id.slice('market-'.length)
       const parents = ((await getMarketDetail(itemId).catch(() => null)) as { addon?: { parents?: AddonParentRef[] } } | null)?.addon?.parents ?? []
-      if (!parents.length) return
+      if (who?.account && !parents.length) {
+        // No Store id while offline. Resolve this package from the signed-in subscription before any replay.
+        const id = `@${pkg}`
+        notePendingDataChoice(who.account, itemId, { [id]: on }, {
+          parents: [{ id, packageId: pkg }], slug: addon.id, here: { [pkg]: on },
+        }, { wasUnknown: true })
+      }
       // 写之前再核一次:没登录 / 读不出 = 不写;换了号 = 不写、说一声(本机这份已经存了)
       const now = await signedInKey()
-      if (!who || now?.key !== who.key) {
+      const changed = () => {
         if (who) {
           const msg = t('settings.amadeusPlugins.addons.data.accountChanged')
           setErr(msg); setErrKind('account-changed')
           try { useApp.getState().toast(msg, true) } catch { /* 没有 app store */ }
         }
-        return
       }
+      if (!who || now?.key !== who.key) return changed()
+      if (!parents.length || !who.account) return
       // only this side; the other keeps the account's answer. Didn't land (offline, the Store busy): noted for this account and
       // sent again later (replayDataChoices, G-ui ⑯)
-      await pushDataAccess(itemId, addon.id, parents, [pkg], who.account ?? undefined).catch(() => {})
+      await pushDataAccess(itemId, addon.id, parents, [pkg], who.account).catch((e) => {
+        if (e instanceof SubscriptionError && e.code === 'account_changed') changed()
+      })
     } catch (e) { setErr(addonFailureText(e, 'data access', ipcLocalized)) } finally { setBusy(false) }
   }
   const state = !known ? 'unknown' : value === undefined ? 'undecided' : value ? 'on' : 'off'
@@ -487,7 +496,7 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, renderSwitch, b
   const market = useMarketPluginUpdates()
   useSyncExternalStore(subscribeAddonPreswap, addonPreswapRevision)
   const [holdError, setHoldError] = useState<string | null>(null)
-  useAddonRebase((s) => s.jobs)
+  const jobs = useAddonRebase((s) => s.jobs)
   useAddonRebase((s) => s.swapped)
   useEffect(() => { startAddonRebaseSync() }, [])
   if (base.extends?.length) return null
@@ -586,6 +595,7 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, renderSwitch, b
                 </span>
               )} />
             {addons.map((a) => {
+              const stuck = jobs.find((j) => j.addon.id === a.id && j.stuck === 'digest-unreadable')
               const view = rowView(t, a, base, baseName, blockedLabel, locale)
               const name = pluginDisplayName(a, locale)
               const withText = withOther(t, a, base, locale)
@@ -608,8 +618,9 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, renderSwitch, b
                       {addonRebaseSwapped(a.id) && <span title={t('addonRebase.adaptedHint')} data-addon-rebase-adapted={a.id}><Badge>{t('addonRebase.adapted')}</Badge></span>}
                     </span>
                   )}
-                  description={view.line || view.note || view.absorbed || withText ? (
+                  description={stuck || view.line || view.note || view.absorbed || withText ? (
                     <>
+                      {stuck && <span className="plugin-addon-note" data-addon-rebase-stuck={a.id}>{t('addonRebase.stuck')}</span>}
                       {view.line && <span data-addon-touched={a.id}>{view.line}</span>}
                       {view.note && <span className="plugin-addon-note" data-addon-samples-note={a.id} title={view.note.title}>{view.note.text}</span>}
                       {view.absorbed && <span className="plugin-addon-note" data-addon-absorbed-note={a.id}>{view.absorbed}</span>}
@@ -619,7 +630,8 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, renderSwitch, b
                   control={(
                     <span className="plugin-addon-controls" data-addon-controls={a.id}>
                       {view.action}
-                      {rebaseAction(t, a)}
+                      {stuck ? <button type="button" className="btn ghost sm" data-addon-rebase-release={a.id}
+                        onClick={() => requestAddonRebase({ op: 'release', jobId: stuck.id })}>{t('addonRebase.release')}</button> : rebaseAction(t, a)}
                       {view.badge && <Badge tone={view.badge.tone} state={view.badge.state}>{view.badge.text}</Badge>}
                       {isMarketInstall(a) && <AddonDataSwitch addon={a} pkg={addonExtendsEntryFor(a, base.id, usePluginStore.getState().plugins)?.id ?? base.packageId ?? base.id} baseName={baseName} />}
                       {renderSwitch(a)}

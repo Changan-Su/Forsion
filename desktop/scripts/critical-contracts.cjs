@@ -78,6 +78,7 @@ const suites = {
     'frontend/src/amadeus/plugins/addons/failureText.test.ts', 'frontend/src/amadeus/plugins/addons/rebase.notify.test.ts',
     'frontend/src/amadeus/plugins/addons/preswap.test.ts', 'frontend/src/services/marketSubscriptions.test.ts',
     'frontend/src/components/MarketAddons.subscribe.test.ts',
+    'frontend/src/components/MarketCollections.test.ts', 'frontend/src/services/marketService.test.ts',
   ],
 };
 function run(project, args) {

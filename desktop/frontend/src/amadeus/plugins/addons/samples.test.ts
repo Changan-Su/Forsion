@@ -642,4 +642,26 @@ describe('C3:商店拓展读原插件数据要看用户的选择', () => {
     expect(addonLastCheckup(MID)).toMatchObject({ kind: 'ok', value: { baseVersion: '2.0.0' } })
     resetAddonDataChoicesForTest()
   })
+
+  it('G2 A8 a second summary on the same base omits the stalled add-on already mentioned', async () => {
+    let readable = true
+    const get = vi.fn(async () => (readable ? { ok: true, choices: { [MID]: { flashcards: true } } } : { ok: false }))
+    ;(window as unknown as { tangu: Record<string, unknown> }).tangu.addonDataAccess = { get, set: vi.fn(), onChanged: () => () => {} }
+    resetAddonDataChoicesForTest()
+    const other = ADDON('1.0.0', { samples: undefined, name: 'Other' })
+    env.sources = [BASE('1.0.0'), MADDON(), other]
+    await st().loadExternal(); await settle()
+    readable = false
+    resetAddonDataChoicesForTest()
+    await relaunch([BASE('2.0.0'), MADDON()], { choicesRetryMs: 5 })
+    await until(() => env.inbox.length > 0)
+    await settle(12)
+    expect(env.inbox).toHaveLength(1)
+    expect(env.inbox[0].body).toContain('1 个没在跑（「下次复习」）')
+    resetAddonDataChoicesForTest()
+    await relaunch([BASE('2.0.0'), MADDON(), other], { choicesRetryMs: 5 })
+    await until(() => env.inbox.length === 2)
+    expect(env.inbox[1].body).not.toContain('下次复习')
+    resetAddonDataChoicesForTest()
+  })
 })

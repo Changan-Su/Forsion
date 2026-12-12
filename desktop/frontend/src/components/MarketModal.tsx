@@ -54,7 +54,8 @@ import { ipcErrorText } from '../ipcError'
 import { compareMarketVersions, marketItemAddonHeld } from '../../../shared/marketPluginUpdates'
 import { addonsEnabled } from '../amadeus/plugins/addons/flag'
 import { ipcLocalized, marketAddonFailText } from '../amadeus/plugins/addons/failureText'
-import { restoreAddonRebaseRecords, snapshotAddonRebaseRecords } from '../amadeus/plugins/addons/control'
+import { applyReinstallRecords } from '../amadeus/plugins/addons/rebaseState'
+import { snapshotAddonRebaseRecords } from '../amadeus/plugins/addons/control'
 import { ConnectorStore } from './Connectors'
 import { connectorsSupported } from '../services/connectorService'
 import { SkillAgentPicker, applySkillAgentChoice, skillAgentsSupported, useSkillAgents, type SkillAgentChoice } from './MarketSkillAgents'
@@ -520,7 +521,9 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
       const res = await installMarket(c.id, version, isSourceCardId(c.id) ? { type: c.type, ...(isBuiltinCard(c) && c.commit ? { commit: c.commit } : {}), ...(opts.ack ? { ack: opts.ack } : {}) } : undefined, addonRecords ? { addonRecords } : undefined)
       // 留了底:换上之前的本机记录写回去(同「退回适配前」),重载后按商店原版重新体检。
       // 只写回下载开始以来没被别处改过的键(R1 P0-5:另一个窗口这期间点的「仍然启用」不被旧记录盖掉);没拍到的键此刻有值就不覆盖,只补空的
-      if (res?.addonKept?.records && mine) restoreAddonRebaseRecords(mine, res.addonKept.records, { reinstall: true, since: addonRecords })
+      if (res?.addonKept?.records && mine) await applyReinstallRecords(mine, {
+        jobId: res.addonKept.jobId, addonId: mine.id, records: res.addonKept.records, since: addonRecords ?? null,
+      })
       const kept = res?.addonKept ? t(res.addonKept.adapted ? 'market.addonReinstallKept' : 'market.addonReinstallKeptOther', { name: c.name }) : null
       const effectiveType = ((res?.type as MarketType) || c.type)
       if (effectiveType === 'skill' && !wasInstalled && skillAgentsSupported()) {

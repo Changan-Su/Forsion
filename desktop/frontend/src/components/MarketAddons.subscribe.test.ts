@@ -128,7 +128,7 @@ describe('the subscribe button', () => {
     expect(q('[data-addon-confirm-note]')).toBeNull()
     await click(q('[data-addon-confirm-go="subscribe"]'))
     const put = cloudFetch.mock.calls.find((c) => c[0].method === 'PUT')![0]
-    expect(put).toEqual({ path: '/market/items/a1/subscription', method: 'PUT' })
+    expect(put).toEqual({ expectAccountId: 'acc-1', path: '/market/items/a1/subscription', method: 'PUT' })
     expect(store.install).toHaveBeenCalledTimes(1)
     expect(store.install.mock.calls[0][0]).toMatchObject({ id: 'a1' })
     expect(dialog()).toBeNull()
@@ -368,7 +368,7 @@ describe('C3: reading the original plugin\'s saved data', () => {
     expect(bridge.set).toHaveBeenCalledWith(SLUG, { tally: false })
     expect(bridge.choices[SLUG]).toEqual({ tally: false })
     expect(addonDataChoice(SLUG, 'tally')).toBe(false)
-    expect(puts()).toEqual([{ path: '/market/items/a1/subscription', method: 'PUT', body: { dataAccess: { 'p-tally': false } } }])
+    expect(puts()).toEqual([{ expectAccountId: 'acc-1', path: '/market/items/a1/subscription', method: 'PUT', body: { dataAccess: { 'p-tally': false } } }])
     // kept here before the add-on is installed (its first read already sees the choice)
     expect(bridge.set.mock.invocationCallOrder[0]).toBeLessThan(store.install.mock.invocationCallOrder[0])
   })
@@ -423,7 +423,7 @@ describe('C3: reading the original plugin\'s saved data', () => {
     expect(q('[data-addon-data-row]')).toBeNull()
     await click(q('[data-addon-confirm-go]'))
     expect(bridge.set).not.toHaveBeenCalled()
-    expect(puts()).toEqual([{ path: '/market/items/cx/subscription', method: 'PUT' }])
+    expect(puts()).toEqual([{ expectAccountId: 'acc-1', path: '/market/items/cx/subscription', method: 'PUT' }])
   })
 
   it('the Store\'s originals changed since the card was read (the server refuses the choice): subscribed as before, the choice kept here', async () => {
@@ -502,7 +502,7 @@ describe('C3: reading the original plugin\'s saved data', () => {
     expect(row.textContent).toContain('The choices on this device can\'t be read right now. Left unticked, this device keeps what it has and your account gets nothing')
     await click(q('[data-addon-confirm-go="subscribe"]'))
     expect(bridge.set).not.toHaveBeenCalled()
-    expect(puts()).toEqual([{ path: '/market/items/a1/subscription', method: 'PUT' }]) // no body: the account's cell stays as it is
+    expect(puts()).toEqual([{ expectAccountId: 'acc-1', path: '/market/items/a1/subscription', method: 'PUT' }]) // no body: the account's cell stays as it is
     expect(store.install).toHaveBeenCalledTimes(1)
   })
 
@@ -530,7 +530,7 @@ describe('C3: reading the original plugin\'s saved data', () => {
     await click(q('[data-addon-confirm-go="subscribe"]'))
     expect(bridge.get.mock.calls.length).toBeGreaterThan(1)
     expect(bridge.set).not.toHaveBeenCalled()
-    expect(puts()).toEqual([{ path: '/market/items/a1/subscription', method: 'PUT' }])
+    expect(puts()).toEqual([{ expectAccountId: 'acc-1', path: '/market/items/a1/subscription', method: 'PUT' }])
     expect(store.install).toHaveBeenCalledTimes(1)
   })
 
@@ -597,7 +597,7 @@ describe('G-ui ⑯ an untouched "Your call" row stays "Your call" through a broa
     expect(row.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(false)
     await click(q('[data-addon-confirm-go="subscribe"]'))
     expect(bridge.set).not.toHaveBeenCalled()
-    expect(puts()).toEqual([{ path: '/market/items/a1/subscription', method: 'PUT' }])
+    expect(puts()).toEqual([{ expectAccountId: 'acc-1', path: '/market/items/a1/subscription', method: 'PUT' }])
   })
 
   it('ticked by hand after the broadcast: that is the user\'s choice and goes', async () => {

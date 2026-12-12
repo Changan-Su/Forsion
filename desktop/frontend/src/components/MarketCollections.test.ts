@@ -226,6 +226,7 @@ describe('collections in the Add-ons tab', () => {
     expect(q('[data-collection-confirm-go]')!.textContent).toBe('Subscribe to 3')
     await click(q('[data-collection-confirm-go]'))
     const order = cloudFetch.mock.calls.map((c) => c[0]).filter((r) => r.method && r.method !== 'GET').map((r) => `${r.method} ${r.path}`)
+    expect([...calls('POST'), ...calls('DELETE')].map((r) => (r as any).expectAccountId)).toEqual(['acc-1', 'acc-1'])
     expect(order).toEqual(['POST /market/collections/c1/subscribe', 'DELETE /market/items/own1/subscription'])
     expect(store.install.mock.calls.map((c) => c[0].id)).toEqual(['a1', 'a2']) // never the plugin install for content
     expect((window as any).tangu.marketContentInstall.mock.calls).toEqual([['cx', { folder: 'Plugins/market-cx', vault: '/v' }]])
@@ -235,6 +236,24 @@ describe('collections in the Add-ons tab', () => {
     expect(collectionRecords('acc-1')[0]).toMatchObject({ id: 'c1', parentId: 'p-tally', known: ['a1', 'a2', 'cx', 'own1', 'gone'] })
     await click(q('[data-collection-confirm-done]'))
     expect(q('[data-collection-confirm]')).toBeNull()
+  })
+
+  it('G2 B8 dispatch rejection on the first data PUT stops the collection before installation or another write', async () => {
+    const set = vi.fn(async () => ({ ok: true, choices: {} }))
+    ;(window as any).tangu.addonDataAccess = { get: async () => ({ ok: true, choices: {} }), set, onChanged: () => () => {} }
+    routes['GET /market/collections/c1'] = () => ({ status: 200, json: { ...DETAIL, items: DETAIL.items.map((it) =>
+      ['a1', 'a2'].includes(it.addonId) ? { ...it, item: { ...it.item, installSlug: `market-00000000-0000-4000-8000-00000000000${it.addonId[1]}` } } : it) } })
+    // The host has detected the switch but the auth broadcast is still pending.
+    routes['PUT /market/items/a1/subscription'] = () => ({ status: 0, error: 'account_changed' })
+    await mountTab()
+    await click(q('[data-collection-open="c1"]'))
+    await click(q('[data-collection-subscribe="c1"]'))
+    await click(q('[data-collection-confirm-go]'))
+    expect(calls('PUT')).toEqual([expect.objectContaining({ expectAccountId: 'acc-1', path: '/market/items/a1/subscription' })])
+    expect(set).toHaveBeenCalledTimes(1)
+    expect(store.install).not.toHaveBeenCalled()
+    expect(q('[data-collection-confirm]')).toBeNull()
+    expect(q('[data-collection-subscribe="c1"]')).toBeNull()
   })
 
   it('C3: one data row per original the code add-ons sit on (content: none); unticked → kept here and on the account as "no" for each one subscribed', async () => {
@@ -737,6 +756,17 @@ describe('S9: Store › Installed lists the account\'s collections', () => {
     expect(calls('GET', '/market/collections/g0')).toHaveLength(0) // one that cannot be used is never read
   })
 
+  it('G2 B8 account_changed while marking seen reloads the account without a second write', async () => {
+    await mountInstalled()
+    routes['PUT /market/collections/c1/seen'] = () => {
+      ;(window.tangu as any).authStatus = async () => ({ loggedIn: false })
+      return { status: 0, error: 'account_changed' }
+    }
+    await click(q('[data-collection-dismiss-new="c1"]'))
+    expect(calls('PUT')).toEqual([expect.objectContaining({ expectAccountId: 'acc-1' })])
+    expect(q('[data-collection-unsubscribe="c1"]')).toBeNull()
+  })
+
   it('"Not now": the whole seen list = everything in it now; then nothing new', async () => {
     await mountInstalled()
     routes['GET /market/subscriptions/collections'] = () => { const l = LIST(); l.json.items[0] = { ...l.json.items[0], seen: l.json.items[0].items!, newItems: [] }; return l }
@@ -760,6 +790,7 @@ describe('S9: Store › Installed lists the account\'s collections', () => {
     expect(qa('[data-collection-confirm-entry]').map((x) => x.dataset.collectionConfirmEntry)).toEqual(['a2'])
     await click(q('[data-collection-confirm-go]'))
     expect(calls('POST')).toHaveLength(0)
+    expect(calls('PUT').map((r) => (r as any).expectAccountId)).toEqual(['acc-1', 'acc-1'])
     expect(calls('PUT').map((r) => [r.path, r.body])).toEqual([['/market/items/a2/subscription', undefined], ['/market/collections/c1/seen', { seen: ['a1', 'a2', 'cx', 'own1', 'gone'] }]])
   })
 
@@ -778,6 +809,7 @@ describe('S9: Store › Installed lists the account\'s collections', () => {
     expect(q('[data-collection-unsubscribe-confirm="c1"]')!.textContent).toContain('stay subscribed')
     routes['GET /market/subscriptions/collections'] = () => { const l = LIST(); l.json.items.shift(); return l }
     await click([...document.body.querySelectorAll<HTMLButtonElement>('[data-collection-unsubscribe-confirm] .dialog-btn')].find((b) => b.textContent === 'Unsubscribe')!)
+    expect(calls('DELETE')[0]).toHaveProperty('expectAccountId', 'acc-1')
     expect(calls('DELETE').map((r) => r.path)).toEqual(['/market/collections/c1/subscription'])
     expect(q('[data-subscribed-collection="c1"]')).toBeNull()
   })
