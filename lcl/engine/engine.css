@@ -550,11 +550,14 @@ html[lang^='en'] .rb { --rb-w-expanded: 168px; } /* 写在 .rb 上(不只展开�
 .cmd-foot-count { margin-left: auto; } /* 手机上没有按键说明那一段时,条数照旧靠右 */
 
 /* ===== Dockview 的 LCL 皮肤:把 --dv-* 别名到 LCL token(叠在 dockview-theme-light|dark 之上) ===== */
+.shell-work,
 .dockview-theme-lcl {
   /* 32 而非 36:tab 胶囊本身 29.2px,36 时上下各余 3.4px,再叠主区纸卡的 8px 顶边距,主区上边界要掉到
      44px —— 比 ribbon 第一个按钮(mac 交通灯避让后 30px)低 14px,就是用户实报的「tab 与 main view
      之间有一块空白」。32 + 纸卡贴顶 → 主区上边界 32,与 ribbon 只差 2px。真机实测见开发日志。 */
   --dv-tabs-and-actions-container-height: 32px;
+}
+.dockview-theme-lcl {
   /* 2026-07-10:侧栏去掉「第二层纸面底」——组底/空区一律 --sidebar-bg 与 ribbon/tab 栏连成统一 chrome,
      纸面(--bg)只由中心主区的 .dv-react-part 圆角卡自己画(见下方主区卡片规则)。 */
   --dv-background-color: var(--sidebar-bg);
@@ -691,10 +694,10 @@ html[data-lcl-sash-drag='row'], html[data-lcl-sash-drag='row'] * { cursor: row-r
 .dockview-theme-lcl .dv-tabs-and-actions-container {
   font-family: var(--font-ui);
   font-size: var(--ui-font-meta, 12px);
-  height: 32px;
-  min-height: 32px;
+  height: var(--dv-tabs-and-actions-container-height);
+  min-height: var(--dv-tabs-and-actions-container-height);
   align-items: center;
-  padding: 0 4px;
+  padding: 0 4px 0 var(--dv-left-edge-inset, 4px);
 }
 .dockview-theme-lcl .dv-tabs-container .dv-tab {
   padding: 0 3px;
@@ -824,12 +827,16 @@ html[data-dv-dragging] .t2s-side { -webkit-app-region: no-drag; }
 .dv-edge-actions,
 .dv-edge-actions-left {
   position: absolute;
-  top: 5px;
+  top: 0;
+  height: var(--dv-tabs-and-actions-container-height, 32px);
   z-index: 6;
   display: flex;
+  align-items: center;
   gap: 2px;
 }
-.dv-edge-actions { right: 6px; -webkit-app-region: no-drag; }
+.dv-edge-actions { right: 6px; }
+.dv-edge-actions > .dv-edge-toggle,
+.dv-edge-accessory { -webkit-app-region: no-drag; }
 .dv-edge-actions-left { left: 0; padding-left: 6px; pointer-events: none; }
 .dv-edge-left { pointer-events: auto; -webkit-app-region: no-drag; }
 [data-platform='mac'] .dv-edge-actions-left {
@@ -837,12 +844,6 @@ html[data-dv-dragging] .t2s-side { -webkit-app-region: no-drag; }
 }
 /* 宿主的窗口级附件(edgeAccessory.ts,如插件沙箱):排在浮钮组最前,和浮钮之间空出一截;高度跟浮钮对齐。 */
 .dv-edge-accessory { display: flex; align-items: center; gap: 4px; height: 26px; margin-right: 8px; }
-/* 保持 (0,1,0):别写成 .dv-edge-actions > .dv-edge-toggle,那会压过上面的 :hover 底色。 */
-.dv-edge-reset,
-.dv-edge-mini,
-.dv-edge-bottom,
-.dv-edge-left,
-.dv-edge-right { background: var(--sidebar-bg); }
 /* 展开态高亮:底部面板不像左右栏那样一眼可见「有没有开」(它可能被拖得很矮),故钮自己表达开合。 */
 .dv-edge-bottom.is-on { color: var(--accent-ink, var(--accent, var(--text))); }
 
@@ -925,7 +926,6 @@ html[data-dv-dragging] .t2s-side { -webkit-app-region: no-drag; }
 /* U-06:右上角浮钮组压着的那条标签头(WorkspaceHost 按几何打 .dv-under-edge)让出浮钮组的宽度,
    否则右栏第一个 tab 的点击会被「恢复默认布局」钮截走。 */
 .dockview-theme-lcl .dv-tabs-and-actions-container.dv-under-edge { padding-right: var(--dv-edge-actions-w, 0px); }
-.dockview-theme-lcl .dv-tabs-and-actions-container { padding-left: var(--dv-left-edge-inset, 0px); }
 /* U-06:左右栏折叠钮与底部面板钮一样用颜色表达开合(aria-pressed 同步给读屏)。 */
 .dv-edge-toggle.is-on { color: var(--accent-ink, var(--accent, var(--text))); }
 
