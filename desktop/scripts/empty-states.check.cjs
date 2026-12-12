@@ -15,7 +15,7 @@
  * 用法:cd desktop && npx electron-vite build && npm run check:emptystates
  */
 const path = require('path')
-const { launch, boot, enterSpace, sleep, shotDir, makeReporter } = require('./lib/uiux-electron.cjs')
+const { launch, boot, openAgents, enterSpace, sleep, shotDir, makeReporter } = require('./lib/uiux-electron.cjs')
 
 const OUT = shotDir('emptystates')
 const { check, note, summary } = makeReporter()
@@ -153,8 +153,8 @@ async function main() {
     } else note('E 造物 Space 不在(本构建没开)')
 
     // ── F Agents 运行设置 ──
-    check('F 进入 Agents', await enterSpace(win, 'agents'))
-    const run = win.locator('[data-agent-profile] .profile-config-group').first()
+    check('F 进入 Agents', await openAgents(win))
+    const run = win.locator('[data-agents-space] [data-agent-profile] .profile-config-group').first()
     await run.waitFor({ timeout: 15_000 }).catch(() => {})
     check('F 运行设置:0 个原生 select', (await run.locator('select').count()) === 0)
     check('F 三个下拉同一种触发器', (await run.locator('.profile-model-trigger').count()) === 3)

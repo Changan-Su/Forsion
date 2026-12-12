@@ -39,12 +39,12 @@ import { hasBottomPanel } from './pluginViews'
 import { PRODUCT } from './product'
 import { pluginSpaceOwner } from './stores/spaceProgress'
 import { checkPluginIcon, vocabIcon } from '@amadeus/plugins/pluginIcon'
-import { LAST_EXIT_SPACE, awaitedStartupSpace, resolveStartupTarget, startupSpacePref } from './spaces'
+import { LAST_EXIT_SPACE, resolveStartupLanding, startupSpacePref } from './spaces'
 
 // 保留 id:用户/市场的 space.json 不许占用宿主 Space 的 id。calendar 现在是内置插件(关掉即不注册),
 // 更要留着 —— 否则关掉期间被别人占了 id,重新启用时两份 Space 撞车。
 // home 同理(10-18):内置主页关着时别人占了它,连 Ribbon 主位槽一起被占。
-const BUILTIN_IDS = ['tangu', 'inbox', 'amadeus', 'calendar', 'muse', 'home'] as const
+const BUILTIN_IDS = ['tangu', 'agents', 'inbox', 'amadeus', 'calendar', 'muse', 'home'] as const
 
 /** 精选图标表(space.json 的 icon 字段按名取):刻意不做 lucide 全量动态查找(bundle 爆炸)。
  *  这 30 个名字也都在插件图标词表(PLUGIN_ICONS)里;词表里别的名字 Space 同样认(8.17,见 specToDefinition)。 */
@@ -269,7 +269,9 @@ export function loadUserSpaces(): Promise<void> {
  * A pass that only finds the fallback of a named-but-unregistered startup Space does not count as that once. */
 export function settleAsyncStartupSpace(): void {
   if (asyncStartupSpaceResolved || windowKind() !== 'main' || UI_MODE === 'mobile') return
-  const want = resolveStartupTarget(BOOT_ACTIVE_SPACE_ID)
+  const { id: want, agents, waitingFor } = resolveStartupLanding(BOOT_ACTIVE_SPACE_ID)
+  // 内置 Tangu 冷启动时已经就位。旧 Agents 落点无需补定位,尤其不能在用户切走后把活动键写回 Tangu。
+  if (agents) { asyncStartupSpaceResolved = true; return }
   const state = useSpaceStore.getState()
   if (!state.spaces.some((space) => space.id === want)) return
 
@@ -278,7 +280,7 @@ export function settleAsyncStartupSpace(): void {
   // 点名的那个到下一趟才注册 —— 以前在这里结了案,它注册上来也没人再把用户带过去,窗口停在回落 Space(10-04 实报)。
   // 它永远不来(插件已删)就一直不结案,每一趟都是空转。等的这段时间里用户接管了导航 → parkOnStartupFallback 的订阅结案,
   // 走不到这里。结案只进不退:下面只在 final 时置真,从不写回假。
-  const final = awaitedStartupSpace() === null
+  const final = waitingFor === null
   // 回落之后才等到它,屏上是回落 Space 的现场(Dockview 没就绪就谈不上现场),用户可能已经在里面动过(多开了标签)。
   const late = final && parkedOnFallback && !!ws().api
 

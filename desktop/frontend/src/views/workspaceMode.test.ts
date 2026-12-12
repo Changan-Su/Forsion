@@ -1,8 +1,16 @@
 /** 统一工作区视图的自动模式规则 + 布局迁移(退役视图改名/主区 frame 化)。 */
 import { describe, it, expect } from 'vitest'
-import { autoWorkspaceMode, resolveWorkspaceModes, workspaceKeyForPath, INBOX_WORKSPACE_MODE } from './workspaceMode'
+import { autoWorkspaceMode, resolveWorkspaceModes, showsAgentsRoster, workspaceKeyForPath, INBOX_WORKSPACE_MODE } from './workspaceMode'
 import { migrateLayoutBlob } from '@lcl/engine/dockviewStore'
 import { ROOTLESS_WORKSPACE_KEY, cloudProjectKey, sessionWorkspaceKey } from '../types'
+
+it('limits the roster to the Tangu session sidebar while the profile is in front', () => {
+  expect(showsAgentsRoster('tangu', 'left', 'orbits', 'agents')).toBe(true)
+  expect(showsAgentsRoster('tangu', 'left', 'orbits', 'orbits')).toBe(false)
+  expect(showsAgentsRoster('tangu', 'right', 'orbits', 'agents')).toBe(false)
+  expect(showsAgentsRoster('tangu', 'left', 'files', 'agents')).toBe(false)
+  expect(showsAgentsRoster('amadeus', 'left', 'orbits', 'agents')).toBe(false)
+})
 
 describe('autoWorkspaceMode', () => {
   it('chat 主视图:左=会话,右=文件', () => {

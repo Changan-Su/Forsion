@@ -3241,7 +3241,7 @@ const en: Dict = {
   'settings.sub.skillLibrary': 'Skill library',
   'settings.plugins.openSettings': 'Settings',
   'onboarding.agents.stepLabel': 'Agents',
-  'onboarding.agents.intro': 'Agents are chat personas with their own name, personality and private memory — the default agent is ready to go, and you can raise a whole roster: a work assistant, a translator, a companion, switching anytime mid-chat. Manage them fully (avatar/model/tools) later in the Agents Space.',
+  'onboarding.agents.intro': 'Agents are chat personas with their own name, personality and private memory — the default agent is ready to go, and you can raise a whole roster: a work assistant, a translator, a companion, switching anytime mid-chat. Manage them fully (avatar/model/tools) later in Agents.',
   'onboarding.agents.rosterLabel': 'Current roster',
   'onboarding.agents.rosterEmpty': 'Roster is empty (the default agent is created on first chat).',
   'onboarding.agents.systemBadge': 'background',

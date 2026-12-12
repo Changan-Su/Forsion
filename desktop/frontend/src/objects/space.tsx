@@ -15,6 +15,8 @@ import {
 } from '@lcl/engine'
 import { SPACE_ID_RE } from '../../../shared/spaceAppearance'
 import { deleteUserSpace, isUserSpace } from '../userSpaces'
+import { homeSlotRequest, resolveSpaceLanding } from '../spaceLanding'
+import { openAgentsSpace } from '../views/agentProfileNav'
 import { registerMessages, translate } from '../i18n'
 
 registerMessages({
@@ -41,15 +43,17 @@ export { spaceOpensElsewhere }
 /** 点一下 = 进这个 Space;Space 窗口锁在自己的 Space 上切不走,改成把它开到它自己的窗口(原 launchSpace 的口径)。
  *  `animate`:人在菜单里点的「打开」走带推移动效的 switchSpace;程序入口(openObject:插件、Agent、深链、主页磁贴)
  *  保持同步的 setActiveSpace —— 切完要接着在新 Space 里开东西(见 spaceTransition.ts 顶注)。 */
-function openSpace(id: string, how: OpenMode, animate = false): void {
+export function openSpace(requested: string, how: OpenMode, animate = false): void {
+  const { id, agents } = resolveSpaceLanding(requested)
   const api = getDetachApi()
   if (how === 'newWindow' || spaceOpensElsewhere(id)) {
     if (!api?.openSpace) throw new Error(OBJECT_REASON.unavailable)
-    api.openSpace(id)
+    api.openSpace(requested)
     return
   }
   if (WINDOW_SPACE_ID && WINDOW_SPACE_ID !== id) throw new Error(OBJECT_REASON.unavailable) // 锁着又开不了窗:不悄悄切走
-  if (animate) switchSpace(id)
+  if (animate) switchSpace(id, agents ? openAgentsSpace : undefined)
+  else if (agents) openAgentsSpace()
   else setActiveSpace(id)
 }
 
@@ -91,7 +95,7 @@ export function installSpaceObject(): void {
     title: () => translate('objects.space.open'),
     // 只在「就地切过去」有意义时列:当前就在它里面不列;Space 窗口里点它会开新窗口,和下一项重复,也不列
     when: ([r]) => !WINDOW_SPACE_ID && r.id !== useSpaceStore.getState().activeSpaceId,
-    run: ([r]) => openSpace(r.id, 'here', true),
+    run: ([r], { place }) => openSpace(place.kind === 'home-slot' ? homeSlotRequest(r.id) : r.id, 'here', true),
   })
 
   registerObjectAction({
@@ -102,7 +106,7 @@ export function installSpaceObject(): void {
     icon: AppWindow,
     title: () => translate('objects.space.openInNewWindow'),
     when: (_refs, cx) => cx.caps.openWindow,
-    run: ([r]) => openSpace(r.id, 'newWindow'),
+    run: ([r], { place }) => openSpace(place.kind === 'home-slot' ? homeSlotRequest(r.id) : r.id, 'newWindow'),
   })
 
   // 同一件事两种执行:电脑上放桌面快捷方式,手机上钉到主屏(原来是两个接缝、两处菜单)

@@ -205,6 +205,25 @@ async function enterSpace(win, id, { real = false, timeout = 4000 } = {}) {
   return false
 }
 
+/** Use the visible sidebar, including after restoring a profile in Tangu. Legacy startup can leave
+ *  the previous Space id on disk, so the sidebar itself is the assertion here. */
+async function enterTanguPage(win, agents) {
+  const entry = win.locator('.t2sw .t2o-head [data-act="agents"]:visible').first()
+  const back = win.locator('.t2sw .t2o-head [data-act="agents-back"]:visible').first()
+  if (!await win.locator('.rb [data-space-id="tangu"][aria-current="page"]').count()) {
+    await enterSpace(win, 'tangu')
+  }
+  const left = win.locator('.dv-edge-toggle').first()
+  if (await left.getAttribute('aria-pressed') === 'false') await left.click()
+  await entry.or(back).first().waitFor({ timeout: 15_000 })
+  if (agents && await entry.isVisible()) await entry.click()
+  if (!agents && await back.isVisible()) await back.click()
+  await (agents ? win.locator('.t2sw .agents-roster:visible').first() : entry).waitFor({ timeout: 15_000 })
+  return true
+}
+const openAgents = (win) => enterTanguPage(win, true)
+const openTanguChats = (win) => enterTanguPage(win, false)
+
 /** 当前活动 Space id(spaceRegistry 写的 localStorage 键)。 */
 const activeSpace = (win) => win.evaluate(() => localStorage.getItem('forsion_tangu_active_space'))
 
@@ -215,4 +234,4 @@ async function captureWindow(app, file) {
   return file
 }
 
-module.exports = { ROOT, sleep, shotDir, makeReporter, defaultFixtures, launch, boot, enterSpace, SPACE_NAMES, activeSpace, captureWindow }
+module.exports = { ROOT, sleep, shotDir, makeReporter, defaultFixtures, launch, boot, enterSpace, openAgents, openTanguChats, SPACE_NAMES, activeSpace, captureWindow }

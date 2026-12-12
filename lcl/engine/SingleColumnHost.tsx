@@ -1215,28 +1215,30 @@ export const SingleColumnHost: React.FC<{ dark?: boolean; soft?: boolean; buildD
       const atList = listFirst && ws.leftVisible
       const toList = listFirst && !atList
       const extras = nativeChromeExtras(atList ? 'list' : 'main')
+      const nestedList = atList ? extras?.nestedList : undefined
+      const hasBack = toList || !!nestedList
       setNativeChromeShell({
         // 手机五格 Dock 上 Tangu 那格叫「对话」:它的列表层标题也跟着叫「对话」。
-        title: atList ? (dock5 && getActiveSpace()?.id === PHONE_CHATS_SPACE ? trRef.current('lcl.mobile.dock.chats') : label(getActiveSpace()?.name ?? '')) : ws.mainTabs.find((t) => t.active)?.title ?? '',
-        left: listFirst ? toList : ws.leftLeaves.length > 0 || ws.sidebarDefaults.left.length > 0 || (!drawsSpaces && footAliveNow()),
-        ...(toList ? { leftBack: true } : {}),
+        title: atList ? nestedList?.title ?? (dock5 && getActiveSpace()?.id === PHONE_CHATS_SPACE ? trRef.current('lcl.mobile.dock.chats') : label(getActiveSpace()?.name ?? '')) : ws.mainTabs.find((t) => t.active)?.title ?? '',
+        left: listFirst ? hasBack : ws.leftLeaves.length > 0 || ws.sidebarDefaults.left.length > 0 || (!drawsSpaces && footAliveNow()),
+        ...(hasBack ? { leftBack: true } : {}),
         right: !atList && (ws.rightLeaves.length > 0 || ws.sidebarDefaults.right.length > 0),
         tabCount: ws.mainTabs.length || 1,
-        labels: toList ? { ...labels, left: back } : labels,
+        labels: hasBack ? { ...labels, left: back } : labels,
         // 底栏只在每个 Space 的第一层:列表层,或没有列表层的 Space(主页 / 日历…)的主区。
-        ...(drawsSpaces && !WINDOW_SPACE_ID && !toList ? { spaces: nativeSpaceList(trRef.current, notices), allLabel: trRef.current('lcl.mobile.allSpaces') } : {}),
+        ...(drawsSpaces && !WINDOW_SPACE_ID && !hasBack ? { spaces: nativeSpaceList(trRef.current, notices), allLabel: trRef.current('lcl.mobile.allSpaces') } : {}),
         // 当前这一层的视图给顶栏加的东西(搜索钮、标题的第二段、左胶囊的宽度上限),见 useNativeChromeExtras。
         ...(extras?.search ? { search: extras.search.label } : {}),
         ...(extras?.title ? { titleSub: extras.title.sub, ...(extras.title.run ? { titleTap: true } : {}) } : {}),
         ...(moreDotLabel !== null ? { moreDot: { label: moreDotLabel } } : {}),
         // 手机:这一页没有自己的事就没有「⋯」;「全部」半屏里有亮着红点的入口,点挂在 Dock「全部」那一格上(只在画 Dock 的那一层)。
         ...(moreShown() ? {} : { more: false as const }),
-        ...(drawsSpaces && !toList && allDotLabel !== null ? { allDot: { label: allDotLabel } } : {}),
+        ...(drawsSpaces && !hasBack && allDotLabel !== null ? { allDot: { label: allDotLabel } } : {}),
         ...(sideInset ? { leftInset: sideInset } : {}),
         ...(extras?.capLeftMax ? { capLeftMax: extras.capLeftMax } : {}),
       }, {
         // 从主页「继续」点进来的那一页:返回回主页(returnFromTrip);别的照旧回这个 Space 的列表。
-        left: () => { if (!returnFromTrip()) useWorkspace.getState().toggleSidebar('left') },
+        left: nestedList?.onBack ?? (() => { if (!returnFromTrip()) useWorkspace.getState().toggleSidebar('left') }),
         right: () => useWorkspace.getState().toggleSidebar('right'),
         tabs: () => chromeActions.current.tabs(),
         more: () => chromeActions.current.more(),

@@ -373,6 +373,15 @@ const openChat = async (page, title) => {
   await page.waitForFunction(() => document.querySelector('.mb-shell')?.getAttribute('data-nav') === 'detail', null, { timeout: 6000 })
   await page.waitForTimeout(600)
 }
+const openRoster = async (page) => {
+  if ((await stage.nav(page)) === 'detail') await stage.action(page, 'left')
+  if (!(await page.locator(`${LIST} .agents-roster`).isVisible())) {
+    await stage.space(page, 'tangu')
+    await page.locator(`${LIST} .t2o-agents-entry`).tap()
+    await page.waitForSelector(`${LIST} .agents-roster`, { timeout: 6000 })
+    await page.waitForTimeout(400)
+  }
+}
 const chip = async (page, id) => { await page.locator(`${LIST} .pl-chips [data-filter="${id}"]`).tap(); await page.waitForTimeout(400) }
 /** What each message of the open chat shows: a name, a time, how many keys of its action row. A folded row is still in
  *  the page (a 1 px clipped box a screen reader reaches), so an element counts as shown only when neither it nor
@@ -678,8 +687,8 @@ const SCENES = {
     return [
       ['list level, with a search button on the capsule', (await stage.nav(page)) === 'list' && !!st.search, `nav=${await stage.nav(page)} search=${st.search}`],
       ['rows are 68 dp, on a 44 dp icon block', !!row && near(row.h, 68) && !!lead && near(lead.w, 44) && near(lead.h, 44), JSON.stringify({ row: row?.h, lead: lead && [lead.w, lead.h] })],
-      ['one list by time: sections in order, newest first', secs.join('|') === '今天|昨天|这一周|更早' && titles[0] === '发版说明草稿', `${secs.join('|')} / ${titles.slice(0, 3).join('、')}`],
-      ['agents and teams sit in the same list, by their last session', titles.indexOf('研究员') === 2 && titles.includes('周报小组'), String(titles.indexOf('研究员'))],
+      ['one list by time: sections in order, newest first', secs.join('|') === '今天|昨天|这一周|更早' && titles[0] === 'Agents' && titles[1] === '发版说明草稿', `${secs.join('|')} / ${titles.slice(0, 3).join('、')}`],
+      ['agents and teams sit in the same list, by their last session', titles.indexOf('研究员') === 3 && titles.includes('周报小组'), String(titles.indexOf('研究员'))],
       ['main button: 58 dp, right 16, clear of the dock', !!fab && near(fab.w, 58) && near(fab.h, 58) && near(SCREEN.width - fab.right, 16) && fab.bottom <= DOCK_TOP - 6, JSON.stringify(fab)],
       ['the last row scrolls clear of the dock and of the main button', scroller.lastBottom <= (fab?.y ?? 0), `last row bottom ${Math.round(scroller.lastBottom)} / button top ${Math.round(fab?.y ?? 0)}`],
     ]
@@ -708,7 +717,7 @@ const SCENES = {
     await page.locator(`${sw} >> nth=1`).locator('[data-act="pin"]').tap()
     await page.waitForTimeout(500)
     const secs = await texts(page, `${LIST} .pl-sec`)
-    const first = (await texts(page, `${LIST} [data-timeline] .t2s-srow-title`))[0]
+    const first = (await texts(page, `${LIST} [data-timeline] .t2s-srow:not(.t2o-agents-entry) .t2s-srow-title`))[0]
     const closed = await page.evaluate((q) => [...document.querySelectorAll(q)].every((el) => !el.hasAttribute('data-open') && ['none', 'matrix(1, 0, 0, 1, 0, 0)'].includes(getComputedStyle(el.firstElementChild).transform)), sw)
     return [
       ['a row slides left onto pin / rename / archive, all on screen', acts.map((a) => a.id).join(',') === 'pin,rename,archive' && acts.every((a) => a.x >= 0 && a.right <= SCREEN.width), JSON.stringify(acts)],
@@ -756,12 +765,15 @@ const SCENES = {
   'tangu-agent': async (page) => {
     await chip(page, 'agent')
     const titles = await texts(page, `${LIST} [data-timeline] .t2s-srow-title`)
-    return [['Agent chip: only the agents', titles.join('、') === '研究员、编辑', titles.join('、')]]
+    const label = await texts(page, `${LIST} .pl-chips .on`)
+    const names = await texts(page, `${LIST} .t2o-agents-entry .t2s-srow-sub`)
+    return [['Direct chip: roster link followed by direct chats', label[0] === '私聊' && names[0] === '研究员、编辑' && titles.join('、') === 'Agents、研究员、编辑', JSON.stringify({ label, names, titles })]]
   },
   'tangu-project': async (page) => {
     await chip(page, 'project')
     const groups = await texts(page, `${LIST} .t2s-group-label`)
-    const flat = await page.evaluate((q) => !!document.querySelector(q), `${LIST} [data-timeline]`)
+    const flat = await page.evaluate((q) => !!document.querySelector(q), `${LIST} .t2s-side[data-timeline]`)
+    if (!(await rect(page, `${LIST} .t2o-agents-entry`))) throw new Error('Projects chip: missing Agents entry')
     return [['Projects chip: grouped by project as before', !flat && groups.includes('Forsion-Genesis'), groups.join('、')]]
   },
   // The chat page (detail level). Two things a phone does to it that a desktop column never meets. The column is so
@@ -1175,7 +1187,7 @@ const SCENES = {
     const pinned = sections(await ask('more'))[0]?.[0]
     const stored = await page.evaluate(() => localStorage.getItem('forsion_orbits_pinned_entries_v1'))
     await stage.action(page, 'left')
-    const first = (await texts(page, `${LIST} [data-timeline] .t2s-srow-title`))[0]
+    const first = (await texts(page, `${LIST} [data-timeline] .t2s-srow:not(.t2o-agents-entry) .t2s-srow-title`))[0]
     const secs = await texts(page, `${LIST} [data-timeline] .pl-sec`)
     rows.push(['pinning from the page: the row reads "unpin" next time and the list shows it pinned without a reload', pinned === 'page:unpin' && first === TITLE && secs[0] === '置顶', JSON.stringify({ pinned, stored, first, secs: secs.slice(0, 2) })])
     await openChat(page, TITLE)
@@ -1447,18 +1459,19 @@ const SCENES = {
   },
   // The other first-level lists keep their own rows; what they share with the two above is the one main button.
   'agents-list': async (page) => {
-    await stage.space(page, 'agents')
+    await openRoster(page)
     const fab = await rect(page, `${LIST} .pl-fab`)
     // the roster's rows top to bottom: "me" first (the human/ profile, named after the account — 905d5100b), then the agents
     const names = await texts(page, `${LIST} .agents-roster-item strong`)
     const me = await texts(page, `${LIST} [data-roster-me] .agents-roster-item strong`)
     const link = await rect(page, `${LIST} .agents-roster-create`)
-    return [['Agents: "me" on top, then the roster, and "create" is the main button (no link at the foot)', (await stage.nav(page)) === 'list' && names.join('|') === 'stage|研究员|编辑' && me.join('|') === 'stage' && !link && !!fab && near(fab.w, 58) && near(SCREEN.width - fab.right, 16) && fab.bottom <= DOCK_TOP - 6, JSON.stringify({ names, me, link, fab })]]
+    const chrome = await stage.state(page)
+    return [['Agents: a native back button and no dock', chrome.leftBack && chrome.title === 'Agents' && !chrome.spaces, JSON.stringify(chrome)],
+      ['Agents: "me" on top, then the roster, and "create" is the main button (no link at the foot)', (await stage.nav(page)) === 'list' && names.join('|') === 'stage|研究员|编辑' && me.join('|') === 'stage' && !link && !!fab && near(fab.w, 58) && near(SCREEN.width - fab.right, 16) && fab.bottom <= SCREEN.height - NAV - 6, JSON.stringify({ names, me, link, fab })]]
   },
   // An agent's run settings on a touch screen (10-25 round 4 · 4.3): no native selects; the approval names are the composer's.
   'agent-config': async (page) => {
-    if ((await stage.nav(page)) === 'detail') await stage.action(page, 'left')
-    await stage.space(page, 'agents')
+    await openRoster(page)
     await page.locator(`${LIST} .agents-roster-item`, { hasText: '研究员' }).first().tap()
     await page.waitForFunction(() => document.querySelector('.mb-shell')?.getAttribute('data-nav') === 'detail', null, { timeout: 6000 }).catch(() => {})
     await page.waitForTimeout(500)
@@ -1472,7 +1485,11 @@ const SCENES = {
     await page.screenshot({ path: path.join(OUT, `agent-config-open${DARK ? '-dark' : ''}.png`) })
     await page.locator(`${RUN} [data-profile-field="approval"] .profile-model-trigger`).first().tap()
     await stage.action(page, 'left')
-    return [['run settings (the profile page, one level down): no native selects, approval names are the composer\'s', nav === 'detail' && selects === 0 && opts.join('|') === '跟随默认（替我批准）|询问我批准|替我批准|完全放行|自定义（config.json）', JSON.stringify({ nav, selects, opts })]]
+    const roster = await page.locator(`${LIST} .agents-roster`).isVisible()
+    await stage.action(page, 'left')
+    const sessions = await page.locator(`${LIST} .t2o-agents-entry`).isVisible()
+    return [['back from profile via roster to sessions', roster && sessions, JSON.stringify({ roster, sessions })],
+      ['run settings (the profile page, one level down): no native selects, approval names are the composer\'s', nav === 'detail' && selects === 0 && opts.join('|') === '跟随默认（替我批准）|询问我批准|替我批准|完全放行|自定义（config.json）', JSON.stringify({ nav, selects, opts })]]
   },
   'images-list': async (page) => {
     await stage.space(page, 'image-studio')
@@ -1747,7 +1764,7 @@ const SCENES = {
     const tapped = await page.locator(`${LIST} .pl-chips [data-filter="agent"]`).tap({ timeout: 3000 }).then(() => '', (e) => String(e.message).split('\n').find((l) => l.includes('intercepts')) || String(e.message).split('\n')[0])
     await page.waitForTimeout(300)
     const on = (await texts(page, `${LIST} .pl-chips .on`)).join()
-    rows.push(['the session list: a category chip takes a tap during the call', !tapped && on === 'Agent', tapped.trim() || `on=${on}`])
+    rows.push(['the session list: a category chip takes a tap during the call', !tapped && on === '私聊', tapped.trim() || `on=${on}`])
     if (!tapped) await chip(page, 'all')
     await stage.space(page, 'home')
     await look('home', 'Home')
@@ -1755,8 +1772,9 @@ const SCENES = {
     await look('notes-list', 'the notes list')
     await stage.space(page, 'calendar')
     await look('calendar', 'the calendar')
-    await stage.space(page, 'agents')
+    await openRoster(page)
     await look('agents-list', 'the agents roster')
+    await stage.action(page, 'left')
     // one level down, the chat: its first message starts below the bar, as it did when only the chat made room
     await stage.space(page, 'tangu')
     await page.locator(`${LIST} [data-timeline] .t2s-srow`, { hasText: '发版说明草稿' }).first().tap() // the session with messages; not always the first row (an earlier scene pins another)

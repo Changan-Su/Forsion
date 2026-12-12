@@ -4,6 +4,7 @@
  *  重启时该窗自恢复 tangu2_layout_detached_<id> 布局(见 layoutPersist),detachedReady 返回空即可。 */
 import { useEffect } from 'react'
 import { Shell, useWorkspace, WINDOW_SPACE_ID } from '@lcl/engine'
+import { openStartupAgents } from './spaces'
 import { useWindowSpace } from './useWindowSpace'
 import { buildDefaultLayout } from './bootstrapEngine'
 import { useApp } from './stores/appStore'
@@ -38,6 +39,7 @@ export function DetachedRoot() {
   useEffect(() => { ensureAmadeusReady({ attachOnly: !WINDOW_SPACE_ID }) }, [])
   useEffect(() => installFileDropGuard(), []) // 独立窗也装全局拖放守卫
   useEffect(() => window.tangu?.onMainAction?.((action) => {
+    if (action === 'open-agents' && WINDOW_SPACE_ID === 'tangu') openStartupAgents()
     if (action === 'sessions-changed') {
       const app = useApp.getState()
       if (app.cfg) void app.refreshSessions(app.cfg).catch(() => {})

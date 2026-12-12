@@ -3,11 +3,11 @@ import { amadeusAvailable, sessionsAvailable } from '../features/runtime'
 /**
  * 统一「工作区」视图 + 统一「大纲」视图 —— 会话列表 / 工作区文件 / 笔记库(以及 目录 / Amadeus 大纲)
  * 底层合并为两套共享视图。模式体全部**包裹复用**现有组件(SessionsView / FilesPanel / AmadeusPagesView /
- * TocView / AmadeusOutlineView),本文件只负责按档位挑哪一个来渲染。
+ * TocView / AmadeusOutlineView / AgentsRosterView),本文件只负责按档位挑哪一个来渲染。
  *
  * **档位由 Space 写死**(2026-10-03 锁档,用户拍板):条目的 `params.mode`(内置 Space 与配方都这么写)
  * 就是这个视图显示什么,不再跟着主区活动标签换档,头部那个切档菜单也一并撤了 —— 固定 View 的前提是
- * 「左栏永远是这个 Space 的那张列表」。条目没带 mode(老的插件配方)才回落旧的自动规则(workspaceMode.ts):
+ * 「左栏永远是这个 Space 的那张列表」。Tangu 会话列表有名册这一级,随主区的 Agents 标签进出。条目没带 mode(老的插件配方)才回落旧的自动规则(workspaceMode.ts):
  * 主视图硬规则 → 本 Space 的默认档(SpaceDefinition.autoWorkspaceMode);右栏恒为文件。
  */
 import { Fragment, useMemo, useState, useEffect, useReducer, useRef, type ReactNode } from 'react'
@@ -30,7 +30,7 @@ import type { PreviewTarget } from '../components/WorkspaceFilePreview'
 import { AmadeusPagesView, AmadeusOutlineView, ScopedPageOutline } from '../amadeusViews'
 import { usePageStore } from '@amadeus/store/pageStore'
 import type { WorkspaceDescriptor } from '../types'
-import { autoWorkspaceMode, resolveWorkspaceModes, workspaceKeyForPath, type WorkspaceModeEx } from './workspaceMode'
+import { autoWorkspaceMode, resolveWorkspaceModes, showsAgentsRoster, workspaceKeyForPath, type WorkspaceModeEx } from './workspaceMode'
 import { useCodeStudio } from '../stores/codeStudioStore'
 import { VaultSideSwitch } from '../components/VaultSideSwitch'
 import { SidebarRow } from '../components/SidebarRow'
@@ -68,10 +68,11 @@ registerMessages({
 })
 
 /** 当前活动主 leaf 的视图类型(订阅 mainTabs 驱动重算;焦点在侧栏时 activeMainPanel 有组内回退)。 */
-function useActiveMainType(): string | null {
-  useWorkspace((s) => s.mainTabs)
+function useActiveMainType(includeSingleColumn = false): string | null {
+  const tabs = useWorkspace((s) => s.mainTabs)
   const api = useWorkspace.getState().api
-  const am = api ? activeMainPanel(api) : null
+  if (!api) return includeSingleColumn ? tabs.find((tab) => tab.active)?.type ?? null : null
+  const am = activeMainPanel(api)
   return am ? (((am.params ?? {}) as { __type?: string }).__type ?? null) : null
 }
 
@@ -150,8 +151,9 @@ export function WorkspaceView({ leaf, defaultMode }: ViewProps & { defaultMode?:
   // Tangu 却没激活:只看前者会落一片空白侧栏,所以两样都要有才算有会话模式,没有就改道到笔记 / 文件
   const tangu = readTanguSidebarModes()
   const hasSessions = sessionsAvailable() && !!tangu
-  const mainType = useActiveMainType()
+  const spaceId = useSpaceStore((s) => s.activeSpaceId)
   const loc = leaf.loc
+  const mainType = useActiveMainType(spaceId === 'tangu' && loc === 'left')
   // 插件列表源(P2):活着的源集合 —— 写死的档 / 回落档落到已死的源(插件被禁)时回退,
   // 不渲染死模式(与 layoutViewsAllRegistered 同类防线:params.mode 随布局持久化,可能指向已卸载的源)。
   const liveSources = usePluginStore((s) => s.listSources)
@@ -171,12 +173,14 @@ export function WorkspaceView({ leaf, defaultMode }: ViewProps & { defaultMode?:
   // 指向的插件源已死同样回退 auto 常规路。
   const declared = mainType ? getView(mainType)?.workspaceSource ?? null : null
   const declaredLive = declared && (!declared.startsWith('plugin:') || sourceAlive(declared)) ? declared : null
-  const auto = autoWorkspaceMode(loc, mainType, spaceAuto, declaredLive)
+  // 名册只在下方 Tangu 的会话档里临时显示,不能变成其它 Space 的自动档。
+  const auto = autoWorkspaceMode(loc, mainType, spaceAuto, declaredLive === 'agents' ? null : declaredLive)
   const resolvedModes = resolveWorkspaceModes(override, auto, hasNotes)
   const availableMode = (mode: WorkspaceModeEx): WorkspaceModeEx => (mode === 'sessions' || mode === 'orbits') && !hasSessions
     ? hasNotes ? 'notes' : liveSources.length ? `plugin:${liveSources[0].pluginId}:${liveSources[0].item.id}` : 'files'
     : mode
   const mode = availableMode(resolvedModes.active)
+  const Roster = showsAgentsRoster(spaceId, loc, mode, declaredLive) ? tangu?.Agents : null
 
   const vaultRoot = usePageStore((s) => s.vaultRoot)
   const vaultKind = usePageStore(vaultKindOf)
@@ -198,7 +202,8 @@ export function WorkspaceView({ leaf, defaultMode }: ViewProps & { defaultMode?:
     : null
 
   const body: ReactNode =
-    pluginSrc ? <PluginListBody key={mode} src={pluginSrc} stateKey={mode} />
+    Roster ? <Roster />
+    : pluginSrc ? <PluginListBody key={mode} src={pluginSrc} stateKey={mode} />
     : mode === 'orbits' ? (tangu && <tangu.Orbits sideFilter={sideFilter} />)
     : mode === 'sessions' ? (tangu && <tangu.Sessions sideFilter={sideFilter} />)
     : mode === 'files' ? <FilesBody vaultCtx={vaultCtx} sideFilter={sideFilter} />
@@ -207,7 +212,7 @@ export function WorkspaceView({ leaf, defaultMode }: ViewProps & { defaultMode?:
 
   return (
     <div className="t2sw">
-      {loc === 'left' && <VaultSideSwitch />}
+      {loc === 'left' && !Roster && <VaultSideSwitch />}
       <div className="t2sw-body">{body}</div>
     </div>
   )

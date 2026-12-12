@@ -77,6 +77,9 @@ export const SpacesTab: React.FC<{ phone?: boolean }> = ({ phone }) => {
             <select value={startup} onChange={(e) => changeStartup(e.target.value)}>
               <option value={HOME_SLOT_SPACE}>{phone ? t('settings.spaces.homeSlotStartupPhone', { name: homeSlotName }) : t('settings.spaces.homeSlotStartup', { name: homeSlotName })}</option>
               <option value={LAST_EXIT_SPACE}>{t('settings.spaces.lastExit')}</option>
+              {startup === 'agents' && !spaces.some(sp => sp.id === 'agents') && (
+                <option value="agents">{t('agentProfile.space')}</option>
+              )}
               {spaces.map((sp) => <option key={sp.id} value={sp.id}>{label(sp.name)}</option>)}
             </select>
           )}

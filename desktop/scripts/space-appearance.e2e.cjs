@@ -76,7 +76,7 @@ async function main() {
     await settings.screenshot({ path: path.join(shots, 'settings-zh.png') })
     const saved = await page.evaluate(() => ({ skin: localStorage.getItem('forsion_theme_skin'), bg: localStorage.getItem('forsion_theme_bg'), mode: localStorage.getItem('forsion_theme_pref') }))
     check('global preferences untouched', saved.skin === 'teal' && saved.bg === 'cream' && saved.mode === 'light', saved)
-    await page.locator('[data-id="space:agents"] .rb-space').click()
+    await page.locator('[data-id="space:inbox"] .rb-space').click()
     await waitAxes(page, { skin: 'teal', bg: 'cream', mode: 'light' })
     await page.locator('[data-id="space:tangu"] .rb-space').click()
     await waitAxes(page, { skin: 'coral', bg: 'lavender', mode: 'dark' })

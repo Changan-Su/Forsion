@@ -2,10 +2,11 @@ import { AUTOMATION_WORKSPACE_MODE } from './views/automation/automationListSour
 import { hasNativeFeature, amadeusAvailable, inboxAvailable } from './features/runtime'
 /** 具体的 Space 定义 + 注册入口。Space = 取代「App」的功能组合(见 engine/types.SpaceDefinition)。
  *  每个 Space 贡献一个 ribbon 顶部图标(可拖动改序,默认排在折叠钮之下、商店之上),点击切换。
- *  Tangu Space = 会话/对话/主体详情/文件/目录;Agents Space = 智能体配置。Amadeus Space 见 Milestone 2。 */
+ *  Tangu Space = 会话/对话/Agent 管理/主体详情/文件/目录;独立 Agents Space 只给委托管理员。 */
 import { Bot, Inbox, NotebookText, Code2, Workflow, Rocket, Users } from 'lucide-react'
 import { INBOX_WORKSPACE_MODE } from './views/workspaceMode'
-import { registerSpace, addRibbonIcon, useSpaceStore, useWorkspace, deleteNamedLayout, clearLayout, resetSpaceLayouts, WINDOW_SPACE_ID, loadLayout, loadNamedLayout, spaceLayoutName, BOOT_ACTIVE_SPACE_ID } from '@lcl/engine'
+import { adoptSingleColumnLayoutCold } from '@lcl/engine/singleColumnStore'
+import { setActiveSpaceCold, adoptSpaceLayoutCold, registerSpace, addRibbonIcon, useSpaceStore, useWorkspace, deleteNamedLayout, clearLayout, resetSpaceLayouts, WINDOW_SPACE_ID, loadLayout, loadNamedLayout, spaceLayoutName, BOOT_ACTIVE_SPACE_ID } from '@lcl/engine'
 import type { SpaceDefinition, PersistedPanel, SidebarDefaults } from '@lcl/engine'
 import { useApp } from './stores/appStore'
 import { VIEW_FILE_MATCH } from './viewFileMatch'
@@ -24,6 +25,9 @@ import { artificialAvailable, artificialSpace } from './builtins/artificial'
 import { homeSlotChoice, homeSlotSpaceId, installHomeSlot } from './homeSlot'
 import { windowKind } from './windowKind'
 import { isDelegatedAdmin } from './services/delegatedAdmin'
+import { resolveSpaceLanding } from './spaceLanding'
+import { spaceWindowLanding } from './spaceWindowLanding'
+import { openAgentsSpace } from './views/agentProfileNav'
 
 const ws = () => useWorkspace.getState()
 const app = () => useApp.getState()
@@ -47,18 +51,36 @@ export function startupSpacePref(): string {
 /** 安卓壳在系统还原本页时注入(见 mobile AppActivity):进程在后台被杀 / 渲染进程被收后回来,而不是用户新开。 */
 export const launchRestored = (): boolean => (window as { __forsionRestored?: boolean }).__forsionRestored === true
 
-/** 「启动时进入」→ 具体 Space id。**bootstrapEngine 的两个消费点都必须走它**:
- *  第二处(用户 Space 异步装载完的补定位)漏了的话,主位/指定档指向一个 L0 用户 Space 时,
- *  冷启动回落产品默认、补定位又认不出 → 永远进不去那个 Space,而且不报错。 */
+/** 冷启动和异步补定位共用。旧 Agents 落点要在主位 / 未注册 Space 回落之前认出来。
+ *  解析本身不写盘。主位和启动偏好始终保留原值。 */
+export function resolveStartupLanding(lastExit: string, restore = launchRestored()) {
+  if (isDelegatedAdmin()) return { id: agentsSpace.id, agents: false, waitingFor: null }
+  const pref = restore ? LAST_EXIT_SPACE : startupSpacePref()
+  const named = pref === HOME_SLOT_SPACE ? homeSlotChoice() : pref === LAST_EXIT_SPACE ? lastExit : pref
+  const has = (id: string) => useSpaceStore.getState().spaces.some((s) => s.id === id)
+  const landing = named && resolveSpaceLanding(named)
+  if (landing && landing.agents && has(landing.id)) return { ...landing, waitingFor: null }
+  if (pref === LAST_EXIT_SPACE) return { id: lastExit, agents: false, waitingFor: null }
+  const waitingFor = named && !has(named) ? named : null
+  const id = pref === HOME_SLOT_SPACE ? homeSlotSpaceId() ?? PRODUCT.defaultSpace : waitingFor ? PRODUCT.defaultSpace : pref
+  return { id, agents: false, waitingFor }
+}
+
+/** 活动键记录实际布局的主人,不是启动偏好。只有等异步注册的临时回落和委托管理员不落盘。
+ *  窄屏网页只认上次退出,且只交接单列布局。手机 App 经引擎替换走常规交接。 */
+export function applyStartupLanding(lastExit: string, narrowWeb = false) {
+  const landing = resolveStartupLanding(lastExit, narrowWeb || launchRestored())
+  const { id, agents, waitingFor } = landing
+  if (narrowWeb && !agents) return landing
+  setActiveSpaceCold(id, waitingFor === null && !isDelegatedAdmin())
+  if (narrowWeb) adoptSingleColumnLayoutCold(lastExit, id, id)
+  else adoptSpaceLayoutCold(lastExit, id)
+  if (agents) openStartupAgents()
+  return landing
+}
+
 export function resolveStartupTarget(lastExit: string): string {
-  // 委托管理员只有 Agent 管理这一个 Space:上次停在哪、主位槽指着谁都不算(那些 Space 在这个角色下不注册)。
-  if (isDelegatedAdmin()) return agentsSpace.id
-  // 手机系统还原(后台被杀 / 渲染进程被收后回来,原生 AppActivity 注入的标记):人是「回来」不是「新开」,回到上次那个 Space。
-  if (launchRestored()) return lastExit
-  const pref = startupSpacePref()
-  if (pref === HOME_SLOT_SPACE) return homeSlotSpaceId() ?? PRODUCT.defaultSpace
-  if (pref === LAST_EXIT_SPACE) return lastExit
-  return useSpaceStore.getState().spaces.some((s) => s.id === pref) ? pref : PRODUCT.defaultSpace
+  return resolveStartupLanding(lastExit).id
 }
 
 /** 「启动时进入」**点名**的那个 Space 此刻还没注册 → 它的 id,否则 null。点名 = 固定档的设置值 / 主位档下用户自己放进
@@ -68,11 +90,20 @@ export function resolveStartupTarget(lastExit: string): string {
  *   · 补定位不算完(settleAsyncStartupSpace)—— 点名的那个一注册就把人带过去。
  *  「上次退出」档不在此列:目标没注册时 resolveStartupTarget 原样返回那个 id,两个消费点本来就在等它。 */
 export function awaitedStartupSpace(): string | null {
-  if (isDelegatedAdmin()) return null
-  const pref = startupSpacePref()
-  if (pref === LAST_EXIT_SPACE) return null
-  const named = pref === HOME_SLOT_SPACE ? homeSlotChoice() : pref
-  return named && !useSpaceStore.getState().spaces.some((s) => s.id === named) ? named : null
+  return resolveStartupLanding(BOOT_ACTIVE_SPACE_ID).waitingFor
+}
+
+/** 还原旧布局和首次构建都在壳挂载后才有主标签。等这一轮同步布局全部结束,只打开一次。 */
+export function openStartupAgents(): void {
+  const open = () => queueMicrotask(() => {
+    if (useSpaceStore.getState().activeSpaceId === tanguSpace.id && ws().mainTabs.length) openAgentsSpace()
+  })
+  if (ws().mainTabs.length) return open()
+  const off = useWorkspace.subscribe((s) => {
+    if (!s.mainTabs.length) return
+    off()
+    open()
+  })
 }
 
 /** 工作区视图的档位由 Space 写死在条目上(2026-10-03 锁档):不再跟着主区活动标签换档,也没有切档菜单。
@@ -100,7 +131,7 @@ const tanguSpace: SpaceDefinition = {
   mini: { name: 'Tangu', view: { type: 'mini-tangu', params: { followActive: true } }, mainView: { type: 'chat' } },
   name: () => app().tr('space.tangu'),
   icon: Bot,
-  // 主区没有硬规则(启动器 / Agents 详情…)时左栏落新版会话侧栏;chat 主区由 registerView 的
+  // 主区没有硬规则(启动器等)时左栏落新版会话侧栏;对话和 Agents 主区由 registerView 的
   // workspaceSource 声明位管(features/tangu.tsx)。
   autoWorkspaceMode: 'orbits',
   sidebarDefaults: TANGU_SIDE_VIEWS,
@@ -288,11 +319,11 @@ const publicSpace: SpaceDefinition = {
 export const AMADEUS_ENABLED = PRODUCT.nativeFeatures === undefined || hasNativeFeature('amadeus')
 // 产品档案过滤 × 运行时能力门控 叠加:档案没点名的 Space 直接不注册(单品变体);点名的仍受能力闸约束。
 // 委托管理员:只注册 Agent 管理(别的 Space 的数据面全在那台设备的白名单外)。
-const SPACES: SpaceDefinition[] = isDelegatedAdmin() ? (hasNativeFeature('tangu') ? [agentsSpace] : []) : [
+const builtInSpaces = (): SpaceDefinition[] => isDelegatedAdmin() ? (hasNativeFeature('tangu') ? [agentsSpace] : []) : [
   // 主页也是**内置插件**(builtins/homepage:Space + homepage 视图随插件启停)。排第一 = ribbon 顶格,
   // 与旧 Forsion Desktop 的「先看到桌面首页」一致;插件页关掉后下次启动即整条不出现。
   ...(homepageAvailable() && builtinEnabled('home') ? [homepageSpace] : []),
-  // 默认序(10-09 用户定):Tangu → 笔记 → 日历 → 收件箱 → Agents → 编码 → 图像 → 其余。
+  // 默认序:Tangu → 笔记 → 日历 → 收件箱 → 编码 → 图像 → 其余。
   // 没拖过图标的用户盘上没有顺序存档(forsion_tangu_ribbon_order 只由拖拽 / 收纳夹写),直接跟这里走;拖过的保留自己的。
   ...(hasNativeFeature('tangu') ? [tanguSpace] : []),
   ...(hasNativeFeature('amadeus') && amadeusAvailable() && AMADEUS_ENABLED ? [amadeusSpace] : []),
@@ -301,7 +332,6 @@ const SPACES: SpaceDefinition[] = isDelegatedAdmin() ? (hasNativeFeature('tangu'
   ...(calendarAvailable() && builtinEnabled('calendar') ? [calendarSpace] : []),
   // Inbox 与视图、轮询共用 inboxAvailable:桌面/Unit 引擎,或 Web/mobile 客户端收件箱。
   ...(inboxAvailable() ? [inboxSpace] : []),
-  ...(hasNativeFeature('tangu') ? [agentsSpace] : []),
   // Coding 依赖 host 文件桥 + 本地静态预览服务器(仅桌面 electron;Tangu Web 无 codePreviewServe → 不注册)。
   ...(PRODUCT.nativeFeatures === undefined && PRODUCT.spaces.includes('coding') && window.tangu?.codePreviewServe ? [codingSpace] : []),
   ...(imageStudioAvailable() && builtinEnabled('image-studio') ? [imageStudioSpace] : []),
@@ -319,7 +349,8 @@ const SPACES: SpaceDefinition[] = isDelegatedAdmin() ? (hasNativeFeature('tangu'
 
 export function registerSpaces(): void {
   if (hasNativeFeature('tangu')) migrateTanguDetailsLayouts()
-  for (const sp of SPACES) {
+  const spaces = builtInSpaces()
+  for (const sp of spaces) {
     registerSpace(sp)
     addRibbonIcon({ id: `space:${sp.id}`, side: 'top', component: ({ expanded }) => <SpaceButton space={sp} expanded={expanded} /> })
   }
@@ -327,6 +358,7 @@ export function registerSpaces(): void {
   // 必须在上面那轮 addRibbonIcon 之后 —— 它靠 upsert 覆盖刚注册的那一份。
   // 委托管理员只有一个 Space、Ribbon 只读:不装主位槽(它的右键菜单会改主位指向)
   if (!isDelegatedAdmin()) installHomeSlot()
+  if (spaceWindowLanding?.agents) openStartupAgents()
   // 活动 Space 不在本产品档案里 → 回落档案默认(单品变体首启:localStorage 可能存着全家桶的 'tangu')。
   // ⚠️ 只改内存,**不写 localStorage**:此刻不在表里的 id 多半是异步注册的用户 / 插件 Space,盘上那个值是「上次退出在哪」
   // 的唯一记录(下次启动的 BOOT_ACTIVE_SPACE_ID)。写回由真正定了位的人做 —— bootstrapEngine 的 setActiveSpaceCold、
@@ -336,8 +368,8 @@ export function registerSpaces(): void {
   if (new URLSearchParams(location.search).get('window') === 'mini') return
   const activeId = useSpaceStore.getState().activeSpaceId
   // Space 窗口不归一:它的活动 id 恒为自己那个 Space,没注册上来就等(DetachedRoot),不落到别的 Space 上。
-  if (!WINDOW_SPACE_ID && SPACES.length && !SPACES.some((sp) => sp.id === activeId)) {
-    const fallback = SPACES.some((sp) => sp.id === PRODUCT.defaultSpace) ? PRODUCT.defaultSpace : SPACES[0].id
+  if (!WINDOW_SPACE_ID && spaces.length && !spaces.some((sp) => sp.id === activeId)) {
+    const fallback = spaces.some((sp) => sp.id === PRODUCT.defaultSpace) ? PRODUCT.defaultSpace : spaces[0].id
     useSpaceStore.setState({ activeSpaceId: fallback })
   }
   // 固定 View + 工作区锁档(2026-10-03,用户拍板「升级后重置每个 Space 的默认布局」):此前存下的布局里,

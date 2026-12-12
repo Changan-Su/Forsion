@@ -98,8 +98,9 @@ async function main() {
     })
     const { style } = probe
     await win.screenshot({ path: SHOT })
-    // P4 观感:Agent 页也截一张(Space 名就叫 Agents)
-    await win.evaluate(() => [...document.querySelectorAll('button.rb-space')].find((b) => (b.getAttribute('aria-label') || b.getAttribute('title') || b.textContent || '').trim() === 'Agents')?.click())
+    // P4: open the roster from the same Tangu sidebar in both bundled and static builds.
+    await win.locator('.t2o-head [data-act="agents"]').click()
+    await win.locator('.t2sw .agents-roster').waitFor()
     await win.waitForTimeout(2000)
     await win.screenshot({ path: SHOT.replace('.png', '-agents.png') })
     // 坏包那条:第一次加载求值失败 → 记标记 → 重载走编进宿主的那份;重载前的日志不一定抓得到,看重载后留下的标记

@@ -12,7 +12,7 @@
  */
 const fs = require('fs')
 const path = require('path')
-const { sleep, shotDir, launch, boot, enterSpace } = require('./lib/uiux-electron.cjs')
+const { sleep, shotDir, launch, boot, openAgents, enterSpace } = require('./lib/uiux-electron.cjs')
 
 const COMBOS = [
   { id: 'light-zh', mode: 'light', lang: 'zh', w: 1440 },
@@ -50,7 +50,7 @@ const MENUS = [
   ['statusbar-space', click('.sb-click', 0)],
   ['statusbar-ctx', rightClick('.sb')],
 ]
-const SPACES = ['tangu', 'agents', 'inbox', 'amadeus', 'calendar', 'coding', 'artificial', 'image-studio', 'automation', 'muse', 'public', 'homepage']
+const SPACES = ['tangu', 'inbox', 'amadeus', 'calendar', 'coding', 'artificial', 'image-studio', 'automation', 'muse', 'public', 'homepage']
 const SETTINGS = [
   'general/g-basic', 'general/g-conn', 'general/g-runtime', 'forsion/fx:forsion-extend:account', 'forsion/fx:forsion-extend:quota', 'forsion/fx:forsion-extend:security', 'forsion/fx:forsion-extend:usage', 'forsion/fx:forsion-extend:feedback', 'forsion/f-sync', 'forsion/f-conn', 'general/g-inbox',
   'model/m-models', 'model/m-display', 'model/m-voice',
@@ -138,7 +138,7 @@ async function main() {
           await sleep(1500)
         })
       }
-      if (await enterSpace(win, 'agents')) {
+      if (await openAgents(win)) {
         const tabs = await win.locator('[role=tab]:not(.dv-tab)').count()
         for (let i = 0; i < tabs; i++) {
           await shot('agent', `tab${i}`, async () => { await win.locator('[role=tab]:not(.dv-tab)').nth(i).click(); await sleep(600) })
