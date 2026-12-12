@@ -94,12 +94,18 @@ function Panel({ stack }: { stack: Stack }): ReactElement {
       e.stopImmediatePropagation()
       if (!e.repeat) action()
     }
-    // Let editor UI handle Escape before the outer dialog. Modified keys must precede editor bindings.
+    // Rich text editors consume even an unbound Escape. Capture it at the panel, after
+    // document-level menus and before the editor. Other controls get first refusal.
+    const editorEscape = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape' && e.target instanceof HTMLElement && e.target.isContentEditable) onKey(e)
+    }
     const shortcuts = (e: KeyboardEvent): void => { if (e.key !== 'Escape') onKey(e) }
     const escape = (e: KeyboardEvent): void => { if (e.key === 'Escape') onKey(e) }
+    panel.addEventListener('keydown', editorEscape, true)
     window.addEventListener('keydown', shortcuts, true)
     document.addEventListener('keydown', escape)
     return () => {
+      panel.removeEventListener('keydown', editorEscape, true)
       window.removeEventListener('keydown', shortcuts, true)
       document.removeEventListener('keydown', escape)
     }
