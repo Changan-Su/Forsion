@@ -208,7 +208,7 @@ Declare it in the manifest (up to 4 per plugin):
 
 ```json
 "storeSources": [
-  { "id": "main", "title": { "zh": "\u56fe\u7247 Skills \u5927\u5168", "en": "Image skills" }, "index": "github:pixel-lab/image-skills", "icon": "image" }
+  { "id": "main", "title": { "zh": "图片 Skills 大全", "en": "Image skills" }, "index": "github:pixel-lab/image-skills", "icon": "image" }
 ]
 ```
 
@@ -221,13 +221,13 @@ Declare it in the manifest (up to 4 per plugin):
 ```json
 {
   "schema": 1,
-  "title": { "zh": "\u56fe\u7247 Skills \u5927\u5168", "en": "Image skills" },
+  "title": { "zh": "图片 Skills 大全", "en": "Image skills" },
   "author": "Pixel Lab",
   "description": "Posters, product shots, covers…",
   "items": [
     {
       "id": "poster", "type": "skill", "version": "1.2.0",
-      "name": { "zh": "\u6d77\u62a5\u6392\u7248", "en": "Poster layout" },
+      "name": { "zh": "海报排版", "en": "Poster layout" },
       "summary": "Lays out an event poster by size and hierarchy rules.",
       "tags": ["poster", "layout"], "icon": "icons/poster.png", "readme": "# Poster layout\n…",
       "minAppVersion": "2.13.8",
@@ -707,7 +707,7 @@ Writing one yourself works the same way: follow the manifest and examples below,
 ```json
 {
   "id": "flashcards-anki",
-  "name": "\u5bfc\u51fa\u5230 Anki", "nameEn": "Export to Anki",
+  "name": "导出到 Anki", "nameEn": "Export to Anki",
   "version": "0.1.0",
   "apiVersion": 2,
   "main": "main.js",
@@ -757,11 +757,11 @@ Name a command by the base's own short id (the `id` it passed to `registerComman
 ```js
 const base = ctx.base
 // Ask first: only an explicit false cancels this run. To wait for the user, use the host's confirm dialog.
-base.commands.before('export', () => ctx.ui.confirm({ title: { zh: '\u5bfc\u51fa\u524d\u5148\u5907\u4efd\uff1f', en: 'Back up before exporting?' } }))
+base.commands.before('export', () => ctx.ui.confirm({ title: { zh: '导出前先备份？', en: 'Back up before exporting?' } }))
 // Add a step after: runs only when the base's action succeeded, with what it returned
 base.commands.after('export', (args, receipt) => { /* back up */ })
 // Change how it looks: title, default key, hidden
-base.commands.overlay('export', { title: { zh: '\u5bfc\u51fa\u5361\u7ec4', en: 'Export deck' }, hotkey: 'Mod+Shift+E' })
+base.commands.overlay('export', { title: { zh: '导出卡组', en: 'Export deck' }, hotkey: 'Mod+Shift+E' })
 ```
 
 - `before`: returning `false` (or resolving to `false`) cancels this run: neither the base's action nor any `after` step runs. A cancelled run started by a person ends quietly; an Agent call gets an error naming the add-on that cancelled it. Anything else (`true`, nothing) lets the action run. If your step throws or hasn't answered within 5 seconds, the host treats it as not installed: the action runs once and the error is booked to your add-on. Time spent waiting on `ctx.ui.confirm` doesn't count; the 5 seconds start again when the dialog closes.
@@ -775,7 +775,7 @@ base.commands.overlay('export', { title: { zh: '\u5bfc\u51fa\u5361\u7ec4', en: '
 ```json
 "overlay": {
   "commands": {
-    "export": { "title": { "zh": "\u5bfc\u51fa\u5361\u7ec4", "en": "Export deck" }, "hotkey": "Mod+Shift+E" },
+    "export": { "title": { "zh": "导出卡组", "en": "Export deck" }, "hotkey": "Mod+Shift+E" },
     "start-review": { "hidden": true }
   }
 }
@@ -810,8 +810,8 @@ review.on('.fc-flip .fc-btn', 'click', (e, match) => {    // hear clicks on "Sho
 **Menus, `ctx.base.menu({ has }).add(item)`**: add an item to a menu the base asks the host to open (`ctx.ui.contextMenu`). It goes at the end, after a separator.
 
 ```js
-ctx.base.menu({ has: { zh: '\u5bfc\u51fa\u5361\u7ec4', en: 'Export deck' } })
-  .add({ id: 'anki', label: { zh: '\u5bfc\u51fa\u5230 Anki', en: 'Export to Anki' }, run: () => exportToAnki() })
+ctx.base.menu({ has: { zh: '导出卡组', en: 'Export deck' } })
+  .add({ id: 'anki', label: { zh: '导出到 Anki', en: 'Export to Anki' }, run: () => exportToAnki() })
 ```
 
 - Menu items have no stable names, so a menu is recognized by the **whole text** of an item (or section title) already in it: "Export" doesn't match "Export deck"; surrounding spaces, a trailing "…" and letter case are ignored. Both `{ zh, en }` texts are recognized.
@@ -885,7 +885,7 @@ When the user wants two installed plugins joined ("log a glass of water whenever
 ```json
 {
   "id": "flashcards-habits",
-  "name": "\u590d\u4e60\u6253\u5361", "nameEn": "Review check-in",
+  "name": "复习打卡", "nameEn": "Review check-in",
   "version": "0.1.0",
   "apiVersion": 2,
   "main": "main.js",
@@ -1167,11 +1167,11 @@ Three add-ons on Flashcards 1.3.0. Its manifest id is `flashcards`; its review d
 ```json
 {
   "id": "flashcards-read-aloud",
-  "name": "\u95ea\u5361\u6717\u8bfb", "nameEn": "Flashcards read aloud",
+  "name": "闪卡朗读", "nameEn": "Flashcards read aloud",
   "version": "0.1.0",
   "apiVersion": 2,
   "main": "main.js",
-  "description": "\u5728\u590d\u4e60\u53f0\u5934\u90e8\u52a0\u4e00\u4e2a\u300c\u6717\u8bfb\u300d\u6309\u94ae\uff0c\u8bfb\u51fa\u5f53\u524d\u5361\u7247\u3002",
+  "description": "在复习台头部加一个「朗读」按钮，读出当前卡片。",
   "descriptionEn": "Adds a Read aloud button to the review desk header that reads the current card.",
   "extends": { "id": "flashcards", "minVersion": "1.3.0" }
 }
@@ -1184,10 +1184,10 @@ const review = ctx.base.view('review')
 const en = () => ctx.getLocale?.() === 'en'
 const btn = document.createElement('button')
 btn.className = 'fc-btn ghost sm'                 // the base's own button classes: it looks like theirs
-btn.textContent = en() ? 'Read aloud' : '\u6717\u8bfb'
+btn.textContent = en() ? 'Read aloud' : '朗读'
 btn.addEventListener('click', () => {
   const synth = window.speechSynthesis
-  if (!synth) { ctx.notify?.(en() ? 'Speech is not available here' : '\u8fd9\u91cc\u6ca1\u6709\u8bed\u97f3\u6717\u8bfb', { level: 'warning' }); return }
+  if (!synth) { ctx.notify?.(en() ? 'Speech is not available here' : '这里没有语音朗读', { level: 'warning' }); return }
   if (synth.speaking) { synth.cancel(); return }  // a second click stops it
   // text() = what the card shows now (null when no card is on screen); the answer only after flipping
   const text = [review.text('.fc-card > .fc-face'), review.text('.fc-divider + .fc-face')].filter(Boolean).join('\n')
@@ -1214,7 +1214,7 @@ const cards = (text) => text.split(/^<!-- card:[^>]*-->\s*$/m).slice(1).flatMap(
 const field = (s) => s.replace(/\t/g, ' ').replace(/\r?\n/g, '<br>')
 ctx.registerCommand({
   id: 'anki-export',
-  title: () => (ctx.getLocale?.() === 'en' ? 'Export decks to Anki' : '\u5bfc\u51fa\u5361\u7ec4\u5230 Anki'),
+  title: () => (ctx.getLocale?.() === 'en' ? 'Export decks to Anki' : '导出卡组到 Anki'),
   async run() {
     const out = []
     for (const path of await ctx.base.files('**/*.deck.md')) {
@@ -1224,7 +1224,7 @@ ctx.registerCommand({
       for (let i = 2; out.includes(name); i++) name = `${stem} (${i})`  // two folders can each hold a deck with this name
       if (lines.length) { await ctx.app.writeFile(`${ctx.app.workFolder()}/${name}.anki.txt`, lines.join('\n') + '\n'); out.push(name) }
     }
-    ctx.notify?.(ctx.getLocale?.() === 'en' ? `Exported ${out.length} deck(s)` : `\u5df2\u5bfc\u51fa ${out.length} \u4e2a\u5361\u7ec4`)
+    ctx.notify?.(ctx.getLocale?.() === 'en' ? `Exported ${out.length} deck(s)` : `已导出 ${out.length} 个卡组`)
   },
 })
 ```
@@ -1667,8 +1667,8 @@ When someone reaches a feature of your plugin, the host shows a one-time tip on 
       "platform": "desktop",
       "when": { "visible": ["calendar-grid"] },
       "done": ["todo.schedule"],
-      "title": "\u62d6\u5230\u65e5\u5386\u4e0a\u6392\u65f6\u95f4",
-      "text": "\u6309\u4f4f\u8fd9\u6761\u5f85\u529e\u62d6\u8fdb\u65e5\u5386\u7684\u65f6\u95f4\u683c\uff0c\u5c31\u6392\u6210\u90a3\u534a\u5c0f\u65f6\u3002",
+      "title": "拖到日历上排时间",
+      "text": "按住这条待办拖进日历的时间格，就排成那半小时。",
       "en": { "title": "Drag onto the calendar to schedule", "text": "Drop it on a time slot to book half an hour." }
     }
   ]
