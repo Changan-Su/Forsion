@@ -71,7 +71,10 @@ function migration(value: unknown, add: (path: unknown) => void, bound?: RecordV
     } else check(Object.keys(hashes).every(k => k === 'account' || k === 'ledger' || /^[a-f0-9]{64}(?:\.tmp-[a-f0-9-]+)?$/.test(k)))
   }
   if (bound) {
-    check(!m.released && m.source === bound.source && h?.generation === bound.generation)
+    check(!m.released && m.source === bound.source)
+    // A history recheck advances the unit's handover, never the published migration.
+    check(h?.generation === bound.generation || (bound.recheck !== undefined && h
+      && typeof h.generation === 'number' && typeof bound.generation === 'number' && h.generation < bound.generation))
     check(last?.name === 'bound' && last.done)
   }
 }

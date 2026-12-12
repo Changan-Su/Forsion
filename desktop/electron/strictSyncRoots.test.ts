@@ -196,7 +196,9 @@ describe('strictSyncRoots', () => {
     expect(order).toEqual(['created', 'registered'])
     expect((await snapshot()).roots).toContain(root)
   })
-  it('validates the published migration and retains both spellings after a unit moves', async () => {
+  const kindsFile = 'vault-sync/' + scope + '/kinds.json'
+  const saveUnit = (human: unknown) => put(kindsFile, { version: 1, kinds: { human: { units: { human } } } })
+  function boundUnit() {
     const identity = { dev: 3, ino: 9 }
     const steps = ['handover', 'prepare', 'publish', 'retire', 'owner', 'bound'].map(name => ({
       name, done: true, intent: { from: 'old', to: 'next', hashes: {} },
@@ -206,17 +208,30 @@ describe('strictSyncRoots', () => {
       root: dir('prior'), rootIdentity: identity, settingsRoot: dir('prior/settings'), settingsIdentity: null,
       handover: { generation: 2, at: 100, uncertain: [] }, steps,
     }
-    const unit = {
+    return {
       id: 'kind-human', state: 'bound', source: 'none', enabled: true, ask: null, paused: null,
       generation: 2, handover: { generation: 2, at: 100 }, publishedAt: 200, firstRound: { paths: {} },
       root: dir('current'), rootIdentity: identity, settingsRoot: null, migration,
     }
-    const book = { version: 1, kinds: { human: { units: { human: unit } } } }
-    const name = 'vault-sync/' + scope + '/kinds.json'
-    put(name, book)
+  }
+  it('validates the published migration and retains both spellings after a unit moves', async () => {
+    const unit = boundUnit(), { migration } = unit
+    saveUnit(unit)
     expect((await snapshot()).roots).toEqual(expect.arrayContaining([migration.root, migration.settingsRoot, unit.root]))
-    steps[1].done = false
-    put(name, book)
+    migration.steps[1].done = false
+    saveUnit(unit)
+    await expect(snapshot()).rejects.toThrow('state_unreadable')
+  })
+  it('accepts an older migration receipt only after a Human history recheck', async () => {
+    // Extend src/desktop/sync/kinds.ts:210-239 (validRecheck, validHumanUnit): the original migration stays immutable.
+    const recheck = { id: '11111111-2222-4333-8444-555555555555', phase: 'ready', legacy: null, b: {}, paths: {} }
+    const unit = { ...boundUnit(), generation: 3, handover: { generation: 3, at: 300 } }
+    saveUnit(unit)
+    await expect(snapshot()).rejects.toThrow('state_unreadable')
+    saveUnit({ ...unit, recheck })
+    expect((await snapshot()).roots).toEqual(expect.arrayContaining([unit.root, unit.migration.root, unit.migration.settingsRoot]))
+    unit.migration.handover.generation = 4
+    saveUnit({ ...unit, recheck })
     await expect(snapshot()).rejects.toThrow('state_unreadable')
   })
 })
