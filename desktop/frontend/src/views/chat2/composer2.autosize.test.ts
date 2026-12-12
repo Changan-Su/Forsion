@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import fc from 'fast-check'
 import { act, createElement, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -6,7 +7,7 @@ import { LocaleProvider } from '../../i18n'
 import type { VoicePreview } from '../../services/voiceInputStream'
 import '../../tangu/store/standalone'
 import { Composer2 } from './Composer2'
-import { NEW_CHAT_DRAFT, clearDraft } from './composerDrafts'
+import { NEW_CHAT_DRAFT, clearDraft, setDraftField } from './composerDrafts'
 
 vi.mock('../../services/backendService', async (load) => ({
   ...await load<typeof import('../../services/backendService')>(),
@@ -40,7 +41,7 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-async function render(props: Pick<ComponentProps<typeof Composer2>, 'seedText' | 'sentHistory'> = {}) {
+async function render(props: Pick<ComponentProps<typeof Composer2>, 'seedText' | 'sentHistory' | 'sessionId'> = {}) {
   await act(async () => root.render(createElement(LocaleProvider, null, createElement(Composer2, {
     sessionId: null,
     disabled: false,
@@ -156,4 +157,30 @@ it('follows the voice preview and restores the draft height when the preview end
   await render()
   expect(field.value).toBe('draft')
   expect(field.style.height).toBe('24px')
+})
+
+it('94745cb04 cd766c0de 1ba64f5b3 • leaving recall restores the draft unless a real edit superseded it', async () => {
+  const text = fc.array(fc.constantFrom('x', '中', '🙂', ' ', '\n'), { maxLength: 14 }).map(a => a.join(''))
+  await fc.assert(fc.asyncProperty(text, text, fc.constantFrom('recall', 'typing', 'card'), async (first, second, action) => {
+    const a = { sessionId: 'A', sentHistory: ['old\nmessage'] }
+    const field = await render(a)
+    await act(async () => input(field, 'A' + first))
+    field.focus()
+    field.setSelectionRange(0, 0)
+    await act(async () => {
+      field.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }))
+    })
+    await nextFrame()
+    expect(field.value).toBe('old\nmessage')
+    if (action === 'typing') await act(async () => input(field, 'edited' + first))
+    if (action === 'card') await act(async () => setDraftField('A', 'text', 'edited' + first))
+    const other = await render({ sessionId: 'B' })
+    expect(other.value).toBe('')
+    await act(async () => input(other, 'B' + second))
+    expect((await render(a)).value).toBe((action === 'recall' ? 'A' : 'edited') + first)
+    expect((await render({ sessionId: 'B' })).value).toBe('B' + second)
+    await render()
+    clearDraft('A')
+    clearDraft('B')
+  }), { seed: 94745, numRuns: 18 })
 })
