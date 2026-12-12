@@ -239,18 +239,24 @@ describe('G-ui: the "Read data" switch when the account is slow or a push fails'
     expect(puts()).toEqual([])
   })
 
-  it('G2 A8 detail offline: retain by package and resolve the store id from the subscription on replay', async () => {
+  it('G3 C5 cached support and unreadable detail keep a new choice local even after reopening', async () => {
+    const { marketAddonsSupported } = await import('../services/marketAddons')
     const { pendingDataChoices, replayDataChoices } = await import('../services/marketSubscriptions')
+    expect(await marketAddonsSupported()).toBe(true)
+    serverOn = false
     const ok = realFetch()
     account = {}
     ;(window.tangu as any).marketDetail.mockRejectedValueOnce(Error('offline'))
-    cloudFetch.mockImplementation(async (r: Req) => r.path === '/market/subscriptions' ? listed() : ok(r))
+    cloudFetch.mockImplementation(async (r: Req) => r.path === '/market/subscriptions'
+      ? serverOn ? listed() : { status: 404, json: { error: 'market_addon_disabled' } } : ok(r))
     await mount(['aux'])
     await act(async () => sw('aux').click()); await settle()
-    expect(pendingDataChoices(acct)).toHaveLength(1)
+    expect(choices[ID]).toEqual({ aux: true })
+    expect(window.tangu!.marketDetail).toHaveBeenCalled()
+    expect.soft(pendingDataChoices(acct)).toEqual([])
+    serverOn = true
     await replayDataChoices(acct)
-    expect(puts()[0]).toMatchObject({ expectAccountId: acct, body: { dataAccess: { 'p-aux': true } } })
-    expect(pendingDataChoices(acct)).toEqual([])
+    expect(puts()).toEqual([])
   })
 
   it('⑭c with the Store\'s add-ons switch off, turning "Read data" off takes effect here before the account lookup comes back', async () => {

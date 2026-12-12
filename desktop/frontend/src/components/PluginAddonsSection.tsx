@@ -51,7 +51,7 @@ import { SEALED_BASES } from '../../../shared/addonDataAccess'
 import { MARKET_ITEM_ID } from '../../../shared/products'
 import { getMarketDetail } from '../services/marketService'
 import { marketAddonsSupported } from '../services/marketAddons'
-import { accountKeyOf, notePendingDataChoice, pushDataAccess, SubscriptionError, type AddonParentRef } from '../services/marketSubscriptions'
+import { accountKeyOf, pushDataAccess, SubscriptionError, type AddonParentRef } from '../services/marketSubscriptions'
 import { addonFailureText, ipcLocalized } from '../amadeus/plugins/addons/failureText'
 import { addonPreswapNotice, addonPreswapRevision, composeAddonPreswapText, marketItemOfBase, subscribeAddonPreswap } from '../amadeus/plugins/addons/preswap'
 import { useMarketPluginUpdates } from './MarketPluginAutoUpdate'
@@ -434,13 +434,8 @@ export function AddonDataSwitch({ addon, pkg, baseName }: { addon: AmadeusPlugin
       const who = await asked
       const itemId = addon.id.slice('market-'.length)
       const parents = ((await getMarketDetail(itemId).catch(() => null)) as { addon?: { parents?: AddonParentRef[] } } | null)?.addon?.parents ?? []
-      if (who?.account && !parents.length) {
-        // No Store id while offline. Resolve this package from the signed-in subscription before any replay.
-        const id = `@${pkg}`
-        notePendingDataChoice(who.account, itemId, { [id]: on }, {
-          parents: [{ id, packageId: pkg }], slug: addon.id, here: { [pkg]: on },
-        }, { wasUnknown: true })
-      }
+      // Cached features may outlive the Store switch. Without current parent IDs this choice stays on this device.
+      if (!parents.length) return
       // 写之前再核一次:没登录 / 读不出 = 不写;换了号 = 不写、说一声(本机这份已经存了)
       const now = await signedInKey()
       const changed = () => {
@@ -451,7 +446,7 @@ export function AddonDataSwitch({ addon, pkg, baseName }: { addon: AmadeusPlugin
         }
       }
       if (!who || now?.key !== who.key) return changed()
-      if (!parents.length || !who.account) return
+      if (!who.account) return
       // only this side; the other keeps the account's answer. Didn't land (offline, the Store busy): noted for this account and
       // sent again later (replayDataChoices, G-ui ⑯)
       await pushDataAccess(itemId, addon.id, parents, [pkg], who.account).catch((e) => {

@@ -5,6 +5,10 @@
  *  最后失败了才进原来的 1 / 2 / 4 / 8 分钟退避。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import React, { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { AddonRebaseCard } from '../../../components/AddonRebaseCard'
+import { currentLocale, HostLocaleProvider, setLocaleGlobal } from '../../../i18n'
 import { parseAddonRebaseRequest, useAddonRebase, type RebaseJobView } from './rebaseState'
 import { handleAddonRebaseRequest, notifyAll, resetAddonRebaseForTest } from './rebase'
 import { postInboxMessage } from '../../../services/backendService'
@@ -78,6 +82,40 @@ describe('G-ui 12 结局信的收件箱期限', () => {
     await notifyAll()
     expect(post).toHaveBeenCalledTimes(2)
     expect(report).toHaveBeenLastCalledWith(A, { noticed: 'ready', inbox: 'letter-2' })
+  })
+
+  it.each(['zh', 'en'] as const)('G3 A7 letters and cards keep diagnostics in the developer log (%s)', async (locale) => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const before = currentLocale()
+    const el = document.createElement('div')
+    const root = createRoot(el)
+    post.mockResolvedValue({ ok: true, id: 'letter' } as never)
+    try {
+      setLocaleGlobal(locale)
+      for (const code of ['checks', 'cannot', 'error', 'unknown', 'post-check']) {
+        const detail = `raw diagnostic for ${code}`
+        const failure = code === 'cannot' ? { code, tangu: detail } : { code, detail }
+        const j = job({ phase: code === 'post-check' ? 'restored' : 'failed', failure, inbox: ['letter'] })
+        if (code === 'checks') j.verify = { pass: false, problems: [{ key: 'hook', detail: 'raw hook mismatch' }] } as RebaseJobView['verify']
+        await act(async () => {
+          useAddonRebase.setState({ jobs: [j] })
+          root.render(React.createElement(HostLocaleProvider, null, React.createElement(AddonRebaseCard, { msgId: 'letter' })))
+        })
+        await notifyAll()
+        const body = post.mock.calls.at(-1)![1].body!
+        expect.soft(body).toMatch(locale === 'zh' ? /[一-龥]/ : /^[A-Z]/)
+        expect.soft(body).not.toContain('raw')
+        expect.soft(el.textContent).toContain(body)
+        expect.soft(el.textContent).not.toContain('raw')
+        expect.soft(JSON.stringify(vi.mocked(console.warn).mock.calls)).toContain(detail)
+      }
+      expect(post).toHaveBeenCalledTimes(5)
+      expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).toContain('raw hook mismatch')
+    } finally {
+      await act(async () => root.unmount())
+      setLocaleGlobal(before)
+      vi.unstubAllGlobals()
+    }
   })
 
   it('G2 A6 the first pass reads B again after another pass delivered it', async () => {

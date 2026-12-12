@@ -299,6 +299,22 @@ describe('Store › Installed: subscribed add-ons', () => {
     expect(cloudFetch.mock.calls.some((c) => c[0].method === 'DELETE' && c[0].path === '/market/items/gone/subscription')).toBe(true)
   })
 
+  it('G3 C4 Installed unsubscribes with the original DELETE and no account lookup when off', async () => {
+    setAddonsEnabledForTest(false)
+    installedSlugs.add('market-here')
+    routes['GET /market/subscriptions'] = () => ({ status: 200, json: { limit: 500, items: subs() } })
+    routes['DELETE /market/items/here/subscription'] = () => ({ status: 200, json: { subscribed: false } })
+    await mountList()
+    await click(q('[data-subscription-unsubscribe="here"]'))
+    const authStatus = vi.fn().mockRejectedValue(Error('offline'))
+    ;(window as any).tangu.authStatus = authStatus
+    await click([...q('[data-uninstall-dialog]')!.querySelectorAll('button')].find((b) => b.textContent === 'Unsubscribe')!)
+    expect.soft(authStatus).not.toHaveBeenCalled()
+    expect(cloudFetch.mock.calls.filter(([req]) => req.method === 'DELETE')).toEqual([
+      [{ path: '/market/items/here/subscription', method: 'DELETE' }],
+    ])
+  })
+
   it('"Plugin add-ons" off: a note with the setting link, no installing', async () => {
     setAddonsEnabledForTest(false)
     routes['GET /market/subscriptions'] = () => ({ status: 200, json: { limit: 500, items: subs() } })

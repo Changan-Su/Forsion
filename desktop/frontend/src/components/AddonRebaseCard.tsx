@@ -132,7 +132,7 @@ export const AddonRebaseCard: React.FC<{ msgId: string }> = ({ msgId }) => {
       actions = [btn('addonRebase.card.restart', 'retry', () => retryAddonRebase(job.id), true), btn('addonRebase.card.discard', 'discard', () => dismissAddonRebase(job.id))]
       break
     case 'restored':
-      body = <div className="t2-taskcard-tldr">{job.failure?.code === 'post-check' ? t('addonRebase.body.restored', { reason: job.failure.detail || '?' }) : t('addonRebase.card.restoredByUser')}</div>
+      body = <div className="t2-taskcard-tldr">{job.failure?.code === 'post-check' ? t('addonRebase.body.restored') : t('addonRebase.card.restoredByUser')}</div>
       actions = [diffBtn, btn('addonRebase.card.discard', 'discard', () => dismissAddonRebase(job.id))]
       break
     case 'dismissed':

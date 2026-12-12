@@ -351,21 +351,21 @@ export function rebaseNotice(j: RebaseJobView, kind: string): RebaseNotice {
   if (kind === 'approval') return { title: translate('addonRebase.title.approval', { name: n }), body: translate('addonRebase.body.approval', { tool: j.failure?.detail || '?' }) }
   if (kind === 'interrupted') return { title: translate('addonRebase.title.interrupted', { name: n }), body: translate('addonRebase.body.interrupted') }
   if (kind === 'void') return { title: translate('addonRebase.title.void', { name: n }), body: translate('addonRebase.body.void') }
-  if (kind === 'restored') return { title: translate('addonRebase.title.restored', { name: n }), body: translate('addonRebase.body.restored', { reason: j.failure?.detail || '?' }) }
+  if (kind === 'restored') return { title: translate('addonRebase.title.restored', { name: n }), body: translate('addonRebase.body.restored') }
   return { title: translate('addonRebase.title.failed', { name: n }), body: rebaseFailureText(j) }
 }
 
 /** 没适配成的原因(卡面和正文同一句)。 */
-export function rebaseFailureText(j: Pick<RebaseJobView, 'failure' | 'verify'>): string {
+export function rebaseFailureText(j: Pick<RebaseJobView, 'failure'>): string {
   const f = j.failure
   switch (f?.code) {
-    case 'cannot': return translate('addonRebase.why.cannot', { text: f.tangu || '?' })
-    case 'checks': return translate('addonRebase.why.checks', { text: (j.verify?.problems.map((p) => p.detail).join('; ') || f.detail || '?').slice(0, 600) })
-    case 'error': return translate('addonRebase.why.error', { text: f.detail || '?' })
+    case 'cannot': return translate('addonRebase.why.cannot')
+    case 'checks': return translate('addonRebase.why.checks')
+    case 'error': return translate('addonRebase.why.error')
     case 'stopped': return translate('addonRebase.why.stopped')
     case 'timeout': return translate('addonRebase.why.timeout', { min: Math.round(ADDON_REBASE_TIMEOUT_MS / 60_000) })
     case 'send': return translate('addonRebase.why.send')
-    default: return translate('addonRebase.why.other', { text: f?.detail || f?.code || '?' })
+    default: return translate('addonRebase.why.other')
   }
 }
 
@@ -386,6 +386,9 @@ export async function notifyAll(): Promise<void> {
     const retry = postRetry.get(`${j.id}:${kind}`)
     if (retry && Date.now() < retry.next) continue
     notifying.add(j.id)
+    if (!retry && (kind === 'failed' || kind === 'restored')) {
+      console.warn('[amadeus] add-on rebase failed', j.id, j.failure, j.verify?.problems)
+    }
     let msg: { title: string; body: string }
     try { msg = rebaseNotice(j, kind) } catch (e) { notifying.delete(j.id); throw e }
     const settled = async (r: { ok: boolean; id: string }): Promise<void> => {
@@ -397,7 +400,7 @@ export async function notifyAll(): Promise<void> {
       // 发不出去(引擎一时没连上 / 云端收件箱):第一次弹一句,之后按 1 / 2 / 4 / 8 分钟再试;试满了才记成说过了
       const n = (retry?.n ?? 0) + 1
       if (n === 1) {
-        // Diagnostic details belong in the letter, never in the short fallback notice.
+        // Keep the fallback notice short even when the letter has more context.
         const body = kind === 'failed' && j.failure?.code === 'checks' ? translate('addonRebase.checkFailedToast')
           : kind === 'failed' || kind === 'restored' ? '' : msg.body
         toast(body ? `${msg.title} — ${body}` : msg.title, kind !== 'ready' && kind !== 'approval')

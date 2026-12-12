@@ -1056,11 +1056,51 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
     finally { if (desc) Object.defineProperty(globalThis, 'localStorage', desc); else Reflect.deleteProperty(globalThis, 'localStorage') }
   })
 
+  it('G3 C3 a cleared CAS value keeps a refused revocation through the next restore', async () => {
+    cell = { 'p-tally': true }
+    local![SX] = { tally: true }
+    note(who, X, { 'p-tally': false }, cell)
+    putFail = { status: 404 }
+    const set = (window.tangu as any).addonDataAccess.set.mockImplementationOnce(async () => {
+      local![SX] = {}
+      return { ok: false, reason: 'changed', current: { tally: null } }
+    })
+    await replayDataChoices(who)
+    expect(set).toHaveBeenCalledExactlyOnceWith(SX, { tally: false }, { tally: true })
+    expect.soft(pendingDataChoices(who)[0]?.want).toEqual({ 'p-tally': false })
+    const e = env({ items: [sub(X, { dataAccess: cell })], replayPending: replayDataChoices,
+      localDataAccess: async () => local![SX], setDataAccess: vi.fn(async () => {}) })
+    expect.soft((await restoreSubscriptions(e))?.skipped[X]).toBe('data-access')
+    expect.soft(e.setDataAccess).not.toHaveBeenCalled()
+    expect(e.installs).toEqual([])
+    putFail = null
+    await replayDataChoices(who)
+    expect(cell).toEqual({ 'p-tally': false })
+    expect(pendingDataChoices(who)).toEqual([])
+  })
+
+  it('G3 C3 an unset parent does not prevent retrying another rejected revocation', async () => {
+    cell = { 'p-tally': true, 'p-aux': true }
+    local![SX] = { tally: true, aux: true }
+    note(who, X, { 'p-tally': false, 'p-aux': false }, cell)
+    putFail = { status: 404 }
+    const set = (window.tangu as any).addonDataAccess.set.mockImplementationOnce(async () => {
+      local![SX] = { aux: true }
+      return { ok: false, reason: 'changed', current: { tally: null, aux: true } }
+    })
+    await replayDataChoices(who)
+    expect.soft(pendingDataChoices(who)[0]?.want).toEqual({ 'p-tally': false, 'p-aux': false })
+    await replayDataChoices(who)
+    expect(set).toHaveBeenLastCalledWith(SX, { aux: false }, { aux: true })
+    expect(local![SX]).toEqual({ aux: false })
+    expect(pendingDataChoices(who)[0]?.want).toEqual({ 'p-tally': false })
+  })
+
   it.each(['changed', 'unreadable'])('G2 B16 a refused choice uses compare-and-set and respects %s', async (reason) => {
     local![SX] = { tally: true }
     note(who, X, { 'p-tally': false })
     putFail = { status: 404 }
-    const set = (window.tangu as any).addonDataAccess.set.mockResolvedValue({ ok: false, reason, current: { tally: null } })
+    const set = (window.tangu as any).addonDataAccess.set.mockResolvedValue({ ok: false, reason, current: { tally: false } })
     await replayDataChoices(who)
     expect(set).toHaveBeenCalledExactlyOnceWith(SX, { tally: false }, { tally: true })
     expect(pendingDataChoices(who)).toHaveLength(reason === 'changed' ? 0 : 1)

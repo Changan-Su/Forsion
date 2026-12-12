@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, safeStorage, shell } from 'electron'
 import { declaredSourcesOf } from '../../shared/storeSources'
-import { IPC, declaresExtends, gateDesktopPlugin, gatePluginManifest, sanitizeGuide, sanitizeOnboarding, sanitizeEvents, sanitizeRequiresPlugins, sanitizeInternalsVerified, PLUGIN_CAPABILITIES,type OnlineVaultRef, type ExternalPluginSource, type SupersededInstall } from '@amadeus-shared/ipc'
+import { IPC, EMPTY_INCOMPLETE_PLUGIN_INVENTORY, declaresExtends, gateDesktopPlugin, gatePluginManifest, sanitizeGuide, sanitizeOnboarding, sanitizeEvents, sanitizeRequiresPlugins, sanitizeInternalsVerified, PLUGIN_CAPABILITIES,type OnlineVaultRef, type ExternalPluginSource, type SupersededInstall } from '@amadeus-shared/ipc'
 import { parseOnlineLandingRound } from '@amadeus-shared/onlineLanding'
 import { addonOverlayOf, addonSamplesOf, extendsOf, installedPluginFields, type InstalledPluginManifest } from '@amadeus-shared/pluginSource'
 import { pluginAddonsEnabled } from '../pluginAddonsFlag'
@@ -916,11 +916,13 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     const devSources = opts.dev ? await readDevPlugins(seen, addonsOn) : []
     const devById = new Map(devSources.map((s) => [s.id, s]))
     out.push(...devSources)
+    let inventoryIncomplete = false
     let entries: import('node:fs').Dirent[] = []
     try {
       entries = await fs.readdir(globalPluginsDir(), { withFileTypes: true })
     } catch {
-      // 全局插件目录还不存在(一个插件都没装):开发态来源照样要发出去,不能在这里整条返回。
+      // 仍返回能读到的开发来源。目录没读到，不能用这次扫描确认卸载。
+      inventoryIncomplete = true
     }
     // 同一个包的普通目录 + 商店安装:只列商店那份(引擎扫捆绑包、readSpacesList、手机同一条规则)。
     const replaced = await supersededPluginDirs(globalPluginsDir(), entries.filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => e.name))
@@ -951,6 +953,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
         }
         const id = pluginIdOf(e.name, m.id)
         if (!id) {
+          inventoryIncomplete = true
           console.warn(`[amadeus] 插件目录 "${e.name}" 的 manifest id 与目录名均非法(须 kebab-case),拒载`)
           continue
         }
@@ -959,7 +962,11 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
         // 商店安装按 market-<UUID> 跑、包 id 记在 manifest 里:开发副本的 id 等于这个包 id 也算遮住它(插件作者开发自己已上架的插件),
         // 否则两份同跑、随包 Space 同 id 先到先得 —— 和本地包 + 商店版并存是同一个病。
         const shadowed = devById.get(id) ?? (MARKET_INSTALL_DIR.test(e.name) && typeof m.id === 'string' ? devById.get(m.id) : undefined)
-        if (shadowed) { shadowed.shadowsInstalled = true; continue }
+        if (shadowed) {
+          shadowed.shadowsInstalled = true
+          if (shadowed.id !== id) inventoryIncomplete = true
+          continue
+        }
         if (seen.has(id)) continue
         // 门禁:apiVersion 不匹配 / 应用太旧 → 列出但不可加载(blocked 徽章),code 不读不发。
         // 拓展包(extends,2026-12-05+)只在「插件拓展」开着时收,且只叠一个原插件、不带引擎那一半(gateDesktopPlugin)。
@@ -1008,7 +1015,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
           ...(lockedPluginIds().has(id) ? { locked: true, bundleOff: bundleOff(id), restartPending: bundleRestartPending(id) } : {}),
         })
       } catch {
-        /* skip malformed plugin */
+        inventoryIncomplete = true
       }
     }
     // 主进程 listPages 排除的扩展名 → 用独立的 manifest 预扫(不依赖各插件 main.js 是否可读,Codex #3),
@@ -1020,6 +1027,11 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
           : s.dir ? [[s.id, path.join(globalPluginsDir(), s.dir)]] : [])))
     }
     if (opts.agents) out.push(...(await readAgentSpacePlugins(seen))) // 主根之后:同 id 主根先赢
+    if (addonsOn && inventoryIncomplete) {
+      // Keep the array IPC contract. The context bridge copies elements, not custom properties on an array.
+      if (!out.length) throw new Error(EMPTY_INCOMPLETE_PLUGIN_INVENTORY)
+      out[0].inventoryIncomplete = true
+    }
     return out
   }
   handle(IPC.listPlugins, () => readExternalPlugins({ agents: true, dev: true, addons: true }))

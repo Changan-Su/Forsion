@@ -187,8 +187,16 @@ export async function applyReinstallRecords(plugin: AmadeusPlugin | undefined, r
   } catch (e) { console.warn('[amadeus] add-on reinstall records still pending', e) }
 }
 
-/** Called only in the main window after a successful inventory read. An absent plugin needs no local write. */
-export async function recoverPendingAddonRecords(plugins: () => readonly AmadeusPlugin[]): Promise<void> {
-  const rows = await rebaseBridge()?.pendingRecords?.().catch(() => undefined)
-  for (const row of rows ?? []) await applyReinstallRecords(plugins().find((p) => p.id === row.addonId), row)
+/** An incomplete scan cannot confirm removal. Undo may also cancel a job while an earlier ACK is in flight. */
+export async function recoverPendingAddonRecords(plugins: () => readonly AmadeusPlugin[], inventoryComplete: () => boolean): Promise<void> {
+  const bridge = rebaseBridge()
+  const rows = await bridge?.pendingRecords?.().catch(() => undefined)
+  for (const { jobId } of rows ?? []) {
+    const pending = await bridge?.pendingRecords?.().catch(() => undefined)
+    const row = pending?.find((r) => r.jobId === jobId)
+    if (!row) continue
+    const plugin = plugins().find((p) => p.id === row.addonId)
+    if (!plugin && !inventoryComplete()) continue
+    await applyReinstallRecords(plugin, row)
+  }
 }

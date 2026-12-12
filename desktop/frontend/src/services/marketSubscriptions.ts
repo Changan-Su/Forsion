@@ -431,9 +431,15 @@ async function dropRefused(account: string, p: PendingDataChoice): Promise<void>
   const now = await dataChoicesNow(p.slug)
   if (!now) return
   const fix: Record<string, boolean> = {}
+  const unsettled = new Set<string>()
   for (const [k, v] of Object.entries(p.want)) {
     const pkg = p.pkg[k]
-    if (v !== false || !pkg || now[pkg] !== true) continue
+    if (v !== false || !pkg || now[pkg] === false) continue
+    // Still unset on a later retry after a lost CAS: releasing the note would restore the account's old grant.
+    if (now[pkg] === undefined) {
+      if (p.here?.[k] === true) unsettled.add(k)
+      continue
+    }
     if (!p.here || partOf(p, k).unreadable) return // what it was then is not known: not written over, the note stays
     if (p.here[k] === true) fix[pkg] = false
   }
@@ -443,14 +449,15 @@ async function dropRefused(account: string, p: PendingDataChoice): Promise<void>
     const expect = Object.fromEntries(Object.keys(fix).map((pkg) => [pkg, true]))
     const result = await b.set(p.slug, fix, expect).catch(() => null)
     if (!result || (!result.ok && result.reason !== 'changed')) return
-    // A changed original was edited after our read. The host rejected the *whole* patch: retry untouched originals later.
+    // The whole patch was rejected. Only an explicit "no" settles a revocation. An unset choice is still pending.
     if (!result.ok) {
-      const changed = Object.keys(p.want).filter((k) => Object.hasOwn(fix, p.pkg[k]) && result.current[p.pkg[k]] !== true)
-      if (changed.length) clearPendingDataChoice(account, p.itemId, subset(p, changed))
+      const denied = Object.keys(p.want).filter((k) => Object.hasOwn(fix, p.pkg[k]) && result.current[p.pkg[k]] === false)
+      if (denied.length) clearPendingDataChoice(account, p.itemId, subset(p, denied))
       return
     }
   }
-  clearPendingDataChoice(account, p.itemId, p)
+  const settled = Object.keys(p.want).filter((k) => !unsettled.has(k))
+  if (settled.length) clearPendingDataChoice(account, p.itemId, subset(p, settled))
 }
 
 /**
@@ -538,7 +545,8 @@ async function replayOne(account: string, p: PendingDataChoice): Promise<'ok' | 
   clearPendingDataChoice(account, p.itemId, p)
   return 'ok'
 }
-export const unsubscribeAddon = (itemId: string, account?: string): Promise<unknown> => call(subscriptionPath(itemId), 'DELETE', undefined, account)
+export const unsubscribeAddon = (itemId: string, account?: string): Promise<unknown> =>
+  addonsEnabled() ? call(subscriptionPath(itemId), 'DELETE', undefined, account) : call(subscriptionPath(itemId), 'DELETE')
 
 /** Which account a signed-in status belongs to (null = signed out): the key of this device's per-account record. */
 export const accountKeyOf = (st: { loggedIn?: boolean; accountId?: string | null; username?: string | null } | null | undefined): string | null =>

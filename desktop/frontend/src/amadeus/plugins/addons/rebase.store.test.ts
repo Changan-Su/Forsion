@@ -63,6 +63,33 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+it('G3 C1 only a complete inventory can confirm removal before ACK', async () => {
+  const store = await import('../pluginStore')
+  const { recoverPendingAddonRecords } = await import('./rebaseState')
+  const row = { jobId: '0123456789abcdef', addonId: 'anki', records: {}, since: null }
+  const ack = vi.fn(async () => ({ ok: true }))
+  ;(window as any).tangu = { addonsRebase: { pendingRecords: async () => [row], ackPendingRecords: ack } }
+  try {
+    const recover = () => recoverPendingAddonRecords(() => st().plugins, store.externalInventoryComplete)
+    env.sources = [src('flashcards', '', { inventoryIncomplete: true })]
+    await st().loadExternal()
+    expect(st().plugins.some((p) => p.id === 'flashcards')).toBe(true)
+    await recover()
+    expect(ack).not.toHaveBeenCalled()
+    // The only healthy plugin was uninstalled. A broken one remains on disk.
+    const { amadeus } = await import('../../api')
+    vi.spyOn(amadeus, 'listPlugins').mockRejectedValueOnce(Error("Error invoking remote method 'plugins:list': Error: EMPTY_INCOMPLETE_PLUGIN_INVENTORY"))
+    await st().loadExternal()
+    expect(st().plugins.some((p) => p.id === 'flashcards')).toBe(false)
+    await recover()
+    expect(ack).not.toHaveBeenCalled()
+    env.sources = []
+    await st().loadExternal()
+    await recover()
+    expect(ack).toHaveBeenCalledExactlyOnceWith(row.jobId)
+  } finally { delete (window as any).tangu }
+})
+
 describe('换上后的再体检:原插件 setup 失败(R3 P1-8,真读口)', () => {
   it('等着的原插件 async setup reject → lastSetupError 记下,再体检判没过,原因写原插件和报错', async () => {
     env.sources = [BASE(), ADDON()]
