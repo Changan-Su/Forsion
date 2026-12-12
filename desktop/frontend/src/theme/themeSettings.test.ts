@@ -90,6 +90,6 @@ describe('usableSettings — 坏项丢弃而非拖垮整个主题', () => {
 
 describe('lsKeyFor', () => {
   it('与插件 plugin.<id>.<key> 同构', () => {
-    expect(lsKeyFor('genesis-glass', '--gl-chrome-pct')).toBe('theme.genesis-glass.--gl-chrome-pct');
+    expect(lsKeyFor('genesis-2', '--g2-pane-pct')).toBe('theme.genesis-2.--g2-pane-pct');
   });
 });

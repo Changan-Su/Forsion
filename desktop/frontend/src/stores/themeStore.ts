@@ -20,6 +20,7 @@ import { useSpaceStore } from '@lcl/engine/spaceRegistry'
 import { useSpaceAppearance, receiveSpaceAppearance, setSpaceAppearance } from './spaceAppearanceStore'
 import { resolveSpaceAppearance } from '../theme/spaceAppearance'
 import { adoptMigratedLanguage, markLanguageChosen } from '../theme/migratedLanguage'
+import { retiredLanguageTarget } from '../theme/retiredLanguage'
 import { paletteForLanguageSwitch } from '../theme/languagePalette'
 import { glassDefaultFor, hostPlatform, resolveGlass } from '../theme/glassDefault'
 import '../theme/calm' // 「呼吸感」三个外观开关:落 <html data-calm-*>,每个窗口加载一次(见该文件)
@@ -215,7 +216,9 @@ export const useTheme = create<ThemeState>((set, get) => {
    *  发方已写进同源 localStorage。也不走 View Transition:那是本窗用户动作的观感,不是被动跟随的。 */
   const replayFromWindow = (p: ThemeAxes): void => {
     const s = get()
-    const lang = typeof p?.lang === 'string' && hasLanguage(p.lang) ? p.lang : s.lang
+    // 退役语言(genesis-glass)的载荷:磁盘重扫之后注册表里仍没有它,才按接手的语言重放。
+    const retired = typeof p?.lang === 'string' && !hasLanguage(p.lang) ? retiredLanguageTarget(p.lang) : undefined
+    const lang = typeof p?.lang === 'string' && hasLanguage(p.lang) ? p.lang : retired && hasLanguage(retired) ? retired : s.lang
     const skin = typeof p?.skin === 'string' && hasSkin(p.skin) ? p.skin : s.skin
     const bg = typeof p?.bg === 'string' && hasSkin(p.bg) ? p.bg : s.bg
     const pref: ModePref = p?.modePref === 'light' || p?.modePref === 'dark' || p?.modePref === 'system' ? p.modePref : s.modePref
@@ -342,7 +345,7 @@ export const useTheme = create<ThemeState>((set, get) => {
       if (list.length) mergeDiskThemes(list)
       // 承接首屏:持久化语言若是刚合并的磁盘主题(首屏被回退到 lovable),现重应用其结构。
       // 走 apply(而非裸 applyTheme):磁盘 manifest 此刻才可见,借它按 colorScheme 强制/解锁明暗
-      //(如 genesis-glass 首屏还不知道要锁 system,合并后这里才补上——配合 forced_scheme 首屏 hint 防闪)。
+      //(如锁了 colorScheme 的磁盘主题,首屏还不知道要锁,合并后这里才补上——配合 forced_scheme 首屏 hint 防闪)。
       const persisted = persistedLang && hasLanguage(persistedLang) ? persistedLang : get().lang
       // 主进程把改过的旧 Soft 另存成了 soft-custom:正用 soft 的人(含单独设了 soft 的 Space)切过去,观感不变;
       // 用户之后自己换过语言(setLang / setTheme 里 markLanguageChosen)就不再切。

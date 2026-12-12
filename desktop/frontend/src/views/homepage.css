@@ -1656,7 +1656,7 @@ body.hp-lib-dragging * { cursor: grabbing !important; }
 body.hp-lib-nodrop,
 body.hp-lib-nodrop * { cursor: not-allowed !important; }
 /* 影子下面的小签:放不下的原因 / 要知道的事(左栏点完成后会收成图标条)。
-   浮层表面 token 照 DESIGN「浮层表面 token」:回落是实色(Genesis 下不半透)、读 --surface-blur(Glass 下有磨砂);
+   浮层表面 token 照 DESIGN「浮层表面 token」:回落是实色(Genesis 下不半透)、读 --surface-blur(开着毛玻璃的 Genesis 2.0 下有磨砂);
    它和影子同为 body 的子元素,不在影子里,影子 .is-no 的 opacity 不会截它的 backdrop。 */
 .hp-lib-note-pill {
   position: fixed;

@@ -18,7 +18,7 @@ const D = '../../desktop/frontend/src';
 export const THEMES = [
   { id: 'lovable', dir: `${D}/theme/themes/lovable` },
   { id: 'zhi', dir: `${D}/theme/themes/zhi` },
-  { id: 'genesis-glass', dir: `${D}/theme/themes/genesis-glass` },
+  { id: 'genesis-2', dir: `${D}/theme/themes/genesis-2` },
   { id: 'lovable-plus', dir: '../../desktop/themes/lovable-plus' },
 ];
 
@@ -96,7 +96,7 @@ export const DEMOS = {
     html: `<div class="approval-card" style="width:100%;max-width:520px">
   <div class="approval-title">${ICON} 允许写入 <code>~/.forsion/config.json</code>?</div>
   <div class="approval-why">这个路径在工作目录之外,所以要问你一次。</div>
-  <pre class="approval-preview">+ "theme": "genesis-glass"</pre>
+  <pre class="approval-preview">+ "theme": "genesis-2"</pre>
   <div class="approval-actions"><button class="btn primary sm">允许一次</button><button class="btn ghost sm">始终允许</button><button class="btn danger sm">拒绝</button></div>
 </div>`,
   },
@@ -163,8 +163,8 @@ async function boot() {
       }
     }
   });
-  // 主题 CSS 只抽 token:genesis-glass 的 --gl-* 档位只存在于它自己的 theme.css,
-  // 不收就等于 token 面板永远看不到那八个可调项。
+  // 主题 CSS 只抽 token:有的 token 只在主题自己的 theme.css 里声明(如 genesis-2 的 --g2-pane、--lcl-card-inset),
+  // 不收就等于 token 面板永远看不到它们。
   let themeTokens = 0;
   for (const txt of themeTexts) for (const sec of parseCss(txt)) for (const r of sec.rules) {
     for (const v of varsDeclared(r.body)) { if (!TOKENS.has(v)) themeTokens++; addToken(v, 'lang'); }
@@ -371,7 +371,7 @@ function renderTokens() {
           </div>
         </div>
       </div>
-      <p class="g-hint">⚠️ genesis-glass 的外壳玻璃来自 macOS 原生窗口材质,浏览器里只呈现半透染色(DESIGN.md §4),此处看到的不是桌面端的最终观感。</p>
+      <p class="g-hint">⚠️ genesis-2 的侧栏玻璃只在 macOS 桌面端出现(原生窗口材质 + data-platform='mac',DESIGN.md §4),浏览器里侧栏是实色,此处看到的不是桌面端的最终观感。</p>
     </section>` + secs;
   $('g-stat').innerHTML = `token 共 <b>${TOKENS.size}</b> 个 · ${fams.size} 个家族`;
 }
