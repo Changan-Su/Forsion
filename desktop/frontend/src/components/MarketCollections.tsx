@@ -20,12 +20,12 @@ import { ipcErrorText } from '../ipcError'
 import type { MarketCard } from '../types'
 import { addonOfCard, contentFactsOf, forgetMarketAddonsSupport, listAllMarketAddons, type MarketAddon } from '../services/marketAddons'
 import {
-  AccountMovedError, collectionRecords, createCollection, deleteCollection, editCollectionText, forgetCollection, getCollection, liveRunEnv, listCollections, listSubscribedCollections,
+  AccountMovedError, collectionRecords, createCollection, DataChoiceNotSavedError, deleteCollection, editCollectionText, forgetCollection, getCollection, liveRunEnv, listCollections, listSubscribedCollections,
   myCollections, newEntries, planCollection, readPlanBases, rememberCollection, replaceCollectionItems, reportCollection, REPORT_DETAIL_MAX, REPORT_REASONS,
-  retryLater, runCollectionPlan, seenAfterEach, seenAfterOneClick, seenAll, setCollectionSeen, SUBSCRIBED_GONE, unsubscribeCollection,
+  retryLater, runCollectionPlan, seenAfterEach, seenAfterOneClick, seenAll, setCollectionSeen, SkipUnknownError, SUBSCRIBED_GONE, unsubscribeCollection,
   type CollectionDetail, type CollectionEntry, type CollectionPlan, type CollectionRecord, type CollectionSummary, type MyCollection, type PlanBaseRead, type PlanEntry, type RunResult, type SubscribedCollection,
 } from '../services/marketCollections'
-import { collectionSubsKnown, collectionSubsNow, currentAccount, isContentAddon, localBase, markInstalledHere, myItemIds, myItemIdsKnown, pluginBySlug, subscribeAddon, SubscriptionError } from '../services/marketSubscriptions'
+import { collectionSubsKnown, collectionSubsNow, currentAccount, dataChoicesNow, isContentAddon, localBase, markInstalledHere, myItemIds, myItemIdsKnown, pluginBySlug, sendNewDataChoice, SubscriptionError } from '../services/marketSubscriptions'
 import { ADDONS_SETTING, AddonDataRows, AddonRow, AddonSubscribe, canSubscribeHere, initialDataChoices, sizeText, useAccount, usePluginsLoaded, type AddonStore } from './MarketAddons'
 import { addonDataChoicesOf, loadAddonDataChoices, setAddonDataChoices } from '@amadeus/plugins/addons/dataAccess'
 import { SEALED_BASES } from '../../../shared/addonDataAccess'
@@ -128,6 +128,8 @@ registerMessages({
   'market.coll.out.unavailable': { zh: '没订阅：现在用不了', en: 'Not subscribed: not available now' },
   'market.coll.out.accountMoved': { zh: '已订阅，但登录的账号换了，没装', en: 'Subscribed, but the signed-in account changed, so it was not installed' },
   'market.coll.out.movedBefore': { zh: '没订阅：登录的账号换了', en: 'Not subscribed: the signed-in account changed' },
+  'market.coll.out.dataNotSaved': { zh: '已订阅，但这台没能存下「不读取数据」，先没装', en: 'Subscribed, but "don\'t read its data" could not be kept here, so it was not installed' },
+  'market.coll.sub.skipUnknown': { zh: '没能向商店确认能不能跳过不订阅的那几个，这次什么都没订阅。稍后再试。', en: 'Could not check with the Store whether the skipped add-ons can be left out, so nothing was subscribed. Try again later.' },
   'market.coll.out.undoFailed': { zh: '这几个跳过的拓展被订阅上了，没能退掉：{names}。可以在「我订阅的」里退订。', en: 'These skipped add-ons got subscribed and could not be taken off again: {names}. Unsubscribe from them in Subscribed add-ons.' },
   'market.coll.sub.mineFail': { zh: '没读到哪些拓展是你自己的，先不订阅。稍后再试。', en: 'Could not check which add-ons are your own, so nothing is subscribed yet. Try again later.' },
   'market.coll.out.summary': { zh: '「{name}」：订阅了 {n} 个，这台装好了 {m} 个。', en: '"{name}": subscribed to {n}, {m} installed on this device.' },
@@ -481,8 +483,8 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, sub, store, acc
       const env = liveRunEnv({
         collectionId: c.id, mode, account, currentAccount,
         // S9: the skip list goes only to a server that said so for this account and says so again now (an older server:
-        // no extra request, as before)
-        ...(mode === 'all' ? { takesSkip: async () => (await collectionSubsKnown(account)) === true && collectionSubsNow() } : {}),
+        // no extra request, as before). Either read failing = not known: nothing is subscribed, the card stays (try again)
+        ...(mode === 'all' ? { takesSkip: async () => ((await collectionSubsKnown(account)) === false ? false : collectionSubsNow()) } : {}),
         installBase: (card) => store.install(card), plugins: () => usePluginStore.getState().plugins,
         install: (card) => store.install(card), installed: (slug) => !!store.installed(slug) || !!pluginBySlug(slug),
         markHere: (id) => markInstalledHere(account, id),
@@ -501,8 +503,15 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, sub, store, acc
             return [[p.packageId, yes && local?.[p.packageId] !== false]]
           })) as Record<string, boolean>
           if (!Object.keys(data).length) return
-          await setAddonDataChoices(slug, data).catch(() => panelToast(t('market.subs.data.notSaved', { name: card.name }), true))
-          await subscribeAddon(card.id, Object.fromEntries(parents.filter((p) => Object.hasOwn(data, p.packageId)).map((p) => [p.id, data[p.packageId]])))
+          const saved = await setAddonDataChoices(slug, data).then(() => true, () => false)
+          // not kept: read what this device has now from the main process (this window's copy may be older)
+          const here = saved ? { ...data } : await dataChoicesNow(slug)
+          // a "no" that did not land where this device still keeps a "yes" (or can't tell): this one is not installed
+          const kept = saved || !Object.entries(data).some(([pkg, v]) => v === false && !SEALED_BASES.has(pkg) && (here === null || here[pkg] === true))
+          if (!saved && kept) panelToast(t('market.subs.data.notSaved', { name: card.name }), true)
+          // the account gets the card's choice either way (noted first: one that does not land is sent again later)
+          await sendNewDataChoice(account, card.id, Object.fromEntries(parents.filter((p) => Object.hasOwn(data, p.packageId)).map((p) => [p.id, data[p.packageId]])), { parents, slug, here })
+          if (!kept) throw new DataChoiceNotSavedError()
         } } satisfies Partial<Parameters<typeof liveRunEnv>[0]> : {}),
         // into the vault this card showed (main checks it is still the open one)
         placeContent: async (card) => {
@@ -532,7 +541,7 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, sub, store, acc
       }
       if (!alive.current) return
       setResults({ list: out.results, undoFailed: out.undoFailed })
-      const subscribedN = out.results.filter((r) => ['installed', 'here', 'notInstalled', 'accountMoved'].includes(r.outcome)).length
+      const subscribedN = out.results.filter((r) => ['installed', 'here', 'notInstalled', 'accountMoved', 'dataNotSaved'].includes(r.outcome)).length
       const installedN = out.results.filter((r) => r.outcome === 'installed' || r.outcome === 'here').length
       const first = placedFolders[0]
       panelToast(t('market.coll.out.summary', { name: c.name, n: subscribedN, m: installedN }), subscribedN === 0,
@@ -540,7 +549,7 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, sub, store, acc
       await store.refresh()
       onDone()
     } catch (e) {
-      if (alive.current) setError(e instanceof AccountMovedError ? t('market.subs.accountMoved') : errText(e))
+      if (alive.current) setError(e instanceof AccountMovedError ? t('market.subs.accountMoved') : e instanceof SkipUnknownError ? t('market.coll.sub.skipUnknown') : errText(e))
     } finally {
       if (alive.current) setBusy(false)
     }

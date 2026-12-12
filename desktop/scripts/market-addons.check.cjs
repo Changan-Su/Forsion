@@ -13,6 +13,8 @@
  * retry, opening an add-on's own page, a narrow window — with screenshots.
  * --reinstall: B1 — a locally adapted Store add-on reinstalled at the same version (kept, clean, "Undo reinstall"); see its section.
  * --data-access: C3 — may a Store add-on read its original's saved data: the card's row, Settings, an adapter, another device; see its section.
+ * --grants: the review fixes on that choice and on collection subscriptions (unreadable / unwritable choices, restore,
+ * a choice that did not reach the account, an unreadable skip-list bit); see its section.
  * --off: the switch must be off; asserts the detail page has no "Add-ons" tab and writes the page's normalised DOM and
  * the cloud requests it made to <out>, so two builds (--app=…) can be diffed.
  * Run it under the GUI lock: node <repo root>/.claude/hooks/devlock.cjs run --vehicle=e2e --what=market-addons --eta=5 -- node scripts/market-addons.check.cjs
@@ -100,6 +102,7 @@ async function c2Launch(home, stubUrl, logs) {
   await app.evaluate(({ session }, server) => {
     globalThis.addonsBlocked = []; globalThis.addonsCalls = []; globalThis.addonsFail = false
     globalThis.addonsWrites = [] // C6b: every write's body as sent (and the one click's answer), to tell what the server was asked
+    globalThis.addonsInject = [] // --grants: { method, re, status, left } answers a matching request with that status, unsent (left -1 = until removed)
     session.defaultSession.webRequest.onBeforeRequest({ urls: ['*://*.forsion.net/*', '*://forsion.net/*'] }, (d, cb) => { globalThis.addonsBlocked.push(d.url); cb({ cancel: true }) })
     session.defaultSession.webRequest.onCompleted({ urls: [`${server}/*`] }, (d) => { try { const x = new URL(d.url); globalThis.addonsCalls.push(`R ${d.method} ${x.pathname}${x.search} ${d.statusCode}`) } catch { /* */ } })
     const f = globalThis.fetch
@@ -108,6 +111,13 @@ async function c2Launch(home, stubUrl, logs) {
       let host = ''
       try { host = new URL(url).hostname } catch { /* relative */ }
       if (/(^|\.)forsion\.net$/.test(host)) { globalThis.addonsBlocked.push(url); return Promise.reject(new Error('blocked by the check')) }
+      const m0 = String(o?.method || 'GET').toUpperCase()
+      const inj = globalThis.addonsInject.find((x) => x.left !== 0 && x.method === m0 && new RegExp(x.re).test(url))
+      if (inj) {
+        if (inj.left > 0) inj.left--
+        globalThis.addonsCalls.push(`${m0} ${new URL(url).pathname} ${inj.status}*`)
+        return Promise.resolve(new Response('{"detail":"injected"}', { status: inj.status, headers: { 'Content-Type': 'application/json' } }))
+      }
       const p = f(u, o)
       p.then((r) => { try { const x = new URL(url); globalThis.addonsCalls.push(`${String(o?.method || 'GET').toUpperCase()} ${x.pathname}${x.search} ${r.status}`) } catch { /* not a URL */ } }, () => {})
       const method = String(o?.method || 'GET').toUpperCase()
@@ -1567,6 +1577,221 @@ async function runC3() {
   process.exit(failed ? 1 : 0)
 }
 
+// ───────────────────────── F1: review fixes on the data choice and on collection subscriptions (--grants) ─────────────────────────
+// Self-seeding like --data-access (needs only tokens.json; signed in as lin, "Plugin add-ons" on, an S9 server). Every
+// step starts on a fresh home with Abacus installed through the Store IPC; each fails on a build without the fix:
+//   G1 (R2 P1-3) addon-data-access.json can't be read and the account has no answer → the card's row is "Your call"
+//      (unticked); subscribing untouched sends no choice and leaves the file as it was
+//   G2 (R2 P0-4) the file keeps "yes" for the add-on but can't be written (chflags uchg) → unticking and subscribing stops:
+//      the card says why; nothing subscribed, nothing installed
+//   G3 (R2 P1-2) this device has "no"; the account subscribes with no answer → the restore round installs it and the "no"
+//      stays in the file
+//   G4 (R2 P1-4) a collection's one click, the card unticked, and the PUT that carries the choice fails (injected) → next
+//      start the restore round sends it: the account has "no"
+//   G6 (R2 P0-4, the collection half) the file keeps "yes" for a collection's add-on and can't be written → the card
+//      unticked, the one click subscribes it, the account gets the "no", it is not installed here and the card says why;
+//      next start (the file writable again) the restore round writes the account's "no" here and installs it
+//   G5 (R3 P1-4) right before the one click GET /market/mine fails (injected) → no POST, the card stays and says why;
+//      once it reads again the one click goes with its skip list
+// G5 runs last: on a build without the fix its one click goes the old way and the run stops there.
+// Screenshots: <out>/<lang>-<mode>-f1-*.png (G1's, G2's, G6's and G5's cards). Leaves the bed's subscriptions as it found them.
+const F1_MODE = flag('grants')
+async function runF1() {
+  fs.mkdirSync(OUT, { recursive: true })
+  if ((await (await fetch(`${SERVER}/api/features`)).json()).market_addons !== true) throw new Error('the server switch must be on')
+  if ((await api('lin', 'GET', '/market/mine')).json?.collectionSubscriptions !== true) throw new Error('needs an S9 server (GET /market/mine says collectionSubscriptions)')
+  const ids = await c3Seed()
+  const { P } = ids
+  const t = C3T.tag
+  const M = (id) => `market-${id}`
+  const reads = (k) => c3Read(k).replace('READ', 'ctx.base.data.read()') + `c3.${k}Up = 1\n`
+  ids.readerB = await c3Publish('kai', `Abacus reader B ${t}`, { id: `abacus-reader-b-${t}`, name: `Abacus reader B ${t}`, apiVersion: 2, extends: { id: P.abacus } }, reads('readerB'), { [P.abacus]: ids.abacus })
+  ids.readerC = await c3Publish('kai', `Abacus reader C ${t}`, { id: `abacus-reader-c-${t}`, name: `Abacus reader C ${t}`, apiVersion: 2, extends: { id: P.abacus } }, reads('readerC'), { [P.abacus]: ids.abacus })
+  ids.readerD = await c3Publish('kai', `Abacus reader D ${t}`, { id: `abacus-reader-d-${t}`, name: `Abacus reader D ${t}`, apiVersion: 2, extends: { id: P.abacus } }, reads('readerD'), { [P.abacus]: ids.abacus })
+  ids.own = await c3Publish('lin', `Abacus mine ${t}`, { id: `abacus-mine-${t}`, name: `Abacus mine ${t}`, apiVersion: 2, extends: { id: P.abacus } }, reads('own'), { [P.abacus]: ids.abacus })
+  const collection = async (name, items) => {
+    const c = await api('kai', 'POST', '/market/collections', { parentId: ids.abacus, name, summary: name, description: '', items: items.map((addonId) => ({ addonId })) })
+    if (c.status !== 200 && c.status !== 201) throw new Error(`collection ${name} → ${c.status} ${JSON.stringify(c.json)}`)
+    const ok = await api('admin', 'POST', `/admin/market/collections/${c.json.id}/review`, { action: 'approve', rev: c.json.rev })
+    if (ok.status !== 200) throw new Error(`approve collection ${name} → ${ok.status} ${JSON.stringify(ok.json)}`)
+    return c.json.id
+  }
+  ids.k4 = await collection(`F1 pending ${t}`, [ids.readerB])
+  ids.k5 = await collection(`F1 skip ${t}`, [ids.readerC, ids.own])
+  ids.k6 = await collection(`F1 not kept ${t}`, [ids.readerD])
+  console.log('fixtures', JSON.stringify(ids))
+  const stub = await startStubEngine({ models: [{ id: 'm1', name: 'Stub', provider: 'stub', contextWindow: 128_000, thinkingLevels: ['off'] }] })
+  const homes = []
+  const logs = []
+  const errors = []
+  let app = null, sp = null, win = null, home = null
+  const close = async () => { if (app) await app.close().catch(() => {}); app = null; sp = null }
+  const watch = (w) => w.on('pageerror', (e) => errors.push(String(e?.message || e)))
+  const file = () => path.join(home, 'addon-data-access.json')
+  const fileChoices = () => { try { return JSON.parse(fs.readFileSync(file(), 'utf8')).choices || {} } catch { return null } }
+  const cell = async (id) => ((await api('lin', 'GET', '/market/subscriptions')).json?.items || []).find((x) => x.itemId === id)?.dataAccess
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+  const shot = async (w, name) => { await w.waitForTimeout(350); const f = path.join(OUT, `${LANG}-${MODE}-f1-${name}.png`); await w.screenshot({ path: f }); console.log('shot', f) }
+  const inject = (x) => app.evaluate((_, y) => { globalThis.addonsInject.push(y) }, x)
+  const unInject = () => app.evaluate(() => { globalThis.addonsInject.length = 0 })
+  const freshHome = async (before) => {
+    home = c2Home(stub.url); homes.push(home)
+    if (before) before()
+    ;({ app, win } = await c2Launch(home, stub.url, logs)); watch(win)
+    await settle(app, win)
+    await win.evaluate((id) => window.tangu.marketInstall(id), ids.abacus)
+    check('(Abacus installed here)', await waitUntil(async () => (await installedHere(win)).includes(M(ids.abacus)), 60_000))
+    await close()
+    ;({ app, win } = await c2Launch(home, stub.url, logs)); watch(win)
+    await settle(app, win)
+  }
+  const openCard = async (addonId) => {
+    sp = await detailOf(app, win, ids.abacus, `Abacus ${t}`); watch(sp)
+    await c2Resize(app, sp, 1280, 900)
+    await addonsTab(sp)
+    await row(sp, addonId).locator('[data-addon-subscribe]').click()
+    await sp.locator('[data-addon-confirm]').waitFor()
+    const r = sp.locator(`[data-addon-confirm] [data-addon-data-row="${P.abacus}"]`)
+    await r.waitFor({ timeout: 10_000 })
+    return r
+  }
+  const openCollectionCard = async (id) => {
+    sp = await detailOf(app, win, ids.abacus, `Abacus ${t}`); watch(sp)
+    await c2Resize(app, sp, 1280, 900)
+    await addonsTab(sp)
+    await collectionsView(sp)
+    await openCollection(sp, id)
+    await sp.locator(`[data-collection-subscribe="${id}"]`).click()
+    await sp.locator('[data-collection-confirm]').waitFor()
+    await waitUntil(async () => !(await sp.locator('[data-collection-confirm-go]').isDisabled()), 30_000)
+  }
+  const subWrites = async (id) => (await writes(app)).filter((w) => w.path === `/api/market/items/${id}/subscription` && w.method === 'PUT')
+  try {
+    // ── G1 (R2 P1-3): this device's choices can't be read, the account has no answer ──
+    await freshHome(() => fs.writeFileSync(path.join(home, 'addon-data-access.json'), '{ "v": 1, "choices": { broken'))
+    let r = await openCard(ids.reader)
+    check('G1 card: the row is "Your call", unticked', await r.getAttribute('data-addon-data-on') === 'undecided' && !(await r.locator('input[type="checkbox"]').isChecked()) && await r.locator('[data-addon-data-undecided]').count() === 1, `${await r.getAttribute('data-addon-data-on')}`)
+    await shot(sp, 'g1-card-undecided')
+    await sp.locator('[data-addon-confirm-go]').click()
+    check('G1 subscribed and installed', await waitUntil(async () => (await installedHere(win)).includes(M(ids.reader)), 60_000))
+    const g1 = await subWrites(ids.reader)
+    check('G1 the subscribe PUT carries no choice', g1.length === 1 && g1[0].body === null, JSON.stringify(g1))
+    check('G1 the account has no answer for it', same((await cell(ids.reader)) ?? {}, {}), JSON.stringify(await cell(ids.reader)))
+    check('G1 the unreadable file is left as it was', fs.readFileSync(file(), 'utf8') === '{ "v": 1, "choices": { broken')
+    await close()
+    await api('lin', 'DELETE', `/market/items/${ids.reader}/subscription`)
+
+    // ── G2 (R2 P0-4): "yes" kept here, the file can't be written ──
+    await freshHome(() => {
+      fs.writeFileSync(path.join(home, 'addon-data-access.json'), JSON.stringify({ v: 1, choices: { [M(ids.reader)]: { [P.abacus]: true } } }, null, 2))
+      require('child_process').execFileSync('chflags', ['uchg', path.join(home, 'addon-data-access.json')])
+    })
+    try {
+      r = await openCard(ids.reader)
+      check('G2 card: starts from this device\'s "yes"', await r.getAttribute('data-addon-data-on') === 'on')
+      await r.locator('input[type="checkbox"]').click()
+      await sp.locator('[data-addon-confirm-go]').click()
+      const note = sp.locator('[data-addon-confirm] [data-addon-confirm-note="error"]')
+      check('G2 the card says the "no" could not be kept, and stays', await waitUntil(async () => await note.count() === 1, 30_000), await note.count() ? await note.innerText() : '(no error note)')
+      if (await note.count()) console.log('G2 note:', await note.innerText())
+      await shot(sp, 'g2-card-not-saved')
+      await sp.waitForTimeout(3000)
+      check('G2 not installed', !(await installedHere(win)).includes(M(ids.reader)))
+      check('G2 not subscribed', !(await subscribedIds()).includes(ids.reader))
+      check('G2 the file still says "yes" (nothing else wrote it)', same(fileChoices()?.[M(ids.reader)], { [P.abacus]: true }), JSON.stringify(fileChoices()))
+    } finally { require('child_process').execFileSync('chflags', ['nouchg', file()]) }
+    await close()
+    await api('lin', 'DELETE', `/market/items/${ids.reader}/subscription`)
+
+    // ── G3 (R2 P1-2): "no" here, the account subscribes with no answer ──
+    check('(G3 account: subscribed to the reader, no answer)', (await api('lin', 'PUT', `/market/items/${ids.reader}/subscription`, { dataAccess: {} })).status === 200 && same(await cell(ids.reader), {}))
+    await freshHome(() => fs.writeFileSync(path.join(home, 'addon-data-access.json'), JSON.stringify({ v: 1, choices: { [M(ids.reader)]: { [P.abacus]: false } } }, null, 2)))
+    await close()
+    ;({ app, win } = await c2Launch(home, stub.url, logs)); watch(win)
+    check('G3 restored here', await waitUntil(async () => (await installedHere(win)).includes(M(ids.reader)), 90_000))
+    await settle(app, win)
+    check('G3 this device\'s "no" stays (not cleared to no answer)', same(fileChoices()?.[M(ids.reader)], { [P.abacus]: false }), JSON.stringify(fileChoices()))
+    await close()
+    await api('lin', 'DELETE', `/market/items/${ids.reader}/subscription`)
+
+    // ── G4 (R2 P1-4): the PUT with the card's choice fails after the one click ──
+    await freshHome()
+    await openCollectionCard(ids.k4)
+    await sp.locator(`[data-collection-confirm] [data-addon-data-row="${P.abacus}"] input[type="checkbox"]`).click()
+    await inject({ method: 'PUT', re: `/api/market/items/${ids.readerB}/subscription$`, status: 503, left: 1 })
+    await sp.locator('[data-collection-confirm-go]').click()
+    check('G4 done; installed', await waitUntil(async () => await sp.locator('[data-collection-confirm-done]').count() === 1 && (await installedHere(win)).includes(M(ids.readerB)), 60_000))
+    check('G4 "no" kept here', same(fileChoices()?.[M(ids.readerB)], { [P.abacus]: false }), JSON.stringify(fileChoices()))
+    check('G4 the account did not get it (the PUT failed)', same((await cell(ids.readerB)) ?? {}, {}), JSON.stringify(await cell(ids.readerB)))
+    await close()
+    ;({ app, win } = await c2Launch(home, stub.url, logs)); watch(win)
+    check('G4 next start: the account has "no"', await waitUntil(async () => same(await cell(ids.readerB), { [ids.abacus]: false }), 60_000), JSON.stringify(await cell(ids.readerB)))
+    await close()
+
+    // ── G6 (R2 P0-4, collection): "yes" kept here for a collection's add-on, the file can't be written ──
+    await freshHome(() => {
+      fs.writeFileSync(path.join(home, 'addon-data-access.json'), JSON.stringify({ v: 1, choices: { [M(ids.readerD)]: { [P.abacus]: true } } }, null, 2))
+      require('child_process').execFileSync('chflags', ['uchg', path.join(home, 'addon-data-access.json')])
+    })
+    try {
+      await openCollectionCard(ids.k6)
+      const r6 = sp.locator(`[data-collection-confirm] [data-addon-data-row="${P.abacus}"]`)
+      check('G6 card: starts from this device\'s "yes"', await r6.getAttribute('data-addon-data-on') === 'on', `${await r6.getAttribute('data-addon-data-on')}`)
+      await r6.locator('input[type="checkbox"]').click()
+      await sp.locator('[data-collection-confirm-go]').click()
+      check('G6 done', await waitUntil(async () => await sp.locator('[data-collection-confirm-done]').count() === 1, 60_000))
+      const out6 = await sp.locator(`[data-collection-confirm-entry="${ids.readerD}"]`).getAttribute('data-collection-confirm-outcome')
+      check('G6 the card says it was subscribed but not installed here', out6 === 'dataNotSaved', String(out6))
+      console.log('G6 row:', await sp.locator(`[data-collection-confirm-entry="${ids.readerD}"]`).innerText())
+      await shot(sp, 'g6-collection-not-saved')
+      await sp.waitForTimeout(3000)
+      check('G6 not installed', !(await installedHere(win)).includes(M(ids.readerD)))
+      check('G6 subscribed, the account has "no"', same(await cell(ids.readerD), { [ids.abacus]: false }), JSON.stringify(await cell(ids.readerD)))
+      check('G6 the file still says "yes" (nothing else wrote it)', same(fileChoices()?.[M(ids.readerD)], { [P.abacus]: true }), JSON.stringify(fileChoices()))
+    } finally { require('child_process').execFileSync('chflags', ['nouchg', file()]) }
+    await close()
+    ;({ app, win } = await c2Launch(home, stub.url, logs)); watch(win)
+    check('G6 next start: restored here', await waitUntil(async () => (await installedHere(win)).includes(M(ids.readerD)), 90_000))
+    check('G6 next start: the account\'s "no" is what this device has', same(fileChoices()?.[M(ids.readerD)], { [P.abacus]: false }), JSON.stringify(fileChoices()))
+    await close()
+
+    // ── G5 (R3 P1-4): the bit can't be read right before the one click ──
+    await freshHome()
+    await openCollectionCard(ids.k5)
+    await inject({ method: 'GET', re: '/api/market/mine$', status: 503, left: -1 })
+    await sp.locator('[data-collection-confirm-go]').click()
+    const err5 = sp.locator('[data-collection-confirm] [data-addon-confirm-note="error"]')
+    check('G5 the card says why and stays', await waitUntil(async () => await err5.count() === 1, 30_000), await err5.count() ? await err5.innerText() : '(no error note)')
+    if (await err5.count()) await shot(sp, 'g5-collection-skip-unknown')
+    await sp.waitForTimeout(2000)
+    let w5 = (await writes(app)).filter((w) => /\/collections\/[^/]+\/subscribe$/.test(w.path))
+    check('G5 no one click was sent', w5.length === 0, JSON.stringify(w5))
+    check('G5 nothing of it subscribed', !(await subscribedIds()).some((x) => x === ids.readerC || x === ids.own))
+    await unInject()
+    if (await sp.locator('[data-collection-confirm-done]').count()) throw new Error('G5: the one click already ran the old way; nothing to try again')
+    await sp.locator('[data-collection-confirm-go]').click()
+    check('G5 again: done', await waitUntil(async () => await sp.locator('[data-collection-confirm-done]').count() === 1, 60_000))
+    w5 = (await writes(app)).filter((w) => /\/collections\/[^/]+\/subscribe$/.test(w.path))
+    check('G5 again: one click with the skip list', w5.length === 1 && same(bodyOf(w5[0]), { skip: [ids.own] }), JSON.stringify(w5.map((w) => w.body)))
+    check('G5 your own one never subscribed', !(await subscribedIds()).includes(ids.own))
+    check('no page errors', errors.length === 0, errors.join(' | '))
+  } catch (e) {
+    failed++
+    console.error('FAIL ', e?.stack || e)
+    console.error(logs.slice(-30).join(''))
+    if (sp) await sp.screenshot({ path: path.join(OUT, `${LANG}-${MODE}-f1-FAIL.png`) }).catch(() => {})
+  } finally {
+    await close()
+    await stub.close?.()
+    for (const k of ['reader', 'readerB', 'readerC', 'readerD', 'own']) await api('lin', 'DELETE', `/market/items/${ids[k]}/subscription`).catch(() => {})
+    for (const k of ['k4', 'k5', 'k6']) await api('lin', 'DELETE', `/market/collections/${ids[k]}/subscription`).catch(() => {})
+  }
+  console.log(failed ? `${failed} FAILED` : 'ALL PASS')
+  if (failed) console.log('temp homes kept:', homes.join(' '))
+  else for (const h of homes) for (const d of [h, `${h}-workspace`]) fs.rmSync(d, { recursive: true, force: true })
+  process.exit(failed ? 1 : 0)
+}
+
 // ───────────────────────── B1: Store reinstall of a locally adapted add-on (--reinstall) ─────────────────────────
 // Needs ids-c2.json (seed-c2.mjs). Signed in as lin, "Plugin add-ons" on. Installs "Tally" and "Tally extra" through the
 // real Store IPC, then forges what step 6 ("Let Tangu adapt") leaves after a swap, without a model: a swapped job in
@@ -1708,7 +1933,8 @@ async function runB1() {
   process.exit(failed ? 1 : 0)
 }
 
-if (C3_MODE) void runC3()
+if (F1_MODE) void runF1()
+else if (C3_MODE) void runC3()
 else if (B1_MODE) void runB1()
 else if (C7_MODE) void runC7()
 else if (C6_MODE) void runC6()

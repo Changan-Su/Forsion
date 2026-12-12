@@ -26,7 +26,8 @@
  * one-click call records the collection and subscribes. A server that takes a skip list (S9, asked right before the call)
  * gets the entries this device skips and never subscribes them; an older one subscribes them too, and they are taken off
  * the account again (never ones that were subscribed before; anything the server subscribed that the card did not show
- * is taken off on either kind). Then each entry installs through the Store, one by one, the account checked before each
+ * is taken off on either kind). When that question cannot be answered right then, nothing is subscribed and the card stays
+ * to try again. Then each entry installs through the Store, one by one, the account checked before each
  * (a content add-on: its files go into the vault the card showed, C7; one already in this vault is only subscribed). A
  * failed entry does not undo the others.
  *
@@ -388,6 +389,7 @@ export type RunOutcome =
   | 'unavailable' // not subscribed: the server found it unavailable now
   | 'accountMoved' // subscribed, but the signed-in account changed before installing it here
   | 'movedBefore' // not subscribed: the signed-in account changed before its turn (entry by entry, or a limit retry)
+  | 'dataNotSaved' // subscribed, but the card's "no" (read the original's data) could not be kept here: not installed
   | 'skipped' // the plan skipped it
 export interface RunResult {
   addonId: string; outcome: RunOutcome; skip: PlanSkip | null; error?: string
@@ -403,8 +405,9 @@ export interface RunEnv {
   plugins: () => readonly AmadeusPlugin[]
   /** all = the one-click call (records the collection); each = entry by entry (new entries of a subscribed collection). */
   mode: 'all' | 'each'
-  /** S9: does the server take a skip list? Asked once, right before the one click; absent = no (the old way). */
-  takesSkip?: () => Promise<boolean>
+  /** S9: does the server take a skip list? Asked once, right before the one click; absent = no (the old way). null = could
+   *  not be told: nothing is subscribed (`SkipUnknownError`), the card stays to try again. */
+  takesSkip?: () => Promise<boolean | null>
   /** `skip` = the entries this device skips; null = none sent. */
   subscribeAll: (skip: string[] | null) => Promise<OneClickAnswer>
   subscribeOne: (addonId: string) => Promise<unknown>
@@ -415,10 +418,15 @@ export interface RunEnv {
   /** Place a content add-on's files in the vault the card showed (C7); absent = content is never placed. */
   placeContent?: (card: MarketCard) => Promise<{ ok: boolean; error?: string }>
   /** C3: keep the card's data choice for a code add-on this run just subscribed (on this device + on the account), before it
-   *  is installed. Not for entries the account already had (their choice stays as it was). Absent = nothing written. */
+   *  is installed. Not for entries the account already had (their choice stays as it was). Absent = nothing written. Throws
+   *  `DataChoiceNotSavedError` when a "no" could not be kept here: that entry is not installed (any other failure: it is). */
   saveDataAccess?: (card: CollectionCard) => Promise<void>
 }
 export class AccountMovedError extends Error { constructor() { super('account moved') } }
+/** Whether the server takes a skip list could not be told right before the one click: nothing was subscribed. */
+export class SkipUnknownError extends Error { constructor() { super('skip list support unknown') } }
+/** A "no" on the card (read the original's data) could not be kept on this device, where a "yes" may still be kept. */
+export class DataChoiceNotSavedError extends Error { constructor() { super('data choice not saved') } }
 
 /**
  * Carry out a plan (see the header). Throws before anything is subscribed when the account moved or the one-click call
@@ -444,8 +452,14 @@ export async function runCollectionPlan(plan: CollectionPlan, env: RunEnv): Prom
   const blocked = (e: PlanEntry) => e.action === 'install' && (e.needs.some((n) => failedBases.has(n)) || notReady(e, now))
   const take = plan.entries.filter((e) => e.action !== 'skip' && !blocked(e))
   const wanted = new Set(take.map((e) => e.addonId))
-  // S9: the skip list only to a server that says it takes one (an older one would subscribe them all the same)
-  const skip = env.mode === 'all' && env.takesSkip && (await env.takesSkip()) ? plan.entries.filter((e) => !wanted.has(e.addonId)).map((e) => e.addonId) : null
+  // S9: the skip list only to a server that says it takes one (an older one would subscribe them all the same). Not known
+  // (the read failed) is not "no": the old way would subscribe the skipped ones first, so nothing is subscribed now.
+  let skip: string[] | null = null
+  if (env.mode === 'all' && env.takesSkip) {
+    const takes = await env.takesSkip()
+    if (takes === null) throw new SkipUnknownError()
+    if (takes) skip = plan.entries.filter((e) => !wanted.has(e.addonId)).map((e) => e.addonId)
+  }
   if (!(await same())) throw new AccountMovedError()
 
   const server = new Map<string, { result: OneClickResult | 'error' | 'moved'; error?: string }>()
@@ -502,8 +516,12 @@ export async function runCollectionPlan(plan: CollectionPlan, env: RunEnv): Prom
       continue
     }
     const slug = e.card?.installSlug || `market-${e.addonId}`
-    // just subscribed by this run (not one the account had): the card's data choice goes with it, before it installs
-    if (env.saveDataAccess && e.card && r.result === 'subscribed' && !moved && (await same())) await env.saveDataAccess(e.card).catch(() => {})
+    // just subscribed by this run (not one the account had): the card's data choice goes with it, before it installs; a "no"
+    // that could not be kept here stops this one (a "yes" kept here from before would let it read)
+    if (env.saveDataAccess && e.card && r.result === 'subscribed' && !moved && (await same())) {
+      const blocked = await env.saveDataAccess(e.card).then(() => false, (err: unknown) => err instanceof DataChoiceNotSavedError)
+      if (blocked) { results.push({ addonId: e.addonId, outcome: 'dataNotSaved', skip: null }); continue }
+    }
     if (env.installed(slug)) { env.markHere(e.addonId); results.push({ addonId: e.addonId, outcome: 'here', skip: null }); continue }
     // the card said "already here" (its copy went meanwhile), or an original went meanwhile: not installed without asking again
     if (e.action === 'here' || notReady(e, env.plugins())) { results.push({ addonId: e.addonId, outcome: 'notInstalled', skip: null }); continue }
