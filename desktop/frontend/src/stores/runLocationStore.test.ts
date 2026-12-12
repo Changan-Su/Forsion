@@ -30,11 +30,11 @@ async function newDraft(): Promise<void> {
   fakeApp.setState({ activeId: null })
   await flush()
 }
-/** 一轮设备刷新完成(名册 + 探针已知)。refreshedAt 同真 refresh() 严格递增:订阅只看它变没变,
+/** 一轮设备刷新完成(名册 + 探针已知)。refreshedAt 同真 refresh() 每轮都和上一轮不同:订阅只看它变没变,
  *  旧写法 `Date.now() + Math.random() / 1000` 在 1.7e12 量级只剩 5 个可取值,同一毫秒的两轮约 1/5 撞值 → 第二轮不对账(CI 偶发红)。 */
 async function refreshed(u: UnitInfo | null, probeOk = true): Promise<void> {
   if (u && probeOk) M.noteDeviceProbe(u.id, { ok: true })
-  D.useDeviceSessions.setState((s) => ({ units: u ? [u] : [], refreshedAt: Math.max(Date.now(), s.refreshedAt + 1) }))
+  D.useDeviceSessions.setState((s) => { const now = Date.now(); return { units: u ? [u] : [], refreshedAt: now === s.refreshedAt ? now + 0.5 : now } })
   await flush()
 }
 

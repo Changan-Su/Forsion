@@ -131,12 +131,14 @@ describe('roster', () => {
   it('every completed round moves refreshedAt, even two rounds in the same millisecond (subscribers diff it)', async () => {
     roster = [unit(MAC)]
     vi.spyOn(Date, 'now').mockReturnValue(1_765_000_000_000)
+    let rounds = 0
+    const off = S.useDeviceSessions.subscribe((st, prev) => { if (st.refreshedAt !== prev.refreshedAt) rounds++ })
     try {
-      await S.useDeviceSessions.getState().refresh()
-      const first = S.useDeviceSessions.getState().refreshedAt
-      await S.useDeviceSessions.getState().refresh()
-      expect(S.useDeviceSessions.getState().refreshedAt).toBeGreaterThan(first)
-    } finally { vi.restoreAllMocks() }
+      for (let i = 0; i < 3; i++) await S.useDeviceSessions.getState().refresh()
+      expect(rounds).toBe(3)
+      // 撞上时只错开半毫秒,不往前推(时钟回拨时不能停在未来,见 refreshedAt 的注释)
+      expect(Math.abs(S.useDeviceSessions.getState().refreshedAt - 1_765_000_000_000)).toBeLessThan(1)
+    } finally { off(); vi.restoreAllMocks() }
   })
 })
 
