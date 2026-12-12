@@ -33,6 +33,7 @@ import { noteRefInsert } from '../../components/wikiChat'
 import { refToText, type ChatRef } from '../../components/chatDragRef'
 import { useApp } from '../../stores/appStore'
 import { ApprovalRulesModal } from '../../components/ApprovalRulesModal'
+import { THINKING_LEVELS } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { thinkingChoices, thinkingLabel, useExtraLevels } from '../../components/thinkingLabel'
 import { AttachmentTile, isLeaving, tileKey } from '../../components/AttachmentTile'
 import { useUploads } from '../../services/uploads'
@@ -1552,9 +1553,12 @@ export const Composer2: React.FC<{
       if (allowUltra && (lv as string) === 'ultra') {
         // 弹了确认框就不报「已设为」:还没生效,确认框本身就是反馈
         if (applyThinking('max', true)) setHint(t('input.slash.thinkSet', { level: t('pill.ultra') }))
-      } else if (!effortChoices.fixed && effortChoices.all.includes(lv)) {
+      } else if (THINKING_LEVELS.includes(lv)) {
+        // Explicit typed preferences can outlive this model. Suggestions only show effective stops.
         applyThinking(lv, allowUltra ? false : undefined)
-        setHint(t('input.slash.thinkSet', { level: thinkingLabel(lv, t) }))
+        const next = thinkingChoices(thinkingModel, lv)
+        setHint(next.adjusted ? t('pill.adjustedEffort', { level: thinkingLabel(lv, t), actual: thinkingLabel(next.level, t) })
+          : t('input.slash.thinkSet', { level: thinkingLabel(lv, t) }))
       } else if (effortChoices.fixed && !allowUltra) {
         setHint(t('pill.fixedEffort'))
       } else {
@@ -2494,7 +2498,7 @@ export const Composer2: React.FC<{
                 onFastChange={isEngine ? undefined : onFastChange}
                 effectiveThinking={
                   // 只在 requested 与当前选档一致时才显示生效档——刚改档还没跑新 run 时,旧 effective 不对应当前选择
-                  isEngine ? undefined : (ctxInfo?.thinkingRequested === (thinkingLevel || 'medium') ? ctxInfo?.thinkingEffective : undefined)
+                  isEngine || (ctxInfo?.modelId && ctxInfo.modelId !== modelId) ? undefined : (ctxInfo?.thinkingRequested === (thinkingLevel || 'medium') ? ctxInfo?.thinkingEffective : undefined)
                 }
                 modelsResponse={isEngine ? undefined : modelsResponse}
                 defaultModelIds={isEngine ? undefined : defaultModelIds}

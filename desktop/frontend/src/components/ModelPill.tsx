@@ -543,7 +543,8 @@ export const ModelPill: React.FC<{
   const effortIndex = isUltra ? lastStop : Math.max(0, levels.indexOf(effLevel))
   const effortPct = `${(effortIndex / lastStop) * 100}%`
   const effortThumbLeft = `calc(${effortPct} + ${(0.5 - effortIndex / lastStop) * 25}px)`
-  const effectiveText = !choices.known && effectiveThinking && effectiveThinking !== effLevel
+  // Retain the runtime correction when it differs from both the request and the catalog.
+  const effectiveText = effectiveThinking && effectiveThinking !== requested && effectiveThinking !== effLevel
     ? ` → ${effortDisplay(effectiveThinking as Thinking, t)}`
     : ''
   const isMax = isUltra || (!fixed && effLevel === 'max')
@@ -635,10 +636,10 @@ export const ModelPill: React.FC<{
     const option = (lv: Thinking) => ({ value: lv, label: c.toggle && lv !== 'off' ? t('pill.thinkingOn') : effortDisplay(lv, t) })
     const options = c.fixed ? [] : c.visible.map(option)
     const extra = c.all.filter(l => !c.visible.includes(l)).map(option)
-    return { id: 'thinking', label: t('pill.rowEffort'), value: isUltra ? 'ultra' : c.level, groups: [
+    return { id: 'thinking', label: t('pill.rowEffort'), value: isUltra ? 'ultra' : c.fixed && allowUltra ? 'max' : c.level, groups: [
       { label: '', options: [
         ...options,
-        ...(allowUltra && c.fixed ? [{ value: 'medium', label: t('pill.fixedEffort') }] : []),
+        ...(allowUltra && c.fixed ? [{ value: 'max', label: t('pill.fixedEffort') }] : []),
         ...(allowUltra ? [{ value: 'ultra', label: t('pill.ultra'), detail: t('pill.ultraTitle') }] : []),
       ] },
       ...(extra.length ? [{ label: t('pill.moreEffort'), options: extra }] : []),
@@ -676,7 +677,8 @@ export const ModelPill: React.FC<{
     if ('model' in changes && lockedModel(changes.model)) { lockedPicked(changes.model); changes = { ...changes }; delete changes.model }
     if ('model' in changes) patch.modelId = changes.model
     if ('thinking' in changes) {
-      patch.thinkingLevel = changes.thinking === 'ultra' ? 'max' : changes.thinking as Thinking
+      patch.thinkingLevel = changes.thinking === 'ultra' || (isUltra && toggle && changes.thinking === 'medium')
+        ? 'max' : changes.thinking as Thinking
       if (allowUltra) patch.ultra = changes.thinking === 'ultra'
     }
     if (Object.keys(patch).length) {
@@ -946,7 +948,7 @@ export const ModelPill: React.FC<{
             <span className="cm-row-k">{t('pill.thinking')}</span><span className="cm-row-v" /><MenuKnob on={effLevel !== 'off'} />
           </button>}
           {onThinkingChange && (fixed || toggle) && allowUltra && <button type="button" className="cm-row cm-fast-row" role="switch"
-            title={t('pill.ultraTitle')} aria-checked={isUltra} onClick={() => onThinkingChange(isUltra ? 'medium' : 'max', !isUltra)}>
+            title={t('pill.ultraTitle')} aria-checked={isUltra} onClick={() => onThinkingChange('max', !isUltra)}>
             <span className="cm-row-k">{t('pill.ultra')}</span><span className="cm-row-v" /><MenuKnob on={isUltra} />
           </button>}
           {onThinkingChange && !fixed && !toggle && (

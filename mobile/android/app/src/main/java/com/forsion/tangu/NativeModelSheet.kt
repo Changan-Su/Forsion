@@ -41,8 +41,11 @@ internal fun NativeModelSheet(payload: ModelPickerPayload, onCancel: () -> Unit,
         val effort = remember(values["model"]) { payload.thinkingFor(values["model"]) }
         val field = if (page == "thinking") effort else payload.fields.find { it.id == page }
         // Changing models previews the effective level without overwriting the saved preference.
-        val selectedEffort = if (values["thinking"] == payload.initialValues()["thinking"]) effort?.value else values["thinking"]
-        var more by remember(page, values["model"]) { mutableStateOf(false) }
+        val compatible = remember(values) { payload.compatibleValues(values) }
+        val selectedEffort = if (compatible["thinking"] == payload.initialValues()["thinking"]) effort?.value else compatible["thinking"]
+        var more by remember(page, values["model"]) {
+            mutableStateOf(effort?.groups?.drop(1)?.any { g -> g.options.any { it.value == selectedEffort } } == true)
+        }
         // Context limits describe the model when opened. Do not apply them to another selection.
         val secondary = payload.fields.filter { it.id != "model" && it.id != "thinking" &&
             (it.id != "context" || values["model"] == payload.initialValues()["model"]) }
@@ -65,7 +68,7 @@ internal fun NativeModelSheet(payload: ModelPickerPayload, onCancel: () -> Unit,
                     if (page != "model") TextButton(onClick = { page = "model" }, contentPadding = PaddingValues(end = 12.dp)) { Text("‹ ${payload.labels.getValue("back")}") }
                     Text(if (page == "model") payload.title else field?.label ?: payload.labels.getValue("advanced"),
                         Modifier.weight(1f), fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-                    TextButton(onClick = { onDone(values) }) { Text(payload.labels.getValue("done"), fontWeight = FontWeight.SemiBold) }
+                    TextButton(onClick = { onDone(compatible) }) { Text(payload.labels.getValue("done"), fontWeight = FontWeight.SemiBold) }
                 }
                 if (page == "advanced") {
                     secondary.forEach { f -> FieldLink(f.label, f.labelFor(values[f.id] ?: "")) { page = f.id } }
@@ -100,12 +103,6 @@ internal fun NativeModelSheet(payload: ModelPickerPayload, onCancel: () -> Unit,
                             }
                             items(group.options, key = { "choice-$sectionIndex-${it.value}" }) { option ->
                                 ChoiceRow(option, (if (page == "thinking") selectedEffort else values[field.id]) == option.value, accent) {
-                                    if (field.id == "model" && values["model"] != option.value && values.containsKey("thinking")) {
-                                        val target = payload.thinkingFor(option.value)
-                                        if (target?.groups?.none { g -> g.options.any { it.value == values["thinking"] } } == true) {
-                                            values = values + ("thinking" to payload.initialValues().getValue("thinking"))
-                                        }
-                                    }
                                     values = values + (field.id to option.value)
                                     if (field.id == "model" && values.containsKey("context")) {
                                         values = values + ("context" to payload.initialValues().getValue("context"))

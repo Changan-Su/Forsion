@@ -18,6 +18,14 @@ internal data class ModelPickerPayload(
         val index = fields.first().groups.asSequence().flatMap { it.options }.find { it.value == model }?.thinkingIndex
         return if (index != null) thinkingVariants[index] else fields.find { it.id == "thinking" }
     }
+    // Preserve a temporary choice while browsing. Only an incompatible final selection
+    // falls back to the opening preference, which the web host treats as unchanged.
+    fun compatibleValues(values: Map<String, String>): Map<String, String> {
+        val level = values["thinking"] ?: return values
+        val target = thinkingFor(values["model"]) ?: return values
+        if (target.groups.any { g -> g.options.any { it.value == level } }) return values
+        return values + ("thinking" to initialValues().getValue("thinking"))
+    }
     fun validValues(values: Map<String, String>): Boolean = values.keys == fields.map { it.id }.toSet() && fields.all { f ->
         val target = if (f.id == "thinking") thinkingFor(values["model"]) ?: f else f
         values[f.id] == f.value || target.groups.any { g -> g.options.any { it.value == values[f.id] } }

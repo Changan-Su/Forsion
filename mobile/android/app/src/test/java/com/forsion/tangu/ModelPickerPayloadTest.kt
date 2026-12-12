@@ -39,6 +39,9 @@ class ModelPickerPayloadTest {
         assertTrue(p.validValues(mapOf("model" to "b", "thinking" to "minimal")))
         assertTrue(p.validValues(mapOf("model" to "b", "thinking" to "off")))
         assertFalse(p.validValues(mapOf("model" to "b", "thinking" to "low")))
+        val pending = mapOf("model" to "b", "thinking" to "off")
+        assertEquals("minimal", p.compatibleValues(pending + ("model" to "a"))["thinking"])
+        assertEquals("off", p.compatibleValues(pending)["thinking"])
         options.getJSONObject(1).put("thinkingIndex", 2)
         assertThrows(IllegalArgumentException::class.java) { ModelPickerPayload.parse(json) }
     }
