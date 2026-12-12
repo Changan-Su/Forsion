@@ -1,4 +1,5 @@
-// Real ribbon clicks, native show events and panel content, using isolated app data.
+// Real Electron windows with no hover lead. Run with TANGU_UI=bundle after
+// building tangu-agent to include the packaged UI selection and evaluation.
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
@@ -7,7 +8,14 @@ const electron = require('./lib/launch-electron.cjs')
 const { startStubEngine } = require('./lib/stub-engine.cjs')
 const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
 
-async function run() {
+const selectors = { settings: '.settings-nav', market: '.mk-body', space: '.hp-root', view: '.changelog-view' }
+const samples = Number(process.env.WINDOW_SAMPLES || 4)
+const median = (xs) => {
+  xs.sort((a, b) => a - b)
+  return (xs[Math.floor((xs.length - 1) / 2)] + xs[Math.floor(xs.length / 2)]) / 2
+}
+
+async function measure(warm) {
   const root = path.resolve(__dirname, '..')
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'panel-latency-'))
   const data = path.join(home, 'userdata')
@@ -15,106 +23,138 @@ async function run() {
   let app
   try {
     fs.mkdirSync(data + '-dev')
-    fs.writeFileSync(path.join(data + '-dev', 'tangu-desktop-config.json'), JSON.stringify({ mode: 'external', backendUrl: stub.url, token: 'panel-test' }))
+    fs.writeFileSync(path.join(data + '-dev', 'tangu-desktop-config.json'), JSON.stringify({ mode: 'external', closeAction: 'tray', backendUrl: stub.url, token: 'panel-test' }))
     app = await electron.launch({ args: [`--user-data-dir=${data}`, '--lang=en-GB', root], cwd: root,
-      env: { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: stub.url, PI_CU_SOCKET_PATH: path.join(home, 'bridge.sock') } })
+      env: { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: stub.url, PI_CU_SOCKET_PATH: path.join(home, 'bridge.sock'), FORSION_WINDOW_STANDBY: warm ? '1' : '0' } })
     const main = await app.firstWindow()
     await main.waitForSelector('.shell-host', { state: 'attached' })
     assert(await skipOnboarding(main))
-    await main.evaluate(() => window.addEventListener('click', () => { window.lastClick = Date.now() }, true))
-    await app.evaluate(({ app, ipcMain }) => {
-      // Alternate identical clicks with and without speculative work in this isolated app.
-      const [listener] = ipcMain.listeners('window:prepareFloating')
-      app.setWarmup = (enabled) => {
-        ipcMain.removeListener('window:prepareFloating', listener)
-        if (enabled) ipcMain.on('window:prepareFloating', listener)
+    await app.evaluate(({ BrowserWindow }) => {
+      // On macOS an occluded quiet window can miss 'show'. Timestamp the native
+      // call itself and check actual visibility independently in both runs.
+      const show = BrowserWindow.prototype.showInactive
+      BrowserWindow.prototype.showInactive = function (...args) {
+        const result = show.apply(this, args)
+        this.firstShow ??= Date.now()
+        return result
       }
-      app.on('browser-window-created', (_, w) => {
-        w.stamps = { created: Date.now() }
-        w.webContents.ipc.on('window:floatingPainted', () => { w.stamps.painted = Date.now() })
-        w.on('show', () => { w.stamps.shown = Date.now() })
-      })
     })
-    const button = (id) => main.locator(`.rb [data-id="rb-${id}"] .rb-btn`).first()
-    const moveAway = () => main.mouse.move(400, 400)
-    const shown = async (id) => app.evaluate(({ BrowserWindow }, id) => {
-      const w = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('id=' + id))
-      return w && { ...w.stamps, visible: w.isVisible(), id: w.id }
-    }, id)
-    // Hover alone must not show a panel, mount its content, or leave a live window behind.
-    const pending = app.waitForEvent('window', { timeout: 10000 })
-    await button('settings').hover()
-    const spare = await pending
-    await spare.waitForLoadState('load')
-    await moveAway()
-    const state = await shown('settings')
-    assert(state && !state.visible && !state.shown)
-    assert.equal(await spare.locator('.floating-native-root').count(), 0)
-    await spare.waitForEvent('close', { timeout: 8000 })
-    assert.equal(await shown('settings'), undefined)
-
-    // A fully prepared window has already painted an empty document. Require real
-    // content before showing it.
-    const standby = app.waitForEvent('window', { timeout: 10000 })
-    await button('market').hover()
-    const market = await standby
-    await market.waitForLoadState('load')
-    await main.waitForTimeout(150)
-    assert.equal((await shown('market')).visible, false)
-    assert.equal(await market.locator('.mk-body').count(), 0)
-    await button('market').click()
-    await market.locator('.mk-body').first().waitFor()
-    await market.waitForFunction(() => performance.getEntriesByName('first-contentful-paint').length > 0)
-    const opened = await shown('market')
-    assert(opened.visible && opened.painted <= opened.shown, JSON.stringify(opened))
-    console.log('Fully prepared Store', { showMs: opened.shown - await main.evaluate(() => window.lastClick) })
-    await market.close()
-
+    const find = async (kind) => {
+      for (let i = 0; i < 500; i++) {
+        const w = app.windows().find((w) => w.url().includes('window=' + kind))
+        if (w) return w
+        await main.waitForTimeout(20)
+      }
+      assert.fail('Missing window ' + kind)
+    }
+    const native = (query) => app.evaluate(({ app, BrowserWindow }, query) => {
+      const win = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().endsWith(query))
+      if (!win) throw Error('Missing native window ' + query)
+      const mem = app.getAppMetrics().find(m => m.pid === win.webContents.getOSProcessId())?.memory
+      return { id: win.id, shown: win.firstShow, visible: win.isVisible(), rss: Math.round(mem.workingSetSize / 1024) }
+    }, query)
+    const waitSpare = async () => {
+      const page = await find('standby')
+      await page.waitForFunction(() => document.documentElement.dataset.standby === 'ready')
+      const state = await native(await page.evaluate(() => location.search))
+      assert(!state.visible && !state.shown)
+      assert(await page.evaluate(() => !document.querySelector('#root > *, #tangu-splash') && !document.documentElement.dataset.coreTangu))
+      return { page, state }
+    }
+    const active = () => main.evaluate(() => localStorage.getItem('forsion_tangu_active_space'))
     const rows = []
-    for (const warm of [false, true, true, false, false, true]) {
-      await app.evaluate(({ app }, enabled) => app.setWarmup(enabled), warm)
-      for (const id of ['settings', 'market']) {
-        await moveAway()
-        await button(id).hover()
-        await main.waitForTimeout(250)
-        await button(id).click()
-        const click = await main.evaluate(() => window.lastClick)
-        const matches = (w) => w.url().includes('window=floating') && w.url().includes('id=' + id)
-        let panel
-        for (let i = 0; !panel && i < 500; i++) {
-          panel = app.windows().find(matches)
-          if (!panel) await main.waitForTimeout(10)
-        }
-        assert(panel, id)
-        const content = id === 'settings' ? '.settings-nav' : '.mk-body'
-        await panel.locator(content).first().waitFor({ timeout: 15000 })
+    for (const id of Object.keys(selectors)) {
+      const detached = id === 'space' || id === 'view'
+      // One extra first request on Windows changes the style of the single spare.
+      const adapt = process.platform === 'win32' && warm && id === 'space'
+      for (let i = adapt ? -1 : 0; i < samples; i++) {
+        const spare = warm ? await waitSpare() : null
+        const before = await active()
+        const click = await main.evaluate(id => {
+          const button = document.querySelector('.rb [data-id="rb-' + id + '"] .rb-btn')
+          const t = Date.now()
+          if (id === 'space') void window.tangu.openDetached([], undefined, { space: 'home' })
+          else if (id === 'view') void window.tangu.openDetached([{ type: 'changelog', params: {} }])
+          else button.click()
+          return t
+        }, id)
+        const panel = await find(detached ? 'detached' : 'floating')
+        await panel.locator(selectors[id]).first().waitFor({ timeout: 15000 })
         await panel.waitForFunction(() => performance.getEntriesByName('first-contentful-paint').length > 0)
-        const paint = await panel.evaluate(() => Math.round(performance.timeOrigin + performance.getEntriesByName('first-contentful-paint')[0].startTime))
-        const native = await shown(id)
-        assert(native.visible && native.shown >= click && paint >= click)
-        assert.equal(native.created < click, warm, 'warm cases must have started before the click')
-        const row = { id, warm, leadMs: click - native.created, showMs: native.shown - click, paintMs: paint - click }
-        rows.push(row)
-        console.log(row)
-        await button(id).click()
-        await main.waitForTimeout(100)
-        assert.equal((await shown(id)).id, native.id)
-        assert.equal(app.windows().filter(matches).length, 1)
+        const info = await panel.evaluate(() => ({
+          query: location.search, pkg: document.documentElement.dataset.coreTangu,
+          paint: Math.round(performance.timeOrigin + performance.getEntriesByName('first-contentful-paint')[0].startTime),
+        }))
+        assert.equal(new URL(panel.url()).pathname, new URL(main.url()).pathname, 'must share the ordinary entry path')
+        const opened = await native(info.query)
+        assert(opened.visible && opened.shown >= click && info.paint >= click, JSON.stringify({ id, click, info, opened }))
+        if (process.env.TANGU_UI === 'bundle') assert(info.pkg, 'Build tangu-agent before testing the bundled UI')
+        if (spare && i >= 0) assert.equal(opened.id, spare.state.id, 'must use the waiting renderer')
+        if (id === 'space') assert.equal(new URLSearchParams(info.query).get('space'), 'home')
+        assert.equal(await active(), before)
+        const row = { id, warm, show: opened.shown - click, paint: info.paint - click, spareMiB: spare?.state.rss }
+        if (i >= 0) rows.push(row)
+        console.log(JSON.stringify(row))
+        if (i === 0 && warm && process.env.WINDOW_SCREENSHOTS) {
+          await panel.screenshot({ path: path.join(process.env.WINDOW_SCREENSHOTS, id + '.png') })
+        }
         await panel.close()
       }
     }
-    const median = (samples, field) => {
-      const sorted = samples.map((r) => r[field]).sort((a, b) => a - b)
-      return (sorted[(sorted.length - 1) >> 1] + sorted[sorted.length >> 1]) / 2
+    if (warm) {
+      // Direct opens, including a second target delivered before the first
+      // mount. The next panel must work even with the spare already consumed.
+      const parked = await waitSpare()
+      await main.evaluate(() => {
+        const open = window.tangu.openFloatingPanel
+        void open({ id: 'settings', title: 'Settings', builtin: 'settings' })
+        void open({ id: 'settings', title: 'Settings', builtin: 'settings', params: { tab: 'theme' } })
+        void open({ id: 'market', title: 'Store', builtin: 'market' })
+      })
+      const panelFor = async (id, selector) => {
+        for (let i = 0; i < 500; i++) {
+          const page = app.windows().find(p => p.url().includes('id=' + id))
+          if (page) {
+            await page.locator(selector).first().waitFor({ timeout: 10000 })
+            return page
+          }
+          await main.waitForTimeout(20)
+        }
+        assert.fail('Missing ' + id)
+      }
+      const settings = await panelFor('settings', '.theme-grid')
+      const market = await panelFor('market', '.mk-body')
+      assert.equal(app.windows().filter(p => p.url().includes('id=settings')).length, 1)
+      if (process.platform !== 'win32') assert.equal(settings, parked.page)
+      await settings.reload()
+      await settings.locator('.theme-grid').first().waitFor()
+      await settings.close()
+      await market.close()
+      const spare = await waitSpare()
+      const closed = spare.page.waitForEvent('close', { timeout: 5000 })
+      await main.evaluate(() => window.tangu.setConfig({ closeAction: 'tray' }))
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(w => !w.webContents.getURL().includes('window=')).close())
+      await closed
     }
-    for (const warm of [false, true]) {
-      const samples = rows.filter((r) => r.warm === warm)
-      console.log('Median', { warm, showMs: median(samples, 'showMs'), paintMs: median(samples, 'paintMs') })
-    }
+    return rows
   } finally {
     await app?.close()
     await stub.close()
     for (const p of [home, home + '-workspace']) fs.rmSync(p, { force: true, recursive: true })
   }
+}
+
+async function run() {
+  const cold = await measure(false)
+  const warm = await measure(true)
+  for (const id of [...Object.keys(selectors), 'all']) {
+    const result = { id }
+    for (const metric of ['show', 'paint']) {
+      const value = rows => median(rows.filter(row => id === 'all' || row.id === id).map(row => row[metric]))
+      result[metric] = { cold: value(cold), ready: value(warm), speedup: +(value(cold) / value(warm)).toFixed(2) }
+    }
+    console.log('median', JSON.stringify(result))
+  }
+  console.log('Idle renderer RSS including shared pages (MiB)', median(warm.map(row => row.spareMiB)))
 }
 run().catch(e => { console.error(e); process.exitCode = 1 })

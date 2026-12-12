@@ -2,7 +2,7 @@
  *  不跑主窗独有的更新检查 / inbox 角标轮询 / 通知回跳,也不挂 app 级浮层(设置/引导/市场/成就)。
  *  首次拖出的初始视图由主进程 pull 握手注入(detachedReady,避免「主进程先推、渲染端还没挂监听」竞态);
  *  重启时该窗自恢复 tangu2_layout_detached_<id> 布局(见 layoutPersist),detachedReady 返回空即可。 */
-import { useEffect } from 'react'
+import { useEffect, useLayoutEffect, useState } from 'react'
 import { Shell, useWorkspace, WINDOW_SPACE_ID } from '@lcl/engine'
 import { useWindowSpace } from './useWindowSpace'
 import { buildDefaultLayout } from './bootstrapEngine'
@@ -29,6 +29,15 @@ export function DetachedRoot() {
   const { t } = useI18n()
   const theme = useTheme()
   const spaceState = useWindowSpace()
+  const [showWait, setShowWait] = useState(false)
+  useLayoutEffect(() => {
+    if (spaceState !== 'wait' || showWait) {
+      window.tangu?.contentReady?.()
+      return
+    }
+    const timer = setTimeout(() => setShowWait(true), 250)
+    return () => clearTimeout(timer)
+  }, [spaceState, showWait])
 
   useEffect(() => {
     useApp.getState().setTr((k, vars) => t(k, vars as Record<string, string | number> | undefined))
@@ -74,9 +83,9 @@ export function DetachedRoot() {
     return (
       <div className="shell-host" style={{ display: 'flex', flexDirection: 'column' }}>
         {isMac && <div style={{ height: 38, flex: '0 0 auto', WebkitAppRegion: 'drag' } as React.CSSProperties} />}
-        {spaceState === 'stuck' && (
+        {(spaceState === 'stuck' || showWait) && (
           <div className="space-window-wait" role="status" style={{ flex: 1, display: 'grid', placeItems: 'center', padding: 32, textAlign: 'center', color: 'var(--text-muted)', fontSize: 'var(--ui-font-body, 13px)', lineHeight: 1.6 }}>
-            <span style={{ maxWidth: 420 }}>{t('spaceWindow.stuck')}</span>
+            <span style={{ maxWidth: 420 }}>{t(spaceState === 'stuck' ? 'spaceWindow.stuck' : 'common.loading')}</span>
           </div>
         )}
       </div>

@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect } from 'react'
+import { create } from 'zustand'
 import { parseSyncFocus } from './sync/v2/openSyncSettings'
 import { useShallow } from 'zustand/react/shallow'
 import { useApp } from './stores/appStore'
@@ -11,7 +12,7 @@ import { FeedbackModal } from './components/FeedbackModal'
 import { ONBOARDING_DISMISS_KEY } from './components/OnboardingWizard'
 import { ensureAmadeusReady } from './amadeusPlugins'
 import { installFileDropGuard } from './fileDropGuard'
-import { floatingId } from './windowKind'
+import { floatingId, windowKind } from './windowKind'
 import type { FloatingPanelOpenOptions } from '../../shared/floatingPanel'
 import type { SessionRecord } from './types'
 import { FloatingViewSurface } from './components/FloatingViewSurface'
@@ -22,10 +23,22 @@ import { homeTarget } from './services/engine/targets'
 import { AskStringHost } from './amadeus/components/askString'
 import { readTanguShell } from './amadeus/plugins/tanguSeam'
 
+// One target per native window. Subscribe before the initial pull so a
+// retarget during engine startup wins, and the first render already has data.
+const useTarget = create<{ target: FloatingPanelOpenOptions | null }>(() => ({ target: null }))
+if (windowKind() === 'floating') {
+  const off = window.tangu?.onFloatingTarget?.((target) => useTarget.setState({ target }))
+  void window.tangu?.floatingReady?.(floatingId()).then((target) => {
+    if (target && !useTarget.getState().target) useTarget.setState({ target })
+  })
+  if (import.meta.hot) import.meta.hot.dispose(() => off?.())
+}
+
 export function FloatingRoot() {
   const { t } = useI18n()
   const theme = useTheme()
-  const [target, setTarget] = useState<FloatingPanelOpenOptions | null>(null)
+  const target = useTarget((state) => state.target)
+  useLayoutEffect(() => { if (target) window.tangu?.contentReady?.() }, [!!target])
   const app = useApp(useShallow((s) => ({
     cfg: s.cfg, cfgLoaded: s.cfgLoaded, closeSettings: s.closeSettings, closeMarket: s.closeMarket,
     closeAchievements: s.closeAchievements, closeFeedback: s.closeFeedback,
@@ -55,12 +68,6 @@ export function FloatingRoot() {
       window.dispatchEvent(new Event('forsion:skills-changed'))
     }
   }), [])
-  useEffect(() => {
-    const id = floatingId()
-    const off = window.tangu?.onFloatingTarget?.(setTarget)
-    void window.tangu?.floatingReady?.(id).then((next) => { if (next) setTarget(next) })
-    return () => off?.()
-  }, [])
   useEffect(() => {
     if (target?.builtin === 'feedback' && typeof target.params?.description === 'string') {
       useApp.setState({ feedbackDraft: target.params.description })

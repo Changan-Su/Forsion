@@ -34,14 +34,22 @@ export interface BackendStatus {
   lastError: string | null
 }
 
-// A speculative window can finish loading an empty document long before a click.
-if (new URLSearchParams(location.search).get('prepare') === '1') {
-  const paint = new PerformanceObserver((list) => {
-    if (!list.getEntriesByName('first-contentful-paint').length) return
-    paint.disconnect()
-    ipcRenderer.send('window:floatingPainted')
+type TanguPackage = { source: 'overlay' | 'bundled'; version: string; code: string }
+const loadTanguPackage = (): Promise<TanguPackage | null> => ipcRenderer.invoke('coreTangu:load')
+let pendingPackage: Promise<TanguPackage | null> | undefined
+
+const standbyPage = new URLSearchParams(location.search).get('window') === 'standby'
+
+function activateStandby(): Promise<string> {
+  return new Promise((resolve) => {
+    ipcRenderer.once('window:activateStandby', (_event, query: string) => {
+      // The window is now assigned. Overlap the normal version selection and
+      // validation with the renderer's module evaluation.
+      pendingPackage = loadTanguPackage().catch(() => null)
+      resolve(query)
+    })
+    ipcRenderer.send('window:standbyReady')
   })
-  paint.observe({ type: 'paint', buffered: true })
 }
 
 // Cache changes from the start of preload, including the interval before React subscribes.
@@ -87,7 +95,11 @@ const api = {
   platform: process.platform as string,
   /** Tangu 界面半身(界面热更新 4b;electron/coreTangu.ts):这次用哪份界面(null = 用编进宿主的那份),以及报告界面坏了。 */
   coreTangu: {
-    load: (): Promise<{ source: 'overlay' | 'bundled'; version: string; code: string } | null> => ipcRenderer.invoke('coreTangu:load'),
+    load: (): Promise<TanguPackage | null> => {
+      const request = pendingPackage
+      pendingPackage = undefined
+      return request ?? loadTanguPackage()
+    },
     /** 这个窗口拿到的那份求值 / 激活失败:热更新版整版记坏,自带的改走编进宿主的那份;主进程随后重载这个窗口
      *  (渲染层自己 reload 会被 hardenNav 拦下)。哪一份由主进程按自己的记录认,不传版本号。 */
     failed: (reason: string): Promise<void> => ipcRenderer.invoke('coreTangu:failed', reason),
@@ -373,6 +385,7 @@ const api = {
       )
     }
     ipcRenderer.on('auth:will-change', listener)
+    if (standbyPage) ipcRenderer.send('window:accountListener')
     return () => ipcRenderer.removeListener('auth:will-change', listener)
   },
   /** 本机模式工作目录选择;取消返回 null。 */
@@ -865,7 +878,12 @@ const api = {
       return () => ipcRenderer.removeListener('desktopWindow:screensChanged', listener)
     },
   },
-  prepareFloatingPanel: (id: string): void => ipcRenderer.send('window:prepareFloating', id),
+  ...(standbyPage ? {
+    standbySource: (): Promise<string | undefined> => ipcRenderer.invoke('window:standbySource'),
+    activateStandby,
+    standbyFailed: (): void => ipcRenderer.send('window:standbyFailed'),
+    contentReady: (): void => ipcRenderer.send('window:contentReady'),
+  } : {}),
   openFloatingPanel: (opts: import('../shared/floatingPanel').FloatingPanelOpenOptions): Promise<{ id: string } | undefined> =>
     ipcRenderer.invoke('window:openFloating', opts),
   floatingReady: (id: string): Promise<import('../shared/floatingPanel').FloatingPanelOpenOptions | undefined> =>

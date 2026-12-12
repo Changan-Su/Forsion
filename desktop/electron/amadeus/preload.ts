@@ -18,7 +18,6 @@ const subscribe = <T>(channel: string, cb: (payload: T) => void): (() => void) =
   return () => { ipcRenderer.removeListener(channel, listener) }
 }
 
-const floating = new URLSearchParams(globalThis.location.search).get('window') === 'floating'
 async function folderInvoke<T>(request: VaultFolderRequest): Promise<T> {
   const id = globalThis.crypto.randomUUID()
   let status: VaultFolderStatus = await ipcRenderer.invoke(VAULT_CREATE_IPC.request, id, request)
@@ -30,11 +29,10 @@ async function folderInvoke<T>(request: VaultFolderRequest): Promise<T> {
   return status.value as T
 }
 
-if (!floating) {
-  ipcRenderer.on(VAULT_CREATE_IPC.relay, (_event, id: string) => {
-    void ipcRenderer.invoke(VAULT_CREATE_IPC.accept, id).catch(() => {})
-  })
-}
+ipcRenderer.on(VAULT_CREATE_IPC.relay, (_event, id: string) => {
+  const kind = new URLSearchParams(globalThis.location.search).get('window')
+  if (kind !== 'floating' && kind !== 'standby') void ipcRenderer.invoke(VAULT_CREATE_IPC.accept, id).catch(() => {})
+})
 
 const api: AmadeusApi = {
   openVault: () => ipcRenderer.invoke(IPC.openVault),

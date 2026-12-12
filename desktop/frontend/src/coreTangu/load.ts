@@ -15,6 +15,7 @@
  */
 import type { TanguHost } from '../amadeus/plugins/tanguSeam'
 import { createHostRequire } from './hostRequire'
+import { compileTanguCode } from './compile'
 
 type Activate = (host: TanguHost) => void
 interface CorePackage { source: 'overlay' | 'bundled'; version: string; code: string }
@@ -49,7 +50,7 @@ export async function loadTanguEntry(): Promise<Activate> {
     const t0 = performance.now()
     try {
       const { SHARED_MODULES } = await import('./sharedModules.generated')
-      const { exports, css, onCss } = new Function('require', pkg.code)(createHostRequire(SHARED_MODULES)) as { exports: { activateTangu?: Activate }; css: string; onCss?: (fn: (sheet: string) => void) => void }
+      const { exports, css, onCss } = compileTanguCode(pkg.code)(createHostRequire(SHARED_MODULES)) as { exports: { activateTangu?: Activate }; css: string; onCss?: (fn: (sheet: string) => void) => void }
       const activate = exports?.activateTangu
       if (typeof activate !== 'function') throw new Error('the bundle has no activateTangu')
       // 宿主样式之后整块插进去;之后动态 import 的模块带出来的 CSS 各插一块(同 Vite 懒加载 chunk 的 CSS)

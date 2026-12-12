@@ -47,7 +47,7 @@ import { parseStageCalendar, parseStageScript, startStageEngine } from './stageE
 import { sandboxSelf, startSandboxChild, sandboxForward, SANDBOX_SWITCHES } from './sandboxChild'
 import { MINI_WINDOW_LIMIT, VOICE_CALL_VIEW, miniEntityKey, normalizeMiniOpenOptions, normalizeMiniSessionContext, type MiniSessionContext, type MiniOpenOptions, type MiniOpenResult, type MainPanelTarget } from '../shared/miniPanel'
 import { miniSessionState, type MiniSessionEntry } from './miniSessionState'
-import { floatingWarmup } from './floatingWarmup'
+import { windowStandby } from './windowStandby'
 import { normalizeFloatingPanelOpenOptions, normalizeMainAction, type FloatingPanelOpenOptions } from '../shared/floatingPanel'
 import { normalizeUiAppearance, normalizeUiSync, UI_APPEARANCE_CHANNEL, UI_LOCALE_CHANNEL } from '../shared/uiSync'
 /**
@@ -2261,7 +2261,7 @@ function createWindow(): void {
     telemetryStartup.firstFrame(process.uptime() * 1000) // 只认第一次(主窗被销毁重建时这里会再来)
     // 由 Space 桌面快捷方式冷启动:主窗照建(托盘 / 引擎 / Dock 点开都靠它),只是先不显示;之后任何 showMainWindow 照常叫出来。
     if (hideMainOnLaunch) { hideMainOnLaunch = false; return }
-    if (mainWindow && !mainWindow.isDestroyed()) present(mainWindow)
+    if (mainWindow && !mainWindow.isDestroyed()) { present(mainWindow); standby.schedule() }
   })
 
   {
@@ -2319,6 +2319,14 @@ function createWindow(): void {
     void onMainWindowClose()
   })
 
+  mainWindow.on('show', () => standby.schedule())
+  mainWindow.on('restore', () => standby.schedule())
+  // macOS also emits hide for occlusion (e.g. when another window covers the app).
+  mainWindow.on('hide', () => setImmediate(() => {
+    if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) standby.clear()
+  }))
+  mainWindow.on('minimize', standby.clear)
+  mainWindow.on('closed', standby.clear)
   loadRenderer(mainWindow)
 }
 
@@ -2342,7 +2350,7 @@ async function onMainWindowClose(): Promise<void> {
       action = pick.action
     }
     if (isQuitting) return // 框开着时已经从别处(⌘Q / 托盘)退出了
-    if (action === 'quit') { isQuitting = true; app.quit() } else if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide()
+    if (action === 'quit') { isQuitting = true; app.quit() } else if (mainWindow && !mainWindow.isDestroyed()) { standby.clear(); mainWindow.hide() }
   } finally {
     closeAsking = false
   }
@@ -2355,12 +2363,13 @@ function loadRenderer(win: BrowserWindow): void {
 
 /** 载入同一渲染包但带 URL 参数(?window=…&id=…&ui=…):卫星窗口据此分流(见 frontend/windowKind)。 */
 function loadRendererWith(win: BrowserWindow, params: Record<string, string>): void {
+  const entry = params.window === 'standby' ? 'standby.html' : 'index.html'
   if (process.env.ELECTRON_RENDERER_URL) {
-    const u = new URL(process.env.ELECTRON_RENDERER_URL)
+    const u = params.window === 'standby' ? new URL(entry, process.env.ELECTRON_RENDERER_URL) : new URL(process.env.ELECTRON_RENDERER_URL)
     u.search = new URLSearchParams(params).toString()
     void win.loadURL(u.toString())
   } else {
-    void win.loadFile(join(__dirname, '../renderer/index.html'), { query: params })
+    void win.loadFile(join(__dirname, '../renderer', entry), { query: params })
   }
 }
 
@@ -2414,6 +2423,7 @@ function showMainWindow(): void {
   if (!mainWindow || mainWindow.isDestroyed()) { if (!startupWindowGate) createWindow(); return }
   if (mainWindow.isMinimized()) mainWindow.restore()
   present(mainWindow)
+  standby.schedule()
 }
 
 // ══ 卫星窗口:独立窗(拖出的 dockview,无 ribbon)+ mini 悬浮卡片 + floating 面板 ════════
@@ -2532,6 +2542,65 @@ function nextDetachedId(): string { detachedSeq += 1; return `d${Date.now().toSt
 /** Space id 的形状(同 shared/spaceAppearance 的 ID):进 URL 参数与布局键之前先过一遍。 */
 const SPACE_ID = /^[A-Za-z0-9._-]{1,128}$/
 
+let lastTanguCode: string | undefined
+const standby = windowStandby(
+  () => MACHINE_OWNER && !isQuitting && (!QUIET_WINDOWS || process.env.FORSION_WINDOW_STANDBY === '1')
+    && !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized(),
+  (frame) => {
+    const win = new BrowserWindow({
+      visualEffectState: 'active', width: 1040, height: 720,
+      ...(frame === 'floating' ? floatingTitleBarOptions() : tabTitleBarOptions()), autoHideMenuBar: true, show: false,
+      transparent: process.platform === 'darwin',
+      backgroundColor: process.platform === 'darwin' ? '#00000000' : '#fbf8f5',
+      webPreferences: satelliteWebPreferences(),
+    })
+    win.webContents.setWindowOpenHandler(openUrlHandler(win.webContents))
+    hardenNav(win.webContents)
+    win.webContents.ipc.handleOnce('window:standbySource', (event) => isTrustedSender(event) ? lastTanguCode : undefined)
+    return win
+  },
+  (win) => loadRendererWith(win, { window: 'standby', ui: 'desktop' }),
+)
+
+const assigning = new WeakSet<Electron.WebContents>()
+
+function activateStandby(win: BrowserWindow, params: Record<string, string>, show: () => void): void {
+  const wc = win.webContents
+  // A parked document has finished loading but cannot acknowledge an account
+  // switch until main.tsx has installed its before-change listener.
+  assigning.add(wc)
+  wc.ipc.once('window:accountListener', () => assigning.delete(wc))
+  const cancel = (): void => {
+    clearTimeout(timer)
+    clearTimeout(deadline)
+    if (wc.isDestroyed()) return
+    wc.off('render-process-gone', fallback)
+    wc.ipc.off('window:standbyFailed', fallback)
+    wc.ipc.off('window:contentReady', reveal)
+  }
+  const reveal = (): void => {
+    cancel()
+    if (!win.isDestroyed()) show()
+  }
+  const fallback = (): void => {
+    cancel()
+    if (win.isDestroyed()) return
+    assigning.delete(wc)
+    win.once('ready-to-show', show)
+    loadRendererWith(win, params)
+  }
+  // A lost assignment and a failed first mount both get one ordinary load.
+  const timer = setTimeout(() => {
+    if (!win.isDestroyed() && wc.getURL().includes('?window=standby')) fallback()
+  }, 1500)
+  const deadline = setTimeout(fallback, 15000)
+  win.once('closed', cancel)
+  wc.once('render-process-gone', fallback)
+  wc.ipc.once('window:standbyFailed', fallback)
+  wc.ipc.once('window:contentReady', reveal)
+  wc.send('window:activateStandby', new URLSearchParams(params).toString())
+}
+
 /** space = 把整个 Space 开在这扇窗里(渲染层据 ?space= 进入该 Space 并锁在里面)。一个 Space 一扇:id 由 Space id 定,
  *  已开着就叫到前面;布局键跟着 id 走,所以关了再开还是这扇窗上次的样子。 */
 function createDetachedWindow(opts: { id?: string; views?: ViewDesc[]; bounds?: Partial<Electron.Rectangle>; space?: string; unit?: string }): string {
@@ -2550,10 +2619,12 @@ function createDetachedWindow(opts: { id?: string; views?: ViewDesc[]; bounds?: 
     return id
   }
   if (opts.views?.length) pendingDetachedViews.set(id, opts.views)
-  const win = new BrowserWindow({
+  const prepared = standby.take('detached')
+  const width = opts.bounds?.width ?? (space || unit ? 1100 : 900)
+  const height = opts.bounds?.height ?? (space || unit ? 760 : 680)
+  const win = prepared ?? new BrowserWindow({
     visualEffectState: 'active', // 同主窗:原生玻璃不随窗口失焦变灰
-    width: opts.bounds?.width ?? (space || unit ? 1100 : 900),
-    height: opts.bounds?.height ?? (space || unit ? 760 : 680),
+    width, height,
     x: opts.bounds?.x,
     y: opts.bounds?.y,
     minWidth: 480,
@@ -2565,11 +2636,18 @@ function createDetachedWindow(opts: { id?: string; views?: ViewDesc[]; bounds?: 
     show: false,
     webPreferences: satelliteWebPreferences(),
   })
+  if (prepared) {
+    win.setMinimumSize(480, 360)
+    win.setSize(width, height)
+    if (opts.bounds?.x != null && opts.bounds?.y != null) win.setPosition(opts.bounds.x, opts.bounds.y)
+    else win.center()
+    if (process.platform === 'darwin') win.setWindowButtonPosition(tabTitleBarOptions().trafficLightPosition!)
+  }
   watchTabTitleBar(win)
   sinkForHarness(win)
   if (space && process.platform === 'win32') applySpaceTaskbarIdentity(win, space)
   if (unit && process.platform === 'win32') applyShortcutTaskbarIdentity(win, UNIT_SHORTCUT, unit)
-  win.once('ready-to-show', () => {
+  const show = (): void => {
     if (win.isDestroyed()) return
     if (process.platform === 'win32' && opts.bounds) {
       // Windows can add fractional-DPI frame rounding during construction. Reapply the saved outer bounds
@@ -2588,12 +2666,14 @@ function createDetachedWindow(opts: { id?: string; views?: ViewDesc[]; bounds?: 
     }
     readyDetachedWindows.add(win)
     present(win)
-  })
+  }
   detachedWindows.set(id, win)
   if (!unit) attachViewNavigation(win)
   if (space) showSpaceDockIcon(space)
-  win.webContents.setWindowOpenHandler(openUrlHandler(win.webContents))
-  hardenNav(win.webContents)
+  if (!prepared) {
+    win.webContents.setWindowOpenHandler(openUrlHandler(win.webContents))
+    hardenNav(win.webContents)
+  }
   let closing = false
   const persist = (): void => {
     if (closing || win.isDestroyed()) return
@@ -2618,7 +2698,12 @@ function createDetachedWindow(opts: { id?: string; views?: ViewDesc[]; bounds?: 
   if (unit) upsertUnitWindow(unit, win.getBounds())
   else upsertDetachedBounds(id, win.getBounds(), space) // 立即登记(拖出后崩溃也能恢复)
   console.log('[win] detached open', id, unit ? `unit=${unit}` : space ? `space=${space}` : `views=${opts.views?.map((v) => v.type).join(',')}`)
-  loadRendererWith(win, { window: 'detached', id, ui: 'desktop', ...(space ? { space } : {}), ...(unit ? { unit } : {}) })
+  const params = { window: 'detached', id, ui: 'desktop', ...(space ? { space } : {}), ...(unit ? { unit } : {}) }
+  if (prepared) activateStandby(win, params, show)
+  else {
+    win.once('ready-to-show', show)
+    loadRendererWith(win, params)
+  }
   return id
 }
 
@@ -2737,7 +2822,7 @@ function openFloatingPanel(raw: unknown): { id: string } | undefined {
     else deliver()
     return { id: target.id }
   }
-  const prepared = warmPanels.take(target)
+  const prepared = target.sessionId ? undefined : standby.take('floating')
   const win = prepared ?? createFloatingWindow(target)
   floatingWindows.set(target.id, win)
   if (target.pin) { win.setAlwaysOnTop(true, 'floating'); pinnedFloating.add(win) }
@@ -2746,29 +2831,24 @@ function openFloatingPanel(raw: unknown): { id: string } | undefined {
     floatingWindows.delete(target.id)
     floatingTargets.delete(target.id)
   })
+  const params = { window: 'floating', id: target.id, ui: 'desktop' }
+  const show = (): void => {
+    if (win.isDestroyed()) return
+    readyFloating.add(win)
+    if (floatingWindows.get(target.id) === win && inSessionScope(target.id)) present(win)
+  }
   if (prepared) {
     win.setTitle(target.title)
-    // 已经 ready 的预热窗只画过空壳。等面板首绘再交焦点，计时器兜底未上报 paint 的环境。
-    if (readyFloating.delete(win)) {
-      const show = (): void => {
-        clearTimeout(timer)
-        if (win.isDestroyed() || floatingWindows.get(target.id) !== win || readyFloating.has(win)) return
-        readyFloating.add(win)
-        if (inSessionScope(target.id)) present(win)
-      }
-      const timer = setTimeout(show, 1500)
-      win.webContents.ipc.once('window:floatingPainted', show)
-      win.once('closed', () => clearTimeout(timer))
-    }
-  } else loadRendererWith(win, { window: 'floating', id: target.id, ui: 'desktop' })
+    win.setMinimumSize(target.minWidth!, target.minHeight!)
+    win.setSize(target.width!, target.height!)
+    win.center()
+    activateStandby(win, params, show)
+  } else {
+    win.once('ready-to-show', show)
+    loadRendererWith(win, params)
+  }
   return { id: target.id }
 }
-
-const warmPanels = floatingWarmup((target) => {
-  const win = createFloatingWindow(target)
-  loadRendererWith(win, { window: 'floating', id: target.id, ui: 'desktop', prepare: '1' })
-  return win
-})
 
 function createFloatingWindow(target: FloatingPanelOpenOptions): BrowserWindow {
   const win = new BrowserWindow({
@@ -2791,12 +2871,6 @@ function createFloatingWindow(target: FloatingPanelOpenOptions): BrowserWindow {
   })
   win.webContents.setWindowOpenHandler(openUrlHandler(win.webContents))
   hardenNav(win.webContents)
-  win.once('ready-to-show', () => {
-    if (win.isDestroyed()) return
-    readyFloating.add(win)
-    // 载入期间主窗已换会话:会话级面板先不露面,等主窗切回它的会话再由 syncSessionPanels 显示
-    if (floatingWindows.get(target.id) === win && inSessionScope(target.id)) present(win)
-  })
   return win
 }
 
@@ -4149,7 +4223,7 @@ app.whenReady().then(async () => {
     renderers: () => [mainWindow, ...miniWindows(), ...detachedWindows.values()]
       .filter((w): w is BrowserWindow => !!w && !w.isDestroyed())
       .map((w) => w.webContents)
-      .filter((wc) => !wc.isDestroyed() && !!wc.getURL() && !wc.isLoadingMainFrame()),
+      .filter((wc) => !wc.isDestroyed() && !!wc.getURL() && !wc.isLoadingMainFrame() && !assigning.has(wc)),
     events: ipcMain,
     broadcast: (channel, payload) => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send(channel, payload) },
     stopSync: () => stopAmadeusSync?.(),
@@ -4541,7 +4615,9 @@ app.whenReady().then(async () => {
       coreTanguTracked.add(id)
       e.sender.once('destroyed', () => { coreTanguTracked.delete(id); coreTangu.forget(id) })
     }
-    return coreTangu.load(id)
+    const pkg = await coreTangu.load(id)
+    lastTanguCode = pkg?.code
+    return pkg
   })
   // 渲染层自己 location.reload() 是 file: 导航,会被 hardenNav 拦下:重载一律从这里发
   // 界面热更新被退回(那一版加载失败 / 崩了 → 退回安装包那份并重载):匿名遥测 update { target: ui, outcome: rolled-back }
@@ -6473,17 +6549,12 @@ app.whenReady().then(async () => {
     return desktopWindows().revoke(pluginId) // 没写成 = 盘上还是原样:设置页照旧显示
   })
   for (const ev of ['display-added', 'display-removed', 'display-metrics-changed'] as const) screen.on(ev as 'display-added', () => pluginDesktop?.screensChanged())
-  ipcMain.on('window:prepareFloating', (e, id: unknown) => {
-    if (isQuitting || !isTrustedSender(e) || e.sender !== mainWindow?.webContents || typeof id !== 'string' || floatingWindows.has(id)) return
-    warmPanels.prepare(id)
-  })
   ipcMain.handle('window:openFloating', (e, raw: unknown) => {
     if (!isTrustedSender(e)) return undefined
     return openFloatingPanel(raw)
   })
-  ipcMain.handle('window:floatingReady', async (e, rawId: unknown) => {
+  ipcMain.handle('window:floatingReady', (e, rawId: unknown) => {
     if (!isTrustedSender(e) || typeof rawId !== 'string') return undefined
-    await warmPanels.wait(e.sender)
     const id = rawId.slice(0, 256)
     const win = floatingWindows.get(id)
     return win?.webContents === e.sender ? floatingTargets.get(id) : undefined

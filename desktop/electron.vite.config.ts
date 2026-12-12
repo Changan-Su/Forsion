@@ -1,3 +1,4 @@
+import { standbyHtml } from './frontend/standbyPlugin'
 import { startupAppearanceHtml } from './frontend/startupAppearancePlugin'
 import { astryxHasFix } from './frontend/astryxHasPlugin'
 import { resolve } from 'path'
@@ -33,7 +34,7 @@ export default defineConfig({
   renderer: {
     root: resolve('frontend'),
     define: DEFINE,
-    plugins: [startupAppearanceHtml(), astryxHasFix(), react()],
+    plugins: [startupAppearanceHtml(), standbyHtml(), astryxHasFix(), react()],
     // 依赖预构建缓存放本检出自己的目录、且与台架(frontend/vite.config.ts,原因写在那边)分开;仪器 check:vitecache。
     cacheDir: process.env.FORSION_VITE_CACHE_DIR || resolve('.vite-cache/renderer'),
     // 允许 ?raw 读取 desktop 根目录的 CHANGELOG.md(位于 renderer root=frontend 之外)。
@@ -41,7 +42,7 @@ export default defineConfig({
     server: { port: 5273, strictPort: false, fs: { allow: [resolve('.'), resolve('../lcl')] } },
     build: {
       // dictation.html = 语音输入胶囊(桌面作用域浮层)的轻量入口:不起引擎、不装插件(electron/dictation/capsuleWindow.ts)。
-      rollupOptions: { input: { index: resolve('frontend/index.html'), dictation: resolve('frontend/dictation.html') } },
+      rollupOptions: { input: { index: resolve('frontend/index.html'), standby: resolve('frontend/standby.html'), dictation: resolve('frontend/dictation.html') } },
     },
     resolve: {
       // lcl 是直接链进源码的 workspace 目录。独立 worktree 下 Vite/Rollup 可能把宿主与
