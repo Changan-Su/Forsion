@@ -53,7 +53,8 @@ interface DeviceSessionsState {
   /** 名册里的电脑(已去掉手机与本机),名册序。null = 还没拉过 / 这一端没有名册。 */
   units: UnitInfo[] | null
   byUnit: Record<string, DeviceEntry>
-  /** 最近一次整轮刷新完成的时刻(runLocationStore 订阅它做「默认位置」的对账)。 */
+  /** 最近一次整轮刷新完成的时刻(runLocationStore 订阅它做「默认位置」的对账)。严格递增:同一毫秒里完成的两轮也要各变一次,
+   *  否则订阅方 `refreshedAt !== prev.refreshedAt` 会漏掉后一轮(它可能带着新探针)。 */
   refreshedAt: number
   /** 这台手机有没有登记成设备(K8 原生身份):false = 还没登记 → 不经中继拉任何一台的会话(那会触发懒登记,而 K8 承诺
    *  「登记只在你第一次选电脑时发生」);null = 这一端没有这个概念(桌面 / 没有原生身份的 web 手机形态)。 */
@@ -153,7 +154,7 @@ export const useDeviceSessions = create<DeviceSessionsState>((set, get) => ({
     const keep = new Set(units.map((u) => u.id.toLowerCase()))
     keep.add(PHONE_ENGINE_ID)
     const byUnit = Object.fromEntries(Object.entries(get().byUnit).filter(([k]) => keep.has(k)))
-    set({ byUnit, refreshedAt: Date.now() })
+    set({ byUnit, refreshedAt: Math.max(Date.now(), get().refreshedAt + 1) })
     syncInjected()
   },
 

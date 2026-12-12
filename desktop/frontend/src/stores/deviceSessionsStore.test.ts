@@ -127,6 +127,17 @@ describe('roster', () => {
     await c
     expect(S.useDeviceSessions.getState().units!.map((u) => u.id)).toEqual([PC])
   })
+
+  it('every completed round moves refreshedAt, even two rounds in the same millisecond (subscribers diff it)', async () => {
+    roster = [unit(MAC)]
+    vi.spyOn(Date, 'now').mockReturnValue(1_765_000_000_000)
+    try {
+      await S.useDeviceSessions.getState().refresh()
+      const first = S.useDeviceSessions.getState().refreshedAt
+      await S.useDeviceSessions.getState().refresh()
+      expect(S.useDeviceSessions.getState().refreshedAt).toBeGreaterThan(first)
+    } finally { vi.restoreAllMocks() }
+  })
 })
 
 describe('phone not registered yet (K8: registration only happens when you first pick a computer)', () => {
