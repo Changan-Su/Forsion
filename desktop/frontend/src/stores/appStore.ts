@@ -667,7 +667,7 @@ export const useApp = create<AppState>((set, get) => ({
           sessions: [], archivedSessions: [], activeId: null, messagesBySession: {}, configBySession: {},
           historyLoading: {}, deskBySession: {}, unread: new Set<string>(),
           // 下面 abort 的订阅静默退出、不走 endRun:不清就永远「运行中」(防休眠跟着卡住不放)
-          runningBySession: {},
+          runningBySession: {}, uiRunCheckBySession: {},
         } : {}),
       }))
       if (!managed) {
@@ -710,6 +710,7 @@ export const useApp = create<AppState>((set, get) => ({
             archivedSessions: s.archivedSessions.filter((x) => !remote.has(x.id)),
             activeId: s.activeId && remote.has(s.activeId) ? null : s.activeId,
             messagesBySession: keep(s.messagesBySession), configBySession: keep(s.configBySession), runningBySession: keep(s.runningBySession),
+            uiRunCheckBySession: keep(s.uiRunCheckBySession),
           }))
           // 焦点原来停在别的电脑上:目录是那台的,回到这台电脑重连一次(引擎若正在带新令牌重启,下面的 ready 广播会再连)。
           if (wasRemote) void window.tangu?.backendStatus?.().then((status) => {

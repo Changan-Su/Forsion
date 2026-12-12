@@ -132,8 +132,8 @@ export type ListMode = 'flat' | 'focus' | 'row'
  * checkbox nodes, focus and reading position (#1090 07a). A folded row keeps its rows mounted, hidden, so it can open
  * by height.
  */
-export function Checklist({ block, rows, mode, open, state, update, onToggle, onCopy }: {
-  block: ChecklistBlock; rows: ShoppingRow[]; mode: ListMode; open: boolean; state: UIUserState
+export function Checklist({ block, rows, mode, open, state, update, readOnly, onToggle, onCopy }: {
+  block: ChecklistBlock; rows: ShoppingRow[]; mode: ListMode; open: boolean; state: UIUserState; readOnly?: boolean
   update: (fn: (s: UIUserState) => UIUserState) => void; onToggle: () => void; onCopy: (text: string) => void
 }): React.JSX.Element {
   const { t } = useI18n()
@@ -149,13 +149,13 @@ export function Checklist({ block, rows, mode, open, state, update, onToggle, on
       : <>{block.title && <h4>{block.title}</h4>}{count}</>}
       {mode === 'flat' && <div>
         <button type="button" aria-label={t('iui.copy')} title={t('iui.copy')} onClick={() => onCopy(rows.map(r => `${r.checked ? '☑' : '☐'} ${r.label}${r.amount === undefined ? '' : ` ${formatUIQuantity(r.amount)} ${r.unit}`}`).join('\n'))}><Copy size={14} /></button>
-        <button type="button" aria-label={t('iui.reset')} title={t('iui.reset')} disabled={!rows.some(r => state.purchased[r.key] !== undefined)} onClick={() => update(s => ({ ...s, purchased: Object.fromEntries(Object.entries(s.purchased).filter(([key]) => !rows.some(r => r.key === key))) }))}><RotateCcw size={14} /></button>
+        <button type="button" aria-label={t('iui.reset')} title={t('iui.reset')} disabled={readOnly || !rows.some(r => state.purchased[r.key] !== undefined)} onClick={() => update(s => ({ ...s, purchased: Object.fromEntries(Object.entries(s.purchased).filter(([key]) => !rows.some(r => r.key === key))) }))}><RotateCcw size={14} /></button>
       </div>}
     </div>
     {mode === 'flat' && <progress value={done} max={Math.max(1, rows.length)} aria-label={t('iui.progress', { done, total: rows.length })} />}
     <div className="iui-list-body" id={bodyId} inert={mode === 'row' && !open ? true : undefined}><div>
       <div className={prose ? 'iui-check-rows iui-prose' : 'iui-check-rows'}>{rows.map(row => <label key={row.key} data-checked={row.checked || undefined}>
-        <input type="checkbox" checked={row.checked} ref={el => { if (el) el.indeterminate = !!row.shortfall }} onChange={() => update(s => {
+        <input type="checkbox" disabled={readOnly} checked={row.checked} ref={el => { if (el) el.indeterminate = !!row.shortfall }} onChange={() => update(s => {
           const purchased = { ...s.purchased }
           if (row.checked) delete purchased[row.key]; else purchased[row.key] = row.amount ?? true
           return { ...s, purchased }
