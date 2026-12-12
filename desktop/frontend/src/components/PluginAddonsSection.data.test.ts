@@ -175,6 +175,48 @@ describe('G-ui: the "Read data" switch when the account is slow or a push fails'
     expect(account).toEqual({ 'p-aux': false })
   })
 
+  it('⑯ two originals: the other side\'s choice still on its way is kept in the note (not written over by this push) and both go later', async () => {
+    choices = { [ID]: { aux: true, tally: true } }
+    account = { 'p-aux': true, 'p-tally': true }
+    const ok = realFetch()
+    let putFails = true
+    cloudFetch.mockImplementation(async (req: Req) => {
+      if (req.method === 'PUT' && putFails) return { status: 503, json: {} }
+      if (req.method === 'PUT') { account = { ...(req.body as { dataAccess: Record<string, boolean> }).dataAccess }; return { status: 200, json: {} } }
+      if (req.path === '/market/subscriptions') return listed()
+      return ok(req)
+    })
+    await mount(['aux', 'tally'])
+    await act(async () => { sw('aux').click() }); await settle()
+    await act(async () => { sw('tally').click() }); await settle()
+    const { pendingDataChoices, replayDataChoices } = await import('../services/marketSubscriptions')
+    expect(pendingDataChoices('acc-1').map((p) => p.want)).toEqual([{ 'p-aux': false, 'p-tally': false }]) // negative control: only the last side
+    putFails = false
+    await replayDataChoices('acc-1')
+    expect(account).toEqual({ 'p-aux': false, 'p-tally': false })
+    expect(pendingDataChoices('acc-1')).toEqual([])
+  })
+
+  it('⑯ a push that lands puts the earlier note for the other side back exactly as it was ("Install here" whose "no" did not land)', async () => {
+    choices = { [ID]: { aux: true, tally: true } }
+    account = { 'p-aux': true, 'p-tally': true }
+    const ok = realFetch()
+    cloudFetch.mockImplementation(async (req: Req) => {
+      if (req.method === 'PUT') { account = { ...(req.body as { dataAccess: Record<string, boolean> }).dataAccess }; return { status: 200, json: {} } }
+      if (req.path === '/market/subscriptions') return listed()
+      return ok(req)
+    })
+    const { notePendingDataChoice, pendingDataChoices } = await import('../services/marketSubscriptions')
+    // the card's "no" for Tally, not kept here (this device still says "yes") and not sent yet
+    notePendingDataChoice('acc-1', ITEM, { 'p-tally': false }, { parents: [{ id: 'p-tally', packageId: 'tally' }, { id: 'p-aux', packageId: 'aux' }], slug: ID, here: { tally: true }, was: { 'p-tally': true } })
+    const before = localStorage.getItem('forsion.addonDataAccessPending.v1')
+    await mount(['aux', 'tally'])
+    await act(async () => { sw('aux').click() }); await settle()
+    expect(account).toEqual({ 'p-aux': false, 'p-tally': true }) // this push: Aux as here, Tally the account's answer
+    expect(localStorage.getItem('forsion.addonDataAccessPending.v1')).toBe(before) // negative control: the note is gone (cleared with this push)
+    expect(pendingDataChoices('acc-1').map((p) => p.want)).toEqual([{ 'p-tally': false }])
+  })
+
   it('⑭c with the Store\'s add-ons switch off, turning "Read data" off takes effect here before the account lookup comes back', async () => {
     choices = { [ID]: { tally: true } }
     serverOn = false

@@ -32,8 +32,8 @@ registerMessages({
     en: 'couldn’t keep the copy adapted on this device as an older version first, so nothing was updated. The installed copy is unchanged; try again later.',
   },
   'addonFail.fingerprint': {
-    zh: '核对不了装着的那份或商店的包，所以没有重装。装着的那份原样没动，可以稍后再试。',
-    en: 'the installed copy or the Store package couldn’t be checked, so nothing was reinstalled. The installed copy is unchanged; try again later.',
+    zh: '有文件读不出来，核对不了，所以什么都没换。装着的那份原样没动，可以稍后再试。',
+    en: 'some files couldn’t be read to check them, so nothing was changed. The installed copy is unchanged; try again later.',
   },
   'addonFail.notAddonInPlace': {
     zh: '这里装着的是普通插件，不能直接换成拓展。先在设置 › 插件里卸载它，再装。',
@@ -44,8 +44,8 @@ registerMessages({
     en: 'the copy kept before the swap is gone or incomplete, so it can’t be put back. The installed copy is unchanged.',
   },
   'addonFail.changedSince': {
-    zh: '这个拓展在换上之后又被改过，为了不盖掉那些改动，没有换。装着的那份原样没动。',
-    en: 'this add-on changed after the swap, so nothing was put over those changes. The installed copy is unchanged.',
+    zh: '这个拓展的文件在这期间被改过，为了不盖掉那些改动，什么都没换。装着的那份原样没动。',
+    en: 'this add-on’s files changed in the meantime, so nothing was put over those changes. The installed copy is unchanged.',
   },
   'addonFail.sourceGone': {
     zh: '这个拓展已经不在原来的位置了，什么都没动。',
@@ -88,7 +88,8 @@ const MESSAGES: Array<[RegExp, string]> = [
   [/can't be fingerprinted[\s\S]*nothing was replaced/, 'addonFail.fingerprint'],
   [/install: an installed plugin cannot be turned into an add-on in place/, 'addonFail.notAddonInPlace'],
 ]
-// rebase 回包的 code(addonRebase.ts swap / restore)
+// rebase 回包的 code(addonRebase.ts start / swap / restore;同一个码可能来自不同动作,那几句不写死是哪个动作:
+// digest = 开始适配 / 重装时有文件读不出,changed = 换上 / 换回时文件刚被改过;slot / not-ready / no-backup / not-swapped 各只出在一个动作上)
 const CODES: Record<string, string> = {
   moved: 'addonFail.moved',
   slot: 'addonFail.keepFailed',

@@ -166,13 +166,30 @@ async function pushOnce(itemId: string, addonId: string, parents: readonly Pick<
   const mine = dataAccessForServer(addonId, parents)
   if (!mine) return 'unknown'
   const isChanged = (p: Pick<AddonParentRef, 'packageId'>): boolean => !changed || changed.includes(p.packageId)
+  // A note for this add-on still on its way (the other original's switch offline a moment ago, "Install here" whose send did
+  // not land): kept as it is for the originals this push does not change — merged into this push's note, and put back once
+  // this push landed (this cell carries the account's answer for them, not that choice; the replay still sends it).
+  const prevRaw = noteAs ? pendingRaw(noteAs, itemId) : undefined
+  const prev = prevRaw ? noteOf(prevRaw) : null
+  const changedIds = new Set(parents.filter(isChanged).map((p) => p.id))
+  const carried = prev ? Object.keys(prev.want).filter((k) => !changedIds.has(k)) : []
   /** What was changed here, noted for the account before it goes (`was` absent = the account's cell could not be read). */
   const note = (was?: Record<string, boolean>): PendingDataChoice | undefined => {
     if (!noteAs) return undefined
     const want = Object.fromEntries(parents.filter((p) => isChanged(p) && typeof mine[p.id] === 'boolean').map((p) => [p.id, mine[p.id]]))
     if (!Object.keys(want).length) return undefined
-    notePendingDataChoice(noteAs, itemId, want, { parents, slug: addonId, here: addonDataChoicesOf(addonId), was: was ?? {} }, was ? undefined : { wasUnknown: true })
+    // what the earlier note's originals were then can't be told apart from this one's (its "here" not known): left alone
+    if (carried.length && prev!.here === null) return undefined
+    notePendingDataChoice(noteAs, itemId, want, { parents, slug: addonId, here: addonDataChoicesOf(addonId), was: was ?? {} },
+      { ...(!was || (carried.length && prev!.wasUnknown) ? { wasUnknown: true as const } : {}), ...(carried.length ? { keep: prev!, keys: carried } : {}) })
     return pendingDataChoices(noteAs).find((x) => x.itemId === itemId)
+  }
+  /** This push is over (landed, or refused for good): its part of the note goes; the earlier note's part stays as it was. */
+  const done = async (noted: PendingDataChoice, refused?: unknown): Promise<void> => {
+    if (!noteAs) return
+    if (carried.length) putPendingBack(noteAs, itemId, noted, prevRaw!)
+    else if (refused !== undefined) await dropRefused(noteAs, noted)
+    else clearPendingDataChoice(noteAs, itemId, noted)
   }
   let subs: Subscription[]
   try { subs = (await listSubscriptions()).items } catch (e) { note(); throw e }
@@ -189,10 +206,10 @@ async function pushOnce(itemId: string, addonId: string, parents: readonly Pick<
   const noted = note(Object.fromEntries(parents.filter((p) => typeof theirs[p.id] === 'boolean').map((p) => [p.id, theirs[p.id]])))
   bumpCellGen(itemId) // a replay that read the cell before this sends nothing (it reads it again next time)
   try { await subscribeAddon(itemId, body) } catch (e) {
-    if (noted && noteAs && definitive(e)) await dropRefused(noteAs, noted)
+    if (noted && definitive(e)) await done(noted, e)
     throw e
   }
-  if (noted && noteAs) clearPendingDataChoice(noteAs, itemId, noted)
+  if (noted) await done(noted)
   return 'pushed'
 }
 
@@ -306,21 +323,37 @@ export function pendingDataChoicesKnown(account: string): PendingDataChoice[] | 
 }
 /** This account's notes (none when the store can't be read). */
 export const pendingDataChoices = (account: string): PendingDataChoice[] => pendingDataChoicesKnown(account) ?? []
-export function notePendingDataChoice(account: string, itemId: string, want: Record<string, boolean>, ctx: PendingNoteContext, extra?: { wasUnknown?: true }): void {
+/** `extra.keep` / `extra.keys`: an earlier note for this add-on whose entries for those parents are kept exactly as they were
+ *  (what was chosen, what the account had then, this device's choice then); the rest is this note's. */
+export function notePendingDataChoice(account: string, itemId: string, want: Record<string, boolean>, ctx: PendingNoteContext, extra?: { wasUnknown?: true; keep?: PendingDataChoice; keys?: readonly string[] }): void {
   const pkgOf = new Map(ctx.parents.map((p) => [p.id, p.packageId]))
   const keys = Object.keys(want).filter((k) => !!pkgOf.get(k))
   const here = ctx.here
+  const kept = extra?.keep ? (extra.keys ?? []).filter((k) => !keys.includes(k)) : []
+  const old = extra?.keep
+  const pick = (from: Record<string, boolean> | Record<string, string> | null | undefined) => Object.fromEntries(kept.flatMap((k) => (from && Object.hasOwn(from, k) ? [[k, from[k]]] : [])))
+  const was: Record<string, boolean> = { ...(ctx.was ?? {}) }
+  for (const k of kept) { if (old && Object.hasOwn(old.was, k)) was[k] = old.was[k]; else delete was[k] }
   writePending(account, (r) => {
     r[itemId] = {
       itemId, slug: ctx.slug,
-      want: Object.fromEntries(keys.map((k) => [k, want[k]])),
-      was: { ...(ctx.was ?? {}) },
-      pkg: Object.fromEntries(keys.map((k) => [k, pkgOf.get(k)!])),
-      here: here ? Object.fromEntries(keys.flatMap((k) => (typeof here[pkgOf.get(k)!] === 'boolean' ? [[k, here[pkgOf.get(k)!]]] : []))) : null,
+      want: { ...pick(old?.want), ...Object.fromEntries(keys.map((k) => [k, want[k]])) },
+      was,
+      pkg: { ...pick(old?.pkg), ...Object.fromEntries(keys.map((k) => [k, pkgOf.get(k)!])) },
+      here: here ? { ...pick(old?.here), ...Object.fromEntries(keys.flatMap((k) => (typeof here[pkgOf.get(k)!] === 'boolean' ? [[k, here[pkgOf.get(k)!]]] : []))) } : null,
       at: Date.now() + Math.random(), // which note this is (a newer one for the same add-on is never cleared by an older send)
       ...(extra?.wasUnknown ? { wasUnknown: true } : {}),
     }
   }, 'setAside')
+}
+/** The stored note for an add-on as it is (undefined = none, or the notes can't be read). */
+function pendingRaw(account: string, itemId: string): Record<string, unknown> | undefined {
+  const v = readPending()?.[account]?.[itemId]
+  return plainObject(v) ? v : undefined
+}
+/** Put an earlier note back in place of a merged one that has done its part (only while the merged one is still there). */
+function putPendingBack(account: string, itemId: string, merged: PendingDataChoice, raw: Record<string, unknown>): void {
+  writePending(account, (r) => { if (noteOf(r[itemId])?.at === merged.at) r[itemId] = raw }, 'keep')
 }
 export function clearPendingDataChoice(account: string, itemId: string, only?: PendingDataChoice): void {
   // a newer note for the same add-on (written while this one was on its way) stays
