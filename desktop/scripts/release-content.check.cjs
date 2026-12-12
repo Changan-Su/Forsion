@@ -108,7 +108,7 @@ for (const dir of resources) {
 
   const main = readArchive('out/main/main.js')
   check(main.includes('latest-no-extend') === !bundleExtend, 'Main process updater variant differs from FORSION_BUNDLE_EXTEND; rebuild the shell with the same value used for packaging')
-  const preload = readArchive('out/preload/preload.mjs')
+  const preload = readArchive('out/preload/preload.cjs')
   for (const channel of ['permissions:status', 'permissions:request', 'permissions:verify', 'permissions:closeGuide']) {
     check(main.includes(channel) && preload.includes(channel), `Permission IPC missing from main/preload: ${channel}`)
   }

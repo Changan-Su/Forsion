@@ -4,7 +4,7 @@
  *   B2 退订后不回放(off 守卫):注册后立刻 off,3s 内不得收到任何状态;
  *   B3 全程无 pageerror。
  * 真 Electron(需先 `npm run build`),临时 userData/家目录,不碰 ~/.forsion-dev。
- * 负对照:`--nc=noreplay` 把 out/preload/preload.mjs 里的回放 invoke 临时改坏(备份 → 跑 → 恢复),期望 B1 变红。
+ * 负对照:`--nc=noreplay` 把 out/preload/preload.cjs 里的回放 invoke 临时改坏(备份 → 跑 → 恢复),期望 B1 变红。
  * 用法:npm run check:boot [-- --nc=noreplay]
  */
 const fs = require('fs')
@@ -13,7 +13,7 @@ const path = require('path')
 const electron = require('./lib/launch-electron.cjs')
 
 const ROOT = path.join(__dirname, '..')
-const PRELOAD = path.join(ROOT, 'out', 'preload', 'preload.mjs')
+const PRELOAD = path.join(ROOT, 'out', 'preload', 'preload.cjs')
 const NC = (process.argv.find((a) => a.startsWith('--nc=')) || '').split('=')[1] || ''
 const results = []
 const check = (name, ok, detail) => { results.push({ name, ok }); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  | ' + detail : ''}`) }
@@ -57,7 +57,7 @@ async function main() {
     check('跑完', false, String(e))
   } finally {
     await app.close().catch(() => {})
-    if (preloadBackup !== null) { fs.writeFileSync(PRELOAD, preloadBackup); console.log('(已恢复 out/preload/preload.mjs)') }
+    if (preloadBackup !== null) { fs.writeFileSync(PRELOAD, preloadBackup); console.log('(已恢复 out/preload/preload.cjs)') }
     fs.rmSync(home, { recursive: true, force: true })
   }
   const failed = results.filter((r) => !r.ok)

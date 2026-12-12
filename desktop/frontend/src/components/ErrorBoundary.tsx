@@ -18,7 +18,6 @@ export class ErrorBoundary extends React.Component<Props, State> {
   state: State = { error: null }
   static getDerivedStateFromError(error: Error): State { return { error } }
   componentDidCatch(error: Error, info: React.ErrorInfo) {
-    if (!this.props.fallback) window.tangu?.contentReady?.() // Keep Retry / Reload reachable on a failed first mount.
     console.error('[tangu] render crash:', error, info?.componentStack)
     noteRenderCrash(error) // 热更新版的 Tangu 界面开头一分钟里崩两次 → 整版退回自带的(coreTangu/load.ts)
   }

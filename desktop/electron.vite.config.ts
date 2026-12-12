@@ -1,4 +1,3 @@
-import { standbyHtml } from './frontend/standbyPlugin'
 import { startupAppearanceHtml } from './frontend/startupAppearancePlugin'
 import { astryxHasFix } from './frontend/astryxHasPlugin'
 import { resolve } from 'path'
@@ -27,22 +26,26 @@ export default defineConfig({
     define: DEFINE,
     plugins: [externalizeDepsPlugin()],
     // p2pPreload = 扶桑根 P2P 隐藏窗专用(RTCPeerConnection 住 renderer 侧,主进程没有);
-    // 多入口下产物名跟 entry 键走:out/preload/preload.mjs + out/preload/p2pPreload.mjs。
-    build: { lib: { entry: { preload: resolve('electron/preload.ts'), p2pPreload: resolve('electron/p2pPreload.ts'), dictationPreload: resolve('electron/dictationPreload.ts') } } },
+    // 多入口下产物名跟 entry 键走:out/preload/preload.cjs + out/preload/p2pPreload.cjs。
+    build: {
+      rollupOptions: { output: { format: 'cjs', entryFileNames: '[name].cjs' } },
+      lib: { entry: { preload: resolve('electron/preload.ts'), p2pPreload: resolve('electron/p2pPreload.ts'), dictationPreload: resolve('electron/dictationPreload.ts') } },
+    },
     resolve: { alias: { '@amadeus-shared': resolve('shared/amadeus') } },
   },
   renderer: {
     root: resolve('frontend'),
     define: DEFINE,
-    plugins: [startupAppearanceHtml(), standbyHtml(), astryxHasFix(), react()],
+    plugins: [startupAppearanceHtml(), astryxHasFix(), react()],
     // 依赖预构建缓存放本检出自己的目录、且与台架(frontend/vite.config.ts,原因写在那边)分开;仪器 check:vitecache。
     cacheDir: process.env.FORSION_VITE_CACHE_DIR || resolve('.vite-cache/renderer'),
     // 允许 ?raw 读取 desktop 根目录的 CHANGELOG.md(位于 renderer root=frontend 之外)。
     // 端口避开 Amadeus(5173)/老 desktop dev。
     server: { port: 5273, strictPort: false, fs: { allow: [resolve('.'), resolve('../lcl')] } },
     build: {
+      minify: 'esbuild',
       // dictation.html = 语音输入胶囊(桌面作用域浮层)的轻量入口:不起引擎、不装插件(electron/dictation/capsuleWindow.ts)。
-      rollupOptions: { input: { index: resolve('frontend/index.html'), standby: resolve('frontend/standby.html'), dictation: resolve('frontend/dictation.html') } },
+      rollupOptions: { input: { index: resolve('frontend/index.html'), dictation: resolve('frontend/dictation.html') } },
     },
     resolve: {
       // lcl 是直接链进源码的 workspace 目录。独立 worktree 下 Vite/Rollup 可能把宿主与

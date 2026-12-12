@@ -95,9 +95,9 @@ async function main() {
     await win.screenshot({ path: path.join(OUT, 'english-narrow.png') })
     // Same real renderer/IPC, with only the directory-picker capability removed.
     // This reproduces the Web/mobile branch without pretending to test an APK.
-    const preload = path.join(__dirname, '../out/preload/preload.mjs')
-    const noPickerPreload = path.join(fxHome, 'no-picker-preload.mjs')
-    const expose = 'contextBridge.exposeInMainWorld("tangu", api);'
+    const preload = path.join(__dirname, '../out/preload/preload.cjs')
+    const noPickerPreload = path.join(fxHome, 'no-picker-preload.cjs')
+    const expose = 'electron.contextBridge.exposeInMainWorld("tangu", api);'
     const preloadCode = fs.readFileSync(preload, 'utf8')
     assert.ok(preloadCode.includes(expose), 'locate the actual bridge export before removing one capability')
     const syncGate = 'const syncPresent = cloudPresent().has(SYNC_IPC.get);'

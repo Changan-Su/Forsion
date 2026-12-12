@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect } from 'react'
+import { useEffect } from 'react'
 import { create } from 'zustand'
 import { parseSyncFocus } from './sync/v2/openSyncSettings'
 import { useShallow } from 'zustand/react/shallow'
@@ -38,7 +38,6 @@ export function FloatingRoot() {
   const { t } = useI18n()
   const theme = useTheme()
   const target = useTarget((state) => state.target)
-  useLayoutEffect(() => { if (target) window.tangu?.contentReady?.() }, [!!target])
   const app = useApp(useShallow((s) => ({
     cfg: s.cfg, cfgLoaded: s.cfgLoaded, closeSettings: s.closeSettings, closeMarket: s.closeMarket,
     closeAchievements: s.closeAchievements, closeFeedback: s.closeFeedback,

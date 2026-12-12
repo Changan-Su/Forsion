@@ -54,7 +54,7 @@ async function main() {
     await win.evaluate(() => { localStorage.setItem('forsion_default_space', 'tangu'); localStorage.setItem('tangu_locale', 'zh') })
     await win.reload({ waitUntil: 'domcontentloaded' })
     assert(await skipOnboarding(win))
-    // A prepared panel already has a BrowserWindow before the action.
+    // Match the requested native window even when another opens concurrently.
     const panelFor = async (id) => {
       for (let attempt = 0; attempt < 500; attempt++) {
         const page = app.windows().find(p => {

@@ -43,7 +43,6 @@ export type UnitWindowState = 'loading' | 'signedOut' | 'missing' | 'unknown' | 
 const RECHECK_MS = 30_000
 
 export function UnitWindowRoot(): React.ReactElement {
-  useEffect(() => { window.tangu?.contentReady?.() }, [])
   const { t } = useI18n()
   const id = unitWindowId()!
   const [state, setState] = useState<UnitWindowState>('loading')

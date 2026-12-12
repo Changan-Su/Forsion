@@ -9,7 +9,7 @@ import type { DictationCapsuleAction, DictationState } from '../shared/dictation
 import type { OpenVoiceInput, VoiceInputStreamEvent } from '../shared/voiceInputStream'
 
 // ⚠️ 只 import 类型:preload 各自打成单文件。跟主窗 preload 共用任何运行时模块,rollup 就会拆出一个共享块,
-// 而 orbit-create 之类的检查会把 preload.mjs 单独拷走用(拷走后相对 import 找不到)。通道名和主窗 preload 的转写桥
+// 而 orbit-create 之类的检查会把 preload.cjs 单独拷走用(拷走后相对 import 找不到)。通道名和主窗 preload 的转写桥
 // 由 dictationPreload.test.ts 钉住和 shared/dictation.ts、preload.ts 一致。
 const CH = { state: 'dictation:capsule:state', result: 'dictation:capsule:result', error: 'dictation:capsule:error', action: 'dictation:capsule:action' } as const
 
