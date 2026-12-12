@@ -132,6 +132,35 @@ describe('G-ui: the "Read data" switch when the account is slow or a push fails'
   /** 「已订阅」列表照服务端的样子带上这个拓展的原插件(补发按它核对包名)。 */
   const listed = () => ({ status: 200, json: { limit: 500, items: [{ itemId: ITEM, available: true, item: { id: ITEM, addon: { parents: [{ id: 'p-tally', packageId: 'tally' }, { id: 'p-aux', packageId: 'aux' }] } }, dataAccess: account }] } })
 
+  it.each(['not_subscribed', 'changed', 'replaced'])('A4 displays %s and asks again only for unresolved grants', async (reason) => {
+    const ok = realFetch()
+    cloudFetch.mockImplementation(async (req: Req) => {
+      if (req.method === 'PUT') return { status: 409, json: { error: 'market_stale', reason, values: { digest: 'latest', dataAccess: { 'p-tally': false } } } }
+      if (req.path === '/market/subscriptions') return { status: 200, json: { caps: ['grant-patch'], items: [{ ...listed().json.items[0], subscriptionId: 'instance', digest: 'old' }] } }
+      return ok(req)
+    })
+    await mount(['tally'])
+    await act(async () => sw('tally').click()); await settle()
+    expect(el('tally')!.dataset.addonDataError).toBe(reason)
+    expect(el('tally')!.dataset.addonDataState).toBe(reason === 'not_subscribed' ? 'on' : 'undecided')
+    expect(el('tally')!.title).not.toContain('409')
+    expect(puts()).toHaveLength(1)
+  })
+
+  it('A4 a concurrent matching choice is already settled', async () => {
+    const ok = realFetch()
+    cloudFetch.mockImplementation(async (req: Req) => {
+      if (req.method === 'PUT') return { status: 409, json: { error: 'market_stale', reason: 'changed', values: { digest: 'pack', dataAccess: { 'p-tally': true } } } }
+      if (req.path === '/market/subscriptions') return { status: 200, json: { caps: ['grant-patch'], items: [{ ...listed().json.items[0], subscriptionId: 'instance', digest: 'pack' }] } }
+      return ok(req)
+    })
+    await mount(['tally'])
+    await act(async () => sw('tally').click()); await settle()
+    expect(puts().map((r) => r.body)).toEqual([{ ifSubscribed: true, dataAccessPatch: { 'p-tally': true }, expect: { subscriptionId: 'instance', digest: 'pack', dataAccess: { 'p-tally': null } } }])
+    expect(el('tally')!.dataset.addonDataError).toBeUndefined()
+    expect(el('tally')!.dataset.addonDataState).toBe('on')
+  })
+
   it('⑯ the push to the account fails: the choice is noted for this account and sent again later (the account\'s old "yes" for it is replaced by this "no")', async () => {
     choices = { [ID]: { aux: true } }
     account = { 'p-aux': true }

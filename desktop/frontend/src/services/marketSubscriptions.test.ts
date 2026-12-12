@@ -524,9 +524,10 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
       }),
       addonDataAccess: {
         get: vi.fn(async () => (local ? { ok: true, choices: local } : { ok: false })),
-        set: vi.fn(async (addonId: string, patch: Record<string, boolean | null> | null) => {
+        set: vi.fn(async (addonId: string, patch: Record<string, boolean | null> | null, expected?: Record<string, boolean>) => {
           if (setFails || !local) throw new Error('EACCES: permission denied, rename')
           const row = { ...(local[addonId] ?? {}) }
+          if (Object.entries(expected ?? {}).some(([k, v]) => row[k] !== v)) return { ok: false, reason: 'changed', current: row }
           for (const [k, v] of Object.entries(patch ?? {})) { if (v === null) delete row[k]; else row[k] = v }
           local[addonId] = row
           return { ok: true, choices: local }
@@ -1105,4 +1106,259 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
     expect(set).toHaveBeenCalledExactlyOnceWith(SX, { tally: false }, { tally: true })
     expect(pendingDataChoices(who)).toHaveLength(reason === 'changed' ? 0 : 1)
   })
+  describe('A4', () => {
+    const digest = 'ft1:' + 'a'.repeat(64)
+    let caps: unknown
+    let subscriptionId: string | undefined
+    let pack: string | null
+    let response: () => unknown
+    beforeEach(() => {
+      resetAddonDataChoicesForTest()
+      caps = ['other', 'grant-patch']
+      subscriptionId = 'original'
+      pack = digest
+      response = () => ({ status: 200, json: { dataAccess: { 'p-tally': true, 'p-aux': true } } })
+      ;(window.tangu as any).cloudFetch = async (req: any) => {
+        calls.push(req)
+        if (req.method === 'PUT') return response()
+        return { status: 200, json: { caps, items: cell ? [{ ...listItem(X, cell), subscriptionId, digest: pack }] : [] } }
+      }
+    })
+    afterEach(() => resetAddonDataChoicesForTest())
+
+    it('patches only the changed parent and preserves false in the expectation', async () => {
+      local![SX] = { tally: true, aux: false }
+      cell = { 'p-tally': false, 'p-aux': true }
+      await pushDataAccess(X, SX, P, ['tally'], who)
+      expect(puts()).toEqual([{ ifSubscribed: true, dataAccessPatch: { 'p-tally': true }, expect: { subscriptionId, dataAccess: { 'p-tally': false }, digest } }])
+    })
+
+    it('replays only the pending change with null for no answer and retains it on 503 and network failure', async () => {
+      cell = { 'p-aux': true }
+      local![SX] = { tally: false }
+      notePendingDataChoice(who, X, { 'p-tally': false }, { parents: P, slug: SX, here: local![SX], digest, subscriptionId })
+      response = () => { throw Error('offline') }
+      await replayDataChoices(who)
+      expect(pendingDataChoices(who)).toHaveLength(1)
+      response = () => ({ status: 503 })
+      await replayDataChoices(who)
+      expect(pendingDataChoices(who)).toHaveLength(1)
+      response = () => ({ status: 200, json: { dataAccess: { 'p-tally': false, 'p-aux': true } } })
+      await replayDataChoices(who)
+      expect(puts()).toEqual(Array(3).fill({ ifSubscribed: true, dataAccessPatch: { 'p-tally': false }, expect: { subscriptionId, dataAccess: { 'p-tally': null }, digest } }))
+      expect(pendingDataChoices(who)).toEqual([])
+    })
+
+    it.each(['not_subscribed', 'changed', 'replaced'])('settles %s without replaying or touching an unrelated parent', async (reason) => {
+      local![SX] = { tally: true, aux: true }
+      response = () => ({ status: 409, json: { error: 'market_stale', reason, values: { dataAccess: { 'p-tally': false }, digest } } })
+      await pushDataAccess(X, SX, P, ['tally'], who).catch(() => {})
+      await replayDataChoices(who)
+      expect(puts()).toHaveLength(1)
+      expect(puts()[0].ifSubscribed).toBe(true)
+      expect(pendingDataChoices(who)).toEqual([])
+      expect(local![SX]).toEqual(reason === 'not_subscribed' ? { tally: true, aux: true } : { aux: true })
+    })
+
+    it('never rebinds a failed grant to a later digest, even after another parent joins the note', async () => {
+      local![SX] = { tally: true }
+      response = () => ({ status: 503 })
+      await pushDataAccess(X, SX, P, ['tally'], who).catch(() => {})
+      pack = 'ft1:' + 'b'.repeat(64)
+      local![SX].aux = false
+      notePendingDataChoice(who, X, { 'p-aux': false }, { parents: P, slug: SX, here: local![SX], digest: pack, subscriptionId })
+      response = () => ({ status: 200, json: { dataAccess: { 'p-aux': false } } })
+      await replayDataChoices(who)
+      expect(puts()[1]).toEqual({ ifSubscribed: true, dataAccessPatch: { 'p-aux': false }, expect: { subscriptionId, dataAccess: { 'p-aux': null }, digest: pack } })
+      expect(local![SX]).toEqual({ aux: false })
+      expect(pendingDataChoices(who)).toEqual([])
+    })
+
+    it('does not transfer a pending choice across unsubscribe and resubscribe with the same time and digest', async () => {
+      local![SX] = { tally: true }
+      response = () => ({ status: 503 })
+      await pushDataAccess(X, SX, P, ['tally'], who).catch(() => {})
+      expect.soft(pendingDataChoices(who)[0]).toMatchObject({ subscriptionId })
+      subscriptionId = 'second'
+      const conflict = vi.fn()
+      await replayDataChoices(who, [X], conflict)
+      expect(puts()).toHaveLength(1)
+      expect(local![SX]).toEqual({ tally: true })
+      expect(pendingDataChoices(who)).toEqual([])
+      expect(conflict).toHaveBeenCalledWith(expect.objectContaining({ reason: 'not_subscribed' }))
+    })
+
+    it('never fills in a missing original subscription id from a later GET', async () => {
+      local![SX] = { tally: false }
+      notePendingDataChoice(who, X, { 'p-tally': false }, { parents: P, slug: SX, here: local![SX], digest })
+      await replayDataChoices(who)
+      expect(puts()).toEqual([])
+      expect(local![SX]).toEqual({ tally: false })
+    })
+
+    it('settles each subscription instance separately even when notes were merged', async () => {
+      local![SX] = { tally: true, aux: false }
+      notePendingDataChoice(who, X, { 'p-tally': true }, { parents: P, slug: SX, here: local![SX], digest, subscriptionId })
+      subscriptionId = 'second'
+      notePendingDataChoice(who, X, { 'p-aux': false }, { parents: P, slug: SX, here: local![SX], digest, subscriptionId })
+      await replayDataChoices(who)
+      expect(puts()).toEqual([{ ifSubscribed: true, dataAccessPatch: { 'p-aux': false }, expect: { subscriptionId, dataAccess: { 'p-aux': null }, digest } }])
+      expect(local![SX]).toEqual({ tally: true, aux: false })
+      expect(pendingDataChoices(who)).toEqual([])
+    })
+
+    it('uses the replay GET even if a concurrent failed collection read clears cached caps', async () => {
+      const { listSubscribedCollections } = await import('./marketCollections')
+      local![SX] = { tally: true }
+      notePendingDataChoice(who, X, { 'p-tally': true }, { parents: P, slug: SX, here: local![SX], digest, subscriptionId })
+      subscriptionId = 'second'
+      const t = window.tangu as any, fetch = t.cloudFetch
+      t.cloudFetch = async (req: any) => req.path.endsWith('/collections') ? { status: 503 } : fetch(req)
+      t.addonDataAccess.get.mockImplementationOnce(async () => {
+        await listSubscribedCollections().catch(() => {})
+        return { ok: true, choices: local }
+      })
+      await replayDataChoices(who)
+      expect(puts()).toEqual([])
+      expect(pendingDataChoices(who)).toEqual([])
+      expect(local![SX]).toEqual({ tally: true })
+    })
+
+    it('leaves the device alone if the post-subscription GET failed before an ID was known', async () => {
+      local![SX] = { tally: true }
+      await listSubscriptions()
+      const t = window.tangu as any, fetch = t.cloudFetch
+      t.cloudFetch = async () => ({ status: 503 })
+      await sendNewDataChoice(who, X, { 'p-tally': true }, { parents: P, slug: SX, here: local![SX], digest })
+      expect(pendingDataChoices(who)).toHaveLength(1)
+      t.cloudFetch = fetch
+      subscriptionId = 'second'
+      await replayDataChoices(who)
+      expect(puts()).toEqual([])
+      expect(local![SX]).toEqual({ tally: true })
+    })
+
+    it('does not collapse different instances or clear a later one when note timestamps coincide', () => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(1234)
+      const random = vi.spyOn(Math, 'random').mockReturnValue(0)
+      try {
+        const save = (id: string, subscriptionId: string) => notePendingDataChoice(who, X, { [id]: true }, { parents: P, slug: SX, here: {}, digest, subscriptionId })
+        const first = save('p-tally', 'first')
+        save('p-aux', 'second')
+        const third = save('p-third', 'second')
+        clearPendingDataChoice(who, X, third)
+        expect.soft(pendingDataChoices(who)[0]?.parts?.['p-aux']?.subscriptionId).toBe('second')
+        save('p-tally', 'second')
+        clearPendingDataChoice(who, X, first)
+        expect(pendingDataChoices(who)[0]?.want).toEqual({ 'p-tally': true, 'p-aux': true })
+      } finally { clock.mockRestore(); random.mockRestore() }
+    })
+
+    it('never retries an unbound legacy yes against the current release', async () => {
+      took({ 'p-tally': true })
+      await replayDataChoices(who)
+      expect(puts()).toEqual([])
+      expect(local![SX]).toEqual({})
+    })
+
+    it('only settles the parents in the rejected patch, with local-only retry if closing the gate fails', async () => {
+      local![SX] = { tally: true, aux: true }
+      cell = { 'p-tally': true }
+      notePendingDataChoice(who, X, { 'p-tally': true, 'p-aux': true }, { parents: P, slug: SX, here: local![SX], digest, subscriptionId })
+      response = () => ({ status: 409, json: { error: 'market_stale', reason: 'changed', values: { dataAccess: { 'p-aux': false }, digest } } })
+      setFails = true
+      await replayDataChoices(who)
+      expect(pendingDataChoices(who)).toEqual([])
+      setFails = false
+      await replayDataChoices(who)
+      expect(local![SX]).toEqual({ tally: true })
+      expect(puts()).toHaveLength(1)
+    })
+
+    it('a concurrent lists request cannot downgrade a patch while still pending', async () => {
+      const { listSubscribedCollections } = await import('./marketCollections')
+      local![SX] = { tally: true }
+      const t = window.tangu as any, fetch = t.cloudFetch
+      let release!: () => void, start!: () => void
+      const started = new Promise<void>((resolve) => { start = resolve })
+      t.cloudFetch = async (req: any) => {
+        if (req.path === '/market/subscriptions') {
+          void listSubscribedCollections()
+          await started
+        }
+        if (req.path === '/market/subscriptions/collections') {
+          await new Promise<void>((resolve) => { release = resolve; start() })
+        }
+        return fetch(req)
+      }
+      await pushDataAccess(X, SX, P, ['tally'], who)
+      release()
+      expect(puts()[0].ifSubscribed).toBe(true)
+    })
+
+    it('does not replay a grant without a verifiable digest', async () => {
+      pack = null
+      took({ 'p-tally': true })
+      await replayDataChoices(who)
+      expect(puts()).toEqual([])
+    })
+
+    it('forgets caps on account change, failed reads, non-array caps and missing caps, preserving old bytes', async () => {
+      const { listSubscribedCollections } = await import('./marketCollections')
+      const send = () => sendNewDataChoice(who, X, { 'p-tally': false }, { parents: P, slug: SX, here: {}, digest })
+      await listSubscribedCollections()
+      await send()
+      expect.soft(puts()[0]).toEqual({ ifSubscribed: true, dataAccessPatch: { 'p-tally': false }, expect: { subscriptionId, dataAccess: { 'p-tally': null }, digest } })
+      who = 'acc-2'
+      await send()
+      who = 'acc-1'
+      await send()
+      await listSubscriptions()
+      const t = window.tangu as any, fetch = t.cloudFetch
+      t.cloudFetch = async () => ({ status: 503 })
+      await listSubscriptions().catch(() => {})
+      t.cloudFetch = fetch
+      await send()
+      for (caps of ['grant-patch', ['seen-delta'], undefined]) {
+        await listSubscriptions()
+        await send()
+      }
+      expect(puts().slice(1).map((r) => JSON.stringify(r))).toEqual(Array(6).fill('{"dataAccess":{"p-tally":false}}'))
+    })
+
+    it('keeps legacy retries byte for byte when an ID alone is present without caps', async () => {
+      caps = undefined
+      local![SX] = { tally: true }
+      cell = { 'p-aux': false }
+      response = () => ({ status: 503 })
+      await pushDataAccess(X, SX, P, ['tally'], who).catch(() => {})
+      await replayDataChoices(who)
+      expect(puts().map((r) => JSON.stringify(r))).toEqual([
+        '{"dataAccess":{"p-tally":true,"p-aux":false}}', '{"dataAccess":{"p-aux":false,"p-tally":true}}',
+      ])
+    })
+
+    it('does not strip a saved instance condition if a later server lacks caps', async () => {
+      local![SX] = { tally: true }
+      response = () => ({ status: 503 })
+      await pushDataAccess(X, SX, P, ['tally'], who).catch(() => {})
+      caps = undefined
+      await replayDataChoices(who)
+      expect(puts()).toHaveLength(1)
+      expect(pendingDataChoices(who)[0]).toMatchObject({ subscriptionId })
+    })
+
+    it('keeps pre-A4 settings and replay request bodies byte for byte without caps', async () => {
+      caps = undefined
+      local![SX] = { tally: true }
+      cell = { 'p-aux': false }
+      await pushDataAccess(X, SX, P, ['tally'], who)
+      took({ 'p-tally': false })
+      await replayDataChoices(who)
+      expect(puts().map((r) => JSON.stringify(r))).toEqual([
+        '{"dataAccess":{"p-tally":true,"p-aux":false}}', '{"dataAccess":{"p-aux":false,"p-tally":false}}',
+      ])
+    })
+  })
+
 })

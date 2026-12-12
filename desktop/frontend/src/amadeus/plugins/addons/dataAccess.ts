@@ -82,6 +82,13 @@ export async function setAddonDataChoices(addonId: string, patch: Record<string,
   emit()
 }
 
+/** A stale Store grant must not carry over to another package. Never erase a newer local refusal. */
+export async function unsetStaleGrant(addonId: string, pkg: string): Promise<boolean> {
+  const result = await bridge()?.set(addonId, { [pkg]: null }, { [pkg]: true })
+  if (result?.ok) { gen++; state = choicesStateOf(result); emit(); return true }
+  return result?.reason === 'changed' && result.current[pkg] !== true
+}
+
 /** 选择变了(读到 / 读不出 / 主进程广播 / 写成了)就叫一声;不顺带读(control.ts 体检据此接上:R2 P1-5,读到之后样例再发)。返回退订。 */
 export function subscribeAddonDataChoices(l: () => void): () => void {
   listeners.add(l)

@@ -370,6 +370,48 @@ describe('C3: reading the original plugin\'s saved data', () => {
   beforeEach(() => { resetAddonDataChoicesForTest(); bridge = dataBridge(); (window as any).tangu.addonDataAccess = bridge })
   afterEach(() => { resetAddonDataChoicesForTest() })
 
+  it.each(['not_subscribed', 'changed', 'replaced'])('A4 Install here waits for %s instead of installing a stale card', async (reason) => {
+    routes['GET /market/subscriptions'] = () => ({ status: 200, json: { caps: ['grant-patch'], items: [
+      { itemId: 'a1', subscriptionId: 'instance', available: true, digest: 'reviewed', item: addon('a1'), install: { id: 'a1', installSlug: SLUG, type: 'amadeus-plugin' }, dataAccess: {} },
+    ] } })
+    routes['PUT /market/items/a1/subscription'] = () => ({ status: 409, json: {
+      error: 'market_stale', reason, values: { digest: 'reviewed', dataAccess: { 'p-tally': false } },
+    } })
+    await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketSubscriptions, { store }))) })
+    await settle()
+    await click(q('[data-subscription-install="a1"]'))
+    await click(q('[data-addon-confirm-go="install"]'))
+    expect(store.install).not.toHaveBeenCalled()
+    expect(puts().map((r) => r.body)).toEqual([{ ifSubscribed: true, dataAccessPatch: { 'p-tally': true }, expect: { subscriptionId: 'instance', dataAccess: { 'p-tally': null }, digest: 'reviewed' } }])
+    expect(q('[data-addon-confirm-note="error"]')!.textContent).toContain(reason === 'not_subscribed' ? 'no longer subscribed' : reason === 'changed' ? 'denied' : 'package')
+    expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe(reason === 'not_subscribed' ? 'on' : 'undecided')
+    expect(pendingDataChoices('acc-1')).toEqual([])
+  })
+
+  it('A4 a detail without a digest displays the release it actually guards', async () => {
+    routes['GET /market/subscriptions'] = () => ({ status: 200, json: { caps: ['grant-patch'], items: [] } })
+    routes['GET /market/items/p-tally/addons'] = () => ({ status: 200, json: { items: [addon('a1', { digest: 'two', latestVersion: '2.0.0' })] } })
+    await mountOne(addon('a1'))
+    await click(q('[data-addon-subscribe="off"]'))
+    expect(q('[data-addon-confirm-row="item"]')!.textContent).toContain('v2.0.0')
+    await click(q('[data-addon-confirm-go="subscribe"]'))
+    expect(puts()[0].body).toMatchObject({ expect: { digest: 'two' } })
+  })
+
+  it('A4 first subscription can create, guards the reviewed digest and never retries a replacement', async () => {
+    routes['GET /market/subscriptions'] = () => ({ status: 200, json: { caps: ['grant-patch'], items: [] } })
+    routes['PUT /market/items/a1/subscription'] = () => ({ status: 409, json: { error: 'market_stale', reason: 'replaced', values: { digest: 'new', dataAccess: {} } } })
+    await mountOne(addon('a1', { digest: 'reviewed' }))
+    await click(q('[data-addon-subscribe="off"]'))
+    await click(q('[data-addon-confirm-go="subscribe"]'))
+    expect(puts().map((r) => r.body)).toEqual([{ dataAccessPatch: { 'p-tally': true }, expect: { digest: 'reviewed', dataAccess: { 'p-tally': null } } }])
+    expect(store.install).not.toHaveBeenCalled()
+    expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('undecided')
+    expect(q('[role="alert"]')!.textContent).toContain('package')
+    expect(addonDataChoice(SLUG, 'tally')).toBeUndefined()
+    expect(q<HTMLButtonElement>('[data-addon-confirm-go]')!.disabled).toBe(true)
+  })
+
   it('one row per original, ticked by default; unticked → this device keeps "no" and the account gets "no"', async () => {
     await mountOne(addon('a1'))
     await click(q('[data-addon-subscribe="off"]'))

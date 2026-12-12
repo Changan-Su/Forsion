@@ -51,7 +51,7 @@ import { SEALED_BASES } from '../../../shared/addonDataAccess'
 import { MARKET_ITEM_ID } from '../../../shared/products'
 import { getMarketDetail } from '../services/marketService'
 import { marketAddonsSupported } from '../services/marketAddons'
-import { accountKeyOf, pushDataAccess, SubscriptionError, type AddonParentRef } from '../services/marketSubscriptions'
+import { accountKeyOf, confirmGrant, GrantConflict, needsGrantReview, pushDataAccess, SubscriptionError, type AddonParentRef } from '../services/marketSubscriptions'
 import { addonFailureText, ipcLocalized } from '../amadeus/plugins/addons/failureText'
 import { addonPreswapNotice, addonPreswapRevision, composeAddonPreswapText, marketItemOfBase, subscribeAddonPreswap } from '../amadeus/plugins/addons/preswap'
 import { useMarketPluginUpdates } from './MarketPluginAutoUpdate'
@@ -429,6 +429,7 @@ export function AddonDataSwitch({ addon, pkg, baseName }: { addon: AmadeusPlugin
       // 这一刻就问,但不等它:本机这份先落盘、立刻生效(关掉「读取数据」不等网络,G-ui ⑭c)
       const asked = signedInKey()
       await setAddonDataChoices(addon.id, { [pkg]: on })
+      confirmGrant(addon.id, pkg)
       // 服务端的拓展开关(market_addons)关着:只改本机这一份,不打商店(market:detail / 订阅列表)。判法同商店详情页那一处(R2 P1-6)
       if (!(await marketAddonsSupported())) return
       const who = await asked
@@ -451,10 +452,14 @@ export function AddonDataSwitch({ addon, pkg, baseName }: { addon: AmadeusPlugin
       // sent again later (replayDataChoices, G-ui ⑯)
       await pushDataAccess(itemId, addon.id, parents, [pkg], who.account).catch((e) => {
         if (e instanceof SubscriptionError && e.code === 'account_changed') changed()
+        if (e instanceof GrantConflict) {
+          setErr(e.message); setErrKind(e.reason)
+          useApp.getState().toast(e.message, true)
+        }
       })
     } catch (e) { setErr(addonFailureText(e, 'data access', ipcLocalized)) } finally { setBusy(false) }
   }
-  const state = !known ? 'unknown' : value === undefined ? 'undecided' : value ? 'on' : 'off'
+  const state = !known ? 'unknown' : value === undefined || needsGrantReview(addon.id, pkg) ? 'undecided' : value ? 'on' : 'off'
   const title = !known ? t('settings.amadeusPlugins.addons.data.unknown') : value === undefined ? t('settings.amadeusPlugins.addons.data.decideHint', { name: baseName }) : t('settings.amadeusPlugins.addons.data.hint', { name: baseName })
   return (
     <span className="plugin-addons-only" data-addon-data={addon.id} data-addon-data-base={pkg} data-addon-data-state={state} data-addon-data-error={errKind || undefined} title={err || title}>
