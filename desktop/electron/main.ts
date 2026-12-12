@@ -174,7 +174,7 @@ import type { ExternalPluginSource } from '@amadeus-shared/ipc'
 import { gatePluginManifest, gateDesktopPlugin, IPC as AMADEUS_IPC } from '@amadeus-shared/ipc'
 import { assertNotContentAddon, registerMarketContentIpc } from './marketContentIpc'
 import { currentOnlineOpened } from './amadeus/activeVault'
-import { bumpSyncOwnershipHumanGeneration, currentCloudAccountId as currentAmadeusAccountId, patchSyncOwnershipMirrorRetired, readConfig as readAmadeusConfig, readSyncOwnershipV2, writeSyncOwnershipV2 } from './amadeus/settings'
+import { bumpSyncOwnershipHumanGeneration, currentCloudAccountId as currentAmadeusAccountId, patchSyncOwnershipMirrorRetired, readConfig as readAmadeusConfig, readLegacyEntryRoots, readSyncOwnershipV2, writeSyncOwnershipV2 } from './amadeus/settings'
 import { cloudVaultDir } from './amadeus/cloudPaths'
 import { createOnlineLandingHost } from './amadeus/onlineLanding'
 import { createOnlineLandingEngine } from './amadeus/onlineLandingEngine'
@@ -4271,7 +4271,7 @@ app.whenReady().then(async () => {
           bumpHumanGeneration: (account) => bumpSyncOwnershipHumanGeneration(account), // 卡三:ownership.handoverHuman
           humanLocked: () => legacyHumanGate.blocked(), // 卡三 §7:低于最低版本的 Extend 不许把 human 改回去
           patchMirrorRetired: (account, patch, canCommit) => patchSyncOwnershipMirrorRetired(account, patch, canCommit, cloudVaultDir, contentSyncOwnedStrict),
-          entryRoots: async (account) => (await readAmadeusConfig(account)).entrySync?.map((v) => v.vaultRoot) ?? [],
+          entryRoots: readLegacyEntryRoots,
           legacyOwned: (account) => contentSyncOwnedStrict(account),
           log: (m) => console.warn(m),
         }),
