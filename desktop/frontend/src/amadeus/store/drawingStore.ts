@@ -81,8 +81,9 @@ const SAVE_DELAY = 800
 /** 活画布的「远端场景应用器」:由 ExcalidrawCanvas 注册(合并逻辑在 lazy chunk 内,
  *  这里绝不 import @excalidraw/excalidraw)。同一画板多处嵌入 → 多个应用器。
  *  第二个参数只在 Agent 写(board_edit / 聊天卡「撤销这次修改」,见 writeDrawingConfirmed)时给:
- *  新 Xuan 据 agentTurn 把同一轮的改动并成一步画布历史;旧 Xuan 的应用器只收一个参数,自然忽略。 */
-export interface DrawingApplyHint { agentTurn?: string }
+ *  新 Xuan 把这次写记进打开白板的画布历史(每次写一步,Ctrl+Z 可撤);旧 Xuan 的应用器只收一个参数,自然忽略。
+ *  agentTurn 必填:与 Xuan 0.2.0 的 RemoteApplyOptions 同形(参数逆变,可选在这边就赋不给它的应用器)。 */
+export interface DrawingApplyHint { agentTurn: string }
 export type DrawingRemoteApplier = (remote: SceneLike, hint?: DrawingApplyHint) => void
 const appliers = new Map<string, Set<DrawingRemoteApplier>>()
 export function registerDrawingApplier(ref: string, fn: DrawingRemoteApplier): () => void {
