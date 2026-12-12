@@ -682,9 +682,9 @@ What an add-on can and can't do comes in three rings:
 2. **The UI ring**: add to the base's views, add items to its menus, style its views. These follow the base's UI: when its author changes that block, the add-on needs adapting (the host marks that hook "no longer matches" and pauses it).
 3. **Changing what the base already computes or saves** (how it calculates, an action's own steps, replacing an action): not possible in this version. Anything new after its events or next to its views (a notice, a badge, an export) isn't in this ring: the first two rings do it. When the base itself must change, either do something close with the first two rings (for example, compute your own value by your rule after each of its events and show it next to its result), or make your own copy of the base under a new id (which no longer gets the base's updates).
 
-**Still experimental**: the hooks (from "Choosing hooks" to "Reading the base's data, read-only") and what happens when the base changes version (from "When the base changes version: what the host checks" to "Let Tangu adapt") are all in the desktop app, but the whole feature still sits behind an experimental switch that is off by default. Don't build a feature for every user on it yet; for your own use, or a small patch on someone's plugin, it's fine.
+**Still experimental**. The desktop switch `pluginAddonsEnabled` controls add-ons on this device. The Store's add-on features use the server switch `market_addons`. Both switches are off by default.
 
-**Where it runs**: the desktop app only, with Settings › Advanced › Experimental features › "Plugin add-ons" turned on (config key `pluginAddonsEnabled`, off by default). A change takes effect after restarting Forsion: the host reads the switch once at startup, and flipping it while Forsion runs doesn't change that session. With the switch off, and on the device page, the web app and older Forsion versions, an add-on package is listed as "incompatible API version" and its code is never read; store auto-updates leave add-on packages alone as well. **Phones never install add-on packages**: the phone store refuses them, and one put there any other way is listed as "incompatible API version".
+**Where it runs**: the desktop app only, with Settings › Advanced › Experimental features › "Plugin add-ons" turned on. A change takes effect after restarting Forsion: the host reads the switch once at startup, and flipping it while Forsion runs doesn't change that session. With the switch off, and on the device page, the web app and older Forsion versions, an add-on package is listed as "incompatible API version" and its code is never read. Store auto-updates skip add-on packages while the desktop switch is off. **Phones never install add-on packages**: the phone store refuses them, and one put there any other way is listed as "incompatible API version".
 
 ### Have Tangu write an add-on
 
@@ -738,7 +738,7 @@ Start from what the user wants to happen, then take the first row that does it. 
 | something to happen before / after one of its actions (confirm, back up, log, chain another step) | `ctx.base.commands.before` / `.after('<command id>', …)` | no |
 | a command renamed, given another default key, or hidden | manifest `overlay.commands` (no code) or `ctx.base.commands.overlay` | no |
 | to react when the base did something (a round ended, a file was saved, settings changed) | `ctx.base.on('activity:<event>' \| 'achievement:<id>' \| 'data' \| 'file:<glob>', …)` | no |
-| to use the base's data (export, statistics, search) | `ctx.base.files(glob)` + `ctx.app.readFile`; `ctx.base.data.read()`, `ctx.base.storage.*` (made-on-this-device add-ons only) | no |
+| to use the base's data (export, statistics, search) | `ctx.base.files(glob)` + `ctx.app.readFile`; `ctx.base.data.read()`, `ctx.base.storage.*` (Store add-ons need the user's permission, see below) | no |
 | a new action or a panel of its own | the add-on's own `ctx.registerCommand` / `ctx.registerView` (grouped under the base on the New tab page) | no |
 | a button, badge or line **inside** one of the base's views | `ctx.base.view('<view id>').insert(selector, el)`; `.on()` to listen to its clicks, `.text()` to read what it shows | **yes** |
 | an item in a menu the base opens | `ctx.base.menu({ has: '<an existing item's text>' }).add(…)` | **yes** |
@@ -815,9 +815,10 @@ ctx.base.menu({ has: { zh: '导出卡组', en: 'Export deck' } })
 ```
 
 - Menu items have no stable names, so a menu is recognized by the **whole text** of an item (or section title) already in it: "Export" doesn't match "Export deck"; surrounding spaces, a trailing "…" and letter case are ignored. Both `{ zh, en }` texts are recognized.
-- Added only on a unique match: if one text matches two items in a menu, or the same text shows up in two menus that look different, the match is ambiguous, nothing is added, and the status says so. "The same menu" means its items (and section titles) are **exactly** those of the menu first matched, so a menu whose items change (one that lists deck names, say) stops getting the item once they change: better missing than wrong. Pass an array to `has` (all of them must be present) to be more precise.
+- The host adds your item only on a unique match. You can give `has` an array, and every text must match. If all texts are present but one matches two entries, or if the hook matches two different menus in the same UI language, the host marks the hook as "no longer matches". The host identifies a menu by its set of item labels and section titles. Order and separators don't affect the match.
+- When a menu lacks the text in `has`, the host skips your item for that opening. A missing label alone doesn't mark the hook as "no longer matches". For example, if the base author renames "Export deck", the add-on's menu item stops appearing.
 - After the UI language changes, the item is either still added to the right menu or not added; never to another menu. If the base writes its items as `{ zh, en }`, the item keeps being added; if the base translates plain strings itself, it is skipped while the language differs and comes back when you switch back.
-- The item is added again when the menu's rows change (`update`); errors in your item's `run` are charged to your add-on; when the add-on stops, an open menu drops its item at once.
+- When the menu updates its rows (`update`), the host adds your item again only if the rows still match the recognized menu. This leaves the hook's status as it was. Errors in your item's `run` are charged to your add-on. When the add-on stops, an open menu drops its item at once.
 
 **Views of your own**: views the add-on registers with `ctx.registerView`, like any plugin, are grouped under the base plugin's tile on the New tab page.
 
@@ -849,17 +850,27 @@ const decks = await ctx.base.files('**/*.deck.md')   // files in the vault: vaul
 const text = await ctx.app.readFile(decks[0])          // read contents with ctx.app.readFile as usual
 const saved = await ctx.base.data.read()               // the JSON the base stored with ctx.saveData
 const cache = await ctx.base.storage.readText('cache/index.json')
-const entries = await ctx.base.storage.list()          // its data folder (the app layer of ctx.storage)
+const entries = await ctx.base.storage.list()          // its data folder
 ```
 
 - **A snapshot of what is on disk right now**, not the base's own read path: for a blob declared `syncData`, the base's own read reconciles with the cloud; the add-on's read doesn't.
 - **A failed read rejects; it is never "empty"**: `data.read()` returns `null` when nothing was ever saved, `readText` returns `null` for a missing file, `list()` returns `[]` for a missing folder; read errors reject, and for `data.read()` an unreadable file or broken JSON has `err.code === 'plugin-data-unreadable'`.
 - **No writes**: the base keeps its data in memory and writes the whole blob back, so an outside write would be overwritten or would overwrite its unsaved changes. To change its data, edit the files it keeps in the vault, or run its commands.
 - `files(glob)` lists files in the vault (notes plus the other files the file tree shows; dot files and dot folders are skipped): `**` crosses folders, `*` matches within one segment, `?` one character, `{a,b}` alternatives. If the listing itself can't be read (no vault open, for example) it rejects; a folder in the vault that can't be read is missing from the list, as in the file tree.
-- **Who can read the saved JSON and the data folder** (there is no checkbox on the install card yet): only add-ons made on this device — a project in your Creations, run with "Load into Forsion" (a development copy). Add-ons installed from the store or dropped into the plugins folder get `err.code === 'addon-data-denied'` with `err.reason === 'not-local'`; a development copy that shadows an installed plugin of the same id, or whose package is also installed from the store, counts as not made on this device. Files in the vault are readable by everyone.
+- **Add-ons made on this device**. A project in Creations run with "Load into Forsion" can still read the saved JSON and the data folder. Reads are still denied for add-ons dropped into the plugins folder and for development copies that shadow an installed plugin or coexist with an installed Store copy of the same package (`err.code === 'addon-data-denied'`, `err.reason === 'not-local'`). Store add-ons need the user's permission, described below. Use `files(glob)` and `ctx.app.readFile` above for vault files.
 - Bases known to keep tokens in their JSON (Server admin, Health, the Obsidian bridge, plus Extend and Business) are sealed by plugin identity (`err.reason === 'sealed'`). The keychain (`ctx.secrets`) and the account channels the host holds are never available.
-- `data.read()` hands out a view that records access: the host keeps a local note of which fields you read (paths and types only, no values), which the host uses to check whether the data format changed when the base changes version (next item). Objects you enumerate (`Object.keys`, `for…in`, spreading, `JSON.stringify`) and keys you probe with `in` / `hasOwnProperty` are recorded as markers too: you already treat those as "may be missing", so the host never reports them as gone. It can't be passed to `postMessage` or IndexedDB directly; copy it first with `JSON.parse(JSON.stringify(x))`.
+- `data.read()` hands out a view that records access: the host keeps a local note of which fields you read (paths and types only, no values), which the host uses to check whether the data format changed when the base changes version (next item). Objects you enumerate (`Object.keys`, `for…in`, spreading, `JSON.stringify`) and object keys you probe with `in`, `hasOwnProperty` or `Object.hasOwn` are recorded as markers too: you already treat those as "may be missing", so the host never reports them as gone. It can't be passed to `postMessage` or IndexedDB directly; copy it first with `JSON.parse(JSON.stringify(x))`.
 - **Data format changed after the base updated**: the host compares the fields you read with the JSON the new version saved, and only on a definite change pauses your reads of that JSON (`err.reason === 'data-changed'`) until the user confirms. How it decides, what the user sees and how to avoid false alarms: see "When the base's data format changes" below.
+
+### How Store add-ons read the base plugin's data (experimental)
+
+Store add-ons need the user's permission to read the base's saved JSON (`ctx.base.data.read()`) or data folder (`ctx.base.storage`). Both interfaces are read-only. Without permission, the read rejects with an `AddonDataError` (`err.code === 'addon-data-denied'`, `err.reason === 'not-allowed'`). The error points to Settings › Plugins › the base plugin › Add-ons.
+
+- The subscription confirmation card shows one row per base plugin, `Read the data "{name}" saves (read-only)`. The box is checked by default and uses an earlier choice when there is one. Content add-ons have no row. A base with sealed data shows an explanation in place of the checkbox, and add-ons can never read that data.
+- After installation, the user can change "Read data" on the add-on's row in Settings › Plugins › the base plugin › Add-ons. Their choice applies to the next read. An adapter has a switch on each base plugin's page. A call to `ctx.bases[packageId].data.read()` can succeed for one base and be denied for the other.
+- When the user signs in on another device and restores the add-on, it can only read data for a base the account has made a decision on and allowed. For a base that still needs a decision, Settings shows "Your call".
+
+The main process checks the user's choice again when it reads on the add-on's behalf. This permission relies on add-ons following the API contract, and their code still runs in the host's JavaScript environment. Use `ctx` for these reads and avoid calling the host bridge directly.
 
 ### Add-ons on two plugins: adapters (2026-12-09+)
 
@@ -921,7 +932,7 @@ The base belongs to someone else and can update at any time: the command ids you
 5. **Once things settle**: one summary in the inbox (below).
 6. **Add-ons that no longer match, hit a data format change or failed their samples**: their row in Settings offers "Let Tangu adapt". See "When the base changes: Let Tangu adapt".
 
-"Changed version" means the base's version now differs from the one recorded at this add-on's last check, upgrade or rollback alike. When the base is a development copy (same version number, changing contents), the host doesn't record its versions, so the version-driven steps (data check, samples, summary) are not triggered by edits to its code; the hook checkup still runs.
+"Changed version" means the base's version now differs from the one recorded at this add-on's last check, upgrade or rollback alike. The host still checks hooks on a development copy of the base. It skips that copy when recording the base's hooks and events by version, recording version changes for the summary, and running samples automatically. Editing the base's code with the same version number doesn't trigger a data format check.
 
 **Rolling back resumes on its own**: hook results are not saved, so when the base comes back to a version that matches (for example, the user rolls it back), the hooks resume. The data check remembers the base version under which your reads were last allowed, and samples remember the "add-on version @ base version" pair, so rolling back to a version that was allowed or passed resumes those too. An add-on paused for repeated errors stays paused until the user clicks "Turn back on".
 
@@ -961,7 +972,7 @@ ctx.base.commands.overlay('export', { hotkey: 'Mod+Shift+E' }, { optional: true 
 | Before / after a command, command overlays | the base has started and its setup has settled this launch, and the command still isn't registered (until then it is "waiting for it to register": commands registered later at runtime are not an error) |
 | `on('activity:<name>')` | the base's current version neither declares the name in manifest `events` nor has logged it on this device, while an earlier version was seen declaring it |
 | View anchors (`insert` / `on`) | 3 opens of the view in a row without it, and never seen under the base's current version |
-| Menus | the match is ambiguous: one text matches two items in a menu, or it has matched two menus that look different (see the menu items under "Adding to the base plugin's UI"). As long as no menu has matched, it can't be judged, and that includes the base changing that text: your item just stops appearing |
+| Menus | An ambiguous match counts as gone. This happens if a text matches two items in one menu, or matches two different menus in the same UI language. The host can't tell when it has never seen a match or when the menu no longer matches after a language change. When the menu only changes the text you match on, your item stops appearing and the checkup doesn't count that alone as gone. |
 | Styles, data reads, the other `on` routes, activity names the base never declared | can't be judged, so never marked "no longer matches" |
 
 **What the user sees**:
@@ -991,7 +1002,7 @@ Anything it can't tell doesn't pause: no file yet, an unreadable or very large f
 
 **What the user sees**: the row in Settings shows "Data format changed · Needs your OK", names what changed (up to 3 fields, for example “settings.limit” is gone), says that its reads of the base's data are paused while everything else keeps running, and offers "Turn on anyway" and "Let Tangu adapt"; the summary counts it as waiting for the user to confirm a data format change. "Turn on anyway" means the user confirms it copes with the new format: the choice is saved per add-on and base version and survives a restart; the next base version is compared again; rolling the base back to the allowed version resumes reads on its own.
 
-**Who runs into it**: for now only add-ons made on this device (development copies, see "Reading the base's data, read-only") can read this JSON. Add-ons installed from the store or dropped into the plugins folder can't read it, so they have no field records and this check never applies to them. An adapter keeps separate records for each side.
+Add-ons made on this device and Store add-ons with permission can both leave field records and encounter this check. An adapter keeps separate records for each side, and the host checks permission for the base whose data it reads.
 
 **Writing reads that don't trip it**:
 
@@ -1053,11 +1064,11 @@ The checkup only checks that anchors are still there. If a new base version chan
 ```
 
 - Each case runs a few registered commands in order and compares **the last step's return value** with the expectation. A command is looked up in the add-on first, then in the base; use the short id (the full `amadeus:<plugin>:<id>` works too); `args` may be left out. Use the earlier steps to set up the moment you want to check (for example, let the new base version write a record itself); the last step is usually one of the add-on's own commands that reads the value to check and `return`s it.
-- When to ship them: when the add-on reads the base's data or computes from what the base produced (a count, a total, a date), **and one of the base's own commands produces that** (adding an item, finishing a round, a command that returns it). A case then runs those base commands first and reads the value through the add-on. If the base only produces it from clicks in its view or on its own timer, a case can't reach it: ship no samples and tell the user why. The value a case ends on must come from what the base hands the add-on (a command's receipt, the second argument of `commands.after`, or a vault file the base writes), not from `data.read()` or `storage`. Reading the base's data is fine for the add-on itself; only the automatic samples check runs with those reads closed (see the note on reading the base's saved data below), so a case relying on them fails there even though it passes in the development sandbox. When the value is only reachable through `data.read()` or `storage`, keep the add-on as designed, ship no samples, and say so. Never ship an empty `cases` array (the host reads it as "samples can't be read"), and never a case that only feeds the add-on's own command input you made up: it passes whatever the base does, so it checks nothing.
+- Write a sample for a workflow when the base has a command that can produce the result you want to check. Run the base's command first, then get the result through one of your add-on's commands. You can check the base command's receipt (the second argument of `commands.after`) or use your add-on command to read a vault file the base wrote. Both approaches work without permission to read the base's saved data. Samples can't trigger actions that only happen after a click or on a timer. The host reports an empty `cases` array as "samples can't be read".
 - If a step's command throws or isn't found, that case fails (what came back reads `error: …`). When the host runs them automatically, cases run in order and stop at the first one that fails; the `samples` action in the sandbox reports every case.
 - Cases can only run commands: no clicking and no reading files. The sandbox's vault and plugin data start empty, so a case creates the data it needs. The host waits until both the add-on's and the base's setup have finished before it runs the first step.
 - When the host runs samples automatically, every system dialog (open file, pick a folder, Save as, message boxes) and the page's `alert` / `confirm` / `prompt` is answered on the spot as if the user cancelled; nothing appears (an `<input type=file>` gets a `cancel` event). The command carries on with whatever it gets back after the cancel. Don't make a case depend on a choice made in a dialog.
-- Reading the base's saved data (`ctx.base.data.read()`, `ctx.base.storage`): the samples sandbox gives the add-on the same permission it has in the user's copy. Add-ons whose samples run automatically are never development copies, and for now add-ons installed from the store or dropped into the plugins folder can't read that data (only development copies made on this device can), so that step can't read it in the sandbox either and the result says so. To check what the base produced, use the return value of its command (the second argument of `ctx.base.commands.after`) or a file it writes to the vault (`ctx.base.files`). When Tangu runs the samples in the development sandbox with the `samples` action, the add-on is a development copy and can read it.
+- When samples run automatically, the sandbox follows the user's choices for whether the Store add-on can read the base's saved JSON and data folder. Adapters are checked separately for each base. Add-ons dropped into the plugins folder are still denied. When Tangu uses the `samples` action in the development sandbox, the development copy's permissions apply. Set up the data in either sandbox before checking it.
 - `expect` takes one of two forms: `equals` must match exactly; `contains` compares only the keys you wrote (the same goes for nested objects; arrays must have the same length and match item by item; other values must be equal). Values are JSON.
 - Return values must be plain data, as above.
 - Limits: 64 KB per file, at most 10 cases, at most 8 steps per case, 80 characters per case name, 160 per command id, 4 KB for each step's `args` and each expectation as JSON, and 20 seconds per step. A step still running after 20 seconds counts as "can't run" with the reason "they took too long" (usually stuck on a dialog of its own), not as a failure.
@@ -1084,7 +1095,7 @@ When an add-on's row says "Paused · no longer matches", "Data format changed ·
    - the copy's `id`, `version` and the plugins in `extends` must not change; `minVersion` may only go up;
    - no `tangu-plugins/`, `skills/` or `agents/`, no turning into a content add-on without code, and it must pass the add-on gate;
    - it runs in the samples sandbox against the installed new base, and every required hook must attach;
-   - the installed add-on's samples run first; the copy's samples are used only when the original ones can't run because a command was renamed, and the card then says how many samples changed.
+   - the host uses the installed add-on's samples first. It can use the copy's samples if it can't read the installed samples or if an original sample step can't find its command. The card reports how many samples changed.
 3. A card arrives in the inbox:
    - Checks passed: "is adapted". The card lists what the host found: hooks gone, hooks made optional, hooks added, permissions, network or dependencies newly requested in the manifest, and how many samples changed. A hook that followed a renamed command to its new name is only noted, not counted as gone. The important ones go into the title: "is adapted, but 1 hook(s) are gone", "… but 1 hook(s) became optional", "… and its manifest asks for 1 more item(s)". Buttons: "Use it", "See changes", "Discard".
    - Checks failed, Tangu said it can't, the session failed, or it ran over 30 minutes: "Couldn't adapt", with the reason and no "Use it".
@@ -1094,14 +1105,50 @@ When an add-on's row says "Paused · no longer matches", "Data format changed ·
 
 What authors can do:
 
-- Ship `samples.json` (see the previous section). The host uses it to tell whether Tangu's change works; without samples it can only check that the hooks attach.
+- Ship a sample file and name its path in `samples` in the manifest (see the previous section). The host uses it to tell whether Tangu's change works. Without samples, it can only check that the hooks attach.
 - Base authors: say in `CHANGELOG.md` which command ids, class names and activity names changed in each version. Tangu reads it first when adapting.
 - Get required versus optional hooks and your samples' expectations right. An adaptation can't pass by doing less: removing hooks that no longer match, turning required hooks into optional ones and changing a sample's expectation are all counted by the host against the installed copy and shown on the card.
 - A store add-on keeps its folder, package id and version after a swap, and its access to the base's data is judged the same way (editing it here doesn't make it "made on this device"). When the author publishes a new version, the user clicks "Update" in the store to switch to the author's copy.
 
 The backup lives in `~/.forsion/addon-rebase/<job>/backup`, not in `.plugin-versions`. The last 2 swaps per add-on keep a backup; it is deleted when used by "Undo adaptation" or when the job is cleared.
 
-Known gap: reinstalling the same version of a locally adapted store add-on overwrites in place without removing extra files, so the result can be a mix of old and new files. Same-version reinstalls behave this way for every plugin.
+### Reinstalling a locally adapted Store add-on (experimental)
+
+After a Store add-on has been swapped for a copy Tangu adapted on this device, choosing "Reinstall" for the same version first backs up the copy that is installed. The host keeps the backup outside the version store and replaces the whole folder with the unpacked Store package. After replacement, the installed files match the unpacked package file for file. Your add-on should work without any files left over from earlier installs. If the two digests already match, the host skips the replacement and backup.
+
+As long as the backup exists and the reinstalled copy is still in place, the user can choose "Undo reinstall" on the add-on's row under Settings › Plugins › the base plugin › Add-ons.
+
+When a newer Store version is available, the user can choose "Update" as usual. If the adapted copy is still installed, the host keeps it in the version store. When that copy can be saved, it replaces any kept copy with the same version number. Users can also open "Versions" on the Store listing, choose a compatible older version and click "Roll back to this version". The host uses a kept copy if it has one, or installs that version from the Store.
+
+### Building the whole add-on into the base plugin (experimental)
+
+When a new version of the base includes all of an add-on's features, declare `absorbs` in the new version's `manifest.json`. Each entry names the package ID from the add-on's manifest and the folder digest of the release you built in. For example, use `"absorbs": [{ "addon": "anki-export", "digest": "ft1:…" }]` with the full digest in place of the example value. This release supports merging the whole add-on at once.
+
+If someone proposed the add-on to you, open your base plugin under "My submissions" and find "Proposals received". If a "Package digest" is shown, choose "Copy digest". From this repository's TypeScript code you can also import `addonFolderDigest` from `desktop/electron/addonDigest.ts` and call `addonFolderDigest(dir)` with the unpacked plugin root for that release. It returns `ft1:` followed by 64 lowercase hexadecimal digits, or `undefined` if it can't compute a digest.
+
+1. Recursively list regular files under the unpacked plugin root. Empty directories are skipped. Exclude any path with a segment named `__MACOSX`, `.DS_Store`, `Thumbs.db` or `desktop.ini` regardless of case, and any file whose name starts with `._`.
+2. Join relative path segments with `/`, normalize to Unicode NFC and sort by the paths' UTF-8 bytes. The root must have exactly one `manifest.json` (case-insensitive). The digest is unavailable if normalized paths collide, including across case, or if there are links, special files, read errors, more than 5,000 files or more than 200 MiB of content.
+3. Feed SHA-256 `ft1\n` first (with a trailing newline). For each file in order, feed its path length in bytes as a 4-byte unsigned big-endian integer, its UTF-8 path bytes, its content length as an 8-byte unsigned big-endian integer, then its raw content. Prefix the lowercase hexadecimal result with `ft1:`.
+
+This local check uses only the desktop "Plugin add-ons" switch and applies to installed copies of the add-on and base.
+
+- A matching digest makes the host turn off the add-on and keep its files and the user's switch as they were. The "Add-ons" section shows "Built into the original" with "Remove…" and "Turn on anyway". The first opens the add-on's own details page. The second lets it keep running on this base version. The checkup summary after a version change also says it was built into this version.
+- When the digest differs, for example because the user edited or adapted the copy, the host just says the base already has a similar feature. An unreadable manifest, unrecognized digest prefix or unavailable digest doesn't cause an automatic pause or a mismatch notice.
+- If the base goes back to an older version without that `absorbs` entry, an add-on turned off by that entry comes back automatically. The user's own off switch still applies. A matching declaration from either base turns off the whole adapter unless the user has allowed it to keep running for that declaration.
+
+### Sending a proposal to the base plugin's author (experimental)
+
+In the Store's "My submissions", choose "New submission". Upload the add-on ZIP, choose "Propose to the author" and click "Send to the author". The base plugin's author gets an "Add-on proposal" card in the Inbox, with where the add-on hooks in, the proposer's note and the label "Not reviewed by Forsion".
+
+- The author can choose "Recommend", "Plan for next version" or "Decline…". Declining requires a short note the proposer can see. "Plan for next version" records the author's plan. Once the add-on has been built in, declare `absorbs` in the new version's manifest.
+- The author can also choose "Stop proposals from this person" to stop receiving that person's proposals for this plugin. "Undo" starts accepting them again.
+- Reply and block actions become available once the Inbox fetches this proposal's details from the server and identifies the signed-in account. When it can't fetch the details, the card shows what was in the message. "View in Store" can still open the submissions page. The proposer gets a read-only card with the author's decision and a "View in Store" action.
+
+The Inbox only shows proposal information. To try the add-on, open "Proposals received" on the submissions page, use "Download in the web account center" to get the package and try it in the plugin sandbox. Older engines display the proposal as a regular message.
+
+### Collection subscriptions (experimental)
+
+When users subscribe to your collection, they can see the add-ons you put in it later under Store › Installed › Subscribed collections, marked "N new". Servers that support account-level collection subscriptions show the list and the new items on other devices signed in to the same account. New add-ons install only after users choose "Review" and opt in. Choosing "Unsubscribe" for the collection keeps their existing add-on subscriptions.
 
 ### Complete examples
 
