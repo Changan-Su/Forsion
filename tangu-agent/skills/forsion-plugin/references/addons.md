@@ -62,6 +62,9 @@ them in place, even when a sample has the same name as the plugin the user insta
   before unpacking, and the engine skips every package whose manifest has `extends`.
 - The store won't turn an installed ordinary plugin into an add-on in place (old files would survive the unpack):
   publish the add-on under a new id, or have users uninstall the old plugin first. The phone store refuses add-ons.
+- Reinstalling the same version from the store replaces the add-on's whole folder with the store package (a copy Tangu
+  adapted on this device is backed up first; Settings offers "Undo reinstall"). Afterwards the folder matches the
+  package file for file: never rely on files left in it; keep what must survive in `saveData` / `ctx.storage`.
 
 ## Manifest
 
@@ -124,9 +127,9 @@ its steps. Typical requests: "给闪卡加个朗读按钮", "back up after Expor
   data (vault files, the JSON it saves, `ctx.storage`). A bundled `main.js` (long minified lines) still carries these
   as strings: search it for `registerCommand`, `registerView`, `class="`, `className`, the CSS it injects. What the
   code can't tell you, the sandbox shows (step 5).
-- **Step 4, the Creations project.** Only an add-on made on this device — a Creations project the user runs with "Load
-  into Forsion" — may read the base's saved JSON and data folder (others get `addon-data-denied`), so this is where it
-  always goes. Clicking the `forsion-creation` card is the go-ahead. The reply that asks for that click ends with the block,
+- **Step 4, the Creations project.** An add-on made on this device — a Creations project the user runs with "Load
+  into Forsion" — reads the base's saved JSON and data folder without asking (a copy put in the plugins folder gets
+  `addon-data-denied`; a store add-on needs the user's permission), so this is where it always goes. Clicking the `forsion-creation` card is the go-ahead. The reply that asks for that click ends with the block,
   written by you in that reply: the example you just read in the forsion-creations skill is not on the user's screen, and a
   reply that only says "the button below" shows them nothing to click. Write `manifest.json` and `main.js` at the project
   root (`main.js` only when it has code: a data-only add-on leaves out `main`, see "Manifest"), and, in the same step, its
@@ -151,8 +154,9 @@ its steps. Typical requests: "给闪卡加个朗读按钮", "back up after Expor
   a field it reads). That is how Forsion notices when a later version of the base keeps a name but changes what it means,
   and what "Let Tangu adapt" checks a fix against. A case's value must come from what the base hands the add-on (a
   command's receipt, the second argument of `commands.after`, or a vault file the base writes), not from `data.read()`
-  or `storage`. Reading the base's data is fine for the add-on itself; only the automatic samples check runs with those
-  reads closed ("Samples" below), so a case relying on them fails there even though it passes in your sandbox. When the
+  or `storage`. Reading the base's data is fine for the add-on itself; the checks Forsion runs by itself allow those
+  reads only with the user's permission, and the one after "Let Tangu adapt" never ("Samples" below), so a case relying
+  on them fails there even though it passes in your sandbox. When the
   value is only reachable through `data.read()` or `storage`, keep the add-on as designed, ship no samples, and say so
   in step 6. Run them in the sandbox with `plugin_sandbox_inspect` action `samples`
   and fix until they pass; with no sandbox tool in this session, ship them anyway and say they are untested. No samples
@@ -187,7 +191,7 @@ keep working when the base redraws or restyles its UI; the last three follow the
 | something to happen before / after one of its actions (confirm, back up, log, chain another step) | `ctx.base.commands.before` / `.after('<command id>', …)` | no |
 | a command renamed, given another default key, or hidden | manifest `overlay.commands` (no code) or `ctx.base.commands.overlay` | no |
 | to react when the base did something (a round ended, a file was saved, settings changed) | `ctx.base.on('activity:<event>' \| 'achievement:<id>' \| 'data' \| 'file:<glob>', …)` | no |
-| to use the base's data (export, statistics, search) | `ctx.base.files(glob)` + `ctx.app.readFile`; `ctx.base.data.read()`, `ctx.base.storage.*` (made-here add-ons only) | no |
+| to use the base's data (export, statistics, search) | `ctx.base.files(glob)` + `ctx.app.readFile`; `ctx.base.data.read()`, `ctx.base.storage.*` (made here, or a store add-on the user allowed) | no |
 | a new action or a new panel of its own | the add-on's own `ctx.registerCommand` / `ctx.registerView` (grouped under the base on the New tab page) | no |
 | a button, badge or line **inside** one of the base's views | `ctx.base.view('<view id>').insert(selector, el)`; `.on()` to listen to its clicks, `.text()` to read what it shows | **yes** |
 | an item in a menu the base opens | `ctx.base.menu({ has: '<an existing item's text>' }).add(…)` | **yes** |
@@ -330,16 +334,28 @@ that settles one microtask later (same value / reason).
   reconciliation for `syncData` blobs). `null` = never saved; unreadable / broken JSON rejects
   (`code: 'plugin-data-unreadable'`). Never treat a rejection as empty.
 - `ctx.base.storage.readText(path)` (missing file → `null`) and `ctx.base.storage.list(path?)` (missing folder → `[]`;
-  entries like `ctx.storage.list` plus `isDir`): the base's data folder, app layer only (no `vault()` layer yet).
+  entries like `ctx.storage.list` plus `isDir`): the base's data folder.
+- **App layer only**: `data.read()` is the JSON it saved; `storage` has no `vault()` layer, and a path starting with
+  `vaults/` throws `TypeError`. The main process refuses any read request that names a vault (`addon-data-denied`),
+  even the current one.
 - No writes. To change the base's data, edit its vault files or run its commands.
-- Saved JSON and the data folder: only **add-ons made on this device** can read them in phase 1 — a project in the
-  Creations folder run with "Load into Forsion" (development copy) that doesn't shadow an installed plugin, and no store
-  install of the same package on this device. Others reject with `code: 'addon-data-denied'`, `reason: 'not-local'`. Bases that keep tokens in their JSON
-  (`server-admin`, `forsion-health`, `forsion-plugin-obsidian-bridge`, `forsion-extend`, `forsion-business`) reject
-  with `reason: 'sealed'`. `ctx.secrets` and host-held account channels are never available.
+- Who may read the saved JSON and the data folder (vault files: everyone), each base on its own:
+  - **made on this device**: a Creations project run with "Load into Forsion" that doesn't shadow an installed plugin,
+    with no store install of the same package on this device. Always.
+  - **from the store**: only if the user allowed it for that base, on the subscribe card (ticked by default) or with
+    "Read data" in Settings › Plugins › <base> › Add-ons (applies from the next read). Else `code: 'addon-data-denied'`,
+    `reason: 'not-allowed'` (the message names that place). On another device, a base the account has no choice for
+    stays refused until the user decides.
+  - anything else (put in the plugins folder by hand, a development copy shadowing an install): `reason: 'not-local'`.
+  - Bases that keep tokens in their JSON (`server-admin`, `forsion-health`, `forsion-plugin-obsidian-bridge`,
+    `forsion-extend`, `forsion-business`): `reason: 'sealed'` for every add-on. `ctx.secrets` and host-held account
+    channels are never available.
+- So expect a refusal: catch it, keep the add-on's other features working, and say where to allow it; never treat it
+  as empty. The main process checks again, but this is a contract, not a sandbox: read only through `ctx.base` /
+  `ctx.bases`, never call the host's bridge (`window.tangu`) yourself.
 - `data.read()` returns a recording view: the host keeps a local note of which fields you read (path + type, no
-  values; `Object.keys` / `for…in` / spread mark the object as enumerated, `in` / `hasOwnProperty` mark the key as
-  probed). It is not structured-cloneable: `JSON.parse(JSON.stringify(x))` before `postMessage` / IndexedDB.
+  values; `Object.keys` / `for…in` / spread / `JSON.stringify` mark the object as enumerated, `in` / `hasOwnProperty`
+  / `Object.hasOwn` mark the key as probed). It is not structured-cloneable: `JSON.parse(JSON.stringify(x))` before `postMessage` / IndexedDB.
 - Data format check (experimental · 测试性, 2026-12-08+): after the base changes version, `data.read()` compares the fields you
   read in the last allowed base version with the JSON on disk. Only definite evidence pauses: the parent object is
   still there but the field is gone, or its type is none of the recorded ones (`null` ignored). Fields in array items,
@@ -378,8 +394,8 @@ cards.on('activity:review', async () => {
   only when nothing runs. Saved records, data-format baselines and upgrade notes are kept per side.
 - **Settings**: the adapter is listed under both plugins ("Works with <other>"), with one switch (off on one page = off
   on both). **Original only** on either plugin pauses the whole adapter: half of it makes no sense.
-- **Reading data**: allowed or refused per base (a later install card will ask once per side); don't assume that being
-  able to read one side means the other.
+- **Reading data**: allowed or refused per base (a store adapter gets one permission per side): one side's
+  `data.read()` can succeed while the other's rejects with `not-allowed`. Handle each side on its own.
 - **No loops**: each event carries `cause`, the add-ons whose callbacks led to it (oldest first; absent when the user
   or the base did it). The host never delivers to an adapter an event it caused itself: what the other plugin does
   while your `on()` callback runs, until its promise settles (at most 10 s) and for 300 ms after, counts as yours, so
@@ -450,8 +466,9 @@ name and type but switches it from seconds to milliseconds passes the checkup. S
   host waits for both setups to finish before the first step. In the automatic check every system dialog and page
   `alert` / `confirm` / `prompt` is answered as cancelled on the spot, so don't make a case depend on a dialog.
 - Reading the base's saved data (`data.read()`, `storage`) in an automatic check has the same permission as in the
-  user's copy: auto-checked add-ons are never development copies, and for now store-installed or hand-placed add-ons
-  can't read it, so such a step fails there too. Check the base's results through its command's return value (second
+  user's copy: auto-checked add-ons are never development copies, so a store add-on reads only what the user allowed
+  (an adapter: per base) and a hand-placed one nothing; the check after "Let Tangu adapt" reads nothing. A step that
+  relies on it fails there. Check the base's results through its command's return value (second
   argument of `commands.after`) or a file it writes to the vault (`files`). In the development sandbox (`samples`
   action) the add-on is a development copy and can read it.
 - Return values must be plain data (JSON-shaped, up to 16 KB): `undefined`, `Map`, `Date`, class instances,

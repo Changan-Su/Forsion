@@ -872,6 +872,8 @@ Store add-ons need the user's permission to read the base's saved JSON (`ctx.bas
 
 The main process checks the user's choice again when it reads on the add-on's behalf. This permission relies on add-ons following the API contract, and their code still runs in the host's JavaScript environment. Use `ctx` for these reads and avoid calling the host bridge directly.
 
+These reads only reach the app layer: `data.read()` returns the JSON the base saved, and `storage` reads only the app layer of its data folder. There is no `vault()`, and a path starting with `vaults/` throws a `TypeError` right away. The main process refuses any request that carries a vault selection (`vault`) with `addon-data-denied`, even when it names the current vault. The same applies to an adapter reading through `ctx.bases[…]`.
+
 ### Add-ons on two plugins: adapters (2026-12-09+)
 
 When the user wants two installed plugins joined ("log a glass of water whenever the timer finishes", "check in a habit after each review round"), write **one** add-on that sits on both: not two add-ons, and not just one of the two bases. Read both bases' manifests and code, and check every command, view and activity name against the plugin it belongs to.
