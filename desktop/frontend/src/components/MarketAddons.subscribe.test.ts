@@ -306,6 +306,12 @@ describe('Store › Installed: subscribed add-ons', () => {
     expect(q('[data-subscriptions-switch-off]')).toBeTruthy()
     expect(q('[data-subscription-install]')).toBeNull()
     expect(q('[data-subscription-unsubscribe="here"]')).toBeTruthy()
+    // unsubscribing in this state writes nothing for the data choices (no mark, no IPC)
+    routes['DELETE /market/items/here/subscription'] = () => ({ status: 200, json: { itemId: 'here', subscribed: false } })
+    await click(q('[data-subscription-unsubscribe="here"]'))
+    await click([...q('[data-uninstall-dialog]')!.querySelectorAll('button')].find((b) => b.textContent === 'Unsubscribe')!)
+    expect(cloudFetch.mock.calls.some((c) => c[0].method === 'DELETE' && c[0].path === '/market/items/here/subscription')).toBe(true)
+    expect(localStorage.getItem('forsion.addonDataAccessCellGen.v1')).toBeNull()
   })
 
   it('nothing subscribed, signed out, or the server switch off: nothing at all (the Installed tab stays as it was)', async () => {

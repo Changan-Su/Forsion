@@ -227,15 +227,20 @@ function readPending(): PendingStore | null {
     return plainObject(all) && Object.values(all).every(plainObject) ? all as PendingStore : null
   } catch { return null }
 }
-/** `unreadable`: what a store that can't be read gets. 'keep' = left exactly as it is (nothing written); 'setAside' = its
- *  text is copied under another key first (never overwritten), then the store starts again, so a new note is not lost to
- *  records nobody can read (they could not be sent either way). */
+/** A store that can't be read: its text is copied under another key (never overwritten), then it starts again. Throws
+ *  when the copy can't be made (then nothing is removed). */
+function setPendingAside(): void {
+  localStorage.setItem(`${PENDING_KEY}.unreadable.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`, localStorage.getItem(PENDING_KEY) ?? '')
+  localStorage.removeItem(PENDING_KEY)
+}
+/** `unreadable`: what a store that can't be read gets. 'keep' = left exactly as it is (nothing written); 'setAside' = set
+ *  aside first (`setPendingAside`), so a new note is not lost to records nobody can read (they could not be sent either way). */
 function writePending(account: string, fn: (r: Record<string, unknown>) => void, unreadable: 'keep' | 'setAside'): void {
   try {
     let all = readPending()
     if (!all) {
       if (unreadable === 'keep') return
-      localStorage.setItem(`${PENDING_KEY}.unreadable.${Date.now()}`, localStorage.getItem(PENDING_KEY) ?? '')
+      setPendingAside()
       all = {}
     }
     const mine = all[account] ?? {}
@@ -378,8 +383,12 @@ async function replayOne(account: string, p: PendingDataChoice): Promise<'ok' | 
     const pkg = p.pkg[k]
     // the add-on sits on another package there now: the choice was for the old one, never this one (the account asks again)
     if (!pkg || !parents.some((x) => x.id === k && x.packageId === pkg)) continue
-    // changed here since it was made (Settings): this device's choice now stands
-    if (p.here ? now[pkg] !== p.here[k] : now[pkg] !== undefined && now[pkg] !== v) continue
+    // changed here since it was made (Settings): this device's choice now stands. A "no" still goes while this device says
+    // "yes" as it did then, or can't tell what it said then (its save failed: the "no" is what the user chose); it is
+    // held back only by a "yes" given here since. A "yes" goes only while this device has what it had then (not known
+    // then: unless this device says "no" now).
+    const cur = now[pkg], then = p.here ? p.here[k] : undefined
+    if (v === false ? p.here !== null && cur === true && then !== true : p.here !== null ? cur !== then : cur === false) continue
     send[k] = v
   }
   const theirs = s.dataAccess ?? {}
@@ -397,8 +406,8 @@ async function replayOne(account: string, p: PendingDataChoice): Promise<'ok' | 
     // anything else about this one item: its note stays for next time, the notes after it still go
     return 'ok'
   }
-  // the PUT found no subscription (undone while it was on its way) and made one: that is undone again
-  if (plainObject(answer) && answer.created === true) await unsubscribeAddon(p.itemId).catch(() => {})
+  // the PUT found no subscription (undone while it was on its way) and made one: that is undone again (still this account)
+  if (plainObject(answer) && answer.created === true && (await currentAccount()) === account) await unsubscribeAddon(p.itemId).catch(() => {})
   clearPendingDataChoice(account, p.itemId, p)
   return 'ok'
 }
@@ -539,7 +548,7 @@ export const pluginBySlug = (slug: string, plugins: readonly AmadeusPlugin[] = u
  * `here` = the uninstall did not happen (already said).
  */
 export async function unsubscribeAndRemove(account: string, itemId: string, slug: string, name: string): Promise<{ here: boolean; removed: boolean }> {
-  bumpCellGen(itemId) // before it leaves: a replay of a noted choice that already read the cell sends nothing now
+  if (addonsEnabled()) bumpCellGen(itemId) // before it leaves: a replay of a noted choice that already read the cell sends nothing now
   await unsubscribeAddon(itemId)
   forgetHere(account, itemId)
   clearPendingDataChoice(account, itemId) // a choice still on its way belonged to that subscription
@@ -595,9 +604,11 @@ export async function restoreSubscriptions(env: RestoreEnv): Promise<RestoreResu
   try { list = await env.list() } catch { return null } // signed out / switch off / offline: nothing to do this round
   // The list is whoever the token belonged to when it was asked: if the account moved meanwhile, it is not this account's.
   if (env.epoch() !== started || (await env.account()) !== account) return null
-  // still noted after that = the account's cell for it is not the choice made here yet: not installed from it this round
-  // (the notes can't be read = which ones is not known: none of them this round)
+  // still noted after that = the account's cell for it is not the choice made here yet: not installed from it this round.
+  // The notes can't be read = which ones is not known: none of them this round, and the notes are set aside (kept under
+  // another key) so the next round goes ahead; what they held is installed from the account's answer from then on.
   const notes = env.replayPending ? pendingDataChoicesKnown(account) : []
+  if (!notes) { try { setPendingAside() } catch { /* can't be copied: left as it is (held again next round) */ } }
   const held = notes ? new Set(notes.map((p) => p.itemId)) : null
   const out: RestoreResult = { installed: [], failed: [], skipped: {} }
   const device = readDevice(account)

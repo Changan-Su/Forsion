@@ -730,24 +730,55 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
     expect(pendingDataChoices('acc-1')).toEqual([])
   })
 
-  it('B P1 the notes can\'t be read: nothing is sent, no note is cleared over them, restore holds every add-on back; a new note sets them aside, never overwrites them', async () => {
+  it('B P1 the notes can\'t be read: nothing is sent or cleared over them; restore holds every add-on back once and sets them aside (the next round goes ahead); a new note sets them aside too, never overwrites them', async () => {
+    const KEY = 'forsion.addonDataAccessPending.v1'
+    const aside = () => Object.keys(localStorage).filter((k) => k.startsWith(`${KEY}.unreadable.`)).map((k) => localStorage.getItem(k))
     for (const broken of ['{ "acc-1": { broken', '[]', '{ "acc-1": 5 }']) {
       localStorage.clear(); calls = []
-      localStorage.setItem('forsion.addonDataAccessPending.v1', broken)
+      localStorage.setItem(KEY, broken)
       await replayDataChoices('acc-1')
       expect(calls).toEqual([])
       clearPendingDataChoice('acc-1', X)
-      expect(localStorage.getItem('forsion.addonDataAccessPending.v1')).toBe(broken)
+      expect(localStorage.getItem(KEY)).toBe(broken)
       const e = env({ items: [sub('a1')] })
       e.replayPending = async () => {}
       const out = await restoreSubscriptions(e)
       expect(e.installs).toEqual([])
       expect(out?.skipped.a1).toBe('data-access')
+      expect(aside()).toEqual([broken])
+      expect(localStorage.getItem(KEY)).toBeNull()
+      expect((await restoreSubscriptions(e))?.installed).toEqual(['a1'])
+      // a new note over notes that can't be read: set aside the same way first
+      localStorage.setItem(KEY, broken)
       took({ 'p-tally': false })
-      const aside = Object.keys(localStorage).filter((k) => k.startsWith('forsion.addonDataAccessPending.v1.unreadable.'))
-      expect(aside.map((k) => localStorage.getItem(k))).toEqual([broken])
+      expect(aside()).toEqual([broken, broken])
       expect(pendingDataChoices('acc-1').map((p) => p.itemId)).toEqual([X])
     }
+  })
+
+  it('a "no" whose save here failed while this device\'s choices could not be read, and whose PUT failed: once they read "yes" again, the "no" still goes (restore holds it back until then)', async () => {
+    local = null
+    note('acc-1', X, { 'p-tally': false }) // nothing known here then
+    local = { [SX]: { tally: true } } // readable again: the old "yes"
+    putFail = { status: 503 }
+    const e = env({ items: [sub(X)] })
+    e.replayPending = replayDataChoices
+    const out = await restoreSubscriptions(e)
+    expect(e.installs).toEqual([])
+    expect(out?.skipped[X]).toBe('data-access')
+    expect(pendingDataChoices('acc-1')).toHaveLength(1)
+    putFail = null
+    await replayDataChoices('acc-1')
+    expect(cell).toEqual({ 'p-tally': false })
+    expect(pendingDataChoices('acc-1')).toEqual([])
+    // a "yes" noted with nothing known here then: not sent once this device says "no"
+    cell = {}
+    local = null
+    note('acc-1', X, { 'p-tally': true })
+    local = { [SX]: { tally: false } }
+    await replayDataChoices('acc-1')
+    expect(cell).toEqual({})
+    expect(pendingDataChoices('acc-1')).toEqual([])
   })
 
   it('a refusal about one item does not hold up the notes after it; one not about the item (switch off, 5xx) stops the round, every note kept', async () => {
