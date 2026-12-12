@@ -447,15 +447,33 @@ describe('card 3: human handover generation and handoverHuman (12-09)', () => {
 
   it('posts the handover (no PUT content-owner, no restart), reads the bit back, then bumps and reads back the generation', async () => {
     const f = handoverFixture()
-    expect(await f.seam.handoverHuman!(A)).toEqual({ generation: 1, uncertain: ['human/WidgetData/w_1/data.db'] })
+    expect(await f.seam.handoverHuman!(A)).toEqual({ generation: 1, uncertain: ['human/WidgetData/w_1/data.db'], drained: true })
     expect(f.calls).toEqual(['POST /agent/sync/human-handover', `wait 30000 account ${A}`, 'GET /agent/sync/content-owner?expectedAccount=' + encodeURIComponent(A), 'bump'])
     expect(await f.seam.get(A)).toEqual({ entryRoots: [], mirror: 'keep', human: 'content', humanGeneration: 1 })
     // 已经交接过:照样写、代次 +1
     expect((await f.seam.handoverHuman!(A)).generation).toBe(2)
   })
+  it('returns exactly the handover receipt keys consumed by Extend', async () => {
+    // Extend src/desktop/host.d.ts handoverHuman treats a missing drained field as host_unsupported.
+    const receipt = await handoverFixture().seam.handoverHuman!(A)
+    expect(Object.keys(receipt).sort()).toEqual(['drained', 'generation', 'uncertain'])
+  })
+  it('forwards drained=false with uncertain paths and advances the generation again on retry', async () => {
+    const reply = { ok: true, human: true, agents: false, drained: false, uncertain: ['human/WidgetData/w_1/data.db'] }
+    const f = handoverFixture({ reply })
+    expect(await f.seam.handoverHuman!(A)).toEqual({ generation: 1, uncertain: reply.uncertain, drained: false })
+    expect(f.stored()).toMatchObject({ human: 'content', humanGeneration: 1 })
+    reply.drained = true
+    expect(await f.seam.handoverHuman!(A)).toEqual({ generation: 2, uncertain: reply.uncertain, drained: true })
+  })
+  it.each([{}, { drained: 'false' }])('rejects a missing or non-boolean drain result before the bump (%j)', async fields => {
+    const f = handoverFixture({ reply: { ok: true, human: true, agents: false, uncertain: [], ...fields } })
+    await expect(f.seam.handoverHuman!(A)).rejects.toThrow('engine_owner_unverifiable')
+    expect(f.host.bumpHumanGeneration).not.toHaveBeenCalled()
+  })
   it('an old engine, a failed or garbled reply, or a bit that does not read back throws before any generation is written', async () => {
-    for (const [name, o] of [['old engine', { engine: 'old' as const }], ['500', { status: 500 }], ['no uncertain', { reply: { ok: true, human: true, agents: false } }],
-      ['bad path', { reply: { ok: true, human: true, agents: false, uncertain: ['agents/x/MEMORY.md'] } }], ['readback', { readback: false }]] as const) {
+    for (const [name, o] of [['old engine', { engine: 'old' as const }], ['500', { status: 500 }], ['no uncertain', { reply: { ok: true, human: true, agents: false, drained: true } }],
+      ['bad path', { reply: { ok: true, human: true, agents: false, drained: true, uncertain: ['agents/x/MEMORY.md'] } }], ['readback', { readback: false }]] as const) {
       const f = handoverFixture(o)
       await expect(f.seam.handoverHuman!(A), name).rejects.toThrow()
       expect(f.calls, name).not.toContain('bump')
@@ -464,7 +482,7 @@ describe('card 3: human handover generation and handoverHuman (12-09)', () => {
   })
   it('external engine mode writes the Human library marker before the owner bit, with nothing uncertain', async () => {
     const f = handoverFixture({ mode: 'external' })
-    expect(await f.seam.handoverHuman!(A)).toEqual({ generation: 1, uncertain: [] })
+    expect(await f.seam.handoverHuman!(A)).toEqual({ generation: 1, uncertain: [], drained: true })
     expect(JSON.parse(readFileSync(join(dir, 'human', '.human-library.json'), 'utf8'))).toMatchObject({ version: 1 })
     expect(readOfflineContentOwns(dir, A)).toEqual({ human: true, agents: false })
   })
