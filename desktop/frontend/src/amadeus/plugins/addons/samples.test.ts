@@ -74,7 +74,7 @@ function installBridge(): void {
 }
 const FAILED = { result: 'failed', case: '复习一轮后下次在一天后', index: 0, step: 2, expected: '$.days = 1', got: '$.days = 86400000' }
 
-async function relaunch(sources: ExternalPluginSource[], opts: { keepRuns?: boolean; disabled?: string[] } = {}): Promise<void> {
+async function relaunch(sources: ExternalPluginSource[], opts: { keepRuns?: boolean; disabled?: string[]; choicesRetryMs?: number } = {}): Promise<void> {
   await settle(2)
   const kept = Object.entries({ ...localStorage }).filter(([k]) => k.startsWith('forsion.pluginAddons.'))
   for (const id of [...st().activeIds].reverse()) st().disable(id)
@@ -83,7 +83,7 @@ async function relaunch(sources: ExternalPluginSource[], opts: { keepRuns?: bool
   usePluginStore.setState({ plugins: [], activeIds: [], disabledIds: opts.disabled ?? [], disposers: {}, lastSetupError: {}, initialized: false, commands: [], views: [], settings: [] })
   resetAddonDataForTest()
   resetAddonFaultsForTest()
-  control.resetAddonControlForTest({ summarySettleMs: 0 })
+  control.resetAddonControlForTest({ summarySettleMs: 0, ...(opts.choicesRetryMs ? { choicesRetryMs: opts.choicesRetryMs } : {}) })
   if (!opts.keepRuns) runs.length = 0
   g.__ctx = {}
   env.sources = sources
@@ -418,6 +418,83 @@ describe('C3:商店拓展读原插件数据要看用户的选择', () => {
     expect(runs).toHaveLength(0) // 选择还没读到:不发
     release!(); await settle()
     expect(runs.map((r) => [r.req.id, r.req.baseData])).toEqual([[MID, true]])
+    resetAddonDataChoicesForTest()
+  })
+
+  const MID = 'market-0f0e0d0c-0b0a-4908-8706-050403020100'
+  const MADDON = () => src(MID, `${keep(MID)}
+    ctx.base.commands.after('export', () => {})`, { apiVersion: 2, version: '0.1.0', name: '下次复习', extends: [{ id: 'flashcards' }], dir: MID, samples: 'samples.json' })
+  const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+  const until = async (fn: () => boolean, timeout = 3000): Promise<void> => { const end = Date.now() + timeout; while (!fn() && Date.now() < end) await wait(10) }
+
+  it('选择读不出来(R2 P1-5):不按「不给」跑、不记结果,接着扣着;隔一阵再读,读到「给」→ 体检接上,带 baseData: true 发出', async () => {
+    let readable = true
+    const get = vi.fn(async () => (readable ? { ok: true, choices: { [MID]: { flashcards: true } } } : { ok: false }))
+    ;(window as unknown as { tangu: Record<string, unknown> }).tangu.addonDataAccess = { get, set: vi.fn(), onChanged: () => () => {} }
+    resetAddonDataChoicesForTest()
+    env.sources = [BASE('1.0.0'), MADDON()]
+    await st().loadExternal(); await settle()
+    expect(runs).toHaveLength(0) // 新装的:不跑
+    // 原插件换版后重启;这一次主进程读不出那份选择(文件一时读不了)
+    readable = false
+    resetAddonDataChoicesForTest()
+    await relaunch([BASE('2.0.0'), MADDON()], { choicesRetryMs: 30 })
+    await settle(10)
+    expect(status(MID)).toMatchObject({ holdReason: 'sample-checking' })
+    expect(runs).toHaveLength(0) // 不知道 = 不跑(负对照:按「不给」当场发出 baseData: false)
+    expect(localStorage.getItem(`${ADDON_SAMPLES_PREFIX}${MID}`)).toBeNull() // 什么结果都没记
+    const tries = get.mock.calls.length
+    await until(() => get.mock.calls.length > tries) // 隔一阵再读
+    expect(runs).toHaveLength(0)
+    readable = true
+    await until(() => runs.length > 0)
+    expect(runs.map((r) => [r.req.id, r.req.baseData])).toEqual([[MID, true]])
+    resetAddonDataChoicesForTest()
+  })
+
+  it('开关关着(关态逐字不变):选择读不出来也一次不读、不重试、不发样例、一个 key 不写', async () => {
+    setAddonsEnabledForTest(false)
+    const get = vi.fn(async () => ({ ok: false }))
+    const onChanged = vi.fn(() => () => {})
+    ;(window as unknown as { tangu: Record<string, unknown> }).tangu.addonDataAccess = { get, set: vi.fn(), onChanged }
+    resetAddonDataChoicesForTest()
+    env.sources = [BASE('1.0.0'), MADDON()]
+    await st().loadExternal(); await settle()
+    await relaunch([BASE('2.0.0'), MADDON()], { choicesRetryMs: 20 })
+    await wait(120)
+    expect(get).not.toHaveBeenCalled()
+    expect(onChanged).not.toHaveBeenCalled()
+    expect(runs).toHaveLength(0)
+    expect(Object.keys({ ...localStorage }).filter((k) => k.startsWith('forsion.pluginAddons.'))).toEqual([])
+    resetAddonDataChoicesForTest()
+  })
+
+  it('读数据的选择变了(R2 P1-5):照另一档跑出来的「没过」不再作数,按此刻这一档重跑', async () => {
+    let choice = false
+    let changed: ((r: unknown) => void) | null = null
+    const get = vi.fn(async () => ({ ok: true, choices: { [MID]: { flashcards: choice } } }))
+    ;(window as unknown as { tangu: Record<string, unknown> }).tangu.addonDataAccess = { get, set: vi.fn(), onChanged: (cb: (r: unknown) => void) => { changed = cb; return () => {} } }
+    resetAddonDataChoicesForTest()
+    env.sources = [BASE('1.0.0'), MADDON()]
+    await st().loadExternal(); await settle()
+    resetAddonDataChoicesForTest()
+    await relaunch([BASE('2.0.0'), MADDON()])
+    await until(() => runs.length > 0)
+    expect(runs.map((r) => [r.req.id, r.req.baseData])).toEqual([[MID, false]])
+    runs[0].resolve(FAILED) // 不给读数据:样例没过
+    await settle(12)
+    expect(status(MID)).toMatchObject({ state: 'sample-failed', holdReason: 'sample-failed' })
+    // 用户在设置里打开「读取数据」(主进程广播)
+    choice = true
+    changed!({ ok: true, choices: { [MID]: { flashcards: true } } })
+    await settle(10)
+    control.runAddonCheckup(); await settle(10)
+    expect(runs.map((r) => [r.req.id, r.req.baseData])).toEqual([[MID, false], [MID, true]]) // 负对照:旧结果照样套着,不重跑
+    expect(status(MID)).toMatchObject({ holdReason: 'sample-checking' })
+    runs[1].resolve({ result: 'passed', cases: 1 })
+    await settle(12)
+    expect(active(MID)).toBe(true)
+    expect(status(MID)).toMatchObject({ state: 'running', sample: { kind: 'passed', cases: 1 } })
     resetAddonDataChoicesForTest()
   })
 })

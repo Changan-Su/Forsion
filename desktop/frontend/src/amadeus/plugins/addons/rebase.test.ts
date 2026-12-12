@@ -122,6 +122,34 @@ describe('④ 换上 / 换回时的本机记录', () => {
     // 适配拓展的数据确认按 <拓展>~<原插件> 记:这一种收
     expect(localStorage.getItem('forsion.pluginAddons.dataOk.v1.review-boost~market-1')).toBe('{"v":1}')
   })
+
+  it('商店同版本重装(R1 P0-5):只写回从重装开始到现在没被别处改过的键;下载期间另一个窗口点的「仍然启用」留着', () => {
+    const a = addon()
+    const OK = 'forsion.pluginAddons.samplesOk.v1.review-boost'
+    const RES = 'forsion.pluginAddons.samples.v1.review-boost'
+    const HOLD = 'forsion.pluginAddons.hold.review-boost'
+    // 重装开始那一刻(适配过的那份在用):样例结论是适配副本的,没放行过
+    localStorage.setItem(RES, 'adapted results')
+    localStorage.setItem(HOLD, 'adapted hold')
+    const since = snapshotAddonRebaseRecords(a)!
+    // 下载期间:另一个窗口点了样例没过那一行的「仍然启用」,还删了熔断那条
+    localStorage.setItem(OK, 'waived during download')
+    localStorage.removeItem(HOLD)
+    // 主进程交回来的:换上适配副本之前的原文
+    const back = { [OK]: null, [RES]: 'store results', [HOLD]: 'store hold' }
+    restoreAddonRebaseRecords(a, back, { since })
+    expect(localStorage.getItem(OK)).toBe('waived during download') // 别处改过:不拿旧记录盖掉
+    expect(localStorage.getItem(HOLD)).toBeNull() // 别处删了:不写回来
+    expect(localStorage.getItem(RES)).toBe('store results') // 没人动过:照旧写回换上前的原文
+  })
+
+  it('不带 since(退回适配前 / 换上后没过自动换回):照旧整份写回', () => {
+    const a = addon()
+    const OK = 'forsion.pluginAddons.samplesOk.v1.review-boost'
+    localStorage.setItem(OK, 'changed after the swap')
+    restoreAddonRebaseRecords(a, { [OK]: null })
+    expect(localStorage.getItem(OK)).toBeNull()
+  })
 })
 
 describe('④b 商店来的拓展:换上前后读原插件数据的判定一致(给 / 不给 / 没表态三档)', () => {
@@ -273,6 +301,23 @@ describe('⑦ 换上后的再体检等拓展和原插件的 setup 都落定才�
     expect(addonSetupUnsettled(pair, { plugins, activeIds: ['flashcards', 'calendar'] }, () => false)).toEqual([])
     expect(addonSetupUnsettled(addon(), { plugins: [base('flashcards'), addon()], activeIds: ['flashcards', 'review-boost'] }, () => true)).toEqual([])
     expect(addonSetupUnsettled(addon(), { plugins: [base('flashcards'), addon()], activeIds: ['flashcards', 'review-boost'] }, (id) => id === 'flashcards')).toEqual(['review-boost'])
+  })
+  it('等着的原插件这一趟 setup 失败了(R3 P1-8):拓展跟着停成 base-off、自己没有报错,也判没过、写明是哪个原插件', async () => {
+    const f = io((t) => (t < 4_000 ? { state: 'waiting', unsettled: ['flashcards'] } : { state: 'base-off' }))
+    const r = await postCheckAddon('review-boost', { ...f, setupError: (id) => (id === 'flashcards' && f.t() >= 4_000 ? 'base exploded' : undefined) })
+    expect(r.pass).toBe(false)
+    expect(r.detail).toContain('base exploded')
+    expect(r.detail).toContain('Review boost') // 假读口里每个 id 都叫这个名字
+  })
+  it('换上之前就开始等、头一眼就没落定的原插件(sleep 之前)失败了:同样判没过', async () => {
+    const f = io((t) => (t === 0 ? { state: 'waiting', unsettled: ['flashcards'] } : { state: 'base-off' }))
+    const r = await postCheckAddon('review-boost', { ...f, setupError: (id) => (id === 'flashcards' && f.t() > 0 ? 'base exploded' : undefined) })
+    expect(r.pass).toBe(false)
+    expect(r.detail).toContain('base exploded')
+  })
+  it('原插件不是这一趟在等的(之前就带着报错 / 用户自己关的):照旧按 base-off 判过(负对照:不看「这一趟等过」就会误判)', async () => {
+    const f = io(() => ({ state: 'base-off' }))
+    expect(await postCheckAddon('review-boost', { ...f, setupError: (id) => (id === 'flashcards' ? 'old error' : undefined) })).toEqual({ pass: true, detail: 'base-off' })
   })
   it('留着(第 2 期第 7 步记下,没改):拓展换上后停在关着 / 原插件关着 / 只跑原版 / 原插件没装,再体检照旧判过 —— 钉住现状,改这条要连同说明一起改', async () => {
     for (const state of ['off', 'base-off', 'original-only', 'base-missing']) {

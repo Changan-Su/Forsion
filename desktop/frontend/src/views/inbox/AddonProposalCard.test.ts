@@ -191,9 +191,14 @@ describe('操作只认鉴权后的详情(Codex 12-12 P0-1)', () => {
   })
   it('推荐 / 屏蔽打的是详情里的提议、父条目、提议人,不是信里 thread 写的;卡上的人名、插件名也按详情', async () => {
     const d = detail('open', null, { parentId: 'item-2', parent: { id: 'item-2', name: '记忆闪卡', installSlug: 'x', packageId: 'flashcards' }, proposer: { id: 'user-7', name: 'kai' } })
-    reply = (req) => req.path.includes('/proposal-blocks/') ? { status: 200, json: { blocked: req.method === 'PUT' } } : { status: 200, json: d }
+    reply = (req) => req.path.includes('/proposal-blocks/') ? { status: 200, json: { blocked: req.method === 'PUT' } }
+      : req.path.endsWith('/respond') ? { status: 200, json: { ...d, status: 'recommended' } } : { status: 200, json: d }
     await show(msg(thread()))
     expect(card()!.textContent).toContain('「kai」给「记忆闪卡」提了一个拓展')
+    // 推荐:请求打的是详情里的那条提议(C5 复核补的:原来这一条只点了屏蔽)
+    await click(btn('recommend'))
+    expect(calls.at(-1)).toEqual({ path: `/market/proposals/${d.id}/respond`, method: 'POST', body: { action: 'recommend' } })
+    expect(card()!.dataset.proposalStatus).toBe('recommended')
     await click(btn('block'))
     expect(calls.at(-1)).toMatchObject({ path: '/market/mine/item-2/proposal-blocks/user-7', method: 'PUT' })
     expect(host.querySelector('[data-proposal-blocked]')!.textContent).toContain('「kai」')
@@ -210,8 +215,46 @@ describe('操作只认鉴权后的详情(Codex 12-12 P0-1)', () => {
     noActions()
     env.me = 'author-1'
     reply = () => ({ status: 200, json: detail('open', null, { id: '33333333-3333-4333-8333-333333333333' }) })
-    await show(msg({ ...thread(), message: '换一封' }))
+    // 换一封信(新的 key):卡重新挂上、真的再 GET 一次,这一次才走到 id 校验(C5 复核:原来沿用同一个 key,第二次没重新拉)
+    const gets = calls.filter((c) => c.path === `/market/proposals/${PID}`).length
+    await show({ ...msg({ ...thread(), message: '换一封' }), id: 'm2' })
+    expect(calls.filter((c) => c.path === `/market/proposals/${PID}`).length).toBe(gets + 1)
+    expect(card()).toBeTruthy()
     noActions()
+  })
+})
+
+describe('切号(C5 复核):详情记下拉它时的账号,点的时候再核一次', () => {
+  const gets = () => calls.filter((c) => c.path === `/market/proposals/${PID}` && (c.method ?? 'GET') === 'GET').length
+  it('拉详情的当中换了号(A 的登录发出 GET,回来时已是 B):这份不认,按 B 再拉一次,角色按 B 判', async () => {
+    env.me = 'user-9' // 提议人 A 打开自己的回信
+    let switched = false
+    reply = (req) => {
+      if (!switched && req.path === `/market/proposals/${PID}`) { switched = true; env.me = 'author-1' } // GET 发出去之后切到了作者 B
+      return { status: 200, json: detail('open') }
+    }
+    await show(msg(thread({ event: 'recommended', status: 'recommended' })))
+    expect(gets()).toBe(2) // 负对照:只拉一次,拿 A 拉的详情配 B 的身份
+    expect(card()!.dataset.proposalRole).toBe('author')
+  })
+  it('点的那一刻已经换了号:不发请求,卡回到只读、重新拉详情;拉回来按新账号判', async () => {
+    await show(msg(thread()))
+    expect(card()!.dataset.proposalRole).toBe('author')
+    const before = gets()
+    env.me = 'user-9' // 切到了提议人
+    await click(btn('recommend'))
+    expect(calls.some((c) => c.path.endsWith('/respond'))).toBe(false) // 负对照:照样以新账号发出 respond
+    expect(gets()).toBe(before + 1)
+    expect(card()!.dataset.proposalRole).toBe('proposer')
+    for (const a of ['recommend', 'plan', 'decline', 'block']) expect(btn(a), a).toBeNull()
+    // 屏蔽同理
+    env.me = 'author-1'
+    await show({ ...msg(thread()), id: 'm3' })
+    expect(card()!.dataset.proposalRole).toBe('author')
+    env.me = 'author-2'
+    await click(btn('block'))
+    expect(calls.some((c) => c.path.includes('/proposal-blocks/'))).toBe(false)
+    expect(card()!.dataset.proposalRole).toBe('author') // 作者 2 也不是提议人:按新拉的详情 + 新账号判
   })
 })
 

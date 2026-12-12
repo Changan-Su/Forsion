@@ -28,6 +28,7 @@ registerMessages({
   // 换上后再体检没过的原因(落进作业、信和卡;按当时的界面语言)
   'addonRebase.post.gone': { zh: '拓展已经不在了', en: 'the add-on is no longer installed' },
   'addonRebase.post.setup': { zh: '启动时出错：{error}', en: 'it failed to start: {error}' },
+  'addonRebase.post.baseSetup': { zh: '原插件「{name}」启动时出错：{error}', en: 'the original plugin "{name}" failed to start: {error}' },
   'addonRebase.post.state': { zh: '换上后状态是「{state}」', en: 'its state after the swap is "{state}"' },
   'addonRebase.post.required': { zh: '{n} 处必需的挂接没对上', en: '{n} required hook(s) do not match' },
   'addonRebase.post.timeout': { zh: '一直没落定', en: 'the add-on did not settle in time' },

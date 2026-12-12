@@ -9,6 +9,7 @@ import { LocaleProvider } from '../i18n'
 import { addonDataChoice, resetAddonDataChoicesForTest } from '../amadeus/plugins/addons/dataAccess'
 import type { AmadeusPlugin } from '../amadeus/plugins/types'
 import { setAddonsEnabledForTest } from '../amadeus/plugins/addons/flag'
+import { resetMarketAddonsSupport } from '../services/marketAddons'
 
 const ID = 'market-0f0e0d0c-0b0a-4908-8706-050403020100'
 const ITEM = ID.slice('market-'.length)
@@ -18,6 +19,8 @@ let cloudFetch: ReturnType<typeof vi.fn>
 let choices: Record<string, Record<string, boolean>>
 let getOk: boolean
 let account: Record<string, boolean> | undefined
+/** 服务端的拓展开关(GET /features 的 market_addons)。 */
+let serverOn: boolean
 let host: HTMLDivElement
 let root: Root
 const tick = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
@@ -29,8 +32,10 @@ beforeEach(() => {
   ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
   localStorage.clear(); localStorage.setItem('tangu_locale', 'en')
   resetAddonDataChoicesForTest(); setAddonsEnabledForTest(true)
-  choices = {}; getOk = true; account = { 'p-aux': true }
+  choices = {}; getOk = true; account = { 'p-aux': true }; serverOn = true
+  resetMarketAddonsSupport()
   cloudFetch = vi.fn(async (req: Req) => {
+    if (req.path === '/features') return { status: 200, json: { market_addons: serverOn } }
     if ((req.method || 'GET') === 'GET' && req.path === '/market/subscriptions') return { status: 200, json: { limit: 500, items: [{ itemId: ITEM, available: true, item: { id: ITEM }, dataAccess: account }] } }
     if (req.method === 'PUT') return { status: 200, json: { subscribed: true } }
     return { status: 404, json: {} }
@@ -90,6 +95,16 @@ describe('C3: the "Read data" switch on the original plugin\'s page', () => {
     await act(async () => { sw('tally').click() }); await settle()
     expect((window as any).tangu.addonDataAccess.set).not.toHaveBeenCalled()
     expect(cloudFetch.mock.calls.filter((c) => c[0].method === 'PUT')).toHaveLength(0)
+  })
+
+  it('the server\'s add-ons switch is off (R2 P1-6): the choice is kept here, but nothing goes to the Store (no market:detail, no subscription calls)', async () => {
+    serverOn = false
+    await mount(['tally'])
+    await act(async () => { sw('tally').click() }); await settle()
+    expect(choices[ID]).toEqual({ tally: true })
+    expect(el('tally')!.dataset.addonDataState).toBe('on')
+    expect((window as any).tangu.marketDetail).not.toHaveBeenCalled()
+    expect(cloudFetch.mock.calls.map((c) => c[0].path).filter((p) => p !== '/features')).toEqual([])
   })
 
   it('a sealed original: no switch at all', async () => {

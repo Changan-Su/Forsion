@@ -50,6 +50,7 @@ import { addonExtendsEntryFor } from '../amadeus/plugins/addons/adapter'
 import { SEALED_BASES } from '../../../shared/addonDataAccess'
 import { MARKET_ITEM_ID } from '../../../shared/products'
 import { getMarketDetail } from '../services/marketService'
+import { marketAddonsSupported } from '../services/marketAddons'
 import { pushDataAccess, type AddonParentRef } from '../services/marketSubscriptions'
 import { ipcErrorText } from '../ipcError'
 import { addonPreswapNotice, addonPreswapRevision, composeAddonPreswapText, marketItemOfBase, subscribeAddonPreswap } from '../amadeus/plugins/addons/preswap'
@@ -189,17 +190,16 @@ function rowView(t: T, a: AmadeusPlugin, base: AmadeusPlugin, baseName: string, 
   const s = addonStatus(a)
   const absorbed = absorbedNote(t, s, locale)
   if (!absorbed) return view
-  // 放行记录读不出来(Codex 12-12):照常跑,给「仍然启用」重新确认(写之前照旧先另存读不出来的原文)
-  if (s.absorbed?.kind === 'unsure' && !view.action) {
-    return {
-      ...view, absorbed,
-      action: (
-        <button type="button" className="btn ghost sm" data-addon-keep-merged={a.id} title={t('settings.amadeusPlugins.addons.keepMergedHint')}
-          onClick={() => { waiveAddonMerged(a) }}>
-          {t('settings.amadeusPlugins.addons.confirmData')}
-        </button>
-      ),
-    }
+  // 放行记录读不出来(Codex 12-12):照常跑,给「仍然启用」重新确认(写之前照旧先另存读不出来的原文)。
+  // 同一行已经有样例没过 / 数据确认的那颗「仍然启用」时两颗都出(C5 复核 P2-8:原来这一颗被藏掉),各管各的
+  if (s.absorbed?.kind === 'unsure') {
+    const keep = (
+      <button type="button" className="btn ghost sm" data-addon-keep-merged={a.id} title={t('settings.amadeusPlugins.addons.keepMergedHint')}
+        onClick={() => { waiveAddonMerged(a) }}>
+        {t('settings.amadeusPlugins.addons.confirmData')}
+      </button>
+    )
+    return { ...view, absorbed, action: view.action ? <>{view.action}{keep}</> : keep }
   }
   return { ...view, absorbed }
 }
@@ -404,6 +404,8 @@ export function AddonDataSwitch({ addon, pkg, baseName }: { addon: AmadeusPlugin
     setBusy(true); setErr('')
     try {
       await setAddonDataChoices(addon.id, { [pkg]: on })
+      // 服务端的拓展开关(market_addons)关着:只改本机这一份,不打商店(market:detail / 订阅列表)。判法同商店详情页那一处(R2 P1-6)
+      if (!(await marketAddonsSupported())) return
       const itemId = addon.id.slice('market-'.length)
       const parents = ((await getMarketDetail(itemId).catch(() => null)) as { addon?: { parents?: AddonParentRef[] } } | null)?.addon?.parents ?? []
       if (parents.length) await pushDataAccess(itemId, addon.id, parents, [pkg]).catch(() => {}) // only this side; the other keeps the account's answer

@@ -9,6 +9,8 @@
  *   · 按钮只认鉴权后的详情(Codex 12-12):详情 GET 成功之前、拿不到、或读不到本机登录的账号 → 只读(「在商店里看」照旧);
  *     respond / 屏蔽用详情里的提议 id、父条目、提议人,角色 = 详情里的提议人是不是本机登录的账号;卡上的人名、插件名、拓展、
  *     挂接、提议人的话也按详情画。信里的 thread 只在详情回来之前用来画。
+ *   · 详情记下发 GET 那一刻的账号(GET 前后各读一次,中间换了号就再拉);点按钮那一刻再读一次账号,和它不是同一个 → 不发请求,
+ *     卡回到只读、重新拉详情(C5 复核:GET 用 A 的登录发出、回来时已切到 B,不能拿 A 的详情 + B 的身份放开操作)。
  *
  * 降级:没有云端接缝(网页 / 手机)、「插件拓展」开关关着、服务端的拓展开关关着(/features 不报 market_addons,或接口回 404
  * market_addon_disabled)→ 不挂卡,信照普通消息显示(标题和正文是服务端写好的,自己读得通)。
@@ -127,12 +129,20 @@ const hookLabel = (h: ReportedHook): string => {
   return keys.map((k) => { const v = h[k]; return Array.isArray(v) ? v.join(' ') : String(v) }).join(' · ').slice(0, 120)
 }
 
+/** 两次读到的是不是同一个账号(都读不出来也算同一个:那样本来就只读)。 */
+const sameAccount = (a: SignedInAccount | null, b: SignedInAccount | null): boolean =>
+  (a?.accountId ?? null) === (b?.accountId ?? null) && (a?.cloudUrl ?? null) === (b?.cloudUrl ?? null)
+/** 拉详情时账号一直在换:最多拉这么多次,还对不上就只读。 */
+const LOAD_TRIES = 3
+
 function ProposalCard({ thread }: { thread: AddonProposalThread }) {
   const { t, locale } = useI18n()
   /** 鉴权后的详情:按钮、角色、卡上画的都以它为准(Codex 12-12)。null = 还没回来 / 拿不到 → 只读。 */
   const [detail, setDetail] = useState<ProposalDetail | null>(null)
-  /** 本机登录的账号(null = 读不出来 → 只读)。 */
+  /** 拉这份详情时本机登录的账号(GET 前后读到的同一个;null = 读不出来 → 只读)。 */
   const [me, setMe] = useState<SignedInAccount | null>(null)
+  /** 点按钮时发现换了号:加一,重新拉详情。 */
+  const [reload, setReload] = useState(0)
   const [now, setNow] = useState<{ status: AddonProposalStatus; note: string | null }>({ status: thread.status, note: thread.note })
   const [state, setState] = useState<'loading' | 'ready' | 'stale' | 'off'>('loading')
   const [busy, setBusy] = useState<AddonProposalAction | 'block' | 'unblock' | null>(null)
@@ -150,14 +160,23 @@ function ProposalCard({ thread }: { thread: AddonProposalThread }) {
   }
   useEffect(() => {
     let live = true
-    void Promise.all([fetchProposal(thread.proposalId), currentAccount()]).then(([r, acct]) => {
-      if (!live) return
-      setMe(acct)
-      if (r.ok) setState(take(r.value) ? 'ready' : 'stale')
-      else setState(r.off ? 'off' : 'stale')
-    })
+    void (async () => {
+      for (let i = 0; i < LOAD_TRIES; i++) {
+        // GET 前后各读一次账号:一样 = 这份详情就是用这个账号的登录拉的;中间换了号 = 说不准,再拉
+        const before = await currentAccount()
+        const r = await fetchProposal(thread.proposalId)
+        const after = await currentAccount()
+        if (!live) return
+        if (!sameAccount(before, after)) continue
+        setMe(after)
+        if (r.ok) setState(take(r.value) ? 'ready' : 'stale')
+        else setState(r.off ? 'off' : 'stale')
+        return
+      }
+      if (live) { setMe(null); setState('ready') } // 账号一直在换:只读(说读不出登录的是哪个账号)
+    })()
     return () => { live = false }
-  }, [thread.proposalId]) // eslint-disable-line react-hooks/exhaustive-deps -- take 只用 thread.proposalId
+  }, [thread.proposalId, reload]) // eslint-disable-line react-hooks/exhaustive-deps -- take 只用 thread.proposalId
 
   if (state === 'off') return null // 服务端的拓展开关关着:信照普通消息显示
 
@@ -170,10 +189,18 @@ function ProposalCard({ thread }: { thread: AddonProposalThread }) {
   const failText = (r: Extract<ProposalCall<unknown>, { ok: false }>): string =>
     t('inbox.addonProposal.fail', { e: (locale === 'en' && r.detailEn) || r.detail || `HTTP ${r.status}` })
 
+  /** 点按钮那一刻再读一次账号:还是拉详情时那一个才发;换了号 → 不发,卡回到只读、重新拉详情。 */
+  const stillSameAccount = async (): Promise<boolean> => {
+    const now = await currentAccount()
+    if (now && me && sameAccount(now, me)) return true
+    setDetail(null); setMe(null); setDeclining(false); setBlocked(false); setState('loading'); setReload((n) => n + 1)
+    return false
+  }
   const respond = async (action: AddonProposalAction): Promise<void> => {
     if (!canAct || !detail) return
     setBusy(action); setErr('')
     try {
+      if (!(await stillSameAccount())) return
       const r = await respondProposal(detail.id, action, action === 'decline' ? note : undefined)
       if (r.ok) { take(r.value); setDeclining(false); setNote(''); setState('ready') }
       else {
@@ -188,6 +215,7 @@ function ProposalCard({ thread }: { thread: AddonProposalThread }) {
     if (!canAct || !detail) return
     setBusy(on ? 'block' : 'unblock'); setErr('')
     try {
+      if (!(await stillSameAccount())) return
       const r = await setProposalBlock(detail.parentId, detail.proposer.id, on)
       if (r.ok) setBlocked(r.value.blocked)
       else if (r.off) setState('off')

@@ -405,6 +405,8 @@ export interface PostCheckIo {
   status: (a: AmadeusPlugin) => Pick<ReturnType<typeof addonStatus>, 'state' | 'setupError' | 'mismatched'>
   /** 拓展自己和它叠着的原插件里,开着、这一趟 setup 还没落定的那几个(id)。 */
   unsettled: (a: AmadeusPlugin) => string[]
+  /** 这个插件此刻挂着的 setup 报错(lastSetupError;没有 = undefined)。R3 P1-8:这一趟等过的原插件 setup 失败了 → 没过。不给 = 不看。 */
+  setupError?: (id: string) => string | undefined
   sleep: (ms: number) => Promise<void>
   now: () => number
 }
@@ -420,6 +422,7 @@ const postCheckIo: PostCheckIo = {
   plugin: (id) => pluginOf(id),
   status: (a) => addonStatus(a),
   unsettled: (a) => addonSetupUnsettled(a),
+  setupError: (id) => usePluginStore.getState().lastSetupError[id] || undefined,
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   now: () => Date.now(),
 }
@@ -428,16 +431,35 @@ const postCheckIo: PostCheckIo = {
  *  「还没出现」「等它登记」不算没过(视图在沙箱里打开核过)。
  *  判「过」还要拓展自己和它叠着的原插件这一趟 setup 都落定了(第 2 期第 7 步,12-11):原插件的 async setup 还在跑时它的命令还没登记,
  *  状态是「等它登记」(waiting),连着两次一样也只是还在等,原来会先判「过」、等命令真登记上来才发现没对上。没过的那几种不等落定,当场判;
- *  原插件 setup 失败会连拓展一起停掉、不再算开着,不会干等到超时。 */
+ *  原插件 setup 失败会连拓展一起停掉、不再算开着,不会干等到超时。
+ *  这一趟等过的原插件(看见过它没落定)setup 失败了 → 没过(R3 P1-8):拓展这时跟着停成 base-off、自己没有报错、也不再算没落定,
+ *  原来会一路判过、留下副本。用户自己关掉原插件(没有报错)、之前就挂着报错的原插件(这一趟没等过它)照旧按 base-off 判。 */
 export async function postCheckAddon(addonId: string, io: PostCheckIo = postCheckIo): Promise<{ pass: boolean; detail: string }> {
   const until = io.now() + POST_CHECK_MAX_MS
   let prev = ''
   let stable = 0
   let waitingOn: string[] = []
+  /** 这一趟看见过没落定的原插件(拓展自己的报错走 status 的 setupError)。 */
+  const awaited = new Set<string>()
+  const noteAwaited = (): void => {
+    const a = io.plugin(addonId)
+    if (a) for (const id of io.unsettled(a)) if (id !== addonId) awaited.add(id)
+  }
+  const baseFailed = (): { pass: false; detail: string } | null => {
+    for (const id of awaited) {
+      const error = io.setupError?.(id)
+      if (error) return { pass: false, detail: translate('addonRebase.post.baseSetup', { name: io.plugin(id)?.name || id, error: error.slice(0, 200) }) }
+    }
+    return null
+  }
+  noteAwaited() // 重载完的头一眼(sleep 之前就失败的也算这一趟)
   await io.sleep(1500)
   while (io.now() < until) {
     const a = io.plugin(addonId)
     if (!a) return { pass: false, detail: translate('addonRebase.post.gone') }
+    noteAwaited()
+    const failed = baseFailed()
+    if (failed) return failed
     const s = io.status(a)
     waitingOn = [] // 只记最后一次判到「就差落定」时还在等谁;之后状态又变了,超时原因就不是它们(评审 12-11)
     if (s.state !== 'sample-checking') {
@@ -473,6 +495,7 @@ export async function swapAddonRebase(jobId: string): Promise<{ ok: boolean; cod
     const snap = snapshotAddonRebaseRecords(a)
     const r = await b.swap(jobId, snap ?? null) as { ok: boolean; code?: string; error?: string }
     if (!r.ok) return r
+    // 先改记录(停着的旧对象被钉住,这一段里不会起来),再重载:起来的只有换上的这份(C5 复核:换上顺序,control.ts swapPins)
     applyAddonRebaseSwap(a, {
       samples: job.verify?.samples.result === 'passed' ? { result: 'passed', cases: job.verify.samples.cases ?? 0 } : undefined,
       confirmData: job.reason === 'data-changed',

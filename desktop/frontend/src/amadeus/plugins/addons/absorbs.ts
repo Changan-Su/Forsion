@@ -27,7 +27,8 @@
  * 设置页说清楚并给「仍然启用」重新确认(写之前照旧先另存读不出来的原文)。
  * 换包(同版本换上 / 换回适配副本,control.ts):invalidateAddonAbsorbs 让这个拓展的旧结论立刻失效(same / different → unknown,
  * sameBefore / told 带着走),在问的那一次回来也不作数;同版本重装(插件表换了新对象)同理 —— 回来时插件对象、换包代次、
- * 记录的时刻有一样变了就不写,下一轮按此刻的文件重新问。
+ * 记录的时刻有一样变了就不写,下一轮按此刻的文件重新问。普通的同版本重装(不经适配副本换上)也让旧结论立刻失效:主窗体检时
+ * 认出这个拓展装载的代码换了(noteAddonLoad,同一版、setup 换了新的)就走同一个口径,不等新的探测回来(C5 复核)。
  * 主窗这一轮判出来的结论先在内存里作数(谁新用谁:按记录的 at),再落盘;落盘失败(存储满)另行重试,不因为写不进去
  * 继续扣着拓展(Codex 12-12)。
  * 主进程问不到(桥抛错、ADDON_ABSORBS_TIMEOUT_MS 内不回、回的形状不对、读不到 manifest)= 按此刻装载的版本记 unknown:
@@ -366,10 +367,27 @@ export function invalidateAddonAbsorbs(addonId: string, keys: readonly string[])
   }
 }
 
+/** 主窗体检时见过的每个拓展装载的那一份代码(setup 函数:插件表只刷元数据时原样留着,重载了代码才换新的 = 安装代次)和版本。 */
+const seenLoads = new Map<string, { setup: unknown; version: string }>()
+
+/** 主窗体检时(问主进程之前):同一个拓展、同一版,装载的代码换了(普通的同版本重装,不经适配副本换上;换上 / 换回也算)→ 旧结论立刻失效,
+ *  口径同 invalidateAddonAbsorbs(same / different → unknown,sameBefore / told 带着走),不等新的探测回来(C5 复核 P1-3 余下)。
+ *  只看代码换没换:插件表只刷元数据(装了别的插件、reloadExternal)会换对象、不换代码,不算 —— 不然停着的拓展每次都先起来再被停。
+ *  这次运行里头一回见(刚启动)不算:每次启动先按上次的记录停。换了版本不在这里管(记录的版本自然对不上)。回 true = 失效了(调用方重新对齐)。 */
+export function noteAddonLoad(a: AmadeusPlugin, keys: readonly string[]): boolean {
+  if (!a.extends?.length || a.dev || !addonsEnabled()) return false
+  const prev = seenLoads.get(a.id)
+  seenLoads.set(a.id, { setup: a.setup, version: a.version })
+  if (!prev || prev.setup === a.setup || prev.version !== a.version) return false
+  invalidateAddonAbsorbs(a.id, keys)
+  return true
+}
+
 /** 只给测试用。 */
 export function resetAddonAbsorbsForTest(timeoutMs = ADDON_ABSORBS_TIMEOUT_MS, retryMs = ADDON_ABSORBS_RETRY_MS): void {
   absorbsTimeoutMs = timeoutMs
   absorbsRetryMs = retryMs
+  seenLoads.clear()
   probed.clear()
   inFlight.clear()
   gens.clear()
