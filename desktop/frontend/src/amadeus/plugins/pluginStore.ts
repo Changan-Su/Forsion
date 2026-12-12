@@ -2465,7 +2465,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
         const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
         const rawSize = opts?.size && typeof opts.size === 'object' ? opts.size as { width?: unknown; height?: unknown } : undefined
         const size = rawSize ? { width: num(rawSize.width), height: num(rawSize.height) } : undefined
-        return openOwn(t.view.trim(), params, { layer, form: opts?.form, key: cleanKey(opts?.key),
+        return openOwn(t.view.trim(), params, { layer, mode: opts?.mode, event: opts?.event, form: opts?.form, key: cleanKey(opts?.key),
           title: typeof opts?.title === 'string' ? opts.title.trim().slice(0, 128) || undefined : undefined, ...(size ? { size } : {}) }).then((r) => {
           if (!r.ok) return { ok: false as const, reason: r.reason, ...(r.limit != null ? { limit: r.limit } : {}) }
           // 浮在窗口里的卡、桌面小窗(bare)归插件管:停用 / 重载一并收掉(视图类型反注册时引擎 / 小窗自己也会收,这里是两道保险)

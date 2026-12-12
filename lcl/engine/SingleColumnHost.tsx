@@ -35,7 +35,7 @@ import { ExtendViewHost } from './ExtendViewHost'
 import { presentInlineExtension } from './extendView'
 import { NativeExtendView } from './nativeExtendView'
 import { useWorkspace, restoreSingleColumnLayout, presentDrawerExtension, setAfterLayoutHook, setBeforeMainOpenHook, mainOpenCount } from './singleColumnStore'
-import { listFirstNarrow, listFirstNow } from './listFirst'
+import { listFirstNarrow, listFirstNow, singleColumnTabsAllowed } from './listFirst'
 import { installListTrips, returnTripOrigin, endReturnTrip } from './listTrips'
 import { onePageLanding } from './pinnedViews'
 import { Skeleton, ViewErrorBoundary, skeletonVariantOf } from './Skeleton'
@@ -695,7 +695,7 @@ const seatsOf = (phone: boolean, spaceCount: number): MoreSeats => ({ phone, all
 const seatsNow = (): MoreSeats => seatsOf(phoneNow(), useSpaceStore.getState().spaces.length)
 /** 这个 Space 里有没有「新建标签页」:一页式 Space 没有;手机上哪儿都没有(一页一件事,已有的多个标签照旧能切、能关,
  *  只是不再给新开的入口)。「⋯」、标签页面板两处的那一行都看它。 */
-const tabsAllowed = (): boolean => !getActiveSpace()?.onePage && !phoneNow()
+const tabsAllowed = (): boolean => singleColumnTabsAllowed(phoneNow())
 /** 「⋯」此刻装的东西,原生半屏、网页版、「画不画这颗钮」三处同一份。
  *  page = 屏上那个视图自己声明的(useNativeChromeExtras 的 more),只有手机认;ribbon = 没别处可去的 ribbon 项;
  *  groups = 命令组(手机上只留这一页自己的,见 moreCommandGroups)。 */

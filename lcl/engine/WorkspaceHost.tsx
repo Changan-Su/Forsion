@@ -1,3 +1,5 @@
+import { copiedParams, viewCopyable } from './viewCopy'
+export { copyOfView, viewCopyable } from './viewCopy'
 /**
  * Dockview 引导:把 viewRegistry 的视图编为 Dockview components(每个包一层 ViewHost,
  * 从 panel props 造 Leaf 再调 def.factory)。onReady 恢复上次布局,否则调 buildDefault;
@@ -60,21 +62,6 @@ function viewRefFromParams(params: Record<string, unknown> | undefined, componen
   return type && type !== '__extend' ? { type, params: copiedParams(type, userParams) ?? userParams } : null
 }
 
-/** 复制 / 搬走一个 View 时带的参数(见 ViewDefinition.copyParams);null = 此刻做不出不同的副本。钩子抛错就原样带走。 */
-function copiedParams(type: string, params: Record<string, unknown>): Record<string, unknown> | null {
-  const copy = getView(type)?.copyParams
-  if (!copy) return params
-  try { return copy({ ...params }) } catch { return params }
-}
-
-/** 这个 View 能不能再开一份到旁边(拆分)/ 新窗口 —— 标签右键菜单与 Desk ⋯ 共用这一套条件(11-23 Desk 标签栏互通)。
- *  单例视图只有声明了 copyParams(知道怎样做出一份不同的副本,如对话钉住会话)才给拆分,否则拆出来的是第二个「唯一」实例;
- *  没注册的(占位)不给新窗口:对面窗口开不出它(Codex 3a 评审)。没有 OS 窗口的宿主(web)没有新窗口。 */
-export function viewCopyable(type: string): { split: boolean; window: boolean } {
-  const def = getView(type)
-  return { split: !!def && (def.singleton !== true || !!def.copyParams), window: !!def && !!getDetachApi() }
-}
-
 /** 在某个主区标签所在的组旁边(右 / 下)拆出一组,开这个 View(Desk ⋯ 的「向右 / 向下拆分」)。参照组 = 那个标签的组,
  *  不是聚焦组;新组各半,同标签右键拆分。走法同跨窗落子(acceptCrossWindowDrop):先在那组开一个新标签,再落到它的右 / 下半边。
  *  拆完那组的前台还是原来那个标签(对话不被新标签盖住),焦点给新开的。开不出来 / 那个标签不在主区回 false。 */
@@ -88,13 +75,6 @@ export function openViewSplit(view: ViewRef, besideLeafId: string, dir: 'right' 
   ws.activateLeaf(besideLeafId)
   ws.activateLeaf(leaf.id)
   return true
-}
-
-/** 再开一份这个 View 时带的描述(拆分 / 新窗口 / 拖出窗外):经它声明的 copyParams 钉住此刻看着的东西,同标签右键;
- *  做不出不同的副本(copyParams 回 null)就是 null。 */
-export function copyOfView(view: ViewRef): ViewRef | null {
-  const params = copiedParams(view.type, { ...(view.params ?? {}) })
-  return params ? { type: view.type, params } : null
 }
 
 /** 落点即开的拖拽被里层落区接走了(停了冒泡,onListDrop 收不到):收尾,同 drop / dragend 里那一次。重复调用无害。 */
