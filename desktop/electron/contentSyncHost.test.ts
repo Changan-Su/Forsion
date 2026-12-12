@@ -23,7 +23,7 @@ vi.mock('node:fs', async (importOriginal) => {
  }
 })
 afterEach(() => { mutation.beforeTemp = mutation.afterWrite = undefined })
-vi.mock('./amadeus/fs/vaultHandlers',()=>({withTextWriteLock:async(_p:string,fn:()=>Promise<void>)=>fn()}))
+vi.mock('./amadeus/fs/vaultHandlers',()=>import('./amadeus/fs/textWriteLock'))
 import {setOfflineContentOwner,mergeSyncContent,withContentWriteLock,agentContentHooks,recoverHumanRows,type HumanLost,contentSyncRoots,contentSyncOwnership,CONTENT_MERGE_FAMILIES,CONTENT_SETTINGS_PARTITION,MIRROR_RETIRE} from './contentSyncHost'
 import {createMemoryRepository} from '../../tangu-agent/src/services/memoryRepository'
 import {mergeSettingsDb,mergeTombstoneLists,parseTombstones,serializeTombstones} from '../../tangu-agent/src/contracts/agentSyncRules'
@@ -129,7 +129,34 @@ it.each(['human','agents'])('locks a canonical file when the %s root itself is l
  await expect(withContentWriteLock(file,home,commit)).rejects.toThrow('locked')
  expect(commit).not.toHaveBeenCalled()
 })
-it('keeps the per-table lock when a linked Human root points at an Amadeus vault',async()=>{
+it.each([false,true])('guards widget directory moves with the Human memory lock (linked=%s)',async linked=>{
+ const human=join(home,'human'),root=linked?join(home,'moved'):human
+ mkdirSync(root)
+ if(linked)symlinkSync(root,human,'junction')
+ const src=join(human,'WidgetData','clock'),dest=join(human,'WidgetData','timer'),lock=join(root,'.memory.lock')
+ mkdirSync(src,{recursive:true});writeFileSync(join(src,'data.db'),'records')
+ writeFileSync(lock,'engine')
+ const commit=vi.fn()
+ for(const base of [human,realpathSync.native(root)]){
+  const widget=join(base,'WidgetData')
+  await expect(withContentWriteLock([join(widget,'clock'),join(widget,'timer')],home,commit)).rejects.toThrow('locked')
+ }
+ expect(commit).not.toHaveBeenCalled()
+ rmSync(lock)
+ await withContentWriteLock([realpathSync.native(src),dest],home,()=>{
+  expect(existsSync(lock)).toBe(true)
+  renameSync(src,dest)
+ })
+ expect(readFileSync(join(dest,'data.db'),'utf8')).toBe('records')
+ expect(existsSync(lock)).toBe(false)
+})
+it('leaves no lock inside the Human root when a parent vault renames the root itself',async()=>{
+ const src=join(home,'vault','original'),dest=join(home,'vault','moved')
+ mkdirSync(src,{recursive:true});symlinkSync(src,join(home,'human'),'junction')
+ await withContentWriteLock([realpathSync.native(src),dest],home,()=>renameSync(src,dest))
+ expect(readdirSync(dest)).toEqual([])
+})
+it('keeps the per-table lock alongside the memory lock when a linked Human root points at an Amadeus vault',async()=>{
  const vault=join(home,'vault'),human=join(home,'human')
  mkdirSync(vault);symlinkSync(vault,human,'junction')
  const root=realpathSync.native(vault),memory=join(root,'.memory.lock')
@@ -138,9 +165,10 @@ it('keeps the per-table lock when a linked Human root points at an Amadeus vault
   mkdirSync(dirname(file),{recursive:true});writeFileSync(file,'table')
   await withContentWriteLock([file,join(human,rel)],home,()=>{
    expect(existsSync(lock)).toBe(true)
-   expect(existsSync(memory)).toBe(false)
+   expect(existsSync(memory)).toBe(true)
   })
   expect(existsSync(lock)).toBe(false)
+  expect(existsSync(memory)).toBe(false)
  }
  for(const rel of ['WidgetData/clock/data.db','CALENDAR.db','MEMORY.md']){
   const file=join(root,rel)
@@ -149,6 +177,37 @@ it('keeps the per-table lock when a linked Human root points at an Amadeus vault
    expect(existsSync(join(dirname(file),'.'+basename(file)+'.lock'))).toBe(false)
   })
  }
+})
+// Linux CI 也要覆盖只改大小写的同锁分支,同时保留本机文件系统的对照。
+describe.each([...new Set([process.platform,'darwin','win32'])])('batch lock keys on %s',platform=>{
+ const foldLocks=platform==='darwin'||platform==='win32'
+ beforeEach(()=>{
+  const original=Object.getOwnPropertyDescriptor(process,'platform')!
+  Object.defineProperty(process,'platform',{value:platform})
+  return ()=>{Object.defineProperty(process,'platform',original)}
+ })
+ it('locks each target once for a case-only table rename',async()=>{
+  const from=join(home,'Tasks.db'),to=join(home,'tasks.db')
+  writeFileSync(from,'table')
+  await withContentWriteLock([from,to],home,()=>{
+   expect(readdirSync(home).filter(name=>name.endsWith('.lock'))).toHaveLength(foldLocks?1:2)
+   renameSync(from,to)
+  })
+  expect(readdirSync(home)).toEqual(['tasks.db'])
+ },10000)
+ it('locks memory directory aliases once per physical key',async()=>{
+  const agents=join(home,'agents')
+  mkdirSync(agents)
+  const root=realpathSync.native(agents),dirs=['Writer','writer'].map(name=>join(root,name))
+  for(const dir of dirs)mkdirSync(dir,{recursive:true})
+  // native 可以保留传入的大小写,两个拼法仍指向同一把 .memory.lock。
+  const native=realpathSync.native,lookup=vi.spyOn(realpathSync,'native').mockImplementation(p=>typeof p==='string'&&dirs.includes(p)?p:native(p))
+  try{
+   await withContentWriteLock(dirs.map(dir=>join(dir,'MEMORY.md')),home,()=>{
+    expect(readdirSync(root).filter(name=>existsSync(join(root,name,'.memory.lock')))).toHaveLength(foldLocks?1:2)
+   })
+  }finally{lookup.mockRestore()}
+ })
 })
 it('keeps the requested Human filename when native realpath returns different casing',async()=>{
  const human=join(home,'human')

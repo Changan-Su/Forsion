@@ -18,7 +18,7 @@ import type { MirrorRetirementPatch, SyncOwnershipV2 } from './amadeus/settings'
 import { defaultSyncOwnership } from './amadeus/cloudSeam'
 import { parseSyncShadow,syncShadowVersionOf,humanShadowKeyUsed,type SyncShadowVersion } from '../../tangu-agent/src/contracts/agentSyncShadow'
 import { HUMAN_LIBRARY_MARKER,parseHumanLibraryMarker,serializeHumanLibraryMarker,parseWidgetPurgeIntents,WIDGET_PURGE_INTENTS,type WidgetPurgeIntent } from '../../tangu-agent/src/contracts/humanLibrary'
-import { HUMAN_SYNC_FILES,RETIRED_BUILTIN_AGENT_SLUGS,agentSlugLocalOnly,dropForgottenFacts,mergeAgentSyncContent,isSettingsPath,isWidgetDataPath,mergeTombstoneLists,parseAgentContentPath,parseTombstones,sameTombstones,serializeTombstones,validAgentSyncSlug,MEMORY_TOMBSTONES,type WireTombstone } from '../../tangu-agent/src/contracts/agentSyncRules'
+import { RETIRED_BUILTIN_AGENT_SLUGS,agentSlugLocalOnly,dropForgottenFacts,mergeAgentSyncContent,isSettingsPath,isWidgetDataPath,mergeTombstoneLists,parseAgentContentPath,parseTombstones,sameTombstones,serializeTombstones,validAgentSyncSlug,MEMORY_TOMBSTONES,type WireTombstone } from '../../tangu-agent/src/contracts/agentSyncRules'
 const mergeText3=(ours:string,base:string,theirs:string)=>mergeText3With(ours,base,theirs,diff3Merge)
 const sha256=(b:Buffer|string)=>createHash('sha256').update(b).digest('hex')
 
@@ -120,12 +120,24 @@ export function mergeSyncContent(path:string,ours:string,base:string|null,theirs
   const content=mergeText3(ours,base,theirs);return content===null?null:{content,conflict:false}
 }
 
+// 只改大小写的重命名也只能拿一次锁。去重、排序用同一份键,实际开锁保留路径原样。
+function sortedLockTargets(paths:string[]):string[]{
+  const fold=process.platform==='darwin'||process.platform==='win32'
+  const targets=new Map<string,string>()
+  for(const p of paths)targets.set(fold?p.toLowerCase():p,p)
+  return [...targets.keys()].sort().map(key=>targets.get(key)!)
+}
+function humanDatabase(rel:string):boolean{
+  if(rel==='CALENDAR.db'||isWidgetDataPath(rel))return true
+  const [partition,account,...tail]=rel.split('/')
+  return partition===SETTINGS_ACCOUNT_PARTITION&&/^[a-f0-9]{32}$/.test(account)&&isSettingsPath('Settings/'+tail.join('/'))
+}
 export async function withContentWriteLock(abs:string|string[],memoryBase:string,commit:()=>void):Promise<void>{
   const paths=[...new Set(typeof abs==='string'?[abs]:abs)].sort()
   // Extend 传真实路径,本机数据目录可能走软链。未创建的分区也按已有前缀解链,同一目录只拿一次锁。
   const rawHuman=join(memoryBase,'human'),rawAgents=join(memoryBase,'agents')
   const human=realPathLoose(rawHuman)??rawHuman,agents=realPathLoose(rawAgents)??rawAgents
-  const memoryRoots=new Set<string>(),projections=new Set<string>(),databases=new Set<string>()
+  const memoryRoots:string[]=[],projections=new Set<string>(),databases:string[]=[]
   function inside(root:string,file:string){
     const rel=relative(root,file)
     return isAbsolute(rel)||rel==='..'||rel.startsWith('..'+sep)?undefined:rel
@@ -134,30 +146,28 @@ export async function withContentWriteLock(abs:string|string[],memoryBase:string
     // 和 dbLockPath 一样只解目录,保留写入名(Windows 解整个文件会改掉 CALENDAR.db 的大小写)。
     const physical=join(realPathLoose(dirname(p))??dirname(p),basename(p))
     const rel=(inside(human,p)??inside(rawHuman,p)??inside(human,physical))?.split(sep).join('/')
-    // human 可能链接到智库。只有 Human 自己的文件走目录锁,普通表仍与编辑器共用逐文件锁。
-    const [partition,account,...tail]=rel?.split('/')??[]
-    const accountSettings=partition===SETTINGS_ACCOUNT_PARTITION&&/^[a-f0-9]{32}$/.test(account)
-      &&(!tail.length||isSettingsPath('Settings/'+tail.join('/')))
-    const humanFile=rel!==undefined&&((HUMAN_SYNC_FILES as readonly string[]).includes(rel)||isWidgetDataPath(rel))
-    if(accountSettings||humanFile&&existsSync(human)){
-      memoryRoots.add(human)
+    // Human 下的目录移动也要锁。空串是根本身,父库改名会把锁文件一起搬走,不能在里面建锁。
+    if(rel){
+      memoryRoots.push(human)
       if(rel==='MEMORY.md')projections.add(human)
+      // human 可能链接到智库,普通表还要和编辑器共用逐文件锁。
+      if(/\.db$/i.test(p)&&!humanDatabase(rel))databases.push(physical)
       continue
     }
-    const [slug,...rest]=rel===undefined?(inside(agents,physical)??inside(rawAgents,p)??'').split(sep):[]
+    const [slug,...rest]=(inside(agents,physical)??inside(rawAgents,p)??'').split(sep)
     const base=slug&&join(agents,slug)
     if(base&&existsSync(base)){
       const key=realPathLoose(base)??base
-      memoryRoots.add(key)
+      memoryRoots.push(key)
       if(rest.join(sep)==='MEMORY.md')projections.add(key)
-    }else if(/\.db$/i.test(p))databases.add(physical)
+    }else if(/\.db$/i.test(p))databases.push(physical)
   }
-  const bases=[...memoryRoots].sort()
+  // 混合批次统一先拿文本锁,再按物理路径排序拿表锁,最后按目录排序拿记忆锁(引擎旧日历镜像也先表后记忆)。
+  const tables=sortedLockTargets(databases),bases=sortedLockTargets(memoryRoots)
   // 记忆仓库提交到一半断了(状态写了、MEMORY.md 还没换):这时盘上那份是旧的,照它合出来的写下去,引擎下次读会判成要人工恢复。
   // 先不写,等引擎自己补完那半(它下次读记忆时就补),下一轮重读重合
   const memory=()=>bases.reduceRight<()=>void>((next,base)=>()=>withContentMemoryLock(base,next),()=>{for(const base of projections)refuseMidCommit(base);commit()})()
-  // 混合批次统一先拿文本锁,再按物理路径排序拿表锁,最后按目录排序拿记忆锁。
-  const db=()=>[...databases].sort().reduceRight<()=>Promise<void>>((next,p)=>()=>withDbLock(p,next),async()=>memory())()
+  const db=()=>tables.reduceRight<()=>Promise<void>>((next,p)=>()=>withDbLock(p,next),async()=>memory())()
   await withTextWriteLock(paths,db)
 }
 
