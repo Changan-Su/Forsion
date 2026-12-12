@@ -1,5 +1,6 @@
 /* History shares the reading pane on a phone. The footer always owns its space. */
 .wn-backdrop { z-index: var(--z-dialog); }
+.wn-backdrop:focus { outline: none; } /* 打开时焦点先落在遮罩(焦点陷阱的容器)上,它本身不画焦点环 */
 .modal.wn-modal {
   --modal-w: 852px;
   --modal-h: 646px;

@@ -7,6 +7,8 @@
 // 跑:node ../../.claude/hooks/devlock.cjs run --vehicle=e2e --what="whats-new" --eta=3 -- node scripts/whats-new.check.cjs
 // 截图写到 OUT(缺省 /tmp/whats-new-check)。默认模式需要能上 forsion.net。
 // WHATS_NEW_COMBINED=1:仅用本地 IPC release fixture,验合并版本/官网旧缓存/离线/skip真实版本;不请求官网。
+// WHATS_NEW_FOCUS=1:aria-modal 焦点陷阱(离线 fixture):焦点先放在侧栏按钮上 → 广播新版本自动弹出 → 逐步按 Tab / Shift+Tab、
+//   开「更多操作」菜单再按,每一步焦点都得在弹窗里;Esc 先收菜单再关弹窗,关后焦点回到侧栏那颗按钮。
 // WHATS_NEW_SWITCH=1:检查默认宽度的关于页和更新弹窗都能实际点击下载换源。
 // WHATS_NEW_DESKTOP=/path/to/desktop 可对另一个已构建工作树验收。
 const fs = require('fs'); const os = require('os'); const path = require('path')
@@ -145,6 +147,64 @@ async function checkCombined(app, win) {
   console.log(fails.length ? `\n✗ ${fails.length} 项失败` : `\n✓ 合并版本真机验收通过;截图在 ${OUT}`)
 }
 
+async function checkFocus(app, win) {
+  const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
+  await app.evaluate(({ ipcMain }) => {
+    ipcMain.removeHandler('updater:websiteReleases')
+    ipcMain.handle('updater:websiteReleases', () => [{ version: '99.0.0', date: '2026-12-12', scope: { zh: '桌面', en: 'Desktop' }, markdown: { zh: '# 焦点检查\n\n[链接](https://forsion.net/)', en: '# Focus check\n\n[Link](https://forsion.net/)' } }])
+  })
+  await win.evaluate(() => localStorage.setItem('tangu_locale', 'en'))
+  await win.reload(); await win.waitForSelector('#root')
+  await skipOnboarding(win, 15000)
+  await win.waitForSelector('.dv-groupview', { timeout: 60_000 }); await win.waitForTimeout(1200)
+  // 打开前焦点停在侧栏一颗按钮上(原来 Tab 逃出去落到的就是侧栏),关掉后应回到它。
+  const opener = await win.evaluate(() => {
+    const b = [...document.querySelectorAll('.rb-btn, nav button, aside button')].find(el => el.getClientRects().length && !el.closest('[role="dialog"]'))
+    if (!b) return null
+    b.setAttribute('data-focus-opener', ''); b.focus()
+    return b.getAttribute('aria-label') || b.textContent.trim()
+  })
+  ok(!!opener, `打开前焦点在侧栏按钮「${opener}」上`)
+  await app.evaluate(({ BrowserWindow }) => {
+    for (const w of BrowserWindow.getAllWindows()) w.webContents.send('updater:status', { phase: 'available', version: '99.0.0', source: 'website', releaseNotes: '- Focus fixture' })
+  })
+  await win.waitForSelector('[role="dialog"][aria-modal="true"] .wn-modal', { timeout: 10_000 }); await win.waitForTimeout(800)
+  const where = () => win.evaluate(() => {
+    const a = document.activeElement
+    return { inside: !!a?.closest('[role="dialog"][aria-modal="true"]'), what: a ? (a.getAttribute('aria-label') || a.textContent || a.tagName).trim().slice(0, 24) : 'none' }
+  })
+  ok((await where()).inside, '弹出后焦点进到弹窗里')
+  const stops = await win.evaluate(() => [...document.querySelectorAll('[role="dialog"][aria-modal="true"] :is(button, a[href], summary, input, [tabindex])')]
+    .filter(el => el.tabIndex >= 0 && !el.disabled && el.getClientRects().length > 0).length)
+  const walk = async (key, times) => {
+    const trail = []
+    for (let n = 0; n < times; n++) {
+      await win.keyboard.press(key)
+      const at = await where(); trail.push(at.what)
+      if (!at.inside) return { ok: false, trail }
+    }
+    return { ok: true, trail }
+  }
+  for (const key of ['Tab', 'Shift+Tab']) {
+    const r = await walk(key, stops + 3)
+    ok(r.ok, `${key} ×${stops + 3}(可停点 ${stops})都在弹窗里${r.ok ? '' : ':' + r.trail.join(' → ')}`)
+    if (key === 'Tab') await win.screenshot({ path: path.join(OUT, 'focus-trap.png') })
+  }
+  await win.locator('.wn-more').click(); await win.locator('.wn-menu button').waitFor()
+  for (const key of ['Tab', 'Shift+Tab']) {
+    const r = await walk(key, 3)
+    ok(r.ok && r.trail.every(t => t.startsWith('Skip')), `菜单开着 ${key} 每步都停在「跳过」上:${r.trail.join(' → ')}`)
+  }
+  await win.waitForTimeout(400) // 菜单入场动画放完再截
+  await win.screenshot({ path: path.join(OUT, 'focus-trap-menu.png') })
+  await win.keyboard.press('Escape'); await win.waitForTimeout(300)
+  ok(await win.evaluate(() => !document.querySelector('.wn-menu:not([data-lcl-exit])') && document.activeElement?.classList.contains('wn-more')), 'Esc 先收菜单,焦点回 ⋯,弹窗还在')
+  await win.keyboard.press('Escape'); await win.waitForTimeout(400)
+  ok(await win.locator('.wn-modal').count() === 0, '再按 Esc 关弹窗')
+  ok(await win.evaluate(() => document.activeElement?.hasAttribute('data-focus-opener')), '关后焦点回到打开前的侧栏按钮')
+  console.log(fails.length ? `\n✗ ${fails.length} 项失败` : `\n✓ 焦点陷阱真机验收通过;截图在 ${OUT}`)
+}
+
 async function main() {
   const switchCheck = process.env.WHATS_NEW_SWITCH === '1'
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-whatsnew-'))
@@ -158,6 +218,7 @@ async function main() {
     if (!switchCheck) await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1512, 950))
     await win.waitForSelector('#root', { timeout: 60_000 }); await win.waitForTimeout(2500)
     if (switchCheck) { await checkSwitch(app, win); process.exitCode = fails.length ? 1 : 0; return }
+    if (process.env.WHATS_NEW_FOCUS === '1') { await checkFocus(app, win); process.exitCode = fails.length ? 1 : 0; return }
     if (process.env.WHATS_NEW_COMBINED === '1') { await checkCombined(app, win); process.exitCode = fails.length ? 1 : 0; return }
     const skipOb = win.locator('text=跳过引导').first(); if (await skipOb.count().catch(() => 0)) await skipOb.click().catch(() => {})
     await win.waitForSelector('.dv-groupview', { timeout: 60_000 }); await win.waitForTimeout(1200)

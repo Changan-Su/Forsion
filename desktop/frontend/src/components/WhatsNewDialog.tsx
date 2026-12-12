@@ -21,6 +21,7 @@ import { OverlayAt, rectAnchor, type TextAnchor } from '@lcl/engine'
 import { useNativeChromeClaim } from '@lcl/engine/nativeChrome'
 import { isPrerelease, parseReleaseVersion } from '../../../shared/updateVersion'
 import { UpdateFooter, type UpdateLayer } from './UpdateFooter'
+import { useFocusTrap } from '../hooks/useFocusTrap'
 import type { UpdaterStatusInfo } from '../types'
 import './whatsNew.css'
 
@@ -140,6 +141,10 @@ function WhatsNewDialog({ onClose }: { onClose: () => void }) {
     wasMore.current = layer === 'more'
   }, [layer])
   useNativeChromeClaim(hiddenChrome)
+  // aria-modal 的焦点陷阱:Tab 在遮罩层(面板 + 菜单)里转,菜单开着就只在菜单里转;关掉弹窗焦点还给打开它的按钮。
+  const backdropRef = useRef<HTMLDivElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+  useFocusTrap(backdropRef, menuRef)
   // Discovering a second APK may finish while the user is reading history.
   useEffect(() => {
     setLayer(open => open === 'history' ? open : null)
@@ -196,7 +201,7 @@ function WhatsNewDialog({ onClose }: { onClose: () => void }) {
 
   return (
     // 对话框语义挂在遮罩这一层:它同时包住面板和下面的「更多操作」菜单,菜单里的「跳过」仍在 aria-modal 范围内。
-    <div className="u-backdrop wn-backdrop" onMouseDown={onClose}
+    <div ref={backdropRef} tabIndex={-1} className="u-backdrop wn-backdrop" onMouseDown={onClose}
       role="dialog" aria-modal="true" aria-label={t('whatsNew.title')}>
       <div ref={modalRef} className={`modal wn-modal${compact ? ' wn-compact' : ''}${window.tangu?.mobile ? ' wn-phone' : ''}`}
         onMouseDown={e => e.stopPropagation()}>
@@ -227,7 +232,7 @@ function WhatsNewDialog({ onClose }: { onClose: () => void }) {
       </div>
       {/* 菜单挂在弹窗遮罩里、排在弹窗之后(同一层叠上下文,盖在弹窗上),不放进 .modal:主题给 .modal 的 backdrop-filter
           会变成 fixed 浮层的包含块并把它裁掉。点菜单外只收菜单:mousedown 不冒泡到遮罩的「关弹窗」;Esc 由上面的捕获监听收。 */}
-      {layer === 'more' && canSkip && moreAt && <div className="ui-popover-backdrop" onMouseDown={e => e.stopPropagation()}
+      {layer === 'more' && canSkip && moreAt && <div ref={menuRef} className="ui-popover-backdrop" onMouseDown={e => e.stopPropagation()}
         onClick={e => { if (e.target === e.currentTarget) setLayer(null) }}>
         <OverlayAt x={moreAt.x} y={moreAt.y} anchorTop={moreAt.top} anchor={moreAt.anchor} gap={6} alignEnd className="ui-popover wn-menu">
           <button autoFocus onClick={skip}>{t('whatsNew.skip')} · {upd.version}</button>
