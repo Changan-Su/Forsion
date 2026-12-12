@@ -882,4 +882,62 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
     expect(order).toEqual(['replay acc-1', 'list'])
     expect(liveEnv().replayPending).toBe(replayDataChoices)
   })
+
+  it('G ⑯ a read of the notes that throws = not known: restore installs none of them, nothing is set aside or cleared; the next read goes on as usual', async () => {
+    const KEY = 'forsion.addonDataAccessPending.v1'
+    took({ 'p-tally': false }, { 'p-tally': true })
+    const raw = localStorage.getItem(KEY)
+    const get = localStorage.getItem.bind(localStorage)
+    let throws = 1 // only the first read throws: the read right after it (setting them aside) would work
+    const spy = vi.spyOn(localStorage, 'getItem').mockImplementation((k: string) => { if (k === KEY && throws > 0) { throws--; throw new Error('storage busy') } return get(k) })
+    const e = env({ items: [sub(X)] })
+    e.replayPending = async () => {}
+    const out = await restoreSubscriptions(e)
+    spy.mockRestore()
+    expect(e.installs).toEqual([]) // negative control: the thrown read taken as "nothing noted" → installed from the account's answer
+    expect(out?.skipped[X]).toBe('data-access')
+    expect(localStorage.getItem(KEY)).toBe(raw)
+    expect(Object.keys(localStorage).filter((k) => k.startsWith(`${KEY}.unreadable.`))).toEqual([])
+    expect(pendingDataChoices('acc-1').map((p) => p.itemId)).toEqual([X])
+  })
+
+  it('G ⑯ a new note while a read of the notes throws: nothing is written over them', async () => {
+    const KEY = 'forsion.addonDataAccessPending.v1'
+    const Y = '00000000-0000-4000-8000-0000000000b2'
+    took({ 'p-tally': false }, { 'p-tally': true })
+    const raw = localStorage.getItem(KEY)
+    const get = localStorage.getItem.bind(localStorage)
+    let throws = 1
+    const spy = vi.spyOn(localStorage, 'getItem').mockImplementation((k: string) => { if (k === KEY && throws > 0) { throws--; throw new Error('storage busy') } return get(k) })
+    took({ 'p-tally': true }, {}, Y)
+    spy.mockRestore()
+    expect(localStorage.getItem(KEY)).toBe(raw) // negative control: the thrown read taken as empty → written over with only the new one
+    expect(Object.keys(localStorage).filter((k) => k.startsWith(`${KEY}.unreadable.`))).toEqual([])
+  })
+
+  it('G 11 a noted "yes" this device can\'t check (its choices stay unreadable): held back a few rounds, then installed without writing anything for that original here (Settings shows "Your call"); the note stays', async () => {
+    took({ 'p-tally': true })
+    local = null // this device's choices can't be read from now on: the replay can never tell, the note stays
+    const e = env({ items: [sub(X, { dataAccess: { 'p-tally': true } })] })
+    e.replayPending = replayDataChoices
+    const writes: unknown[] = []
+    e.setDataAccess = vi.fn(async (_a: string, patch: Record<string, boolean | null>) => { writes.push(patch) })
+    e.localDataAccess = async () => null
+    for (let i = 0; i < 3; i++) expect((await restoreSubscriptions(e))?.skipped[X]).toBe('data-access')
+    const out = await restoreSubscriptions(e)
+    expect(out?.installed).toEqual([X]) // negative control: held back every round, for ever
+    expect(writes).toEqual([{}])
+    expect(pendingDataChoices('acc-1').map((p) => p.itemId)).toEqual([X])
+  })
+
+  it('G 11 a noted "no" is never let go that way (its save here may have failed: holding it back is what keeps the old "yes" from being used)', async () => {
+    took({ 'p-tally': false })
+    local = null
+    const e = env({ items: [sub(X, { dataAccess: { 'p-tally': true } })] })
+    e.replayPending = replayDataChoices
+    e.setDataAccess = vi.fn(async () => {})
+    e.localDataAccess = async () => null
+    for (let i = 0; i < 6; i++) expect((await restoreSubscriptions(e))?.skipped[X]).toBe('data-access')
+    expect(e.installs).toEqual([])
+  })
 })

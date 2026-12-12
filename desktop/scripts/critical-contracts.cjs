@@ -72,6 +72,11 @@ const suites = {
     'frontend/src/amadeus/plugins/addons/upgrade.test.ts', 'frontend/src/amadeus/plugins/addons/samples.test.ts',
     'frontend/src/components/PluginAddonsSection.actions.test.ts', 'frontend/src/components/PluginAddonsSection.data.test.ts',
     'frontend/src/views/inbox/AddonProposalCard.test.ts',
+    // Plugin add-ons (G-ui): no main-process English original in a toast, letters with an inbox deadline and a retry,
+    // a thrown read of the noted data choices is not "nothing noted", an untouched "Your call" row stays undecided.
+    'frontend/src/amadeus/plugins/addons/failureText.test.ts', 'frontend/src/amadeus/plugins/addons/rebase.notify.test.ts',
+    'frontend/src/amadeus/plugins/addons/preswap.test.ts', 'frontend/src/services/marketSubscriptions.test.ts',
+    'frontend/src/components/MarketAddons.subscribe.test.ts',
   ],
 };
 function run(project, args) {

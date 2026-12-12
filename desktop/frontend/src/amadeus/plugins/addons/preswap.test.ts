@@ -12,7 +12,7 @@ import type { MarketAddonHold, MarketPluginUpdate, MarketPluginUpdates, StagedPl
 import type { AmadeusPlugin } from '../types'
 import {
   ADDON_PRESWAP_PREFIX, addonPreswapNotice, changelogSection, composeAddonPreswapText, judgeAddonPreswap, parseAddonPreswapRecord, readAddonPreswap,
-  resetAddonPreswapForTest, runAddonPreswap, setAddonPreswapMarketForTest, type AddonPreswapEnv, type AddonPreswapInput,
+  resetAddonPreswapForTest, retryAddonPreswapLetters, runAddonPreswap, setAddonPreswapMarketForTest, type AddonPreswapEnv, type AddonPreswapInput,
 } from './preswap'
 import { setLocaleGlobal } from '../../../i18n'
 
@@ -255,6 +255,43 @@ describe('② 主窗', () => {
     expect(letters).toEqual([])
     resetAddonPreswapForTest(); setMarket(); await settle()
     expect(letters).toHaveLength(1)
+  })
+  it('G-ui 12 发不出去:告诉宿主排补发(同第 1 期那封、汇总信,#1242);宿主到点补发时重发这一封,发成了记「发过」、之后不再发', async () => {
+    const failed = vi.fn()
+    const run = async (): Promise<void> => { for (let i = 0; i < 6; i++) { runAddonPreswap({ ...env(), failed }); await new Promise((r) => setTimeout(r, 0)) } }
+    failInbox = true
+    await run()
+    expect(letters).toEqual([])
+    expect(failed).toHaveBeenCalledTimes(1) // 负对照(旧):发不出去就不管了,这次运行不再试
+    failInbox = false
+    await run()
+    expect(letters).toEqual([]) // 没到补发:不自己再发(宿主按退避排)
+    retryAddonPreswapLetters()
+    await run()
+    expect(letters).toHaveLength(1)
+    const rec = readAddonPreswap(BASE.id)
+    expect(rec.kind === 'ok' && rec.value.notified).toBe(true)
+    retryAddonPreswapLetters()
+    await run()
+    expect(letters).toHaveLength(1)
+    expect(failed).toHaveBeenCalledTimes(1)
+  })
+  it('G-ui 12 挂住不回:不补发(引擎可能已经写进去了);最后失败了才排补发', async () => {
+    const failed = vi.fn()
+    let fail: (() => void) | null = null
+    let calls = 0
+    const hang = (): AddonPreswapEnv => ({ ...env(), failed, inbox: () => { calls++; return new Promise<boolean>((res) => { fail = () => res(false) }) } })
+    for (let i = 0; i < 6; i++) { runAddonPreswap(hang()); await new Promise((r) => setTimeout(r, 0)) }
+    retryAddonPreswapLetters()
+    for (let i = 0; i < 6; i++) { runAddonPreswap(hang()); await new Promise((r) => setTimeout(r, 0)) }
+    expect(calls).toBe(1)
+    expect(failed).not.toHaveBeenCalled()
+    fail!()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(failed).toHaveBeenCalledTimes(1)
+    retryAddonPreswapLetters()
+    for (let i = 0; i < 6; i++) { runAddonPreswap(hang()); await new Promise((r) => setTimeout(r, 0)) }
+    expect(calls).toBe(2)
   })
   it('暂存包这次读不到:上次记下会停的照旧算(不放行);隔一会儿再读,读到了照常判', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })

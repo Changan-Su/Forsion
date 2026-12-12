@@ -288,8 +288,16 @@ const retryTimers = new Set<ReturnType<typeof setTimeout>>()
  *  那一项变了(用户拨了开关、点了「仍然更新」、暂存了新版本 …,每变一次主进程都广播一份)→ 忘掉,照样再请。 */
 const holdAsked = new Map<string, string>()
 const holdBusy = new Set<string>()
-/** 这次运行试过发信的(`原插件@版本`):发不出去这次运行不再试,下次启动再试。 */
+/** 这次运行试过发信的(`原插件@版本`):在路上的、发成了的不再发;发不出去的进 failedLetters,宿主到点补发时删掉记号再发。 */
 const tried = new Set<string>()
+/** 发不出去、等补发的(`原插件@版本`;G-ui 12,同第 1 期那封 / 汇总信,#1242):宿主按退避到点(或引擎连上)调 retryAddonPreswapLetters。 */
+const failedLetters = new Set<string>()
+
+/** 宿主补发(control.ts retryInbox):发不出去的那几封删掉「试过」的记号,下一次体检照那一刻的结论再发。 */
+export function retryAddonPreswapLetters(): void {
+  for (const k of failedLetters) tried.delete(k)
+  failedLetters.clear()
+}
 /** 主窗最近一次写下的(原插件 → 签名):一样就不读不写。 */
 const wroteSig = new Map<string, string>()
 
@@ -343,7 +351,10 @@ export interface AddonPreswapEnv {
   otherSideRunning?(addonId: string, baseId: string): boolean
   /** 拓展的 extends 里对到 `baseId` 的那一项的最低版本(适配拓展两项各有各的)。 */
   minVersionOn?(addon: AmadeusPlugin, baseId: string): string | undefined
+  /** 发一封收件箱信。宿主带期限(control.ts sendInbox):回包挂住过了期限只记一笔、不补发(引擎可能已经写进去了)。 */
   inbox(senderPluginId: string | null, title: string, body: string): Promise<boolean>
+  /** 这封信最后发不出去:宿主排一次补发(按退避;到点调 retryAddonPreswapLetters)。没有 = 这次运行不再试,下次启动再试。 */
+  failed?(): void
 }
 
 const holdSig = (h: Pick<MarketAddonHold, 'version' | 'addons'> | null | undefined): string => h ? `${h.version}|${h.addons.map((a) => `${a.id}:${a.reason}`).join(',')}` : ''
@@ -468,14 +479,15 @@ function notify(base: AmadeusPlugin, item: MarketPluginUpdate, rec: AddonPreswap
   const info = staged.get(`${item.id}@${rec.version}`)
   const log = changelogSection(info?.changelog, rec.version)
   const text = log ? `${body}\n\n${translate('pluginhost.addonPreswap.changelog', { text: log })}` : body
+  const failed = (): void => { failedLetters.add(key); env.failed?.() }
   void env.inbox(base.id, title, text).then((ok) => {
-    if (!ok) return // 发不出去:这次运行不再试,下次启动再试
+    if (!ok) { failed(); return } // 发不出去:宿主按退避补发(没有宿主补发 = 下次启动再试)
     const cur = readAddonPreswap(base.id)
     if (cur.kind === 'ok' && cur.value.version === rec.version && cur.value.item === rec.item) {
       writeAddonPreswap(base.id, { ...cur.value, notified: true }, cur)
       wroteSig.delete(base.id)
     }
-  }, () => {})
+  }, failed)
 }
 
 /** control.ts 起来时挂上(开关开着才会走到):订阅商店更新器的状态,变了就再体检一次。 */
@@ -500,6 +512,7 @@ export function resetAddonPreswapForTest(state: MarketPluginUpdates | null = nul
   holdAsked.clear()
   holdBusy.clear()
   tried.clear()
+  failedLetters.clear()
   wroteSig.clear()
 }
 /** 只给测试用:换掉商店更新器的状态(同主进程广播一份新快照)。 */

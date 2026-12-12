@@ -563,8 +563,12 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
   // what the card starts from follows this device's choices as they load; a box the user touched stays as they set it
   useAddonDataChoices() // re-render when they load / change
   const [touched, setTouched] = useState<Record<string, boolean>>({})
-  // this device's choices can't be read and the account has no answer: "Your call" (unticked) until the box is touched
-  const undecided = new Set([...undecidedDataBases(parents, slug, initialData)].filter((k) => !Object.hasOwn(touched, k)))
+  // this device's choices can't be read and the account has no answer: "Your call" (unticked) until the box is touched.
+  // A row once shown that way stays so (G-ui ⑯): this device's choices coming in later (another window's broadcast) must not
+  // turn an untouched row into the default "yes" — only this device's own choice for that original, if it has one, shows.
+  const shownUndecided = useRef(new Set<string>())
+  for (const k of undecidedDataBases(parents, slug, initialData)) shownUndecided.current.add(k)
+  const undecided = new Set([...shownUndecided.current].filter((k) => !Object.hasOwn(touched, k) && (slug ? addonDataChoice(slug, k) : undefined) === undefined))
   const readData = { ...initialDataChoices(parents, slug, initialData), ...Object.fromEntries([...undecided].map((k) => [k, false])), ...touched }
   const blockers = [
     ...(!parents.length ? [t('market.subs.blockNoBase')] : []),

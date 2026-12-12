@@ -53,6 +53,7 @@ import { AutoUpdateAllRow, PinnedChip, PluginVersionBlock, useMarketPluginUpdate
 import { ipcErrorText } from '../ipcError'
 import { compareMarketVersions, marketItemAddonHeld } from '../../../shared/marketPluginUpdates'
 import { addonsEnabled } from '../amadeus/plugins/addons/flag'
+import { ipcLocalized, marketAddonFailText } from '../amadeus/plugins/addons/failureText'
 import { restoreAddonRebaseRecords, snapshotAddonRebaseRecords } from '../amadeus/plugins/addons/control'
 import { ConnectorStore } from './Connectors'
 import { connectorsSupported } from '../services/connectorService'
@@ -451,6 +452,8 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
     const info = installedInfo(c)
     return updateItem(c)?.keptVersions ?? pluginUpdates.local.find((x) => x.type === info?.realType && x.slug === c.installSlug)?.keptVersions ?? []
   }
+  /** 这一项走的是插件拓展那条路吗(商店说它是拓展,或本机装着的是拓展):主进程在这条路上的英文原文换成人话(G-ui ⑦;开关关着不判)。 */
+  const onAddonPath = (c: MarketCard): boolean => addonsEnabled() && (!!(c as { addon?: unknown }).addon || !!installedPlugin(c)?.extends?.length)
   /** 回退到本机留着的版本:换目录、不联网;之后走和安装同一条装后重载。 */
   const onRollback = async (c: MarketCard, version: string): Promise<void> => {
     const info = installedInfo(c)
@@ -463,7 +466,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
       if (restart) offerRestart(t('market.pluginInstalledRestartHint'))
       else toast(t('market.rolledBack', { name: c.name, version: `v${version}` }))
       await scanCatalog()
-    } catch (e) { toast(t('market.rollbackFailed', { error: ipcErrorText(e) }), true) }
+    } catch (e) { toast(t('market.rollbackFailed', { error: marketAddonFailText(e, onAddonPath(c), ipcErrorText, ipcLocalized) }), true) }
   }
   const versionBlock = (c: MarketCard) => (c.type === 'plugin' || c.type === 'amadeus-plugin') && isInstalled(c)
     ? <PluginVersionBlock id={c.id} item={updateItem(c)} installedVersion={installedEntry(c)?.version} kept={keptOf(c)} autoUpdateAll={pluginUpdates.autoUpdateAll}
@@ -562,7 +565,8 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
       setFailed((m) => ({ ...m, [c.id]: true }))
       // 包和商店审过的那份对不上不是网络问题:不附「开代理 / 开镜像」那条 GitHub 指引
       const integrityRefused = /install: package integrity mismatch/.test(String(e?.raw || e?.message || e))
-      toast(t('market.installFailNamed', { name: c.name, e: sourceErrorText(e, t) ?? (e?.message || String(e)) }), true, c.source === 'github' && e?.stage !== 'resolve' && !integrityRefused ? t('market.installHintGithub') : undefined)
+      const why = marketAddonFailText(e, onAddonPath(c), (x) => sourceErrorText(x, t) ?? ((x as Error)?.message || String(x)), (x) => sourceErrorText(x, t))
+      toast(t('market.installFailNamed', { name: c.name, e: why }), true, c.source === 'github' && e?.stage !== 'resolve' && !integrityRefused ? t('market.installHintGithub') : undefined)
       return { ok: false, restart: false }
     } finally {
       setInstalling((m) => omit(m, c.id))

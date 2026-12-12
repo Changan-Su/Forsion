@@ -176,6 +176,8 @@ function lastCheckupAt(a: AmadeusPlugin, base: AddonSampleBase): number | undefi
 /** 样例沙箱读原插件数据的那一档(startAddonSampleRun 的 baseData)→ 存进结果、和此刻比的签名:单原插件 '1' / '0';
  *  适配拓展按原插件包名排好 `<包名>=1,<包名>=0`。undefined = 此刻不知道(商店拓展的选择还在读 / 读不出来)。 */
 export type AddonSampleGrant = boolean | Readonly<Record<string, boolean>>
+/** 第一轮构建在选择还不知道时记下的那一档(现在不再这样记):这样的结论不作数(G-ui ⑫)。 */
+const UNKNOWN_GRANT = '?'
 export function addonSampleGrantKey(grant: AddonSampleGrant | undefined): string | undefined {
   if (grant === undefined) return undefined
   if (typeof grant === 'boolean') return grant ? '1' : '0'
@@ -190,6 +192,8 @@ export function addonSampleView(a: AmadeusPlugin, base: AddonSampleBase | undefi
   const key = pairKey(a.version, base.version)
   if (base.dev) return triggered(a, base) ? { kind: 'unrunnable', reason: 'base-dev' } : { kind: 'none' }
   const stored = storedResult(a.id, base.id, key)
+  // 第一轮构建照「不知道」跑出来、记成 grant:'?' 的结论(G-ui ⑫):当没核过 —— 不放行、不推进上次体检,知道那一档后重跑
+  if (stored?.grant === UNKNOWN_GRANT) return { kind: 'checking' }
   const now = addonSampleGrantKey(grant)
   const r = stored && stored.grant !== undefined && now !== undefined && stored.grant !== now ? undefined : stored
   if (r?.result === 'passed') return { kind: 'passed', cases: r.cases }
@@ -217,7 +221,7 @@ export function addonSampleSettledBefore(a: AmadeusPlugin, base: AddonSampleBase
   if (!base.version || !addonSamplesApply(a) || base.dev) return false
   const key = pairKey(a.version, base.version)
   const r = storedResult(a.id, base.id, key)
-  if (!r || ranHere.has(`${a.id}|${key}`)) return false
+  if (!r || r.grant === UNKNOWN_GRANT || ranHere.has(`${a.id}|${key}`)) return false
   const at = lastCheckupAt(a, base)
   return !(at !== undefined && r.at < at)
 }

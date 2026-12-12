@@ -51,8 +51,8 @@ import { SEALED_BASES } from '../../../shared/addonDataAccess'
 import { MARKET_ITEM_ID } from '../../../shared/products'
 import { getMarketDetail } from '../services/marketService'
 import { marketAddonsSupported } from '../services/marketAddons'
-import { pushDataAccess, type AddonParentRef } from '../services/marketSubscriptions'
-import { ipcErrorText } from '../ipcError'
+import { accountKeyOf, pushDataAccess, type AddonParentRef } from '../services/marketSubscriptions'
+import { addonFailureText, ipcLocalized } from '../amadeus/plugins/addons/failureText'
 import { addonPreswapNotice, addonPreswapRevision, composeAddonPreswapText, marketItemOfBase, subscribeAddonPreswap } from '../amadeus/plugins/addons/preswap'
 import { useMarketPluginUpdates } from './MarketPluginAutoUpdate'
 import { SettingsRow, SettingsSwitch } from './SettingsPrimitives'
@@ -400,13 +400,14 @@ registerMessages({
 
 /** 此刻登录的是哪个账号(推给账号前后各读一次,对不上就不写;F2 返修第二轮)。Extend / 网页给 accountId,手机只给云端 + 用户 id;
  *  没登录 / 读不出 = null(不往账号写:没有账号可写,或者认不出是不是同一个)。 */
-async function signedInKey(): Promise<string | null> {
+async function signedInKey(): Promise<{ key: string; account: string | null } | null> {
   try {
     const st = await window.tangu?.authStatus?.() as (Record<string, unknown> & { loggedIn?: unknown }) | undefined
     if (!st || st.loggedIn !== true) return null
     const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null)
     const id = str(st.accountId) ?? str(st.userId) ?? str(st.username)
-    return id ? `${str(st.cloudUrl) ?? ''}|${id}` : null
+    // account = the key the Store notes choices under (accountKeyOf), from the same answer
+    return id ? { key: `${str(st.cloudUrl) ?? ''}|${id}`, account: accountKeyOf({ loggedIn: true, accountId: str(st.accountId), username: str(st.username) }) } : null
   } catch { return null }
 }
 
@@ -424,17 +425,19 @@ export function AddonDataSwitch({ addon, pkg, baseName }: { addon: AmadeusPlugin
   const set = async (on: boolean): Promise<void> => {
     setBusy(true); setErr(''); setErrKind('')
     try {
-      // 点的这一刻是哪个账号:下面几步要等网络(/features、market:detail),中间切了号就不把这个号的选择写进那个号的订阅(F2 返修第二轮)
-      const who = await signedInKey()
+      // 点的这一刻是哪个账号:下面几步要等网络(/features、market:detail),中间切了号就不把这个号的选择写进那个号的订阅(F2 返修第二轮)。
+      // 这一刻就问,但不等它:本机这份先落盘、立刻生效(关掉「读取数据」不等网络,G-ui ⑭c)
+      const asked = signedInKey()
       await setAddonDataChoices(addon.id, { [pkg]: on })
       // 服务端的拓展开关(market_addons)关着:只改本机这一份,不打商店(market:detail / 订阅列表)。判法同商店详情页那一处(R2 P1-6)
       if (!(await marketAddonsSupported())) return
+      const who = await asked
       const itemId = addon.id.slice('market-'.length)
       const parents = ((await getMarketDetail(itemId).catch(() => null)) as { addon?: { parents?: AddonParentRef[] } } | null)?.addon?.parents ?? []
       if (!parents.length) return
       // 写之前再核一次:没登录 / 读不出 = 不写;换了号 = 不写、说一声(本机这份已经存了)
       const now = await signedInKey()
-      if (!who || now !== who) {
+      if (!who || now?.key !== who.key) {
         if (who) {
           const msg = t('settings.amadeusPlugins.addons.data.accountChanged')
           setErr(msg); setErrKind('account-changed')
@@ -442,8 +445,10 @@ export function AddonDataSwitch({ addon, pkg, baseName }: { addon: AmadeusPlugin
         }
         return
       }
-      await pushDataAccess(itemId, addon.id, parents, [pkg]).catch(() => {}) // only this side; the other keeps the account's answer
-    } catch (e) { setErr(ipcErrorText(e)) } finally { setBusy(false) }
+      // only this side; the other keeps the account's answer. Didn't land (offline, the Store busy): noted for this account and
+      // sent again later (replayDataChoices, G-ui ⑯)
+      await pushDataAccess(itemId, addon.id, parents, [pkg], who.account ?? undefined).catch(() => {})
+    } catch (e) { setErr(addonFailureText(e, 'data access', ipcLocalized)) } finally { setBusy(false) }
   }
   const state = !known ? 'unknown' : value === undefined ? 'undecided' : value ? 'on' : 'off'
   const title = !known ? t('settings.amadeusPlugins.addons.data.unknown') : value === undefined ? t('settings.amadeusPlugins.addons.data.decideHint', { name: baseName }) : t('settings.amadeusPlugins.addons.data.hint', { name: baseName })
@@ -496,12 +501,13 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, renderSwitch, b
   const setHold = (on: boolean): void => {
     if (!item) return
     setHoldError(null)
-    void window.tangu?.marketSetHoldOnAddonMismatch?.(item.id, on).catch((e) => setHoldError(t('settings.amadeusPlugins.addons.holdFailed', { error: ipcErrorText(e) })))
+    void window.tangu?.marketSetHoldOnAddonMismatch?.(item.id, on).catch((e) => setHoldError(t('settings.amadeusPlugins.addons.holdFailed', { error: addonFailureText(e, 'hold', ipcLocalized) })))
   }
   const updateAnyway = (version: string): void => {
     if (!item) return
     setHoldError(null)
-    void window.tangu?.marketUpdateAnyway?.(item.id, version).catch((e) => setHoldError(t('settings.amadeusPlugins.addons.holdFailed', { error: ipcErrorText(e) })))
+    // 主进程的英文原文(留不了底、读不出装着的那份……)不上界面:说人话,认不出的原文进开发日志(G-ui ⑦)
+    void window.tangu?.marketUpdateAnyway?.(item.id, version).catch((e) => setHoldError(t('settings.amadeusPlugins.addons.holdFailed', { error: addonFailureText(e, 'update anyway', ipcLocalized) })))
   }
 
   const move = (id: string, target: string, after: boolean): void => {

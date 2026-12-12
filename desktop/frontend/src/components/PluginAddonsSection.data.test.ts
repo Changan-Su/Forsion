@@ -125,3 +125,66 @@ describe('C3: the "Read data" switch on the original plugin\'s page', () => {
     expect(el('server-admin')).toBeNull()
   })
 })
+
+describe('G-ui: the "Read data" switch when the account is slow or a push fails', () => {
+  const puts = () => cloudFetch.mock.calls.map((c) => c[0]).filter((r: Req) => r.method === 'PUT')
+  const realFetch = () => cloudFetch.getMockImplementation()!
+  /** 「已订阅」列表照服务端的样子带上这个拓展的原插件(补发按它核对包名)。 */
+  const listed = () => ({ status: 200, json: { limit: 500, items: [{ itemId: ITEM, available: true, item: { id: ITEM, addon: { parents: [{ id: 'p-tally', packageId: 'tally' }, { id: 'p-aux', packageId: 'aux' }] } }, dataAccess: account }] } })
+
+  it('⑯ the push to the account fails: the choice is noted for this account and sent again later (the account\'s old "yes" for it is replaced by this "no")', async () => {
+    choices = { [ID]: { aux: true } }
+    account = { 'p-aux': true }
+    const ok = realFetch()
+    let putFails = true
+    cloudFetch.mockImplementation(async (req: Req) => {
+      if (req.method === 'PUT' && putFails) return { status: 503, json: {} }
+      if (req.method === 'PUT') { account = { ...(req.body as { dataAccess: Record<string, boolean> }).dataAccess }; return { status: 200, json: {} } }
+      if (req.path === '/market/subscriptions') return listed()
+      return ok(req)
+    })
+    await mount(['aux'])
+    await act(async () => { sw('aux').click() }); await settle()
+    expect(choices[ID]).toEqual({ aux: false })
+    expect(puts()).toHaveLength(1)
+    const { pendingDataChoices, replayDataChoices } = await import('../services/marketSubscriptions')
+    expect(pendingDataChoices('acc-1').map((p) => p.itemId)).toEqual([ITEM]) // negative control: `.catch(() => {})` → nothing noted
+    putFails = false
+    await replayDataChoices('acc-1')
+    expect(account).toEqual({ 'p-aux': false })
+    expect(pendingDataChoices('acc-1')).toEqual([])
+  })
+
+  it('⑯ the account\'s cell can\'t even be read (offline right after the switch): a "no" is still noted and goes later', async () => {
+    choices = { [ID]: { aux: true } }
+    account = { 'p-aux': true }
+    const ok = realFetch()
+    let offline = true
+    cloudFetch.mockImplementation(async (req: Req) => {
+      if (offline && req.path === '/market/subscriptions') return { status: 503, json: {} }
+      if (req.method === 'PUT') { account = { ...(req.body as { dataAccess: Record<string, boolean> }).dataAccess }; return { status: 200, json: {} } }
+      if (req.path === '/market/subscriptions') return listed()
+      return ok(req)
+    })
+    await mount(['aux'])
+    await act(async () => { sw('aux').click() }); await settle()
+    const { pendingDataChoices, replayDataChoices } = await import('../services/marketSubscriptions')
+    expect(pendingDataChoices('acc-1').map((p) => p.itemId)).toEqual([ITEM])
+    offline = false
+    await replayDataChoices('acc-1')
+    expect(account).toEqual({ 'p-aux': false })
+  })
+
+  it('⑭c with the Store\'s add-ons switch off, turning "Read data" off takes effect here before the account lookup comes back', async () => {
+    choices = { [ID]: { tally: true } }
+    serverOn = false
+    let release: () => void = () => {}
+    const slow = new Promise<void>((r) => { release = r })
+    ;(window as any).tangu.authStatus = async () => { await slow; return { loggedIn: true, accountId: acct } }
+    await mount(['tally'])
+    await act(async () => { sw('tally').click() }); await settle()
+    expect(choices[ID]).toEqual({ tally: false }) // negative control: the local revocation waits for authStatus
+    release(); await settle()
+    expect(choices[ID]).toEqual({ tally: false })
+  })
+})

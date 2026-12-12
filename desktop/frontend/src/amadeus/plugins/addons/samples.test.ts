@@ -553,4 +553,93 @@ describe('C3:商店拓展读原插件数据要看用户的选择', () => {
     expect(status(MID)).toMatchObject({ state: 'running', sample: { kind: 'passed', cases: 1 } })
     resetAddonDataChoicesForTest()
   })
+
+  // G-ui ⑫:第一轮构建照「不知道」跑样例、把结果记成 grant:'?'。这种记录当没核过:不放行、不推进上次体检,读到选择后按那一档重跑。
+  const QPASS = (pair: string) => JSON.stringify({ v: 1, base: 'flashcards', results: { [pair]: { result: 'passed', cases: 1, at: Date.now(), grant: '?' } } })
+
+  it('G-ui ⑫ 存着 grant:"?" 的「过了」、选择读不出来:照旧扣着、不起、上次体检不推进;读到选择后按「给」重跑,过了才起来', async () => {
+    let readable = true
+    let changed: ((r: unknown) => void) | null = null
+    const get = vi.fn(async () => (readable ? { ok: true, choices: { [MID]: { flashcards: true } } } : { ok: false }))
+    ;(window as unknown as { tangu: Record<string, unknown> }).tangu.addonDataAccess = { get, set: vi.fn(), onChanged: (cb: (r: unknown) => void) => { changed = cb; return () => {} } }
+    resetAddonDataChoicesForTest()
+    env.sources = [BASE('1.0.0'), MADDON()]
+    await st().loadExternal(); await settle()
+    expect(addonLastCheckup(MID)).toMatchObject({ kind: 'ok', value: { baseVersion: '1.0.0' } })
+    localStorage.setItem(`${ADDON_SAMPLES_PREFIX}${MID}`, QPASS('0.1.0@2.0.0'))
+    readable = false
+    resetAddonDataChoicesForTest()
+    await relaunch([BASE('2.0.0'), MADDON()], { choicesRetryMs: 5000 })
+    await settle(10)
+    // 负对照(旧):此刻不知道 → 照存着的「过了」认 → 起来、上次体检推进到 2.0.0
+    expect(status(MID)).toMatchObject({ holdReason: 'sample-checking' })
+    expect(active(MID)).toBe(false)
+    expect(addonLastCheckup(MID)).toMatchObject({ kind: 'ok', value: { baseVersion: '1.0.0' } })
+    expect(runs).toHaveLength(0)
+    readable = true
+    changed!({ ok: true, choices: { [MID]: { flashcards: true } } })
+    await until(() => runs.length > 0)
+    expect(runs.map((r) => [r.req.id, r.req.baseData])).toEqual([[MID, true]])
+    runs[0].resolve({ result: 'passed', cases: 1 })
+    await settle(12)
+    expect(active(MID)).toBe(true)
+    expect(addonLastCheckup(MID)).toMatchObject({ kind: 'ok', value: { baseVersion: '2.0.0' } })
+    expect(JSON.parse(localStorage.getItem(`${ADDON_SAMPLES_PREFIX}${MID}`)!).results['0.1.0@2.0.0']).toMatchObject({ result: 'passed', grant: '1' })
+    resetAddonDataChoicesForTest()
+  })
+
+  it('G-ui ⑫ grant:"?" 的「过了」已经把上次体检推进过:读得到选择也照样重跑(不当已核过)', async () => {
+    const get = vi.fn(async () => ({ ok: true, choices: { [MID]: { flashcards: true } } }))
+    ;(window as unknown as { tangu: Record<string, unknown> }).tangu.addonDataAccess = { get, set: vi.fn(), onChanged: () => () => {} }
+    resetAddonDataChoicesForTest()
+    // 旧构建那一轮:照 '?' 跑过、放行了,上次体检记成 2.0.0
+    env.sources = [BASE('2.0.0'), MADDON()]
+    await st().loadExternal(); await settle()
+    expect(addonLastCheckup(MID)).toMatchObject({ kind: 'ok', value: { baseVersion: '2.0.0' } })
+    localStorage.setItem(`${ADDON_SAMPLES_PREFIX}${MID}`, QPASS('0.1.0@2.0.0'))
+    resetAddonDataChoicesForTest()
+    await relaunch([BASE('2.0.0'), MADDON()])
+    await until(() => runs.length > 0)
+    // 负对照(旧):'?' ≠ 此刻的 '1' → 不作数,可上次体检已是 2.0.0 → 不触发 → 一直不重跑
+    expect(runs.map((r) => [r.req.id, r.req.baseData])).toEqual([[MID, true]])
+    expect(status(MID)).toMatchObject({ holdReason: 'sample-checking' })
+    runs[0].resolve({ result: 'passed', cases: 1 })
+    await settle(12)
+    expect(active(MID)).toBe(true)
+    resetAddonDataChoicesForTest()
+  })
+
+  it('G-ui ⑭b 选择一直读不出来:说过「没在跑」的那封汇总,下次启动还是读不出来时不再发同一封;读得出来、过了以后照常', async () => {
+    let readable = true
+    let changed: ((r: unknown) => void) | null = null
+    const get = vi.fn(async () => (readable ? { ok: true, choices: { [MID]: { flashcards: true } } } : { ok: false }))
+    ;(window as unknown as { tangu: Record<string, unknown> }).tangu.addonDataAccess = { get, set: vi.fn(), onChanged: (cb: (r: unknown) => void) => { changed = cb; return () => {} } }
+    resetAddonDataChoicesForTest()
+    env.sources = [BASE('1.0.0'), MADDON()]
+    await st().loadExternal(); await settle()
+    readable = false
+    resetAddonDataChoicesForTest()
+    await relaunch([BASE('2.0.0'), MADDON()], { choicesRetryMs: 5 })
+    await until(() => env.inbox.length > 0)
+    await settle(12)
+    expect(env.inbox).toHaveLength(1)
+    expect(env.inbox[0].body).toContain('1 个没在跑（「下次复习」）')
+    // 下次启动:选择照样读不出来、上次体检照样停在 1.0.0
+    resetAddonDataChoicesForTest()
+    await relaunch([BASE('2.0.0'), MADDON()], { choicesRetryMs: 5 })
+    await until(() => (status(MID).sample as { stalled?: string } | undefined)?.stalled === 'choices')
+    await wait(150); await settle(12)
+    expect(status(MID)).toMatchObject({ holdReason: 'sample-checking', sample: { kind: 'checking', stalled: 'choices' } })
+    expect(env.inbox).toHaveLength(1) // 负对照(旧):又一封一模一样的
+    expect(addonLastCheckup(MID)).toMatchObject({ kind: 'ok', value: { baseVersion: '1.0.0' } })
+    // 读得出来了(主进程广播):按「给」跑、过了 → 起来,上次体检跟上
+    readable = true
+    changed!({ ok: true, choices: { [MID]: { flashcards: true } } })
+    await until(() => runs.length > 0)
+    runs[0].resolve({ result: 'passed', cases: 1 })
+    await settle(12)
+    expect(active(MID)).toBe(true)
+    expect(addonLastCheckup(MID)).toMatchObject({ kind: 'ok', value: { baseVersion: '2.0.0' } })
+    resetAddonDataChoicesForTest()
+  })
 })

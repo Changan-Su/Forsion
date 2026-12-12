@@ -23,7 +23,8 @@ import { setInboxCard } from '../inboxCards'
 import { pluginSetupSettled, usePluginStore } from '../pluginStore'
 import type { AmadeusPlugin } from '../types'
 import { resolveAddonBases } from './adapter'
-import { addonHookStates, addonStatus, applyAddonRebaseSwap, beginAddonRebaseSwap, endAddonRebaseSwap, restoreAddonRebaseRecords, snapshotAddonRebaseRecords } from './control'
+import { ADDON_INBOX_TIMEOUT_MS, addonHookStates, addonStatus, applyAddonRebaseSwap, beginAddonRebaseSwap, endAddonRebaseSwap, restoreAddonRebaseRecords, snapshotAddonRebaseRecords } from './control'
+import { addonFailureText } from './failureText'
 import { changelogSection } from './preswap'
 import { addonSurfaceRecord, compareAddonSurface } from './surface'
 import type { AddonHookRecord } from './types'
@@ -159,7 +160,7 @@ async function startJob(addonId: string): Promise<void> {
     bases: bases.map((x) => ({ id: x.ext.id, version: x.base!.version })), reason,
   }).catch((e: unknown) => ({ ok: false, error: e instanceof Error ? e.message : String(e) })) as { ok: boolean; job?: unknown; error?: string }
   const job = r.ok ? normalizeRebaseJobs([r.job])[0] : undefined
-  if (!job) { toast(translate('addonRebase.startFailed', { error: r.error || '?' }), true); return }
+  if (!job) { toast(translate('addonRebase.startFailed', { error: addonFailureText(r, 'rebase start') }), true); return }
   const all = [...status.mismatched.required, ...status.mismatched.optional]
   const prompt = buildAddonRebasePrompt({
     addon: { id: a.id, packageId: job.addon.packageId, name: a.name, version: a.version },
@@ -359,6 +360,10 @@ export function rebaseFailureText(j: Pick<RebaseJobView, 'failure' | 'verify'>):
   }
 }
 
+/** 结局信的回包等多久(G-ui 12,同第 1 期那封 / 汇总信的 #1242):过了就不在这一封上干等、接着发后面作业的;这一封不补发(引擎可能
+ *  已经写进去了,只是回包晚到),晚到的回包照样记「说过 + 信的 id」,最后失败了才进退避。 */
+let inboxTimeoutMs = ADDON_INBOX_TIMEOUT_MS
+
 /** 结局 → 信(主窗):每个作业每种结局发一封;发不出去第一次弹一句,之后按 1 / 2 / 4 / 8 分钟再试,第 5 次还不成记成说过了(不带信的 id)。 */
 export async function notifyAll(): Promise<void> {
   const b = rebaseBridge()
@@ -369,20 +374,32 @@ export async function notifyAll(): Promise<void> {
     const retry = postRetry.get(`${j.id}:${kind}`)
     if (retry && Date.now() < retry.next) continue
     notifying.add(j.id)
-    try {
-      const msg = rebaseNotice(j, kind)
-      const r = await postInboxMessage(homeTarget(), { title: msg.title, body: msg.body, sender_id: SENDER }).catch(() => ({ ok: false, id: '' }))
+    let msg: { title: string; body: string }
+    try { msg = rebaseNotice(j, kind) } catch (e) { notifying.delete(j.id); throw e }
+    const settled = async (r: { ok: boolean; id: string }): Promise<void> => {
       if (r.ok && r.id) {
         postRetry.delete(`${j.id}:${kind}`)
         await b.report(j.id, { noticed: kind, inbox: r.id })
-        continue
+        return
       }
       // 发不出去(引擎一时没连上 / 云端收件箱):第一次弹一句,之后按 1 / 2 / 4 / 8 分钟再试;试满了才记成说过了
       const n = (retry?.n ?? 0) + 1
       if (n === 1) toast(`${msg.title} — ${msg.body}`, kind !== 'ready' && kind !== 'approval')
       if (n >= POST_RETRY_MAX) { postRetry.delete(`${j.id}:${kind}`); await b.report(j.id, { noticed: kind }) }
       else postRetry.set(`${j.id}:${kind}`, { n, next: Date.now() + 60_000 * 2 ** (n - 1) })
-    } finally { notifying.delete(j.id) }
+    }
+    // 在路上的这一封(notifying)不会再发;结果出来才放开
+    const done = Promise.resolve()
+      .then(() => postInboxMessage(homeTarget(), { title: msg.title, body: msg.body, sender_id: SENDER }))
+      .then((r) => r as { ok: boolean; id: string }, () => ({ ok: false, id: '' }))
+      .then(settled)
+      .catch((e) => console.warn('[amadeus] add-on rebase letter: recording the result failed', e))
+      .finally(() => notifying.delete(j.id))
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<'late'>((r) => { timer = setTimeout(() => r('late'), inboxTimeoutMs) })
+    const first = await Promise.race([done.then(() => 'done' as const), late])
+    clearTimeout(timer)
+    if (first === 'late') console.warn(`[amadeus] add-on rebase letter got no answer within ${inboxTimeoutMs / 1000} s; still waiting for it (not sent again)`)
   }
 }
 
@@ -483,7 +500,7 @@ export async function postCheckAddon(addonId: string, io: PostCheckIo = postChec
 }
 
 /** 「换上」:主进程再核一遍、留底、原子替换;这里改本机记录、重载、再体检,没过自动换回。 */
-export async function swapAddonRebase(jobId: string): Promise<{ ok: boolean; code?: string; error?: string }> {
+export async function swapAddonRebase(jobId: string): Promise<{ ok: boolean; code?: string; error?: string; cause?: string }> {
   const b = rebaseBridge()
   const job = useAddonRebase.getState().jobs.find((j) => j.id === jobId)
   if (!b || !job || swapping.has(jobId)) return { ok: false, code: 'busy' }
@@ -492,6 +509,8 @@ export async function swapAddonRebase(jobId: string): Promise<{ ok: boolean; cod
   let done: () => void = () => {}
   swapping.set(jobId, new Promise<void>((r) => { done = r }))
   let swapped = false
+  /** 换上后没过、换回去了,本机记录也都写回了:收尾时告诉别的窗口(它们手上换上前那一代放开钉子,G-ui ⑪b)。 */
+  let restored = false
   try {
     const snap = snapshotAddonRebaseRecords(a)
     // 换上前那一代在各窗口照旧停着(按 setup 认),直到各自重载换成新的;记录等本窗口重载成功、广播之后才改(F2 返修第二轮,control.ts)
@@ -508,21 +527,22 @@ export async function swapAddonRebase(jobId: string): Promise<{ ok: boolean; cod
     }
     const check = reloaded ? await postCheckAddon(a.id) : { pass: false, detail: translate('addonRebase.post.reload') }
     if (!check.pass) {
-      const back = await b.restore(jobId, 'post-check', check.detail) as { ok: boolean; error?: string; records?: Record<string, string | null> | null }
+      const back = await b.restore(jobId, 'post-check', check.detail) as { ok: boolean; code?: string; error?: string; records?: Record<string, string | null> | null }
       const now = pluginOf(a.id) ?? a
       if (back.ok) {
-        restoreAddonRebaseRecords(now, back.records ?? snap ?? {})
+        restored = restoreAddonRebaseRecords(now, back.records ?? snap ?? {})
         await reloadAddon(a.id)
       } else {
-        toast(translate('addonRebase.restoreFailed', { name: name(job), error: back.error || '?' }), true)
+        toast(translate('addonRebase.restoreFailed', { name: name(job), error: addonFailureText(back, 'restore after the post-swap check') }), true)
       }
       await refreshAddonRebaseSwapped()
       // 换回去了:卡自己写「换上后没过」和原因,不再报错;没换回去才报
-      return back.ok ? { ok: false, code: 'post-check' } : { ok: false, code: 'restore-failed', error: back.error || '?' }
+      // cause = 换回那一步的机器码(卡上按它说人话,G-ui ⑦)
+      return back.ok ? { ok: false, code: 'post-check' } : { ok: false, code: 'restore-failed', error: back.error || '?', ...(back.code ? { cause: back.code } : {}) }
     }
     await refreshAddonRebaseSwapped()
     return { ok: true }
-  } finally { endAddonRebaseSwap(a.id, !swapped); swapping.delete(jobId); done() }
+  } finally { endAddonRebaseSwap(a.id, !swapped, restored); swapping.delete(jobId); done() }
 }
 
 /** 「退回适配前」:当前那份还是换上的副本时换回留的底,记录写回换上前的原文。 */
@@ -535,7 +555,7 @@ export async function restoreAddonRebase(jobId: string): Promise<boolean> {
   const r = await b.restore(jobId, 'user') as { ok: boolean; code?: string; error?: string; records?: Record<string, string | null> | null }
   // 等的那一趟已经因为再体检没过换回去了:用户要的结果已经在了,不报错
   if (!r.ok && inflight && r.code === 'not-swapped' && (r as { job?: { phase?: string } }).job?.phase === 'restored') { await refreshAddonRebaseSwapped(); return true }
-  if (!r.ok) { toast(translate('addonRebase.restoreFailed', { name: name(job), error: r.error || '?' }), true); return false }
+  if (!r.ok) { toast(translate('addonRebase.restoreFailed', { name: name(job), error: addonFailureText(r, 'restore') }), true); return false }
   const a = pluginOf(job.addon.id)
   if (a && r.records) restoreAddonRebaseRecords(a, r.records)
   if (a) await reloadAddon(a.id)
@@ -593,7 +613,8 @@ function mountCard(el: HTMLElement, msg: { id: string }): () => void {
 }
 
 /** 只给测试用。 */
-export function resetAddonRebaseForTest(): void {
+export function resetAddonRebaseForTest(opts?: { inboxTimeoutMs?: number }): void {
+  inboxTimeoutMs = opts?.inboxTimeoutMs ?? ADDON_INBOX_TIMEOUT_MS
   started = false
   seenRunning.clear(); finishing.clear(); notifying.clear(); swapping.clear(); postRetry.clear()
   if (pollTimer) clearInterval(pollTimer)

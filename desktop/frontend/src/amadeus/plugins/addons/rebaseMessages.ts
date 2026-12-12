@@ -97,6 +97,7 @@ registerMessages({
   'addonRebase.card.diffEmpty': { zh: '没有改动', en: 'No changes' },
   'addonRebase.card.diffFailed': { zh: '读不出改动：{error}', en: 'Couldn’t read the changes: {error}' },
   'addonRebase.card.swapFailed': { zh: '没换上：{error}', en: 'Not swapped: {error}' },
+  'addonRebase.card.actionFailed': { zh: '没做成：{error}', en: 'Didn’t work: {error}' },
   'addonRebase.card.status.added': { zh: '新增', en: 'Added' },
   'addonRebase.card.status.removed': { zh: '删除', en: 'Removed' },
   'addonRebase.card.status.changed': { zh: '修改', en: 'Changed' },

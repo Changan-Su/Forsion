@@ -568,3 +568,46 @@ describe('C3: reading the original plugin\'s saved data', () => {
     expect(bridge.set).not.toHaveBeenCalled()
   })
 })
+
+describe('G-ui ⑯ an untouched "Your call" row stays "Your call" through a broadcast', () => {
+  const SLUG = 'market-0f0e0d0c-0b0a-4908-8706-050403020100'
+  const addon = (id: string) => baseAddon(id, { installSlug: SLUG })
+  const puts = () => cloudFetch.mock.calls.map((c) => c[0]).filter((r) => r.method === 'PUT')
+  let bridge: ReturnType<typeof dataBridge>
+  let broadcast: ((r: unknown) => void) | null
+  beforeEach(() => {
+    resetAddonDataChoicesForTest()
+    bridge = dataBridge()
+    broadcast = null
+    bridge.get.mockImplementation(async () => ({ ok: false }) as any)
+    ;(bridge as any).onChanged = (fn: (r: unknown) => void) => { broadcast = fn; return () => { broadcast = null } }
+    ;(window as any).tangu.addonDataAccess = bridge
+  })
+  afterEach(() => { resetAddonDataChoicesForTest() })
+
+  it('the card showed "Your call"; another window\'s change comes in (this device\'s choices readable now) before the click: the row is still "Your call", and confirming keeps and sends nothing for it', async () => {
+    await mountOne(addon('a1'))
+    await click(q('[data-addon-subscribe="off"]'))
+    expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('undecided')
+    expect(broadcast).toBeTruthy()
+    bridge.get.mockImplementation(async () => ({ ok: true, choices: {} }) as any)
+    await act(async () => { broadcast!({ ok: true, choices: {} }) }); await settle()
+    const row = q('[data-addon-data-row="tally"]')!
+    expect(row.dataset.addonDataOn).toBe('undecided') // negative control: recomputed from the broadcast → the default "yes"
+    expect(row.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(false)
+    await click(q('[data-addon-confirm-go="subscribe"]'))
+    expect(bridge.set).not.toHaveBeenCalled()
+    expect(puts()).toEqual([{ path: '/market/items/a1/subscription', method: 'PUT' }])
+  })
+
+  it('ticked by hand after the broadcast: that is the user\'s choice and goes', async () => {
+    await mountOne(addon('a1'))
+    await click(q('[data-addon-subscribe="off"]'))
+    await act(async () => { broadcast!({ ok: true, choices: {} }) }); await settle()
+    await click(q('[data-addon-data-row="tally"] input[type="checkbox"]'))
+    expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('on')
+    await click(q('[data-addon-confirm-go="subscribe"]'))
+    expect(bridge.set).toHaveBeenCalledWith(SLUG, { tally: true })
+    expect(puts()[0].body).toEqual({ dataAccess: { 'p-tally': true } })
+  })
+})
