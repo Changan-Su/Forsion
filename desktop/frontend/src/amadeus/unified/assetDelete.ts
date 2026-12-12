@@ -7,7 +7,7 @@
 // 块先删、再问文件(不拿弹窗卡住删除)。撤销能把块拿回来,拿不回文件 —— 与删笔记那条流程
 // 同一个可恢复性故事(有回收站就进回收站)。
 import type { Fragment, Node as ProseNode } from '@milkdown/kit/prose/model'
-import { assetKey, assetRefs, fromDefaultAssetUrl, normPath } from '@amadeus-shared/assets'
+import { assetKey, assetRefs, encodeDest, fromDefaultAssetUrl, normPath } from '@amadeus-shared/assets'
 import { amadeus } from '../api'
 import { askDeleteAssets } from '../components/askDeleteAssets'
 import { trashVaultFiles } from '../store/pageStore'
@@ -54,9 +54,11 @@ function matches(ref: string, rel: string): boolean {
  *  `![[x.pdf]]` 本来就是段落里的字面文本;`[名](x.png)` 的目标在 link mark 上;图片 src 在编辑器里
  *  是显示用的 amadeus-asset:// URL,这里换回 vault 相对路径。 */
 export function refTextOf(content: Fragment): string {
-  // assetRefs decodes Markdown destinations once. Keep a literal percent
-  // escape in a decoded protocol path distinct from the file it resembles.
-  const target = (url: string) => fromDefaultAssetUrl(url)?.replace(/%/g, '%25') ?? url
+  // Re-encode the decoded file path exactly as it would appear in Markdown.
+  const target = (url: string) => {
+    const ref = fromDefaultAssetUrl(url)
+    return ref == null ? url : encodeDest(ref)
+  }
   const parts: string[] = []
   const walk = (n: ProseNode): void => {
     if (n.isText) {

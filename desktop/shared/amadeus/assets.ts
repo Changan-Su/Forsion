@@ -153,8 +153,8 @@ const IMG_RE = /(!\[[^\]]*\]\()(<[^>\n]*>|[^)\s]+)((?:\s+"(?:[^"\\]|\\[\s\S])*")
  *
  *  编码而不是用 `<...>` 包裹:Obsidian 自己写的就是 `%20`,这条是兼容口径。
  *  输入是已解码的文件路径。字面百分号也转义一次,让 a%20b.png 与 a b.png 在读回时仍是两个文件。 */
-function encodeDest(rel: string): string {
-  return rel.replace(/[% ()<>]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase())
+export function encodeDest(rel: string): string {
+  return rel.replace(/[%#| ()<>]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase())
 }
 
 function isExternal(url: string): boolean {
@@ -237,9 +237,6 @@ const escapedAt = (s: string, i: number): boolean => {
   while (s[i - 1 - n] === '\\') n++
   return n % 2 === 1
 }
-/** 新写进地址里的目录名:还需转义 #,否则会被读成锚点。 */
-const encodeSeg = (seg: string): string => encodeDest(seg).replace(/#/g, '%23')
-
 /** 笔记换了目录、或它引用的文件换了位置之后,正文里**按相对路径写的图片 / 附件引用**照新位置重算
  *  (改名 / 移动的全库重写调它:主进程 vaultHandlers.propagateRenames、云端与手机本地桥的 propagateNoteRenames)。
  *  `![](.amadeus/p.png)`、`[doc](attachments/d.pdf)`、`![](../assets/x.png)` 都是页相对的:笔记挪到别的文件夹而
@@ -331,7 +328,7 @@ export async function rebaseFileRefs(
     if (fresh.some((x) => SEG_UNSAFE_RE.test(x))) return null
     if (collect) { there.set(now, false); return null }
     if (!there.get(now)) return null
-    const out = [...fresh.map(encodeSeg), ...raw.slice(raw.length - keep)].join('/')
+    const out = [...fresh.map(encodeDest), ...raw.slice(raw.length - keep)].join('/')
     return (!image && (!out.includes('/') || DOMAINISH_RE.test(out)) ? `./${out}` : out) + (cut < 0 ? '' : dest.slice(cut))
   }
 
@@ -393,14 +390,16 @@ export async function rebaseFileRefs(
  *  同一套判据,别再抄第二份。 */
 export function assetRefs(text: string, syntax?: 'wiki' | 'markdown'): string[] {
   const out: string[] = []
-  const add = (raw: string): void => {
-    const r = raw.split('|')[0].split('#')[0].trim().replace(/^<|>$/g, '')
+  const add = (raw: string, markdown = false): void => {
+    // Parse syntax before decoding. An encoded # or | belongs to the filename.
+    const target = raw.split('|')[0].split('#')[0].trim().replace(/^<|>$/g, '')
+    const r = markdown ? decodeSafe(target) : target
     if (!r || /^[a-z][a-z0-9+.-]*:/i.test(r)) return // http(s)/data/amadeus-asset… 一律不是 vault 附件
     if (!/\.[a-z0-9]{1,12}$/i.test(r) || /\.md$/i.test(r)) return // 无扩展名 = 笔记名;.md = 笔记/画板,不删
     if (!out.includes(r)) out.push(r)
   }
   if (syntax !== 'markdown') for (const m of text.matchAll(/!?\[\[([^\]\n]+)\]\]/g)) add(m[1])
-  if (syntax !== 'wiki') for (const m of text.matchAll(/!?\[[^\]\n]*\]\(([^)\s]+)/g)) add(decodeSafe(m[1]))
+  if (syntax !== 'wiki') for (const m of text.matchAll(/!?\[[^\]\n]*\]\(([^)\s]+)/g)) add(m[1], true)
   return out
 }
 

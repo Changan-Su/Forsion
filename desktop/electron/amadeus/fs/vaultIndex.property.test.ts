@@ -1,8 +1,9 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import fc from 'fast-check'
 import { expect, it } from 'vitest'
+import { loadPage } from '@amadeus-shared/compiler'
 import { resolvePageName } from '@amadeus-shared/links'
 import { VaultIndex } from './vaultIndex'
 import { VaultManager } from './vaultManager'
@@ -142,5 +143,48 @@ it('ad3bbfba9 • sync selects the literal percent filename and deletion never p
           expect(await index.exclusiveAssets(p)).toEqual([])
         }
       })
+  }), runs)
+})
+
+it('203a6f2af • a v2 block arriving after the final directory listing survives cleanup on disk', async () => {
+  await fc.assert(fc.asyncProperty(fc.nat(), fc.boolean(), async (id, junk) => {
+    const folder = 'note.amadeus', root = await mkdtemp(join(tmpdir(), 'late-v2-'))
+    try {
+      const vault = new VaultManager()
+      vault.setRoot(root)
+      const io = vault.pageIO('note.md')
+      await mkdir(join(root, folder))
+      await io.writeFile('note.md', '![[note.amadeus/b_aa.block.md]]\n')
+      await io.writeFile(folder + '/index.json', JSON.stringify({ blocks: { b_aa: {} } }))
+      await io.writeFile(folder + '/b_aa.block.md', 'source')
+      if (junk) await io.writeFile(folder + '/.DS_Store', 'metadata')
+      const list = io.listDir
+      const late = folder + '/b_' + id + '.block.md'
+      let injected = false
+      io.listDir = async rel => {
+        const snapshot = await list(rel)
+        if (rel === folder && !snapshot.includes('index.json')) {
+          await io.writeFile(late, 'late ' + id)
+          injected = true
+        }
+        return snapshot
+      }
+      await loadPage(io, 'note.md', '2026-12-12T00:00:00Z')
+      expect(injected).toBe(true)
+      expect(await readFile(join(root, late), 'utf8')).toBe('late ' + id)
+      expect(await io.readFile('note.md')).toContain('source')
+    } finally { await rm(root, { recursive: true, force: true }) }
+  }), { seed: 12112026, numRuns: 12 })
+})
+
+it('ad3bbfba9 • encoded Markdown punctuation never selects the filename prefix for deletion', async () => {
+  const characters = process.platform === 'win32' ? ['#'] : ['#', '|']
+  await fc.assert(fc.asyncProperty(fc.nat(), fc.constantFrom(...characters), async (id, ch) => {
+    const other = 'img' + id + '.png', name = other + ch + 'end.png'
+    const image = '![](' + encodeURIComponent(name) + ')'
+    await withVault({ 'n.md': image, [name]: 'mine', [other]: 'unrelated' }, async index => {
+      expect((await index.relatedClosure('n.md', 'page')).files).toEqual([name])
+      expect(await index.exclusiveAssets('n.md')).toEqual([name])
+    })
   }), runs)
 })

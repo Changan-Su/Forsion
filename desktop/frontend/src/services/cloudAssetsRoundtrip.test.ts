@@ -217,7 +217,7 @@ it.each([true, false])('preserves ![](./x.png) through desktop Markdown display 
 })
 
 it('b0631c2d5 / d51ac2798 • refresh only current-vault image URLs and store the original relative path', () => {
-  fc.assert(fc.property(fc.nat(), fc.constantFrom('a b', '图', 'a+b', 'x(1)', 'a%20b'), fc.boolean(), (n, stem, escaped) => {
+  fc.assert(fc.property(fc.nat(), fc.constantFrom('a b', '图', 'a+b', 'x(1)', 'a%20b', 'a.png#b', 'a.png|b'), fc.boolean(), (n, stem, escaped) => {
     const name = stem + n + '.png'
     const path = 'dir/' + name
     const old = 'https://old.example/api/amadeus/vaults/' + VID + '/asset?ref=' + encodeURIComponent(path)
