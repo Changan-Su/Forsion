@@ -418,7 +418,7 @@ export function contentSyncOwnership(host: ContentSyncOwnershipHost) {
 /** 契约 §3.7 的按根认领(新 Extend 用,替代全局的 claim / changed)。宿主侧落盘在 amadeus-config 账号下的 syncOwnershipV2。 */
 export interface SyncOwnershipHost extends ContentSyncOwnershipHost {
   readV2(account:string):Promise<SyncOwnershipV2|null>
-  /** Recheck the ledger and fold the legacy mask into an existing V2 record in the config queue. */
+  /** Recheck the ledger and report the effective mask from one queued config read. */
   foldLegacyOwnership(account:string):Promise<SyncOwnershipV2|null>
   writeV2(account:string,next:SyncOwnershipV2|null):Promise<void>
   patchMirrorRetired?(account:string,patch:MirrorRetirementPatch,canCommit:()=>boolean):Promise<boolean>
@@ -506,6 +506,8 @@ export function contentSyncOwnershipV2(host:SyncOwnershipHost){
   }
   const logRollback=(err:unknown)=>host.log?.(`[content-sync] ownership rollback failed: ${err instanceof Error?err.message:err}`)
 
+  // get() only reports the fold. Before moving the legacy ledger, the caller must persist it
+  // via the handover bump, including on migration resume (Extend card 4 PR 3).
   async function get(identity:string|null|undefined=host.accountId()):Promise<SyncOwnershipV2>{
     assertAccount(identity)
     const wasOwned=host.legacyOwned(identity)
@@ -585,7 +587,7 @@ export function contentSyncOwnershipV2(host:SyncOwnershipHost){
       await serialized(account,async()=>{
         assertAccount(account)
         const cur=await get(account)
-        // get may have repaired the persisted mask. Take the rollback snapshot afterwards.
+        // Snapshot the stored record separately for rollback. cur can include a temporary legacy mask.
         const prevV2=await host.readV2(account);assertAccount(account)
         // Only patchMirrorRetired changes the bit. A caller may have an older get() snapshot.
         const next=normalizeOwnership(o,prevV2?.mirrorRetired===true)

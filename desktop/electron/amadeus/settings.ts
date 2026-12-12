@@ -266,27 +266,16 @@ export async function readLegacyEntryRoots(accountId: string): Promise<string[]>
   return legacyEntryRoots(disk, strictCloudAccounts(disk)[cloudAccountNamespace(accountId)])
 }
 
-/** Extend can resume a completed handover or bind a root on get() alone. Recompute from one queued
- *  snapshot and persist the mask before reporting it. Without V2 the legacy claim stays read-only. */
+/** Read V2 and the registry from one queued snapshot. The legacy mask lasts only while .owned is true. */
 export function foldLegacySyncOwnership(accountId: string): Promise<SyncOwnershipV2 | null> {
   const work = writes.then(async () => {
     if (!accountId || currentCloudAccountId() !== accountId) throw new Error('account_changed')
-    const disk = await storedConfigStrict(false) // Preserve unrelated fields exactly as for a retirement patch.
-    const key = cloudAccountNamespace(accountId)
-    const accounts = strictCloudAccounts(disk)
-    const account = accounts[key]
+    const disk = await storedConfigStrict(false)
+    const account = strictCloudAccounts(disk)[cloudAccountNamespace(accountId)]
     const stored = storedOwnership(account)
     // The ledger may already have moved. Never include roots registered after that move.
     if (!contentSyncOwnedStrict(accountId)) return stored ?? null
-    const folded = legacySyncOwnership(legacyEntryRoots(disk, account), stored)
-    if (stored && !isDeepStrictEqual(stored, folded)) {
-      const out = { ...disk, cloudAccounts: { ...accounts, [key]: { ...account, syncOwnershipV2: folded } } }
-      await replaceStored(out, () => {
-        if (currentCloudAccountId() !== accountId) throw new Error('account_changed')
-        return true
-      })
-    }
-    return structuredClone(folded)
+    return legacySyncOwnership(legacyEntryRoots(disk, account), stored)
   })
   writes = work.then(() => {}, () => {})
   return work
