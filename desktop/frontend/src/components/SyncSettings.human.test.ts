@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import '../i18n.generated'
 import { LocaleProvider, setLocaleGlobal, translate } from '../i18n'
 import { useVaultSyncRaw } from '../sync/vaultSyncStore'
-import type { BindingView, HumanKindView, VaultSyncGet } from '../sync/v2/types'
+import type { BindingView, HumanKindView, RecoveryEventView, VaultSyncGet } from '../sync/v2/types'
 import { getSyncStatus, type SyncStatusResult } from '../services/backendService'
 import { HumanRow, SyncSettings, humanReasonText, humanUnknownCode, humanWords } from './SyncSettings'
 
@@ -50,7 +50,12 @@ const legacyStatus = (unreadable?: unknown): SyncStatusResult => ({
   lastResult: { ok: true, memory: 'in-sync', logs: [], ...(unreadable === undefined ? {} : { unreadable: unreadable as string[] }) },
 })
 
+let events: RecoveryEventView[]
 let data: VaultSyncGet
+const pick = vi.fn<(name: string) => Promise<string | null>>()
+const restore = vi.fn<(arg: unknown) => unknown>()
+const list = vi.fn<() => unknown>()
+const confirm = vi.fn<(message?: string) => boolean>()
 let host: HTMLDivElement
 let root: Root
 const calls: Array<[string, unknown]> = []
@@ -58,7 +63,9 @@ const invoke = vi.fn(async (channel: string, arg?: unknown): Promise<unknown> =>
   calls.push([channel, arg])
   if (channel === 'vaultsync:get') return { ok: true, value: data }
   if (channel === 'vaultsync:setEnabled' || channel === 'vaultsync:setBindingCadence' || channel === 'vaultsync:run') return { ok: true, value: {} }
-  if (channel === 'vaultsync:recovery:list') return { ok: true, value: [] }
+  if (channel === 'vaultsync:recovery:list') return list()
+  if (channel === 'vaultsync:recovery:restore') return restore(arg)
+  if (['vaultsync:resolve', 'vaultsync:deletes:confirm', 'vaultsync:deletes:abandon'].includes(channel)) return { ok: true, value: { ok: true } }
   if (channel === 'vaultsync:resolveName') return { ok: true, value: { candidates: [] } }
   throw new Error('Fixture channel not available')
 })
@@ -67,6 +74,12 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Network disabled in fixture')))
   calls.length = 0
+  events = []
+  pick.mockReset().mockResolvedValue(null)
+  restore.mockReset().mockReturnValue({ ok: true, value: { path: 'copy.db', saved: true } })
+  list.mockReset().mockImplementation(() => ({ ok: true, value: events }))
+  confirm.mockReset().mockReturnValue(true)
+  vi.stubGlobal('confirm', confirm)
   invoke.mockClear()
   vi.mocked(getSyncStatus).mockReset().mockResolvedValue(legacyStatus())
   useVaultSyncRaw.setState({ v2: null, legacy: {} })
@@ -74,12 +87,13 @@ beforeEach(() => {
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
-  window.tangu = { cloudInvoke: invoke, getConfig: vi.fn().mockResolvedValue({}), onAuthChanged: () => () => {} } as unknown as Window['tangu']
+  window.tangu = { cloudInvoke: invoke, pickNewFile: pick, getConfig: vi.fn().mockResolvedValue({}), onAuthChanged: () => () => {} } as unknown as Window['tangu']
 })
 afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
   delete window.tangu
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
@@ -283,9 +297,193 @@ describe('Codex 评审返修(12-11)', () => {
     await click(host.querySelector('[data-ssync-cadence="kind-human"]'))
     await click(document.querySelector('[data-ssync-cadence-opt="custom"]'))
     expect(host.querySelector('[data-ssync-cadence-edit="kind-human"]')).toBeTruthy()
-    useVaultSyncRaw.setState({ v2: { mode: 'full', bindings: [], kinds: { human: human({ state: 'waiting', reason: 'root_missing' }) } } as never })
+    await act(async () => useVaultSyncRaw.setState({ v2: { mode: 'full', bindings: [], kinds: { human: human({ state: 'waiting', reason: 'root_missing' }) } } }))
     await settle()
     expect(host.querySelector('[data-ssync-cadence-edit="kind-human"]')).toBeNull()
     expect(sent('vaultsync:setBindingCadence')).toEqual([])
+  })
+})
+
+const ref = (path = '') => ({ bindingId: 'kind-human', path, generation: 'opaque-' + path })
+const held = [
+  { path: 'human/CALENDAR.db', ref: ref('human/CALENDAR.db'), reason: 'base-dropped', actions: ['both', 'cloud'], canSaveOriginal: false },
+  { path: 'human/Settings/calendar.db', ref: ref('human/Settings/calendar.db'), reason: 'unmergeable', actions: ['cloud'], canSaveOriginal: true },
+] satisfies HumanKindView['held']
+const event = (over: Partial<RecoveryEventView> = {}): RecoveryEventView => ({
+  eventId: 'item', bindingId: 'kind-human', target: 'profile', path: 'human/CALENDAR.db', at: NOW, hash: 'fixture', size: 8,
+  side: 'local', reason: 'conflict', actions: ['view', 'saveOriginal', 'recoverRows'], ...over,
+})
+const button = (name: string, parent: Element = host) => [...parent.querySelectorAll('button')].find(b => b.textContent === name)
+const recovery = () => host.querySelector('[data-ssync-recovery]')!
+
+describe('Human review actions', () => {
+  it('drops cached actions when the account changes even if the folder is the same', async () => {
+    let change!: () => void
+    window.tangu!.onAuthChanged = ((cb: () => void) => { change = cb; return () => {} }) as NonNullable<Window['tangu']>['onAuthChanged']
+    data = snap(human())
+    useVaultSyncRaw.setState({ v2: { mode: 'full', bindings: [], kinds: { human: human({ held }) } } })
+    await renderPage()
+    expect(row()!.querySelectorAll('[data-ssync-human-file]')).toHaveLength(2)
+    await act(async () => change())
+    await settle()
+    expect(row()!.querySelectorAll('[data-ssync-human-file]')).toHaveLength(0)
+  })
+  it('refreshes recovery when a status update reports a new round before get is reloaded', async () => {
+    data = snap(human())
+    await renderPage()
+    expect(recovery().querySelector('[data-ssync-event]')).toBeNull()
+    events = [event()]
+    const lastRound = { startedAt: NOW - 5000, endedAt: NOW, completed: true, failures: 0, skipped: 0, held: 0, conflicts: 1 }
+    await act(async () => useVaultSyncRaw.setState({ v2: { mode: 'full', bindings: [], kinds: { human: human({ lastRound }) } } }))
+    expect(recovery().querySelector('[data-ssync-event]')).toBeTruthy()
+    expect(row()!.textContent).toContain('1 条日程')
+  })
+  it('uses only the actions of each file and passes back the opaque ref after confirmation', async () => {
+    data = snap(human({ held, widgetIssue: 'widget_intents_unreadable', settingsIssue: 'settings_unavailable' }))
+    await renderPage()
+    const files = row()!.querySelectorAll('[data-ssync-human-file]')
+    expect(files.length).toBe(2)
+    expect(files[0].textContent).toContain('上次的共同版本已经无法用于合并')
+    expect(files[0].textContent).not.toContain('另存原稿')
+    expect(files[1].textContent).not.toContain('两边合并')
+    expect(row()!.textContent).toContain('小组件删除记录读不出')
+    expect(row()!.textContent).toContain('这次无法检查设置')
+    confirm.mockReturnValueOnce(false)
+    await click(button('用云端那份', files[1]))
+    expect(sent('vaultsync:resolve')).toEqual([])
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining(held[1].path))
+    await click(button('用云端那份', files[1]))
+    await click(button('两边合并（删过的可能回来）', files[0]))
+    expect(sent('vaultsync:resolve')).toEqual([{ ref: held[1].ref, action: 'cloud' }, { ref: held[0].ref, action: 'both' }])
+  })
+  it.each([
+    ['ledger-lost', 'cloud', '以云端为准'], ['ledger-lost', 'both', '两边合并（删过的可能回来）'],
+    ['owner-mismatch', 'claim', '这些资料属于当前账号'], ['legacy-paused', 'resume', '继续同步'],
+  ] as const)('uses pauseRef for %s / %s only', async (paused, action, label) => {
+    const pauseRef = ref()
+    data = snap(human({ state: 'paused', paused, pauseRef, actions: [action] }))
+    await renderPage()
+    expect(row()!.querySelectorAll('[data-ssync-human-action]').length).toBe(1)
+    if (action === 'cloud') {
+      confirm.mockReturnValueOnce(false)
+      await click(button(label))
+      expect(sent('vaultsync:resolve')).toEqual([])
+    }
+    await click(button(label))
+    expect(sent('vaultsync:resolve')).toEqual([{ ref: pauseRef, action }])
+  })
+  it('shows the deletion sides and sends the displayed token only after confirmation', async () => {
+    const deletes = { count: 2, token: 'batch-2', latched: true, items: [{ path: 'first.db', side: 'local' as const }, { path: 'other.db', side: 'cloud' as const }] }
+    data = snap(human({ deletes }))
+    await renderPage()
+    const card = row()!.querySelector('[data-ssync-human-deletes]')!
+    expect(card.textContent).toContain('这台first.db')
+    expect(card.textContent).toContain('云端other.db')
+    confirm.mockReturnValueOnce(false)
+    await click(button('确认删除', card))
+    expect(sent('vaultsync:deletes:confirm')).toEqual([])
+    await click(button('确认删除', card))
+    await click(button('不删除', card))
+    const args = [{ bindingId: 'kind-human', token: deletes.token }]
+    expect(sent('vaultsync:deletes:confirm')).toEqual(args)
+    expect(sent('vaultsync:deletes:abandon')).toEqual(args)
+    expect(confirm).toHaveBeenCalledTimes(2)
+    await renderRow(human({ deletes: { ...deletes, items: [] } }), null)
+    expect(button('确认删除')).toBeUndefined()
+  })
+  it('asks once for a previously disabled profile and sends only an explicit enable', async () => {
+    data = snap(human({ state: 'off', ask: 'unknown-off' }))
+    await renderPage()
+    expect(row()!.textContent).toContain('之前关着同步')
+    expect(sent('vaultsync:setEnabled')).toEqual([])
+    await click(button('打开同步'))
+    expect(sent('vaultsync:setEnabled')).toEqual([{ bindingId: 'kind-human', enabled: true }])
+  })
+  it('saves held originals by ref only, with no request on cancellation or picker rejection', async () => {
+    data = snap(human({ held }))
+    await renderPage()
+    await click(button('另存原稿'))
+    expect(pick).toHaveBeenCalledWith('calendar.db')
+    pick.mockRejectedValueOnce(Error('destination_exists'))
+    await click(button('另存原稿'))
+    expect(row()!.textContent).toContain('同名文件已存在')
+    expect(restore).not.toHaveBeenCalled()
+    pick.mockResolvedValueOnce('/exports/profile.db')
+    await click(button('另存原稿'))
+    expect(sent('vaultsync:recovery:restore')).toEqual([{ ref: held[1].ref, action: 'saveOriginal', destination: '/exports/profile.db' }])
+  })
+})
+
+describe('profile originals and vault recovery', () => {
+  it('lists Human events, explains all origins, and never adds restore for missing actions', async () => {
+    const reasons = ['first-contact', 'conflict', 'use-cloud', 'merge-both', 'legacy-held'] as const
+    events = reasons.map((reason, i) => event({ reason, actions: i ? ['view'] : undefined, eventId: String(i) }))
+    data = { ...snap(human()), recoveryCount: events.length }
+    await renderPage()
+    expect(sent('vaultsync:recovery:list')).toEqual([{ includeHuman: true }])
+    for (const reason of reasons) expect(recovery().textContent).toContain(translate(`ssync.recovery.${reason}`))
+    expect(recovery().textContent).not.toContain('30 天')
+    expect(recovery().querySelectorAll('button')).toHaveLength(8)
+    expect(button('放回被换掉的那几条')).toBeUndefined()
+    expect(button('换回')).toBeUndefined()
+    expect(button('另存原稿')).toBeUndefined()
+  })
+  it('uses view for plain text and clipboard, sends only the event and action, and shows zero restored', async () => {
+    events = [event()]
+    data = { ...snap(human()), recoveryCount: 1 }
+    const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined)
+    const text = '<b>sample</b>\nnext'
+    restore.mockReturnValue({ ok: true, value: { path: 'original.db', text } })
+    await renderPage()
+    await click(button('查看'))
+    const preview = recovery().querySelector('textarea')!
+    expect(preview.readOnly).toBe(true)
+    expect(preview.value).toBe(text)
+    expect(preview.getAttribute('aria-label')).toBe('original.db')
+    await click(button('复制'))
+    expect(write).toHaveBeenCalledWith(text)
+    expect(sent('vaultsync:recovery:restore')).toEqual(Array(2).fill({ eventId: 'item', action: 'view' }))
+    await click(button('收起原稿'))
+    expect(recovery().querySelector('textarea')).toBeNull()
+    confirm.mockReturnValueOnce(false)
+    await click(button('放回被换掉的那几条'))
+    expect(restore).toHaveBeenCalledTimes(2)
+    restore.mockReturnValue({ ok: true, value: { path: 'original.db', restored: 0, skipped: 3 } })
+    await click(button('放回被换掉的那几条'))
+    expect(restore).toHaveBeenLastCalledWith({ eventId: 'item', action: 'recoverRows' })
+    expect(recovery().textContent).toContain('放回 0 条，3 条之后又改过，没放回')
+  })
+  it('passes the new destination for an original and leaves vault restore eventId-only', async () => {
+    events = [event({ side: 'cloud', actions: ['saveOriginal'] }), event({ eventId: 'vault', bindingId: 'b-1', reason: 'pair-newer', actions: undefined })]
+    data = { ...snap(human()), recoveryCount: 2 }
+    await renderPage()
+    await click(button('另存原稿'))
+    expect(restore).not.toHaveBeenCalled()
+    pick.mockResolvedValueOnce('/copies/original.db')
+    await click(button('另存原稿'))
+    await click(button('换回'))
+    expect(sent('vaultsync:recovery:restore')).toEqual([{ eventId: 'item', action: 'saveOriginal', destination: '/copies/original.db' }, { eventId: 'vault' }])
+  })
+  it('drops an open picker result after an account switch', async () => {
+    data = snap(human({ held }))
+    let change!: () => void
+    window.tangu!.onAuthChanged = ((cb: () => void) => { change = cb; return () => {} }) as NonNullable<Window['tangu']>['onAuthChanged']
+    await renderPage()
+    pick.mockImplementationOnce(async () => { change(); return '/copies/old.db' })
+    await click(button('另存原稿'))
+    expect(restore).not.toHaveBeenCalled()
+  })
+  it('distinguishes unknown count and list read errors from an empty list and retries both', async () => {
+    data = { ...snap(human()), recoveryCount: null, recoveryError: 'recovery_ledger_corrupt' }
+    await renderPage()
+    expect(recovery().textContent).toContain('找回记录已损坏')
+    expect(recovery().textContent).not.toContain('最近 30 天没有')
+    data = snap(human())
+    list.mockReturnValueOnce({ ok: false, error: 'recover_unreadable' })
+    await click(button('重试', recovery()))
+    expect(recovery().textContent).toContain('无法读取找回记录')
+    expect(recovery().textContent).not.toContain('最近 30 天没有')
+    await click(button('重试', recovery()))
+    expect(recovery().textContent).toContain('最近 30 天没有')
   })
 })

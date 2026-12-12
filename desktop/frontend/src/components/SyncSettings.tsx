@@ -18,14 +18,14 @@ import { SettingsPage, type HostSettingsGroup, type HostSettingsItem } from './S
 import { SettingsSwitch } from './SettingsPrimitives'
 import { Mark } from '../sync/VaultSyncChip'
 import { ensureVaultSyncSubscribed, refreshVaultSync, useVaultSync, useVaultSyncRaw } from '../sync/vaultSyncStore'
-import { agoText, vaultSyncWords, type VaultSyncShort, type VaultSyncTone } from '../sync/vaultSyncText'
+import { agoText, failureCodeKey, vaultSyncWords, type VaultSyncShort, type VaultSyncTone } from '../sync/vaultSyncText'
 import { isHumanSlot, unreadableSlots, unreadableText } from '../sync/legacyUnreadable'
 import { getSyncStatus, type SyncRunResult } from '../services/backendService'
 import { homeTarget } from '../services/engine/targets'
 import { SyncRecordsDialogHost } from '../sync/SyncRecordList'
-import { CHANNEL_MISSING, EXTEND_UNAVAILABLE, deviceName, vaultSync } from '../sync/v2/client'
+import { type VsResult, CHANNEL_MISSING, EXTEND_UNAVAILABLE, deviceName, vaultSync } from '../sync/v2/client'
 import { modeFrom, setSyncMode } from '../sync/v2/mode'
-import { K4_CODES, syncErrorText } from '../sync/v2/errors'
+import { K4_CODES, humanSyncError, syncErrorText } from '../sync/v2/errors'
 import { formatDate } from '../format/time'
 import { addedItems, closureItems, isExcluded, mergeScope, rebaseScope, removeItem, scopeCovers, parseSyncIgnorePaths, topLevelEntries } from '../sync/v2/scope'
 import { downloadPreviewHandoff, type DownloadLibrary } from '../sync/v2/download'
@@ -36,7 +36,7 @@ import { DownloadVaultDialog } from './DownloadVaultDialog'
 import type { SyncFocus } from '../sync/v2/openSyncSettings'
 import type { StatusBindingExtras } from '../sync/v2/feed'
 import { PENZOR_SPACE_ID } from '../services/syncSetup'
-import { CREATE_CANDIDATE, type HumanKindView, type RemoteDirHolder, type TakeoverHoldReason, type TakeoverView } from '../sync/v2/types'
+import { CREATE_CANDIDATE, type HeldRef, type HumanAction, type HumanKindView, type RemoteDirHolder, type TakeoverHoldReason, type TakeoverView } from '../sync/v2/types'
 import { useApp } from '../stores/appStore'
 import { panelToast } from './PanelNotice'
 import { addFolderTarget, canAuth, cancelAuth, currentTargetKey, finishAuth, hasTargets, listTargets, onAuth, isUnsupportedKind, previewTargetOf, startAuth, targetErrorKey, targetIdentity, type AuthEvent, type AuthKind } from '../sync/v2/targets'
@@ -45,7 +45,7 @@ import type {
   BindingScope, BindingView, Cadence, CadenceSetting, PreviewTarget, ResolveCandidate, ResolveNameResult, ScopeItem, VaultSyncCompatReason,
   VaultSyncGet, VaultSyncPreview, LibrariesValue,
 } from '../sync/v2/types'
-import { ExtendOffNotice, HandoverCard, HeldReview, MirrorRetireNotice, RecordsBlock, RecoveryList, SummaryCard } from './SyncSettingsParts'
+import { DeleteReview, saveHumanOriginal, ExtendOffNotice, HandoverCard, HeldReview, MirrorRetireNotice, RecordsBlock, RecoveryList, SummaryCard } from './SyncSettingsParts'
 import './syncSettingsMessages'
 import './syncSettings.css'
 
@@ -148,6 +148,14 @@ type Gate =
   | { kind: 'off' }
   | { kind: 'error'; error: string }
 
+// A cached status carries account-specific refs and deletion tokens. Drop it
+// before the next get, and supersede any poll started before the change.
+function refreshHumanStatus(): void {
+  const v2 = useVaultSyncRaw.getState().v2
+  if (v2?.kinds?.human) useVaultSyncRaw.setState({ v2: { ...v2, kinds: undefined } })
+  refreshVaultSync()
+}
+
 /** 门控:哪一种都不比今天少东西(compat / 老 Extend 原样给今天的 UI)。 */
 /** legacy = 今天的整页(compat / 老 Extend / Extend 停用时画);drive = 完整模式下「同步到网盘（原来的方式）」卡里的那份。 */
 export function SyncSettings({ focus, legacy, drive }: { focus?: SyncFocus; legacy: ReactNode; drive?: ReactNode }) {
@@ -182,6 +190,7 @@ export function SyncSettings({ focus, legacy, drive }: { focus?: SyncFocus; lega
     const offAuth = window.tangu?.onAuthChanged?.(() => {
       reads.current = { account: reads.current.account + 1, issued: 0, confirmed: 0, pending: 0 }
       setGate({ kind: 'loading' })
+      refreshHumanStatus()
       void load()
     })
     return () => {
@@ -724,7 +733,8 @@ function SyncSettingsFull({ data, reload, retryMirror, isCurrentAccount, focus, 
     return () => { alive = false }
   }, [human?.state, human?.reason, data]) // 每次重新读页面(切回窗口、操作之后)也重读:旧同步可能又跑了一轮(Codex 评审)
   const humanItems: HostSettingsItem[] = human ? [{ type: 'block' as const, id: 'human', anchor: 'ssync-human', node: (
-    <HumanRow key="human" human={human} data={data} legacy={legacyResult} busy={busy} reload={reload} />
+    <HumanRow key="human" human={human} data={data} legacy={legacyResult} busy={busy} isCurrentAccount={isCurrentAccount}
+      reload={async () => { refreshHumanStatus(); setRecKey(k => k + 1); await reload() }} />
   ) }] : []
 
   const groups: HostSettingsGroup[] = [
@@ -830,7 +840,8 @@ function SyncSettingsFull({ data, reload, retryMirror, isCurrentAccount, focus, 
     },
     {
       id: 'ssync-recovery', anchor: 'ssync-recovery', title: t('ssync.recovery'),
-      items: [{ type: 'block', id: 'recovery', node: <RecoveryList refreshKey={recKey + data.recoveryCount} /> }],
+      items: [{ type: 'block', id: 'recovery', node: <RecoveryList refreshKey={`${recKey}:${data.recoveryCount}:${human?.lastRound?.endedAt}`} reload={reload} isCurrentAccount={isCurrentAccount}
+        countError={data.recoveryCount === null ? data.recoveryError || 'recover_unreadable' : undefined} /> }],
     },
     ...(legacy ? [{
       id: 'ssync-drive', anchor: 'ssync-drive', title: t('ssync.drive'), desc: t('ssync.driveDesc'),
@@ -892,12 +903,13 @@ interface AuthState { root: string; bindingId: string; attempt: string; mode: 'a
 /** 「我的资料」自己的缺省间隔(Extend kinds.ts HUMAN_CADENCE_DEFAULT,设计稿 §1:60 秒)。get() 还不带它,先写在这里;两边同改。 */
 const HUMAN_DEFAULT_CADENCE: CadenceSetting = { kind: 'interval', seconds: 60 }
 const HUMAN_REASONS = new Set(['legacy_active', 'legacy_unreadable', 'migration_pending', 'b_unreadable', 'server_unsupported', 'server_unreachable', 'root_missing',
-  'root_changed', 'root_overlap', 'owner_mismatch', 'generation_changed', 'state_unreadable', 'not_signed_in'])
+  'root_changed', 'root_overlap', 'owner_mismatch', 'generation_changed', 'state_unreadable', 'not_signed_in', 'ledger_lost', 'host_unsupported'])
 const HUMAN_PAUSES = new Set(['root-changed', 'owner-mismatch', 'ledger-lost', 'legacy-paused'])
 /** 行下那句原因。认不出的码不塞进句子(和 vaultSyncText 同一口径):不另起一行(状态那段已经写了「已暂停」/「暂时没在同步」),原码放状态那段的悬停提示。 */
 export function humanReasonText(h: Pick<HumanKindView, 'state' | 'reason' | 'paused'>, t: TFn): string | null {
   if (h.state === 'paused') return h.paused && HUMAN_PAUSES.has(h.paused) ? t(`ssync.human.paused.${h.paused}`) : null
   if (h.state !== 'waiting') return null
+  if (h.reason === 'host_unsupported' || h.reason === 'ledger_lost') return t(failureCodeKey(h.reason)!)
   return h.reason && HUMAN_REASONS.has(h.reason) ? t(`ssync.human.reason.${h.reason}`) : null
 }
 /** 认不出的原因 / 暂停码(给状态那段的悬停提示);认得或没有就 null。 */
@@ -919,12 +931,10 @@ export function humanWords(h: HumanKindView, now: number, t: TFn): { text: strin
 
 /**
  * 卡三 §9:设置 › 同步「我的资料」那一行,排在智库之前。数据是 Extend 的 get().kinds.human(宿主声明 libraryKinds 才有)。
- * Extend 第 1 步接住的:读状态、按单元改间隔(setBindingCadence('kind-human'))、立即同步(run)。
- * 开关和「打开同步」走 setEnabled('kind-human')(要 Extend 认这个单元 id,同间隔);整库暂停的出口、逐份两个动作、
- * 小组件删除确认卡 Extend 还没有通道,这里只照实写原因,不画点了没反应的按钮。
  * legacy = 引擎旧同步上一轮的结果:「我的资料」还在旧同步手里(waiting)时,它跳过的槽(同步记录读不懂)照实写。
  */
-export function HumanRow({ human: h, data, legacy, busy, reload }: {
+export function HumanRow({ human: h, data, legacy, busy, reload, isCurrentAccount = () => true }: {
+  isCurrentAccount?: () => boolean
   human: HumanKindView
   data: VaultSyncGet
   legacy: SyncRunResult | null
@@ -933,7 +943,7 @@ export function HumanRow({ human: h, data, legacy, busy, reload }: {
 }) {
   const { t } = useI18n()
   const [message, setMessage] = useState<string | null>(null)
-  const [toggling, setToggling] = useState(false)
+  const [acting, setActing] = useState(false)
   const [cadenceDraft, setCadenceDraft] = useState<string | null>(null)
   // 转进「在等」(文件夹不见了、写权变了…)就收起没存的间隔草稿:那时不该再写(Codex 评审)
   useEffect(() => { if (h.state === 'waiting') setCadenceDraft(null) }, [h.state])
@@ -944,20 +954,41 @@ export function HumanRow({ human: h, data, legacy, busy, reload }: {
   const raised = raisedText(h.cadence, data, t)
   const cadenceSeed = h.cadence.setting ?? h.cadence.effective
   const skipped = h.state === 'waiting' ? unreadableText(unreadableSlots(legacy).filter(isHumanSlot), t) : null
-  const setEnabled = async (next: boolean): Promise<void> => {
-    setToggling(true)
+  const disabled = busy || acting
+  const heldCount = h.held?.length || h.status.held
+  const heldText = t(heldCount === 1 ? 'ssync.human.heldOne' : 'ssync.human.held', { n: heldCount })
+  const act = async (run: () => Promise<VsResult<unknown>>): Promise<void> => {
+    if (disabled || !isCurrentAccount()) return
+    setActing(true)
     try {
-      const r = await vaultSync.setEnabled(h.id, next)
-      setMessage(r.ok ? null : syncErrorText(r.error, t, t('ssync.human.name')))
+      const r = await run()
+      if (!isCurrentAccount()) return
+      setMessage(r.ok ? null : humanSyncError(r.error, t))
       await reload()
-    } finally { setToggling(false) }
+    } finally { setActing(false) }
   }
-  const setCadence = async (c: CadenceSetting | null): Promise<void> => {
+  const setEnabled = (next: boolean) => act(() => vaultSync.setEnabled(h.id, next))
+  const save = async (ref: HeldRef) => {
+    if (disabled || !isCurrentAccount()) return
+    setActing(true)
+    try { setMessage(await saveHumanOriginal({ ref }, ref.path, isCurrentAccount, t)) }
+    finally { setActing(false) }
+  }
+  const choices = (ref: HeldRef, actions: HumanAction[] = []) => {
+    const whole = ref.path === ''
+    const allowed: HumanAction[] = whole ? ['cloud', 'both', 'claim', 'resume'] : ['cloud', 'both']
+    return allowed.filter(a => actions.includes(a)).map(action => (
+      <button key={action} type="button" className="btn sm" disabled={disabled} data-ssync-human-action={action} onClick={() => {
+        if (action === 'cloud' && !window.confirm(t(whole ? 'ssync.human.confirmCloudAll' : 'ssync.human.confirmCloud', { path: ref.path }))) return
+        void act(() => vaultSync.resolve(ref, action))
+      }}>{t(whole && action === 'cloud' ? 'ssync.human.cloudAll' : `ssync.human.${action}`)}</button>
+    ))
+  }
+  const setCadence = (c: CadenceSetting | null) => act(async () => {
     const r = await vaultSync.setBindingCadence(h.id, c)
-    setMessage(r.ok ? null : syncErrorText(r.error, t, t('ssync.human.name')))
     if (r.ok) setCadenceDraft(null)
-    await reload()
-  }
+    return r
+  })
   return (
     <div className="ssync-vault ssync-human" data-ssync-human={h.state} data-on={on || undefined}>
       <div className="ssync-vault-main">
@@ -972,7 +1003,7 @@ export function HumanRow({ human: h, data, legacy, busy, reload }: {
               <>
                 <span>{t('ssync.target.penzor')}</span>
                 <span className="ssync-dot" aria-hidden="true">·</span>
-                <CadencePicker unitId={h.id} cadence={h.cadence} data={data} disabled={busy || h.state === 'waiting'} title={t('ssync.human.cadenceChip')}
+                <CadencePicker unitId={h.id} cadence={h.cadence} data={data} disabled={disabled || h.state === 'waiting'} title={t('ssync.human.cadenceChip')}
                   followLabel={t('ssync.human.cadenceDefault', { every: t('ssync.everyLower', { d: durationText(HUMAN_DEFAULT_CADENCE.kind === 'interval' ? HUMAN_DEFAULT_CADENCE.seconds : 0, t) }) })}
                   onPick={(c) => void setCadence(c)} onCustom={() => setCadenceDraft(minutesText(cadenceSeed))} />
                 <span className="ssync-dot" aria-hidden="true">·</span>
@@ -982,20 +1013,46 @@ export function HumanRow({ human: h, data, legacy, busy, reload }: {
           </div>
         </div>
         {/* 没在跑、在等(旧同步还管着、迁移中、读不出…):没有可开关的单元,灰着 */}
-        <SettingsSwitch checked={on} disabled={busy || toggling || h.state === 'waiting'} label={t('ssync.human.switch')}
+        <SettingsSwitch checked={on} disabled={disabled || h.state === 'waiting'} label={t('ssync.human.switch')}
           onChange={(next) => void setEnabled(next)} />
       </div>
       {h.state === 'off' && h.ask && (
         <div className="ssync-note" data-ssync-human-ask={h.ask}>
           <span>{t(h.ask === 'partial' ? 'ssync.human.ask.partial' : 'ssync.human.ask.unknownOff')}</span>
-          <button type="button" className="btn ghost sm" disabled={busy || toggling} onClick={() => void setEnabled(true)}>{t('ssync.human.ask.turnOn')}</button>
+          <button type="button" className="btn ghost sm" disabled={disabled} onClick={() => void setEnabled(true)}>{t('ssync.human.ask.turnOn')}</button>
         </div>
       )}
       {reason && <div className="ssync-note ssync-warn" data-ssync-human-reason={h.state === 'paused' ? h.paused : h.reason}>{reason}</div>}
       {skipped && <div className="ssync-note ssync-warn" data-ssync-human-unreadable="">{skipped}</div>}
       {/* errorScope 'files' = 只是有文件在退避,不算整库出错(Extend 12-09) */}
-      {on && h.status.error && h.status.errorScope !== 'files' && <div className="ssync-note ssync-warn" data-ssync-human-error="">{syncErrorText(h.status.error, t, t('ssync.human.name'))}</div>}
-      {on && h.status.held > 0 && <div className="ssync-note ssync-faint" data-ssync-human-held="">{t('ssync.human.held', { n: h.status.held })}</div>}
+      {on && h.status.error && h.status.errorScope !== 'files' && <div className="ssync-note ssync-warn" data-ssync-human-error="">{humanSyncError(h.status.error, t)}</div>}
+      {on && h.pauseRef && !!h.actions?.length && <div className="ssync-note ssync-ask-acts" data-ssync-human-pause="">{choices(h.pauseRef, h.actions)}</div>}
+      {on && !!h.lastRound?.deferred && <div className="ssync-note ssync-faint">{t('ssync.human.deferred', { n: h.lastRound.deferred })}</div>}
+      {on && h.recovering && <div className="ssync-note" role="status">{t(`ssync.human.recovering.${h.recovering}`)}</div>}
+      {on && [h.settingsIssue, h.widgetIssue].map(issue => issue && <div key={issue} className="ssync-note ssync-warn">{humanSyncError(issue, t)}</div>)}
+      {on && !!h.lastRound?.conflicts && <div className="ssync-note">
+        <button type="button" className="ssync-link" onClick={() => document.querySelector('[data-ssync-recovery]')?.scrollIntoView({ block: 'start' })}>
+          {t('ssync.human.conflicts', { n: h.lastRound.conflicts })}
+        </button>
+      </div>}
+      {on && (!!h.held?.length ? (
+        <details className="ssync-held" data-ssync-human-held="" open>
+          <summary>{heldText}</summary>
+          {h.held.map(item => <div className="ssync-note ssync-ask" key={item.path} data-ssync-human-file={item.path}>
+            <div className="ssync-note">
+              <span className="ssync-held-name" title={item.path}>{item.path}</span>
+              <span>{t(failureCodeKey(item.reason) ?? 'vsync.reason.failedPlain')}</span>
+            </div>
+            <div className="ssync-ask-acts">
+              {choices(item.ref, item.actions)}
+              {item.canSaveOriginal && <button type="button" className="btn ghost sm" disabled={disabled} onClick={() => void save(item.ref)}>{t('ssync.recovery.save')}</button>}
+            </div>
+          </div>)}
+        </details>
+      ) : h.status.held > 0 && <div className="ssync-note ssync-faint" data-ssync-human-held="">{heldText}</div>)}
+      {on && h.deletes && <DeleteReview human busy={disabled} count={h.deletes.count} deletes={h.deletes}
+        onChoose={(remove, token) => void act(() => remove ? vaultSync.deletesConfirm(h.id, token) : vaultSync.deletesAbandon(h.id, token))} />}
+      {h.minExtend && <div className="ssync-note ssync-faint">{t('ssync.human.downgrade', { version: h.minExtend })}</div>}
       {h.renamedByOld > 0 && <div className="ssync-note ssync-faint" data-ssync-human-renamed="">{t('ssync.human.renamedByOld', { n: h.renamedByOld })}</div>}
       {on && raised && <div className="ssync-note ssync-faint" data-ssync-cadence-raised={h.cadence.raisedBy}>{raised}</div>}
       {on && h.state !== 'waiting' && cadenceDraft !== null && (
@@ -1009,12 +1066,12 @@ export function HumanRow({ human: h, data, legacy, busy, reload }: {
             }} />
           <span>{t('ssync.cadence.customUnit')}</span>
           <span className="ssync-grow" />
-          <button type="button" className="btn primary sm" disabled={busy || !settingOfMinutes(cadenceDraft, cadenceSeed)}
+          <button type="button" className="btn primary sm" disabled={disabled || !settingOfMinutes(cadenceDraft, cadenceSeed)}
             onClick={() => { const c = settingOfMinutes(cadenceDraft, cadenceSeed); if (c) void setCadence(c) }}>{t('ssync.cadence.save')}</button>
           <button type="button" className="btn sm" onClick={() => setCadenceDraft(null)}>{t('ssync.cadence.cancel')}</button>
         </div>
       )}
-      {message && <div className="ssync-note" role="status">{message}</div>}
+      {message && <div className="ssync-note ssync-sum-dest" role="status">{message}</div>}
     </div>
   )
 }
@@ -1253,26 +1310,8 @@ function VaultRow({ row, binding: b, data, names, message, busy, expanded, entri
       )}
       {b && on && heldCount > 0 && <HeldReview bindingId={b.id} count={heldCount} items={held} token={v2?.review?.differsToken} direction={b.target.kind === 'remote' ? b.target.direction : undefined} onDone={() => { onRecovery(); void reload() }} />}
       {b && on && (b.status.deletesPending > 0 || deletes) && (
-        <div className="ssync-note ssync-ask">
-          <span>{t('ssync.review.deletes', { n: deletes?.count ?? b.status.deletesPending })}</span>
-          {/* 「照删」只在名单摆在眼前时给:看不到删哪一边、哪些文件就不放行整批(Codex P1-6);清单被截断时写还有多少 */}
-          {!!deletes?.items?.length && (
-            <div className="ssync-del-list" aria-label={t('ssync.review.deletesList')}>
-              {deletes.items.slice(0, 20).map((d) => (
-                <div key={`${d.side}:${d.path}`} className="ssync-del-row" title={d.path}>
-                  <span className="ssync-del-side">{t(d.side === 'cloud' ? 'ssync.review.deletesCloud' : 'ssync.review.deletesLocal')}</span><span>{d.path}</span>
-                </div>
-              ))}
-              {deletes.count > Math.min(20, deletes.items.length) && <div className="ssync-faint">{t('ssync.sum.more', { n: deletes.count - Math.min(20, deletes.items.length) })}</div>}
-            </div>
-          )}
-          {deletes?.token && !!deletes.items?.length && (
-            <div className="ssync-ask-acts">
-              <button type="button" className="btn sm" onClick={() => void act(() => vaultSync.deletesAbandon(b.id, deletes.token))}>{t('ssync.review.deletesAbandon')}</button>
-              <button type="button" className="btn danger sm" onClick={() => void act(() => vaultSync.deletesConfirm(b.id, deletes.token))}>{t('ssync.review.deletesConfirm')}</button>
-            </div>
-          )}
-        </div>
+        <DeleteReview busy={busy} count={deletes?.count ?? b.status.deletesPending} deletes={deletes}
+          onChoose={(remove, token) => void act(() => remove ? vaultSync.deletesConfirm(b.id, token) : vaultSync.deletesAbandon(b.id, token))} />
       )}
       {expanded && b && <ScopeEditor binding={b} current={row.current} entries={entries} onScope={onScope} canEditRules={data.scopeIgnorePaths === true} busy={busy} />}
     </div>

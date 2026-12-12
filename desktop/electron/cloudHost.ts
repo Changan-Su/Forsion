@@ -55,7 +55,8 @@ export interface CloudHost {
       widgetPurgeIntents?(): Promise<Array<{id:string;at:number}>>
     }
     /** 12-09 起(可选,卡三 §5 D8):在写锁下把合并换掉的格逐条放回。account 给了要等于当前账号。 */
-    recoverRows?(o:{path:string;lost:import('./contentSyncHost').HumanLost[];account?:string}): Promise<{restored:number;skipped:number}>
+    recoverRowsCapabilities?: { expectSettingsIdentity: true }
+    recoverRows?(o:import('./contentSyncHost').HumanRecoveryRequest): Promise<{restored:number;skipped:number}>
     /** 12-09 起(可选,卡三 §10.2a):小组件数据的删除意图;同 agentFiles.widgetPurgeIntents。 */
     widgetPurgeIntents?(): Promise<Array<{id:string;at:number}>>
     /** 12-09 起(可选,卡三 §7 D7):发布 Human 库之前记下最低能跟上的 Extend 版本;之后低于它的 Extend 拿到的 roots() 为空、claim / changed 被拒。 */

@@ -61,7 +61,7 @@ function validLegacy(l: unknown): boolean {
   return true
 }
 
-function validate(x: unknown): SyncTargetsFile {
+export function validateSyncTargets(x: unknown): SyncTargetsFile {
   const f = x as SyncTargetsFile
   if (!isObject(f) || f.version !== 1 || !isObject(f.targets)) throw new Error(SYNC_TARGETS_MALFORMED)
   for (const t of Object.values(f.targets)) {
@@ -82,7 +82,7 @@ export function createSyncTargetsStore(file: () => string) {
     }
     let parsed: unknown
     try { parsed = JSON.parse(raw) } catch { throw new Error(SYNC_TARGETS_UNPARSEABLE) }
-    return validate(parsed)
+    return validateSyncTargets(parsed)
   }
 
   async function write(next: SyncTargetsFile): Promise<void> {

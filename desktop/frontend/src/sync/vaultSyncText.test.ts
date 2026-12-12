@@ -58,3 +58,20 @@ describe('failure wording', () => {
       .toBe('a.md 等 2 个文件没同步上：这台的文件刚被改过，会自己再试')
   })
 })
+
+it('maps profile sync and recovery failures to localized explanations', () => {
+  for (const code of [
+    'host_unsupported', 'ledger_lost', 'ledger-lost', 'root_changed', 'root-changed', 'owner_mismatch', 'owner-mismatch',
+    'legacy-paused', 'server_unsupported', 'root_overlap', 'base-missing', 'base-dropped', 'unmergeable', 'ticket-pending',
+    'settings-ambiguous', 'settings-changed', 'settings_changed', 'settings_unavailable', 'widget_intents_unreadable',
+    'settings_recovery_unsupported', 'recovery_roots_unsupported', 'recovery_roots_changed', 'legacy_held_reserved',
+    'recovery_read_only', 'recovery_in_sync_root', 'invalid_destination', 'destination_exists', 'account_changed',
+    'state_unreadable', 'recovery_ledger_corrupt', 'recover_unreadable', 'recovery_bytes_changed', 'generation_changed',
+  ]) {
+    const key = failureCodeKey(code)!
+    expect(key).toBeTruthy()
+    expect(zh(key)).toMatch(/[\u4e00-\u9fff]/)
+    expect(en(key)).not.toBe(key)
+    expect(en(key)).not.toMatch(/[\u4e00-\u9fff]/)
+  }
+})

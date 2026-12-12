@@ -1,8 +1,8 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest'
 import {createHash} from 'node:crypto'
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,existsSync,symlinkSync} from 'node:fs'
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,existsSync,symlinkSync,renameSync,lstatSync} from 'node:fs'
 import {tmpdir} from 'node:os'
-import {join} from 'node:path'
+import {join,dirname} from 'node:path'
 vi.mock('./amadeus/fs/vaultHandlers',()=>({withTextWriteLock:async(_p:string,fn:()=>Promise<void>)=>fn()}))
 import {setOfflineContentOwner,mergeSyncContent,withContentWriteLock,agentContentHooks,recoverHumanRows,type HumanLost,contentSyncOwnership,CONTENT_MERGE_FAMILIES,CONTENT_SETTINGS_PARTITION,MIRROR_RETIRE} from './contentSyncHost'
 import {createMemoryRepository} from '../../tangu-agent/src/services/memoryRepository'
@@ -244,6 +244,8 @@ it('the host declares mirrorRetire { version: 1 } on CloudHost.contentSync (H3 f
  expect(Object.isFrozen(MIRROR_RETIRE)).toBe(true)
  const main=readFileSync(new URL('./main.ts',import.meta.url),'utf8')
  const block=main.slice(main.indexOf('      contentSync: {'),main.indexOf('      syncTargets: createSyncTargets()'))
+ expect(block).toContain('recoverRowsCapabilities: { expectSettingsIdentity: true }')
+ expect(block).toContain('recoverHumanRows(tanguDataDir, contentAccountId, o)')
  expect(block).toMatch(/\n\s+mirrorRetire: MIRROR_RETIRE,/)
  expect(block).toMatch(/ownership: contentSyncOwnershipV2\(\{[\s\S]*?\n\s+patchMirrorRetired: .*=> patchSyncOwnershipMirrorRetired\(/)
 })
@@ -433,10 +435,60 @@ describe('card 3: host seams for the Human library (humanConsent, recoverRows, m
   expect(r).toEqual({restored:2,skipped:0})
   expect(read(calFile()).rows[0].cells).toEqual({n:'mine',t:'x'})
  })
+ it.each(['cell','field'] as const)('persists a missing __proto__ %s as an own key exactly once',async(kind)=>{
+  put(calFile(),cal([{id:'a',cells:{}}],['__proto__']))
+  const original={title:'original'}
+  const request={path:'human/CALENDAR.db',lost:[{...cell('a','__proto__',original,undefined),kind}]}
+  expect(await recoverHumanRows(home,()=>account,request)).toEqual({restored:1,skipped:0})
+  const row=read(calFile()).rows[0], saved=kind==='cell'?row.cells:row
+  expect(Object.hasOwn(saved,'__proto__')).toBe(true)
+  expect(saved.__proto__).toEqual(original)
+  expect(await recoverHumanRows(home,()=>account,request)).toEqual({restored:0,skipped:1})
+ })
+ const setting=()=>{
+  const dir=join(home,'human','.account-settings',createHash('sha256').update(account).digest('hex').slice(0,32))
+  const file=join(dir,'calendar.db'), db=cal([{id:'s',cells:{n:'cloud'}}])
+  put(file,db)
+  const {dev,ino,birthtimeMs}=lstatSync(dir)
+  return {dir,file,db,request:{path:'human/Settings/calendar.db',account,expectSettingsIdentity:{dev,ino,birthtimeMs},lost:[cell('s','n','mine','cloud')]}}
+ }
+ it('refuses a replaced settings partition under the write lock even when the database matches',async()=>{
+  const {dir,file,db,request}=setting()
+  const current=()=>{
+   if(existsSync(join(home,'human','.memory.lock'))&& !existsSync(dir+'-old')){
+    renameSync(dir,dir+'-old')
+    put(file,db)
+   }
+   return account
+  }
+  const result=await recoverHumanRows(home,current,request).catch((e:Error)=>e.message)
+  expect(read(file)).toEqual(db)
+  expect(read(join(dir+'-old','calendar.db'))).toEqual(db)
+  expect(result).toBe('settings_changed')
+ })
+ it('checks the original account, live root and target inside the lock',async()=>{
+  const {file,db,request}=setting()
+  const locked=()=>existsSync(join(home,'human','.memory.lock'))
+  await expect(recoverHumanRows(home,()=>locked()?'other':account,request)).rejects.toThrow('account_changed')
+  await expect(recoverHumanRows(()=>locked()?join(home,'other'):home,()=>account,request)).rejects.toThrow('settings_changed')
+  await expect(recoverHumanRows(home,()=>{if(locked())request.path='human/Settings/other.db';return account},request)).rejects.toThrow('settings_changed')
+  expect(read(file)).toEqual(db)
+ })
+ it('requires a verifiable original settings identity and rejects aliases',async()=>{
+  const {file,dir,db,request}=setting()
+  const id=request.expectSettingsIdentity
+  for(const expectSettingsIdentity of [undefined,{...id,ino:0},{...id,dev:id.dev+1},{...id,birthtimeMs:id.birthtimeMs+1},{...id,volumeId:'unknown'}]){
+   await expect(recoverHumanRows(home,()=>account,{...request,expectSettingsIdentity})).rejects.toThrow('settings_changed')
+  }
+  renameSync(dir,dir+'-old')
+  symlinkSync(dir+'-old',dir,'junction')
+  await expect(recoverHumanRows(home,()=>account,request)).rejects.toThrow('settings_changed')
+  expect(read(file)).toEqual(db)
+ })
  it('settings go back to the current account partition; another account, no account, or a path outside human/ is refused',async()=>{
   const part=join(home,'human','.account-settings',createHash('sha256').update(account).digest('hex').slice(0,32),'calendar.db')
   put(part,cal([{id:'s',cells:{n:'cloud'}}]))
-  expect(await recoverHumanRows(home,()=>account,{path:'human/Settings/calendar.db',account,lost:[cell('s','n','mine','cloud')]})).toEqual({restored:1,skipped:0})
+  expect(await recoverHumanRows(home,()=>account,{path:'human/Settings/calendar.db',account,expectSettingsIdentity:lstatSync(dirname(part)),lost:[cell('s','n','mine','cloud')]})).toEqual({restored:1,skipped:0})
   expect(read(part).rows[0].cells.n).toBe('mine')
   expect(existsSync(join(home,'human','Settings'))).toBe(false) // not the flat legacy folder
   await expect(recoverHumanRows(home,()=>account,{path:'human/Settings/calendar.db',account:`${origin}::account-b`,lost:[]})).rejects.toThrow('account_changed')

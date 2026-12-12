@@ -651,6 +651,7 @@ const syncTargetsFile = (): string =>
   path.join(app.getPath('userData'), isDevMode() ? 'sync-targets.dev.json' : 'sync-targets.json')
 /** 宿主的「同步到哪」存档(凭据只在主进程里)。syncTargets.ts 与这里共用一份。 */
 export const syncTargetsStore = createSyncTargetsStore(syncTargetsFile)
+export const syncConfigPaths = () => ({ legacy: configFile(), targets: syncTargetsFile() })
 
 let gate: LegacyGate | null = null
 function legacyGate(): LegacyGate {
