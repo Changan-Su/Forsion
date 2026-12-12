@@ -3,7 +3,8 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { iuiFormLive } from '../scripts/lib/iui-form-live.mjs';
-import { answerFormFor, ANSWER_FORM_CAPABILITY } from '../src/tools/builtin/answerForm.js';
+import { sketchTurnSignalFor } from '../src/tools/builtin/sketch.js';
+import { answerTurnSignalFor, ANSWER_FORM_CAPABILITY } from '../src/tools/builtin/answerForm.js';
 
 let OUT;
 beforeEach(() => { OUT = mkdtempSync(join(tmpdir(), 'iui-form-')); });
@@ -36,8 +37,10 @@ describe('iuiform live scoring', () => {
     expect(sessions.size).toBe(10);
     expect(rows.map(r => r.expected)).toEqual(['text', 'text', 'text', 'native', 'html']);
     for (const row of rows) {
-      expect(answerFormFor({ message: row.prompt, visuals: 'auto', nativeUi: true, html: true, computed: true, data: true }).form)
-        .toBe(row.expected);
+      const t = { message: row.prompt, visuals: 'auto', nativeUi: true, html: true, computed: true, data: true };
+      const signal = answerTurnSignalFor(t, [ANSWER_FORM_CAPABILITY]);
+      if (row.expected === 'text') expect(signal?.section).toContain('Do not call any card tool.');
+      else expect(signal).toEqual(sketchTurnSignalFor(row.prompt, 'auto', true, true, true, true));
       const pair = [...sessions.values()].filter(s => s.prompt === row.prompt);
       const old = pair.find(s => !s.fresh);
       expect(pair.find(s => s.fresh)).toEqual({ ...old, fresh: true,

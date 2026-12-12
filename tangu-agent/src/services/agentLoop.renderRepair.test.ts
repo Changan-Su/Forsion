@@ -26,6 +26,7 @@ import { query } from '../core/db.js';
 import { createRun, getRun } from './runStore.js';
 import { subscribe } from './eventBus.js';
 import { abortRun, enqueueRun, enqueueSteer } from './agentLoop.js';
+import { sketchTurnSignalFor } from '../tools/builtin/sketch.js';
 import { RENDER_RECEIPTS_CAP, RENDER_WAIT, resolveRenderReceipt } from './renderReceipts.js';
 
 const USER = 'u1';
@@ -33,6 +34,7 @@ let home: string;
 let script: Array<(o: any) => Promise<any>>;
 let streamCalls: number;
 let seenMessages: any[][];
+let seenTools: string[][];
 let finalizeSpy: any;
 
 beforeEach(async () => {
@@ -41,6 +43,7 @@ beforeEach(async () => {
   script = [];
   streamCalls = 0;
   seenMessages = [];
+  seenTools = [];
   vi.spyOn(console, 'log').mockImplementation(() => {});
   const { host, db } = createSqliteHost({ dataDir: 'memory', localToken: 'x', userId: USER });
   db.exec(toSqliteDDL(STANDALONE_SCHEMA));
@@ -51,6 +54,7 @@ beforeEach(async () => {
       streamProviderCompletion: async (o: any) => {
         if (!o.onToken) return { content: 'bg', reasoning: '', toolCalls: [], usage: { prompt_tokens: 1, completion_tokens: 1 }, finishReason: 'stop' };
         streamCalls++;
+        seenTools.push((o.payload?.tools || []).map((t: any) => t.function.name));
         seenMessages.push((o.payload?.messages || o.messages || []).map((m: any) => ({ role: m.role, content: m.content })));
         const step = script.shift();
         if (!step) throw new Error(`script exhausted at stream call ${streamCalls}`);
@@ -91,12 +95,13 @@ const ERR = { phase: 'error', stage: 'runtime', message: "TypeError: Cannot read
 type Reply = Record<string, unknown> | null;
 let runSeq = 0;
 /** replies[i] = 第 i 张卡的 tool_result 一到就回的回执(null = 客户端不回)。 */
-async function runToEnd(replies: Reply[], caps: string[] = [RENDER_RECEIPTS_CAP], onRunId?: (runId: string) => void, turn: { message: string; uiState?: unknown[] } = { message: 'draw a chart' }): Promise<{ runId: string; status: string; done: any; statuses: any[]; toolResults: any[]; lateOk: boolean | null; ms: number }> {
+async function runToEnd(replies: Reply[], caps: string[] = [RENDER_RECEIPTS_CAP], onRunId?: (runId: string) => void, turn: { message: string; uiState?: unknown[]; toolsList?: string[] } = { message: 'draw a chart' }): Promise<{ runId: string; status: string; done: any; statuses: any[]; toolResults: any[]; lateOk: boolean | null; ms: number }> {
   const runId = `RR${++runSeq}`;
   onRunId?.(runId);
+  const { toolsList, ...request } = turn;
   await createRun({
     id: runId, sessionId: 'S', userId: USER, appId: 'tangu', modelId: 'm1', assistantMessageId: `${runId}-a`,
-    input: { ...turn, userMessageId: `${runId}-u`, attachments: [], client: 'desktop/2.14.0', clientCapabilities: caps, agentConfig: { execMode: 'sandbox', cwd: home } },
+    input: { ...request, userMessageId: `${runId}-u`, attachments: [], client: 'desktop/2.14.0', clientCapabilities: caps, agentConfig: { execMode: 'sandbox', cwd: home, ...(toolsList && { toolsList, toolsStrict: true }) } },
   });
   let done: any = null;
   let lateOk: boolean | null = null;
@@ -151,17 +156,66 @@ describe('answer form at the model boundary', () => {
     expect(prompt.includes('Do not call any card tool.')).toBe(optedIn);
   });
 
-  it('uses exactly the state carried into this turn for a revision', async () => {
-    script = [say('Updated.')];
+  it.each(['plan', 'stale'])('matches a carried snapshot against the previous real tool call (%s)', async documentId => {
+    const document = JSON.stringify({
+      version: 1, id: 'plan', title: 'Study', resources: [], inputs: [],
+      blocks: [{ id: 'tasks', kind: 'checklist', items: [{ id: 'one', label: 'Read' }] }],
+    });
+    script = [async () => ({
+      content: '', reasoning: '', finishReason: 'tool_calls', usage: { prompt_tokens: 10, completion_tokens: 10 },
+      toolCalls: [{ id: 'c', type: 'function', function: { name: 'intelligent_ui', arguments: JSON.stringify({ document }) } }],
+    }), say('Here is the checklist.'), say('Updated.')];
+    const first = await runToEnd([], [...caps, form], undefined, { message: 'Make a study checklist.' });
+    expect(first.toolResults[0]?.result).toContain('Intelligent UI rendered:');
+    const message = '接着安排剩下的复习，明天只有20分钟。';
     const r = await runToEnd([], [...caps, form], undefined, {
-      message: '剩下的重排一下', uiState: [{ v: 1, callId: 'c', documentId: 'plan', title: 'Study' }],
+      message, uiState: [{ v: 1, callId: 'c', documentId, title: 'Study' }],
     });
     expect(r.status).toBe('done');
-    expect(streamCalls).toBe(1);
-    const text = lastUserText(seenMessages[0]);
-    expect(text).toContain('Revise the matching card');
+    expect(streamCalls).toBe(3);
+    const text = lastUserText(seenMessages[2]);
+    expect(text).toContain(sketchTurnSignalFor(message, 'auto', true, true, true, true)!.section);
+    expect(text.includes('latest values and stable IDs')).toBe(documentId === 'plan');
     expect(text).toContain('<ui_state>');
-    expect(text).toContain('document plan');
+    expect(text).toContain('document ' + documentId);
+  });
+
+  it.each([
+    ['只要文字', '改主意了，画一张流程图', true],
+    ['画一张流程图', '改主意了，只要文字', false],
+  ] as const)('P1.6 uses the last explicit steer and updates the delivery guard: %s → %s', async (first, second, draw) => {
+    let id = '';
+    script = [card('A'), async o => {
+      enqueueSteer(id, { id: 'first', content: first });
+      enqueueSteer(id, { id: 'second', content: second });
+      return say('Done.')(o);
+    }, say('Following up.'), say('Checked.')];
+    const r = await runToEnd([], [...caps, form], runId => { id = runId; });
+    expect(r.status).toBe('done');
+    const last = lastUserText(seenMessages[2]);
+    expect(last).toContain(draw ? sketchTurnSignalFor(second, 'auto', true, true, true, true)!.section : 'Do not call any card tool.');
+    expect(r.statuses.some(s => s.phase === 'sketch_delivery_nudge')).toBe(draw);
+    expect(streamCalls).toBe(draw ? 4 : 3);
+  });
+
+  it.each([
+    [['intelligent_ui_html'], 'Draw a bar chart'],
+    [['intelligent_ui'], 'Draw a diagram of the solar system'],
+    [[], 'Draw a chart'],
+  ] as const)('P1.7 uses the resolved tools %j for the turn note', async (allowed, message) => {
+    script = [say('Done.'), say('Checked.')];
+    const r = await runToEnd([], [...caps, form], undefined, { message, toolsList: [...allowed] });
+    expect(r.status).toBe('done');
+    expect(seenTools[0]).toEqual(allowed);
+    const native = allowed.some(name => name === 'intelligent_ui');
+    const html = allowed.some(name => name === 'intelligent_ui_html');
+    const main = sketchTurnSignalFor(message, 'auto', native, native, html, true);
+    const prompt = seenMessages[0].map(m => m.content).join('\n');
+    if (main) expect(prompt).toContain(main.section);
+    else expect(prompt).not.toMatch(/## (?:Answer form|Visual-first note|Visual request|Presentation choice) (?:in|for) this turn/);
+    if (!native) expect(prompt).not.toContain('## Intelligent UI');
+    if (!html) expect(prompt).not.toContain('## Visual cards');
+    expect(r.statuses.some(s => s.phase === 'sketch_delivery_nudge')).toBe(html);
   });
 
   it('honors a text-only steer without a stale visual delivery check', async () => {
