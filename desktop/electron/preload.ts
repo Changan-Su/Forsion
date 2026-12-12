@@ -34,6 +34,31 @@ export interface BackendStatus {
   lastError: string | null
 }
 
+// Chromium copies the opener's sessionStorage on creation. Discard only
+// that initial copy, preserving the new window's state across later reloads.
+if (window.name.startsWith('app-satellite-')) {
+  window.name = ''
+  window.opener = null
+  try { sessionStorage.clear() } catch { /* storage unavailable */ }
+}
+
+// Chromium must open from the page's world. Opening in the isolated
+// preload world can leave the new document without its Electron bridge.
+ipcRenderer.on('window:createSatellite', (_event, url: string, name: string) => {
+  try {
+    const opened = contextBridge.executeInMainWorld({
+      func: (url: string, name: string) => {
+        const child = window.open(url, name)
+        if (child) child.opener = null
+        return !!child
+      },
+      args: [url, name],
+    })
+    if (opened) return
+  } catch { /* use the normal BrowserWindow constructor */ }
+  ipcRenderer.send('window:satelliteMiss', name)
+})
+
 // Cache changes from the start of preload, including the interval before React subscribes.
 let currentAppearance: StartupAppearance = ipcRenderer.sendSync('appearance:initial')
 const appearanceListeners = new Set<(value: StartupAppearance) => void>()

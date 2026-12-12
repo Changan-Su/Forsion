@@ -141,7 +141,7 @@ async function main() {
     await app.evaluate(async ({ BrowserWindow }, preload) => {
       global.__appearanceProbe = new BrowserWindow({ show: false, webPreferences: { preload, contextIsolation: true, sandbox: false } })
       await global.__appearanceProbe.loadURL('about:blank')
-    }, path.join(APP_ROOT, 'out/preload/preload.mjs'))
+    }, path.join(APP_ROOT, 'out/preload/preload.cjs'))
     const probe = await openedProbe
     await settings.selectOption('#startup-motion', 'spin')
     await settings.waitForFunction(() => !document.querySelector('.startup-appearance-fields').disabled)

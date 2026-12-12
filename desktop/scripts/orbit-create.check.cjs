@@ -93,25 +93,25 @@ async function main() {
       check(`Narrow/${category}: action stays inside the pane and retains its full accessible label`, contained && await win.locator('.t2o-head').getByRole('button', { name: en[i], exact: true }).count() === 1)
     }
     await win.screenshot({ path: path.join(OUT, 'english-narrow.png') })
-    // Same real renderer/IPC, with only the directory-picker capability removed.
+    // WorkspaceView recognizes either desktop vault bridge. Remove both along with the directory picker.
     // This reproduces the Web/mobile branch without pretending to test an APK.
-    const preload = path.join(__dirname, '../out/preload/preload.mjs')
-    const noPickerPreload = path.join(fxHome, 'no-picker-preload.mjs')
-    const expose = 'contextBridge.exposeInMainWorld("tangu", api);'
+    const preload = path.join(__dirname, '../out/preload/preload.cjs')
+    const noPickerPreload = path.join(fxHome, 'no-picker-preload.cjs')
+    const expose = 'electron.contextBridge.exposeInMainWorld("tangu", api);'
     const preloadCode = fs.readFileSync(preload, 'utf8')
-    assert.ok(preloadCode.includes(expose), 'locate the actual bridge export before removing one capability')
+    assert.ok(preloadCode.includes(expose), 'locate the bridge export before adjusting desktop capabilities')
     const syncGate = 'const syncPresent = cloudPresent().has(SYNC_IPC.get);'
     assert.ok(preloadCode.includes(syncGate), 'locate the desktop-only vault sync bridge')
-    fs.writeFileSync(noPickerPreload, preloadCode.replace(expose, 'delete api.pickDirectory;\n' + expose).replace(syncGate, 'const syncPresent = false;'))
+    fs.writeFileSync(noPickerPreload, preloadCode.replace(expose, 'delete api.pickDirectory;\ndelete api.onCloudVaultEvent;\n' + expose).replace(syncGate, 'const syncPresent = false;'))
     const nextWindow = app.waitForEvent('window')
     await app.evaluate(async ({ BrowserWindow }, opts) => {
-      const w = new BrowserWindow({ width: 1100, height: 850, webPreferences: { preload: opts.preload, contextIsolation: true, sandbox: false } })
+      const w = new BrowserWindow({ width: 1100, height: 850, webPreferences: { preload: opts.preload, contextIsolation: true, sandbox: true } })
       await w.loadURL(opts.url)
     }, { preload: noPickerPreload, url: win.url() })
     const noPicker = await nextWindow
     noPicker.on('pageerror', e => errors.push(String(e)))
     await noPicker.waitForSelector('.t2o-head')
-    check('Web/mobile capability fixture has neither a directory picker nor desktop vault-side filtering', await noPicker.evaluate(() => !window.tangu?.pickDirectory && !window.amadeusSync))
+    check('Web/mobile capability fixture has neither a directory picker nor desktop vault-side filtering', await noPicker.evaluate(() => !window.tangu?.pickDirectory && !window.amadeusSync && !window.tangu?.onCloudVaultEvent))
     await noPicker.evaluate(() => localStorage.setItem('tangu_locale', 'zh')); await noPicker.reload(); await noPicker.waitForSelector('.t2o-head')
     await noPicker.locator('.t2o [data-filter="all"]').click()
     await noPicker.locator('.t2o-row', { hasText: 'Researcher' }).waitFor()

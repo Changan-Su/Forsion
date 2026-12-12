@@ -45,10 +45,10 @@ export function createCapsuleWindow(o: { dirname: string; rendererUrl?: string; 
       pin: true,
       title: o.title,
       webPreferences: {
-        preload: join(o.dirname, '../preload/dictationPreload.mjs'),
+        preload: join(o.dirname, '../preload/dictationPreload.cjs'),
         contextIsolation: true,
         nodeIntegration: false,
-        sandbox: false, // ESM preload(同 satelliteWebPreferences 的理由);页面本身没有 Node
+        sandbox: false,
         backgroundThrottling: false, // 藏着 / 被盖住时也要按时录音、收转写
         autoplayPolicy: 'no-user-gesture-required', // 全局快捷键不算页面里的手势:不放开的话 AudioContext 起不来,流式转写收不到声音
         spellcheck: false,
