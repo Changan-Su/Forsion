@@ -135,6 +135,8 @@ export function AgentsSpaceView({ leaf, params, extendView }: ViewProps) {
   const agent = agents.find((a) => a.slug === slug) || agents[0]
   useEffect(() => {
     useApp.getState().refreshAgents()
+    // 普通用户的名册由 Tangu 工作区随前台标签显示,只有委托管理员的独立 Space 用左栏标签。
+    if (!isDelegatedAdmin()) return
     const ws = useWorkspace.getState()
     // 单列壳(手机 / Web 窄屏)的 store 没有 dockview api,也没有 stash —— 左栏是 leftLeaves。少了这一支,
     // 这里读 ws.stash.left 直接抛错,整个 Agents 主区在手机上塌成「此视图加载失败」(2026-10-02 真机录屏发现,09-23 起就在)。

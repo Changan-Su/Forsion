@@ -847,6 +847,11 @@ const tabCountText = (list) => {
   async function toSpace(id) {
     // The bottom bar exists on a Space's first level only: from a detail page go back to the list first.
     if ((await cdp.eval(nav)) === 'detail') await openDrawer()
+    if (await cdp.eval("!!document.querySelector('.mb-shell[data-nav=list] .mb-drawer--left .agents-roster')")) {
+      await tapId('nativeChrome.left')
+      assert.ok(await h.waitPage(cdp, "!!document.querySelector('.mb-drawer--left .t2o-agents-entry')", 6000), 'back from Agents did not show sessions')
+      await h.pause(500)
+    }
     // The shell mirrors the active Space on `.mb-shell[data-space]`.
     const active = `document.querySelector('.mb-shell')?.dataset.space === ${JSON.stringify(id)} && !(${anyPhonePage})`
     if (!(await cdp.eval(active))) {
@@ -1636,7 +1641,8 @@ const tabCountText = (list) => {
     const [bar, dock] = [h.byId(list, 'nativeChrome.spaces'), h.byId(list, 'nativeChrome.dock')]
     assert.ok(bar && dock, 'no native dock')
     const ids = await allSpaceIds()
-    for (const id of ['home', 'tangu', 'agents']) assert.ok(ids.includes(id), `Space "${id}" missing (${ids.join(', ')})`)
+    assert.ok(!ids.includes('agents'), 'Agents should open inside Tangu')
+    for (const id of ['home', 'tangu']) assert.ok(ids.includes(id), `Space "${id}" missing (${ids.join(', ')})`)
     list = ui()
     const items = dockCells(list)
     assert.equal(bar.rect.bottom, screen.h, 'the dock\'s strip does not reach the screen edge')
@@ -1679,7 +1685,7 @@ const tabCountText = (list) => {
     assert.deepEqual(secs[0].tiles, shipped, 'as shipped "frequent" is Calendar, Inbox, then list order (four, shown in list order)')
     shot('03c-dock-apps-page')
     // a Space on the Apps page: reached through its tile; lands on its list, the bar stays, and Apps is the selected cell
-    const target = others.includes('agents') ? 'agents' : others[0]
+    const target = 'image-studio'
     await tapEl(`document.querySelector('.mb-phonepage .pp-tile[data-space="${target}"]')`)
     assert.ok(await h.waitPage(cdp, `document.querySelector('.mb-shell').dataset.space === ${JSON.stringify(target)} && (${nav}) === 'list' && !(${anyPhonePage})`, 6000), `the tile did not switch to the ${target} list`)
     await h.pause(800)
@@ -1689,11 +1695,24 @@ const tabCountText = (list) => {
     assert.equal(places(list), homePlaces, 'the dock\'s cells moved when the Space changed')
     shot('03c-space-bar')
     // an Agents row enters the profile. That main view used to crash on the single-column shell (it read the dockview-only `stash`).
-    await tapEl("document.querySelector('.mb-drawer--left .agents-roster-item')")
+    await toSpace('tangu')
+    await tapEl("document.querySelector('.mb-drawer--left .t2o-agents-entry')")
+    const rosterShown = `(${nav}) === 'list' && !!document.querySelector('.mb-drawer--left .agents-roster')`
+    assert.ok(await h.waitPage(cdp, rosterShown, 6000), 'the roster did not open')
+    await h.pause(700)
+    assert.equal(textOf(ui(), 'nativeChrome.title'), 'Agents')
+    assert.ok(!h.byId(ui(), 'nativeChrome.spaces'), 'the dock stayed on the nested list')
+    await tapEl("document.querySelector('.mb-drawer--left .agents-roster-list .agents-roster-item')")
     assert.ok(await h.waitPage(cdp, `(${nav}) === 'detail'`, 6000), 'an Agents row did not enter the main view')
     await h.pause(800)
     assert.equal(await cdp.eval("document.querySelector('.mb-main .sk-error')?.textContent || ''"), '', 'the Space main view failed to render')
     shot('03d-agents-detail')
+    h.key(4)
+    assert.ok(await h.waitPage(cdp, rosterShown, 6000), 'back from the profile skipped the roster')
+    await h.pause(600)
+    h.key(4)
+    assert.ok(await h.waitPage(cdp, "!!document.querySelector('.mb-drawer--left .t2o-agents-entry')", 6000), 'back from the roster skipped sessions')
+    await waitDock()
     // a Space whose left panel is not a list of things to open (Calendar: to-dos) opts out: its main view is the first level
     if (ids.includes('calendar')) {
       await toSpace('calendar')
@@ -1770,7 +1789,7 @@ const tabCountText = (list) => {
       await openPhonePage('apps')
       assert.deepEqual((await sections())[0].tiles, want, 'the frequent row did not survive a reload')
       // an older build's dock choice, no frequent choice yet: it leads the Apps page; the dock stays the five fixed cells
-      const carried = others.filter((id) => ['agents', 'image-studio'].includes(id))
+      const carried = others.filter((id) => ['inbox', 'image-studio'].includes(id))
       await cdp.eval("(localStorage.removeItem('lcl_apps_frequent_v1'), true)")
       await setDockPicks(carried)
       await reload()
@@ -1936,8 +1955,8 @@ const tabCountText = (list) => {
     try {
       const options = await cdp.eval(`[...${select}.options].map((o) => ({ value: o.value, label: o.textContent.trim() }))`)
       const before = await cdp.eval(`${select}.value`)
-      const agents = options.findIndex((o) => o.value === 'agents')
-      assert.ok(agents > 0 && before !== 'agents', `control: unexpected options / start value (${before}; ${options.map((o) => o.value)})`)
+      const chats = options.findIndex((o) => o.value === 'tangu')
+      assert.ok(chats > 0 && before !== 'tangu', `control: unexpected options / start value (${before}; ${options.map((o) => o.value)})`)
       let list = await open()
       assert.equal(textOf(list, 'nativeSheet.title'), '打开应用时进入', 'the sheet is not titled by the row')
       const rows = ids(list)
@@ -1950,11 +1969,11 @@ const tabCountText = (list) => {
       await waitSheet(false)
       await h.pause(300)
       assert.deepEqual(await cdp.eval(`[${select}.value, localStorage.getItem('${KEY}')]`), [before, null], 'cancel changed something')
-      await tapId(`nativeSheet.item.opt:${agents}`, await open())
+      await tapId(`nativeSheet.item.opt:${chats}`, await open())
       await waitSheet(false)
-      assert.ok(await h.waitPage(cdp, `${select}.value === 'agents' && localStorage.getItem('${KEY}') === 'agents'`, 4000), `the pick did not reach the setting (${await cdp.eval(`[${select}.value, localStorage.getItem('${KEY}')].join()`)})`)
+      assert.ok(await h.waitPage(cdp, `${select}.value === 'tangu' && localStorage.getItem('${KEY}') === 'tangu'`, 4000), `the pick did not reach the setting (${await cdp.eval(`[${select}.value, localStorage.getItem('${KEY}')].join()`)})`)
       list = await open()
-      assert.equal(h.byId(list, `nativeSheet.item.opt:${agents}`).checked, 'true', 'the sheet does not show the new choice')
+      assert.equal(h.byId(list, `nativeSheet.item.opt:${chats}`).checked, 'true', 'the sheet does not show the new choice')
       // a hardware key opens the same sheet (Space on the focused control)
       h.key(4)
       await waitSheet(false)
@@ -2095,7 +2114,8 @@ const tabCountText = (list) => {
       return cdp.eval(space)
     }
     try {
-      assert.equal(await bootWith('agents'), 'agents', 'a pinned startup Space')
+      assert.equal(await bootWith('agents'), 'tangu', 'legacy Agents startup lands in Tangu')
+      assert.equal(await cdp.eval(`localStorage.getItem('${KEY}')`), 'agents')
       assert.equal(await bootWith('__last__'), 'tangu', 'last Space on exit')
     } finally {
       assert.equal(await bootWith(null), 'home', 'the default: the home slot')
@@ -2679,7 +2699,7 @@ const tabCountText = (list) => {
   // The launch hands the layouts over like the desktop does (2026-10-16, singleColumnStore.adoptSingleColumnLayoutCold):
   // the one in use goes into the slot of the Space it belongs to, and the startup Space's own slot comes in. Without
   // that, Tangu lost the tabs it was left with on every launch, and a startup Space other than Home wore Tangu's layout.
-  await check('launch: left in another Space, the app opens on Home with the homepage on screen — not that Space\'s list or conversation; that Space keeps the tabs it was left with; a startup Space set to Agents wears its own layout', async () => {
+  await check('launch: left in another Space, the app opens on Home with the homepage on screen — not that Space\'s list or conversation; that Space keeps the tabs it was left with; legacy Agents startup keeps Tangu tabs and opens the profile', async () => {
     const ID_TOKEN = `e2e.${Buffer.from(JSON.stringify({ userId: 'e2e-layout' })).toString('base64url')}.sig`
     const setToken = (v) => cdp.eval(`Capacitor.Plugins.Preferences.set({ key: 'forsion_token', value: ${JSON.stringify(v)} }).then(() => true)`)
     const st = async () => JSON.parse(await cdp.eval(`JSON.stringify((() => { const sh = document.querySelector('.mb-shell'), at = document.elementFromPoint(innerWidth / 2, innerHeight / 2)
@@ -2752,17 +2772,22 @@ const tabCountText = (list) => {
       shot('05e-cold-start-after-tangu')
       judge('cold start', cold)
       await judgeTangu('cold start')
-      // a startup Space other than Home (Settings → Spaces → "启动时进入"): it comes up in its own layout, not in Tangu's
+      // Legacy fixed startup target: add the profile to this Tangu layout, preserving both tabs.
       await cdp.eval("(localStorage.setItem('forsion_default_space', 'agents'), true)")
       await leaveTanguWithTabs()
+      const prior = await layout()
       await reload()
       await h.pause(1200)
       const pinned = await st(), pl = await layout()
       console.log(`  launch with the startup Space set to Agents, left in Tangu: ${JSON.stringify(pinned)} ${JSON.stringify(pl)}`)
       shot('05f-launch-into-agents-after-tangu')
-      if (pinned.space !== 'agents') bad.push(`startup Space Agents: not on Agents: ${JSON.stringify(pinned)}`)
-      if (!pl || pl.space !== 'agents' || pl.main.includes('chat') || pl.left.includes('workspace')) bad.push(`startup Space Agents wears Tangu's layout: ${JSON.stringify(pl)}`)
-      await judgeTangu('launch into Agents')
+      if (pinned.space !== 'tangu') bad.push(`legacy Agents startup missed Tangu: ${JSON.stringify(pinned)}`)
+      if (!pl || pl.space !== 'tangu' || pl.front !== 'agent-profile' ||
+        JSON.stringify(pl.main.filter((type) => type !== 'agent-profile')) !== JSON.stringify(prior.main) ||
+        !pl.left.includes('workspace') || pl.left.includes('agents-roster')) {
+        bad.push(`legacy Agents startup lost the Tangu layout: ${JSON.stringify(pl)}`)
+      }
+      await toSpace('tangu')
     } finally {
       await cdp.eval(`(Object.keys(localStorage).filter((k) => k.includes('e2e-layout')).forEach((k) => localStorage.removeItem(k)), ${startPref === null ? "localStorage.removeItem('forsion_default_space')" : `localStorage.setItem('forsion_default_space', ${JSON.stringify(startPref)})`}, true)`)
       await setToken('e2e-native-shell.fake.token')

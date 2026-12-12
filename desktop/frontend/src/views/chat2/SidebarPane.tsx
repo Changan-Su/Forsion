@@ -158,8 +158,8 @@ export interface SidebarPaneProps {
    *  两行列表(标题 + 项目名 · 摘要),带日期分段,置顶的在最前;会话行左滑露出操作。置顶沿用 pinnedEntries,
    *  会话的 key 是 `ses:${id}`。只由两级导航的列表层传(lcl useListFirst);桌面 / 网页不走这条。 */
   timeline?: boolean
-  /** timeline 下列表顶上的内容(首次提示),跟着列表滚。 */
-  timelineHead?: React.ReactNode
+  /** 列表顶上的内容,在时间分段或项目分组之前,跟着列表滚。 */
+  listHead?: React.ReactNode
   /** timeline 下「下拉搜索」要做的事(与顶栏搜索钮同一个动作);不给就没有下拉。 */
   onSearch?: () => void
 }
@@ -176,10 +176,10 @@ export function sessionActivityAt(updatedAt: string | null | undefined): number 
 interface MenuState { id: string; ids: string[]; x: number; y: number; archived: boolean }
 
 /** 顶部入口行(新对话 / 记忆 / 后台智能体):图标 + 名 + 可选展开箭头。 */
-const SpecialRow: React.FC<{
+export const SpecialRow: React.FC<{
   icon: React.ReactNode; title: string; active: boolean; onClick: () => void; onExpand?: () => void; act?: string
 }> = ({ icon, title, active, onClick, onExpand, act }) => (
-  <button className={`t2s-special${active ? ' active' : ''}`} data-act={act} onClick={onClick}>
+  <button type="button" className={`t2s-special${active ? ' active' : ''}`} data-act={act} onClick={onClick}>
     <span className="t2s-special-ic">{icon}</span>
     <span className="t2s-special-title">{title}</span>
     {onExpand && (
@@ -760,7 +760,7 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
         )}
 
         {p.timeline && p.onSearch && <PullHint />}
-        {p.timeline && p.timelineHead}
+        {p.listHead}
         {p.timeline && phoneRoot && <nav className="t2s-branch-path" aria-label={t('sidebar.branchOpen')}>
           <button onClick={() => setPhoneBranch(null)}>{t('sidebar.branchBack')}</button>
           {sessionAncestors(phoneRoot.s, p.sessions).ancestors.map((a) => <button key={a.id} onClick={() => setPhoneBranch(a.id)}>{displaySessionTitle(a.title, t)}</button>)}

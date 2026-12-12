@@ -8,18 +8,18 @@
  * 作为 `extraRows` 交给 SidebarPane 与项目组按 `at` 合成一个列表(orderBy='activity');从未有过会话的沉底,同时间戳保持名册序。
  *
  * 三源分别取数、**不给 `WorkspaceDescriptor.kind` 加成员**(§D15:20+ 消费点全无穷举检查,加成员 tsc 零报错
- * 而行为异构漂移)。工作区固定 Work,胶囊只筛选 All / Agent / Team / Project;私聊为 host-only(云端 agent 行点击改开新对话),
+ * 而行为异构漂移)。工作区固定 Work,胶囊只筛选 All / Direct / Team / Project;私聊为 host-only(云端 agent 行点击改开新对话),
  * 云端侧不列 Agent 轨道行(§3.5)。
  *
  * 样式全在 `chat2/orbits.css`(`.t2o-` 前缀,不改 `sidebar2.css` 本体);几何见该文件头注。
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { isRosterEngine } from '../tangu/agentEngine'
-import { Archive, Info, MoreHorizontal, Pencil, Pin, PinOff, Plus, Settings, SquarePen, Trash2, UserPlus, Users, UsersRound, FolderPlus, MessageSquarePlus } from 'lucide-react'
+import { Archive, ArrowLeft, Info, MoreHorizontal, Pencil, Pin, PinOff, Plus, Settings, SquarePen, Trash2, UserPlus, Users, UsersRound, FolderPlus, MessageSquarePlus } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
-import { OverlayAt, setActiveSpace, useCommandStore, useListFirst, useNativeChromeExtras, useNativeSheetMenu, useSegDir, useSpaceStore, useSegFlow, type SheetMenuItem } from '@lcl/engine'
+import { OverlayAt, setActiveSpace, useCommandStore, useListFirst, useNativeChromeExtras, useNativeSheetMenu, useSegDir, useSpaceStore, useSegFlow, useWorkspace, type SheetMenuItem } from '@lcl/engine'
 import { CtxMenuButtons } from '../components/CtxMenuButtons'
-import { SidebarPane, sessionActivityAt } from './chat2/SidebarPane'
+import { SidebarPane, SpecialRow, sessionActivityAt } from './chat2/SidebarPane'
 import { SidebarRow } from '../components/SidebarRow'
 import { ListChips, ListFab, ListHint } from '../components/phoneList'
 import { EngineIcon } from '../components/EngineIcon'
@@ -49,14 +49,14 @@ import { announceOrbitPins, isOrbitPinned, onOrbitPinsChanged, readOrbitPins, sa
 import { onProjectRelinked } from './chat2/ProjectRelink'
 import './chat2/orbits.css'
 import { homeTarget, useRemoteCapability } from '../services/engine/targets'
-import { openAgentCreation } from './agentProfileNav'
+import { backToChats, openAgentCreation, openAgentProfile, openAgentsSpace, openPhoneAgentsRoster } from './agentProfileNav'
 import { askString } from '../amadeus/components/askString'
 import { agentName } from '../agentName'
 
 registerMessages({
   'orbits.filter.label': { zh: '筛选列表', en: 'Filter list' },
   'orbits.filter.all': { zh: '全部', en: 'All' },
-  'orbits.filter.agent': { zh: 'Agent', en: 'Agents' },
+  'orbits.filter.agent': { zh: '私聊', en: 'Direct' },
   'orbits.filter.team': { zh: '团队', en: 'Teams' },
   'orbits.filter.project': { zh: '项目', en: 'Projects' },
   'orbits.plus.tip': { zh: '新建 Agent、团队或项目', en: 'New agent, team or project' },
@@ -103,6 +103,37 @@ registerMessages({
 
 interface MenuAt { x: number; y: number }
 interface RowMenu extends MenuAt { kind: 'agent' | 'engine' | 'team' | 'gone'; slug: string; entryKey: string }
+
+/** 名册仍在同一个左栏里。手机把返回交给原生页头和系统返回,资料页在屏上时让壳先退回名册。 */
+export function AgentsSidebar({ children }: { children: React.ReactNode }) {
+  const { t } = useI18n()
+  const phone = useListFirst()
+  const shown = useWorkspace((s) => s.leftVisible)
+  const holdsBack = phone && shown
+  useNativeChromeExtras(holdsBack ? { where: 'list', nestedList: { title: t('agentProfile.space'), onBack: () => backToChats(true) } } : null)
+  useEffect(() => {
+    if (!holdsBack) return
+    const onBack = (e: Event): void => {
+      e.preventDefault()
+      if (!(e as CustomEvent).detail?.probe) backToChats(true)
+    }
+    const report = (): void => { window.dispatchEvent(new Event('forsion:mobile-list-back-change')) }
+    window.addEventListener('forsion:mobile-list-back', onBack)
+    report()
+    return () => { window.removeEventListener('forsion:mobile-list-back', onBack); report() }
+  }, [holdsBack])
+  if (phone) return <>{children}</>
+  return <div className="t2o">
+    <div className="t2o-head">
+      <div className="t2s-special-group">
+        <div className="t2s-special-row">
+          <SpecialRow icon={<ArrowLeft />} title={t('agentProfile.space')} active={false} act="agents-back" onClick={() => backToChats(false)} />
+        </div>
+      </div>
+    </div>
+    {children}
+  </div>
+}
 
 /** 把按钮的矩形换成菜单锚点(贴左下角,留 4px 缝)。 */
 function anchorOf(e: React.MouseEvent | React.KeyboardEvent): MenuAt {
@@ -505,7 +536,7 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
       // 「新会话(先总结记忆)」= rotate 端点:归档旧私聊 + 建新,后台采记忆(§5.3)。云端 Agent 没有私聊,不给。
       if (!cloudAgent(m.slug)) items.push({ id: 'new-session-memory', label: t('orbits.row.newSessionMemory'), icon: <MessageSquarePlus size={13} />, run: () => { const slug = m.slug; setRowMenu(null); rotateSolo('agent', slug) } })
       items.push({ id: 'agent-details', act: 'agent-details', label: t('orbits.row.details'), icon: <Info size={13} />, run: () => { const slug = m.slug; setRowMenu(null); showDetails({ kind: 'agent', slug }) } })
-      items.push({ id: 'edit-agent', label: t('orbits.row.editAgent'), icon: <Pencil size={13} />, run: () => { setRowMenu(null); s.openSettings('agents') } })
+      items.push({ id: 'edit-agent', label: t('orbits.row.editAgent'), icon: <Pencil size={13} />, run: () => { setRowMenu(null); openAgentProfile(m.slug) } })
       // 默认 Agent 引擎拒删(同名册的禁用口径)
       if (m.slug !== 'xyra' && m.slug !== s.defaultAgentSlug && !cloudAgent(m.slug)) {
         items.push({ id: 'agent-delete', act: 'agent-delete', danger: true, label: t('orbits.row.deleteAgent'), icon: <Trash2 size={13} />, run: () => { const def = agents.find((a) => a.slug === m.slug) || null; setRowMenu(null); setAgentRemoving(def) } })
@@ -589,10 +620,7 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
           <div className="t2s-special-row">
             {/* 尺寸由 `.t2o .t2s-special-ic > svg` 的 --t2s-icon 接管,故不传 size(传了也无效)。
                 data-act follows the action; all keeps the existing check:newtab anchor. */}
-            <button type="button" className="t2s-special" data-act={primaryCreate.id} onClick={primaryCreate.run}>
-              <span className="t2s-special-ic"><SquarePen /></span>
-              <span className="t2s-special-title">{primaryCreate.label}</span>
-            </button>
+            <SpecialRow icon={<SquarePen />} title={primaryCreate.label} active={false} act={primaryCreate.id} onClick={primaryCreate.run} />
             <button
               type="button"
               className="t2o-plus"
@@ -600,6 +628,9 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
               title={t('orbits.plus.tip')}
               onClick={(e) => { e.stopPropagation(); setRowMenu(null); setPlusMenu(anchorOf(e)) }}
             ><Plus size={14} /></button>
+          </div>
+          <div className="t2s-special-row">
+            <SpecialRow icon={<Users />} title={t('agentProfile.space')} active={false} act="agents" onClick={openAgentsSpace} />
           </div>
         </div>
       </div>}
@@ -610,7 +641,17 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
           collapsed={false}
           // 手机:「项目」之外的三档都是一条按时间排的两行列表;「项目」照旧按项目分组(项目级的操作都在组头上)。
           timeline={phone && filter !== 'project'}
-          timelineHead={<ListHint id="tangu">{t('orbits.phone.hint')}</ListHint>}
+          listHead={phone && <>
+            {filter !== 'project' && <ListHint id="tangu">{t('orbits.phone.hint')}</ListHint>}
+            <div data-timeline={filter === 'project' ? '' : undefined}>
+              <SidebarRow as="button" className="t2o-agents-entry" style={{ paddingLeft: undefined }} lead={<Users size={22} color="var(--text-muted)" />} onClick={openPhoneAgentsRoster}>
+                <span className="t2s-srow-text">
+                  <span className="t2s-srow-title">{t('agentProfile.space')}</span>
+                  <span className="t2s-srow-sub">{agentNames.slice(0, 2).join(locale === 'zh' ? '、' : ', ')}</span>
+                </span>
+              </SidebarRow>
+            </div>
+          </>}
           onSearch={openSearch}
           orderBy="activity"
           pinnedEntries={pinnedEntries}

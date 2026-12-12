@@ -2548,7 +2548,10 @@ function createDetachedWindow(opts: { id?: string; views?: ViewDesc[]; bounds?: 
     if (space) showSpaceDockIcon(space)
     if (unit && process.platform === 'win32') applyShortcutTaskbarIdentity(open, UNIT_SHORTCUT, unit)
     if (open.isMinimized()) open.restore()
-    if (readyDetachedWindows.has(open)) present(open)
+    if (readyDetachedWindows.has(open)) {
+      if (space === 'agents') open.webContents.send('window:mainAction', 'open-agents')
+      present(open)
+    }
     return id
   }
   if (opts.views?.length) pendingDetachedViews.set(id, opts.views)

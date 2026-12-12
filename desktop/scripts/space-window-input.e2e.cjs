@@ -71,7 +71,7 @@ async function main() {
     await waitVisible(page)
     return page
   }
-  const layout = (page) => page.evaluate(() => Object.fromEntries(Object.keys(localStorage).filter((key) => key.includes('tangu2_layout_detached_sp_agents')).map((key) => {
+  const layout = (page) => page.evaluate(() => Object.fromEntries(Object.keys(localStorage).filter((key) => key.includes('tangu2_layout_detached_sp_inbox')).map((key) => {
     const saved = JSON.parse(localStorage.getItem(key))
     return [key, Object.values(saved.dockview.panels).map((panel) => [panel.id, panel.params?.__type || panel.contentComponent]).sort()]
   })))
@@ -104,8 +104,8 @@ async function main() {
           pointerId: event.pointerId, cursor: kind === 'pointerup' ? window.tangu.cursorScreenPoint?.() : undefined }), true)
       })
       const active = await win.evaluate(() => localStorage.getItem('forsion_tangu_active_space'))
-      const slot = win.locator('.rb-top .rb-slot[data-id="space:agents"]')
-      const revealAgents = async () => {
+      const slot = win.locator('.rb-top .rb-slot[data-id="space:inbox"]')
+      const revealInbox = async () => {
         const more = win.locator('.rb-more[data-rb-more="top"]')
         if (!await slot.isVisible() && await more.getAttribute('aria-expanded') === 'false') await more.click()
         await slot.locator('.rb-btn').hover() // Wait for opening/cropping transitions and a hittable source.
@@ -118,11 +118,11 @@ async function main() {
         }, win.url())
         await win.waitForFunction(() => document.hasFocus())
         await win.waitForTimeout(100)
-        await revealAgents()
+        await revealInbox()
         const box = await slot.boundingBox()
-        assert.ok(box, 'The Agents source must be visible')
+        assert.ok(box, 'The Inbox source must be visible')
         const hit = await win.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('[data-id]')?.getAttribute('data-id'), { x: box.x + box.width / 2, y: box.y + box.height / 2 })
-        assert.equal(hit, 'space:agents', 'The mouse must start on the visible Agents source')
+        assert.equal(hit, 'space:inbox', 'The mouse must start on the visible Inbox source')
         await win.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
         await win.mouse.down()
         await win.waitForTimeout(100)
@@ -132,7 +132,7 @@ async function main() {
         await win.mouse.move(550, 400, { steps: 20 })
         await win.mouse.move(552, 402)
         if (process.platform === 'win32') {
-          const state = await win.evaluate(() => ({ active: document.documentElement.classList.contains('rb-pointer-dragging'), cursor: getComputedStyle(document.querySelector('.rb-btn')).cursor, capture: [...document.querySelectorAll('.rb-btn')].some(button => button.hasPointerCapture(window.__inputDrags.find(e => e.kind === 'pointerdown')?.pointerId)), platform: window.tangu.platform, draggable: document.querySelector('.rb-slot[data-id="space:agents"]').draggable, events: window.__inputDrags }))
+          const state = await win.evaluate(() => ({ active: document.documentElement.classList.contains('rb-pointer-dragging'), cursor: getComputedStyle(document.querySelector('.rb-btn')).cursor, capture: [...document.querySelectorAll('.rb-btn')].some(button => button.hasPointerCapture(window.__inputDrags.find(e => e.kind === 'pointerdown')?.pointerId)), platform: window.tangu.platform, draggable: document.querySelector('.rb-slot[data-id="space:inbox"]').draggable, events: window.__inputDrags }))
           console.log('NOTE capture', JSON.stringify({ ...state, events: state.events.slice(-3) }))
           check(`${scale}: captured drag retains pointer events and a grabbing cursor`, state.active && state.cursor === 'grabbing' && state.capture)
         }
@@ -141,7 +141,7 @@ async function main() {
       const drag = await win.evaluate(() => window.__inputDrags)
       const pointer = process.platform === 'win32'
       check(`${scale}: actual mouse input produces trusted gesture events`, (pointer ? ['pointerdown', 'pointermove', 'pointerup'] : ['dragstart', 'drop', 'dragend']).every((kind) => drag.some((event) => event.kind === kind && event.trusted)) && (!pointer || !drag.some(event => event.kind === 'dragstart')))
-      check(`${scale}: dragged Space opens without switching the main window or adding Ribbon`, new URL(sat.url()).searchParams.get('space') === 'agents' && await sat.locator('.rb').count() === 0 && await win.evaluate(() => localStorage.getItem('forsion_tangu_active_space')) === active)
+      check(`${scale}: dragged Space opens without switching the main window or adding Ribbon`, new URL(sat.url()).searchParams.get('space') === 'inbox' && await sat.locator('.rb').count() === 0 && await win.evaluate(() => localStorage.getItem('forsion_tangu_active_space')) === active)
       const show = await app.evaluate(({ BrowserWindow }, url) => {
         const id = BrowserWindow.getAllWindows().find((window) => window.webContents.getURL() === url)?.webContents.id
         return globalThis.__spaceShows.find((row) => row.id === id)
@@ -152,8 +152,8 @@ async function main() {
       const point = pointer ? drop.cursor : drop
       console.log('NOTE position', JSON.stringify({ point, before }))
       check(`${scale}: window appears at the release point in native DIP coordinates`, Math.abs(before.bounds.x - point.screenX) <= 2 && Math.abs(before.bounds.y - point.screenY) <= 2)
-      check(`${scale}: system title follows the Space name`, before.title === await sat.title() && before.title === 'Agents')
-      await sat.screenshot({ path: path.join(OUT, `agents-${scale}.png`) })
+      check(`${scale}: system title follows the Space name`, before.title === await sat.title() && before.title === '收件箱')
+      await sat.screenshot({ path: path.join(OUT, `inbox-${scale}.png`) })
       await sat.locator('.dv-new-tab').first().click()
       await sat.waitForTimeout(700)
       const saved = await layout(sat)
@@ -174,7 +174,7 @@ async function main() {
       check(`${scale}: Escape during an in-page mouse drag opens no window`, satellites().length === 0)
       if (pointer) {
         const beforeOrder = await win.locator('.rb-top .rb-slot').evaluateAll(els => els.map(el => el.dataset.id))
-        const other = win.locator('.rb-top .rb-slot').nth(beforeOrder.at(-1) === 'space:agents' ? 0 : beforeOrder.length - 1)
+        const other = win.locator('.rb-top .rb-slot').nth(beforeOrder.at(-1) === 'space:inbox' ? 0 : beforeOrder.length - 1)
         const destination = await other.boundingBox()
         await begin()
         await win.mouse.move(destination.x + destination.width / 2, destination.y + destination.height / 2, { steps: 15 })
@@ -195,7 +195,7 @@ async function main() {
           }, guest)
           await win.waitForTimeout(400)
           sat = await open(async () => { await begin(); await win.mouse.move(400, 300, { steps: 15 }); await win.mouse.up() })
-          check(`${scale}: captured release over ${guest} opens one Space`, satellites().length === 1 && new URL(sat.url()).searchParams.get('space') === 'agents')
+          check(`${scale}: captured release over ${guest} opens one Space`, satellites().length === 1 && new URL(sat.url()).searchParams.get('space') === 'inbox')
           await closeWindow(sat)
           await begin(); await win.mouse.move(400, 300, { steps: 15 }); await win.keyboard.press('Escape'); await win.mouse.up()
           await win.waitForTimeout(200)
@@ -214,7 +214,7 @@ async function main() {
         // A Ribbon click switches through a View Transition (lcl/engine/spaceTransition.ts): the switch runs in the
         // transition callback on the next rendered frame, ~100-300ms on the Windows runner. Also wait for the transition
         // to settle: while it runs every hit lands on <html>, so the next real-pointer gesture would miss the Ribbon.
-        const switched = await win.waitForFunction(() => localStorage.getItem('forsion_tangu_active_space') === 'agents' && !document.documentElement.dataset.spaceSwitch, null, { timeout: 5000 }).then(() => true, () => false)
+        const switched = await win.waitForFunction(() => localStorage.getItem('forsion_tangu_active_space') === 'inbox' && !document.documentElement.dataset.spaceSwitch, null, { timeout: 5000 }).then(() => true, () => false)
         check(`${scale}: ordinary click still switches the Space`, switched)
         const firstSlot = await win.locator('.rb-top .rb-slot').first().boundingBox()
         await begin(); await win.mouse.move(firstSlot.x + firstSlot.width / 2, firstSlot.y + firstSlot.height / 2, { steps: 12 }); await win.mouse.up()
@@ -238,7 +238,7 @@ async function main() {
           v2.folders = [...(v2.folders || []), { id: 'folder:pointer-probe', name: 'Pointer probe', zone: 'top', items: [] }]
           localStorage.setItem('forsion_tangu_ribbon_v2', JSON.stringify(v2))
           const order = JSON.parse(localStorage.getItem('forsion_tangu_ribbon_order') || '[]')
-          localStorage.setItem('forsion_tangu_ribbon_order', JSON.stringify(['space:agents', 'folder:pointer-probe', ...order.filter(id => id !== 'space:agents')]))
+          localStorage.setItem('forsion_tangu_ribbon_order', JSON.stringify(['space:inbox', 'folder:pointer-probe', ...order.filter(id => id !== 'space:inbox')]))
           return old
         })
         await win.reload(); await slot.waitFor(); await win.locator('#tangu-splash').waitFor({ state: 'detached' })
@@ -252,8 +252,8 @@ async function main() {
         const folderBox = await folder.boundingBox()
         await begin(); await win.mouse.move(folderBox.x + folderBox.width / 2, folderBox.y + folderBox.height / 2, { steps: 12 }); await win.mouse.up()
         await win.waitForTimeout(250)
-        check(`${scale}: pointer drag into a folder persists membership`, await win.evaluate(() => JSON.parse(localStorage.getItem('forsion_tangu_ribbon_v2')).folders.find(f => f.id === 'folder:pointer-probe').items.includes('space:agents')) && satellites().length === 0)
-        const row = win.locator('.rb-fly-row[data-id="space:agents"]')
+        check(`${scale}: pointer drag into a folder persists membership`, await win.evaluate(() => JSON.parse(localStorage.getItem('forsion_tangu_ribbon_v2')).folders.find(f => f.id === 'folder:pointer-probe').items.includes('space:inbox')) && satellites().length === 0)
+        const row = win.locator('.rb-fly-row[data-id="space:inbox"]')
         const beginRow = async () => {
           await win.bringToFront(); await revealFolder(); await row.waitFor()
           const box = await row.boundingBox(); await win.mouse.move(box.x + box.width / 2, box.y + box.height / 2); await win.mouse.down()
@@ -265,7 +265,7 @@ async function main() {
         const topBox = await win.locator('.rb-top .rb-slot[data-id^="space:"]').first().boundingBox()
         await win.mouse.move(topBox.x + topBox.width / 2, topBox.y + topBox.height / 2, { steps: 12 }); await win.mouse.up()
         await win.waitForTimeout(250)
-        check(`${scale}: pointer drag out of a folder restores the Ribbon item`, await slot.count() === 1 && !await win.evaluate(() => JSON.parse(localStorage.getItem('forsion_tangu_ribbon_v2')).folders.find(f => f.id === 'folder:pointer-probe').items.includes('space:agents')))
+        check(`${scale}: pointer drag out of a folder restores the Ribbon item`, await slot.count() === 1 && !await win.evaluate(() => JSON.parse(localStorage.getItem('forsion_tangu_ribbon_v2')).folders.find(f => f.id === 'folder:pointer-probe').items.includes('space:inbox')))
         await win.evaluate(old => { if (old === null) localStorage.removeItem('forsion_tangu_ribbon_v2'); else localStorage.setItem('forsion_tangu_ribbon_v2', old) }, originalV2)
         await win.reload(); await slot.waitFor(); await win.locator('#tangu-splash').waitFor({ state: 'detached' })
       }
@@ -286,7 +286,7 @@ async function main() {
       await launch(scale)
       let restored
       for (let i = 0; i < 100; i++) {
-        restored = satellites().find((page) => new URL(page.url()).searchParams.get('space') === 'agents')
+        restored = satellites().find((page) => new URL(page.url()).searchParams.get('space') === 'inbox')
         if (restored) break
         await win.waitForTimeout(100)
       }

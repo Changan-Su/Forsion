@@ -250,6 +250,8 @@ export interface NativeChromePageAction {
 }
 export interface NativeChromeExtras {
   where: 'list' | 'main'
+  /** A list opened from the Space's first list keeps the floating back button and hides the dock. */
+  nestedList?: { title: string; onBack: () => void }
   search?: { label: string; run: () => void }
   /** `sub` = second part of the title; `run` = the title is a button. */
   title?: { sub: string; run?: () => void }
@@ -275,12 +277,13 @@ export function useNativeChromeExtras(value: NativeChromeExtras | null): void {
   latest.current = value
   // What a host is told about: labels and whether there is anything. Handlers, icons and the rows' own state are read
   // from `latest` when the menu opens, so they may change between renders without the bar being re-sent.
-  const key = value ? JSON.stringify({ w: value.where, s: value.search?.label ?? null, t: value.title?.sub ?? null, r: !!value.title?.run, c: value.capLeftMax ?? 0, m: !!value.more?.length }) : ''
+  const key = value ? JSON.stringify({ w: value.where, n: value.nestedList?.title ?? null, s: value.search?.label ?? null, t: value.title?.sub ?? null, r: !!value.title?.run, c: value.capLeftMax ?? 0, m: !!value.more?.length }) : ''
   useEffect(() => {
     if (!key) return
-    const parsed = JSON.parse(key) as { w: NativeChromeExtras['where']; s: string | null; t: string | null; r: boolean; c: number; m: boolean }
+    const parsed = JSON.parse(key) as { w: NativeChromeExtras['where']; n: string | null; s: string | null; t: string | null; r: boolean; c: number; m: boolean }
     const value: NativeChromeExtras = {
       where: parsed.w,
+      ...(parsed.n !== null ? { nestedList: { title: parsed.n, onBack: () => latest.current?.nestedList?.onBack() } } : {}),
       ...(parsed.s !== null ? { search: { label: parsed.s, run: () => latest.current?.search?.run() } } : {}),
       ...(parsed.t !== null ? { title: { sub: parsed.t, ...(parsed.r ? { run: () => latest.current?.title?.run?.() } : {}) } } : {}),
       ...(parsed.c > 0 ? { capLeftMax: parsed.c } : {}),

@@ -106,6 +106,15 @@ export function openSession(id: string, opts?: { newTab?: boolean }): void {
   retire(stale) // 接任的聊天已经在了,空白的老主聊天这才退位
 }
 
+/** 显式另开空白聊天,保留当前标签。 */
+export function openNewChatTab(): void {
+  const app = useApp.getState()
+  const stale = freezeMainPrimary(app.activeId)
+  app.setActiveId(null); app.setNewChatWs(null); app.setNewChatCfg(() => ({})); app.setNewChatModel(null)
+  useWorkspace.getState().openView('chat', { followActive: true, reuseKey: 'primary' }, 'main', { newTab: true })
+  retire(stale)
+}
+
 /** 「新对话」的统一门面(侧栏入口 / 新标签页卡片都走这里)。
  *  站在**空白标签**(＋ 开出来的启动器 / Space 空白首页)里点新对话 → 就开在这个标签,老的主聊天
  *  原地冻结、内容留在它自己的标签里。站在别处(笔记/已有聊天)→ 照旧复用主聊天,与「新建笔记」复用
@@ -120,13 +129,7 @@ export function openNewChat(): void {
   const prevSession = app.activeId
   // 悬停预览里点了 Tangu 的「新对话」(人在别的 Space):新对话开成当前标签旁边的新标签;本 Space 的跟随聊天先冻在它
   // 正显示的会话上 —— 不冻的话下面一清 activeId,它当场变成空白新对话(Codex 评审实证)。
-  if (mainOpensBeside()) {
-    const stale = freezeMainPrimary(prevSession)
-    app.setActiveId(null); app.setNewChatWs(null); app.setNewChatCfg(() => ({})); app.setNewChatModel(null)
-    ws.openView('chat', { followActive: true, reuseKey: 'primary' }, 'main', { newTab: true })
-    retire(stale)
-    return
-  }
+  if (mainOpensBeside()) return openNewChatTab()
   app.setActiveId(null); app.setNewChatWs(null); app.setNewChatCfg(() => ({})); app.setNewChatModel(null)
   if (where === 'here') {
     // 先让空白标签接任,再让老的退位 —— 反过来会有一瞬间主区没有聊天(布局保存可能拍到那一帧)。

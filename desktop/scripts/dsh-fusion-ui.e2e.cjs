@@ -45,7 +45,7 @@ const http = require('http')
 const { execFileSync } = require('child_process')
 const electron = require('./lib/launch-electron.cjs')
 const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
-const { enterSpace } = require('./lib/uiux-electron.cjs')
+const { openAgents, openTanguChats } = require('./lib/uiux-electron.cjs')
 
 const ROOT = path.resolve(__dirname, '..')
 const argv = process.argv.slice(2)
@@ -195,13 +195,6 @@ async function shot(win, name) {
     }
   } catch { /* 退回 Playwright */ }
   await win.screenshot({ path: file }).catch(() => {})
-}
-async function openAgents(win) {
-  const btn = win.locator('[data-ribbon-id="space:agents"], [data-id="space:agents"] .rb-space, [data-id="space:agents"], button[title="Agents"]').first()
-  if (await btn.count()) await btn.click()
-  else await win.getByRole('button', { name: 'Agents', exact: true }).first().click()
-  await win.locator('.agents-roster').waitFor({ timeout: 20_000 })
-  await sleep(800)
 }
 const rosterRow = (win, name) => win.locator('.agents-roster-list .agents-roster-item').filter({ hasText: name }).first()
 async function pickAgent(win, name) {
@@ -398,7 +391,7 @@ async function approvalsWalk(app, win, guestLogs) {
   await sleep(4000) // 桥的自检在 DSH 起来 3 秒后跑一次(接管时还会再判)
 
   // ⑥-1 B 那场:Forsion 发的轮里提权写文件 / create_skill,弹 Forsion 的审批卡,批准 / 拒绝都管用
-  await enterSpace(win, 'tangu'); await sleep(1000)
+  await openTanguChats(win); await sleep(1000)
   await win.getByText('新会话', { exact: true }).first().click(); await sleep(1000)
   await (await pickAgent(win, AGENT)).click(); await sleep(800)
   if (await win.locator('.ui-popover-backdrop').count()) { await win.keyboard.press('Escape'); await sleep(500) }
@@ -745,7 +738,7 @@ async function discoverWalk(app, win, guestLogs) {
   await shot(win, '59-discover-after-restart')
   check(`${T} 重启后「发现」里还列着这个索引,GenUI 标成已安装;索引源存在组合自己的 cordis.patch.yml`, !!page3.text && !!still && patch.includes('/market/index.json'), `patch 里${patch.includes('/market/index.json') ? '有' : '没有'}索引源`)
   check(`${T} DSH 目录顶层的 cordis.patch.yml 没被写`, !fs.existsSync(path.join(R, 'dsh/cordis.patch.yml')) || !fs.readFileSync(path.join(R, 'dsh/cordis.patch.yml'), 'utf8').includes('market'))
-  await enterSpace(win, 'tangu'); await sleep(1000)
+  await openTanguChats(win); await sleep(1000)
   const before = stub.systems.length
   await win.getByText('新会话', { exact: true }).first().click(); await sleep(1000)
   // 走查开始前那张新会话草稿已经选过浣溪沙,回来时还是它:再点一次同一行会把它取消(落回缺省 Agent),所以只在不是它时选
@@ -873,7 +866,7 @@ async function main() {
     check('① 运行时一行写着版本、在运行,带「打开工作台」「重启 DSH」', /0\.2\.2-rc\.3/.test(runtimeText) && /打开工作台/.test(runtimeText) && /重启 DSH/.test(runtimeText), runtimeText)
 
     // ② 和它聊一句:连的是常驻那个
-    check('前置:进 Tangu', await enterSpace(win, 'tangu'))
+    check('前置:进 Tangu', await openTanguChats(win))
     await sleep(1200)
     await win.getByText('新会话', { exact: true }).first().click(); await sleep(1200)
     await (await pickAgent(win, AGENT)).click(); await sleep(900)
@@ -1003,7 +996,7 @@ async function main() {
     await shot(win, '27-harness-after-install')
     check(`④ Harness 卡「DSH 插件」变成 ${want} 个`, !!count, count || await pluginRow(win, 'dsh-plugins').innerText().catch(() => ''))
     // 在 Forsion 里再聊一句:DSH 给模型的系统提示里带上了 genui 那一节
-    await enterSpace(win, 'tangu'); await sleep(1000)
+    await openTanguChats(win); await sleep(1000)
     const before = stub.systems.length
     await win.getByText('新会话', { exact: true }).first().click(); await sleep(1000)
     await (await pickAgent(win, AGENT)).click(); await sleep(800)

@@ -8,11 +8,12 @@ import { translate } from '../i18n'
 
 const api = vi.hoisted(() => {
   const agent = { slug: 'writer', name: 'Writer', systemPrompt: 'Write well', shareDefaultMemory: false, cloudSync: true, activityAccess: false }
-  return { agent, save: vi.fn(async (_target: unknown, patch: Record<string, unknown>) => ({ ...agent, ...patch })) }
+  return { agent, openView: vi.fn(), save: vi.fn(async (_target: unknown, patch: Record<string, unknown>) => ({ ...agent, ...patch })) }
 })
 vi.mock('../services/backendService', () => ({
   listAgents: async () => [api.agent], saveAgentDef: api.save,
-  listSkills: async () => [], listTools: async () => ({}), getAgentHarness: async () => ({}), getBuiltinUpdate: async () => null,
+  listSkills: async () => [], listTools: async () => ({}), fetchToolCatalog: async () => [],
+  getAgentHarness: async () => ({}), getBuiltinUpdate: async () => null,
 }))
 vi.mock('../stores/appStore', () => {
   const state = { agentDefs: [api.agent], agentAvatars: {}, sessions: [], runningBySession: {}, engines: [], refreshAgents: vi.fn() }
@@ -20,7 +21,7 @@ vi.mock('../stores/appStore', () => {
 })
 vi.mock('@lcl/engine', () => ({
   ViewErrorBoundary: ({ children }: React.PropsWithChildren) => children,
-  useWorkspace: { getState: () => ({ leftLeaves: [{ type: 'agents-roster' }] }) },
+  useWorkspace: { getState: () => ({ leftLeaves: [], openView: api.openView }) },
 }))
 vi.mock('../services/engine/targets', () => ({ homeTarget: () => ({}), accountStorageId: () => null }))
 vi.mock('../achievements/store', () => ({ track: vi.fn() }))
@@ -42,6 +43,23 @@ vi.mock('../components/phoneList', () => ({}))
 vi.mock('./agentProfileNav', () => ({}))
 vi.mock('../components/CapabilityMenu', () => ({ CapabilityMenu: () => null }))
 vi.mock('./AgentStandIns', () => ({ AgentStandInGroup: () => null }))
+
+it.each([false, true])('only restores a standalone left roster for delegated administrators (delegated=%s)', async (delegated) => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('tangu', delegated ? { unitPage: true, delegatedAdmin: {} } : {})
+  api.openView.mockClear()
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  try {
+    const props = { params: { agentSlug: 'writer' }, leaf: { setParams: vi.fn() } } as unknown as React.ComponentProps<typeof AgentsSpaceView>
+    await act(async () => root.render(React.createElement(AgentsSpaceView, props)))
+    expect(api.openView.mock.calls).toEqual(delegated ? [['agents-roster', {}, 'left']] : [])
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    vi.unstubAllGlobals()
+  }
+})
 
 it('5a94325a9 • editing the active profile never changes a sealed sync preference', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
