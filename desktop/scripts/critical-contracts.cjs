@@ -33,6 +33,7 @@ const suites = {
     'frontend/src/services/cloudBridgeCas.test.ts',
     'frontend/src/views/AgentProfile.sealed.test.ts',
     'frontend/src/amadeus/store/noteViewStore.test.ts',
+    'frontend/src/amadeus/blocks/markdown/marks.test.ts',
     'frontend/src/amadeus/lib/pageTree.test.ts', 'shared/amadeus/links.property.test.ts',
     'electron/amadeus/fs/vaultIndex.property.test.ts', 'frontend/src/mobileVaultIndex.test.ts',
     'shared/amadeus/compiler/migrateSafety.test.ts',

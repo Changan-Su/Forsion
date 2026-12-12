@@ -27,6 +27,51 @@ async function hover(p, selector) {
   const r = await p.locator(selector).first().boundingBox()
   await p.mouse.move(r.x+12,r.y+Math.min(10,r.height/2)); await settle(p)
 }
+async function checkHighlights(p, saved) {
+  const sample = saved + '\n<mark>Default</mark> <mark style="background:#fef3a1">Yellow</mark> ' +
+    '<mark style="background:#223344">Dark</mark> <mark style="background:#fff0d1">Light</mark> ' +
+    '<span style="color:#2159d3"><mark style="background:var(--amx-accent-fill)">Blue</mark></span> ' +
+    '[<mark style="background:var(--amx-accent-fill)">Link</mark>](https://example.org)\n\n' +
+    '<mark style="background:#223344ff">Opaque</mark> <mark style="background:navy">Navy</mark> ' +
+    '<mark style="background:hsl(210,33%,20%)">HSL</mark> ' +
+    '<span style="color:#b9450a"><mark style="background:#fff0d1">Orange</mark></span> ' +
+    '<span style="color:#ffcc88"><mark style="background:#223344">Custom</mark></span>\n'
+  await load(p, 'Highlights.md', sample)
+  for (const mode of ['dark', 'light']) {
+    await p.evaluate(async mode => {
+      document.documentElement.style.removeProperty('--signal-pick')
+      ;(await import('/src/theme/loader.ts')).applyTheme('lovable', 'cream', 'cream', mode)
+      document.querySelector('.am-app').dataset.mode = mode
+    }, mode)
+    await settle(p)
+    for (const surface of [pm, '[data-reading-surface] .ProseMirror']) {
+      if (surface !== pm) await p.locator('[data-reading-toggle]').click()
+      await p.locator(surface + ' mark').first().waitFor()
+      const marks = await p.locator(surface + ' mark').evaluateAll(els => Object.fromEntries(els.map(el => [el.textContent, {
+        ink: getComputedStyle(el).color, parent: getComputedStyle(el.parentElement).color, bg: getComputedStyle(el).backgroundColor,
+      }])))
+      for (const key of ['world', 'Default', 'Yellow', 'Blue', 'Link', 'Custom']) {
+        check(`${mode} ${surface} ${key} keeps its text color`, marks[key].ink === marks[key].parent)
+      }
+      check(`${mode} ${surface} dark fills have light ink`, ['Dark', 'Opaque', 'Navy', 'HSL'].every(key => marks[key].ink === 'rgb(255, 255, 255)'))
+      check(`${mode} ${surface} light fills keep dark ink`, ['Light', 'Orange'].every(key => marks[key].ink === 'rgb(0, 0, 0)'))
+      if (surface === pm) {
+        for (const key of ['Yellow', 'Blue', 'Link', 'Orange', 'Custom']) {
+          await select(p, key)
+          const { ink, bg } = marks[key]
+          await p.waitForFunction(({ ink, bg }) => {
+            const el = document.querySelector('.itb-color-cur')
+            return el && getComputedStyle(el).color === ink && getComputedStyle(el).backgroundColor === bg
+          }, { ink, bg }, { timeout: 3000 })
+          check(`${mode} toolbar previews ${key} text and fill`, true)
+        }
+        await p.keyboard.press('ArrowRight')
+      }
+    }
+    await p.evaluate(() => window.__upage.probe.setReading(false))
+    await p.locator('[data-reading-surface]').waitFor({state:'detached'})
+  }
+}
 async function main() {
   const browser = await chromium.launch({executablePath:findChromium(),headless:true})
   try {
@@ -63,6 +108,7 @@ async function main() {
     check('custom input retains editor selection and palette', await p.locator('.amx-palette-custom').count() === 1)
     await p.keyboard.press('Escape'); check('custom Escape returns one level', await p.locator('[data-more]').count() === 1)
     await p.keyboard.press('Escape'); check('palette Escape restores editor focus', await p.locator(pm).evaluate(e=>e.contains(document.activeElement)))
+    await checkHighlights(p, saved)
     await load(p,'Card.md','# Card\n\nWhole block\n')
     await hover(p,`${pm} > p`); await p.locator('.unified-gutter .drag-handle').click()
     await p.locator('[data-sub="turnInto"]').click(); await p.locator('.unified-block-submenu [data-kind="card"]').click()
