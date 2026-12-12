@@ -57,7 +57,7 @@ it('ad3bbfba9 • exclusive attachments never include directories or a file shar
   await fc.assert(fc.asyncProperty(fc.nat(), fc.boolean(), fc.constantFrom('![[', '[[', '![]('), async (n, shared, prefix) => {
     const file = 'asset-' + n + '.png'
     const ref = prefix + file + (prefix.endsWith('(') ? ')' : ']]')
-    await withVault({ 'a.md': ref + ' [dir](folder.fd)', 'folder.fd/b.md': shared ? '[[other/' + file.toUpperCase() + ']]' : '', [file]: 'data' },
+    await withVault({ 'a.md': ref + ' [dir](./folder.fd)', 'folder.fd/b.md': shared ? '[[other/' + file.toUpperCase() + ']]' : '', [file]: 'data' },
       async index => { expect(await index.exclusiveAssets('a.md')).toEqual(shared ? [] : [file]) })
   }), runs)
 })

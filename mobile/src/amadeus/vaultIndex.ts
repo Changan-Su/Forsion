@@ -6,6 +6,13 @@ export class VaultIndex extends LocalVaultIndex<VaultManager> {
     return this.vault.readTextAbs(this.vault.absPath(p))
   }
 
+  override build(): Promise<void> {
+    // Mobile rescans after moving a folder or trashing an entry. Never offer
+    // an old embed target to loadPage, which can create a missing note.
+    this.discardSnapshot()
+    return super.build()
+  }
+
   override async update(path: string): Promise<void> {
     // Plugin registration can reclassify a .md file while its previous read is in flight.
     if (!this.vault.isPagePath(path)) return this.remove(path)

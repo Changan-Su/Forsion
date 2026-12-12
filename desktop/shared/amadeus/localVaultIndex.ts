@@ -90,9 +90,14 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
   private touched: Set<string> | null = null
   private building: Promise<void> | null = null
   private again = false
-  /** 每路径的增量序号(update/remove 各 +1),迟到的旧读据此作废。
-   *  ponytail: 碰过的路径各常驻一个数,规模 = 库里出现过的路径数;真嫌大再在换表时清。 */
-  private seq = new Map<string, number>()
+  // Only in-flight reads need a token. Removing a path or resetting the index
+  // invalidates them without retaining the names of every deleted note.
+  private readonly pending = new Map<string, symbol>()
+
+  protected discardSnapshot(): void {
+    this.pending.clear()
+    this.publish(new Map())
+  }
 
   constructor(protected readonly vault: V) {}
 
@@ -120,6 +125,7 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
   }
 
   private async rebuild(): Promise<void> {
+    const snapshot = this.entries
     const touched = (this.touched = new Set<string>())
     try {
       let pages: string[]
@@ -134,6 +140,7 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
       for (let i = 0; i < pages.length; i += READ_CONCURRENCY) {
         const slice = pages.slice(i, i + READ_CONCURRENCY)
         const read = await Promise.all(slice.map((p) => this.readEntry(p)))
+        if (snapshot !== this.entries) return // mobile discarded this scan and queued a fresh one
         for (const e of read) if (e) next.set(e.path, e)
       }
       for (const p of touched) {
@@ -149,24 +156,25 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
 
   async update(pagePathIn: string): Promise<void> {
     const pagePath = this.relative(pagePathIn)
-    const mine = this.bump(pagePath)
+    const mine = Symbol()
+    this.pending.set(pagePath, mine)
+    const scanning = !!this.touched
     const root = this.vault.getRoot()
     const e = await this.readEntry(pagePath)
     // 读盘期间被更晚的 update/remove 取代,或库根换了:旧读不许回写(删掉的页会被塞回来 / 旧库同名页串进新库)
-    if (this.seq.get(pagePath) !== mine || this.vault.getRoot() !== root) return
+    if (this.pending.get(pagePath) !== mine) return
+    this.pending.delete(pagePath)
+    if (this.vault.getRoot() !== root) return
+    // A failed refresh is not a removal. Let an overlapping scan supply the
+    // entry. Explicit remove() calls still override the scan through touched.
+    if (!e && (scanning || this.touched)) return
     this.replace(pagePath, e)
   }
 
   remove(pagePathIn: string): void {
     const pagePath = this.relative(pagePathIn)
-    this.bump(pagePath)
+    this.pending.delete(pagePath)
     this.replace(pagePath, null)
-  }
-
-  private bump(pagePath: string): number {
-    const n = (this.seq.get(pagePath) ?? 0) + 1
-    this.seq.set(pagePath, n)
-    return n
   }
 
   async rename(oldPath: string, newPath: string): Promise<void> {

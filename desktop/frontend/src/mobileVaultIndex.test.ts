@@ -73,3 +73,57 @@ it('mobile searches literal phrases including separators with or without tag fil
     }
   }), { seed: 16122025, numRuns: 30 })
 })
+
+it('a mobile rescan hides trashed paths immediately, even with a previous scan and a read outstanding', async () => {
+  const { VaultIndex } = await import(/* @vite-ignore */ MOBILE_INDEX)
+  await fc.assert(fc.asyncProperty(fc.nat(), fc.boolean(), fc.boolean(), async (id, nested, overlap) => {
+    const name = 'A' + id, path = (nested ? 'folder/' : '') + name + '.md'
+    let paths = [path], pause = false
+    const release: (() => void)[] = []
+    const index = new VaultIndex({
+      getRoot: () => '/vault', absPath: (p: string) => p, isPagePath: () => true,
+      listPages: async () => paths.slice(),
+      readTextAbs: async () => {
+        if (pause) await new Promise<void>(r => release.push(r))
+        return 'before trash'
+      },
+    })
+    await index.build()
+    expect(index.resolveBlock(name)?.path).toBe(path)
+    pause = true
+    const late = index.update(path)
+    if (overlap) { void index.build(); await Promise.resolve() }
+    paths = []
+    const scan = index.build()
+    expect(index.resolveBlock(name)).toBeNull()
+    for (const done of release) done()
+    await late
+    expect(index.resolveBlock(name)).toBeNull()
+    await scan
+    expect(index.search('before trash')).toEqual([])
+  }), { seed: 12122026, numRuns: 30 })
+})
+
+it('a failed mobile refresh cannot erase a successful scan, but an explicit removal still wins', async () => {
+  const { VaultIndex } = await import(/* @vite-ignore */ MOBILE_INDEX)
+  await fc.assert(fc.asyncProperty(fc.nat(), fc.boolean(), async (id, removed) => {
+    const page = 'file-' + id + '.md'
+    let release: (() => void) | undefined
+    const index = new VaultIndex({
+      getRoot: () => '/vault', absPath: (p: string) => p, isPagePath: () => true,
+      listPages: async () => [page],
+      readTextAbs: async () => {
+        if (release) throw new Error('temporary read failure')
+        await new Promise<void>(r => { release = r })
+        return 'fresh'
+      },
+    })
+    const scan = index.build()
+    await Promise.resolve()
+    await index.update(page)
+    if (removed) index.remove(page)
+    release!()
+    await scan
+    expect(index.resolveBlock(page)?.content).toBe(removed ? undefined : 'fresh')
+  }), { seed: 17112026, numRuns: 30 })
+})
