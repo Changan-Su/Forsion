@@ -287,7 +287,7 @@ describe('collections in the Add-ons tab', () => {
   it('R2 P0-4 a "no" that could not be kept here where this device has a "yes": subscribed, not installed, the account still gets the "no"; a "no" over nothing kept here still installs', async () => {
     const SL = (id: string) => `market-00000000-0000-4000-8000-0000000000${id === 'a1' ? '01' : '02'}`
     const choices: Record<string, Record<string, boolean>> = { [SL('a1')]: { tally: true } }
-    const set = vi.fn(async () => { throw new Error('EACCES: permission denied, rename') })
+    const set = vi.fn(async (_addonId: string, _patch: Record<string, boolean>): Promise<unknown> => { throw new Error('EACCES: permission denied, rename') })
     ;(window as any).tangu.addonDataAccess = { get: vi.fn(async () => ({ ok: true, choices })), set, onChanged: () => () => {} }
     routes['GET /market/collections/c1'] = () => ({ status: 200, json: { ...DETAIL, items: DETAIL.items.map((it) => (it.addonId === 'a1' || it.addonId === 'a2' ? { ...it, item: { ...it.item, installSlug: SL(it.addonId) } } : it)) } })
     routes['PUT /market/items/a1/subscription'] = () => ({ status: 200, json: {} })
