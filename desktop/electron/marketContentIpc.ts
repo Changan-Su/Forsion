@@ -66,6 +66,15 @@ export async function assertNotContentAddon(buf: Buffer, itemId: string, kind: M
   if (!CODE_ADDON_KINDS.has(k.kind)) throw new Error('resolve: add-on kind unreadable')
 }
 
+/** 更新检查(marketPluginUpdates.ts `addonKindOf`,后续小包 G ⑨)用它自己 lookup 到的条目详情(和 kind() 读的是同一个
+ *  `/api/market/items/:id`)判种类:'code' = 认得的带代码种类(feature / adapter);'not-code' = 内容、没说(没有 addon 那一格)、不认识的;
+ *  来源条目不问(同手动安装的种类闸)= undefined。 */
+export function storeItemAddonKind(item: { id: string; addon?: { kind?: unknown } | null }, isSource: (id: string) => boolean): 'code' | 'not-code' | undefined {
+  if (isSource(item.id)) return undefined
+  const kind = item.addon && typeof item.addon === 'object' ? item.addon.kind : undefined
+  return typeof kind === 'string' && CODE_ADDON_KINDS.has(kind) ? 'code' : 'not-code'
+}
+
 export function registerMarketContentIpc(ipc: { handle(channel: string, fn: (e: IpcMainInvokeEvent, ...args: any[]) => unknown): void }, deps: MarketContentDeps) {
   const ledger = createContentLedger(deps.ledgerFile)
   const queue = createSerialQueue() // 放 / 退 / 记一次一件

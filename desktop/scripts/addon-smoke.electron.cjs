@@ -3811,6 +3811,40 @@ async function rebaseScenario(root) {
         await stop()
       }
     } catch (e) { out.looksError = e && e.stack ? e.stack.slice(0, 600) : String(e); await stop() }
+    // 后续小包 G-main(12-12):记号因摘要算不出而留着(⑥)的真宿主一轮 —— 盘上把「已退回」那条作业改成换回做到一半(带 txn)、拓展文件夹里
+    // 放一个链接(摘要算不出),重启:列表标 stuck;设置窗调 releaseStuck 不收(只收主窗 → unknown);主窗调 → released,job.json 没了 txn、
+    // 作业 dismissed;再调 → not-stuck。另:待写回记录的两个口(⑩)和比较后写(⑯ expect 不等 → changed、不写)从主窗走得通。
+    try {
+      const target = jobsOnDisk().filter((x) => x.phase === 'restored' && !x.txn).sort((a, b) => b.updatedAt - a.updatedAt)[0]
+      if (!target) out.gmain = { skipped: 'no restored job on disk' }
+      else {
+        const file = path.join(rebaseDir, target.id, 'job.json')
+        const raw = JSON.parse(fs.readFileSync(file, 'utf8'))
+        raw.txn = { op: 'restore', at: Date.now() }; raw.phase = 'swapped'
+        fs.writeFileSync(file, JSON.stringify(raw, null, 2))
+        const link = path.join(addonDir, 'gm-odd-link')
+        fs.symlinkSync(os.tmpdir(), link)
+        const g = { jobId: target.id }
+        try {
+          const { win: w5 } = await start()
+          const fl5 = await openSettings(app, w5, 'amadeus-plugins')
+          const call = (page, fn, arg) => page.evaluate(fn, arg).catch((e) => ({ threw: String(e && e.message).slice(0, 200) }))
+          g.listed = await call(w5, async (id) => { const x = (await window.tangu.addonsRebase.list()).find((j) => j.id === id); return x ? { stuck: x.stuck ?? null, txn: !!x.txn, phase: x.phase } : null }, target.id)
+          g.fromSettings = await call(fl5, (id) => window.tangu.addonsRebase.releaseStuck(id), target.id)
+          g.release = await call(w5, (id) => window.tangu.addonsRebase.releaseStuck(id), target.id)
+          g.again = await call(w5, (id) => window.tangu.addonsRebase.releaseStuck(id), target.id)
+          const after = JSON.parse(fs.readFileSync(file, 'utf8'))
+          g.disk = { txn: !!after.txn, phase: after.phase, backupLeft: fs.existsSync(path.join(rebaseDir, target.id)) }
+          g.pending = await call(w5, () => window.tangu.addonsRebase.pendingRecords())
+          g.ack = await call(w5, () => window.tangu.addonsRebase.ackPendingRecords('0123456789abcdef'))
+          const dataFile = path.join(home, 'addon-data-access.json')
+          const dataBefore = fs.existsSync(dataFile) ? fs.readFileSync(dataFile, 'utf8') : null
+          g.casChanged = await call(w5, () => window.tangu.addonDataAccess.set('market-0f8f3c1e-2d4b-4c6a-9b1e-7a2f5d3c4b1a', { flashcards: null }, { flashcards: true }))
+          g.casUntouched = (fs.existsSync(dataFile) ? fs.readFileSync(dataFile, 'utf8') : null) === dataBefore
+          await stop()
+        } finally { fs.rmSync(link, { force: true }); out.gmain = g }
+      }
+    } catch (e) { out.gmain = { ...(out.gmain || {}), error: e && e.stack ? e.stack.slice(0, 600) : String(e) }; await stop() }
     // 开关关着:同一份 home 再起一次 —— 没有按钮、主窗不碰作业(作业目录不新增)
     {
       const jobs0 = jobsOnDisk().length
@@ -3886,6 +3920,14 @@ function judgeRebase(s) {
   // 12-11 走查:Tangu 那句「…hook 指向新命令 `x`」上卡成了「…hook 指向新命令 `x」(收尾反引号被削、中文里夹英文 hook)
   check('RB14 卡上「Tangu：」那句(12-11 走查):句末行内代码的收尾反引号还在,中文句子里的英文 hook 换成「挂接」',
     h.card?.tangu === 'Tangu：已将复习加成挂接指向新命令 `rb-start-review`', JSON.stringify({ tangu: h.card?.tangu ?? null }))
+  const g = s.gmain || {}
+  check('RBG1 记号因摘要算不出而留着(后续小包 G ⑥):重启后列表标 stuck;设置窗调「就用现在这份」不收(unknown);主窗调 → released,盘上没了 txn、作业 dismissed、作业目录还在(按 7 天清扫走);再调 → not-stuck',
+    g.listed?.stuck === 'digest-unreadable' && g.listed?.txn === true && g.fromSettings?.ok === false && g.fromSettings?.reason === 'unknown'
+    && g.release?.ok === true && g.release?.outcome === 'released' && g.disk?.txn === false && g.disk?.phase === 'dismissed' && g.disk?.backupLeft === true
+    && g.again?.ok === false && g.again?.reason === 'not-stuck', JSON.stringify(g))
+  check('RBG2 新口接线(后续小包 G ⑩ / ⑯):pendingRecords 回数组、ack 不认识的作业回 unknown;比较后写 expect 对不上 → changed + 此刻的值、文件没动',
+    Array.isArray(g.pending) && g.ack?.ok === false && g.ack?.reason === 'unknown' && g.casChanged?.ok === false && g.casChanged?.reason === 'changed' && g.casChanged?.current?.flashcards === null && g.casUntouched === true,
+    JSON.stringify({ pending: g.pending, ack: g.ack, cas: g.casChanged, untouched: g.casUntouched, error: g.error }))
   check('RBO1 插件拓展开关关着:设置里没有「拓展」一节、没有按钮;主窗不碰作业(作业目录没多出来)', s.off && s.off.buttons === 0 && s.off.section === 0 && s.off.jobs === s.off.jobs0, JSON.stringify(s.off))
 }
 async function rebaseSection(root, report) {

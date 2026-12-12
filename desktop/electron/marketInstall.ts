@@ -11,6 +11,7 @@ import { verifyBundleSignature } from './bundleSignature'
 import { assertMarketplaceRequirements } from '../shared/marketplace'
 import { ADDON_ENGINE_HALF_REASON, ENGINE_HALF_DIRS, declaresExtends, gateDesktopPlugin, hasEngineHalf, type PluginBundleInfo } from '../shared/amadeus/ipc'
 import type { FolderLock, StoreRecord, StoreReinstallRequest, StoreReinstallResult } from './addonRebase'
+import type { KeepBeforeResult } from './marketPluginUpdates'
 import { compareMarketVersions } from '../shared/marketPluginUpdates'
 import {
   MARKET_SUBDIR, MARKET_MANIFEST, isSafeSlug, isJunkPath, computeStripPrefix, safeEntryPath, planZipFiles,
@@ -179,12 +180,20 @@ export async function assertAddonInstallTarget(zipBuffer: Buffer, dest: string):
  * 文件一落进插件目录就照跑。读不到目录 = 不知道,按带着处理(拒)。spaces/ 是主进程读的,不算。
  * 桌面装载器(amadeus/ipc.ts)和商店更新器(marketPluginUpdates.ts)共用这一个。
  */
-export async function engineHalfIn(dir: string): Promise<boolean> {
+export async function engineHalfIn(dir: string, opts: { strict?: boolean } = {}): Promise<boolean> {
   try {
     return (await readdir(dir)).some((n) => ENGINE_HALF_DIRS.includes(n.toLowerCase()))
-  } catch {
+  } catch (e) {
+    // 恢复时需区分读失败和确实带引擎目录。装载器沿用默认拒载。
+    if (opts.strict) throw e
     return true
   }
+}
+
+/** 判断副本能否被替换或清扫时，仅有路径缺失能当作「没有」。解析和校验失败没有 errno。 */
+export function pluginReadFailed(e: unknown): boolean {
+  const code = (e as NodeJS.ErrnoException | null)?.code
+  return typeof code === 'string' && code !== 'ENOENT' && code !== 'ENOTDIR'
 }
 
 /**
@@ -196,9 +205,9 @@ export async function gateInstalledPlugin(
   dir: string,
   m: { id?: unknown; apiVersion?: unknown; minAppVersion?: unknown; extends?: unknown; overlay?: unknown },
   appVersion: string | null,
-  opts: { addons: boolean; selfId?: string },
+  opts: { addons: boolean; selfId?: string; strict?: boolean },
 ): Promise<ReturnType<typeof gateDesktopPlugin>> {
-  return gateDesktopPlugin(m, appVersion, { addons: opts.addons, selfId: opts.selfId, engineHalf: declaresExtends(m) && await engineHalfIn(dir) })
+  return gateDesktopPlugin(m, appVersion, { addons: opts.addons, selfId: opts.selfId, engineHalf: declaresExtends(m) && await engineHalfIn(dir, { strict: opts.strict }) })
 }
 
 /**
@@ -207,20 +216,22 @@ export async function gateInstalledPlugin(
  * 桌面已安装装载器(amadeus/ipc.ts)和商店更新器认「是不是捆绑包」都用这一个,别各写一份:更新器以前另有一套认法(认点开头的子目录),
  * 会把装载器拒载的包换上去(12-12 返修 E 第二轮第 9 条,A7)。
  */
-export async function readPluginBundle(pdir: string): Promise<PluginBundleInfo | undefined> {
+export async function readPluginBundle(pdir: string, opts: { strict?: boolean } = {}): Promise<PluginBundleInfo | undefined> {
+  const checkRead = (e: unknown) => { if (opts.strict && pluginReadFailed(e)) throw e }
   const subDirs = async (sub: string): Promise<string[]> => {
     try {
       return (await readdir(join(pdir, sub), { withFileTypes: true }))
         .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
         .map((e) => e.name)
-    } catch {
+    } catch (e) {
+      checkRead(e)
       return [] // 子目录不存在 = 该类内容为空
     }
   }
   const withMarker = async (sub: string, marker: string): Promise<string[]> => {
     const out: string[] = []
     for (const name of await subDirs(sub)) {
-      try { await access(join(pdir, sub, name, marker)); out.push(name) } catch { /* 无标志文件跳过 */ }
+      try { await access(join(pdir, sub, name, marker)); out.push(name) } catch (e) { checkRead(e) }
     }
     return out.sort()
   }
@@ -229,7 +240,7 @@ export async function readPluginBundle(pdir: string): Promise<PluginBundleInfo |
     try {
       const m = JSON.parse(await readFile(join(pdir, 'tangu-plugins', name, 'tangu-plugin.json'), 'utf8')) as { id?: string }
       enginePlugins.push(m.id || name)
-    } catch { /* 无/坏 manifest 跳过(引擎侧同样不认) */ }
+    } catch (e) { checkRead(e) } // 无/坏 manifest 跳过(引擎侧同样不认)
   }
   enginePlugins.sort()
   const [agents, skills, spaces] = await Promise.all([
@@ -285,12 +296,19 @@ export function storeKeepBefore<R>(keep: (type: string, slug: string, incoming: 
 
 /** 记录读不全(不知道有没有换上过)时同版本重装留不了底:这次不装、装着的那份一字不动(R1 P0-1)。渲染层照原文显示;这一句是给它认的码。 */
 export const ADDON_KEEP_FAILED = 'install: the installed copy could not be kept, so nothing was replaced'
+/** 手动安装的两种插件共用此错误前缀。按规则无需留版的结果仍允许解压。 */
+export const PLUGIN_KEEP_FAILED = 'install: the installed version could not be kept, so nothing was replaced'
+export function assertKeptBefore(result: KeepBeforeResult | void): void {
+  if (result && !result.kept && (result.why === 'unreadable' || result.why === 'failed')) {
+    throw new Error(`${PLUGIN_KEEP_FAILED} (${result.why})`)
+  }
+}
 
 /**
  * 商店装 Forsion 插件写目录这一步(插件拓展,商店那一侧第 1 件,2026-12-11)。调用方拿着这个文件夹的锁
  * (和「让 Tangu 适配」的换上 / 换回排同一个队,addonRebase.ts folderLock)。
  * rebase 不给(插件拓展关着 / 没有那一面)、来的包或装着的不是拓展、这个文件夹没换上过(作业记录读得全、一条都没有)
- * → 和以前一字不差:keepBefore(false) 把装着的那一版留进版本库,再原地解压。
+ * → keepBefore(false) 把装着的那一版留进版本库,留版失败时停止,否则原地解压。
  * 有换上过的作业(或记录读不全 = 不知道,宁可多留一份底):
  *  - 同版本(重新安装;装着的读不出版本、或版本号比不了也算 = 不知道)→ 装着的那份进留底槽、整目录换成商店的包(storeReinstall),「退回重装前」放回;
  *    留底失败一律不回落原地解压:记录读不全时(这个文件夹不是 market-、认不准摘要、换到一半挪回了原样都算)报 ADDON_KEEP_FAILED,
@@ -304,14 +322,14 @@ export async function writeStorePlugin(o: {
   buf: Buffer
   dest: string
   slug: string
-  keepBefore(replace: boolean, incoming?: string): Promise<unknown>
+  keepBefore(replace: boolean, incoming?: string): Promise<KeepBeforeResult | void>
   rebase?: StoreAddonRebase | null
   records?: Record<string, string | null> | null
   isBuiltin(id: string): boolean
 }): Promise<{ files: number; kept?: { jobId: string; records: Record<string, string | null> | null; adapted: boolean } }> {
   const manifests = MARKET_MANIFEST['amadeus-plugin'] || []
   const plain = async (replace: boolean, incoming?: string): Promise<{ files: number }> => {
-    await o.keepBefore(replace, incoming)
+    assertKeptBefore(await o.keepBefore(replace, incoming))
     return { files: await installMarketZip(o.buf, o.dest, manifests) }
   }
   if (!o.rebase) return plain(false)

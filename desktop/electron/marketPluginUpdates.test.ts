@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { cp, mkdtemp, mkdir, writeFile, readFile, readdir, rm, rename, symlink, lstat, chmod, truncate } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import JSZip from 'jszip'
 import { createMarketPluginUpdater, type MarketUpdateItem } from './marketPluginUpdates'
 import { compareMarketVersions, type MarketPluginType } from '../shared/marketPluginUpdates'
@@ -931,4 +931,205 @@ it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a queued ro
   } finally { await chmod(join(pendingOf(f.home), 'lib'), 0o755).catch(() => {}) }
   const again = createMarketPluginUpdater(f.options); await again.init()
   expect(await readFile(join(f.target, 'lib', 'main.js'), 'utf8')).toBe('old')
+})
+
+// ── 后续小包 G-main(12-12,Codex 补评 E 第三轮 A1 / A5 / B 节、E 第一轮 P1「Stale kind approval」)──
+const keptMain = (home: string, version: string) => readFile(join(kept(home, 'amadeus-plugin', 'test-plugin', version), 'main.js'), 'utf8').catch((e) => `(${e.code})`)
+async function keepGood(home: string, version: string, body = 'good kept', extra: Record<string, unknown> = {}) {
+  const dir = kept(home, 'amadeus-plugin', 'test-plugin', version)
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'manifest.json'), JSON.stringify({ id: 'different-id', version, apiVersion: 1, ...extra })); await writeFile(join(dir, 'main.js'), body)
+  return dir
+}
+
+// ① + A5:清单版本 "1.0.0 " 存成 1.0.0 之后,列旧版本和退回用原文比较看不见它 / 拒它。现在读清单时规范一次,存、列、退回同一个键。
+// 负对照:列表 / 退回照旧比原文 → keptVersions 里没有 1.0.0、退回报 plugin identity changed(红)。
+it('a version written with a stray space ("1.0.0 ") is kept, listed and rolled back to as 1.0.0', async () => {
+  const f = await catalogFixture()
+  await writeFile(join(f.target, 'manifest.json'), JSON.stringify({ id: 'different-id', version: '1.0.0 ', apiVersion: 1 }))
+  await f.updater.check()
+  const next = createMarketPluginUpdater(f.options); await next.init()
+  expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('new')
+  expect((next.snapshot().items[0].keptVersions ?? []).map((v) => v.version)).toEqual(['1.0.0'])
+  await next.exclusive(() => next.rollback('amadeus-plugin', 'test-plugin', '1.0.0'))
+  expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('old')
+  expect(next.snapshot().items[0]).toMatchObject({ installedVersion: '1.0.0', pinnedVersion: '1.0.0' })
+})
+// ① B 节 P1:版本库里已有 1.0.0 的好副本,再把 "1.0.0 " 那份存进去,以前删掉好副本、换成写法不对的那份。现在同一规范版本已有好副本时
+// 不替换它;新来的那份另放一边(改名、登记,不删)。负对照:照旧 newest wins → 版本库里 1.0.0 的 main.js 成了 'old'(红)。
+it('a copy whose version needed trimming never replaces a good copy already kept under that version; it is set aside, not deleted', async () => {
+  const f = await catalogFixture()
+  await writeFile(join(f.target, 'manifest.json'), JSON.stringify({ id: 'different-id', version: '1.0.0 ', apiVersion: 1 }))
+  await keepGood(f.home, '1.0.0')
+  await f.updater.check()
+  const next = createMarketPluginUpdater(f.options); await next.init()
+  expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('new')
+  expect(await keptMain(f.home, '1.0.0')).toBe('good kept')
+  const aside = await quarantined(f.home)
+  expect(aside).toHaveLength(1)
+  expect(await readFile(join(f.home, '.market-updates', 'amadeus-plugin', aside[0], 'main.js'), 'utf8')).toBe('old')
+})
+// ④ + A1:恢复路径的候选(.previous)不过兼容门禁(带 main.js、apiVersion 99)时,以前照样替掉版本库里同版本的好副本。现在过与安装 / 更新
+// 同一道完整门禁;过不了的不替换已有副本,改名放一边(不删),装着的那份不动。空槽照旧归档(列表里显示不兼容、退回会拒)。
+// 负对照:恢复不过门禁 → 好副本的 main.js 成了 'apiVersion 99'(红)。
+it('a .previous that fails the compatibility gate never replaces the kept copy of its version; it is set aside; into a free slot it is filed as before', async () => {
+  for (const occupied of [true, false]) {
+    const f = await catalogFixture()
+    await f.updater.check() // 1.1.0 staged
+    if (occupied) await keepGood(f.home, '0.9.0')
+    await mkdir(prevDir(f.home), { recursive: true })
+    await writeFile(join(prevDir(f.home), 'manifest.json'), JSON.stringify({ id: 'different-id', version: '0.9.0', apiVersion: 99 }))
+    await writeFile(join(prevDir(f.home), 'main.js'), 'apiVersion 99')
+    const next = createMarketPluginUpdater(f.options); await next.init()
+    expect({ occupied, main: await readFile(join(f.target, 'main.js'), 'utf8') }).toEqual({ occupied, main: 'new' })
+    expect({ occupied, kept: await keptMain(f.home, '0.9.0') }).toEqual({ occupied, kept: occupied ? 'good kept' : 'apiVersion 99' })
+    expect({ occupied, aside: (await quarantined(f.home)).length }).toEqual({ occupied, aside: occupied ? 1 : 0 })
+    await expect(lstat(prevDir(f.home))).rejects.toMatchObject({ code: 'ENOENT' })
+  }
+})
+// 关态逐字不变:开关关着、普通插件崩溃留下的完整 .previous(过门禁)照旧按版本归档,同版本 newest wins(改前就是这样)。
+it('switch off, a crash-left .previous of an ordinary plugin that passes the gate is filed under its version as before (newest copy wins)', async () => {
+  const f = await catalogFixture()
+  const off = { ...f.options, addonsOn: async () => false }
+  const u = createMarketPluginUpdater(off); await u.init(); await u.check()
+  await keepGood(f.home, '0.9.0')
+  await mkdir(prevDir(f.home), { recursive: true })
+  await writeFile(join(prevDir(f.home), 'manifest.json'), JSON.stringify({ id: 'different-id', version: '0.9.0', apiVersion: 1 }))
+  await writeFile(join(prevDir(f.home), 'main.js'), 'crash-left')
+  const next = createMarketPluginUpdater(off); await next.init()
+  expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('new')
+  expect(await keptMain(f.home, '0.9.0')).toBe('crash-left')
+  expect(await quarantined(f.home)).toHaveLength(0)
+})
+
+// ⑤ .previous.unreadable-* 的清理:新的删除路径,照 .stages 的教训 —— 改名那一刻登记(设备号 + inode + 时间),只删登记过、dev / inode
+// 对得上、登记满 30 天的;没登记的、对不上的一律留着、只撤登记,绝不按名字删。负对照:不登记 / 不清 → 第 31 天那次照样在(红)。
+describe('set-aside copies (.previous.unreadable-*): registered when set aside, removed only when registered, the same folder, 30 days on', () => {
+  const DAY = 24 * 3600_000
+  async function setAsideOnce() {
+    const f = await catalogFixture()
+    await f.updater.check()
+    await mkdir(prevDir(f.home), { recursive: true })
+    await writeFile(join(prevDir(f.home), 'manifest.json'), '{"id":"different-id","vers')
+    await writeFile(join(prevDir(f.home), 'main.js'), 'whatever was there')
+    const t0 = Date.now()
+    const at = (days: number) => createMarketPluginUpdater({ ...f.options, now: () => t0 + days * DAY })
+    await at(0).init()
+    const aside = await quarantined(f.home)
+    expect(aside).toHaveLength(1)
+    return { ...f, at, aside: join(f.home, '.market-updates', 'amadeus-plugin', aside[0]) }
+  }
+  it('registered: kept for 30 days, then removed', async () => {
+    const f = await setAsideOnce()
+    await f.at(29).init()
+    expect((await lstat(f.aside)).isDirectory()).toBe(true)
+    await f.at(31).init()
+    await expect(lstat(f.aside)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await quarantined(f.home)).toEqual([])
+  })
+  it('a folder with the same kind of name that was never registered is never removed (no name patterns)', async () => {
+    const f = await setAsideOnce()
+    const stray = join(f.home, '.market-updates', 'amadeus-plugin', '.test-plugin.previous.unreadable-1700000000000-0a1b2c3d')
+    await mkdir(stray, { recursive: true }); await writeFile(join(stray, 'main.js'), 'a backup someone left here')
+    await f.at(400).init()
+    expect(await readFile(join(stray, 'main.js'), 'utf8')).toBe('a backup someone left here')
+    await expect(lstat(f.aside)).rejects.toMatchObject({ code: 'ENOENT' }) // the registered one went
+  })
+  it('registered, then a different folder put at that name (another inode): not removed; the registration is dropped', async () => {
+    const f = await setAsideOnce()
+    // registered the moment it was set aside (Codex round 1, C: assert the registration itself, not only that nothing was removed)
+    const marker = join(f.home, '.market-updates', '.aside', 'amadeus-plugin', basename(f.aside))
+    expect(JSON.parse(await readFile(marker, 'utf8'))).toMatchObject({ dev: expect.any(String), ino: expect.any(String), at: expect.any(Number) })
+    await rename(f.aside, `${f.aside}-moved`) // keeps the original inode alive elsewhere, so the replacement can't reuse it
+    await mkdir(f.aside); await writeFile(join(f.aside, 'main.js'), 'restored from a backup')
+    await f.at(31).init()
+    expect(await readFile(join(f.aside, 'main.js'), 'utf8')).toBe('restored from a backup')
+    await expect(lstat(marker)).rejects.toMatchObject({ code: 'ENOENT' }) // the registration is dropped
+    await f.at(62).init()
+    expect(await readFile(join(f.aside, 'main.js'), 'utf8')).toBe('restored from a backup')
+    expect(await readFile(join(`${f.aside}-moved`, 'main.js'), 'utf8')).toBe('whatever was there')
+  })
+})
+
+// ⑨(E 第一轮 P1「Stale kind approval」、C 节「Older staged version after reclassification」):v1.1.0 在条目是功能拓展时暂存、过了种类闸;
+// 之后商店把条目改判成内容(或种类成了不知道),但没有更新的版本 —— 以前 1.1.0 的过闸记号还在,下次启动照样换上带代码的包。
+// 现在每次检查拿到条目种类时,不论有没有新版本,种类不是 feature / adapter 就作废已暂存那版的记号,激活时拒、保留现装版本。
+// 负对照:只在有新版本时才作废(改前)→ 下次启动 main.js 是 'new'(红)。
+describe('the Store\'s kind for the item, read at each update check, voids the staged version\'s approval when it is not a code kind (⑨)', () => {
+  const addon = (version: string) => ({ id: 'different-id', version, apiVersion: 2, extends: { id: 'flashcards' } })
+  const kindOf = (item: MarketUpdateItem & { addon?: { kind?: unknown } | null }) => (item.addon && typeof item.addon.kind === 'string' && ['feature', 'adapter'].includes(item.addon.kind) ? 'code' as const : 'not-code' as const)
+  async function staged(on = true) {
+    const f = await catalogFixture()
+    await writeFile(join(f.target, 'manifest.json'), JSON.stringify(addon('1.0.0')))
+    f.offer(addon('1.1.0'))
+    let answer: { kind: string | null } | null | 'offline' = { kind: 'feature' }
+    const asked: string[] = []
+    const options = {
+      ...f.options, addonsOn: async () => on,
+      assertAddonKind: (id: string, buf: Buffer) => assertNotContentAddon(buf, id, async () => (answer === 'offline' ? null : answer)),
+      lookup: vi.fn(async (id: string) => { if (answer === 'offline') throw new Error('offline'); return { ...f.item, ...(answer ? { addon: answer } : {}) } }),
+      addonKindOf: (item: MarketUpdateItem) => { asked.push(item.id); return kindOf(item) },
+    }
+    const updater = createMarketPluginUpdater(options); await updater.init()
+    await updater.setAutoUpdate(f.item.id, true); await updater.check()
+    return { ...f, options, updater, asked, answer: (a: typeof answer) => { answer = a } }
+  }
+  const mainJs = (f: { target: string }) => readFile(join(f.target, 'main.js'), 'utf8').catch((e) => `(${e.code})`)
+  it.each([[{ kind: 'content' }], [{ kind: null }], [null]] as const)('same version, the Store now answers %j: not swapped in at the next launch; the installed version stays', async (answer) => {
+    const f = await staged()
+    expect(f.updater.snapshot().items[0]).toMatchObject({ phase: 'staged', pendingVersion: '1.1.0' })
+    f.answer(answer)
+    await f.updater.check()
+    const next = createMarketPluginUpdater(f.options); await next.init()
+    expect(await mainJs(f)).toBe('old')
+    expect(next.snapshot().items[0].pendingVersion).toBeUndefined()
+  })
+  it('the item still a feature, or the Store unreachable (no answer at all): the approval stays, swapped in at the next launch', async () => {
+    for (const answer of [{ kind: 'feature' }, 'offline'] as const) {
+      const f = await staged()
+      f.answer(answer)
+      await f.updater.check()
+      const next = createMarketPluginUpdater(f.options); await next.init()
+      expect({ answer, main: await mainJs(f) }).toEqual({ answer, main: 'new' })
+    }
+  })
+  // 关态逐字不变:开关关着,条目种类不问、记号不因此作废(暂存的拓展版本照旧延期;开关开了照常换上)
+  it('switch off: the kind is not consulted and the approval is left as it is', async () => {
+    const f = await staged()
+    const off = createMarketPluginUpdater({ ...f.options, addonsOn: async () => false }); await off.init()
+    f.answer({ kind: 'content' })
+    f.asked.length = 0
+    await off.check()
+    expect(f.asked).toEqual([])
+    expect(JSON.parse(await readFile(join(f.home, '.market-updates', 'state.json'), 'utf8')).items[0].kindChecked).toBe('1.1.0')
+  })
+})
+
+// 关态逐字不变(返修 G 复核):开关关着时,带代码的拓展包过不了关着那道闸,只是因为开关关着。崩溃留下的这种 .previous 在同版本槽位有副本时,
+// 改前(main)照旧 newest wins 归档;不能因为 ④ 改成放一边(30 天后清掉)。判法同关态的延期探测:开关开着能过 = 不算不兼容。
+// 负对照:恢复只认当前开关的闸 → 版本库里 0.9.0 还是 'good kept'、多一份放一边的(红)。
+it('switch off: a crash-left add-on .previous that passes with the switch on is filed as before (newest copy wins), not set aside', async () => {
+  const f = await catalogFixture()
+  const off = { ...f.options, addonsOn: async () => false }
+  const u = createMarketPluginUpdater(off); await u.init(); await u.check()
+  await keepGood(f.home, '0.9.0', 'good kept', { apiVersion: 2, extends: { id: 'flashcards' } })
+  await mkdir(prevDir(f.home), { recursive: true })
+  await writeFile(join(prevDir(f.home), 'manifest.json'), JSON.stringify({ id: 'different-id', version: '0.9.0', apiVersion: 2, extends: { id: 'flashcards' } }))
+  await writeFile(join(prevDir(f.home), 'main.js'), 'crash-left add-on')
+  const next = createMarketPluginUpdater(off); await next.init()
+  expect(await keptMain(f.home, '0.9.0')).toBe('crash-left add-on')
+  expect(await quarantined(f.home)).toHaveLength(0)
+})
+// 旧版本写下的「先别更新」记号(版本带空格):载入时和暂存版本同一个口径去空格,挡着的照旧挡着(返修 G 复核)。
+// 负对照:只去暂存版本的空格、不去记号的 → 记号作废、重启就换上了(红)。
+it('a hold an older build recorded for a version written with stray spaces still holds after the versions are trimmed on load', async () => {
+  const f = await catalogFixture()
+  await f.updater.check()
+  const stateFile = join(f.home, '.market-updates', 'state.json')
+  const st = JSON.parse(await readFile(stateFile, 'utf8'))
+  st.items[0] = { ...st.items[0], holdOnAddonMismatch: true, pendingVersion: '1.1.0 ', addonHold: { version: '1.1.0 ', at: 1, addons: [{ id: 'addon-a', name: 'Add-on A', reason: 'event-gone' }] } }
+  await writeFile(stateFile, JSON.stringify(st))
+  const next = createMarketPluginUpdater(f.options); await next.init()
+  expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('old')
+  expect(next.snapshot().items[0]).toMatchObject({ phase: 'staged', pendingVersion: '1.1.0' })
 })
