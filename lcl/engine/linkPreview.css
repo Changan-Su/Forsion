@@ -75,7 +75,7 @@
   .lcl-preview-head button[data-mode] svg { display: none; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .lcl-preview { animation: lcl-preview-in 155ms cubic-bezier(.2,.75,.25,1); }
+  .lcl-preview { animation: lcl-preview-in var(--duration-fast) var(--ease-surface); }
   .lcl-preview-mask[data-sheet] .lcl-preview { --preview-offset: 28px; }
   @keyframes lcl-preview-in { from { opacity: 0; transform: translateY(var(--preview-offset, 8px)) scale(.994); } }
 }
