@@ -132,7 +132,7 @@ import { canonicalCloud, fetchCloudRoute } from '../../tangu-agent/src/contracts
 import { loadBuiltinDesktopEntries, type CloudHost } from './cloudHost'
 import { appUpdateProps, coreUpdateProps, createStartupTracker, createTelemetryHost, crashFromError, engineExitProps, processGoneProps, storeUpdateTelemetry, telemetryPackaged, updateProps } from './telemetryHost'
 import { npmDownloadCandidates, npmTarballToZip, type NpmInstallSnapshot } from './npmMarketInstall'
-import { installMarketZip, writeStorePlugin, storeKeepBefore, removeStaleCrossTypeCopy, checkMarketPackage, assertAddonInstallTarget, detectMarketType, MARKET_SUBDIR, MARKET_MANIFEST, isSafeSlug, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, marketItemDir, downloadCandidates, downloadZip, packageIntegrityOf, GZIP_MAGIC, ZIP_MAGIC, type DownloadProgress } from './marketInstall'
+import { installMarketZip, writeStorePlugin, storeKeepBefore, assertKeptBefore, removeStaleCrossTypeCopy, checkMarketPackage, assertAddonInstallTarget, detectMarketType, MARKET_SUBDIR, MARKET_MANIFEST, isSafeSlug, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, marketItemDir, downloadCandidates, downloadZip, packageIntegrityOf, GZIP_MAGIC, ZIP_MAGIC, type DownloadProgress } from './marketInstall'
 import { servePathRoot, serveInlineHtml, stopCodePreview, setForsionPreviewHooks, transpileForServe, MIME } from './codePreview'
 import { createCodeStudioProjectWatcher, createCodeStudioSnapshot, listCodeStudioSnapshots, restoreCodeStudioSnapshot } from './codeStudioProjects'
 import { installPreviewPersistence, previewOriginFor, registerProductsIpc } from './productsIpc'
@@ -5937,7 +5937,8 @@ app.whenReady().then(async () => {
           keepBefore: storeKeepBefore(marketPluginUpdater.keepBeforeInstall, effType, info.installSlug, info.version),
         })
       }
-      if (effType === 'plugin') await marketPluginUpdater.keepBeforeInstall(effType, info.installSlug, info.version)
+      // 没留成底(读不出 / 留不成)就不原地解压:PLUGIN_KEEP_FAILED(后续小包 G)
+      if (effType === 'plugin') assertKeptBefore(await marketPluginUpdater.keepBeforeInstall(effType, info.installSlug, info.version))
       return { files: await installMarketZip(buf, dest, MARKET_MANIFEST[effType] || []), kept: undefined }
     })
     // 插件家族:清掉同 slug 在「另一插件目录」里那份**误装的旧副本**(修复前 Forsion 插件被装进引擎位等),

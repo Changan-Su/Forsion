@@ -1,34 +1,38 @@
 /**
- * Market plugin updates under one-shot filesystem errors (a transient EIO / ENOMEM that chmod can't make): the updater must take a
- * read error for "don't know", never for "not there", and must not read again in the same pass and go on as if nothing happened.
+ * Market plugin updates under filesystem errors (including transient EIO / ENOMEM). Read errors mean unknown.
+ * Only the non-replacing copy retries a slot check.
  * The fs hook is pass-through unless a test sets it (same pattern as addonRebase.test.ts).
  */
 import { afterEach, expect, it, vi } from 'vitest'
-import { cp, mkdtemp, mkdir, writeFile, readFile, readdir, rename, rm, lstat } from 'node:fs/promises'
+import { cp, mkdtemp, mkdir, writeFile, readFile, readdir, rename, rm, lstat, symlink, utimes } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import JSZip from 'jszip'
 import { createMarketPluginUpdater, type MarketUpdateItem } from './marketPluginUpdates'
-import { MARKET_MANIFEST, marketItemDir } from './marketInstall'
+import { MARKET_MANIFEST, marketItemDir, storeKeepBefore, writeStorePlugin, engineHalfIn, readPluginBundle } from './marketInstall'
 
 const fsHook = vi.hoisted(() => ({
+  stat: null as null | ((p: string) => Error | null),
   lstat: null as null | ((p: string) => Error | null),
   readFile: null as null | ((p: string) => Error | null),
+  readdir: null as null | ((p: string) => Error | null),
   /** Runs after a real lstat resolved, before its caller sees the result (a folder swapped right after it was checked). */
   afterLstat: null as null | ((p: string) => Promise<void>),
-}))
-vi.mock('node:fs/promises', async (importOriginal) => {
-  const real = await importOriginal<typeof import('node:fs/promises')>()
-  return {
+  /** The same overrides for `node:fs/promises` (the updater) and `fs/promises` (marketInstall: engine half, bundle). */
+  wrap: (real: typeof import('node:fs/promises')) => ({
     ...real,
     lstat: ((p: string, ...rest: unknown[]) => {
       const e = fsHook.lstat?.(String(p))
       if (e) return Promise.reject(e)
       return (real.lstat as (...a: unknown[]) => Promise<unknown>)(p, ...rest).then(async (st) => { await fsHook.afterLstat?.(String(p)); return st })
     }) as typeof real.lstat,
+    stat: ((p: string, ...rest: unknown[]) => { const e = fsHook.stat?.(String(p)); return e ? Promise.reject(e) : (real.stat as (...a: unknown[]) => Promise<unknown>)(p, ...rest) }) as typeof real.stat,
     readFile: ((p: string, ...rest: unknown[]) => { const e = fsHook.readFile?.(String(p)); return e ? Promise.reject(e) : (real.readFile as (...a: unknown[]) => Promise<unknown>)(p, ...rest) }) as typeof real.readFile,
-  }
-})
+    readdir: ((p: string, ...rest: unknown[]) => { const e = fsHook.readdir?.(String(p)); return e ? Promise.reject(e) : (real.readdir as (...a: unknown[]) => Promise<unknown>)(p, ...rest) }) as typeof real.readdir,
+  }),
+}))
+vi.mock('node:fs/promises', async (importOriginal) => fsHook.wrap(await importOriginal<typeof import('node:fs/promises')>()))
+vi.mock('fs/promises', async (importOriginal) => fsHook.wrap(await importOriginal<typeof import('node:fs/promises')>()))
 const errno = (code: string, syscall: string, p: string): Error => Object.assign(new Error(`${code}: ${syscall} '${p}'`), { code, syscall, path: p })
 /** Fails the first `times` matching calls, then passes through. */
 const failing = (match: (p: string) => boolean, code: string, syscall: string, times = 1) => {
@@ -37,7 +41,10 @@ const failing = (match: (p: string) => boolean, code: string, syscall: string, t
 }
 
 const homes: string[] = []
-afterEach(async () => { fsHook.lstat = null; fsHook.readFile = null; fsHook.afterLstat = null; await Promise.all(homes.splice(0).map((h) => rm(h, { recursive: true, force: true }))) })
+afterEach(async () => {
+  fsHook.stat = fsHook.lstat = fsHook.readFile = fsHook.readdir = fsHook.afterLstat = null
+  await Promise.all(homes.splice(0).map((h) => rm(h, { recursive: true, force: true })))
+})
 
 const addon = (version: string, extra: Record<string, unknown> = {}) => ({ id: 'different-id', version, apiVersion: 2, extends: { id: 'flashcards' }, ...extra })
 async function fixture(o: { manifest?: Record<string, unknown>; offered?: Record<string, unknown>; files?: Record<string, string>; addonsOn?: boolean } = {}) {
@@ -82,11 +89,12 @@ it('a one-shot read error on the version slot is "don\'t know", not "free": the 
   fsHook.lstat = null
   expect(await readFile(join(keptDir(f.home, '1.0.0'), 'main.js'), 'utf8').catch((e) => `(${e.code})`)).toBe('good kept')
   expect((await lstat(prevDir(f.home))).isDirectory()).toBe(true)
-  // next launch, the slot reads: occupied → the code-less copy never replaces the kept one; it is set aside, not deleted
+  // On a confirmed, untrimmed collision the old copy still moves aside to free the swap name, without a sweep marker.
   const again = createMarketPluginUpdater({ ...f.options, addonsOn: async () => false }); await again.init()
   expect(await readFile(join(keptDir(f.home, '1.0.0'), 'main.js'), 'utf8')).toBe('good kept')
   await expect(lstat(prevDir(f.home))).rejects.toMatchObject({ code: 'ENOENT' })
   expect(await asideOf(f.home)).toHaveLength(1)
+  expect(await markersOf(f.home)).toEqual([])
 })
 
 // A2: switch off, an ordinary staged update, the off-state probe's read of the staged manifest fails once (EIO) and the next read works.
@@ -233,10 +241,11 @@ it('a spaced-version copy whose same-version slot can\'t be read once (EIO): bot
   fsHook.readFile = null
   expect(await readFile(join(keptDir(f.home, '1.0.0'), 'main.js'), 'utf8')).toBe('good kept')
   expect(await readFile(join(prevDir(f.home), 'main.js'), 'utf8')).toBe('spaced copy')
-  // next launch, the kept copy reads as good: the spaced one is set aside (not deleted), the good one stays
+  // A confirmed collision keeps both copies in place too.
   const again = createMarketPluginUpdater(f.options); await again.init()
   expect(await readFile(join(keptDir(f.home, '1.0.0'), 'main.js'), 'utf8')).toBe('good kept')
-  expect(await asideOf(f.home)).toHaveLength(1)
+  expect(await readFile(join(prevDir(f.home), 'main.js'), 'utf8')).toBe('spaced copy')
+  expect(await markersOf(f.home)).toEqual([])
 })
 
 // The version store's own clean-up: an `.old-*` copy (its replacement never landed, the slot is free) whose manifest can't be read once
@@ -256,17 +265,55 @@ it('version store clean-up: an .old-* copy whose manifest can\'t be read once is
   expect(await readFile(join(keptDir(f.home, '0.9.0'), 'main.js'), 'utf8')).toBe('the only 0.9.0')
 })
 
-// ② in copyIntoStore (keep before a manual install / keep local versions): a slot that can't be checked this time is not taken for
-// "free". Negative control: the round-1 code (exists() → false → it tried to file over the slot: 'failed', not 'unreadable').
-it('keep before install: a version slot that can\'t be checked this time is "unreadable", the copy kept there is untouched', async () => {
-  const f = await fixture()
-  await mkdir(keptDir(f.home, '1.0.0'), { recursive: true })
-  await writeFile(join(keptDir(f.home, '1.0.0'), 'manifest.json'), JSON.stringify({ id: 'different-id', version: '1.0.0', apiVersion: 1 })); await writeFile(join(keptDir(f.home, '1.0.0'), 'main.js'), 'good kept')
+// A transient slot error is retryable. With persistent errors the non-replacing rename decides.
+const fillSlot = async (home: string, version = '1.0.0') => {
+  const dir = keptDir(home, version)
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'manifest.json'), JSON.stringify({ id: 'different-id', version, apiVersion: 1 }))
+  await writeFile(join(dir, 'main.js'), 'good kept')
+}
+it('keep before install: retry an occupied slot after EIO', async () => {
+  const f = await fixture({ addonsOn: false })
+  await fillSlot(f.home)
   fsHook.lstat = failing((p) => p === keptDir(f.home, '1.0.0'), 'EIO', 'lstat')
   const r = await f.updater.exclusive(() => f.updater.keepBeforeInstall('amadeus-plugin', 'test-plugin', '1.1.0'))
-  fsHook.lstat = null
-  expect(r).toEqual({ kept: false, why: 'unreadable' })
+  expect(r).toEqual({ kept: false, why: 'exists' })
   expect(await readFile(join(keptDir(f.home, '1.0.0'), 'main.js'), 'utf8')).toBe('good kept')
+})
+const updateManually = async (f: Awaited<ReturnType<typeof fixture>>) => {
+  const buf = await f.options.download()
+  return f.updater.exclusive(() => writeStorePlugin({
+    buf, dest: f.target, slug: f.item.installSlug, rebase: null, isBuiltin: () => false,
+    keepBefore: storeKeepBefore(f.updater.keepBeforeInstall, f.item.type, f.item.installSlug, f.item.latestVersion),
+  }))
+}
+it.each(['one', 'persistent'])('manual update: keep the only old copy after %s slot EIO', async (fault) => {
+  const f = await fixture({ addonsOn: false })
+  const slot = keptDir(f.home, '1.0.0')
+  let checks = 0
+  fsHook.lstat = (p) => {
+    if (p !== slot) return null
+    checks++
+    return checks === 1 || fault === 'persistent' ? errno('EIO', 'lstat', p) : null
+  }
+  await updateManually(f)
+  expect(await readFile(join(slot, 'main.js'), 'utf8')).toBe('old')
+  expect(await mainJs(f)).toBe('new')
+  expect(checks).toBeGreaterThan(1)
+})
+it('manual update: persistent slot errors never overwrite a non-empty slot or the installed copy', async () => {
+  const f = await fixture({ addonsOn: false })
+  await fillSlot(f.home)
+  fsHook.lstat = failing((p) => p === keptDir(f.home, '1.0.0'), 'EIO', 'lstat', Infinity)
+  await expect(updateManually(f)).rejects.toThrow('install: the installed version could not be kept, so nothing was replaced (failed)')
+  expect(await readFile(join(keptDir(f.home, '1.0.0'), 'main.js'), 'utf8')).toBe('good kept')
+  expect(await mainJs(f)).toBe('old')
+})
+it('manual update: an unreadable installed manifest stops extraction', async () => {
+  const f = await fixture({ addonsOn: false })
+  fsHook.readFile = failing((p) => p === join(f.target, 'manifest.json'), 'EIO', 'open')
+  await expect(updateManually(f)).rejects.toThrow('install: the installed version could not be kept, so nothing was replaced (unreadable)')
+  expect(await mainJs(f)).toBe('old')
 })
 
 // P2: the clean-up checked the registered folder, then a backup restore put another folder at that name before the removal: it used to
@@ -296,16 +343,173 @@ it('the 30-day clean-up never removes a folder put at a set-aside name right aft
   expect(await markersOf(f.home)).toEqual([])
 })
 
-// The spaced-version rule also knows a code-less add-on kept copy as good (switch off its full check fails for the missing entry, the
-// same way recovery files it by its raw manifest): it used to be taken for "not good", replaced and deleted. Negative control: the
-// round-1 code (the kept copy now has the spaced copy's main.js).
-it('switch off: a spaced-version add-on copy never replaces a code-less add-on copy kept under that version; it is set aside', async () => {
+it('switch off: an untrimmed code-less .previous does not block a staged ordinary update or enter the sweep', async () => {
+  const f = await fixture({ addonsOn: false })
+  await f.updater.check()
+  await fillSlot(f.home, '0.9.0')
+  await writePrev(f.home, addon('0.9.0'), null)
+  await createMarketPluginUpdater(f.options).init()
+  expect(await mainJs(f)).toBe('new')
+  expect(await readFile(join(keptDir(f.home, '0.9.0'), 'main.js'), 'utf8')).toBe('good kept')
+  const [aside] = await asideOf(f.home)
+  const raw = await readFile(join(f.home, '.market-updates', 'amadeus-plugin', aside, 'manifest.json'), 'utf8')
+  expect(JSON.parse(raw)).toEqual(addon('0.9.0'))
+  expect(await markersOf(f.home)).toEqual([])
+})
+
+it('switch off: a spaced code-less .previous waits in place on collision', async () => {
+  const f = await fixture({ addonsOn: false })
+  await register(f)
+  await fillSlot(f.home, '0.9.0')
+  await writePrev(f.home, addon('0.9.0 '), null)
+  await createMarketPluginUpdater(f.options).init()
+  expect(await readFile(join(keptDir(f.home, '0.9.0'), 'main.js'), 'utf8')).toBe('good kept')
+  expect((await lstat(prevDir(f.home))).isDirectory()).toBe(true)
+  expect(await markersOf(f.home)).toEqual([])
+})
+
+// A raw manifest at the normalized slot does not make a valid .previous disposable.
+it.each([2, 99])('switch off: keep both copies in place for 31 days on a code-less slot conflict (API %i)', async (apiVersion) => {
   const f = await fixture({ manifest: addon('1.1.0'), addonsOn: false })
   await register(f, '1.1.0')
+  const slot = keptDir(f.home, '1.0.0')
+  await mkdir(slot, { recursive: true })
+  const raw = JSON.stringify(addon('1.0.0', { apiVersion }))
+  await writeFile(join(slot, 'manifest.json'), raw)
+  await writePrev(f.home, addon('1.0.0 '), 'valid with code')
+  const t0 = Date.now()
+  for (const days of [0, 31]) {
+    await createMarketPluginUpdater({ ...f.options, now: () => t0 + days * 24 * 3600_000 }).init()
+    expect(await markersOf(f.home)).toEqual([])
+    expect(await asideOf(f.home)).toEqual([])
+    expect(await readFile(join(prevDir(f.home), 'main.js'), 'utf8')).toBe('valid with code')
+    expect(await readFile(join(slot, 'manifest.json'), 'utf8')).toBe(raw)
+    await expect(lstat(join(slot, 'main.js'))).rejects.toMatchObject({ code: 'ENOENT' })
+  }
+  await rename(slot, slot + '-moved')
+  await createMarketPluginUpdater(f.options).init()
+  expect(await readFile(join(slot, 'main.js'), 'utf8')).toBe('valid with code')
+})
+
+it.each([true, false])('engine-half EIO defers .previous (addonsOn=%s)', async (addonsOn) => {
+  const f = await fixture({ manifest: addon('1.1.0'), addonsOn })
+  await register(f, '1.1.0')
   await mkdir(keptDir(f.home, '1.0.0'), { recursive: true })
-  await writeFile(join(keptDir(f.home, '1.0.0'), 'manifest.json'), JSON.stringify(addon('1.0.0')))
-  await writePrev(f.home, addon('1.0.0 '), 'spaced add-on')
-  const u = createMarketPluginUpdater({ ...f.options, addonsOn: async () => false }); await u.init()
-  await expect(lstat(join(keptDir(f.home, '1.0.0'), 'main.js'))).rejects.toMatchObject({ code: 'ENOENT' })
-  expect(await asideOf(f.home)).toHaveLength(1)
+  await writeFile(join(keptDir(f.home, '1.0.0'), 'manifest.json'), JSON.stringify(addon('1.0.0'))); await writeFile(join(keptDir(f.home, '1.0.0'), 'main.js'), 'good kept')
+  await writePrev(f.home, addon('1.0.0'))
+  fsHook.readdir = failing((p) => p === prevDir(f.home), 'EIO', 'scandir')
+  const u = createMarketPluginUpdater(f.options); await u.init()
+  fsHook.readdir = null
+  expect((await lstat(prevDir(f.home))).isDirectory()).toBe(true)
+  expect(await asideOf(f.home)).toEqual([])
+  expect(await markersOf(f.home)).toEqual([])
+  expect(await readFile(join(keptDir(f.home, '1.0.0'), 'main.js'), 'utf8')).toBe('good kept')
+  await createMarketPluginUpdater(f.options).init()
+  expect(await readFile(join(keptDir(f.home, '1.0.0'), 'main.js'), 'utf8')).toBe('crash-left')
+})
+
+const bundlePrev = async (home: string, dir = prevDir(home), version = '0.9.0') => {
+  await mkdir(join(dir, 'spaces', 'board'), { recursive: true })
+  await writeFile(join(dir, 'manifest.json'), JSON.stringify({ id: 'different-id', version, apiVersion: 1 }))
+  await writeFile(join(dir, 'spaces', 'board', 'space.json'), '{}')
+}
+it('bundle subdirectory EIO defers .previous even with a free slot', async () => {
+  const f = await fixture()
+  await register(f)
+  await bundlePrev(f.home)
+  fsHook.readdir = failing((p) => p === join(prevDir(f.home), 'spaces'), 'EIO', 'scandir')
+  const u = createMarketPluginUpdater(f.options); await u.init()
+  fsHook.readdir = null
+  expect((await lstat(prevDir(f.home))).isDirectory()).toBe(true)
+  expect(await asideOf(f.home)).toEqual([])
+  expect(await markersOf(f.home)).toEqual([])
+  const again = createMarketPluginUpdater(f.options); await again.init()
+  expect((await lstat(join(keptDir(f.home, '0.9.0'), 'spaces', 'board', 'space.json'))).isFile()).toBe(true)
+})
+it('bundle subdirectory EIO defers .old-* cleanup', async () => {
+  const f = await fixture()
+  const old = join(f.home, '.plugin-versions', 'amadeus-plugin', 'test-plugin', '.old-0b6f2d4e-3a51-4c1b-9f7e-2d8c5a1b3e4f')
+  await bundlePrev(f.home, old)
+  fsHook.readdir = failing((p) => p === join(old, 'spaces'), 'EIO', 'scandir')
+  const u = createMarketPluginUpdater(f.options); await u.init()
+  fsHook.readdir = null
+  expect((await lstat(join(old, 'spaces', 'board', 'space.json'))).isFile()).toBe(true)
+  const again = createMarketPluginUpdater(f.options); await again.init()
+  expect((await lstat(join(keptDir(f.home, '0.9.0'), 'spaces', 'board', 'space.json'))).isFile()).toBe(true)
+})
+
+it.each(['bundle', 'mtime'])('version pruning waits on %s EIO', async (fault) => {
+  const f = await fixture({ addonsOn: false })
+  await rm(join(f.target, 'main.js'))
+  await bundlePrev(f.home, f.target, '1.0.0')
+  for (const version of ['1.0.0', '0.9.0', '0.8.0']) await bundlePrev(f.home, keptDir(f.home, version), version)
+  const current = keptDir(f.home, '1.0.0')
+  await utimes(current, 1000, 1000) // Oldest by mtime. The two-version cap excludes the installed version.
+  // recordInstall reads the installed manifest once, then prune looks up the current version.
+  if (fault === 'bundle') fsHook.readdir = failingNth((p) => p === join(f.target, 'spaces'), 2, 'EIO', 'scandir')
+  else {
+    await bundlePrev(f.home, keptDir(f.home, '0.7.0'), '0.7.0')
+    fsHook.stat = failing((p) => p === keptDir(f.home, '0.9.0'), 'EIO', 'stat')
+  }
+  await f.updater.exclusive(() => f.updater.recordInstall({ id: f.item.id, type: f.item.type, slug: f.item.installSlug, pinned: false }))
+  expect((await lstat(join(current, 'spaces', 'board', 'space.json'))).isFile()).toBe(true)
+  expect((await lstat(keptDir(f.home, '0.9.0'))).isDirectory()).toBe(true)
+})
+
+it('an unreadable bundle marker in the occupied slot preserves .previous and the staged update', async () => {
+  const f = await fixture({ addonsOn: false })
+  await f.updater.check()
+  const slot = keptDir(f.home, '0.9.0')
+  await bundlePrev(f.home, slot)
+  await writePrev(f.home, { id: 'different-id', version: '0.9.0 ', apiVersion: 1 }, 'spaced')
+  const marker = join(slot, 'spaces', 'board', 'space.json')
+  fsHook.lstat = failing((p) => p === marker, 'EIO', 'lstat')
+  const u = createMarketPluginUpdater(f.options)
+  await u.init()
+  expect(await readFile(marker, 'utf8')).toBe('{}')
+  expect(await readFile(join(prevDir(f.home), 'main.js'), 'utf8')).toBe('spaced')
+  expect(await markersOf(f.home)).toEqual([])
+  expect(await mainJs(f)).toBe('old')
+  expect(u.snapshot().items[0]).toMatchObject({ phase: 'staged', pendingVersion: '1.1.0' })
+})
+
+it('an add-on bundle read error defers recovery while the normal loader keeps its defaults', async () => {
+  const f = await fixture()
+  await register(f)
+  const dir = prevDir(f.home)
+  await writePrev(f.home, addon('0.9.0'), null)
+  fsHook.readdir = failing((p) => p === dir, 'EIO', 'scandir')
+  expect(await engineHalfIn(dir)).toBe(true)
+  fsHook.readdir = failing((p) => p === join(dir, 'spaces'), 'EIO', 'scandir', 2)
+  expect(await readPluginBundle(dir)).toBeUndefined()
+  await createMarketPluginUpdater(f.options).init()
+  expect((await lstat(dir)).isDirectory()).toBe(true)
+  expect(await markersOf(f.home)).toEqual([])
+  await createMarketPluginUpdater(f.options).init()
+  expect((await lstat(keptDir(f.home, '0.9.0'))).isDirectory()).toBe(true)
+})
+
+// A link replaces the registered folder, then a regular file is restored before the sweep tries to put the link back.
+it('sweep keeps a displaced link when the original name has been restored', async () => {
+  const f = await fixture({ addonsOn: false })
+  await register(f)
+  await mkdir(prevDir(f.home), { recursive: true }); await writeFile(join(prevDir(f.home), 'manifest.json'), '{"id":"different-id","vers')
+  const t0 = Date.now(), DAY = 24 * 3600_000
+  await createMarketPluginUpdater({ ...f.options, now: () => t0 }).init()
+  const [name] = await asideOf(f.home)
+  const aside = join(f.home, '.market-updates', 'amadeus-plugin', name)
+  const bin = join(f.home, '.market-updates', '.aside', '.sweeping')
+  let step = 0
+  fsHook.afterLstat = async (p) => {
+    if (p === aside && step === 0) { step = 1; await rename(aside, `${aside}-elsewhere`); await symlink(tmpdir(), aside); return }
+    if (step === 1 && dirname(p) === bin) { step = 2; await writeFile(aside, 'restored file') }
+  }
+  await createMarketPluginUpdater({ ...f.options, now: () => t0 + 31 * DAY }).init()
+  fsHook.afterLstat = null
+  expect(step).toBe(2)
+  expect(await readFile(aside, 'utf8')).toBe('restored file')
+  const left = await readdir(bin)
+  expect(left).toHaveLength(1)
+  await createMarketPluginUpdater({ ...f.options, now: () => t0 + 62 * DAY }).init()
+  expect((await lstat(join(bin, left[0]))).isSymbolicLink()).toBe(true)
 })

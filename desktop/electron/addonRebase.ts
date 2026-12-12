@@ -1119,8 +1119,11 @@ export function createAddonRebase(o: AddonRebaseDeps) {
     if (declaresExtends(m) && await engineHalfIn(dir)) return false
     const main = typeof m.main === 'string' && m.main ? m.main : 'main.js'
     if (isAbsolute(main) || main.split(/[\\/]/).includes('..')) return false
-    return readFile(join(dir, main)).then(() => true, async (e: NodeJS.ErrnoException) =>
-      e?.code === 'ENOENT' && pluginEntryOptional(m, { bundle: !!(await readPluginBundle(dir)), missing: true }))
+    return readFile(join(dir, main)).then(() => true, async (e: NodeJS.ErrnoException) => {
+      if (e?.code !== 'ENOENT' || !pluginEntryOptional(m, { bundle: !!(await readPluginBundle(dir)), missing: true })) return false
+      // Only accept a missing default entry if the kept copy also lacks it. A read failure keeps the journal protected.
+      return lstat(join(jobDir(j.id), 'backup', main)).then(() => false, (err: NodeJS.ErrnoException) => err?.code === 'ENOENT')
+    })
   }
 
   /** ⑥「就用现在这份」:记号因摘要算不出而留着的作业。在这个文件夹的锁里再收拾一次:算得出 → 照常收尾(resolved);

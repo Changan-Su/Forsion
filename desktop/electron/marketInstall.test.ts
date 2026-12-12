@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import JSZip from 'jszip'
 import { planZipFiles, planZipEntries, ZipPlanError } from '../shared/marketPackage'
-import { HEALTH_STORE_SLUG, installMarketZip, skillVersion, isSafeSlug, isJunkPath, computeStripPrefix, safeEntryPath, extractZipToDir, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, detectMarketType, marketItemDir, toArchiveUrl, downloadCandidates, downloadZip, DownloadFailed, matchesIntegrity, INTEGRITY_MISMATCH, packageIntegrityOf, writeStorePlugin, storeKeepBefore, removeStaleCrossTypeCopy, ADDON_KEEP_FAILED, type DownloadProgress } from './marketInstall'
+import { HEALTH_STORE_SLUG, installMarketZip, skillVersion, isSafeSlug, isJunkPath, computeStripPrefix, safeEntryPath, extractZipToDir, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, detectMarketType, marketItemDir, toArchiveUrl, downloadCandidates, downloadZip, DownloadFailed, matchesIntegrity, INTEGRITY_MISMATCH, packageIntegrityOf, writeStorePlugin, storeKeepBefore, removeStaleCrossTypeCopy, ADDON_KEEP_FAILED, PLUGIN_KEEP_FAILED, type DownloadProgress } from './marketInstall'
 import { createFolderLock, type FolderLock } from './addonRebase'
 
 async function zipOf(names: string[]): Promise<Buffer> {
@@ -516,6 +516,20 @@ describe('writeStorePlugin(商店装 Forsion 插件写目录:本机适配过的�
   }
   const keepSpy = () => { const calls: boolean[] = []; return { calls, keepBefore: async (replace: boolean) => { calls.push(replace) } } }
 
+  it.each(['unreadable', 'failed'] as const)('手动更新留底失败 %s → PLUGIN_KEEP_FAILED，安装目录不变', async (why) => {
+    const a = home({ id: 'review-boost', version: '1.0.0' })
+    const before = tree(a.dest)
+    const run = writeStorePlugin({ buf: await storeZip({ id: 'review-boost', version: '1.1.0' }), dest: a.dest, slug: FOLDER, keepBefore: async () => ({ kept: false, why }), rebase: null, isBuiltin: () => false })
+    await expect(run).rejects.toThrow(`${PLUGIN_KEEP_FAILED} (${why})`)
+    expect(tree(a.dest)).toEqual(before)
+  })
+  it('按规则无需留版时照常解压', async () => {
+    for (const why of ['too-big', 'version', 'exists', 'not-installed', 'same-version'] as const) {
+      const a = home({ id: 'review-boost', version: '1.0.0' })
+      await writeStorePlugin({ buf: await storeZip({ id: 'review-boost', version: '1.1.0' }), dest: a.dest, slug: FOLDER, keepBefore: async () => ({ kept: false, why }), rebase: null, isBuiltin: () => false })
+      expect(tree(a.dest)['main.js']).toBe('store original')
+    }
+  })
   it('没给 rebase(开关关着 / 沙箱实例)、记录 = no、来的或装着的不是拓展:和以前一字不差(keepBefore(false) + 原地解压,多出来的文件还在)', async () => {
     const cases: Array<{ name: string; rebase: 'none' | 'yes' | 'no'; installed?: Record<string, unknown>; incoming?: Record<string, unknown> }> = [
       { name: 'off', rebase: 'none' },
