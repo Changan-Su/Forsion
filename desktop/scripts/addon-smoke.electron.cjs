@@ -4318,6 +4318,13 @@ async function absorbsBothScenario(root, lang = 'zh-CN') {
       const row = fl.locator(rowSel).first()
       await row.scrollIntoViewIfNeeded().catch(() => {})
       await fl.waitForTimeout(400)
+      // F2 返修第二轮观感:按钮多于两颗时控件整排换到说明下面一行,说明不被压成窄列(量那一行的几何)
+      r.layout = await row.evaluate((el) => {
+        const copy = el.querySelector(':scope > .settings-control-copy')?.getBoundingClientRect()
+        const ctrl = el.querySelector(':scope > .settings-row-control')?.getBoundingClientRect()
+        const rr = el.getBoundingClientRect()
+        return { btns: el.querySelectorAll(':scope > .settings-row-control > .plugin-addon-controls > button.btn').length, rowW: Math.round(rr.width), copyW: copy ? Math.round(copy.width) : 0, copyBottom: copy ? Math.round(copy.bottom) : 0, ctrlTop: ctrl ? Math.round(ctrl.top) : 0 }
+      }).catch(() => null)
       await row.screenshot({ path: path.join(OUT, `absorbs-both-${tag}-row.png`) }).catch(() => {})
       await fl.screenshot({ path: path.join(OUT, `absorbs-both-${tag}-settings.png`) }).catch(() => {})
       out.runs.both = r
@@ -4338,6 +4345,9 @@ function judgeAbsorbsBoth(s, en) {
     m.merged === true && m.before?.state === 'merged' && m.failed === true && m.after?.state === 'sample-failed' && !!m.waive, JSON.stringify({ m, err: s.error }))
   check(`${P}7 放行记录读不出来 + 样例没过:同一行样例那颗和「已并入」那颗「仍然启用」都在,「原版已有」那颗字分得清(C5 复核 P2-8)${en ? '(英文界面)' : ''}`,
     b.row?.state === 'sample-failed' && b.buttons?.samples === T.samples && b.buttons?.merged === T.merged && !!b.buttons?.note, JSON.stringify({ b, err: s.error }))
+  const l = b.layout
+  check(`${P}8 那一行按钮多于两颗:控件整排换到说明下面一行,说明不被压成窄列(F2 返修第二轮观感)${en ? '(英文界面)' : ''}`,
+    !!l && l.btns > 2 && l.ctrlTop >= l.copyBottom - 1 && l.copyW >= l.rowW * 0.6, JSON.stringify({ layout: l, err: s.error }))
 }
 async function absorbsSection(root, report) {
   report.absorbs = await absorbsScenario(root, 'zh-CN', true)
