@@ -9,6 +9,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configureTangu } from '../seams/runtime.js';
@@ -66,13 +67,13 @@ afterEach(() => {
 });
 
 let runSeq = 0;
-async function runToEnd(muse = false): Promise<string> {
+async function runToEnd(muse = false, sessionId = 'S'): Promise<string> {
   const runId = `CW${++runSeq}`;
   await createRun({
-    id: runId, sessionId: 'S', userId: USER, appId: 'tangu', modelId: 'm1', assistantMessageId: `${runId}-a`,
+    id: runId, sessionId, userId: USER, appId: 'tangu', modelId: 'm1', assistantMessageId: `${runId}-a`,
     input: { ...(muse ? { background: 'muse' } : {}), message: 'go', userMessageId: `${runId}-u`, attachments: [], agentConfig: { execMode: 'sandbox', cwd: home } },
   });
-  enqueueRun('S', runId);
+  enqueueRun(sessionId, runId);
   const t0 = Date.now();
   for (;;) {
     const r = await getRun(runId);
@@ -122,6 +123,22 @@ describe('cache-write usage reaches the billing seam', () => {
     const logs = callsWithPrompt(logApiUsage, 4, 1000);
     expect(logs).toHaveLength(1);
     expect(logs[0]).toHaveLength(12);
+  }, 20_000);
+
+  it('a UUID session adds only opaque attribution and measured timing after cache-write billing', async () => {
+    const sessionId = randomUUID();
+    await query(`INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind) VALUES (?, ?, 'tangu', 'local title', 'm1', 'user')`, [sessionId, USER]);
+    script = [reply({ prompt_tokens: 1000, completion_tokens: 20, cached_tokens: 400, cache_write_tokens: 50 })];
+    expect(await runToEnd(false, sessionId)).toBe('done');
+    const [log] = callsWithPrompt(logApiUsage, 4, 1000);
+    expect(log[15]).toEqual({ tokens: 50, longTokens: 0 });
+    expect(log[16]).toEqual({
+      sessionKey: createHash('sha256').update(`forsion-usage-v1:${sessionId}`).digest('hex'),
+      firstResponseMs: expect.any(Number),
+      funding: { ok: true },
+    });
+    expect(JSON.stringify(log[16])).not.toContain(sessionId);
+    expect(JSON.stringify(log[16])).not.toContain('local title');
   }, 20_000);
 
   it('Muse records the interrupted attempt separately without billing it twice', async () => {

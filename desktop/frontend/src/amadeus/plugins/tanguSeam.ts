@@ -220,7 +220,16 @@ export interface TanguImportSessionResult {
 }
 export type TanguImportSessionsResult = { ok: true; results: TanguImportSessionResult[] } | { ok: false; error: string; results: TanguImportSessionResult[] }
 
+export interface UsageChatMatch {
+  key: string
+  sessionId: string
+  title: string | null
+  projectKey: string | null
+  projectName: string | null
+}
+
 export interface TanguProbe {
+  usageChats?(keys: readonly string[]): Promise<readonly UsageChatMatch[]>
   /** 建 Agent / 导入会话(2026-11-16+):写进**本端**的引擎(桌面 = 本机引擎,手机 / 网页 = 云端)。 */
   createAgent?(input: TanguCreateAgentInput, alive: () => boolean): Promise<TanguCreateAgentResult>
   importSessions?(input: TanguImportSessionsInput, alive: () => boolean): Promise<TanguImportSessionsResult>
