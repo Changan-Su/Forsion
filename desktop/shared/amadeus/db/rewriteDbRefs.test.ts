@@ -1,3 +1,4 @@
+import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { dbRenameBareNames, resolveDbRef, rewriteDbRefs, type DbRefSnapshot, type DbRenamePlan } from './rewriteDbRefs'
 
@@ -163,4 +164,42 @@ describe('resolveDbRef', () => {
     expect(resolveDbRef('SUB/A.db', false, 'notes/p.md', s)).toBe('sub/a.db')
     expect(resolveDbRef('note.db', false, 'p.md', s)).toBeNull() // 笔记链接
   })
+})
+
+it('0e9b54a22 / f85dfd8cb / 67993e660 / 0fd9f75cc • keep the same file across embed order, collisions and link contexts', () => {
+  fc.assert(fc.property(fc.nat(), fc.boolean(), fc.boolean(), fc.boolean(), (i, first, reorder, competing) => {
+    const old = 'Old' + i + '.db', next = 'New' + i + '.db'
+    const a = 'A/' + old, b = 'B/' + old, renamed = 'B/' + next
+    const entries = [a, b, ...(competing ? ['A/' + next] : [])]
+    const order = first ? [b, ...entries.filter(f => f !== b)] : entries
+    const p = plan(b, renamed, reorder ? [...entries].reverse() : entries, order)
+    // In B a link resolves locally, even when a block would open A's copy.
+    const page = 'B/N.md'
+    const inline = 'see ![[' + old + '|label]] and [[' + old + '#row|alias]]'
+    expect(rewriteDbRefs(inline, page, p)).toBe(inline.replaceAll(old, next))
+    const code = '`[[' + old + ']]`\n~~~md\n![[' + b + ']]\n'
+    expect(rewriteDbRefs(code, page, p)).toBe(code)
+    for (const [before, after] of [['', ''], ['- [ ] ', ''], ['h | k\n--- | ---\n', ' | keep']]) {
+      const embed = (ref: string) => before + '![[' + ref + ']]' + after
+      expect(rewriteDbRefs(embed(old), page, p)).toBe(embed(first ? next : old))
+    }
+    if (competing) {
+      // Before the rename the only match for next was A, even from a page in B.
+      expect(rewriteDbRefs('[[' + next + ']]', page, p)).toBe('[[A/' + next + ']]')
+    }
+  }), { seed: 5122026, numRuns: 80 })
+})
+
+it('28822d7f8 • a renamed path embed decodes exactly once, even with a competing decoded file', () => {
+  fc.assert(fc.property(fc.nat(), fc.constantFrom('%20', '%41', '#', '|', '[', ']'), fc.boolean(), (i, ch, cloud) => {
+    const name = 'new' + ch + i + '.db'
+    const literal = 'A/' + name
+    const other = decodeURIComponent(literal)
+    const p = plan('A/old.db', literal, ['A/old.db', ...(other === literal ? [] : [other])])
+    p.before.exactPaths = p.after.exactPaths = cloud
+    const output = rewriteDbRefs('![[A/old.db|view]]', 'N.md', p)
+    const match = /^!\[\[([^\[\]#|]+)\|view\]\]$/.exec(output)
+    expect(match, output).toBeTruthy()
+    expect(decodeURIComponent(match![1])).toBe(literal)
+  }), { seed: 5122027, numRuns: 60 })
 })

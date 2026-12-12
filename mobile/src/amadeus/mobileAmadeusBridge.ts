@@ -12,6 +12,7 @@ import { loadPage, newPage, pageFileName, savePage } from '@amadeus-shared/compi
 import type { PageManifest } from '@amadeus-shared/compiler'
 import { parseFmObject, setFmExtraOnSource } from '@amadeus-shared/db/pageFrontmatter'
 import { extractFrontmatterExtra } from '@amadeus-shared/compiler/split'
+import { renameDbMetadata } from '@amadeus-shared/db/renameMetadata'
 import { dbFileSchema, parseDb, serializeDb } from '@amadeus-shared/db/schema'
 import { dbRenameBareNames, rewriteDbRefs, snapshotDbRefs } from '@amadeus-shared/db/rewriteDbRefs'
 import type { DbFile } from '@amadeus-shared/db/schema'
@@ -441,13 +442,11 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
       }
       const refsBefore = await snapshotDbRefs(bareNames, refIo, oldRel)
       await vault.moveEntry(oldRel, newPath)
-      // title 同步:name = 新 basename。parseDb 失败(损坏文件)只移动不动内容。
-      try {
-        const parsed = parseDb(await vault.readTextAbs(vault.absPath(newPath)))
-        if (parsed.ok && parsed.data.name !== base) {
-          await vault.writeTextFile(newPath, serializeDb({ ...parsed.data, name: base }))
-        }
-      } catch { /* corrupt: 跳过 name 同步 */ }
+      await withPathLock(newPath, async () => {
+        const raw = await vault.readTextAbs(vault.absPath(newPath))
+        const next = renameDbMetadata(raw, ref => ref === oldRel ? newPath : ref, base)
+        if (next !== raw) await vault.writeTextFile(newPath, next)
+      }).catch(e => console.warn('[amadeus] db title update failed', e))
       // 引用重写(纯函数 rewriteDbRefs;desktop 同款朴素全库扫描,个人 vault 规模足够)
       const plan = { oldRel, newRel: newPath, before: refsBefore, after: await snapshotDbRefs(bareNames, refIo, newPath) }
       // 写走带锁的比对交换写(同 propagateRenames):读完到写下之间编辑器存了一版 → 拒写、重读重算,不拿旧正文盖掉它。
