@@ -29,7 +29,7 @@ import { humanProjectScope } from './humanContext.js';
  * 执行工具 → 回灌 → 直到无 tool_calls；finalize 把最终 assistant 消息写回 chat_messages（共享层）。
  */
 import { v4 as uuidv4 } from 'uuid';
-import { usageSessionKeyOf } from '../contracts/usageSession.js';
+import { usageSessionKeyOf } from '../core/usageSession.js';
 import { deps } from '../seams/runtime.js';
 import { cacheWriteArg, cacheWriteOf, type CacheWriteUsage } from '../seams/billing.js';
 import { resolveProfile } from '../seams/appProfile.js';

@@ -16,7 +16,7 @@ import { acknowledgeSessionRead } from '../services/sessionRead.js';
  */
 import { Router, type Response } from 'express';
 import { createHash } from 'node:crypto';
-import { usageSessionKeyOf } from '../contracts/usageSession.js';
+import { usageSessionKeyOf } from '../core/usageSession.js';
 import { markedAmadeusRoots } from '../contracts/sessionDefaults.js';
 import { v4 as uuidv4 } from 'uuid';
 import { authMiddleware, AuthRequest } from '../core/http.js';
