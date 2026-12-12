@@ -6,6 +6,7 @@
  *   cd tangu-agent && npm run build && cd ../desktop && npm run build
  *   node scripts/board-agent-ui.electron.cjs [--xuan-src <Forsion-Xuan dir with built assets/>] [--model codex/gpt-6-luna]
  *        [--auth ~/.forsion-dev/provider-auth.json] [--out <dir>] [--theme dark]
+ *   Prefix the command with BOARD_DRAW_PROMPT=split or BOARD_DRAW_PROMPT='Your drawing request' to override the first draw.
  *
  * --xuan-src: until Genesis pins a Xuan with the agent core, plant a local build. Its manifest version must be above the
  * bundled one (builtin seeding never downgrades) and must equal the renderer banner (xuanRuntime refuses a mismatch), so
@@ -14,6 +15,8 @@
  * Checks (tool results are read from the engine's state.db, not from the UI):
  *  1 draw: the request carries the model + board.agent; elements appear in the open canvas (mid-run shot); a board card
  *    with undo; no board_edit result says "the board changed again right after this write"
+ *  split preset: assert at least two successful writes that add elements in the first turn to cover Xuan #9 (later writes land outside the viewport).
+ *    Xuan 0.2.1 predates that fix, so until Genesis pins a newer one, plant a fixed build with --xuan-src.
  *  a echo: idle with the board open, the file stays byte-identical; the next board_read does not start with the
  *    "user changed" block
  *  c undo: the card's undo leaves no live element and tombstones exactly the agent's ids
@@ -44,13 +47,24 @@ const AUTH = path.resolve(opt('auth', path.join(os.homedir(), '.forsion-dev', 'p
 const XUAN = opt('xuan-src', '') && path.resolve(opt('xuan-src'))
 const OUT = path.resolve(opt('out', path.join(ROOT, 'outputs/board-agent-ui', new Date().toISOString().replace(/[:.]/g, '-'))))
 const BOARD = 'Plans/Release flow.excalidraw.md'
+const DEFAULT_DRAW_PROMPT = '白板 Plans/Release flow 是空的，把发布流程画进去：写代码 → 提 PR → CI 检查 → 合并 → 发版，CI 没过回到写代码。画完看一眼版面。'
+const SPLIT_DRAW_PROMPT = '白板 Plans/Release flow 是空的，请分两次写入来画发布流程：第一次 board_edit 只画「写代码 → 提 PR → CI 检查」三个节点；然后单独再调用一次 board_edit，在右边接着画「合并 → 发版 → 通知用户 → 回顾」，并加上 CI 没过回到写代码的箭头。两次写入必须是两次独立的 board_edit 调用。画完看一眼版面。'
 const USER_CHANGED = 'Since your last write, the user changed this board'
 const CHANGED_AGAIN = 'the board changed again right after this write'
 const delay = (ms) => new Promise((r) => setTimeout(r, ms))
 const report = { model: MODEL, xuan: XUAN || 'bundled', checks: [], runs: [], snaps: [], screenshots: [] }
 const check = (name, ok, detail) => { report.checks.push({ name, ok: !!ok, detail }); console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${ok ? '' : ' ' + JSON.stringify(detail ?? '').slice(0, 600)}`); assert.ok(ok, name) }
 
+function drawPrompt(env) {
+  const text = env.BOARD_DRAW_PROMPT
+  if (!text) return { kind: 'default', text: DEFAULT_DRAW_PROMPT }
+  if (text === 'split') return { kind: 'split', text: SPLIT_DRAW_PROMPT }
+  return { kind: 'custom', text }
+}
+
 async function main() {
+  report.drawPrompt = drawPrompt(process.env)
+  console.log(`First draw prompt: ${report.drawPrompt.kind}`)
   assert.ok(fs.existsSync(AUTH), 'model login file missing: ' + AUTH)
   const boardFile = await import(path.join(ROOT, '../tangu-agent/dist/services/boardFile.js'))
   fs.mkdirSync(OUT, { recursive: true })
@@ -191,10 +205,17 @@ async function main() {
     }
 
     // 1 draw
-    const r1 = await ask('白板 Plans/Release flow 是空的，把发布流程画进去：写代码 → 提 PR → CI 检查 → 合并 → 发版，CI 没过回到写代码。画完看一眼版面。', { midShot: 'live-board-mid-run' })
+    const r1 = await ask(report.drawPrompt.text, { midShot: 'live-board-mid-run' })
     const s1 = snap('after-draw')
     check('the drawing appeared in the open canvas during the run', !!r1.mid && s1.live >= 6, { live: s1.live })
     check('board_edit wrote and no echo note', toolResults(r1.runId, 'board_edit').some((t) => t.text.startsWith('Board "')) && noEcho(r1.runId))
+    if (report.drawPrompt.kind === 'split') {
+      // Count only writes that added elements: a second write that merely restyles would not put new content off-screen.
+      const writes = toolResults(r1.runId, 'board_edit').filter((t) => /^Board "[^"]*": [1-9]\d* added/.test(t.text)).length
+      check('split preset: the first turn added elements with board_edit at least twice', writes >= 2, {
+        hint: '未覆盖多次写入', writes, tools: r1.tools.map((t) => t.name),
+      })
+    }
     const card = panel.locator('[data-board-card]').first()
     await card.getByRole('button', { name: /撤销这次修改|Undo this change/ }).waitFor()
     await shot('chat-card-window'); await shot('card', card)
