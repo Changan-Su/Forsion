@@ -17,18 +17,51 @@
  *  只返回 lookup 列的值 `{ 列id → 值 }`;本行自己的公式列由调用方随后 evalRowFormulas
  *  (lookup 必须**先于**公式跑,公式才能引用 lookup 结果)。结果只进呈现管道,绝不落盘。 */
 import { computeLookup, evalRowFormulas, type EvalOpts } from './formula.js'
-import { backLinkRows } from './backlink.js'
+import { backLinkRows, indexBackLinks } from './backlink.js'
 import type { CellValue, DbColumn, DbFile, DbRow } from './types.js'
 
 /** 反向模式判据(ColMenu 配置面与引擎按同一条分支)。 */
 export const isBackLookup = (c: DbColumn): boolean => !!c.refDb && !!c.lookupBackCol
 
-export function computeRowLookups(
-  db: DbFile,
-  row: DbRow,
-  getDb: (path: string) => DbFile | null,
-  opts: EvalOpts = {},
-): Record<string, CellValue> {
+type ResolveDb = (path: string) => DbFile | null
+type Values = Record<string, CellValue>
+const scan = {
+  backLinkRows,
+  find: (target: DbFile, id: string) => target.rows.find(row => row.id === id),
+}
+
+export function computeRowLookups(db: DbFile, row: DbRow, getDb: ResolveDb, opts: EvalOpts = {}): Values {
+  return compute(db, row, getDb, opts, scan)
+}
+
+/** Index only this synchronous read. The engine can mutate rows in place
+ *  between calls, and duplicate source IDs must retain distinct results. */
+export function computeRowsLookups(db: DbFile, rows: DbRow[], getDb: ResolveDb, opts: EvalOpts = {}): Values[] {
+  if (rows.length < 2) return rows.map(row => computeRowLookups(db, row, getDb, opts))
+  const forward = new Map<DbRow[], Map<string, DbRow>>()
+  const reverse = new Map<DbRow[], Map<string, Map<string, DbRow[]>>>()
+  const batch: typeof scan = {
+    find(target, id) {
+      let byId = forward.get(target.rows)
+      if (!byId) {
+        byId = new Map()
+        for (const hit of target.rows) if (!byId.has(hit.id)) byId.set(hit.id, hit)
+        forward.set(target.rows, byId)
+      }
+      return byId.get(id)
+    },
+    backLinkRows(target, column, id) {
+      let columns = reverse.get(target.rows)
+      if (!columns) reverse.set(target.rows, columns = new Map())
+      let hits = columns.get(column)
+      if (!hits) columns.set(column, hits = indexBackLinks(target.rows, column))
+      return hits.get(id) ?? []
+    },
+  }
+  return rows.map(row => compute(db, row, getDb, opts, batch))
+}
+
+function compute(db: DbFile, row: DbRow, getDb: ResolveDb, opts: EvalOpts, query: typeof scan): Values {
   const out: Record<string, CellValue> = {}
   const lookupCols = db.columns.filter((c) => c.type === 'lookup')
   if (!lookupCols.length) return out
@@ -44,8 +77,7 @@ export function computeRowLookups(
     let hits: DbRow[] = []
     if (isBackLookup(c)) {
       target = getDb(c.refDb as string)
-      // 反向 join 单源在 backlink.ts(投影列的读端也是它;O(n·m) 全扫的 ponytail 注在那边)
-      if (target) hits = backLinkRows(target, c.lookupBackCol as string, row.id)
+      if (target) hits = query.backLinkRows(target, c.lookupBackCol as string, row.id)
       if (c.lookupKind === 'links') {
         // 投影列:原始 id 数组就是值(目标表没到 → 空数组,与「没人指回」同形;渲染层按 rowLinkIds 消费)
         out[c.id] = hits.map((h) => h.id)
@@ -58,7 +90,7 @@ export function computeRowLookups(
       const ids = typeof rid === 'string' && rid ? [rid] : Array.isArray(rid) ? rid : []
       if (target) {
         const t = target
-        hits = ids.map((id) => t.rows.find((x) => x.id === id)).filter((x): x is DbRow => !!x)
+        hits = ids.map((id) => query.find(t, id)).filter((x): x is DbRow => !!x)
       }
     }
     const tCol = target && c.lookupCol ? target.columns.find((x) => x.id === c.lookupCol) : null

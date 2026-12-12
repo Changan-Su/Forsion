@@ -19,8 +19,21 @@ const idsOf = (v: CellValue | undefined): string[] =>
 export const isLinksProjection = (c: DbColumn): boolean =>
   c.type === 'lookup' && c.lookupKind === 'links' && !!c.refDb && !!c.lookupBackCol
 
-/** 目标表里 backCol 含本行 id 的行(反向 join 的原始命中,不聚合;lookup.ts 的反向模式与投影列共用这一条)。
- *  ponytail: O(n) 全扫(每行 × 目标表全行),表到万行再建 id → 行 反向索引。 */
+/** For one read-only pass over a table. Preserve target order and count a
+ *  target row once per source ID even if a multi-select cell repeats it. */
+export function indexBackLinks(rows: DbRow[], column: string): Map<string, DbRow[]> {
+  const result = new Map<string, DbRow[]>()
+  for (const row of rows) {
+    for (const id of new Set(idsOf(row.cells[column]))) {
+      const hits = result.get(id)
+      if (hits) hits.push(row)
+      else result.set(id, [row])
+    }
+  }
+  return result
+}
+
+/** Single-row readers (including edits) always see the current cells. */
 export const backLinkRows = (targetDb: DbFile, backCol: string, rowId: string): DbRow[] =>
   targetDb.rows.filter((r) => idsOf(r.cells[backCol]).includes(rowId))
 
