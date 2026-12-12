@@ -200,6 +200,15 @@ describe('A6 add-on storage', () => {
     expect(await storage('readText', 'app.json')).toBe('app data')
   })
 
+  it('distinguishes an absent plugin root from a dangling root link', async () => {
+    await fs.rename(root, path.join(env.root, 'saved'))
+    expect(await storage('readText', 'missing')).toBeNull()
+    expect(await storage('list')).toEqual([])
+    await fs.symlink(path.join(env.root, 'absent'), root, 'dir')
+    await expect(storage('readText', 'missing')).rejects.toThrow(denied)
+    await expect(storage('list')).rejects.toThrow(denied)
+  })
+
   it.each(['open', 'readFile', 'readdir'] as const)('propagates %s EIO after validation', async (stage) => {
     await fs.symlink(root, path.join(root, 'alias'), 'dir')
     const error = Object.assign(new Error('I/O error'), { code: 'EIO' })

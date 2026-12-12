@@ -316,7 +316,13 @@ export function createPluginStorageHost(deps: PluginStorageHostDeps) {
       }
     }
     const realRoot = await checkPath(root)
-    if (realRoot === null) return listing ? [] : null
+    if (realRoot === null) {
+      // 首次写入前可以没有数据目录。根条目存在却解析不到实根(如悬空链接)时不能当空。
+      try { await fs.lstat(root) } catch (e) {
+        if (codeOf(e) === 'ENOENT') return listing ? [] : null
+      }
+      throw denied()
+    }
     const realVaults = await checkPath(path.join(root, STORAGE_VAULTS_DIR))
 
     // 目标缺失时,最近能解析的祖先也必须在应用层。最远只回到已核过的插件根。

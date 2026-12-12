@@ -193,6 +193,16 @@ describe('③ 数据文件夹', () => {
     expect(await reason(addon().storage.list())).toBe('denied:not-allowed')
   })
 
+  it('keeps an IPC I/O error with a denial marker in the path', async () => {
+    await load(BASE(), ADDON())
+    const prefix = "Error invoking remote method 'plugins:storage': Error: "
+    const name = 'addon-data-denied: app-layer-only'
+    env.failRead = new Error(`${prefix}EIO: i/o error, open '${name}'`)
+    await expect(addon().storage.readText(name)).rejects.toBe(env.failRead)
+    env.failRead = new Error(prefix + name)
+    expect(await reason(addon().storage.readText(name))).toBe('denied:not-allowed')
+  })
+
   it('readText / list 走跟应用那一层的本机读口;不存在 = null / [];路径不合法当场拒', async () => {
     env.storage.set('flashcards/notes/a.txt', 'hello')
     await load(BASE(), ADDON())

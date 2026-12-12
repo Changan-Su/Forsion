@@ -119,9 +119,9 @@ export function addonDataGrant(addonId: string, basePackageId: string): boolean 
   return addonDataChoice(addonId, basePackageId)
 }
 
-/** 主进程的读口拒了(addonDataAccess.ts 的闸):错误文案里带 `addon-data-denied: <原因>`。 */
+/** 只认完整的拒绝消息(含 Electron 的 invoke 包装),不把 I/O 错误中出现的文件名当原因码。 */
 function mainDenial(e: unknown, pkg: string): AddonDataError | null {
-  const m = /addon-data-denied: ([a-z-]+)/.exec(e instanceof Error ? e.message : String(e))
+  const m = /^(?:Error invoking remote method '[^']+': )?(?:Error: )?addon-data-denied: ([a-z-]+)$/.exec(e instanceof Error ? e.message : String(e))
   if (!m) return null
   if (m[1] === 'sealed') return new AddonDataError('sealed', `"${pkg}" keeps credentials in its data (or can't be identified); add-ons can't read it`)
   if (m[1] === 'not-allowed') return new AddonDataError('not-allowed', `This add-on is not allowed to read the saved data of "${pkg}" (Settings › Plugins › ${pkg} › Add-ons)`)
