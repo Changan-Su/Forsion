@@ -873,10 +873,10 @@ Store add-ons need the user's permission to read the base's saved JSON (`ctx.bas
 
 The main process checks the user's choice again when it reads on the add-on's behalf. This permission relies on add-ons following the API contract, and their code still runs in the host's JavaScript environment. Use `ctx` for these reads and avoid calling the host bridge directly.
 
-`data.read()` returns the JSON the base saved with `saveData`. `storage` accepts only app-layer paths and has no `vault()`. The host checks the requested layer and path. An existing symlink in the base's data folder can still point to the vault layer within that folder. These restrictions and the error handling rules below also apply to adapters reading through `ctx.bases[...]`.
+`data.read()` returns the JSON the base saved with `saveData`. Add-ons can use `storage` only on the app layer. It has no `vault()`. Neither direct paths nor symlinks let you read files or list folders in the vault layer (`vaults/`). Catch read errors and never treat a failed read as empty data. The same rules apply to adapters reading through `ctx.bases[...]`.
 
 - If the first path segment is `vaults` in any letter case, including `vaults` alone, `storage.readText()` and `storage.list()` return a Promise that rejects with `TypeError`. Use `await` inside `try/catch` or attach `.catch()`.
-- The main process separately checks storage reads on an add-on's behalf. If `vault !== undefined`, it rejects the request with the message `addon-data-denied: app-layer-only`, even for the current vault.
+- The main process checks the resolved path. It rejects requests that resolve to the vault layer or outside the base's data folder, and requests with `vault !== undefined` (even for the current vault). The error message is `addon-data-denied: app-layer-only`.
 
 ### Add-ons on two plugins: adapters (2026-12-09+)
 

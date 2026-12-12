@@ -1162,17 +1162,14 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     onlineRoot: currentOnlineRoot,
   })
   // 代拓展读原插件的数据文件夹(addons/data.ts 带 addon;只读 readText / list):主进程同样按用户选择再判一次。不带 addon 的是插件读自己那份,照旧。
-  // 代读只给跟应用的那一层(ctx.base.storage 的契约):带 vault(库那一层,哪怕就是当前库)一律拒;交给存储宿主的请求只用核过的
-  // id / op / path 重建,渲染层多带的字段一个不转(12-12 返修 E,R2 P0-3:以前 vault 原样转过去,读得到原插件库那一层的东西)。
+  // 代读只给跟应用的那一层(ctx.base.storage 的契约):带 vault 一律拒。只传 id / op / path,由存储宿主再核真实路径。
   handle(IPC.pluginStorage, async (_e, req: PluginStorageRequest) => {
     if (req && typeof req === 'object' && Object.prototype.hasOwnProperty.call(req, 'addon')) {
       if (!pluginAddonsEnabled()) throw new Error('Plugin add-ons are turned off')
       if (req.op !== 'readText' && req.op !== 'list') throw new Error('addon-data-denied: read-only')
       if (req.vault !== undefined) throw new Error('addon-data-denied: app-layer-only')
       await assertAddonMayRead((req as { addon?: unknown }).addon, req.id)
-      return pluginStorage.handle(req.op === 'readText'
-        ? { id: req.id, op: 'readText', path: req.path }
-        : { id: req.id, op: 'list', ...(req.path !== undefined ? { path: req.path } : {}) })
+      return pluginStorage.readForAddon(req.id, req.op, req.path)
     }
     return pluginStorage.handle(req)
   })
