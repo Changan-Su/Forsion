@@ -619,7 +619,7 @@
     "diff": "^8.0.4",
     "diff2html": "^3.4.55",
     "dockview": "^7.0.2",
-    "dockview-react": "^7.0.2",
+    "dockview-react": "^8.11.1",
     "docx-preview": "^0.3.5",
     "electron-updater": "^6.3.9",
     "framer-motion": "^12.40.0",
