@@ -35,8 +35,25 @@ async function checkHighlights(p, saved) {
     '<mark style="background:#223344ff">Opaque</mark> <mark style="background:navy">Navy</mark> ' +
     '<mark style="background:hsl(210,33%,20%)">HSL</mark> ' +
     '<span style="color:#b9450a"><mark style="background:#fff0d1">Orange</mark></span> ' +
-    '<span style="color:#ffcc88"><mark style="background:#223344">Custom</mark></span>\n'
+    '<span style="color:#ffcc88"><mark style="background:#223344">Custom</mark></span>\n\n' +
+    'See [[#Highlights|Alias]] and ==[[#Another|More]]==\n\n' +
+    '<span style="color:#2159d3">Text [[Missing]]</span> <mark style="background:#fff0d1">[[#Bright]]</mark>\n'
   await load(p, 'Highlights.md', sample)
+  await select(p, '[[#Highlights|Alias]]')
+  await p.locator('[data-panel="color"]').click()
+  await p.locator('.amx-color-popover [role="tab"]').nth(1).click()
+  await p.locator('[data-color-value="accent"]').click()
+  await settle(p)
+  const highlighted = pm + ' mark[data-hl="accent"] .wikilink'
+  check('highlight applies to the visible wiki alias', await p.locator(highlighted).textContent() === 'Alias')
+  await p.keyboard.press('ControlOrMeta+z')
+  await settle(p)
+  check('undo removes the wiki highlight', await p.locator(highlighted).count() === 0)
+  await p.keyboard.press('ControlOrMeta+Shift+z')
+  await settle(p)
+  const reopened = await p.evaluate(() => window.__upage.probe.serializeNow())
+  check('redo preserves the wiki anchor and alias', reopened.includes('[[#Highlights|Alias]]</mark>'))
+  await load(p, 'ReopenHighlights.md', reopened)
   for (const mode of ['dark', 'light']) {
     await p.evaluate(async mode => {
       document.documentElement.style.removeProperty('--signal-pick')
@@ -47,6 +64,12 @@ async function checkHighlights(p, saved) {
     for (const surface of [pm, '[data-reading-surface] .ProseMirror']) {
       if (surface !== pm) await p.locator('[data-reading-toggle]').click()
       await p.locator(surface + ' mark').first().waitFor()
+      const wiki = await p.locator(surface + ' .wikilink').evaluateAll(links => Object.fromEntries(links.map(el =>
+        [el.textContent, { ink: getComputedStyle(el).color, parent: getComputedStyle(el.parentElement).color,
+          fill: el.closest('mark')?.dataset.hl, obs: el.classList.contains('amx-obs-hl') }])))
+      check(`${mode} ${surface} wiki highlights survive reopen`, wiki.Alias.fill === 'accent' && wiki.More.obs)
+      check(`${mode} ${surface} wiki text respects foreground and fixed fill`,
+        wiki.Missing.ink === wiki.Missing.parent && wiki.Bright.ink === 'rgb(0, 0, 0)')
       const marks = await p.locator(surface + ' mark').evaluateAll(els => Object.fromEntries(els.map(el => [el.textContent, {
         ink: getComputedStyle(el).color, parent: getComputedStyle(el.parentElement).color, bg: getComputedStyle(el).backgroundColor,
       }])))

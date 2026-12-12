@@ -1416,6 +1416,11 @@ body.amx-marquee-active * {
   color: var(--text-muted);
   margin-right: 0.35em;
 }
+/* 双链默认保留链接色。指定字色或固定底色时，源码和渲染态都沿用外层的字色。 */
+.am-app .milkdown .ProseMirror :is([data-amx-fg], mark[style]:not([data-hl])) :is(.wikilink[data-wiki], .wikilink-src) {
+  color: inherit;
+}
+.am-app .milkdown .ProseMirror strong .wikilink.wikilink-page { font-weight: inherit; }
 /* 应用 / 窗口引用芯片(wikilink.ts 的 appRefWidget):外壳带 .wikilink 只为沿用行内部件的选区 / 点击判定,
    观感全归里层的 .app-ref(components/appRefs.css)—— 这里把双链的强调色、下划线、悬停底摘掉,字色跟所在行走。 */
 .am-app .milkdown .ProseMirror .wikilink.amx-app-ref {
