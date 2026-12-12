@@ -135,9 +135,13 @@ async function main() {
     for (const label of ['跳过引导', 'Skip']) { const b = win.getByText(label, { exact: true }); if (await b.count()) { await b.first().click(); break } }
     await win.waitForSelector('.dv-groupview:visible'); await enterSpace(win, 'tangu')
     async function open(c) {
-      // The click waits for the row by itself. Probing visibility first loses a race right after a reload,
-      // and the `.dv-edge-left` strip the old probe fell back to no longer exists in the layout engine.
-      await win.locator(`.t2s-srow[data-sel-id="${c.sid}"]`).first().click()
+      // After reload, a missing row can just mean sessions are still loading. Only toggle a closed sidebar.
+      const row = win.locator(`.t2s-srow[data-sel-id="${c.sid}"]:visible`).first()
+      const closed = win.locator('.dv-edge-left[aria-pressed="false"]:visible')
+      await closed.or(row).first().waitFor()
+      if (await closed.isVisible() && !(await row.isVisible())) await closed.click()
+      await row.waitFor({ state: 'visible' })
+      await row.click()
       await win.locator('.t2c-ta').first().waitFor()
     }
     async function turn(c, result, prompt, click) {

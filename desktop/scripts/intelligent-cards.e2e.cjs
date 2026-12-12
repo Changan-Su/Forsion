@@ -80,8 +80,16 @@ async function main() {
       await win.waitForSelector('.dv-groupview:visible'); await enterSpace(win, 'tangu')
       const tab = win.locator('.dv-tab').filter({ hasText: '原生卡片验收' }).first()
       if (await tab.isVisible().catch(() => false)) { await tab.click(); return }
-      const row = win.locator(`.t2s-srow[data-sel-id="${sid}"]`).first()
-      if (!(await row.isVisible().catch(() => false))) await win.getByText('无项目会话', { exact: true }).first().click()
+      const row = win.locator(`.t2s-srow[data-sel-id="${sid}"]:visible`).first()
+      const closed = win.locator('.dv-edge-left[aria-pressed="false"]:visible')
+      // The no-project group can be folded independently of the sidebar.
+      const group = win.locator('.t2s-group-toggle:has(.t2s-lead-chev:not(.open)):visible').filter({ hasText: /^无项目会话$/ }).first()
+      const list = row.or(group).first()
+      await closed.or(list).first().waitFor()
+      if (await closed.isVisible() && !(await list.isVisible())) await closed.click()
+      await list.waitFor({ state: 'visible' })
+      if (await group.isVisible() && !(await row.isVisible())) await group.click()
+      await row.waitFor({ state: 'visible' })
       await row.click()
     }
     await openChat()
