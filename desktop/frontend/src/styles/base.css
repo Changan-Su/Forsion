@@ -167,6 +167,8 @@
   --duration-fast: 0.15s;
   --duration-base: 0.2s; /* 8.11 新加的唯一一档:折叠、布局类补间 */
   --duration-slow: 0.25s;
+  --duration-phone-input: 220ms;
+  --duration-phone-tray: 260ms;
   /* 弃用别名(8.11,DESIGN §3「动效 token」别名表):保留一个小版本后删,check:motion 禁新用。
      --ease-spring 没有回弹、名字误导;--ease-out 与 --ease-surface 肉眼分不出;--ease-apple / --dur-* 原来各处同名不同值。 */
   --ease-out: var(--ease-surface);

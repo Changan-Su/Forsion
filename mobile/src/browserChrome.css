@@ -3,7 +3,7 @@
 .bmc-top { position: absolute; top: calc(env(safe-area-inset-top) / var(--uiz, 1)); left: 0; right: 0; display: flex; justify-content: space-between; gap: 8px; padding: 6px 8px; }
 .bmc-capsule, .bmc-dock { position: relative; display: flex; align-items: center; gap: 2px; padding: 2px; pointer-events: auto; border-radius: var(--radius-pill); }
 /* The material has no descendants: fixed menus cannot acquire a filtered containing block here. */
-.bmc-capsule::before, .bmc-dock::before { content: ''; position: absolute; inset: 0; z-index: -1; border: 1px solid var(--border); border-radius: inherit; background: color-mix(in srgb, var(--bg-card) 88%, transparent); box-shadow: var(--card-shadow); backdrop-filter: blur(18px) saturate(1.8); -webkit-backdrop-filter: blur(18px) saturate(1.8); }
+.bmc-capsule::before, .bmc-dock::before { content: ''; position: absolute; inset: 0; z-index: -1; border: 1px solid var(--border); border-radius: inherit; background: var(--bg-card); background: color-mix(in srgb, var(--bg-card) 88%, transparent); box-shadow: var(--card-shadow); backdrop-filter: blur(18px) saturate(1.8); -webkit-backdrop-filter: blur(18px) saturate(1.8); }
 :root[data-glass='off'] .bmc-capsule::before, :root[data-glass='off'] .bmc-dock::before { background: var(--bg-card); backdrop-filter: none; -webkit-backdrop-filter: none; }
 .bmc-heading { min-width: 0; max-width: 65%; }
 .bmc-actions { flex-shrink: 0; }
@@ -19,7 +19,7 @@ body:has([data-browser-mobile-chrome][data-mode='page']) .settings-page[data-nat
 .bmc-title > svg { flex-shrink: 0; }
 .bmc-account { font-size: var(--ui-font-body); }
 .bmc-account > img { width: 28px; height: 28px; border-radius: 50%; object-fit: cover; }
-.bmc-dock { position: absolute; bottom: calc(env(safe-area-inset-bottom) / var(--uiz, 1) + 8px); left: 50%; translate: -50% 0; width: min(500px, calc(100vw / var(--uiz, 1) - 16px)); padding: 4px; }
+.bmc-dock { touch-action: pan-y; position: absolute; bottom: calc(env(safe-area-inset-bottom) / var(--uiz, 1) + 8px); left: 50%; translate: -50% 0; width: min(500px, calc(100vw / var(--uiz, 1) - 16px)); padding: 4px; }
 .bmc-destination { display: flex; flex: 1 1 0; min-width: 0; flex-direction: column; align-items: center; justify-content: center; gap: 3px; min-height: 48px; padding: 4px 2px; border: 0; border-radius: var(--radius-pill); color: var(--text-muted); background: transparent; font-family: inherit; font-size: var(--ui-font-caption); line-height: var(--ui-line-caption); cursor: pointer; }
 .bmc-destination > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .bmc-destination[aria-current] { background: var(--accent-light); color: var(--accent-ink); }
@@ -63,3 +63,30 @@ html[data-browser-rail] .mb-shell { left: calc(var(--bmc-rail-w) + env(safe-area
 .bmc-rail { position: absolute; top: 0; bottom: 0; left: 0; box-sizing: border-box; width: calc(var(--bmc-rail-w) + env(safe-area-inset-left) / var(--uiz, 1)); display: flex; flex-direction: column; align-items: center; gap: 4px; padding: calc(env(safe-area-inset-top) / var(--uiz, 1) + 8px) 0 calc(env(safe-area-inset-bottom) / var(--uiz, 1) + 10px) calc(env(safe-area-inset-left) / var(--uiz, 1)); background: var(--bg); border-right: 1px solid var(--border); pointer-events: auto; }
 .bmc-rail-cells { flex: 1 1 0; min-height: 0; align-self: stretch; overflow: hidden; display: flex; flex-direction: column; align-items: center; gap: 4px; }
 .bmc-rail .bmc-destination { flex: none; width: 62px; height: 58px; min-height: 0; border-radius: var(--radius-lg); }
+
+/* The phone home already has a frosted tray. Keep only the dock sampling below it. */
+body:has(.mb-main > .mb-view[data-view='homepage'] .hp-phone) .bmc-capsule::before {
+  background: var(--bg-card); border: 0; -webkit-backdrop-filter: none; backdrop-filter: none;
+}
+:root:not([data-glass='off']) body:has(.mb-main > .mb-view[data-view='homepage'] .hp-phone) .bmc-dock::before {
+  background: color-mix(in srgb, var(--bg-card) 78%, transparent); border: 0;
+  -webkit-backdrop-filter: blur(14px) saturate(1.35); backdrop-filter: blur(14px) saturate(1.35);
+}
+
+.bmc-track { pointer-events: none; position: absolute; inset: 4px; z-index: -1; }
+.bmc-track::before, .bmc-track::after {
+  content: ''; position: absolute; inset-block: 0; left: 0;
+  width: calc((100% + 2px) / var(--bmc-count) - 2px);
+  border-radius: var(--radius-pill); background: var(--accent-light);
+  transform: translateX(calc((100% + 2px) * var(--bmc-head, var(--bmc-at))));
+}
+.bmc-track::before { opacity: 0; }
+.bmc-dock .bmc-destination[aria-current] { background: transparent; }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion-fade='on']) .bmc-dock:not([data-tracking]) .bmc-track::after {
+    transition: transform var(--seg-edge-duration) var(--ease-surface);
+  }
+  :root:not([data-motion-fade='on'], [data-motion-theme='glide']) .bmc-dock[data-tracking] .bmc-track::before {
+    opacity: .6; transform: translateX(calc((100% + 2px) * var(--bmc-tail, var(--bmc-at)))) scale(.72);
+  }
+}
