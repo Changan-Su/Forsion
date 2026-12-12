@@ -801,7 +801,8 @@ async function run() {
     await win.screenshot({ path: path.join(home, 'agents-light.png') })
     assert.ok(await profile.evaluate((el) => el.getBoundingClientRect().width <= 762), 'Wide main view retains a readable profile width')
     await win.locator('.dv-edge-toggle').first().click()
-    await roster.waitFor({ state: 'detached' })
+    // In Tangu the roster lives inside the left workspace view, which stays mounted (hidden) when the panel collapses.
+    await roster.waitFor({ state: 'hidden' })
     await win.waitForTimeout(250)
     assert.ok(await profile.evaluate((el) => el.getBoundingClientRect().width <= 762), 'Collapsing the native side panel must not stretch form controls')
     await win.locator('.dv-edge-toggle').first().click()
@@ -901,6 +902,8 @@ async function run() {
     assert.ok(wideNav.tabs.find((b) => b.text === 'Collaboration').w > wideNav.tabs.find((b) => b.text === 'MCP').w, 'Tabs are sized by their labels, not split evenly')
     await win.screenshot({ path: path.join(home, 'agents-english-wide-tabs.png') })
     await agentsBack.click()
+    // Back returns to the most recently active chat tab; the opening line belongs to a new chat, so start one.
+    await win.locator('.t2o-head [data-act="new-chat"]').click()
     // 开场(英文界面):新对话的输入卡上方一行;点「View」算看过,这一行就没了;本机的「上次看到哪」被推到现在。
     const opening = win.locator('[data-self-opening]')
     await opening.waitFor()
