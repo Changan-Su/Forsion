@@ -53,12 +53,17 @@ export function AmadeusDrawingView({ leaf, extendView }: ViewProps) {
   }, [leaf.id])
   // The phone's handle stays here: the right panel's Library tab and properties are not served in the phone shell (the library
   // is a row of the More menu), so it never goes into the registry the Library tab follows.
+  // A handle without menuItems = a Xuan that knows the desktop shell but not 'page' (it hid its menu button for a head row this
+  // view does not draw on a phone): take registerShell away again, and the canvas puts its own menu button back.
+  const [noPageMenu, setNoPageMenu] = useState(false)
+  useEffect(() => { if (!pageShell) setNoPageMenu(false) }, [pageShell])
   const registerPageShell = useCallback((next: BoardShell) => {
+    if (typeof next.menuItems !== 'function') { setNoPageMenu(true); return () => {} }
     setShell(next)
     return () => setShell((cur) => (cur === next ? null : cur))
   }, [])
   // The rows, read fresh each time the menu opens (a getter on the object itself: the engine keeps reading `more` through it,
-  // so a toggle's check follows). A handle without menuItems (a Xuan that cannot do the page shell) lists nothing.
+  // so a toggle's check follows).
   const menuShell = pageShell && typeof shell?.menuItems === 'function' ? shell : null
   useNativeChromeExtras(menuShell ? {
     where: 'main',
@@ -119,7 +124,7 @@ export function AmadeusDrawingView({ leaf, extendView }: ViewProps) {
         // Both only from the main area (shellHost): in a side panel the extension would cover the whiteboard itself (inline
         // extension) and the Library tab follows the main area, so there the canvas keeps its own menu, library and left-side panel.
         // The phone shell gets a handle too (pageShell), for the page's More menu only: no head row, no right-panel properties.
-        registerShell={shellHost ? registerShell : pageShell ? registerPageShell : undefined} shellMode={pageShell ? 'page' : undefined}
+        registerShell={shellHost ? registerShell : pageShell && !noPageMenu ? registerPageShell : undefined} shellMode={pageShell ? 'page' : undefined}
         onRequestProps={shellHost ? onRequestProps : undefined} />
       {shellHost && shell && <BoardHead leafId={leaf.id} path={drawingPath} shell={shell} t={t} />}
       {preview && <>
