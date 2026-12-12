@@ -31,14 +31,16 @@ import {
   type TanguSessionTarget,
   type TanguStartChatOptions,
   type TanguStartChatResult,
+  type UsageChatMatch,
 } from '@amadeus/plugins/tanguSeam'
-import { activeChatModelId, useApp, type AppState } from './stores/appStore'
+import { activeChatModelId, currentAuthGeneration, useApp, type AppState } from './stores/appStore'
+import { sessionWorkspaceKey } from '../../../tangu-agent/src/contracts/clientTypes'
 import { stickyDefaults } from '../../../tangu-agent/src/contracts/sessionDefaults'
 import { agentStatusOfTarget, resolveStatusTarget, statusKey } from './stores/agentStatus'
 import { pipAgentClient } from './computerUsePipAgent'
 import { usePluginChat } from './stores/pluginChatStore'
 import type { TanguDesktopConfig } from './types'
-import { getSessionDetail, getAgentSchedules, getMuseLibrary, getMuseLibraryFile, getMuseStatus, getMuseTodos, patchMuseTodo } from './services/backendService'
+import { getSessionDetail, resolveLocalUsageChats, getAgentSchedules, getMuseLibrary, getMuseLibraryFile, getMuseStatus, getMuseTodos, patchMuseTodo } from './services/backendService'
 import { hasNativeFeature } from './features/runtime'
 import { completeInline, fimInline, FIM_UNAVAILABLE } from './services/inlineAi'
 import { translate } from './i18n'
@@ -597,6 +599,23 @@ export function installTanguProbe(fromTangu: Pick<TanguProbe, 'askInChat'> = {})
       createAgent: (input: Parameters<typeof createAgentForPlugin>[0], alive: () => boolean) => createAgentForPlugin(input, alive, agentImportDeps),
       importSessions: (input: Parameters<typeof importSessionsForPlugin>[0], alive: () => boolean) => importSessionsForPlugin(input, alive, agentImportDeps),
     } : {}),
+    ...(hasNativeFeature('tangu') ? { usageChats: async (keys: readonly string[]): Promise<readonly UsageChatMatch[]> => {
+      // Only interrogate the desktop's local engine, using the same auth-scoped listing as the chat sidebar.
+      if (!keys.length || window.tangu?.executionCapabilities?.host === false) return []
+      const generation = currentAuthGeneration()
+      const cfg = await waitBackend(5_000)
+      const host = window.tangu?.executionCapabilities?.host ?? (useApp.getState().desktopConfig?.mode === 'managed')
+      if (!cfg || !host || generation !== currentAuthGeneration()) return []
+      const sessions = await resolveLocalUsageChats(connectionTarget(cfg), keys)
+      if (generation !== currentAuthGeneration()) return []
+      const workspaces = useApp.getState().workspaces()
+      return sessions.map((session) => {
+        const projectKey = session.projectless ? null : sessionWorkspaceKey(session, workspaces)
+        const projectName = workspaces.find((workspace) => workspace.key === projectKey)?.name
+          || session.project_name || session.project_path?.split(/[\\/]/).filter(Boolean).at(-1) || null
+        return { key: session.key, sessionId: session.id, title: session.title, projectKey, projectName }
+      })
+    } } : {}),
     ...(hasNativeFeature('tangu') ? { openSession: async (id: string, alive: () => boolean = () => true) => {
       const cfg = await waitBackend(15_000);
       if (!cfg) throw new Error('Local engine is unavailable');

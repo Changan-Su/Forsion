@@ -9,9 +9,14 @@
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
+const { pathToFileURL } = require('url')
 const electron = require('./lib/launch-electron.cjs')
 
 const ROOT = path.join(__dirname, '..')
+// URL.pathname supplies the leading slash on POSIX and before the drive letter on Windows.
+const engineBase = '/@fs' + pathToFileURL(path.resolve(ROOT, '..', 'lcl', 'engine')).pathname
+const engineUrl = `${engineBase}/index.ts`
+const registryUrl = `${engineBase}/viewRegistry.ts`
 const PLUGIN_SRC = process.env.BLUEBIRD_PLUGIN_SRC || path.join(ROOT, '..', '..', 'Forsion-Instrumentality-Project', 'bluebird')
 const recipeVersion = JSON.parse(fs.readFileSync(path.join(PLUGIN_SRC, 'spaces/bluebird/space.json'), 'utf8')).version
 const timestamps = process.argv.includes('--timestamps')
@@ -91,12 +96,12 @@ async function run() {
       if (await button.count().catch(() => 0)) { await button.click().catch(() => {}); break }
     }
     try {
-      await win.waitForFunction(async () => {
-        const engine = await import('/@fs/Users/suqingyuan/Documents/Project/Forsion/Forsion-Genesis/lcl/engine/index.ts')
+      await win.waitForFunction(async engineUrl => {
+        const engine = await import(engineUrl)
         return engine.useSpaceStore.getState().spaces.some((space) => space.id === 'bluebird')
-      }, null, { timeout: 20000 })
+      }, engineUrl, { timeout: 20000 })
     } catch (error) {
-      const diagnostic = await win.evaluate(async () => {
+      const diagnostic = await win.evaluate(async ({ engineUrl, registryUrl }) => {
         const pluginStore = await import('/src/amadeus/plugins/pluginStore.ts').then((m) => {
           const s = m.usePluginStore.getState()
           return {
@@ -107,7 +112,7 @@ async function run() {
             errors: s.lastSetupError,
           }
         }).catch((e) => ({ importError: String(e) }))
-        const registeredViews = await import('/@fs/Users/suqingyuan/Documents/Project/Forsion/Forsion-Genesis/lcl/engine/viewRegistry.ts')
+        const registeredViews = await import(registryUrl)
           .then((m) => m.allViews().map((v) => v.type))
           .catch((e) => [`importError:${String(e)}`])
         await import('/src/userSpaces.tsx').then((m) => m.loadUserSpaces()).catch((e) => {
@@ -123,27 +128,27 @@ async function run() {
           plugins: (await window.amadeus?.listPlugins?.().catch((e) => [{ error: String(e) }]))?.map((p) => ({ id: p.id, version: p.version, blocked: p.blocked })),
           pluginStore,
           registeredViews,
-          registeredSpaces: await import('/@fs/Users/suqingyuan/Documents/Project/Forsion/Forsion-Genesis/lcl/engine/index.ts')
+          registeredSpaces: await import(engineUrl)
             .then((m) => m.useSpaceStore.getState().spaces.map((space) => space.id))
             .catch((e) => [`importError:${String(e)}`]),
           ribbonAfterManualLoad: [...document.querySelectorAll('.rb-space')].map((el) => el.getAttribute('aria-label') || el.getAttribute('title') || el.textContent),
         }
-      })
+      }, { engineUrl, registryUrl })
       await win.screenshot({ path: path.join(shots, 'bluebird-space-timeout.png'), fullPage: true })
       console.error('Bluebird Space 未注册:', JSON.stringify({ ...diagnostic, messages: messages.slice(-40) }))
       throw error
     }
-    await win.evaluate(async () => {
-      const engine = await import('/@fs/Users/suqingyuan/Documents/Project/Forsion/Forsion-Genesis/lcl/engine/index.ts')
+    await win.evaluate(async engineUrl => {
+      const engine = await import(engineUrl)
       engine.setActiveSpace('bluebird')
-    })
+    }, engineUrl)
     await win.waitForTimeout(1200)
 
     // Reproduce the reported upgrade shape: the previous run exited in Bluebird with a one-pane legacy
     // plugin view, while the recipe marker had already been stamped 2.0.0. Reloading must migrate both
     // the named slot and the current-layout blob after the plugin Space registers asynchronously.
-    const seeded = await win.evaluate(async folder => {
-      const engine = await import('/@fs/Users/suqingyuan/Documents/Project/Forsion/Forsion-Genesis/lcl/engine/index.ts')
+    const seeded = await win.evaluate(async ({ engineUrl, folder }) => {
+      const engine = await import(engineUrl)
       const workspace = engine.useWorkspace.getState()
       if (!workspace.api) return false
       workspace.api.clear()
@@ -156,21 +161,21 @@ async function run() {
       localStorage.setItem('forsion_tangu_active_space', 'bluebird')
       localStorage.setItem('plugin.bluebird.workFolder', folder)
       return true
-    }, fixtureFolder)
+    }, { engineUrl, folder: fixtureFolder })
     check('已构造 2.0.0 单栏旧布局', seeded)
     await win.reload({ waitUntil: 'domcontentloaded' })
-    await win.waitForFunction(async expectedVersion => {
-      const engine = await import('/@fs/Users/suqingyuan/Documents/Project/Forsion/Forsion-Genesis/lcl/engine/index.ts')
+    await win.waitForFunction(async ({ engineUrl, expectedVersion }) => {
+      const engine = await import(engineUrl)
       const state = engine.useSpaceStore.getState()
       const workspace = engine.useWorkspace.getState()
       const recipe = JSON.parse(localStorage.getItem('forsion_space_recipe_ver') || '{}')
       const main = (workspace.api?.panels || []).filter((panel) => panel.params?.__loc === 'main')
       return state.activeSpaceId === 'bluebird' && recipe.bluebird === expectedVersion && main.length === 3
-    }, recipeVersion, { timeout: 30000 })
+    }, { engineUrl, expectedVersion: recipeVersion }, { timeout: 30000 })
     await win.waitForTimeout(1200)
 
-    const state = await win.evaluate(async () => {
-      const engine = await import('/@fs/Users/suqingyuan/Documents/Project/Forsion/Forsion-Genesis/lcl/engine/index.ts')
+    const state = await win.evaluate(async engineUrl => {
+      const engine = await import(engineUrl)
       const panels = (engine.useWorkspace.getState().api?.panels || []).map((panel) => ({
         id: panel.id,
         type: panel.params?.__type,
@@ -188,7 +193,7 @@ async function run() {
         main,
         legacyQa: document.body.textContent?.includes('AI 问答') ?? false,
       }
-    })
+    }, engineUrl)
 
     const mainViews = state.main.map((panel) => panel.type)
     check('活动 Space = bluebird', state.active === 'bluebird', `actual=${state.active}`)
@@ -261,8 +266,8 @@ async function run() {
     }
     await win.waitForTimeout(500)
     await win.screenshot({ path: path.join(shots, 'bluebird-space.png'), fullPage: true })
-    const independent = await win.evaluate(async () => {
-      const engine = await import('/@fs/Users/suqingyuan/Documents/Project/Forsion/Forsion-Genesis/lcl/engine/index.ts')
+    const independent = await win.evaluate(async engineUrl => {
+      const engine = await import(engineUrl)
       const doc = engine.useWorkspace.getState().api.panels.find(p => p.params.__type === 'amadeus-editor')
       const scroller = [...doc.group.element.querySelectorAll('*')].find(el => el.scrollHeight > el.clientHeight + 100 && /auto|scroll/.test(getComputedStyle(el).overflowY))
       const media = document.querySelector('.bb-native .bb-media')
@@ -272,15 +277,15 @@ async function run() {
       await new Promise(r => requestAnimationFrame(r))
       const after = media.getBoundingClientRect().toJSON()
       return scroller.scrollTop > 0 && before.x === after.x && before.y === after.y && before.height === after.height
-    })
+    }, engineUrl)
     check('滚动长文档不移动视频区域', independent)
     if (timestamps) {
-      await win.evaluate(async () => {
-        const engine = await import('/@fs/Users/suqingyuan/Documents/Project/Forsion/Forsion-Genesis/lcl/engine/index.ts')
+      await win.evaluate(async engineUrl => {
+        const engine = await import(engineUrl)
         const api = engine.useWorkspace.getState().api
         const panel = api.panels.find(p => p.params.__type === 'plugin:bluebird:folder')
         api.removePanel(panel)
-      })
+      }, engineUrl)
       await win.locator('.bb-native').waitFor({ state: 'detached' })
       await win.locator('a[href="#bluebird=local-fixture&t=5"]').click()
       await win.waitForFunction(() => {

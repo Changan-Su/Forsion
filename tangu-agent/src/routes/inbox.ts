@@ -8,7 +8,7 @@
  *   DELETE /agent/inbox/:id                                                   软删
  *   POST   /agent/inbox/pull                                                  手动拉服务端广播
  *   POST   /agent/inbox/:id/claim { client? }                                  领取广播附件(发放 / 条件裁决全在服务端)
- *   POST   /agent/inbox { title, body? }                                      本地系统消息(桌面壳用:插件引导提醒等)
+ *   POST   /agent/inbox { title, body?, sender_id?, idempotencyKey? }          本地系统消息(桌面壳用:插件引导提醒等)
  *
  * 时间纪律:写入/比较一律 JS 生成的 UTC 'YYYY-MM-DD HH:MM:SS' 串(不用 SQL CURRENT_TIMESTAMP 比较——
  * 外部 PG 的它是服务器本地墙钟);响应统一过 ts() 归一(PG host 回 Date、SQLite 回字符串)。
@@ -17,7 +17,7 @@
  * DELETE=软删,理由见 migrate.ts。
  */
 import { Router } from 'express';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { authMiddleware, AuthRequest } from '../core/http.js';
 import { deps } from '../seams/runtime.js';
 import { query } from '../core/db.js';
@@ -293,13 +293,40 @@ router.post('/agent/inbox', authMiddleware, async (req: AuthRequest, res) => {
     const title = String(req.body?.title || '').trim().slice(0, 200);
     if (!title) return res.status(400).json({ detail: 'title 必填' });
     const body = String(req.body?.body || '').trim().slice(0, 4000);
-    const senderId = String(req.body?.sender_id || 'desktop').trim().slice(0, 64) || 'desktop';
+    const source = String(req.body?.sender_id || 'desktop').trim() || 'desktop';
+    const senderId = source.slice(0, 64);
+    const key = req.body?.idempotencyKey;
+    if (key !== undefined && (typeof key !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(key))) {
+      return res.status(400).json({ detail: 'Invalid idempotencyKey' });
+    }
     const id = randomUUID();
-    await query(
-      `INSERT INTO inbox_messages (id, user_id, title, body, sender_kind, sender_id)
-       VALUES (?, ?, ?, ?, 'system', ?)`,
-      [id, userId, title, body, senderId],
-    );
+    if (key === undefined) {
+      await query(
+        `INSERT INTO inbox_messages (id, user_id, title, body, sender_kind, sender_id)
+         VALUES (?, ?, ?, ?, 'system', ?)`,
+        [id, userId, title, body, senderId],
+      );
+    } else {
+      // plugin:<id> 可能长于 sender_id。保留显示列的截断规则，用完整来源区分同前缀插件（外部键不含 /）。
+      // 用原始 UTF-16 码元，避免 UTF-8 把孤立代理项与替换字符编码成相同的字节。
+      const lossless = source === senderId && !/[\uD800-\uDFFF]/u.test(source);
+      const scopedKey = lossless ? key : `${createHash('sha256').update(source, 'utf16le').digest('hex')}/${key}`;
+      const inserted = await query<{ id: string }[]>(
+        `INSERT INTO inbox_messages (id, user_id, title, body, sender_kind, sender_id, idempotency_key)
+         VALUES (?, ?, ?, ?, 'system', ?, ?)
+         ON CONFLICT (user_id, sender_kind, sender_id, idempotency_key) WHERE idempotency_key IS NOT NULL
+         DO NOTHING RETURNING id`,
+        [id, userId, title, body, senderId, scopedKey],
+      );
+      if (!inserted.length) {
+        const [original] = await query<{ id: string }[]>(
+          `SELECT id FROM inbox_messages WHERE user_id = ? AND sender_kind = 'system' AND sender_id = ? AND idempotency_key = ?`,
+          [userId, senderId, scopedKey],
+        );
+        if (!original) throw new Error('Original inbox message unavailable');
+        return res.json({ ok: true, id: original.id });
+      }
+    }
     forwardInboxToChannels({ userId, title, body, senderKind: 'system', senderId });
     res.json({ ok: true, id });
   } catch (e: any) {

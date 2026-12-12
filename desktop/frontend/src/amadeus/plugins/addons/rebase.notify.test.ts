@@ -45,6 +45,21 @@ describe('G-ui 12 结局信的收件箱期限', () => {
     resetAddonRebaseForTest()
   })
 
+  it('idempotency: a persisted job retries the same outcome with the same key, distinct from other outcomes and jobs', async () => {
+    post.mockRejectedValueOnce(new Error('timeout')).mockResolvedValue({ ok: true, id: 'letter' })
+    useAddonRebase.setState({ jobs: [job({ phase: 'ready' })] })
+    await notifyAll()
+    resetAddonRebaseForTest()
+    await notifyAll()
+    useAddonRebase.setState({ jobs: [job({ phase: 'interrupted' }), job({ id: B, phase: 'ready' })] })
+    await notifyAll()
+    const keys = post.mock.calls.map(([, m]) => m.idempotencyKey)
+    expect(keys).toHaveLength(4)
+    expect(keys[0]).toMatch(/^[a-zA-Z0-9_.:-]{1,128}$/)
+    expect(keys[1]).toBe(keys[0])
+    expect(new Set(keys).size).toBe(3)
+  })
+
   it('一封挂住过了期限:同一轮接着发下一个作业的;挂住的那封不补发;晚到的回包照记说过 + 信的 id', async () => {
     let release: ((r: Reply) => void) | null = null
     post.mockImplementationOnce(() => new Promise((r) => { release = r as (r: Reply) => void }) as never).mockResolvedValue({ ok: true, id: 'letter-b' } as never)

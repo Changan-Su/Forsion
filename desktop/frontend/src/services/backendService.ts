@@ -184,6 +184,12 @@ export async function synthesizeTts(
 export const listSessions = (t: EngineTarget, archived = false) =>
   request<{ sessions: SessionRecord[] }>(t, `/agent/sessions?archived=${archived}&app_id=${encodeURIComponent(AGENT_APP_ID)}`).then((r) => r.sessions)
 
+export const resolveLocalUsageChats = (target: EngineTarget, keys: readonly string[]) =>
+  request<{ sessions: Array<Pick<SessionRecord, 'id' | 'title' | 'project_path' | 'project_name' | 'projectless'> & { key: string }> }>(
+    target, '/agent/sessions/usage-matches', {
+      method: 'POST', body: JSON.stringify({ app_id: AGENT_APP_ID, keys }),
+    }).then((result) => result.sessions)
+
 export const createSession = (
   t: EngineTarget,
   init?: { title?: string; model_id?: string; emoji?: string; project_path?: string; project_name?: string; projectless?: boolean; agent_config?: AgentConfig },
@@ -1802,7 +1808,7 @@ export const claimOnEngine = (t: EngineTarget, id: string, client?: string) =>
 export const claimInboxAttachment = async (t: EngineTarget, id: string, client?: string) =>
   cloudId(id) ? requiredInboxChannel().claim(id, client)
     : usesClientInbox() ? Promise.reject(new Error('Cloud inbox unavailable')) : claimOnEngine(t, id, client)
-export const postInboxMessage = (t: EngineTarget, msg: { title: string; body?: string; sender_id?: string }) =>
+export const postInboxMessage = (t: EngineTarget, msg: { title: string; body?: string; sender_id?: string; idempotencyKey?: string }) =>
   usesClientInbox() ? Promise.resolve({ ok: false, id: '' })
     : request<{ ok: boolean; id: string }>(t, '/agent/inbox', { method: 'POST', body: JSON.stringify(msg) })
 

@@ -53,6 +53,8 @@ import { MuseStarters } from './chat2/MuseStarters'
 import { freshCenterOn, startersPlace } from './chat2/freshLayout'
 import { NEW_CHAT_DRAFT } from './chat2/composerDrafts'
 import { FloatingToc } from './chat2/FloatingToc'
+import { PullReview, ReviewContext } from './chat2/PullReview'
+import type { ReviewTarget } from './chat2/pullReviewModel'
 import { TaskSummary } from './chat2/TaskSummary'
 import { useChatPageMenu } from './chat2/chatPageMenu'
 import { useChangeTrailDriver } from './chat2/changeTrail'
@@ -948,7 +950,10 @@ export function ChatView({ leaf, params }: ViewProps) {
     if (refs.length) s.appendRefs(refs)
   }
 
+  const [review, setReview] = useState<ReviewTarget>()
+  const showReview = review && review.sessionId === activeId && !canvasOn && !params.childSurface
   return (
+    <ReviewContext.Provider value={params.childSurface || canvasOn || window.tangu?.remoteCaller || sessionElsewhere ? null : setReview}>
     <ToolCardDeskContext.Provider value={toolCardDesk}>
     <div
       ref={registerChatView}
@@ -1345,7 +1350,7 @@ export function ChatView({ leaf, params }: ViewProps) {
         * 锚在整列(.t2-chat-col,含输入框区);滚动条仍在最右缘(卡片右侧留 --tsum-gut 让 thumb 落位)。
         * 够宽才显示(容器查询),见 chat2.css .t2-rail */}
       {/* 画布模式下右侧车道收起,舞台铺满(刚切过去那 450ms 留着播卡片往右收);切回对话原样回来 */}
-      {!params.childSurface && (!canvasOn || railOut) && <div className="t2-rail" data-off={canvasOn ? '' : undefined}>
+      {!params.childSurface && (!canvasOn || railOut) && <div className="t2-rail" data-off={canvasOn || showReview ? '' : undefined}>
         {/* 后台记忆维护的观察者(12-05 起没有界面:状态条撤掉,提醒 / 留痕 / 图标回流照旧) */}
         {activeId && s.historianEnabled && <HistorianStatus key={activeId} sessionId={activeId} />}
         <TaskSummary
@@ -1395,13 +1400,15 @@ export function ChatView({ leaf, params }: ViewProps) {
         />
       </div>}
       </div>
-      {deskEnabled && activeId && !childSelections[activeId] && !canvasOn ? (
+      {showReview && <PullReview key={JSON.stringify(review)} target={review} readOnly={!!params.readOnly} close={() => setReview(undefined)} />}
+      {deskEnabled && activeId && !childSelections[activeId] && !canvasOn && !showReview ? (
         <AgentDesk sessionId={activeId} onQuote={deskQuote} switcher={<DeskSwitch sessionId={activeId} />}
           humanPanel={<HumanDeskPanel sessionId={activeId} switcher={<DeskSwitch sessionId={activeId} />} />} />
       ) : null}
       {!params.childSurface && activeId ? <ChildChatPanel key={activeId} parentId={activeId} /> : null}
     </div>
     </ToolCardDeskContext.Provider>
+    </ReviewContext.Provider>
   )
 }
 

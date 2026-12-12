@@ -12,6 +12,8 @@ import {
 } from './amadeus/settings'
 import { syncVaultRoot } from './amadeus/vaultList'
 
+export const CONTENT_LIBRARY_KINDS = ['human'] as const
+
 interface Host extends ContentSyncOwnershipHost {
   gate: LegacyHumanGate
   workspaceDir(): string
@@ -38,6 +40,7 @@ export function createContentSyncHost(host: Host) {
     }),
     merge: (path, ours, base, theirs) => mergeSyncContent(path, ours, base, theirs, dataDir()),
     mergeFamilies: CONTENT_MERGE_FAMILIES,
+    libraryKinds: CONTENT_LIBRARY_KINDS,
     settingsPartition: CONTENT_SETTINGS_PARTITION,
     mirrorRetire: MIRROR_RETIRE,
     agentFiles,

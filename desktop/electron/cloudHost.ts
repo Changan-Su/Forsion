@@ -59,12 +59,14 @@ export interface CloudHost {
     recoverRows?(o:import('./contentSyncHost').HumanRecoveryRequest): Promise<{restored:number;skipped:number}>
     /** 12-09 起(可选,卡三 §10.2a):小组件数据的删除意图;同 agentFiles.widgetPurgeIntents。 */
     widgetPurgeIntents?(): Promise<Array<{id:string;at:number}>>
+    /** 卡三起:宿主声明交给 Extend 新同步的库(现在是 ['human'],即「我的资料」)。老宿主没有 → Extend 不接手 human/。 */
+    libraryKinds?: readonly string[]
     /** 12-09 起(可选,卡三 §7 D7):发布 Human 库之前记下最低能跟上的 Extend 版本;之后低于它的 Extend 拿到的 roots() 为空、claim / changed 被拒。 */
     retireLegacyHuman?(o:{minExtend:string}): Promise<void>
     /** 智库同步第 2 步起(可选):按库根的认领(契约 §3.7、实现期修订 H-1 第 5 条;contentSyncHost.contentSyncOwnershipV2)。
      *  有它 → 新 Extend 不再调 claim / changed;老宿主没有 → Extend 进兼容模式。claim / changed 原样留给老 Extend。 */
     ownership?: {
-      /** 全局认领时合并全部旧条目根、镜像停。已有 V2 就先把遮罩落盘,保留 human 归属和代次。无 V2 时只读,归 content。读不了就抛。 */
+      /** 只读。全局认领时在内存中合并全部旧条目根、镜像停。保留 V2 的 human 归属和代次,无 V2 时归 content。读不了就抛。 */
       get(account:string): Promise<SyncOwnership>
       /** 先撤后给、读回核对、失败回滚再抛;human 没变不碰引擎;保留盘上的 mirror:'off'、mirrorRetired 和交接代次,最后按新遮罩重建旧引擎。 */
       set(o:SyncOwnership,account:string): Promise<void>

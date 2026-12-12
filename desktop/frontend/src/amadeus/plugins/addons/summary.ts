@@ -56,6 +56,11 @@ const BUCKET_OF: Partial<Record<AddonState, Bucket>> = {
   merged: 'merged',
   faulted: 'stopped', failed: 'stopped', 'base-too-old': 'stopped', 'base-missing': 'stopped', 'base-off': 'stopped', blocked: 'stopped', unreadable: 'stopped',
 }
+// 补发时使用和正文相同的分类，避免等价状态或切换语言产生第二封。
+export function addonSummaryBucket(a: AddonSummaryAddon): Bucket | undefined {
+  return (a.state === 'merged' && a.mergedElsewhere) || (a.state === 'sample-checking' && a.sampleStalled) ? 'stopped' : BUCKET_OF[a.state]
+}
+
 /** 一段里各类的先后:先好消息(方案里那句「2 个照常，1 个少一处，1 个没对上已暂停」的顺序),再要你做事的,最后没在跑的。 */
 const ORDER: readonly Bucket[] = ['ok', 'partial', 'mismatch', 'dataChanged', 'sampleFailed', 'sampleChecking', 'merged', 'stopped']
 /** 每类最多点几个名字。 */
@@ -77,7 +82,7 @@ function paragraph(b: AddonSummaryBase): string | null {
     if (a.notShown > 0) { ui.push(a.name); uiCount += a.notShown }
     if (a.similar) similar.push(a.name)
     if (a.state === 'not-shown') continue // 不写成照常:只在「挂在界面上」那一句
-    const bucket = (a.state === 'merged' && a.mergedElsewhere) || (a.state === 'sample-checking' && a.sampleStalled) ? 'stopped' : BUCKET_OF[a.state]
+    const bucket = addonSummaryBucket(a)
     if (bucket) groups.set(bucket, [...(groups.get(bucket) ?? []), a.name])
   }
   const parts = ORDER.filter((k) => groups.has(k)).map((k) => translate(`pluginhost.addonSummary.${k}`, { n: groups.get(k)!.length, names: names(groups.get(k)!) }))

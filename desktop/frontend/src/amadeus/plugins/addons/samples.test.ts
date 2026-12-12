@@ -17,7 +17,7 @@ import type { PluginContext } from '../types'
 
 const env = vi.hoisted(() => ({
   sources: [] as ExternalPluginSource[],
-  inbox: [] as { sender: string; title: string; body: string }[],
+  inbox: [] as { sender: string; title: string; body: string; idempotencyKey?: string }[],
 }))
 vi.mock('../../api', () => ({
   amadeus: {
@@ -28,8 +28,8 @@ vi.mock('../../api', () => ({
 }))
 vi.mock('../../../services/backendService', async (importOriginal) => ({
   ...await importOriginal<object>(),
-  postInboxMessage: vi.fn(async (_t: unknown, m: { title: string; body?: string; sender_id?: string }) => {
-    env.inbox.push({ sender: m.sender_id ?? '', title: m.title, body: m.body ?? '' })
+  postInboxMessage: vi.fn(async (_t: unknown, m: { title: string; body?: string; sender_id?: string; idempotencyKey?: string }) => {
+    env.inbox.push({ sender: m.sender_id ?? '', title: m.title, body: m.body ?? '', idempotencyKey: m.idempotencyKey })
     return { id: 'm' }
   }),
 }))
@@ -324,6 +324,87 @@ describe('① 什么时候跑 / ② 先扣着再启用', () => {
 })
 
 describe('③ 汇总信等样例', () => {
+  const expireWait = async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(Date.now() + control.ADDON_SUMMARY_SAMPLE_WAIT_MS + 1)
+    control.runAddonCheckup()
+    await settle(12)
+    vi.useRealTimers()
+  }
+
+  it.each([false, true])('idempotency: settling a silent base keeps the checking summary sender and key (earlier failure: %s)', async (failedFirst) => {
+    await startOnV1()
+    if (failedFirst) {
+      const { postInboxMessage } = await import('../../../services/backendService')
+      vi.mocked(postInboxMessage).mockRejectedValueOnce(new Error('offline'))
+      await relaunch([BASE('2.0.0'), ADDON()])
+      await expireWait()
+      expect(env.inbox).toHaveLength(0)
+    }
+    const pending = JSON.parse(localStorage.getItem(control.ADDON_UPGRADES_KEY) ?? '{"v":1,"items":{}}')
+    if (failedFirst) expect(pending.letters).toHaveLength(1)
+    pending.items.muted = { base: 'calendar', from: '0.9.0', to: '1.0.0', at: 1 }
+    localStorage.setItem(control.ADDON_UPGRADES_KEY, JSON.stringify(pending))
+    for (let i = 0; i < 2; i++) {
+      await relaunch([BASE('2.0.0'), ADDON(), src('calendar', ''), src('muted', '', { apiVersion: 2, extends: [{ id: 'calendar' }] })], { disabled: ['muted'] })
+      await expireWait()
+    }
+    expect(env.inbox).toHaveLength(2)
+    expect(env.inbox[0].body).not.toContain('calendar')
+    expect(env.inbox[1]).toEqual(env.inbox[0])
+  })
+
+  it('idempotency: replaying a legacy summary binds its displayed starting version before pruning', async () => {
+    await startOnV1()
+    const oldKey = 'addon.summary.' + 'a'.repeat(21)
+    const items = {
+      other: { base: 'flashcards', from: '0.9.0', to: '2.0.0', at: 1 },
+      next: { base: 'flashcards', from: '1.0.0', to: '2.0.0', at: 2 },
+    }
+    const scope = [
+      ['other', '1.0.0', 'flashcards', '0.9.0', '2.0.0', 1, false, false],
+      ['next', '0.1.0', 'flashcards', '1.0.0', '2.0.0', 2, true, false],
+      ['flashcards', 'other', '1.0.0', 'ok', 0, false],
+      ['flashcards', 'next', '0.1.0', 'sampleChecking', 0, false], ['flashcards', ''],
+    ].map((p) => JSON.stringify(p)).sort().join('\n')
+    localStorage.setItem(control.ADDON_UPGRADES_KEY, JSON.stringify({ v: 1, items, letters: [{ scope, idempotencyKey: oldKey }] }))
+    for (let i = 0; i < 2; i++) {
+      await relaunch([BASE('2.0.0'), ADDON(), src('other', "ctx.base.commands.after('export', () => {})", { apiVersion: 2, extends: [{ id: 'flashcards' }] })])
+      await expireWait()
+    }
+    expect(env.inbox[0].body).toContain('从 0.9.0 换到 2.0.0')
+    expect(env.inbox[0].idempotencyKey).toBe(oldKey)
+    expect(env.inbox[1].body).toContain('从 1.0.0 换到 2.0.0')
+    expect(env.inbox[1].idempotencyKey).not.toBe(oldKey)
+  })
+
+  it.each([false, true])('idempotency: a successful checking summary keeps its key until settlement (with sibling: %s)', async (sibling) => {
+    const sources = (version: string) => [BASE(version), ADDON(), ...(sibling ? [
+      src('other', "ctx.base.commands.after('export', () => {})", { apiVersion: 2, extends: [{ id: 'flashcards' }] }),
+    ] : [])]
+    const pending = () => JSON.parse(localStorage.getItem(control.ADDON_UPGRADES_KEY)!)
+    await relaunch(sources('1.0.0'))
+    for (let i = 0; i < 2; i++) {
+      await relaunch(sources('2.0.0'))
+      expect(runs).toHaveLength(1)
+      if (sibling && !i) expect(Object.keys(pending().items).sort()).toEqual(['next', 'other'])
+      await expireWait()
+      expect(Object.keys(pending().items)).toEqual(['next'])
+    }
+    expect(env.inbox).toHaveLength(2)
+    expect(env.inbox[0].body).toContain('还在核对')
+    if (sibling) expect(env.inbox[0].body).toContain('other')
+    expect(env.inbox[0].idempotencyKey).toMatch(/^addon\.summary\./)
+    expect(env.inbox[1]).toEqual(env.inbox[0])
+    await relaunch(sources('2.0.0'))
+    runs[0].resolve({ result: 'passed', cases: 1 })
+    await settle(12)
+    expect(env.inbox).toHaveLength(3)
+    expect(env.inbox[2].body).toContain('照常')
+    expect(env.inbox[2].idempotencyKey).not.toBe(env.inbox[0].idempotencyKey)
+    expect(pending()).toEqual({ v: 1, items: {} })
+  })
+
   it('等到第 1 期的 20 秒上限之后、样例还没跑完 → 照样等;跑完才写', async () => {
     await startOnV1()
     await relaunch([BASE('2.0.0'), ADDON()])

@@ -30,6 +30,8 @@ export interface BuildPayloadOpts {
   /** 记账归因(api_usage_logs.project_source),与提示词分层解耦:后台任务(压缩/Historian)传 appId
    *  归进应用桶而 projectSource 留空保持指令干净。缺省时云端盖印回退 projectSource。 */
   usageSource?: string;
+  /** Opaque key for personal usage analytics, sent only to the Forsion billing relay. */
+  usageSessionKey?: string;
   /** 客户端面标识 `<desktop|web|mobile>/<版本>`(api_usage_logs.client,与 projectSource 正交)。
    *  来自 run 的 input.client(已过 /agent/runs 的白名单闸);runtime 接缝会让压缩/Historian/vision/
    *  子代理等派生调用自动继承。仅无用户 run 来源的服务端定时任务保持为空。 */
