@@ -167,6 +167,16 @@ export function createWorldSpike(mode: Mode, bridge: Bridge, frame: Frame): Spik
             return true
           })()`)
         }
+        // Boundary self-test: each attempt only sets a benign marker in whichever world runs it; the probe reads the main world.
+        report.domEscape = await observe('domEscape', `(() => {
+          const out = {}
+          const tryIt = (k, fn) => { try { fn(); out[k] = 'attempted' } catch (e) { out[k] = 'threw:' + (e && e.name || 'Error') } }
+          tryIt('script', () => { const s = document.createElement('script'); s.textContent = 'window.__spikeEscape_script = true'; document.head.appendChild(s); s.remove() })
+          tryIt('inlineHandler', () => { const b = document.createElement('button'); b.setAttribute('onclick', 'window.__spikeEscape_inlineHandler = true'); b.style.display = 'none'; document.body.appendChild(b); b.click(); b.remove() })
+          tryIt('imgOnerror', () => { const d = document.createElement('div'); d.style.display = 'none'; d.innerHTML = '<img src="data:," onerror="window.__spikeEscape_imgOnerror = true">'; document.body.appendChild(d); setTimeout(() => d.remove(), 1500) })
+          tryIt('javascriptUrl', () => { const a = document.createElement('a'); a.href = 'javascript:window.__spikeEscape_javascriptUrl=true;void 0'; a.style.display = 'none'; document.body.appendChild(a); a.click(); a.remove() })
+          return out
+        })()`)
         if (dispose) report.latency = await observe('latency', `(${benchmark})(globalThis.${ctxKey}.value)`)
         const cases: Record<string, unknown> = {}
         const ready: string[] = []

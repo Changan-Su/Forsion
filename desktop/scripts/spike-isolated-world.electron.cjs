@@ -168,6 +168,13 @@ async function runOne(mode) {
             ? { status: 'reachable', fact: 'Main-world listener received the matching message' }
             : { status: 'unknown', fact: 'No matching message observed before timeout' }
           result.boundary.eval = classifyEvaluation(run.probe)
+          await new Promise(r => setTimeout(r, 1500))
+          const marks = await win.evaluate(() => Object.fromEntries(['script', 'inlineHandler', 'imgOnerror', 'javascriptUrl'].map(k => [k, window['__spikeEscape_' + k] === true])))
+          const attempt = run.probe?.domEscape || {}
+          const verdict = k => ({ status: marks[k] ? 'escaped' : 'blocked', fact: `attempt=${attempt[k] ?? 'missing'}; main-world marker ${marks[k] ? 'set' : 'absent'} after 1.5s` })
+          result.boundary.script = verdict('script')
+          result.boundary.inlineHandler = { onclick: verdict('inlineHandler'), imgOnerror: verdict('imgOnerror') }
+          result.boundary.javascriptUrl = verdict('javascriptUrl')
         }
       } finally {
         if (nonce) await win.evaluate(() => { window.__spikeMessageCleanup?.(); delete window.__spikeMessageCleanup; delete window.__spikeMessageReceived })
