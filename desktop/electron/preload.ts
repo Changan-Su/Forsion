@@ -34,6 +34,16 @@ export interface BackendStatus {
   lastError: string | null
 }
 
+// A speculative window can finish loading an empty document long before a click.
+if (new URLSearchParams(location.search).get('prepare') === '1') {
+  const paint = new PerformanceObserver((list) => {
+    if (!list.getEntriesByName('first-contentful-paint').length) return
+    paint.disconnect()
+    ipcRenderer.send('window:floatingPainted')
+  })
+  paint.observe({ type: 'paint', buffered: true })
+}
+
 // Cache changes from the start of preload, including the interval before React subscribes.
 let currentAppearance: StartupAppearance = ipcRenderer.sendSync('appearance:initial')
 const appearanceListeners = new Set<(value: StartupAppearance) => void>()
@@ -855,6 +865,7 @@ const api = {
       return () => ipcRenderer.removeListener('desktopWindow:screensChanged', listener)
     },
   },
+  prepareFloatingPanel: (id: string): void => ipcRenderer.send('window:prepareFloating', id),
   openFloatingPanel: (opts: import('../shared/floatingPanel').FloatingPanelOpenOptions): Promise<{ id: string } | undefined> =>
     ipcRenderer.invoke('window:openFloating', opts),
   floatingReady: (id: string): Promise<import('../shared/floatingPanel').FloatingPanelOpenOptions | undefined> =>

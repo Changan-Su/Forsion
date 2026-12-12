@@ -22,6 +22,7 @@ import { DetachedRoot } from './DetachedRoot'
 import { UnitWindowRoot } from './UnitWindowRoot'
 import { MiniRoot } from './MiniRoot'
 import { SyncFocusCapability } from './sync/v2/SyncFocusCapability'
+import { installFloatingIntent } from './floatingIntent'
 import { FloatingRoot } from './FloatingRoot'
 import { PipRoot } from './PipRoot'
 import { installComputerUsePipHost } from './computerUsePipHost'
@@ -57,7 +58,10 @@ const isPreview = (() => { try { return location.hash === '#preview' } catch { r
 // 多窗口分流:主进程开卫星窗时经 ?window= 注入(detached=无 ribbon dockview / mini=悬浮卡片)。
 const kind = windowKind()
 try { document.documentElement.dataset.window = kind } catch { /* ignore */ }
-if (!isPreview && kind === 'main') installLocalUnitTaskbarIcon()
+if (!isPreview && kind === 'main') {
+  installLocalUnitTaskbarIcon()
+  installFloatingIntent()
+}
 
 // 首屏即按持久化 locale 设 <html lang>(同 FOUC 主题)。
 try { document.documentElement.lang = resolveInitialLocale() === 'zh' ? 'zh-CN' : 'en' } catch { /* ignore */ }
@@ -67,26 +71,34 @@ const platform = window.tangu?.platform
 if (platform === 'darwin') document.documentElement.dataset.platform = 'mac'
 if (platform === 'win32') document.documentElement.dataset.platform = 'win'
 
-// index.html 的 FOUC 脚本已设 data-theme/data-skin/data-bg/.dark;这里接管为 registry 校验过的 语言×主题色×背景色 并激活其 CSS。
-let initSeed: string | undefined
-let persistedLang: string | null = null
-try { initSeed = localStorage.getItem('forsion_theme_seed') || undefined } catch { /* private mode */ }
-// 在 applyTheme 覆写 forsion_theme_lang 之前先抓住原始值:磁盘语言(用户主题)首屏未加载会被回退到 lovable,
-// initThemes 据此把它接回来。
-try { persistedLang = localStorage.getItem('forsion_theme_lang') } catch { /* private mode */ }
 // Tangu 入口:打包版从引擎选中的目录取界面包(界面热更新 4b,coreTangu/load.ts),其余动态 import 编进宿主的那份。
 // 拿到之后再装主题 / 引擎、挂 React:dev 里 Tangu 的 <style> 是在 import 求值时插进去的、早于主题样式,打包版照这个先后。
 // ⚠️别写成顶层 await:Tangu 的 chunk 和共享表要从本入口的 chunk 里取宿主模块,入口等它们、它们等入口求值完 = 死锁,
 // 白屏且一个报错都没有(4b 实测)。
-void loadTanguEntry().then(async (activateTangu) => {
+async function startRenderer(): Promise<void> {
+  // 预热时只载入宿主代码。点击后才求值可热更新的界面包、连库和激活插件。
+  // FloatingRoot 挂载时会重取最新落点，覆盖启动期间的连续点击。
+  if (kind === 'floating') {
+    const query = new URLSearchParams(location.search)
+    if (query.get('prepare') === '1' && !await window.tangu?.floatingReady?.(query.get('id') ?? '')) return
+  }
+  const activateTangu = await loadTanguEntry()
   if (!isPreview) await startDesktopOnlineVault().catch((err) => recordError('init', err))
   boot(activateTangu)
-}, (err) => {
+}
+void startRenderer().catch((err) => {
   console.error('[tangu] Tangu UI failed to load:', err)
   recordError('init', err)
 })
 
 function boot(activateTangu: Parameters<typeof installEngine>[0]): void {
+  // index.html 的 FOUC 脚本已设 data-theme/data-skin/data-bg/.dark;这里接管为 registry 校验过的 语言×主题色×背景色 并激活其 CSS。
+  let initSeed: string | undefined
+  let persistedLang: string | null = null
+  try { initSeed = localStorage.getItem('forsion_theme_seed') || undefined } catch { /* private mode */ }
+  // 在 applyTheme 覆写 forsion_theme_lang 之前先抓住原始值:磁盘语言(用户主题)首屏未加载会被回退到 lovable,
+  // initThemes 据此把它接回来。
+  try { persistedLang = localStorage.getItem('forsion_theme_lang') } catch { /* private mode */ }
   // 主题/引擎初始化是模块级副作用,跑在 React 挂载之前 —— 任一处抛错都会让 React 永不挂载 = 白屏。
   // 包 try/catch:即便初始化失败也继续挂载(退化样式总好过白屏)。
   try {

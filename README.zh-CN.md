@@ -211,6 +211,7 @@ npm run dev
 | `desktop/` | `npm run build` | 构建 Electron 主进程、preload 与渲染层。 |
 | `desktop/` | `npm run dist` | 为当前平台生成安装包。 |
 | `desktop/` | `npm run e2e:editor` | 运行 Amadeus 编辑器端到端测试。 |
+| `desktop/` | `npm run build && npm run check:floatinglatency` | 在 Electron 中测量从侧栏点击到设置和商店浮窗显示的耗时。 |
 
 ### 运行 TUI 或无头服务
 

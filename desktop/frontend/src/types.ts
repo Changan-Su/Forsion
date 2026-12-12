@@ -1238,6 +1238,7 @@ declare global {
         onCursor(cb: (id: string, point: import('../../shared/desktopWindow').DesktopPoint | null, observedAt: number) => void): () => void
         onScreensChanged(cb: (screens: import('../../shared/desktopWindow').DesktopScreen[], placed: Record<string, import('../../shared/desktopWindow').DesktopRect>) => void): () => void
       }
+      prepareFloatingPanel?(id: string): void
       openFloatingPanel?(opts: import('../../shared/floatingPanel').FloatingPanelOpenOptions): Promise<{ id: string } | undefined>
       floatingReady?(id: string): Promise<import('../../shared/floatingPanel').FloatingPanelOpenOptions | undefined>
       onFloatingTarget?(cb: (opts: import('../../shared/floatingPanel').FloatingPanelOpenOptions) => void): () => void

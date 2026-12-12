@@ -47,6 +47,7 @@ import { parseStageCalendar, parseStageScript, startStageEngine } from './stageE
 import { sandboxSelf, startSandboxChild, sandboxForward, SANDBOX_SWITCHES } from './sandboxChild'
 import { MINI_WINDOW_LIMIT, VOICE_CALL_VIEW, miniEntityKey, normalizeMiniOpenOptions, normalizeMiniSessionContext, type MiniSessionContext, type MiniOpenOptions, type MiniOpenResult, type MainPanelTarget } from '../shared/miniPanel'
 import { miniSessionState, type MiniSessionEntry } from './miniSessionState'
+import { floatingWarmup } from './floatingWarmup'
 import { normalizeFloatingPanelOpenOptions, normalizeMainAction, type FloatingPanelOpenOptions } from '../shared/floatingPanel'
 import { normalizeUiAppearance, normalizeUiSync, UI_APPEARANCE_CHANNEL, UI_LOCALE_CHANNEL } from '../shared/uiSync'
 /**
@@ -2729,13 +2730,47 @@ function openFloatingPanel(raw: unknown): { id: string } | undefined {
       if (target.pin) pinnedFloating.add(existing); else pinnedFloating.delete(existing)
     }
     if (existing.isMinimized()) existing.restore()
-    present(existing)
+    if (readyFloating.has(existing) && inSessionScope(target.id)) present(existing)
     // 还在载入:渲染层可能已经 floatingReady 拿走了上一份 target,这份得等载入完补发(发最新的;同一份重复到达不会重挂 —— 面板按 params 做 key,设置的带落点请求靠 params.nonce 区分先后)
     const deliver = (): void => { if (!existing.isDestroyed()) existing.webContents.send('window:floatingTarget', floatingTargets.get(target.id) ?? target) }
     if (existing.webContents.isLoadingMainFrame()) existing.webContents.once('did-finish-load', deliver)
     else deliver()
     return { id: target.id }
   }
+  const prepared = warmPanels.take(target)
+  const win = prepared ?? createFloatingWindow(target)
+  floatingWindows.set(target.id, win)
+  if (target.pin) { win.setAlwaysOnTop(true, 'floating'); pinnedFloating.add(win) }
+  win.on('closed', () => {
+    if (floatingWindows.get(target.id) !== win) return
+    floatingWindows.delete(target.id)
+    floatingTargets.delete(target.id)
+  })
+  if (prepared) {
+    win.setTitle(target.title)
+    // 已经 ready 的预热窗只画过空壳。等面板首绘再交焦点，计时器兜底未上报 paint 的环境。
+    if (readyFloating.delete(win)) {
+      const show = (): void => {
+        clearTimeout(timer)
+        if (win.isDestroyed() || floatingWindows.get(target.id) !== win || readyFloating.has(win)) return
+        readyFloating.add(win)
+        if (inSessionScope(target.id)) present(win)
+      }
+      const timer = setTimeout(show, 1500)
+      win.webContents.ipc.once('window:floatingPainted', show)
+      win.once('closed', () => clearTimeout(timer))
+    }
+  } else loadRendererWith(win, { window: 'floating', id: target.id, ui: 'desktop' })
+  return { id: target.id }
+}
+
+const warmPanels = floatingWarmup((target) => {
+  const win = createFloatingWindow(target)
+  loadRendererWith(win, { window: 'floating', id: target.id, ui: 'desktop', prepare: '1' })
+  return win
+})
+
+function createFloatingWindow(target: FloatingPanelOpenOptions): BrowserWindow {
   const win = new BrowserWindow({
     parent: target.sessionId && mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
     show: false,
@@ -2754,22 +2789,15 @@ function openFloatingPanel(raw: unknown): { id: string } | undefined {
     backgroundColor: process.platform === 'darwin' ? '#00000000' : '#fbf8f5',
     webPreferences: satelliteWebPreferences(),
   })
-  floatingWindows.set(target.id, win)
-  if (target.pin) { win.setAlwaysOnTop(true, 'floating'); pinnedFloating.add(win) }
   win.webContents.setWindowOpenHandler(openUrlHandler(win.webContents))
   hardenNav(win.webContents)
   win.once('ready-to-show', () => {
     if (win.isDestroyed()) return
     readyFloating.add(win)
     // 载入期间主窗已换会话:会话级面板先不露面,等主窗切回它的会话再由 syncSessionPanels 显示
-    if (inSessionScope(target.id)) present(win)
+    if (floatingWindows.get(target.id) === win && inSessionScope(target.id)) present(win)
   })
-  win.on('closed', () => {
-    if (floatingWindows.get(target.id) === win) floatingWindows.delete(target.id)
-    floatingTargets.delete(target.id)
-  })
-  loadRendererWith(win, { window: 'floating', id: target.id, ui: 'desktop' })
-  return { id: target.id }
+  return win
 }
 
 let pendingMainPanelTarget: MainPanelTarget | null = null
@@ -6445,12 +6473,17 @@ app.whenReady().then(async () => {
     return desktopWindows().revoke(pluginId) // 没写成 = 盘上还是原样:设置页照旧显示
   })
   for (const ev of ['display-added', 'display-removed', 'display-metrics-changed'] as const) screen.on(ev as 'display-added', () => pluginDesktop?.screensChanged())
+  ipcMain.on('window:prepareFloating', (e, id: unknown) => {
+    if (isQuitting || !isTrustedSender(e) || e.sender !== mainWindow?.webContents || typeof id !== 'string' || floatingWindows.has(id)) return
+    warmPanels.prepare(id)
+  })
   ipcMain.handle('window:openFloating', (e, raw: unknown) => {
     if (!isTrustedSender(e)) return undefined
     return openFloatingPanel(raw)
   })
-  ipcMain.handle('window:floatingReady', (e, rawId: unknown) => {
+  ipcMain.handle('window:floatingReady', async (e, rawId: unknown) => {
     if (!isTrustedSender(e) || typeof rawId !== 'string') return undefined
+    await warmPanels.wait(e.sender)
     const id = rawId.slice(0, 256)
     const win = floatingWindows.get(id)
     return win?.webContents === e.sender ? floatingTargets.get(id) : undefined
