@@ -52,6 +52,17 @@
 [data-theme='genesis-2'] .dockview-theme-lcl .dv-sash-container .dv-sash:not(:hover):not(:active):not([data-lcl-dragging])::after {
   background: var(--border);
 }
+/* 左栏收起:左栏组被 setVisible(false) 停在网格里(.dv-view 去掉 .visible,宽 0),它右边那根 sash 不会消失,
+ * dockview 把它摆在 left:0(不是 -2px 居中骑缝),中线于是落在主区里 2px —— 和 Ribbon 的色阶隔开,读成「边界多一条线」。
+ * 线贴回缝上(主区第一列),与展开时侧栏 | 主区那根骑缝的线同一个位置;悬停 / 拖动同样贴缝,不跳。 */
+[data-theme='genesis-2'] .dockview-theme-lcl .dv-split-view-container.dv-horizontal:has(> .dv-view-container > .dv-view:first-child:not(.visible)) > .dv-sash-container > .dv-sash:first-child::after {
+  left: 0; transform: none;
+}
+/* 右栏 / 底栏收起同理:停着的组排在末位,sash 被推到窗口右缘 / 底缘,骑缝的线有半根露在窗口边上(2× 屏一个物理像素)。
+ * 那边没有另一块面可分,直接不画(悬停也不画:这根 sash 此时是 dv-disabled,拖不动)。 */
+[data-theme='genesis-2'] .dockview-theme-lcl .dv-split-view-container:has(> .dv-view-container > .dv-view:last-child:not(.visible)) > .dv-sash-container > .dv-sash:last-child::after {
+  background: transparent;
+}
 
 /* ═══ 浮层磨砂(毛玻璃开着时;DESIGN §3「浮层表面 token」)═══
  * 只给四个表面 token,不逐个列类名。浓度刻意比 Glass 厚(菜单 86% / 弹窗 90%):Claude 的浮层近乎实色,

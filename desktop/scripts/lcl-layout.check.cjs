@@ -114,6 +114,18 @@ async function run(){
   assert(await page.evaluate(()=>{const e=document.querySelector('.dv-render-overlay[data-lcl-loc="main"][data-lcl-visible="true"]');return getComputedStyle(e).paddingLeft==='8px'&&getComputedStyle(e.firstElementChild).borderRadius!=='0px'}),'default theme restores the inset rounded paper on stable content')
   await page.emulateMedia({reducedMotion:'reduce'});await sample(false)
   assert(!(await state()).groups.find(g=>g.loc==='left').visible,'reduced motion reaches collapsed state')
+  // 左栏收起后它右边那根 sash 还在(停在 left:0)。Genesis 2.0 静止也画发丝线:线必须骑在 Ribbon | 主区的缝上,不能落进主区 2px(12-12 实报「边界多一条线」);缺省主题静止不画。
+  const parkedSash=()=>page.evaluate(()=>{const c=[...document.querySelectorAll('.dockview-theme-lcl .dv-split-view-container.dv-horizontal')].find(c=>{const v=c.querySelector(':scope>.dv-view-container>.dv-view');return v&&!v.classList.contains('visible')});if(!c)return null;const s=c.querySelector(':scope>.dv-sash-container>.dv-sash'),a=getComputedStyle(s,'::after'),next=[...c.querySelectorAll(':scope>.dv-view-container>.dv-view')].find(v=>v.classList.contains('visible'));const w=parseFloat(a.width),m=new DOMMatrix(a.transform==='none'?undefined:a.transform);return{lineX:s.getBoundingClientRect().left+parseFloat(a.left)+m.m41,lineW:w,seamX:next.getBoundingClientRect().left,bg:a.backgroundColor}})
+  await page.evaluate(()=>document.documentElement.dataset.theme='genesis-2');await page.waitForTimeout(300) // 引擎 ::after 的 background 有 150ms 过渡
+  let parked=await parkedSash()
+  assert(parked&&Math.abs(parked.lineX-parked.seamX)<0.5&&parked.bg!=='rgba(0, 0, 0, 0)','Genesis 2.0 collapsed-left hairline sits on the ribbon seam, not inside main',parked)
+  // 右栏 / 底栏收起:末位停着的组把 sash 推到窗口右缘 / 底缘,Genesis 2.0 不许在那儿露半根线。
+  for(const side of ['right','bottom']){if(!(await page.evaluate(s=>probe.ws.getState()[`${s}Visible`],side))){await page.evaluate(s=>probe.ws.getState().toggleSidebar(s),side);await page.waitForTimeout(450)}await page.evaluate(s=>probe.ws.getState().toggleSidebar(s),side);await page.waitForTimeout(450)}
+  const edgeSashes=await page.evaluate(()=>[...document.querySelectorAll('.dockview-theme-lcl .dv-split-view-container')].filter(c=>{const v=c.querySelectorAll(':scope>.dv-view-container>.dv-view');return v.length>1&&!v[v.length-1].classList.contains('visible')}).map(c=>({axis:c.classList.contains('dv-horizontal')?'h':'v',bg:getComputedStyle(c.querySelector(':scope>.dv-sash-container>.dv-sash:last-child'),'::after').backgroundColor})))
+  assert(edgeSashes.length>=2&&edgeSashes.some(e=>e.axis==='h')&&edgeSashes.some(e=>e.axis==='v')&&edgeSashes.every(e=>e.bg==='rgba(0, 0, 0, 0)'),'Genesis 2.0 draws no hairline at the window edge for collapsed right / bottom panels',edgeSashes)
+  await page.evaluate(()=>document.documentElement.dataset.theme='light');await page.waitForTimeout(300)
+  parked=await parkedSash()
+  assert(parked&&parked.bg==='rgba(0, 0, 0, 0)','default theme keeps the parked sash invisible at rest',parked)
   await page.screenshot({path:path.join(out,'workspace.png')})
   assert(!errors.length,'no uncaught runtime errors',errors)
   console.log(`Artifacts: ${out}`)
