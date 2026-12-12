@@ -294,6 +294,9 @@ async function main() {
           const active = targetIsPlan ? target.locator('[data-plan="focus"]') : target
           const remaining = active.getByRole('checkbox', { checked: false, disabled: false })
           check(`${targetName}有下一项可勾选`, await remaining.first().isVisible())
+          // Reopening version 1 changes the action's source, not the card that received the new tick.
+          const tickRef = ref
+          const tickBlock = await remaining.first().evaluate(el => el.closest('[data-block-id]')?.dataset.blockId)
           const newlyTicked = await tickNext(remaining)
           // A follow-up either sends immediately or puts a draft in the composer. Ignore copy and local commands.
           const composeTitle = '放进输入框，改好再发'
@@ -326,16 +329,40 @@ async function main() {
           await center(action)
           const draft = await action.getAttribute('title') === composeTitle ? win.locator('.t2c-ta').first() : null
           if (draft) {
+            // Match the clicked compose button within its own block, even when two actions share a label.
+            const { blockId, index } = await action.evaluate(el => ({
+              blockId: el.closest('[data-block-id]')?.dataset.blockId,
+              index: [...el.closest('.iui-actions').querySelectorAll('button')].filter(b => b.title === el.title).indexOf(el),
+            }))
+            const call = (ref === sent ? ev : next.ev).calls.find(c => c.name === 'intelligent_ui' && c.id === ref.callId)
+            const doc = parse(parse(call?.arguments)?.document)
+            const block = doc?.blocks?.find(b => b.kind === 'actions' && b.id === blockId)
+            const prompt = block?.items.filter(a => a.kind === 'compose')[index]?.prompt?.replace(/\r\n?/g, '\n')
+            check(`${targetName}的追问动作有对应原文`, doc?.id === ref.documentId && prompt)
             check('追问前输入框为空', !(await draft.inputValue()).trim())
             await action.click()
             const filledBy = Date.now() + 3000
-            while (Date.now() < filledBy && !(await draft.inputValue()).trim()) await sleep(100)
-            check(`${targetName}将追问填入输入框且未自动发送`, (await draft.inputValue()).trim() && requests.length === before + 1)
+            while (Date.now() < filledBy && await draft.inputValue() !== prompt) await sleep(100)
+            check(`${targetName}将追问原文填入输入框且未自动发送`, await draft.inputValue() === prompt && requests.length === before + 1)
           }
           const asked = await turn(c, r, null, () => draft ? draft.press('Enter') : action.click())
           check('卡内追问真实进入新模型轮次', requests.length === before + 2)
-          check(`卡内追问不重复带${targetName}的状态`, !(asked.req.ui_state || []).some(s => s.documentId === ref.documentId && s.callId === ref.callId))
-          check('卡内追问写明三项已完成', [...ticked, newlyTicked].every(t => t && asked.req.message.includes(`☑ ${t}`)))
+          if (draft) {
+            // Receipts identify cards, not items. Only count ticks in the matching request from that same turn.
+            const receivedTick = (turn, card, label, blockId) => {
+              const matches = s => s.callId === card.callId && s.documentId === card.documentId
+              if (!label || !turn.body.uiStateSeen?.some(matches)) return false
+              const snapshot = turn.req.ui_state?.find(matches)
+              // Snapshot labels can include a quantity after the visible task text.
+              return snapshot?.checklists.some(list => (!blockId || list.blockId === blockId) && list.items.some(item =>
+                item.done === true && (item.label === label || item.label.startsWith(`${label} `))))
+            }
+            check('草稿追问前已送达原卡勾选的两项', ticked.every(t => receivedTick(next, sent, t)))
+            check('草稿追问送达本次新勾选的第三项', tickBlock && receivedTick(asked, tickRef, newlyTicked, tickBlock))
+          } else {
+            check(`卡内追问不重复带${targetName}的状态`, !(asked.req.ui_state || []).some(s => s.documentId === ref.documentId && s.callId === ref.callId))
+            check('卡内追问写明三项已完成', [...ticked, newlyTicked].every(t => t && asked.req.message.includes(`☑ ${t}`)))
+          }
         } else if (c.kind === 'pick') {
           const expectedImages = c.images.map(img), n = expectedImages.length
           await win.waitForFunction(n => { const imgs = [...document.querySelectorAll('.intelligent-ui img')]; return imgs.length >= n && imgs.every(i => i.complete && i.naturalWidth > 0) }, n, { timeout: 30000 })
