@@ -83,7 +83,8 @@ async function boot(kind: 'dock' | 'single', files: string[]) {
     const { remapPreview } = await import('@lcl/engine/linkPreview')
     // inSingleColumnShell 同真实现按 store 认(只有单列 store 有 activeMainId);UI_ZOOM_EVENT 同 menuAnchor 的值
     const inSingleColumnShell = (): boolean => 'activeMainId' in useWorkspace.getState()
-    return { Skeleton: () => null, useWorkspace, remapNav, remapPreview, inSingleColumnShell, UI_ZOOM_EVENT: 'forsion:uizoom' }
+    // usePhoneForm:这里是桌面卡片宿主,不是手机形态(真实现 = 宿主画 Space 栏且不宽)
+    return { Skeleton: () => null, useWorkspace, remapNav, remapPreview, inSingleColumnShell, usePhoneForm: () => false, UI_ZOOM_EVENT: 'forsion:uizoom' }
   })
   const disk = new Set(files)
   const under = (x: string, p: string): boolean => x === p || x.startsWith(`${p}/`)
