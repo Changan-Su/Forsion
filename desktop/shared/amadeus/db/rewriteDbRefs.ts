@@ -82,6 +82,8 @@ export function mapDbLines(source: string, edit: (line: string, table: boolean) 
   const cells = (s: string) => s.trim().replace(/\\\|/g, 'x').replace(/^\||\|$/g, '').split('|')
   return mapOutsideFences(source, (line, index, next) => {
     if (!line.trim()) return line
+    // A thematic break terminates a table even without an intervening blank line.
+    if (lastRow === index - 1 && /^(?:\*{3,}|-{3,}|_{3,})$/.test(line.replace(/[ \t\r]/g, ''))) return line
     let table = lastRow === index - 1 && !/^ {0,3}(?:>|#{1,6}\s|[*+-]\s|\d+[.)]\s)/.test(line)
     if (!table && next?.includes('|') && next.includes('-') && line.includes('|')) {
       const bars = cells(next)
@@ -194,7 +196,7 @@ export function rewriteDbRefs(source: string, pageRel: string, plan: DbRenamePla
       const cands = [first, pathRef(want)]
       if (embed) cands.push(encodePath(relFrom(pageDir, want)))
       // Delimiters would terminate the target before the resolver ever sees it.
-      const usable = (ref: string) => !/[#|\[\]]/.test(ref)
+      const usable = (ref: string) => !/[#|\]]/.test(ref) && !(embed && ref.includes('['))
       const hit = cands.find(ref => usable(ref) && points(ref))
       if (hit) return `${bang}[[${hit}${suffix}]]`
       // 写不出精确指得到它的形态(只剩双链指库根文件、被别处同名文件遮蔽这一种):原本指旧文件的,旧名已不再指它,

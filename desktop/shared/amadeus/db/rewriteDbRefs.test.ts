@@ -203,3 +203,21 @@ it('28822d7f8 • a renamed path embed decodes exactly once, even with a competi
     expect(decodeURIComponent(match![1])).toBe(literal)
   }), { seed: 5122027, numRuns: 60 })
 })
+
+it('0fd9f75cc • a table cannot change the resolution of prose after a block boundary', () => {
+  fc.assert(fc.property(fc.constantFrom('***', '---', '___', '* * *', '---  ', '# Section', '> block', ''), fc.nat(), (divider, id) => {
+    const ref = 'A/Old' + id + '.db'
+    const p = plan('B/' + ref, 'B/A/New.db', [ref, 'B/' + ref])
+    const before = 'Name | Value\n--- | ---\na | b\n' + divider + '\nSee | ![[' + ref + ']]'
+    expect(rewriteDbRefs(before, 'B/Note.md', p)).toBe(before)
+  }), { seed: 121220, numRuns: 32 })
+})
+
+it('0e9b54a22 • ordinary links preserve opening brackets in table names', () => {
+  fc.assert(fc.property(fc.nat(), fc.boolean(), (id, nested) => {
+    const dir = nested ? 'A/' : ''
+    const name = 'Budget [draft ' + id + '.db'
+    const p = plan(dir + 'Old.db', dir + name, [dir + 'Old.db'])
+    expect(rewriteDbRefs('[[Old.db|draft]]', 'N.md', p)).toBe('[[' + name + '|draft]]')
+  }), { seed: 121221, numRuns: 20 })
+})

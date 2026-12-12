@@ -146,7 +146,7 @@ const IMG_RE = new RegExp(/(!\[[^\]]*\]\()/.source + DESTINATION.source + /((?:\
 // Require the complete destination before considering an attachment for removal.
 // A space inside <...> is part of the filename, even after a plausible extension.
 const ASSET_RE = new RegExp(/!?\[[^\]\n]*\]\(\s*/.source + DESTINATION.source +
-  /(?:\s+(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\([^)\n]*\)))?\s*\)/.source, 'g')
+  /(?:\s+(?:"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|\((?:[^)\\]|\\[\s\S])*\)))?\s*\)/.source, 'g')
 
 /** markdown 的链接目标里,空格和括号会当场把图片语法弄坏 —— 必须百分号编码。
  *

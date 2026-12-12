@@ -211,3 +211,14 @@ it('ad3bbfba9 • bracketed image destinations with spaces never select a shorte
       })
   }), runs)
 })
+
+it('ad3bbfba9 • a shared file survives Markdown titles with escaped closing delimiters', async () => {
+  await fc.assert(fc.asyncProperty(fc.nat(), fc.constantFrom('()', "''", '""'), async (id, quotes) => {
+    const file = 'manual' + id + '.pdf'
+    const title = quotes[0] + 'version \\' + quotes[0] + 'revised\\' + quotes[1] + ' text' + quotes[1]
+    await withVault({ 'a.md': '[A](' + file + ')', 'b.md': '[B](' + file + ' ' + title + ')', [file]: 'shared' }, async index => {
+      expect(await index.exclusiveAssets('a.md')).toEqual([])
+      expect(await index.exclusiveAssets('b.md')).toEqual([])
+    })
+  }), runs)
+})

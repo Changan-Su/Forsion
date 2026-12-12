@@ -10,6 +10,7 @@ import { classifyEmbed, embedMatches } from './embedLayer'
 import { isBlockEmbedAt, mapDbLines } from '@amadeus-shared/db/rewriteDbRefs'
 
 const DOCS = [
+  'Name | Value\n--- | ---\na | b\n***\nSee | ![[A/Old.db]]\n',
   'h | k\n--- | ---\n![[a.db]] | text\nnext | ![[b.db]]\n',
   '![[a.db]] | text\n',
   'h | k\n--- | ---\n![[a.db]] | text\n\n![[b.db]] | text\n',
