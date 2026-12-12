@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { catalogForDefaultSlot, contextLimitOptions, contextRingWindow, effortAt, effortStopAt, fastTierText, ultraContextWindow } from './ModelPill'
+import { thinkingChoices } from './thinkingLabel'
 import type { CtxInfo, ModelInfo } from '../types'
 
 describe('Effort slider', () => {
@@ -136,5 +137,30 @@ describe('同一通道里两条同名不带通道名(Codex 11-23)', async () => 
   it('同名但同一通道 → 不变', () => {
     const groups = [{ label: 'codex', options: [{ id: 'a', name: 'x', provider: 'codex' }, { id: 'b', name: 'x', provider: 'codex' }] }]
     expect(duplicateNameChannel('a', 'x', groups as never)).toBe('')
+  })
+})
+
+
+describe('visible thinking stops', () => {
+  const luna = { thinkingLevels: ['off', 'low', 'medium', 'high', 'xhigh', 'max'] }
+  const astra = { thinkingLevels: luna.thinkingLevels.slice(1) }
+  it('keeps a stored preference across models and only reveals real extras', () => {
+    expect(thinkingChoices(luna, 'medium').visible).toEqual(astra.thinkingLevels)
+    expect(thinkingChoices(luna, 'medium', true).visible).toEqual(luna.thinkingLevels)
+    expect(thinkingChoices(astra, 'off')).toMatchObject({ level: 'low', adjusted: true, extras: [] })
+    expect(thinkingChoices(luna, 'off')).toMatchObject({ level: 'off', visible: luna.thinkingLevels })
+    expect(thinkingChoices(luna, 'minimal').level).toBe('low')
+    const { visible } = thinkingChoices(astra, 'medium')
+    expect(effortStopAt(0, true, visible)).toEqual({ level: 'low', ultra: false })
+    expect(effortStopAt(4, true, visible)).toEqual({ level: 'max', ultra: false })
+    expect(effortStopAt(5, true, visible)).toEqual({ level: 'max', ultra: true })
+  })
+  it('handles aliases, incomplete catalogs and independent low-budget options', () => {
+    expect(thinkingChoices(undefined, 'high')).toMatchObject({ known: false, visible: astra.thinkingLevels })
+    expect(thinkingChoices({ thinkingLevels: ['off','minimal','low'], thinkingAliases: { minimal: 'low' } }, 'minimal', true))
+      .toMatchObject({ extras: ['off'], level: 'low', visible: ['off','low'] })
+    expect(thinkingChoices({ thinkingLevels: ['minimal','low','high'] }, 'minimal').visible).toEqual(['minimal','low','high'])
+    expect(thinkingChoices({ thinkingLevels: ['high'] }, 'medium')).toMatchObject({ level: 'high', fixed: true })
+    expect(thinkingChoices({ thinkingLevels: ['off','medium'], thinkingControl: 'toggle' }, 'high')).toMatchObject({ toggle: true, extras: [] })
   })
 })

@@ -24,6 +24,27 @@ class ModelPickerPayloadTest {
         val p = ModelPickerPayload.parse(json)
         assertTrue(p.validValues(mapOf("model" to "retired")))
     }
+    @Test fun checksEffortAgainstTheChosenModel() {
+        val json = fixture()
+        val fields = json.getJSONArray("fields")
+        val options = fields.getJSONObject(0).getJSONArray("groups").getJSONObject(0).getJSONArray("options")
+        options.getJSONObject(0).put("thinkingIndex", 0)
+        options.getJSONObject(1).put("thinkingIndex", 1)
+        fun level(id: String) = JSONObject("""{"id":"thinking","label":"Effort","value":"$id","groups":[{"label":"","options":[{"value":"$id","label":"$id"}]}]}""")
+        fields.put(level("low").put("value","minimal"))
+        json.put("thinkingVariants", org.json.JSONArray().put(level("low")).put(level("off")))
+        val p = ModelPickerPayload.parse(json)
+        assertEquals("low", p.thinkingFor("a")?.value)
+        assertEquals("off", p.thinkingFor("b")?.value)
+        assertTrue(p.validValues(mapOf("model" to "b", "thinking" to "minimal")))
+        assertTrue(p.validValues(mapOf("model" to "b", "thinking" to "off")))
+        assertFalse(p.validValues(mapOf("model" to "b", "thinking" to "low")))
+        val pending = mapOf("model" to "b", "thinking" to "off")
+        assertEquals("minimal", p.compatibleValues(pending + ("model" to "a"))["thinking"])
+        assertEquals("off", p.compatibleValues(pending)["thinking"])
+        options.getJSONObject(1).put("thinkingIndex", 2)
+        assertThrows(IllegalArgumentException::class.java) { ModelPickerPayload.parse(json) }
+    }
     @Test fun rejectsDuplicateFieldAndOptionIds() {
         val fields = fixture()
         val array = fields.getJSONArray("fields")

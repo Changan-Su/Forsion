@@ -92,8 +92,8 @@ registerMessages({
     "en": "Thinking · Max"
   },
   "input.thinkingShort.off": {
-    "zh": "Standard",
-    "en": "Standard"
+    "zh": "Off",
+    "en": "Off"
   },
   "input.thinkingShort.minimal": {
     "zh": "Minimal",

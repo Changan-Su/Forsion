@@ -21,7 +21,7 @@ import { isModelTierLocked, trialEndsAt, useModelTierGate, visibleModelTags } fr
 import { formatDate, formatDateTime, formatMonthDay, formatTime } from '../format/time'
 import { minTierForMultiplier, upgradeTierLabel, useUpgradeTiers } from '../services/upgradeTier'
 import { THINKING_LEVELS } from '../types'
-import { thinkingLabel } from './thinkingLabel'
+import { thinkingChoices, thinkingLabel, useExtraLevels } from './thinkingLabel'
 import { ComposerMenuSurface, ComposerMenuHeader, composerMenuHasFocus, useComposerLayout } from './ComposerMenuSurface'
 import type { CapsuleControl } from '@tangu/ui/views/chat2/useCapsuleDroplet'
 import type { AgentConfig, CtxInfo, DefaultModelSlot, ModelInfo, ModelsResponse } from '../types'
@@ -41,6 +41,13 @@ registerMessages({
   'pill.defaultVisionModel': { zh: '识图辅助模型', en: 'Vision auxiliary model' },
   'pill.followCloudDefault': { zh: '跟随云端默认', en: 'Follow cloud default' },
   'pill.noModels': { zh: '暂无可用模型', en: 'No available models' },
+  'pill.showEffort': { zh: '显示 {levels} 档', en: 'Show {levels}' },
+  'pill.moreEffort': { zh: '显示更多档位', en: 'Show more levels' },
+  'pill.unknownEffort': { zh: '模型支持的档位未知', en: 'Supported levels unknown' },
+  'pill.adjustedEffort': { zh: '偏好为 {level}，此模型使用 {actual}', en: 'Preferred {level}, this model uses {actual}' },
+  'pill.thinking': { zh: '思考', en: 'Thinking' },
+  'pill.thinkingOn': { zh: '开启', en: 'On' },
+  'pill.fixedEffort': { zh: '模型自动控制', en: 'Model controlled' },
   'pill.faster': { zh: '更快', en: 'Faster' },
   'pill.smarter': { zh: '更智能', en: 'Smarter' },
   'pill.rowContext': { zh: '上下文上限', en: 'Context limit' },
@@ -91,7 +98,7 @@ export function fastTierText(desc: string, t: (key: string, vars?: Record<string
   return t(/increased usage/i.test(desc) ? 'pill.fastDescUsage' : 'pill.fastDesc', { speed })
 }
 
-export interface ModelPillOption extends Pick<ModelInfo, 'id' | 'name' | 'tags' | 'multiplier'> { description?: string; source?: ModelInfo['source'] }
+export interface ModelPillOption extends Pick<ModelInfo, 'id' | 'name' | 'tags' | 'multiplier' | 'thinkingLevels' | 'thinkingAliases' | 'thinkingControl'> { description?: string; source?: ModelInfo['source'] }
 export interface ModelPillGroup { key?: string; label: string; source?: ModelInfo['source']; options: ModelPillOption[] }
 type Thinking = NonNullable<AgentConfig['thinkingLevel']>
 type Pane = 'model' | 'context' | DefaultModelSlot
@@ -195,17 +202,17 @@ function ContextCustomRow({ ctx, onPick }: { ctx: { current: number; maxTokens?:
   )
 }
 
-/** 原生 range 的 index ↔ 七档映射集中在这里，避免视图和键盘路径各算一套。 */
-export function effortAt(index: number): Thinking {
-  return THINKING_LEVELS[Math.max(0, Math.min(THINKING_LEVELS.length - 1, Math.round(index)))]
+/** 原生 range 的 index ↔ 可见档位映射集中在这里，避免视图和键盘路径各算一套。 */
+export function effortAt(index: number, levels = THINKING_LEVELS): Thinking {
+  return levels[Math.max(0, Math.min(levels.length - 1, Math.round(index)))]
 }
 
-/** 带 Ultra 的滑杆:七档之后多一格。Ultra = { max, ultra:true };其余格 = 该档 + ultra:false(显式关)。
+/** 带 Ultra 的滑杆:可见档之后多一格。Ultra = { max, ultra:true };其余格 = 该档 + ultra:false(显式关)。
  *  不把 'ultra' 塞进 THINKING_LEVELS —— 那张表还喂 Agent 档案 / 团队 / 项目设置等七八处下拉,它们都没有 Ultra。 */
-export function effortStopAt(index: number, allowUltra: boolean): { level: Thinking; ultra?: boolean } {
+export function effortStopAt(index: number, allowUltra: boolean, levels = THINKING_LEVELS): { level: Thinking; ultra?: boolean } {
   const i = Math.round(index)
-  if (allowUltra && i >= THINKING_LEVELS.length) return { level: 'max', ultra: true }
-  return { level: effortAt(i), ...(allowUltra ? { ultra: false } : {}) }
+  if (allowUltra && i >= levels.length) return { level: 'max', ultra: true }
+  return { level: effortAt(i, levels), ...(allowUltra ? { ultra: false } : {}) }
 }
 
 /** 高级区各模型槽的候选过滤规则（与设置页一致）。 */
@@ -327,7 +334,7 @@ export const ModelPill: React.FC<{
   ultra?: boolean
   /** agent 正在跑:Ultra 胶囊的流星只在这时出现(开跑渐快、停下渐慢)。 */
   running?: boolean
-  /** 当前模型支持的思考档；不支持的档仍可选，由引擎换到相近档位（先往低、没有再往高）。 */
+  /** 旧目录兼容。完整能力优先取模型条目。 */
   supportedThinking?: string[]
   /** 会话的 Fast 开关;fastTier(当前模型目录里的 Fast 说明)缺席或不给 onFastChange 时不露这一行。
    *  'ultra' = 极速档:只在 ultrafastTier 在场时多露一行「极速模式」;换到没有极速档的模型时按 Fast 显示(引擎同口径)。 */
@@ -511,8 +518,15 @@ export const ModelPill: React.FC<{
   useEffect(() => { if (!open || !pane) setLockTip(null) }, [open, pane])
   const isUltra = allowUltra && !!ultra
   // Ultra 开着时请求档恒 max(引擎同口径),存值是什么都不看。
-  const effLevel: Thinking = isUltra ? 'max' : thinkingLevel || 'medium'
-  const effortText = isUltra ? t('pill.ultra') : effortDisplay(effLevel, t)
+  const requested = isUltra ? 'max' : thinkingLevel || 'medium'
+  const [showExtra, setShowExtra] = useExtraLevels(modelId)
+  const choices = thinkingChoices(current?.thinkingLevels ? current : { thinkingLevels: supportedThinking }, requested, showExtra)
+  const { visible: levels, level: effLevel, fixed, toggle } = choices
+  const levelText = (lv: Thinking) => toggle && lv !== 'off' ? t('pill.thinkingOn') : effortDisplay(lv, t)
+  const effortText = isUltra ? t('pill.ultra') : fixed ? t('pill.fixedEffort') : levelText(effLevel)
+  const showEffort = !!onThinkingChange && (!fixed || isUltra)
+  const adjustment = !isUltra && choices.adjusted
+    ? t('pill.adjustedEffort', { level: effortDisplay(requested, t), actual: effortText }) : ''
   const showFast = !!onFastChange && !!fastTier
   const fastOn = showFast && !!fast
   const showUltrafast = showFast && !!ultrafastTier
@@ -522,17 +536,18 @@ export const ModelPill: React.FC<{
   const ultrafastText = ultrafastPrice ? t('pill.ultrafastDesc', { price: ultrafastPrice }) : ultrafastTier || ''
   const speedTag = ultrafastOn ? t('pill.ultrafastTag') : t('pill.fastTag')
   const compactName = (baseName || label).replace(/^gpt-[0-9.]+-(luna|sol|astra|terra)$/i, (_, name: string) => name[0].toUpperCase() + name.slice(1))
-  const compactEffort = isUltra ? 'Ultra' : ({ off: '', minimal: 'Min', low: 'L', medium: 'M', high: 'H', xhigh: 'XH', max: 'Max' } as const)[effLevel]
-  const effort = `${effLevel !== 'off' ? ` · ${effortText}` : ''}${fastOn ? ` · ${speedTag}` : ''}`
+  const compactEffort = !showEffort ? '' : isUltra ? 'Ultra' : toggle ? effortText : ({ off: 'Off', minimal: 'Min', low: 'L', medium: 'M', high: 'H', xhigh: 'XH', max: 'Max' } as const)[effLevel]
+  const effort = `${showEffort ? ` · ${effortText}` : ''}${fastOn ? ` · ${speedTag}` : ''}`
   const iconOnly = usePillIconTier(wrapRef, compact, `${compactName}|${compactEffort}|${fastOn}|${currentLocked}`)
-  const lastStop = THINKING_LEVELS.length - (allowUltra ? 0 : 1)
-  const effortIndex = isUltra ? lastStop : Math.max(0, THINKING_LEVELS.indexOf(effLevel))
+  const lastStop = Math.max(1, levels.length - (allowUltra ? 0 : 1))
+  const effortIndex = isUltra ? lastStop : Math.max(0, levels.indexOf(effLevel))
   const effortPct = `${(effortIndex / lastStop) * 100}%`
   const effortThumbLeft = `calc(${effortPct} + ${(0.5 - effortIndex / lastStop) * 25}px)`
-  const effectiveText = effectiveThinking && effectiveThinking !== effLevel
+  // Retain the runtime correction when it differs from both the request and the catalog.
+  const effectiveText = effectiveThinking && effectiveThinking !== requested && effectiveThinking !== effLevel
     ? ` → ${effortDisplay(effectiveThinking as Thinking, t)}`
     : ''
-  const isMax = effLevel === 'max'
+  const isMax = isUltra || (!fixed && effLevel === 'max')
   const effortCls = `${isMax ? ' is-max' : ''}${isUltra ? ' is-ultra' : ''}`
   const streaksRef = useRef<HTMLSpanElement>(null)
   useStreakRamp(streaksRef, running, isUltra)
@@ -617,6 +632,20 @@ export const ModelPill: React.FC<{
     setPillOpen(true); setPane('model'); setLockTip(id)
   }
 
+  const thinkingField = (c: ReturnType<typeof thinkingChoices>): PickerField => {
+    const option = (lv: Thinking) => ({ value: lv, label: c.toggle && lv !== 'off' ? t('pill.thinkingOn') : effortDisplay(lv, t) })
+    const options = c.fixed ? [] : c.visible.map(option)
+    const extra = c.all.filter(l => !c.visible.includes(l)).map(option)
+    return { id: 'thinking', label: t('pill.rowEffort'), value: isUltra ? 'ultra' : c.fixed && allowUltra ? 'max' : c.level, groups: [
+      { label: '', options: [
+        ...options,
+        ...(allowUltra && c.fixed ? [{ value: 'max', label: t('pill.fixedEffort') }] : []),
+        ...(allowUltra ? [{ value: 'ultra', label: t('pill.ultra'), detail: t('pill.ultraTitle') }] : []),
+      ] },
+      ...(extra.length ? [{ label: t('pill.moreEffort'), options: extra }] : []),
+    ] }
+  }
+
   /** 原生呈现的两种形态(模型选择器 / 合并菜单)共用的一份字段:目录、当前值、可选项。 */
   const pickerFields = (): PickerField[] => {
     const toGroups = (input: ModelPillGroup[]): PickerGroup[] => input.map(g => ({ label: g.label, options: g.options.map(m => ({
@@ -625,10 +654,7 @@ export const ModelPill: React.FC<{
       ...(m.source === 'forsion' && m.multiplier != null ? { badge: `${m.multiplier.toFixed(2)}x${isModelTierLocked(m, multiplierCap, trials, trialNow) ? ` · ${lockedNote(m)}` : ''}` } : {}),
     })) }))
     const fields: PickerField[] = [{ id: 'model', label: t('pill.rowModel'), value: modelId || '', groups: toGroups(groups) }]
-    if (onThinkingChange) fields.push({ id: 'thinking', label: t('pill.rowEffort'), value: isUltra ? 'ultra' : effLevel, groups: [{ label: '', options: [
-      ...THINKING_LEVELS.map(lv => ({ value: lv, label: effortDisplay(lv, t) })),
-      ...(allowUltra ? [{ value: 'ultra', label: t('pill.ultra'), detail: t('pill.ultraTitle') }] : []),
-    ] }] })
+    if (onThinkingChange) fields.push(thinkingField(choices))
     if (showFast) fields.push({ id: 'speed', label: t('pill.rowFast'), value: ultrafastOn ? 'ultra' : fastOn ? 'fast' : 'standard', groups: [{ label: '', options: [
       { value: 'standard', label: t('pill.speedStandard') },
       { value: 'fast', label: t('pill.fastTag'), detail: fastText },
@@ -651,7 +677,8 @@ export const ModelPill: React.FC<{
     if ('model' in changes && lockedModel(changes.model)) { lockedPicked(changes.model); changes = { ...changes }; delete changes.model }
     if ('model' in changes) patch.modelId = changes.model
     if ('thinking' in changes) {
-      patch.thinkingLevel = changes.thinking === 'ultra' ? 'max' : changes.thinking as Thinking
+      patch.thinkingLevel = changes.thinking === 'ultra' || (isUltra && toggle && changes.thinking === 'medium')
+        ? 'max' : changes.thinking as Thinking
       if (allowUltra) patch.ultra = changes.thinking === 'ultra'
     }
     if (Object.keys(patch).length) {
@@ -677,6 +704,10 @@ export const ModelPill: React.FC<{
           checked: o.value === f.value, run: () => applyChanges({ [f.id]: o.value }),
         })),
       })).filter((s) => s.items.length)
+      if (f.id === 'thinking' && kids.length > 1) {
+        const extra = kids.pop()!
+        kids[0].items.push({ id: 'effort-more', label: t('pill.moreEffort'), children: [{ items: extra.items }] })
+      }
       const last = kids.length - 1
       return {
         id: `field:${f.id}`, label: f.label, detail: f.id === 'model' ? label : f.groups.flatMap((g) => g.options).find((o) => o.value === f.value)?.label,
@@ -717,6 +748,24 @@ export const ModelPill: React.FC<{
     const request: ModelPickerRequest = { title: t('input.selectModel'), fields, footnote,
       labels: { done: t('pill.nativeDone'), search: t('pill.nativeSearch'), empty: t('pill.noModels'), back: t('pill.nativeBack'), advanced: t('pill.rowAdvanced') },
       theme: { dark: document.documentElement.dataset.mode === 'dark', accent: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() },
+    }
+    // A dedicated native sheet can change the model and the effort together.
+    // Reuse the same choices for models with identical capabilities.
+    if (onThinkingChange) {
+      const variants: PickerField[] = []
+      const indices = new Map<string, number>()
+      const map = new Map(all.map(m => [m.id, m]))
+      for (const option of fields[0].groups.flatMap(g => g.options)) {
+        const variant = thinkingField(thinkingChoices(map.get(option.value), requested))
+        const key = JSON.stringify(variant)
+        if (!indices.has(key)) { indices.set(key, variants.length); variants.push(variant) }
+        option.thinkingIndex = indices.get(key)
+      }
+      request.thinkingVariants = variants
+      // Preserve the raw preference across model changes, even when both models
+      // render different effective values for it. The native UI reads the variant.
+      const initial = fields.find(f => f.id === 'thinking')!
+      if (!isUltra && all.some(m => m.id === modelId)) initial.value = requested
     }
     const call = new AbortController()
     nativeCall.current = call; setNativeOpen(true); setPillOpen(true)
@@ -796,10 +845,16 @@ export const ModelPill: React.FC<{
               <div className={`cm-advanced-reveal${advanced ? ' is-open' : ''}`} aria-hidden={!advanced}>
                 <div className="cm-advanced-reveal-inner">
                   <div className="cm-advanced-list">
-                    <div className="cm-row cm-row--static">
+                    {showEffort && <div className="cm-row cm-row--static">
                       <span className="cm-row-k">{t('pill.reasoningStrength')}</span>
                       <span className={`cm-row-v${effortCls}`}>{effortText}{effectiveText}</span>
-                    </div>
+                    </div>}
+                    {choices.extras.length > 0 && <button type="button" className="cm-row cm-effort-extra"
+                      role="switch" aria-checked={showExtra} tabIndex={advanced ? 0 : -1}
+                      onClick={() => setShowExtra(!showExtra)}>
+                      <span className="cm-row-k">{t('pill.showEffort', { levels: choices.extras.map(levelText).join(' / ') })}</span>
+                      <span className="cm-row-v" /><MenuKnob on={showExtra} />
+                    </button>}
                     {onDefaultModelChange && slotRows.map(({ slot, label: rowLabel }) => (
                       <button type="button"
                         key={slot}
@@ -888,13 +943,24 @@ export const ModelPill: React.FC<{
           )}
 
           {/* 第三行：ChatGPT 式离散拖动条。Max 单独切换蓝紫渐变 + 星点层；Ultra 把星点换成并行光流(几路子代理同时在跑)。 */}
-          {onThinkingChange && (
+          {onThinkingChange && toggle && <button type="button" className="cm-row" role="switch"
+            aria-checked={effLevel !== 'off'} onClick={() => onThinkingChange(effLevel === 'off' ? 'medium' : 'off', allowUltra ? false : undefined)}>
+            <span className="cm-row-k">{t('pill.thinking')}</span><span className="cm-row-v" /><MenuKnob on={effLevel !== 'off'} />
+          </button>}
+          {onThinkingChange && (fixed || toggle) && allowUltra && <button type="button" className="cm-row" role="switch"
+            title={t('pill.ultraTitle')} aria-checked={isUltra} onClick={() => onThinkingChange('max', !isUltra)}>
+            <span className="cm-row-k">{t('pill.ultra')}</span><span className="cm-row-v" /><MenuKnob on={isUltra} />
+          </button>}
+          {onThinkingChange && !fixed && !toggle && (
             <div className={`cm-effort${effortCls}`} data-effort={isUltra ? 'ultra' : effLevel}>
               <div className="cm-effort-head">
                 <span>{t('pill.rowEffort')}</span>
                 <span key={isUltra ? 'ultra' : effLevel} className="cm-effort-value">{effortText}{effectiveText}</span>
               </div>
-              <div className="cm-effort-ends"><span>{t('pill.faster')}</span><span>{t('pill.smarter')}</span></div>
+              {adjustment && <div className="cm-fast-note">{adjustment}</div>}
+              {!choices.known && <div className="cm-fast-note">{t('pill.unknownEffort')}</div>}
+              {(levels.length > 1 || allowUltra) && <>
+              <div className="cm-effort-ends"><span>{levelText(levels[0])}</span><span>{allowUltra ? t('pill.ultra') : levelText(levels[levels.length - 1])}</span></div>
               <div className="cm-effort-slider-wrap">
                 <span className="cm-effort-track" aria-hidden="true">
                   <span className="cm-effort-range" style={{ width: effortPct }} />
@@ -909,10 +975,10 @@ export const ModelPill: React.FC<{
                     </span>
                   )}
                   <span className="cm-effort-ticks">
-                    {THINKING_LEVELS.map((lv, i) => (
+                    {levels.map((lv, i) => (
                       <i
                         key={lv}
-                        className={`${i <= effortIndex ? ' is-on' : ''}${supportedThinking && !supportedThinking.includes(lv) ? ' is-unsupported' : ''}`}
+                        className={i <= effortIndex ? 'is-on' : ''}
                         style={{ left: `${(i / lastStop) * 100}%` }}
                       />
                     ))}
@@ -932,16 +998,17 @@ export const ModelPill: React.FC<{
                   value={effortIndex}
                   aria-label={t('pill.reasoningStrength')}
                   // Ultra 格念完整说明(含额度提示):title 读屏不可靠,可见说明行另经 aria-describedby 关联
-                  aria-valuetext={isUltra ? t('pill.ultraTitle') : `${effortText}${supportedThinking && !supportedThinking.includes(effLevel) ? ` ${t('pill.thinkUnsupported')}` : ''}`}
+                  aria-valuetext={isUltra ? t('pill.ultraTitle') : adjustment || effortText}
                   aria-describedby={isUltra ? ultraNoteId : undefined}
                   title={isUltra ? t('pill.ultraTitle') : t(thinkingLabelKey(effLevel))}
                   onChange={(e) => {
-                    const stop = effortStopAt(Number(e.currentTarget.value), allowUltra)
+                    const stop = effortStopAt(Number(e.currentTarget.value), allowUltra, levels)
                     if (allowUltra) onThinkingChange(stop.level, stop.ultra)
                     else onThinkingChange(stop.level)
                   }}
                 />
               </div>
+              </>}
               {isUltra && <div id={ultraNoteId} className="cm-effort-note">{t('pill.ultraNote')}</div>}
             </div>
           )}
