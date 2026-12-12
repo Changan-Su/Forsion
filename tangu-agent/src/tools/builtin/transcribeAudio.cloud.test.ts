@@ -20,7 +20,7 @@ describe('transcribe_audio 云端直连', () => {
     const { createTanguProfile } = await import('../../profiles/index.js');
     configureTangu({
       host: {} as any,
-      brain: { asr: { transcribe: async (req: any) => { calls.push({ mime: req.mime, bytes: req.audio.length, language: req.language }); return { text: `piece ${calls.length}` }; } } } as any,
+      brain: { asr: { transcribe: async (req: any) => { calls.push({ mime: req.mime, bytes: req.audio.length, language: req.language }); return { text: `bytes ${req.audio.length}` }; } } } as any,
       billing: {} as any,
       profile: createTanguProfile({ sandboxMode: 'none' }),
     });
@@ -49,7 +49,11 @@ describe('transcribe_audio 云端直连', () => {
     expect(calls).toHaveLength(2);
     expect(calls.every((c) => c.mime === 'audio/wav' && c.language === 'zh')).toBe(true);
     const j = JSON.parse(String(out));
-    expect(j.text).toBe('piece 1\npiece 2');
+    // 两段是并发送出的,桩先收到哪段不一定(12-12 CI 上见过 'piece 2\npiece 1'):按「这段收到的字节数」标记,
+    // 核对每段的字落在它自己那一段上、全文按段序拼 —— 不按调用先后编号。
+    const own = (seg: { start: number; end: number }): string => `bytes ${wavHeader(0, 16000).length + Math.round((seg.end - seg.start) * 16000) * 2}`;
+    expect(j.segments.map((s: { text: string }) => s.text)).toEqual(j.segments.map(own));
+    expect(j.text).toBe(j.segments.map((s: { text: string }) => s.text).join('\n'));
     expect(j.segments).toHaveLength(2);
     expect(j.segments[0].start).toBe(0);
     expect(j.segments[0].end).toBeLessThanOrEqual(30);

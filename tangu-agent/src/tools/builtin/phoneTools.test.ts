@@ -343,27 +343,56 @@ describe('装配行(源码文本钉)', () => {
   it('agentLoop 只在能力非空时装配 requestClientAction,闭包绑定 runId / sessionId / 能力 / run 信号', () => {
     const src = readFileSync(new URL('../../services/agentLoop.ts', import.meta.url), 'utf-8');
     expect(src).toContain('...(clientCapabilities?.length ? { requestClientAction: makeClientActionRequester({ runId, sessionId, caps: clientCapabilities, runSignal: ac.signal }) } : {}),');
-    // 门禁字面量现在是 prepareToolGate() 的返回值(toolGateCtx = formToolGate ?? await prepareToolGate());
-    // 仍兼容直接写成 `const toolGateCtx = { ... }` 的旧形态。两处都找不到 → 断言拿到 undefined,照样红。
-    function returnedLiteral(fn: ts.FunctionDeclaration): ts.ObjectLiteralExpression | undefined {
-      for (const stmt of fn.body?.statements ?? []) {
-        if (ts.isReturnStatement(stmt) && stmt.expression && ts.isObjectLiteralExpression(stmt.expression)) return stmt.expression;
+    // 从真正的 `toolGateCtx` 绑定往回追,找出它可能取到的每一个门禁字面量,逐个要求同名简写字段 clientCapabilities:
+    // 现在是 `toolGateCtx = formToolGate ?? await prepareToolGate()`、`formToolGate = cond ? await prepareToolGate() : undefined`,
+    // 字面量在 prepareToolGate() 的 return 里;以前直接写成 `const toolGateCtx = { ... }`。认不出的形状(别的函数调用、
+    // 成员访问等)一律算没追到 → 红:宁可改测试,也不放过一条没核过的装配路径(比如外面再包一层把字段盖成 undefined)。
+    const sf = ts.createSourceFile('agentLoop.ts', src, ts.ScriptTarget.Latest);
+    const inits = new Map<string, ts.Expression>();
+    const fns = new Map<string, ts.FunctionDeclaration>();
+    (function collect(node: ts.Node): void {
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && !inits.has(node.name.text)) inits.set(node.name.text, node.initializer);
+      if (ts.isFunctionDeclaration(node) && node.name && !fns.has(node.name.text)) fns.set(node.name.text, node);
+      ts.forEachChild(node, collect);
+    })(sf);
+    function gateLiterals(expr: ts.Expression | undefined, seen: Set<string>): ts.ObjectLiteralExpression[] | null {
+      if (!expr) return null;
+      if (ts.isParenthesizedExpression(expr) || ts.isAwaitExpression(expr) || ts.isAsExpression(expr)) return gateLiterals(expr.expression, seen);
+      if (ts.isObjectLiteralExpression(expr)) return [expr];
+      if (ts.isBinaryExpression(expr) && (expr.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken || expr.operatorToken.kind === ts.SyntaxKind.BarBarToken)) {
+        const l = gateLiterals(expr.left, seen); const r = gateLiterals(expr.right, seen);
+        return l && r ? [...l, ...r] : null;
       }
-      return undefined;
-    }
-    function findToolGateCtx(node: ts.Node): ts.ObjectLiteralExpression | undefined {
-      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === 'toolGateCtx'
-        && node.initializer && ts.isObjectLiteralExpression(node.initializer)) {
-        return node.initializer;
+      if (ts.isConditionalExpression(expr)) {
+        const a = gateLiterals(expr.whenTrue, seen); const b = gateLiterals(expr.whenFalse, seen);
+        return a && b ? [...a, ...b] : null;
       }
-      if (ts.isFunctionDeclaration(node) && node.name?.text === 'prepareToolGate') return returnedLiteral(node);
-      return ts.forEachChild(node, findToolGateCtx);
+      if (ts.isIdentifier(expr)) {
+        if (expr.text === 'undefined') return [];
+        if (seen.has(expr.text)) return null;
+        return gateLiterals(inits.get(expr.text), new Set([...seen, expr.text]));
+      }
+      if (ts.isCallExpression(expr) && ts.isIdentifier(expr.expression) && expr.arguments.length === 0) {
+        const fn = fns.get(expr.expression.text);
+        const ret = fn?.body?.statements.filter(ts.isReturnStatement) ?? [];
+        // 只认「函数体末尾一个 return 字面量」的形状;多个 return / 返回别的东西都算没追到。
+        if (ret.length !== 1 || !ret[0].expression) return null;
+        return gateLiterals(ret[0].expression, seen);
+      }
+      return null;
     }
-
-    // 目录与工具面共用门禁。只认 toolGateCtx 自己的同名简写字段，允许相邻字段用展开语法。
-    const toolGateCtx = findToolGateCtx(ts.createSourceFile('agentLoop.ts', src, ts.ScriptTarget.Latest));
-    const shorthandProperties = toolGateCtx?.properties.filter(ts.isShorthandPropertyAssignment).map((property) => property.name.text);
-    expect(shorthandProperties).toContain('clientCapabilities');
+    const literals = gateLiterals(inits.get('toolGateCtx'), new Set(['toolGateCtx']));
+    expect(literals, 'toolGateCtx 的装配认不出来了:按新形状改这条测试(别放宽成只找字面量)').not.toBeNull();
+    expect(literals!.length).toBeGreaterThan(0);
+    for (const literal of literals!) {
+      // 目录与工具面共用门禁。只认门禁字面量自己的同名简写字段,允许相邻字段用展开语法;不许再有显式的 clientCapabilities: 覆盖它。
+      const shorthandProperties = literal.properties.filter(ts.isShorthandPropertyAssignment).map((property) => property.name.text);
+      expect(shorthandProperties).toContain('clientCapabilities');
+      const explicit = literal.properties.filter((p) => ts.isPropertyAssignment(p) && p.name.getText(sf) === 'clientCapabilities');
+      expect(explicit).toEqual([]);
+    }
+    // 装配之后也不许再改这个字段。
+    expect(src).not.toMatch(/\b(toolGateCtx|formToolGate)\??\.clientCapabilities\s*=(?!=)|delete\s+(toolGateCtx|formToolGate)\??\.clientCapabilities/);
   });
   it('子代理不继承 requestClientAction / clientCapabilities', () => {
     const src = readFileSync(new URL('../../services/subAgent.ts', import.meta.url), 'utf-8');

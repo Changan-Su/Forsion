@@ -55,7 +55,8 @@ export interface CloudHost {
       widgetPurgeIntents?(): Promise<Array<{id:string;at:number}>>
     }
     /** 12-09 起(可选,卡三 §5 D8):在写锁下把合并换掉的格逐条放回。account 给了要等于当前账号。 */
-    recoverRows?(o:{path:string;lost:import('./contentSyncHost').HumanLost[];account?:string}): Promise<{restored:number;skipped:number}>
+    recoverRowsCapabilities?: { expectSettingsIdentity: true }
+    recoverRows?(o:import('./contentSyncHost').HumanRecoveryRequest): Promise<{restored:number;skipped:number}>
     /** 12-09 起(可选,卡三 §10.2a):小组件数据的删除意图;同 agentFiles.widgetPurgeIntents。 */
     widgetPurgeIntents?(): Promise<Array<{id:string;at:number}>>
     /** 12-09 起(可选,卡三 §7 D7):发布 Human 库之前记下最低能跟上的 Extend 版本;之后低于它的 Extend 拿到的 roots() 为空、claim / changed 被拒。 */
@@ -73,8 +74,9 @@ export interface CloudHost {
       /** 只通知「新同步动过盘」,不写 owner(替代老 changed())。 */
       touched(account:string): Promise<void>
       /** 12-09 起(可选,卡三 §6.2 / §10.2a):把 human 交给新同步的 Human 库。每次都写引擎那位和 V2(代次 +1)并读回,不中止旧通道在途的请求、不跑镜像;
-       *  uncertain = 旧通道发出了写云请求、影子没跟上的 human/… 路径(按「两边都动过」处理)。读回对不上 / 回包丢了就抛。get() 从此带 humanGeneration。 */
-      handoverHuman?(account:string): Promise<{generation:number;uncertain:string[]}>
+       *  drained 为 false 时旧通道仍有轮次未结束,须重试交接。uncertain = 旧通道发出了写云请求、影子没跟上的 human/… 路径(按「两边都动过」处理)。
+       *  读回对不上 / 回包丢了就抛。get() 从此带 humanGeneration。 */
+      handoverHuman?(account:string): Promise<{generation:number;uncertain:string[];drained:boolean}>
     }
     /** 智库同步第 3 步起(可选,H3 定稿第 1 节;contentSyncHost.MIRROR_RETIRE):宿主认 Ownership.mirrorRetired(只停镜像)。
      *  退役位只经 patchMirrorRetired 写。get 只在退役时带 mirrorRetired:true;遮罩给旧引擎 cloudSync.mirror:false、enabled 不动。 */

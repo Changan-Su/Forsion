@@ -16,6 +16,7 @@
 // 用法:HARNESS_URL=http://localhost:<端口>/harness.html npm run check:boardshell(自带起停 vite;端口被别的检出占着会测错树)
 //   XUAN_ASSETS=<目录>:改用该目录里的 Xuan 构建(同 public/excalidraw 的布局),不动 public/ —— 负对照用旧版:
 //   node build/copy-excalidraw-assets.cjs --out <临时目录> 拷出 node_modules 里那份,再指过来,S0 起应整片红。
+// 手机单列壳那半(页面「⋯」接画布菜单,shellMode 'page'):board-phone.check.cjs(npm run check:boardphone,载具是 mobile 的 Web 入口)。
 const fs = require('fs')
 const os = require('os')
 const path = require('path')

@@ -1,62 +1,78 @@
 #!/usr/bin/env node
 // Assert that a vitest JSON report actually executed the tests a CI job exists for.
 // A green `vitest run` proves nothing about tests that skipped themselves (dist tests skip when there is no build;
-// darwin-only tests skip on Linux), so unit-tests.yml checks the report instead of trusting the exit code.
+// darwin-only tests skip on Linux) or about files a path filter silently failed to match, so unit-tests.yml checks
+// the report instead of trusting the exit code.
 //
 //   node scripts/assert-vitest-report.mjs <report.json> [--label <name>] [--files <regex>] [--min <n>] [--no-skip]
-//                                         [--test <file-regex>::<title-substring>]...
+//        [--expect-files <list>] [--allow-skip-file <regex>] [--test <file-regex>::<exact test title>]...
 //
-//   --files    only count test files whose path matches <regex> (default: every file in the report)
-//   --min      require at least <n> passed tests among those files (default 1)
-//   --no-skip  fail if any test in those files was skipped / todo
-//   --test     require one passed test whose file matches <file-regex> and whose full title contains <title-substring>
-//              (repeatable; use it to pin a platform-gated case such as tray.test.ts's darwin-only one)
+//   --files            only count test files whose path matches <regex> (default: every file in the report)
+//   --min              require at least <n> passed tests among those files (default 1)
+//   --no-skip          fail if any test in those files was skipped / todo
+//   --expect-files     newline-separated list of test files (paths relative to the package, `../` allowed): every one
+//                      must be in the report with ≥1 passed test, unless it matches --allow-skip-file
+//   --allow-skip-file  files (regex) that may run with every test skipped, e.g. an opt-in real-machine check
+//   --test             require a passed test in a file matching <file-regex> whose title or full name is exactly
+//                      <exact test title> (repeatable; pins a platform-gated case so a neighbour can't stand in for it)
 import { readFileSync } from 'node:fs';
 
 const args = process.argv.slice(2);
 const reportPath = args.shift();
-if (!reportPath || reportPath.startsWith('--')) {
-  console.error('usage: assert-vitest-report.mjs <report.json> [--label n] [--files re] [--min n] [--no-skip] [--test file-re::title]');
-  process.exit(2);
-}
+const usage = 'usage: assert-vitest-report.mjs <report.json> [--label n] [--files re] [--min n] [--no-skip] [--expect-files list] [--allow-skip-file re] [--test file-re::title]';
+if (!reportPath || reportPath.startsWith('--')) { console.error(usage); process.exit(2); }
 let label = 'tests';
 let files = null;
 let min = 1;
 let noSkip = false;
+let expectList = null;
+let allowSkip = null;
 const pinned = [];
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
-  if (a === '--label') label = args[++i];
-  else if (a === '--files') files = new RegExp(args[++i]);
-  else if (a === '--min') min = Number(args[++i]);
+  const value = () => {
+    if (i + 1 >= args.length) { console.error(`${a} needs a value\n${usage}`); process.exit(2); }
+    return args[++i];
+  };
+  if (a === '--label') label = value();
+  else if (a === '--files') files = new RegExp(value());
+  else if (a === '--min') min = Number(value());
   else if (a === '--no-skip') noSkip = true;
+  else if (a === '--expect-files') expectList = value();
+  else if (a === '--allow-skip-file') allowSkip = new RegExp(value());
   else if (a === '--test') {
-    const spec = args[++i] ?? '';
+    const spec = value();
     const cut = spec.indexOf('::');
-    if (cut < 0) { console.error(`--test needs <file-regex>::<title>, got ${spec}`); process.exit(2); }
+    if (cut < 0 || cut === spec.length - 2) { console.error(`--test needs <file-regex>::<title>, got ${spec}`); process.exit(2); }
     pinned.push({ file: new RegExp(spec.slice(0, cut)), title: spec.slice(cut + 2), spec });
-  } else { console.error(`unknown argument ${a}`); process.exit(2); }
+  } else { console.error(`unknown argument ${a}\n${usage}`); process.exit(2); }
 }
-if (!Number.isInteger(min) || min < 0) { console.error(`--min must be a non-negative integer`); process.exit(2); }
+if (!Number.isInteger(min) || min < 0) { console.error('--min must be a non-negative integer'); process.exit(2); }
 
+// A missing or unreadable input is "don't know", never "nothing to check".
+function readOrDie(path, what) {
+  try { return readFileSync(path, 'utf8'); } catch (e) {
+    console.error(`✗ ${label}: cannot read ${what} ${path}: ${e.message}`);
+    process.exit(1);
+  }
+}
 let report;
-try {
-  report = JSON.parse(readFileSync(reportPath, 'utf8'));
-} catch (e) {
-  // A missing or unreadable report is "don't know", never "nothing to check".
-  console.error(`✗ ${label}: cannot read vitest report ${reportPath}: ${e.message}`);
+try { report = JSON.parse(readOrDie(reportPath, 'vitest report')); } catch (e) {
+  console.error(`✗ ${label}: vitest report ${reportPath} is not JSON: ${e.message}`);
   process.exit(1);
 }
 
-const results = Array.isArray(report.testResults) ? report.testResults : [];
 const norm = (p) => String(p).replace(/\\/g, '/');
-const picked = results.filter((r) => !files || files.test(norm(r.name)));
+const results = (Array.isArray(report.testResults) ? report.testResults : []).map((r) => ({ ...r, path: norm(r.name) }));
+const tests = (r) => r.assertionResults ?? [];
+const isSkip = (t) => t.status === 'skipped' || t.status === 'pending' || t.status === 'todo';
+const picked = results.filter((r) => !files || files.test(r.path));
 let passed = 0;
 const skipped = [];
 for (const r of picked) {
-  for (const t of r.assertionResults ?? []) {
+  for (const t of tests(r)) {
     if (t.status === 'passed') passed++;
-    else if (t.status === 'skipped' || t.status === 'pending' || t.status === 'todo') skipped.push(`${norm(r.name)} > ${t.fullName ?? t.title}`);
+    else if (isSkip(t)) skipped.push(`${r.path} > ${t.fullName ?? t.title}`);
   }
 }
 
@@ -64,14 +80,30 @@ const fails = [];
 if (picked.length === 0) fails.push(`no test file matched${files ? ` ${files}` : ''}`);
 if (passed < min) fails.push(`${passed} passed, need at least ${min}`);
 if (noSkip && skipped.length) fails.push(`${skipped.length} skipped:\n    ${skipped.join('\n    ')}`);
+
+let expected = [];
+if (expectList !== null) {
+  expected = readOrDie(expectList, 'expected file list').split('\n').map((l) => norm(l.trim())).filter(Boolean);
+  if (!expected.length) fails.push(`expected file list ${expectList} is empty`);
+  for (const want of expected) {
+    const tail = '/' + want.replace(/^(\.\.\/)+/, '').replace(/^\.\//, '');
+    const hit = results.find((r) => r.path.endsWith(tail));
+    if (!hit) { fails.push(`expected file not in the report (filter matched nothing / not included): ${want}`); continue; }
+    const ok = tests(hit).filter((t) => t.status === 'passed').length;
+    if (ok === 0 && !(allowSkip && allowSkip.test(hit.path))) {
+      fails.push(`expected file ran no passing test: ${want} (${tests(hit).map((t) => t.status).join(', ') || 'no tests'})`);
+    }
+  }
+}
+
 for (const p of pinned) {
-  const hit = results.some((r) => p.file.test(norm(r.name))
-    && (r.assertionResults ?? []).some((t) => t.status === 'passed' && String(t.fullName ?? t.title).includes(p.title)));
+  const hit = results.some((r) => p.file.test(r.path)
+    && tests(r).some((t) => t.status === 'passed' && (t.title === p.title || t.fullName === p.title)));
   if (!hit) fails.push(`pinned test did not pass: ${p.spec}`);
 }
 
-console.log(`${label}: ${passed} passed, ${skipped.length} skipped in ${picked.length} file(s)`);
-for (const r of picked.slice(0, 20)) console.log(`  · ${norm(r.name).replace(/^.*?\/(tangu-agent|desktop|lcl)\//, '$1/')}`);
+console.log(`${label}: ${passed} passed, ${skipped.length} skipped in ${picked.length} file(s)${expectList !== null ? `; ${expected.length} expected file(s)` : ''}`);
+for (const r of picked.slice(0, 20)) console.log(`  · ${r.path.replace(/^.*?\/(tangu-agent|desktop|lcl)\//, '$1/')}`);
 if (picked.length > 20) console.log(`  · … ${picked.length - 20} more`);
 if (fails.length) {
   console.error(`✗ ${label}:\n  - ${fails.join('\n  - ')}`);

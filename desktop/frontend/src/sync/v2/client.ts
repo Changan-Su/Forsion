@@ -11,7 +11,7 @@
  */
 import {
   VAULT_SYNC_CHANNELS as CH,
-  type BindingScope, type BindingView, type Cadence, type CadenceSetting, type HeldAction, type HeldRef, type RecoveryEventView, type ResolveNameResult,
+  type BindingScope, type BindingView, type Cadence, type CadenceSetting, type HeldAction, type HeldRef, type HumanAction, type HumanRecoveryArgs, type HumanRecoveryResult, type RecoveryEventView, type ResolveNameResult,
   type RemoteDirHolder, type VaultSyncApplyArgs, type VaultSyncGet, type VaultSyncPreview, type VaultSyncPreviewArgs, type VaultSyncResolveAllResult, type VaultSyncStatus,
   type CreateArgs, type CreateOk, type DownloadCheckOk, type DownloadOk, type LibrariesValue, type UnbindArgs, type UnbindOk,
 } from './types'
@@ -120,7 +120,7 @@ export const vaultSync = {
   setScope: (bindingId: string, scope: BindingScope) => call<void>(CH.setScope, { bindingId, scope }),
   run: (bindingId?: string, reason?: 'focus') => call<void>(CH.run, { ...(bindingId ? { bindingId } : {}), ...(reason ? { reason } : {}) }),
   runForOnlineLanding: (bindingId: string, landingSealId: string) => call<void>(CH.run, { bindingId, landingSealId }),
-  resolve: (ref: HeldRef, action: HeldAction) => call<{ ok: true; recoveryEventId?: string }>(CH.resolve, { ref, action }),
+  resolve: (ref: HeldRef, action: HeldAction | HumanAction) => call<{ ok: true; recoveryEventId?: string }>(CH.resolve, { ref, action }),
   resolveAll: (bindingId: string, action: HeldAction, token: string) => call<VaultSyncResolveAllResult>(CH.resolveAll, { bindingId, action, token }),
   deletesConfirm: (bindingId: string, token: string) => call<void>(CH.deletesConfirm, { bindingId, token }),
   deletesAbandon: (bindingId: string, token: string) => call<void>(CH.deletesAbandon, { bindingId, token }),
@@ -131,7 +131,8 @@ export const vaultSync = {
   setCadence: (c: Cadence | CadenceSetting) => call<void>(CH.setCadence, c),
   /** null = 这个库跟默认的。老 Extend 没有这个通道(回 channel_missing)。 */
   setBindingCadence: (bindingId: string, cadence: CadenceSetting | null) => call<void>(CH.setBindingCadence, { bindingId, cadence }),
-  recoveryList: (since?: number) => call<RecoveryEventView[]>(CH.recoveryList, since ? { since } : {}),
+  recoveryList: (since?: number) => call<RecoveryEventView[]>(CH.recoveryList, { includeHuman: true, ...(since !== undefined && { since }) }),
+  humanRecovery: (args: HumanRecoveryArgs) => call<HumanRecoveryResult>(CH.recoveryRestore, args),
   recoveryRestore: (eventId: string) => call<{ path: string }>(CH.recoveryRestore, { eventId }),
   takeoverRevert: (root: string, source: string) => call<void>(CH.takeoverRevert, { root, source }),
   dismissCard: (bindingId: string) => call<void>(CH.dismissCard, { bindingId }),

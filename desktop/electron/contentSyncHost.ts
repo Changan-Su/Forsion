@@ -1,7 +1,10 @@
 import { SETTINGS_ACCOUNT_PARTITION, SETTINGS_SYNC_SHADOW, settingsAccountKeyOf } from '../../tangu-agent/src/contracts/forsionAccount'
-import { readFileSync,existsSync,mkdirSync,writeFileSync,renameSync,realpathSync,openSync,closeSync,unlinkSync,lstatSync,readdirSync,constants,type Stats } from 'node:fs'
+import { readFileSync,existsSync,mkdirSync,writeFileSync,renameSync,realpathSync,openSync,closeSync,unlinkSync,lstatSync,fstatSync,readdirSync,constants,type Stats } from 'node:fs'
+import { commitSettingsRecovery } from './settingsRecoveryCommit'
+import { execFile } from 'node:child_process'
+import { isDeepStrictEqual, promisify } from 'node:util'
 import { createHash } from 'node:crypto'
-import { basename,dirname,join,parse as parsePath,relative,resolve as resolvePath,sep } from 'node:path'
+import { basename,dirname,isAbsolute,join,parse as parsePath,relative,resolve as resolvePath,sep } from 'node:path'
 import { diff3Merge } from 'node-diff3'
 import { withDbLock } from './amadeus/fs/dbLock'
 import { withTextWriteLock } from './amadeus/fs/vaultHandlers'
@@ -170,6 +173,61 @@ function humanDbTarget(memoryBase:string,path:string,identity:string|null):{abs:
   }
   throw Error('unsupported_path')
 }
+export interface DirectoryIdentity { dev: number; ino: number; birthtimeMs?: number; volumeId?: string }
+export interface HumanRecoveryRequest { path: string; lost: HumanLost[]; account?: string; expectSettingsIdentity?: DirectoryIdentity }
+
+// A volume UUID can survive a reboot when st_dev does not. Resolve it before
+// taking the write lock, then pin the current mount for the synchronous commit.
+async function checkVolume(dir: string, expected: string): Promise<void> {
+  if (process.platform !== 'darwin') throw Error('settings_changed')
+  const run = promisify(execFile), opts = { timeout: 5000, maxBuffer: 256 * 1024 }
+  const { stdout } = await run('/bin/df', ['-P', dir], opts)
+  const device = stdout.split('\n').slice(1).map(line => line.trim().split(/\s+/)[0]).find(name => /^\/dev\/disk\d+(?:s\d+)*$/.test(name))
+  if (!device) throw Error('settings_changed')
+  const info = await run('/usr/sbin/diskutil', ['info', '-plist', device], opts)
+  const uuid = info.stdout.match(/<key>VolumeUUID<\/key>\s*<string>([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})<\/string>/i)?.[1]
+  if (!uuid || expected !== 'darwin:' + uuid.toLowerCase()) throw Error('settings_changed')
+}
+
+async function pinSettingsTarget(base: string, parts: string[], expected?: DirectoryIdentity): Promise<(directoryFd?: number) => void> {
+  try {
+    if (!isAbsolute(base) || !expected || !Number.isInteger(expected.dev) || expected.dev < 0 || !Number.isInteger(expected.ino) || expected.ino <= 0
+      || (expected.birthtimeMs !== undefined && !(Number.isFinite(expected.birthtimeMs) && expected.birthtimeMs > 0))) throw Error()
+    const dir = join(base, ...parts.slice(0, -1))
+    const inspect = (directoryFd?: number) => {
+      const chain = [base, ...parts.slice(0, -1).map((_, i) => join(base, ...parts.slice(0, i + 1)))]
+      const pins = chain.map(p => {
+        const st = lstatSync(p, { bigint: true })
+        if (!st.isDirectory() || !st.ino) throw Error()
+        if (p === dir && directoryFd !== undefined) {
+          const opened = fstatSync(directoryFd, { bigint: true })
+          if (!opened.isDirectory() || opened.dev !== st.dev || opened.ino !== st.ino || opened.birthtimeNs !== st.birthtimeNs) throw Error()
+        }
+        return [realpathSync.native(p), st.dev, st.ino, st.birthtimeNs].join(':')
+      })
+      const here = lstatSync(dir)
+      if (here.ino !== expected.ino || (expected.volumeId === undefined && here.dev !== expected.dev)
+        || (expected.birthtimeMs !== undefined && here.birthtimeMs !== expected.birthtimeMs)) throw Error()
+      const file = lstatSync(join(base, ...parts), { throwIfNoEntry: false })
+      if (file && (!file.isFile() || file.nlink !== 1)) throw Error()
+      return JSON.stringify(pins)
+    }
+    const pin = inspect()
+    if (expected.volumeId !== undefined) await checkVolume(dir, expected.volumeId)
+    return directoryFd => {
+      try { if (inspect(directoryFd) !== pin) throw Error() } catch { throw Error('settings_changed') }
+    }
+  } catch { throw Error('settings_changed') }
+}
+
+function putCell(target: Record<string, unknown>, key: string, cell: HumanCell): void {
+  if (!cell.present) { delete target[key]; return }
+  const json = JSON.stringify(cell.value)
+  if (json === undefined || !isDeepStrictEqual(JSON.parse(json), cell.value)) throw Error('invalid_lost')
+  // A missing __proto__ key must be created as ordinary, serializable data.
+  Object.defineProperty(target, key, { value: cell.value, enumerable: true, writable: true, configurable: true })
+}
+
 /**
  * 卡三 §5「放回被换掉的那几条」(D8):在这份文件的写锁下逐条放回,回放回 / 跳过的条数。从不删行、从不补行补列、从不整份替换;
  * 写完是一次普通的本机编辑(下一轮三方合并只传这几处)。
@@ -177,20 +235,29 @@ function humanDbTarget(memoryBase:string,path:string,identity:string|null):{abs:
  * - 行上的键(kind 'field',如 body):那一行还在、当前值 = result → 写回;'id' / 'cells' 不收。
  * - 整行(kind 'row'):只能查看 / 另存,一律跳过。
  * account 给了就要等于当前账号(设置族落在它的分区里);对不上抛 account_changed。文件不在 = 全部跳过;读不懂抛 recover_unreadable。
- * 账号之外的核对(代次、分区身份)由调用方在调之前做。
+ * 代次由调用方核验。设置族必须附事件分区身份，排队后在锁内重新核验。
  */
-export async function recoverHumanRows(memoryBase:string,identity:()=>string|null,o:{path:string;lost:HumanLost[];account?:string}):Promise<{restored:number;skipped:number}>{
+export async function recoverHumanRows(dataDir:string|(()=>string),identity:()=>string|null,o:HumanRecoveryRequest):Promise<{restored:number;skipped:number}>{
   const id=identity()
   if(o.account!==undefined&&o.account!==id)throw Error('account_changed')
   if(!Array.isArray(o.lost)||!o.lost.every(l=>isRecord(l)&&(l.kind==='cell'||l.kind==='field'||l.kind==='row')&&typeof l.row==='string'
     &&(l.column===null||typeof l.column==='string')&&validCell(l.ours)&&validCell(l.result)))throw Error('invalid_lost')
-  const {abs,parts}=humanDbTarget(memoryBase,o.path,id)
+  const root=typeof dataDir==='function'?dataDir:()=>dataDir
+  const memoryBase=root(), path=o.path, {abs,parts}=humanDbTarget(memoryBase,path,id)
+  const settings=parts[1]===SETTINGS_ACCOUNT_PARTITION
+  if(!settings&&o.expectSettingsIdentity!==undefined)throw Error('settings_changed')
+  const checkPartition=settings?await pinSettingsTarget(memoryBase,parts,o.expectSettingsIdentity):undefined
+  const checkTarget=(directoryFd?:number)=>{
+    if(identity()!==id||o.account!==undefined&&o.account!==id)throw Error('account_changed')
+    if(root()!==memoryBase||o.path!==path||humanDbTarget(memoryBase,path,id).abs!==abs)throw Error(settings?'settings_changed':'root_changed')
+    checkPartition?.(directoryFd)
+  }
   let restored=0,skipped=0
   // human/ 还不在:文件不可能在,全部跳过;不去拿逐文件的锁(那把不是引擎写 human/ 用的那把,Codex 评审)
-  if(!existsSync(join(memoryBase,'human')))return {restored:0,skipped:o.lost.length}
+  if(!settings&&!lstatSync(join(memoryBase,'human'),{throwIfNoEntry:false}))return {restored:0,skipped:o.lost.length}
   await withContentWriteLock(abs,memoryBase,()=>{
-    if(identity()!==id)throw Error('account_changed')
-    restored=0;skipped=0
+    checkTarget()
+    let pending=0
     let bytes:Buffer|null
     try{bytes=readShadowBytes(memoryBase,parts)}catch{throw Error('recover_unreadable')}
     if(bytes===null){skipped=o.lost.length;return}
@@ -211,17 +278,23 @@ export async function recoverHumanRows(memoryBase:string,identity:()=>string|nul
         // 现在的值不是合并写下的 → 之后又改过;已经是本机原值 → 没什么可放回的(不改写文件)
         if(!sameCell(now,l.result)||sameCell(now,l.ours)){skipped++;continue}
         const next={...(cells??{})}
-        if(l.ours.present)next[l.column]=l.ours.value;else delete next[l.column]
-        row.cells=next;restored++
+        putCell(next,l.column,l.ours)
+        row.cells=next;pending++
       }else{
         if(l.column==='id'||l.column==='cells'){skipped++;continue}
         const now=cellNow(ownValue(row,l.column))
         if(!sameCell(now,l.result)||sameCell(now,l.ours)){skipped++;continue}
-        if(l.ours.present)row[l.column]=l.ours.value;else delete row[l.column]
-        restored++
+        putCell(row,l.column,l.ours)
+        pending++
       }
     }
-    if(restored)atomicWrite(abs,`${JSON.stringify(db,null,2)}\n`)
+    if(pending){
+      const text=JSON.stringify(db,null,2)+'\n'
+      checkTarget()
+      if(settings)commitSettingsRecovery(memoryBase,parts,text,checkTarget)
+      else atomicWrite(abs,text)
+      restored=pending
+    }
   })
   return {restored,skipped}
 }
@@ -413,10 +486,10 @@ export function contentSyncOwnershipV2(host:SyncOwnershipHost){
 
   /** 卡三 §6.2 第 2–3 步(D1):把 human 交给新同步的 Human 库。每次都写(V2 已经是 content 也写),写完读回;
    *  引擎:先记 Human 库标记、再翻 human 那一位,不中止在途请求、不跑镜像,等它那一轮自然结束(最多 HUMAN_HANDOVER_WAIT_MS),
-   *  回 uncertain(发出了写云请求、影子没跟上的 human/… 路径);external 模式宿主直接写这两样文件,没有在途请求。
+   *  回 drained 和 uncertain(发出了写云请求、影子没跟上的 human/… 路径);external 模式宿主直接写这两样文件,没有在途请求。
    *  然后 V2 记 human:'content'、代次 +1,读回核对。回包丢了 / 读回对不上就抛(不当成 uncertain 为空);老引擎(404)抛,不回落到 PUT content-owner(那条会中止请求、跑镜像)。
    *  引擎那位翻了、V2 没写成:不回滚 —— 两边都停着(没有写者),重试就补上。和 set() 同一个队列。 */
-  async function handoverHuman(identity:string|null|undefined=host.accountId()):Promise<{generation:number;uncertain:string[]}>{
+  async function handoverHuman(identity:string|null|undefined=host.accountId()):Promise<{generation:number;uncertain:string[];drained:boolean}>{
     assertAccount(identity)
     const account=identity
     const bump=host.bumpHumanGeneration!
@@ -426,26 +499,30 @@ export function contentSyncOwnershipV2(host:SyncOwnershipHost){
       if(!up(host.backendStatus())){await host.ensureBackend();assertAccount(account)}
       const status=host.backendStatus()
       let uncertain:string[]=[]
+      let drained:boolean
       if(status.state==='ready'&&status.url){
         const r=await fetch(status.url.replace(/\/+$/,'')+'/agent/sync/human-handover',{method:'POST',headers:headers(),
           body:JSON.stringify({expectedAccount:account,waitMs:HUMAN_HANDOVER_WAIT_MS}),signal:AbortSignal.timeout(HUMAN_HANDOVER_WAIT_MS+15000)})
         assertAccount(account)
         if(r.status===404)throw Error('engine_owner_unverifiable')
         if(!r.ok)throw Error(`Human handover failed (${r.status})`)
-        const j=await r.json() as {human?:unknown;uncertain?:unknown}
-        if(j?.human!==true||!Array.isArray(j.uncertain)||!j.uncertain.every((p)=>typeof p==='string'&&p.startsWith('human/')))throw Error('engine_owner_unverifiable')
+        const j=await r.json() as {human?:unknown;uncertain?:unknown;drained?:unknown}
+        if(j?.human!==true||typeof j.drained!=='boolean'||!Array.isArray(j.uncertain)||!j.uncertain.every((p)=>typeof p==='string'&&p.startsWith('human/')))throw Error('engine_owner_unverifiable')
+        drained=j.drained
         uncertain=[...new Set(j.uncertain as string[])].sort()
       }else{
         const config=await host.loadConfig();assertAccount(account)
         if(config.mode!=='external')throw Error('Local engine unavailable')
         markOfflineHumanLibrary(host.dataDir())
         setOfflineContentOwner(host.dataDir(),account,{human:true})
+        drained=true
       }
       if(!(await engineOwns(account)).human)throw Error('engine_owner_mismatch')
+      // drained=false 时所有权也已交接。Extend 先核对代次 +1,再保存 uncertain 等待重试。
       const generation=await bump(account);assertAccount(account)
       const back=await host.readV2(account);assertAccount(account)
       if(back?.human!=='content'||back.humanGeneration!==generation)throw Error('ownership_readback_mismatch')
-      return {generation,uncertain}
+      return {generation,uncertain,drained}
     })
   }
 

@@ -51,8 +51,12 @@ jobs:
       # dist 测试(test/*.dist.test.ts)跑的是构建产物,没有 dist/ 就自己跳过 —— 先构建,跑完再断言它们真跑了。
       - run: npm run build
       - run: npm test -- --reporter=default --reporter=json --outputFile.json=vitest-report.json
+      # 预期名单独立于报告列出(git ls-files):哪份 dist 测试被 include / exclude 漏掉、或自己跳过,都红。
       - name: Dist tests actually ran
-        run: node ../scripts/assert-vitest-report.mjs vitest-report.json --label 'engine dist tests' --files '\.dist\.test\.' --min 1 --no-skip
+        run: |
+          git ls-files -- 'src/*.dist.test.*' 'test/*.dist.test.*' > "$RUNNER_TEMP/dist-tests.txt"
+          node ../scripts/assert-vitest-report.mjs vitest-report.json --label 'engine dist tests' --files '\.dist\.test\.' --min 1 --no-skip \
+            --expect-files "$RUNNER_TEMP/dist-tests.txt"
 
       # 三端功能同步闸:mobile 重写了一份 desktop 的 main.tsx/Root.tsx,desktop 那边新加一行
       # 移动端不会自动跟上(typecheck 与 boot smoke 都抓不到——不是类型错、也不崩,只是静默少功能)。纯 fs 读文件。
@@ -93,7 +97,10 @@ jobs:
       - run: npm test
 
   # 只在 macOS 上才执行的用例(darwin 分支、Seatbelt 沙箱、菜单栏托盘等):上面两个 job 在 Ubuntu 上会把它们跳过。
-  # 选法 = 测试文件里提到 darwin 的那些(自动挑,不维护手写名单);跑完断言真跑了,并钉住 tray.test.ts 那条只在 macOS 跑的用例。
+  # 选法 = 测试文件里提到 darwin 的那些(自动挑,不维护手写名单)。跑完逐个核对:选中的每个文件都在报告里、至少一条通过
+  # (整文件跳过的要进 --allow-skip-file 并写理由),再按完整用例名各钉一条只在 macOS 跑的(引擎 hostSandbox 的
+  # Seatbelt、桌面 tray.test.ts)。electron/appRefs.real.test.ts 在这里照样跳过:它要本机 Computer Use 助手 + TextEdit、
+  # 会抢前台,只在本机 `APPREF_REAL=1`(`npm run check:apprefs-real`)跑。
   macos:
     runs-on: macos-latest
     timeout-minutes: 30
@@ -114,32 +121,37 @@ jobs:
         working-directory: desktop
         run: npm ci --no-audit --no-fund
 
+      # 名单一行一个路径(相对各自的包;lcl 写成 ../lcl/…)。git grep 没挑到任何文件会以 1 退出,pipefail 让这一步红。
       - name: Pick macOS-specific test files
-        id: pick
+        shell: bash
         run: |
-          engine=$(git grep -l -e darwin -- 'tangu-agent/src/*.test.ts' 'tangu-agent/test/*.test.ts' 'tangu-agent/test/*.test.mjs' | sed 's#^tangu-agent/##' | tr '\n' ' ')
-          desktop=$(git grep -l -e darwin -- 'desktop/*.test.ts' 'lcl/engine/*.test.ts' 'lcl/spaces/*.test.ts' | sed 's#^desktop/##' | tr '\n' ' ')
-          echo "engine: $engine"
-          echo "desktop: $desktop"
-          if [ -z "$engine" ] || [ -z "$desktop" ]; then echo "::error::no macOS-specific test files found"; exit 1; fi
-          echo "engine=$engine" >> "$GITHUB_OUTPUT"
-          echo "desktop=$desktop" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          git grep -l -e darwin -- 'tangu-agent/src/*.test.ts' 'tangu-agent/test/*.test.ts' 'tangu-agent/test/*.test.mjs' \
+            | sed 's#^tangu-agent/##' > "$RUNNER_TEMP/mac-engine.txt"
+          git grep -l -e darwin -- 'desktop/*.test.ts' 'lcl/engine/*.test.ts' 'lcl/spaces/*.test.ts' \
+            | sed -e 's#^desktop/##' -e 's#^lcl/#../lcl/#' > "$RUNNER_TEMP/mac-desktop.txt"
+          wc -l "$RUNNER_TEMP/mac-engine.txt" "$RUNNER_TEMP/mac-desktop.txt"
 
+      # 逐行读进数组再传给 vitest(路径里有空格也不拆);vitest 的位置参数按子串筛,所以去掉 ../ 前缀。
+      # 不用 mapfile:macOS 自带的 bash 3.2 没有它。
       - name: Engine (macOS-specific)
         working-directory: tangu-agent
-        env:
-          FILES: ${{ steps.pick.outputs.engine }}
+        shell: bash
         run: |
-          # shellcheck disable=SC2086
-          npx vitest run $FILES --reporter=default --reporter=json --outputFile.json=vitest-report.json
-          node ../scripts/assert-vitest-report.mjs vitest-report.json --label 'engine macOS tests' --min 1
+          set -euo pipefail
+          files=(); while IFS= read -r f; do files+=("${f#../}"); done < "$RUNNER_TEMP/mac-engine.txt"
+          npx vitest run "${files[@]}" --reporter=default --reporter=json --outputFile.json=vitest-report.json
+          node ../scripts/assert-vitest-report.mjs vitest-report.json --label 'engine macOS tests' --min 1 \
+            --expect-files "$RUNNER_TEMP/mac-engine.txt" \
+            --test 'src/sandbox/hostSandbox\.test\.ts$::protects git metadata reached through a case variant (.GIT)'
 
       - name: Desktop (macOS-specific)
         working-directory: desktop
-        env:
-          FILES: ${{ steps.pick.outputs.desktop }}
+        shell: bash
         run: |
-          # shellcheck disable=SC2086
-          npx vitest run $FILES --reporter=default --reporter=json --outputFile.json=vitest-report.json
+          set -euo pipefail
+          files=(); while IFS= read -r f; do files+=("${f#../}"); done < "$RUNNER_TEMP/mac-desktop.txt"
+          npx vitest run "${files[@]}" --reporter=default --reporter=json --outputFile.json=vitest-report.json
           node ../scripts/assert-vitest-report.mjs vitest-report.json --label 'desktop macOS tests' --min 1 \
-            --test 'electron/tray\.test\.ts$::setTraySessions'
+            --expect-files "$RUNNER_TEMP/mac-desktop.txt" --allow-skip-file 'electron/appRefs\.real\.test\.ts$' \
+            --test 'electron/tray\.test\.ts$::setTraySessions 与远程指示各改各的那段,拼进同一个菜单栏标题;同一份清单不重建菜单'
