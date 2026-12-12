@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { ToolEvent } from '../../types'
 import { formatBoardHead } from '../../../../../tangu-agent/src/contracts/board'
 import { translate } from '../../i18n'
-import { boardCardTitle, planBoardCards, undoNote } from './BoardCards'
+import { boardCardTitle, planBoardCards, thumbMaxSize, undoNote } from './BoardCards'
 import { partitionToolSegment } from './EditorialMessage'
 
 const edit = (id: string, path: string, c: [number, number, number], rev: string, argPath = path): ToolEvent => ({
@@ -25,7 +25,7 @@ describe('planBoardCards', () => {
     ]
     const plan = planBoardCards(events)
     expect([...plan.keys()]).toEqual(['e3', 'e2'])
-    expect(plan.get('e3')).toEqual({ path: 'Weekly.excalidraw.md', added: 3, updated: 1, deleted: 0, created: false, edited: true, revisions: ['r1', 'r2'] })
+    expect(plan.get('e3')).toEqual({ path: 'Weekly.excalidraw.md', added: 3, updated: 1, deleted: 0, created: false, edited: true, revisions: ['r1', 'r2'], lastRevision: 'r2' })
     expect(plan.get('e2')?.revisions).toEqual(['r9'])
   })
 
@@ -57,5 +57,15 @@ describe('planBoardCards', () => {
     const parts = partitionToolSegment([e1, read], [], false, undefined, undefined, (ev) => plan.get(ev.id))
     expect(parts.map((p) => p.t)).toEqual(['tools', 'board'])
     expect(parts[0]).toEqual({ t: 'tools', events: [e1, read] })
+  })
+})
+
+describe('thumbMaxSize', () => {
+  it('renders at the box width × devicePixelRatio, in 160 px steps, within 160…2400', () => {
+    expect(thumbMaxSize(416, 2)).toBe(960)
+    expect(thumbMaxSize(416, 1)).toBe(480)
+    expect(thumbMaxSize(172, 2)).toBe(480)
+    expect(thumbMaxSize(0, 1)).toBe(160)
+    expect(thumbMaxSize(2000, 3)).toBe(2400)
   })
 })

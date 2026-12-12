@@ -1,2 +1,16 @@
-/* 白板卡(views/chat2/BoardCards.tsx):卡身是 WebCard;缩略图是整块白板 → 整张放进框里,不像网页截图那样裁顶部。 */
-.board-card-host .wc-thumb img.board-card-thumb { object-fit: contain; object-position: center; }
+/* 白板卡(views/chat2/BoardCards.tsx):卡身是 WebCard;缩略图是整块白板 → 整张放进框里,不像网页截图那样裁顶部。
+   框按图的宽高比定高(img 上的 aspect-ratio,上下限之内),所以宽扁的板不再上下留灰边;夹到上下限时,
+   多出的那截由 img 自己的底色(行内 background-color = 图的纸色)铺满,和图连成一片。没出图时(占位图标)框保持 WebCard 原尺寸。 */
+.board-card-host .wc-thumb:has(> img.board-card-thumb) { position: relative; height: auto; align-self: flex-start; }
+.board-card-host .wc-thumb img.board-card-thumb {
+  width: 100%; height: auto; min-height: 64px; max-height: 220px;
+  object-fit: contain; object-position: center;
+}
+/* 「现在的样子」:这一轮写完时的场景没留下,图是白板现在的样子(BoardCards 的 useCardScene)。 */
+.board-card-host .board-card-now {
+  position: absolute; left: 8px; bottom: 8px;
+  padding: 1px 8px; border-radius: var(--radius-pill);
+  font-size: var(--ui-font-caption); line-height: var(--ui-line-caption, 14px);
+  background: var(--bg-card); color: var(--text-light);
+  box-shadow: inset 0 0 0 1px var(--border);
+}

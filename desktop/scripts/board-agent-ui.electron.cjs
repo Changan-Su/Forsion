@@ -5,7 +5,7 @@
  *
  *   cd tangu-agent && npm run build && cd ../desktop && npm run build
  *   node scripts/board-agent-ui.electron.cjs [--xuan-src <Forsion-Xuan dir with built assets/>] [--model codex/gpt-6-luna]
- *        [--auth ~/.forsion-dev/provider-auth.json] [--out <dir>]
+ *        [--auth ~/.forsion-dev/provider-auth.json] [--out <dir>] [--theme dark]
  *
  * --xuan-src: until Genesis pins a Xuan with the agent core, plant a local build. Its manifest version must be above the
  * bundled one (builtin seeding never downgrades) and must equal the renderer banner (xuanRuntime refuses a mismatch), so
@@ -19,6 +19,10 @@
  *  c undo: the card's undo leaves no live element and tombstones exactly the agent's ids
  *  C right-click: 「发给 Tangu」 is the first item; clicking it attaches the quote above the side composer
  *  b real move: a mouse drag saves a moved node; the next first board_read starts with the "user changed" block naming it
+ * UI polish (12-11): the first drawing lands in view (below the floating toolbar, inside the canvas); the card thumbnail
+ *  is drawn at devicePixelRatio with no letterbox and keeps showing that turn after an undo / a later turn; the
+ *  right-click menu has no focus outline after typing in the composer; the quote tile reads "<board> · N 个元素".
+ *  The camera is read from the engine's App instance, never assumed to be (0,0) / 100 %.
  * Screenshots + evidence.json land in --out (default outputs/board-agent-ui/<stamp>).
  */
 const assert = require('node:assert/strict')
@@ -34,6 +38,8 @@ const ROOT = path.resolve(__dirname, '..')
 const argv = process.argv.slice(2)
 const opt = (name, dflt) => { const i = argv.indexOf('--' + name); return i >= 0 ? argv[i + 1] : dflt }
 const MODEL = opt('model', 'codex/gpt-6-luna')
+/** light / dark: the app's own colour-mode preference (localStorage forsion_theme_pref), set before the board opens. */
+const THEME = opt('theme', '')
 const AUTH = path.resolve(opt('auth', path.join(os.homedir(), '.forsion-dev', 'provider-auth.json')))
 const XUAN = opt('xuan-src', '') && path.resolve(opt('xuan-src'))
 const OUT = path.resolve(opt('out', path.join(ROOT, 'outputs/board-agent-ui', new Date().toISOString().replace(/[:.]/g, '-'))))
@@ -101,7 +107,19 @@ async function main() {
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1600, 1000))
     await win.waitForSelector('.dv-groupview', { state: 'attached', timeout: 90_000 })
     check('onboarding skipped', await skipOnboarding(win))
-    const cfg = await win.evaluate(() => window.tangu.getConfig())
+    if (THEME) {
+      // The app's own light / dark preference (themeStore persistPref), read at startup: set it, reload, confirm.
+      await win.evaluate((m) => localStorage.setItem('forsion_theme_pref', m), THEME)
+      await win.reload()
+      await win.waitForSelector('.dv-groupview', { state: 'attached', timeout: 90_000 })
+      await delay(1500)
+      const mode = await win.evaluate(() => document.documentElement.classList.contains('dark') ? 'dark' : (document.querySelector('.am-app')?.getAttribute('data-mode') || document.documentElement.dataset.mode || 'light'))
+      report.theme = { asked: THEME, applied: mode }
+      check(`the app is in ${THEME} mode`, mode === THEME || (THEME === 'light' && mode !== 'dark'), report.theme)
+    }
+    // The managed engine may still be starting on a busy machine: wait for it rather than checking once.
+    let cfg = await win.evaluate(() => window.tangu.getConfig())
+    for (const t0 = Date.now(); cfg.backendState?.state === 'starting' && Date.now() - t0 < 90_000;) { await delay(1000); cfg = await win.evaluate(() => window.tangu.getConfig()) }
     check('managed engine ready on the temp home', cfg.mode === 'managed' && cfg.backendState?.state === 'ready' && cfg.modelId === MODEL, { mode: cfg.mode, state: cfg.backendState?.state, modelId: cfg.modelId })
 
     // Note space, open the board, right side chat panel (widened)
@@ -120,7 +138,13 @@ async function main() {
     const panel = win.locator('[data-chat-surface="chat-panel"]')
     await panel.locator('.t2c-ta').first().waitFor()
     const sash = await win.evaluate(() => { const p = document.querySelector('[data-chat-surface="chat-panel"]').getBoundingClientRect(); return { x: p.left - 1, y: p.top + p.height / 2 } })
+    const canvasWidth = async () => (await canvas.boundingBox())?.width ?? 0
+    const w0 = await canvasWidth()
     await win.mouse.move(sash.x, sash.y); await win.mouse.down(); await win.mouse.move(sash.x - 170, sash.y, { steps: 12 }); await win.mouse.up()
+    // The camera fit (Xuan agentView) is computed for the canvas size at write time: let the layout settle first.
+    for (const t0 = Date.now(); w0 - (await canvasWidth()) < 120 && Date.now() - t0 < 5000;) await delay(200)
+    await delay(500)
+    report.layout = { canvasBefore: w0, canvasAfter: await canvasWidth() }
 
     async function ask(msg, { midShot } = {}) {
       const startLive = snap('before:' + msg.slice(0, 16)).live
@@ -135,7 +159,7 @@ async function main() {
         status = sql(`select status from agent_runs where id='${runId}'`)[0]?.status
         if (/^(done|completed|failed|error|cancelled|canceled|aborted)$/.test(status || '')) break
         if (sql(`select count(*) n from pending_approvals where run_id='${runId}'`)[0]?.n) { await shot('unexpected-approval'); throw new Error('an approval is pending; this check expects the default auto-approve mode') }
-        if (midShot && !mid && snap('poll').live > startLive) { report.snaps.pop(); mid = await shot(midShot) } else if (midShot && !mid) report.snaps.pop()
+        if (midShot && !mid && snap('poll').live > startLive) { report.snaps.pop(); report.midCanvas = await canvas.boundingBox(); mid = await shot(midShot) } else if (midShot && !mid) report.snaps.pop()
         await delay(600)
       }
       await delay(1500)
@@ -146,6 +170,25 @@ async function main() {
     }
     const firstRead = (runId) => toolResults(runId, 'board_read')[0]?.text ?? ''
     const noEcho = (runId) => !toolResults(runId, 'board_edit').some((t) => t.text.includes(CHANGED_AGAIN))
+    // The open board's camera, from the engine's App instance (React fiber above the canvas root): an agent write may fit
+    // the view to new content (Xuan agentView.ts), so nothing below assumes the fresh board's (0,0) / 100 %.
+    const camera = () => board.evaluate((el) => {
+      const root = el.querySelector('.excalidraw')
+      const key = root && Object.keys(root).find((k) => k.startsWith('__reactFiber$'))
+      for (let f = key ? root[key] : null; f; f = f.return) {
+        const st = f.stateNode?.state
+        if (st && typeof st.scrollX === 'number' && typeof st.zoom?.value === 'number') return { scrollX: st.scrollX, scrollY: st.scrollY, zoom: st.zoom.value }
+      }
+      return null
+    })
+    const toScreen = (cam, cbox, x, y) => ({ x: cbox.x + (x + cam.scrollX) * cam.zoom, y: cbox.y + (y + cam.scrollY) * cam.zoom })
+    const thumbOf = async (c) => {
+      const img = c.locator('img.board-card-thumb')
+      await img.waitFor()
+      await img.evaluate((i) => i.decode().catch(() => {}))
+      return img.evaluate((i) => ({ state: i.dataset.thumbState, nw: i.naturalWidth, nh: i.naturalHeight, cw: i.clientWidth, ch: i.clientHeight, dpr: devicePixelRatio,
+        paper: getComputedStyle(i).backgroundColor, now: !!i.parentElement.querySelector('.board-card-now'), len: i.src.length }))
+    }
 
     // 1 draw
     const r1 = await ask('白板 Plans/Release flow 是空的，把发布流程画进去：写代码 → 提 PR → CI 检查 → 合并 → 发版，CI 没过回到写代码。画完看一眼版面。', { midShot: 'live-board-mid-run' })
@@ -155,6 +198,22 @@ async function main() {
     const card = panel.locator('[data-board-card]').first()
     await card.getByRole('button', { name: /撤销这次修改|Undo this change/ }).waitFor()
     await shot('chat-card-window'); await shot('card', card)
+    // 1b the drawing lands in view: shapes (arrows / lines left out: their x/width do not bound their points) below the
+    // floating toolbar and inside the canvas
+    const cam1 = await camera()
+    const cbox = await canvas.boundingBox()
+    const shapes = Object.values(s1.els).filter((e) => !e.del && !/arrow|line/.test(e.type))
+    const tl = cam1 && toScreen(cam1, cbox, Math.min(...shapes.map((e) => e.x)), Math.min(...shapes.map((e) => e.y)))
+    const br = cam1 && toScreen(cam1, cbox, Math.max(...shapes.map((e) => e.x + e.w)), Math.max(...shapes.map((e) => e.y + e.h)))
+    const toolbarBottom = await board.evaluate((el) => Math.max(0, ...[...el.querySelectorAll('.App-menu_top > *')].map((n) => n.getBoundingClientRect()).filter((r) => r.height).map((r) => r.bottom)))
+    report.view1 = { cam1, tl, br, toolbarBottom, cbox }
+    check('the new drawing lands in view: below the toolbar, inside the canvas', !!cam1 && tl.y >= toolbarBottom && tl.x >= cbox.x && br.x <= cbox.x + cbox.width && br.y <= cbox.y + cbox.height, report.view1)
+    // 1c card thumbnail: this turn, sharp at devicePixelRatio, box follows the picture's aspect (or paper fills the rest)
+    const th1 = await thumbOf(card)
+    report.thumb1 = th1
+    const aspectOk = Math.abs(th1.cw / th1.ch - th1.nw / th1.nh) <= 0.03 * (th1.nw / th1.nh)
+    check('card thumbnail: this turn, drawn at devicePixelRatio, no grey letterbox', th1.state === 'turn' && !th1.now
+      && (th1.nw >= th1.cw * th1.dpr * 0.9 || th1.nh >= th1.ch * th1.dpr * 0.9) && (aspectOk || !/rgba\(0, 0, 0, 0\)|transparent/.test(th1.paper)), th1)
 
     // a canvas echo: idle, then ask again
     await delay(5000)
@@ -171,6 +230,9 @@ async function main() {
     const tomb = Object.keys(pre.els).every((id) => post.els[id]?.del) && Object.keys(post.els).length === Object.keys(pre.els).length
     check('undo leaves no live element and tombstones exactly the agent ids', post.live === 0 && tomb, { live: post.live })
     await card.getByText(/已撤销|Undone/).first().waitFor()
+    await delay(2500) // past the thumbnail's 1.2 s redraw throttle
+    const thU = await thumbOf(card)
+    check('after the undo the card still shows that turn\'s drawing', thU.state === 'turn' && !thU.now && thU.nw === th1.nw && thU.nh === th1.nh && thU.len === th1.len, thU)
     await shot('card-undone', card)
 
     // redraw for C and b
@@ -178,17 +240,21 @@ async function main() {
     check('redraw: no echo note', noEcho(r3.runId))
     const s3 = snap('after-redraw')
     check('redraw: drawing back', s3.live >= 6, { live: s3.live })
+    await delay(2500)
+    const th3 = await thumbOf(card)
+    check('a later turn does not change the first card\'s thumbnail', th3.state === 'turn' && th3.nw === th1.nw && th3.nh === th1.nh && th3.len === th1.len, th3)
 
-    // Bring a node into view at 100 %: a fresh board opens at scroll 0,0, wheel scrolls 1:1 at zoom 1.
+    // Bring a node to a known spot: a plain wheel pans the content by -delta screen px at any zoom.
     const box = await canvas.boundingBox()
     const nodes = Object.entries(s3.els).filter(([, e]) => !e.del && /rectangle|diamond|ellipse/.test(e.type)).sort((a, b) => a[1].x - b[1].x)
     const [targetId, target] = nodes[Math.min(1, nodes.length - 1)] // second node: clear of the hamburger button
     const want = { x: box.width * 0.45, y: box.height * 0.5 }
+    const cur = toScreen(await camera(), box, target.x + target.w / 2, target.y + target.h / 2)
     await win.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
-    await win.mouse.wheel(target.x + target.w / 2 - want.x, target.y + target.h / 2 - want.y)
+    await win.mouse.wheel(cur.x - (box.x + want.x), cur.y - (box.y + want.y))
     await delay(600)
     check('panning does not touch the file', snap('after-pan').sha === s3.sha)
-    const at = { x: box.x + want.x, y: box.y + want.y }
+    const at = toScreen(await camera(), box, target.x + target.w / 2, target.y + target.h / 2)
 
     // C right-click → 发给 Tangu → quote above the composer
     await win.mouse.click(at.x, at.y, { button: 'right' })
@@ -196,13 +262,52 @@ async function main() {
     await menu.waitFor()
     const first = await menu.locator('li').first().getAttribute('data-testid')
     await shot('right-click')
+    // The composer was the last thing typed in (keyboard modality): the engine focuses the menu's wrapper on open, which
+    // then matches :focus-visible. No outline on the wrapper / list, nor on whatever inside the menu holds focus.
+    const ring = await win.evaluate(() => {
+      const pop = document.querySelector('.context-menu-popover:not([data-amx-exit])')
+      const st = (el) => {
+        if (!el) return null
+        const c = getComputedStyle(el)
+        return { tag: el.tagName, cls: String(el.className).slice(0, 80), outline: `${c.outlineStyle} ${c.outlineWidth} ${c.outlineColor}`, shadow: c.boxShadow.slice(0, 120), fv: el.matches(':focus-visible') }
+      }
+      return { active: st(document.activeElement), activeInMenu: !!pop?.contains(document.activeElement), popover: st(pop), ul: st(pop?.querySelector('ul.context-menu')) }
+    })
+    report.menuFocus = ring
+    const ringed = (x) => !!x && !/^none /.test(x.outline) && !/ 0px /.test(x.outline)
+    check('the right-click menu has no focus outline', !ringed(ring.popover) && !ringed(ring.ul) && !(ring.activeInMenu && ringed(ring.active)), ring)
+    // Negative control: without amadeus-host.css's `.amx-draw .excalidraw .popover:focus-visible` rule the same focused
+    // wrapper gets the browser's auto ring back (the `outline: revert` rule above it); put the rule back afterwards.
+    const control = await win.evaluate(() => {
+      const pop = document.querySelector('.context-menu-popover:not([data-amx-exit])')
+      for (const sheet of document.styleSheets) {
+        let rules
+        try { rules = sheet.cssRules } catch { continue }
+        for (let i = 0; i < rules.length; i++) {
+          if (rules[i].selectorText !== '.amx-draw .excalidraw .popover:focus-visible') continue
+          const text = rules[i].cssText
+          sheet.deleteRule(i)
+          const without = getComputedStyle(pop).outlineStyle
+          sheet.insertRule(text, i)
+          return { without, with: getComputedStyle(pop).outlineStyle, focused: document.activeElement === pop }
+        }
+      }
+      return null
+    })
+    report.menuFocusControl = control
+    check('negative control: removing the rule brings the auto ring back on the focused menu', !!control && control.focused && control.without === 'auto' && control.with === 'none', control)
     check('「发给 Tangu」 is the first context menu item', first === 'sendToAgent', first)
     await menu.locator('li[data-testid="sendToAgent"] button').click()
-    const tile = panel.locator('.att-tile--quote').filter({ hasText: BOARD }).first()
+    const tile = panel.locator('.att-tile--quote').filter({ hasText: 'Release flow' }).first()
     await tile.waitFor()
-    const quoteText = await tile.innerText()
+    const tileText = (await tile.innerText()).replace(/\s+/g, ' ')
     await shot('quote')
-    check('quote attached above the composer names the board and the node', quoteText.includes('[[' + BOARD + ']]') && quoteText.includes(targetId), quoteText.slice(0, 200))
+    check('the quote tile reads "<board> · N 个元素 · 白板选区"', /Release flow · 1 个元素/.test(tileText) && tileText.includes('白板选区') && !tileText.includes('[['), tileText)
+    await tile.locator('.att-tile-open').click()
+    const preview = win.locator('.dialog.quote-preview')
+    const quoteText = await preview.innerText()
+    check('the quote itself (what the model gets) names the board and the node', quoteText.includes('Release flow') && quoteText.includes(targetId), quoteText.slice(0, 200))
+    await win.keyboard.press('Escape'); await preview.waitFor({ state: 'detached' })
     await tile.hover(); await tile.getByRole('button', { name: /移除|Remove/ }).click()
 
     // b real user move
@@ -221,6 +326,24 @@ async function main() {
     check('the first board_read after the move starts with the "user changed" block naming it', read4.startsWith(USER_CHANGED) && new RegExp('moved ' + targetId).test(read4), read4.slice(0, 300))
     await shot('user-moved-answer')
     check('no renderer errors', errors.length === 0, errors)
+
+    // After a reload nothing of this session's per-turn scenes is left: the first card (whose turn the board has long
+    // moved past) shows the board as it is now, marked as such. The app reopens on Home; "continue" on the Tangu tile
+    // opens the conversation in the main area, which is also the wide card layout (WebCard container over 680 px).
+    await win.reload()
+    await win.waitForSelector('.dv-groupview', { state: 'attached', timeout: 90_000 })
+    const resume = win.getByText(/继续：|Continue:/).first()
+    const title = (await resume.innerText()).replace(/^.*?(继续：|Continue:)\s*/, '').trim()
+    await resume.click() // opens the Tangu space (on a new chat); the conversation is in its sidebar under its title
+    await win.getByText(title, { exact: true }).first().click()
+    const card2 = win.locator('[data-board-card]').first()
+    await card2.waitFor({ timeout: 60_000 })
+    await card2.scrollIntoViewIfNeeded()
+    await delay(1500)
+    const thR = await thumbOf(card2)
+    report.thumbAfterReload = { ...thR, cardWidth: await card2.evaluate((c) => c.getBoundingClientRect().width) }
+    await shot('card-after-reload-wide', card2)
+    check('after a reload the first card is marked "现在的样子"', thR.state === 'now' && thR.now && await card2.locator('.board-card-now').isVisible(), report.thumbAfterReload)
     console.log('PASS board agent UI; screenshots + evidence in', OUT)
   } catch (e) {
     if (win) await shot('failure').catch(() => {})
