@@ -610,7 +610,7 @@ export const isHidden = (vault: string, byVault: Cfg, dbPath: string): boolean =
 export const defaultDbPath = (vault: string, byVault: Cfg): string | null => byVault[vault]?.defaultDbPath ?? null
 /** A chat may be opened before any calendar view has activated the account mirror. Read the local star without
  * starting settings sync, seeding defaults or changing the active vault. undefined means the star is unknown. */
-export async function readCalendarStar(vault: string): Promise<string | null | undefined> {
+export async function readCalendarCommandConfig(vault: string): Promise<Cfg | undefined> {
   const account = accountStorageId()
   if (awaitingRelay || (!account && runningInHost() && identity !== null)) return undefined
   const owner = account ? settingsAccountKeyOf(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(account)))) : null
@@ -620,11 +620,20 @@ export async function readCalendarStar(vault: string): Promise<string | null | u
   const disk = readAll(slot)
   if (!disk.ok) return undefined
   const saved = disk.all[vault]
-  if (saved !== undefined && (!isObj(saved) || (saved.owner ?? null) !== owner ||
-      (saved.defaultDbPath != null && typeof saved.defaultDbPath !== 'string'))) return undefined
   const active = useCalendarConfig.getState().byVault[vault]
-  if (active && (active.owner ?? null) === owner) return active.defaultDbPath ?? null
-  return saved?.defaultDbPath ?? null
+  for (const value of [saved, active]) {
+    if (value !== undefined && (!isObj(value) || (value.owner ?? null) !== owner ||
+        (value.defaultDbPath !== null && (typeof value.defaultDbPath !== 'string' || !value.defaultDbPath.trim())))) return undefined
+  }
+  // An account scope can publish an empty placeholder before its first settings read.
+  if (owner && !saved && !calendarSettingsSync.isShared(vault) && (!active || scopes.has(vault))) return undefined
+  if (active && saved && active.defaultDbPath !== saved.defaultDbPath) return undefined
+  const cfg = active ?? saved
+  return cfg ? { [vault]: cfg } : {}
+}
+export async function readCalendarStar(vault: string): Promise<string | null | undefined> {
+  const cfg = await readCalendarCommandConfig(vault)
+  return cfg && defaultDbPath(vault, cfg)
 }
 export const memberOf = (vault: string, byVault: Cfg, dbPath: string): CalMember | undefined =>
   byVault[vault]?.members?.[dbPath]

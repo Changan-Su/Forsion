@@ -9,8 +9,9 @@ const TIMEOUT = { timeoutMs: 8000 }
 const GET = { method: 'GET', cache: 'no-store' } as const
 
 // A device-bound session doesn't live on the cloud endpoint, even when viewed on a phone.
-export function todoCloudScope(sessionId: string): string | null {
-  if (!sessionId || currentPlatform() === 'desktop' || homeTarget().via !== 'cloud' || refForSession(sessionId).kind !== 'home') return null
+export function todoCloudScope(sessionId?: string): string | null {
+  if (currentPlatform() === 'desktop' || homeTarget().via !== 'cloud' ||
+      (sessionId !== undefined && (!sessionId || refForSession(sessionId).kind !== 'home'))) return null
   try { return JSON.stringify([homeTarget().base, accountStorageId()]) } catch { return null }
 }
 
@@ -31,7 +32,7 @@ async function discover(): Promise<Support> {
 }
 
 /** Share the in-flight request across runs and cards. Recheck transient failures on a later demand. */
-export async function probeTodoAdd(sessionId: string): Promise<Support> {
+export async function probeTodoAdd(sessionId?: string): Promise<Support> {
   const scope = todoCloudScope(sessionId)
   if (!scope || !globalThis.crypto?.subtle) return 'unknown'
   const cached = useTodoAddSupport.getState()
@@ -57,13 +58,13 @@ export type TodoRequest = TodoSource & {
 export type TodoFailure = 'no-target' | 'conflict' | 'invalid' | 'not-found' | 'too-large' | 'ambiguous' | 'denied' | 'busy' | 'unavailable'
 type Outcome =
   | { status: 'success'; added: number; kept: number }
-  | { status: 'error'; reason: TodoFailure }
+  | { status: 'error'; reason: TodoFailure; rejected?: boolean }
   | { status: 'unknown' }
 type Receipt = Outcome | { status: 'none' }
 
 type Reply = { status?: unknown; reason?: unknown; error?: unknown; added?: unknown; kept?: unknown; rowIds?: unknown }
 
-function failure(code: number, body: Reply | null): Outcome {
+function failure(code: number, body: Reply | null): Extract<Outcome, { status: 'error' }> {
   const reason = body?.status === 'no-target' || body?.reason === 'no-target' || body?.error === 'IUI_NO_TARGET' ? 'no-target'
     : code === 409 ? 'conflict' : code === 404 ? 'not-found'
     : code === 413 || body?.error === 'HUMAN_CALENDAR_TOO_LARGE' ? 'too-large'
@@ -107,7 +108,10 @@ export async function submitTodoAdd(request: TodoRequest, scope: string): Promis
     const r = await engineFetch(homeTarget(), ENDPOINT, { method: 'POST', body: JSON.stringify(request) }, TIMEOUT)
     const body = await r.json().catch(() => null)
     if (!live()) return { status: 'unknown' }
-    if (r.status === 503 || (r.status >= 400 && r.status < 500)) return failure(r.status, body)
+    if (r.status === 503) return failure(r.status, body)
+    if (r.status >= 400 && r.status < 500 && !(r.status === 404 && body?.status === 'none')) {
+      return { ...failure(r.status, body), rejected: true }
+    }
     if (r.ok) {
       const result = outcome(body, request.items)
       if (result.status !== 'unknown') return result

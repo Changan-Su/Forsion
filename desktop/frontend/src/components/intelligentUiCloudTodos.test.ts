@@ -3,10 +3,15 @@ import { act, createElement } from 'react'
 import { createHash } from 'node:crypto'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as calendarSettings from '../amadeus/store/calendarConfigStore'
+import { todoPinKey } from './todoCommandState'
 import { calendarMirrorKey, useCalendarConfig } from '../amadeus/store/calendarConfigStore'
 import { HUMAN_CAL } from '../amadeus/store/humanCalendarIo'
 import { usePageStore } from '../amadeus/store/pageStore'
+import { useApp } from '../stores/appStore'
+import '../tangu/store/standalone'
 import { startRun } from '../services/agentRunService'
+import * as runsService from '../services/agentRunService'
 import { homeTarget, installEngineHost } from '../services/engine/targets'
 import * as targets from '../services/engine/targets'
 import { probeTodoAdd, useTodoAddSupport, type TodoRequest } from '../services/todoAdd'
@@ -44,7 +49,7 @@ const input = { source: { ...source, cardIdentity }, identity, items }
 const calls: { method: string; url: string }[] = []
 const posts: TodoRequest[] = []
 const runs: string[][] = []
-let capability: () => Response, lookup: () => Response, submit: (body: TodoRequest) => Response
+let capability: () => Response | Promise<Response>, lookup: () => Response | Promise<Response>, submit: (body: TodoRequest) => Response
 let host: HTMLDivElement, root: Root
 const button = () => host.querySelector<HTMLButtonElement>('.iui-actions button')!
 const line = () => host.querySelector('.iui-action-result')?.textContent
@@ -114,7 +119,8 @@ describe.each(['web', 'mobile'])('%s cloud calendar capability', client => {
   ] as const)('gates the run and real card button together when %s', async (_label, response, status) => {
     platform(client === 'mobile')
     capability = response
-    await Promise.all([startRun(homeTarget(), { sessionId: 's', message: 'Hello' }), probeTodoAdd('s')])
+    await probeTodoAdd()
+    await startRun(homeTarget(), { sessionId: 's', message: 'Hello' })
     expect(runs[0].includes(actions)).toBe(status === 'ready')
     expect(runs[0]).toContain('intelligent-ui-form.v1')
     expect(runs[0]).not.toContain('widget.v1')
@@ -127,6 +133,49 @@ describe.each(['web', 'mobile'])('%s cloud calendar capability', client => {
       expect(await addTodos(input)).toMatchObject({ status: 'error' })
       expect(calls).toHaveLength(2)
     }
+    expect(posts).toHaveLength(0)
+  })
+  it('starts just one run on double send without waiting for discovery', async () => {
+    platform(client === 'mobile')
+    let answer: ((response: Response) => void) | undefined
+    capability = () => new Promise(resolve => { answer = resolve })
+    vi.spyOn(runsService, 'testConnection').mockResolvedValue({ ok: true, message: 'ok' })
+    const initial = useApp.getState()
+    useApp.setState({ activeId: 's', messagesBySession: { s: [] }, runningBySession: {}, subscribeRun: vi.fn(), toast: vi.fn(),
+      setActiveId: vi.fn(), refreshSessions: vi.fn(async () => []), refreshAgents: vi.fn(), refreshCloudProjects: vi.fn(),
+      refreshSpecialEnabled: vi.fn(), refreshTeams: vi.fn() })
+    await useApp.getState().connectOnce(initial.cfg)
+    const send = () => useApp.getState().send('Hello', [])
+    const both = Promise.all([send(), send()])
+    try {
+      expect(calls.filter(c => c.url.endsWith('/capabilities'))).toHaveLength(1)
+      await until(() => runs.length > 0)
+      expect(runs).toHaveLength(1)
+      expect(runs[0]).not.toContain(actions)
+    } finally {
+      answer?.(json(support))
+      if (answer) await probeTodoAdd('s')
+      await both
+      useApp.setState(initial, true)
+    }
+    expect(await both).toEqual([true, false])
+    expect(runs).toHaveLength(1)
+    await startRun(homeTarget(), { sessionId: 's', message: 'Next' })
+    expect(runs[1]).toContain(actions)
+  })
+  it('blocks while restoring a vault and then honors the restored star', async () => {
+    platform(client === 'mobile')
+    usePageStore.setState({ vaultRoot: null, vaultRestoreFailed: false })
+    await render()
+    await until(() => useTodoAddSupport.getState().status === 'ready')
+    expect(button().disabled).toBe(true)
+    expect(await addTodos(input)).toMatchObject({ status: 'error', reason: 'unavailable' })
+    await act(async () => {
+      useCalendarConfig.setState({ byVault: { '/Notes': { colors: {}, hidden: [], members: {}, defaultDbPath: 'Work.db' } } })
+      usePageStore.setState({ vaultRoot: '/Notes' })
+    })
+    await until(() => !!line()?.includes('星标'))
+    expect(button().disabled).toBe(true)
     expect(posts).toHaveLength(0)
   })
   it('disables a card, explains the other star and rechecks it in the executor', async () => {
@@ -149,6 +198,38 @@ describe.each(['web', 'mobile'])('%s cloud calendar capability', client => {
 })
 
 describe('cloud todo.add', () => {
+  it('checks the star again after preparing the request and before posting', async () => {
+    const star = vi.spyOn(calendarSettings, 'readCalendarStar').mockResolvedValueOnce(null).mockResolvedValueOnce('Work.db')
+    expect(await addTodos(input)).toEqual({ status: 'error', reason: 'starred' })
+    expect(star).toHaveBeenCalledTimes(2)
+    expect(posts).toHaveLength(0)
+    expect(localStorage.length).toBe(0)
+  })
+  it('keeps the desktop button disabled until the account mirror is loaded', async () => {
+    Object.assign(window, { tangu: {} })
+    vi.spyOn(targets, 'accountStorageId').mockReturnValue('account')
+    usePageStore.setState({ vaultRoot: '/Notes', vaultSide: 'local', filesPendingFor: null })
+    await render()
+    await until(() => !!line()?.includes('暂时读不到'))
+    expect(button().disabled).toBe(true)
+    const owner = createHash('sha256').update('account').digest('hex').slice(0, 32)
+    const cfg = { colors: {}, hidden: [], members: {}, defaultDbPath: 'Work.db', owner }
+    localStorage.setItem(calendarMirrorKey(owner, '/Notes'), JSON.stringify({ '/Notes': cfg }))
+    await act(async () => useCalendarConfig.setState({ byVault: { '/Notes': cfg } }))
+    await until(() => !button().disabled)
+    await act(async () => root.render(null))
+    expect(localStorage.getItem(await todoPinKey(cardIdentity))).toBeNull()
+    expect(posts).toHaveLength(0)
+  })
+  it('disables the desktop button and explains a lost original calendar', async () => {
+    Object.assign(window, { tangu: {} })
+    usePageStore.setState({ vaultRoot: '/Notes', vaultSide: 'local', files: [], filesPendingFor: null })
+    localStorage.setItem(await todoPinKey(cardIdentity), JSON.stringify({ v: 1, root: '/Notes', path: 'Work.db', side: 'local' }))
+    await render()
+    await until(() => !!line()?.includes('这张卡原来写入的日历找不到了'))
+    expect(button().disabled).toBe(true)
+    expect(calls).toHaveLength(0)
+  })
   it('reads a cold account mirror without activating calendar sync and never treats a failed read as no star', async () => {
     vi.spyOn(targets, 'accountStorageId').mockReturnValue('account')
     const vault = 'cloud://Notes'
@@ -174,7 +255,7 @@ describe('cloud todo.add', () => {
   })
   it('sends the source ids and the desktop row ids, a local day and no target or labels, then replays by GET alone', async () => {
     await render()
-    await until(() => calls.length === 2)
+    await until(() => calls.length === 2 && !button().disabled)
     expect(calls.every(c => c.method === 'GET')).toBe(true)
     expect(localStorage.length).toBe(0)
     await press()
@@ -230,21 +311,67 @@ describe('cloud todo.add', () => {
   })
   it('shows pending after a lost answer, reopens without POST and checks again without saving', async () => {
     await render()
-    await until(() => calls.length === 2)
+    await until(() => calls.length === 2 && !button().disabled)
     submit = () => json({ status: 'unknown' }, 500)
     lookup = () => json({ status: 'pending' })
     await press()
-    await until(() => !!line()?.includes('还没确认'))
+    await until(() => !!line()?.includes('上一次结果还不确定'))
     await act(async () => root.render(null))
     await render()
-    await until(() => !!line()?.includes('还没确认'))
+    await until(() => !!line()?.includes('上一次结果还不确定'))
     lookup = () => json({ status: 'done', result: success(posts[0]) })
     await act(async () => host.querySelector<HTMLButtonElement>('.iui-action-result button')!.click())
     await until(() => !!line()?.includes('2 条待办'))
     expect(posts).toHaveLength(1)
     expect(calls.slice(3)).toEqual(Array(3).fill({ method: 'GET', url: endpoint + '/' + posts[0].idempotencyKey }))
   })
-  it('pins a manual check to its uncertain request even if another button has since saved a different selection', async () => {
+  it('keeps the original request locked after timeout and 404 none, including a delayed replay', async () => {
+    submit = () => { throw new DOMException('Timed out', 'TimeoutError') }
+    await render()
+    await until(() => !button().disabled)
+    await press()
+    await until(() => !!line()?.includes('上一次结果还不确定'))
+    await act(async () => host.querySelector<HTMLButtonElement>('.iui-action-result button')!.click())
+    await until(() => !!line()?.includes('上一次结果还不确定'))
+    expect(line()).not.toContain('没有存上')
+    await act(async () => root.render(null))
+    let answer!: (response: Response) => void
+    lookup = () => new Promise(resolve => { answer = resolve })
+    await render()
+    await until(() => !!answer)
+    expect(button().disabled).toBe(true)
+    await press()
+    expect(posts).toHaveLength(1)
+    answer(json({ status: 'none' }, 404))
+    await until(() => !!line()?.includes('上一次结果还不确定'))
+    lookup = () => json({ status: 'none' }, 404)
+    const first = posts[0]
+    const checkbox = host.querySelector<HTMLInputElement>('.iui-checklist input')!
+    await act(async () => checkbox.click())
+    await press()
+    await until(() => !!line()?.includes('上一次结果还不确定'))
+    expect(posts).toHaveLength(1)
+    await act(async () => checkbox.click())
+    expect(await addTodos({ ...input, items: items.slice(1) })).toEqual({ status: 'unknown', receiptKey: first.idempotencyKey })
+    expect(posts).toHaveLength(1)
+    submit = body => json(success(body))
+    await press()
+    await until(() => !!line()?.includes('已加进'))
+    expect(posts).toEqual([first, first])
+  })
+  it('retains the last key of a legacy receipt when the server has no record yet', async () => {
+    submit = () => json({ status: 'none' }, 404)
+    expect(await addTodos(input)).toMatchObject({ status: 'unknown' })
+    const key = Object.keys(localStorage).find(k => k.startsWith('forsion_iui_todo_cloud:'))!
+    const record = JSON.parse(localStorage.getItem(key)!)
+    expect(record.pending).toEqual(posts[0])
+    delete record.pending
+    localStorage.setItem(key, JSON.stringify(record))
+    expect(await probeTodos({ ...input, itemIds: [] })).toEqual({ status: 'unknown', receiptKey: record.last })
+    expect(await addTodos({ ...input, items: items.slice(1) })).toEqual({ status: 'unknown', receiptKey: record.last })
+    expect(posts).toHaveLength(1)
+  })
+  it('blocks changed selections from another button until the pending key is confirmed', async () => {
     submit = () => json({ status: 'unknown' })
     lookup = () => json({ status: 'unknown' })
     const first = await addTodos(input)
@@ -254,11 +381,13 @@ describe('cloud todo.add', () => {
     expect(await addTodos({ ...other, receiptKey })).toEqual(first)
     expect(posts).toHaveLength(1)
     submit = body => json(success(body))
-    await addTodos(other)
-    expect(posts[1].idempotencyKey).not.toBe(receiptKey)
+    expect(await addTodos(other)).toEqual(first)
+    expect(posts).toHaveLength(1)
     lookup = () => json({ status: 'done', result: success(posts[0]) })
     expect(await probeTodos({ ...input, itemIds: [], receiptKey })).toMatchObject({ status: 'found', found: 2 })
     expect(calls.at(-1)).toEqual({ method: 'GET', url: endpoint + '/' + receiptKey })
+    await addTodos(other)
+    expect(posts[1].idempotencyKey).not.toBe(receiptKey)
   })
   it('does not claim success for a wrong receipt and surfaces the stored error on replay', async () => {
     submit = body => json({ ...success(body), rowIds: ['wrong', 'other'] })
@@ -279,9 +408,13 @@ describe('cloud todo.add', () => {
     expect(await addTodos(input)).toEqual({ status: 'error', reason })
     expect(calls.map(c => c.method)).toEqual(['GET', 'POST'])
     if (code === 503) {
+      expect(await addTodos({ ...input, items: items.slice(1) })).toMatchObject({ status: 'unknown' })
       submit = body => json(success(body))
       expect(await addTodos(input)).toMatchObject({ status: 'success' })
       expect(posts[1]).toEqual(posts[0])
+    } else {
+      await addTodos({ ...input, items: items.slice(1) })
+      expect(posts[1].idempotencyKey).not.toBe(posts[0].idempotencyKey)
     }
   })
   it('does not choose a source id for a merged checklist row', async () => {

@@ -899,6 +899,8 @@ async function waitAgentConfigSync(sid: string): Promise<void> {
  *  等待期间同会话再来的 send 直接不受理(返回 false:输入框留着草稿,第一次落定时照常清掉)。
  *  只守这段有上限的等待,不守到 startRun 落定:startRun 没有超时,守过去的话一次挂死的请求会把会话锁住、此后每次发送都静默吞掉。 */
 const sendsAwaitingSync = new Set<string>()
+// Coalesce rapid repeat presses of the same cloud draft only. A stalled run must not lock the session.
+const cloudStarts = new Map<string, { draft: string; until: number }>()
 const MAX_MSG_CHARS = 1_500_000 // 单条助手正文软上限(防超长正文+markdown 重渲染撑爆渲染进程)
 const MAX_LIVE_SESSIONS = 8 // 内存中保留消息的会话数上限(LRU,切走的旧会话淘汰,下次进入重新拉)
 const recentSessions: string[] = [] // 最近查看的会话 id(MRU 在前),用于 LRU 淘汰
@@ -3871,6 +3873,14 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     const sessionModelId = wasNewChat
       ? (implicitModelId || newChatModelId(get()))
       : (get().sessions.find((s) => s.id === sessionId)?.model_id || useChildChat.getState().sessions[sessionId]?.model_id || defaultModelOf(get(), refForSession(sessionId)) || get().modelsResp?.defaultModelId || undefined)
+    let start: { draft: string; until: number } | undefined
+    if (!fromQueue && currentPlatform() !== 'desktop' && targetForSession(sessionId).via === 'cloud') {
+      const draft = JSON.stringify([text, attachments, workspaceFiles, skillIds, mentions, sessionModelId, opts])
+      const prior = cloudStarts.get(sessionId)
+      if (prior?.draft === draft && prior.until > Date.now()) return false
+      start = { draft, until: Date.now() + 2500 }
+      cloudStarts.set(sessionId, start)
+    }
     const quotaFallback = Date.now() - (quotaFallbackNext.get(sessionId) ?? 0) < 15_000
     quotaFallbackNext.delete(sessionId)
     // 卡片上用户做过、模型还没看到的(勾选 / 输入 / 按钮改过的值,#1086 03a):随这条消息带给引擎,只进本轮上下文。
@@ -3913,6 +3923,8 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       if (fromQueue || !holdFailed) { get().toast(t('app.sendFail', { e: e?.message || e }), true); return false }
       recordFailed(sessionId, e)
       return true
+    } finally {
+      if (start && cloudStarts.get(sessionId) === start) cloudStarts.delete(sessionId)
     }
   },
 

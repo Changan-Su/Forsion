@@ -96,6 +96,16 @@ it.each([
   expect(env.sent).toEqual([])
 })
 
+it('an existing-only calendar CAS cannot recreate a file removed after the read', async () => {
+  const { IPC } = await import('@amadeus-shared/ipc')
+  const { emptyDb } = await import('@amadeus-shared/db/schema')
+  await invoke(IPC.dbWrite, 'Work.db', emptyDb('Work'))
+  const saved = await invoke(IPC.dbRead, '', 'Work.db')
+  await fs.unlink(path.join(local, 'Work.db'))
+  expect(await invoke(IPC.dbWriteCas, 'Work.db', saved.data, saved.version, true)).toMatchObject({ ok: false })
+  await expect(fs.stat(path.join(local, 'Work.db'))).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
 // 收口 N-9:带 base 的 writeTextFile 与 dbWriteCas 是比对交换写 —— 被拒(`{ ok:false }`)= 什么都没写,不许叫别的
 // 编辑器 / 设备回灌(同 unit/localVault 的派发口)。两个派发口都量:RPC 起源(vaultFace.call)与渲染层起源(ipcMain handle)。
 it('CAS 被拒(过期 base 的 writeTextFile / 过期版本的 dbWriteCas)= 没写:两个派发口都不发回灌事件', async () => {

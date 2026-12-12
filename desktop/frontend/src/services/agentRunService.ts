@@ -18,7 +18,7 @@ import { currentPlatform } from './platform'
 import { collectClientCapabilities } from './clientSurfaces'
 import { collectIntelligentCards } from './intelligentCardCatalog'
 import { sendsAppCardCatalog, uiRendererCapabilities } from './uiRendererCapabilities'
-import { probeTodoAdd } from './todoAdd'
+import { todoCloudScope, useTodoAddSupport } from './todoAdd'
 import type { UIStateSnapshot } from '../../../../tangu-agent/src/contracts/intelligentUiSnapshot'
 import { MARKETPLACE_CARDS_CAPABILITY, MARKETPLACE_LIVE_SKILLS_CAPABILITY } from '../../../shared/marketplace'
 
@@ -159,7 +159,9 @@ export async function startRun(
   },
 ): Promise<StartRunResult> {
   const platform = currentPlatform()
-  const cloudTodos = platform !== 'desktop' && t.via === 'cloud' && (await probeTodoAdd(params.sessionId)) === 'ready'
+  // Never delay submission for discovery. A late capability applies to the next run.
+  const cached = useTodoAddSupport.getState()
+  const cloudTodos = t.via === 'cloud' && cached.status === 'ready' && !!cached.scope && cached.scope === todoCloudScope(params.sessionId)
   // 模型:目标不带模型,回退链只在调用方(appStore.send 的 sessionModelId:会话的 → 按目标的缺省 → 目录 defaultModelId,
   // home 缺省即 cfg.modelId —— 改造前这里对 legacy cfg 的兜底与它同值,S3 删掉)。空 = 交给引擎按 profile 缺省。
   const r = await engineRequest(t, '/agent/runs', {

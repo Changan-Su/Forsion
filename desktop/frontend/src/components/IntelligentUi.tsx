@@ -46,6 +46,8 @@ registerMessages({
   'iui.todo.savedSome': { zh: '已加进「{target}」{added} 条，另有 {kept} 条原本就在', en: 'Added {added} to {target}; {kept} were already there' },
   'iui.todo.there': { zh: '这张卡的 {count} 条待办在「{target}」里', en: '{count} to-dos from this card are in {target}' },
   'iui.todo.unknown': { zh: '还没确认有没有存上。', en: 'Not confirmed yet whether they were saved.' },
+  'iui.todo.pending': { zh: '上一次结果还不确定，请再查一次或按原来的勾选重试。', en: 'The last result is still uncertain. Check again or retry with the original selection.' },
+  'iui.todo.lost': { zh: '这张卡原来写入的日历找不到了。', en: 'The calendar this card originally used could not be found.' },
   'iui.todo.check': { zh: '再查一次', en: 'Check again' },
   'iui.todo.notSaved': { zh: '没有存上，可以再试一次。', en: 'They were not saved. You can try again.' },
   'iui.todo.noTarget': { zh: '没有能写入待办的日历。', en: 'There is no calendar to add to-dos to.' },
@@ -252,16 +254,18 @@ function TodoCommand({ action, identity, source, ready, items, allIds }: { actio
   const { t } = useI18n()
   const [st, setSt] = useState<TodoPhase>({ phase: 'idle' })
   const running = useRef(false)
-  const { available: supported, blocked } = useTodoCommandAvailability(source, items)
-  const available = supported && !!identity
+  const { available: supported, blocked, cloud } = useTodoCommandAvailability(source, items, identity)
+  const [replayed, setReplayed] = useState<string>()
+  const available = supported && !!identity && !(st.phase === 'error' && st.reason === 'lost')
   const context = { source, items, date: action.date }
   const receiptKey = st.phase === 'unknown' ? st.receiptKey : undefined
   const idsKey = allIds.join('\u0000')
   useEffect(() => {
-    if (!ready || !available || !identity) return
+    if (!ready || !available || !identity) { setReplayed(undefined); return }
     let gone = false
     void probeTodos({ ...context, identity, itemIds: allIds }).then(p => {
       if (gone) return
+      setReplayed(identity)
       setSt(s => s.phase !== 'idle' ? s
         : p.status === 'found' ? { phase: 'there', count: p.found, target: p.target }
         : p.status === 'error' ? { phase: 'error', reason: p.reason }
@@ -287,13 +291,13 @@ function TodoCommand({ action, identity, source, ready, items, allIds }: { actio
     p.status === 'error' ? { phase: 'error', reason: p.reason }
       : p.status === 'found' && (p.confirmed || p.found >= ids.length) ? { phase: 'there', count: p.found, target: p.target }
       : p.status === 'unknown' ? { phase: 'unknown', ids, path, receiptKey: p.receiptKey ?? receiptKey } : { phase: 'error', reason: 'not-saved' })
-  const busy = st.phase === 'saving' || st.phase === 'checking'
+  const busy = st.phase === 'saving' || st.phase === 'checking' || (cloud && replayed !== identity)
   const reason = blocked ?? (st.phase === 'error' ? st.reason : undefined)
   const line = reason ? t(reason === 'not-saved' ? 'iui.todo.notSaved' : reason === 'no-target' ? 'iui.todo.noTarget' : `iui.todo.${reason}`)
     : st.phase === 'saving' ? t('iui.todo.saving') : st.phase === 'checking' ? t('iui.todo.checking')
     : st.phase === 'saved' ? (st.kept ? t('iui.todo.savedSome', { added: st.added, kept: st.kept, target: st.target.name }) : t('iui.todo.saved', { count: st.added, target: st.target.name }))
     : st.phase === 'there' ? t('iui.todo.there', { count: st.count, target: st.target.name })
-    : st.phase === 'unknown' ? t('iui.todo.unknown') : ''
+    : st.phase === 'unknown' ? t(st.receiptKey ? 'iui.todo.pending' : 'iui.todo.unknown') : ''
   const title = !identity ? t('iui.todo.chatOnly') : blocked ? line : !available ? t('iui.todo.noTarget') : items.length ? t('iui.todo.intent', { count: items.length }) : t('iui.todo.none')
   return <>
     <button type="button" disabled={!ready || !available || busy || !items.length} title={title} aria-busy={busy || undefined} onClick={() => void run()}><ListPlus size={14} />{action.label}</button>

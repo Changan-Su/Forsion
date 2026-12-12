@@ -160,6 +160,34 @@ async function persistInner(ref: string, attempt: number, gen = useDbStore.getSt
 /** 这个 ref 还有没落盘 / 正在落盘的改动:外部刷新这时别重读 —— 重读会把已经写进磁盘、还没确认的改动再重放一遍(重复一行)。 */
 export const dbBusy = (ref: string): boolean => { const key = identityOf(ref); return saveTimers.has(key) || !!pendingOps.get(key)?.length || inFlight.has(key) }
 
+/** For a verified, existing calendar file only. Never queue a replay across a delete or replacement. */
+export async function mutateExistingDb(path: string, fn: DbOperation): Promise<boolean> {
+  const { entries, gen, renaming } = useDbStore.getState()
+  const e = entries[path]
+  if (!amadeus.writeDatabaseCas || !e?.version || e.path !== path || !e.data || renaming.has(path) || dbBusy(path)) return false
+  const ref = identityOf(path)
+  try {
+    const next = fn(e.data)
+    if (next === e.data) return true
+    let saved = false
+    const writing = amadeus.writeDatabaseCas(path, stampUpdatedRows(e.data, next), e.version, true).then(async result => {
+      if (gen !== useDbStore.getState().gen) return
+      saved = result.ok
+      await useDbStore.getState().reloadByPath(path)
+      if (saved) kickAutomation()
+    }).finally(() => {
+      if (inFlight.get(ref) !== writing) return
+      inFlight.delete(ref)
+      if (pendingOps.get(ref)?.length) arm(ref)
+    })
+    // Rename and vault switching both wait for flushAll. Include this write in their barrier.
+    inFlight.set(ref, writing)
+    await writing
+    return saved
+  } catch { return false }
+}
+
+
 /** 武装/重排防抖落盘。 */
 function arm(ref: string): void {
   const t = saveTimers.get(ref)

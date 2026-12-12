@@ -348,14 +348,14 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
   // 「读→比对→写」这三步**在本进程内**是原子的(单线程,中间没有 await 让给别的 handler),
   // 但引擎是另一个进程 —— 它完全可以插在比对与写之间。所以整段再裹一层跨进程锁,
   // 与引擎 `mutateDb` 用的是同一个锁文件(见 dbLock.ts 里的路径约定)。
-  handle(IPC.dbWriteCas, async (_e, dbPath: string, data: unknown, baseVersion: string) => {
+  handle(IPC.dbWriteCas, async (_e, dbPath: string, data: unknown, baseVersion: string, existingOnly = false) => {
     const parsed = dbFileSchema.parse(data)
     try {
       return await withDbLock(vault.absPath(dbPath), async () => {
         let cur = ''
         try { cur = Buffer.from(await vault.readVaultBytes(dbPath)).toString('utf8') } catch { cur = '' } // 文件不在=新建,视为无冲突
         const curVersion = cur ? dbVersion(cur) : ''
-        if (cur && curVersion !== baseVersion) return { ok: false, version: curVersion }
+        if ((!cur && existingOnly) || (cur && curVersion !== baseVersion)) return { ok: false, version: curVersion }
         const text = serializeDb(parsed)
         await vault.writeTextFile(dbPath, text)
         return { ok: true, version: dbVersion(text) }
