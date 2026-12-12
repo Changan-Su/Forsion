@@ -83,6 +83,9 @@ const CASES: Array<[string, Record<string, string>, { theme: string; skin: strin
   ['language never chosen, only background stored', { [B]: 'teal' }, { theme: 'genesis-2', skin: 'genesis2', bg: 'teal' }],
   ['legacy preset maps to an explicit language', { forsion_theme_preset: 'echo' }, { theme: 'lovable', skin: 'coral', bg: 'coral' }],
   ['legacy preset lovable', { forsion_theme_preset: 'lovable' }, { theme: 'lovable', skin: 'cream', bg: 'cream' }],
+  // 退役的 Glass:迁到 Genesis 2.0 但配色不动(retiredLanguage.ts),也不算「没选过」
+  ['retired Glass with its palette keys', { [L]: 'genesis-glass', [S]: 'teal', [B]: 'teal' }, { theme: 'genesis-2', skin: 'teal', bg: 'teal' }],
+  ['retired Glass without palette keys keeps the classic palette', { [L]: 'genesis-glass' }, { theme: 'genesis-2', skin: 'cream', bg: 'cream' }],
 ]
 
 describe('first frame matches registry boot resolution', () => {
