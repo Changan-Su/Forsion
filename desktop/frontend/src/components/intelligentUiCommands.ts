@@ -266,9 +266,12 @@ async function confirmWritten(ref: string, gen: number, ids: string[], deadline:
 function appender(rows: { id: string; label: string }[], day: string, dateCol: string, nameCol: DbColumn | undefined) {
   let added = 0
   const fn = (d: DbFile): DbFile => {
+    added = 0
+    // The columns were resolved from an earlier read. A replay runs on newer data: if its date or label column is gone (the
+    // schema changed in between), write nothing; the rows are then not there, so the caller cannot confirm them.
+    if (!d.columns.some((c) => c.id === dateCol) || (nameCol && !d.columns.some((c) => c.id === nameCol.id))) return d
     const have = new Set(d.rows.map((r) => r.id))
     let out = d
-    added = 0
     for (const r of rows) {
       if (have.has(r.id)) continue
       have.add(r.id)
@@ -287,11 +290,11 @@ type Cols = { dateCol: string; nameCol?: DbColumn }
 /** Through dbStore's own write path (debounce, CAS, re-read and replay on conflict), then wait for it to be confirmed. For My
  *  calendar (cannot be renamed or deleted) and for a vault table on a bridge without bound writes (online vault). */
 async function appendViaStore(ref: string, gen: number, root: string, cols: Cols, rows: { id: string; label: string }[], day: string,
-  target: UICommandTarget, deadline: number): Promise<UICommandResult> {
+  target: UICommandTarget, deadline: number, valid: () => boolean): Promise<UICommandResult> {
   // Nothing has been handed over yet: past the deadline, after a vault switch or with the table gone, stop without writing.
   const st = useDbStore.getState()
   const entry = st.entries[ref]
-  if (Date.now() >= deadline || st.gen !== gen || usePageStore.getState().vaultRoot !== root || entry?.status !== 'ok' || !entry.data) {
+  if (Date.now() >= deadline || st.gen !== gen || usePageStore.getState().vaultRoot !== root || !valid() || entry?.status !== 'ok' || !entry.data) {
     return { status: 'error', reason: 'unavailable', target }
   }
   const add = appender(rows, day, cols.dateCol, cols.nameCol)
@@ -305,10 +308,23 @@ async function appendViaStore(ref: string, gen: number, root: string, cols: Cols
     : { status: 'unknown', target }
 }
 
-/** This card's pin record key on this account, vault and vault side; null without a vault. */
-async function pinKeyOf(identity: string): Promise<string | null> {
+/** Account, vault and vault side a press started in (the pin key is made of them), and the dbStore generation then. */
+type PinScope = { account: string | null; root: string; side: string; gen: number }
+function pinScope(): PinScope | null {
   const { vaultRoot, vaultSide } = usePageStore.getState()
-  return vaultRoot ? todoPinKey(accountStorageId(), vaultRoot, vaultSide, identity) : null
+  return vaultRoot ? { account: accountStorageId(), root: vaultRoot, side: vaultSide, gen: useDbStore.getState().gen } : null
+}
+/** Still the scope the press started in? A press waits for the card lock; another account or vault meanwhile must not get
+ *  its rows, nor have its table's id saved under this scope's key. */
+const inScope = (scope: PinScope) => (): boolean => {
+  const { vaultRoot, vaultSide } = usePageStore.getState()
+  return vaultRoot === scope.root && vaultSide === scope.side && accountStorageId() === scope.account && useDbStore.getState().gen === scope.gen
+}
+/** This card's pin record key in a scope. */
+const pinKeyIn = (scope: PinScope, identity: string): Promise<string> => todoPinKey(scope.account, scope.root, scope.side, identity)
+async function pinKeyOf(identity: string): Promise<string | null> {
+  const scope = pinScope()
+  return scope ? pinKeyIn(scope, identity) : null
 }
 
 type Located = { kind: 'ok'; path: string; data: DbFile; gen: number } | { kind: 'gone' } | { kind: 'unknown' }
@@ -378,19 +394,21 @@ const newTableId = (): string => typeof crypto.randomUUID === 'function'
 
 /** Give the table an identity before anything is pinned to it: a write of its own that only sets tableId. A table that already
  *  has one keeps it, and one tagged by someone else meanwhile is adopted (writePinnedDb re-reads after a lost claim). */
-async function claimTable(path: string, deadline: number): Promise<string | null> {
+async function claimTable(path: string, deadline: number, valid: () => boolean): Promise<string | null> {
   const mine = newTableId()
-  const r = await writePinnedDb(path, (d) => d.source ? null
+  // "human" is the pin of My calendar: a vault table carrying that id would send the rows there. Never adopt it.
+  const r = await writePinnedDb(path, (d) => d.source || d.tableId === TODO_PIN_HUMAN ? null
     : d.tableId ? { table: d.tableId, next: d }
-    : { table: mine, claim: true, next: { ...d, tableId: mine } }, deadline)
+    : { table: mine, claim: true, next: { ...d, tableId: mine } }, deadline, valid)
   return r.status === 'ok' ? r.table : null
 }
 
 /** Add the rows to the pinned table, wherever it is now. Never to another table: gone when it is gone, unavailable when that
  *  cannot be told. A vault table is written with writePinnedDb (bound to its id, never recreated); My calendar as before. */
-async function addToPin(pin: TodoPin, key: string, items: UITodoItem[], input: CommandInput, deadline: number): Promise<UICommandResult> {
+async function addToPin(pin: TodoPin, key: string, items: UITodoItem[], input: CommandInput, deadline: number, valid: () => boolean): Promise<UICommandResult> {
   const root = usePageStore.getState().vaultRoot
   let loc = await locatePin(pin, deadline)
+  if (!valid()) return { status: 'error', reason: 'unavailable' } // the vault or account changed: nothing of this scope is here
   if (loc.kind === 'gone') return { status: 'error', reason: 'gone' }
   if (loc.kind !== 'ok' || !root) return { status: 'error', reason: 'unavailable' }
   if (pin.table !== TODO_PIN_HUMAN) moveTodoPin(key, pin, loc.path)
@@ -401,20 +419,25 @@ async function addToPin(pin: TodoPin, key: string, items: UITodoItem[], input: C
   const day = input.date ?? fmtStamp(startOfDay(new Date()), true)
   if (pin.table === TODO_PIN_HUMAN) {
     const cols = pinnedColumns(root, HUMAN_CAL, loc.data)
-    return cols ? appendViaStore(HUMAN_CAL, loc.gen, root, cols, rows, day, target, deadline) : { status: 'error', reason: 'unavailable', target }
+    return cols ? appendViaStore(HUMAN_CAL, loc.gen, root, cols, rows, day, target, deadline, valid) : { status: 'error', reason: 'unavailable', target }
   }
   for (let round = 0; ; round++) {
     const cols = pinnedColumns(root, loc.path, loc.data)
     if (!cols) return { status: 'error', reason: 'unavailable', target }
     const add = appender(rows, day, cols.dateCol, cols.nameCol)
-    const r = await writePinnedDb(loc.path, (d) => d.tableId === pin.table && !d.source ? { table: pin.table, next: add.fn(d) } : null, deadline)
-    if (r.status === 'ok') return { status: 'success', added: add.added(), kept: rows.length - add.added(), target }
+    const r = await writePinnedDb(loc.path, (d) => d.tableId === pin.table && !d.source ? { table: pin.table, next: add.fn(d) } : null, deadline, valid)
+    if (r.status === 'ok') {
+      // Committed, but are the rows in it? The append writes nothing when its columns are gone from the data it ran on.
+      const have = new Set(r.data.rows.map((row) => row.id))
+      return rows.every((row) => have.has(row.id)) ? { status: 'success', added: add.added(), kept: rows.length - add.added(), target } : { status: 'unknown', target }
+    }
     if (r.status === 'unknown') return { status: 'unknown', target }
     if ((r.status !== 'missing' && r.status !== 'mismatch') || round) return { status: 'error', reason: 'unavailable', target }
     // Renamed, moved, replaced or deleted since it was located: look the id up once more in the main process. What this window
     // holds for the old path is left to the rename / delete broadcast (re-reading it now would mark the table missing before
     // that broadcast can move its open views and queued edits to the new path).
     const again = await locatePin(pin, deadline, true)
+    if (!valid()) return { status: 'error', reason: 'unavailable', target }
     if (again.kind === 'gone') return { status: 'error', reason: 'gone' }
     if (again.kind !== 'ok') return { status: 'error', reason: 'unavailable', target }
     loc = again
@@ -424,12 +447,15 @@ async function addToPin(pin: TodoPin, key: string, items: UITodoItem[], input: C
 }
 
 /** Under the card's lock. First press: resolve the default as the To-do list does, tag the table, save the pin, then write. */
-async function addLocked(input: CommandInput, key: string, deadline: number): Promise<UICommandResult> {
+async function addLocked(input: CommandInput, key: string, deadline: number, valid: () => boolean): Promise<UICommandResult> {
+  // The lock may have been waited for: the account or vault the key was made for may be gone by now.
+  if (!valid()) return { status: 'error', reason: 'unavailable' }
   const items = normalizeItems(input.items)
   let pin: TodoPin | null
   try { pin = readTodoPin(key) } catch { return { status: 'error', reason: 'unavailable' } } // never written over
-  if (pin) return addToPin(pin, key, items, input, deadline) // the pin decides; a path the card kept from an unknown is moot
+  if (pin) return addToPin(pin, key, items, input, deadline, valid) // the pin decides; a path the card kept from an unknown is moot
   const resolved = await resolveTarget(deadline)
+  if (!valid()) return { status: 'error', reason: 'unavailable' }
   if (resolved.kind === 'none') return { status: 'error', reason: 'no-target' }
   if (resolved.kind === 'unknown') return { status: 'error', reason: 'unavailable' }
   const { member, target, root, gen } = resolved
@@ -441,15 +467,15 @@ async function addLocked(input: CommandInput, key: string, deadline: number): Pr
     const ids = await Promise.all(items.map((it) => todoRowId(input.identity, it.id)))
     const rows = items.map((it, i) => ({ id: ids[i], label: it.label }))
     const day = input.date ?? fmtStamp(startOfDay(new Date()), true)
-    return appendViaStore(ref, gen, root, { dateCol: member.dateCol, nameCol: member.db.columns[0] }, rows, day, target, deadline)
+    return appendViaStore(ref, gen, root, { dateCol: member.dateCol, nameCol: member.db.columns[0] }, rows, day, target, deadline, valid)
   }
   // Order: tag the table (a write of only its id) → save the pin → write the rows. A pin is never saved without an identity
   // in the file, and no row is written before the pin is saved.
-  const table = ref === HUMAN_CAL ? TODO_PIN_HUMAN : await claimTable(ref, deadline)
-  if (!table) return { status: 'error', reason: 'unavailable', target }
+  const table = ref === HUMAN_CAL ? TODO_PIN_HUMAN : await claimTable(ref, deadline, valid)
+  if (!table || !valid()) return { status: 'error', reason: 'unavailable', target }
   const fresh: TodoPin = { v: 1, table, path: ref }
   try { writeTodoPin(key, fresh) } catch { return { status: 'error', reason: 'unavailable', target } }
-  const result = await addToPin(fresh, key, items, input, deadline)
+  const result = await addToPin(fresh, key, items, input, deadline, valid)
   if (result.status === 'error') dropTodoPin(key, fresh) // nothing was handed over: as if never pressed
   return result
 }
@@ -460,11 +486,12 @@ export async function addTodos(input: CommandInput, opts?: { timeoutMs?: number 
   const deadline = Date.now() + (opts?.timeoutMs ?? DEFAULT_TIMEOUT_MS)
   if (input.date !== undefined && !DAY_RE.test(input.date)) return { status: 'error', reason: 'failed' }
   if (currentPlatform() !== 'desktop') return addCloudTodos(input)
-  const key = await pinKeyOf(input.identity)
-  if (!key) return { status: 'error', reason: 'unavailable' }
+  const scope = pinScope()
+  if (!scope) return { status: 'error', reason: 'unavailable' }
+  const key = await pinKeyIn(scope, input.identity)
   // One press per card at a time, across windows (the lock prepareTodoAdd uses): a double click or a second window never
-  // pins two tables, and the pin is read, created and used together.
-  return defaultLock()(key, () => addLocked(input, key, deadline))
+  // pins two tables, and the pin is read, created and used together. Every step re-checks the scope the key was made in.
+  return defaultLock()(key, () => addLocked(input, key, deadline, inScope(scope)))
 }
 
 /** Reads only (never flushes or writes, never tags a table): how many of these items' rows the target holds. Rows still waiting

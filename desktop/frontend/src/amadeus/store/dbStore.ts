@@ -5,7 +5,7 @@
 import { create } from 'zustand'
 import { fileReferenceKey, newFileIdentity, publishFileEntry } from './fileIdentity'
 import type { DbFile } from '@amadeus-shared/db/schema'
-import type { AmadeusApi, DbWriteCasResult } from '@amadeus-shared/ipc'
+import type { DbWriteCasResult } from '@amadeus-shared/ipc'
 import { stampUpdatedRows } from '@amadeus-shared/db/stamp'
 import { amadeus } from '../api'
 import { kickAutomation } from './automationKick'
@@ -165,8 +165,9 @@ export const dbBusy = (ref: string): boolean => { const key = identityOf(ref); r
  *  that has no tableId yet (claim), and the new data (=== d: nothing left to write). null: this is not the table any more. */
 export type PinnedPlan = (d: DbFile) => { table: string; claim?: boolean; next: DbFile } | null
 export type PinnedWriteResult =
-  /** Committed at this path (wrote: false = nothing was left to write). table = the id the file carries now. */
-  | { status: 'ok'; table: string; wrote: boolean }
+  /** Committed at this path (wrote: false = nothing was left to write). table = the id the file carries now; data = what is
+   *  on disk now as far as this write knows (the body it committed, or the data it found nothing to change in). */
+  | { status: 'ok'; table: string; wrote: boolean; data: DbFile }
   /** Not this table at this path (any more): nothing written. */
   | { status: 'missing' | 'mismatch' | 'unreadable' }
   /** Nothing written: never handed over (busy, deadline, read failed) or every attempt was refused on its version. */
@@ -186,11 +187,13 @@ export const pinnedWritesSupported = (): boolean =>
  *  Not the mutate queue: an ordinary CAS recreates a missing file, and persistInner replays its operations onto whatever is at
  *  the path now. Each attempt reads the file fresh, re-runs plan (which re-checks the identity) and sends a bound CAS; the main
  *  process checks path, identity and version in the same queue as renames and deletes. Registered in inFlight, so rename and
- *  vault-switch barriers (flushAll) wait for it and the debounced writer of this table holds off until it is done. */
-export async function writePinnedDb(path: string, plan: PinnedPlan, deadline: number): Promise<PinnedWriteResult> {
+ *  vault-switch barriers (flushAll) wait for it and the debounced writer of this table holds off until it is done.
+ *  Every read and the refresh after a write give up at the deadline, so past it only a CAS already sent (which can still
+ *  commit) keeps the barrier up. stillValid: the caller's scope (account, vault) still holds; checked before every write. */
+export async function writePinnedDb(path: string, plan: PinnedPlan, deadline: number, stillValid: () => boolean = () => true): Promise<PinnedWriteResult> {
   if (!pinnedWritesSupported()) return { status: 'failed' }
   const gen = useDbStore.getState().gen
-  const live = (): boolean => useDbStore.getState().gen === gen
+  const live = (): boolean => useDbStore.getState().gen === gen && stillValid()
   for (;;) {
     if (!live() || Date.now() >= deadline) return { status: 'failed' }
     if (!dbBusy(path) && !useDbStore.getState().renaming.has(path)) break
@@ -201,17 +204,23 @@ export async function writePinnedDb(path: string, plan: PinnedPlan, deadline: nu
   let landed: PinnedWriteResult | null = null // a CAS answered ok (the reload after it may still be running)
   let closed = false // the caller has had its answer: never send another write
   const open = (): boolean => live() && !closed && Date.now() < deadline
+  /** p, or 'late' at the deadline (p itself is not cancelled; it just stops holding this write up). */
+  const bounded = <T,>(p: Promise<T>): Promise<T | 'late'> => {
+    let t: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<'late'>((res) => { t = setTimeout(() => res('late'), Math.max(0, deadline - Date.now())) })
+    return Promise.race([p, late]).finally(() => clearTimeout(t))
+  }
   const work = (async (): Promise<PinnedWriteResult> => {
     for (let attempt = 0; attempt <= MAX_CAS_RETRY; attempt++) {
       if (!open()) return { status: 'failed' } // no new write once the deadline has passed
-      let r: Awaited<ReturnType<AmadeusApi['readDatabase']>>
-      try { r = await amadeus.readDatabase(path, path) } catch { return { status: 'failed' } }
+      const r = await bounded(amadeus.readDatabase(path, path).catch(() => null))
+      if (r === 'late' || r === null) return { status: 'failed' } // a read that never answers must not hold the barrier
       if (r.status === 'missing' || (r.status !== 'corrupt' && r.path !== path)) return { status: 'missing' }
       if (r.status === 'corrupt') return { status: 'unreadable' }
       if (!r.version) return { status: 'failed' }
       const p = plan(r.data)
       if (!p) return { status: 'mismatch' }
-      if (p.next === r.data) return r.data.tableId === p.table ? { status: 'ok', table: p.table, wrote: false } : { status: 'mismatch' }
+      if (p.next === r.data) return r.data.tableId === p.table ? { status: 'ok', table: p.table, wrote: false, data: r.data } : { status: 'mismatch' }
       if (!open()) return { status: 'failed' }
       const body: DbFile = { ...stampUpdatedRows(r.data, p.next), tableId: p.table }
       let w: DbWriteCasResult
@@ -220,12 +229,12 @@ export async function writePinnedDb(path: string, plan: PinnedPlan, deadline: nu
       catch { return { status: 'unknown' } }
       finally { pending = false }
       if (w.ok) {
-        landed = { status: 'ok', table: p.table, wrote: true }
+        landed = { status: 'ok', table: p.table, wrote: true, data: body }
         if (live()) {
           kickAutomation()
-          await useDbStore.getState().reloadByPath(path) // open views and their version tickets follow
+          await bounded(useDbStore.getState().reloadByPath(path)) // open views and their version tickets follow
         }
-        return { status: 'ok', table: p.table, wrote: true }
+        return landed
       }
       // A claim that lost to another tag reads again and takes that id (plan adopts it); any other refusal stops here.
       if (w.table && !(w.table === 'mismatch' && p.claim)) return { status: w.table }
@@ -236,8 +245,8 @@ export async function writePinnedDb(path: string, plan: PinnedPlan, deadline: nu
   inFlight.set(ref, barrier)
   void barrier.then(() => {
     if (inFlight.get(ref) === barrier) inFlight.delete(ref)
-    // Edits made meanwhile waited for this write (persist returned the barrier): write them now.
-    if (live() && pendingOps.get(ref)?.length) arm(ref)
+    // Edits made meanwhile waited for this write (persist returned the barrier): write them now, whatever this write's outcome.
+    if (pendingOps.get(ref)?.length) arm(ref)
   })
   let timer: ReturnType<typeof setTimeout> | undefined
   const late = new Promise<'late'>((res) => { timer = setTimeout(() => { closed = true; res('late') }, Math.max(0, deadline - Date.now())) })

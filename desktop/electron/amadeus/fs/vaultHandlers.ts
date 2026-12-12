@@ -346,9 +346,21 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
       : { status: 'corrupt', path: rel, message: r.error }
   })
 
+  /** DbFile.tableId is host-owned (a card's to-do target is bound to it): a full-file write whose payload has no tableId keeps
+   *  the one the file on disk carries, so a writer rebuilding the table cannot make it look deleted. A payload that sets one
+   *  keeps its own. cur = the file's current text ('' = none / unreadable: nothing to keep). */
+  const keepTableId = (parsed: ReturnType<typeof dbFileSchema.parse>, cur: string): ReturnType<typeof dbFileSchema.parse> => {
+    if (parsed.tableId !== undefined || !cur) return parsed
+    let id: unknown
+    try { id = (JSON.parse(cur) as { tableId?: unknown } | null)?.tableId } catch { return parsed }
+    return typeof id === 'string' && id ? { ...parsed, tableId: id } : parsed
+  }
+
   handle(IPC.dbWrite, async (_e, dbPath: string, data: unknown) => {
     const parsed = dbFileSchema.parse(data) // 防御性校验:坏数据拒写,绝不落半截文件
-    await vault.writeTextFile(dbPath, serializeDb(parsed))
+    // Unconditional write, no lock (as before): read the file only to keep its identity.
+    const cur = parsed.tableId === undefined ? await fs.readFile(vault.absPath(dbPath), 'utf8').catch(() => '') : ''
+    await vault.writeTextFile(dbPath, serializeDb(keepTableId(parsed, cur)))
   })
 
   // 比对交换写:baseVersion 与磁盘现状不符就**不写**,把最新 version 回给渲染端去重载+重放。
@@ -410,7 +422,7 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
         try { cur = Buffer.from(await vault.readVaultBytes(dbPath)).toString('utf8') } catch { cur = '' } // 文件不在=新建,视为无冲突
         const curVersion = cur ? dbVersion(cur) : ''
         if (cur && curVersion !== baseVersion) return { ok: false, version: curVersion }
-        const text = serializeDb(parsed)
+        const text = serializeDb(keepTableId(parsed, cur)) // under the lock, against the text just compared
         await vault.writeTextFile(dbPath, text)
         return { ok: true, version: dbVersion(text) }
       })

@@ -10,6 +10,10 @@
  * Desktop pin (run 12-12): saving the pin only after the rows are confirmed (instead of before writing them) → "an unconfirmed
  * first write keeps the pin" goes red (the retry follows the new star); writing a pinned vault table through the ordinary
  * mutate queue instead of the bound write → the rename, delete, unconfirmed-first-write and nothing-handed-over tests go red.
+ * Review fixes (run 12-12): scope never re-checked after the card lock → the vault-switch test goes red (vault B's table tagged
+ * and written, its id saved under vault A's key); adopting a "human" table id → that test goes red (rows land in My calendar);
+ * the bound write's fresh read not bounded by the deadline → the stalled-read test goes red (a later edit never reaches disk);
+ * no column check inside the append → the replaced-date-column test goes red (a row written under the old column, "success").
  * The api mock's bound CAS follows the main process contract (ipc.dbTableIdentity.test covers the real one).
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest'
@@ -497,6 +501,61 @@ describe('the desktop pin: a card keeps to the calendar of its first press', () 
     expect(await addTodos({ identity: ID, items: ITEMS })).toEqual({ status: 'error', reason: 'gone' })
     expect(await probeTodos({ identity: ID, itemIds: ['a'] })).toEqual({ status: 'gone' })
     expect(writeDatabaseCas).not.toHaveBeenCalled()
+  })
+
+  it('a press that waited for the card lock while the vault switched writes nothing and saves no pin (review P1-1)', async () => {
+    // Vault A is still listing its files, so the first press waits inside the card lock; a second press queues behind it.
+    usePageStore.setState({ filesPendingFor: '/V' })
+    const first = addTodos({ identity: ID, items: ITEMS }, { timeoutMs: 3000 })
+    const second = addTodos({ identity: ID, items: ITEMS }, { timeoutMs: 3000 })
+    await new Promise((r) => setTimeout(r, 60))
+    // Switched to vault B, whose starred calendar is Work.db.
+    disk['Work.db'] = { data: table('Work', cols), version: 1 }
+    useCalendarConfig.setState({ byVault: { '/W': { colors: {}, hidden: [], defaultDbPath: 'Work.db', members: {} } } })
+    usePageStore.setState({ vaultRoot: '/W', files: ['Work.db'], filesPendingFor: null })
+    expect(await first).toEqual({ status: 'error', reason: 'unavailable' })
+    expect(await second).toEqual({ status: 'error', reason: 'unavailable' })
+    expect(disk['Work.db'].data.rows).toHaveLength(1)
+    expect(disk['Work.db'].data.tableId).toBeUndefined()
+    expect(pinKeys()).toEqual([]) // nothing of vault B saved under vault A's key
+    expect(writeDatabaseCas).not.toHaveBeenCalled()
+    expect(humanWrite).not.toHaveBeenCalled()
+  })
+
+  it('a vault table carrying the id "human" is never adopted: nothing goes to My calendar or to that table (review P2-2)', async () => {
+    disk['Work.db'] = { data: { ...table('Work', cols), tableId: 'human' }, version: 1 }
+    usePageStore.setState({ files: ['Work.db'] })
+    star('Work.db')
+    expect(await addTodos({ identity: ID, items: ITEMS })).toMatchObject({ status: 'error', reason: 'unavailable' })
+    expect(human.rows).toHaveLength(0)
+    expect(humanWrite).not.toHaveBeenCalled()
+    expect(disk['Work.db'].data.rows).toHaveLength(1)
+    expect(pinKeys()).toEqual([])
+  })
+
+  it('a read that never answers does not hold the table: an edit made after the press still reaches the disk (review P2-4)', async () => {
+    await pressWork()
+    readDatabase.mockImplementationOnce(() => new Promise(() => {})) // the bound write's fresh read hangs
+    expect(await addTodos({ identity: ID, items: ITEMS }, { timeoutMs: 300 })).toMatchObject({ status: 'error', reason: 'unavailable' })
+    useDbStore.getState().mutate('Work.db', (d) => ({ ...d, name: 'Edited' }))
+    await vi.waitFor(() => expect(disk['Work.db'].data.name).toBe('Edited'), { timeout: 3000 })
+  })
+
+  it('a replay after the date column was replaced writes no row under the old column: not confirmed (review P2-5)', async () => {
+    await pressWork()
+    let swapped = false
+    casImpl = async (p, data, version, opts) => {
+      if (!swapped && !opts?.claim) { // another window replaces the date column just before this write lands
+        swapped = true
+        const cur = disk[p].data
+        disk[p] = { data: { ...cur, columns: cur.columns.map((c) => c.id === 'd' ? { id: 'd2', name: 'When', type: 'date' } : c) }, version: disk[p].version + 1 }
+      }
+      return casDisk(p, data, version, opts)
+    }
+    expect(await addTodos({ identity: ID, items: ITEMS })).toMatchObject({ status: 'unknown', target: { path: 'Work.db' } })
+    expect(ids(disk['Work.db'].data.rows)).not.toContain(await todoRowId(ID, 'c'))
+    expect(disk['Work.db'].data.rows).toHaveLength(3) // the original row and the two from the first press
+    expect(pinKeys()).toHaveLength(1) // unknown keeps the pin
   })
 
   it('on a bridge without bound writes (online vault) a vault table is written as before, unpinned', async () => {

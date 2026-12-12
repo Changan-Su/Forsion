@@ -5,7 +5,8 @@
  * Negative controls (run 12-12, one change at a time): the identity check removed from the bound CAS → the recreated-table,
  * stripped-id and claim tests go red; the bound CAS taken out of the structure queue → all three rename-race tests go red
  * (renderer and Unit dispatch, and the write-first one: the write lands on the old path after the move); the lookup listing
- * folders non-strictly → the unlistable-folder test goes red (it answers none).
+ * folders non-strictly → the unlistable-folder test goes red (it answers none); an ordinary CAS / plain write not keeping the
+ * on-disk id → the "payload has no tableId" test goes red.
  */
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
@@ -172,13 +173,33 @@ it('data that does not carry the bound id is refused before anything is read or 
 it('another writer stripped the id: a bound (non-claim) write is refused; an ordinary CAS is unchanged', async () => {
   await put('Work.db', table('Work', 'T1'))
   const before = await read('Work.db')
-  await invoke(IPC.dbWrite, 'Work.db', table('Work')) // a writer that rebuilt the table without the id
+  await put('Work.db', table('Work')) // a writer outside the host (Finder, a script) rebuilt the table without the id
   const stripped = await read('Work.db')
   expect(await invoke(IPC.dbWriteCas, 'Work.db', withRow({ ...stripped.data, tableId: 'T1' }, 'r1'), stripped.version, { table: 'T1' })).toMatchObject({ ok: false, table: 'mismatch' })
   expect(before.data.tableId).toBe('T1')
   // Ordinary CAS: no identity, creates a missing file as before (the old contract, untouched).
   expect(await invoke(IPC.dbWriteCas, 'New.db', table('New'), '')).toMatchObject({ ok: true })
   expect(await disk('New.db')).not.toBeNull()
+})
+
+it('an ordinary CAS or plain write whose payload has no tableId keeps the one on disk; a payload that sets one keeps its own', async () => {
+  await put('Work.db', table('Work', 'T1'))
+  const before = await read('Work.db')
+  const { tableId: _drop, ...rebuilt } = withRow(before.data, 'r1') // a caller rebuilding the table from its own fields
+  const cas = await invoke(IPC.dbWriteCas, 'Work.db', rebuilt, before.version) as { ok: boolean; version: string }
+  expect(cas.ok).toBe(true)
+  expect(await disk('Work.db')).toMatchObject({ tableId: 'T1', rows: [{ id: 'r1' }] })
+  const after = await read('Work.db')
+  expect(after.version).toBe(cas.version) // the ticket handed back is the file as written, id included
+  await invoke(IPC.dbWrite, 'Work.db', table('Work')) // the unconditional write too
+  expect((await disk('Work.db'))?.tableId).toBe('T1')
+  // The bound write still finds its table.
+  const now = await read('Work.db')
+  expect(await invoke(IPC.dbWriteCas, 'Work.db', withRow(now.data, 'r2'), now.version, { table: 'T1' })).toMatchObject({ ok: true })
+  // Not a guard against setting an id: a payload with its own keeps it (only omission is covered).
+  const tagged = await read('Work.db')
+  expect(await invoke(IPC.dbWriteCas, 'Work.db', { ...tagged.data, tableId: 'T9' }, tagged.version)).toMatchObject({ ok: true })
+  expect((await disk('Work.db'))?.tableId).toBe('T9')
 })
 
 it('find by table id: follows a rename; none only when every table was read; unknown when one could not be', async () => {

@@ -160,7 +160,7 @@ function calendarStub() {
 const NEG_PATCHES = {
   append: [['if (have.has(r.id)) continue;', 'if (false) continue;']], // addTodos: the dedupe inside the replayed append
   probe: [['const found = [...ids].filter((id) => have.has(id)).length;', 'const found = 0;']], // probeTodos: what a card finds on load
-  pin: [['if (pin) return addToPin(pin, key, items, input, deadline);', 'if (false) return addToPin(pin, key, items, input, deadline);']], // addLocked: a press ignores the pin and resolves the star
+  pin: [['if (pin) return addToPin(pin, key, items, input, deadline, valid);', 'if (false) return addToPin(pin, key, items, input, deadline, valid);']], // addLocked: a press ignores the pin and resolves the star
 }
 function patchExecutor(mode) {
   const swaps = NEG_PATCHES[mode]
