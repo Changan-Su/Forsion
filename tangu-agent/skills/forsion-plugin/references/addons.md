@@ -62,9 +62,9 @@ them in place, even when a sample has the same name as the plugin the user insta
   before unpacking, and the engine skips every package whose manifest has `extends`.
 - The store won't turn an installed ordinary plugin into an add-on in place (old files would survive the unpack):
   publish the add-on under a new id, or have users uninstall the old plugin first. The phone store refuses add-ons.
-- Reinstalling the same version from the store replaces the add-on's whole folder with the store package (a copy Tangu
-  adapted on this device is backed up first; Settings offers "Undo reinstall"). Afterwards the folder matches the
-  package file for file: never rely on files left in it; keep what must survive in `saveData` / `ctx.storage`.
+- Reinstalling the same version from the store after Tangu adapted the add-on on this device backs the adapted copy up
+  (Settings offers "Undo reinstall") and replaces the whole folder with the store package, file for file. Never rely on
+  files left in the add-on's folder from an earlier install; keep what must survive in `saveData` / `ctx.storage`.
 
 ## Manifest
 
