@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { ToolEvent } from '../types'
 import { normalizeUIStateSnapshots } from '../../../../tangu-agent/src/contracts/intelligentUiSnapshot'
 import { useApp } from '../stores/appStore'
+import '../tangu/store/standalone'
 import { IntelligentUi } from './IntelligentUi'
 import { formIssue, UI_STATE_PREFIX, uiStateKey } from './intelligentUiState'
 import { markUICardsSent, pendingUICards } from './intelligentUiSnapshot'
@@ -55,13 +56,15 @@ function mount(doc: unknown, before: ToolEvent[] = [], sid = 's', after: ToolEve
   document.body.append(host)
   const event: ToolEvent = { id: 'ui', startedAt: 1000, parallelGroup: 'cards', name: 'intelligent_ui', arguments: JSON.stringify({ document: JSON.stringify(doc) }), done: true, result: 'Intelligent UI rendered: Trip' }
   const messageEvents = [...before, event, ...after]
+  const composed: string[] = []
   const pending = () => pendingUICards(sid, [{ id: 'm', role: 'assistant', toolEvents: messageEvents }], 'en')
   const render = () => act(() => root.render(React.createElement(IntelligentUi, {
     event, messageEvents, live: false, sessionId: sid, messageId: 'm', stateScope: sid + ':m',
+    onCompose: text => { composed.push(text) },
   })))
   render()
   cleanups.push(() => { act(() => root.unmount()); host.remove() })
-  return { host, pending, render }
+  return { host, pending, render, event, composed }
 }
 function type(el: HTMLInputElement | HTMLSelectElement, value: string) {
   act(() => {
@@ -72,6 +75,73 @@ function type(el: HTMLInputElement | HTMLSelectElement, value: string) {
   })
 }
 const click = (el: HTMLElement) => act(async () => el.click())
+
+describe('inputs on a previous card version', () => {
+  const doc = { ...multi, blocks: [...multi.blocks, ...form.blocks,
+    { id: 'tasks', kind: 'checklist', items: [{ id: 'one', label: 'Read' }] },
+    { id: 'next', kind: 'actions', items: [{ id: 'edit', kind: 'compose', label: 'Edit', prompt: 'Revise trip' }] },
+  ] }
+  const key = UI_STATE_PREFIX + uiStateKey('s:m', 'ui', 'trip')
+  async function supersede(host: HTMLElement, event: ToolEvent) {
+    const receipt = { callId: event.id, documentId: doc.id, title: doc.title, lists: 0, done: 0, total: 0, doneLabels: [] }
+    await act(async () => { useApp.setState({ messagesBySession: { s: [
+      { id: 'm', role: 'assistant', status: 'done', content: '', timestamp: 1, toolEvents: [event] },
+      { id: 'q', role: 'user', content: 'Revise', timestamp: 2, uiCarry: { cards: [receipt] } },
+      { id: 'new', role: 'assistant', status: 'done', content: '', timestamp: 3, toolEvents: [{ ...event, id: 'next' }] },
+    ] } }) })
+    const toggle = host.querySelector<HTMLButtonElement>('.iui10-stub')!
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    await click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+  }
+  it('locks both selected and unselected options on reopen while keeping the compose action usable', async () => {
+    const { host, event, composed } = mount(doc)
+    const [a, b] = host.querySelectorAll<HTMLInputElement>('.iui-choice input')
+    await click(a)
+    const before = localStorage.getItem(key)
+    await supersede(host, event)
+    expect([a.checked, b.checked]).toEqual([true, false])
+    expect([a.disabled, b.disabled]).toEqual([true, true])
+    await click(a); await click(b)
+    expect(localStorage.getItem(key)).toBe(before)
+    await click(host.querySelector<HTMLButtonElement>('[data-block-id="next"] button')!)
+    expect(composed).toEqual(['Revise trip'])
+  })
+  it('keeps all four form fields and the draft visible but rejects edits and submission on reopen', async () => {
+    const { host, event } = mount(doc)
+    const form = host.querySelector('form')!
+    const [place, count, day] = form.querySelectorAll('input')
+    const pick = form.querySelector('select')!
+    type(place, 'Work'); type(count, '3'); type(day, '2028-02-29'); type(pick, 'a')
+    await click(form.querySelector('button')!)
+    type(place, 'Notes')
+    const before = localStorage.getItem(key)
+    await supersede(host, event)
+    expect([place.value, count.value, day.value, pick.value]).toEqual(['Notes', '3', '2028-02-29', 'a'])
+    expect([place, count, day, pick, form.querySelector('button')!].every(el => el.disabled)).toBe(true)
+    type(place, 'Changed')
+    act(() => { form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
+    expect(localStorage.getItem(key)).toBe(before)
+    act(() => { useApp.setState({ messagesBySession: {} }) })
+    expect(place.disabled || pick.disabled || form.querySelector('button')!.disabled).toBe(false)
+    expect(place.value).toBe('Notes')
+  })
+  it('does not commit a queued selection or allow a retry after a newer version takes over', async () => {
+    const { host, event } = mount(doc)
+    let release!: () => void
+    locks.set(key, new Promise<void>(resolve => { release = resolve }))
+    const box = host.querySelector<HTMLInputElement>('.iui-choice input')!
+    act(() => box.click())
+    await supersede(host, event)
+    await act(async () => { release(); await locks.get(key) })
+    expect(localStorage.getItem(key)).toBeNull()
+    expect(box.checked).toBe(true)
+    const retry = host.querySelector<HTMLButtonElement>('.iui-choice [role="alert"] button')!
+    expect(retry.disabled).toBe(true)
+    await click(retry)
+    expect(attempts).toEqual([{ name: key, saved: false }])
+  })
+})
 
 describe('native short inputs', () => {
   it('serializes two windows competing for the last slot and keeps the losing draft through sync and retry', async () => {

@@ -336,8 +336,8 @@ async function withCardLock<T>(key: string, work: () => T): Promise<T | false> {
 
 /** Commit explicit toggles only. A second click while waiting for the lock may undo the first. */
 export function commitUIPicks(key: string, doc: UIDocument, input: MultiChoice, edits: ReadonlyMap<string, boolean>,
-  from?: unknown, contentRevision?: string | number): Promise<UIUserState | false> {
-  return withCardLock(key, () => commitUIState(key, previous => {
+  from?: unknown, contentRevision?: string | number, canCommit?: () => boolean): Promise<UIUserState | false> {
+  return withCardLock(key, () => (!canCommit || canCommit()) && commitUIState(key, previous => {
     const picks = new Set(picksOrInitial(input, own(previous.values, input.id)))
     for (const [option, checked] of edits) {
       if (checked) picks.add(option); else picks.delete(option)

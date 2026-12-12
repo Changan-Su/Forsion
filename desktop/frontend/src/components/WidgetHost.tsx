@@ -11,8 +11,7 @@ import { panelToast } from './PanelNotice'
 import { registerMessages, useI18n } from '../i18n'
 import { agentName } from '../agentName'
 import { useApp } from '../stores/appStore'
-import { currentPlatform } from '../services/platform'
-import { projectOf, rememberWidgetProject, restoreWidget, savedWidgetOf, useWidget, type SavedWidget, type WidgetOriginal, type WidgetRecordRow, type WidgetState } from '../services/widgetClient'
+import { projectOf, rememberWidgetProject, restoreWidget, savedChatWidget, useWidget, type SavedWidget, type WidgetOriginal, type WidgetRecordRow, type WidgetState } from '../services/widgetClient'
 import { placeOnBoard, placeOnDashboard, removeFromBoard, setRailScope, useBoardWidgets } from '../services/widgetPlaces'
 import { isOnHome, placeOnHome, readHomeLayout, removeFromHome, saveHomeLayout, useHomeLayout } from '../views/homeWidgets'
 import { usePageStore } from '../amadeus/store/pageStore'
@@ -135,7 +134,7 @@ export function WidgetMeta({ saved, html, deleted, sessionSlug }: { saved: Saved
 /** 对话里的 intelligent_ui 调用:存成了小组件的,标题下多一行卡头;同一张改过几版,只有最新那次是活的,之前的压成一行。
  *  生成中与存好后是同一棵树(#1090 07a):结果回来才认出小组件,换一棵树会把生成中改过的值、焦点和选区都扔掉。 */
 export function ChatIntelligentUi({ event, messageEvents, live, stateScope, onAsk, onCompose, sessionId, messageId }: { event: ToolEvent; messageEvents?: readonly ToolEvent[]; live: boolean; stateScope?: string; onAsk?: (text: string) => void; onCompose?: (text: string) => void; sessionId?: string; messageId?: string }): React.JSX.Element {
-  const saved = event.done && !event.isError && currentPlatform() === 'desktop' ? savedWidgetOf(event.result) : null
+  const saved = savedChatWidget(event)
   if (!readTanguIntelligentUi()) return <></> // 只在 Tangu 的对话里用到,Tangu 激活时已交出渲染件
   return <ChatWidgetCall messageEvents={messageEvents} event={event} live={live} onAsk={onAsk} onCompose={onCompose} saved={saved} sessionId={sessionId} messageId={messageId} stateScope={stateScope} />
 }

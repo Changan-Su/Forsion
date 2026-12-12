@@ -26,8 +26,8 @@ type FormBlock = Extract<UIBlock, { kind: 'form' }>
 
 /** Only edits belong to this view. Untouched fields follow confirmed state (including another view's changes).
  * Keep raw strings for numbers and dates so the browser cannot turn a partial/invalid entry into an empty field. */
-export function ShortForm({ block, values, ready, onConfirm }: {
-  block: FormBlock; values: UIUserState['values']; ready: boolean; onConfirm: (changes: Record<string, string>) => boolean
+export function ShortForm({ block, values, ready, readOnly, onConfirm }: {
+  block: FormBlock; values: UIUserState['values']; ready: boolean; readOnly: boolean; onConfirm: (changes: Record<string, string>) => boolean
 }): React.JSX.Element {
   const { t } = useI18n()
   const prefix = useId()
@@ -41,7 +41,7 @@ export function ShortForm({ block, values, ready, onConfirm }: {
   })
   return <form className="iui-form" autoComplete="off" noValidate onSubmit={e => {
     e.preventDefault()
-    if (!ready) return
+    if (!ready || readOnly) return
     const invalid = rows.findIndex(row => row.issue)
     if (invalid >= 0) {
       setAttempted(true)
@@ -61,8 +61,9 @@ export function ShortForm({ block, values, ready, onConfirm }: {
         base: field.kind === 'number' ? field.min ?? 0 : 0, step: field.kind === 'number' ? field.step ?? 1 : 1,
       }) : ''
       const props = {
-        id, required: field.required, value: raw, 'aria-invalid': !!error, 'aria-describedby': error ? id + '-error' : undefined,
+        id, required: field.required, disabled: readOnly, value: raw, 'aria-invalid': !!error, 'aria-describedby': error ? id + '-error' : undefined,
         onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
+          if (readOnly) return
           const value = e.currentTarget.value
           setDraft(old => ({ ...old, [key]: value }))
           setStatus('hint')
@@ -77,7 +78,7 @@ export function ShortForm({ block, values, ready, onConfirm }: {
         {error && <small className="iui-field-error" id={id + '-error'} role="alert">{error}</small>}
       </div>
     })}
-    <div className="iui-actions"><button type="submit" disabled={!ready}>{t('iui.form.confirm')}</button>
+    <div className="iui-actions"><button type="submit" disabled={!ready || readOnly}>{t('iui.form.confirm')}</button>
       <small role="status" className={status === 'error.store' ? 'iui-field-error' : undefined}>{t(`iui.form.${status}`)}</small></div>
   </form>
 }

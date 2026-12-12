@@ -13,6 +13,8 @@ import { noteUICardInMessage, uiCardSignature, uiCardState, type UICardState } f
 import './IntelligentUi.css'
 import { IntelligentAppCard } from './IntelligentAppCard'
 import { CarryFromLine, CarryHistoryLine, CarryStatusLine, useCardCarry, type CardCarry } from './intelligentUiCarry'
+import { consumeUIArrival, uiArrivalKey } from '../tangu/store/intelligentUiArrivals'
+import { flashChangedBlocks, VersionBody } from './intelligentUiVersions'
 import { Checklist, planListKey, planOf, planText, PlanReady, PlanRow, usePlanFocus, type ListMode, type PlanList } from './intelligentUiPlan'
 import { addTodos, probeTodos, useTodoCommandAvailability, type UICommandFailure, type UICommandTarget, type UITodoItem, type UITodoSource } from './intelligentUiCommands'
 import { ShortForm } from './IntelligentUiInputs'
@@ -90,6 +92,8 @@ export function IntelligentUi({ event, messageEvents, live, stateScope, onAsk, o
     } catch { return undefined }
   }, [doc, event.done, event.arguments])
   const carry = useCardCarry(sessionId, messageId, event.id, doc)
+  const arrival = !live && current.complete && sessionId && messageId && carry?.version?.changed?.length
+    ? uiArrivalKey(sessionId, messageId, event.id) : undefined
   if (newer) return <section className="intelligent-ui">{newer.title && <h3 className="iui-title">{newer.title}</h3>}{newer.lead && <div className="iui-prose"><RichText text={newer.lead} /></div>}<div className="iui-status" role="status">{t('iui.newer')}</div></section>
   if (!doc) return live && !event.done ? <div className="intelligent-ui"><Skeleton /></div> : <div className="iui-status" role="status">{t('iui.invalid')}</div>
   const chatKey = stateScope ? uiStateKey(stateScope, event.id, doc.id) : undefined
@@ -106,7 +110,7 @@ export function IntelligentUi({ event, messageEvents, live, stateScope, onAsk, o
     if (!ev.sources?.length || (event.parallelGroup && ev.parallelGroup === event.parallelGroup)) return false
     return event.startedAt == null || ev.startedAt == null || ev.elapsedMs == null || ev.startedAt + ev.elapsedMs <= event.startedAt
   }) : []
-  return <NativeDocument sourceEvents={sources} key={uiStateKey(sessionId ?? '', event.id, doc.id)} handOffFrom={stateKey && chatKey !== stateKey ? chatKey : undefined} doc={doc} complete={current.complete} live={live && !event.done} stateKey={key} onAsk={onAsk} onCompose={onCompose} actionIdentity={actionIdentity} todoCall={actionScope ? { sessionId: actionScope, callId: event.id } : undefined} head={head} records={records} carry={carry} sessionId={sessionId} />
+  return <NativeDocument sourceEvents={sources} key={uiStateKey(sessionId ?? '', event.id, doc.id)} handOffFrom={stateKey && chatKey !== stateKey ? chatKey : undefined} doc={doc} complete={current.complete} live={live && !event.done} stateKey={key} onAsk={onAsk} onCompose={onCompose} actionIdentity={actionIdentity} todoCall={actionScope ? { sessionId: actionScope, callId: event.id } : undefined} head={head} records={records} carry={carry} sessionId={sessionId} arrival={arrival} />
 }
 
 type MdNode = { type: string; value?: string; url?: string; children?: MdNode[]; data?: { hChildren?: MdNode[] } }
@@ -319,7 +323,7 @@ function TodoCommand({ action, identity, source, ready, items, allIds }: { actio
   </>
 }
 
-export function NativeDocument({ doc, sourceEvents = [], complete, live, stateKey, handOffFrom, onAsk, onCompose, actionIdentity, todoCall, head, records, carry, sessionId, contentRevision }: { doc: UIDocument; sourceEvents?: readonly ToolEvent[]; complete: boolean; live: boolean; stateKey?: string; handOffFrom?: string; contentRevision?: string | number; onAsk?: (text: string) => void; onCompose?: (text: string) => void; actionIdentity?: string; todoCall?: Pick<UITodoSource, 'sessionId' | 'callId'>; head?: React.ReactNode; records?: readonly UIRecordRow[]; carry?: CardCarry; sessionId?: string }): React.JSX.Element {
+export function NativeDocument({ doc, sourceEvents = [], complete, live, stateKey, handOffFrom, onAsk, onCompose, actionIdentity, todoCall, head, records, carry, sessionId, contentRevision, arrival }: { doc: UIDocument; sourceEvents?: readonly ToolEvent[]; complete: boolean; live: boolean; stateKey?: string; handOffFrom?: string; contentRevision?: string | number; onAsk?: (text: string) => void; onCompose?: (text: string) => void; actionIdentity?: string; todoCall?: Pick<UITodoSource, 'sessionId' | 'callId'>; head?: React.ReactNode; records?: readonly UIRecordRow[]; carry?: CardCarry; sessionId?: string; arrival?: string }): React.JSX.Element {
   const { t, locale } = useI18n()
   // Hydrate before the first paint. Model defaults are never written over the user's state.
   // A card first seen under its widget key picks up what was changed under its chat key while it streamed (the chat may
@@ -329,6 +333,19 @@ export function NativeDocument({ doc, sourceEvents = [], complete, live, stateKe
   // Failed edits are visible and retryable, but never promoted to the card's semantic state.
   const [unsaved, setUnsaved] = useState(() => new Map<string, { edits: Map<string, boolean>; saving: boolean }>())
   const root = useRef<HTMLElement>(null)
+  const readOnlyChecks = !!carry?.version?.latest
+  // A newer version can finish while this card's multi-select is waiting for the write lock.
+  const checksLocked = useRef(readOnlyChecks)
+  useLayoutEffect(() => { checksLocked.current = readOnlyChecks }, [readOnlyChecks])
+  const flash = carry?.version?.changed
+  useLayoutEffect(() => {
+    const el = root.current
+    if (!el || !arrival || !flash?.length || document.hidden) return
+    // The old card above may still be collapsing synchronously in this commit.
+    requestAnimationFrame(() => {
+      if (el.isConnected && consumeUIArrival(arrival)) flashChangedBlocks(el, flash)
+    })
+  }, [arrival, flash])
   const self = useRef({}).current
   // What the user changed here, so a move to another storage key carries those entries and nothing else.
   const touched = useRef(noTouches()).current
@@ -438,7 +455,7 @@ export function NativeDocument({ doc, sourceEvents = [], complete, live, stateKe
       case 'stats': return <dl className="iui-stats">{block.items.map((item, i) => <div key={i}><dt>{item.label}</dt><dd aria-live="polite">{env.text(item.value)}</dd></div>)}</dl>
       case 'table': return <Table block={block} env={env} />
       case 'chart': return <NativeChart block={block} env={env} resources={resources} events={sourceEvents} />
-      case 'form': return <ShortForm block={block} ready={complete && !live} values={state.values} onConfirm={confirmForm} />
+      case 'form': return <ShortForm block={block} ready={complete && !live} readOnly={readOnlyChecks} values={state.values} onConfirm={confirmForm} />
       case 'timeline': return <NativeTimeline block={block} />
       case 'controls': return <div className="iui-controls">{block.inputIds.map(id => {
         const input = doc.inputs.find(i => i.id === id)!
@@ -468,12 +485,12 @@ export function NativeDocument({ doc, sourceEvents = [], complete, live, stateKe
         }
         const picks = draft ? picksWith(draft) : saved
         const savePicks = async (edits: Map<string, boolean>): Promise<void> => {
-          if (!input.multiple) return
+          if (!input.multiple || readOnlyChecks) return
           const wanted = picksWith(edits)
           const next = { ...state, values: { ...state.values, [id]: wanted } }
           setUnsaved(previous => new Map(previous).set(id, { edits, saving: true }))
           const result = wanted.length <= input.max && (stateKey
-            ? await commitUIPicks(stateKey, doc, input, edits, self, contentRevision)
+            ? await commitUIPicks(stateKey, doc, input, edits, self, contentRevision, () => !checksLocked.current)
             : next)
           if (heldKey.current !== stateKey) return
           setUnsaved(previous => {
@@ -501,7 +518,7 @@ export function NativeDocument({ doc, sourceEvents = [], complete, live, stateKe
           </small>}</legend>
           <div className="iui-parallel" data-columns={columns}>{input.options.map(option => {
             const selected = input.multiple ? picks.includes(option.id) : value === option.id
-            const disabled = input.multiple && !selected && picks.length >= input.max
+            const disabled = input.multiple && (readOnlyChecks || (!selected && picks.length >= input.max))
             const onSelect = (): void => {
               if (!input.multiple) setValue(option.id)
               else if (!disabled) void savePicks(new Map(draft).set(option.id, !selected))
@@ -517,7 +534,7 @@ export function NativeDocument({ doc, sourceEvents = [], complete, live, stateKe
           })}</div>
           {draft && !pending?.saving && input.multiple && <div role="alert" className="iui-field-error">
             {t(picks.length > input.max ? 'iui.multi.conflict' : 'iui.multi.unsaved')}
-            <button type="button" disabled={picks.length > input.max} onClick={() => void savePicks(draft)}>{t('iui.multi.retry')}</button>
+            <button type="button" disabled={readOnlyChecks || picks.length > input.max} onClick={() => void savePicks(draft)}>{t('iui.multi.retry')}</button>
           </div>}
         </fieldset>
       })}</div>
@@ -534,7 +551,7 @@ export function NativeDocument({ doc, sourceEvents = [], complete, live, stateKe
       </article>)}</div>
       case 'checklist': {
         const rows = lists.find(l => l.block.id === block.id)?.rows ?? deriveChecklist(block, values, state, env), key = planListKey(block.id)
-        return <Checklist block={block} rows={rows} mode={modeOf(block.id)} open={!!state.expanded[key]} state={state} update={update} onToggle={() => expand(key, !state.expanded[key])} onCopy={text => void copy(text)} />
+        return <Checklist block={block} rows={rows} mode={modeOf(block.id)} open={!!state.expanded[key]} state={state} update={update} readOnly={readOnlyChecks} onToggle={() => expand(key, !state.expanded[key])} onCopy={text => void copy(text)} />
       }
       case 'disclosure': {
         const md = doc.version === 2 ? env.slots(block.markdown) : undefined
@@ -565,16 +582,15 @@ export function NativeDocument({ doc, sourceEvents = [], complete, live, stateKe
         }}><Zap size={13} />{action.label}</button>)}</div>
     }
   }
-  return <section ref={root} className="intelligent-ui" aria-label={doc.title} data-document-id={doc.id} data-complete={complete} data-streamed={streamed || undefined} data-follow-hold="">
+  const body = <>
     <h3 className="iui-title">{doc.title}</h3>
     {head}
-    {/* The follow-up lines speak of plans (re-planning, continues): only a plan card shows them. */}
-    {plan && carry?.from && <CarryFromLine from={carry.from} sessionId={sessionId} />}
+    {(carry?.version || (plan && carry?.from)) && <CarryFromLine from={carry?.from} revision={carry?.version?.revision} sessionId={sessionId} />}
     {doc.blocks.filter(b => shows(b.when) && !(b.kind === 'gallery' && b.resourceIds.length && b.resourceIds.every(id => optionImages.has(id)))).flatMap(block => [
       // The plan's own row sits where its first list starts.
       ...(plan && block.id === plan.ids[0] ? [<div key="iui-plan" className="iui-block iui-block-plan" data-flip="b:iui-plan">
         <PlanRow plan={plan} lists={plan.ids.length} arriving={live && !complete} onCopy={() => void copy(planText(lists, plan))}
-          canClear={lists.some(l => plan.ids.includes(l.block.id) && l.rows.some(r => state.purchased[r.key] !== undefined))}
+          canClear={!readOnlyChecks && lists.some(l => plan.ids.includes(l.block.id) && l.rows.some(r => state.purchased[r.key] !== undefined))}
           onClear={() => update(s => ({ ...s, purchased: Object.fromEntries(Object.entries(s.purchased).filter(([key]) => !lists.some(l => plan.ids.includes(l.block.id) && l.rows.some(r => r.key === key)))) }))}
           status={carry?.status && <CarryStatusLine status={carry.status} sessionId={sessionId} />} />
         {carry?.from && <CarryHistoryLine from={carry.from} />}
@@ -586,5 +602,8 @@ export function NativeDocument({ doc, sourceEvents = [], complete, live, stateKe
     {plan && streamed && complete && <PlanReady plan={plan} lists={plan.ids.length} />}
     {!complete && (live ? <Skeleton /> : <div className="iui-status" role="status">{t('iui.incomplete')}</div>)}
     {notice && <div className="iui-notice" role="status"><Check size={14} />{notice}</div>}
+  </>
+  return <section ref={root} className={readOnlyChecks ? 'intelligent-ui iui10-previous' : 'intelligent-ui'} aria-label={doc.title} data-document-id={doc.id} data-complete={complete} data-streamed={streamed || undefined} data-follow-hold="" data-iui-key={carry?.version ? stateKey : undefined}>
+    {sessionId ? <VersionBody version={carry?.version} title={doc.title} sessionId={sessionId}>{body}</VersionBody> : body}
   </section>
 }
