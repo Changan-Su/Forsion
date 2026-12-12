@@ -12,8 +12,9 @@ const DEMO = process.argv.includes('--demo')
 const PREVIEW = process.argv.includes('--preview')
 const RETRY_ONLY = process.argv.includes('--retry-only')
 /** Card actions todo.add / compose (#1086 03b) run in their own launch (own home, vault and stub calendar) after the main flow.
- *  --todo-only runs just that launch. IUI_TODO_NEGCTL=append|probe is the negative control: it patches the built executor's
- *  "already in the calendar" check out of out/renderer for one run (restored afterwards) and lists which checks went red. */
+ *  --todo-only runs just that launch. IUI_TODO_NEGCTL=append|probe|pin is the negative control: it patches one check out of
+ *  the built executor in out/renderer for one run (restored afterwards) and lists which checks went red — append / probe: the
+ *  "already in the calendar" check; pin: a pressed card ignores its pinned table and follows the star again (⑦–⑨). */
 const TODO_ONLY = process.argv.includes('--todo-only')
 const NEGCTL = process.env.IUI_TODO_NEGCTL || ''
 // A leftover ELECTRON_RENDERER_URL would make Electron load whatever dev server it names instead of this checkout's build.
@@ -118,6 +119,12 @@ const twoItemCard = (id, title, items) => ({ version: 1, id, title, inputs: [], 
   { id: 'acts', kind: 'actions', items: [{ id: 'todo', label: '存成待办', kind: 'command', command: 'todo.add', checklist: 'list' }] }] })
 const RETRY_DOC = twoItemCard('todo-retry', '下周要办的事', [{ id: 'bank', label: '去银行' }, { id: 'gift', label: '买礼物' }])
 const LOST_DOC = twoItemCard('todo-lost', '月底要办的事', [{ id: 'rent', label: '交房租' }, { id: 'plant', label: '给花浇水' }])
+/** ⑦–⑨ (desktop pin): a card's to-dos stay with the first calendar they went to, here a vault table found by its tableId. */
+const PIN_DOC = twoItemCard('todo-pin', '项目要办的事', [{ id: 'spec', label: '写需求' }, { id: 'review', label: '约评审' }, { id: 'ship', label: '发版本' }])
+const PIN_GONE = '这张卡之前存进的日历已经不在了，不会改存到别的日历。' // iui.todo.gone (zh)
+const vaultTable = (name, seed) => ({ version: 2, name, columns: [
+  { id: 'name', name: '名称', type: 'text' }, { id: 'date', name: '日期', type: 'calendarDate' }, { id: 'done', name: '完成', type: 'checkbox' }],
+rows: [{ id: 'seed', cells: { name: seed, date: localDay(), done: false } }] })
 /** Row ids are 'iui-' + 20 hex chars of a SHA-256 over the card's identity (session, call, document and its content) and the
  *  item key; the exact derivation is unit-tested (intelligentUiCommands.test.ts). Here: the shape, and that they stay put. */
 const TODO_ID = /^iui-[0-9a-f]{20}$/
@@ -153,6 +160,7 @@ function calendarStub() {
 const NEG_PATCHES = {
   append: [['if (have.has(r.id)) continue;', 'if (false) continue;']], // addTodos: the dedupe inside the replayed append
   probe: [['const found = [...ids].filter((id) => have.has(id)).length;', 'const found = 0;']], // probeTodos: what a card finds on load
+  pin: [['if (pin) return addToPin(pin, key, items, input, deadline);', 'if (false) return addToPin(pin, key, items, input, deadline);']], // addLocked: a press ignores the pin and resolves the star
 }
 function patchExecutor(mode) {
   const swaps = NEG_PATCHES[mode]
@@ -333,6 +341,111 @@ async function todoRun() {
       const said = await lineText(lostLine)
       check('⑥b the card then reports the two rows as saved', ['已加进「我的日历」：2 条待办', '这张卡的 2 条待办在「我的日历」里'].includes(said), said)
       notes.push(`⑥b line: ${said}`)
+    })
+    // ⑦–⑨ Desktop pin: the first press tags the starred vault table (tableId in the file) and pins the card to it. A new star,
+    // a rename, a trash and a new table under the old name never move the card's to-dos anywhere else.
+    // The tables arrive now (the vault was empty for ①–⑥b), as does the card; the reload brings it in from history.
+    const pinCard = win.locator('.intelligent-ui[data-document-id="todo-pin"]'), pinAdd = pinCard.getByRole('button', { name: '存成待办', exact: true }), pinLine = pinCard.locator('.iui-action-result')
+    const pinBox = label => pinCard.locator('.iui-check-rows label').filter({ hasText: label }).getByRole('checkbox')
+    const disk = rel => { try { return fs.readFileSync(path.join(vault, rel), 'utf8') } catch (e) { if (e.code === 'ENOENT') return null; throw e } }
+    const table = rel => { const t = disk(rel); return t === null ? null : JSON.parse(t) }
+    const iuiRows = rel => (table(rel)?.rows || []).filter(r => String(r.id).startsWith('iui-'))
+    /** Star a calendar the way a user does: Calendar space → the calendar list → ⋯ → 设为默认日历. Then back to the chat. */
+    const starCalendar = async name => {
+      assert.ok(await enterSpace(win, 'calendar'), 'the Calendar space opens')
+      const row = win.locator('.amx-calcfg-row', { hasText: name })
+      await win.getByText('其他表', { exact: true }).or(row).first().waitFor({ timeout: 30000 })
+      if (!(await row.isVisible())) await win.getByText('其他表', { exact: true }).click() // the fold stays open once opened
+      await row.waitFor({ timeout: 15000 })
+      await row.hover(); await row.locator('.amx-calcfg-more').click()
+      await win.getByRole('button', { name: '设为默认日历', exact: true }).click()
+      await row.locator('.amx-calcfg-default').waitFor({ timeout: 5000 }).catch(() => {})
+      const starred = await win.locator('.amx-calcfg-row:has(.amx-calcfg-default)').allInnerTexts()
+      const stored = await win.evaluate(v => { try { return JSON.parse(localStorage.getItem('amadeus.calendar.cfg'))?.[v]?.defaultDbPath ?? null } catch { return 'unreadable' } }, vault)
+      await openSession(win)
+      await pinCard.waitFor({ timeout: 15000 })
+      return { starred: starred.map(s => s.split('\n')[0]), stored }
+    }
+    let pinTable, firstPinIds, homeBytes, puts0
+    await step('⑦ first press on a vault table', async () => {
+      fs.writeFileSync(path.join(vault, 'Work.db'), JSON.stringify(vaultTable('工作', '周会')))
+      fs.writeFileSync(path.join(vault, 'Home.db'), JSON.stringify(vaultTable('家里', '交水费')))
+      stub.state.messages = [...stub.state.messages, record('todo-pin-msg', 'ui-todo-pin', PIN_DOC)]
+      await win.reload(); await openSession(win)
+      await pinCard.waitFor({ timeout: 15000 })
+      // No reload between starring and pressing: the calendar settings are read into this window when a calendar view opens.
+      const star = await starCalendar('工作')
+      check('⑦ 工作 is starred in the Calendar list (default calendar = Work.db)', star.starred.join() === '工作' && star.stored === 'Work.db', star)
+      homeBytes = disk('Home.db'); puts0 = cal.puts.length
+      await reveal(win, pinCard)
+      await poll(() => pinAdd.isEnabled(), 15000)
+      await pinBox('发版本').check()
+      check('⑦ ticking one item leaves two to add', await pinAdd.getAttribute('title') === '把 2 条加进你的待办', await pinAdd.getAttribute('title'))
+      await pinAdd.click()
+      await pinLine.filter({ hasText: '已加进' }).waitFor({ timeout: 20000 }).catch(() => {})
+      await settled(pinCard)
+      check('⑦ the result line names the starred table', await lineText(pinLine) === '已加进「工作」：2 条待办', await lineText(pinLine))
+      const work = table('Work.db'), rows = iuiRows('Work.db')
+      pinTable = work?.tableId
+      check('⑦ Work.db on disk holds the two unticked rows (iui- ids, today, not done) next to its own row', rows.length === 2 && work.rows.length === 3 && work.rows.some(r => r.id === 'seed')
+        && rows.map(r => r.cells.name).sort().join() === ['写需求', '约评审'].sort().join() && rows.every(r => TODO_ID.test(r.id) && r.cells.date === localDay() && !r.cells.done), work?.rows)
+      check('⑦ Work.db now carries a tableId', typeof pinTable === 'string' && pinTable.length > 0, work && Object.keys(work))
+      firstPinIds = Object.fromEntries(rows.map(r => [r.cells.name, r.id]))
+      const pins = await win.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('forsion_iui_todo_pin:')).map(k => localStorage.getItem(k)))
+      const mine = pins.map(p => { try { return JSON.parse(p) } catch { return null } }).filter(p => p && p.table !== 'human')
+      check('⑦ the card is pinned to that tableId at Work.db', mine.length === 1 && mine[0].table === pinTable && mine[0].path === 'Work.db', pins)
+      check('⑦ nothing went to My calendar or 家里', cal.puts.length === puts0 && disk('Home.db') === homeBytes, { puts: [puts0, cal.puts.length] })
+    })
+    await step('⑧ new star + rename', async () => {
+      const star = await starCalendar('家里')
+      check('⑧ the star moved to 家里 (default calendar = Home.db)', star.starred.join() === '家里' && star.stored === 'Home.db', star)
+      // The main process's rename called straight from this window's bridge, as another window would: this window is never told
+      // (no dropByPath, no calendar migratePath), so it still holds Work.db as ok and must find the table again by its id.
+      const renamed = await win.evaluate(() => window.amadeus.renameDbFile('Work.db', '项目'))
+      check('⑧ Work.db is renamed to 项目.db on disk', renamed?.newPath === '项目.db' && disk('Work.db') === null && table('项目.db')?.tableId === pinTable, renamed)
+      await reveal(win, pinCard)
+      await poll(() => pinAdd.isEnabled(), 15000)
+      await pinBox('发版本').uncheck()
+      check('⑧ all three are unticked now', await pinAdd.getAttribute('title') === '把 3 条加进你的待办', await pinAdd.getAttribute('title'))
+      await pinAdd.click()
+      await pinLine.filter({ hasText: '原本就在' }).waitFor({ timeout: 20000 }).catch(() => {})
+      await settled(pinCard)
+      check('⑧ the result line names the renamed table, not the new star', await lineText(pinLine) === '已加进「项目」1 条，另有 2 条原本就在', await lineText(pinLine))
+      const moved = table('项目.db'), rows = iuiRows('项目.db')
+      check('⑧ the new row lands in the renamed file; the earlier two keep their ids; same tableId', moved?.tableId === pinTable && rows.length === 3 && moved.rows.length === 4
+        && new Set(moved.rows.map(r => r.id)).size === 4 && TODO_ID.test(rows.find(r => r.cells.name === '发版本')?.id || '')
+        && rows.find(r => r.cells.name === '写需求')?.id === firstPinIds?.['写需求'] && rows.find(r => r.cells.name === '约评审')?.id === firstPinIds?.['约评审'], moved?.rows)
+      check('⑧ nothing reached the star 家里 or My calendar, and Work.db was not recreated', disk('Home.db') === homeBytes && cal.puts.length === puts0 && disk('Work.db') === null,
+        { home: disk('Home.db') === homeBytes, puts: [puts0, cal.puts.length], work: disk('Work.db') !== null })
+    })
+    await step('⑨ trashed, then a new table under the old name', async () => {
+      // The pinned table goes to the trash (the main-process trash, called straight from the bridge); new tables, no tableId, take the name it
+      // had (the pin's last known path, the hard case) and its first name.
+      await win.evaluate(() => window.amadeus.trashEntry('项目.db'))
+      const trashDir = path.join(vault, '.trash')
+      const trashed = (fs.existsSync(trashDir) ? fs.readdirSync(trashDir) : []).map(f => path.join(trashDir, f)).filter(f => fs.statSync(f).isFile())
+        .map(f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')) } catch { return null } }).filter(t => t && Array.isArray(t.rows))
+      check('⑨ 项目.db is in the trash, rows and tableId intact', disk('项目.db') === null && trashed.some(t => t?.tableId === pinTable && t.rows.length === 4), trashed.map(t => t?.tableId))
+      fs.writeFileSync(path.join(vault, '项目.db'), JSON.stringify(vaultTable('项目', '新表的第一行')))
+      fs.writeFileSync(path.join(vault, 'Work.db'), JSON.stringify(vaultTable('工作', '另一张新表')))
+      const fresh = { p: disk('项目.db'), w: disk('Work.db') }
+      const untouched = () => disk('项目.db') === fresh.p && disk('Work.db') === fresh.w && disk('Home.db') === homeBytes && cal.puts.length === puts0
+      const detail = () => ({ project: disk('项目.db') === fresh.p, work: disk('Work.db') === fresh.w, home: disk('Home.db') === homeBytes, puts: [puts0, cal.puts.length] })
+      await win.waitForTimeout(1000) // the vault watcher sees the new files
+      await reveal(win, pinCard)
+      await poll(() => pinAdd.isEnabled(), 10000)
+      await pinAdd.click()
+      await pinLine.filter({ hasText: '不在了' }).waitFor({ timeout: 20000 }).catch(() => {})
+      await settled(pinCard)
+      check('⑨ pressing says the calendar is gone and disables the button', await lineText(pinLine) === PIN_GONE && !(await pinAdd.isEnabled()), await lineText(pinLine))
+      check('⑨ the press wrote nothing: not the same-name tables, not the star 家里, not My calendar', untouched(), detail())
+      await win.reload(); await openSession(win)
+      await pinCard.waitFor({ timeout: 15000 })
+      await pinLine.filter({ hasText: '不在了' }).waitFor({ timeout: 20000 }).catch(() => {})
+      await win.waitForTimeout(800)
+      check('⑨ after a reload the card finds the calendar gone: status line and a disabled button', await lineText(pinLine) === PIN_GONE && !(await pinAdd.isEnabled()), { line: await lineText(pinLine), enabled: await pinAdd.isEnabled() })
+      check('⑨ loading the card wrote nothing anywhere', untouched(), detail())
+      await shot(pinCard, 'todo-gone.png')
     })
     check('the seeded calendar row survived every write', cal.seedKept())
     fs.writeFileSync(path.join(OUT, NEGCTL ? `todo-negctl-${NEGCTL}.json` : 'todo-results.json'), JSON.stringify({ checks, reds, notes, puts: cal.puts.map(p => p.status), gets: cal.gets }, null, 2))
