@@ -1,8 +1,25 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest'
 import {createHash} from 'node:crypto'
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,existsSync,symlinkSync,renameSync,lstatSync} from 'node:fs'
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,readdirSync,rmSync,existsSync,symlinkSync,renameSync,lstatSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join,dirname} from 'node:path'
+const mutation = vi.hoisted(() => ({ beforeTemp: undefined as (() => void) | undefined, afterWrite: undefined as (() => void) | undefined }))
+vi.mock('node:crypto', async (importOriginal) => {
+ const crypto = await importOriginal<typeof import('node:crypto')>()
+ return { ...crypto, randomUUID: () => { mutation.beforeTemp?.(); return crypto.randomUUID() } }
+})
+vi.mock('node:fs', async (importOriginal) => {
+ const fs = await importOriginal<typeof import('node:fs')>()
+ const temp = (p: unknown) => typeof p === 'string' && p.includes('calendar.db.tmp-')
+ return { ...fs,
+  writeFileSync: (...args: Parameters<typeof fs.writeFileSync>) => {
+   if (temp(args[0])) mutation.beforeTemp?.()
+   fs.writeFileSync(...args)
+   if (typeof args[1] === 'string' && args[1].includes('"mine"')) mutation.afterWrite?.()
+  },
+ }
+})
+afterEach(() => { mutation.beforeTemp = mutation.afterWrite = undefined })
 vi.mock('./amadeus/fs/vaultHandlers',()=>({withTextWriteLock:async(_p:string,fn:()=>Promise<void>)=>fn()}))
 import {setOfflineContentOwner,mergeSyncContent,withContentWriteLock,agentContentHooks,recoverHumanRows,type HumanLost,contentSyncOwnership,CONTENT_MERGE_FAMILIES,CONTENT_SETTINGS_PARTITION,MIRROR_RETIRE} from './contentSyncHost'
 import {createMemoryRepository} from '../../tangu-agent/src/services/memoryRepository'
@@ -452,6 +469,49 @@ describe('card 3: host seams for the Human library (humanConsent, recoverRows, m
   const {dev,ino,birthtimeMs}=lstatSync(dir)
   return {dir,file,db,request:{path:'human/Settings/calendar.db',account,expectSettingsIdentity:{dev,ino,birthtimeMs},lost:[cell('s','n','mine','cloud')]}}
  }
+ it('does not commit into a partition replaced immediately before temporary creation', async () => {
+  const { file, dir, db, request } = setting()
+  const replacement = cal([{ id: 's', cells: { n: 'replacement' } }])
+  mutation.beforeTemp = () => {
+   mutation.beforeTemp = undefined
+   renameSync(dir, dir + '-backup')
+   put(file, replacement)
+  }
+  const result = await recoverHumanRows(home, () => account, request).catch((err: Error) => err.message)
+  expect(read(file)).toEqual(replacement)
+  expect(read(join(dir + '-backup', 'calendar.db'))).toEqual(db)
+  expect(result).toBe('settings_changed')
+  expect(readdirSync(dir)).toEqual(['calendar.db'])
+  expect(readdirSync(dir + '-backup')).toEqual(['calendar.db'])
+ })
+ it('keeps the temporary file in the pinned directory if a backup swaps it after the write', async () => {
+  const { file, dir, db, request } = setting()
+  const replacement = cal([{ id: 's', cells: { n: 'different' } }])
+  mutation.afterWrite = () => {
+   mutation.afterWrite = undefined
+   renameSync(dir, dir + '-backup')
+   put(file, replacement)
+  }
+  const result = await recoverHumanRows(home, () => account, request).catch((err: Error) => err.message)
+  expect(result).toBe('settings_changed')
+  // A Windows handle without delete sharing may have denied the swap itself.
+  if (process.platform === 'win32' && !existsSync(dir + '-backup')) {
+   expect(read(file)).toEqual(db)
+  } else {
+   expect(read(file)).toEqual(replacement)
+   expect(read(join(dir + '-backup', 'calendar.db'))).toEqual(db)
+   expect(readdirSync(dir + '-backup')).toEqual(['calendar.db'])
+  }
+  expect(readdirSync(dir)).toEqual(['calendar.db'])
+ })
+ it('rechecks the account after writing the temporary file and before publishing', async () => {
+  const { file, db, request } = setting()
+  let owner = account
+  mutation.afterWrite = () => { owner = 'other' }
+  await expect(recoverHumanRows(home, () => owner, request)).rejects.toThrow('account_changed')
+  expect(read(file)).toEqual(db)
+  expect(readdirSync(dirname(file))).toEqual(['calendar.db'])
+ })
  it('refuses a replaced settings partition under the write lock even when the database matches',async()=>{
   const {dir,file,db,request}=setting()
   const current=()=>{

@@ -256,11 +256,15 @@ export function DeleteReview({ count, deletes, human = false, busy, onChoose }: 
       {!!items.length && <div className="ssync-del-list" aria-label={t('ssync.review.deletesList')}>
         {items.map(d => (
           <div key={`${d.side}:${d.path}`} className="ssync-del-row" title={d.path}>
-            <span className="ssync-del-side">{t(d.side === 'cloud' ? 'ssync.review.deletesCloud' : 'ssync.review.deletesLocal')}</span><span>{d.path}</span>
+            {/* side is the copy still present, which confirmation would delete. */}
+            {human
+              ? <div className="ssync-sum-dest">{t(d.side === 'cloud' ? 'ssync.human.deleteCloudCopy' : 'ssync.human.deleteLocalCopy', { path: d.path })}</div>
+              : <><span className="ssync-del-side">{t(d.side === 'cloud' ? 'ssync.review.deletesCloud' : 'ssync.review.deletesLocal')}</span><span>{d.path}</span></>}
           </div>
         ))}
         {count > items.length && <div className="ssync-faint">{t('ssync.sum.more', { n: count - items.length })}</div>}
       </div>}
+      {human && deletes?.token && !!items.length && <span>{t('ssync.human.keepExplanation')}</span>}
       {deletes?.token && !!items.length && <div className="ssync-ask-acts">
         <button type="button" className="btn sm" disabled={busy} onClick={() => onChoose(false, deletes.token)}>{t(human ? 'ssync.human.keep' : 'ssync.review.deletesAbandon')}</button>
         <button type="button" className="btn danger sm" disabled={busy} onClick={() => {
@@ -333,23 +337,25 @@ export function RecoveryList({ refreshKey, countError, reload, isCurrentAccount 
   const problem = countError || error
   const shown = !problem && rows ? (all ? rows : rows.slice(0, 5)) : []
   return (
-    <div className="ssync-block" data-ssync-recovery="">
-      <p className="ssync-faint ssync-block-lead">{t(!rows || rows.some(ev => ev.reason === 'legacy-held') ? 'ssync.recovery.local' : 'ssync.recoveryDesc')}</p>
-      {problem && <div className="ssync-note" role="alert">
-        <span className="ssync-error">{humanSyncError(problem, t)}</span>
-        <button type="button" className="btn sm" disabled={busy} onClick={() => {
-          if (countError) void reload()
-          else setRetry(n => n + 1)
-        }}>{t('ssync.retry')}</button>
-      </div>}
-      {!problem && rows && !rows.length && <div className="ssync-faint ssync-empty">{t('ssync.recoveryNone')}</div>}
+    <div data-ssync-recovery="">
+      <div className="ssync-block">
+        <p className="ssync-faint ssync-block-lead">{t(!rows || rows.some(ev => ev.reason === 'legacy-held') ? 'ssync.recovery.local' : 'ssync.recoveryDesc')}</p>
+        {problem && <div className="ssync-note" role="alert">
+          <span className="ssync-error">{humanSyncError(problem, t)}</span>
+          <button type="button" className="btn sm" disabled={busy} onClick={() => {
+            if (countError) void reload()
+            else setRetry(n => n + 1)
+          }}>{t('ssync.retry')}</button>
+        </div>}
+        {!problem && rows && !rows.length && <div className="ssync-faint ssync-empty">{t('ssync.recoveryNone')}</div>}
+      </div>
       {shown.map(ev => {
         const human = ev.bindingId === 'kind-human'
         const view = preview?.id === ev.eventId ? preview : null
         const button = (action: RecoveryAction, label: string) => (
           <button type="button" className="btn ghost sm" disabled={busy} data-ssync-recovery-action={action} onClick={() => void act(ev, action)}>{t(label)}</button>
         )
-        return <div key={ev.eventId} data-ssync-event={ev.eventId}>
+        return <div key={ev.eventId} className="ssync-vault ssync-block" data-ssync-event={ev.eventId}>
           <div className="ssync-rec-row" title={ev.path}>
             <History size={13} aria-hidden="true" />
             <span className="ssync-rec-name">{human ? ev.path : baseName(ev.path)}</span>
@@ -365,14 +371,14 @@ export function RecoveryList({ refreshKey, countError, reload, isCurrentAccount 
               {ev.actions?.includes('recoverRows') && button('recoverRows', 'ssync.recovery.rows')}
             </div>
           </div>}
+          {notice?.id === ev.eventId && <div className="ssync-note ssync-sum-dest" role="status">{notice.text}</div>}
           {human && view && ev.actions?.includes('view') && <div className="ssync-ignore">
             <span className="ssync-sum-dest">{view.path}</span>
             <textarea aria-label={view.path} readOnly rows={6} value={view.text} />
           </div>}
-          {notice?.id === ev.eventId && <div className="ssync-sum-dest" role="status">{notice.text}</div>}
         </div>
       })}
-      {!problem && rows && rows.length > 5 && <button type="button" className="ssync-link" onClick={() => setAll((v) => !v)}>{all ? t('ssync.sum.collapse') : t('ssync.recoveryMore', { n: rows.length - 5 })}</button>}
+      {!problem && rows && rows.length > 5 && <div className="ssync-block"><button type="button" className="ssync-link" onClick={() => setAll((v) => !v)}>{all ? t('ssync.sum.collapse') : t('ssync.recoveryMore', { n: rows.length - 5 })}</button></div>}
     </div>
   )
 }

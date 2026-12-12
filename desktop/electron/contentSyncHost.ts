@@ -1,5 +1,6 @@
 import { SETTINGS_ACCOUNT_PARTITION, SETTINGS_SYNC_SHADOW, settingsAccountKeyOf } from '../../tangu-agent/src/contracts/forsionAccount'
-import { readFileSync,existsSync,mkdirSync,writeFileSync,renameSync,realpathSync,openSync,closeSync,unlinkSync,lstatSync,readdirSync,constants,type Stats } from 'node:fs'
+import { readFileSync,existsSync,mkdirSync,writeFileSync,renameSync,realpathSync,openSync,closeSync,unlinkSync,lstatSync,fstatSync,readdirSync,constants,type Stats } from 'node:fs'
+import { commitSettingsRecovery } from './settingsRecoveryCommit'
 import { execFile } from 'node:child_process'
 import { isDeepStrictEqual, promisify } from 'node:util'
 import { createHash } from 'node:crypto'
@@ -188,16 +189,20 @@ async function checkVolume(dir: string, expected: string): Promise<void> {
   if (!uuid || expected !== 'darwin:' + uuid.toLowerCase()) throw Error('settings_changed')
 }
 
-async function pinSettingsTarget(base: string, parts: string[], expected?: DirectoryIdentity): Promise<() => void> {
+async function pinSettingsTarget(base: string, parts: string[], expected?: DirectoryIdentity): Promise<(directoryFd?: number) => void> {
   try {
     if (!isAbsolute(base) || !expected || !Number.isInteger(expected.dev) || expected.dev < 0 || !Number.isInteger(expected.ino) || expected.ino <= 0
       || (expected.birthtimeMs !== undefined && !(Number.isFinite(expected.birthtimeMs) && expected.birthtimeMs > 0))) throw Error()
     const dir = join(base, ...parts.slice(0, -1))
-    const inspect = () => {
+    const inspect = (directoryFd?: number) => {
       const chain = [base, ...parts.slice(0, -1).map((_, i) => join(base, ...parts.slice(0, i + 1)))]
       const pins = chain.map(p => {
         const st = lstatSync(p, { bigint: true })
         if (!st.isDirectory() || !st.ino) throw Error()
+        if (p === dir && directoryFd !== undefined) {
+          const opened = fstatSync(directoryFd, { bigint: true })
+          if (!opened.isDirectory() || opened.dev !== st.dev || opened.ino !== st.ino || opened.birthtimeNs !== st.birthtimeNs) throw Error()
+        }
         return [realpathSync.native(p), st.dev, st.ino, st.birthtimeNs].join(':')
       })
       const here = lstatSync(dir)
@@ -209,8 +214,8 @@ async function pinSettingsTarget(base: string, parts: string[], expected?: Direc
     }
     const pin = inspect()
     if (expected.volumeId !== undefined) await checkVolume(dir, expected.volumeId)
-    return () => {
-      try { if (inspect() !== pin) throw Error() } catch { throw Error('settings_changed') }
+    return directoryFd => {
+      try { if (inspect(directoryFd) !== pin) throw Error() } catch { throw Error('settings_changed') }
     }
   } catch { throw Error('settings_changed') }
 }
@@ -242,10 +247,10 @@ export async function recoverHumanRows(dataDir:string|(()=>string),identity:()=>
   const settings=parts[1]===SETTINGS_ACCOUNT_PARTITION
   if(!settings&&o.expectSettingsIdentity!==undefined)throw Error('settings_changed')
   const checkPartition=settings?await pinSettingsTarget(memoryBase,parts,o.expectSettingsIdentity):undefined
-  const checkTarget=()=>{
+  const checkTarget=(directoryFd?:number)=>{
     if(identity()!==id||o.account!==undefined&&o.account!==id)throw Error('account_changed')
     if(root()!==memoryBase||o.path!==path||humanDbTarget(memoryBase,path,id).abs!==abs)throw Error(settings?'settings_changed':'root_changed')
-    checkPartition?.()
+    checkPartition?.(directoryFd)
   }
   let restored=0,skipped=0
   // human/ 还不在:文件不可能在,全部跳过;不去拿逐文件的锁(那把不是引擎写 human/ 用的那把,Codex 评审)
@@ -286,7 +291,8 @@ export async function recoverHumanRows(dataDir:string|(()=>string),identity:()=>
     if(pending){
       const text=JSON.stringify(db,null,2)+'\n'
       checkTarget()
-      atomicWrite(abs,text)
+      if(settings)commitSettingsRecovery(memoryBase,parts,text,checkTarget)
+      else atomicWrite(abs,text)
       restored=pending
     }
   })

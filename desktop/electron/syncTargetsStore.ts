@@ -9,6 +9,7 @@ import { promises as fs } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import type { LegacyHoldState } from './remotesync/legacySeal'
+import { publishSyncRootConfig } from './syncRootAdmission'
 
 /** 这一版能新建 / 打开的网盘种类。 */
 export type SyncTargetKind = 'folder' | 's3' | 'webdav' | 'dropbox'
@@ -91,7 +92,7 @@ export function createSyncTargetsStore(file: () => string) {
     const tmp = `${f}.tmp-${process.pid}-${randomUUID()}`
     await fs.writeFile(tmp, JSON.stringify(next, null, 2), { encoding: 'utf8', mode: 0o600 })
     await fs.chmod(tmp, 0o600).catch(() => {}) // umask 不吃掉 0600 之外的位,但已有文件被替换时以新文件为准
-    await fs.rename(tmp, f)
+    await publishSyncRootConfig(() => fs.rename(tmp, f))
   }
 
   /** 读-改-写一条队列:改函数返回 false = 不写。读不了直接抛,不写。 */

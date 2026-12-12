@@ -13,6 +13,8 @@ vi.mock('./forsionAuth', () => ({ loadTanguCreds: () => ({}) }))
 vi.mock('./syncRecordsIpc', () => ({ appendSyncRecord() {} }))
 vi.mock('./contentSyncHost', () => ({ contentSyncOwned: () => false }))
 import { createSyncTargets } from './syncTargets'
+import { publishSyncRootConfig } from './syncRootAdmission'
+import { writeConfig } from './amadeus/settings'
 
 const path = (name: string) => join(env.root, name)
 const dir = (name: string) => { mkdirSync(path(name), { recursive: true }); return path(name) }
@@ -91,6 +93,55 @@ describe('strictSyncRoots', () => {
     })
     await expect(snapshot()).rejects.toThrow('state_unreadable')
   })
+  it('rejects a new entry root registered after the last registry read', async () => {
+    put(registry, {})
+    put('remotesync.json', {})
+    const read = fs.readFile
+    let reads = 0
+    vi.spyOn(fs, 'readFile').mockImplementation(async (name, ...args) => {
+      if (name === path('remotesync.json') && ++reads === 2) {
+        put(registry, { entrySync: [{ vaultRoot: dir('late-entry'), entries: [] }] })
+      }
+      return read(name, ...args)
+    })
+    await expect(snapshot()).rejects.toThrow('state_unreadable')
+    expect((await snapshot()).roots).toContain(path('late-entry'))
+  })
+  it('tracks disabled Human units and unfinished migrations across accounts, including aliases and revisions', async () => {
+    const id = { dev: 1, ino: 2 }
+    const book = 'vault-sync/' + scope + '/kinds.json'
+    const other = 'vault-sync/' + 'b'.repeat(64) + '/kinds.json'
+    const unit = {
+      id: 'kind-human', state: 'bound', enabled: false, ask: null, paused: 'ledger-lost', generation: 1,
+      source: 'none', handover: { generation: 1, at: 10 }, publishedAt: 11, firstRound: null,
+      root: dir('retained'), rootIdentity: id, settingsRoot: dir('previous-settings'), settingsIdentity: id,
+    }
+    symlinkSync(dir('migrating'), path('migration-alias'), 'junction')
+    const migration = {
+      id: 'a'.repeat(36), source: 'none', enabled: true, ask: null, paused: false, live: false, steps: [],
+      root: path('migration-alias'), rootIdentity: id, settingsRoot: dir('staging'), settingsIdentity: null,
+    }
+    const save = () => put(book, { version: 1, kinds: { human: { units: { human: unit } } } })
+    save()
+    put(other, { version: 1, kinds: { human: { migration, units: {} } } })
+    const first = await snapshot()
+    expect(first.roots).toEqual(expect.arrayContaining([unit.root, unit.settingsRoot, migration.root, migration.settingsRoot]))
+    expect(await snapshot()).toEqual(first)
+    unit.root = dir('relocated')
+    save()
+    const next = await snapshot()
+    expect(next.roots).toContain(unit.root)
+    expect(next.version).not.toBe(first.version)
+    save()
+    expect((await snapshot()).version).not.toBe(next.version)
+    put(other, { version: 1, kinds: { human: { migration: { ...migration, settingsRoot: null }, units: {} } } })
+    await expect(snapshot()).rejects.toThrow('state_unreadable')
+  })
+  it.each(['{', { version: 1, kinds: [] }, { version: 1, kinds: { human: { units: { human: { root: '/' } } } } },
+    { version: 1, kinds: { human: { units: {}, migration: {} } } }])('refuses a damaged Human ledger %j', async raw => {
+    put('vault-sync/' + scope + '/kinds.json', raw)
+    await expect(snapshot()).rejects.toThrow('state_unreadable')
+  })
   it.each([
     [registry, '{'], [registry, { vaultRegistryRecoveryPending: true }], [registry, { vaults: [{ root: 'relative' }] }],
     [registry, { cloudAccounts: { b: { entrySync: 'broken' } } }], ['vault-sync/device.json', { version: 2 }],
@@ -108,6 +159,64 @@ describe('strictSyncRoots', () => {
     await expect(snapshot()).rejects.toThrow('state_unreadable')
     put(registry, {})
     put('vault-sync', {})
+    await expect(snapshot()).rejects.toThrow('state_unreadable')
+  })
+  it('refuses export while another window has submitted a registry rename', async () => {
+    put(registry, {})
+    const rename = fs.rename
+    let release!: () => void, started!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    const publishing = new Promise<void>(resolve => { started = resolve })
+    vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (to === path(registry)) { started(); await pending }
+      await rename(from, to)
+    })
+    const root = dir('incoming')
+    const writing = writeConfig({ entrySync: [{ vaultRoot: root, cloudName: 'Notes', entries: [] }] }, 'account')
+    try {
+      await publishing
+      await expect(snapshot()).rejects.toThrow('state_unreadable')
+    } finally { release(); await writing }
+    expect((await snapshot()).roots).toContain(root)
+  })
+  it('holds host publication through the final synchronous create after the snapshot', async () => {
+    put(registry, {})
+    const root = dir('incoming')
+    const order: string[] = []
+    const { roots } = await snapshot()
+    const update = publishSyncRootConfig(() => {
+      put(registry, { localVault: root })
+      order.push('registered')
+    })
+    await Promise.resolve()
+    expect(roots).not.toContain(root)
+    writeFileSync(join(root, 'original.db'), 'fixture', { flag: 'wx' })
+    order.push('created')
+    await update
+    expect(order).toEqual(['created', 'registered'])
+    expect((await snapshot()).roots).toContain(root)
+  })
+  it('validates the published migration and retains both spellings after a unit moves', async () => {
+    const identity = { dev: 3, ino: 9 }
+    const steps = ['handover', 'prepare', 'publish', 'retire', 'owner', 'bound'].map(name => ({
+      name, done: true, intent: { from: 'old', to: 'next', hashes: {} },
+    }))
+    const migration = {
+      id: 'c'.repeat(36), source: 'none', live: false, enabled: true, ask: null, paused: false,
+      root: dir('prior'), rootIdentity: identity, settingsRoot: dir('prior/settings'), settingsIdentity: null,
+      handover: { generation: 2, at: 100, uncertain: [] }, steps,
+    }
+    const unit = {
+      id: 'kind-human', state: 'bound', source: 'none', enabled: true, ask: null, paused: null,
+      generation: 2, handover: { generation: 2, at: 100 }, publishedAt: 200, firstRound: { paths: {} },
+      root: dir('current'), rootIdentity: identity, settingsRoot: null, migration,
+    }
+    const book = { version: 1, kinds: { human: { units: { human: unit } } } }
+    const name = 'vault-sync/' + scope + '/kinds.json'
+    put(name, book)
+    expect((await snapshot()).roots).toEqual(expect.arrayContaining([migration.root, migration.settingsRoot, unit.root]))
+    steps[1].done = false
+    put(name, book)
     await expect(snapshot()).rejects.toThrow('state_unreadable')
   })
 })

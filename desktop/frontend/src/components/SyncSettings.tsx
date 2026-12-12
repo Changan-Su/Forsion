@@ -944,6 +944,7 @@ export function HumanRow({ human: h, data, legacy, busy, reload, isCurrentAccoun
   const { t } = useI18n()
   const [message, setMessage] = useState<string | null>(null)
   const [acting, setActing] = useState(false)
+  const [heldOpen, setHeldOpen] = useState(true)
   const [cadenceDraft, setCadenceDraft] = useState<string | null>(null)
   // 转进「在等」(文件夹不见了、写权变了…)就收起没存的间隔草稿:那时不该再写(Codex 评审)
   useEffect(() => { if (h.state === 'waiting') setCadenceDraft(null) }, [h.state])
@@ -980,6 +981,7 @@ export function HumanRow({ human: h, data, legacy, busy, reload, isCurrentAccoun
     return allowed.filter(a => actions.includes(a)).map(action => (
       <button key={action} type="button" className="btn sm" disabled={disabled} data-ssync-human-action={action} onClick={() => {
         if (action === 'cloud' && !window.confirm(t(whole ? 'ssync.human.confirmCloudAll' : 'ssync.human.confirmCloud', { path: ref.path }))) return
+        if (action === 'both' && !window.confirm(whole ? t('ssync.human.confirmMergeAll') : t('ssync.human.confirmMerge', { path: ref.path }))) return
         void act(() => vaultSync.resolve(ref, action))
       }}>{t(whole && action === 'cloud' ? 'ssync.human.cloudAll' : `ssync.human.${action}`)}</button>
     ))
@@ -1036,9 +1038,11 @@ export function HumanRow({ human: h, data, legacy, busy, reload, isCurrentAccoun
         </button>
       </div>}
       {on && (!!h.held?.length ? (
-        <details className="ssync-held" data-ssync-human-held="" open>
-          <summary>{heldText}</summary>
-          {h.held.map(item => <div className="ssync-note ssync-ask" key={item.path} data-ssync-human-file={item.path}>
+        <div className="ssync-held" data-ssync-human-held="">
+          <button type="button" className="btn ghost sm" data-ssync-held-toggle="" aria-expanded={heldOpen} onClick={() => setHeldOpen(open => !open)}>
+            {heldOpen ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />} {heldText}
+          </button>
+          {heldOpen && h.held.map(item => <div className="ssync-note ssync-ask" key={item.path} data-ssync-human-file={item.path}>
             <div className="ssync-note">
               <span className="ssync-held-name" title={item.path}>{item.path}</span>
               <span>{t(failureCodeKey(item.reason) ?? 'vsync.reason.failedPlain')}</span>
@@ -1048,7 +1052,7 @@ export function HumanRow({ human: h, data, legacy, busy, reload, isCurrentAccoun
               {item.canSaveOriginal && <button type="button" className="btn ghost sm" disabled={disabled} onClick={() => void save(item.ref)}>{t('ssync.recovery.save')}</button>}
             </div>
           </div>)}
-        </details>
+        </div>
       ) : h.status.held > 0 && <div className="ssync-note ssync-faint" data-ssync-human-held="">{heldText}</div>)}
       {on && h.deletes && <DeleteReview human busy={disabled} count={h.deletes.count} deletes={h.deletes}
         onChoose={(remove, token) => void act(() => remove ? vaultSync.deletesConfirm(h.id, token) : vaultSync.deletesAbandon(h.id, token))} />}

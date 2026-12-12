@@ -356,6 +356,33 @@ describe('Human review actions', () => {
     await click(button('两边合并（删过的可能回来）', files[0]))
     expect(sent('vaultsync:resolve')).toEqual([{ ref: held[1].ref, action: 'cloud' }, { ref: held[0].ref, action: 'both' }])
   })
+  it.each(['file', 'all'])('confirms the merge scope before writing back to the original files (%s)', async scope => {
+    const whole = scope === 'all'
+    const target = whole ? ref() : held[0].ref
+    data = snap(human(whole ? { state: 'paused', paused: 'ledger-lost', pauseRef: target, actions: ['both'] } : { held }))
+    await renderPage()
+    const merge = () => click(button('两边合并（删过的可能回来）'))
+    confirm.mockReturnValueOnce(false)
+    await merge()
+    expect(sent('vaultsync:resolve')).toEqual([])
+    const prompt = confirm.mock.calls[0][0]
+    expect(prompt).toContain(whole ? '我的资料' : target.path)
+    expect(prompt).toContain('写回原文件')
+    expect(prompt).toContain('找回区')
+    await merge()
+    expect(sent('vaultsync:resolve')).toEqual([{ ref: target, action: 'both' }])
+  })
+  it('uses the settings chevrons for the collapsible list of pending files', async () => {
+    data = snap(human({ held }))
+    await renderPage()
+    const toggle = () => row()!.querySelector('button[aria-expanded][data-ssync-held-toggle]')
+    expect(toggle()?.querySelector('svg')).toBeTruthy()
+    await click(toggle())
+    expect(toggle()?.getAttribute('aria-expanded')).toBe('false')
+    expect(row()!.querySelectorAll('[data-ssync-human-file]')).toHaveLength(0)
+    await click(toggle())
+    expect(row()!.querySelectorAll('[data-ssync-human-file]')).toHaveLength(2)
+  })
   it.each([
     ['ledger-lost', 'cloud', '以云端为准'], ['ledger-lost', 'both', '两边合并（删过的可能回来）'],
     ['owner-mismatch', 'claim', '这些资料属于当前账号'], ['legacy-paused', 'resume', '继续同步'],
@@ -377,8 +404,9 @@ describe('Human review actions', () => {
     data = snap(human({ deletes }))
     await renderPage()
     const card = row()!.querySelector('[data-ssync-human-deletes]')!
-    expect(card.textContent).toContain('这台first.db')
-    expect(card.textContent).toContain('云端other.db')
+    expect(card.textContent).toContain('云端删了「first.db」，确认后也会删除这台电脑上的副本')
+    expect(card.textContent).toContain('这台电脑删了「other.db」，确认后也会删除云端的副本')
+    expect(card.textContent).toContain('选择「不删除」会用另一边的副本恢复已删的文件')
     confirm.mockReturnValueOnce(false)
     await click(button('确认删除', card))
     expect(sent('vaultsync:deletes:confirm')).toEqual([])
@@ -429,8 +457,8 @@ describe('profile originals and vault recovery', () => {
     expect(button('另存原稿')).toBeUndefined()
   })
   it('uses view for plain text and clipboard, sends only the event and action, and shows zero restored', async () => {
-    events = [event()]
-    data = { ...snap(human()), recoveryCount: 1 }
+    events = [event(), event({ eventId: 'second', actions: [] })]
+    data = { ...snap(human()), recoveryCount: 2 }
     const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined)
     const text = '<b>sample</b>\nnext'
     restore.mockReturnValue({ ok: true, value: { path: 'original.db', text } })
@@ -452,6 +480,10 @@ describe('profile originals and vault recovery', () => {
     await click(button('放回被换掉的那几条'))
     expect(restore).toHaveBeenLastCalledWith({ eventId: 'item', action: 'recoverRows' })
     expect(recovery().textContent).toContain('放回 0 条，3 条之后又改过，没放回')
+    const groups = recovery().querySelectorAll('.ssync-vault[data-ssync-event]')
+    expect(groups).toHaveLength(2)
+    expect(groups[0].querySelector('.ssync-ask-acts')?.parentElement?.nextElementSibling?.getAttribute('role')).toBe('status')
+    expect(groups[1].querySelector('[role="status"]')).toBeNull()
   })
   it('passes the new destination for an original and leaves vault restore eventId-only', async () => {
     events = [event({ side: 'cloud', actions: ['saveOriginal'] }), event({ eventId: 'vault', bindingId: 'b-1', reason: 'pair-newer', actions: undefined })]

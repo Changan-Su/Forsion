@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { app } from 'electron'
 import { isDevMode } from '../forsionHome'
+import { publishSyncRootConfig } from '../syncRootAdmission'
 import { loadTanguCreds } from '../forsionAuth'
 import { forsionAccountId } from '../../shared/forsionAccount'
 import type { OnlineVaultRef } from '@amadeus-shared/ipc'
@@ -661,16 +662,18 @@ async function replaceStored(out: StoredConfig, canCommit?: () => boolean): Prom
   let committed = false
   try {
     await fs.writeFile(tmp, JSON.stringify(out, null, 2), 'utf8')
-    if (canCommit) {
-      // No event-loop gap between the final check and the guarded commit.
-      if (!canCommit()) return false
-      renameSync(tmp, file)
-    } else {
-      await fs.rename(tmp, file)
-    }
-    committed = true
-    commitCache(cached)
-    return true
+    return await publishSyncRootConfig(async () => {
+      if (canCommit) {
+        // No event-loop gap between the final check and the guarded commit.
+        if (!canCommit()) return false
+        renameSync(tmp, file)
+      } else {
+        await fs.rename(tmp, file)
+      }
+      committed = true
+      commitCache(cached)
+      return true
+    })
   } finally {
     if (!committed) await fs.rm(tmp, { force: true }).catch(() => {})
   }
@@ -856,7 +859,7 @@ export function quarantineCorruptConfig(): Promise<string | null> {
     try { raw = await fs.readFile(file, 'utf8') } catch { return null } // 读不了 / 没有:不是「内容坏了」
     if (!brokenContent(raw)) return null
     const to = `${corruptConfigPrefix(file)}${new Date().toISOString().replace(/[:.]/g, '-')}`
-    try { await fs.rename(file, to) } catch { return null }
+    try { await publishSyncRootConfig(() => fs.rename(file, to)) } catch { return null }
     commitCache({ vaultRegistryRecoveryPending: true })
     return path.basename(to)
   })

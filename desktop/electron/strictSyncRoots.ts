@@ -1,12 +1,14 @@
 // Export is allowed only outside every sync root. Keep configured spellings
 // (even two aliases of the same folder) for Extend's final overlap check.
 import { createHash } from 'node:crypto'
-import { promises as fs, type BigIntStats } from 'node:fs'
+import { lstatSync, promises as fs, type BigIntStats } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { amadeusConfigPath, recoveryVaultRoots } from './amadeus/settings'
 import { legacyCloudVaultDir, unscopedCloudVaultDir } from './amadeus/cloudPaths'
 import { defaultWorkspaceDir, forsionHomeDir, tanguDataDir } from './forsionHome'
 import { validateSyncTargets } from './syncTargetsStore'
+import { admitSyncRootSnapshot, syncRootRevision } from './syncRootAdmission'
+import { registeredHumanRoots } from './registeredHumanRoots'
 
 type ConfigPaths = () => { legacy: string; targets: string }
 const identity = (s: BigIntStats) => {
@@ -23,13 +25,19 @@ const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v ===
 async function collect(paths: ConfigPaths) {
   const revision = createHash('sha256')
   const roots = new Set<string>()
+  const sources = new Map<string, string | undefined>()
+  async function observe(path: string) {
+    const st = await optionalStat(path)
+    sources.set(path, st && stamp(st))
+    return st
+  }
   function add(root: unknown) {
     if (typeof root !== 'string' || !isAbsolute(root) || root.includes('\0')) throw Error('state_unreadable')
     roots.add(root)
   }
   // Even an atomic replacement with the same contents changes the stamp.
   async function read(file: string, required = false) {
-    const before = await optionalStat(file)
+    const before = await observe(file)
     revision.update(JSON.stringify([file, before && stamp(before)]))
     if (!before && !required) return undefined
     if (!before?.isFile()) throw Error('state_unreadable')
@@ -42,7 +50,10 @@ async function collect(paths: ConfigPaths) {
   }
   const { legacy, targets } = paths()
   const registry = amadeusConfigPath(), raw = await read(registry)
-  if (!raw && (await fs.readdir(dirname(registry))).some(n => n.startsWith(basename(registry) + '.corrupt-'))) throw Error('state_unreadable')
+  if (!raw) {
+    await observe(dirname(registry))
+    if ((await fs.readdir(dirname(registry))).some(n => n.startsWith(basename(registry) + '.corrupt-'))) throw Error('state_unreadable')
+  }
   const vaults = recoveryVaultRoots(raw ?? {})
   vaults.roots.forEach(add)
   const workspace = defaultWorkspaceDir(), data = tanguDataDir(), home = forsionHomeDir()
@@ -55,9 +66,9 @@ async function collect(paths: ConfigPaths) {
   // including a dangling one, must pass the same identity check as a vault.
   const accounts = join(home, 'Amadeus Accounts')
   for (const dir of [legacyCloudVaultDir(), unscopedCloudVaultDir(), join(workspace, 'human')]) {
-    if (await optionalStat(dir)) add(dir)
+    if (await observe(dir)) add(dir)
   }
-  if (await optionalStat(accounts)) {
+  if (await observe(accounts)) {
     add(accounts)
     for (const name of (await fs.readdir(accounts)).sort()) {
       const dir = join(accounts, name)
@@ -65,7 +76,7 @@ async function collect(paths: ConfigPaths) {
       if (!st.isDirectory() && !st.isSymbolicLink()) continue
       add(dir)
       const mirror = join(dir, 'Cloud')
-      if (await optionalStat(mirror)) add(mirror)
+      if (await observe(mirror)) add(mirror)
     }
   }
 
@@ -105,7 +116,7 @@ async function collect(paths: ConfigPaths) {
       }
     }
   }
-  const bookDir = await optionalStat(books)
+  const bookDir = await observe(books)
   if (bookDir) {
     if (!bookDir.isDirectory()) throw Error('state_unreadable')
     revision.update(stamp(bookDir))
@@ -115,6 +126,8 @@ async function collect(paths: ConfigPaths) {
       if (/^[a-f0-9]{64}$/.test(name)) {
         if (!(await fs.lstat(file)).isDirectory()) throw Error('state_unreadable')
         await bindings(join(file, 'bindings.default.json'), true)
+        const kinds = await read(join(file, 'kinds.json'))
+        if (kinds) registeredHumanRoots(kinds).forEach(add)
       }
       if (name === 'roots.json') {
         const owners = await read(file, true)
@@ -134,15 +147,22 @@ async function collect(paths: ConfigPaths) {
     if (!mounted.isDirectory() || (!link.isDirectory() && !link.isSymbolicLink())) throw Error('state_unreadable')
     revision.update(JSON.stringify([root, real, identity(link), identity(mounted)]))
   }
-  return { version: revision.digest('hex'), roots: sorted }
+  return { version: revision.digest('hex'), roots: sorted, sources }
 }
 
 export async function strictSyncRoots(paths: ConfigPaths): Promise<{ version: string; roots: string[] }> {
   try {
-    // The independent writers have no common queue. Require two complete,
-    // matching observations, including file revisions and mounted identities.
-    const snapshot = await collect(paths)
-    if ((await collect(paths)).version !== snapshot.version) throw Error('state_unreadable')
-    return snapshot
+    const start = syncRootRevision()
+    const first = await collect(paths)
+    const { version, roots, sources } = await collect(paths)
+    if (version !== first.version) throw Error('state_unreadable')
+    // A source (even a previously absent book) may have changed while we
+    // awaited a different root in the last pass. No await through admission.
+    for (const [file, expected] of sources) {
+      const current = lstatSync(file, { bigint: true, throwIfNoEntry: false })
+      if ((current && stamp(current)) !== expected) throw Error('state_unreadable')
+    }
+    admitSyncRootSnapshot(start)
+    return { version, roots }
   } catch { throw Error('state_unreadable') } // Never expose config bytes or paths.
 }
