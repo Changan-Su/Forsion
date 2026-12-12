@@ -62,7 +62,9 @@ import { useCapsuleSlide } from '../../components/capsuleTabs'
 import { PASTE_TILE_MIN, composePastes, composeQuotes, noteOf } from './quotes'
 import { ElementTile, PasteTile, QuotePreview, QuoteTile } from './QuoteTile'
 import { ELEMENT_EVENT, ELEMENT_TARGET_ATTR, composeElements, elementImages, formatElementBlock, markComposerUsed, type ElementPick } from './elementPick'
-import { NEW_CHAT_DRAFT, clearDraft, moveDraft, setDraftField, useComposerDrafts, useDraftField } from './composerDrafts'
+import { NEW_CHAT_DRAFT, clearDraft, clearSentDraft, finishDraftSend, moveDraft, setDraftField, useComposerDrafts, useDraftField, useDraftSends } from './composerDrafts'
+import { currentPlatform } from '../../services/platform'
+import type { SendOpts } from '../../tangu/store/tanguSlice'
 import { pinWithScope, prunePinsForScope } from './useScopedSkills'
 import { dropSend, fadeOutDraft, noteSend } from './sendFlight'
 import { announceSend } from './freshLayout'
@@ -95,6 +97,7 @@ registerMessages({
   'livecall.textFallback': { zh: '通话没接上，这条改发给 Tangu 了', en: 'The call did not pick this up, so it was sent to Tangu instead' },
   // 运行中发送键的右键 / 长按菜单(方案「会话互通升级」11-08 P2-C):插话 = 并进这一轮;另起话题 = 手头的挪进子会话,这里答这句
   'input.sendMenu.steer': { zh: '插话', en: 'Steer' },
+  'input.sendPending': { zh: '正在发送…', en: 'Sending…' },
   'input.sendMenu.steerDesc': { zh: '并进手头的活，它会先答你再接着做', en: 'Folded into the current task; it answers you, then carries on' },
   'input.sendMenu.newTopic': { zh: '另起话题', en: 'New topic' },
   'input.sendMenu.newTopicDesc': { zh: '手头的挪到子会话接着做，这里答这句', en: 'The current task moves to a new session; this message is answered here' },
@@ -441,7 +444,7 @@ export const Composer2: React.FC<{
   onOpenSettings?: () => void
   onExecConfigChange: (patch: Pick<AgentConfig, 'execMode' | 'approvalMode' | 'cwd'>) => void
   /** opts.newTopic:运行中按「另起话题」发(⌘/Ctrl+Enter 或发送键右键 / 长按菜单),宿主把它带进 steer 请求;没在跑时不会带。 */
-  onSend: (text: string, attachments: Attachment[], workspaceFiles?: Attachment[], skillIds?: string[], mentions?: { priorityAgent?: string; mentionAgents?: string[]; mentionProjects?: Array<{ name: string; path: string }> }, opts?: { newTopic?: boolean }) => Promise<boolean>
+  onSend: (text: string, attachments: Attachment[], workspaceFiles?: Attachment[], skillIds?: string[], mentions?: { priorityAgent?: string; mentionAgents?: string[]; mentionProjects?: Array<{ name: string; path: string }> }, opts?: SendOpts) => Promise<boolean>
   /** 私聊会话(Agent 轨道):@ 候选池换成本机项目(派遣,方案 §5.4);给了非空数组即视为私聊。 */
   mentionProjects?: Array<{ name: string; path: string }>
   onStop: () => void
@@ -527,6 +530,8 @@ export const Composer2: React.FC<{
   const draftKey = sessionId === undefined ? `preview:${previewKey}` : sessionId ?? NEW_CHAT_DRAFT
   const draftKeyRef = useRef(draftKey)
   draftKeyRef.current = draftKey
+  const mobileSend = currentPlatform() === 'mobile'
+  const sendPending = useDraftSends((pending) => mobileSend && !!pending[draftKey])
   const [draft, setDraft] = useDraftField(draftKey, 'text')
   // 等待期间宽卡轮播小贴士；窄卡固定短提示，避免文案闪烁与输入区高度跳动。
   const [tipIdx, setTipIdx] = useState(0)
@@ -1473,6 +1478,7 @@ export const Composer2: React.FC<{
    *  opts.newTopic = 运行中「另起话题」(只在 running 时往下带;没在跑就是普通发送)。 */
   const sendMessage = (override?: string, opts?: { newTopic?: boolean }): Promise<boolean> | undefined => {
     if (voiceActive && override === undefined) return
+    if (mobileSend && useDraftSends.getState()[draftKey]) return
     // 行内引用段先换成 token 再 trim:段两头的边界空格属于空白字符,先 trim 会把开头 / 结尾那一段拆坏。
     // override(实时转写)不读草稿,草稿里的段不算。
     const inlined = override == null
@@ -1580,7 +1586,7 @@ export const Composer2: React.FC<{
         if (ok) return true
         const sent = (await Promise.resolve(sendMessage(text)).catch(() => false)) ?? false // 普通路径会先清提示,所以发完再提示
         if (sent) setHint(t('livecall.textFallback'))
-        else setDraft((d) => d || text) // 两条路都没送出去:字还给输入框(期间又打了新字就不覆盖)
+        else setDraftField(draftKey, 'text', (d) => d ? `${text}\n${d}` : text)
         return sent
       })
     }
@@ -1603,14 +1609,29 @@ export const Composer2: React.FC<{
     // 返回这次发送的 promise:实时对话据此判断「上一句还在途中」(键盘/按钮调用方忽略返回值)。
     // 清的是**发出时**那个会话的草稿:新对话的第一句发到一半会话才建出来,输入框那时已经换到新会话上了。
     const sentKey = draftKey
-    const known = sentKey === NEW_CHAT_DRAFT ? new Set(useApp.getState().sessions.map((x) => x.id)) : null
+    let settledKey = sentKey
+    const draftAtSend = mobileSend ? useComposerDrafts.getState()[sentKey] : undefined
+    const known = !mobileSend && sentKey === NEW_CHAT_DRAFT ? new Set(useApp.getState().sessions.map((x) => x.id)) : null
     noteSend(outgoing, taRef.current) // 发送动效:气泡从这一行升上去(sendFlight.ts)
     announceSend('press', sentKey, taRef.current) // 空对话居中的那一块此刻落底(freshLayout.ts / EmptyState2)
     const sentAtts = attachments.filter((a) => !isLeaving(a))
     const sentWs = wsFiles.filter((a) => !isLeaving(a))
     const toUpload = sentWs.filter((a) => !isInWorkspace(a)) // 已经传进工作区的不再传
     if (toUpload.length) setSendingFiles(toUpload)
-    return onSend(outgoing, [...sentAtts, ...elementImages(elements)], toUpload, pinnedSkills.map((s) => s.id), mentions, running && opts?.newTopic ? { newTopic: true } : undefined).finally(() => setSendingFiles(null)).then((accepted) => {
+    if (mobileSend) useDraftSends.setState({ [sentKey]: true })
+    const sendOpts: SendOpts = {}
+    if (running && opts?.newTopic) sendOpts.newTopic = true
+    if (mobileSend && sentKey === NEW_CHAT_DRAFT) sendOpts.onSessionCreated = (id) => {
+      useDraftSends.setState({ [id]: true })
+      moveDraft(sentKey, id)
+      settledKey = id
+    }
+    const dispatch = async () => onSend(outgoing, [...sentAtts, ...elementImages(elements)], toUpload, pinnedSkills.map((s) => s.id), mentions,
+      sendOpts.newTopic || sendOpts.onSessionCreated ? sendOpts : undefined)
+    return dispatch().catch((error: unknown) => {
+      useApp.getState().toast(t('app.sendFail', { e: error instanceof Error ? error.message : String(error) }), true)
+      return false
+    }).then((accepted) => {
       if (accepted) release([...sentAtts, ...sentWs])
       if (!accepted) {
         dropSend(outgoing)
@@ -1622,19 +1643,26 @@ export const Composer2: React.FC<{
         return false
       }
       announceSend('sent', sentKey, taRef.current)
-      if (!override && draftKeyRef.current === sentKey) fadeOutDraft(taRef.current) // 输入框里的字上移淡出,再清空
+      if (!override && draftKeyRef.current === settledKey && (!mobileSend || useComposerDrafts.getState()[settledKey]?.text === draftAtSend?.text)) fadeOutDraft(taRef.current)
       // 发送途中又加进来的附件不跟着这条清掉(它们不在这次发出去的里面)
       const sent = new Set([...sentAtts, ...sentWs])
-      const cur = useComposerDrafts.getState()[sentKey]
+      const cur = useComposerDrafts.getState()[settledKey]
       const keep = (list: Attachment[] = []) => list.filter((a) => !sent.has(a) && !isLeaving(a))
       const lateAtts = keep(cur?.attachments), lateWs = keep(cur?.wsFiles)
-      clearDraft(sentKey, !!override) // 引用里自动那条不在草稿里 —— 它是 activePage 的派生量,下一条消息照旧自动挂上
-      if (lateAtts.length) setDraftField(sentKey, 'attachments', lateAtts)
-      if (lateWs.length) setDraftField(sentKey, 'wsFiles', lateWs)
+      if (mobileSend) clearSentDraft(settledKey, draftAtSend, !!override)
+      else clearDraft(sentKey, !!override) // 引用里自动那条不在草稿里 —— 它是 activePage 的派生量,下一条消息照旧自动挂上
+      if (lateAtts.length) setDraftField(settledKey, 'attachments', lateAtts)
+      if (lateWs.length) setDraftField(settledKey, 'wsFiles', lateWs)
       if (!override) { setHistPos(0); nativeHaptic('tick') } // 手机:自己发出去的那一下给个轻震(桌面 / 网页无宿主,空操作)
       onClearQuote?.()
       requestAnimationFrame(autoGrow)
       return true
+    }).finally(() => {
+      setSendingFiles(null)
+      if (mobileSend) {
+        finishDraftSend(sentKey)
+        if (settledKey !== sentKey) finishDraftSend(settledKey)
+      }
     })
   }
   const send = () => { void sendMessage() }
@@ -1961,14 +1989,17 @@ export const Composer2: React.FC<{
 
   // 发送 / 停止 / 通话键:桌面在底排末尾,手机在输入框右边(见上)。录音时两处都不出(录音条自带停止和发送)。
   const inputEmpty = !draft.trim() && !allRefChips.length && !attachments.length && !wsFiles.length && !quotes.length && !pastes.length && !elements.length && !pinnedSkills.length
+  const sendingKey = <ChatBoxSubmit disabled aria-busy="true" aria-label={t('input.sendPending')} title={t('input.sendPending')}>
+    <Loader2 size={16} className="spin" aria-hidden />
+  </ChatBoxSubmit>
   const submitKeys = running ? (
     <>
-      {(!!draft.trim() || allRefChips.length > 0 || quotedNote || pastes.length > 0 || elements.length > 0) && (
+      {sendPending ? sendingKey : (!!draft.trim() || allRefChips.length > 0 || quotedNote || pastes.length > 0 || elements.length > 0) && (
         <ChatBoxSubmit {...runningSendProps} disabled={disabled || !!uploadGate} title={t('input.send')} aria-label={t('input.send')} aria-haspopup="menu" />
       )}
       <button className="t2c-stop" onClick={onStop} title={t('input.stop')} aria-label={t('input.stop')}><Square size={10} /><span className="t2c-stop-label">{t('input.stop')}</span></button>
     </>
-  ) : callable && inputEmpty ? (
+  ) : sendPending ? sendingKey : callable && inputEmpty ? (
     // 照 ChatGPT:输入框空着时发送键就是通话键,打了字变回发送。通话中再按 = 叫回 Mini 卡片(不重拨)。
     <ChatBoxSubmit
       className="t2c-live-control"

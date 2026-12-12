@@ -444,6 +444,120 @@ async function seedTags(page) {
 }
 
 const SCENES = {
+  'chat-send': async (page) => {
+    await openChat(page, '发版说明草稿')
+    const chat = page.locator(CHAT).filter({ visible: true })
+    const input = chat.locator('.t2c-ta')
+    const submit = chat.locator('.t2c-send').filter({ visible: true })
+    const message = 'Send once while the connection is slow.'
+    const calls = []
+    let release
+    let gate = new Promise((resolve) => { release = resolve })
+    const runs = /\/agent\/runs(?:\/send-probe\/events)?(?:\?|$)/
+    const routeRun = async (route) => {
+      const req = route.request()
+      if (req.method() === 'POST') {
+        const payload = req.postDataJSON()
+        calls.push({ text: payload.message, at: Date.now() })
+        const reject = calls.length === 1
+        await gate
+        return route.fulfill({
+          status: reject ? 503 : 200,
+          json: reject ? { detail: 'Fixture temporarily unavailable' } : { runId: 'send-probe', userMessageId: 'probe-user', assistantMessageId: 'probe-assistant' },
+        })
+      }
+      if (new URL(req.url()).pathname.endsWith('/events')) {
+        return route.fulfill({
+          contentType: 'text/event-stream',
+          body: 'data: {"seq":1,"type":"done","payload":{"content":"Send probe response."}}\n\n',
+        })
+      }
+      return route.fallback()
+    }
+    const rows = []
+    await page.route(runs, routeRun)
+    try {
+      await input.fill(message)
+      const clickedAt = Date.now()
+      await submit.tap()
+      await page.waitForFunction(() => document.querySelector('button[aria-busy="true"]'), null, { timeout: 500 }).catch(() => {})
+      const immediate = await chat.locator('button[aria-busy="true"]').count()
+      rows.push(['submit is visibly pending before acknowledgment', immediate === 1, `click to POST: ${calls[0]?.at - clickedAt} ms`])
+      await input.press('Enter')
+      await page.waitForTimeout(350)
+      rows.push(['repeated Enter while awaiting acknowledgment does not repeat the POST', calls.length === 1, String(calls.length)])
+      release()
+      const failure = chat.getByTitle('Fixture temporarily unavailable')
+      await failure.waitFor({ timeout: 4500 })
+      const userMessage = chat.locator('.t2-userwrap').filter({ hasText: message })
+      rows.push(['failed dispatch stays visible and the send control is released', await userMessage.count() === 1 && await chat.locator('button[aria-busy="true"]').count() === 0, ''])
+      gate = new Promise((resolve) => { release = resolve })
+      await input.fill('Follow-up after failure.')
+      await Promise.all([
+        page.waitForRequest((req) => req.method() === 'POST' && runs.test(req.url()), { timeout: 3000 }),
+        submit.tap(),
+      ])
+      await input.fill('Next draft while sending.')
+      const posted = calls.at(-1)
+      release()
+      await chat.getByText('Send probe response.', { exact: true }).waitFor({ timeout: 6000 })
+      rows.push(['the next POST reaches the first event and preserves typing during the wait',
+        posted?.text === 'Follow-up after failure.' && await input.inputValue() === 'Next draft while sending.',
+        `POST to first response: ${Date.now() - (posted?.at ?? 0)} ms`])
+      return rows
+    } finally {
+      release()
+      await page.unroute(runs, routeRun)
+    }
+  },
+  'chat-first-send': async (page) => {
+    const sessionId = 'new-send-probe'
+    let posted = 0
+    let finish
+    const acknowledgment = new Promise((resolve) => { finish = resolve })
+    const createPath = /\/agent\/sessions(?:\?|$)/
+    const runPath = /\/agent\/runs(?:\?|$)/
+    const createSession = (route) => route.request().method() !== 'POST' ? route.fallback() : route.fulfill({
+      json: { session: session(sessionId, 'New Chat', 0, { agent_config: route.request().postDataJSON().agent_config }) },
+    })
+    const dispatch = async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback()
+      if (route.request().postDataJSON().session_id !== sessionId) return route.fallback()
+      posted++
+      await acknowledgment
+      return route.fulfill({ status: 503, json: { detail: 'First message temporarily unavailable' } })
+    }
+    await page.route(createPath, createSession)
+    await page.route(runPath, dispatch)
+    try {
+      if ((await stage.nav(page)) === 'detail') await stage.action(page, 'left')
+      await stage.space(page, 'home')
+      const home = page.locator('.mb-view[data-view="homepage"]')
+      await home.locator('.hp-pill').tap()
+      const contents = 'First message of this conversation.'
+      await home.locator('.t2c-ta').fill(contents)
+      await home.locator('.t2c-send').filter({ visible: true }).tap()
+      const chat = page.locator(CHAT).filter({ visible: true })
+      const input = chat.locator('.t2c-ta')
+      await chat.locator('button[aria-busy="true"]').waitFor({ timeout: 5000 })
+      await page.waitForTimeout(300)
+      const moved = await input.inputValue()
+      await input.press('Enter')
+      await input.fill('A draft for the next turn.')
+      await page.waitForTimeout(300)
+      finish()
+      await chat.getByTitle('First message temporarily unavailable').waitFor({ timeout: 4500 })
+      return [
+        ['the new session carries the pending state and draft from Home', moved === contents && posted === 1, `requests: ${posted}`],
+        ['failure is actionable and the draft typed in the new session is preserved',
+          await input.inputValue() === 'A draft for the next turn.' && await chat.locator('button[aria-busy="true"]').count() === 0, ''],
+      ]
+    } finally {
+      finish()
+      await page.unroute(createPath, createSession)
+      await page.unroute(runPath, dispatch)
+    }
+  },
   home: async (page) => {
     await stage.space(page, 'home')
     await seedNotes(page)

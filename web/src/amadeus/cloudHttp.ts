@@ -6,6 +6,7 @@
 
 import { cloudAccountIdentity } from '@/services/cloudAccountCache'
 import { translate } from '@/i18n'
+import type { CloudReadOptions } from '@amadeus-shared/ipc'
 import type { CloudFormPart, CloudTransport } from './cloudTransport'
 import '@/amadeus/lib/bridgeMessages' // amxbridge.* 文案(G2-14)
 
@@ -50,7 +51,7 @@ export interface CloudHttpCfg {
 }
 
 export interface CloudHttp {
-  get<T>(path: string, query?: Record<string, string>): Promise<T>
+  get<T>(path: string, query?: Record<string, string>, read?: CloudReadOptions): Promise<T>
   checkEventStream(path: string): Promise<void>
   post<T>(path: string, json?: unknown): Promise<T>
   /** onProgress 有值时走 XMLHttpRequest(fetch 无上传进度事件),否则照旧 fetch。 */
@@ -66,6 +67,26 @@ const formTimeoutMs = (form: FormData): number => {
   return 120_000 + Math.ceil(bytes / 256)
 }
 
+/** Fetch exposes decoded bytes. Only compare them to Content-Length when the encoding is known. */
+export function trackCloudDownload(response: Response, signal: AbortSignal, onProgress: NonNullable<CloudReadOptions['onProgress']>): Response {
+  const length = Number(response.headers.get('Content-Length'))
+  const encoding = response.headers.get('Content-Encoding')?.trim().toLowerCase()
+  const identity = encoding === 'identity' || (!encoding && response.type !== 'cors')
+  let total = identity && Number.isSafeInteger(length) && length > 0 ? length : null
+  let received = 0
+  onProgress(received, total)
+  if (!response.body) return response
+  const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      received += chunk.byteLength
+      if (total !== null && received > total) total = null
+      onProgress(received, total)
+      controller.enqueue(chunk)
+    },
+  }), { signal })
+  return new Response(body)
+}
+
 export function createCloudHttp(cfg: CloudHttpCfg): CloudHttp {
   const transport = cfg.transport
   if (transport) {
@@ -76,7 +97,18 @@ export function createCloudHttp(cfg: CloudHttpCfg): CloudHttp {
     const relay = async <T>(method: string, path: string, args?: { query?: Record<string, string>; json?: unknown }): Promise<T> =>
       accept<T>(await transport.fetch(method, path, { ...args, clientId: cfg.clientId }))
     return {
-      get: (path, query) => relay('GET', path, { query }),
+      get: <T>(path: string, query?: Record<string, string>, read?: CloudReadOptions) => {
+        const signal = read?.signal
+        if (!signal) return relay<T>('GET', path, { query })
+        return new Promise<T>((resolve, reject) => {
+          signal.throwIfAborted()
+          const cancel = () => reject(signal.reason)
+          signal.addEventListener('abort', cancel, { once: true })
+          // The main-process relay owns its request. A closed view can stop waiting.
+          void relay<T>('GET', path, { query }).then(resolve, reject)
+            .finally(() => signal.removeEventListener('abort', cancel))
+        })
+      },
       checkEventStream: async () => {}, // Main owns the stream handshake and retry.
       post: (path, json) => relay('POST', path, { json: json ?? {} }),
       put: (path, json) => relay('PUT', path, { json }),
@@ -102,7 +134,7 @@ export function createCloudHttp(cfg: CloudHttpCfg): CloudHttp {
   const request = async <T>(
     method: string,
     path: string,
-    opts?: { query?: Record<string, string>; json?: unknown; form?: FormData; headersOnly?: boolean },
+    opts?: { query?: Record<string, string>; json?: unknown; form?: FormData; headersOnly?: boolean; read?: CloudReadOptions },
   ): Promise<T> => {
     const qs = opts?.query ? `?${new URLSearchParams(opts.query).toString()}` : ''
     const headers: Record<string, string> = { Authorization: `Bearer ${assertAccount()}` }
@@ -121,7 +153,10 @@ export function createCloudHttp(cfg: CloudHttpCfg): CloudHttp {
     const timeoutMs = opts?.form ? formTimeoutMs(opts.form) : 30_000
     const ctrl = new AbortController()
     const cancel = () => ctrl.abort(cfg.signal?.reason)
+    const cancelRead = () => ctrl.abort(opts?.read?.signal?.reason)
+    opts?.read?.signal?.throwIfAborted()
     cfg.signal?.addEventListener('abort', cancel, { once: true })
+    opts?.read?.signal?.addEventListener('abort', cancelRead, { once: true })
     const timer = setTimeout(() => ctrl.abort(), timeoutMs)
     try {
       const res = await (cfg.request ?? fetch)(`${cfg.apiBase}${path}${qs}`, { method, headers, body, signal: ctrl.signal })
@@ -136,8 +171,10 @@ export function createCloudHttp(cfg: CloudHttpCfg): CloudHttp {
         throw new HttpError(401, null)
       }
       // Reading the body is part of the request: keep cancellation and timeout alive.
-      const text = await res.text()
+      const responseBody = res.ok && opts?.read?.onProgress ? trackCloudDownload(res, ctrl.signal, opts.read.onProgress) : res
+      const text = await responseBody.text()
       assertAccount()
+      opts?.read?.signal?.throwIfAborted()
       let parsed: unknown
       try { parsed = text ? JSON.parse(text) : undefined } catch { parsed = text }
       if (!res.ok) throw new HttpError(res.status, parsed)
@@ -145,12 +182,14 @@ export function createCloudHttp(cfg: CloudHttpCfg): CloudHttp {
     } catch (e) {
       if (e instanceof HttpError) throw e
       assertAccount()
+      opts?.read?.signal?.throwIfAborted()
       throw new HttpError(0, null, ctrl.signal.aborted
         ? translate('amxbridge.timeout', { s: Math.round(timeoutMs / 1000) })
         : translate('amxbridge.network', { msg: e instanceof Error ? e.message : String(e) }))
     } finally {
       clearTimeout(timer)
       cfg.signal?.removeEventListener('abort', cancel)
+      opts?.read?.signal?.removeEventListener('abort', cancelRead)
     }
   }
 
@@ -187,7 +226,7 @@ export function createCloudHttp(cfg: CloudHttpCfg): CloudHttp {
     })
 
   return {
-    get: (path, query) => request('GET', path, { query }),
+    get: (path, query, read) => request('GET', path, { query, read }),
     checkEventStream: (path) => request('GET', path, { headersOnly: true, query: cfg.caps ? { caps: cfg.caps } : undefined }),
     post: (path, json) => request('POST', path, { json: json ?? {} }),
     postForm: (path, form, onProgress) => (onProgress ? postFormXhr(path, form, onProgress) : request('POST', path, { form })),
