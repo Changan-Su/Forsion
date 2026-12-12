@@ -1,14 +1,15 @@
 import { SETTINGS_ACCOUNT_PARTITION, SETTINGS_SYNC_SHADOW, settingsAccountKeyOf } from '../../tangu-agent/src/contracts/forsionAccount'
-import { readFileSync,existsSync,mkdirSync,writeFileSync,renameSync,realpathSync,openSync,closeSync,unlinkSync,lstatSync,fstatSync,readdirSync,constants,type Stats } from 'node:fs'
+import { readFileSync,existsSync,mkdirSync,writeFileSync,renameSync,realpathSync,openSync,closeSync,unlinkSync,lstatSync,statSync,fstatSync,readdirSync,constants,type Stats } from 'node:fs'
 import { commitSettingsRecovery } from './settingsRecoveryCommit'
 import { execFile } from 'node:child_process'
 import { isDeepStrictEqual, promisify } from 'node:util'
 import { createHash } from 'node:crypto'
-import { basename,dirname,isAbsolute,join,relative,sep } from 'node:path'
+import { isAbsolute,join,relative,sep } from 'node:path'
 import { diff3Merge } from 'node-diff3'
 import { withDbLock } from './amadeus/fs/dbLock'
 import { withTextWriteLock } from './amadeus/fs/vaultHandlers'
 import { canonRoot,legacySyncOwnership } from './legacySyncOwnership'
+import { realPathLoose } from './pathOverlap'
 import { mergeDbFile,type DbMergeDetails } from '../../tangu-agent/src/contracts/dbRowMerge'
 import { mergeText3With,splitLogBlocks,mergeBlocks,mergeLogHeaders } from '../../tangu-agent/src/contracts/contentMerge'
 import { isMemoryDetailPath } from '../../tangu-agent/src/contracts/memoryLayers'
@@ -104,17 +105,27 @@ export function mergeSyncContent(path:string,ours:string,base:string|null,theirs
 
 export async function withContentWriteLock(abs:string|string[],memoryBase:string,commit:()=>void):Promise<void>{
   const paths=[...new Set(typeof abs==='string'?[abs]:abs)].sort()
-  const bases=[...new Set(paths.flatMap(p=>{
-    const [area,name]=relative(memoryBase,p).split(sep)
-    const base=area==='human'?join(memoryBase,'human'):area==='agents'&&name?join(memoryBase,'agents',name):null
+  // Extend 传真实路径,本机数据目录可能走软链。未创建的分区也按已有前缀解链,同一目录只拿一次锁。
+  const physicalBase=realPathLoose(memoryBase)??memoryBase
+  const memoryRoots=new Set<string>(),projections=new Set<string>(),databases:string[]=[]
+  function classify(root:string,file:string){
+    const parts=relative(root,file).split(sep),[area,name]=parts
+    const base=area==='human'?join(physicalBase,'human'):area==='agents'&&name?join(physicalBase,'agents',name):null
     const accountSettings=area==='human'&&name===SETTINGS_ACCOUNT_PARTITION
-    return base&&(accountSettings||existsSync(base))?[base]:[]
-  }))].sort()
+    if(!base||(!accountSettings&&!existsSync(base)))return null
+    return {base:realPathLoose(base)??base,projection:parts.slice(area==='human'?1:2).join(sep)==='MEMORY.md'}
+  }
+  for(const p of paths){
+    const target=classify(physicalBase,realPathLoose(p)??p)??classify(memoryBase,p)
+    if(target){
+      memoryRoots.add(target.base)
+      if(target.projection)projections.add(target.base)
+    }else if(/\.db$/i.test(p))databases.push(p)
+  }
+  const bases=[...memoryRoots].sort()
   // 记忆仓库提交到一半断了(状态写了、MEMORY.md 还没换):这时盘上那份是旧的,照它合出来的写下去,引擎下次读会判成要人工恢复。
   // 先不写,等引擎自己补完那半(它下次读记忆时就补),下一轮重读重合
-  const memoryFiles=paths.filter(p=>basename(p)==='MEMORY.md'&&bases.includes(dirname(p)))
-  const memory=()=>bases.reduceRight<()=>void>((next,base)=>()=>withContentMemoryLock(base,next),()=>{for(const p of memoryFiles)refuseMidCommit(dirname(p));commit()})()
-  const databases=paths.filter(p=>/\.db$/i.test(p)&&!bases.some(b=>p.startsWith(b+sep)))
+  const memory=()=>bases.reduceRight<()=>void>((next,base)=>()=>withContentMemoryLock(base,next),()=>{for(const base of projections)refuseMidCommit(base);commit()})()
   const db=()=>databases.reduceRight<()=>Promise<void>>((next,p)=>()=>withDbLock(p,next),async()=>memory())()
   await withTextWriteLock(paths,db)
 }
@@ -644,7 +655,8 @@ function readHumanConsent(memoryBase:string,scope:string):{master:boolean|null;a
     try{
       const dir=join(memoryBase,'agents',slug),st=lstatSync(dir)
       if(!st.isDirectory())continue // 和 listAgents 一样:不是目录(含符号链接)不算 Agent
-      try{if(!lstatSync(join(dir,'config.toml')).isFile())continue}catch(e:any){if(e?.code==='ENOENT')continue;throw e}
+      // 单账号的 listAgents / parseAgentFolder 跟随 config.toml 软链,但不跟随 Agent 目录软链。
+      try{if(!statSync(join(dir,'config.toml')).isFile())continue}catch(e:any){if(e?.code==='ENOENT')continue;throw e}
       const f=readLocalJson(memoryBase,['agents',slug,'.cloudsync-accounts.json']) as {accounts?:unknown}|undefined
       if(f!==undefined&&(!isRecord(f)||(f.accounts!==undefined&&!isRecord(f.accounts))))throw Error('malformed')
       const p=(f?.accounts as Record<string,unknown>|undefined)?.[scope]

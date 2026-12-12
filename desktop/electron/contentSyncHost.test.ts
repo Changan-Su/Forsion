@@ -1,6 +1,6 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest'
 import {createHash} from 'node:crypto'
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,readdirSync,rmSync,existsSync,symlinkSync,renameSync,lstatSync} from 'node:fs'
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,readdirSync,rmSync,existsSync,symlinkSync,renameSync,lstatSync,realpathSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join,dirname} from 'node:path'
 const mutation = vi.hoisted(() => ({ beforeTemp: undefined as (() => void) | undefined, afterWrite: undefined as (() => void) | undefined }))
@@ -38,6 +38,32 @@ it('external-engine mode persists the real engine ownership format without conta
 it('local human writes use the same engine memory lock',async()=>{
  const dir=join(home,'human');mkdirSync(dir);writeFileSync(join(dir,'.memory.lock'),'busy')
  let committed=false;await expect(withContentWriteLock(join(dir,'CALENDAR.db'),home,()=>{committed=true})).rejects.toThrow('locked');expect(committed).toBe(false)
+})
+it('locks canonical Human paths under a symlinked data directory once per batch',async()=>{
+ const data=join(home,'data'),alias=join(home,'alias'),human=join(data,'human')
+ mkdirSync(human,{recursive:true});symlinkSync(data,alias,'junction')
+ const root=realpathSync.native(human),calendar=join(root,'CALENDAR.db'),lock=join(root,'.memory.lock')
+ const settings=join(root,'.account-settings','a'.repeat(32),'calendar.db')
+ const commit=vi.fn()
+ writeFileSync(lock,'engine')
+ for(const file of [calendar,settings])await expect(withContentWriteLock(file,alias,commit)).rejects.toThrow('locked')
+ expect(commit).not.toHaveBeenCalled()
+ rmSync(lock)
+ commit.mockImplementation(()=>{expect(existsSync(lock)).toBe(true);expect(existsSync(join(root,'.CALENDAR.db.lock'))).toBe(false)})
+ await withContentWriteLock([calendar,settings,join(alias,'human','CALENDAR.db')],alias,commit)
+ expect(commit).toHaveBeenCalledOnce()
+ expect(existsSync(lock)).toBe(false)
+})
+it('resolves existing path prefixes for missing Human files and checks pending projections',async()=>{
+ const human=join(home,'human'),alias=join(home,'other')
+ mkdirSync(human);symlinkSync(human,alias,'junction')
+ writeFileSync(join(human,'.memory-state.json'),'{"projectionPending":true}')
+ const commit=vi.fn()
+ await expect(withContentWriteLock(join(alias,'MEMORY.md'),home,commit)).rejects.toThrow('finishing a commit')
+ expect(commit).not.toHaveBeenCalled()
+ await withContentWriteLock(join(alias,'.account-settings','b'.repeat(32),'calendar.db'),home,()=>{
+  expect(existsSync(join(human,'.memory.lock'))).toBe(true)
+ })
 })
 it('uses the real row merger for two independently edited calendars',()=>{
  const db=(ids:string[])=>JSON.stringify({version:2,name:'Calendar',columns:[{id:'n',name:'Name',type:'text'}],rows:ids.map(id=>({id,cells:{n:id}}))})
@@ -390,6 +416,18 @@ describe('card 3: host seams for the Human library (humanConsent, recoverRows, m
   for(const slug of ['muse','historian-abc','xyra-standin-wechat','general-assistant']){agent(slug);writeFileSync(join(home,'agents',slug,'.cloudsync-accounts.json'),JSON.stringify({accounts:{[scope]:{enabled:true,shared:true,revision:1}}}))}
   writeFileSync(join(home,'agents','notes.txt'),'x')
   expect(await hooks().humanConsent(scope)).toEqual({master:false,agentShared:false}) // a retired built-in is not listed by the engine either (Codex review)
+ })
+ it('follows a linked config.toml but skips a linked agent directory',async()=>{
+  agent('writer',false);setAgentSyncDefault(scope,false);setAgentSyncPermission('writer',scope,true,true)
+  const dir=join(home,'agents','writer'),config=join(home,'config.toml')
+  symlinkSync(config,join(dir,'config.toml'),'file')
+  expect((await hooks().humanConsent(scope)).agentShared).toBe(false) // dangling
+  writeFileSync(config,'name = "writer"\n')
+  expect(engineShared(['writer'])).toBe(true)
+  expect(await hooks().humanConsent(scope)).toEqual({master:false,agentShared:true})
+  renameSync(dir,join(home,'moved'))
+  symlinkSync(join(home,'moved'),dir,'junction')
+  expect((await hooks().humanConsent(scope)).agentShared).toBe(false)
  })
  it('unreadable: the master file always throws; an agent file throws unless the master already says on',async()=>{
   agent('xyra');agent('writer')
