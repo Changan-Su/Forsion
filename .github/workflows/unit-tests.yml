@@ -93,7 +93,9 @@ jobs:
       - run: npm test
 
   # 只在 macOS 上才执行的用例(darwin 分支、Seatbelt 沙箱、菜单栏托盘等):上面两个 job 在 Ubuntu 上会把它们跳过。
-  # 选法 = 测试文件里提到 darwin 的那些(自动挑,不维护手写名单);跑完断言真跑了,并钉住 tray.test.ts 那条只在 macOS 跑的用例。
+  # 选法 = 测试文件里提到 darwin 的那些(自动挑,不维护手写名单);跑完断言真跑了,并各钉一条只在 macOS 跑的用例
+  # (引擎 hostSandbox 的 Seatbelt、桌面 tray.test.ts)。electron/appRefs.real.test.ts 在这里照样跳过:它要本机
+  # Computer Use 助手 + TextEdit、会抢前台,只在本机 `APPREF_REAL=1`(`npm run check:apprefs-real`)跑。
   macos:
     runs-on: macos-latest
     timeout-minutes: 30
@@ -132,7 +134,8 @@ jobs:
         run: |
           # shellcheck disable=SC2086
           npx vitest run $FILES --reporter=default --reporter=json --outputFile.json=vitest-report.json
-          node ../scripts/assert-vitest-report.mjs vitest-report.json --label 'engine macOS tests' --min 1
+          node ../scripts/assert-vitest-report.mjs vitest-report.json --label 'engine macOS tests' --min 1 \
+            --test 'src/sandbox/hostSandbox\.test\.ts$::protects git metadata reached through a case variant'
 
       - name: Desktop (macOS-specific)
         working-directory: desktop
