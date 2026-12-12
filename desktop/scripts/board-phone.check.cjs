@@ -19,6 +19,8 @@
 //   S4 底部工具岛 `.amx-toolbar[data-phone]`:7 颗 [data-tool] + 1 颗 [data-more]。
 //   S5(在 S0 之前跑,不看 Xuan 版本)右栏抽屉在手机上开得出来(状态 right = 顶栏有右栏钮;另有右缘左滑),但白板不带「素材库」标签(features/amadeus.tsx:单列壳不给 board-library)。
 //   S6 选中一个形状 → 出 `[data-testid="board-phone-drawer"]`。
+//   S7 「⋯」→「画布与纸张」:出 `[data-testid="board-phone-canvas"]` 底部抽屉。
+//   S8 「⋯」→「素材库」:出引擎自己的素材库侧栏(.layer-ui__library / .library-menu)。
 //
 // 用法(desktop 目录):npm run check:boardphone(自起 mobile 的 vite,空闲端口;跑完自己关)
 //   XUAN_ASSETS=<目录>:用该目录里的 Xuan 构建(布局同 node_modules/@forsion/xuan/assets:renderer.js、excalidraw.js…)。
@@ -27,6 +29,8 @@
 //     改成 manifest 的版本(否则宿主报 renderer version mismatch,测不到画布),并在开头打一行说明。
 //   负对照:node build/copy-excalidraw-assets.cjs --out <临时目录>,再 XUAN_ASSETS=<临时目录> —— S0 起应整片红。
 //   BOARD_PHONE_PORT=<端口> 指定端口;BOARD_PHONE_OUT=<目录> 截图落点(缺省系统临时目录下的 forsion-board-phone)。
+//   BOARD_PHONE_THEME=dark 深色(写 forsion_theme_pref=dark + prefers-color-scheme);BOARD_PHONE_SHOTS=<目录> 另存四张交付图
+//   pr3-page-{1-board,2-more,3-canvas,4-library}-<light|dark>.png。
 // ⚠️ 不进 PR 快检查:Genesis 钉的是已发版 Xuan,那份没有手机外壳,这台在 CI 上恒红(同 check:boardshell / check:boardlive)。
 'use strict'
 const fs = require('node:fs')
@@ -45,6 +49,8 @@ const LOCAL_ASSETS = path.join(DESKTOP, 'frontend/public/excalidraw')
 const ASSETS = process.env.XUAN_ASSETS ? path.resolve(process.env.XUAN_ASSETS)
   : fs.existsSync(path.join(LOCAL_ASSETS, 'renderer.js')) ? LOCAL_ASSETS : path.join(XUAN_PKG, 'assets')
 const OUT = path.resolve(process.env.BOARD_PHONE_OUT || path.join(os.tmpdir(), 'forsion-board-phone'))
+const THEME = process.env.BOARD_PHONE_THEME === 'dark' ? 'dark' : 'light'
+const SHOTS = process.env.BOARD_PHONE_SHOTS ? path.resolve(process.env.BOARD_PHONE_SHOTS) : null
 const SCREEN = { width: 390, height: 844 }
 const UA = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36'
 const BOARD = 'Board phone.excalidraw.md'
@@ -184,8 +190,16 @@ const gridOn = (page) => page.evaluate(async ({ url, board }) => {
   return { engine: scene?.appState?.gridModeEnabled ?? null, h: entry.settings.gridH, v: entry.settings.gridV }
 }, { url: MOD.draw(), board: BOARD })
 
+let shotPage = null
+/** A delivery picture (BOARD_PHONE_SHOTS): pr3-page-<name>-<theme>.png. */
+async function shot(name) {
+  if (!SHOTS || !shotPage) return
+  await shotPage.screenshot({ path: path.join(SHOTS, `pr3-page-${name}-${THEME}.png`) })
+}
+
 async function main() {
   fs.mkdirSync(OUT, { recursive: true })
+  if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true })
   const have = assetsVersion()
   console.log(`Xuan 构建:${ASSETS}(构建版本 ${have ?? '?'},node_modules manifest ${MANIFEST_VERSION}${have && have !== MANIFEST_VERSION ? ';供给时把 renderer.js 的版本戳改成 manifest 的' : ''})`)
   // Fail here, not as a canvas that never comes: the stamp must be where the rewrite looks for it.
@@ -222,17 +236,19 @@ async function main() {
   const browser = await chromium.launch({ executablePath: findChromium(), headless: true })
   const errors = []
   try {
-    const ctx = await browser.newContext({ viewport: SCREEN, screen: SCREEN, deviceScaleFactor: 2, isMobile: true, hasTouch: true, userAgent: UA, locale: 'zh-CN' })
-    await ctx.addInitScript(() => {
+    const ctx = await browser.newContext({ viewport: SCREEN, screen: SCREEN, deviceScaleFactor: 2, isMobile: true, hasTouch: true, userAgent: UA, locale: 'zh-CN', colorScheme: THEME })
+    await ctx.addInitScript((dark) => {
       try {
         localStorage.setItem('forsion_tangu_onboarding_done', '1')
         localStorage.setItem('forsion_token', 'board-phone')
         localStorage.setItem('amadeus_vault_mode', 'local')
+        if (dark) localStorage.setItem('forsion_theme_pref', 'dark')
       } catch { /* private mode */ }
-    })
+    }, THEME === 'dark')
     // A context's first page sometimes comes up without touch emulation (mobile/scripts/phone-stage.cjs): open another then.
     let page = await ctx.newPage()
     if (!(await page.evaluate(() => navigator.maxTouchPoints))) { const first = page; page = await ctx.newPage(); await first.close() }
+    shotPage = page
     page.on('pageerror', (e) => errors.push(e.message))
     page.on('console', (m) => { if (m.type() === 'error' && /version mismatch/i.test(m.text())) errors.push(m.text()) })
     page.on('request', (r) => { const u = new URL(r.url()); if (/\.(tsx?|jsx?)$/.test(u.pathname)) loaded.set(u.pathname, u.pathname + u.search) })
@@ -313,13 +329,15 @@ async function main() {
     if (!fresh) {
       const burger = await visible(page, '.excalidraw .main-menu-trigger, .excalidraw [data-testid="main-menu-trigger"]')
       for (const n of ['S1 画布汉堡钮藏掉', 'S2 页面「⋯」列出画布菜单那批行', 'S3 「网格」翻转画布网格、勾跟着变', 'S4 底部工具岛 7 + 1',
-        'S6 选中形状出抽屉']) check(n, false, `无新版画布(画布汉堡钮${burger ? '还在' : '不在'})`)
+        'S7 「画布与纸张」抽屉', 'S8 素材库侧栏', 'S6 选中形状出抽屉']) check(n, false, `无新版画布(画布汉堡钮${burger ? '还在' : '不在'})`)
       return
     }
 
     // ── S1 汉堡钮 ──
     const burger = await visible(page, '.excalidraw .main-menu-trigger, .excalidraw [data-testid="main-menu-trigger"]')
-    check('S1 画布自己的汉堡钮(.main-menu-trigger)不可见', !burger)
+    const libBtn = await visible(page, '.excalidraw .sidebar-trigger, .excalidraw .default-sidebar-trigger')
+    check('S1 画布自己的汉堡钮(.main-menu-trigger)不可见', !burger, `素材库钮${libBtn ? '还在' : '不在'}`)
+    await shot('1-board')
 
     // ── S2 页面「⋯」 ──
     const moreBtn = (await chromeState(page)).more !== false
@@ -344,6 +362,7 @@ async function main() {
       await closeSheet(page)
       await openMore(page)
       const rowAfter = (await sheetRows(page)).find((r) => r.id === 'grid')?.on
+      await shot('2-more') // 网格那一行此刻带勾
       // 勾 = 画布自己的网格模型(Xuan useBoardGrid 的 model.on),每次开菜单现取:翻了 = 开关真翻了、且「⋯」读到的是新值。
       // 存储那边(无限画布 = 场景 appState.gridModeEnabled,纸张 = 设置 gridH / gridV)只作旁证:场景写盘有防抖,不拿它判。
       check('S3 点「网格」:画布网格开关翻转,再开「⋯」那行的勾跟着变', rowAfter !== undefined && rowAfter !== rowBefore, JSON.stringify({ rowBefore, rowAfter, before, after }))
@@ -362,6 +381,28 @@ async function main() {
       return { tools: shown('[data-tool]').map((e) => e.getAttribute('data-tool')), more: shown('[data-more]').length, bottom: Math.round(innerHeight - r.bottom) }
     })
     check('S4 底部工具岛 .amx-toolbar[data-phone]:7 颗 [data-tool] + 1 颗 [data-more]', !!s4 && s4.tools.length === 7 && s4.more === 1, JSON.stringify(s4))
+
+    // ── S7 「画布与纸张」抽屉 ──
+    const runRow = async (id) => { await openMore(page); await page.click(`[data-sheet-item="page:${id}"], [data-page-action="${id}"]`); await page.waitForTimeout(900) }
+    if (ids.includes('canvas')) {
+      await runRow('canvas')
+      const s7 = await rectOf(page, '[data-testid="board-phone-canvas"]')
+      check('S7 「⋯」→「画布与纸张」:出 [data-testid="board-phone-canvas"] 底部抽屉', !!s7, JSON.stringify(s7))
+      await shot('3-canvas')
+      const grip = await rectOf(page, '[data-testid="board-phone-canvas"] .amx-sheet-grip')
+      if (grip) { await page.touchscreen.tap(grip.x + grip.w / 2, grip.y + grip.h / 2); await page.waitForTimeout(500) }
+    } else check('S7 「⋯」→「画布与纸张」底部抽屉', false, '半屏里没有 canvas 行')
+
+    // ── S8 素材库 ──
+    const LIB = '.excalidraw .layer-ui__library, .excalidraw .library-menu'
+    if (ids.includes('library')) {
+      await runRow('library')
+      const s8 = await rectOf(page, LIB)
+      check('S8 「⋯」→「素材库」:出引擎自己的素材库侧栏', !!s8, JSON.stringify(s8))
+      await shot('4-library')
+      if (await visible(page, LIB)) { await runRow('library'); await page.waitForTimeout(300) } // 同一行再点一下收起
+      if (await visible(page, LIB)) { await page.keyboard.press('Escape'); await page.waitForTimeout(400) }
+    } else check('S8 「⋯」→「素材库」侧栏', false, '半屏里没有 library 行')
 
     // ── S6 选中形状 → 抽屉 ──
     const box = await rectOf(page, CANVAS)
