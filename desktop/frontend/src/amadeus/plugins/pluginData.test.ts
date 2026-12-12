@@ -189,6 +189,13 @@ describe('ctx.databases', () => {
     expect(api.mutate!('T.db', (d) => ({ ...d, rows: d.rows.filter((r) => r.cells.c1 !== '没有这行') }))).toBe(false) // 内容没变 = 不排队
     expect(writeDatabaseCas).not.toHaveBeenCalled()
     expect(pluginDbStep({ ...base(), source: { folder: 'N' } } as DbFile, (d) => ({ ...d, source: undefined }))).toBeNull() // 重放时输入已是笔记视图
+    // tableId is host-owned (a card's to-do target is bound to it): a plugin can neither drop nor change it, and a rebuild that only
+    // loses it changes nothing (no write is queued).
+    const tagged = { ...base(), tableId: 'T1' }
+    expect(pluginDbStep(tagged, ({ tableId: _t, ...rest }) => rest as DbFile)).toBe(tagged)
+    expect(pluginDbStep(tagged, (d) => ({ ...d, tableId: 'T2' }))).toBe(tagged)
+    expect(pluginDbStep(tagged, (d) => ({ ...d, name: 'Renamed', tableId: undefined }))).toMatchObject({ name: 'Renamed', tableId: 'T1' })
+    expect(pluginDbStep(base(), (d) => ({ ...d, tableId: 'forged' }))).not.toHaveProperty('tableId')
     expect(api.mutate!('Nope.db', (d) => d)).toBe(false)
     expect(useDbStore.getState().entries['T.db'].data).toEqual(before)
     vi.restoreAllMocks()

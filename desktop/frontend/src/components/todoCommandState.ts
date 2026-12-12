@@ -97,3 +97,44 @@ export async function todoReplayKey(scope: string, input: Selection, receiptKey?
   const items = await orderedItems(input)
   return { key: (await requestFor(input, null, items)).request.idempotencyKey, pending: false, items }
 }
+
+/** Desktop: the calendar a card's to-dos went to on its first press (#1086), so reloads, a moved star, renames and moves keep
+ *  writing to that one table. table = DbFile.tableId of a vault table, or 'human' for My calendar (human://CALENDAR.db, which
+ *  cannot be renamed or deleted). path = where it was last seen: a hint only, the table id decides. No tombstone is kept: every
+ *  press and check decides again, so a table restored from the trash works again. */
+export type TodoPin = { v: 1; table: string; path: string }
+export const TODO_PIN_HUMAN = 'human'
+
+/** Per account, vault, vault side and card action; the card text never goes into the key. */
+export const todoPinKey = async (account: string | null, root: string, side: string, identity: string): Promise<string> =>
+  'forsion_iui_todo_pin:' + await sha256(JSON.stringify([account, root, side, identity]))
+
+/** null = no pin yet. Throws when the record cannot be read (bad JSON, a version this build does not know): the caller treats
+ *  that as unavailable and never writes over it. */
+export function readTodoPin(key: string): TodoPin | null {
+  const raw = localStorage.getItem(key)
+  if (raw === null) return null
+  const data = JSON.parse(raw)
+  if (data?.v !== 1 || typeof data.table !== 'string' || !data.table || typeof data.path !== 'string') throw new Error('Unreadable to-do target pin')
+  return data as TodoPin
+}
+
+export function writeTodoPin(key: string, pin: TodoPin): void {
+  localStorage.setItem(key, JSON.stringify(pin))
+}
+
+/** Remember where the pinned table is now. Only over a record that still reads as the same table. */
+export function moveTodoPin(key: string, pin: TodoPin, path: string): void {
+  try {
+    const cur = readTodoPin(key)
+    if (cur?.table === pin.table && cur.path !== path) writeTodoPin(key, { ...cur, path })
+  } catch { /* unreadable: leave it alone */ }
+}
+
+/** Undo a pin this press created when nothing was handed over, only if the record is still the one it wrote. */
+export function dropTodoPin(key: string, pin: TodoPin): void {
+  try {
+    const cur = readTodoPin(key)
+    if (cur && cur.table === pin.table) localStorage.removeItem(key) // the path hint may have moved during the press
+  } catch { /* unreadable: leave it alone */ }
+}
