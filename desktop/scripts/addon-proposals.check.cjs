@@ -112,11 +112,12 @@ async function startHoldProxy() {
     close: () => new Promise((resolve) => { for (const id of [...holds.keys()]) release(id); server.close(() => resolve()); server.closeAllConnections?.() }),
   }
 }
-/** 点开信之前扣住详情 GET:卡挂出来、GET 发到了以后读一眼卡(这一刻详情还没回来),再放行。回那一眼。 */
-async function earlyCard(win, proxy, h, id) {
+/** 点开信之前扣住详情 GET:卡挂出来、GET 发到了以后读一眼卡(这一刻详情还没回来)、拍一张(`shotName`),再放行。回那一眼。 */
+async function earlyCard(win, proxy, h, id, shotName) {
   await waitFor(async () => h.seen > 0 && !!(await readCard(win, id)), 10000)
   await win.waitForTimeout(600) // 让卡把手上能画的(信里的)都画完
   const early = await readCard(win, id)
+  if (shotName) await shot(win, shotName) // 放行之前拍:拍到的是详情回来之前那一帧
   proxy.release(id)
   return { seen: h.seen, card: early }
 }
@@ -338,8 +339,7 @@ async function main() {
         mark(`插件:${JSON.stringify(s.plugins)}`)
         const held = proxy.hold(p1.id) // 详情 GET 先扣着:看详情回来之前卡是不是只读(C5 复核)
         s.opened = await openLetter(d.win, p1.name, 'author-zh') // 不看 e1:Extend 在跑时信是云端那份,和引擎核没核过无关
-        s.early = await earlyCard(d.win, proxy, held, p1.id)
-        await shot(d.win, 'card-zh-author-before-detail')
+        s.early = await earlyCard(d.win, proxy, held, p1.id, 'card-zh-author-before-detail')
         check('P2a 详情回来之前:卡挂着、只读 —— 角色还没判(unverified)、只有「在商店里看」(旧卡首帧就按信给作者角色和全部按钮,这条红)',
           s.early.seen > 0 && !!s.early.card && s.early.card.role === 'unverified' && JSON.stringify(s.early.card.actions) === JSON.stringify(['store']), JSON.stringify(s.early))
         await waitFor(async () => { const c = await readCard(d.win, p1.id); return !!c && c.role !== 'unverified' }, 10000) // 角色按鉴权后的详情 + 本机账号判出来才算挂好(Codex 12-12)
@@ -400,7 +400,7 @@ async function main() {
       try {
         const held = proxy.hold(p1.id)
         s.opened = await openLetter(d.win, p1.name, 'proposer-zh')
-        s.early = await earlyCard(d.win, proxy, held, p1.id)
+        s.early = await earlyCard(d.win, proxy, held, p1.id, 'card-zh-proposer-before-detail')
         check('P7a 详情回来之前:提议人那封也只读、角色还没判(旧卡首帧就按信给提议人角色,这条红)',
           s.early.seen > 0 && !!s.early.card && s.early.card.role === 'unverified' && JSON.stringify(s.early.card.actions) === JSON.stringify(['store']), JSON.stringify(s.early))
         await waitFor(async () => { const c = await readCard(d.win, p1.id); return !!c && c.role !== 'unverified' }, 10000) // 角色按鉴权后的详情 + 本机账号判出来才算挂好(Codex 12-12)
