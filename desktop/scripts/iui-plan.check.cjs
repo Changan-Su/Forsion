@@ -50,10 +50,14 @@ async function main() {
     const open = async () => {
       await win.reload()
       for (const label of ['跳过引导', 'Skip']) { const b = win.getByText(label, { exact: true }); if (await b.count()) await b.first().click().catch(() => {}) }
-      await win.waitForSelector('.dv-groupview', { timeout: 30000 })
+      await win.waitForSelector('.dv-groupview:visible', { timeout: 30000 })
       await enterSpace(win, 'tangu')
-      if (!(await win.locator('.t2s-search input').first().isVisible().catch(() => false))) await win.locator('.dv-edge-left').click().catch(() => {})
-      await win.locator('.t2s-srow[data-sel-id="s1"]').first().click({ timeout: 15000 })
+      const row = win.locator('.t2s-srow[data-sel-id="s1"]:visible').first()
+      const closed = win.locator('.dv-edge-left[aria-pressed="false"]:visible')
+      await closed.or(row).first().waitFor({ timeout: 15000 })
+      if (await closed.isVisible() && !(await row.isVisible())) await closed.click()
+      await row.waitFor({ state: 'visible', timeout: 15000 })
+      await row.click({ timeout: 15000 })
       await win.locator(OLD).first().waitFor({ timeout: 20000 })
       await win.waitForTimeout(800)
     }

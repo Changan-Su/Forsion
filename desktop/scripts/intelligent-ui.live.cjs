@@ -135,9 +135,13 @@ async function main() {
     for (const label of ['跳过引导', 'Skip']) { const b = win.getByText(label, { exact: true }); if (await b.count()) { await b.first().click(); break } }
     await win.waitForSelector('.dv-groupview:visible'); await enterSpace(win, 'tangu')
     async function open(c) {
-      // The click waits for the row by itself. Probing visibility first loses a race right after a reload,
-      // and the `.dv-edge-left` strip the old probe fell back to no longer exists in the layout engine.
-      await win.locator(`.t2s-srow[data-sel-id="${c.sid}"]`).first().click()
+      // After reload, a missing row can just mean sessions are still loading. Only toggle a closed sidebar.
+      const row = win.locator(`.t2s-srow[data-sel-id="${c.sid}"]:visible`).first()
+      const closed = win.locator('.dv-edge-left[aria-pressed="false"]:visible')
+      await closed.or(row).first().waitFor()
+      if (await closed.isVisible() && !(await row.isVisible())) await closed.click()
+      await row.waitFor({ state: 'visible' })
+      await row.click()
       await win.locator('.t2c-ta').first().waitFor()
     }
     async function turn(c, result, prompt, click) {
@@ -215,13 +219,24 @@ async function main() {
         } else if (c.key === 'user-study') {
           // #1086 03a: the user ticks two tasks and says nothing about them. The ticks themselves must reach the model,
           // and the new plan must not schedule them again. The old version restated progress in the message, which passed either way.
-          check('复习任务可勾选', await ui.getByRole('checkbox').count() >= 7)
-          check('学习任务按单列排列', await ui.locator('.iui-check-rows').first().evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length === 1))
           const originalId = await ui.getAttribute('data-document-id')
           const original = win.locator(`[data-document-id="${originalId}"]`).first()
-          const label = i => original.locator('.iui-check-rows label > span:first-of-type').nth(i).evaluate(el => el.firstChild?.textContent?.trim() || '')
-          await original.getByRole('checkbox').nth(0).check(); await original.getByRole('checkbox').nth(1).check()
-          const ticked = [await label(0), await label(1)]
+          const progress = original.locator('.iui-plan-row progress')
+          const isPlan = await progress.count() > 0
+          const current = isPlan ? original.locator('[data-plan="focus"]') : original
+          const total = isPlan ? Number(await progress.getAttribute('max')) : await original.getByRole('checkbox').count()
+          check('复习任务可勾选', total >= 7)
+          const unchecked = current.getByRole('checkbox', { checked: false })
+          if (isPlan) check('展开的清单至少有两项可勾选', await unchecked.count() >= 2)
+          check('学习任务按单列排列', await current.locator('.iui-check-rows').first().evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length === 1))
+          // Finishing a list moves focus to the next one. Read the label from the same visible box before ticking it.
+          const tickNext = async () => {
+            const box = unchecked.first()
+            const label = await box.evaluate(el => el.labels[0].querySelector('span').firstChild?.textContent?.trim() || '')
+            await box.check()
+            return label
+          }
+          const ticked = [await tickNext(), await tickNext()]
           r.ticked = ticked
           const next = await turn(c, r, '接着安排剩下的复习，明天只有20分钟。')
           check('续问只发起一次模型请求', requests.length === before + 1)
@@ -245,8 +260,7 @@ async function main() {
           const action = original.locator('.iui-actions button').filter({ hasNotText: /复制/ }).first()
           check('存在继续细化的入口', await action.count() > 0)
           // The card's own button: its message names what is ticked, and the typed-message path does not send the card again.
-          await original.getByRole('checkbox').nth(2).check()
-          const third = await label(2)
+          const third = await tickNext()
           await center(action)
           const asked = await turn(c, r, null, () => action.click())
           check('卡内追问真实进入新模型轮次', requests.length === before + 2)
