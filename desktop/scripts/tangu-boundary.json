@@ -151,6 +151,7 @@
       "desktop/frontend/src/components/GitAddRemoteDialog.tsx",
       "desktop/frontend/src/components/ImageViewer.tsx",
       "desktop/frontend/src/components/InlineFiles.tsx",
+      "desktop/frontend/src/components/IntelligentUiData.tsx",
       "desktop/frontend/src/components/Markdown.tsx",
       "desktop/frontend/src/components/MarketPluginCards.tsx",
       "desktop/frontend/src/components/MemoryLayers.tsx",

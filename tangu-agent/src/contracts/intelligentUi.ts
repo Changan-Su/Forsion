@@ -2,7 +2,7 @@
  * No HTML, styles, network actions or arbitrary component names. v1 has no expressions; v2 adds
  * state, derived values and expressions over a fixed function list (intelligentUiExpr.ts). */
 import { validAppCardId } from './intelligentCards.js'
-import { UI_V2_BLOCKS, uiCatalogKinds } from './intelligentUiCatalog.js'
+import { UI_DATA_CAPABILITY, UI_V2_BLOCKS, uiCatalogKinds, uiV2Blocks } from './intelligentUiCatalog.js'
 import { compileExpr, documentScope, EXPR_LIMITS, interpolationSources, reservedUIName, UI_NAME, UI_RECORDS, uiValueIssue, type ExprScope, type UIValue } from './intelligentUiExpr.js'
 export type { UIValue } from './intelligentUiExpr.js'
 export type UICondition = { input: string; equals: string | number } | { expr: string }
@@ -10,7 +10,8 @@ export type UIStateVar = { id: string; initial: UIValue }
 export type UIDerived = { id: string; expr: string }
 export type UISetStep = { set: string; to: string } | { toggle: string; value?: string } | { append: string; value: string } | { remove: string; value: string } | { reset: string }
 export type UIInput =
-  | { id: string; kind: 'number'; label: string; initial: number; min: number; max: number; step: number }
+  /** control and unit (and a negative min) only with `data: true` (#1088). */
+  | { id: string; kind: 'number'; label: string; initial: number; min: number; max: number; step: number; control?: 'slider'; unit?: string }
   | { id: string; kind: 'choice'; label: string; initial: string; options: { id: string; label: string; description?: string; imageId?: string }[] }
 export type UIResource =
   | { id: string; kind: 'image'; url: string; alt: string; sourceId?: string }
@@ -30,6 +31,9 @@ export type UIBlock = BlockBase & (
   | { kind: 'stats'; items: { label: string; value: string }[] }
   /** rows: an expression giving one list of cells per row, or the rows written out (cell text may hold {{ }}). */
   | { kind: 'table'; columns: string[]; rows: string | string[][] }
+  /** #1088, read with `data: true`. data: an expression giving [{label,value}], or those rows written out. */
+  | { kind: 'chart'; chart: 'bar' | 'line'; data: string | UIChartRow[]; unit?: string; basis: UIDataBasis; sourceIds?: string[] }
+  | { kind: 'timeline'; items: { id: string; label: string; at: string; detail?: string }[] }
   | { kind: 'actions'; items: UIAction[] }
 )
 /** model = send a follow-up now (continue-conversation); compose = put the prompt in the user's message box to edit first;
@@ -52,6 +56,11 @@ export function validUIDate(x: unknown): x is string {
   const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])))
   return d.getUTCFullYear() === Number(m[1]) && d.getUTCMonth() === Number(m[2]) - 1 && d.getUTCDate() === Number(m[3])
 }
+export type UIChartRow = { label: string; value: number }
+/** Where a chart's values come from, shown under it: computed from inputs, typed by the user, retrieved (with sources), or illustrative. */
+export const UI_DATA_BASES = ['computed', 'input', 'retrieved', 'example'] as const
+export type UIDataBasis = typeof UI_DATA_BASES[number]
+export const UI_CHART_ROWS = 50
 export type UIDocument = { version: 1 | 2; id: string; title: string; inputs: UIInput[]; state?: UIStateVar[]; derived?: UIDerived[]; resources: UIResource[]; blocks: UIBlock[] }
 /** Highest document version this build reads. Engines accept 2 only from clients that announce intelligent-ui.v2. */
 export const UI_VERSION = 2
@@ -96,24 +105,26 @@ export function safeUIUrl(x: unknown): x is string {
       && !/^[\d.]+$/.test(h) && !h.includes(':')
   } catch { return false }
 }
-function usesVersion2(d: Record<string, unknown>): boolean {
+const UI_V2_DATA_BLOCKS: ReadonlySet<string> = new Set(uiV2Blocks([UI_DATA_CAPABILITY]))
+function usesVersion2(d: Record<string, unknown>, data = false): boolean {
   if (d.state !== undefined || d.derived !== undefined) return true
   const blocks = Array.isArray(d.blocks) ? d.blocks as Record<string, unknown>[] : []
   const exprWhen = (x: unknown): boolean => !!x && typeof x === 'object' && (x as Record<string, unknown>).expr !== undefined
-  return blocks.some(b => !!b && (UI_V2_BLOCKS.has(b.kind as string) || exprWhen(b.when)
+  return blocks.some(b => !!b && ((data ? UI_V2_DATA_BLOCKS : UI_V2_BLOCKS).has(b.kind as string) || exprWhen(b.when)
     || (Array.isArray(b.items) && b.items.some((a: Record<string, unknown>) => a?.kind === 'set' || exprWhen(a?.when)
       || (b.kind === 'checklist' && typeof a?.label === 'string' && a.label.includes('{{'))))))
 }
-/** actions: also read compose and command actions (see UIAction). The engine passes it only for clients that announce them;
- *  renderers that draw them pass it everywhere they read a stored document. */
-export function validateUIDocument(raw: unknown, options: { draft?: boolean; maxVersion?: number; actions?: boolean } = {}): UIDocument {
+/** actions: also read compose and command actions (see UIAction). data: also read charts, timelines and slider
+ *  inputs (#1088). The engine passes each only for clients that announce it (intelligent-ui-actions.v1 /
+ *  intelligent-ui-data.v1); renderers that draw them pass it everywhere they read a stored document. */
+export function validateUIDocument(raw: unknown, options: { draft?: boolean; maxVersion?: number; actions?: boolean; data?: boolean } = {}): UIDocument {
   if (uiDocumentTooLarge(JSON.stringify(raw) || '')) fail('document', 'too large')
   const d = obj(raw, 'document')
   const maxVersion = options.maxVersion ?? UI_VERSION
   if (d.version !== 1 && !(d.version === 2 && maxVersion >= 2)) fail('version', maxVersion >= 2 ? 'expected 1 or 2' : 'expected 1 (this client renders version 1 only)')
   // A version 1 document that uses version 2 parts is read as version 2 where 2 is allowed (live 10-20:
   // a model wrote version 1 with a stats block and gave up after the rejection).
-  const v2 = d.version === 2 || (maxVersion >= 2 && usesVersion2(d))
+  const v2 = d.version === 2 || (maxVersion >= 2 && usesVersion2(d, !!options.data))
   const expr = (x: unknown, p: string, scope: ExprScope): string => {
     // A plain JSON value where an expression goes ("to": 0, "value": true) is that value (live 10-20).
     const src = typeof x === 'string' || x === undefined ? x : JSON.stringify(x)
@@ -129,11 +140,13 @@ export function validateUIDocument(raw: unknown, options: { draft?: boolean; max
   const inputs = unique(list(d.inputs, 'inputs', 8, (v, p): UIInput => {
     const o = obj(v, p), common = { id: id(o.id, `${p}.id`), label: str(o.label, `${p}.label`, 160) }
     if (o.kind === 'number') {
-      const min = num(o.min, `${p}.min`), max = num(o.max, `${p}.max`, min), step = num(o.step, `${p}.step`, 0.001)
+      const min = num(o.min, `${p}.min`, options.data ? -1e9 : 0), max = num(o.max, `${p}.max`, min), step = num(o.step, `${p}.step`, 0.001)
       const initial = num(o.initial, `${p}.initial`, min, max)
       const ticks = (initial - min) / step
       if (Math.abs(ticks - Math.round(ticks)) > 1e-6 || step > Math.max(max - min, 1)) fail(p, 'initial must align to step')
-      return { ...common, kind: 'number', min, max, step, initial }
+      if (!options.data) return { ...common, kind: 'number', min, max, step, initial }
+      if (o.control !== undefined && o.control !== 'slider') fail(`${p}.control`, 'expected "slider"')
+      return { ...common, kind: 'number', min, max, step, initial, ...(o.control === undefined ? {} : { control: 'slider' as const }), ...(o.unit === undefined ? {} : { unit: str(o.unit, `${p}.unit`, 16) }) }
     }
     if (o.kind === 'choice') {
       const options = unique(list(o.options, `${p}.options`, 8, (v, q) => {
@@ -199,7 +212,7 @@ export function validateUIDocument(raw: unknown, options: { draft?: boolean; max
   }
   for (const r of resources) if (r.kind === 'image' && r.sourceId) resourceRef(r.sourceId, `${r.id}.sourceId`, 'source')
   for (const i of inputs) if (i.kind === 'choice') for (const o of i.options) if (o.imageId) resourceRef(o.imageId, `${i.id}.${o.id}.imageId`, 'image')
-  const blockKinds = uiCatalogKinds('block', v2 ? 2 : 1)
+  const blockKinds = uiCatalogKinds('block', v2 ? 2 : 1, options.data ? [UI_DATA_CAPABILITY] : [])
   const unknownBlock = (p: string, kind: unknown): never => fail(p, `unknown block kind ${JSON.stringify(kind)} — use ${blockKinds.join(', ')}`)
   const parsed = unique(list(d.blocks, 'blocks', 40, (v, p): UIBlock => {
     const o = obj(v, p), common: BlockBase = { id: id(o.id, `${p}.id`), ...(o.title === undefined ? {} : { title: str(o.title, `${p}.title`, 200) }), when: condition(o.when, `${p}.when`) }
@@ -235,6 +248,22 @@ export function validateUIDocument(raw: unknown, options: { draft?: boolean; max
         })
         return { ...common, kind: 'table', columns, rows }
       }
+      case 'chart': {
+        if (o.chart !== 'bar' && o.chart !== 'line') fail(`${p}.chart`, 'expected "bar" or "line"')
+        if (!(UI_DATA_BASES as readonly unknown[]).includes(o.basis)) fail(`${p}.basis`, `expected one of ${UI_DATA_BASES.join(', ')}`)
+        const sourceIds = o.sourceIds === undefined ? undefined : list(o.sourceIds, `${p}.sourceIds`, 6, (v, q) => resourceRef(v, q, 'source'))
+        // Retrieved figures name where they came from; a link alone is not verification, but it must at least be there.
+        if (o.basis === 'retrieved' && !sourceIds?.length) fail(`${p}.sourceIds`, 'retrieved data needs the sources it came from')
+        const data = !Array.isArray(o.data) ? expr(o.data, `${p}.data`, scope) : list(o.data, `${p}.data`, UI_CHART_ROWS, (v, q) => {
+          const a = obj(v, q)
+          return { label: str(a.label, `${q}.label`, 80), value: num(a.value, `${q}.value`, -1e12, 1e12) }
+        })
+        return { ...common, kind: 'chart', chart: o.chart as 'bar' | 'line', data, basis: o.basis as UIDataBasis, ...(o.unit === undefined ? {} : { unit: str(o.unit, `${p}.unit`, 16) }), ...(sourceIds ? { sourceIds } : {}) }
+      }
+      case 'timeline': return { ...common, kind: 'timeline', items: unique(list(o.items, `${p}.items`, 20, (v, q) => {
+        const a = obj(v, q)
+        return { id: id(a.id, `${q}.id`), label: str(a.label, `${q}.label`, 200), at: str(a.at, `${q}.at`, 60), ...(a.detail === undefined ? {} : { detail: str(a.detail, `${q}.detail`, 600) }) }
+      }), `${p}.items`) }
       case 'controls': return { ...common, kind: 'controls', inputIds: list(o.inputIds, `${p}.inputIds`, 8, (v, q) => {
         const ref = id(v, q); if (!inputMap.has(ref)) fail(q, 'unknown input'); return ref
       }) }
@@ -317,7 +346,21 @@ export function validateUIDocument(raw: unknown, options: { draft?: boolean; max
 
 /** Parse only complete JSON properties and complete array members. No repairs of model tokens.
  * The metadata must precede blocks. A truncated/invalid block cannot make later blocks interactive. */
-export function parseUIDraft(text: string, options: { actions?: boolean } = {}): UIDocument | undefined {
+/** How renderers read a stored or streamed document (#1088): with the data kinds (and card actions, #1086 03b),
+ *  and when that fails, by the rules in force before the data kinds. A saved card the old reader drew (say an input whose `control` is not "slider", or a long
+ *  `unit`) still draws; a document that passes only the old rules has no chart or timeline, so it draws as before. */
+export function readUIDocument(raw: unknown): UIDocument {
+  try { return validateUIDocument(raw, { actions: true, data: true }) } catch (err) {
+    try { return validateUIDocument(raw, { actions: true }) } catch { throw err }
+  }
+}
+
+/** Streaming counterpart of readUIDocument. */
+export function readUIDraft(text: string): UIDocument | undefined {
+  return parseUIDraft(text, { actions: true, data: true }) ?? parseUIDraft(text, { actions: true })
+}
+
+export function parseUIDraft(text: string, options: { actions?: boolean; data?: boolean } = {}): UIDocument | undefined {
   if (uiDocumentTooLarge(text)) return undefined
   let quoted = false, escaped = false, depth = 0, arrayStart = -1
   const ends: number[] = []

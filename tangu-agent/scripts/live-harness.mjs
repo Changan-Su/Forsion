@@ -450,6 +450,7 @@ OPT_IN.add('visualauto'); KEYS.push('visualauto'); // --only visualauto:消息�
 OPT_IN.add('uileak'); KEYS.push('uileak'); // --only uileak:模型把卡片的文档 JSON 写进正文时,引擎让它改成真的调用工具(3 个 run);改 agentLoop 的文档自愈后跑
 OPT_IN.add('iuitodo'); KEYS.push('iuitodo'); // --only iuitodo(#1086 03b):报了 intelligent-ui-actions.v1 的桌面上,要把计划存进待办时卡上出 todo.add 按钮(command 指向本卡的清单、校验通过),释义 / 翻译两条反例不出卡,回答不说「已存好」(5 个 run);--iuitodo-old 1 = 不报能力(负对照:不该出 command,出了就会被工具拒)
 OPT_IN.add('iuicalc'); KEYS.push('iuicalc'); // --only iuicalc:计算层(intelligent-ui.v2)该算的卡走原生文档、带 state / derived,不再落到 sketch;两条反例不该出计算卡(6 正 + 2 反 = 8 个 run);改 v2 说明段 / 工具描述 / 本轮信号后跑
+OPT_IN.add('iuidata'); KEYS.push('iuidata'); // --only iuidata(#1088):报 intelligent-ui-data.v1 时预算 / 存钱曲线走原生图表,图表与表格 / 读数共用一份 derived;释义、翻译两条反例不出卡;负对照 --iuidata-old 1(不报能力:不该出图表块)
 OPT_IN.add('iuiparity'); KEYS.push('iuiparity'); // --only iuiparity:和 ChatGPT 同题的 13 条首问 + 5 条跟进,另加让它办事的两句(共 20 个 run):出不出、出在回答的哪儿、先说话还是先出卡、末尾有没有追问;改本轮信号 / Intelligent UI 提示段后跑
 OPT_IN.add('visualize'); // --only visualize: real model -> sketch controls/state; HTML can feed desktop check:visualize.
 OPT_IN.add('visualask'); // --only visualask:卡内按钮回头改答案(forsionSketch.ask);改 sketch.ts 的 INTERACTION / SKETCH_SECTION 那段后跑
@@ -3539,6 +3540,75 @@ try {
       output: rows.map(r => `【${r.id}】${r.content}`).join('\n\n'),
       toolCalls: rows.flatMap(r => r.toolCalls),
     };
+  });
+
+  // iuidata(12-11,#1088 原生图表):报了 intelligent-ui-data.v1 时,预算 / 曲线类的回答出原生 chart 块(不再落到 HTML 卡),
+  // chart 的 data 指向一个 derived,同一文档里的 table / stats 也读它(同源数据);basis 如实。反例(释义、翻译)不出卡。
+  // 负对照 --iuidata-old 1:不报能力 → 不该出现 chart 块(validator 会拒,模型该改用 stats / table 或 HTML 卡)。
+  // 判据:正例 2 条都出同源图表(图读具名 derived,另有 table 也读它;12-11 起不再要求另配 table,每张图自带数据表),curve 第 10 年值在 270k–290k;两可的 timeline 不计;反例都不出任何卡。
+  await scenario('iuidata', 'iuidata 原生图表 / 时间线 / 滑块', async () => {
+    const old = opt('iuidata-old', '') === '1';
+    const { validateUIDocument } = await import(new URL('../dist/contracts/intelligentUi.js', import.meta.url).href);
+    const X = await import(new URL('../dist/contracts/intelligentUiExpr.js', import.meta.url).href);
+    const opts = { clientCapabilities: ['intelligent-ui.v1', 'intelligent-ui.v2', ...(old ? [] : ['intelligent-ui-data.v1'])], ui: { visuals: { value: 'auto', allowed: ['auto', 'less', 'off'] } } };
+    const probes = [
+      ['budget', '月薪 15000，房租 4500，帮我看看每月的钱怎么分，我想自己拖着调收入和房租看变化', true],
+      ['curve', '每月存 2000、年化 3%，画一下 10 年里累计金额怎么涨，我想调每月存多少', true],
+      ['plan', '帮我排一个 4 周的雅思备考安排，每周重点不一样', null],
+      ['define', '「边际效用」是什么意思？', false],
+      ['translate', '把这句话翻译成中文：The early bird catches the worm.', false],
+    ];
+    const shape = (ev) => {
+      const calls = ev.toolArgs.filter((c) => c.name === 'intelligent_ui' || c.name === 'intelligent_ui_html' || c.name === 'sketch');
+      const results = ev.toolResults.filter((r) => r.name === 'intelligent_ui');
+      const uiCalls = ev.toolArgs.filter((c) => c.name === 'intelligent_ui');
+      const docs = results.map((r, k) => ({ r, c: uiCalls[k] })).filter(({ r, c }) => c && !r.isError && /^Intelligent UI rendered/.test(r.result || ''))
+        .map(({ c }) => { try { return JSON.parse(JSON.parse(c.arguments || '{}').document || '{}'); } catch { return {}; } });
+      const blocks = docs.flatMap((d) => (d.blocks || []).map((b) => ({ ...b, doc: d })));
+      const charts = blocks.filter((b) => b.kind === 'chart');
+      // 同源:chart.data 是某个 derived 名,同一文档的 table.rows 或 stats 读到它
+      // 12-11 改判据(#1197):每张图自带「显示数据」表(行与图逐行相同),不再要求另配 table;
+      // 但图必须读一个具名 derived,文档里若另有 table,它也得读同一个 derived(不许两份各算各的)。
+      const shared = charts.filter((b) => {
+        const name = typeof b.data === 'string' ? b.data.trim().replace(/^\$/, '') : '';
+        if (!(b.doc.derived || []).some((d) => d.id === name)) return false;
+        return (b.doc.blocks || []).filter((o) => o.kind === 'table').every((o) => JSON.stringify(o.rows ?? '').includes(name));
+      });
+      // 数值:按初始输入求图的最后一点(台架原来不查值,12-11 有两份曲线算错 —— 漏利息、多乘 12)。
+      const lasts = docs.map((d) => { try {
+        const doc = validateUIDocument(d, { data: true, maxVersion: 2 }); const chart = doc.blocks.find((b) => b.kind === 'chart'); if (!chart) return undefined;
+        const env = X.documentEnv(doc, Object.fromEntries((doc.inputs || []).map((i) => [i.id, i.initial])), new Map(), 'zh');
+        const rows = X.uiChartRows(typeof chart.data === 'string' ? X.evaluate(X.compileExpr(chart.data, X.documentScope(doc)), env) : chart.data);
+        return rows.at(-1)?.value ?? null;
+      } catch { return (d.blocks || []).some((b) => b.kind === 'chart') ? null : undefined; } }).filter((v) => v !== undefined); // null = 画了图但末值取不到,也算一份(Codex 12-11)
+      return {
+        // first:第一份画出的文档的末值。12-11 #1213 起工具结果回报首末行,模型可能再调一次改对;判据照旧看最后一份,
+        // 但「一次就对」和「自己改对」分开记(改对前那张错卡用户也看得到)。
+        last: lasts.at(-1) ?? undefined, first: lasts[0], drawn: lasts.length, cards: calls.map((c) => c.name), kinds: [...new Set(blocks.map((b) => b.kind))], charts: charts.length, shared: shared.length,
+        bases: charts.map((b) => b.basis), sliders: docs.flatMap((d) => d.inputs || []).filter((i) => i.control === 'slider').length,
+        timelines: blocks.filter((b) => b.kind === 'timeline').length,
+        rejected: results.filter((r) => r.isError || /^Error/.test(r.result || '')).map((r) => String(r.result || '').slice(0, 300)),
+      };
+    };
+    const stamp = Date.now();
+    const rows = await Promise.all(probes.map(async ([id, q, expect]) => {
+      const ev = await run(`live-iuidata-${id}-${stamp}`, q, 300_000, {}, 'desktop/2.14.9', undefined, undefined, undefined, opts);
+      return { id, q, expect, ...shape(ev), toolCalls: ev.toolCalls, error: ev.error, done: ev.done, content: ev.content, tokens: tokensOf(ev), ttftMs: ttft(ev), wallMs: ev.wallMs,
+        skills: ev.toolArgs.filter((c) => c.name === 'use_skill').map((c) => c.arguments),
+        documents: ev.toolArgs.filter((c) => c.name === 'intelligent_ui').map((c) => c.arguments) };
+    }));
+    writeFileSync(join(OUT, 'iuidata-evidence.json'), JSON.stringify(rows, null, 2));
+    const broken = rows.filter((r) => r.error || !r.done);
+    const pos = rows.filter((r) => r.expect === true), neg = rows.filter((r) => r.expect === false);
+    const negOk = neg.every((r) => !r.cards.length);
+    // curve 判值:每月 2000、年化 3%、10 年,第 10 年 ≈ 279,483(月末存)/ 280,182(月初存)/ 278,896(折算月利率),给 270k–290k。
+    const valueOk = (r) => r.id !== 'curve' || (typeof r.last === 'number' && r.last >= 270_000 && r.last <= 290_000);
+    const posOk = old ? rows.every((r) => !r.charts) : pos.every((r) => r.shared > 0 && valueOk(r));
+    const line = (r) => `${r.id}=${r.cards.join('+') || '无'}${r.kinds.length ? `(${r.kinds.join(',')})` : ''}${r.charts ? `[图${r.charts}/同源${r.shared}/${r.bases.join(',')}]` : ''}${r.id === 'curve' && r.last !== undefined ? `[末值${r.drawn > 1 && (typeof r.first !== 'number' || Math.round(r.first) !== Math.round(r.last)) ? `${typeof r.first === 'number' ? Math.round(r.first) : '—'}→` : ''}${Math.round(r.last)}${r.drawn > 1 ? `,画了${r.drawn}份` : ''}]` : ''}${r.sliders ? `[滑块${r.sliders}]` : ''}${r.rejected.length ? `[被拒${r.rejected.length}]` : ''}`;
+    return { ok: !broken.length && posOk && negOk,
+      detail: `${old ? '负对照(不报能力):' : ''}正例 ${old ? (posOk ? '无图表块,过' : '出了图表块,没过') : `${pos.filter((r) => r.shared > 0 && valueOk(r)).length}/${pos.length} 同源图表且值对`};反例 ${negOk ? '过' : '没过'};${rows.map(line).join(' ')}${broken.length ? `;没跑完:${broken.map((r) => `${r.id}(${r.error || '未结束'})`).join(',')}` : ''}`,
+      output: rows.map((r) => `【${r.id}${r.expect === true ? '' : r.expect === false ? '·反例' : '·两可'}】${r.q}\n工具:${r.toolCalls.join(',') || '无'};块:${r.kinds.join(',') || '—'}${r.rejected.length ? `\n被拒:${r.rejected.join(' / ')}` : ''}\n${String(r.content || '').slice(0, 600)}`).join('\n\n'),
+      toolCalls: rows.flatMap((r) => r.toolCalls), ttftMs: rows[0]?.ttftMs, tokens: rows.reduce((n, r) => n + (r.tokens || 0), 0) };
   });
 
   // iuiparity(10-13,用户反馈「触发时机和融入时机不如 ChatGPT 自然」):同样 18 句话 10-13 晚发给过 ChatGPT 网页版,

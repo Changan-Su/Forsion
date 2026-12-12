@@ -95,6 +95,16 @@
 漂移测试：`src/contracts/intelligentUiCatalog.test.ts`（示例按 gate 验过、低版本拒、提示里有 contract、技能里的 JSON 示例全过）与
 desktop `intelligentUiCatalog.test.ts`（每个块 / 动作种类真渲染出东西）。
 
+### 原生数据视图(#1088)
+
+客户端报 `intelligent-ui-data.v1`(三端同一份渲染件都报)时,v2 文档另可用 `chart`(只在 v2)(bar / line,`data` 是给出
+`[{label,value}]` 的表达式或写死的行,`basis` = computed / input / retrieved / example,retrieved 必须带 `sourceIds`)、
+`timeline`(有序条目,v1 也可用),数值输入可加 `control:"slider"`(滑块 + 精确输入框)与 `unit`、`min` 可为负。引擎只对报了能力的
+客户端以 `data: true` 验证、推「Data views」段(段内组件行从目录生成)、工具描述里图表改归原生;没报的提示逐字不变。
+图表自带同一组行的数据表和来源性质一行;算不出来的不画零、显示原因并保留输入;越界的精确输入原样留着、提示范围,卡片值不变。
+真 Electron 验证:`node desktop/scripts/intelligent-ui.e2e.cjs --data-only`(先构建 desktop);真模型:`--only iuidata`(负对照 `--iuidata-old 1`)。
+已知限制:已发布的客户端打开带新块的历史卡会整卡显示无效(它们的 validator 不认);多选与短表单、散点图、来源回链到网页来源记录尚未做。
+
 ## 内容、状态与流式
 
 文档含 `inputs`、`resources`、`blocks`，v2 另有 `state`、`derived`（排在 inputs 之后、blocks 之前，流式时区块上屏前

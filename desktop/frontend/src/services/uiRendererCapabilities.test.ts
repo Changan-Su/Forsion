@@ -5,12 +5,12 @@ import { sendsAppCardCatalog, uiRendererCapabilities } from './uiRendererCapabil
 
 describe('uiRendererCapabilities', () => {
   it('reports native documents on the phone app, and nothing that needs model HTML or widgets', () => {
-    expect(uiRendererCapabilities('mobile')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2'])
+    expect(uiRendererCapabilities('mobile')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-data.v1'])
     expect(sendsAppCardCatalog('mobile')).toBe(false)
   })
-  it('keeps desktop and web as before, plus HTML card render receipts (#1089) and card actions on desktop (#1086 03b)', () => {
-    expect(uiRendererCapabilities('desktop')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-libs.v1', 'intelligent-ui-receipts.v1', 'widget.v1', 'intelligent-ui-actions.v1'])
-    expect(uiRendererCapabilities('web')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-libs.v1', 'intelligent-ui-receipts.v1'])
+  it('keeps desktop and web as before, plus HTML card render receipts (#1089), card actions on desktop (#1086 03b) and native data views (#1088)', () => {
+    expect(uiRendererCapabilities('desktop')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-data.v1', 'intelligent-ui-libs.v1', 'intelligent-ui-receipts.v1', 'widget.v1', 'intelligent-ui-actions.v1'])
+    expect(uiRendererCapabilities('web')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-data.v1', 'intelligent-ui-libs.v1', 'intelligent-ui-receipts.v1'])
     expect(sendsAppCardCatalog('desktop')).toBe(true)
     expect(sendsAppCardCatalog('web')).toBe(true)
   })

@@ -14,7 +14,8 @@
  */
 import type { ClientPlatform } from './platform'
 
-export const NATIVE_UI_CAPABILITIES = ['intelligent-ui.v1', 'intelligent-ui.v2'] as const
+/** intelligent-ui-data.v1(#1088):原生图表 / 时间线 / 滑块,同一份 IntelligentUi 画,三端都报。 */
+export const NATIVE_UI_CAPABILITIES = ['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-data.v1'] as const
 export const IUI_LIBS_CAPABILITY = 'intelligent-ui-libs.v1'
 export const IUI_RECEIPTS_CAPABILITY = 'intelligent-ui-receipts.v1'
 export const WIDGET_CAPABILITY = 'widget.v1'

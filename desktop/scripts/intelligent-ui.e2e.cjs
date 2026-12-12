@@ -392,6 +392,63 @@ async function main() {
       fs.writeFileSync(path.join(OUT, 'reading-results.json'), JSON.stringify({ checks }, null, 2));
       return;
     }
+    // #1088 原生数据视图:预算(滑块 + 读数 + 条形图 + 同源表格)、存钱曲线(折线)、备考时间线。亮 / 暗 × 375 / 720 截图,
+    // 拖滑块后图表、表格、读数同步重算(0 次模型调用),超支画成负条。
+    if (process.argv.includes('--data-only')) {
+      const budget = { version: 2, id: 'budget', title: '每月预算', inputs: [
+        { id: 'income', kind: 'number', label: '月收入', initial: 12000, min: 0, max: 100000, step: 500, control: 'slider', unit: '元' },
+        { id: 'rent', kind: 'number', label: '房租', initial: 4000, min: 0, max: 50000, step: 100, control: 'slider', unit: '元' }],
+      derived: [{ id: 'rows', expr: "[{label:'房租', value:rent}, {label:'餐饮', value:2500}, {label:'交通', value:600}, {label:'结余', value:income - rent - 3100}]" }, { id: 'left', expr: 'income - rent - 3100' }],
+      resources: [], blocks: [
+        { id: 'in', kind: 'controls', inputIds: ['income', 'rent'] },
+        { id: 'sum', kind: 'stats', items: [{ label: '每月结余', value: "format(left, 'number', 0) + ' 元'" }, { label: '储蓄率', value: "format(left / income, 'percent', 0)" }] },
+        { id: 'split', kind: 'chart', title: '支出构成', chart: 'bar', data: 'rows', unit: '元', basis: 'computed' },
+        { id: 'detail', kind: 'table', columns: ['项目', '金额（元）'], rows: "each(rows, 'r', [r.label, format(r.value, 'number', 0)])" }] }
+      const curve = { version: 2, id: 'curve', title: '每月定存 10 年', inputs: [{ id: 'monthly', kind: 'number', label: '每月存', initial: 2000, min: 0, max: 20000, step: 100, control: 'slider', unit: '元' }],
+        derived: [{ id: 'years', expr: "each(range(1, 10), 'y', {label: y + ' 年', value: round(monthly * 12 * y * (1 + 0.015 * y), 0)})" }], resources: [], blocks: [
+          { id: 'in', kind: 'controls', inputIds: ['monthly'] },
+          { id: 'line', kind: 'chart', title: '累计金额（年化约 3%，示意）', chart: 'line', data: 'years', unit: '元', basis: 'example' }] }
+      const plan = { version: 1, id: 'plan', title: '4 周雅思备考', inputs: [], resources: [], blocks: [{ id: 'tl', kind: 'timeline', items: [
+        { id: 'w1', at: '第 1 周', label: '摸底与听力', detail: '做一套完整真题，定目标分' }, { id: 'w2', at: '第 2 周', label: '阅读精读' },
+        { id: 'w3', at: '第 3 周', label: '写作结构', detail: '大作文 4 篇、小作文 4 篇' }, { id: 'w4', at: '第 4 周', label: '口语与全真模考' }] }] }
+      stub.state.messages = [record('budget', 'budget-call', budget), record('curve', 'curve-call', curve), record('plan', 'plan-call', plan)]
+      await win.reload(); await openSession(win)
+      const card = win.locator('[data-document-id="budget"]')
+      await card.waitFor()
+      const cells = async () => card.evaluate(el => ({
+        bars: [...el.querySelectorAll('.iui-chart-row')].map(r => r.querySelector('.iui-chart-value').textContent),
+        table: [...el.querySelectorAll('[data-block-id="detail"] tbody td:last-child')].map(td => td.textContent),
+        left: el.querySelector('.iui-stats dd').textContent, negative: !!el.querySelector('.iui-chart-bar[data-negative]') }))
+      const before = await cells()
+      check('chart, table and stats read one dataset', before.bars[3] === '4,900 元' && before.table[3] === '4,900' && before.left === '4,900 元')
+      const sent = stub.seen.runs.length
+      const rent = card.locator('.iui-slider').nth(1).locator('.iui-slider-field input')
+      await rent.fill('12000'); await rent.press('Enter')
+      const after = await cells()
+      check('typing an exact rent recomputes chart, table and stats locally', after.bars[0] === '12,000 元' && after.table[3] === '-3,100' && after.left === '-3,100 元')
+      check('a shortfall is drawn as a negative bar', after.negative)
+      check('no model request for local recompute', stub.seen.runs.length === sent)
+      await rent.fill('999999'); await rent.press('Enter')
+      check('an out-of-range entry keeps what was typed and says the range', await rent.inputValue() === '999999' && await card.locator('.iui-slider-error').isVisible() && (await cells()).left === '-3,100 元')
+      await card.locator('.iui-chart-data summary').click()
+      check('chart data table opens', await card.locator('.iui-chart-data tbody tr').count() === 4)
+      check('line chart and timeline render', await win.locator('[data-document-id="curve"] .iui-chart-line polyline').count() === 1 && await win.locator('[data-document-id="plan"] .iui-timeline > li').count() === 4)
+      for (const [theme, width] of [['light', 720], ['dark', 375]]) {
+        await win.evaluate(theme => localStorage.setItem('forsion_theme_pref', theme), theme)
+        await win.reload(); await openSession(win)
+        for (const id of ['budget', 'curve', 'plan']) {
+          const c = win.locator(`[data-document-id="${id}"]`)
+          await c.evaluate((el, width) => { el.style.maxWidth = `${width}px` }, width)
+          check(`${id} fits ${width}px`, await c.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+        }
+        await reveal(win, card)
+        await win.screenshot({ path: path.join(OUT, `data-budget-${theme}-${width}.png`) })
+        await reveal(win, win.locator('[data-document-id="curve"]'))
+        await win.screenshot({ path: path.join(OUT, `data-curve-plan-${theme}-${width}.png`) })
+      }
+      fs.writeFileSync(path.join(OUT, 'data-results.json'), JSON.stringify({ checks }, null, 2))
+      return
+    }
     if (PREVIEW) {
       const previews = [record('preview-dinner', 'preview-dinner', fixtures.dinner), record('preview-media', 'preview-media', fixtures.media), record('preview-pick', 'preview-pick', fixtures.pick), record('preview-research', 'preview-research', fixtures.research)]
       previews[0].content = 'Intelligent UI · 本地演示。人数、选项、清单与图片可直接操作。下方附真模型生成样本；此窗口使用隔离的测试后端。'

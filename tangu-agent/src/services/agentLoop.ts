@@ -15,6 +15,7 @@ import { hasMarketplaceCards, MARKETPLACE_CARDS_CAPABILITY, MARKETPLACE_RECOMMEN
 import { normalizeUIAppCards } from '../shared/intelligentCards.js';
 import { normalizeUIStateSnapshots, uiStateContext } from '../contracts/intelligentUiSnapshot.js';
 import { computedUiEnabledFor, intelligentUiEnabledFor, intelligentUiSection, intelligentUiV2Section, looksLikeLeakedUiDocument, UI_DOCUMENT_LEAK_CHECK } from '../tools/builtin/intelligentUi.js';
+import { intelligentUiDataSection, uiDataAnnounced } from '../tools/builtin/intelligentUiData.js';
 import { awaitRenderReceipts, closeRenderReceipts, takeRenderRepairNote } from './renderReceipts.js';
 import { INTELLIGENT_UI_ACTIONS_SECTION, uiActionsAnnounced } from '../tools/builtin/intelligentUiActions.js';
 import { withTaskProjectQueue } from './taskProjectQueue.js';
@@ -2884,7 +2885,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 应用卡:与 list_intelligent_cards 同一判定(有目录才在),没有目录的端(手机)段里也不教 app-card。
     const appCardsEnabled = nativeUiEnabled && uiCards.length > 0;
     const anyVisualTool = sketchEnabled || nativeUiEnabled;
-    const sketchTurnSignal = anyVisualTool ? sketchTurnSignalFor(String(input.message || ''), visualsPref, nativeUiEnabled, computedUiEnabled, sketchEnabled) : undefined;
+    const sketchTurnSignal = anyVisualTool ? sketchTurnSignalFor(String(input.message || ''), visualsPref, nativeUiEnabled, computedUiEnabled, sketchEnabled, uiDataAnnounced({ clientCapabilities })) : undefined;
     // 商店卡片之后的重画守卫(10-17):本段出过商店卡片 + 用户没点名要图 → sketch / intelligent_ui 不执行。
     // 单个调用一完成就置位;纯续写分段(applySteering([]))保留,真用户转向开新段时清零、按新消息重算「点名要图」。
     let marketplaceCardsShown = false;
@@ -2895,7 +2896,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     if (nativeUiEnabled) systemParts.push(intelligentUiSection({ html: sketchEnabled, appCards: appCardsEnabled }));
     // 卡片动作(#1086 03b):compose / todo.add 只教给报了 intelligent-ui-actions.v1 的客户端;没报的提示与改造前逐字相同。
     if (nativeUiEnabled && uiActionsAnnounced({ clientCapabilities })) systemParts.push(INTELLIGENT_UI_ACTIONS_SECTION);
-    if (computedUiEnabled) systemParts.push(intelligentUiV2Section(sketchEnabled));
+    if (computedUiEnabled) systemParts.push(intelligentUiV2Section(sketchEnabled, uiDataAnnounced({ clientCapabilities })));
+    // 原生图表 / 时间线 / 滑块(#1088):只教给报了 intelligent-ui-data.v1 的客户端;没报的提示与改造前逐字相同。
+    if (computedUiEnabled && uiDataAnnounced({ clientCapabilities })) systemParts.push(intelligentUiDataSection(sketchEnabled));
     if (anyVisualTool) {
       // 小组件只在桌面报 widget.v1,而桌面恒有 HTML 卡;放在 sketchEnabled 下与改造前一致,manage_widget 的说明里也点名了 intelligent_ui_html
       if (sketchEnabled && widgetsEnabledFor({ ...visualGate, execMode, clientCapabilities })) systemParts.push(WIDGET_SECTION);
@@ -3565,7 +3568,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       const firstUser = msgs.findIndex(m => !m.machine);
       for (const message of msgs) if (message.receivedTurn) scope.pending.delete(message.receivedTurn);
       actionAskText += msgs.map((m) => `\n${String(m.content || '')}`).join('');
-      if (msgs.length) { marketplaceCardsShown = false; visualAsked = msgs.some((m) => sketchTurnSignalFor(String(m.content || ''), visualsPref, nativeUiEnabled, computedUiEnabled, sketchEnabled)?.kind === 'explicit'); }
+      if (msgs.length) { marketplaceCardsShown = false; visualAsked = msgs.some((m) => sketchTurnSignalFor(String(m.content || ''), visualsPref, nativeUiEnabled, computedUiEnabled, sketchEnabled, uiDataAnnounced({ clientCapabilities }))?.kind === 'explicit'); }
       toolFailureGuard.reset(); repeatedToolFailure = false; windowRecoveryExhausted = false;
       const finalizedId = currentAssistantId;
       const finalizedContent = finalContent;

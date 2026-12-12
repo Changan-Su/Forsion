@@ -3,7 +3,7 @@
 // 界面状态(滑杆、勾选、按钮改过的值)按小组件 id 存本机一份,四处共用、换版本不清;形状变了的字段(数值↔选项、选项集、初值类型)按新版初值显示,不按名沿用(#1091)。
 import { useState } from 'react'
 import { Check, Ellipsis, House, LayoutDashboard, LayoutGrid, PanelRight } from 'lucide-react'
-import { validateUIDocument, type UIDocument } from '../../../../tangu-agent/src/contracts/intelligentUi'
+import { readUIDocument, type UIDocument } from '../../../../tangu-agent/src/contracts/intelligentUi'
 import type { ToolEvent } from '../../../../tangu-agent/src/contracts/clientTypes'
 import { readTanguIntelligentUi } from '../amadeus/plugins/tanguSeam'
 import { ContextMenu, type CtxMenu } from './RightPanel'
@@ -64,7 +64,7 @@ export function useWidgetOwner(w: Pick<WidgetOriginal, 'scope' | 'agentSlug'> | 
 const rowsOf = (w: WidgetOriginal): WidgetRecordRow[] => (w.records.status === 'ok' ? w.records.rows : [])
 
 function docOf(w: WidgetOriginal): UIDocument | null {
-  try { return validateUIDocument(JSON.parse(w.content), { actions: true }) } catch { return null }
+  try { return readUIDocument(JSON.parse(w.content)) } catch { return null }
 }
 
 // ── 对话卡头第二行 ──
