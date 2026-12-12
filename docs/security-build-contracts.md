@@ -67,7 +67,7 @@ publish-engine 在准确 `$GITHUB_SHA` checkout 上执行 npm ci、完整 `npm r
 
 搜索单独运行 `node tangu-agent/scripts/session-search-bench.mjs --synthetic 10000 10 --json <报告路径>`（cwd 为 tangu-agent 时省掉目录前缀），记录 3 次热身、15 次样本、LIKE/FTS 分开分布、固定 seed/hash 和源码身份；不用真实用户库。真实模型延迟与完整 Electron 启动/RSS 另建基线，不能混入以上局部结果。
 
-自动验证命令：`cd desktop && npm run test:security-deps`；工作簿 vitest 为 `frontend/src/services/workbookParser.test.ts` 和 `workbookPreview.test.ts`；关键契约总入口为 `npm run check:critical`。全量测试只在合并/发布门禁执行。
+自动验证命令：`cd desktop && npm run test:security-deps`；工作簿 vitest 为 `frontend/src/services/workbookParser.test.ts` 和 `workbookPreview.test.ts`；关键契约总入口为 `npm run check:critical`。引擎与桌面全量单测由 `.github/workflows/unit-tests.yml` 在每个 PR（无路径过滤，文档 PR 也跑）、main 合并和发布门禁上执行；引擎 job 先构建再断言 dist 测试实际执行，`macos` job 补跑只在 macOS 上执行的用例。
 
 ## 本轮验收状态（2026-10-28）
 
