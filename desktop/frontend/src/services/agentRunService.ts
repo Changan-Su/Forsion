@@ -28,6 +28,7 @@ registerMessages({
   'agentrun.connectFailed': { zh: '连接失败', en: 'Connection failed' },
   'agentrun.subscribeFailed': { zh: '订阅失败 ({status})', en: 'Event stream subscription failed ({status})' },
   'agentrun.stopUnconfirmed': { zh: '尚未确认任务停止，请重试停止操作。', en: 'The run has not confirmed it stopped. Please try stopping it again.' },
+  'agentrun.streamInterrupted': { zh: '事件流中断', en: 'Event stream interrupted' },
 })
 
 /** 对目标引擎发一条请求(P1-K6):基址与鉴权头都归目标,本文件不读 cfg。
@@ -610,7 +611,7 @@ export async function subscribeRunEvents(
       else {
         const bounded = !onGap || await onGap() === false
         if (signal?.aborted) return
-        if (bounded && gaps > MAX) throw new Error(translate('app.eventStreamInterrupted'))
+        if (bounded && gaps > MAX) throw new Error(translate('agentrun.streamInterrupted'))
       }
       await sleep(800 * Math.min(gaps, MAX), signal)
     } else await delay(800)
