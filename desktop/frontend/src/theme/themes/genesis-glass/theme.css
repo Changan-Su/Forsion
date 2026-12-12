@@ -348,7 +348,8 @@
 [data-theme='genesis-glass'] .amx-qf-card,
 [data-theme='genesis-glass'] .amxc-panel,
 [data-theme='genesis-glass'] .amxc-card,
-[data-theme='genesis-glass'] .csx-pub-card {
+[data-theme='genesis-glass'] .csx-pub-card,
+[data-theme='genesis-glass'] .dv-edge-right {
   background: var(--gl-sheen), var(--gl-float);
   backdrop-filter: var(--gl-blur-float);
   -webkit-backdrop-filter: var(--gl-blur-float);
@@ -374,6 +375,10 @@
   background: color-mix(in srgb, var(--overlay-scrim) 45%, transparent);
   backdrop-filter: blur(6px) saturate(120%);
   -webkit-backdrop-filter: blur(6px) saturate(120%);
+}
+/* 右栏折叠钮是浮在工作区上的方块,圆一点才像 macOS 的悬浮控件。 */
+[data-theme='genesis-glass'] .dv-edge-right {
+  border-radius: var(--radius-sm);
 }
 
 /* ═══ 二级界面(设置 / 市场):仿 macOS 系统设置 —— 左栏玻璃,右侧内容实色纸 ═══
