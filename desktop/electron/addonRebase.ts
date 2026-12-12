@@ -29,6 +29,11 @@
  *    <home>/addon-rebase/.stages/<目录名>(记下它是哪个目录:设备号 + inode),删掉之后撤登记;进程中途没了,下次载入只删登记过、
  *    而且还是当初建的那个目录的(同名位置换成了别的目录 —— 恢复的备份、换了插件根 —— 只撤登记,目录不碰),不按名字扫插件目录
  *    (用户手工留的同名备份不碰;开关关着、没有登记就什么都不扫;插件根暂时不在 = 不知道,登记留着。12-12 返修 E,R1 P0-3)。
+ *  - 记号因摘要算不出而一直留着(后续小包 G ⑥,12-12):list / 广播的条目带 stuck: 'digest-unreadable'(只在内存,下次启动重新判);
+ *    「就用现在这份」= releaseStuck:在文件夹锁里再收拾一次,算得出照常收尾,仍算不出就清记号、作业标 dismissed,留底按结束作业的
+ *    7 天清扫期限走(不在这一刻删)。原位不在、唯一的那份在留底里读不全的不算(放了它留底会被清掉)。
+ *  - 商店重装留底时要写回渲染层的记录(⑩):和重装作业同一份 job.json、与记号同一次写;pendingRecords 给、ackPendingRecords 清;
+ *    列表 / 广播不带原文。
  *  - 写插件文件夹的路(换上 / 换回 / 收拾 / 商店安装、回退、卸载)按文件夹排同一个队(folderLock,键 `plugins/<文件夹>`;
  *    开发副本 `dev:<拓展>`)。顺序:先拿作业的 serial,再拿文件夹锁(只包住真动文件的那一段);拿着文件夹锁的
  *    (商店重装、载入时的收拾)从不再要作业锁,商店在拿锁之前先 ready()(载入时的收拾也拿文件夹锁),所以不会互等。
@@ -44,14 +49,17 @@ import { effectivePluginId } from '../shared/products'
 import { parseAddonSamples, runAddonSampleCases } from '../shared/addonSamples'
 import { ENGINE_HALF_DIRS } from '../shared/amadeus/ipc'
 import { addonFolderDigest, digestFiles, projectTreeDigest } from './addonDigest'
+import type { AddonRebaseAckResult, AddonRebasePendingRecords, AddonRebaseReleaseResult, AddonRebaseStuck } from '../shared/addonRebaseIpc'
 import { findSandboxBase, readSamplesFile, sandboxPaths, type PluginSandbox } from './pluginSandbox'
 
 /** 开发副本的项目根里不进副本、不进摘要、换上时不碰的目录。 */
 export const REBASE_DEV_SKIP = ['.git', 'node_modules', '.forsion'] as const
 /** 每个拓展留几次换上的底。 */
 export const REBASE_KEEP_SWAPS = 2
-/** 结束了(没换上)的作业留多久。 */
+/** 结束了(没换上)的作业留多久(shared/addonRebaseIpc.ts REBASE_RELEASED_KEEP_DAYS 跟着它)。 */
 export const REBASE_KEEP_DONE_MS = 7 * 24 * 3600_000
+/** releaseStuck 等文件夹锁最多等多久(等不到 = busy)。 */
+export const REBASE_RELEASE_WAIT_MS = 10_000
 const MAX_FILES = 5000
 const MAX_BYTES = 200 * 1024 * 1024
 const PKG_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
@@ -132,6 +140,9 @@ export interface RebaseJob {
   txn?: { op: 'swap' | 'restore'; at: number }
   /** 'store-reinstall' = 商店同版本重装时留的底(不是适配):backup = 重装前装着的那份,verify.copyDigest = 商店的包。 */
   origin?: 'store-reinstall'
+  /** 商店重装时要写回渲染层的记录(⑩):records = 适配那次换上前的原文,since = 重装开始那一刻渲染层拍的。渲染层 ack 前一直留着。
+   *  不进列表 / 广播(RebaseJobView 去掉它)。 */
+  pendingRecords?: { records: RebaseRecords; since: RebaseRecords | null }
 }
 
 /** 按键排队(同一个键一个接一个,不同键不挡):插件文件夹的写。 */
@@ -220,10 +231,13 @@ export interface AddonRebaseDeps {
   checkTimeoutMs?: number
   /** 和商店安装 / 回退 / 卸载共用的插件文件夹队(main.ts 给同一把;不给 = 自己一把,只排这里自己的)。 */
   folderLock?: FolderLock
+  /** releaseStuck 等锁的上限(测试换短;缺省 REBASE_RELEASE_WAIT_MS)。 */
+  lockWaitMs?: number
 }
 
-/** 发给渲染层的作业(不带本机路径以外的东西;路径只给主窗的卡上「看改了什么」和提示用)。 */
-export type RebaseJobView = RebaseJob
+/** 发给渲染层的作业(不带本机路径以外的东西;路径只给主窗的卡上「看改了什么」和提示用)。
+ *  stuck = 记号因摘要算不出而留着(⑥,只在内存);要写回的记录原文(pendingRecords)不随列表 / 广播走。 */
+export type RebaseJobView = Omit<RebaseJob, 'pendingRecords'> & { stuck?: AddonRebaseStuck }
 
 /** 每个拓展最近一次换上(或商店重装留底)的那条:reinstalled = 商店重装留的底(canRestore = 能「退回重装前」)。 */
 export interface SwappedInfo { jobId: string; kind: RebaseSourceKind; at: number; adapted: boolean; canRestore: boolean; storeOrigin?: { version: string; digest: string }; reinstalled?: true }
@@ -280,6 +294,13 @@ export function createAddonRebase(o: AddonRebaseDeps) {
   const root = (): string => join(o.forsionHome(), 'addon-rebase')
   const jobDir = (id: string): string => join(root(), id)
   const jobs = new Map<string, RebaseJob>()
+  /** 记号因摘要算不出而留着的作业(⑥;recover 每次重判,只在内存)。 */
+  const stuck = new Map<string, AddonRebaseStuck>()
+  const view = (j: RebaseJob): RebaseJobView => {
+    const { pendingRecords: _p, ...rest } = j
+    return j.txn && stuck.has(j.id) ? { ...rest, stuck: stuck.get(j.id)! } : rest
+  }
+  const views = (): RebaseJobView[] => [...jobs.values()].map(view)
   let loading: Promise<void> | null = null
   /** 载入时有作业记录读不全(根目录读不了 / job.json 读不了、解析不了):商店重装按「有记录」处理(读失败 ≠ 空)。 */
   let unreadable = false
@@ -358,7 +379,7 @@ export function createAddonRebase(o: AddonRebaseDeps) {
     await mkdir(jobDir(j.id), { recursive: true })
     await writeFile(tmp, JSON.stringify(j, null, 2))
     await rename(tmp, file)
-    o.broadcast([...jobs.values()])
+    o.broadcast(views())
   }
 
   /** 只载一次;同时来的都等同一趟(先来的还在收拾时,后来的不能当已经载完)。
@@ -725,40 +746,44 @@ export function createAddonRebase(o: AddonRebaseDeps) {
 
   /** 换上 / 换回做到一半进程没了(load 时调;也在「不要」前调):把装着的那份收拾回一个完整的状态。
    *  整目录换:原位没了 → 从 backup(换上中断)/ swapped-out(换回中断)挪回去。开发副本:原位既不是副本也不是原样 → 用留底写回原样。 */
-  async function recover(j: RebaseJob): Promise<void> {
+  async function recover(j: RebaseJob): Promise<AddonRebaseStuck | undefined> {
     const t = j.txn
-    if (!t) return
+    stuck.delete(j.id)
+    if (!t) return undefined
     const backup = join(jobDir(j.id), 'backup')
     const out = join(jobDir(j.id), 'swapped-out')
     // 往哪儿写先核:开发副本 = 这个拓展此刻的开发目录;装着的 = plugins/<文件夹>(此刻可能正挪在留底里、不在);对不上就一个字节不动、记号留着
-    if (!(await destinationValid(j))) { o.log(`[addon-rebase] job ${j.id}: recovery skipped: the add-on's place no longer matches the job`); return }
+    if (!(await destinationValid(j))) { o.log(`[addon-rebase] job ${j.id}: recovery skipped: the add-on's place no longer matches the job`); return undefined }
+    // 记号因摘要算不出而留着(⑥):只这三处 —— 项目 / 原位的那份 / 商店重装的留底读不全;原位不在、要挪回去的那份残了不算
+    // (那时唯一的一份在留底里,放了记号它 7 天后会被清掉)
+    const unreadable = (): AddonRebaseStuck => { stuck.set(j.id, 'digest-unreadable'); return 'digest-unreadable' }
     if (j.source.kind === 'dev') {
       const cur = await devDigest(j.source.dir)
       // 项目此刻的摘要算不出来 = 不知道它是什么样,不拿留底去盖(不知道 ≠ 不同):记号留着,下次再判
-      if (cur === undefined) { o.log(`[addon-rebase] job ${j.id}: recovery deferred: the project can't be fingerprinted now`); return }
+      if (cur === undefined) { o.log(`[addon-rebase] job ${j.id}: recovery deferred: the project can't be fingerprinted now`); return unreadable() }
       if (cur !== j.verify?.copyDigest && cur !== j.installedDigest && (await devDigest(backup)) === j.installedDigest) await applyFiles(backup, j.source.dir, REBASE_DEV_SKIP)
     } else if (!(await exists(j.source.dir))) {
       const from = t.op === 'swap' ? backup : out
       // 挪回去的那份也先核:换上途中断的 = 开始时装着的那份;换回途中断的 = 换上的副本。残了就不拿它当「装着的」
       const expect = t.op === 'swap' ? j.installedDigest : j.verify?.copyDigest
       if (await exists(from)) {
-        if ((await addonFolderDigest(from)) !== expect) { o.log(`[addon-rebase] job ${j.id}: recovery skipped: the folder to move back is incomplete`); return }
+        if ((await addonFolderDigest(from)) !== expect) { o.log(`[addon-rebase] job ${j.id}: recovery skipped: the folder to move back is incomplete`); return undefined }
         await rename(from, j.source.dir)
       }
     }
-    if (j.source.kind !== 'dev' && !(await exists(j.source.dir))) { o.log(`[addon-rebase] job ${j.id}: recovery left the add-on missing; keeping the journal`); return }
+    if (j.source.kind !== 'dev' && !(await exists(j.source.dir))) { o.log(`[addon-rebase] job ${j.id}: recovery left the add-on missing; keeping the journal`); return undefined }
     const now = await installedDigestOf(j.source.kind, j.source.dir)
     // 定终态要用的摘要算不出来 = 不知道(契约:算不出来 ≠ 不同):记号和留底都留着、阶段不动,下次载入再判。以前照样清掉记号,
     // 作业留在 dismissed,7 天后的清扫连唯一的留底一起删(12-12 返修 E,R1 P0-2)。prune 不碰带记号的作业
-    const deferred = (what: string): void => { o.log(`[addon-rebase] job ${j.id}: recovery deferred: ${what} can't be fingerprinted now; keeping the journal`) }
-    if (now === undefined) { deferred('the add-on folder'); return }
+    const deferred = (what: string): AddonRebaseStuck => { o.log(`[addon-rebase] job ${j.id}: recovery deferred: ${what} can't be fingerprinted now; keeping the journal`); return unreadable() }
+    if (now === undefined) return deferred('the add-on folder')
     if (t.op === 'swap') {
       // 商店重装留的底(origin)不是适配:不带 storeOrigin(installedDigest 是重装前那份,不是商店的包)
       if (now === j.verify?.copyDigest && now !== j.installedDigest) { j.phase = 'swapped'; j.swap = { at: t.at, ...(j.source.kind === 'market' && !j.origin ? { storeOrigin: { version: j.addon.version, digest: j.installedDigest } } : {}) } }
       // 商店重装留的底:原位后来又被别的换掉了(既不是重装前那份也不是商店的包),底就是重装前那份唯一的一份 → 照「留最近 2 次」留着,不当作废扫掉
       else if (j.origin && now !== j.installedDigest) {
         const kept = await addonFolderDigest(backup)
-        if (kept === undefined && (await exists(backup))) { deferred('the kept copy'); return }
+        if (kept === undefined && (await exists(backup))) return deferred('the kept copy')
         if (kept === j.installedDigest) { j.phase = 'swapped'; j.swap = { at: t.at } }
       }
     } else if (now === j.installedDigest) {
@@ -767,8 +792,11 @@ export function createAddonRebase(o: AddonRebaseDeps) {
       await rm(backup, { recursive: true, force: true })
     }
     delete j.txn
+    // 商店重装没换成(原位还是重装前那份):没有要写回的记录
+    if (j.phase !== 'swapped') delete j.pendingRecords
     await save(j)
     o.log(`[addon-rebase] job ${j.id}: recovered an interrupted ${t.op} (now ${j.phase})`)
+    return undefined
   }
 
   async function swap(jobId: string, records?: RebaseRecords | null): Promise<{ ok: true; job: RebaseJob } | { ok: false; code: string; error: string; job?: RebaseJob }> {
@@ -871,6 +899,7 @@ export function createAddonRebase(o: AddonRebaseDeps) {
       const records = sanitizeRebaseRecords(await readJson(join(jobDir(j.id), 'records.json')), j.addon.id)
       j.phase = 'restored'
       j.failure = { code: why === 'post-check' ? 'post-check' : 'user', ...(detail ? { detail: detail.slice(0, 400) } : {}) }
+      delete j.pendingRecords // 「退回重装前」:重装前那份回来了,不再写回
       await save(j)
       o.log(`[addon-rebase] job ${j.id}: restored (${why})`)
       return { ok: true, job: j, records }
@@ -1021,11 +1050,14 @@ export function createAddonRebase(o: AddonRebaseDeps) {
       // 重装前装着的正是哪次换上的副本:换上之前的本机记录交回渲染层写回去(同「退回适配前」);别的情况不动记录
       const adaptation = [...jobs.values()].filter((j) => j.phase === 'swapped' && !j.origin && j.source.kind === 'market' && j.source.folder === req.folder && j.verify?.copyDigest === cur)
         .sort((a, b) => (b.swap?.at ?? 0) - (a.swap?.at ?? 0))[0]
+      const records = adaptation ? sanitizeRebaseRecords(await readJson(join(jobDir(adaptation.id), 'records.json')), adaptation.addon.id) : null
       const id = randomBytes(8).toString('hex')
       const j: RebaseJob = {
         v: 1, id, addon: { id: req.addonId, packageId: req.packageId, name: String(req.name || req.packageId).slice(0, 120), version: req.version },
         source: { kind: 'market', dir, folder: req.folder }, copyDir: join(jobDir(id), 'copy'), bases: [], installedDigest: cur, reason: 'mismatch',
         createdAt: now(), updatedAt: now(), phase: 'dismissed', inbox: [], origin: 'store-reinstall',
+        // ⑩ 要写回的记录和记号同一次落盘:窗口在写回前关了,下次启动 pendingRecords 还拿得到
+        ...(records ? { pendingRecords: { records, since: req.records ?? null } } : {}),
         verify: { at: now(), copyDigest: storeDigest, pass: true, problems: [], check: null, samples: { source: 'none', result: 'none' }, changes: { baseline: 'unknown', lost: [], demoted: [], added: [], retargeted: [], declarations: [], samplesChanged: 0 } },
       }
       try {
@@ -1049,7 +1081,7 @@ export function createAddonRebase(o: AddonRebaseDeps) {
         await recover(j).catch(() => {})
         // 挪回去了(装着的还是重装前那份、底不在)→ 这条作业不留
         if (!j.txn && (await addonFolderDigest(dir)) === cur && !(await exists(backup))) {
-          await rm(jobDir(id), { recursive: true, force: true }); jobs.delete(id); o.broadcast([...jobs.values()])
+          await rm(jobDir(id), { recursive: true, force: true }); jobs.delete(id); o.broadcast(views())
           throw new RebaseError('untouched', msgOf(e)) // 挪回去了、作业也撤了:装着的那份原样
         }
         // 没挪回去:装着的那份正挪在这条作业的留底里(记号在盘上,下次载入的收拾挪回去)。按实际报,不让商店那边说成「什么都没换」(返修 E 第 8 条)
@@ -1063,20 +1095,70 @@ export function createAddonRebase(o: AddonRebaseDeps) {
       await save(j).catch((e) => {
         jobs.set(j.id, j)
         o.log(`[addon-rebase] job ${id}: the reinstall landed but its record could not be written (${msgOf(e)}); the next start settles it`)
-        try { o.broadcast([...jobs.values()]) } catch { /* 只是通知 */ }
+        try { o.broadcast(views()) } catch { /* 只是通知 */ }
       })
       await prune(pluginFolderKey(req.folder)).catch(() => {})
       o.log(`[addon-rebase] ${req.addonId}@${req.version}: reinstalled from the Store; the copy that was there is kept in job ${id}`)
-      const records = adaptation ? sanitizeRebaseRecords(await readJson(join(jobDir(adaptation.id), 'records.json')), adaptation.addon.id) : null
       return { kept: true, jobId: id, records, adapted: !!adaptation }
     } finally {
       await releaseStage(stage)
     }
   }
 
-  async function list(): Promise<RebaseJob[]> { await load(); return [...jobs.values()] }
+  async function list(): Promise<RebaseJobView[]> { await load(); return views() }
 
-  return { start, verify, swap, restore, report, dismiss, diff, swapped, list, storeRecord, storeReinstall, ready: load, copyDirOf: (id: string) => join(jobDir(id), 'copy'), rootDir: root }
+  /** ⑥「就用现在这份」:记号因摘要算不出而留着的作业。在这个文件夹的锁里再收拾一次:算得出 → 照常收尾(resolved);
+   *  仍算不出 → 清记号、作业标 dismissed(released),留底不在这一刻删,按结束作业的清扫期限(REBASE_KEEP_DONE_MS)走。
+   *  锁等不到 = busy(排着的那一份轮到时什么都不做);没有记号 / 已不是因为摘要算不出而留着 = not-stuck;没有这个作业 / 出错 = unknown。 */
+  async function releaseStuck(jobId: string): Promise<AddonRebaseReleaseResult> {
+    await load()
+    const j = jobs.get(jobId)
+    if (!j) return { ok: false, reason: 'unknown' }
+    if (!j.txn || stuck.get(j.id) !== 'digest-unreadable') return { ok: false, reason: 'not-stuck' }
+    let gaveUp = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const work = serial(jobId, () => locked(j, async (): Promise<AddonRebaseReleaseResult> => {
+      if (gaveUp) return { ok: false, reason: 'busy' }
+      if (!j.txn || stuck.get(j.id) !== 'digest-unreadable') return { ok: false, reason: 'not-stuck' }
+      const why = await recover(j)
+      if (!j.txn) return { ok: true, outcome: 'resolved' }
+      if (why !== 'digest-unreadable') return { ok: false, reason: 'not-stuck' }
+      const was = { txn: j.txn, phase: j.phase }
+      delete j.txn
+      j.phase = 'dismissed'
+      stuck.delete(j.id)
+      try { await save(j) } catch (e) {
+        Object.assign(j, was); stuck.set(j.id, 'digest-unreadable')
+        throw e
+      }
+      o.log(`[addon-rebase] job ${j.id}: released by the user (its files could not be fingerprinted); the kept copy goes with the usual clean-up`)
+      return { ok: true, outcome: 'released' }
+    })).catch((e): AddonRebaseReleaseResult => { o.log(`[addon-rebase] job ${jobId}: release failed: ${msgOf(e)}`); return { ok: false, reason: 'unknown' } })
+    const timeout = new Promise<AddonRebaseReleaseResult>((resolve) => { timer = setTimeout(() => { gaveUp = true; resolve({ ok: false, reason: 'busy' }) }, o.lockWaitMs ?? REBASE_RELEASE_WAIT_MS) })
+    return Promise.race([work, timeout]).finally(() => clearTimeout(timer))
+  }
+
+  /** ⑩ 商店重装留底时要写回渲染层的记录(这条作业还是 swapped、没有记号时才给)。 */
+  async function pendingRecords(): Promise<AddonRebasePendingRecords[]> {
+    await load()
+    return [...jobs.values()].filter((j) => j.origin === 'store-reinstall' && j.phase === 'swapped' && !j.txn && j.pendingRecords)
+      .map((j) => ({ jobId: j.id, addonId: j.addon.id, records: { ...j.pendingRecords!.records }, since: j.pendingRecords!.since ? { ...j.pendingRecords!.since } : null }))
+  }
+  /** ⑩ 渲染层写回了:清掉。 */
+  async function ackPendingRecords(jobId: string): Promise<AddonRebaseAckResult> {
+    await load()
+    const j = jobs.get(jobId)
+    if (!j) return { ok: false, reason: 'unknown' }
+    return serial(jobId, async (): Promise<AddonRebaseAckResult> => {
+      if (!j.pendingRecords) return { ok: false, reason: 'not-pending' }
+      const was = j.pendingRecords
+      delete j.pendingRecords
+      try { await save(j) } catch (e) { j.pendingRecords = was; o.log(`[addon-rebase] job ${j.id}: ack failed: ${msgOf(e)}`); return { ok: false, reason: 'unknown' } }
+      return { ok: true }
+    })
+  }
+
+  return { start, verify, swap, restore, report, dismiss, diff, swapped, list, storeRecord, storeReinstall, releaseStuck, pendingRecords, ackPendingRecords, ready: load, copyDirOf: (id: string) => join(jobDir(id), 'copy'), rootDir: root }
 }
 
 export type AddonRebase = ReturnType<typeof createAddonRebase>

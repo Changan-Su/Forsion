@@ -155,3 +155,46 @@ describe('主进程读闸', () => {
     expect(await gate(h, { sandbox: { pluginId: ADDON } })).toEqual({ ok: false, reason: 'not-allowed' })
   })
 })
+
+// ⑯(Codex F1 第三轮第 2 条):渲染层 dropRefused 先读主进程这一份、再另发一次写,两次 IPC 之间别处的改动会被盖掉。
+// 现在 set 可带 expect(键 = 原插件包名,null = 没设过):主进程在同一次写盘里比对当前值,全部相等才写;不等回 changed + current、不写;
+// 读不出回 unreadable。不带 expect 与以前逐字相同。负对照:主进程不看 expect → 不等时照样写(红)。
+describe('比较后写(expect,⑯)', () => {
+  it('带 expect:全部相等才写;不等 → changed + 此刻的值、文件逐字节不变、不广播', async () => {
+    const h = home()
+    const seen: unknown[] = []
+    const s = createAddonDataAccess({ home: () => h, broadcast: (r) => seen.push(r) })
+    await s.update(ADDON, { flashcards: false })
+    seen.length = 0
+    const f = join(h, ADDON_DATA_ACCESS_FILE)
+    const before = readFileSync(f, 'utf8')
+    expect(await s.update(ADDON, { flashcards: null }, { flashcards: true })).toEqual({ ok: false, reason: 'changed', current: { flashcards: false } })
+    expect(await s.update(ADDON, { flashcards: null }, { flashcards: false, 'reading-log': false })).toEqual({ ok: false, reason: 'changed', current: { flashcards: false, 'reading-log': null } })
+    expect(readFileSync(f, 'utf8')).toBe(before)
+    expect(seen).toEqual([])
+    expect(await s.update(ADDON, { flashcards: null }, { flashcards: false, 'reading-log': null })).toEqual({ ok: true, choices: {} })
+    expect(seen).toHaveLength(1)
+    // 没设过的(null)对上才写;整行删(patch = null)同样先比
+    expect(await s.update(ADAPTER, { flashcards: true }, { flashcards: null })).toMatchObject({ ok: true })
+    expect(await s.update(ADAPTER, null, { flashcards: false })).toEqual({ ok: false, reason: 'changed', current: { flashcards: true } })
+    expect(await s.grant(ADAPTER, 'flashcards')).toBe(true)
+  })
+  it('读不出 → unreadable(不抛、不写);不带 expect 照旧抛同一句(关着这条新参数时逐字不变)', async () => {
+    const h = home()
+    const f = join(h, ADDON_DATA_ACCESS_FILE)
+    writeFileSync(f, '{ not json')
+    const s = createAddonDataAccess({ home: () => h })
+    expect(await s.update(ADDON, { flashcards: true }, { flashcards: null })).toEqual({ ok: false, reason: 'unreadable' })
+    await expect(s.update(ADDON, { flashcards: true })).rejects.toThrow('addon data access: the saved choices could not be read; not overwriting them')
+    expect(readFileSync(f, 'utf8')).toBe('{ not json')
+  })
+  it('按读出来的口径比:文件里手写的封存原插件 true 读出来是 false;expect 形状不对就拒', async () => {
+    const h = home()
+    writeFileSync(join(h, ADDON_DATA_ACCESS_FILE), JSON.stringify({ v: 1, choices: { [ADDON]: { 'server-admin': true } } }))
+    const s = createAddonDataAccess({ home: () => h })
+    expect(await s.update(ADDON, { 'server-admin': false }, { 'server-admin': true })).toEqual({ ok: false, reason: 'changed', current: { 'server-admin': false } })
+    expect(await s.update(ADDON, { 'server-admin': false }, { 'server-admin': false })).toMatchObject({ ok: true })
+    await expect(s.update(ADDON, { flashcards: true }, { 'Bad Id': null })).rejects.toThrow(/bad choice/)
+    await expect(s.update(ADDON, { flashcards: true }, { flashcards: 'yes' as unknown as boolean })).rejects.toThrow(/bad choice/)
+  })
+})

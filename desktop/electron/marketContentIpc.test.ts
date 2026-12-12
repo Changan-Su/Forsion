@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import JSZip from 'jszip'
-import { assertNotContentAddon, registerMarketContentIpc, type MarketContentDeps } from './marketContentIpc'
+import { assertNotContentAddon, registerMarketContentIpc, storeItemAddonKind, type MarketContentDeps } from './marketContentIpc'
 
 const ITEM = '0b7c1f9e-4d2a-4c3b-9e8f-1a2b3c4d5e6f'
 const FOLDER = `Plugins/market-${ITEM}`
@@ -304,4 +304,13 @@ describe('the plugin install path refuses what the server marks as content', () 
     await assertNotContentAddon(await zip({ 'manifest.json': JSON.stringify({ id: 'p', version: '1', main: 'main.js' }), 'main.js': 'x' }), ITEM, kind)
     expect(kind).not.toHaveBeenCalled()
   })
+})
+
+// 后续小包 G ⑨:更新检查拿自己 lookup 到的条目详情判种类(和 kind() 读的同一个 /api/market/items/:id);来源条目不问(同手动安装)
+it('the update check\'s kind reading: feature / adapter = code; content, none, unknown = not code; store-source items are not asked', () => {
+  const isSource = (id: string) => id.startsWith('src:')
+  expect(storeItemAddonKind({ id: 'a', addon: { kind: 'feature' } }, isSource)).toBe('code')
+  expect(storeItemAddonKind({ id: 'a', addon: { kind: 'adapter' } }, isSource)).toBe('code')
+  for (const addon of [{ kind: 'content' }, { kind: null }, { kind: 'mystery' }, null, undefined]) expect(storeItemAddonKind({ id: 'a', addon }, isSource)).toBe('not-code')
+  expect(storeItemAddonKind({ id: 'src:x', addon: { kind: 'content' } }, isSource)).toBeUndefined()
 })
