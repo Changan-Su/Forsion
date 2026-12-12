@@ -1588,10 +1588,13 @@ async function runC3() {
 //      stays in the file
 //   G4 (R2 P1-4) a collection's one click, the card unticked, and the PUT that carries the choice fails (injected) → next
 //      start the restore round sends it: the account has "no"
+//   G6 (R2 P0-4, the collection half) the file keeps "yes" for a collection's add-on and can't be written → the card
+//      unticked, the one click subscribes it, the account gets the "no", it is not installed here and the card says why;
+//      next start (the file writable again) the restore round writes the account's "no" here and installs it
 //   G5 (R3 P1-4) right before the one click GET /market/mine fails (injected) → no POST, the card stays and says why;
 //      once it reads again the one click goes with its skip list
 // G5 runs last: on a build without the fix its one click goes the old way and the run stops there.
-// Screenshots: <out>/<lang>-<mode>-f1-*.png (G1's card, G2's card). Leaves the bed's subscriptions as it found them.
+// Screenshots: <out>/<lang>-<mode>-f1-*.png (G1's, G2's, G6's and G5's cards). Leaves the bed's subscriptions as it found them.
 const F1_MODE = flag('grants')
 async function runF1() {
   fs.mkdirSync(OUT, { recursive: true })
@@ -1604,6 +1607,7 @@ async function runF1() {
   const reads = (k) => c3Read(k).replace('READ', 'ctx.base.data.read()') + `c3.${k}Up = 1\n`
   ids.readerB = await c3Publish('kai', `Abacus reader B ${t}`, { id: `abacus-reader-b-${t}`, name: `Abacus reader B ${t}`, apiVersion: 2, extends: { id: P.abacus } }, reads('readerB'), { [P.abacus]: ids.abacus })
   ids.readerC = await c3Publish('kai', `Abacus reader C ${t}`, { id: `abacus-reader-c-${t}`, name: `Abacus reader C ${t}`, apiVersion: 2, extends: { id: P.abacus } }, reads('readerC'), { [P.abacus]: ids.abacus })
+  ids.readerD = await c3Publish('kai', `Abacus reader D ${t}`, { id: `abacus-reader-d-${t}`, name: `Abacus reader D ${t}`, apiVersion: 2, extends: { id: P.abacus } }, reads('readerD'), { [P.abacus]: ids.abacus })
   ids.own = await c3Publish('lin', `Abacus mine ${t}`, { id: `abacus-mine-${t}`, name: `Abacus mine ${t}`, apiVersion: 2, extends: { id: P.abacus } }, reads('own'), { [P.abacus]: ids.abacus })
   const collection = async (name, items) => {
     const c = await api('kai', 'POST', '/market/collections', { parentId: ids.abacus, name, summary: name, description: '', items: items.map((addonId) => ({ addonId })) })
@@ -1614,6 +1618,7 @@ async function runF1() {
   }
   ids.k4 = await collection(`F1 pending ${t}`, [ids.readerB])
   ids.k5 = await collection(`F1 skip ${t}`, [ids.readerC, ids.own])
+  ids.k6 = await collection(`F1 not kept ${t}`, [ids.readerD])
   console.log('fixtures', JSON.stringify(ids))
   const stub = await startStubEngine({ models: [{ id: 'm1', name: 'Stub', provider: 'stub', contextWindow: 128_000, thinkingLevels: ['off'] }] })
   const homes = []
@@ -1723,6 +1728,33 @@ async function runF1() {
     check('G4 next start: the account has "no"', await waitUntil(async () => same(await cell(ids.readerB), { [ids.abacus]: false }), 60_000), JSON.stringify(await cell(ids.readerB)))
     await close()
 
+    // ── G6 (R2 P0-4, collection): "yes" kept here for a collection's add-on, the file can't be written ──
+    await freshHome(() => {
+      fs.writeFileSync(path.join(home, 'addon-data-access.json'), JSON.stringify({ v: 1, choices: { [M(ids.readerD)]: { [P.abacus]: true } } }, null, 2))
+      require('child_process').execFileSync('chflags', ['uchg', path.join(home, 'addon-data-access.json')])
+    })
+    try {
+      await openCollectionCard(ids.k6)
+      const r6 = sp.locator(`[data-collection-confirm] [data-addon-data-row="${P.abacus}"]`)
+      check('G6 card: starts from this device\'s "yes"', await r6.getAttribute('data-addon-data-on') === 'on', `${await r6.getAttribute('data-addon-data-on')}`)
+      await r6.locator('input[type="checkbox"]').click()
+      await sp.locator('[data-collection-confirm-go]').click()
+      check('G6 done', await waitUntil(async () => await sp.locator('[data-collection-confirm-done]').count() === 1, 60_000))
+      const out6 = await sp.locator(`[data-collection-confirm-entry="${ids.readerD}"]`).getAttribute('data-collection-confirm-outcome')
+      check('G6 the card says it was subscribed but not installed here', out6 === 'dataNotSaved', String(out6))
+      console.log('G6 row:', await sp.locator(`[data-collection-confirm-entry="${ids.readerD}"]`).innerText())
+      await shot(sp, 'g6-collection-not-saved')
+      await sp.waitForTimeout(3000)
+      check('G6 not installed', !(await installedHere(win)).includes(M(ids.readerD)))
+      check('G6 subscribed, the account has "no"', same(await cell(ids.readerD), { [ids.abacus]: false }), JSON.stringify(await cell(ids.readerD)))
+      check('G6 the file still says "yes" (nothing else wrote it)', same(fileChoices()?.[M(ids.readerD)], { [P.abacus]: true }), JSON.stringify(fileChoices()))
+    } finally { require('child_process').execFileSync('chflags', ['nouchg', file()]) }
+    await close()
+    ;({ app, win } = await c2Launch(home, stub.url, logs)); watch(win)
+    check('G6 next start: restored here', await waitUntil(async () => (await installedHere(win)).includes(M(ids.readerD)), 90_000))
+    check('G6 next start: the account\'s "no" is what this device has', same(fileChoices()?.[M(ids.readerD)], { [P.abacus]: false }), JSON.stringify(fileChoices()))
+    await close()
+
     // ── G5 (R3 P1-4): the bit can't be read right before the one click ──
     await freshHome()
     await openCollectionCard(ids.k5)
@@ -1730,6 +1762,7 @@ async function runF1() {
     await sp.locator('[data-collection-confirm-go]').click()
     const err5 = sp.locator('[data-collection-confirm] [data-addon-confirm-note="error"]')
     check('G5 the card says why and stays', await waitUntil(async () => await err5.count() === 1, 30_000), await err5.count() ? await err5.innerText() : '(no error note)')
+    if (await err5.count()) await shot(sp, 'g5-collection-skip-unknown')
     await sp.waitForTimeout(2000)
     let w5 = (await writes(app)).filter((w) => /\/collections\/[^/]+\/subscribe$/.test(w.path))
     check('G5 no one click was sent', w5.length === 0, JSON.stringify(w5))
@@ -1750,8 +1783,8 @@ async function runF1() {
   } finally {
     await close()
     await stub.close?.()
-    for (const k of ['reader', 'readerB', 'readerC', 'own']) await api('lin', 'DELETE', `/market/items/${ids[k]}/subscription`).catch(() => {})
-    for (const k of ['k4', 'k5']) await api('lin', 'DELETE', `/market/collections/${ids[k]}/subscription`).catch(() => {})
+    for (const k of ['reader', 'readerB', 'readerC', 'readerD', 'own']) await api('lin', 'DELETE', `/market/items/${ids[k]}/subscription`).catch(() => {})
+    for (const k of ['k4', 'k5', 'k6']) await api('lin', 'DELETE', `/market/collections/${ids[k]}/subscription`).catch(() => {})
   }
   console.log(failed ? `${failed} FAILED` : 'ALL PASS')
   if (failed) console.log('temp homes kept:', homes.join(' '))
