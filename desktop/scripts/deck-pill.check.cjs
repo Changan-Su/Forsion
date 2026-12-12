@@ -11,15 +11,16 @@ async function main() {
       content: Array.from({ length: 38 }, (_, i) => (i + 1) + '. 会议记录与讨论结果').join('\n\n')
         + '\n\n```forsion-task\ntitle: 汇总本周的会议纪要\n---\n整理工作进度与后续事项。\n```' },
   ]
-  const { app, win, close } = await launch({ tag: 'deck-pill', messages, overrideHome: true })
+  const { app, win, close, stub } = await launch({ tag: 'deck-pill', messages, overrideHome: true })
   const errors = []
   win.on('pageerror', e => errors.push(e.message))
   try {
     await boot(app, win)
-    await win.evaluate(() => {
-      document.body.style.zoom = '1.1'
-      document.documentElement.style.setProperty('--uiz', '1.1')
-    })
+    const zoom = factor => win.evaluate(value => {
+      document.body.style.zoom = value
+      document.documentElement.style.setProperty('--uiz', value)
+    }, String(factor))
+    await zoom(1.1)
     await win.locator('.t2s-srow, .t2o-row').filter({ hasText: 'Probe session one' }).first().click({ timeout: 10000 })
     const chat = win.locator('.t2-chat-view[data-session-id="fx-p1"]:visible').first()
     const stream = chat.locator('.t2-stream')
@@ -40,12 +41,15 @@ async function main() {
     await pill.waitFor({ state: 'hidden', timeout: 3000 })
     console.log('PASS draft resize with the same pending task')
     await stream.evaluate(el => { el.scrollTop = 0 })
+    await pill.waitFor({ timeout: 3000 })
+    await zoom(1)
     await pill.click({ timeout: 3000 })
     await win.waitForFunction(() => {
       const el = document.querySelector('.t2-chat-view[data-session-id="fx-p1"] .t2-stream')
       return el && el.scrollHeight - el.scrollTop - el.clientHeight < 2
     }, null, { timeout: 5000 })
     await pill.waitFor({ state: 'hidden', timeout: 3000 })
+    await zoom(1.1)
     const stable = await chat.evaluate(async el => {
       for (let i = 0; i < 24; ++i) {
         await new Promise(requestAnimationFrame)
@@ -59,6 +63,7 @@ async function main() {
       return true
     })
     assert.ok(stable, 'pill returned or a task action was covered')
+    assert.equal(stub.seen.runs.length, 0, 'jumping to the deck must not start a task')
     assert.deepEqual(errors, [])
     console.log('PASS jump to deck, no flicker, all actions reachable for 24 frames')
   } finally {

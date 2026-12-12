@@ -162,11 +162,19 @@ it('待处理卡片重新露出就收起提示，草稿伸缩和滚动都按当�
   stream.innerHTML = '<div class="t2-stream-inner"><div data-pending-deck><div class="t2c-apv"></div></div></div>'
   const deck = stream.querySelector('.t2c-apv')!
   const composer = document.createElement('div')
+  const row = document.createElement('div')
+  row.className = 't2-deckpill-row'
+  const input = document.createElement('div')
+  composer.append(row, input)
+  const pill = () => host.querySelector('[data-deck-pill]')
   let cardTop = 510
   let composerTop = 480
   stream.getBoundingClientRect = () => new DOMRect(0, 30, 800, 740)
   deck.getBoundingClientRect = () => new DOMRect(0, cardTop, 700, 138)
-  composer.getBoundingClientRect = () => new DOMRect(0, composerTop, 800, 770 - composerTop)
+  const edge = () => composerTop - (pill() ? 40 : 0)
+  composer.getBoundingClientRect = () => new DOMRect(0, edge(), 800, 770 - edge())
+  row.getBoundingClientRect = () => new DOMRect(0, edge() + 8, 800, pill() ? 28 : 0)
+  input.getBoundingClientRect = () => new DOMRect(0, composerTop + 8, 800, 100)
   const observed = new Set<Element>()
   let notify!: () => void
   vi.stubGlobal('ResizeObserver', class {
@@ -174,7 +182,6 @@ it('待处理卡片重新露出就收起提示，草稿伸缩和滚动都按当�
     observe(el: Element) { observed.add(el) }
     disconnect() { observed.clear() }
   })
-  const pill = () => host.querySelector('[data-deck-pill]')
   await act(async () => root.render(React.createElement(DeckPill, {
     rootRef: { current: stream }, composerRef: { current: composer }, count: 1, onClick: vi.fn(),
   })))
@@ -186,8 +193,14 @@ it('待处理卡片重新露出就收起提示，草稿伸缩和滚动都按当�
   cardTop = 720
   await act(async () => { stream.dispatchEvent(new Event('scroll')) })
   expect(pill()).toBeTruthy()
-  cardTop = 640 // 卡片刚露出一截
+  cardTop = 640 // 卡片刚好落在提示行里，不能让提示挡住原本能露出的卡片
   await act(async () => { stream.dispatchEvent(new Event('scroll')) })
+  expect(pill()).toBeNull()
+  cardTop = 662
+  await act(async () => notify())
+  expect(pill()).toBeTruthy()
+  cardTop -= 4
+  await act(async () => { deck.dispatchEvent(new Event('animationend')) })
   expect(pill()).toBeNull()
   await act(async () => root.render(null))
   expect(observed.size).toBe(0)

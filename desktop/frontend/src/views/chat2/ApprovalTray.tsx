@@ -238,10 +238,15 @@ export function DeckPill({ rootRef, composerRef, count, todos, onClick }: {
     const composer = composerRef.current
     const deck = root?.querySelector('[data-pending-deck] .t2c-apv')
     if (!root || !composer || !deck) { setAway(false); return }
+    const row = composer.querySelector('.t2-deckpill-row')
     const check = (): void => {
       const view = root.getBoundingClientRect()
       const card = deck.getBoundingClientRect()
-      const bottom = Math.min(view.bottom, composer.getBoundingClientRect().top)
+      // 先还原没有提示行时的输入区上沿。量到下一项为止,包含行间距和折行,保留草稿和排队消息的遮挡。
+      const pills = row?.getBoundingClientRect()
+      const extra = pills?.height && row?.nextElementSibling
+        ? row.nextElementSibling.getBoundingClientRect().top - pills.top : 0
+      const bottom = Math.min(view.bottom, composer.getBoundingClientRect().top + extra)
       setAway(card.height > 0 && view.height > 0 && (card.top >= bottom || card.bottom <= view.top))
     }
     // 草稿、附件、提示行会改变遮挡高度。上方的消息排版也能推走卡片,即使没有发生滚动。
@@ -249,11 +254,17 @@ export function DeckPill({ rootRef, composerRef, count, todos, onClick }: {
     ro.observe(composer)
     ro.observe(root)
     ro.observe(deck)
+    if (row) ro.observe(row)
     const content = root.querySelector('.t2-stream-inner')
     if (content) ro.observe(content)
     root.addEventListener('scroll', check, { passive: true })
+    deck.addEventListener('animationend', check) // 入场的 translate 不改变尺寸
     check()
-    return () => { ro.disconnect(); root.removeEventListener('scroll', check) }
+    return () => {
+      ro.disconnect()
+      root.removeEventListener('scroll', check)
+      deck.removeEventListener('animationend', check)
+    }
   }, [rootRef, composerRef, count])
   if (!away) return null
   const done = todos?.filter((x) => x.status === 'completed').length ?? 0
