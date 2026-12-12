@@ -2,11 +2,11 @@ import fc from 'fast-check'
 import { expect, it } from 'vitest'
 import { resolveRenderPage } from '../../frontend/src/amadeus/lib/renderPageLink'
 import { legacyWinRel, slashRel } from '../../frontend/src/amadeus/lib/vaultFiles'
-import { fromAssetUrl, joinRel, normPath, relFrom, toAssetUrl, toDisplayMarkdown, toStoredMarkdown } from './assets'
+import { fromAssetUrl, joinRel, normPath, rebaseFileRefs, relFrom, toAssetUrl, toDisplayMarkdown, toStoredMarkdown } from './assets'
 import { linkMentionInText, mentionHits, noteLinkTargets } from './linkIndex'
 import { decodeCharRefs, linkTarget, parseTags, resolvePageName } from './links'
 import { rewriteNoteRefs } from './rewriteNoteRefs'
-import { parseSearchQuery, tagLineHits } from './tagQuery'
+import { parseSearchQuery, tagLineHits, tagSearchRemote } from './tagQuery'
 
 const runs = { seed: 271279, numRuns: 100 }
 const segment = fc.constantFrom('A', 'a', '课题', 'Å', 'A\u030a', 'İ', 'Plan.fd', 'a.md', 'two words', ' space ')
@@ -105,4 +105,45 @@ it('79fbc3e96 / 3a9211ec6 / 67fbcadf5 • attachments round-trip across folders 
     const example = '\x60' + raw + '\x60'
     expect(toDisplayMarkdown(example, dir)).toBe(example)
   }), runs)
+})
+
+it('30e64a5f7 / 86f49b315 • moving out and back preserves attachment bytes and never repairs an already missing file', async () => {
+  await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 7 }), newline, fc.nat(),
+    fc.constantFrom('%2520', '%20', '%23', '%E5%9B%BE'), async (depth, eol, n, encoded) => {
+      const name = 'x-' + encoded + n + '.png'
+      const has = (p: string) => p === 'notes/' + decodeURIComponent(name)
+      const old = 'notes/post.md', moved = 'other/'.repeat(depth) + 'post.md'
+      const tail = eol + '![](gone.png)' + eol
+      const md = '![](' + name + ')' + tail
+      const result = await rebaseFileRefs(md, old, moved, null, has)
+      expect(result).toBe('![](' + '../'.repeat(depth) + 'notes/' + name + ')' + tail)
+      expect(await rebaseFileRefs(result, moved, old, null, has)).toBe(md)
+    }), runs)
+})
+
+it('a23ce4f7e / 55afc6a5a • retry after a move only rebases first-read links outside metadata and examples', async () => {
+  await fc.assert(fc.asyncProperty(fc.boolean(), newline, fc.integer({ min: 3, max: 12 }), fc.nat(), async (bom, eol, len, id) => {
+    const fresh = '![](fresh' + id + '.png)'
+    const fence = '~'.repeat(len)
+    const intro = (bom ? '\uFEFF' : '') + ['---', 'cover: "' + fresh + '"', '---', fence, fresh, fence, ''].join(eol)
+    const old = '![](photo.png)'
+    const seen = new Set<string>()
+    const move = (text: string, opts: { only?: Set<string>; seen?: Set<string> }) =>
+      rebaseFileRefs(text, 'notes/n.md', 'notes/deep/n.md', null, () => true, opts)
+    const expected = intro + '![](../photo.png)'
+    expect(await move(intro + old, { seen })).toBe(expected)
+    expect(await move(intro + old + eol + fresh, { only: seen })).toBe(expected + eol + fresh)
+  }), runs)
+})
+
+it('f9086a530 • a cloud tag query counts matching documents toward its limit, including late keywords', async () => {
+  await fc.assert(fc.asyncProperty(fc.integer({ min: 50, max: 120 }), fc.integer({ min: 1, max: 8 }), async (skip, limit) => {
+    const paths = Array.from({ length: skip + limit }, (_, i) => String(i).padStart(3, '0') + '.md')
+    const docs = await tagSearchRemote(parseSearchQuery('tag:work needle'), {
+      listTags: async () => [{ tag: 'work/project', count: paths.length }],
+      pagesByTag: async () => paths, allPages: async () => paths, textSearch: async () => [],
+      readText: async path => '#work/project ' + (path >= paths[skip] ? 'needle' : 'other'),
+    }, limit)
+    expect(docs.map(hit => hit.path)).toEqual(paths.slice(skip))
+  }), { ...runs, numRuns: 25 })
 })
