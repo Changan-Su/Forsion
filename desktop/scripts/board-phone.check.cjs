@@ -188,6 +188,13 @@ async function main() {
   fs.mkdirSync(OUT, { recursive: true })
   const have = assetsVersion()
   console.log(`Xuan 构建:${ASSETS}(构建版本 ${have ?? '?'},node_modules manifest ${MANIFEST_VERSION}${have && have !== MANIFEST_VERSION ? ';供给时把 renderer.js 的版本戳改成 manifest 的' : ''})`)
+  // Fail here, not as a canvas that never comes: the stamp must be where the rewrite looks for it.
+  let stamped = null
+  try { stamped = fs.readFileSync(path.join(ASSETS, 'renderer.js'), 'utf8').match(STAMP)?.[2] ?? null } catch { /* no renderer.js */ }
+  if (!stamped) {
+    console.error(`FAIL  ${ASSETS}/renderer.js 里找不到版本戳(ForsionXuanRenderer = { version: "…" }):不是 Xuan 的 assets 目录,或构建改了这一行的写法`)
+    process.exit(1)
+  }
 
   const port = await freePort()
   const origin = `http://localhost:${port}`
@@ -360,7 +367,9 @@ async function main() {
     const box = await rectOf(page, CANVAS)
     let s6 = { tapped: null, drawer: false }
     if (box) {
-      // 画布打开时按内容适配、唯一那个实心矩形落在画布正中:点中间
+      // 先拿选择工具(手机工具岛的缺省工具不一定是它),再点画布中间:打开时按内容适配,唯一那个实心矩形落在正中
+      const sel = await rectOf(page, '.amx-toolbar[data-phone] [data-tool="selection"]')
+      if (sel) { await page.touchscreen.tap(sel.x + sel.w / 2, sel.y + sel.h / 2); await page.waitForTimeout(300) }
       await page.touchscreen.tap(box.x + box.w / 2, box.y + box.h / 2)
       await page.waitForTimeout(600)
       s6 = { tapped: 'touch', drawer: await visible(page, '[data-testid="board-phone-drawer"]') }

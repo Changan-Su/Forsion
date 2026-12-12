@@ -44,7 +44,9 @@ export function AmadeusDrawingView({ leaf, extendView }: ViewProps) {
   // a page's rows at all — the phone's form (the shell only reads `more` there); held sideways / wide the handle goes away and the
   // canvas takes its own menu button back. Invariant: canvas menu button hidden ⇔ its rows are in the page's More menu.
   const phoneForm = usePhoneForm()
-  const pageShell = !preview && inSingleColumnShell() && phoneForm && leaf.loc === 'main'
+  // The page's own view only: a dashboard card, a floating view or a Desk tile also hand over a leaf at loc 'main', but without
+  // extendView — there the More menu belongs to the page around the card, and the canvas keeps its own menu button.
+  const pageShell = !preview && inSingleColumnShell() && phoneForm && !!extendView && leaf.loc === 'main'
   const [shell, setShell] = useState<BoardShell | null>(null)
   const registerShell = useCallback((next: BoardShell) => {
     setShell(next)
