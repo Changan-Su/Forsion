@@ -119,8 +119,12 @@ export interface SyncFeedReport {
   rateLimitedUntil: number | null
   review: SyncReviewItem[]
   failures: SyncFailure[]
+  /** A binding may report a count without listing every failed path. */
+  failuresTotal?: number
   /** 整轮的原因码(phase 为 error / signed-out 时);语言中立,渲染层套文案 */
   error: string | null
+  /** Stable code or transient class, independent of the displayed error detail. */
+  errorCode?: string
   /** Extend marked the first temporary round failure. Keep showing the error in the vault. */
   errorQuiet?: boolean
   /** 点「立即同步」对它有没有用 */

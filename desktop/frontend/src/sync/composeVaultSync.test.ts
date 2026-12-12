@@ -247,6 +247,9 @@ describe('a single file failed', () => {
     }
     expect(marked(false)).toStrictEqual(plain)
     const feeds = marked(true)
+    const [round, otherFeed] = feedsOf(raw({ content: { ...status, error: 'storage is busy', errorCode: 'STORAGE_BUSY', errorClass: 'server' } }))
+    expect(round).toMatchObject({ error: 'storage is busy', errorCode: 'STORAGE_BUSY' })
+    expect(otherFeed).not.toHaveProperty('errorCode')
     expect(feeds).toStrictEqual([
       { ...plain[0], errorQuiet: true, failures: [{ ...plain[0].failures[0], quiet: true }] },
       { ...plain[1], failures: [{ ...plain[1].failures[0], quiet: true }] },

@@ -85,6 +85,7 @@ export function v2Feed(b: StatusBinding & StatusBindingExtras): SyncFeedReport {
     ...(f.maxBytes !== undefined ? { maxBytes: f.maxBytes } : {}),
     ...(f.quiet === true ? { quiet: true } : {}),
   }))
+  const failuresTotal = Math.max(st.failures, b.failuresTotal ?? 0)
   return {
     id,
     engine: 'content',
@@ -98,7 +99,9 @@ export function v2Feed(b: StatusBinding & StatusBindingExtras): SyncFeedReport {
     rateLimitedUntil: b.rateLimitedUntil ?? null,
     review,
     failures,
+    ...(failuresTotal > failures.length ? { failuresTotal } : {}),
     error: phase === 'error' || phase === 'signed-out' ? err ?? st.reason ?? 'error' : null,
+    ...(phase === 'error' && (st.errorCode || st.errorClass) ? { errorCode: st.errorCode || st.errorClass } : {}),
     ...(st.errorQuiet === true ? { errorQuiet: true } : {}),
     canSyncNow: phase !== 'off' && phase !== 'paused' && b.state === 'active',
     ...(st.notice ? { notice: st.notice } : {}),

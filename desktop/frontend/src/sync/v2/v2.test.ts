@@ -82,15 +82,34 @@ describe('v2 feed', () => {
     expect(view).toMatchObject({ state: 'error', error: 'timeout', failures: [file], pendingChanges: 3 })
   })
 
-  it('turns a quiet file-only error into one file notice on retry', () => {
-    const file = { path: 'a.md', reason: 'failed' as const, code: 'timeout' }
-    const b = binding({ status: { ...binding().status, phase: 'error', errorScope: 'files', error: file.code, failures: 1 } })
+  it('reports a failed rename once when the file code differs from the status detail', () => {
+    const file = { path: 'renamed.md', reason: 'failed' as const, code: 'STORAGE_BUSY', retryAt: 70_000 }
+    const b = binding({ status: { ...binding().status, phase: 'error', errorScope: 'files', error: 'storage is busy', failures: 1, pendingChanges: 1 } })
     const waiting = v2Feed({ ...b, failures: [{ ...file, quiet: true }] })
     expect(waiting.phase).toBe('idle')
     const first = takeSyncNotices(takeSyncNotices(null, [v2Feed(binding())]).memo, [waiting])
     expect(first.notices).toEqual([])
     const retry = takeSyncNotices(first.memo, [v2Feed({ ...b, failures: [file] })])
     expect(retry.notices).toMatchObject([{ kind: 'failed', failures: [file] }])
+  })
+
+  it('keeps a manifest 503 and independent file paths even when the error text is identical', () => {
+    const code = 'content_http_503'
+    const status = { ...binding().status, phase: 'error' as const, errorScope: 'round' as const, error: code, failures: 2, pendingChanges: 2 }
+    const files = ['a.md', 'b.md'].map((path) => ({ path, reason: 'failed' as const, code, retryAt: 70_000 }))
+    const first = v2Feed({ ...binding({ status: { ...status, errorQuiet: true } }), failures: files.map((f) => ({ ...f, quiet: true })) })
+    const waiting = takeSyncNotices(takeSyncNotices(null, [v2Feed(binding())]).memo, [first])
+    expect(waiting.notices).toEqual([])
+    const loud = v2Feed({ ...binding({ status }), failures: files })
+    const retry = takeSyncNotices(waiting.memo, [loud])
+    expect(retry.notices).toMatchObject([{ kind: 'error', error: code }, { kind: 'failed', failures: files }])
+    expect(takeSyncNotices(retry.memo, [loud]).notices).toEqual([])
+  })
+
+  it('does not announce completion for a binding with only a failure count', () => {
+    const active = v2Feed(binding({ status: { ...binding().status, phase: 'checking' } }))
+    const idle = v2Feed(binding({ status: { ...binding().status, failures: 1 } }))
+    expect(takeSyncNotices(takeSyncNotices(null, [active]).memo, [idle]).notices).toEqual([])
   })
 
   it('关着 = off;needs-* = paused;没登录 / 断网分开', () => {
@@ -117,7 +136,7 @@ describe('v2 feed', () => {
     const idle = v2Feed(binding()), running = v2Feed(binding({ status: { ...binding().status, phase: 'transferring' } }))
     let r = takeSyncNotices(null, [idle]); r = takeSyncNotices(r.memo, [running])
     r = takeSyncNotices(r.memo, [files])
-    expect(r.notices.map((n) => n.kind)).toEqual(['failed', 'done'])
+    expect(r.notices.map((n) => n.kind)).toEqual(['failed'])
     const old = takeSyncNotices(takeSyncNotices(takeSyncNotices(null, [idle]).memo, [running]).memo, [v2Feed(errored({ errorScope: 'round' }))])
     expect(old.notices.map((n) => n.kind)).toEqual(['error', 'failed']) // 整路级的照旧两条都说
   })

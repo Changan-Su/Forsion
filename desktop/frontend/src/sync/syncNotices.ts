@@ -11,55 +11,58 @@ import type { SyncFailure, SyncFeedPhase, SyncFeedReport, SyncTarget } from '../
 import { vaultReviewCount } from '../../../shared/vaultSync'
 
 export interface FeedMemo {
-  phase: SyncFeedPhase
+  /** Review and completion follow the original subscription, independent of v2-only polls. */
+  phase?: SyncFeedPhase
+  review?: number
   /** First sight of a loud error also counts as seen. */
   errorNotified: boolean
-  /** Only coalesce a retry if both the round and a file deferred the same error. */
-  sharedQuietError?: string
+  retryEpisode: boolean
   failures: Set<string>
-  review: number
 }
 
 export type SyncNotice =
-  | { kind: 'error'; feed: string; vault: SyncFeedReport['vault']; error: string }
+  | { kind: 'error'; feed: string; vault: SyncFeedReport['vault']; error: string; errorCode?: string }
   | { kind: 'failed'; feed: string; vault: SyncFeedReport['vault']; failures: SyncFailure[]; target: SyncTarget }
   | { kind: 'review'; feed: string; vault: SyncFeedReport['vault']; n: number }
   | { kind: 'done'; feed: string; vault: SyncFeedReport['vault'] }
 
 const running = (p: SyncFeedPhase): boolean => p === 'checking' || p === 'transferring' || p === 'starting'
 
-export function takeSyncNotices(memo: Map<string, FeedMemo> | null, feeds: SyncFeedReport[]): { notices: SyncNotice[]; memo: Map<string, FeedMemo> } {
+export function takeSyncNotices(memo: Map<string, FeedMemo> | null, feeds: SyncFeedReport[], errorsOnly = false): { notices: SyncNotice[]; memo: Map<string, FeedMemo> } {
   const next = new Map<string, FeedMemo>()
   const notices: SyncNotice[] = []
   for (const f of feeds) {
     if (f.engine === 'remote' || f.phase === 'off') continue
     const prev = memo?.get(f.id)
-    const review = vaultReviewCount(f)
+    const phase = errorsOnly ? prev?.phase : f.phase
+    const review = errorsOnly ? prev?.review : vaultReviewCount(f)
     const active = running(f.phase)
-    const errorNotified = f.phase === 'error' && !f.errorQuiet
-    const notifyError = errorNotified && !prev?.errorNotified
-    let sharedQuietError = active ? prev?.sharedQuietError : undefined
+    // Only a round explicitly deferred by Extend spans running polls. Older engines re-arm on phase changes.
+    const retryEpisode = (active || f.phase === 'error') && !!(prev?.retryEpisode || f.errorQuiet)
+    const loud = f.phase === 'error' && !f.errorQuiet
+    const errorNotified = loud || (active && retryEpisode && !!prev?.errorNotified)
     // Extend knows when a retry actually ran. Polls during backoff never make a file eligible.
     const failures = new Set(active ? prev?.failures : undefined)
     const fresh: SyncFailure[] = []
     for (const file of f.failures) {
       if (file.quiet) {
-        if (f.errorQuiet && f.error && file.code === f.error) sharedQuietError = f.error
         if (active) failures.delete(file.path)
         continue
       }
-      if (active && prev) continue
+      if ((active && prev) || failures.has(file.path)) continue
       failures.add(file.path)
-      if (!prev || prev.failures.has(file.path)) continue
-      if (notifyError && f.error && prev.sharedQuietError === f.error && file.code === f.error) continue
-      fresh.push(file)
+      if (prev && !prev.failures.has(file.path)) fresh.push(file)
     }
-    next.set(f.id, { phase: f.phase, errorNotified, sharedQuietError, failures, review })
+    next.set(f.id, { phase, errorNotified, retryEpisode, failures, review })
     if (!prev) continue // 第一次看到:只记,不弹
-    if (notifyError) notices.push({ kind: 'error', feed: f.id, vault: f.vault, error: f.error ?? '' })
+    // The feed builders use errorScope to keep file-only errors out of the round channel.
+    if (loud && !prev.errorNotified) notices.push({ kind: 'error', feed: f.id, vault: f.vault, error: f.error ?? '', ...(f.errorCode ? { errorCode: f.errorCode } : {}) })
     if (fresh.length) notices.push({ kind: 'failed', feed: f.id, vault: f.vault, failures: fresh, target: f.target })
-    if (review > 0 && prev.review === 0) notices.push({ kind: 'review', feed: f.id, vault: f.vault, n: review })
-    if (running(prev.phase) && f.phase === 'idle') notices.push({ kind: 'done', feed: f.id, vault: f.vault })
+    if (errorsOnly) continue
+    if (review && prev.review === 0) notices.push({ kind: 'review', feed: f.id, vault: f.vault, n: review })
+    if (prev.phase && running(prev.phase) && f.phase === 'idle' && !f.failures.length && !f.failuresTotal && f.pendingChanges === 0) {
+      notices.push({ kind: 'done', feed: f.id, vault: f.vault })
+    }
   }
   return { notices, memo: next }
 }

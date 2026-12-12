@@ -94,6 +94,8 @@ export interface BindingStatusView {
   error?: string
   /** 有 error 时它是哪一类(Extend 12-09 起):files = 只是有文件在失败退避(那几个在 failures 里);round = 整路级的。老 Extend 不给。 */
   errorScope?: 'files' | 'round'
+  errorCode?: string
+  errorClass?: 'server' | 'timeout' | 'busy'
   errorQuiet?: boolean
   notice?: 'takeover' | 'needs-choice' | 'needs-card' | 'refused'
   reason?: BindingReason
@@ -211,7 +213,7 @@ export interface HumanKindView {
   ask?: 'partial' | 'unknown-off'
   /** 固定位置(只显示)。 */
   root: string | null
-  status: Pick<BindingStatusView, 'phase' | 'lastSyncAt' | 'pendingChanges' | 'failures' | 'error' | 'errorScope' | 'errorQuiet'> & { held: number }
+  status: Pick<BindingStatusView, 'phase' | 'lastSyncAt' | 'pendingChanges' | 'failures' | 'error' | 'errorScope' | 'errorQuiet' | 'errorCode' | 'errorClass'> & { held: number }
   lastRound: LastRoundView | null
   cadence: BindingCadenceView
   /** 云端承载不是我们的、这一轮没碰的份数;其中被老版本按索引改过名的份数。 */

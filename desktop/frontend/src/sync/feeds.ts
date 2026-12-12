@@ -140,6 +140,8 @@ export interface ContentStatusLite {
   error?: string
   /** 有 error 时它是哪一类(Extend 12-09 起):files = 只是有文件在失败退避;round = 整路级的。老 Extend 不给。 */
   errorScope?: 'files' | 'round'
+  errorCode?: string
+  errorClass?: 'server' | 'timeout' | 'busy'
   errorQuiet?: boolean
   deletes?: { latched: boolean; pending: number; token: string; items: Array<{ path: string; side: 'cloud' | 'local' }> }
   skipped?: Array<{ path: string; reason: 'invalid-name' | 'unreadable' | 'too-large'; size?: number; maxBytes?: number }>
@@ -183,7 +185,7 @@ export function contentFeeds(c: ContentStatusLite, ctx: { pinnedRoot: string | n
     ...(c.skipped ?? []).filter((x) => !isNotesPath(x.path)).map<SyncFailure>((x) => ({ path: x.path, reason: x.reason, ...(x.size !== undefined ? { size: x.size } : {}), ...(x.maxBytes !== undefined ? { maxBytes: x.maxBytes } : {}) })),
   ]
   if (main.phase === 'off' || !other.length) return [main]
-  const { errorQuiet: _errorQuiet, ...base } = main
+  const { errorQuiet: _errorQuiet, errorCode: _errorCode, ...base } = main
   return [main, { ...base, id: 'content:other', vault: { root: null, side: 'local' }, scope: { kind: 'vault' }, phase: 'idle', progress: null, review: [], failures: other, error: null, pendingChanges: 0 }]
 }
 
@@ -242,6 +244,7 @@ export function contentFeed(c: ContentStatusLite, ctx: { pinnedRoot: string | nu
     review,
     failures,
     error: phase === 'error' || phase === 'signed-out' ? c.error ?? null : null,
+    ...(phase === 'error' && (c.errorCode || c.errorClass) ? { errorCode: c.errorCode || c.errorClass } : {}),
     ...(c.errorQuiet === true ? { errorQuiet: true } : {}),
     canSyncNow: enabled && !c.paused,
   }

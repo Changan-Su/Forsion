@@ -22,7 +22,7 @@ describe('sync notices', () => {
     const mid = takeSyncNotices(memo, [feed({ phase: 'transferring', failures: [{ path: 'big.mp4', reason: 'too-large', maxBytes: 5 << 20 }] })])
     expect(mid.notices).toEqual([])
     const end = takeSyncNotices(mid.memo, [feed({ phase: 'idle', failures: [{ path: 'big.mp4', reason: 'too-large', maxBytes: 5 << 20 }] })])
-    expect(end.notices.map((n) => n.kind)).toEqual(['failed', 'done'])
+    expect(end.notices.map((n) => n.kind)).toEqual(['failed'])
     expect(end.notices[0]).toMatchObject({ failures: [{ path: 'big.mp4' }] })
     memo = end.memo
     // 下一轮同一个文件还是没传上:不再弹
@@ -62,7 +62,7 @@ describe('temporary sync failures', () => {
     let memo = start()
     for (const phase of ['idle', 'idle', 'checking', 'transferring', 'idle', 'idle'] as const) {
       const tick = takeSyncNotices(memo, [{ ...quiet, phase }])
-      expect(tick.notices.map((n) => n.kind)).toEqual(memo.get(quiet.id)?.phase === 'transferring' ? ['done'] : [])
+      expect(tick.notices).toEqual([])
       expect(tick.memo.get(quiet.id)?.failures.has(file.path)).toBe(false)
       memo = tick.memo
     }
@@ -105,16 +105,23 @@ describe('temporary sync failures', () => {
     expect(takeSyncNotices(waiting.memo, [error]).notices).toMatchObject([{ kind: 'error' }])
   })
 
-  it.each([false, true])('coalesces a jointly deferred failure and keeps unrelated files (observed running: %s)', (running) => {
-    const matching = { ...file, code: 'content_http_503' }
-    const first = takeSyncNotices(start(), [{ ...quietError, failures: [{ ...matching, quiet: true }] }])
-    expect(first.notices).toEqual([])
-    const quota = { ...file, path: 'b.md', code: 'QUOTA' }
-    const both = { ...error, failures: [matching, quota] }
-    const before = running ? takeSyncNotices(first.memo, [feed({ phase: 'checking' })]) : first
-    const retry = takeSyncNotices(before.memo, [both])
-    expect(retry.notices).toMatchObject([{ kind: 'error' }, { kind: 'failed', failures: [quota] }])
-    expect(takeSyncNotices(retry.memo, [both]).notices).toEqual([])
+  it.each(['checking', 'transferring'] as const)('notifies only once across three manifest 503s with %s polls', (phase) => {
+    const active = feed({ phase })
+    let memo = start()
+    const tick = (f: SyncFeedReport) => {
+      const result = takeSyncNotices(memo, [f])
+      memo = result.memo
+      return result.notices.map((n) => n.kind)
+    }
+    expect([quietError, active, error, active, active, error].map(tick)).toEqual([[], [], ['error'], [], [], []])
+    expect([feed(), quietError, active, error].map(tick)).toEqual([[], [], [], ['error']])
+  })
+
+  it('requires a clean result before reporting completion', () => {
+    const active = takeSyncNotices(start(), [feed({ phase: 'checking' })]).memo
+    expect(takeSyncNotices(active, [feed({ pendingChanges: 1 })]).notices).toEqual([])
+    expect(takeSyncNotices(active, [quiet]).notices).toEqual([])
+    expect(takeSyncNotices(active, [feed()]).notices).toMatchObject([{ kind: 'done' }])
   })
 
   it.each(['content_http_503', 'QUOTA'])('keeps an independent new %s file when a quiet round ends', (code) => {

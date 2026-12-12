@@ -24,9 +24,32 @@ const update = (status: Partial<BindingStatusView>, extras: StatusBindingExtras 
 
 afterEach(() => setLocaleGlobal('zh'))
 
+it('keeps review and completion on the original subscription even with intervening v2 polls', () => {
+  installNotificationWiring()
+  const regularPoll = () => useVaultSyncRaw.setState({ legacy: {} })
+  update({})
+  regularPoll()
+  vi.mocked(notifyApp).mockClear()
+  update({ phase: 'checking' })
+  update({ held: 1 })
+  expect(notifyApp).not.toHaveBeenCalled()
+  regularPoll()
+  expect(notifyApp).toHaveBeenCalledTimes(1)
+  expect(notifyApp).toHaveBeenCalledWith(expect.objectContaining({ dedupeKey: 'sync.review:vault:b1' }))
+
+  update({ phase: 'transferring' })
+  regularPoll()
+  update({})
+  expect(notifyApp).toHaveBeenCalledTimes(1)
+  regularPoll()
+  expect(notifyApp).toHaveBeenCalledTimes(2)
+  expect(notifyApp).toHaveBeenLastCalledWith(expect.objectContaining({ event: 'sync.doneOnline' }))
+})
+
 it('delivers v2-only retries once with the localized round explanation and keeps IPC fallbacks', () => {
   installNotificationWiring()
   update({})
+  vi.mocked(notifyApp).mockClear()
   const quota = { path: 'b.md', reason: 'failed' as const, code: 'QUOTA' }
   const file = { path: 'a.md', reason: 'failed' as const, code: 'timeout' }
   update({ failures: 2 }, { failures: [{ ...file, quiet: true }, quota] })
@@ -42,12 +65,16 @@ it('delivers v2-only retries once with the localized round explanation and keeps
   update({})
   for (const locale of ['zh', 'en'] as const) {
     setLocaleGlobal(locale)
-    for (const [error, key] of [
-      ['content_http_503', 'vsync.code.server'], ['timeout', 'vsync.code.timeout'],
-      ["EBUSY: resource busy or locked, open 'a.md'", 'vsync.code.fileBusy'], ['STORAGE_BUSY', 'vsync.code.cloudBusy'],
-    ]) {
+    for (const [error, key, metadata] of [
+      ['content_http_503', 'vsync.code.server', {}], ['timeout', 'vsync.code.timeout', {}],
+      ["EBUSY: resource busy or locked, open 'a.md'", 'vsync.code.fileBusy', {}], ['STORAGE_BUSY', 'vsync.code.cloudBusy', {}],
+      ['storage is busy', 'vsync.code.cloudBusy', { errorCode: 'STORAGE_BUSY', errorClass: 'server' }],
+      ['The operation was aborted due to timeout', 'vsync.code.timeout', { errorClass: 'timeout' }],
+      ['Temporarily unavailable', 'vsync.code.server', { errorClass: 'server' }],
+      ['Text file busy', 'vsync.code.fileBusy', { errorCode: 'ETXTBSY' }],
+    ] as const) {
       vi.mocked(notifyApp).mockClear()
-      const round = { phase: 'error', error, errorScope: 'round' } as const
+      const round = { phase: 'error', error, errorScope: 'round', ...metadata } as const
       update({ ...round, errorQuiet: true })
       expect(notifyApp).not.toHaveBeenCalled()
       update(round)
