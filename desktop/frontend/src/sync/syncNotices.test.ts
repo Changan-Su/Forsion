@@ -41,6 +41,101 @@ describe('sync notices', () => {
   })
 })
 
+describe('temporary sync failures', () => {
+  const file = { path: 'a.md', reason: 'failed' as const, code: 'timeout' }
+  const quiet = feed({ failures: [{ ...file, quiet: true }] })
+  const loud = feed({ failures: [file] })
+  const error = feed({ phase: 'error', error: 'content_http_503' })
+  const quietError = { ...error, errorQuiet: true }
+  const start = () => takeSyncNotices(null, [feed()]).memo
+
+  it('keeps a quiet file out of the memo until a real retry makes it reportable', () => {
+    const first = takeSyncNotices(start(), [quiet])
+    expect(first.notices).toEqual([])
+    expect(first.memo.get(quiet.id)?.failures).toEqual(new Set())
+    const retry = takeSyncNotices(first.memo, [loud])
+    expect(retry.notices).toMatchObject([{ kind: 'failed', failures: [file] }])
+    expect(takeSyncNotices(retry.memo, [loud]).notices).toEqual([])
+  })
+
+  it('does not count polls or intervening rounds during backoff', () => {
+    let memo = start()
+    for (const phase of ['idle', 'idle', 'checking', 'transferring', 'idle', 'idle'] as const) {
+      const tick = takeSyncNotices(memo, [{ ...quiet, phase }])
+      expect(tick.notices.map((n) => n.kind)).toEqual(memo.get(quiet.id)?.phase === 'transferring' ? ['done'] : [])
+      expect(tick.memo.get(quiet.id)?.failures.has(file.path)).toBe(false)
+      memo = tick.memo
+    }
+  })
+
+  it('stays silent when a file succeeds and later has a new quiet failure', () => {
+    let memo = start()
+    for (const f of [quiet, feed(), quiet]) {
+      const tick = takeSyncNotices(memo, [f])
+      expect(tick.notices).toEqual([])
+      memo = tick.memo
+    }
+  })
+
+  it.each(['STORAGE_QUOTA_EXCEEDED', 'CLIENT_UPGRADE_REQUIRED'])('reports %s immediately alongside a quiet file', (code) => {
+    const other = { ...file, path: 'b.md', code }
+    const tick = takeSyncNotices(start(), [feed({ failures: [...quiet.failures, other] })])
+    expect(tick.notices).toMatchObject([{ kind: 'failed', failures: [other] }])
+    expect(tick.memo.get(quiet.id)?.failures).toEqual(new Set([other.path]))
+  })
+
+  it.each([false, true])('reports a quiet round once it becomes loud (observed running: %s)', (running) => {
+    const first = takeSyncNotices(start(), [quietError])
+    expect(first.notices).toEqual([])
+    const waiting = takeSyncNotices(first.memo, [quietError])
+    expect(waiting.notices).toEqual([])
+    const before = running ? takeSyncNotices(waiting.memo, [feed({ phase: 'checking' })]) : waiting
+    expect(before.notices).toEqual([])
+    const retry = takeSyncNotices(before.memo, [error])
+    expect(retry.notices).toMatchObject([{ kind: 'error', error: error.error }])
+    expect(takeSyncNotices(retry.memo, [error]).notices).toEqual([])
+  })
+
+  it('records first sight silently and distinguishes quiet from already loud errors', () => {
+    const seen = takeSyncNotices(null, [error])
+    expect(seen.notices).toEqual([])
+    expect(takeSyncNotices(seen.memo, [error]).notices).toEqual([])
+    const waiting = takeSyncNotices(null, [quietError])
+    expect(waiting.notices).toEqual([])
+    expect(takeSyncNotices(waiting.memo, [error]).notices).toMatchObject([{ kind: 'error' }])
+  })
+
+  it.each([false, true])('coalesces a jointly deferred failure and keeps unrelated files (observed running: %s)', (running) => {
+    const matching = { ...file, code: 'content_http_503' }
+    const first = takeSyncNotices(start(), [{ ...quietError, failures: [{ ...matching, quiet: true }] }])
+    expect(first.notices).toEqual([])
+    const quota = { ...file, path: 'b.md', code: 'QUOTA' }
+    const both = { ...error, failures: [matching, quota] }
+    const before = running ? takeSyncNotices(first.memo, [feed({ phase: 'checking' })]) : first
+    const retry = takeSyncNotices(before.memo, [both])
+    expect(retry.notices).toMatchObject([{ kind: 'error' }, { kind: 'failed', failures: [quota] }])
+    expect(takeSyncNotices(retry.memo, [both]).notices).toEqual([])
+  })
+
+  it.each(['content_http_503', 'QUOTA'])('keeps an independent new %s file when a quiet round ends', (code) => {
+    const first = takeSyncNotices(start(), [quietError])
+    const other = { ...file, path: 'b.md', code }
+    const retry = takeSyncNotices(first.memo, [{ ...error, error: code, failures: [other] }])
+    expect(retry.notices).toMatchObject([{ kind: 'error', error: code }, { kind: 'failed', failures: [other] }])
+  })
+
+  it('leaves offline silent and unmarked errors tied to entering the error phase', () => {
+    const offline = takeSyncNotices(start(), [feed({ phase: 'offline', pendingChanges: 3 })])
+    expect(offline.notices).toEqual([])
+    const first = takeSyncNotices(offline.memo, [error])
+    expect(first.notices).toMatchObject([{ kind: 'error' }])
+    const same = takeSyncNotices(first.memo, [{ ...error, error: 'timeout' }])
+    expect(same.notices).toEqual([])
+    const running = takeSyncNotices(same.memo, [feed({ phase: 'checking' })])
+    expect(takeSyncNotices(running.memo, [error]).notices).toMatchObject([{ kind: 'error' }])
+  })
+})
+
 const rec = (over: Partial<SyncRoundRecord> = {}): SyncRoundRecord => ({
   id: 'r', feed: 'content', engine: 'content', vault: '/v/Notes', target: 'penzor', startedAt: 0, finishedAt: 66_000, completed: true,
   uploaded: 0, downloaded: 0, merged: 0, renamed: 0, deletedCloud: 0, deletedLocal: 0, held: 0, failed: [], failedCount: 0, ...over,

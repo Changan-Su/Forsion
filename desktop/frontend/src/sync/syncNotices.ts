@@ -10,7 +10,15 @@
 import type { SyncFailure, SyncFeedPhase, SyncFeedReport, SyncTarget } from '../../../shared/vaultSync'
 import { vaultReviewCount } from '../../../shared/vaultSync'
 
-export interface FeedMemo { phase: SyncFeedPhase; failures: Set<string>; review: number }
+export interface FeedMemo {
+  phase: SyncFeedPhase
+  /** First sight of a loud error also counts as seen. */
+  errorNotified: boolean
+  /** Only coalesce a retry if both the round and a file deferred the same error. */
+  sharedQuietError?: string
+  failures: Set<string>
+  review: number
+}
 
 export type SyncNotice =
   | { kind: 'error'; feed: string; vault: SyncFeedReport['vault']; error: string }
@@ -27,18 +35,31 @@ export function takeSyncNotices(memo: Map<string, FeedMemo> | null, feeds: SyncF
     if (f.engine === 'remote' || f.phase === 'off') continue
     const prev = memo?.get(f.id)
     const review = vaultReviewCount(f)
-    const paths = new Set(f.failures.map((x) => x.path))
-    if (!prev) { next.set(f.id, { phase: f.phase, failures: paths, review }); continue } // 第一次看到:只记,不弹
-    if (f.phase === 'error' && prev.phase !== 'error') notices.push({ kind: 'error', feed: f.id, vault: f.vault, error: f.error ?? '' })
-    let failures = prev.failures
-    if (!running(f.phase)) {
-      const fresh = f.failures.filter((x) => !prev.failures.has(x.path))
-      if (fresh.length) notices.push({ kind: 'failed', feed: f.id, vault: f.vault, failures: fresh, target: f.target })
-      failures = paths // 好了的那几个也从记账里拿掉:之后再失败还会说
+    const active = running(f.phase)
+    const errorNotified = f.phase === 'error' && !f.errorQuiet
+    const notifyError = errorNotified && !prev?.errorNotified
+    let sharedQuietError = active ? prev?.sharedQuietError : undefined
+    // Extend knows when a retry actually ran. Polls during backoff never make a file eligible.
+    const failures = new Set(active ? prev?.failures : undefined)
+    const fresh: SyncFailure[] = []
+    for (const file of f.failures) {
+      if (file.quiet) {
+        if (f.errorQuiet && f.error && file.code === f.error) sharedQuietError = f.error
+        if (active) failures.delete(file.path)
+        continue
+      }
+      if (active && prev) continue
+      failures.add(file.path)
+      if (!prev || prev.failures.has(file.path)) continue
+      if (notifyError && f.error && prev.sharedQuietError === f.error && file.code === f.error) continue
+      fresh.push(file)
     }
+    next.set(f.id, { phase: f.phase, errorNotified, sharedQuietError, failures, review })
+    if (!prev) continue // 第一次看到:只记,不弹
+    if (notifyError) notices.push({ kind: 'error', feed: f.id, vault: f.vault, error: f.error ?? '' })
+    if (fresh.length) notices.push({ kind: 'failed', feed: f.id, vault: f.vault, failures: fresh, target: f.target })
     if (review > 0 && prev.review === 0) notices.push({ kind: 'review', feed: f.id, vault: f.vault, n: review })
     if (running(prev.phase) && f.phase === 'idle') notices.push({ kind: 'done', feed: f.id, vault: f.vault })
-    next.set(f.id, { phase: f.phase, failures, review })
   }
   return { notices, memo: next }
 }

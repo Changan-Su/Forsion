@@ -18,7 +18,7 @@ import { ensureVaultSyncSubscribed, feedsOf, useVaultSyncRaw } from '../sync/vau
 import { takeSyncNotices, type FeedMemo } from '../sync/syncNotices'
 import { requestVaultSyncPanel } from '../sync/panelBus'
 import { openSyncSettings } from '../sync/vaultSyncActions'
-import { failureText } from '../sync/vaultSyncText'
+import { failureCodeKey, failureText } from '../sync/vaultSyncText'
 import { openPenzorSync, penzorSyncReady } from '../services/syncSetup'
 import { checkQuotaAlerts } from './quotaAlerts'
 
@@ -70,6 +70,15 @@ export function takeFreshNominations<T extends { id: string; action: string }>(a
 
 const tr = (k: string, vars?: Record<string, string | number>): string => useApp.getState().tr(k, vars)
 
+function syncRoundErrorText(error: string): string {
+  if (!error) return translate('vsync.error')
+  // IPC unwraps Electron errors. A filesystem error can still include "EBUSY: …" and a path.
+  const message = ipcErrorText(error)
+  const code = message.replace(/^Error:\s*/, '').split(':', 1)[0]
+  const key = failureCodeKey(code)
+  return key ? translate(key) : message
+}
+
 let installed = false
 export function installNotificationWiring(): void {
   if (installed) return
@@ -87,7 +96,7 @@ export function installNotificationWiring(): void {
     syncMemo = memo
     for (const n of notices) {
       if (n.kind === 'error') {
-        notifyApp({ event: 'sync.error', level: 'error', text: translate('vsync.ntf.error', { name: vaultName(n.vault), e: n.error ? ipcErrorText(n.error) : translate('vsync.error') }), dedupeKey: `sync.error:${n.feed}`, action: viewAction })
+        notifyApp({ event: 'sync.error', level: 'error', text: translate('vsync.ntf.error', { name: vaultName(n.vault), e: syncRoundErrorText(n.error) }), dedupeKey: `sync.error:${n.feed}`, action: viewAction })
       } else if (n.kind === 'failed') {
         const first = n.failures[0]
         const reason = failureText(first, n.target)
@@ -104,7 +113,8 @@ export function installNotificationWiring(): void {
     }
   }
   useVaultSyncRaw.subscribe((st, prev) => {
-    if (st.legacy === prev.legacy && st.entryVaults === prev.entryVaults && st.content === prev.content && st.pinnedRoot === prev.pinnedRoot) return
+    // A binding's first status and its retry can both arrive without a content update.
+    if (st.legacy === prev.legacy && st.entryVaults === prev.entryVaults && st.content === prev.content && st.pinnedRoot === prev.pinnedRoot && st.v2 === prev.v2) return
     onFeeds()
   })
 

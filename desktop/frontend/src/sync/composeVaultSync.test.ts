@@ -232,6 +232,29 @@ describe('a single file failed', () => {
     const round = feedsOf(raw({ content: contentOn({ error: 'Cloud file changed during download', errorScope: 'round', failures }) }))[0]
     expect(round.phase).toBe('error'); expect(round.error).toBe('Cloud file changed during download')
   })
+  it('keeps quiet failures on both content feeds and the round hint only on the main report', () => {
+    const file = { target: 'default', reason: 'timeout', count: 1, retryAt: 70_000 }
+    const main = { ...file, path: 'Amadeus/a.md' }
+    const other = { ...file, path: 'Other/b.md' }
+    const status = contentOn({ error: 'content_http_503', errorScope: 'round', pending: 3, failures: [main, other] })
+    const plain = feedsOf(raw({ content: status }))
+    const marked = (quiet: boolean) => feedsOf(raw({ content: {
+      ...status, errorQuiet: quiet, failures: [{ ...main, quiet }, { ...other, quiet }],
+    } }))
+    for (const f of plain) {
+      expect(f).not.toHaveProperty('errorQuiet')
+      expect(f.failures[0]).not.toHaveProperty('quiet')
+    }
+    expect(marked(false)).toStrictEqual(plain)
+    const feeds = marked(true)
+    expect(feeds).toStrictEqual([
+      { ...plain[0], errorQuiet: true, failures: [{ ...plain[0].failures[0], quiet: true }] },
+      { ...plain[1], failures: [{ ...plain[1].failures[0], quiet: true }] },
+    ])
+    expect(view(feeds)).toMatchObject({
+      state: 'error', error: 'content_http_503', pendingChanges: 3, failures: [{ path: 'a.md', quiet: true }], elsewhere: { errors: 1 },
+    })
+  })
   it('new sync: a lost connection is offline, not an error', () => {
     const v = view(feedsOf(raw({ content: contentOn({ error: 'fetch failed', pending: 3 }) })))
     expect(v.state).toBe('offline')

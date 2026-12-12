@@ -67,6 +67,32 @@ describe('modeFrom / setSyncMode', () => {
 })
 
 describe('v2 feed', () => {
+  it('passes through only true retry hints, keeping the error, failures and pending count visible', () => {
+    const file = { path: 'a.md', reason: 'failed' as const, code: 'EBUSY', retryAt: 70_000 }
+    const status = { ...binding().status, phase: 'error' as const, error: 'timeout', errorScope: 'round' as const, pendingChanges: 3, failures: 1 }
+    const plain = v2Feed({ ...binding({ status }), failures: [file] })
+    expect(plain).not.toHaveProperty('errorQuiet')
+    expect(plain.failures).toStrictEqual([file])
+    const marked = (quiet: boolean) => v2Feed({
+      ...binding({ status: { ...status, errorQuiet: quiet } }), failures: [{ ...file, quiet }],
+    })
+    expect(marked(false)).toStrictEqual(plain)
+    expect(marked(true)).toStrictEqual({ ...plain, errorQuiet: true, failures: [{ ...file, quiet: true }] })
+    const view = composeVaultSync([marked(true)], plain.vault)
+    expect(view).toMatchObject({ state: 'error', error: 'timeout', failures: [file], pendingChanges: 3 })
+  })
+
+  it('turns a quiet file-only error into one file notice on retry', () => {
+    const file = { path: 'a.md', reason: 'failed' as const, code: 'timeout' }
+    const b = binding({ status: { ...binding().status, phase: 'error', errorScope: 'files', error: file.code, failures: 1 } })
+    const waiting = v2Feed({ ...b, failures: [{ ...file, quiet: true }] })
+    expect(waiting.phase).toBe('idle')
+    const first = takeSyncNotices(takeSyncNotices(null, [v2Feed(binding())]).memo, [waiting])
+    expect(first.notices).toEqual([])
+    const retry = takeSyncNotices(first.memo, [v2Feed({ ...b, failures: [file] })])
+    expect(retry.notices).toMatchObject([{ kind: 'failed', failures: [file] }])
+  })
+
   it('关着 = off;needs-* = paused;没登录 / 断网分开', () => {
     expect(v2Feed({ ...binding(), enabled: false }).phase).toBe('off')
     expect(v2Feed(binding({ state: 'needs-choice' })).phase).toBe('paused')

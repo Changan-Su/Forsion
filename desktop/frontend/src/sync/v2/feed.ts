@@ -26,7 +26,7 @@ export interface StatusBindingExtras {
     differsToken?: string
     deletes?: { count: number; latched?: boolean; token: string; items: Array<{ path: string; side: 'cloud' | 'local' }> } | null
   }
-  failures?: Array<{ path: string; reason: SyncFailure['reason']; code?: string; retryAt?: number | null; size?: number; maxBytes?: number }>
+  failures?: SyncFailure[]
   failuresTotal?: number
   rateLimitedUntil?: number | null
 }
@@ -77,9 +77,14 @@ export function v2Feed(b: StatusBinding & StatusBindingExtras): SyncFeedReport {
   const dels = b.review?.deletes
   if (dels && dels.count > 0) review.push({ kind: 'deletes', count: dels.count, items: dels.items, canRestore: true, accountWide: false, ref: { feed: id, bindingId: b.id, token: dels.token } })
   else if (!dels && st.deletesPending > 0) review.push({ kind: 'deletes', count: st.deletesPending, items: [], canRestore: true, accountWide: false, ref: { feed: id, bindingId: b.id } })
-  const failures: SyncFailure[] = b.failures
-    ? b.failures.map((f) => ({ path: f.path, reason: f.reason, ...(f.code ? { code: f.code } : {}), ...(f.retryAt !== undefined ? { retryAt: f.retryAt } : {}), ...(f.size !== undefined ? { size: f.size } : {}), ...(f.maxBytes !== undefined ? { maxBytes: f.maxBytes } : {}) }))
-    : []
+  const failures = (b.failures ?? []).map((f) => ({
+    path: f.path, reason: f.reason,
+    ...(f.code ? { code: f.code } : {}),
+    ...(f.retryAt !== undefined ? { retryAt: f.retryAt } : {}),
+    ...(f.size !== undefined ? { size: f.size } : {}),
+    ...(f.maxBytes !== undefined ? { maxBytes: f.maxBytes } : {}),
+    ...(f.quiet === true ? { quiet: true } : {}),
+  }))
   return {
     id,
     engine: 'content',
@@ -94,6 +99,7 @@ export function v2Feed(b: StatusBinding & StatusBindingExtras): SyncFeedReport {
     review,
     failures,
     error: phase === 'error' || phase === 'signed-out' ? err ?? st.reason ?? 'error' : null,
+    ...(st.errorQuiet === true ? { errorQuiet: true } : {}),
     canSyncNow: phase !== 'off' && phase !== 'paused' && b.state === 'active',
     ...(st.notice ? { notice: st.notice } : {}),
   }

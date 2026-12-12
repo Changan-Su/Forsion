@@ -140,9 +140,10 @@ export interface ContentStatusLite {
   error?: string
   /** 有 error 时它是哪一类(Extend 12-09 起):files = 只是有文件在失败退避;round = 整路级的。老 Extend 不给。 */
   errorScope?: 'files' | 'round'
+  errorQuiet?: boolean
   deletes?: { latched: boolean; pending: number; token: string; items: Array<{ path: string; side: 'cloud' | 'local' }> }
   skipped?: Array<{ path: string; reason: 'invalid-name' | 'unreadable' | 'too-large'; size?: number; maxBytes?: number }>
-  failures?: Array<{ path: string; target: string; reason: string; code?: string; count: number; retryAt: number }>
+  failures?: Array<{ path: string; target: string; reason: string; code?: string; count: number; retryAt: number; quiet?: boolean }>
   rateLimitedUntil?: number
   jobs?: Array<{ path: string; direction: string; state: string; done: number; size: number | null; finishedAt?: number }>
 }
@@ -166,16 +167,24 @@ const CONNECTION = /fetch failed|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETI
 
 const isNotesPath = (p: string): boolean => p.startsWith('Amadeus/')
 
+function contentFailure(f: NonNullable<ContentStatusLite['failures']>[number]): SyncFailure {
+  return {
+    path: notesRel(f.path), reason: 'failed', code: f.code ?? f.reason, retryAt: f.retryAt,
+    ...(f.quiet === true ? { quiet: true } : {}),
+  }
+}
+
 /** 新同步 → feed:笔记那一类算钉住的那个库;别的类(我的资料、日历这些)没传上的单列一路 content:other(不算任何库),
  *  进「别处」—— 不让一个 Plugins/ 里的大文件把同步得好好的库说成「同步出错」。 */
 export function contentFeeds(c: ContentStatusLite, ctx: { pinnedRoot: string | null; signedIn: boolean }): SyncFeedReport[] {
   const main = contentFeed(c, ctx)
   const other: SyncFailure[] = [
-    ...(c.failures ?? []).filter((f) => !isNotesPath(f.path)).map<SyncFailure>((f) => ({ path: f.path, reason: 'failed', code: f.code ?? f.reason, retryAt: f.retryAt })),
+    ...(c.failures ?? []).filter((f) => !isNotesPath(f.path)).map(contentFailure),
     ...(c.skipped ?? []).filter((x) => !isNotesPath(x.path)).map<SyncFailure>((x) => ({ path: x.path, reason: x.reason, ...(x.size !== undefined ? { size: x.size } : {}), ...(x.maxBytes !== undefined ? { maxBytes: x.maxBytes } : {}) })),
   ]
   if (main.phase === 'off' || !other.length) return [main]
-  return [main, { ...main, id: 'content:other', vault: { root: null, side: 'local' }, scope: { kind: 'vault' }, phase: 'idle', progress: null, review: [], failures: other, error: null, pendingChanges: 0 }]
+  const { errorQuiet: _errorQuiet, ...base } = main
+  return [main, { ...base, id: 'content:other', vault: { root: null, side: 'local' }, scope: { kind: 'vault' }, phase: 'idle', progress: null, review: [], failures: other, error: null, pendingChanges: 0 }]
 }
 
 /** 老 Extend 没有只读的 penzor:sync:status、而新同步认领了这个库:说「同步开着」,不去轮询会顺手扫一遍的 penzor:sync:get。 */
@@ -191,7 +200,7 @@ export function contentFeed(c: ContentStatusLite, ctx: { pinnedRoot: string | nu
   const scope = notesScopeOf(c)
   // 只算笔记那一类的(别的类在 contentFeeds 里单列)
   const failures: SyncFailure[] = [
-    ...(c.failures ?? []).filter((f) => isNotesPath(f.path)).map<SyncFailure>((f) => ({ path: notesRel(f.path), reason: 'failed', code: f.code ?? f.reason, retryAt: f.retryAt })),
+    ...(c.failures ?? []).filter((f) => isNotesPath(f.path)).map(contentFailure),
     ...(c.skipped ?? []).filter((x) => isNotesPath(x.path)).map<SyncFailure>((x) => ({ path: notesRel(x.path), reason: x.reason, ...(x.size !== undefined ? { size: x.size } : {}), ...(x.maxBytes !== undefined ? { maxBytes: x.maxBytes } : {}) })),
   ]
   // error 只是某个文件在退避:新 Extend 直接说(errorScope);老的拿报错原文和失败条目的原因比(它俩是同一句话)
@@ -233,6 +242,7 @@ export function contentFeed(c: ContentStatusLite, ctx: { pinnedRoot: string | nu
     review,
     failures,
     error: phase === 'error' || phase === 'signed-out' ? c.error ?? null : null,
+    ...(c.errorQuiet === true ? { errorQuiet: true } : {}),
     canSyncNow: enabled && !c.paused,
   }
 }
