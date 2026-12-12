@@ -481,6 +481,8 @@ export type { WebsiteRelease }
 
 /** 应用内自动更新状态(electron-updater 经 'updater:status' 广播;mac 仅检测)。 */
 export interface UpdaterStatusInfo {
+  /** APK version without enabling desktop-only appVersion capabilities. */
+  installedVersion?: string
   phase: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error' | 'unsupported'
   version?: string
   releaseNotes?: string
@@ -819,6 +821,8 @@ declare global {
       getUpdateRegion?(): Promise<boolean | null>
       /** 下载中换到另一边。 */
       switchUpdateSource?(): Promise<boolean>
+      /** One browser handoff for the checked Android version. Does not change source preferences. */
+      openApkUpdate?(version: string, source: 'auto' | 'website' | 'github'): Promise<boolean>
       /** mac:在浏览器里开这一版 .dmg 的下载链接。 */
       openUpdateInstaller?(): Promise<boolean>
       /** What's new 弹窗正文:官网更新动态的已发布快照;拿不到 = null(退回打包的 CHANGELOG)。 */

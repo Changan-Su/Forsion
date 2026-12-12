@@ -57,7 +57,7 @@ import { refreshMirrorRetirement, useMirrorRetirement, useWatchMirrorRetirement 
 import { takePendingSyncFocus, type SyncFocus } from '../sync/v2/openSyncSettings'
 import { APP_VERSION } from '../changelog'
 import { Markdown } from './Markdown'
-import { UpdateActions, UpdateSourceNote } from './UpdateActions'
+import { UPDATE_ERROR_KEYS, UpdateActions, UpdateSourceNote } from './UpdateActions'
 import { ChangelogEntries, releaseNotesFor } from '../views/ChangelogView'
 import { openWhatsNew } from './WhatsNewDialog'
 import { DefaultModelsPage } from './DefaultModelsPage'
@@ -346,11 +346,6 @@ registerMessages({
   'settingsmodal.status.connPending': { zh: '连接中', en: 'Connecting' },
   'settingsmodal.status.connErr': { zh: '连接失败', en: 'Connection failed' },
 })
-
-/** 更新服务回来的稳定错误代码 → 文案键;其余是原文,照样显示。 */
-const UPDATE_ERROR_KEYS: Record<string, string> = {
-  unreachable: 'about.update.unreachable', 'disk-full': 'about.update.diskFull', 'no-permission': 'about.update.noPermission', 'file-busy': 'about.update.fileBusy',
-}
 
 /** 桌面配置里「重启后自动接着做」那一键(主进程 TanguStoredConfig.autoResumeInterrupted,缺省开)。共享契约 StoredDesktopConfig
  *  在 tangu-agent/contracts 里、这一轮不动它,先在这里补上类型。 */

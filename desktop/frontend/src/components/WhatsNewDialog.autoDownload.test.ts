@@ -12,12 +12,12 @@ beforeEach(async () => {
   vi.resetModules()
   ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
   localStorage.clear(); download.mockClear()
-  window.tangu = { downloadUpdate: download } as any
+  window.tangu = { downloadUpdate: download, getWebsiteReleases: async () => [] } as any
   mod = await import('./WhatsNewDialog')
   const { LocaleProvider } = await import('../i18n')
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
   await act(async () => root.render(React.createElement(LocaleProvider, { children: React.createElement(mod.WhatsNewHost) })))
-})
+}, 30000) // Cold import loads the renderer graph on CI.
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); delete window.tangu })
 
 const emit = (st: any) => act(async () => mod.maybeAutoOpenWhatsNew(st))
@@ -64,4 +64,75 @@ it('after a failed background download was shown, a later successful retry still
   await emit({ ...available, autoDownload: true }) // 6 小时后重试
   await emit({ ...available, autoDownload: true, phase: 'downloaded' })
   expect(dialog()).not.toBeNull()
+})
+
+const click = async (selector: string) => {
+  const element = host.querySelector<HTMLButtonElement>(selector)
+  expect(element, selector).not.toBeNull()
+  await act(async () => element!.click())
+}
+
+it('claims the native bars until the dialog closes and consumes back probes without taking action', async () => {
+  const chrome = await import('@lcl/engine/nativeChrome')
+  const page = chrome.claimNativeChrome({ mode: 'page', title: 'Notes', back: 'Back', onBack() {} })
+  window.tangu!.getWebsiteReleases = async () => []
+  await emit({ ...available, version: '99.0.0' })
+  expect(chrome.nativeChromeState().mode).toBe('hidden')
+  expect(dialog()?.classList.contains('wn-compact')).toBe(true)
+  await click('.wn-history')
+  const back = async (probe = false) => {
+    const e = new CustomEvent('forsion:mobile-back', { cancelable: true, detail: { probe } })
+    await act(async () => { window.dispatchEvent(e) })
+    expect(e.defaultPrevented).toBe(true)
+  }
+  await back(true)
+  expect(host.querySelector('.wn-vers.expanded')).not.toBeNull()
+  await back()
+  expect(host.querySelector('.wn-vers.expanded')).toBeNull()
+  expect(chrome.nativeChromeState().mode).toBe('hidden')
+  await back()
+  expect(chrome.nativeChromeState()).toMatchObject({ mode: 'page', title: 'Notes' })
+  page.release()
+})
+
+it('keeps the offered package independent of article selection and requires confirmation to lose progress', async () => {
+  const swap = vi.fn(async () => true)
+  window.tangu!.switchUpdateSource = swap
+  window.tangu!.getWebsiteReleases = async () => [
+    { version: '99.0.1', date: '', scope: {}, markdown: { en: 'Future' } },
+    { version: '98.0.0', date: '', scope: {}, markdown: { en: 'Earlier' } },
+  ]
+  const status = { ...available, version: '99.0.0', releaseNotes: 'Current', canSwitch: true, size: 224 * 1048576, downloadSize: 32 * 1048576 }
+  await emit(status)
+  expect(host.querySelector('.wn-title')?.textContent).toContain('99.0.0')
+  expect(host.querySelector('.wn-extra')?.textContent).toContain('Earlier')
+  expect(host.querySelector('.upd-src')?.textContent).toContain('32 MB')
+  await click('.wn-ver')
+  expect(host.querySelector('.wn-title')?.textContent).toContain('99.0.1')
+  expect(host.querySelector('.wn-target')?.textContent).toBe('99.0.0')
+  await click('.upd-src-switch')
+  expect(swap).toHaveBeenCalledTimes(1)
+  await emit({ ...status, phase: 'downloading', transferred: 12 * 1048576 })
+  await click('.upd-src-switch')
+  expect(swap).toHaveBeenCalledTimes(1)
+  expect(host.querySelector('.upd-src')?.textContent).toContain('12 MB')
+  await click('.wn-actions .ghost')
+  expect(swap).toHaveBeenCalledTimes(1)
+  await click('.upd-src-switch')
+  await click('.wn-restart')
+  expect(swap).toHaveBeenCalledTimes(2)
+  await emit({ ...status, phase: 'downloaded', canSwitch: false })
+  expect(host.querySelector('.upd-src-switch')).toBeNull()
+  expect(host.querySelector('.wn-more')).toBeNull()
+})
+
+it('shows retry for a failed update without reusing the stale source switch', async () => {
+  const check = vi.fn(async () => ({ phase: 'checking' as const }))
+  window.tangu!.checkForUpdates = check
+  window.tangu!.getWebsiteReleases = async () => []
+  await emit(available)
+  await emit({ ...available, phase: 'error', error: 'disk-full', canSwitch: true })
+  expect(host.querySelector('.upd-src-switch')).toBeNull()
+  await click('.wn-actions .primary')
+  expect(check).toHaveBeenCalledOnce()
 })
