@@ -296,17 +296,35 @@ async function main() {
           check(`${targetName}有下一项可勾选`, await remaining.first().isVisible())
           const newlyTicked = await tickNext(remaining)
           // Only an ask action starts a run. Local actions and compose buttons must not make turn() wait for a request.
-          const actions = target.locator('.iui-actions button.t2-suggest-chip:enabled:visible').filter({ hasNotText: /复制/ })
-          const refine = actions.filter({ hasText: /细化/ })
-          const action = (await refine.count() ? refine : actions).first()
+          const followUp = async card => {
+            const actions = card.locator('.iui-actions button.t2-suggest-chip:enabled:visible').filter({ hasNotText: /复制/ })
+            const refine = actions.filter({ hasText: /细化/ })
+            return (await refine.count() ? refine : actions).first()
+          }
+          let action = await followUp(target)
+          if (versioned && !(await action.isVisible())) {
+            // The model may leave the action on version 1. Reopen it without moving the new tick off the latest card.
+            const toggle = stub.locator('.iui10-stub')
+            await center(toggle)
+            await toggle.click()
+            const body = original.locator('.iui10-body[data-open="true"]:not([inert])')
+            await body.waitFor({ state: 'visible', timeout: 3000 })
+            await body.evaluate(async el => { await Promise.allSettled(el.getAnimations().map(a => a.finished)) })
+            check('第 1 版展开后勾选仍只读', await toggle.getAttribute('aria-expanded') === 'true'
+              && await original.locator('input[type=checkbox]:enabled').count() === 0
+              && await original.locator('input[type=checkbox]:checked').count() === 2)
+            action = await followUp(original)
+            targetName = '第 1 版'
+            ref = sent
+          }
           const available = await action.isVisible()
-          check(available ? `${targetName}存在继续细化的入口` : `模型这次没给追问入口（在${targetName}）`, available)
+          const missing = versioned ? '模型这次没给追问入口（最新版和第 1 版均无）' : '模型这次没给追问入口（在原卡）'
+          check(available ? `${targetName}存在继续细化的入口` : missing, available)
           await center(action)
           const asked = await turn(c, r, null, () => action.click())
           check('卡内追问真实进入新模型轮次', requests.length === before + 2)
-          const done = versioned ? [newlyTicked] : [...ticked, newlyTicked]
-          check(versioned ? '卡内追问写明最新版新勾选的任务已完成' : '卡内追问写明三项已完成', done.every(t => t && asked.req.message.includes(`☑ ${t}`)))
           check(`卡内追问不重复带${targetName}的状态`, !(asked.req.ui_state || []).some(s => s.documentId === ref.documentId && s.callId === ref.callId))
+          check('卡内追问写明三项已完成', [...ticked, newlyTicked].every(t => t && asked.req.message.includes(`☑ ${t}`)))
         } else if (c.kind === 'pick') {
           const expectedImages = c.images.map(img), n = expectedImages.length
           await win.waitForFunction(n => { const imgs = [...document.querySelectorAll('.intelligent-ui img')]; return imgs.length >= n && imgs.every(i => i.complete && i.naturalWidth > 0) }, n, { timeout: 30000 })
