@@ -343,11 +343,20 @@ describe('装配行(源码文本钉)', () => {
   it('agentLoop 只在能力非空时装配 requestClientAction,闭包绑定 runId / sessionId / 能力 / run 信号', () => {
     const src = readFileSync(new URL('../../services/agentLoop.ts', import.meta.url), 'utf-8');
     expect(src).toContain('...(clientCapabilities?.length ? { requestClientAction: makeClientActionRequester({ runId, sessionId, caps: clientCapabilities, runSignal: ac.signal }) } : {}),');
+    // 门禁字面量现在是 prepareToolGate() 的返回值(toolGateCtx = formToolGate ?? await prepareToolGate());
+    // 仍兼容直接写成 `const toolGateCtx = { ... }` 的旧形态。两处都找不到 → 断言拿到 undefined,照样红。
+    function returnedLiteral(fn: ts.FunctionDeclaration): ts.ObjectLiteralExpression | undefined {
+      for (const stmt of fn.body?.statements ?? []) {
+        if (ts.isReturnStatement(stmt) && stmt.expression && ts.isObjectLiteralExpression(stmt.expression)) return stmt.expression;
+      }
+      return undefined;
+    }
     function findToolGateCtx(node: ts.Node): ts.ObjectLiteralExpression | undefined {
       if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === 'toolGateCtx'
         && node.initializer && ts.isObjectLiteralExpression(node.initializer)) {
         return node.initializer;
       }
+      if (ts.isFunctionDeclaration(node) && node.name?.text === 'prepareToolGate') return returnedLiteral(node);
       return ts.forEachChild(node, findToolGateCtx);
     }
 
