@@ -21,7 +21,7 @@ import { SEALED_BASES, parseAddonDataChoices, validAddonId, validBasePackage, ty
 
 export const ADDON_DATA_ACCESS_FILE = 'addon-data-access.json'
 /** ok:false = 读不出来(不知道)。 */
-export type AddonDataChoicesRead = { ok: true; choices: AddonDataChoices } | { ok: false }
+export type AddonDataChoicesRead = { ok: true; choices: AddonDataChoices; revision?: string } | { ok: false }
 /** 一次改动:原插件包名 → true / false / null(null = 删掉这一项,回到没表态)。整个 patch 为 null = 这个拓展的选择全删。 */
 export type AddonDataPatch = Record<string, boolean | null> | null
 
@@ -43,8 +43,8 @@ export function createAddonDataAccess(o: { home(): string; broadcast?(r: AddonDa
    *  expect(⑯ 比较后写,12-12):给了就在同一次写里先按读出来的口径比对这几项,全部相等才写;不等 → changed + 此刻的值,
    *  读不出 → unreadable(不抛),都不写(shared/addonDataAccess.ts AddonDataSetResult)。不给 = 与以前逐字相同。 */
   function update(addonId: string, patch: AddonDataPatch): Promise<AddonDataChoicesRead>
-  function update(addonId: string, patch: AddonDataPatch, expect: AddonDataExpect): Promise<AddonDataSetResult>
-  function update(addonId: string, patch: AddonDataPatch, expect?: AddonDataExpect): Promise<AddonDataChoicesRead | AddonDataSetResult> {
+  function update(addonId: string, patch: AddonDataPatch, expect: AddonDataExpect, revision?: string): Promise<AddonDataSetResult>
+  function update(addonId: string, patch: AddonDataPatch, expect?: AddonDataExpect, revision?: string): Promise<AddonDataChoicesRead | AddonDataSetResult> {
     return serial(async (): Promise<AddonDataChoicesRead | AddonDataSetResult> => {
       if (!validAddonId(addonId) || !MARKET_ITEM_ID.test(addonId)) throw new Error('addon data access: bad add-on id (only Store add-ons)')
       const entries = patch === null ? [] : Object.entries(patch)
@@ -53,6 +53,8 @@ export function createAddonDataAccess(o: { home(): string; broadcast?(r: AddonDa
         if (value === true && SEALED_BASES.has(base)) throw new Error(`addon data access: "${base}" keeps credentials in its data; add-ons can't read it`)
       }
       const expected = expect === undefined ? null : Object.entries(expect)
+      if (revision !== undefined && (!revision || !expected || !patch || entries.length !== 1 || entries[0][1] !== null
+        || expected.length !== 1 || expected[0][0] !== entries[0][0] || expected[0][1] !== true)) throw new Error('invalid grant cleanup')
       if (expected) for (const [base, value] of expected) if (!validBasePackage(base) || (value !== null && typeof value !== 'boolean')) throw new Error('addon data access: bad choice')
       // 在原文上只动目标那一行(别的行、这一行里看不懂的键原样留着);读不出 / 形状不对 = 不知道,拒写
       let raw: { v: 1; choices: Record<string, unknown> } & Record<string, unknown>
@@ -69,6 +71,13 @@ export function createAddonDataAccess(o: { home(): string; broadcast?(r: AddonDa
         raw = { v: 1, choices: {} }
         seen = blank()
       }
+      // A grant may be renewed with the very same value in another window. Check its
+      // receipt under the same lock as the choice, including after a restart.
+      const revisions = raw.grantRevisions ?? {}
+      if (typeof revisions !== 'object' || Array.isArray(revisions)) throw new Error('bad grant revisions')
+      const byAddon = revisions as Record<string, Record<string, string>>
+      const grants = byAddon[addonId] ?? {}
+      if (typeof grants !== 'object' || Array.isArray(grants)) throw new Error('bad grant revision row')
       // ⑯ 比较后写:渲染层读到的是读出来的口径(封存原插件手写的 true 读出来是 false),比的也是它;都对得上才往下写
       if (expected) {
         const current: Record<string, boolean | null> = {}
@@ -76,7 +85,7 @@ export function createAddonDataAccess(o: { home(): string; broadcast?(r: AddonDa
         for (const [base, want] of expected) {
           const v = seen[addonId]?.[base]
           current[base] = typeof v === 'boolean' ? v : null
-          if (current[base] !== want) same = false
+          if (current[base] !== want || (revision !== undefined && grants[base] !== revision)) same = false
         }
         if (!same) return { ok: false, reason: 'changed', current }
       }
@@ -88,6 +97,15 @@ export function createAddonDataAccess(o: { home(): string; broadcast?(r: AddonDa
         if (Object.keys(row).length) raw.choices[addonId] = row
         else delete raw.choices[addonId]
       }
+      const receipt = entries.some(([, v]) => v === true) ? randomBytes(16).toString('hex') : undefined
+      for (const [base, value] of entries) {
+        if (value === true && receipt) grants[base] = receipt
+        else delete grants[base]
+      }
+      if (patch && Object.keys(grants).length) byAddon[addonId] = grants
+      else delete byAddon[addonId]
+      if (Object.keys(byAddon).length) raw.grantRevisions = byAddon
+      else delete raw.grantRevisions
       const text = JSON.stringify(raw, null, 2)
       await mkdir(o.home(), { recursive: true })
       const tmp = `${file()}.${randomBytes(4).toString('hex')}.tmp`
@@ -97,7 +115,7 @@ export function createAddonDataAccess(o: { home(): string; broadcast?(r: AddonDa
       } catch (e) { await rm(tmp, { force: true }).catch(() => {}); throw e }
       const out: AddonDataChoicesRead = { ok: true, choices: parseAddonDataChoices(text) }
       o.broadcast?.(out)
-      return out
+      return receipt ? { ...out, revision: receipt } : out
     })
   }
 

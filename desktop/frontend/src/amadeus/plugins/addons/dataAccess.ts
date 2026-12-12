@@ -73,20 +73,23 @@ export function addonDataChoicesOf(addonId: string): Record<string, boolean> | n
 export const addonDataChoicesState = (): AddonDataChoicesState => state
 
 /** 写(经主进程)。patch:原插件包名 → true / false / null(删,回到没表态);null = 这个拓展的全删。成功后缓存跟主进程回来的那份。 */
-export async function setAddonDataChoices(addonId: string, patch: Record<string, boolean | null> | null): Promise<void> {
+export async function setAddonDataChoices(addonId: string, patch: Record<string, boolean | null> | null): Promise<string | undefined> {
   const b = bridge()
   if (!b) throw new Error('Saving this choice is not available here')
   if (patch) for (const [base, v] of Object.entries(patch)) if (v === true && SEALED_BASES.has(base)) throw new Error(`"${base}" keeps credentials in its data; add-ons can't read it`)
   const r = await b.set(addonId, patch)
   state = choicesStateOf(r)
   emit()
+  if (state.status !== 'ok') throw new Error('The saved choices could not be read')
+  const revision = (r as { revision?: unknown }).revision
+  return typeof revision === 'string' ? revision : undefined
 }
 
 /** A stale Store grant must not carry over to another package. Never erase a newer local refusal. */
-export async function unsetStaleGrant(addonId: string, pkg: string): Promise<boolean> {
-  const result = await bridge()?.set(addonId, { [pkg]: null }, { [pkg]: true })
-  if (result?.ok) { gen++; state = choicesStateOf(result); emit(); return true }
-  return result?.reason === 'changed' && result.current[pkg] !== true
+export async function unsetStaleGrant(addonId: string, pkg: string, revision: string): Promise<'closed' | 'newer' | 'retry'> {
+  const result = await bridge()?.clearGrant(addonId, pkg, revision)
+  if (result?.ok) { gen++; state = choicesStateOf(result); emit(); return 'closed' }
+  return result?.reason === 'changed' ? 'newer' : 'retry'
 }
 
 /** 选择变了(读到 / 读不出 / 主进程广播 / 写成了)就叫一声;不顺带读(control.ts 体检据此接上:R2 P1-5,读到之后样例再发)。返回退订。 */

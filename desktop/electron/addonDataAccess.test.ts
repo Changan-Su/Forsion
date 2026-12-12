@@ -198,3 +198,17 @@ describe('比较后写(expect,⑯)', () => {
     await expect(s.update(ADDON, { flashcards: true }, { flashcards: 'yes' as unknown as boolean })).rejects.toThrow(/bad choice/)
   })
 })
+
+it('R2-6 rejects a stale grant cleanup after a same-value write across hosts', async () => {
+  const h = home()
+  const s = createAddonDataAccess({ home: () => h })
+  const first = await s.update(ADDON, { flashcards: true, tally: true })
+  if (!first.ok) throw Error('write failed')
+  await s.update(ADDON, { flashcards: true })
+  const reopened = createAddonDataAccess({ home: () => h })
+  await expect(reopened.update(ADDON, { flashcards: null }, { tally: true }, first.revision)).rejects.toThrow('invalid grant cleanup')
+  const stale = await reopened.update(ADDON, { flashcards: null }, { flashcards: true }, first.revision)
+  expect(stale).toMatchObject({ ok: false, reason: 'changed' })
+  expect(await reopened.grant(ADDON, 'flashcards')).toBe(true)
+  expect((await reopened.update(ADDON, { tally: null }, { tally: true }, first.revision)).ok).toBe(true)
+})

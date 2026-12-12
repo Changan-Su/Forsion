@@ -48,6 +48,7 @@ beforeEach(() => {
     authStatus: async () => ({ loggedIn: true, accountId: acct }),
     marketDetail: vi.fn(async () => ({ id: ITEM, addon: { kind: 'feature', parents: [{ id: 'p-tally', name: 'Tally', packageId: 'tally' }, { id: 'p-aux', name: 'Aux', packageId: 'aux' }] } })),
     addonDataAccess: {
+      installedDigest: vi.fn(async () => 'old'),
       get: vi.fn(async () => (getOk ? { ok: true, choices } : { ok: false })),
       set: vi.fn(async (addonId: string, patch: Record<string, boolean>) => { choices[addonId] = { ...(choices[addonId] ?? {}), ...patch }; return { ok: true, choices } }),
       onChanged: () => () => {},
@@ -147,7 +148,39 @@ describe('G-ui: the "Read data" switch when the account is slow or a push fails'
     expect(puts()).toHaveLength(1)
   })
 
+  it.each(['digest', 'instance', 'missing', 'installed', 'local-repack'])('R2-1 settings keeps the local grant and asks again on %s mismatch', async (kind) => {
+    const ok = realFetch()
+    let clicked = false
+    cloudFetch.mockImplementation(async (req: Req) => {
+      if (req.path !== '/market/subscriptions') return ok(req)
+      if (!clicked && kind === 'missing') return { status: 503 }
+      return { status: 200, json: { caps: ['grant-patch'], items: [{ ...listed().json.items[0],
+        subscriptionId: clicked && kind === 'instance' ? 'second' : 'first', digest: kind === 'installed' || (clicked && kind === 'digest') ? 'new' : 'old' }] } }
+    })
+    await mount(['tally'])
+    clicked = true
+    if (kind === 'local-repack') (window.tangu as any).addonDataAccess.installedDigest.mockResolvedValue('other')
+    await act(async () => sw('tally').click()); await settle()
+    const { replayDataChoices } = await import('../services/marketSubscriptions')
+    await replayDataChoices(acct)
+    expect(puts()).toEqual([])
+    expect(choices[ID]).toEqual({ tally: true })
+    expect(el('tally')!.dataset.addonDataState).toBe('undecided')
+  })
+
+  it('R2-1 compares the value seen before the click, not a concurrent answer', async () => {
+    const ok = realFetch()
+    account = { 'p-tally': false }
+    cloudFetch.mockImplementation(async (r: Req) => r.path !== '/market/subscriptions' ? ok(r)
+      : { status: 200, json: { caps: ['grant-patch'], items: [{ ...listed().json.items[0], subscriptionId: 'first', digest: 'old' }] } })
+    await mount(['tally'])
+    account = {}
+    await act(async () => sw('tally').click()); await settle()
+    expect(puts()[0]?.body).toMatchObject({ expect: { dataAccess: { 'p-tally': false } } })
+  })
+
   it('A4 a concurrent matching choice is already settled', async () => {
+    ;(window.tangu as any).addonDataAccess.installedDigest.mockResolvedValue('pack')
     const ok = realFetch()
     cloudFetch.mockImplementation(async (req: Req) => {
       if (req.method === 'PUT') return { status: 409, json: { error: 'market_stale', reason: 'changed', values: { digest: 'pack', dataAccess: { 'p-tally': true } } } }

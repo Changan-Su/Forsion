@@ -71,6 +71,8 @@ beforeEach(() => {
   cloudFetch.mockClear()
   have = new Set()
   routes = {
+    'GET /market/subscriptions': () => ({ status: 200, json: { items: [] } }),
+    'GET /market/subscriptions/collections': () => ({ status: 200, json: { items: [] } }),
     'GET /features': () => ({ status: 200, json: { market_addons: true } }),
     'GET /market/mine': () => ({ status: 200, json: { items: [{ id: 'own1' }] } }),
     'GET /market/mine/collections': () => ({ status: 200, json: { limit: 50, itemsMax: 50, items: [] } }),
@@ -273,7 +275,29 @@ describe('collections in the Add-ons tab', () => {
     expect(calls('PUT', '/market/items/a1/subscription').map((r) => r.body)).toEqual([{ ifSubscribed: true, dataAccessPatch: { 'p-tally': true }, expect: { subscriptionId: 'instance', digest: 'shown', dataAccess: { 'p-tally': null } } }])
   })
 
-  it('C3: one data row per original the code add-ons sit on (content: none); unticked → kept here and on the account as "no" for each one subscribed', async () => {
+  it('R2-8 an explicit collection recheck overrides the old local refusal', async () => {
+    const slug = 'market-00000000-0000-4000-8000-000000000001'
+    localStorage.setItem('forsion.addonGrantReview.v1.' + JSON.stringify([slug, 'tally']), 'review')
+    const choices: Record<string, { tally: boolean }> = { [slug]: { tally: false } }
+    ;(window as any).tangu.addonDataAccess = {
+      get: async () => ({ ok: true, choices }), onChanged: () => () => {},
+      set: async (id: string, patch: any) => { choices[id] = patch; return { ok: true, choices } },
+    }
+    routes['GET /market/subscriptions'] = () => ({ status: 200, json: { caps: ['grant-patch'], items: [{ itemId: 'a1', digest: 'shown', subscriptionId: 'instance' }] } })
+    routes['GET /market/items/p-tally/addons'] = () => ({ status: 200, json: { items: [addon('a1', { digest: 'shown', installSlug: slug })] } })
+    routes['GET /market/collections/c1'] = () => ({ status: 200, json: { ...DETAIL, items: [{ ...DETAIL.items[0], item: addon('a1', { installSlug: slug }) }] } })
+    routes['PUT /market/items/a1/subscription'] = () => ({ status: 200, json: {} })
+    await mountTab()
+    await click(q('[data-collection-open="c1"]'))
+    await click(q('[data-collection-subscribe="c1"]'))
+    expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('undecided')
+    await click(q('[data-addon-data-row="tally"] input'))
+    await click(q('[data-collection-confirm-go]'))
+    expect(choices[slug]).toEqual({ tally: true })
+    expect(calls('PUT')[0].body).toMatchObject({ dataAccessPatch: { 'p-tally': true } })
+  })
+
+  it('C3: a collection default respects each earlier refusal locally and on the account', async () => {
     const SL = (id: string) => `market-00000000-0000-4000-8000-0000000000${id === 'a1' ? '01' : '02'}`
     // a2 was set to "no" on this device before (subscribed alone, then switched off): a ticked collection row never widens it
     const choices: Record<string, Record<string, boolean>> = { [SL('a2')]: { tally: false } }
@@ -288,10 +312,6 @@ describe('collections in the Add-ons tab', () => {
     await click(q('[data-collection-open="c1"]'))
     await click(q('[data-collection-subscribe="c1"]'))
     expect(qa('[data-collection-confirm] [data-addon-data-row]').map((r) => [r.dataset.addonDataRow, r.dataset.addonDataOn])).toEqual([['tally', 'on']])
-    await click(q('[data-addon-data-row="tally"] input[type="checkbox"]'))
-    expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('off')
-    await click(q('[data-addon-data-row="tally"] input[type="checkbox"]'))
-    expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('on')
     await click(q('[data-collection-confirm-go]'))
     expect(choices).toEqual({ [SL('a1')]: { tally: true }, [SL('a2')]: { tally: false } })
     expect(calls('PUT').map((r) => [r.path, r.body])).toEqual([['/market/items/a1/subscription', { dataAccess: { 'p-tally': true } }], ['/market/items/a2/subscription', { dataAccess: { 'p-tally': false } }]])
@@ -682,7 +702,7 @@ describe('S9: subscribe to all with a skip list', () => {
     expect(q('[data-collection-confirm-note="undo-failed"]')).toBeNull()
   })
 
-  it('A4 one click removes only retryable entries it marked and refreshes, leaving limit untouched', async () => {
+  it('R2-10 one click refreshes without undoing concurrent seen marks or adding limit entries', async () => {
     routes['GET /market/mine'] = S9_MINE
     routes['GET /market/subscriptions'] = () => ({ status: 200, json: { items: [], caps: ['seen-delta'] } })
     routes['GET /market/subscriptions/collections'] = () => ({ status: 200, json: { caps: ['seen-delta'], items: [
@@ -696,8 +716,9 @@ describe('S9: subscribe to all with a skip list', () => {
     await click(q('[data-collection-open="c1"]'))
     await click(q('[data-collection-subscribe="c1"]'))
     await click(q('[data-collection-confirm-go]'))
-    expect(calls('PUT', '/market/collections/c1/seen').map((r) => r.body)).toEqual([{ remove: ['late'] }])
-    expect(calls('GET', '/market/subscriptions/collections')).toHaveLength(2)
+    expect(calls('PUT', '/market/collections/c1/seen')).toEqual([])
+    const order = cloudFetch.mock.calls.map(([r]) => r.path)
+    expect(order.lastIndexOf('/market/subscriptions/collections')).toBeGreaterThan(order.indexOf('/market/collections/c1/subscribe'))
   })
 
   it('a skipped entry the server says is no longer in the collection says so; an entry left to try again is taken out of seen', async () => {

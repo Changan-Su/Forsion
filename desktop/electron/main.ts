@@ -39,6 +39,7 @@ import { createPluginSandbox, readSandboxManifest, sandboxSeedPlugins, type Plug
 import { copyPluginPackage, createPluginStage, StageError, STAGE_MESSAGES } from './pluginStage'
 import { createAddonSampleRunner } from './addonSamples'
 import { createAddonRebase, createFolderLock, sanitizeRebaseRecords, type RebaseJob } from './addonRebase'
+import { addonFolderDigest } from './addonDigest'
 import { createAddonDataAccess, type AddonDataPatch } from './addonDataAccess'
 import type { AddonDataExpect } from '../shared/addonDataAccess'
 import { getProduct } from './productsRegistry'
@@ -189,7 +190,7 @@ import { logActivity, setActivityLogEnabled, pruneActivity, exportActivity, flus
 import { createSampler, nativeProbe } from './activeWindow'
 import { initPluginAddons, pluginAddonsEnabled } from './pluginAddonsFlag'
 import { KNOWN_APPS } from '../shared/knownApps'
-import { bindRecipeToPlugin, effectivePluginId } from '../shared/products'
+import { bindRecipeToPlugin, effectivePluginId, MARKET_ITEM_ID } from '../shared/products'
 import { supersededPluginDirs } from './supersededPlugins'
 import { MARKET_INSTALL_DIR } from '../shared/pluginAliases'
 import { BROWSER_PARTITION, GUEST_ALLOWED_PERMISSIONS } from '../shared/browser'
@@ -7089,15 +7090,27 @@ const addonDataAccess = createAddonDataAccess({
   home: forsionHomeDir,
   broadcast: (r) => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send('addons:dataAccess:changed', r) },
 })
+ipcMain.handle('addons:dataAccess:installedDigest', (e, slug: unknown) => {
+  if (!isTrustedSender(e) || !pluginAddonsEnabled() || typeof slug !== 'string' || !MARKET_ITEM_ID.test(slug)) return undefined
+  return pluginFolderLock(`plugins/${slug}`, () => addonFolderDigest(join(forsionHomeDir(), 'plugins', slug)))
+})
 ipcMain.handle('addons:dataAccess:get', (e) => (isTrustedSender(e) && pluginAddonsEnabled() ? addonDataAccess.read() : { ok: false }))
 // 只收主窗、商店窗(确认卡;桌面上商店是 id 为 market 的浮窗)和设置窗(原插件页「拓展」一节),插件拓展开着时
-ipcMain.handle('addons:dataAccess:set', (e, addonId: unknown, patch: unknown, expect?: unknown) => {
+function requireAddonDataUi(e: Electron.IpcMainInvokeEvent) {
   const builtinWin = (id: 'settings' | 'market'): BrowserWindow | null => {
     const w = floatingTargets.get(id)?.builtin === id ? floatingWindows.get(id) : undefined
     return w && !w.isDestroyed() ? w : null
   }
   const fromUi = [mainWindow, builtinWin('settings'), builtinWin('market')].some((w) => !!w && !w.isDestroyed() && e.sender === w.webContents)
   if (!isTrustedSender(e) || !fromUi || !pluginAddonsEnabled()) throw new Error('not available here')
+}
+ipcMain.handle('addons:dataAccess:clearGrant', (e, addonId: unknown, pkg: unknown, revision: unknown) => {
+  requireAddonDataUi(e)
+  if (typeof addonId !== 'string' || typeof pkg !== 'string' || typeof revision !== 'string' || !revision) throw new Error('bad request')
+  return addonDataAccess.update(addonId, { [pkg]: null }, { [pkg]: true }, revision)
+})
+ipcMain.handle('addons:dataAccess:set', (e, addonId: unknown, patch: unknown, expect?: unknown) => {
+  requireAddonDataUi(e)
   if (typeof addonId !== 'string' || (patch !== null && (!patch || typeof patch !== 'object' || Array.isArray(patch)))) throw new Error('bad request')
   if (expect === undefined) return addonDataAccess.update(addonId, patch as AddonDataPatch)
   // 比较后写(后续小包 G ⑯):expect = 原插件包名 → 此刻应是的值(null = 没设过),同一次写盘里比对,不等不写

@@ -25,7 +25,7 @@ import {
   retryLater, runCollectionPlan, seenAfterEach, seenAfterOneClick, seenAll, setCollectionSeen, SkipUnknownError, SUBSCRIBED_GONE, unsubscribeCollection,
   type CollectionDetail, type CollectionEntry, type CollectionPlan, type CollectionRecord, type CollectionSummary, type MyCollection, type PlanBaseRead, type PlanEntry, type RunResult, type SubscribedCollection,
 } from '../services/marketCollections'
-import { closingGrant, confirmGrant, hasMarketCap, listSubscriptions, needsGrantReview, prepareMarketCaps, collectionSubsKnown, collectionSubsNow, currentAccount, dataChoicesNow, isContentAddon, localBase, markInstalledHere, myItemIds, myItemIdsKnown, pluginBySlug, sendNewDataChoice, SubscriptionError } from '../services/marketSubscriptions'
+import { closingGrant, confirmGrant, needsGrantReview, prepareMarketCaps, collectionSubsKnown, collectionSubsNow, currentAccount, dataChoicesNow, isContentAddon, localBase, markInstalledHere, myItemIds, myItemIdsKnown, pluginBySlug, sendNewDataChoice, SubscriptionError } from '../services/marketSubscriptions'
 import { ADDONS_SETTING, AddonDataRows, AddonRow, AddonSubscribe, canSubscribeHere, initialDataChoices, sizeText, useAccount, usePluginsLoaded, type AddonStore } from './MarketAddons'
 import { addonDataChoicesOf, loadAddonDataChoices, setAddonDataChoices } from '@amadeus/plugins/addons/dataAccess'
 import { SEALED_BASES } from '../../../shared/addonDataAccess'
@@ -438,11 +438,11 @@ function CollectionSubscribeDialog({ c, parentId, entries: original, mode, sub, 
   // "Built in" comes with the plugin's add-on list (a collection's entries do not carry it)
   useEffect(() => {
     let active = true
-    void Promise.all([prepareMarketCaps(account), listAllMarketAddons(parentId, 'default').catch(() => null)]).then(([, p]) => {
+    void Promise.all([prepareMarketCaps(account), listAllMarketAddons(parentId, 'default').catch(() => null)]).then(([patch, p]) => {
       if (!active) return
       const items = p?.items ?? []
       setAbsorbed(new Map(items.filter((x) => x.absorbed).map((x) => [x.id, x.absorbed!.version])))
-      setListed(new Map(hasMarketCap(account, 'grant-patch') ? items.map((x) => [x.id, x.card]) : []))
+      setListed(new Map(patch ? items.map((x) => [x.id, x.card]) : []))
     })
     return () => { active = false }
   }, [parentId, account])
@@ -494,11 +494,6 @@ function CollectionSubscribeDialog({ c, parentId, entries: original, mode, sub, 
     setBusy(true); setError('')
     try {
       const placedFolders: string[] = []
-      // POST returns outcomes, but not which seen marks existed before this click.
-      const before = mode === 'all' && hasMarketCap(account, 'seen-delta') ? await listSubscribedCollections() : null
-      const wasSeen = new Set(before?.find((s) => s.id === c.id)?.seen)
-      let fresh: ReturnType<typeof listSubscriptions> | undefined
-      const readNew = hasMarketCap(account, 'grant-patch') ? () => fresh ??= listSubscriptions() : undefined
       const env = liveRunEnv({
         collectionId: c.id, mode, account, currentAccount,
         // S9: the skip list goes only to a server that said so for this account and says so again now (an older server:
@@ -512,7 +507,7 @@ function CollectionSubscribeDialog({ c, parentId, entries: original, mode, sub, 
           const slug = card.installSlug
           const parents = card.addon?.parents ?? []
           if (!slug || !MARKET_ITEM_ID.test(slug) || isContentAddon(card) || !parents.length) return
-          // the card's rows are per original, not per add-on: never widen a "no" this device already has for this add-on;
+          // A default cannot override a local refusal. An explicit decision on this card can.
           // this device's choices unknown → only the card's "no"s are kept (a "yes" could widen a "no" it can't see)
           await loadAddonDataChoices()
           const local = addonDataChoicesOf(slug)
@@ -520,11 +515,12 @@ function CollectionSubscribeDialog({ c, parentId, entries: original, mode, sub, 
             if (undecided.has(p.packageId)) return []
             const yes = !SEALED_BASES.has(p.packageId) && dataValue[p.packageId] !== false
             if (yes && local === null) return []
-            return [[p.packageId, yes && local?.[p.packageId] !== false]]
+            return [[p.packageId, yes && (Object.hasOwn(readData, p.packageId) || local?.[p.packageId] !== false)]]
           })) as Record<string, boolean>
           if (parents.some((p) => undecided.has(p.packageId) && closingGrant(slug, p.packageId))) throw new DataChoiceNotSavedError()
           if (!Object.keys(data).length) return
-          const saved = await setAddonDataChoices(slug, data).then(() => true, () => false)
+          const receipt = await setAddonDataChoices(slug, data).then((revision) => ({ revision }), () => null)
+          const saved = !!receipt
           if (saved) for (const pkg of Object.keys(data)) confirmGrant(slug, pkg)
           // not kept: read what this device has now from the main process (this window's copy may be older)
           const here = saved ? { ...data } : await dataChoicesNow(slug)
@@ -532,7 +528,7 @@ function CollectionSubscribeDialog({ c, parentId, entries: original, mode, sub, 
           const kept = saved || !Object.entries(data).some(([pkg, v]) => v === false && !SEALED_BASES.has(pkg) && (here === null || here[pkg] === true))
           if (!saved && kept) panelToast(t('market.subs.data.notSaved', { name: card.name }), true)
           // the account gets the card's choice either way (noted first: one that does not land is sent again later)
-          await sendNewDataChoice(account, card.id, Object.fromEntries(parents.filter((p) => Object.hasOwn(data, p.packageId)).map((p) => [p.id, data[p.packageId]])), { parents, slug, here, digest: card.digest ?? null }, readNew)
+          await sendNewDataChoice(account, card.id, Object.fromEntries(parents.filter((p) => Object.hasOwn(data, p.packageId)).map((p) => [p.id, data[p.packageId]])), { parents, slug, here, digest: card.digest ?? null, revision: receipt?.revision })
           if (!kept) throw new DataChoiceNotSavedError()
         } } satisfies Partial<Parameters<typeof liveRunEnv>[0]> : {}),
         // into the vault this card showed (main checks it is still the open one)
@@ -553,22 +549,14 @@ function CollectionSubscribeDialog({ c, parentId, entries: original, mode, sub, 
         if (out.answer && (out.skipSent || (await collectionSubsKnown(account)) === true) && await currentAccount() === account) {
           const shown = new Set(entries.map((x) => x.addonId))
           const seen = seenAfterOneClick(out.answer, shown, again)
-          // The server already merged this POST. A limit result did not add anything and may
-          // have been seen earlier. Undo only marks for entries we could not actually handle.
-          const remove = out.answer.items.filter((x) => x.result !== 'limit' && !wasSeen.has(x.addonId) && (!shown.has(x.addonId) || again.has(x.addonId))).map((x) => x.addonId)
-          if (seen) await setCollectionSeen(c.id, seen, account, { remove }).catch((e) => panelToast(t('market.coll.seenFail', { error: errText(e) }), true))
-          if (hasMarketCap(account, 'seen-delta')) {
-            const add = out.answer.items.filter((x) => x.result === 'limit' && shown.has(x.addonId) && !again.has(x.addonId)).map((x) => x.addonId)
-            if (add.length) await setCollectionSeen(c.id, [], account, { add }).catch((e) => panelToast(errText(e), true))
-            await listSubscribedCollections().catch(() => {})
-          }
+          await setCollectionSeen(c.id, seen, account).catch((e) => panelToast(t('market.coll.seenFail', { error: errText(e) }), true))
         }
       } else {
         const handled = out.results.filter((r) => !again.has(r.addonId)).map((r) => r.addonId)
         rememberCollection(account, { id: c.id, parentId, name: c.name }, handled)
         if (sub && (await currentAccount()) === account) {
           const seen = seenAfterEach(sub, (c.items ?? entries).map((x) => x.addonId), new Set(handled))
-          await setCollectionSeen(c.id, seen, account, { add: handled }).catch(() => {})
+          await setCollectionSeen(c.id, seen, account, { add: handled }).catch((e) => panelToast(errText(e), true))
         }
       }
       if (!alive.current) return

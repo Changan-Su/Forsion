@@ -51,7 +51,7 @@ import { SEALED_BASES } from '../../../shared/addonDataAccess'
 import { MARKET_ITEM_ID } from '../../../shared/products'
 import { getMarketDetail } from '../services/marketService'
 import { marketAddonsSupported } from '../services/marketAddons'
-import { accountKeyOf, confirmGrant, GrantConflict, needsGrantReview, pushDataAccess, SubscriptionError, type AddonParentRef } from '../services/marketSubscriptions'
+import { accountKeyOf, confirmGrant, GrantConflict, listSubscriptions, needsGrantReview, pushDataAccess, type Subscription, SubscriptionError, type AddonParentRef } from '../services/marketSubscriptions'
 import { addonFailureText, ipcLocalized } from '../amadeus/plugins/addons/failureText'
 import { addonPreswapNotice, addonPreswapRevision, composeAddonPreswapText, marketItemOfBase, subscribeAddonPreswap } from '../amadeus/plugins/addons/preswap'
 import { useMarketPluginUpdates } from './MarketPluginAutoUpdate'
@@ -419,6 +419,22 @@ export function AddonDataSwitch({ addon, pkg, baseName }: { addon: AmadeusPlugin
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const [errKind, setErrKind] = useState('')
+  const itemId = addon.id.slice('market-'.length)
+  const [snapshot, setSnapshot] = useState<{ key: string; sub?: Subscription; installedDigest?: string }>()
+  useEffect(() => {
+    let active = true
+    setSnapshot(undefined)
+    if (busy || SEALED_BASES.has(pkg)) return
+    void (async () => {
+      const who = await signedInKey()
+      if (!who?.account || !await marketAddonsSupported()) return
+      const list = await listSubscriptions().catch(() => null)
+      const sub = list?.items.find((x) => x.itemId === itemId)
+      const installedDigest = list?.grantPatch ? await window.tangu?.addonDataAccess?.installedDigest?.(addon.id).catch(() => undefined) : undefined
+      if (active) setSnapshot({ key: who.key, sub, installedDigest })
+    })()
+    return () => { active = false }
+  }, [addon.id, addon.version, itemId, pkg, busy])
   if (SEALED_BASES.has(pkg)) return null
   const known = st.status === 'ok'
   const value = known ? st.choices[addon.id]?.[pkg] : undefined
@@ -428,13 +444,14 @@ export function AddonDataSwitch({ addon, pkg, baseName }: { addon: AmadeusPlugin
       // 点的这一刻是哪个账号:下面几步要等网络(/features、market:detail),中间切了号就不把这个号的选择写进那个号的订阅(F2 返修第二轮)。
       // 这一刻就问,但不等它:本机这份先落盘、立刻生效(关掉「读取数据」不等网络,G-ui ⑭c)
       const asked = signedInKey()
-      await setAddonDataChoices(addon.id, { [pkg]: on })
+      // A reinstall can replace the directory without changing the displayed version.
+      const installed = snapshot?.sub?.subscriptionId ? window.tangu?.addonDataAccess?.installedDigest?.(addon.id).catch(() => undefined) : undefined
+      const revision = await setAddonDataChoices(addon.id, { [pkg]: on })
       confirmGrant(addon.id, pkg)
       // 服务端的拓展开关(market_addons)关着:只改本机这一份,不打商店(market:detail / 订阅列表)。判法同商店详情页那一处(R2 P1-6)
       if (!(await marketAddonsSupported())) return
       const who = await asked
-      const itemId = addon.id.slice('market-'.length)
-      const parents = ((await getMarketDetail(itemId).catch(() => null)) as { addon?: { parents?: AddonParentRef[] } } | null)?.addon?.parents ?? []
+      const parents = snapshot?.sub?.item?.addon?.parents ?? ((await getMarketDetail(itemId).catch(() => null)) as { addon?: { parents?: AddonParentRef[] } } | null)?.addon?.parents ?? []
       // Cached features may outlive the Store switch. Without current parent IDs this choice stays on this device.
       if (!parents.length) return
       // 写之前再核一次:没登录 / 读不出 = 不写;换了号 = 不写、说一声(本机这份已经存了)
@@ -446,11 +463,14 @@ export function AddonDataSwitch({ addon, pkg, baseName }: { addon: AmadeusPlugin
           try { useApp.getState().toast(msg, true) } catch { /* 没有 app store */ }
         }
       }
-      if (!who || now?.key !== who.key) return changed()
+      if (!who || now?.key !== who.key || (snapshot && snapshot.key !== who.key)) return changed()
       if (!who.account) return
       // only this side; the other keeps the account's answer. Didn't land (offline, the Store busy): noted for this account and
       // sent again later (replayDataChoices, G-ui ⑯)
-      await pushDataAccess(itemId, addon.id, parents, [pkg], who.account).catch((e) => {
+      const digest = await installed
+      await pushDataAccess(itemId, addon.id, parents, [pkg], who.account, {
+        sub: snapshot?.sub, installedDigest: digest === snapshot?.installedDigest ? digest : undefined, value: on, revision,
+      }).catch((e) => {
         if (e instanceof SubscriptionError && e.code === 'account_changed') changed()
         if (e instanceof GrantConflict) {
           setErr(e.message); setErrKind(e.reason)

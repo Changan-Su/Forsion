@@ -505,6 +505,7 @@ describe('S9: the account\'s subscribed collections', () => {
     // a3 failed (to try again); a4 was added after the list was read (not handled): both stay new; order = the collection's
     expect(seenAfterEach(s, ['a4', 'a1', 'a2', 'a3'], new Set(['a2']))).toEqual(['a1', 'a2'])
     routes['PUT /market/collections/c1/seen'] = () => ({ status: 200, json: {} })
+    routes['GET /market/subscriptions/collections'] = () => ({ status: 200, json: { items: [ITEM({})] } })
     await setCollectionSeen('c1', ['a1', 'a2', 'a1'])
     expect(calls.at(-1)).toEqual({ path: '/market/collections/c1/seen', method: 'PUT', body: { seen: ['a1', 'a2'] } })
   })

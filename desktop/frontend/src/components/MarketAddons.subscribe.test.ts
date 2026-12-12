@@ -55,6 +55,8 @@ beforeEach(() => {
   cloudFetch.mockClear(); vi.mocked(uninstallForsionPlugin).mockClear()
   installedSlugs = new Set()
   routes = {
+    'GET /market/subscriptions': () => ({ status: 200, json: { items: [] } }),
+    'GET /market/subscriptions/collections': () => ({ status: 200, json: { items: [] } }),
     'GET /features': () => ({ status: 200, json: { market_addons: true } }),
     'GET /market/mine': () => ({ status: 200, json: { items: [{ id: 'own1' }] } }),
     'PUT /market/items/a1/subscription': () => ({ status: 200, json: { itemId: 'a1', subscribed: true, created: true } }),
@@ -349,11 +351,12 @@ function dataBridge(initial: Record<string, Record<string, boolean>> = {}) {
   const snap = () => ({ ok: true, choices: JSON.parse(JSON.stringify(choices)) })
   return {
     choices,
+    clearGrant: vi.fn(async (slug: string, pkg: string) => { delete choices[slug][pkg]; return snap() }),
     get: vi.fn(async () => snap()),
     set: vi.fn(async (addonId: string, patch: Record<string, boolean | null> | null) => {
       if (!patch) delete choices[addonId]
       else { const row = { ...(choices[addonId] ?? {}) }; for (const [k, v] of Object.entries(patch)) { if (v === null) delete row[k]; else row[k] = v } choices[addonId] = row }
-      return snap()
+      return { ...snap(), revision: 'write' }
     }),
     onChanged: () => () => {},
   }
@@ -383,9 +386,40 @@ describe('C3: reading the original plugin\'s saved data', () => {
     await click(q('[data-addon-confirm-go="install"]'))
     expect(store.install).not.toHaveBeenCalled()
     expect(puts().map((r) => r.body)).toEqual([{ ifSubscribed: true, dataAccessPatch: { 'p-tally': true }, expect: { subscriptionId: 'instance', dataAccess: { 'p-tally': null }, digest: 'reviewed' } }])
-    expect(q('[data-addon-confirm-note="error"]')!.textContent).toContain(reason === 'not_subscribed' ? 'no longer subscribed' : reason === 'changed' ? 'denied' : 'package')
-    expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe(reason === 'not_subscribed' ? 'on' : 'undecided')
+    if (reason === 'not_subscribed') expect(dialog()).toBeNull()
+    else {
+      expect(q('[data-addon-confirm-note="error"]')!.textContent).toContain(reason === 'changed' ? 'denied' : 'package')
+      expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('undecided')
+    }
     expect(pendingDataChoices('acc-1')).toEqual([])
+  })
+
+  it.each(['changed', 'replaced', 'not_subscribed'])('R2-7 rebuilds the installed list and card after %s', async (reason) => {
+    let stale = false
+    routes['GET /market/subscriptions'] = () => ({ status: 200, json: { caps: ['grant-patch'], items: stale && reason === 'not_subscribed' ? [] : [
+      { itemId: 'a1', available: true, subscriptionId: 's1', digest: stale ? 'new' : 'old', dataAccess: stale ? { 'p-tally': false } : {},
+        item: addon('a1', { latestVersion: stale ? '2.0.0' : '1.0.0' }) },
+    ] } })
+    routes['PUT /market/items/a1/subscription'] = () => {
+      if (stale) return { status: 200, json: {} }
+      stale = true
+      return { status: 409, json: { error: 'market_stale', reason, values: { dataAccess: {} } } }
+    }
+    await act(async () => root.render(React.createElement(LocaleProvider, null, React.createElement(MarketSubscriptions, { store }))))
+    await settle()
+    await click(q('[data-subscription-install="a1"]'))
+    await click(q('[data-addon-confirm-go="install"]'))
+    expect(store.install).not.toHaveBeenCalled()
+    if (reason === 'not_subscribed') {
+      expect(!!dialog()).toBe(false)
+      expect(!!q('[data-subscription-install="a1"]')).toBe(false)
+      return
+    }
+    expect(q('[data-addon-confirm-row="item"]')?.textContent).toContain('v2.0.0')
+    await click(q('[data-addon-data-row="tally"] input'))
+    await click(q('[data-addon-confirm-go="install"]'))
+    expect(puts()[1]?.body).toMatchObject({ expect: { digest: 'new', dataAccess: { 'p-tally': false }, subscriptionId: 's1' } })
+    expect(store.install).toHaveBeenCalledTimes(1)
   })
 
   it('A4 a detail without a digest displays the release it actually guards', async () => {

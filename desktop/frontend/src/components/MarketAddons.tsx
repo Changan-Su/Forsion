@@ -32,7 +32,7 @@ import {
 } from '../services/marketAddons'
 import type { InstalledItem } from '../services/marketService'
 import {
-  closingGrant, confirmGrant, GrantConflict, hasMarketCap, needsGrantReview, prepareMarketCaps, reviewConflict,
+  closingGrant, confirmGrant, GrantConflict, needsGrantReview, prepareMarketCaps, reviewConflict,
   baseState, currentAccount, dataChoicesNow, deviceRecord, isContentAddon, listSubscriptions, localBase, markInstalledHere, MAX_FAILS, myItemIds, notePendingDataChoice, pluginBySlug, readMissingBases, replayDataChoices, subscribeAddon, subscribedTo,
   STORE_ACCOUNT_CHANGED, SubscriptionError, unsubscribeAndRemove, type AddonParentRef, type Subscription, type SubscriptionList,
 } from '../services/marketSubscriptions'
@@ -541,10 +541,11 @@ type BaseRow = { p: AddonParentRef; name: string; localVersion: string | null; s
  * to the account with the subscription. `dataAccess` replaces those rows when given; `initialData` = the account's answer
  * (Install here), keyed by parent store id.
  */
-export function AddonSubscribeDialog({ card: original, absorbed, store, account, mode = 'subscribe', version, dataAccess, subscriptionId, initialData, onClose, onDone }: {
+export function AddonSubscribeDialog({ card: original, absorbed, store, account, mode = 'subscribe', version, dataAccess, subscriptionId, initialData, onConflict, conflictMessage, onClose, onDone }: {
   card: AddonCard; absorbed?: AddonAbsorbed | null; store: AddonStore; account: string; mode?: 'subscribe' | 'install'
   /** A content add-on only (C7): place this version (the versions tab, "Save a new copy"), beside any copy already here. */
   version?: string
+  onConflict?: (error: GrantConflict) => void; conflictMessage?: string
   dataAccess?: ReactNode; subscriptionId?: string; initialData?: Record<string, boolean> | null; onClose: () => void; onDone: () => void
 }) {
   const { t, locale } = useI18n()
@@ -553,7 +554,7 @@ export function AddonSubscribeDialog({ card: original, absorbed, store, account,
   const plugins = usePluginStore((s) => s.plugins)
   const loaded = usePluginsLoaded()
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  const [error, setError] = useState(conflictMessage ?? '')
   const alive = useRef(true)
   useEffect(() => () => { alive.current = false }, [])
   useEscape(() => { if (!busy) onClose() })
@@ -583,10 +584,10 @@ export function AddonSubscribeDialog({ card: original, absorbed, store, account,
   useEffect(() => {
     if (!dataRowsOn) return
     let active = true
-    void prepareMarketCaps(account).then(async () => {
+    void prepareMarketCaps(account).then(async (patch) => {
       let value = original.digest
       const reviewing = parentsOf(original).some((p) => slug && needsGrantReview(slug, p.packageId))
-      if ((value === undefined || reviewing) && mode === 'subscribe' && parentId && hasMarketCap(account, 'grant-patch')) {
+      if ((value === undefined || reviewing) && mode === 'subscribe' && parentId && patch) {
         const page = await listAllMarketAddons(parentId, 'default').catch(() => null)
         const fresh: AddonCard | undefined = page?.items.find((x) => x.id === original.id)?.card
         if (active && fresh) setListed(fresh)
@@ -650,25 +651,23 @@ export function AddonSubscribeDialog({ card: original, absorbed, store, account,
       const cell = data ? Object.fromEntries(parents.filter((p) => Object.hasOwn(data, p.packageId)).map((p) => [p.id, data[p.packageId]])) : null
       // this device's choices for it once the card's are kept (or not): what the gate reads from now on (null = not known)
       let hereNow: Record<string, boolean> | null = null
+      let revision: string | undefined
       const tellAccount = async (): Promise<void> => {
         // Install here: tell the account too, only while it still subscribes, and only where it still has what the card
         // showed (another device's newer answer stays); noted first, so a send that does not land goes again later
         if (mode !== 'install' || !cell || !Object.keys(cell).length || !slug) return
-        notePendingDataChoice(account, card.id, cell, { parents, slug, digest, subscriptionId, here: hereNow, was: Object.fromEntries(Object.keys(cell).flatMap((k) => (typeof initialData?.[k] === 'boolean' ? [[k, initialData[k]]] : []))) })
-        if (!hasMarketCap(account, 'grant-patch')) {
-          void replayDataChoices(account, [card.id]).catch(() => {})
-          return
-        }
+        notePendingDataChoice(account, card.id, cell, { parents, slug, digest, subscriptionId, revision, here: hereNow, was: Object.fromEntries(Object.keys(cell).flatMap((k) => (typeof initialData?.[k] === 'boolean' ? [[k, initialData[k]]] : []))) })
         let conflict: GrantConflict | undefined
         await replayDataChoices(account, [card.id], (e) => { conflict = e })
         if (conflict) {
           setTouched({})
           setStale(true)
+          onConflict?.(conflict)
           throw conflict
         }
       }
       if (data && slug && Object.keys(data).length) {
-        const saved = await setAddonDataChoices(slug, data).then(() => true, () => false)
+        const saved = await setAddonDataChoices(slug, data).then((id) => { revision = id; return true }, () => false)
         if (saved) for (const pkg of Object.keys(data)) confirmGrant(slug, pkg)
         // not kept: read what this device has now from the main process (this window's copy may be older)
         hereNow = saved ? { ...data } : await dataChoicesNow(slug)
@@ -685,13 +684,10 @@ export function AddonSubscribeDialog({ card: original, absorbed, store, account,
         const choice = cell && Object.keys(cell).length ? cell : undefined // nothing decided: no body (an empty cell would wipe it)
         await subscribeAddon(card.id, choice, account, digest).catch(async (e: unknown) => {
           if (choice && slug && e instanceof GrantConflict) {
-            if (await reviewConflict(e, slug, parents, choice)) return
+            if (await reviewConflict(e, account, slug, parents, choice, revision)) return
             setTouched({})
             setStale(true)
           }
-          // the card's originals no longer match the Store's (it changed since the card was read): subscribe as before; this
-          // device keeps the choice, the account has none for now (another device asks again)
-          if (choice && !hasMarketCap(account, 'grant-patch') && e instanceof SubscriptionError && e.code === 'market_subscription_choice_invalid') return subscribeAddon(card.id, undefined, account)
           throw e
         })
       }
@@ -794,18 +790,29 @@ export function MarketSubscriptions({ store }: { store: AddonStore }) {
   const [list, setList] = useState<SubscriptionList | null>(null)
   const [failed, setFailed] = useState(false)
   const [tick, setTick] = useState(0)
-  const [asking, setAsking] = useState<{ kind: 'install' | 'unsubscribe'; s: Subscription; version?: string } | null>(null)
+  const [asking, setAsking] = useState<{ kind: 'install' | 'unsubscribe'; s: Subscription; version?: string; message?: string } | null>(null)
+  const reopen = useRef<{ account: string; id: string; message: string } | null>(null)
   const [off, setOff] = useState(false)
   // Content add-ons (C7): how each stands in the vault open now (one read for all of them)
   const contentIds = useMemo(() => (list?.items ?? []).filter((s) => isContentAddon(s.item)).map((s) => s.itemId), [list])
   const cstate = useContentState(contentIds, live && !!account && canPlaceContent(), tick)
   useEffect(() => {
-    setAsking(null) // a card opened for another account's list
+    setAsking(null)
+    const retry = reopen.current
+    if (retry?.account !== account) reopen.current = null
     if (!live || !account) { setList(null); setFailed(false); setOff(false); return }
     let alive = true
     // a data choice that did not reach the account before goes first, so the list (and an "Install here" card) shows it.
     // Nothing noted, or "Plugin add-ons" off: no request at all (the list is asked as before)
-    replayDataChoices(account).catch(() => {}).then(() => listSubscriptions()).then((l) => { if (alive) { setList(l); setFailed(false); setOff(false) } }).catch((e) => {
+    replayDataChoices(account).catch(() => {}).then(() => listSubscriptions()).then((l) => {
+      if (!alive) return
+      setList(l); setFailed(false); setOff(false)
+      if (retry && retry.account === account && reopen.current === retry) {
+        reopen.current = null
+        const s = l.items.find((x) => x.itemId === retry.id)
+        if (s?.available && s.item) setAsking({ kind: 'install', s, message: retry.message })
+      }
+    }).catch((e) => {
       if (!alive) return
       const status = (e as { status?: number } | null)?.status
       // the server switch went off (a remembered "on" was stale): nothing here, collections included
@@ -886,7 +893,13 @@ export function MarketSubscriptions({ store }: { store: AddonStore }) {
     {!switchOn && <p className="mk-addons-note" data-subscriptions-switch-off>{t('market.subs.switchOffList')}
       <button type="button" className="btn sm ghost" data-addon-open-setting onClick={() => store.openSettings(ADDONS_SETTING)}><Settings size={13} />{t('market.subs.openSetting')}</button></p>}
     <div className="mk-addon-list">{list.items.map(row)}</div>
-    {asking?.kind === 'install' && asking.s.item && <AddonSubscribeDialog mode="install" version={asking.version} card={{ ...asking.s.item, digest: asking.s.digest }} absorbed={asking.s.absorbed[0] ? { version: asking.s.absorbed[0].version, match: 'unknown' } : null} subscriptionId={asking.s.subscriptionId} initialData={asking.s.dataAccess ?? null} store={store} account={account} onClose={() => setAsking(null)} onDone={reload} />}
+    {asking?.kind === 'install' && asking.s.item && <AddonSubscribeDialog mode="install" conflictMessage={asking.message} onConflict={(e) => {
+      if (e.reason === 'not_subscribed') panelToast(e.message, true)
+      else reopen.current = { account, id: asking.s.itemId, message: e.message }
+      setAsking(null)
+      setList(null)
+      reload()
+    }} version={asking.version} card={{ ...asking.s.item, digest: asking.s.digest }} absorbed={asking.s.absorbed[0] ? { version: asking.s.absorbed[0].version, match: 'unknown' } : null} subscriptionId={asking.s.subscriptionId} initialData={asking.s.dataAccess ?? null} store={store} account={account} onClose={() => setAsking(null)} onDone={reload} />}
     {asking?.kind === 'unsubscribe' && (isContentAddon(asking.s.item)
       ? <ContentUnsubscribeDialog account={account} itemId={asking.s.itemId} name={asking.s.item?.name || t('market.subs.goneName')} onClose={() => setAsking(null)} onDone={reload} />
       : <AddonUnsubscribeDialog itemId={asking.s.itemId} name={asking.s.item?.name || t('market.subs.goneName')} slug={asking.s.install?.installSlug ?? asking.s.item?.installSlug ?? `market-${asking.s.itemId}`} store={store} account={account} onClose={() => setAsking(null)} onDone={reload} />)}

@@ -622,6 +622,13 @@ async function runC6() {
       // anyway), and the ones it subscribed are taken off one by one, as in C6
       const w1 = await writes(app)
       const oneClick = w1.filter((w) => w.method === 'POST' && w.path === `/api/market/collections/${C6.collection}/subscribe`)
+      if (delta) {
+        const log = await calls(app)
+        const post = log.findIndex((x) => x.includes(`POST /api/market/collections/${C6.collection}/subscribe 200`))
+        check('seen-delta: the one click refreshes the list without a seen PUT', post >= 0 &&
+          log.slice(post + 1).some((x) => x.includes('GET /api/market/subscriptions/collections 200')) &&
+          !w1.some((w) => w.method === 'PUT' && w.path === `/api/market/collections/${C6.collection}/seen`))
+      }
       const sentSkip = oneClick.length === 1 ? bodyOf(oneClick[0])?.skip : 'no single one-click'
       const takenOff = w1.filter((w) => w.method === 'DELETE' && /^\/api\/market\/items\/[^/]+\/subscription$/.test(w.path)).map((w) => nameOf6(w.path.split('/')[4]))
       const said = Object.fromEntries((oneClick[0]?.answer?.items || []).map((x) => [nameOf6(x.addonId), x.result]))
@@ -1510,6 +1517,11 @@ async function runC3() {
     check('settings: the reader has a "Read data" switch on Abacus\'s page, off', !!st && await dataSwitch(st, ids.reader, P.abacus).getAttribute('data-addon-data-state') === 'off')
     if (st) {
       await dataSwitch(st, ids.reader, P.abacus).scrollIntoViewIfNeeded().catch(() => {})
+      const subscriptions = (await api('lin', 'GET', '/market/subscriptions')).json
+      if (subscriptions.caps?.includes('grant-patch')) {
+        const local = await st.evaluate((slug) => window.tangu.addonDataAccess.installedDigest(slug), M(ids.reader))
+        check('settings: the installed folder matches the reviewed digest', !!local && local === subscriptions.items.find((s) => s.itemId === ids.reader)?.digest)
+      }
       await c3Shot(st, '2-settings')
       await dataSwitch(st, ids.reader, P.abacus).locator('[data-addon-data-switch]').click()
       check('settings: switched on', await waitUntil(async () => await dataSwitch(st, ids.reader, P.abacus).getAttribute('data-addon-data-state') === 'on', 10_000))

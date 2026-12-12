@@ -42,7 +42,7 @@ import type { AmadeusPlugin } from '../amadeus/plugins/types'
 import type { MarketCard } from '../types'
 import type { ContentHere } from './marketContent'
 import {
-  accountCall, GrantConflict, hasMarketCap, readSubscriptionList, SubscriptionError, baseState, isContentAddon, readMissingBase, subscribeAddon, unsubscribeAddon,
+  accountCall, GrantConflict, readSubscriptionList, SubscriptionError, baseState, isContentAddon, readMissingBase, subscribeAddon, unsubscribeAddon,
   type AddonParentRef, type BaseRead,
 } from './marketSubscriptions'
 
@@ -214,9 +214,14 @@ export function parseSubscribedCollections(json: unknown): SubscribedCollection[
 }
 export const listSubscribedCollections = () => readSubscriptionList('/market/subscriptions/collections', parseSubscribedCollections)
 /** S9 replaces seen; newer servers merge just the entries this action handled. */
-export function setCollectionSeen(id: string, seen: readonly string[], account?: string, delta?: { add: string[] } | { remove: string[] }) {
-  const change = delta && hasMarketCap(account, 'seen-delta') ? delta : { seen: [...new Set(seen)] }
-  if (('add' in change && !change.add.length) || ('remove' in change && !change.remove.length)) return Promise.resolve()
+export async function setCollectionSeen(id: string, seen: readonly string[] | null, account?: string, delta?: { add: string[] }) {
+  // No delta means the one-click POST already handled seen on new servers. Its GET is the refresh.
+  const supports = await readSubscriptionList('/market/subscriptions/collections', (json, bits) => {
+    parseSubscribedCollections(json)
+    return bits.includes('seen-delta')
+  })
+  if (!seen || (supports && !delta?.add.length)) return
+  const change = supports ? delta : { seen: [...new Set(seen)] }
   return accountCall<unknown>(`/market/collections/${enc(id)}/seen`, 'PUT', change, account)
 }
 /** The collection only: the add-ons in it stay subscribed. */
