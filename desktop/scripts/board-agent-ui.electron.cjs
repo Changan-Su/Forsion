@@ -15,7 +15,7 @@
  * Checks (tool results are read from the engine's state.db, not from the UI):
  *  1 draw: the request carries the model + board.agent; elements appear in the open canvas (mid-run shot); a board card
  *    with undo; no board_edit result says "the board changed again right after this write"
- *  split preset: assert at least two successful writes in the first turn to cover Xuan #9 (later writes land outside the viewport).
+ *  split preset: assert at least two successful writes that add elements in the first turn to cover Xuan #9 (later writes land outside the viewport).
  *    Xuan 0.2.1 predates that fix, so until Genesis pins a newer one, plant a fixed build with --xuan-src.
  *  a echo: idle with the board open, the file stays byte-identical; the next board_read does not start with the
  *    "user changed" block
@@ -210,8 +210,9 @@ async function main() {
     check('the drawing appeared in the open canvas during the run', !!r1.mid && s1.live >= 6, { live: s1.live })
     check('board_edit wrote and no echo note', toolResults(r1.runId, 'board_edit').some((t) => t.text.startsWith('Board "')) && noEcho(r1.runId))
     if (report.drawPrompt.kind === 'split') {
-      const writes = toolResults(r1.runId, 'board_edit').filter((t) => t.text.startsWith('Board "')).length
-      check('split preset: the first turn wrote with board_edit at least twice', writes >= 2, {
+      // Count only writes that added elements: a second write that merely restyles would not put new content off-screen.
+      const writes = toolResults(r1.runId, 'board_edit').filter((t) => /^Board "[^"]*": [1-9]\d* added/.test(t.text)).length
+      check('split preset: the first turn added elements with board_edit at least twice', writes >= 2, {
         hint: '未覆盖多次写入', writes, tools: r1.tools.map((t) => t.name),
       })
     }
