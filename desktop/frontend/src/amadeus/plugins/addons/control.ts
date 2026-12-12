@@ -54,7 +54,9 @@
  * 这次运行不再试,下次启动又是同一个时序,信永远不来。现在发失败(汇总信、第 1 期那封都算)→ 按退避补发(ADDON_INBOX_RETRY_MS 起翻倍,
  * 封顶 ADDON_INBOX_RETRY_MAX_MS),引擎连上(就绪边沿)时不等、立刻补;汇总信补发时照那一刻的状态重新合成,待写的发成功才清,
  * 读不出来 = 不知道(不发、不清,接着等)。等补发期间换版这一轮的原插件接着让位,不按上限放行第 1 期那封(不然两封说同一件事)。
- * 汇总信、第 1 期那封有期限(ADDON_INBOX_TIMEOUT_MS,覆盖到回包读完;R3 P1-6):挂住不回的那一次算发失败、进同一套补发。
+ * 汇总信、第 1 期那封有期限(ADDON_INBOX_TIMEOUT_MS,覆盖到回包读完;R3 P1-6 → F2 返修第二轮):过了期限不算发失败、不补发同一封
+ * (引擎可能已经写进去了,只是回包晚到;补发会让它再插一封新的),只放开另一封的排队(汇总信挂住 → 第 1 期那封不再让位);
+ * 原请求最后失败了才进补发,成功了就算发了。原请求一直不落定 = 这次运行不再发,待发留着下次启动发。
  * 样例(第 2 期第 4 步,samples.ts):原插件换了版 / 拓展换了版、拓展带样例 → addonHoldReason 先扣着('sample-checking'),主窗体检时发起
  * (startSamples,主进程排队);跑完记下结果、对齐:过了 / 跑不起来 → 放开,没过 → 'sample-failed' 接着扣着,「仍然启用」放开。
  * 扣着的拓展起不来、不落定:noteCheckups 另走一支只把换版记进 upgrades(不写上次体检),只记这次运行里正在核对 / 跑出没过的;
@@ -94,7 +96,7 @@ import { composeAddonSummary, type AddonSummaryBase } from './summary'
 import { ADDON_PRESWAP_PREFIX, resetAddonPreswapForTest, runAddonPreswap, startAddonPreswap } from './preswap'
 import {
   ADDON_SAMPLES_OK_PREFIX, ADDON_SAMPLES_PREFIX, addonSampleBase, addonSampleFailedHere, addonSampleHold, addonSampleSettledBefore, addonSampleView, addonSamplesInFlight,
-  ADDON_SAMPLE_GRANT_UNKNOWN, forgetAddonSampleMemory, recordAddonSampleResultForRebase, resetAddonSamplesForTest, startAddonSampleRun, waiveAddonSamples, type AddonSampleBase, type AddonSampleGrant, type AddonSampleView,
+  forgetAddonSampleMemory, recordAddonSampleResultForRebase, resetAddonSamplesForTest, startAddonSampleRun, waiveAddonSamples, type AddonSampleBase, type AddonSampleGrant, type AddonSampleView,
 } from './samples'
 import type { AddonHookRecord, AddonHookStatus, AddonPresence } from './types'
 import { addonExtendsEntryFor, addonIdOfPairKey, addonPairKey, installedAddonBases, isAdapterAddon, resolveAddonBases } from './adapter'
@@ -651,7 +653,8 @@ export function addonStatus(a: AmadeusPlugin, side?: string): AddonStatus {
   const holdReason = addonHoldReason(a, snap.plugins)
   const hold = addonHold(a)
   const sb = a.samples ? sampleBaseOf(a, snap.plugins) : undefined
-  const sample = a.samples ? addonSampleView(a, sb, sb ? sampleGrant(a, sb, snap.plugins) : undefined) : { kind: 'none' as const }
+  const view = a.samples ? addonSampleView(a, sb, sb ? sampleGrant(a, sb, snap.plugins) : undefined) : { kind: 'none' as const }
+  const sample = view.kind === 'checking' && sampleStalled(a) ? { kind: 'checking' as const, stalled: 'choices' as const } : view
   // 已并入原版(第 3 期 C5):只看一边时只看那一边的记录
   const absorbed: AddonAbsorbedView = side ? (() => { const b = looked[0]; return b ? addonAbsorbedViewOn(a, b, snap.plugins) : { kind: 'none' as const } })() : addonAbsorbedView(a, snap.plugins)
   const setupError = snap.lastSetupError[a.id] || undefined
@@ -1250,6 +1253,8 @@ function deferToSummary(base: AmadeusPlugin, snap: ReturnType<AddonStoreHost['sn
   const addons = addonsOf(base.id, snap.plugins)
   if (addons.some((a) => probing.has(addonPairKey(a, base.id)) || addonAbsorbsInFlight(addonPairKey(a, base.id)))) return true
   if (summaryPhase === 'done') return false
+  // 汇总信在发、过了期限还没回(F2 返修第二轮):不补发它,只放开这一封的排队 —— 不按上限等(上限可能比期限长得多)
+  if (summaryPhase === 'sending' && summarySlow) return false
   // 汇总信在发 / 发失败等补发:换版这一轮的原插件一直让位,不按上限放行 —— 不然补发那一下(或等补发时)它先发出去,同一件事说两遍(12-11)。
   // 代价:汇总信的请求挂住不回时第 1 期那封也压着(待发留着,下次启动照发)。待发读不出来 = 不知道:照下面原来的判法
   if (summaryPhase !== 'open') {
@@ -1314,20 +1319,17 @@ function notifyCheckup(base: AmadeusPlugin, byAddon: Map<string, AddonHookRecord
 
 let inboxTimeoutMs = ADDON_INBOX_TIMEOUT_MS
 
-/** 发一封收件箱信,带期限(R3 P1-6):请求连上了、回包一直读不完时,汇总信一直是 sending、补发计时也不起,同一批的第 1 期那封又一直让位
- *  —— 两封都收不到。到期限算这一次发失败(false),走补发(汇总信补发那一刻重新合成;发成功才清待发);这一次之后才回来的结果不作数。 */
-function sendInbox(sender: string | null, title: string, body: string): Promise<boolean> {
-  return new Promise<boolean>((resolve) => {
-    let over = false
-    const settle = (ok: boolean): void => { if (over) return; over = true; clearTimeout(timer); resolve(ok) }
-    const timer = setTimeout(() => {
-      if (!over) console.warn(`[amadeus] add-on inbox letter got no answer within ${inboxTimeoutMs / 1000} s; it will be retried`)
-      settle(false)
-    }, inboxTimeoutMs)
-    let sent: Promise<boolean>
-    try { sent = host ? host.inbox(sender, title, body) : Promise.resolve(false) } catch { sent = Promise.resolve(false) }
-    void Promise.resolve(sent).then((ok) => settle(ok === true), () => settle(false))
-  })
+/** 发一封收件箱信,回的就是原请求的结果(成功 = true;失败 / 抛错 = false),不和计时赛跑。
+ *  带期限(R3 P1-6):请求连上了、回包一直读不完时,过了期限只调 `onSlow`(汇总信用它放开第 1 期那封的排队)—— 不算这一次失败、不补发:
+ *  引擎可能已经写进去了,只是回包晚到,补发会让它再插一封(F2 返修第二轮,Codex 复现出 3 封)。原请求最后失败了才由调用方进补发。 */
+function sendInbox(sender: string | null, title: string, body: string, onSlow?: () => void): Promise<boolean> {
+  let sent: Promise<boolean>
+  try { sent = host ? host.inbox(sender, title, body) : Promise.resolve(false) } catch { sent = Promise.resolve(false) }
+  const timer = setTimeout(() => {
+    console.warn(`[amadeus] add-on inbox letter got no answer within ${inboxTimeoutMs / 1000} s; still waiting for it (not sent again)`)
+    onSlow?.()
+  }, inboxTimeoutMs)
+  return Promise.resolve(sent).then((ok) => ok === true, () => false).finally(() => clearTimeout(timer))
 }
 
 /** 发失败、等补发的第 1 期那封(inboxTried 里的记号;到点时删掉记号再核一遍,核出来的是那一刻的结论)。 */
@@ -1438,6 +1440,8 @@ function probeAbsorbs(snap: ReturnType<AddonStoreHost['snapshot']>): void {
 
 /** 这次启动的那封汇总信:open 还能发 / sending 在发 / retry 发失败、等补发(待写的留着,退出了就下次启动再发)/ done 发过了。 */
 let summaryPhase: 'open' | 'sending' | 'retry' | 'done' = 'open'
+/** 汇总信这一次请求过了期限还没回(sending 时才有意义):第 1 期那封不再让位(deferToSummary)。 */
+let summarySlow = false
 let summaryTimer: ReturnType<typeof setTimeout> | null = null
 /** 这一轮第一次有待写的换版的时刻(等落定最多等 ADDON_SUMMARY_MAX_WAIT_MS)。 */
 let summaryArmedAt = 0
@@ -1451,10 +1455,14 @@ const summaryCap = (): number => (summaryWaitsForSamples ? ADDON_SUMMARY_SAMPLE_
 // ── 样例(第 2 期第 4 步,samples.ts) ─────────────────────────────────────────────────
 
 /** 这个拓展此刻在「正在核对样例」、而且轮得到它跑(用户开着、没被挡下、前置齐了)→ 它叠着的原插件(适配拓展:两个合起来的那份);否则 null。 */
-function sampleRunnable(a: AmadeusPlugin, snap: ReturnType<AddonStoreHost['snapshot']>): AddonSampleBase | null {
+function sampleWanted(a: AmadeusPlugin, snap: ReturnType<AddonStoreHost['snapshot']>): AddonSampleBase | null {
   if (!a.samples || a.blocked || !host?.wanted(a) || host.unmet(a).length) return null
   if (addonHoldReason(a, snap.plugins) !== 'sample-checking') return null
   return sampleBaseOf(a, snap.plugins) ?? null
+}
+/** 同 sampleWanted,只是「核对不了」的(商店拓展、选择读了上限那么多次还读不出来)不算:汇总信不等它、信里算「没在跑」。 */
+function sampleRunnable(a: AmadeusPlugin, snap: ReturnType<AddonStoreHost['snapshot']>): AddonSampleBase | null {
+  return sampleStalled(a) ? null : sampleWanted(a, snap)
 }
 
 /** 商店拓展(market-<条目 id>)读原插件数据要看用户的选择(C3);那份还在读、或读不出来(R2 P1-5)= 现在判不了,
@@ -1474,30 +1482,33 @@ function sampleGrant(a: AmadeusPlugin, base: AddonSampleBase, plugins: readonly 
   return choicesPending(a) ? undefined : sampleGate(a, base, plugins)
 }
 
-/** 选择一直读不出来时最多再读几次(再读不出来就照此刻的闸 —— 不给 —— 跑一次,结果记成「不知道那一档」,读到选择后不再作数、重跑)。
- *  不设上限的话,授权文件坏了的那台上带样例的商店拓展会一直「正在核对样例」,汇总信每次启动等满上限、说一遍「还在核对」。 */
+/** 选择一直读不出来时,读了这么多次就算「核对不了」(F2 返修第二轮):不跑(不拿「不给」凑一次 —— 那个结果会放行、推进上次体检,
+ *  读到选择后也不再重跑)、照旧扣着,设置页写「核对不了」,汇总信不等它、算「没在跑」;之后放慢接着读(封顶 ADDON_INBOX_RETRY_MAX_MS),
+ *  读得出来(或主进程广播)就接着核对。不设这个上限的话,授权文件坏了的那台上带样例的商店拓展会一直「正在核对样例」,汇总信每次等满上限。 */
 export const ADDON_CHOICES_RETRY_LIMIT = 4
 /** 选择读不出来时隔多久再读一次(之后翻倍,封顶 ADDON_INBOX_RETRY_MAX_MS;读到了归零)。 */
 export const ADDON_CHOICES_RETRY_MS = 5_000
 let choicesRetryMs = ADDON_CHOICES_RETRY_MS
 let choicesRetryFails = 0
 let choicesRetryTimer: ReturnType<typeof setTimeout> | null = null
-/** 有商店拓展的样例在等这台设备的读数据选择、那份读不出来(主进程回 ok:false / 抛错)→ 隔一阵再读一次;读到后体检接上(R2 P1-5)。 */
+/** 有商店拓展的样例在等这台设备的读数据选择、那份读不出来(主进程回 ok:false / 抛错)→ 隔一阵再读一次;读到后体检接上(R2 P1-5)。
+ *  读满上限以后照样读,只是越隔越久(封顶 ADDON_INBOX_RETRY_MAX_MS):读得出来就接着核对,不靠重启。 */
 function retryChoicesSoon(): void {
-  if (choicesRetryTimer || addonDataChoicesState().status !== 'unknown' || choicesRetryFails >= ADDON_CHOICES_RETRY_LIMIT) return
-  const ms = Math.min(choicesRetryMs * 2 ** choicesRetryFails, ADDON_INBOX_RETRY_MAX_MS)
-  choicesRetryFails += 1
+  if (choicesRetryTimer || addonDataChoicesState().status !== 'unknown') return
+  const ms = Math.min(choicesRetryMs * 2 ** Math.min(choicesRetryFails, 30), ADDON_INBOX_RETRY_MAX_MS)
   choicesRetryTimer = setTimeout(() => {
-    choicesRetryTimer = null
     void loadAddonDataChoices().then(() => {
+      choicesRetryTimer = null
       if (addonDataChoicesState().status === 'ok') choicesRetryFails = 0
+      else choicesRetryFails += 1
       scheduleCheckup()
     })
   }, ms)
 }
 
-/** 选择读了上限那么多次(最后一次也回来了)还是读不出来。 */
-const choicesGaveUp = (): boolean => addonDataChoicesState().status === 'unknown' && choicesRetryFails >= ADDON_CHOICES_RETRY_LIMIT && !choicesRetryTimer
+/** 选择读了上限那么多次还是读不出来(这个拓展是商店拓展):核对不了。 */
+const sampleStalled = (a: AmadeusPlugin): boolean =>
+  MARKET_ITEM_ID.test(a.id) && addonDataChoicesState().status === 'unknown' && choicesRetryFails >= ADDON_CHOICES_RETRY_LIMIT
 
 /** 这一轮还有样例没跑完(在跑的,或该跑还没发起的)。 */
 function samplesPending(snap: ReturnType<AddonStoreHost['snapshot']>): boolean {
@@ -1507,21 +1518,18 @@ function samplesPending(snap: ReturnType<AddonStoreHost['snapshot']>): boolean {
 /** 主窗:发起该跑的样例(同一对正在跑的不再发)。跑完:设置页重画、对齐(放开或接着扣着)、再体检一次(汇总信接着走)。 */
 function startSamples(snap: ReturnType<AddonStoreHost['snapshot']>): void {
   for (const a of snap.plugins) {
-    const base = sampleRunnable(a, snap)
+    const base = sampleWanted(a, snap)
     if (!base) continue
     // 带上这个拓展在这一份里读原插件数据的真实结论:样例沙箱照它放行 / 拒绝(不按开发副本给「本机做的」)。
     // 适配拓展按原插件各给一项(两边各判各的,第 3 期安装卡上的两行勾选接在这里)
     const allowed = sampleGrant(a, base, snap.plugins)
-    const after = (): void => { bumpViews(); host?.reconcile(); scheduleCheckup() }
     if (allowed === undefined) {
       // 商店拓展:用户的读数据选择还没读到 / 读不出来,这一轮不发(读到后体检再发;读不出来的隔一阵再读,R2 P1-5)。
-      // 读了 ADDON_CHOICES_RETRY_LIMIT 次还读不出来:照此刻的闸(不给)跑一次,结果记成「不知道那一档」(ADDON_SAMPLE_GRANT_UNKNOWN),
-      // 读到选择以后它就不再作数、按那一档重跑
-      if (choicesGaveUp()) startAddonSampleRun(a, base, after, sampleGate(a, base, snap.plugins), { grant: ADDON_SAMPLE_GRANT_UNKNOWN })
-      else retryChoicesSoon()
+      // 读满上限还读不出来 = 核对不了:照样不发(不拿「不给」凑一次,F2 返修第二轮),放慢接着读
+      retryChoicesSoon()
       continue
     }
-    startAddonSampleRun(a, base, after, allowed)
+    startAddonSampleRun(a, base, () => { bumpViews(); host?.reconcile(); scheduleCheckup() }, allowed)
   }
 }
 
@@ -1605,6 +1613,8 @@ function sendSummary(): void {
           ...(into && into.id !== base.id ? { mergedElsewhere: true } : {}),
           // 第 3 期 C5:这个原插件这一版说已含它、本机这份改过 → 照常跑,信里另说一句「原版这一版已经有类似的功能」
           ...(ADDON_RUNNING_STATES.has(st.state) && st.absorbed?.kind === 'similar' && st.absorbed.base.id === base.id ? { similar: true } : {}),
+          // 样例核对不了(选择读不出来,F2 返修第二轮):算「没在跑」,不写「还在核对」
+          ...(st.state === 'sample-checking' && st.sample?.kind === 'checking' && st.sample.stalled ? { sampleStalled: true } : {}),
         }]
       }),
     })
@@ -1634,11 +1644,15 @@ function sendSummary(): void {
     return
   }
   summaryPhase = 'sending'
+  summarySlow = false
   const sender = byBase.size === 1 ? [...byBase.keys()][0] : null
   // 发不出去(引擎还没起来 / 断了):待写的留着,这一轮的原插件接着让位,按退避补发(重新合成);退出了就下次启动再发
-  const failed = (): void => { summaryPhase = 'retry'; inboxFailed() }
-  void sendInbox(sender, letter.title, letter.body).then((ok) => {
+  const failed = (): void => { summarySlow = false; summaryPhase = 'retry'; inboxFailed() }
+  // 过了期限还没回:不补发这一封,只放开第 1 期那封的排队(deferToSummary),体检一次让它发
+  const slow = (): void => { if (summaryPhase !== 'sending') return; summarySlow = true; scheduleCheckup() }
+  void sendInbox(sender, letter.title, letter.body, slow).then((ok) => {
     if (!ok) { failed(); return }
+    summarySlow = false
     summaryPhase = 'done'
     inboxSent()
     forget(covered, gone)
@@ -1749,7 +1763,7 @@ export function startAddonControl(): void {
     onAddonDataJudged((id) => { probedAt.delete(id); bumpViews(); scheduleCheckup() }), // 记录在这个窗口变了:这一版该探的再探
     startAddonPreswap(() => scheduleCheckup()), // 商店更新器的状态变了(暂存了新版 / 开关 / 挡住的)→ 再核一遍换版前的结论
     // 读数据的选择变了(读到了 / 用户改了 / 别的窗口改了):设置页重画、再体检(在等的样例发出去;照另一档跑出来的样例结果不再作数,R2 P1-5)
-    subscribeAddonDataChoices(() => { bumpViews(); scheduleCheckup() }),
+    subscribeAddonDataChoices(() => { if (addonDataChoicesState().status === 'ok') choicesRetryFails = 0; bumpViews(); scheduleCheckup() }),
   ]
   // 待证实的名字:在原插件 setup 之前就要问得到(desiredIds 先于起插件走到这里),所以这里先只读地读一遍记录
   seenCache = readSeenEvents()
@@ -1807,6 +1821,7 @@ export function resetAddonControlForTest(opts?: { check?: Checker; summary?: 'op
   if (summaryTimer) clearTimeout(summaryTimer)
   summaryTimer = null
   summaryPhase = opts?.summary ?? 'open'
+  summarySlow = false
   summaryArmedAt = 0
   summarySettleMs = opts?.summarySettleMs ?? ADDON_SUMMARY_SETTLE_MS
   summaryWaitsForSamples = false
