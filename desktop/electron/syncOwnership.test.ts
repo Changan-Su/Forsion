@@ -483,6 +483,16 @@ describe('card 3: human handover generation and handoverHuman (12-09)', () => {
     await expect(bumpSyncOwnershipHumanGeneration(A)).rejects.toThrow('amadeus-config-unreadable')
     expect(existsSync(join(dir, 'amadeus-config.json'))).toBe(false)
   })
+  it.each(['relative', vaultA + '\0bad'])('refuses an invalid legacy root %j before canonicalizing it', async root => {
+    mkdirSync(join(dir, 'content-sync'))
+    writeFileSync(join(dir, 'content-sync', cloudAccountNamespace(A) + '.json'), '{"owned":true}')
+    const file = join(dir, 'amadeus-config.json')
+    const before = JSON.stringify({ cloudAccounts: { [cloudAccountNamespace(A)]: { entrySync: [entry(root)] } } })
+    writeFileSync(file, before)
+    await expect(bumpSyncOwnershipHumanGeneration(A)).rejects.toThrow('amadeus-config-malformed')
+    await expect(readLegacyEntryRoots(A)).rejects.toThrow('amadeus-config-malformed')
+    expect(readFileSync(file, 'utf8')).toBe(before)
+  })
 
   it('posts the handover (no PUT content-owner, no restart), reads the bit back, then bumps and reads back the generation', async () => {
     const f = handoverFixture()

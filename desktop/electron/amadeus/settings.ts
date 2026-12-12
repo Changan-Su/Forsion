@@ -250,7 +250,9 @@ export function writeSyncOwnershipV2(accountId: string, next: SyncOwnershipV2 | 
 
 function legacyEntryRoots(disk: StoredConfig, account: CloudAccountConfig | undefined): string[] {
   if (disk.vaultRegistryRecoveryPending) throw new Error('amadeus-config-unreadable')
-  return entrySyncListStrict(account?.entrySync).map(entry => entry.vaultRoot)
+  const roots = entrySyncListStrict(account?.entrySync).map(entry => entry.vaultRoot)
+  if (roots.some(root => !path.isAbsolute(root) || root.includes('\0'))) throw new Error('amadeus-config-malformed')
+  return roots
 }
 
 /** ownership.get 和首次交接都从严格读盘的账号配置推导旧认领。 */
