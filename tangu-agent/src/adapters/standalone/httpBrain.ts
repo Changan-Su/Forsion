@@ -313,11 +313,11 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
     // 回落:老两步。描述符在这里才真正物化(build-payload 的请求体与老链路逐字段相同)。
     let payload = opts.payload;
     if (lazy) {
-      const { [LAZY_MARK]: _mark, ...body } = lazy;
+      const { [LAZY_MARK]: _mark, usageSessionKey: _usageKey, ...body } = lazy;
       payload = (await postJson<{ payload: any }>('/api/brain/llm/build-payload', body, opts.signal)).payload;
     }
     const modelId = String((payload as any)?.__forsion_model_id ?? lazy?.modelId ?? '');
-    return await brainStream('/api/brain/llm/stream', { modelId, payload }, opts, false) as StreamResult;
+    return await brainStream('/api/brain/llm/stream', { modelId, payload, usageSessionKey: lazy?.usageSessionKey }, opts, false) as StreamResult;
   }
 
   // ── FIM(行内补全):POST /api/brain/llm/fim-stream,帧与 /llm/stream 相同,读法复用 brainStream ──

@@ -25,6 +25,8 @@ function executable() {
   const legacyName = locale.startsWith('zh') ? '旧账号保留的很长的云盘文件名称，需要在手机中正常显示和下载.txt' : 'Existing account document with a long legacy filename for mobile layout.txt'
   fs.mkdirSync(shots, { recursive: true })
   const preview = await startPreview(root)
+  const usageDate = '2026-12-12'
+  const usageSlice = { count: 4, successful: 3, tokensInput: 100, tokensOutput: 30, tokensCached: 0, quotaCost: 50, pointsFundedCost: 25, unknownFundingCost: 0, missingCostCount: 0 }
   let browser
   let engineUp = false // the feedback phase turns on a minimal engine so the composer is usable
   const errors = [], uploads = [], requests = [], tickets = [], files = [{ id: 'legacy-file', name: legacyName, fileType: 'file', fileSize: 19, updatedAt: '2026-10-01T00:00:00Z' }]
@@ -71,6 +73,18 @@ function executable() {
       if (p === '/api/market/items') return json({ items: [] })
       if (p === '/api/market/types') return json({ types: ['amadeus-plugin'] })
       if (p === '/api/token-quota/my') return json({ dailyLimit: 100, dailyRemaining: 100, weeklyLimit: 1000, weeklyRemaining: 900 })
+      if (p === '/api/usage/analytics') {
+        const start = Number(url.searchParams.get('days')) === 90 ? '2026-09-14' : '2026-11-13'
+        return json({ start, end: usageDate, timeZone: 'UTC', byDay: [{ ...usageSlice, date: usageDate }],
+          byModel: [{ ...usageSlice, id: 'test', name: 'Mobile fixture' }], byApp: [{ ...usageSlice, id: 'tangu' }],
+          efficiency: null, previousEfficiency: null, busiestHour: 18 })
+      }
+      if (p === '/api/usage/analytics/day') return json({
+        date: usageDate, sources: [{ ...usageSlice, source: 'tangu' }],
+        groups: [{ ...usageSlice, source: 'tangu', sessionKey: 'a'.repeat(64), startedAt: usageDate + 'T18:00:00Z', endedAt: usageDate + 'T18:15:00Z' }],
+        nextOffset: null,
+      })
+      if (p === '/api/token-quota/my/logs') return json({ logs: [], total: 0 })
       if (p === '/api/membership/my') return json({ membership: { tier: 'pro', status: 'active', plan: { name: locale.startsWith('zh') ? '旧账号已有的很长的专属会员方案名称' : 'Existing membership with a very long legacy plan name' } } })
       if (p === '/api/credits/balance') return json({ balance: 75 })
       if (p === '/api/features') return json({ shop: true })
@@ -139,6 +153,23 @@ function executable() {
     await page.waitForTimeout(350)
     await geometry('[data-fx-page="account-details"]', 'account-layout')
     await page.screenshot({ path: path.join(shots, 'account.png') })
+    if (bundle.code.includes('/usage/analytics/day')) {
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('forsion:open-settings', { detail: 'forsion/fx:forsion-extend:usage' })))
+      const usage = page.locator('[data-fx-page="usage"]')
+      await tap(usage.getByRole('radio', { name: zh ? '90 天' : '90 days', exact: true }))
+      await geometry('[data-fx-page="usage"]', 'usage-overview')
+      await page.screenshot({ path: path.join(shots, 'usage-overview.png') })
+      await tap(usage.locator(`button[data-usage-day="${usageDate}"]`))
+      const unclassified = usage.getByRole('button', { name: new RegExp(zh ? '未归类' : 'Unclassified') })
+      await tap(unclassified)
+      await tap(usage.getByRole('button', { name: /Tangu/ }))
+      await usage.getByText(zh ? '输入 tokens' : 'Input tokens', { exact: false }).waitFor()
+      assert.equal(await usage.getByRole('button', { name: zh ? '打开本机会话' : 'Open local chat', exact: true }).count(), 0)
+      await tap(usage.getByRole('radio', { name: zh ? '使用习惯' : 'Activity', exact: true }))
+      await usage.getByText(zh ? '活跃日历' : 'Activity calendar', { exact: true }).waitFor()
+      await geometry('[data-fx-page="usage"]', 'usage-activity')
+      await page.screenshot({ path: path.join(shots, 'usage-activity.png') })
+    }
     await tap(page.locator('.settings-mobile-detail-head button').last())
     await closeLeft()
     // Feedback (2026-11-09): Extend hands its submit channel to the host, which then lists Feedback under "more",
