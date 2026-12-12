@@ -208,7 +208,7 @@ Declare it in the manifest (up to 4 per plugin):
 
 ```json
 "storeSources": [
-  { "id": "main", "title": { "zh": "图片 Skills 大全", "en": "Image skills" }, "index": "github:pixel-lab/image-skills", "icon": "image" }
+  { "id": "main", "title": { "zh": "\u56fe\u7247 Skills \u5927\u5168", "en": "Image skills" }, "index": "github:pixel-lab/image-skills", "icon": "image" }
 ]
 ```
 
@@ -221,13 +221,13 @@ Declare it in the manifest (up to 4 per plugin):
 ```json
 {
   "schema": 1,
-  "title": { "zh": "图片 Skills 大全", "en": "Image skills" },
+  "title": { "zh": "\u56fe\u7247 Skills \u5927\u5168", "en": "Image skills" },
   "author": "Pixel Lab",
   "description": "Posters, product shots, covers…",
   "items": [
     {
       "id": "poster", "type": "skill", "version": "1.2.0",
-      "name": { "zh": "海报排版", "en": "Poster layout" },
+      "name": { "zh": "\u6d77\u62a5\u6392\u7248", "en": "Poster layout" },
       "summary": "Lays out an event poster by size and hierarchy rules.",
       "tags": ["poster", "layout"], "icon": "icons/poster.png", "readme": "# Poster layout\n…",
       "minAppVersion": "2.13.8",
@@ -696,7 +696,7 @@ The quickest way is to say it in a conversation, for example "Add a read-aloud b
 4. tries it in the plugin sandbox when it has one (see "Trying an add-on in the plugin sandbox").
 5. tells you in plain words where it hooks, which of those hooks follow the base's UI, which of the base's data it reads, how to turn it on and how to turn it off.
 
-**Turning it on**: Settings › Advanced › Experimental features › turn on "Plugin add-ons" and restart Forsion, then click "Load into Forsion" in this creation's Sandbox panel in Coding Studio. An add-on running this way counts as "made on this device" and may read the base's saved JSON and data folder. Don't use "Install in my Forsion" for an add-on: an installed copy doesn't count as made on this device, so those reads are refused. **Turning it off**: Settings › Plugins › the base › "Add-ons", switch off its row, or turn on "Original only".
+**Turning it on.** In Settings › Advanced › Experimental features, turn on "Plugin add-ons" and restart Forsion. Click "Load into Forsion" in this project's Sandbox panel in Coding Studio. Use this button for local development. A copy installed with "Install in my Forsion" doesn't qualify for the local development exemption. See "Reading the base's data" below for the access rules. **Turning it off.** In Settings › Plugins › the base plugin › Add-ons, switch off its row or turn on "Original only".
 
 When something can't be done (the third ring), Tangu says why first, then offers two ways: something close built from the first two rings, or your own copy of the base under a new id. You choose; neither way edits the installed base.
 
@@ -707,7 +707,7 @@ Writing one yourself works the same way: follow the manifest and examples below,
 ```json
 {
   "id": "flashcards-anki",
-  "name": "导出到 Anki", "nameEn": "Export to Anki",
+  "name": "\u5bfc\u51fa\u5230 Anki", "nameEn": "Export to Anki",
   "version": "0.1.0",
   "apiVersion": 2,
   "main": "main.js",
@@ -757,11 +757,11 @@ Name a command by the base's own short id (the `id` it passed to `registerComman
 ```js
 const base = ctx.base
 // Ask first: only an explicit false cancels this run. To wait for the user, use the host's confirm dialog.
-base.commands.before('export', () => ctx.ui.confirm({ title: { zh: '导出前先备份？', en: 'Back up before exporting?' } }))
+base.commands.before('export', () => ctx.ui.confirm({ title: { zh: '\u5bfc\u51fa\u524d\u5148\u5907\u4efd\uff1f', en: 'Back up before exporting?' } }))
 // Add a step after: runs only when the base's action succeeded, with what it returned
 base.commands.after('export', (args, receipt) => { /* back up */ })
 // Change how it looks: title, default key, hidden
-base.commands.overlay('export', { title: { zh: '导出卡组', en: 'Export deck' }, hotkey: 'Mod+Shift+E' })
+base.commands.overlay('export', { title: { zh: '\u5bfc\u51fa\u5361\u7ec4', en: 'Export deck' }, hotkey: 'Mod+Shift+E' })
 ```
 
 - `before`: returning `false` (or resolving to `false`) cancels this run: neither the base's action nor any `after` step runs. A cancelled run started by a person ends quietly; an Agent call gets an error naming the add-on that cancelled it. Anything else (`true`, nothing) lets the action run. If your step throws or hasn't answered within 5 seconds, the host treats it as not installed: the action runs once and the error is booked to your add-on. Time spent waiting on `ctx.ui.confirm` doesn't count; the 5 seconds start again when the dialog closes.
@@ -775,7 +775,7 @@ base.commands.overlay('export', { title: { zh: '导出卡组', en: 'Export deck'
 ```json
 "overlay": {
   "commands": {
-    "export": { "title": { "zh": "导出卡组", "en": "Export deck" }, "hotkey": "Mod+Shift+E" },
+    "export": { "title": { "zh": "\u5bfc\u51fa\u5361\u7ec4", "en": "Export deck" }, "hotkey": "Mod+Shift+E" },
     "start-review": { "hidden": true }
   }
 }
@@ -810,8 +810,8 @@ review.on('.fc-flip .fc-btn', 'click', (e, match) => {    // hear clicks on "Sho
 **Menus, `ctx.base.menu({ has }).add(item)`**: add an item to a menu the base asks the host to open (`ctx.ui.contextMenu`). It goes at the end, after a separator.
 
 ```js
-ctx.base.menu({ has: { zh: '导出卡组', en: 'Export deck' } })
-  .add({ id: 'anki', label: { zh: '导出到 Anki', en: 'Export to Anki' }, run: () => exportToAnki() })
+ctx.base.menu({ has: { zh: '\u5bfc\u51fa\u5361\u7ec4', en: 'Export deck' } })
+  .add({ id: 'anki', label: { zh: '\u5bfc\u51fa\u5230 Anki', en: 'Export to Anki' }, run: () => exportToAnki() })
 ```
 
 - Menu items have no stable names, so a menu is recognized by the **whole text** of an item (or section title) already in it: "Export" doesn't match "Export deck"; surrounding spaces, a trailing "…" and letter case are ignored. Both `{ zh, en }` texts are recognized.
@@ -857,22 +857,26 @@ const entries = await ctx.base.storage.list()          // its data folder
 - **A failed read rejects; it is never "empty"**: `data.read()` returns `null` when nothing was ever saved, `readText` returns `null` for a missing file, `list()` returns `[]` for a missing folder; read errors reject, and for `data.read()` an unreadable file or broken JSON has `err.code === 'plugin-data-unreadable'`.
 - **No writes**: the base keeps its data in memory and writes the whole blob back, so an outside write would be overwritten or would overwrite its unsaved changes. To change its data, edit the files it keeps in the vault, or run its commands.
 - `files(glob)` lists files in the vault (notes plus the other files the file tree shows; dot files and dot folders are skipped): `**` crosses folders, `*` matches within one segment, `?` one character, `{a,b}` alternatives. If the listing itself can't be read (no vault open, for example) it rejects; a folder in the vault that can't be read is missing from the list, as in the file tree.
-- **Add-ons made on this device**. A project in Creations run with "Load into Forsion" can still read the saved JSON and the data folder. Reads are still denied for add-ons dropped into the plugins folder and for development copies that shadow an installed plugin or coexist with an installed Store copy of the same package (`err.code === 'addon-data-denied'`, `err.reason === 'not-local'`). Store add-ons need the user's permission, described below. Use `files(glob)` and `ctx.app.readFile` above for vault files.
-- Bases known to keep tokens in their JSON (Server admin, Health, the Obsidian bridge, plus Extend and Business) are sealed by plugin identity (`err.reason === 'sealed'`). The keychain (`ctx.secrets`) and the account channels the host holds are never available.
-- `data.read()` hands out a view that records access: the host keeps a local note of which fields you read (paths and types only, no values), which the host uses to check whether the data format changed when the base changes version (next item). Objects you enumerate (`Object.keys`, `for…in`, spreading, `JSON.stringify`) and object keys you probe with `in`, `hasOwnProperty` or `Object.hasOwn` are recorded as markers too: you already treat those as "may be missing", so the host never reports them as gone. It can't be passed to `postMessage` or IndexedDB directly; copy it first with `JSON.parse(JSON.stringify(x))`.
+- **Local development.** A Creations project run with "Load into Forsion" can read an unsealed base's saved JSON and data folder without separate user permission. The exemption does not apply if the development copy shadows an installed copy or if a Store copy of the same package is installed on this device. Reads fail for both kinds of development copy and for add-ons placed in the plugins folder by hand (`err.code === 'addon-data-denied'`, `err.reason === 'not-local'`). After publication, Store installs need permission for each base. Use `files(glob)` and `ctx.app.readFile` above for vault files.
+- **Sealed bases.** The host checks a list of plugin IDs. No add-on can read the saved JSON or data folder of a listed base (`err.reason === 'sealed'`). The list includes Server admin, Health and the Obsidian bridge. It also includes Extend and Business as a precaution.
+- An add-on can use its own `ctx.secrets` when the desktop host provides the keychain bridge. Neither `ctx.base` nor `ctx.bases[...]` exposes the base's keychain. The host removes `ctx.account.request` from the add-on.
+- `data.read()` returns a view that records access. The host stores field paths and types locally without storing values. It also marks enumerated objects and probed keys so the format check won't report those keys as missing. See "When the base's data format changes" below. Before sending the view through `postMessage` or storing it in IndexedDB, copy it with `JSON.parse(JSON.stringify(x))`.
 - **Data format changed after the base updated**: the host compares the fields you read with the JSON the new version saved, and only on a definite change pauses your reads of that JSON (`err.reason === 'data-changed'`) until the user confirms. How it decides, what the user sees and how to avoid false alarms: see "When the base's data format changes" below.
 
 ### How Store add-ons read the base plugin's data (experimental)
 
 Store add-ons need the user's permission to read the base's saved JSON (`ctx.base.data.read()`) or data folder (`ctx.base.storage`). Both interfaces are read-only. Without permission, the read rejects with an `AddonDataError` (`err.code === 'addon-data-denied'`, `err.reason === 'not-allowed'`). The error points to Settings › Plugins › the base plugin › Add-ons.
 
-- The subscription confirmation card shows one row per base plugin, `Read the data "{name}" saves (read-only)`. The box is checked by default and uses an earlier choice when there is one. Content add-ons have no row. A base with sealed data shows an explanation in place of the checkbox, and add-ons can never read that data.
+- The subscription confirmation card shows one row per base plugin, `Read the data "{name}" saves (read-only)`. The card uses the account's choice first, then the device's. It checks the box by default only when the permission state is known and neither has a choice. Content add-ons have no row. Sealed bases show an explanation in place of the checkbox.
 - After installation, the user can change "Read data" on the add-on's row in Settings › Plugins › the base plugin › Add-ons. Their choice applies to the next read. An adapter has a switch on each base plugin's page. A call to `ctx.bases[packageId].data.read()` can succeed for one base and be denied for the other.
-- When the user signs in on another device and restores the add-on, it can only read data for a base the account has made a decision on and allowed. For a base that still needs a decision, Settings shows "Your call".
+- When restoring an add-on on another device, the host keeps that device's choice for each base the account hasn't made a choice about. In that case, access is denied only if the device has no valid grant. An explicit refusal stays off. Settings shows "Your call" when the host can confirm that the user hasn't chosen yet.
 
 The main process checks the user's choice again when it reads on the add-on's behalf. This permission relies on add-ons following the API contract, and their code still runs in the host's JavaScript environment. Use `ctx` for these reads and avoid calling the host bridge directly.
 
-These reads only reach the app layer: `data.read()` returns the JSON the base saved, and `storage` reads only the app layer of its data folder. There is no `vault()`, and a path starting with `vaults/` throws a `TypeError` right away. The main process refuses any request that carries a vault selection (`vault`) with `addon-data-denied`, even when it names the current vault. The same applies to an adapter reading through `ctx.bases[…]`.
+`data.read()` returns the JSON the base saved with `saveData`. `storage` accepts only app-layer paths and has no `vault()`. The host checks the requested layer and path. An existing symlink in the base's data folder can still point to the vault layer within that folder. These restrictions and the error handling rules below also apply to adapters reading through `ctx.bases[...]`.
+
+- If the first path segment is `vaults` in any letter case, including `vaults` alone, `storage.readText()` and `storage.list()` return a Promise that rejects with `TypeError`. Use `await` inside `try/catch` or attach `.catch()`.
+- The main process separately checks storage reads on an add-on's behalf. If `vault !== undefined`, it rejects the request with the message `addon-data-denied: app-layer-only`, even for the current vault.
 
 ### Add-ons on two plugins: adapters (2026-12-09+)
 
@@ -881,7 +885,7 @@ When the user wants two installed plugins joined ("log a glass of water whenever
 ```json
 {
   "id": "flashcards-habits",
-  "name": "复习打卡", "nameEn": "Review check-in",
+  "name": "\u590d\u4e60\u6253\u5361", "nameEn": "Review check-in",
   "version": "0.1.0",
   "apiVersion": 2,
   "main": "main.js",
@@ -915,7 +919,7 @@ When the plugin sandbox (the Sandbox panel in Coding Studio, or Tangu's `plugin_
 - it turns "Plugin add-ons" on inside the sandbox, only when the plugin under test is an add-on; the switch in your own Forsion is left alone;
 - it lands on the base's Space or view, and running commands in the sandbox reaches the base's commands too;
 - its status says whether the base was found and whether "Plugin add-ons" is on in your own Forsion. With no base installed in your Forsion, the add-on has nothing to sit on and doesn't start: check that `extends.id` is the id in the base's manifest;
-- the add-on counts as made on this device there (as with "Load into Forsion"), so it may read the base's saved data, which is empty in the sandbox;
+- The development sandbox applies local development permissions to reads of the base's saved data. Sealed bases stay sealed. The sandbox starts with empty data.
 - the sandbox's logs hold the add-on's own console output only, not the base's;
 - none of the sandbox card, the top bar of the sandbox window and the **Isolated sandbox** tier of Coding Studio's Sandbox panel offers "Install in my Forsion"; they say which base the add-on sits on. When the project is in Creations, the sandbox card in the chat and the panel's **Isolated sandbox** tier offer "Load into Forsion" (the same as the button in the **My Forsion** tier); otherwise they say in one line to load it from a Creations project. When the base was not found, they only say that the add-on won't start and why, with no load button. The top bar offers "How to load", which opens the same explanation. When "Plugin add-ons" is off in your Forsion, the card and the panel add a line saying so.
 
@@ -989,7 +993,7 @@ ctx.base.commands.overlay('export', { hotkey: 'Mod+Shift+E' }, { optional: true 
 
 If a new version of the base changes the format of the JSON it stores with `ctx.saveData` (renames a field, turns a number into text), an add-on that reads it the old way reads it wrong, and the hook checkup can't tell. The host checks this for you, based on the fields you actually read.
 
-**What gets recorded**: `ctx.base.data.read()` hands out a view that records access. When you read a field that exists, the host notes its path and type on this device (no values), per base version; reading a key that doesn't exist records nothing. Two kinds of markers are recorded too: objects you enumerate (`Object.keys`, `Object.entries`, `for…in`, spreading, `JSON.stringify`), and keys you probe with `in`, `hasOwnProperty` or `Object.hasOwn`.
+**What gets recorded.** `ctx.base.data.read()` returns a view that records access. For each existing field you read, the host stores its path and type locally by base version. It stores no values. Reading a missing key leaves no field record. The host marks objects you enumerate with `Object.keys`, `Object.entries`, `for…in` or spread syntax. `JSON.stringify` adds an enumeration marker only when it enumerates the object's keys. `JSON.stringify(x, ['count'])` reads only the specified key and skips enumeration. The host marks keys you probe with `in`, `hasOwnProperty` or `Object.hasOwn`.
 
 **When it checks**: when the base's version now differs from the version under which your reads were last allowed (upgrade or rollback alike). Once that base version has started and settled, the main window reads the JSON on disk and compares it, without waiting for you to call `data.read()`; it compares again whenever you call `data.read()`.
 
@@ -1070,7 +1074,7 @@ The checkup only checks that anchors are still there. If a new base version chan
 - If a step's command throws or isn't found, that case fails (what came back reads `error: …`). When the host runs them automatically, cases run in order and stop at the first one that fails; the `samples` action in the sandbox reports every case.
 - Cases can only run commands: no clicking and no reading files. The sandbox's vault and plugin data start empty, so a case creates the data it needs. The host waits until both the add-on's and the base's setup have finished before it runs the first step.
 - When the host runs samples automatically, every system dialog (open file, pick a folder, Save as, message boxes) and the page's `alert` / `confirm` / `prompt` is answered on the spot as if the user cancelled; nothing appears (an `<input type=file>` gets a `cancel` event). The command carries on with whatever it gets back after the cancel. Don't make a case depend on a choice made in a dialog.
-- When samples run automatically, the sandbox follows the user's choices for whether the Store add-on can read the base's saved JSON and data folder. Adapters are checked separately for each base. Add-ons dropped into the plugins folder are still denied. When Tangu uses the `samples` action in the development sandbox, the development copy's permissions apply. Set up the data in either sandbox before checking it.
+- Ordinary automatic samples use the user's Store permissions to read the base's saved JSON and data folder. The host checks each side of an adapter separately. Add-ons placed in the plugins folder by hand have no access. Even with permission, reads see only data the base generates in the sandbox. Each case must prepare the data it needs. When Tangu runs the `samples` action in the development sandbox, local development permissions apply.
 - `expect` takes one of two forms: `equals` must match exactly; `contains` compares only the keys you wrote (the same goes for nested objects; arrays must have the same length and match item by item; other values must be equal). Values are JSON.
 - Return values must be plain data, as above.
 - Limits: 64 KB per file, at most 10 cases, at most 8 steps per case, 80 characters per case name, 160 per command id, 4 KB for each step's `args` and each expectation as JSON, and 20 seconds per step. A step still running after 20 seconds counts as "can't run" with the reason "they took too long" (usually stuck on a dialog of its own), not as a failure.
@@ -1096,14 +1100,14 @@ When an add-on's row says "Paused · no longer matches", "Data format changed ·
 2. When the session ends, the host checks the copy itself and ignores what the session claims:
    - the copy's `id`, `version` and the plugins in `extends` must not change; `minVersion` may only go up;
    - no `tangu-plugins/`, `skills/` or `agents/`, no turning into a content add-on without code, and it must pass the add-on gate;
-   - it runs in the samples sandbox against the installed new base, and every required hook must attach;
+   - Before the swap, the host checks the copy against the new base in the samples sandbox. During this check the add-on cannot read the base's saved JSON or data folder. Every required hook must attach.
    - the host uses the installed add-on's samples first. It can use the copy's samples if it can't read the installed samples or if an original sample step can't find its command. The card reports how many samples changed.
 3. A card arrives in the inbox:
    - Checks passed: "is adapted". The card lists what the host found: hooks gone, hooks made optional, hooks added, permissions, network or dependencies newly requested in the manifest, and how many samples changed. A hook that followed a renamed command to its new name is only noted, not counted as gone. The important ones go into the title: "is adapted, but 1 hook(s) are gone", "… but 1 hook(s) became optional", "… and its manifest asks for 1 more item(s)". Buttons: "Use it", "See changes", "Discard".
    - Checks failed, Tangu said it can't, the session failed, or it ran over 30 minutes: "Couldn't adapt", with the reason and no "Use it".
    - The session stopped on an approval: "waiting for you". Forsion restarted before it finished: "was interrupted", with "Start over" or "Discard".
    - If the installed add-on or the base changed during the adaptation, the result is discarded and nothing is replaced.
-4. "Use it" checks again: the installed add-on and the base must match what they were at the start, and the copy must match what was checked; otherwise the card says "Expired" and offers "Adapt again". After that the host keeps a backup and swaps: a hand-installed or store add-on has its whole folder replaced; a development copy (your project in Creations) is written back file by file, and `.git`, `node_modules` and `.forsion` are neither copied nor touched. Then it reloads and checks again in the main window. If that check fails, it puts the previous copy back and sends a message. After a swap the row shows "Adapted here" with "Undo adaptation".
+4. "Use it" checks again: the installed add-on and the base must match what they were at the start, and the copy must match what was checked; otherwise the card says "Expired" and offers "Adapt again". After that the host keeps a backup and swaps: a hand-installed or store add-on has its whole folder replaced; a development copy (your project in Creations) is written back file by file, and `.git`, `node_modules` and `.forsion` are neither copied nor touched. After the swap, the host reloads the add-on with its normal permissions and checks its running state in the main window. If that check fails, it puts the previous copy back and sends a message. After a swap the row shows "Adapted here" with "Undo adaptation".
 
 What authors can do:
 
@@ -1116,9 +1120,9 @@ The backup lives in `~/.forsion/addon-rebase/<job>/backup`, not in `.plugin-vers
 
 ### Reinstalling a locally adapted Store add-on (experimental)
 
-After a Store add-on has been swapped for a copy Tangu adapted on this device, choosing "Reinstall" for the same version first backs up the copy that is installed. The host keeps the backup outside the version store and replaces the whole folder with the unpacked Store package. After replacement, the installed files match the unpacked package file for file. Your add-on should work without any files left over from earlier installs. If the two digests already match, the host skips the replacement and backup.
+When reinstalling the same version of a Store add-on previously adapted on this device by Tangu, the host first compares the digests of the installed folder and the unpacked Store package. If the digests match, the host skips both replacement and backup. If they differ, it backs up the currently installed copy outside the version store and replaces the entire folder with the unpacked package. Your add-on should work without any files left over from earlier installs.
 
-As long as the backup exists and the reinstalled copy is still in place, the user can choose "Undo reinstall" on the add-on's row under Settings › Plugins › the base plugin › Add-ons.
+Settings › Plugins › the base plugin › Add-ons shows "Undo reinstall" on the add-on's row only if that reinstall created a backup, the backup still exists and the current folder digest still matches the digest recorded at reinstall.
 
 When a newer Store version is available, the user can choose "Update" as usual. If the adapted copy is still installed, the host keeps it in the version store. When that copy can be saved, it replaces any kept copy with the same version number. Users can also open "Versions" on the Store listing, choose a compatible older version and click "Roll back to this version". The host uses a kept copy if it has one, or installs that version from the Store.
 
@@ -1163,11 +1167,11 @@ Three add-ons on Flashcards 1.3.0. Its manifest id is `flashcards`; its review d
 ```json
 {
   "id": "flashcards-read-aloud",
-  "name": "闪卡朗读", "nameEn": "Flashcards read aloud",
+  "name": "\u95ea\u5361\u6717\u8bfb", "nameEn": "Flashcards read aloud",
   "version": "0.1.0",
   "apiVersion": 2,
   "main": "main.js",
-  "description": "在复习台头部加一个「朗读」按钮，读出当前卡片。",
+  "description": "\u5728\u590d\u4e60\u53f0\u5934\u90e8\u52a0\u4e00\u4e2a\u300c\u6717\u8bfb\u300d\u6309\u94ae\uff0c\u8bfb\u51fa\u5f53\u524d\u5361\u7247\u3002",
   "descriptionEn": "Adds a Read aloud button to the review desk header that reads the current card.",
   "extends": { "id": "flashcards", "minVersion": "1.3.0" }
 }
@@ -1180,10 +1184,10 @@ const review = ctx.base.view('review')
 const en = () => ctx.getLocale?.() === 'en'
 const btn = document.createElement('button')
 btn.className = 'fc-btn ghost sm'                 // the base's own button classes: it looks like theirs
-btn.textContent = en() ? 'Read aloud' : '朗读'
+btn.textContent = en() ? 'Read aloud' : '\u6717\u8bfb'
 btn.addEventListener('click', () => {
   const synth = window.speechSynthesis
-  if (!synth) { ctx.notify?.(en() ? 'Speech is not available here' : '这里没有语音朗读', { level: 'warning' }); return }
+  if (!synth) { ctx.notify?.(en() ? 'Speech is not available here' : '\u8fd9\u91cc\u6ca1\u6709\u8bed\u97f3\u6717\u8bfb', { level: 'warning' }); return }
   if (synth.speaking) { synth.cancel(); return }  // a second click stops it
   // text() = what the card shows now (null when no card is on screen); the answer only after flipping
   const text = [review.text('.fc-card > .fc-face'), review.text('.fc-divider + .fc-face')].filter(Boolean).join('\n')
@@ -1210,7 +1214,7 @@ const cards = (text) => text.split(/^<!-- card:[^>]*-->\s*$/m).slice(1).flatMap(
 const field = (s) => s.replace(/\t/g, ' ').replace(/\r?\n/g, '<br>')
 ctx.registerCommand({
   id: 'anki-export',
-  title: () => (ctx.getLocale?.() === 'en' ? 'Export decks to Anki' : '导出卡组到 Anki'),
+  title: () => (ctx.getLocale?.() === 'en' ? 'Export decks to Anki' : '\u5bfc\u51fa\u5361\u7ec4\u5230 Anki'),
   async run() {
     const out = []
     for (const path of await ctx.base.files('**/*.deck.md')) {
@@ -1220,7 +1224,7 @@ ctx.registerCommand({
       for (let i = 2; out.includes(name); i++) name = `${stem} (${i})`  // two folders can each hold a deck with this name
       if (lines.length) { await ctx.app.writeFile(`${ctx.app.workFolder()}/${name}.anki.txt`, lines.join('\n') + '\n'); out.push(name) }
     }
-    ctx.notify?.(ctx.getLocale?.() === 'en' ? `Exported ${out.length} deck(s)` : `已导出 ${out.length} 个卡组`)
+    ctx.notify?.(ctx.getLocale?.() === 'en' ? `Exported ${out.length} deck(s)` : `\u5df2\u5bfc\u51fa ${out.length} \u4e2a\u5361\u7ec4`)
   },
 })
 ```
@@ -1663,8 +1667,8 @@ When someone reaches a feature of your plugin, the host shows a one-time tip on 
       "platform": "desktop",
       "when": { "visible": ["calendar-grid"] },
       "done": ["todo.schedule"],
-      "title": "拖到日历上排时间",
-      "text": "按住这条待办拖进日历的时间格，就排成那半小时。",
+      "title": "\u62d6\u5230\u65e5\u5386\u4e0a\u6392\u65f6\u95f4",
+      "text": "\u6309\u4f4f\u8fd9\u6761\u5f85\u529e\u62d6\u8fdb\u65e5\u5386\u7684\u65f6\u95f4\u683c\uff0c\u5c31\u6392\u6210\u90a3\u534a\u5c0f\u65f6\u3002",
       "en": { "title": "Drag onto the calendar to schedule", "text": "Drop it on a time slot to book half an hour." }
     }
   ]
