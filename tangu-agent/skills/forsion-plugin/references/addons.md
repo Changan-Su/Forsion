@@ -334,12 +334,13 @@ that settles one microtask later (same value / reason).
   (`code: 'plugin-data-unreadable'`). Never treat a rejection as empty.
 - `ctx.base.storage.readText(path)` (missing file → `null`) and `ctx.base.storage.list(path?)` (missing folder → `[]`;
   entries like `ctx.storage.list` plus `isDir`): the base's data folder.
-- `storage` accepts only app-layer paths. It has no `vault()`. The host checks the requested layer and path.
-  An existing symlink inside the base's data folder can still point to the vault layer within that folder.
+- `storage` exposes only the app layer. It has no `vault()`. Neither direct paths nor symlinks let you read files
+  or list folders in the vault layer (`vaults/`). Catch read errors and never treat a failed read as empty data.
 - If the first path segment is `vaults` in any letter case, including `vaults` alone, `storage.readText()` and
   `storage.list()` return a Promise that rejects with `TypeError`. Use `await` inside `try/catch` or attach `.catch()`.
-  The main process separately rejects storage reads on an add-on's behalf when `vault !== undefined`, even for
-  the current vault. The error message is `addon-data-denied: app-layer-only`. This also applies to `ctx.bases[...]`.
+  The main process rejects paths that resolve to the vault layer or outside the base's data folder and requests
+  with `vault !== undefined` (even for the current vault). The error message is `addon-data-denied: app-layer-only`.
+  These rules also apply to `ctx.bases[...]`.
 - No writes. To change the base's data, edit its vault files or run its commands.
 - Who may read the saved JSON and the data folder (vault files: everyone), each base on its own:
   - **Sealed bases** reject every add-on with `reason: 'sealed'`. The host checks a list of plugin IDs.

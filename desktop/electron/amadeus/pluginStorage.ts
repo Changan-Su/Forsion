@@ -272,6 +272,62 @@ export function createPluginStorageHost(deps: PluginStorageHostDeps) {
     return { status: 'complete', copied, skipped }
   }
 
+  async function listDirectory(abs: string, rel: string, vault?: string, addonRoot?: string): Promise<PluginStorageEntry[]> {
+    // 代读时目录可能是指回插件根的别名。显示路径保留调用方的写法,保留名按真实位置过滤。
+    const atRoot = addonRoot === undefined ? !rel : path.relative(addonRoot, abs) === ''
+    let entries: import('node:fs').Dirent[]
+    try { entries = await fs.readdir(abs, { withFileTypes: true }) } catch (e) {
+      if (codeOf(e) === 'ENOENT') return []
+      throw e
+    }
+    const out: PluginStorageEntry[] = []
+    for (const e of entries) {
+      const lower = e.name.toLowerCase()
+      if (atRoot && vault === undefined && lower === STORAGE_VAULTS_DIR) continue // 库分区不在跟应用那一层露面
+      if (!rel && vault !== undefined && lower === STORAGE_IMPORTS_DIR) continue
+      if (TEMP_NAME.test(e.name)) continue // 写到一半的临时文件
+      if (!e.isFile() && !e.isDirectory()) continue // 软链等不列
+      let s: import('node:fs').Stats
+      try {
+        const file = path.join(abs, e.name)
+        s = addonRoot === undefined ? await fs.stat(file) : await fs.lstat(file)
+        if (s.isSymbolicLink()) continue // 代读时条目在 readdir 后换成了软链
+      } catch (err) {
+        if (codeOf(err) === 'ENOENT') continue // 列的当中刚被删掉
+        throw err // 别的读错误不当「没有这个文件」
+      }
+      out.push({ name: e.name, path: rel ? `${rel}/${e.name}` : e.name, kind: e.isDirectory() ? 'folder' : 'file', size: e.isDirectory() ? 0 : s.size, mtime: s.mtimeMs })
+    }
+    return out.sort((a, b) => a.name.localeCompare(b.name))
+  }
+
+  /** 只由主进程授权后调用。插件自己读仍走 handle / assertReal,不接受渲染层传来的模式开关。 */
+  async function readForAddon(id: string, op: 'readText' | 'list', raw?: string): Promise<string | null | PluginStorageEntry[]> {
+    const listing = op === 'list'
+    const { abs, rel, root } = locate(id, undefined, listing ? raw ?? '' : raw, { allowRoot: listing })
+    const denied = () => new Error('addon-data-denied: app-layer-only')
+    try {
+      const realRoot = await fs.realpath(root)
+      const real = await fs.realpath(abs)
+      const head = path.relative(realRoot, real).split(path.sep)[0].toLowerCase()
+      if (!inside(real, realRoot) || head === STORAGE_VAULTS_DIR) throw denied()
+      if (listing) return await listDirectory(real, rel, undefined, realRoot)
+
+      // 先记下核过的文件,只读打开的同一份。大 inode 不能舍入成相同的 number。
+      const expected = await fs.stat(real, { bigint: true })
+      if (!expected.isFile()) throw denied()
+      const file = await fs.open(real, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0))
+      try {
+        const actual = await file.stat({ bigint: true })
+        if (actual.dev !== expected.dev || actual.ino !== expected.ino || await fs.realpath(real) !== real) throw denied()
+        return await file.readFile('utf8')
+      } finally { await file.close() }
+    } catch (e) {
+      if (codeOf(e) === 'ENOENT') return listing ? [] : null
+      throw denied()
+    }
+  }
+
   async function handle(req: PluginStorageRequest): Promise<unknown> {
     if (!req || typeof req !== 'object') throw new TypeError('Bad plugin storage request')
     const { id, vault } = req
@@ -299,26 +355,7 @@ export function createPluginStorageHost(deps: PluginStorageHostDeps) {
       }
       case 'list': {
         const { abs, rel } = await resolve(id, vault, req.path ?? '', { allowRoot: true })
-        let entries: import('node:fs').Dirent[]
-        try { entries = await fs.readdir(abs, { withFileTypes: true }) } catch (e) {
-          if (codeOf(e) === 'ENOENT') return []
-          throw e
-        }
-        const out: PluginStorageEntry[] = []
-        for (const e of entries) {
-          const lower = e.name.toLowerCase()
-          if (!rel && vault === undefined && lower === STORAGE_VAULTS_DIR) continue // 库分区不在跟应用那一层露面
-          if (!rel && vault !== undefined && lower === STORAGE_IMPORTS_DIR) continue
-          if (TEMP_NAME.test(e.name)) continue // 写到一半的临时文件
-          if (!e.isFile() && !e.isDirectory()) continue // 软链等不列
-          let s: import('node:fs').Stats
-          try { s = await fs.stat(path.join(abs, e.name)) } catch (err) {
-            if (codeOf(err) === 'ENOENT') continue // 列的当中刚被删掉
-            throw err // 别的读错误不当「没有这个文件」
-          }
-          out.push({ name: e.name, path: rel ? `${rel}/${e.name}` : e.name, kind: e.isDirectory() ? 'folder' : 'file', size: e.isDirectory() ? 0 : s.size, mtime: s.mtimeMs })
-        }
-        return out.sort((a, b) => a.name.localeCompare(b.name))
+        return listDirectory(abs, rel, vault)
       }
       case 'stat': {
         const { abs } = await resolve(id, vault, req.path)
@@ -381,7 +418,7 @@ export function createPluginStorageHost(deps: PluginStorageHostDeps) {
     }
   }
 
-  return { handle, pluginRoot, usage }
+  return { handle, readForAddon, pluginRoot, usage }
 }
 
 /** 资源协议里的插件数据地址:`amadeus-asset://plugin-data/<id>/<相对插件数据根的路径>`。路径已解码。越界 / 坏 id → null。 */

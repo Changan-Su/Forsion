@@ -862,10 +862,10 @@ const entries = await ctx.base.storage.list()          // 它的数据文件夹
 
 主进程代读时会再核一次用户的选择。这项授权靠拓展遵守接口约定，代码仍在宿主的 JavaScript 环境里运行。请通过 `ctx` 读取原插件的数据，避免直接调用宿主的桥。
 
-`data.read()` 读的是原插件用 `saveData` 保存的 JSON。`storage` 只接受应用层路径，没有 `vault()`。宿主检查请求的层级和路径。原插件数据目录内已有的软链接仍可能指向该目录内的库层。这些限制和下面的错误处理规则同样适用于通过 `ctx.bases[...]` 读取的适配拓展。
+`data.read()` 读的是原插件用 `saveData` 保存的 JSON。`storage` 代读只开放应用层，没有 `vault()`。无论直接写路径还是经软链接，都不能读取库层（`vaults/`）的文件或列出其中的目录。请捕获读取错误，不要把失败当成空数据。通过 `ctx.bases[...]` 读取的适配拓展也遵守这些规则。
 
 - 路径首段为 `vaults` 时（不分大小写，也包括单独的 `vaults`），`storage.readText()` 和 `storage.list()` 返回的 Promise 会以 `TypeError` 拒绝。在 `try/catch` 里用 `await`，或用 `.catch()` 捕获。
-- 主进程另行检查代拓展读取数据文件夹的请求。只要 `vault !== undefined`，即使选的是当前库，主进程也会拒绝请求，错误消息为 `addon-data-denied: app-layer-only`。
+- 主进程会核对真实路径。目标位于库层或插件数据目录之外，或请求带有 `vault !== undefined`（即使是当前库）时，主进程会拒绝请求，错误消息为 `addon-data-denied: app-layer-only`。
 
 ### 叠在两个插件上：适配拓展（2026-12-09 起）
 

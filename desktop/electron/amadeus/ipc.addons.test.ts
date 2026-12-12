@@ -10,7 +10,8 @@
 import { accessSync, constants as fsConstants, promises as fs } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { storageVaultKey } from '@amadeus-shared/pluginStorage'
 import type { ExternalPluginSource } from '@amadeus-shared/ipc'
 
 const env = vi.hoisted(() => ({ root: '', handlers: new Map<string, (...args: any[]) => any>(), seq: 0, addons: false }))
@@ -55,10 +56,14 @@ async function project(dir: string, manifest: Record<string, unknown>, files: Re
 const BASE = { id: 'flashcards', name: 'Flashcards', version: '1.3.0', apiVersion: 1, main: 'main.js' }
 const ADDON = { id: 'flashcards-anki', name: 'Anki', version: '0.1.0', apiVersion: 2, main: 'main.js', extends: { id: 'flashcards', minVersion: '1.3.0' } }
 
-async function list(): Promise<Record<string, ExternalPluginSource>> {
+async function register(): Promise<void> {
   const { registerIpc } = await import('./ipc')
   const runtime = registerIpc(() => null) as unknown as { stopSync: () => Promise<void> }
   stop = runtime.stopSync
+}
+
+async function list(): Promise<Record<string, ExternalPluginSource>> {
+  await register()
   return Object.fromEntries(((await invoke('plugins:list')) as ExternalPluginSource[]).map((p) => [p.id, p]))
 }
 
@@ -73,6 +78,91 @@ beforeEach(async () => {
   await writeConfig({ localVault: local, lastVault: local })
 })
 afterEach(async () => { await stop?.(); stop = undefined; await fs.rm(env.root, { recursive: true, force: true }) })
+
+describe('A6 add-on storage', () => {
+  let root: string
+  const storage = (op: 'readText' | 'list', file = '', extra = {}) =>
+    invoke('plugins:storage', { id: BASE.id, addon: ADDON.id, op, path: file, ...extra }) as Promise<unknown>
+  const denied = 'addon-data-denied: app-layer-only'
+
+  beforeEach(async () => {
+    env.addons = true
+    await register()
+    root = path.join(env.root, 'app-data', 'tangu', 'plugin-data', BASE.id)
+    const layer = path.join(root, 'vaults', storageVaultKey(path.join(env.root, 'notes')))
+    await write(layer, { 'x.json': 'vault data' })
+    await write(root, { 'app.json': 'app data' })
+    await fs.symlink(path.join(layer, 'x.json'), path.join(root, 'file-link'), 'file')
+    await fs.symlink(layer, path.join(root, 'dir-link'), 'dir')
+  })
+
+  it('denies readText through a vault file link', async () => {
+    await expect(storage('readText', 'file-link', { appLayerOnly: false })).rejects.toThrow(denied)
+  })
+
+  it('denies list through a vault directory link', async () => {
+    await expect(storage('list', 'dir-link')).rejects.toThrow(denied)
+  })
+
+  it('denies readText through a vault directory link', async () => {
+    await expect(storage('readText', 'dir-link/x.json')).rejects.toThrow(denied)
+  })
+
+  it('checks the first real segment case-insensitively', async () => {
+    await write(path.join(root, 'VaUlTs'), { 'mixed.json': 'vault data' })
+    await fs.symlink(path.join(root, 'VaUlTs', 'mixed.json'), path.join(root, 'mixed'), 'file')
+    await expect(storage('readText', 'mixed')).rejects.toThrow(denied)
+  })
+
+  it('reads app data under a symlinked plugin root', async () => {
+    const target = path.join(env.root, 'real-root')
+    await fs.rename(root, target)
+    await fs.symlink(target, root, 'dir')
+    await fs.symlink('app.json', path.join(root, 'app-link'), 'file')
+    expect(await storage('readText', 'app.json')).toBe('app data')
+    expect(await storage('readText', 'app-link')).toBe('app data')
+  })
+
+  it('omits vaults and links from the root listing', async () => {
+    expect(await storage('list')).toEqual([expect.objectContaining({ path: 'app.json' })])
+  })
+
+  it('omits vaults when listing an alias of the root', async () => {
+    await fs.symlink(root, path.join(root, 'alias'), 'dir')
+    expect(await storage('list', 'alias')).toEqual([expect.objectContaining({ path: 'alias/app.json' })])
+  })
+
+  it('denies links outside the real root', async () => {
+    await write(env.root, { 'outside.json': 'outside' })
+    await fs.symlink(path.join(env.root, 'outside.json'), path.join(root, 'outside'), 'file')
+    await expect(storage('readText', 'outside')).rejects.toThrow(denied)
+  })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('denies realpath EACCES', async () => {
+    const locked = await write(path.join(root, 'locked'), { 'x.json': 'app data' })
+    await fs.chmod(locked, 0)
+    try {
+      await expect(fs.realpath(path.join(locked, 'x.json'))).rejects.toMatchObject({ code: 'EACCES' })
+      await expect(storage('readText', 'locked/x.json')).rejects.toThrow(denied)
+      await expect(storage('list', 'locked/sub')).rejects.toThrow(denied)
+    } finally { await fs.chmod(locked, 0o700) }
+  })
+
+  it('denies realpath ELOOP', async () => {
+    await fs.symlink('loop', path.join(root, 'loop'))
+    await expect(storage('list', 'loop')).rejects.toThrow(denied)
+    await expect(storage('readText', 'loop')).rejects.toThrow(denied)
+  })
+
+  it('keeps missing file and directory results', async () => {
+    expect(await storage('readText', 'missing')).toBeNull()
+    expect(await storage('list', 'missing')).toEqual([])
+  })
+
+  it('preserves owner reads through a vault link', async () => {
+    expect(await invoke('plugins:storage', { id: BASE.id, op: 'readText', path: 'file-link' })).toBe('vault data')
+  })
+})
 
 it.each(['manifest', 'entry'])('G3 C1 marks a partial inventory after a failed %s read and clears the flag on a clean scan', async (failure) => {
   env.addons = true
