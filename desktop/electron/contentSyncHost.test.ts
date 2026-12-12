@@ -81,6 +81,16 @@ it('resolves existing path prefixes for missing Human files and checks pending p
   expect(existsSync(join(human,'.memory.lock'))).toBe(true)
  })
 })
+it.each(['human','agents'])('locks a canonical file when the %s root itself is linked',async area=>{
+ const moved=join(home,'moved'),root=join(home,area)
+ mkdirSync(moved);symlinkSync(moved,root,'junction')
+ const dir=area==='human'?root:join(root,'writer')
+ if(area==='agents')mkdirSync(dir)
+ const file=join(realpathSync.native(dir),'CALENDAR.db'),commit=vi.fn()
+ writeFileSync(join(dir,'.memory.lock'),'busy')
+ await expect(withContentWriteLock(file,home,commit)).rejects.toThrow('locked')
+ expect(commit).not.toHaveBeenCalled()
+})
 it('uses the real row merger for two independently edited calendars',()=>{
  const db=(ids:string[])=>JSON.stringify({version:2,name:'Calendar',columns:[{id:'n',name:'Name',type:'text'}],rows:ids.map(id=>({id,cells:{n:id}}))})
  const result=mergeSyncContent('human/CALENDAR.db',db(['base','E']),db(['base']),db(['base','F']))!

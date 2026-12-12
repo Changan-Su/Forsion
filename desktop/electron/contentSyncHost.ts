@@ -115,20 +115,22 @@ export function mergeSyncContent(path:string,ours:string,base:string|null,theirs
 export async function withContentWriteLock(abs:string|string[],memoryBase:string,commit:()=>void):Promise<void>{
   const paths=[...new Set(typeof abs==='string'?[abs]:abs)].sort()
   // Extend 传真实路径,本机数据目录可能走软链。未创建的分区也按已有前缀解链,同一目录只拿一次锁。
-  const physicalBase=realPathLoose(memoryBase)??memoryBase
+  const rawHuman=join(memoryBase,'human'),rawAgents=join(memoryBase,'agents')
+  const human=realPathLoose(rawHuman)??rawHuman,agents=realPathLoose(rawAgents)??rawAgents
   const memoryRoots=new Set<string>(),projections=new Set<string>(),databases:string[]=[]
-  function classify(root:string,file:string){
-    const parts=relative(root,file).split(sep),[area,name]=parts
-    const base=area==='human'?join(physicalBase,'human'):area==='agents'&&name?join(physicalBase,'agents',name):null
-    const accountSettings=area==='human'&&name===SETTINGS_ACCOUNT_PARTITION
-    if(!base||(!accountSettings&&!existsSync(base)))return null
-    return {base:realPathLoose(base)??base,projection:parts.slice(area==='human'?1:2).join(sep)==='MEMORY.md'}
+  function inside(root:string,file:string){
+    const rel=relative(root,file)
+    return isAbsolute(rel)||rel==='..'||rel.startsWith('..'+sep)?undefined:rel
   }
   for(const p of paths){
-    const target=classify(physicalBase,realPathLoose(p)??p)??classify(memoryBase,p)
-    if(target){
-      memoryRoots.add(target.base)
-      if(target.projection)projections.add(target.base)
+    const physical=realPathLoose(p)??p
+    const rel=inside(human,physical)??inside(rawHuman,p)
+    const [slug,...rest]=rel===undefined?(inside(agents,physical)??inside(rawAgents,p)??'').split(sep):[]
+    const base=rel!==undefined?human:slug?join(agents,slug):null
+    if(base&&(rel?.split(sep)[0]===SETTINGS_ACCOUNT_PARTITION||existsSync(base))){
+      const key=slug?realPathLoose(base)??base:human
+      memoryRoots.add(key)
+      if((rel??rest.join(sep))==='MEMORY.md')projections.add(key)
     }else if(/\.db$/i.test(p))databases.push(p)
   }
   const bases=[...memoryRoots].sort()
