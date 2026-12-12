@@ -1252,12 +1252,17 @@ html[data-glass='off'] .hp-root .hp-composer .project-pill::before {
 .hp-phone .hp-tray:empty { display: none; }
 .hp-phone .hp-tray::before {
   content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none;
-  border-radius: inherit; box-shadow: var(--card-shadow); background: var(--bg-card);
+  /* Limit the lighter phone material to this one plane. Older WebViews and
+   * glass-off mode must never inherit a translucent desktop menu surface. */
+  --surface-float: var(--bg-card); --surface-blur: none;
+  border-radius: inherit; box-shadow: var(--card-shadow);
+  background: var(--surface-float, var(--bg-card));
+  -webkit-backdrop-filter: var(--surface-blur, none); backdrop-filter: var(--surface-blur, none);
 }
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) and (background: color-mix(in srgb, white 50%, transparent)) {
   :root:not([data-glass='off']) .hp-phone .hp-tray::before {
-    background: var(--hp-glass-sheen), color-mix(in srgb, var(--bg-card) var(--hp-tray-fill, 72%), transparent);
-    -webkit-backdrop-filter: blur(16px) saturate(1.35); backdrop-filter: blur(16px) saturate(1.35);
+    --surface-float: var(--hp-glass-sheen), color-mix(in srgb, var(--bg-card) var(--hp-tray-fill, 72%), transparent);
+    --surface-blur: blur(16px) saturate(1.35);
   }
 }
 :root.dark .hp-phone .hp-tray { --hp-tray-fill: 79%; }
