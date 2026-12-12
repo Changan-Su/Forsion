@@ -31,7 +31,7 @@ import { humanProjectScope } from './humanContext.js';
 import { v4 as uuidv4 } from 'uuid';
 import { usageSessionKeyOf } from '../core/usageSession.js';
 import { deps } from '../seams/runtime.js';
-import { cacheWriteArg, cacheWriteOf, type CacheWriteUsage } from '../seams/billing.js';
+import { cacheWriteArg, cacheWriteOf, cacheWriteLogTail, type CacheWriteUsage } from '../seams/billing.js';
 import { resolveProfile } from '../seams/appProfile.js';
 import type { StreamOpts, BuildPayloadOpts } from '../seams/cloudBrain.js';
 import { maskSpans, maskSettings, MASKING_SECTION, staysOnMachine } from '../llm/outboundMask.js';
@@ -4930,11 +4930,14 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         });
       }
       const consumed = await consumeTokenPoints(user.id, cost).catch(() => ({ ok: true } as any));
+      const usageAnalytics = usageSessionKey || Number.isFinite(consumed?.chargedFromQuota)
+        ? { sessionKey: usageSessionKey, firstResponseMs, funding: consumed }
+        : undefined;
       await logApiUsage(
         user.username, callModelId, model.name, model.provider,
         res.usage.prompt_tokens, res.usage.completion_tokens, true, undefined, appId, cost,
-        cachedTokens, clientTag, undefined, undefined, undefined, cacheWrite,
-        { sessionKey: usageSessionKey, firstResponseMs, funding: consumed },
+        cachedTokens, clientTag,
+        ...(usageAnalytics ? [undefined, undefined, undefined, cacheWrite, usageAnalytics] : cacheWriteLogTail(cacheWrite)),
       ).catch(() => {});
 
       // 每-run 累计成本硬上限(多轮累计失控的护栏;入站闸门只挡单条入站)。越限即终止本 run，
