@@ -17,6 +17,7 @@ import { registerMessages, useI18n } from '../i18n'
 import { windowKind } from '../windowKind'
 import { POPUP_PRIORITY, usePopupTurn } from '../stores/popupQueue'
 import { Markdown } from './Markdown'
+import { OverlayAt } from '@lcl/engine'
 import { useNativeChromeClaim } from '@lcl/engine/nativeChrome'
 import { isPrerelease, parseReleaseVersion } from '../../../shared/updateVersion'
 import { UpdateFooter, type UpdateLayer } from './UpdateFooter'
@@ -119,6 +120,19 @@ function WhatsNewDialog({ onClose }: { onClose: () => void }) {
   const installed = upd.installedVersion || desktopVersion
   const [picked, setPicked] = useState<string | null>(null)
   const [layer, setLayer] = useState<UpdateLayer>(null)
+  // 「更多操作」菜单锚在 ⋯ 按钮下方、右缘对齐(OverlayAt alignEnd);弹窗居中,窗口缩放时重量按钮位置
+  const moreBtn = useRef<HTMLButtonElement>(null)
+  const [moreAt, setMoreAt] = useState<{ x: number; y: number; top: number } | null>(null)
+  const readMore = (): { x: number; y: number; top: number } | null => {
+    const r = moreBtn.current?.getBoundingClientRect()
+    return r ? { x: r.right, y: r.bottom + 6, top: r.top - 6 } : null
+  }
+  useEffect(() => {
+    if (layer !== 'more') return
+    const onResize = (): void => { const at = readMore(); if (at) setMoreAt(at) }
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [layer])
   useNativeChromeClaim(hiddenChrome)
   // Discovering a second APK may finish while the user is reading history.
   useEffect(() => {
@@ -183,8 +197,8 @@ function WhatsNewDialog({ onClose }: { onClose: () => void }) {
           <span className="grow" />
           <button className="btn ghost sm wn-history" aria-expanded={layer === 'history'}
             onClick={() => setLayer(layer === 'history' ? null : 'history')}>{t('wn.history')}</button>
-          {canSkip && <button className="icon-btn wn-more" aria-label={t('wn.more')} aria-expanded={layer === 'more'}
-            onClick={() => setLayer('more')}><Ellipsis size={18} /></button>}
+          {canSkip && <button ref={moreBtn} className="icon-btn wn-more" aria-label={t('wn.more')} aria-expanded={layer === 'more'}
+            onClick={() => { setMoreAt(readMore()); setLayer('more') }}><Ellipsis size={18} /></button>}
           <button className="icon-btn" aria-label={t('whatsNew.close')} onClick={onClose}><X size={18} /></button>
         </div>
         <div className="wn-body">
@@ -202,10 +216,15 @@ function WhatsNewDialog({ onClose }: { onClose: () => void }) {
           </div>
         </div>
         <UpdateFooter key={upd.version} upd={upd} layer={layer} setLayer={setLayer} onClose={onClose} />
-        {layer === 'more' && canSkip && <div className="wn-shade wn-dismiss" onClick={() => setLayer(null)}>
-          <div className="ui-popover wn-menu"><button autoFocus onClick={skip}>{t('whatsNew.skip')} · {upd.version}</button></div>
-        </div>}
       </div>
+      {/* 菜单挂在弹窗遮罩里、排在弹窗之后(同一层叠上下文,盖在弹窗上),不放进 .modal:主题给 .modal 的 backdrop-filter
+          会变成 fixed 浮层的包含块并把它裁掉。点菜单外只收菜单:mousedown 不冒泡到遮罩的「关弹窗」;Esc 由上面的捕获监听收。 */}
+      {layer === 'more' && canSkip && moreAt && <div className="ui-popover-backdrop" onMouseDown={e => e.stopPropagation()}
+        onClick={e => { if (e.target === e.currentTarget) setLayer(null) }}>
+        <OverlayAt x={moreAt.x} y={moreAt.y} anchorTop={moreAt.top} alignEnd className="ui-popover wn-menu">
+          <button autoFocus onClick={skip}>{t('whatsNew.skip')} · {upd.version}</button>
+        </OverlayAt>
+      </div>}
     </div>
   )
 }

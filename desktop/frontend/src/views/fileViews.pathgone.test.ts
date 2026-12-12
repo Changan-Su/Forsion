@@ -81,7 +81,9 @@ async function boot(kind: 'dock' | 'single', files: string[]) {
     const { useWorkspace } = kind === 'single' ? await import('@lcl/engine/singleColumnStore') : await import('@lcl/engine/dockviewStore')
     const { remapNav } = await import('@lcl/engine/navStore') // 页内历史一起跟(followPathGone 的 followNavHistory)
     const { remapPreview } = await import('@lcl/engine/linkPreview')
-    return { Skeleton: () => null, useWorkspace, remapNav, remapPreview }
+    // inSingleColumnShell 同真实现按 store 认(只有单列 store 有 activeMainId);UI_ZOOM_EVENT 同 menuAnchor 的值
+    const inSingleColumnShell = (): boolean => 'activeMainId' in useWorkspace.getState()
+    return { Skeleton: () => null, useWorkspace, remapNav, remapPreview, inSingleColumnShell, UI_ZOOM_EVENT: 'forsion:uizoom' }
   })
   const disk = new Set(files)
   const under = (x: string, p: string): boolean => x === p || x.startsWith(`${p}/`)
