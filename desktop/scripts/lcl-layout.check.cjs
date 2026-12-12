@@ -81,11 +81,12 @@ async function run(){
    await move(min/2-5);await page.waitForTimeout(230)
    const folded=await page.evaluate(side=>{
     const overlay=document.querySelector(`.dv-render-overlay[data-lcl-visible="true"][data-lcl-loc="${side}"]`)
-    return {width:overlay.getBoundingClientRect().width,overflow:getComputedStyle(overlay).overflowX,
+    return {width:overlay.getBoundingClientRect().width,overflow:getComputedStyle(overlay).overflowX,inert:overlay.inert,
      clip:overlay.firstElementChild.getBoundingClientRect().width,held:document.documentElement.dataset.lclSashDrag}
    },side)
-   assert(folded.held==='col'&&folded.width<1&&folded.clip>=min-1&&folded.overflow==='clip',`${side} stays captured and clips folded content`,folded)
+   assert(folded.held==='col'&&folded.inert&&folded.width<1&&folded.clip>=min-1&&folded.overflow==='clip',`${side} stays captured and clips folded content`,folded)
    await move(min+8);await page.waitForTimeout(230)
+   assert(await page.evaluate(side=>!document.querySelector(`.dv-render-overlay[data-lcl-visible="true"][data-lcl-loc="${side}"]`).inert,side),`${side} accepts focus again after reopening`)
    assert(Math.abs((await snap())[id].w-min-8)<2,`${side} can reopen before release`)
    await page.keyboard.press('Escape');await page.mouse.up();await page.waitForTimeout(300)
    assert(Math.abs((await snap())[id].w-start)<1,`${side} cancellation restores original size`)

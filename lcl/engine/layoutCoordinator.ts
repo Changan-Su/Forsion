@@ -71,8 +71,10 @@ export class LayoutCoordinator {
     this.observer.observe(viewport)
     this.subscriptions.push(api.onWillMutateLayout(e => {
       if (this.applying) return
+      // Structural changes can detach a captured sash without delivering lostpointercapture
+      // to it. Discard the stale tree before Dockview changes its groups.
+      if (this.sideDrag?.elastic) this.resetDrag()
       if (e.kind === 'clear' || e.kind === 'load') {
-        this.resetDrag()
         this.cancel(); this.skipMotion = true; this.ratios = {}; this.ratioBranches.clear(); this.activeRatioKeys.clear(); this.intent.clear(); this.rendered.clear()
       }
     }), api.onDidMutateLayout(() => this.request()), api.onDidActivePanelChange(() => { this.updateOverlays(); this.request() }),
@@ -86,7 +88,7 @@ export class LayoutCoordinator {
       { dispose: subscribeViews(() => this.request()) })
     viewport.addEventListener('pointerdown', this.pointerDown, true)
     window.addEventListener('keydown', this.onKey, true)
-    window.addEventListener('blur', this.abortSideDrag)
+    window.addEventListener('blur', this.onBlur)
     window.addEventListener('pointerup', this.pointerUp, true)
     window.addEventListener('pointercancel', this.pointerUp, true)
   }
@@ -146,8 +148,10 @@ export class LayoutCoordinator {
     } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       e.preventDefault(); e.stopPropagation()
       const min = minimum(node).width
-      const { max } = this.dragBounds({ tree, branch, side, min, axis: 'width', start: node.size.width })
-      const width = Math.min(max, Math.max(min, node.size.width + sign * (e.key === 'ArrowRight' ? 12 : -12)))
+      // During a return the rendered width can still be outside either stop.
+      const start = this.frame ? this.options.sideSize(side, { width: this.viewport.clientWidth, height: this.viewport.clientHeight }) : node.size.width
+      const { max } = this.dragBounds({ tree, branch, side, min, axis: 'width', start })
+      const width = Math.min(max, Math.max(min, start + sign * (e.key === 'ArrowRight' ? 12 : -12)))
       this.options.didResize(side, width)
       this.refresh(false)
     }
@@ -238,6 +242,9 @@ export class LayoutCoordinator {
     const target = solveLayout(tree, viewport, this.ratios, { ...others, [d.side]: width })
     this.apply(tree, target.boxes, target.size)
   }
+  private onBlur = (): void => {
+    if (this.sideDrag?.elastic) this.abortSideDrag()
+  }
   private abortSideDrag = (): void => {
     if (!this.sideDrag) return
     this.resetDrag()
@@ -266,7 +273,7 @@ export class LayoutCoordinator {
     if (this.sideDrag && e instanceof PointerEvent && e.pointerId !== this.sideDrag.pointerId) return // another finger lifted
     const d = this.sideDrag
     if (d?.elastic) {
-      if (!(e instanceof PointerEvent) || e.type !== 'pointerup') { this.abortSideDrag(); return }
+      if (!(e instanceof PointerEvent) || e.type !== 'pointerup' || !this.viewport.contains(d.sash)) { this.abortSideDrag(); return }
       if (e.clientX !== d.pos) this.dragTo(e.clientX)
       const { closed, commit, animating, width } = d.elastic
       const moved = d.pos !== d.origin || closed || animating
@@ -475,12 +482,13 @@ export class LayoutCoordinator {
       const preview = this.sideDrag?.side === loc ? this.sideDrag.elastic : null
       const clip = !!clipped?.width && (loc === 'left' || loc === 'right') && this.options.elastic(loc)
       overlay.toggleAttribute('data-lcl-clip', clip)
-      if (preview || !clip || this.visible(loc as DockSide)) overlay.toggleAttribute('data-lcl-folding', !!preview?.closed)
+      const folding = preview?.closed ?? (clip && overlay.hasAttribute('data-lcl-folding') && !this.visible(loc as DockSide))
+      overlay.toggleAttribute('data-lcl-folding', folding)
       overlay.dataset.lclGroup = group.id
       overlay.dataset.lclLoc = loc
       overlay.dataset.lclVisible = String(panel.api.isVisible)
       overlay.dataset.lclActive = String(panel.api.isVisible && this.api.activePanel === panel)
-      overlay.inert = !panel.api.isVisible
+      overlay.inert = !panel.api.isVisible || folding
       if (!panel.api.isVisible) continue
       const root = overlay.parentElement!, rr = root.getBoundingClientRect(), r = reference.getBoundingClientRect()
       const zoom = root.offsetWidth ? rr.width / root.offsetWidth : 1
@@ -495,7 +503,7 @@ export class LayoutCoordinator {
     this.disposed = true; this.cancel(); this.endSideDrag(); cancelAnimationFrame(this.overlayFrame); cancelAnimationFrame(this.reassertFrame); this.observer.disconnect(); this.subscriptions.forEach(s => s.dispose())
     this.viewport.removeEventListener('pointerdown', this.pointerDown, true)
     window.removeEventListener('keydown', this.onKey, true)
-    window.removeEventListener('blur', this.abortSideDrag)
+    window.removeEventListener('blur', this.onBlur)
     window.removeEventListener('pointerup', this.pointerUp, true); window.removeEventListener('pointercancel', this.pointerUp, true)
     this.panelSubscriptions.forEach(s => s.dispose()); this.panelSubscriptions.clear()
     const completions = [...this.completions.values()]; this.completions.clear(); completions.forEach(done => done())
