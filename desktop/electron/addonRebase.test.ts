@@ -1130,6 +1130,16 @@ describe('商店同版本重装留底(商店那一侧第 1 件,12-11)', () => {
     await lock(pluginFolderKey(FOLDER), async () => {})
     expect(JSON.parse(await readFile(s.file, 'utf8')).txn).toBeTruthy()
   })
+  it('⑥ 锁很快拿到、收拾本身花得比等锁上限还久:不报 busy,照实回 released(等锁的上限只管等锁)', async () => {
+    const s = await stuckReinstall()
+    const rb = createAddonRebase({ ...s.deps, lockWaitMs: 20 })
+    expect((await rb.list()).find((x) => x.id === s.jobId)?.stuck).toBe('digest-unreadable')
+    // 锁空着、马上拿到;落盘那一步慢(80 ms,超过等锁上限)
+    fsHook.rename = (from, to) => (basename(to) === 'job.json' ? new Promise<void>((r) => setTimeout(r, 80)).then(() => fsHook.real!(from, to)) : null)
+    expect(await rb.releaseStuck(s.jobId)).toEqual({ ok: true, outcome: 'released' })
+    fsHook.rename = null
+    expect(JSON.parse(await readFile(s.file, 'utf8')).txn).toBeUndefined()
+  })
   // ⑩(Codex R1 P1-2):同版本重装时主进程已换目录、渲染层还没把重装前的记录写回时窗口关了,记录丢失,也补不回来。现在要写回的记录
   // (适配那次换上前的原文 + 重装开始那一刻渲染层拍的原文)和重装作业同一份 job.json 落盘(与 txn 同一次写),渲染层写回后 ack 才清;
   // 下次启动 pendingRecords() 还拿得到。列表 / 广播不带记录原文。负对照:没有这两个口(红)。

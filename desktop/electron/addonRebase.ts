@@ -1115,10 +1115,13 @@ export function createAddonRebase(o: AddonRebaseDeps) {
     const j = jobs.get(jobId)
     if (!j) return { ok: false, reason: 'unknown' }
     if (!j.txn || stuck.get(j.id) !== 'digest-unreadable') return { ok: false, reason: 'not-stuck' }
+    // 上限只管等锁:轮到了(started)就等它做完,不再报 busy(做完了却说「现在核对不了」不对)
     let gaveUp = false
+    let started = false
     let timer: ReturnType<typeof setTimeout> | undefined
     const work = serial(jobId, () => locked(j, async (): Promise<AddonRebaseReleaseResult> => {
       if (gaveUp) return { ok: false, reason: 'busy' }
+      started = true
       if (!j.txn || stuck.get(j.id) !== 'digest-unreadable') return { ok: false, reason: 'not-stuck' }
       const why = await recover(j)
       if (!j.txn) return { ok: true, outcome: 'resolved' }
@@ -1134,7 +1137,7 @@ export function createAddonRebase(o: AddonRebaseDeps) {
       o.log(`[addon-rebase] job ${j.id}: released by the user (its files could not be fingerprinted); the kept copy goes with the usual clean-up`)
       return { ok: true, outcome: 'released' }
     })).catch((e): AddonRebaseReleaseResult => { o.log(`[addon-rebase] job ${jobId}: release failed: ${msgOf(e)}`); return { ok: false, reason: 'unknown' } })
-    const timeout = new Promise<AddonRebaseReleaseResult>((resolve) => { timer = setTimeout(() => { gaveUp = true; resolve({ ok: false, reason: 'busy' }) }, o.lockWaitMs ?? REBASE_RELEASE_WAIT_MS) })
+    const timeout = new Promise<AddonRebaseReleaseResult>((resolve) => { timer = setTimeout(() => { if (started) return; gaveUp = true; resolve({ ok: false, reason: 'busy' }) }, o.lockWaitMs ?? REBASE_RELEASE_WAIT_MS) })
     return Promise.race([work, timeout]).finally(() => clearTimeout(timer))
   }
 

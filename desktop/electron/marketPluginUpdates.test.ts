@@ -1100,3 +1100,32 @@ describe('the Store\'s kind for the item, read at each update check, voids the s
     expect(JSON.parse(await readFile(join(f.home, '.market-updates', 'state.json'), 'utf8')).items[0].kindChecked).toBe('1.1.0')
   })
 })
+
+// 关态逐字不变(返修 G 复核):开关关着时,带代码的拓展包过不了关着那道闸,只是因为开关关着。崩溃留下的这种 .previous 在同版本槽位有副本时,
+// 改前(main)照旧 newest wins 归档;不能因为 ④ 改成放一边(30 天后清掉)。判法同关态的延期探测:开关开着能过 = 不算不兼容。
+// 负对照:恢复只认当前开关的闸 → 版本库里 0.9.0 还是 'good kept'、多一份放一边的(红)。
+it('switch off: a crash-left add-on .previous that passes with the switch on is filed as before (newest copy wins), not set aside', async () => {
+  const f = await catalogFixture()
+  const off = { ...f.options, addonsOn: async () => false }
+  const u = createMarketPluginUpdater(off); await u.init(); await u.check()
+  await keepGood(f.home, '0.9.0', 'good kept', { apiVersion: 2, extends: { id: 'flashcards' } })
+  await mkdir(prevDir(f.home), { recursive: true })
+  await writeFile(join(prevDir(f.home), 'manifest.json'), JSON.stringify({ id: 'different-id', version: '0.9.0', apiVersion: 2, extends: { id: 'flashcards' } }))
+  await writeFile(join(prevDir(f.home), 'main.js'), 'crash-left add-on')
+  const next = createMarketPluginUpdater(off); await next.init()
+  expect(await keptMain(f.home, '0.9.0')).toBe('crash-left add-on')
+  expect(await quarantined(f.home)).toHaveLength(0)
+})
+// 旧版本写下的「先别更新」记号(版本带空格):载入时和暂存版本同一个口径去空格,挡着的照旧挡着(返修 G 复核)。
+// 负对照:只去暂存版本的空格、不去记号的 → 记号作废、重启就换上了(红)。
+it('a hold an older build recorded for a version written with stray spaces still holds after the versions are trimmed on load', async () => {
+  const f = await catalogFixture()
+  await f.updater.check()
+  const stateFile = join(f.home, '.market-updates', 'state.json')
+  const st = JSON.parse(await readFile(stateFile, 'utf8'))
+  st.items[0] = { ...st.items[0], holdOnAddonMismatch: true, pendingVersion: '1.1.0 ', addonHold: { version: '1.1.0 ', at: 1, addons: [{ id: 'addon-a', name: 'Add-on A', reason: 'event-gone' }] } }
+  await writeFile(stateFile, JSON.stringify(st))
+  const next = createMarketPluginUpdater(f.options); await next.init()
+  expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('old')
+  expect(next.snapshot().items[0]).toMatchObject({ phase: 'staged', pendingVersion: '1.1.0' })
+})

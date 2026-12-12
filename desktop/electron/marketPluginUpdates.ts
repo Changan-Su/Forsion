@@ -54,6 +54,8 @@ export interface MarketUpdateItem {
 }
 const pluginType = (type: unknown): type is MarketPluginType => type === 'plugin' || type === 'amadeus-plugin'
 const trimV = (v: unknown): string | undefined => (typeof v === 'string' ? v.trim() : undefined)
+/** A hold recorded by an older build for a version written with stray spaces: trimmed like the staged version it names. */
+const trimHold = <H extends { version: string }>(h: H | undefined): H | undefined => (h ? { ...h, version: h.version.trim() } : h)
 const PLUGIN_TYPES: MarketPluginType[] = ['amadeus-plugin', 'plugin']
 const errorText = (e: unknown) => e instanceof Error ? e.message : String(e)
 const exists = (p: string) => lstat(p).then(() => true, () => false)
@@ -187,9 +189,11 @@ export function createMarketPluginUpdater(o: {
   // (read once in init, like the holds); off or not read yet = the same check as before add-ons existed.
   // While on, an add-on package also passes the desktop loader's whole gate on its folder `dir` (extends written right, at most two
   // bases, no engine half…): a version the loader would refuse is never swapped in (R1 P1-4).
-  const assertCompatible = async (type: MarketPluginType, m: Manifest, dir: string) => {
-    if (type === 'amadeus-plugin' && gatePluginManifest(m, o.appVersion, addonsRead && addonsOn ? { addons: true } : undefined)) throw new Error('install: incompatible plugin')
-    if (type === 'amadeus-plugin' && addonsRead && addonsOn && declaresExtends(m as { extends?: unknown })
+  // `on` defaults to this launch's switch (as read by init; #1218 — don't drop the add-on option). Recovery alone passes `true` (follow-up
+  // G): a crash-left add-on copy that passes with the switch on is not "incompatible" while it is off.
+  const assertCompatible = async (type: MarketPluginType, m: Manifest, dir: string, on = addonsRead && addonsOn) => {
+    if (type === 'amadeus-plugin' && gatePluginManifest(m, o.appVersion, on ? { addons: true } : undefined)) throw new Error('install: incompatible plugin')
+    if (type === 'amadeus-plugin' && on && declaresExtends(m as { extends?: unknown })
       && (await gateInstalledPlugin(dir, m, o.appVersion, { addons: true, selfId: m.id })).blocked) throw new Error('install: incompatible plugin')
     assertMarketplaceRequirements(m, o.appVersion, platform)
   }
@@ -457,7 +461,7 @@ export function createMarketPluginUpdater(o: {
           pendingRollback: x.pendingRollback === true ? true : undefined,
           // Unknown shapes are "no choice / no hold" (an older build may also have written neither).
           holdOnAddonMismatch: typeof x.holdOnAddonMismatch === 'boolean' ? x.holdOnAddonMismatch : undefined,
-          addonHold: parseMarketAddonHold(x.addonHold),
+          addonHold: trimHold(parseMarketAddonHold(x.addonHold)),
           addonHoldWaived: isKeepableVersion(trimV(x.addonHoldWaived)) ? trimV(x.addonHoldWaived) : undefined,
           kindChecked: isKeepableVersion(trimV(x.kindChecked)) ? trimV(x.kindChecked) : undefined,
           phase: 'idle',
@@ -488,7 +492,10 @@ export function createMarketPluginUpdater(o: {
             const was = m ? m.version : await codeLessAddonVersion(x.type, backup)
             const slot = was && isKeepableVersion(was) ? await slotOf(join(storeDir(x.type, x.slug), was)) : 'free'
             if (slot === 'unknown') { console.warn('[market-updates] the version store could not be read; the old copy waits for the next launch'); x.phase = x.pendingVersion ? 'staged' : 'idle'; continue }
-            const passes = !!m && await assertCompatible(x.type, m, backup).then(() => true, () => false)
+            // With the switch off an add-on package fails the gate only because the switch is off: one that passes with it on is filed as
+            // before (newest copy wins), not set aside — the same judgement as the off-state probe (off unchanged)
+            const passes = !!m && (await assertCompatible(x.type, m, backup).then(() => true, () => false)
+              || (!addonsOn && declaresExtends(m as { extends?: unknown }) && await assertCompatible(x.type, m, backup, true).then(() => true, () => false)))
             if (m && passes) await stash(x.type, x.slug, backup, m.version, { spaced: spacedVersion.has(m) })
             else if (was && slot === 'free') await stash(x.type, x.slug, backup, was)
             else await setAside(x.type, x.slug, backup)
