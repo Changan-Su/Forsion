@@ -12,6 +12,8 @@ vi.mock('@lcl/engine', () => ({
   registerSpace: vi.fn(), unregisterSpace: vi.fn(), addRibbonIcon: vi.fn(), removeRibbonIcon: vi.fn(),
   setActiveSpace: vi.fn(), useSpaceStore: { getState: () => ({ spaces: [] }) }, useWorkspace: { getState: () => ({}) },
   Skeleton: () => null,
+  // features/amadeus picks the whiteboard's right companions by shell form at registration; desktop is not single-column.
+  inSingleColumnShell: () => false,
 }))
 vi.mock('../stores/appStore', () => ({ useApp: { getState: () => ({ tr: (key: string) => key }), subscribe: () => () => {} } }))
 vi.mock('../components/SpaceButton', () => ({ SpaceButton: () => null }))
