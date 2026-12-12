@@ -620,7 +620,7 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
     expect(pendingDataChoices('acc-1')).toHaveLength(1)
   })
 
-  it('B P1 unsubscribed (in another window) after the replay read the cell: no PUT, nothing subscribed again; a PUT that still made one is undone', async () => {
+  it('B P1 unsubscribed (in another window) after the replay read the cell: no PUT, nothing subscribed again; a replay never deletes anything', async () => {
     took({ 'p-tally': false })
     const fetch = (window as any).tangu.cloudFetch
     ;(window as any).tangu.cloudFetch = vi.fn(async (req: { path: string; method?: string; body?: any }) => {
@@ -636,14 +636,15 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
     await replayDataChoices('acc-1')
     expect(puts()).toEqual([])
     expect(cell).toBeNull()
-    // the DELETE landed while the PUT was on its way: the PUT made the subscription again, and that is undone
+    // the DELETE landed while the PUT was on its way (known gap: the PUT made the subscription again): never deleted here
+    // (the user may have subscribed again meanwhile, or another account be signed in) — an update-only PUT is the fix
     ;(window as any).tangu.cloudFetch = fetch
     cell = {}
     took({ 'p-tally': false })
     putAnswer = { itemId: X, subscribed: true, created: true }
     await replayDataChoices('acc-1')
-    expect(calls.map((c) => c.method ?? 'GET')).toEqual(['GET', 'GET', 'PUT', 'DELETE'])
-    expect(cell).toBeNull()
+    expect(calls.map((c) => c.method ?? 'GET')).toEqual(['GET', 'GET', 'PUT'])
+    expect(cell).toEqual({ 'p-tally': false })
     expect(pendingDataChoices('acc-1')).toEqual([])
   })
 
@@ -728,6 +729,25 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
     expect((await restoreSubscriptions(e))?.installed).toEqual([X])
     expect(local![SX]).toEqual({ tally: false })
     expect(pendingDataChoices('acc-1')).toEqual([])
+  })
+
+  it('a refusal for good never writes over a choice changed here since: a "yes" given in Settings after a queued "no" stays "yes"', async () => {
+    took({ 'p-tally': false, 'p-aux': true }) // A "no", B "yes", both taken here
+    local![SX] = { ...local![SX], tally: true } // Settings, later: A allowed
+    putFail = { status: 404 }
+    await replayDataChoices('acc-1')
+    expect(puts()).toEqual([{ dataAccess: { 'p-aux': true } }]) // A's newer answer stays out of it
+    expect(local![SX]).toEqual({ tally: true, aux: true })
+    expect((window as any).tangu.addonDataAccess.set).not.toHaveBeenCalled()
+    expect(pendingDataChoices('acc-1')).toEqual([])
+    // still "yes" where what it was then is not known: nothing written over it, the note stays (restore holds it back)
+    local = null
+    note('acc-1', X, { 'p-tally': false })
+    local = { [SX]: { tally: true } }
+    putFail = { status: 400, error: 'market_subscription_choice_invalid' }
+    await replayDataChoices('acc-1')
+    expect(local[SX]).toEqual({ tally: true })
+    expect(pendingDataChoices('acc-1')).toHaveLength(1)
   })
 
   it('B P1 the notes can\'t be read: nothing is sent or cleared over them; restore holds every add-on back once and sets them aside (the next round goes ahead); a new note sets them aside too, never overwrites them', async () => {

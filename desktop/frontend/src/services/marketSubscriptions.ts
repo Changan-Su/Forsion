@@ -315,14 +315,22 @@ const notThisItem = (e: unknown): boolean => !(e instanceof SubscriptionError) |
 const sameCell = (a: Record<string, boolean>, b: Record<string, boolean>): boolean =>
   Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([k, v]) => b[k] === v)
 /**
- * The account will not take this note: it goes, except a "no" this device has not taken (its choices still say "yes"
- * there, the save having failed): that one is kept here now, and the note stays until it is (a restore round holds the
- * add-on back while it does), or while this device's choices can't be read.
+ * The account will not take this note: it goes, except a "no" this device has not taken — its choices still say "yes"
+ * there exactly as when the note was made (the save having failed): that one is kept here now, and the note stays until
+ * it is (a restore round holds the add-on back while it does). Only those: a choice changed here since (a "yes" given in
+ * Settings) is left as it is. Still "yes" where what it was then is not known, or this device's choices can't be read
+ * now: nothing is written and the note stays.
  */
 async function dropRefused(account: string, p: PendingDataChoice): Promise<void> {
   const now = await dataChoicesNow(p.slug)
   if (!now) return
-  const fix = Object.fromEntries(Object.entries(p.want).flatMap(([k, v]) => (v === false && p.pkg[k] && now[p.pkg[k]] === true ? [[p.pkg[k], false]] : [])))
+  const fix: Record<string, boolean> = {}
+  for (const [k, v] of Object.entries(p.want)) {
+    const pkg = p.pkg[k]
+    if (v !== false || !pkg || now[pkg] !== true) continue
+    if (!p.here) return // what it was then is not known: not written over, the note stays
+    if (p.here[k] === true) fix[pkg] = false
+  }
   if (Object.keys(fix).length && !(await setAddonDataChoices(p.slug, fix).then(() => true, () => false))) return
   clearPendingDataChoice(account, p.itemId, p)
 }
@@ -399,15 +407,14 @@ async function replayOne(account: string, p: PendingDataChoice): Promise<'ok' | 
   // the last moment: unsubscribed here meanwhile (the note is gone), or the cell written here since it was read → not now
   if (cellGen(p.itemId) !== gen || !stillNoted(account, p)) return 'ok'
   bumpCellGen(p.itemId)
-  let answer: unknown
-  try { answer = await subscribeAddon(p.itemId, body) } catch (e) {
+  try { await subscribeAddon(p.itemId, body) } catch (e) {
     if (definitive(e)) await dropRefused(account, p)
     else if (notThisItem(e)) return 'stop'
     // anything else about this one item: its note stays for next time, the notes after it still go
     return 'ok'
   }
-  // the PUT found no subscription (undone while it was on its way) and made one: that is undone again (still this account)
-  if (plainObject(answer) && answer.created === true && (await currentAccount()) === account) await unsubscribeAddon(p.itemId).catch(() => {})
+  // Known gap: a PUT already on its way when an unsubscribe lands can make the subscription again (the server's PUT
+  // subscribes); nothing here deletes anything — that needs an update-only PUT on the server.
   clearPendingDataChoice(account, p.itemId, p)
   return 'ok'
 }
