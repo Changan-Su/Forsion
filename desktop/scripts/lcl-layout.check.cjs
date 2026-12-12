@@ -70,6 +70,28 @@ async function run(){
    assert(r.after[r.id][k]>vh-560+140,'bottom panel room ignores a parallel taller sidebar',{after:r.after[r.id],vh})}
   await page.evaluate(()=>{const p=probe.ws.getState().api.panels.find(p=>p.params.__type==='tall');p?.api.close()});await page.waitForTimeout(400)
   await page.evaluate(()=>{const ws=probe.ws.getState();ws.toggleSidebar('bottom');ws.api.groups.find(g=>g.panels[0]?.params.__loc==='main').api.setActive()});await page.waitForTimeout(400)
+  // Opting into elastic edges must not let readable, retained content paint over Main at zero width.
+  await page.evaluate(()=>probe.ws.setState({elasticSides:true}))
+  for(const side of ['left','right']){
+   const {x,y,id}=await sashAt(side), start=(await snap())[id].w, min=side==='left'?220:240
+   const move=w=>page.mouse.move(x+(side==='left'?1:-1)*(w-start),y,{steps:4})
+   await page.mouse.move(x,y);await page.mouse.down();await move(min-60)
+   const held=(await snap())[id].w
+   assert(Math.abs(held-(min-16))<1.5,`${side} resists progressively at its minimum`,held)
+   await move(min/2-5);await page.waitForTimeout(230)
+   const folded=await page.evaluate(side=>{
+    const overlay=document.querySelector(`.dv-render-overlay[data-lcl-visible="true"][data-lcl-loc="${side}"]`)
+    return {width:overlay.getBoundingClientRect().width,overflow:getComputedStyle(overlay).overflowX,inert:overlay.inert,
+     clip:overlay.firstElementChild.getBoundingClientRect().width,held:document.documentElement.dataset.lclSashDrag}
+   },side)
+   assert(folded.held==='col'&&folded.inert&&folded.width<1&&folded.clip>=min-1&&folded.overflow==='clip',`${side} stays captured and clips folded content`,folded)
+   await move(min+8);await page.waitForTimeout(230)
+   assert(await page.evaluate(side=>!document.querySelector(`.dv-render-overlay[data-lcl-visible="true"][data-lcl-loc="${side}"]`).inert,side),`${side} accepts focus again after reopening`)
+   assert(Math.abs((await snap())[id].w-min-8)<2,`${side} can reopen before release`)
+   await page.keyboard.press('Escape');await page.mouse.up();await page.waitForTimeout(300)
+   assert(Math.abs((await snap())[id].w-start)<1,`${side} cancellation restores original size`)
+  }
+  await page.evaluate(()=>probe.ws.setState({elasticSides:false}))
   // The window changes while a sidebar sash is held (the shell squeezes the grid): release must not save the squeezed size.
   {const before=await page.evaluate(()=>probe.ws.getState().sideWidths.left),s=await sashAt('left')
    await page.mouse.move(s.x,s.y);await page.mouse.down();await page.mouse.move(s.x+30,s.y,{steps:3});await page.evaluate(()=>new Promise(r=>requestAnimationFrame(r)))

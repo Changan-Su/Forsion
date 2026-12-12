@@ -65,10 +65,15 @@ export function installSashAffordance(): () => void {
 
   const place = (sash: HTMLElement, e: PointerEvent): void => {
     const horizontal = !!sash.closest('.dv-split-view-container.dv-horizontal') // 竖分界线(左右拖)
-    const r = sash.getBoundingClientRect() // 拖拽中 sash 实时移动,rect 不能缓存
     const shift = shiftOf(sash)
     cancelAnimationFrame(raf)
     raf = requestAnimationFrame(() => {
+      const r = sash.getBoundingClientRect()
+      // A held elastic divider can keep moving after the last pointer event.
+      if (sash.dataset.lclElastic && activeSash === sash) {
+        if (!sash.hasAttribute('data-lcl-dragging')) { clear(); return }
+        place(sash, e)
+      }
       tick.classList.add('show')
       tick.classList.toggle('h', !horizontal)
       // 视口坐标 ÷ 自身累计 zoom:tick 挂在 body 下,body 的 CSS zoom(网页 1.1/触屏 1.15)会把
@@ -98,8 +103,14 @@ export function installSashAffordance(): () => void {
   const onDown = (e: PointerEvent): void => {
     activeSash = sashOf(e.target)
   }
+  const clear = (): void => {
+    activeSash = null
+    cancelAnimationFrame(raf)
+    tick.classList.remove('show')
+  }
   const onUp = (e: PointerEvent): void => {
     if (!activeSash) return
+    if (activeSash.hasAttribute('data-lcl-elastic')) { clear(); return }
     activeSash = null
     if (!sashOf(e.target)) {
       cancelAnimationFrame(raf)
@@ -132,6 +143,8 @@ export function installSashAffordance(): () => void {
   // Capture phase: LayoutCoordinator keeps sidebar sash presses from reaching Dockview (it drives that drag itself).
   document.addEventListener('pointerdown', onDown, { passive: true, capture: true })
   document.addEventListener('pointerup', onUp, { passive: true })
+  document.addEventListener('pointercancel', clear)
+  window.addEventListener('blur', clear)
   return () => {
     mo.disconnect()
     window.clearTimeout(calTimer)
@@ -139,6 +152,8 @@ export function installSashAffordance(): () => void {
     document.removeEventListener('pointermove', onMove)
     document.removeEventListener('pointerdown', onDown, { capture: true })
     document.removeEventListener('pointerup', onUp)
+    document.removeEventListener('pointercancel', clear)
+    window.removeEventListener('blur', clear)
     tick.remove()
   }
 }
