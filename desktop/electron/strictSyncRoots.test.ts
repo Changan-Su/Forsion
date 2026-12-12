@@ -234,4 +234,33 @@ describe('strictSyncRoots', () => {
     saveUnit({ ...unit, recheck })
     await expect(snapshot()).rejects.toThrow('state_unreadable')
   })
+  it.each(['unit', 'migration'])('reserves missing Settings without an identity on a %s and versions creation', async kind => {
+    const unit = boundUnit(), settingsRoot = path('current/.account-settings/' + scope.slice(0, 32))
+    if (kind === 'unit') saveUnit({ ...unit, settingsRoot })
+    else {
+      const migration = { ...unit.migration, settingsRoot, steps: [], handover: undefined }
+      put(kindsFile, { version: 1, kinds: { human: { units: {}, migration } } })
+    }
+    const absent = await snapshot()
+    expect(absent.roots).toContain(settingsRoot)
+    expect(await snapshot()).toEqual(absent)
+    mkdirSync(settingsRoot, { recursive: true })
+    const present = await snapshot()
+    expect(present.roots).toEqual(absent.roots)
+    expect(present.version).not.toBe(absent.version)
+  })
+  it('keeps identified, multiply registered and dangling Settings roots strict', async () => {
+    const unit = boundUnit(), settingsRoot = path('unavailable')
+    const migration = { ...unit.migration, settingsRoot }
+    saveUnit({ ...unit, settingsRoot, settingsIdentity: unit.rootIdentity, migration })
+    await expect(snapshot()).rejects.toThrow('state_unreadable')
+    saveUnit({ ...unit, settingsRoot, migration: { ...migration, settingsIdentity: unit.rootIdentity } })
+    await expect(snapshot()).rejects.toThrow('state_unreadable')
+    saveUnit({ ...unit, settingsRoot, migration })
+    put(registry, { lastVault: settingsRoot })
+    await expect(snapshot()).rejects.toThrow('state_unreadable')
+    put(registry, {})
+    symlinkSync(path('gone'), settingsRoot, 'dir')
+    await expect(snapshot()).rejects.toThrow('state_unreadable')
+  })
 })

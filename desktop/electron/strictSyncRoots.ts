@@ -25,6 +25,7 @@ const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v ===
 async function collect(paths: ConfigPaths) {
   const revision = createHash('sha256')
   const roots = new Set<string>()
+  const reservedSettings = new Set<string>()
   const sources = new Map<string, string | undefined>()
   async function observe(path: string) {
     const st = await optionalStat(path)
@@ -127,7 +128,10 @@ async function collect(paths: ConfigPaths) {
         if (!(await fs.lstat(file)).isDirectory()) throw Error('state_unreadable')
         await bindings(join(file, 'bindings.default.json'), true)
         const kinds = await read(join(file, 'kinds.json'))
-        if (kinds) registeredHumanRoots(kinds).forEach(add)
+        if (kinds) for (const row of registeredHumanRoots(kinds)) {
+          if (row.reservedSettings) reservedSettings.add(row.path)
+          else add(row.path)
+        }
       }
       if (name === 'roots.json') {
         const owners = await read(file, true)
@@ -139,9 +143,14 @@ async function collect(paths: ConfigPaths) {
       }
     }
   }
-  const sorted = [...roots].sort()
+  // A required registration always wins, even across books. Recheck absence at admission.
+  const sorted = [...new Set([...roots, ...reservedSettings])].sort()
   for (const root of sorted) {
-    const link = await fs.lstat(root, { bigint: true })
+    const link = roots.has(root) ? await fs.lstat(root, { bigint: true }) : await observe(root)
+    if (!link) {
+      revision.update(JSON.stringify([root, null]))
+      continue
+    }
     const real = await fs.realpath(root)
     const mounted = await fs.lstat(real, { bigint: true })
     if (!mounted.isDirectory() || (!link.isDirectory() && !link.isSymbolicLink())) throw Error('state_unreadable')

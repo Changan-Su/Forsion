@@ -3,6 +3,7 @@
 import { isAbsolute } from 'node:path'
 
 type RecordValue = Record<string, unknown>
+type AddRoot = (path: unknown, reservedSettings?: boolean) => void
 function check(condition: unknown): asserts condition {
   if (!condition) throw Error('state_unreadable')
 }
@@ -22,16 +23,17 @@ function handover(value: unknown) {
   check(Number.isSafeInteger(h.generation) && Number.isFinite(h.at))
   return h
 }
-function registration(row: RecordValue, migrating: boolean, add: (path: unknown) => void) {
+function registration(row: RecordValue, migrating: boolean, add: AddRoot) {
   check(typeof row.enabled === 'boolean' && (row.ask === null || (!row.enabled && (row.ask === 'partial' || row.ask === 'unknown-off'))))
   check(row.source === 'b' || row.source === 'legacy' || row.source === 'none')
   add(row.root)
   directory(row.rootIdentity)
-  if (migrating || row.settingsRoot !== null) add(row.settingsRoot)
-  if (row.settingsIdentity !== (migrating ? null : undefined)) directory(row.settingsIdentity)
+  const reserved = row.settingsIdentity === (migrating ? null : undefined)
+  if (migrating || row.settingsRoot !== null) add(row.settingsRoot, reserved)
+  if (!reserved) directory(row.settingsIdentity)
 }
 const hash = /^[0-9a-f]{64}$/
-function migration(value: unknown, add: (path: unknown) => void, bound?: RecordValue) {
+function migration(value: unknown, add: AddRoot, bound?: RecordValue) {
   const m = record(value)
   registration(m, true, add)
   check(typeof m.id === 'string' && /^[0-9a-f-]{36}$/.test(m.id))
@@ -79,18 +81,18 @@ function migration(value: unknown, add: (path: unknown) => void, bound?: RecordV
   }
 }
 
-export function registeredHumanRoots(book: RecordValue): string[] {
+export function registeredHumanRoots(book: RecordValue) {
+  const paths: { path: string; reservedSettings: boolean }[] = []
   check(book.version === 1)
   const kinds = record(book.kinds)
   check(!Object.hasOwn(kinds, '__proto__'))
-  if (kinds.human === undefined) return []
+  if (kinds.human === undefined) return paths
   const human = record(kinds.human)
   const units = record(human.units)
   check(!Object.hasOwn(units, '__proto__'))
-  const paths: string[] = []
-  const add = (path: unknown) => {
+  const add: AddRoot = (path, reservedSettings = false) => {
     check(typeof path === 'string' && isAbsolute(path) && !path.includes('\0'))
-    paths.push(path)
+    paths.push({ path, reservedSettings })
   }
   if (human.migration !== undefined) {
     check(units.human === undefined)
