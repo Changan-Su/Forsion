@@ -75,7 +75,7 @@
     "yaml": "^2.9.0",
     "zod": "^4.4.3",
     "zustand": "^5.0.2",
-    "@forsion/xuan": "0.2.1"
+    "@forsion/xuan": "0.2.2"
   },
   "devDependencies": {
     "@fontsource-variable/inter": "^5.3.0",
