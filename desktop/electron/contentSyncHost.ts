@@ -23,6 +23,15 @@ const mergeText3=(ours:string,base:string,theirs:string)=>mergeText3With(ours,ba
 const sha256=(b:Buffer|string)=>createHash('sha256').update(b).digest('hex')
 
 export { canonRoot,contentSyncOwned,contentSyncOwnedStrict } from './legacySyncOwnership'
+
+export function contentSyncRoots(workspace:string,memoryBase:string,vault?:string){
+  const human=join(memoryBase,'human')
+  // external 没有本机引擎初始化目录,托管引擎也可能还没启动。Extend 拿到根就会核目录身份。
+  mkdirSync(human,{recursive:true,mode:0o700})
+  return [{prefix:'',root:workspace},{prefix:'agents',root:join(memoryBase,'agents')},
+    {prefix:'human',root:human},{prefix:'Amadeus',root:vault??join(workspace,'Amadeus')}]
+}
+
 /** 这个账号的按根认领读成什么:v2 = 有 syncOwnershipV2;none = 没有(走老的 .owned);unknown = 配置读不了。 */
 export type OwnershipRead={kind:'v2';value:SyncOwnershipV2}|{kind:'none'}|{kind:'unknown'}
 /** 宿主递给 Extend 旧在线引擎的 readConfig 遮罩(amadeus/ipc.ts)。磁盘上的配置一条不动,只改这份读数。

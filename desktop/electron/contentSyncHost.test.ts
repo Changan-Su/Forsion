@@ -21,7 +21,7 @@ vi.mock('node:fs', async (importOriginal) => {
 })
 afterEach(() => { mutation.beforeTemp = mutation.afterWrite = undefined })
 vi.mock('./amadeus/fs/vaultHandlers',()=>({withTextWriteLock:async(_p:string,fn:()=>Promise<void>)=>fn()}))
-import {setOfflineContentOwner,mergeSyncContent,withContentWriteLock,agentContentHooks,recoverHumanRows,type HumanLost,contentSyncOwnership,CONTENT_MERGE_FAMILIES,CONTENT_SETTINGS_PARTITION,MIRROR_RETIRE} from './contentSyncHost'
+import {setOfflineContentOwner,mergeSyncContent,withContentWriteLock,agentContentHooks,recoverHumanRows,type HumanLost,contentSyncRoots,contentSyncOwnership,CONTENT_MERGE_FAMILIES,CONTENT_SETTINGS_PARTITION,MIRROR_RETIRE} from './contentSyncHost'
 import {createMemoryRepository} from '../../tangu-agent/src/services/memoryRepository'
 import {mergeSettingsDb,mergeTombstoneLists,parseTombstones,serializeTombstones} from '../../tangu-agent/src/contracts/agentSyncRules'
 import {cloudAccountScope,agentSyncDefault,setAgentSyncDefault,setAgentSyncPermission,agentSyncPermission,setContentSyncOwnership} from '../../tangu-agent/src/services/cloudSyncAccount'
@@ -34,6 +34,21 @@ it('external-engine mode persists the real engine ownership format without conta
  setOfflineContentOwner(home,'https://cloud.test/api::one',true);expect(agentSyncDefault(scope)).toBe(false)
  expect(JSON.parse(readFileSync(join(home,'agents/.cloudsync-default.json'),'utf8')).accounts[scope].owner).toBe('content')
  setOfflineContentOwner(home,'https://cloud.test/api::one',false);expect(agentSyncDefault(scope)).toBe(true)
+})
+it('materializes the Human root before an external or still-starting engine can create it',()=>{
+ const workspace=join(home,'work'),data=join(home,'fresh'),vault=join(home,'pinned')
+ const roots=contentSyncRoots(workspace,data,vault)
+ const human=roots.find(r=>r.prefix==='human')!.root
+ expect(human).toBe(join(data,'human'))
+ const st=lstatSync(human)
+ expect(st.isDirectory()).toBe(true)
+ if(process.platform!=='win32')expect(st.mode&0o777).toBe(0o700)
+ expect(roots.find(r=>r.prefix==='Amadeus')?.root).toBe(vault)
+ writeFileSync(join(human,'MEMORY.md'),'existing')
+ expect(contentSyncRoots(workspace,data,vault)).toEqual(roots)
+ expect(lstatSync(human).ino).toBe(st.ino)
+ expect(readFileSync(join(human,'MEMORY.md'),'utf8')).toBe('existing')
+ expect(readFileSync(new URL('./main.ts',import.meta.url),'utf8')).toContain('return contentSyncRoots(forsionWorkspaceDir(),tanguDataDir(),syncVaultRoot(cfg))')
 })
 it('local human writes use the same engine memory lock',async()=>{
  const dir=join(home,'human');mkdirSync(dir);writeFileSync(join(dir,'.memory.lock'),'busy')
