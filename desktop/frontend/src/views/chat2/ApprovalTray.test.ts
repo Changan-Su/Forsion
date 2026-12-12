@@ -12,7 +12,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import '../../i18n.generated'
 import type { TrayItem } from './approvalQueue'
 
-const { ApprovalTray } = await import('./ApprovalTray')
+const { ApprovalTray, DeckPill } = await import('./ApprovalTray')
 
 let host: HTMLDivElement
 let root: Root
@@ -155,4 +155,40 @@ it('④ engine notice (DSH waiting in the workbench): the sentence in the UI lan
     expect(host.querySelector('[data-engine-notice-action]')).toBeNull()
     expect(host.querySelector('[data-engine-notice]')?.textContent).toContain('DSH 在工作台里等你批准')
   } finally { reg.dispose() }
+})
+
+it('待处理卡片重新露出就收起提示，草稿伸缩和滚动都按当前可视范围判断', async () => {
+  const stream = document.createElement('div')
+  stream.innerHTML = '<div class="t2-stream-inner"><div data-pending-deck><div class="t2c-apv"></div></div></div>'
+  const deck = stream.querySelector('.t2c-apv')!
+  const composer = document.createElement('div')
+  let cardTop = 510
+  let composerTop = 480
+  stream.getBoundingClientRect = () => new DOMRect(0, 30, 800, 740)
+  deck.getBoundingClientRect = () => new DOMRect(0, cardTop, 700, 138)
+  composer.getBoundingClientRect = () => new DOMRect(0, composerTop, 800, 770 - composerTop)
+  const observed = new Set<Element>()
+  let notify!: () => void
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(cb: () => void) { notify = cb }
+    observe(el: Element) { observed.add(el) }
+    disconnect() { observed.clear() }
+  })
+  const pill = () => host.querySelector('[data-deck-pill]')
+  await act(async () => root.render(React.createElement(DeckPill, {
+    rootRef: { current: stream }, composerRef: { current: composer }, count: 1, onClick: vi.fn(),
+  })))
+  expect(observed.has(composer)).toBe(true)
+  expect(pill()).toBeTruthy()
+  composerTop = 660 // 收起多行草稿；没有 scroll，也没有增减待办
+  await act(async () => notify())
+  expect(pill()).toBeNull()
+  cardTop = 720
+  await act(async () => { stream.dispatchEvent(new Event('scroll')) })
+  expect(pill()).toBeTruthy()
+  cardTop = 640 // 卡片刚露出一截
+  await act(async () => { stream.dispatchEvent(new Event('scroll')) })
+  expect(pill()).toBeNull()
+  await act(async () => root.render(null))
+  expect(observed.size).toBe(0)
 })
