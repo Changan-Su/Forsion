@@ -54,7 +54,7 @@
  * 这次运行不再试,下次启动又是同一个时序,信永远不来。现在发失败(汇总信、第 1 期那封都算)→ 按退避补发(ADDON_INBOX_RETRY_MS 起翻倍,
  * 封顶 ADDON_INBOX_RETRY_MAX_MS),引擎连上(就绪边沿)时不等、立刻补;汇总信补发时照那一刻的状态重新合成,待写的发成功才清,
  * 读不出来 = 不知道(不发、不清,接着等)。等补发期间换版这一轮的原插件接着让位,不按上限放行第 1 期那封(不然两封说同一件事)。
- * 每封信有期限(ADDON_INBOX_TIMEOUT_MS,覆盖到回包读完;R3 P1-6):挂住不回的那一次算发失败、进同一套补发。
+ * 汇总信、第 1 期那封有期限(ADDON_INBOX_TIMEOUT_MS,覆盖到回包读完;R3 P1-6):挂住不回的那一次算发失败、进同一套补发。
  * 样例(第 2 期第 4 步,samples.ts):原插件换了版 / 拓展换了版、拓展带样例 → addonHoldReason 先扣着('sample-checking'),主窗体检时发起
  * (startSamples,主进程排队);跑完记下结果、对齐:过了 / 跑不起来 → 放开,没过 → 'sample-failed' 接着扣着,「仍然启用」放开。
  * 扣着的拓展起不来、不落定:noteCheckups 另走一支只把换版记进 upgrades(不写上次体检),只记这次运行里正在核对 / 跑出没过的;
@@ -1009,8 +1009,7 @@ export function runAddonCheckup(): void {
       // 适配拓展(第 2 期第 5 步):它出现在两个原插件各自的检查里;另一边还有在跑的挂接时,这一边对不上只算「少一处」
       otherSideRunning: (addonId, baseId) => addonHooks.byAddon(addonId).some((x) => x.baseId !== baseId && (x.status === 'ok' || x.status === 'waiting' || x.status === 'not-shown')),
       minVersionOn: (a, baseId) => addonExtendsEntryFor(a, baseId, snap.plugins)?.minVersion,
-      // 同汇总信:有期限(sendInbox);挂住到期限 = 发不出去,这次运行不再试、下次启动再发(preswap.ts notify)
-      inbox: (sender, title, body) => sendInbox(sender, title, body),
+      inbox: (sender, title, body) => h.inbox(sender, title, body),
     })
   } catch (e) { console.warn('[amadeus] add-on pre-swap check skipped', e) }
 }

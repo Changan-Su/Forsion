@@ -579,9 +579,10 @@ describe('暂时性的「不知道」隔一阵再问(F2 追加:主进程拿不�
   it('第一次回「folder busy」→ 不记成这次运行判过:隔一阵再问,拿到「相同」→ 停用', async () => {
     await startOnV1()
     verdicts.set('flashcards|anki', { kind: 'unknown', reason: 'folder busy' })
-    await relaunch(V2(), { absorbsReaskMs: 30 })
+    await relaunch(V2(), { absorbsReaskMs: 150 })
     await until(() => asked() >= 1)
     await settle(10)
+    expect(asked()).toBe(1)
     expect(active('anki')).toBe(true) // 不知道 = 不停
     verdicts.set('flashcards|anki', { kind: 'same', declared: SAME, local: SAME })
     // 负对照:unknown 也记进这次运行判过的 → 整场不再问,一直照跑
@@ -589,6 +590,10 @@ describe('暂时性的「不知道」隔一阵再问(F2 追加:主进程拿不�
     expect(status('anki').state).toBe('merged')
     expect(active('anki')).toBe(false)
     expect(asked()).toBe(2)
+    await wait(80)
+    // 汇总信在第一次「不知道」之后就发了(说它照常);再问判出「相同」、停用以后不补第二封 —— 和改前下次启动才判出来时一样
+    expect(env.inbox).toHaveLength(1)
+    expect(env.inbox[0].body).toContain('1 个照常（「Anki 同步」）')
   })
 
   it('一直「folder busy」:有上限地再问(不一直问);确定的「不知道」(前缀不认识)这次运行不再问', async () => {
