@@ -45,8 +45,8 @@
     },
     "accent": "#1c1c1c",
     "title": { "text": "Genesis 2.0" },
-    "tagline": "深色主区最深 · 试用",
-    "taglineEn": "Darkest main view · preview",
+    "tagline": "深色主区最深",
+    "taglineEn": "Darkest main view",
     "swatches": ["#1c1c1c", "#f8f7f6", "#1a1a1a", "#2b2b2b"]
   }
 }

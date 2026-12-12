@@ -7,18 +7,15 @@
  * - 从带配色的语言换走:两轴若仍是那套配色,还原成存下的;用户期间自己换过配色,就不动、存的作废。
  * 只在用户显式换语言的路径里调(themeStore.setLang / setTheme、Space 外观面板),启动 / 跨窗同步不调。
  */
-import { getLanguage, hasSkin } from './registry'
+import { bundleLanguagePalette, hasSkin, PALETTE_STASH_KEY } from './registry'
 
-const STASH_KEY = 'forsion_theme_palette_before_lang'
+const STASH_KEY = PALETTE_STASH_KEY
 
-/** 语言自带的配色 id。**只认内置语言**(有 cssUrl 的 bundle 项):Genesis 2.0 还在试用,这个字段暂不对主题作者开放,
- *  磁盘 / 商店主题写了也当没写(要开放时同步插件手册、内置 skill 与生态指南)。不认识的 id 与 custom 一律当没写。 */
+/** 语言自带的配色 id。**只认内置语言**(有 cssUrl 的 bundle 项):这个字段暂不对主题作者开放,
+ *  磁盘 / 商店主题写了也当没写(要开放时同步插件手册、内置 skill 与生态指南)。不认识的 id 与 custom 一律当没写。
+ *  缺省语言 Genesis 2.0(12-12 起)的全新配置也按它落配色,见 registry.resolveInitialSkin。 */
 export function languagePalette(lang: string | undefined): string | undefined {
-  if (!lang) return undefined
-  const entry = getLanguage(lang)
-  if (!entry?.cssUrl) return undefined
-  const id = entry.manifest.palette
-  return typeof id === 'string' && id !== 'custom' && hasSkin(id) ? id : undefined
+  return lang ? bundleLanguagePalette(lang) : undefined
 }
 
 function readStash(): { skin: string; bg: string } | null {

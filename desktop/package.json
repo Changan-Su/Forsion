@@ -324,6 +324,7 @@
     "check:fps": "node scripts/check-fps.cjs",
     "probe:longcontent": "node scripts/long-content.probe.cjs",
     "check:themeapp": "node scripts/theme-app.check.cjs",
+    "check:themedefault": "node scripts/theme-default.electron.cjs",
     "check:marketui": "node scripts/market-ui.check.cjs",
     "e2e:storesources": "node scripts/store-sources.e2e.cjs",
     "probe:marketdl": "node scripts/market-download.probe.cjs",

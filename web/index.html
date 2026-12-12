@@ -31,10 +31,13 @@
           var RETIRED = { 'genesis-glass': 'genesis-2' };
           var langRaw = localStorage.getItem('forsion_theme_lang');
           if (localStorage.getItem('forsion_theme_retired_v1') !== '1' && langRaw && Object.prototype.hasOwnProperty.call(RETIRED, langRaw)) langRaw = RETIRED[langRaw];
-          var lang = langRaw || (legacy ? legacy[0] : 'lovable');
+          // 从没选过语言(新键没存、也没旧 preset)= 出厂缺省 Genesis 2.0,配色跟它落 genesis2;
+          // 存着的语言一律照旧(含 lovable;退役 id 先换成接手的)。与 registry.resolveInitialLang / resolveInitialSkin 同口径(firstFrame.test.ts 钉着)。
+          var unchosen = !langRaw && !legacy;
+          var lang = langRaw || (legacy ? legacy[0] : 'genesis-2');
           if (!/^[a-z0-9-]+$/.test(lang)) lang = 'lovable';
           var SKINS = ['cream', 'coral', 'teal', 'lavender', 'zhi', 'sage', 'ink', 'genesis2', 'custom'];
-          var skin = localStorage.getItem('forsion_theme_skin') || (legacy ? legacy[1] : 'cream');
+          var skin = localStorage.getItem('forsion_theme_skin') || (legacy ? legacy[1] : (unchosen ? 'genesis2' : 'cream'));
           if (SKINS.indexOf(skin) < 0) skin = 'cream';
           // 背景色轴:未设过 = 承接主题色 id(= 拆轴前的整套配色),与 registry.resolveInitialBg 同口径。
           var bg = localStorage.getItem('forsion_theme_bg') || skin;

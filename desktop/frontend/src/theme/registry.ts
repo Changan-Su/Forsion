@@ -56,7 +56,7 @@ export function mergeDiskThemes(list: Array<{ id: string; manifest: Record<strin
     const id = String((t.manifest?.id as string) || t.id || '').trim();
     if (!id) continue;
     const existing = themeRegistry[id];
-    if (existing && existing.cssUrl) continue; // bundle 基底(lovable)不可被磁盘覆盖
+    if (existing && existing.cssUrl) continue; // bundle 项(Genesis / Genesis 2.0 等)不可被磁盘覆盖
     let guarded: ReturnType<typeof guardThemeCss> | null = null;
     let leaks: string[];
     try {
@@ -82,8 +82,16 @@ export function clearDiskThemes(): void {
   }
 }
 
-export const DEFAULT_LANG = 'lovable';
+/** 从没选过语言的人落在这里(12-12 起 Genesis 2.0;Genesis 仍是可选内置语言)。
+ *  只看 forsion_theme_lang / 旧 preset 两个键:存着任何语言(含 lovable、磁盘主题)都照旧。 */
+export const DEFAULT_LANG = 'genesis-2';
+/** 存着的语言当下不可用(磁盘主题还没合并、被删、已退场、存储读不了)时的落点:bundle 基底 Genesis。
+ *  ⚠️别并回 DEFAULT_LANG:读不到 / 暂时没有 ≠ 没选过,那样会把选过别的语言的人挪进他没选过的 Genesis 2.0;
+ *  首屏 main.tsx 的 applyTheme 还会把这个落点存盘,磁盘主题再读失败就永久停在那。 */
+export const FALLBACK_LANG = 'lovable';
 export const DEFAULT_SKIN = 'cream';
+/** 换到带配色的语言之前那份配色(languagePalette.ts 读写;缺省落进 Genesis 2.0 时这里先种一份经典配色)。 */
+export const PALETTE_STASH_KEY = 'forsion_theme_palette_before_lang';
 export const DEFAULT_SEED = '#8b7fd6';
 
 /** 配色条目(纯颜色;CSS 在 theme/skins.css)。**同一张表供两根轴用**:主题色轴取 `accent`,背景色轴取 `bg`
@@ -140,13 +148,11 @@ export function backgroundSwatch(sk: SkinInfo, dark: boolean, seed = sk.bgSeed):
   return `linear-gradient(135deg, ${seed} 0 64%, ${skinSwatch(sk, dark, 'bg')} 64% 100%)`
 }
 
-/** 全部语言:lovable(bundle 基底)殿前,其余按 id 字母序(含磁盘主题)。 */
+/** 全部语言:缺省语言(Genesis 2.0)殿前、bundle 基底 Genesis 第二,其余按 id 字母序(含磁盘主题)。 */
 export function listLanguages(): ThemeEntry[] {
-  return Object.values(themeRegistry).slice().sort((a, b) => {
-    if (a.manifest.id === DEFAULT_LANG) return -1;
-    if (b.manifest.id === DEFAULT_LANG) return 1;
-    return a.manifest.id.localeCompare(b.manifest.id);
-  });
+  const rank = (id: string): number => (id === DEFAULT_LANG ? 0 : id === FALLBACK_LANG ? 1 : 2);
+  return Object.values(themeRegistry).slice().sort((a, b) =>
+    rank(a.manifest.id) - rank(b.manifest.id) || a.manifest.id.localeCompare(b.manifest.id));
 }
 
 export function getLanguage(id: string): ThemeEntry | null {
@@ -166,6 +172,15 @@ export function hasSkin(id: string): boolean {
   return SKINS.some((s) => s.id === id);
 }
 
+/** 内置语言自带的配色 id(manifest.palette;languagePalette.ts 的 languagePalette 是它的公开入口)。
+ *  **只认 bundle 项**(有 cssUrl):磁盘 / 商店主题写了也当没写;不认识的 id 与 custom 一律当没写。 */
+export function bundleLanguagePalette(lang: string): string | undefined {
+  const entry = getLanguage(lang);
+  if (!entry?.cssUrl) return undefined;
+  const id = entry.manifest.palette;
+  return typeof id === 'string' && id !== 'custom' && hasSkin(id) ? id : undefined;
+}
+
 /** 旧单轴 preset → 新 (lang, skin) 迁移表。 */
 const PRESET_MIGRATION: Record<string, { lang: string; skin: string }> = {
   lovable: { lang: 'lovable', skin: 'cream' },
@@ -183,24 +198,42 @@ function legacyPreset(): { lang: string; skin: string } | null {
   return null;
 }
 
-/** 启动解析语言:新键 forsion_theme_lang 优先 → 旧 preset 迁移 → 默认。 */
+function fallbackLang(): string {
+  if (hasLanguage(FALLBACK_LANG)) return FALLBACK_LANG;
+  if (hasLanguage(DEFAULT_LANG)) return DEFAULT_LANG;
+  return Object.keys(themeRegistry)[0] ?? FALLBACK_LANG;
+}
+
+/** 语言是否「从没选过」:forsion_theme_lang 没存(或空串)且没有旧 preset。读不了存储 = 不知道,按选过算。
+ *  ⚠️applyTheme 每次启动都会把语言存盘,所以这只对全新的配置(首次启动)成立 —— 老用户哪怕一直用缺省也算选过。 */
+export function isLanguageUnchosen(): boolean {
+  migrateRetiredLanguages();
+  try {
+    if (localStorage.getItem('forsion_theme_lang')) return false;
+  } catch { return false; }
+  return !legacyPreset();
+}
+
+/** 启动解析语言:新键 forsion_theme_lang 优先(当下不可用 → 基底 Genesis)→ 旧 preset 迁移 → 缺省 Genesis 2.0。 */
 export function resolveInitialLang(): string {
   migrateRetiredLanguages(); // 退役语言(genesis-glass)一次性换成接手的语言,须在读任何外观键之前
+  let raw: string | null;
   try {
-    const raw = localStorage.getItem('forsion_theme_lang');
-    if (raw && hasLanguage(raw)) return raw;
-  } catch { /* private mode */ }
+    raw = localStorage.getItem('forsion_theme_lang');
+  } catch { return fallbackLang(); } // 读不了 ≠ 没选过
+  if (raw) return hasLanguage(raw) ? raw : fallbackLang();
   const migrated = legacyPreset();
-  if (migrated && hasLanguage(migrated.lang)) return migrated.lang;
+  if (migrated) return hasLanguage(migrated.lang) ? migrated.lang : fallbackLang(); // 旧 preset = 选过,不走缺省
   if (hasLanguage(DEFAULT_LANG)) return DEFAULT_LANG;
-  return Object.keys(themeRegistry)[0] ?? DEFAULT_LANG;
+  return fallbackLang();
 }
 
 /** 启动解析配色:新键 forsion_theme_skin 优先 → 旧 preset 迁移 → 默认。 */
 export function resolveInitialSkin(): string {
   migrateRetiredLanguages();
+  let raw: string | null = null;
   try {
-    const raw = localStorage.getItem('forsion_theme_skin');
+    raw = localStorage.getItem('forsion_theme_skin');
     // 旧 zhi 语言在拆轴前会把 cream 的整套颜色强制成蓝色。只迁默认位一次；语言退场后仍保留旧配色观感。
     // 其余用户明确选过的 coral/teal/lavender/custom 保留，让它们从此按真正的配色轴完整生效。
     if (localStorage.getItem('forsion_theme_lang') === 'zhi' && raw === 'cream'
@@ -213,6 +246,21 @@ export function resolveInitialSkin(): string {
   } catch { /* private mode */ }
   const migrated = legacyPreset();
   if (migrated && hasSkin(migrated.skin)) return migrated.skin;
+  // 语言也没选过(全新配置)→ 落进缺省语言自带的配色,和用户手动选 Genesis 2.0 一样;
+  // 同时把经典配色种成「换语言前的配色」,之后换到 Genesis 时还原成经典,而不是带着 2.0 配色过去。
+  // 存过配色的人(哪怕语言没存)照旧用自己的。
+  const palette = !raw && isLanguageUnchosen() ? bundleLanguagePalette(DEFAULT_LANG) : undefined;
+  if (palette) {
+    try {
+      if (localStorage.getItem(PALETTE_STASH_KEY) === null) {
+        // 单独存过背景色的,还原时留着它(换回 Genesis 不该把用户自己选的背景盖成经典)
+        const storedBg = localStorage.getItem('forsion_theme_bg');
+        const bg = storedBg && hasSkin(storedBg) ? storedBg : DEFAULT_SKIN;
+        localStorage.setItem(PALETTE_STASH_KEY, JSON.stringify({ skin: DEFAULT_SKIN, bg }));
+      }
+    } catch { /* private mode */ }
+    return palette;
+  }
   return DEFAULT_SKIN;
 }
 

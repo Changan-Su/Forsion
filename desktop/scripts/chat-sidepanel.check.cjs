@@ -16,7 +16,7 @@
  *  18-21 输入卡脱流悬浮在正文之上:正文铺满整列、按卡实高留白、卡两侧空当放行、
  *        渐隐只在卡下方那条缝(挂卡上沿被用户打回过)、「回到底」按钮抬过卡
  *  23   那批卡一律不描边
- *  25b-25d 浮层表面材质:材质主题(Genesis 2.0)下读 --surface-* 的浮层都是磨砂、非 mac 外壳回实色;缺省语言全部实底
+ *  25b-25d 浮层表面材质:材质主题(Genesis 2.0)下读 --surface-* 的浮层都是磨砂、非 mac 外壳回实色;Genesis(lovable)全部实底
  *       (24 / 25 量的是已退役的 Glass 主题独有的输入卡薄档与菜单 ::before 分档,12-11 随它删掉)
  *  26   窄栏(≤520px 容器)滚到底,末条仍完整停在悬浮输入卡上方 —— 那档的 padding 简写
  *       曾把 calc 抹掉,末条被卡压住 178px
@@ -776,9 +776,16 @@ async function main() {
     JSON.stringify(rings) + '(值 = 描边色 alpha,须全 0)',
   )
 
-  // 25d:缺省语言(Genesis)下所有读 --surface-* 的浮层都是实底、不模糊。11-08 用户报协议更新弹窗在 Genesis 下半透明:
+  // 25d:Genesis(lovable,12-12 前的缺省语言)下所有读 --surface-* 的浮层都是实底、不模糊。11-08 用户报协议更新弹窗在 Genesis 下半透明:
   // .modal 原先用 --bg-glass(九成不透明)+ --panel-blur,而 Genesis 的 --panel-blur 是 none —— 半透又不糊。
   // Amadeus 的命令面板在所有主题下都自带一层模糊(它自己的设计),单独放行。
+  // 12-12 起出厂缺省是 Genesis 2.0:这条量的是 Genesis(lovable)本身,显式切过去,别跟着缺省漂到别的语言上。
+  await win.evaluate(`(() => {
+    const n = document.getElementById('forsion-theme-css-lovable')
+    if (n) n.disabled = false
+    document.documentElement.dataset.theme = 'lovable'
+  })()`)
+  await win.waitForTimeout(800)
   const solidGenesis = await win.evaluate(`(() => {
     ${ALPHA}
     ${SURFACE_PROBES}
@@ -786,7 +793,7 @@ async function main() {
   })()`)
   const genesisBad = Object.entries(solidGenesis.auto).filter(([k, v]) => k !== '.am-app .cmd-panel' && (v.b || v.a !== 1))
   check(
-    '25d 缺省语言:所有读 --surface-* 的浮层都是实底、不模糊(协议弹窗不再半透)',
+    '25d Genesis:所有读 --surface-* 的浮层都是实底、不模糊(协议弹窗不再半透)',
     Object.keys(solidGenesis.auto).length >= 30 && genesisBad.length === 0 && SURFACE_REQUIRED.every((k) => k in solidGenesis.auto),
     `${solidGenesis.theme} · ${Object.keys(solidGenesis.auto).length} 个探针;不合格:` + (genesisBad.map(([k, v]) => `${k}:${v.b ? '糊' : '实'}/${v.a}`).join(' ') || '无')
       + ';缺:' + (SURFACE_REQUIRED.filter((k) => !(k in solidGenesis.auto)).join(' ') || '无'),
