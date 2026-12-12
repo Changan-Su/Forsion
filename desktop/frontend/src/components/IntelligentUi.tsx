@@ -13,6 +13,7 @@ import { noteUICardInMessage, uiCardSignature, uiCardState, type UICardState } f
 import './IntelligentUi.css'
 import { IntelligentAppCard } from './IntelligentAppCard'
 import { CarryFromLine, CarryHistoryLine, CarryStatusLine, useCardCarry, type CardCarry } from './intelligentUiCarry'
+import { flashChangedBlocks, VersionBody } from './intelligentUiVersions'
 import { Checklist, planListKey, planOf, planText, PlanReady, PlanRow, usePlanFocus, type ListMode, type PlanList } from './intelligentUiPlan'
 import { addTodos, probeTodos, useTodoCommandAvailability, type UICommandFailure, type UICommandTarget, type UITodoItem, type UITodoSource } from './intelligentUiCommands'
 import { NativeChart, NativeTimeline, SliderNumber } from './IntelligentUiData'
@@ -86,6 +87,14 @@ export function IntelligentUi({ event, live, stateScope, onAsk, onCompose, actio
     } catch { return undefined }
   }, [doc, event.done, event.arguments])
   const carry = useCardCarry(sessionId, messageId, event.id, doc)
+  // The tool may finish before the answer. Only consume the completion edge of a stream seen
+  // here, never a first mount of history, a later receipt refresh or an unrelated message.
+  const streaming = useRef<{ sessionId: string; messageId: string; callId: string } | undefined>(undefined)
+  const previous = streaming.current
+  const arrived = !live && current.complete && previous && previous.sessionId === sessionId && previous.messageId === messageId && previous.callId === event.id
+  useLayoutEffect(() => {
+    streaming.current = live && sessionId && messageId ? { sessionId, messageId, callId: event.id } : undefined
+  }, [live, sessionId, messageId, event.id])
   if (newer) return <section className="intelligent-ui">{newer.title && <h3 className="iui-title">{newer.title}</h3>}{newer.lead && <div className="iui-prose"><RichText text={newer.lead} /></div>}<div className="iui-status" role="status">{t('iui.newer')}</div></section>
   if (!doc) return live && !event.done ? <div className="intelligent-ui"><Skeleton /></div> : <div className="iui-status" role="status">{t('iui.invalid')}</div>
   const chatKey = stateScope ? uiStateKey(stateScope, event.id, doc.id) : undefined
@@ -95,7 +104,7 @@ export function IntelligentUi({ event, live, stateScope, onAsk, onCompose, actio
   // Content too: some providers and the text fallback reuse call ids across turns (call_0, call_fb_0), and a revised card keeps its ids.
   // The whole document, not a short hash of it: the row ids already come from SHA-256 over this, and a 32-bit hash collides.
   const actionIdentity = actionScope && current.complete ? JSON.stringify([actionScope, event.id, doc.id, JSON.stringify(doc)]) : undefined
-  return <NativeDocument key={uiStateKey('', event.id, doc.id)} handOffFrom={stateKey && chatKey !== stateKey ? chatKey : undefined} doc={doc} complete={current.complete} live={live && !event.done} stateKey={key} onAsk={onAsk} onCompose={onCompose} actionIdentity={actionIdentity} todoCall={actionScope ? { sessionId: actionScope, callId: event.id } : undefined} head={head} records={records} carry={carry} sessionId={sessionId} />
+  return <NativeDocument key={uiStateKey('', event.id, doc.id)} handOffFrom={stateKey && chatKey !== stateKey ? chatKey : undefined} doc={doc} complete={current.complete} live={live && !event.done} stateKey={key} onAsk={onAsk} onCompose={onCompose} actionIdentity={actionIdentity} todoCall={actionScope ? { sessionId: actionScope, callId: event.id } : undefined} head={head} records={records} carry={carry} sessionId={sessionId} flash={arrived ? carry?.version?.changed : undefined} />
 }
 
 type MdNode = { type: string; value?: string; url?: string; children?: MdNode[]; data?: { hChildren?: MdNode[] } }
@@ -308,7 +317,7 @@ function TodoCommand({ action, identity, source, ready, items, allIds }: { actio
   </>
 }
 
-export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onAsk, onCompose, actionIdentity, todoCall, head, records, carry, sessionId, contentRevision }: { doc: UIDocument; complete: boolean; live: boolean; stateKey?: string; handOffFrom?: string; contentRevision?: string | number; onAsk?: (text: string) => void; onCompose?: (text: string) => void; actionIdentity?: string; todoCall?: Pick<UITodoSource, 'sessionId' | 'callId'>; head?: React.ReactNode; records?: readonly UIRecordRow[]; carry?: CardCarry; sessionId?: string }): React.JSX.Element {
+export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onAsk, onCompose, actionIdentity, todoCall, head, records, carry, sessionId, contentRevision, flash }: { doc: UIDocument; complete: boolean; live: boolean; stateKey?: string; handOffFrom?: string; contentRevision?: string | number; onAsk?: (text: string) => void; onCompose?: (text: string) => void; actionIdentity?: string; todoCall?: Pick<UITodoSource, 'sessionId' | 'callId'>; head?: React.ReactNode; records?: readonly UIRecordRow[]; carry?: CardCarry; sessionId?: string; flash?: string[] }): React.JSX.Element {
   const { t, locale } = useI18n()
   // Hydrate before the first paint. Model defaults are never written over the user's state.
   // A card first seen under its widget key picks up what was changed under its chat key while it streamed (the chat may
@@ -316,6 +325,13 @@ export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onA
   const [state, setState] = useState<UIUserState>(() => !stateKey ? emptyUIState() : handOffFrom ? handOffUIState(handOffFrom, stateKey, undefined, undefined, doc) : readUIState(stateKey, undefined, doc))
   const [notice, setNotice] = useState('')
   const root = useRef<HTMLElement>(null)
+  const readOnlyChecks = !!carry?.version?.latest
+  useLayoutEffect(() => {
+    const el = root.current
+    if (!el || !flash?.length || document.hidden) return
+    // The old card above may still be collapsing synchronously in this commit.
+    requestAnimationFrame(() => { if (el.isConnected) flashChangedBlocks(el, flash) })
+  }, [flash])
   const self = useRef({}).current
   // What the user changed here, so a move to another storage key carries those entries and nothing else.
   const touched = useRef(noTouches()).current
@@ -455,7 +471,7 @@ export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onA
       </article>)}</div>
       case 'checklist': {
         const rows = lists.find(l => l.block.id === block.id)?.rows ?? deriveChecklist(block, values, state, env), key = planListKey(block.id)
-        return <Checklist block={block} rows={rows} mode={modeOf(block.id)} open={!!state.expanded[key]} state={state} update={update} onToggle={() => expand(key, !state.expanded[key])} onCopy={text => void copy(text)} />
+        return <Checklist block={block} rows={rows} mode={modeOf(block.id)} open={!!state.expanded[key]} state={state} update={update} readOnly={readOnlyChecks} onToggle={() => expand(key, !state.expanded[key])} onCopy={text => void copy(text)} />
       }
       case 'disclosure': {
         const md = doc.version === 2 ? env.slots(block.markdown) : undefined
@@ -486,16 +502,15 @@ export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onA
         }}><Zap size={13} />{action.label}</button>)}</div>
     }
   }
-  return <section ref={root} className="intelligent-ui" aria-label={doc.title} data-document-id={doc.id} data-complete={complete} data-streamed={streamed || undefined} data-follow-hold="">
+  const body = <>
     <h3 className="iui-title">{doc.title}</h3>
     {head}
-    {/* The follow-up lines speak of plans (re-planning, continues): only a plan card shows them. */}
-    {plan && carry?.from && <CarryFromLine from={carry.from} sessionId={sessionId} />}
+    {(carry?.version || (plan && carry?.from)) && <CarryFromLine from={carry?.from} revision={carry?.version?.revision} sessionId={sessionId} />}
     {doc.blocks.filter(b => shows(b.when) && !(b.kind === 'gallery' && b.resourceIds.length && b.resourceIds.every(id => optionImages.has(id)))).flatMap(block => [
       // The plan's own row sits where its first list starts.
       ...(plan && block.id === plan.ids[0] ? [<div key="iui-plan" className="iui-block iui-block-plan" data-flip="b:iui-plan">
         <PlanRow plan={plan} lists={plan.ids.length} arriving={live && !complete} onCopy={() => void copy(planText(lists, plan))}
-          canClear={lists.some(l => plan.ids.includes(l.block.id) && l.rows.some(r => state.purchased[r.key] !== undefined))}
+          canClear={!readOnlyChecks && lists.some(l => plan.ids.includes(l.block.id) && l.rows.some(r => state.purchased[r.key] !== undefined))}
           onClear={() => update(s => ({ ...s, purchased: Object.fromEntries(Object.entries(s.purchased).filter(([key]) => !lists.some(l => plan.ids.includes(l.block.id) && l.rows.some(r => r.key === key)))) }))}
           status={carry?.status && <CarryStatusLine status={carry.status} sessionId={sessionId} />} />
         {carry?.from && <CarryHistoryLine from={carry.from} />}
@@ -507,5 +522,8 @@ export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onA
     {plan && streamed && complete && <PlanReady plan={plan} lists={plan.ids.length} />}
     {!complete && (live ? <Skeleton /> : <div className="iui-status" role="status">{t('iui.incomplete')}</div>)}
     {notice && <div className="iui-notice" role="status"><Check size={14} />{notice}</div>}
+  </>
+  return <section ref={root} className={readOnlyChecks ? 'intelligent-ui iui10-previous' : 'intelligent-ui'} aria-label={doc.title} data-document-id={doc.id} data-complete={complete} data-streamed={streamed || undefined} data-follow-hold="" data-iui-key={carry?.version ? stateKey : undefined}>
+    {sessionId ? <VersionBody version={carry?.version} title={doc.title} sessionId={sessionId}>{body}</VersionBody> : body}
   </section>
 }

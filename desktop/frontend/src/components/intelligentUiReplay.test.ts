@@ -87,6 +87,121 @@ function checkCard() {
   expect(effects.ask).not.toHaveBeenCalled()
   expect(effects.compose).not.toHaveBeenCalled()
 }
+
+describe('Intelligent UI version presentation', () => {
+  const list = (id: string) => ({ kind: 'checklist', id, title: id, items: [{ id: 'one', label: 'Read' }, { id: 'two', label: 'Write' }] })
+  const question: UiMessage = { id: 'q', timestamp: 3, role: 'user', content: 'Revise', uiCarry: { cards: [
+    { callId: 'call_0', documentId: 'plan', title: 'Plan', lists: 1, done: 1, total: 2, doneLabels: ['Read'] },
+  ] } }
+  const card = (id: string, plan: boolean): UiMessage => {
+    const blocks = [list('tasks'), ...(plan ? [list('other'), list('last')] : []),
+      { kind: 'text', id: 'note', markdown: id }, ...(id === 'b' ? [{ kind: 'text', id: 'below', markdown: 'Extra' }] : [])]
+    const document = JSON.stringify({ ...doc, inputs: [], blocks })
+    return { id, role: 'assistant', timestamp: id === 'a' ? 2 : 4, status: 'done', content: '',
+      toolEvents: [{ id: 'call_0', name: 'intelligent_ui', arguments: JSON.stringify({ document }), done: true, result: 'Rendered' }] }
+  }
+  async function show(rows: UiMessage[]) {
+    await act(async () => {
+      useApp.setState({ messagesBySession: { s: rows } })
+      root.render(rows.filter(m => m.role === 'assistant').map(m => createElement(IntelligentUi, {
+        key: m.id, sessionId: 's', messageId: m.id, stateScope: `s:${m.id}`, event: m.toolEvents![0], live: m.status === 'streaming',
+      })))
+    })
+  }
+  const rect = (top: number) => new DOMRect(20, top, 320, 60)
+  const oldKey = uiStateKey('s:a', 'call_0', 'plan')
+  it.each([true, false])('folds, expands read-only and restores editing when the receipt disappears (plan=%s)', async plan => {
+    const a = card('a', plan), b = card('b', plan)
+    await show([a])
+    const old = host.querySelector<HTMLElement>('.intelligent-ui')!
+    const box = old.querySelector<HTMLInputElement>('input')!
+    const clear = old.querySelector<HTMLButtonElement>('button[aria-label^="清空"]')!
+    const body = old.querySelector<HTMLElement>('.iui10-body')!
+    body.getBoundingClientRect = () => rect(plan ? 80 : -500)
+    await act(async () => box.click())
+    expect(box.checked && !clear.disabled).toBe(true)
+    const checks = readUIState(oldKey).purchased
+    await show([a, question, b])
+    const stub = old.querySelector<HTMLButtonElement>('.iui10-stub')!
+    expect(stub.getAttribute('aria-expanded')).toBe('false')
+    expect(body.hasAttribute('inert')).toBe(true)
+    expect(body.hasAttribute('data-instant')).toBe(!plan)
+    expect(old.querySelector('.iui10-stubwrap')?.textContent).toContain('第 1 版 · 已有第 2 版')
+    expect(host.querySelector('.iui10-meta')?.textContent).toContain('第 2 版 · 接续上一版，带入已完成 1 项')
+    await act(async () => stub.click())
+    expect(stub.getAttribute('aria-expanded')).toBe('true')
+    expect(body.hasAttribute('inert')).toBe(false)
+    expect(old.querySelector('input')).toBe(box)
+    expect(old.querySelectorAll('input[type="checkbox"]:enabled')).toHaveLength(0)
+    expect(clear.disabled).toBe(true)
+    expect(old.querySelector<HTMLButtonElement>('button[aria-label^="复制"]')?.disabled).toBe(false)
+    await act(async () => { box.click(); clear.click() })
+    expect(box.checked).toBe(true)
+    expect(readUIState(oldKey).purchased).toEqual(checks)
+    expect(host.querySelectorAll('.intelligent-ui')[1].querySelector<HTMLInputElement>('input')?.disabled).toBe(false)
+    await act(async () => old.querySelector<HTMLButtonElement>('.iui10-link')!.click())
+    expect(useApp.getState().jumpTarget).toMatchObject({ sessionId: 's', messageId: 'b' })
+    await act(async () => stub.click())
+    await show([a, { ...question, uiCarry: undefined }, b])
+    expect(host.querySelector('.iui10-stub')).toBeNull()
+    expect(body.hasAttribute('inert')).toBe(false)
+    expect(box.disabled || clear.disabled).toBe(false)
+  })
+  it('distinguishes a confirmed zero from a missing checklist count', async () => {
+    const a = card('a', false), b = card('b', false)
+    const receipt = { ...question.uiCarry!.cards[0], done: 0, doneLabels: [] }
+    await show([a, { ...question, uiCarry: { cards: [receipt] } }, b])
+    expect(host.querySelector('.iui10-meta')?.textContent).toContain('第 2 版 · 接续上一版，带入已完成 0 项')
+    await show([a, { ...question, uiCarry: { cards: [{ ...receipt, lists: 0 }] } }, b])
+    expect(host.querySelector('.iui10-meta')?.textContent).toBe('第 2 版')
+  })
+  it.each([true, false])('flashes visible changes only on live completion, never on reopen (reduced=%s)', async calm => {
+    const a = card('a', false), b = card('b', false)
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: calm && query.includes('reduced-motion') }))
+    // Supply geometry before the first frame of a remount too: happy-dom otherwise measures
+    // a zero-height block and would silently pass even if a replay requested another flash.
+    const pending: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => pending.push(cb))
+    const paint = () => pending.splice(0).forEach(cb => cb(0))
+    // A successful tool result before the answer has finished must not consume the flash.
+    await show([a, question, { ...b, status: 'streaming' }])
+    const [old, current] = host.querySelectorAll<HTMLElement>('.intelligent-ui')
+    host.className = 't2-stream'
+    host.getBoundingClientRect = () => new DOMRect(0, 50, 400, 200)
+    current.style.setProperty('--flash-duration', calm ? '0.9s' : '1100ms')
+    expect(old.querySelector('input')?.disabled).toBe(false)
+    old.querySelector<HTMLElement>('.iui10-body')!.getBoundingClientRect = () => rect(80)
+    const visible = vi.fn(), unchanged = vi.fn(), outside = vi.fn()
+    for (const [id, animate] of [['note', visible], ['tasks', unchanged], ['below', outside]] as const) {
+      const block = current.querySelector<HTMLElement>(`[data-block-id="${id}"]`)!
+      block.getBoundingClientRect = () => rect(id === 'below' ? 300 : 100)
+      Object.assign(block, { animate })
+    }
+    paint()
+    expect(visible).not.toHaveBeenCalled()
+    await show([a, question, b])
+    paint()
+    expect(old.querySelector('.iui10-body')?.hasAttribute('data-instant')).toBe(calm)
+    expect(visible).toHaveBeenCalledTimes(1)
+    const [frames, timing] = visible.mock.calls[0]
+    expect(frames.map((f: Keyframe) => f.offset)).toEqual(calm ? [0, .7, 1] : [0, .22, .5, .72, 1])
+    expect(frames.at(-1).backgroundColor).toBe('transparent')
+    expect(timing).toMatchObject({ id: 'iui10-flash', duration: calm ? 900 : 1100 })
+    expect(unchanged).not.toHaveBeenCalled()
+    expect(outside).not.toHaveBeenCalled()
+    await show([a, question, { ...b }])
+    paint()
+    expect(visible).toHaveBeenCalledTimes(1)
+    await act(async () => root.render(null))
+    await show([a, question, b])
+    const replay = host.querySelectorAll<HTMLElement>('.intelligent-ui')[1].querySelector<HTMLElement>('[data-block-id="note"]')!
+    replay.getBoundingClientRect = () => rect(100)
+    Object.assign(replay, { animate: visible })
+    paint()
+    expect(visible).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('Intelligent UI arguments and transcript replay', () => {
   it('keeps the body, each block once and the edited value through a duplicate, rewind, malformed tail and completion', async () => {
     const prefix = args.slice(0, -4)

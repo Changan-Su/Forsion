@@ -327,3 +327,27 @@
 .t2-iui-carry-line { display: flex; align-items: center; gap: 5px; color: var(--text-muted); font-family: var(--font-ui); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); text-align: right; }
 .t2-iui-carry-line > svg { flex: none; color: var(--signal-mark); }
 .t2-iui-carry-line[data-tone="unknown"] > svg { color: var(--text-muted); }
+
+/* #1097: the original card stays in its message. The shared collapse motion handles the height
+   only when the old body was on screen. Keep the streaming and widget layouts intact. */
+.iui10-body[data-instant] { transition: none; }
+.intelligent-ui.iui10-previous { margin: 8px 0 12px; }
+.iui10-stubwrap { display: flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
+.intelligent-ui .iui10-stub { min-width: 0; min-height: 36px; padding: 6px 4px; margin-left: -4px; border: 0; border-radius: var(--radius-sm); justify-content: flex-start; gap: 8px; text-align: left; }
+.iui10-stub > svg { flex: none; color: var(--text-muted); }
+.iui10-st { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.iui10-sm { flex: none; color: var(--text-muted); font-size: var(--ui-font-meta); }
+.intelligent-ui .iui10-link { flex: none; min-height: 36px; padding: 0 4px; border: 0; border-radius: var(--radius-sm); color: var(--accent-ink); font-size: var(--ui-font-meta); gap: 3px; }
+.iui10-previous .iui-check-rows label, .iui10-previous .iui-check-rows input:disabled { cursor: default; }
+@container (width < 420px) {
+  .iui10-stubwrap { flex-wrap: wrap; row-gap: 0; }
+  .intelligent-ui .iui10-stub { flex-basis: 100%; }
+  .iui10-sm { padding-left: 22px; }
+}
+@media (pointer: coarse) {
+  .intelligent-ui .iui10-stub, .intelligent-ui .iui10-link, .intelligent-ui .iui10-meta .iui-carry-link { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .iui10-body, .iui10-stub > svg { transition: none; }
+  .iui10-body[data-open="false"] { display: none; }
+}

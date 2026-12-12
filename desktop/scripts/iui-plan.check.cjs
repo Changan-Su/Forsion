@@ -8,9 +8,10 @@
  *    node and its focus (#1090 07a);
  *  - step 2: the receipt under the user's message, the carried card's status (re-planning → continued below), the
  *    answer card's "continues" + done-items line; after a reopen the same from the messages endpoint; an engine without
- *    receipts shows nothing (absent ≠ unconfirmed); which lists are open never goes to the model; the 回到原计划 and
- *    续排在下方 links land on their message and stay; a failed follow-up offers 重试, which carries the ticks again.
- * Shots for comparing with the chosen mockup frames go to outputs/iui-plan/ (C-1, C-2, C-4, C-2n, C-4n).
+ *    receipts shows nothing (absent ≠ unconfirmed); which lists are open never goes to the model; a failed follow-up
+ *    offers 重试, which carries the ticks again.
+ *  - step 3: old version folded, read-only when opened, live changes flash once, both links land and stay.
+ * Shots go to outputs/iui-plan/ (including C-4-versions and C-4n for the two versions together).
  * Run after `npm run build`, under the dev lock:
  *   node ../../.claude/hooks/devlock.cjs run --vehicle=e2e --what="IUI-10 plan check" --eta=5 -- node scripts/iui-plan.check.cjs
  */
@@ -128,6 +129,25 @@ async function main() {
     const kept = () => win.locator(`${NEW} [data-block-id="tomorrow"] input[type=checkbox]`).first().evaluate(el => ({ same: el.__iuiMark === 1, checked: el.checked, focused: document.activeElement === el }))
     const k1 = await kept()
     check('the ticked box keeps its node, tick and focus through the switch', k1.same && k1.checked && k1.focused, JSON.stringify(k1))
+    check('the first version stays editable while the next one is arriving', await win.locator(`${OLD} input[type=checkbox]`).first().isEnabled())
+    // Keep the changed first list in view when the answer completes. Record the real animation,
+    // including a replay on reload if there is one, without replacing Element.animate.
+    await first.scrollIntoViewIfNeeded()
+    const observeFlashes = () => {
+      window.__planFlashes = []
+      const seen = new WeakSet()
+      const sample = () => {
+        for (const a of document.getAnimations()) {
+          if (a.id !== 'iui10-flash' || seen.has(a)) continue
+          seen.add(a)
+          window.__planFlashes.push(a.effect.target.dataset.blockId)
+        }
+        requestAnimationFrame(sample)
+      }
+      requestAnimationFrame(sample)
+    }
+    await win.addInitScript(observeFlashes)
+    await win.evaluate(observeFlashes)
     stub.finish(runId, [
       { type: 'tool_stream', payload: { id: 'call2', name: 'intelligent_ui', delta: full.slice(at('day4')) } },
       { type: 'tool_call', payload: { id: 'call2', name: 'intelligent_ui', arguments: full } },
@@ -138,44 +158,77 @@ async function main() {
     await win.waitForTimeout(800)
     const k2 = await kept()
     check('and through completion', k2.same && k2.checked, JSON.stringify(k2))
+    const flashes = await win.evaluate(() => window.__planFlashes)
+    check('the visible new list flashes once', flashes.filter(id => id === 'tomorrow').length === 1, JSON.stringify(flashes))
+    const stubRow = `${OLD} .iui10-stubwrap`
+    const toggle = win.locator(`${OLD} .iui10-stub`)
+    const latest = win.locator(`${OLD} .iui10-link`)
     const verify = async (tag) => {
       check(`${tag}: receipt under the message`, (await text('.t2-iui-carry-line')).includes(`带上了「${D0.title}」的勾选 · 2 项已完成`), await text('.t2-iui-carry-line'))
-      check(`${tag}: the carried card says it was carried and continued below`, (await text(`${OLD} .iui-carry-status`)).includes('已带上勾选进度（2 项已完成）') && (await text(`${OLD} .iui-carry-status`)).includes('续排在下方'), await text(`${OLD} .iui-carry-status`))
-      check(`${tag}: the answer card says what it continues`, (await text(`${NEW} .iui-carry-meta`)).includes(`接续「${D0.title}」`), await text(`${NEW} .iui-carry-meta`))
+      const summary = await text(stubRow)
+      check(`${tag}: version 1 folds to one row and links to version 2`, summary.includes(D0.title) && /第 1 版 ·\s*已有第 2 版/.test(summary)
+        && await toggle.getAttribute('aria-expanded') === 'false' && await latest.getAttribute('aria-label') === '跳到最新版（第 2 版）'
+        && await win.locator(stubRow).evaluate(el => el.getBoundingClientRect().height < 52)
+        && await win.locator(`${OLD} .iui10-body`).evaluate(el => el.inert && el.getBoundingClientRect().height < 2), summary)
+      check(`${tag}: the answer title shows version 2 and the carried count`, (await text(`${NEW} .iui10-meta`)).includes('第 2 版 · 接续上一版，带入已完成 2 项'), await text(`${NEW} .iui10-meta`))
       check(`${tag}: and what was done there`, (await text(`${NEW} .iui-carry-history`)).includes('上一版已完成 2 项，不再列出'), await text(`${NEW} .iui-carry-history`))
     }
     await verify('live')
-    await scrollTo(`${OLD} .iui-carry-status`, 150)
-    await shot('C-4')
+    await scrollTo(stubRow, 80)
+    await shot('C-4-versions')
+    check('the screenshot shows the old summary and the new version together', await win.locator(`${stubRow}, ${NEW} .iui10-meta`).evaluateAll(els =>
+      els.length === 2 && els.every(el => {
+        const r = el.getBoundingClientRect(), sc = el.closest('.t2-stream').getBoundingClientRect()
+        return r.height > 0 && r.top >= sc.top && r.bottom <= sc.bottom
+      })))
+    check('the flash leaves no persistent animation', await win.evaluate(() => !document.getAnimations().some(a => a.id === 'iui10-flash')))
     // The lower half of the mockup's C-4: the receipt under the message and the answer card's "continues" lines.
     await scrollTo('.t2-iui-carry', 330, true)
     await shot('C-4b')
     // The two jump links, clicked in the real app: the target message lands in view, and following the bottom must not
     // pull it back down a second later.
-    const msgTop = sel => win.locator(sel).first().evaluate(el => { const m = el.closest('[id^="tocmsg-"]'); return m ? { top: Math.round(m.getBoundingClientRect().top), vh: innerHeight } : null }).catch(() => null)
+    const targetTop = sel => win.locator(sel).first().evaluate(el => {
+      const target = el.matches('.iui10-stubwrap') ? el.closest('[id^="tocmsg-"]') : el
+      const sc = el.closest('.t2-stream')
+      return { top: Math.round(target.getBoundingClientRect().top - sc.getBoundingClientRect().top), scroll: sc.scrollTop, height: sc.clientHeight }
+    })
     const landed = async (sel, before) => {
-      await win.waitForTimeout(1500); const a = await msgTop(sel); await win.waitForTimeout(1000); const b = await msgTop(sel)
-      const inView = p => !!p && p.top >= 0 && p.top < p.vh * 0.6
-      return { ok: !inView(before) && inView(a) && inView(b) && Math.abs(b.top - a.top) < 4, detail: JSON.stringify({ before, a, b }) }
+      await win.waitForTimeout(1500); const a = await targetTop(sel); await win.waitForTimeout(1000); const b = await targetTop(sel)
+      const inView = p => p.top >= -1 && p.top < p.height * 0.6
+      return { ok: Math.abs(before.scroll - a.scroll) > 4 && inView(a) && inView(b) && Math.abs(b.top - a.top) < 4, detail: JSON.stringify({ before, a, b }) }
     }
-    const backFrom = await msgTop(OLD)
+    await scrollTo(`${NEW} .iui10-meta`, 80)
+    const backFrom = await targetTop(stubRow)
     await win.locator(`${NEW} .iui-carry-meta .iui-carry-link`).first().click()
-    const back = await landed(OLD, backFrom)
+    const back = await landed(stubRow, backFrom)
     check('"back to the original plan" scrolls up to the old plan and stays there', back.ok, back.detail)
-    const belowFrom = await msgTop(NEW)
-    await win.locator(`${OLD} .iui-carry-status .iui-carry-link`).first().click()
+    await toggle.click()
+    await win.waitForTimeout(450)
+    check('the expanded original keeps its ticks, cannot tick or clear, and can still be copied', await win.locator(OLD).evaluate(el =>
+      el.querySelectorAll('input[type=checkbox]:checked').length === 2 && !el.querySelector('input[type=checkbox]:enabled')
+      && el.querySelector('.iui-plan-tools button:last-child').disabled && !el.querySelector('.iui-plan-tools button:first-child').disabled))
+    check('the original receipt is still available when expanded', (await text(`${OLD} .iui-carry-status`)).includes('已带上勾选进度（2 项已完成）') && (await text(`${OLD} .iui-carry-status`)).includes('续排在下方'))
+    await shot('C-4')
+    await toggle.click()
+    await win.waitForTimeout(450)
+    const belowFrom = await targetTop(NEW)
+    await latest.click()
     const below = await landed(NEW, belowFrom)
-    check('"continued below" scrolls down to the answer and stays there', below.ok, below.detail)
+    check('the latest link scrolls to version 2 and stays there', below.ok, below.detail)
 
     // —— Reopen: the same from the messages endpoint; an engine without receipts says nothing ——
     stub.state.uiStateSeen = [{ user_message_id: 'u-r1', cards: [{ callId: 'call1', documentId: D0.id, title: D0.title, lists: 7, done: 2, total: 27, doneLabels: carried ? carried.checklists.flatMap(c => c.items).filter(i => i.done).map(i => i.label) : [] }] }]
     await open()
     await win.locator(`${NEW}[data-complete="true"]`).waitFor({ timeout: 15000 })
     await verify('reopened')
+    const replayed = await win.evaluate(() => window.__planFlashes)
+    check('reopening history does not flash', replayed.length === 0, JSON.stringify(replayed))
     stub.state.uiStateSeen = undefined
     await open()
     await win.locator(`${NEW}[data-complete="true"]`).waitFor({ timeout: 15000 })
     check('older engine: no receipt and no "not confirmed" after a reopen', (await win.locator('.t2-iui-carry-line').count()) === 0 && (await win.locator('.iui-carry-status').count()) === 0)
+    check('no receipt: both cards stay open and editable', !(await toggle.count()) && !(await win.locator('.iui10-meta').count())
+      && await win.locator(`${OLD} input[type=checkbox]`).first().isEnabled() && await win.locator(`${NEW} input[type=checkbox]`).first().isEnabled())
     stub.state.uiStateSeen = [{ user_message_id: 'u-r1', cards: [{ callId: 'call1', documentId: D0.id, title: D0.title, lists: 7, done: 2, total: 27, doneLabels: [] }] }]
     await open()
     await win.locator(`${NEW}[data-complete="true"]`).waitFor({ timeout: 15000 })
@@ -190,12 +243,20 @@ async function main() {
     await win.evaluate(() => { const b = [...document.querySelectorAll('button[aria-label], button[title]')].find(x => /左侧栏/.test(x.getAttribute('aria-label') || x.title || '')); if (b && b.getBoundingClientRect().width) b.click() })
     await win.waitForTimeout(800)
     const coarse = await win.evaluate(() => matchMedia('(pointer: coarse)').matches)
+    await scrollTo(stubRow, 56)
+    const sizes = await win.locator(stubRow).evaluate(el => {
+      const a = el.querySelector('.iui10-stub').getBoundingClientRect(), b = el.querySelector('.iui10-link').getBoundingClientRect()
+      return { toggle: a.height, link: b.height, split: b.top >= a.bottom - 1, fits: el.scrollWidth <= el.clientWidth + 1 }
+    })
+    check('touch: the old row wraps once and both targets are at least 44px', sizes.split && sizes.fits && (!coarse || Math.min(sizes.toggle, sizes.link) >= 43.5), JSON.stringify(sizes))
+    await shot('C-4n')
+    await toggle.click()
+    await win.waitForTimeout(450)
     const rowH = await win.locator(`${OLD} .iui-list-row`).first().evaluate(el => el.getBoundingClientRect().height)
     check('touch: list rows are at least 44px', !coarse || rowH >= 43.5, `coarse=${coarse} height=${rowH}`)
     await scrollTo(`${OLD} .iui-title`, 56)
     await shot('C-2n')
-    await scrollTo(`${OLD} .iui-carry-status`, 150)
-    await shot('C-4n')
+    await toggle.click()
     await scrollTo('.t2-iui-carry', 260, true)
     await shot('C-4bn')
 
