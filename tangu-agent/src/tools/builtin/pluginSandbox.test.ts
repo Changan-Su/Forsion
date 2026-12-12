@@ -10,14 +10,16 @@ import { describeAction, describeReturn, describeSamples, describeStatus, format
 import { SANDBOX_STATUS_BUDGET, embedSandboxStatus, extractSandboxStatus, parseSandboxAction, parseSandboxStatus, type SandboxStatus } from '../../contracts/pluginSandbox.js';
 
 const tangu = createTanguProfile({ sandboxMode: 'none' });
+const projectDir = path.join(tmpdir(), 'work', 'proj');
+const readingLogDir = path.join(projectDir, 'reading-log');
 const host: ToolContext = {
-  userId: 'u1', sessionId: 's1', appId: tangu.appId, profile: tangu, execMode: 'host', cwd: '/work/proj',
+  userId: 'u1', sessionId: 's1', appId: tangu.appId, profile: tangu, execMode: 'host', cwd: projectDir,
   client: 'desktop/2.14.0', clientCapabilities: ['plugin.sandbox'], unlockTools: () => {},
 };
 const deferred = (ctx: ToolContext): string[] => listDeferredTools(ctx).map((d) => d.name);
 
 const status = (over: Partial<SandboxStatus> = {}): SandboxStatus => ({
-  v: 1, state: 'running', pluginId: 'reading-log', name: 'Reading log', version: '0.1.0', dir: '/work/proj/reading-log',
+  v: 1, state: 'running', pluginId: 'reading-log', name: 'Reading log', version: '0.1.0', dir: readingLogDir,
   views: ['shelf'], spaces: [], hiddenSpaces: [], setupError: null, blocked: null, mountErrors: [],
   logs: [{ level: 'warn', text: 'workFolder() not granted' }], warnCount: 1, errorCount: 0, loads: 1, windowVisible: false,
   vault: '/home/sandbox/reading-log/vault', activeSpace: null, notices: [], dialog: null, filesArmed: null, installed: null, addon: null, addons: [], ...over,
@@ -59,7 +61,7 @@ describe('执行', () => {
     const { ctx, seen, images } = fake(() => ({ ok: true, text: JSON.stringify(status()), image: 'data:image/png;base64,AAAA' }));
     const r = await call('plugin_sandbox', { action: 'start', path: 'reading-log' }, ctx);
     expect(r.isError).toBe(false);
-    expect(seen).toEqual([{ ns: 'plugin', op: 'start', args: { dir: '/work/proj/reading-log' } }]);
+    expect(seen).toEqual([{ ns: 'plugin', op: 'start', args: { dir: readingLogDir } }]);
     expect(images).toHaveLength(1);
     expect(r.result).toMatch(/Running: plugin "Reading log" 0\.1\.0/);
     expect(r.result).toMatch(/screenshot of the sandbox window is attached/i);
@@ -436,9 +438,11 @@ describe('契约', () => {
     expect(extractSandboxStatus(text)?.setupError).toBe(st.setupError);
   });
   it('路径:绝对路径原样(规整),相对路径按工作目录,没有工作目录就要绝对路径', () => {
-    expect(resolvePluginDir('/a/b/../c', undefined)).toBe('/a/c');
-    expect(resolvePluginDir('p', '/w')).toBe('/w/p');
+    const work = path.join(tmpdir(), 'work');
+    const unnormalized = `${work}${path.sep}subdir${path.sep}..${path.sep}c`;
+    expect(resolvePluginDir(unnormalized, undefined)).toBe(path.join(work, 'c'));
+    expect(resolvePluginDir('p', work)).toBe(path.join(work, 'p'));
     expect(resolvePluginDir('p', undefined)).toEqual({ reject: expect.stringMatching(/absolute/) });
-    expect(resolvePluginDir('', '/w')).toEqual({ reject: expect.stringMatching(/required/) });
+    expect(resolvePluginDir('', work)).toEqual({ reject: expect.stringMatching(/required/) });
   });
 });
