@@ -75,3 +75,19 @@ node ../../../.claude/hooks/devlock.cjs run --vehicle=e2e --what="Calendar isola
 设置世界名 `Forsion spike / forsion-calendar` 和 `forsion-spike://forsion-calendar/main.js`。采样后才连接本次页面的 DevTools 协议，按脚本的上下文 ID 匹配世界、在已装版本的下一页回调上解析断点，翻页时记录是否命中并立即继续。看 `runs.isolated.debug` 的 context、sourceURL、hasSourceURL、resolved、hit；`probe.setup.stack` 为包装脚本内构造的 Error 或实际 setup 异常，只留插件位置。协议可见、断点可解析和实际命中是三项独立证据。手工 DevTools 下拉菜单是否可选须另验。
 
 **协议与栈实测**　待填。**DevTools 手选**　待填。
+
+## Measured results (Electron 40.10.2, forsion-calendar 0.1.15)
+
+- 插件：forsion-calendar 0.1.15。隔离世界 1001 里 setup ready、界面操作（翻周）正常，main.png 与 isolated.png 逐字节相同。
+- 装载：主世界 10.5 ms，隔离世界 47.4 ms（含建世界 + 两跳暴露）。
+- 调用往返：同步 getLocale 1000 次中位 0 µs（计时精度以下），批 64 均摊 p95 ≈1.6 µs → 可忽略。
+- 宿主全局（tangu / amadeusLocal / amadeus / remoteSync / syncRecords）在插件世界全部 undefined。
+- 121 个成员路径：89 同形、30 变形、2 未知。变形类：对象被冻结（插件不能往 ctx 子对象上挂东西）；类实例丢原型和方法；getter 变成一次性快照（`viewLocations` 等不再 live）；`this` 重绑定；AbortSignal 跨不过（TypeError）。Promise / 回调 / dispose 函数 / React 元素标记 / DOM 元素（共享同一节点）/ Uint8Array / Symbol 都能过。
+- 调试：世界有名字（DevTools 可选）、sourceURL 生效、栈帧认得出插件、断点命中。
+- 边界：CSP `script-src` 含 `'unsafe-inline' 'unsafe-eval'` → 插件经 DOM 插脚本 / on* 属性极可能回到主世界。逃逸四项第一轮未测，第二轮返修补测（a1-b-spike-r2.md）。
+
+## 第二轮：边界自测（12-13 00:1x，spike 分支 @ 9cf3a7968）
+- 四项 DOM 逃逸**全部成功**：插 `<script>`、`onclick` 字符串属性、`<img onerror>`、`<a href="javascript:">` 都在**主世界**留下标记（可拿到 window.tangu）。原因：主窗 CSP `script-src` 含 `'unsafe-inline'`（从首个提交就有；`'unsafe-eval'` 是因为插件在主世界 `new Function` 求值，index.html:8 注释）。
+- `postMessage` 主世界能收到（可达，不等于执行）。插件世界里 `eval` / `new Function` 留在插件世界（tangu 仍 undefined）。
+- 即便收紧 CSP：插件和宿主共享 DOM（element 案例 shared: true），能读宿主界面文字、对宿主按钮 `.click()`（例如设置里的授权开关）。
+- **结论**：隔离世界本身只做到「宿主全局变量看不见」，**不是安全边界**。要成边界还得 ① 主窗 CSP 去掉 `'unsafe-inline'`（插件全进隔离世界后 `'unsafe-eval'` 也可去，隔离世界可经 `setIsolatedWorldInfo({csp})` 单设），要先排查宿主自己的内联脚本 / 事件属性；② 授权等敏感界面不放在插件够得着的 DOM 里（挪到独立窗口，`addonDataAccess.set` 已只收主窗 / 设置窗 / 商店窗，需去掉主窗）。①② 都做才接近边界；真边界是 iframe / 独立进程（方案页第 5 节排除过，破坏性大）。
