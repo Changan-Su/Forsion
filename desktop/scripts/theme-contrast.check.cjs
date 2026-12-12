@@ -44,6 +44,8 @@ const CSS = [
   fs.readFileSync(path.join(__dirname, '../../lcl/engine/singleColumn.css'), 'utf8'),
   read('amadeus-host.css'),
   read('amadeus/styles.css'),
+  read('amadeus/blocks/markdown/colorPalette.css'),
+  read('components/syncSettings.css'),
   read('amadeus/theme/themes/origin/theme.css'),
 ].join('\n')
 
@@ -132,7 +134,9 @@ body { margin: 0; background: var(--bg); color: var(--text); }
 <div class="am-app tangu-lovable amx-pane am-contract" data-mode="light"><div class="am-bg">编辑器正文 <span class="am-muted">编辑器辅助</span>
   <div class="highlight-fg"><span data-hlc="red" style="color:#c62222">红</span><span data-hlc="orange" style="color:#d34f0b">橙</span><span data-hlc="yellow" style="color:#b67c04">黄</span><span data-hlc="green" style="color:#149343">绿</span><span data-hlc="teal" style="color:#0782a0">青</span><span data-hlc="blue" style="color:#2159d3">蓝</span><span data-hlc="purple" style="color:#842ed3">紫</span><span data-hlc="magenta" style="color:#941555">品红</span><span data-hlc="grey" style="color:#7a7a7a">灰</span></div>
   <div class="highlight-bg"><mark data-hl="red" style="background:#fed5d5">红</mark><mark data-hl="orange" style="background:#fedfbb">橙</mark><mark data-hl="yellow" style="background:#fef3a1">黄</mark><mark data-hl="green" style="background:#e1fab1">绿</mark><mark data-hl="teal" style="background:#adf8e9">青</mark><mark data-hl="blue" style="background:#cce2fe">蓝</mark><mark data-hl="purple" style="background:#edddff">紫</mark><mark data-hl="magenta" style="background:#ffcece">粉</mark><mark data-hl="grey" style="background:#eaecef">灰</mark></div>
+  <div class="ProseMirror highlight-bg"><mark data-hl="accent" data-amx-bg="var(--amx-accent-fill)" style="background:var(--amx-accent-fill)">跟随强调色</mark></div>
 </div><button class="am-primary">编辑器主操作</button></div>
+<div class="surface-card"><button class="ssync-link">冲突详情</button><span class="ssync-tag">刚刚添加</span></div>
 </body></html>`
 
 const COLOR_UTILS = `
@@ -378,6 +382,9 @@ function filesUnder(dir, out = []) {
             }
           }
           out.push({ id: 'tool/tool-text', ratio: textRatio(document.querySelector('.tool')) })
+          for (const selector of ['.ssync-link', '.ssync-tag']) {
+            out.push({ id: selector, ratio: textRatio(document.querySelector(selector)) })
+          }
           for (const selector of ['.t2-btn.primary', '.accent-hover-fill', '.danger-solid', '.t2-send', '.t2-voice-play', '.sc-size.on', '.am-primary']) {
             out.push({ id: selector, ratio: textRatio(document.querySelector(selector)) })
           }

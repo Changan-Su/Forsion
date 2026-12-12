@@ -9,12 +9,12 @@
 .ssync-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .ssync-link {
   border: 0; background: none; padding: 0; cursor: pointer;
-  color: var(--accent); font: inherit; font-size: var(--ui-font-meta);
+  color: var(--accent-ink); font: inherit; font-size: var(--ui-font-meta);
 }
 .ssync-link:hover { text-decoration: underline; }
 .ssync-tag {
   display: inline-flex; align-items: center; height: 18px; padding: 0 6px; flex: none;
-  border-radius: var(--radius-xs); background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent);
+  border-radius: var(--radius-xs); background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--text);
   font-size: var(--ui-font-caption);
 }
 
