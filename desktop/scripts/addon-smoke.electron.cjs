@@ -4049,6 +4049,204 @@ async function letterSection(root, report) {
   judgeLetter(report.letter)
 }
 
+// ── 第 3 期 C5(2026-12-11):已并入原版(`--only absorbs`,整套也跑)────────────────────────────────────────────
+// 闪卡 + 两个拓展照常跑一次 → 闪卡出新版(只升版本号)、manifest 的 absorbs 写上两个拓展的 ft1 摘要(台架自己算),其中一个本机改一个字节
+// → 没改过的那个被宿主停了(「已并入原版」、开关不拨)、改过的照跑只提示「类似」,汇总信说一句;再启动不再发信、它一开始就不起来;
+// 退回不带 absorbs 的旧版 → 自动恢复。英文界面另跑一遍前两步拍图。
+// 负对照(改源码、重新构建再跑,不走 --nc):electron/addonAbsorbs.ts 的摘要比较改成恒等 →「改过一个字节的照跑」(AB2 / ABE2)红。
+const ABS = { ADDON: 'abs-merged', NAME: '并入样例', TWEAK: 'abs-tweaked', TWEAK_NAME: '改过的样例' }
+const ABSORBED_PREFIX = 'forsion.pluginAddons.absorbed.v1.'
+/** 台架自己的 ft1(和 electron/addonDigest.ts 同一套算法;夹具文件夹里只有普通文件、ASCII 路径)。 */
+const absFt1OfFiles = (files) => {
+  const crypto = require('crypto')
+  const sorted = [...files].sort((a, b) => Buffer.compare(Buffer.from(a.path, 'utf8'), Buffer.from(b.path, 'utf8')))
+  const h = crypto.createHash('sha256')
+  h.update(Buffer.from('ft1\n', 'utf8'))
+  for (const f of sorted) {
+    const p = Buffer.from(f.path, 'utf8')
+    const pl = Buffer.alloc(4); pl.writeUInt32BE(p.length)
+    const cl = Buffer.alloc(8); cl.writeBigUInt64BE(BigInt(f.bytes.length))
+    h.update(pl); h.update(p); h.update(cl); h.update(f.bytes)
+  }
+  return `ft1:${h.digest('hex')}`
+}
+const absFt1 = (dir) => {
+  const files = []
+  const walk = (d, rel) => {
+    for (const n of fs.readdirSync(d)) {
+      const full = path.join(d, n)
+      if (fs.lstatSync(full).isDirectory()) walk(full, [...rel, n])
+      else files.push({ path: [...rel, n].join('/').normalize('NFC'), bytes: fs.readFileSync(full) })
+    }
+  }
+  walk(dir, [])
+  return absFt1OfFiles(files)
+}
+/** 拿契约向量核一遍台架自己的算法(plain 那一条)。 */
+const absVectorOk = () => {
+  try {
+    const v = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'electron', 'addonDigest.vectors.json'), 'utf8')).vectors.find((x) => x.name === 'plain')
+    return absFt1OfFiles(v.tree.map((t) => ({ path: t.path, bytes: t.utf8 !== undefined ? Buffer.from(t.utf8, 'utf8') : Buffer.from(t.base64, 'base64') }))) === v.digest
+  } catch { return false }
+}
+/** 收件箱里点开一封(按标题;列表按发信人归组,收着的先摊开)。 */
+async function absOpenLetter(win, title) {
+  await rbOpenInbox(win)
+  for (let i = 0; i < 6; i++) {
+    for (let k = 0; k < 20; k++) {
+      const shut = win.locator('.t2sw-plug-list .t2sw-plug-ghead[aria-expanded="false"], .t2sw-plug-list .t2s-viewmore').first()
+      if (!(await shut.count())) break
+      await shut.click().catch(() => {}); await win.waitForTimeout(80)
+    }
+    const row = win.locator('.t2sw-plug-list .t2s-srow', { hasText: title }).first()
+    if (await row.count()) {
+      await row.click().catch(() => {})
+      if (await waitFor(async () => (await win.locator('.ibx-reader-title', { hasText: title }).count()) > 0, 3000, 150)) return true
+    }
+    const pull = win.locator('button', { hasText: /拉取新消息|Check for new/ }).first()
+    if (await pull.count()) await pull.click().catch(() => {})
+    await win.waitForTimeout(1000)
+  }
+  return false
+}
+async function absorbsScenario(root, lang = 'zh-CN', full = true) {
+  const en = lang.startsWith('en')
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-addon-smoke-absorbs-'))
+  const src = fcSources()
+  const base = fcVariant(src, 'base')
+  const next = fcVariant(src, 'cmd', true) // 只升版本号,代码一字不改
+  const plugins = path.join(home, 'plugins')
+  const fcDir = path.join(plugins, 'flashcards')
+  writeFlashcards(fcDir, base)
+  const writeAddon = (id, name) => {
+    const d = path.join(plugins, id)
+    fs.mkdirSync(d, { recursive: true })
+    fs.writeFileSync(path.join(d, 'manifest.json'), JSON.stringify({ id, name, version: '0.1.0', main: 'main.js', apiVersion: 2, extends: { id: 'flashcards' }, description: 'addon-smoke absorbs fixture' }))
+    fs.writeFileSync(path.join(d, 'main.js'), `${COUNTER(id)}ctx.base.commands.after('flashcards-from-note', () => {})\n`)
+    return d
+  }
+  const mergedDir = writeAddon(ABS.ADDON, ABS.NAME)
+  const tweakDir = writeAddon(ABS.TWEAK, ABS.TWEAK_NAME)
+  const declared = { merged: absFt1(mergedDir), tweak: absFt1(tweakDir) }
+  const vault = path.join(home, 'vault')
+  fs.mkdirSync(path.join(vault, 'Plugins', 'flashcards'), { recursive: true })
+  const udDev = path.join(home, 'userdata-dev')
+  fs.mkdirSync(udDev, { recursive: true })
+  fs.writeFileSync(path.join(udDev, 'amadeus-config.dev.json'), JSON.stringify({ lastVault: vault, localVault: vault }, null, 2))
+  const letters = []
+  const stub = await startStubEngine({
+    sessions: [], messages: [],
+    handle: async ({ path: p, method, body, url }) => {
+      if (p === '/agent/inbox' && method === 'POST') {
+        const b = await body()
+        letters.push({ id: `abs-letter-${letters.length + 1}`, title: String(b.title ?? ''), body: String(b.body ?? ''), sender: String(b.sender_id ?? ''), at: Date.now() })
+        return { ok: true, id: letters[letters.length - 1].id }
+      }
+      if (p === '/agent/inbox' && method === 'GET') {
+        if (url.searchParams.get('filter') === 'archived') return { messages: [] }
+        return { messages: [...letters].reverse().map((l) => ({ id: l.id, title: l.title, body: l.body, sender_kind: 'system', sender_id: l.sender, origin_broadcast_id: null, read_at: null, archived_at: null, created_at: new Date(l.at).toISOString() })) }
+      }
+      if (p === '/agent/inbox/unread-count') return { count: letters.length, latestId: letters.length ? letters[letters.length - 1].id : null }
+      return undefined
+    },
+  })
+  writeShellConfig(udDev, stub.url, true)
+  const out = { lang, versions: { base: base.version, next: next.version }, declared, vectorOk: absVectorOk(), runs: {} }
+  const tag = en ? 'en' : 'zh'
+  const shot = (page, name) => page.screenshot({ path: path.join(OUT, `absorbs-${tag}-${name}.png`) }).catch(() => {})
+  const runOnce = async (label, { settings = false, letter = false, holdMs = 14_000 } = {}) => {
+    const before = letters.length
+    const run = await launch(root, home, stub, lang)
+    const r = { label, errors: run.errors }
+    try {
+      await run.win.waitForTimeout(holdMs)
+      r.up = (await smoke(run.win)).up
+      r.ls = await run.win.evaluate((p) => Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith(p) && !k.includes('.unreadable.')).map((k) => [k.slice(p.length), (() => { try { return JSON.parse(localStorage.getItem(k)) } catch { return 'unreadable' } })()])), ABSORBED_PREFIX)
+      r.checked = await run.win.evaluate(([p, ids]) => Object.fromEntries(ids.map((id) => [id, (() => { try { return JSON.parse(localStorage.getItem(p + id)).baseVersion } catch { return null } })()])), [CHECKED_PREFIX, [ABS.ADDON, ABS.TWEAK]])
+      if (settings) {
+        const fl = await openSettings(run.app, run.win, 'amadeus-plugins')
+        r.detail = await openPluginDetail(fl, 'flashcards')
+        await waitFor(async () => (await fl.locator(`[data-setting-anchor="plugin-addon:${ABS.ADDON}"]`).count()) > 0, 8000)
+        await fl.waitForTimeout(800)
+        r.rows = await readAddonRows(fl, [ABS.ADDON, ABS.TWEAK])
+        r.ui = await fl.evaluate(([a, b]) => ({
+          remove: !!document.querySelector(`[data-addon-remove-merged="${a}"]`),
+          keep: !!document.querySelector(`[data-addon-keep-merged="${a}"]`),
+          note: (document.querySelector(`[data-addon-absorbed-note="${b}"]`)?.textContent || '').trim(),
+          mergedNote: (document.querySelector(`[data-addon-absorbed-note="${a}"]`)?.textContent || '').trim(),
+        }), [ABS.ADDON, ABS.TWEAK])
+        await fl.locator(`[data-setting-anchor="plugin-addon:${ABS.ADDON}"]`).first().scrollIntoViewIfNeeded().catch(() => {})
+        await fl.waitForTimeout(400)
+        await shot(fl, `${label}-settings`)
+      }
+      if (letter) {
+        const sum = letters.slice(before).find(isSummary)
+        r.opened = sum ? await absOpenLetter(run.win, sum.title) : false
+        if (r.opened) { await run.win.waitForTimeout(800); await shot(run.win, `${label}-letter`) }
+      }
+    } finally {
+      await run.app.close().catch(() => {})
+    }
+    r.letters = letters.slice(before).map((l) => ({ title: l.title, body: l.body, sender: l.sender }))
+    out.runs[label] = r
+    return r
+  }
+  try {
+    await runOnce('setup', { holdMs: 10_000 })
+    // 闪卡出新版:只升版本号,manifest 的 absorbs 写上两个拓展(改过的那个按改之前的摘要声明);本机那份改一个字节
+    next.manifest.absorbs = [{ addon: ABS.ADDON, digest: declared.merged }, { addon: ABS.TWEAK, digest: declared.tweak }]
+    writeFlashcards(fcDir, next)
+    fs.appendFileSync(path.join(tweakDir, 'main.js'), ' ')
+    out.tweaked = absFt1(tweakDir)
+    await runOnce('absorbs', { settings: true, letter: true, holdMs: 16_000 })
+    if (full) {
+      await runOnce('again', { holdMs: 12_000 })
+      writeFlashcards(fcDir, base) // 退回不带 absorbs 的旧版
+      await runOnce('rollback', { settings: true, holdMs: 14_000 })
+    }
+  } catch (e) {
+    out.error = String(e && e.stack || e)
+  } finally {
+    stub.close()
+    if (!KEEP) fs.rmSync(home, { recursive: true, force: true })
+  }
+  return out
+}
+function judgeAbsorbs(s, en) {
+  const run = (label) => (s.runs || {})[label] || {}
+  const set = run('setup'), ab = run('absorbs'), again = run('again'), back = run('rollback')
+  const rec = (r, id) => (r.ls || {})[id] || null
+  const P = en ? 'ABE' : 'AB'
+  const brief = (r) => JSON.stringify({ up: r.up, rows: r.rows, ui: r.ui, ls: r.ls, checked: r.checked, letters: (r.letters || []).map((l) => `${l.title} | ${l.body.slice(0, 300)}`), opened: r.opened, err: s.error })
+  const sum = (ab.letters || []).filter(isSummary)
+  const mergedRe = en ? /built into this version and turned off/ : /已做进这一版，已停用，可以移除/
+  const similarRe = en ? /already has features similar to/ : /这一版已经有类似的功能/
+  if (!en) check('AB0 夹具:台架自己算的 ft1 和契约向量一致;两个拓展在旧版上照常跑、记下了上次体检', s.vectorOk && !s.error && set.up?.[ABS.ADDON] >= 1 && set.up?.[ABS.TWEAK] >= 1
+    && set.checked?.[ABS.ADDON] === s.versions?.base && set.checked?.[ABS.TWEAK] === s.versions?.base, brief(set))
+  check(`${P}1 原插件新版的 absorbs 写了它、本机这份没改过 → 宿主停了它:设置页「已并入原版」+「移除…」「仍然启用」;用户的开关没拨(仍是开)${en ? '(英文界面)' : ''}`,
+    ab.rows?.[ABS.ADDON]?.state === 'merged' && ab.rows?.[ABS.ADDON]?.switch === 'true' && ab.ui?.remove && ab.ui?.keep
+      && rec(ab, ABS.ADDON)?.verdict === 'same' && rec(ab, ABS.ADDON)?.declared === s.declared?.merged && rec(ab, ABS.ADDON)?.baseVersion === s.versions?.next, brief(ab))
+  check(`${P}2 改过一个字节的那个不停:照常跑、只提示「原版这一版已经有类似的功能」;主进程算的本机摘要 = 台架算的(改过之后的)${en ? '(英文界面)' : ''}`,
+    !ab.rows?.[ABS.TWEAK]?.state && ab.rows?.[ABS.TWEAK]?.switch === 'true' && ab.up?.[ABS.TWEAK] >= 1 && !!ab.ui?.note
+      && rec(ab, ABS.TWEAK)?.verdict === 'different' && rec(ab, ABS.TWEAK)?.local === s.tweaked && rec(ab, ABS.TWEAK)?.declared === s.declared?.tweak, brief(ab))
+  check(`${P}3 换版汇总信恰好一封:没改过的那个写「已做进这一版，已停用，可以移除」、改过的那个写「类似的功能」${en ? '(英文界面)' : ''}`,
+    sum.length === 1 && (ab.letters || []).length === 1 && mergedRe.test(sum[0].body) && sum[0].body.includes(ABS.NAME) && similarRe.test(sum[0].body) && sum[0].body.includes(ABS.TWEAK_NAME) && ab.opened === true, brief(ab))
+  if (en) return
+  check('AB4 再启动:它一开始就不起来(没跑过一次;改过的那个照跑)、照样「已并入原版」,不再来信', !again.up?.[ABS.ADDON] && again.up?.[ABS.TWEAK] >= 1 && (again.letters || []).length === 0
+    && rec(again, ABS.ADDON)?.verdict === 'same', brief(again))
+  check('AB5 退回不带 absorbs 的旧版 → 自动恢复:两个都照常跑、设置页没有「已并入」;信里不说「已做进」', back.up?.[ABS.ADDON] >= 1 && back.up?.[ABS.TWEAK] >= 1
+    && !back.rows?.[ABS.ADDON]?.state && back.rows?.[ABS.ADDON]?.switch === 'true' && !back.ui?.remove
+    && !(back.letters || []).some((l) => mergedRe.test(l.body)), brief(back))
+}
+async function absorbsSection(root, report) {
+  report.absorbs = await absorbsScenario(root, 'zh-CN', true)
+  if (report.absorbs.error) console.log(`NOTE  absorbs 跑挂了:${report.absorbs.error.slice(0, 800)}`)
+  judgeAbsorbs(report.absorbs, false)
+  report.absorbsEn = await absorbsScenario(root, 'en-US', false)
+  if (report.absorbsEn.error) console.log(`NOTE  absorbs(英文)跑挂了:${report.absorbsEn.error.slice(0, 800)}`)
+  judgeAbsorbs(report.absorbsEn, true)
+}
+
 async function main() {
   if (final.FROM) return final.fromResult()
   for (const r of [!['units', 'old'].includes(ONLY) && ROOT, BASELINE, OLD].filter(Boolean)) { // --only units / old 用不到本分支的 out/
@@ -4095,6 +4293,8 @@ async function main() {
     if ((!ONLY || ONLY === 'rebase') && !NC) await rebaseSection(ROOT, report)
     // 12-11:引擎晚起时的汇总信补发(应用和假引擎之间放一个先不开门的口子,见 letterSection)
     if ((!ONLY || ONLY === 'letter') && !NC) await letterSection(ROOT, report)
+    // 第 3 期 C5:已并入原版(原插件新版的 absorbs × 本机拓展文件夹的 ft1 摘要,见 absorbsSection)
+    if ((!ONLY || ONLY === 'absorbs') && !NC) await absorbsSection(ROOT, report)
   } catch (e) {
     console.error('\n跑挂了:', e && e.stack ? e.stack : e)
     check('台架跑完', false, e && e.message)
