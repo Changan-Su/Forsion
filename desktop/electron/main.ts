@@ -7094,7 +7094,7 @@ ipcMain.handle('addons:dataAccess:installedDigest', (e, slug: unknown) => {
   if (!isTrustedSender(e) || !pluginAddonsEnabled() || typeof slug !== 'string' || !MARKET_ITEM_ID.test(slug)) return undefined
   return pluginFolderLock(`plugins/${slug}`, () => addonFolderDigest(join(forsionHomeDir(), 'plugins', slug)))
 })
-ipcMain.handle('addons:dataAccess:get', (e) => (isTrustedSender(e) && pluginAddonsEnabled() ? addonDataAccess.read() : { ok: false }))
+ipcMain.handle('addons:dataAccess:get', (e) => (isTrustedSender(e) && pluginAddonsEnabled() ? addonDataAccess.read(true) : { ok: false }))
 // 只收主窗、商店窗(确认卡;桌面上商店是 id 为 market 的浮窗)和设置窗(原插件页「拓展」一节),插件拓展开着时
 function requireAddonDataUi(e: Electron.IpcMainInvokeEvent) {
   const builtinWin = (id: 'settings' | 'market'): BrowserWindow | null => {
@@ -7104,10 +7104,16 @@ function requireAddonDataUi(e: Electron.IpcMainInvokeEvent) {
   const fromUi = [mainWindow, builtinWin('settings'), builtinWin('market')].some((w) => !!w && !w.isDestroyed() && e.sender === w.webContents)
   if (!isTrustedSender(e) || !fromUi || !pluginAddonsEnabled()) throw new Error('not available here')
 }
-ipcMain.handle('addons:dataAccess:clearGrant', (e, addonId: unknown, pkg: unknown, revision: unknown) => {
+ipcMain.handle('addons:dataAccess:hold', (e, addonId: unknown, pkg: unknown, revision?: unknown) => {
   requireAddonDataUi(e)
-  if (typeof addonId !== 'string' || typeof pkg !== 'string' || typeof revision !== 'string' || !revision) throw new Error('bad request')
-  return addonDataAccess.update(addonId, { [pkg]: null }, { [pkg]: true }, revision)
+  if (typeof addonId !== 'string' || typeof pkg !== 'string') throw new Error('bad request')
+  return addonDataAccess.hold(addonId, pkg, typeof revision === 'string' ? revision : undefined)
+})
+ipcMain.handle('addons:dataAccess:confirm', (e, addonId: unknown, patch: unknown, explicit: unknown) => {
+  requireAddonDataUi(e)
+  if (typeof addonId !== 'string' || !patch || typeof patch !== 'object' || Array.isArray(patch)
+    || !Object.values(patch).every((v) => typeof v === 'boolean') || !Array.isArray(explicit)) throw new Error('bad request')
+  return addonDataAccess.confirm(addonId, patch as Record<string, boolean>, explicit)
 })
 ipcMain.handle('addons:dataAccess:set', (e, addonId: unknown, patch: unknown, expect?: unknown) => {
   requireAddonDataUi(e)

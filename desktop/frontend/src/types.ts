@@ -897,7 +897,8 @@ declare global {
       addonsAbsorbs?(req: { base: string; addon: string }): Promise<unknown>
       /** 拓展读原插件另存数据的用户选择(插件拓展 C3):形状见 amadeus/plugins/addons/dataAccess.ts。 */
       addonDataAccess?: {
-        clearGrant(slug: string, pkg: string, revision: string): Promise<AddonDataSetResult>
+        hold(slug: string, pkg: string, revision?: string): Promise<unknown>
+        confirm(slug: string, patch: Record<string, boolean>, explicit: string[]): Promise<unknown>
         installedDigest?(slug: string): Promise<string | undefined>
         get(): Promise<unknown>
         set(addonId: string, patch: Record<string, boolean | null> | null): Promise<unknown>

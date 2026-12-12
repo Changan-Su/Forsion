@@ -348,10 +348,20 @@ describe('Store › Installed: subscribed add-ons', () => {
 // C3: the main process's store of "may this add-on read that original's saved data", as an in-memory stand-in
 function dataBridge(initial: Record<string, Record<string, boolean>> = {}) {
   const choices: Record<string, Record<string, boolean>> = JSON.parse(JSON.stringify(initial))
-  const snap = () => ({ ok: true, choices: JSON.parse(JSON.stringify(choices)) })
+  const holds: Record<string, Record<string, boolean>> = {}
+  const snap = () => ({ ok: true, choices: JSON.parse(JSON.stringify(choices)), holds })
   return {
     choices,
-    clearGrant: vi.fn(async (slug: string, pkg: string) => { delete choices[slug][pkg]; return snap() }),
+    hold: vi.fn(async (slug: string, pkg: string) => {
+      if (choices[slug]) delete choices[slug][pkg]
+      ;(holds[slug] ??= {})[pkg] = true
+      return snap()
+    }),
+    async confirm(slug: string, data: Record<string, boolean>, explicit: string[]) {
+      const r = await this.set(slug, data)
+      for (const pkg of explicit) if (holds[slug]) delete holds[slug][pkg]
+      return r
+    },
     get: vi.fn(async () => snap()),
     set: vi.fn(async (addonId: string, patch: Record<string, boolean | null> | null) => {
       if (!patch) delete choices[addonId]
@@ -372,6 +382,38 @@ describe('C3: reading the original plugin\'s saved data', () => {
   const puts = () => cloudFetch.mock.calls.map((c) => c[0]).filter((r) => r.method === 'PUT')
   beforeEach(() => { resetAddonDataChoicesForTest(); bridge = dataBridge(); (window as any).tangu.addonDataAccess = bridge })
   afterEach(() => { resetAddonDataChoicesForTest() })
+
+  it('I5 wire install here on a legacy server', async () => {
+    routes['GET /market/subscriptions'] = () => ({ status: 200, json: { items: [{
+      itemId: 'a1', available: true, item: addon('a1'), install: { id: 'a1', installSlug: SLUG, type: 'amadeus-plugin' }, dataAccess: {},
+    }] } })
+    await act(async () => root.render(React.createElement(LocaleProvider, null, React.createElement(MarketSubscriptions, { store }))))
+    await settle()
+    await click(q('[data-subscription-install="a1"]'))
+    cloudFetch.mockClear()
+    await click(q('[data-addon-confirm-go="install"]'))
+    const requests = cloudFetch.mock.calls.map(([r]) => [r.method ?? 'GET', r.path, JSON.stringify(r.body)])
+    if (process.env.A4_TRACE) console.log('TRACE install', JSON.stringify(requests))
+    expect(puts().map((r) => r.body)).toEqual([{ dataAccess: { 'p-tally': true } }])
+    expect(store.install).toHaveBeenCalledTimes(1)
+  })
+
+  it('I4 explicit resubscription removes the previous note only after both writes succeed', async () => {
+    const row = { parents: [{ id: 'p-tally', packageId: 'tally' }], slug: SLUG, here: { tally: true } }
+    notePendingDataChoice('acc-1', 'a1', { 'p-tally': true }, row)
+    notePendingDataChoice('acc-2', 'a1', { 'p-tally': true }, row)
+    routes['PUT /market/items/a1/subscription'] = () => ({ status: 503, json: {} })
+    await mountOne(addon('a1'))
+    await click(q('[data-addon-subscribe="off"]'))
+    await click(q('[data-addon-data-row="tally"] input'))
+    await click(q('[data-addon-confirm-go="subscribe"]'))
+    expect(bridge.choices[SLUG].tally).toBe(false)
+    expect(pendingDataChoices('acc-1')).toHaveLength(1)
+    routes['PUT /market/items/a1/subscription'] = () => ({ status: 200, json: { subscribed: true } })
+    await click(q('[data-addon-confirm-go="subscribe"]'))
+    expect(pendingDataChoices('acc-1')).toEqual([])
+    expect(pendingDataChoices('acc-2')).toHaveLength(1)
+  })
 
   it.each(['not_subscribed', 'changed', 'replaced'])('A4 Install here waits for %s instead of installing a stale card', async (reason) => {
     routes['GET /market/subscriptions'] = () => ({ status: 200, json: { caps: ['grant-patch'], items: [

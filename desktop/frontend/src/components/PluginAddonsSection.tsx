@@ -45,13 +45,13 @@ import { useInbox } from '../stores/inboxStore'
 import '../amadeus/plugins/addons/rebaseMessages'
 import { pluginDisplayName } from '../amadeus/plugins/display'
 import { registerMessages, useI18n } from '../i18n'
-import { setAddonDataChoices, useAddonDataChoices } from '../amadeus/plugins/addons/dataAccess'
+import { confirmAddonDataChoices, holdGrant, priorReceipts, useAddonDataChoices } from '../amadeus/plugins/addons/dataAccess'
 import { addonExtendsEntryFor } from '../amadeus/plugins/addons/adapter'
 import { SEALED_BASES } from '../../../shared/addonDataAccess'
 import { MARKET_ITEM_ID } from '../../../shared/products'
 import { getMarketDetail } from '../services/marketService'
 import { marketAddonsSupported } from '../services/marketAddons'
-import { accountKeyOf, confirmGrant, GrantConflict, listSubscriptions, needsGrantReview, pushDataAccess, type Subscription, SubscriptionError, type AddonParentRef } from '../services/marketSubscriptions'
+import { accountKeyOf, GrantConflict, listSubscriptions, pendingAtClick, pushDataAccess, type Subscription, SubscriptionError, type AddonParentRef } from '../services/marketSubscriptions'
 import { addonFailureText, ipcLocalized } from '../amadeus/plugins/addons/failureText'
 import { addonPreswapNotice, addonPreswapRevision, composeAddonPreswapText, marketItemOfBase, subscribeAddonPreswap } from '../amadeus/plugins/addons/preswap'
 import { useMarketPluginUpdates } from './MarketPluginAutoUpdate'
@@ -420,11 +420,12 @@ export function AddonDataSwitch({ addon, pkg, baseName }: { addon: AmadeusPlugin
   const [err, setErr] = useState('')
   const [errKind, setErrKind] = useState('')
   const itemId = addon.id.slice('market-'.length)
+  const [refresh, setRefresh] = useState(0)
   const [snapshot, setSnapshot] = useState<{ key: string; sub?: Subscription; installedDigest?: string }>()
   useEffect(() => {
     let active = true
     setSnapshot(undefined)
-    if (busy || SEALED_BASES.has(pkg)) return
+    if (SEALED_BASES.has(pkg)) return
     void (async () => {
       const who = await signedInKey()
       if (!who?.account || !await marketAddonsSupported()) return
@@ -434,7 +435,7 @@ export function AddonDataSwitch({ addon, pkg, baseName }: { addon: AmadeusPlugin
       if (active) setSnapshot({ key: who.key, sub, installedDigest })
     })()
     return () => { active = false }
-  }, [addon.id, addon.version, itemId, pkg, busy])
+  }, [addon.id, addon.version, itemId, pkg, refresh])
   if (SEALED_BASES.has(pkg)) return null
   const known = st.status === 'ok'
   const value = known ? st.choices[addon.id]?.[pkg] : undefined
@@ -443,15 +444,18 @@ export function AddonDataSwitch({ addon, pkg, baseName }: { addon: AmadeusPlugin
     try {
       // 点的这一刻是哪个账号:下面几步要等网络(/features、market:detail),中间切了号就不把这个号的选择写进那个号的订阅(F2 返修第二轮)。
       // 这一刻就问,但不等它:本机这份先落盘、立刻生效(关掉「读取数据」不等网络,G-ui ⑭c)
-      const asked = signedInKey()
+      const asked = signedInKey().then((who) => who && ({ ...who, before: who.account ? pendingAtClick(who.account, itemId) : null }))
       // A reinstall can replace the directory without changing the displayed version.
       const installed = snapshot?.sub?.subscriptionId ? window.tangu?.addonDataAccess?.installedDigest?.(addon.id).catch(() => undefined) : undefined
-      const revision = await setAddonDataChoices(addon.id, { [pkg]: on })
-      confirmGrant(addon.id, pkg)
+      const before = priorReceipts(addon.id)
+      const revision = await confirmAddonDataChoices(addon.id, { [pkg]: on }, [pkg]).catch(async (error) => {
+        if (!on) await holdGrant(addon.id, pkg, before[pkg])
+        throw error
+      })
       // 服务端的拓展开关(market_addons)关着:只改本机这一份,不打商店(market:detail / 订阅列表)。判法同商店详情页那一处(R2 P1-6)
       if (!(await marketAddonsSupported())) return
       const who = await asked
-      const parents = snapshot?.sub?.item?.addon?.parents ?? ((await getMarketDetail(itemId).catch(() => null)) as { addon?: { parents?: AddonParentRef[] } } | null)?.addon?.parents ?? []
+      const parents = ((await getMarketDetail(itemId).catch(() => null)) as { addon?: { parents?: AddonParentRef[] } } | null)?.addon?.parents ?? []
       // Cached features may outlive the Store switch. Without current parent IDs this choice stays on this device.
       if (!parents.length) return
       // 写之前再核一次:没登录 / 读不出 = 不写;换了号 = 不写、说一声(本机这份已经存了)
@@ -469,17 +473,17 @@ export function AddonDataSwitch({ addon, pkg, baseName }: { addon: AmadeusPlugin
       // sent again later (replayDataChoices, G-ui ⑯)
       const digest = await installed
       await pushDataAccess(itemId, addon.id, parents, [pkg], who.account, {
-        sub: snapshot?.sub, installedDigest: digest === snapshot?.installedDigest ? digest : undefined, value: on, revision,
+        sub: snapshot?.sub, installedDigest: digest === snapshot?.installedDigest ? digest : undefined, value: on, revision, before: who.before,
       }).catch((e) => {
-        if (e instanceof SubscriptionError && e.code === 'account_changed') changed()
+        if (e instanceof SubscriptionError && e.code === 'account_changed') return changed()
         if (e instanceof GrantConflict) {
           setErr(e.message); setErrKind(e.reason)
           useApp.getState().toast(e.message, true)
-        }
+        } else if (!(e instanceof SubscriptionError)) throw e
       })
-    } catch (e) { setErr(addonFailureText(e, 'data access', ipcLocalized)) } finally { setBusy(false) }
+    } catch (e) { setErr(addonFailureText(e, 'data access', ipcLocalized)) } finally { setBusy(false); if (snapshot?.sub?.subscriptionId || !snapshot?.sub) setRefresh((x) => x + 1) }
   }
-  const state = !known ? 'unknown' : value === undefined || needsGrantReview(addon.id, pkg) ? 'undecided' : value ? 'on' : 'off'
+  const state = !known ? 'unknown' : value === undefined ? 'undecided' : value ? 'on' : 'off'
   const title = !known ? t('settings.amadeusPlugins.addons.data.unknown') : value === undefined ? t('settings.amadeusPlugins.addons.data.decideHint', { name: baseName }) : t('settings.amadeusPlugins.addons.data.hint', { name: baseName })
   return (
     <span className="plugin-addons-only" data-addon-data={addon.id} data-addon-data-base={pkg} data-addon-data-state={state} data-addon-data-error={errKind || undefined} title={err || title}>

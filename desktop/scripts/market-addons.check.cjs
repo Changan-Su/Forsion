@@ -16,6 +16,7 @@
  * --data-access: C3 — may a Store add-on read its original's saved data: the card's row, Settings, an adapter, another device; see its section.
  * --grants: the review fixes on that choice and on collection subscriptions (unreadable / unwritable choices, restore,
  * a choice that did not reach the account, an unreadable skip-list bit); see its section.
+ * --legacy-diff: run the same four click/replay fixtures against origin/main and this checkout. No Electron or server needed.
  * --keep-failed: G-ui ⑦ — a reinstall the main process refuses in English: the toast says it in the UI language; see its section.
  * --off: the switch must be off; asserts the detail page has no "Add-ons" tab and writes the page's normalised DOM and
  * the cloud requests it made to <out>, so two builds (--app=…) can be diffed.
@@ -29,6 +30,44 @@ const arg = (name) => { const a = process.argv.find((x) => x.startsWith(`--${nam
 const flag = (name) => process.argv.includes(`--${name}`)
 const APP = path.resolve(arg('app') || path.join(__dirname, '..'))
 const OUT = path.resolve(arg('out') || path.join(os.tmpdir(), 'forsion-market-addons'))
+if (flag('legacy-diff')) {
+  const { execFileSync } = require('node:child_process')
+  const assert = require('node:assert/strict')
+  const root = path.dirname(APP)
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' })
+  const base = git('rev-parse', 'origin/main').trim()
+  const files = ['components/MarketAddons.subscribe', 'components/MarketCollections',
+    'components/PluginAddonsSection.data', 'services/marketSubscriptions'].map((f) => 'frontend/src/' + f + '.test.ts')
+  fs.mkdirSync(OUT, { recursive: true })
+  const tmp = fs.mkdtempSync(path.join(OUT, 'baseline-'))
+  const run = (cwd, label) => {
+    const output = execFileSync(process.execPath, [path.join(APP, 'node_modules/vitest/vitest.mjs'), 'run',
+      ...files, '-t', 'I5 (wire|settings reads)', '--reporter=verbose'], {
+      cwd, env: { ...process.env, A4_TRACE: '1', NO_COLOR: '1' }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'],
+    })
+    // Sort only the independently scheduled test cases. Preserve order and exact JSON within each trace.
+    const rows = output.split(/\r?\n/).filter((s) => s.startsWith('TRACE ')).sort()
+    fs.writeFileSync(path.join(OUT, label + '.txt'), rows.join('\n') + '\n')
+    assert.deepEqual(rows.map((s) => s.split(' ')[1]), ['collection', 'install', 'replay', 'settings'])
+    return rows
+  }
+  try {
+    console.log('Comparing against origin/main', base)
+    const tar = path.join(tmp, 'src.tar')
+    git('archive', '--output=' + tar, base, 'desktop', 'lcl', 'tangu-agent/src', 'unit', 'web/src', 'mobile/src')
+    execFileSync('tar', ['-xf', tar, '-C', tmp])
+    for (const project of ['desktop', 'lcl', 'tangu-agent']) {
+      const mods = path.join(project, 'node_modules')
+      if (fs.existsSync(path.join(root, mods))) fs.symlinkSync(path.join(root, mods), path.join(tmp, mods), 'junction')
+    }
+    for (const f of files) fs.copyFileSync(path.join(APP, f), path.join(tmp, 'desktop', f))
+    const baseline = run(path.join(tmp, 'desktop'), 'main')
+    const current = run(APP, 'head')
+    assert.deepEqual(current, baseline)
+    console.log('PASS  legacy requests match origin/main', current.join('\n'))
+  } finally { fs.rmSync(tmp, { recursive: true }) }
+  process.exit(0)
+}
 const OFF = flag('off')
 const LANG = arg('lang') === 'en' ? 'en' : 'zh'
 const MODE = flag('dark') ? 'dark' : 'light'
@@ -1744,6 +1783,26 @@ async function runF1() {
     check('G3 restored here', await waitUntil(async () => (await installedHere(win)).includes(M(ids.reader)), 90_000))
     await settle(app, win)
     check('G3 this device\'s "no" stays (not cleared to no answer)', same(fileChoices()?.[M(ids.reader)], { [P.abacus]: false }), JSON.stringify(fileChoices()))
+    // Cross the real preload and the main-process writer in this disposable home.
+    const pair = [M(ids.reader), P.abacus]
+    const result = await win.evaluate(async ([slug, pkg]) => {
+      const api = window.tangu.addonDataAccess
+      const save = await api.confirm(slug, { [pkg]: true }, [pkg])
+      return api.hold(slug, pkg, save.revision)
+    }, pair)
+    const held = JSON.parse(fs.readFileSync(file(), 'utf8'))
+    check('G3 hold removes the exact grant and receipt in the same file', result.outcome === 'held' &&
+      held.holds?.[pair[0]]?.[pair[1]] === true && !held.choices[pair[0]]?.[pair[1]] && !held.grantRevisions?.[pair[0]]?.[pair[1]])
+    const after = await win.evaluate(async ([slug, pkg]) => {
+      const api = window.tangu.addonDataAccess
+      await api.set(slug, { [pkg]: true })
+      const read = await api.get()
+      const confirmed = await api.confirm(slug, { [pkg]: false }, [pkg])
+      return [read.ok && read.holds?.[slug]?.[pkg] === true && read.choices[slug]?.[pkg] === undefined,
+        confirmed.choices[slug]?.[pkg] === false && !confirmed.holds?.[slug]?.[pkg]]
+    }, pair)
+    check('G3 ordinary set cannot release a hold', after[0])
+    check('G3 explicit confirmation releases only the requested hold', after[1] && fileChoices()?.[pair[0]]?.[pair[1]] === false)
     await close()
     await api('lin', 'DELETE', `/market/items/${ids.reader}/subscription`)
 

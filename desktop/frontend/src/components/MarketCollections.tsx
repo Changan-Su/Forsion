@@ -25,9 +25,9 @@ import {
   retryLater, runCollectionPlan, seenAfterEach, seenAfterOneClick, seenAll, setCollectionSeen, SkipUnknownError, SUBSCRIBED_GONE, unsubscribeCollection,
   type CollectionDetail, type CollectionEntry, type CollectionPlan, type CollectionRecord, type CollectionSummary, type MyCollection, type PlanBaseRead, type PlanEntry, type RunResult, type SubscribedCollection,
 } from '../services/marketCollections'
-import { closingGrant, confirmGrant, needsGrantReview, prepareMarketCaps, collectionSubsKnown, collectionSubsNow, currentAccount, dataChoicesNow, isContentAddon, localBase, markInstalledHere, myItemIds, myItemIdsKnown, pluginBySlug, sendNewDataChoice, SubscriptionError } from '../services/marketSubscriptions'
+import { pendingDataChoices, GrantConflict, prepareMarketCaps, collectionSubsKnown, collectionSubsNow, currentAccount, dataChoicesNow, isContentAddon, localBase, markInstalledHere, myItemIds, myItemIdsKnown, pluginBySlug, sendNewDataChoice, SubscriptionError } from '../services/marketSubscriptions'
 import { ADDONS_SETTING, AddonDataRows, AddonRow, AddonSubscribe, canSubscribeHere, initialDataChoices, sizeText, useAccount, usePluginsLoaded, type AddonStore } from './MarketAddons'
-import { addonDataChoicesOf, loadAddonDataChoices, setAddonDataChoices } from '@amadeus/plugins/addons/dataAccess'
+import { addonDataChoicesOf, loadAddonDataChoices, confirmAddonDataChoices, priorReceipts, protectRefusals, needsGrantReview, useAddonDataChoices } from '@amadeus/plugins/addons/dataAccess'
 import { SEALED_BASES } from '../../../shared/addonDataAccess'
 import { MARKET_ITEM_ID } from '../../../shared/products'
 import { CollectionContentNote, contentFailText, useContentState } from './MarketContent'
@@ -428,21 +428,22 @@ function CollectionSubscribeDialog({ c, parentId, entries: original, mode, sub, 
   useEscape(() => { if (!busy) onClose() })
   // which entries are the user's own: not known is not "none" (their own would be subscribed and installed)
   useEffect(() => { void myItemIdsKnown(account).then((ids) => { if (!alive.current) return; if (ids) setMine(ids); else setMineFailed(true) }) }, [account])
-  const [listed, setListed] = useState<Map<string, MarketCard> | null>(null)
+  const [listed, setListed] = useState<{ cards: Map<string, MarketCard>; legacy?: () => Promise<'legacy'> } | null>(null)
   // The confirmation and its guard must refer to the same release, even when a collection
   // detail was opened before the author updated one of its entries.
   const entries = useMemo(() => !listed ? original : original.map((e) => {
-    const fresh = listed.get(e.addonId)
+    const fresh = listed.cards.get(e.addonId)
     return fresh && e.available ? { ...e, item: fresh } : e
   }), [original, listed])
   // "Built in" comes with the plugin's add-on list (a collection's entries do not carry it)
   useEffect(() => {
     let active = true
-    void Promise.all([prepareMarketCaps(account), listAllMarketAddons(parentId, 'default').catch(() => null)]).then(([patch, p]) => {
+    setListed(null)
+    void Promise.all([prepareMarketCaps(account), listAllMarketAddons(parentId, 'default').catch(() => null)]).then(([caps, p]) => {
       if (!active) return
       const items = p?.items ?? []
       setAbsorbed(new Map(items.filter((x) => x.absorbed).map((x) => [x.id, x.absorbed!.version])))
-      setListed(new Map(patch ? items.map((x) => [x.id, x.card]) : []))
+      setListed({ cards: new Map(caps?.patch ? items.map((x) => [x.id, x.card]) : []), legacy: caps?.legacy })
     })
     return () => { active = false }
   }, [parentId, account])
@@ -483,6 +484,7 @@ function CollectionSubscribeDialog({ c, parentId, entries: original, mode, sub, 
     }
     return [...seen.values()]
   }, [plan, baseName])
+  useAddonDataChoices()
   const [readData, setReadData] = useState<Record<string, boolean>>({})
   const undecided = new Set(dataParents.filter((p) => !Object.hasOwn(readData, p.packageId) && plan.entries.some(({ card }) =>
     card?.installSlug && needsGrantReview(card.installSlug, p.packageId))).map((p) => p.packageId))
@@ -493,6 +495,7 @@ function CollectionSubscribeDialog({ c, parentId, entries: original, mode, sub, 
   const go = async (): Promise<void> => {
     setBusy(true); setError('')
     try {
+      const before = new Map(pendingDataChoices(account).map((p) => [p.itemId, p]))
       const placedFolders: string[] = []
       const env = liveRunEnv({
         collectionId: c.id, mode, account, currentAccount,
@@ -512,23 +515,35 @@ function CollectionSubscribeDialog({ c, parentId, entries: original, mode, sub, 
           await loadAddonDataChoices()
           const local = addonDataChoicesOf(slug)
           const data = Object.fromEntries(parents.flatMap((p) => {
-            if (undecided.has(p.packageId)) return []
+            if (undecided.has(p.packageId) || (!Object.hasOwn(readData, p.packageId) && needsGrantReview(slug, p.packageId))) return []
             const yes = !SEALED_BASES.has(p.packageId) && dataValue[p.packageId] !== false
             if (yes && local === null) return []
             return [[p.packageId, yes && (Object.hasOwn(readData, p.packageId) || local?.[p.packageId] !== false)]]
           })) as Record<string, boolean>
-          if (parents.some((p) => undecided.has(p.packageId) && closingGrant(slug, p.packageId))) throw new DataChoiceNotSavedError()
           if (!Object.keys(data).length) return
-          const receipt = await setAddonDataChoices(slug, data).then((revision) => ({ revision }), () => null)
+          const prior = priorReceipts(slug)
+          const explicit = Object.keys(data).filter((pkg) => Object.hasOwn(readData, pkg))
+          const receipt = await confirmAddonDataChoices(slug, data, explicit).then((revision) => ({ revision }), () => null)
           const saved = !!receipt
-          if (saved) for (const pkg of Object.keys(data)) confirmGrant(slug, pkg)
+          if (Object.keys(data).some((pkg) => needsGrantReview(slug, pkg) || (saved && data[pkg] && addonDataChoicesOf(slug)?.[pkg] === false))) throw new DataChoiceNotSavedError()
           // not kept: read what this device has now from the main process (this window's copy may be older)
           const here = saved ? { ...data } : await dataChoicesNow(slug)
           // a "no" that did not land where this device still keeps a "yes" (or can't tell): this one is not installed
           const kept = saved || !Object.entries(data).some(([pkg, v]) => v === false && !SEALED_BASES.has(pkg) && (here === null || here[pkg] === true))
+          if (!kept) {
+            // The account can still be denied on a read-only device. This entry
+            // always reports dataNotSaved and stays uninstalled in that case.
+            await protectRefusals(slug, data, prior).catch(() => {})
+          }
           if (!saved && kept) panelToast(t('market.subs.data.notSaved', { name: card.name }), true)
           // the account gets the card's choice either way (noted first: one that does not land is sent again later)
-          await sendNewDataChoice(account, card.id, Object.fromEntries(parents.filter((p) => Object.hasOwn(data, p.packageId)).map((p) => [p.id, data[p.packageId]])), { parents, slug, here, digest: card.digest ?? null, revision: receipt?.revision })
+          const want = Object.fromEntries(parents.filter((p) => Object.hasOwn(data, p.packageId)).map((p) => [p.id, data[p.packageId]]))
+          await sendNewDataChoice(account, card.id, want, {
+            parents, slug, here, digest: card.digest ?? null, revision: receipt?.revision, prior: saved ? undefined : prior, before: before.get(card.id) ?? null,
+          }, listed?.legacy).catch((err) => {
+            if (err instanceof GrantConflict || err instanceof SubscriptionError) throw err
+            throw new DataChoiceNotSavedError()
+          })
           if (!kept) throw new DataChoiceNotSavedError()
         } } satisfies Partial<Parameters<typeof liveRunEnv>[0]> : {}),
         // into the vault this card showed (main checks it is still the open one)
@@ -549,7 +564,13 @@ function CollectionSubscribeDialog({ c, parentId, entries: original, mode, sub, 
         if (out.answer && (out.skipSent || (await collectionSubsKnown(account)) === true) && await currentAccount() === account) {
           const shown = new Set(entries.map((x) => x.addonId))
           const seen = seenAfterOneClick(out.answer, shown, again)
-          await setCollectionSeen(c.id, seen, account).catch((e) => panelToast(t('market.coll.seenFail', { error: errText(e) }), true))
+          // Remove only entries we explicitly skipped because their base read failed,
+          // and only if the POST actually recorded that skip. Never infer from a snapshot.
+          const skipped = new Set(out.answer.items.filter((x) => x.result === 'skipped').map((x) => x.addonId))
+          const remove = out.skipSent ? out.results.filter((r) => r.skip === 'baseUnreadable' && !r.notInCollection && skipped.has(r.addonId)).map((r) => r.addonId) : []
+          if (seen || remove.length || !listed?.legacy) {
+            await setCollectionSeen(c.id, seen, account, { remove }).catch((e) => panelToast(t('market.coll.seenFail', { error: errText(e) }), true))
+          }
         }
       } else {
         const handled = out.results.filter((r) => !again.has(r.addonId)).map((r) => r.addonId)

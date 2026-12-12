@@ -16,7 +16,7 @@ import { Box, Check, Cloud, Database, Loader2, Monitor, Puzzle, Settings, Shield
 import { DialogOverlay } from '@amadeus/components/DialogOverlay'
 import { useEscape } from '@amadeus/components/Dialogs'
 import { addonsEnabled } from '@amadeus/plugins/addons/flag'
-import { addonDataChoice, addonDataChoicesState, loadAddonDataChoices, setAddonDataChoices, useAddonDataChoices } from '@amadeus/plugins/addons/dataAccess'
+import { addonDataChoice, addonDataChoicesState, loadAddonDataChoices, confirmAddonDataChoices, needsGrantReview, priorReceipts, protectRefusals, useAddonDataChoices } from '@amadeus/plugins/addons/dataAccess'
 import { SEALED_BASES } from '../../../shared/addonDataAccess'
 import { MARKET_ITEM_ID } from '../../../shared/products'
 import { pluginDisplayName } from '@amadeus/plugins/display'
@@ -32,7 +32,7 @@ import {
 } from '../services/marketAddons'
 import type { InstalledItem } from '../services/marketService'
 import {
-  closingGrant, confirmGrant, GrantConflict, needsGrantReview, prepareMarketCaps, reviewConflict,
+  pendingAtClick, pendingConfirmation, GrantConflict, prepareMarketCaps, reviewConflict,
   baseState, currentAccount, dataChoicesNow, deviceRecord, isContentAddon, listSubscriptions, localBase, markInstalledHere, MAX_FAILS, myItemIds, notePendingDataChoice, pluginBySlug, readMissingBases, replayDataChoices, subscribeAddon, subscribedTo,
   STORE_ACCOUNT_CHANGED, SubscriptionError, unsubscribeAndRemove, type AddonParentRef, type Subscription, type SubscriptionList,
 } from '../services/marketSubscriptions'
@@ -584,10 +584,11 @@ export function AddonSubscribeDialog({ card: original, absorbed, store, account,
   useEffect(() => {
     if (!dataRowsOn) return
     let active = true
-    void prepareMarketCaps(account).then(async (patch) => {
+    if (mode === 'install') { setDigest(original.digest ?? null); return }
+    void prepareMarketCaps(account).then(async (caps) => {
       let value = original.digest
       const reviewing = parentsOf(original).some((p) => slug && needsGrantReview(slug, p.packageId))
-      if ((value === undefined || reviewing) && mode === 'subscribe' && parentId && patch) {
+      if ((value === undefined || reviewing) && parentId && caps?.patch) {
         const page = await listAllMarketAddons(parentId, 'default').catch(() => null)
         const fresh: AddonCard | undefined = page?.items.find((x) => x.id === original.id)?.card
         if (active && fresh) setListed(fresh)
@@ -619,8 +620,7 @@ export function AddonSubscribeDialog({ card: original, absorbed, store, account,
   ]
   // content: the vault must be known; "place here" only when it is not there yet (the card says why otherwise)
   const contentBlocked = content && (target.here === 'asking' || target.blockers.length > 0 || (mode === 'install' && target.here !== 'absent' && !target.copy))
-  const closing = !!slug && [...undecided].some((pkg) => closingGrant(slug, pkg))
-  const blocked = closing || stale || (dataRowsOn && digest === undefined) || !switchOn || !loaded || blockers.length > 0 || contentBlocked
+  const blocked = stale || (dataRowsOn && digest === undefined) || !switchOn || !loaded || blockers.length > 0 || contentBlocked
   const sep = t('common.listSep')
   const label = busy ? t('market.subs.working')
     : missing.length ? t(mode === 'install' ? 'market.subs.installBasesThenHere' : 'market.subs.installBasesThen', { list: missing.map((b) => b.name).join(sep) })
@@ -630,6 +630,7 @@ export function AddonSubscribeDialog({ card: original, absorbed, store, account,
   const go = async (): Promise<void> => {
     setBusy(true); setError('')
     try {
+      const before = pendingAtClick(account, card.id)
       const read = await readMissingBases(missing, appVersion)
       if (!read.ok) throw new Error(read.problem === 'incompatible' ? t('market.subs.baseIncompatible', { name: read.name }) : t('market.subs.baseStoreOld', { name: read.name, version: read.version, need: read.need }))
       for (const base of read.cards) {
@@ -651,14 +652,18 @@ export function AddonSubscribeDialog({ card: original, absorbed, store, account,
       const cell = data ? Object.fromEntries(parents.filter((p) => Object.hasOwn(data, p.packageId)).map((p) => [p.id, data[p.packageId]])) : null
       // this device's choices for it once the card's are kept (or not): what the gate reads from now on (null = not known)
       let hereNow: Record<string, boolean> | null = null
+      const explicit = Object.keys(touched).filter((pkg) => data && Object.hasOwn(data, pkg))
+      const finish = pendingConfirmation(account, card.id, parents, explicit, before)
       let revision: string | undefined
+      let prior: Record<string, string> | undefined
+      let saved = false
       const tellAccount = async (): Promise<void> => {
         // Install here: tell the account too, only while it still subscribes, and only where it still has what the card
         // showed (another device's newer answer stays); noted first, so a send that does not land goes again later
         if (mode !== 'install' || !cell || !Object.keys(cell).length || !slug) return
-        notePendingDataChoice(account, card.id, cell, { parents, slug, digest, subscriptionId, revision, here: hereNow, was: Object.fromEntries(Object.keys(cell).flatMap((k) => (typeof initialData?.[k] === 'boolean' ? [[k, initialData[k]]] : []))) })
+        const fresh = notePendingDataChoice(account, card.id, cell, { parents, slug, digest, subscriptionId, revision, prior, before, here: hereNow, was: Object.fromEntries(Object.keys(cell).flatMap((k) => (typeof initialData?.[k] === 'boolean' ? [[k, initialData[k]]] : []))) })
         let conflict: GrantConflict | undefined
-        await replayDataChoices(account, [card.id], (e) => { conflict = e })
+        await replayDataChoices(account, [card.id], (e) => { conflict = e }, fresh)
         if (conflict) {
           setTouched({})
           setStale(true)
@@ -667,14 +672,22 @@ export function AddonSubscribeDialog({ card: original, absorbed, store, account,
         }
       }
       if (data && slug && Object.keys(data).length) {
-        const saved = await setAddonDataChoices(slug, data).then((id) => { revision = id; return true }, () => false)
-        if (saved) for (const pkg of Object.keys(data)) confirmGrant(slug, pkg)
+        prior = priorReceipts(slug)
+        saved = await confirmAddonDataChoices(slug, data, explicit).then((id) => { revision = id; return true }, () => false)
+        if (saved) prior = undefined
+        if (Object.keys(data).some((pkg) => needsGrantReview(slug, pkg) || (saved && data[pkg] && addonDataChoice(slug, pkg) === false))) throw new GrantConflict('changed')
         // not kept: read what this device has now from the main process (this window's copy may be older)
         hereNow = saved ? { ...data } : await dataChoicesNow(slug)
         // a "no" that did not land where this device still keeps a "yes" (or can't tell): the add-on is not installed
         // (nor subscribed) this time; the account still gets the "no" when it is already subscribed (restore respects it)
         if (!saved && Object.entries(data).some(([pkg, v]) => v === false && !SEALED_BASES.has(pkg) && (hereNow === null || hereNow[pkg] === true))) {
-          await tellAccount()
+          try {
+            try { await protectRefusals(slug, data, prior) }
+            finally { if (mode === 'install') await tellAccount() }
+          } catch (e) {
+            if (e instanceof GrantConflict) throw e
+            // The refusal was not kept. Do not install even if its network note also failed.
+          }
           throw new Error(t(mode === 'install' ? 'market.subs.data.revokeNotSavedHere' : 'market.subs.data.revokeNotSaved', { name: card.name }))
         }
         if (!saved) panelToast(t('market.subs.data.notSaved', { name: card.name }), true)
@@ -682,9 +695,12 @@ export function AddonSubscribeDialog({ card: original, absorbed, store, account,
       // "Install here" is for what the list says is subscribed: it does not subscribe again (that may have been undone elsewhere)
       if (mode === 'subscribe') {
         const choice = cell && Object.keys(cell).length ? cell : undefined // nothing decided: no body (an empty cell would wipe it)
-        await subscribeAddon(card.id, choice, account, digest).catch(async (e: unknown) => {
+        await subscribeAddon(card.id, choice, account, digest, saved ? finish : undefined).catch(async (e: unknown) => {
           if (choice && slug && e instanceof GrantConflict) {
-            if (await reviewConflict(e, account, slug, parents, choice, revision)) return
+            if (await reviewConflict(e, account, slug, parents, choice, revision)) {
+              if (saved) finish()
+              return
+            }
             setTouched({})
             setStale(true)
           }

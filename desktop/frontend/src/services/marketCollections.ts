@@ -214,14 +214,14 @@ export function parseSubscribedCollections(json: unknown): SubscribedCollection[
 }
 export const listSubscribedCollections = () => readSubscriptionList('/market/subscriptions/collections', parseSubscribedCollections)
 /** S9 replaces seen; newer servers merge just the entries this action handled. */
-export async function setCollectionSeen(id: string, seen: readonly string[] | null, account?: string, delta?: { add: string[] }) {
+export async function setCollectionSeen(id: string, seen: readonly string[] | null, account?: string, delta?: { add: string[] } | { remove: string[] }) {
   // No delta means the one-click POST already handled seen on new servers. Its GET is the refresh.
   const supports = await readSubscriptionList('/market/subscriptions/collections', (json, bits) => {
     parseSubscribedCollections(json)
     return bits.includes('seen-delta')
   })
-  if (!seen || (supports && !delta?.add.length)) return
-  const change = supports ? delta : { seen: [...new Set(seen)] }
+  const change = supports ? delta : seen && { seen: [...new Set(seen)] }
+  if (!change || ('add' in change && !change.add.length) || ('remove' in change && !change.remove.length)) return
   return accountCall<unknown>(`/market/collections/${enc(id)}/seen`, 'PUT', change, account)
 }
 /** The collection only: the add-ons in it stay subscribed. */

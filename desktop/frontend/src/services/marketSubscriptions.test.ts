@@ -6,9 +6,9 @@ import { useApp } from '../stores/appStore'
 import {
   baseState, deviceRecord, forgetHere, listSubscriptions, markInstalledHere, MAX_FAILS, myItemIds, resetSubscriptionsForTest, restoreSubscriptions, runRestore,
   sayAfterOnboarding, startSubscriptionRestore, subscribeAddon, SubscriptionError, unsubscribeAddon, type RestoreEnv, type Subscription, type SubscriptionList,
-  closingGrant, confirmGrant, needsGrantReview, dataAccessForServer, dataAccessFromServer, pushDataAccess, liveEnv, notePendingDataChoice, pendingDataChoices, replayDataChoices, sendNewDataChoice, clearPendingDataChoice,
+  dataAccessForServer, dataAccessFromServer, pushDataAccess, liveEnv, notePendingDataChoice, pendingDataChoices, replayDataChoices, sendNewDataChoice, clearPendingDataChoice,
 } from './marketSubscriptions'
-import { loadAddonDataChoices, resetAddonDataChoicesForTest } from '../amadeus/plugins/addons/dataAccess'
+import { needsGrantReview, loadAddonDataChoices, resetAddonDataChoicesForTest } from '../amadeus/plugins/addons/dataAccess'
 
 const plugin = (id: string, version: string, extra: Partial<AmadeusPlugin> = {}) => ({ id, name: id, version, setup: () => {}, ...extra }) as AmadeusPlugin
 const sub = (itemId: string, extra: Partial<Subscription> = {}): Subscription => ({
@@ -510,6 +510,7 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
   const listItem = (itemId: string, c: Record<string, boolean>) => ({ itemId, available: true, item: { id: itemId, installSlug: `market-${itemId}`, addon: { parents } }, install: null, dataAccess: c })
   beforeEach(() => {
     setAddonsEnabledForTest(true)
+    const held: Record<string, Record<string, boolean>> = {}
     cell = {}; parents = P; putFail = null; putAnswer = {}; who = 'acc-1'; local = {}; setFails = false; calls = []
     ;(window as any).tangu = {
       authStatus: vi.fn(async () => ({ loggedIn: true, accountId: who })),
@@ -524,7 +525,15 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
         return { status: 200, json: { limit: 500, items: cell ? [listItem(X, cell)] : [] } }
       }),
       addonDataAccess: {
-        get: vi.fn(async () => (local ? { ok: true, choices: local } : { ok: false })),
+        get: vi.fn(async () => (local ? { ok: true, choices: local, holds: held } : { ok: false })),
+        hold: vi.fn(async (slug: string, pkg: string) => {
+          if (setFails || !local) throw Error('rename failed')
+          if (local[slug]?.[pkg] !== false) {
+            if (local[slug]) delete local[slug][pkg]
+            ;(held[slug] ??= {})[pkg] = true
+          }
+          return { ok: true, choices: local, holds: held }
+        }),
         set: vi.fn(async (addonId: string, patch: Record<string, boolean | null> | null, expected?: Record<string, boolean>) => {
           if (setFails || !local) throw new Error('EACCES: permission denied, rename')
           const row = { ...(local[addonId] ?? {}) }
@@ -536,6 +545,14 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
         onChanged: () => () => {},
       },
     }
+  })
+
+  it('I5 wire replay on a legacy server', async () => {
+    cell = { 'p-aux': false }
+    took({ 'p-tally': true })
+    await replayDataChoices(who)
+    if (process.env.A4_TRACE) console.log('TRACE replay', JSON.stringify(calls.map((r) => [r.method ?? 'GET', r.path, JSON.stringify(r.body)])))
+    expect(puts()).toEqual([{ dataAccess: { 'p-aux': false, 'p-tally': true } }])
   })
 
   it('a new cell goes at once; one that did not land (5xx) is noted and goes at the next replay, then the note is gone', async () => {
@@ -729,7 +746,7 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
     const e = env({ items: [sub(X)] })
     e.replayPending = replayDataChoices
     expect((await restoreSubscriptions(e))?.installed).toEqual([X])
-    expect(local![SX]).toEqual({ tally: false })
+    expect(needsGrantReview(SX, 'tally')).toBe(true)
     expect(pendingDataChoices('acc-1')).toEqual([])
   })
 
@@ -748,8 +765,8 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
     local = { [SX]: { tally: true } }
     putFail = { status: 400, error: 'market_subscription_choice_invalid' }
     await replayDataChoices('acc-1')
-    expect(local[SX]).toEqual({ tally: true })
-    expect(pendingDataChoices('acc-1')).toHaveLength(1)
+    expect(needsGrantReview(SX, 'tally')).toBe(true)
+    expect(pendingDataChoices('acc-1')).toHaveLength(0)
   })
 
   it('B P1 the notes can\'t be read: nothing is sent or cleared over them; restore holds every add-on back once and sets them aside (the next round goes ahead); a new note sets them aside too, never overwrites them', async () => {
@@ -760,7 +777,7 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
       localStorage.setItem(KEY, broken)
       await replayDataChoices('acc-1')
       expect(calls).toEqual([])
-      clearPendingDataChoice('acc-1', X)
+      expect(() => clearPendingDataChoice('acc-1', X)).toThrow()
       expect(localStorage.getItem(KEY)).toBe(broken)
       const e = env({ items: [sub('a1')] })
       e.replayPending = async () => {}
@@ -911,7 +928,7 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
     const get = localStorage.getItem.bind(localStorage)
     let throws = 1
     const spy = vi.spyOn(localStorage, 'getItem').mockImplementation((k: string) => { if (k === KEY && throws > 0) { throws--; throw new Error('storage busy') } return get(k) })
-    took({ 'p-tally': true }, {}, Y)
+    expect(() => took({ 'p-tally': true }, {}, Y)).toThrow()
     spy.mockRestore()
     expect(localStorage.getItem(KEY)).toBe(raw) // negative control: the thrown read taken as empty → written over with only the new one
     expect(Object.keys(localStorage).filter((k) => k.startsWith(`${KEY}.unreadable.`))).toEqual([])
@@ -1058,59 +1075,35 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
     finally { if (desc) Object.defineProperty(globalThis, 'localStorage', desc); else Reflect.deleteProperty(globalThis, 'localStorage') }
   })
 
-  it('G3 C3 a cleared CAS value keeps a refused revocation through the next restore', async () => {
+  it('G3 C3 a refused revocation with no receipt is held before restore', async () => {
     cell = { 'p-tally': true }
     local![SX] = { tally: true }
     note(who, X, { 'p-tally': false }, cell)
     putFail = { status: 404 }
-    const set = (window.tangu as any).addonDataAccess.set.mockImplementationOnce(async () => {
-      local![SX] = {}
-      return { ok: false, reason: 'changed', current: { tally: null } }
-    })
     await replayDataChoices(who)
-    expect(set).toHaveBeenCalledExactlyOnceWith(SX, { tally: false }, { tally: true })
-    expect.soft(pendingDataChoices(who)[0]?.want).toEqual({ 'p-tally': false })
+    expect(window.tangu!.addonDataAccess!.hold).toHaveBeenCalledExactlyOnceWith(SX, 'tally', undefined)
+    expect(pendingDataChoices(who)).toEqual([])
+    expect(needsGrantReview(SX, 'tally')).toBe(true)
     const e = env({ items: [sub(X, { dataAccess: cell })], replayPending: replayDataChoices,
       localDataAccess: async () => local![SX], setDataAccess: vi.fn(async () => {}) })
-    expect.soft((await restoreSubscriptions(e))?.skipped[X]).toBe('data-access')
-    expect.soft(e.setDataAccess).not.toHaveBeenCalled()
-    expect(e.installs).toEqual([])
-    putFail = null
-    await replayDataChoices(who)
+    await restoreSubscriptions(e)
+    expect(e.setDataAccess).toHaveBeenCalledWith(SX, {})
     expect(puts()).toHaveLength(1)
-    expect(cell).toEqual({ 'p-tally': true })
-    expect(pendingDataChoices(who)[0]?.disposition).toBe('local')
-    local![SX].tally = false
+  })
+
+  it('G3 C3 a lost hold receipt keeps the affected generation until the next read', async () => {
+    local![SX] = { tally: true, aux: true }
+    note(who, X, { 'p-tally': false, 'p-aux': false })
+    putFail = { status: 404 }
+    vi.mocked(window.tangu!.addonDataAccess!.hold).mockRejectedValueOnce(Error('unreadable'))
+    await expect(replayDataChoices(who)).rejects.toThrow('unreadable')
+    expect(pendingDataChoices(who)[0]?.want).toEqual({ 'p-tally': false, 'p-aux': false })
     await replayDataChoices(who)
+    expect(needsGrantReview(SX, 'aux')).toBe(true)
+    expect(needsGrantReview(SX, 'tally')).toBe(true)
     expect(pendingDataChoices(who)).toEqual([])
   })
 
-  it('G3 C3 an unset parent does not prevent retrying another rejected revocation', async () => {
-    cell = { 'p-tally': true, 'p-aux': true }
-    local![SX] = { tally: true, aux: true }
-    note(who, X, { 'p-tally': false, 'p-aux': false }, cell)
-    putFail = { status: 404 }
-    const set = (window.tangu as any).addonDataAccess.set.mockImplementationOnce(async () => {
-      local![SX] = { aux: true }
-      return { ok: false, reason: 'changed', current: { tally: null, aux: true } }
-    })
-    await replayDataChoices(who)
-    expect.soft(pendingDataChoices(who)[0]?.want).toEqual({ 'p-tally': false, 'p-aux': false })
-    await replayDataChoices(who)
-    expect(set).toHaveBeenLastCalledWith(SX, { aux: false }, { aux: true })
-    expect(local![SX]).toEqual({ aux: false })
-    expect(pendingDataChoices(who)[0]?.want).toEqual({ 'p-tally': false })
-  })
-
-  it.each(['changed', 'unreadable'])('G2 B16 a refused choice uses compare-and-set and respects %s', async (reason) => {
-    local![SX] = { tally: true }
-    note(who, X, { 'p-tally': false })
-    putFail = { status: 404 }
-    const set = (window.tangu as any).addonDataAccess.set.mockResolvedValue({ ok: false, reason, current: { tally: false } })
-    await replayDataChoices(who)
-    expect(set).toHaveBeenCalledExactlyOnceWith(SX, { tally: false }, { tally: true })
-    expect(pendingDataChoices(who)).toHaveLength(reason === 'changed' ? 0 : 1)
-  })
   describe('A4', () => {
     const digest = 'ft1:' + 'a'.repeat(64)
     let caps: unknown
@@ -1119,8 +1112,6 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
     let response: () => unknown
     beforeEach(() => {
       resetAddonDataChoicesForTest()
-      const bridge = window.tangu!.addonDataAccess!
-      bridge.clearGrant = (id, pkg) => bridge.set(id, { [pkg]: null }, { [pkg]: true })
       caps = ['other', 'grant-patch']
       subscriptionId = 'original'
       pack = digest
@@ -1163,8 +1154,10 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
       await replayDataChoices(who)
       await replayDataChoices(who)
       expect(puts().map((x) => x.dataAccessPatch)).toEqual([{ 'p-aux': false }])
-      expect(pendingDataChoices(who)[0]?.want).toEqual({ 'p-tally': true })
+      expect(pendingDataChoices(who)).toEqual([])
       expect(needsGrantReview(SX, 'tally')).toBe(true)
+      local![SX].tally = true
+      ;(window as any).tangu.addonDataAccess.get.mockResolvedValue({ ok: true, choices: local })
       notePendingDataChoice(who, X, { 'p-tally': true }, { ...ctx, subscriptionId })
       await replayDataChoices(who)
       expect(puts()[1].expect.subscriptionId).toBe(subscriptionId)
@@ -1176,6 +1169,7 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
       notePendingDataChoice(who, X, { 'p-tally': true }, { parents: P, slug: SX, here: local![SX], digest, subscriptionId, revision: 'A' })
       response = () => {
         who = 'acc-2'
+        vi.mocked(window.tangu!.addonDataAccess!.hold).mockResolvedValue({ ok: true, outcome: 'newer', choices: local })
         local![SX] = { tally: true }
         notePendingDataChoice(who, X, { 'p-tally': true }, { parents: P, slug: SX, here: local![SX], digest, subscriptionId, revision: 'B' })
         return { status: 409, accountChecked: true, json: { error: 'market_stale', reason: 'replaced' } }
@@ -1191,9 +1185,10 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
       local![SX] = { tally: true }
       notePendingDataChoice(who, X, { 'p-tally': true }, { parents: P, slug: SX, here: local![SX], digest, subscriptionId, revision: 'first' })
       response = () => ({ status: 409, json: { error: 'market_stale', reason: 'replaced' } })
-      const clear = vi.fn().mockRejectedValueOnce(Error('unwritable')).mockResolvedValue({ ok: false, reason: 'changed', current: { tally: true } })
-      window.tangu!.addonDataAccess!.clearGrant = clear
-      await replayDataChoices(who)
+      const clear = vi.fn().mockRejectedValueOnce(Error('unwritable')).mockResolvedValue({ ok: true, outcome: 'newer', choices: local })
+      window.tangu!.addonDataAccess!.hold = clear
+      await expect(replayDataChoices(who)).rejects.toThrow('unwritable')
+      expect(pendingDataChoices(who)).toHaveLength(1)
       expect(clear).toHaveBeenCalledExactlyOnceWith(SX, 'tally', 'first')
       who = 'acc-2'
       await replayDataChoices(who)
@@ -1203,7 +1198,7 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
       expect(clear).toHaveBeenCalledTimes(2)
       expect(clear).toHaveBeenLastCalledWith(SX, 'tally', 'first')
       expect(needsGrantReview(SX, 'tally')).toBe(false)
-      expect(puts()).toHaveLength(1)
+      expect(puts()).toHaveLength(2)
     })
 
     it('R2-4 a server change during the capability read aborts the write', async () => {
@@ -1215,13 +1210,14 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
       expect(puts()).toEqual([])
     })
 
-    it('R2-6 keeps legacy closing markers blocked without guessing a revision', async () => {
-      localStorage.setItem('forsion.addonGrantReview.v1.' + JSON.stringify([SX, 'tally']), 'closing')
+    it.each(['local', 'review'])('I8 migrates a legacy %s note into a disk hold without sending', async (disposition) => {
+      local![SX] = { tally: true }
+      const n = note(who, X, { 'p-tally': false })
+      localStorage.setItem('forsion.addonDataAccessPending.v1', JSON.stringify({ [who]: { [X]: { ...n, disposition } } }))
       await replayDataChoices(who)
-      expect(closingGrant(SX, 'tally')).toBe(true)
-      expect(window.tangu!.addonDataAccess!.set).not.toHaveBeenCalled()
-      confirmGrant(SX, 'tally')
-      expect(closingGrant(SX, 'tally')).toBe(false)
+      expect(puts()).toEqual([])
+      expect(needsGrantReview(SX, 'tally')).toBe(true)
+      expect(pendingDataChoices(who)).toEqual([])
     })
 
     it('R2-1 a switch after the GET cannot queue a mismatched installed digest', async () => {
@@ -1235,7 +1231,7 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
       }).catch(() => {})
       await replayDataChoices(who)
       expect(puts()).toEqual([])
-      expect(pendingDataChoices(who)[0]?.disposition).toBe('review')
+      expect(needsGrantReview(SX, 'tally')).toBe(true)
     })
 
     it('R2-9 invalid choices stop network retries even with an unreadable local baseline', async () => {
@@ -1245,7 +1241,7 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
       await replayDataChoices(who)
       await replayDataChoices(who)
       expect(puts()).toHaveLength(1)
-      expect(pendingDataChoices(who)[0]?.want).toEqual({ 'p-tally': false })
+      expect(pendingDataChoices(who)).toEqual([])
       expect(needsGrantReview(SX, 'tally')).toBe(true)
       local![SX].tally = false
       await replayDataChoices(who)
@@ -1356,7 +1352,7 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
       expect(local![SX]).toEqual({ tally: true })
     })
 
-    it('leaves the device alone if the post-subscription GET failed before an ID was known', async () => {
+    it('holds after recovery when the post-subscription GET failed before an ID was known', async () => {
       local![SX] = { tally: true }
       await listSubscriptions()
       const t = window.tangu as any, fetch = t.cloudFetch
@@ -1367,7 +1363,7 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
       subscriptionId = 'second'
       await replayDataChoices(who)
       expect(puts()).toEqual([])
-      expect(local![SX]).toEqual({ tally: true })
+      expect(needsGrantReview(SX, 'tally')).toBe(true)
     })
 
     it('does not collapse different instances or clear a later one when note timestamps coincide', () => {
@@ -1390,9 +1386,9 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
       took({ 'p-tally': true })
       await replayDataChoices(who)
       expect(puts()).toEqual([])
-      expect(local![SX]).toEqual({ tally: true })
+      expect(local![SX]).toEqual({})
       expect(needsGrantReview(SX, 'tally')).toBe(true)
-      expect(pendingDataChoices(who)).toHaveLength(1)
+      expect(pendingDataChoices(who)).toHaveLength(0)
     })
 
     it('only settles the parents in the rejected patch, with local-only retry if closing the gate fails', async () => {
@@ -1401,12 +1397,12 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
       notePendingDataChoice(who, X, { 'p-tally': true, 'p-aux': true }, { parents: P, slug: SX, here: local![SX], digest, subscriptionId, revision: 'receipt' })
       response = () => ({ status: 409, json: { error: 'market_stale', reason: 'changed', values: { dataAccess: { 'p-aux': false }, digest } } })
       setFails = true
-      await replayDataChoices(who)
-      expect(pendingDataChoices(who)).toEqual([])
+      await expect(replayDataChoices(who)).rejects.toThrow('rename failed')
+      expect(pendingDataChoices(who)[0]?.want).toEqual({ 'p-aux': true })
       setFails = false
       await replayDataChoices(who)
       expect(local![SX]).toEqual({ tally: true })
-      expect(puts()).toHaveLength(1)
+      expect(puts()).toHaveLength(2)
     })
 
     it('a concurrent lists request cannot downgrade a patch while still pending', async () => {
@@ -1496,4 +1492,266 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
     })
   })
 
+})
+
+describe('A4 durable settlement', () => {
+  const id = '00000000-0000-4000-8000-0000000000b1', slug = 'market-' + id
+  const parents = [{ id: 'a', packageId: 'tally' }, { id: 'b', packageId: 'aux' }]
+  const key = 'forsion.addonDataAccessPending.v1'
+  const account = 'alice'
+  const context = { parents, slug, digest: 'd', subscriptionId: 's', here: { tally: true } }
+  const pending = () => pendingDataChoices(account)[0]
+  let dir: string, who: string, db: import('../../../electron/addonDataAccess').AddonDataAccess
+  let response: () => unknown
+  const conflict = () => ({ status: 409, accountChecked: true, json: { error: 'market_stale', reason: 'replaced' } })
+  let restart: () => Promise<void>
+  let puts: number
+  let revision: string | undefined
+  const note = (v = true) => notePendingDataChoice(account, id, { a: v }, { ...context, revision })
+  beforeEach(async () => {
+    const { createAddonDataAccess } = await import('../../../electron/addonDataAccess')
+    dir = (await import('node:fs')).mkdtempSync((await import('node:path')).join((await import('node:os')).tmpdir(), 'grant-restart-'))
+    setAddonsEnabledForTest(true)
+    who = account
+    response = conflict
+    puts = 0
+    restart = async () => {
+      const raw = localStorage.getItem(key)
+      localStorage.clear()
+      if (raw) localStorage.setItem(key, raw)
+      resetSubscriptionsForTest()
+      resetAddonDataChoicesForTest()
+      db = createAddonDataAccess({ home: () => dir })
+      ;(window as any).tangu = {
+        authStatus: async () => ({ loggedIn: true, accountId: who }),
+        cloudFetch: async (r: any) => {
+          if (r.method === 'PUT') { puts++; return response() }
+          return { status: 200, json: { caps: ['grant-patch'], items: [{ itemId: id, subscriptionId: 's', digest: 'd', item: { id, addon: { parents } } }] } }
+        },
+        addonDataAccess: { get: db.read, set: db.update, hold: db.hold, confirm: db.confirm, onChanged: () => () => {} },
+      }
+      await loadAddonDataChoices()
+    }
+    await restart()
+    const saved = await db.update(slug, { tally: true })
+    revision = saved.ok ? saved.revision : undefined
+    await restart()
+  })
+  afterEach(async () => {
+    resetAddonDataChoicesForTest()
+    ;(await import('node:fs')).rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('I1 late checked 409 after switch closes the original grant on disk', async () => {
+    note()
+    response = () => { who = 'bob'; return conflict() }
+    await replayDataChoices(account)
+    await restart()
+    expect(await db.grant(slug, 'tally')).toBeUndefined()
+    expect(needsGrantReview(slug, 'tally')).toBe(true)
+    expect(pending()).toBeUndefined()
+  })
+
+  it('I1 failed refusal plus replaced cannot inherit the old yes', async () => {
+    note(false)
+    await replayDataChoices(account)
+    await restart()
+    await db.update(slug, { tally: true })
+    expect(await db.grant(slug, 'tally')).toBeUndefined()
+    expect(needsGrantReview(slug, 'tally')).toBe(true)
+  })
+
+  it('I7 restore stops on a missing refusal acknowledgement even if the previous read worked', async () => {
+    const e = env({ items: [sub(id, { dataAccess: { 'p-tally': false } })] })
+    e.localDataAccess = async () => ({ tally: true })
+    e.setDataAccess = liveEnv().setDataAccess
+    const set = vi.fn(async () => ({ ok: false }))
+    ;(window as any).tangu.addonDataAccess.set = set
+    const result = await restoreSubscriptions(e)
+    expect(set).toHaveBeenCalledWith(slug, { tally: false })
+    expect(result?.skipped[id]).toBe('data-access')
+    expect(e.installs).toEqual([])
+  })
+
+  it('I3 a rejected refusal cannot overwrite another account’s later yes', async () => {
+    note(false)
+    response = async () => {
+      who = 'bob'
+      await db.update(slug, { tally: true })
+      return { status: 400, accountChecked: true, json: { error: 'market_subscription_choice_invalid' } }
+    }
+    await replayDataChoices(account)
+    await restart()
+    who = account
+    await replayDataChoices(account)
+    expect(await db.grant(slug, 'tally')).toBe(true)
+    expect(pending()).toBeUndefined()
+  })
+
+  it('I4 an explicit subscription retires only the old parent generation', async () => {
+    const { pendingConfirmation } = await import('./marketSubscriptions')
+    note()
+    notePendingDataChoice(account, id, { b: false }, { ...context, here: { aux: false } })
+    notePendingDataChoice('bob', id, { a: false }, context)
+    const finish = pendingConfirmation(account, id, parents, ['tally'])
+    await db.confirm(slug, { tally: true }, ['tally'])
+    finish()
+    expect(pending().want).toEqual({ b: false })
+    expect(pendingDataChoices('bob')[0].want).toEqual({ a: false })
+    note()
+    const late = pendingConfirmation(account, id, parents, ['tally'])
+    note(false)
+    late()
+    expect(pending().want).toEqual({ a: false, b: false })
+  })
+
+  it('I4 a later decision made during the preflight survives an older confirmation', async () => {
+    note()
+    const before = pending()
+    await expect(sendNewDataChoice(account, id, { a: true }, { ...context, before }, async () => {
+      note(false)
+      return { limit: 1, items: [] }
+    })).rejects.toThrow()
+    await restart()
+    expect(pending().want).toEqual({ a: false })
+    expect(puts).toBe(0)
+  })
+
+  it('I5 a failed GET waits for an A4 answer before holding an unbound choice', async () => {
+    await sendNewDataChoice(account, id, { a: true }, { parents, slug, here: { tally: true }, digest: 'd', revision }, async () => { throw Error('offline') })
+    await restart()
+    expect(pending().want).toEqual({ a: true })
+    expect(needsGrantReview(slug, 'tally')).toBe(false)
+    await replayDataChoices(account)
+    await restart()
+    expect(pending()).toBeUndefined()
+    expect(puts).toBe(0)
+    expect(await db.grant(slug, 'tally')).toBeUndefined()
+    expect(needsGrantReview(slug, 'tally')).toBe(true)
+  })
+
+  it('I5 a caps-less collection card cannot carry legacy writes to another server', async () => {
+    const { prepareMarketCaps } = await import('./marketSubscriptions')
+    const api = window.tangu as any
+    let url = 'one'
+    api.authStatus = async () => ({ loggedIn: true, accountId: who, cloudUrl: url })
+    api.cloudFetch = vi.fn(async () => ({ status: 200, json: { items: [] } }))
+    const card = await prepareMarketCaps(account)
+    expect(card?.legacy).toBeTypeOf('function')
+    url = 'two'
+    await expect(sendNewDataChoice(account, id, { a: true }, context, card?.legacy)).rejects.toMatchObject({ code: 'account_changed' })
+    expect(api.cloudFetch).toHaveBeenCalledTimes(1)
+    expect(pending()).toBeUndefined()
+  })
+
+  it.each(['offline', 'bad', 'empty', 'patch'])('I5 a %s collection list cannot bypass a failed post-subscription read', async (kind) => {
+    const { prepareMarketCaps } = await import('./marketSubscriptions')
+    const api = window.tangu as any
+    api.cloudFetch = vi.fn().mockResolvedValueOnce({
+      status: kind === 'offline' ? 503 : 200,
+      json: { items: [], caps: kind === 'bad' ? {} : kind === 'empty' ? [] : ['grant-patch'] },
+    }).mockResolvedValue({ status: 503 })
+    const card = await prepareMarketCaps(account)
+    expect(card?.legacy).toBeUndefined()
+    expect(await sendNewDataChoice(account, id, { a: true }, context, card?.legacy)).toBe(false)
+    expect(api.cloudFetch.mock.calls.map(([req]: any[]) => req.method)).toEqual(['GET', 'GET'])
+    expect(pending().want).toEqual({ a: true })
+  })
+
+  it('I5 a failed GET waits for capabilities then replays on a legacy server', async () => {
+    await sendNewDataChoice(account, id, { a: true }, { parents, slug, here: { tally: true }, digest: 'd' }, async () => { throw Error('offline') })
+    expect(needsGrantReview(slug, 'tally')).toBe(false)
+    await restart()
+    const requests: unknown[] = []
+    ;(window as any).tangu.cloudFetch = async (r: any) => {
+      requests.push([r.method, r.path, r.body])
+      return { status: 200, json: { items: [{ itemId: id, item: { id, addon: { parents } }, dataAccess: { b: false } }] } }
+    }
+    await replayDataChoices(account)
+    expect(requests).toEqual([['GET', '/market/subscriptions', undefined], ['PUT', '/market/items/' + id + '/subscription', { dataAccess: { b: false, a: true } }]])
+    expect(pending()).toBeUndefined()
+  })
+
+  it('I8 no renderer review or local disposition survives settlement', async () => {
+    note()
+    await replayDataChoices(account)
+    expect(Object.keys(localStorage).filter((k) => k.includes('GrantReview'))).toEqual([])
+    expect(pending()).toBeUndefined()
+    await restart()
+    expect(needsGrantReview(slug, 'tally')).toBe(true)
+  })
+
+  for (const point of ['note', 'PUT', 'delete']) {
+    for (const phase of ['before', 'after']) it(`I2 crash ${point} ${phase}`, async () => {
+      await db.update(slug, { tally: false })
+      const denied = () => notePendingDataChoice(account, id, { a: false }, { ...context, here: { tally: false } })
+      if (point === 'note') {
+        notePendingDataChoice(account, id, { b: false }, { ...context, here: { aux: false } })
+        if (phase === 'before') {
+          const fail = vi.spyOn(localStorage, 'setItem').mockImplementationOnce(() => { throw Error('quota') })
+          expect(denied).toThrow()
+          fail.mockRestore()
+        } else denied()
+      } else {
+        denied()
+        if (point === 'PUT') {
+          const remote: { a?: boolean } = {}
+          response = () => {
+            if (phase === 'before') throw Error('transport offline')
+            remote.a = false
+            throw Error('lost response')
+          }
+          await replayDataChoices(account)
+          expect(puts).toBe(1)
+          expect(remote).toEqual(phase === 'before' ? {} : { a: false })
+        } else {
+          response = () => ({ status: 200, json: {} })
+          const fail = phase === 'before' ? vi.spyOn(localStorage, 'removeItem').mockImplementationOnce(() => { throw Error('quota') }) : null
+          const replay = replayDataChoices(account)
+          if (fail) await expect(replay).rejects.toThrow()
+          else await replay
+          fail?.mockRestore()
+        }
+      }
+      await restart()
+      expect(await db.grant(slug, 'tally')).toBe(false)
+      if (point === 'note') expect(pending().want).toEqual(phase === 'before' ? { b: false } : { b: false, a: false })
+      else if (point === 'delete' && phase === 'after') expect(pending()).toBeUndefined()
+      else expect(pending().want).toEqual({ a: false })
+    })
+  }
+
+  for (const phase of ['before', 'after']) it(`I2 crash settlement ${phase}`, async () => {
+    note(false)
+    // Fail the IPC before the atomic write or lose its reply right after rename.
+    ;(window as any).tangu.addonDataAccess.hold = async () => {
+      if (phase === 'after') await db.hold(slug, 'tally', revision)
+      throw Error('interrupted')
+    }
+    await expect(replayDataChoices(account)).rejects.toThrow()
+    await restart()
+    expect(pending().want).toEqual({ a: false })
+    expect(await db.grant(slug, 'tally')).toBe(phase === 'before' ? true : undefined)
+    expect(needsGrantReview(slug, 'tally')).toBe(phase === 'after')
+    await replayDataChoices(account)
+    await restart()
+    expect(pending()).toBeUndefined()
+    expect(await db.grant(slug, 'tally')).toBeUndefined()
+    expect(needsGrantReview(slug, 'tally')).toBe(true)
+    expect(puts).toBe(phase === 'after' ? 1 : 2)
+  })
+
+  it('I2 permanent 400 with failed queue deletion keeps the note and disk hold, never resends', async () => {
+    note(false)
+    response = () => ({ status: 400, json: { error: 'market_subscription_choice_invalid' } })
+    const fail = vi.spyOn(localStorage, 'removeItem').mockImplementationOnce(() => { throw Error('quota') })
+    await expect(replayDataChoices(account)).rejects.toThrow()
+    fail.mockRestore()
+    await restart()
+    expect(pending().want).toEqual({ a: false })
+    expect(await db.grant(slug, 'tally')).toBeUndefined()
+    await replayDataChoices(account)
+    expect(puts).toBe(1)
+    expect(pending()).toBeUndefined()
+  })
 })

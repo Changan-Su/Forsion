@@ -395,7 +395,8 @@ const api = {
    *  set 的 expect(可选,比较后写):原插件包名 → 此刻应是的值(null = 没设过);主进程同一次写盘里比对,回 AddonDataSetResult(shared/addonDataAccess.ts)。
    *  不带 expect 与以前逐字相同(IPC 也不多带一个参数)。 */
   addonDataAccess: {
-    clearGrant: (slug: string, pkg: string, revision: string): Promise<AddonDataSetResult> => ipcRenderer.invoke('addons:dataAccess:clearGrant', slug, pkg, revision),
+    hold: (slug: string, pkg: string, revision?: string): Promise<unknown> => ipcRenderer.invoke('addons:dataAccess:hold', slug, pkg, revision),
+    confirm: (slug: string, patch: Record<string, boolean>, explicit: string[]): Promise<unknown> => ipcRenderer.invoke('addons:dataAccess:confirm', slug, patch, explicit),
     installedDigest: (slug: string): Promise<string | undefined> => ipcRenderer.invoke('addons:dataAccess:installedDigest', slug),
     get: (): Promise<unknown> => ipcRenderer.invoke('addons:dataAccess:get'),
     set: ((addonId: string, patch: Record<string, boolean | null> | null, expect?: AddonDataExpect): Promise<unknown> =>
