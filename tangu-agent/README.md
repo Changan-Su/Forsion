@@ -75,6 +75,7 @@
 - **后台进程**：`run_background` 起长任务、轮询输出、发交互输入、SIGTERM/SIGKILL 终止。
 - **Docker 沙箱**：`run_python`（Python 3.12，自动同步工作区，预装 20+ 库）+ 按需 `pip_install`；无 docker 自动降级禁用。
 - **本地 OS 沙箱（可选）**：macOS / Linux 的命令与文件写入隔离、网络开关；默认关闭，配置入口与边界见 [运行取消与本地沙箱](docs/runtime-safety.md)。
+- 在 `tangu-agent` 运行 `node scripts/iui-draft-bench.mjs`（Node ≥ 22.18），对照卡片草稿全量与增量解析的 CPU 时间、单次最大耗时和首个稳定区块。
 - **看图 / 生成图**：`view_image` 识图、`generate_image` 文生图（行内缩略图）。
 - 用户附件的 HEIC/HEIF 照片发送前按实际字节转为 JPEG，原附件保留；解码使用隔离 WASM worker，单张最多 2400 万像素。回归：`npm exec vitest run src/services/imageAttachments.test.ts test/agentLoopCarriers.test.ts`；真模型：`node scripts/live-harness.mjs --only heic --model codex/gpt-6-luna`。
 - `npm run build` 后执行 `node scripts/phone-human-sync.smoke.mjs`，用独立的手机模式和桌面引擎连接临时回环云端，检查资料的启动拉取、开关与跨引擎同步。
