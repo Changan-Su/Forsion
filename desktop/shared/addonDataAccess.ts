@@ -61,3 +61,61 @@ export type AddonDataSetResult =
   | { ok: true; choices: AddonDataChoices }
   | { ok: false; reason: 'changed'; current: Record<string, boolean | null> }
   | { ok: false; reason: 'unreadable' }
+  | { ok: false; reason: 'held' }
+
+export type GrantReason = 'changed' | 'replaced' | 'no-instance' | 'no-digest' | 'invalid' | 'legacy'
+export interface GrantSnapshot {
+  subscriptionId: string | null
+  digest: string | null
+  expect: boolean | null
+}
+export interface GrantBaseline {
+  was: boolean | null
+  wasUnknown: boolean
+  // Only imported v1 decisions can have a different local baseline.
+  here?: boolean | null
+  parts?: { unreadable: boolean; unknown: boolean }
+}
+export interface GrantDecision {
+  want: boolean
+  itemId: string
+  parentId: string
+  snap: GrantSnapshot | null
+  legacy: GrantBaseline
+}
+export type GrantRecord = GrantDecision & { gen: number; at: number } & (
+  { state: 'send' } | { state: 'review'; reason: GrantReason }
+)
+export type GrantGens = Record<string, Record<string, number>>
+export type GrantRecords = Record<string, Record<string, Record<string, GrantRecord>>>
+export interface GrantState {
+  ok: true
+  choices: AddonDataChoices
+  masked: AddonDataChoices
+  gens: GrantGens
+  records: GrantRecords
+}
+export type GrantRead = GrantState | { ok: false }
+export interface LegacyGrantNote {
+  slug: string
+  itemId: string
+  at: number
+  want: Record<string, boolean>
+  pkg: Record<string, string>
+  was: Record<string, boolean>
+  here: Record<string, boolean> | null
+  wasUnknown?: boolean
+  parts?: Record<string, { at: number; unknown?: boolean; unreadable?: boolean }>
+}
+export type GrantAnnotation = Pick<GrantDecision, 'snap' | 'parentId'> & { was: boolean | null }
+export type GrantResult = 'done' | { review: GrantReason }
+export interface GrantOperations {
+  confirm(account: string | null, addon: string, patch: Record<string, GrantDecision>, record?: boolean): Promise<GrantState>
+  annotate(account: string, addon: string, base: string, gen: number, annotation: GrantAnnotation): Promise<GrantState>
+  settle(account: string, addon: string, base: string, gen: number, result: GrantResult): Promise<GrantState>
+  retire(account: string, addon: string, base: string, gen: number): Promise<GrantState>
+  fill(addon: string, patch: Record<string, boolean>, gensSeen: Record<string, number>): Promise<GrantState>
+  unsubscribed(account: string, addon: string, gensSeen: Record<string, number>): Promise<GrantState>
+  importLegacy(account: string, notes: LegacyGrantNote[]): Promise<GrantState>
+  digest(addon: string): Promise<string | null>
+}

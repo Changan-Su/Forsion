@@ -41,7 +41,7 @@ import { createAddonSampleRunner } from './addonSamples'
 import { createAddonRebase, createFolderLock, sanitizeRebaseRecords, type RebaseJob } from './addonRebase'
 import { pluginHostIdentity } from './pluginHostIdentity'
 import { createAddonDataAccess, type AddonDataPatch } from './addonDataAccess'
-import type { AddonDataExpect } from '../shared/addonDataAccess'
+import type { GrantOperations, AddonDataExpect } from '../shared/addonDataAccess'
 import { getProduct } from './productsRegistry'
 import { externalCreations } from './productTrust'
 import { isDevLoaded, readDevLoads } from './devLoadStore'
@@ -7092,17 +7092,34 @@ const sampleSandbox = SANDBOX ? null : createPluginSandbox({
 // 「读取原插件另存的数据」的用户选择(插件拓展 C3,addonDataAccess.ts):主进程这一份;改了广播给所有窗口(渲染层的闸读缓存)
 const addonDataAccess = createAddonDataAccess({
   home: forsionHomeDir,
-  broadcast: (r) => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send('addons:dataAccess:changed', r) },
+  broadcast: (r) => {
+    for (const w of BrowserWindow.getAllWindows()) {
+      try {
+        if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send('addons:dataAccess:changed', r)
+      } catch { /* a window closed while notifying it */ }
+    }
+  },
 })
 ipcMain.handle('addons:dataAccess:get', (e) => (isTrustedSender(e) && pluginAddonsEnabled() ? addonDataAccess.read() : { ok: false }))
 // 只收主窗、商店窗(确认卡;桌面上商店是 id 为 market 的浮窗)和设置窗(原插件页「拓展」一节),插件拓展开着时
-ipcMain.handle('addons:dataAccess:set', pluginHostIdentity.observeGrant('set', (e, addonId: unknown, patch: unknown, expect?: unknown) => {
+function requireGrantWindow(e: Electron.IpcMainInvokeEvent) {
   const builtinWin = (id: 'settings' | 'market'): BrowserWindow | null => {
     const w = floatingTargets.get(id)?.builtin === id ? floatingWindows.get(id) : undefined
     return w && !w.isDestroyed() ? w : null
   }
   const fromUi = [mainWindow, builtinWin('settings'), builtinWin('market')].some((w) => !!w && !w.isDestroyed() && e.sender === w.webContents)
   if (!isTrustedSender(e) || !fromUi || !pluginAddonsEnabled()) throw new Error('not available here')
+}
+ipcMain.handle('addons:dataAccess:confirm', (e, ...args: Parameters<GrantOperations['confirm']>) => { requireGrantWindow(e); return addonDataAccess.confirm(...args) })
+ipcMain.handle('addons:dataAccess:annotate', (e, ...args: Parameters<GrantOperations['annotate']>) => { requireGrantWindow(e); return addonDataAccess.annotate(...args) })
+ipcMain.handle('addons:dataAccess:settle', (e, ...args: Parameters<GrantOperations['settle']>) => { requireGrantWindow(e); return addonDataAccess.settle(...args) })
+ipcMain.handle('addons:dataAccess:retire', (e, ...args: Parameters<GrantOperations['retire']>) => { requireGrantWindow(e); return addonDataAccess.retire(...args) })
+ipcMain.handle('addons:dataAccess:fill', (e, ...args: Parameters<GrantOperations['fill']>) => { requireGrantWindow(e); return addonDataAccess.fill(...args) })
+ipcMain.handle('addons:dataAccess:unsubscribed', (e, ...args: Parameters<GrantOperations['unsubscribed']>) => { requireGrantWindow(e); return addonDataAccess.unsubscribed(...args) })
+ipcMain.handle('addons:dataAccess:importLegacy', (e, ...args: Parameters<GrantOperations['importLegacy']>) => { requireGrantWindow(e); return addonDataAccess.importLegacy(...args) })
+ipcMain.handle('addons:dataAccess:digest', (e, ...args: Parameters<GrantOperations['digest']>) => { requireGrantWindow(e); return addonDataAccess.digest(...args) })
+ipcMain.handle('addons:dataAccess:set', pluginHostIdentity.observeGrant('set', (e, addonId: unknown, patch: unknown, expect?: unknown) => {
+  requireGrantWindow(e)
   if (typeof addonId !== 'string' || (patch !== null && (!patch || typeof patch !== 'object' || Array.isArray(patch)))) throw new Error('bad request')
   if (expect === undefined) return addonDataAccess.update(addonId, patch as AddonDataPatch)
   // 比较后写(后续小包 G ⑯):expect = 原插件包名 → 此刻应是的值(null = 没设过),同一次写盘里比对,不等不写
