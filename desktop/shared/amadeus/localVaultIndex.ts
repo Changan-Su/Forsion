@@ -94,9 +94,13 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
   // invalidates them without retaining the names of every deleted note.
   private readonly pending = new Map<string, symbol>()
 
-  protected discardSnapshot(): void {
-    this.pending.clear()
-    this.publish(new Map())
+  protected discardSubtree(root: string): void {
+    const removed = (p: string) => p === root || p.startsWith(root + '/')
+    for (const p of this.pending.keys()) if (removed(p)) this.pending.delete(p)
+    // Replacing the map also invalidates a previous scan of the moved paths.
+    const kept = new Map(this.entries)
+    for (const p of kept.keys()) if (removed(p)) kept.delete(p)
+    this.publish(kept)
   }
 
   constructor(protected readonly vault: V) {}
@@ -133,9 +137,10 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
         pages = await this.vault.listPages()
       } catch {
         // 只有「还没开库」会抛(collectFiles 逐目录吞掉 fs 错误),此时空表就是对的
-        this.publish(new Map())
+        if (snapshot === this.entries) this.publish(new Map())
         return
       }
+      if (snapshot !== this.entries) return
       const next = new Map<string, Entry>()
       for (let i = 0; i < pages.length; i += READ_CONCURRENCY) {
         const slice = pages.slice(i, i + READ_CONCURRENCY)

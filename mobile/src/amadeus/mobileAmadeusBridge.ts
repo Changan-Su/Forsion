@@ -242,11 +242,11 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
       const pagesBefore = await vault.listPages()
       const filesBefore = await vault.listFiles()
       await vault.moveEntry(folderPath, newPath)
-      await index.build()
+      await index.build(folderPath)
       await propagateRenames(folderPairs(pagesBefore, folderPath, newPath), pagesBefore, [folderPath, newPath], filesBefore)
       return newPath
     },
-    deleteFolder: async (folderPath) => { await ensureVault(); await vault.removeEntry(folderPath); await index.build() },
+    deleteFolder: async (folderPath) => { await ensureVault(); await vault.removeEntry(folderPath); await index.build(folderPath) },
     moveFolder: async (folderPath, destFolder) => {
       await ensureVault()
       const src = folderPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
@@ -260,7 +260,7 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
       const pagesBefore = await vault.listPages()
       const filesBefore = await vault.listFiles()
       await vault.moveEntry(src, newPath)
-      await index.build()
+      await index.build(src)
       await propagateRenames(folderPairs(pagesBefore, src, newPath), pagesBefore, [src, newPath], filesBefore)
       return newPath
     },
@@ -355,7 +355,7 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
     },
 
     // ---- 回收站(.trash 语义在 vaultManager;desktop 同款 trash 后全量重建索引) ----
-    trashEntry: async (rel) => { await ensureVault(); await vault.trashEntry(rel); await index.build() },
+    trashEntry: async (rel) => { await ensureVault(); await vault.trashEntry(rel); await index.build(rel) },
     listTrash: async () => { await ensureVault(); return vault.listTrash() },
     restoreTrash: async (name) => {
       await ensureVault()

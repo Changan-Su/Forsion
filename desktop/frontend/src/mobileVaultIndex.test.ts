@@ -78,12 +78,14 @@ it('a mobile rescan hides trashed paths immediately, even with a previous scan a
   const { VaultIndex } = await import(/* @vite-ignore */ MOBILE_INDEX)
   await fc.assert(fc.asyncProperty(fc.nat(), fc.boolean(), fc.boolean(), async (id, nested, overlap) => {
     const name = 'A' + id, path = (nested ? 'folder/' : '') + name + '.md'
-    let paths = [path], pause = false
+    const kept = 'folder-old/B.md'
+    let paths = [path, kept], pause = false
     const release: (() => void)[] = []
     const index = new VaultIndex({
       getRoot: () => '/vault', absPath: (p: string) => p, isPagePath: () => true,
       listPages: async () => paths.slice(),
-      readTextAbs: async () => {
+      readTextAbs: async (p: string) => {
+        if (p === kept) return '[[Still here]] ![[Source#3]]'
         if (pause) await new Promise<void>(r => release.push(r))
         return 'before trash'
       },
@@ -93,14 +95,19 @@ it('a mobile rescan hides trashed paths immediately, even with a previous scan a
     pause = true
     const late = index.update(path)
     if (overlap) { void index.build(); await Promise.resolve() }
-    paths = []
-    const scan = index.build()
+    paths = [kept]
+    const scan = index.build(nested ? 'folder' : path)
     expect(index.resolveBlock(name)).toBeNull()
+    expect(index.resolveBlock('B')?.path).toBe(kept)
+    expect(index.blockBacklinks('Source#3').map((hit: { path: string }) => hit.path)).toEqual([kept])
     for (const done of release) done()
     await late
     expect(index.resolveBlock(name)).toBeNull()
     await scan
     expect(index.search('before trash')).toEqual([])
+    const rescan = index.build()
+    expect(index.resolveBlock('B')?.path).toBe(kept)
+    await rescan
   }), { seed: 12122026, numRuns: 30 })
 })
 

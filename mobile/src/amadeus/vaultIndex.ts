@@ -6,10 +6,10 @@ export class VaultIndex extends LocalVaultIndex<VaultManager> {
     return this.vault.readTextAbs(this.vault.absPath(p))
   }
 
-  override build(): Promise<void> {
+  override build(removed?: string): Promise<void> {
     // Mobile rescans after moving a folder or trashing an entry. Never offer
     // an old embed target to loadPage, which can create a missing note.
-    this.discardSnapshot()
+    if (removed) this.discardSubtree(removed.replace(/\\/g, '/').replace(/^\/+|\/+$/g, ''))
     return super.build()
   }
 
