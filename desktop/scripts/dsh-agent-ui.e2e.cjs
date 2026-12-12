@@ -28,7 +28,7 @@ const http = require('http')
 const { execFileSync } = require('child_process')
 const electron = require('./lib/launch-electron.cjs')
 const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
-const { enterSpace } = require('./lib/uiux-electron.cjs')
+const { openAgents, openTanguChats } = require('./lib/uiux-electron.cjs')
 
 const ROOT = path.resolve(__dirname, '..')
 const argv = process.argv.slice(2)
@@ -139,13 +139,6 @@ function trail(slug) {
 }
 
 async function shot(win, name) { await win.screenshot({ path: path.join(SHOTS, `${name}.png`) }).catch(() => {}) }
-async function openAgents(win) {
-  const btn = win.locator('[data-ribbon-id="space:agents"], [data-id="space:agents"] .rb-space, [data-id="space:agents"], button[title="Agents"]').first()
-  if (await btn.count()) await btn.click()
-  else await win.getByRole('button', { name: 'Agents', exact: true }).first().click()
-  await win.locator('.agents-roster').waitFor({ timeout: 20_000 })
-  await sleep(800)
-}
 const rosterRow = (win, name) => win.locator('.agents-roster-list .agents-roster-item').filter({ hasText: name }).first()
 const rowEngineTag = (win, name) => rosterRow(win, name).locator('[data-agent-engine]')
 async function pickAgent(win, name) {
@@ -220,7 +213,7 @@ async function main() {
     check('③ 写进了它的 config.toml(engine = "dsh")', /^engine\s*=\s*"dsh"/m.test(onDisk))
 
     // ④ 新对话里选它,发两句
-    check('前置:进 Tangu', await enterSpace(win, 'tangu'))
+    check('前置:进 Tangu', await openTanguChats(win))
     await sleep(1200)
     await win.getByText('新会话', { exact: true }).first().click(); await sleep(1200)
     const row = await pickAgent(win, AGENT)
@@ -252,7 +245,7 @@ async function main() {
 
     // ⑥ 重载后用户那两句各出现一次
     await win.reload(); await win.waitForSelector('.dv-groupview', { timeout: 40_000 }); await sleep(2500)
-    await enterSpace(win, 'tangu'); await sleep(1500)
+    await openTanguChats(win); await sleep(1500)
     // 会话标题:Historian 的假判官会把它改成「Code word」;还没改的话是第一句的开头
     const title = win.locator('aside, nav, [class*="sidebar"], [class*="side"]').getByText(/^(Code word|Remember this code word.*)$/).first()
     if (await title.count()) { await title.click(); await sleep(1800) }
@@ -261,7 +254,7 @@ async function main() {
     check('⑥ 重载后用户那两句都在、各一次', users.filter((u) => u.includes(WORD)).length === 1 && users.filter((u) => u.includes('What code word')).length === 1, users.join(' | ').slice(0, 300))
 
     const openChat = async (w) => {
-      await enterSpace(w, 'tangu'); await sleep(1200)
+      await openTanguChats(w); await sleep(1200)
       const tt = w.locator('aside, nav, [class*="sidebar"], [class*="side"]').getByText(/^(Code word|Remember this code word.*)$/).first()
       if (await tt.count()) { await tt.click(); await sleep(1500) }
     }

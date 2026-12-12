@@ -21,7 +21,8 @@ import { useQuickFind } from './quickFind'
 import { findSupported, openFindBar } from './findInPage'
 import { useRecentViews } from './recentViews'
 import { planChatRestore, planSpaceSwitch } from './sessionOpenPlan'
-import { registerSpaces, LAST_EXIT_SPACE, startupSpacePref, resolveStartupTarget, awaitedStartupSpace } from './spaces'
+import { registerSpaces, resolveStartupLanding, openStartupAgents } from './spaces'
+import { adoptSingleColumnLayoutCold } from '@lcl/engine/singleColumnStore'
 import { loadUserSpaces, settleAsyncStartupSpace, parkOnStartupFallback, saveCurrentAsSpace, createBlankSpace } from './userSpaces'
 import { installAmadeusPlugins } from './amadeusPlugins'
 import { resetGuide } from '@amadeus/plugins/guideTips'
@@ -200,15 +201,24 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
     // 上次退出在哪:用模块装载时的快照,**不是**此刻的 activeSpaceId —— 上面的 registerSpaces()
     // 已经把「尚未注册」的用户 Space id 归一成了产品默认(见 BOOT_ACTIVE_SPACE_ID 的注释)。
     const lastExit = BOOT_ACTIVE_SPACE_ID
-    const target = resolveStartupTarget(lastExit)
+    const { id: target, agents, waitingFor } = resolveStartupLanding(lastExit)
     // 用户 L0 Space 作目标:此刻尚未异步装载 → setActiveSpaceCold 认不出会自己放过,下面 loadUserSpaces 完再补定位
     // 点名的 Space(固定档 / 主位槽里的插件 Space)还没注册 → target 只是回落值:只改内存、不落盘(口径同 registerSpaces 的归一)。
     // 落了盘,补定位没赶上的那一程(下面)盘上就留着「上次退出 = 回落 Space」。人先停在回落 Space 上等它(parkOnStartupFallback)。
-    const parked = awaitedStartupSpace() !== null
-    // 委托管理员恒落 Agent 管理:不把它写成「上次退出在哪」(那把键是设备主人的)
-    setActiveSpaceCold(target, !parked && !isDelegatedAdmin())
+    const parked = waitingFor !== null
+    // 兼容落点、委托管理员都不改写设备主人的活动键。
+    setActiveSpaceCold(target, !parked && !agents && !isDelegatedAdmin())
     adoptSpaceLayoutCold(lastExit, target)
+    if (agents) openStartupAgents()
     if (parked) parkOnStartupFallback()
+  } else if (windowKind() === 'main' && UI_MODE === 'mobile' && BOOT_ACTIVE_SPACE_ID === 'agents') {
+    // 窄屏网页只认上次退出,使用单列布局键。不要把独立名册的布局套给 Tangu。
+    const landing = resolveStartupLanding(BOOT_ACTIVE_SPACE_ID, true)
+    if (landing.agents) {
+      setActiveSpaceCold(landing.id, false)
+      adoptSingleColumnLayoutCold(BOOT_ACTIVE_SPACE_ID, landing.id, landing.id)
+      openStartupAgents()
+    }
   }
   // Space 窗口(整个 Space 开在自己的窗口里):第一次打开照这个 Space 存着的布局摆,之后记自己的。须在 Dockview 就绪之前。
   seedSpaceWindowLayout()

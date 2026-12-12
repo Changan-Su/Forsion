@@ -1,0 +1,175 @@
+// @vitest-environment happy-dom
+import React, { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
+import {
+  dispatchNativeChromeAction, getView, installNativeChromeHost, nativeChromeState, registerView, useSpaceStore,
+} from '@lcl/engine'
+import { useWorkspace } from '@lcl/engine/singleColumnStore'
+import { SingleColumnHost } from '@lcl/engine/SingleColumnHost'
+import { registerTanguViews } from '../features/tangu'
+import { setLocaleGlobal, translate } from '../i18n'
+import { installTanguSlice, useApp } from '../stores/appStore'
+import { TANGU_SLICE } from '../tangu/store/tanguSlice'
+import { WorkspaceView } from './WorkspaceView'
+import { showDetails } from '../stores/detailsSubject'
+
+vi.mock('@lcl/engine/workspaceStore', async () => import('@lcl/engine/singleColumnStore'))
+vi.mock('./AgentStandIns', () => ({ useStandInsByBody: () => new Map(), StandInRosterRows: () => null }))
+vi.mock('../stores/detailsSubject', async (original) => ({ ...await original<object>(), showDetails: vi.fn() }))
+
+const ws = useWorkspace.getState
+let host: HTMLDivElement
+let root: Root
+let detach: (() => void) | undefined
+const find = (selector: string) => host.querySelector<HTMLElement>(selector)
+const click = async (selector: string) => {
+  const button = find(selector)
+  expect(button, selector).toBeTruthy()
+  await act(async () => button!.click())
+}
+const entry = '[data-act="agents"]'
+const back = '[data-act="agents-back"]'
+const profile = () => ws().mainLeaves.find((leaf) => leaf.type === 'agent-profile')!
+
+beforeAll(() => {
+  registerView({ type: 'workspace', displayName: 'Workspace', factory: (props) => React.createElement(WorkspaceView, props) })
+  installTanguSlice(TANGU_SLICE)
+  registerTanguViews()
+  // Keep the actual navigation contracts. The main editors would also mount the backend and streaming UI.
+  for (const type of ['chat', 'agent-profile']) registerView({ ...getView(type)!, factory: () => null })
+})
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('Unexpected network request') }))
+  localStorage.clear()
+  useSpaceStore.setState({ activeSpaceId: 'tangu', spaces: [{ id: 'tangu', name: 'Tangu', autoWorkspaceMode: 'orbits', build() {}, sidebarDefaults: { left: [], right: [] } }] })
+  useWorkspace.setState({ mainLeaves: [], leftLeaves: [], rightLeaves: [], activeMainId: null, leftVisible: true, rightVisible: false })
+  useApp.setState({
+    sessions: [], archivedSessions: [], teams: [], engines: [], sessionMode: 'work', tr: translate,
+    agentDefs: ['Writer', 'Retired', 'Editor', 'Planner'].map((name) => ({ name, slug: name.toLowerCase(), disabled: name === 'Retired', createdBy: 'user' })) as ReturnType<typeof useApp.getState>['agentDefs'],
+  })
+  host = document.body.appendChild(document.createElement('div'))
+  root = createRoot(host)
+})
+afterEach(async () => {
+  await act(async () => root.unmount())
+  host.remove()
+  delete document.documentElement.dataset.nativeWide
+  detach?.()
+  detach = undefined
+  setLocaleGlobal('zh')
+  vi.unstubAllGlobals()
+})
+
+async function renderSidebar(phone = false) {
+  if (phone) {
+    vi.stubGlobal('React', React) // LCL lives outside the desktop JSX compiler configuration.
+    document.documentElement.dataset.nativeWide = '0'
+    detach = installNativeChromeHost({ spaces: true, render() {} })
+  }
+  ws().openView('chat', { reuseKey: 'primary' }, 'main')
+  const leaf = ws().openView('workspace', { mode: 'orbits' }, 'left')!
+  ws().initializeSidebar('left', true)
+  await act(async () => root.render(phone
+    ? React.createElement(SingleColumnHost)
+    : React.createElement(WorkspaceView, { leaf, params: leaf.params })))
+}
+
+it('keeps all four creation targets and the saved agent value, with one separate Agents row', async () => {
+  localStorage.setItem('forsion_orbits_filter', 'agent')
+  await renderSidebar()
+  expect(find('[data-filter="agent"][aria-selected="true"]')?.textContent).toBe('私聊')
+  for (const filter of ['all', 'team', 'project', 'agent']) {
+    await click(`[data-filter="${filter}"]`)
+    const actions = [...host.querySelectorAll('.t2o-head [data-act]')].map((el) => el.getAttribute('data-act'))
+    expect(actions).toEqual([`new-${filter === 'all' ? 'chat' : filter}`, 'agents'])
+    expect(find(entry)?.textContent).toBe('Agents')
+    expect(find(entry)?.closest('.t2s-special-row')?.querySelectorAll('button')).toHaveLength(1)
+    expect(find(entry + ' .lucide-users')).toBeTruthy()
+  }
+  expect(localStorage.getItem('forsion_orbits_filter')).toBe('agent')
+  expect(find('[data-act="new-agent"]')?.textContent).toBe('新 Agent')
+  await click('[data-act="new-agent"]')
+  expect(profile().params).toMatchObject({ creating: true, reuseKey: 'primary' })
+  setLocaleGlobal('en')
+  expect(translate('orbits.filter.agent')).toBe('Direct')
+})
+
+it('uses the same left workspace on entry, tab changes, back and close; only the roster includes disabled agents', async () => {
+  await renderSidebar()
+  expect(getView('agent-profile')?.workspaceSource).toBe('agents')
+  expect(host.textContent).not.toContain('Retired')
+  await click(entry)
+  expect(find('.agents-roster')?.textContent).toContain('Retired')
+  expect(find(entry)).toBeNull()
+  expect(ws().leftLeaves.map((l) => l.type)).toEqual(['workspace'])
+  await click('.agents-roster-list .agents-roster-item')
+  const id = profile().id
+  await click(back)
+  expect(find(entry)).toBeTruthy()
+  expect(ws().getActiveLeaf()?.type).toBe('chat')
+  await act(async () => ws().activateLeaf(id))
+  expect(find(back)).toBeTruthy()
+  expect(profile().params.agentSlug).toBe('writer')
+  await act(async () => ws().closeLeaf(id))
+  expect(find(entry)).toBeTruthy()
+  expect(find('.agents-roster')).toBeNull()
+  expect(ws().leftLeaves[0].params.mode).toBe('orbits')
+})
+
+it('keeps the profile and opens a fresh chat if the previous chat was closed', async () => {
+  await renderSidebar()
+  const chat = ws().getActiveLeaf()!.id
+  await click(entry)
+  const id = profile().id
+  await act(async () => ws().closeLeaf(chat))
+  expect(ws().mainTabs.map((t) => t.type)).toEqual(['agent-profile'])
+  await click(back)
+  expect(ws().getActiveLeaf()?.type).toBe('chat')
+  expect(profile().id).toBe(id)
+  expect(find(entry)).toBeTruthy()
+})
+
+it('keeps details compact but edits the selected agent in the main profile', async () => {
+  await renderSidebar()
+  await click('.t2o-row .t2o-tail')
+  await act(async () => document.querySelector<HTMLElement>('[data-act="agent-details"]')!.click())
+  expect(showDetails).toHaveBeenCalledWith({ kind: 'agent', slug: 'writer' })
+  expect(profile()).toBeUndefined()
+  await click('.t2o-row .t2o-tail')
+  const edit = [...document.querySelectorAll<HTMLButtonElement>('.ctx-menu button')].find((b) => b.textContent?.trim() === '编辑 Agent')
+  await act(async () => edit!.click())
+  expect(profile()?.params).toMatchObject({ agentSlug: 'writer', creating: false })
+})
+
+it('navigates phone list → roster → profile and back one level at a time with native and system Back', async () => {
+  await renderSidebar(true)
+  expect(find('.pl-chips [data-filter="agent"]')?.textContent).toBe('私聊')
+  expect(find('.t2o-head')).toBeNull()
+  expect(find('.t2s-scroll .t2o-agents-entry .t2s-srow-sub')?.textContent).toBe('Writer、Editor')
+  await click('[data-filter="project"]')
+  await click('.t2o-agents-entry')
+  expect(ws().leftVisible).toBe(true)
+  expect(nativeChromeState()).toMatchObject({ mode: 'shell', leftBack: true, title: 'Agents' })
+  expect(nativeChromeState()).not.toHaveProperty('spaces')
+  expect(find(back)).toBeNull()
+  await click('.agents-roster-list .agents-roster-item')
+  expect(ws().leftVisible).toBe(false)
+  expect(profile().params.agentSlug).toBe('writer')
+  expect(find('.mb-shell')?.dataset.nav).toBe('detail')
+  await act(async () => { expect(dispatchNativeChromeAction('left')).toBe(true) })
+  expect(find('.agents-roster')).toBeTruthy()
+  const probe = new CustomEvent('forsion:mobile-list-back', { cancelable: true, detail: { probe: true } })
+  expect(window.dispatchEvent(probe)).toBe(false)
+  expect(ws().getActiveLeaf()?.type).toBe('agent-profile')
+  await act(async () => { window.dispatchEvent(new Event('forsion:mobile-list-back', { cancelable: true })) })
+  expect(find('.t2o-agents-entry')).toBeTruthy()
+  expect(ws().leftVisible).toBe(true)
+  await click('.t2o-agents-entry')
+  await act(async () => { expect(dispatchNativeChromeAction('left')).toBe(true) })
+  expect(nativeChromeState()).toHaveProperty('spaces')
+  expect(ws().leftVisible).toBe(true)
+  expect(ws().mainLeaves.filter((l) => l.type === 'agent-profile')).toHaveLength(1)
+  expect(find('.t2o-agents-entry')).toBeTruthy()
+})

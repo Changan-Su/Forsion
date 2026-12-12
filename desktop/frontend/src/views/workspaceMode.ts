@@ -9,6 +9,11 @@ export type WorkspaceMode = 'orbits' | 'sessions' | 'files' | 'notes'
 /** 扩展模式 = 内置三档 + 插件列表源(`plugin:<pid>:<srcId>`,View 基座 P2)。 */
 export type WorkspaceModeEx = WorkspaceMode | `plugin:${string}`
 
+/** 名册是 Tangu 左栏会话档的临时下一级,不存进 params.mode,也不接管别的 Space 或用户固定的文件栏。 */
+export function showsAgentsRoster(spaceId: string, loc: ViewLocation, mode: WorkspaceModeEx, source: string | null): boolean {
+  return spaceId === 'tangu' && loc === 'left' && mode === 'orbits' && source === 'agents'
+}
+
 /** 收件箱列表源(宿主内置,2026-09-11):Inbox Space 默认档 + 阅读面板的 workspaceSource 都指它。
  *  插件列表源的命名空间(`plugin:<pid>:<srcId>`)对宿主内置源同样适用 —— 工作区视图不区分来源。 */
 export const INBOX_WORKSPACE_MODE = 'plugin:inbox:messages' as const

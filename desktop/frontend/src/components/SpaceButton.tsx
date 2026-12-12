@@ -10,7 +10,7 @@ import { useSpaceProgress } from '../stores/spaceProgress'
 import { useI18n } from '../i18n'
 import '../shellMessages'
 
-export function SpaceButton({ space, expanded }: { space: SpaceDefinition; expanded: boolean }) {
+export function SpaceButton({ space, expanded, onOpen }: { space: SpaceDefinition; expanded: boolean; onOpen?: () => void }) {
   const { t } = useI18n()
   const active = useSpaceStore((s) => s.activeSpaceId === space.id)
   // hook 无条件调用(React 规则),选择器按 space.id 归零:收件箱 = 未读信数;Tangu = 有新消息或在等你的私聊个数
@@ -42,7 +42,7 @@ export function SpaceButton({ space, expanded }: { space: SpaceDefinition; expan
         const open = getDetachApi()?.openSpace
         if ((e.metaKey || e.ctrlKey) && open) open(space.id)
         // 带过渡(人手点的;见 lcl/engine/spaceTransition.ts)。点的就是当前这个:回到它的默认主页(有声明的话,见 SpaceDefinition.mainPage)
-        else switchSpace(space.id, active ? landOnMainPage : undefined)
+        else switchSpace(space.id, onOpen ?? (active ? landOnMainPage : undefined))
       }}
     >
       {Icon && <Icon size={18} />}

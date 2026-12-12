@@ -30,7 +30,7 @@ import { isChatAvatarsOn, setChatAvatarsOn } from '../views/chat2/chatAvatars'
 import { isPromptSuggestOn, setPromptSuggest } from '../views/chat2/promptSuggest'
 import { NewChatComposer, mountNewChatComposer, sendFromNewChat, startNewChatCall } from '../views/newChatComposer'
 import { openAgentPicker } from '../components/AgentSelectStrip'
-import { OrbitsView } from '../views/OrbitsView'
+import { AgentsSidebar, OrbitsView } from '../views/OrbitsView'
 import { SessionsView } from '../views/SessionsView'
 import { showDetails } from '../stores/detailsSubject'
 import '../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
@@ -198,7 +198,7 @@ export function registerTanguViews(): void {
     dismiss: (id) => dismissStarter(id),
     open: (id) => { const s = starterOf(id); if (!s) return false; openSource(s, usePageStore.getState().vaultRoot); return true },
   })
-  setTanguSidebarModes({ Orbits: OrbitsView, Sessions: SessionsView })
+  setTanguSidebarModes({ Orbits: OrbitsView, Sessions: SessionsView, Agents: () => <AgentsSidebar><AgentsRosterView /></AgentsSidebar> })
   setTanguChatOutline(TocView) // 「大纲」视图在主区是对话时画会话目录
   setTanguChatViews({ Chat: ChatView, Preview: ChatPreview }) // 宿主嵌固定会话处(图像工作室 / 插件聊天 / mini)与外观预览窗口
   // chat 可关闭(浏览器式):关掉主区最后一个 view → 显示「新建标签页」启动器(见 workspaceStore.closeLeaf)。
@@ -215,7 +215,7 @@ export function registerTanguViews(): void {
   registerView({ type: 'tangu-details', kind: 'aux', displayName: () => translate('agentProfile.title'), icon: Bot, factory: (props) => <TanguDetailsView {...props} />, singleton: true })
   // Bot 专属 Tangu 本体(tangu-details / agents-detail);Agent 名册与 Agents 页用 Users,与 Agents Space 的图标一致(评审 U-22)。
   registerView({ type: 'agents-roster', kind: 'aux', displayName: () => translate('agentProfile.roster'), icon: Users, factory: () => <AgentsRosterView />, singleton: true })
-  registerView({ type: 'agent-profile', kind: 'page', displayName: () => translate('agentProfile.space'), icon: Users, factory: (props) => <AgentsSpaceView {...props} />, singleton: true })
+  registerView({ type: 'agent-profile', kind: 'page', displayName: () => translate('agentProfile.space'), icon: Users, factory: (props) => <AgentsSpaceView {...props} />, singleton: true, workspaceSource: 'agents' })
   // 右栏视图(可关,可重开)
   registerView({ type: 'memory', kind: 'aux', displayName: () => app().tr('panel.tab.memory'), icon: BookOpen, factory: () => <MemoryPanelView />, singleton: true })
   registerView({ type: 'subchats', kind: 'aux', displayName: () => app().tr('panel.tab.subchats'), icon: MessageCircle, factory: () => <SubchatsView />, singleton: true })

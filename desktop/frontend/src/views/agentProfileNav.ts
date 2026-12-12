@@ -1,29 +1,63 @@
-import { setActiveSpace, useWorkspace } from '@lcl/engine'
+import { mainOpensBeside, setActiveSpace, useWorkspace } from '@lcl/engine'
+import { isDelegatedAdmin } from '../services/delegatedAdmin'
 import type { HumanJump } from '../services/humanCollaboration'
+import { openNewChatTab } from '../sessionNav'
+
+/** 单例默认就地导航,会顶掉前台的非固定标签(包括多开时的聊天)。只在第一次开时显式新建,
+ *  之后复用 primary 并合并跳转参数。悬停预览 / 拖放另有「开在旁边」规则。 */
+function openProfile(params?: Record<string, unknown>): void {
+  const delegated = isDelegatedAdmin()
+  setActiveSpace(delegated ? 'agents' : 'tangu')
+  if (delegated && !params) return // 独立 Space 自带固定的资料页
+  const ws = useWorkspace.getState()
+  const target = { reuseKey: 'primary', ...params }
+  if (!delegated && !mainOpensBeside() && !ws.mainTabs.some((tab) => tab.type === 'agent-profile')) {
+    ws.openView('agent-profile', target, 'main', { newTab: true })
+  } else {
+    ws.openView('agent-profile', target, 'main')
+  }
+}
 
 /** Open the existing Agents creation form directly from another Space. */
 export function openAgentCreation(): void {
-  setActiveSpace('agents')
-  useWorkspace.getState().openView('agent-profile', { reuseKey: 'primary', creating: true, me: false }, 'main')
+  openProfile({ creating: true, me: false })
 }
 
-/** 切到 Agents Space(首启引导团队屏「在 Agents 里管理」,引导关掉之后)。 */
+/** 不带选人参数,切回上次正在看的资料或创建表单。 */
 export function openAgentsSpace(): void {
-  setActiveSpace('agents')
+  openProfile()
 }
 
-/** 在 Agents Space 主区打开某个 Agent 的详情。单独成模块:聊天区(HistorianStatus 的复盘提醒)也要跳过来,
+/** 手机:激活主标签会自动收起列表。进名册 / 退回会话列表时,在同一次点击里把列表留在屏上。 */
+function keepListVisible(): void {
+  const ws = useWorkspace.getState()
+  if (!ws.leftVisible) ws.toggleSidebar('left')
+}
+
+export function openPhoneAgentsRoster(): void {
+  openAgentsSpace()
+  keepListVisible()
+}
+
+export function backToChats(phone: boolean): void {
+  const ws = useWorkspace.getState()
+  const chats = ws.mainTabs.filter((tab) => tab.type === 'chat')
+  const last = chats.find((tab) => tab.id === ws.focusedChatLeafId) ?? chats[0]
+  if (last) ws.activateLeaf(last.id)
+  else openNewChatTab()
+  if (phone) keepListVisible()
+}
+
+/** 在主区打开某个 Agent 的详情。单独成模块:聊天区(HistorianStatus 的复盘提醒)也要跳过来,
  *  不该为两行导航把整个 AgentProfileView 拖进聊天 chunk。
  *  section:直达某个标签(提醒点开要落在「进化」而不是「配置」);sectionAt 让同一 Agent 已打开时也能再次跳转(视图按它重挂)。
  *  reuseKey 'primary':singleton 视图已开着时 openView 只聚焦不换参数(dockviewStore),带上它才会把 agentSlug / section 合并进去 ——
  *  没有它,「Agents 已经开着看 A,再点 B 的详情」只是聚焦回 A。 */
 export function openAgentProfile(slug: string, section?: 'evolution' | 'memory'): void {
-  setActiveSpace('agents')
-  useWorkspace.getState().openView('agent-profile', { reuseKey: 'primary', agentSlug: slug, creating: false, me: false, ...(section ? { section, sectionAt: Date.now() } : {}) }, 'main')
+  openProfile({ agentSlug: slug, creating: false, me: false, ...(section ? { section, sectionAt: Date.now() } : {}) })
 }
 
 /** 「我」资料页(human/ 文件夹):和 Agent 详情同一个视图,参数 me 切过去。human = 一次性跳转令牌(对话里共识那份的更新卡点「查看 / 修改」)。 */
 export function openHumanProfile(human?: HumanJump): void {
-  setActiveSpace('agents')
-  useWorkspace.getState().openView('agent-profile', { reuseKey: 'primary', me: true, creating: false, ...(human ? { human } : {}) }, 'main')
+  openProfile({ me: true, creating: false, ...(human ? { human } : {}) })
 }

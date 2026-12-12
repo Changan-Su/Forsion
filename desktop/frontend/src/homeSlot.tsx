@@ -16,6 +16,7 @@ import { useSpaceStore, useRibbonStore, addRibbonIcon, label, useObjectMenu } fr
 import type { SpaceDefinition } from '@lcl/engine'
 import { spaceRef } from './objects/space'
 import { SpaceButton } from './components/SpaceButton'
+import { openAgentsSpace } from './views/agentProfileNav'
 import { PRODUCT } from './product'
 import { registerMessages, useI18n } from './i18n'
 
@@ -41,7 +42,9 @@ export function homeSlotPref(): string {
 export function homeSlotSpaceId(): string | null {
   const spaces = useSpaceStore.getState().spaces
   const has = (id: string): boolean => spaces.some((s) => s.id === id)
-  for (const id of [homeSlotPref(), DEFAULT_HOME_SLOT, PRODUCT.defaultSpace]) if (id && has(id)) return id
+  const pref = homeSlotPref()
+  if (pref === 'agents' && has('tangu')) return 'tangu'
+  for (const id of [pref, DEFAULT_HOME_SLOT, PRODUCT.defaultSpace]) if (id && has(id)) return id
   return spaces[0]?.id ?? null
 }
 
@@ -72,7 +75,11 @@ function HomeSlotButton({ space, expanded }: { space: SpaceDefinition; expanded:
   })
   return (
     <span className="rb-homeslot" onContextMenu={menu.onContextMenu}>
-      <SpaceButton space={space} expanded={expanded} />
+      <SpaceButton space={space} expanded={expanded} onOpen={space.id === 'tangu' ? () => {
+        // 主位从旧 Agents 手动改为 Tangu 时图标和 side 都没变,点击时现读偏好。
+        if (homeSlotChoice() === 'agents') openAgentsSpace()
+        else useSpaceStore.getState().setActiveSpace(space.id)
+      } : undefined} />
     </span>
   )
 }
