@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, safeStorage, shell } from 'electron'
 import { declaredSourcesOf } from '../../shared/storeSources'
-import { IPC, ENGINE_HALF_DIRS, declaresExtends, gateDesktopPlugin, gatePluginManifest, sanitizeGuide, sanitizeOnboarding, sanitizeEvents, sanitizeRequiresPlugins, sanitizeInternalsVerified, PLUGIN_CAPABILITIES,type OnlineVaultRef, type ExternalPluginSource, type PluginBundleInfo, type SupersededInstall } from '@amadeus-shared/ipc'
+import { IPC, declaresExtends, gateDesktopPlugin, gatePluginManifest, sanitizeGuide, sanitizeOnboarding, sanitizeEvents, sanitizeRequiresPlugins, sanitizeInternalsVerified, PLUGIN_CAPABILITIES,type OnlineVaultRef, type ExternalPluginSource, type PluginBundleInfo, type SupersededInstall } from '@amadeus-shared/ipc'
 import { parseOnlineLandingRound } from '@amadeus-shared/onlineLanding'
 import { addonOverlayOf, addonSamplesOf, extendsOf, installedPluginFields, type InstalledPluginManifest } from '@amadeus-shared/pluginSource'
 import { pluginAddonsEnabled } from '../pluginAddonsFlag'
@@ -47,6 +47,7 @@ import { createManifestPatternLookup, pluginNetRequest } from '../pluginNet'
 import { createPluginSecrets, type PluginSecrets } from '../pluginSecrets'
 import { createPluginStorageHost } from './pluginStorage'
 import { addonReadAllowed, createAddonDataAccess } from '../addonDataAccess'
+import { engineHalfIn, gateInstalledPlugin, pluginEntryOptional } from '../marketInstall'
 import { sandboxSelf } from '../sandboxChild'
 import { currentOnlineRoot } from './activeVault'
 import type { PluginStorageRequest } from '@amadeus-shared/pluginStorage'
@@ -712,16 +713,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
       ? { dir: path.basename(pdir), enginePlugins, agents, skills, spaces }
       : undefined
   }
-  /** 拓展包带没带引擎那一半:顶层有 tangu-plugins/、skills/、agents/(不分大小写)就算 —— 按顶层名判、不按 collectBundleInfo
-   *  的认法,因为引擎还认点开头的技能目录、跟符号链接。带了就拒:已发布的旧引擎不看 extends,会照跑。
-   *  读不到目录 = 不知道,按带着处理(拒)。spaces/ 是主进程读的,不算。 */
-  const engineHalfIn = async (pdir: string): Promise<boolean> => {
-    try {
-      return (await fs.readdir(pdir)).some((n) => ENGINE_HALF_DIRS.includes(n.toLowerCase()))
-    } catch {
-      return true
-    }
-  }
+  // 拓展包带没带引擎那一半(engineHalfIn)、已安装的门禁(gateInstalledPlugin)、入口可省(pluginEntryOptional)在 marketInstall.ts:
+  // 商店更新器暂存 / 换上 / 回退用同一份(12-12 返修 E,R1 P1-4)。按顶层名判、不按 collectBundleInfo 的认法,因为引擎还认点开头的技能目录、跟符号链接。
   /** 拓展没写 main 时 main.js 可以没有;只有「文件不存在」算没有,别的读失败照样报错(读失败 ≠ 空)。 */
   const missingFile = (err: unknown): boolean => (err as NodeJS.ErrnoException | null)?.code === 'ENOENT'
 
@@ -1005,8 +998,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
         // 门禁:apiVersion 不匹配 / 应用太旧 → 列出但不可加载(blocked 徽章),code 不读不发。
         // 拓展包(extends,2026-12-05+)只在「插件拓展」开着时收,且只叠一个原插件、不带引擎那一半(gateDesktopPlugin)。
         const bundle = await collectBundleInfo(pdir)
-        const isAddon = declaresExtends(m)
-        const gate = gateDesktopPlugin(m, app.getVersion(), { addons: addonsOn, selfId: id, engineHalf: isAddon && await engineHalfIn(pdir) })
+        const gate = await gateInstalledPlugin(pdir, m, app.getVersion(), { addons: addonsOn, selfId: id })
         const blocked = gate.blocked
         // main.js 仅在「未显式声明 main 且确是捆绑包」时可省(空代码 no-op);显式声明的 main 读不到 /
         // 非捆绑包缺 main 仍整体拒载——否则坏插件伪装成「已启用的空壳」,功能静默缺失(codex P2-2)。
@@ -1016,7 +1008,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
           try {
             code = await fs.readFile(path.join(pdir, m.main || 'main.js'), 'utf8')
           } catch (err) {
-            if (m.main || !(bundle || (isAddon && missingFile(err)))) throw err
+            if (!pluginEntryOptional(m, { bundle: !!bundle, missing: missingFile(err) })) throw err
           }
         }
         // README 给设置详情页;blocked 也读(无害,帮用户了解这插件是什么)。CHANGELOG 同款,渲染成「更新日志」段。
@@ -1192,11 +1184,17 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     onlineRoot: currentOnlineRoot,
   })
   // 代拓展读原插件的数据文件夹(addons/data.ts 带 addon;只读 readText / list):主进程同样按用户选择再判一次。不带 addon 的是插件读自己那份,照旧。
+  // 代读只给跟应用的那一层(ctx.base.storage 的契约):带 vault(库那一层,哪怕就是当前库)一律拒;交给存储宿主的请求只用核过的
+  // id / op / path 重建,渲染层多带的字段一个不转(12-12 返修 E,R2 P0-3:以前 vault 原样转过去,读得到原插件库那一层的东西)。
   handle(IPC.pluginStorage, async (_e, req: PluginStorageRequest) => {
     if (req && typeof req === 'object' && Object.prototype.hasOwnProperty.call(req, 'addon')) {
       if (!pluginAddonsEnabled()) throw new Error('Plugin add-ons are turned off')
       if (req.op !== 'readText' && req.op !== 'list') throw new Error('addon-data-denied: read-only')
+      if (req.vault !== undefined) throw new Error('addon-data-denied: app-layer-only')
       await assertAddonMayRead((req as { addon?: unknown }).addon, req.id)
+      return pluginStorage.handle(req.op === 'readText'
+        ? { id: req.id, op: 'readText', path: req.path }
+        : { id: req.id, op: 'list', ...(req.path !== undefined ? { path: req.path } : {}) })
     }
     return pluginStorage.handle(req)
   })

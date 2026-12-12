@@ -1,13 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, rename, symlink, lstat, chmod, truncate } from 'node:fs/promises'
+import { cp, mkdtemp, mkdir, writeFile, readFile, readdir, rm, rename, symlink, lstat, chmod, truncate } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import JSZip from 'jszip'
 import { createMarketPluginUpdater, type MarketUpdateItem } from './marketPluginUpdates'
 import { compareMarketVersions, type MarketPluginType } from '../shared/marketPluginUpdates'
 import { MARKET_MANIFEST, marketItemDir, storeKeepBefore, writeStorePlugin } from './marketInstall'
+import { assertNotContentAddon } from './marketContentIpc'
 
 const homes: string[] = []
 afterEach(async () => { await Promise.all(homes.splice(0).map((h) => rm(h, { recursive: true, force: true }))) })
@@ -619,4 +620,126 @@ it('the switch survives uninstall and restore like the auto-update choice', asyn
   expect((await stateOf(f.home)).removed?.[0]).toMatchObject({ id: f.item.id, holdOnAddonMismatch: true })
   const next = createMarketPluginUpdater(f.options); await next.init(); await next.check()
   expect(next.snapshot().items.find((x) => x.id === f.item.id)).toMatchObject({ holdOnAddonMismatch: true })
+})
+
+
+// ── 返修 E(12-12,Codex 补评 R1 P0-4 / P1-3 / P1-4):拓展包的自动更新和手动安装、桌面装载器用同一道闸 ──
+describe('add-on packages: automatic updates pass the same gates as a manual install and the desktop loader', () => {
+  const addon = (version: string, extra: Record<string, unknown> = {}) => ({ id: 'different-id', version, apiVersion: 2, extends: { id: 'flashcards' }, ...extra })
+  const zipOf = (files: Record<string, string>) => { const z = new JSZip(); for (const [n, t] of Object.entries(files)) z.file(n, t); return z.generateAsync({ type: 'nodebuffer' }) }
+  /** The gate main.ts hands in: the very function a manual install runs (marketContentIpc.ts), with the Store's answer stubbed. */
+  const kindGate = (answer: { kind: string | null } | null, asked: string[] = []) => (id: string, buf: Buffer) => { asked.push(id); return assertNotContentAddon(buf, id, async () => answer) }
+  async function addonFixture(on: boolean, more: Record<string, unknown> = {}) {
+    const f = await catalogFixture()
+    await writeFile(join(f.target, 'manifest.json'), JSON.stringify(addon('1.0.0')))
+    f.offer(addon('1.1.0'))
+    const options = { ...f.options, addonsOn: async () => on, ...more }
+    const updater = createMarketPluginUpdater(options); await updater.init()
+    return { ...f, options, updater }
+  }
+  const mainJs = (f: { target: string }) => readFile(join(f.target, 'main.js'), 'utf8').catch((e) => `(${e.code})`)
+  const pendingDir = (f: { home: string }) => join(f.home, '.market-updates', 'amadeus-plugin', 'test-plugin')
+
+  // P0-4:负对照 = 撤掉 check() 里的种类闸 → 这两例照样暂存、下次启动换上(红)。
+  it.each([
+    [{ kind: 'content' }, 'install: content add-on'],
+    [null, 'resolve: add-on kind unreadable'],
+  ] as const)('switch on, the Store answers %j: the automatic update is refused like a manual install; nothing staged, the installed copy stays (R1 P0-4)', async (answer, error) => {
+    const asked: string[] = []
+    const f = await addonFixture(true, { assertAddonKind: kindGate(answer, asked) })
+    await f.updater.setAutoUpdate(f.item.id, true); await f.updater.check()
+    expect(asked).toEqual([f.item.id])
+    expect(f.updater.snapshot().items[0]).toMatchObject({ phase: 'error', error })
+    expect(f.updater.snapshot().items[0].pendingVersion).toBeUndefined()
+    const next = createMarketPluginUpdater(f.options); await next.init()
+    expect(await mainJs(f)).toBe('old')
+  })
+  it('switch on and the Store says code: staged and swapped in; switch off: the Store is never asked (as before) (R1 P0-4)', async () => {
+    for (const on of [true, false]) {
+      const asked: string[] = []
+      const f = await addonFixture(on, { assertAddonKind: kindGate({ kind: 'code' }, asked) })
+      await f.updater.setAutoUpdate(f.item.id, true); await f.updater.check()
+      expect({ on, asked }).toEqual({ on, asked: on ? [f.item.id] : [] })
+      const next = createMarketPluginUpdater(f.options); await next.init()
+      expect({ on, main: await mainJs(f) }).toEqual({ on, main: on ? 'new' : 'old' })
+    }
+  })
+  it('an add-on version staged without passing the kind gate (an older build staged it) is not swapped in; it goes through the gate again (R1 P0-4)', async () => {
+    const f = await addonFixture(true) // no gate: stands for the build before this fix
+    await f.updater.setAutoUpdate(f.item.id, true); await f.updater.check()
+    expect(f.updater.snapshot().items[0]).toMatchObject({ phase: 'staged', pendingVersion: '1.1.0' })
+    const gated = { ...f.options, assertAddonKind: kindGate({ kind: 'content' }) }
+    const next = createMarketPluginUpdater(gated); await next.init()
+    expect(await mainJs(f)).toBe('old')
+    expect(next.snapshot().items[0].pendingVersion).toBeUndefined()
+    await next.check()
+    expect(f.download).toHaveBeenCalledTimes(2)
+    expect(next.snapshot().items[0]).toMatchObject({ phase: 'error', error: 'install: content add-on' })
+  })
+
+  // P1-3:负对照 = 关态照旧走 validate → 抛 incompatible → 外层 catch 清掉 pendingVersion / pendingRollback(红)。
+  it('a staged add-on update survives a launch with the switch off, and is swapped in at the next launch with it on (R1 P1-3)', async () => {
+    const f = await addonFixture(true)
+    await f.updater.setAutoUpdate(f.item.id, true); await f.updater.check()
+    const off = createMarketPluginUpdater({ ...f.options, addonsOn: async () => false }); await off.init()
+    expect(off.snapshot().items[0]).toMatchObject({ phase: 'staged', pendingVersion: '1.1.0' })
+    expect(await mainJs(f)).toBe('old')
+    expect((await lstat(pendingDir(f))).isDirectory()).toBe(true)
+    const on = createMarketPluginUpdater(f.options); await on.init()
+    expect(await mainJs(f)).toBe('new')
+    expect(on.snapshot().items[0]).toMatchObject({ installedVersion: '1.1.0' })
+  })
+  it('a rollback to an add-on version queued for the next launch survives a launch with the switch off: pin and intent kept (R1 P1-3)', async () => {
+    const f = await addonFixture(true)
+    await f.updater.setAutoUpdate(f.item.id, true); await f.updater.check()
+    const applied = createMarketPluginUpdater(f.options); await applied.init() // 1.1.0 live, 1.0.0 kept
+    expect(await mainJs(f)).toBe('new')
+    // What rollback() leaves when Windows keeps the folder busy (its deferred branch): the kept copy staged, pinned, pendingRollback.
+    await cp(kept(f.home, 'amadeus-plugin', 'test-plugin', '1.0.0'), pendingDir(f), { recursive: true })
+    const stateFile = join(f.home, '.market-updates', 'state.json')
+    const st = JSON.parse(await readFile(stateFile, 'utf8'))
+    st.items[0] = { ...st.items[0], pendingVersion: '1.0.0', pendingRollback: true, pinnedVersion: '1.0.0', phase: 'staged' }
+    await writeFile(stateFile, JSON.stringify(st))
+    const off = createMarketPluginUpdater({ ...f.options, addonsOn: async () => false }); await off.init()
+    expect(off.snapshot().items[0]).toMatchObject({ phase: 'staged', pendingVersion: '1.0.0', pendingRollback: true, pinnedVersion: '1.0.0' })
+    expect(await mainJs(f)).toBe('new')
+    const on = createMarketPluginUpdater(f.options); await on.init()
+    expect(await mainJs(f)).toBe('old')
+    expect(on.snapshot().items[0]).toMatchObject({ installedVersion: '1.0.0', pinnedVersion: '1.0.0' })
+    expect(on.snapshot().items[0].pendingRollback).toBeUndefined()
+  })
+  it('switch off: a staged update that is not an add-on is swapped in exactly as before (R1 P1-3, off unchanged)', async () => {
+    const f = await catalogFixture()
+    const off = { ...f.options, addonsOn: async () => false }
+    const u = createMarketPluginUpdater(off); await u.init(); await u.check()
+    expect(u.snapshot().items[0]).toMatchObject({ phase: 'staged', pendingVersion: '1.1.0' })
+    const next = createMarketPluginUpdater(off); await next.init()
+    expect(await mainJs(f)).toBe('new')
+    expect(next.snapshot().items[0]).toMatchObject({ phase: 'current', installedVersion: '1.1.0' })
+  })
+
+  // P1-4:负对照 = 更新器只用 gatePluginManifest、入口照旧必须有 → 前两例被换上、第三例报 plugin entry missing(红)。
+  it.each([
+    ['extends: [] (the loader refuses it)', { 'manifest.json': JSON.stringify(addon('1.1.0', { extends: [] })), 'main.js': 'new' }],
+    ['engine content (tangu-plugins/)', { 'manifest.json': JSON.stringify(addon('1.1.0')), 'main.js': 'new', 'tangu-plugins/x/tangu-plugin.json': '{"id":"x","entry":"index.mjs","apiVersion":1}' }],
+  ])('switch on, a new version the desktop loader would refuse (%s) is not staged; the installed copy stays (R1 P1-4)', async (_name, files) => {
+    const f = await addonFixture(true)
+    f.options.download = vi.fn(async () => zipOf(files))
+    await f.updater.setAutoUpdate(f.item.id, true); await f.updater.check()
+    expect(f.updater.snapshot().items[0]).toMatchObject({ phase: 'error', error: 'install: incompatible plugin' })
+    expect(f.updater.snapshot().items[0].pendingVersion).toBeUndefined()
+    const next = createMarketPluginUpdater(f.options); await next.init()
+    expect(await mainJs(f)).toBe('old')
+  })
+  it('an add-on without code (no main, no main.js) is staged and swapped in while the switch is on, as the desktop loader accepts it; off: the same error as before (R1 P1-4)', async () => {
+    for (const on of [true, false]) {
+      const f = await addonFixture(on)
+      f.options.download = vi.fn(async () => zipOf({ 'manifest.json': JSON.stringify(addon('1.1.0')) }))
+      await f.updater.setAutoUpdate(f.item.id, true); await f.updater.check()
+      expect({ on, item: f.updater.snapshot().items[0] }).toMatchObject({ on, item: on ? { phase: 'staged', pendingVersion: '1.1.0' } : { phase: 'error', error: 'install: plugin entry missing' } })
+      const next = createMarketPluginUpdater(f.options); await next.init()
+      expect({ on, main: await mainJs(f) }).toEqual({ on, main: on ? '(ENOENT)' : 'old' })
+      if (on) expect(next.snapshot().items[0]).toMatchObject({ installedVersion: '1.1.0' })
+    }
+  })
 })

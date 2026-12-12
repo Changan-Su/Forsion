@@ -16,13 +16,18 @@ import { assertMarketplaceRequirements, type MarketplaceRequirements } from '../
  *   held version staged (the same path as a paused store source) only while the switch is on, the hold names the staged
  *   version and the user has not clicked "Update anyway" (`addonHoldWaived`). A newer staged version voids the hold; a
  *   rollback is never held. Manual store installs overwrite in place and are not affected.
+ * - Add-on packages (manifest `extends`) while "Plugin add-ons" is on (fixes after review, 2026-12-12): staging, swapping in and
+ *   rolling back pass the desktop loader's whole gate (`gateInstalledPlugin`, same entry rule); staging also passes the manual
+ *   install's kind gate ("a Store item marked as content is never installed as code", `assertAddonKind`) and records that this
+ *   version passed it (`kindChecked`), so init swaps in only a version that passed. With the switch off at a launch, a staged
+ *   add-on package (one that passes with the switch on) is deferred, not discarded: package, rollback intent and pin are kept.
  */
 import { cp, lstat, mkdir, readFile, readdir, rename, rm, stat, utimes } from 'node:fs/promises'
 import { join, isAbsolute } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { gatePluginManifest } from '@amadeus-shared/ipc'
+import { declaresExtends, gatePluginManifest } from '@amadeus-shared/ipc'
 import { createSerialQueue, writePrivateJson } from './configWrite'
-import { checkHealthStoreDirectory, detectMarketType, extractZipToDir, isSafeSlug, marketItemDir, MARKET_MANIFEST, MARKET_SUBDIR } from './marketInstall'
+import { checkHealthStoreDirectory, detectMarketType, extractZipToDir, gateInstalledPlugin, isSafeSlug, marketItemDir, MARKET_MANIFEST, MARKET_SUBDIR, pluginEntryOptional } from './marketInstall'
 import {
   compareMarketVersions, marketItemAddonHeld, parseMarketAddonHold, type KeptPluginVersion, type LocalPluginVersions, type MarketPluginType, type MarketPluginUpdate,
   type MarketPluginUpdates, type PluginRollbackResult, type StagedPluginInfo,
@@ -47,7 +52,11 @@ export type KeepBeforeResult =
 export const isKeepableVersion = (v: unknown): v is string => typeof v === 'string' && v.length <= 64 && /^[0-9A-Za-z.+-]+$/.test(v) && compareMarketVersions(v, v) === 0
 
 /** Persisted entry. `autoUpdate` is the explicit per-plugin choice (absent = follow the global switch). */
-type Entry = Omit<MarketPluginUpdate, 'autoUpdate' | 'autoUpdateChoice' | 'keptVersions'> & { autoUpdate?: boolean }
+type Entry = Omit<MarketPluginUpdate, 'autoUpdate' | 'autoUpdateChoice' | 'keptVersions'> & {
+  autoUpdate?: boolean
+  /** The staged version (`pendingVersion`) passed `assertAddonKind` when it was staged. Main process only (not in the snapshot). */
+  kindChecked?: string
+}
 /** Preferences of an uninstalled plugin, so restoring it from the trash does not reset the user's choice. */
 type Removed = { id: string; type: MarketPluginType; slug: string; autoUpdate?: boolean; pinnedVersion?: string; holdOnAddonMismatch?: boolean; at: number }
 const REMOVED_TTL = 31 * 24 * 3600_000
@@ -68,6 +77,10 @@ export function createMarketPluginUpdater(o: {
   /** Is the "Plugin add-ons" switch on for this launch? Off (or unreadable) → recorded add-on holds are ignored at init
    *  (nothing on the add-on side runs, and the settings page that offers "Update anyway" is hidden). Absent = on. */
   addonsOn?: () => boolean | Promise<boolean>
+  /** The manual install's kind gate (main.ts: marketContentIpc.ts `assertNotContentAddon`): throws when the Store marks the item
+   *  as content, or its kind can't be read. Called for Forsion plugin packages only while the switch is on (as a manual install).
+   *  Absent = no kind gate (and init does not ask for `kindChecked`). */
+  assertAddonKind?: (id: string, buf: Buffer) => Promise<void>
 }) {
   const root = join(o.home, '.market-updates'), stateFile = join(root, 'state.json')
   const versionsRoot = join(o.home, '.plugin-versions')
@@ -83,7 +96,7 @@ export function createMarketPluginUpdater(o: {
   const effective = (x: Entry) => !x.pinnedVersion && (x.autoUpdate ?? autoUpdateAll)
   const snapshot = (): MarketPluginUpdates => ({
     checking, autoUpdateAll,
-    items: items.map(({ autoUpdate, ...x }) => ({ ...x, autoUpdate: effective({ ...x, autoUpdate }), ...(autoUpdate !== undefined ? { autoUpdateChoice: autoUpdate } : {}), keptVersions: kept.get(key(x.type, x.slug)) ?? [] })),
+    items: items.map(({ autoUpdate, kindChecked: _kindChecked, ...x }) => ({ ...x, autoUpdate: effective({ ...x, autoUpdate }), ...(autoUpdate !== undefined ? { autoUpdateChoice: autoUpdate } : {}), keptVersions: kept.get(key(x.type, x.slug)) ?? [] })),
     local: local.map((x) => ({ ...x, keptVersions: kept.get(key(x.type, x.slug)) ?? [] })),
   })
   const emit = () => o.broadcast(snapshot())
@@ -98,7 +111,8 @@ export function createMarketPluginUpdater(o: {
     if (o.protectedIds().has(m.id)) throw new Error('install: builtin')
     const entry = type === 'plugin' ? m.entry : m.main || 'main.js'
     if (typeof entry !== 'string' || !entry || isAbsolute(entry) || entry.split(/[\\/]/).some((p) => p === '..')) throw new Error('install: invalid plugin entry')
-    const hasEntry = await lstat(join(dir, entry)).then((s) => s.isFile(), () => false)
+    const entryStat = await lstat(join(dir, entry)).catch((e: NodeJS.ErrnoException) => e)
+    const hasEntry = !(entryStat instanceof Error) && entryStat.isFile()
     if (!hasEntry) {
       // The host also accepts a contribution-only bundle without a renderer entry.
       let bundle = false
@@ -108,21 +122,39 @@ export function createMarketPluginUpdater(o: {
           for (const child of children) if (child.isDirectory() && await lstat(join(dir, sub, child.name, marker)).then((s) => s.isFile(), () => false)) bundle = true
         }
       }
-      if (!bundle) throw new Error('install: plugin entry missing')
+      // An add-on without code (no `main`, no main.js): the desktop loader runs it with empty code; same rule while the switch is on
+      // (`pluginEntryOptional`; only "does not exist" counts as missing). Off: as before.
+      const missing = entryStat instanceof Error && (entryStat as NodeJS.ErrnoException).code === 'ENOENT'
+      if (!bundle && !(type === 'amadeus-plugin' && addonsRead && addonsOn && pluginEntryOptional(m, { bundle: false, missing }))) throw new Error('install: plugin entry missing')
     }
     if (type === 'plugin' && m.apiVersion !== 1) throw new Error('install: incompatible plugin API')
     return m as Manifest
   }
   // An add-on package (manifest `extends`, add-on API) is compatible only while "Plugin add-ons" is on for this launch
   // (read once in init, like the holds); off or not read yet = the same check as before add-ons existed.
-  const assertCompatible = (type: MarketPluginType, m: Manifest) => {
+  // While on, an add-on package also passes the desktop loader's whole gate on its folder `dir` (extends written right, at most two
+  // bases, no engine half…): a version the loader would refuse is never swapped in (R1 P1-4).
+  const assertCompatible = async (type: MarketPluginType, m: Manifest, dir: string) => {
     if (type === 'amadeus-plugin' && gatePluginManifest(m, o.appVersion, addonsRead && addonsOn ? { addons: true } : undefined)) throw new Error('install: incompatible plugin')
+    if (type === 'amadeus-plugin' && addonsRead && addonsOn && declaresExtends(m as { extends?: unknown })
+      && (await gateInstalledPlugin(dir, m, o.appVersion, { addons: true, selfId: m.id })).blocked) throw new Error('install: incompatible plugin')
     assertMarketplaceRequirements(m, o.appVersion, platform)
   }
-  const validate = (x: Entry, old: Manifest, next: Manifest, downgrade = false) => {
+  const validate = async (x: Entry, old: Manifest, next: Manifest, dir: string, downgrade = false) => {
     if (o.protectedIds().has(x.slug) || next.id !== old.id) throw new Error('install: plugin identity changed')
     if (!downgrade && (compareMarketVersions(next.version, old.version) ?? 0) <= 0) throw new Error('install: version is not newer')
-    assertCompatible(x.type, next)
+    await assertCompatible(x.type, next, dir)
+  }
+  /** A staged add-on package that passes with the switch on (it could only be staged while on): with the switch off at this launch
+   *  it waits, it is not "incompatible" (R1 P1-3). Anything else (not an add-on, unreadable, refused even when on) = false. */
+  const addonWaitsForSwitch = async (x: Entry): Promise<boolean> => {
+    if (x.type !== 'amadeus-plugin') return false
+    const dir = pending(x)
+    if (!(await lstat(dir).catch(() => null))?.isDirectory()) return false
+    const raw: unknown = await readFile(join(dir, MARKET_MANIFEST[x.type][0]), 'utf8').then((t) => JSON.parse(t), () => null)
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !declaresExtends(raw as { extends?: unknown })) return false
+    const m = raw as Record<string, unknown>
+    return !(await gateInstalledPlugin(dir, m, o.appVersion, { addons: true, selfId: typeof m.id === 'string' ? m.id : undefined })).blocked
   }
   const write = (next: Entry[]) => {
     if (!stateReadable) throw new Error('install: update state unreadable')
@@ -140,7 +172,7 @@ export function createMarketPluginUpdater(o: {
   let addonsRead = false
   const addonHeld = (x: Entry) => marketItemAddonHeld(x, addonsOn)
   /** Fields that only mean something for the version that is staged now. */
-  const NO_HOLD = { addonHold: undefined, addonHoldWaived: undefined } as const
+  const NO_HOLD = { addonHold: undefined, addonHoldWaived: undefined, kindChecked: undefined } as const
 
   /** Installed plugin folders in both plugin roots (real directories with a valid, non-core manifest). */
   async function scanInstalled(): Promise<Array<{ type: MarketPluginType; slug: string; id: string; version: string }>> {
@@ -247,7 +279,7 @@ export function createMarketPluginUpdater(o: {
         const m = await manifest(type, join(store, e.name))
         if (m.version !== e.name) continue
         let compatible = true
-        try { assertCompatible(type, m) } catch { compatible = false }
+        try { await assertCompatible(type, m, join(store, e.name)) } catch { compatible = false }
         out.push({ version: e.name, compatible, at: (await stat(join(store, e.name))).mtimeMs })
       } catch { /* incomplete copy */ }
     }
@@ -278,6 +310,7 @@ export function createMarketPluginUpdater(o: {
           holdOnAddonMismatch: typeof x.holdOnAddonMismatch === 'boolean' ? x.holdOnAddonMismatch : undefined,
           addonHold: parseMarketAddonHold(x.addonHold),
           addonHoldWaived: isKeepableVersion(x.addonHoldWaived) ? x.addonHoldWaived : undefined,
+          kindChecked: isKeepableVersion(x.kindChecked) ? x.kindChecked : undefined,
           phase: 'idle',
         }))
     } catch (e) {
@@ -299,6 +332,9 @@ export function createMarketPluginUpdater(o: {
             await stash(x.type, x.slug, backup, was)
           }
         }
+        // "Plugin add-ons" is off at this launch and the staged package is an add-on that passes with it on: defer, don't discard —
+        // the package, its version, a rollback's intent and the pin all stay; the next launch with the switch on goes on (R1 P1-3).
+        if (x.pendingVersion && !addonsOn && await addonWaitsForSwitch(x)) { x.phase = 'staged'; continue }
         const old = await manifest(x.type, target)
         x.installedVersion = old.version
         // A hold / waiver only ever applies to the version that is staged now (a newer download voided it).
@@ -319,8 +355,14 @@ export function createMarketPluginUpdater(o: {
         if (compareMarketVersions(next.version, old.version) === 0) {
           await rm(pending(x), { recursive: true, force: true }); x.pendingVersion = undefined; x.pendingRollback = undefined; Object.assign(x, NO_HOLD); x.phase = 'current'; continue
         }
-        validate(x, old, next, x.pendingRollback)
+        await validate(x, old, next, pending(x), x.pendingRollback)
         if (next.version !== x.pendingVersion) throw new Error('install: pending version mismatch')
+        // An add-on version swaps in only if it passed the manual install's kind gate when it was staged (R1 P0-4; init runs before
+        // any window, it does not ask the Store). Staged without it (an older build): keep the installed version, drop the staged
+        // package; the next check downloads it again through the gate. A rollback is the user's pick of a kept version: not asked.
+        if (o.assertAddonKind && x.type === 'amadeus-plugin' && addonsOn && !x.pendingRollback && declaresExtends(next as { extends?: unknown }) && x.kindChecked !== x.pendingVersion) {
+          await rm(pending(x), { recursive: true, force: true }); x.pendingVersion = undefined; Object.assign(x, NO_HOLD); x.phase = 'idle'; continue
+        }
         // Same home/filesystem, atomic names. Plugin settings/data live outside these package roots.
         await mkdir(join(root, x.type), { recursive: true })
         try {
@@ -453,8 +495,11 @@ export function createMarketPluginUpdater(o: {
             await extractZipToDir(buf, staging, MARKET_MANIFEST[x.type])
             await checkHealthStoreDirectory(x.slug, staging)
             const next = await manifest(x.type, staging)
-            validate(x, old, next)
+            await validate(x, old, next, staging)
             if (compareMarketVersions(next.version, item.latestVersion) !== 0) throw new Error('install: advertised version mismatch')
+            // The manual install's kind gate, under the same condition (a Forsion plugin package, "Plugin add-ons" on): a Store item
+            // marked as content is never staged as code; its kind unreadable = not staged either (the installed version stays). R1 P0-4
+            const kindChecked = x.type === 'amadeus-plugin' && addonsRead && addonsOn && o.assertAddonKind ? (await o.assertAddonKind(x.id, buf), next.version) : undefined
             if (!active(x.id) || o.paused?.(x.id)) { await patch(x.id, { phase: x.pendingVersion ? 'staged' : 'idle' }); continue }
             // Save a complete package under a fresh directory, then publish the state pointer atomically.
             const previous = `${pending(x)}.old-${randomUUID()}`
@@ -463,7 +508,7 @@ export function createMarketPluginUpdater(o: {
             try {
               await rename(staging, pending(x))
               // A hold / waiver was for the version staged before: void (the main window re-checks the new one).
-              await patch(x.id, { phase: 'staged', pendingVersion: next.version, ...NO_HOLD })
+              await patch(x.id, { phase: 'staged', pendingVersion: next.version, ...NO_HOLD, ...(kindChecked ? { kindChecked } : {}) })
             } catch (e) {
               await rm(pending(x), { recursive: true, force: true }).catch(() => {})
               if (had) await rename(previous, pending(x))
@@ -566,7 +611,7 @@ export function createMarketPluginUpdater(o: {
     await checkHealthStoreDirectory(slug, stored)
     const next = await manifest(type, stored).catch(() => { throw new Error('rollback: version not kept') })
     if (next.version !== version || next.id !== old.id) throw new Error('install: plugin identity changed')
-    assertCompatible(type, next)
+    await assertCompatible(type, next, stored)
     // Persist the pin (and drop any staged update) before touching the live folder, so no later check undoes it.
     const before = x ? { pinnedVersion: x.pinnedVersion } : null
     if (x) {

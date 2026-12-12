@@ -9,8 +9,8 @@ import { join, dirname, basename } from 'path'
 import { effectivePluginId } from '../shared/products'
 import { verifyBundleSignature } from './bundleSignature'
 import { assertMarketplaceRequirements } from '../shared/marketplace'
-import { ADDON_ENGINE_HALF_REASON, ENGINE_HALF_DIRS, declaresExtends, hasEngineHalf } from '../shared/amadeus/ipc'
-import type { StoreRecord, StoreReinstallRequest, StoreReinstallResult } from './addonRebase'
+import { ADDON_ENGINE_HALF_REASON, ENGINE_HALF_DIRS, declaresExtends, gateDesktopPlugin, hasEngineHalf } from '../shared/amadeus/ipc'
+import type { FolderLock, StoreRecord, StoreReinstallRequest, StoreReinstallResult } from './addonRebase'
 import { compareMarketVersions } from '../shared/marketPluginUpdates'
 import {
   MARKET_SUBDIR, MARKET_MANIFEST, isSafeSlug, isJunkPath, computeStripPrefix, safeEntryPath, planZipFiles,
@@ -174,6 +174,60 @@ export async function assertAddonInstallTarget(zipBuffer: Buffer, dest: string):
   }
 }
 
+/**
+ * 拓展包顶层带没带引擎那一半(tangu-plugins/、skills/、agents/,不分大小写)。按顶层名判:已发布的旧引擎不看 extends,
+ * 文件一落进插件目录就照跑。读不到目录 = 不知道,按带着处理(拒)。spaces/ 是主进程读的,不算。
+ * 桌面装载器(amadeus/ipc.ts)和商店更新器(marketPluginUpdates.ts)共用这一个。
+ */
+export async function engineHalfIn(dir: string): Promise<boolean> {
+  try {
+    return (await readdir(dir)).some((n) => ENGINE_HALF_DIRS.includes(n.toLowerCase()))
+  } catch {
+    return true
+  }
+}
+
+/**
+ * 桌面装载器对一个装着的 Forsion 插件文件夹的门禁:gateDesktopPlugin(api / 最低版本 / extends 写得对、最多两个原插件、
+ * 叠两个的不写 overlay)+ 拓展包顶层不带引擎那一半(engineHalfIn)。已安装装载器、开发副本装载器(amadeus/ipc.ts)和商店更新器的
+ * 暂存 / 换上 / 回退(marketPluginUpdates.ts)都走这一个,别各写一份(12-12 返修 E,R1 P1-4)。`addons` = 本次启动的「插件拓展」开关。
+ */
+export async function gateInstalledPlugin(
+  dir: string,
+  m: { id?: unknown; apiVersion?: unknown; minAppVersion?: unknown; extends?: unknown; overlay?: unknown },
+  appVersion: string | null,
+  opts: { addons: boolean; selfId?: string },
+): Promise<ReturnType<typeof gateDesktopPlugin>> {
+  return gateDesktopPlugin(m, appVersion, { addons: opts.addons, selfId: opts.selfId, engineHalf: declaresExtends(m) && await engineHalfIn(dir) })
+}
+
+/**
+ * 代码入口可以没有(读出来是空代码,setup 什么都不做):没写 main,且是捆绑包,或是拓展、入口文件确实不存在(只有「不存在」算没有,
+ * 别的读失败照样是读失败)。写了 main 的读不到一律不行。桌面装载器和商店更新器同一条(R1 P1-4)。
+ */
+export function pluginEntryOptional(m: { main?: unknown; extends?: unknown }, o: { bundle: boolean; missing: boolean }): boolean {
+  return !m.main && (o.bundle || (declaresExtends(m) && o.missing))
+}
+
+/**
+ * 插件家族装完之后:清掉同 slug 在「另一插件目录」里那份**误装的旧副本**(修复前 Forsion 插件被装进引擎位等),消除双份。
+ * 只在「对方类型的清单确实不存在(ENOENT)」时删:读到 = 恰好同 slug 的另一个合法插件,保留;别的读错(EACCES / EIO / 锁定)= 不知道,保留。
+ * 判定和删除包在对方文件夹那把锁里(键 `<对方目录>/<slug>`,和「让 Tangu 适配」的换上 / 换回、商店重装、回退、卸载同一把):
+ * 不拿锁时,对方正被挪开换新的那一刻读到 ENOENT,等删的时候新的已经落进来,合法插件就被删了(12-12 返修 E,R1 P1-1)。
+ * 返回删没删。
+ */
+export async function removeStaleCrossTypeCopy(home: string, effType: string, slug: string, lock: FolderLock): Promise<boolean> {
+  if ((effType !== 'plugin' && effType !== 'amadeus-plugin') || !isSafeSlug(slug)) return false
+  const otherType = effType === 'plugin' ? 'amadeus-plugin' : 'plugin'
+  const otherDir = join(home, MARKET_SUBDIR[otherType], slug)
+  return lock(`${MARKET_SUBDIR[otherType]}/${slug}`, async () => {
+    const stale = await readFile(join(otherDir, MARKET_MANIFEST[otherType][0]), 'utf8')
+      .then(() => false, (e: NodeJS.ErrnoException) => e?.code === 'ENOENT')
+    if (stale) await rm(otherDir, { recursive: true, force: true }).catch(() => {})
+    return stale
+  })
+}
+
 /** 「让 Tangu 适配」那一面(addonRebase.ts)里商店安装要用的两样。 */
 export interface StoreAddonRebase {
   storeRecord(folder: string): Promise<StoreRecord>
@@ -188,6 +242,9 @@ export function storeKeepBefore<R>(keep: (type: string, slug: string, incoming: 
   return (replace: boolean, incoming?: string): Promise<R> => keep(type, slug, incoming === undefined ? listed : incoming, replace)
 }
 
+/** 记录读不全(不知道有没有换上过)时同版本重装留不了底:这次不装、装着的那份一字不动(R1 P0-1)。渲染层照原文显示;这一句是给它认的码。 */
+export const ADDON_KEEP_FAILED = 'install: the installed copy could not be kept, so nothing was replaced'
+
 /**
  * 商店装 Forsion 插件写目录这一步(插件拓展,商店那一侧第 1 件,2026-12-11)。调用方拿着这个文件夹的锁
  * (和「让 Tangu 适配」的换上 / 换回排同一个队,addonRebase.ts folderLock)。
@@ -195,8 +252,8 @@ export function storeKeepBefore<R>(keep: (type: string, slug: string, incoming: 
  * → 和以前一字不差:keepBefore(false) 把装着的那一版留进版本库,再原地解压。
  * 有换上过的作业(或记录读不全 = 不知道,宁可多留一份底):
  *  - 同版本(重新安装;装着的读不出版本、或版本号比不了也算 = 不知道)→ 装着的那份进留底槽、整目录换成商店的包(storeReinstall),「退回重装前」放回;
- *    记录读不全、而这个文件夹 / 包本来就走不了留底(不是 market- 文件夹、认不准摘要)或换到一半挪回了原样 → 照以前原地解压,不因读不全挡住重装;
- *    留底槽写不进('slot')不回落:报错、目录不动;
+ *    留底失败一律不回落原地解压:记录读不全时(这个文件夹不是 market-、认不准摘要、换到一半挪回了原样都算)报 ADDON_KEEP_FAILED,
+ *    读得全时原样报 storeReinstall 的错;目录都不动(12-12 返修 E,R1 P0-1:以前 unknown 时回落原地解压,本机改过的文件被盖掉);
  *  - 不同版本(手动更新)→ 照常原地解压,装着的那份进旧版;它此刻正是换上的副本('adapted')时,版本库里同版本号已有的那份换成它
  *    (本机适配的进旧版;不是副本时不换,别拿商店原版盖掉版本库里留着的适配那份)。
  * records = 渲染层此刻的本机记录原文(调用方已按这个拓展筛过),只跟着留底走。
@@ -244,10 +301,9 @@ export async function writeStorePlugin(o: {
       records: o.records ?? null,
     })
   } catch (e) {
-    // 'source' / 'digest' 在动目录之前报,'untouched' = 换到一半挪回去了、作业也撤了:只是「不知道」时别因此挡住重装。
-    // 'slot'(留底槽写不进)不在这里:记录读不全往往和它同源,回落原地会把可能是适配的那份盖掉
-    const code = (e as { code?: unknown })?.code
-    if (record === 'unknown' && (code === 'source' || code === 'digest' || code === 'untouched')) return plain(false, version)
+    // 不回落原地解压:记录读不全 = 不知道这份是不是本机适配过的,原地解压会把它盖掉(读失败 ≠ 空)。storeReinstall 报错时目录没动
+    // ('source' / 'digest' 在动目录之前、'untouched' 挪回了原样、'slot' 留底槽写不进);code 照带着,渲染层认 message 里的码
+    if (record === 'unknown') throw Object.assign(new Error(`${ADDON_KEEP_FAILED}: ${(e as Error)?.message ?? String(e)}`), { code: (e as { code?: unknown })?.code })
     throw e
   }
   return r.kept ? { files, kept: { jobId: r.jobId, records: r.records, adapted: r.adapted } } : { files }
