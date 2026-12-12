@@ -849,7 +849,7 @@ export const ModelPill: React.FC<{
                       <span className="cm-row-k">{t('pill.reasoningStrength')}</span>
                       <span className={`cm-row-v${effortCls}`}>{effortText}{effectiveText}</span>
                     </div>}
-                    {choices.extras.length > 0 && <button type="button" className="cm-row cm-fast-row cm-effort-extra"
+                    {choices.extras.length > 0 && <button type="button" className="cm-row cm-effort-extra"
                       role="switch" aria-checked={showExtra} tabIndex={advanced ? 0 : -1}
                       onClick={() => setShowExtra(!showExtra)}>
                       <span className="cm-row-k">{t('pill.showEffort', { levels: choices.extras.map(levelText).join(' / ') })}</span>
@@ -943,11 +943,11 @@ export const ModelPill: React.FC<{
           )}
 
           {/* 第三行：ChatGPT 式离散拖动条。Max 单独切换蓝紫渐变 + 星点层；Ultra 把星点换成并行光流(几路子代理同时在跑)。 */}
-          {onThinkingChange && toggle && <button type="button" className="cm-row cm-fast-row" role="switch"
+          {onThinkingChange && toggle && <button type="button" className="cm-row" role="switch"
             aria-checked={effLevel !== 'off'} onClick={() => onThinkingChange(effLevel === 'off' ? 'medium' : 'off', allowUltra ? false : undefined)}>
             <span className="cm-row-k">{t('pill.thinking')}</span><span className="cm-row-v" /><MenuKnob on={effLevel !== 'off'} />
           </button>}
-          {onThinkingChange && (fixed || toggle) && allowUltra && <button type="button" className="cm-row cm-fast-row" role="switch"
+          {onThinkingChange && (fixed || toggle) && allowUltra && <button type="button" className="cm-row" role="switch"
             title={t('pill.ultraTitle')} aria-checked={isUltra} onClick={() => onThinkingChange('max', !isUltra)}>
             <span className="cm-row-k">{t('pill.ultra')}</span><span className="cm-row-v" /><MenuKnob on={isUltra} />
           </button>}
