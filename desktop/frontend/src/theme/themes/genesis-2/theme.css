@@ -52,6 +52,23 @@
 [data-theme='genesis-2'] .dockview-theme-lcl .dv-sash-container .dv-sash:not(:hover):not(:active):not([data-lcl-dragging])::after {
   background: var(--border);
 }
+/* 侧栏收起:组被 setVisible(false) 停在网格里(.dv-view 去掉 .visible,尺寸 0),它边上的 sash 不会消失。
+ * 左栏:dockview 把这根 sash 摆在 left:0(不是 -2px 居中骑缝),中线落进主区 2px —— 和 Ribbon 的色阶隔开,读成「边界多一条线」。
+ *   线贴回缝上(主区第一列),与展开时侧栏 | 主区那根骑缝的线同位;悬停 / 拖动同样贴缝,不跳。
+ *   左栏横向拆成几格再收起时,前几根 sash 全叠在 left:0,一起贴缝,仍是一根。
+ * 右栏 / 底栏:停着的组排在末位,sash 被推到窗口右缘 / 底缘(底栏向下拆分后,中间那根还会落到主区顶上),
+ *   骑缝的线露出半根。那边没有另一块面可分,直接不画(这些 sash 此时拖不动,悬停也不画)。
+ * 「前 / 后 K 格里没有可见视图 → 前 / 后 K 根 sash」;sash 与视图在 dockview 里同序(splitview.js layoutViews),K 写到 3 足够。 */
+[data-theme='genesis-2'] .dockview-theme-lcl .dv-split-view-container.dv-horizontal:not(:has(> .dv-view-container > .dv-view.visible:nth-child(-n+1))) > .dv-sash-container > .dv-sash:nth-child(-n+1)::after,
+[data-theme='genesis-2'] .dockview-theme-lcl .dv-split-view-container.dv-horizontal:not(:has(> .dv-view-container > .dv-view.visible:nth-child(-n+2))) > .dv-sash-container > .dv-sash:nth-child(-n+2)::after,
+[data-theme='genesis-2'] .dockview-theme-lcl .dv-split-view-container.dv-horizontal:not(:has(> .dv-view-container > .dv-view.visible:nth-child(-n+3))) > .dv-sash-container > .dv-sash:nth-child(-n+3)::after {
+  left: 0; transform: none;
+}
+[data-theme='genesis-2'] .dockview-theme-lcl .dv-split-view-container:not(:has(> .dv-view-container > .dv-view.visible:nth-last-child(-n+1))) > .dv-sash-container > .dv-sash:nth-last-child(-n+1)::after,
+[data-theme='genesis-2'] .dockview-theme-lcl .dv-split-view-container:not(:has(> .dv-view-container > .dv-view.visible:nth-last-child(-n+2))) > .dv-sash-container > .dv-sash:nth-last-child(-n+2)::after,
+[data-theme='genesis-2'] .dockview-theme-lcl .dv-split-view-container:not(:has(> .dv-view-container > .dv-view.visible:nth-last-child(-n+3))) > .dv-sash-container > .dv-sash:nth-last-child(-n+3)::after {
+  background: transparent;
+}
 
 /* ═══ 浮层磨砂(毛玻璃开着时;DESIGN §3「浮层表面 token」)═══
  * 只给四个表面 token,不逐个列类名。浓度刻意比 Glass 厚(菜单 86% / 弹窗 90%):Claude 的浮层近乎实色,
