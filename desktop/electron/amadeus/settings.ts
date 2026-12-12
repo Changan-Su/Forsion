@@ -224,7 +224,7 @@ export async function readSyncOwnershipV2(accountId: string | null): Promise<Syn
   return structuredClone(storedOwnership(own) ?? null)
 }
 
-/** 写 / 删这个账号的按根认领。严格读盘后保留退役位和 human 交接代次，包括回滚到无认领的情况(调用方传来的这两项一律不看)。 */
+/** 写 / 删这个账号的按根认领。普通写和回滚都不能重启已停的旧引擎,退役位和 human 交接代次也只认盘上的值。 */
 export function writeSyncOwnershipV2(accountId: string, next: SyncOwnershipV2 | null): Promise<void> {
   const claim = next === null ? null : { ...next }
   if (claim) { delete claim.mirrorRetired; delete claim.humanGeneration }
@@ -237,6 +237,8 @@ export function writeSyncOwnershipV2(accountId: string, next: SyncOwnershipV2 | 
     const account: CloudAccountConfig = { ...accounts[key] }
     const stored = storedOwnership(account)
     const kept = {
+      // Older Extend builds send 'keep' when sealing a root and count rejected writes as takeover failures.
+      ...(stored?.mirror === 'off' ? { mirror: 'off' as const } : {}),
       ...(stored?.mirrorRetired !== undefined ? { mirrorRetired: stored.mirrorRetired } : {}),
       ...(stored?.humanGeneration !== undefined ? { humanGeneration: stored.humanGeneration } : {}),
     }
@@ -257,15 +259,41 @@ function legacyEntryRoots(disk: StoredConfig, account: CloudAccountConfig | unde
   return roots
 }
 
-/** ownership.get 和首次交接都从严格读盘的账号配置推导旧认领。 */
+/** 只读旧条目根。认领和交接在配置队列内直接用 legacyEntryRoots,不能等自己的写。 */
 export async function readLegacyEntryRoots(accountId: string): Promise<string[]> {
   await writes
   const disk = await storedConfigStrict()
   return legacyEntryRoots(disk, strictCloudAccounts(disk)[cloudAccountNamespace(accountId)])
 }
 
+/** Extend can resume a completed handover or bind a root on get() alone. Recompute from one queued
+ *  snapshot and persist the mask before reporting it. Without V2 the legacy claim stays read-only. */
+export function foldLegacySyncOwnership(accountId: string): Promise<SyncOwnershipV2 | null> {
+  const work = writes.then(async () => {
+    if (!accountId || currentCloudAccountId() !== accountId) throw new Error('account_changed')
+    const disk = await storedConfigStrict(false) // Preserve unrelated fields exactly as for a retirement patch.
+    const key = cloudAccountNamespace(accountId)
+    const accounts = strictCloudAccounts(disk)
+    const account = accounts[key]
+    const stored = storedOwnership(account)
+    // The ledger may already have moved. Never include roots registered after that move.
+    if (!contentSyncOwnedStrict(accountId)) return stored ?? null
+    const folded = legacySyncOwnership(legacyEntryRoots(disk, account), stored)
+    if (stored && !isDeepStrictEqual(stored, folded)) {
+      const out = { ...disk, cloudAccounts: { ...accounts, [key]: { ...account, syncOwnershipV2: folded } } }
+      await replaceStored(out, () => {
+        if (currentCloudAccountId() !== accountId) throw new Error('account_changed')
+        return true
+      })
+    }
+    return structuredClone(folded)
+  })
+  writes = work.then(() => {}, () => {})
+  return work
+}
+
 /** 卡三 §6.2 第 3 步(ownership.handoverHuman):human 记成 content、交接代次 +1,一次落盘;回新代次。
- *  在写队列里严格读盘(读不出 / 形状不对就抛、不写);别的字段(库根、镜像、退役位)原样。不是当前账号就抛 account_changed。 */
+ *  在写队列里严格读盘(读不出 / 形状不对就抛、不写),把仍生效的全局遮罩并入 V2。不是当前账号就抛 account_changed。 */
 export function bumpSyncOwnershipHumanGeneration(accountId: string): Promise<number> {
   const work = writes.then(async () => {
     if (!accountId || currentCloudAccountId() !== accountId) throw new Error('account_changed')
@@ -274,9 +302,10 @@ export function bumpSyncOwnershipHumanGeneration(accountId: string): Promise<num
     const accounts = strictCloudAccounts(disk)
     const account: CloudAccountConfig = { ...accounts[key] }
     // 和 ownership.get 同一个旧认领,但根从写队列里这份底稿取,不能重读缓存或等自己的写。
-    const cur = storedOwnership(account) ?? (contentSyncOwnedStrict(accountId)
-      ? legacySyncOwnership(legacyEntryRoots(disk, account))
-      : defaultSyncOwnership())
+    const stored = storedOwnership(account)
+    const cur = contentSyncOwnedStrict(accountId)
+      ? legacySyncOwnership(legacyEntryRoots(disk, account), stored)
+      : stored ?? defaultSyncOwnership()
     const generation = (cur.humanGeneration ?? 0) + 1
     account.syncOwnershipV2 = { ...cur, human: 'content', humanGeneration: generation }
     await writeStored({ ...disk, cloudAccounts: { ...accounts, [key]: account } })

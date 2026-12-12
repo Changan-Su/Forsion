@@ -7,7 +7,7 @@ import {
 import { gateLegacyContentSync, type LegacyHumanGate } from './legacyHumanGate'
 import { cloudVaultDir } from './amadeus/cloudPaths'
 import {
-  bumpSyncOwnershipHumanGeneration, patchSyncOwnershipMirrorRetired, readConfig, readLegacyEntryRoots,
+  bumpSyncOwnershipHumanGeneration, foldLegacySyncOwnership, patchSyncOwnershipMirrorRetired, readConfig,
   readSyncOwnershipV2, writeSyncOwnershipV2,
 } from './amadeus/settings'
 import { syncVaultRoot } from './amadeus/vaultList'
@@ -28,11 +28,11 @@ export function createContentSyncHost(host: Host) {
     ownership: contentSyncOwnershipV2({
       ...host,
       readV2: readSyncOwnershipV2,
+      foldLegacyOwnership: foldLegacySyncOwnership,
       writeV2: writeSyncOwnershipV2,
       bumpHumanGeneration: bumpSyncOwnershipHumanGeneration,
       humanLocked: () => gate.blocked(),
       patchMirrorRetired: (account, patch, canCommit) => patchSyncOwnershipMirrorRetired(account, patch, canCommit, cloudVaultDir, contentSyncOwnedStrict),
-      entryRoots: readLegacyEntryRoots,
       legacyOwned: contentSyncOwnedStrict,
       log: m => console.warn(m),
     }),
