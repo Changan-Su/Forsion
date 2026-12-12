@@ -62,7 +62,8 @@ describe('failure wording', () => {
 it('maps profile sync and recovery failures to localized explanations', () => {
   for (const code of [
     'host_unsupported', 'ledger_lost', 'ledger-lost', 'root_changed', 'root-changed', 'owner_mismatch', 'owner-mismatch',
-    'legacy-paused', 'server_unsupported', 'root_overlap', 'base-missing', 'base-dropped', 'unmergeable', 'ticket-pending',
+    'legacy-paused', 'legacy-review', 'history_changed', 'history-diverged',
+    'server_unsupported', 'root_overlap', 'base-missing', 'base-dropped', 'unmergeable', 'ticket-pending',
     'settings-ambiguous', 'settings-changed', 'settings_changed', 'settings_unavailable', 'widget_intents_unreadable',
     'settings_recovery_unsupported', 'recovery_roots_unsupported', 'recovery_roots_changed', 'legacy_held_reserved',
     'recovery_read_only', 'recovery_in_sync_root', 'invalid_destination', 'destination_exists', 'account_changed',

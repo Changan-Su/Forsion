@@ -6,6 +6,7 @@
 import type { SyncFailure, SyncOp, SyncRoundRecord, SyncScope, SyncTarget, VaultSyncView } from '../../../shared/vaultSync'
 import { vaultReviewCount } from '../../../shared/vaultSync'
 import { registerMessages, translate } from '../i18n'
+import '../components/syncSettingsMessages'
 
 registerMessages({
   'vsync.synced': { zh: '已同步 · {ago}', en: 'Synced · {ago}' },
@@ -191,6 +192,8 @@ const FAILURE_CODE_TEXT: Record<string, string> = {
   'base-missing': 'vsync.code.baseMissing', 'base-dropped': 'vsync.code.baseDropped', unmergeable: 'vsync.code.unmergeable',
   'ticket-pending': 'vsync.code.ticketPending', 'settings-ambiguous': 'vsync.code.settingsAmbiguous',
   'settings-changed': 'vsync.code.settingsChanged', settings_changed: 'vsync.code.settingsChanged',
+  history_changed: 'ssync.human.reason.history_changed', 'history-diverged': 'ssync.human.reason.history-diverged',
+  'legacy-review': 'ssync.human.paused.legacy-review',
   settings_unavailable: 'vsync.code.settingsUnavailable', widget_intents_unreadable: 'vsync.code.widgetIntents',
   settings_recovery_unsupported: 'vsync.code.settingsRecovery', recovery_roots_unsupported: 'vsync.code.rootsUnsupported',
   recovery_roots_changed: 'vsync.code.rootsChanged', legacy_held_reserved: 'vsync.code.legacyReserved',
