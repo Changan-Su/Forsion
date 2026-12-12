@@ -397,6 +397,29 @@ describe('② 汇总信', () => {
     expect(env.keys[1]).not.toBe(env.keys[0])
   })
 
+  it('idempotency: a failed setup is a new summary even without a hook mismatch', async () => {
+    await relaunch(TWO('1.0.0', '0.3.0'))
+    env.lateInbox = true
+    await relaunch(TWO('1.1.0', '0.3.0'))
+    env.lateInbox = false
+    await relaunch([BASE('flashcards', '1.1.0'), ADDON('anki', 'flashcards', 'throw new Error("setup failed")')])
+    expect(env.inbox[0].body).toContain('1 个照常')
+    expect(env.inbox[1].body).toContain('1 个没在跑')
+    expect(env.keys[1]).not.toBe(env.keys[0])
+  })
+
+  it('idempotency: returning to an unacknowledged summary reuses its key after an intervening result', async () => {
+    await relaunch(TWO('1.0.0', '0.3.0'))
+    env.lateInbox = true
+    await relaunch(TWO('1.1.0', '0.3.0'))
+    await relaunch([BASE('flashcards', '1.1.0', []), ADDON('anki', 'flashcards')])
+    env.lateInbox = false
+    await relaunch(TWO('1.1.0', '0.3.0'))
+    expect(env.keys).toHaveLength(3)
+    expect(env.keys[1]).not.toBe(env.keys[0])
+    expect(env.keys[2]).toBe(env.keys[0])
+  })
+
   it('idempotency: a later upgrade back to the same versions starts a new round', async () => {
     for (const version of ['1.0.0', '1.1.0', '1.0.0', '1.1.0']) await relaunch(TWO(version, '0.3.0'))
     expect(env.keys).toHaveLength(3)

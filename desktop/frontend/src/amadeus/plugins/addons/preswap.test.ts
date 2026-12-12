@@ -275,6 +275,24 @@ describe('② 主窗', () => {
     await run()
     expect(inbox.mock.calls[3][3]).not.toBe(keys[0])
   })
+  it('idempotency: toggling a warning off and on keeps the staged letter in flight', async () => {
+    const inbox = vi.fn<AddonPreswapEnv['inbox']>(() => new Promise(() => {}))
+    const run = async () => {
+      for (let i = 0; i < 6; i++) { runAddonPreswap({ ...env(), inbox }); await new Promise((r) => setTimeout(r, 0)) }
+    }
+    await run()
+    wanted.delete(REQ.id)
+    await run()
+    expect(addonPreswapNotice(BASE, item())).toBeNull()
+    wanted.add(REQ.id)
+    await run()
+    expect(inbox).toHaveBeenCalledTimes(1)
+    resetAddonPreswapForTest(); setMarket()
+    await run()
+    const key = inbox.mock.calls[0][3]
+    expect(key).toMatch(/^[a-zA-Z0-9_.:-]{1,128}$/)
+    expect(inbox.mock.calls[1][3]).toBe(key)
+  })
   it('G-ui 12 发不出去:告诉宿主排补发(同第 1 期那封、汇总信,#1242);宿主到点补发时重发这一封,发成了记「发过」、之后不再发', async () => {
     const failed = vi.fn()
     const run = async (): Promise<void> => { for (let i = 0; i < 6; i++) { runAddonPreswap({ ...env(), failed }); await new Promise((r) => setTimeout(r, 0)) } }

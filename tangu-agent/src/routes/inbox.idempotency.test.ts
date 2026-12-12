@@ -73,13 +73,15 @@ describe('POST /agent/inbox idempotency (HTTP + SQLite)', () => {
     expect(forwardInboxToChannels).toHaveBeenCalledTimes(3);
   });
 
-  it('distinguishes a lone surrogate from a replacement character beyond the sender display limit', async () => {
-    const source = 's'.repeat(64);
+  it.each([8, 64])('distinguishes a lone surrogate from a replacement character after %i characters', async (length) => {
+    const source = 's'.repeat(length);
     const a = { ...key, sender_id: source + '\ud800' };
     const b = { ...key, sender_id: source + '\ufffd' };
     const first = await post(a);
     expect((await post(b)).id).not.toBe(first.id);
     expect(await post(a)).toEqual(first);
+    // A UTF-8 host can store both senders as the same display string.
+    expect(db.prepare('SELECT COUNT(DISTINCT idempotency_key) AS n FROM inbox_messages').get()).toEqual({ n: 2 });
   });
 
   it('inserts and forwards only once for simultaneous requests', async () => {

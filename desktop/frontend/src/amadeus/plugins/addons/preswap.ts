@@ -444,12 +444,13 @@ export function runAddonPreswap(env: AddonPreswapEnv): void {
     const rec: AddonPreswapRecord = {
       v: 1, item: item.id, version, rollback: result.rollback, at: Date.now(), stop, partial: result.partial, later: result.later,
       ...(previous?.notified ? { notified: true } : {}),
-      ...(stop.length && !previous?.notified ? { idempotencyKey: previous?.idempotencyKey ?? `addon.preswap.${nanoid()}` } : {}),
+      // 临时关闭后 stop 可以为空；同一暂存版本重新启用时仍须认出在途的信。
+      ...((stop.length || previous?.idempotencyKey) && !previous?.notified ? { idempotencyKey: previous?.idempotencyKey ?? `addon.preswap.${nanoid()}` } : {}),
     }
     const sig = JSON.stringify({ ...rec, at: 0 })
-    let saved = previous?.idempotencyKey === rec.idempotencyKey
+    let saved = !rec.idempotencyKey || previous?.idempotencyKey === rec.idempotencyKey
     if (wroteSig.get(base.id) !== sig || was.kind !== 'ok') {
-      if (!stop.length && !rec.notified) { if (was.kind === 'ok') dropAddonPreswap(base.id, was); wroteSig.set(base.id, sig) }
+      if (!stop.length && !rec.notified && !rec.idempotencyKey) { if (was.kind === 'ok') dropAddonPreswap(base.id, was); wroteSig.set(base.id, sig) }
       else if (writeAddonPreswap(base.id, rec, was)) { wroteSig.set(base.id, sig); saved = true }
     }
     // 「有拓展对不上时先别更新」:开着、不是退回、没点过「仍然更新」、有会停的 → 挡;否则放

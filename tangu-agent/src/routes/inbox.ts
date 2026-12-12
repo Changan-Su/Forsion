@@ -309,7 +309,8 @@ router.post('/agent/inbox', authMiddleware, async (req: AuthRequest, res) => {
     } else {
       // plugin:<id> 可能长于 sender_id。保留显示列的截断规则，用完整来源区分同前缀插件（外部键不含 /）。
       // 用原始 UTF-16 码元，避免 UTF-8 把孤立代理项与替换字符编码成相同的字节。
-      const scopedKey = source === senderId ? key : `${createHash('sha256').update(source, 'utf16le').digest('hex')}/${key}`;
+      const lossless = source === senderId && !/[\uD800-\uDFFF]/u.test(source);
+      const scopedKey = lossless ? key : `${createHash('sha256').update(source, 'utf16le').digest('hex')}/${key}`;
       const inserted = await query<{ id: string }[]>(
         `INSERT INTO inbox_messages (id, user_id, title, body, sender_kind, sender_id, idempotency_key)
          VALUES (?, ?, ?, ?, 'system', ?, ?)

@@ -94,7 +94,7 @@ import { checkHookTarget, type AddonPresenceEnv } from './presence'
 import { setActivityProbe } from './signals'
 import { ADDON_RUNNING_STATES, deriveAddonState, splitMismatches, type AddonStateResult } from './state'
 import { ADDON_CHECKED_PREFIX, ADDON_SURFACE_PREFIX, addonLastCheckup, getRaw, noteAddonCheckup, noteAddonSurface, removeRaw, resetAddonSurfaceForTest, setRaw } from './surface'
-import { composeAddonSummary, type AddonSummaryBase } from './summary'
+import { addonSummaryBucket, composeAddonSummary, type AddonSummaryAddon, type AddonSummaryBase } from './summary'
 import { ADDON_PRESWAP_PREFIX, resetAddonPreswapForTest, retryAddonPreswapLetters, runAddonPreswap, startAddonPreswap } from './preswap'
 import {
   ADDON_SAMPLES_OK_PREFIX, ADDON_SAMPLES_PREFIX, addonSampleBase, addonSampleFailedHere, addonSampleHold, addonSampleSettledBefore, addonSampleView, addonSamplesInFlight,
@@ -259,8 +259,8 @@ interface PendingUpgrade { base: string; from: string; to: string; at: number }
 type Upgrades = {
   v: 1
   items: Record<string, PendingUpgrade>
-  /** 同一组换版重算文案、重启补发都用这把键，成功时和待发项一起核销。 */
-  letter?: { scope: string; idempotencyKey: string }
+  /** 一轮内的结论可能来回变化，保留每种待确认结论的键，成功时和待发项一起核销。 */
+  letters?: { scope: string; idempotencyKey: string }[]
 }
 const emptyUpgrades = (): Upgrades => ({ v: 1, items: {} })
 /** 只认整份都对得上形状的(哪一条不对就整份当读不出来)。 */
@@ -275,10 +275,15 @@ function parseUpgrades(raw: string): Upgrades | null {
     if (!isStr(r.base) || !isStr(r.from) || !isStr(r.to) || typeof r.at !== 'number') return null
     items[id] = { base: r.base, from: r.from, to: r.to, at: r.at }
   }
-  if (o.letter === undefined) return { v: 1, items }
-  const { scope, idempotencyKey } = record(o.letter)
-  if (!isStr(scope) || !isStr(idempotencyKey) || !/^addon\.summary\.[A-Za-z0-9_-]{21}$/.test(idempotencyKey)) return null
-  return { v: 1, items, letter: { scope, idempotencyKey } }
+  if (o.letters === undefined) return { v: 1, items }
+  if (!Array.isArray(o.letters)) return null
+  const letters = []
+  for (const entry of o.letters) {
+    const { scope, idempotencyKey } = record(entry)
+    if (!isStr(scope) || !isStr(idempotencyKey) || !/^addon\.summary\.[A-Za-z0-9_-]{21}$/.test(idempotencyKey)) return null
+    letters.push({ scope, idempotencyKey })
+  }
+  return { v: 1, items, letters }
 }
 /** 读一遍(只读):没有 = 空的;读不出来 / 存储用不了 = null(不知道)。 */
 function readUpgrades(): Upgrades | null {
@@ -1266,6 +1271,7 @@ function noteUpgrade(addonId: string, base: string, from: string, to: string): b
     if (origin === to) {
       if (!cur) return false
       delete u.items[addonId]
+      if (!Object.keys(u.items).length) delete u.letters
       return
     }
     if (cur && cur.base === base && cur.from === origin && cur.to === to) return false
@@ -1689,14 +1695,17 @@ function sendSummary(): void {
         if (into && into.id !== base.id && upgradedBases.has(into.id)) return []
         listed.add(a.id)
         if (into && into.id === base.id) told.push([a, into])
-        return [{
+        const row: AddonSummaryAddon = {
           name: pluginDisplayName(a, locale), state: st.state, notShown: ADDON_RUNNING_STATES.has(st.state) ? st.counts['not-shown'] ?? 0 : 0,
           ...(into && into.id !== base.id ? { mergedElsewhere: true } : {}),
           // 第 3 期 C5:这个原插件这一版说已含它、本机这份改过 → 照常跑,信里另说一句「原版这一版已经有类似的功能」
           ...(ADDON_RUNNING_STATES.has(st.state) && st.absorbed?.kind === 'similar' && st.absorbed.base.id === base.id ? { similar: true } : {}),
           // 样例核对不了(选择读不出来,F2 返修第二轮):算「没在跑」,不写「还在核对」
           ...(st.state === 'sample-checking' && st.sample?.kind === 'checking' && st.sample.stalled ? { sampleStalled: true } : {}),
-        }]
+        }
+        const bucket = addonSummaryBucket(row)
+        if (bucket || row.notShown || row.similar) scopeParts.push(JSON.stringify([base.id, a.id, a.version, bucket, row.notShown, !!row.similar]))
+        return [row]
       }),
     })
     covered.push(...items)
@@ -1710,13 +1719,14 @@ function sendSummary(): void {
     if (!done.length && !drop.length && !sent) return
     updateJson<Upgrades>(ADDON_UPGRADES_KEY, parseUpgrades, emptyUpgrades, (x) => {
       let n = 0
-      if (sent && x.letter?.idempotencyKey === sent) { delete x.letter; n++ }
+      if (sent && x.letters?.some((l) => l.idempotencyKey === sent)) { delete x.letters; n++ }
       for (const id of drop) if (hasOwn(x.items, id)) { delete x.items[id]; n++ }
       for (const [id, it] of done) {
         const cur = hasOwn(x.items, id) ? x.items[id] : undefined
         if (cur && cur.base === it.base && cur.from === it.from && cur.to === it.to && cur.at === it.at) { delete x.items[id]; n++ }
       }
       if (!n) return false
+      if (!Object.keys(x.items).length) delete x.letters
     })
   }
   covered.push(...quiet)
@@ -1738,10 +1748,12 @@ function sendSummary(): void {
   for (const [base, result] of results) scopeParts.push(JSON.stringify([base.id, result]))
   for (const [addon, base] of told) scopeParts.push(JSON.stringify([addon.id, base.id, 'merged']))
   const scope = scopeParts.sort().join('\n')
-  const idempotencyKey = u.letter?.scope === scope ? u.letter.idempotencyKey : `addon.summary.${nanoid()}`
-  if (u.letter?.scope !== scope && !setRaw(ADDON_UPGRADES_KEY, JSON.stringify({ ...u, letter: { scope, idempotencyKey } }))) {
-    failed()
-    return
+  const pending = u.letters?.find((l) => l.scope === scope)
+  const idempotencyKey = pending?.idempotencyKey ?? `addon.summary.${nanoid()}`
+  if (!pending) {
+    u.letters ??= []
+    u.letters.push({ scope, idempotencyKey })
+    if (!setRaw(ADDON_UPGRADES_KEY, JSON.stringify(u))) { failed(); return }
   }
   void sendInbox(sender, letter.title, letter.body, idempotencyKey, slow).then((ok) => {
     if (!ok) { failed(); return }
