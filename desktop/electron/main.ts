@@ -4251,8 +4251,7 @@ app.whenReady().then(async () => {
       syncRecords: syncRecordSink,
       contentSync: {
         // 卡三 §7:roots / claim / changed 套上最低 Extend 版本闸(低于记下的版本:roots 回空,claim / changed 抛 extend_too_old)
-        ...gateLegacyContentSync(legacyHumanGate, async () => {
-          const cfg=await readAmadeusConfig()
+        ...gateLegacyContentSync(legacyHumanGate, readAmadeusConfig, (cfg) => {
           return contentSyncRoots(forsionWorkspaceDir(),tanguDataDir(),syncVaultRoot(cfg)) // 切库不换同步根(vaultList.ts)
         }, contentSyncOwnership({
           accountId: () => { const c = loadTanguCreds(); return forsionAccountId(c.cloudUrl || '', c.token || '') },

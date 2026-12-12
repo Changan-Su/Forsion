@@ -2,8 +2,10 @@ import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest'
 import {createHash} from 'node:crypto'
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,readdirSync,rmSync,existsSync,symlinkSync,renameSync,lstatSync,realpathSync} from 'node:fs'
 import {tmpdir} from 'node:os'
-import {join,dirname} from 'node:path'
+import {basename,join,dirname} from 'node:path'
 import type { CloudHost } from './cloudHost'
+import { createLegacyHumanGate,gateLegacyContentSync } from './legacyHumanGate'
+import { syncVaultRoot } from './amadeus/vaultList'
 const mutation = vi.hoisted(() => ({ beforeTemp: undefined as (() => void) | undefined, afterWrite: undefined as (() => void) | undefined }))
 vi.mock('node:crypto', async (importOriginal) => {
  const crypto = await importOriginal<typeof import('node:crypto')>()
@@ -51,6 +53,42 @@ it('materializes the Human root before an external or still-starting engine can 
  expect(readFileSync(join(human,'MEMORY.md'),'utf8')).toBe('existing')
  expect(readFileSync(new URL('./main.ts',import.meta.url),'utf8')).toContain('return contentSyncRoots(forsionWorkspaceDir(),tanguDataDir(),syncVaultRoot(cfg))')
 })
+it('keeps vault roots available and warns once when Human creation fails',()=>{
+ const workspace=join(home,'work'),data=join(home,'data'),vault=join(home,'vault'),human=join(data,'human')
+ mkdirSync(data);writeFileSync(human,'occupied')
+ const warn=vi.spyOn(console,'warn').mockImplementation(()=>{})
+ try{
+  for(let i=0;i<2;i++)expect(contentSyncRoots(workspace,data,vault)).toEqual([
+   {prefix:'',root:workspace},{prefix:'agents',root:join(data,'agents')},{prefix:'human',root:human},{prefix:'Amadeus',root:vault},
+  ])
+  expect(warn).toHaveBeenCalledOnce()
+  expect(readFileSync(human,'utf8')).toBe('occupied')
+  rmSync(human)
+  contentSyncRoots(workspace,data,vault)
+  expect(lstatSync(human).isDirectory()).toBe(true)
+ }finally{warn.mockRestore()}
+})
+it('returns no roots and creates no Human directory if the gate closes during the config read',async()=>{
+ const gate=createLegacyHumanGate(()=>home),workspace=join(home,'work'),data=join(home,'data'),vault=join(home,'vault')
+ gate.setLoadedExtend('1.0.0')
+ await gate.retire({minExtend:'1.0.0'})
+ let release!:(cfg:{syncVault:string})=>void
+ const config=new Promise<{syncVault:string}>(resolve=>{release=resolve})
+ const readConfig=vi.fn(()=>config)
+ const seam=gateLegacyContentSync(gate,readConfig,cfg=>{
+  return contentSyncRoots(workspace,data,syncVaultRoot(cfg))
+ },{claim:async()=>{},changed:async()=>{}})
+ const pending=seam.roots()
+ expect(readConfig).toHaveBeenCalledOnce()
+ gate.setLoadedExtend('0.9.0')
+ release({syncVault:vault})
+ expect({roots:await pending,created:existsSync(join(data,'human'))}).toEqual({roots:[],created:false})
+ expect(await seam.roots()).toEqual([])
+ expect(readConfig).toHaveBeenCalledOnce()
+ gate.setLoadedExtend('1.0.0')
+ expect(await seam.roots()).toContainEqual({prefix:'Amadeus',root:vault})
+ expect(lstatSync(join(data,'human')).isDirectory()).toBe(true)
+})
 it('local human writes use the same engine memory lock',async()=>{
  const dir=join(home,'human');mkdirSync(dir);writeFileSync(join(dir,'.memory.lock'),'busy')
  let committed=false;await expect(withContentWriteLock(join(dir,'CALENDAR.db'),home,()=>{committed=true})).rejects.toThrow('locked');expect(committed).toBe(false)
@@ -90,6 +128,37 @@ it.each(['human','agents'])('locks a canonical file when the %s root itself is l
  writeFileSync(join(dir,'.memory.lock'),'busy')
  await expect(withContentWriteLock(file,home,commit)).rejects.toThrow('locked')
  expect(commit).not.toHaveBeenCalled()
+})
+it('keeps the per-table lock when a linked Human root points at an Amadeus vault',async()=>{
+ const vault=join(home,'vault'),human=join(home,'human')
+ mkdirSync(vault);symlinkSync(vault,human,'junction')
+ const root=realpathSync.native(vault),memory=join(root,'.memory.lock')
+ for(const rel of ['Tasks.db','nested/CALENDAR.db','WidgetData/clock/other.db','.account-settings/Tasks.db']){
+  const file=join(root,rel),lock=join(dirname(file),'.'+basename(file)+'.lock')
+  mkdirSync(dirname(file),{recursive:true});writeFileSync(file,'table')
+  await withContentWriteLock([file,join(human,rel)],home,()=>{
+   expect(existsSync(lock)).toBe(true)
+   expect(existsSync(memory)).toBe(false)
+  })
+  expect(existsSync(lock)).toBe(false)
+ }
+ for(const rel of ['WidgetData/clock/data.db','CALENDAR.db','MEMORY.md']){
+  const file=join(root,rel)
+  await withContentWriteLock(file,home,()=>{
+   expect(existsSync(memory)).toBe(true)
+   expect(existsSync(join(dirname(file),'.'+basename(file)+'.lock'))).toBe(false)
+  })
+ }
+})
+it('keeps the requested Human filename when native realpath returns different casing',async()=>{
+ const human=join(home,'human')
+ mkdirSync(human)
+ const root=realpathSync.native(human),calendar=join(root,'CALENDAR.db'),native=realpathSync.native
+ writeFileSync(calendar,'calendar')
+ const lookup=vi.spyOn(realpathSync,'native').mockImplementation(p=>p===calendar?join(root,'Calendar.db'):native(p))
+ try{
+  await withContentWriteLock(calendar,home,()=>expect(existsSync(join(root,'.memory.lock'))).toBe(true))
+ }finally{lookup.mockRestore()}
 })
 it('uses the real row merger for two independently edited calendars',()=>{
  const db=(ids:string[])=>JSON.stringify({version:2,name:'Calendar',columns:[{id:'n',name:'Name',type:'text'}],rows:ids.map(id=>({id,cells:{n:id}}))})

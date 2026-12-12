@@ -117,6 +117,8 @@ const corruptConfigPrefix = (file: string): string => `${file}.corrupt-`
 
 async function missingConfig(file: string): Promise<StoredConfig> {
   try {
+    // readFile 也会对悬空链接报 ENOENT。目录项还在就不能用空配置替换它。
+    if (lstatSync(file, { throwIfNoEntry: false })) throw new Error('amadeus-config-unreadable')
     const prefix = path.basename(corruptConfigPrefix(file))
     const names = await fs.readdir(path.dirname(file))
     // Startup can be interrupted between quarantining the file and writing the replacement.

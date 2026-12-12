@@ -4,7 +4,7 @@ import { commitSettingsRecovery } from './settingsRecoveryCommit'
 import { execFile } from 'node:child_process'
 import { isDeepStrictEqual, promisify } from 'node:util'
 import { createHash } from 'node:crypto'
-import { isAbsolute,join,relative,sep } from 'node:path'
+import { basename,dirname,isAbsolute,join,relative,sep } from 'node:path'
 import { diff3Merge } from 'node-diff3'
 import { withDbLock } from './amadeus/fs/dbLock'
 import { withTextWriteLock } from './amadeus/fs/vaultHandlers'
@@ -18,16 +18,24 @@ import type { MirrorRetirementPatch, SyncOwnershipV2 } from './amadeus/settings'
 import { defaultSyncOwnership } from './amadeus/cloudSeam'
 import { parseSyncShadow,syncShadowVersionOf,humanShadowKeyUsed,type SyncShadowVersion } from '../../tangu-agent/src/contracts/agentSyncShadow'
 import { HUMAN_LIBRARY_MARKER,parseHumanLibraryMarker,serializeHumanLibraryMarker,parseWidgetPurgeIntents,WIDGET_PURGE_INTENTS,type WidgetPurgeIntent } from '../../tangu-agent/src/contracts/humanLibrary'
-import { RETIRED_BUILTIN_AGENT_SLUGS,agentSlugLocalOnly,dropForgottenFacts,mergeAgentSyncContent,isSettingsPath,mergeTombstoneLists,parseAgentContentPath,parseTombstones,sameTombstones,serializeTombstones,validAgentSyncSlug,MEMORY_TOMBSTONES,type WireTombstone } from '../../tangu-agent/src/contracts/agentSyncRules'
+import { HUMAN_SYNC_FILES,RETIRED_BUILTIN_AGENT_SLUGS,agentSlugLocalOnly,dropForgottenFacts,mergeAgentSyncContent,isSettingsPath,isWidgetDataPath,mergeTombstoneLists,parseAgentContentPath,parseTombstones,sameTombstones,serializeTombstones,validAgentSyncSlug,MEMORY_TOMBSTONES,type WireTombstone } from '../../tangu-agent/src/contracts/agentSyncRules'
 const mergeText3=(ours:string,base:string,theirs:string)=>mergeText3With(ours,base,theirs,diff3Merge)
 const sha256=(b:Buffer|string)=>createHash('sha256').update(b).digest('hex')
 
 export { canonRoot,contentSyncOwned,contentSyncOwnedStrict } from './legacySyncOwnership'
 
+let warnedHumanRoot=false
 export function contentSyncRoots(workspace:string,memoryBase:string,vault?:string){
   const human=join(memoryBase,'human')
   // external 没有本机引擎初始化目录,托管引擎也可能还没启动。Extend 拿到根就会核目录身份。
-  mkdirSync(human,{recursive:true,mode:0o700})
+  try{mkdirSync(human,{recursive:true,mode:0o700})}
+  catch(error){
+    // 仍返回完整根清单,由 Extend 核验各根。每次都重试,只记一次错误码。
+    if(!warnedHumanRoot){
+      warnedHumanRoot=true
+      console.warn('[content-sync] Cannot create Human directory',(error as NodeJS.ErrnoException).code)
+    }
+  }
   return [{prefix:'',root:workspace},{prefix:'agents',root:join(memoryBase,'agents')},
     {prefix:'human',root:human},{prefix:'Amadeus',root:vault??join(workspace,'Amadeus')}]
 }
@@ -117,27 +125,39 @@ export async function withContentWriteLock(abs:string|string[],memoryBase:string
   // Extend 传真实路径,本机数据目录可能走软链。未创建的分区也按已有前缀解链,同一目录只拿一次锁。
   const rawHuman=join(memoryBase,'human'),rawAgents=join(memoryBase,'agents')
   const human=realPathLoose(rawHuman)??rawHuman,agents=realPathLoose(rawAgents)??rawAgents
-  const memoryRoots=new Set<string>(),projections=new Set<string>(),databases:string[]=[]
+  const memoryRoots=new Set<string>(),projections=new Set<string>(),databases=new Set<string>()
   function inside(root:string,file:string){
     const rel=relative(root,file)
     return isAbsolute(rel)||rel==='..'||rel.startsWith('..'+sep)?undefined:rel
   }
   for(const p of paths){
-    const physical=realPathLoose(p)??p
-    const rel=inside(human,physical)??inside(rawHuman,p)
+    // 和 dbLockPath 一样只解目录,保留写入名(Windows 解整个文件会改掉 CALENDAR.db 的大小写)。
+    const physical=join(realPathLoose(dirname(p))??dirname(p),basename(p))
+    const rel=(inside(human,p)??inside(rawHuman,p)??inside(human,physical))?.split(sep).join('/')
+    // human 可能链接到智库。只有 Human 自己的文件走目录锁,普通表仍与编辑器共用逐文件锁。
+    const [partition,account,...tail]=rel?.split('/')??[]
+    const accountSettings=partition===SETTINGS_ACCOUNT_PARTITION&&/^[a-f0-9]{32}$/.test(account)
+      &&(!tail.length||isSettingsPath('Settings/'+tail.join('/')))
+    const humanFile=rel!==undefined&&((HUMAN_SYNC_FILES as readonly string[]).includes(rel)||isWidgetDataPath(rel))
+    if(accountSettings||humanFile&&existsSync(human)){
+      memoryRoots.add(human)
+      if(rel==='MEMORY.md')projections.add(human)
+      continue
+    }
     const [slug,...rest]=rel===undefined?(inside(agents,physical)??inside(rawAgents,p)??'').split(sep):[]
-    const base=rel!==undefined?human:slug?join(agents,slug):null
-    if(base&&(rel?.split(sep)[0]===SETTINGS_ACCOUNT_PARTITION||existsSync(base))){
-      const key=slug?realPathLoose(base)??base:human
+    const base=slug&&join(agents,slug)
+    if(base&&existsSync(base)){
+      const key=realPathLoose(base)??base
       memoryRoots.add(key)
-      if((rel??rest.join(sep))==='MEMORY.md')projections.add(key)
-    }else if(/\.db$/i.test(p))databases.push(p)
+      if(rest.join(sep)==='MEMORY.md')projections.add(key)
+    }else if(/\.db$/i.test(p))databases.add(physical)
   }
   const bases=[...memoryRoots].sort()
   // 记忆仓库提交到一半断了(状态写了、MEMORY.md 还没换):这时盘上那份是旧的,照它合出来的写下去,引擎下次读会判成要人工恢复。
   // 先不写,等引擎自己补完那半(它下次读记忆时就补),下一轮重读重合
   const memory=()=>bases.reduceRight<()=>void>((next,base)=>()=>withContentMemoryLock(base,next),()=>{for(const base of projections)refuseMidCommit(base);commit()})()
-  const db=()=>databases.reduceRight<()=>Promise<void>>((next,p)=>()=>withDbLock(p,next),async()=>memory())()
+  // 混合批次统一先拿文本锁,再按物理路径排序拿表锁,最后按目录排序拿记忆锁。
+  const db=()=>[...databases].sort().reduceRight<()=>Promise<void>>((next,p)=>()=>withDbLock(p,next),async()=>memory())()
   await withTextWriteLock(paths,db)
 }
 

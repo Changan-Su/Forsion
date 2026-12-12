@@ -5,7 +5,7 @@
  * - syncOwnershipV2 落盘:读坏的配置不当成「没认领」,也不被这一写盖掉;别的账号、条目同步注册表原样留着。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join, parse, resolve } from 'node:path'
@@ -482,6 +482,21 @@ describe('card 3: human handover generation and handoverHuman (12-09)', () => {
     writeFileSync(join(dir, 'amadeus-config.json.corrupt-fixture'), '{')
     await expect(bumpSyncOwnershipHumanGeneration(A)).rejects.toThrow('amadeus-config-unreadable')
     expect(existsSync(join(dir, 'amadeus-config.json'))).toBe(false)
+  })
+  it('refuses a legacy handover through a dangling config link without replacing it', async () => {
+    const file = join(dir, 'amadeus-config.json'), target = join(dir, 'missing.json')
+    mkdirSync(join(dir, 'content-sync'))
+    writeFileSync(join(dir, 'content-sync', cloudAccountNamespace(A) + '.json'), '{"owned":true}')
+    symlinkSync(target, file, 'file')
+    const link = readlinkSync(file)
+    await expect(bumpSyncOwnershipHumanGeneration(A)).rejects.toThrow('amadeus-config-unreadable')
+    await expect(readLegacyEntryRoots(A)).rejects.toThrow('amadeus-config-unreadable')
+    expect(lstatSync(file).isSymbolicLink()).toBe(true)
+    expect(readlinkSync(file)).toBe(link)
+    expect(existsSync(target)).toBe(false)
+    rmSync(file)
+    expect(await readLegacyEntryRoots(A)).toEqual([])
+    expect(await bumpSyncOwnershipHumanGeneration(A)).toBe(1)
   })
   it.each(['relative', vaultA + '\0bad'])('refuses an invalid legacy root %j before canonicalizing it', async root => {
     mkdirSync(join(dir, 'content-sync'))
