@@ -2,6 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { startRun } from './agentRunService'
 import { connectionTarget } from './engine/targets'
 import { __resetClientSurfacesForTest, registerClientSurface } from './clientSurfaces'
+import { uiRendererCapabilities } from './uiRendererCapabilities'
+
+// 各端的渲染能力清单由 uiRendererCapabilities.test.ts 逐项钉死;这里只钉「startRun 把它原样带上、排在 marketplace 卡之后」,
+// 不再抄一份清单(新增能力时这里曾漏改)。
+const DESKTOP = ['marketplace-cards.v2', ...uiRendererCapabilities('desktop')]
+const WEB = ['marketplace-cards.v2', ...uiRendererCapabilities('web')]
 
 const cfg = {
   backendUrl: 'https://example.test',
@@ -38,27 +44,27 @@ describe('startRun client tag', () => {
 
   it('desktop 声明原生 Intelligent UI 渲染能力与小组件', async () => {
     const body = await sentBody()
-    expect(body.client_capabilities).toEqual(['marketplace-cards.v2', 'intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-libs.v1', 'widget.v1'])
+    expect(body.client_capabilities).toEqual(DESKTOP)
   })
 
   it('web 有 Intelligent UI、没有小组件(引擎在云端,没有 agents/ 文件夹)', async () => {
     vi.stubGlobal('window', { tangu: { cloudWeb: true } })
-    expect((await sentBody()).client_capabilities).toEqual(['marketplace-cards.v2', 'intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-libs.v1'])
+    expect((await sentBody()).client_capabilities).toEqual(WEB)
   })
 
   it('移动端只报原生卡能力:不报 HTML 卡库与小组件，也不发 app 卡目录(#1085)', async () => {
     vi.stubGlobal('window', { tangu: { mobile: true } })
     const body = await sentBody()
-    expect(body.client_capabilities).toEqual(['marketplace-cards.v2', 'intelligent-ui.v1', 'intelligent-ui.v2'])
+    expect(body.client_capabilities).toEqual(['marketplace-cards.v2', ...uiRendererCapabilities('mobile')])
     expect(body).not.toHaveProperty('ui_cards')
   })
 
   it('client_capabilities 取请求时已注册能力面的并集', async () => {
     let on = false
     registerClientSurface('phone', { capabilities: () => (on ? ['phone.intents'] : []), exec: () => {} })
-    expect((await sentBody()).client_capabilities).toEqual(['marketplace-cards.v2', 'intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-libs.v1', 'widget.v1'])
+    expect((await sentBody()).client_capabilities).toEqual(DESKTOP)
     on = true // 移动端开关随时会变:不能在注册时冻结
     vi.mocked(fetch).mockClear()
-    expect((await sentBody()).client_capabilities).toEqual(['phone.intents', 'marketplace-cards.v2', 'intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-libs.v1', 'widget.v1'])
+    expect((await sentBody()).client_capabilities).toEqual(['phone.intents', ...DESKTOP])
   })
 })

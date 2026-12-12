@@ -8,6 +8,7 @@ import { createRoot, type Root } from 'react-dom/client'
 const m = vi.hoisted(() => ({
   state: { pages: ['Notes/A.md'], files: ['Plans/Release flow.excalidraw.md', 'Plans/x.png'], vaultRoot: '/v' },
   openNote: vi.fn(() => Promise.resolve()),
+  followFile: vi.fn((_path: string, _params?: unknown, _newTab?: boolean) => false),
 }))
 vi.mock('../stores/appStore', () => ({ useApp: { getState: () => ({}) } }))
 vi.mock('../services/engine/targets', () => ({ refForSession: () => ({ kind: 'local' }) }))
@@ -18,6 +19,8 @@ vi.mock('../amadeus/store/pageStore', () => ({
   usePageStore: Object.assign((sel: (s: typeof m.state) => unknown) => sel(m.state), { getState: () => m.state }),
 }))
 vi.mock('../amadeusNav', () => ({ openNote: m.openNote, openNoteAtHeading: vi.fn(), openNoteAtBlock: vi.fn() }))
+// Clicks first try the link-follow route (an open view of that file); openNote is the fallback.
+vi.mock('../linkNavigation', () => ({ followFile: m.followFile }))
 import { ChatWikiLink } from './ChatWikiLink'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -44,7 +47,16 @@ describe('ChatWikiLink × 白板', () => {
     const a = el.querySelector('a.wikilink') as HTMLAnchorElement | null
     expect(a?.dataset.wiki).toBe('Plans/Release flow.excalidraw.md')
     await act(async () => { a!.click(); await new Promise((r) => setTimeout(r, 0)) })
+    expect(m.followFile.mock.calls[0]?.[0]).toBe('Plans/Release flow.excalidraw.md')
     expect(m.openNote).toHaveBeenCalledWith('Plans/Release flow.excalidraw.md', undefined)
+  })
+
+  it('link-follow 接手了白板 → 不再另开 openNote', async () => {
+    m.followFile.mockReturnValueOnce(true)
+    const a = mount('Plans/Release flow.excalidraw.md').querySelector('a.wikilink') as HTMLAnchorElement
+    await act(async () => { a.click(); await new Promise((r) => setTimeout(r, 0)) })
+    expect(m.followFile).toHaveBeenCalledTimes(1)
+    expect(m.openNote).not.toHaveBeenCalled()
   })
 
   it('库绝对路径同样认;库里没有的白板照旧是灰的未解析', () => {

@@ -8,8 +8,7 @@
    避免同向提亮后发灰。
    侧栏比主区还暗的暗色（经典 d3、墨色，2026-10-03 起）里纸面色只比侧栏亮一小档、读不出是一张卡，
    由 skins.css 在那两块声明 --sidebar-card-bg（= 卡片色）接管；新增「侧栏最深」的暗色时同样要声明，
-   check:chatside 31b 逐套背景色量这一档。
-   genesis-glass 仍由主题自己的 ::before 材质分档接管，不消费这个实色。 */
+   check:chatside 31b 逐套背景色量这一档。 */
 .dv-groupview:has(.wb-tab--icon) .t2-chat-view,
 .dv-render-overlay:is([data-lcl-loc="left"], [data-lcl-loc="right"]) .t2-chat-view {
   --t2c-card-surface: var(--sidebar-card-bg, var(--bg));
@@ -390,8 +389,7 @@
 
 /* steer 等待区:输入卡上方的「待注入」队列;注入(turn_boundary)即整块消失、消息在对话区出现。
  * 和审批托盘一样悬浮在正文之上 → 底色必须不透明(10-25 用户报「插话面板变成透明的」:原来垫的是 0.04 的
- * --overlay-light,正文从底下滚过去就透出来)。「还没进对话」由淡色字表达;内容卡不描边(DESIGN §5)。
- * glass 主题的磨砂在 genesis-glass/theme.css 3.5 段。 */
+ * --overlay-light,正文从底下滚过去就透出来)。「还没进对话」由淡色字表达;内容卡不描边(DESIGN §5)。 */
 .t2c-steer {
   position: relative;
   display: flex; flex-direction: column; gap: 2px;
@@ -434,7 +432,7 @@
 .t2c-pill.mode-pill-btn[data-danger].is-open { background: color-mix(in srgb, var(--danger) 16%, transparent); }
 
 /* 审批托盘(ApprovalTray):待批审批攒在输入卡上沿。和输入卡一样悬浮在正文之上 → 底色必须不透明
- * (正文从底下滚过去;glass 主题的磨砂在 genesis-glass/theme.css 3.5 段)。它是「需要用户拍板的动作卡」,
+ * (正文从底下滚过去)。它是「需要用户拍板的动作卡」,
  * 按 DESIGN §5 保留描边;内嵌的 .approval-card 去掉自己的框与影,免得卡套卡。 */
 .t2c-apv {
   position: relative;

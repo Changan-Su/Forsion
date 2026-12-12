@@ -83,12 +83,28 @@
   // 只回报一次;兜底:某个外链脚本既不 load 也不 error 时,4s 后照当时的样子回报(引擎那头一张卡最多给 6s)。
   let reported = false
   let settleTimer = 0
-  function report() {
+  // 「空白」不凭一次采样下结论:初始化后晚一点才画的卡(setTimeout / rAF 动画 / 图表库异步出图)在 250ms 那一刻还是空的,
+  // 一判就是好卡挂报错 + 白花一次修复(Codex 评审 12-11)。第一次看着空白时再观察 BLANK_GRACE_MS,其间画出来了报 ready、
+  // 冒出错误报 error,到点仍空才报 blank。引擎收尾最多等 3s,这段宽限要比它短,否则真空白的卡永远赶不上修复。
+  // 宽限的截止是**绝对**的:从初始化开始(终稿接上 / 文档 load)起 2s,不从第一次看着空白算 —— 否则 module 慢一点就拖过引擎那 3s。
+  // 4s 兜底(外链脚本不 load 也不 error)不再宽限,当场定案。宽限期里帧没了布局(会话面板被藏起来):判不了,接着等,别当成看得见。
+  const BLANK_GRACE_MS = 2000
+  let initAt = 0
+  let blankSeen = false
+  function report(final) {
     if (reported) return
+    const now = Date.now()
+    if (!initAt) initAt = now
+    if (!errs.length && final !== true && now < initAt + BLANK_GRACE_MS) {
+      const noLayout = !window.innerWidth || !window.innerHeight
+      if ((blankSeen && noLayout) || !hasVisible()) { blankSeen = true; clearTimeout(settleTimer); settleTimer = setTimeout(report, 250); return }
+    }
+    const blank = !errs.length && !hasVisible()
     reported = true
     collecting = false
     clearTimeout(settleTimer)
-    const blank = !errs.length && !hasVisible()
+    // 宽限期里才画出来的、高度没变的:measure 没机会报 first-visible,终态之前补上(帧没有布局的不算看得见,hasVisible 对它是「不判」)
+    if (window.innerWidth && window.innerHeight) noteVisible()
     const first = errs.find((e) => e.stage === 'csp') || errs[0]
     send({
       type: 'sketch-receipt', rev: REV,
@@ -196,7 +212,8 @@
         document.dispatchEvent(new Event('DOMContentLoaded')); window.dispatchEvent(new Event('load')); measure()
         Promise.all(external).then(settle)
       }
-      settleTimer = setTimeout(report, 4000)
+      initAt = Date.now()
+      settleTimer = setTimeout(() => report(true), 4000)
       if (pending.length) Promise.all(pending).then(ready)
       else ready()
     }
@@ -258,6 +275,21 @@
     if (tabs[next]) selectTab(tabs[next])
   })
 
+  // Wheel over the card, forwarded to the host (12-11). A wheel event inside this frame never reaches the chat outside:
+  // scroll chaining still moves the chat, but the chat cannot tell a reader scrolled, keeps following the bottom and is
+  // pulled back down as soon as content grows. Only the direction goes out, at most once a frame; the host re-dispatches
+  // it as a bubbling wheel on the iframe element. Pinch zoom (ctrl + wheel) is not reading.
+  let wheelDir = 0, wheelFrame = 0
+  window.addEventListener('wheel', (event) => {
+    if (!event.isTrusted || !event.deltaY || event.ctrlKey) return // card script cannot fake a reader's gesture
+    const dir = event.deltaY < 0 ? -1 : 1
+    if (wheelFrame && dir === wheelDir) return
+    wheelDir = dir
+    cancelAnimationFrame(wheelFrame)
+    wheelFrame = requestAnimationFrame(() => { wheelFrame = 0 })
+    send({ type: 'sketch-wheel', dir })
+  }, { passive: true, capture: true })
+
   function ready() {
     window.__fsLoadedAt = Date.now() // 台架用:整张卡只加载一次(草稿 → 终稿不重载)
     if (window.ResizeObserver) new ResizeObserver(measure).observe(document.body)
@@ -269,6 +301,6 @@
   window.addEventListener('load', () => {
     measure()
     // 只认文档自己那一次 load(终稿补发的合成 load 也会走到这里,那时 loadedAt 早有了)
-    if (!loadedAt) { loadedAt = Date.now(); if (probeWanted) settle() }
+    if (!loadedAt) { loadedAt = Date.now(); if (!initAt) initAt = loadedAt; if (probeWanted) settle() }
   })
 })()

@@ -87,9 +87,11 @@ export function blankDrawing(sceneJson: string): string {
 
 /** 空场景,照插件的 BLANK_DRAWING(constants.ts:460)。
  *  刻意手写而不引 @excalidraw/excalidraw:新建画板走的是 slash 菜单那条路,那条路径不该把 1MB 的
- *  画布包拽进主 chunk。白底是插件同款缺省,暗色由 <Excalidraw theme="dark"> 自己反相。 */
+ *  画布包拽进主 chunk。
+ *  底色 transparent = 「跟纸面」(Xuan 白板体验方案 12-11):画布不画底,透出纸面色(亮 / 暗、配色都跟着走),
+ *  导出时 Xuan 按当时的纸面色填底。以前写死的 #ffffff 在老文件里原样保留,不迁移(分不出是模板写的还是用户选的)。 */
 export const BLANK_SCENE_JSON =
-  '{"type":"excalidraw","version":2,"source":"Forsion Amadeus","elements":[],"appState":{"gridSize":null,"viewBackgroundColor":"#ffffff"}}'
+  '{"type":"excalidraw","version":2,"source":"Forsion Amadeus","elements":[],"appState":{"gridSize":null,"viewBackgroundColor":"transparent"}}'
 
 /** 与插件 sceneDataUtils.ts:117-127 同款。分块纯属美观(免得 Obsidian 编辑器里出现一行几十 KB),
  *  解压侧本就先剥换行、不分块也能读 —— 但按它的 256 + 空行分,同一文件在两边来回存才不产生假 diff。 */

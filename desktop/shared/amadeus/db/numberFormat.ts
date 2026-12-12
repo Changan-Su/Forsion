@@ -7,7 +7,7 @@
  *     这条不是优化而是正确性 —— 全表默认加千分位会让既有仪器(erp.check E3 断言 `'112000'`)
  *     与用户既有观感一起变,且「没配过格式的列突然多出逗号」本身就是 bug。
  *
- *  渲染层与公开分享页共用;不在 tangu-agent/scripts/sync-db-shared.mjs 的 FILES 表里(引擎不渲染)。 */
+ *  渲染层与公开分享页共用。 */
 import type { CellValue } from './schema'
 
 /** 列上与数字格式相关的三个字段(DbColumn 的子集;调用方直接传整列即可)。 */

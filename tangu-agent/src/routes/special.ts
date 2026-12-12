@@ -10,6 +10,7 @@
  *   POST     /agent/special/muse/todos/inject { todoIds, sessionId }  注入选中 TODO 到会话并起 run
  *   GET      /agent/special/muse/status                Muse 运行态 + 本窗口预算余量
  *   POST     /agent/special/muse/wake                  面板「叫醒」:下一次巡检当作到点(清休眠、不看心跳与运行时段;额度 / 次数 / 让位 / 急停照守;只认本机)
+ *   GET      /agent/special/muse/runtime               最近 20 轮的用量和配置快照（本机）
  *   GET      /agent/special/muse/rounds?limit=3        最近几轮周期(怎么醒的 / 用时 / 写了几个文件 / 提了几条待办;只认本机)
  *   GET      /agent/special/muse/space                 今日简报的有效布局(卜算子那份 × 你的摆放合成,契约 contracts/museSpace.ts;只认本机)
  *   POST     /agent/special/muse/space/placement { expectedRev, op }  你在页上做的一下(挪 / 藏 / 显 / 添加 / 接受 / 拒绝提议 / 恢复默认):
@@ -50,6 +51,7 @@
  * 本地特性：profile.capabilities.hostExec=false（云端）一律 404；例外 = /agent/special/config(云端返回每用户的按轮 Historian 设置)。
  * 远程来源(x-forsion-remote)读 /agent/special/config 只拿最小投影(开关 + 两个节奏值,remote:true;P1 · K10b)。
  */
+import { clearMuseCache } from '../services/museCacheKeepalive.js';
 import { automationSenderError } from '../services/automationMessage.js';
 import { Router } from 'express';
 import { v4 as uuidv4 } from 'uuid';
@@ -63,7 +65,7 @@ import { parseRemoteOrigin, sanitizeRemoteAgentConfig, remoteCwdViolation, remot
 import { enqueueRun } from '../services/agentLoop.js';
 import { loadSpecialAgentsConfig, saveSpecialAgentsConfig, DEFAULT_HISTORIAN_PROMPT, legacyMusePrompt, SPECIAL_AGENTS_DEFAULTS, type SpecialAgentsConfig } from '../services/specialAgentsConfig.js';
 import { loadUserHistorianConfig, saveUserHistorianConfig, type UserHistorianConfig } from '../services/historianConfig.js';
-import { museStatus, kickMuse, getAutomationNotices, requestMuseWake, museRecentRounds } from '../services/muse.js';
+import { museStatus, kickMuse, getAutomationNotices, requestMuseWake, museRecentRounds, museRuntimeLog } from '../services/muse.js';
 import { listActiveStarters, markStarter } from '../services/museStarters.js';
 import { listActiveSuggestions, markSuggestion } from '../services/museAutomationSuggestions.js';
 import { loadTriggers, removeTrigger, validateTriggerInput, upsertTrigger, nextRunAt, isPluginTriggerId, precheckWatchCols, needsWatchColPrecheck, triggerUnmet, triggerRev, type DbLike, type MuseTrigger } from '../services/museTriggers.js';
@@ -181,6 +183,8 @@ router.post('/agent/special/config', authMiddleware, async (req: AuthRequest, re
     // 旧自定义 muse prompt 必须在保存前捕获:保存落盘的是 normalize 后的段(已不含 prompt 键)。
     const legacy = legacyMusePrompt();
     const config = saveSpecialAgentsConfig(patch);
+    if (!config.muse.enabled || !config.muse.cacheKeepalive || !config.muse.heartbeatMinutes ||
+        patch.muse?.modelId !== undefined || patch.memory?.remember !== undefined) clearMuseCache();
     // 刚启用 Muse → 立即播种其系统 agent 文件夹(名册马上可见)并催一次巡检,免得等满一个周期。
     // modelId 空不再挡:未选模型=跟随 admin 后台默认槽,可用性由 tick 内 resolveBackgroundModelId 判定。
     if (config.muse.enabled) {
@@ -474,6 +478,16 @@ router.post('/agent/special/muse/wake', authMiddleware, async (req: AuthRequest,
     res.status(kicked ? 200 : 202).json({ status: await museStatus() });
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'wake failed' });
+  }
+});
+
+router.get('/agent/special/muse/runtime', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureLocal(res)) return;
+  if (parseRemoteOrigin(req.headers)) return void res.status(403).json({ detail: 'Only on this computer' });
+  try {
+    res.json({ rounds: await museRuntimeLog() });
+  } catch {
+    res.status(500).json({ detail: 'Muse runtime log unavailable' });
   }
 });
 

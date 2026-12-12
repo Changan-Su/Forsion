@@ -63,8 +63,8 @@ export const visionOverrideOf = (v: unknown): false | undefined => (v === false 
 
 // ⚠️ baseUrl 必须带上:能力表大半规则按 host 键(xai/dashscope/moonshot…),丢了它会退到
 // provider/model 兜底,标灰方向两头都能错(评审实证:grok off 不该亮/qwen off 不该灰)。
-const thinkLv = (provider: string | undefined, modelId: string, baseUrl?: string): ThinkingLevel[] =>
-  supportedThinkingLevels(resolveModelCapability({ provider, modelId, baseUrl }));
+const thinkLv = (provider: string | undefined, modelId: string, baseUrl?: string, hosted?: boolean): ThinkingLevel[] =>
+  supportedThinkingLevels(resolveModelCapability({ provider, modelId, baseUrl, hosted }));
 
 /** 列出 profile 可用的全部模型(字段口径见 routes/models.ts 头注)。云端出错不抛,记进 forsion.status。 */
 export async function listModelCatalog(profile: AppProfile): Promise<ModelCatalog> {
@@ -112,7 +112,7 @@ export async function listModelCatalog(profile: AppProfile): Promise<ModelCatalo
     const mType = m.modelType === 'image_gen' || m.modelType === 'asr' ? m.modelType : 'llm';
     const win = effectiveContextWindowInfo(m.id, m);
     // 思考档能力表按上游模型名匹配(目录导入的 id 是 pr-<hash>);与 agentLoop 里 clamp 用的 `apiModelId || modelId` 同口径。
-    models.push({ id: m.id, name: m.name || m.id, provider: m.provider || 'forsion', source: 'forsion', modelType: mType, groupId: m.groupId, groupName: m.groupName, groupSortOrder: m.groupSortOrder, sortOrder: m.sortOrder, tags: m.tags, multiplier: m.multiplier, contextWindow: win.tokens, contextWindowSource: win.source, maxContextWindow: win.max, defaultContextWindow: Math.min(win.max, defaultContextWindowCap(win.max)), supportsVision: modelSupportsVision(m.id, visionOverrideOf(m.supportsVision)), ...(mType === 'llm' ? { thinkingLevels: thinkLv(m.provider, m.apiModelId || m.id, m.defaultBaseUrl ?? m.default_base_url ?? undefined) } : {}) });
+    models.push({ id: m.id, name: m.name || m.id, provider: m.provider || 'forsion', source: 'forsion', modelType: mType, groupId: m.groupId, groupName: m.groupName, groupSortOrder: m.groupSortOrder, sortOrder: m.sortOrder, tags: m.tags, multiplier: m.multiplier, contextWindow: win.tokens, contextWindowSource: win.source, maxContextWindow: win.max, defaultContextWindow: Math.min(win.max, defaultContextWindowCap(win.max)), supportsVision: modelSupportsVision(m.id, visionOverrideOf(m.supportsVision)), ...(mType === 'llm' ? { thinkingLevels: thinkLv(m.provider, m.apiModelId || m.id, m.defaultBaseUrl ?? m.default_base_url ?? undefined, true) } : {}) });
   }
 
   // 直连模型暴露为 `<providerId>/<模型>`:裸模型名与云端托管同名时曾被下方去重吞掉 —— 前缀化后永不相撞;

@@ -1,3 +1,4 @@
+import fc from 'fast-check'
 import { describe, it, expect } from 'vitest'
 import { buildTree, mergeFdNotes, pathTo, subtreeAt, type TreeNode } from './pageTree'
 
@@ -67,4 +68,36 @@ describe('subtreeAt / pathTo(分享页折叠树)', () => {
   it('pathTo 走合并后的 .fd 容器 → 链上是 X.md 而非 X.fd', () => {
     expect(pathTo(subtreeAt(build(), 'docs'), 'docs/Diary.fd/a.md')).toEqual(['docs/Diary.md'])
   })
+})
+
+it('c3082989e • merged trees preserve every file, sibling order and orphan folders across separators', () => {
+  const name = fc.constantFrom('A', 'a', 'b', 'x.fd', '笔记', 'two words')
+  const page = fc.tuple(fc.array(name, { maxLength: 3 }), name).map(([dirs, leaf]) =>
+    [...dirs.map(d => d + '.fd'), leaf + '.md'].join('/'))
+  fc.assert(fc.property(fc.uniqueArray(page, { maxLength: 35 }), fc.boolean(), (pages, windows) => {
+    const native = (p: string) => windows ? p.replaceAll('/', '\\') : p
+    const tree = mergeFdNotes(buildTree(pages.map(native), ['empty', 'empty', 'unused.fd']))
+    const found: string[] = []
+    function visit(parent: TreeNode) {
+      for (const [i, node] of parent.children.entries()) {
+        const prev = parent.children[i - 1]
+        if (prev) expect(prev.kind === node.kind ? prev.name.localeCompare(node.name) <= 0 : prev.kind === 'folder').toBe(true)
+        if (node.kind === 'file') found.push(node.path)
+        visit(node)
+      }
+    }
+    visit(tree)
+    expect(found.sort()).toEqual(pages.map(native).sort())
+    for (const p of pages) {
+      const parts = p.split('/').slice(0, -1)
+      const chain = parts.map((_, i) => {
+        const dir = parts.slice(0, i + 1).join('/')
+        const owner = dir.slice(0, -3) + '.md'
+        return pages.includes(owner) ? native(owner) : dir
+      })
+      expect(pathTo(tree, native(p))).toEqual(chain)
+    }
+    expect(tree.children.filter(n => n.path === 'empty')).toHaveLength(1)
+    expect(find(tree, 'unused.fd')?.kind).toBe('folder')
+  }), { seed: 21092026, numRuns: 100 })
 })

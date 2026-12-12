@@ -9,6 +9,11 @@ import { getActiveSpace } from './spaceRegistry'
 import { getView } from './viewRegistry'
 import { useWorkspace } from './singleColumnStore'
 
+// The single-column menu, tab switcher and link preview share the same new-tab policy.
+export function singleColumnTabsAllowed(phone: boolean): boolean {
+  return !phone && !getActiveSpace()?.onePage
+}
+
 export function listFirstNow(): boolean {
   return !useWorkspace.getState().wideMode && listFirstNarrow()
 }

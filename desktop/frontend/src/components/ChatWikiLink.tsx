@@ -205,10 +205,14 @@ function NoteWikiLink({ inner }: { inner: string }) {
       onClick={(e) => {
         const nt = newTabOf(e) ?? (beside ? { split: true as const } : undefined) // ⌘/Ctrl+点击 → 新标签页(事件对象别带进异步回调,先取出来)
         // 懒加载防 barrel 循环,web 侧同样可用;带标题/块锚点 → 打开后滚到那个位置
-        void import('../amadeusNav').then((m) => (
-          blockId ? m.openNoteAtBlock(path, blockId, nt)
+        void import('../linkNavigation').then(async ({ followFile }) => {
+          const wikiSubpath = blockId ? `^${blockId}` : heading
+          if (followFile(path, wikiSubpath ? { wikiSubpath } : undefined, nt && 'newTab' in nt)) return
+          const m = await import('../amadeusNav')
+          return blockId ? m.openNoteAtBlock(path, blockId, nt)
             : heading ? m.openNoteAtHeading(path, heading, nt)
-              : m.openNote(path, nt)))
+              : m.openNote(path, nt)
+        })
       }}
     >
       <FileIcon kind={fileIconKind(inner, path)}>{noteText}</FileIcon>
@@ -256,6 +260,7 @@ async function openPdfCitation(path: string, page?: number, quote?: string, nt?:
     if (same && page) window.dispatchEvent(new CustomEvent('amadeus:pdf-goto', { detail: { pdfPath: path, page, q: quote } }))
     return
   }
+  if ((await import('../linkNavigation')).followFile(path, { page, q: quote }, nt?.newTab)) return
   const { openFile } = await import('../amadeusNav')
   openFile(path, { page, quote, ...nt })
 }
@@ -293,7 +298,7 @@ export async function openFileCitation(path: string, name: string, line: LineLoc
     return
   }
   const { openWsFile, hostTargetFor } = await import('../views/wsFileNav')
-  openWsFile(hostTargetFor(path, name), { ...(line ? { line: line.from, endLine: line.to } : {}), ...nt })
+  openWsFile(hostTargetFor(path, name), { link: true, ...(line ? { line: line.from, endLine: line.to } : {}), ...nt })
 }
 
 /** 媒体时刻引用点击。两个载体,按**库内/库外**分:
@@ -320,6 +325,7 @@ async function openMediaCitation(m: { abs: string; vaultRel: string | null; name
       if (same && m.loc) window.dispatchEvent(new CustomEvent('amadeus:media-goto', { detail: { path: m.vaultRel, at: m.loc.at, to: m.loc.to, handled: false } }))
       return
     }
+    if ((await import('../linkNavigation')).followFile(m.vaultRel, m.loc ? { ...m.loc } : undefined, nt?.newTab)) return
     const { openMedia } = await import('../amadeusNav')
     openMedia(m.vaultRel, m.loc ?? undefined, nt)
     return
@@ -336,7 +342,7 @@ async function openMediaCitation(m: { abs: string; vaultRel: string | null; name
     return
   }
   const { openWsFile, hostTargetFor } = await import('../views/wsFileNav')
-  openWsFile(hostTargetFor(m.abs, m.name), { ...(m.loc ? { t: m.loc.at, tTo: m.loc.to } : {}), ...nt })
+  openWsFile(hostTargetFor(m.abs, m.name), { link: true, ...(m.loc ? { t: m.loc.at, tTo: m.loc.to } : {}), ...nt })
 }
 
 /** 聊天里的普通网页链接 = 网页引用条。「应用内链接用内置浏览器打开」勾着时:点开在 Agent Desk 的

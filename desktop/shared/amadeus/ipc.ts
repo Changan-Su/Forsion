@@ -1292,7 +1292,7 @@ export interface AmadeusApi {
   readPluginData?(pluginId: string): Promise<string | null>
   /** 只读快照(插件拓展读原插件那份,2026-12-05):不存在 → null,读错误照实抛;和 readPluginData 不同,读到坏文件不记账
    *  (那份记账会让原插件下一次 saveData 先另存原件、另存不成就拒写)。可选:只有本机桌面。 */
-  peekPluginData?(pluginId: string): Promise<string | null>
+  peekPluginData?(pluginId: string, addonId?: string): Promise<string | null>
   /** 原子写某插件的私有 JSON blob。可选:非桌面宿主缺位,ctx.saveData 静默 no-op。
    *  opts.backup:写之前先把现有那份另存成 <id>.json.replaced-<时间>(拷不出来就不写、抛出去);
    *  同步拉云端那份盖「读失败后按默认值存下的」本机数据时用。 */

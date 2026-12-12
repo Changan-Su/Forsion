@@ -21,6 +21,8 @@ const TRIGGER: Record<string, Partial<AddonStateInput>> = {
   blocked: { blocked: true },
   off: { enabled: false },
   'original-only': { originalOnly: true },
+  // 第 3 期 C5:已并入原版(宿主停着它)
+  merged: { active: false, merged: true },
   faulted: { faulted: true },
   failed: { setupFailed: true },
   'base-too-old': { active: false, deps: 'too-old' },
@@ -51,16 +53,17 @@ function merge(a: Partial<AddonStateInput>, b: Partial<AddonStateInput>): AddonS
 describe('① 优先级表', () => {
   /** 定下来的先后(不从表里读:表被改了,下面逐对的那些也要红)。 */
   const order: AddonState[] = [
-    'unreadable', 'blocked', 'off', 'original-only', 'faulted', 'failed', 'base-too-old', 'base-missing', 'base-waiting', 'base-off',
+    'unreadable', 'blocked', 'off', 'original-only', 'merged', 'faulted', 'failed', 'base-too-old', 'base-missing', 'base-waiting', 'base-off',
     'sample-failed', 'sample-checking', 'mismatch', 'data-changed', 'partial', 'waiting', 'not-shown', 'unchecked', 'running',
   ]
 
   it('表的顺序就是方案定的这一串(改顺序 = 改产品口径)', () => {
     expect(ADDON_STATE_RULES.map((r) => r.state)).toEqual(order)
-    // 留位的两种在类型里、读记录时认得,但没有规则(还不计算);数据格式变了第 2 期第 2 步起有规则,排在没对上之后、少一处之前
+    // 留位的那种在类型里、读记录时认得,但没有规则(还不计算);数据格式变了第 2 期第 2 步起有规则,排在没对上之后、少一处之前;
+    // 已并入原版第 3 期 C5 起有规则,排在「只跑原版」之后、熔断之前(也必须在「原插件没在跑」之前,不然被它吞掉)
     expect(ADDON_STATES).toEqual(expect.arrayContaining(['data-changed', 'confirm', 'merged']))
     expect(new Set(ADDON_STATES).size).toBe(ADDON_STATES.length)
-    for (const s of ['confirm', 'merged'] as AddonState[]) expect(order).not.toContain(s)
+    for (const s of ['confirm'] as AddonState[]) expect(order).not.toContain(s)
   })
 
   it.each(order)('单独成立:%s', (state) => {

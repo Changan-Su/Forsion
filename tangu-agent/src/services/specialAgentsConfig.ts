@@ -88,6 +88,9 @@ export interface MuseConfig {
   /** 心跳间隔(小时;0=只在日程到期 / 规则命中时醒来)。到点即起一个周期,哪怕没有新用户活动(安静周期也记日志)。 */
   /** 心跳间隔(分钟;0=只按日程/规则醒来)。2026-09-11 由小时改分钟:旧配置的 heartbeatHours 读入时 ×60 归一,不再写回。 */
   heartbeatMinutes: number;
+  /** 实验性。仅在两次主动周期之间，复用本进程最后一轮的稳定前缀。 */
+  cacheKeepalive: boolean;
+  cacheKeepaliveMinutes: number;
   /** 通知策略:immediate=每条产出即时进收件箱;digest=攒进当日 Journal,只发日报(urgent 例外)。 */
   notify: 'immediate' | 'digest';
   /** 难活升级给哪个 agent(slug;空=由 developer_instructions 自行决定/不升级)。经 delegate 按该 agent 的模型跑。 */
@@ -200,6 +203,8 @@ export const SPECIAL_AGENTS_DEFAULTS: SpecialAgentsConfig = {
     allowedFolders: [],
     mode: 'ask',
     heartbeatMinutes: 120,
+    cacheKeepalive: false,
+    cacheKeepaliveMinutes: 20,
     notify: 'immediate',
     escalateTo: '',
     chatStarters: true,
@@ -284,6 +289,8 @@ export function normalizeConfig(raw: any): SpecialAgentsConfig {
         m.heartbeatMinutes ?? (typeof m.heartbeatHours === 'number' && Number.isFinite(m.heartbeatHours) ? Math.round(m.heartbeatHours * 60) : undefined),
         d.muse.heartbeatMinutes, 0, 10080,
       ),
+      cacheKeepalive: asBool(m.cacheKeepalive, d.muse.cacheKeepalive),
+      cacheKeepaliveMinutes: clampInt(m.cacheKeepaliveMinutes, d.muse.cacheKeepaliveMinutes, 1, 10080),
       notify: m.notify === 'digest' ? 'digest' : d.muse.notify,
       escalateTo: asStr(m.escalateTo, d.muse.escalateTo).trim().slice(0, 64),
       chatStarters: asBool(m.chatStarters, d.muse.chatStarters),

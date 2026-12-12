@@ -46,8 +46,8 @@ describe('adoptMigratedLanguage', () => {
   })
 
   it('没在用 soft 的人不动语言', () => {
-    const r = adoptMigratedLanguage(migrated, 'genesis-glass', {}, both)
-    expect(r.lang).toBe('genesis-glass')
+    const r = adoptMigratedLanguage(migrated, 'genesis-2', {}, both)
+    expect(r.lang).toBe('genesis-2')
     expect(ls[FLAG]).toBe('adopted')
   })
 

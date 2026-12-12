@@ -402,7 +402,7 @@ registerMessages({
   'ssync.err.legacySameRoot.more': { zh: '{items} 等 {n} 项', en: '{items} and others ({n} in all)' },
   'ssync.err.legacySameRoot.sep': { zh: '、', en: ', ' },
   'ssync.err.legacySameRoot.exits': { zh: '三选一：在下面「同步到网盘（原来的方式）」里去掉它对这个文件夹的同步，或者让它忽略这次范围里的内容；也可以把这次的范围收窄到它已经忽略的部分。', en: 'Pick one: under “Sync to a network drive (old setup)” below, stop it from syncing this folder or make it ignore what’s in this scope; or narrow this scope to what it already ignores.' },
-  'ssync.err.folderTargetNested': { zh: '这个文件夹和别的库、或已经用来同步的文件夹位置相同或套在一起（整个磁盘也不行），不能当去处。换一个文件夹再试。', en: 'This folder is the same as, or nested with, another vault or a folder already used for syncing (a whole disk won’t work either), so it can’t be a destination. Pick another folder.' },
+  'ssync.err.folderTargetNested': { zh: '这个文件夹和别的库、「我的资料」文件夹或已经用来同步的文件夹有重叠，换一个文件夹再试（整个磁盘也不行）。', en: 'This folder overlaps another vault, the folder for your profile files, or a folder already used for syncing, so pick another folder (a whole disk won’t work either).' },
   'ssync.err.contentSyncActive': { zh: '这个库还在用原来的同步，先不能同步到网盘，免得两边同时写。先让原来的同步不再管这个库，再试一次。', en: 'This vault is still on the old sync, so it can’t sync to a network drive yet. Two syncs writing at once would overwrite each other. Turn the old sync off for this vault first, then try again.' },
   'ssync.err.targetsUnreadable': { zh: '读不出已有的去处清单，先不动，免得和已有的去处撞在一起。稍后再试。', en: 'Couldn’t read the existing destinations, so nothing was changed in case this clashes with one. Try again later.' },
   'ssync.err.vaultListUnreadable': { zh: '读不出本机的库清单，先不动，免得和别的库撞在一起。稍后再试。', en: 'Couldn’t read the list of local vaults, so nothing was changed in case this clashes with one. Try again later.' },

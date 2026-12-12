@@ -7,7 +7,7 @@
 @property --space-ambient-top { syntax: '<color>'; inherits: true; initial-value: transparent; }
 @property --space-ambient-middle { syntax: '<color>'; inherits: true; initial-value: transparent; }
 @property --space-ambient-bottom { syntax: '<color>'; inherits: true; initial-value: transparent; }
-:root[data-theme='lovable']:where([data-ambient='on']):not([data-glass='off']) {
+:root:is([data-theme='lovable'], [data-theme='genesis-2']):where([data-ambient='on']):not([data-glass='off']) {
   /* Keep sampled hue/chroma, constrain lightness so a white video frame cannot
    * wash out dark chrome and a black image cannot darken light chrome. */
   --space-ambient-lightness: 90%;
@@ -21,9 +21,9 @@
  * (user report, 2026-10-04). 27% matches --sidebar-bg and the dark wash mixes only that colour.
  * ponytail: calibrated for the default (cream) dark background; tune per background if another one drifts.
  * Instrument: check:spaceappearance "dark chrome stays a step below the paper". */
-:root.dark[data-theme='lovable'] { --space-ambient-lightness: 27%; }
-[data-theme='lovable']:where([data-ambient='on']):not([data-glass='off']) .shell { position: relative; isolation: isolate; background: var(--sidebar-bg); }
-[data-theme='lovable']:where([data-ambient='on']):not([data-glass='off']) .shell::before {
+:root.dark:is([data-theme='lovable'], [data-theme='genesis-2']) { --space-ambient-lightness: 27%; }
+:is([data-theme='lovable'], [data-theme='genesis-2']):where([data-ambient='on']):not([data-glass='off']) .shell { position: relative; isolation: isolate; background: var(--sidebar-bg); }
+:is([data-theme='lovable'], [data-theme='genesis-2']):where([data-ambient='on']):not([data-glass='off']) .shell::before {
   content: ''; position: absolute; inset: -36px; z-index: -1; pointer-events: none;
   background:
     radial-gradient(ellipse at 5% 5%, var(--space-ambient-tint-top), transparent 65%),
@@ -31,21 +31,21 @@
     radial-gradient(ellipse at 15% 100%, var(--space-ambient-tint-bottom), transparent 65%);
   filter: blur(32px) saturate(140%); opacity: .7;
 }
-[data-theme='lovable']:where([data-ambient='on']):not([data-glass='off']) .shell::after {
+:is([data-theme='lovable'], [data-theme='genesis-2']):where([data-ambient='on']):not([data-glass='off']) .shell::after {
   content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none;
   background: linear-gradient(135deg, color-mix(in srgb, var(--bg-card) 34%, transparent), color-mix(in srgb, var(--sidebar-bg) 58%, transparent));
   backdrop-filter: blur(28px) saturate(125%);
 }
-.dark[data-theme='lovable']:where([data-ambient='on']):not([data-glass='off']) .shell::after {
+.dark:is([data-theme='lovable'], [data-theme='genesis-2']):where([data-ambient='on']):not([data-glass='off']) .shell::after {
   background: linear-gradient(135deg, color-mix(in srgb, var(--sidebar-bg) 46%, transparent), color-mix(in srgb, var(--sidebar-bg) 58%, transparent));
 }
-[data-theme='lovable']:where([data-ambient='on']):not([data-glass='off']) .rb,
-[data-theme='lovable']:where([data-ambient='on']):not([data-glass='off']) .shell-top,
-[data-theme='lovable']:where([data-ambient='on']):not([data-glass='off']) .shell-work,
-[data-theme='lovable']:where([data-ambient='on']):not([data-glass='off']) .t2s-side,
-[data-theme='lovable']:where([data-ambient='on']):not([data-glass='off']) .dockview-theme-lcl .dv-groupview,
-[data-theme='lovable']:where([data-ambient='on']):not([data-glass='off']) .dockview-theme-lcl :is(.dv-groupview:not(:has(.wb-tab--icon)) .dv-content-container, .dv-render-overlay:is([data-lcl-loc="main"], [data-lcl-loc="bottom"])) { background: transparent; }
-[data-theme='lovable']:where([data-ambient='on']):not([data-glass='off']) .dockview-theme-lcl {
+:is([data-theme='lovable'], [data-theme='genesis-2']):where([data-ambient='on']):not([data-glass='off']) .rb,
+:is([data-theme='lovable'], [data-theme='genesis-2']):where([data-ambient='on']):not([data-glass='off']) .shell-top,
+:is([data-theme='lovable'], [data-theme='genesis-2']):where([data-ambient='on']):not([data-glass='off']) .shell-work,
+:is([data-theme='lovable'], [data-theme='genesis-2']):where([data-ambient='on']):not([data-glass='off']) .t2s-side,
+:is([data-theme='lovable'], [data-theme='genesis-2']):where([data-ambient='on']):not([data-glass='off']) .dockview-theme-lcl .dv-groupview,
+:is([data-theme='lovable'], [data-theme='genesis-2']):where([data-ambient='on']):not([data-glass='off']) .dockview-theme-lcl :is(.dv-groupview:not(:has(.wb-tab--icon)) .dv-content-container, .dv-render-overlay:is([data-lcl-loc="main"], [data-lcl-loc="bottom"])) { background: transparent; }
+:is([data-theme='lovable'], [data-theme='genesis-2']):where([data-ambient='on']):not([data-glass='off']) .dockview-theme-lcl {
   --dv-background-color: transparent;
   --dv-group-view-background-color: transparent;
   --dv-tabs-and-actions-container-background-color: transparent;
@@ -54,13 +54,13 @@
 .space-appearance-color select { flex: 1; min-width: 0; }
 .space-appearance-color input[type='color'] { width: 32px; min-width: 32px; padding: 2px; }
 @media (prefers-reduced-motion: reduce) {
-  :root[data-theme='lovable']:where([data-ambient='on']):not([data-glass='off']) { transition: none; }
+  :root:is([data-theme='lovable'], [data-theme='genesis-2']):where([data-ambient='on']):not([data-glass='off']) { transition: none; }
 }
 
 /* The single-column host has floating capsules instead of a surrounding frame.
    An empty capsule (ghost placeholder only) stays unpainted: singleColumn.css clears it with a
    selector of the same specificity that loads earlier, so it is excluded here rather than re-cleared. */
-[data-theme='lovable']:where([data-ambient='on']):not([data-glass='off']) .mb-shell:not(.mini-shell) .mb-cap:not(:has(> .mb-icon-btn--ghost:only-child)) {
+:is([data-theme='lovable'], [data-theme='genesis-2']):where([data-ambient='on']):not([data-glass='off']) .mb-shell:not(.mini-shell) .mb-cap:not(:has(> .mb-icon-btn--ghost:only-child)) {
   background: color-mix(in srgb, var(--space-ambient-tint-top) 22%, var(--bg-card));
   backdrop-filter: blur(28px) saturate(125%);
 }

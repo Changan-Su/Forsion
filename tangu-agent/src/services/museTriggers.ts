@@ -1009,7 +1009,7 @@ export async function preloadLookupDbs(
 /**
  * 物化一行(同步版):先 lookup(沿关联取值/反向 rollup)后 formula(公式能引用 lookup 结果),
  * 返回「磁盘 cells + 计算列」合并图。`getDb` 由 preloadLookupDbs 的缓存兜(缺 = null → lookup 得空)。
- * 与渲染层 DatabaseEmbed compRows 同一份 dbLookup/dbFormula(vendor,勿手改),两端算出来的必须一致。
+ * 与渲染层 DatabaseEmbed compRows 同一份 contracts/db 下的 lookup 和 formula,两端算出来的必须一致。
  */
 export function materializeRowSync(
   db: DbLike,

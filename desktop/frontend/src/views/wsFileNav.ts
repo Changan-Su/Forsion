@@ -45,19 +45,20 @@ export function getTransientTarget(key: string): PreviewTarget | undefined {
  *  有终点就到点暂停(区间锚;原生 loop 不认片段,W3C bug 12426 WONTFIX)。
  *  ⚠️ 库内媒体不走这里 —— WsFileView 把整份文件读成 base64 再 Blob(还带 tooLarge 上限),
  *     GB 级视频当场变「文件过大」;库内走 amadeusNav.openMedia(amadeus-asset:// 流式)。 */
-export function openWsFile(target: PreviewTarget, opts?: { newTab?: boolean; line?: number; endLine?: number; t?: number; tTo?: number }): void {
+export function openWsFile(target: PreviewTarget, opts?: { link?: boolean; newTab?: boolean; line?: number; endLine?: number; t?: number; tTo?: number }): void {
   const path = target.path
   if (path) {
     // 本机的 .pdf 听「默认打开方式」:插件(声明了 external)认领库外 PDF 就进它的视图,没认领照旧 wsfile 预览。
     // 懒加载两个模块:pluginStore / amadeusNav 静态引进来会和 tanguSlice 绕出环;非 PDF 一个微任务都不多等。
     if (/\.pdf$/i.test(path)) {
-      void Promise.all([import('../amadeus/plugins/pluginStore'), import('../amadeusNav'), import('../openFileInstall')]).then(([ps, nav, ofi]) => {
+      void Promise.all([import('../amadeus/plugins/pluginStore'), import('../amadeusNav'), import('../openFileInstall')]).then(async ([ps, nav, ofi]) => {
         // 库里的那份按库内路径开:按绝对路径会另开一份库外视图,两份写同一个批注文件,后写的盖掉先写的
         const file = ofi.vaultRelOf(path) ?? path
         if (!ps.matchFileType(file)) { openHostTab(target, path, opts); return }
         // 同 wsfile 的开法:同一份已开着就聚焦,否则新标签 —— openFile 缺省是就地换掉当前标签,不能让它顶掉用户正看着的那页
         const api = (useWorkspace.getState() as unknown as { api?: { panels: PanelLike[] } }).api
         const open = !opts?.newTab && !!api?.panels.some((p) => p.params?.__type === 'amadeus-plugin-file' && p.params?.filePath === file)
+        if (opts?.link && (await import('../linkNavigation')).followFile(file, undefined, opts.newTab)) return
         nav.openFile(file, open ? undefined : { newTab: true })
       }).catch(() => openHostTab(target, path, opts))
       return
@@ -82,6 +83,15 @@ function openHostTab(target: PreviewTarget, path: string, opts?: Parameters<type
   // 当文本渲染。内置浏览器被关掉 → openLocalHtml 返 false,照旧落 wsfile 预览。
   // 带行锚(引用条)例外:浏览器渲染页里没有「第 N 行」,进 wsfile 源码视图才有落点。
   if (!opts?.line && /\.html?$/i.test(path) && openLocalHtml(path)) return
+  if (opts?.link) {
+    const { newTab, line, endLine, t, tTo } = opts
+    void import('../linkNavigation').then(({ followView }) => {
+      if (!followView({ type: 'wsfile', params: { path, name: target.name, line, endLine, t, tTo } }, newTab ? 'newTab' : undefined)) {
+        openHostTab(target, path, { ...opts, link: false })
+      }
+    })
+    return
+  }
   const hit = opts?.newTab ? null : api?.panels.find((p) => p.params?.__type === 'wsfile' && p.params?.path === path)
   if (hit) {
     ws.activateLeaf(hit.id)

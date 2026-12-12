@@ -12,14 +12,15 @@
  */
 import { useEffect, useState, type ReactElement } from 'react'
 import { createPortal } from 'react-dom'
-import { Columns2, Copy, ExternalLink, FilePlus, FolderOpen, Link2, LocateFixed, PanelTopOpen, Pencil, Plus, SquareArrowOutUpRight, TextCursorInput } from 'lucide-react'
-import { copyOfView, getDetachApi, OverlayAt, useWorkspace, viewCopyable } from '@lcl/engine'
+import { Columns2, Copy, Expand, Eye, ExternalLink, FilePlus, FolderOpen, Link2, LocateFixed, PanelTopOpen, Pencil, Plus, SquareArrowOutUpRight, TextCursorInput } from 'lucide-react'
+import { canPreview, OverlayAt, useWorkspace, viewCopyable, workspace } from '@lcl/engine'
 import { amadeus } from '@amadeus/api'
 import { usePageStore } from '@amadeus/store/pageStore'
 import { canOpenAttachment, canRevealInFileManager } from '@amadeus/lib/hostCaps'
 import { resolveWikiTarget, unambiguousWikiFileEmbed, type WikiTarget } from '@amadeus/lib/wikiTarget'
-import { isPdfLinkInner, parseMediaLinkInner, parsePdfLinkInner, type MediaLoc } from '@amadeus-shared/pdfLink'
-import { fileViewRef, openNote, opensAsTab, revealNoteSubpath } from './amadeusNav'
+import { isPdfLinkInner, parseMediaLinkInner, type MediaLoc } from '@amadeus-shared/pdfLink'
+import { followView, linkView } from './linkNavigation'
+import { openNote, opensAsTab, revealNoteSubpath } from './amadeusNav'
 import { extHit } from './viewFileMatch'
 import { registerMessages, useI18n } from './i18n'
 import { vaultClipboardPath } from './lib/vaultClipboardPath'
@@ -33,6 +34,8 @@ import { windowKind } from './windowKind'
 
 registerMessages({
   'linkmenu.aria': { zh: '链接菜单', en: 'Link menu' },
+  'linkmenu.preview': { zh: '预览', en: 'Preview' },
+  'linkmenu.current': { zh: '在当前页打开', en: 'Open in current tab' },
   'linkmenu.newTab': { zh: '在新标签页打开', en: 'Open in new tab' },
   'linkmenu.split': { zh: '在分屏中打开', en: 'Open in split' },
   'linkmenu.openWindow': { zh: '在新窗口中打开', en: 'Open in new window' },
@@ -135,21 +138,11 @@ export function WikiLinkMenuHost(): ReactElement | null {
   const canSplit = asTab && !!useWorkspace.getState().api && !(target.kind === 'file' && extHit(target.path, 'amadeus-image'))
   const safeTarget = target.kind === 'note' || (target.kind === 'file'
     && (!menu.attachment || unambiguousWikiFileEmbed(inner, target.path, usePageStore.getState().files, src)))
-  const view = asTab && safeTarget ? fileViewRef(target.path) : null
-  const windowView = view && viewCopyable(view.type).window ? copyOfView(view) : null
+  const view = asTab && safeTarget ? linkView(target, inner, menu.mediaLocation ?? undefined) : null
+  const preview = view && canPreview(view.type)
+  const windowView = view && viewCopyable(view.type).window ? view : null
   const openWindow = (): void => {
-    if (!windowView) return
-    const params = { ...windowView.params }
-    if (target.kind === 'note' && target.subpath && windowView.type === 'amadeus-editor') params.wikiSubpath = target.subpath
-    if (windowView.type === 'amadeus-pdf' || windowView.type === 'amadeus-plugin-file') {
-      const pdf = parsePdfLinkInner(inner)?.loc
-      if (pdf) Object.assign(params, { page: pdf.page, q: pdf.q })
-    }
-    if (windowView.type === 'amadeus-media') {
-      const loc = menu.mediaLocation ?? parseMediaLinkInner(inner)?.loc
-      if (loc) Object.assign(params, { at: loc.at, to: loc.to })
-    }
-    getDetachApi()?.detach([{ ...windowView, params }])
+    if (windowView) void workspace.open(windowView, { mode: 'newWindow' })
   }
   const draft = safeTarget ? renameDraft(target.path) : null
   const rename = async (path: string, from: string): Promise<void> => {
@@ -192,9 +185,13 @@ export function WikiLinkMenuHost(): ReactElement | null {
         </>
       ) : (
         <>
-          {asTab && <button data-act="newtab" onClick={run(() => open({ newTab: true }))}><Plus size={13} /> {t('linkmenu.newTab')}</button>}
+          {preview && <>
+            <button data-act="preview" onClick={run(() => followView(view, 'preview'))}><Eye size={13} /> {t('linkmenu.preview')}</button>
+            <button data-act="current" onClick={run(() => followView(view, 'current'))}><Expand size={13} /> {t('linkmenu.current')}</button>
+          </>}
+          {asTab && <button data-act="newtab" onClick={run(() => { if (!followView(view, 'newTab')) open({ newTab: true }) })}><Plus size={13} /> {t('linkmenu.newTab')}</button>}
           {canSplit && (
-            <button data-act="split" onClick={run(() => { if (target.kind === 'note') void noteBeside(target.path, target.subpath); else open({ split: true }) })}>
+            <button data-act="split" onClick={run(() => { if (followView(view, 'split')) return; if (target.kind === 'note') void noteBeside(target.path, target.subpath); else open({ split: true }) })}>
               <Columns2 size={13} /> {t('linkmenu.split')}
             </button>
           )}
