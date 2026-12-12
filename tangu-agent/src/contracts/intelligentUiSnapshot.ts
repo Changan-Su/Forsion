@@ -70,7 +70,7 @@ export function normalizeUIStateSnapshots(raw: unknown): UIStateSnapshot[] {
     seen.add(`${callId}\u0000${documentId}`)
     const rawInputs = arr(o.inputs)
     const inputs = rawInputs.slice(0, UI_STATE_LIMITS.inputs).flatMap(v => {
-      const i = rec(v), key = id(i.id), label = clean(i.label, UI_STATE_LIMITS.label), value = typeof i.value === 'number' && Number.isFinite(i.value) ? String(i.value) : clean(i.value, UI_STATE_LIMITS.label)
+      const i = rec(v), key = id(i.id), label = clean(i.label, UI_STATE_LIMITS.label), value = typeof i.value === 'number' && Number.isFinite(i.value) ? String(i.value) : clean(i.value, UI_STATE_LIMITS.value)
       return key && label && value !== undefined ? [{ id: key, label, value }] : []
     })
     const checklists = arr(o.checklists).slice(0, UI_STATE_LIMITS.checklists).flatMap(v => {

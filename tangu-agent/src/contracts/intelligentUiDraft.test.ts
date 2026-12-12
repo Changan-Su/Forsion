@@ -38,6 +38,8 @@ describe('incremental Intelligent UI draft matches readUIDraft', () => {
   for (const [name, text] of [
     ['chart, slider and actions', budget('slider')],
     ['timeline after text', timeline],
+    ['short form after text', doc(lead, { id: 'trip', kind: 'form', fields: [{ id: 'day', kind: 'date', label: 'Day' }] })],
+    ['legacy option property with timeline', JSON.stringify({ ...JSON.parse(timeline), inputs: [{ id: 'pick', kind: 'choice', label: 'Pick', multiple: 'old', initial: 'a', options: [{ id: 'a', label: 'A' }] }] })],
     ['legacy control rejected by the data reader', budget('stepper')],
     ['escapes, Unicode, nested actions', valid],
     ['stray JSON between blocks', valid.slice(0, middle) + 'oops,' + valid.slice(middle)],

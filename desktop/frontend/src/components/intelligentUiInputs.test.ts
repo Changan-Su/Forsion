@@ -1,0 +1,168 @@
+// @vitest-environment happy-dom
+import React, { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { ToolEvent } from '../types'
+import { normalizeUIStateSnapshots } from '../../../../tangu-agent/src/contracts/intelligentUiSnapshot'
+import { useApp } from '../stores/appStore'
+import { IntelligentUi } from './IntelligentUi'
+import { formIssue, UI_STATE_PREFIX, uiStateKey } from './intelligentUiState'
+import { markUICardsSent, pendingUICards } from './intelligentUiSnapshot'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+const options = [{ id: 'a', label: 'Art' }, { id: 'b', label: 'Books' }, { id: 'c', label: 'Cooking' }]
+const base = { version: 2, id: 'trip', title: 'Trip', inputs: [], resources: [] }
+const multi = { ...base, inputs: [{ id: 'pick', kind: 'choice', label: 'Interests', multiple: true, min: 2, max: 2, options }],
+  blocks: [{ id: 'in', kind: 'controls', inputIds: ['pick'] }] }
+const form = { ...base, blocks: [{ id: 'plan', kind: 'form', fields: [
+  { id: 'place', label: 'Destination', kind: 'text', maxLength: 500, required: true },
+  { id: 'count', label: 'People', kind: 'number', min: 1, max: 10, step: 1, required: true },
+  { id: 'day', label: 'Day', kind: 'date', required: true },
+  { id: 'pick', label: 'Interest', kind: 'choice', options },
+] }] }
+const url = 'https://example.org/page'
+const research = (sourceRef?: string) => ({ ...base, resources: [{ id: 's', kind: 'source', url, sourceRef, title: 'Supplied title' }],
+  blocks: [{ id: 'list', kind: 'sources', resourceIds: ['s'] }, { id: 'plot', kind: 'chart', chart: 'bar', basis: 'retrieved', sourceIds: ['s'], data: [{ label: 'A', value: 1 }] }] })
+const search: ToolEvent = { id: 'search', name: 'web_search', done: true, sources: [{ url, site: 'example.org', title: 'Real title', date: '2020-01-01', retrievedAt: Date.UTC(2026, 9, 21) }] }
+const cleanups: (() => void)[] = []
+const initial = useApp.getState()
+beforeEach(() => { localStorage.clear(); useApp.setState({ messagesBySession: {} }) })
+afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); useApp.setState(initial, true) })
+function mount(doc: unknown, before: ToolEvent[] = [], sid = 's', after: ToolEvent[] = []) {
+  const host = document.createElement('div'), root = createRoot(host)
+  document.body.append(host)
+  const event: ToolEvent = { id: 'ui', startedAt: 1000, parallelGroup: 'cards', name: 'intelligent_ui', arguments: JSON.stringify({ document: JSON.stringify(doc) }), done: true, result: 'Intelligent UI rendered: Trip' }
+  const messageEvents = [...before, event, ...after]
+  const pending = () => pendingUICards(sid, [{ id: 'm', role: 'assistant', toolEvents: messageEvents }], 'en')
+  const render = () => act(() => root.render(React.createElement(IntelligentUi, {
+    event, messageEvents, live: false, sessionId: sid, messageId: 'm', stateScope: sid + ':m',
+  })))
+  render()
+  cleanups.push(() => { act(() => root.unmount()); host.remove() })
+  return { host, pending, render }
+}
+function type(el: HTMLInputElement | HTMLSelectElement, value: string) {
+  act(() => {
+    const select = el instanceof HTMLSelectElement
+    const set = Object.getOwnPropertyDescriptor(select ? HTMLSelectElement.prototype : HTMLInputElement.prototype, 'value')!.set!
+    set.call(el, value)
+    el.dispatchEvent(new Event(select ? 'change' : 'input', { bubbles: true }))
+  })
+}
+const click = (el: HTMLElement) => act(async () => el.click())
+
+describe('native short inputs', () => {
+  it('keeps partial selections local, enforces the maximum, and replays confirmed labels', async () => {
+    const { host, pending } = mount(multi)
+    const [a, b, c] = host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')
+    await click(a)
+    expect(host.querySelector('.iui-field-error')).not.toBeNull()
+    expect(pending()).toHaveLength(0)
+    await click(b)
+    expect(host.querySelector('.iui-field-error')).toBeNull()
+    expect(c.disabled).toBe(true)
+    expect(pending()[0].snapshot.inputs).toEqual([{ id: 'pick', label: 'Interests', value: 'Art · Books' }])
+    const restored = mount(multi).host
+    expect(restored.querySelectorAll('input:checked')).toHaveLength(2)
+    await click(a)
+    expect(c.disabled).toBe(false)
+    await click(c)
+    expect(pending()[0].snapshot.inputs[0].value).toBe('Books · Cooking')
+  })
+  it('keeps invalid raw fields through re-renders, focuses the error and sends only valid confirmations', async () => {
+    const { host, pending, render } = mount(form)
+    const [place, count, day] = host.querySelectorAll<HTMLInputElement>('input')
+    const pick = host.querySelector('select')!
+    const button = host.querySelector('button')!
+    expect(host.querySelectorAll('button')).toHaveLength(1)
+    expect(place.maxLength).toBe(500)
+    type(place, '   ')
+    type(count, '2.5')
+    type(day, '2026-02-29')
+    type(pick, 'b')
+    await click(button)
+    expect(host.querySelectorAll('[role="alert"]')).toHaveLength(3)
+    expect(document.activeElement).toBe(place)
+    expect(count.getAttribute('aria-describedby')).toBe(count.nextElementSibling?.id)
+    render()
+    expect([count.value, day.value, pick.value]).toEqual(['2.5', '2026-02-29', 'b'])
+    expect(pending()).toHaveLength(0)
+    const long = 'x'.repeat(400)
+    type(place, long)
+    const oversized = '0'.repeat(501) + '1'
+    type(count, oversized)
+    await click(button)
+    expect(count.value).toBe(oversized)
+    expect(count.getAttribute('aria-invalid')).toBe('true')
+    expect(pending()).toHaveLength(0)
+    type(count, '3')
+    type(day, '2028-02-29')
+    expect(host.querySelectorAll('[role="alert"]')).toHaveLength(0)
+    expect(pending()).toHaveLength(0)
+    await click(button)
+    const snapshot = pending()[0].snapshot
+    expect(normalizeUIStateSnapshots([snapshot])[0].inputs.map(i => i.value)).toEqual([long, '3', '2028-02-29', 'Books'])
+    expect(mount(form).host.querySelector('input')!.value).toBe(long)
+    expect(mount(form, [], 'other').host.querySelector('input')!.value).toBe('')
+    markUICardsSent(pending())
+    type(count, 'bad')
+    await click(button)
+    expect(pending()).toHaveLength(0)
+    expect(count.value).toBe('bad')
+    type(count, '4')
+    type(pick, '')
+    await click(button)
+    expect(pending()[0].snapshot.inputs.map(i => i.value)).toEqual([long, '4', '2028-02-29'])
+  })
+  it('retains the draft without overwriting unreadable storage or claiming confirmation', async () => {
+    const key = UI_STATE_PREFIX + uiStateKey('s:m', 'ui', 'trip')
+    localStorage.setItem(key, '{incomplete')
+    const { host, pending } = mount(form)
+    const [place, count, day] = host.querySelectorAll<HTMLInputElement>('input')
+    type(place, 'Work')
+    type(count, '1')
+    type(day, '2028-02-29')
+    await click(host.querySelector('button')!)
+    expect(host.querySelector('[role="status"]')?.textContent).toMatch(/未能保存|Could not save/)
+    expect(place.value).toBe('Work')
+    expect(localStorage.getItem(key)).toBe('{incomplete')
+    expect(pending()).toHaveLength(0)
+  })
+  it('validates optional empty numbers, zero, bounds, step, text and calendar days without coercing blanks', () => {
+    const n = { id: 'n', label: 'Number', kind: 'number', required: false, min: -1, max: 2, step: 0.1 } as const
+    expect(['', ' ', '0', '-0.7', '1.1'].map(v => formIssue(n, v))).toEqual(Array(5).fill(undefined))
+    expect(['1 2', '1e3', 'NaN', '-2', '3', '1.15'].map(v => formIssue(n, v))).toEqual(['number', 'number', 'number', 'min', 'max', 'step'])
+    expect(formIssue({ ...n, kind: 'text', maxLength: 2 }, 'abc')).toBe('length')
+    expect(formIssue({ ...n, kind: 'choice', options }, 'z')).toBe('choice')
+    expect(formIssue({ ...n, kind: 'date' }, '2026-04-31')).toBe('date')
+  })
+})
+
+describe('host source links', () => {
+  it('renders trusted metadata and retrieval time at both the list and chart, without using publication time', () => {
+    const { host } = mount(research('search'), [search])
+    const links = host.querySelectorAll<HTMLAnchorElement>('.iui-source a,.iui-chart-basis a')
+    expect(links).toHaveLength(2)
+    for (const link of links) {
+      expect(link.getAttribute('href')).toBe(url)
+      expect(link.textContent).toMatch(/Real title.*example.org.*2026/)
+      expect(link.textContent).not.toMatch(/2020|Supplied title/)
+    }
+  })
+  it('labels URL-only sources as links without retrieval claims', () => {
+    const { host } = mount(research())
+    for (const sel of ['.iui-source', '.iui-chart-basis']) {
+      expect(host.querySelector(sel)?.textContent).toMatch(/链接|Link/)
+      expect(host.querySelector(sel)?.textContent).not.toMatch(/检索|取回|Retrieved|Data from|数据来源/)
+    }
+  })
+  it('does not borrow the same URL and call id from a different session, a later result or an unresolved id', () => {
+    expect(mount(research(), [search]).host.textContent).toContain('Real title')
+    for (const view of [mount(research('search'), [], 'other'), mount(research('missing'), [search]), mount(research(), [], 's', [search]),
+      mount(research(), [{ ...search, parallelGroup: 'cards' }]), mount(research(), [{ ...search, startedAt: 900, elapsedMs: 200 }]),
+      mount(research(), [{ ...search, sources: [{ url, site: 'example.org', retrievedAt: 100 }] }])]) {
+      expect(view.host.textContent).not.toContain('Real title')
+      expect(view.host.textContent).toMatch(/链接|Link/)
+    }
+  })
+})

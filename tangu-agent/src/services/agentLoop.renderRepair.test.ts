@@ -144,6 +144,15 @@ const repairs = (statuses: any[]): number => statuses.filter((s) => s?.phase ===
 describe('answer form at the model boundary', () => {
   const caps = ['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-data.v1'];
   const form = 'intelligent-ui-form.v1';
+  it.each([false, true])('offers native forms only to an inputs-capable renderer (opted in: %s)', async optedIn => {
+    script = [say('Ready.')];
+    const r = await runToEnd([], [...caps, form, ...(optedIn ? ['intelligent-ui-inputs.v1'] : [])], undefined, { message: 'Help me plan a trip.' });
+    expect(r.status).toBe('done');
+    const prompt = seenMessages[0].map(m => m.content).join('\n');
+    expect(prompt.includes('## Additional native inputs and sources in intelligent_ui')).toBe(optedIn);
+    expect(prompt.includes('multiple:true')).toBe(optedIn);
+  });
+
   it.each([false, true])('uses a single turn note and no classification request (opted in: %s)', async optedIn => {
     script = [say('A short explanation.')];
     const r = await runToEnd([], optedIn ? [...caps, form] : caps, undefined, { message: '这个词什么意思' });

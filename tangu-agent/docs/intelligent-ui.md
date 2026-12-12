@@ -107,7 +107,15 @@ desktop `intelligentUiCatalog.test.ts`（每个块 / 动作种类真渲染出东
 客户端以 `data: true` 验证、推「Data views」段(段内组件行从目录生成)、工具描述里图表改归原生;没报的提示逐字不变。
 图表自带同一组行的数据表和来源性质一行;算不出来的不画零、显示原因并保留输入;越界的精确输入原样留着、提示范围,卡片值不变。
 真 Electron 验证:`node desktop/scripts/intelligent-ui.e2e.cjs --data-only`(先构建 desktop);真模型:`--only iuidata`(负对照 `--iuidata-old 1`)。
-已知限制:已发布的客户端打开带新块的历史卡会整卡显示无效(它们的 validator 不认);多选与短表单、散点图、来源回链到网页来源记录尚未做。
+已知限制:已发布的客户端打开带新块的历史卡会整卡显示无效(它们的 validator 不认);散点图尚未做。
+
+### 多选、短表单和网页出处 / Native inputs and web sources (#1088)
+
+- `intelligent-ui-inputs.v1` 独立开启 `inputs: true`。多选仍是 `controls` 里的 `choice`，加 `multiple:true`、整数 `min` / `max`。初值为选项 ID 数组，缺省或空数组表示尚未作答。未选够时保留选择，不把不完整的答案带进续问。
+- 每份文档可有一个常显 `form` 块，内联 1–6 个字段。单行 `text` 的 `maxLength` 缺省 160、上限 500。`number` 可指定上下界和步进，`choice` 单选，`date` 填写 YYYY-MM-DD。空的非必填项省略。草稿留在当前视图，确认后才按字段存入本地语义状态，随下条消息的 `ui_state.inputs` 传递。确认本身不发消息。
+- 来源列表和图表复用 `source` 资源。按同一条回答里卡片之前成功的网页工具记录精确匹配 URL。可选 `sourceRef` 指定调用 ID，指定后也要核对 URL。无匹配时只标「链接」。取回时间来自引擎，不拿发布日期代替。
+- The inputs capability adds multi-select choices and one form of up to six fields. Only confirmed form answers travel with a follow-up. Chart and source links use structured web results from earlier in this answer. An explicit call ID also has to match the URL. A link alone is labelled as such.
+- 验收 / Checks — `npm run check:intelligent-ui -- --inputs-only` (desktop), `--only iuiinputs` and `--only iuiinputs --iuiinputs-old 1` (live).
 
 ## 内容、状态与流式
 

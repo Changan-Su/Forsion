@@ -6,6 +6,10 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { snapUIValue, type UIBlock, type UIChartRow, type UIInput, type UIResource } from '../../../../tangu-agent/src/contracts/intelligentUi'
 import { formatUINumber, uiChartRows, type DocumentEnv } from '../../../../tangu-agent/src/contracts/intelligentUiExpr'
 import { registerMessages, useI18n } from '../i18n'
+import type { ToolEvent } from '../../../../tangu-agent/src/contracts/clientTypes'
+import { uiWebSource } from '../../../../tangu-agent/src/contracts/citeSources'
+import { formatDateTime } from '../format/time'
+import { ExternalLink } from 'lucide-react'
 import { ChatWebLink } from './ChatWikiLink'
 
 registerMessages({
@@ -17,6 +21,9 @@ registerMessages({
   'iui.basis.computed': { zh: '按你的输入计算', en: 'Computed from your inputs' },
   'iui.basis.input': { zh: '来自你填写的数值', en: 'From the values you entered' },
   'iui.basis.retrieved': { zh: '数据来源', en: 'Data from' },
+  'iui.source.link': { zh: '链接', en: 'Link' },
+  'iui.source.time': { zh: '取回于 {time}', en: 'Retrieved {time}' },
+  'iui.source.result': { zh: '网页来源', en: 'Web source' },
   'iui.basis.example': { zh: '示例数值，不是真实数据', en: 'Illustrative values, not real data' },
   'iui.number.range': { zh: '请填 {min} 到 {max} 之间的数', en: 'Enter a number from {min} to {max}' },
 })
@@ -32,14 +39,29 @@ export function chartRows(block: Chart, env: DocumentEnv): { rows: UIChartRow[] 
   return { failed: true }
 }
 
-export function NativeChart({ block, env, resources }: { block: Chart; env: DocumentEnv; resources: ReadonlyMap<string, UIResource> }): React.JSX.Element {
+/** The same host citation route and provenance for both a chart and a sources block. */
+export function SourceLink({ resource, events, list }: { resource: Extract<UIResource, { kind: 'source' }>; events: readonly ToolEvent[]; list?: boolean }): React.JSX.Element {
+  const { t } = useI18n()
+  const source = uiWebSource(resource, events)
+  const site = source?.site || new URL(resource.url).hostname
+  const status = !source ? t('iui.source.link') : source.retrievedAt
+    ? t('iui.source.time', { time: formatDateTime(source.retrievedAt, { year: 'always' }) }) : t('iui.source.result')
+  return <ChatWebLink href={resource.url} quote=""><span>{source ? source.title || site : resource.title}</span>
+    <small>{site} · {status}</small>{list && <ExternalLink size={14} />}</ChatWebLink>
+}
+
+export function NativeChart({ block, env, resources, events = [] }: { events?: readonly ToolEvent[]; block: Chart; env: DocumentEnv; resources: ReadonlyMap<string, UIResource> }): React.JSX.Element {
   const { t, locale } = useI18n()
   const got = chartRows(block, env)
   const fmt = (n: number): string => formatUINumber(n, 'number', undefined, locale)
   const withUnit = (n: number): string => block.unit ? `${fmt(n)} ${block.unit}` : fmt(n)
-  const basis = <p className="iui-chart-basis">{t(`iui.basis.${block.basis}`)}{block.basis === 'retrieved' && block.sourceIds?.map(id => {
+  const allMatched = block.sourceIds?.every(id => {
+    const r = resources.get(id)
+    return r?.kind === 'source' && !!uiWebSource(r, events)
+  })
+  const basis = <p className="iui-chart-basis">{(block.basis !== 'retrieved' || allMatched) && t(`iui.basis.${block.basis}`)}{block.sourceIds?.map(id => {
     const source = resources.get(id)
-    return source?.kind === 'source' ? <ChatWebLink key={id} href={source.url} quote="">{source.title}</ChatWebLink> : null
+    return source?.kind === 'source' ? <SourceLink key={id} resource={source} events={events} /> : null
   })}</p>
   if ('failed' in got) return <div className="iui-chart"><div className="iui-status" role="status">{t('iui.chart.failed')}</div>{basis}</div>
   const rows = got.rows

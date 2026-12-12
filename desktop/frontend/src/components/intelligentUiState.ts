@@ -1,4 +1,4 @@
-import { snapUIValue, type UIBlock, type UICondition, type UIDocument, type UIInput } from '../../../../tangu-agent/src/contracts/intelligentUi'
+import { snapUIValue, validUIDate, UI_FORM_VALUE_LIMIT, type UIFormField, type UIInputValue, type UIBlock, type UICondition, type UIDocument, type UIInput } from '../../../../tangu-agent/src/contracts/intelligentUi'
 import { truthy, uiValueIssue, type DocumentEnv, type UIValue } from '../../../../tangu-agent/src/contracts/intelligentUiExpr'
 export { uiStateKey } from '../../../../tangu-agent/src/contracts/intelligentUiSurface'
 
@@ -27,7 +27,7 @@ export { uiStateKey } from '../../../../tangu-agent/src/contracts/intelligentUiS
  * Restoring from the chat record or another device is not here: the engine keeps no raw card state (#1091 follow-up).
  */
 export type UIUserState = {
-  values: Record<string, string | number>
+  values: Record<string, UIInputValue>
   purchased: Record<string, number | true>
   expanded: Record<string, boolean>
   /** v2 state values the card's buttons changed. Derived values are never stored. */
@@ -53,7 +53,10 @@ function stateOf(raw: unknown): UIUserState {
     if (!v || typeof v !== 'object' || Array.isArray(v)) continue
     for (const [k, x] of Object.entries(v)) {
       if (BAD_KEY(k)) continue
-      if (field === 'values' && (typeof x === 'string' && x.length <= 80 || typeof x === 'number' && Number.isFinite(x))) out.values[k] = x as string | number
+      if (field === 'values') {
+        if (typeof x === 'string' && x.length <= (k.startsWith('form:') ? UI_FORM_VALUE_LIMIT : 80) || typeof x === 'number' && Number.isFinite(x)) out.values[k] = x as string | number
+        if (Array.isArray(x) && x.length <= 8 && x.every(v => typeof v === 'string' && v.length <= 80)) out.values[k] = x
+      }
       if (field === 'purchased' && (x === true || typeof x === 'number' && Number.isFinite(x) && x >= 0)) out.purchased[k] = x
       if (field === 'expanded' && typeof x === 'boolean') out.expanded[k] = x
       if (field === 'vars' && !uiValueIssue(x)) out.vars[k] = x as UIValue
@@ -63,7 +66,7 @@ function stateOf(raw: unknown): UIUserState {
 }
 
 // ── State schema: the shape each stored field was written under ──
-/** Per field id: input → `n` | `c:<option set>`; var → the type of its initial value. */
+/** Per field id: input → `n` | `c:<option set>` | `m:<option set>`; var → the type of its initial value. */
 export type UIStateShape = { values: Record<string, string>; vars: Record<string, string> }
 const hash = (s: string): string => {
   let h = 0x811c9dc5
@@ -71,14 +74,18 @@ const hash = (s: string): string => {
   return (h >>> 0).toString(36)
 }
 export const uiInputShape = (input: UIInput): string =>
-  input.kind === 'choice' ? `c:${hash(JSON.stringify(input.options.map(o => o.id).sort()))}` : 'n'
+  input.kind === 'choice' ? `${input.multiple ? 'm' : 'c'}:${hash(JSON.stringify(input.options.map(o => o.id).sort()))}` : 'n'
 export const uiValueShape = (v: UIValue): string => v === null ? 'null' : Array.isArray(v) ? 'list' : typeof v === 'object' ? 'record' : typeof v
 /** The document's state schema version: changes exactly when some input or state var changes shape. Content edits (labels,
  *  text, blocks, bounds) leave it alone. */
 export function uiStateSchema(doc: UIDocument): string {
   return hash(JSON.stringify([doc.inputs.map(i => [i.id, uiInputShape(i)]).sort(), (doc.state || []).map(s => [s.id, uiValueShape(s.initial)]).sort()]))
 }
-const legacyFits = (input: UIInput, v: string | number): boolean =>
+type MultiChoice = Extract<UIInput, { multiple: true }>
+const validPicks = (input: MultiChoice, v: UIInputValue): v is string[] =>
+  Array.isArray(v) && v.length <= input.max && new Set(v).size === v.length && v.every(k => input.options.some(o => o.id === k))
+const legacyFits = (input: UIInput, v: UIInputValue): boolean =>
+  input.kind === 'choice' && input.multiple ? validPicks(input, v) :
   input.kind === 'choice' ? input.options.some(o => o.id === v) : typeof v === 'number' && Number.isFinite(v)
 /** The stored state as this document can use it. A field stored under another shape is left out (the document's initial value
  *  shows) and listed in `reset`; nothing is written. Fields the document does not have are kept for the views that do. */
@@ -271,6 +278,9 @@ export function writeUIState(key: string, state: UIUserState, storage?: Storage,
     listenAcrossWindows()
     const l = load(target, key)
     if (l.status === 'newer') return false
+    // Do not replace an unknown set of answers with a partial edit.
+    if (l.status === 'unreadable' && (opts.doc?.blocks.some(b => b.kind === 'form') ||
+      opts.doc?.inputs.some(i => i.kind === 'choice' && i.multiple))) return false
     if (l.status === 'unreadable') { try { if (target.getItem(SET_ASIDE + key) === null) target.setItem(SET_ASIDE + key, l.raw) } catch { return false } }
     const env = l.status === 'ok' ? l.env : blank()
     const previous = opts.previous ?? stateFrom(env)
@@ -360,9 +370,10 @@ export function forgetUIStateForSession(sessionId: string, storage?: Storage): v
     }
   } catch { /* storage denied: nothing was stored */ }
 }
-export function inputValues(doc: UIDocument, state: UIUserState): Record<string, string | number> {
+export function inputValues(doc: UIDocument, state: UIUserState): Record<string, UIInputValue> {
   return Object.fromEntries(doc.inputs.map(input => {
     const v = state.values[input.id]
+    if (input.kind === 'choice' && input.multiple) return [input.id, validPicks(input, v) ? v : input.initial]
     return [input.id, input.kind === 'choice'
       ? input.options.some(o => o.id === v) ? v : input.initial
       : typeof v === 'number' && Number.isFinite(v)
@@ -370,18 +381,46 @@ export function inputValues(doc: UIDocument, state: UIUserState): Record<string,
         : input.initial]
   }))
 }
+/** Keep confirmed fields in the existing per-entry patch store. A colon cannot occur in a document id.
+ * Fields are separate from expression inputs: a private answer cannot flow into a computed label or URL. */
+export const formFieldKey = (block: string, field: UIFormField): string =>
+  `form:${block}:${field.kind}:${field.id}${field.kind === 'choice' ? ':' + hash(JSON.stringify(field.options.map(o => o.id).sort())) : ''}`
+export function confirmedField(values: UIUserState['values'], block: string, field: UIFormField): string {
+  const value = values[formFieldKey(block, field)]
+  return typeof value === 'string' ? value : ''
+}
+
+export function formIssue(field: UIFormField, raw: string): 'required' | 'length' | 'choice' | 'date' | 'number' | 'min' | 'max' | 'step' | undefined {
+  const value = raw.trim()
+  if (!value) return field.required ? 'required' : undefined
+  switch (field.kind) {
+    case 'text': return raw.length > field.maxLength || /[\r\n]/.test(raw) ? 'length' : undefined
+    case 'choice': return field.options.some(o => o.id === value) ? undefined : 'choice'
+    case 'date': return validUIDate(value) ? undefined : 'date'
+    case 'number': {
+      if (value.length > UI_FORM_VALUE_LIMIT || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(value) || !Number.isFinite(Number(value))) return 'number'
+      const n = Number(value)
+      if (field.min !== undefined && n < field.min) return 'min'
+      if (field.max !== undefined && n > field.max) return 'max'
+      if (field.step !== undefined) {
+        const ticks = (n - (field.min ?? 0)) / field.step
+        if (!Number.isFinite(ticks) || Math.abs(ticks - Math.round(ticks)) > 1e-6) return 'step'
+      }
+    }
+  }
+}
 /** State values for this render: what the buttons stored, else the document's initial values. */
 export function stateVars(doc: UIDocument, state: UIUserState): Map<string, UIValue> {
   return new Map((doc.state || []).map(s => [s.id, Object.hasOwn(state.vars, s.id) ? state.vars[s.id] : s.initial]))
 }
 /** An expression condition that fails hides its block, like one that is false. */
-export function visible(when: UICondition | undefined, values: Record<string, string | number>, env?: DocumentEnv): boolean {
+export function visible(when: UICondition | undefined, values: Record<string, UIInputValue>, env?: DocumentEnv): boolean {
   if (!when) return true
   if ('expr' in when) { const c = env?.cell(when.expr); return !!c?.ok && truthy(c.value) }
   return values[when.input] === when.equals
 }
 export type ShoppingRow = { key: string; label: string; amount?: number; unit?: string; checked: boolean; shortfall?: number }
-export function deriveChecklist(block: Extract<UIBlock, { kind: 'checklist' }>, values: Record<string, string | number>, state: UIUserState, env?: DocumentEnv): ShoppingRow[] {
+export function deriveChecklist(block: Extract<UIBlock, { kind: 'checklist' }>, values: Record<string, UIInputValue>, state: UIUserState, env?: DocumentEnv): ShoppingRow[] {
   const rows = new Map<string, ShoppingRow>()
   for (const item of block.items) {
     if (!visible(item.when, values, env)) continue

@@ -13,7 +13,7 @@ import type { UIDocument } from '../../../../tangu-agent/src/contracts/intellige
 import { documentEnv, sameValue, uiText, type UIRecordRow, type UIValue } from '../../../../tangu-agent/src/contracts/intelligentUiExpr'
 import { UI_STATE_LIMITS, type UIStateChecklist, type UIStateSnapshot } from '../../../../tangu-agent/src/contracts/intelligentUiSnapshot'
 import type { ToolEvent } from '../../../../tangu-agent/src/contracts/clientTypes'
-import { deriveChecklist, emptyUIState, formatUIQuantity, inputValues, readUIState, stateVars, uiStateKey, visible, type UIUserState } from './intelligentUiState'
+import { confirmedField, formIssue, deriveChecklist, emptyUIState, formatUIQuantity, inputValues, readUIState, stateVars, uiStateKey, visible, type UIUserState } from './intelligentUiState'
 
 type Locale = 'zh' | 'en'
 /** One card's semantic state, without the identity the engine needs. `canon` is its raw form (option ids, typed values):
@@ -26,11 +26,29 @@ export function uiCardState(doc: UIDocument, state: UIUserState, locale: Locale,
   const values = inputValues(doc, state)
   const vars = stateVars(doc, state)
   const env = documentEnv(doc, values, vars, locale, records)
-  const inputs = doc.inputs.map(i => ({
-    id: i.id,
-    label: i.label,
-    value: i.kind === 'choice' ? i.options.find(o => o.id === values[i.id])?.label ?? String(values[i.id]) : String(values[i.id]),
-  }))
+  const inputs: UICardState['inputs'] = []
+  const rawInputs: [string, UIValue][] = []
+  for (const i of doc.inputs) {
+    const raw = values[i.id]
+    if (i.kind === 'choice' && i.multiple && Array.isArray(raw) && raw.length < i.min) continue
+    const label = (id: string) => i.kind === 'choice' ? i.options.find(o => o.id === id)?.label ?? id : id
+    // Eight 160-character labels fit the snapshot value budget even when they contain quotes.
+    const value = Array.isArray(raw) ? raw.map(label).join(' · ') || '[]' : label(String(raw))
+    inputs.push({ id: i.id, label: i.label, value })
+    rawInputs.push([i.id, raw])
+  }
+  for (const block of doc.blocks) {
+    if (block.kind !== 'form') continue
+    const fields = block.fields.map(field => ({ field, raw: confirmedField(state.values, block.id, field) }))
+    if (fields.some(({ field, raw }) => formIssue(field, raw))) continue
+    for (const { field, raw } of fields) {
+      if (!raw.trim()) continue
+      const id = `form:${field.id}`
+      const value = field.kind === 'choice' ? field.options.find(o => o.id === raw.trim())!.label : raw
+      inputs.push({ id, label: field.label, value })
+      rawInputs.push([id, raw])
+    }
+  }
   const checklists: UIStateChecklist[] = []
   for (const block of doc.blocks) {
     if (block.kind !== 'checklist' || !visible(block.when, values, env)) continue
@@ -49,7 +67,7 @@ export function uiCardState(doc: UIDocument, state: UIUserState, locale: Locale,
   const moved = (doc.state || []).filter(v => !sameValue(vars.get(v.id) ?? null, v.initial))
   const changed = moved.map(v => ({ id: v.id, value: valueText(vars.get(v.id) ?? null) }))
   const canon = JSON.stringify([
-    doc.inputs.map(i => [i.id, values[i.id]]),
+    rawInputs,
     checklists.map(c => [c.blockId, c.items.map(i => [i.id, i.done, i.remaining ?? null]), c.omitted ?? 0]),
     moved.map(v => [v.id, vars.get(v.id) ?? null]),
   ])
