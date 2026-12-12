@@ -11,7 +11,7 @@ import { applyTheme, removeInjectedThemeStyles, syncWindowMaterial } from '../th
 import {
   resolveInitialLang, resolveInitialSkin, resolveInitialBg, resolveInitialEffectiveMode, resolveInitialModePref, systemMode,
   forcedSchemeForLanguage, listSkins, listLanguages, hasLanguage, hasSkin, mergeDiskThemes, clearDiskThemes, getLanguage,
-  DEFAULT_SEED, DEFAULT_LANG,
+  DEFAULT_SEED, FALLBACK_LANG,
 } from '../theme/registry'
 import { settingTelemetry } from '../telemetrySend'
 import type { ThemeAxes, UiSyncPayload } from '../../../shared/uiSync'
@@ -359,7 +359,7 @@ export const useTheme = create<ThemeState>((set, get) => {
       removeInjectedThemeStyles() // 清掉旧注入,让编辑过的 CSS 能重建
       const list = await fetchDiskThemes()
       if (list.length) mergeDiskThemes(list)
-      const target = hasLanguage(get().lang) ? get().lang : DEFAULT_LANG // 当前语言被删 → 回退默认
+      const target = hasLanguage(get().lang) ? get().lang : FALLBACK_LANG // 当前语言被删 → 回退基底 Genesis(不是缺省 Genesis 2.0)
       // 同样走 apply:用户编辑了 theme.json 的 colorScheme 后重载即生效。
       apply(target, get().skin, get().bg, get().modePref, get().seed)
       set({ themesVersion: get().themesVersion + 1 })
