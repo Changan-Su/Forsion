@@ -295,9 +295,12 @@ async function main() {
           const remaining = active.getByRole('checkbox', { checked: false, disabled: false })
           check(`${targetName}有下一项可勾选`, await remaining.first().isVisible())
           const newlyTicked = await tickNext(remaining)
-          // Only an ask action starts a run. Local actions and compose buttons must not make turn() wait for a request.
+          // A follow-up either sends immediately or puts a draft in the composer. Ignore copy and local commands.
+          const composeTitle = '放进输入框，改好再发'
           const followUp = async card => {
-            const actions = card.locator('.iui-actions button.t2-suggest-chip:enabled:visible').filter({ hasNotText: /复制/ })
+            const actions = card.locator(`.iui-actions button:is(.t2-suggest-chip, [title="${composeTitle}"]):enabled:visible`)
+            const readyBy = Date.now() + 2000
+            while (Date.now() < readyBy && !(await actions.first().isVisible())) await sleep(100)
             const refine = actions.filter({ hasText: /细化/ })
             return (await refine.count() ? refine : actions).first()
           }
@@ -313,7 +316,7 @@ async function main() {
             check('第 1 版展开后勾选仍只读', await toggle.getAttribute('aria-expanded') === 'true'
               && await original.locator('input[type=checkbox]:enabled').count() === 0
               && await original.locator('input[type=checkbox]:checked').count() === 2)
-            action = await followUp(original)
+            action = await followUp(body)
             targetName = '第 1 版'
             ref = sent
           }
@@ -321,7 +324,15 @@ async function main() {
           const missing = versioned ? '模型这次没给追问入口（最新版和第 1 版均无）' : '模型这次没给追问入口（在原卡）'
           check(available ? `${targetName}存在继续细化的入口` : missing, available)
           await center(action)
-          const asked = await turn(c, r, null, () => action.click())
+          const draft = await action.getAttribute('title') === composeTitle ? win.locator('.t2c-ta').first() : null
+          if (draft) {
+            check('追问前输入框为空', !(await draft.inputValue()).trim())
+            await action.click()
+            const filledBy = Date.now() + 3000
+            while (Date.now() < filledBy && !(await draft.inputValue()).trim()) await sleep(100)
+            check(`${targetName}将追问填入输入框且未自动发送`, (await draft.inputValue()).trim() && requests.length === before + 1)
+          }
+          const asked = await turn(c, r, null, () => draft ? draft.press('Enter') : action.click())
           check('卡内追问真实进入新模型轮次', requests.length === before + 2)
           check(`卡内追问不重复带${targetName}的状态`, !(asked.req.ui_state || []).some(s => s.documentId === ref.documentId && s.callId === ref.callId))
           check('卡内追问写明三项已完成', [...ticked, newlyTicked].every(t => t && asked.req.message.includes(`☑ ${t}`)))

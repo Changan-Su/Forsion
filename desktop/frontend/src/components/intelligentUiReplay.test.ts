@@ -197,6 +197,38 @@ describe('Intelligent UI version presentation', () => {
     expect(body.hasAttribute('inert')).toBe(false)
     expect(box.disabled || clear.disabled).toBe(false)
   })
+  it('keeps the original follow-up usable when a confirmed revision makes its checks read-only', async () => {
+    const first = recordToUi(row)
+    await render(first)
+    const original = host.querySelector<HTMLElement>('.intelligent-ui')!
+    const box = original.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    await act(async () => box.click())
+    expect(box.checked).toBe(true)
+    expect(original.querySelector<HTMLButtonElement>('.iui-actions button.t2-suggest-chip')?.disabled).toBe(false)
+
+    await act(async () => { useApp.setState({ messagesBySession: { s: [first, question, card('b', false)] } }) })
+    const toggle = original.querySelector<HTMLButtonElement>('.iui10-stub')!
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(original.querySelector('.iui10-body')?.hasAttribute('inert')).toBe(true)
+    await act(async () => toggle.click())
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(box.checked).toBe(true)
+    expect(box.disabled).toBe(true)
+    const ask = original.querySelector<HTMLButtonElement>('.iui-actions button.t2-suggest-chip')
+    expect(ask?.textContent).toBe('Refine')
+    expect(ask?.closest('[inert], [hidden]')).toBeNull()
+    expect(ask?.disabled).toBe(false)
+    const draft = original.querySelector<HTMLButtonElement>('.iui-actions button[title="放进输入框，改好再发"]')
+    expect(draft?.disabled).toBe(false)
+    expect(draft?.closest('[inert], [hidden]')).toBeNull()
+    await act(async () => draft!.click())
+    expect(effects.compose).toHaveBeenCalledWith('Edit plan')
+    expect(effects.ask).not.toHaveBeenCalled()
+    await act(async () => ask!.click())
+    expect(effects.ask).toHaveBeenCalledTimes(1)
+    expect(effects.ask).toHaveBeenCalledWith(expect.stringMatching(/^Refine plan\n[\s\S]*☑ Read/))
+    expect(effects.compose).toHaveBeenCalledTimes(1)
+  })
   it('distinguishes a confirmed zero from a missing checklist count', async () => {
     const a = card('a', false), b = card('b', false)
     const receipt = { ...question.uiCarry!.cards[0], done: 0, doneLabels: [] }
