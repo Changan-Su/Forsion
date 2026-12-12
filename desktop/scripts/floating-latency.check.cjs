@@ -2,6 +2,7 @@
 // building tangu-agent to include the packaged UI selection and evaluation.
 // Default control: same build, separate processes. WINDOW_BASELINE_ROOT can
 // point to the desktop directory of an earlier build for end-to-end timing.
+// WINDOW_ROLES=settings,market limits the timed run to those two buttons.
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
@@ -11,6 +12,8 @@ const { startStubEngine } = require('./lib/stub-engine.cjs')
 const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
 
 const selectors = { settings: '.settings-nav', market: '.mk-body', space: '.hp-root', view: '.changelog-view' }
+const roles = process.env.WINDOW_ROLES?.split(',') ?? Object.keys(selectors)
+assert(roles.every(role => Object.hasOwn(selectors, role)) && new Set(roles).size === roles.length, 'Unknown or repeated window role')
 const samples = Number(process.env.WINDOW_SAMPLES || 4)
 assert(Number.isSafeInteger(samples) && samples > 0)
 const median = (xs) => {
@@ -70,7 +73,6 @@ async function measure(shared) {
     const active = () => main.evaluate(() => localStorage.getItem('forsion_tangu_active_space'))
     const rows = []
     // Interleave roles so long runs distribute cache and GC effects.
-    const roles = Object.keys(selectors)
     for (let i = 0; i < samples; i++) {
       for (let j = 0; j < roles.length; j++) {
         const id = roles[(i + j) % roles.length]
@@ -162,7 +164,7 @@ async function measure(shared) {
 async function run() {
   const separate = await measure(false)
   const shared = await measure(true)
-  for (const id of [...Object.keys(selectors), 'all']) {
+  for (const id of [...roles, 'all']) {
     const result = { id }
     for (const metric of ['show', 'paint']) {
       const value = rows => median(rows.filter(row => id === 'all' || row.id === id).map(row => row[metric]))
