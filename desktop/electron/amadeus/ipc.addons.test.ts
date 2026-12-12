@@ -108,6 +108,31 @@ describe('A6 add-on storage', () => {
     await expect(storage('readText', 'dir-link/x.json')).rejects.toThrow(denied)
   })
 
+  async function relocateVaults(to = 'library-data') {
+    const vaults = path.join(root, 'vaults')
+    const target = path.join(root, to)
+    await fs.rename(vaults, target)
+    await fs.symlink(target, vaults, 'dir')
+  }
+
+  it('denies readText under relocated vaults but preserves owner reads', async () => {
+    await relocateVaults()
+    expect(await invoke('plugins:storage', { id: BASE.id, op: 'readText', path: 'file-link' })).toBe('vault data')
+    await expect(storage('readText', 'file-link')).rejects.toThrow(denied)
+  })
+
+  it('denies listing the real target of linked vaults', async () => {
+    await relocateVaults()
+    await expect(storage('list', 'library-data')).rejects.toThrow(denied)
+  })
+
+  it('hides relocated vaults from a listing of their parent', async () => {
+    await write(root, { 'data/library-data-old': 'app data' })
+    await relocateVaults('data/library-data')
+    await fs.symlink('data', path.join(root, 'alias'), 'dir')
+    expect(await storage('list', 'alias')).toEqual([expect.objectContaining({ path: 'alias/library-data-old' })])
+  })
+
   it('checks the first real segment case-insensitively', async () => {
     await write(path.join(root, 'VaUlTs'), { 'mixed.json': 'vault data' })
     await fs.symlink(path.join(root, 'VaUlTs', 'mixed.json'), path.join(root, 'mixed'), 'file')
@@ -157,6 +182,39 @@ describe('A6 add-on storage', () => {
   it('keeps missing file and directory results', async () => {
     expect(await storage('readText', 'missing')).toBeNull()
     expect(await storage('list', 'missing')).toEqual([])
+  })
+
+  it.each(['outside', 'vault', 'relocated vault'])('denies missing descendants of a link to %s', async (target) => {
+    if (target === 'relocated vault') await relocateVaults()
+    if (target === 'outside') await fs.symlink(env.root, path.join(root, 'outside'), 'dir')
+    const missing = (target === 'outside' ? 'outside' : 'dir-link') + '/missing/child'
+    await expect(storage('readText', missing)).rejects.toThrow(denied)
+    await expect(storage('list', missing)).rejects.toThrow(denied)
+  })
+
+  it('keeps missing results under an app link without vaults', async () => {
+    await fs.rename(path.join(root, 'vaults'), path.join(root, 'data'))
+    await fs.symlink('data', path.join(root, 'alias'), 'dir')
+    expect(await storage('readText', 'alias/missing/child')).toBeNull()
+    expect(await storage('list', 'alias/missing/child')).toEqual([])
+    expect(await storage('readText', 'app.json')).toBe('app data')
+  })
+
+  it.each(['open', 'readFile', 'readdir'] as const)('propagates %s EIO after validation', async (stage) => {
+    await fs.symlink(root, path.join(root, 'alias'), 'dir')
+    const error = Object.assign(new Error('I/O error'), { code: 'EIO' })
+    const open = fs.open
+    const spy = stage === 'readdir' ? vi.spyOn(fs, 'readdir').mockRejectedValueOnce(error)
+      : vi.spyOn(fs, 'open').mockImplementationOnce(async (...args) => {
+        if (stage === 'open') throw error
+        const file = await open(...args)
+        vi.spyOn(file, 'readFile').mockRejectedValueOnce(error)
+        return file
+      })
+    try {
+      const result = stage === 'readdir' ? storage('list', 'alias') : storage('readText', 'alias/app.json')
+      await expect(result).rejects.toBe(error)
+    } finally { spy.mockRestore() }
   })
 
   it('preserves owner reads through a vault link', async () => {

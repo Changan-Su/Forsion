@@ -272,12 +272,12 @@ export function createPluginStorageHost(deps: PluginStorageHostDeps) {
     return { status: 'complete', copied, skipped }
   }
 
-  async function listDirectory(abs: string, rel: string, vault?: string, addonRoot?: string): Promise<PluginStorageEntry[]> {
+  async function listDirectory(abs: string, rel: string, vault?: string, addon?: { root: string; vaults: string | null }): Promise<PluginStorageEntry[]> {
     // 代读时目录可能是指回插件根的别名。显示路径保留调用方的写法,保留名按真实位置过滤。
-    const atRoot = addonRoot === undefined ? !rel : path.relative(addonRoot, abs) === ''
+    const atRoot = addon ? path.relative(addon.root, abs) === '' : !rel
     let entries: import('node:fs').Dirent[]
     try { entries = await fs.readdir(abs, { withFileTypes: true }) } catch (e) {
-      if (codeOf(e) === 'ENOENT') return []
+      if (!addon && codeOf(e) === 'ENOENT') return []
       throw e
     }
     const out: PluginStorageEntry[] = []
@@ -287,10 +287,12 @@ export function createPluginStorageHost(deps: PluginStorageHostDeps) {
       if (!rel && vault !== undefined && lower === STORAGE_IMPORTS_DIR) continue
       if (TEMP_NAME.test(e.name)) continue // 写到一半的临时文件
       if (!e.isFile() && !e.isDirectory()) continue // 软链等不列
+      // 代读的 abs 已是真实目录,非链接子项可直接比对 vaults 指向的真实位置。
+      const file = path.join(abs, e.name)
+      if (addon?.vaults && path.relative(addon.vaults, file) === '') continue
       let s: import('node:fs').Stats
       try {
-        const file = path.join(abs, e.name)
-        s = addonRoot === undefined ? await fs.stat(file) : await fs.lstat(file)
+        s = addon ? await fs.lstat(file) : await fs.stat(file)
         if (s.isSymbolicLink()) continue // 代读时条目在 readdir 后换成了软链
       } catch (err) {
         if (codeOf(err) === 'ENOENT') continue // 列的当中刚被删掉
@@ -306,26 +308,39 @@ export function createPluginStorageHost(deps: PluginStorageHostDeps) {
     const listing = op === 'list'
     const { abs, rel, root } = locate(id, undefined, listing ? raw ?? '' : raw, { allowRoot: listing })
     const denied = () => new Error('addon-data-denied: app-layer-only')
-    try {
-      const realRoot = await fs.realpath(root)
-      const real = await fs.realpath(abs)
-      const head = path.relative(realRoot, real).split(path.sep)[0].toLowerCase()
-      if (!inside(real, realRoot) || head === STORAGE_VAULTS_DIR) throw denied()
-      if (listing) return await listDirectory(real, rel, undefined, realRoot)
-
-      // 先记下核过的文件,只读打开的同一份。大 inode 不能舍入成相同的 number。
-      const expected = await fs.stat(real, { bigint: true })
-      if (!expected.isFile()) throw denied()
-      const file = await fs.open(real, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0))
-      try {
-        const actual = await file.stat({ bigint: true })
-        if (actual.dev !== expected.dev || actual.ino !== expected.ino || await fs.realpath(real) !== real) throw denied()
-        return await file.readFile('utf8')
-      } finally { await file.close() }
-    } catch (e) {
-      if (codeOf(e) === 'ENOENT') return listing ? [] : null
-      throw denied()
+    // 只把无法核实边界的错误转为拒绝。打开、读取和枚举的 I/O 错误照实抛。
+    const checkPath = async (file: string): Promise<string | null> => {
+      try { return await fs.realpath(file) } catch (e) {
+        if (codeOf(e) === 'ENOENT') return null
+        throw denied()
+      }
     }
+    const realRoot = await checkPath(root)
+    if (realRoot === null) return listing ? [] : null
+    const realVaults = await checkPath(path.join(root, STORAGE_VAULTS_DIR))
+
+    // 目标缺失时,最近能解析的祖先也必须在应用层。最远只回到已核过的插件根。
+    let probe = abs
+    let real = realRoot
+    while (probe !== root) {
+      const resolved = await checkPath(probe)
+      if (resolved !== null) { real = resolved; break }
+      probe = path.dirname(probe)
+    }
+    const head = path.relative(realRoot, real).split(path.sep)[0].toLowerCase()
+    if (!inside(real, realRoot) || head === STORAGE_VAULTS_DIR || (realVaults !== null && inside(real, realVaults))) throw denied()
+    if (probe !== abs) return listing ? [] : null
+    if (listing) return listDirectory(real, rel, undefined, { root: realRoot, vaults: realVaults })
+
+    // 先记下核过的文件,只读打开的同一份。大 inode 不能舍入成相同的 number。
+    const expected = await fs.stat(real, { bigint: true })
+    if (!expected.isFile()) throw denied()
+    const file = await fs.open(real, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0))
+    try {
+      const actual = await file.stat({ bigint: true })
+      if (actual.dev !== expected.dev || actual.ino !== expected.ino || await checkPath(real) !== real) throw denied()
+      return await file.readFile('utf8')
+    } finally { await file.close() }
   }
 
   async function handle(req: PluginStorageRequest): Promise<unknown> {
