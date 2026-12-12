@@ -13,7 +13,9 @@ import type { DesktopPermissionId, DesktopPermissionRequestOptions, DesktopPermi
 import type { ComputerHistoryApi, ComputerHistoryView } from '../shared/computerHistory'
 import type { AddonDataExpect, AddonDataSetResult } from '../shared/addonDataAccess'
 import type { AddonRebaseAckResult, AddonRebasePendingRecords, AddonRebaseReleaseResult } from '../shared/addonRebaseIpc'
-import { contextBridge, ipcRenderer, webUtils } from 'electron'
+import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
+import { createWorldSpike } from './spikeWorld'
+import { spikeMode } from '../shared/spikeWorld'
 import type { LocalUnitRow, LocalUnitsApi, LocalUnitsResult, LocalUnitsSnapshot } from '../shared/localUnits'
 import type { SecretStorageStatus } from '../shared/secretStorage' // P1-K5
 import type { RemoteSessionsApi, RemoteSessionsView } from '../shared/remoteSessions' // P1-K4
@@ -1159,4 +1161,8 @@ if (sandboxSelf) {
   }
 }
 
+const worldMode = spikeMode(process.env.FORSION_SPIKE_WORLD)
+if (worldMode && process.isMainFrame && location.protocol === 'file:') {
+  ;(api as Record<string, unknown>).__worldSpike = createWorldSpike(worldMode, contextBridge, webFrame)
+}
 contextBridge.exposeInMainWorld('tangu', api)

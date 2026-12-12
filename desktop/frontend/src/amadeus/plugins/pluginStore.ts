@@ -6,6 +6,7 @@
 import { hostWorkspaceOpen } from '../../workspaceOpenHost'
 import { WORKSPACE_FORMS, type OpenLayer, type OpenOptions, type OpenResult } from '@lcl/engine/workspaceOpen'
 import { leaseAccountResponse } from './accountResponse'
+import { runSpike, selectedSpike } from './spikeWorld'
 import { pushMobileBack } from '../lib/mobileBack'
 import { desktopAccount } from './desktopAccount'
 import { readEntitlement } from './entitlement'
@@ -1154,6 +1155,8 @@ function toPlugin(src: ExternalPluginSource): AmadeusPlugin {
     // 开发副本与已安装插件同一套(过期判定看这一次激活的那本账还活不活)。
     setup: (ctx) => {
       if (src === packagedXuan) return activateXuan(src, 1)
+      const spike = selectedSpike(src)
+      if (spike) return runSpike(spike, src, ctx)
       // 已安装插件:求值路径与从前**逐字相同**(一个形参、一个实参)。开发态那条多带一个 console ——
       // new Function 的栈帧是 <anonymous>,不在求值时把按插件记账的 console 塞进作用域,
       // 事后没有任何办法把一行输出归到是哪个插件说的(window.onerror 也归不了)。
