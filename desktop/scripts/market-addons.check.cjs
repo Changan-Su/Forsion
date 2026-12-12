@@ -11,10 +11,12 @@
  *
  * Default (switch on): walks the tab — rows and marks, kind chips, sort, paging, empty, closed, a failed load and its
  * retry, opening an add-on's own page, a narrow window — with screenshots.
+ * --release-stuck: G6 — keep the current copy from Settings after an interrupted swap. Uses the B1 fixtures.
  * --reinstall: B1 — a locally adapted Store add-on reinstalled at the same version (kept, clean, "Undo reinstall"); see its section.
  * --data-access: C3 — may a Store add-on read its original's saved data: the card's row, Settings, an adapter, another device; see its section.
  * --grants: the review fixes on that choice and on collection subscriptions (unreadable / unwritable choices, restore,
  * a choice that did not reach the account, an unreadable skip-list bit); see its section.
+ * --keep-failed: G-ui ⑦ — a reinstall the main process refuses in English: the toast says it in the UI language; see its section.
  * --off: the switch must be off; asserts the detail page has no "Add-ons" tab and writes the page's normalised DOM and
  * the cloud requests it made to <out>, so two builds (--app=…) can be diffed.
  * Run it under the GUI lock: node <repo root>/.claude/hooks/devlock.cjs run --vehicle=e2e --what=market-addons --eta=5 -- node scripts/market-addons.check.cjs
@@ -1801,7 +1803,8 @@ async function runF1() {
 //   exactly the Store package (the extra file is gone), the notice says so, the pre-swap local records are written back →
 //   Settings › Tally › the add-on's row: no badge, "Undo reinstall" → the adapted copy is back (badge again, records back).
 // Screenshots: <out>/<lang>-<mode>-b1-*.png. Against a build without the fix the same run goes red (kept / clean / undo).
-const B1_MODE = flag('reinstall')
+const G6_MODE = flag('release-stuck')
+const B1_MODE = flag('reinstall') || G6_MODE
 const B1T = LANG === 'en'
   ? { reinstall: 'Reinstall', kept: 'Undo reinstall', adapted: 'Adapted here' }
   : { reinstall: '重新安装', kept: '退回重装前', adapted: '本机适配过' }
@@ -1865,13 +1868,17 @@ async function runB1() {
       verify: { at: swapAt, copyDigest: await addonFolderDigest(folder), pass: true, problems: [], check: null, samples: { source: 'none', result: 'none' }, changes: { baseline: 'unknown', lost: [], demoted: [], added: [], retargeted: [], declarations: [], samplesChanged: 0 } },
       swap: { at: swapAt, storeOrigin: { version: m.version, digest: await addonFolderDigest(path.join(jd, 'backup')) } }, inbox: [],
     }, null, 2))
+    if (G6_MODE) {
+      // Same interruption as RBG1. The folder loads normally, but its digest cannot be computed.
+      const file = path.join(jd, 'job.json')
+      const raw = JSON.parse(fs.readFileSync(file, 'utf8'))
+      raw.txn = { op: 'restore', at: Date.now() }
+      fs.writeFileSync(file, JSON.stringify(raw))
+      fs.symlinkSync(path.join(jd, 'backup'), path.join(folder, 'unreadable-link'))
+    }
     // 3) next launch: "Adapted here"; the adapted state has a local record of its own
     ;({ app } = await c2Launch(home, stub.url, logs)); win = await mainOf(app); watch(win)
     await settle(app, win)
-    const rA = JSON.stringify({ v: 1, base: JSON.parse(fs.readFileSync(path.join(tallyDir, 'manifest.json'), 'utf8')).id, versions: { [`${m.version}@1.2.0`]: { at: 1 } } })
-    await win.evaluate(([k, v]) => localStorage.setItem(k, v), [okKey, rA])
-    const sw0 = await win.evaluate((id) => window.tangu.addonsRebase.swapped().then((x) => x[id]), addon)
-    check('before: the forged swap is "Adapted here"', sw0?.adapted === true && sw0?.jobId === job, JSON.stringify(sw0))
     const settingsAt = async () => {
       await win.evaluate((t) => window.tangu.openFloatingPanel({ id: 'settings', title: 'Settings', builtin: 'settings', params: { tab: t, nonce: Date.now() } }), `fplugin:market-${C2x.tally}`)
       let st = null
@@ -1879,44 +1886,88 @@ async function runB1() {
       if (st) { watch(st); await st.emulateMedia({ colorScheme: MODE }); await st.waitForTimeout(600) }
       return st
     }
-    let st = await settingsAt()
-    check('before: the row says "Adapted here"', !!st && await waitUntil(async () => await st.locator(`[data-addon-rebase-adapted="${addon}"]`).count() === 1, 15_000))
-    if (st) await shot(st, '1-before-settings')
-    // 4) Store › Tally extra › Reinstall
-    let sp = await detailOf(app, win, C2x.extra, 'Tally extra'); watch(sp)
-    await c2Resize(app, sp, 1280, 900)
-    const btn = sp.locator(`.mk-wide-btn[data-market-install="${C2x.extra}"]`)
-    check('the Store offers "Reinstall"', (await btn.innerText()).trim() === B1T.reinstall, await btn.innerText())
-    await shot(sp, '2-before-store')
-    const jobsBefore = new Set(fs.readdirSync(path.join(home, 'addon-rebase')))
-    await btn.click()
-    const noticed = await waitUntil(async () => (await sp.locator('body').innerText()).includes(B1T.kept), 30_000)
-    check('after reinstall: the notice says the adapted copy was kept and how to put it back', noticed)
-    await shot(sp, '3-after-store')
-    const fresh = fs.readdirSync(path.join(home, 'addon-rebase')).filter((n) => !jobsBefore.has(n) && /^[a-f0-9]{16}$/.test(n))
-    const kept = fresh.map((n) => JSON.parse(fs.readFileSync(path.join(home, 'addon-rebase', n, 'job.json'), 'utf8'))).find((j) => j.origin === 'store-reinstall')
-    check('kept: one new job holds the adapted copy as its backup', !!kept && same(treeOf(path.join(home, 'addon-rebase', kept.id, 'backup')), adapted), fresh.join(','))
-    check('clean: the folder is exactly the Store package (the adapted-only file is gone)', same(treeOf(folder), store), Object.keys(treeOf(folder)).join(','))
-    check('the folder\'s ft1 = the Store package\'s', (await addonFolderDigest(folder)) === (await addonFolderDigest(path.join(jd, 'backup'))))
-    check('no stage folder left next to it', !fs.readdirSync(path.join(home, 'plugins')).some((n) => n.startsWith('.')))
-    const recordsKept = kept ? JSON.parse(fs.readFileSync(path.join(home, 'addon-rebase', kept.id, 'records.json'), 'utf8')) : {}
-    check('the local records of the adapted state went with the backup', recordsKept[okKey] === rA, JSON.stringify(recordsKept))
-    check('the pre-swap local records are written back', await waitUntil(async () => (await win.evaluate((k) => localStorage.getItem(k), okKey)) === null, 10_000))
-    const sw1 = await win.evaluate((id) => window.tangu.addonsRebase.swapped().then((x) => x[id]), addon)
-    check('"Adapted here" is gone; "Undo reinstall" is possible', sw1?.adapted === false && sw1?.reinstalled === true && sw1?.canRestore === true && !sw1?.storeOrigin, JSON.stringify(sw1))
-    // 5) Settings › Tally › the row: "Undo reinstall"
-    st = await settingsAt()
-    const undo = st?.locator(`[data-addon-rebase-undo-reinstall="${addon}"]`)
-    check('the row: no badge, "Undo reinstall"', !!st && await waitUntil(async () => await undo.count() === 1, 15_000) && await st.locator(`[data-addon-rebase-adapted="${addon}"]`).count() === 0)
-    if (st) await shot(st, '4-after-settings')
-    if (st && await undo.count()) {
-      check('its label', (await undo.innerText()).trim() === B1T.kept)
-      await undo.click()
-      check('undo: the adapted copy is back', await waitUntil(async () => same(treeOf(folder), adapted), 30_000))
-      check('undo: "Adapted here" again', await waitUntil(async () => (await win.evaluate((id) => window.tangu.addonsRebase.swapped().then((x) => x[id]?.adapted === true), addon)), 15_000))
-      check('undo: the adapted state\'s local records are back', await waitUntil(async () => (await win.evaluate((k) => localStorage.getItem(k), okKey)) === rA, 10_000))
+    if (G6_MODE) {
+      const st = await settingsAt()
+      const button = st.locator(`[data-addon-rebase-release="${addon}"]`)
+      await button.waitFor({ state: 'visible', timeout: 15_000 })
+      const note = await st.locator(`[data-addon-rebase-stuck="${addon}"]`).innerText()
+      check('the row explains the interruption in the UI language', note.includes(LANG === 'en' ? 'the original is still kept' : '原来那份一直留着'))
+      check('the action is localized', (await button.innerText()).trim() === (LANG === 'en' ? 'Keep current copy' : '就用现在这份'))
+      await button.scrollIntoViewIfNeeded()
+      await shot(st, 'g6-stuck')
+      await button.click()
+      check('Settings → main window → release: dismissed, marker gone, backup kept', await waitUntil(async () => {
+        const j = JSON.parse(fs.readFileSync(path.join(jd, 'job.json'), 'utf8'))
+        return j.phase === 'dismissed' && !j.txn && fs.existsSync(path.join(jd, 'backup')) && !await button.count()
+      }, 15_000))
+    } else {
+      const rA = JSON.stringify({ v: 1, base: JSON.parse(fs.readFileSync(path.join(tallyDir, 'manifest.json'), 'utf8')).id, versions: { [`${m.version}@1.2.0`]: { at: 1 } } })
+      await win.evaluate(([k, v]) => localStorage.setItem(k, v), [okKey, rA])
+      const sw0 = await win.evaluate((id) => window.tangu.addonsRebase.swapped().then((x) => x[id]), addon)
+      check('before: the forged swap is "Adapted here"', sw0?.adapted === true && sw0?.jobId === job, JSON.stringify(sw0))
+      let st = await settingsAt()
+      check('before: the row says "Adapted here"', !!st && await waitUntil(async () => await st.locator(`[data-addon-rebase-adapted="${addon}"]`).count() === 1, 15_000))
+      if (st) await shot(st, '1-before-settings')
+      // 4) Store › Tally extra › Reinstall
+      let sp = await detailOf(app, win, C2x.extra, 'Tally extra'); watch(sp)
+      await c2Resize(app, sp, 1280, 900)
+      const btn = sp.locator(`.mk-wide-btn[data-market-install="${C2x.extra}"]`)
+      check('the Store offers "Reinstall"', (await btn.innerText()).trim() === B1T.reinstall, await btn.innerText())
+      await shot(sp, '2-before-store')
+      const jobsBefore = new Set(fs.readdirSync(path.join(home, 'addon-rebase')))
+      await btn.click()
+      const noticed = await waitUntil(async () => (await sp.locator('body').innerText()).includes(B1T.kept), 30_000)
+      check('after reinstall: the notice says the adapted copy was kept and how to put it back', noticed)
+      await shot(sp, '3-after-store')
+      const fresh = fs.readdirSync(path.join(home, 'addon-rebase')).filter((n) => !jobsBefore.has(n) && /^[a-f0-9]{16}$/.test(n))
+      const kept = fresh.map((n) => JSON.parse(fs.readFileSync(path.join(home, 'addon-rebase', n, 'job.json'), 'utf8'))).find((j) => j.origin === 'store-reinstall')
+      check('kept: one new job holds the adapted copy as its backup', !!kept && same(treeOf(path.join(home, 'addon-rebase', kept.id, 'backup')), adapted), fresh.join(','))
+      check('clean: the folder is exactly the Store package (the adapted-only file is gone)', same(treeOf(folder), store), Object.keys(treeOf(folder)).join(','))
+      check('the folder\'s ft1 = the Store package\'s', (await addonFolderDigest(folder)) === (await addonFolderDigest(path.join(jd, 'backup'))))
+      check('no stage folder left next to it', !fs.readdirSync(path.join(home, 'plugins')).some((n) => n.startsWith('.')))
+      const recordsKept = kept ? JSON.parse(fs.readFileSync(path.join(home, 'addon-rebase', kept.id, 'records.json'), 'utf8')) : {}
+      check('the local records of the adapted state went with the backup', recordsKept[okKey] === rA, JSON.stringify(recordsKept))
+      check('the pre-swap local records are written back', await waitUntil(async () => (await win.evaluate((k) => localStorage.getItem(k), okKey)) === null, 10_000))
+      check('the records are acknowledged after writeback', !!kept && await waitUntil(async () =>
+        !(await win.evaluate(() => window.tangu.addonsRebase.pendingRecords())).some((p) => p.jobId === kept.id), 10_000))
+      const sw1 = await win.evaluate((id) => window.tangu.addonsRebase.swapped().then((x) => x[id]), addon)
+      check('"Adapted here" is gone; "Undo reinstall" is possible', sw1?.adapted === false && sw1?.reinstalled === true && sw1?.canRestore === true && !sw1?.storeOrigin, JSON.stringify(sw1))
+      if (kept) {
+        // Reopen the same committed job at both crash boundaries, before writeback and before acknowledgement.
+        const file = path.join(home, 'addon-rebase', kept.id, 'job.json')
+        const restartPending = async () => {
+          await app.close(); app = null
+          const raw = JSON.parse(fs.readFileSync(file, 'utf8'))
+          raw.pendingRecords = { records: { [okKey]: rA }, since: null }
+          fs.writeFileSync(file, JSON.stringify(raw))
+          ;({ app } = await c2Launch(home, stub.url, logs)); win = await mainOf(app); watch(win)
+          await settle(app, win)
+          check('startup acknowledged the pending records on disk', await waitUntil(async () =>
+            !JSON.parse(fs.readFileSync(file, 'utf8')).pendingRecords, 10_000))
+        }
+        await restartPending()
+        check('startup restored the pending record', await win.evaluate((k) => localStorage.getItem(k), okKey) === rA)
+        await win.evaluate(([key, id]) => {
+          localStorage.setItem(`forsion.pluginAddons.reinstalled.v1.${id}`, id)
+          localStorage.removeItem(key) // a later user deletion must survive
+        }, [okKey, kept.id])
+        await restartPending()
+        check('a receipt prevents replay over a later deletion', await win.evaluate((k) => localStorage.getItem(k), okKey) === null)
+      }
+      // 5) Settings › Tally › the row: "Undo reinstall"
       st = await settingsAt()
-      if (st) { await waitUntil(async () => await st.locator(`[data-addon-rebase-adapted="${addon}"]`).count() === 1, 10_000); await shot(st, '5-undone-settings') }
+      const undo = st?.locator(`[data-addon-rebase-undo-reinstall="${addon}"]`)
+      check('the row: no badge, "Undo reinstall"', !!st && await waitUntil(async () => await undo.count() === 1, 15_000) && await st.locator(`[data-addon-rebase-adapted="${addon}"]`).count() === 0)
+      if (st) await shot(st, '4-after-settings')
+      if (st && await undo.count()) {
+        check('its label', (await undo.innerText()).trim() === B1T.kept)
+        await undo.click()
+        check('undo: the adapted copy is back', await waitUntil(async () => same(treeOf(folder), adapted), 30_000))
+        check('undo: "Adapted here" again', await waitUntil(async () => (await win.evaluate((id) => window.tangu.addonsRebase.swapped().then((x) => x[id]?.adapted === true), addon)), 15_000))
+        check('undo: the adapted state\'s local records are back', await waitUntil(async () => (await win.evaluate((k) => localStorage.getItem(k), okKey)) === rA, 10_000))
+        st = await settingsAt()
+        if (st) { await waitUntil(async () => await st.locator(`[data-addon-rebase-adapted="${addon}"]`).count() === 1, 10_000); await shot(st, '5-undone-settings') }
+      }
     }
     check('no page errors', errors.length === 0, errors.join(' | '))
   } catch (e) {
@@ -1933,7 +1984,84 @@ async function runB1() {
   process.exit(failed ? 1 : 0)
 }
 
-if (F1_MODE) void runF1()
+// ───────────────────────── G-ui ⑦: a main-process English original never reaches the toast (--keep-failed) ─────────────────────────
+// Needs ids-c2.json (seed-c2.mjs). Signed in as lin, "Plugin add-ons" on. Installs "Tally" and "Tally extra" through the real
+// Store IPC; then, closed, leaves an add-on job record that can't be read (whether the folder was ever swapped is not known)
+// and a file in the add-on's folder that can't be read (the installed copy can't be fingerprinted, so no backup can be kept).
+// Next launch: Store › Tally extra › Reinstall → the main process refuses with its English original (ADDON_KEEP_FAILED);
+// the toast says in the UI language that nothing was reinstalled and the installed copy is unchanged, with no English
+// original in it; the folder is untouched. Screenshot: <out>/<lang>-<mode>-g7-toast.png.
+// Negative control: the same run against a build without the fix (--app=<that build>) shows the original (red).
+const G7_MODE = flag('keep-failed')
+const G7T = LANG === 'en'
+  ? { reinstall: 'Reinstall', said: 'couldn’t keep a backup of the installed copy first, so nothing was reinstalled. The installed copy is unchanged' }
+  : { reinstall: '重新安装', said: '没能先给装着的那份留一份底，所以没有重装。装着的那份原样没动' }
+const G7_ORIGINAL = 'the installed copy could not be kept'
+
+async function runG7() {
+  fs.mkdirSync(OUT, { recursive: true })
+  const C2x = read('ids-c2.json')
+  if ((await (await fetch(`${SERVER}/api/features`)).json()).market_addons !== true) throw new Error('the server switch must be on')
+  const stub = await startStubEngine({ models: [{ id: 'm1', name: 'Stub', provider: 'stub', contextWindow: 128_000, thinkingLevels: ['off'] }] })
+  const homes = [], logs = [], errors = []
+  let app = null
+  let locked = null
+  const watch = (w) => w.on('pageerror', (e) => errors.push(String(e?.message || e)))
+  const mainOf = async (a) => a.windows().find((w) => !w.url().includes('window=')) || a.firstWindow()
+  try {
+    const home = c2Home(stub.url); homes.push(home)
+    const addon = `market-${C2x.extra}`
+    const folder = path.join(home, 'plugins', addon)
+    ;({ app } = await c2Launch(home, stub.url, logs))
+    let win = await mainOf(app)
+    await settle(app, win)
+    for (const id of [C2x.tally, C2x.extra]) await win.evaluate((x) => window.tangu.marketInstall(x), id)
+    check('installed Tally and Tally extra', (await installedHere(win)).includes(addon) && (await installedHere(win)).includes(`market-${C2x.tally}`))
+    await app.close(); app = null
+    // an add-on job whose record can't be read, and a file the fingerprint can't read
+    const jd = path.join(home, 'addon-rebase', require('crypto').randomBytes(8).toString('hex'))
+    fs.mkdirSync(jd, { recursive: true })
+    fs.writeFileSync(path.join(jd, 'job.json'), '{"v":1,')
+    locked = path.join(folder, 'notes.txt')
+    fs.writeFileSync(locked, 'kept as it is\n')
+    fs.chmodSync(locked, 0o000)
+    const before = fs.readdirSync(folder).filter((n) => n !== 'notes.txt').map((n) => [n, fs.readFileSync(path.join(folder, n), 'utf8')])
+    ;({ app } = await c2Launch(home, stub.url, logs)); win = await mainOf(app); watch(win)
+    await settle(app, win)
+    const sp = await detailOf(app, win, C2x.extra, 'Tally extra'); watch(sp)
+    await c2Resize(app, sp, 1280, 900)
+    const btn = sp.locator(`.mk-wide-btn[data-market-install="${C2x.extra}"]`)
+    check('the Store offers "Reinstall"', (await btn.innerText()).trim() === G7T.reinstall, await btn.innerText())
+    await btn.click()
+    let text = ''
+    const said = await waitUntil(async () => { text = await sp.locator('body').innerText(); return text.includes(G7T.said) }, 30_000)
+    check('the toast says it in the UI language: nothing reinstalled, the installed copy unchanged', said, said ? '' : text.slice(-600))
+    check('no English original from the main process in it', !text.includes(G7_ORIGINAL) && !/install: /.test(text))
+    if (LANG === 'zh') {
+      const line = text.split('\n').find((l) => l.includes(G7T.said)) || ''
+      check('the zh line has no English word (the add-on\'s name aside)', !/[A-Za-z]{4,}/.test(line.replaceAll('Tally extra', '')), line)
+    } else check('the en toast has no Chinese', !CJK.test(text.split('\n').find((l) => l.includes(G7T.said)) || ''))
+    const f = path.join(OUT, `${LANG}-${MODE}-g7-toast.png`); await sp.waitForTimeout(300); await sp.screenshot({ path: f }); console.log('shot', f)
+    const after = fs.readdirSync(folder).filter((n) => n !== 'notes.txt').map((n) => [n, fs.readFileSync(path.join(folder, n), 'utf8')])
+    check('the installed copy is untouched', JSON.stringify(after) === JSON.stringify(before) && fs.existsSync(locked))
+    check('no page errors', errors.length === 0, errors.join(' | '))
+  } catch (e) {
+    failed++
+    console.error('FAIL ', e?.stack || e)
+    console.error(logs.slice(-30).join(''))
+  } finally {
+    if (app) await app.close().catch(() => {})
+    await stub.close?.()
+    if (locked) try { fs.chmodSync(locked, 0o644) } catch { /* gone */ }
+  }
+  console.log(failed ? `${failed} FAILED` : 'ALL PASS')
+  if (failed) console.log('temp homes kept:', homes.join(' '))
+  else for (const h of homes) for (const d of [h, `${h}-workspace`]) fs.rmSync(d, { recursive: true, force: true })
+  process.exit(failed ? 1 : 0)
+}
+
+if (G7_MODE) void runG7()
+else if (F1_MODE) void runF1()
 else if (C3_MODE) void runC3()
 else if (B1_MODE) void runB1()
 else if (C7_MODE) void runC7()

@@ -3699,7 +3699,7 @@ async function rebaseScenario(root) {
       j.card = (await openCard(j.letter ? j.letter.title : '没适配成', j.disk?.id)).card
       await shot(win, 'card-failed-noop')
     }
-    // ③ cannot:Tangu 说做不到 → 没适配成,原因是它说的那句
+    // ③ cannot:信和卡用界面语言说明结果，原话留在会话里
     {
       const j = await runJob('cannot', /没适配成/)
       r.cannot = j
@@ -3898,11 +3898,15 @@ function judgeRebase(s) {
   const e = r.expired || {}
   check('RB6 已过期:适配好了之后装着的那份被改 → 点「换上」卡变「已过期」+「重新适配」,装着的那份一个字节没动', e.expired && (e.card?.acts || []).includes('retry') && !(e.card?.acts || []).includes('use') && e.folderUnchanged, JSON.stringify(e.card))
   const p = r.postfail || {}
-  check('RB7 换上后没过(主窗里 setup 抛错)→ 自动换回 + 一封「换上后没过，已换回去」,装着的那份回到换上前;卡上写原因、不另冒「没换上」', !!p.restoredLetter && p.folderBack && p.card?.phase === 'restored' && !p.card?.err, JSON.stringify({ letter: p.restoredLetter?.title, body: p.restoredLetter?.body, oldCard: p.oldCard, card: p.card }))
+  check('RB7 换上后没过(主窗里 setup 抛错)→ 自动换回 + 一封「换上后没过，已换回去」,装着的那份回到换上前;卡上写原因、不另冒「没换上」', !!p.restoredLetter && p.folderBack && p.card?.phase === 'restored' && !p.card?.err
+    && [p.restoredLetter.body, p.card.text].every((s) => /没通过启动检查/.test(s) && !/rb post-check boom/.test(s)), JSON.stringify({ letter: p.restoredLetter?.title, body: p.restoredLetter?.body, oldCard: p.oldCard, card: p.card }))
   const n = r.noop || {}
-  check('RB8 负对照:Tangu 说改好了、副本其实没改 → 宿主核出挂接没对上 →「没适配成」(原因 checks),卡上没有「换上」', !!n.letter && n.card?.phase === 'failed' && n.card?.why === 'checks' && !(n.card?.acts || []).includes('use'), JSON.stringify({ letter: n.letter?.title, card: n.card }))
+  check('RB8 负对照:Tangu 说改好了、副本其实没改 → 宿主核出挂接没对上 →「没适配成」(原因 checks),卡上没有「换上」', !!n.letter && n.card?.phase === 'failed' && n.card?.why === 'checks' && !(n.card?.acts || []).includes('use')
+    && [n.letter.body, n.card.text].every((s) => /没通过核对/.test(s) && !/mismatch|command-after/.test(s)), JSON.stringify({ letter: n.letter?.title, body: n.letter?.body, card: n.card }))
   const c = r.cannot || {}
-  check('RB9 Tangu 说做不到 →「没适配成」,原因写它说的那句,卡上有「去会话」「重新适配」「不要」、没有「换上」', !!c.letter && c.card?.why === 'cannot' && /review command/.test(c.card?.text || '') && ['open', 'retry', 'discard'].every((a) => (c.card?.acts || []).includes(a)) && !(c.card?.acts || []).includes('use'), JSON.stringify(c.card))
+  check('RB9 Tangu 说做不到 → 信和卡提示去会话看原因，卡上有「去会话」「重新适配」「不要」、没有「换上」', !!c.letter && c.card?.why === 'cannot'
+    && [c.letter.body, c.card.text].every((s) => /去会话里查看原因/.test(s) && !/review command/.test(s))
+    && ['open', 'retry', 'discard'].every((a) => (c.card?.acts || []).includes(a)) && !(c.card?.acts || []).includes('use'), JSON.stringify({ body: c.letter?.body, card: c.card }))
   const lk = s.looks || {}
   const cjk = (x) => /[一-鿿「」]/.test(String(x || '').split('复习加成(RB)').join('').split('复习台(RB)').join(''))
   check('RB10 英文界面:那一行的按钮、「适配好了」那封信和卡(正文、按钮)都是英文(拓展名照原样)',

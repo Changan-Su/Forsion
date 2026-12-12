@@ -9,7 +9,8 @@ import { create } from 'zustand'
 import type { AmadeusPlugin } from '../types'
 import { isAdapterAddon } from './adapter'
 import { addonsEnabled } from './flag'
-import type { AddonStatus } from './control'
+import { restoreAddonRebaseRecords, type AddonStatus } from './control'
+import type { AddonRebasePendingRecords, AddonRebaseStuck } from '../../../../../shared/addonRebaseIpc'
 import type { AddonRebaseChanges, AddonRebaseHook } from '../../../../../../tangu-agent/src/contracts/addonRebase'
 
 export type RebasePhase =
@@ -27,6 +28,7 @@ export interface RebaseJobView {
   createdAt: number
   updatedAt: number
   phase: RebasePhase
+  stuck?: AddonRebaseStuck
   sessionId?: string
   failure?: { code: string; detail?: string; tangu?: string }
   verify?: {
@@ -146,7 +148,7 @@ export type AddonRebaseRequest =
   | { op: 'start'; addonId: string }
   | { op: 'cancel'; jobId: string }
   | { op: 'open'; jobId: string }
-  | { op: 'restore'; jobId: string }
+  | { op: 'restore' | 'release'; jobId: string }
 
 /** 设置窗 / 主窗的按钮都走这里:主窗自己做,别的窗口交给主窗。 */
 export function requestAddonRebase(req: AddonRebaseRequest): void {
@@ -167,6 +169,34 @@ export function parseAddonRebaseRequest(payload: string | undefined): AddonRebas
   if (!isObj(v)) return null
   const id = (x: unknown): string | null => (typeof x === 'string' && x.length > 0 && x.length <= 200 ? x : null)
   if (v.op === 'start' && id(v.addonId)) return { op: 'start', addonId: v.addonId as string }
-  if ((v.op === 'cancel' || v.op === 'open' || v.op === 'restore') && typeof v.jobId === 'string' && /^[a-f0-9]{16}$/.test(v.jobId)) return { op: v.op, jobId: v.jobId }
+  if ((v.op === 'cancel' || v.op === 'open' || v.op === 'restore' || v.op === 'release') && typeof v.jobId === 'string' && /^[a-f0-9]{16}$/.test(v.jobId)) return { op: v.op, jobId: v.jobId }
   return null
+}
+
+/** Store completion and startup share one synchronous restore + receipt. If the ack is lost, never replay over later choices. */
+export async function applyReinstallRecords(plugin: AmadeusPlugin | undefined, row: AddonRebasePendingRecords): Promise<void> {
+  const bridge = rebaseBridge()
+  const key = `forsion.pluginAddons.reinstalled.v1.${row.jobId}`
+  try {
+    if (plugin && localStorage.getItem(key) !== row.jobId) {
+      if (!restoreAddonRebaseRecords(plugin, row.records, { reinstall: true, since: row.since ?? undefined })) return
+      localStorage.setItem(key, row.jobId)
+    }
+    const ack = await bridge?.ackPendingRecords?.(row.jobId)
+    if (ack?.ok || ack?.reason === 'not-pending') localStorage.removeItem(key)
+  } catch (e) { console.warn('[amadeus] add-on reinstall records still pending', e) }
+}
+
+/** An incomplete scan cannot confirm removal. Undo may also cancel a job while an earlier ACK is in flight. */
+export async function recoverPendingAddonRecords(plugins: () => readonly AmadeusPlugin[], inventoryComplete: () => boolean): Promise<void> {
+  const bridge = rebaseBridge()
+  const rows = await bridge?.pendingRecords?.().catch(() => undefined)
+  for (const { jobId } of rows ?? []) {
+    const pending = await bridge?.pendingRecords?.().catch(() => undefined)
+    const row = pending?.find((r) => r.jobId === jobId)
+    if (!row) continue
+    const plugin = plugins().find((p) => p.id === row.addonId)
+    if (!plugin && !inventoryComplete()) continue
+    await applyReinstallRecords(plugin, row)
+  }
 }

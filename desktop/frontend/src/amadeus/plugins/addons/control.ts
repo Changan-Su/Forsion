@@ -93,7 +93,7 @@ import { setActivityProbe } from './signals'
 import { ADDON_RUNNING_STATES, deriveAddonState, splitMismatches, type AddonStateResult } from './state'
 import { ADDON_CHECKED_PREFIX, ADDON_SURFACE_PREFIX, addonLastCheckup, noteAddonCheckup, noteAddonSurface, resetAddonSurfaceForTest } from './surface'
 import { composeAddonSummary, type AddonSummaryBase } from './summary'
-import { ADDON_PRESWAP_PREFIX, resetAddonPreswapForTest, runAddonPreswap, startAddonPreswap } from './preswap'
+import { ADDON_PRESWAP_PREFIX, resetAddonPreswapForTest, retryAddonPreswapLetters, runAddonPreswap, startAddonPreswap } from './preswap'
 import {
   ADDON_SAMPLES_OK_PREFIX, ADDON_SAMPLES_PREFIX, addonSampleBase, addonSampleFailedHere, addonSampleHold, addonSampleSettledBefore, addonSampleView, addonSamplesInFlight,
   forgetAddonSampleMemory, recordAddonSampleResultForRebase, resetAddonSamplesForTest, startAddonSampleRun, waiveAddonSamples, type AddonSampleBase, type AddonSampleGrant, type AddonSampleView,
@@ -448,6 +448,21 @@ export function addonHoldReason(p: AmadeusPlugin, plugins: readonly AmadeusPlugi
   // 正在换上适配副本、换上前停着的那一代(按 setup 认):照旧按换上前的原因停着,等重载换成新的(见 beginAddonRebaseSwap)
   const stale = staleGens.get(p.id)
   if (stale && stale.setup === p.setup) return stale.reason
+  // Reconcile can arrive over IPC before the storage notification. Pin the last held setup while the barrier is up.
+  const seen = typeof p.setup === 'function' ? heldAs.get(p.setup) : undefined
+  if (seen && !stale && !absorbSnaps.has(p.id) && !host?.snapshot().activeIds.includes(p.id) && swapInProgress(p.id)) {
+    staleGens.set(p.id, { setup: p.setup, reason: seen })
+    return seen
+  }
+  const reason = liveHoldReason(p, plugins)
+  // 这个窗口见过这一代停着(G-ui ⑪a):别的窗口的「在换上」晚到、那时共享记录已经改了,照这里见过的原因记下这一代(noteStale)
+  // A setup first seen during the swap can already be the replacement. Never mark that setup as the old one.
+  if (reason && typeof p.setup === 'function' && !swapInProgress(p.id)) heldAs.set(p.setup, reason)
+  return reason
+}
+
+/** addonHoldReason 去掉「换上前那一代」之后的那一段:按此刻的记录判。 */
+function liveHoldReason(p: AmadeusPlugin, plugins: readonly AmadeusPlugin[]): AddonHoldReason | null {
   if (originalOnlyBy(p, plugins)) return 'original-only'
   if (addonMergedInto(p, plugins)) return 'merged'
   if (addonHold(p)) return 'faulted'
@@ -495,6 +510,8 @@ export function reenableAddon(addonId: string): void {
     changed()
   }
   forgetFaults(addonId)
+  // Keep the old setup pinned during the forced read, including on failure. Only a replacement setup can run.
+  if (canRetryStaleGen(addonId)) { host?.retry(addonId); return }
   host?.reconcile()
 }
 
@@ -734,15 +751,32 @@ export function snapshotAddonRebaseRecords(a: AmadeusPlugin): Record<string, str
 
 /** 拓展 id → 换上前停着的那一代(setup)和它当时停着的原因。没停着的(在跑的)不记:旧代在跑、重载会换掉它,记录变了也不会多起一次。 */
 const staleGens = new Map<string, { setup: AmadeusPlugin['setup']; reason: AddonHoldReason }>()
+/** 这个窗口见过的每一代(setup)最近一次停着的原因(G-ui ⑪a):「在换上」晚到时共享记录可能已经被发起的窗口改了(并入结论失效、熔断解开),
+ *  按收到那一刻重读会判成没停着、旧包先跑一次 —— 没在跑的那一代照这里见过的原因记下。按代认,不按共享结论的快照认。 */
+let heldAs = new WeakMap<object, AddonHoldReason>()
 /** 换上这一段里发起的窗口自己拍的「已并入」结论原文(主进程留的记录原文不含这几把 key):换回时按它写回,换回来的旧包照旧按换上前的结论判。 */
 const absorbSnaps = new Map<string, Record<string, string | null>>()
 /** 「这个拓展正在换上」:发起的窗口在主进程换文件夹之前写、结束时删;别的窗口收到写入就按此刻手上那一代记下(staleGens)。
  *  值 `{ v: 1, at, aborted? }`;aborted = 没换成(文件夹没动),别的窗口放开刚记下的那一代。 */
 export const ADDON_SWAP_PREFIX = `${PREFIX}swapping.v1.`
 
-function noteStale(cur: AmadeusPlugin, plugins: readonly AmadeusPlugin[]): void {
-  const reason = addonHoldReason(cur, plugins)
+function noteStale(cur: AmadeusPlugin, plugins: readonly AmadeusPlugin[], activeIds: readonly string[]): void {
+  const seen = !activeIds.includes(cur.id) && typeof cur.setup === 'function' ? heldAs.get(cur.setup) ?? null : null
+  const reason = addonHoldReason(cur, plugins) ?? seen
   if (reason) staleGens.set(cur.id, { setup: cur.setup, reason })
+}
+function swapInProgress(id: string): boolean {
+  if (absorbSnaps.has(id)) return true
+  try {
+    const raw = localStorage.getItem(`${ADDON_SWAP_PREFIX}${id}`)
+    if (raw === null) return false
+    const mark = JSON.parse(raw)
+    return mark?.restored !== true && mark?.aborted !== true
+  } catch { return true }
+}
+function canRetryStaleGen(id: string): boolean {
+  const stale = staleGens.get(id)
+  return !!stale && host?.snapshot().plugins.find((p) => p.id === id)?.setup === stale.setup && !swapInProgress(id)
 }
 /** 这个窗口里已经换成别的 setup(重载过了)/ 卸掉了的不再记着。 */
 function pruneStale(): void {
@@ -757,8 +791,9 @@ function pruneStale(): void {
 /** 换上开始(主进程换文件夹之前):记下此刻那一代、拍「已并入」结论原文、告诉别的窗口。开关关着 / 不是拓展:什么都不做。 */
 export function beginAddonRebaseSwap(a: AmadeusPlugin): void {
   if (!addonsEnabled() || !a.extends?.length) return
-  const plugins = host?.snapshot().plugins ?? []
-  noteStale(plugins.find((p) => p.id === a.id) ?? a, plugins)
+  const snap0 = host?.snapshot()
+  const plugins = snap0?.plugins ?? []
+  noteStale(plugins.find((p) => p.id === a.id) ?? a, plugins, snap0?.activeIds ?? [])
   const snap: Record<string, string | null> = {}
   for (const b of basesOfAddon(a, plugins)) {
     const k = `${ADDON_ABSORBED_PREFIX}${addonPairKey(a, b.id)}`
@@ -769,13 +804,16 @@ export function beginAddonRebaseSwap(a: AmadeusPlugin): void {
 }
 
 /** 换上结束(换成了 / 换回了 / 没换成)。`aborted` = 文件夹没动(主进程没换):这一代不必再停,别的窗口也放开。
- *  换成了 / 换回了:这一代照旧记着,直到各窗口重载换成别的 setup(pruneStale)。 */
-export function endAddonRebaseSwap(addonId: string, aborted = false): void {
+ *  换成了:这一代照旧记着,直到各窗口重载换成别的 setup(pruneStale)。
+ *  `restored` = 换上后没过、已经换回去,本机记录也都写回了(G-ui ⑪b):盘上又是换上前那一份、记录也是那时的 —— 别的窗口手上还是换上前
+ *  那一代的(重载广播复用了同一个 setup)放开钉子,按写回的记录判(「仍然启用」「重新启用」照常管用)。 */
+export function endAddonRebaseSwap(addonId: string, aborted = false, restored = false): void {
   absorbSnaps.delete(addonId)
   if (aborted) staleGens.delete(addonId)
   const key = `${ADDON_SWAP_PREFIX}${addonId}`
   try {
     if (aborted) localStorage.setItem(key, JSON.stringify({ v: 1, at: Date.now(), aborted: true }))
+    else if (restored) localStorage.setItem(key, JSON.stringify({ v: 1, at: Date.now(), restored: true }))
     localStorage.removeItem(key)
   } catch { /* 存储用不了:别的窗口等重载 */ }
   pruneStale()
@@ -1069,7 +1107,9 @@ export function runAddonCheckup(): void {
       // 适配拓展(第 2 期第 5 步):它出现在两个原插件各自的检查里;另一边还有在跑的挂接时,这一边对不上只算「少一处」
       otherSideRunning: (addonId, baseId) => addonHooks.byAddon(addonId).some((x) => x.baseId !== baseId && (x.status === 'ok' || x.status === 'waiting' || x.status === 'not-shown')),
       minVersionOn: (a, baseId) => addonExtendsEntryFor(a, baseId, snap.plugins)?.minVersion,
-      inbox: (sender, title, body) => h.inbox(sender, title, body),
+      // 「换版前检查」那封信(G-ui 12):同第 1 期那封 / 汇总信一样带期限(挂住只记一笔、不补发),发不出去按退避补发(#1242)
+      inbox: (sender, title, body) => sendInbox(sender, title, body).then((ok) => { if (ok) inboxSent(); return ok }),
+      failed: () => inboxFailed(),
     })
   } catch (e) { console.warn('[amadeus] add-on pre-swap check skipped', e) }
 }
@@ -1253,8 +1293,10 @@ function deferToSummary(base: AmadeusPlugin, snap: ReturnType<AddonStoreHost['sn
   const addons = addonsOf(base.id, snap.plugins)
   if (addons.some((a) => probing.has(addonPairKey(a, base.id)) || addonAbsorbsInFlight(addonPairKey(a, base.id)))) return true
   if (summaryPhase === 'done') return false
-  // 汇总信在发、过了期限还没回(F2 返修第二轮):不补发它,只放开这一封的排队 —— 不按上限等(上限可能比期限长得多)
-  if (summaryPhase === 'sending' && summarySlow) return false
+  // 汇总信在发、过了期限还没回(F2 返修第二轮):不补发它。它说到的原插件这一版(G-ui ⑭a)接着让位 —— 回包晚到时收件箱里已经有它,
+  // 再放这一封就是两封说同一件事;回包到了算说过,失败了按退避补发汇总(重新合成)。代价:回包一直不回时这一次运行两封都不出,
+  // 待发留着、下次启动再发。它没说到的照旧放开,不按上限等(上限可能比期限长得多)
+  if (summaryPhase === 'sending' && summarySlow) return summaryCovers.has(`${base.id}@${base.version}`)
   // 汇总信在发 / 发失败等补发:换版这一轮的原插件一直让位,不按上限放行 —— 不然补发那一下(或等补发时)它先发出去,同一件事说两遍(12-11)。
   // 代价:汇总信的请求挂住不回时第 1 期那封也压着(待发留着,下次启动照发)。待发读不出来 = 不知道:照下面原来的判法
   if (summaryPhase !== 'open') {
@@ -1362,6 +1404,7 @@ function retryInbox(): void {
   retryTimer = null
   for (const t of failedLetters) inboxTried.delete(t)
   failedLetters.clear()
+  retryAddonPreswapLetters()
   if (summaryPhase === 'retry') {
     // 待发读不出来 = 不知道:不当成没有(不发、不清),接着等下一次
     if (!readUpgrades()) inboxFailed()
@@ -1440,8 +1483,12 @@ function probeAbsorbs(snap: ReturnType<AddonStoreHost['snapshot']>): void {
 
 /** 这次启动的那封汇总信:open 还能发 / sending 在发 / retry 发失败、等补发(待写的留着,退出了就下次启动再发)/ done 发过了。 */
 let summaryPhase: 'open' | 'sending' | 'retry' | 'done' = 'open'
-/** 汇总信这一次请求过了期限还没回(sending 时才有意义):第 1 期那封不再让位(deferToSummary)。 */
+/** 汇总信这一次请求过了期限还没回(sending 时才有意义):它没说到的原插件,第 1 期那封不再让位(deferToSummary)。 */
 let summarySlow = false
+/** 记进「发过」里的那一项:这一版的汇总说过这个拓展样例核对不了(`<拓展运行身份>:sample-stalled`,G-ui ⑭b)。 */
+const STALLED_TOLD = 'sample-stalled'
+/** 在发的那封汇总信说到的原插件这一版(`原插件@版本`;G-ui ⑭a):回包挂住过了期限,这几个的第 1 期那封照旧让位。 */
+let summaryCovers = new Set<string>()
 let summaryTimer: ReturnType<typeof setTimeout> | null = null
 /** 这一轮第一次有待写的换版的时刻(等落定最多等 ADDON_SUMMARY_MAX_WAIT_MS)。 */
 let summaryArmedAt = 0
@@ -1561,12 +1608,21 @@ function sendSummary(): void {
   const byBase = new Map<string, { base: AmadeusPlugin; froms: string[]; items: [string, PendingUpgrade][] }>()
   const gone: string[] = []
   let behind = false
+  /** 样例核对不了、这一版的汇总已经说过它「没在跑」的(G-ui ⑭b):不为它再发同一封,这一条直接核销。 */
+  const quiet: [string, PendingUpgrade][] = []
+  /** 这一封里说它核对不了的(发成功后记下「说过」)。 */
+  const stalledTold: [AmadeusPlugin, string][] = []
+  const said = readNotifiedLenient()
   for (const [key, it] of Object.entries(u.items)) {
     // key = 拓展的运行身份;适配拓展是 <拓展>~<原插件>(两边各一条)
     const addon = snap.plugins.find((p) => p.id === addonIdOfPairKey(key))
     if (!addon) { gone.push(key); continue }
     const base = snap.plugins.find((p) => p.id === it.base)
     if (!base || base.version !== it.to) { behind = true; continue }
+    // 选择一直读不出来、样例核对不了(G-ui ⑭b):上次体检不推进,每次启动都会再记一次这个换版 —— 这一版说过它「没在跑」就不再说
+    const stalled = addonHoldReason(addon, snap.plugins) === 'sample-checking' && sampleStalled(addon)
+    if (stalled && said[base.id]?.version === base.version && said[base.id].sent.includes(`${key}:${STALLED_TOLD}`)) { quiet.push([key, it]); continue }
+    if (stalled) stalledTold.push([base, `${key}:${STALLED_TOLD}`])
     const g = byBase.get(base.id) ?? { base, froms: [], items: [] }
     g.froms.push(it.from)
     // 等到上限还在核对样例的(第 4 步):信里说它「还在核对」,这一条不核销,留给下次启动的那封说结论;
@@ -1600,6 +1656,8 @@ function sendSummary(): void {
       name: pluginDisplayName(base, locale), from, to: base.version,
       addons: addonsOf(base.id, snap.plugins).flatMap((a) => {
         if (listed.has(a.id)) return []
+        if (said[base.id]?.version === base.version && said[base.id].sent.includes(`${addonPairKey(a, base.id)}:${STALLED_TOLD}`)
+          && addonHoldReason(a, snap.plugins) === 'sample-checking' && sampleStalled(a)) return []
         const both = isAdapterAddon(a) && basesOfAddon(a, snap.plugins).filter((b) => upgradedBases.has(b.id)).length > 1
         const st = isAdapterAddon(a) && !both ? addonStatus(a, base.id) : addonStatus(a)
         // 适配拓展的「已并入」只算在并入它的那个原插件下(Codex 12-12):那个原插件这一轮也换了版 → 留给那一段说;
@@ -1637,14 +1695,16 @@ function sendSummary(): void {
       if (!n) return false
     })
   }
+  covered.push(...quiet)
   const letter = composeAddonSummary(groups)
-  if (!letter) { // 一个拓展都没得说(都是用户关着的 / 只有卸了的):不发,这一轮算完
+  if (!letter) { // 一个拓展都没得说(都是用户关着的 / 只有卸了的 / 核对不了的说过了):不发,这一轮算完
     forget(covered, gone)
     summaryArmedAt = 0
     return
   }
   summaryPhase = 'sending'
   summarySlow = false
+  summaryCovers = new Set([...byBase.values()].map(({ base }) => `${base.id}@${base.version}`))
   const sender = byBase.size === 1 ? [...byBase.keys()][0] : null
   // 发不出去(引擎还没起来 / 断了):待写的留着,这一轮的原插件接着让位,按退避补发(重新合成);退出了就下次启动再发
   const failed = (): void => { summarySlow = false; summaryPhase = 'retry'; inboxFailed() }
@@ -1658,6 +1718,7 @@ function sendSummary(): void {
     forget(covered, gone)
     // 汇总里已经说过的,第 1 期那封按原插件的信不再单发同一个结果
     for (const [base, result] of results) markNotified(base, result)
+    for (const [base, mark] of stalledTold) markNotified(base, mark)
     for (const [a, b] of told) markAddonAbsorbedTold(a, b)
     scheduleCheckup()
   }, failed)
@@ -1682,9 +1743,20 @@ function onStorage(e: StorageEvent): void {
   if (e.key?.startsWith(ADDON_SWAP_PREFIX)) {
     const id = e.key.slice(ADDON_SWAP_PREFIX.length)
     let aborted = false
-    try { aborted = !!e.newValue && (JSON.parse(e.newValue) as { aborted?: unknown }).aborted === true } catch { /* 读不出来 = 当在换 */ }
+    let restored = false
+    try {
+      const v = e.newValue ? JSON.parse(e.newValue) as { aborted?: unknown; restored?: unknown } : null
+      aborted = v?.aborted === true
+      restored = v?.restored === true
+    } catch { /* 读不出来 = 当在换 */ }
     if (aborted) { staleGens.delete(id); host?.reconcile() }
-    else if (e.newValue && host) { const ps = host.snapshot().plugins; const cur = ps.find((p) => p.id === id); if (cur) noteStale(cur, ps) }
+    else if (restored) {
+      // 换回去了、记录写回了(G-ui ⑪b):手上还是换上前那一代(和盘上那份是同一份)就放开,按写回的记录判
+      const s = staleGens.get(id)
+      if (s && host?.snapshot().plugins.find((p) => p.id === id)?.setup === s.setup) staleGens.delete(id)
+      pruneStale(); cache = null; bumpViews(); host?.reconcile()
+    }
+    else if (e.newValue && host) { const snap = host.snapshot(); const cur = snap.plugins.find((p) => p.id === id); if (cur) noteStale(cur, snap.plugins, snap.activeIds) }
     else pruneStale()
     return
   }
@@ -1792,6 +1864,7 @@ export function resetAddonControlForTest(opts?: { check?: Checker; summary?: 'op
   memHolds.clear()
   staleGens.clear()
   absorbSnaps.clear()
+  heldAs = new WeakMap()
   memLogged.clear()
   seenCache = null
   backedUp.clear()
@@ -1822,6 +1895,7 @@ export function resetAddonControlForTest(opts?: { check?: Checker; summary?: 'op
   summaryTimer = null
   summaryPhase = opts?.summary ?? 'open'
   summarySlow = false
+  summaryCovers = new Set()
   summaryArmedAt = 0
   summarySettleMs = opts?.summarySettleMs ?? ADDON_SUMMARY_SETTLE_MS
   summaryWaitsForSamples = false

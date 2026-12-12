@@ -293,7 +293,7 @@ export function MarketCollections({ parent, onOpen, store, switcher }: { parent:
       <h4>{t('market.coll.mine')}</h4>
       <div className="mk-addon-list">{mine.map((c) => card(c, c))}</div>
     </div>}
-    {editing === 'new' && store && <CollectionEditor parentId={parent.id} onClose={() => setEditing(null)} onSaved={(d) => { setEditing(null); reload(); setOpen(d.id) }} />}
+    {editing === 'new' && store && account && <CollectionEditor account={account} parentId={parent.id} onClose={() => setEditing(null)} onSaved={(d) => { setEditing(null); reload(); setOpen(d.id) }} />}
   </section>
 }
 
@@ -353,7 +353,7 @@ function CollectionView({ id, parentId, onBack, onOpen, store, account, onEdit, 
         {own && canEditHere() && <button type="button" className="btn sm ghost" data-collection-delete={d.id} onClick={() => setAsking('delete')}>{t('market.coll.delete')}</button>}
         {parentMine && !own && asking !== 'report' && <button type="button" className="mk-coll-report-link" data-collection-report={d.id} onClick={() => setAsking('report')}>{t('market.coll.report')}</button>}
       </div>
-      {asking === 'report' && <CollectionReport parentId={parentId} c={d} onClose={() => setAsking(null)} />}
+      {asking === 'report' && account && <CollectionReport account={account} parentId={parentId} c={d} onClose={() => setAsking(null)} />}
     </header>
     {!d.items.length && <p className="mk-muted">{t('market.coll.noEntries')}</p>}
     {d.items.length > 0 && <div className="mk-addon-list" data-collection-entries={d.items.length}>{d.items.map((e) => {
@@ -364,13 +364,13 @@ function CollectionView({ id, parentId, onBack, onOpen, store, account, onEdit, 
     })}</div>}
     {asking === 'subscribe' && store && account && <CollectionSubscribeDialog c={d} parentId={parentId} entries={d.items} mode="all" store={store} account={account} onClose={() => setAsking(null)} onDone={() => setTick((n) => n + 1)} />}
     {asking === 'delete' && <Portal><ConfirmDialog title={t('market.coll.deleteTitle', { name: d.name })} message={t('market.coll.deleteMsg')} confirmLabel={t('market.coll.delete')}
-      onConfirm={() => { setAsking(null); void deleteCollection(d.id).then(() => { panelToast(t('market.coll.deleted', { name: d.name })); onEdited(null) }, (e) => panelToast(errText(e), true)) }} onClose={() => setAsking(null)} /></Portal>}
-    {editing && editing !== 'new' && editing.id === d.id && <CollectionEditor parentId={parentId} current={editing} onClose={() => onEdited(d)} onSaved={(x) => { setD(x); onEdited(x) }} onPartial={(x) => setD(x)} />}
+      onConfirm={() => { setAsking(null); if (account) void deleteCollection(d.id, account).then(() => { panelToast(t('market.coll.deleted', { name: d.name })); onEdited(null) }, (e) => panelToast(errText(e), true)) }} onClose={() => setAsking(null)} /></Portal>}
+    {editing && editing !== 'new' && editing.id === d.id && account && <CollectionEditor account={account} parentId={parentId} current={editing} onClose={() => onEdited(d)} onSaved={(x) => { setD(x); onEdited(x) }} onPartial={(x) => setD(x)} />}
   </section>
 }
 
 /** The plugin's author reports a collection on their page (as reporting an add-on on the submissions page). */
-function CollectionReport({ parentId, c, onClose }: { parentId: string; c: CollectionDetail; onClose: () => void }) {
+function CollectionReport({ account, parentId, c, onClose }: { account: string; parentId: string; c: CollectionDetail; onClose: () => void }) {
   const { t } = useI18n()
   const id = useId()
   const [reason, setReason] = useState<typeof REPORT_REASONS[number]>('spam')
@@ -381,7 +381,7 @@ function CollectionReport({ parentId, c, onClose }: { parentId: string; c: Colle
   const send = async (): Promise<void> => {
     if (reason === 'other' && !detail.trim()) { setError(t('market.coll.detailRequired')); return }
     setBusy(true); setError('')
-    try { const r = await reportCollection(parentId, c.id, reason, detail); setDone(t(r?.duplicate ? 'market.coll.reportDup' : 'market.coll.reported')) } catch (e) { setError(errText(e)) } finally { setBusy(false) }
+    try { const r = await reportCollection(parentId, c.id, reason, detail, account); setDone(t(r?.duplicate ? 'market.coll.reportDup' : 'market.coll.reported')) } catch (e) { setError(errText(e)) } finally { setBusy(false) }
   }
   if (done) return <div className="mk-coll-report" data-collection-report-done><p role="status">{done}</p><button type="button" className="btn sm" onClick={onClose}>{t('market.coll.sub.done')}</button></div>
   return <form className="mk-coll-report" data-collection-report-form={c.id} onSubmit={(e) => { e.preventDefault(); void send() }}>
@@ -532,12 +532,12 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, sub, store, acc
         // again, and any the card did not show, are not. Written as this account only; a failure is said (they would
         // drop out of every hint: not subscribed, and no longer new)
         const seen = out.answer && (out.skipSent || (await collectionSubsKnown(account)) === true) ? seenAfterOneClick(out.answer, new Set(entries.map((x) => x.addonId)), again) : null
-        if (seen && (await currentAccount()) === account) await setCollectionSeen(c.id, seen).catch((e) => panelToast(t('market.coll.seenFail', { error: errText(e) }), true))
+        if (seen && (await currentAccount()) === account) await setCollectionSeen(c.id, seen, account).catch((e) => panelToast(t('market.coll.seenFail', { error: errText(e) }), true))
       } else {
         rememberCollection(account, { id: c.id, parentId, name: c.name }, out.results.filter((r) => !again.has(r.addonId)).map((r) => r.addonId))
         // S9: the whole seen list: what was seen before plus the ones handled now (left to try again: still new)
         // (as this account only; not sent = the handled ones are offered again, nothing lost)
-        if (sub && (await currentAccount()) === account) await setCollectionSeen(c.id, seenAfterEach(sub, (c.items ?? entries).map((x) => x.addonId), new Set(out.results.filter((r) => !again.has(r.addonId)).map((r) => r.addonId)))).catch(() => {})
+        if (sub && (await currentAccount()) === account) await setCollectionSeen(c.id, seenAfterEach(sub, (c.items ?? entries).map((x) => x.addonId), new Set(out.results.filter((r) => !again.has(r.addonId)).map((r) => r.addonId))), account).catch(() => {})
       }
       if (!alive.current) return
       setResults({ list: out.results, undoFailed: out.undoFailed })
@@ -626,7 +626,7 @@ const DESCRIPTION_MAX = 20000
 const ITEMS_MAX = 50
 
 /** Create or edit a collection: its text and its add-ons (this plugin's), in order. */
-function CollectionEditor({ parentId, current: opened, onClose, onSaved, onPartial }: { parentId: string; current?: CollectionDetail; onClose: () => void; onSaved: (d: CollectionDetail) => void; onPartial?: (d: CollectionDetail) => void }) {
+function CollectionEditor({ account, parentId, current: opened, onClose, onSaved, onPartial }: { account: string; parentId: string; current?: CollectionDetail; onClose: () => void; onSaved: (d: CollectionDetail) => void; onPartial?: (d: CollectionDetail) => void }) {
   const { t } = useI18n()
   const titleId = useId()
   const fid = useId()
@@ -655,7 +655,7 @@ function CollectionEditor({ parentId, current: opened, onClose, onSaved, onParti
     setBusy(true); setError('')
     try {
       const text = { name: name.trim(), summary: summary.trim(), description: description.trim() }
-      if (!current) { const d = await createCollection(parentId, text, picked); panelToast(t('market.coll.ed.saved', { name: d.name })); onSaved(d); return }
+      if (!current) { const d = await createCollection(parentId, text, picked, account); panelToast(t('market.coll.ed.saved', { name: d.name })); onSaved(d); return }
       let d = current
       let rev = current.mine?.rev ?? 0
       // only what changed: an empty text change is refused, and an unchanged list does not need a request
@@ -663,10 +663,10 @@ function CollectionEditor({ parentId, current: opened, onClose, onSaved, onParti
       if (text.name !== current.name) changed.name = text.name
       if (text.summary !== current.summary) changed.summary = text.summary
       if (text.description !== current.description) changed.description = text.description
-      if (Object.keys(changed).length) { d = await editCollectionText(current.id, changed, rev); rev = d.mine?.rev ?? rev }
+      if (Object.keys(changed).length) { d = await editCollectionText(current.id, changed, rev, account); rev = d.mine?.rev ?? rev }
       const before = current.items.map((e) => e.addonId)
       if (before.length !== picked.length || before.some((x, i) => x !== picked[i])) {
-        try { d = await replaceCollectionItems(current.id, picked, rev) } catch (e) {
+        try { d = await replaceCollectionItems(current.id, picked, rev, account) } catch (e) {
           // the text went through: keep the editor (and its list) open on the new revision, say what did not
           if (Object.keys(changed).length) { setCurrent(d); onPartial?.(d); setError(t('market.coll.ed.textSavedItemsNot', { error: errText(e) })); return }
           throw e
@@ -826,11 +826,11 @@ function AccountCollections({ account, store, onChange }: { account: string; sto
   if (!list?.length) return null
   const dismiss = async (s: SubscribedCollection): Promise<void> => {
     setBusy(s.id)
-    try { if ((await currentAccount()) === account) await setCollectionSeen(s.id, seenAll(s)); reload() } catch (e) { panelToast(errText(e), true) } finally { setBusy(null) }
+    try { await setCollectionSeen(s.id, seenAll(s), account); reload() } catch (e) { panelToast(errText(e), true) } finally { setBusy(null) }
   }
   const leave = async (s: SubscribedCollection): Promise<void> => {
     setLeaving(null); setBusy(s.id)
-    try { if ((await currentAccount()) !== account) { reload(); return } await unsubscribeCollection(s.id); panelToast(t('market.coll.unsubDone', { name: s.name })); reload() } catch (e) { panelToast(errText(e), true) } finally { setBusy(null) }
+    try { await unsubscribeCollection(s.id, account); panelToast(t('market.coll.unsubDone', { name: s.name })); reload() } catch (e) { panelToast(errText(e), true) } finally { setBusy(null) }
   }
   return <div className="mk-coll-subs" data-subscribed-collections={list.length} data-subscribed-collections-from="account">
     {head}

@@ -94,9 +94,9 @@ describe('③ 结局 → 信', () => {
     expect(rebaseNotice(job({ phase: 'ready', verify: verify(changes()) }), 'ready').title).toBe('「Review boost」适配好了')
   })
   it('没适配成:写原因(Tangu 说做不到 / 核对没过 / 超时)', () => {
-    expect(rebaseNotice(job({ phase: 'failed', failure: { code: 'cannot', tangu: 'the feature is gone' } }), 'failed').body).toContain('the feature is gone')
+    expect(rebaseNotice(job({ phase: 'failed', failure: { code: 'cannot', tangu: 'the feature is gone' } }), 'failed').body).toContain('Tangu 没能适配')
     expect(rebaseNotice(job({ phase: 'failed', failure: { code: 'timeout' } }), 'failed').body).toContain('30')
-    expect(rebaseNotice(job({ phase: 'failed', failure: { code: 'checks', detail: 'hook x: mismatch' } }), 'failed').body).toContain('hook x: mismatch')
+    expect(rebaseNotice(job({ phase: 'failed', failure: { code: 'checks', detail: 'hook x: mismatch' } }), 'failed').body).toContain('核对')
   })
 })
 
@@ -419,4 +419,73 @@ describe('⑨ 卡上「Tangu：」那句(12-11 走查)', () => {
     expect(rebaseNoteText('Hooked 不算')).toBe('Hooked 不算')
     expect(rebaseNoteText('改了 ctx.base.hooks 和 pre-hook 的写法')).toBe('改了 ctx.base.hooks 和 pre-hook 的写法')
   })
+})
+
+describe('G2 B10 reinstall recovery after the plugin inventory loaded', () => {
+  const key = 'forsion.pluginAddons.hold.review-boost'
+  const row = { jobId: '0123456789abcdef', addonId: 'review-boost', records: { [key]: 'original' }, since: { [key]: null } }
+  const ack = vi.fn(async (_id: string) => ({ ok: false }))
+  beforeEach(() => {
+    localStorage.clear()
+    ack.mockClear()
+    ;(window as any).tangu = { addonsRebase: { pendingRecords: async () => [row, { ...row, addonId: 'gone', jobId: '1111111111111111' }], ackPendingRecords: ack } }
+  })
+  afterEach(() => { vi.restoreAllMocks(); delete (window as any).tangu; localStorage.clear() })
+
+  it.each(['undone', 'unreadable'])('G3 C2 skips a job %s while awaiting the previous ACK', async (state) => {
+    const { recoverPendingAddonRecords } = await import('./rebaseState')
+    const first = { ...row, addonId: 'gone', jobId: '1111111111111111' }
+    let pending = true
+    ;(window as any).tangu.addonsRebase.pendingRecords = async () => {
+      if (pending) return [first, row]
+      if (state === 'unreadable') throw Error('read failed')
+      return []
+    }
+    ack.mockImplementationOnce(async () => {
+      pending = false
+      localStorage.removeItem(key) // undo restored the blank value
+      return { ok: true }
+    })
+    await recoverPendingAddonRecords(() => [addon()], () => true)
+    expect(localStorage.getItem(key)).toBeNull()
+    expect(ack.mock.calls.flat()).toEqual([first.jobId])
+  })
+
+  it('G2 B10 failed ack and a later user deletion: ack again without replay, also acknowledge absent plugins', async () => {
+    const m = await import('./rebaseState')
+    await m.recoverPendingAddonRecords(() => [addon()], () => true)
+    expect(localStorage.getItem(key)).toBe('original')
+    localStorage.removeItem(key)
+    await m.recoverPendingAddonRecords(() => [addon()], () => true)
+    expect(localStorage.getItem(key)).toBeNull()
+    expect(ack.mock.calls.flat()).toEqual([row.jobId, '1111111111111111', row.jobId, '1111111111111111'])
+  })
+
+  it('G2 B10 a failed local write stays pending and does not block the next job', async () => {
+    const m = await import('./rebaseState')
+    const save = localStorage.setItem.bind(localStorage)
+    vi.spyOn(localStorage, 'setItem').mockImplementation((k, v) => { if (k === key) throw Error('full'); save(k, v) })
+    await m.recoverPendingAddonRecords(() => [addon()], () => true)
+    expect(ack.mock.calls.flat()).toEqual(['1111111111111111'])
+    vi.restoreAllMocks()
+    await m.recoverPendingAddonRecords(() => [addon()], () => true)
+    expect(localStorage.getItem(key)).toBe('original')
+  })
+
+  it('G2 B10 immediate store restore also prevents a later startup replay', async () => {
+    const m = await import('./rebaseState')
+    const pending = m.applyReinstallRecords(addon(), row)
+    expect(localStorage.getItem(key)).toBe('original')
+    localStorage.removeItem(key)
+    await pending
+    await m.recoverPendingAddonRecords(() => [addon()], () => true)
+    expect(localStorage.getItem(key)).toBeNull()
+    expect(ack.mock.calls.flat()).toEqual([row.jobId, row.jobId, '1111111111111111'])
+  })
+})
+
+it('G2 B registers both recovery probes and the update fault suite', () => {
+  const table = require('../../../../../scripts/lib/addon-final-table.cjs')
+  expect.soft(table.REBASE_IDS).toEqual(expect.arrayContaining(['RBG1', 'RBG2']))
+  expect(Object.values(table.UNIT_FILES)).toContainEqual(['desktop', 'electron/marketPluginUpdates.faults.test.ts'])
 })

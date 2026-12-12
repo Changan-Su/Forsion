@@ -882,4 +882,227 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
     expect(order).toEqual(['replay acc-1', 'list'])
     expect(liveEnv().replayPending).toBe(replayDataChoices)
   })
+
+  it('G ⑯ a read of the notes that throws = not known: restore installs none of them, nothing is set aside or cleared; the next read goes on as usual', async () => {
+    const KEY = 'forsion.addonDataAccessPending.v1'
+    took({ 'p-tally': false }, { 'p-tally': true })
+    const raw = localStorage.getItem(KEY)
+    const get = localStorage.getItem.bind(localStorage)
+    let throws = 1 // only the first read throws: the read right after it (setting them aside) would work
+    const spy = vi.spyOn(localStorage, 'getItem').mockImplementation((k: string) => { if (k === KEY && throws > 0) { throws--; throw new Error('storage busy') } return get(k) })
+    const e = env({ items: [sub(X)] })
+    e.replayPending = async () => {}
+    const out = await restoreSubscriptions(e)
+    spy.mockRestore()
+    expect(e.installs).toEqual([]) // negative control: the thrown read taken as "nothing noted" → installed from the account's answer
+    expect(out?.skipped[X]).toBe('data-access')
+    expect(localStorage.getItem(KEY)).toBe(raw)
+    expect(Object.keys(localStorage).filter((k) => k.startsWith(`${KEY}.unreadable.`))).toEqual([])
+    expect(pendingDataChoices('acc-1').map((p) => p.itemId)).toEqual([X])
+  })
+
+  it('G ⑯ a new note while a read of the notes throws: nothing is written over them', async () => {
+    const KEY = 'forsion.addonDataAccessPending.v1'
+    const Y = '00000000-0000-4000-8000-0000000000b2'
+    took({ 'p-tally': false }, { 'p-tally': true })
+    const raw = localStorage.getItem(KEY)
+    const get = localStorage.getItem.bind(localStorage)
+    let throws = 1
+    const spy = vi.spyOn(localStorage, 'getItem').mockImplementation((k: string) => { if (k === KEY && throws > 0) { throws--; throw new Error('storage busy') } return get(k) })
+    took({ 'p-tally': true }, {}, Y)
+    spy.mockRestore()
+    expect(localStorage.getItem(KEY)).toBe(raw) // negative control: the thrown read taken as empty → written over with only the new one
+    expect(Object.keys(localStorage).filter((k) => k.startsWith(`${KEY}.unreadable.`))).toEqual([])
+  })
+
+  it('G 11 a noted "yes" this device can\'t check (its choices stay unreadable): held back a few rounds, then installed without writing anything for that original here (Settings shows "Your call"); the note stays', async () => {
+    took({ 'p-tally': true })
+    local = null // this device's choices can't be read from now on: the replay can never tell, the note stays
+    const e = env({ items: [sub(X, { dataAccess: { 'p-tally': true } })] })
+    e.replayPending = replayDataChoices
+    const writes: unknown[] = []
+    e.setDataAccess = vi.fn(async (_a: string, patch: Record<string, boolean | null>) => { writes.push(patch) })
+    e.localDataAccess = async () => null
+    for (let i = 0; i < 3; i++) expect((await restoreSubscriptions(e))?.skipped[X]).toBe('data-access')
+    const out = await restoreSubscriptions(e)
+    expect(out?.installed).toEqual([X]) // negative control: held back every round, for ever
+    expect(writes).toEqual([{}])
+    expect(pendingDataChoices('acc-1').map((p) => p.itemId)).toEqual([X])
+  })
+
+  it('G2 A9 G 11 a noted "no" is never let go that way (its save here may have failed: holding it back is what keeps the old "yes" from being used)', async () => {
+    took({ 'p-tally': false })
+    // Another parent is noted while the first revocation is still waiting.
+    took({ 'p-aux': true })
+    local = null
+    const e = env({ items: [sub(X, { dataAccess: { 'p-tally': true } })] })
+    e.replayPending = replayDataChoices
+    e.setDataAccess = vi.fn(async () => {})
+    e.localDataAccess = async () => null
+    for (let i = 0; i < 6; i++) expect((await restoreSubscriptions(e))?.skipped[X]).toBe('data-access')
+    expect(e.installs).toEqual([])
+  })
+  it('G2 A1 binds the settings PUT to the deciding account and keeps its note on account_changed', async () => {
+    resetAddonDataChoicesForTest()
+    local![SX] = { tally: false }
+    const t = window.tangu! as any
+    const send = t.cloudFetch
+    t.cloudFetch = vi.fn(async (r) => r.method === 'PUT' && r.expectAccountId === who ? { status: 0, error: 'account_changed' } : send(r))
+    await pushDataAccess(X, SX, P, ['tally'], who).catch(() => {})
+    expect(cell).toEqual({})
+    expect(t.cloudFetch.mock.calls.filter(([r]: any[]) => r.method === 'PUT')).toEqual([[expect.objectContaining({ expectAccountId: who })]])
+    expect(pendingDataChoices(who)[0]?.want).toEqual({ 'p-tally': false })
+  })
+
+  it('G2 A1 an unchecked success after switching accounts cannot settle the old note', async () => {
+    took({ 'p-tally': false })
+    const t = window.tangu! as any
+    const send = t.cloudFetch
+    t.cloudFetch = async (r: any) => { const ans = await send(r); if (r.method === 'PUT') who = 'acc-2'; return ans }
+    await replayDataChoices(who)
+    expect(puts()).toHaveLength(1)
+    expect(pendingDataChoices('acc-1')).toHaveLength(1)
+    expect(pendingDataChoices('acc-2')).toHaveLength(0)
+  })
+
+  it('G2 A1 an unchecked PUT cannot use a username as proof when accountId disappeared', async () => {
+    took({ 'p-tally': false })
+    const t = window.tangu! as any
+    const send = t.cloudFetch
+    t.cloudFetch = async (r: any) => {
+      const reply = await send(r)
+      if (r.method === 'PUT') t.authStatus = async () => ({ loggedIn: true, username: who })
+      return reply
+    }
+    await replayDataChoices(who)
+    expect(puts()).toHaveLength(1)
+    expect(pendingDataChoices(who)).toHaveLength(1)
+  })
+
+  it('G2 B8 checked success is final even when the user switches after dispatch', async () => {
+    const t = window.tangu! as any
+    const send = t.cloudFetch
+    t.cloudFetch = vi.fn(async (r) => { const ans = await send(r); who = 'acc-2'; return { ...ans, accountChecked: true } })
+    expect(await sendNewDataChoice(who, X, { 'p-tally': false }, { parents: P, slug: SX, here: {} })).toBe(true)
+    expect(t.cloudFetch.mock.calls[0][0].expectAccountId).toBe('acc-1')
+    expect(pendingDataChoices('acc-1')).toEqual([])
+  })
+
+  it('G2 A2 while the PUT waits a new choice for another parent survives, only the sent parent leaves', async () => {
+    resetAddonDataChoicesForTest()
+    local![SX] = { aux: false }
+    const t = window.tangu! as any
+    const send = t.cloudFetch
+    t.cloudFetch = async (r: any) => { if (r.method === 'PUT') took({ 'p-tally': false }); return send(r) }
+    await pushDataAccess(X, SX, P, ['aux'], who)
+    expect(pendingDataChoices(who).map((p) => p.want)).toEqual([{ 'p-tally': false }])
+    expect(pendingDataChoices(who)[0]?.pkg).toEqual({ 'p-tally': 'tally' })
+  })
+
+  it('G2 A2 a same-parent reversal during a PUT is not acknowledged by the older PUT', async () => {
+    resetAddonDataChoicesForTest()
+    local![SX] = { aux: true }
+    const t = window.tangu! as any
+    const send = t.cloudFetch
+    t.cloudFetch = async (r: any) => { if (r.method === 'PUT') { took({ 'p-tally': false }); took({ 'p-aux': false }) } return send(r) }
+    await pushDataAccess(X, SX, P, ['aux'], who)
+    expect(pendingDataChoices(who)[0]?.want).toEqual({ 'p-tally': false, 'p-aux': false })
+  })
+
+  it('G2 A3 unknown baselines fill only unanswered parents in either direction', async () => {
+    cell = { 'p-tally': true, 'p-aux': false }
+    local![SX] = { tally: false, aux: true, third: false }
+    notePendingDataChoice(who, X, { 'p-tally': false, 'p-aux': true, 'p-third': false }, { parents: P, slug: SX, here: local![SX] }, { wasUnknown: true })
+    await replayDataChoices(who)
+    expect(cell).toEqual({ 'p-tally': true, 'p-aux': false, 'p-third': false })
+    expect(local![SX].tally).toBe(false)
+  })
+
+  it('G2 A4 a readable choice with failed delivery never counts towards release', async () => {
+    took({ 'p-tally': true })
+    putFail = { status: 503 }
+    const e = env({ items: [sub(X)], replayPending: replayDataChoices, localDataAccess: async () => ({ tally: true }) })
+    for (let i = 0; i < 5; i++) await restoreSubscriptions(e)
+    expect(e.installs).toEqual([])
+    expect(pendingDataChoices(who)[0].holds).toBeUndefined()
+  })
+
+  it.each(['fits', 'write', 'unreadable'])('G2 A4/A9 a released yes cannot race a new no or a failed read at %s', async (stage) => {
+    took({ 'p-aux': true })
+    const e = env({ items: [sub(X, { dataAccess: { 'p-tally': true } })], replayPending: async () => {}, localDataAccess: async () => null })
+    for (let i = 0; i < 3; i++) await restoreSubscriptions(e)
+    const revoke = () => note(who, X, { 'p-tally': false })
+    e.fits = async () => {
+      if (stage === 'fits') revoke()
+      if (stage === 'unreadable') {
+        const get = localStorage.getItem.bind(localStorage)
+        vi.spyOn(localStorage, 'getItem').mockImplementation((k) => { if (k === 'forsion.addonDataAccessPending.v1') throw Error(); return get(k) })
+      }
+      return true
+    }
+    e.localDataAccess = async () => ({})
+    e.setDataAccess = vi.fn(async () => { if (stage === 'write') revoke() })
+    const out = await restoreSubscriptions(e)
+    expect(out?.skipped[X]).toBe('data-access')
+    if (stage !== 'write') expect(e.setDataAccess).not.toHaveBeenCalled()
+    expect(e.installs).toEqual([])
+  })
+
+  it('G2 A8 storage getter throwing blocks restore', async () => {
+    const e = env({ items: [sub(X)], replayPending: replayDataChoices })
+    const desc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, get() { throw Error('storage denied') } })
+    try { expect((await restoreSubscriptions(e))?.skipped[X]).toBe('data-access') }
+    finally { if (desc) Object.defineProperty(globalThis, 'localStorage', desc); else Reflect.deleteProperty(globalThis, 'localStorage') }
+  })
+
+  it('G3 C3 a cleared CAS value keeps a refused revocation through the next restore', async () => {
+    cell = { 'p-tally': true }
+    local![SX] = { tally: true }
+    note(who, X, { 'p-tally': false }, cell)
+    putFail = { status: 404 }
+    const set = (window.tangu as any).addonDataAccess.set.mockImplementationOnce(async () => {
+      local![SX] = {}
+      return { ok: false, reason: 'changed', current: { tally: null } }
+    })
+    await replayDataChoices(who)
+    expect(set).toHaveBeenCalledExactlyOnceWith(SX, { tally: false }, { tally: true })
+    expect.soft(pendingDataChoices(who)[0]?.want).toEqual({ 'p-tally': false })
+    const e = env({ items: [sub(X, { dataAccess: cell })], replayPending: replayDataChoices,
+      localDataAccess: async () => local![SX], setDataAccess: vi.fn(async () => {}) })
+    expect.soft((await restoreSubscriptions(e))?.skipped[X]).toBe('data-access')
+    expect.soft(e.setDataAccess).not.toHaveBeenCalled()
+    expect(e.installs).toEqual([])
+    putFail = null
+    await replayDataChoices(who)
+    expect(cell).toEqual({ 'p-tally': false })
+    expect(pendingDataChoices(who)).toEqual([])
+  })
+
+  it('G3 C3 an unset parent does not prevent retrying another rejected revocation', async () => {
+    cell = { 'p-tally': true, 'p-aux': true }
+    local![SX] = { tally: true, aux: true }
+    note(who, X, { 'p-tally': false, 'p-aux': false }, cell)
+    putFail = { status: 404 }
+    const set = (window.tangu as any).addonDataAccess.set.mockImplementationOnce(async () => {
+      local![SX] = { aux: true }
+      return { ok: false, reason: 'changed', current: { tally: null, aux: true } }
+    })
+    await replayDataChoices(who)
+    expect.soft(pendingDataChoices(who)[0]?.want).toEqual({ 'p-tally': false, 'p-aux': false })
+    await replayDataChoices(who)
+    expect(set).toHaveBeenLastCalledWith(SX, { aux: false }, { aux: true })
+    expect(local![SX]).toEqual({ aux: false })
+    expect(pendingDataChoices(who)[0]?.want).toEqual({ 'p-tally': false })
+  })
+
+  it.each(['changed', 'unreadable'])('G2 B16 a refused choice uses compare-and-set and respects %s', async (reason) => {
+    local![SX] = { tally: true }
+    note(who, X, { 'p-tally': false })
+    putFail = { status: 404 }
+    const set = (window.tangu as any).addonDataAccess.set.mockResolvedValue({ ok: false, reason, current: { tally: false } })
+    await replayDataChoices(who)
+    expect(set).toHaveBeenCalledExactlyOnceWith(SX, { tally: false }, { tally: true })
+    expect(pendingDataChoices(who)).toHaveLength(reason === 'changed' ? 0 : 1)
+  })
 })

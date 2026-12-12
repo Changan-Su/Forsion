@@ -654,8 +654,13 @@ export type PluginNetIpcResult =
 /** ctx.secrets 的 IPC 回包(electron/pluginSecrets.ts 的 PluginSecretsResult 同形)。 */
 export type PluginSecretsIpcResult = { ok: true; value: string | null | boolean | string[] } | { ok: false; code: string; message: string }
 
+/** A scan with no usable sources and at least one read failure. There is no result row to carry the flag. */
+export const EMPTY_INCOMPLETE_PLUGIN_INVENTORY = 'EMPTY_INCOMPLETE_PLUGIN_INVENTORY'
+
 /** A user (Forsion) plugin discovered under ~/.forsion/plugins/. */
 export interface ExternalPluginSource {
+  /** Desktop list metadata. If set on a source, the scan skipped an installed plugin and absence proves nothing. */
+  inventoryIncomplete?: true
   id: string
   /** 安装目录名(`plugins/<dir>/`)。商店老条目按 install_slug 落目录,可以和插件 id 不同;匿名遥测靠它把已装插件认回商店条目。
    *  只有本机装好的来源带(开发副本 / 远端宿主 / 旧主进程不带)。 */

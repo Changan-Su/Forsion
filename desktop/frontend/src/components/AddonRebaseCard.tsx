@@ -13,6 +13,7 @@ import {
   addonRebaseDiff, dismissAddonRebase, openAddonRebaseSession, rebaseFailureText, restoreAddonRebase, retryAddonRebase, swapAddonRebase, type RebaseDiffFile,
 } from '../amadeus/plugins/addons/rebase'
 import type { AddonRebaseHook } from '../../../../tangu-agent/src/contracts/addonRebase'
+import { addonFailureText } from '../amadeus/plugins/addons/failureText'
 import '../amadeus/plugins/addons/rebaseMessages'
 import './addonRebaseCard.css'
 
@@ -81,10 +82,11 @@ export const AddonRebaseCard: React.FC<{ msgId: string }> = ({ msgId }) => {
   const run = (fn: () => Promise<unknown>) => async (): Promise<void> => {
     setBusy(true); setErr(null)
     try {
-      const r = await fn() as { ok?: boolean; code?: string; error?: string } | undefined
-      // 已过期 / 换上后没过已换回:卡面自己换成对应的样子,不再另报错;正在换 = 双击,不报
-      if (r && r.ok === false && !['expired', 'post-check', 'busy'].includes(r.code ?? '')) setErr(t('addonRebase.card.swapFailed', { error: r.error || r.code || '?' }))
-    } catch (e) { setErr(e instanceof Error ? e.message : String(e)) } finally { setBusy(false) }
+      const r = await fn() as { ok?: boolean; code?: string; error?: string; cause?: string } | undefined
+      // 已过期 / 换上后没过已换回:卡面自己换成对应的样子,不再另报错;正在换 = 双击,不报。
+      // 主进程的英文原文不上卡:按机器码说人话(换不回的按换回那一步的码),认不出的给通用的一句、原文进开发日志(G-ui ⑦)
+      if (r && r.ok === false && !['expired', 'post-check', 'busy'].includes(r.code ?? '')) setErr(t('addonRebase.card.swapFailed', { error: addonFailureText(r.cause ? { code: r.cause, error: r.error } : r, 'swap') }))
+    } catch (e) { setErr(t('addonRebase.card.actionFailed', { error: addonFailureText(e, 'rebase card action') })) } finally { setBusy(false) }
   }
   const btn = (key: string, act: string, fn: () => Promise<unknown>, primary = false): React.ReactNode => (
     <button key={act} type="button" className={primary ? 'primary' : undefined} data-addon-rebase-act={act} disabled={busy} onClick={() => { void run(fn)() }}>{t(key)}</button>
@@ -130,7 +132,7 @@ export const AddonRebaseCard: React.FC<{ msgId: string }> = ({ msgId }) => {
       actions = [btn('addonRebase.card.restart', 'retry', () => retryAddonRebase(job.id), true), btn('addonRebase.card.discard', 'discard', () => dismissAddonRebase(job.id))]
       break
     case 'restored':
-      body = <div className="t2-taskcard-tldr">{job.failure?.code === 'post-check' ? t('addonRebase.body.restored', { reason: job.failure.detail || '?' }) : t('addonRebase.card.restoredByUser')}</div>
+      body = <div className="t2-taskcard-tldr">{job.failure?.code === 'post-check' ? t('addonRebase.body.restored') : t('addonRebase.card.restoredByUser')}</div>
       actions = [diffBtn, btn('addonRebase.card.discard', 'discard', () => dismissAddonRebase(job.id))]
       break
     case 'dismissed':

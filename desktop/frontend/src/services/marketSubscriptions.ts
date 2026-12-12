@@ -42,10 +42,12 @@ import { afterMarketInstall } from '../marketPostInstall'
 import { useApp } from '../stores/appStore'
 import type { MarketCard } from '../types'
 import { windowKind } from '../windowKind'
+import { currentPlatform } from './platform'
 import { marketAddonsSupported } from './marketAddons'
 import { getMarketDetail, installMarket, listInstalled, type InstalledItem } from './marketService'
 
 registerMessages({
+  'market.subs.changed': { zh: '登录的账号换了，正在重新读取。', en: 'The signed-in account changed. Reloading.' },
   'market.subs.restored': { zh: '装回了 {n} 个订阅的拓展。', en: 'Installed {n} subscribed add-ons on this device.' },
   'market.subs.restoredSome': { zh: '装回了 {n} 个订阅的拓展，{m} 个没装上，原因见商店 › 已安装。', en: 'Installed {n} subscribed add-ons on this device; {m} could not be installed (see Store › Installed).' },
   'market.subs.restoreFailed': { zh: '{m} 个订阅的拓展没装上，原因见商店 › 已安装。', en: '{m} subscribed add-ons could not be installed (see Store › Installed).' },
@@ -76,11 +78,32 @@ export class SubscriptionError extends Error {
   constructor(public status: number, public code: string | null, message: string) { super(message) }
 }
 
+// A dispatch-time rejection can precede the normal auth broadcast. Discard cards for the previous account now.
+export const STORE_ACCOUNT_CHANGED = 'forsion:store-account-changed'
+function accountChanged(account?: string): never {
+  forgetMyItemIds()
+  window.dispatchEvent(new CustomEvent(STORE_ACCOUNT_CHANGED, { detail: account }))
+  throw new SubscriptionError(0, 'account_changed', translate('market.subs.changed'))
+}
+
 /** A signed-in Store request (no body unless given): a non-2xx answer throws `SubscriptionError` with the server's wording. */
-export async function accountCall<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+export async function accountCall<T>(path: string, method = 'GET', body?: unknown, account?: string): Promise<T> {
+  if (account && await currentAccount() !== account) accountChanged(account)
+  return dispatch<T>(path, method, body, account)
+}
+
+// No await between a replay's final generation check and dispatch.
+async function dispatch<T>(path: string, method: string, body?: unknown, account?: string): Promise<T> {
   const fetch = window.tangu?.cloudFetch
   if (!fetch) throw new SubscriptionError(401, 'not_signed_in', translate('market.subs.requestFailed', { status: 401 }))
-  const r = await fetch({ path, method, ...(body !== undefined ? { body } : {}) })
+  const bind = !!account && currentPlatform() === 'desktop'
+  const r = await fetch({ path, method, ...(body !== undefined ? { body } : {}), ...(bind ? { expectAccountId: account } : {}) })
+  // An older Extend has no dispatch check. Do not settle a pending choice against another session.
+  if (r.error === 'account_changed' || r.json?.error === 'account_changed') accountChanged(account)
+  if (account && !(bind && r.accountChecked === true)) {
+    const now = await window.tangu?.authStatus?.().catch(() => null)
+    if (!now?.loggedIn || (bind ? now.accountId : accountKeyOf(now)) !== account) accountChanged(account)
+  }
   if (r.status >= 200 && r.status < 300) return r.json as T
   const j = (r.json && typeof r.json === 'object' ? r.json : {}) as { detail?: unknown; detailEn?: unknown; error?: unknown }
   const en = currentLocale() !== 'zh'
@@ -90,6 +113,7 @@ export async function accountCall<T>(path: string, method = 'GET', body?: unknow
 }
 
 const call = accountCall
+const subscriptionPath = (id: string) => `/market/items/${encodeURIComponent(id)}/subscription`
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 function parseList(json: unknown): SubscriptionList {
   if (!json || typeof json !== 'object' || !Array.isArray((json as { items?: unknown }).items)) throw new SubscriptionError(0, 'bad_answer', translate('market.subs.requestFailed', { status: 0 }))
@@ -132,8 +156,8 @@ function dataAccessOf(raw: unknown): Record<string, boolean> {
 
 export const listSubscriptions = async (): Promise<SubscriptionList> => parseList(await call<unknown>('/market/subscriptions'))
 /** Without `dataAccess` no body: the stored choice stays as it is. With it, that whole cell is replaced (C3: send every parent). */
-export const subscribeAddon = (itemId: string, dataAccess?: Record<string, boolean>): Promise<unknown> =>
-  call(`/market/items/${encodeURIComponent(itemId)}/subscription`, 'PUT', dataAccess ? { dataAccess } : undefined)
+export const subscribeAddon = (itemId: string, dataAccess?: Record<string, boolean>, account?: string): Promise<unknown> =>
+  call(subscriptionPath(itemId), 'PUT', dataAccess ? { dataAccess } : undefined, account)
 
 /** This device's choices for an add-on as the server's cell (parent store id → boolean): only parents with a choice here.
  *  null = this device's choices could not be read (send nothing: the server would replace the cell and wipe the other side). */
@@ -147,33 +171,54 @@ export function dataAccessForServer(addonId: string, parents: readonly Pick<Addo
  *  subscribes to it (never subscribe again through this). The server replaces the whole cell: the originals just changed here
  *  (`changed`, package ids; absent = all) go as this device has them; the others keep the account's answer (read from
  *  "Subscribed add-ons"; another device may have changed it since), else this device's. An empty cell is never sent.
- *  'unknown' = this device's choices could not be read (nothing sent). */
-export function pushDataAccess(itemId: string, addonId: string, parents: readonly Pick<AddonParentRef, 'id' | 'packageId'>[], changed?: readonly string[]): Promise<'pushed' | 'not-subscribed' | 'unknown' | 'nothing'> {
+ *  'unknown' = this device's choices could not be read (nothing sent).
+ *  `noteAs` (an account key, `accountKeyOf`): what was changed here is noted for that account before the PUT and dropped once it
+ *  landed, so one that did not land (offline, the Store busy) is sent again later (`replayDataChoices`, G-ui ⑯). The account's
+ *  cell could not even be read: noted all the same, with what the account had then not known. */
+export function pushDataAccess(itemId: string, addonId: string, parents: readonly Pick<AddonParentRef, 'id' | 'packageId'>[], changed?: readonly string[], noteAs?: string): Promise<'pushed' | 'not-subscribed' | 'unknown' | 'nothing'> {
   // one at a time per item: a push reads the account's cell after the previous PUT landed, so two quick changes (each side of
   // an adapter) never send a cell built from the account's answer as it was before the first one
-  const run = (pushQueue.get(itemId) ?? Promise.resolve()).then(() => pushOnce(itemId, addonId, parents, changed))
+  const run = (pushQueue.get(itemId) ?? Promise.resolve()).then(() => pushOnce(itemId, addonId, parents, changed, noteAs))
   const tail = run.then(() => {}, () => {})
   pushQueue.set(itemId, tail)
   void tail.then(() => { if (pushQueue.get(itemId) === tail) pushQueue.delete(itemId) })
   return run
 }
 const pushQueue = new Map<string, Promise<void>>()
-async function pushOnce(itemId: string, addonId: string, parents: readonly Pick<AddonParentRef, 'id' | 'packageId'>[], changed?: readonly string[]): Promise<'pushed' | 'not-subscribed' | 'unknown' | 'nothing'> {
+async function pushOnce(itemId: string, addonId: string, parents: readonly Pick<AddonParentRef, 'id' | 'packageId'>[], changed?: readonly string[], noteAs?: string): Promise<'pushed' | 'not-subscribed' | 'unknown' | 'nothing'> {
   await loadAddonDataChoices()
   const mine = dataAccessForServer(addonId, parents)
   if (!mine) return 'unknown'
-  const sub = (await listSubscriptions()).items.find((x) => x.itemId === itemId)
+  const isChanged = (p: Pick<AddonParentRef, 'packageId'>): boolean => !changed || changed.includes(p.packageId)
+  const here = addonDataChoicesOf(addonId)
+  const note = (was?: Record<string, boolean>) => {
+    if (!noteAs) return
+    const want = Object.fromEntries(parents.filter((p) => isChanged(p) && typeof mine[p.id] === 'boolean').map((p) => [p.id, mine[p.id]]))
+    return notePendingDataChoice(noteAs, itemId, want, { parents, slug: addonId, here, was }, was ? undefined : { wasUnknown: true })
+  }
+  let subs: Subscription[]
+  try { subs = (await listSubscriptions()).items } catch (e) {
+    if (!(e instanceof SubscriptionError && e.code === 'market_addon_disabled')) note()
+    throw e
+  }
+  if (noteAs && await currentAccount() !== noteAs) { note(); accountChanged(noteAs) }
+  const sub = subs.find((x) => x.itemId === itemId)
   if (!sub) return 'not-subscribed'
   const theirs = sub.dataAccess ?? {}
   const body: Record<string, boolean> = {}
   for (const p of parents) {
-    const order = !changed || changed.includes(p.packageId) ? [mine[p.id], theirs[p.id]] : [theirs[p.id], mine[p.id]]
+    const order = isChanged(p) ? [mine[p.id], theirs[p.id]] : [theirs[p.id], mine[p.id]]
     const v = order.find((x) => typeof x === 'boolean')
     if (typeof v === 'boolean') body[p.id] = v
   }
   if (!Object.keys(body).length) return 'nothing'
+  const noted = note(Object.fromEntries(parents.filter((p) => typeof theirs[p.id] === 'boolean').map((p) => [p.id, theirs[p.id]])))
   bumpCellGen(itemId) // a replay that read the cell before this sends nothing (it reads it again next time)
-  await subscribeAddon(itemId, body)
+  try { await dispatch(subscriptionPath(itemId), 'PUT', { dataAccess: body }, noteAs) } catch (e) {
+    if (noteAs && noted && definitive(e)) await dropRefused(noteAs, noted)
+    throw e
+  }
+  if (noteAs && noted) clearPendingDataChoice(noteAs, itemId, noted)
   return 'pushed'
 }
 
@@ -206,6 +251,12 @@ const PENDING_KEY = 'forsion.addonDataAccessPending.v1'
 export interface PendingDataChoice {
   itemId: string; slug: string; want: Record<string, boolean>; was: Record<string, boolean>; pkg: Record<string, string>
   here: Record<string, boolean> | null; at: number
+  /** Unknown baseline: only fill an unanswered cell. Legacy v1 notes can mark the whole row this way. */
+  wasUnknown?: true
+  /** A merged row keeps each original's generation and unknown flags for independent settlement. */
+  parts?: Record<string, { at: number; unknown?: true; unreadable?: true }>
+  /** Restore rounds this "yes"-only note has held the add-on back (G-ui 11: bounded, see HOLD_YES_ROUNDS). */
+  holds?: number
 }
 /** What a note is made from: the add-on's originals as the card had them, its folder here, this device's choices for it
  *  right after the choice was made (by package id; null = could not be read) and the account's answer then. */
@@ -217,15 +268,27 @@ export interface PendingNoteContext {
 }
 type PendingStore = Record<string, Record<string, unknown>>
 const plainObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
-/** The whole store; null = it is there but can't be read (not known, which is never taken as "nothing noted"). */
+/** The whole store; null = it is there but can't be read (not known, which is never taken as "nothing noted"): its text
+ *  does not parse, or reading it throws (G-ui ⑯: a read that throws is not "nothing noted" either). */
 function readPending(): PendingStore | null {
+  let store: Storage | undefined
+  try { store = globalThis.localStorage } catch { return null }
+  if (!store) return {} // no storage here at all: nothing can be kept either
   let raw: string | null
-  try { raw = localStorage.getItem(PENDING_KEY) } catch { return {} } // no storage here at all: nothing can be kept either
+  try { raw = store.getItem(PENDING_KEY) } catch { return null }
   if (raw === null) return {}
   try {
     const all: unknown = JSON.parse(raw)
     return plainObject(all) && Object.values(all).every(plainObject) ? all as PendingStore : null
   } catch { return null }
+}
+/** The store's text is there and does not parse (read again: a read that throws is not this — then it is not known what it
+ *  holds, and nothing is set aside or written over). */
+function pendingUnparseable(): boolean {
+  let raw: string | null
+  try { raw = localStorage.getItem(PENDING_KEY) } catch { return false }
+  if (raw === null) return false
+  try { const all: unknown = JSON.parse(raw); return !(plainObject(all) && Object.values(all).every(plainObject)) } catch { return true }
 }
 /** A store that can't be read: its text is copied under another key (never overwritten), then it starts again. Throws
  *  when the copy can't be made (then nothing is removed). */
@@ -239,7 +302,8 @@ function writePending(account: string, fn: (r: Record<string, unknown>) => void,
   try {
     let all = readPending()
     if (!all) {
-      if (unreadable === 'keep') return
+      // only a store whose text does not parse is set aside; one that could not be read (threw) is left as it is
+      if (unreadable === 'keep' || !pendingUnparseable()) return
       setPendingAside()
       all = {}
     }
@@ -255,7 +319,12 @@ const boolCell = (v: unknown): Record<string, boolean> => dataAccessOf(v)
 function noteOf(raw: unknown): PendingDataChoice | null {
   if (!plainObject(raw) || typeof raw.itemId !== 'string' || !raw.itemId) return null
   const pkg = plainObject(raw.pkg) ? Object.fromEntries(Object.entries(raw.pkg).filter((e): e is [string, string] => typeof e[1] === 'string' && !!e[1])) : {}
-  return { itemId: raw.itemId, slug: str(raw.slug), want: boolCell(raw.want), was: boolCell(raw.was), pkg, here: plainObject(raw.here) ? boolCell(raw.here) : null, at: typeof raw.at === 'number' ? raw.at : 0 }
+  return {
+    itemId: raw.itemId, slug: str(raw.slug), want: boolCell(raw.want), was: boolCell(raw.was), pkg, here: plainObject(raw.here) ? boolCell(raw.here) : null, at: typeof raw.at === 'number' ? raw.at : 0,
+    ...(plainObject(raw.parts) ? { parts: Object.fromEntries(Object.entries(raw.parts).filter(([, v]) => plainObject(v) && typeof v.at === 'number')) as PendingDataChoice['parts'] } : {}),
+    ...(raw.wasUnknown === true ? { wasUnknown: true as const } : {}),
+    ...(typeof raw.holds === 'number' && Number.isFinite(raw.holds) && raw.holds > 0 ? { holds: Math.floor(raw.holds) } : {}),
+  }
 }
 /** This account's notes; null = the store can't be read (not known). */
 export function pendingDataChoicesKnown(account: string): PendingDataChoice[] | null {
@@ -265,26 +334,63 @@ export function pendingDataChoicesKnown(account: string): PendingDataChoice[] | 
 }
 /** This account's notes (none when the store can't be read). */
 export const pendingDataChoices = (account: string): PendingDataChoice[] => pendingDataChoicesKnown(account) ?? []
-export function notePendingDataChoice(account: string, itemId: string, want: Record<string, boolean>, ctx: PendingNoteContext): void {
-  const pkgOf = new Map(ctx.parents.map((p) => [p.id, p.packageId]))
-  const keys = Object.keys(want).filter((k) => !!pkgOf.get(k))
-  const here = ctx.here
+const partOf = (p: PendingDataChoice, k: string) => p.parts?.[k] ?? {
+  at: p.at, ...(p.wasUnknown ? { unknown: true as const } : {}), ...(p.here === null ? { unreadable: true as const } : {}),
+}
+
+/** Keep only these parent choices, including their individual baselines and generations. */
+function subset(p: PendingDataChoice, keys: string[]): PendingDataChoice {
+  const pick = <T>(v: Record<string, T>) => Object.fromEntries(keys.filter((k) => Object.hasOwn(v, k)).map((k) => [k, v[k]]))
+  const first = partOf(p, keys[0])
+  const single = keys.every((k) => partOf(p, k).at === first.at)
+  return {
+    itemId: p.itemId, slug: p.slug, want: pick(p.want), was: pick(p.was), pkg: pick(p.pkg),
+    here: single && first.unreadable ? null : pick(p.here ?? {}),
+    at: single ? first.at : p.at,
+    ...(single && first.unknown ? { wasUnknown: true } : {}),
+    ...(!single && p.parts ? { parts: pick(p.parts) } : {}),
+  }
+}
+
+/** Merge inside the synchronous store update, never from a snapshot taken before the subscription GET.
+ *  Return only the new part: its completion cannot clear another parent's or a later choice. */
+export function notePendingDataChoice(account: string, itemId: string, want: Record<string, boolean>, ctx: PendingNoteContext, extra?: { wasUnknown?: true }): PendingDataChoice | undefined {
+  const pkg = Object.fromEntries(ctx.parents.filter((p) => typeof want[p.id] === 'boolean').map((p) => [p.id, p.packageId]))
+  const keys = Object.keys(pkg)
+  if (!keys.length) return
+  const next = subset({
+    itemId, slug: ctx.slug, want, was: ctx.was ?? {}, pkg, at: Date.now() + Math.random(),
+    here: ctx.here ? Object.fromEntries(keys.map((k) => [k, ctx.here![pkg[k]]])) : null,
+    ...extra,
+  }, keys)
   writePending(account, (r) => {
+    const old = noteOf(r[itemId])
+    const keep = old && Object.keys(old.want).filter((k) => !keys.includes(k) && !Object.values(pkg).includes(old.pkg[k]))
+    if (!old || !keep?.length) { r[itemId] = next; return }
+    const prev = subset(old, keep)
     r[itemId] = {
-      itemId, slug: ctx.slug,
-      want: Object.fromEntries(keys.map((k) => [k, want[k]])),
-      was: { ...(ctx.was ?? {}) },
-      pkg: Object.fromEntries(keys.map((k) => [k, pkgOf.get(k)!])),
-      here: here ? Object.fromEntries(keys.flatMap((k) => (typeof here[pkgOf.get(k)!] === 'boolean' ? [[k, here[pkgOf.get(k)!]]] : []))) : null,
-      at: Date.now() + Math.random(), // which note this is (a newer one for the same add-on is never cleared by an older send)
+      itemId, slug: next.slug, at: next.at,
+      want: { ...prev.want, ...next.want }, was: { ...prev.was, ...next.was }, pkg: { ...prev.pkg, ...next.pkg },
+      here: { ...prev.here, ...next.here },
+      parts: Object.fromEntries([...keep.map((k) => [k, partOf(prev, k)]), ...keys.map((k) => [k, partOf(next, k)])]),
     }
   }, 'setAside')
+  return next
 }
+
 export function clearPendingDataChoice(account: string, itemId: string, only?: PendingDataChoice): void {
-  // a newer note for the same add-on (written while this one was on its way) stays
-  writePending(account, (r) => { if (!only || noteOf(r[itemId])?.at === only.at) delete r[itemId] }, 'keep')
+  writePending(account, (r) => {
+    const cur = noteOf(r[itemId])
+    if (!only || !cur) { delete r[itemId]; return }
+    const keep = Object.keys(cur.want).filter((k) => !Object.hasOwn(only.want, k) || partOf(cur, k).at !== partOf(only, k).at)
+    if (!keep.length) delete r[itemId]
+    else if (keep.length !== Object.keys(cur.want).length) r[itemId] = subset(cur, keep)
+  }, 'keep')
 }
-const stillNoted = (account: string, p: PendingDataChoice): boolean => pendingDataChoices(account).some((x) => x.itemId === p.itemId && x.at === p.at)
+const stillNoted = (account: string, p: PendingDataChoice): boolean => {
+  const cur = noteOf(readPending()?.[account]?.[p.itemId])
+  return !!cur && Object.keys(p.want).every((k) => Object.hasOwn(cur.want, k) && partOf(cur, k).at === partOf(p, k).at)
+}
 
 // A mark per add-on, changed by every writer of its account cell on this device (and by unsubscribing) before it writes,
 // shared by this device's windows: a replay that read the cell before a change sends nothing then (next time it reads again).
@@ -325,31 +431,50 @@ async function dropRefused(account: string, p: PendingDataChoice): Promise<void>
   const now = await dataChoicesNow(p.slug)
   if (!now) return
   const fix: Record<string, boolean> = {}
+  const unsettled = new Set<string>()
   for (const [k, v] of Object.entries(p.want)) {
     const pkg = p.pkg[k]
-    if (v !== false || !pkg || now[pkg] !== true) continue
-    if (!p.here) return // what it was then is not known: not written over, the note stays
+    if (v !== false || !pkg || now[pkg] === false) continue
+    // Still unset on a later retry after a lost CAS: releasing the note would restore the account's old grant.
+    if (now[pkg] === undefined) {
+      if (p.here?.[k] === true) unsettled.add(k)
+      continue
+    }
+    if (!p.here || partOf(p, k).unreadable) return // what it was then is not known: not written over, the note stays
     if (p.here[k] === true) fix[pkg] = false
   }
-  if (Object.keys(fix).length && !(await setAddonDataChoices(p.slug, fix).then(() => true, () => false))) return
-  clearPendingDataChoice(account, p.itemId, p)
+  if (Object.keys(fix).length) {
+    const b = window.tangu?.addonDataAccess
+    if (!b || !stillNoted(account, p)) return
+    const expect = Object.fromEntries(Object.keys(fix).map((pkg) => [pkg, true]))
+    const result = await b.set(p.slug, fix, expect).catch(() => null)
+    if (!result || (!result.ok && result.reason !== 'changed')) return
+    // The whole patch was rejected. Only an explicit "no" settles a revocation. An unset choice is still pending.
+    if (!result.ok) {
+      const denied = Object.keys(p.want).filter((k) => Object.hasOwn(fix, p.pkg[k]) && result.current[p.pkg[k]] === false)
+      if (denied.length) clearPendingDataChoice(account, p.itemId, subset(p, denied))
+      return
+    }
+  }
+  const settled = Object.keys(p.want).filter((k) => !unsettled.has(k))
+  if (settled.length) clearPendingDataChoice(account, p.itemId, subset(p, settled))
 }
 
 /**
  * A collection's add-on just subscribed by this run (its cell is new): note the card's choice, PUT it, drop the note once it
  * landed. Not landed = sent again later (`replayDataChoices`); a refusal that will not change = dropped (see `dropRefused`).
- * Never throws.
+ * A dispatch rejection stops the whole collection. Other failures return false.
  */
 export async function sendNewDataChoice(account: string, itemId: string, want: Record<string, boolean>, ctx: Omit<PendingNoteContext, 'was'>): Promise<boolean> {
   if (!Object.keys(want).length) return true
-  notePendingDataChoice(account, itemId, want, { ...ctx, was: {} })
-  const note = pendingDataChoices(account).find((x) => x.itemId === itemId)
+  const note = notePendingDataChoice(account, itemId, want, { ...ctx, was: {} })
   bumpCellGen(itemId)
   try {
-    await subscribeAddon(itemId, want)
-    clearPendingDataChoice(account, itemId, note)
+    await subscribeAddon(itemId, want, account)
+    if (note) clearPendingDataChoice(account, itemId, note)
     return true
   } catch (e) {
+    if (e instanceof SubscriptionError && e.code === 'account_changed') throw e
     if (note && definitive(e)) await dropRefused(account, note)
     return false
   }
@@ -380,34 +505,36 @@ async function replayOne(account: string, p: PendingDataChoice): Promise<'ok' | 
   if ((await currentAccount()) !== account) return 'stop' // someone else signed in: kept for when this account is back
   let subs: Subscription[]
   try { subs = (await listSubscriptions()).items } catch { return 'stop' } // offline / switch off: next time
+  if (await currentAccount() !== account) return 'stop'
   const s = subs.find((x) => x.itemId === p.itemId)
   if (!s) { clearPendingDataChoice(account, p.itemId, p); return 'ok' }
   // this device's choices now, as the gate reads them; not known = nothing sent, kept for next time
   const now = await dataChoicesNow(p.slug)
   if (!now) return 'ok'
   const parents = s.item?.addon?.parents ?? []
-  const send: Record<string, boolean> = {}
+  const theirs = s.dataAccess ?? {}
+  const body = { ...theirs }
   for (const [k, v] of Object.entries(p.want)) {
     const pkg = p.pkg[k]
     // the add-on sits on another package there now: the choice was for the old one, never this one (the account asks again)
-    if (!pkg || !parents.some((x) => x.id === k && x.packageId === pkg)) continue
+    // Settings may have been offline before it could even read the store id. Resolve by the exact package then.
+    const id = k === `@${pkg}` ? parents.find((x) => x.packageId === pkg)?.id : k
+    if (!pkg || !id || !parents.some((x) => x.id === id && x.packageId === pkg)) continue
     // changed here since it was made (Settings): this device's choice now stands. A "no" still goes while this device says
     // "yes" as it did then, or can't tell what it said then (its save failed: the "no" is what the user chose); it is
     // held back only by a "yes" given here since. A "yes" goes only while this device has what it had then (not known
     // then: unless this device says "no" now).
-    const cur = now[pkg], then = p.here ? p.here[k] : undefined
-    if (v === false ? p.here !== null && cur === true && then !== true : p.here !== null ? cur !== then : cur === false) continue
-    send[k] = v
+    const part = partOf(p, k)
+    const cur = now[pkg], then = p.here?.[k]
+    if (v === false ? !part.unreadable && cur === true && then !== true : !part.unreadable ? cur !== then : cur === false) continue
+    if (theirs[id] === (part.unknown ? undefined : p.was[k])) body[id] = v
   }
-  const theirs = s.dataAccess ?? {}
-  const body: Record<string, boolean> = { ...theirs }
-  for (const [k, v] of Object.entries(send)) if (theirs[k] === p.was[k]) body[k] = v
+  if (await currentAccount() !== account) return 'stop'
   if (!Object.keys(body).length || sameCell(body, theirs)) { clearPendingDataChoice(account, p.itemId, p); return 'ok' }
-  if ((await currentAccount()) !== account) return 'stop'
   // the last moment: unsubscribed here meanwhile (the note is gone), or the cell written here since it was read → not now
   if (cellGen(p.itemId) !== gen || !stillNoted(account, p)) return 'ok'
   bumpCellGen(p.itemId)
-  try { await subscribeAddon(p.itemId, body) } catch (e) {
+  try { await dispatch(subscriptionPath(p.itemId), 'PUT', { dataAccess: body }, account) } catch (e) {
     if (definitive(e)) await dropRefused(account, p)
     else if (notThisItem(e)) return 'stop'
     // anything else about this one item: its note stays for next time, the notes after it still go
@@ -418,7 +545,8 @@ async function replayOne(account: string, p: PendingDataChoice): Promise<'ok' | 
   clearPendingDataChoice(account, p.itemId, p)
   return 'ok'
 }
-export const unsubscribeAddon = (itemId: string): Promise<unknown> => call(`/market/items/${encodeURIComponent(itemId)}/subscription`, 'DELETE')
+export const unsubscribeAddon = (itemId: string, account?: string): Promise<unknown> =>
+  addonsEnabled() ? call(subscriptionPath(itemId), 'DELETE', undefined, account) : call(subscriptionPath(itemId), 'DELETE')
 
 /** Which account a signed-in status belongs to (null = signed out): the key of this device's per-account record. */
 export const accountKeyOf = (st: { loggedIn?: boolean; accountId?: string | null; username?: string | null } | null | undefined): string | null =>
@@ -556,7 +684,7 @@ export const pluginBySlug = (slug: string, plugins: readonly AmadeusPlugin[] = u
  */
 export async function unsubscribeAndRemove(account: string, itemId: string, slug: string, name: string): Promise<{ here: boolean; removed: boolean }> {
   if (addonsEnabled()) bumpCellGen(itemId) // before it leaves: a replay of a noted choice that already read the cell sends nothing now
-  await unsubscribeAddon(itemId)
+  await unsubscribeAddon(itemId, account)
   forgetHere(account, itemId)
   clearPendingDataChoice(account, itemId) // a choice still on its way belonged to that subscription
   // C3: the data choice made when subscribing goes with the subscription (subscribing again asks again)
@@ -600,6 +728,17 @@ export interface RestoreEnv {
 }
 export interface RestoreResult { installed: string[]; failed: string[]; skipped: Record<string, string> }
 
+/** How many restore rounds a "yes"-only note this device can't settle holds its add-on back (G-ui 11). */
+export const HOLD_YES_ROUNDS = 3
+const yesOnly = (p: PendingDataChoice): boolean => { const v = Object.values(p.want); return v.length > 0 && v.every((x) => x === true) }
+/** One more round held back by this note (only the same note: a newer one starts again). Can't be written = not counted. */
+function countHold(account: string, p: PendingDataChoice): void {
+  writePending(account, (r) => {
+    const cur = noteOf(r[p.itemId])
+    if (cur && JSON.stringify(cur) === JSON.stringify(p)) r[p.itemId] = { ...(r[p.itemId] as Record<string, unknown>), holds: (cur.holds ?? 0) + 1 }
+  }, 'keep')
+}
+
 export async function restoreSubscriptions(env: RestoreEnv): Promise<RestoreResult | null> {
   const started = env.epoch()
   const account = await env.account()
@@ -614,9 +753,14 @@ export async function restoreSubscriptions(env: RestoreEnv): Promise<RestoreResu
   // still noted after that = the account's cell for it is not the choice made here yet: not installed from it this round.
   // The notes can't be read = which ones is not known: none of them this round, and the notes are set aside (kept under
   // another key) so the next round goes ahead; what they held is installed from the account's answer from then on.
+  // Read failed (threw, G-ui ⑯) = not known either: none of them this round, and nothing is set aside or cleared.
   const notes = env.replayPending ? pendingDataChoicesKnown(account) : []
-  if (!notes) { try { setPendingAside() } catch { /* can't be copied: left as it is (held again next round) */ } }
-  const held = notes ? new Set(notes.map((p) => p.itemId)) : null
+  if (!notes && pendingUnparseable()) { try { setPendingAside() } catch { /* can't be copied: left as it is (held again next round) */ } }
+  // A "yes"-only note this device can't settle (its choices stay unreadable, so the replay never tells) holds its add-on back a
+  // few rounds only (G-ui 11), then the add-on installs with nothing written here for those originals (no "yes" this device has
+  // not got; Settings shows "Your call"). A note with a "no" in it always holds: its save here may have failed.
+  const released = new Map((notes ?? []).filter((p) => yesOnly(p) && (p.holds ?? 0) >= HOLD_YES_ROUNDS).map((p) => [p.itemId, p]))
+  const held = notes ? new Set(notes.filter((p) => !released.has(p.itemId)).map((p) => p.itemId)) : null
   const out: RestoreResult = { installed: [], failed: [], skipped: {} }
   const device = readDevice(account)
   let installed = await env.installed()
@@ -629,7 +773,11 @@ export async function restoreSubscriptions(env: RestoreEnv): Promise<RestoreResu
     // a content add-on is files for the original plugin, not a plugin: the plugin install path never takes it (C7 does)
     if (isContentAddon(item)) { skip('content'); continue }
     if (installedBySlug(installed, s.install.installSlug)) { markInstalledHere(account, s.itemId); skip('here'); continue }
-    if (!held || held.has(s.itemId)) { skip('data-access'); continue }
+    if (!held || held.has(s.itemId)) {
+      const n = notes?.find((p) => p.itemId === s.itemId)
+      if (n && yesOnly(n) && env.localDataAccess && await env.localDataAccess(n.slug).catch(() => null) === null) countHold(account, n)
+      skip('data-access'); continue
+    }
     if (device.seen.includes(s.itemId)) { skip('removed-here'); continue }
     if ((device.failed[s.itemId]?.n ?? 0) >= MAX_FAILS) { skip('failed'); continue }
     if (item.addon.parents.some((p) => p.placeholder || baseState(p, env.plugins()) !== null)) { skip('base'); continue }
@@ -638,6 +786,12 @@ export async function restoreSubscriptions(env: RestoreEnv): Promise<RestoreResu
     installed = await env.installed()
     if (installedBySlug(installed, s.install.installSlug)) { markInstalledHere(account, s.itemId); skip('here'); continue }
     if (env.epoch() !== started || (await env.account()) !== account) break // the account moved while this was checked
+    // A revocation may arrive during compatibility checks, the local read, or the write itself.
+    const unchanged = (): boolean => {
+      if (!env.replayPending) return true
+      const current = pendingDataChoicesKnown(account)
+      return !!current && JSON.stringify(current.find((p) => p.itemId === s.itemId)) === JSON.stringify(released.get(s.itemId))
+    }
     try {
       // the account's data-access choice first (C3): what it answered is used here; an original it says nothing about keeps
       // what this device has (nothing here = nobody reads it until the user decides). A "yes" goes only where this device
@@ -647,12 +801,17 @@ export async function restoreSubscriptions(env: RestoreEnv): Promise<RestoreResu
       if (env.setDataAccess && MARKET_ITEM_ID.test(s.install.installSlug)) {
         const slug = s.install.installSlug
         const patch: Record<string, boolean | null> = dataAccessFromServer(item.addon.parents, s.dataAccess ?? {})
+        // a released "yes" note (G-ui 11): nothing written here for the originals it was about
+        const letGo = released.get(s.itemId)
+        if (letGo) for (const k of Object.keys(letGo.want)) { const pkg = letGo.pkg[k]; if (pkg) delete patch[pkg] }
         const local = env.localDataAccess ? await env.localDataAccess(slug).catch(() => null) : null
         // this device's choices unknown (null): no "yes" is written either (it could widen a "no" this device has)
         for (const [base, v] of Object.entries(patch)) if (v === true && (local === null || local[base] !== undefined)) delete patch[base]
+        if (!unchanged()) { skip('data-access'); continue }
         const wrote = await env.setDataAccess(slug, patch).then(() => true, (e) => /could not be read/.test(ipcErrorText(e)))
         if (!wrote) { skip('data-access'); continue }
       }
+      if (!unchanged()) { skip('data-access'); continue }
       const res = await env.install(s.itemId)
       await env.after(res)
       markInstalledHere(account, s.itemId)

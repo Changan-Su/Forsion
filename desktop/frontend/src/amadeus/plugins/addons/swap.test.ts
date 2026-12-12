@@ -245,3 +245,109 @@ describe('换上适配副本:旧包一次都不起(F2 返修第二轮)', () => {
     expect(control.addonSwapStaleForTest()).toEqual([])
   }, 15_000)
 })
+
+describe('换上适配副本:别的窗口(G-ui ⑪)', () => {
+  /** 别的窗口先后写了几条记录,这个窗口的 storage 事件晚到:几条都已经落进存储,再按写的先后一条条收到。 */
+  function lateEvents(writes: Array<[string, string | null]>): void {
+    const olds = writes.map(([k, v]) => { const old = localStorage.getItem(k); if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); return old })
+    writes.forEach(([key, value], i) => window.dispatchEvent(new StorageEvent('storage', { key, oldValue: olds[i], newValue: value, storageArea: localStorage })))
+  }
+  const swapKey = `${control.ADDON_SWAP_PREFIX}anki`
+
+  it('⑪a 收到「在换上」时共享的并入结论已经被清了:照样按本窗这一代停着,不先跑一次旧包;重载换成新的才起来', async () => {
+    await startHeld('merged')
+    const before = plugin('anki')
+    const rec = JSON.parse(localStorage.getItem(`${ADDON_ABSORBED_PREFIX}anki`)!) as Record<string, unknown>
+    const { declared: _d, local: _l, ...rest } = rec
+    // 发起的窗口:写「在换上」→ 换文件夹 → 重载、广播 → 让并入结论失效。这个窗口收到「在换上」那一刻,结论已经是失效后的那份
+    lateEvents([
+      [swapKey, JSON.stringify({ v: 1, at: Date.now() })],
+      [`${ADDON_ABSORBED_PREFIX}anki`, JSON.stringify({ ...rest, verdict: 'unknown', sameBefore: true, at: Number(rec.at) + 1 })],
+    ])
+    await settle(10)
+    expect(plugin('anki')).toBe(before)
+    expect(g.__ups.anki).toBeUndefined() // 负对照:按收到那一刻重读共享结论判 → 没记下停着,并入结论一变旧包先起一次
+    expect(active('anki')).toBe(false)
+    env.sources = [BASE(), ADAPTED()]
+    await st().reloadOne('anki'); await settle(10)
+    await until(() => active('anki'))
+    expect(g.__ups).toMatchObject({ 'anki-new': 1 })
+    expect(g.__ups.anki).toBeUndefined()
+  })
+
+  it('⑪b 换上后没过、换回去,这个窗口两条重载广播都晚到(都复用旧 setup):换回收尾后按写回的记录判;「仍然启用」真的起来', async () => {
+    await startHeld('merged')
+    const absorbed = localStorage.getItem(`${ADDON_ABSORBED_PREFIX}anki`)!
+    const rec = JSON.parse(absorbed) as Record<string, unknown>
+    const { declared: _d, local: _l, ...rest } = rec
+    fromOtherWindow(swapKey, JSON.stringify({ v: 1, at: Date.now() }))
+    // 发起的窗口:换上 → 并入结论失效 → 体检没过 → 换回(结论按换上前那份写回)→ 收尾(说明换回去了)
+    fromOtherWindow(`${ADDON_ABSORBED_PREFIX}anki`, JSON.stringify({ ...rest, verdict: 'unknown', sameBefore: true, at: Number(rec.at) + 1 }))
+    fromOtherWindow(`${ADDON_ABSORBED_PREFIX}anki`, absorbed)
+    // 这个窗口两条重载广播到的时候盘上已经是换回来的原包:代码一样,两次都复用手上那一代
+    env.sources = [BASE(), OLD()]
+    const kept = plugin('anki').setup
+    await st().reloadOne('anki'); await st().reloadOne('anki'); await settle(10)
+    expect(plugin('anki').setup).toBe(kept)
+    fromOtherWindow(swapKey, JSON.stringify({ v: 1, at: Date.now(), restored: true }))
+    fromOtherWindow(swapKey, null)
+    await settle(10)
+    expect(active('anki')).toBe(false)
+    expect(status('anki').state).toBe('merged')
+    expect(g.__ups.anki).toBeUndefined()
+    // 用户在这个窗口点「仍然启用」:放行这一版,旧包(就是盘上那份)起来
+    expect(control.waiveAddonMerged(plugin('anki'))).toBe(true)
+    await until(() => active('anki'))
+    expect(active('anki')).toBe(true) // 负对照:停用不跟代次走 → 一直按换上前记下的那一代钉着,「仍然启用」放不开
+    expect(g.__ups.anki).toBe(1)
+  })
+
+  it('⑪b 换上后没过、换回去,收尾时没说结局(旧版本的窗口 / 写不进去):「重新启用」不靠记录,真的重读盘上那份跑一次 setup', async () => {
+    await startHeld('faulted')
+    const hold = localStorage.getItem(`${control.ADDON_HOLD_PREFIX}anki`)
+    fromOtherWindow(swapKey, JSON.stringify({ v: 1, at: Date.now() }))
+    fromOtherWindow(`${control.ADDON_HOLD_PREFIX}anki`, null) // 换上之后解开熔断
+    fromOtherWindow(`${control.ADDON_HOLD_PREFIX}anki`, hold) // 换回:熔断记录写回
+    env.sources = [BASE(), OLD()]
+    await st().reloadOne('anki'); await st().reloadOne('anki'); await settle(10)
+    fromOtherWindow(swapKey, null)
+    await settle(10)
+    expect(active('anki')).toBe(false)
+    expect(status('anki').holdReason).toBe('faulted')
+    control.reenableAddon('anki')
+    await until(() => active('anki'))
+    expect(active('anki')).toBe(true) // 负对照:「重新启用」只清了熔断记录,旧那一代还钉着 → 不起
+    expect(g.__ups.anki).toBe(1)
+  })
+
+  it('G2 A5/A9 换上还在进行(这个窗口没有发起):「重新启用」照旧不放开换上前那一代', async () => {
+    await startHeld('faulted')
+    // IPC 先触发对齐,换上广播还没到。共享屏障已经在了。
+    localStorage.setItem(swapKey, JSON.stringify({ v: 1, at: Date.now() }))
+    control.reenableAddon('anki')
+    await settle(10)
+    expect(active('anki')).toBe(false)
+    expect(g.__ups.anki).toBeUndefined()
+  })
+
+  it.each(['slow', 'failed'])('G2 A5 keep the old setup pinned across a %s retry', async (mode) => {
+    await startHeld('faulted')
+    fromOtherWindow(swapKey, JSON.stringify({ v: 1, at: Date.now() }))
+    fromOtherWindow(swapKey, null)
+    env.sources = [BASE(), ADAPTED()]
+    const pause = gate()
+    if (mode === 'slow') env.listGate = pause
+    else env.listFailOnce = true
+    control.reenableAddon('anki')
+    await settle()
+    control.setOriginalOnly('flashcards', false) // reconcile from another event
+    await settle()
+    const old = g.__ups.anki
+    pause.release()
+    if (mode === 'failed') control.reenableAddon('anki')
+    await until(() => !!g.__ups['anki-new'], 500)
+    expect(old).toBeUndefined()
+    expect(g.__ups.anki).toBeUndefined()
+    expect(g.__ups['anki-new']).toBe(1)
+  })
+})

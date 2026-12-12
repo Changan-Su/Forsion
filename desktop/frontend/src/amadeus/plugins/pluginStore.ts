@@ -153,7 +153,7 @@ import type {
 import { validateTableSpec } from './tableSpec'
 import { clearDevRecords, devConsoleFor, dropDevRecords } from './devRecords'
 import { clearHostDenials, noteHostDenial, resetHostDenials, type HostDenialApi, type HostDenialCode } from './hostDenials'
-import { addonOverlayKey, gatePluginManifest, type ExternalPluginSource } from '@amadeus-shared/ipc'
+import { addonOverlayKey, EMPTY_INCOMPLETE_PLUGIN_INVENTORY, gatePluginManifest, type ExternalPluginSource } from '@amadeus-shared/ipc'
 import { addonAppWrite, addonCommandEntry, addonContextBuilt, addonHeld, attachAddonHost } from './addons/host'
 import { createEffectScope, type EffectHandle, type EffectRecord, type EffectScope } from './effectScope'
 import { dependentsOf, markAddonChains, topoOrder, unmetDependencies, withExtendsDeps, type UnmetDependency } from './pluginDeps'
@@ -237,6 +237,17 @@ export async function resolveExternalSources(): Promise<ExternalPluginSource[]> 
     })
   }
   return amadeus.listPlugins()
+}
+
+async function readExternalInventory(): Promise<{ sources: ExternalPluginSource[]; complete: boolean }> {
+  try {
+    const sources = await resolveExternalSources()
+    return { sources, complete: !sources.some((src) => src.inventoryIncomplete) }
+  } catch (e) {
+    // A completed scan with no usable rows still needs to unload removed plugins. Other IPC errors keep the old list.
+    if (e instanceof Error && e.message.endsWith(EMPTY_INCOMPLETE_PLUGIN_INVENTORY)) return { sources: [], complete: false }
+    throw e
+  }
 }
 
 /** registerToolLabel 收进来的样子:工具名统一成去重后的名单。 */
@@ -1670,8 +1681,11 @@ function replayPendingDisables(): void {
 }
 
 let externalInventoryLoaded = false
-/** 外置插件至少完整读到过一次(读失败时 store 里只有内置插件,不能当成「插件都没了」往外报)。 */
+/** 外置插件至少装载过一次，部分可读的来源照常可用。 */
 export const externalPluginsLoaded = (): boolean => externalInventoryLoaded
+let inventoryComplete = false
+/** Only a successful full scan can confirm an absent plugin was removed. */
+export const externalInventoryComplete = (): boolean => inventoryComplete
 
 export const usePluginStore = create<PluginState>((set, get) => {
   const makeContext = (pluginId: string): PluginContext => {
@@ -4000,8 +4014,11 @@ export const usePluginStore = create<PluginState>((set, get) => {
     async loadExternal() {
       let sources: ExternalPluginSource[] = []
       try {
-        sources = await resolveExternalSources()
+        const inventory = await readExternalInventory()
+        sources = inventory.sources
+        inventoryComplete = inventory.complete
       } catch {
+        inventoryComplete = false
         return // 读不到来源 ≠ 来源都没了:保持现状
       }
       applySources(sources)
@@ -4029,7 +4046,9 @@ export const usePluginStore = create<PluginState>((set, get) => {
       const run = async (): Promise<void> => {
         let sources: ExternalPluginSource[] = []
         try {
-          sources = await resolveExternalSources()
+          const inventory = await readExternalInventory()
+          sources = inventory.sources
+          if (!inventory.complete) inventoryComplete = false
         } catch (e) {
           if (!opts?.strict) return
           const stale = get().plugins.find((p) => p.id === id)

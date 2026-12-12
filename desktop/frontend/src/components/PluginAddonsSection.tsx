@@ -51,8 +51,8 @@ import { SEALED_BASES } from '../../../shared/addonDataAccess'
 import { MARKET_ITEM_ID } from '../../../shared/products'
 import { getMarketDetail } from '../services/marketService'
 import { marketAddonsSupported } from '../services/marketAddons'
-import { pushDataAccess, type AddonParentRef } from '../services/marketSubscriptions'
-import { ipcErrorText } from '../ipcError'
+import { accountKeyOf, pushDataAccess, SubscriptionError, type AddonParentRef } from '../services/marketSubscriptions'
+import { addonFailureText, ipcLocalized } from '../amadeus/plugins/addons/failureText'
 import { addonPreswapNotice, addonPreswapRevision, composeAddonPreswapText, marketItemOfBase, subscribeAddonPreswap } from '../amadeus/plugins/addons/preswap'
 import { useMarketPluginUpdates } from './MarketPluginAutoUpdate'
 import { SettingsRow, SettingsSwitch } from './SettingsPrimitives'
@@ -400,13 +400,14 @@ registerMessages({
 
 /** 此刻登录的是哪个账号(推给账号前后各读一次,对不上就不写;F2 返修第二轮)。Extend / 网页给 accountId,手机只给云端 + 用户 id;
  *  没登录 / 读不出 = null(不往账号写:没有账号可写,或者认不出是不是同一个)。 */
-async function signedInKey(): Promise<string | null> {
+async function signedInKey(): Promise<{ key: string; account: string | null } | null> {
   try {
     const st = await window.tangu?.authStatus?.() as (Record<string, unknown> & { loggedIn?: unknown }) | undefined
     if (!st || st.loggedIn !== true) return null
     const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null)
     const id = str(st.accountId) ?? str(st.userId) ?? str(st.username)
-    return id ? `${str(st.cloudUrl) ?? ''}|${id}` : null
+    // account = the key the Store notes choices under (accountKeyOf), from the same answer
+    return id ? { key: `${str(st.cloudUrl) ?? ''}|${id}`, account: accountKeyOf({ loggedIn: true, accountId: str(st.accountId), username: str(st.username) }) } : null
   } catch { return null }
 }
 
@@ -424,26 +425,34 @@ export function AddonDataSwitch({ addon, pkg, baseName }: { addon: AmadeusPlugin
   const set = async (on: boolean): Promise<void> => {
     setBusy(true); setErr(''); setErrKind('')
     try {
-      // 点的这一刻是哪个账号:下面几步要等网络(/features、market:detail),中间切了号就不把这个号的选择写进那个号的订阅(F2 返修第二轮)
-      const who = await signedInKey()
+      // 点的这一刻是哪个账号:下面几步要等网络(/features、market:detail),中间切了号就不把这个号的选择写进那个号的订阅(F2 返修第二轮)。
+      // 这一刻就问,但不等它:本机这份先落盘、立刻生效(关掉「读取数据」不等网络,G-ui ⑭c)
+      const asked = signedInKey()
       await setAddonDataChoices(addon.id, { [pkg]: on })
       // 服务端的拓展开关(market_addons)关着:只改本机这一份,不打商店(market:detail / 订阅列表)。判法同商店详情页那一处(R2 P1-6)
       if (!(await marketAddonsSupported())) return
+      const who = await asked
       const itemId = addon.id.slice('market-'.length)
       const parents = ((await getMarketDetail(itemId).catch(() => null)) as { addon?: { parents?: AddonParentRef[] } } | null)?.addon?.parents ?? []
+      // Cached features may outlive the Store switch. Without current parent IDs this choice stays on this device.
       if (!parents.length) return
       // 写之前再核一次:没登录 / 读不出 = 不写;换了号 = 不写、说一声(本机这份已经存了)
       const now = await signedInKey()
-      if (!who || now !== who) {
+      const changed = () => {
         if (who) {
           const msg = t('settings.amadeusPlugins.addons.data.accountChanged')
           setErr(msg); setErrKind('account-changed')
           try { useApp.getState().toast(msg, true) } catch { /* 没有 app store */ }
         }
-        return
       }
-      await pushDataAccess(itemId, addon.id, parents, [pkg]).catch(() => {}) // only this side; the other keeps the account's answer
-    } catch (e) { setErr(ipcErrorText(e)) } finally { setBusy(false) }
+      if (!who || now?.key !== who.key) return changed()
+      if (!who.account) return
+      // only this side; the other keeps the account's answer. Didn't land (offline, the Store busy): noted for this account and
+      // sent again later (replayDataChoices, G-ui ⑯)
+      await pushDataAccess(itemId, addon.id, parents, [pkg], who.account).catch((e) => {
+        if (e instanceof SubscriptionError && e.code === 'account_changed') changed()
+      })
+    } catch (e) { setErr(addonFailureText(e, 'data access', ipcLocalized)) } finally { setBusy(false) }
   }
   const state = !known ? 'unknown' : value === undefined ? 'undecided' : value ? 'on' : 'off'
   const title = !known ? t('settings.amadeusPlugins.addons.data.unknown') : value === undefined ? t('settings.amadeusPlugins.addons.data.decideHint', { name: baseName }) : t('settings.amadeusPlugins.addons.data.hint', { name: baseName })
@@ -482,7 +491,7 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, renderSwitch, b
   const market = useMarketPluginUpdates()
   useSyncExternalStore(subscribeAddonPreswap, addonPreswapRevision)
   const [holdError, setHoldError] = useState<string | null>(null)
-  useAddonRebase((s) => s.jobs)
+  const jobs = useAddonRebase((s) => s.jobs)
   useAddonRebase((s) => s.swapped)
   useEffect(() => { startAddonRebaseSync() }, [])
   if (base.extends?.length) return null
@@ -496,12 +505,13 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, renderSwitch, b
   const setHold = (on: boolean): void => {
     if (!item) return
     setHoldError(null)
-    void window.tangu?.marketSetHoldOnAddonMismatch?.(item.id, on).catch((e) => setHoldError(t('settings.amadeusPlugins.addons.holdFailed', { error: ipcErrorText(e) })))
+    void window.tangu?.marketSetHoldOnAddonMismatch?.(item.id, on).catch((e) => setHoldError(t('settings.amadeusPlugins.addons.holdFailed', { error: addonFailureText(e, 'hold', ipcLocalized) })))
   }
   const updateAnyway = (version: string): void => {
     if (!item) return
     setHoldError(null)
-    void window.tangu?.marketUpdateAnyway?.(item.id, version).catch((e) => setHoldError(t('settings.amadeusPlugins.addons.holdFailed', { error: ipcErrorText(e) })))
+    // 主进程的英文原文(留不了底、读不出装着的那份……)不上界面:说人话,认不出的原文进开发日志(G-ui ⑦)
+    void window.tangu?.marketUpdateAnyway?.(item.id, version).catch((e) => setHoldError(t('settings.amadeusPlugins.addons.holdFailed', { error: addonFailureText(e, 'update anyway', ipcLocalized) })))
   }
 
   const move = (id: string, target: string, after: boolean): void => {
@@ -580,6 +590,7 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, renderSwitch, b
                 </span>
               )} />
             {addons.map((a) => {
+              const stuck = jobs.find((j) => j.addon.id === a.id && j.stuck === 'digest-unreadable')
               const view = rowView(t, a, base, baseName, blockedLabel, locale)
               const name = pluginDisplayName(a, locale)
               const withText = withOther(t, a, base, locale)
@@ -602,8 +613,9 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, renderSwitch, b
                       {addonRebaseSwapped(a.id) && <span title={t('addonRebase.adaptedHint')} data-addon-rebase-adapted={a.id}><Badge>{t('addonRebase.adapted')}</Badge></span>}
                     </span>
                   )}
-                  description={view.line || view.note || view.absorbed || withText ? (
+                  description={stuck || view.line || view.note || view.absorbed || withText ? (
                     <>
+                      {stuck && <span className="plugin-addon-note" data-addon-rebase-stuck={a.id}>{t('addonRebase.stuck')}</span>}
                       {view.line && <span data-addon-touched={a.id}>{view.line}</span>}
                       {view.note && <span className="plugin-addon-note" data-addon-samples-note={a.id} title={view.note.title}>{view.note.text}</span>}
                       {view.absorbed && <span className="plugin-addon-note" data-addon-absorbed-note={a.id}>{view.absorbed}</span>}
@@ -613,7 +625,8 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, renderSwitch, b
                   control={(
                     <span className="plugin-addon-controls" data-addon-controls={a.id}>
                       {view.action}
-                      {rebaseAction(t, a)}
+                      {stuck ? <button type="button" className="btn ghost sm" data-addon-rebase-release={a.id}
+                        onClick={() => requestAddonRebase({ op: 'release', jobId: stuck.id })}>{t('addonRebase.release')}</button> : rebaseAction(t, a)}
                       {view.badge && <Badge tone={view.badge.tone} state={view.badge.state}>{view.badge.text}</Badge>}
                       {isMarketInstall(a) && <AddonDataSwitch addon={a} pkg={addonExtendsEntryFor(a, base.id, usePluginStore.getState().plugins)?.id ?? base.packageId ?? base.id} baseName={baseName} />}
                       {renderSwitch(a)}

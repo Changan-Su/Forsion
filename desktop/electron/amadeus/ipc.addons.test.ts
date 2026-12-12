@@ -74,6 +74,32 @@ beforeEach(async () => {
 })
 afterEach(async () => { await stop?.(); stop = undefined; await fs.rm(env.root, { recursive: true, force: true }) })
 
+it.each(['manifest', 'entry'])('G3 C1 marks a partial inventory after a failed %s read and clears the flag on a clean scan', async (failure) => {
+  env.addons = true
+  await installed('flashcards', BASE)
+  const dir = await installed(ADDON.id, ADDON)
+  if (failure === 'manifest') await fs.writeFile(path.join(dir, 'manifest.json'), '{')
+  else await fs.unlink(path.join(dir, 'main.js'))
+  const partial = await list()
+  expect(partial[ADDON.id]).toBeUndefined()
+  expect(partial.flashcards.code).toBeTruthy()
+  expect(partial.flashcards.inventoryIncomplete).toBe(true)
+  await fs.rm(dir, { recursive: true })
+  expect(await invoke('plugins:list')).toEqual([expect.not.objectContaining({ inventoryIncomplete: true })])
+})
+
+it('G3 C1 an unreadable inventory cannot look like a successful empty scan', async () => {
+  env.addons = true
+  const dir = await installed(ADDON.id, ADDON, {})
+  await expect(list()).rejects.toThrow('EMPTY_INCOMPLETE_PLUGIN_INVENTORY')
+  await fs.rm(dir, { recursive: true })
+  expect(await invoke('plugins:list')).toEqual([])
+  const root = path.dirname(dir)
+  await fs.rmdir(root)
+  await fs.writeFile(root, 'not a directory')
+  await expect(invoke('plugins:list')).rejects.toThrow('EMPTY_INCOMPLETE_PLUGIN_INVENTORY')
+})
+
 it('① 开关关着:拓展列成 blocked api、代码不读、原因写明;原插件照常', async () => {
   await installed('flashcards', BASE)
   await installed('flashcards-anki', ADDON)

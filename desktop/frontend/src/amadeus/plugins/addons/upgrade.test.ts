@@ -513,18 +513,43 @@ describe('② 汇总信', () => {
     expect(env.inbox[0].title).toBe('flashcards：有拓展对不上')
   })
 
-  it('汇总信挂住过了期限:不补发它,只放开第 1 期那封的排队(让位上限比期限长也不等到上限)', async () => {
+  it('汇总信挂住过了期限(G-ui ⑭a):不补发它;它说到的原插件,第 1 期那封接着让位 —— 回包到了算说过,收件箱只有 1 封', async () => {
     const ONE = (v: string, cmds?: string[]) => [BASE('flashcards', v, cmds), ADDON('anki', 'flashcards', '', { name: 'Anki 同步' })]
     env.sources = ONE('1.0.0')
     await st().loadExternal(); await settle()
     env.hangInbox = true; env.holdOnce = true // 只挂汇总信那一下
     await relaunch(ONE('1.1.0', ['start-review']), { inboxRetryMs: 20, inboxTimeoutMs: 60 })
     expect(state('anki')).toBe('mismatch')
-    await until(() => env.inbox.length > 0) // 让位上限(20 秒)远长于这里等的
-    await wait(200)
-    expect(env.posts).toBe(2) // 挂着的汇总信 + 放开的第 1 期那封;汇总信没补发
+    await until(() => env.posts >= 1)
+    await wait(300) // 期限(60 ms)早过了
+    control.runAddonCheckup(); await settle(10)
+    expect(env.posts).toBe(1) // 负对照(F2 返修第二轮的做法):过了期限放开第 1 期那封 → 2 封(汇总回包到了收件箱里就是两封说同一件事)
+    expect(env.inbox).toHaveLength(0)
+    env.pending[0].ok()
+    await until(() => env.inbox.length > 0)
+    await wait(100)
+    control.runAddonCheckup(); await settle(10)
+    expect(env.posts).toBe(1)
     expect(env.inbox).toHaveLength(1)
-    expect(env.inbox[0].title).toBe('flashcards：有拓展对不上')
+    expect(env.inbox[0].body).toContain('flashcards 从 1.0.0 换到 1.1.0')
+  })
+
+  it('汇总信挂住过了期限、最后失败了(G-ui ⑭a):按退避补发汇总(重新合成),第 1 期那封仍不单发', async () => {
+    const ONE = (v: string, cmds?: string[]) => [BASE('flashcards', v, cmds), ADDON('anki', 'flashcards', '', { name: 'Anki 同步' })]
+    env.sources = ONE('1.0.0')
+    await st().loadExternal(); await settle()
+    env.hangInbox = true; env.holdOnce = true
+    await relaunch(ONE('1.1.0', ['start-review']), { inboxRetryMs: 20, inboxTimeoutMs: 60 })
+    await until(() => env.posts >= 1)
+    await wait(200)
+    expect(env.posts).toBe(1)
+    env.pending[0].fail()
+    await until(() => env.inbox.length > 0)
+    await wait(150)
+    control.runAddonCheckup(); await settle(10)
+    expect(env.posts).toBe(2)
+    expect(env.inbox).toHaveLength(1)
+    expect(env.inbox[0].body).toContain('flashcards 从 1.0.0 换到 1.1.0')
   })
 
   it('补发时待发读不出来 = 不知道:不当成没有、不清、不发,接着等;读得出来后照发', async () => {

@@ -128,7 +128,7 @@ describe('the subscribe button', () => {
     expect(q('[data-addon-confirm-note]')).toBeNull()
     await click(q('[data-addon-confirm-go="subscribe"]'))
     const put = cloudFetch.mock.calls.find((c) => c[0].method === 'PUT')![0]
-    expect(put).toEqual({ path: '/market/items/a1/subscription', method: 'PUT' })
+    expect(put).toEqual({ expectAccountId: 'acc-1', path: '/market/items/a1/subscription', method: 'PUT' })
     expect(store.install).toHaveBeenCalledTimes(1)
     expect(store.install.mock.calls[0][0]).toMatchObject({ id: 'a1' })
     expect(dialog()).toBeNull()
@@ -299,6 +299,22 @@ describe('Store › Installed: subscribed add-ons', () => {
     expect(cloudFetch.mock.calls.some((c) => c[0].method === 'DELETE' && c[0].path === '/market/items/gone/subscription')).toBe(true)
   })
 
+  it('G3 C4 Installed unsubscribes with the original DELETE and no account lookup when off', async () => {
+    setAddonsEnabledForTest(false)
+    installedSlugs.add('market-here')
+    routes['GET /market/subscriptions'] = () => ({ status: 200, json: { limit: 500, items: subs() } })
+    routes['DELETE /market/items/here/subscription'] = () => ({ status: 200, json: { subscribed: false } })
+    await mountList()
+    await click(q('[data-subscription-unsubscribe="here"]'))
+    const authStatus = vi.fn().mockRejectedValue(Error('offline'))
+    ;(window as any).tangu.authStatus = authStatus
+    await click([...q('[data-uninstall-dialog]')!.querySelectorAll('button')].find((b) => b.textContent === 'Unsubscribe')!)
+    expect.soft(authStatus).not.toHaveBeenCalled()
+    expect(cloudFetch.mock.calls.filter(([req]) => req.method === 'DELETE')).toEqual([
+      [{ path: '/market/items/here/subscription', method: 'DELETE' }],
+    ])
+  })
+
   it('"Plugin add-ons" off: a note with the setting link, no installing', async () => {
     setAddonsEnabledForTest(false)
     routes['GET /market/subscriptions'] = () => ({ status: 200, json: { limit: 500, items: subs() } })
@@ -368,7 +384,7 @@ describe('C3: reading the original plugin\'s saved data', () => {
     expect(bridge.set).toHaveBeenCalledWith(SLUG, { tally: false })
     expect(bridge.choices[SLUG]).toEqual({ tally: false })
     expect(addonDataChoice(SLUG, 'tally')).toBe(false)
-    expect(puts()).toEqual([{ path: '/market/items/a1/subscription', method: 'PUT', body: { dataAccess: { 'p-tally': false } } }])
+    expect(puts()).toEqual([{ expectAccountId: 'acc-1', path: '/market/items/a1/subscription', method: 'PUT', body: { dataAccess: { 'p-tally': false } } }])
     // kept here before the add-on is installed (its first read already sees the choice)
     expect(bridge.set.mock.invocationCallOrder[0]).toBeLessThan(store.install.mock.invocationCallOrder[0])
   })
@@ -423,7 +439,7 @@ describe('C3: reading the original plugin\'s saved data', () => {
     expect(q('[data-addon-data-row]')).toBeNull()
     await click(q('[data-addon-confirm-go]'))
     expect(bridge.set).not.toHaveBeenCalled()
-    expect(puts()).toEqual([{ path: '/market/items/cx/subscription', method: 'PUT' }])
+    expect(puts()).toEqual([{ expectAccountId: 'acc-1', path: '/market/items/cx/subscription', method: 'PUT' }])
   })
 
   it('the Store\'s originals changed since the card was read (the server refuses the choice): subscribed as before, the choice kept here', async () => {
@@ -502,7 +518,7 @@ describe('C3: reading the original plugin\'s saved data', () => {
     expect(row.textContent).toContain('The choices on this device can\'t be read right now. Left unticked, this device keeps what it has and your account gets nothing')
     await click(q('[data-addon-confirm-go="subscribe"]'))
     expect(bridge.set).not.toHaveBeenCalled()
-    expect(puts()).toEqual([{ path: '/market/items/a1/subscription', method: 'PUT' }]) // no body: the account's cell stays as it is
+    expect(puts()).toEqual([{ expectAccountId: 'acc-1', path: '/market/items/a1/subscription', method: 'PUT' }]) // no body: the account's cell stays as it is
     expect(store.install).toHaveBeenCalledTimes(1)
   })
 
@@ -530,7 +546,7 @@ describe('C3: reading the original plugin\'s saved data', () => {
     await click(q('[data-addon-confirm-go="subscribe"]'))
     expect(bridge.get.mock.calls.length).toBeGreaterThan(1)
     expect(bridge.set).not.toHaveBeenCalled()
-    expect(puts()).toEqual([{ path: '/market/items/a1/subscription', method: 'PUT' }])
+    expect(puts()).toEqual([{ expectAccountId: 'acc-1', path: '/market/items/a1/subscription', method: 'PUT' }])
     expect(store.install).toHaveBeenCalledTimes(1)
   })
 
@@ -566,5 +582,48 @@ describe('C3: reading the original plugin\'s saved data', () => {
     expect(cloudFetch.mock.calls.map((c) => `${c[0].method || 'GET'} ${c[0].path}`)).toEqual(['GET /features', 'GET /market/subscriptions'])
     expect(bridge.get).not.toHaveBeenCalled()
     expect(bridge.set).not.toHaveBeenCalled()
+  })
+})
+
+describe('G-ui ⑯ an untouched "Your call" row stays "Your call" through a broadcast', () => {
+  const SLUG = 'market-0f0e0d0c-0b0a-4908-8706-050403020100'
+  const addon = (id: string) => baseAddon(id, { installSlug: SLUG })
+  const puts = () => cloudFetch.mock.calls.map((c) => c[0]).filter((r) => r.method === 'PUT')
+  let bridge: ReturnType<typeof dataBridge>
+  let broadcast: ((r: unknown) => void) | null
+  beforeEach(() => {
+    resetAddonDataChoicesForTest()
+    bridge = dataBridge()
+    broadcast = null
+    bridge.get.mockImplementation(async () => ({ ok: false }) as any)
+    ;(bridge as any).onChanged = (fn: (r: unknown) => void) => { broadcast = fn; return () => { broadcast = null } }
+    ;(window as any).tangu.addonDataAccess = bridge
+  })
+  afterEach(() => { resetAddonDataChoicesForTest() })
+
+  it('the card showed "Your call"; another window\'s change comes in (this device\'s choices readable now) before the click: the row is still "Your call", and confirming keeps and sends nothing for it', async () => {
+    await mountOne(addon('a1'))
+    await click(q('[data-addon-subscribe="off"]'))
+    expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('undecided')
+    expect(broadcast).toBeTruthy()
+    bridge.get.mockImplementation(async () => ({ ok: true, choices: {} }) as any)
+    await act(async () => { broadcast!({ ok: true, choices: {} }) }); await settle()
+    const row = q('[data-addon-data-row="tally"]')!
+    expect(row.dataset.addonDataOn).toBe('undecided') // negative control: recomputed from the broadcast → the default "yes"
+    expect(row.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(false)
+    await click(q('[data-addon-confirm-go="subscribe"]'))
+    expect(bridge.set).not.toHaveBeenCalled()
+    expect(puts()).toEqual([{ expectAccountId: 'acc-1', path: '/market/items/a1/subscription', method: 'PUT' }])
+  })
+
+  it('ticked by hand after the broadcast: that is the user\'s choice and goes', async () => {
+    await mountOne(addon('a1'))
+    await click(q('[data-addon-subscribe="off"]'))
+    await act(async () => { broadcast!({ ok: true, choices: {} }) }); await settle()
+    await click(q('[data-addon-data-row="tally"] input[type="checkbox"]'))
+    expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('on')
+    await click(q('[data-addon-confirm-go="subscribe"]'))
+    expect(bridge.set).toHaveBeenCalledWith(SLUG, { tally: true })
+    expect(puts()[0].body).toEqual({ dataAccess: { 'p-tally': true } })
   })
 })
