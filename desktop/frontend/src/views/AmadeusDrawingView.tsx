@@ -3,7 +3,7 @@
  *  resolveAttachment 页相对落空会回退按 vault 根解析;与笔记内嵌 `![[X.excalidraw]]` 共享 drawingStore。 */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { MoreHorizontal, PenTool, Share2 } from 'lucide-react'
-import { inSingleColumnShell, useNativeChromeExtras, usePhoneForm, UI_ZOOM_EVENT, type NativeChromePageAction, type ViewProps } from '@lcl/engine'
+import { inSingleColumnShell, nativeSheetPresenter, useNativeChromeExtras, usePhoneForm, useWorkspace, UI_ZOOM_EVENT, type NativeChromePageAction, type ViewProps } from '@lcl/engine'
 import { ViewHead } from '@lcl/components'
 import { registerMessages, translate, useI18n } from '../i18n'
 import { openNote } from '../amadeusNav'
@@ -67,11 +67,25 @@ export function AmadeusDrawingView({ leaf, extendView }: ViewProps) {
   // The rows, read fresh each time the menu opens (a getter on the object itself: the engine keeps reading `more` through it,
   // so a toggle's check follows).
   const menuShell = pageShell && typeof shell?.menuItems === 'function' ? shell : null
+  const liveMenu = useRef<BoardShell | null>(null)
+  liveMenu.current = menuShell
   useNativeChromeExtras(menuShell ? {
     where: 'main',
     get more(): NativeChromePageAction[] {
-      return (menuShell.menuItems?.() ?? []).map((row) => ({
-        id: row.id, label: row.label, run: () => row.run(),
+      // Copy as PNG writes the clipboard, which a WebView allows only inside a tap on the page itself; a tap in a natively
+      // presented sheet does not count, so there the row could only fail. The web sheet keeps it.
+      const native = !!nativeSheetPresenter()
+      return (menuShell.menuItems?.() ?? []).filter((row) => !(native && row.id === 'copy-png')).map((row) => ({
+        id: row.id, label: row.label,
+        run: () => {
+          // A sheet opened before rotating can still be tapped once the handle has gone: these are no longer the board's rows.
+          if (liveMenu.current !== menuShell) return
+          // The rows act inside the board (a dialog, its library, a drawer of its own): a side drawer over it closes first.
+          const ws = useWorkspace.getState()
+          if (ws.rightVisible) ws.toggleSidebar('right')
+          if (ws.leftVisible) ws.toggleSidebar('left')
+          row.run()
+        },
         ...(row.icon ? { icon: row.icon } : {}), ...(row.on !== undefined ? { on: row.on } : {}), ...(row.section !== undefined ? { section: row.section } : {}),
       }))
     },

@@ -19,7 +19,7 @@
 //   S4 底部工具岛 `.amx-toolbar[data-phone]`:7 颗 [data-tool] + 1 颗 [data-more]。
 //   S5(在 S0 之前跑,不看 Xuan 版本)右栏抽屉在手机上开得出来(状态 right = 顶栏有右栏钮;另有右缘左滑),但白板不带「素材库」标签(features/amadeus.tsx:单列壳不给 board-library)。
 //   S6 选中一个形状 → 出 `[data-testid="board-phone-drawer"]`。
-//   S7 「⋯」→「画布与纸张」:出 `[data-testid="board-phone-canvas"]` 底部抽屉。
+//   S7 右栏抽屉开着时「⋯」→「画布与纸张」:右栏先收起,出 `[data-testid="board-phone-canvas"]` 底部抽屉(不压在抽屉底下)。
 //   S8 「⋯」→「素材库」:出引擎自己的素材库侧栏(.layer-ui__library / .library-menu)。
 //
 // 用法(desktop 目录):npm run check:boardphone(自起 mobile 的 vite,空闲端口;跑完自己关)
@@ -28,6 +28,8 @@
 //     未发版 Xuan:在 Xuan 仓构建后把 assets/ 指过来即可;renderer.js 里的版本戳和 node_modules 的 manifest 对不上时,台架在供给时
 //     改成 manifest 的版本(否则宿主报 renderer version mismatch,测不到画布),并在开头打一行说明。
 //   负对照:node build/copy-excalidraw-assets.cjs --out <临时目录>,再 XUAN_ASSETS=<临时目录> —— S0 起应整片红。
+//   BOARD_PHONE_EXPECT=old:旧 Xuan 的兼容那一面(和负对照用同一份旧构建,这回该全绿):C1 画布自己的汉堡钮还在、C2 页面「⋯」
+//     里没有画布那批行 —— 「藏了汉堡 ⇔ 宿主有行」那条不变量的另一半,旧画布两头都丢了也能被抓到。
 //   BOARD_PHONE_PORT=<端口> 指定端口;BOARD_PHONE_OUT=<目录> 截图落点(缺省系统临时目录下的 forsion-board-phone)。
 //   BOARD_PHONE_THEME=dark 深色(写 forsion_theme_pref=dark + prefers-color-scheme);BOARD_PHONE_SHOTS=<目录> 另存四张交付图
 //   pr3-page-{1-board,2-more,3-canvas,4-library}-<light|dark>.png。
@@ -51,6 +53,7 @@ const ASSETS = process.env.XUAN_ASSETS ? path.resolve(process.env.XUAN_ASSETS)
 const OUT = path.resolve(process.env.BOARD_PHONE_OUT || path.join(os.tmpdir(), 'forsion-board-phone'))
 const THEME = process.env.BOARD_PHONE_THEME === 'dark' ? 'dark' : 'light'
 const SHOTS = process.env.BOARD_PHONE_SHOTS ? path.resolve(process.env.BOARD_PHONE_SHOTS) : null
+const EXPECT_OLD = process.env.BOARD_PHONE_EXPECT === 'old'
 const SCREEN = { width: 390, height: 844 }
 const UA = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36'
 const BOARD = 'Board phone.excalidraw.md'
@@ -325,6 +328,17 @@ async function main() {
       return { host: !!h, phone: h?.hasAttribute('data-phone') ?? false, shell: h?.getAttribute('data-shell') ?? null }
     }, HOST)
     const fresh = s0.phone && s0.shell === 'page'
+    if (EXPECT_OLD) {
+      check('C0 旧画布:没有 data-shell="page"', !!s0.host && !fresh, JSON.stringify(s0))
+      const oldBurger = await visible(page, '.excalidraw .main-menu-trigger, .excalidraw [data-testid="main-menu-trigger"]')
+      check('C1 旧画布:自己的汉堡钮还在', oldBurger)
+      let oldRows = []
+      const oldMore = (await chromeState(page)).more !== false
+      if (oldMore) { await openMore(page); oldRows = await sheetRows(page); await closeSheet(page) }
+      const boardRows = oldRows.map((r) => r.id).filter((id) => ROWS.includes(id))
+      check('C2 旧画布:页面「⋯」里没有画布那批行', !boardRows.length, oldMore ? `画布行:${boardRows.join(',') || '无'}` : '顶栏没有「⋯」(状态 more:false)')
+      return
+    }
     check('S0 新版画布:.amx-boardhost[data-phone][data-shell="page"](只有带手机外壳的 Xuan 才有)', fresh, JSON.stringify(s0))
     if (!fresh) {
       const burger = await visible(page, '.excalidraw .main-menu-trigger, .excalidraw [data-testid="main-menu-trigger"]')
@@ -385,9 +399,14 @@ async function main() {
     // ── S7 「画布与纸张」抽屉 ──
     const runRow = async (id) => { await openMore(page); await page.click(`[data-sheet-item="page:${id}"], [data-page-action="${id}"]`); await page.waitForTimeout(900) }
     if (ids.includes('canvas')) {
+      // 先开右栏抽屉(手机上顶栏「⋯」这时还点得到):行一跑,抽屉得先收起,画布自己的抽屉才不压在它底下
+      if ((await chromeState(page)).right) { await chromeAction(page, 'right'); await page.waitForTimeout(400) }
+      const rightOpen = async () => page.evaluate(async (url) => (await import(/* @vite-ignore */ url)).useWorkspace.getState().rightVisible, MOD.ws())
+      const rightBefore = await rightOpen()
       await runRow('canvas')
       const s7 = await rectOf(page, '[data-testid="board-phone-canvas"]')
-      check('S7 「⋯」→「画布与纸张」:出 [data-testid="board-phone-canvas"] 底部抽屉', !!s7, JSON.stringify(s7))
+      const rightAfter = await rightOpen()
+      check('S7 右栏开着时「⋯」→「画布与纸张」:右栏先收起,出 [data-testid="board-phone-canvas"] 底部抽屉', !!s7 && rightBefore && !rightAfter, JSON.stringify({ rightBefore, rightAfter, sheet: s7 }))
       await shot('3-canvas')
       const grip = await rectOf(page, '[data-testid="board-phone-canvas"] .amx-sheet-grip')
       if (grip) { await page.touchscreen.tap(grip.x + grip.w / 2, grip.y + grip.h / 2); await page.waitForTimeout(500) }
