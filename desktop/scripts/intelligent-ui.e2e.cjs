@@ -429,7 +429,24 @@ async function main() {
       const submit = card.locator('button[type=submit]')
       await card.waitFor()
       const sent = stub.seen.runs.length
-      await boxes.nth(0).press('Space'); await boxes.nth(1).press('Space')
+      // This launch has a fresh, isolated profile. Simulate an unreadable record for this card only.
+      const storageKey = await boxes.first().evaluate(el => {
+        if (!el.name.endsWith(':likes')) throw new Error('Missing multi-select state key')
+        const key = 'forsion_iui_state:' + el.name.slice(0, -':likes'.length)
+        if (localStorage.getItem(key) !== null) throw new Error('Expected a new test card')
+        localStorage.setItem(key, '{incomplete')
+        return key
+      })
+      await boxes.nth(0).press('Space')
+      const unsaved = card.locator('.iui-choice [role=alert]')
+      check('failed save keeps the edit and labels it unsaved', await boxes.first().isChecked() &&
+        (await unsaved.innerText()).includes('尚未保存') && await win.evaluate(k => localStorage.getItem(k) === '{incomplete', storageKey))
+      await reveal(win, card); await win.screenshot({ path: path.join(OUT, 'inputs-unsaved.png') })
+      await win.evaluate(k => { if (localStorage.getItem(k) === '{incomplete') localStorage.removeItem(k) }, storageKey)
+      await unsaved.getByRole('button').press('Enter')
+      check('retry saves the selection and clears the warning', !await unsaved.count() &&
+        await win.evaluate(k => JSON.parse(localStorage.getItem(k))?.sem.values.likes.join() === 'walk', storageKey))
+      await boxes.nth(1).press('Space')
       check('keyboard multi-select stops at max', await boxes.nth(2).isDisabled())
       await fields.nth(0).fill('Work'); await fields.nth(1).fill('0'); await fields.nth(2).fill('2026-02-29')
       await submit.press('Enter')

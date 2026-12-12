@@ -52,6 +52,37 @@ function type(el: HTMLInputElement | HTMLSelectElement, value: string) {
 const click = (el: HTMLElement) => act(async () => el.click())
 
 describe('native short inputs', () => {
+  it('keeps unsaved multi-select edits retryable and out of follow-ups when storage is unreadable', async () => {
+    const key = UI_STATE_PREFIX + uiStateKey('s:m', 'ui', 'trip')
+    localStorage.setItem(key, '{incomplete')
+    const { host, pending, render } = mount(multi)
+    const [a, b] = host.querySelectorAll<HTMLInputElement>('input')
+    await click(a)
+    await click(b)
+    render()
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('尚未保存')
+    expect([a.checked, b.checked]).toEqual([true, true])
+    expect(localStorage.getItem(key)).toBe('{incomplete')
+    expect(pending()).toHaveLength(0)
+    localStorage.removeItem(key)
+    await click(host.querySelector<HTMLButtonElement>('[role="alert"] button')!)
+    expect(host.querySelector('[role="alert"]')).toBeNull()
+    expect(pending()[0].snapshot.inputs[0].value).toBe('Art · Books')
+    expect(mount(multi).host.querySelectorAll('input:checked')).toHaveLength(2)
+  })
+  it('shows the merged limit conflict and allows the user to resolve it without losing the other window’s choice', async () => {
+    const first = mount(multi), second = mount(multi)
+    const [a, b] = first.host.querySelectorAll<HTMLInputElement>('input')
+    const [otherA, otherB, otherC] = second.host.querySelectorAll<HTMLInputElement>('input')
+    // Click before either view's notification microtask has run.
+    act(() => { a.click(); b.click(); otherC.click() })
+    expect(first.pending()[0].snapshot.inputs[0].value).toBe('Art · Books')
+    expect(second.host.querySelector('[role="alert"]')?.textContent).toContain('超过上限')
+    expect([otherA.checked, otherB.checked, otherC.checked]).toEqual([true, true, true])
+    await click(otherB)
+    expect(second.host.querySelector('[role="alert"]')).toBeNull()
+    expect(second.pending()[0].snapshot.inputs[0].value).toBe('Art · Cooking')
+  })
   it('keeps partial selections local, enforces the maximum, and replays confirmed labels', async () => {
     const { host, pending } = mount(multi)
     const [a, b, c] = host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')

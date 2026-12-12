@@ -40,7 +40,12 @@ export type UIStateSnapshot = {
   omittedState?: number
 }
 /** The engine's receipt: cards that went into the model's context. */
-export type UIStateSeen = { callId: string; documentId: string }
+export type UIStateSeen = {
+  callId: string
+  documentId: string
+  /** After fitting the context budget. Present for forms and partial input receipts, including an empty subset. */
+  inputIds?: string[]
+}
 
 const ID = /^[A-Za-z0-9_.:-]{1,160}$/
 const cutNote = (n: number): string => `… (${n} more characters)`
@@ -146,7 +151,10 @@ export function uiStateContext(snapshots: readonly UIStateSnapshot[]): { text: s
     const card = cards.length ? (cardText(s).length <= room ? s : undefined) : fitCard(s, room)
     if (!card) { left++; continue }
     const text = cardText(card)
-    cards.push(text); seen.push({ callId: s.callId, documentId: s.documentId }); size += text.length + (cards.length > 1 ? 2 : 0)
+    const fields = card.omittedInputs || s.inputs.some(i => i.id.startsWith('form:'))
+    seen.push({ callId: s.callId, documentId: s.documentId, ...(fields ? { inputIds: card.inputs.map(i => i.id) } : {}) })
+    cards.push(text)
+    size += text.length + (cards.length > 1 ? 2 : 0)
   }
   if (!cards.length) return { text: '', seen: [] }
   return { text: `<ui_state>\n${HEAD}\n\n${cards.join('\n\n')}${notice(left)}\n</ui_state>`, seen }

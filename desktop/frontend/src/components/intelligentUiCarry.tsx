@@ -27,6 +27,7 @@ export { continues }
 registerMessages({
   'iui.carry.ticks': { zh: '带上了「{title}」的勾选 · {n} 项已完成', en: 'Carried your ticks from "{title}" · {n} done' },
   'iui.carry.changes': { zh: '带上了「{title}」里改过的内容', en: 'Carried your changes from "{title}"' },
+  'iui.carry.partial': { zh: '「{title}」已带上 {sent} 个字段，剩余 {left} 个会随下一条消息发送', en: 'Sent {sent} fields from "{title}". The remaining {left} will go with your next message.' },
   'iui.carry.unconfirmed': { zh: '没确认带上「{title}」的勾选，下一条会再带', en: 'Not confirmed that your ticks from "{title}" went along; your next message carries them again' },
   'iui.carry.unconfirmedChanges': { zh: '没确认带上「{title}」里改过的内容，下一条会再带', en: 'Not confirmed that your changes from "{title}" went along; your next message carries them again' },
   'iui.carry.pending': { zh: '正在按勾选进度续排…', en: 'Re-planning from your progress…' },
@@ -211,7 +212,10 @@ export function CarryHistoryLine({ from }: { from: CardFrom }): React.JSX.Elemen
 export function CarryReceipt({ carry }: { carry: NonNullable<UiMessage['uiCarry']> }): React.JSX.Element {
   const { t } = useI18n()
   return <div className="t2-iui-carry">
-    {carry.cards.map(c => <div key={`${c.callId}\u0000${c.documentId}`} className="t2-iui-carry-line"><Check size={12} />{c.lists ? t('iui.carry.ticks', { title: c.title, n: c.done }) : t('iui.carry.changes', { title: c.title })}</div>)}
+    {carry.cards.map(c => <div key={`${c.callId}\u0000${c.documentId}`} className="t2-iui-carry-line">
+      {c.pendingInputs ? <><HelpCircle size={12} />{t('iui.carry.partial', { title: c.title, sent: c.inputIds?.length ?? 0, left: c.pendingInputs })}</>
+        : <><Check size={12} />{c.lists ? t('iui.carry.ticks', { title: c.title, n: c.done }) : t('iui.carry.changes', { title: c.title })}</>}
+    </div>)}
     {carry.unconfirmed?.map(c => <div key={`${c.callId}\u0000${c.documentId}`} className="t2-iui-carry-line" data-tone="unknown"><HelpCircle size={12} />{t(c.lists ? 'iui.carry.unconfirmed' : 'iui.carry.unconfirmedChanges', { title: c.title })}</div>)}
   </div>
 }

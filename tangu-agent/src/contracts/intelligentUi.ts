@@ -158,7 +158,7 @@ function usesVersion2(d: Record<string, unknown>, data = false): boolean {
 /** actions: also read compose and command actions (see UIAction). data: also read charts, timelines and slider
  *  inputs. inputs: multi-select, short forms and source call references (#1088). Each option requires
  *  its own renderer capability. Use readUIDocument / readUIDraft for history and streaming. */
-export function validateUIDocument(raw: unknown, options: { draft?: boolean; maxVersion?: number; actions?: boolean; data?: boolean; inputs?: boolean } = {}): UIDocument {
+export function validateUIDocument(raw: unknown, options: { draft?: boolean; maxVersion?: number; actions?: boolean; data?: boolean; inputs?: boolean; widget?: boolean } = {}): UIDocument {
   if (uiDocumentTooLarge(JSON.stringify(raw) || '')) fail('document', 'too large')
   const d = obj(raw, 'document')
   const maxVersion = options.maxVersion ?? UI_VERSION
@@ -323,6 +323,7 @@ export function validateUIDocument(raw: unknown, options: { draft?: boolean; max
         return { id: id(a.id, `${q}.id`), label: str(a.label, `${q}.label`, 200), at: str(a.at, `${q}.at`, 60), ...(a.detail === undefined ? {} : { detail: str(a.detail, `${q}.detail`, 600) }) }
       }), `${p}.items`) }
       case 'form': {
+        if (options.widget) fail(p, 'short forms cannot be saved as widgets because widget answers are not sent to the chat. Call intelligent_ui without widget')
         if (common.when) fail(p, 'form must remain visible (no when)')
         const fields = unique(list(o.fields, `${p}.fields`, 6, formField), `${p}.fields`)
         if (!fields.length) fail(p, 'expected 1-6 fields')
@@ -412,9 +413,13 @@ export function validateUIDocument(raw: unknown, options: { draft?: boolean; max
 /** All readers, including the incremental parser, prefer the newest supported rules. Older cards
  * may have extra properties (e.g. a non-slider control) ignored by the reader that drew them. */
 export const UI_READ_MODES = [{ data: true, inputs: true }, { data: true }, { inputs: true }, {}] as const
-export function readUIDocument(raw: unknown): UIDocument {
+const ACTION_READ_MODES = [...UI_READ_MODES.filter(m => !('inputs' in m)), ...UI_READ_MODES.filter(m => 'inputs' in m)]
+export function readUIDocument(raw: unknown, purpose: 'render' | 'actionIdentity' = 'render'): UIDocument {
   let firstError: unknown
-  for (const mode of UI_READ_MODES) {
+  // Historical calls have no capability stamp. A command on any document the pre-input reader
+  // accepted must keep its exact old serialization, including which extra properties it ignored.
+  const modes = purpose === 'actionIdentity' ? ACTION_READ_MODES : UI_READ_MODES
+  for (const mode of modes) {
     try { return validateUIDocument(raw, { actions: true, ...mode }) } catch (err) { firstError ??= err }
   }
   throw firstError

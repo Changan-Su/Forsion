@@ -18,6 +18,42 @@ const withInputs = (doc: UIDocument, inputs: unknown[], state?: unknown[], noLis
 const key = uiStateKey('s1:m1', 'call', 'dinner')
 
 describe('two views or windows changing one card', () => {
+  const picks = validateUIDocument({ version: 1, id: 'card', title: 'Plan', resources: [],
+    inputs: [{ id: 'pick', kind: 'choice', multiple: true, label: 'Pick', max: 2,
+      options: ['a', 'b', 'c'].map(id => ({ id, label: id })) }],
+    blocks: [{ id: 'in', kind: 'controls', inputIds: ['pick'] }] }, { inputs: true })
+  const picked = (...items: string[]) => user({ values: { pick: items } })
+  it('merges two windows checking and cancelling different options before storage events arrive', () => {
+    const storage = memory(), key = 'pick-two-windows'
+    const save = (previous: UIUserState, ...items: string[]) =>
+      writeUIState(key, picked(...items), storage, undefined, { doc: picks, previous })
+    const a = readUIState(key, storage, picks), b = readUIState(key, storage, picks)
+    expect(save(a, 'a')).toBe(true)
+    expect(save(b, 'b')).toBe(true)
+    expect(readUIState(key, storage, picks).values.pick).toEqual(['a', 'b'])
+    // B never saw A's choice. B's cancellation leaves A's selection alone.
+    expect(save(picked('b'))).toBe(true)
+    expect(readUIState(key, storage, picks).values.pick).toEqual(['a'])
+    expect(save(picked('a'), 'a', 'c')).toBe(true)
+    expect(save(picked('a'), 'a', 'b')).toBe(false)
+    expect(readUIState(key, storage, picks).values.pick).toEqual(['a', 'c'])
+    expect(save(picked('a', 'c'), 'b', 'c')).toBe(true)
+    expect(readUIState(key, storage, picks).values.pick).toEqual(['c', 'b'])
+  })
+  it('repairs a stale whole-record write per option and honours a later explicit uncheck', () => {
+    const storage = memory(), key = 'pick-repair'
+    writeUIState(key, picked('a'), storage, 'A', { doc: picks, previous: emptyUIState() })
+    const remote = JSON.parse(storage.getItem(UI_STATE_PREFIX + key)!)
+    remote.sem.values.pick = ['b']
+    remote.by = { ['values\u0000pick\u0000b']: 'other-b' }
+    storage.setItem(UI_STATE_PREFIX + key, JSON.stringify(remote))
+    noteUIStateWrittenElsewhere(key, storage)
+    expect(readUIState(key, storage, picks).values.pick).toEqual(['b', 'a'])
+    remote.by['values\u0000pick\u0000a'] = 'unchecked-a'
+    storage.setItem(UI_STATE_PREFIX + key, JSON.stringify(remote))
+    noteUIStateWrittenElsewhere(key, storage)
+    expect(readUIState(key, storage, picks).values.pick).toEqual(['b'])
+  })
   it('interleaved edits from two views on stale snapshots both stay', () => {
     const storage = memory()
     const a0 = readUIState(key, storage, dinner), b0 = readUIState(key, storage, dinner)

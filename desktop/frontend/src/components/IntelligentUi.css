@@ -341,5 +341,5 @@
 .iui-chart-basis > a { display: inline-flex; flex-wrap: wrap; gap: 0 8px; min-width: 0; align-items: baseline; }
 @media (pointer: coarse) {
   .intelligent-ui .iui-form :is(input, select, button), .iui-choice label, .iui-source > a, .iui-source summary, .iui-chart-basis > a { min-height: 44px; }
-  .intelligent-ui .iui-choice .iui-pick-tool { min-height: 44px; min-width: 44px; }
+  .intelligent-ui .iui-choice :is(.iui-pick-tool, .iui-field-error button) { min-height: 44px; min-width: 44px; }
 }

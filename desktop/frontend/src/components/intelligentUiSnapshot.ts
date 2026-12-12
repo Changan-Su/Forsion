@@ -11,9 +11,10 @@
 import { intelligentDocOf } from '../../../../tangu-agent/src/contracts/intelligentUiSurface'
 import type { UIDocument } from '../../../../tangu-agent/src/contracts/intelligentUi'
 import { documentEnv, sameValue, uiText, type UIRecordRow, type UIValue } from '../../../../tangu-agent/src/contracts/intelligentUiExpr'
-import { UI_STATE_LIMITS, type UIStateChecklist, type UIStateSnapshot } from '../../../../tangu-agent/src/contracts/intelligentUiSnapshot'
+import { UI_STATE_LIMITS, type UIStateChecklist, type UIStateSeen, type UIStateSnapshot } from '../../../../tangu-agent/src/contracts/intelligentUiSnapshot'
+import { pendingInputIds } from '../../../../tangu-agent/src/contracts/intelligentUiReceipt'
 import type { ToolEvent } from '../../../../tangu-agent/src/contracts/clientTypes'
-import { confirmedField, formIssue, deriveChecklist, emptyUIState, formatUIQuantity, inputValues, readUIState, stateVars, uiStateKey, visible, type UIUserState } from './intelligentUiState'
+import { confirmedField, formIssue, deriveChecklist, emptyUIState, formatUIQuantity, inputValues, readUIStateIfKnown, stateVars, uiStateKey, visible, type UIUserState } from './intelligentUiState'
 
 type Locale = 'zh' | 'en'
 /** One card's semantic state, without the identity the engine needs. `canon` is its raw form (option ids, typed values):
@@ -85,22 +86,28 @@ export function uiCardSignature(s: UICardState): string {
 
 // The signature each card had when the model last saw it. Absent = the document as the model wrote it.
 const SENT = 'forsion_intelligent_ui_sent_v1'
-function sentMap(): Record<string, string> {
+// A partial receipt stores field ids alongside the hash, never the user's answers.
+type PartialReceipt = { signature: string; pending: string[] }
+function sentMap(): Record<string, string | PartialReceipt> | undefined {
   try {
-    const v = JSON.parse(localStorage.getItem(SENT) || '{}')
-    return v && typeof v === 'object' && !Array.isArray(v) ? v : {}
-  } catch { return {} }
+    const v = JSON.parse(localStorage.getItem(SENT) ?? '{}')
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : undefined
+  } catch { return undefined }
 }
 // A card's follow-up button already wrote this state into its visible message. The send that carries that message skips the
 // card (no duplicate) and marks it seen once the run starts; if that send fails, the card is pending again for the next one.
 const inMessage = new Map<string, string>()
 export function noteUICardInMessage(key: string, signature: string): void { inMessage.set(key, signature) }
 
-export function markUICardsSent(entries: readonly { key: string; signature: string }[]): void {
+export function markUICardsSent(entries: readonly { key: string; signature: string; pending?: string[] }[]): void {
   if (!entries.length) return
   try {
     const map = sentMap()
-    for (const e of entries) { delete map[e.key]; map[e.key] = e.signature }
+    if (!map) return
+    for (const e of entries) {
+      delete map[e.key]
+      map[e.key] = e.pending?.length ? { signature: e.signature, pending: e.pending } : e.signature
+    }
     const keys = Object.keys(map)
     for (const k of keys.slice(0, Math.max(0, keys.length - 200))) delete map[k]
     localStorage.setItem(SENT, JSON.stringify(map))
@@ -113,6 +120,7 @@ export function forgetUICardsSent(keys: readonly string[]): void {
   if (!keys.length) return
   try {
     const map = sentMap()
+    if (!map) return
     for (const k of keys) delete map[k]
     localStorage.setItem(SENT, JSON.stringify(map))
   } catch { /* storage denied: the resend may go without the card; the next message carries it */ }
@@ -122,12 +130,18 @@ export { intelligentDocOf }
 
 type ScanMessage = { id: string; role: string; toolEvents?: ToolEvent[] }
 /** carried: the state is in this message's own text (the card's button); not sent again as `ui_state`. */
-export type PendingUICard = { key: string; signature: string; snapshot: UIStateSnapshot; carried?: boolean }
+export type PendingUICard = { key: string; signature: string; snapshot: UIStateSnapshot; carried?: boolean; pending?: string[] }
 
 /** Which pending cards to mark seen once a run started: those its text carried and those the engine receipted. */
-export function seenUICards(cards: readonly PendingUICard[], receipt: readonly { callId: string; documentId: string }[] | undefined): PendingUICard[] {
-  const got = new Set((receipt || []).map(r => `${r.callId}\u0000${r.documentId}`))
-  return cards.filter(c => c.carried || got.has(`${c.snapshot.callId}\u0000${c.snapshot.documentId}`))
+export function seenUICards(cards: readonly PendingUICard[], receipt: readonly UIStateSeen[] | undefined): PendingUICard[] {
+  return cards.flatMap(c => {
+    if (c.carried) return [c]
+    const seen = receipt?.find(r => r.callId === c.snapshot.callId && r.documentId === c.snapshot.documentId)
+    if (!seen) return []
+    const pending = pendingInputIds(c.snapshot, seen)
+    if (!pending) return []
+    return [pending.length ? { ...c, pending } : c]
+  })
 }
 
 /**
@@ -138,7 +152,7 @@ export function seenUICards(cards: readonly PendingUICard[], receipt: readonly {
  * own key and are left to their own surface.
  */
 export function pendingUICards(sessionId: string, messages: readonly ScanMessage[], locale: Locale, opts: { skip?: (ev: ToolEvent) => boolean; read?: (key: string, doc: UIDocument) => UIUserState } = {}): PendingUICard[] {
-  const read = opts.read ?? ((key: string, doc: UIDocument) => readUIState(key, undefined, doc))
+  const read = opts.read ?? ((key: string, doc: UIDocument) => readUIStateIfKnown(key, undefined, doc))
   const sent = sentMap()
   const out: PendingUICard[] = []
   for (let m = messages.length - 1, seen = 0; m >= 0 && seen < 40 && out.length < UI_STATE_LIMITS.cards; m--) {
@@ -151,13 +165,24 @@ export function pendingUICards(sessionId: string, messages: readonly ScanMessage
       const doc = intelligentDocOf(ev)
       if (!doc) continue
       const key = uiStateKey(`${sessionId}:${msg.id}`, ev.id, doc.id)
-      const now = uiCardState(doc, read(key, doc), locale)
+      const stored = read(key, doc)
+      if (!stored) continue
+      const now = uiCardState(doc, stored, locale)
       const signature = uiCardSignature(now)
-      if (signature === (sent[key] ?? uiCardSignature(uiCardState(doc, emptyUIState(), locale)))) continue
+      const last = sent?.[key]
+      if (signature === (last ?? uiCardSignature(uiCardState(doc, emptyUIState(), locale)))) continue
+      // A full resend in the same order would lose the same fields on every turn. On an edit, send
+      // the current values again, giving previously omitted fields priority over the others.
+      let inputs = now.inputs
+      if (last && typeof last === 'object' && Array.isArray(last.pending) && last.pending.length) {
+        const waiting = new Set(last.pending)
+        const first = inputs.filter(i => waiting.has(i.id))
+        if (first.length) inputs = signature === last.signature ? first : [...first, ...inputs.filter(i => !waiting.has(i.id))]
+      }
       // Read once: this send carries the button's message, or the note is stale and the card goes as ui_state.
       const carried = inMessage.get(key) === signature
       inMessage.delete(key)
-      out.push({ key, signature, snapshot: { v: 1, callId: ev.id, documentId: doc.id, title: now.title, inputs: now.inputs, checklists: now.checklists, state: now.state }, ...(carried ? { carried } : {}) })
+      out.push({ key, signature, snapshot: { v: 1, callId: ev.id, documentId: doc.id, title: now.title, inputs, checklists: now.checklists, state: now.state }, ...(carried ? { carried } : {}) })
     }
   }
   return out

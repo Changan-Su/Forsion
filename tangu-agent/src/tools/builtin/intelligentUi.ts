@@ -247,7 +247,7 @@ export const intelligentUiProvider: ToolProvider = {
         if (typeof args.document !== 'string' || uiDocumentTooLarge(args.document)) return 'Error: document must be a JSON string up to 64 KiB.'
         const data = computedUiEnabledFor(ctx) && uiDataAnnounced(ctx)
         const inputs = intelligentUiEnabledFor(ctx) && uiInputsAnnounced(ctx)
-        const doc = validateUIDocument(JSON.parse(args.document), { maxVersion: computedUiEnabledFor(ctx) ? 2 : 1, actions: uiActionsAnnounced(ctx), data, inputs })
+        const doc = validateUIDocument(JSON.parse(args.document), { maxVersion: computedUiEnabledFor(ctx) ? 2 : 1, actions: uiActionsAnnounced(ctx), data, inputs, widget: args.widget != null })
         for (const block of doc.blocks) if (block.kind === 'app-card') {
           const card = ctx.uiCards?.find(c => c.id === block.cardId)
           // 没有目录(手机 App 不报 ui_cards)时 list_intelligent_cards 不在工具表里,别让模型去调它

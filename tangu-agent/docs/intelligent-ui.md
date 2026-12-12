@@ -114,7 +114,9 @@ desktop `intelligentUiCatalog.test.ts`（每个块 / 动作种类真渲染出东
 - `intelligent-ui-inputs.v1` 独立开启 `inputs: true`。多选仍是 `controls` 里的 `choice`，加 `multiple:true`、整数 `min` / `max`。初值为选项 ID 数组，缺省或空数组表示尚未作答。未选够时保留选择，不把不完整的答案带进续问。
 - 每份文档可有一个常显 `form` 块，内联 1–6 个字段。单行 `text` 的 `maxLength` 缺省 160、上限 500。`number` 可指定上下界和步进，`choice` 单选，`date` 填写 YYYY-MM-DD。空的非必填项省略。草稿留在当前视图，确认后才按字段存入本地语义状态，随下条消息的 `ui_state.inputs` 传递。确认本身不发消息。
 - 来源列表和图表复用 `source` 资源。按同一条回答里卡片之前成功的网页工具记录精确匹配 URL。可选 `sourceRef` 指定调用 ID，指定后也要核对 URL。无匹配时只标「链接」。取回时间来自引擎，不拿发布日期代替。
-- The inputs capability adds multi-select choices and one form of up to six fields. Only confirmed form answers travel with a follow-up. Chart and source links use structured web results from earlier in this answer. An explicit call ID also has to match the URL. A link alone is labelled as such.
+- 多个窗口按选项合并勾选和取消，再检查选择上限。保存失败会提示「尚未保存」，可在原处重试。短表单只能放在对话卡片中，不支持存成小组件。表单和被裁剪的输入通过 `uiStateSeen[].inputIds` 确认实际送达的字段。若答案未改，下一条消息只补送遗漏的输入。
+- The inputs capability adds multi-select choices and one form of up to six fields. Each option merges independently across windows. You can retry unsaved edits. Short forms are available in chat cards only. Confirmed answers travel with a follow-up. Field receipts list the included input IDs. Missing answers go with the next message. Chart and source links use structured web results from earlier in this answer. An explicit call ID also has to match the URL. A link alone is labelled as such.
+- Regression checks in `desktop` / 桌面回归：`npx vitest run --no-cache frontend/src/components/intelligentUi{Commands,Persist,Inputs,Snapshot}.test.ts`，`npm run check:intelligent-ui -- --inputs-only`（含未保存与键盘重试 / unsaved selection and keyboard retry）。
 - 验收 / Checks — `npm run check:intelligent-ui -- --inputs-only` (desktop), `--only iuiinputs` and `--only iuiinputs --iuiinputs-old 1` (live).
 
 ## 内容、状态与流式

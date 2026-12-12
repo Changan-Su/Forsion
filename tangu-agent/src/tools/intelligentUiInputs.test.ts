@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { readUIDocument, readUIDraft, validateUIDocument } from '../contracts/intelligentUi.js'
 import { UI_INPUTS_CAPABILITY } from '../contracts/intelligentUiCatalog.js'
 import { createUIDraftParser } from '../contracts/intelligentUiDraft.js'
@@ -6,6 +6,7 @@ import { documentEnv } from '../contracts/intelligentUiExpr.js'
 import { sourcesFromMetadata, uiWebSource } from '../contracts/citeSources.js'
 import { webSourcesOf } from './webSources.js'
 import { intelligentUiProvider } from './builtin/intelligentUi.js'
+import * as widgets from './builtin/manageWidget.js'
 import { INTELLIGENT_UI_INPUTS_SECTION, uiInputsAnnounced } from './builtin/intelligentUiInputs.js'
 import type { ToolContext } from './toolTypes.js'
 
@@ -21,6 +22,21 @@ const enabled = { inputs: true }
 const call = (doc: unknown, clientCapabilities: string[]) => intelligentUiProvider.tools()[0].execute({ document: JSON.stringify(doc) }, { client: 'mobile/1', clientCapabilities } as ToolContext)
 
 describe('native input gate', () => {
+  it('rejects a short form in a widget before attempting storage', async () => {
+    const doc = form(field)
+    const ctx = { client: 'desktop/1', execMode: 'host', clientCapabilities: [...caps, UI_INPUTS_CAPABILITY, 'widget.v1'] } as ToolContext
+    const execute = (widget?: unknown) => intelligentUiProvider.tools()[0].execute({ document: JSON.stringify(doc), widget }, ctx)
+    expect(await execute()).toMatch(/^Intelligent UI rendered/)
+    const save = vi.spyOn(widgets, 'saveCardWidget').mockResolvedValue('Saved widget')
+    try {
+      for (const widget of [{ name: 'trip' }, { id: 'trip', expectedRev: 1 }]) {
+        expect(await execute(widget)).toMatch(/^Error: .*short forms cannot be saved as widgets.*without widget/)
+      }
+      expect(save).not.toHaveBeenCalled()
+    } finally { save.mockRestore() }
+    expect(() => validateUIDocument(doc, { inputs: true, widget: true })).toThrow(/short forms cannot be saved as widgets/)
+    expect(validateUIDocument(selection(), { inputs: true, widget: true }).inputs).toHaveLength(1)
+  })
   it('only advertises and accepts the new kinds with the input capability', async () => {
     expect(UI_INPUTS_CAPABILITY).toMatch(/^[a-z][a-z0-9-]{0,23}\.[a-z0-9-]{1,16}$/)
     expect(uiInputsAnnounced({ clientCapabilities: caps })).toBe(false)

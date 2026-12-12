@@ -82,7 +82,7 @@ export function uiStateSchema(doc: UIDocument): string {
   return hash(JSON.stringify([doc.inputs.map(i => [i.id, uiInputShape(i)]).sort(), (doc.state || []).map(s => [s.id, uiValueShape(s.initial)]).sort()]))
 }
 type MultiChoice = Extract<UIInput, { multiple: true }>
-const validPicks = (input: MultiChoice, v: UIInputValue): v is string[] =>
+const validPicks = (input: MultiChoice, v: unknown): v is string[] =>
   Array.isArray(v) && v.length <= input.max && new Set(v).size === v.length && v.every(k => input.options.some(o => o.id === k))
 const legacyFits = (input: UIInput, v: UIInputValue): boolean =>
   input.kind === 'choice' && input.multiple ? validPicks(input, v) :
@@ -220,17 +220,20 @@ const storageOf = (storage?: Storage): Storage => storage ?? localStorage
 export function readUIStateStatus(key: string, storage?: Storage): 'ok' | 'absent' | 'unreadable' | 'newer' | 'denied' {
   try { const target = storageOf(storage); migrateLegacy(target); return load(target, key).status } catch { return 'denied' }
 }
-/** The card's stored state; with the document, as that document can use it (`reconcileUIState`). Anything but a readable
- *  record reads as empty (the card shows its initial values); writes still never replace what could not be read. */
-export function readUIState(key: string, storage?: Storage, doc?: UIDocument): UIUserState {
+/** A missing record means initial values. An unreadable record cannot confirm a reset or a change. */
+export function readUIStateIfKnown(key: string, storage?: Storage, doc?: UIDocument): UIUserState | undefined {
   try {
     const target = storageOf(storage)
     migrateLegacy(target)
     const l = load(target, key)
-    if (l.status !== 'ok') return emptyUIState()
+    if (l.status !== 'ok') return l.status === 'absent' ? emptyUIState() : undefined
     const state = stateFrom(l.env)
     return doc ? reconcileUIState(doc, state, l.env.shape).state : state
-  } catch { return emptyUIState() }
+  } catch { return undefined }
+}
+/** The initial render can still show defaults if storage is unavailable. */
+export function readUIState(key: string, storage?: Storage, doc?: UIDocument): UIUserState {
+  return readUIStateIfKnown(key, storage, doc) ?? emptyUIState()
 }
 
 // One saved widget can be on screen in several places (chat, card rail, dashboard) under one key, and in several windows.
@@ -245,15 +248,50 @@ export function subscribeUIState(fn: (key: string, from: unknown) => void): () =
 
 // ── Writing ──
 /** `shape`: what this write recorded as the entry's shape (undefined = none), so a repair restores it with the value. */
-type Change = { f: Field; k: string; has: boolean; v?: unknown; base?: string; shape?: string }
+type Change = { f: Field; k: string; has: boolean; v?: unknown; base?: string; shape?: string; pick?: { input: MultiChoice; option: string } }
+const slotOf = (c: Change): string => [c.f, c.k, ...(c.pick ? [c.pick.option] : [])].join('\u0000')
+/** Keep the array on disk for existing readers. Each option has its own writer, including a removal.
+ * Stage a group's entire patch before checking max so a swap at the limit works in either order. */
+function applyPicks(env: Envelope, changes: readonly Change[], writer: (c: Change) => string, repair = false): boolean {
+  const groups = new Map<string, Change[]>()
+  for (const c of changes) if (c.pick) {
+    if (!groups.has(c.k)) groups.set(c.k, [])
+    groups.get(c.k)!.push(c)
+  }
+  for (const [key, edits] of groups) {
+    const input = edits[0].pick!.input, shape = uiInputShape(input)
+    const changedShape = env.shape.values[key] !== undefined && env.shape.values[key] !== shape
+    if (repair && changedShape) continue
+    const current = changedShape ? input.initial : env.sem.values[key] ?? input.initial
+    if (!validPicks(input, current)) {
+      if (repair) continue
+      return false
+    }
+    const merged = new Set(current)
+    for (const c of edits) {
+      const option = c.pick!.option
+      if (c.has) merged.add(option); else merged.delete(option)
+    }
+    if (merged.size > input.max || edits.some(c => uiInputShape(c.pick!.input) !== shape)) {
+      if (repair) continue
+      return false
+    }
+    env.sem.values[key] = [...merged]
+    env.shape.values[key] = shape
+    for (const c of edits) env.by[slotOf(c)] = writer(c)
+  }
+  return true
+}
 /** What this window set lately, per card, so a stale copy another window lands over it can be put back. */
 const recent = new Map<string, { at: number; id: string; changes: Change[] }[]>()
 const RECENT_MS = 10_000
 let seq = 0
 const writeId = (): string => `${Date.now().toString(36)}.${(seq++).toString(36)}.${Math.random().toString(36).slice(2, 6)}`
-function applyChanges(env: Envelope, changes: readonly Change[], id: string, doc?: UIDocument): void {
+function applyChanges(env: Envelope, changes: readonly Change[], id: string, doc?: UIDocument): boolean {
+  if (!applyPicks(env, changes, () => id)) return false
   const inputs = new Map(doc?.inputs.map(i => [i.id, i]) ?? []), vars = new Map((doc?.state || []).map(s => [s.id, s]))
   for (const c of changes) {
+    if (c.pick) continue
     const to = fieldOf(env, c.f)
     if (c.has) to[c.k] = c.v; else delete to[c.k]
     env.by[`${c.f}\u0000${c.k}`] = id
@@ -266,11 +304,17 @@ function applyChanges(env: Envelope, changes: readonly Change[], id: string, doc
   // Ids of removed entries are kept while they may still be needed to restore a removal; past 200 the oldest go.
   const gone = Object.keys(env.by).filter(k => { const [f, key] = k.split('\u0000'); return !Object.hasOwn(fieldOf(env, f as Field) ?? {}, key) })
   for (const k of gone.slice(0, Math.max(0, gone.length - 200))) delete env.by[k]
+  return true
 }
 /** Stores the card's state. With `previous` (the state this view last had), only what changed from it is written, over a fresh
  *  read: entries another view or window changed meanwhile are kept. Without it, the whole state replaces the stored one.
  *  False = not stored (too big, storage full or denied, a newer-format record): the caller keeps what it would have dropped. */
-export function writeUIState(key: string, state: UIUserState, storage?: Storage, from?: unknown, opts: { doc?: UIDocument; previous?: UIUserState; contentRevision?: string | number } = {}): boolean {
+type WriteOptions = { doc?: UIDocument; previous?: UIUserState; contentRevision?: string | number }
+export function writeUIState(key: string, state: UIUserState, storage?: Storage, from?: unknown, opts: WriteOptions = {}): boolean {
+  return commitUIState(key, state, storage, from, opts) !== false
+}
+/** The merged state lets the writer show other windows' edits without waiting for its own storage event. */
+export function commitUIState(key: string, state: UIUserState, storage?: Storage, from?: unknown, opts: WriteOptions = {}): UIUserState | false {
   try {
     if (new TextEncoder().encode(JSON.stringify(state)).length > MAX_STATE) return false
     const target = storageOf(storage)
@@ -284,18 +328,32 @@ export function writeUIState(key: string, state: UIUserState, storage?: Storage,
     if (l.status === 'unreadable') { try { if (target.getItem(SET_ASIDE + key) === null) target.setItem(SET_ASIDE + key, l.raw) } catch { return false } }
     const env = l.status === 'ok' ? l.env : blank()
     const previous = opts.previous ?? stateFrom(env)
+    const merged = () => opts.doc ? reconcileUIState(opts.doc, stateFrom(env), env.shape).state : stateFrom(env)
     const changes: Change[] = []
     for (const f of FIELDS) {
       const a = previous[f] as Rec, b = state[f] as Rec
       if (a === b) continue
       for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
         if (sameEntry(a, b, k)) continue
+        const input = f === 'values' && opts.previous && opts.doc?.inputs.find(i => i.id === k)
+        if (input && input.kind === 'choice' && input.multiple && Object.hasOwn(b, k)) {
+          const before = previous.values[k] ?? input.initial, after = state.values[k]
+          if (!validPicks(input, before) || !validPicks(input, after)) return false
+          for (const option of new Set([...before, ...after])) {
+            const has = after.includes(option)
+            if (has === before.includes(option)) continue
+            const c: Change = { f, k, has, pick: { input, option } }
+            c.base = env.by[slotOf(c)]
+            changes.push(c)
+          }
+          continue
+        }
         changes.push({ f, k, has: Object.hasOwn(b, k), v: b[k], base: env.by[`${f}\u0000${k}`] })
       }
     }
-    if (!changes.length) return true
+    if (!changes.length) return merged()
     const id = writeId()
-    applyChanges(env, changes, id, opts.doc)
+    if (!applyChanges(env, changes, id, opts.doc)) return false
     env.at = Date.now()
     if (opts.doc) env.schema = uiStateSchema(opts.doc)
     if (opts.contentRevision !== undefined) env.content = opts.contentRevision
@@ -304,7 +362,7 @@ export function writeUIState(key: string, state: UIUserState, storage?: Storage,
     list.push({ at: now, id, changes })
     recent.set(key, list)
     tell(key, from)
-    return true
+    return merged()
   } catch { return false /* Storage denied/full: in-memory interactions remain available. */ }
 }
 
@@ -320,7 +378,7 @@ function repair(target: Storage, key: string): void {
   // Per entry: our latest change, every id we wrote it under, and the id it had before our first write still remembered.
   const slots = new Map<string, { id: string; c: Change; ours: Set<string>; base: string | undefined }>()
   for (const r of mine) for (const c of r.changes) {
-    const slot = `${c.f}\u0000${c.k}`, had = slots.get(slot)
+    const slot = slotOf(c), had = slots.get(slot)
     if (had) { had.ours.add(r.id); had.id = r.id; had.c = c } else slots.set(slot, { id: r.id, c, ours: new Set([r.id]), base: c.base })
   }
   const ids = new Map<Change, string>()
@@ -332,7 +390,11 @@ function repair(target: Storage, key: string): void {
     if (ours.has(by) || by === base) { back.push(c); ids.set(c, id) }
   }
   if (!back.length) return
+  applyPicks(env, back, c => ids.get(c)!, true)
+  // If every restoration conflicted with a newer shape or max, do not trigger another storage event.
+  if (back.every(c => c.pick && env.by[slotOf(c)] !== ids.get(c))) return
   for (const c of back) {
+    if (c.pick) continue
     const to = fieldOf(env, c.f)
     if (c.has) to[c.k] = c.v; else delete to[c.k]
     env.by[`${c.f}\u0000${c.k}`] = ids.get(c)!
