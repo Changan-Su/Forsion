@@ -4,15 +4,21 @@
  * 当成用户拖的记下 → 之后每次都按它钉、越漂越远。修在 dockviewStore 的 toggleReleases(只放一次)。
  *
  * 两侧都开着:左栏「点一下 → 隔 N ms → 再点一下」连做 4 轮,右栏宽度与存下的侧栏宽都不许变;右栏同理看左栏。
+ * 左栏还要在同一屏幕坐标连续完成收起、展开，标签和导航留出点击空间。
  * 需先 npm run build。用法:npm run check:sidetoggle
  */
-const { launch, boot, enterSpace, makeReporter, sleep } = require('./lib/uiux-electron.cjs')
+const path = require('node:path')
+const { launch, boot, enterSpace, makeReporter, shotDir, sleep } = require('./lib/uiux-electron.cjs')
 
 const R = makeReporter()
 const widths = (win) => win.evaluate(() => {
-  const w = (sel) => { const t = [...document.querySelectorAll(sel)].find((e) => e.getBoundingClientRect().width > 0); const g = t?.closest('.dv-groupview'); return g ? Math.round(g.getBoundingClientRect().width) : 0 }
+  const w = (side) => {
+    const overlay = document.querySelector(`.dv-render-overlay[data-lcl-loc="${side}"][data-lcl-visible="true"]`)
+    const view = overlay ?? document.querySelector(`.wb-view--${side}`)?.closest('.dv-groupview')
+    return Math.round(view?.getBoundingClientRect().width ?? 0)
+  }
   const saved = Object.keys(localStorage).filter((k) => k.startsWith('lcl.sideWidth2.')).map((k) => JSON.parse(localStorage.getItem(k) || '{}'))
-  return { left: w('.wb-view--left'), right: w('.wb-view--right'), saved: saved.some((v) => v.left != null || v.right != null) }
+  return { left: w('left'), right: w('right'), saved: saved.some((v) => v.left != null || v.right != null) }
 })
 const near = (a, b) => Math.abs(a - b) <= 2
 
@@ -22,10 +28,39 @@ async function main() {
   try {
     await boot(ctx.app, win, { space: 'tangu', width: 1512, height: 950 })
     await enterSpace(win, 'tangu'); await sleep(1500)
-    const edge = { left: win.locator('.dv-prefix .dv-edge-toggle').first(), right: win.locator('.dv-edge-right').first() }
+    const edge = { left: win.locator('.dv-edge-left'), right: win.locator('.dv-edge-right').first() }
     for (const s of ['left', 'right']) if ((await edge[s].getAttribute('aria-pressed')) !== 'true') { await edge[s].click(); await sleep(900) }
     const base = await widths(win)
     R.check('两侧都开着', base.left > 100 && base.right > 100, JSON.stringify(base))
+    const bounds = await edge.left.boundingBox()
+    const x = bounds.x + bounds.width / 2
+    const y = bounds.y + bounds.height / 2
+    for (const open of [false, true]) {
+      await win.mouse.click(x, y)
+      await sleep(450)
+      const box = await edge.left.boundingBox()
+      const now = await widths(win)
+      const hit = await edge.left.evaluate((button, { x, y }) => button.contains(document.elementFromPoint(x, y)), { x, y })
+      R.check(`同一点${open ? '展开' : '收起'}左侧栏，按钮不动`,
+        (await edge.left.getAttribute('aria-pressed')) === String(open)
+        && (open ? near(now.left, base.left) : now.left === 0)
+        && hit && Math.abs(bounds.x - box.x) < 0.5 && Math.abs(bounds.y - box.y) < 0.5, JSON.stringify({ box, widths: now, hit }))
+      const tabsClear = await edge.left.evaluate((button) => {
+        const buttonRect = button.getBoundingClientRect()
+        const row = [...document.querySelectorAll('.dv-tabs-and-actions-container')].find((el) => {
+          const r = el.getBoundingClientRect()
+          return r.left <= buttonRect.left && r.right >= buttonRect.right && r.top <= buttonRect.top && r.bottom >= buttonRect.bottom
+        })
+        const controls = row?.querySelectorAll('.dv-nav-btn, .dv-tab') ?? []
+        if (!controls.length) return false
+        return [...controls].every((control) => control.getBoundingClientRect().left >= buttonRect.right)
+      })
+      R.check('左侧标签和导航避开折叠钮', tabsClear)
+      if (process.env.SHOT_DIR) {
+        const clip = { x: 0, y: 0, width: 540, height: 120 }
+        await win.screenshot({ path: path.join(shotDir('sidetoggle'), `left-${open ? 'open' : 'closed'}.png`), clip })
+      }
+    }
     for (const [side, other] of [['left', 'right'], ['right', 'left']]) {
       for (const gap of [60, 260, 400]) {
         for (let i = 0; i < 4; i++) { await edge[side].click(); await sleep(gap); await edge[side].click(); await sleep(1000) }

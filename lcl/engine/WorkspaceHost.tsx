@@ -3,7 +3,7 @@
  * 从 panel props 造 Leaf 再调 def.factory)。onReady 恢复上次布局,否则调 buildDefault;
  * 布局变更持久化。主题叠 dockview-theme-light|dark + .dockview-theme-lcl(--dv-* → LCL token)。
  */
-import { Suspense, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
+import { Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   DockviewReact,
   type DockviewApi,
@@ -349,44 +349,10 @@ function isMainGroup(panels: IDockviewHeaderActionsProps['panels']): boolean {
   return panels.some((p) => { const loc = (p.params as { __loc?: string } | undefined)?.__loc; return !loc || loc === 'main' })
 }
 
-/** 这一组是不是主区最靠左(同列取最上)的组。分屏时前缀只渲这一组,按屏幕位置算:组可以被拖到另一边,
- *  api.groups 的顺序不等于视觉顺序。 */
-function isFirstMainGroup(api: DockviewApi, group: IDockviewHeaderActionsProps['group']): boolean {
-  const rects = api.groups
-    .filter((g) => isMainGroup(g.panels))
-    .map((g) => ({ g, r: g.element.getBoundingClientRect() }))
-    .sort((a, b) => a.r.left - b.r.left || a.r.top - b.r.top)
-  return rects[0]?.g === group
-}
-
-/** 每个主区组的标签栏都有导航,目标是该组当前 View;左栏折叠钮仅在最左上组。 */
-function makePrefixActions(): React.FC<IDockviewHeaderActionsProps> {
-  return function PrefixActions({ panels, containerApi, group, activePanel }) {
-    // 左栏收起后,主区组成为最左 → 折叠钮要躲开 mac 交通灯(加 --edge,见 engine.css)。
-    const leftCollapsed = !useWorkspace((s) => s.leftVisible)
-    const { t } = useEngineI18n()
-    useShortcuts((s) => s.overrides) // 设置里改了键 → tooltip 里的快捷键跟着变
-    // 组被拖到另一边、关掉一组时 tab 集合可能不变,mainTabs 不刷 → 单独跟布局变化重算「谁是最左上」。
-    const [, relayout] = useReducer((n: number) => n + 1, 0)
-    useEffect(() => { const d = containerApi.onDidLayoutChange(relayout); return () => d.dispose() }, [containerApi])
-    if (!isMainGroup(panels)) return null
-    const first = isFirstMainGroup(containerApi, group)
-    return (
-      <div className={`dv-prefix${first && leftCollapsed ? ' dv-prefix--edge' : ''}`}>
-        {first && !IS_VIEW_WINDOW && ( // 独立视图窗只装主区,没有左栏可开(见 uiMode.IS_VIEW_WINDOW)
-          <button
-            className={`dv-edge-toggle${leftCollapsed ? '' : ' is-on'}`}
-            aria-pressed={!leftCollapsed}
-            title={withHotkey(t, t('lcl.edge.left'), 'toggle-left')}
-            onClick={() => useWorkspace.getState().toggleSidebar('left')}
-          >
-            <PanelLeft size={15} />
-          </button>
-        )}
-        <ViewNavigation leafId={activePanel?.id} />
-      </div>
-    )
-  }
+/** 每个主区组的标签栏都有导航,目标是该组当前 View。 */
+function PrefixActions({ panels, activePanel }: IDockviewHeaderActionsProps) {
+  if (!isMainGroup(panels)) return null
+  return <div className="dv-prefix"><ViewNavigation leafId={activePanel?.id} /></div>
 }
 
 /** 主区组标签栏「所有 tab 之后」的 ＋:打开空白启动器(launcher/NewTabView),选视图后空白页变成它。 */
@@ -654,15 +620,18 @@ export const WorkspaceHost: React.FC<{
   // (= 加底部面板之前主区一直就是这样),也不要一次阶跃。真要收掉那点空当,得让 padding 与补间
   // 同相位地一起动,不是翻一个类能了的。
   const bottomVisible = useWorkspace((s) => s.bottomVisible)
+  const leftVisible = useWorkspace((s) => s.leftVisible)
   const rightVisible = useWorkspace((s) => s.rightVisible)
   const { t } = useEngineI18n()
   useShortcuts((s) => s.overrides) // 浮钮 tooltip 里的快捷键跟着设置走
   const edgeRef = useRef<HTMLDivElement>(null)
-  // 右上角浮钮组是绝对定位浮在最右那组的标签头上的 → 给**被它压住的那条标签头**留出等宽的右内边距,
-  // 否则右栏第一个 tab / 主区溢出的 tab 会被「恢复默认布局」钮截走点击(09-17 台架实踩)。
-  // 用几何判「压住谁」而不是按位置类猜:右栏开 / 关、右栏上下分屏、主区左右分屏时压住的组都不一样。
+  const leftEdgeRef = useRef<HTMLDivElement>(null)
+  const viewportRef = useRef<HTMLDivElement>(null)
+  // 面板开合和分屏会换掉浮钮组下方的标签头。按实际位置让位，保留标签和导航按钮的点击区。
   useEffect(() => {
     const edge = edgeRef.current
+    const leftEdge = leftEdgeRef.current
+    const viewport = viewportRef.current
     const host = edge?.parentElement
     if (!edge || !host) return
     let raf = 0
@@ -672,6 +641,11 @@ export const WorkspaceHost: React.FC<{
         // offsetWidth 是布局 px(与 CSS 变量同坐标系,不受祖先 zoom 影响);+6 = 浮钮组的 right 偏移,+4 = 呼吸位
         host.style.setProperty('--dv-edge-actions-w', `${edge.offsetWidth + 10}px`)
         const er = edge.getBoundingClientRect()
+        if (leftEdge && document.documentElement.dataset.platform === 'mac') {
+          const workLeft = `${host.getBoundingClientRect().left}px`
+          if (leftEdge.style.getPropertyValue('--dv-work-left') !== workLeft) leftEdge.style.setProperty('--dv-work-left', workLeft)
+        }
+        const leftRect = leftEdge?.getBoundingClientRect()
         host.querySelectorAll<HTMLElement>('.dv-tabs-and-actions-container').forEach((el) => {
           // 标签头自己也盯着:侧栏开合是补间出来的,store 变的那一帧量到的还是旧位置(实测:左栏展开后主区标签头仍带着让位)。
           if (!watched.has(el)) { watched.add(el); ro.observe(el) }
@@ -683,6 +657,13 @@ export const WorkspaceHost: React.FC<{
           // 放下 / 不放下都不改这两个读数,不会来回跳。
           const zoom = el.offsetWidth > 0 ? r.width / el.offsetWidth : 1
           const need = [...el.children].reduce((w, c) => c.classList.contains('dv-void-container') ? w : w + c.scrollWidth, 0)
+          const underLeft = leftRect && r.width > 0 && r.top < leftRect.bottom && r.bottom > leftRect.top
+            && r.right > leftRect.left && r.left < leftRect.right
+          const leftInset = underLeft ? `${(leftRect.right - r.left) / zoomOf(el) + 4}px` : ''
+          if (el.style.getPropertyValue('--dv-left-edge-inset') !== leftInset) {
+            if (leftInset) el.style.setProperty('--dv-left-edge-inset', leftInset)
+            else el.style.removeProperty('--dv-left-edge-inset')
+          }
           el.classList.toggle('dv-edge-stacked', under && (er.left - r.left) / zoom < need + 8)
           // mac 独立窗 / Space 窗口没有 ribbon,交通灯直接落在左上角那条标签头上 → 同样按几何标出来让位(engine.css 末尾)。
           // 不按「左栏开没开」猜:没有左栏组的 Space(主页)主区标签头就在最左,而 leftVisible 照样是 true。
@@ -696,8 +677,10 @@ export const WorkspaceHost: React.FC<{
     mark()
     ro.observe(host)
     ro.observe(edge)
+    if (leftEdge) ro.observe(leftEdge)
+    viewport?.addEventListener('scroll', mark, { passive: true })
     const off = useWorkspace.subscribe(mark) // 组增删 / 侧栏开合 / 标签变化
-    return () => { cancelAnimationFrame(raf); ro.disconnect(); off() }
+    return () => { cancelAnimationFrame(raf); ro.disconnect(); viewport?.removeEventListener('scroll', mark); off() }
   }, [])
   // 小窗钮跟着宿主的 open-mini 命令走:只有桌面注册它(web 无 openMini)→ 引擎不碰 window.tangu。
   const miniCmd = useCommandStore((s) => s.commands.find((c) => c.id === 'open-mini'))
@@ -714,7 +697,6 @@ export const WorkspaceHost: React.FC<{
     return withComponentFallback(map, frame) // 没注册的组件名也交给它:占位 + 注册上来复活
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [version])
-  const prefixActions = useMemo(() => makePrefixActions(), [])
   const suffixActions = useMemo(() => makeSuffixActions(), [])
 
   // 受控拖放全局监听(捕获阶段,仅当 draggingId 存在 = 是我们发起的视图拖拽,故不干扰聊天框的文件拖入):
@@ -848,7 +830,6 @@ export const WorkspaceHost: React.FC<{
     return () => window.removeEventListener('keydown', onKey, true)
   }, [])
 
-  const viewportRef = useRef<HTMLDivElement>(null)
   const coordinatorRef = useRef<ReturnType<typeof attachLayoutCoordinator> | null>(null)
   useEffect(() => () => coordinatorRef.current?.dispose(), [])
 
@@ -893,22 +874,35 @@ export const WorkspaceHost: React.FC<{
   return (
     <>
       <div className="wb-workspace-viewport" ref={viewportRef}>
-      <DockviewReact
-        disableAutoResizing
-        defaultRenderer="always"
-        className={`wb-dockview${soft ? ' wb-soft' : ''}`}
-        theme={lclTheme(dark, soft)}
-        defaultTabComponent={WbTab}
-        prefixHeaderActionsComponent={prefixActions}
-        rightHeaderActionsComponent={suffixActions}
-        components={components}
-        disableDnd /* 关掉 Dockview 原生手势拖放:全部改走受控自定义层(WbTab draggable + 全局 dragover/drop + dropView 程序化 moveTo)。
-                    * 程序化移动/分屏不受 disableDnd 影响,故落子照常;提示与落子同源 computeDropTarget → 天生一致。 */
-        onReady={onReady}
-      />
+        <DockviewReact
+          disableAutoResizing
+          defaultRenderer="always"
+          className={`wb-dockview${soft ? ' wb-soft' : ''}`}
+          theme={lclTheme(dark, soft)}
+          defaultTabComponent={WbTab}
+          prefixHeaderActionsComponent={PrefixActions}
+          rightHeaderActionsComponent={suffixActions}
+          components={components}
+          disableDnd /* 关掉 Dockview 原生手势拖放:全部改走受控自定义层(WbTab draggable + 全局 dragover/drop + dropView 程序化 moveTo)。
+                      * 程序化移动/分屏不受 disableDnd 影响,故落子照常;提示与落子同源 computeDropTarget → 天生一致。 */
+          onReady={onReady}
+        />
       </div>
       {/* Space 作用域的浮层(floatLayer.ts):盖在三栏之上、分隔条之上,切 Space 时按 id 藏。 */}
       <SpaceFloatLayer />
+      {/* 浮钮在标签行之后渲染，让 Electron 的 no-drag 区能盖住标签行的 drag 区。 */}
+      {!IS_VIEW_WINDOW && (
+        <div className="dv-edge-actions-left" ref={leftEdgeRef}>
+          <button
+            className={`dv-edge-toggle dv-edge-left${leftVisible ? ' is-on' : ''}`}
+            aria-pressed={leftVisible}
+            title={withHotkey(t, t('lcl.edge.left'), 'toggle-left')}
+            onClick={() => useWorkspace.getState().toggleSidebar('left')}
+          >
+            <PanelLeft size={15} />
+          </button>
+        </div>
+      )}
       {/* 右上角浮钮组:恢复默认布局 → 小窗(仅桌面)→ 底部面板 → 右栏(用户指定的次序);折叠钮收起后都仍在原处,可重开。 */}
       <div className="dv-edge-actions" ref={edgeRef}>
         {edgeAccessory && <div className="dv-edge-accessory">{edgeAccessory}</div>}

@@ -1,5 +1,5 @@
 /** Per-View navigation wiring: real Chromium + Dockview + navStore.
- * Each group owns arrows in its tab strip, bound to its active View; only the first group has a sidebar toggle.
+ * Each group's arrows follow its active View. The sidebar toggle stays at the workspace edge.
  * Run npm run check:nav. HARNESS_URL may target an isolated Vite server.
  */
 const fs = require('fs')
@@ -52,9 +52,7 @@ const shown = (page) => page.$$eval('.navv', els => els.filter(el => el.getBound
 const prefixes = (page) => page.$$eval('.dv-groupview', gs => gs
   .filter(g => g.querySelector('.dv-new-tab'))
   .sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left)
-  .map(g => {
-    return [g.querySelectorAll('.dv-prefix .lcl-viewnav > button').length, g.querySelectorAll('.dv-edge-toggle').length]
-  }))
+  .map(g => g.querySelectorAll('.dv-prefix .lcl-viewnav > button').length))
 
 async function arrow(page, dir, id) {
   const btn = page.locator(`[data-view-nav="${id}"] [data-press="${dir}"]`)
@@ -123,8 +121,10 @@ async function main() {
     await page.waitForTimeout(300)
     const groupsSeen = await shown(page)
     check('5 分屏成两个主区组(左 A / 右 C)', groupsSeen.length === 2, JSON.stringify(groupsSeen))
-    const twoGroups = JSON.stringify([[2, 1], [2, 0]])
-    check('5b 两个 View 各有箭头，左栏折叠钮仍只有一份', JSON.stringify(await prefixes(page)) === twoGroups, JSON.stringify(await prefixes(page)))
+    const twoGroups = JSON.stringify([2, 2])
+    const leftToggle = page.locator('.dv-edge-left')
+    const leftTogglePosition = await leftToggle.boundingBox()
+    check('5b 两个 View 各有箭头，左栏折叠钮仍只有一份', JSON.stringify(await prefixes(page)) === twoGroups && await leftToggle.count() === 1, JSON.stringify(await prefixes(page)))
 
     // 焦点此刻在右组(刚分出来的):点这一套 → 动右组的 C,左组的 A 不动。点击本身不许把焦点抢到左组。
     await page.evaluate((id) => window.__dock.nav.activate(id), tabA)
@@ -146,10 +146,11 @@ async function main() {
       JSON.stringify({ A: labels[tabA], C: labels[tabC], 按钮可点: hit7 }),
     )
 
-    // 组被拖到另一边:tab 集合没变,前缀也得跟着换到新的最左组。
+    // 组被拖到另一边时，导航留在各自的组内，折叠钮留在工作区边缘。
     await page.evaluate(([from, to]) => window.__dock.nav.moveGroupRightOf(from, to), [tabA, tabC])
     await page.waitForTimeout(300)
-    check('7b 对调两组后，箭头仍归各自 View，折叠钮在最左', JSON.stringify(await prefixes(page)) === twoGroups, JSON.stringify(await prefixes(page)))
+    check('7b 对调两组后，箭头仍归各自 View，折叠钮位置不变', JSON.stringify(await prefixes(page)) === twoGroups
+      && JSON.stringify(await leftToggle.boundingBox()) === JSON.stringify(leftTogglePosition), JSON.stringify(await prefixes(page)))
 
     // ── 8:同一个 tab 里**就地**换文件(pdfPath a→b)必须惊动 mainTabs ──────────────────
     //    导航历史与「最近使用」两条订阅都只在 mainTabs 引用变化时才回头看当前面板;此前

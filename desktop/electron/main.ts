@@ -2231,6 +2231,9 @@ function createWindow(): void {
   const stage = SANDBOX?.stage
   const stageDark = (SANDBOX?.ui as { storage?: Record<string, string> } | undefined)?.storage?.forsion_theme === 'dark'
   mainWindow = new BrowserWindow({
+    // mac 原生玻璃(设计语言的 windowMaterial: system-glass)缺省「窗口不激活就变实心灰」;用户边看别的窗口边用(或在 Claude 里
+    // 说话时看它)整片侧栏都是死灰,壁纸颜色透不上来(12-11 实拍)。照 Claude 桌面端常亮。没开原生材质时这项不起作用。
+    visualEffectState: 'active',
     width: stage ? stage.window.width : 1200,
     height: stage ? stage.window.height : 820,
     minWidth: stage ? 640 : MAIN_WINDOW_MIN_WIDTH,
@@ -2544,6 +2547,7 @@ function createDetachedWindow(opts: { id?: string; views?: ViewDesc[]; bounds?: 
   }
   if (opts.views?.length) pendingDetachedViews.set(id, opts.views)
   const win = new BrowserWindow({
+    visualEffectState: 'active', // 同主窗:原生玻璃不随窗口失焦变灰
     width: opts.bounds?.width ?? (space || unit ? 1100 : 900),
     height: opts.bounds?.height ?? (space || unit ? 760 : 680),
     x: opts.bounds?.x,

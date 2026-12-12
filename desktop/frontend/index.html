@@ -88,7 +88,10 @@
           // system → 立刻按系统明暗解析,避免首帧闪(store 合并磁盘 manifest 后会再核一次)。
           var mode = pref === 'dark' ? 'dark' : pref === 'light' ? 'light'
             : ((window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light');
-          var glass = localStorage.getItem('forsion_glass') === 'off' ? 'off' : 'on';
+          // 毛玻璃:用户存过就照用户的;没存过按平台缺省 —— Windows 桌面关,其余开(同 theme/glassDefault.ts,改一处要改两处)。
+          var glassRaw = localStorage.getItem('forsion_glass');
+          var glassWin = !!(window.tangu && window.tangu.platform === 'win32');
+          var glass = glassRaw === 'off' ? 'off' : glassRaw === 'on' ? 'on' : (glassWin ? 'off' : 'on');
           var flat = localStorage.getItem('forsion_theme_flat') === '1' ? '1' : '0';
           // 旧单轴 preset → (语言,配色) 迁移兜底(新键缺失时)。
           var MIG = { lovable: ['lovable', 'cream'], echo: ['lovable', 'coral'], qbird: ['lovable', 'teal'], dreamer: ['soft', 'lavender'], custom: ['lovable', 'custom'] };
