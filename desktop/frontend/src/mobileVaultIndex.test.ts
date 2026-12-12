@@ -1,3 +1,4 @@
+import fc from 'fast-check'
 import { describe, it, expect } from 'vitest'
 // 运行时再导:静态导入会把 mobile 的源码(path-browserify 无类型)拉进 desktop 的 tsc
 const MOBILE_INDEX = '../../../mobile/src/amadeus/vaultIndex'
@@ -7,6 +8,7 @@ describe('手机库索引:同一篇的更新交错', () => {
     const texts: Record<string, string> = { 'n.md': '# n\n\nold #oldtag\n' }
     const gates: Array<() => void> = []
     const vault = {
+      getRoot: () => '/vault',
       isPagePath: (p: string) => p.endsWith('.md'),
       absPath: (p: string) => p,
       listPages: async () => Object.keys(texts),
@@ -27,4 +29,47 @@ describe('手机库索引:同一篇的更新交错', () => {
     gates[2](); await late
     expect((idx as unknown as { entries: Map<string, unknown> }).entries.has('n.md')).toBe(false)
   })
+})
+
+it('489c2eb70 / dbe312775 • pending reads cannot revive removed notes or newly registered plugin files', async () => {
+  const { VaultIndex } = await import(/* @vite-ignore */ MOBILE_INDEX)
+  await fc.assert(fc.asyncProperty(fc.array(fc.nat(), { minLength: 2, maxLength: 9 }),
+    fc.constantFrom('keep', 'remove', 'plugin'), async (order, action) => {
+      const gates: Array<() => void> = []
+      let plugin = false
+      const index = new VaultIndex({
+        getRoot: () => '/vault', absPath: (p: string) => p,
+        isPagePath: (p: string) => !plugin || !p.endsWith('.deck.md'),
+        readTextAbs: () => new Promise<string>(r => {
+          const version = gates.length
+          gates.push(() => r('data-v' + version + ' [[A]]'))
+        }),
+      })
+      const page = 'p.deck.md'
+      const reads = order.map(() => index.update(page))
+      if (action === 'remove') index.remove(page)
+      if (action === 'plugin') { plugin = true; await index.update(page) }
+      for (const i of order.map((_, i) => i).sort((a, b) => order[a] - order[b])) {
+        gates[i]()
+        await reads[i]
+      }
+      const kept = action === 'keep'
+      expect(index.search('data')).toHaveLength(kept ? 1 : 0)
+      expect(index.resolveBlock('p.deck')?.content).toBe(kept ? 'data-v' + (order.length - 1) + ' [[A]]' : undefined)
+    }), { seed: 19112026, numRuns: 50 })
+})
+
+it('mobile searches literal phrases including separators with or without tag filters', async () => {
+  const { VaultIndex } = await import(/* @vite-ignore */ MOBILE_INDEX)
+  await fc.assert(fc.asyncProperty(fc.constantFrom('-', '_', '/', '.', ' '), fc.nat(), async (sep, n) => {
+    const index = new VaultIndex({
+      getRoot: () => '/vault', absPath: (p: string) => p, isPagePath: () => true,
+      readTextAbs: async () => 'word' + sep + n + ' #work/project',
+    })
+    await index.update('a.md')
+    for (const suffix of ['', ' tag:work']) {
+      expect(index.search('word ' + n + suffix)).toHaveLength(sep === ' ' ? 1 : 0)
+      expect(index.search('word' + sep + n + suffix)).toHaveLength(1)
+    }
+  }), { seed: 16122025, numRuns: 30 })
 })

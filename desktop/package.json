@@ -678,6 +678,7 @@
     "electron-vite": "^5.0.0",
     "eslint": "^9.39.5",
     "eslint-plugin-react-hooks": "^5.2.0",
+    "fast-check": "^4.11.0",
     "gray-matter": "^4.0.3",
     "gsap": "^3.15.0",
     "happy-dom": "^20.10.6",
