@@ -1,7 +1,8 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { resolveSnapshotPage } from '@amadeus-shared/pageLookup'
-import { assetKey, assetRefs } from '@amadeus-shared/assets'
+import { maskCode, parseEmbeds } from '@amadeus-shared/links'
+import { assetKey, assetRefs, markdownImagePaths } from '@amadeus-shared/assets'
 import { parseMdMarks, type MdMark } from '@amadeus-shared/mdMarks'
 import { LocalVaultIndex } from '@amadeus-shared/localVaultIndex'
 import type { VaultManager } from './vaultManager'
@@ -12,6 +13,15 @@ export class VaultIndex extends LocalVaultIndex<VaultManager> {
   protected terms = searchTerms
   protected readText(p: string): Promise<string> {
     return fs.readFile(this.vault.absPath(p), 'utf8')
+  }
+
+  // Markdown targets are already decoded and relative to the note. A missing
+  // path must never fall back to a different file at the vault root.
+  private async attachmentPath(page: string, ref: string, markdown: boolean): Promise<string | null> {
+    if (!markdown) return this.vault.resolveAttachment(page, ref)
+    if (path.isAbsolute(ref) || /^[a-z][a-z0-9+.-]*:/i.test(ref)) return null
+    try { return this.vault.absPath(path.join(path.dirname(page), ref)) }
+    catch { return null }
   }
 
   /**
@@ -51,12 +61,9 @@ export class VaultIndex extends LocalVaultIndex<VaultManager> {
     const visited = new Set<string>()
     const files = new Set<string>()
     const queue = [...seeds]
-    // 镜像 shared/amadeus/assets.ts 的 IMG_RE(未导出;落盘形态标准 md 图片不在 links/embeds 里)。
-    const IMG_RE = /!\[[^\]]*\]\(([^)\s]+)(?:\s+"(?:[^"\\]|\\[\s\S])*")?\)/g
-    const isExternal = (u: string): boolean => /^(https?:|data:|amadeus-asset:|blob:|\/)/.test(u)
-    const addFile = async (pagePath: string, ref: string): Promise<void> => {
+    const addFile = async (pagePath: string, ref: string, markdown = false): Promise<void> => {
       if (!vaultRoot) return
-      const abs = await this.vault.resolveAttachment(pagePath, ref).catch(() => null)
+      const abs = await this.attachmentPath(pagePath, ref, markdown).catch(() => null)
       if (!abs) return
       const alive = await fs.stat(abs).then((s) => s.isFile()).catch(() => false)
       if (!alive) return
@@ -76,7 +83,8 @@ export class VaultIndex extends LocalVaultIndex<VaultManager> {
         const hit = resolveSnapshotPage(t, allPages, p)
         if (hit && !visited.has(hit)) queue.push(hit)
       }
-      for (const raw of e.embeds) {
+      const text = maskCode(e.text)
+      for (const raw of text === e.text ? e.embeds : parseEmbeds(text)) {
         const hash = raw.lastIndexOf('#')
         const base = (hash >= 0 ? raw.slice(0, hash) : raw).trim()
         if (!base) continue // 本笔记内块嵌入
@@ -88,14 +96,7 @@ export class VaultIndex extends LocalVaultIndex<VaultManager> {
           await addFile(p, base)
         }
       }
-      let m: RegExpExecArray | null
-      IMG_RE.lastIndex = 0
-      while ((m = IMG_RE.exec(e.text))) {
-        const u = m[1].trim()
-        // Bare names use a literal basename lookup. Encoded Markdown images
-        // need the page-relative resolver, which decodes the target once.
-        if (!isExternal(u)) await addFile(p, !u.includes('/') && /%[a-f0-9]{2}/i.test(u) ? './' + u : u)
-      }
+      if (text.includes('![')) for (const ref of markdownImagePaths(text)) await addFile(p, ref, true)
     }
     return {
       pages: [...visited].filter((p) => !inSeedScope(p)).sort(),
@@ -129,8 +130,10 @@ export class VaultIndex extends LocalVaultIndex<VaultManager> {
     const self = this.entries.get(pagePath)
     const root = this.vault.getRoot()
     if (!self || !root) return []
-    const mine = assetRefs(self.text)
-    if (!mine.length) return []
+    const text = maskCode(self.text)
+    const markdown = new Set(assetRefs(text, 'markdown'))
+    const mine = new Set([...markdown, ...assetRefs(text, 'wiki')])
+    if (!mine.size) return []
     const shared = new Set<string>()
     for (const e of this.entries.values()) {
       if (e.path === pagePath) continue
@@ -138,10 +141,8 @@ export class VaultIndex extends LocalVaultIndex<VaultManager> {
     }
     const out: string[] = []
     for (const ref of mine) {
-      // assetRefs has already decoded Markdown once. A second decode in
-      // resolveAttachment could nominate a different file for deletion.
-      if (shared.has(assetKey(ref)) || /%[a-f0-9]{2}/i.test(ref)) continue
-      const abs = await this.vault.resolveAttachment(pagePath, ref)
+      if (shared.has(assetKey(ref))) continue
+      const abs = await this.attachmentPath(pagePath, ref, markdown.has(ref))
       if (!abs) continue
       // 附件只认普通文件:引用解析到目录(`[子](x.fd)`)时整棵连带删是误删(Codex 评审 09-17)
       if (!(await fs.stat(abs).then((st) => st.isFile(), () => false))) continue

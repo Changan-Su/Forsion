@@ -161,6 +161,17 @@ function isExternal(url: string): boolean {
   return /^(https?:|data:|amadeus-asset:|blob:|\/)/.test(url)
 }
 
+// Use the same destination syntax and single decode as toDisplayMarkdown.
+// The caller supplies text with Markdown code spans and examples masked.
+export function markdownImagePaths(text: string): string[] {
+  const paths: string[] = []
+  for (const [, , url] of text.matchAll(IMG_RE)) {
+    const u = (url.startsWith('<') ? url.slice(1, -1) : url).trim()
+    if (u && !isExternal(u)) paths.push(decodeSafe(u))
+  }
+  return paths
+}
+
 /** Stored (page-relative) markdown → display markdown (protocol URLs for local images;
  *  行首字面制表符 → &#9; 实体,防 remark 读成缩进代码块/列表吸入)。
  *
@@ -380,7 +391,7 @@ export async function rebaseFileRefs(
 /** `![[x|200]]` / `[[x#锚]]` / `![](x)` / `[名](x)` 里的**附件**引用(非 .md、非外链、带扩展名)。
  *  主进程用它算「删笔记时哪些附件是独占的」,渲染层用它算「整块删掉的引用块牵着哪个文件」——
  *  同一套判据,别再抄第二份。 */
-export function assetRefs(text: string): string[] {
+export function assetRefs(text: string, syntax?: 'wiki' | 'markdown'): string[] {
   const out: string[] = []
   const add = (raw: string): void => {
     const r = raw.split('|')[0].split('#')[0].trim().replace(/^<|>$/g, '')
@@ -388,8 +399,8 @@ export function assetRefs(text: string): string[] {
     if (!/\.[a-z0-9]{1,12}$/i.test(r) || /\.md$/i.test(r)) return // 无扩展名 = 笔记名;.md = 笔记/画板,不删
     if (!out.includes(r)) out.push(r)
   }
-  for (const m of text.matchAll(/!?\[\[([^\]\n]+)\]\]/g)) add(m[1])
-  for (const m of text.matchAll(/!?\[[^\]\n]*\]\(([^)\s]+)/g)) add(decodeSafe(m[1]))
+  if (syntax !== 'markdown') for (const m of text.matchAll(/!?\[\[([^\]\n]+)\]\]/g)) add(m[1])
+  if (syntax !== 'wiki') for (const m of text.matchAll(/!?\[[^\]\n]*\]\(([^)\s]+)/g)) add(decodeSafe(m[1]))
   return out
 }
 

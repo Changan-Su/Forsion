@@ -131,6 +131,16 @@ it('ad3bbfba9 • sync selects the literal percent filename and deletion never p
         expect((await index.relatedClosure('Other.md', 'page')).files).toEqual(['dir/' + name])
       })
     await withVault({ 'n.md': image.replace('](', '](dir/'), ['dir/' + name]: 'literal', ['dir/' + other]: 'other' },
-      async index => expect(await index.exclusiveAssets('n.md')).not.toContain('dir/' + other))
+      async index => expect(await index.exclusiveAssets('n.md')).toEqual(['dir/' + name]))
+    await withVault({ 'wiki.md': '![[' + name + ']]', [name]: 'literal', [other]: 'other' },
+      async index => expect(await index.exclusiveAssets('wiki.md')).toEqual([name]))
+    const code = ['~~~', image, '~~~', '\x60' + image + '\x60'].join('\n')
+    await withVault({ 'dir/missing.md': image, 'example.md': code, [name]: 'unrelated' },
+      async index => {
+        for (const p of ['dir/missing.md', 'example.md']) {
+          expect((await index.relatedClosure(p, 'page')).files).toEqual([])
+          expect(await index.exclusiveAssets(p)).toEqual([])
+        }
+      })
   }), runs)
 })
