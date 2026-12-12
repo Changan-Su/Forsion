@@ -22,7 +22,7 @@ const suites = {
     'src/services/agentLoop.webSources.test.ts', 'src/services/uiStateSeen.test.ts',
     'src/contracts/intelligentUiSnapshot.test.ts',
     // Plugin add-ons: rebase request / reason contract shared with the renderer.
-    'src/contracts/addonRebase.test.ts',
+    'src/contracts/addonRebase.test.ts', 'src/routes/inbox.idempotency.test.ts',
   ],
   desktop: [
     'frontend/src/components/modelPill.test.ts', 'frontend/src/components/modelPickerHost.test.ts',

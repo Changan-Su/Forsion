@@ -1802,7 +1802,7 @@ export const claimOnEngine = (t: EngineTarget, id: string, client?: string) =>
 export const claimInboxAttachment = async (t: EngineTarget, id: string, client?: string) =>
   cloudId(id) ? requiredInboxChannel().claim(id, client)
     : usesClientInbox() ? Promise.reject(new Error('Cloud inbox unavailable')) : claimOnEngine(t, id, client)
-export const postInboxMessage = (t: EngineTarget, msg: { title: string; body?: string; sender_id?: string }) =>
+export const postInboxMessage = (t: EngineTarget, msg: { title: string; body?: string; sender_id?: string; idempotencyKey?: string }) =>
   usesClientInbox() ? Promise.resolve({ ok: false, id: '' })
     : request<{ ok: boolean; id: string }>(t, '/agent/inbox', { method: 'POST', body: JSON.stringify(msg) })
 

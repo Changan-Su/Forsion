@@ -26,6 +26,7 @@
  * (Codex 评审 12-05:合成一份时,设置里拖一下排序和主窗熔断同时写,后写的会把停住记录盖掉):
  *    `forsion.pluginAddons.v1`              只跑原版、排序(用户在设置里改)
  *    `forsion.pluginAddons.hold.<拓展 id>`  熔断停住(一个拓展一条:写 / 删都不用先读整份)
+ *    `forsion.pluginAddons.checkupLetter.v1.<原插件@版本|结果>`  逐插件信的待补键，发过信的记号落盘后清掉
  *    `forsion.pluginAddons.notified`        体检发过信的记号(只主窗写)
  *    `forsion.pluginAddons.events`          见过的活动名:原插件(运行身份)→ `{ declared: 见它声明过的名字(只增不删,
  *                                           满 200 个不再加), logged: { 名字: 最近一次记成功时的原插件版本 } }`
@@ -36,7 +37,7 @@
  *    `forsion.pluginAddons.checked.v1.<拓展>`    拓展上次体检时原插件的版本和整体状态(第 2 期第 1 步,surface.ts;只主窗写)
  *                                           这两份读不出来 = 不知道:不写、不覆盖,只报一条开发日志(不另存原文)。
  *    `forsion.pluginAddons.upgrades.v1`         这次启动的汇总信还没写进去的换版:拓展 → `{ base, from, to, at }`(第 2 期第 2 步;只主窗写)。
- *                                           覆盖上次体检之前先记在这里,记不进去就不覆盖(下次体检再试);信发成功才清。
+ *                                           覆盖上次体检之前先记在这里,记不进去就不覆盖(下次体检再试);发信前同存这轮的幂等键,发成功才清。
  *    `forsion.pluginAddons.data.v1.<拓展>` / `dataOk.v1.<拓展>`  数据格式变了的基线与判定 / 用户点「仍然启用」的那几版(dataCheck.ts)
  *    `forsion.pluginAddons.preswap.v1.<原插件>`  商店暂存了新版、还没换上时的核对结论与发过信的记号(第 2 期第 3 步,preswap.ts;只主窗写)
  *    `forsion.pluginAddons.samples.v1.<拓展>` / `samplesOk.v1.<拓展>`  拓展自带的样例按「拓展版本 @ 原插件版本」跑出的结果(只主窗写)/
@@ -55,7 +56,7 @@
  * 封顶 ADDON_INBOX_RETRY_MAX_MS),引擎连上(就绪边沿)时不等、立刻补;汇总信补发时照那一刻的状态重新合成,待写的发成功才清,
  * 读不出来 = 不知道(不发、不清,接着等)。等补发期间换版这一轮的原插件接着让位,不按上限放行第 1 期那封(不然两封说同一件事)。
  * 汇总信、第 1 期那封有期限(ADDON_INBOX_TIMEOUT_MS,覆盖到回包读完;R3 P1-6 → F2 返修第二轮):过了期限不算发失败、不补发同一封
- * (引擎可能已经写进去了,只是回包晚到;补发会让它再插一封新的),只放开另一封的排队(汇总信挂住 → 第 1 期那封不再让位);
+ * (兼容还不认幂等键的引擎),只放开汇总信没有覆盖的原插件的排队;
  * 原请求最后失败了才进补发,成功了就算发了。原请求一直不落定 = 这次运行不再发,待发留着下次启动发。
  * 样例(第 2 期第 4 步,samples.ts):原插件换了版 / 拓展换了版、拓展带样例 → addonHoldReason 先扣着('sample-checking'),主窗体检时发起
  * (startSamples,主进程排队);跑完记下结果、对齐:过了 / 跑不起来 → 放开,没过 → 'sample-failed' 接着扣着,「仍然启用」放开。
@@ -73,6 +74,7 @@
  * ⚠️ 开关关着:这里一个 key 不写、一个监听不挂。pluginStore 只在创建时 `attachAddonStoreHost` 存一个引用,
  * 真正订阅要等开关开着时第一次走到 host.ts 的入口(`startAddonControl`);设置页的组件开关关着时不挂载订阅的那一层。
  */
+import { nanoid } from 'nanoid'
 import { pluginDependencyIndex } from '../../../../../shared/pluginAliases'
 import { amadeus } from '../../api'
 import { currentLocale, translate } from '../../../i18n'
@@ -91,7 +93,7 @@ import { addonHooks } from './hookTable'
 import { checkHookTarget, type AddonPresenceEnv } from './presence'
 import { setActivityProbe } from './signals'
 import { ADDON_RUNNING_STATES, deriveAddonState, splitMismatches, type AddonStateResult } from './state'
-import { ADDON_CHECKED_PREFIX, ADDON_SURFACE_PREFIX, addonLastCheckup, noteAddonCheckup, noteAddonSurface, resetAddonSurfaceForTest } from './surface'
+import { ADDON_CHECKED_PREFIX, ADDON_SURFACE_PREFIX, addonLastCheckup, getRaw, noteAddonCheckup, noteAddonSurface, removeRaw, resetAddonSurfaceForTest, setRaw } from './surface'
 import { composeAddonSummary, type AddonSummaryBase } from './summary'
 import { ADDON_PRESWAP_PREFIX, resetAddonPreswapForTest, retryAddonPreswapLetters, runAddonPreswap, startAddonPreswap } from './preswap'
 import {
@@ -114,6 +116,7 @@ const PREFIX = 'forsion.pluginAddons.'
 export const ADDON_CONTROL_KEY = `${PREFIX}v1`
 /** 一个拓展一条的熔断停住记录。 */
 export const ADDON_HOLD_PREFIX = `${PREFIX}hold.`
+const CHECKUP_LETTER_PREFIX = `${PREFIX}checkupLetter.v1.`
 const NOTIFIED_KEY = `${PREFIX}notified`
 /** 见过的活动名(体检判点名的活动信号用,见文件头)。 */
 export const ADDON_EVENTS_KEY = `${PREFIX}events`
@@ -131,7 +134,7 @@ export const ADDON_SUMMARY_SAMPLE_WAIT_MS = 10 * 60_000
 /** 收件箱信发失败后第一次补发等多久(之后每次翻倍,封顶 ADDON_INBOX_RETRY_MAX_MS;引擎重新连上时不等,立刻补)。见文件头「补发」。 */
 export const ADDON_INBOX_RETRY_MS = 5_000
 export const ADDON_INBOX_RETRY_MAX_MS = 5 * 60_000
-/** 一封收件箱信最多等多久(R3 P1-6):host.inbox 读完回包才落定,所以这个期限覆盖到响应体读完。过了 = 这一次发失败,进补发。 */
+/** 一封收件箱信最多等多久(R3 P1-6):host.inbox 读完回包才落定,所以这个期限覆盖到响应体读完。过了只记为慢，原请求失败才进补发。 */
 export const ADDON_INBOX_TIMEOUT_MS = 30_000
 
 /** 熔断停住的记录。 */
@@ -185,7 +188,7 @@ export interface AddonStoreHost {
   isMain(): boolean
   toast(input: { title: string; text: string; event: string; dedupeKey: string }): void
   /** 发一封收件箱信;发成功了才 resolve true。`senderPluginId` = null:不是哪一个插件发的(跨原插件的汇总信)。 */
-  inbox(senderPluginId: string | null, title: string, body: string): Promise<boolean>
+  inbox(senderPluginId: string | null, title: string, body: string, idempotencyKey: string): Promise<boolean>
   /** 重跑一个加载失败的插件的 setup(第 2 期第 2 步:用户对 setup 里读数据被停的拓展点了「仍然启用」)。 */
   retry(id: string): void
 }
@@ -253,7 +256,12 @@ function parseSeenEvents(raw: string): SeenEvents | null {
 
 /** 汇总信还没写进去的换版。 */
 interface PendingUpgrade { base: string; from: string; to: string; at: number }
-type Upgrades = { v: 1; items: Record<string, PendingUpgrade> }
+type Upgrades = {
+  v: 1
+  items: Record<string, PendingUpgrade>
+  /** 同一组换版重算文案、重启补发都用这把键，成功时和待发项一起核销。 */
+  letter?: { scope: string; idempotencyKey: string }
+}
 const emptyUpgrades = (): Upgrades => ({ v: 1, items: {} })
 /** 只认整份都对得上形状的(哪一条不对就整份当读不出来)。 */
 function parseUpgrades(raw: string): Upgrades | null {
@@ -267,7 +275,10 @@ function parseUpgrades(raw: string): Upgrades | null {
     if (!isStr(r.base) || !isStr(r.from) || !isStr(r.to) || typeof r.at !== 'number') return null
     items[id] = { base: r.base, from: r.from, to: r.to, at: r.at }
   }
-  return { v: 1, items }
+  if (o.letter === undefined) return { v: 1, items }
+  const { scope, idempotencyKey } = record(o.letter)
+  if (!isStr(scope) || !isStr(idempotencyKey) || !/^addon\.summary\.[A-Za-z0-9_-]{21}$/.test(idempotencyKey)) return null
+  return { v: 1, items, letter: { scope, idempotencyKey } }
 }
 /** 读一遍(只读):没有 = 空的;读不出来 / 存储用不了 = null(不知道)。 */
 function readUpgrades(): Upgrades | null {
@@ -1108,7 +1119,7 @@ export function runAddonCheckup(): void {
       otherSideRunning: (addonId, baseId) => addonHooks.byAddon(addonId).some((x) => x.baseId !== baseId && (x.status === 'ok' || x.status === 'waiting' || x.status === 'not-shown')),
       minVersionOn: (a, baseId) => addonExtendsEntryFor(a, baseId, snap.plugins)?.minVersion,
       // 「换版前检查」那封信(G-ui 12):同第 1 期那封 / 汇总信一样带期限(挂住只记一笔、不补发),发不出去按退避补发(#1242)
-      inbox: (sender, title, body) => sendInbox(sender, title, body).then((ok) => { if (ok) inboxSent(); return ok }),
+      inbox: (sender, title, body, key) => sendInbox(sender, title, body, key).then((ok) => { if (ok) inboxSent(); return ok }),
       failed: () => inboxFailed(),
     })
   } catch (e) { console.warn('[amadeus] add-on pre-swap check skipped', e) }
@@ -1322,12 +1333,13 @@ function markNotified(base: AmadeusPlugin, result: string): void {
   if (!result) return
   inboxTried.add(`${base.id}@${base.version}|${result}`)
   failedLetters.delete(`${base.id}@${base.version}|${result}`) // 等补发的同一封已经说过了(汇总信说的):到点别删掉这个记号再发一遍
-  updateJson<Notified>(NOTIFIED_KEY, parseNotified, () => ({}), (n) => {
+  const saved = updateJson<Notified>(NOTIFIED_KEY, parseNotified, () => ({}), (n) => {
     const cur = n[base.id]?.version === base.version ? n[base.id] : { version: base.version, sent: [] }
     if (cur.sent.includes(result) && n[base.id] === cur) return false
     if (!cur.sent.includes(result)) cur.sent = [...cur.sent, result].slice(-20)
     n[base.id] = cur
   })
+  if (saved) removeRaw(`${CHECKUP_LETTER_PREFIX}${base.id}@${base.version}|${result}`)
 }
 
 /** 主窗:这个原插件上有拓展没对上 / 数据格式变了 → 收件箱一封信。同一原插件版本、同一结果只发一次;发成功了才记下。
@@ -1348,12 +1360,20 @@ function notifyCheckup(base: AmadeusPlugin, byAddon: Map<string, AddonHookRecord
   if (mark?.version === base.version) for (const r of mark.sent) for (const k of r.split(',')) said.add(k)
   if (result.split(',').every((k) => said.has(k))) return
   inboxTried.add(tried)
+  // 逐插件信按原插件、版本和排序后的拓展结论认领一轮。先落盘再发，读写失败也走原退避。
+  const slot = CHECKUP_LETTER_PREFIX + tried
+  const pending = getRaw(slot)
+  const key = pending ?? `addon.checkup.${nanoid()}`
+  if (pending === undefined || !/^addon\.checkup\.[A-Za-z0-9_-]{21}$/.test(key) || (pending === null && !setRaw(slot, key))) {
+    inboxFailed(tried)
+    return
+  }
   const locale = currentLocale()
   const baseName = pluginDisplayName(base, locale)
   const list = items.join(translate('common.listSep'))
   void sendInbox(base.id,
     translate('pluginhost.addonCheckup.title', { base: baseName }),
-    translate('pluginhost.addonCheckup.body', { base: baseName, version: base.version, list }))
+    translate('pluginhost.addonCheckup.body', { base: baseName, version: base.version, list }), key)
     .then((ok) => { if (ok) { inboxSent(); markNotified(base, result) } else inboxFailed(tried) }, () => inboxFailed(tried))
 }
 
@@ -1363,10 +1383,10 @@ let inboxTimeoutMs = ADDON_INBOX_TIMEOUT_MS
 
 /** 发一封收件箱信,回的就是原请求的结果(成功 = true;失败 / 抛错 = false),不和计时赛跑。
  *  带期限(R3 P1-6):请求连上了、回包一直读不完时,过了期限只调 `onSlow`(汇总信用它放开第 1 期那封的排队)—— 不算这一次失败、不补发:
- *  引擎可能已经写进去了,只是回包晚到,补发会让它再插一封(F2 返修第二轮,Codex 复现出 3 封)。原请求最后失败了才由调用方进补发。 */
-function sendInbox(sender: string | null, title: string, body: string, onSlow?: () => void): Promise<boolean> {
+ *  旧引擎忽略幂等键，原请求最后失败了才由调用方进补发。 */
+function sendInbox(sender: string | null, title: string, body: string, idempotencyKey: string, onSlow?: () => void): Promise<boolean> {
   let sent: Promise<boolean>
-  try { sent = host ? host.inbox(sender, title, body) : Promise.resolve(false) } catch { sent = Promise.resolve(false) }
+  try { sent = host ? host.inbox(sender, title, body, idempotencyKey) : Promise.resolve(false) } catch { sent = Promise.resolve(false) }
   const timer = setTimeout(() => {
     console.warn(`[amadeus] add-on inbox letter got no answer within ${inboxTimeoutMs / 1000} s; still waiting for it (not sent again)`)
     onSlow?.()
@@ -1606,6 +1626,7 @@ function sendSummary(): void {
   const u = readUpgrades()
   if (!u) return
   const byBase = new Map<string, { base: AmadeusPlugin; froms: string[]; items: [string, PendingUpgrade][] }>()
+  const scopeParts: string[] = []
   const gone: string[] = []
   let behind = false
   /** 样例核对不了、这一版的汇总已经说过它「没在跑」的(G-ui ⑭b):不为它再发同一封,这一条直接核销。 */
@@ -1627,7 +1648,9 @@ function sendSummary(): void {
     g.froms.push(it.from)
     // 等到上限还在核对样例的(第 4 步):信里说它「还在核对」,这一条不核销,留给下次启动的那封说结论;
     // 轮不到它跑的(用户关着 / 前置不齐)照常核销,免得每次启动都发同一封(Codex 12-09)
-    if (addonHoldReason(addon, snap.plugins) !== 'sample-checking' || !sampleRunnable(addon, snap)) g.items.push([key, it])
+    const checking = addonHoldReason(addon, snap.plugins) === 'sample-checking' && !!sampleRunnable(addon, snap)
+    if (!checking) g.items.push([key, it])
+    scopeParts.push(JSON.stringify([key, addon.version, it.base, it.from, it.to, it.at, checking, stalled]))
     byBase.set(base.id, g)
   }
   const waited = Date.now() - summaryArmedAt >= summaryCap()
@@ -1683,14 +1706,15 @@ function sendSummary(): void {
     results.push([base, checkupResult(base, byAddon, snap).result])
   }
   /** 核销:只删此刻还原样是写进信那一条的(拓展卸了的直接删)。 */
-  const forget = (done: readonly [string, PendingUpgrade][], drop: readonly string[]): void => {
-    if (!done.length && !drop.length) return
+  const forget = (done: readonly [string, PendingUpgrade][], drop: readonly string[], sent?: string): void => {
+    if (!done.length && !drop.length && !sent) return
     updateJson<Upgrades>(ADDON_UPGRADES_KEY, parseUpgrades, emptyUpgrades, (x) => {
       let n = 0
+      if (sent && x.letter?.idempotencyKey === sent) { delete x.letter; n++ }
       for (const id of drop) if (hasOwn(x.items, id)) { delete x.items[id]; n++ }
       for (const [id, it] of done) {
         const cur = hasOwn(x.items, id) ? x.items[id] : undefined
-        if (cur && cur.base === it.base && cur.from === it.from && cur.to === it.to) { delete x.items[id]; n++ }
+        if (cur && cur.base === it.base && cur.from === it.from && cur.to === it.to && cur.at === it.at) { delete x.items[id]; n++ }
       }
       if (!n) return false
     })
@@ -1710,12 +1734,21 @@ function sendSummary(): void {
   const failed = (): void => { summarySlow = false; summaryPhase = 'retry'; inboxFailed() }
   // 过了期限还没回:不补发这一封,只放开第 1 期那封的排队(deferToSummary),体检一次让它发
   const slow = (): void => { if (summaryPhase !== 'sending') return; summarySlow = true; scheduleCheckup() }
-  void sendInbox(sender, letter.title, letter.body, slow).then((ok) => {
+  // 按换版和要记为「说过」的结论分组。语言、遍历顺序不影响重试；新结论不能被原回包核销。
+  for (const [base, result] of results) scopeParts.push(JSON.stringify([base.id, result]))
+  for (const [addon, base] of told) scopeParts.push(JSON.stringify([addon.id, base.id, 'merged']))
+  const scope = scopeParts.sort().join('\n')
+  const idempotencyKey = u.letter?.scope === scope ? u.letter.idempotencyKey : `addon.summary.${nanoid()}`
+  if (u.letter?.scope !== scope && !setRaw(ADDON_UPGRADES_KEY, JSON.stringify({ ...u, letter: { scope, idempotencyKey } }))) {
+    failed()
+    return
+  }
+  void sendInbox(sender, letter.title, letter.body, idempotencyKey, slow).then((ok) => {
     if (!ok) { failed(); return }
     summarySlow = false
     summaryPhase = 'done'
     inboxSent()
-    forget(covered, gone)
+    forget(covered, gone, idempotencyKey)
     // 汇总里已经说过的,第 1 期那封按原插件的信不再单发同一个结果
     for (const [base, result] of results) markNotified(base, result)
     for (const [base, mark] of stalledTold) markNotified(base, mark)
@@ -1760,7 +1793,7 @@ function onStorage(e: StorageEvent): void {
     else pruneStale()
     return
   }
-  if (e.key === NOTIFIED_KEY) return
+  if (e.key === NOTIFIED_KEY || e.key?.startsWith(CHECKUP_LETTER_PREFIX)) return
   // 见过的活动名:别的窗口记下了声明 / 「这一版记过」→ 重新体检一次(体检只在集合长了才写,不会两个窗口来回写)
   if (e.key === ADDON_EVENTS_KEY) { seenCache = readSeenEvents(); scheduleCheckup(); return }
   if (e.key?.startsWith(`${ADDON_EVENTS_KEY}.`)) return // 另存的原文:什么都不触发

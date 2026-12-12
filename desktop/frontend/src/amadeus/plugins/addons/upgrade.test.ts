@@ -31,6 +31,7 @@ const env = vi.hoisted(() => ({
   pending: [] as { ok: () => void; fail: () => void }[],
   /** 发信试了几次(成功、失败都算)。 */
   posts: 0,
+  keys: [] as (string | undefined)[],
   peeks: 0,
   /** peekPluginData 挂起(测「等探测回来」):放行时调 release。 */
   holdPeek: null as null | { release: () => void; wait: Promise<void> },
@@ -46,8 +47,9 @@ vi.mock('../../api', () => ({
 }))
 vi.mock('../../../services/backendService', async (importOriginal) => ({
   ...await importOriginal<object>(),
-  postInboxMessage: vi.fn(async (_t: unknown, m: { title: string; body?: string; sender_id?: string }) => {
+  postInboxMessage: vi.fn(async (_t: unknown, m: { title: string; body?: string; sender_id?: string; idempotencyKey?: string }) => {
     env.posts++
+    env.keys.push(m.idempotencyKey)
     const letter = { sender: m.sender_id ?? '', title: m.title, body: m.body ?? '' }
     if (env.hangInbox || env.lateInbox) {
       const late = env.lateInbox
@@ -123,7 +125,7 @@ async function relaunch(sources: ExternalPluginSource[], opts: { summary?: 'open
 beforeEach(() => {
   localStorage.clear()
   usePluginStore.setState({ plugins: [], activeIds: [], disabledIds: [], disposers: {}, lastSetupError: {}, initialized: false, commands: [], views: [], settings: [] })
-  env.sources = []; env.data.clear(); env.inbox = []; env.failInbox = false; env.hangInbox = false; env.lateInbox = false; env.holdOnce = false; env.pending = []; env.posts = 0; env.holdPeek = null; env.peeks = 0
+  env.sources = []; env.keys = []; env.data.clear(); env.inbox = []; env.failInbox = false; env.hangInbox = false; env.lateInbox = false; env.holdOnce = false; env.pending = []; env.posts = 0; env.holdPeek = null; env.peeks = 0
   g.__ctx = {}; g.__after = []; g.__gate = null
   vi.spyOn(console, 'error').mockImplementation(() => {})
   vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -359,6 +361,47 @@ describe('② 汇总信', () => {
 
   // 12-11 走查:启动后汇总信那一下引擎还没起来,发失败后这次运行不再试、下次启动又一样 —— 信永远不来(见 control.ts 文件头「补发」)
   const pendingItems = (): string[] => Object.keys(JSON.parse(localStorage.getItem(control.ADDON_UPGRADES_KEY)!).items)
+
+  it.each(['summary', 'checkup'] as const)('idempotency: %s reuses the persisted key after a timeout and a restart', async (kind) => {
+    const summary = kind === 'summary' ? 'open' : 'done'
+    const plugins = (version: string) => [BASE('flashcards', version, ['start-review']), ADDON('anki', 'flashcards')]
+    await relaunch([BASE('flashcards', '1.0.0'), ADDON('anki', 'flashcards')])
+    env.lateInbox = true // 引擎已写入，首发超时后补发，补发回包也丢失
+    await relaunch(plugins('1.1.0'), { summary, inboxRetryMs: 10, inboxTimeoutMs: 10 })
+    await until(() => env.pending.length === 1)
+    await wait(35)
+    expect(env.posts).toBe(1)
+    env.pending[0].fail()
+    await until(() => env.pending.length === 2)
+    const saved = Object.values({ ...localStorage }).join(' ')
+    env.lateInbox = false
+    await relaunch(plugins('1.1.0'), { summary })
+    await until(() => env.posts >= 3)
+    const key = env.keys[0]
+    expect(key).toMatch(/^[a-zA-Z0-9_.:-]{1,128}$/)
+    expect(saved).toContain(key)
+    expect(env.keys).toEqual([key, key, key])
+    await relaunch(plugins('1.2.0'), { summary })
+    expect(env.keys).toHaveLength(4)
+    expect(env.keys[3]).not.toBe(key)
+  })
+
+  it('idempotency: a new mismatch must not be acknowledged by replaying the earlier all-clear', async () => {
+    await relaunch(TWO('1.0.0', '0.3.0'))
+    env.lateInbox = true
+    await relaunch(TWO('1.1.0', '0.3.0'))
+    expect(env.inbox[0].body).toContain('1 个照常')
+    env.lateInbox = false
+    await relaunch([BASE('flashcards', '1.1.0', []), ADDON('anki', 'flashcards')])
+    expect(env.inbox[1].body).toContain('1 个没对上')
+    expect(env.keys[1]).not.toBe(env.keys[0])
+  })
+
+  it('idempotency: a later upgrade back to the same versions starts a new round', async () => {
+    for (const version of ['1.0.0', '1.1.0', '1.0.0', '1.1.0']) await relaunch(TWO(version, '0.3.0'))
+    expect(env.keys).toHaveLength(3)
+    expect(new Set(env.keys).size).toBe(3)
+  })
 
   it('发不出去(引擎还没起来):同一次运行里按退避补发,只发一封;发成功才清待发,再核、再启动都不重发', async () => {
     env.sources = TWO('1.0.0', '0.3.0')

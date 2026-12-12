@@ -294,6 +294,10 @@ export async function runMigration(): Promise<void> {
   // 谁标的已读:'muse' = Muse 替用户标的(收件箱行尾「Muse 已读」、撤回只认这个);用户自己碰过就清掉。
   await addColumnIfMissing('inbox_messages', 'read_by VARCHAR(16)');
   await addColumnIfMissing('inbox_messages', 'broadcast_kind VARCHAR(16)');
+  // 本地系统信的重试键随原行保留（包括软删）。旧行和不带键的消息不进索引。
+  await addColumnIfMissing('inbox_messages', 'idempotency_key TEXT');
+  await query(`CREATE UNIQUE INDEX IF NOT EXISTS idx_inbox_messages_idempotency
+    ON inbox_messages(user_id, sender_kind, sender_id, idempotency_key) WHERE idempotency_key IS NOT NULL`);
 
   // 自动化动作链执行账本(本地特性,同 inbox 纪律直连 query())。真源在此;常驻 automation 会话里的
   // role='model' 合成消息只是它的人读投影。steps=JSON 数组 [{type,tool?,ok,summary}](TEXT,方言无关)。
