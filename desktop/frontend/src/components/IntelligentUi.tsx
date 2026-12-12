@@ -14,7 +14,7 @@ import './IntelligentUi.css'
 import { IntelligentAppCard } from './IntelligentAppCard'
 import { CarryFromLine, CarryHistoryLine, CarryStatusLine, useCardCarry, type CardCarry } from './intelligentUiCarry'
 import { Checklist, planListKey, planOf, planText, PlanReady, PlanRow, usePlanFocus, type ListMode, type PlanList } from './intelligentUiPlan'
-import { addTodos, probeTodos, useTodoCommandAvailable, type UICommandTarget, type UITodoItem } from './intelligentUiCommands'
+import { addTodos, probeTodos, useTodoCommandAvailability, type UICommandFailure, type UICommandTarget, type UITodoItem, type UITodoSource } from './intelligentUiCommands'
 import { NativeChart, NativeTimeline, SliderNumber } from './IntelligentUiData'
 import { reducedMotion } from '@lcl/engine'
 
@@ -46,11 +46,21 @@ registerMessages({
   'iui.todo.savedSome': { zh: '已加进「{target}」{added} 条，另有 {kept} 条原本就在', en: 'Added {added} to {target}; {kept} were already there' },
   'iui.todo.there': { zh: '这张卡的 {count} 条待办在「{target}」里', en: '{count} to-dos from this card are in {target}' },
   'iui.todo.unknown': { zh: '还没确认有没有存上。', en: 'Not confirmed yet whether they were saved.' },
+  'iui.todo.pending': { zh: '上一次结果还不确定，请再查一次或按原来的勾选重试。', en: 'The last result is still uncertain. Check again or retry with the original selection.' },
   'iui.todo.check': { zh: '再查一次', en: 'Check again' },
   'iui.todo.notSaved': { zh: '没有存上，可以再试一次。', en: 'They were not saved. You can try again.' },
   'iui.todo.noTarget': { zh: '没有能写入待办的日历。', en: 'There is no calendar to add to-dos to.' },
   'iui.todo.unavailable': { zh: '日历暂时读不到，什么都没改。', en: "The calendar can't be read right now. Nothing changed." },
   'iui.todo.failed': { zh: '没能加进待办，什么都没改。', en: "Couldn't add the to-dos. Nothing changed." },
+  'iui.todo.starred': { zh: '这张卡只能写入云端的「我的日历」。你已星标其他日历。', en: 'This card can only add to My calendar in the cloud. You starred a different calendar.' },
+  'iui.todo.merged': { zh: '清单合并了多个条目，无法逐项添加到云端日历。', en: 'This list combines several items into one row. They cannot be added individually to the cloud calendar.' },
+  'iui.todo.conflict': { zh: '这次请求与之前的记录冲突，请核对日历。', en: 'This request conflicts with an earlier one. Check your calendar.' },
+  'iui.todo.invalid': { zh: '无法核对这张卡的清单，请检查原对话。', en: 'The checklist could not be verified. Check the original chat.' },
+  'iui.todo.not-found': { zh: '在原对话中找不到这张卡。', en: 'This card could not be found in the original chat.' },
+  'iui.todo.too-large': { zh: '日历文件过大，无法添加待办。', en: 'The calendar file is too large to add more to-dos.' },
+  'iui.todo.ambiguous': { zh: '原对话中有多张匹配的卡，无法确定要添加哪一张。', en: 'More than one card matches in the original chat.' },
+  'iui.todo.denied': { zh: '当前账号无权向这本日历添加待办。', en: 'This account cannot add to-dos to this calendar.' },
+  'iui.todo.busy': { zh: '日历服务繁忙，请稍后重试。', en: 'The calendar service is busy. Try again later.' },
   'iui.todo.checking': { zh: '正在核对…', en: 'Checking…' },
 })
 
@@ -85,7 +95,7 @@ export function IntelligentUi({ event, live, stateScope, onAsk, onCompose, actio
   // Content too: some providers and the text fallback reuse call ids across turns (call_0, call_fb_0), and a revised card keeps its ids.
   // The whole document, not a short hash of it: the row ids already come from SHA-256 over this, and a 32-bit hash collides.
   const actionIdentity = actionScope && current.complete ? JSON.stringify([actionScope, event.id, doc.id, JSON.stringify(doc)]) : undefined
-  return <NativeDocument key={uiStateKey('', event.id, doc.id)} handOffFrom={stateKey && chatKey !== stateKey ? chatKey : undefined} doc={doc} complete={current.complete} live={live && !event.done} stateKey={key} onAsk={onAsk} onCompose={onCompose} actionIdentity={actionIdentity} head={head} records={records} carry={carry} sessionId={sessionId} />
+  return <NativeDocument key={uiStateKey('', event.id, doc.id)} handOffFrom={stateKey && chatKey !== stateKey ? chatKey : undefined} doc={doc} complete={current.complete} live={live && !event.done} stateKey={key} onAsk={onAsk} onCompose={onCompose} actionIdentity={actionIdentity} todoCall={actionScope ? { sessionId: actionScope, callId: event.id } : undefined} head={head} records={records} carry={carry} sessionId={sessionId} />
 }
 
 type MdNode = { type: string; value?: string; url?: string; children?: MdNode[]; data?: { hChildren?: MdNode[] } }
@@ -234,57 +244,71 @@ type TodoPhase =
   | { phase: 'idle' } | { phase: 'saving' } | { phase: 'checking' }
   | { phase: 'saved'; added: number; kept: number; target: UICommandTarget }
   | { phase: 'there'; count: number; target: UICommandTarget }
-  | { phase: 'unknown'; ids: string[]; path?: string }
-  | { phase: 'error'; reason: 'no-target' | 'unavailable' | 'failed' | 'not-saved' }
+  | { phase: 'unknown'; ids: string[]; path?: string; receiptKey?: string }
+  | { phase: 'error'; reason: UICommandFailure | 'not-saved' }
 /** A todo.add button (#1086 03b). Saving runs only on a press; a replayed card only looks up what is already there. Row ids come
  *  from the card action and item, so pressing again, retrying after a timeout or pressing on another device adds nothing twice.
  *  Local feedback and the calendar's answer are kept apart: "saved" only after the write is confirmed, "unknown" until checked. */
-function TodoCommand({ action, identity, ready, items, allIds }: { action: Extract<UIAction, { kind: 'command' }>; identity?: string; ready: boolean; items: UITodoItem[]; allIds: string[] }): React.JSX.Element {
+function TodoCommand({ action, identity, source, ready, items, allIds }: { action: Extract<UIAction, { kind: 'command' }>; identity?: string; source?: UITodoSource; ready: boolean; items: UITodoItem[]; allIds: string[] }): React.JSX.Element {
   const { t } = useI18n()
   const [st, setSt] = useState<TodoPhase>({ phase: 'idle' })
   const running = useRef(false)
-  const available = useTodoCommandAvailable() && !!identity
+  const { available: supported, blocked, cloud } = useTodoCommandAvailability(source, items)
+  const [replayed, setReplayed] = useState<string>()
+  const available = supported && !!identity
+  const context = { source, items, date: action.date }
+  const receiptKey = st.phase === 'unknown' ? st.receiptKey : undefined
   const idsKey = allIds.join('\u0000')
   useEffect(() => {
-    if (!ready || !available || !identity) return
+    if (!ready || !available || !identity) { setReplayed(undefined); return }
     let gone = false
-    void probeTodos({ identity, itemIds: allIds }).then(p => { if (!gone && p.status === 'found') setSt(s => s.phase === 'idle' ? { phase: 'there', count: p.found, target: p.target } : s) }, () => {})
+    void probeTodos({ ...context, identity, itemIds: allIds }).then(p => {
+      if (gone) return
+      setReplayed(identity)
+      setSt(s => s.phase !== 'idle' ? s
+        : p.status === 'found' ? { phase: 'there', count: p.found, target: p.target }
+        : p.status === 'error' ? { phase: 'error', reason: p.reason }
+        : p.status === 'unknown' && p.receiptKey ? { phase: 'unknown', ids: items.map(i => i.id), receiptKey: p.receiptKey } : s)
+    }, () => {})
     return () => { gone = true }
   }, [ready, available, identity, idsKey]) // eslint-disable-line react-hooks/exhaustive-deps
   const settle = async <T,>(phase: TodoPhase, work: () => Promise<T>, done: (r: T) => TodoPhase): Promise<void> => {
     if (!identity || running.current) return
     running.current = true
     setSt(phase)
-    try { setSt(done(await work())) } catch { setSt({ phase: 'unknown', ids: items.map(i => i.id), path: st.phase === 'unknown' ? st.path : undefined }) } finally { running.current = false }
+    try { setSt(done(await work())) } catch { setSt({ phase: 'unknown', ids: items.map(i => i.id), path: st.phase === 'unknown' ? st.path : undefined, receiptKey }) } finally { running.current = false }
   }
   const run = (): Promise<void> => {
     const ids = items.map(i => i.id)
     const pinned = st.phase === 'unknown' ? st.path : undefined
-    return settle({ phase: 'saving' }, () => addTodos({ identity: identity!, items, date: action.date, path: pinned }), r =>
+    return settle({ phase: 'saving' }, () => addTodos({ ...context, identity: identity!, path: pinned, receiptKey }), r =>
       r.status === 'success' ? (r.added ? { phase: 'saved', added: r.added, kept: r.kept, target: r.target } : { phase: 'there', count: r.kept, target: r.target })
-      : r.status === 'unknown' ? { phase: 'unknown', ids, path: r.target?.path ?? pinned } : { phase: 'error', reason: r.reason })
+      : r.status === 'unknown' ? { phase: 'unknown', ids, path: r.target?.path ?? pinned, receiptKey: r.receiptKey } : { phase: 'error', reason: r.reason })
   }
-  const check = (ids: string[], path?: string): Promise<void> => settle({ phase: 'checking' }, () => probeTodos({ identity: identity!, itemIds: ids, path }), p =>
+  const check = (ids: string[], path?: string): Promise<void> => settle({ phase: 'checking' }, () => probeTodos({ ...context, identity: identity!, itemIds: ids, path, receiptKey }), p =>
     // Some but not all of them there is not saved: pressing again adds only the missing ones.
-    p.status === 'found' && p.found >= ids.length ? { phase: 'there', count: p.found, target: p.target } : p.status === 'unknown' ? { phase: 'unknown', ids, path } : { phase: 'error', reason: 'not-saved' })
-  const busy = st.phase === 'saving' || st.phase === 'checking'
-  const line = st.phase === 'saving' ? t('iui.todo.saving') : st.phase === 'checking' ? t('iui.todo.checking')
+    p.status === 'error' ? { phase: 'error', reason: p.reason }
+      : p.status === 'found' && (p.confirmed || p.found >= ids.length) ? { phase: 'there', count: p.found, target: p.target }
+      : p.status === 'unknown' ? { phase: 'unknown', ids, path, receiptKey: p.receiptKey ?? receiptKey } : { phase: 'error', reason: 'not-saved' })
+  const busy = st.phase === 'saving' || st.phase === 'checking' || (cloud && replayed !== identity)
+  const reason = blocked ?? (st.phase === 'error' ? st.reason : undefined)
+  const line = reason ? t(reason === 'not-saved' ? 'iui.todo.notSaved' : reason === 'no-target' ? 'iui.todo.noTarget' : `iui.todo.${reason}`)
+    : st.phase === 'saving' ? t('iui.todo.saving') : st.phase === 'checking' ? t('iui.todo.checking')
     : st.phase === 'saved' ? (st.kept ? t('iui.todo.savedSome', { added: st.added, kept: st.kept, target: st.target.name }) : t('iui.todo.saved', { count: st.added, target: st.target.name }))
     : st.phase === 'there' ? t('iui.todo.there', { count: st.count, target: st.target.name })
-    : st.phase === 'unknown' ? t('iui.todo.unknown')
-    : st.phase === 'error' ? t(st.reason === 'not-saved' ? 'iui.todo.notSaved' : st.reason === 'no-target' ? 'iui.todo.noTarget' : st.reason === 'unavailable' ? 'iui.todo.unavailable' : 'iui.todo.failed') : ''
-  const title = !identity ? t('iui.todo.chatOnly') : !available ? t('iui.todo.noTarget') : items.length ? t('iui.todo.intent', { count: items.length }) : t('iui.todo.none')
+    : st.phase === 'unknown' ? t(st.receiptKey ? 'iui.todo.pending' : 'iui.todo.unknown') : ''
+  const title = !identity ? t('iui.todo.chatOnly') : blocked ? line : !available ? t('iui.todo.noTarget') : items.length ? t('iui.todo.intent', { count: items.length }) : t('iui.todo.none')
   return <>
     <button type="button" disabled={!ready || !available || busy || !items.length} title={title} aria-busy={busy || undefined} onClick={() => void run()}><ListPlus size={14} />{action.label}</button>
-    {line && <div className="iui-action-result" role="status" data-tone={st.phase === 'error' || st.phase === 'unknown' ? 'warn' : undefined}>
-      {st.phase === 'saved' || st.phase === 'there' ? <Check size={14} /> : st.phase === 'error' || st.phase === 'unknown' ? <CircleAlert size={14} /> : null}
+    {line && <div className="iui-action-result" role="status" data-tone={reason || st.phase === 'unknown' ? 'warn' : undefined}>
+      {reason || st.phase === 'unknown' ? <CircleAlert size={14} /> : st.phase === 'saved' || st.phase === 'there' ? <Check size={14} /> : null}
       <span>{line}</span>
-      {st.phase === 'unknown' && <button type="button" className="iui-inline" onClick={() => void check(st.ids, st.path)}>{t('iui.todo.check')}</button>}
+      {available && st.phase === 'unknown' && <button type="button" className="iui-inline" onClick={() => void check(st.ids, st.path)}>{t('iui.todo.check')}</button>}
     </div>}
   </>
 }
 
-export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onAsk, onCompose, actionIdentity, head, records, carry, sessionId, contentRevision }: { doc: UIDocument; complete: boolean; live: boolean; stateKey?: string; handOffFrom?: string; contentRevision?: string | number; onAsk?: (text: string) => void; onCompose?: (text: string) => void; actionIdentity?: string; head?: React.ReactNode; records?: readonly UIRecordRow[]; carry?: CardCarry; sessionId?: string }): React.JSX.Element {
+export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onAsk, onCompose, actionIdentity, todoCall, head, records, carry, sessionId, contentRevision }: { doc: UIDocument; complete: boolean; live: boolean; stateKey?: string; handOffFrom?: string; contentRevision?: string | number; onAsk?: (text: string) => void; onCompose?: (text: string) => void; actionIdentity?: string; todoCall?: Pick<UITodoSource, 'sessionId' | 'callId'>; head?: React.ReactNode; records?: readonly UIRecordRow[]; carry?: CardCarry; sessionId?: string }): React.JSX.Element {
   const { t, locale } = useI18n()
   // Hydrate before the first paint. Model defaults are never written over the user's state.
   // A card first seen under its widget key picks up what was changed under its chat key while it streamed (the chat may
@@ -378,7 +402,7 @@ export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onA
     const list = doc.blocks.find((b): b is Extract<UIBlock, { kind: 'checklist' }> => b.kind === 'checklist' && b.id === action.checklist)
     if (!list || !shows(list.when)) return []
     return deriveChecklist(list, values, state, env).filter(r => action.items === 'all' || !r.checked)
-      .map(r => ({ id: r.key, label: r.amount === undefined ? r.label : `${r.label} ${formatUIQuantity(r.shortfall ?? r.amount)} ${r.unit}` }))
+      .map(r => ({ id: r.key, itemId: r.itemId, label: r.amount === undefined ? r.label : `${r.label} ${formatUIQuantity(r.shortfall ?? r.amount)} ${r.unit}` }))
   }
   // A picture changing size reflows its row and everything below it. Folds animate in CSS and keep using expand().
   const zoom = (id: string, expanded: boolean): void => live ? expand(id, expanded) : reflow(root.current, () => expand(id, expanded))
@@ -447,7 +471,8 @@ export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onA
         // Fills the message box and stops there. The card's changes ride along when the user sends (03a ui_state), not in the text.
         : action.kind === 'compose' ? <button type="button" key={action.id} disabled={!complete || !onCompose || live} title={t('iui.compose')} onClick={() => onCompose?.(action.prompt)}><PencilLine size={14} />{action.label}</button>
         // Keyed by the checklist, not the button: two buttons on one list (remaining / all, or repeated) share row ids.
-        : action.kind === 'command' ? <TodoCommand key={action.id} action={action} identity={actionIdentity && JSON.stringify([actionIdentity, action.checklist])} ready={complete && !live} items={todoItems(action)} allIds={todoItems({ ...action, items: 'all' }).map(i => i.id)} />
+        : action.kind === 'command' ? <TodoCommand key={action.id} action={action} identity={actionIdentity && JSON.stringify([actionIdentity, action.checklist])}
+          source={todoCall && actionIdentity ? { ...todoCall, documentId: doc.id, checklistId: action.checklist } : undefined} ready={complete && !live} items={todoItems(action)} allIds={todoItems({ ...action, items: 'all' }).map(i => i.id)} />
         // Same chip as the suggestions under an answer: it sends a visible user message.
         : <button type="button" key={action.id} className="t2-suggest-chip" disabled={!complete || !onAsk || live} title={t('iui.modelAction')} onClick={() => {
           // Inputs as set, what is ticked, and state the card's buttons changed, in full (#1086 03a); derived values stay out

@@ -8,11 +8,16 @@ describe('uiRendererCapabilities', () => {
     expect(uiRendererCapabilities('mobile')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-data.v1', 'intelligent-ui-form.v1'])
     expect(sendsAppCardCatalog('mobile')).toBe(false)
   })
-  it('announces answer form selection on desktop and web and keeps widgets and actions desktop-only', () => {
+  it('announces answer form selection on desktop and web and withholds cloud actions before discovery', () => {
     expect(uiRendererCapabilities('desktop')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-data.v1', 'intelligent-ui-libs.v1', 'intelligent-ui-receipts.v1', 'widget.v1', 'intelligent-ui-actions.v1', 'intelligent-ui-form.v1'])
     expect(uiRendererCapabilities('web')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-data.v1', 'intelligent-ui-libs.v1', 'intelligent-ui-receipts.v1', 'intelligent-ui-form.v1'])
     expect(sendsAppCardCatalog('desktop')).toBe(true)
     expect(sendsAppCardCatalog('web')).toBe(true)
+  })
+  it.each(['web', 'mobile'] as const)('adds only actions to %s after discovery', platform => {
+    const ready = uiRendererCapabilities(platform, true)
+    expect(ready).toContain('intelligent-ui-actions.v1')
+    expect(ready.filter(x => x !== 'intelligent-ui-actions.v1')).toEqual(uiRendererCapabilities(platform))
   })
   it('fits the engine handshake format, which drops anything else silently', () => {
     for (const p of ['desktop', 'web', 'mobile'] as const) for (const c of uiRendererCapabilities(p)) expect(c).toMatch(/^[a-z][a-z0-9-]{0,23}\.[a-z0-9-]{1,16}$/)
