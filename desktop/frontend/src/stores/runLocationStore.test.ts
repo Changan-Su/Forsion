@@ -30,10 +30,11 @@ async function newDraft(): Promise<void> {
   fakeApp.setState({ activeId: null })
   await flush()
 }
-/** 一轮设备刷新完成(名册 + 探针已知)。 */
+/** 一轮设备刷新完成(名册 + 探针已知)。refreshedAt 同真 refresh() 每轮都和上一轮不同:订阅只看它变没变,
+ *  旧写法 `Date.now() + Math.random() / 1000` 在 1.7e12 量级只剩 5 个可取值,同一毫秒的两轮约 1/5 撞值 → 第二轮不对账(CI 偶发红)。 */
 async function refreshed(u: UnitInfo | null, probeOk = true): Promise<void> {
   if (u && probeOk) M.noteDeviceProbe(u.id, { ok: true })
-  D.useDeviceSessions.setState({ units: u ? [u] : [], refreshedAt: Date.now() + Math.random() / 1000 })
+  D.useDeviceSessions.setState((s) => { const now = Date.now(); return { units: u ? [u] : [], refreshedAt: now === s.refreshedAt ? now + 0.5 : now } })
   await flush()
 }
 
@@ -56,7 +57,7 @@ beforeEach(() => {
   R.useRunLocation.setState({ draftSeq: 0, explicitSeq: null, reconciledSeq: null, explicitPending: false })
   R.resetRunLocationForTests()
 })
-afterEach(() => { vi.unstubAllGlobals() })
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 describe('draftLocation / setDraftLocation', () => {
   it('draft = focus; an explicit pick is remembered per account', async () => {
@@ -95,6 +96,18 @@ describe('U3: the remembered pick applies to a new draft only when that computer
     await T.setFocusTarget({ kind: 'home' })
     await newDraft()
     await refreshed(unit(), false) // 名册到了、探针还没回来
+    expect(T.focusRef()).toEqual({ kind: 'home' })
+    await refreshed(unit())
+    expect(T.focusRef()).toEqual(MAC_REF)
+  })
+
+  it('two refresh rounds in the same millisecond: the second still reconciles (pinned clock; was a ~1% CI flake)', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_765_000_000_000)
+    vi.spyOn(Math, 'random').mockReturnValue(0)
+    await R.setDraftLocation(MAC_REF, { explicit: true })
+    await T.setFocusTarget({ kind: 'home' })
+    await newDraft()
+    await refreshed(unit(), false)
     expect(T.focusRef()).toEqual({ kind: 'home' })
     await refreshed(unit())
     expect(T.focusRef()).toEqual(MAC_REF)
