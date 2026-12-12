@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import fc from 'fast-check'
 import { expect, it } from 'vitest'
+import { encodeDest } from '@amadeus-shared/assets'
 import { loadPage } from '@amadeus-shared/compiler'
 import { resolvePageName } from '@amadeus-shared/links'
 import { VaultIndex } from './vaultIndex'
@@ -187,6 +188,23 @@ it('ad3bbfba9 • encoded Markdown punctuation never selects the filename prefix
       expect(await index.exclusiveAssets('n.md')).toEqual([name])
     })
     await withVault({ 'n.md': image, 'other.md': '![](' + name + ')', [name]: 'shared', [other]: 'unrelated' },
+      async index => {
+        expect(await index.exclusiveAssets('n.md')).toEqual([])
+        expect(await index.exclusiveAssets('other.md')).toEqual([])
+      })
+  }), runs)
+})
+
+it('ad3bbfba9 • bracketed image destinations with spaces never select a shorter sibling', async () => {
+  await fc.assert(fc.asyncProperty(fc.nat(), fc.boolean(), async (id, title) => {
+    const prefix = 'a#' + id + '.png'
+    const name = prefix + ' copy (1).png'
+    const image = '![](<' + name + '>' + (title ? ' "Caption"' : '') + ')'
+    await withVault({ 'n.md': image, [name]: 'image', [prefix]: 'different' }, async index => {
+      expect((await index.relatedClosure('n.md', 'page')).files).toEqual([name])
+      expect(await index.exclusiveAssets('n.md')).toEqual([name])
+    })
+    await withVault({ 'n.md': image, 'other.md': '![](' + encodeDest(name) + ')', [name]: 'shared', [prefix]: 'different' },
       async index => {
         expect(await index.exclusiveAssets('n.md')).toEqual([])
         expect(await index.exclusiveAssets('other.md')).toEqual([])

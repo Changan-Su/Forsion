@@ -141,7 +141,12 @@ export function fromAssetUrl(url: string): string | null {
 // 旧版只认裸目标,`<a.png>` 被整段当路径 → 显示 `%3Ca.png%3E`、落盘写成指向不存在文件的 `%3Ca.png%3E`)。
 // 标题段认反斜杠转义(2026-11-17 图片说明):说明写在 title 里,含 `"` 时序列化器写成 `\"`。旧版 `"[^"]*"` 遇到它整张图
 // 不匹配 —— 存盘时显示地址原样落盘、读盘时相对路径换不成显示地址,图当场裂。仪器:assets.test.ts「图片说明」。
-const IMG_RE = /(!\[[^\]]*\]\()(<[^>\n]*>|[^)\s]+)((?:\s+"(?:[^"\\]|\\[\s\S])*")?\))/g
+const DESTINATION = /(<[^>\n]*>|(?!<)[^)\s]+)/
+const IMG_RE = new RegExp(/(!\[[^\]]*\]\()/.source + DESTINATION.source + /((?:\s+"(?:[^"\\]|\\[\s\S])*")?\))/.source, 'g')
+// Require the complete destination before considering an attachment for removal.
+// A space inside <...> is part of the filename, even after a plausible extension.
+const ASSET_RE = new RegExp(/!?\[[^\]\n]*\]\(\s*/.source + DESTINATION.source +
+  /(?:\s+(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\([^)\n]*\)))?\s*\)/.source, 'g')
 
 /** markdown 的链接目标里,空格和括号会当场把图片语法弄坏 —— 必须百分号编码。
  *
@@ -401,7 +406,7 @@ export function assetRefs(text: string, syntax?: 'wiki' | 'markdown'): string[] 
     if (!out.includes(r)) out.push(r)
   }
   if (syntax !== 'markdown') for (const m of text.matchAll(/!?\[\[([^\]\n]+)\]\]/g)) add(m[1], 'wiki')
-  if (syntax !== 'wiki') for (const m of text.matchAll(/!?\[[^\]\n]*\]\(([^)\s]+)/g)) add(m[1], m[0][0] === '!' ? 'image' : 'link')
+  if (syntax !== 'wiki') for (const [full, url] of text.matchAll(ASSET_RE)) add(url, full.startsWith('!') ? 'image' : 'link')
   return out
 }
 
