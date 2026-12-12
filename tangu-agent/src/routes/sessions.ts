@@ -187,6 +187,7 @@ router.get('/agent/sessions', authMiddleware, async (req: AuthRequest, res) => {
 // other conversations or read their messages, and is unavailable on cloud engines.
 router.post('/agent/sessions/usage-matches', authMiddleware, async (req: AuthRequest, res) => {
   if (getDbType() !== 'sqlite' || !deps().profile.capabilities.hostExec) return res.sendStatus(404);
+  if (parseRemoteOrigin(req.headers)) return res.status(403).json({ detail: 'Usage matches are available only on the host', code: 'LOCAL_ONLY' });
   const keys = req.body?.keys;
   if (!Array.isArray(keys) || keys.length === 0 || keys.length > 100
     || keys.some((key) => typeof key !== 'string' || !/^[0-9a-f]{64}$/.test(key))) {

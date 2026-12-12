@@ -141,6 +141,7 @@ export const CLASSIFICATION = {
   'GET /agent/sessions/attention': [A, 'per-session unread / waiting flags for row status and the Tangu badge (ids and booleans only)'],
   'POST /agent/sessions/:id/read': [A, 'mark a session read (only moves last_read_at)'],
   'POST /agent/sessions': [A, 'create a session'],
+  'POST /agent/sessions/usage-matches': [D, 'personal usage titles resolve only on the host; the engine also refuses remote origin'],
   'GET /agent/sessions/search': [A, 'session search'],
   'POST /agent/sessions/:id/branch': [A, 'branch a session (remote taint propagates, C5)'],
   'POST /agent/sessions/import': [D, 'plugin import of external chat history (route itself refuses remote origin)'],
