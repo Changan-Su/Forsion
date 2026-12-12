@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { Check, ChevronLeft, X } from 'lucide-react'
 import { OverlayAt, rectAnchor } from '@lcl/engine'
 import { registerMessages, useI18n } from '../../../i18n'
-import { BG_COLORS, BLOCK_BG_COLORS, BLOCK_TEXT_COLORS, CARD_COLORS, TEXT_COLORS } from './colorPaletteValues'
+import { BG_COLORS, BLOCK_BG_COLORS, BLOCK_TEXT_COLORS, CARD_COLORS, MARK_ACCENT_FILL, TEXT_COLORS } from './colorPaletteValues'
 import './colorPalette.css'
 
 registerMessages({
@@ -58,7 +58,7 @@ export function ColorPalettePopover(p: ColorPaletteProps) {
   }, [p.anchor])
   const current = (mode === 'text' ? p.text : p.fill) || ''
   const set = p.set ?? (p.scope === 'block' ? 'card' : 'mark')
-  const accent = set === 'block' ? 'accent' : mode === 'text' ? 'var(--signal)' : set === 'card' ? 'accent' : 'var(--amx-accent-fill)'
+  const accent = set === 'block' ? 'accent' : mode === 'text' ? 'var(--signal)' : set === 'card' ? 'accent' : MARK_ACCENT_FILL
   const colors: Array<{ nameKey: string; v: string; swatch?: string }> = set === 'block'
     ? (mode === 'text' ? BLOCK_TEXT_COLORS : BLOCK_BG_COLORS)
     : mode === 'text' ? TEXT_COLORS : set === 'card' ? CARD_COLORS : BG_COLORS

@@ -57,6 +57,11 @@ function readableOnAccent(accent: RGB): string {
   return contrast(accent, WHITE) >= contrast(accent, BLACK) ? '#ffffff' : '#000000'
 }
 
+/** Fixed, opaque fills do not change when the surrounding theme changes. */
+export function textOnHexFill(hex: string): string {
+  return readableOnAccent(hexToRgb(hex))
+}
+
 /** Hover is still a filled surface paired with `--on-accent`; never darken/lighten it past AA. */
 function readableFillVariant(seed: RGB, target: RGB, amount: number, onAccent: string): string {
   const candidate = mixRgb(seed, target, amount)
