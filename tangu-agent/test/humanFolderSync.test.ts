@@ -833,6 +833,33 @@ describe('sync shadow unreadable (12-09)', () => {
   /** 不走 d.sync():旧行为在「目录」那一种会报错,先看数据再看报错 */
   const syncRaw = async (d: ReturnType<typeof device>, cloud: AgentFilesBrain) => { d.use(); return quiet(() => runAgentFilesSync(cloud, 'u')); };
 
+  it.each([
+    ['human/', '__human__', 'AGENT.md'],
+    ['USER.md', '__user__', 'USER.md'],
+    ['agents/agent-a/', 'agent-a', 'HARNESS.md'],
+  ])('%s skips a corrupt shadow without any writes, but syncs a missing shadow', async (slot, slug, file) => {
+    const cloud = fakeCloud(['human', 'human-folder']);
+    const [a] = two();
+    await a.enroll(cloud);
+    await a.sync(cloud);
+    const dir = slot === 'USER.md' ? a.home : join(a.home, slot);
+    const shadow = join(dir, `.cloudsync-${agentSyncScope(cloud, 'u')}.json`);
+    const broken = Buffer.from('{"files":');
+    writeFileSync(join(dir, file), 'local edit\n');
+    writeFileSync(shadow, broken);
+    const put = vi.spyOn(cloud, 'putFile'), del = vi.spyOn(cloud, 'deleteFile');
+    const result = await syncRaw(a, cloud);
+    expect(put).not.toHaveBeenCalled();
+    expect(del).not.toHaveBeenCalled();
+    expect(readFileSync(shadow)).toEqual(broken);
+    expect(result).toMatchObject({ ok: true, unreadable: [slot] });
+
+    rmSync(shadow);
+    expect((await a.sync(cloud)).unreadable).toBeUndefined();
+    expect(cloudText(cloud, slug, file)).toBe('local edit\n');
+    expect(JSON.parse(readFileSync(shadow, 'utf8')).files[file]).toBeDefined();
+  });
+
   it.each(damages)('human/: a line deleted on another device is not merged back when the shadow is %s', async (kind) => {
     const cloud = fakeCloud(['human', 'human-folder']);
     const [a, b] = two();
@@ -998,6 +1025,7 @@ describe('card 3: handing human/ to the Human library (12-09)', () => {
     expect([...cloud._rows.keys()].filter((k) => k.includes('.legacy-held'))).toEqual([]);
   });
   const WIDGET = 'WidgetData/w_1/data.db';
+  const WIDGET_KEY = `__human__\0${WIDGET}`;
   const WDB = (ids: string[]) => JSON.stringify({ version: 2, name: 'Ledger', columns: [{ id: 'n', name: 'n', type: 'text' }], rows: ids.map((id) => ({ id, cells: { n: id } })) });
   /** 一台同步过一份小组件数据,然后本机删了它:下一轮旧通道要发删除。deleteFile 卡在 gate 上,放行前不落云。 */
   async function deletingWidget() {
@@ -1019,6 +1047,83 @@ describe('card 3: handing human/ to the Human library (12-09)', () => {
     cloud.putFile = async (...args: Parameters<typeof put>) => { calls.push(`put ${args[2]}`); return put(...args); };
     return { cloud, a, scope, shadowFile, release, started, calls, signal: () => signal };
   }
+
+  it.each(['tombstone', 'absent row'])('a delete accepted just before a crash is pending after restart and settles on %s', async (remote) => {
+    const t = await deletingWidget();
+    const round = runAgentFilesSync(t.cloud, 'u', {
+      assertActive() { if (t.cloud._rows.get(WIDGET_KEY)?.deleted) throw new Error('crash after delete'); },
+    });
+    await t.started;
+    const inFlight = readFileSync(t.shadowFile);
+    t.release();
+    expect((await round).error).toContain('crash after delete');
+    expect(t.cloud._rows.get(WIDGET_KEY)?.deleted).toBe(true);
+    expect((await drainHumanSync(t.scope, 0)).uncertain).toEqual([`human/${WIDGET}`]);
+
+    vi.resetModules();
+    const fresh = await import('../src/services/agentFileSync.js');
+    const { parseSyncShadow, syncShadowVersionOf, humanShadowKeyUsed } = await import('../src/contracts/agentSyncShadow.js');
+    expect((await fresh.drainHumanSync(t.scope, 0)).uncertain).toEqual([]);
+    const bytes = readFileSync(t.shadowFile);
+    expect(bytes).toEqual(inFlight);
+    const parsed = parseSyncShadow(bytes);
+    if (!parsed.ok) throw new Error(parsed.reason);
+    expect(humanShadowKeyUsed(WIDGET, 'human')).toBe(true);
+    expect(syncShadowVersionOf(parsed.files[WIDGET])).toMatchObject({ seq: 1, pending: true });
+
+    // The manifest may omit the tombstone. Neither case should recreate either copy.
+    if (remote === 'absent row') t.cloud._rows.delete(WIDGET_KEY);
+    const afterDelete = t.cloud._rows.get(WIDGET_KEY);
+    expect((await fresh.runAgentFilesSync(t.cloud, 'u')).ok).toBe(true);
+    expect(JSON.parse(readFileSync(t.shadowFile, 'utf8')).files[WIDGET]).toBeUndefined();
+    expect(existsSync(join(t.a.home, 'human', WIDGET))).toBe(false);
+    expect(t.cloud._rows.get(WIDGET_KEY)).toEqual(afterDelete);
+    expect(t.calls.filter((call) => call.endsWith(` ${WIDGET}`))).toEqual([`delete ${WIDGET}`]);
+  });
+
+  it.each([false, true])('an unacknowledged delete reconciles a live cloud file (edited=%s)', async (edited) => {
+    const t = await deletingWidget();
+    t.release();
+    vi.spyOn(t.cloud, 'deleteFile').mockRejectedValueOnce(new Error('socket hang up'));
+    expect((await runAgentFilesSync(t.cloud, 'u')).error).toContain('socket hang up');
+    const entry = () => JSON.parse(readFileSync(t.shadowFile, 'utf8')).files[WIDGET];
+    expect(entry().pending).toBeDefined();
+    const old = t.cloud._rows.get(WIDGET_KEY);
+    const content = WDB(['new']);
+    if (edited) await t.cloud.putFile('u', '__human__', WIDGET, { ...old, baseSeq: old.seq, content });
+    t.calls.length = 0;
+    await t.a.sync(t.cloud);
+    if (edited) {
+      expect(t.a.human(WIDGET)).toBe(content);
+      expect(entry()).toMatchObject({ seq: old.seq + 1 });
+      expect(entry().pending).toBeUndefined();
+      expect(t.calls).toEqual([]);
+    } else {
+      expect(existsSync(join(t.a.home, 'human', WIDGET))).toBe(false);
+      expect(t.cloud._rows.get(WIDGET_KEY)?.deleted).toBe(true);
+      expect(entry()).toBeUndefined();
+      expect(t.calls).toEqual([`delete ${WIDGET}`]);
+    }
+  });
+
+  it.each([false, true])('a rejected delete restores the previous shadow on a CAS conflict (prior pending=%s)', async (prior) => {
+    const t = await deletingWidget();
+    if (prior) {
+      const shadow = JSON.parse(readFileSync(t.shadowFile, 'utf8'));
+      shadow.files[WIDGET].pending = { push: ['a'.repeat(64)] };
+      writeFileSync(t.shadowFile, JSON.stringify(shadow));
+    }
+    const before = readFileSync(t.shadowFile);
+    const round = runAgentFilesSync(t.cloud, 'u');
+    await t.started;
+    const pending = JSON.parse(readFileSync(t.shadowFile, 'utf8')).files[WIDGET].pending;
+    const old = t.cloud._rows.get(WIDGET_KEY);
+    await t.cloud.putFile('u', '__human__', WIDGET, { ...old, baseSeq: old.seq, content: WDB(['new']) });
+    t.release();
+    expect((await round).ok).toBe(false);
+    expect(pending).toBeDefined();
+    expect(readFileSync(t.shadowFile)).toEqual(before);
+  });
 
   it('the delete that lands after the owner bit flips is reported uncertain, not aborted, and nothing new is sent', async () => {
     const t = await deletingWidget();

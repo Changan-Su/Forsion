@@ -179,8 +179,8 @@ export interface AgentFileSyncResult {
 export interface AgentFileSyncOptions { /** Display/owning agent slug, never its resolved memory bucket. */ onlySlug?: string; signal?: AbortSignal; assertActive?: () => void }
 const tails = new Map<string, Promise<void>>();
 /** 卡三 §6.2 第 2 步(D1):human 槽里发出了写云请求(推送 / 删除)、影子还没落盘反映它的路径(human/…),按账号 scope 记。
- *  删除发请求前不记 pending:请求落了云、紧跟的 guard() 却因为交接抛了,影子就还写着「有」—— 这种路径交给新同步按「两边都动过」处理。
- *  这一份正常走完、影子落盘就去掉;只在内存里(引擎重启之前的在途请求,和今天旧通道崩在半路一样,不在这里)。 */
+ *  这一份正常走完、影子落盘就去掉。引擎重启后这张表是空的,交接还会看影子里的 pending:
+ *  包括删除已落云、紧跟的 guard() 却因为交接抛了,影子还写着「有」的情况。 */
 const humanWrites = new Map<string, Set<string>>();
 const humanWritesOf = (scope: string): Set<string> => { let s = humanWrites.get(scope); if (!s) humanWrites.set(scope, s = new Set()); return s; };
 /** 交接(POST /agent/sync/human-handover)用:等这个账号排着的同步轮次(含 human 槽那一轮)自然结束,不中止在途请求,最多等 waitMs;
@@ -609,7 +609,10 @@ async function reconcileFile(cloud: AgentFilesBrain, uid: string, slug: string, 
   // - seq 正好 +1、却不是这边推的任何一份 → 那一位被别的设备占了,这边从旧 seq 带 CAS 的推送再也落不下:撤标记照用
   // - 其余拿不准落没落成,当没有影子(第一次见面,取并集)
   if (pushes.length && stored!.seq !== undefined && live?.seq === stored!.seq + 1 && live.hash != null && !pushes.includes(live.hash)) delete stored!.pending;
-  const pe = !stored?.pending || live?.seq === stored.seq ? stored : undefined;
+  // A tombstone (or absent row) and no local file settle the deletion. Let decide drop
+  // the old shadow here, otherwise hiding the pending entry would yield 'none' forever.
+  const humanDeleteSettled = slug === HUMAN_SLOT && initial === null && !live;
+  const pe = !stored?.pending || live?.seq === stored.seq || humanDeleteSettled ? stored : undefined;
   const modern = !live || (typeof live.seq === 'number' && live.hash != null);
   if ((phoneHuman || phoneSeedAware) && !modern) throw new Error(`cloud upgrade required for safe phone sync: ${p}`);
   let decision: Decision;
@@ -802,8 +805,17 @@ async function reconcileFile(cloud: AgentFilesBrain, uid: string, slug: string, 
   }
   if (decision.kind === 'dropShadow') { delete prev.files[p]; return; }
   if (decision.kind === 'pushDelete') {
-    guard(); opts.issued?.(); await cloud.deleteFile(uid, slug, p, Date.now(), getDeviceId(), pe?.seq, { signal }); guard();
-    delete prev.files[p]; result.deleted++; return;
+    guard();
+    const keep = slug === HUMAN_SLOT ? unsure() : undefined;
+    try {
+      opts.issued?.();
+      await cloud.deleteFile(uid, slug, p, Date.now(), getDeviceId(), pe?.seq, { signal });
+    } catch (e) {
+      // Only a definite rejection rules out a late delete. A lost reply leaves pending on disk.
+      if (e instanceof AgentFileConflictError) keep?.();
+      throw e;
+    }
+    guard(); delete prev.files[p]; result.deleted++; return;
   }
   if (decision.kind === 'adopt') { record(live?.seq, live?.hash ?? undefined, live?.mtimeMs, initial ?? undefined); result.skipped++; return; }
   if (decision.kind === 'none') {
