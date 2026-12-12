@@ -16,7 +16,7 @@
  *   拓展这次没在跑(挂接表里拿不到它点名的事件)。门禁 / 版本那两条照判。
  *
  * 结论落盘(`forsion.pluginAddons.preswap.v1.<原插件运行身份>`,只主窗写;读不出来 = 不知道:不当成「没有」,要写前先另存原文):
- * 设置页「拓展」一节顶上那行提示读它(设置浮窗是另一个窗口);同一个暂存版本的信只发一次(`notified`)。换上了 / 暂存的版本变了 → 删。
+ * 设置页「拓展」一节顶上那行提示读它(设置浮窗是另一个窗口);同一轮暂存的同一结论只发一次(`notified`)。换上了 / 暂存的版本变了 → 删。
  *
  * 告诉用户:只有存在「会停」时才发一封收件箱信、设置页那行提示才出现(没有就不打扰)。
  *
@@ -165,6 +165,8 @@ export function changelogSection(text: string | undefined, version: string, max 
 
 // ── 落盘的结论 ──────────────────────────────────────────────────────────────────
 
+interface PreswapLetter { scope: string; idempotencyKey: string; notified?: boolean }
+
 export interface AddonPreswapRecord {
   v: 1
   /** 商店条目 id(state.json 那一项)。 */
@@ -175,14 +177,23 @@ export interface AddonPreswapRecord {
   stop: AddonPreswapAddon[]
   partial: AddonPreswapAddon[]
   later: number
-  /** 这个暂存版本的信发过了。 */
+  /** 当前结论的回执和键。 */
   notified?: boolean
-  /** 这一轮暂存的预告信。重新核对会更新 at，但不能换掉正在补发的键。 */
   idempotencyKey?: string
+  /** 同一轮暂存的结论可能来回变化，临时关闭拓展也保留原信。 */
+  letters?: PreswapLetter[]
+}
+
+// 只认核对结论和实际挡放状态，挂接顺序、显示语言和核对时间不参与。
+function preswapScope(rec: AddonPreswapRecord, held: boolean): string {
+  const group = (addons: AddonPreswapAddon[]) => addons.map((a) =>
+    JSON.stringify([a.id, a.reasons.map((r) => JSON.stringify(r)).sort()])).sort()
+  return JSON.stringify([rec.rollback, held, group(rec.stop), group(rec.partial), rec.later])
 }
 
 const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x)
 const isStr = (x: unknown): x is string => typeof x === 'string'
+const isPreswapKey = (x: unknown): x is string => isStr(x) && /^addon\.preswap\.[A-Za-z0-9_-]{21}$/.test(x)
 function parseReason(x: unknown): AddonPreswapReason | null {
   if (!isObj(x)) return null
   if (x.kind === 'event-gone' && isStr(x.event)) return { kind: 'event-gone', event: x.event }
@@ -208,9 +219,17 @@ export function parseAddonPreswapRecord(v: unknown): AddonPreswapRecord | null {
   const stop = parseAddons(v.stop), partial = parseAddons(v.partial)
   if (!stop || !partial) return null
   const key = v.idempotencyKey
-  if (key !== undefined && (!isStr(key) || !/^addon\.preswap\.[A-Za-z0-9_-]{21}$/.test(key))) return null
+  if (key !== undefined && !isPreswapKey(key)) return null
+  const letters: PreswapLetter[] = []
+  if (v.letters !== undefined) {
+    if (!Array.isArray(v.letters)) return null
+    for (const l of v.letters) {
+      if (!isObj(l) || !isStr(l.scope) || !isPreswapKey(l.idempotencyKey) || (l.notified !== undefined && typeof l.notified !== 'boolean')) return null
+      letters.push({ scope: l.scope, idempotencyKey: l.idempotencyKey, ...(l.notified ? { notified: true } : {}) })
+    }
+  }
   return { v: 1, item: v.item, version: v.version, rollback: v.rollback, at: v.at, stop, partial, later: v.later,
-    ...(v.notified ? { notified: true } : {}), ...(key ? { idempotencyKey: key } : {}) }
+    ...(v.notified ? { notified: true } : {}), ...(key ? { idempotencyKey: key } : {}), ...(letters.length ? { letters } : {}) }
 }
 
 export type AddonPreswapRead = { kind: 'ok'; value: AddonPreswapRecord } | { kind: 'none' } | { kind: 'unknown'; raw?: string }
@@ -443,14 +462,29 @@ export function runAddonPreswap(env: AddonPreswapEnv): void {
     const previous = was.kind === 'ok' && was.value.version === version && was.value.item === item.id ? was.value : null
     const rec: AddonPreswapRecord = {
       v: 1, item: item.id, version, rollback: result.rollback, at: Date.now(), stop, partial: result.partial, later: result.later,
-      ...(previous?.notified ? { notified: true } : {}),
-      // 临时关闭后 stop 可以为空；同一暂存版本重新启用时仍须认出在途的信。
-      ...((stop.length || previous?.idempotencyKey) && !previous?.notified ? { idempotencyKey: previous?.idempotencyKey ?? `addon.preswap.${nanoid()}` } : {}),
     }
+    const held = addonPreswapHeld(item, version)
+    const letters = previous?.letters ?? []
+    // 旧版会覆盖结论却沿用旧键和回执，无法还原发信时的结论。空 scope 留存旧键，不匹配任何新结论。
+    if (!letters.length && previous?.idempotencyKey) {
+      letters.push({ scope: '', idempotencyKey: previous.idempotencyKey, notified: previous.notified })
+    }
+    if (stop.length) {
+      const scope = preswapScope(rec, held)
+      let letter = letters.find((l) => l.scope === scope)
+      // 只沿用上次的「会停」时，读不到的挂接可能令 partial / later 暂时缺失，不生成第二封。
+      if (!letter && (result.stop.length || !previous)) {
+        letter = { scope, idempotencyKey: `addon.preswap.${nanoid()}` }
+        letters.push(letter)
+      }
+      if (letter) rec.idempotencyKey = letter.idempotencyKey
+      if (letter?.notified) rec.notified = true
+    }
+    if (letters.length) rec.letters = letters
     const sig = JSON.stringify({ ...rec, at: 0 })
     let saved = !rec.idempotencyKey || previous?.idempotencyKey === rec.idempotencyKey
     if (wroteSig.get(base.id) !== sig || was.kind !== 'ok') {
-      if (!stop.length && !rec.notified && !rec.idempotencyKey) { if (was.kind === 'ok') dropAddonPreswap(base.id, was); wroteSig.set(base.id, sig) }
+      if (!stop.length && !letters.length) { if (was.kind === 'ok') dropAddonPreswap(base.id, was); wroteSig.set(base.id, sig) }
       else if (writeAddonPreswap(base.id, rec, was)) { wroteSig.set(base.id, sig); saved = true }
     }
     // 「有拓展对不上时先别更新」:开着、不是退回、没点过「仍然更新」、有会停的 → 挡;否则放
@@ -494,10 +528,13 @@ function notify(base: AmadeusPlugin, item: MarketPluginUpdate, rec: AddonPreswap
   void env.inbox(base.id, title, text, key).then((ok) => {
     if (!ok) { failed(); return } // 发不出去:宿主按退避补发(没有宿主补发 = 下次启动再试)
     const cur = readAddonPreswap(base.id)
-    if (cur.kind === 'ok' && cur.value.idempotencyKey === key && cur.value.version === rec.version && cur.value.item === rec.item) {
-      writeAddonPreswap(base.id, { ...cur.value, notified: true }, cur)
-      wroteSig.delete(base.id)
-    }
+    if (cur.kind !== 'ok' || cur.value.version !== rec.version || cur.value.item !== rec.item) return
+    const sent = cur.value.letters?.find((l) => l.idempotencyKey === key)
+    if (!sent) return
+    sent.notified = true
+    if (cur.value.idempotencyKey === key) cur.value.notified = true
+    writeAddonPreswap(base.id, cur.value, cur)
+    wroteSig.delete(base.id)
   }, failed)
 }
 

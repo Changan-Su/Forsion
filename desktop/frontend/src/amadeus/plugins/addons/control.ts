@@ -259,8 +259,8 @@ interface PendingUpgrade { base: string; from: string; to: string; at: number }
 type Upgrades = {
   v: 1
   items: Record<string, PendingUpgrade>
-  /** 一轮内的结论可能来回变化，保留每种待确认结论的键，成功时和待发项一起核销。 */
-  letters?: { scope: string; idempotencyKey: string }[]
+  /** 一轮内的结论可能来回变化，每种结论的键保留到它关联的换版项全部核销。 */
+  letters?: { scope: string; idempotencyKey: string; sender?: string | null }[]
 }
 const emptyUpgrades = (): Upgrades => ({ v: 1, items: {} })
 /** 只认整份都对得上形状的(哪一条不对就整份当读不出来)。 */
@@ -279,9 +279,10 @@ function parseUpgrades(raw: string): Upgrades | null {
   if (!Array.isArray(o.letters)) return null
   const letters = []
   for (const entry of o.letters) {
-    const { scope, idempotencyKey } = record(entry)
+    const { scope, idempotencyKey, sender } = record(entry)
     if (!isStr(scope) || !isStr(idempotencyKey) || !/^addon\.summary\.[A-Za-z0-9_-]{21}$/.test(idempotencyKey)) return null
-    letters.push({ scope, idempotencyKey })
+    if (sender !== undefined && sender !== null && !isStr(sender)) return null
+    letters.push({ scope, idempotencyKey, sender })
   }
   return { v: 1, items, letters }
 }
@@ -1262,6 +1263,28 @@ function upgradePending(a: AmadeusPlugin, snap: ReturnType<AddonStoreHost['snaps
   })
 }
 
+/** scope 里只有换版项是八元组，其他行是信里的结论。核销部分换版项后，同一封信重算时也会少掉这些行。
+ *  同一轮再换版只更新 to，保留原来的键，直到这一轮结束。 */
+function pruneSummaryLetters(u: Upgrades): void {
+  if (!u.letters) return
+  u.letters = u.letters.filter((letter) => {
+    let pending = false
+    const parts = letter.scope.split('\n').filter((line) => {
+      const part = parseJson(line)
+      if (!Array.isArray(part) || part.length !== 8) return true
+      const [key, , base, from, , at] = part
+      const item = hasOwn(u.items, key) ? u.items[key] : undefined
+      if (!item || item.base !== base || item.from !== from || item.at !== at) return false
+      pending = true
+      return true
+    })
+    // 旧签名没记下实际写的是哪个起始版本。先完整匹配一次，不能靠删行去猜。
+    if (letter.sender !== undefined) letter.scope = parts.join('\n')
+    return pending
+  })
+  if (!u.letters.length) delete u.letters
+}
+
 /** 这一轮还没写进汇总信的换版里记一条(拓展 → 原插件从哪版到哪版;同一个拓展再换版保留最早的 from,换回 from 就删掉)。
  *  只主窗写;读不出来的原文先另存(updateJson)。记成了 / 本来就是这样 → true;另存不了 / 写不进去 → false。 */
 function noteUpgrade(addonId: string, base: string, from: string, to: string): boolean { // addonId = 记录 key(适配拓展 <拓展>~<原插件>)
@@ -1271,11 +1294,12 @@ function noteUpgrade(addonId: string, base: string, from: string, to: string): b
     if (origin === to) {
       if (!cur) return false
       delete u.items[addonId]
-      if (!Object.keys(u.items).length) delete u.letters
+      pruneSummaryLetters(u)
       return
     }
     if (cur && cur.base === base && cur.from === origin && cur.to === to) return false
     u.items[addonId] = { base, from: origin, to, at: cur?.at ?? Date.now() }
+    if (cur && cur.base !== base) pruneSummaryLetters(u)
   })
 }
 
@@ -1671,6 +1695,7 @@ function sendSummary(): void {
   if (!settled && !waited) { armSummary(Math.max(0, summaryArmedAt + summaryCap() - Date.now())); return }
   const locale = currentLocale()
   const groups: AddonSummaryBase[] = []
+  const visibleFrom = new Map<string, string>()
   const covered: [string, PendingUpgrade][] = []
   /** 信里说了「已做进这一版」的那几对(拓展 × 并入的原插件):发成功后记 told(第 3 期 C5)。 */
   const told: [AmadeusPlugin, AmadeusPlugin][] = []
@@ -1704,6 +1729,7 @@ function sendSummary(): void {
           ...(st.state === 'sample-checking' && st.sample?.kind === 'checking' && st.sample.stalled ? { sampleStalled: true } : {}),
         }
         const bucket = addonSummaryBucket(row)
+        if (bucket || row.notShown) visibleFrom.set(base.id, from)
         if (bucket || row.notShown || row.similar) scopeParts.push(JSON.stringify([base.id, a.id, a.version, bucket, row.notShown, !!row.similar]))
         return [row]
       }),
@@ -1715,18 +1741,17 @@ function sendSummary(): void {
     results.push([base, checkupResult(base, byAddon, snap).result])
   }
   /** 核销:只删此刻还原样是写进信那一条的(拓展卸了的直接删)。 */
-  const forget = (done: readonly [string, PendingUpgrade][], drop: readonly string[], sent?: string): void => {
-    if (!done.length && !drop.length && !sent) return
+  const forget = (done: readonly [string, PendingUpgrade][], drop: readonly string[]): void => {
+    if (!done.length && !drop.length) return
     updateJson<Upgrades>(ADDON_UPGRADES_KEY, parseUpgrades, emptyUpgrades, (x) => {
       let n = 0
-      if (sent && x.letters?.some((l) => l.idempotencyKey === sent)) { delete x.letters; n++ }
       for (const id of drop) if (hasOwn(x.items, id)) { delete x.items[id]; n++ }
       for (const [id, it] of done) {
         const cur = hasOwn(x.items, id) ? x.items[id] : undefined
         if (cur && cur.base === it.base && cur.from === it.from && cur.to === it.to && cur.at === it.at) { delete x.items[id]; n++ }
       }
       if (!n) return false
-      if (!Object.keys(x.items).length) delete x.letters
+      pruneSummaryLetters(x)
     })
   }
   covered.push(...quiet)
@@ -1739,20 +1764,26 @@ function sendSummary(): void {
   summaryPhase = 'sending'
   summarySlow = false
   summaryCovers = new Set([...byBase.values()].map(({ base }) => `${base.id}@${base.version}`))
-  const sender = byBase.size === 1 ? [...byBase.keys()][0] : null
   // 发不出去(引擎还没起来 / 断了):待写的留着,这一轮的原插件接着让位,按退避补发(重新合成);退出了就下次启动再发
   const failed = (): void => { summarySlow = false; summaryPhase = 'retry'; inboxFailed() }
   // 过了期限还没回:不补发这一封,只放开第 1 期那封的排队(deferToSummary),体检一次让它发
   const slow = (): void => { if (summaryPhase !== 'sending') return; summarySlow = true; scheduleCheckup() }
   // 按换版和要记为「说过」的结论分组。语言、遍历顺序不影响重试；新结论不能被原回包核销。
-  for (const [base, result] of results) scopeParts.push(JSON.stringify([base.id, result]))
   for (const [addon, base] of told) scopeParts.push(JSON.stringify([addon.id, base.id, 'merged']))
+  const legacyScope = [...scopeParts, ...results.map(([base, result]) => JSON.stringify([base.id, result]))].sort().join('\n')
+  // 部分核销后 froms 可能变短。保留实际写进信的段落和版本，没写进信的原插件核销后不应改变结论。
+  for (const [base, result] of results) {
+    if (visibleFrom.has(base.id)) scopeParts.push(JSON.stringify([base.id, visibleFrom.get(base.id), base.version, result]))
+  }
   const scope = scopeParts.sort().join('\n')
-  const pending = u.letters?.find((l) => l.scope === scope)
+  const pending = u.letters?.find((l) => l.scope === (l.sender === undefined ? legacyScope : scope))
+  // 收件箱按发件人隔离键。跨插件的信即使只剩一项待核销，补发仍用原来的发件人。
+  const sender = pending?.sender !== undefined ? pending.sender : byBase.size === 1 ? [...byBase.keys()][0] : null
   const idempotencyKey = pending?.idempotencyKey ?? `addon.summary.${nanoid()}`
-  if (!pending) {
+  if (pending?.sender === undefined) {
     u.letters ??= []
-    u.letters.push({ scope, idempotencyKey })
+    if (pending) Object.assign(pending, { scope, sender })
+    else u.letters.push({ scope, idempotencyKey, sender })
     if (!setRaw(ADDON_UPGRADES_KEY, JSON.stringify(u))) { failed(); return }
   }
   void sendInbox(sender, letter.title, letter.body, idempotencyKey, slow).then((ok) => {
@@ -1760,7 +1791,7 @@ function sendSummary(): void {
     summarySlow = false
     summaryPhase = 'done'
     inboxSent()
-    forget(covered, gone, idempotencyKey)
+    forget(covered, gone)
     // 汇总里已经说过的,第 1 期那封按原插件的信不再单发同一个结果
     for (const [base, result] of results) markNotified(base, result)
     for (const [base, mark] of stalledTold) markNotified(base, mark)

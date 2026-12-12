@@ -3,7 +3,7 @@
  * 插件拓展第 2 期第 3 步「换版前先查一遍」(2026-12-09):preswap.ts。
  *  ① 核对规则(纯函数,每一支):听的活动在新版清单里没了(必需 → 会停 / 可有可无 → 少一处)、新版过不了门禁(全停)、
  *     退回低于 extends.minVersion(会停)、暂存包清单读不到 / 旧版清单拿不到 / 拓展没在跑(不知道)、没有任何肯定对不上。
- *  ② 主窗:同一个暂存版本只发一封(没有会停就不发)、落盘读失败先另存;「先别更新」开着才请主进程挡,挡住了信写「先没换上」;
+ *  ② 主窗:同一轮暂存的同一结论只发一封(没有会停就不发)、落盘读失败先另存;「先别更新」开着才请主进程挡,挡住了信写「先没换上」;
  *     不再有会停就放;「不知道」不放(上次记下会停、这次没在跑的拓展照旧算);点过「仍然更新」不再挡;退回不挡;换上了删结论;
  *     这一轮没落定先不判。
  */
@@ -126,8 +126,8 @@ const env = (): AddonPreswapEnv => ({
   inbox: async (sender, title, body) => { if (failInbox) return false; letters.push({ sender, title, body }); return true },
 })
 /** 跑一遍,等 IPC(读暂存包 / 挡 / 放)回来再跑,直到不再变。 */
-async function settle(): Promise<void> {
-  for (let i = 0; i < 6; i++) { runAddonPreswap(env()); await new Promise((r) => setTimeout(r, 0)) }
+async function settle(over: Partial<AddonPreswapEnv> = {}): Promise<void> {
+  for (let i = 0; i < 6; i++) { runAddonPreswap({ ...env(), ...over }); await new Promise((r) => setTimeout(r, 0)) }
 }
 
 beforeEach(() => {
@@ -157,7 +157,7 @@ beforeEach(() => {
 afterEach(() => { resetAddonPreswapForTest(); delete (window as unknown as { tangu?: unknown }).tangu })
 
 describe('② 主窗', () => {
-  it('有会停的:发一封预告信(带名字、原因、换上后才知道的处数、这一版的更新说明),同一个暂存版本只发一次', async () => {
+  it('有会停的:发一封预告信(带名字、原因、换上后才知道的处数、这一版的更新说明),同一个暂存版本的同一结论只发一次', async () => {
     hooks[REQ.id] = [sig('review'), cmd('open') as never]
     await settle()
     expect(letters).toHaveLength(1)
@@ -275,6 +275,65 @@ describe('② 主窗', () => {
     await run()
     expect(inbox.mock.calls[3][3]).not.toBe(keys[0])
   })
+  it('idempotency: staged verdicts A/B/A retry with their own keys across restarts', async () => {
+    const inbox = vi.fn<AddonPreswapEnv['inbox']>().mockResolvedValue(false)
+    await settle({ inbox })
+    hooks = { [OPT.id]: [sig('review')] }
+    retryAddonPreswapLetters()
+    await settle({ inbox })
+    const [a, b] = inbox.mock.calls
+    expect(a[2]).toContain('Review listener')
+    expect(b[2]).toContain('Optional listener')
+    expect(b[3]).not.toBe(a[3])
+    resetAddonPreswapForTest(t.market)
+    hooks = { [REQ.id]: [sig('review')], [OPT.id]: [sig('review', true)] }
+    await settle({ inbox })
+    expect(inbox.mock.calls.map((call) => call[3])).toEqual([a[3], b[3], a[3]])
+  })
+  it('idempotency: a late receipt for staged verdict A never confirms B', async () => {
+    let confirmA!: (ok: boolean) => void
+    const inbox = vi.fn<AddonPreswapEnv['inbox']>().mockImplementationOnce(() => new Promise((resolve) => { confirmA = resolve })).mockResolvedValue(false)
+    await settle({ inbox })
+    hooks = { [OPT.id]: [sig('review')] }
+    await settle({ inbox })
+    confirmA(true)
+    await Promise.resolve()
+    const cur = readAddonPreswap(BASE.id)
+    expect(cur).toMatchObject({ kind: 'ok', value: { stop: [{ id: OPT.id }] } })
+    expect(cur.kind === 'ok' && cur.value.notified).toBeFalsy()
+    expect(inbox).toHaveBeenCalledTimes(2)
+    resetAddonPreswapForTest(t.market)
+    await settle({ inbox })
+    expect(inbox.mock.calls[2][3]).toBe(inbox.mock.calls[1][3])
+    hooks = { [REQ.id]: [sig('review')], [OPT.id]: [sig('review', true)] }
+    await settle({ inbox })
+    expect(readAddonPreswap(BASE.id)).toMatchObject({ kind: 'ok', value: { notified: true } })
+    expect(inbox).toHaveBeenCalledTimes(3)
+  })
+  it('idempotency: a confirmed warning does not suppress a different reason in the same stage', async () => {
+    t.staged = stagedInfo([])
+    await settle()
+    hooks[REQ.id] = [sig('done')]
+    await settle()
+    expect(letters).toHaveLength(2)
+    expect(letters[1].body).toContain('「done」')
+  })
+  it('idempotency: an unscoped legacy receipt cannot confirm the latest staged verdict', async () => {
+    // 旧版写回的 stop 可以已经是 B，而键和回执仍是 A 的。
+    const oldKey = 'addon.preswap.' + 'a'.repeat(21)
+    localStorage.setItem(ADDON_PRESWAP_PREFIX + BASE.id, JSON.stringify({
+      v: 1, item: 'store-fc', version: '1.3.4', rollback: false, at: 1, later: 0, partial: [],
+      stop: [{ id: OPT.id, name: OPT.name, reasons: [{ kind: 'event-gone', event: 'review' }] }],
+      idempotencyKey: oldKey, notified: true,
+    }))
+    hooks = { [OPT.id]: [sig('review')] }
+    const inbox = vi.fn<AddonPreswapEnv['inbox']>().mockResolvedValue(true)
+    await settle({ inbox })
+    resetAddonPreswapForTest(t.market)
+    await settle({ inbox })
+    expect(inbox).toHaveBeenCalledTimes(1)
+    expect(inbox.mock.calls[0][3]).not.toBe(oldKey)
+  })
   it('idempotency: toggling a warning off and on keeps the staged letter in flight', async () => {
     const inbox = vi.fn<AddonPreswapEnv['inbox']>(() => new Promise(() => {}))
     const run = async () => {
@@ -342,6 +401,7 @@ describe('② 主窗', () => {
       await run()
       expect(t.holds).toEqual([]); expect(t.market!.items[0].addonHold?.version).toBe('1.3.4')
       expect(readAddonPreswap(BASE.id)).toMatchObject({ kind: 'ok', value: { stop: [{ id: REQ.id }] } })
+      expect(letters).toHaveLength(1) // 只沿用上次的「会停」，没有新的核对结论
       expect(t.stagedCalls).toBe(1)
       // 30 秒后再读一次;读到了、拓展也被关了 → 照常判(放行)
       t.staged = stagedInfo(['done']); wanted.delete(REQ.id)
