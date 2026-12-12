@@ -4,6 +4,7 @@
 const electron = require('./lib/launch-electron.cjs')
 const { startStubEngine } = require('./lib/stub-engine.cjs')
 const { enterSpace } = require('./lib/uiux-electron.cjs')
+const { aimAtSketch, reducedCheckboxMotion } = require('./lib/intelligent-ui-probes.cjs')
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), assert = require('node:assert/strict'), crypto = require('node:crypto')
 const ROOT = path.resolve(__dirname, '..'), OUT = path.join(ROOT, 'outputs/intelligent-ui')
 const fixtures = require('./fixtures/intelligent-ui.json')
@@ -481,7 +482,7 @@ async function main() {
         await card.waitFor()
         check(`confirmed inputs survive reload (${theme})`, await fields.nth(2).inputValue() === '2028-02-29' &&
           await card.locator('select').inputValue() === 'art' && await card.locator('input:checked').count() === 2)
-        if (dark) check('reduced motion removes checkbox transitions', await boxes.first().evaluate(el => getComputedStyle(el.parentElement).transitionDuration === '0s'))
+        if (dark) check('reduced motion removes checkbox transitions that move or scale', await boxes.evaluateAll(reducedCheckboxMotion))
         for (const width of [320, 375, 768]) {
           for (const [name, c] of [['form', card], ['sources', refs]]) {
             const fits = await c.evaluate((el, { width, dark }) => {
@@ -657,16 +658,14 @@ async function main() {
     // over its iframe. The wheel fires inside the frame, so the chat used to keep following and snapped back to the
     // bottom on the next growth (12-11). The card runtime forwards the gesture; growth below must now leave the reader be.
     if (!evidence) {
-      const frame = win.locator('iframe.sketch-frame').first()
-      await frame.waitFor()
-      await win.waitForTimeout(500)
-      const box = await frame.boundingBox()
-      const gap = () => win.evaluate(() => { const el = document.querySelector('.t2-stream'); return Math.round(el.scrollHeight - el.scrollTop - el.clientHeight) })
-      const hit = await win.evaluate(([x, y]) => document.elementFromPoint(x, y)?.tagName, [box.x + box.width / 2, box.y + box.height / 2])
-      assert.ok(hit === 'IFRAME' && await gap() < 40, `setup: following the bottom with the pointer over the Sketch (hit=${hit})`)
-      await win.mouse.move(box.x + box.width / 2, box.y + box.height / 2); await win.mouse.wheel(0, -600); await win.waitForTimeout(400)
+      // The outer frame receives the hit in the chat. Its nested frame renders the fixture.
+      const frame = win.locator('.t2-stream:visible [data-sketch-call-id="sk-old"] iframe.sketch-frame')
+      await frame.contentFrame().frameLocator('iframe').getByText('Legacy Sketch still renders', { exact: true }).waitFor({ state: 'attached' })
+      const gap = () => frame.evaluate(el => { const s = el.closest('.t2-stream'); return Math.round(s.scrollHeight - s.scrollTop - s.clientHeight) })
+      await aimAtSketch(frame, win.mouse, poll)
+      await win.mouse.wheel(0, -600); await win.waitForTimeout(400)
       const up = await gap()
-      await win.evaluate(() => { const d = document.createElement('div'); d.id = 'grow-probe'; d.style.height = '400px'; document.querySelector('.t2-stream-inner').appendChild(d) })
+      await frame.evaluate(el => { const d = document.createElement('div'); d.id = 'grow-probe'; d.style.height = '400px'; el.closest('.t2-stream-inner').appendChild(d) })
       await win.waitForTimeout(400)
       const after = await gap()
       await win.evaluate(() => document.getElementById('grow-probe')?.remove())
@@ -810,7 +809,7 @@ async function main() {
       await new Promise(resolve => app.on('close', resolve))
     }
   } catch (error) {
-    if (win) await win.screenshot({ path: path.join(OUT, 'failure.png') }).catch(() => {})
+    if (win) await win.screenshot({ path: path.join(OUT, process.argv.includes('--inputs-only') ? 'inputs-failure.png' : 'failure.png') }).catch(() => {})
     throw error
   } finally { await app.close().catch(() => {}); await stub.close(); fs.rmSync(home, { recursive: true, force: true }) }
 }
