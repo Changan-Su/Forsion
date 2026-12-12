@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { app } from 'electron'
 import { isDevMode } from '../forsionHome'
+import { publishSyncRootConfig } from '../syncRootAdmission'
 import { loadTanguCreds } from '../forsionAuth'
 import { forsionAccountId } from '../../shared/forsionAccount'
 import type { OnlineVaultRef } from '@amadeus-shared/ipc'
@@ -398,6 +399,22 @@ function allEntrySyncFrom(stored: StoredConfig, accounts = strictCloudAccounts(s
   return [stored, legacy, ...extras, ...Object.values(accounts)].flatMap((owner) => entrySyncListStrict(owner?.entrySync))
 }
 
+// Recovery must use the raw registry, before account selection, masking,
+// removal of missing vaults or realpath de-duplication.
+export function recoveryVaultRoots(raw: unknown): { roots: string[]; contentVault?: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw Error('amadeus-config-malformed')
+  const stored = raw as StoredConfig
+  if (stored.vaultRegistryRecoveryPending || !validVaultRegistry(stored)) throw Error('amadeus-config-unreadable')
+  const accounts = strictCloudAccounts(stored)
+  const roots = allEntrySyncFrom(stored, accounts).map(e => e.vaultRoot)
+  for (const owner of [stored, stored.legacyCloudState, ...legacyExtras(stored)!, ...Object.values(accounts)]) {
+    if (owner) roots.push(...(storedOwnership(owner)?.entryRoots ?? []))
+  }
+  for (const v of stored.vaults ?? []) roots.push(v.root)
+  for (const root of [stored.lastVault, stored.localVault, stored.syncVault]) if (root !== undefined) roots.push(root)
+  return { roots, contentVault: syncVaultRoot(stored) }
+}
+
 /** 一次严格读的快照(旧 remotesync 用,H3):当前账号那份配置(同 readConfig 的形状),加上盘上**所有**条目同步登记 ——
  *  每个账号的、待认领的每一份老字段,都从这同一次读来。
  *  没有文件 = 空配置;读不了 / 不是 JSON 对象 / 名单形状读不懂 → 抛固定码(读失败 ≠ 没有条目同步)。不走缓存。 */
@@ -645,16 +662,18 @@ async function replaceStored(out: StoredConfig, canCommit?: () => boolean): Prom
   let committed = false
   try {
     await fs.writeFile(tmp, JSON.stringify(out, null, 2), 'utf8')
-    if (canCommit) {
-      // No event-loop gap between the final check and the guarded commit.
-      if (!canCommit()) return false
-      renameSync(tmp, file)
-    } else {
-      await fs.rename(tmp, file)
-    }
-    committed = true
-    commitCache(cached)
-    return true
+    return await publishSyncRootConfig(async () => {
+      if (canCommit) {
+        // No event-loop gap between the final check and the guarded commit.
+        if (!canCommit()) return false
+        renameSync(tmp, file)
+      } else {
+        await fs.rename(tmp, file)
+      }
+      committed = true
+      commitCache(cached)
+      return true
+    })
   } finally {
     if (!committed) await fs.rm(tmp, { force: true }).catch(() => {})
   }
@@ -840,7 +859,7 @@ export function quarantineCorruptConfig(): Promise<string | null> {
     try { raw = await fs.readFile(file, 'utf8') } catch { return null } // 读不了 / 没有:不是「内容坏了」
     if (!brokenContent(raw)) return null
     const to = `${corruptConfigPrefix(file)}${new Date().toISOString().replace(/[:.]/g, '-')}`
-    try { await fs.rename(file, to) } catch { return null }
+    try { await publishSyncRootConfig(() => fs.rename(file, to)) } catch { return null }
     commitCache({ vaultRegistryRecoveryPending: true })
     return path.basename(to)
   })

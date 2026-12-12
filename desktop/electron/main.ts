@@ -2,6 +2,7 @@ import { skillsShHits, skillsShRef } from '../../tangu-agent/src/contracts/skill
 import type { WindowDropPoint, WindowView } from '../shared/windowDrop'
 import { applyMcpSnapshot, mergeMcpImport, parseMcpInput } from '../shared/mcpConfig'
 import { assertMarketplaceRequirements } from '../shared/marketplace'
+import { pickRecoveryDestination } from './recoveryDestination'
 import { mergeSyncContent,withContentWriteLock,contentSyncOwnership,contentSyncOwnershipV2,contentSyncOwnedStrict,agentContentHooks,recoverHumanRows,CONTENT_MERGE_FAMILIES,CONTENT_SETTINGS_PARTITION,MIRROR_RETIRE } from './contentSyncHost'
 import { createLegacyHumanGate,gateLegacyContentSync } from './legacyHumanGate'
 /** 卡三 §7:旧的账号级内容同步跟不上 Human 库时的最低 Extend 版本闸(记录在 forsionHome;装载 Extend 时记下实际版本)。 */
@@ -4280,7 +4281,8 @@ app.whenReady().then(async () => {
         mirrorRetire: MIRROR_RETIRE, // 智库同步第 3 步:认 ownership 的 mirrorRetired(只停镜像)
         agentFiles: agentHooks,
         // 卡三:找回区「放回被换掉的那几条」、小组件删除意图、发布前记最低 Extend 版本
-        recoverRows: (o) => recoverHumanRows(tanguDataDir(), contentAccountId, o),
+        recoverRowsCapabilities: { expectSettingsIdentity: true },
+        recoverRows: (o) => recoverHumanRows(tanguDataDir, contentAccountId, o),
         widgetPurgeIntents: () => agentHooks.widgetPurgeIntents(),
         retireLegacyHuman: (o) => legacyHumanGate.retire(o),
         withWriteLock:(path,commit)=>withContentWriteLock(path,tanguDataDir(),commit),
@@ -4781,6 +4783,16 @@ app.whenReady().then(async () => {
       path,
       isDirectory: await stat(path).then((s) => s.isDirectory()).catch(() => false),
     })))
+  })
+
+  // Pick only. Recovery verifies sync roots and creates the file exclusively.
+  ipcMain.handle('dialog:pickNewFile', async (e, name: string) => {
+    if (!isTrustedSender(e)) throw new Error('forbidden')
+    const win = BrowserWindow.fromWebContents(e.sender) ?? mainWindow
+    return pickRecoveryDestination(name, defaultPath => {
+      const opts = { title: mt('main.dialog.export'), defaultPath }
+      return win ? dialog.showSaveDialog(win, opts) : dialog.showSaveDialog(opts)
+    })
   })
 
   // 另存为文本文件(导出日志等):弹系统保存框,用户选位置后写盘。canceled → { ok:false }。

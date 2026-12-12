@@ -129,7 +129,7 @@ export interface BindingView {
 }
 /** failures = 单文件出错的;skipped = 扫不到的和太大被拒的;held = 等你定的(-1 = 读不出,当有)。三个都是 0 才算这一轮干净(E4-15)。
  *  deferred(Extend 12-09 起)= 传输途中云端 / 本机又变了、留给下一轮的文件数;有它时 Extend 把 completed 记成 false。 */
-export interface LastRoundView { startedAt: number; endedAt: number; completed: boolean; failures: number; skipped: number; held: number; deferred?: number }
+export interface LastRoundView { startedAt: number; endedAt: number; completed: boolean; failures: number; skipped: number; held: number; deferred?: number; conflicts?: number }
 
 /** 接手 D(旧网盘同步)撞上占用、封着不交还时(H 的 fix/sync-takeover-d-hold):inUseBy = 占着的那条(可能没有);
  *  接手收尾(done / reverted / refused)以后不再带这两项。 */
@@ -177,20 +177,31 @@ export interface VaultSyncGet {
   serverCaps: { vaults: boolean; realMove: boolean }
   sealed: { agents: true; plugins: true }
   takeover: TakeoverView[]
-  recoveryCount: number
+  recoveryCount: number | null
+  recoveryError?: string
   /** 能不能在线打开(E 已承诺、还没合):不为 true = 不画成能点的「在线打开」;不在 = 不知道,照今天。 */
   onlineCapable?: boolean
   /** 镜像退役那本账(E 已承诺、还没合),见 MirrorRetireView。 */
   mirrorRetire?: MirrorRetireView
-  /** 卡三「我的资料」那一行(Extend feat/human-kind-unit,还没合):宿主声明了 contentSync.libraryKinds 才带;没有 = 不画这一行。 */
+  /** 卡三「我的资料」那一行:宿主声明了 contentSync.libraryKinds 才带;没有 = 不画这一行。 */
   kinds?: KindsView
 }
 
 // ── 卡三:「我的资料」(human 文件夹)接进新同步。形状照 Extend 的 src/core/vaultSync.ts(HumanKindView),两边同改 ──
 /** 没在跑的原因;认不得的码按「暂时没在同步」写,不留空。 */
 export type HumanReason = 'legacy_active' | 'legacy_unreadable' | 'migration_pending' | 'b_unreadable' | 'server_unsupported' | 'root_missing' | 'root_changed'
-  | 'root_overlap' | 'owner_mismatch' | 'generation_changed' | 'state_unreadable' | 'not_signed_in' | 'server_unreachable'
+  | 'root_overlap' | 'owner_mismatch' | 'generation_changed' | 'state_unreadable' | 'not_signed_in' | 'server_unreachable' | 'host_unsupported' | 'ledger_lost'
+export type HumanAction = 'cloud' | 'both' | 'claim' | 'resume'
+export type HumanHold = 'base-missing' | 'base-dropped' | 'unmergeable' | 'ticket-pending' | 'settings-ambiguous' | 'settings-changed'
 export interface HumanKindView {
+  minExtend?: string
+  held?: Array<{ path: string; ref: HeldRef; reason: HumanHold; actions: HumanAction[]; canSaveOriginal: boolean }>
+  deletes?: { count: number; latched: boolean; token: string; items: Array<{ path: string; side: 'cloud' | 'local' }> } | null
+  pauseRef?: HeldRef
+  actions?: HumanAction[]
+  recovering?: 'cloud' | 'both'
+  settingsIssue?: 'settings_unavailable' | 'settings_changed'
+  widgetIssue?: 'widget_intents_unreadable'
   id: 'kind-human'
   /** running = 在跑;off = 用户关着(只留这台);paused = 整库暂停(paused 写原因);waiting = 没在跑,看 reason。 */
   state: 'running' | 'off' | 'paused' | 'waiting'
@@ -238,6 +249,14 @@ export type HeldAction = 'local' | 'cloud' | 'both' | 'newer'
 /** E-11 第 3 条:newer 判不出的照旧放着,算进 cannotDecide。 */
 export interface VaultSyncResolveAllResult { resolved: number; cannotDecide: number; stale: number; failed: number; recoveryEventIds: string[] }
 
+export type HumanOriginal = { eventId: string } | { ref: HeldRef }
+export type HumanRecoveryArgs =
+  | { eventId: string; action: 'view' | 'recoverRows' }
+  | (HumanOriginal & { action: 'saveOriginal'; destination: string })
+export type HumanRecoveryResult =
+  | { path: string; text: string }
+  | { path: string; restored: number; skipped: number }
+  | { path: string; saved: true }
 export interface RecoveryEventView {
   eventId: string
   bindingId: string
@@ -247,7 +266,8 @@ export interface RecoveryEventView {
   hash: string
   size: number
   at: number
-  reason: 'held-resolve' | 'pair-newer' | 'local-delete'
+  reason: 'held-resolve' | 'pair-newer' | 'local-delete' | 'first-contact' | 'conflict' | 'use-cloud' | 'merge-both' | 'legacy-held'
+  actions?: Array<HumanRecoveryArgs['action']>
 }
 
 /** 只读状态(vaultsync:status):一个绑定一条。 */

@@ -35,6 +35,7 @@ import { remoteReportProblems, SYNC_RECORD_MAX_FAILED, type SyncTarget } from '.
 import { appendSyncRecord } from './syncRecordsIpc'
 import { createLegacyGate, type LegacyGate, type LegacyGateState } from './remotesync/legacySeal'
 import { createSyncTargetsStore } from './syncTargetsStore'
+import { publishSyncRootConfig } from './syncRootAdmission'
 
 export interface RemoteSyncConfig {
   /** penzor = Forsion 云端:实现住在 Forsion Extend(remotesync/backends.ts 注册点),这里只保留配置形状。 */
@@ -114,15 +115,16 @@ function saveConfig(patch: Partial<RemoteSyncConfig> | ((cur: RemoteSyncConfig) 
     const cur = await loadConfig()
     const next = { ...cur, ...(typeof patch === 'function' ? patch(cur) : patch) }
     await fs.mkdir(app.getPath('userData'), { recursive: true }).catch(() => {})
-    if (loadBroken) {
-      // 读不了的那份原样挪开留着(里面可能有凭据),再写新的。挪不开(文件已经不在除外)就不写:覆盖写会把它截掉
-      try { await fs.rename(configFile(), `${configFile()}.unreadable-${Date.now()}`) } catch (e) {
-        if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') throw new Error('remotesync-config-move-aside-failed')
+    await publishSyncRootConfig(async () => {
+      if (loadBroken) {
+        // 读不了的那份原样挪开留着(里面可能有凭据),再写新的。挪不开(文件已经不在除外)就不写:覆盖写会把它截掉
+        try { await fs.rename(configFile(), `${configFile()}.unreadable-${Date.now()}`) } catch (e) {
+          if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') throw new Error('remotesync-config-move-aside-failed')
+        }
+        loadBroken = false
       }
-      loadBroken = false
-    }
-    // ponytail: 凭据明文落 userData(与 amadeus-config 同一惯例);要更强上 safeStorage
-    await fs.writeFile(configFile(), JSON.stringify(next, null, 2), 'utf8')
+      await fs.writeFile(configFile(), JSON.stringify(next, null, 2), 'utf8')
+    })
     cache = next // 写成了才进缓存:写失败时界面别显示一份没存下的配置
     return next
   })
@@ -651,6 +653,7 @@ const syncTargetsFile = (): string =>
   path.join(app.getPath('userData'), isDevMode() ? 'sync-targets.dev.json' : 'sync-targets.json')
 /** 宿主的「同步到哪」存档(凭据只在主进程里)。syncTargets.ts 与这里共用一份。 */
 export const syncTargetsStore = createSyncTargetsStore(syncTargetsFile)
+export const syncConfigPaths = () => ({ legacy: configFile(), targets: syncTargetsFile() })
 
 let gate: LegacyGate | null = null
 function legacyGate(): LegacyGate {
@@ -723,7 +726,7 @@ async function writeAutoSyncBack(strict: Awaited<ReturnType<typeof readLegacyCon
   const mode = (await fs.stat(file)).mode & 0o777
   const tmp = `${file}.tmp-${process.pid}-${Date.now()}`
   await fs.writeFile(tmp, JSON.stringify(obj, null, 2), { encoding: 'utf8', mode })
-  await fs.rename(tmp, file)
+  await publishSyncRootConfig(() => fs.rename(tmp, file))
   cache = { ...DEFAULT_CONFIG, ...(obj as unknown as RemoteSyncConfig) }
   loadBroken = false
   resetTimer(cache)
@@ -942,7 +945,7 @@ export const legacyRemoteSync = {
           const mode = (await fs.stat(file)).mode & 0o777
           const tmp = `${file}.tmp-${process.pid}-${Date.now()}`
           await fs.writeFile(tmp, JSON.stringify(obj, null, 2), { encoding: 'utf8', mode })
-          await fs.rename(tmp, file)
+          await publishSyncRootConfig(() => fs.rename(tmp, file))
           cache = { ...DEFAULT_CONFIG, ...(obj as unknown as RemoteSyncConfig) }
           loadBroken = false
           resetTimer(cache)
