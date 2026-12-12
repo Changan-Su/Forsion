@@ -366,6 +366,7 @@ async function runOpenAiCompatStream(opts: StreamOpts, guard: StreamIdleGuard): 
   // 可选字段必须在字面量里预置类型,否则后面按需赋值会 TS2339。
   const usage: {
     prompt_tokens: number;
+    prompt_estimated?: boolean;
     completion_tokens: number;
     cached_tokens?: number;
     cache_write_tokens: number;
@@ -440,7 +441,7 @@ async function runOpenAiCompatStream(opts: StreamOpts, guard: StreamIdleGuard): 
         // 上游**没报**缓存量 → 保持 undefined:报了 0(这次真没命中)与根本没报是两件事,
         // 都归 0 就把「这家网关不转发缓存字段」洗成了「命中率 0%」,命中率报表整片失真。
         if (typeof cached === 'number') usage.cached_tokens = cached;
-        const written = json.usage.cache_creation_input_tokens ?? json.usage.prompt_cache_write_tokens;
+        const written = json.usage.cache_creation_input_tokens ?? json.usage.prompt_cache_write_tokens ?? json.usage.prompt_tokens_details?.cache_write_tokens;
         if (typeof written === 'number' && written > 0) usage.cache_write_tokens = written;
         // chat-completions 的隐藏思考量(DeepSeek/GLM/Qwen 走这条路);此前整条链路不解析 → 计量盲区。
         // 与 cached_tokens 同一条极性:上游报了就赋值(**含 0**),没报保持 undefined。
@@ -455,6 +456,7 @@ async function runOpenAiCompatStream(opts: StreamOpts, guard: StreamIdleGuard): 
     usage.completion_tokens = Math.ceil(content.length / 4);
   }
   if (usage.prompt_tokens === 0) {
+    usage.prompt_estimated = true;
     try {
       usage.prompt_tokens = Math.ceil(JSON.stringify((payload as any).messages || []).length / 4);
     } catch {

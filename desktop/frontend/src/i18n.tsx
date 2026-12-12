@@ -1171,7 +1171,7 @@ const zh: Dict = {
   // 设置 → 主题:自定义取色
   'settings.theme.system': '跟随系统',
   'settings.theme.modeLocked': '该主题固定跟随系统明暗',
-  'settings.theme.modeLockedHint': 'Glass 等主题的明暗由系统决定，不可手动切换。',
+  'settings.theme.modeLockedHint': '该主题的明暗由系统决定，不可手动切换。',
   'settings.theme.zoomLabel': '界面大小',
   'settings.theme.zoomHint': '缩放整个界面，当前 {percent}%。也可用 ⌘/Ctrl + ＋/− 按 10% 微调。',
   'settings.theme.zoomPresetLabel': '界面大小预设',
@@ -1259,6 +1259,7 @@ const zh: Dict = {
   'settings.theme.skin.zhi': '雾蓝',
   'settings.theme.skin.sage': '苔绿',
   'settings.theme.skin.ink': '墨色',
+  'settings.theme.skin.genesis2': 'Genesis 2.0',
   'settings.theme.skin.custom': '自定义',
   // 设置分类导航(P2 Obsidian 两栏)
   'settings.group.appearance': '界面',
@@ -3050,7 +3051,7 @@ const en: Dict = {
   // Settings → Theme: custom seed
   'settings.theme.system': 'Follow system',
   'settings.theme.modeLocked': 'This theme follows the system appearance',
-  'settings.theme.modeLockedHint': 'Themes like Glass take light/dark from the system; it can’t be switched manually.',
+  'settings.theme.modeLockedHint': 'This theme takes light/dark from the system; it can’t be switched manually.',
   'settings.theme.zoomLabel': 'Interface size',
   'settings.theme.zoomHint': 'Scales the whole interface. Currently {percent}%. You can also fine-tune it in 10% steps with ⌘/Ctrl + +/−.',
   'settings.theme.zoomPresetLabel': 'Interface size presets',
@@ -3138,6 +3139,7 @@ const en: Dict = {
   'settings.theme.skin.zhi': 'Mist',
   'settings.theme.skin.sage': 'Sage',
   'settings.theme.skin.ink': 'Ink',
+  'settings.theme.skin.genesis2': 'Genesis 2.0',
   'settings.theme.skin.custom': 'Custom',
   // Settings nav groups (P2 Obsidian two-column)
   'settings.group.appearance': 'Interface',

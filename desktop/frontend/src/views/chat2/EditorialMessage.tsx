@@ -38,9 +38,11 @@ import { QuotePreview, QuoteTile, findQuoteSource } from './QuoteTile'
 import { VoiceBubble } from '../../components/VoiceBubble'
 import { InlineFiles } from '../../components/InlineFiles'
 import { ChatIntelligentUi } from '../../components/WidgetHost'
+import { CarryReceipt } from '../../components/intelligentUiCarry'
 import { SketchCards } from '../../components/SketchCard'
 import { PluginToolCard, useToolCardOf, type ToolCardClaim } from '../../components/PluginToolCard'
 import { HostWebCard, LocalWebCard, isHtmlFile, planWebCards, useSessionCwd, webCardsHere, type WebCardSpec } from './WebCards'
+import { BoardCard, planBoardCards, type BoardCardSpec } from './BoardCards'
 import { sketchFence } from '../../amadeus/blocks/sketch/format'
 import { streamingArgString } from '../streamingWrite'
 import { SystemPromptBlock } from '../../components/SystemPromptBlock'
@@ -63,6 +65,9 @@ registerMessages({
   'chat.approval.pointerN': { zh: '{n} 项操作等你批准 · 在输入框上方', en: '{n} actions are waiting for your approval · above the input box' },
   'chat.inquiry.updateAnswered': { zh: '你答了「{q}」', en: 'You answered “{q}”' },
   'chat.inquiry.updateNone': { zh: '「{q}」没等到回答', en: 'No answer to “{q}”' },
+  'chat.inquiry.answerQuote': { zh: '回答：{q}', en: 'Answered: {q}' },
+  'chat.inquiry.answerQuoteMany': { zh: '回答了 {n} 个问题', en: 'Answered {n} questions' },
+  'chat.inquiry.noAnswerQuote': { zh: '没回答：{q}', en: 'Not answered: {q}' },
   'chat.inquiry.pointer': { zh: '有问题等你回答 · 在输入框上方', en: 'A question is waiting for your answer · above the input box' },
   'chat.inquiry.expiredLine': { zh: '提问已过期 · {q}', en: 'Question expired · {q}' },
   'chat.inquiry.pointerN': { zh: '{n} 个问题等你回答 · 在输入框上方', en: '{n} questions are waiting for your answer · above the input box' },
@@ -139,11 +144,20 @@ export type OrderedToolPart =
   | { t: 'pluginSettings'; event: ToolEvent }
   | { t: 'pluginCard'; event: ToolEvent; claim: ToolCardClaim }
   | { t: 'web'; event: ToolEvent; spec: WebCardSpec }
+  | { t: 'board'; event: ToolEvent; spec: BoardCardSpec }
   | { t: 'git'; events: ToolEvent[] }
 
 /** 直播中还没收口的 sketch 调用 → 草稿卡(10-09,对标 ChatGPT Intelligent UI 边生成边渲染):tool_stream 已把参数增量
  *  累进 ev.arguments,这里从半截 JSON 里把 html 解出来。只在**直播**里算(live):历史 / 中断的未完成调用照旧不画幻影卡。 */
 /** 用户气泡的正文:开头的斜杠命令画成一枚(和输入框里同一枚,见 ./composerTokens)。 */
+
+/** 多题回答气泡里每行的问题简称:取第一句、最多 24 个字(按码点截,半个表情不留)。 */
+function shortQuestion(q: string): string {
+  const first = q.split(/[。？?！!\n]/)[0].trim() || q.trim()
+  const cps = [...first]
+  return cps.length > 24 ? cps.slice(0, 24).join('') + '…' : first
+}
+
 function UserText({ text }: { text: string }) {
   const lead = leadingCommand(text)
   return lead ? <><span className="t2-cmd">{lead.cmd}</span><WikiText text={lead.rest} /></> : <WikiText text={text} />
@@ -167,8 +181,9 @@ const failedIntelligentUi = (ev: ToolEvent): boolean => ev.name === 'intelligent
  * 前后的工具各成一组;没认领的(运行中、出错、插件停用 / 重载)照旧是通用记录。
  * webOf=本地网页卡 / 服务卡(WebCards.planWebCards):工具行留着,卡排在这一段工具的最后 —— 不切开工具组,
  * 卡自己判定不画时(文件在 Vite 项目里、地址还没认出、不是本机会话)不留下两截工具组。
+ * boardOf=白板卡(BoardCards.planBoardCards):同网页卡,排在这一段工具的最后。
  */
-export function partitionToolSegment(events: ToolEvent[], sketches?: SketchItem[], live = false, cardOf?: (ev: ToolEvent) => ToolCardClaim | undefined, webOf?: (ev: ToolEvent) => WebCardSpec | undefined): OrderedToolPart[] {
+export function partitionToolSegment(events: ToolEvent[], sketches?: SketchItem[], live = false, cardOf?: (ev: ToolEvent) => ToolCardClaim | undefined, webOf?: (ev: ToolEvent) => WebCardSpec | undefined, boardOf?: (ev: ToolEvent) => BoardCardSpec | undefined): OrderedToolPart[] {
   const sketchByCall = new Map((sketches || []).map((item) => [item.callId, item]))
   const parts: OrderedToolPart[] = []
   const webs: OrderedToolPart[] = []
@@ -213,6 +228,8 @@ export function partitionToolSegment(events: ToolEvent[], sketches?: SketchItem[
     if (isMarketplaceTool(ev) && ev.done && !ev.isError) { flushTools(); parts.push({ t: 'marketplace', event: ev }); continue }
     const web = webOf?.(ev)
     if (web) webs.push({ t: 'web', event: ev, spec: web })
+    const board = boardOf?.(ev)
+    if (board) webs.push({ t: 'board', event: ev, spec: board })
     const sketch = sketchByCall.get(ev.id) ?? (live ? draftSketchOf(ev) : undefined)
     if (!sketch) continue
     flushTools()
@@ -471,6 +488,8 @@ export interface MessageHandlers {
   onInsertNote?: (text: string) => void
   /** 插件结果卡片的 call.quote:挂成这块输入框上方的引用卡(同划线「引用」)。不传 → 退回主对话的输入框。 */
   onQuote?: (text: string) => void
+  /** 原生卡的 compose 动作(#1086 03b):文字接到这段对话输入框已有内容的后面,不发送。只读视图不传 → 按钮不可用。 */
+  onCompose?: (text: string) => void
   /** 回答失败后「重试」:同 /retry(从最后一条用户消息重发)。只读视图不传 → 不出按钮。 */
   onRetry?: () => void
   /** 「继续生成」:不删,发 <turn_resume> 接着写(store.continueRun)。这一轮有产出时才露出;只读视图不传。
@@ -779,6 +798,9 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
     return new Map([...planWebCards(msg.toolEvents, webCwd)].filter(([, w]) => w.kind !== 'local' || !shown.has(w.path)))
   }, [webHere, msg.toolEvents, msg.displayFiles, webCwd])
   const webOf = useCallback((ev: ToolEvent) => webPlan.get(ev.id), [webPlan])
+  // 白板卡:每块被写过的板一张,挂在对它的最后一次成功写之后
+  const boardPlan = useMemo(() => planBoardCards(msg.toolEvents), [msg.toolEvents])
+  const boardOf = useCallback((ev: ToolEvent) => boardPlan.get(ev.id), [boardPlan])
   // 待办清单的「进行中」只在这一段还在流式、且会话的 run 还活着时转圈:停止 / 出错 / 断流后的孤儿气泡都不转。
   // steer 切段时 turn_boundary 把清单带进新段,跑着的那份在新段上转;旧段已 done,只留快照。
   const todoLive = useApp((s) => msg.status === 'streaming' && !!msg.todos?.length && (!runSid || !!s.runningBySession[runSid]))
@@ -866,14 +888,28 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
     if (msg.content.startsWith(INQUIRY_UPDATE_OPEN)) {
       const rows = parseInquiryUpdate(msg.content)
       return (
-        <div ref={rootRef} className="t2-sys t2-apv-update" data-inquiry-update={rows.length}>
-          {rows.map((r) => (
-            <div key={r.callId} className="t2-apv-update-row" data-status={r.answered ? 'approved' : 'rejected'}>
-              {r.answered ? <CircleCheck size={12} /> : <CircleX size={12} />}
-              <span className="t2-apv-update-what is-question" title={r.question}>{t(r.answered ? 'chat.inquiry.updateAnswered' : 'chat.inquiry.updateNone', { q: r.question })}</span>
-              {r.answered && <span className="t2-apv-update-preview" title={r.answer}>{r.answer}</span>}
-            </div>
-          ))}
+        // 12-11 用户选 A(方案页 docs/ToBeImproved/Chat细节美化方案_2026-12-11/answered.html):这是你的回答,画在你说话的位置 ——
+        // 右侧气泡只放答案,上方一行小灰字引用问题(悬停看全文);没答的题只留一行灰字。别改回通栏居中的系统行。
+        <div ref={rootRef} className="t2-userwrap t2-inquiry-answer" data-inquiry-update={rows.length}>
+          <div className="t2-user-col">
+            {(() => {
+              const answered = rows.filter((r) => r.answered)
+              const missed = rows.filter((r) => !r.answered)
+              return <>
+                {answered.length > 0 && <div className="t2-inquiry-quote" title={answered.map((r) => r.question).join('\n')}>
+                  <CornerUpLeft size={11} aria-hidden="true" />
+                  <span>{answered.length === 1 ? t('chat.inquiry.answerQuote', { q: answered[0].question }) : t('chat.inquiry.answerQuoteMany', { n: answered.length })}</span>
+                </div>}
+                {answered.length > 0 && <div className="t2-user t2-inquiry-bubble">
+                  {/* 长答案(粘贴的多行)和普通消息一样折叠 */}
+                  <UserFold lines={answered.reduce((n, r) => n + r.answer.split('\n').length, 0)}>
+                    {answered.length === 1 ? answered[0].answer : answered.map((r) => <div key={r.callId}>{shortQuestion(r.question)} → {r.answer}</div>)}
+                  </UserFold>
+                </div>}
+                {missed.map((r) => <div key={r.callId} className="t2-inquiry-quote is-missed" title={r.question}><span>{t('chat.inquiry.noAnswerQuote', { q: r.question })}</span></div>)}
+              </>
+            })()}
+          </div>
         </div>
       )
     }
@@ -1006,6 +1042,8 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
             </UserFold>
           </div>
           )}
+          {/* 这条消息随发带给模型的卡片勾选(#1097):引擎回执写进了上下文的卡;没回执的照实说没确认 */}
+          {msg.uiCarry && <CarryReceipt carry={msg.uiCarry} />}
           {/* 用户消息只有「没发出去」那条(ChatView 的 failedSends)传 footer:换掉复制 / 编辑那一排,放原因 + 丢弃 / 重试 */}
           {pending ? (
             // 小字只说「还没读到」;撤回 / 立即插话桌面悬停才出(盖掉小字),触屏常驻;安卓原生宿主改走长按菜单
@@ -1114,7 +1152,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
             const firstIdx = msg.segments.findIndex((s2) => s2.t === 'tools' || !!s2.text.trim())
             const evsOf = (ids: string[]) => ids.map((id) => msg.toolEvents?.find((e) => e.id === id)).filter(Boolean) as ToolEvent[]
             const first = msg.segments[firstIdx]
-            const firstParts = first?.t === 'tools' ? partitionToolSegment(evsOf(first.ids), msg.sketches, streaming, cardOf, webOf) : []
+            const firstParts = first?.t === 'tools' ? partitionToolSegment(evsOf(first.ids), msg.sketches, streaming, cardOf, webOf, boardOf) : []
             const headEvents = firstParts[0]?.t === 'tools' ? firstParts[0].events : undefined
             const nodes = msg.segments.map((seg, i) => {
               if (seg.t === 'text') {
@@ -1127,7 +1165,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
                   : null
               }
               const skip = i === firstIdx && headEvents ? 1 : 0
-              const parts = (i === firstIdx ? firstParts : partitionToolSegment(evsOf(seg.ids), msg.sketches, streaming, cardOf, webOf)).slice(skip)
+              const parts = (i === firstIdx ? firstParts : partitionToolSegment(evsOf(seg.ids), msg.sketches, streaming, cardOf, webOf, boardOf)).slice(skip)
               return parts.length ? (
                 <Fragment key={i}>
                   {parts.map((part, k) => part.t === 'tools'
@@ -1140,12 +1178,14 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
                       ? <PluginSandboxCard key={`sandbox-${part.event.id}`} event={part.event} />
                     : part.t === 'web'
                       ? <HostWebCard key={`web-${part.event.id}`} spec={part.spec} sessionId={runSid} onAsk={handlers?.onSuggest} />
+                    : part.t === 'board'
+                      ? <BoardCard key={`board-${part.event.id}`} spec={part.spec} />
                     : part.t === 'git'
                       ? (gitStatusSuperseded(part.events, msg.toolEvents) ? null : <GitToolCard key={`git-${part.events[0].id}`} events={part.events} sessionId={runSid} />)
                     : part.t === 'pluginCard'
                       ? <PluginToolCard key={`ptc-${part.event.id}`} event={part.event} claim={part.claim} onQuote={handlers?.onQuote} fallback={<ToolGroup evidence={procEvidence} events={[part.event]} context={msg.toolEvents} />} />
                     : part.t === 'intelligent'
-                      ? <RunContext.Provider key={`intelligent-${part.event.id}`} value={{ cwd: runCtx?.cwd, allowRun: false }}><ChatIntelligentUi event={part.event} live={streaming} stateScope={runSid ? `${runSid}:${msg.id}` : undefined} onAsk={handlers?.onSuggest} sessionId={runSid} /></RunContext.Provider>
+                      ? <RunContext.Provider key={`intelligent-${part.event.id}`} value={{ cwd: runCtx?.cwd, allowRun: false }}><ChatIntelligentUi messageEvents={msg.toolEvents} event={part.event} live={streaming} stateScope={runSid ? `${runSid}:${msg.id}` : undefined} onAsk={handlers?.onSuggest} onCompose={handlers?.onCompose} sessionId={runSid} messageId={msg.id} /></RunContext.Provider>
                     : <SketchCards key={`sketch-${part.item.callId}`} items={[part.item]} actions={sketchActions} stateScope={runSid ? `${runSid}:${msg.id}` : undefined} onAsk={handlers?.onSuggest} />)}
                 </Fragment>
               ) : null
@@ -1255,7 +1295,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
         {(msg.toolEvents || []).filter(ev => isMarketplaceTool(ev) && !inlineToolIds.has(ev.id)).map(ev => <MarketPluginCards key={`market-${ev.id}`} event={ev} />)}
         {(msg.toolEvents || []).filter(ev => isSandboxCardTool(ev) && !inlineToolIds.has(ev.id)).map(ev => <PluginSandboxCard key={`sandbox-${ev.id}`} event={ev} />)}
         {(() => { const gitEvs = (msg.toolEvents || []).filter(ev => isGitTool(ev) && ev.done && !inlineToolIds.has(ev.id)); return gitEvs.length ? splitGitRuns(gitEvs).map((run) => <GitToolCard key={`git-${run[0].id}`} events={run} sessionId={runSid} />) : null })()}
-        {trailingIntelligent.map(ev => <RunContext.Provider key={ev.id} value={{ cwd: runCtx?.cwd, allowRun: false }}><ChatIntelligentUi event={ev} live={streaming} stateScope={runSid ? `${runSid}:${msg.id}` : undefined} onAsk={handlers?.onSuggest} sessionId={runSid} /></RunContext.Provider>)}
+        {trailingIntelligent.map(ev => <RunContext.Provider key={ev.id} value={{ cwd: runCtx?.cwd, allowRun: false }}><ChatIntelligentUi messageEvents={msg.toolEvents} event={ev} live={streaming} stateScope={runSid ? `${runSid}:${msg.id}` : undefined} onAsk={handlers?.onSuggest} onCompose={handlers?.onCompose} sessionId={runSid} messageId={msg.id} /></RunContext.Provider>)}
         {!!trailingSketches.length && <SketchCards items={trailingSketches} actions={sketchActions} stateScope={runSid ? `${runSid}:${msg.id}` : undefined} onAsk={handlers?.onSuggest} />}
         {(msg.toolEvents || []).filter(ev => pluginSettingsReport(ev) && !inlineToolIds.has(ev.id)).map(ev => <PluginSettingsCard key={`ps-${ev.id}`} event={ev} sessionId={runSid} />)}
         {trailingCards.map(({ ev, claim }) => <PluginToolCard key={`ptc-${ev.id}`} event={ev} claim={claim} onQuote={handlers?.onQuote} fallback={<ToolGroup evidence={procEvidence} events={[ev]} context={msg.toolEvents} />} />)}

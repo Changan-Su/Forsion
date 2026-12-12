@@ -376,27 +376,25 @@ export function Ribbon() {
     pourPeek(el, peek.spaceId, peekDropFor.current !== null && !peekClosing.current)
   }, [peek?.spaceId, peekSpace]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => { peekDrop.current?.cancel() }, [])
-  /** 卡片几何(视口 px → 按 zoom 折算,同 .rb-fly):贴 Ribbon 右沿,从标签条下沿到工作区底。
-   *  让开标签条 —— 左栏的展开钮就在它最左边,盖住了就没法从预览直接「固定」成常驻左栏。
-   *  左面板展开着时(弹的是别的 Space):卡片照着眼前这块左栏的位置盖上去 —— 原地换成另一个 Space 的侧边栏,四边不露底下那块;
-   *  展开钮在左栏右边,盖不到。宽度仍取记住的那个值,不量左栏的实宽(展开补间途中它是半截的)。
-   *  ponytail: 宽度一律按当前 Space 记住的左栏宽(没拖过 = 黄金分割默认),不去读别的 Space 各自记的。 */
+  /** 预览从左栏折叠钮下方开始。左栏已展开时沿用它的位置和下沿，宽度仍取当前 Space 记住的值。 */
   const peekStyle = (): React.CSSProperties => {
     const root = rootRef.current
     const z = zoomOf(root)
     const rb = root?.getBoundingClientRect()
     const workEl = root?.parentElement?.querySelector('.shell-work')
     const work = workEl?.getBoundingClientRect()
-    const bar = workEl?.querySelector('.dv-prefix--edge')?.closest('.dv-tabs-and-actions-container')?.getBoundingClientRect()
-    const top = (bar?.bottom ?? work?.top ?? 0) + 4
+    const toggle = workEl?.querySelector('.dv-edge-left')?.getBoundingClientRect()
+    const top = (toggle?.bottom ?? work?.top ?? 0) + 4
     const bottom = (work?.bottom ?? window.innerHeight) - 8
     const ws = useWorkspace.getState()
     const width = computeSideWidth((work?.width ?? 1200) / z, 'left', { free: ws.sideFree.left, saved: ws.sideWidths.left, scale: ws.sideScale.left })
     const over = ws.leftVisible ? ws.api?.panels.find((x) => (x.params as { __loc?: string } | undefined)?.__loc === 'left')?.group.element.getBoundingClientRect() : undefined
-    return over?.height // 组刚建出来、还没进 DOM 时量到的是全 0:不认,按收起时的摆法
-      // 盖在左栏上 = 顶到了窗口最上:mac 的交通灯越过 Ribbon 压在这一角,头部让出来(engine.css,同左栏标签条的避让)。
-      ? { left: over.left / z, top: over.top / z, height: over.height / z, width, '--rb-peek-lights': '26px' } as React.CSSProperties
-      : { left: ((rb?.right ?? 44) + 4) / z, top: top / z, height: Math.max(160, bottom - top) / z, width }
+    return {
+      left: (over?.height ? over.left : (rb?.right ?? 44) + 4) / z,
+      top: top / z,
+      height: Math.max(160, (over?.height ? over.bottom : bottom) - top) / z,
+      width,
+    }
   }
 
   const blockTip = !!drag || !!menu || !!iconPick || !!fly || !!moreFly || !!peek

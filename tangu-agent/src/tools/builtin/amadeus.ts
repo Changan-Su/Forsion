@@ -342,7 +342,7 @@ const STRUCTURED_RE = /\.(mindmap\.md|excalidraw\.md|db)$/i;
 //    闸放行、整篇覆盖抹掉几何;还会越过那种栅栏懒匹配到正文里下一个 `---`,把正文的键当成 fm。BOM 也由 FM_RE 容下(D-01)。
 //    键只在整块里找:栅栏行本身不可能匹配 CANVAS_KEY_RE。
 const CANVAS_KEY_RE = /^[ \t]*["']?amadeus_canvas["']?[ \t]*:/m;
-const hasCanvasFrontmatter = (raw: string): boolean => {
+export const hasCanvasFrontmatter = (raw: string): boolean => {
   const fm = FM_RE.exec(raw ?? '');
   return !!fm && CANVAS_KEY_RE.test(fm[0]);
 };
@@ -352,7 +352,15 @@ const canvasRefusal = (rel: string): string =>
   'from here — `amadeus_read_note` strips frontmatter, so you cannot read that geometry back to preserve it. ' +
   'Ask the user to edit it in the app, or open it on a machine where the vault is a real directory and use the ' +
   'ordinary file tools (see the `amadeus-note-format` skill).';
-const structuredRefusal = (rel: string): string =>
+/** 白板(.excalidraw.md)另说:它有自己的工具(board_read 读、board_edit 经应用改,tools/builtin/board.ts)。
+ *  云端写白板第一期照旧拒(board_edit 只在本机 vault + 桌面窗口时有)。 */
+const WHITEBOARD_RE = /\.excalidraw\.md$/i;
+const whiteboardRefusal = (rel: string): string =>
+  `"${rel}" is a whiteboard: these note tools would strip and overwrite its drawing data. ` +
+  'Read it with board_read and change it with board_edit where those tools are available; otherwise ask the user to change it in the app.';
+/** 脑图 / 数据库的那句逐字不动(amadeus.test.ts 钉着)。 */
+export const structuredRefusal = (rel: string): string =>
+  WHITEBOARD_RE.test(rel) ? whiteboardRefusal(rel) :
   `"${rel}" is a structured Amadeus file (mind map / whiteboard / database): its content lives in frontmatter ` +
   'and inline block markers that these note tools strip and overwrite. There is no lossless cloud API for it yet, ' +
   'so this would destroy the file. Ask the user to edit it in the app, or open it on a machine where the vault is ' +
@@ -369,6 +377,32 @@ function backendFor(ctx: ToolContext | undefined): AmadeusBackend | null {
   if (ctx?.execMode === 'host') return localBackend(vault.kind === 'local' ? vault.root : null);
   const facet = vault.managed ? null : cloudAmadeus();
   return facet ? cloudBackend(facet, ctx?.uiSettings?.locale?.value) : null;
+}
+
+/** 白板工具(tools/builtin/board.ts)要的无损原文读:本机 vault = 磁盘目录(board_edit / board_look / board_create 只认这种);
+ *  否则走云端 / 在线库的笔记 API 只读原文(board_read 在云端 worker 上也要有)。没有 vault = null。 */
+export type BoardVaultAccess =
+  | { kind: 'local'; root: string }
+  | { kind: 'remote'; read(rel: string): Promise<string> };
+
+export function amadeusBoardVault(ctx: ToolContext | undefined): BoardVaultAccess | null {
+  const vault = selectedVault(ctx);
+  if (vault.kind === 'online') {
+    const notes = vault.notes;
+    return notes ? { kind: 'remote', read: async (rel) => (await notes.read(rel.normalize('NFC'))).content } : null;
+  }
+  if (ctx?.execMode === 'host') return vault.kind === 'local' ? { kind: 'local', root: vault.root } : null;
+  const facet = vault.managed ? null : cloudAmadeus();
+  return facet ? { kind: 'remote', read: async (rel) => (await facet.read(rel)).content } : null;
+}
+
+/** board_read 的门禁:与笔记工具(amadeus_list_notes)同口径 —— host 看 hostExec + 本机 / 在线库,云端看 facet。
+ *  只看「选中了哪种 vault」,不看目录在不在盘上(工具定义快照要稳)。 */
+export function amadeusBoardReadable(profile: AppProfile, ctx: ToolContext): boolean {
+  const vault = selectedVault(ctx);
+  if (vault.kind === 'online') return !!vault.notes && profile.capabilities.hostExec;
+  if (ctx?.execMode === 'host') return profile.capabilities.hostExec && vault.kind === 'local';
+  return !vault.managed && !!cloudAmadeus();
 }
 
 function onlineNotes(ctx?: VaultContext): AmadeusNotes | undefined {
@@ -781,7 +815,7 @@ export const amadeusProvider: ToolProvider = {
     ),
     mk(
       'amadeus_write_note',
-      'CLOUD VAULTS ONLY. Create or overwrite a cloud Amadeus note with plain markdown; overwriting RESETS the note to a simple linear layout (so never use it on `.mindmap.md` / `.excalidraw.md` / `.db`). On this machine, write the file directly with the ordinary file tools instead.',
+      'CLOUD VAULTS ONLY. Create or overwrite a cloud Amadeus note with plain markdown; overwriting RESETS the note to a simple linear layout (so never use it on `.mindmap.md` / `.excalidraw.md` / `.db`; read whiteboards with board_read). On this machine, write the file directly with the ordinary file tools instead.',
       {
         path: { type: 'string', description: 'Vault-relative note path, e.g. "Notes/ideas.md" (".md" appended if missing).' },
         content: { type: 'string', description: 'The full markdown content of the note.' },
@@ -1057,7 +1091,8 @@ export function amadeusCloudPromptSection(): string | null {
     'There is no filesystem access to the cloud vault, so `amadeus_read_note` / `amadeus_write_note` are the only way in here — ' +
     'but they strip frontmatter and reset layout, so they are lossless only for plain-markdown notes. ' +
     '`.mindmap.md` / `.excalidraw.md` / `.db` and canvas notes (frontmatter key `amadeus_canvas`) are refused outright; ' +
-    'for those, ask the user to edit in the app. A note whose frontmatter carries `amadeus_` keys is structured — ' +
+    'for those, ask the user to edit in the app (a whiteboard, `.excalidraw.md`, can still be read with `board_read`). ' +
+    'A note whose frontmatter carries `amadeus_` keys is structured — ' +
     'overwriting it drops the user\'s columns and canvas geometry; load the `amadeus-note-format` skill before you try.\n' +
     AMADEUS_TOOL_GUIDANCE
   );
@@ -1079,8 +1114,9 @@ export function amadeusPromptSection(ctx?: VaultContext): string | null {
     'text belongs to which. Rewriting such a file linearly silently deletes the user\'s columns and canvas. ' +
     'Load the `amadeus-note-format` skill before editing one.\n' +
     '- **Some extensions are not plain markdown even though they end in `.md`**: `.mindmap.md` (mind map) — load the ' +
-    '`mindmap-format` skill first; `.excalidraw.md` (whiteboard) and `.db` (database) — do not hand-edit at all, ' +
-    'ask the user to change them in the app.\n' +
+    '`mindmap-format` skill first; `.excalidraw.md` (whiteboard) — never edit its JSON by hand: read it with `board_read` ' +
+    'and change it with `board_edit` (load the `forsion-board` skill first); where `board_edit` is not available, ' +
+    'ask the user to change it in the app; `.db` (database) — do not hand-edit at all, ask the user to change them in the app.\n' +
     AMADEUS_TOOL_GUIDANCE
   );
 }

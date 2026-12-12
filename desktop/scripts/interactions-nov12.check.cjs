@@ -97,7 +97,7 @@ async function main() {
     check('math editing colors commands and delimiters', await p.locator('.math-source-command').count() === 2 && await p.locator('.math-source-delimiter').count() > 0)
     await p.screenshot({path:path.join(shots,'math-light.png')})
     for (const skin of ['coral','teal']) {
-      await p.evaluate(async skin => (await import('/src/theme/loader.ts')).applyTheme('genesis-glass',skin,skin,'dark'),skin)
+      await p.evaluate(async skin => (await import('/src/theme/loader.ts')).applyTheme('genesis-2',skin,skin,'dark'),skin)
       await select(p,'text'); await p.locator('[data-panel="color"]').click()
       await p.screenshot({path:path.join(shots,`colors-dark-${skin}.png`)})
       await p.keyboard.press('Escape')

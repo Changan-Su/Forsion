@@ -1262,7 +1262,7 @@ if (new URLSearchParams(location.search).has('dock')) {
   // 模型 / Effort 菜单:真组件裸挂,肉眼/截图核对三行结构与 Max 特效(几何契约由 scripts/model-menu.check.cjs 钉)。
   const modelPillParams = new URLSearchParams(location.search)
   const modelPillMode = modelPillParams.has('dark') ? 'dark' : 'light'
-  if (modelPillParams.has('glass')) applyRealTheme('genesis-glass', resolveInitialSkin(), resolveInitialBg(), modelPillMode)
+  if (modelPillParams.has('glass')) applyRealTheme('genesis-2', resolveInitialSkin(), resolveInitialBg(), modelPillMode)
   else if (modelPillMode === 'dark') {
     document.documentElement.dataset.mode = 'dark'
     document.documentElement.classList.add('dark')
@@ -1786,7 +1786,7 @@ if (new URLSearchParams(location.search).has('dock')) {
   const foldMode = new URLSearchParams(location.search).has('tablefold')
   // ?tablemount&tablewidth:自适应列宽对着真字体复核 —— 主内容就是 autoColumnWidth.test.ts 里那份实测样本
   // (数字多 / 全大写 / 全角标点 / m、w 多),第一格带头像。加 &sysfont 把界面字体换成系统字体
-  // (genesis-glass 主题的那一套)。两套字体下都不许有主内容被截。
+  // (-apple-system / system-ui,macOS 上是 SF)。两套字体下都不许有主内容被截。
   // ⚠️ 一个样本一列:列宽取同列各行的最大值,样本竖着排在一列里,最长的那条会把别的全盖住 ——
   //    负对照实跑过,估算退回旧版照样全绿。
   const widthMode = new URLSearchParams(location.search).has('tablewidth')
@@ -2443,6 +2443,39 @@ if (new URLSearchParams(location.search).has('dock')) {
     })
     void usePageStore.getState().refreshStructure()
   }
+  // `&udraw[=<JSON>]`:笔记里的白板卡片要的画板面(scripts/board-embed-card.check.cjs)。内存里的 `.excalidraw.md`:
+  // 不带值 = 一块 `Board.excalidraw.md`(两个框 + 一个椭圆);带值 = `{ "<路径>": <场景对象> }`。`![[x.excalidraw]]` 照 Obsidian
+  // 惯例补 `.md` 解析。写回进 `__upage.drawWrites`({path, source, at})并更新内存文件。
+  // ⚠️ 只在这个开关下设 vaultRoot:别的 ?upage 仪器依赖它为空(双链一律未解析是它们的基线)。
+  const drawings = new Map<string, string>()
+  const drawWrites: Array<{ path: string; source: string; at: number }> = []
+  const udraw = new URLSearchParams(location.search).get('udraw')
+  if (udraw != null) {
+    const el = (id: string, o: Record<string, unknown>): Record<string, unknown> => ({
+      id, angle: 0, strokeColor: '#1e1e1e', backgroundColor: 'transparent', fillStyle: 'solid', strokeWidth: 2, strokeStyle: 'solid', roughness: 1,
+      opacity: 100, groupIds: [], frameId: null, seed: id.length * 97, version: 1, versionNonce: 1, isDeleted: false, boundElements: null,
+      updated: 1, link: null, locked: false, roundness: null, ...o,
+    })
+    const sample = { type: 'excalidraw', version: 2, source: 'harness', appState: { viewBackgroundColor: '#ffffff' }, elements: [
+      el('box-a', { type: 'rectangle', x: 0, y: 0, width: 260, height: 140, backgroundColor: '#a5d8ff' }),
+      el('box-b', { type: 'rectangle', x: 380, y: 40, width: 220, height: 120, backgroundColor: '#b2f2bb' }),
+      el('oval-c', { type: 'ellipse', x: 160, y: 220, width: 300, height: 120, backgroundColor: '#ffec99' }),
+    ] }
+    const seeded = udraw ? (JSON.parse(udraw) as Record<string, unknown>) : { 'Board.excalidraw.md': sample }
+    for (const [p, sc] of Object.entries(seeded)) drawings.set(p, blankDrawing(JSON.stringify(sc)))
+    const resolve = (ref: string): string | null => (drawings.has(ref) ? ref : drawings.has(`${ref}.md`) ? `${ref}.md` : null)
+    Object.assign(window.amadeus!, {
+      readDrawing: async (_page: string, ref: string) => {
+        const p = resolve(ref)
+        return p ? { status: 'ok', path: p, source: drawings.get(p)! } : { status: 'missing' }
+      },
+      writeDrawing: async (p: string, source: string) => {
+        drawings.set(p, source)
+        drawWrites.push({ path: p, source, at: Date.now() })
+      },
+    })
+    usePageStore.setState({ vaultRoot: '/harness', status: 'ready' })
+  }
   // 生产里 activeNotePath 由编辑器 leaf 写(v4 不设 activePage,只读面板与插件块表面全靠它取路径)。
   // 台架站它的位 —— 不写的话块表面在 ?upage 下恒报「没打开笔记」,仪器验的就成了另一回事。
   usePageStore.getState().setActiveNotePath('Unified.md')
@@ -2454,6 +2487,9 @@ if (new URLSearchParams(location.search).has('dock')) {
   ;(window as unknown as { __upage: unknown }).__upage = {
     vault,
     writes,
+    /** `&udraw`:内存画板文件与写回记录。 */
+    drawings,
+    drawWrites,
     casRejects,
     history,
     /** `&utp`:进了回收站的路径(按顺序)。 */

@@ -1,0 +1,136 @@
+/**
+ * Genesis 2.0(id: genesis-2)—— 设计语言:Genesis 的纸感骨架,外框照 Claude 桌面端改成「平铺侧栏 + 满铺主区 + 一根细线」。
+ * 三轴模型:本文件**不设任何颜色**。它的身份是配色 genesis2(skins.css;暗色参考 Claude 桌面端:主区最深、侧栏亮一档),
+ * 由 theme.json 的 palette 字段在用户选这套语言时把主题色 / 背景色两轴切过去、换走时还原(theme/languagePalette.ts)。
+ * 用户之后仍可自己换配色;任意 配色 × 明暗 照样成立。
+ *
+ * 侧栏一圈(12-11,参考 Claude 桌面端随包 CSS 的 .dframe-root[data-variant=web],不是截图):
+ *   · 侧栏平铺、满高、不浮卡,和 ribbon 连成一片(引擎原样);
+ *   · 主区不再是「缩进 8px 的圆角纸卡」,而是满铺的纸面(--lcl-card-inset: 0,圆角 0),连主区标签栏也是纸面色;
+ *   · 侧栏与主区之间、分屏的两块主区之间,用一根 --border 发丝线交代边界(画在 dockview 的 sash 上,
+ *     静止就显;悬停 / 拖动仍是引擎的强调色渐显)。
+ *   Genesis 的「侧栏亮、主区纸卡暗」放在缩进圆角卡上,暗色下读成一个坑;摊平以后就是 Claude 那种两块平面一条缝。
+ *
+ * 毛玻璃(仅 mac,且全局「毛玻璃」开着):照 Claude 的侧栏原生材质 —— 窗口交给 NSVisualEffectView
+ *   (theme.json 的 windowMaterial: system-glass),ribbon / 侧栏只叠一层很厚的配色染色,主区纸面始终实色。
+ *   染色要厚(缺省 84%):Electron 的原生材质跟随**系统**明暗而不是应用明暗,系统亮色时薄染色会把暗色侧栏冲白;
+ *   厚染色也挡住壁纸的色相,保住 genesis2 的纯中性灰。外壳层(0/1/2)绝不加 backdrop-filter(DESIGN §4)。
+ *   菜单 / 弹窗这类浮层身后有页面像素,用 CSS 磨砂(各平台都成立,Windows 缺省关毛玻璃所以缺省看不到)。
+ *   关掉毛玻璃 = 选择器整块不命中 → 外壳实色 + 浮层回原来的实色(§1 全局开关的两件事)。
+ */
+
+[data-theme='genesis-2'] {
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  /* 主区摊平:引擎主区卡的内缩 / 底距都读这两个量(lcl/engine/engine.css、sashAffordance.ts)。 */
+  --lcl-card-inset: 0px;
+  --lcl-card-gap-bottom: 0px;
+}
+
+/* ═══ 侧栏一圈:主区满铺 ═══
+ * 主区组(标签不是图标 = 非侧栏)整组画纸面色:标签栏、内容容器(含状态栏让出的底边)、纸面本身。
+ * 圆角归零;纸卡的两个落点(dockview 原生容器 + always-render 覆盖层)都要覆写,只写一个看不出变化。 */
+[data-theme='genesis-2'] .dockview-theme-lcl .dv-groupview:not(:has(.wb-tab--icon)) .dv-tabs-and-actions-container,
+[data-theme='genesis-2'] .dockview-theme-lcl .dv-groupview:not(:has(.wb-tab--icon)) .dv-content-container {
+  background: var(--bg);
+}
+[data-theme='genesis-2'] .dockview-theme-lcl .dv-groupview:not(:has(.wb-tab--icon)) .dv-content-container > .dv-react-part,
+[data-theme='genesis-2'] .dockview-theme-lcl .dv-render-overlay:is([data-lcl-loc='main'], [data-lcl-loc='bottom']) > .dv-react-part {
+  border-radius: 0;
+}
+
+/* 主区满铺后,sash 的扩展热区(引擎两侧各 3px)会压进紧贴的视图,抢走侧栏滚动条边缘的拖动;收回到 sash 自身宽度。 */
+[data-theme='genesis-2'] .dockview-theme-lcl .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash::before {
+  left: 0; right: 0;
+}
+[data-theme='genesis-2'] .dockview-theme-lcl .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash::before {
+  top: 0; bottom: 0;
+}
+
+/* 发丝线:sash 中线静止就画 --border(引擎缺省静止透明)。:not() 让开悬停 / 拖动,那两态仍走引擎的强调色。 */
+[data-theme='genesis-2'] .dockview-theme-lcl .dv-sash-container .dv-sash:not(:hover):not(:active):not([data-lcl-dragging])::after {
+  background: var(--border);
+}
+/* 侧栏收起:组被 setVisible(false) 停在网格里(.dv-view 去掉 .visible,尺寸 0),它边上的 sash 不会消失。
+ * 左栏:dockview 把这根 sash 摆在 left:0(不是 -2px 居中骑缝),中线落进主区 2px —— 和 Ribbon 的色阶隔开,读成「边界多一条线」。
+ *   线贴回缝上(主区第一列),与展开时侧栏 | 主区那根骑缝的线同位;悬停 / 拖动同样贴缝,不跳。
+ *   左栏横向拆成几格再收起时,前几根 sash 全叠在 left:0,一起贴缝,仍是一根。
+ * 右栏 / 底栏:停着的组排在末位,sash 被推到窗口右缘 / 底缘(底栏向下拆分后,中间那根还会落到主区顶上),
+ *   骑缝的线露出半根。那边没有另一块面可分,直接不画(这些 sash 此时拖不动,悬停也不画)。
+ * 「前 / 后 K 格里没有可见视图 → 前 / 后 K 根 sash」;sash 与视图在 dockview 里同序(splitview.js layoutViews),K 写到 3 足够。 */
+[data-theme='genesis-2'] .dockview-theme-lcl .dv-split-view-container.dv-horizontal:not(:has(> .dv-view-container > .dv-view.visible:nth-child(-n+1))) > .dv-sash-container > .dv-sash:nth-child(-n+1)::after,
+[data-theme='genesis-2'] .dockview-theme-lcl .dv-split-view-container.dv-horizontal:not(:has(> .dv-view-container > .dv-view.visible:nth-child(-n+2))) > .dv-sash-container > .dv-sash:nth-child(-n+2)::after,
+[data-theme='genesis-2'] .dockview-theme-lcl .dv-split-view-container.dv-horizontal:not(:has(> .dv-view-container > .dv-view.visible:nth-child(-n+3))) > .dv-sash-container > .dv-sash:nth-child(-n+3)::after {
+  left: 0; transform: none;
+}
+[data-theme='genesis-2'] .dockview-theme-lcl .dv-split-view-container:not(:has(> .dv-view-container > .dv-view.visible:nth-last-child(-n+1))) > .dv-sash-container > .dv-sash:nth-last-child(-n+1)::after,
+[data-theme='genesis-2'] .dockview-theme-lcl .dv-split-view-container:not(:has(> .dv-view-container > .dv-view.visible:nth-last-child(-n+2))) > .dv-sash-container > .dv-sash:nth-last-child(-n+2)::after,
+[data-theme='genesis-2'] .dockview-theme-lcl .dv-split-view-container:not(:has(> .dv-view-container > .dv-view.visible:nth-last-child(-n+3))) > .dv-sash-container > .dv-sash:nth-last-child(-n+3)::after {
+  background: transparent;
+}
+
+/* ═══ 浮层磨砂(毛玻璃开着时;DESIGN §3「浮层表面 token」)═══
+ * 只给四个表面 token,不逐个列类名。浓度刻意比 Glass 厚(菜单 86% / 弹窗 90%):Claude 的浮层近乎实色,
+ * 磨砂只用来让身后的界面隐约有影子,不让字发飘。 */
+:root[data-theme='genesis-2']:not([data-glass='off']) {
+  /* 浓度接设置滑块(theme.json settings → 宿主写成 :root 内联变量);兜底值与 theme.json default 逐字一致。 */
+  --surface-menu: color-mix(in srgb, var(--bg-card) var(--g2-float-pct, 86%), transparent);
+  --surface-float: color-mix(in srgb, var(--bg-card) min(calc(var(--g2-float-pct, 86%) + 4%), 100%), transparent);
+  --surface-blur: blur(24px) saturate(150%);
+}
+
+/* ═══ 侧栏原生玻璃(仅 mac + 毛玻璃开)═══
+ * 0 stage:一路透到窗口。html 的实色底是 index.html 的 FOUC 脚本用内联样式打的,只有 !important 压得过(同 Glass)。 */
+:root[data-theme='genesis-2'][data-platform='mac']:not([data-glass='off']) {
+  /* 侧栏浓度 = 设置里的「侧栏浓度」滑块(缺省 30%);系统与应用明暗不一致时至少 84%(见下方媒体查询那段)。 */
+  --g2-pane: color-mix(in srgb, var(--sidebar-bg) max(var(--g2-pane-pct, 30%), 84%), transparent);
+  background: transparent !important;
+}
+:root[data-theme='genesis-2'][data-platform='mac']:not([data-glass='off']) :is(body, .shell, .shell-top, .shell-work, .wb-dockview) {
+  background: transparent;
+}
+:root[data-theme='genesis-2'][data-platform='mac']:not([data-glass='off']) .dockview-theme-lcl {
+  --dv-background-color: transparent;
+  --dv-group-view-background-color: transparent;
+  --dv-tabs-and-actions-container-background-color: transparent;
+}
+/* 原生材质跟系统明暗走(Electron 里 prefers-color-scheme 反映的就是系统 / nativeTheme)。系统与应用明暗一致时,
+ * 材质本身就是对的深 / 浅,直接用滑块值让玻璃透出来(Claude 这时几乎不染);不一致时上面那条取 max(滑块, 84%),
+ * 防暗色侧栏被浅色材质冲白。12-11 用户实看:深色系统 + 84%「跟原来没什么区别」,40% 仍「不够透」→ 缺省 30% 并接滑块。
+ * 宿主总会把滑块值(没调过 = default)写成内联变量,所以「一致 / 不一致」只能在 --g2-pane 这一层分,不能靠覆写 --g2-pane-pct。 */
+@media (prefers-color-scheme: dark) {
+  :root.dark[data-theme='genesis-2'][data-platform='mac']:not([data-glass='off']) {
+    --g2-pane: color-mix(in srgb, var(--sidebar-bg) var(--g2-pane-pct, 30%), transparent);
+  }
+}
+@media (prefers-color-scheme: light) {
+  :root:not(.dark)[data-theme='genesis-2'][data-platform='mac']:not([data-glass='off']) {
+    --g2-pane: color-mix(in srgb, var(--sidebar-bg) var(--g2-pane-pct, 30%), transparent);
+  }
+}
+
+/* 1 chrome + 2 pane:ribbon 与侧栏组同一层染色(连成一片,与 Claude 的侧栏一致);只染色,不 blur。
+ * 「外壳随内容取色」开着时照样刷：取色层(spaceAmbient.css 的 .shell::before)垫在这层下面，按 (100% − 浓度) 透上来。
+ * 12-11 曾在取色开时整条跳过(当时浓度缺省 84%,会把取色整片盖成侧栏灰),结果用户报「开了取色，浓度就调不了」;
+ * 浓度缺省降到 30% 后不必再跳过：滑块 0% = 纯玻璃 + 取色，越往上越接近侧栏色。 */
+:root[data-theme='genesis-2'][data-platform='mac']:not([data-glass='off']) :is(.rb, .dockview-theme-lcl .dv-groupview:has(.wb-tab--icon)) {
+  background: var(--g2-pane);
+}
+/* 侧栏里自己铺了侧栏色的视图置透明,否则在半透的组上叠出一块实色补丁(同 Glass)。 */
+:root[data-theme='genesis-2'][data-platform='mac']:not([data-glass='off']) .t2s-side {
+  background: transparent;
+}
+/* 3 paper:主区组整组实色,正文永不透背景。 */
+:root[data-theme='genesis-2'][data-platform='mac']:not([data-glass='off']) .dockview-theme-lcl .dv-groupview:not(:has(.wb-tab--icon)) {
+  background: var(--bg);
+}
+
+/* 取色开着时，去掉 spaceAmbient.css 的 .shell::after 盖板(仅 mac 玻璃)。
+ * 那层是 46–58% 的 --sidebar-bg + backdrop-filter,把原生玻璃整片盖成同一种紫灰：换 hud / window 材质读数都不变。
+ * 去掉以后，取色的 ::before 渐变直接叠在原生玻璃上，既带内容色又透得出壁纸。
+ * 12-11 用户看了真窗口对比，选了方案 1(docs/ToBeImproved/Genesis2侧栏玻璃材质对比_2026-12-11)。
+ * 这样外壳层也不再挂 backdrop-filter(DESIGN §4 第 1 条)。非 mac 没有原生玻璃，盖板照旧。 */
+:root[data-theme='genesis-2'][data-platform='mac'][data-ambient='on']:not([data-glass='off']) .shell::after {
+  display: none;
+}

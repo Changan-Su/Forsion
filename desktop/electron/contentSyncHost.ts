@@ -1,20 +1,23 @@
 import { SETTINGS_ACCOUNT_PARTITION, SETTINGS_SYNC_SHADOW, settingsAccountKeyOf } from '../../tangu-agent/src/contracts/forsionAccount'
-import { readFileSync,existsSync,mkdirSync,writeFileSync,renameSync,realpathSync,openSync,closeSync,unlinkSync,lstatSync,readdirSync,constants,type Stats } from 'node:fs'
+import { readFileSync,existsSync,mkdirSync,writeFileSync,renameSync,realpathSync,openSync,closeSync,unlinkSync,lstatSync,fstatSync,readdirSync,constants,type Stats } from 'node:fs'
+import { commitSettingsRecovery } from './settingsRecoveryCommit'
+import { execFile } from 'node:child_process'
+import { isDeepStrictEqual, promisify } from 'node:util'
 import { createHash } from 'node:crypto'
-import { basename,dirname,join,parse as parsePath,relative,resolve as resolvePath,sep } from 'node:path'
+import { basename,dirname,isAbsolute,join,parse as parsePath,relative,resolve as resolvePath,sep } from 'node:path'
 import { diff3Merge } from 'node-diff3'
 import { withDbLock } from './amadeus/fs/dbLock'
 import { withTextWriteLock } from './amadeus/fs/vaultHandlers'
 import { forsionHomeDir } from './forsionHome'
-import { mergeDbFile } from '../../tangu-agent/src/contracts/dbRowMerge'
+import { mergeDbFile,type DbMergeDetails } from '../../tangu-agent/src/contracts/dbRowMerge'
 import { mergeText3With,splitLogBlocks,mergeBlocks,mergeLogHeaders } from '../../tangu-agent/src/contracts/contentMerge'
 import { isMemoryDetailPath } from '../../tangu-agent/src/contracts/memoryLayers'
 import { contentOwnsOf,withContentOwns,withLegacyContentOwner,type ContentOwns } from '../../tangu-agent/src/contracts/contentSyncOwner'
 import type { MirrorRetirementPatch, SyncOwnershipV2 } from './amadeus/settings'
 import { defaultSyncOwnership } from './amadeus/cloudSeam'
 import { parseSyncShadow,syncShadowVersionOf,humanShadowKeyUsed,type SyncShadowVersion } from '../../tangu-agent/src/contracts/agentSyncShadow'
-import { HUMAN_LIBRARY_MARKER,parseHumanLibraryMarker,serializeHumanLibraryMarker } from '../../tangu-agent/src/contracts/humanLibrary'
-import { agentSlugLocalOnly,dropForgottenFacts,mergeAgentSyncContent,isSettingsPath,mergeTombstoneLists,parseAgentContentPath,parseTombstones,sameTombstones,serializeTombstones,validAgentSyncSlug,MEMORY_TOMBSTONES,type WireTombstone } from '../../tangu-agent/src/contracts/agentSyncRules'
+import { HUMAN_LIBRARY_MARKER,parseHumanLibraryMarker,serializeHumanLibraryMarker,parseWidgetPurgeIntents,WIDGET_PURGE_INTENTS,type WidgetPurgeIntent } from '../../tangu-agent/src/contracts/humanLibrary'
+import { RETIRED_BUILTIN_AGENT_SLUGS,agentSlugLocalOnly,dropForgottenFacts,mergeAgentSyncContent,isSettingsPath,mergeTombstoneLists,parseAgentContentPath,parseTombstones,sameTombstones,serializeTombstones,validAgentSyncSlug,MEMORY_TOMBSTONES,type WireTombstone } from '../../tangu-agent/src/contracts/agentSyncRules'
 const mergeText3=(ours:string,base:string,theirs:string)=>mergeText3With(ours,base,theirs,diff3Merge)
 const sha256=(b:Buffer|string)=>createHash('sha256').update(b).digest('hex')
 
@@ -105,8 +108,9 @@ export const CONTENT_SETTINGS_PARTITION = 'account'
 /** 宿主认 Ownership.mirrorRetired(只停镜像,H3 定稿第 1 节)的声明:CloudHost.contentSync.mirrorRetire。 */
 export const MIRROR_RETIRE:Readonly<{version:1}>=Object.freeze({version:1})
 /** 新同步两边都改了:agents/、human/ 走和旧同步同一份规则(contracts/agentSyncRules.ts);memoryBase 给了的话,
- *  Agent 的记忆(和记忆详情)合完再按本机墓碑滤一遍(第一次见面取并集时,别把这台忘掉的事实从对方那份带回来、再传上云)。 */
-export function mergeSyncContent(path:string,ours:string,base:string|null,theirs:string,memoryBase?:string):{content:string;conflict:boolean}|null {
+ *  Agent 的记忆(和记忆详情)合完再按本机墓碑滤一遍(第一次见面取并集时,别把这台忘掉的事实从对方那份带回来、再传上云)。
+ *  details(卡三 §10.1,12-09 起递给 Extend):按格合的日历(human/CALENDAR.db、Agent 的 CALENDAR.db)带 conflicts + baseDropped,别的文件没有。 */
+export function mergeSyncContent(path:string,ours:string,base:string|null,theirs:string,memoryBase?:string):{content:string;conflict:boolean;details?:DbMergeDetails}|null {
   const agent=parseAgentContentPath(path)
   if(agent){
     // 记忆仓库提交到一半:盘上那份 MEMORY.md 是旧的,照它合出来的会先传上云(落盘那道检查在上传之后)。这一轮先不合,调用方记错、下一轮再来
@@ -141,6 +145,158 @@ export async function withContentWriteLock(abs:string|string[],memoryBase:string
   const databases=paths.filter(p=>/\.db$/i.test(p)&&!bases.some(b=>p.startsWith(b+sep)))
   const db=()=>databases.reduceRight<()=>Promise<void>>((next,p)=>()=>withDbLock(p,next),async()=>memory())()
   await withTextWriteLock(paths,db)
+}
+
+/** 卡三 §5 / §10.1:合并换掉的一格。present:false = 那格没有值(undefined 与 null 同口径)。 */
+export type HumanCell={present:false}|{present:true;value:unknown}
+export interface HumanLost{kind:'cell'|'field'|'row';row:string;column:string|null;ours:HumanCell;result:HumanCell;reason:'conflict'|'first-contact';oursIntent?:'deleted'}
+/** 键序无关的比较(和 dbRowMerge 的 canon 同一口径)。 */
+function canonJson(v:unknown):string{
+  if(Array.isArray(v))return `[${v.map(canonJson).join(',')}]`
+  if(isRecord(v))return `{${Object.keys(v).sort().map(k=>`${JSON.stringify(k)}:${canonJson(v[k])}`).join(',')}}`
+  return v===undefined?'undefined':JSON.stringify(v)
+}
+const cellNow=(v:unknown):HumanCell=>v===undefined||v===null?{present:false}:{present:true,value:v}
+/** 只认自己的属性(列 id 叫 constructor 之类时不读到原型上的;和合并器同一口径)。 */
+const ownValue=(o:Record<string,unknown>|null,k:string):unknown=>o&&Object.hasOwn(o,k)?o[k]:undefined
+const sameCell=(a:HumanCell,b:HumanCell):boolean=>a.present===b.present&&(!a.present||canonJson(a.value)===canonJson((b as {value:unknown}).value))
+const validCell=(c:unknown):c is HumanCell=>isRecord(c)&&(c.present===false||(c.present===true&&'value' in c))
+/** human/ 下按行合并的 .db(逻辑路径)→ 本机绝对路径与读写用的路径段。设置族落到当前账号的分区。 */
+function humanDbTarget(memoryBase:string,path:string,identity:string|null):{abs:string;parts:string[]}{
+  if(typeof path!=='string'||!path.startsWith('human/'))throw Error('unsupported_path')
+  const rel=path.slice('human/'.length)
+  if(rel==='CALENDAR.db'||/^WidgetData\/[a-z0-9][a-z0-9_-]{0,63}\/data\.db$/.test(rel)){const parts=['human',...rel.split('/')];return {abs:join(memoryBase,...parts),parts}}
+  if(isSettingsPath(rel)){
+    if(!identity)throw Error('account_changed')
+    const parts=['human',SETTINGS_ACCOUNT_PARTITION,settingsAccountKeyOf(createHash('sha256').update(identity,'utf8').digest()),rel.slice('Settings/'.length)]
+    return {abs:join(memoryBase,...parts),parts}
+  }
+  throw Error('unsupported_path')
+}
+export interface DirectoryIdentity { dev: number; ino: number; birthtimeMs?: number; volumeId?: string }
+export interface HumanRecoveryRequest { path: string; lost: HumanLost[]; account?: string; expectSettingsIdentity?: DirectoryIdentity }
+
+// A volume UUID can survive a reboot when st_dev does not. Resolve it before
+// taking the write lock, then pin the current mount for the synchronous commit.
+async function checkVolume(dir: string, expected: string): Promise<void> {
+  if (process.platform !== 'darwin') throw Error('settings_changed')
+  const run = promisify(execFile), opts = { timeout: 5000, maxBuffer: 256 * 1024 }
+  const { stdout } = await run('/bin/df', ['-P', dir], opts)
+  const device = stdout.split('\n').slice(1).map(line => line.trim().split(/\s+/)[0]).find(name => /^\/dev\/disk\d+(?:s\d+)*$/.test(name))
+  if (!device) throw Error('settings_changed')
+  const info = await run('/usr/sbin/diskutil', ['info', '-plist', device], opts)
+  const uuid = info.stdout.match(/<key>VolumeUUID<\/key>\s*<string>([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})<\/string>/i)?.[1]
+  if (!uuid || expected !== 'darwin:' + uuid.toLowerCase()) throw Error('settings_changed')
+}
+
+async function pinSettingsTarget(base: string, parts: string[], expected?: DirectoryIdentity): Promise<(directoryFd?: number) => void> {
+  try {
+    if (!isAbsolute(base) || !expected || !Number.isInteger(expected.dev) || expected.dev < 0 || !Number.isInteger(expected.ino) || expected.ino <= 0
+      || (expected.birthtimeMs !== undefined && !(Number.isFinite(expected.birthtimeMs) && expected.birthtimeMs > 0))) throw Error()
+    const dir = join(base, ...parts.slice(0, -1))
+    const inspect = (directoryFd?: number) => {
+      const chain = [base, ...parts.slice(0, -1).map((_, i) => join(base, ...parts.slice(0, i + 1)))]
+      const pins = chain.map(p => {
+        const st = lstatSync(p, { bigint: true })
+        if (!st.isDirectory() || !st.ino) throw Error()
+        if (p === dir && directoryFd !== undefined) {
+          const opened = fstatSync(directoryFd, { bigint: true })
+          if (!opened.isDirectory() || opened.dev !== st.dev || opened.ino !== st.ino || opened.birthtimeNs !== st.birthtimeNs) throw Error()
+        }
+        return [realpathSync.native(p), st.dev, st.ino, st.birthtimeNs].join(':')
+      })
+      const here = lstatSync(dir)
+      if (here.ino !== expected.ino || (expected.volumeId === undefined && here.dev !== expected.dev)
+        || (expected.birthtimeMs !== undefined && here.birthtimeMs !== expected.birthtimeMs)) throw Error()
+      const file = lstatSync(join(base, ...parts), { throwIfNoEntry: false })
+      if (file && (!file.isFile() || file.nlink !== 1)) throw Error()
+      return JSON.stringify(pins)
+    }
+    const pin = inspect()
+    if (expected.volumeId !== undefined) await checkVolume(dir, expected.volumeId)
+    return directoryFd => {
+      try { if (inspect(directoryFd) !== pin) throw Error() } catch { throw Error('settings_changed') }
+    }
+  } catch { throw Error('settings_changed') }
+}
+
+function putCell(target: Record<string, unknown>, key: string, cell: HumanCell): void {
+  if (!cell.present) { delete target[key]; return }
+  const json = JSON.stringify(cell.value)
+  if (json === undefined || !isDeepStrictEqual(JSON.parse(json), cell.value)) throw Error('invalid_lost')
+  // A missing __proto__ key must be created as ordinary, serializable data.
+  Object.defineProperty(target, key, { value: cell.value, enumerable: true, writable: true, configurable: true })
+}
+
+/**
+ * 卡三 §5「放回被换掉的那几条」(D8):在这份文件的写锁下逐条放回,回放回 / 跳过的条数。从不删行、从不补行补列、从不整份替换;
+ * 写完是一次普通的本机编辑(下一轮三方合并只传这几处)。
+ * - 格(kind 'cell'):那一行和那一列(按列 id)现在都还在,且当前值 = 合并写下的值(result)→ 写回本机原值(ours);否则跳过。
+ * - 行上的键(kind 'field',如 body):那一行还在、当前值 = result → 写回;'id' / 'cells' 不收。
+ * - 整行(kind 'row'):只能查看 / 另存,一律跳过。
+ * account 给了就要等于当前账号(设置族落在它的分区里);对不上抛 account_changed。文件不在 = 全部跳过;读不懂抛 recover_unreadable。
+ * 代次由调用方核验。设置族必须附事件分区身份，排队后在锁内重新核验。
+ */
+export async function recoverHumanRows(dataDir:string|(()=>string),identity:()=>string|null,o:HumanRecoveryRequest):Promise<{restored:number;skipped:number}>{
+  const id=identity()
+  if(o.account!==undefined&&o.account!==id)throw Error('account_changed')
+  if(!Array.isArray(o.lost)||!o.lost.every(l=>isRecord(l)&&(l.kind==='cell'||l.kind==='field'||l.kind==='row')&&typeof l.row==='string'
+    &&(l.column===null||typeof l.column==='string')&&validCell(l.ours)&&validCell(l.result)))throw Error('invalid_lost')
+  const root=typeof dataDir==='function'?dataDir:()=>dataDir
+  const memoryBase=root(), path=o.path, {abs,parts}=humanDbTarget(memoryBase,path,id)
+  const settings=parts[1]===SETTINGS_ACCOUNT_PARTITION
+  if(!settings&&o.expectSettingsIdentity!==undefined)throw Error('settings_changed')
+  const checkPartition=settings?await pinSettingsTarget(memoryBase,parts,o.expectSettingsIdentity):undefined
+  const checkTarget=(directoryFd?:number)=>{
+    if(identity()!==id||o.account!==undefined&&o.account!==id)throw Error('account_changed')
+    if(root()!==memoryBase||o.path!==path||humanDbTarget(memoryBase,path,id).abs!==abs)throw Error(settings?'settings_changed':'root_changed')
+    checkPartition?.(directoryFd)
+  }
+  let restored=0,skipped=0
+  // human/ 还不在:文件不可能在,全部跳过;不去拿逐文件的锁(那把不是引擎写 human/ 用的那把,Codex 评审)
+  if(!settings&&!lstatSync(join(memoryBase,'human'),{throwIfNoEntry:false}))return {restored:0,skipped:o.lost.length}
+  await withContentWriteLock(abs,memoryBase,()=>{
+    checkTarget()
+    let pending=0
+    let bytes:Buffer|null
+    try{bytes=readShadowBytes(memoryBase,parts)}catch{throw Error('recover_unreadable')}
+    if(bytes===null){skipped=o.lost.length;return}
+    let db:unknown
+    try{db=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes))}catch{throw Error('recover_unreadable')}
+    if(!isRecord(db)||!Array.isArray(db.rows)||!Array.isArray(db.columns))throw Error('recover_unreadable')
+    // 同一个行 id / 列 id 出现不止一次:分不清放回哪一行 / 哪一列,那几条一律跳过(Codex 评审)
+    const rows=new Map<unknown,Record<string,unknown>|null>(),columns=new Map<unknown,number>()
+    for(const r of (db.rows as unknown[]).filter(isRecord))rows.set(r.id,rows.has(r.id)?null:r)
+    for(const c of (db.columns as unknown[]).filter(isRecord))columns.set(c.id,(columns.get(c.id)??0)+1)
+    for(const l of o.lost){
+      const row=rows.get(l.row)
+      if(l.kind==='row'||!row||l.column===null){skipped++;continue}
+      if(l.kind==='cell'){
+        if(columns.get(l.column)!==1){skipped++;continue}
+        const cells=isRecord(row.cells)?row.cells:null
+        const now=cellNow(ownValue(cells,l.column))
+        // 现在的值不是合并写下的 → 之后又改过;已经是本机原值 → 没什么可放回的(不改写文件)
+        if(!sameCell(now,l.result)||sameCell(now,l.ours)){skipped++;continue}
+        const next={...(cells??{})}
+        putCell(next,l.column,l.ours)
+        row.cells=next;pending++
+      }else{
+        if(l.column==='id'||l.column==='cells'){skipped++;continue}
+        const now=cellNow(ownValue(row,l.column))
+        if(!sameCell(now,l.result)||sameCell(now,l.ours)){skipped++;continue}
+        putCell(row,l.column,l.ours)
+        pending++
+      }
+    }
+    if(pending){
+      const text=JSON.stringify(db,null,2)+'\n'
+      checkTarget()
+      if(settings)commitSettingsRecovery(memoryBase,parts,text,checkTarget)
+      else atomicWrite(abs,text)
+      restored=pending
+    }
+  })
+  return {restored,skipped}
 }
 
 /** External-engine mode has no running local engine. Persist the same ownership
@@ -244,6 +400,8 @@ export interface SyncOwnershipHost extends ContentSyncOwnershipHost {
   legacyOwned(account:string):boolean
   /** 卡三:V2 记 human:'content'、交接代次 +1,回新代次(settings.bumpSyncOwnershipHumanGeneration)。没有 → 不提供 handoverHuman。 */
   bumpHumanGeneration?(account:string):Promise<number>
+  /** 卡三 §7(D7):true = 这次装载的 Extend 低于宿主记下的最低版本,human 不许从新同步改回去(legacyHumanGate.blocked)。 */
+  humanLocked?():boolean
   log?(m:string):void
 }
 /** 交接时引擎最多等在途那一轮多久(引擎 POST /agent/sync/human-handover 的 waitMs);宿主那次请求的超时比它多 15 秒。 */
@@ -391,6 +549,8 @@ export function contentSyncOwnershipV2(host:SyncOwnershipHost){
         // Only patchMirrorRetired changes the bit. A caller may have an older get() snapshot.
         const next=normalizeOwnership(o,prevV2?.mirrorRetired===true)
         const cur=await get(account)
+        // 低于最低版本的 Extend 不懂 Human 库:不许它把 human 改回去(否则旧通道复工,和 Human 库两个写者)
+        if(next.human!==cur.human&&host.humanLocked?.())throw Error('extend_too_old')
         // 交接过之后,要改 human 得带上当前代次:拿交接之前 get() 的快照(还写着 engine)来改库根,不能顺手把 human 还给旧通道(Codex 复核)
         if(next.human!==cur.human&&cur.humanGeneration!==undefined&&o.humanGeneration!==cur.humanGeneration)throw Error('ownership_stale')
         if(next.human!==cur.human){
@@ -474,6 +634,53 @@ function localTombstones(dir:string):WireTombstone[]{
  * 宿主只引契约目录(check:tanguboundary):记忆仓库的文件格式在这里只读,写只写投影那一个文件。
  */
 export interface AgentFileBaseline { seq:number; hash:string; base?:string; pending:boolean; accountKey?:string }
+/** 引擎 agentRegistry 的 DEFAULT_AGENT_SLUG(core/tanguHome.ts):没单独设过同意时,总闸开着它就共享「我的资料」。 */
+const DEFAULT_AGENT_SLUG='xyra'
+/** 严格读一份本机 JSON(和影子同一套路径规矩):不在 = undefined;读坏 / 解析不了抛。 */
+function readLocalJson(memoryBase:string,parts:string[]):unknown{
+  const bytes=readShadowBytes(memoryBase,parts)
+  if(bytes===null)return undefined
+  return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes))
+}
+const optBool=(v:unknown):boolean=>v===undefined||typeof v==='boolean'
+function readHumanConsent(memoryBase:string,scope:string):{master:boolean|null;agentShared:boolean}{
+  let master:boolean|null=null
+  try{
+    const d=readLocalJson(memoryBase,['agents','.cloudsync-default.json']) as {accounts?:unknown}|undefined
+    if(d!==undefined){
+      if(!isRecord(d)||(d.accounts!==undefined&&!isRecord(d.accounts)))throw Error('malformed')
+      const e=(d.accounts as Record<string,unknown>|undefined)?.[scope]
+      if(e!==undefined&&(!isRecord(e)||!optBool(e.enabled)))throw Error('malformed')
+      if(isRecord(e)&&typeof e.enabled==='boolean')master=e.enabled
+    }
+  }catch{throw Error('consent_unreadable')}
+  const strict=master!==true
+  let agentShared=false
+  let names:string[]=[]
+  try{
+    const root=join(memoryBase,'agents')
+    const st=lstatSync(root)
+    if(st.isSymbolicLink()||!st.isDirectory())throw Error('agents folder is not a directory')
+    names=readdirSync(root).sort()
+  }catch(e:any){if(e?.code!=='ENOENT'&&strict)throw Error('consent_unreadable')}
+  for(const slug of names){
+    if(!validAgentSyncSlug(slug)||agentSlugLocalOnly(slug)||RETIRED_BUILTIN_AGENT_SLUGS.includes(slug))continue // 引擎 listAgents 不列退役的内置 Agent(Codex 评审)
+    try{
+      const dir=join(memoryBase,'agents',slug),st=lstatSync(dir)
+      if(!st.isDirectory())continue // 和 listAgents 一样:不是目录(含符号链接)不算 Agent
+      try{if(!lstatSync(join(dir,'config.toml')).isFile())continue}catch(e:any){if(e?.code==='ENOENT')continue;throw e}
+      const f=readLocalJson(memoryBase,['agents',slug,'.cloudsync-accounts.json']) as {accounts?:unknown}|undefined
+      if(f!==undefined&&(!isRecord(f)||(f.accounts!==undefined&&!isRecord(f.accounts))))throw Error('malformed')
+      const p=(f?.accounts as Record<string,unknown>|undefined)?.[scope]
+      if(p!==undefined&&(!isRecord(p)||!optBool(p.enabled)||!optBool(p.shared)||!optBool(p.follow)))throw Error('malformed')
+      const shared=p===undefined?master===true&&slug===DEFAULT_AGENT_SLUG
+        :(p as {follow?:boolean}).follow?master===true&&(p as {shared?:boolean}).shared===true
+        :(p as {enabled?:boolean}).enabled===true&&(p as {shared?:boolean}).shared===true
+      if(shared){agentShared=true;if(!strict)break}
+    }catch{if(strict)throw Error('consent_unreadable')}
+  }
+  return {master,agentShared}
+}
 /** 卡三 §6.4 / §10.2a(12-09):B(引擎旧同步)两份影子严格读出来的版本号。
  *  键 = 逻辑路径(human/CALENDAR.db、human/WidgetData/<id>/data.db、human/Settings/<名>.db),只含引擎真拿来当过基线的键
  *  (contracts/agentSyncShadow.humanShadowKeyUsed:human 那份里分区之前的 Settings/* 旧账丢掉);seq / hash 有 null = 合法但缺字段的旧记录,不可比较。
@@ -560,6 +767,23 @@ export function agentContentHooks(memoryBase:string,identity:()=>string|null){
           await withTextWriteLock(abs,async()=>{const want=projection(dir);if(want!==null)atomicWrite(abs,want)}) // 和新同步落这个文件同一把锁
         }catch(e){console.warn('[content-sync] memory tombstones not projected:',slug,e instanceof Error?e.message:e)}
       }
+    },
+    /** 卡三 §10.2a:B 的同意(D5,四态里的三态 + 读不出抛)。master = 账号总闸存着的值(true / false / null = 没设过);
+     *  agentShared = 任一 Agent 凭 human 共享在同步「我的资料」(和引擎 agentSyncPermission(slug, scope, 'human').shared 同一张表:
+     *  follow 跟总闸、没单独设过的默认 Agent 跟总闸、只在本机的 slug 和没有 config.toml 的目录不算)。
+     *  都读存着的值、不看 owner 位:交接后(引擎把它们读作关)再读,读数照旧,不会把「B 在同步」读成「关 + 问一次」。
+     *  总闸文件读不出 → 抛;总闸不是 true 时某个 Agent 的许可文件读不出 → 抛(它可能正是给同意的那份);总闸是 true 时无关的坏文件不挡。 */
+    async humanConsent(scope:string):Promise<{master:boolean|null;agentShared:boolean}>{
+      if(typeof scope!=='string'||!/^[a-f0-9]{64}$/.test(scope))throw Error('invalid_scope')
+      return readHumanConsent(memoryBase,scope)
+    },
+    /** 卡三 §10.2a:小组件数据的删除意图(引擎 30 天清理时记的,contracts/humanLibrary.ts)。id = 'WidgetData/<id>'。没有文件 = [];读不懂抛 widget_intents_unreadable。 */
+    async widgetPurgeIntents():Promise<WidgetPurgeIntent[]>{
+      let bytes:Buffer|null
+      try{bytes=readShadowBytes(memoryBase,['human',WIDGET_PURGE_INTENTS])}catch{throw Error('widget_intents_unreadable')}
+      const list=parseWidgetPurgeIntents(bytes)
+      if(!list)throw Error('widget_intents_unreadable')
+      return list
     },
     async baseline(path:string):Promise<AgentFileBaseline|null>{
       const id=identity(),split=id?.lastIndexOf('::')??-1;if(!id||split<0)return null

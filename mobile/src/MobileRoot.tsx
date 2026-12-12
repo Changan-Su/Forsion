@@ -38,7 +38,7 @@ import { installNotificationWiring } from '@/stores/notificationWiring'
 import { ensureAmadeusReady } from '@/amadeusPlugins'
 import { AnimatePresence, motion } from 'framer-motion'
 import { useShallow } from 'zustand/react/shallow'
-import { SingleColumnHost, WINDOW_SPACE_ID, listFirstNow, useCommandStore, useWorkspace, useNav, useNativeChromeClaim, useNativeChromeSpaces, useRibbonStore, useSpaceStore, setActiveSpace, drawerPreview, phonePageShown, closePhonePage, usePhonePage, returnTripOrigin, returnFromTrip, subscribeReturnTrip, type NativeChromeClaim } from '@lcl/engine'
+import { SingleColumnHost, subscribePreview, WINDOW_SPACE_ID, listFirstNow, useCommandStore, useWorkspace, useNav, useNativeChromeClaim, useNativeChromeSpaces, useRibbonStore, useSpaceStore, setActiveSpace, drawerPreview, phonePageShown, closePhonePage, usePhonePage, returnTripOrigin, returnFromTrip, subscribeReturnTrip, type NativeChromeClaim } from '@lcl/engine'
 // 命令面板:desktop 由 `Shell.tsx` 渲染,而移动端把 Shell 换成了空壳(vite.config engineSwap)——
 // 于是 ribbon 的 rb-cmd 项(无条件注册,移动端经头像菜单 / 「⋯」可点)点了只是把 paletteOpen 置 true,
 // 没有任何东西渲染它。宿主责任随外壳一起被换掉了,得在这儿接回来。
@@ -163,7 +163,7 @@ function useBrowserBack(): void {
       window.addEventListener('forsion:mobile-list-back-change', changed)
       const offs = [
         () => window.removeEventListener('forsion:mobile-list-back-change', changed),
-        useWorkspace.subscribe(changed), useNav.subscribe(changed), useSpaceStore.subscribe(changed), usePhonePage.subscribe(changed), subscribeReturnTrip(changed),
+        subscribePreview(changed), useWorkspace.subscribe(changed), useNav.subscribe(changed), useSpaceStore.subscribe(changed), usePhonePage.subscribe(changed), subscribeReturnTrip(changed),
         useQuickFind.subscribe(changed), readTanguShell()?.subscribeBtw(changed) ?? (() => {}), subscribeBrowserSheet(changed),
         useCommandStore.subscribe((s, prev) => { if (s.paletteOpen !== prev.paletteOpen) changed() }),
         useFind.subscribe((s, prev) => { if (s.open !== prev.open) changed() }),

@@ -11,11 +11,14 @@
  *   没对上     mismatch
  *   数据格式变了 data-changed
  *   样例没过,已暂停 sample-failed(第 2 期第 4 步)
- *   还在核对样例 sample-checking(信最多等 10 分钟样例;等到上限还没跑完的写这一类,结论留给下次启动的那封)
+ *   还在核对样例 sample-checking(信最多等 10 分钟样例;等到上限还没跑完的写这一类,结论留给下次启动的那封);
+ *              核对不了的(sampleStalled:选择读不出来)算「没在跑」
  *   挂在界面上 not-shown(锚点指的地方这次还没画出来):不写成照常,单独一句,数的是「还没出现」的那几处挂接
+ *   已做进这一版 merged(第 3 期 C5:原插件这一版声明已含它、本机这份没改过,已停用,可以移除)
  *   没在跑     faulted / failed / base-too-old / base-missing / base-off / blocked / unreadable(换版后起不来的,设置里写着原因)
  *   不写       off / original-only(用户自己的选择,和这次换版无关)
  * 在别的类里、但也有界面挂接还没出现的拓展,照样算进「挂在界面上」那一句的处数和名字里。
+ * 这一版声明已含、但本机那份改过的(在跑,similar):照常算在它的类里,另起一句「原版这一版已经有类似的功能」(第 3 期 C5)。
  */
 import { translate } from '../../../i18n'
 import type { AddonState } from './types'
@@ -26,6 +29,12 @@ export interface AddonSummaryAddon {
   state: AddonState
   /** 这个拓展挂在原插件界面上、这次还没出现的那几处(有效状态 'not-shown' 的挂接条数)。 */
   notShown: number
+  /** 原插件这一版声明已含它,本机这份改过、照常在跑(第 3 期 C5)。 */
+  similar?: boolean
+  /** 适配拓展因为另一个原插件那一版并入了它而停着(这一段的原插件没并入它):算「没在跑」,不说「已做进这一版」(Codex 12-12)。 */
+  mergedElsewhere?: boolean
+  /** 样例核对不了(商店拓展,这台设备的读数据选择读不出来;F2 返修第二轮):照旧停着,算「没在跑」,不写「还在核对」。 */
+  sampleStalled?: boolean
 }
 
 export interface AddonSummaryBase {
@@ -35,7 +44,7 @@ export interface AddonSummaryBase {
   addons: AddonSummaryAddon[]
 }
 
-type Bucket = 'ok' | 'partial' | 'mismatch' | 'dataChanged' | 'sampleFailed' | 'sampleChecking' | 'stopped'
+type Bucket = 'ok' | 'partial' | 'mismatch' | 'dataChanged' | 'sampleFailed' | 'sampleChecking' | 'merged' | 'stopped'
 
 const BUCKET_OF: Partial<Record<AddonState, Bucket>> = {
   running: 'ok', unchecked: 'ok', waiting: 'ok',
@@ -44,10 +53,11 @@ const BUCKET_OF: Partial<Record<AddonState, Bucket>> = {
   'data-changed': 'dataChanged',
   'sample-failed': 'sampleFailed',
   'sample-checking': 'sampleChecking',
+  merged: 'merged',
   faulted: 'stopped', failed: 'stopped', 'base-too-old': 'stopped', 'base-missing': 'stopped', 'base-off': 'stopped', blocked: 'stopped', unreadable: 'stopped',
 }
 /** 一段里各类的先后:先好消息(方案里那句「2 个照常，1 个少一处，1 个没对上已暂停」的顺序),再要你做事的,最后没在跑的。 */
-const ORDER: readonly Bucket[] = ['ok', 'partial', 'mismatch', 'dataChanged', 'sampleFailed', 'sampleChecking', 'stopped']
+const ORDER: readonly Bucket[] = ['ok', 'partial', 'mismatch', 'dataChanged', 'sampleFailed', 'sampleChecking', 'merged', 'stopped']
 /** 每类最多点几个名字。 */
 export const ADDON_SUMMARY_NAMES = 3
 
@@ -61,11 +71,13 @@ function names(list: readonly string[]): string {
 function paragraph(b: AddonSummaryBase): string | null {
   const groups = new Map<Bucket, string[]>()
   const ui: string[] = []
+  const similar: string[] = []
   let uiCount = 0
   for (const a of b.addons) {
     if (a.notShown > 0) { ui.push(a.name); uiCount += a.notShown }
+    if (a.similar) similar.push(a.name)
     if (a.state === 'not-shown') continue // 不写成照常:只在「挂在界面上」那一句
-    const bucket = BUCKET_OF[a.state]
+    const bucket = (a.state === 'merged' && a.mergedElsewhere) || (a.state === 'sample-checking' && a.sampleStalled) ? 'stopped' : BUCKET_OF[a.state]
     if (bucket) groups.set(bucket, [...(groups.get(bucket) ?? []), a.name])
   }
   const parts = ORDER.filter((k) => groups.has(k)).map((k) => translate(`pluginhost.addonSummary.${k}`, { n: groups.get(k)!.length, names: names(groups.get(k)!) }))
@@ -73,7 +85,8 @@ function paragraph(b: AddonSummaryBase): string | null {
   const head = parts.length
     ? translate('pluginhost.addonSummary.base', { base: b.name, from: b.from, to: b.to, list: parts.join(translate('pluginhost.addonSummary.sep')) })
     : translate('pluginhost.addonSummary.baseOnlyUi', { base: b.name, from: b.from, to: b.to })
-  return uiCount ? `${head}${translate('pluginhost.addonSummary.ui', { n: uiCount, names: names(ui) })}` : head
+  const withUi = uiCount ? `${head}${translate('pluginhost.addonSummary.ui', { n: uiCount, names: names(ui) })}` : head
+  return similar.length ? `${withUi}${translate('pluginhost.addonSummary.similar', { n: similar.length, names: names(similar) })}` : withUi
 }
 
 /** 这一轮的汇总信;没有一段可写 → null(不发)。 */

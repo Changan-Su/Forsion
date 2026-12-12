@@ -20,8 +20,21 @@ describe('failure wording', () => {
     expect(failureText(failed('CLOUD_CHANGED'), 'penzor', zh)).toBe('云端那份刚被改过，会自己再试')
     expect(failureText(failed('CLOUD_CHANGED'), 'penzor', en)).toBe('The cloud copy was just changed; will retry')
   })
+  it.each([
+    ['ADDRESS_MOVED', 'vsync.code.moved'],
+    ['PATH_MOVED', 'vsync.code.moved'],
+    ['BACKING_MISMATCH', 'vsync.code.backingMismatch'],
+    ['BACKING_UNSUPPORTED', 'vsync.code.backingUnsupported'],
+  ])('%s maps to %s in both languages', (code, key) => {
+    expect(failureCodeKey(code)).toBe(key)
+    for (const t of [zh, en]) {
+      expect(t(key)).not.toBe(key)
+      expect(failureText(failed(code), 'penzor', t)).toBe(t(key))
+    }
+  })
   it('an unknown code never goes into the sentence; it stays in the detail line', () => {
     for (const code of ['Content sync unavailable', 'SOMETHING_ODD', undefined]) {
+      expect(failureCodeKey(code)).toBeNull()
       const text = failureText(failed(code), 'penzor', zh)
       expect(text).toBe('出了点问题，会自己再试')
       expect(text).not.toMatch(/[A-Za-z（(]/)
@@ -44,4 +57,21 @@ describe('failure wording', () => {
     expect(translate('vsync.ntf.failedMore', { path: 'a.md', more: 2, reason: failureText(failed('LOCAL_CHANGED'), 'penzor') }))
       .toBe('a.md 等 2 个文件没同步上：这台的文件刚被改过，会自己再试')
   })
+})
+
+it('maps profile sync and recovery failures to localized explanations', () => {
+  for (const code of [
+    'host_unsupported', 'ledger_lost', 'ledger-lost', 'root_changed', 'root-changed', 'owner_mismatch', 'owner-mismatch',
+    'legacy-paused', 'server_unsupported', 'root_overlap', 'base-missing', 'base-dropped', 'unmergeable', 'ticket-pending',
+    'settings-ambiguous', 'settings-changed', 'settings_changed', 'settings_unavailable', 'widget_intents_unreadable',
+    'settings_recovery_unsupported', 'recovery_roots_unsupported', 'recovery_roots_changed', 'legacy_held_reserved',
+    'recovery_read_only', 'recovery_in_sync_root', 'invalid_destination', 'destination_exists', 'account_changed',
+    'state_unreadable', 'recovery_ledger_corrupt', 'recover_unreadable', 'recovery_bytes_changed', 'generation_changed',
+  ]) {
+    const key = failureCodeKey(code)!
+    expect(key).toBeTruthy()
+    expect(zh(key)).toMatch(/[\u4e00-\u9fff]/)
+    expect(en(key)).not.toBe(key)
+    expect(en(key)).not.toMatch(/[\u4e00-\u9fff]/)
+  }
 })

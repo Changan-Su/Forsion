@@ -9,6 +9,7 @@
 
 import type { SendMessageAction } from './automationMessage.js'
 import type { RunErrorKind } from './runErrorKind.js'
+import type { UIStateReceiptCard } from './intelligentUiReceipt.js'
 
 /** 运行位置(可持久化、可比较的纯数据)。K7 的 RunLocation ≡ 它(INTEGRATION R-14)。 */
 export type TargetRef = { kind: 'home' } | { kind: 'unit'; unitId: string }
@@ -585,6 +586,13 @@ export interface FailedRunRecord {
   timestamp: number
 }
 
+/** 消息接口一并带出的卡片回执(#1097,services/uiStateSeen.ts):这条用户消息随发带给模型的卡片勾选,发出那一刻的样子。
+ *  老引擎不带这一项(缺席 ≠ 没有:客户端缺席时什么都不说)。 */
+export interface UIStateSeenRecord {
+  user_message_id: string
+  cards: UIStateReceiptCard[]
+}
+
 export interface ModelInfo {
   groupId?: string | null
   groupName?: string | null
@@ -1023,6 +1031,8 @@ export interface ToolEvent {
  *  回放逐字不变。渲染层拿它给正文里指向它的链接编号、出来源卡、在右栏「来源」里列结果。 */
 export interface WebSource {
   url: string
+  /** Engine retrieval time (Unix ms), distinct from the page publication date. Absent in old history. */
+  retrievedAt?: number
   title?: string
   /** 主机名,去掉 www.。 */
   site?: string
@@ -1207,6 +1217,9 @@ export interface UiMessage {
    *  activity = 当前工具一行动态(team_activity),waiting = 等审批 / 询问。end 即清。 */
   work?: TeamWork
   status?: 'streaming' | 'done' | 'error' | 'stopped'
+  /** 用户消息随发带给模型的卡片状态(#1097):cards = 引擎回执写进了上下文的卡(发出那一刻的样子);
+   *  unconfirmed = 这条消息带了、引擎却没回执的卡(老引擎 / 超长没放进去),下一条会再带。重载后只剩 cards(引擎带回)。 */
+  uiCarry?: { cards: UIStateReceiptCard[]; unconfirmed?: { callId: string; documentId: string; title: string; lists: number }[] }
   error?: string
   /** 失败的类别(引擎 error 事件带,contracts/runErrorKind.ts):按它出文案,原文收进「看原文」。旧引擎 / 回放的行没有 → 按原文认。 */
   errorKind?: RunErrorKind

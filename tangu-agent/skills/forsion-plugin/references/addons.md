@@ -129,8 +129,9 @@ its steps. Typical requests: "给闪卡加个朗读按钮", "back up after Expor
   always goes. Clicking the `forsion-creation` card is the go-ahead. The reply that asks for that click ends with the block,
   written by you in that reply: the example you just read in the forsion-creations skill is not on the user's screen, and a
   reply that only says "the button below" shows them nothing to click. Write `manifest.json` and `main.js` at the project
-  root (`main.js` only when it has code: a data-only add-on leaves out `main`, see "Manifest"), and `samples.json` when
-  the next bullet but one says so: a new English id `<base id>-<feature>` (`flashcards-read-aloud`) that no installed plugin uses (check every `id`
+  root (`main.js` only when it has code: a data-only add-on leaves out `main`, see "Manifest"), and, in the same step, its
+  samples ("Steps 4–5, samples" below: `samples.json` plus manifest `"samples"` whenever one of the base's commands can
+  produce what the add-on reads): a new English id `<base id>-<feature>` (`flashcards-read-aloud`) that no installed plugin uses (check every `id`
   in `~/.forsion/plugins/*/manifest.json`), `"apiVersion": 2`, `"extends": { "id": "<base manifest id>",
   "minVersion": "<the installed version>" }` ("Manifest" above), no top-level `tangu-plugins/`, `skills/` or `agents/`
   folder (refused for add-ons, "Where it runs" above).
@@ -141,18 +142,30 @@ its steps. Typical requests: "给闪卡加个朗读按钮", "back up after Expor
   either the manifest isn't a valid add-on there (check `extends.id` and `"apiVersion": 2`) or their Forsion predates
   add-ons (the base isn't loaded); in the second case skip the sandbox check and tell them add-ons need an update of
   Forsion first.
-- **Steps 4–5, samples: ship them.** An add-on that reads the base's data (`data.read()`, `files`, `storage`) or
-  computes something from what the base produced (a count, a sum, a date, a command's result) always ships a
-  `samples.json` at the project root with one or two cases, and manifest `"samples": "samples.json"` (format in
-  "Samples" below): a case has the base do its thing through its commands, then `return`s from one of the add-on's own
-  small commands the value the add-on relies on (a number in the unit it expects, a field it reads). That is how
-  Forsion notices when a later version of the base keeps a name but changes what it means, and what "Let Tangu adapt"
-  checks a fix against. Run them in the sandbox with `plugin_sandbox_inspect` action `samples` and fix until they
-  pass. Only add-ons that just add UI, or react to an event without reading anything back, go without.
+- **Steps 4–5, samples: ship them when the base's commands can produce what the add-on reads.** An add-on that reads
+  the base's data (`data.read()`, `files`, `storage`) or computes something from what the base produced (a count, a sum,
+  a date, a command's result) ships a `samples.json` at the project root with one or two cases, and manifest
+  `"samples": "samples.json"` (format in "Samples" below), whenever one of the base's own commands produces that value
+  (adding an item, finishing something, a command that returns it): a case first runs those base commands, then
+  `return`s from one of the add-on's own small commands the value the add-on relies on (a number in the unit it expects,
+  a field it reads). That is how Forsion notices when a later version of the base keeps a name but changes what it means,
+  and what "Let Tangu adapt" checks a fix against. A case's value must come from what the base hands the add-on (a
+  command's receipt, the second argument of `commands.after`, or a vault file the base writes), not from `data.read()`
+  or `storage`. Reading the base's data is fine for the add-on itself; only the automatic samples check runs with those
+  reads closed ("Samples" below), so a case relying on them fails there even though it passes in your sandbox. When the
+  value is only reachable through `data.read()` or `storage`, keep the add-on as designed, ship no samples, and say so
+  in step 6. Run them in the sandbox with `plugin_sandbox_inspect` action `samples`
+  and fix until they pass; with no sandbox tool in this session, ship them anyway and say they are untested. No samples
+  when none of the base's commands produces it (it only comes from clicks in the base's view, or a timer), nor for
+  add-ons that just add UI: say so in step 6 instead. Never ship an empty `cases`, or a case that only feeds the add-on's
+  own command input you made up: it passes whatever the base does. The host never looks for a `samples.json` by itself:
+  without manifest `samples` the file is ignored.
 - **Step 6, what to tell the user, in full.**
   - Where it hooks: each command, view block, menu, signal, and **which of these follow the base's UI**: when the base
     changes that block, that hook stops matching and is paused, and the add-on needs adapting.
   - Which of the base's data it reads: vault files, its saved JSON, its data folder; it never writes them.
+  - Its samples: what each case checks, and that Forsion runs them when the base changes version; or why it has none
+    (it only adds UI, none of the base's commands produces what it reads, or it only gets it from the base's saved data).
   - How to turn it on: Settings › Advanced › Experimental features › **Plugin add-ons** (off by default; restart
     Forsion; a Forsion without that switch has to be updated first), then **Load into Forsion** in Coding Studio's
     Sandbox panel for this project (you can't press it). Desktop only: the phone and the web app don't load add-ons.

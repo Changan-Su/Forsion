@@ -321,6 +321,8 @@ function cloudInboxAnswer(method, p, query, body) {
   }
   return undefined
 }
+let offerUpdate = false
+const updateVersion = '99.0.0'
 function installStub(cdp) {
   cdp.on('Fetch.requestPaused', (ev) => {
     const url = new URL(ev.request.url)
@@ -339,6 +341,16 @@ function installStub(cdp) {
         responseHeaders: [{ name: 'Access-Control-Allow-Origin', value: '*' }, { name: 'Access-Control-Allow-Headers', value: '*' }, { name: 'Access-Control-Allow-Methods', value: '*' }],
       }).catch(() => {})
     }
+    if (offerUpdate && p.endsWith('/website/config')) return json({ platforms: {
+      android: { version: updateVersion, filename: 'Forsion-android.apk' },
+    } })
+    if (p.endsWith('/website/releases')) return json({ releases: [{
+      version: updateVersion, date: '2026-12-09',
+      markdown: { zh: '## 找回本机项目\n\n打开在线智库后，在 Tangu 的「全部」里也能看到本机的 Agent、团队和项目。\n\n## 笔记块可以独立成页\n\n打开块菜单，就能把一段内容独立成页。改名时，相关双链会一起更新。' },
+    }] })
+    if (p.endsWith('/tags/v' + updateVersion)) return json({
+      tag_name: 'v' + updateVersion, assets: [{ name: 'Forsion-android.apk', browser_download_url: 'https://example.test/Forsion-android.apk' }],
+    })
     if (p.endsWith('/auth/me')) return json({ username: 'e2e', id: 'e2e', avatar: AVATAR })
     if (p.endsWith('/health')) return json({ ok: true, sandbox: 'e2e' })
     if (p.endsWith('/inbox/broadcasts')) return json({ broadcasts: [] }) // the old device-side pull; not used while the cloud channel is up
@@ -418,7 +430,7 @@ function installStub(cdp) {
     }
     return cdp.send('Fetch.failRequest', { requestId: ev.requestId, errorReason: 'ConnectionRefused' }).catch(() => {})
   })
-  return cdp.send('Fetch.enable', { patterns: [{ urlPattern: API_PATTERN, requestStage: 'Request' }] })
+  return cdp.send('Fetch.enable', { patterns: [API_PATTERN, 'https://forsion.net/api/website/releases*', 'https://api.github.com/repos/Changan-Su/Forsion/releases*'].map(urlPattern => ({ urlPattern, requestStage: 'Request' })) })
 }
 async function waitLog(since, pred, timeout = 5000) {
   const end = Date.now() + timeout
@@ -932,6 +944,38 @@ const tabCountText = (list) => {
     for (let i = 0; i < 8; i++) { const x = h.byId(ui(), 'nativeBanner.close'); if (!x) break; h.tapNode(x); await h.pause(600) }
     return true
   }
+
+  await check('update-dialog: native chrome yields to the update and returns after system back', async () => {
+    const before = ui()
+    const bars = ['nativeChrome.bar', 'nativeChrome.dock'].filter(id => h.byId(before, id))
+    assert.ok(bars.length)
+    try {
+      offerUpdate = true
+      await cdp.eval('window.tangu.checkForUpdates()')
+      assert.ok(await h.waitPage(cdp, "!!document.querySelector('.wn-modal .upd-src-switch')"))
+      await h.pause(600)
+      const tree = ui()
+      for (const id of bars) assert.ok(!h.byId(tree, id), id + ' still covers the update')
+      shot('update-full')
+      await tapEl("document.querySelector('.wn-modal .upd-src-switch')")
+      assert.ok(await h.waitPage(cdp, "!!document.querySelector('.wn-sheet')"))
+      await h.pause(600) // wait for the WebView frame to reach the display
+      shot('update-picker')
+      h.key(4)
+      assert.ok(await h.waitPage(cdp, "!document.querySelector('.wn-sheet') && !!document.querySelector('.wn-modal')"))
+      await tapEl("document.querySelector('.wn-history')")
+      assert.ok(await h.waitPage(cdp, "!!document.querySelector('.wn-vers.expanded')"))
+      h.key(4)
+      assert.ok(await h.waitPage(cdp, "!document.querySelector('.wn-vers.expanded') && !!document.querySelector('.wn-modal')"))
+      h.key(4)
+      assert.ok(await h.waitPage(cdp, "!document.querySelector('.wn-modal')"))
+      assert.ok((await h.waitNodes(l => bars.every(id => h.byId(l, id)))).hit, 'native bars did not return')
+      shot('update-restored')
+    } finally {
+      offerUpdate = false
+      await cdp.eval('window.tangu.checkForUpdates()')
+    }
+  })
 
   await check('native top bar replaces the web .mb-topbar (zh, light)', async () => {
     const list = ui()

@@ -1,0 +1,247 @@
+// @vitest-environment happy-dom
+/**
+ * 换上适配副本时旧包一次都不起(C5 复核 → F2 返修第二轮,Codex 12-12 复现的几种都关住):
+ * 真 pluginStore + 真 control + 真 rebase.ts swapAddonRebase,主进程那头(换文件夹 / 换回 / 已并入的判定)换成可控的假桥。
+ * 旧包起没起过看 `globalThis.__ups.anki`(旧代码起来记在 anki 名下,换上的副本记在 anki-new 名下)。钉:
+ *  ① 别的窗口:先收到「这个拓展在换上」,之后不管记录怎么变(并入结论失效 / 熔断解开),手上那份旧代的照样停着,等重载换成新的;
+ *  ② 发起的窗口:重载还没完时插件表只刷元数据(换了包装对象、setup 还是旧的那一个)→ 照样停着;
+ *  ③ 重载还没完时用户点「重新启用」→ 旧的不起,重载完起来的是换上的副本;
+ *  ④ 重载失败、换回去:已并入停着的旧包一次不起(换回不让并入结论失效,重载回来的旧代码按换上前的结论判);
+ *  ⑤ 换上后没过、换回去:同上(换上之后才改的并入结论按换上前那份写回);
+ *  ⑥ 换完以后不留着旧代的记账。
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ExternalPluginSource } from '@amadeus-shared/ipc'
+
+const env = vi.hoisted(() => ({
+  sources: [] as ExternalPluginSource[],
+  /** 列插件那一下先挂着(重载还没完);放行时调 release。 */
+  listGate: null as null | { wait: Promise<void>; release: () => void; hit: boolean },
+  /** 列插件那一下抛错一次(重载失败)。 */
+  listFailOnce: false,
+}))
+vi.mock('../../api', () => ({
+  amadeus: {
+    listPlugins: async () => {
+      if (env.listFailOnce) { env.listFailOnce = false; throw new Error('list failed') }
+      if (env.listGate) { const g = env.listGate; g.hit = true; await g.wait; env.listGate = null }
+      return env.sources
+    },
+    listPages: async () => [], listFiles: async () => [],
+    readTextFile: async () => '', statPath: async () => null, writeTextFile: async () => {},
+    readPluginData: async () => null, peekPluginData: async () => null, writePluginData: async () => {},
+  },
+}))
+vi.mock('../../../services/backendService', async (importOriginal) => ({
+  ...await importOriginal<object>(),
+  postInboxMessage: vi.fn(async () => ({ id: 'm' })),
+}))
+vi.mock('../../../stores/notificationStore', async (importOriginal) => ({
+  ...await importOriginal<object>(),
+  notifyApp: vi.fn(() => 'n'),
+}))
+vi.mock('../../../amadeusPlugins', () => ({ announceExtensionsChanged: vi.fn() }))
+
+const { usePluginStore } = await import('../pluginStore')
+const { setAddonsEnabledForTest } = await import('./flag')
+const { resetAddonFaultsForTest } = await import('./attribution')
+const { resetAddonDataForTest } = await import('./data')
+const { ADDON_ABSORBED_PREFIX } = await import('./absorbs')
+const { useAddonRebase } = await import('./rebaseState')
+const { swapAddonRebase, resetAddonRebaseForTest } = await import('./rebase')
+const control = await import('./control')
+
+type G = { __ups: Record<string, number> }
+const g = globalThis as unknown as G
+const st = () => usePluginStore.getState()
+const src = (id: string, code: string, over: Partial<ExternalPluginSource> = {}): ExternalPluginSource => ({ name: id, version: '1.0.0', apiVersion: 1, code, ...over, id })
+const up = (id: string): string => `globalThis.__ups[${JSON.stringify(id)}] = (globalThis.__ups[${JSON.stringify(id)}] || 0) + 1`
+const BASE = (): ExternalPluginSource => src('flashcards', `${up('flashcards')}
+  ctx.registerCommand({ id: 'export', title: 'export', run: () => 'ok' })`, { version: '2.0.0', name: '闪卡', dir: 'flashcards' })
+const OLD = (): ExternalPluginSource => src('anki', `${up('anki')}
+  ctx.base.commands.after('export', () => {})`, { apiVersion: 2, version: '0.1.0', extends: [{ id: 'flashcards' }], dir: 'anki', name: 'Anki 同步' })
+/** 换上的适配副本:同一个拓展、同一版,代码不同(起来时记在 anki-new 名下)。 */
+const ADAPTED = (): ExternalPluginSource => src('anki', `${up('anki-new')}
+  ctx.base.commands.after('export', () => {})`, { apiVersion: 2, version: '0.1.0', extends: [{ id: 'flashcards' }], dir: 'anki', name: 'Anki 同步' })
+/** 换上后 setup 抛错的副本(再体检没过 → 换回)。 */
+const BROKEN = (): ExternalPluginSource => src('anki', `${up('anki-broken')}
+  throw new Error('adapted copy broke')`, { apiVersion: 2, version: '0.1.0', extends: [{ id: 'flashcards' }], dir: 'anki', name: 'Anki 同步' })
+const tick = () => new Promise<void>((r) => setTimeout(r, 0))
+const settle = async (n = 10) => { for (let i = 0; i < n; i++) await tick() }
+const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+const until = async (fn: () => boolean, timeout = 3000): Promise<void> => { const end = Date.now() + timeout; while (!fn() && Date.now() < end) await wait(10) }
+const plugin = (id: string) => st().plugins.find((p) => p.id === id)!
+const status = (id: string) => control.addonStatus(plugin(id))
+const active = (id: string) => st().activeIds.includes(id)
+const gate = (): NonNullable<typeof env.listGate> => { let release = (): void => {}; const wait = new Promise<void>((r) => { release = r }); return { wait, release, hit: false } }
+
+const SAME = `ft1:${'a'.repeat(64)}`
+const OTHER = `ft1:${'b'.repeat(64)}`
+/** 已并入的判定:anki 那个文件夹此刻是不是换上前那份(主进程按文件夹现算摘要)。 */
+let verdictOf: () => Record<string, unknown> = () => ({ kind: 'none' })
+let kept: Record<string, string | null> | null = null
+let newCode: () => ExternalPluginSource = ADAPTED
+const JOB = { id: 'j1', addon: { id: 'anki', packageId: 'anki', name: 'Anki 同步', version: '0.1.0' }, source: { kind: 'plain', dir: 'anki' }, copyDir: 'copy', bases: [], reason: 'mismatch', createdAt: 0, updatedAt: 0, phase: 'ready', inbox: [],
+  verify: { at: 0, pass: true, problems: [], samples: { source: 'copy', result: 'none' }, changes: { baseline: 'known', lost: [], demoted: [], added: [], retargeted: [], declarations: [], samplesChanged: 0 }, check: null } }
+
+function installBridge(): void {
+  ;(window as unknown as { tangu: Record<string, unknown> }).tangu = {
+    addonsAbsorbs: async (req: { base: string; addon: string }) => {
+      const version = (dir: string) => env.sources.find((s) => s.dir === dir)?.version ?? ''
+      return { baseVersion: version(req.base), addonVersion: version(req.addon), addonPackage: req.addon, verdict: verdictOf() }
+    },
+    addonsRebase: {
+      list: async () => [JOB], onChanged: () => () => {}, swapped: async () => [],
+      // 主进程:留底、整目录换成副本(记录原文随底留着)
+      swap: vi.fn(async (_id: string, records: Record<string, string | null> | null) => { kept = records; env.sources = env.sources.map((x) => (x.id === 'anki' ? newCode() : x)); return { ok: true } }),
+      // 换回留的底,交回换上前的记录原文
+      restore: vi.fn(async () => { env.sources = env.sources.map((x) => (x.id === 'anki' ? OLD() : x)); return { ok: true, records: kept } }),
+      report: vi.fn(async () => ({ ok: true })),
+    },
+  }
+}
+
+/** 闪卡 2.0.0 + anki 照常跑过一次,再按 `hold` 停住重启(内存清空,只留本机记录)。 */
+async function startHeld(hold: 'merged' | 'faulted'): Promise<void> {
+  env.sources = [BASE(), OLD()]
+  await st().loadExternal(); await settle()
+  expect(active('anki')).toBe(true)
+  if (hold === 'faulted') localStorage.setItem(`${control.ADDON_HOLD_PREFIX}anki`, JSON.stringify({ reason: 'faulted', version: '0.1.0', at: Date.now(), errors: ['boom'] }))
+  // 主进程按文件夹现算摘要:装着的是换上前那份 = 相同(已并入),换成副本 = 不同
+  else verdictOf = () => (env.sources.find((x) => x.id === 'anki')?.code === OLD().code ? { kind: 'same', declared: SAME, local: SAME } : { kind: 'different', declared: SAME, local: OTHER })
+  await relaunch()
+  if (hold === 'merged') { await until(() => status('anki').state === 'merged'); await relaunch() } // 判出「已并入」那次会先起一下;再启动一开始就停着
+  expect(status('anki').holdReason).toBe(hold)
+  expect(active('anki')).toBe(false)
+  expect(g.__ups.anki).toBeUndefined() // 这次运行里旧包一次没起
+}
+async function relaunch(): Promise<void> {
+  await settle(2)
+  const keep = Object.entries({ ...localStorage }).filter(([k]) => k.startsWith('forsion.pluginAddons.'))
+  for (const id of [...st().activeIds].reverse()) st().disable(id)
+  localStorage.clear()
+  for (const [k, v] of keep) localStorage.setItem(k, v)
+  usePluginStore.setState({ plugins: [], activeIds: [], disabledIds: [], disposers: {}, lastSetupError: {}, initialized: false, commands: [], views: [], settings: [] })
+  resetAddonDataForTest()
+  resetAddonFaultsForTest()
+  control.resetAddonControlForTest({ summarySettleMs: 0 })
+  g.__ups = {}
+  await st().loadExternal(); await settle()
+}
+/** 别的窗口写了一条记录(这个窗口收到 storage 事件)。 */
+function fromOtherWindow(key: string, value: string | null): void {
+  const oldValue = localStorage.getItem(key)
+  if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, value)
+  window.dispatchEvent(new StorageEvent('storage', { key, oldValue, newValue: value, storageArea: localStorage }))
+}
+
+beforeEach(() => {
+  localStorage.clear()
+  usePluginStore.setState({ plugins: [], activeIds: [], disabledIds: [], disposers: {}, lastSetupError: {}, initialized: false, commands: [], views: [], settings: [] })
+  env.sources = []; env.listGate = null; env.listFailOnce = false
+  g.__ups = {}
+  verdictOf = () => ({ kind: 'none' }); kept = null; newCode = ADAPTED
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  vi.spyOn(console, 'info').mockImplementation(() => {})
+  setAddonsEnabledForTest(true)
+  installBridge()
+  useAddonRebase.setState({ jobs: [JOB as never], swapped: {} })
+  resetAddonRebaseForTest()
+  control.resetAddonControlForTest({ summarySettleMs: 0 })
+})
+afterEach(() => {
+  env.listGate?.release()
+  for (const id of [...st().activeIds].reverse()) st().disable(id)
+  setAddonsEnabledForTest(undefined)
+  resetAddonFaultsForTest()
+  resetAddonDataForTest()
+  control.resetAddonControlForTest()
+  delete (window as unknown as { tangu?: unknown }).tangu
+})
+
+describe('换上适配副本:旧包一次都不起(F2 返修第二轮)', () => {
+  it('① 别的窗口:先收到「在换上」,之后并入结论失效 → 手上那份旧代照样停着;重载换成新的才起来', async () => {
+    await startHeld('merged')
+    const before = plugin('anki')
+    // 发起的那个窗口:「这个拓展在换上」→ 换文件夹 → 重载、广播 → 改记录(并入结论失效)。这个窗口先收到记录变化,广播还没到
+    fromOtherWindow(`${control.ADDON_SWAP_PREFIX}anki`, JSON.stringify({ v: 1, at: Date.now() }))
+    const rec = JSON.parse(localStorage.getItem(`${ADDON_ABSORBED_PREFIX}anki`)!) as Record<string, unknown>
+    const { declared: _d, local: _l, ...rest } = rec
+    fromOtherWindow(`${ADDON_ABSORBED_PREFIX}anki`, JSON.stringify({ ...rest, verdict: 'unknown', sameBefore: true, at: Number(rec.at) + 1 }))
+    await settle(10)
+    expect(plugin('anki')).toBe(before)
+    expect(g.__ups.anki).toBeUndefined() // 负对照:不认「盘上换了代」→ 记录一变,内存里的旧包先起一次
+    expect(active('anki')).toBe(false)
+    // 广播到了:这个窗口重载,起来的是换上的副本
+    env.sources = [BASE(), ADAPTED()]
+    await st().reloadOne('anki', { force: true }); await settle(10)
+    await until(() => active('anki'))
+    expect(g.__ups).toMatchObject({ 'anki-new': 1 })
+    expect(g.__ups.anki).toBeUndefined()
+  })
+
+  it('② 发起的窗口:重载还没完时插件表只刷了元数据(包装对象换了、setup 还是旧的)→ 照样停着', async () => {
+    await startHeld('faulted')
+    env.listGate = gate()
+    const done = swapAddonRebase('j1')
+    await until(() => !!env.listGate?.hit)
+    // 只刷元数据:同一个 setup 套一层新对象(pluginStore 的「代码没变只刷元数据」那条路)
+    usePluginStore.setState((s) => ({ plugins: s.plugins.map((p) => (p.id === 'anki' ? { ...p, description: 'refreshed' } : p)) }))
+    fromOtherWindow(`${control.ADDON_HOLD_PREFIX}anki`, localStorage.getItem(`${control.ADDON_HOLD_PREFIX}anki`)) // 任意一次对齐
+    await settle(10)
+    expect(g.__ups.anki).toBeUndefined() // 负对照:按对象钉 → 换了包装就认不出,旧 setup 先跑一次
+    expect(active('anki')).toBe(false)
+    env.listGate!.release()
+    expect(await done).toEqual({ ok: true })
+    expect(active('anki')).toBe(true)
+    expect(g.__ups).toMatchObject({ 'anki-new': 1 })
+    expect(g.__ups.anki).toBeUndefined()
+  }, 15_000)
+
+  it('③ 重载还没完时用户点「重新启用」→ 旧包不起;重载完起来的是换上的副本', async () => {
+    await startHeld('faulted')
+    env.listGate = gate()
+    const done = swapAddonRebase('j1')
+    await until(() => !!env.listGate?.hit)
+    control.reenableAddon('anki')
+    await settle(10)
+    expect(g.__ups.anki).toBeUndefined() // 负对照:用户操作撤掉钉子 → 旧包先起
+    expect(active('anki')).toBe(false)
+    env.listGate!.release()
+    expect(await done).toEqual({ ok: true })
+    expect(active('anki')).toBe(true)
+    expect(g.__ups).toMatchObject({ 'anki-new': 1 })
+    expect(g.__ups.anki).toBeUndefined()
+  }, 15_000)
+
+  it('④ 重载失败、换回去:已并入停着的旧包一次不起,换回后照旧「已并入」', async () => {
+    await startHeld('merged')
+    env.listFailOnce = true
+    const r = await swapAddonRebase('j1')
+    expect(r).toMatchObject({ ok: false, code: 'post-check' })
+    await settle(20)
+    expect(g.__ups.anki).toBeUndefined() // 负对照:换回时让并入结论失效 → 旧包起一次
+    expect(active('anki')).toBe(false)
+    await until(() => status('anki').state === 'merged')
+    expect(status('anki').state).toBe('merged')
+    expect(g.__ups.anki).toBeUndefined()
+  })
+
+  it('⑤ 换上后没过、换回去:已并入停着的旧包一次不起,换回后照旧「已并入」', async () => {
+    await startHeld('merged')
+    newCode = BROKEN
+    const r = await swapAddonRebase('j1')
+    expect(r).toMatchObject({ ok: false, code: 'post-check' })
+    await settle(20)
+    expect(g.__ups.anki).toBeUndefined() // 负对照:换回时让并入结论失效 / 写回的不含并入结论 → 旧包起一次
+    expect(active('anki')).toBe(false)
+    expect(status('anki').state).toBe('merged')
+  }, 15_000)
+
+  it('⑥ 换完以后不留着旧代的记账', async () => {
+    await startHeld('faulted')
+    expect(await swapAddonRebase('j1')).toEqual({ ok: true })
+    expect(control.addonSwapStaleForTest()).toEqual([])
+  }, 15_000)
+})

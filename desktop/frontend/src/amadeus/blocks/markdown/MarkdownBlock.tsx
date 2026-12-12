@@ -1,3 +1,4 @@
+import { requestLink } from '@amadeus/lib/linkRequest'
 // The markdown BlockType: a per-block Milkdown (WYSIWYG) editor.
 // Milkdown is built on ProseMirror + remark, so a block's content serializes back to
 // markdown through the SAME AST the compiler speaks — no lossy export into main.md.
@@ -1123,7 +1124,7 @@ export function MilkdownInner({
       const kind = hrefKind(t.href)
       if (kind === 'note') return wikiRef.current(noteLinkTarget(t.href, pagePathRef.current, pageNamesRef.current()), o)
       if (kind === 'file') {
-        if (pagePathRef.current) void amadeus.openAttachment(pagePathRef.current, t.href)
+        if (pagePathRef.current && !requestLink({ inner: t.href, src: pagePathRef.current, attachment: true, newTab })) void amadeus.openAttachment(pagePathRef.current, t.href)
         return
       }
       const href = normalizeHref(t.href)
@@ -2430,7 +2431,7 @@ function openVaultWiki(name: string, o?: { newTab?: boolean }): void {
     const heading = subpath && !block && !subpath.startsWith('^') ? subpath : null // 同 ChatWikiLink:块锚 → 标题 → 只开笔记
     void import('../../../amadeusNav').then((m) => block ? m.openNoteAtBlock(note, block, where) : heading ? m.openNoteAtHeading(note, heading, where) : m.openNote(note, where))
   }
-  else ps.openWikiLink(name, undefined, { newTab: o?.newTab, split: !o?.newTab })
+  else ps.openWikiLink(name, undefined, { newTab: o?.newTab, legacySplit: !o?.newTab })
 }
 
 /** Immediate editors hold emits during IME composition at most this long (a lost compositionend). */

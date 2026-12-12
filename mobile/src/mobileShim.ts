@@ -193,10 +193,21 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
   // releases/latest(build-android 失败时 release 里可能压根没有 APK → 必须核到资产才算数)。
   // **安装包从哪儿下按地区**:中国大陆 / 查不出 → 官网;其他地区 → GitHub 同一 tag 的 APK(没有就还是官网)。
   // 全程不抛:bootstrap 用 `void checkForUpdates()`,抛出去就是 unhandledrejection(移动端 e2e 直接红)。
-  type UpdStatus = { phase: string; version?: string; error?: string; source?: 'website' | 'github' }
+  type UpdStatus = { installedVersion?: string; phase: string; version?: string; error?: string; source?: 'website' | 'github'; canSwitch?: boolean }
   const updListeners = new Set<(st: UpdStatus) => void>()
   let updStatus: UpdStatus = { phase: 'idle' }
-  let apkUrl = ''
+  type ApkSource = 'website' | 'github'
+  let apk: { version: string; source: ApkSource; urls: Partial<Record<ApkSource, string>> } | undefined
+  const openApkUpdate = async (version: string, source: ApkSource | 'auto'): Promise<boolean> => {
+    if (!apk || version !== apk.version || updStatus.phase !== 'available') return false
+    const url = apk.urls[source === 'auto' ? apk.source : source]
+    if (!url) return false
+    try {
+      if (native) await Browser.open({ url })
+      else window.open(url, '_blank', 'noopener')
+      return true
+    } catch { return false }
+  }
   const emitUpd = (st: UpdStatus): UpdStatus => {
     updStatus = st
     for (const cb of updListeners) { try { cb(st) } catch { /* 一个订阅者炸了不连累别人 */ } }
@@ -223,12 +234,13 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
   }
   /** 一个 GitHub release 里的安卓本体 APK(伴随包 Hands 不算)。 */
   const apkAsset = (rel: any): string => {
-    const asset = (rel?.assets || []).find((a: any) => /-android(-debug)?\.apk$/i.test(String(a?.name || '')) && !/hands/i.test(String(a?.name || '')))
+    const asset = (Array.isArray(rel?.assets) ? rel.assets : []).find((a: any) => /-android(-debug)?\.apk$/i.test(String(a?.name || '')) && !/hands/i.test(String(a?.name || '')))
     return String(asset?.browser_download_url || '')
   }
 
   let updInflight: Promise<UpdStatus> | null = null
   const runCheck = async (): Promise<UpdStatus> => {
+    apk = undefined
     emitUpd({ phase: 'checking' })
     try {
       const current = await installedVersion()
@@ -250,10 +262,6 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
             version = pre.version; url = apkAsset(pre.release); source = 'github'
           }
         }
-        if (source === 'website' && version && isNewer(version, current) && sourceOrder('auto', parseMainland(await getJson(`${cloudApiBase}/auth/region`, 3000)))[0] === 'github') {
-          const gh = apkAsset(await getJson(`${GH}/tags/v${version}`))
-          if (gh) { url = gh; source = 'github' }
-        }
       } else {
         const body = await getJson(beta ? GH : `${GH}/latest`)
         // **两个源都没答上**(离线 / 网关挂了 + GitHub 在大陆不可达)不能报「已是最新版」——
@@ -266,8 +274,28 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
         source = 'github'
       }
       if (version && isNewer(version, current)) {
-        apkUrl = url
-        return emitUpd({ phase: 'available', version, source })
+        const urls: Partial<Record<ApkSource, string>> = { [source]: url }
+        // Only offer another APK for this exact version. A blocked GitHub request
+        // must not delay the website-first prompt or overwrite a later check.
+        const alternate = async (): Promise<string> => {
+          const rel = await getJson(`${GH}/tags/v${version}`)
+          return rel?.tag_name === `v${version}` && !rel.draft ? apkAsset(rel) : ''
+        }
+        if (source === 'website') {
+          const region = parseMainland(await getJson(`${cloudApiBase}/auth/region`, 3000))
+          if (sourceOrder('auto', region)[0] === 'github') {
+            const gh = await alternate()
+            if (gh) { urls.github = gh; source = 'github' }
+          } else {
+            void alternate().then(gh => {
+              if (!gh || apk?.urls !== urls || updStatus.phase !== 'available') return
+              urls.github = gh
+              emitUpd({ ...updStatus, canSwitch: true })
+            })
+          }
+        }
+        apk = { version, source, urls }
+        return emitUpd({ phase: 'available', version, source, installedVersion: current, canSwitch: !!urls.website && !!urls.github })
       }
       return emitUpd({ phase: 'not-available' })
     } catch (e) {
@@ -346,7 +374,8 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
     },
     // 安装交给系统:开系统浏览器下载 APK(网关那条会 302 到 dl.forsion.net),用户点一下安装。
     // 刻意不实现 installUpdate —— 应用内安装要 REQUEST_INSTALL_PACKAGES + FileProvider,另立项。
-    downloadUpdate: async () => { await openExternal(apkUrl || 'https://github.com/Changan-Su/Forsion/releases/latest') },
+    openApkUpdate,
+    downloadUpdate: async () => { if (apk) await openApkUpdate(apk.version, 'auto') },
     // 账号名下设备名册(Forsion Unit):互联入口 UnitsSheet 的数据面;与桌面 units:list IPC 同形 {status,json}。
     unitsList: () => cloudJson('GET', '/units'),
     // P1-K8 手机本机的 Unit 身份(懒登记:首次选电脑 / 首个中继请求时才登记;web 路径回「仅安卓 App」)。

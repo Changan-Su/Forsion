@@ -141,7 +141,12 @@ export function fromAssetUrl(url: string): string | null {
 // 旧版只认裸目标,`<a.png>` 被整段当路径 → 显示 `%3Ca.png%3E`、落盘写成指向不存在文件的 `%3Ca.png%3E`)。
 // 标题段认反斜杠转义(2026-11-17 图片说明):说明写在 title 里,含 `"` 时序列化器写成 `\"`。旧版 `"[^"]*"` 遇到它整张图
 // 不匹配 —— 存盘时显示地址原样落盘、读盘时相对路径换不成显示地址,图当场裂。仪器:assets.test.ts「图片说明」。
-const IMG_RE = /(!\[[^\]]*\]\()(<[^>\n]*>|[^)\s]+)((?:\s+"(?:[^"\\]|\\[\s\S])*")?\))/g
+const DESTINATION = /(<[^>\n]*>|(?!<)[^)\s]+)/
+const IMG_RE = new RegExp(/(!\[[^\]]*\]\()/.source + DESTINATION.source + /((?:\s+"(?:[^"\\]|\\[\s\S])*")?\))/.source, 'g')
+// Require the complete destination before considering an attachment for removal.
+// A space inside <...> is part of the filename, even after a plausible extension.
+const ASSET_RE = new RegExp(/!?\[[^\]\n]*\]\(\s*/.source + DESTINATION.source +
+  /(?:\s+(?:"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|\((?:[^)\\]|\\[\s\S])*\)))?\s*\)/.source, 'g')
 
 /** markdown 的链接目标里,空格和括号会当场把图片语法弄坏 —— 必须百分号编码。
  *
@@ -152,13 +157,24 @@ const IMG_RE = /(!\[[^\]]*\]\()(<[^>\n]*>|[^)\s]+)((?:\s+"(?:[^"\\]|\\[\s\S])*")
  *  转义 → 盘上永久变成 `!\[]\(…)` 一行死字,图片再也回不来。
  *
  *  编码而不是用 `<...>` 包裹:Obsidian 自己写的就是 `%20`,这条是兼容口径。
- *  ⚠️ 天花板:文件名里**字面**含 `%20` 这种串,读回时会被解码成空格(与 Obsidian 同一处歧义)。 */
-function encodeDest(rel: string): string {
-  return rel.replace(/[ ()<>]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase())
+ *  输入是已解码的文件路径。字面百分号也转义一次,让 a%20b.png 与 a b.png 在读回时仍是两个文件。 */
+export function encodeDest(rel: string): string {
+  return rel.replace(/[%#| ()<>]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase())
 }
 
 function isExternal(url: string): boolean {
   return /^(https?:|data:|amadeus-asset:|blob:|\/)/.test(url)
+}
+
+// Use the same destination syntax and single decode as toDisplayMarkdown.
+// The caller supplies text with Markdown code spans and examples masked.
+export function markdownImagePaths(text: string): string[] {
+  const paths: string[] = []
+  for (const [, , url] of text.matchAll(IMG_RE)) {
+    const u = (url.startsWith('<') ? url.slice(1, -1) : url).trim()
+    if (u && !isExternal(u)) paths.push(decodeSafe(u))
+  }
+  return paths
 }
 
 /** Stored (page-relative) markdown → display markdown (protocol URLs for local images;
@@ -226,9 +242,6 @@ const escapedAt = (s: string, i: number): boolean => {
   while (s[i - 1 - n] === '\\') n++
   return n % 2 === 1
 }
-/** 新写进地址里的目录名:读的一侧会解码,`%`、`#` 得先转义才还原得回来(encodeDest 只管空格和括号)。 */
-const encodeSeg = (seg: string): string => encodeDest(seg.replace(/%/g, '%25')).replace(/#/g, '%23')
-
 /** 笔记换了目录、或它引用的文件换了位置之后,正文里**按相对路径写的图片 / 附件引用**照新位置重算
  *  (改名 / 移动的全库重写调它:主进程 vaultHandlers.propagateRenames、云端与手机本地桥的 propagateNoteRenames)。
  *  `![](.amadeus/p.png)`、`[doc](attachments/d.pdf)`、`![](../assets/x.png)` 都是页相对的:笔记挪到别的文件夹而
@@ -320,7 +333,7 @@ export async function rebaseFileRefs(
     if (fresh.some((x) => SEG_UNSAFE_RE.test(x))) return null
     if (collect) { there.set(now, false); return null }
     if (!there.get(now)) return null
-    const out = [...fresh.map(encodeSeg), ...raw.slice(raw.length - keep)].join('/')
+    const out = [...fresh.map(encodeDest), ...raw.slice(raw.length - keep)].join('/')
     return (!image && (!out.includes('/') || DOMAINISH_RE.test(out)) ? `./${out}` : out) + (cut < 0 ? '' : dest.slice(cut))
   }
 
@@ -380,16 +393,20 @@ export async function rebaseFileRefs(
 /** `![[x|200]]` / `[[x#锚]]` / `![](x)` / `[名](x)` 里的**附件**引用(非 .md、非外链、带扩展名)。
  *  主进程用它算「删笔记时哪些附件是独占的」,渲染层用它算「整块删掉的引用块牵着哪个文件」——
  *  同一套判据,别再抄第二份。 */
-export function assetRefs(text: string): string[] {
+export function assetRefs(text: string, syntax?: 'wiki' | 'markdown'): string[] {
   const out: string[] = []
-  const add = (raw: string): void => {
-    const r = raw.split('|')[0].split('#')[0].trim().replace(/^<|>$/g, '')
+  const add = (raw: string, kind: 'wiki' | 'link' | 'image'): void => {
+    // Parse syntax before decoding. An encoded # or | belongs to the filename.
+    // Image destinations also accept literal punctuation. Alias and anchor
+    // delimiters belong to wiki references and ordinary links.
+    const target = (kind === 'image' ? raw : raw.split('|')[0].split('#')[0]).trim().replace(/^<|>$/g, '')
+    const r = kind === 'wiki' ? target : decodeSafe(target)
     if (!r || /^[a-z][a-z0-9+.-]*:/i.test(r)) return // http(s)/data/amadeus-asset… 一律不是 vault 附件
     if (!/\.[a-z0-9]{1,12}$/i.test(r) || /\.md$/i.test(r)) return // 无扩展名 = 笔记名;.md = 笔记/画板,不删
     if (!out.includes(r)) out.push(r)
   }
-  for (const m of text.matchAll(/!?\[\[([^\]\n]+)\]\]/g)) add(m[1])
-  for (const m of text.matchAll(/!?\[[^\]\n]*\]\(([^)\s]+)/g)) add(decodeSafe(m[1]))
+  if (syntax !== 'markdown') for (const m of text.matchAll(/!?\[\[([^\]\n]+)\]\]/g)) add(m[1], 'wiki')
+  if (syntax !== 'wiki') for (const [full, url] of text.matchAll(ASSET_RE)) add(url, full.startsWith('!') ? 'image' : 'link')
   return out
 }
 

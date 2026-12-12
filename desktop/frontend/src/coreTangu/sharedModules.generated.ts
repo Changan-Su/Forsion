@@ -6,300 +6,306 @@ import * as m0 from 'framer-motion'
 import * as m1 from '@/achievements/store'
 import * as m2 from '@/agentName'
 import * as m3 from '@amadeus/blocks/sketch/format'
-import * as m4 from '@amadeus/chrome/pageChrome'
-import * as m5 from '@amadeus/components/Dialogs'
-import * as m6 from '@amadeus/components/askString'
-import * as m7 from '@amadeus/components/icons'
-import * as m8 from '@amadeus/freshNote'
-import * as m9 from '@amadeus/lib/fuzzy'
-import * as m10 from '@amadeus/lib/treeIndent'
-import * as m11 from '@amadeus/plugins/deskCompanion'
-import * as m12 from '@amadeus/plugins/display'
-import * as m13 from '@amadeus/plugins/pluginStore'
-import * as m14 from '@amadeus/plugins/summaryCards'
-import * as m15 from '@amadeus/plugins/tanguSeam'
-import * as m16 from '@amadeus/store/pageStore'
-import * as m17 from '@amadeus/unified/canvasKit/index'
-import * as m18 from '@amadeus/unified/lifecycle'
-import * as m19 from '@/amadeusNav'
-import * as m20 from '@/amadeusPlugins'
-import * as m21 from '@/builtins/index'
-import * as m22 from '@/builtins/runCommand'
-import * as m23 from '@/chatWaitDetails'
-import * as m24 from '@/components/AgentAvatar'
-import * as m25 from '@/components/AgentHarnessPanel'
-import * as m26 from '@/components/AgentLogPanel'
-import * as m27 from '@/components/AgentMemoryModal'
-import * as m28 from '@/components/AgentMemoryPanel'
-import * as m29 from '@/components/AnimatedUI'
-import * as m30 from '@/components/BrandLogo'
-import * as m31 from '@/components/CapabilityMenu'
-import * as m32 from '@/components/ChatWikiLink'
-import * as m33 from '@/components/ComposerMenuSurface'
-import * as m34 from '@/components/CtxMenuButtons'
-import * as m35 from '@/components/DiffView'
-import * as m36 from '@/components/EngineIcon'
-import * as m37 from '@/components/ErrorBoundary'
-import * as m38 from '@/components/ExternalImport'
-import * as m39 from '@/components/FloatingPanelFrame'
-import * as m40 from '@/components/GitAddRemoteDialog'
-import * as m41 from '@/components/ImageViewer'
-import * as m42 from '@/components/InlineFiles'
-import * as m43 from '@/components/Markdown'
-import * as m44 from '@/components/MarketPluginCards'
-import * as m45 from '@/components/MemoryLayers'
-import * as m46 from '@/components/ModelGroupList'
-import * as m47 from '@/components/ModelPill'
-import * as m48 from '@/components/ModelSelect'
-import * as m49 from '@/components/MuseView'
-import * as m50 from '@/components/OnboardingWizard'
-import * as m51 from '@/components/PluginLogo'
-import * as m52 from '@/components/ResetCardCeremony'
-import * as m53 from '@/components/RightPanel'
-import * as m54 from '@/components/SelectField'
-import * as m55 from '@/components/SidebarRow'
-import * as m56 from '@/components/SketchCard'
-import * as m57 from '@/components/TierBadge'
-import * as m58 from '@/components/UninstallDialog'
-import * as m59 from '@/components/WebCard'
-import * as m60 from '@/components/WidgetHost'
-import * as m61 from '@/components/WorkspaceFilePreview'
-import * as m62 from '@/components/agentInitial'
-import * as m63 from '@/components/appRefs'
-import * as m64 from '@/components/approvalText'
-import * as m65 from '@/components/builtinAgentDescriptions'
-import * as m66 from '@/components/capsuleTabs'
-import * as m67 from '@/components/chatDragRef'
-import * as m68 from '@/components/chatbox/index'
-import * as m69 from '@/components/phoneList'
-import * as m70 from '@/components/selectionBar/ViewSelectionBar'
-import * as m71 from '@/components/thinkingLabel'
-import * as m72 from '@/components/wikiChat'
-import * as m73 from '@/features/runtime'
-import * as m74 from '@/format/repeat'
-import * as m75 from '@/format/time'
-import * as m76 from '@/hooks/useVoiceInput'
-import * as m77 from '@/hoverTip'
-import * as m78 from '@/i18n'
-import * as m79 from '@/modelPickerPreferences'
-import * as m80 from '@/recentViews'
-import * as m81 from '@/sandbox/sandboxInstall'
-import * as m82 from '@/services/accountQuota'
-import * as m83 from '@/services/agentRunService'
-import * as m84 from '@/services/backendService'
-import * as m85 from '@/services/deviceMarks'
-import * as m86 from '@/services/deviceStatus'
-import * as m87 from '@/services/engine/health'
-import * as m88 from '@/services/engine/messages'
-import * as m89 from '@/services/engine/targetCaps'
-import * as m90 from '@/services/engine/targets'
-import * as m91 from '@/services/fileKinds'
-import * as m92 from '@/services/harnessUpdates'
-import * as m93 from '@/services/humanCollaboration'
-import * as m94 from '@/services/intelligentCardCatalog'
-import * as m95 from '@/services/localOnly'
-import * as m96 from '@/services/mathNormalize'
-import * as m97 from '@/services/platform'
-import * as m98 from '@/services/realtimeCall'
-import * as m99 from '@/services/realtimeModel'
-import * as m100 from '@/services/recordJump'
-import * as m101 from '@/services/runLocation'
-import * as m102 from '@/services/runOnDevice'
-import * as m103 from '@/services/selfUpdates'
-import * as m104 from '@/services/ttsService'
-import * as m105 from '@/services/uploads'
-import * as m106 from '@/services/widgetClient'
-import * as m107 from '@/services/widgetPlaces'
-import * as m108 from '@/sessionNav'
-import * as m109 from '@/sessionTitle'
-import * as m110 from '@/stores/appStore'
-import * as m111 from '@/stores/attentionStore'
-import * as m112 from '@/stores/automationStore'
-import * as m113 from '@/stores/channelsStore'
-import * as m114 from '@/stores/childChatStore'
-import * as m115 from '@/stores/codeStudioStore'
-import * as m116 from '@/stores/deskPlan'
-import * as m117 from '@/stores/deviceSessionsStore'
-import * as m118 from '@/stores/inboxStore'
-import * as m119 from '@/stores/notificationStore'
-import * as m120 from '@/stores/notificationWiring'
-import * as m121 from '@/stores/projectSettings'
-import * as m122 from '@/stores/runLocationStore'
-import * as m123 from '@/stores/runStats'
+import * as m4 from '@amadeus/boardAgent/cardHost'
+import * as m5 from '@amadeus/chrome/pageChrome'
+import * as m6 from '@amadeus/components/Dialogs'
+import * as m7 from '@amadeus/components/askString'
+import * as m8 from '@amadeus/components/icons'
+import * as m9 from '@amadeus/freshNote'
+import * as m10 from '@amadeus/lib/fuzzy'
+import * as m11 from '@amadeus/lib/treeIndent'
+import * as m12 from '@amadeus/plugins/deskCompanion'
+import * as m13 from '@amadeus/plugins/display'
+import * as m14 from '@amadeus/plugins/pluginStore'
+import * as m15 from '@amadeus/plugins/summaryCards'
+import * as m16 from '@amadeus/plugins/tanguSeam'
+import * as m17 from '@amadeus/store/pageStore'
+import * as m18 from '@amadeus/unified/canvasKit/index'
+import * as m19 from '@amadeus/unified/lifecycle'
+import * as m20 from '@/amadeusNav'
+import * as m21 from '@/amadeusPlugins'
+import * as m22 from '@/builtins/index'
+import * as m23 from '@/builtins/runCommand'
+import * as m24 from '@/chatWaitDetails'
+import * as m25 from '@/components/AgentAvatar'
+import * as m26 from '@/components/AgentHarnessPanel'
+import * as m27 from '@/components/AgentLogPanel'
+import * as m28 from '@/components/AgentMemoryModal'
+import * as m29 from '@/components/AgentMemoryPanel'
+import * as m30 from '@/components/AnimatedUI'
+import * as m31 from '@/components/BrandLogo'
+import * as m32 from '@/components/CapabilityMenu'
+import * as m33 from '@/components/ChatWikiLink'
+import * as m34 from '@/components/ComposerMenuSurface'
+import * as m35 from '@/components/CtxMenuButtons'
+import * as m36 from '@/components/DiffView'
+import * as m37 from '@/components/EngineIcon'
+import * as m38 from '@/components/ErrorBoundary'
+import * as m39 from '@/components/ExternalImport'
+import * as m40 from '@/components/FloatingPanelFrame'
+import * as m41 from '@/components/GitAddRemoteDialog'
+import * as m42 from '@/components/ImageViewer'
+import * as m43 from '@/components/InlineFiles'
+import * as m44 from '@/components/IntelligentUiData'
+import * as m45 from '@/components/Markdown'
+import * as m46 from '@/components/MarketPluginCards'
+import * as m47 from '@/components/MemoryLayers'
+import * as m48 from '@/components/ModelGroupList'
+import * as m49 from '@/components/ModelPill'
+import * as m50 from '@/components/ModelSelect'
+import * as m51 from '@/components/MuseView'
+import * as m52 from '@/components/OnboardingWizard'
+import * as m53 from '@/components/PluginLogo'
+import * as m54 from '@/components/ResetCardCeremony'
+import * as m55 from '@/components/RightPanel'
+import * as m56 from '@/components/SelectField'
+import * as m57 from '@/components/SidebarRow'
+import * as m58 from '@/components/SketchCard'
+import * as m59 from '@/components/TierBadge'
+import * as m60 from '@/components/UninstallDialog'
+import * as m61 from '@/components/WebCard'
+import * as m62 from '@/components/WidgetHost'
+import * as m63 from '@/components/WorkspaceFilePreview'
+import * as m64 from '@/components/agentInitial'
+import * as m65 from '@/components/appRefs'
+import * as m66 from '@/components/approvalText'
+import * as m67 from '@/components/builtinAgentDescriptions'
+import * as m68 from '@/components/capsuleTabs'
+import * as m69 from '@/components/chatDragRef'
+import * as m70 from '@/components/chatbox/index'
+import * as m71 from '@/components/intelligentUiCommands'
+import * as m72 from '@/components/phoneList'
+import * as m73 from '@/components/selectionBar/ViewSelectionBar'
+import * as m74 from '@/components/thinkingLabel'
+import * as m75 from '@/components/wikiChat'
+import * as m76 from '@/features/runtime'
+import * as m77 from '@/format/repeat'
+import * as m78 from '@/format/time'
+import * as m79 from '@/hooks/useVoiceInput'
+import * as m80 from '@/hoverTip'
+import * as m81 from '@/i18n'
+import * as m82 from '@/modelPickerPreferences'
+import * as m83 from '@/recentViews'
+import * as m84 from '@/sandbox/sandboxInstall'
+import * as m85 from '@/services/accountQuota'
+import * as m86 from '@/services/agentRunService'
+import * as m87 from '@/services/backendService'
+import * as m88 from '@/services/deviceMarks'
+import * as m89 from '@/services/deviceStatus'
+import * as m90 from '@/services/engine/health'
+import * as m91 from '@/services/engine/messages'
+import * as m92 from '@/services/engine/targetCaps'
+import * as m93 from '@/services/engine/targets'
+import * as m94 from '@/services/fileKinds'
+import * as m95 from '@/services/harnessUpdates'
+import * as m96 from '@/services/humanCollaboration'
+import * as m97 from '@/services/intelligentCardCatalog'
+import * as m98 from '@/services/localOnly'
+import * as m99 from '@/services/mathNormalize'
+import * as m100 from '@/services/platform'
+import * as m101 from '@/services/realtimeCall'
+import * as m102 from '@/services/realtimeModel'
+import * as m103 from '@/services/recordJump'
+import * as m104 from '@/services/runLocation'
+import * as m105 from '@/services/runOnDevice'
+import * as m106 from '@/services/selfUpdates'
+import * as m107 from '@/services/ttsService'
+import * as m108 from '@/services/uploads'
+import * as m109 from '@/services/widgetClient'
+import * as m110 from '@/services/widgetPlaces'
+import * as m111 from '@/sessionNav'
+import * as m112 from '@/sessionTitle'
+import * as m113 from '@/stores/appStore'
+import * as m114 from '@/stores/attentionStore'
+import * as m115 from '@/stores/automationStore'
+import * as m116 from '@/stores/channelsStore'
+import * as m117 from '@/stores/childChatStore'
+import * as m118 from '@/stores/codeStudioStore'
+import * as m119 from '@/stores/deskPlan'
+import * as m120 from '@/stores/deviceSessionsStore'
+import * as m121 from '@/stores/inboxStore'
+import * as m122 from '@/stores/notificationStore'
+import * as m123 from '@/stores/notificationWiring'
+import * as m124 from '@/stores/projectSettings'
+import * as m125 from '@/stores/runLocationStore'
+import * as m126 from '@/stores/runStats'
 import '@/styles/sidebar2.css'
-import * as m125 from '@/touch'
-import * as m126 from '@/types'
-import * as m127 from '@/views/ProjectGitRemotes'
-import * as m128 from '@/views/WsFileView'
+import * as m128 from '@/touch'
+import * as m129 from '@/types'
+import * as m130 from '@/views/ProjectGitRemotes'
+import * as m131 from '@/views/WsFileView'
 import '@/views/agentProfile.css'
-import * as m130 from '@/views/agentProfileMessages'
-import * as m131 from '@/views/agentProfileNav'
-import * as m132 from '@/views/automation/lib'
-import * as m133 from '@/views/coding/studioMessages'
-import * as m134 from '@/views/coding/studioModel'
-import * as m135 from '@/views/inbox/InboxBody'
-import * as m136 from '@/views/itemSelect'
-import * as m137 from '@/views/streamingWrite'
-import * as m138 from '@/views/wsFileNav'
-import * as m139 from '@/windowKind'
-import * as m140 from '@amadeus-shared/excalidraw/format'
-import * as m141 from '../../../shared/appRefs'
-import * as m142 from '@lcl/components/index'
-import * as m143 from '@lcl/engine/index'
-import * as m144 from 'react'
-import * as m145 from 'react-dom'
-import * as m146 from 'react/jsx-runtime'
-import * as m147 from 'zustand'
-import * as m148 from 'zustand/react/shallow'
+import * as m133 from '@/views/agentProfileMessages'
+import * as m134 from '@/views/agentProfileNav'
+import * as m135 from '@/views/automation/lib'
+import * as m136 from '@/views/coding/studioMessages'
+import * as m137 from '@/views/coding/studioModel'
+import * as m138 from '@/views/inbox/InboxBody'
+import * as m139 from '@/views/itemSelect'
+import * as m140 from '@/views/streamingWrite'
+import * as m141 from '@/views/wsFileNav'
+import * as m142 from '@/windowKind'
+import * as m143 from '@amadeus-shared/excalidraw/format'
+import * as m144 from '../../../shared/appRefs'
+import * as m145 from '@lcl/components/index'
+import * as m146 from '@lcl/engine/index'
+import * as m147 from 'react'
+import * as m148 from 'react-dom'
+import * as m149 from 'react/jsx-runtime'
+import * as m150 from 'zustand'
+import * as m151 from 'zustand/react/shallow'
 
 export const SHARED_MODULES: Record<string, object> = {
   'framer-motion': m0,
   'host:desktop/frontend/src/achievements/store.ts': m1,
   'host:desktop/frontend/src/agentName.ts': m2,
   'host:desktop/frontend/src/amadeus/blocks/sketch/format.ts': m3,
-  'host:desktop/frontend/src/amadeus/chrome/pageChrome.tsx': m4,
-  'host:desktop/frontend/src/amadeus/components/Dialogs.tsx': m5,
-  'host:desktop/frontend/src/amadeus/components/askString.tsx': m6,
-  'host:desktop/frontend/src/amadeus/components/icons.tsx': m7,
-  'host:desktop/frontend/src/amadeus/freshNote.ts': m8,
-  'host:desktop/frontend/src/amadeus/lib/fuzzy.ts': m9,
-  'host:desktop/frontend/src/amadeus/lib/treeIndent.ts': m10,
-  'host:desktop/frontend/src/amadeus/plugins/deskCompanion.ts': m11,
-  'host:desktop/frontend/src/amadeus/plugins/display.ts': m12,
-  'host:desktop/frontend/src/amadeus/plugins/pluginStore.ts': m13,
-  'host:desktop/frontend/src/amadeus/plugins/summaryCards.ts': m14,
-  'host:desktop/frontend/src/amadeus/plugins/tanguSeam.ts': m15,
-  'host:desktop/frontend/src/amadeus/store/pageStore.ts': m16,
-  'host:desktop/frontend/src/amadeus/unified/canvasKit/index.ts': m17,
-  'host:desktop/frontend/src/amadeus/unified/lifecycle.ts': m18,
-  'host:desktop/frontend/src/amadeusNav.ts': m19,
-  'host:desktop/frontend/src/amadeusPlugins.ts': m20,
-  'host:desktop/frontend/src/builtins/index.tsx': m21,
-  'host:desktop/frontend/src/builtins/runCommand.ts': m22,
-  'host:desktop/frontend/src/chatWaitDetails.ts': m23,
-  'host:desktop/frontend/src/components/AgentAvatar.tsx': m24,
-  'host:desktop/frontend/src/components/AgentHarnessPanel.tsx': m25,
-  'host:desktop/frontend/src/components/AgentLogPanel.tsx': m26,
-  'host:desktop/frontend/src/components/AgentMemoryModal.tsx': m27,
-  'host:desktop/frontend/src/components/AgentMemoryPanel.tsx': m28,
-  'host:desktop/frontend/src/components/AnimatedUI.tsx': m29,
-  'host:desktop/frontend/src/components/BrandLogo.tsx': m30,
-  'host:desktop/frontend/src/components/CapabilityMenu.tsx': m31,
-  'host:desktop/frontend/src/components/ChatWikiLink.tsx': m32,
-  'host:desktop/frontend/src/components/ComposerMenuSurface.tsx': m33,
-  'host:desktop/frontend/src/components/CtxMenuButtons.tsx': m34,
-  'host:desktop/frontend/src/components/DiffView.tsx': m35,
-  'host:desktop/frontend/src/components/EngineIcon.tsx': m36,
-  'host:desktop/frontend/src/components/ErrorBoundary.tsx': m37,
-  'host:desktop/frontend/src/components/ExternalImport.tsx': m38,
-  'host:desktop/frontend/src/components/FloatingPanelFrame.tsx': m39,
-  'host:desktop/frontend/src/components/GitAddRemoteDialog.tsx': m40,
-  'host:desktop/frontend/src/components/ImageViewer.tsx': m41,
-  'host:desktop/frontend/src/components/InlineFiles.tsx': m42,
-  'host:desktop/frontend/src/components/Markdown.tsx': m43,
-  'host:desktop/frontend/src/components/MarketPluginCards.tsx': m44,
-  'host:desktop/frontend/src/components/MemoryLayers.tsx': m45,
-  'host:desktop/frontend/src/components/ModelGroupList.tsx': m46,
-  'host:desktop/frontend/src/components/ModelPill.tsx': m47,
-  'host:desktop/frontend/src/components/ModelSelect.tsx': m48,
-  'host:desktop/frontend/src/components/MuseView.tsx': m49,
-  'host:desktop/frontend/src/components/OnboardingWizard.tsx': m50,
-  'host:desktop/frontend/src/components/PluginLogo.tsx': m51,
-  'host:desktop/frontend/src/components/ResetCardCeremony.tsx': m52,
-  'host:desktop/frontend/src/components/RightPanel.tsx': m53,
-  'host:desktop/frontend/src/components/SelectField.tsx': m54,
-  'host:desktop/frontend/src/components/SidebarRow.tsx': m55,
-  'host:desktop/frontend/src/components/SketchCard.tsx': m56,
-  'host:desktop/frontend/src/components/TierBadge.tsx': m57,
-  'host:desktop/frontend/src/components/UninstallDialog.tsx': m58,
-  'host:desktop/frontend/src/components/WebCard.tsx': m59,
-  'host:desktop/frontend/src/components/WidgetHost.tsx': m60,
-  'host:desktop/frontend/src/components/WorkspaceFilePreview.tsx': m61,
-  'host:desktop/frontend/src/components/agentInitial.ts': m62,
-  'host:desktop/frontend/src/components/appRefs.tsx': m63,
-  'host:desktop/frontend/src/components/approvalText.ts': m64,
-  'host:desktop/frontend/src/components/builtinAgentDescriptions.ts': m65,
-  'host:desktop/frontend/src/components/capsuleTabs.ts': m66,
-  'host:desktop/frontend/src/components/chatDragRef.ts': m67,
-  'host:desktop/frontend/src/components/chatbox/index.tsx': m68,
-  'host:desktop/frontend/src/components/phoneList.tsx': m69,
-  'host:desktop/frontend/src/components/selectionBar/ViewSelectionBar.tsx': m70,
-  'host:desktop/frontend/src/components/thinkingLabel.ts': m71,
-  'host:desktop/frontend/src/components/wikiChat.ts': m72,
-  'host:desktop/frontend/src/features/runtime.ts': m73,
-  'host:desktop/frontend/src/format/repeat.ts': m74,
-  'host:desktop/frontend/src/format/time.ts': m75,
-  'host:desktop/frontend/src/hooks/useVoiceInput.ts': m76,
-  'host:desktop/frontend/src/hoverTip.tsx': m77,
-  'host:desktop/frontend/src/i18n.tsx': m78,
-  'host:desktop/frontend/src/modelPickerPreferences.ts': m79,
-  'host:desktop/frontend/src/recentViews.ts': m80,
-  'host:desktop/frontend/src/sandbox/sandboxInstall.ts': m81,
-  'host:desktop/frontend/src/services/accountQuota.ts': m82,
-  'host:desktop/frontend/src/services/agentRunService.ts': m83,
-  'host:desktop/frontend/src/services/backendService.ts': m84,
-  'host:desktop/frontend/src/services/deviceMarks.ts': m85,
-  'host:desktop/frontend/src/services/deviceStatus.ts': m86,
-  'host:desktop/frontend/src/services/engine/health.ts': m87,
-  'host:desktop/frontend/src/services/engine/messages.ts': m88,
-  'host:desktop/frontend/src/services/engine/targetCaps.ts': m89,
-  'host:desktop/frontend/src/services/engine/targets.ts': m90,
-  'host:desktop/frontend/src/services/fileKinds.ts': m91,
-  'host:desktop/frontend/src/services/harnessUpdates.ts': m92,
-  'host:desktop/frontend/src/services/humanCollaboration.ts': m93,
-  'host:desktop/frontend/src/services/intelligentCardCatalog.ts': m94,
-  'host:desktop/frontend/src/services/localOnly.ts': m95,
-  'host:desktop/frontend/src/services/mathNormalize.ts': m96,
-  'host:desktop/frontend/src/services/platform.ts': m97,
-  'host:desktop/frontend/src/services/realtimeCall.ts': m98,
-  'host:desktop/frontend/src/services/realtimeModel.ts': m99,
-  'host:desktop/frontend/src/services/recordJump.ts': m100,
-  'host:desktop/frontend/src/services/runLocation.ts': m101,
-  'host:desktop/frontend/src/services/runOnDevice.ts': m102,
-  'host:desktop/frontend/src/services/selfUpdates.ts': m103,
-  'host:desktop/frontend/src/services/ttsService.ts': m104,
-  'host:desktop/frontend/src/services/uploads.ts': m105,
-  'host:desktop/frontend/src/services/widgetClient.ts': m106,
-  'host:desktop/frontend/src/services/widgetPlaces.ts': m107,
-  'host:desktop/frontend/src/sessionNav.ts': m108,
-  'host:desktop/frontend/src/sessionTitle.ts': m109,
-  'host:desktop/frontend/src/stores/appStore.ts': m110,
-  'host:desktop/frontend/src/stores/attentionStore.ts': m111,
-  'host:desktop/frontend/src/stores/automationStore.ts': m112,
-  'host:desktop/frontend/src/stores/channelsStore.ts': m113,
-  'host:desktop/frontend/src/stores/childChatStore.ts': m114,
-  'host:desktop/frontend/src/stores/codeStudioStore.ts': m115,
-  'host:desktop/frontend/src/stores/deskPlan.ts': m116,
-  'host:desktop/frontend/src/stores/deviceSessionsStore.ts': m117,
-  'host:desktop/frontend/src/stores/inboxStore.ts': m118,
-  'host:desktop/frontend/src/stores/notificationStore.ts': m119,
-  'host:desktop/frontend/src/stores/notificationWiring.ts': m120,
-  'host:desktop/frontend/src/stores/projectSettings.ts': m121,
-  'host:desktop/frontend/src/stores/runLocationStore.ts': m122,
-  'host:desktop/frontend/src/stores/runStats.ts': m123,
+  'host:desktop/frontend/src/amadeus/boardAgent/cardHost.ts': m4,
+  'host:desktop/frontend/src/amadeus/chrome/pageChrome.tsx': m5,
+  'host:desktop/frontend/src/amadeus/components/Dialogs.tsx': m6,
+  'host:desktop/frontend/src/amadeus/components/askString.tsx': m7,
+  'host:desktop/frontend/src/amadeus/components/icons.tsx': m8,
+  'host:desktop/frontend/src/amadeus/freshNote.ts': m9,
+  'host:desktop/frontend/src/amadeus/lib/fuzzy.ts': m10,
+  'host:desktop/frontend/src/amadeus/lib/treeIndent.ts': m11,
+  'host:desktop/frontend/src/amadeus/plugins/deskCompanion.ts': m12,
+  'host:desktop/frontend/src/amadeus/plugins/display.ts': m13,
+  'host:desktop/frontend/src/amadeus/plugins/pluginStore.ts': m14,
+  'host:desktop/frontend/src/amadeus/plugins/summaryCards.ts': m15,
+  'host:desktop/frontend/src/amadeus/plugins/tanguSeam.ts': m16,
+  'host:desktop/frontend/src/amadeus/store/pageStore.ts': m17,
+  'host:desktop/frontend/src/amadeus/unified/canvasKit/index.ts': m18,
+  'host:desktop/frontend/src/amadeus/unified/lifecycle.ts': m19,
+  'host:desktop/frontend/src/amadeusNav.ts': m20,
+  'host:desktop/frontend/src/amadeusPlugins.ts': m21,
+  'host:desktop/frontend/src/builtins/index.tsx': m22,
+  'host:desktop/frontend/src/builtins/runCommand.ts': m23,
+  'host:desktop/frontend/src/chatWaitDetails.ts': m24,
+  'host:desktop/frontend/src/components/AgentAvatar.tsx': m25,
+  'host:desktop/frontend/src/components/AgentHarnessPanel.tsx': m26,
+  'host:desktop/frontend/src/components/AgentLogPanel.tsx': m27,
+  'host:desktop/frontend/src/components/AgentMemoryModal.tsx': m28,
+  'host:desktop/frontend/src/components/AgentMemoryPanel.tsx': m29,
+  'host:desktop/frontend/src/components/AnimatedUI.tsx': m30,
+  'host:desktop/frontend/src/components/BrandLogo.tsx': m31,
+  'host:desktop/frontend/src/components/CapabilityMenu.tsx': m32,
+  'host:desktop/frontend/src/components/ChatWikiLink.tsx': m33,
+  'host:desktop/frontend/src/components/ComposerMenuSurface.tsx': m34,
+  'host:desktop/frontend/src/components/CtxMenuButtons.tsx': m35,
+  'host:desktop/frontend/src/components/DiffView.tsx': m36,
+  'host:desktop/frontend/src/components/EngineIcon.tsx': m37,
+  'host:desktop/frontend/src/components/ErrorBoundary.tsx': m38,
+  'host:desktop/frontend/src/components/ExternalImport.tsx': m39,
+  'host:desktop/frontend/src/components/FloatingPanelFrame.tsx': m40,
+  'host:desktop/frontend/src/components/GitAddRemoteDialog.tsx': m41,
+  'host:desktop/frontend/src/components/ImageViewer.tsx': m42,
+  'host:desktop/frontend/src/components/InlineFiles.tsx': m43,
+  'host:desktop/frontend/src/components/IntelligentUiData.tsx': m44,
+  'host:desktop/frontend/src/components/Markdown.tsx': m45,
+  'host:desktop/frontend/src/components/MarketPluginCards.tsx': m46,
+  'host:desktop/frontend/src/components/MemoryLayers.tsx': m47,
+  'host:desktop/frontend/src/components/ModelGroupList.tsx': m48,
+  'host:desktop/frontend/src/components/ModelPill.tsx': m49,
+  'host:desktop/frontend/src/components/ModelSelect.tsx': m50,
+  'host:desktop/frontend/src/components/MuseView.tsx': m51,
+  'host:desktop/frontend/src/components/OnboardingWizard.tsx': m52,
+  'host:desktop/frontend/src/components/PluginLogo.tsx': m53,
+  'host:desktop/frontend/src/components/ResetCardCeremony.tsx': m54,
+  'host:desktop/frontend/src/components/RightPanel.tsx': m55,
+  'host:desktop/frontend/src/components/SelectField.tsx': m56,
+  'host:desktop/frontend/src/components/SidebarRow.tsx': m57,
+  'host:desktop/frontend/src/components/SketchCard.tsx': m58,
+  'host:desktop/frontend/src/components/TierBadge.tsx': m59,
+  'host:desktop/frontend/src/components/UninstallDialog.tsx': m60,
+  'host:desktop/frontend/src/components/WebCard.tsx': m61,
+  'host:desktop/frontend/src/components/WidgetHost.tsx': m62,
+  'host:desktop/frontend/src/components/WorkspaceFilePreview.tsx': m63,
+  'host:desktop/frontend/src/components/agentInitial.ts': m64,
+  'host:desktop/frontend/src/components/appRefs.tsx': m65,
+  'host:desktop/frontend/src/components/approvalText.ts': m66,
+  'host:desktop/frontend/src/components/builtinAgentDescriptions.ts': m67,
+  'host:desktop/frontend/src/components/capsuleTabs.ts': m68,
+  'host:desktop/frontend/src/components/chatDragRef.ts': m69,
+  'host:desktop/frontend/src/components/chatbox/index.tsx': m70,
+  'host:desktop/frontend/src/components/intelligentUiCommands.ts': m71,
+  'host:desktop/frontend/src/components/phoneList.tsx': m72,
+  'host:desktop/frontend/src/components/selectionBar/ViewSelectionBar.tsx': m73,
+  'host:desktop/frontend/src/components/thinkingLabel.ts': m74,
+  'host:desktop/frontend/src/components/wikiChat.ts': m75,
+  'host:desktop/frontend/src/features/runtime.ts': m76,
+  'host:desktop/frontend/src/format/repeat.ts': m77,
+  'host:desktop/frontend/src/format/time.ts': m78,
+  'host:desktop/frontend/src/hooks/useVoiceInput.ts': m79,
+  'host:desktop/frontend/src/hoverTip.tsx': m80,
+  'host:desktop/frontend/src/i18n.tsx': m81,
+  'host:desktop/frontend/src/modelPickerPreferences.ts': m82,
+  'host:desktop/frontend/src/recentViews.ts': m83,
+  'host:desktop/frontend/src/sandbox/sandboxInstall.ts': m84,
+  'host:desktop/frontend/src/services/accountQuota.ts': m85,
+  'host:desktop/frontend/src/services/agentRunService.ts': m86,
+  'host:desktop/frontend/src/services/backendService.ts': m87,
+  'host:desktop/frontend/src/services/deviceMarks.ts': m88,
+  'host:desktop/frontend/src/services/deviceStatus.ts': m89,
+  'host:desktop/frontend/src/services/engine/health.ts': m90,
+  'host:desktop/frontend/src/services/engine/messages.ts': m91,
+  'host:desktop/frontend/src/services/engine/targetCaps.ts': m92,
+  'host:desktop/frontend/src/services/engine/targets.ts': m93,
+  'host:desktop/frontend/src/services/fileKinds.ts': m94,
+  'host:desktop/frontend/src/services/harnessUpdates.ts': m95,
+  'host:desktop/frontend/src/services/humanCollaboration.ts': m96,
+  'host:desktop/frontend/src/services/intelligentCardCatalog.ts': m97,
+  'host:desktop/frontend/src/services/localOnly.ts': m98,
+  'host:desktop/frontend/src/services/mathNormalize.ts': m99,
+  'host:desktop/frontend/src/services/platform.ts': m100,
+  'host:desktop/frontend/src/services/realtimeCall.ts': m101,
+  'host:desktop/frontend/src/services/realtimeModel.ts': m102,
+  'host:desktop/frontend/src/services/recordJump.ts': m103,
+  'host:desktop/frontend/src/services/runLocation.ts': m104,
+  'host:desktop/frontend/src/services/runOnDevice.ts': m105,
+  'host:desktop/frontend/src/services/selfUpdates.ts': m106,
+  'host:desktop/frontend/src/services/ttsService.ts': m107,
+  'host:desktop/frontend/src/services/uploads.ts': m108,
+  'host:desktop/frontend/src/services/widgetClient.ts': m109,
+  'host:desktop/frontend/src/services/widgetPlaces.ts': m110,
+  'host:desktop/frontend/src/sessionNav.ts': m111,
+  'host:desktop/frontend/src/sessionTitle.ts': m112,
+  'host:desktop/frontend/src/stores/appStore.ts': m113,
+  'host:desktop/frontend/src/stores/attentionStore.ts': m114,
+  'host:desktop/frontend/src/stores/automationStore.ts': m115,
+  'host:desktop/frontend/src/stores/channelsStore.ts': m116,
+  'host:desktop/frontend/src/stores/childChatStore.ts': m117,
+  'host:desktop/frontend/src/stores/codeStudioStore.ts': m118,
+  'host:desktop/frontend/src/stores/deskPlan.ts': m119,
+  'host:desktop/frontend/src/stores/deviceSessionsStore.ts': m120,
+  'host:desktop/frontend/src/stores/inboxStore.ts': m121,
+  'host:desktop/frontend/src/stores/notificationStore.ts': m122,
+  'host:desktop/frontend/src/stores/notificationWiring.ts': m123,
+  'host:desktop/frontend/src/stores/projectSettings.ts': m124,
+  'host:desktop/frontend/src/stores/runLocationStore.ts': m125,
+  'host:desktop/frontend/src/stores/runStats.ts': m126,
   'host:desktop/frontend/src/styles/sidebar2.css': {},
-  'host:desktop/frontend/src/touch.ts': m125,
-  'host:desktop/frontend/src/types.ts': m126,
-  'host:desktop/frontend/src/views/ProjectGitRemotes.tsx': m127,
-  'host:desktop/frontend/src/views/WsFileView.tsx': m128,
+  'host:desktop/frontend/src/touch.ts': m128,
+  'host:desktop/frontend/src/types.ts': m129,
+  'host:desktop/frontend/src/views/ProjectGitRemotes.tsx': m130,
+  'host:desktop/frontend/src/views/WsFileView.tsx': m131,
   'host:desktop/frontend/src/views/agentProfile.css': {},
-  'host:desktop/frontend/src/views/agentProfileMessages.ts': m130,
-  'host:desktop/frontend/src/views/agentProfileNav.ts': m131,
-  'host:desktop/frontend/src/views/automation/lib.ts': m132,
-  'host:desktop/frontend/src/views/coding/studioMessages.ts': m133,
-  'host:desktop/frontend/src/views/coding/studioModel.ts': m134,
-  'host:desktop/frontend/src/views/inbox/InboxBody.tsx': m135,
-  'host:desktop/frontend/src/views/itemSelect.ts': m136,
-  'host:desktop/frontend/src/views/streamingWrite.ts': m137,
-  'host:desktop/frontend/src/views/wsFileNav.ts': m138,
-  'host:desktop/frontend/src/windowKind.ts': m139,
-  'host:desktop/shared/amadeus/excalidraw/format.ts': m140,
-  'host:desktop/shared/appRefs.ts': m141,
-  'host:lcl/components/index.ts': m142,
-  'host:lcl/engine/index.ts': m143,
-  'react': m144,
-  'react-dom': m145,
-  'react/jsx-runtime': m146,
-  'zustand': m147,
-  'zustand/react/shallow': m148,
+  'host:desktop/frontend/src/views/agentProfileMessages.ts': m133,
+  'host:desktop/frontend/src/views/agentProfileNav.ts': m134,
+  'host:desktop/frontend/src/views/automation/lib.ts': m135,
+  'host:desktop/frontend/src/views/coding/studioMessages.ts': m136,
+  'host:desktop/frontend/src/views/coding/studioModel.ts': m137,
+  'host:desktop/frontend/src/views/inbox/InboxBody.tsx': m138,
+  'host:desktop/frontend/src/views/itemSelect.ts': m139,
+  'host:desktop/frontend/src/views/streamingWrite.ts': m140,
+  'host:desktop/frontend/src/views/wsFileNav.ts': m141,
+  'host:desktop/frontend/src/windowKind.ts': m142,
+  'host:desktop/shared/amadeus/excalidraw/format.ts': m143,
+  'host:desktop/shared/appRefs.ts': m144,
+  'host:lcl/components/index.ts': m145,
+  'host:lcl/engine/index.ts': m146,
+  'react': m147,
+  'react-dom': m148,
+  'react/jsx-runtime': m149,
+  'zustand': m150,
+  'zustand/react/shallow': m151,
 }

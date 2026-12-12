@@ -311,6 +311,12 @@ A plugin can also skip the full Space and open a registered compact view directl
 
 ### One way to open views: `ctx.workspace.open` (2.13.8+)
 
+**Links in a view.** Call `ctx.workspace.open({ view: 'board', params: { id } }, { event })` from a click handler. The workbench renders your existing main view in an editable preview. It keeps one local back/forward history and passes the latest view parameters on to the selected destination. A preview is temporary and stays out of saved Space layouts.
+
+To choose a destination, pass `{ mode: 'split', event }`. The modes are `preview`, `current`, `newTab`, `split` and `newWindow`. Pass the click event to let Cmd/Ctrl-click take precedence. Without a mode, the user’s **Preview links first** setting applies. Turning it off restores the previous dock behavior. Explicit `layer` or `form` requests also keep their existing behavior. Do not combine them with `mode`.
+
+Only your own registered views can open this way. The view must support `main`. A preview reports `layer.float === 'space'` and `form === 'main'`. A split needs a desktop layout and a view that can be copied. A new window needs a desktop window host. Handle `ok: false` for unavailable destinations. Older hosts may ignore `mode`.
+
 The ways to open a view above (`openView` docked, `openMiniPanel` small window, `openFloatingPanel` panel window) are now forms of one entry point that writes **where** (`layer`) apart from **what it looks like** (`form`). The three old calls keep working and go through it inside the host; new code can call it directly:
 
 ```js
@@ -676,9 +682,9 @@ What an add-on can and can't do comes in three rings:
 2. **The UI ring**: add to the base's views, add items to its menus, style its views. These follow the base's UI: when its author changes that block, the add-on needs adapting (the host marks that hook "no longer matches" and pauses it).
 3. **Changing what the base already computes or saves** (how it calculates, an action's own steps, replacing an action): not possible in this version. Anything new after its events or next to its views (a notice, a badge, an export) isn't in this ring: the first two rings do it. When the base itself must change, either do something close with the first two rings (for example, compute your own value by your rule after each of its events and show it next to its result), or make your own copy of the base under a new id (which no longer gets the base's updates).
 
-**Still experimental**: phase 1 isn't finished (off by default; the phone and the web app don't run add-ons), so don't build a feature for every user on it yet; for your own use, or a small patch on someone's plugin, it's fine.
+**Still experimental**. The desktop switch `pluginAddonsEnabled` controls add-ons on this device. The Store's add-on features use the server switch `market_addons`. Both switches are off by default.
 
-**Where it runs**: the desktop app only, with Settings › Advanced › Experimental features › "Plugin add-ons" turned on (off by default; takes effect after restarting Forsion). With the switch off, and on Android, the device page, the web app, older Forsion versions and store updates, an add-on package is listed as "incompatible API version" and its code is never read.
+**Where it runs**: the desktop app only, with Settings › Advanced › Experimental features › "Plugin add-ons" turned on. A change takes effect after restarting Forsion: the host reads the switch once at startup, and flipping it while Forsion runs doesn't change that session. With the switch off, and on the device page, the web app and older Forsion versions, an add-on package is listed as "incompatible API version" and its code is never read. Store auto-updates skip add-on packages while the desktop switch is off. **Phones never install add-on packages**: the phone store refuses them, and one put there any other way is listed as "incompatible API version".
 
 ### Have Tangu write an add-on
 
@@ -732,7 +738,7 @@ Start from what the user wants to happen, then take the first row that does it. 
 | something to happen before / after one of its actions (confirm, back up, log, chain another step) | `ctx.base.commands.before` / `.after('<command id>', …)` | no |
 | a command renamed, given another default key, or hidden | manifest `overlay.commands` (no code) or `ctx.base.commands.overlay` | no |
 | to react when the base did something (a round ended, a file was saved, settings changed) | `ctx.base.on('activity:<event>' \| 'achievement:<id>' \| 'data' \| 'file:<glob>', …)` | no |
-| to use the base's data (export, statistics, search) | `ctx.base.files(glob)` + `ctx.app.readFile`; `ctx.base.data.read()`, `ctx.base.storage.*` (made-on-this-device add-ons only) | no |
+| to use the base's data (export, statistics, search) | `ctx.base.files(glob)` + `ctx.app.readFile`; `ctx.base.data.read()`, `ctx.base.storage.*` (Store add-ons need the user's permission, see below) | no |
 | a new action or a panel of its own | the add-on's own `ctx.registerCommand` / `ctx.registerView` (grouped under the base on the New tab page) | no |
 | a button, badge or line **inside** one of the base's views | `ctx.base.view('<view id>').insert(selector, el)`; `.on()` to listen to its clicks, `.text()` to read what it shows | **yes** |
 | an item in a menu the base opens | `ctx.base.menu({ has: '<an existing item's text>' }).add(…)` | **yes** |
@@ -742,7 +748,7 @@ Start from what the user wants to happen, then take the first row that does it. 
 - Selectors: the base's own stable class names and `data-*` attributes, not positions (`:nth-child`) or generated names. Several narrow hooks beat one broad one: each can stop matching on its own.
 - A signal isn't always the moment you think it is: read the code around the `ctx.activity.log` call. Flashcards logs `review` when a round ends **and** when the review page closes midway after some cards were graded, so "a round finished" = `'activity:review'` while its done block (`.fc-cele`) is on screen (example 3).
 - Prefer activity names the base **declares** in its manifest `events` (Flashcards declares `review`). After the base updates, the host's checkup only judges those: a declared name, or one this version actually logged, still matches; a name it used to declare and this version neither declares nor logs is marked "no longer matches". A name it never declared is not judged at all: if the base stops logging it, the hook just goes quiet and nobody is told.
-- Pass `{ optional: true }` for a hook the add-on can live without, so a later base version that drops it skips just that hook instead of pausing the whole add-on.
+- Mark a hook the add-on can live without as optional (`{ optional: true }`, see "Optional hooks" below), so a later base version that drops it skips just that hook instead of pausing the whole add-on.
 
 ### Hooking the base's commands: `ctx.base.commands`
 
@@ -809,9 +815,10 @@ ctx.base.menu({ has: { zh: '导出卡组', en: 'Export deck' } })
 ```
 
 - Menu items have no stable names, so a menu is recognized by the **whole text** of an item (or section title) already in it: "Export" doesn't match "Export deck"; surrounding spaces, a trailing "…" and letter case are ignored. Both `{ zh, en }` texts are recognized.
-- Added only on a unique match: if one text matches two items in a menu, or the same text shows up in two menus that look different, the match is ambiguous, nothing is added, and the status says so. "The same menu" means its items (and section titles) are **exactly** those of the menu first matched, so a menu whose items change (one that lists deck names, say) stops getting the item once they change: better missing than wrong. Pass an array to `has` (all of them must be present) to be more precise.
+- The host adds your item only on a unique match. You can give `has` an array, and every text must match. If all texts are present but one matches two entries, or if the hook matches two different menus in the same UI language, the host marks the hook as "no longer matches". The host identifies a menu by its set of item labels and section titles. Order and separators don't affect the match.
+- When a menu lacks the text in `has`, the host skips your item for that opening. A missing label alone doesn't mark the hook as "no longer matches". For example, if the base author renames "Export deck", the add-on's menu item stops appearing.
 - After the UI language changes, the item is either still added to the right menu or not added; never to another menu. If the base writes its items as `{ zh, en }`, the item keeps being added; if the base translates plain strings itself, it is skipped while the language differs and comes back when you switch back.
-- The item is added again when the menu's rows change (`update`); errors in your item's `run` are charged to your add-on; when the add-on stops, an open menu drops its item at once.
+- When the menu updates its rows (`update`), the host adds your item again only if the rows still match the recognized menu. This leaves the hook's status as it was. Errors in your item's `run` are charged to your add-on. When the add-on stops, an open menu drops its item at once.
 
 **Views of your own**: views the add-on registers with `ctx.registerView`, like any plugin, are grouped under the base plugin's tile on the New tab page.
 
@@ -843,17 +850,27 @@ const decks = await ctx.base.files('**/*.deck.md')   // files in the vault: vaul
 const text = await ctx.app.readFile(decks[0])          // read contents with ctx.app.readFile as usual
 const saved = await ctx.base.data.read()               // the JSON the base stored with ctx.saveData
 const cache = await ctx.base.storage.readText('cache/index.json')
-const entries = await ctx.base.storage.list()          // its data folder (the app layer of ctx.storage)
+const entries = await ctx.base.storage.list()          // its data folder
 ```
 
 - **A snapshot of what is on disk right now**, not the base's own read path: for a blob declared `syncData`, the base's own read reconciles with the cloud; the add-on's read doesn't.
 - **A failed read rejects; it is never "empty"**: `data.read()` returns `null` when nothing was ever saved, `readText` returns `null` for a missing file, `list()` returns `[]` for a missing folder; read errors reject, and for `data.read()` an unreadable file or broken JSON has `err.code === 'plugin-data-unreadable'`.
 - **No writes**: the base keeps its data in memory and writes the whole blob back, so an outside write would be overwritten or would overwrite its unsaved changes. To change its data, edit the files it keeps in the vault, or run its commands.
 - `files(glob)` lists files in the vault (notes plus the other files the file tree shows; dot files and dot folders are skipped): `**` crosses folders, `*` matches within one segment, `?` one character, `{a,b}` alternatives. If the listing itself can't be read (no vault open, for example) it rejects; a folder in the vault that can't be read is missing from the list, as in the file tree.
-- **Who can read the saved JSON and the data folder** (there is no checkbox on the install card yet): only add-ons made on this device — a project in your Creations, run with "Load into Forsion" (a development copy). Add-ons installed from the store or dropped into the plugins folder get `err.code === 'addon-data-denied'` with `err.reason === 'not-local'`; a development copy that shadows an installed plugin of the same id, or whose package is also installed from the store, counts as not made on this device. Files in the vault are readable by everyone.
+- **Add-ons made on this device**. A project in Creations run with "Load into Forsion" can still read the saved JSON and the data folder. Reads are still denied for add-ons dropped into the plugins folder and for development copies that shadow an installed plugin or coexist with an installed Store copy of the same package (`err.code === 'addon-data-denied'`, `err.reason === 'not-local'`). Store add-ons need the user's permission, described below. Use `files(glob)` and `ctx.app.readFile` above for vault files.
 - Bases known to keep tokens in their JSON (Server admin, Health, the Obsidian bridge, plus Extend and Business) are sealed by plugin identity (`err.reason === 'sealed'`). The keychain (`ctx.secrets`) and the account channels the host holds are never available.
-- `data.read()` hands out a view that records access: the host keeps a local note of which fields you read (paths and types only, no values), which the host uses to check for a data format change when the base changes version (next item). Objects you enumerate (`Object.keys`, `for…in`, spreading) and keys you probe with `in` / `hasOwnProperty` are recorded as markers too: you already treat those as "may be missing", so the host never reports them as gone. It can't be passed to `postMessage` or IndexedDB directly; copy it first with `JSON.parse(JSON.stringify(x))`.
-- **Data format changed after the base updated**: when the base has changed version, before `data.read()` hands out the data, the host compares the fields you read in the last allowed version with the JSON on disk now. It pauses only on a definite change: the object holding a field is still there but the field is gone, or the field's type is none of the types you read before (`null` doesn't count). Anything it can't tell doesn't pause: no file yet, an unreadable file, nothing read in the last version, fields inside array items, and keys that look like data (with digits, dots or slashes, such as card ids, dates and file names). When it pauses, only your reads of this JSON stop: `data.read()` rejects with `err.code === 'addon-data-denied'` and `err.reason === 'data-changed'`, and the message names the fields; your other hooks, the data folder and vault files keep working. Your row in Settings shows "Data format changed · Needs your OK", and reads resume when the user clicks "Turn on anyway". That choice is saved per add-on and base version, so it survives a restart; the next base version is compared again; rolling the base back to the allowed version resumes reads on its own. When the host can't compare it treats the data as unchanged, so your add-on should still cope with missing fields.
+- `data.read()` hands out a view that records access: the host keeps a local note of which fields you read (paths and types only, no values), which the host uses to check whether the data format changed when the base changes version (next item). Objects you enumerate (`Object.keys`, `for…in`, spreading, `JSON.stringify`) and object keys you probe with `in`, `hasOwnProperty` or `Object.hasOwn` are recorded as markers too: you already treat those as "may be missing", so the host never reports them as gone. It can't be passed to `postMessage` or IndexedDB directly; copy it first with `JSON.parse(JSON.stringify(x))`.
+- **Data format changed after the base updated**: the host compares the fields you read with the JSON the new version saved, and only on a definite change pauses your reads of that JSON (`err.reason === 'data-changed'`) until the user confirms. How it decides, what the user sees and how to avoid false alarms: see "When the base's data format changes" below.
+
+### How Store add-ons read the base plugin's data (experimental)
+
+Store add-ons need the user's permission to read the base's saved JSON (`ctx.base.data.read()`) or data folder (`ctx.base.storage`). Both interfaces are read-only. Without permission, the read rejects with an `AddonDataError` (`err.code === 'addon-data-denied'`, `err.reason === 'not-allowed'`). The error points to Settings › Plugins › the base plugin › Add-ons.
+
+- The subscription confirmation card shows one row per base plugin, `Read the data "{name}" saves (read-only)`. The box is checked by default and uses an earlier choice when there is one. Content add-ons have no row. A base with sealed data shows an explanation in place of the checkbox, and add-ons can never read that data.
+- After installation, the user can change "Read data" on the add-on's row in Settings › Plugins › the base plugin › Add-ons. Their choice applies to the next read. An adapter has a switch on each base plugin's page. A call to `ctx.bases[packageId].data.read()` can succeed for one base and be denied for the other.
+- When the user signs in on another device and restores the add-on, it can only read data for a base the account has made a decision on and allowed. For a base that still needs a decision, Settings shows "Your call".
+
+The main process checks the user's choice again when it reads on the add-on's behalf. This permission relies on add-ons following the API contract, and their code still runs in the host's JavaScript environment. Use `ctx` for these reads and avoid calling the host bridge directly.
 
 ### Add-ons on two plugins: adapters (2026-12-09+)
 
@@ -904,11 +921,132 @@ The sandbox for an ordinary plugin is unchanged: only that plugin (plus the buil
 
 When you run a command in the sandbox (`command` in `plugin_sandbox_inspect`), the result includes what the command function returned. Only plain data comes back (objects, arrays, strings, numbers, booleans and `null`, as JSON can hold them), up to 16 KB. The result says so when the command returned `undefined`, when the value was too large, or when it was not plain data (a `Map`, a `Date`, a class instance, a function, a cycle).
 
+### When the base changes version: what the host checks (2026-12-08+)
+
+The base belongs to someone else and can update at any time: the command ids your add-on hooks, the class names in its views and the data fields you read may all change in a new version. Instead of waiting for your add-on to break, the host checks for you in this order, and only bothers the user when something is wrong:
+
+1. **Before the swap** (store auto-updates only): the new version is downloaded to a staging area first and applied at the next launch. Meanwhile the host reads the new version's manifest, tells the user in advance about anything it can tell will stop, and the user can hold the update. See "Checking before the swap, and holding updates" below.
+2. **After the swap, once the base is running**: every hook is checked again. A required hook that's gone pauses all of the add-on's hooks on that base ("Paused · no longer matches"); an optional hook that's gone is skipped on its own ("1 not matched"). See "Optional hooks".
+3. **Add-ons that read the base's data**: the fields you read are compared with the JSON the new version saved, and only a definite change pauses your reads of that JSON until the user confirms. See "When the base's data format changes".
+4. **Add-ons with samples**: the samples run in a separate sandbox first, and the add-on turns on once they pass. See "Samples that ship with an add-on".
+5. **Once things settle**: one summary in the inbox (below).
+6. **Add-ons that no longer match, hit a data format change or failed their samples**: their row in Settings offers "Let Tangu adapt". See "When the base changes: Let Tangu adapt".
+
+"Changed version" means the base's version now differs from the one recorded at this add-on's last check, upgrade or rollback alike. The host still checks hooks on a development copy of the base. It skips that copy when recording the base's hooks and events by version, recording version changes for the summary, and running samples automatically. Editing the base's code with the same version number doesn't trigger a data format check.
+
+**Rolling back resumes on its own**: hook results are not saved, so when the base comes back to a version that matches (for example, the user rolls it back), the hooks resume. The data check remembers the base version under which your reads were last allowed, and samples remember the "add-on version @ base version" pair, so rolling back to a version that was allowed or passed resumes those too. An add-on paused for repeated errors stays paused until the user clicks "Turn back on".
+
+**The summary**: after a base changes version and things settle (the base and the add-ons on it have settled, and the data check and samples have results; samples get up to 10 minutes), the user gets one message in the inbox. There is a paragraph per base that changed, for example "Flashcards moved from 1.4.2 to 1.5.0: 2 working as usual (“A”, “B”); 1 running with a hook skipped (“C”); 1 paused because they no longer match (“D”).". The groups are working as usual / running with a hook skipped / paused because they no longer match / waiting for you to confirm a data format change / paused because their samples failed / still checking their samples / not running, and more than 3 names become "and others". Hooks in the base's screens, which are only checked once the user opens that view, get a separate sentence ("Hooks in screens get checked when you open them"). Add-ons the user turned off, or paused with Original only, are left out.
+
+- At most one summary per launch, with every base that changed in the same one; what the summary said is not sent again as a separate "some add-ons no longer match" message for that base version.
+- After the summary has gone out, a later version change in the same run, or a result found later (for example, a screen hook missing after 3 openings), still gets a "{base}: some add-ons no longer match" message per base, once per result.
+- When only the add-on changed version (not the base) and its samples fail, the user gets that per-base message too.
+
+### Optional hooks (2026-12-08+)
+
+Hooks are **required** by default: if what a hook points at is gone in a new version of the base, the host pauses all of the add-on's hooks on that base (the add-on's own commands, views and data keep working). Some hooks are only extras (a badge, one more menu item, a different shortcut) and the add-on is still useful without them. Mark those **optional**: if one is gone, only that hook is skipped and the rest keep running.
+
+**How to write it**: there are two ways. In code, add `optional: true` when you register; where it goes depends on the member:
+
+| Hook | How |
+|---|---|
+| Before / after a command | `ctx.base.commands.before(id, step, { optional: true })`, same for `.after` |
+| Changing how a command looks | `ctx.base.commands.overlay(id, patch, { optional: true })` |
+| Listening to the base | `ctx.base.on(signal, fn, { optional: true })` |
+| View anchors | `view.insert(selector, el, { id, optional: true })`, `view.on(selector, event, fn, { optional: true })` |
+| Menus | `ctx.base.menu({ has }).add(item, { optional: true })` |
+
+In the manifest, only command overlays can be optional: `"optional": true` on an `overlay.commands.<command>` entry (literal `true` only; an entry with `optional` and no change is still dropped). Adapters can't use the manifest `overlay`, so they only have the code way. `view.text`, `ctx.base.style` and data reads (`files` / `data` / `storage`) take no such option: they are never judged gone in the first place (see the table below).
+
+```js
+const review = ctx.base.view('review')
+review.insert('.fc-hdr', speakBtn, { id: 'read-aloud' })                    // the reason the add-on exists: required
+review.insert('.fc-cele', roundNote, { id: 'round-note', optional: true })  // one more line when a round ends: can go
+ctx.base.commands.overlay('export', { hotkey: 'Mod+Shift+E' }, { optional: true })
+```
+
+**When the host decides a hook is gone**: it checks every hook after the base restarts or changes version. Only a definite "gone" counts; "not registered yet" and "can't tell yet" don't:
+
+| Hook | Gone when |
+|---|---|
+| Before / after a command, command overlays | the base has started and its setup has settled this launch, and the command still isn't registered (until then it is "waiting for it to register": commands registered later at runtime are not an error) |
+| `on('activity:<name>')` | the base's current version neither declares the name in manifest `events` nor has logged it on this device, while an earlier version was seen declaring it |
+| View anchors (`insert` / `on`) | 3 opens of the view in a row without it, and never seen under the base's current version |
+| Menus | An ambiguous match counts as gone. This happens if a text matches two items in one menu, or matches two different menus in the same UI language. The host can't tell when it has never seen a match or when the menu no longer matches after a language change. When the menu only changes the text you match on, your item stops appearing and the checkup doesn't count that alone as gone. |
+| Styles, data reads, the other `on` routes, activity names the base never declared | can't be judged, so never marked "no longer matches" |
+
+**What the user sees**:
+
+- A required hook is gone: the row says "Paused · no longer matches", names what is gone in which version, and offers "Let Tangu adapt"; the summary counts it as paused because it no longer matches.
+- An optional hook is gone: the row says "1 not matched" and the add-on keeps running; the summary counts it as running with a hook skipped. If that was the only hook your add-on has on the base, skipping it leaves the add-on doing nothing, and the row says "That was all it hooked into, so it does nothing for now."
+- Adapters count each side on its own: a required hook gone on one side pauses only that side; while the other side still runs, the add-on shows "N not matched", and it is "Paused · no longer matches" only when no hook is left running.
+
+**Which to choose**: keep the hook your add-on exists for required: without it the add-on should stop and wait to be adapted. Mark decorations, shortcuts and nice-to-have hints optional. Optional doesn't mean hidden: the user still sees in Settings and in the summary what was skipped, and when "Let Tangu adapt" turns required hooks into optional ones, the card says so separately.
+
+### When the base's data format changes (2026-12-08+)
+
+If a new version of the base changes the format of the JSON it stores with `ctx.saveData` (renames a field, turns a number into text), an add-on that reads it the old way reads it wrong, and the hook checkup can't tell. The host checks this for you, based on the fields you actually read.
+
+**What gets recorded**: `ctx.base.data.read()` hands out a view that records access. When you read a field that exists, the host notes its path and type on this device (no values), per base version; reading a key that doesn't exist records nothing. Two kinds of markers are recorded too: objects you enumerate (`Object.keys`, `Object.entries`, `for…in`, spreading, `JSON.stringify`), and keys you probe with `in`, `hasOwnProperty` or `Object.hasOwn`.
+
+**When it checks**: when the base's version now differs from the version under which your reads were last allowed (upgrade or rollback alike). Once that base version has started and settled, the main window reads the JSON on disk and compares it, without waiting for you to call `data.read()`; it compares again whenever you call `data.read()`.
+
+**How it decides**: it pauses only on a definite change:
+
+- the object holding a field is still there, but the field is gone;
+- the field is still there, but its type is none of the types you read before (`null` doesn't count: a cleared value or a first assignment is not a format change).
+
+Anything it can't tell doesn't pause: no file yet, an unreadable or very large file; nothing read under the last allowed version; a field gone from inside array items (an item whose own type changed still counts); keys that don't look like field names (only letters, `_` and `$`, up to 40 characters, count as field names; keys with digits, dots, slashes, dashes or spaces are treated as data, such as card ids, dates and file names); keys inside objects you enumerated, and keys you probed. When nothing changed, the host moves the allowed version up to this one. When something changed it doesn't, so a restart without confirming stays paused, and a later version is still compared with the fields read under the last allowed version.
+
+**What it pauses**: only your reads of this JSON. `data.read()` rejects with `err.code === 'addon-data-denied'` and `err.reason === 'data-changed'`, and the message names the fields; your other hooks, the data folder (`storage`) and vault files (`files`) keep working. If you read the data in setup and the add-on fails to load because of it, its row still offers "Turn on anyway", which runs setup again.
+
+**What the user sees**: the row in Settings shows "Data format changed · Needs your OK", names what changed (up to 3 fields, for example “settings.limit” is gone), says that its reads of the base's data are paused while everything else keeps running, and offers "Turn on anyway" and "Let Tangu adapt"; the summary counts it as waiting for the user to confirm a data format change. "Turn on anyway" means the user confirms it copes with the new format: the choice is saved per add-on and base version and survives a restart; the next base version is compared again; rolling the base back to the allowed version resumes reads on its own.
+
+Add-ons made on this device and Store add-ons with permission can both leave field records and encounter this check. An adapter keeps separate records for each side, and the host checks permission for the base whose data it reads.
+
+**Writing reads that don't trip it**:
+
+```js
+const saved = (await ctx.base.data.read()) ?? {}
+// An optional field a new version might drop: probe before reading. If it goes away, that's not a format change (a new type still is)
+const goal = 'goal' in saved ? Number(saved.goal) || 0 : 0
+// A table keyed by id: enumerate it, so keys coming and going don't count
+for (const [id, deck] of Object.entries(saved.decks ?? {})) { /* … */ }
+```
+
+- Read only the fields you need: every field you read counts as something you depend on.
+- When the host can't compare it treats the data as unchanged, so your add-on should still cope with missing fields and wrong types.
+
+### Checking before the swap, and holding updates (2026-12-09+)
+
+Store auto-updates download a new version of the base to a staging area (`.market-updates`) first and apply it at the next launch, before any window opens. In between, the main window checks the bases that have add-ons on them: it reads only the staged package's manifest (and the start of its `CHANGELOG.md`), never runs the new version's code and never scans its source.
+
+**Only three things count as "will stop" in advance**:
+
+- an `'activity:<name>'` you listen to is declared in the base's current `events` but missing from the new version's `events`: a required hook stops, an `optional` one is skipped (that doesn't count as stopping);
+- this Forsion can't run the new version (`apiVersion`, `minAppVersion` or the store's platform requirements): the base itself won't start after the swap, so every add-on on it that is turned on will stop;
+- the pending change is a rollback to a version below your `extends.minVersion`: the add-on stops because the base is too old.
+
+Commands, views, screen anchors, menus, styles, data, the other `on` routes and activity names the manifest never declared are only known once the base runs; they are only counted and reported as "checked after the update is applied". What can't be judged doesn't count as stopping either: a staged manifest that can't be read (it is retried every 30 seconds, up to 3 more times in this run), a current manifest that isn't available, or an add-on that isn't running this time (the events it names are unknown, so only the last two checks apply). For an adapter whose other side is still running, a required activity gone on this side only counts as a hook skipped.
+
+**What the user sees**: they are only told when something will stop (a skipped hook or "checked after the update is applied" alone says nothing). The inbox gets "Some add-ons will stop when Flashcards 1.5.0 is applied", listing the add-ons and why (for example "the activity “review” it listens to is gone in the new version") and how many other hooks can only be checked after the update; when the base's `CHANGELOG.md` has a section whose heading contains this version, the message carries it ("What's new in this version", squeezed into one line, up to 300 characters). It is sent once per staged version, and the same line appears at the top of the "Add-ons" section on the base's page. What actually happens after the swap is still reported by the summary in the previous section.
+
+**"Hold updates when an add-on won't match"**: the last row of the "Add-ons" section on the base's page, one switch per base, off by default; only for bases installed from the store, which auto-updates can reach.
+
+- Off: the update is applied as usual, and add-ons that no longer match pause after the swap.
+- On, with something that will stop: this version is not applied. The message title becomes "Flashcards 1.5.0 is on hold", and the line on the base's page gets "Update anyway", which applies the version at the next launch; the add-ons that stop pause after the swap.
+- It is checked again at every launch and whenever an add-on is turned off, uninstalled or updated, or its hooks change: once nothing will stop, the version is released. What can't be judged doesn't release it: an add-on recorded as "will stop" that hasn't started this time still counts.
+- A rollback is never held (the user asked for it); a newer staged version voids the old result and is checked again; with "Plugin add-ons" off, nothing is held.
+
+A manual "Update" from the store overwrites in place without staging: there is no check before the swap and the switch doesn't apply; only the checkup after the swap runs.
+
+**What authors can do**: base authors list the activities they log in manifest `events`, and give each version a section in `CHANGELOG.md` saying which command ids, class names and activity names changed; add-on authors prefer listening to declared activity names. Nothing else can be checked before the swap.
+
 ### Samples that ship with an add-on
 
 The checkup only checks that anchors are still there. If a new base version changes a field from seconds to milliseconds and keeps its name and type, the checkup can't tell. Samples cover that: the add-on package carries a few cases, each saying "do this, and you should get this". When the base changes version, the host first runs the samples in a separate sandbox and turns the add-on on only once they pass. Ship a sample or two when your add-on reads the base's data or depends on the result of one of its commands.
 
-**How to write them**: put `"samples": "samples.json"` in the manifest (a relative path inside the package; `.json` only, no `..`). The file:
+**How to write them**: put `"samples": "samples.json"` in the manifest (a relative path inside the package; `.json` only; letters, digits, `.`, `_`, `-` and `/` only, no `..`, no leading `/`, up to 120 characters. A path that breaks these rules is treated as if it weren't there: the add-on counts as having no samples, not as "samples can't be read"). The host doesn't look for a `samples.json` on its own; the manifest has to name it. The file:
 
 ```json
 {
@@ -925,13 +1063,15 @@ The checkup only checks that anchors are still there. If a new base version chan
 }
 ```
 
-- Each case runs a few registered commands in order and compares **the last step's return value** with the expectation. A command is looked up in the add-on first, then in the base; ids go without the plugin prefix. Use the earlier steps to set up the moment you want to check (for example, let the new base version write a record itself); the last step is usually one of the add-on's own commands that reads the value to check and `return`s it.
+- Each case runs a few registered commands in order and compares **the last step's return value** with the expectation. A command is looked up in the add-on first, then in the base; use the short id (the full `amadeus:<plugin>:<id>` works too); `args` may be left out. Use the earlier steps to set up the moment you want to check (for example, let the new base version write a record itself); the last step is usually one of the add-on's own commands that reads the value to check and `return`s it.
+- Write a sample for a workflow when the base has a command that can produce the result you want to check. Run the base's command first, then get the result through one of your add-on's commands. You can check the base command's receipt (the second argument of `commands.after`) or use your add-on command to read a vault file the base wrote. Both approaches work without permission to read the base's saved data. Samples can't trigger actions that only happen after a click or on a timer. The host reports an empty `cases` array as "samples can't be read".
+- If a step's command throws or isn't found, that case fails (what came back reads `error: …`). When the host runs them automatically, cases run in order and stop at the first one that fails; the `samples` action in the sandbox reports every case.
 - Cases can only run commands: no clicking and no reading files. The sandbox's vault and plugin data start empty, so a case creates the data it needs. The host waits until both the add-on's and the base's setup have finished before it runs the first step.
 - When the host runs samples automatically, every system dialog (open file, pick a folder, Save as, message boxes) and the page's `alert` / `confirm` / `prompt` is answered on the spot as if the user cancelled; nothing appears (an `<input type=file>` gets a `cancel` event). The command carries on with whatever it gets back after the cancel. Don't make a case depend on a choice made in a dialog.
-- Reading the base's saved data (`ctx.base.data.read()`, `ctx.base.storage`): the samples sandbox gives the add-on the same permission it has in the user's copy. Add-ons whose samples run automatically are never development copies, and for now add-ons installed from the store or dropped into the plugins folder can't read that data (only development copies made on this device can), so that step can't read it in the sandbox either and the result says so. To check what the base produced, use the return value of its command (the second argument of `ctx.base.commands.after`) or a file it writes to the vault (`ctx.base.files`). When Tangu runs the samples in the development sandbox with the `samples` action, the add-on is a development copy and can read it.
+- When samples run automatically, the sandbox follows the user's choices for whether the Store add-on can read the base's saved JSON and data folder. Adapters are checked separately for each base. Add-ons dropped into the plugins folder are still denied. When Tangu uses the `samples` action in the development sandbox, the development copy's permissions apply. Set up the data in either sandbox before checking it.
 - `expect` takes one of two forms: `equals` must match exactly; `contains` compares only the keys you wrote (the same goes for nested objects; arrays must have the same length and match item by item; other values must be equal). Values are JSON.
 - Return values must be plain data, as above.
-- Limits: 64 KB per file, at most 10 cases, at most 8 steps per case, 80 characters per case name, 160 per command id, 4 KB for each step's `args` and each expectation as JSON, and 20 seconds per step.
+- Limits: 64 KB per file, at most 10 cases, at most 8 steps per case, 80 characters per case name, 160 per command id, 4 KB for each step's `args` and each expectation as JSON, and 20 seconds per step. A step still running after 20 seconds counts as "can't run" with the reason "they took too long" (usually stuck on a dialog of its own), not as a failure.
 - A file that can't be used (missing, not JSON, a case in the wrong shape, over a limit) counts as "samples can't be read". The host treats that neither as having no samples nor as a failure; it is handled like "can't run" below.
 
 **When they run**: when the base's version differs from the one recorded at this add-on's last check (upgrade or rollback alike), or when the add-on itself changes version. A newly installed add-on has no record yet, so nothing runs. The host remembers the result for each "add-on version @ base version" pair and never runs the same pair twice. Development copies (the one you are editing in Creations) are not run automatically and never paused for this. Run their samples with Tangu in the sandbox: the `samples` action of `plugin_sandbox_inspect` reports each case as passed or failed, with the step, what was expected and what came back.
@@ -942,36 +1082,73 @@ The checkup only checks that anchors are still there. If a new base version chan
 
 - Passed: the add-on turns on as usual.
 - Failed: the add-on stays off and the base works as usual. Its row in Settings shows "Paused · Samples failed", names the case, what was expected and what came back, and offers "Turn on anyway". That choice is saved for this pair and survives a restart; if the user rolls the base back to the version of the last check, the add-on comes back by itself.
-- Can't run (the sandbox didn't start, the base is a development copy, there's no installed base in the user's Forsion, time ran out, or the samples can't be read): the add-on turns on as usual, and its row gets a small line, "Samples couldn't be checked automatically", with the reason, which also goes to the developer log. The same pair isn't retried at every launch.
+- Can't run (the sandbox didn't start, the base is a development copy, there's no installed base in the user's Forsion, the installed base isn't the version being checked, time ran out, or the samples can't be read): the add-on turns on as usual, and its row gets a small line, "Samples couldn't be checked automatically", with the reason, which also goes to the developer log. The same pair isn't retried at every launch.
 
 While the samples run, the add-on stays off and Settings shows "Checking samples". The summary after a version change waits for the samples (up to 10 minutes), and failed add-ons go under "paused because their samples failed". When only the add-on changed version (not the base) and its samples fail, the user gets a "some add-ons no longer match" message for that base.
 
 ### When the base changes: Let Tangu adapt (2026-12-11+, experimental)
 
-When an add-on's row says "Paused · no longer matches", "Data format changed · Needs your OK", or "Paused · Samples failed", or when an adapter has a required hook that no longer matches on one side, the row gets a "Let Tangu adapt" button next to "Turn on anyway". Clicking it:
+When an add-on's row says "Paused · no longer matches", "Data format changed · Needs your OK", or "Paused · Samples failed", when an adapter has a required hook that no longer matches on one side, or when the add-on failed to load because a data read in its setup was stopped by a data format change, the row gets a "Let Tangu adapt" button next to "Turn on anyway". Clicking it:
 
 1. The host copies the installed add-on and starts a background session for Tangu. The session joins the session list, but the window doesn't switch to it. Tangu gets the material: how the base's surface changed between the two versions, the hooks that no longer match, the data fields that changed, the samples and their last result, and the start of the base's `CHANGELOG.md` when there is one. Anything written by authors is passed as material, never as instructions. Tangu edits only the copy. The session uses your default approval mode, capped at "Approve for me": if you normally use "Full access" or a custom mode, this session drops to "Approve for me", so any write outside the copy needs your approval. Meanwhile the row says "Adapting…"; click it to open the session, or click "Cancel" to stop and delete the copy.
 2. When the session ends, the host checks the copy itself and ignores what the session claims:
    - the copy's `id`, `version` and the plugins in `extends` must not change; `minVersion` may only go up;
    - no `tangu-plugins/`, `skills/` or `agents/`, no turning into a content add-on without code, and it must pass the add-on gate;
    - it runs in the samples sandbox against the installed new base, and every required hook must attach;
-   - the installed add-on's samples run first; the copy's samples are used only when the original ones can't run because a command was renamed, and the card then says how many samples changed.
+   - the host uses the installed add-on's samples first. It can use the copy's samples if it can't read the installed samples or if an original sample step can't find its command. The card reports how many samples changed.
 3. A card arrives in the inbox:
-   - Checks passed: "is adapted". The card lists what the host found: hooks gone, hooks made optional, hooks added, and permissions, network or dependencies newly requested in the manifest. Hooks gone go into the title, for example "is adapted, but 1 hook(s) are gone". Buttons: "Use it", "See changes", "Discard".
+   - Checks passed: "is adapted". The card lists what the host found: hooks gone, hooks made optional, hooks added, permissions, network or dependencies newly requested in the manifest, and how many samples changed. A hook that followed a renamed command to its new name is only noted, not counted as gone. The important ones go into the title: "is adapted, but 1 hook(s) are gone", "… but 1 hook(s) became optional", "… and its manifest asks for 1 more item(s)". Buttons: "Use it", "See changes", "Discard".
    - Checks failed, Tangu said it can't, the session failed, or it ran over 30 minutes: "Couldn't adapt", with the reason and no "Use it".
    - The session stopped on an approval: "waiting for you". Forsion restarted before it finished: "was interrupted", with "Start over" or "Discard".
    - If the installed add-on or the base changed during the adaptation, the result is discarded and nothing is replaced.
-4. "Use it" checks again: the installed add-on and the base must match what they were at the start, and the copy must match what was checked; otherwise the card says "Expired" and offers "Adapt again". After that the host keeps a backup, replaces the folder as a whole, reloads, and checks again in the main window. If that check fails, it puts the previous copy back and sends a message. After a swap the row shows "Adapted here" with "Undo adaptation".
+4. "Use it" checks again: the installed add-on and the base must match what they were at the start, and the copy must match what was checked; otherwise the card says "Expired" and offers "Adapt again". After that the host keeps a backup and swaps: a hand-installed or store add-on has its whole folder replaced; a development copy (your project in Creations) is written back file by file, and `.git`, `node_modules` and `.forsion` are neither copied nor touched. Then it reloads and checks again in the main window. If that check fails, it puts the previous copy back and sends a message. After a swap the row shows "Adapted here" with "Undo adaptation".
 
 What authors can do:
 
-- Ship `samples.json` (see the previous section). The host uses it to tell whether Tangu's change works; without samples it can only check that the hooks attach.
+- Ship a sample file and name its path in `samples` in the manifest (see the previous section). The host uses it to tell whether Tangu's change works. Without samples, it can only check that the hooks attach.
 - Base authors: say in `CHANGELOG.md` which command ids, class names and activity names changed in each version. Tangu reads it first when adapting.
-- A store add-on keeps its folder, package id and version after a swap, and its access to the base's data is judged the same way. A new store version still updates as usual; the locally adapted copy goes into the previous versions, so the user can roll back to it.
+- Get required versus optional hooks and your samples' expectations right. An adaptation can't pass by doing less: removing hooks that no longer match, turning required hooks into optional ones and changing a sample's expectation are all counted by the host against the installed copy and shown on the card.
+- A store add-on keeps its folder, package id and version after a swap, and its access to the base's data is judged the same way (editing it here doesn't make it "made on this device"). When the author publishes a new version, the user clicks "Update" in the store to switch to the author's copy.
 
 The backup lives in `~/.forsion/addon-rebase/<job>/backup`, not in `.plugin-versions`. The last 2 swaps per add-on keep a backup; it is deleted when used by "Undo adaptation" or when the job is cleared.
 
-Known gap: reinstalling the same version of a locally adapted store add-on overwrites in place without removing extra files, so the result can be a mix of old and new files. Same-version reinstalls behave this way for every plugin.
+### Reinstalling a locally adapted Store add-on (experimental)
+
+After a Store add-on has been swapped for a copy Tangu adapted on this device, choosing "Reinstall" for the same version first backs up the copy that is installed. The host keeps the backup outside the version store and replaces the whole folder with the unpacked Store package. After replacement, the installed files match the unpacked package file for file. Your add-on should work without any files left over from earlier installs. If the two digests already match, the host skips the replacement and backup.
+
+As long as the backup exists and the reinstalled copy is still in place, the user can choose "Undo reinstall" on the add-on's row under Settings › Plugins › the base plugin › Add-ons.
+
+When a newer Store version is available, the user can choose "Update" as usual. If the adapted copy is still installed, the host keeps it in the version store. When that copy can be saved, it replaces any kept copy with the same version number. Users can also open "Versions" on the Store listing, choose a compatible older version and click "Roll back to this version". The host uses a kept copy if it has one, or installs that version from the Store.
+
+### Building the whole add-on into the base plugin (experimental)
+
+When a new version of the base includes all of an add-on's features, declare `absorbs` in the new version's `manifest.json`. Each entry names the package ID from the add-on's manifest and the folder digest of the release you built in. For example, use `"absorbs": [{ "addon": "anki-export", "digest": "ft1:…" }]` with the full digest in place of the example value. This release supports merging the whole add-on at once.
+
+If someone proposed the add-on to you, open your base plugin under "My submissions" and find "Proposals received". If a "Package digest" is shown, choose "Copy digest". From this repository's TypeScript code you can also import `addonFolderDigest` from `desktop/electron/addonDigest.ts` and call `addonFolderDigest(dir)` with the unpacked plugin root for that release. It returns `ft1:` followed by 64 lowercase hexadecimal digits, or `undefined` if it can't compute a digest.
+
+1. Recursively list regular files under the unpacked plugin root. Empty directories are skipped. Exclude any path with a segment named `__MACOSX`, `.DS_Store`, `Thumbs.db` or `desktop.ini` regardless of case, and any file whose name starts with `._`.
+2. Join relative path segments with `/`, normalize to Unicode NFC and sort by the paths' UTF-8 bytes. The root must have exactly one `manifest.json` (case-insensitive). The digest is unavailable if normalized paths collide, including across case, or if there are links, special files, read errors, more than 5,000 files or more than 200 MiB of content.
+3. Feed SHA-256 `ft1\n` first (with a trailing newline). For each file in order, feed its path length in bytes as a 4-byte unsigned big-endian integer, its UTF-8 path bytes, its content length as an 8-byte unsigned big-endian integer, then its raw content. Prefix the lowercase hexadecimal result with `ft1:`.
+
+This local check uses only the desktop "Plugin add-ons" switch and applies to installed copies of the add-on and base.
+
+- A matching digest makes the host turn off the add-on and keep its files and the user's switch as they were. The "Add-ons" section shows "Built into the original" with "Remove…" and "Turn on anyway". The first opens the add-on's own details page. The second lets it keep running on this base version. The checkup summary after a version change also says it was built into this version.
+- When the digest differs, for example because the user edited or adapted the copy, the host just says the base already has a similar feature. An unreadable manifest, unrecognized digest prefix or unavailable digest doesn't cause an automatic pause or a mismatch notice.
+- If the base goes back to an older version without that `absorbs` entry, an add-on turned off by that entry comes back automatically. The user's own off switch still applies. A matching declaration from either base turns off the whole adapter unless the user has allowed it to keep running for that declaration.
+
+### Sending a proposal to the base plugin's author (experimental)
+
+In the Store's "My submissions", choose "New submission". Upload the add-on ZIP, choose "Propose to the author" and click "Send to the author". The base plugin's author gets an "Add-on proposal" card in the Inbox, with where the add-on hooks in, the proposer's note and the label "Not reviewed by Forsion".
+
+- The author can choose "Recommend", "Plan for next version" or "Decline…". Declining requires a short note the proposer can see. "Plan for next version" records the author's plan. Once the add-on has been built in, declare `absorbs` in the new version's manifest.
+- The author can also choose "Stop proposals from this person" to stop receiving that person's proposals for this plugin. "Undo" starts accepting them again.
+- Reply and block actions become available once the Inbox fetches this proposal's details from the server and identifies the signed-in account. When it can't fetch the details, the card shows what was in the message. "View in Store" can still open the submissions page. The proposer gets a read-only card with the author's decision and a "View in Store" action.
+
+The Inbox only shows proposal information. To try the add-on, open "Proposals received" on the submissions page, use "Download in the web account center" to get the package and try it in the plugin sandbox. Older engines display the proposal as a regular message.
+
+### Collection subscriptions (experimental)
+
+When users subscribe to your collection, they can see the add-ons you put in it later under Store › Installed › Subscribed collections, marked "N new". Servers that support account-level collection subscriptions show the list and the new items on other devices signed in to the same account. New add-ons install only after users choose "Review" and opt in. Choosing "Unsubscribe" for the collection keeps their existing add-on subscriptions.
 
 ### Complete examples
 
@@ -1072,9 +1249,7 @@ Only while the experimental switch is on:
 - **Settings › Plugins › the base plugin's page** has an **Add-ons** section: one row per add-on with its name, source (Mine / Subscribed), what it touches and a switch, plus a status label only when something is wrong. "What it touches" is read straight from the hook table: it lists what you registered through `ctx.base`, nothing you do around it. The user can drag rows to reorder; when several add-ons hook the same place, they run in that order. The base's card in the plugin list says "N add-ons", and your own page says which plugin you extend.
 - **Original only** (one switch per base): pauses every add-on on that plugin without touching their own switches, so the user can tell whether a problem comes from the base or an add-on. Turning it off restores each add-on as it was.
 - **Failure cut-off**: only errors the host can pin on you count, that is, a step the host runs for you through `ctx.base` that throws or rejects. 3 within 60 seconds pause your add-on only (the base and other add-ons keep running). The row says "Paused · kept failing" with the last errors and a "Turn back on" button; the user's switch stays on. The pause is tied to your version, so publishing a fixed version lifts it; so does "Turn back on", or the user switching it off and on again anywhere. Errors in the base itself and in timers you start yourself don't count. Development copies are never paused (as with `ctx.internals`); errors go to the console, and a pause left by the installed copy of the same id and version does not apply to them.
-- **Checkup after the base restarts or changes version**: the host checks each hook again (is this command, view or menu still there?). Only a definite "gone" counts; "not registered yet" and "can't tell yet" don't. A hook that's gone is marked "no longer matches". If it's a required hook, your other hooks on the base pause too (the add-on itself keeps running; its own commands and data are unaffected). Pass `{ optional: true }` for a hook you can live without (`"optional": true` on a manifest `overlay` entry): then only that one is skipped ("1 not matched"). Hook results are not saved: when the base comes back to a version that matches (for example, the user rolls it back), the hooks resume; an add-on stopped for repeated errors stays stopped until the user clicks "Turn back on". The data format check is described under "Reading the base's data, read-only"; the user's choice there is saved.
-  After a base changes version (different from the version recorded at this add-on's last check, upgrade or rollback alike) and things settle, the user gets **one summary in the inbox**: a paragraph per base that changed, sorting its add-ons into working as usual / running with a hook skipped / no longer matching / waiting on a data format change / samples failed / not running, with names (more than 3 become "and others"); hooks in the base's screens, which are only checked once the user opens that view, get a separate sentence. At most one summary per launch, with every base that changed in the same one; what the summary said is not sent again as a separate "some add-ons no longer match" message for that base version. After the summary has gone out, a later version change in the same run, or a result found later (for example, a screen hook missing after 3 openings), still gets a message per base, once per result. An `'activity:<event>'` hook counts as gone only when the base's current version neither declares the event in manifest `events` nor has logged it on this device, while an earlier version was seen declaring it; an event the base never declared is never treated as gone and is still delivered.
-  **Checked before the swap** (store auto-updates download a new version in the background and apply it at the next launch): once the new version is staged and before it is applied, the host reads the staged package's manifest. It only judges what the manifest declares; it never runs the new version's code or scans its source. Only three things count as "will stop" in advance: an `'activity:<event>'` you listen to is declared in the base's current `events` but missing from the new version's `events` (a required hook stops, an `optional` one is skipped); this Forsion can't run the new version (`apiVersion` / `minAppVersion`); the pending change is a rollback to a version below your `extends.minVersion`. Commands, views, screen anchors, menus, styles and data are only known once the base runs, so they are reported as "checked after the update is applied". When an add-on will stop, the user gets one message (once per staged version) and the same line at the top of the "Add-ons" section on the base's page; what actually happens after the swap is still reported by the summary above. In that section the user can turn on "Hold updates when an add-on won't match" (per plugin, off by default): then a version that would stop an add-on waits until they click "Update anyway". So **base authors should list the activities they log in manifest `events`**: that is what makes the check before the swap possible; add-on authors should prefer listening to declared events. A manual "Update" from the store overwrites in place and skips this step; only the checkup after the swap applies.
+- **Checkup after the base restarts or changes version**: the host checks each hook again (is this command, view or menu still there?) and marks the ones that are gone as "no longer matches". If a required hook is gone, your other hooks on the base pause too (the add-on itself keeps running; its own commands and data are unaffected); an optional one is skipped on its own. A version change also brings the data check, samples and one summary, and store auto-updates are checked before the swap as well. The whole sequence is under "When the base changes version: what the host checks" and the sections after it.
 - Pausing an add-on can't undo what it already did (files written, requests sent).
 
 ## Demo stage: `ctx.stage` (2026-11-20+, experimental)

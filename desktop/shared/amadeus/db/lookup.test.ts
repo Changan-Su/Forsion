@@ -1,6 +1,7 @@
 // 引用列物化纯逻辑:正向单值/多值、反向 rollup、一跳截断、目标列公式先物化、目标表缺失。
 import { describe, expect, it } from 'vitest'
-import { computeRowLookups, isBackLookup } from './lookup'
+import fc from 'fast-check'
+import { computeRowLookups, computeRowsLookups, isBackLookup } from './lookup'
 import type { DbFile, DbRow } from './schema'
 
 /** 目标表「配件」:单价数字列 + 小计公式列 + 一个 lookup 列(用来验一跳截断)+ 指回订单表的 rowlink 列。
@@ -123,4 +124,38 @@ describe('computeRowLookups', () => {
     expect(out.badRel).toBeNull()
     expect(out.badCol).toBe(0)
   })
+})
+
+it('009c61c96 • batch lookup matches individual queries with duplicate IDs, missing targets, projections and in-place edits', () => {
+  const id = fc.constantFrom('', 'p1', 'p2', 'o1', 'o2', 'missing')
+  const ids = fc.oneof(id, fc.array(id, { maxLength: 6 }))
+  const source = fc.record({ id, cells: fc.record({ rel: ids }) })
+  const part = fc.record({ id, cells: fc.record({ ord: ids, n: fc.string(), p: fc.nat(100), q: fc.nat(5) }) })
+  const db: DbFile = { ...ORDERS, columns: [...ORDERS.columns,
+    { id: 'list', name: 'links', type: 'lookup', lookupKind: 'links', refDb: '配件.db', lookupBackCol: 'ord' }] }
+  fc.assert(fc.property(fc.array(source, { maxLength: 12 }), fc.array(part, { maxLength: 14 }), (rows, parts) => {
+    const target: DbFile = { ...PARTS, rows: [...parts] }
+    const opts = { today: '2026-12-12' }
+    const check = (resolve: () => DbFile | null) =>
+      expect(computeRowsLookups(db, rows, resolve, opts)).toEqual(rows.map(r => computeRowLookups(db, r, resolve, opts)))
+    check(() => null)
+    check(() => target)
+    target.rows.unshift(row('p1', { p: 7, n: 'first', ord: ['o1', 'o1'] }))
+    check(() => target)
+    target.rows[0].cells.ord = 'o2'
+    check(() => target)
+  }), { seed: 9212026, numRuns: 100 })
+})
+
+it('reads each target relation cell once per batch across a rollup and a projection', () => {
+  let reads = 0
+  const target: DbFile = { ...PARTS, rows: Array.from({ length: 200 }, (_, i) =>
+    row('p' + i, { n: 'part', get ord() { reads++; return ['o1', 'o1'] } })) }
+  const db: DbFile = { ...ORDERS, columns: [...ORDERS.columns,
+    { id: 'list', name: 'links', type: 'lookup', lookupKind: 'links', refDb: '配件.db', lookupBackCol: 'ord' }] }
+  const rows = Array.from({ length: 100 }, (_, i) => row('o' + i, {}))
+  const result = computeRowsLookups(db, rows, () => target)
+  expect(result[1].list).toEqual(target.rows.map(r => r.id))
+  expect(result[1].backCount).toBe(200)
+  expect(reads).toBe(200)
 })

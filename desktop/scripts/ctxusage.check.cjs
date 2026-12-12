@@ -137,12 +137,12 @@ async function main() {
   check('直连但来源查不到:额度区整块不显示(也不回退成 Forsion 额度)', s.limits.length === 0 && !/额度/.test(s.text), s.text)
   await page.close()
 
-  // ── genesis-glass:它的 theme.css 对 .t2c-ctxring-pop 有材质覆盖,看一眼别被盖花 ──
+  // ── genesis-2:毛玻璃开着时弹层读 --surface-menu / --surface-blur 变成磨砂,看一眼别被盖花 ──
   if (SHOT) {
-    page = await open('theme=genesis-glass')
+    page = await open('theme=genesis-2')
     await page.waitForSelector('.t2c-cu-limit')
     await page.locator('.t2c-cu-head').click()
-    await page.locator('.t2c-ctxring-pop').screenshot({ path: path.join(OUT, 'glass-light.png') })
+    await page.locator('.t2c-ctxring-pop').screenshot({ path: path.join(OUT, 'genesis2-light.png') })
     await page.close()
   }
 

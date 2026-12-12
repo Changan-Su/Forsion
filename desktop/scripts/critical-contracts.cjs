@@ -12,11 +12,34 @@ const suites = {
     'src/tools/registryArgs.test.ts', 'test/taskOutcomes.test.ts',
     // Agent-facing invariants: each failure message states the rule.
     'src/llm/outboundMask.marks.test.ts', 'test/directModelCalls.guard.test.ts', 'test/subscriptionProviders.guard.test.ts',
+    'src/services/museCacheKeepalive.test.ts', 'src/services/museCacheCycle.test.ts',
     'test/liveHarnessUtf8Stream.test.mjs',
+    'src/contracts/intelligentUiSurface.test.ts', 'src/contracts/intelligentUiDraft.test.ts',
+    'src/tools/intelligentUiGolden.test.ts', 'src/tools/answerForm.test.ts',
+    'src/services/agentLoop.renderRepair.test.ts', 'test/iuiFormLive.test.mjs',
+    'src/tools/intelligentUiInputs.test.ts', 'test/iuiInputsLive.test.mjs',
+    'src/contracts/intelligentUiCatalog.test.ts', 'src/tools/webSources.test.ts',
+    'src/services/agentLoop.webSources.test.ts', 'src/services/uiStateSeen.test.ts',
+    'src/contracts/intelligentUiSnapshot.test.ts',
+    // Plugin add-ons: rebase request / reason contract shared with the renderer.
+    'src/contracts/addonRebase.test.ts',
   ],
   desktop: [
+    'electron/contentSyncHost.test.ts', 'electron/cloudHost.test.ts', 'electron/strictSyncRoots.test.ts',
+    'frontend/src/components/SyncSettings.human.test.ts', 'frontend/src/sync/vaultSyncText.test.ts', 'frontend/src/syncSettingsHarness.smoke.test.ts',
+    '../lcl/engine/layoutCoordinator.test.ts', '../lcl/engine/pinnedViews.test.ts', '../lcl/engine/spaceRegistry.test.ts', '../lcl/engine/spaceTransition.test.ts',
+    'frontend/src/views/chat2/streamReveal.test.ts', 'frontend/src/views/chat2/composer2.autosize.test.ts',
     'electron/remotesync/uploadConsistency.test.ts', 'frontend/src/services/cloudHttpBody.test.ts',
     'frontend/src/services/cloudBridgeCas.test.ts',
+    'frontend/src/views/AgentProfile.sealed.test.ts',
+    'frontend/src/amadeus/store/noteViewStore.test.ts',
+    'frontend/src/amadeus/lib/pageTree.test.ts', 'shared/amadeus/links.property.test.ts',
+    'electron/amadeus/fs/vaultIndex.property.test.ts', 'frontend/src/mobileVaultIndex.test.ts',
+    'shared/amadeus/compiler/migrateSafety.test.ts',
+    'electron/amadeus/ipc.dbRenameRefs.test.ts', 'shared/amadeus/db/rewriteDbRefs.test.ts',
+    'frontend/src/amadeus/unified/dbRefEmbedParity.test.ts',
+    'shared/amadeus/db/lookup.test.ts', 'shared/amadeus/db/backlink.test.ts',
+    'frontend/src/services/cloudAssetsRoundtrip.test.ts', 'frontend/src/amadeus/unified/assetDelete.refs.test.ts',
     'electron/amadeus/fs/vaultIntegrity.test.ts', 'electron/amadeus/fs/trashLock.test.ts', 'electron/amadeus/fs/textWriteCas.test.ts',
     'electron/amadeus/fs/renameAtomic.test.ts', 'electron/amadeus/fs/watcher.ledger.test.ts',
     'electron/amadeus/ipc.unitEvents.test.ts',
@@ -24,12 +47,31 @@ const suites = {
     'frontend/src/amadeus/store/drawingStore.test.ts', 'frontend/src/amadeus/store/dbStore.test.ts', 'frontend/src/amadeus/store/dbStore.readFailure.test.ts',
     'frontend/src/amadeus/store/pageStore.vaultswitch.test.ts',
     'frontend/src/amadeus/store/pageStore.filespending.test.ts',
+    'frontend/src/amadeus/unified/lifecycle.hold.test.ts', '../lcl/engine/pinnedViews.test.ts',
+    'frontend/src/amadeusNav.fileViewRef.test.ts', 'frontend/src/workspaceOpen.test.ts', 'frontend/src/amadeus/plugins/workspaceOpenCtx.test.ts',
     'frontend/src/services/workbookParser.test.ts', 'frontend/src/services/workbookBudget.review.test.ts', 'frontend/src/services/workbookPreview.test.ts',
     // Agent-facing invariants: each failure message states the rule.
     'frontend/src/reloadGuard.test.ts', 'frontend/src/scrollbarGuard.test.ts', 'frontend/src/reducedMotionGuard.test.ts',
     'frontend/src/appIdentityGuard.test.ts', 'frontend/src/bundledGitEnvGuard.test.ts', 'frontend/src/clipPortsGuard.test.ts',
     'frontend/src/amadeus/plugins/pluginLocalData.test.ts', 'electron/spaceShortcut.test.ts', 'frontend/src/components/onboardingFlow.test.ts',
-    'electron/updater.test.ts', 'frontend/src/components/sketchWrapper.test.ts',
+    'frontend/src/components/OnboardingWizard.test.ts',
+    'electron/updater.test.ts', 'frontend/src/components/WhatsNewDialog.autoDownload.test.ts', 'shared/websiteReleases.test.ts', 'frontend/src/components/sketchWrapper.test.ts',
+    'frontend/src/components/intelligentUiCarry.test.ts', 'frontend/src/components/intelligentUiReplay.test.ts',
+    'frontend/src/components/intelligentUiCommands.test.ts', 'frontend/src/components/intelligentUiCloudTodos.test.ts',
+    'frontend/src/components/intelligentUiInputs.test.ts', 'frontend/src/components/intelligentUiPersist.test.ts',
+    'frontend/src/components/intelligentUiSnapshot.test.ts',
+    'frontend/src/components/intelligentUiData.test.ts', 'frontend/src/components/SubChatsTab.test.ts',
+    'frontend/src/stores/appStore.continue.test.ts',
+    'frontend/src/services/agentRunService.renew.test.ts', 'frontend/src/stores/appStore.streamBatch.test.ts',
+    'frontend/src/services/uiRendererCapabilities.test.ts', 'frontend/src/services/agentRunService.client.test.ts',
+    // Plugin add-ons: no stale package runs during a swap, records restored without overwriting user choices,
+    // inbox letters not re-sent while the first request is pending, account checked before writing a subscription,
+    // samples never released on an unknown data choice.
+    'frontend/src/amadeus/plugins/addons/swap.test.ts', 'frontend/src/amadeus/plugins/addons/absorbs.test.ts',
+    'frontend/src/amadeus/plugins/addons/rebase.test.ts', 'frontend/src/amadeus/plugins/addons/rebase.store.test.ts',
+    'frontend/src/amadeus/plugins/addons/upgrade.test.ts', 'frontend/src/amadeus/plugins/addons/samples.test.ts',
+    'frontend/src/components/PluginAddonsSection.actions.test.ts', 'frontend/src/components/PluginAddonsSection.data.test.ts',
+    'frontend/src/views/inbox/AddonProposalCard.test.ts',
   ],
 };
 function run(project, args) {
@@ -44,4 +86,5 @@ for (const [project, files] of Object.entries(suites)) {
 }
 if (!process.argv.includes('--list')) {
   run('desktop', ['--test', 'build/runtime-policy.test.cjs', 'scripts/dependency-security.test.cjs', 'scripts/release-security.test.cjs']);
+  run('desktop', ['--test', 'scripts/lib/intelligent-ui-probes.test.cjs']);
 }

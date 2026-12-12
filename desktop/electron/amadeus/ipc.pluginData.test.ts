@@ -151,10 +151,15 @@ it('⑨ 要求先另存 → 现有那份另存成 .replaced-<时间> 再写;没�
 // 插件拓展读原插件那份(2026-12-05,addons/data.ts):只读口 plugins:data-peek 和 read 回的一样,但读到坏内容不记账 ——
 // 原插件之后那次写照常、不另存(记了账的话另存不成就会拒写)。负对照:peek 改成走 read 的记账 → 这条红。
 it('⑩ 只读口 peek:开关关着拒;不存在 → null、读出错照抛、坏内容原文照回、符号链接拒;读到坏内容不记账,原插件之后的写不另存', async () => {
-  const peek = (id: string) => invoke('plugins:data-peek', id) as Promise<string | null>
+  // C3(12-11):peek 只为插件拓展存在(addons/data.ts 的门面与 control.ts 的格式探测),调用时带上代哪个拓展读;
+  // 这里用一个本机做的(非商店)拓展 id —— 主进程对它照旧放行,商店拓展的选择另见 addonDataAccess.test.ts
+  const peek = (id: string) => invoke('plugins:data-peek', id, 'demo-addon') as Promise<string | null>
   await expect(peek('demo')).rejects.toThrow(/turned off/) // 「插件拓展」关着(启动快照缺省关)
   ;(await import('../pluginAddonsFlag')).initPluginAddons(true)
   expect(await peek('demo')).toBeNull()
+  // 不说代哪个拓展读 → 拒(没有别的调用方);封存的原插件 → 拒
+  await expect(invoke('plugins:data-peek', 'demo')).rejects.toThrow(/addon-data-denied: no-addon/)
+  await expect(invoke('plugins:data-peek', 'server-admin', 'demo-addon')).rejects.toThrow(/addon-data-denied: sealed/)
   await fs.writeFile(path.join(dataDir(), 'demo.json'), '{"half":')
   expect(await peek('demo')).toBe('{"half":')
   await write('demo', '{"a":1}')
@@ -165,4 +170,37 @@ it('⑩ 只读口 peek:开关关着拒;不存在 → null、读出错照抛、�
   await fs.writeFile(path.join(dataDir(), 'sealed.json'), '{"token":"t"}')
   await fs.symlink(path.join(dataDir(), 'sealed.json'), path.join(dataDir(), 'open.json'))
   await expect(peek('open')).rejects.toThrow(/symbolic link/)
+})
+
+// 返修 E(12-12,Codex 补评 R2 P0-3):代拓展读原插件的数据文件夹(plugins:storage 带 addon)只给跟应用的那一层(ctx.base.storage 的契约)。
+// 以前 vault 原样交给存储宿主,目标是当前库时读得到原插件库那一层(vaults/<库标识>/)的东西。现在带 vault 一律拒,请求只用核过的
+// id / op / path 重建。负对照:去掉拒 vault 那一行 → 当前库那一例读回 'vault secret'(红)。
+it('⑪ 代拓展读原插件的数据:只给跟应用那层;带 vault(库那层,哪怕就是当前库)拒,不读', async () => {
+  ;(await import('../pluginAddonsFlag')).initPluginAddons(true)
+  const { storageVaultKey } = await import('@amadeus-shared/pluginStorage')
+  const local = path.join(env.root, 'notes')
+  const opened = await invoke('vault:restore') as { root?: string } | null // 打开上次的库(= 当前库)
+  const roots = [...new Set([local, await fs.realpath(local), ...(opened?.root ? [opened.root] : [])])]
+  const pluginRoot = path.join(env.root, 'app-data', 'tangu', 'plugin-data', 'demo')
+  await fs.mkdir(pluginRoot, { recursive: true })
+  await fs.writeFile(path.join(pluginRoot, 'note.txt'), 'app layer')
+  for (const root of roots) {
+    const layer = path.join(pluginRoot, 'vaults', storageVaultKey(root))
+    await fs.mkdir(layer, { recursive: true })
+    await fs.writeFile(path.join(layer, 'secret.txt'), 'vault secret')
+  }
+  const call = (req: Record<string, unknown>) => invoke('plugins:storage', req) as Promise<unknown>
+  expect(await call({ id: 'demo', op: 'readText', path: 'note.txt', addon: 'demo-addon' })).toBe('app layer')
+  const outcome = (p: Promise<unknown>) => p.then((v) => ({ got: v }), (e: Error) => ({ refused: e.message }))
+  const tried = []
+  for (const vault of roots) {
+    tried.push({ vault, op: 'readText', ...(await outcome(call({ id: 'demo', op: 'readText', path: 'secret.txt', addon: 'demo-addon', vault }))) })
+    tried.push({ vault, op: 'list', ...(await outcome(call({ id: 'demo', op: 'list', addon: 'demo-addon', vault }))) })
+  }
+  // 先看有没有读到库那层的东西(改前:当前库那一例读回 'vault secret'),再看是不是按这条原因拒的
+  expect(tried.filter((x) => 'got' in x)).toEqual([])
+  for (const x of tried) expect(x).toMatchObject({ refused: expect.stringMatching(/addon-data-denied: app-layer-only/) })
+  // 插件读自己那份(不带 addon)照旧:库那层由存储宿主按当前库核
+  const own = await Promise.all(roots.map((vault) => call({ id: 'demo', op: 'readText', path: 'secret.txt', vault }).then((v) => v, () => 'refused')))
+  expect(own).toContain('vault secret')
 })

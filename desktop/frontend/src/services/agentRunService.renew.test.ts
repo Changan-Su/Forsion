@@ -83,12 +83,14 @@ async function drive(cfg: Parameters<typeof run.subscribeRunEvents>[0], total: n
   const seqs: number[] = []
   let settled: unknown = 'pending'
   const ac = new AbortController()
-  const p = run.subscribeRunEvents(cfg, 'r-renew', (ev) => { seqs.push(ev.seq) }, ac.signal)
+  let replayAfter: number | undefined
+  const p = run.subscribeRunEvents(cfg, 'r-renew', (ev) => { seqs.push(ev.seq) }, ac.signal,
+    undefined, undefined, () => { replayAfter ??= seqs.length })
   p.then(() => { settled = 'ok' }, (e) => { settled = e })
   for (let i = 0; i < 40 && settled === 'pending'; i++) await vi.advanceTimersByTimeAsync(900)
   ac.abort() // 没到终态的(失败时)收掉,别让它挂到下一条用例
   const fromSeqs = calls.filter((u) => u.includes('/events')).map((u) => Number(/fromSeq=(\d+)/.exec(u)?.[1]))
-  return { settled, seqs, fromSeqs }
+  return { settled, seqs, fromSeqs, replayAfter }
 }
 
 describe('subscribeRunEvents × hub 半截断流(P1-K9)', () => {
@@ -113,7 +115,81 @@ describe('subscribeRunEvents × hub 半截断流(P1-K9)', () => {
   it('M1B:续订时从更早处回放(fromSeq 被改回 0)→ 按 seq 丢掉已见过的事件,回调 1..N 各一次', async () => {
     const r = await drive(T.connectionTarget(home), 36, 4, engineReplayingFromZero)
     expect(r.settled).toBe('ok')
+    expect(r.replayAfter).toBe(4)
     expect(r.fromSeqs).toEqual([0, 4, 8, 12, 16, 20, 24, 28, 32])
     expect(r.seqs).toEqual(Array.from({ length: 36 }, (_, i) => i + 1))
+  })
+})
+
+describe('contiguous run replay (#1090)', () => {
+  it('replays a missing frame before a terminal lookup can discard a turn boundary', async () => {
+    const attempts = [
+      frame(1) + frame(3, 'turn_boundary') + frame(4) + frame(5, 'done'),
+      frame(2) + frame(3, 'turn_boundary') + frame(4) + frame(5, 'done'),
+    ]
+    router = () => ({ status: 200, body: attempts.shift() })
+    const ac = new AbortController(), got: string[] = []
+    const terminal = vi.fn(async () => ac.abort())
+    const p = run.subscribeRunEvents(T.connectionTarget(home), 'r', e => got.push(e.type), ac.signal, terminal)
+    await vi.advanceTimersByTimeAsync(1000)
+    await p
+    expect(got).toEqual(['token', 'token', 'turn_boundary', 'token', 'done'])
+    expect(calls.map(u => u.split('fromSeq=')[1])).toEqual(['0', '1'])
+    expect(terminal).not.toHaveBeenCalled()
+  })
+
+  it('discards a gapped chunk including its terminal event and requests the missing suffix exactly once', async () => {
+    const delta = (seq: number, text: string) => `data: ${JSON.stringify({ seq, type: 'tool_stream', payload: { id: 'call_0', name: 'intelligent_ui', delta: text } })}\n\n`
+    const attempts = [
+      frame(1) + delta(2, 'A') + delta(2, 'A') + delta(4, 'wrong') + frame(5, 'done'),
+      delta(2, 'A') + delta(3, 'B') + delta(4, 'C') + frame(5, 'done'),
+    ]
+    const onGap = vi.fn(async () => {})
+    router = () => ({ status: 200, body: attempts.shift() })
+    const got: string[] = []
+    const p = run.subscribeRunEvents(T.connectionTarget(home), 'r', ev => got.push(ev.type === 'tool_stream' ? ev.payload.delta : ev.type), undefined, onGap)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(got).toEqual(['token', 'A'])
+    expect(onGap).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1000)
+    await p
+    expect(onGap).not.toHaveBeenCalled()
+    expect(got).toEqual(['token', 'A', 'B', 'C', 'done'])
+    expect(calls.map(u => u.split('fromSeq=')[1])).toEqual(['0', '2'])
+  })
+
+  it('does not dispatch an out-of-order first event, a late frame or any command after snapshot recovery', async () => {
+    router = () => ({ status: 200, body: frame(2, 'tool_stream') + frame(1) + frame(3, 'client_cmd') + frame(4, 'done') })
+    const ac = new AbortController(), onEvent = vi.fn()
+    const onGap = vi.fn(async () => ac.abort())
+    const p = run.subscribeRunEvents(T.connectionTarget(home), 'r', onEvent, ac.signal, onGap)
+    await vi.advanceTimersByTimeAsync(1000)
+    await p
+    expect(onGap).toHaveBeenCalledOnce()
+    expect(onEvent).not.toHaveBeenCalled()
+    expect(calls).toHaveLength(2)
+  })
+
+  it('can still recover with the owner after a long gap without consuming the later deltas', async () => {
+    router = () => ({ status: 200, body: frame(1) + frame(3, 'tool_stream') + frame(4, 'done') })
+    const ac = new AbortController(), receive = vi.fn()
+    const onGap = vi.fn(async () => { if (calls.length === 8) ac.abort() })
+    const p = run.subscribeRunEvents(T.connectionTarget(home), 'r', receive, ac.signal, onGap)
+    await vi.advanceTimersByTimeAsync(25000)
+    await p
+    expect(receive).toHaveBeenCalledOnce()
+    expect(onGap).toHaveBeenCalledTimes(7)
+    expect(calls.slice(1).every(u => u.endsWith('fromSeq=1'))).toBe(true)
+  })
+
+  it('never advances past an unnumbered frame or a persistent gap', async () => {
+    router = () => ({ status: 200, body: 'data: {"type":"tool_stream","payload":{"delta":"bad"}}\n\n' + frame(3, 'done') })
+    const receive = vi.fn()
+    const result = run.subscribeRunEvents(T.connectionTarget(home), 'r', receive).catch(e => e)
+    await vi.advanceTimersByTimeAsync(25000)
+    expect(await result).toBeInstanceOf(Error)
+    expect(receive).not.toHaveBeenCalled()
+    expect(calls).toHaveLength(7)
+    expect(calls.every(u => u.endsWith('fromSeq=0'))).toBe(true)
   })
 })

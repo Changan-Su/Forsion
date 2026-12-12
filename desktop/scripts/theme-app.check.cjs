@@ -42,7 +42,7 @@ async function main() {
       { lang: 'lovable', mode: 'light', radius: '12px', name: 'genesis-light' },
       { lang: 'soft', mode: 'light', radius: '14px', name: 'soft-light' },
       { lang: 'soft', mode: 'dark', radius: '14px', name: 'soft-dark' },
-      { lang: 'genesis-glass', mode: 'light', radius: '12px', name: 'glass-light' },
+      { lang: 'genesis-2', mode: 'light', radius: '12px', name: 'genesis2-light' }, // 留在最后:设置页的选项面板跟当前语言走
     ]
     for (const item of cases) {
       await main.evaluate(({ lang, mode }) => {
@@ -84,7 +84,7 @@ async function main() {
     await settings.locator('.settings-nav-list button').filter({ hasText: '外观' }).click()
     await settings.locator('.settings-theme-language .theme-card').first().waitFor()
     const names = await settings.locator('.settings-theme-language .theme-name').allTextContents()
-    check('retired Zhi language absent; Genesis, Glass and Soft available', names.includes('Genesis') && names.includes('Glass') && names.includes('Soft') && !names.includes('知'), names)
+    check('retired Zhi and Glass languages absent; Genesis, Genesis 2.0 and Soft available', names.includes('Genesis') && names.includes('Genesis 2.0') && names.includes('Soft') && !names.includes('Glass') && !names.includes('知'), names)
     check('legacy blue palette is named Clear blue', (await settings.locator('.settings-theme-palette').innerText()).includes('晴蓝'))
     await settings.screenshot({ path: path.join(shots, 'settings-zh.png') })
 
@@ -93,9 +93,9 @@ async function main() {
     await settings.locator('.settings-nav').waitFor({ timeout: 30000 })
     await settings.locator('.settings-nav-list button').filter({ hasText: 'Appearance' }).click()
     const taglines = await settings.locator('.settings-theme-language .theme-tagline').allTextContents()
-    check('all bundled themes show English taglines', taglines.some((text) => text.includes('Classic paper')) && taglines.some((text) => text.includes('Native glass')) && taglines.some((text) => text.includes('Softly raised')) && taglines.every((text) => !/[\u3400-\u9fff]/u.test(text)), taglines)
+    check('all bundled themes show English taglines', taglines.some((text) => text.includes('Classic paper')) && taglines.some((text) => text.includes('Darkest main view')) && taglines.some((text) => text.includes('Softly raised')) && taglines.every((text) => !/[\u3400-\u9fff]/u.test(text)), taglines)
     const options = await settings.locator('.settings-theme-language .theme-opts').innerText()
-    check('Glass settings show English labels', options.includes('Shell opacity') && options.includes('Overlay blur'), options.slice(0, 400))
+    check('Genesis 2.0 settings show English labels', options.includes('Sidebar opacity') && options.includes('Overlay opacity'), options.slice(0, 400))
     await settings.screenshot({ path: path.join(shots, 'settings-en.png') })
 
     const zhiCandidate = path.resolve(ROOT, '../../Forsion-Instrumentality-Project/forsion-theme-zhi')

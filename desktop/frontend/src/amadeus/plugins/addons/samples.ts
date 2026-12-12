@@ -44,15 +44,18 @@ export const ADDON_SAMPLES_OK_KEEP = 3
  *  轮到它才发、才开始计时(Codex 12-09:排在主进程队里的时间不能算进去,不然排在后面的被当成超时、记成「跑不起来」)。 */
 export const ADDON_SAMPLES_CLIENT_MS = 240_000
 
-/** 一对存下来的结果。 */
-export type AddonSampleStored = AddonSampleRun & { at: number }
+/** 一对存下来的结果。`grant` = 跑的时候样例沙箱照哪一档读原插件的数据(addonSampleGrantKey;R2 P1-5:用户后来改了选择,这个结果不再作数)。
+ *  没有 = 这个修复之前记的 / 换上适配副本时记的:照旧认。 */
+export type AddonSampleStored = AddonSampleRun & { at: number; grant?: string }
 interface ResultsRecord { v: 1; base: string; results: Record<string, AddonSampleStored> }
 interface OkRecord { v: 1; base: string; versions: Record<string, { at: number }> }
 
 /** 一个拓展此刻在样例这件事上的情况(整体状态、设置页、信都读它)。 */
 export type AddonSampleView =
   | { kind: 'none' }
-  | { kind: 'checking' }
+  /** `stalled: 'choices'` = 商店拓展,这台设备的读数据选择读了上限那么多次还读不出来:不跑(不拿「不给」凑一次)、照旧扣着,
+   *  设置页写「核对不了」,汇总信算「没在跑」;读得出来后接着核对(control.ts;F2 返修第二轮)。 */
+  | { kind: 'checking'; stalled?: 'choices' }
   | { kind: 'passed'; cases: number }
   | { kind: 'failed'; run: Extract<AddonSampleRun, { result: 'failed' }>; waived: boolean; baseVersion: string }
   | { kind: 'unrunnable'; reason: AddonSampleUnrunnable | 'base-dev'; detail?: string }
@@ -94,8 +97,8 @@ function parseResults(v: unknown): ResultsRecord | null {
   for (const [k, x] of Object.entries(v.results)) {
     if (!isObj(x) || !isTime(x.at) || !['passed', 'failed', 'unrunnable'].includes(x.result as string)) return null
     const run = parseAddonSampleRun(x)
-    if (!storedRunOk(x, run)) return null
-    results[k] = { ...run, at: x.at }
+    if (!storedRunOk(x, run) || (x.grant !== undefined && typeof x.grant !== 'string')) return null
+    results[k] = { ...run, at: x.at, ...(typeof x.grant === 'string' ? { grant: x.grant } : {}) }
   }
   return { v: 1, base: v.base, results }
 }
@@ -170,22 +173,35 @@ function lastCheckupAt(a: AmadeusPlugin, base: AddonSampleBase): number | undefi
   return ats.length ? Math.max(...ats) : undefined
 }
 
-/** 一个拓展此刻在样例这件事上的情况。`base` = 它叠着的原插件(适配拓展:两个合起来的那份,addonSampleBase;control.ts sampleBaseOf)。 */
-export function addonSampleView(a: AmadeusPlugin, base: AddonSampleBase | undefined): AddonSampleView {
+/** 样例沙箱读原插件数据的那一档(startAddonSampleRun 的 baseData)→ 存进结果、和此刻比的签名:单原插件 '1' / '0';
+ *  适配拓展按原插件包名排好 `<包名>=1,<包名>=0`。undefined = 此刻不知道(商店拓展的选择还在读 / 读不出来)。 */
+export type AddonSampleGrant = boolean | Readonly<Record<string, boolean>>
+export function addonSampleGrantKey(grant: AddonSampleGrant | undefined): string | undefined {
+  if (grant === undefined) return undefined
+  if (typeof grant === 'boolean') return grant ? '1' : '0'
+  return Object.keys(grant).sort().map((k) => `${k}=${grant[k] === true ? 1 : 0}`).join(',')
+}
+
+/** 一个拓展此刻在样例这件事上的情况。`base` = 它叠着的原插件(适配拓展:两个合起来的那份,addonSampleBase;control.ts sampleBaseOf)。
+ *  `grant` = 此刻样例沙箱该照哪一档读原插件的数据(control.ts sampleGrant;不知道 = undefined):存着的结果是照另一档跑出来的
+ *  (用户后来改了「读取数据」的选择)→ 不再作数,该跑的再跑一遍(R2 P1-5)。结果没记那一档、或此刻不知道:照旧认。 */
+export function addonSampleView(a: AmadeusPlugin, base: AddonSampleBase | undefined, grant?: AddonSampleGrant): AddonSampleView {
   if (!base?.version || !addonSamplesApply(a)) return { kind: 'none' }
   const key = pairKey(a.version, base.version)
   if (base.dev) return triggered(a, base) ? { kind: 'unrunnable', reason: 'base-dev' } : { kind: 'none' }
-  const r = storedResult(a.id, base.id, key)
+  const stored = storedResult(a.id, base.id, key)
+  const now = addonSampleGrantKey(grant)
+  const r = stored && stored.grant !== undefined && now !== undefined && stored.grant !== now ? undefined : stored
   if (r?.result === 'passed') return { kind: 'passed', cases: r.cases }
   if (r?.result === 'failed') return { kind: 'failed', run: r, waived: waivedPair(a.id, base.id, key), baseVersion: base.version }
   if (r?.result === 'unrunnable') return { kind: 'unrunnable', reason: r.reason, ...(r.detail ? { detail: r.detail } : {}) }
   return triggered(a, base) ? { kind: 'checking' } : { kind: 'none' }
 }
 
-/** 宿主为样例扣着它吗(addonHoldReason 用):正在核对 / 没过且没放行。 */
-export function addonSampleHold(a: AmadeusPlugin, base: AddonSampleBase | undefined): 'sample-checking' | 'sample-failed' | null {
+/** 宿主为样例扣着它吗(addonHoldReason 用):正在核对 / 没过且没放行。`grant` 同 addonSampleView。 */
+export function addonSampleHold(a: AmadeusPlugin, base: AddonSampleBase | undefined, grant?: AddonSampleGrant): 'sample-checking' | 'sample-failed' | null {
   if (!a.samples) return null // 快路:没带样例的拓展一个 key 都不读
-  const v = addonSampleView(a, base)
+  const v = addonSampleView(a, base, grant)
   return v.kind === 'checking' ? 'sample-checking' : v.kind === 'failed' && !v.waived ? 'sample-failed' : null
 }
 
@@ -211,9 +227,9 @@ export function addonSamplesInFlight(): number {
   return inFlight.size
 }
 
-/** 记下一对的结果(只主窗写)。原文读不出来 → 先另存再写;写不进去 → 记内存。 */
-function record(addonId: string, baseId: string, key: string, run: AddonSampleRun, now = Date.now()): void {
-  const stored: AddonSampleStored = { ...run, at: now }
+/** 记下一对的结果(只主窗写)。原文读不出来 → 先另存再写;写不进去 → 记内存。`grant` = 跑的时候读原插件数据的那一档(addonSampleGrantKey)。 */
+function record(addonId: string, baseId: string, key: string, run: AddonSampleRun, now = Date.now(), grant?: string): void {
+  const stored: AddonSampleStored = { ...run, at: now, ...(grant !== undefined ? { grant } : {}) }
   const k = `${ADDON_SAMPLES_PREFIX}${addonId}`
   const raw = getRaw(k)
   let cur: ResultsRecord | null = null
@@ -239,7 +255,7 @@ function record(addonId: string, baseId: string, key: string, run: AddonSampleRu
 /** 主窗:发起一轮(同一对正在跑就不再发)。跑完记下结果、写开发日志,再回调(重算状态、对齐、体检)。
  *  baseData = 这个拓展在这一份里此刻能不能读原插件另存的数据(data.ts addonBaseDataAllowed),样例沙箱照它放行 / 拒绝。
  *  适配拓展给按原插件包名的一张表(两边各判各的),请求里带上两个原插件的包名和版本(bases)。 */
-export function startAddonSampleRun(a: AmadeusPlugin, base: AddonSampleBase, done: () => void, baseData: boolean | Readonly<Record<string, boolean>> = false): boolean {
+export function startAddonSampleRun(a: AmadeusPlugin, base: AddonSampleBase, done: () => void, baseData: AddonSampleGrant = false): boolean {
   const run = bridge()
   if (!run || !a.dir || !base.version) return false
   const key = pairKey(a.version, base.version)
@@ -267,8 +283,9 @@ export function startAddonSampleRun(a: AmadeusPlugin, base: AddonSampleBase, don
     return Promise.race([ask, timeout]).finally(() => clearTimeout(timer))
   })
   queue = turn.catch(() => {})
+  const grant = addonSampleGrantKey(baseData)
   void turn.then((out) => {
-    record(a.id, base.id, key, out)
+    record(a.id, base.id, key, out, Date.now(), grant)
     ranHere.add(tag)
     inFlight.delete(tag)
     if (out.result === 'unrunnable') console.warn(`[amadeus] add-on "${a.id}" ${a.version}: its samples can't run automatically on ${base.id} ${base.version} (${out.reason}${out.detail ? `: ${out.detail}` : ''}); it is turned on as usual`)

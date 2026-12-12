@@ -18,6 +18,7 @@ import { currentPlatform } from './platform'
 import { collectClientCapabilities } from './clientSurfaces'
 import { collectIntelligentCards } from './intelligentCardCatalog'
 import { sendsAppCardCatalog, uiRendererCapabilities } from './uiRendererCapabilities'
+import { todoCloudScope, useTodoAddSupport } from './todoAdd'
 import type { UIStateSnapshot } from '../../../../tangu-agent/src/contracts/intelligentUiSnapshot'
 import { MARKETPLACE_CARDS_CAPABILITY, MARKETPLACE_LIVE_SKILLS_CAPABILITY } from '../../../shared/marketplace'
 
@@ -157,6 +158,10 @@ export async function startRun(
     uiState?: UIStateSnapshot[]
   },
 ): Promise<StartRunResult> {
+  const platform = currentPlatform()
+  // Never delay submission for discovery. A late capability applies to the next run.
+  const cached = useTodoAddSupport.getState()
+  const cloudTodos = t.via === 'cloud' && cached.status === 'ready' && !!cached.scope && cached.scope === todoCloudScope(params.sessionId)
   // 模型:目标不带模型,回退链只在调用方(appStore.send 的 sessionModelId:会话的 → 按目标的缺省 → 目录 defaultModelId,
   // home 缺省即 cfg.modelId —— 改造前这里对 legacy cfg 的兜底与它同值,S3 删掉)。空 = 交给引擎按 profile 缺省。
   const r = await engineRequest(t, '/agent/runs', {
@@ -177,7 +182,7 @@ export async function startRun(
       // Native UI is declarative; this capability advertises a renderer, not a client command surface.
       // 引擎据此 default-deny `clientCapability` 工具;请求时现算(移动端开关随时会变)。
       // 卡片渲染能力按端报(uiRendererCapabilities):原生文档三端都报(手机 App 也有原生渲染器,#1085),随包库只报给有 HTML 卡的端,小组件只在桌面。
-      client_capabilities: [...collectClientCapabilities(), MARKETPLACE_CARDS_CAPABILITY, ...(typeof window !== 'undefined' && window.tangu?.marketSourcesResolveSkillsSh ? [MARKETPLACE_LIVE_SKILLS_CAPABILITY] : []), ...uiRendererCapabilities(currentPlatform())],
+      client_capabilities: [...collectClientCapabilities(), MARKETPLACE_CARDS_CAPABILITY, ...(typeof window !== 'undefined' && window.tangu?.marketSourcesResolveSkillsSh ? [MARKETPLACE_LIVE_SKILLS_CAPABILITY] : []), ...uiRendererCapabilities(platform, cloudTodos)],
       message: params.message,
       attachments: params.attachments || [],
       agent_config: params.agentConfig || {},
@@ -478,9 +483,16 @@ export async function subscribeRunEvents(
   runId: string,
   onEvent: (ev: AgentRunEvent) => void,
   signal?: AbortSignal,
+  /** Only after replay also has a hole. Abort on recovery, or return false for bounded retries. */
+  onGap?: () => Promise<void | false>,
+  /** Give the first cursor replay precedence over an independent watchdog. */
+  onReplay?: () => void,
+  /** Notify live-only effects before a retry can deliver buffered events. */
+  onReconnect?: () => void,
 ): Promise<void> {
   const unit = t.via === 'unit'
-  let lastSeq = 0
+  let lastSeq = 0, gaps = 0
+  let firstConnection = true
   let failures = 0
   const MAX = 6
   /** unit 离线类:记健康、等恢复。中止 → 返回 false(调用方退出);终局 → 抛。 */
@@ -501,6 +513,8 @@ export async function subscribeRunEvents(
 
   while (true) {
     if (signal?.aborted) return
+    if (!firstConnection) onReconnect?.()
+    firstConnection = false
     let res: Response
     try {
       res = await engineRequest(
@@ -553,9 +567,9 @@ export async function subscribeRunEvents(
     const reader = res.body.getReader()
     const decoder = new TextDecoder()
     let buf = ''
-    let terminal = false
+    let gap = false
     try {
-      while (true) {
+      read: while (true) {
         const { done, value } = await reader.read()
         if (done) break
         buf += decoder.decode(value, { stream: true })
@@ -571,23 +585,35 @@ export async function subscribeRunEvents(
             const ev = JSON.parse(data) as AgentRunEvent
             // M1B:按 seq 去重。引擎只在单条流内去重;续订若从更早处回放(hub / 设备重连后 fromSeq 被改回 0、引擎重放),
             // 已送达的事件会再来一遍 —— token 会被 reducer 再拼一次(check:streamrenew 的回放场景)。seq ≤ 已见最大值 = 见过,丢掉。
-            if (Number.isFinite(ev.seq)) {
-              if (ev.seq <= lastSeq) continue
-              lastSeq = ev.seq
-            }
+            if (Number.isSafeInteger(ev.seq) && ev.seq <= lastSeq) continue
+            // seq covers the whole run, not just tool_stream. Never join deltas across a hole or
+            // execute later events out of order. Reopen the persisted replay at the contiguous cursor.
+            if (ev.seq !== lastSeq + 1) { gap = true; break read }
+            lastSeq = ev.seq
+            gaps = 0
             onEvent(ev)
-            if (ev.type === 'done' || ev.type === 'error') terminal = true
+            if (ev.type === 'done' || ev.type === 'error') return
           } catch {
             /* 跳过坏行 */
           }
         }
-        if (terminal) return
       }
     } catch (e) {
       if (signal?.aborted) return
     }
-    if (terminal || signal?.aborted) return
-    await delay(800)
+    if (signal?.aborted) return
+    if (gap) {
+      void reader.cancel().catch(() => {})
+      // A terminal run can still have a complete replay (including turn boundaries).
+      // Only a second hole at the same cursor warrants falling back to history.
+      if (++gaps === 1) onReplay?.()
+      else {
+        const bounded = !onGap || await onGap() === false
+        if (signal?.aborted) return
+        if (bounded && gaps > MAX) throw new Error(translate('app.eventStreamInterrupted'))
+      }
+      await sleep(800 * Math.min(gaps, MAX), signal)
+    } else await delay(800)
   }
 }
 

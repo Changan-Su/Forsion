@@ -85,7 +85,7 @@ async function turn(n: number) {
 it('sources ride on the tool_result event and the stored row; the model only ever sees head + text', async () => {
   await turn(1);
   expect(searches).toHaveBeenCalledWith('hokkaido', 5, expect.objectContaining({ userId: 'u1', appId: 'tangu', modelId: 'm1' }));
-  const expected = [{ url: URL_A, site: 'hokkaido-ski.jp', title: SENTINEL, date: '2026-10-28', snippet: 'gentle slope.' }];
+  const expected = [{ retrievedAt: expect.any(Number), url: URL_A, site: 'hokkaido-ski.jp', title: SENTINEL, date: '2026-10-28', snippet: 'gentle slope.' }];
 
   const events = await listEventsFrom('web-1', 0);
   const result = events.find((e: any) => e.type === 'tool_result');
@@ -94,6 +94,7 @@ it('sources ride on the tool_result event and the stored row; the model only eve
   const rows = await query<any[]>(`SELECT tool_results FROM chat_messages WHERE id = 'a1'`);
   const stored = typeof rows[0].tool_results === 'string' ? JSON.parse(rows[0].tool_results) : rows[0].tool_results;
   expect(stored[0].metadata).toEqual({ sources: expected });
+  expect(stored[0].metadata).toEqual(result?.payload?.metadata);
   expectHeadThenFencedText(stored[0].content);
 
   // 本轮第二发:tool 消息逐字是落库的那一串(head + 围栏里的 text)

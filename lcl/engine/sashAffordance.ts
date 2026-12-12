@@ -8,11 +8,21 @@
 
 import { zoomOf } from './menuAnchor'
 
-/** 主区浮卡的内缩量;与 engine.css 主区卡规则的 padding: 8px 保持同步。 */
-const CARD_INSET = 8
+/** 主区浮卡的内缩量:与 engine.css 主区卡规则同读 --lcl-card-inset(缺省 8px;Genesis 2.0 摊平成 0)。 */
+const DEFAULT_CARD_INSET = 8
+function cardInset(): number {
+  try {
+    const raw = getComputedStyle(document.documentElement).getPropertyValue('--lcl-card-inset').trim()
+    if (!raw) return DEFAULT_CARD_INSET
+    const n = parseFloat(raw)
+    return Number.isFinite(n) && n >= 0 ? n : DEFAULT_CARD_INSET
+  } catch { return DEFAULT_CARD_INSET }
+}
 
-const shiftOf = (sash: HTMLElement): number =>
-  sash.dataset.lclShift === 'end' ? CARD_INSET : sash.dataset.lclShift === 'start' ? -CARD_INSET : 0
+const shiftOf = (sash: HTMLElement): number => {
+  const inset = cardInset()
+  return sash.dataset.lclShift === 'end' ? inset : sash.dataset.lclShift === 'start' ? -inset : 0
+}
 
 /** 全量校准:对每个 sash,几何匹配紧贴两侧的组,浮卡侧(tab 无图标=主区)记为线的偏移方向。 */
 function calibrate(): void {
@@ -37,6 +47,7 @@ function calibrate(): void {
       if (after === null && Math.abs(gLo - c) <= EPS) after = g.papery
     }
     // 仅一侧浮卡才偏(双浮卡=分屏,线居中等距两卡缘;双平铺=侧栏内部,线即贴边界)。
+    // 方向照常标(换语言时不重算);主区满铺(inset 0)时 CSS 与 shiftOf 自然偏 0。
     const shift = before === false && after === true ? 'end' : before === true && after === false ? 'start' : ''
     if (shift) sash.dataset.lclShift = shift
     else delete sash.dataset.lclShift
@@ -54,10 +65,15 @@ export function installSashAffordance(): () => void {
 
   const place = (sash: HTMLElement, e: PointerEvent): void => {
     const horizontal = !!sash.closest('.dv-split-view-container.dv-horizontal') // 竖分界线(左右拖)
-    const r = sash.getBoundingClientRect() // 拖拽中 sash 实时移动,rect 不能缓存
     const shift = shiftOf(sash)
     cancelAnimationFrame(raf)
     raf = requestAnimationFrame(() => {
+      const r = sash.getBoundingClientRect()
+      // A held elastic divider can keep moving after the last pointer event.
+      if (sash.dataset.lclElastic && activeSash === sash) {
+        if (!sash.hasAttribute('data-lcl-dragging')) { clear(); return }
+        place(sash, e)
+      }
       tick.classList.add('show')
       tick.classList.toggle('h', !horizontal)
       // 视口坐标 ÷ 自身累计 zoom:tick 挂在 body 下,body 的 CSS zoom(网页 1.1/触屏 1.15)会把
@@ -87,8 +103,14 @@ export function installSashAffordance(): () => void {
   const onDown = (e: PointerEvent): void => {
     activeSash = sashOf(e.target)
   }
+  const clear = (): void => {
+    activeSash = null
+    cancelAnimationFrame(raf)
+    tick.classList.remove('show')
+  }
   const onUp = (e: PointerEvent): void => {
     if (!activeSash) return
+    if (activeSash.hasAttribute('data-lcl-elastic')) { clear(); return }
     activeSash = null
     if (!sashOf(e.target)) {
       cancelAnimationFrame(raf)
@@ -121,6 +143,8 @@ export function installSashAffordance(): () => void {
   // Capture phase: LayoutCoordinator keeps sidebar sash presses from reaching Dockview (it drives that drag itself).
   document.addEventListener('pointerdown', onDown, { passive: true, capture: true })
   document.addEventListener('pointerup', onUp, { passive: true })
+  document.addEventListener('pointercancel', clear)
+  window.addEventListener('blur', clear)
   return () => {
     mo.disconnect()
     window.clearTimeout(calTimer)
@@ -128,6 +152,8 @@ export function installSashAffordance(): () => void {
     document.removeEventListener('pointermove', onMove)
     document.removeEventListener('pointerdown', onDown, { capture: true })
     document.removeEventListener('pointerup', onUp)
+    document.removeEventListener('pointercancel', clear)
+    window.removeEventListener('blur', clear)
     tick.remove()
   }
 }

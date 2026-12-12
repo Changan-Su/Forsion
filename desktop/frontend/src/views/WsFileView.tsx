@@ -326,6 +326,12 @@ export function WsFileView({ leaf }: ViewProps) {
   // ⟳ / 冲突横幅的「重新加载」:编辑器先把手里的字存下(CAS;冲突 → 旁路文件),下面的读等这笔写落盘(pendingWrites)
   // 再读 —— 不然读到的是存盘前的旧文和旧 mtime,新编辑器下一次存盘就报假冲突,「覆盖写入」还会盖掉刚存的字。
   const mdLeave = useRef<(() => Promise<void>) | null>(null)
+  useEffect(() => {
+    const preview = leaf.preview
+    if (!preview) return
+    preview.beforeLeave = async () => { await mdLeave.current?.() }
+    return () => { delete preview.beforeLeave }
+  }, [leaf])
   const reload = (): void => {
     void mdLeave.current?.()
     setReloadNonce((n) => n + 1)

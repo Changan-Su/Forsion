@@ -8,7 +8,7 @@
  */
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { diffLines } from 'diff'
-import { ChevronRight, ChevronDown, XCircle, PauseCircle, CircleHelp, Sparkles, FilePlus2, Pencil, Terminal, FileText, FileSearch, Images, Search, Globe, Wrench, MessagesSquare, Split, type LucideIcon } from 'lucide-react'
+import { ChevronRight, ChevronDown, XCircle, PauseCircle, CircleHelp, Lightbulb, FilePlus2, Pencil, Terminal, FileText, FileSearch, Images, Search, Globe, Wrench, MessagesSquare, Split, type LucideIcon } from 'lucide-react'
 import { AnimatedCollapse } from './AnimatedUI'
 import { DiffView } from './DiffView'
 import { toolDiffText } from './toolDiff'
@@ -750,7 +750,7 @@ const ThinkSeg: React.FC<{ reasoning: string; label: string; thinking: boolean }
   return (
     <div className="tool-group" data-seg="think">
       <button className="tool-group-head" aria-busy={thinking} aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        <span className="tool-group-ic">{thinking ? <Dots /> : <Sparkles size={13} />}</span>
+        <span className="tool-group-ic">{thinking ? <Dots /> : <Lightbulb size={13} />}</span>
         <RollLine k={thinking ? 'think' : 'sum'}>
           {thinking
             ? <span className="tool-group-cur"><span className="tool-group-cur-copy chat-run-shimmer-text">{label}</span></span>

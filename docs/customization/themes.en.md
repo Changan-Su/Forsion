@@ -13,19 +13,19 @@ Submenus open with a short fade and a slight expand, and follow your system's Re
 
 Themes are made of three independent axes that combine freely:
 
-- **Design language** sets the **character**: fonts, density, texture. Genesis and Genesis Glass are built in, and a first install also adds Soft. More languages come from the Store or the themes folder. A language only shapes structure; colors come from the palette.
+- **Design language** sets the **character**: fonts, density, texture. Genesis and Genesis 2.0 are built in, and a first install also adds Soft. More languages come from the Store or the themes folder. A language only shapes structure; colors come from the palette.
 - **Palette** sets the **colors**. Classic, Coral, Teal, Lavender and Sky are built in, plus **Custom**: the accent color drives buttons, selection and links, and the background color drives the base surface. The two are tuned separately, so a personal mix such as "off-white paper with an ink-teal accent" is just two color picks. Older "Zhi blue" preferences keep their stored id and now show as Sky.
 - **Light or dark**: Light, Dark or Follow system. Every design language and palette works in both.
 
-## Genesis Glass
+## Genesis 2.0
 
-A built-in theme with native macOS glass. The shell (ribbon, sidebars, tab bar) blends into the desktop wallpaper behind the window, and so do the sidebars of secondary screens such as Settings and the Store. The main paper surface stays opaque, so text never shows the background through it and every palette stays readable.
+The Genesis paper layout with a flatter frame: a flat sidebar, an edge-to-edge main view and a hairline between them. On macOS, with glass turned on, the ribbon and sidebar show the system glass behind the window; the main paper surface stays opaque, so text never shows the background through it. Menus and dialogs get a light frost while glass is on.
 
-It always follows the system appearance: when the system switches between light and dark, so does Glass.
+Selecting it switches to the Genesis 2.0 palette (in dark mode the main view is darkest, with a lighter sidebar and lighter cards again; light mode matches Classic). You can still change the palette afterwards. Light and dark follow your own setting.
 
 ## Tune in place
 
-Select a theme in Settings and its own options appear right below it: glass opacity, overlay blur, tint vibrancy, borders and so on. Each theme declares its own knobs, so different themes show different options. Changes apply immediately.
+Select a theme in Settings and its own options appear right below it, such as Genesis 2.0's sidebar and overlay opacity. Each theme declares its own knobs, so different themes show different options. Changes apply immediately.
 
 ## Three font slots
 

@@ -20,10 +20,10 @@ import { bindSession, homeTarget } from '../../../services/engine/targets'
 import { activeChatModelId, useApp } from '../../../stores/appStore'
 import { windowKind } from '../../../windowKind'
 import { setInboxCard } from '../inboxCards'
-import { usePluginStore } from '../pluginStore'
+import { pluginSetupSettled, usePluginStore } from '../pluginStore'
 import type { AmadeusPlugin } from '../types'
 import { resolveAddonBases } from './adapter'
-import { addonHookStates, addonStatus, applyAddonRebaseSwap, restoreAddonRebaseRecords, snapshotAddonRebaseRecords } from './control'
+import { addonHookStates, addonStatus, applyAddonRebaseSwap, beginAddonRebaseSwap, endAddonRebaseSwap, restoreAddonRebaseRecords, snapshotAddonRebaseRecords } from './control'
 import { changelogSection } from './preswap'
 import { addonSurfaceRecord, compareAddonSurface } from './surface'
 import type { AddonHookRecord } from './types'
@@ -263,10 +263,20 @@ async function step(j: RebaseJobView, msgs: readonly Msg[] | undefined, running:
       return
     }
     const r = parseAddonRebaseResult(last.content || '')
-    if (r?.outcome === 'cannot') { await b.report(j.id, { phase: 'failed', failure: { code: 'cannot', tangu: r.text } }); return }
-    if (r?.text) await b.report(j.id, { failure: { code: 'note', tangu: r.text } })
+    if (r?.outcome === 'cannot') { await b.report(j.id, { phase: 'failed', failure: { code: 'cannot', tangu: rebaseNoteText(r.text) } }); return }
+    if (r?.text) await b.report(j.id, { failure: { code: 'note', tangu: rebaseNoteText(r.text) } })
     await verifyJob(j)
   } finally { finishing.delete(j.id) }
+}
+
+/** 卡上「Tangu：」那句(Result 行的说明):模型照对话的语言写,中文句子里常夹着英文 hook(12-11 走查)。中文的换成界面上的「挂接」,
+ *  行内代码里的不动;没有汉字的(英文)原样。 */
+export function rebaseNoteText(text: string): string {
+  if (!/[\u3400-\u9fff]/.test(text)) return text
+  const latin = (c: string | undefined): boolean => !!c && /[A-Za-z0-9]/.test(c)
+  // 只换单独的词:`ctx.base.hooks`、`pre-hook` 这类没包反引号的标识符不动
+  return text.split(/(`[^`]*`)/).map((seg, i) => (i % 2 ? seg : seg.replace(/(\s*)(?<![\w.\-/])hooks?(?![\w.\-/])(\s*)/gi, (_m, a: string, b: string, at: number, all: string) =>
+    `${a && latin(all[at - 1]) ? ' ' : ''}挂接${b && latin(all[at + _m.length]) ? ' ' : ''}`))).join('')
 }
 
 async function verifyJob(j: RebaseJobView): Promise<void> {
@@ -349,7 +359,8 @@ export function rebaseFailureText(j: Pick<RebaseJobView, 'failure' | 'verify'>):
   }
 }
 
-async function notifyAll(): Promise<void> {
+/** 结局 → 信(主窗):每个作业每种结局发一封;发不出去第一次弹一句,之后按 1 / 2 / 4 / 8 分钟再试,第 5 次还不成记成说过了(不带信的 id)。 */
+export async function notifyAll(): Promise<void> {
   const b = rebaseBridge()
   if (!b) return
   for (const j of useAddonRebase.getState().jobs) {
@@ -388,17 +399,69 @@ async function reloadAddon(id: string): Promise<boolean> {
   return ok
 }
 
+/** 换上后的再体检读的几样(单测换成假的)。 */
+export interface PostCheckIo {
+  plugin: (id: string) => AmadeusPlugin | undefined
+  status: (a: AmadeusPlugin) => Pick<ReturnType<typeof addonStatus>, 'state' | 'setupError' | 'mismatched'>
+  /** 拓展自己和它叠着的原插件里,开着、这一趟 setup 还没落定的那几个(id)。 */
+  unsettled: (a: AmadeusPlugin) => string[]
+  /** 这个插件此刻挂着的 setup 报错(lastSetupError;没有 = undefined)。R3 P1-8:这一趟等过的原插件 setup 失败了 → 没过。不给 = 不看。 */
+  setupError?: (id: string) => string | undefined
+  sleep: (ms: number) => Promise<void>
+  now: () => number
+}
+/** 拓展自己和它叠着的原插件里,开着(activeIds)、这一趟 setup 还没落定的那几个。没开着的不算:原插件关着 / 只开着一边时拓展本来就起不来,
+ *  算进来只会干等到超时再被换回。 */
+export function addonSetupUnsettled(a: AmadeusPlugin, s: Pick<ReturnType<typeof usePluginStore.getState>, 'plugins' | 'activeIds'> = usePluginStore.getState(), settled: (id: string) => boolean = pluginSetupSettled): string[] {
+  // 拓展自己没开(关着 / 只跑原版 / 原插件关着):这一趟它不起,不等原插件(评审 12-11)
+  if (!s.activeIds.includes(a.id)) return []
+  const ids = [a.id, ...resolveAddonBases(a, s.plugins).flatMap((x) => (x.base ? [x.base.id] : []))]
+  return ids.filter((id) => s.activeIds.includes(id) && !settled(id))
+}
+const postCheckIo: PostCheckIo = {
+  plugin: (id) => pluginOf(id),
+  status: (a) => addonStatus(a),
+  unsettled: (a) => addonSetupUnsettled(a),
+  setupError: (id) => usePluginStore.getState().lastSetupError[id] || undefined,
+  sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  now: () => Date.now(),
+}
+
 /** 换上后的再体检:状态落定(不在核对样例、连续两次一样)后,必需的挂接有没对上的、加载失败、熔断、样例没过、被闸挡 → 没过。
- *  「还没出现」「等它登记」不算没过(视图在沙箱里打开核过)。 */
-async function postCheck(addonId: string): Promise<{ pass: boolean; detail: string }> {
-  const until = Date.now() + POST_CHECK_MAX_MS
+ *  「还没出现」「等它登记」不算没过(视图在沙箱里打开核过)。
+ *  判「过」还要拓展自己和它叠着的原插件这一趟 setup 都落定了(第 2 期第 7 步,12-11):原插件的 async setup 还在跑时它的命令还没登记,
+ *  状态是「等它登记」(waiting),连着两次一样也只是还在等,原来会先判「过」、等命令真登记上来才发现没对上。没过的那几种不等落定,当场判;
+ *  原插件 setup 失败会连拓展一起停掉、不再算开着,不会干等到超时。
+ *  这一趟等过的原插件(看见过它没落定)setup 失败了 → 没过(R3 P1-8):拓展这时跟着停成 base-off、自己没有报错、也不再算没落定,
+ *  原来会一路判过、留下副本。用户自己关掉原插件(没有报错)、之前就挂着报错的原插件(这一趟没等过它)照旧按 base-off 判。 */
+export async function postCheckAddon(addonId: string, io: PostCheckIo = postCheckIo): Promise<{ pass: boolean; detail: string }> {
+  const until = io.now() + POST_CHECK_MAX_MS
   let prev = ''
   let stable = 0
-  await new Promise((r) => setTimeout(r, 1500))
-  while (Date.now() < until) {
-    const a = pluginOf(addonId)
+  let waitingOn: string[] = []
+  /** 这一趟看见过没落定的原插件(拓展自己的报错走 status 的 setupError)。 */
+  const awaited = new Set<string>()
+  const noteAwaited = (): void => {
+    const a = io.plugin(addonId)
+    if (a) for (const id of io.unsettled(a)) if (id !== addonId) awaited.add(id)
+  }
+  const baseFailed = (): { pass: false; detail: string } | null => {
+    for (const id of awaited) {
+      const error = io.setupError?.(id)
+      if (error) return { pass: false, detail: translate('addonRebase.post.baseSetup', { name: io.plugin(id)?.name || id, error: error.slice(0, 200) }) }
+    }
+    return null
+  }
+  noteAwaited() // 重载完的头一眼(sleep 之前就失败的也算这一趟)
+  await io.sleep(1500)
+  while (io.now() < until) {
+    const a = io.plugin(addonId)
     if (!a) return { pass: false, detail: translate('addonRebase.post.gone') }
-    const s = addonStatus(a)
+    noteAwaited()
+    const failed = baseFailed()
+    if (failed) return failed
+    const s = io.status(a)
+    waitingOn = [] // 只记最后一次判到「就差落定」时还在等谁;之后状态又变了,超时原因就不是它们(评审 12-11)
     if (s.state !== 'sample-checking') {
       stable = s.state === prev ? stable + 1 : 0
       prev = s.state
@@ -406,10 +469,15 @@ async function postCheck(addonId: string): Promise<{ pass: boolean; detail: stri
         if (s.setupError) return { pass: false, detail: translate('addonRebase.post.setup', { error: s.setupError.slice(0, 200) }) }
         if (['failed', 'faulted', 'blocked', 'sample-failed', 'mismatch', 'data-changed'].includes(s.state)) return { pass: false, detail: translate('addonRebase.post.state', { state: s.state }) }
         if (s.mismatched.required.length) return { pass: false, detail: translate('addonRebase.post.required', { n: s.mismatched.required.length }) }
-        return { pass: true, detail: s.state }
+        waitingOn = io.unsettled(a)
+        if (!waitingOn.length) return { pass: true, detail: s.state }
       }
     }
-    await new Promise((r) => setTimeout(r, 500))
+    await io.sleep(500)
+  }
+  if (waitingOn.length) {
+    const names = waitingOn.map((id) => { const p = io.plugin(id); return p?.name || id }).join(', ')
+    return { pass: false, detail: translate('addonRebase.post.unsettled', { names }) }
   }
   return { pass: false, detail: translate('addonRebase.post.timeout') }
 }
@@ -423,16 +491,22 @@ export async function swapAddonRebase(jobId: string): Promise<{ ok: boolean; cod
   if (!a) return { ok: false, code: 'missing', error: translate('addonRebase.err.notInstalled') }
   let done: () => void = () => {}
   swapping.set(jobId, new Promise<void>((r) => { done = r }))
+  let swapped = false
   try {
     const snap = snapshotAddonRebaseRecords(a)
+    // 换上前那一代在各窗口照旧停着(按 setup 认),直到各自重载换成新的;记录等本窗口重载成功、广播之后才改(F2 返修第二轮,control.ts)
+    beginAddonRebaseSwap(a)
     const r = await b.swap(jobId, snap ?? null) as { ok: boolean; code?: string; error?: string }
     if (!r.ok) return r
-    applyAddonRebaseSwap(a, {
-      samples: job.verify?.samples.result === 'passed' ? { result: 'passed', cases: job.verify.samples.cases ?? 0 } : undefined,
-      confirmData: job.reason === 'data-changed',
-    })
+    swapped = true
     const reloaded = await reloadAddon(a.id)
-    const check = reloaded ? await postCheck(a.id) : { pass: false, detail: translate('addonRebase.post.reload') }
+    if (reloaded) {
+      applyAddonRebaseSwap(pluginOf(a.id) ?? a, {
+        samples: job.verify?.samples.result === 'passed' ? { result: 'passed', cases: job.verify.samples.cases ?? 0 } : undefined,
+        confirmData: job.reason === 'data-changed',
+      })
+    }
+    const check = reloaded ? await postCheckAddon(a.id) : { pass: false, detail: translate('addonRebase.post.reload') }
     if (!check.pass) {
       const back = await b.restore(jobId, 'post-check', check.detail) as { ok: boolean; error?: string; records?: Record<string, string | null> | null }
       const now = pluginOf(a.id) ?? a
@@ -448,7 +522,7 @@ export async function swapAddonRebase(jobId: string): Promise<{ ok: boolean; cod
     }
     await refreshAddonRebaseSwapped()
     return { ok: true }
-  } finally { swapping.delete(jobId); done() }
+  } finally { endAddonRebaseSwap(a.id, !swapped); swapping.delete(jobId); done() }
 }
 
 /** 「退回适配前」:当前那份还是换上的副本时换回留的底,记录写回换上前的原文。 */
