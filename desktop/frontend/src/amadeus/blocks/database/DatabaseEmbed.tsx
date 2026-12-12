@@ -29,7 +29,7 @@ import {
 } from '@amadeus-shared/db/schema'
 import { FILTER_OPS, OP_LABEL, STAT_LABEL, UNARY_OPS, applyFilters, applySorts, computeStat, statOptionsFor } from '@amadeus-shared/db/viewQuery'
 import { evalRowFormulas, renameColumnAndFormulas, todayStr } from '@amadeus-shared/db/formula'
-import { computeRowLookups, isBackLookup } from '@amadeus-shared/db/lookup'
+import { computeRowsLookups, isBackLookup } from '@amadeus-shared/db/lookup'
 import { backLinkEdit, backLinkSet, isLinksProjection, projectionIssue } from '@amadeus-shared/db/backlink'
 import { orderColumns } from '@amadeus-shared/db/viewCols'
 import { formatNumber, hasNumberFormat, PRECISION_MAX, PRECISION_MIN } from '@amadeus-shared/db/numberFormat'
@@ -768,7 +768,7 @@ function DbTable({ dbRef, db: dbProp, pagePath, initialView, onViewChange, memor
     const d = refDbs[refPaths.indexOf(col.refDb)]
     return d ? { path: col.refDb, db: d } : null
   }
-  /** 按路径取目标库(computeRowLookups 的 getDb 契约;未收进 refPaths / 未加载 → null)。 */
+  /** 按路径取目标库(computeRowsLookups 的 getDb 契约;未收进 refPaths / 未加载 → null)。 */
   const refDbByPath = (p: string): DbFile | null => {
     const i = refPaths.indexOf(p)
     return i < 0 ? null : (refDbs[i] ?? null)
@@ -1132,8 +1132,9 @@ function DbTable({ dbRef, db: dbProp, pagePath, initialView, onViewChange, memor
     if (!lookupCols.length && !db.columns.some((c) => c.type === 'formula')) return baseRows
     // 正向/多值/反向三种 lookup 都在 shared/db/lookup.ts(引擎物化同一份);这里只负责喂目标库。
     const opts = { today: dayKey }
-    return baseRows.map((r) => {
-      const cells = { ...r.cells, ...computeRowLookups(db, r, refDbByPath, opts) }
+    const lookups = lookupCols.length ? computeRowsLookups(db, baseRows, refDbByPath, opts) : null
+    return baseRows.map((r, i) => {
+      const cells = { ...r.cells, ...lookups?.[i] }
       return { ...r, cells: { ...cells, ...evalRowFormulas(db.columns, cells, opts) } }
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps -- refDbByPath 只依赖 refPaths/refDbs(已在列)

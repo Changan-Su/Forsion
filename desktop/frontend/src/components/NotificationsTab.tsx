@@ -1,7 +1,7 @@
 /**
  * 设置里的两个独立面板(SettingsModal 两个 tab):
  *  - NotificationsTab(通知):总开关 + 测试 + 内置事件开关 + 每插件通知开关(ctx.notify 来源,事件 plugin:<id>)
- *  - StatusBarTab(状态栏):总开关 + 项目开关(隐藏)/拖拽排序(AgentsTab 同款 file-row;顺序存 prefs.order)
+ *  - StatusBarTab(状态栏):总开关 + 项目开关(隐藏)/拖拽排序(file-row;顺序存 prefs.order)
  * 状态栏行 = 内置元数据 ∪ 当前已注册项(插件项动态出现;禁用插件即消失,偏好键保留无妨)。
  */
 import { useMemo, useState } from 'react'

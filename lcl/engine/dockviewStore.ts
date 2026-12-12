@@ -415,7 +415,11 @@ const panelRefs = (api: DockviewApi): PanelRef[] => api.panels.map((p) => ({ loc
 
 /** 固定 View 里「区内最后一个」:关不掉、拖不出本区、不被别的类型顶掉(判定见 pinnedViews.ts)。 */
 function guarded(api: DockviewApi, panel: IDockviewPanel): boolean {
-  return isLastPinned(useWorkspace.getState().pinned, panelRefs(api), locOfPanel(panel), panelType(panel))
+  const loc = locOfPanel(panel), type = panelType(panel)
+  // Every mounted Tab subscribes. Most types aren't pinned: never materialize
+  // the entire Dockview panel list for those subscriptions.
+  return isPinned(useWorkspace.getState().pinned, loc, type)
+    && !api.panels.some(p => p.id !== panel.id && locOfPanel(p) === loc && panelType(p) === type)
 }
 
 /** 提示层与提交层共用：固定 View 不许跨区，唯一标签拖回本组也没有可执行的移动。 */
@@ -2112,8 +2116,8 @@ export function attachLayoutCoordinator(api: DockviewApi, viewport: HTMLElement,
       const st = useWorkspace.getState()
       const saved = requested ?? st.sideWidths[side]
       const key = side === 'bottom' ? 'preferredHeight' : 'preferredWidth'
-      const preferred = Math.max(0, ...api.panels.filter(p => locOfPanel(p) === side).map(p => getView(panelType(p))?.layout?.[key] ?? 0).filter(n => Number.isFinite(n) && n > 0 && n <= 4096))
-      if (saved == null && preferred) return preferred
+      const preferred = saved == null && Math.max(0, ...api.panels.filter(p => locOfPanel(p) === side).map(p => getView(panelType(p))?.layout?.[key] ?? 0).filter(n => Number.isFinite(n) && n > 0 && n <= 4096))
+      if (preferred) return preferred
       if (side === 'bottom') return computeBottomHeight(size.height, saved)
       return saved == null && extensions[side]?.defaultWidth != null ? extensions[side]!.defaultWidth!
         : computeSideWidth(size.width, side, { free: st.sideFree[side], saved, scale: st.sideScale[side] })

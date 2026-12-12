@@ -105,12 +105,12 @@ export const useSpaceStore = create<SpaceState>((set, get) => ({
     ws.setPinned(toSpace.pinned)
 
     // 4. 还原目标 Space:有命名布局则应用(applyNamed 不持久化,补 saveCurrent);否则 resetLayout 重建+持久化
-    const saved = ws.namedLayouts().includes(spaceLayoutName(toId))
+    // Both stores return false for missing layouts. Listing them first parses the entire archive twice.
     // per-tab 历史由 applyNamed / resetLayout 各自在换布局时清(两种 store 都是)。⚠️ 这里别再补一次 reset:
     // 它跑在重建之后,会把还原出来的前台文件视图刚记下的栈底一起清掉 → 后退恒灰(09-16 active-tab.e2e)。
     // 已存布局里缺了固定 View(插件停用时被清场、Space 后来新增了固定项…)→ 补回来;resetLayout 那一路由 build() 负责。
     try {
-      if (saved && ws.applyNamed(spaceLayoutName(toId))) { ws.ensurePinned(); ws.saveCurrent() }
+      if (ws.applyNamed(spaceLayoutName(toId))) { ws.ensurePinned(); ws.saveCurrent() }
       else ws.resetLayout()
       landOnMainPage()
     } finally {
