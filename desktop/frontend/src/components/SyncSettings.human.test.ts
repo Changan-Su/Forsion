@@ -316,6 +316,40 @@ const event = (over: Partial<RecoveryEventView> = {}): RecoveryEventView => ({
 const button = (name: string, parent: Element = host) => [...parent.querySelectorAll('button')].find(b => b.textContent === name)
 const recovery = () => host.querySelector('[data-ssync-recovery]')!
 
+describe('Human sync history recheck', () => {
+  it.each([
+    {
+      code: 'history_changed',
+      view: human({ state: 'waiting', reason: 'history_changed' }, { phase: 'error' }),
+      zh: '核对时同步记录有变动，稍后再试',
+      en: 'Sync history changed during the check; try again in a moment',
+    },
+    {
+      code: 'history-diverged',
+      view: human({ held: [{ ...held[0], reason: 'history-diverged' }] }, { held: 1 }),
+      zh: '这份文件的同步记录对不上，选用云端那份或合并两边',
+      en: 'This file’s sync history doesn’t match; use the cloud copy or merge both',
+    },
+    {
+      code: 'legacy-review',
+      view: human({ state: 'paused', paused: 'legacy-review', pauseRef: ref(), actions: ['cloud', 'both'] }, { phase: 'paused' }),
+      zh: '旧同步还有待确认的改动，选一下我的资料怎么接着同步',
+      en: 'Some changes from the old sync need review; choose how My profile resumes syncing',
+    },
+  ])('explains $code in both languages without a raw tooltip', async ({ code, view, zh, en }) => {
+    await renderRow(view, null)
+    const check = (text: string) => {
+      const note = row()!.querySelector(view.held?.length ? '[data-ssync-human-file]' : '[data-ssync-human-reason]')
+      expect(note?.textContent ?? '').toContain(text)
+      expect(row()!.textContent).not.toContain(code)
+      expect(row()!.querySelector(`[title="${code}"]`)).toBeNull()
+    }
+    check(zh)
+    await act(async () => setLocaleGlobal('en'))
+    check(en)
+  })
+})
+
 describe('Human review actions', () => {
   it('drops cached actions when the account changes even if the folder is the same', async () => {
     let change!: () => void
