@@ -136,8 +136,8 @@ its steps. Typical requests: "给闪卡加个朗读按钮", "back up after Expor
   written by you in that reply: the example you just read in the forsion-creations skill is not on the user's screen, and a
   reply that only says "the button below" shows them nothing to click. Write `manifest.json` and `main.js` at the project
   root (`main.js` only when it has code: a data-only add-on leaves out `main`, see "Manifest"), and, in the same step, its
-  samples ("Steps 4–5, samples" below: `samples.json` plus manifest `"samples"` whenever one of the base's commands can
-  produce what the add-on reads): a new English id `<base id>-<feature>` (`flashcards-read-aloud`) that no installed plugin uses (check every `id`
+  samples when a base command provides the result in a receipt or vault file ("Steps 4–5, samples" below).
+  Choose a new English id `<base id>-<feature>` (`flashcards-read-aloud`) that no installed plugin uses (check every `id`
   in `~/.forsion/plugins/*/manifest.json`), `"apiVersion": 2`, `"extends": { "id": "<base manifest id>",
   "minVersion": "<the installed version>" }` ("Manifest" above), no top-level `tangu-plugins/`, `skills/` or `agents/`
   folder (refused for add-ons, "Where it runs" above).
@@ -148,25 +148,22 @@ its steps. Typical requests: "给闪卡加个朗读按钮", "back up after Expor
   either the manifest isn't a valid add-on there (check `extends.id` and `"apiVersion": 2`) or their Forsion predates
   add-ons (the base isn't loaded); in the second case skip the sandbox check and tell them add-ons need an update of
   Forsion first.
-- **Steps 4–5, samples: ship them when the base's commands can produce what the add-on reads.** An add-on that reads
-  the base's data (`data.read()`, `files`, `storage`) or computes something from what the base produced (a count, a sum,
-  a date, a command's result) ships a `samples.json` at the project root with one or two cases, and manifest
-  `"samples": "samples.json"` (format in "Samples" below), whenever one of the base's own commands produces that value
-  (adding an item, finishing something, a command that returns it): a case first runs those base commands, then
-  `return`s from one of the add-on's own small commands the value the add-on relies on (a number in the unit it expects,
-  a field it reads). That is how Forsion notices when a later version of the base keeps a name but changes what it means,
-  and what "Let Tangu adapt" checks a fix against. A case's value must come from what the base hands the add-on (a
-  command's receipt, the second argument of `commands.after`, or a vault file the base writes), not from `data.read()`
-  or `storage`. Even with permission, automatic samples can only read data the base generates in the sandbox.
-  Have each case prepare its inputs. "Let Tangu adapt" blocks these reads during the sandbox check before the swap.
-  After the swap, the host reloads the add-on with its normal permissions and checks it again.
-  When the value is only reachable through `data.read()` or `storage`, keep the add-on as designed, ship no samples, and say so
-  in step 6. Run them in the sandbox with `plugin_sandbox_inspect` action `samples`
-  and fix until they pass; with no sandbox tool in this session, ship them anyway and say they are untested. No samples
-  when none of the base's commands produces it (it only comes from clicks in the base's view, or a timer), nor for
-  add-ons that just add UI: say so in step 6 instead. Never ship an empty `cases`, or a case that only feeds the add-on's
-  own command input you made up: it passes whatever the base does. The host never looks for a `samples.json` by itself:
-  without manifest `samples` the file is ignored.
+- **Steps 4–5, samples.** The add-on itself may read a base's saved data with the access described below.
+  **Write samples that still pass if the host denies access to the base's saved JSON and data folder.**
+  "Let Tangu adapt" denies these reads in the sandbox before the swap. Normal permissions apply on reload.
+  - Trace the value all the way through the last command, including its helpers. If it needs the base's
+    `data.read()` or `storage`, keep the feature and leave that workflow out of the samples. A command that
+    writes the value to the base's saved JSON is not enough.
+  - Ship a case when a base command produces the value in its receipt or a vault file. Use the base's commands
+    to set up the case in the empty sandbox. Capture the receipt (second argument of `commands.after`) or read
+    the vault file the base wrote. Have an add-on command return the result in the units the feature expects.
+    This catches changes in meaning even when the field name stays the same. Never feed invented inputs to
+    the add-on alone. Keep any hooks needed for clicks that bypass the command.
+  - Ship one or two such cases in `samples.json` at the project root. Set `"samples": "samples.json"` in the
+    manifest or the host ignores the file. See "Samples" below. Run `plugin_sandbox_inspect` with action
+    `samples` and fix failures. If the tool is unavailable, ship the cases and say they are untested.
+  - If no workflow qualifies (including UI-only changes or actions triggered only by clicks or timers), omit
+    both the file and the manifest entry. Explain why in step 6. Never ship an empty `cases` array.
 - **Step 6, what to tell the user, in full.**
   - Where it hooks: each command, view block, menu, signal, and **which of these follow the base's UI**: when the base
     changes that block, that hook stops matching and is paused, and the add-on needs adapting.
@@ -448,6 +445,10 @@ cards.on('activity:review', async () => {
 - Pausing can't undo what the add-on already did (files written, requests sent).
 
 ## Samples: checking meaning after the base changes version (2026-12-09+)
+
+**Design each case to pass without access to the base's saved JSON or data folder.** Trace the last command
+through its helpers. Return the result captured from a command receipt or a vault file. If the only source is
+the base's `data.read()` or `storage`, keep the feature and omit that case.
 
 The checkup sees whether an anchor is still there, not whether it still means the same: a base that keeps a field's
 name and type but switches it from seconds to milliseconds passes the checkup. Samples catch that. Manifest
