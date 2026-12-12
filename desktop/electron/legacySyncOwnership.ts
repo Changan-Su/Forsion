@@ -34,7 +34,12 @@ export function canonRoot(p:string):string{
   return r!==parsePath(r).root?r.replace(/[\\/]+$/,''):r
 }
 
-/** 旧的全局认领第一次落成 V2 时,和 ownership.get 给出的遮罩一致。 */
-export function legacySyncOwnership(roots:string[]):SyncOwnershipV2{
-  return {entryRoots:[...new Set(roots.map(canonRoot))].sort(),mirror:'off',human:'content'}
+export function normalizeOwnershipRoots(roots:string[]):string[]{
+  return [...new Set(roots.map(canonRoot))].sort()
+}
+
+/** .owned 遮住全部旧根和镜像。已有 V2 时保留它单独认领的根和 Human 归属,直到交接。 */
+export function legacySyncOwnership(roots:string[],stored?:SyncOwnershipV2|null):SyncOwnershipV2{
+  const entryRoots=normalizeOwnershipRoots([...(stored?.entryRoots??[]),...roots])
+  return {...stored,entryRoots,mirror:'off',human:stored?.human??'content'}
 }

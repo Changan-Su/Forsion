@@ -8,7 +8,7 @@ import { basename,dirname,isAbsolute,join,relative,sep } from 'node:path'
 import { diff3Merge } from 'node-diff3'
 import { withDbLock } from './amadeus/fs/dbLock'
 import { withTextWriteLock } from './amadeus/fs/vaultHandlers'
-import { canonRoot,legacySyncOwnership } from './legacySyncOwnership'
+import { canonRoot,legacySyncOwnership,normalizeOwnershipRoots } from './legacySyncOwnership'
 import { realPathLoose } from './pathOverlap'
 import { mergeDbFile,type DbMergeDetails } from '../../tangu-agent/src/contracts/dbRowMerge'
 import { mergeText3With,splitLogBlocks,mergeBlocks,mergeLogHeaders } from '../../tangu-agent/src/contracts/contentMerge'
@@ -82,9 +82,11 @@ export async function readMaskedAmadeusConfig<T extends {cloudAccountId?:string|
   let own:OwnershipRead,legacy=false
   try{
     if(reads.looseReadFailed())throw Error('amadeus-config-unreadable')
+    // Keep a live claim across the async read: the ledger can move after V2 was opened but before it returns.
+    legacy=reads.legacyOwned(account)
     const v2=await reads.readV2(account)
     own=v2?{kind:'v2',value:v2}:{kind:'none'}
-    legacy=reads.legacyOwned(account)
+    legacy ||= reads.legacyOwned(account)
   }catch{own={kind:'unknown'}}
   return maskAmadeusConfig(cfg,own,legacy)
 }
@@ -436,10 +438,12 @@ const validOwnership=(o:unknown):o is SyncOwnershipV2=>{
   return !!v&&typeof v==='object'&&Array.isArray(v.entryRoots)&&v.entryRoots.every(r=>typeof r==='string'&&r.length>0)
     &&(v.mirror==='keep'||v.mirror==='off')&&(v.human==='engine'||v.human==='content')
 }
-/** 规整:根去重排序;get 只在退役时带 mirrorRetired:true;交接过才带 humanGeneration(写的时候宿主一律用盘上的,不看传来的)。 */
-const normalizeOwnership=(o:SyncOwnershipV2,retired=o.mirrorRetired===true):SyncOwnershipV2=>
-  ({entryRoots:[...new Set(o.entryRoots.map(canonRoot))].sort(),mirror:o.mirror,human:o.human,...(retired?{mirrorRetired:true}:{}),
+/** get 只在退役时带 mirrorRetired:true;交接过才带 humanGeneration(写的时候宿主一律用盘上的,不看传来的)。 */
+const ownershipView=(o:SyncOwnershipV2,retired=o.mirrorRetired===true):SyncOwnershipV2=>
+  ({entryRoots:o.entryRoots,mirror:o.mirror,human:o.human,...(retired?{mirrorRetired:true}:{}),
     ...(typeof o.humanGeneration==='number'?{humanGeneration:o.humanGeneration}:{})})
+const normalizeOwnership=(o:SyncOwnershipV2,retired?:boolean):SyncOwnershipV2=>
+  ownershipView({...o,entryRoots:normalizeOwnershipRoots(o.entryRoots)},retired)
 
 export function contentSyncOwnershipV2(host:SyncOwnershipHost){
   function assertAccount(identity:string|null|undefined):asserts identity is string{if(!identity||host.accountId()!==identity)throw Error('account_changed')}
@@ -502,10 +506,15 @@ export function contentSyncOwnershipV2(host:SyncOwnershipHost){
 
   async function get(identity:string|null|undefined=host.accountId()):Promise<SyncOwnershipV2>{
     assertAccount(identity)
-    const v2=await host.readV2(identity);assertAccount(identity)
-    if(v2)return normalizeOwnership(v2)
-    if(host.legacyOwned(identity))return legacySyncOwnership(await host.entryRoots(identity))
-    return defaultSyncOwnership()
+    const wasOwned=host.legacyOwned(identity)
+    let v2=await host.readV2(identity);assertAccount(identity)
+    if(wasOwned||host.legacyOwned(identity)){
+      const roots=await host.entryRoots(identity);assertAccount(identity)
+      if(host.legacyOwned(identity))return ownershipView(legacySyncOwnership(roots,v2))
+      // The ledger moved during the read. Only the persisted fold can distinguish roots added afterwards.
+      v2=await host.readV2(identity);assertAccount(identity)
+    }
+    return v2?normalizeOwnership(v2):defaultSyncOwnership()
   }
 
   /** 卡三 §6.2 第 2–3 步(D1):把 human 交给新同步的 Human 库。每次都写(V2 已经是 content 也写),写完读回;
@@ -597,7 +606,9 @@ export function contentSyncOwnershipV2(host:SyncOwnershipHost){
               // 确认不了 = human 留在引擎名下(v2 里 human:'engine'、根和镜像照原样),新同步停着 —— 最多一个写者
               let engineBack=false
               try{await setEngineHuman(account,true);engineBack=true}catch(err){logRollback(err)}
-              await host.writeV2(account,engineBack?prevV2:{...cur,human:'engine'}).catch(logRollback)
+              // A first 'off' survives rollback. Restore the legacy Human owner without granting any V2 roots.
+              const previous=prevV2??(next.mirror==='off'?{...cur,entryRoots:[]}:null)
+              await host.writeV2(account,engineBack?previous:{...cur,human:'engine'}).catch(logRollback)
               throw e
             }
           }

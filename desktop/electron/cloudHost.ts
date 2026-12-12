@@ -64,9 +64,9 @@ export interface CloudHost {
     /** 智库同步第 2 步起(可选):按库根的认领(契约 §3.7、实现期修订 H-1 第 5 条;contentSyncHost.contentSyncOwnershipV2)。
      *  有它 → 新 Extend 不再调 claim / changed;老宿主没有 → Extend 进兼容模式。claim / changed 原样留给老 Extend。 */
     ownership?: {
-      /** 没有 syncOwnershipV2 时按老的全局认领推:认领了 = 全部条目根 / 镜像停 / human 归 content;没认领 = 什么都没接手。读不了就抛。 */
+      /** 全局认领时合并全部旧条目根、镜像停。human 归属沿用 V2,没有 V2 时归 content。读不了就抛。 */
       get(account:string): Promise<SyncOwnership>
-      /** 先撤后给、读回核对、失败回滚再抛;human 没变不碰引擎;沿用盘上的 mirrorRetired,最后按新遮罩重建旧引擎。 */
+      /** 先撤后给、读回核对、失败回滚再抛;human 没变不碰引擎;保留盘上的 mirror:'off'、mirrorRetired 和交接代次,最后按新遮罩重建旧引擎。 */
       set(o:SyncOwnership,account:string): Promise<void>
       /** 在账号配置写队列里严格复核退役前提，落盘前检查 canCommit，只改退役位，出队后重启旧引擎。
        *  前提不满足回 false，配置读失败抛错。 */
