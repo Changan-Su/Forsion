@@ -5,7 +5,7 @@ import { Skeleton, ViewErrorBoundary, skeletonVariantOf } from './Skeleton'
 import { useEngineI18n } from './i18nSeam'
 import { useNativeChromeClaim } from './nativeChrome'
 import { isImeKeyEvent } from './ime'
-import { formatHotkey, isMacPlatform } from './shortcutStore'
+import { formatHotkey, hotkeyKeyOf, isMacPlatform } from './shortcutStore'
 import { useSpaceStore } from './spaceRegistry'
 import { useWorkspace } from './workspaceStore'
 import { getView } from './viewRegistry'
@@ -18,19 +18,19 @@ type Stack = NonNullable<ReturnType<typeof previewSnapshot>>
 type Entry = Stack['entries'][number]
 
 function Content({ entry }: { entry: Entry }): ReactNode {
-  const [params, setParams] = useState(entry.params)
+  const [, redraw] = useState(0)
   const leaf = useMemo<Leaf>(() => ({
     id: entry.id, type: entry.type, loc: 'main', preview: entry,
     get params() { return entry.params },
     setTitle(title) { entry.title = title },
     setParams(next) {
       entry.params = { ...entry.params, ...next }
-      setParams(entry.params)
+      redraw(n => n + 1)
     },
     close: entry.close,
   }), [entry])
   const def = getView(entry.type)
-  return def?.factory({ leaf, params, surface: { form: 'main', showInMain: () => void openLinkMode(entry, 'current', entry.title) } }) ?? null
+  return def?.factory({ leaf, params: entry.params, surface: { form: 'main', showInMain: () => void openLinkMode(entry, 'current', entry.title) } }) ?? null
 }
 
 function Panel({ stack }: { stack: Stack }): ReactElement {
@@ -71,7 +71,7 @@ function Panel({ stack }: { stack: Stack }): ReactElement {
     const panel = body.current!
     panel.focus({ preventScroll: true })
     const onKey = (e: KeyboardEvent): void => {
-      if (e.defaultPrevented || isImeKeyEvent(e)) return
+      if (e.defaultPrevented || isImeKeyEvent(e) || e.getModifierState?.('AltGraph')) return
       // Menus and dialogs use portals outside the panel. Let their own Escape run first.
       if (document.querySelector('.ctx-menu, .cmd-overlay, [role="menu"], [role="dialog"]:not(.lcl-preview)')) return
       if (e.target instanceof Element && e.target !== document.body && !panel.contains(e.target)) return
@@ -79,7 +79,7 @@ function Panel({ stack }: { stack: Stack }): ReactElement {
       let action: (() => void) | undefined
       if (!mod && e.key === 'Escape') action = closePreview
       if (mod && e.shiftKey && !e.altKey && e.key === 'Enter') action = () => open('current')
-      if (mod && e.altKey && !e.shiftKey && detach && e.code === 'KeyN') action = () => open('newWindow')
+      if (mod && e.altKey && !e.shiftKey && detach && hotkeyKeyOf(e) === 'n') action = () => open('newWindow')
       if (mod && !e.altKey && !e.shiftKey) {
         if (split && (e.key === '\\' || e.code === 'Backslash' || e.code === 'IntlBackslash')) action = () => open('split')
         if (e.key === '[') action = () => movePreview(-1)
@@ -90,8 +90,15 @@ function Panel({ stack }: { stack: Stack }): ReactElement {
       e.stopImmediatePropagation()
       if (!e.repeat) action()
     }
-    window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
+    // Let editor UI handle Escape before the outer dialog. Modified keys must precede editor bindings.
+    const shortcuts = (e: KeyboardEvent): void => { if (e.key !== 'Escape') onKey(e) }
+    const escape = (e: KeyboardEvent): void => { if (e.key === 'Escape') onKey(e) }
+    window.addEventListener('keydown', shortcuts, true)
+    document.addEventListener('keydown', escape)
+    return () => {
+      window.removeEventListener('keydown', shortcuts, true)
+      document.removeEventListener('keydown', escape)
+    }
   }, [entry, split, detach])
 
   return createPortal(

@@ -4,7 +4,7 @@ import { parseMediaLinkInner, parsePdfLinkInner, type MediaLoc } from '@amadeus-
 import { resolveWikiTarget, type WikiTarget } from '@amadeus/lib/wikiTarget'
 import type { LinkRequest } from '@amadeus/lib/linkRequest'
 import { usePageStore } from '@amadeus/store/pageStore'
-import { fileViewRef } from './amadeusNav'
+import { fileViewRef, revealNoteSubpath } from './amadeusNav'
 
 /** Keep the view selected by the vault (including plugin overrides), with its landing position. */
 export function linkView(target: WikiTarget, inner: string, mediaLocation?: MediaLoc): OpenTarget | null {
@@ -37,6 +37,19 @@ export function followFile(path: string, params?: Record<string, unknown>, newTa
   return followView(view, newTab ? 'newTab' : undefined)
 }
 
+// Match the host's attachment rules. For duplicate bare names only its directory walk
+// can choose the winner. Leave that click with the host instead of guessing from the page.
+export function attachmentPath(files: string[], src: string, name: string): string | undefined {
+  const slash = (s: string): string => s.replace(/\\/g, '/')
+  const ref = slash(name)
+  if (!ref.includes('/')) {
+    const hits = files.filter(p => slash(p).split('/').pop()?.toLowerCase() === ref.toLowerCase())
+    return hits.length === 1 ? hits[0] : undefined
+  }
+  const rel = normPath([...slash(src).split('/').slice(0, -1), ref].join('/'))
+  return files.find(p => slash(p) === rel) ?? files.find(p => slash(p) === normPath(ref))
+}
+
 export function followLink({ inner, src, attachment, newTab, split }: LinkRequest): boolean {
   const { pages, files } = usePageStore.getState()
   let target: WikiTarget
@@ -45,12 +58,18 @@ export function followLink({ inner, src, attachment, newTab, split }: LinkReques
     if (!src || /^(?:[a-z]+:|[/\\])/i.test(inner)) return false
     let name = inner.split('#')[0]
     try { name = decodeURIComponent(name) } catch { return false }
-    const path = normPath([...src.split('/').slice(0, -1), name].join('/'))
-    if (!files.includes(path)) return false
+    const path = attachmentPath(files, src, name)
+    if (!path) return false
     target = { kind: 'file', path }
   } else {
     target = resolveWikiTarget(inner, pages, files, src)
-    if (!newTab && !split && target.kind === 'note' && target.path === src) return false
+    if (!newTab && !split && target.kind === 'note' && target.path === src) {
+      const stack = previewSnapshot()
+      const entry = stack?.entries[stack.index]
+      if (!target.subpath || !entry || entry.params.notePath !== src) return false
+      void revealNoteSubpath(target.path, target.subpath, entry.id)
+      return true
+    }
   }
   return followView(linkView(target, inner), newTab ? 'newTab' : split ? 'split' : undefined)
 }

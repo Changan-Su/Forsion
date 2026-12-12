@@ -29,7 +29,7 @@ export interface Leaf {
   readonly type: string
   /** 所在区域(主区/左右侧栏),来自 panel 的 __loc。统一工作区等视图按侧自适应。 */
   /** Transient view, with an optional strict save before navigating away. */
-  readonly preview?: { beforeLeave?: () => Promise<void> }
+  readonly preview?: { beforeLeave?: () => Promise<void | (() => void)> }
   readonly loc: ViewLocation
   /** 当前可序列化参数(如 {sessionId})。视图据此从 store 重建。 */
   readonly params: Record<string, unknown>

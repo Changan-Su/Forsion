@@ -21,7 +21,7 @@ import { liveLayoutOwner, scheduleWorkspaceSave } from '@lcl/engine/dockviewStor
 import { loadNamedLayout, saveNamedLayout, type PersistedFloat } from '@lcl/engine/layoutPersist'
 import { registerView, unregisterView } from '@lcl/engine/viewRegistry'
 import { resetFloatsForTest } from '@lcl/engine/floatLayer'
-import { closePreview, linkMode, movePreview, previewSnapshot, setLinkPreviewEnabled } from '@lcl/engine/linkPreview'
+import { closePreview, linkMode, movePreview, previewSnapshot, remapPreview, setLinkPreviewEnabled } from '@lcl/engine/linkPreview'
 import { setDetachApi } from '@lcl/engine/detachSeam'
 import { useSpaceStore } from '@lcl/engine/spaceRegistry'
 import { useWorkspace } from '@lcl/engine/workspaceStore'
@@ -223,6 +223,19 @@ describe('workspaceOpen', () => {
     if (a.ok) a.close?.()
     expect(previewSnapshot()?.entries.map(e => e.params.i)).toEqual([3])
     unregisterView('v')
+    expect(previewSnapshot()).toBeNull()
+  })
+
+  it('rename follows inactive history, deletion prunes it without changing the foreground', async () => {
+    registerFloatViewRenderer()
+    await workspaceOpen({ type: 'v', params: { file: 'a' } })
+    await workspaceOpen({ type: 'v', params: { file: 'b' } })
+    remapPreview((_, params) => params.file === 'a' ? { file: 'new' } : undefined)
+    expect(previewSnapshot()?.entries[0].params.file).toBe('new')
+    remapPreview((_, params) => params.file === 'new' ? null : undefined)
+    expect(previewSnapshot()?.index).toBe(0)
+    expect(previewSnapshot()?.entries[0].params.file).toBe('b')
+    remapPreview(() => null)
     expect(previewSnapshot()).toBeNull()
   })
 

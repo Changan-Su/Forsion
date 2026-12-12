@@ -2780,7 +2780,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
   const subpath = leaf.params.wikiSubpath
   useEffect(() => {
     if (!unifiedRoute || !notePath || typeof subpath !== 'string') return
-    void revealNoteSubpath(notePath, subpath)
+    void revealNoteSubpath(notePath, subpath, leaf.id)
     if (!leaf.preview) leaf.setParams({ wikiSubpath: undefined })
   }, [notePath, subpath, unifiedRoute])
   const unreadableNote = !!notePath && !!route?.unreadable && route.forPath === notePath

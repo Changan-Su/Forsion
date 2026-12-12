@@ -16,16 +16,33 @@ const note = (name, md) => fs.writeFileSync(path.join(vault, name + '.md'), md)
 async function run() {
   console.log('Artifacts', home)
   for (const dir of [data, data + '-dev', vault, plugin]) fs.mkdirSync(dir, { recursive: true })
-  note('研究日志', '周三讨论 [[路径积分]]，对照 [[讲义.pdf#page=2|第二页]]。\n\n也可以读 [课程附件](讲义.pdf)。\n\n[[路径积分#经典极限|定位到小节]]\n')
+  note('数据.probe', 'test')
+  note('研究日志', '周三讨论 [[路径积分]]，对照 [[讲义.pdf#page=2|第二页]]。\n\n也可以读 [课程附件](讲义.pdf)。\n\n[[路径积分#经典极限|定位到小节]]，另见 [[数据.probe.md]]。\n')
   note('路径积分', '从 A 到 B，一条经典轨迹给出了运动的直觉。量子力学里，我们要沿每一条可能的路径计算相位，再把振幅相加。\n\n## 传播子\n\n从初态到末态的振幅，取决于作用量。参见 [[驻相近似]]。\n\n## 经典极限\n\n经典轨迹附近的相位变化最慢。\n')
   note('驻相近似', '远离驻点的贡献往往相互抵消。\n')
   fs.writeFileSync(path.join(vault, '讲义.pdf'), tinyPdf(['One', 'Two']))
   fs.writeFileSync(path.join(plugin, 'manifest.json'), JSON.stringify({ id: 'preview-fixture', name: 'Preview fixture', version: '1.0.0', minAppVersion: '0.0.1' }))
   fs.writeFileSync(path.join(plugin, 'main.js'), `window.__fixture = ctx
+    ctx.registerFileType({ id: 'probe', title: 'Demo', extensions: ['.probe.md'], mount(el) {
+      const box = document.createElement('div')
+      box.id = 'probe-save'
+      box.textContent = window.__didSave ? 'Saved' : 'Original'
+      el.append(box)
+      return async () => {
+        if (window.__failSave) throw new Error('Rejected by test fixture')
+        await new Promise(r => setTimeout(r, 150))
+        window.__didSave = true
+        box.remove()
+      }
+    }})
     ctx.registerView({id: 'lab', title: 'Lab', mount(el, view) {
       const b = document.createElement('button'); b.id = 'fixture'
       b.textContent = view.getParams().sample || 'First'
-      b.onclick = () => view.setParams({sample: 'Changed'})
+      b.onclick = () => {
+        view.setParams({sample: 'Changed'})
+        view.setParams({second: true})
+        b.dataset.current = view.getParams().sample
+      }
       el.append(b)
     }})`)
   const stub = await startStubEngine({ sessions: [] })
@@ -71,6 +88,10 @@ async function run() {
     await next.waitFor()
     await win.keyboard.press(mod + '+]')
     await panel.getByText('远离驻点', { exact: false }).first().waitFor()
+    await win.evaluate(() => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Escape', isComposing: true, bubbles: true, cancelable: true,
+    })))
+    assert.equal(await panel.count(), 1)
     await win.keyboard.press('Escape')
     await gone()
     await source.waitFor()
@@ -124,9 +145,21 @@ async function run() {
     await source.waitFor()
     await win.locator('.ProseMirror').filter({ hasText: '远离驻点' }).first().waitFor()
     console.log('PASS split and replace only originating pane')
+    await link('数据.probe').click()
+    await panel.locator('#probe-save').waitFor()
+    await win.evaluate(() => { window.__failSave = true })
+    await panel.locator('[data-mode=current]').click()
+    await panel.locator('[role=alert]').waitFor()
+    assert.equal(await panel.locator('#probe-save').innerText(), 'Original')
+    await win.evaluate(() => { window.__failSave = false })
+    await panel.locator('[data-mode=current]').click()
+    await gone()
+    await win.locator('#probe-save').filter({ hasText: 'Saved' }).waitFor()
+    console.log('PASS async file plugin save, failure retention and retry')
     const pluginOpen = (opts) => win.evaluate(o => window.__fixture.workspace.open('lab', o).then(r => r.ok), opts)
     assert.ok(await pluginOpen())
     await panel.locator('#fixture').click()
+    assert.equal(await panel.locator('#fixture').getAttribute('data-current'), 'Changed')
     await panel.locator('[data-mode=current]').click()
     await gone()
     await win.locator('#fixture').filter({ hasText: 'Changed' }).waitFor()
@@ -134,7 +167,14 @@ async function run() {
     await gone()
     assert.ok(await pluginOpen({ mode: 'preview', event: { metaKey: true } }))
     await gone()
-    console.log('PASS unmodified plugin View, latest params and direct API')
+    await win.evaluate(() => localStorage.setItem('forsion.linkPreview', 'off'))
+    assert.ok(await pluginOpen())
+    await gone()
+    assert.ok(await pluginOpen({ mode: 'preview' }))
+    await panel.locator('#fixture').waitFor()
+    await win.keyboard.press('Escape')
+    await gone()
+    console.log('PASS unmodified plugin View, latest params, direct API and preference override')
   } catch (error) {
     if (win) await shot('failure').catch(() => {})
     throw error

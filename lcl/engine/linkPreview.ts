@@ -32,7 +32,7 @@ interface Entry extends OpenTarget {
   closed: Promise<void>
   finish(): void
   close(): void
-  beforeLeave?: () => Promise<void>
+  beforeLeave?: () => Promise<void | (() => void)>
 }
 interface Session {
   space: string
@@ -73,6 +73,24 @@ function prune(keep: (e: Entry) => boolean): void {
   publish({ ...s, entries, index: index >= 0 ? index : Math.max(0, s.entries.slice(0, s.index).filter(keep).length - 1), busy: false })
 }
 
+// The same file mutations that move normal tabs also apply to unmounted preview history.
+export function remapPreview(map: (type: string, params: Record<string, unknown>) => Record<string, unknown> | null | undefined): void {
+  const s = session
+  if (!s) return
+  const removed = new Set<Entry>()
+  let changed = false
+  for (const entry of s.entries) {
+    const patch = map(entry.type, entry.params)
+    if (patch === null) removed.add(entry)
+    else if (patch) {
+      entry.params = { ...entry.params, ...patch }
+      changed = true
+    }
+  }
+  if (removed.size) prune(e => !removed.has(e))
+  else if (changed) publish({ ...s, busy: false })
+}
+
 const unavailable = { ok: false, reason: 'unavailable' } as const
 /** Save before replacing or unmounting. Stale completions must not affect a later session. */
 async function leave(action: (s: Session) => Promise<OpenResult> | OpenResult): Promise<OpenResult> {
@@ -82,8 +100,9 @@ async function leave(action: (s: Session) => Promise<OpenResult> | OpenResult): 
   const focused = document.activeElement
   if (focused instanceof HTMLElement && focused.closest('.lcl-preview-body')) focused.blur()
   publish(s)
+  let restore: void | (() => void)
   try {
-    await s.entries[s.index].beforeLeave?.()
+    restore = await s.entries[s.index].beforeLeave?.()
   } catch {
     if (session === s) publish({ ...s, busy: false, error: 'save' })
     return unavailable
@@ -93,7 +112,10 @@ async function leave(action: (s: Session) => Promise<OpenResult> | OpenResult): 
   try { result = await action(s) } catch { result = unavailable }
   if (session === s) {
     if (result.ok) resetPreview()
-    else publish({ ...s, busy: false, error: 'open' })
+    else {
+      restore?.()
+      publish({ ...s, busy: false, error: 'open' })
+    }
   }
   return result
 }
