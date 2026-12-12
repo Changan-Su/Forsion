@@ -53,7 +53,9 @@ interface OkRecord { v: 1; base: string; versions: Record<string, { at: number }
 /** 一个拓展此刻在样例这件事上的情况(整体状态、设置页、信都读它)。 */
 export type AddonSampleView =
   | { kind: 'none' }
-  | { kind: 'checking' }
+  /** `stalled: 'choices'` = 商店拓展,这台设备的读数据选择读了上限那么多次还读不出来:不跑(不拿「不给」凑一次)、照旧扣着,
+   *  设置页写「核对不了」,汇总信算「没在跑」;读得出来后接着核对(control.ts;F2 返修第二轮)。 */
+  | { kind: 'checking'; stalled?: 'choices' }
   | { kind: 'passed'; cases: number }
   | { kind: 'failed'; run: Extract<AddonSampleRun, { result: 'failed' }>; waived: boolean; baseVersion: string }
   | { kind: 'unrunnable'; reason: AddonSampleUnrunnable | 'base-dev'; detail?: string }
@@ -174,8 +176,6 @@ function lastCheckupAt(a: AmadeusPlugin, base: AddonSampleBase): number | undefi
 /** 样例沙箱读原插件数据的那一档(startAddonSampleRun 的 baseData)→ 存进结果、和此刻比的签名:单原插件 '1' / '0';
  *  适配拓展按原插件包名排好 `<包名>=1,<包名>=0`。undefined = 此刻不知道(商店拓展的选择还在读 / 读不出来)。 */
 export type AddonSampleGrant = boolean | Readonly<Record<string, boolean>>
-/** 跑的时候用户的选择不知道(读了几次都读不出来,只好照此刻的闸 —— 不给 —— 跑):存进结果的这一档。读到选择后和任何一档都对不上,结果不再作数。 */
-export const ADDON_SAMPLE_GRANT_UNKNOWN = '?'
 export function addonSampleGrantKey(grant: AddonSampleGrant | undefined): string | undefined {
   if (grant === undefined) return undefined
   if (typeof grant === 'boolean') return grant ? '1' : '0'
@@ -255,7 +255,7 @@ function record(addonId: string, baseId: string, key: string, run: AddonSampleRu
 /** 主窗:发起一轮(同一对正在跑就不再发)。跑完记下结果、写开发日志,再回调(重算状态、对齐、体检)。
  *  baseData = 这个拓展在这一份里此刻能不能读原插件另存的数据(data.ts addonBaseDataAllowed),样例沙箱照它放行 / 拒绝。
  *  适配拓展给按原插件包名的一张表(两边各判各的),请求里带上两个原插件的包名和版本(bases)。 */
-export function startAddonSampleRun(a: AmadeusPlugin, base: AddonSampleBase, done: () => void, baseData: AddonSampleGrant = false, opts?: { grant?: string }): boolean {
+export function startAddonSampleRun(a: AmadeusPlugin, base: AddonSampleBase, done: () => void, baseData: AddonSampleGrant = false): boolean {
   const run = bridge()
   if (!run || !a.dir || !base.version) return false
   const key = pairKey(a.version, base.version)
@@ -283,7 +283,7 @@ export function startAddonSampleRun(a: AmadeusPlugin, base: AddonSampleBase, don
     return Promise.race([ask, timeout]).finally(() => clearTimeout(timer))
   })
   queue = turn.catch(() => {})
-  const grant = opts?.grant ?? addonSampleGrantKey(baseData)
+  const grant = addonSampleGrantKey(baseData)
   void turn.then((out) => {
     record(a.id, base.id, key, out, Date.now(), grant)
     ranHere.add(tag)

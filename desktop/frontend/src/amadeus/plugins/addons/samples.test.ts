@@ -452,7 +452,7 @@ describe('C3:商店拓展读原插件数据要看用户的选择', () => {
     resetAddonDataChoicesForTest()
   })
 
-  it('选择一直读不出来:读满几次后照此刻的闸(不给)跑一次、结果记成「不知道那一档」;之后读到「给」→ 那个结果不再作数,按「给」重跑', async () => {
+  it('选择一直读不出来(F2 返修第二轮):读满几次后不跑、照旧扣着,设置页写「核对不了」,汇总信不等它、算「没在跑」,上次体检不推进;读得出来后按「给」跑', async () => {
     let readable = true
     let changed: ((r: unknown) => void) | null = null
     const get = vi.fn(async () => (readable ? { ok: true, choices: { [MID]: { flashcards: true } } } : { ok: false }))
@@ -460,30 +460,51 @@ describe('C3:商店拓展读原插件数据要看用户的选择', () => {
     resetAddonDataChoicesForTest()
     env.sources = [BASE('1.0.0'), MADDON()]
     await st().loadExternal(); await settle()
+    const before = addonLastCheckup(MID)
+    expect(before).toMatchObject({ kind: 'ok', value: { baseVersion: '1.0.0' } })
     readable = false
     resetAddonDataChoicesForTest()
     await relaunch([BASE('2.0.0'), MADDON()], { choicesRetryMs: 5 })
-    expect(runs).toHaveLength(0)
-    // 负对照:不设上限时这里一直等下去(runs 一直是空的,汇总信每次启动等满上限)
-    await until(() => runs.length > 0)
-    const reads = get.mock.calls.length
-    expect(reads).toBeLessThanOrEqual(2 + control.ADDON_CHOICES_RETRY_LIMIT) // 首次启动一次 + 换版后一次 + 至多再读上限那么多次
-    expect(runs.map((r) => [r.req.id, r.req.baseData])).toEqual([[MID, false]])
-    await wait(120)
-    expect(get.mock.calls.length).toBe(reads) // 到了上限就不再隔一阵读一次
-    runs[0].resolve(FAILED)
+    // 负对照(旧做法):读满上限后照「不给」跑一次 '?',跑过了就放行、推进上次体检,读到选择后也不再重跑
+    await until(() => get.mock.calls.length >= 2 + control.ADDON_CHOICES_RETRY_LIMIT && env.inbox.length > 0)
     await settle(12)
-    expect(status(MID)).toMatchObject({ state: 'sample-failed', holdReason: 'sample-failed' })
-    const stored = JSON.parse(localStorage.getItem(`${ADDON_SAMPLES_PREFIX}${MID}`)!) as { results: Record<string, { grant?: string }> }
-    expect(Object.values(stored.results).map((r) => r.grant)).toEqual(['?'])
-    // 后来读到了(主进程广播):照「不知道」跑出来的那个结果不再作数,按「给」重跑
+    expect(runs).toHaveLength(0) // 不知道 = 不跑,也不拿「不给」凑一次
+    expect(localStorage.getItem(`${ADDON_SAMPLES_PREFIX}${MID}`)).toBeNull() // 什么结果都没记
+    expect(status(MID)).toMatchObject({ state: 'sample-checking', holdReason: 'sample-checking', sample: { kind: 'checking', stalled: 'choices' } })
+    expect(active(MID)).toBe(false)
+    expect(addonLastCheckup(MID)).toMatchObject({ kind: 'ok', value: { baseVersion: '1.0.0' } }) // 上次体检没推进
+    // 汇总信不等满上限(10 分钟):读满上限就写,这一个算「没在跑」,不写「还在核对」
+    expect(env.inbox).toHaveLength(1)
+    expect(env.inbox[0].body).toContain('1 个没在跑（「下次复习」）')
+    expect(env.inbox[0].body).not.toContain('还在核对')
+    // 后来读到了(主进程广播):按「给」跑,过了才起来、上次体检跟上
     readable = true
     changed!({ ok: true, choices: { [MID]: { flashcards: true } } })
-    await until(() => runs.length > 1)
-    expect(runs.map((r) => [r.req.id, r.req.baseData])).toEqual([[MID, false], [MID, true]])
-    runs[1].resolve({ result: 'passed', cases: 1 })
+    await until(() => runs.length > 0)
+    expect(runs.map((r) => [r.req.id, r.req.baseData])).toEqual([[MID, true]])
+    runs[0].resolve({ result: 'passed', cases: 1 })
     await settle(12)
     expect(active(MID)).toBe(true)
+    expect(addonLastCheckup(MID)).toMatchObject({ kind: 'ok', value: { baseVersion: '2.0.0' } })
+    resetAddonDataChoicesForTest()
+  })
+
+  it('选择一直读不出来:读满上限后放慢接着读(不靠重启 / 别处写入);读得出来就接着核对', async () => {
+    let readable = false
+    const get = vi.fn(async () => (readable ? { ok: true, choices: { [MID]: { flashcards: true } } } : { ok: false }))
+    ;(window as unknown as { tangu: Record<string, unknown> }).tangu.addonDataAccess = { get, set: vi.fn(), onChanged: () => () => {} }
+    readable = true
+    resetAddonDataChoicesForTest()
+    env.sources = [BASE('1.0.0'), MADDON()]
+    await st().loadExternal(); await settle()
+    readable = false
+    resetAddonDataChoicesForTest()
+    await relaunch([BASE('2.0.0'), MADDON()], { choicesRetryMs: 5 })
+    await until(() => status(MID).sample?.kind === 'checking' && (status(MID).sample as { stalled?: string }).stalled === 'choices')
+    expect(runs).toHaveLength(0)
+    readable = true // 没有广播:只靠放慢后的那几次读
+    await until(() => runs.length > 0, 5000)
+    expect(runs.map((r) => [r.req.id, r.req.baseData])).toEqual([[MID, true]])
     resetAddonDataChoicesForTest()
   })
 

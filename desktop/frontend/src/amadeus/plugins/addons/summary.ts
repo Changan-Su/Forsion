@@ -11,7 +11,8 @@
  *   没对上     mismatch
  *   数据格式变了 data-changed
  *   样例没过,已暂停 sample-failed(第 2 期第 4 步)
- *   还在核对样例 sample-checking(信最多等 10 分钟样例;等到上限还没跑完的写这一类,结论留给下次启动的那封)
+ *   还在核对样例 sample-checking(信最多等 10 分钟样例;等到上限还没跑完的写这一类,结论留给下次启动的那封);
+ *              核对不了的(sampleStalled:选择读不出来)算「没在跑」
  *   挂在界面上 not-shown(锚点指的地方这次还没画出来):不写成照常,单独一句,数的是「还没出现」的那几处挂接
  *   已做进这一版 merged(第 3 期 C5:原插件这一版声明已含它、本机这份没改过,已停用,可以移除)
  *   没在跑     faulted / failed / base-too-old / base-missing / base-off / blocked / unreadable(换版后起不来的,设置里写着原因)
@@ -32,6 +33,8 @@ export interface AddonSummaryAddon {
   similar?: boolean
   /** 适配拓展因为另一个原插件那一版并入了它而停着(这一段的原插件没并入它):算「没在跑」,不说「已做进这一版」(Codex 12-12)。 */
   mergedElsewhere?: boolean
+  /** 样例核对不了(商店拓展,这台设备的读数据选择读不出来;F2 返修第二轮):照旧停着,算「没在跑」,不写「还在核对」。 */
+  sampleStalled?: boolean
 }
 
 export interface AddonSummaryBase {
@@ -74,7 +77,7 @@ function paragraph(b: AddonSummaryBase): string | null {
     if (a.notShown > 0) { ui.push(a.name); uiCount += a.notShown }
     if (a.similar) similar.push(a.name)
     if (a.state === 'not-shown') continue // 不写成照常:只在「挂在界面上」那一句
-    const bucket = a.state === 'merged' && a.mergedElsewhere ? 'stopped' : BUCKET_OF[a.state]
+    const bucket = (a.state === 'merged' && a.mergedElsewhere) || (a.state === 'sample-checking' && a.sampleStalled) ? 'stopped' : BUCKET_OF[a.state]
     if (bucket) groups.set(bucket, [...(groups.get(bucket) ?? []), a.name])
   }
   const parts = ORDER.filter((k) => groups.has(k)).map((k) => translate(`pluginhost.addonSummary.${k}`, { n: groups.get(k)!.length, names: names(groups.get(k)!) }))
