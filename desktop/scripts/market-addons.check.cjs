@@ -15,6 +15,7 @@
  * --data-access: C3 — may a Store add-on read its original's saved data: the card's row, Settings, an adapter, another device; see its section.
  * --grants: the review fixes on that choice and on collection subscriptions (unreadable / unwritable choices, restore,
  * a choice that did not reach the account, an unreadable skip-list bit); see its section.
+ * --keep-failed: G-ui ⑦ — a reinstall the main process refuses in English: the toast says it in the UI language; see its section.
  * --off: the switch must be off; asserts the detail page has no "Add-ons" tab and writes the page's normalised DOM and
  * the cloud requests it made to <out>, so two builds (--app=…) can be diffed.
  * Run it under the GUI lock: node <repo root>/.claude/hooks/devlock.cjs run --vehicle=e2e --what=market-addons --eta=5 -- node scripts/market-addons.check.cjs
@@ -1933,7 +1934,84 @@ async function runB1() {
   process.exit(failed ? 1 : 0)
 }
 
-if (F1_MODE) void runF1()
+// ───────────────────────── G-ui ⑦: a main-process English original never reaches the toast (--keep-failed) ─────────────────────────
+// Needs ids-c2.json (seed-c2.mjs). Signed in as lin, "Plugin add-ons" on. Installs "Tally" and "Tally extra" through the real
+// Store IPC; then, closed, leaves an add-on job record that can't be read (whether the folder was ever swapped is not known)
+// and a file in the add-on's folder that can't be read (the installed copy can't be fingerprinted, so no backup can be kept).
+// Next launch: Store › Tally extra › Reinstall → the main process refuses with its English original (ADDON_KEEP_FAILED);
+// the toast says in the UI language that nothing was reinstalled and the installed copy is unchanged, with no English
+// original in it; the folder is untouched. Screenshot: <out>/<lang>-<mode>-g7-toast.png.
+// Negative control: the same run against a build without the fix (--app=<that build>) shows the original (red).
+const G7_MODE = flag('keep-failed')
+const G7T = LANG === 'en'
+  ? { reinstall: 'Reinstall', said: 'couldn’t keep a backup of the installed copy first, so nothing was reinstalled. The installed copy is unchanged' }
+  : { reinstall: '重新安装', said: '没能先给装着的那份留一份底，所以没有重装。装着的那份原样没动' }
+const G7_ORIGINAL = 'the installed copy could not be kept'
+
+async function runG7() {
+  fs.mkdirSync(OUT, { recursive: true })
+  const C2x = read('ids-c2.json')
+  if ((await (await fetch(`${SERVER}/api/features`)).json()).market_addons !== true) throw new Error('the server switch must be on')
+  const stub = await startStubEngine({ models: [{ id: 'm1', name: 'Stub', provider: 'stub', contextWindow: 128_000, thinkingLevels: ['off'] }] })
+  const homes = [], logs = [], errors = []
+  let app = null
+  let locked = null
+  const watch = (w) => w.on('pageerror', (e) => errors.push(String(e?.message || e)))
+  const mainOf = async (a) => a.windows().find((w) => !w.url().includes('window=')) || a.firstWindow()
+  try {
+    const home = c2Home(stub.url); homes.push(home)
+    const addon = `market-${C2x.extra}`
+    const folder = path.join(home, 'plugins', addon)
+    ;({ app } = await c2Launch(home, stub.url, logs))
+    let win = await mainOf(app)
+    await settle(app, win)
+    for (const id of [C2x.tally, C2x.extra]) await win.evaluate((x) => window.tangu.marketInstall(x), id)
+    check('installed Tally and Tally extra', (await installedHere(win)).includes(addon) && (await installedHere(win)).includes(`market-${C2x.tally}`))
+    await app.close(); app = null
+    // an add-on job whose record can't be read, and a file the fingerprint can't read
+    const jd = path.join(home, 'addon-rebase', require('crypto').randomBytes(8).toString('hex'))
+    fs.mkdirSync(jd, { recursive: true })
+    fs.writeFileSync(path.join(jd, 'job.json'), '{"v":1,')
+    locked = path.join(folder, 'notes.txt')
+    fs.writeFileSync(locked, 'kept as it is\n')
+    fs.chmodSync(locked, 0o000)
+    const before = fs.readdirSync(folder).filter((n) => n !== 'notes.txt').map((n) => [n, fs.readFileSync(path.join(folder, n), 'utf8')])
+    ;({ app } = await c2Launch(home, stub.url, logs)); win = await mainOf(app); watch(win)
+    await settle(app, win)
+    const sp = await detailOf(app, win, C2x.extra, 'Tally extra'); watch(sp)
+    await c2Resize(app, sp, 1280, 900)
+    const btn = sp.locator(`.mk-wide-btn[data-market-install="${C2x.extra}"]`)
+    check('the Store offers "Reinstall"', (await btn.innerText()).trim() === G7T.reinstall, await btn.innerText())
+    await btn.click()
+    let text = ''
+    const said = await waitUntil(async () => { text = await sp.locator('body').innerText(); return text.includes(G7T.said) }, 30_000)
+    check('the toast says it in the UI language: nothing reinstalled, the installed copy unchanged', said, said ? '' : text.slice(-600))
+    check('no English original from the main process in it', !text.includes(G7_ORIGINAL) && !/install: /.test(text))
+    if (LANG === 'zh') {
+      const line = text.split('\n').find((l) => l.includes(G7T.said)) || ''
+      check('the zh line has no English word (the add-on\'s name aside)', !/[A-Za-z]{4,}/.test(line.replaceAll('Tally extra', '')), line)
+    } else check('the en toast has no Chinese', !CJK.test(text.split('\n').find((l) => l.includes(G7T.said)) || ''))
+    const f = path.join(OUT, `${LANG}-${MODE}-g7-toast.png`); await sp.waitForTimeout(300); await sp.screenshot({ path: f }); console.log('shot', f)
+    const after = fs.readdirSync(folder).filter((n) => n !== 'notes.txt').map((n) => [n, fs.readFileSync(path.join(folder, n), 'utf8')])
+    check('the installed copy is untouched', JSON.stringify(after) === JSON.stringify(before) && fs.existsSync(locked))
+    check('no page errors', errors.length === 0, errors.join(' | '))
+  } catch (e) {
+    failed++
+    console.error('FAIL ', e?.stack || e)
+    console.error(logs.slice(-30).join(''))
+  } finally {
+    if (app) await app.close().catch(() => {})
+    await stub.close?.()
+    if (locked) try { fs.chmodSync(locked, 0o644) } catch { /* gone */ }
+  }
+  console.log(failed ? `${failed} FAILED` : 'ALL PASS')
+  if (failed) console.log('temp homes kept:', homes.join(' '))
+  else for (const h of homes) for (const d of [h, `${h}-workspace`]) fs.rmSync(d, { recursive: true, force: true })
+  process.exit(failed ? 1 : 0)
+}
+
+if (G7_MODE) void runG7()
+else if (F1_MODE) void runF1()
 else if (C3_MODE) void runC3()
 else if (B1_MODE) void runB1()
 else if (C7_MODE) void runC7()
