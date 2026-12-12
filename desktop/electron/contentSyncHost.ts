@@ -486,10 +486,10 @@ export function contentSyncOwnershipV2(host:SyncOwnershipHost){
 
   /** 卡三 §6.2 第 2–3 步(D1):把 human 交给新同步的 Human 库。每次都写(V2 已经是 content 也写),写完读回;
    *  引擎:先记 Human 库标记、再翻 human 那一位,不中止在途请求、不跑镜像,等它那一轮自然结束(最多 HUMAN_HANDOVER_WAIT_MS),
-   *  回 uncertain(发出了写云请求、影子没跟上的 human/… 路径);external 模式宿主直接写这两样文件,没有在途请求。
+   *  回 drained 和 uncertain(发出了写云请求、影子没跟上的 human/… 路径);external 模式宿主直接写这两样文件,没有在途请求。
    *  然后 V2 记 human:'content'、代次 +1,读回核对。回包丢了 / 读回对不上就抛(不当成 uncertain 为空);老引擎(404)抛,不回落到 PUT content-owner(那条会中止请求、跑镜像)。
    *  引擎那位翻了、V2 没写成:不回滚 —— 两边都停着(没有写者),重试就补上。和 set() 同一个队列。 */
-  async function handoverHuman(identity:string|null|undefined=host.accountId()):Promise<{generation:number;uncertain:string[]}>{
+  async function handoverHuman(identity:string|null|undefined=host.accountId()):Promise<{generation:number;uncertain:string[];drained:boolean}>{
     assertAccount(identity)
     const account=identity
     const bump=host.bumpHumanGeneration!
@@ -499,26 +499,30 @@ export function contentSyncOwnershipV2(host:SyncOwnershipHost){
       if(!up(host.backendStatus())){await host.ensureBackend();assertAccount(account)}
       const status=host.backendStatus()
       let uncertain:string[]=[]
+      let drained:boolean
       if(status.state==='ready'&&status.url){
         const r=await fetch(status.url.replace(/\/+$/,'')+'/agent/sync/human-handover',{method:'POST',headers:headers(),
           body:JSON.stringify({expectedAccount:account,waitMs:HUMAN_HANDOVER_WAIT_MS}),signal:AbortSignal.timeout(HUMAN_HANDOVER_WAIT_MS+15000)})
         assertAccount(account)
         if(r.status===404)throw Error('engine_owner_unverifiable')
         if(!r.ok)throw Error(`Human handover failed (${r.status})`)
-        const j=await r.json() as {human?:unknown;uncertain?:unknown}
-        if(j?.human!==true||!Array.isArray(j.uncertain)||!j.uncertain.every((p)=>typeof p==='string'&&p.startsWith('human/')))throw Error('engine_owner_unverifiable')
+        const j=await r.json() as {human?:unknown;uncertain?:unknown;drained?:unknown}
+        if(j?.human!==true||typeof j.drained!=='boolean'||!Array.isArray(j.uncertain)||!j.uncertain.every((p)=>typeof p==='string'&&p.startsWith('human/')))throw Error('engine_owner_unverifiable')
+        drained=j.drained
         uncertain=[...new Set(j.uncertain as string[])].sort()
       }else{
         const config=await host.loadConfig();assertAccount(account)
         if(config.mode!=='external')throw Error('Local engine unavailable')
         markOfflineHumanLibrary(host.dataDir())
         setOfflineContentOwner(host.dataDir(),account,{human:true})
+        drained=true
       }
       if(!(await engineOwns(account)).human)throw Error('engine_owner_mismatch')
+      // drained=false 时所有权也已交接。Extend 先核对代次 +1,再保存 uncertain 等待重试。
       const generation=await bump(account);assertAccount(account)
       const back=await host.readV2(account);assertAccount(account)
       if(back?.human!=='content'||back.humanGeneration!==generation)throw Error('ownership_readback_mismatch')
-      return {generation,uncertain}
+      return {generation,uncertain,drained}
     })
   }
 

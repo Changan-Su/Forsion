@@ -48,3 +48,16 @@ export function parseAddonDataChoices(text: string): AddonDataChoices {
   }
   return out
 }
+
+/** 比较后写(⑯,12-12):`set(addonId, patch, expect)` 的 expect —— 原插件包名 → 写之前此刻应是的值(null = 没设过)。 */
+export type AddonDataExpect = Record<string, boolean | null>
+/**
+ * `addons:dataAccess:set` 的回包。不带 expect:与以前逐字相同(改后的整份;读不出就抛)。带 expect:
+ *  - 主进程在同一次写盘里按读出来的口径(parseAddonDataChoices)比对 expect 里每一项,全部相等才写 → `{ ok: true, choices }`;
+ *  - 有一项不等 → `{ ok: false, reason: 'changed', current }`(current = expect 里那几项此刻的值,null = 没设过),不写、不广播;
+ *  - 原来那份读不出(不是「没有这个文件」)→ `{ ok: false, reason: 'unreadable' }`,不写。
+ */
+export type AddonDataSetResult =
+  | { ok: true; choices: AddonDataChoices }
+  | { ok: false; reason: 'changed'; current: Record<string, boolean | null> }
+  | { ok: false; reason: 'unreadable' }

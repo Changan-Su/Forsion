@@ -134,7 +134,7 @@ export function NewChatComposer({ onDispatch, onStartCall, onInputModeChange, li
         if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) onInputModeChange(false)
       }}
       onKeyDownCapture={(event) => {
-        if (event.key === 'Escape' && (event.target as HTMLElement).matches?.('.t2c-ta')) {
+        if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && (event.target as HTMLElement).matches?.('.t2c-ta')) {
           ;(event.target as HTMLTextAreaElement).blur()
           onInputModeChange(false)
         }

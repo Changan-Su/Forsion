@@ -40,6 +40,7 @@ import { copyPluginPackage, createPluginStage, StageError, STAGE_MESSAGES } from
 import { createAddonSampleRunner } from './addonSamples'
 import { createAddonRebase, createFolderLock, sanitizeRebaseRecords, type RebaseJob } from './addonRebase'
 import { createAddonDataAccess, type AddonDataPatch } from './addonDataAccess'
+import type { AddonDataExpect } from '../shared/addonDataAccess'
 import { getProduct } from './productsRegistry'
 import { externalCreations } from './productTrust'
 import { isDevLoaded, readDevLoads } from './devLoadStore'
@@ -131,7 +132,7 @@ import { canonicalCloud, fetchCloudRoute } from '../../tangu-agent/src/contracts
 import { loadBuiltinDesktopEntries, type CloudHost } from './cloudHost'
 import { appUpdateProps, coreUpdateProps, createStartupTracker, createTelemetryHost, crashFromError, engineExitProps, processGoneProps, storeUpdateTelemetry, telemetryPackaged, updateProps } from './telemetryHost'
 import { npmDownloadCandidates, npmTarballToZip, type NpmInstallSnapshot } from './npmMarketInstall'
-import { installMarketZip, writeStorePlugin, storeKeepBefore, removeStaleCrossTypeCopy, checkMarketPackage, assertAddonInstallTarget, detectMarketType, MARKET_SUBDIR, MARKET_MANIFEST, isSafeSlug, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, marketItemDir, downloadCandidates, downloadZip, packageIntegrityOf, GZIP_MAGIC, ZIP_MAGIC, type DownloadProgress } from './marketInstall'
+import { installMarketZip, writeStorePlugin, storeKeepBefore, assertKeptBefore, removeStaleCrossTypeCopy, checkMarketPackage, assertAddonInstallTarget, detectMarketType, MARKET_SUBDIR, MARKET_MANIFEST, isSafeSlug, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, marketItemDir, downloadCandidates, downloadZip, packageIntegrityOf, GZIP_MAGIC, ZIP_MAGIC, type DownloadProgress } from './marketInstall'
 import { servePathRoot, serveInlineHtml, stopCodePreview, setForsionPreviewHooks, transpileForServe, MIME } from './codePreview'
 import { createCodeStudioProjectWatcher, createCodeStudioSnapshot, listCodeStudioSnapshots, restoreCodeStudioSnapshot } from './codeStudioProjects'
 import { installPreviewPersistence, previewOriginFor, registerProductsIpc } from './productsIpc'
@@ -172,7 +173,7 @@ import { attachHostChannel, startP2pProxy, type P2pProxyHandle } from './unitP2p
 import { P2pManager, DEFAULT_STUN } from './p2pWindow'
 import type { ExternalPluginSource } from '@amadeus-shared/ipc'
 import { gatePluginManifest, gateDesktopPlugin, IPC as AMADEUS_IPC } from '@amadeus-shared/ipc'
-import { assertNotContentAddon, registerMarketContentIpc } from './marketContentIpc'
+import { assertNotContentAddon, registerMarketContentIpc, storeItemAddonKind } from './marketContentIpc'
 import { currentOnlineOpened } from './amadeus/activeVault'
 import { bumpSyncOwnershipHumanGeneration, currentCloudAccountId as currentAmadeusAccountId, patchSyncOwnershipMirrorRetired, readConfig as readAmadeusConfig, readSyncOwnershipV2, writeSyncOwnershipV2 } from './amadeus/settings'
 import { cloudVaultDir } from './amadeus/cloudPaths'
@@ -4038,6 +4039,8 @@ app.whenReady().then(async () => {
     // 自动更新暂存拓展包时过手动安装那同一道「服务端标成内容的条目不当代码装」(读不出种类也不装;来源条目不问,同手动安装)。
     // 更新器只在开关开着时调(R1 P0-4)
     assertAddonKind: (id, buf) => (isSourceCardId(id) ? Promise.resolve() : assertNotContentAddon(buf, id, marketItemKind)),
+    // 每次检查 lookup 到的条目种类不是带代码的 → 已暂存那版的过闸记号作废(后续小包 G ⑨;来源条目不问,同上)
+    addonKindOf: (item) => storeItemAddonKind(item, isSourceCardId),
     lookup: async (id) => {
       if (isSourceCardId(id)) return sources.lookup(id)
       const base = await marketBase()
@@ -5934,7 +5937,8 @@ app.whenReady().then(async () => {
           keepBefore: storeKeepBefore(marketPluginUpdater.keepBeforeInstall, effType, info.installSlug, info.version),
         })
       }
-      if (effType === 'plugin') await marketPluginUpdater.keepBeforeInstall(effType, info.installSlug, info.version)
+      // 没留成底(读不出 / 留不成)就不原地解压:PLUGIN_KEEP_FAILED(后续小包 G)
+      if (effType === 'plugin') assertKeptBefore(await marketPluginUpdater.keepBeforeInstall(effType, info.installSlug, info.version))
       return { files: await installMarketZip(buf, dest, MARKET_MANIFEST[effType] || []), kept: undefined }
     })
     // 插件家族:清掉同 slug 在「另一插件目录」里那份**误装的旧副本**(修复前 Forsion 插件被装进引擎位等),
@@ -7122,7 +7126,7 @@ const addonDataAccess = createAddonDataAccess({
 })
 ipcMain.handle('addons:dataAccess:get', (e) => (isTrustedSender(e) && pluginAddonsEnabled() ? addonDataAccess.read() : { ok: false }))
 // 只收主窗、商店窗(确认卡;桌面上商店是 id 为 market 的浮窗)和设置窗(原插件页「拓展」一节),插件拓展开着时
-ipcMain.handle('addons:dataAccess:set', (e, addonId: unknown, patch: unknown) => {
+ipcMain.handle('addons:dataAccess:set', (e, addonId: unknown, patch: unknown, expect?: unknown) => {
   const builtinWin = (id: 'settings' | 'market'): BrowserWindow | null => {
     const w = floatingTargets.get(id)?.builtin === id ? floatingWindows.get(id) : undefined
     return w && !w.isDestroyed() ? w : null
@@ -7130,7 +7134,10 @@ ipcMain.handle('addons:dataAccess:set', (e, addonId: unknown, patch: unknown) =>
   const fromUi = [mainWindow, builtinWin('settings'), builtinWin('market')].some((w) => !!w && !w.isDestroyed() && e.sender === w.webContents)
   if (!isTrustedSender(e) || !fromUi || !pluginAddonsEnabled()) throw new Error('not available here')
   if (typeof addonId !== 'string' || (patch !== null && (!patch || typeof patch !== 'object' || Array.isArray(patch)))) throw new Error('bad request')
-  return addonDataAccess.update(addonId, patch as AddonDataPatch)
+  if (expect === undefined) return addonDataAccess.update(addonId, patch as AddonDataPatch)
+  // 比较后写(后续小包 G ⑯):expect = 原插件包名 → 此刻应是的值(null = 没设过),同一次写盘里比对,不等不写
+  if (!expect || typeof expect !== 'object' || Array.isArray(expect)) throw new Error('bad request')
+  return addonDataAccess.update(addonId, patch as AddonDataPatch, expect as AddonDataExpect)
 })
 const addonSampleRunner = sampleSandbox ? createAddonSampleRunner({
   dataGrant: (addonId, basePackage) => addonDataAccess.grant(addonId, basePackage),
@@ -7225,6 +7232,15 @@ ipcMain.handle('addons:rebase:report', (e, id: unknown, patch: unknown) => {
 })
 ipcMain.handle('addons:rebase:dismiss', (e, id: unknown) => (rebaseMain(e) && rebaseId(id) ? addonRebase!.dismiss(rebaseId(id)) : { ok: false }))
 ipcMain.handle('addons:rebase:diff', (e, id: unknown) => (rebaseMain(e) && rebaseId(id) ? addonRebase!.diff(rebaseId(id)) : { error: 'not available here' }))
+// 后续小包 G:记号因摘要算不出而留着的「就用现在这份」(⑥,只收主窗);商店重装时要写回的记录(⑩):谁都能读,写回后的 ack 收主窗和商店窗
+// (重装在商店窗里点,MarketModal 在那里写回)
+ipcMain.handle('addons:rebase:releaseStuck', (e, id: unknown) => (rebaseMain(e) && rebaseId(id) ? addonRebase!.releaseStuck(rebaseId(id)) : { ok: false, reason: 'unknown' }))
+ipcMain.handle('addons:rebase:pendingRecords', (e) => (isTrustedSender(e) && addonRebase ? addonRebase.pendingRecords() : []))
+ipcMain.handle('addons:rebase:ackPendingRecords', (e, id: unknown) => {
+  const market = floatingTargets.get('market')?.builtin === 'market' ? floatingWindows.get('market') : undefined
+  const fromUi = [mainWindow, market].some((w) => !!w && !w.isDestroyed() && e.sender === w.webContents)
+  return isTrustedSender(e) && addonRebase && fromUi && rebaseId(id) ? addonRebase.ackPendingRecords(rebaseId(id)) : { ok: false, reason: 'unknown' }
+})
 const pluginStage = stageSandbox ? createPluginStage({
   forsionHome: forsionHomeDir,
   sandbox: stageSandbox,

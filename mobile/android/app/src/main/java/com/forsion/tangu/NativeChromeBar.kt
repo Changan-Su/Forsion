@@ -428,7 +428,7 @@ internal fun NativeSpaceBar(
                                     }
                                     break
                                 }
-                                if (scrubbing) { change.consume(); drop.drag(x, cells.size, cross); continue }
+                                if (scrubbing) { change.consume(); drop.drag(scope, x, cells.size, motionNow, cross); continue }
                                 // past that the cell's long-press has it. Going up or down: not a slide along the dock
                                 if (change.uptimeMillis >= longAt) break
                                 if (abs(moved.y) > slop && abs(moved.y) >= abs(moved.x)) break
@@ -436,6 +436,8 @@ internal fun NativeSpaceBar(
                                     change.consume()
                                     scrubbing = true
                                     drop.begin(scope, x, cells.indexOf(selected.key), cells.size, dp, motionNow)
+                                    val first = cellAt(x, drop.width, cells.size)
+                                    if (first != drop.hover) cross(first)
                                 }
                             }
                         } finally {
@@ -560,10 +562,8 @@ private class DockDrop {
     var settling by mutableStateOf(false)
         private set
     private var flow: Job? = null
-    private var finger = 0f
     private var tail = 0f
     private var head = 0f
-    private var offset = 0f
     private var count = 0
     private var dp = 1f
     /** The motion theme, set by the bar at every composition (DockMotion). */
@@ -612,32 +612,40 @@ private class DockDrop {
         flow?.cancel()
         settling = false
         count = cells; dp = density
-        finger = x
-        val fromX = shape?.headX ?: centre(from.coerceAtLeast(0))
+        tail = shape?.headX ?: centre(from.coerceAtLeast(0))
         rest = from
         scrubbing = true
         pivot = if (width > 0f) (x / width).coerceIn(0f, 1f) else 0.5f
-        head = fromX; tail = fromX
-        offset = fromX - clampX(x)
         hover = from
+        track(scope, x, motion)
+    }
+
+    // The pointer sets the head immediately. Only the trailing edge needs a frame clock,
+    // and a stationary finger should stop drawing once the two meet.
+    private fun track(scope: CoroutineScope, x: Float, motion: Boolean) {
+        head = clampX(x)
+        if (!motion || style == DockMotion.GLIDE) {
+            flow?.cancel()
+            tail = head
+        }
+        shape = dragged()
+        if (flow?.isActive == true || head == tail) return
         flow = scope.launch {
-            val start = withFrameNanos { it }
-            var last = start
-            while (scrubbing) {
+            var last = withFrameNanos { it }
+            while (scrubbing && abs(head - tail) > 0.1f * dp) {
                 withFrameNanos { now ->
-                    val dt = (now - last) / 1_000_000f
+                    tail = tailAfter(tail, head, (now - last) / 1_000_000f)
                     last = now
-                    if (!motion) { head = clampX(finger); tail = head; shape = dragShape(head, head, cell(), cellH(), dp); return@withFrameNanos }
-                    head = clampX(finger) + offset * (1f - settleAt((now - start) / 1_000_000f))
-                    tail = tailAfter(tail, head, dt)
                     shape = dragged()
                 }
             }
+            tail = head
+            shape = dragged()
         }
     }
 
-    fun drag(x: Float, cells: Int, onCross: (Int) -> Unit) {
-        finger = x
+    fun drag(scope: CoroutineScope, x: Float, cells: Int, motion: Boolean, onCross: (Int) -> Unit) {
+        track(scope, x, motion)
         val n = cellAt(x, width, cells)
         if (n != hover) onCross(n)
     }
@@ -680,7 +688,6 @@ private class DockDrop {
     }
 }
 
-private const val DROP_SETTLE_MS = 420f
 
 /** Width of the Space rail at the left edge of a wide window (2026-10-20, mock-up A2), where it stands instead of the dock. */
 internal val NATIVE_RAIL_WIDTH = 76.dp

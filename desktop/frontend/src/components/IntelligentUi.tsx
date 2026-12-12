@@ -68,6 +68,7 @@ registerMessages({
   'iui.todo.denied': { zh: '当前账号无权向这本日历添加待办。', en: 'This account cannot add to-dos to this calendar.' },
   'iui.todo.busy': { zh: '日历服务繁忙，请稍后重试。', en: 'The calendar service is busy. Try again later.' },
   'iui.todo.checking': { zh: '正在核对…', en: 'Checking…' },
+  'iui.todo.gone': { zh: '这张卡之前存进的日历已经不在了，不会改存到别的日历。', en: 'The calendar this card saved to no longer exists. Nothing will be added to another calendar.' },
 })
 
 export { intelligentDocumentOf } from './intelligentUiStream'
@@ -283,6 +284,7 @@ function TodoCommand({ action, identity, source, ready, items, allIds }: { actio
       setSt(s => s.phase !== 'idle' ? s
         : p.status === 'found' ? { phase: 'there', count: p.found, target: p.target }
         : p.status === 'error' ? { phase: 'error', reason: p.reason }
+        : p.status === 'gone' ? { phase: 'error', reason: 'gone' }
         : p.status === 'unknown' && p.receiptKey ? { phase: 'unknown', ids: items.map(i => i.id), receiptKey: p.receiptKey } : s)
     }, () => {})
     return () => { gone = true }
@@ -303,8 +305,14 @@ function TodoCommand({ action, identity, source, ready, items, allIds }: { actio
   const check = (ids: string[], path?: string): Promise<void> => settle({ phase: 'checking' }, () => probeTodos({ ...context, identity: identity!, itemIds: ids, path, receiptKey }), p =>
     // Some but not all of them there is not saved: pressing again adds only the missing ones.
     p.status === 'error' ? { phase: 'error', reason: p.reason }
+      : p.status === 'gone' ? { phase: 'error', reason: 'gone' }
       : p.status === 'found' && (p.confirmed || p.found >= ids.length) ? { phase: 'there', count: p.found, target: p.target }
       : p.status === 'unknown' ? { phase: 'unknown', ids, path, receiptKey: p.receiptKey ?? receiptKey } : { phase: 'error', reason: 'not-saved' })
+  // After "gone": read again as on mount (the table may be back from the trash); anything but gone re-enables the button.
+  const recheck = (): Promise<void> => settle({ phase: 'checking' }, () => probeTodos({ ...context, identity: identity!, itemIds: allIds }), p =>
+    p.status === 'found' ? { phase: 'there', count: p.found, target: p.target }
+      : p.status === 'gone' ? { phase: 'error', reason: 'gone' }
+      : p.status === 'error' ? { phase: 'error', reason: p.reason } : { phase: 'idle' })
   const busy = st.phase === 'saving' || st.phase === 'checking' || (cloud && replayed !== identity)
   const reason = blocked ?? (st.phase === 'error' ? st.reason : undefined)
   const line = reason ? t(reason === 'not-saved' ? 'iui.todo.notSaved' : reason === 'no-target' ? 'iui.todo.noTarget' : `iui.todo.${reason}`)
@@ -312,13 +320,16 @@ function TodoCommand({ action, identity, source, ready, items, allIds }: { actio
     : st.phase === 'saved' ? (st.kept ? t('iui.todo.savedSome', { added: st.added, kept: st.kept, target: st.target.name }) : t('iui.todo.saved', { count: st.added, target: st.target.name }))
     : st.phase === 'there' ? t('iui.todo.there', { count: st.count, target: st.target.name })
     : st.phase === 'unknown' ? t(st.receiptKey ? 'iui.todo.pending' : 'iui.todo.unknown') : ''
-  const title = !identity ? t('iui.todo.chatOnly') : blocked ? line : !available ? t('iui.todo.noTarget') : items.length ? t('iui.todo.intent', { count: items.length }) : t('iui.todo.none')
+  // The calendar this card is pinned to is gone: never offer to write elsewhere. "Check again" looks once more (restored from the trash).
+  const pinGone = reason === 'gone'
+  const title = !identity ? t('iui.todo.chatOnly') : blocked || pinGone ? line : !available ? t('iui.todo.noTarget') : items.length ? t('iui.todo.intent', { count: items.length }) : t('iui.todo.none')
   return <>
-    <button type="button" disabled={!ready || !available || busy || !items.length} title={title} aria-busy={busy || undefined} onClick={() => void run()}><ListPlus size={14} />{action.label}</button>
+    <button type="button" disabled={!ready || !available || busy || pinGone || !items.length} title={title} aria-busy={busy || undefined} onClick={() => void run()}><ListPlus size={14} />{action.label}</button>
     {line && <div className="iui-action-result" role="status" data-tone={reason || st.phase === 'unknown' ? 'warn' : undefined}>
       {reason || st.phase === 'unknown' ? <CircleAlert size={14} /> : st.phase === 'saved' || st.phase === 'there' ? <Check size={14} /> : null}
       <span>{line}</span>
       {available && st.phase === 'unknown' && <button type="button" className="iui-inline" onClick={() => void check(st.ids, st.path)}>{t('iui.todo.check')}</button>}
+      {available && pinGone && <button type="button" className="iui-inline" onClick={() => void recheck()}>{t('iui.todo.check')}</button>}
     </div>}
   </>
 }

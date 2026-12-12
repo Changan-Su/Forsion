@@ -52,8 +52,8 @@
 .wn-progress::-webkit-progress-bar { background: var(--overlay-medium); }
 .wn-progress::-webkit-progress-value { background: var(--signal); }
 .wn-shade { position: absolute; inset: 0; display: flex; align-items: end; justify-content: center; background: var(--overlay-strong); }
-.wn-shade.wn-dismiss { background: transparent; }
-.wn-modal .wn-menu { position: absolute; inset: 46px 12px auto auto; padding: 6px; max-width: calc(100% - 24px); overflow-wrap: anywhere; }
+/* 「更多操作」菜单:OverlayAt 锚在 ⋯ 按钮下方(fixed,落位与夹取归 menuAnchor),这里只管内边距 */
+.ui-popover.wn-menu { padding: 6px; overflow-wrap: anywhere; }
 .wn-sheet { width: 100%; max-width: 480px; max-height: 100%; padding: 14px 14px max(22px, env(safe-area-inset-bottom)); background: var(--bg-card); border-radius: var(--radius-lg) var(--radius-lg) 0 0; }
 .wn-sheet .wn-source { padding-inline: 6px; font-size: var(--ui-font-title); justify-content: space-between; }
 .wn-sheet p { margin: 4px 6px 12px; color: var(--text-muted); font-size: var(--ui-font-meta); }
@@ -65,7 +65,6 @@
 .wn-compact .wn-head .wn-history { display: inline-flex; }
 .wn-backdrop:has(.wn-phone) { padding: 0; }
 .modal.wn-modal.wn-phone { width: 100%; height: 100%; border: none; border-radius: 0; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
-.wn-phone .wn-menu { top: calc(48px + env(safe-area-inset-top)); }
 
 .md-body.wn-article { max-width: 680px; margin: 0 auto; color: var(--text); line-height: 1.7; overflow-wrap: anywhere; }
 .md-body.wn-article .wn-kick { display: flex; flex-wrap: wrap; margin-bottom: 16px; align-items: center; gap: 8px; color: var(--text-muted); font-size: var(--ui-font-meta); }

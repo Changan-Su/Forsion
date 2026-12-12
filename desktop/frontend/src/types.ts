@@ -7,6 +7,8 @@ import type { ActiveWindowSample } from '../../shared/activeWindow'
 import type { DesktopPermissionId, DesktopPermissionRequestOptions, DesktopPermissionsSnapshot } from '../../shared/desktopPermissions'
 import type { ComputerHistoryApi } from '../../shared/computerHistory'
 import type { LocalUnitsApi } from '../../shared/localUnits'
+import type { AddonDataExpect, AddonDataSetResult } from '../../shared/addonDataAccess'
+import type { AddonRebaseAckResult, AddonRebasePendingRecords, AddonRebaseReleaseResult } from '../../shared/addonRebaseIpc'
 export type { DesktopPermissionId, DesktopPermissionRequestOptions, DesktopPermissionsSnapshot, DesktopPermissionState } from '../../shared/desktopPermissions'
 import type { MuseTodoEvidence } from '../../../tangu-agent/src/contracts/clientTypes'
 import type { UIStateSeen } from '../../../tangu-agent/src/contracts/intelligentUiSnapshot'
@@ -780,8 +782,10 @@ declare global {
       /** 后台额度用尽后改用主额度继续(开关;POST /api/token-quota/background/auto-main)。 */
       accountBgAutoMain?(enabled: boolean, entry?: string): Promise<{ status: number; json: any }>
       /** 以当前用户身份调 Forsion 云端 API(只收相对路径,主进程拼 cloudUrl 并盖 token;token 不下发渲染层)。
-       *  返回 { status, json } 或 { status: 0, error }(0 = 没发出去:未登录 / 地址非法 / 网络断)。timeoutMs 缺省 15s,上限 120s。 */
-      cloudFetch?(req: { path: string; method?: string; body?: unknown; timeoutMs?: number }): Promise<{ status: number; json?: any; error?: string }>
+       *  返回 { status, json } 或 { status: 0, error }(0 = 没发出去:未登录 / 地址非法 / 网络断)。timeoutMs 缺省 15s,上限 120s。
+       *  expectAccountId(口径 = authStatus().accountId):用这次请求的同一份凭据核账号,对不上 → { status: 0, error: 'account_changed' }、没出网;
+       *  核过的回包带 accountChecked: true(没有 = 旧 Extend 没核)。 */
+      cloudFetch?(req: { path: string; method?: string; body?: unknown; timeoutMs?: number; expectAccountId?: string }): Promise<{ status: number; json?: any; error?: string; accountChecked?: true }>
       /** 网页版专用(webShim):协议更新状态 GET /api/auth/terms 与确认 POST /api/auth/terms/agree。
        *  桌面 / Android 走 cloudFetch;网页版不给 cloudFetch(有它会顺带打开只给桌面的成就 / 插件数据同步)。见 components/TermsUpdateDialog。 */
       termsStatus?(): Promise<{ status: number; json?: any }>
@@ -895,6 +899,8 @@ declare global {
       addonDataAccess?: {
         get(): Promise<unknown>
         set(addonId: string, patch: Record<string, boolean | null> | null): Promise<unknown>
+        /** 比较后写:expect = 原插件包名 → 此刻应是的值(null = 没设过);不等回 changed + current、读不出回 unreadable,都不写。 */
+        set(addonId: string, patch: Record<string, boolean | null> | null, expect: AddonDataExpect): Promise<AddonDataSetResult>
         onChanged(cb: (r: unknown) => void): () => void
       }
       /** 让 Tangu 适配(插件拓展第 2 期第 6 步):形状见 amadeus/plugins/addons/rebase.ts。 */
@@ -908,6 +914,11 @@ declare global {
         report(id: string, patch: unknown): Promise<unknown>
         dismiss(id: string): Promise<unknown>
         diff(id: string): Promise<unknown>
+        /** list 条目带 stuck: 'digest-unreadable' 时的「就用现在这份」(只收主窗;shared/addonRebaseIpc.ts)。 */
+        releaseStuck(id: string): Promise<AddonRebaseReleaseResult>
+        /** 商店同版本重装时要写回的本机记录;写回后 ackPendingRecords(jobId)(收主窗和商店窗)。 */
+        pendingRecords(): Promise<AddonRebasePendingRecords[]>
+        ackPendingRecords(id: string): Promise<AddonRebaseAckResult>
         onChanged(cb: (jobs: unknown) => void): () => void
       }
       /** 本窗口订阅着的在飞 run 数 → 主进程「有会话运行时不休眠」(keepAwakeReport.ts 上报)。 */

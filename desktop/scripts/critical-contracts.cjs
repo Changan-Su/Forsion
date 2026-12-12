@@ -25,7 +25,8 @@ const suites = {
     'src/contracts/addonRebase.test.ts',
   ],
   desktop: [
-    'electron/contentSyncHost.test.ts', 'electron/cloudHost.test.ts', 'electron/strictSyncRoots.test.ts',
+    'frontend/src/views/homeContinue.test.ts',
+    'electron/contentSyncHost.test.ts', 'electron/cloudHost.test.ts', 'electron/syncOwnership.test.ts', 'electron/strictSyncRoots.test.ts',
     'frontend/src/components/SyncSettings.human.test.ts', 'frontend/src/sync/vaultSyncText.test.ts', 'frontend/src/syncSettingsHarness.smoke.test.ts',
     '../lcl/engine/layoutCoordinator.test.ts', '../lcl/engine/pinnedViews.test.ts', '../lcl/engine/spaceRegistry.test.ts', '../lcl/engine/spaceTransition.test.ts',
     'frontend/src/views/chat2/streamReveal.test.ts', 'frontend/src/views/chat2/composer2.autosize.test.ts',

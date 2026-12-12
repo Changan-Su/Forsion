@@ -97,9 +97,10 @@ cd tangu-agent && npm run build && node ../../harness-runs/archive.mjs run --lab
 - **同时运行的 subagent ≤5**。任务多就往一个 subagent 上多合并几包，不按包数铺开；派之前先问产出会不会改变决定 / 代码，不会就不派。
 - 能直接改的直接改；并行时每包一个实施者，不设多轮评审环；评审意见按「是否数据丢失 / 新回归」筛，确有必要才返修一次。
 - **评审用 Codex**（11-18 起 GPT 6.2 Sol xhigh，codex ≥0.170）：`codex exec --skip-git-repo-check --sandbox read-only -m gpt-6.2-sol -c model_reasoning_effort=xhigh --output-last-message <out.md> "$(cat <prompt.md>)" < /dev/null`（后台跑必须 `< /dev/null`；prompt = 评审指令 + 只含本任务改动的 diff）。实施过程中只有**写盘协议改动**（CAS / IPC 写路径 / 序列化落盘 / 回灌 / Agent 写文件）才加复核；非琐碎代码改动交付前评审一次，结果与处理写进回复和日志；纯文档 / 配置不用。
-- 每轮只跑相关测试；全量门禁只在合并时跑一次，不并行跑全量。
+- 每轮只跑相关测试；全量门禁只在合并时跑一次，不并行跑全量；PR 等待和 vrun 见 `docs/ToBeImproved/验证流程瘦身_2026-12-12/落地-第一批.md`。
 - 功能分支自己 push，PR 快检查绿了才算交付；推 tag、部署生产、直推 main 要用户点头。workflow 的 `push` 触发一律只认 main，PR 交给 `pull_request`。Genesis 的 Windows 探针（`probe-*windows*`）只在 main 跑，交付不等，发版前看 `gh run list -b main -L 50`。
 - 疑似要 Windows 的验证提 GitHub issue 交 Windows agent（10-23 用户定），安卓任务也交（11-27 用户定）：标题 `Windows 接手：…`，照 #922 / #928；那边只有 x86_64 模拟器，arm64 才能做的写明退路。不为此新写 Windows CI 探针、不来回跑 CI 试。
+- Genesis 合并前看 PR 上 `unit-tests` 全量（12-12 起每个 PR 都跑），本地全量只在 CI 没出结论时补；base 前移先重跑。
 
 ## 文档维护（必读）
 

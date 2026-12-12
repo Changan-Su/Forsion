@@ -42,6 +42,7 @@ const ALLOW: Record<string, [number, string]> = {
   'desktop/frontend/src/amadeus/unified/UnifiedPage.tsx': [1, '判断块是否在视口里再决定滚动'],
   'desktop/frontend/src/amadeus/unified/canvasStage.tsx': [1, '画布可见区与视口求交'],
   'desktop/frontend/src/components/ImageViewer.tsx': [1, '判断原图是否在视口里(缩放动画起点)'],
+  'desktop/frontend/src/components/intelligentUiVersions.tsx': [2, '卡片新版本到达时判断改动的块此刻在不在视口与对话流可见区里(在才闪一下),不是浮层落位'],
   'desktop/frontend/src/lib/nearViewport.ts': [1, 'IntersectionObserver 的一屏余量'],
   'desktop/frontend/src/mini/freeResize.ts': [1, '确认 Chromium 视口已达到原生 Mini 窗口的目标尺寸，再等待绘制完成'],
   'desktop/frontend/src/sandbox/sandboxWindow.ts': [4, '插件沙箱 inspect:判断 / 滚动元素进视口;演示舞台:元素截图与视口求交、录像按视口算帧尺寸'],

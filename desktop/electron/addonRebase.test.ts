@@ -1062,6 +1062,177 @@ describe('商店同版本重装留底(商店那一侧第 1 件,12-11)', () => {
     await expect(lstat(join(root, E))).rejects.toMatchObject({ code: 'ENOENT' })
     expect(await rb.swap(D)).toMatchObject({ ok: false, code: 'not-ready' })
   })
+  // ⑥(Codex E 第一轮 C 节「Permanently unreadable digest」):txn 因摘要算不出而一直留着时,没有出路。现在 list() 标 stuck,
+  // releaseStuck 在文件夹锁里再算一次:算得出 → 照常收尾(resolved);仍算不出 → 清掉 txn、作业标 dismissed(released),留底这一刻不删,
+  // 按已有的清扫期限(结束的作业 7 天,REBASE_KEEP_DONE_MS)走。负对照:没有这个口 / 不标 stuck(红)。
+  const DAY = 24 * 3600_000
+  async function stuckReinstall() {
+    const s = await adapted()
+    const r = await s.rb.storeReinstall(req())
+    if (!r.kept) throw new Error('not kept')
+    const jobRoot = join(s.home, 'addon-rebase', r.jobId)
+    const file = join(jobRoot, 'job.json')
+    const raw = JSON.parse(await readFile(file, 'utf8'))
+    raw.txn = { op: 'swap', at: Date.now() }; raw.phase = 'dismissed'; delete raw.swap
+    await writeFile(file, JSON.stringify(raw))
+    await symlink(tmpdir(), join(s.dir, 'odd-link'))
+    return { ...s, jobId: r.jobId, jobRoot, file }
+  }
+  it('⑥ txn 因摘要算不出而留着:list 标 stuck;releaseStuck 仍算不出 → released(txn 清掉、dismissed,留底在),7 天清扫期限照旧:第 6 天还在、第 8 天没了', async () => {
+    const s = await stuckReinstall()
+    const t0 = Date.now()
+    const rb = createAddonRebase({ ...s.deps, now: () => t0 })
+    const listed = (await rb.list()).find((x) => x.id === s.jobId)!
+    expect({ stuck: listed.stuck, txn: !!listed.txn, phase: listed.phase }).toEqual({ stuck: 'digest-unreadable', txn: true, phase: 'dismissed' })
+    expect(await rb.releaseStuck(s.jobId)).toEqual({ ok: true, outcome: 'released' })
+    const after = (await rb.list()).find((x) => x.id === s.jobId)!
+    expect({ stuck: after.stuck, txn: after.txn, phase: after.phase }).toEqual({ stuck: undefined, txn: undefined, phase: 'dismissed' })
+    expect(JSON.parse(await readFile(s.file, 'utf8')).txn).toBeUndefined()
+    expect((await lstat(join(s.jobRoot, 'backup'))).isDirectory()).toBe(true)
+    expect(await rb.releaseStuck(s.jobId)).toEqual({ ok: false, reason: 'not-stuck' })
+    await createAddonRebase({ ...s.deps, now: () => t0 + 6 * DAY }).list()
+    expect((await lstat(join(s.jobRoot, 'backup'))).isDirectory()).toBe(true)
+    await createAddonRebase({ ...s.deps, now: () => t0 + 8 * DAY }).list()
+    await expect(lstat(s.jobRoot)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+  it('⑥ 读得出来了再点:照常收尾(resolved,认下换好的那份);没有记号的 → not-stuck;没有这个作业 → unknown', async () => {
+    const s = await stuckReinstall()
+    const rb = createAddonRebase(s.deps)
+    expect((await rb.list()).find((x) => x.id === s.jobId)?.stuck).toBe('digest-unreadable')
+    await rm(join(s.dir, 'odd-link'))
+    expect(await rb.releaseStuck(s.jobId)).toEqual({ ok: true, outcome: 'resolved' })
+    expect((await rb.list()).find((x) => x.id === s.jobId)).toMatchObject({ phase: 'swapped', origin: 'store-reinstall' })
+    expect(await rb.releaseStuck(s.j.id)).toEqual({ ok: false, reason: 'not-stuck' })
+    expect(await rb.releaseStuck('0123456789abcdef')).toEqual({ ok: false, reason: 'unknown' })
+  })
+  it('⑥ 原位不在、唯一的那份在留底里且读不全:不算 stuck(放了它留底 7 天后会被清掉),releaseStuck → not-stuck,什么都不动', async () => {
+    const s = await stuckReinstall()
+    await rm(join(s.dir, 'odd-link'))
+    await rename(s.dir, `${s.dir}-gone`)
+    await symlink(tmpdir(), join(s.jobRoot, 'backup', 'odd-link'))
+    const rb = createAddonRebase(s.deps)
+    const listed = (await rb.list()).find((x) => x.id === s.jobId)!
+    expect({ stuck: listed.stuck, txn: !!listed.txn }).toEqual({ stuck: undefined, txn: true })
+    expect(await rb.releaseStuck(s.jobId)).toEqual({ ok: false, reason: 'not-stuck' })
+    expect(JSON.parse(await readFile(s.file, 'utf8')).txn).toBeTruthy()
+    expect((await lstat(join(s.jobRoot, 'backup'))).isDirectory()).toBe(true)
+  })
+  it('⑥ 文件夹锁拿不到 → busy;排着的那一份轮到时什么都不做(记号原样)', async () => {
+    const s = await stuckReinstall()
+    const lock = createFolderLock()
+    const rb = createAddonRebase({ ...s.deps, folderLock: lock, lockWaitMs: 50 })
+    expect((await rb.list()).find((x) => x.id === s.jobId)?.stuck).toBe('digest-unreadable')
+    await rm(join(s.dir, 'odd-link')) // 轮到时本来算得出:证明排着的那一份没动
+    let open: () => void = () => {}
+    const held = lock(pluginFolderKey(FOLDER), () => new Promise<void>((r) => { open = r }))
+    expect(await rb.releaseStuck(s.jobId)).toEqual({ ok: false, reason: 'busy' })
+    open(); await held
+    await lock(pluginFolderKey(FOLDER), async () => {})
+    expect(JSON.parse(await readFile(s.file, 'utf8')).txn).toBeTruthy()
+  })
+  it('⑥ 锁很快拿到、收拾本身花得比等锁上限还久:不报 busy,照实回 released(等锁的上限只管等锁)', async () => {
+    const s = await stuckReinstall()
+    const rb = createAddonRebase({ ...s.deps, lockWaitMs: 20 })
+    expect((await rb.list()).find((x) => x.id === s.jobId)?.stuck).toBe('digest-unreadable')
+    // 锁空着、马上拿到;落盘那一步慢(80 ms,超过等锁上限)
+    fsHook.rename = (from, to) => (basename(to) === 'job.json' ? new Promise<void>((r) => setTimeout(r, 80)).then(() => fsHook.real!(from, to)) : null)
+    expect(await rb.releaseStuck(s.jobId)).toEqual({ ok: true, outcome: 'released' })
+    fsHook.rename = null
+    expect(JSON.parse(await readFile(s.file, 'utf8')).txn).toBeUndefined()
+  })
+  // ⑥ Codex 第 1 轮(P1):原位只剩空目录 / 残包时「就用现在这份」以前也 released —— 唯一完整的那份在留底里,dismissed 后会被「不要」
+  // 当场删、或 7 天后被清扫。现在只有原位那份过装载器的整道门禁(清单读得出、拓展闸、不带引擎那一半、入口在或可省)才 released;
+  // 否则 unknown,记号和留底都不动。负对照:第 1 轮的代码(released)。
+  it('⑥ 原位是空目录 / 清单坏了的残包 → releaseStuck 回 unknown,记号、stuck、留底都不动;补完整之后才 released', async () => {
+    const s = await stuckReinstall()
+    const backup = join(s.jobRoot, 'backup')
+    for (const name of await readdir(s.dir)) if (name !== 'odd-link') await rm(join(s.dir, name), { recursive: true, force: true })
+    const rb = createAddonRebase(s.deps)
+    expect((await rb.list()).find((x) => x.id === s.jobId)?.stuck).toBe('digest-unreadable')
+    expect(await rb.releaseStuck(s.jobId)).toEqual({ ok: false, reason: 'unknown' })
+    const listed = (await rb.list()).find((x) => x.id === s.jobId)!
+    expect({ stuck: listed.stuck, txn: !!listed.txn }).toEqual({ stuck: 'digest-unreadable', txn: true })
+    expect(JSON.parse(await readFile(s.file, 'utf8')).txn).toBeTruthy()
+    expect((await lstat(backup)).isDirectory()).toBe(true)
+    // 清单写坏了(读得出、不是清单)= 也不 released
+    await writeFile(join(s.dir, 'manifest.json'), '{"id":"review-boost","vers')
+    await writeFile(join(s.dir, 'main.js'), 'export default { setup() {} }')
+    expect(await rb.releaseStuck(s.jobId)).toEqual({ ok: false, reason: 'unknown' })
+    expect(JSON.parse(await readFile(s.file, 'utf8')).txn).toBeTruthy()
+    // 补成完整的一份(摘要仍算不出:odd-link 还在)→ released
+    await put(s.dir, STORE)
+    expect(await rb.releaseStuck(s.jobId)).toEqual({ ok: true, outcome: 'released' })
+    expect((await lstat(backup)).isDirectory()).toBe(true)
+  })
+  it('B4 原位丢了 main.js，留底里有 → releaseStuck 回 unknown', async () => {
+    const s = await stuckReinstall()
+    await rm(join(s.dir, 'main.js'))
+    const rb = createAddonRebase(s.deps)
+    const entry = join(s.jobRoot, 'backup', 'main.js')
+    const before = await readFile(entry, 'utf8')
+    expect(await rb.releaseStuck(s.jobId)).toEqual({ ok: false, reason: 'unknown' })
+    expect((await rb.list()).find((x) => x.id === s.jobId)?.stuck).toBe('digest-unreadable')
+    await createAddonRebase({ ...s.deps, now: () => Date.now() + 8 * DAY }).list()
+    expect(JSON.parse(await readFile(s.file, 'utf8')).txn).toBeTruthy()
+    expect(await readFile(entry, 'utf8')).toBe(before)
+  })
+  it('B4 原位和留底都没有 main.js 的无代码拓展仍可 released', async () => {
+    const s = await stuckReinstall()
+    await rm(join(s.dir, 'main.js'))
+    await rm(join(s.jobRoot, 'backup', 'main.js'))
+    expect(await createAddonRebase(s.deps).releaseStuck(s.jobId)).toEqual({ ok: true, outcome: 'released' })
+  })
+  it('⑥ 原位那份装载器的拓展闸不收(o.gate 回原因)→ 不 released', async () => {
+    const s = await stuckReinstall()
+    const rb = createAddonRebase({ ...s.deps, gate: () => 'blocked: api' })
+    expect(await rb.releaseStuck(s.jobId)).toEqual({ ok: false, reason: 'unknown' })
+    expect(JSON.parse(await readFile(s.file, 'utf8')).txn).toBeTruthy()
+  })
+  // ⑩ Codex 第 1 轮(A 节):适配那次的记录读不出来 = 不知道,不写 pendingRecords(不写 ≠ 写空);重装照旧回 records: null,渲染层走原有快照路径。
+  // 第 1 轮代码已经如此(readJson 读不出 → null → 不挂),这条是钉子。
+  it('⑩ 适配那次的记录读不出来 → 不挂 pendingRecords(不写空的),回 records: null、adapted: true', async () => {
+    const s = await adapted()
+    const records = join(s.home, 'addon-rebase', s.j.id, 'records.json')
+    await rm(records, { force: true }); await mkdir(records) // 读它 = EISDIR
+    const r = await s.rb.storeReinstall(req({ records: { [HOLD]: 'adapted-state' } }))
+    expect(r).toMatchObject({ kept: true, adapted: true, records: null })
+    if (!r.kept) throw new Error('not kept')
+    expect(await s.rb.pendingRecords()).toEqual([])
+    expect(JSON.parse(await readFile(join(s.home, 'addon-rebase', r.jobId, 'job.json'), 'utf8')).pendingRecords).toBeUndefined()
+  })
+  // ⑩(Codex R1 P1-2):同版本重装时主进程已换目录、渲染层还没把重装前的记录写回时窗口关了,记录丢失,也补不回来。现在要写回的记录
+  // (适配那次换上前的原文 + 重装开始那一刻渲染层拍的原文)和重装作业同一份 job.json 落盘(与 txn 同一次写),渲染层写回后 ack 才清;
+  // 下次启动 pendingRecords() 还拿得到。列表 / 广播不带记录原文。负对照:没有这两个口(红)。
+  it('⑩ 重装留底时要写回的记录随重装作业落盘;窗口没写回就关了 → 下次启动还在;ack 之后才清;列表 / 广播不带原文', async () => {
+    const s = await adapted()
+    const r = await s.rb.storeReinstall(req({ records: { [HOLD]: 'adapted-state' } }))
+    if (!r.kept) throw new Error('not kept')
+    const want = [{ jobId: r.jobId, addonId: FOLDER, records: { [HOLD]: 'before-swap' }, since: { [HOLD]: 'adapted-state' } }]
+    expect(await s.rb.pendingRecords()).toEqual(want)
+    const next = createAddonRebase(s.deps)
+    expect(await next.pendingRecords()).toEqual(want)
+    expect(JSON.stringify(await next.list())).not.toContain('before-swap')
+    expect(JSON.stringify(s.broadcasts)).not.toContain('before-swap')
+    expect(await next.ackPendingRecords(r.jobId)).toEqual({ ok: true })
+    expect(await next.pendingRecords()).toEqual([])
+    expect(await createAddonRebase(s.deps).pendingRecords()).toEqual([])
+    expect(await next.ackPendingRecords(r.jobId)).toEqual({ ok: false, reason: 'not-pending' })
+    expect(await next.ackPendingRecords('0123456789abcdef')).toEqual({ ok: false, reason: 'unknown' })
+  })
+  it('⑩ 没有要写回的(重装前不是适配的那份)→ 不挂;「退回重装前」之后不再给', async () => {
+    const s0 = await setup({ folder: FOLDER })
+    await put(s0.dir, { 'hand-edit.js': 'x' })
+    await s0.rb.ready()
+    const r0 = await s0.rb.storeReinstall(req({ records: { [HOLD]: 'x' } }))
+    expect(r0).toMatchObject({ kept: true, adapted: false, records: null })
+    expect(await s0.rb.pendingRecords()).toEqual([])
+    const s = await adapted()
+    const r = await s.rb.storeReinstall(req({ records: { [HOLD]: 'adapted-state' } }))
+    if (!r.kept) throw new Error('not kept')
+    expect(await s.rb.pendingRecords()).toHaveLength(1)
+    expect((await s.rb.restore(r.jobId, 'user')).ok).toBe(true)
+    expect(await s.rb.pendingRecords()).toEqual([])
+  })
   it('文件夹锁:同一个键一个接一个,不同键不挡', async () => {
     const lock = createFolderLock()
     const order: string[] = []
