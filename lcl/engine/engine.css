@@ -1121,6 +1121,8 @@ html[data-space-switch-axis='x'][data-space-switch]::view-transition-new(space-w
   width: var(--lcl-panel-w) !important; height: var(--lcl-panel-h) !important;
   box-sizing: border-box;
 }
+.dv-render-overlay[data-lcl-clip] { overflow: clip; transition: opacity var(--duration-instant) var(--ease-surface); }
+.dv-render-overlay[data-lcl-folding] { opacity: 0; pointer-events: none; }
 .dv-render-overlay[data-lcl-visible='false'] { display: none !important; visibility: hidden !important; pointer-events: none !important; }
 .dockview-theme-lcl .dv-render-overlay:is([data-lcl-loc='main'], [data-lcl-loc='bottom']) {
   padding: 0 var(--lcl-card-inset, 8px) calc(var(--lcl-card-gap-bottom, 4px) + var(--sb-h, 0px));

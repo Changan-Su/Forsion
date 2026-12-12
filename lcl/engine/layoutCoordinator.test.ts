@@ -211,3 +211,122 @@ describe('LCL real Dockview coordination', () => {
   })
 
 })
+
+describe('desktop side divider gestures', () => {
+  afterEach(() => {
+    useWorkspace.setState({ elasticSides: false, sideProfileKey: null })
+    localStorage.removeItem('lcl.sideWidth2.gesture')
+    delete document.documentElement.dataset.motionFade
+  })
+  function fixture(side: 'left' | 'right') {
+    document.documentElement.dataset.motionFade = 'on'
+    useWorkspace.setState({ sideProfileKey: 'gesture', elasticSides: true })
+    const { viewport, l, resize } = host()
+    const panel = side === 'left' ? l : api.addPanel({ id: 'r', component: 'sidebar-empty',
+      params: { __loc: 'right', __type: 'sidebar-empty' }, position: { direction: 'right' } })
+    c.refresh(false)
+    const sash = viewport.querySelector<HTMLElement>(`[data-lcl-elastic="${side}"]`)!
+    const width = () => panel.group.api.width
+    const saved = () => useWorkspace.getState().sideWidths[side]
+    const start = width(), min = side === 'left' ? 220 : 240
+    const pointer = (type: string, value: number, id = 7) => {
+      const target = type === 'pointerdown' || type === 'lostpointercapture' ? sash : window
+      target.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: id, button: 0,
+        clientX: 500 + (value - start) * (side === 'left' ? 1 : -1) }))
+    }
+    return { sash, width, saved, start, min, pointer, resize, panel }
+  }
+  for (const side of ['left', 'right'] as const) {
+    it(side + ': resists at both edges, commits only legal widths and never changes main ratios', () => {
+      const { pointer, width, saved, start, min } = fixture(side)
+      const ratios = c.exportRatios()
+      pointer('pointerdown', start)
+      pointer('pointermove', 310)
+      expect(width()).toBeCloseTo(310, 0)
+      pointer('pointermove', min - 60)
+      expect(width()).toBeCloseTo(min - 16, 0)
+      pointer('pointermove', min / 2)
+      expect(width()).toBeCloseTo(min - 18, 0)
+      expect(saved()).toBe(start)
+      pointer('pointermove', 810)
+      // Two main views need 640px. The right side also has a 240px left neighbour.
+      const max = side === 'left' ? 680 : 620
+      expect(width()).toBeCloseTo(max + 18, 0)
+      expect(api.width).toBe(1500)
+      pointer('pointerup', 810)
+      expect(width()).toBeCloseTo(max, 0)
+      expect(saved()).toBe(max)
+      expect(c.exportRatios()).toEqual(ratios)
+    })
+    it(side + ': fold is reversible while held, releasing closed preserves the previous width and view', () => {
+      const { pointer, width, saved, start, min, panel } = fixture(side)
+      pointer('pointerdown', start)
+      pointer('pointermove', 365)
+      pointer('pointermove', min / 2 - 1)
+      expect(width()).toBeCloseTo(0, 0)
+      expect(c.userResizing).toBe(true)
+      pointer('pointerup', 0, 9)
+      pointer('pointermove', min - 1)
+      expect(width()).toBeCloseTo(0, 0)
+      pointer('pointermove', min)
+      expect(width()).toBeCloseTo(min, 0)
+      pointer('pointerup', 0)
+      expect(c.visible(side)).toBe(false)
+      expect(saved()).toBe(start)
+      useWorkspace.getState().toggleSidebar(side)
+      c.refresh(false)
+      expect(api.getPanel(panel.id)).toBe(panel)
+      expect(width()).toBeCloseTo(start, 0)
+    })
+    it(side + ': arrow keys move the divider and Space uses the normal toggle', () => {
+      const { sash, width, start, saved } = fixture(side)
+      const press = (key: string) => sash.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key }))
+      press(side === 'left' ? 'ArrowRight' : 'ArrowLeft')
+      expect(width()).toBeCloseTo(start + 12, 0)
+      expect(saved()).toBe(start + 12)
+      press(' ')
+      expect(c.visible(side)).toBe(false)
+    })
+  }
+  it.each(['Escape', 'blur', 'pointercancel', 'lostpointercapture'])('cancels on %s even after a fold', action => {
+    const { pointer, width, saved, start } = fixture('left')
+    pointer('pointerdown', start)
+    pointer('pointermove', 55)
+    expect(width()).toBeCloseTo(0, 0)
+    if (action === 'Escape') window.dispatchEvent(new KeyboardEvent('keydown', { key: action }))
+    else if (action === 'blur') window.dispatchEvent(new Event('blur'))
+    else pointer(action, 55)
+    pointer('pointerup', 55)
+    expect(c.userResizing).toBe(false)
+    expect(c.visible('left')).toBe(true)
+    expect(width()).toBeCloseTo(start, 0)
+    expect(saved()).toBe(start)
+    expect(localStorage.getItem('lcl.sideWidth2.gesture')).toBeNull()
+  })
+  it('settles from the visible width, re-grabs without compounding overshoot and restores the legal minimum', () => {
+    const { pointer, width, saved, start, min } = fixture('left')
+    delete document.documentElement.dataset.motionFade
+    let frame: FrameRequestCallback | undefined
+    vi.stubGlobal('requestAnimationFrame', (f: FrameRequestCallback) => { frame = f; return 1 })
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+    pointer('pointerdown', start)
+    pointer('pointermove', min - 60)
+    const pulled = width()
+    pointer('pointerup', min - 60)
+    expect(saved()).toBe(min)
+    expect(width()).toBeCloseTo(pulled, 0)
+    frame!(performance.now() + 50)
+    const returning = width()
+    expect(returning).toBeGreaterThan(pulled)
+    expect(returning).toBeLessThan(min)
+    pointer('pointerdown', start)
+    pointer('pointermove', start - 1)
+    expect(width()).toBeCloseTo(returning - 1, 0)
+    pointer('pointermove', start - 85)
+    expect(width()).toBeGreaterThanOrEqual(min - 18)
+    pointer('pointerup', start - 85)
+    frame!(performance.now() + 225)
+    expect(width()).toBeCloseTo(min, 0)
+    expect(saved()).toBe(min)
+  })
+})
