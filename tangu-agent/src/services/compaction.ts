@@ -30,7 +30,7 @@ import { DEFAULT_COMPACTION_SETTINGS, type CompactionSettings } from './compacti
 import { historyRevision } from './historyRevision.js';
 import { declaredPersistPlaceholder } from '../tools/toolRegistry.js';
 import { NO_VISION_NOTE } from './visionService.js';
-import { TOOL_IMAGE_DESCRIPTION_FAILED } from './toolImages.js';
+import { TOOL_IMAGE_DESCRIPTION_FAILED, toolImagePlaceholder } from './toolImages.js';
 import type { ChatMessage, ThinkingLevel } from '../core/types.js';
 
 // 结构化交接(借 pi 的 checkpoint schema + Codex 的 handoff 框架):压缩摘要的消费者是「接手续做的
@@ -458,6 +458,11 @@ function transcriptEntries(msgs: ChatMessage[], fileOps: FileOps): { prevSummary
       for (const p of prev.ops.read) fileOps.read.add(p);
       for (const p of prev.ops.modified) fileOps.modified.add(p);
       prevSummary = defang(prev.stripped.trim());
+      continue;
+    }
+    const imagePlaceholder = m.role === 'user' && toolImagePlaceholder(m);
+    if (imagePlaceholder) {
+      entries.push(`[Tool images]\n${defang(imagePlaceholder)}`);
       continue;
     }
     const raw = textOf(m.content).trim();

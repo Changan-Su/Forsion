@@ -16,17 +16,20 @@
   },
   {
     "name": "phone_tap",
-    "description": "Tap an element on the user's phone screen. Pass node (an [n] handle) and obs from the LATEST observation; use x and y (screen pixels) only for something that has no handle. long:true long-presses. Returns a fresh observation of the screen after the tap. Never tap a final send / call / save / pay / submit / place order / checkout / buy / transfer / delete button, or one that goes on to it — stop and let the user press it.",
+    "description": "Tap an element on the user's phone screen. Pass node (an [n] handle) and obs from the LATEST observation; use x and y (screen pixels) with the same obs only for something that has no handle. long:true long-presses. Returns a fresh observation of the screen after the tap. Never tap a final send / call / save / pay / submit / place order / checkout / buy / transfer / delete button, or one that goes on to it — stop and let the user press it.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "node": {
           "type": "integer",
-          "description": "An [n] handle from the LATEST observation."
+          "description": "An [n] handle from the LATEST observation.",
+          "minimum": 1
         },
         "obs": {
           "type": "integer",
-          "description": "The obs number of the observation that node came from (required with node)."
+          "description": "The positive number of the latest observation. Required for both element handles and screen coordinates.",
+          "minimum": 1,
+          "maximum": 1000000000
         },
         "x": {
           "type": "integer",
@@ -41,7 +44,9 @@
           "description": "Long-press instead of tap."
         }
       },
-      "required": [],
+      "required": [
+        "obs"
+      ],
       "additionalProperties": false
     }
   },
@@ -57,11 +62,14 @@
         },
         "node": {
           "type": "integer",
-          "description": "An [n] handle from the LATEST observation."
+          "description": "An [n] handle from the LATEST observation.",
+          "minimum": 1
         },
         "obs": {
           "type": "integer",
-          "description": "The obs number of the observation that node came from (required with node)."
+          "description": "The obs number of the observation that node came from (required with node).",
+          "minimum": 1,
+          "maximum": 1000000000
         },
         "append": {
           "type": "boolean",
@@ -91,11 +99,14 @@
         },
         "node": {
           "type": "integer",
-          "description": "An [n] handle from the LATEST observation."
+          "description": "An [n] handle from the LATEST observation.",
+          "minimum": 1
         },
         "obs": {
           "type": "integer",
-          "description": "The obs number of the observation that node came from (required with node)."
+          "description": "The obs number of the observation that node came from (required with node).",
+          "minimum": 1,
+          "maximum": 1000000000
         }
       },
       "required": [

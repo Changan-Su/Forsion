@@ -211,7 +211,7 @@ dataSync 前台服务**(`LiveIslandService`,有 run 在跑时由 `mobile/src/liv
 
 ### 9.2 握手与调用
 
-每个 run 首次使用时依次发 `initialize` (协议 `2025-06-18`)、无 id 的 `notifications/initialized`、
+每个用户轮首次使用时依次发 `initialize` (协议 `2025-06-18`)、无 id 的 `notifications/initialized`、
 `tools/list`，之后用 `tools/call`。请求 id 为独立随机字符串。通知只返回传输层 `ok:true`。
 其余成功传输的 `text` 为完整 JSON-RPC 响应，必须核对 id 和版本。引擎校验
 [共享工具定义](../src/contracts/phoneMcp.json)的名称与输入结构，忽略设备额外提供的工具及提示。
@@ -227,14 +227,14 @@ dataSync 前台服务**(`LiveIslandService`,有 run 在跑时由 `mobile/src/liv
 | 工具 | 行为 |
 |---|---|
 | `phone_observe` | 读取前台应用和元素，仅在文字不足时请求 `screenshot:true` |
-| `phone_tap` | 优先 `node,obs`，无句柄时可用 `x,y`，支持 `long` |
+| `phone_tap` | 优先 `node,obs`，无句柄时可用 `x,y,obs`，支持 `long` |
 | `phone_type` | 指定文本框或使用当前焦点，`text` 最长 5000 字符，支持 `append`，不自动提交 |
 | `phone_scroll` | `direction` 取上下左右，可指定滚动区域 |
 | `phone_key` | `back`、`home`、`recents`、`notifications` |
 
 ### 9.3 观察与隐私
 
-变更后返回新观察。最多 250 个元素、12000 字符。使用编号 `[n]` 时必须附上该屏幕的 `obs`。
+变更后返回新观察。最多 250 个元素、12000 字符。使用编号 `[n]` 或屏幕坐标时必须附上该屏幕的正整数 `obs`。
 原生可按节点签名重新匹配并在首行报告 `n12 (obs 6) re-bound to n15`。无法唯一匹配时重新观察。
 第三方文字放入 `<phone_data>`，中和尖括号并明确标为不可信。截图走 `collectImage` 的不可信路径。
 成功结果仅在本轮模型上下文提供原始屏幕文本，工具记录使用 `persistPlaceholder`。失败不转交屏幕、
@@ -248,7 +248,7 @@ dataSync 前台服务**(`LiveIslandService`,有 run 在跑时由 `mobile/src/liv
 
 ### 9.5 同意、停止与超时
 
-授权只属于当前引擎和 run，最长 10 分钟。每个屏幕动作都先经原生授权检查，再由主包确认
+授权只属于当前引擎、run 和用户轮，最长 10 分钟。每个屏幕动作都先经原生授权检查，再由主包确认
 `commit`，随后交给伴随包执行。界面保留停止入口。引擎对握手消息给 10 秒执行时间，
 对每次工具调用给 90 秒，包含用户阅读确认的时间。领取前与领取后的中止语义沿用 §3.4。
 
@@ -261,4 +261,5 @@ dataSync 前台服务**(`LiveIslandService`,有 run 在跑时由 `mobile/src/liv
 ### 9.7 生命周期
 
 主包以当前本地令牌的摘要和 run id 绑定任务。切换账号、关闭开关或结束任务时取消对应控制。
-引擎只在该次运行的冻结能力对象上关联握手状态，不在跨任务缓存保存屏幕或截图。
+引擎以当前用户轮的 `userTurnSignal` 关联握手状态。用户插话立即使原信号失效，插话应用前不再发起动作。
+即使「另起话题」保留原 run id，下一轮仍会重新发送 `initialize`，由原生撤销旧授权。引擎不跨轮缓存屏幕或截图。

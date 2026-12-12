@@ -42,6 +42,7 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -261,15 +262,14 @@ public class PhoneControlPlugin extends Plugin {
         hands().configure(o.toString());
     }
 
-    private final PhoneMcpServer server = new PhoneMcpServer();
+    private final PhoneMcpServer server = new PhoneMcpServer(id -> {
+        if (hands != null) hands.endRun(id);
+    });
 
     @PluginMethod
     public void endRun(PluginCall call) {
         String id = call.getString("runId");
-        if (id != null) {
-            server.end(id);
-            if (hands != null) hands.endRun(id);
-        }
+        if (id != null) server.end(id);
         call.resolve();
     }
 
@@ -329,7 +329,7 @@ public class PhoneControlPlugin extends Plugin {
         // T2 屏幕操作:转交伴随包(不受前台约束,受租约 + 策略约束)。走 lease → commit → run 两段(契约 §9.5)。
         if ("mcp".equals(cmd.op)) {
             return server.dispatch(cmd, wire.accountKey(), () -> getContext().getAssets().open("phoneMcp.json"),
-                action -> uiOp(action, deadline, wire, nonce));
+                (action, active) -> uiOp(action, deadline, wire, nonce, active));
         }
         PhoneVerbs.Plan plan;
         try {
@@ -456,7 +456,7 @@ public class PhoneControlPlugin extends Plugin {
      * 一条 T2 op 的两段流程:lease(判租约,首条弹浮层)→(needsCommit 时)commit → run(执行 + 回新 observation)。
      * ⚠️ 只有主包能 claim / commit;伴随包做浮层与执行。deadline(elapsedRealtime)一并传入,两进程同一时钟。
      */
-    private JSONObject uiOp(PhoneVerbs.Command cmd, long deadline, PhoneClaim wire, String nonce) throws Exception {
+    private JSONObject uiOp(PhoneVerbs.Command cmd, long deadline, PhoneClaim wire, String nonce, BooleanSupplier active) throws Exception {
         HandsClient hc = hands();
         switch (hc.state()) {
             case MISSING: return fail("hands_missing", "The companion app (Forsion Hands) is not installed on this phone.");
@@ -473,11 +473,13 @@ public class PhoneControlPlugin extends Plugin {
         try {
             if (!isEnabled()) return disabled();
             if (expired(deadline)) return null;
+            // Waiting for the lane can outlive the task. Recheck before any permission UI.
+            if (!active.getAsBoolean() || !wire.commit(nonce) || expired(deadline)) return null;
             // 账号键(§9.5 / §9.7):伴随包的租约认它,换号后的第一条 T2 op 一定重新弹同意。只给 token 的摘要,不给 token。
             String acct = wire.accountKey();
             if (acct == null) return fail("error", "The phone engine is no longer running.");
             // lease 阶段:租约期内直接放行;否则弹浮层等用户(浮层到期自动关 = declined)。
-            JSONObject lease = execHands(hc, stage("lease", cmd, deadline).put("acct", acct));
+            JSONObject lease = execHands(hc, active, stage("lease", cmd, deadline).put("acct", acct));
             if (lease == null) return fail("error", "The companion app did not respond.");
             if (lease.optBoolean("expired", false)) return null;
             if (!lease.optBoolean("granted", false)) {
@@ -485,15 +487,15 @@ public class PhoneControlPlugin extends Plugin {
                 return fail(code, uiCodeMessage(code));
             }
             // A valid lease does not replace the engine's check that this action is still pending.
-            if (expired(deadline) || !wire.commit(nonce) || expired(deadline)) {
-                hc.endRun(cmd.runId);
+            if (!active.getAsBoolean() || expired(deadline) || !wire.commit(nonce) || expired(deadline)) {
+                if (active.getAsBoolean()) hc.endRun(cmd.runId);
                 return null;
             }
             // ⚠️ 发 run 之前再认一次开关(09-26 评审 P1):等浮层 / commit 的这段时间里用户可能关了开关 ——
             //    关开关会 cancelAll,但那一发可能输给这里;伴随包的撤销代数兜住它那一侧,这里兜住主包这一侧。
             if (!isEnabled()) return disabled();
             // run 阶段
-            JSONObject res = execHands(hc, stage("run", cmd, deadline).put("acct", acct));
+            JSONObject res = execHands(hc, active, stage("run", cmd, deadline).put("acct", acct));
             if (res == null) return fail("error", "The companion app did not respond.");
             if (res.optBoolean("expired", false)) return null;
             // 截图回填:伴随包只给 token,字节经管道单独拉,base64 成 data URI(引擎按 image 消毒,上限 2.5MB)。
@@ -510,8 +512,8 @@ public class PhoneControlPlugin extends Plugin {
     }
 
     /** hc.exec 的 JSON 封装:null(绑不上 / binder 死)→ null。 */
-    private static JSONObject execHands(HandsClient hc, JSONObject stageJson) {
-        String out = hc.exec(stageJson.toString());
+    private static JSONObject execHands(HandsClient hc, BooleanSupplier active, JSONObject stageJson) {
+        String out = hc.exec(stageJson.toString(), active);
         if (out == null) return null;
         try {
             return new JSONObject(out);

@@ -1,4 +1,4 @@
-/** A run-scoped MCP client for the embedded Android server. The transport has no listening socket:
+/** A user-turn-scoped MCP client for the embedded Android server. The transport has no listening socket:
  * each JSON-RPC message is a separately claimed client_cmd, including the initialized notification.
  * The synchronous tool registry and the APK share the same manifest. Never load arbitrary tools,
  * instructions or descriptions from the device into a model session. */
@@ -58,24 +58,26 @@ async function initialize(send: Send, signal?: AbortSignal): Promise<ClientActio
   return { ok: true };
 }
 
-// agentLoop freezes a fresh capability array per run. Its identity survives execution-context copies
-// and its lifetime bounds the cache, even if a run is interrupted. No screen data is cached here.
-const sessions = new WeakMap<readonly string[], { runId: string; ready: Promise<ClientActionResult> }>();
+// A new topic can keep the same run ID. agentLoop aborts the previous turn immediately on user
+// input and supplies no signal until that input is consumed. Reinitialize to revoke the old lease.
+const sessions = new WeakMap<AbortSignal, { runId: string; ready: Promise<ClientActionResult> }>();
 
 export async function callPhoneMcp(ctx: ToolContext, name: string, args: Record<string, unknown>): Promise<ClientActionResult> {
-  const { requestClientAction: send, clientCapabilities: caps, runId } = ctx;
-  if (!runId || !caps || !send || !manifest.some(tool => tool.name === name)) return invalid;
-  const signal = ctx.signal && ctx.userTurnSignal ? AbortSignal.any([ctx.signal, ctx.userTurnSignal]) : ctx.signal ?? ctx.userTurnSignal;
-  let session = sessions.get(caps);
+  const { requestClientAction: send, userTurnSignal: turn, runId } = ctx;
+  if (!runId || !ctx.clientCapabilities || !send || !manifest.some(tool => tool.name === name)) return invalid;
+  if (!turn || turn.aborted || ctx.signal?.aborted) return failure('aborted');
+  const signal = ctx.signal ? AbortSignal.any([ctx.signal, turn]) : turn;
+  let session = sessions.get(turn);
   if (!session || session.runId !== runId) {
     session = { runId, ready: initialize(send, signal) };
-    sessions.set(caps, session);
+    sessions.set(turn, session);
   }
   const ready = await session.ready;
   if (!ready.ok) {
-    sessions.delete(caps);
+    sessions.delete(turn);
     return ready;
   }
+  if (signal.aborted) return failure('aborted');
   const reply = await request(send, 'tools/call', { name, arguments: args }, signal);
   if ('failure' in reply) return reply.failure;
   const { content, isError, structuredContent } = reply.result;

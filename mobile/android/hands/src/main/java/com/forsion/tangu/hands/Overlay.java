@@ -55,7 +55,7 @@ final class Overlay {
      * 租约同意浮层。阻塞调用线程(binder)直到用户点选、到本地期限(deadline,elapsedRealtime 口径)、或被 cancelConsent 撤销。
      * 允许 → true;拒绝 / 到期自动关闭 / 被撤销 → false。
      */
-    boolean showLeaseConsent(String title, String body, String allow, String deny, long deadline) {
+    boolean showLeaseConsent(String title, String body, String allow, String deny, long deadline, java.util.function.BooleanSupplier stillWanted) {
         Context c = ctx();
         WindowManager wm = wm();
         if (c == null || wm == null) return false;
@@ -123,6 +123,10 @@ final class Overlay {
                 lp.width = WindowManager.LayoutParams.MATCH_PARENT;
                 lp.height = WindowManager.LayoutParams.MATCH_PARENT;
                 lp.gravity = Gravity.CENTER;
+                if (w.isDone() || !stillWanted.getAsBoolean()) {
+                    w.finish(false);
+                    return;
+                }
                 consentView = scrim;
                 wm.addView(scrim, lp);
             } catch (RuntimeException e) {

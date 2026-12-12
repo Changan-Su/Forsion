@@ -40,14 +40,16 @@ final class HandsVerbs {
         final long deadline;
         final String runId;
         final String owner;
+        final long generation;
 
-        Cmd(String stage, String op, JSONObject args, long deadline, String acct, String runId) {
+        Cmd(String stage, String op, JSONObject args, long deadline, String acct, String runId, long generation) {
             this.stage = stage;
             this.op = op;
             this.args = args;
             this.deadline = deadline;
             this.runId = runId;
             this.owner = acct + "/" + runId;
+            this.generation = generation;
         }
     }
 
@@ -71,7 +73,9 @@ final class HandsVerbs {
             String acct = acct(o.getString("acct"));
             String runId = o.getString("runId");
             if (acct == null || !runId.matches("[A-Za-z0-9._:-]{1,128}") || ".".equals(runId) || "..".equals(runId)) return null;
-            return new Cmd(stage, op, o.getJSONObject("args"), o.getLong("deadline"), acct, runId);
+            Object revision = o.opt("generation");
+            if (!(revision instanceof Integer || revision instanceof Long) || o.getLong("generation") < 0) return null;
+            return new Cmd(stage, op, o.getJSONObject("args"), o.getLong("deadline"), acct, runId, o.getLong("generation"));
         } catch (JSONException e) {
             return null;
         }
@@ -123,7 +127,7 @@ final class HandsVerbs {
     static boolean validArgs(String op, JSONObject a) {
         boolean node = a.has("node");
         boolean observed = a.has("obs");
-        if (observed && (obs(a) < 0 || obs(a) > 1_000_000_000)) return false;
+        if (observed && (obs(a) <= 0 || obs(a) > 1_000_000_000)) return false;
         if (node && (!observed || handle(a) <= 0)) return false;
         if (!node && observed && !"tap".equals(op)) return false;
         int count = (node ? 1 : 0) + (observed ? 1 : 0);
@@ -131,6 +135,7 @@ final class HandsVerbs {
             case "observe":
                 return a.length() == 0 || (a.length() == 1 && a.opt("screenshot") instanceof Boolean);
             case "tap":
+                if (!observed) return false;
                 if (a.opt("long") instanceof Boolean) count++;
                 if (!node) {
                     Integer x = intOrNull(a, "x"), y = intOrNull(a, "y");
@@ -150,7 +155,7 @@ final class HandsVerbs {
     }
 
     static boolean staleCoordinates(JSONObject a, int currentObs) {
-        return a.has("obs") && (currentObs < 0 || obs(a) != currentObs);
+        return currentObs <= 0 || obs(a) != currentObs;
     }
 
     static boolean boolArg(JSONObject a, String key) {

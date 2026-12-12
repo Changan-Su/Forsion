@@ -3666,6 +3666,17 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // phone_observe 的截图带 `untrusted` 前言(别的 App 的屏幕),物化时单独成条、标不可信(toolImages.ts)。
     const pendingToolImages: ToolImage[] = [];
     const MAX_TOOL_IMAGES_PER_ROUND = 8;
+    // Bind the declaring tool per call (parallel calls share toolCtx). A screenshot may become a user-role
+    // transcript after its tool result, so its persistence policy must travel with the image.
+    const imageCollector = (toolName?: string): NonNullable<ToolContext['collectImage']> => (img) => {
+      if (!img || typeof img.url !== 'string' || !img.url || pendingToolImages.length >= MAX_TOOL_IMAGES_PER_ROUND) return false;
+      pendingToolImages.push({
+        url: img.url,
+        untrusted: typeof img.untrusted === 'string' ? img.untrusted : undefined,
+        persistPlaceholder: toolName ? declaredPersistPlaceholder(toolName) : undefined,
+      });
+      return true;
+    };
     // 仍带着图上 wire 的工具图消息(最近几条;更早的已换成占位,见 toolImageWindow.ts)。
     const liveToolImageTurns: ChatMessage[] = [];
     let noVisionNoteSent = false; // 「你看不到图」的说明每个 run 只补一次(见 visionService.NO_VISION_NOTE)
@@ -3737,13 +3748,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       ...(clientCapabilities?.length ? { requestClientAction: makeClientActionRequester({ runId, sessionId, caps: clientCapabilities, runSignal: ac.signal }) } : {}),
       // 激活的 agent 定义 slug → start_discussion 的「分身」据此取主 agent 人设(memScopeSlug 可能是共用默认,不可混用)。
       agentSlug: activeAgentSlug,
-      collectImage: (img) => {
-        if (img && typeof img.url === 'string' && img.url && pendingToolImages.length < MAX_TOOL_IMAGES_PER_ROUND) {
-          pendingToolImages.push({ url: img.url, ...(typeof img.untrusted === 'string' && img.untrusted ? { untrusted: img.untrusted } : {}) });
-          return true;
-        }
-        return false;
-      },
+      collectImage: imageCollector(),
       displayFile: (item) => {
         if (item && typeof item.name === 'string' && (item.path || item.dataUrl) && pendingDisplayFiles.length < MAX_DISPLAY_FILES_PER_RUN) {
           pendingDisplayFiles.push(item);
@@ -4012,7 +4017,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // however, cannot inherit the next turn's live signal when a parked call resumes.
       const currentApproval = approvedTurn === undefined || approvedTurn === turn;
       const userTurnSignal = currentApproval ? (turn ? scope.lifetime.signal : undefined) : AbortSignal.abort();
-      const executionContext = { ...toolCtx, userTurnId: currentApproval ? turn : undefined, userTurnSignal, userConfirmedCall: !!turn && turn === approvedTurn, ...(execCall.function.name === 'web_search' ? { modelId: searchModelId } : {}), toolCallId: call.id, expectSite, ...(writeProtect ? { writeProtectShell: true } : {}), ...(ptc ? { ptcRead: true, signal: ptc.signal } : handoffAllowed() ? { steerHandoff } : {}) };
+      const executionContext = { ...toolCtx, collectImage: imageCollector(execCall.function.name), userTurnId: currentApproval ? turn : undefined, userTurnSignal, userConfirmedCall: !!turn && turn === approvedTurn, ...(execCall.function.name === 'web_search' ? { modelId: searchModelId } : {}), toolCallId: call.id, expectSite, ...(writeProtect ? { writeProtectShell: true } : {}), ...(ptc ? { ptcRead: true, signal: ptc.signal } : handoffAllowed() ? { steerHandoff } : {}) };
       const result = await executeTool(execCall, executionContext);
       if (result.metadata?.credentialReadDenied === true) amadeusWorkRejected = true;
       if (result.isError && !amadeusWork &&

@@ -77,6 +77,7 @@ public final class HandsBridgeService extends Service {
     private int obsCounter;
     private volatile int currentObs = -1;
     private volatile List<ShotGuard.Key> observedWindows = Collections.emptyList();
+    private volatile int observedFront = -1;
     private final Map<Integer, List<Sig>> obsHistory = Collections.synchronizedMap(new LinkedHashMap<Integer, List<Sig>>(16, 0.75f, false) {
         @Override protected boolean removeEldestEntry(Map.Entry<Integer, List<Sig>> e) {
             return size() > 8;
@@ -201,6 +202,7 @@ public final class HandsBridgeService extends Service {
             o.put("proto", PROTO);
             o.put("a11yEnabled", HandsAccessibilityService.getInstance() != null);
             o.put("leased", lease.active(SystemClock.elapsedRealtime()));
+            o.put("generation", lease.gen());
         } catch (JSONException ignored) {
             // 固定键,不会抛
         }
@@ -228,18 +230,24 @@ public final class HandsBridgeService extends Service {
         long now = SystemClock.elapsedRealtime();
         if (now >= cmd.deadline) return expired(); // 已过期:别弹一个 wait=0 的浮层
         if (locked()) return leaseJson(false, false, "locked");
-        if (lease.valid(now, cmd.owner) && overlay.hasPill()) return leaseJson(true, true, null);
+        // Cancel can overtake the outgoing binder request after the app releases its monitor.
+        if (lease.gen() != cmd.generation) return leaseJson(false, false, "lease_declined");
+        if (lease.valid(now, cmd.owner, cmd.generation) && overlay.hasPill()) return leaseJson(true, true, null);
         // A competing request must not replace an existing task or its stop button.
         if (lease.busy(now, cmd.owner)) return leaseJson(false, false, "busy");
-        if (lease.until() != 0) revokeLease();
+        if (lease.until() != 0) {
+            revokeLease();
+            return leaseJson(false, false, "lease_declined");
+        }
         clearObservations();
         Map<String, String> s = strings;
         if (s == null) return leaseJson(false, false, "error"); // 未配置文案:不弹无字浮层
         // ⚠️ 弹浮层之前记下撤销代数:等用户的这段时间里 cancelAll / 急停 / 关服务跑过,这次「允许」作废(09-26 评审 P1)。
-        long gen = lease.gen();
+        long gen = cmd.generation;
         String title = s.get("leaseTitle");
         String body = HandsVerbs.fillMinutes(s.get("leaseBody"), (int) (LeaseState.LEASE_MS / 60000));
-        boolean granted = overlay.showLeaseConsent(title, body, s.get("leaseAllow"), s.get("leaseDeny"), cmd.deadline);
+        boolean granted = overlay.showLeaseConsent(title, body, s.get("leaseAllow"), s.get("leaseDeny"), cmd.deadline,
+            () -> lease.gen() == gen && !locked() && SystemClock.elapsedRealtime() < cmd.deadline);
         if (!granted) return leaseJson(false, false, "lease_declined");
         long after = SystemClock.elapsedRealtime();
         if (locked()) return leaseJson(false, false, "locked");
@@ -259,7 +267,7 @@ public final class HandsBridgeService extends Service {
         if (op == null || !HandsVerbs.OPS.contains(op)) return err("error", "Unsupported screen op.");
         if (locked()) return err("locked", "The screen is off or locked.");
         // 本条 op 开始时的撤销代数:之后每个闸都比它,被撤过(哪怕随即又同意了)就停。
-        long gen = lease.gen();
+        long gen = cmd.generation;
         String g = gate(cmd, gen);
         if (g != null) return g;
         try {
@@ -399,7 +407,7 @@ public final class HandsBridgeService extends Service {
                     expectWin = target.windowId(); // 兜底手势必须仍落在目标所在的窗口上
                 } else {
                     if (HandsVerbs.staleCoordinates(cmd.args, currentObs)
-                            || (cmd.args.has("obs") && !observedWindows.equals(snap.keys()))) {
+                            || observedFront != snap.front.id || !observedWindows.equals(snap.keys())) {
                         return err("stale_handle", "Those coordinates refer to an earlier screen. Observe again.");
                     }
                     Integer xi = HandsVerbs.intOrNull(cmd.args, "x"), yi = HandsVerbs.intOrNull(cmd.args, "y");
@@ -541,6 +549,7 @@ public final class HandsBridgeService extends Service {
         TreeSerializer.Result r = serialize(svc, snap, obs);
         currentObs = obs;
         observedWindows = snap.keys();
+        observedFront = snap.front.id;
         obsHistory.put(obs, r.sigs);
         return r;
     }
@@ -635,6 +644,7 @@ public final class HandsBridgeService extends Service {
     private void clearObservations() {
         currentObs = -1;
         observedWindows = Collections.emptyList();
+        observedFront = -1;
         obsHistory.clear();
         clearShot();
     }

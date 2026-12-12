@@ -18,7 +18,7 @@ import java.util.Map;
 public class HandsVerbsTest {
 
     private JSONObject command(String stage) throws Exception {
-        return new JSONObject().put("stage", stage).put("op", "tap").put("deadline", 123)
+        return new JSONObject().put("stage", stage).put("generation", 7).put("op", "tap").put("deadline", 123)
             .put("runId", "run-1").put("acct", "0123456789abcdef0123456789abcdef")
             .put("args", new JSONObject().put("node", 3).put("obs", 7));
     }
@@ -29,6 +29,11 @@ public class HandsVerbsTest {
         assertNotNull(lease);
         assertEquals("lease", lease.stage);
         assertEquals(123, lease.deadline);
+        assertEquals(7, lease.generation);
+        JSONObject missing = command("lease");
+        missing.remove("generation");
+        assertNull(HandsVerbs.parse(missing.toString()));
+        assertNull(HandsVerbs.parse(command("run").put("generation", -1).toString()));
         HandsVerbs.Cmd run = HandsVerbs.parse(command("run").toString());
         assertNotNull(run);
         assertEquals("tap", run.op);
@@ -39,6 +44,19 @@ public class HandsVerbsTest {
         assertNull(HandsVerbs.parse(command("run").put("op", "launch").toString()));
         assertNull(HandsVerbs.parse("not json"));
         assertNull(HandsVerbs.parse(null));
+    }
+
+    @Test
+    public void cancellationOvertakingBinderRequestCannotAuthorizeButSameRunCanStartNewTopic() throws Exception {
+        LeaseState state = new LeaseState();
+        JSONObject request = command("lease").put("generation", state.gen());
+        state.revoke();
+        HandsVerbs.Cmd stale = HandsVerbs.parse(request.toString());
+        assertTrue(!state.grantIf(stale.generation, 1, stale.deadline, stale.owner));
+        HandsVerbs.Cmd fresh = HandsVerbs.parse(request.put("generation", state.gen()).toString());
+        assertEquals(stale.runId, fresh.runId);
+        assertTrue(state.grantIf(fresh.generation, 2, fresh.deadline, fresh.owner));
+        assertTrue(!state.valid(3, stale.owner, stale.generation));
     }
 
     @Test
@@ -113,10 +131,12 @@ public class HandsVerbsTest {
     }
 
     @Test
-    public void coordinatesAcceptOnlyCurrentObservationWhenProvided() throws Exception {
+    public void coordinatesRequirePositiveCurrentObservation() throws Exception {
         JSONObject xy = new JSONObject().put("x", 540).put("y", 610);
-        assertTrue(HandsVerbs.validArgs("tap", xy));
-        assertTrue(!HandsVerbs.staleCoordinates(xy, -1));
+        assertTrue(!HandsVerbs.validArgs("tap", xy));
+        assertTrue(HandsVerbs.staleCoordinates(xy, 7));
+        assertTrue(!HandsVerbs.validArgs("tap", xy.put("obs", 0)));
+        assertTrue(HandsVerbs.staleCoordinates(xy, 0));
         assertTrue(HandsVerbs.validArgs("tap", xy.put("obs", 7)));
         assertTrue(!HandsVerbs.staleCoordinates(xy, 7));
         assertTrue(HandsVerbs.staleCoordinates(xy, 8));

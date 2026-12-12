@@ -88,7 +88,8 @@ describe('toolImageMessages × MCP 前言', () => {
   it('装配钉子:agentLoop 经 toolImageMessages 物化,且 collectImage 把 untrusted 带进待物化队列', () => {
     const src = readFileSync(new URL('./agentLoop.ts', import.meta.url), 'utf8');
     expect(src).toMatch(/workingMessages\.push\(\.\.\.await toolImageMessages\(imgs, needDescribe/);
-    expect(src).toMatch(/pendingToolImages\.push\(\{ url: img\.url, \.\.\.\(typeof img\.untrusted === 'string' && img\.untrusted \? \{ untrusted: img\.untrusted \} : \{\}\) \}\)/);
+    expect(src).toContain('collectImage: imageCollector(execCall.function.name)');
+    expect(src).toMatch(/pendingToolImages\.push\(\{[^}]*untrusted: typeof img\.untrusted[^}]*persistPlaceholder: toolName \? declaredPersistPlaceholder\(toolName\)/);
     // 旧的整批一条、不分可信与否的物化不许回来
     expect(src).not.toMatch(/toImageParts\('\(The images read by the tools above are shown below; analyze them accordingly\)', imgs\)/);
   });

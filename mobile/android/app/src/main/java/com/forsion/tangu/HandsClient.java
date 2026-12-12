@@ -19,6 +19,7 @@ import org.json.JSONObject;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 /**
  * 主包对伴随包(com.forsion.tangu.hands)的客户端(手机操控 T2,契约 §9.1)。
@@ -46,6 +47,7 @@ final class HandsClient {
     // Only Hands actions enter this lane. T1 commands and unrelated run completions never replace it.
     private volatile String driverRunId;
     private boolean awaitingConsent;
+    private long leaseGeneration = -1;
     private volatile boolean closed;
     private volatile CountDownLatch bindLatch;
     /** 欠伴随包的 cancelAll(没绑上时记账,绑上 / 转交前先还)。 */
@@ -211,7 +213,7 @@ final class HandsClient {
     // ───────────────────────────── 转交指令 ─────────────────────────────
 
     /** 转交一条 exec(lease / run)。绑不上 / binder 死 → null(调用方回 error)。 */
-    String exec(String json) {
+    String exec(String json, BooleanSupplier active) {
         if (!ensureBound(2000)) return null;
         IHands b = binder;
         if (b == null) return null;
@@ -224,21 +226,27 @@ final class HandsClient {
             String runId = request.getString("runId");
             boolean lease = "lease".equals(request.getString("stage"));
             synchronized (this) {
-                if (closed) return null;
+                if (closed || !active.getAsBoolean()) return null;
                 if (lease) {
+                    JSONObject status = new JSONObject(b.status());
                     if (awaitingConsent || (driverRunId != null && !runId.equals(driverRunId)
-                            && new JSONObject(b.status()).getBoolean("leased"))) {
+                            && status.getBoolean("leased"))) {
                         return new JSONObject().put("granted", false).put("code", "busy").toString();
                     }
+                    if (!active.getAsBoolean()) return null;
+                    leaseGeneration = status.getLong("generation");
                     awaitingConsent = true;
                     driverRunId = runId;
                 }
                 if (!runId.equals(driverRunId)) return null;
+                // Carry the same generation across consent and execution. A cancel that wins the IPC race
+                // invalidates both stages in the companion before any UI or action is dispatched.
+                request.put("generation", leaseGeneration);
             }
             // Never hold the monitor over IPC. endRun and the physical stop button must interrupt consent.
             String result;
             try {
-                result = b.exec(json);
+                result = b.exec(request.toString());
             } finally {
                 if (lease) synchronized (this) { awaitingConsent = false; }
             }
@@ -328,6 +336,7 @@ final class HandsClient {
 
     synchronized void cancelAll() {
         driverRunId = null;
+        leaseGeneration = -1;
         pendingCancel.owe();
         IHands b = binder;
         if (b != null && !pendingCancel.settle(() -> sendCancel(b))) dropBinder();

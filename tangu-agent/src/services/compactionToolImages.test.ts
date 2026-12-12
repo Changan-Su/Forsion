@@ -36,6 +36,25 @@ async function transcriptOf(imageMsgs: ChatMessage[]): Promise<string> {
 }
 
 describe('buildTranscript × toolImages 物化消息', () => {
+  it('keeps private screen transcriptions in the live turn only, even alongside images with the same preface', async () => {
+    const privateText = 'PRIVATE_SCREEN_42';
+    const placeholder = '[Mobile Use screen omitted. Observe again before acting.]';
+    const untrusted = 'Screen captured from another app.';
+    const images = await toolImageMessages([
+      { url: A, untrusted, persistPlaceholder: placeholder },
+      { url: B, untrusted },
+    ], async batch => batch.map(i => i.url === A ? privateText : 'public diagram').join(' '));
+    expect(JSON.stringify(images)).toContain(privateText);
+    expect(JSON.stringify(images)).not.toContain(placeholder);
+    // The associated tool call may already have left the compaction range.
+    const transcript = buildTranscript(images.slice(), fresh(), 100_000).text;
+    expect(transcript).not.toContain(privateText);
+    expect(transcript).toContain(placeholder);
+    expect(transcript).toContain('public diagram');
+    expect(transcript).not.toContain('[User]');
+  });
+
+
   it('不可信三种形态(转写 / 转写失败 / 直接送图)都不标 [User],标成不可信工具数据;真正的用户那条照旧 [User]', async () => {
     const forms: ChatMessage[][] = [
       await toolImageMessages([{ url: B, untrusted: MCP_IMAGE_PREFACE }], async () => INJ),

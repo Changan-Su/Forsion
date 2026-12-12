@@ -75,7 +75,15 @@ describe('参数 → 原生 op(契约 §9.2)', () => {
   it('tap:句柄必须带 obs;坐标 x/y 成对;两者恰给其一;long 只在 true 时带', () => {
     expect(ok(mapTap({ node: 3, obs: 7 }))).toEqual({ op: 'tap', args: { node: 3, obs: 7 } });
     expect(ok(mapTap({ node: '3', obs: '7', long: true }))).toEqual({ op: 'tap', args: { node: 3, obs: 7, long: true } }); // 数字串宽松收
-    expect(ok(mapTap({ x: 540, y: 610 }))).toEqual({ op: 'tap', args: { x: 540, y: 610 } });
+    for (const obs of [undefined, null, 0, '0', -1, 1.5]) {
+      expect(rejected(mapTap({ x: 540, y: 610, obs }))).toMatch(/"obs" must be/);
+      expect(rejected(mapTap({ node: 3, obs }))).toMatch(/"obs" is required/);
+      expect(rejected(mapType({ text: 'x', node: 3, obs }))).toMatch(/"obs" is required/);
+      expect(rejected(mapScroll({ direction: 'up', node: 3, obs }))).toMatch(/"obs" is required/);
+    }
+    const tap = PHONE_MCP_TOOLS.find(t => t.name === 'phone_tap')!;
+    expect(tap.inputSchema.required).toContain('obs');
+    expect(tap.inputSchema.properties.obs?.minimum).toBe(1);
     expect(ok(mapTap({ x: 540, y: 610, obs: 7 }))).toEqual({ op: 'tap', args: { x: 540, y: 610, obs: 7 } });
     expect(rejected(mapTap({ node: 3 }))).toMatch(/"obs" is required with "node"[^]*Nothing was tapped/);
     expect(rejected(mapTap({}))).toMatch(/either node \(with obs\) or x and y/);
@@ -168,7 +176,7 @@ describe('经 registry.executeTool(假手机)', () => {
   const images: Array<{ url: string; name?: string; untrusted?: string }> = [];
   const ctx: ToolContext = {
     userId: 'u1', sessionId: 's1', appId: cloud.appId, profile: cloud, execMode: 'sandbox', runId: 'r1',
-    client: 'mobile/2.12.0', clientCapabilities: [PHONE_INTENTS, PHONE_HANDS],
+    client: 'mobile/2.12.0', clientCapabilities: [PHONE_INTENTS, PHONE_HANDS], userTurnSignal: new AbortController().signal,
     requestClientAction: async (req, opts) => { sent.push({ req, opts }); return rpcResult(req, () => answer(req)); },
     collectImage: (img) => { images.push(img); },
   };
@@ -231,7 +239,7 @@ describe('经 registry.executeTool(假手机)', () => {
       ['tools/call', 'rpc error'],
     ] as const) {
       const methods: unknown[] = [];
-      const c: ToolContext = { ...ctx, clientCapabilities: [PHONE_HANDS], requestClientAction: async req => {
+      const c: ToolContext = { ...ctx, userTurnSignal: new AbortController().signal, clientCapabilities: [PHONE_HANDS], requestClientAction: async req => {
         const { id, method } = req.args!;
         methods.push(method);
         if (method !== stage) return rpcResult(req, () => ({ ok: true }));
@@ -248,6 +256,22 @@ describe('经 registry.executeTool(假手机)', () => {
     }
   });
 
+  it('同 run 的新话题重新握手，已失效和插话待应用期间均不发动作', async () => {
+    answer = () => ({ ok: true, text: TREE });
+    const first = new AbortController();
+    const next = new AbortController();
+    const original = { ...ctx, userTurnSignal: first.signal };
+    const start = sent.length;
+    expect((await call('phone_observe', {}, original)).isError).toBe(false);
+    expect((await call('phone_tap', { x: 1, y: 2, obs: 7 }, original)).isError).toBe(false);
+    first.abort();
+    expect((await call('phone_observe', {}, original)).isError).toBe(true);
+    expect((await call('phone_observe', {}, { ...ctx, userTurnSignal: undefined })).isError).toBe(true);
+    expect((await call('phone_observe', {}, { ...ctx, userTurnSignal: next.signal })).isError).toBe(false);
+    const handshake = ['initialize', 'notifications/initialized', 'tools/list'];
+    expect(sent.slice(start).map(s => s.req.args?.method)).toEqual([...handshake, 'tools/call', 'tools/call', ...handshake, 'tools/call']);
+  });
+
   it('每次 run 重新握手;未请求截图则不转发,屏幕内容解码后再次清理控制符', async () => {
     answer = () => ({ ok: true, text: TREE + '\nunsafe\u202econtent', image: 'data:image/png;base64,AAAA' });
     const start = sent.length;
@@ -261,7 +285,7 @@ describe('经 registry.executeTool(假手机)', () => {
   it('变更类结果:一句「做了什么」+ 新屏幕(obs 提到围栏外)', async () => {
     answer = () => ({ ok: true, text: TREE });
     expect((await call('phone_tap', { node: 2, obs: 6 })).result).toMatch(/^Tapped \[2\] \(obs 6\)\.\n\nCurrent screen: obs 7\. [^]*<phone_data>\napp: 设置/);
-    expect((await call('phone_tap', { x: 980, y: 1210, long: true })).result).toMatch(/^Long-pressed \(980, 1210\)\./);
+    expect((await call('phone_tap', { x: 980, y: 1210, obs: 7, long: true })).result).toMatch(/^Long-pressed \(980, 1210\)\./);
     expect((await call('phone_type', { text: '原神' })).result).toMatch(/^Typed 2 characters into the focused field\. Nothing was submitted\./);
     expect((await call('phone_scroll', { direction: 'down', node: 4, obs: 7 })).result).toMatch(/^Scrolled down in \[4\] \(obs 7\)\./);
     expect((await call('phone_key', { key: 'notifications' })).result).toMatch(/^Opened the notification shade\./);
@@ -403,7 +427,7 @@ describe('真 clientAck:T2 的 execMs 到达原生 claim 回包', () => {
     try {
       const caps = [PHONE_INTENTS, PHONE_HANDS];
       const c: ToolContext = {
-        userId: 'u1', sessionId: 's7', appId: cloud.appId, profile: cloud, execMode: 'sandbox', runId: 'r7', signal: ac.signal,
+        userId: 'u1', sessionId: 's7', appId: cloud.appId, profile: cloud, execMode: 'sandbox', runId: 'r7', signal: ac.signal, userTurnSignal: new AbortController().signal,
         client: 'mobile/2.12.0', clientCapabilities: caps,
         requestClientAction: makeClientActionRequester({ runId: 'r7', sessionId: 's7', caps, runSignal: ac.signal }),
       };

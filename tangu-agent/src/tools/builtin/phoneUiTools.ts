@@ -7,7 +7,7 @@
  * (典型流程就是 phone_open → phone_observe → phone_tap,一次装齐)。
  *
  * ⚠️ 不设 defaultTimeoutMs、不声明 approval / automationSafe:理由同 phoneTools.ts 文件头。
- * ⚠️ execMs 一律 90s(契约 §9.5):授权仅限本次 run,也会在 run 中途过期,引擎分不清哪一条
+ * ⚠️ execMs 一律 90s(契约 §9.5):授权仅限本次用户轮,也会在 run 中途过期,引擎分不清哪一条
  *    会弹浮层。execMs 只是上限 —— 原生做完即回,正常路径不多等;只有手机领了不回时 no_report 晚一点到。
  * ⚠️ 屏幕文本是**别的 App 写的**:整棵树圈进 DATA 围栏(尖括号中和),前置「不可信数据」一句;只有两样从树里
  *    提到围栏外 —— 原生写在首行的重绑说明(严格正则)与表头末尾的 obs 号。App 名在表头里,表头本身留在围栏内。
@@ -55,7 +55,7 @@ function handleArgs(args: Record<string, unknown>, nothing: string): { h: Record
   if (args.node == null) return { h: {} };
   const node = intIn(args.node, 1, MAX_NODE);
   if (node === undefined) return { reject: `"node" must be an [n] handle number from the latest observation.${nothing}` };
-  const obs = intIn(args.obs, 0, MAX_OBS);
+  const obs = intIn(args.obs, 1, MAX_OBS);
   if (obs === undefined) return { reject: `"obs" is required with "node": pass the obs number of the observation that [${node}] came from.${nothing}` };
   return { h: { node, obs } };
 }
@@ -70,7 +70,7 @@ export function mapTap(args: Record<string, unknown>): Exec {
   const nothing = ' Nothing was tapped.';
   const hasNode = args.node != null;
   const hasXY = args.x != null || args.y != null;
-  if (hasNode === hasXY) return { reject: `pass either node (with obs) or x and y.${nothing}` };
+  if (hasNode === hasXY) return { reject: `pass either node (with obs) or x and y (with obs).${nothing}` };
   const long = args.long === true ? { long: true } : {};
   if (hasNode) {
     const r = handleArgs(args, nothing);
@@ -79,9 +79,9 @@ export function mapTap(args: Record<string, unknown>): Exec {
   const x = intIn(args.x, 0, MAX_COORD);
   const y = intIn(args.y, 0, MAX_COORD);
   if (x === undefined || y === undefined) return { reject: `x and y must both be whole-number screen coordinates from the observation.${nothing}` };
-  const obs = args.obs == null ? undefined : intIn(args.obs, 0, MAX_OBS);
-  if (args.obs != null && obs === undefined) return { reject: `"obs" must be the obs number of an observation.${nothing}` };
-  return { op: 'tap', args: { x, y, ...(obs !== undefined ? { obs } : {}), ...long } };
+  const obs = intIn(args.obs, 1, MAX_OBS);
+  if (obs === undefined) return { reject: `"obs" must be the positive observation number for these coordinates.${nothing}` };
+  return { op: 'tap', args: { x, y, obs, ...long } };
 }
 
 export function mapType(args: Record<string, unknown>): Exec {
@@ -123,7 +123,7 @@ export function screenBlock(text?: string): string {
     lines.shift();
     note = `Your handle [${m[1]}] from obs ${m[2]} was out of date; the phone matched it to [${m[3]}] on the current screen and acted on that.\n`;
   }
-  const obs = OBS_RE.exec(lines[0] ?? '')?.[1];
+  const obs = intIn(OBS_RE.exec(lines[0] ?? '')?.[1], 1, MAX_OBS);
   const lead = obs
     ? `Current screen: obs ${obs}. Use only its [n] handles and pass obs: ${obs}; handles from older observations are out of date.`
     : 'Current screen below (no obs number was reported): call phone_observe before acting on its handles.';

@@ -17,8 +17,9 @@ import java.util.Set;
 public class PhoneMcpServerTest {
     private static final Path MANIFEST = Paths.get("../../../tangu-agent/src/contracts/phoneMcp.json");
     private static final String VERSION = "2025-06-18";
-    private final PhoneMcpServer server = new PhoneMcpServer();
-    private PhoneMcpServer.Executor executor = cmd -> { throw new AssertionError("Unexpected action: " + cmd.op); };
+    private final Set<String> revoked = new HashSet<>();
+    private final PhoneMcpServer server = new PhoneMcpServer(revoked::add);
+    private PhoneMcpServer.Executor executor = (cmd, active) -> { throw new AssertionError("Unexpected action: " + cmd.op); };
     private int seq;
 
     private JSONObject send(String run, String owner, JSONObject request) throws Exception {
@@ -28,11 +29,11 @@ public class PhoneMcpServerTest {
             .put("target", new JSONObject().put("kind", "origin")).toString();
         PhoneVerbs.Command cmd = PhoneVerbs.parseCommand(run, ack, body);
         assertNotNull(cmd);
-        return server.dispatch(cmd, owner, () -> Files.newInputStream(MANIFEST), action -> {
+        return server.dispatch(cmd, owner, () -> Files.newInputStream(MANIFEST), (action, active) -> {
             assertEquals(run, action.runId);
             assertEquals(ack, action.ackId);
             assertEquals(body, action.body);
-            return executor.perform(action);
+            return executor.perform(action, active);
         });
     }
 
@@ -140,7 +141,7 @@ public class PhoneMcpServerTest {
 
     private void action(String op, JSONObject args) throws Exception {
         boolean screenshot = "observe".equals(op);
-        executor = cmd -> {
+        executor = (cmd, active) -> {
             assertEquals(op, cmd.op);
             assertEquals(args.toString(), cmd.args.toString());
             JSONObject answer = new JSONObject().put("ok", true).put("text", "obs 2").put("verified", true);
@@ -163,14 +164,33 @@ public class PhoneMcpServerTest {
     @Test public void actionFailureOversizeAndExpiryAreDistinct() throws Exception {
         ready("a", "engine");
         JSONObject observe = call("phone_observe", new JSONObject());
-        executor = cmd -> new JSONObject().put("ok", false).put("code", "locked").put("private", "hidden");
+        executor = (cmd, active) -> new JSONObject().put("ok", false).put("code", "locked").put("private", "hidden");
         JSONObject failed = result(send("a", "engine", observe));
         assertTrue(failed.getBoolean("isError"));
         assertEquals("locked", failed.getJSONObject("structuredContent").getString("code"));
         assertFalse(failed.toString().contains("hidden"));
-        executor = cmd -> new JSONObject().put("ok", true).put("text", "x".repeat(48001));
+        executor = (cmd, active) -> new JSONObject().put("ok", true).put("text", "x".repeat(48001));
         error(send("a", "engine", observe), -32000);
-        executor = cmd -> null;
+        executor = (cmd, active) -> null;
         assertNull(send("a", "engine", observe));
+    }
+
+    @Test public void newTopicAndStopRevokeEvenAnAlreadyQueuedCall() throws Exception {
+        ready("one", "engine");
+        executor = (cmd, active) -> {
+            assertTrue(active.getAsBoolean());
+            ready("one", "engine");
+            assertFalse(active.getAsBoolean());
+            assertTrue(revoked.contains("one"));
+            return new JSONObject().put("ok", true).put("text", "stale");
+        };
+        assertNull(send("one", "engine", call("phone_observe", new JSONObject())));
+        executor = (cmd, active) -> {
+            assertTrue(active.getAsBoolean());
+            server.end("one");
+            assertFalse(active.getAsBoolean());
+            return new JSONObject().put("ok", true);
+        };
+        assertNull(send("one", "engine", call("phone_observe", new JSONObject())));
     }
 }

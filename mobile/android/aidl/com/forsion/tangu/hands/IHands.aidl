@@ -9,7 +9,7 @@ import android.os.ParcelFileDescriptor;
 
 interface IHands {
     // 每次调用伴随包都再 checkSignatures(Binder.getCallingUid(), myUid);不一致直接抛 SecurityException。
-    // exec 的入参是一段 JSON(见 HandsVerbs):{stage, op, args, deadline, acct, runId}。
+    // exec 的入参是一段 JSON(见 HandsVerbs):{stage, op, args, deadline, acct, runId, generation}。
     //   stage="lease":判租约 —— 需要弹浮层就弹并等用户,返回 {phase:"lease", granted, needsCommit, code?}。
     //   stage="run" :执行 op 并回一份新的 observation,返回 {ok, code?, text?, image_pending?, ...}。
     // ⚠️ 分两阶段是因为 R3 语义要求 claim → 浮层 → **commit**(只有主包能 commit)→ 执行,
@@ -22,7 +22,7 @@ interface IHands {
     // 主包按界面语言下发文案(租约浮层 + 停止药丸);占位符校验规则同 R3。
     void configure(String stringsJson);
 
-    // {proto, a11yEnabled, leased}。主包据此判 phone.hands 能力是否成立(§9.1)。
+    // {proto, a11yEnabled, leased, generation}。主包据此判 phone.hands 能力是否成立(§9.1)。
     String status();
 
     // 撤销租约、清掉在途等待(主包收到 onStop 之后、或重置时调用)。
