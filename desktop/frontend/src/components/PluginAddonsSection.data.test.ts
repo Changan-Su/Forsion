@@ -21,6 +21,9 @@ let getOk: boolean
 let account: Record<string, boolean> | undefined
 /** 服务端的拓展开关(GET /features 的 market_addons)。 */
 let serverOn: boolean
+/** 此刻登录的账号(authStatus 的 accountId);switchOnFeatures = /features 还没回时切到这个号(F2 返修第二轮)。 */
+let acct: string
+let switchOnFeatures: string | null
 let host: HTMLDivElement
 let root: Root
 const tick = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
@@ -32,17 +35,17 @@ beforeEach(() => {
   ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
   localStorage.clear(); localStorage.setItem('tangu_locale', 'en')
   resetAddonDataChoicesForTest(); setAddonsEnabledForTest(true)
-  choices = {}; getOk = true; account = { 'p-aux': true }; serverOn = true
+  choices = {}; getOk = true; account = { 'p-aux': true }; serverOn = true; acct = 'acc-1'; switchOnFeatures = null
   resetMarketAddonsSupport()
   cloudFetch = vi.fn(async (req: Req) => {
-    if (req.path === '/features') return { status: 200, json: { market_addons: serverOn } }
+    if (req.path === '/features') { if (switchOnFeatures) acct = switchOnFeatures; return { status: 200, json: { market_addons: serverOn } } }
     if ((req.method || 'GET') === 'GET' && req.path === '/market/subscriptions') return { status: 200, json: { limit: 500, items: [{ itemId: ITEM, available: true, item: { id: ITEM }, dataAccess: account }] } }
     if (req.method === 'PUT') return { status: 200, json: { subscribed: true } }
     return { status: 404, json: {} }
   })
   ;(window as any).tangu = {
     cloudFetch, marketList: vi.fn(async () => ({ items: [] })),
-    authStatus: async () => ({ loggedIn: true, accountId: 'acc-1' }),
+    authStatus: async () => ({ loggedIn: true, accountId: acct }),
     marketDetail: vi.fn(async () => ({ id: ITEM, addon: { kind: 'feature', parents: [{ id: 'p-tally', name: 'Tally', packageId: 'tally' }, { id: 'p-aux', name: 'Aux', packageId: 'aux' }] } })),
     addonDataAccess: {
       get: vi.fn(async () => (getOk ? { ok: true, choices } : { ok: false })),
@@ -105,6 +108,16 @@ describe('C3: the "Read data" switch on the original plugin\'s page', () => {
     expect(el('tally')!.dataset.addonDataState).toBe('on')
     expect((window as any).tangu.marketDetail).not.toHaveBeenCalled()
     expect(cloudFetch.mock.calls.map((c) => c[0].path).filter((p) => p !== '/features')).toEqual([])
+  })
+
+  it('the account changes while the Store calls are in flight (F2 round 2): the choice stays on this device, nothing is written to the new account, and it says so', async () => {
+    switchOnFeatures = 'acc-2' // A clicked; switched to B before /features came back
+    await mount(['tally'])
+    await act(async () => { sw('tally').click() }); await settle()
+    expect(choices[ID]).toEqual({ tally: true })
+    expect(cloudFetch.mock.calls.filter((c) => c[0].method === 'PUT')).toHaveLength(0)
+    expect(el('tally')!.dataset.addonDataError).toBe('account-changed')
+    expect(el('tally')!.title).toBe('The account changed before this choice reached it, so it was kept on this device only. Turn it off and on again to send it to the account you\'re signed in to now.')
   })
 
   it('a sealed original: no switch at all', async () => {

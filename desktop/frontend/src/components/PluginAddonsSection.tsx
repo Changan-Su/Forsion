@@ -264,7 +264,11 @@ function rowViewOf(t: T, a: AmadeusPlugin, base: AmadeusPlugin, baseName: string
         ),
       }
     }
-    case 'sample-checking': return {
+    case 'sample-checking': return s.sample?.kind === 'checking' && s.sample.stalled ? {
+      // 核对不了(选择读不出来,F2 返修第二轮):照旧停着,不写「正在核对」
+      badge: { text: t('settings.amadeusPlugins.addons.badge.sampleStalled'), tone: 'warn', state: 'sample-stalled' },
+      line: t('settings.amadeusPlugins.addons.touch.sampleStalled', { base: pair.name, version: pair.version }), faded: true,
+    } : {
       badge: { text: t('settings.amadeusPlugins.addons.badge.sampleChecking'), state: 'sample-checking' },
       line: t('settings.amadeusPlugins.addons.touch.sampleChecking', { base: pair.name, version: pair.version }), faded: true,
     }
@@ -391,7 +395,20 @@ registerMessages({
   'settings.amadeusPlugins.addons.data.decide': { zh: '要你决定', en: 'Your call' },
   'settings.amadeusPlugins.addons.data.decideHint': { zh: '这台设备还没定它能不能读「{name}」另存的数据；定之前读不到。', en: 'This device has not decided whether it may read the data "{name}" saves; until then it can\'t.' },
   'settings.amadeusPlugins.addons.data.unknown': { zh: '读不出这台设备上的选择，暂时都读不到。', en: 'The choices on this device can\'t be read, so nothing can read it for now.' },
+  'settings.amadeusPlugins.addons.data.accountChanged': { zh: '这次的选择还没推给账号时账号换了，只存在这台设备上。要推给现在登录的账号，关掉再打开一次。', en: 'The account changed before this choice reached it, so it was kept on this device only. Turn it off and on again to send it to the account you\'re signed in to now.' },
 })
+
+/** 此刻登录的是哪个账号(推给账号前后各读一次,对不上就不写;F2 返修第二轮)。Extend / 网页给 accountId,手机只给云端 + 用户 id;
+ *  没登录 / 读不出 = null(不往账号写:没有账号可写,或者认不出是不是同一个)。 */
+async function signedInKey(): Promise<string | null> {
+  try {
+    const st = await window.tangu?.authStatus?.() as (Record<string, unknown> & { loggedIn?: unknown }) | undefined
+    if (!st || st.loggedIn !== true) return null
+    const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null)
+    const id = str(st.accountId) ?? str(st.userId) ?? str(st.username)
+    return id ? `${str(st.cloudUrl) ?? ''}|${id}` : null
+  } catch { return null }
+}
 
 /** C3:商店来的拓展在这个原插件页上的「读取数据」开关(适配拓展两边各一个,在各自原插件的页上)。没表态 = 关 + 「要你决定」;
  *  这台设备的选择读不出 = 开关灰着(不往回写)。改了立刻生效于闸(主进程那份 + 广播),再推给账号(只在还订阅着时,带全两边)。 */
@@ -400,24 +417,38 @@ export function AddonDataSwitch({ addon, pkg, baseName }: { addon: AmadeusPlugin
   const st = useAddonDataChoices()
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
+  const [errKind, setErrKind] = useState('')
   if (SEALED_BASES.has(pkg)) return null
   const known = st.status === 'ok'
   const value = known ? st.choices[addon.id]?.[pkg] : undefined
   const set = async (on: boolean): Promise<void> => {
-    setBusy(true); setErr('')
+    setBusy(true); setErr(''); setErrKind('')
     try {
+      // 点的这一刻是哪个账号:下面几步要等网络(/features、market:detail),中间切了号就不把这个号的选择写进那个号的订阅(F2 返修第二轮)
+      const who = await signedInKey()
       await setAddonDataChoices(addon.id, { [pkg]: on })
       // 服务端的拓展开关(market_addons)关着:只改本机这一份,不打商店(market:detail / 订阅列表)。判法同商店详情页那一处(R2 P1-6)
       if (!(await marketAddonsSupported())) return
       const itemId = addon.id.slice('market-'.length)
       const parents = ((await getMarketDetail(itemId).catch(() => null)) as { addon?: { parents?: AddonParentRef[] } } | null)?.addon?.parents ?? []
-      if (parents.length) await pushDataAccess(itemId, addon.id, parents, [pkg]).catch(() => {}) // only this side; the other keeps the account's answer
+      if (!parents.length) return
+      // 写之前再核一次:没登录 / 读不出 = 不写;换了号 = 不写、说一声(本机这份已经存了)
+      const now = await signedInKey()
+      if (!who || now !== who) {
+        if (who) {
+          const msg = t('settings.amadeusPlugins.addons.data.accountChanged')
+          setErr(msg); setErrKind('account-changed')
+          try { useApp.getState().toast(msg, true) } catch { /* 没有 app store */ }
+        }
+        return
+      }
+      await pushDataAccess(itemId, addon.id, parents, [pkg]).catch(() => {}) // only this side; the other keeps the account's answer
     } catch (e) { setErr(ipcErrorText(e)) } finally { setBusy(false) }
   }
   const state = !known ? 'unknown' : value === undefined ? 'undecided' : value ? 'on' : 'off'
   const title = !known ? t('settings.amadeusPlugins.addons.data.unknown') : value === undefined ? t('settings.amadeusPlugins.addons.data.decideHint', { name: baseName }) : t('settings.amadeusPlugins.addons.data.hint', { name: baseName })
   return (
-    <span className="plugin-addons-only" data-addon-data={addon.id} data-addon-data-base={pkg} data-addon-data-state={state} title={err || title}>
+    <span className="plugin-addons-only" data-addon-data={addon.id} data-addon-data-base={pkg} data-addon-data-state={state} data-addon-data-error={errKind || undefined} title={err || title}>
       {state === 'undecided' && <Badge tone="warn" state="data-undecided">{t('settings.amadeusPlugins.addons.data.decide')}</Badge>}
       <span>{t('settings.amadeusPlugins.addons.data.label')}</span>
       <SettingsSwitch data-addon-data-switch={addon.id} checked={value === true} disabled={!known || busy} label={t('settings.amadeusPlugins.addons.data.hint', { name: baseName })} onChange={(on) => void set(on)} />
@@ -706,11 +737,12 @@ export const PluginAddonHeldBadge = whenOn<{ p: AmadeusPlugin }>(({ p }) => {
   usePluginStore((s) => s.plugins)
   usePluginStore((s) => s.disabledIds)
   if (!p.extends?.length) return null
-  const { state } = addonStatus(p)
+  const { state, sample } = addonStatus(p)
   if (state === 'faulted') return <Badge tone="danger" state="faulted">{t('settings.amadeusPlugins.addons.badge.faulted')}</Badge>
   if (state === 'original-only') return <Badge state="original-only">{t('settings.amadeusPlugins.addons.badge.originalOnly')}</Badge>
   if (state === 'merged') return <Badge state="merged">{t('settings.amadeusPlugins.addons.badge.merged')}</Badge>
   if (state === 'sample-failed') return <Badge tone="warn" state="sample-failed">{t('settings.amadeusPlugins.addons.badge.sampleFailed')}</Badge>
+  if (state === 'sample-checking' && sample?.kind === 'checking' && sample.stalled) return <Badge tone="warn" state="sample-stalled">{t('settings.amadeusPlugins.addons.badge.sampleStalled')}</Badge>
   if (state === 'sample-checking') return <Badge state="sample-checking">{t('settings.amadeusPlugins.addons.badge.sampleChecking')}</Badge>
   if (state === 'base-waiting') {
     const w = addonStatus(p).waitingFor?.[0]
