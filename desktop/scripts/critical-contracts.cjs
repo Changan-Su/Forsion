@@ -49,6 +49,7 @@ const suites = {
     'frontend/src/components/OnboardingWizard.test.ts',
     'electron/updater.test.ts', 'frontend/src/components/WhatsNewDialog.autoDownload.test.ts', 'shared/websiteReleases.test.ts', 'frontend/src/components/sketchWrapper.test.ts',
     'frontend/src/components/intelligentUiCarry.test.ts', 'frontend/src/components/intelligentUiReplay.test.ts',
+    'frontend/src/components/intelligentUiCommands.test.ts', 'frontend/src/components/intelligentUiCloudTodos.test.ts',
     'frontend/src/components/intelligentUiData.test.ts', 'frontend/src/components/SubChatsTab.test.ts',
     'frontend/src/stores/appStore.continue.test.ts',
     'frontend/src/services/agentRunService.renew.test.ts', 'frontend/src/stores/appStore.streamBatch.test.ts',

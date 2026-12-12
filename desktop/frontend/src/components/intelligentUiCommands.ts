@@ -2,11 +2,11 @@
  * Intelligent UI domain commands (#1086 03b): what a card's `command` action runs on this host. The card names a command
  * from the closed set in the contract (tangu-agent/src/contracts/intelligentUi.ts UI_COMMANDS); the code lives here.
  *
- * todo.add saves checklist items as to-dos in the user's own calendar, in the same place the To-do list's quick-add input
+ * On desktop, todo.add saves checklist items as to-dos in the user's own calendar, in the same place the To-do list's quick-add input
  * writes (TodoListView addTargets / addTarget / submitDraft → createAggEvent → addAggRow), through the same dbStore write
  * path (debounce, CAS write, re-read and replay on conflict), so open calendars and to-do lists update at once.
  *
- * Idempotency comes from the row ids, not from a request ledger: row id = todoRowId(identity, item.id), the same on every
+ * Web and mobile use the cloud command and its receipt. All clients use todoRowId(identity, item.id), the same on every
  * device, and the pure function handed to dbStore.mutate appends only ids that are not already in the rows it is given.
  * dbStore replays that function on the latest disk data after a CAS conflict and after an external change, and calendar
  * rows sync and merge by row id, so double clicks, retries after a timeout, reloads and a second device never add a row twice.
@@ -16,28 +16,38 @@
  * Results: success only once the rows are confirmed written; 'unknown' once the write was handed over but not confirmed
  * (the caller probes before telling the user anything); 'error' only when nothing was handed over.
  */
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { CellValue, DbFile } from '@amadeus-shared/db/schema'
 import { newRowCells } from '../amadeus/blocks/database/propertyTypes'
-import { defaultDbPath, isMigrated, memberOf, useCalendarConfig } from '../amadeus/store/calendarConfigStore'
+import { defaultDbPath, isMigrated, memberOf, readCalendarStar, useCalendarConfig } from '../amadeus/store/calendarConfigStore'
 import { resolveCalendarMembers, withHumanCal, type CalMemberDb } from '../amadeus/store/calendarMembers'
 import { getAggDb, type AggDb } from '../amadeus/store/dbAggregateStore'
 import { dbBusy, useDbStore } from '../amadeus/store/dbStore'
 import { HUMAN_CAL } from '../amadeus/store/humanCalendarIo'
 import { usePageStore } from '../amadeus/store/pageStore'
+import { translate } from '../i18n'
+import { accountStorageId, onAccountStorageChanged, useSessionBindings } from '../services/engine/targets'
 import { currentPlatform } from '../services/platform'
+import { lookupTodoAdd, probeTodoAdd, submitTodoAdd, todoCloudScope, useTodoAddSupport, type TodoFailure, type TodoSource } from '../services/todoAdd'
 import { fmtStamp, startOfDay } from '../views/calendar/dateUtils'
+import { pinTodoTarget, prepareTodoAdd, readTodoPin, todoPinKey, todoReplayKey, todoRowId, type TodoPin } from './todoCommandState'
 
-export type UITodoItem = { id: string; label: string }
+export { todoRowId }
+export type UITodoItem = { id: string; label: string; itemId?: string }
+export type UITodoSource = TodoSource & { cardIdentity: string }
+type CommandInput = { identity: string; source?: UITodoSource; items: UITodoItem[]; date?: string; path?: string; receiptKey?: string }
+export type UICommandFailure = TodoFailure | 'failed' | 'starred' | 'merged'
 export type UICommandTarget = { path: string; name: string }
 export type UICommandResult =
   | { status: 'success'; added: number; kept: number; target: UICommandTarget }
-  | { status: 'error'; reason: 'no-target' | 'unavailable' | 'failed'; target?: UICommandTarget }
+  | { status: 'error'; reason: UICommandFailure; target?: UICommandTarget }
   /** The write was handed over but not confirmed in time; probe before telling the user anything. */
-  | { status: 'unknown'; target?: UICommandTarget }
+  | { status: 'unknown'; target?: UICommandTarget; receiptKey?: string }
 export type UICommandProbe =
-  | { status: 'found'; found: number; target: UICommandTarget } // found ≥ 1 of the asked ids
+  | { status: 'found'; found: number; target: UICommandTarget; confirmed?: boolean } // found ≥ 1 of the asked ids
   | { status: 'none'; target: UICommandTarget } // target read OK, none of the ids there
-  | { status: 'unknown' } // could not read (no target, load failed): NOT the same as none
+  | { status: 'unknown'; receiptKey?: string } // could not read (no target, load failed): NOT the same as none
+  | { status: 'error'; reason: UICommandFailure }
 
 const DEFAULT_TIMEOUT_MS = 8000
 const PROBE_TIMEOUT_MS = 8000
@@ -50,22 +60,91 @@ const FLUSH_ROUNDS = 3
 const DB_RE = /\.db$/i
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/
 
-/** Stable row id for one item of one card action, the same on every device: 'iui-' + first 20 hex chars of
- *  SHA-256(identity + '\u0000' + itemId). */
-export async function todoRowId(identity: string, itemId: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${identity}\u0000${itemId}`))
-  return `iui-${Array.from(new Uint8Array(digest).subarray(0, 10), (b) => b.toString(16).padStart(2, '0')).join('')}`
+type Blocked = 'starred' | 'unavailable' | 'merged'
+const cloudTarget = (): UICommandTarget => ({ path: HUMAN_CAL, name: translate('humancal.name') })
+
+async function cloudBlock(): Promise<Blocked | null> {
+  const { vaultRoot, vaultRestoreFailed } = usePageStore.getState()
+  if (vaultRestoreFailed) return 'unavailable'
+  const star = vaultRoot ? await readCalendarStar(vaultRoot) : null
+  if (star === undefined || vaultRoot !== usePageStore.getState().vaultRoot) return 'unavailable'
+  return star !== null && star !== HUMAN_CAL ? 'starred' : null
 }
 
-/** Whether this client can run todo.add at all: the desktop app with a vault open (calendar settings are kept per vault).
- *  The engine offers the command only to clients that announce it (desktop today). */
-export function todoCommandAvailable(): boolean {
-  return currentPlatform() === 'desktop' && !!usePageStore.getState().vaultRoot
+export function todoCommandAvailable(sessionId?: string): boolean {
+  const vault = usePageStore.getState().vaultRoot
+  if (currentPlatform() === 'desktop') return !!vault
+  const support = useTodoAddSupport.getState()
+  const star = vault && defaultDbPath(vault, useCalendarConfig.getState().byVault)
+  return !!sessionId && support.status === 'ready' && support.scope === todoCloudScope(sessionId) && (!star || star === HUMAN_CAL)
 }
-/** The same, for a component: follows the vault, so a card drawn before the vault is restored enables itself (and probes) once it is. */
+
+/** Older UI bundles don't pass a source call, so they can only execute the desktop command. */
 export function useTodoCommandAvailable(): boolean {
-  const vault = usePageStore((s) => s.vaultRoot)
+  const vault = usePageStore(s => s.vaultRoot)
   return currentPlatform() === 'desktop' && !!vault
+}
+
+/** Cards can be replayed without starting a run. Follow the same capability probe, vault and local star as the submit path. */
+export function useTodoCommandAvailability(source: UITodoSource | undefined, items: UITodoItem[]): { available: boolean; blocked?: Blocked } {
+  const vault = usePageStore(s => s.vaultRoot)
+  const failed = usePageStore(s => s.vaultRestoreFailed)
+  const config = useCalendarConfig(s => vault ? s.byVault[vault] : undefined)
+  useSyncExternalStore(onAccountStorageChanged, accountStorageId)
+  useSessionBindings(s => s.version)
+  const sid = source?.sessionId
+  const scope = sid && todoCloudScope(sid)
+  const ready = useTodoAddSupport(s => !!scope && s.scope === scope && s.status === 'ready')
+  const [checked, setChecked] = useState<{ scope: string; vault: string | null; config: typeof config; blocked: Blocked | null }>()
+  useEffect(() => {
+    if (sid && scope) void probeTodoAdd(sid)
+  }, [sid, scope])
+  useEffect(() => {
+    if (!scope || !ready) return
+    let gone = false
+    void cloudBlock().catch(() => 'unavailable' as const).then(blocked => {
+      if (!gone) setChecked({ scope, vault, config, blocked })
+    })
+    return () => { gone = true }
+  }, [scope, ready, vault, config, failed])
+  if (currentPlatform() === 'desktop') return { available: !!vault }
+  if (!ready || !checked || checked.scope !== scope || checked.vault !== vault || checked.config !== config) return { available: false }
+  const blocked = checked.blocked ?? (items.some(i => !i.itemId) ? 'merged' : undefined)
+  return { available: !blocked && todoCommandAvailable(sid), blocked }
+}
+
+async function addCloudTodos(input: CommandInput): Promise<UICommandResult> {
+  const { source, items } = input
+  const scope = source && todoCloudScope(source.sessionId)
+  if (!source || !scope || !items.length || await probeTodoAdd(source.sessionId) !== 'ready') return { status: 'error', reason: 'unavailable' }
+  if (items.some(i => !i.itemId)) return { status: 'error', reason: 'merged' }
+  try {
+    const blocked = await cloudBlock()
+    if (blocked) return { status: 'error', reason: blocked }
+    const request = await prepareTodoAdd(scope, { ...input, source }, input.receiptKey)
+    if (!request) return { status: 'unknown', receiptKey: input.receiptKey }
+    const changed = await cloudBlock()
+    if (changed) return { status: 'error', reason: changed }
+    const result = await submitTodoAdd(request, scope)
+    if (result.status === 'unknown') return { status: 'unknown', receiptKey: request.idempotencyKey }
+    return result.status === 'error' ? result : { ...result, target: cloudTarget() }
+  } catch { return { status: 'error', reason: 'unavailable' } }
+}
+
+async function probeCloudTodos(input: CommandInput): Promise<UICommandProbe> {
+  const { source } = input
+  const scope = source && todoCloudScope(source.sessionId)
+  if (!source || !scope || await probeTodoAdd(source.sessionId) !== 'ready') return { status: 'unknown' }
+  try {
+    const key = input.receiptKey ?? await todoReplayKey(scope, { ...input, source })
+    if (!key || todoCloudScope(source.sessionId) !== scope) return { status: 'unknown' }
+    const receipt = await lookupTodoAdd(key)
+    if (todoCloudScope(source.sessionId) !== scope) return { status: 'unknown' }
+    if (receipt.status === 'error') return receipt
+    if (receipt.status === 'unknown') return { status: 'unknown', receiptKey: key }
+    const target = cloudTarget()
+    return receipt.status === 'none' ? { status: 'none', target } : { status: 'found', found: receipt.added + receipt.kept, target, confirmed: true }
+  } catch { return { status: 'unknown' } }
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
@@ -101,16 +180,16 @@ const readFailed = (p: string): boolean => { const e = useDbStore.getState().ent
  *  column) → writable classic tables (not readonly, not a note view) → the starred default calendar if it is one of them, else
  *  the first. Only the hand-picked "Add to" and the list filter of an open To-do list are left out: a card has neither.
  *  Never migrates the calendar settings (the calendar views do that); before migration the resolver already reads the same way. */
-async function resolveTarget(deadline: number): Promise<Resolution> {
-  const root = usePageStore.getState().vaultRoot
-  if (!root) return { kind: 'unknown' }
-  const sameVault = (): boolean => usePageStore.getState().vaultRoot === root
+async function resolveTarget(deadline: number, pin: TodoPin | null | undefined): Promise<Resolution> {
+  const { vaultRoot: root, vaultSide } = usePageStore.getState()
+  if (!root || pin === undefined || (pin && (root !== pin.root || vaultSide !== pin.side))) return { kind: 'unknown' }
+  const sameVault = (): boolean => usePageStore.getState().vaultRoot === root && usePageStore.getState().vaultSide === vaultSide
   // A freshly opened vault publishes vaultRoot before its file list; members resolved before it would miss the vault's tables.
   if (!(await until(() => !sameVault() || usePageStore.getState().filesPendingFor === null, deadline)) || !sameVault()) return { kind: 'unknown' }
   const gen = useDbStore.getState().gen
   const files = usePageStore.getState().files
   const cfg = useCalendarConfig.getState().byVault
-  const tables = files.filter((f) => DB_RE.test(f))
+  const tables = files.filter((f) => DB_RE.test(f) && (!pin || pin.path === f))
   // After migration only configured members can be in the calendar; before it, any table with a date column can.
   const paths = isMigrated(root, cfg) ? tables.filter((p) => memberOf(root, cfg, p)) : tables
   const all = [HUMAN_CAL, ...paths]
@@ -126,8 +205,8 @@ async function resolveTarget(deadline: number): Promise<Resolution> {
   const dbs = paths.map((p) => getAggDb(p)).filter((db): db is AggDb => !!db)
   const members = withHumanCal(getAggDb(HUMAN_CAL), resolveCalendarMembers(dbs, root, byVault), root)
   const targets = members.filter((m) => m.checkboxCol && !m.db.readonly && !m.db.isNoteView)
-  const def = defaultDbPath(root, byVault)
-  const member = targets.find((m) => m.db.path === def) ?? targets[0]
+  const def = pin?.path ?? defaultDbPath(root, byVault)
+  const member = targets.find((m) => m.db.path === def) ?? (pin ? undefined : targets[0])
   if (!member) return { kind: 'none' }
   return { kind: 'ok', member, target: { path: member.db.path, name: member.db.name || member.db.path }, root, gen }
 }
@@ -165,11 +244,15 @@ async function confirmWritten(ref: string, gen: number, ids: string[], deadline:
 
 /** path: the calendar an earlier, unconfirmed write of this card went to. A retry goes there or nowhere: row ids only dedupe
  *  within one table, so writing to a newly starred default while the first write may still land would add the rows twice. */
-export async function addTodos(input: { identity: string; items: UITodoItem[]; date?: string; path?: string }, opts?: { timeoutMs?: number }): Promise<UICommandResult> {
+export async function addTodos(input: CommandInput, opts?: { timeoutMs?: number }): Promise<UICommandResult> {
   const deadline = Date.now() + (opts?.timeoutMs ?? DEFAULT_TIMEOUT_MS)
   if (input.date !== undefined && !DAY_RE.test(input.date)) return { status: 'error', reason: 'failed' }
+  if (currentPlatform() !== 'desktop') return addCloudTodos(input)
   const items = normalizeItems(input.items)
-  const resolved = await resolveTarget(deadline)
+  const { vaultRoot, vaultSide } = usePageStore.getState()
+  const key = await todoPinKey(input.source?.cardIdentity ?? input.identity)
+  if (vaultRoot !== usePageStore.getState().vaultRoot || vaultSide !== usePageStore.getState().vaultSide) return { status: 'error', reason: 'unavailable' }
+  const resolved = await resolveTarget(deadline, readTodoPin(key))
   if (resolved.kind === 'none') return { status: 'error', reason: 'no-target' }
   if (resolved.kind === 'unknown') return { status: 'error', reason: 'unavailable' }
   const { member, target, root, gen } = resolved
@@ -180,9 +263,11 @@ export async function addTodos(input: { identity: string; items: UITodoItem[]; d
 
   // Nothing has been handed over yet: past the deadline, after a vault switch or with the table gone, stop without writing.
   const ref = member.db.path
+  if (Date.now() >= deadline || useDbStore.getState().gen !== gen || usePageStore.getState().vaultRoot !== root ||
+      !await pinTodoTarget(key, { root, side: vaultSide, path: ref })) return { status: 'error', reason: 'unavailable', target }
   const st = useDbStore.getState()
   const entry = st.entries[ref]
-  if (Date.now() >= deadline || st.gen !== gen || usePageStore.getState().vaultRoot !== root || entry?.status !== 'ok' || !entry.data) {
+  if (Date.now() >= deadline || st.gen !== gen || usePageStore.getState().vaultRoot !== root || usePageStore.getState().vaultSide !== vaultSide || entry?.status !== 'ok' || !entry.data) {
     return { status: 'error', reason: 'unavailable', target }
   }
   // Same cell layout as the quick add (createAggEvent → addAggRow): the date in the member's date column, the label in the
@@ -223,9 +308,11 @@ export async function addTodos(input: { identity: string; items: UITodoItem[]; d
  *  are optimistic (a timed-out add would read as saved), so a target still busy after PROBE_BUSY_MS is 'unknown'. */
 /** path: the calendar an earlier write went to. Row ids only dedupe within one table, so when the default now resolves to another
  *  one (the star moved, another vault is open) the answer is unknown, never "none" about the wrong calendar. */
-export async function probeTodos(input: { identity: string; itemIds: string[]; path?: string }): Promise<UICommandProbe> {
+export async function probeTodos(input: Omit<CommandInput, 'items'> & { itemIds: string[]; items?: UITodoItem[] }): Promise<UICommandProbe> {
+  if (currentPlatform() !== 'desktop') return probeCloudTodos({ ...input, items: input.items ?? [] })
   const deadline = Date.now() + PROBE_TIMEOUT_MS
-  const resolved = await resolveTarget(deadline)
+  const key = await todoPinKey(input.source?.cardIdentity ?? input.identity)
+  const resolved = await resolveTarget(deadline, readTodoPin(key))
   if (resolved.kind !== 'ok') return { status: 'unknown' }
   const { target, gen } = resolved
   if (input.path !== undefined && input.path !== target.path) return { status: 'unknown' }

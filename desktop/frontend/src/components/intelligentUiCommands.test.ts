@@ -61,6 +61,7 @@ const { usePageStore } = await import('../amadeus/store/pageStore')
 const { useCalendarConfig } = await import('../amadeus/store/calendarConfigStore')
 const { fmtStamp, startOfDay } = await import('../views/calendar/dateUtils')
 const { addTodos, probeTodos, todoRowId, todoCommandAvailable } = await import('./intelligentUiCommands')
+const { todoPinKey } = await import('./todoCommandState')
 
 const calendar = (rows: DbFile['rows'] = []): DbFile => ({
   version: 2, name: 'My calendar',
@@ -76,6 +77,7 @@ const expectedId = (identity: string, item: string): string => `iui-${createHash
 
 beforeEach(() => {
   vi.clearAllMocks()
+  localStorage.clear()
   human = calendar(); humanVersion = 'h1'; humanMissing = null; humanWriteImpl = null
   for (const k of Object.keys(disk)) delete disk[k]
   // A gen bump also retires queued writes, save timers and in-flight writes left by the previous test.
@@ -227,6 +229,62 @@ describe('addTodos', () => {
 
 describe('addTodos keeps to one calendar (Codex review)', () => {
   const todoTable = (): DbFile => table('Todo', [{ id: 'n', name: 'Name', type: 'text' }, { id: 'd', name: 'Date', type: 'calendarDate' }, { id: 'k', name: 'Done', type: 'checkbox' }])
+  it('remembers the first vault and table across reloads, changed stars and other lists on the card', async () => {
+    disk['Work.db'] = { data: todoTable(), version: 1 }
+    usePageStore.setState({ files: ['Work.db'] })
+    const source = { cardIdentity: 'card', sessionId: 's', callId: 'call', documentId: 'doc', checklistId: 'tasks' }
+    const input = { identity: ID, source, items: ITEMS }
+    useCalendarConfig.setState({ byVault: { '/V': { colors: {}, hidden: [], defaultDbPath: 'Work.db', members: {} } } })
+    expect(await addTodos(input)).toMatchObject({ status: 'success', target: { path: 'Work.db' } })
+    const key = await todoPinKey('card')
+    expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({ root: '/V', path: 'Work.db', side: 'local' })
+    useDbStore.setState(s => ({ entries: {}, gen: s.gen + 1 }))
+    useCalendarConfig.setState({ byVault: {} })
+    expect(await probeTodos({ identity: ID, source, itemIds: ['a'] })).toMatchObject({ status: 'found', target: { path: 'Work.db' } })
+    expect(await addTodos(input)).toMatchObject({ status: 'success', added: 0, kept: 3 })
+    expect(await addTodos({ ...input, source: { ...source, checklistId: 'more' }, identity: 'more' }))
+      .toMatchObject({ status: 'success', added: 3, target: { path: 'Work.db' } })
+    const writes = writeDatabaseCas.mock.calls.length
+    usePageStore.setState({ vaultRoot: '/Notes' })
+    expect(await probeTodos({ identity: ID, source, itemIds: ['a'] })).toEqual({ status: 'unknown' })
+    expect(await addTodos(input)).toMatchObject({ status: 'error', reason: 'unavailable' })
+    usePageStore.setState({ vaultRoot: '/V', files: [] })
+    expect(await addTodos(input)).toMatchObject({ status: 'error', reason: 'no-target' })
+    expect(humanWrite).not.toHaveBeenCalled()
+    expect(writeDatabaseCas).toHaveBeenCalledTimes(writes)
+  })
+  it.each(['', '{', 'null', '{"v":2}', '{"v":1,"root":"/V","path":"Work.db"}'])('leaves unreadable or unsupported pin %j untouched', async raw => {
+    const key = await todoPinKey(ID)
+    localStorage.setItem(key, raw)
+    expect(await probeTodos({ identity: ID, itemIds: ['a'] })).toEqual({ status: 'unknown' })
+    expect(await addTodos({ identity: ID, items: ITEMS })).toMatchObject({ status: 'error', reason: 'unavailable' })
+    expect(localStorage.getItem(key)).toBe(raw)
+    expect(humanWrite).not.toHaveBeenCalled()
+    expect(writeDatabaseCas).not.toHaveBeenCalled()
+  })
+  it.each(['getItem', 'setItem'] as const)('stops before mutation when localStorage.%s throws', async method => {
+    const storage = localStorage
+    vi.stubGlobal('localStorage', {
+      getItem: storage.getItem.bind(storage), setItem: storage.setItem.bind(storage),
+      [method]: () => { throw new Error('Storage unavailable') },
+    })
+    try {
+      expect(await addTodos({ identity: ID, items: ITEMS })).toMatchObject({ status: 'error', reason: 'unavailable' })
+      expect(humanWrite).not.toHaveBeenCalled()
+      expect(writeDatabaseCas).not.toHaveBeenCalled()
+    } finally { vi.unstubAllGlobals() }
+  })
+  it('keeps a pin when a queued write times out and another calendar becomes the default', async () => {
+    humanWriteImpl = async () => { throw new Error('Busy') }
+    expect(await addTodos({ identity: ID, items: ITEMS }, { timeoutMs: 150 })).toMatchObject({ status: 'unknown' })
+    useDbStore.setState(s => ({ entries: {}, gen: s.gen + 1 }))
+    disk['Work.db'] = { data: todoTable(), version: 1 }
+    usePageStore.setState({ files: ['Work.db'] })
+    useCalendarConfig.setState({ byVault: { '/V': { colors: {}, hidden: [], defaultDbPath: 'Work.db', members: {} } } })
+    humanWriteImpl = null
+    expect(await addTodos({ identity: ID, items: ITEMS })).toMatchObject({ status: 'success', target: { path: H } })
+    expect(writeDatabaseCas).not.toHaveBeenCalled()
+  })
   it('a retry pinned to the calendar of an unconfirmed write goes there or nowhere, never to a newly resolved default', async () => {
     disk['Work.db'] = { data: todoTable(), version: 1 }
     usePageStore.setState({ files: ['Work.db'] })

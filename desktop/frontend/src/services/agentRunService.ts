@@ -18,6 +18,7 @@ import { currentPlatform } from './platform'
 import { collectClientCapabilities } from './clientSurfaces'
 import { collectIntelligentCards } from './intelligentCardCatalog'
 import { sendsAppCardCatalog, uiRendererCapabilities } from './uiRendererCapabilities'
+import { probeTodoAdd } from './todoAdd'
 import type { UIStateSnapshot } from '../../../../tangu-agent/src/contracts/intelligentUiSnapshot'
 import { MARKETPLACE_CARDS_CAPABILITY, MARKETPLACE_LIVE_SKILLS_CAPABILITY } from '../../../shared/marketplace'
 
@@ -157,6 +158,8 @@ export async function startRun(
     uiState?: UIStateSnapshot[]
   },
 ): Promise<StartRunResult> {
+  const platform = currentPlatform()
+  const cloudTodos = platform !== 'desktop' && t.via === 'cloud' && (await probeTodoAdd(params.sessionId)) === 'ready'
   // 模型:目标不带模型,回退链只在调用方(appStore.send 的 sessionModelId:会话的 → 按目标的缺省 → 目录 defaultModelId,
   // home 缺省即 cfg.modelId —— 改造前这里对 legacy cfg 的兜底与它同值,S3 删掉)。空 = 交给引擎按 profile 缺省。
   const r = await engineRequest(t, '/agent/runs', {
@@ -177,7 +180,7 @@ export async function startRun(
       // Native UI is declarative; this capability advertises a renderer, not a client command surface.
       // 引擎据此 default-deny `clientCapability` 工具;请求时现算(移动端开关随时会变)。
       // 卡片渲染能力按端报(uiRendererCapabilities):原生文档三端都报(手机 App 也有原生渲染器,#1085),随包库只报给有 HTML 卡的端,小组件只在桌面。
-      client_capabilities: [...collectClientCapabilities(), MARKETPLACE_CARDS_CAPABILITY, ...(typeof window !== 'undefined' && window.tangu?.marketSourcesResolveSkillsSh ? [MARKETPLACE_LIVE_SKILLS_CAPABILITY] : []), ...uiRendererCapabilities(currentPlatform())],
+      client_capabilities: [...collectClientCapabilities(), MARKETPLACE_CARDS_CAPABILITY, ...(typeof window !== 'undefined' && window.tangu?.marketSourcesResolveSkillsSh ? [MARKETPLACE_LIVE_SKILLS_CAPABILITY] : []), ...uiRendererCapabilities(platform, cloudTodos)],
       message: params.message,
       attachments: params.attachments || [],
       agent_config: params.agentConfig || {},
