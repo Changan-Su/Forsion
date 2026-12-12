@@ -596,13 +596,65 @@ const SCENES = {
       ['a chat opened from the list still goes back to the list', fromList.space === 'tangu' && fromList.nav === 'list', JSON.stringify(fromList)],
     ]
   },
+  'home-tray': async (page) => {
+    await stage.space(page, 'home')
+    await seedNotes(page)
+    const tray = '.hp-phone .hp-tray', grip = tray + ' .hp-continue-title'
+    const sample = async () => {
+      await page.waitForTimeout(340)
+      return { stop: await page.locator(tray).getAttribute('data-stop'),
+        rows: await page.locator(tray + ' .hp-continue-row').count(), pill: (await rect(page, tray + ' .hp-pill'))?.bottom }
+    }
+    const before = await sample()
+    await page.locator(grip).tap()
+    const high = await sample()
+    const probe = await page.evaluate(() => !window.dispatchEvent(new CustomEvent('forsion:mobile-back', { cancelable: true, detail: { probe: true } })))
+    const afterProbe = await page.locator(tray).getAttribute('data-stop')
+    const handle = await rect(page, grip)
+    await page.mouse.move(handle.x + 40, handle.y + 20)
+    await page.mouse.down()
+    await page.mouse.move(handle.x + 40, handle.y + 92, { steps: 6 })
+    await page.locator(tray + '[data-moving]').waitFor({ timeout: 2000 })
+    await page.evaluate(() => window.dispatchEvent(new Event('forsion:mobile-back', { cancelable: true })))
+    await page.mouse.up()
+    const mid = await sample()
+    const released = await page.locator(tray + '[data-moving]').count() === 0
+    const drag = async (cancel) => {
+      const b = await rect(page, grip)
+      await page.mouse.move(b.x + 40, b.y + 20)
+      await page.mouse.down()
+      await page.mouse.move(b.x + 40, b.y + 125, { steps: 8 })
+      if (cancel) await page.locator(grip).evaluate(el => el.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 1 })))
+      await page.mouse.up()
+      return sample()
+    }
+    const cancelled = await drag(true)
+    const closed = await drag(false)
+    await page.keyboard.press('Escape')
+    const restored = await sample()
+    return [
+      ['All expands beyond three. Predictive Back is read-only until committed', high.stop === 'high' && high.rows > 3 && probe && afterProbe === 'high' && mid.stop === 'mid', JSON.stringify({ high, probe, afterProbe, mid })],
+      ['Back during a drag releases the list and restores three rows', released && mid.rows === 3, JSON.stringify({ released, mid })],
+      ['Cancel restores, drag down folds, Escape restores the three most recent', cancelled.stop === 'mid' && closed.stop === 'closed' && closed.rows === 0 && restored.rows === 3, JSON.stringify({ cancelled, closed, restored })],
+      ['the input stays anchored across stops', [high, mid, cancelled, closed, restored].every(x => near(x.pill, before.pill)), JSON.stringify(before)],
+    ]
+  },
   'home-open': async (page) => {
     const HOME = '.mb-view[data-view="homepage"]'
     await page.locator(`${HOME} .hp-pill`).tap()
     await page.waitForTimeout(500)
+    await page.locator(HOME + ' .t2c-ta').evaluate(el => el.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true, cancelable: true })))
+    await page.waitForTimeout(80)
     const focused = await page.evaluate(() => document.activeElement?.matches('.hp-composer .t2c-ta') ?? false)
     const shown = await page.evaluate((q) => { const el = document.querySelector(q); return !!el && el.getBoundingClientRect().height > 0 }, `${HOME} .hp-composer`)
-    return [['a tap on the pill opens the full composer with the caret in it; Continue makes room', shown && focused && !(await rect(page, `${HOME} .hp-continue`))?.h, `focused=${focused}`]]
+    const summary = await rect(page, HOME + ' .hp-continue-row')
+    const composer = await rect(page, HOME + ' .hp-composer')
+    const stable = await page.evaluate(() => getComputedStyle(document.querySelector('.hp-wallpaper-art')).filter === 'none')
+    return [
+      ['composing Escape keeps the caret and one recent above the composer', shown && focused && summary?.bottom <= composer?.y && (await page.locator(HOME + ' .hp-continue-row').count()) === 1, JSON.stringify({ focused, summary, composer })],
+      ['entering the composer leaves the wallpaper sharp', stable, 'filter=none'],
+    ]
   },
   'home-closed': async (page) => {
     // something typed, then a touch outside the composer: it folds back into the pill, which now reads what was typed

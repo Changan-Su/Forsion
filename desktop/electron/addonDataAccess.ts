@@ -17,7 +17,7 @@ import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { extendsEntries } from '../../tangu-agent/src/contracts/addonRebase'
 import { MARKET_ITEM_ID } from '../shared/products'
-import { SEALED_BASES, parseAddonDataChoices, validAddonId, validBasePackage, type AddonDataChoices } from '../shared/addonDataAccess'
+import { SEALED_BASES, parseAddonDataChoices, validAddonId, validBasePackage, type AddonDataChoices, type AddonDataExpect, type AddonDataSetResult } from '../shared/addonDataAccess'
 
 export const ADDON_DATA_ACCESS_FILE = 'addon-data-access.json'
 /** ok:false = 读不出来(不知道)。 */
@@ -39,24 +39,46 @@ export function createAddonDataAccess(o: { home(): string; broadcast?(r: AddonDa
     try { return { ok: true, choices: parseAddonDataChoices(text) } } catch { return { ok: false } }
   }
 
-  /** 改一个拓展的选择(拓展 × 原插件包名)。读不出原来那份 → 拒写(抛)。返回改后的整份。 */
-  function update(addonId: string, patch: AddonDataPatch): Promise<AddonDataChoicesRead> {
-    return serial(async () => {
+  /** 改一个拓展的选择(拓展 × 原插件包名)。读不出原来那份 → 拒写(抛)。返回改后的整份。
+   *  expect(⑯ 比较后写,12-12):给了就在同一次写里先按读出来的口径比对这几项,全部相等才写;不等 → changed + 此刻的值,
+   *  读不出 → unreadable(不抛),都不写(shared/addonDataAccess.ts AddonDataSetResult)。不给 = 与以前逐字相同。 */
+  function update(addonId: string, patch: AddonDataPatch): Promise<AddonDataChoicesRead>
+  function update(addonId: string, patch: AddonDataPatch, expect: AddonDataExpect): Promise<AddonDataSetResult>
+  function update(addonId: string, patch: AddonDataPatch, expect?: AddonDataExpect): Promise<AddonDataChoicesRead | AddonDataSetResult> {
+    return serial(async (): Promise<AddonDataChoicesRead | AddonDataSetResult> => {
       if (!validAddonId(addonId) || !MARKET_ITEM_ID.test(addonId)) throw new Error('addon data access: bad add-on id (only Store add-ons)')
       const entries = patch === null ? [] : Object.entries(patch)
       for (const [base, value] of entries) {
         if (!validBasePackage(base) || (value !== null && typeof value !== 'boolean')) throw new Error('addon data access: bad choice')
         if (value === true && SEALED_BASES.has(base)) throw new Error(`addon data access: "${base}" keeps credentials in its data; add-ons can't read it`)
       }
+      const expected = expect === undefined ? null : Object.entries(expect)
+      if (expected) for (const [base, value] of expected) if (!validBasePackage(base) || (value !== null && typeof value !== 'boolean')) throw new Error('addon data access: bad choice')
       // 在原文上只动目标那一行(别的行、这一行里看不懂的键原样留着);读不出 / 形状不对 = 不知道,拒写
       let raw: { v: 1; choices: Record<string, unknown> } & Record<string, unknown>
+      let seen: AddonDataChoices
       try {
         const text = await readFile(file(), 'utf8')
-        parseAddonDataChoices(text) // 形状核一遍(不对就抛)
+        seen = parseAddonDataChoices(text) // 形状核一遍(不对就抛)
         raw = JSON.parse(text)
       } catch (e) {
-        if (!isMissing(e)) throw new Error('addon data access: the saved choices could not be read; not overwriting them')
+        if (!isMissing(e)) {
+          if (expected) return { ok: false, reason: 'unreadable' }
+          throw new Error('addon data access: the saved choices could not be read; not overwriting them')
+        }
         raw = { v: 1, choices: {} }
+        seen = blank()
+      }
+      // ⑯ 比较后写:渲染层读到的是读出来的口径(封存原插件手写的 true 读出来是 false),比的也是它;都对得上才往下写
+      if (expected) {
+        const current: Record<string, boolean | null> = {}
+        let same = true
+        for (const [base, want] of expected) {
+          const v = seen[addonId]?.[base]
+          current[base] = typeof v === 'boolean' ? v : null
+          if (current[base] !== want) same = false
+        }
+        if (!same) return { ok: false, reason: 'changed', current }
       }
       const was = raw.choices[addonId]
       const row: Record<string, unknown> = was && typeof was === 'object' && !Array.isArray(was) ? { ...(was as Record<string, unknown>) } : {}

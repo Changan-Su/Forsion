@@ -26,12 +26,13 @@ private val DROP_EXIT = CubicBezierEasing(0.4f, 0f, 1f, 1f) // --ease-exit
 /** Android's EASE_OUT_QUINT: how the dock leaves and comes back, and how much it grows under a finger. */
 internal val DOCK_EASE = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
 
-internal const val DROP_FLOW_MS = 420f // --droplet-duration
+internal const val DROP_FLOW_MS = 280f
+internal const val DROP_SETTLE_MS = 280f
 /** How much of a flow it takes to snap the neck (DESIGN: 0.6D). */
 private const val DROP_NECK_ENDS = 0.6f
 private const val DROP_SIZE_DP = 18f
 /** The tail's lag behind a finger, ms. */
-private const val DROP_TAIL_MS = 90f
+private const val DROP_TAIL_MS = 52f
 /** The pixels (dp) of tail after which a stretched droplet is as thin as it gets. */
 private const val DROP_FAR_DP = 90f
 
@@ -73,9 +74,9 @@ internal fun dragShape(x: Float, tail: Float, w: Float, h: Float, dp: Float): Dr
 /** The tail [dtMs] later: it closes in on the head, however far that is. */
 internal fun tailAfter(tail: Float, head: Float, dtMs: Float): Float = tail + (head - tail) * (1f - exp(-dtMs / DROP_TAIL_MS))
 
-/** Critically damped: from 0 to 1 at rest, never past 1. Where a released droplet is [ms] later (Compose's default spring). */
+/** Critically damped: from 0 to 1 at rest, never past 1. Where a released droplet is [ms] later. */
 internal fun settleAt(ms: Float): Float {
-    val w = sqrt(1500f)
+    val w = sqrt(2100f)
     val t = ms / 1000f
     return 1f - exp(-w * t) * (1f + w * t)
 }

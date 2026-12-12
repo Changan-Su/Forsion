@@ -134,8 +134,11 @@ describe('cache-write usage reaches the billing seam', () => {
     expect(partial).toEqual([expect.objectContaining({ prompt: 777, completion: 2, cacheReported: false })]);
     expect(callsWithPrompt(calculateCost, 1, 777)).toHaveLength(1);
     // No supervisor in this fixture. A run recovered from the queue follows this same entry point.
-    const counters = await query<any[]>("SELECT field, SUM(n) AS n FROM telemetry_ledger WHERE event = 'daily_muse' GROUP BY field");
-    expect(Object.fromEntries(counters.map(row => [row.field, row.n]))).toMatchObject({ runCalls: 2, runInputTokens: 1777 });
+    // recordMuseUsage 写台账是发出去不等的(void host.query):run 结束时第二笔可能还没落盘,等它到位再比(12-12 main 上见过 runCalls: 1)。
+    await vi.waitFor(async () => {
+      const counters = await query<any[]>("SELECT field, SUM(n) AS n FROM telemetry_ledger WHERE event = 'daily_muse' GROUP BY field");
+      expect(Object.fromEntries(counters.map(row => [row.field, row.n]))).toMatchObject({ runCalls: 2, runInputTokens: 1777 });
+    }, { timeout: 5_000, interval: 20 });
 
   }, 20_000);
 

@@ -99,8 +99,9 @@ jobs:
   # 只在 macOS 上才执行的用例(darwin 分支、Seatbelt 沙箱、菜单栏托盘等):上面两个 job 在 Ubuntu 上会把它们跳过。
   # 选法 = 测试文件里提到 darwin 的那些(自动挑,不维护手写名单)。跑完逐个核对:选中的每个文件都在报告里、至少一条通过
   # (整文件跳过的要进 --allow-skip-file 并写理由),再按完整用例名各钉一条只在 macOS 跑的(引擎 hostSandbox 的
-  # Seatbelt、桌面 tray.test.ts)。electron/appRefs.real.test.ts 在这里照样跳过:它要本机 Computer Use 助手 + TextEdit、
-  # 会抢前台,只在本机 `APPREF_REAL=1`(`npm run check:apprefs-real`)跑。
+  # Seatbelt、桌面 tray.test.ts)。本机才跑的 macOS 用例(这里照样跳过):electron/appRefs.real.test.ts 要本机 Computer Use
+  # 助手 + TextEdit、会抢前台,只在 `APPREF_REAL=1`(`npm run check:apprefs-real`)跑;electron/systemIcon.test.ts 那条真改
+  # Finder 图标的在 CI 上自己跳过(process.env.CI)。
   macos:
     runs-on: macos-latest
     timeout-minutes: 30
@@ -122,13 +123,14 @@ jobs:
         run: npm ci --no-audit --no-fund
 
       # 名单一行一个路径(相对各自的包;lcl 写成 ../lcl/…)。git grep 没挑到任何文件会以 1 退出,pipefail 让这一步红。
+      # 除了提到 darwin 的,再挑按「卷大小写不敏感」开关的(CASE_INSENSITIVE_VOLUME:macOS 缺省 APFS 是,Ubuntu 不是)。
       - name: Pick macOS-specific test files
         shell: bash
         run: |
           set -euo pipefail
-          git grep -l -e darwin -- 'tangu-agent/src/*.test.ts' 'tangu-agent/test/*.test.ts' 'tangu-agent/test/*.test.mjs' \
+          git grep -l -e darwin -e CASE_INSENSITIVE_VOLUME -- 'tangu-agent/src/*.test.ts' 'tangu-agent/test/*.test.ts' 'tangu-agent/test/*.test.mjs' \
             | sed 's#^tangu-agent/##' > "$RUNNER_TEMP/mac-engine.txt"
-          git grep -l -e darwin -- 'desktop/*.test.ts' 'lcl/engine/*.test.ts' 'lcl/spaces/*.test.ts' \
+          git grep -l -e darwin -e CASE_INSENSITIVE_VOLUME -- 'desktop/*.test.ts' 'lcl/engine/*.test.ts' 'lcl/spaces/*.test.ts' \
             | sed -e 's#^desktop/##' -e 's#^lcl/#../lcl/#' > "$RUNNER_TEMP/mac-desktop.txt"
           wc -l "$RUNNER_TEMP/mac-engine.txt" "$RUNNER_TEMP/mac-desktop.txt"
 
@@ -154,4 +156,5 @@ jobs:
           npx vitest run "${files[@]}" --reporter=default --reporter=json --outputFile.json=vitest-report.json
           node ../scripts/assert-vitest-report.mjs vitest-report.json --label 'desktop macOS tests' --min 1 \
             --expect-files "$RUNNER_TEMP/mac-desktop.txt" --allow-skip-file 'electron/appRefs\.real\.test\.ts$' \
-            --test 'electron/tray\.test\.ts$::setTraySessions 与远程指示各改各的那段,拼进同一个菜单栏标题;同一份清单不重建菜单'
+            --test 'electron/tray\.test\.ts$::setTraySessions 与远程指示各改各的那段,拼进同一个菜单栏标题;同一份清单不重建菜单' \
+            --test 'electron/productsRegistry\.test\.ts$::大小写不敏感的卷上,`<root>/DEMO` 找得到磁盘上的 demo'
