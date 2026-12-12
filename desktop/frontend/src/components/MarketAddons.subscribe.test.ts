@@ -55,6 +55,8 @@ beforeEach(() => {
   cloudFetch.mockClear(); vi.mocked(uninstallForsionPlugin).mockClear()
   installedSlugs = new Set()
   routes = {
+    'GET /market/subscriptions': () => ({ status: 200, json: { items: [] } }),
+    'GET /market/subscriptions/collections': () => ({ status: 200, json: { items: [] } }),
     'GET /features': () => ({ status: 200, json: { market_addons: true } }),
     'GET /market/mine': () => ({ status: 200, json: { items: [{ id: 'own1' }] } }),
     'PUT /market/items/a1/subscription': () => ({ status: 200, json: { itemId: 'a1', subscribed: true, created: true } }),
@@ -346,14 +348,25 @@ describe('Store › Installed: subscribed add-ons', () => {
 // C3: the main process's store of "may this add-on read that original's saved data", as an in-memory stand-in
 function dataBridge(initial: Record<string, Record<string, boolean>> = {}) {
   const choices: Record<string, Record<string, boolean>> = JSON.parse(JSON.stringify(initial))
-  const snap = () => ({ ok: true, choices: JSON.parse(JSON.stringify(choices)) })
+  const holds: Record<string, Record<string, boolean>> = {}
+  const snap = () => ({ ok: true, choices: JSON.parse(JSON.stringify(choices)), holds })
   return {
     choices,
+    hold: vi.fn(async (slug: string, pkg: string) => {
+      if (choices[slug]) delete choices[slug][pkg]
+      ;(holds[slug] ??= {})[pkg] = true
+      return snap()
+    }),
+    async confirm(slug: string, data: Record<string, boolean>, explicit: string[]) {
+      const r = await this.set(slug, data)
+      for (const pkg of explicit) if (holds[slug]) delete holds[slug][pkg]
+      return r
+    },
     get: vi.fn(async () => snap()),
     set: vi.fn(async (addonId: string, patch: Record<string, boolean | null> | null) => {
       if (!patch) delete choices[addonId]
       else { const row = { ...(choices[addonId] ?? {}) }; for (const [k, v] of Object.entries(patch)) { if (v === null) delete row[k]; else row[k] = v } choices[addonId] = row }
-      return snap()
+      return { ...snap(), revision: 'write' }
     }),
     onChanged: () => () => {},
   }
@@ -369,6 +382,111 @@ describe('C3: reading the original plugin\'s saved data', () => {
   const puts = () => cloudFetch.mock.calls.map((c) => c[0]).filter((r) => r.method === 'PUT')
   beforeEach(() => { resetAddonDataChoicesForTest(); bridge = dataBridge(); (window as any).tangu.addonDataAccess = bridge })
   afterEach(() => { resetAddonDataChoicesForTest() })
+
+  it('I5 wire install here on a legacy server', async () => {
+    routes['GET /market/subscriptions'] = () => ({ status: 200, json: { items: [{
+      itemId: 'a1', available: true, item: addon('a1'), install: { id: 'a1', installSlug: SLUG, type: 'amadeus-plugin' }, dataAccess: {},
+    }] } })
+    await act(async () => root.render(React.createElement(LocaleProvider, null, React.createElement(MarketSubscriptions, { store }))))
+    await settle()
+    await click(q('[data-subscription-install="a1"]'))
+    cloudFetch.mockClear()
+    await click(q('[data-addon-confirm-go="install"]'))
+    const requests = cloudFetch.mock.calls.map(([r]) => [r.method ?? 'GET', r.path, JSON.stringify(r.body)])
+    if (process.env.A4_TRACE) console.log('TRACE install', JSON.stringify(requests))
+    expect(puts().map((r) => r.body)).toEqual([{ dataAccess: { 'p-tally': true } }])
+    expect(store.install).toHaveBeenCalledTimes(1)
+  })
+
+  it('I4 explicit resubscription removes the previous note only after both writes succeed', async () => {
+    const row = { parents: [{ id: 'p-tally', packageId: 'tally' }], slug: SLUG, here: { tally: true } }
+    notePendingDataChoice('acc-1', 'a1', { 'p-tally': true }, row)
+    notePendingDataChoice('acc-2', 'a1', { 'p-tally': true }, row)
+    routes['PUT /market/items/a1/subscription'] = () => ({ status: 503, json: {} })
+    await mountOne(addon('a1'))
+    await click(q('[data-addon-subscribe="off"]'))
+    await click(q('[data-addon-data-row="tally"] input'))
+    await click(q('[data-addon-confirm-go="subscribe"]'))
+    expect(bridge.choices[SLUG].tally).toBe(false)
+    expect(pendingDataChoices('acc-1')).toHaveLength(1)
+    routes['PUT /market/items/a1/subscription'] = () => ({ status: 200, json: { subscribed: true } })
+    await click(q('[data-addon-confirm-go="subscribe"]'))
+    expect(pendingDataChoices('acc-1')).toEqual([])
+    expect(pendingDataChoices('acc-2')).toHaveLength(1)
+  })
+
+  it.each(['not_subscribed', 'changed', 'replaced'])('A4 Install here waits for %s instead of installing a stale card', async (reason) => {
+    routes['GET /market/subscriptions'] = () => ({ status: 200, json: { caps: ['grant-patch'], items: [
+      { itemId: 'a1', subscriptionId: 'instance', available: true, digest: 'reviewed', item: addon('a1'), install: { id: 'a1', installSlug: SLUG, type: 'amadeus-plugin' }, dataAccess: {} },
+    ] } })
+    routes['PUT /market/items/a1/subscription'] = () => ({ status: 409, json: {
+      error: 'market_stale', reason, values: { digest: 'reviewed', dataAccess: { 'p-tally': false } },
+    } })
+    await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketSubscriptions, { store }))) })
+    await settle()
+    await click(q('[data-subscription-install="a1"]'))
+    await click(q('[data-addon-confirm-go="install"]'))
+    expect(store.install).not.toHaveBeenCalled()
+    expect(puts().map((r) => r.body)).toEqual([{ ifSubscribed: true, dataAccessPatch: { 'p-tally': true }, expect: { subscriptionId: 'instance', dataAccess: { 'p-tally': null }, digest: 'reviewed' } }])
+    if (reason === 'not_subscribed') expect(dialog()).toBeNull()
+    else {
+      expect(q('[data-addon-confirm-note="error"]')!.textContent).toContain(reason === 'changed' ? 'denied' : 'package')
+      expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('undecided')
+    }
+    expect(pendingDataChoices('acc-1')).toEqual([])
+  })
+
+  it.each(['changed', 'replaced', 'not_subscribed'])('R2-7 rebuilds the installed list and card after %s', async (reason) => {
+    let stale = false
+    routes['GET /market/subscriptions'] = () => ({ status: 200, json: { caps: ['grant-patch'], items: stale && reason === 'not_subscribed' ? [] : [
+      { itemId: 'a1', available: true, subscriptionId: 's1', digest: stale ? 'new' : 'old', dataAccess: stale ? { 'p-tally': false } : {},
+        item: addon('a1', { latestVersion: stale ? '2.0.0' : '1.0.0' }) },
+    ] } })
+    routes['PUT /market/items/a1/subscription'] = () => {
+      if (stale) return { status: 200, json: {} }
+      stale = true
+      return { status: 409, json: { error: 'market_stale', reason, values: { dataAccess: {} } } }
+    }
+    await act(async () => root.render(React.createElement(LocaleProvider, null, React.createElement(MarketSubscriptions, { store }))))
+    await settle()
+    await click(q('[data-subscription-install="a1"]'))
+    await click(q('[data-addon-confirm-go="install"]'))
+    expect(store.install).not.toHaveBeenCalled()
+    if (reason === 'not_subscribed') {
+      expect(!!dialog()).toBe(false)
+      expect(!!q('[data-subscription-install="a1"]')).toBe(false)
+      return
+    }
+    expect(q('[data-addon-confirm-row="item"]')?.textContent).toContain('v2.0.0')
+    await click(q('[data-addon-data-row="tally"] input'))
+    await click(q('[data-addon-confirm-go="install"]'))
+    expect(puts()[1]?.body).toMatchObject({ expect: { digest: 'new', dataAccess: { 'p-tally': false }, subscriptionId: 's1' } })
+    expect(store.install).toHaveBeenCalledTimes(1)
+  })
+
+  it('A4 a detail without a digest displays the release it actually guards', async () => {
+    routes['GET /market/subscriptions'] = () => ({ status: 200, json: { caps: ['grant-patch'], items: [] } })
+    routes['GET /market/items/p-tally/addons'] = () => ({ status: 200, json: { items: [addon('a1', { digest: 'two', latestVersion: '2.0.0' })] } })
+    await mountOne(addon('a1'))
+    await click(q('[data-addon-subscribe="off"]'))
+    expect(q('[data-addon-confirm-row="item"]')!.textContent).toContain('v2.0.0')
+    await click(q('[data-addon-confirm-go="subscribe"]'))
+    expect(puts()[0].body).toMatchObject({ expect: { digest: 'two' } })
+  })
+
+  it('A4 first subscription can create, guards the reviewed digest and never retries a replacement', async () => {
+    routes['GET /market/subscriptions'] = () => ({ status: 200, json: { caps: ['grant-patch'], items: [] } })
+    routes['PUT /market/items/a1/subscription'] = () => ({ status: 409, json: { error: 'market_stale', reason: 'replaced', values: { digest: 'new', dataAccess: {} } } })
+    await mountOne(addon('a1', { digest: 'reviewed' }))
+    await click(q('[data-addon-subscribe="off"]'))
+    await click(q('[data-addon-confirm-go="subscribe"]'))
+    expect(puts().map((r) => r.body)).toEqual([{ dataAccessPatch: { 'p-tally': true }, expect: { digest: 'reviewed', dataAccess: { 'p-tally': null } } }])
+    expect(store.install).not.toHaveBeenCalled()
+    expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('undecided')
+    expect(q('[role="alert"]')!.textContent).toContain('package')
+    expect(addonDataChoice(SLUG, 'tally')).toBeUndefined()
+    expect(q<HTMLButtonElement>('[data-addon-confirm-go]')!.disabled).toBe(true)
+  })
 
   it('one row per original, ticked by default; unticked → this device keeps "no" and the account gets "no"', async () => {
     await mountOne(addon('a1'))

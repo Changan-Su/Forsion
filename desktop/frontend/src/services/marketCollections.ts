@@ -17,7 +17,7 @@
  *   POST   /market/mine/:parentId/collections/:id/report the original plugin's author only
  *   S9, only once GET /market/mine says `collectionSubscriptions: true`:
  *   GET    /market/subscriptions/collections             { items: [{ collectionId, available, reason, collection, seen, items, newItems }] }
- *   PUT    /market/collections/:id/seen                  { seen: [ids] } replaces the whole list (only ids still in the collection)
+ *   PUT    /market/collections/:id/seen                  { add: [ids] } / { remove: [ids] } with seen-delta, otherwise { seen: [ids] }
  *   DELETE /market/collections/:id/subscription          the collection only; its add-ons stay subscribed
  *
  * Subscribing to a collection (`runCollectionPlan`): the plan says per entry what happens on this device (installs,
@@ -32,7 +32,7 @@
  * failed entry does not undo the others.
  *
  * "N new" on a subscribed collection: an S9 server lists the account's subscribed collections with their new entries
- * (the same on every device) and keeps what was seen (`seen`, replaced whole). An older one does not, so this device
+ * (the same on every device) and keeps what was seen (`seen`, merged with seen-delta). An older one does not, so this device
  * remembers, per account, which entries each collection had when it was subscribed (still written on S9, never read
  * there). New entries are offered, never installed quietly; subscribing to them goes entry by entry (another one-click
  * call would subscribe again what the user dropped since). The restore never reads collections.
@@ -42,13 +42,13 @@ import type { AmadeusPlugin } from '../amadeus/plugins/types'
 import type { MarketCard } from '../types'
 import type { ContentHere } from './marketContent'
 import {
-  accountCall, SubscriptionError, baseState, isContentAddon, readMissingBase, subscribeAddon, unsubscribeAddon,
+  accountCall, GrantConflict, readSubscriptionList, SubscriptionError, baseState, isContentAddon, readMissingBase, subscribeAddon, unsubscribeAddon,
   type AddonParentRef, type BaseRead,
 } from './marketSubscriptions'
 
 export type CollectionStatus = 'pending' | 'approved' | 'rejected'
 /** A card in an entry: the add-on as listed now, or its last public snapshot (no `addon`) once it was taken down. */
-export type CollectionCard = MarketCard & { addon?: { kind?: string; parents?: AddonParentRef[] }; subscribed?: boolean; absorbedBy?: unknown }
+export type CollectionCard = MarketCard & { digest?: string | null; addon?: { kind?: string; parents?: AddonParentRef[] }; subscribed?: boolean; absorbedBy?: unknown }
 export interface CollectionSummary { id: string; name: string; summary: string; owner: string; items: number; available: number; subscribers: number }
 export interface CollectionEntry {
   addonId: string; note: string | null; available: boolean; reason: string | null; item: CollectionCard | null
@@ -212,9 +212,18 @@ export function parseSubscribedCollections(json: unknown): SubscribedCollection[
     }]
   })
 }
-export const listSubscribedCollections = async () => parseSubscribedCollections(await accountCall<unknown>('/market/subscriptions/collections'))
-/** Replaces the whole seen list (the server keeps only ids still in the collection). */
-export const setCollectionSeen = (id: string, seen: readonly string[], account?: string) => accountCall<unknown>(`/market/collections/${enc(id)}/seen`, 'PUT', { seen: [...new Set(seen)] }, account)
+export const listSubscribedCollections = () => readSubscriptionList('/market/subscriptions/collections', parseSubscribedCollections)
+/** S9 replaces seen; newer servers merge just the entries this action handled. */
+export async function setCollectionSeen(id: string, seen: readonly string[] | null, account?: string, delta?: { add: string[] } | { remove: string[] }) {
+  // No delta means the one-click POST already handled seen on new servers. Its GET is the refresh.
+  const supports = await readSubscriptionList('/market/subscriptions/collections', (json, bits) => {
+    parseSubscribedCollections(json)
+    return bits.includes('seen-delta')
+  })
+  const change = supports ? delta : seen && { seen: [...new Set(seen)] }
+  if (!change || ('add' in change && !change.add.length) || ('remove' in change && !change.remove.length)) return
+  return accountCall<unknown>(`/market/collections/${enc(id)}/seen`, 'PUT', change, account)
+}
 /** The collection only: the add-ons in it stay subscribed. */
 export const unsubscribeCollection = (id: string, account?: string) => accountCall<unknown>(`/market/collections/${enc(id)}/subscription`, 'DELETE', undefined, account)
 /** "Not now" on a collection's new entries: everything in it now is seen. */
@@ -526,9 +535,14 @@ export async function runCollectionPlan(plan: CollectionPlan, env: RunEnv): Prom
     // that could not be kept here stops this one (a "yes" kept here from before would let it read)
     if (env.saveDataAccess && e.card && r.result === 'subscribed' && !moved && (await same())) {
       const blocked = await env.saveDataAccess(e.card).then(() => false, (err: unknown) => {
+        if (err instanceof GrantConflict) return err
         if (err instanceof SubscriptionError && err.code === 'account_changed') throw new AccountMovedError()
         return err instanceof DataChoiceNotSavedError
       })
+      if (blocked instanceof GrantConflict) {
+        results.push({ addonId: e.addonId, outcome: blocked.reason === 'not_subscribed' ? 'failed' : 'notInstalled', skip: null, error: blocked.message })
+        continue
+      }
       if (blocked) { results.push({ addonId: e.addonId, outcome: 'dataNotSaved', skip: null }); continue }
     }
     if (env.installed(slug)) { env.markHere(e.addonId); results.push({ addonId: e.addonId, outcome: 'here', skip: null }); continue }

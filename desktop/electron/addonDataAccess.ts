@@ -21,7 +21,41 @@ import { SEALED_BASES, parseAddonDataChoices, validAddonId, validBasePackage, ty
 
 export const ADDON_DATA_ACCESS_FILE = 'addon-data-access.json'
 /** ok:false = 读不出来(不知道)。 */
-export type AddonDataChoicesRead = { ok: true; choices: AddonDataChoices } | { ok: false }
+type Receipts = Record<string, Record<string, string>>
+type Snapshot = { ok: true; choices: AddonDataChoices; holds?: AddonDataChoices; revision?: string; grantRevisions?: Receipts }
+export type AddonDataChoicesRead = Snapshot | { ok: false }
+type HoldResult = Snapshot & { outcome: 'closed' | 'newer' | 'held' }
+type Action = { hold: string; revision?: string } | { explicit: string[] }
+
+const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+const validReceipt = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{32}$/.test(v)
+function revisionsOf(value: unknown): Receipts {
+  if (!record(value) || !Object.entries(value).every(([id, row]) => validAddonId(id) && record(row)
+    && Object.entries(row).every(([pkg, v]) => validBasePackage(pkg) && validReceipt(v)))) return {}
+  return value as Receipts
+}
+
+// A damaged hold table denies even parents with no choice on disk. Keep that default
+// through subsequent edits; only an explicit confirmation may make an exception.
+function holdsOf(value: unknown): AddonDataChoices {
+  if (value === undefined) return {}
+  const all = record(value) && record(value['*']) && value['*']['*'] === true
+  if (record(value) && Object.entries(value).every(([id, row]) => record(row) && (id === '*' ? all && Object.keys(row).length === 1
+    : validAddonId(id) && Object.entries(row).every(([pkg, v]) => validBasePackage(pkg) && (v === true || (all && v === false)))))) return value as AddonDataChoices
+  return { '*': { '*': true } }
+}
+function held(holds: AddonDataChoices, id: string, pkg: string): boolean {
+  const row = holds[id]
+  return row && Object.hasOwn(row, pkg) ? row[pkg] === true : holds['*']?.['*'] === true
+}
+function snapshot(choices: AddonDataChoices, holds: AddonDataChoices): Snapshot {
+  if (!Object.keys(holds).length) return { ok: true, choices }
+  for (const [id, row] of Object.entries(choices)) {
+    for (const pkg of Object.keys(row)) if (held(holds, id, pkg)) delete row[pkg]
+    if (!Object.keys(row).length) delete choices[id]
+  }
+  return { ok: true, choices, holds }
+}
 /** 一次改动:原插件包名 → true / false / null(null = 删掉这一项,回到没表态)。整个 patch 为 null = 这个拓展的选择全删。 */
 export type AddonDataPatch = Record<string, boolean | null> | null
 
@@ -33,10 +67,15 @@ export function createAddonDataAccess(o: { home(): string; broadcast?(r: AddonDa
   let tail: Promise<unknown> = Promise.resolve()
   const serial = <T>(fn: () => Promise<T>): Promise<T> => { const p = tail.then(fn, fn); tail = p.catch(() => {}); return p }
 
-  async function read(): Promise<AddonDataChoicesRead> {
+  async function read(includeReceipts = false): Promise<AddonDataChoicesRead> {
     let text: string
     try { text = await readFile(file(), 'utf8') } catch (e) { return isMissing(e) ? { ok: true, choices: blank() } : { ok: false } }
-    try { return { ok: true, choices: parseAddonDataChoices(text) } } catch { return { ok: false } }
+    try {
+      const raw = JSON.parse(text)
+      const result = snapshot(parseAddonDataChoices(text), holdsOf(raw.holds))
+      if (includeReceipts) result.grantRevisions = revisionsOf(raw.grantRevisions)
+      return result
+    } catch { return { ok: false } }
   }
 
   /** 改一个拓展的选择(拓展 × 原插件包名)。读不出原来那份 → 拒写(抛)。返回改后的整份。
@@ -44,15 +83,26 @@ export function createAddonDataAccess(o: { home(): string; broadcast?(r: AddonDa
    *  读不出 → unreadable(不抛),都不写(shared/addonDataAccess.ts AddonDataSetResult)。不给 = 与以前逐字相同。 */
   function update(addonId: string, patch: AddonDataPatch): Promise<AddonDataChoicesRead>
   function update(addonId: string, patch: AddonDataPatch, expect: AddonDataExpect): Promise<AddonDataSetResult>
-  function update(addonId: string, patch: AddonDataPatch, expect?: AddonDataExpect): Promise<AddonDataChoicesRead | AddonDataSetResult> {
-    return serial(async (): Promise<AddonDataChoicesRead | AddonDataSetResult> => {
+  function update(addonId: string, patch: AddonDataPatch, expect?: AddonDataExpect) {
+    return write(addonId, patch, expect)
+  }
+  function hold(addonId: string, pkg: string, revision?: string): Promise<HoldResult> {
+    return write(addonId, { [pkg]: null }, undefined, { hold: pkg, revision }) as Promise<HoldResult>
+  }
+  function confirm(addonId: string, patch: Record<string, boolean>, explicit: string[]): Promise<Snapshot> {
+    return write(addonId, patch, undefined, { explicit }) as Promise<Snapshot>
+  }
+  function write(addonId: string, patch: AddonDataPatch, expect?: AddonDataExpect, action?: Action) {
+    return serial(async (): Promise<Snapshot | HoldResult | AddonDataSetResult> => {
       if (!validAddonId(addonId) || !MARKET_ITEM_ID.test(addonId)) throw new Error('addon data access: bad add-on id (only Store add-ons)')
-      const entries = patch === null ? [] : Object.entries(patch)
+      let entries = patch === null ? [] : Object.entries(patch)
       for (const [base, value] of entries) {
         if (!validBasePackage(base) || (value !== null && typeof value !== 'boolean')) throw new Error('addon data access: bad choice')
         if (value === true && SEALED_BASES.has(base)) throw new Error(`addon data access: "${base}" keeps credentials in its data; add-ons can't read it`)
       }
       const expected = expect === undefined ? null : Object.entries(expect)
+      if (action && 'explicit' in action && (!patch || !Array.isArray(action.explicit)
+        || !action.explicit.every((pkg) => validBasePackage(pkg) && typeof patch[pkg] === 'boolean'))) throw new Error('invalid confirmation')
       if (expected) for (const [base, value] of expected) if (!validBasePackage(base) || (value !== null && typeof value !== 'boolean')) throw new Error('addon data access: bad choice')
       // 在原文上只动目标那一行(别的行、这一行里看不懂的键原样留着);读不出 / 形状不对 = 不知道,拒写
       let raw: { v: 1; choices: Record<string, unknown> } & Record<string, unknown>
@@ -69,6 +119,35 @@ export function createAddonDataAccess(o: { home(): string; broadcast?(r: AddonDa
         raw = { v: 1, choices: {} }
         seen = blank()
       }
+      const byAddon = revisionsOf(raw.grantRevisions)
+      const grants = byAddon[addonId] ?? {}
+      const holds = holdsOf(raw.holds)
+      const before = snapshot(seen, holds)
+      if (action && 'hold' in action) {
+        const pkg = action.hold
+        const current = seen[addonId]?.[pkg]
+        if (held(holds, addonId, pkg) || current === false || (current === undefined && validReceipt(action.revision))) {
+          return { ...before, outcome: 'closed' }
+        }
+        if (current === true && validReceipt(action.revision) && validReceipt(grants[pkg]) && grants[pkg] !== action.revision) {
+          return { ...before, outcome: 'newer' }
+        }
+        // A missing receipt proves nothing. Close and record the hold in this same rename.
+        // Legacy notes have no original receipt, so even absence cannot prove a later edit.
+        ;(holds[addonId] ??= {})[pkg] = true
+      }
+      if (action && 'explicit' in action) {
+        // A stale default must not discard an explicit refusal on the other side.
+        entries = entries.filter(([pkg, value]) => {
+          if (!action.explicit.includes(pkg)) return !held(holds, addonId, pkg) && !(value === true && seen[addonId]?.[pkg] === false)
+          if (holds['*']) (holds[addonId] ??= {})[pkg] = false
+          else if (holds[addonId]) delete holds[addonId][pkg]
+          return true
+        })
+        if (holds[addonId] && !Object.keys(holds[addonId]).length) delete holds[addonId]
+      }
+      if (Object.keys(holds).length) raw.holds = holds
+      else delete raw.holds
       // ⑯ 比较后写:渲染层读到的是读出来的口径(封存原插件手写的 true 读出来是 false),比的也是它;都对得上才往下写
       if (expected) {
         const current: Record<string, boolean | null> = {}
@@ -88,6 +167,15 @@ export function createAddonDataAccess(o: { home(): string; broadcast?(r: AddonDa
         if (Object.keys(row).length) raw.choices[addonId] = row
         else delete raw.choices[addonId]
       }
+      const receipt = (action && 'explicit' in action) || entries.some(([, v]) => v === true) ? randomBytes(16).toString('hex') : undefined
+      for (const [base, value] of entries) {
+        if (value === true && receipt) grants[base] = receipt
+        else delete grants[base]
+      }
+      if (patch && Object.keys(grants).length) byAddon[addonId] = grants
+      else delete byAddon[addonId]
+      if (Object.keys(byAddon).length) raw.grantRevisions = byAddon
+      else delete raw.grantRevisions
       const text = JSON.stringify(raw, null, 2)
       await mkdir(o.home(), { recursive: true })
       const tmp = `${file()}.${randomBytes(4).toString('hex')}.tmp`
@@ -95,9 +183,11 @@ export function createAddonDataAccess(o: { home(): string; broadcast?(r: AddonDa
         await writeFile(tmp, text)
         await rename(tmp, file())
       } catch (e) { await rm(tmp, { force: true }).catch(() => {}); throw e }
-      const out: AddonDataChoicesRead = { ok: true, choices: parseAddonDataChoices(text) }
+      const out = snapshot(parseAddonDataChoices(text), holds)
+      if (Object.keys(byAddon).length) out.grantRevisions = byAddon
       o.broadcast?.(out)
-      return out
+      if (action && 'hold' in action) return { ...out, outcome: 'held' }
+      return receipt ? { ...out, revision: receipt } : out
     })
   }
 
@@ -109,7 +199,7 @@ export function createAddonDataAccess(o: { home(): string; broadcast?(r: AddonDa
     return typeof v === 'boolean' ? v : undefined
   }
 
-  return { read, update, grant, file }
+  return { read, update, grant, file, hold, confirm }
 }
 export type AddonDataAccess = ReturnType<typeof createAddonDataAccess>
 

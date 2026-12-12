@@ -71,6 +71,8 @@ beforeEach(() => {
   cloudFetch.mockClear()
   have = new Set()
   routes = {
+    'GET /market/subscriptions': () => ({ status: 200, json: { items: [] } }),
+    'GET /market/subscriptions/collections': () => ({ status: 200, json: { items: [] } }),
     'GET /features': () => ({ status: 200, json: { market_addons: true } }),
     'GET /market/mine': () => ({ status: 200, json: { items: [{ id: 'own1' }] } }),
     'GET /market/mine/collections': () => ({ status: 200, json: { limit: 50, itemsMax: 50, items: [] } }),
@@ -239,8 +241,8 @@ describe('collections in the Add-ons tab', () => {
   })
 
   it('G2 B8 dispatch rejection on the first data PUT stops the collection before installation or another write', async () => {
-    const set = vi.fn(async () => ({ ok: true, choices: {} }))
-    ;(window as any).tangu.addonDataAccess = { get: async () => ({ ok: true, choices: {} }), set, onChanged: () => () => {} }
+    const set = vi.fn(async (_slug: string, _data: Record<string, boolean>) => ({ ok: true, choices: {} }))
+    ;(window as any).tangu.addonDataAccess = { get: async () => ({ ok: true, choices: {} }), set, confirm: (id: string, patch: Record<string, boolean>) => set(id, patch), hold: async () => ({ ok: true, choices: {} }), onChanged: () => () => {} }
     routes['GET /market/collections/c1'] = () => ({ status: 200, json: { ...DETAIL, items: DETAIL.items.map((it) =>
       ['a1', 'a2'].includes(it.addonId) ? { ...it, item: { ...it.item, installSlug: `market-00000000-0000-4000-8000-00000000000${it.addonId[1]}` } } : it) } })
     // The host has detected the switch but the auth broadcast is still pending.
@@ -256,12 +258,51 @@ describe('collections in the Add-ons tab', () => {
     expect(q('[data-collection-subscribe="c1"]')).toBeNull()
   })
 
-  it('C3: one data row per original the code add-ons sit on (content: none); unticked → kept here and on the account as "no" for each one subscribed', async () => {
+  it('A4 grants after a collection subscription require that subscription and the package shown', async () => {
+    const slug = 'market-00000000-0000-4000-8000-000000000001'
+    ;(window as any).tangu.addonDataAccess = {
+      get: async () => ({ ok: true, choices: {} }), onChanged: () => () => {},
+      set: async () => ({ ok: true, choices: { [slug]: { tally: true } } }),
+    }
+    routes['GET /market/subscriptions'] = () => ({ status: 200, json: { caps: ['grant-patch'], items: calls('POST', '/market/collections/c1/subscribe').length ? [{ itemId: 'a1', digest: 'shown', subscriptionId: 'instance' }] : [] } })
+    routes['GET /market/items/p-tally/addons'] = () => ({ status: 200, json: { items: [addon('a1', { digest: 'shown', installSlug: slug })] } })
+    routes['GET /market/collections/c1'] = () => ({ status: 200, json: { ...DETAIL, items: [{ ...DETAIL.items[0], item: addon('a1', { installSlug: slug }) }] } })
+    routes['PUT /market/items/a1/subscription'] = () => ({ status: 200, json: { dataAccess: { 'p-tally': true } } })
+    await mountTab()
+    await click(q('[data-collection-open="c1"]'))
+    await click(q('[data-collection-subscribe="c1"]'))
+    await click(q('[data-collection-confirm-go]'))
+    expect(calls('PUT', '/market/items/a1/subscription').map((r) => r.body)).toEqual([{ ifSubscribed: true, dataAccessPatch: { 'p-tally': true }, expect: { subscriptionId: 'instance', digest: 'shown', dataAccess: { 'p-tally': null } } }])
+  })
+
+  it('R2-8 an explicit collection recheck overrides the old local refusal', async () => {
+    const slug = 'market-00000000-0000-4000-8000-000000000001'
+    const choices: Record<string, { tally: boolean }> = { [slug]: { tally: false } }
+    ;(window as any).tangu.addonDataAccess = {
+      get: async () => ({ ok: true, choices: {}, holds: { [slug]: { tally: true } } }), onChanged: () => () => {},
+      confirm: async (id: string, patch: any) => { choices[id] = patch; return { ok: true, choices } },
+    }
+    routes['GET /market/subscriptions'] = () => ({ status: 200, json: { caps: ['grant-patch'], items: [{ itemId: 'a1', digest: 'shown', subscriptionId: 'instance' }] } })
+    routes['GET /market/items/p-tally/addons'] = () => ({ status: 200, json: { items: [addon('a1', { digest: 'shown', installSlug: slug })] } })
+    routes['GET /market/collections/c1'] = () => ({ status: 200, json: { ...DETAIL, items: [{ ...DETAIL.items[0], item: addon('a1', { installSlug: slug }) }] } })
+    routes['PUT /market/items/a1/subscription'] = () => ({ status: 200, json: {} })
+    await mountTab()
+    await click(q('[data-collection-open="c1"]'))
+    await click(q('[data-collection-subscribe="c1"]'))
+    expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('undecided')
+    await click(q('[data-addon-data-row="tally"] input'))
+    await click(q('[data-collection-confirm-go]'))
+    expect(choices[slug]).toEqual({ tally: true })
+    expect(calls('PUT')[0].body).toMatchObject({ dataAccessPatch: { 'p-tally': true } })
+  })
+
+  it('C3: a collection default respects each earlier refusal locally and on the account', async () => {
     const SL = (id: string) => `market-00000000-0000-4000-8000-0000000000${id === 'a1' ? '01' : '02'}`
     // a2 was set to "no" on this device before (subscribed alone, then switched off): a ticked collection row never widens it
     const choices: Record<string, Record<string, boolean>> = { [SL('a2')]: { tally: false } }
     ;(window as any).tangu.addonDataAccess = {
       get: vi.fn(async () => ({ ok: true, choices })),
+      confirm: (id: string, data: Record<string, boolean>) => (window as any).tangu.addonDataAccess.set(id, data),
       set: vi.fn(async (addonId: string, patch: Record<string, boolean>) => { choices[addonId] = { ...(choices[addonId] ?? {}), ...patch }; return { ok: true, choices } }),
       onChanged: () => () => {},
     }
@@ -271,10 +312,6 @@ describe('collections in the Add-ons tab', () => {
     await click(q('[data-collection-open="c1"]'))
     await click(q('[data-collection-subscribe="c1"]'))
     expect(qa('[data-collection-confirm] [data-addon-data-row]').map((r) => [r.dataset.addonDataRow, r.dataset.addonDataOn])).toEqual([['tally', 'on']])
-    await click(q('[data-addon-data-row="tally"] input[type="checkbox"]'))
-    expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('off')
-    await click(q('[data-addon-data-row="tally"] input[type="checkbox"]'))
-    expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('on')
     await click(q('[data-collection-confirm-go]'))
     expect(choices).toEqual({ [SL('a1')]: { tally: true }, [SL('a2')]: { tally: false } })
     expect(calls('PUT').map((r) => [r.path, r.body])).toEqual([['/market/items/a1/subscription', { dataAccess: { 'p-tally': true } }], ['/market/items/a2/subscription', { dataAccess: { 'p-tally': false } }]])
@@ -282,8 +319,8 @@ describe('collections in the Add-ons tab', () => {
 
   it('C3: this device\'s choices can\'t be read → no "yes" is written for any add-on (here or on the account); a "no" still is', async () => {
     const SL = (id: string) => `market-00000000-0000-4000-8000-0000000000${id === 'a1' ? '01' : '02'}`
-    const set = vi.fn(async () => ({ ok: true, choices: {} }))
-    ;(window as any).tangu.addonDataAccess = { get: vi.fn(async () => ({ ok: false })), set, onChanged: () => () => {} }
+    const set = vi.fn(async (_slug: string, _data: Record<string, boolean>) => ({ ok: true, choices: {} }))
+    ;(window as any).tangu.addonDataAccess = { get: vi.fn(async () => ({ ok: false })), set, confirm: (id: string, patch: Record<string, boolean>) => set(id, patch), hold: async () => ({ ok: true, choices: {} }), onChanged: () => () => {} }
     routes['GET /market/collections/c1'] = () => ({ status: 200, json: { ...DETAIL, items: DETAIL.items.map((it) => (it.addonId === 'a1' || it.addonId === 'a2' ? { ...it, item: { ...it.item, installSlug: SL(it.addonId) } } : it)) } })
     await mountTab()
     await click(q('[data-collection-open="c1"]'))
@@ -307,7 +344,7 @@ describe('collections in the Add-ons tab', () => {
     const SL = (id: string) => `market-00000000-0000-4000-8000-0000000000${id === 'a1' ? '01' : '02'}`
     const choices: Record<string, Record<string, boolean>> = { [SL('a1')]: { tally: true } }
     const set = vi.fn(async (_addonId: string, _patch: Record<string, boolean>): Promise<unknown> => { throw new Error('EACCES: permission denied, rename') })
-    ;(window as any).tangu.addonDataAccess = { get: vi.fn(async () => ({ ok: true, choices })), set, onChanged: () => () => {} }
+    ;(window as any).tangu.addonDataAccess = { get: vi.fn(async () => ({ ok: true, choices })), set, confirm: (id: string, patch: Record<string, boolean>) => set(id, patch), hold: async () => ({ ok: true, choices: {} }), onChanged: () => () => {} }
     routes['GET /market/collections/c1'] = () => ({ status: 200, json: { ...DETAIL, items: DETAIL.items.map((it) => (it.addonId === 'a1' || it.addonId === 'a2' ? { ...it, item: { ...it.item, installSlug: SL(it.addonId) } } : it)) } })
     routes['PUT /market/items/a1/subscription'] = () => ({ status: 200, json: {} })
     routes['PUT /market/items/a2/subscription'] = () => ({ status: 200, json: {} })
@@ -328,7 +365,7 @@ describe('collections in the Add-ons tab', () => {
     const SL = (id: string) => `market-00000000-0000-4000-8000-0000000000${id === 'a1' ? '01' : '02'}`
     const choices: Record<string, Record<string, boolean>> = {}
     const set = vi.fn(async (_addonId: string, _patch: Record<string, boolean>): Promise<unknown> => { throw new Error('EACCES: permission denied, rename') })
-    ;(window as any).tangu.addonDataAccess = { get: vi.fn(async () => ({ ok: true, choices: JSON.parse(JSON.stringify(choices)) })), set, onChanged: () => () => {} }
+    ;(window as any).tangu.addonDataAccess = { get: vi.fn(async () => ({ ok: true, choices: JSON.parse(JSON.stringify(choices)) })), set, confirm: (id: string, patch: Record<string, boolean>) => set(id, patch), hold: async () => ({ ok: true, choices: {} }), onChanged: () => () => {} }
     routes['GET /market/collections/c1'] = () => ({ status: 200, json: { ...DETAIL, items: DETAIL.items.filter((it) => it.addonId === 'a1').map((it) => ({ ...it, item: { ...it.item, installSlug: SL('a1') } })) } })
     routes['POST /market/collections/c1/subscribe'] = () => ({ status: 200, json: { items: [{ addonId: 'a1', result: 'subscribed' }] } })
     routes['PUT /market/items/a1/subscription'] = () => ({ status: 200, json: {} })
@@ -349,6 +386,7 @@ describe('collections in the Add-ons tab', () => {
     const choices: Record<string, Record<string, boolean>> = {}
     ;(window as any).tangu.addonDataAccess = {
       get: vi.fn(async () => ({ ok: true, choices })),
+      confirm: (id: string, data: Record<string, boolean>) => (window as any).tangu.addonDataAccess.set(id, data),
       set: vi.fn(async (addonId: string, patch: Record<string, boolean>) => { choices[addonId] = { ...(choices[addonId] ?? {}), ...patch }; return { ok: true, choices } }),
       onChanged: () => () => {},
     }
@@ -665,6 +703,25 @@ describe('S9: subscribe to all with a skip list', () => {
     expect(q('[data-collection-confirm-note="undo-failed"]')).toBeNull()
   })
 
+  it('R2-10 one click refreshes without undoing concurrent seen marks or adding limit entries', async () => {
+    routes['GET /market/mine'] = S9_MINE
+    routes['GET /market/subscriptions'] = () => ({ status: 200, json: { items: [], caps: ['seen-delta'] } })
+    routes['GET /market/subscriptions/collections'] = () => ({ status: 200, json: { caps: ['seen-delta'], items: [
+      { collectionId: 'c1', available: true, seen: ['seen-before'], items: ['seen-before', 'a1', 'a2'], newItems: ['a1', 'a2'] },
+    ] } })
+    routes['POST /market/collections/c1/subscribe'] = () => ({ status: 200, json: { items: [
+      { addonId: 'a1', result: 'subscribed' }, { addonId: 'a2', result: 'limit' }, { addonId: 'late', result: 'subscribed' }, { addonId: 'seen-before', result: 'unavailable' },
+    ] } })
+    routes['PUT /market/collections/c1/seen'] = () => ({ status: 200, json: {} })
+    await mountTab()
+    await click(q('[data-collection-open="c1"]'))
+    await click(q('[data-collection-subscribe="c1"]'))
+    await click(q('[data-collection-confirm-go]'))
+    expect(calls('PUT', '/market/collections/c1/seen')).toEqual([])
+    const order = cloudFetch.mock.calls.map(([r]) => r.path)
+    expect(order.lastIndexOf('/market/subscriptions/collections')).toBeGreaterThan(order.indexOf('/market/collections/c1/subscribe'))
+  })
+
   it('a skipped entry the server says is no longer in the collection says so; an entry left to try again is taken out of seen', async () => {
     routes['GET /market/mine'] = S9_MINE
     routes['POST /market/collections/c1/subscribe'] = () => ({ status: 200, json: { items: [
@@ -735,6 +792,16 @@ describe('S9: Store › Installed lists the account\'s collections', () => {
     await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketSubscriptions, { store }))) })
     await settle()
   }
+
+  it.each(['dismiss', 'look'])('A4 %s adds just the new entry, never resends seen siblings', async (action) => {
+    routes['GET /market/subscriptions/collections'] = () => ({ status: 200, json: { ...LIST().json, caps: ['seen-delta'] } })
+    routes['GET /market/subscriptions'] = () => ({ status: 200, json: { items: [], caps: ['seen-delta'] } })
+    routes['PUT /market/items/a2/subscription'] = () => ({ status: 200, json: { subscribed: true } })
+    await mountInstalled()
+    await click(q(`[data-collection-${action}-new="c1"]`))
+    if (action === 'look') await click(q('[data-collection-confirm-go]'))
+    expect(calls('PUT', '/market/collections/c1/seen').map((r) => JSON.stringify(r.body))).toEqual(['{"add":["a2"]}'])
+  })
 
   it('another device (nothing remembered here): the server\'s list, "N new" from newItems; one that cannot be used says why under its last name', async () => {
     expect(collectionRecords('acc-1')).toEqual([])
@@ -837,4 +904,42 @@ describe('S9: Store › Installed lists the account\'s collections', () => {
     expect(calls('GET', '/market/mine')).toHaveLength(0)
     expect(calls('GET', '/market/subscriptions/collections')).toHaveLength(0)
   })
+})
+
+it('I6 removes only our baseUnreadable skip after a successful delta POST', async () => {
+  routes['GET /market/mine'] = () => ({ status: 200, json: { items: [{ id: 'own1' }], collectionSubscriptions: true } })
+  const aux = { addonId: 'ax', note: null, available: true, reason: null, item: addon('ax', { addon: { kind: 'feature', parents: [{ id: 'p-aux', name: 'Aux', packageId: 'aux', minVersion: null }] } }) }
+  routes['GET /market/collections/c1'] = () => ({ status: 200, json: { ...DETAIL, items: [...DETAIL.items, aux] } })
+  routes['GET /market/subscriptions/collections'] = () => ({ status: 200, json: { caps: ['seen-delta'], items: [] } })
+  routes['POST /market/collections/c1/subscribe'] = () => ({ status: 200, json: { items: [
+    { addonId: 'ax', result: 'skipped' }, { addonId: 'own1', result: 'skipped' }, { addonId: 'late', result: 'subscribed' }, { addonId: 'a1', result: 'limit' },
+  ], skipped: 2 } })
+  routes['PUT /market/collections/c1/seen'] = () => ({ status: 200, json: {} })
+  ;(window as any).tangu.marketDetail = vi.fn(async () => { throw Error('offline') })
+  await mountTab()
+  await click(q('[data-collection-open="c1"]'))
+  await click(q('[data-collection-subscribe="c1"]'))
+  await click(q('[data-collection-confirm-go]'))
+  expect((calls('POST')[0].body as { skip: string[] }).skip).toContain('ax')
+  expect(calls('PUT', '/market/collections/c1/seen').map((r) => r.body)).toEqual([{ remove: ['ax'] }])
+})
+
+it('I5 wire collection on a legacy server', async () => {
+  const slug = 'market-00000000-0000-4000-8000-000000000001'
+  ;(window as any).tangu.addonDataAccess = {
+    get: async () => ({ ok: true, choices: {} }), onChanged: () => () => {},
+    set: async () => ({ ok: true, choices: { [slug]: { tally: true } } }),
+  }
+  routes['GET /market/collections/c1'] = () => ({ status: 200, json: { ...DETAIL, items: [{ ...DETAIL.items[0], item: addon('a1', { installSlug: slug }) }] } })
+  routes['POST /market/collections/c1/subscribe'] = () => ({ status: 200, json: { items: [{ addonId: 'a1', result: 'subscribed' }] } })
+  routes['PUT /market/items/a1/subscription'] = () => ({ status: 200, json: {} })
+  await mountTab()
+  await click(q('[data-collection-open="c1"]'))
+  await click(q('[data-collection-subscribe="c1"]'))
+  cloudFetch.mockClear()
+  await click(q('[data-collection-confirm-go]'))
+  const requests = cloudFetch.mock.calls.map(([r]) => [r.method ?? 'GET', r.path, JSON.stringify(r.body)])
+  if (process.env.A4_TRACE) console.log('TRACE collection', JSON.stringify(requests))
+  expect(calls('POST')).toHaveLength(1)
+  expect(calls('PUT').map((r) => r.body)).toEqual([{ dataAccess: { 'p-tally': true } }])
 })

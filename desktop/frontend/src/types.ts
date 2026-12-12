@@ -897,6 +897,9 @@ declare global {
       addonsAbsorbs?(req: { base: string; addon: string }): Promise<unknown>
       /** 拓展读原插件另存数据的用户选择(插件拓展 C3):形状见 amadeus/plugins/addons/dataAccess.ts。 */
       addonDataAccess?: {
+        hold(slug: string, pkg: string, revision?: string): Promise<unknown>
+        confirm(slug: string, patch: Record<string, boolean>, explicit: string[]): Promise<unknown>
+        installedDigest?(slug: string): Promise<string | undefined>
         get(): Promise<unknown>
         set(addonId: string, patch: Record<string, boolean | null> | null): Promise<unknown>
         /** 比较后写:expect = 原插件包名 → 此刻应是的值(null = 没设过);不等回 changed + current、读不出回 unreadable,都不写。 */

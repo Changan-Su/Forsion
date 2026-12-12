@@ -16,6 +16,7 @@
  * --data-access: C3 — may a Store add-on read its original's saved data: the card's row, Settings, an adapter, another device; see its section.
  * --grants: the review fixes on that choice and on collection subscriptions (unreadable / unwritable choices, restore,
  * a choice that did not reach the account, an unreadable skip-list bit); see its section.
+ * --legacy-diff: run the same four click/replay fixtures against origin/main and this checkout. No Electron or server needed.
  * --keep-failed: G-ui ⑦ — a reinstall the main process refuses in English: the toast says it in the UI language; see its section.
  * --off: the switch must be off; asserts the detail page has no "Add-ons" tab and writes the page's normalised DOM and
  * the cloud requests it made to <out>, so two builds (--app=…) can be diffed.
@@ -29,6 +30,44 @@ const arg = (name) => { const a = process.argv.find((x) => x.startsWith(`--${nam
 const flag = (name) => process.argv.includes(`--${name}`)
 const APP = path.resolve(arg('app') || path.join(__dirname, '..'))
 const OUT = path.resolve(arg('out') || path.join(os.tmpdir(), 'forsion-market-addons'))
+if (flag('legacy-diff')) {
+  const { execFileSync } = require('node:child_process')
+  const assert = require('node:assert/strict')
+  const root = path.dirname(APP)
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' })
+  const base = git('rev-parse', 'origin/main').trim()
+  const files = ['components/MarketAddons.subscribe', 'components/MarketCollections',
+    'components/PluginAddonsSection.data', 'services/marketSubscriptions'].map((f) => 'frontend/src/' + f + '.test.ts')
+  fs.mkdirSync(OUT, { recursive: true })
+  const tmp = fs.mkdtempSync(path.join(OUT, 'baseline-'))
+  const run = (cwd, label) => {
+    const output = execFileSync(process.execPath, [path.join(APP, 'node_modules/vitest/vitest.mjs'), 'run',
+      ...files, '-t', 'I5 (wire|settings reads)', '--reporter=verbose'], {
+      cwd, env: { ...process.env, A4_TRACE: '1', NO_COLOR: '1' }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'],
+    })
+    // Sort only the independently scheduled test cases. Preserve order and exact JSON within each trace.
+    const rows = output.split(/\r?\n/).filter((s) => s.startsWith('TRACE ')).sort()
+    fs.writeFileSync(path.join(OUT, label + '.txt'), rows.join('\n') + '\n')
+    assert.deepEqual(rows.map((s) => s.split(' ')[1]), ['collection', 'install', 'replay', 'settings'])
+    return rows
+  }
+  try {
+    console.log('Comparing against origin/main', base)
+    const tar = path.join(tmp, 'src.tar')
+    git('archive', '--output=' + tar, base, 'desktop', 'lcl', 'tangu-agent/src', 'unit', 'web/src', 'mobile/src')
+    execFileSync('tar', ['-xf', tar, '-C', tmp])
+    for (const project of ['desktop', 'lcl', 'tangu-agent']) {
+      const mods = path.join(project, 'node_modules')
+      if (fs.existsSync(path.join(root, mods))) fs.symlinkSync(path.join(root, mods), path.join(tmp, mods), 'junction')
+    }
+    for (const f of files) fs.copyFileSync(path.join(APP, f), path.join(tmp, 'desktop', f))
+    const baseline = run(path.join(tmp, 'desktop'), 'main')
+    const current = run(APP, 'head')
+    assert.deepEqual(current, baseline)
+    console.log('PASS  legacy requests match origin/main', current.join('\n'))
+  } finally { fs.rmSync(tmp, { recursive: true }) }
+  process.exit(0)
+}
 const OFF = flag('off')
 const LANG = arg('lang') === 'en' ? 'en' : 'zh'
 const MODE = flag('dark') ? 'dark' : 'light'
@@ -333,6 +372,7 @@ async function runC2() {
       const slugs = await installedHere(win)
       check('installed through the Store: Tally, then "Tally extra"', slugs.includes(`market-${C2.tally}`) && slugs.includes(`market-${C2.extra}`), JSON.stringify(slugs))
       check('recorded on the account', (await subscribedIds()).includes(C2.extra))
+      await checkGrant(app, C2.extra, C2.tally, true, null, true)
       // the store install path for add-ons: facts
       const facts = await win.evaluate(async () => (await window.amadeus.listPlugins()).filter((p) => /^market-/.test(p.dir || p.id)).map((p) => ({ id: p.id, dir: p.dir, packageId: p.packageId, version: p.version, apiVersion: p.apiVersion, extends: p.extends ?? null, blocked: p.blocked ?? null, blockedReason: p.blockedReason ?? null })))
       // the add-on tries ctx.base.data.read() at setup (seed-c2): what a Store-installed add-on gets
@@ -448,7 +488,7 @@ async function runC2() {
 //                        C6b (server S9, told by /market/mine `collectionSubscriptions`): the one click carries the skip list
 //                        and nothing is taken off afterwards (an older server: no skip list, taken off one by one, as above);
 //                        then a second fresh home (another device): S9 lists the account's collection with "1 new" → "Not now"
-//                        → 0 (screen and server), "Review" sends the whole seen list, unsubscribing from the collection keeps
+//                        → 0 (screen and server), "Review" marks it seen, unsubscribing from the collection keeps
 //                        every add-on subscription; an older server lists nothing there. Write bodies come from the main-process
 //                        fetch log (globalThis.addonsWrites). --expect-server=s9|old fails a run on the other kind of server.
 //   --collections-shots  screenshots only (card, rows, collections, a collection, the confirm card, the editor): --dark / --lang=en / --narrow
@@ -488,6 +528,18 @@ const linSubs = async () => ((await api('lin', 'GET', '/market/subscriptions')).
 // C6b (server S9): what the desktop asked the server, from the main-process fetch log
 const writes = (app) => app.evaluate(() => (globalThis.addonsWrites || []).map((w) => ({ ...w })))
 const bodyOf = (w) => { try { return JSON.parse(w.body || 'null') } catch { return w.body } }
+// Assert what left the host, independently of the resulting cell (both formats can produce that cell).
+async function checkGrant(app, id, parent, want, was, create = false) {
+  const list = (await api('lin', 'GET', '/market/subscriptions')).json
+  const { digest, subscriptionId } = list.items.find((x) => x.itemId === id) ?? {}
+  const patch = list.caps?.includes('grant-patch')
+  const change = { [parent]: want }
+  const expected = patch
+    ? { ...(!create && { ifSubscribed: true }), dataAccessPatch: change, expect: { ...(!create && { subscriptionId }), dataAccess: { [parent]: was }, digest } }
+    : { dataAccess: change }
+  const w = (await writes(app)).filter((x) => x.method === 'PUT' && x.path === `/api/market/items/${id}/subscription`).at(-1)
+  check(`${patch ? 'grant-patch' : 'legacy'}: ${create ? 'subscribe' : 'update only'} request body`, (!patch || (!!digest && (create || !!subscriptionId))) && w?.body === JSON.stringify(expected), w?.body)
+}
 const nameOf6 = (id) => Object.entries(C6).find(([, v]) => v === id)?.[0] ?? id
 const linCollections = async () => (await api('lin', 'GET', '/market/subscriptions/collections')).json?.items || null
 
@@ -495,6 +547,7 @@ async function runC6() {
   fs.mkdirSync(OUT, { recursive: true })
   if ((await (await fetch(`${SERVER}/api/features`)).json()).market_addons !== true) throw new Error('the server switch must be on')
   if (!C6.ledger) throw new Error('ids-c6.json missing: run seed-c6.mjs')
+  const delta = (await api('lin', 'GET', '/market/subscriptions/collections')).json?.caps?.includes('seen-delta')
   // C6b: which server this is (S9 = /market/mine says `collectionSubscriptions: true`); the desktop must follow it
   S9 = (await api('lin', 'GET', '/market/mine')).json?.collectionSubscriptions === true
   console.log(`server: ${S9 ? 'S9 (takes a skip list, lists the account\'s collections)' : 'older (no S9 bit): the old way'}`)
@@ -584,7 +637,10 @@ async function runC6() {
       // subscribe to all
       await sp.locator(`[data-collection-subscribe="${C6.collection}"]`).click()
       await sp.locator('[data-collection-confirm]').waitFor()
-      await waitUntil(async () => await sp.locator('[data-collection-confirm-base="checking"]').count() === 0 && (await sp.locator('[data-collection-confirm-go]').innerText()).trim() === S6.go, 20_000)
+      // The count can settle before the content lookup and the reviewed cards have finished loading.
+      const go = sp.locator('[data-collection-confirm-go]')
+      check('the collection card is ready to confirm', await waitUntil(async () =>
+        await sp.locator('[data-collection-confirm-base="checking"]').count() === 0 && await go.isEnabled() && (await go.innerText()).trim() === S6.go, 20_000))
       const action = async (k) => sp.locator(`[data-collection-confirm-entry="${C6[k]}"]`).getAttribute('data-collection-confirm-action')
       const plan = {}
       for (const k of ['labels', 'plus', 'log', 'templates', 'future', 'mine', 'retired']) plan[k] = await action(k)
@@ -605,6 +661,13 @@ async function runC6() {
       // anyway), and the ones it subscribed are taken off one by one, as in C6
       const w1 = await writes(app)
       const oneClick = w1.filter((w) => w.method === 'POST' && w.path === `/api/market/collections/${C6.collection}/subscribe`)
+      if (delta) {
+        const log = await calls(app)
+        const post = log.findIndex((x) => x.includes(`POST /api/market/collections/${C6.collection}/subscribe 200`))
+        check('seen-delta: the one click refreshes the list without a seen PUT', post >= 0 &&
+          log.slice(post + 1).some((x) => x.includes('GET /api/market/subscriptions/collections 200')) &&
+          !w1.some((w) => w.method === 'PUT' && w.path === `/api/market/collections/${C6.collection}/seen`))
+      }
       const sentSkip = oneClick.length === 1 ? bodyOf(oneClick[0])?.skip : 'no single one-click'
       const takenOff = w1.filter((w) => w.method === 'DELETE' && /^\/api\/market\/items\/[^/]+\/subscription$/.test(w.path)).map((w) => nameOf6(w.path.split('/')[4]))
       const said = Object.fromEntries((oneClick[0]?.answer?.items || []).map((x) => [nameOf6(x.addonId), x.result]))
@@ -696,7 +759,7 @@ async function runC6() {
       await close()
       // ── C6b, device two: lin on a fresh home (nothing remembered here). S9: the account's collection follows, with its
       // "1 new" (kai's "Ledger late"); "Not now" → 0 on the screen and on the server; then (the harness un-sees it again
-      // over the API) "Review" subscribes it alone and sends the whole seen list; unsubscribing from the collection
+      // over the API) "Review" subscribes it alone and marks it seen; unsubscribing from the collection
       // leaves every add-on subscription. An older server: no collection listed here (only device one remembers it). ──
       {
         const homeB = c2Home(stub.url); homes.push(homeB)
@@ -715,7 +778,8 @@ async function runC6() {
           check('device two: "Not now" → 0 here and on the server (newItems)', await waitUntil(async () => (await coll().getAttribute('data-collection-new')) === '0', 10_000) && (await serverNew()) === 0)
           const now = ((await api('lin', 'GET', `/market/collections/${C6.collection}`)).json?.items || []).map((e) => e.addonId)
           const dismissPut = (await writes(app)).filter((w) => w.method === 'PUT' && w.path === `/api/market/collections/${C6.collection}/seen`).map(bodyOf)
-          check('"Not now" sent the whole seen list = everything in the collection now', dismissPut.length === 1 && JSON.stringify(dismissPut[0]?.seen) === JSON.stringify(now), JSON.stringify(dismissPut))
+          const expectedSeen = delta ? { add: [C6.late] } : { seen: now }
+          check('"Not now" sends the advertised seen format', JSON.stringify(dismissPut) === JSON.stringify([expectedSeen]), JSON.stringify(dismissPut))
           await c6Shot(sp, '13-device2-dismissed')
           // the harness un-sees "Ledger late" (as if it had just been added) to walk "Review" on this device
           check('(harness) un-see "Ledger late" over the API', (await api('lin', 'PUT', `/market/collections/${C6.collection}/seen`, { seen: now.filter((x) => x !== C6.late) })).status === 200)
@@ -728,8 +792,8 @@ async function runC6() {
           await sp.locator('[data-collection-confirm-go]').click()
           await waitUntil(async () => await sp.locator('[data-collection-confirm-done]').count() === 1, 120_000)
           const reviewPut = (await writes(app)).filter((w) => w.method === 'PUT' && w.path === `/api/market/collections/${C6.collection}/seen`).map(bodyOf).at(-1)
-          check('device two: the new one subscribed alone (no one click), installed here, and the seen list sent whole (seen before + it)', (await linSubs()).includes(C6.late) && (await installedHere(B.win)).includes(`market-${C6.late}`)
-            && !(await writes(app)).some((w) => w.method === 'POST' && w.path.endsWith('/subscribe')) && JSON.stringify(reviewPut?.seen) === JSON.stringify(now), JSON.stringify(reviewPut))
+          check('device two: the new one subscribed alone (no one click), installed here, and marked seen', (await linSubs()).includes(C6.late) && (await installedHere(B.win)).includes(`market-${C6.late}`)
+            && !(await writes(app)).some((w) => w.method === 'POST' && w.path.endsWith('/subscribe')) && JSON.stringify(reviewPut) === JSON.stringify(expectedSeen), JSON.stringify(reviewPut))
           await sp.locator('[data-collection-confirm-done]').click()
           check('device two: then nothing new (here and on the server)', await waitUntil(async () => (await coll().getAttribute('data-collection-new')) === '0', 10_000) && (await serverNew()) === 0)
           // unsubscribe from the collection: its add-ons stay subscribed
@@ -1492,6 +1556,11 @@ async function runC3() {
     check('settings: the reader has a "Read data" switch on Abacus\'s page, off', !!st && await dataSwitch(st, ids.reader, P.abacus).getAttribute('data-addon-data-state') === 'off')
     if (st) {
       await dataSwitch(st, ids.reader, P.abacus).scrollIntoViewIfNeeded().catch(() => {})
+      const subscriptions = (await api('lin', 'GET', '/market/subscriptions')).json
+      if (subscriptions.caps?.includes('grant-patch')) {
+        const local = await st.evaluate((slug) => window.tangu.addonDataAccess.installedDigest(slug), M(ids.reader))
+        check('settings: the installed folder matches the reviewed digest', !!local && local === subscriptions.items.find((s) => s.itemId === ids.reader)?.digest)
+      }
       await c3Shot(st, '2-settings')
       await dataSwitch(st, ids.reader, P.abacus).locator('[data-addon-data-switch]').click()
       check('settings: switched on', await waitUntil(async () => await dataSwitch(st, ids.reader, P.abacus).getAttribute('data-addon-data-state') === 'on', 10_000))
@@ -1502,6 +1571,7 @@ async function runC3() {
     x = await peek(M(ids.abacus), M(ids.reader))
     check('switched on: main gives the same read asked directly', x.startsWith('ok:') && x.includes('"beads":3'), x.slice(0, 120))
     check('switched on: the account has "yes"', await waitUntil(async () => same(await cell(ids.reader), { [ids.abacus]: true }), 10_000), JSON.stringify(await cell(ids.reader)))
+    await checkGrant(app, ids.reader, ids.abacus, true, false)
 
     // "Abacus bridge" (an adapter): two rows; untick Beads; Beads is installed first
     sp = await detailOf(app, win, ids.abacus, `Abacus ${C3T.tag}`); watch(sp)
@@ -1713,6 +1783,26 @@ async function runF1() {
     check('G3 restored here', await waitUntil(async () => (await installedHere(win)).includes(M(ids.reader)), 90_000))
     await settle(app, win)
     check('G3 this device\'s "no" stays (not cleared to no answer)', same(fileChoices()?.[M(ids.reader)], { [P.abacus]: false }), JSON.stringify(fileChoices()))
+    // Cross the real preload and the main-process writer in this disposable home.
+    const pair = [M(ids.reader), P.abacus]
+    const result = await win.evaluate(async ([slug, pkg]) => {
+      const api = window.tangu.addonDataAccess
+      const save = await api.confirm(slug, { [pkg]: true }, [pkg])
+      return api.hold(slug, pkg, save.revision)
+    }, pair)
+    const held = JSON.parse(fs.readFileSync(file(), 'utf8'))
+    check('G3 hold removes the exact grant and receipt in the same file', result.outcome === 'held' &&
+      held.holds?.[pair[0]]?.[pair[1]] === true && !held.choices[pair[0]]?.[pair[1]] && !held.grantRevisions?.[pair[0]]?.[pair[1]])
+    const after = await win.evaluate(async ([slug, pkg]) => {
+      const api = window.tangu.addonDataAccess
+      await api.set(slug, { [pkg]: true })
+      const read = await api.get()
+      const confirmed = await api.confirm(slug, { [pkg]: false }, [pkg])
+      return [read.ok && read.holds?.[slug]?.[pkg] === true && read.choices[slug]?.[pkg] === undefined,
+        confirmed.choices[slug]?.[pkg] === false && !confirmed.holds?.[slug]?.[pkg]]
+    }, pair)
+    check('G3 ordinary set cannot release a hold', after[0])
+    check('G3 explicit confirmation releases only the requested hold', after[1] && fileChoices()?.[pair[0]]?.[pair[1]] === false)
     await close()
     await api('lin', 'DELETE', `/market/items/${ids.reader}/subscription`)
 
@@ -1728,6 +1818,7 @@ async function runF1() {
     await close()
     ;({ app, win } = await c2Launch(home, stub.url, logs)); watch(win)
     check('G4 next start: the account has "no"', await waitUntil(async () => same(await cell(ids.readerB), { [ids.abacus]: false }), 60_000), JSON.stringify(await cell(ids.readerB)))
+    await checkGrant(app, ids.readerB, ids.abacus, false, null)
     await close()
 
     // ── G6 (R2 P0-4, collection): "yes" kept here for a collection's add-on, the file can't be written ──
@@ -1749,6 +1840,7 @@ async function runF1() {
       await sp.waitForTimeout(3000)
       check('G6 not installed', !(await installedHere(win)).includes(M(ids.readerD)))
       check('G6 subscribed, the account has "no"', same(await cell(ids.readerD), { [ids.abacus]: false }), JSON.stringify(await cell(ids.readerD)))
+      await checkGrant(app, ids.readerD, ids.abacus, false, null)
       check('G6 the file still says "yes" (nothing else wrote it)', same(fileChoices()?.[M(ids.readerD)], { [P.abacus]: true }), JSON.stringify(fileChoices()))
     } finally { require('child_process').execFileSync('chflags', ['nouchg', file()]) }
     await close()

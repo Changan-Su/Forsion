@@ -4,8 +4,13 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { addonReadAllowed, createAddonDataAccess, installedPackageOf, ADDON_DATA_ACCESS_FILE, type AddonReadGateInput } from './addonDataAccess'
+
+vi.mock('node:fs/promises', async (load) => {
+  const fs = await load<typeof import('node:fs/promises')>()
+  return { ...fs, rename: vi.fn(fs.rename) }
+})
 
 const made: string[] = []
 afterEach(() => { for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true }) })
@@ -197,4 +202,123 @@ describe('比较后写(expect,⑯)', () => {
     await expect(s.update(ADDON, { flashcards: true }, { 'Bad Id': null })).rejects.toThrow(/bad choice/)
     await expect(s.update(ADDON, { flashcards: true }, { flashcards: 'yes' as unknown as boolean })).rejects.toThrow(/bad choice/)
   })
+})
+
+it('R2-6 rejects a stale grant cleanup after a same-value write across hosts', async () => {
+  const h = home()
+  const s = createAddonDataAccess({ home: () => h })
+  const first = await s.update(ADDON, { flashcards: true, tally: true })
+  if (!first.ok) throw Error('write failed')
+  await s.update(ADDON, { flashcards: true })
+  const reopened = createAddonDataAccess({ home: () => h })
+  const stale = await reopened.hold(ADDON, 'flashcards', first.revision)
+  expect(stale.outcome).toBe('newer')
+  expect(await reopened.grant(ADDON, 'flashcards')).toBe(true)
+  expect((await reopened.hold(ADDON, 'tally', first.revision)).ok).toBe(true)
+})
+
+describe('A4 disk invariants', () => {
+  const pkg = 'flashcards'
+  function fixture() {
+    const h = world()
+    const reopen = () => createAddonDataAccess({ home: () => h })
+    const disk = () => JSON.parse(readFileSync(reopen().file(), 'utf8'))
+    const gate = () => addonReadAllowed({ home: h, addonId: ADDON, baseRuntimeId: pkg, sandbox: null, grant: reopen().grant })
+    return { reopen, disk, gate }
+  }
+
+  it('I1 only explicit confirmation releases a hold across restart, restore and CAS', async () => {
+    const { reopen, disk, gate } = fixture()
+    const s = reopen()
+    const r = await s.update(ADDON, { flashcards: true })
+    await s.hold(ADDON, pkg, r.ok ? r.revision : undefined)
+    expect(disk().choices[ADDON]?.flashcards).toBeUndefined()
+    expect(disk().grantRevisions).toBeUndefined()
+    expect(disk().holds[ADDON][pkg]).toBe(true)
+    await reopen().update(ADDON, { flashcards: true })
+    expect(disk().choices[ADDON][pkg]).toBe(true) // old set still writes, but cannot open the gate
+    expect((await gate()).ok).toBe(false)
+    expect(await reopen().grant(ADDON, pkg)).toBeUndefined()
+    await reopen().update(ADDON, null)
+    await reopen().update(ADDON, { flashcards: true }, { flashcards: null })
+    await reopen().confirm(ADDON, { flashcards: true, tally: false }, ['tally'])
+    expect(await reopen().grant(ADDON, 'tally')).toBe(false)
+    expect((await gate()).ok).toBe(false)
+    await reopen().confirm(ADDON, { flashcards: true }, [pkg])
+    expect((await gate()).ok).toBe(true)
+    expect(disk().holds).toBeUndefined()
+  })
+
+  it('I3 distinguishes closed, renewed and unknown receipts under the write lock', async () => {
+    const { reopen, disk, gate } = fixture()
+    const s = reopen()
+    const r = await s.update(ADDON, { flashcards: true })
+    if (!r.ok) throw Error()
+    await s.update(ADDON, { flashcards: false })
+    expect((await s.hold(ADDON, pkg, r.revision)).outcome).toBe('closed')
+    expect(await s.grant(ADDON, pkg)).toBe(false)
+    await s.update(ADDON, { flashcards: null })
+    expect((await s.hold(ADDON, pkg, r.revision)).outcome).toBe('closed')
+    expect(disk().holds).toBeUndefined()
+    await s.update(ADDON, { flashcards: true })
+    expect((await s.hold(ADDON, pkg, r.revision)).outcome).toBe('newer')
+    expect((await gate()).ok).toBe(true)
+    for (const table of [undefined, [], 'bad', { [ADDON]: [] }, { [ADDON]: { [pkg]: 'bad' } }, { [ADDON]: { [pkg]: 1 } }]) {
+      const raw = disk()
+      writeFileSync(s.file(), JSON.stringify({ ...raw, grantRevisions: table }))
+      expect((await reopen().hold(ADDON, pkg, r.revision)).outcome).toBe('held')
+      expect((await gate()).ok).toBe(false)
+      await s.confirm(ADDON, { flashcards: true }, [pkg])
+    }
+    expect((await reopen().hold(ADDON, pkg)).outcome).toBe('held')
+    expect((await gate()).ok).toBe(false)
+  })
+
+  it('I7 malformed metadata never blocks refusal, null, CAS or removal', async () => {
+    const { reopen, disk, gate } = fixture()
+    const s = reopen()
+    for (const bad of [null, [], 'bad', { [ADDON]: [] }, { [ADDON]: { flashcards: 7 } }]) {
+      writeFileSync(s.file(), JSON.stringify({ v: 1, choices: { [ADDON]: { flashcards: true, constructor: true }, [ADAPTER]: { tally: true } }, grantRevisions: bad, holds: bad }))
+      expect.soft((await gate()).ok).toBe(false)
+      await s.update(ADDON, { flashcards: false })
+      expect(disk().choices[ADDON][pkg]).toBe(false)
+      expect((await s.update(ADDON, { flashcards: null }, { flashcards: null })).ok).toBe(true)
+      await s.update(ADDON, null)
+      expect(disk().choices[ADDON]).toBeUndefined()
+      await s.confirm(ADDON, { flashcards: true }, [pkg])
+      expect((await gate()).ok).toBe(true)
+      expect(await s.grant(ADAPTER, 'tally')).toBeUndefined()
+      expect(await s.grant(ADDON, 'constructor')).toBeUndefined()
+    }
+  })
+
+  for (const point of ['disk', 'receipt', 'hold', 'confirm']) {
+    for (const phase of ['before', 'after']) it(`I2 crash ${point} ${phase}`, async () => {
+      const { reopen, disk, gate } = fixture()
+      const s = reopen()
+      const r = await s.update(ADDON, { flashcards: true })
+      if (!r.ok) throw Error()
+      if (point === 'confirm') await s.hold(ADDON, pkg, r.revision)
+      const previous = disk()
+      // Inject failure at the atomic rename, or lose the whole process immediately after it.
+      const fs = await import('node:fs/promises')
+      const fail = phase === 'before' ? vi.mocked(fs.rename).mockRejectedValueOnce(Error('rename failed')) : null
+      try {
+        const write = point === 'confirm' ? s.confirm(ADDON, { flashcards: false }, [pkg])
+          : point === 'disk' ? s.update(ADDON, { flashcards: false }) : s.hold(ADDON, pkg, r.revision)
+        if (fail) await expect(write).rejects.toThrow('rename failed')
+        else await write
+      } finally { fail?.mockReset() }
+      if (phase === 'before') expect(disk()).toEqual(previous)
+      else {
+        expect(disk().grantRevisions).toBeUndefined()
+        expect(!!disk().holds?.[ADDON]?.[pkg]).toBe(point === 'hold' || point === 'receipt')
+      }
+      expect((await gate()).ok).toBe(phase === 'before' && point !== 'confirm')
+      if (disk().holds) {
+        await reopen().update(ADDON, { flashcards: true })
+        expect((await gate()).ok).toBe(false)
+      }
+    })
+  }
 })
