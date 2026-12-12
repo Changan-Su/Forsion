@@ -372,6 +372,7 @@
     "check:miniauto": "node scripts/mini-auto.check.cjs",
     "check:board": "node scripts/board-paper.check.cjs",
     "check:boardlive": "node scripts/e2e-editor.cjs --check=board-live",
+    "check:boardcard": "node scripts/e2e-editor.cjs --check=board-embed-card",
     "check:boardpen": "node scripts/e2e-editor.cjs --check=board-pen",
     "check:boardshell": "node scripts/e2e-editor.cjs --check=board-shell",
     "check:fileviewmemory": "node scripts/file-view-memory.electron.cjs",
