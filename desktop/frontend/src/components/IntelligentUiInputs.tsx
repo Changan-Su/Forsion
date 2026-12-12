@@ -36,7 +36,7 @@ export function ShortForm({ block, values, ready, onConfirm }: {
   const [status, setStatus] = useState<'hint' | 'confirmed' | 'error.store'>('hint')
   const rows = block.fields.map(field => {
     const key = formFieldKey(block.id, field)
-    const raw = draft[key] ?? confirmedField(values, block.id, field)
+    const raw = Object.hasOwn(draft, key) ? draft[key] : confirmedField(values, block.id, field)
     return { field, key, raw, issue: formIssue(field, raw) }
   })
   return <form className="iui-form" autoComplete="off" noValidate onSubmit={e => {

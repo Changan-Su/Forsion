@@ -26,7 +26,29 @@ const research = (sourceRef?: string) => ({ ...base, resources: [{ id: 's', kind
 const search: ToolEvent = { id: 'search', name: 'web_search', done: true, sources: [{ url, site: 'example.org', title: 'Real title', date: '2020-01-01', retrievedAt: Date.UTC(2026, 9, 21) }] }
 const cleanups: (() => void)[] = []
 const initial = useApp.getState()
-beforeEach(() => { localStorage.clear(); useApp.setState({ messagesBySession: {} }) })
+// Two independent renderers share an origin lock manager. Queue by the requested name, as Web Locks does.
+const locks = new Map<string, Promise<unknown>>()
+const attempts: { name: string; saved: boolean }[] = []
+beforeEach(() => {
+  localStorage.clear(); useApp.setState({ messagesBySession: {} })
+  locks.clear(); attempts.length = 0
+  const original = Object.getOwnPropertyDescriptor(navigator, 'locks')
+  Object.defineProperty(navigator, 'locks', { configurable: true, value: {
+    request(name: string, work: () => unknown) {
+      const next = (locks.get(name) ?? Promise.resolve()).then(() => {
+        const result = work()
+        attempts.push({ name, saved: result !== false })
+        return result
+      })
+      locks.set(name, next)
+      return next
+    },
+  } })
+  cleanups.push(() => {
+    if (original) Object.defineProperty(navigator, 'locks', original)
+    else Reflect.deleteProperty(navigator, 'locks')
+  })
+})
 afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); useApp.setState(initial, true) })
 function mount(doc: unknown, before: ToolEvent[] = [], sid = 's', after: ToolEvent[] = []) {
   const host = document.createElement('div'), root = createRoot(host)
@@ -52,6 +74,61 @@ function type(el: HTMLInputElement | HTMLSelectElement, value: string) {
 const click = (el: HTMLElement) => act(async () => el.click())
 
 describe('native short inputs', () => {
+  it('serializes two windows competing for the last slot and keeps the losing draft through sync and retry', async () => {
+    const doc = { ...multi, inputs: [{ ...multi.inputs[0], min: 1, max: 1 }] }
+    const first = mount(doc), second = mount(doc)
+    const [a] = first.host.querySelectorAll<HTMLInputElement>('input')
+    const [otherA, otherB] = second.host.querySelectorAll<HTMLInputElement>('input')
+    const key = UI_STATE_PREFIX + uiStateKey('s:m', 'ui', 'trip')
+    let release!: () => void
+    locks.set(key, new Promise<void>(resolve => { release = resolve }))
+    act(() => { a.click(); otherB.click() })
+    expect(localStorage.getItem(key)).toBeNull()
+    await act(async () => { release(); await locks.get(key) })
+    expect(attempts).toEqual([{ name: key, saved: true }, { name: key, saved: false }])
+    expect(first.pending()[0].snapshot.inputs[0].value).toBe('Art')
+    expect(first.host.querySelector('[role=alert]')).toBeNull()
+    expect(second.host.querySelector('[role=alert]')?.textContent).toContain('尚未保存')
+    expect([otherA.checked, otherB.checked]).toEqual([true, true])
+    // Once A frees the slot, B's unsaved choice is still present, but has not leaked into storage.
+    await click(a)
+    expect([otherA.checked, otherB.checked]).toEqual([false, true])
+    expect(second.pending()).toHaveLength(0)
+    await click(second.host.querySelector<HTMLButtonElement>('[role=alert] button')!)
+    expect(first.pending()[0].snapshot.inputs[0].value).toBe('Books')
+    expect(second.host.querySelector('[role=alert]')).toBeNull()
+  })
+  it('keeps a retryable draft if cross-window locking is unavailable', async () => {
+    Object.defineProperty(navigator, 'locks', { value: undefined, configurable: true })
+    const { host } = mount(multi)
+    const first = host.querySelector<HTMLInputElement>('input')!
+    await click(first)
+    expect(first.checked).toBe(true)
+    expect(host.querySelector('[role=alert]')?.textContent).toContain('尚未保存')
+    expect(localStorage.getItem(UI_STATE_PREFIX + uiStateKey('s:m', 'ui', 'trip'))).toBeNull()
+  })
+  it('respects a second click that cancels a pick before its first save completes', async () => {
+    const { host } = mount(multi)
+    const first = host.querySelector<HTMLInputElement>('input')!
+    await act(async () => { first.click(); first.click() })
+    expect(first.checked).toBe(false)
+    expect(mount(multi).host.querySelectorAll('input:checked')).toHaveLength(0)
+  })
+  it('saves a legal replacement after lowering max on a field named toString', async () => {
+    const revision = (max: number) => ({
+      ...multi, inputs: [{ ...multi.inputs[0], id: 'toString', min: 1, max, options: [...options, { id: 'd', label: 'Dance' }] }],
+      blocks: [{ id: 'in', kind: 'controls', inputIds: ['toString'] }],
+    })
+    const old = mount(revision(3))
+    for (const el of [...old.host.querySelectorAll<HTMLInputElement>('input')].slice(0, 3)) await click(el)
+    expect(old.pending()[0].snapshot.inputs[0].value).toBe('Art · Books · Cooking')
+    const current = mount(revision(2))
+    expect(current.host.querySelectorAll('input:checked')).toHaveLength(0)
+    await click(current.host.querySelector<HTMLInputElement>('input[value="d"]')!)
+    expect(current.host.querySelector('[role=alert]')).toBeNull()
+    expect(current.pending()[0].snapshot.inputs).toEqual([{ id: 'toString', label: 'Interests', value: 'Dance' }])
+    expect(mount(revision(2)).host.querySelector<HTMLInputElement>('input[value="d"]')!.checked).toBe(true)
+  })
   it('keeps unsaved multi-select edits retryable and out of follow-ups when storage is unreadable', async () => {
     const key = UI_STATE_PREFIX + uiStateKey('s:m', 'ui', 'trip')
     localStorage.setItem(key, '{incomplete')
@@ -75,7 +152,7 @@ describe('native short inputs', () => {
     const [a, b] = first.host.querySelectorAll<HTMLInputElement>('input')
     const [otherA, otherB, otherC] = second.host.querySelectorAll<HTMLInputElement>('input')
     // Click before either view's notification microtask has run.
-    act(() => { a.click(); b.click(); otherC.click() })
+    await act(async () => { a.click(); b.click(); otherC.click() })
     expect(first.pending()[0].snapshot.inputs[0].value).toBe('Art · Books')
     expect(second.host.querySelector('[role="alert"]')?.textContent).toContain('超过上限')
     expect([otherA.checked, otherB.checked, otherC.checked]).toEqual([true, true, true])

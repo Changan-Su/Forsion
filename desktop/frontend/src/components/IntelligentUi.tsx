@@ -8,7 +8,7 @@ import { uiActionIdentity, useIntelligentDocument } from './intelligentUiStream'
 import { registerMessages, useI18n } from '../i18n'
 import { ChatWebLink } from './ChatWikiLink'
 import { ReadOnlyMarkdown } from './Markdown'
-import { commitUIState, deriveChecklist, emptyUIState, formatUIQuantity, handOffUIState, inputValues, noTouches, noteUITouches, readUIState, readUIStateIfKnown, stateVars, subscribeUIState, uiExpansionKey, uiStateKey, visible, writeUIState, type UIUserState } from './intelligentUiState'
+import { commitUIPicks, deriveChecklist, emptyUIState, formatUIQuantity, handOffUIState, inputValues, noTouches, noteUITouches, readUIState, readUIStateIfKnown, stateVars, subscribeUIState, uiExpansionKey, uiStateKey, visible, writeUIState, type UIUserState } from './intelligentUiState'
 import { noteUICardInMessage, uiCardSignature, uiCardState, type UICardState } from './intelligentUiSnapshot'
 import './IntelligentUi.css'
 import { IntelligentAppCard } from './IntelligentAppCard'
@@ -303,7 +303,7 @@ export function NativeDocument({ doc, sourceEvents = [], complete, live, stateKe
   const [state, setState] = useState<UIUserState>(() => !stateKey ? emptyUIState() : handOffFrom ? handOffUIState(handOffFrom, stateKey, undefined, undefined, doc) : readUIState(stateKey, undefined, doc))
   const [notice, setNotice] = useState('')
   // Failed edits are visible and retryable, but never promoted to the card's semantic state.
-  const [unsaved, setUnsaved] = useState(() => new Map<string, Map<string, boolean>>())
+  const [unsaved, setUnsaved] = useState(() => new Map<string, { edits: Map<string, boolean>; saving: boolean }>())
   const root = useRef<HTMLElement>(null)
   const self = useRef({}).current
   // What the user changed here, so a move to another storage key carries those entries and nothing else.
@@ -435,24 +435,29 @@ export function NativeDocument({ doc, sourceEvents = [], complete, live, stateKe
         // Four pictures sit two by two: three in a row would leave the fourth alone on the next line.
         const columns = pictured && input.options.length === 4 ? 2 : Math.min(3, input.options.length)
         const value = values[id], saved = Array.isArray(value) ? value : []
-        const draft = input.multiple ? unsaved.get(id) : undefined
+        const pending = input.multiple ? unsaved.get(id) : undefined
+        const draft = pending?.edits
         const picksWith = (edits?: Map<string, boolean>): string[] => {
           const next = new Set(saved)
           edits?.forEach((checked, key) => { if (checked) next.add(key); else next.delete(key) })
           return [...next]
         }
         const picks = draft ? picksWith(draft) : saved
-        const savePicks = (edits: Map<string, boolean>): void => {
+        const savePicks = async (edits: Map<string, boolean>): Promise<void> => {
           if (!input.multiple) return
           const wanted = picksWith(edits)
           const next = { ...state, values: { ...state.values, [id]: wanted } }
+          setUnsaved(previous => new Map(previous).set(id, { edits, saving: true }))
           const result = wanted.length <= input.max && (stateKey
-            ? commitUIState(stateKey, next, undefined, self, { doc, previous: state, contentRevision })
+            ? await commitUIPicks(stateKey, doc, input, edits, self, contentRevision)
             : next)
+          if (heldKey.current !== stateKey) return
           setUnsaved(previous => {
-            const pending = new Map(previous)
-            if (result) pending.delete(id); else pending.set(id, edits)
-            return pending
+            // A later click already includes these edits. Do not clear its draft on this completion.
+            if (previous.get(id)?.edits !== edits) return previous
+            const updated = new Map(previous)
+            if (result) updated.delete(id); else updated.set(id, { edits, saving: false })
+            return updated
           })
           if (!result) {
             // A concurrent edit may have filled the last slot. Show it alongside the local draft.
@@ -465,7 +470,7 @@ export function NativeDocument({ doc, sourceEvents = [], complete, live, stateKe
           if (moves(inputValues(doc, result), vars)) reflow(root.current, apply); else apply()
         }
         const short = input.multiple && picks.length < input.min
-        return <fieldset key={id} className={`iui-choice${pictured ? ' iui-pick' : !input.multiple && segmented(input) ? ' iui-seg' : ''}`}>
+        return <fieldset key={id} aria-busy={pending?.saving || undefined} className={`iui-choice${pictured ? ' iui-pick' : !input.multiple && segmented(input) ? ' iui-seg' : ''}`}>
           <legend>{input.label}{input.multiple && <small aria-live="polite">
             {t('iui.multi.count', { min: input.min, max: input.max, count: picks.length })}
             {short && <span className="iui-field-error"> {t('iui.multi.min', { min: input.min })}</span>}
@@ -475,7 +480,7 @@ export function NativeDocument({ doc, sourceEvents = [], complete, live, stateKe
             const disabled = input.multiple && !selected && picks.length >= input.max
             const onSelect = (): void => {
               if (!input.multiple) setValue(option.id)
-              else if (!disabled) savePicks(new Map(draft).set(option.id, !selected))
+              else if (!disabled) void savePicks(new Map(draft).set(option.id, !selected))
             }
             const image = option.imageId && resources.get(option.imageId) as ImageResource
             // The source host stays on the card only when no sources block already lists that source.
@@ -486,9 +491,9 @@ export function NativeDocument({ doc, sourceEvents = [], complete, live, stateKe
               <span><strong>{option.label}</strong>{option.description && <small>{option.description}</small>}</span>
             </label>
           })}</div>
-          {draft && input.multiple && <div role="alert" className="iui-field-error">
+          {draft && !pending?.saving && input.multiple && <div role="alert" className="iui-field-error">
             {t(picks.length > input.max ? 'iui.multi.conflict' : 'iui.multi.unsaved')}
-            <button type="button" disabled={picks.length > input.max} onClick={() => savePicks(draft)}>{t('iui.multi.retry')}</button>
+            <button type="button" disabled={picks.length > input.max} onClick={() => void savePicks(draft)}>{t('iui.multi.retry')}</button>
           </div>}
         </fieldset>
       })}</div>

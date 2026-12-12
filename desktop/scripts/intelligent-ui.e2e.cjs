@@ -439,14 +439,28 @@ async function main() {
       })
       await boxes.nth(0).press('Space')
       const unsaved = card.locator('.iui-choice [role=alert]')
+      await unsaved.waitFor()
       check('failed save keeps the edit and labels it unsaved', await boxes.first().isChecked() &&
         (await unsaved.innerText()).includes('尚未保存') && await win.evaluate(k => localStorage.getItem(k) === '{incomplete', storageKey))
       await reveal(win, card); await win.screenshot({ path: path.join(OUT, 'inputs-unsaved.png') })
       await win.evaluate(k => { if (localStorage.getItem(k) === '{incomplete') localStorage.removeItem(k) }, storageKey)
-      await unsaved.getByRole('button').press('Enter')
+      // Hold this card's real origin lock as a competing view while the keyboard retry queues.
+      const release = await win.evaluateHandle(k => new Promise((resolve, reject) => {
+        navigator.locks.request(k, () => new Promise(unlock => resolve(unlock))).catch(reject)
+      }), storageKey)
+      try {
+        await unsaved.getByRole('button').press('Enter')
+        await card.locator('.iui-choice[aria-busy=true]').waitFor()
+        check('retry waits for the card lock', await win.evaluate(k => localStorage.getItem(k) === null, storageKey))
+      } finally {
+        await release.evaluate(unlock => unlock())
+        await release.dispose()
+      }
+      await card.locator('.iui-choice[aria-busy=true]').waitFor({ state: 'detached' })
       check('retry saves the selection and clears the warning', !await unsaved.count() &&
         await win.evaluate(k => JSON.parse(localStorage.getItem(k))?.sem.values.likes.join() === 'walk', storageKey))
       await boxes.nth(1).press('Space')
+      await card.locator('.iui-choice[aria-busy=true]').waitFor({ state: 'detached' })
       check('keyboard multi-select stops at max', await boxes.nth(2).isDisabled())
       await fields.nth(0).fill('Work'); await fields.nth(1).fill('0'); await fields.nth(2).fill('2026-02-29')
       await submit.press('Enter')

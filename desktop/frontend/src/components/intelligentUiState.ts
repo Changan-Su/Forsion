@@ -82,8 +82,11 @@ export function uiStateSchema(doc: UIDocument): string {
   return hash(JSON.stringify([doc.inputs.map(i => [i.id, uiInputShape(i)]).sort(), (doc.state || []).map(s => [s.id, uiValueShape(s.initial)]).sort()]))
 }
 type MultiChoice = Extract<UIInput, { multiple: true }>
+const own = <T>(values: Record<string, T> | undefined, id: string): T | undefined =>
+  values && Object.hasOwn(values, id) ? values[id] : undefined
 const validPicks = (input: MultiChoice, v: unknown): v is string[] =>
   Array.isArray(v) && v.length <= input.max && new Set(v).size === v.length && v.every(k => input.options.some(o => o.id === k))
+const picksOrInitial = (input: MultiChoice, value: unknown): string[] => validPicks(input, value) ? value : input.initial
 const legacyFits = (input: UIInput, v: UIInputValue): boolean =>
   input.kind === 'choice' && input.multiple ? validPicks(input, v) :
   input.kind === 'choice' ? input.options.some(o => o.id === v) : typeof v === 'number' && Number.isFinite(v)
@@ -94,12 +97,16 @@ export function reconcileUIState(doc: UIDocument, state: UIUserState, shape?: UI
   const values = { ...state.values }, vars = { ...state.vars }
   for (const input of doc.inputs) {
     if (!Object.hasOwn(values, input.id)) continue
-    const was = shape?.values[input.id]
-    if (was !== undefined ? was !== uiInputShape(input) : !legacyFits(input, values[input.id])) { delete values[input.id]; reset.push(`input:${input.id}`) }
+    const was = own(shape?.values, input.id)
+    const incompatible = was !== undefined && was !== uiInputShape(input)
+    // Bounds can change while the set of option ids (and hence the shape) stays the same.
+    if (incompatible || ((was === undefined || (input.kind === 'choice' && input.multiple)) && !legacyFits(input, values[input.id]))) {
+      delete values[input.id]; reset.push(`input:${input.id}`)
+    }
   }
   for (const s of doc.state || []) {
     if (!Object.hasOwn(vars, s.id)) continue
-    const was = shape?.vars[s.id], now = uiValueShape(s.initial)
+    const was = own(shape?.vars, s.id), now = uiValueShape(s.initial)
     // Before shapes were kept: the value's own type against the initial's (a null initial takes any value).
     if (was !== undefined ? was !== now : now !== 'null' && uiValueShape(vars[s.id]) !== now) { delete vars[s.id]; reset.push(`state:${s.id}`) }
   }
@@ -124,7 +131,7 @@ type Envelope = {
   content?: string | number
 }
 type Loaded =
-  | { status: 'ok'; env: Envelope }
+  | { status: 'ok'; env: Envelope; raw: string }
   | { status: 'absent' }
   /** Not JSON or not a record: copied aside before anything replaces it. */
   | { status: 'unreadable'; raw: string }
@@ -145,7 +152,7 @@ function load(target: Storage, key: string): Loaded {
   if (v.f > UI_STATE_FORMAT) return { status: 'newer' }
   if (v.f !== UI_STATE_FORMAT) return { status: 'unreadable', raw }
   const s = stateOf({ ...(v.sem || {}), expanded: v.view?.expanded })
-  return { status: 'ok', env: {
+  return { status: 'ok', raw, env: {
     f: UI_STATE_FORMAT, at: typeof v.at === 'number' ? v.at : 0,
     sem: { values: s.values, purchased: s.purchased, vars: s.vars }, view: { expanded: s.expanded },
     shape: { values: strings(v.shape?.values), vars: strings(v.shape?.vars) }, by: strings(v.by),
@@ -203,13 +210,22 @@ function evict(target: Storage, count: number, keep: string): void {
   all.sort((a, b) => Number(a.progress) - Number(b.progress) || Number(a.widget) - Number(b.widget) || a.at - b.at)
   for (const c of all.slice(0, count)) target.removeItem(UI_STATE_PREFIX + c.k)
 }
-function put(target: Storage, key: string, env: Envelope): boolean {
+function put(target: Storage, key: string, env: Envelope, expected: string | null): boolean {
   const text = JSON.stringify(env)
   if (text.length > MAX_STATE * 4) return false
-  try { target.setItem(UI_STATE_PREFIX + key, text) } catch {
+  // The original envelope includes the per-entry writer ids. Check it again even after a quota
+  // retry: a different edit or a deletion must never be overwritten with the stale merged copy.
+  const slot = UI_STATE_PREFIX + key
+  if (target.getItem(slot) !== expected) return false
+  try { target.setItem(slot, text) } catch {
     // Full: make room once, from the oldest cards.
-    try { evict(target, 16, key); target.setItem(UI_STATE_PREFIX + key, text) } catch { return false }
+    try {
+      evict(target, 16, key)
+      if (target.getItem(slot) !== expected) return false
+      target.setItem(slot, text)
+    } catch { return false }
   }
+  if (target.getItem(slot) !== text) return false
   try { const n = cardKeys(target).length; if (n > MAX_CARDS) evict(target, n - MAX_CARDS, key) } catch { /* the cache stays a little over */ }
   return true
 }
@@ -260,14 +276,14 @@ function applyPicks(env: Envelope, changes: readonly Change[], writer: (c: Chang
   }
   for (const [key, edits] of groups) {
     const input = edits[0].pick!.input, shape = uiInputShape(input)
-    const changedShape = env.shape.values[key] !== undefined && env.shape.values[key] !== shape
-    if (repair && changedShape) continue
-    const current = changedShape ? input.initial : env.sem.values[key] ?? input.initial
-    if (!validPicks(input, current)) {
-      if (repair) continue
-      return false
-    }
-    const merged = new Set(current)
+    const previousShape = own(env.shape.values, key)
+    const current = own(env.sem.values, key)
+    const changedShape = previousShape !== undefined && previousShape !== shape
+    const replacing = changedShape || (current !== undefined && !validPicks(input, current))
+    // A passive repair cannot discard an old widget's selection. Only an explicit edit may
+    // replace an incompatible value, starting from the same defaults the user saw.
+    if (repair && replacing) continue
+    const merged = new Set(changedShape ? input.initial : picksOrInitial(input, current))
     for (const c of edits) {
       const option = c.pick!.option
       if (c.has) merged.add(option); else merged.delete(option)
@@ -278,6 +294,7 @@ function applyPicks(env: Envelope, changes: readonly Change[], writer: (c: Chang
     }
     env.sem.values[key] = [...merged]
     env.shape.values[key] = shape
+    if (replacing) for (const o of input.options) env.by[`values\u0000${key}\u0000${o.id}`] = writer(edits[0])
     for (const c of edits) env.by[slotOf(c)] = writer(c)
   }
   return true
@@ -306,17 +323,38 @@ function applyChanges(env: Envelope, changes: readonly Change[], id: string, doc
   for (const k of gone.slice(0, Math.max(0, gone.length - 200))) delete env.by[k]
   return true
 }
+type WriteOptions = { doc?: UIDocument; previous?: UIUserState; contentRevision?: string | number }
+
+/** localStorage has no atomic compare-and-set. All interactive picks on this card must hold the
+ * same cross-window lock, including the read and the limit check. Never retry unlocked on denial. */
+async function withCardLock<T>(key: string, work: () => T): Promise<T | false> {
+  try {
+    if (!globalThis.navigator?.locks?.request) return false
+    return await navigator.locks.request(UI_STATE_PREFIX + key, work)
+  } catch { return false }
+}
+
+/** Commit explicit toggles only. A second click while waiting for the lock may undo the first. */
+export function commitUIPicks(key: string, doc: UIDocument, input: MultiChoice, edits: ReadonlyMap<string, boolean>,
+  from?: unknown, contentRevision?: string | number): Promise<UIUserState | false> {
+  return withCardLock(key, () => commitUIState(key, previous => {
+    const picks = new Set(picksOrInitial(input, own(previous.values, input.id)))
+    for (const [option, checked] of edits) {
+      if (checked) picks.add(option); else picks.delete(option)
+    }
+    return { ...previous, values: { ...previous.values, [input.id]: [...picks] } }
+  }, undefined, from, { doc, contentRevision }))
+}
+
 /** Stores the card's state. With `previous` (the state this view last had), only what changed from it is written, over a fresh
  *  read: entries another view or window changed meanwhile are kept. Without it, the whole state replaces the stored one.
  *  False = not stored (too big, storage full or denied, a newer-format record): the caller keeps what it would have dropped. */
-type WriteOptions = { doc?: UIDocument; previous?: UIUserState; contentRevision?: string | number }
 export function writeUIState(key: string, state: UIUserState, storage?: Storage, from?: unknown, opts: WriteOptions = {}): boolean {
   return commitUIState(key, state, storage, from, opts) !== false
 }
 /** The merged state lets the writer show other windows' edits without waiting for its own storage event. */
-export function commitUIState(key: string, state: UIUserState, storage?: Storage, from?: unknown, opts: WriteOptions = {}): UIUserState | false {
+function commitUIState(key: string, update: UIUserState | ((previous: UIUserState) => UIUserState), storage?: Storage, from?: unknown, opts: WriteOptions = {}): UIUserState | false {
   try {
-    if (new TextEncoder().encode(JSON.stringify(state)).length > MAX_STATE) return false
     const target = storageOf(storage)
     migrateLegacy(target)
     listenAcrossWindows()
@@ -327,28 +365,33 @@ export function commitUIState(key: string, state: UIUserState, storage?: Storage
       opts.doc?.inputs.some(i => i.kind === 'choice' && i.multiple))) return false
     if (l.status === 'unreadable') { try { if (target.getItem(SET_ASIDE + key) === null) target.setItem(SET_ASIDE + key, l.raw) } catch { return false } }
     const env = l.status === 'ok' ? l.env : blank()
-    const previous = opts.previous ?? stateFrom(env)
     const merged = () => opts.doc ? reconcileUIState(opts.doc, stateFrom(env), env.shape).state : stateFrom(env)
+    const patch = typeof update === 'function' || opts.previous !== undefined
+    const previous = opts.previous ?? (patch ? merged() : stateFrom(env))
+    const state = typeof update === 'function' ? update(previous) : update
+    if (new TextEncoder().encode(JSON.stringify(state)).length > MAX_STATE) return false
     const changes: Change[] = []
     for (const f of FIELDS) {
       const a = previous[f] as Rec, b = state[f] as Rec
       if (a === b) continue
       for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
         if (sameEntry(a, b, k)) continue
-        const input = f === 'values' && opts.previous && opts.doc?.inputs.find(i => i.id === k)
+        const input = f === 'values' && patch && opts.doc?.inputs.find(i => i.id === k)
         if (input && input.kind === 'choice' && input.multiple && Object.hasOwn(b, k)) {
-          const before = previous.values[k] ?? input.initial, after = state.values[k]
-          if (!validPicks(input, before) || !validPicks(input, after)) return false
-          for (const option of new Set([...before, ...after])) {
+          const before = picksOrInitial(input, own(previous.values, k)), after = own(state.values, k)
+          if (!validPicks(input, after)) return false
+          const stored = own(env.sem.values, k)
+          const replace = stored !== undefined && !validPicks(input, stored)
+          for (const option of replace ? input.options.map(o => o.id) : new Set([...before, ...after])) {
             const has = after.includes(option)
-            if (has === before.includes(option)) continue
+            if (!replace && has === before.includes(option)) continue
             const c: Change = { f, k, has, pick: { input, option } }
-            c.base = env.by[slotOf(c)]
+            c.base = own(env.by, slotOf(c))
             changes.push(c)
           }
           continue
         }
-        changes.push({ f, k, has: Object.hasOwn(b, k), v: b[k], base: env.by[`${f}\u0000${k}`] })
+        changes.push({ f, k, has: Object.hasOwn(b, k), v: own(b, k), base: own(env.by, `${f}\u0000${k}`) })
       }
     }
     if (!changes.length) return merged()
@@ -357,7 +400,7 @@ export function commitUIState(key: string, state: UIUserState, storage?: Storage
     env.at = Date.now()
     if (opts.doc) env.schema = uiStateSchema(opts.doc)
     if (opts.contentRevision !== undefined) env.content = opts.contentRevision
-    if (!put(target, key, env)) return false
+    if (!put(target, key, env, l.status === 'absent' ? null : l.raw)) return false
     const now = Date.now(), list = (recent.get(key) || []).filter(r => now - r.at < RECENT_MS)
     list.push({ at: now, id, changes })
     recent.set(key, list)
@@ -383,16 +426,16 @@ function repair(target: Storage, key: string): void {
   }
   const ids = new Map<Change, string>()
   for (const [slot, { id, c, ours, base }] of slots) {
-    const by = env.by[slot]
+    const by = own(env.by, slot)
     if (by === id) continue // still ours
     // Back to an id from before our latest write (ours, or the one it had before we started): the other window wrote a stale
     // copy and never touched this entry. Any other id is a change of its own.
-    if (ours.has(by) || by === base) { back.push(c); ids.set(c, id) }
+    if ((by !== undefined && ours.has(by)) || by === base) { back.push(c); ids.set(c, id) }
   }
   if (!back.length) return
   applyPicks(env, back, c => ids.get(c)!, true)
   // If every restoration conflicted with a newer shape or max, do not trigger another storage event.
-  if (back.every(c => c.pick && env.by[slotOf(c)] !== ids.get(c))) return
+  if (back.every(c => c.pick && own(env.by, slotOf(c)) !== ids.get(c))) return
   for (const c of back) {
     if (c.pick) continue
     const to = fieldOf(env, c.f)
@@ -401,7 +444,7 @@ function repair(target: Storage, key: string): void {
     if (c.f === 'values' || c.f === 'vars') { if (c.shape) env.shape[c.f][c.k] = c.shape; else delete env.shape[c.f][c.k] }
   }
   env.at = now
-  put(target, key, env)
+  put(target, key, env, l.raw)
 }
 let listening = false
 function listenAcrossWindows(): void {
@@ -410,6 +453,10 @@ function listenAcrossWindows(): void {
   window.addEventListener('storage', (e: StorageEvent) => {
     if (!e.key?.startsWith(UI_STATE_PREFIX)) return
     const key = e.key.slice(UI_STATE_PREFIX.length)
+    if (recent.get(key)?.some(r => r.changes.some(c => c.pick))) {
+      void withCardLock(key, () => repair(localStorage, key)).then(() => tell(key, undefined))
+      return
+    }
     try { repair(localStorage, key) } catch { /* storage denied: the other window's state shows as it is */ }
     tell(key, undefined)
   })
@@ -434,10 +481,10 @@ export function forgetUIStateForSession(sessionId: string, storage?: Storage): v
 }
 export function inputValues(doc: UIDocument, state: UIUserState): Record<string, UIInputValue> {
   return Object.fromEntries(doc.inputs.map(input => {
-    const v = state.values[input.id]
-    if (input.kind === 'choice' && input.multiple) return [input.id, validPicks(input, v) ? v : input.initial]
+    const v = own(state.values, input.id)
+    if (input.kind === 'choice' && input.multiple) return [input.id, picksOrInitial(input, v)]
     return [input.id, input.kind === 'choice'
-      ? input.options.some(o => o.id === v) ? v : input.initial
+      ? typeof v === 'string' && input.options.some(o => o.id === v) ? v : input.initial
       : typeof v === 'number' && Number.isFinite(v)
         ? snapUIValue(v, input)
         : input.initial]
@@ -448,7 +495,7 @@ export function inputValues(doc: UIDocument, state: UIUserState): Record<string,
 export const formFieldKey = (block: string, field: UIFormField): string =>
   `form:${block}:${field.kind}:${field.id}${field.kind === 'choice' ? ':' + hash(JSON.stringify(field.options.map(o => o.id).sort())) : ''}`
 export function confirmedField(values: UIUserState['values'], block: string, field: UIFormField): string {
-  const value = values[formFieldKey(block, field)]
+  const value = own(values, formFieldKey(block, field))
   return typeof value === 'string' ? value : ''
 }
 
@@ -479,7 +526,7 @@ export function stateVars(doc: UIDocument, state: UIUserState): Map<string, UIVa
 export function visible(when: UICondition | undefined, values: Record<string, UIInputValue>, env?: DocumentEnv): boolean {
   if (!when) return true
   if ('expr' in when) { const c = env?.cell(when.expr); return !!c?.ok && truthy(c.value) }
-  return values[when.input] === when.equals
+  return own(values, when.input) === when.equals
 }
 export type ShoppingRow = { key: string; label: string; amount?: number; unit?: string; checked: boolean; shortfall?: number }
 export function deriveChecklist(block: Extract<UIBlock, { kind: 'checklist' }>, values: Record<string, UIInputValue>, state: UIUserState, env?: DocumentEnv): ShoppingRow[] {
@@ -488,13 +535,13 @@ export function deriveChecklist(block: Extract<UIBlock, { kind: 'checklist' }>, 
     if (!visible(item.when, values, env)) continue
     const q = item.quantity
     const key = JSON.stringify([block.id, item.itemKey || item.id, q?.unit || null])
-    const amount = q ? q.value * (q.scaleBy ? Number(values[q.scaleBy]) / q.base! : 1) : undefined
+    const amount = q ? q.value * (q.scaleBy ? Number(own(values, q.scaleBy)) / q.base! : 1) : undefined
     const previous = rows.get(key)
     const label = env && item.label.includes('{{') ? env.text(item.label) : item.label // v2:条目文字里的 {{ }} 按当前值算成纯文字
     rows.set(key, { key, label: previous?.label || label, amount: amount === undefined ? undefined : amount + (previous?.amount || 0), unit: q?.unit, checked: false })
   }
   return [...rows.values()].map(row => {
-    const bought = state.purchased[row.key]
+    const bought = own(state.purchased, row.key)
     const checked = row.amount === undefined ? bought === true : typeof bought === 'number' && bought + 1e-8 >= row.amount
     return { ...row, checked, shortfall: !checked && typeof bought === 'number' && bought > 0 && row.amount !== undefined ? Math.max(0, row.amount - bought) : undefined }
   })
