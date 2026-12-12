@@ -1,7 +1,7 @@
 /**
  * 拖入式主题读盘。纯 fs(不 import electron),故主进程与 vitest 都能用。
  * 主进程把 themesDir(<home>/themes)传进来;渲染端拿到 {id,manifest,css} 后用 <style> 注入。
- * 第一方语言(Genesis / Glass / Soft)都随包内置,不再往磁盘种主题;旧版种进去的 Soft 怎么处理见 themeMigrations.ts。
+ * 第一方语言(Genesis / Genesis 2.0 / Soft)都随包内置,不再往磁盘种主题;旧版种进去的 Soft 怎么处理见 themeMigrations.ts。
  */
 import { readFile, readdir } from 'fs/promises'
 import { join } from 'path'

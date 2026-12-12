@@ -1171,7 +1171,7 @@ const zh: Dict = {
   // 设置 → 主题:自定义取色
   'settings.theme.system': '跟随系统',
   'settings.theme.modeLocked': '该主题固定跟随系统明暗',
-  'settings.theme.modeLockedHint': 'Glass 等主题的明暗由系统决定，不可手动切换。',
+  'settings.theme.modeLockedHint': '该主题的明暗由系统决定，不可手动切换。',
   'settings.theme.zoomLabel': '界面大小',
   'settings.theme.zoomHint': '缩放整个界面，当前 {percent}%。也可用 ⌘/Ctrl + ＋/− 按 10% 微调。',
   'settings.theme.zoomPresetLabel': '界面大小预设',
@@ -3051,7 +3051,7 @@ const en: Dict = {
   // Settings → Theme: custom seed
   'settings.theme.system': 'Follow system',
   'settings.theme.modeLocked': 'This theme follows the system appearance',
-  'settings.theme.modeLockedHint': 'Themes like Glass take light/dark from the system; it can’t be switched manually.',
+  'settings.theme.modeLockedHint': 'This theme takes light/dark from the system; it can’t be switched manually.',
   'settings.theme.zoomLabel': 'Interface size',
   'settings.theme.zoomHint': 'Scales the whole interface. Currently {percent}%. You can also fine-tune it in 10% steps with ⌘/Ctrl + +/−.',
   'settings.theme.zoomPresetLabel': 'Interface size presets',

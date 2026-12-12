@@ -639,7 +639,8 @@ export const WorkspaceHost: React.FC<{
           const need = [...el.children].reduce((w, c) => c.classList.contains('dv-void-container') ? w : w + c.scrollWidth, 0)
           const underLeft = leftRect && r.width > 0 && r.top < leftRect.bottom && r.bottom > leftRect.top
             && r.right > leftRect.left && r.left < leftRect.right
-          const leftInset = underLeft ? `${(leftRect.right - r.left) / zoomOf(el) + 4}px` : ''
+          // 26px 开关与首个 28px 侧栏标签留 3px，加上标签自己的 2px 内缩，图标中心距同为 32px。
+          const leftInset = underLeft ? `${(leftRect.right - r.left) / zoomOf(el) + 3}px` : ''
           if (el.style.getPropertyValue('--dv-left-edge-inset') !== leftInset) {
             if (leftInset) el.style.setProperty('--dv-left-edge-inset', leftInset)
             else el.style.removeProperty('--dv-left-edge-inset')
