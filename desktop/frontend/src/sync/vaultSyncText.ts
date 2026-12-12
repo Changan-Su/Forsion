@@ -48,6 +48,9 @@ registerMessages({
   'vsync.reason.failedPlain': { zh: '出了点问题，会自己再试', en: 'Something went wrong; will retry' },
   // 认得出来的失败码(会自己再试的那类),各一句人话
   'vsync.code.cloudChanged': { zh: '云端那份刚被改过，会自己再试', en: 'The cloud copy was just changed; will retry' },
+  'vsync.code.moved': { zh: '云端那份刚换了位置，下一轮再同步', en: 'The cloud copy just moved; it syncs in the next round' },
+  'vsync.code.backingMismatch': { zh: '云端这个位置由别的存储占着，这一份先不同步', en: 'This cloud location is held by other storage, so this file is skipped for now' },
+  'vsync.code.backingUnsupported': { zh: '服务器还不支持同步「我的资料」，服务器更新后会自动开始', en: 'The server can’t sync your profile files yet; syncing starts after the server is updated' },
   'vsync.code.localChanged': { zh: '这台的文件刚被改过，会自己再试', en: 'The file here was just changed; will retry' },
   'vsync.code.quota': { zh: '云端存储满了，清理或升级后会接着同步', en: 'Cloud storage is full; syncing resumes once there’s room' },
   'vsync.code.cloudBusy': { zh: '云端暂时忙不过来，会自己再试', en: 'The cloud is busy right now; will retry' },
@@ -155,6 +158,9 @@ export function opText(op: SyncOp, path: string, t: T = tr): string {
 const FAILURE_CODE_TEXT: Record<string, string> = {
   CLOUD_CHANGED: 'vsync.code.cloudChanged', 'Cloud file changed during download': 'vsync.code.cloudChanged',
   CONFLICT: 'vsync.code.cloudChanged', EXISTS: 'vsync.code.cloudChanged', VERSION_CHANGED: 'vsync.code.cloudChanged',
+  ADDRESS_MOVED: 'vsync.code.moved', PATH_MOVED: 'vsync.code.moved',
+  BACKING_MISMATCH: 'vsync.code.backingMismatch',
+  BACKING_UNSUPPORTED: 'vsync.code.backingUnsupported',
   LOCAL_CHANGED: 'vsync.code.localChanged', 'Local file changed during download': 'vsync.code.localChanged',
   STORAGE_QUOTA_EXCEEDED: 'vsync.code.quota', QUOTA: 'vsync.code.quota',
   STORAGE_BUSY: 'vsync.code.cloudBusy', STORAGE_RECONCILIATION_REQUIRED: 'vsync.code.cloudBusy',
