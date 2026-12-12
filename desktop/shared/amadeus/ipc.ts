@@ -93,6 +93,8 @@ export const IPC = {
   dbRead: 'db:read',
   dbWrite: 'db:write',
   dbWriteCas: 'db:write-cas',
+  /** Find the table that carries a DbFile.tableId (read only; desktop only, not in the Unit RPC allow list). */
+  dbFindByTableId: 'db:find-by-table-id',
   dbChange: 'db:external-change',
   drawingRead: 'drawing:read',
   drawingWrite: 'drawing:write',
@@ -905,6 +907,17 @@ export type DbReadResult =
   | { status: 'missing' }
   | { status: 'corrupt'; path: string; message: string }
 
+/** 4th argument of `db:write-cas`. With `table`, the write only goes to the file at that exact path while it is still that
+ *  table (DbFile.tableId), checked in the same critical section as renames, moves and deletes; the file is never created.
+ *  `claim`: the file may also carry no tableId yet (the write tags it). The data written must carry `tableId === table`. */
+export interface DbWriteCasOptions { table?: string; claim?: boolean }
+/** `table` = refused on identity, nothing written: missing (no file at the path), mismatch (another table or no id there),
+ *  unreadable (the file could not be read or parsed). Without `table`, ok:false is an ordinary version conflict. */
+export interface DbWriteCasResult { ok: boolean; version: string; table?: 'missing' | 'mismatch' | 'unreadable' }
+/** `db:find-by-table-id`. none = every .db read and none carries the id; unknown = some could not be read (or no vault);
+ *  ambiguous = more than one carries it (a copy) and the hint is not one of them. */
+export type DbFindResult = { status: 'found'; path: string } | { status: 'none' } | { status: 'ambiguous' } | { status: 'unknown' }
+
 /** `writeTextFile(…, { base })` 的比对交换结果(仅支持 CAS 的宿主、且调用方传了 base 时才有)。
  *  ok:false = 盘上已不是调用方的基线(别的实例 / 窗口 / 外部写者刚写过),本次**没写**;current 是盘上现文。
  *  current:null = 文件已经不在了(写发出之后被别处删除 / 挪走):宿主绝不按旧路径重建,由调用方另存 / 提示。
@@ -1340,7 +1353,10 @@ export interface AmadeusApi {
   writeDatabase(dbPath: string, data: DbFile): Promise<void>
   /** 比对交换写(仅本地 vault 宿主提供;缺席=该宿主没有并发写者,渲染端退回 writeDatabase)。
    *  baseVersion 与磁盘现状不符 → 不写,回 { ok:false } 与磁盘最新 version,由调用方重载+重放。 */
-  writeDatabaseCas?(dbPath: string, data: DbFile, baseVersion: string): Promise<{ ok: boolean; version: string }>
+  writeDatabaseCas?(dbPath: string, data: DbFile, baseVersion: string, opts?: DbWriteCasOptions): Promise<DbWriteCasResult>
+  /** Desktop only: which .db now carries this DbFile.tableId (after a rename or move). Its presence also says this bridge
+   *  honours `opts.table` on writeDatabaseCas; bridges that forward only three arguments must not define it. */
+  findDatabaseByTableId?(tableId: string, hintPath?: string): Promise<DbFindResult>
   /** Excalidraw 画板(`.excalidraw.md` / 裸 `.excalidraw`)读原文;ref 与附件同一 basename 语义。 */
   readDrawing(pagePath: string, ref: string): Promise<DrawingReadResult>
   /** 按 `drawing:read` 返回的确切 vault 相对路径原子写回(记自写账本,watcher 不把自己的写当外部改动)。 */

@@ -134,14 +134,16 @@ export class VaultManager {
   }
 
   /** All files passing `pred`, vault-relative, ignoring dot-sidecars and node_modules. */
-  private async collectFiles(pred: (name: string) => boolean): Promise<string[]> {
+  /** strict: a folder that cannot be read throws instead of being skipped ("could not read" must not look like "not there"). */
+  private async collectFiles(pred: (name: string) => boolean, strict = false): Promise<string[]> {
     const root = this.requireRoot()
     const out: string[] = []
     const walk = async (dir: string): Promise<void> => {
       let entries: import('node:fs').Dirent[]
       try {
         entries = await fs.readdir(dir, { withFileTypes: true })
-      } catch {
+      } catch (error) {
+        if (strict) throw error
         return
       }
       for (const e of entries) {
@@ -172,9 +174,10 @@ export class VaultManager {
   }
 
   /** All non-page files (attachments/.db/画板/思维导图/插件文件类型/…), vault-relative — for the vault tree. */
-  async listFiles(): Promise<string[]> {
+  async listFiles(strict = false): Promise<string[]> {
     return this.collectFiles(
       (n) => !n.endsWith('.md') || isDrawingPath(n) || this.isPluginFile(n),
+      strict,
     )
   }
 

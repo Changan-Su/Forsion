@@ -196,6 +196,9 @@ export interface DbFile {
   rows: DbRow[] // 经典表:数组顺序 = 行的规范顺序;笔记视图:恒为 []
   /** 命名视图列表;缺 = 单「表格」默认视图(旧文件零迁移,首次增改视图时才物化)。 */
   views?: DbView[]
+  /** Stable identity of this table, independent of its path and rows. Written once (a card's to-do target claims it) and then
+   *  carried by renames and moves; a new table under the same name has none or another one. Host-owned: never edit it. */
+  tableId?: string
 }
 
 /** 用户可选的列类型(picker 列表)。'page' 不在内:它是笔记视图自动创建的唯一身份列(Page Name),系统专用。 */
@@ -298,6 +301,8 @@ export const dbFileSchema = z.object({
   columns: z.array(dbColumnSchema),
   rows: z.array(dbRowSchema),
   views: z.array(dbViewSchema).optional(),
+  // Without this key zod strips it on every read and write, and a renamed table loses its identity.
+  tableId: z.string().min(1).optional(),
 })
 
 /** 短随机 id(列/行):8 位 base36,表格规模下碰撞可忽略。 */
