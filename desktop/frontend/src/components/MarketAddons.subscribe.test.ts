@@ -228,7 +228,11 @@ describe('the subscribe button', () => {
     usePluginStore.setState({ plugins: [tally, { ...plugin('market-a1', '1.0.0', 'tally-extra'), dir: 'market-a1' } as AmadeusPlugin] })
     installedSlugs.add('market-a1')
     markInstalledHere('acc-1', 'a1')
-    notePendingDataChoice('acc-1', 'a1', { tally: false }) // a choice still on its way belongs to that subscription
+    // a choice still on its way belongs to that subscription
+    notePendingDataChoice('acc-1', 'a1', { 'p-tally': false }, { parents: [{ id: 'p-tally', packageId: 'tally' }], slug: 'market-a1', here: { tally: false } })
+    // B P1: the mark that stops a replay already reading this cell is written before the DELETE leaves
+    let markAtDelete: string | null = null
+    routes['DELETE /market/items/a1/subscription'] = () => { markAtDelete = localStorage.getItem('forsion.addonDataAccessCellGen.v1'); return { status: 200, json: { itemId: 'a1', subscribed: false } } }
     await mountOne(addon('a1', { subscribed: true }))
     await click(q('[data-addon-subscribe="on"]'))
     const d = q('[data-uninstall-dialog]')!
@@ -241,6 +245,7 @@ describe('the subscribe button', () => {
     expect(q('[data-addon-subscribe]')!.dataset.addonSubscribe).toBe('off')
     expect(deviceRecord('acc-1').seen).toEqual([])
     expect(pendingDataChoices('acc-1')).toEqual([])
+    expect(JSON.parse(markAtDelete ?? '{}')).toHaveProperty('a1')
     expect(cloudFetch.mock.calls.filter((c) => c[0].method === 'PUT')).toEqual([])
   })
 })
@@ -507,6 +512,33 @@ describe('C3: reading the original plugin\'s saved data', () => {
     await click(q('[data-addon-confirm-go="subscribe"]'))
     expect(bridge.set).toHaveBeenCalledWith(SLUG, { tally: true })
     expect(puts()[0].body).toEqual({ dataAccess: { 'p-tally': true } })
+  })
+
+  it('A3 the card showed "Your call" and this device\'s choices come in before the click (nothing kept for it): the untouched box still sends nothing', async () => {
+    let readable = false
+    bridge.get.mockImplementation(async () => (readable ? { ok: true, choices: {} } : { ok: false }) as any)
+    await mountOne(addon('a1'))
+    await click(q('[data-addon-subscribe="off"]'))
+    expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('undecided')
+    readable = true // read again when the button is pressed: now it can be, and has nothing for this add-on
+    await click(q('[data-addon-confirm-go="subscribe"]'))
+    expect(bridge.get.mock.calls.length).toBeGreaterThan(1)
+    expect(bridge.set).not.toHaveBeenCalled()
+    expect(puts()).toEqual([{ path: '/market/items/a1/subscription', method: 'PUT' }])
+    expect(store.install).toHaveBeenCalledTimes(1)
+  })
+
+  it('A1 this window\'s copy is older than the main process (another window kept a "yes" since): the "no" that can\'t be saved still stops the install', async () => {
+    await mountOne(addon('a1'))
+    await click(q('[data-addon-subscribe="off"]'))
+    expect(q('[data-addon-data-row="tally"]')!.dataset.addonDataOn).toBe('on') // nothing kept here as far as this window knows
+    bridge.choices[SLUG] = { tally: true } // another window, no broadcast here yet
+    bridge.set.mockImplementation(async () => { throw new Error('EACCES: permission denied, rename') })
+    await click(q('[data-addon-data-row="tally"] input[type="checkbox"]'))
+    await click(q('[data-addon-confirm-go="subscribe"]'))
+    expect(puts()).toEqual([])
+    expect(store.install).not.toHaveBeenCalled()
+    expect(q('[data-addon-confirm-note="error"]')!.textContent).toContain('nothing was subscribed or installed')
   })
 
   it('R2 P1-3 can\'t read here but the account answered (Install here): the card starts from the account\'s answer, nothing undecided', async () => {

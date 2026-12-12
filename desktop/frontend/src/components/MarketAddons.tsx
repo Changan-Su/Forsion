@@ -16,7 +16,7 @@ import { Box, Check, Cloud, Database, Loader2, Monitor, Puzzle, Settings, Shield
 import { DialogOverlay } from '@amadeus/components/DialogOverlay'
 import { useEscape } from '@amadeus/components/Dialogs'
 import { addonsEnabled } from '@amadeus/plugins/addons/flag'
-import { addonDataChoice, addonDataChoicesOf, addonDataChoicesState, loadAddonDataChoices, setAddonDataChoices, useAddonDataChoices } from '@amadeus/plugins/addons/dataAccess'
+import { addonDataChoice, addonDataChoicesState, loadAddonDataChoices, setAddonDataChoices, useAddonDataChoices } from '@amadeus/plugins/addons/dataAccess'
 import { SEALED_BASES } from '../../../shared/addonDataAccess'
 import { MARKET_ITEM_ID } from '../../../shared/products'
 import { pluginDisplayName } from '@amadeus/plugins/display'
@@ -32,7 +32,7 @@ import {
 } from '../services/marketAddons'
 import type { InstalledItem } from '../services/marketService'
 import {
-  baseState, currentAccount, deviceRecord, isContentAddon, listSubscriptions, localBase, markInstalledHere, MAX_FAILS, myItemIds, notePendingDataChoice, pluginBySlug, readMissingBases, replayDataChoices, subscribeAddon, subscribedTo,
+  baseState, currentAccount, dataChoicesNow, deviceRecord, isContentAddon, listSubscriptions, localBase, markInstalledHere, MAX_FAILS, myItemIds, notePendingDataChoice, pluginBySlug, readMissingBases, replayDataChoices, subscribeAddon, subscribedTo,
   SubscriptionError, unsubscribeAndRemove, type AddonParentRef, type Subscription, type SubscriptionList,
 } from '../services/marketSubscriptions'
 import { canPlaceContent, contentHere, dismissContentVersion, newerContent } from '../services/marketContent'
@@ -598,25 +598,29 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
       if (!(content && mode === 'install') && (await currentAccount()) !== account) throw new Error(t('market.subs.accountMoved'))
       // C3: the data choice per original, kept on this device before it is installed (its first read already sees it)
       if (dataRowsOn) await loadAddonDataChoices() // a click before this device's choices came in: start from them, not the default
-      // an original with nothing to start from ("Your call") and an untouched box: nothing kept here, nothing sent for it
-      const open = dataRowsOn ? new Set([...undecidedDataBases(parents, slug, initialData, true)].filter((k) => !Object.hasOwn(touched, k))) : new Set<string>()
+      // an original with nothing to start from ("Your call") and an untouched box: nothing kept here, nothing sent for it —
+      // also one the card showed as "Your call" whose choices came in since (the box the user saw was never ticked)
+      const open = dataRowsOn ? new Set([...undecidedDataBases(parents, slug, initialData, true), ...undecided].filter((k) => !Object.hasOwn(touched, k))) : new Set<string>()
       const shown = dataRowsOn ? { ...initialDataChoices(parents, slug, initialData), ...touched } : null
       const data = shown ? Object.fromEntries(parents.filter((p) => !open.has(p.packageId)).map((p) => [p.packageId, !SEALED_BASES.has(p.packageId) && shown[p.packageId] !== false])) : null
       // as the account gets it: parent store id → choice (only the ones decided here)
       const cell = data ? Object.fromEntries(parents.filter((p) => Object.hasOwn(data, p.packageId)).map((p) => [p.id, data[p.packageId]])) : null
+      // this device's choices for it once the card's are kept (or not): what the gate reads from now on (null = not known)
+      let hereNow: Record<string, boolean> | null = null
       const tellAccount = (): void => {
         // Install here: tell the account too, only while it still subscribes, and only where it still has what the card
         // showed (another device's newer answer stays); noted first, so a send that does not land goes again later
-        if (mode !== 'install' || !cell || !Object.keys(cell).length) return
-        notePendingDataChoice(account, card.id, cell, Object.fromEntries(Object.keys(cell).flatMap((k) => (typeof initialData?.[k] === 'boolean' ? [[k, initialData[k]]] : []))))
+        if (mode !== 'install' || !cell || !Object.keys(cell).length || !slug) return
+        notePendingDataChoice(account, card.id, cell, { parents, slug, here: hereNow, was: Object.fromEntries(Object.keys(cell).flatMap((k) => (typeof initialData?.[k] === 'boolean' ? [[k, initialData[k]]] : []))) })
         void replayDataChoices(account, [card.id]).catch(() => {})
       }
       if (data && slug && Object.keys(data).length) {
-        const before = addonDataChoicesOf(slug) // null = not known
         const saved = await setAddonDataChoices(slug, data).then(() => true, () => false)
-        // a "no" that did not land where this device may still keep a "yes" (or can't tell): the add-on is not installed
+        // not kept: read what this device has now from the main process (this window's copy may be older)
+        hereNow = saved ? { ...data } : await dataChoicesNow(slug)
+        // a "no" that did not land where this device still keeps a "yes" (or can't tell): the add-on is not installed
         // (nor subscribed) this time; the account still gets the "no" when it is already subscribed (restore respects it)
-        if (!saved && Object.entries(data).some(([pkg, v]) => v === false && !SEALED_BASES.has(pkg) && (before === null || before[pkg] === true))) {
+        if (!saved && Object.entries(data).some(([pkg, v]) => v === false && !SEALED_BASES.has(pkg) && (hereNow === null || hereNow[pkg] === true))) {
           tellAccount()
           throw new Error(t(mode === 'install' ? 'market.subs.data.revokeNotSavedHere' : 'market.subs.data.revokeNotSaved', { name: card.name }))
         }

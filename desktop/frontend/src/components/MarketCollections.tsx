@@ -25,7 +25,7 @@ import {
   retryLater, runCollectionPlan, seenAfterEach, seenAfterOneClick, seenAll, setCollectionSeen, SkipUnknownError, SUBSCRIBED_GONE, unsubscribeCollection,
   type CollectionDetail, type CollectionEntry, type CollectionPlan, type CollectionRecord, type CollectionSummary, type MyCollection, type PlanBaseRead, type PlanEntry, type RunResult, type SubscribedCollection,
 } from '../services/marketCollections'
-import { collectionSubsKnown, collectionSubsNow, currentAccount, isContentAddon, localBase, markInstalledHere, myItemIds, myItemIdsKnown, pluginBySlug, sendNewDataChoice, SubscriptionError } from '../services/marketSubscriptions'
+import { collectionSubsKnown, collectionSubsNow, currentAccount, dataChoicesNow, isContentAddon, localBase, markInstalledHere, myItemIds, myItemIdsKnown, pluginBySlug, sendNewDataChoice, SubscriptionError } from '../services/marketSubscriptions'
 import { ADDONS_SETTING, AddonDataRows, AddonRow, AddonSubscribe, canSubscribeHere, initialDataChoices, sizeText, useAccount, usePluginsLoaded, type AddonStore } from './MarketAddons'
 import { addonDataChoicesOf, loadAddonDataChoices, setAddonDataChoices } from '@amadeus/plugins/addons/dataAccess'
 import { SEALED_BASES } from '../../../shared/addonDataAccess'
@@ -504,11 +504,13 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, sub, store, acc
           })) as Record<string, boolean>
           if (!Object.keys(data).length) return
           const saved = await setAddonDataChoices(slug, data).then(() => true, () => false)
-          // a "no" that did not land where this device may still keep a "yes" (or can't tell): this one is not installed
-          const kept = saved || !Object.entries(data).some(([pkg, v]) => v === false && !SEALED_BASES.has(pkg) && (local === null || local[pkg] === true))
+          // not kept: read what this device has now from the main process (this window's copy may be older)
+          const here = saved ? { ...data } : await dataChoicesNow(slug)
+          // a "no" that did not land where this device still keeps a "yes" (or can't tell): this one is not installed
+          const kept = saved || !Object.entries(data).some(([pkg, v]) => v === false && !SEALED_BASES.has(pkg) && (here === null || here[pkg] === true))
           if (!saved && kept) panelToast(t('market.subs.data.notSaved', { name: card.name }), true)
           // the account gets the card's choice either way (noted first: one that does not land is sent again later)
-          await sendNewDataChoice(account, card.id, Object.fromEntries(parents.filter((p) => Object.hasOwn(data, p.packageId)).map((p) => [p.id, data[p.packageId]])))
+          await sendNewDataChoice(account, card.id, Object.fromEntries(parents.filter((p) => Object.hasOwn(data, p.packageId)).map((p) => [p.id, data[p.packageId]])), { parents, slug, here })
           if (!kept) throw new DataChoiceNotSavedError()
         } } satisfies Partial<Parameters<typeof liveRunEnv>[0]> : {}),
         // into the vault this card showed (main checks it is still the open one)

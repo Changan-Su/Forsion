@@ -8,7 +8,7 @@ vi.mock('../amadeus/plugins/pluginStore', async (orig) => ({ ...(await orig<type
 
 import { AddonCountChip, AddonRow, MarketAddons, MarketSubscriptions, type AddonStore } from './MarketAddons'
 import { LocaleProvider } from '../i18n'
-import { resetAddonDataChoicesForTest } from '../amadeus/plugins/addons/dataAccess'
+import { loadAddonDataChoices, resetAddonDataChoicesForTest } from '../amadeus/plugins/addons/dataAccess'
 import { setAddonsEnabledForTest } from '../amadeus/plugins/addons/flag'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
 import type { AmadeusPlugin } from '../amadeus/plugins/types'
@@ -303,6 +303,26 @@ describe('collections in the Add-ons tab', () => {
     expect(q('[data-collection-confirm-entry="a1"]')!.textContent).toContain('Subscribed, but "don\'t read its data" could not be kept here, so it was not installed')
     expect(q('[data-collection-confirm-entry="a2"]')!.dataset.collectionConfirmOutcome).toBe('installed')
     expect(calls('PUT').map((r) => [r.path, r.body])).toEqual([['/market/items/a1/subscription', { dataAccess: { 'p-tally': false } }], ['/market/items/a2/subscription', { dataAccess: { 'p-tally': false } }]])
+  })
+
+  it('A1 this window\'s copy is older than the main process (another window kept a "yes" since): the "no" that can\'t be saved still keeps it from being installed', async () => {
+    const SL = (id: string) => `market-00000000-0000-4000-8000-0000000000${id === 'a1' ? '01' : '02'}`
+    const choices: Record<string, Record<string, boolean>> = {}
+    const set = vi.fn(async (_addonId: string, _patch: Record<string, boolean>): Promise<unknown> => { throw new Error('EACCES: permission denied, rename') })
+    ;(window as any).tangu.addonDataAccess = { get: vi.fn(async () => ({ ok: true, choices: JSON.parse(JSON.stringify(choices)) })), set, onChanged: () => () => {} }
+    routes['GET /market/collections/c1'] = () => ({ status: 200, json: { ...DETAIL, items: DETAIL.items.filter((it) => it.addonId === 'a1').map((it) => ({ ...it, item: { ...it.item, installSlug: SL('a1') } })) } })
+    routes['POST /market/collections/c1/subscribe'] = () => ({ status: 200, json: { items: [{ addonId: 'a1', result: 'subscribed' }] } })
+    routes['PUT /market/items/a1/subscription'] = () => ({ status: 200, json: {} })
+    await loadAddonDataChoices() // this window read them earlier: nothing kept for it then
+    await mountTab()
+    await click(q('[data-collection-open="c1"]'))
+    await click(q('[data-collection-subscribe="c1"]'))
+    choices[SL('a1')] = { tally: true } // another window, no broadcast here yet
+    await click(q('[data-addon-data-row="tally"] input[type="checkbox"]'))
+    await click(q('[data-collection-confirm-go]'))
+    expect(store.install).not.toHaveBeenCalled()
+    expect(q('[data-collection-confirm-entry="a1"]')!.dataset.collectionConfirmOutcome).toBe('dataNotSaved')
+    expect(calls('PUT').map((r) => r.body)).toEqual([{ dataAccess: { 'p-tally': false } }])
   })
 
   it('R2 P1-4 the choice did not reach the account after the one click (its PUT failed): noted, and sent when Store › Installed opens, as this account', async () => {
@@ -641,9 +661,9 @@ describe('S9: subscribe to all with a skip list', () => {
     expect(calls('PUT', '/market/collections/c1/seen').map((r) => r.body)).toEqual([{ seen: ['a1', 'cx', 'gone'] }])
   })
 
-  it('R3 P1-4 an S9 account whose bit cannot be read again right before: nothing is subscribed (not the old way), the card stays and says so; again → the skip list', async () => {
+  it.each([['a failed read', { status: 503, json: {} }], ['A5 a 200 whose body could not be read', { status: 200, json: null }]])('R3 P1-4 an S9 account whose bit cannot be read again right before (%s): nothing is subscribed (not the old way), the card stays and says so; again → the skip list', async (_why, broken) => {
     let down = false
-    routes['GET /market/mine'] = () => (down ? { status: 503, json: {} } : S9_MINE())
+    routes['GET /market/mine'] = () => (down ? broken : S9_MINE())
     routes['POST /market/collections/c1/subscribe'] = () => ({ status: 200, json: { items: [
       { addonId: 'a1', result: 'subscribed' }, { addonId: 'a2', result: 'limit' }, { addonId: 'cx', result: 'subscribed' }, { addonId: 'own1', result: 'skipped' }, { addonId: 'gone', result: 'unavailable', reason: 'unlisted' },
     ], skipped: 1, skipIgnored: [] } })

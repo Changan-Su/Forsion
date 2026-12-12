@@ -486,31 +486,60 @@ describe('C3 读取原插件数据的选择', () => {
 
 describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发', () => {
   const X = '00000000-0000-4000-8000-0000000000b1'
+  const SX = `market-${X}`
+  const P = [{ id: 'p-tally', packageId: 'tally' }, { id: 'p-aux', packageId: 'aux' }, { id: 'p-third', packageId: 'third' }]
   let cell: Record<string, boolean> | null // null = this account does not subscribe to it
-  let putFail: number | null
+  let parents: Array<{ id: string; packageId: string }> // the add-on's originals as the Store lists them now
+  let putFail: { status: number; error?: string } | null
+  let putAnswer: Record<string, unknown>
   let who: string
+  let local: Record<string, Record<string, boolean>> | null // this device's choices in the main process (null = can't be read)
+  let setFails: boolean
   let calls: Array<{ path: string; method?: string; body?: any }>
   const puts = () => calls.filter((c) => c.method === 'PUT').map((c) => c.body)
+  const byPkg = (want: Record<string, boolean>) => Object.fromEntries(Object.entries(want).map(([k, v]) => [P.find((p) => p.id === k)!.packageId, v]))
+  // made the way the Store makes one (this device's choices as the main process has them right after; the account's then)
+  const note = (account: string, itemId: string, want: Record<string, boolean>, was: Record<string, boolean> = {}, slug = `market-${itemId}`) =>
+    notePendingDataChoice(account, itemId, want, { parents: P, slug, here: local ? { ...(local[slug] ?? {}) } : null, was })
+  // a choice this device took (its choices say so), then noted for the account
+  const took = (want: Record<string, boolean>, was: Record<string, boolean> = {}, itemId = X) => {
+    local![`market-${itemId}`] = { ...(local![`market-${itemId}`] ?? {}), ...byPkg(want) }
+    note('acc-1', itemId, want, was)
+  }
+  const listItem = (itemId: string, c: Record<string, boolean>) => ({ itemId, available: true, item: { id: itemId, installSlug: `market-${itemId}`, addon: { parents } }, install: null, dataAccess: c })
   beforeEach(() => {
     setAddonsEnabledForTest(true)
-    cell = {}; putFail = null; who = 'acc-1'; calls = []
+    cell = {}; parents = P; putFail = null; putAnswer = {}; who = 'acc-1'; local = {}; setFails = false; calls = []
     ;(window as any).tangu = {
       authStatus: vi.fn(async () => ({ loggedIn: true, accountId: who })),
       cloudFetch: vi.fn(async (req: { path: string; method?: string; body?: any }) => {
         calls.push(req)
         if (req.method === 'PUT') {
-          if (putFail) return { status: putFail, json: { error: 'x' } }
+          if (putFail) return { status: putFail.status, json: putFail.error ? { error: putFail.error } : null }
           cell = { ...req.body.dataAccess }
-          return { status: 200, json: {} }
+          return { status: 200, json: putAnswer }
         }
-        return { status: 200, json: { limit: 500, items: cell ? [{ itemId: X, available: true, item: { id: X }, install: null, dataAccess: cell }] : [] } }
+        if (req.method === 'DELETE') { cell = null; return { status: 200, json: { subscribed: false } } }
+        return { status: 200, json: { limit: 500, items: cell ? [listItem(X, cell)] : [] } }
       }),
+      addonDataAccess: {
+        get: vi.fn(async () => (local ? { ok: true, choices: local } : { ok: false })),
+        set: vi.fn(async (addonId: string, patch: Record<string, boolean | null> | null) => {
+          if (setFails || !local) throw new Error('EACCES: permission denied, rename')
+          const row = { ...(local[addonId] ?? {}) }
+          for (const [k, v] of Object.entries(patch ?? {})) { if (v === null) delete row[k]; else row[k] = v }
+          local[addonId] = row
+          return { ok: true, choices: local }
+        }),
+        onChanged: () => () => {},
+      },
     }
   })
 
   it('a new cell goes at once; one that did not land (5xx) is noted and goes at the next replay, then the note is gone', async () => {
-    putFail = 503
-    expect(await sendNewDataChoice('acc-1', X, { 'p-tally': false })).toBe(false)
+    putFail = { status: 503 }
+    local![SX] = { tally: false }
+    expect(await sendNewDataChoice('acc-1', X, { 'p-tally': false }, { parents: P, slug: SX, here: { tally: false } })).toBe(false)
     expect(pendingDataChoices('acc-1').map((p) => p.itemId)).toEqual([X])
     expect(pendingDataChoices('acc-2')).toEqual([])
     await replayDataChoices('acc-1') // still failing: kept
@@ -521,14 +550,14 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
     expect(cell).toEqual({ 'p-tally': false })
     expect(pendingDataChoices('acc-1')).toEqual([])
     // landed at once: nothing kept
-    expect(await sendNewDataChoice('acc-1', X, { 'p-tally': true })).toBe(true)
+    expect(await sendNewDataChoice('acc-1', X, { 'p-tally': true }, { parents: P, slug: SX, here: { tally: true } })).toBe(true)
     expect(pendingDataChoices('acc-1')).toEqual([])
   })
 
   it('only where the account still has what it had when the choice was made: another device\'s newer answer stays, the rest of the cell too', async () => {
     cell = { 'p-tally': true, 'p-aux': true, 'p-third': false }
     // tally was "yes" then (changed here to "no"); aux had no answer then (another device answered since)
-    notePendingDataChoice('acc-1', X, { 'p-tally': false, 'p-aux': false }, { 'p-tally': true })
+    took({ 'p-tally': false, 'p-aux': false }, { 'p-tally': true })
     await replayDataChoices('acc-1')
     expect(puts()).toEqual([{ dataAccess: { 'p-tally': false, 'p-aux': true, 'p-third': false } }])
     expect(pendingDataChoices('acc-1')).toEqual([])
@@ -536,25 +565,189 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
 
   it('nothing left to change, or no longer subscribed: no PUT, the note is dropped (it never subscribes again)', async () => {
     cell = { 'p-tally': false }
-    notePendingDataChoice('acc-1', X, { 'p-tally': false })
+    took({ 'p-tally': false })
     await replayDataChoices('acc-1')
     cell = null
-    notePendingDataChoice('acc-1', X, { 'p-tally': true })
+    took({ 'p-tally': true })
     await replayDataChoices('acc-1')
     expect(puts()).toEqual([])
     expect(pendingDataChoices('acc-1')).toEqual([])
   })
 
   it('another account signed in: nothing is read or sent, the note waits for its account; a refusal that will not change drops it', async () => {
-    notePendingDataChoice('acc-1', X, { 'p-tally': false })
+    took({ 'p-tally': false })
     who = 'acc-2'
     await replayDataChoices('acc-1')
     expect(calls).toEqual([])
     expect(pendingDataChoices('acc-1')).toHaveLength(1)
-    who = 'acc-1'; putFail = 400
+    who = 'acc-1'; putFail = { status: 400, error: 'market_subscription_choice_invalid' }
     await replayDataChoices('acc-1')
     expect(puts()).toHaveLength(1)
     expect(pendingDataChoices('acc-1')).toEqual([])
+  })
+
+  it('B P0 the add-on now sits on another package under the same Store id: a queued "yes" is never sent for it (that side is asked again); the other side still goes', async () => {
+    took({ 'p-tally': true, 'p-aux': false })
+    // the Store replaced tally's package and the add-on was updated to sit on the new one; the server hides the old grant
+    parents = [{ id: 'p-tally', packageId: 'tally-next' }, P[1], P[2]]
+    await replayDataChoices('acc-1')
+    expect(puts()).toEqual([{ dataAccess: { 'p-aux': false } }])
+    expect(cell).toEqual({ 'p-aux': false })
+    expect(pendingDataChoices('acc-1')).toEqual([])
+    // only that side, changed: nothing goes at all
+    cell = {}
+    took({ 'p-tally': true })
+    await replayDataChoices('acc-1')
+    expect(puts()).toHaveLength(1)
+    expect(cell).toEqual({})
+    expect(pendingDataChoices('acc-1')).toEqual([])
+  })
+
+  it('B P1 an Install-here "yes" that did not land, then turned off here in Settings (and that "no" synced): the old note does not grant it again', async () => {
+    cell = { 'p-tally': false }
+    took({ 'p-tally': true }, { 'p-tally': false }) // the account said "no" when the card said "yes"
+    local![SX] = { tally: false } // Settings, later: off (its push landed: the account still says "no")
+    await replayDataChoices('acc-1')
+    expect(puts()).toEqual([])
+    expect(cell).toEqual({ 'p-tally': false })
+    expect(pendingDataChoices('acc-1')).toEqual([])
+    // this device's choices can't be read when it would go: nothing is sent, the note waits
+    cell = {}
+    took({ 'p-tally': false })
+    local = null
+    await replayDataChoices('acc-1')
+    expect(puts()).toEqual([])
+    expect(pendingDataChoices('acc-1')).toHaveLength(1)
+  })
+
+  it('B P1 unsubscribed (in another window) after the replay read the cell: no PUT, nothing subscribed again; a PUT that still made one is undone', async () => {
+    took({ 'p-tally': false })
+    const fetch = (window as any).tangu.cloudFetch
+    ;(window as any).tangu.cloudFetch = vi.fn(async (req: { path: string; method?: string; body?: any }) => {
+      const r = await fetch(req)
+      if (!req.method || req.method === 'GET') {
+        // the other window's unsubscribe: its mark goes first, then the DELETE, then the note
+        localStorage.setItem('forsion.addonDataAccessCellGen.v1', JSON.stringify({ [X]: 'other-window' }))
+        cell = null
+        clearPendingDataChoice('acc-1', X)
+      }
+      return r
+    })
+    await replayDataChoices('acc-1')
+    expect(puts()).toEqual([])
+    expect(cell).toBeNull()
+    // the DELETE landed while the PUT was on its way: the PUT made the subscription again, and that is undone
+    ;(window as any).tangu.cloudFetch = fetch
+    cell = {}
+    took({ 'p-tally': false })
+    putAnswer = { itemId: X, subscribed: true, created: true }
+    await replayDataChoices('acc-1')
+    expect(calls.map((c) => c.method ?? 'GET')).toEqual(['GET', 'GET', 'PUT', 'DELETE'])
+    expect(cell).toBeNull()
+    expect(pendingDataChoices('acc-1')).toEqual([])
+  })
+
+  it('B P1 another window wrote this cell (another original) after the replay read it: not overwritten now; the next replay reads it again', async () => {
+    cell = { 'p-tally': true, 'p-aux': true }
+    took({ 'p-tally': false }, { 'p-tally': true })
+    const fetch = (window as any).tangu.cloudFetch
+    let once = true
+    ;(window as any).tangu.cloudFetch = vi.fn(async (req: { path: string; method?: string; body?: any }) => {
+      const r = await fetch(req)
+      if (once && (!req.method || req.method === 'GET')) {
+        once = false
+        // Settings in another window turns aux off: its mark first, then its PUT
+        localStorage.setItem('forsion.addonDataAccessCellGen.v1', JSON.stringify({ [X]: 'other-window' }))
+        cell = { 'p-tally': true, 'p-aux': false }
+      }
+      return r
+    })
+    await replayDataChoices('acc-1')
+    expect(puts()).toEqual([])
+    expect(pendingDataChoices('acc-1')).toHaveLength(1)
+    await replayDataChoices('acc-1')
+    expect(puts()).toEqual([{ dataAccess: { 'p-tally': false, 'p-aux': false } }])
+    expect(pendingDataChoices('acc-1')).toEqual([])
+  })
+
+  it('B P1 the original\'s author closed add-ons for now (or it is off the Store for now): the note stays, the next one still goes; reopened → sent', async () => {
+    const Y = '00000000-0000-4000-8000-0000000000b2'
+    const cells: Record<string, Record<string, boolean>> = { [X]: {}, [Y]: {} }
+    let closed: string | null = 'market_subscription_parent_closed'
+    ;(window as any).tangu.cloudFetch = vi.fn(async (req: { path: string; method?: string; body?: any }) => {
+      calls.push(req)
+      const id = decodeURIComponent(/items\/([^/]+)\/subscription/.exec(req.path)?.[1] ?? '')
+      if (req.method === 'PUT') {
+        if (id === X && closed) return { status: 400, json: { error: closed } }
+        cells[id] = { ...req.body.dataAccess }
+        return { status: 200, json: {} }
+      }
+      return { status: 200, json: { limit: 500, items: Object.entries(cells).map(([itemId, c]) => listItem(itemId, c)) } }
+    })
+    took({ 'p-tally': false }); took({ 'p-tally': false }, {}, Y)
+    for (const code of ['market_subscription_parent_closed', 'market_subscription_unavailable']) {
+      closed = code
+      await replayDataChoices('acc-1')
+      expect(pendingDataChoices('acc-1').map((p) => p.itemId)).toEqual([X])
+    }
+    expect(cells[Y]).toEqual({ 'p-tally': false })
+    closed = null
+    await replayDataChoices('acc-1')
+    expect(cells[X]).toEqual({ 'p-tally': false })
+    expect(pendingDataChoices('acc-1')).toEqual([])
+  })
+
+  it('B P2 a server that does not keep the choice on the account (no such route: its own 404): the note goes, restore is not held back (the choice is kept here)', async () => {
+    took({ 'p-tally': false })
+    putFail = { status: 404 } // no JSON: the server's own "no such route"
+    await replayDataChoices('acc-1')
+    expect(puts()).toHaveLength(1)
+    expect(pendingDataChoices('acc-1')).toEqual([])
+    const e = env({ items: [sub(X)] })
+    e.replayPending = replayDataChoices
+    expect((await restoreSubscriptions(e))?.installed).toEqual([X])
+  })
+
+  it('a "no" this device did not take (its file still says "yes"): a refusal for good keeps the note until the "no" is kept here, and restore holds it back meanwhile', async () => {
+    local![SX] = { tally: true }
+    note('acc-1', X, { 'p-tally': false }) // the card's "no", its save here failed
+    setFails = true
+    for (const f of [{ status: 400, error: 'market_subscription_choice_invalid' }, { status: 404 }]) {
+      putFail = f
+      const e = env({ items: [sub(X)] })
+      e.replayPending = replayDataChoices
+      const out = await restoreSubscriptions(e)
+      expect(e.installs).toEqual([])
+      expect(out?.skipped[X]).toBe('data-access')
+      expect(pendingDataChoices('acc-1')).toHaveLength(1)
+    }
+    // kept here at last (tried again with the next refusal): the note goes, restore goes ahead
+    setFails = false
+    const e = env({ items: [sub(X)] })
+    e.replayPending = replayDataChoices
+    expect((await restoreSubscriptions(e))?.installed).toEqual([X])
+    expect(local![SX]).toEqual({ tally: false })
+    expect(pendingDataChoices('acc-1')).toEqual([])
+  })
+
+  it('B P1 the notes can\'t be read: nothing is sent, no note is cleared over them, restore holds every add-on back; a new note sets them aside, never overwrites them', async () => {
+    for (const broken of ['{ "acc-1": { broken', '[]', '{ "acc-1": 5 }']) {
+      localStorage.clear(); calls = []
+      localStorage.setItem('forsion.addonDataAccessPending.v1', broken)
+      await replayDataChoices('acc-1')
+      expect(calls).toEqual([])
+      clearPendingDataChoice('acc-1', X)
+      expect(localStorage.getItem('forsion.addonDataAccessPending.v1')).toBe(broken)
+      const e = env({ items: [sub('a1')] })
+      e.replayPending = async () => {}
+      const out = await restoreSubscriptions(e)
+      expect(e.installs).toEqual([])
+      expect(out?.skipped.a1).toBe('data-access')
+      took({ 'p-tally': false })
+      const aside = Object.keys(localStorage).filter((k) => k.startsWith('forsion.addonDataAccessPending.v1.unreadable.'))
+      expect(aside.map((k) => localStorage.getItem(k))).toEqual([broken])
+      expect(pendingDataChoices('acc-1').map((p) => p.itemId)).toEqual([X])
+    }
   })
 
   it('a refusal about one item does not hold up the notes after it; one not about the item (switch off, 5xx) stops the round, every note kept', async () => {
@@ -570,18 +763,18 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
         cells[id] = { ...req.body.dataAccess }
         return { status: 200, json: {} }
       }
-      return { status: 200, json: { limit: 500, items: Object.entries(cells).map(([itemId, c]) => ({ itemId, available: true, item: { id: itemId }, install: null, dataAccess: c })) } }
+      return { status: 200, json: { limit: 500, items: Object.entries(cells).map(([itemId, c]) => listItem(itemId, c)) } }
     })
     const noted = () => pendingDataChoices('acc-1').map((p) => p.itemId)
-    for (const id of [X, Y, Z]) notePendingDataChoice('acc-1', id, { 'p-tally': false })
-    // X is gone from the Store (dropped); Y answers something else about itself (kept); Z still goes
+    for (const id of [X, Y, Z]) took({ 'p-tally': false }, {}, id)
+    // X is gone from the Store (dropped); Y's original is closed for now (kept); Z still goes
     fail[X] = { status: 404, error: 'market_not_found' }
-    fail[Y] = { status: 404, error: 'route_missing' }
+    fail[Y] = { status: 400, error: 'market_subscription_parent_closed' }
     await replayDataChoices('acc-1')
     expect(cells[Z]).toEqual({ 'p-tally': false })
     expect(noted()).toEqual([Y])
     // the Store's add-on switch is off (also a 404) or it is busy: nothing after the first is tried, every note stays
-    notePendingDataChoice('acc-1', Z, { 'p-tally': true })
+    took({ 'p-tally': true }, {}, Z)
     for (const f of [{ status: 404, error: 'market_addon_disabled' }, { status: 503, error: 'x' }]) {
       fail[Y] = f
       const before = calls.filter((c) => c.method === 'PUT').length
@@ -595,8 +788,8 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
   it('a restore round does not install an add-on whose choice is still noted after the replay (its account cell is not that choice yet)', async () => {
     const e = env({ items: [sub('a1'), sub('a2')] })
     e.replayPending = vi.fn(async () => {}) // did not land
-    notePendingDataChoice('acc-1', 'a1', { 'p-tally': false })
-    notePendingDataChoice('acc-2', 'a2', { 'p-tally': false }) // another account's note: not this round's business
+    note('acc-1', 'a1', { 'p-tally': false })
+    note('acc-2', 'a2', { 'p-tally': false }) // another account's note: not this round's business
     const out = await restoreSubscriptions(e)
     expect(e.installs).toEqual(['a2'])
     expect(out?.skipped.a1).toBe('data-access')
@@ -606,7 +799,7 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
   })
 
   it('the account changes between reading its cell and the PUT: not sent', async () => {
-    notePendingDataChoice('acc-1', X, { 'p-tally': false })
+    took({ 'p-tally': false })
     const fetch = (window as any).tangu.cloudFetch
     ;(window as any).tangu.cloudFetch = vi.fn(async (req: { path: string; method?: string; body?: any }) => { const r = await fetch(req); if (req.method !== 'PUT') who = 'acc-2'; return r })
     await replayDataChoices('acc-1')
@@ -619,11 +812,12 @@ describe('R2 P1-4 没送到账号的读数据选择:按账号记下,之后补发
     await replayDataChoices('acc-1')
     expect(t.cloudFetch).not.toHaveBeenCalled()
     expect(t.authStatus).not.toHaveBeenCalled()
-    notePendingDataChoice('acc-1', X, { 'p-tally': false })
+    took({ 'p-tally': false })
     setAddonsEnabledForTest(false)
     await replayDataChoices('acc-1')
     expect(t.cloudFetch).not.toHaveBeenCalled()
     expect(t.authStatus).not.toHaveBeenCalled()
+    expect(t.addonDataAccess.get).not.toHaveBeenCalled()
     expect(pendingDataChoices('acc-1')).toHaveLength(1)
   })
 

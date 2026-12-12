@@ -359,6 +359,14 @@ describe('S9: the capability bit', () => {
     routes['GET /market/mine'] = () => ({ status: 500, json: {} })
     expect(await collectionSubsKnown('acc-1')).toBeNull() // not known, which is not "no"
     expect(await collectionSubsNow()).toBeNull() // R3 P1-4: right before the one click too (not the old way)
+    // A5: a 200 whose body could not be read (the account bridge answers json: null) is not known either, not "no"
+    for (const json of [null, 'oops', [1]]) {
+      resetSubscriptionsForTest()
+      routes['GET /market/mine'] = () => ({ status: 200, json })
+      expect(await collectionSubsKnown('acc-1')).toBeNull()
+      expect(await myItemIdsKnown('acc-1')).toBeNull()
+      expect(await collectionSubsNow()).toBeNull()
+    }
   })
   it('right before the one click it is read again (a remembered "yes" is not trusted)', async () => {
     let on = true
