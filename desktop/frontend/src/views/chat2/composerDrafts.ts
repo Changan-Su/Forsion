@@ -75,3 +75,17 @@ export function useDraftField<K extends keyof ComposerDraft>(key: string, field:
   const set = useRef<Dispatch<SetStateAction<ComposerDraft[K]>>>((v) => setDraftField(keyRef.current, field, v)).current
   return [value, set]
 }
+
+// A recalled message is a temporary preview, not the user's draft. Restore the stash
+// before an external review action edits the session, even with two views open.
+const recalls = new Map<string, Set<() => void>>()
+export function bindDraftRecall(key: string, restore: () => void) {
+  const set = recalls.get(key) ?? new Set()
+  set.add(restore)
+  recalls.set(key, set)
+  return () => { set.delete(restore); if (!set.size) recalls.delete(key) }
+}
+export function appendReviewDraft(key: string, text: string) {
+  for (const restore of recalls.get(key) ?? []) restore()
+  setDraftField(key, 'text', prev => prev.includes(text) ? prev : [prev, text].filter(Boolean).join('\n\n'))
+}

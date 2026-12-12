@@ -28,5 +28,15 @@ export function patchLine(patch: string, wanted: number): number {
 }
 
 export function reviewReference(pr: PullDetail, check?: PullCheck, file?: string) {
-  return [pr.url, pr.sha, check?.name, check?.path ? check.path + ':' + check.line : file, check?.url].filter(Boolean).join(' · ')
+  return [
+    pr.url,
+    pr.sha,
+    pr.baseSha && `base ${pr.baseSha}`,
+    check?.mergeSha && `merge ${check.mergeSha}`,
+    check?.name,
+    check?.path ? check.path + ':' + check.line : file,
+    check?.url,
+  ]
+    .filter(Boolean)
+    .join(' · ')
 }

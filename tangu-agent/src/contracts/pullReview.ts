@@ -7,6 +7,7 @@ export interface PullCheck {
   name: string
   state: 'failed' | 'running' | 'passed' | 'other'
   summary: string
+  mergeSha?: string
   path?: string
   line?: number
   url?: string

@@ -39,8 +39,12 @@ export async function readPullReview(git: GitSummary, web: string, number?: numb
       : 'Basic ' + Buffer.from(auth.username + ':' + auth.password).toString('base64')
   const api = (github ? 'https://api.github.com' : origin + '/api/v1') + '/repos/' + repo
   const signal = AbortSignal.timeout(12000)
-  async function get(path: string): Promise<any> {
-    const r = await fetch(api + path, { headers, signal, redirect: 'error' })
+  async function get(path: string, raw = false): Promise<any> {
+    const r = await fetch(api + path, {
+      headers: raw ? { ...headers, Accept: 'text/plain' } : headers,
+      signal,
+      redirect: 'error',
+    })
     if (!r.ok || !r.body) throw Error('unavailable')
     const reader = r.body.getReader()
     const parts: Uint8Array[] = []
@@ -54,7 +58,8 @@ export async function readPullReview(git: GitSummary, web: string, number?: numb
       }
       parts.push(value)
     }
-    return JSON.parse(Buffer.concat(parts).toString())
+    const body = Buffer.concat(parts).toString()
+    return raw ? body : JSON.parse(body)
   }
   const page = github ? 'per_page=100' : 'limit=50'
   const limit = github ? 100 : 50
@@ -80,59 +85,105 @@ export async function readPullReview(git: GitSummary, web: string, number?: numb
   const pull = await get(path)
   const sha = pull.head?.sha
   if (pull.number !== number || typeof sha !== 'string' || !/^[a-f0-9]{40,64}$/i.test(sha)) throw Error('revision')
-  const commit = '/commits/' + sha
+  const merge =
+    github && pull.state === 'open' && /^[a-f0-9]{40,64}$/i.test(pull.merge_commit_sha || '') && pull.merge_commit_sha !== sha
+      ? pull.merge_commit_sha
+      : undefined
   const optional = (suffix: string) => get(suffix).catch(() => null)
-  const [runs, status, files, comments] = await Promise.all([
-    github ? optional(commit + '/check-runs?' + page) : null,
-    optional(commit + '/status?' + page),
+  async function checksFor(revision: string, testMerge = false) {
+    const commit = '/commits/' + revision
+    const [runs, status] = await Promise.all([
+      github ? optional(commit + '/check-runs?' + page) : null,
+      optional(commit + '/status?' + page),
+    ])
+    const jobs = array(runs?.check_runs),
+      statuses = array(status?.statuses)
+    const checks: PullCheck[] = (jobs ?? []).map((j) => ({
+      name: text(j.name),
+      state: state(j.conclusion || j.status),
+      summary: text(j.output?.summary || j.output?.title, 1500),
+      url: Number.isSafeInteger(j.id) ? web + '/runs/' + j.id : undefined,
+    }))
+    for (const s of statuses ?? [])
+      checks.push({ name: text(s.context), state: state(s.state || s.status), summary: text(s.description, 1500) })
+    let partial = !statuses || statuses.length >= limit || (github && (!jobs || runs.total_count > jobs.length))
+    if (testMerge) {
+      for (const c of checks) c.mergeSha = revision
+    } else {
+      // Annotation lines on the synthetic merge are not necessarily lines in the PR patch.
+      const failed = (jobs ?? [])
+        .map((job, i) => ({ job, i }))
+        .filter(({ job, i }) => checks[i].state === 'failed' && job.output?.annotations_count && Number.isSafeInteger(job.id))
+      if (failed.length > 5) partial = true
+      await Promise.all(
+        failed.slice(0, 5).map(async ({ job, i }) => {
+          const rows = array(await optional('/check-runs/' + job.id + '/annotations?per_page=50'))
+          if (!rows || rows.length < job.output.annotations_count) partial = true
+          const a = rows?.find(
+            (a) => a.annotation_level === 'failure' && typeof a.path === 'string' && Number.isSafeInteger(a.start_line),
+          )
+          if (a)
+            Object.assign(checks[i], {
+              path: text(a.path, 500),
+              line: a.start_line,
+              summary: text(a.message, 1500) || checks[i].summary,
+            })
+        }),
+      )
+    }
+    return { checks, partial }
+  }
+  const [head, synthetic, files, comments, diff] = await Promise.all([
+    checksFor(sha),
+    merge ? checksFor(merge, true) : null,
     optional(path + '/files?' + page),
     optional('/issues/' + number + '/comments?' + page),
+    github ? null : get(path + '.diff', true).catch(() => null),
   ])
-  const jobs = array(runs?.check_runs)
-  const statuses = array(status?.statuses)
-  const checks: PullCheck[] = (jobs ?? []).map((j) => ({
-    name: text(j.name),
-    state: state(j.conclusion || j.status),
-    summary: text(j.output?.summary || j.output?.title, 1500),
-    url: Number.isSafeInteger(j.id) ? web + '/runs/' + j.id : undefined,
-  }))
-  for (const s of statuses ?? [])
-    checks.push({ name: text(s.context), state: state(s.state || s.status), summary: text(s.description, 1500) })
-  const first = checks.findIndex((c) => c.state === 'failed')
-  const job = jobs?.[first]
-  if (job?.output?.annotations_count && Number.isSafeInteger(job.id)) {
-    const annotations = array(await optional('/check-runs/' + job.id + '/annotations?per_page=50'))
-    const a = annotations?.find((a) => a.annotation_level === 'failure' && a.path && Number.isSafeInteger(a.start_line))
-    if (a)
-      Object.assign(checks[first], {
-        path: text(a.path, 500),
-        line: a.start_line,
-        summary: text(a.message, 1500) || checks[first].summary,
-      })
-  }
+  const checks = [...head.checks, ...(synthetic?.checks ?? [])]
   // Files are addressed by PR number, so recheck the revision before returning a mixed snapshot.
   const current = await get(path)
-  if (current.head?.sha !== sha || current.base?.sha !== pull.base?.sha) throw Error('changed')
+  if (current.head?.sha !== sha || current.base?.sha !== pull.base?.sha || (merge && current.merge_commit_sha !== merge))
+    throw Error('changed')
   const changed = array(files),
     discussion = array(comments)
+  if (typeof diff === 'string' && changed) {
+    const patches = splitPatches(diff)
+    for (const file of changed) if (!file.patch) file.patch = patches.get(file.filename)
+  }
   result.partial ||=
     !changed ||
     !discussion ||
     changed.length >= limit ||
     discussion.length >= limit ||
-    discussion.some(c => c.body?.length > 3000) ||
+    discussion.some((c) => c.body?.length > 3000) ||
     changed.some((f) => !f.patch || f.patch.length > 24000)
   result.detail = {
     ...item(pull),
     head: text(pull.head.ref),
     base: text(pull.base?.ref),
     sha,
-    baseSha: text(pull.base?.sha,64),
+    baseSha: text(pull.base?.sha, 64),
     state: current.merged ? 'merged' : current.state === 'closed' ? 'closed' : current.draft ? 'draft' : 'open',
     checks,
-    checksPartial: !statuses || statuses.length >= limit || (github && (!jobs || runs.total_count > jobs.length)),
+    checksPartial: head.partial || !!synthetic?.partial,
     files: changed?.map((f) => ({ path: text(f.filename, 500), patch: text(f.patch, 24000) })) ?? null,
     comments: discussion?.map((c) => ({ author: text(c.user?.login), text: text(c.body, 3000) })) ?? null,
   }
   return result
+}
+
+// Gitea lists metadata separately. Only match explicit paths, never pair files by index.
+export function splitPatches(diff: string) {
+  const patches = new Map<string, string>()
+  for (const part of diff.split(/^diff --git /m).slice(1)) {
+    const start = part.search(/^@@ /m)
+    if (start < 0) continue
+    const header = part.slice(0, start)
+    const plus = /^\+\+\+ b\/([^\t\r\n]+)/m.exec(header)
+    const minus = /^--- a\/([^\t\r\n]+)/m.exec(header)
+    const name = plus?.[1] ?? minus?.[1]
+    if (name) patches.set(name, part.slice(start))
+  }
+  return patches
 }

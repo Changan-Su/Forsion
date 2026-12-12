@@ -972,7 +972,7 @@ export function ProjectProfile({ session, config, workspace, renderAgent, render
         </div>}
         {tab === 'git' && ctx && !showRepoList && git && <div className="project-section">
           {repoList && <div className="team-member-heading project-git-back"><button type="button" data-git-back onClick={() => pickRepo(null)}><ArrowLeft size={14} />{t('projectProfile.git.allRepos')}</button></div>}
-          <ProjectReview key={session.id + ':' + selRepo?.id} sessionId={session.id} repo={selRepo?.id} sites={[...new Set((git.remoteList ?? []).flatMap(r => r.host !== 'other' && r.web ? [r.web] : []))]} />
+          <ProjectReview readOnly={current !== session.id} key={session.id + ':' + selRepo?.id} sessionId={session.id} repo={selRepo?.id} sites={[...new Set((git.remoteList ?? []).flatMap(r => r.host !== 'other' && r.web ? [r.web] : []))]} />
           <section className="project-card" data-project-git data-project-git-repo-id={selRepo?.id}>
             {selRepo && !selOwn && <div className="project-card-head project-git-repohead" data-project-git-repohead>
               <div><h3><FolderGit2 size={13} />{selRepo.name}</h3><small title={selRepo.root}>{selRepo.group === 'extra' ? `${selRepo.label} · ${t('projectProfile.git.extra')}` : selRepo.label}</small></div>

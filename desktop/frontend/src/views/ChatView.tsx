@@ -953,7 +953,7 @@ export function ChatView({ leaf, params }: ViewProps) {
   const [review, setReview] = useState<ReviewTarget>()
   const showReview = review && review.sessionId === activeId && !canvasOn && !params.childSurface
   return (
-    <ReviewContext.Provider value={params.childSurface ? null : setReview}>
+    <ReviewContext.Provider value={params.childSurface || canvasOn || window.tangu?.remoteCaller || sessionElsewhere ? null : setReview}>
     <ToolCardDeskContext.Provider value={toolCardDesk}>
     <div
       ref={registerChatView}

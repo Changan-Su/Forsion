@@ -6,10 +6,12 @@ import { request } from '../../services/backendService'
 import { targetForSession, accountStorageId, onAccountStorageChanged } from '../../services/engine/targets'
 import type { PullResult, PullCheck } from '../../../../../tangu-agent/src/contracts/pullReview'
 import { parsePullLink, patchLine, reviewReference, type ReviewTarget } from './pullReviewModel'
-import { setDraftField } from './composerDrafts'
+import { appendReviewDraft } from './composerDrafts'
 import './pullReview.css'
 
 registerMessages({
+  'pr.readOnly': { zh: '切换到此项目的会话后，可在该会话中起草。', en: 'Switch to a chat in this project to prepare a draft.' },
+  'pr.testMerge': { zh: '测试合并', en: 'Test merge' },
   'pr.entry': { zh: '审阅 PR', en: 'Review PR' },
   'pr.changes': { zh: '改动', en: 'Changes' },
   'pr.checks': { zh: '检查', en: 'Checks' },
@@ -52,7 +54,7 @@ registerMessages({
   'pr.closed': { zh: '已关闭', en: 'Closed' },
   'pr.merged': { zh: '已合并', en: 'Merged' },
   'pr.draftState': { zh: '草稿', en: 'Draft' },
-  'pr.previous': {zh:'上个版本的私有意见',en:'Private note on previous revision'},
+  'pr.previous': { zh: '上个版本的私有意见', en: 'Private note on previous revision' },
   'pr.note': { zh: '添加私有意见', en: 'Add private note' },
   'pr.add': { zh: '加入会话草稿', en: 'Add to chat draft' },
   'pr.added': { zh: '已加入会话草稿，尚未发送', en: 'Added to chat draft. Not sent.' },
@@ -62,16 +64,34 @@ const openSite = (url: string) => void import('../../builtins').then((m) => m.ro
 const tabs = ['checks', 'changes', 'comments'] as const
 const rank = { failed: 0, running: 1, other: 2, passed: 3 }
 const prefKey = (web: string) => 'forsion_pr_refresh:' + web
-const saved = new Map<string, { file?: string; line?: number; note?: string }>()
+const saved = new Map<string, { file?: string; line?: number; note?: string; anchor?: string }>()
 
-export function ProjectReview({ sessionId, repo, sites }: { sessionId: string; repo?: string; sites: string[] }) {
+export function ProjectReview({
+  sessionId,
+  repo,
+  sites,
+  readOnly,
+}: {
+  readOnly: boolean
+  sessionId: string
+  repo?: string
+  sites: string[]
+}) {
   const { t } = useI18n()
   const [link, setLink] = useState('')
   const [selected, setSelected] = useState<ReviewTarget>()
   const [error, setError] = useState(false)
   if (!sites.length) return null
   if (selected && selected.sessionId === sessionId && selected.repo === repo && sites.includes(selected.web))
-    return <PullReview key={JSON.stringify(selected)} target={selected} close={() => setSelected(undefined)} inline />
+    return (
+      <PullReview
+        key={JSON.stringify(selected)}
+        target={selected}
+        close={() => setSelected(undefined)}
+        inline
+        readOnly={readOnly}
+      />
+    )
   return (
     <section className="project-card">
       <div className="project-card-head">
@@ -136,9 +156,11 @@ export function PullReview({
   const [added, confirm] = useState(false)
   const [tab, select] = useState<(typeof tabs)[number]>('checks')
   const [location, locate] = useState<{ file?: string; line?: number }>({})
-  const [previous, preserve] = useState<{text:string;sha:string}>()
+  const [previous, preserve] = useState<{ text: string; sha: string }>()
+  const [anchor, bindNote] = useState<string>()
   const [note, write] = useState('')
   const panel = useRef<HTMLElement>(null)
+  const previousSha = useRef('')
   const revision = useRef('')
   const pr = data?.detail
   const account = useSyncExternalStore(onAccountStorageChanged, accountStorageId)
@@ -151,7 +173,7 @@ export function PullReview({
     let live = true,
       busy = false
     const run = async () => {
-      if (!live || busy || (revision.current && (document.hidden || !panel.current?.getClientRects().length))) return
+      if (!live || busy || account !== accountStorageId()) return
       busy = true
       load(true)
       try {
@@ -175,13 +197,15 @@ export function PullReview({
           const id = keyOf(next.sha, next.number, next.baseSha)
           if (revision.current !== id) {
             const old = saved.get(revision.current)
-            if(old?.note) preserve({text:old.note,sha:JSON.parse(revision.current)[4]})
+            preserve(old?.note ? { text: old.note, sha: previousSha.current } : undefined)
+            previousSha.current = next.sha
             mark(!!revision.current)
             confirm(false)
             revision.current = id
             const mem = saved.get(id)
             locate(mem ?? {})
             write(mem?.note ?? '')
+            bindNote(mem?.anchor)
             select(mem?.file ? 'changes' : 'checks')
           }
         }
@@ -196,14 +220,17 @@ export function PullReview({
       }
     }
     void run()
-    const id = auto ? window.setInterval(run, 60000) : undefined
-    if (auto) document.addEventListener('visibilitychange', run)
+    const foreground = () => {
+      if (!document.hidden && panel.current?.getClientRects().length) void run()
+    }
+    const id = auto ? window.setInterval(foreground, 60000) : undefined
+    if (auto) document.addEventListener('visibilitychange', foreground)
     return () => {
       live = false
       window.clearInterval(id)
-      document.removeEventListener('visibilitychange', run)
+      document.removeEventListener('visibilitychange', foreground)
     }
-  }, [number, sessionId, web, repo, reload, auto])
+  }, [number, sessionId, web, repo, reload, auto, account])
   useEffect(() => {
     if (!inline) panel.current?.focus({ preventScroll: true })
   }, [inline])
@@ -214,21 +241,22 @@ export function PullReview({
   const go = (file: string, line?: number) => {
     const at = { file, line }
     locate(at)
-    saved.set(revision.current, { ...at, note })
+    saved.set(revision.current, { ...at, note, anchor })
     select('changes')
   }
   const add = (check?: PullCheck) => {
-    if (!pr || failed || readOnly || account !== accountStorageId()) return
-    const text = [check ? t('pr.prompt') : note.trim(), reviewReference(pr, check, location.line ? location.file+':'+location.line : location.file)].join('\n')
-    setDraftField(sessionId, 'text', (prev) => (prev.includes(text) ? prev : [prev, text].filter(Boolean).join('\n\n')))
+    if (!pr || failed || loading || readOnly || account !== accountStorageId()) return
+    const text = [check ? t('pr.prompt') : note.trim(), reviewReference(pr, check, check ? undefined : anchor)].join('\n')
+    appendReviewDraft(sessionId, text)
     confirm(true)
     if (!check) {
       write('')
+      bindNote(undefined)
       saved.set(revision.current, { ...location, note: '' })
     }
     if (!inline && panel.current && panel.current.parentElement!.clientWidth < 800) close()
   }
-  if(account !== initialAccount.current) return null
+  if (account !== initialAccount.current) return null
   const site = pr?.url ?? (number ? web + (web.startsWith('https://github.com/') ? '/pull/' : '/pulls/') + number : web)
   return (
     <aside
@@ -262,10 +290,18 @@ export function PullReview({
           <X size={16} />
         </button>
       </div>
+      {inline && readOnly && <small>{t('pr.readOnly')}</small>}
       {failed && <p role="alert">{t('pr.unavailable')}</p>}
       {loading && !data && <p>{t('pr.loading')}</p>}
       {changed && <p role="status">{t('pr.changed')}</p>}
-      {previous && <details><summary>{t('pr.previous')} · {previous.sha.slice(0,7)}</summary><pre>{previous.text}</pre></details>}
+      {previous && (
+        <details>
+          <summary>
+            {t('pr.previous')} · {previous.sha.slice(0, 7)}
+          </summary>
+          <pre>{previous.text}</pre>
+        </details>
+      )}
       {data &&
         !pr &&
         (!data.items.length
@@ -322,6 +358,12 @@ export function PullReview({
                 <details className="pr-check" key={pr.sha + i + c.name} open={i === 0 && c.state === 'failed'}>
                   <summary>
                     <span data-state={c.state}>{t(`pr.${c.state}`)}</span>　{c.name}
+                    {c.mergeSha && (
+                      <small>
+                        {' '}
+                        · {t('pr.testMerge')} {c.mergeSha.slice(0, 7)}
+                      </small>
+                    )}
                   </summary>
                   {c.summary && <pre>{c.summary}</pre>}
                   {c.path && (
@@ -331,7 +373,7 @@ export function PullReview({
                   )}
                   <div className="pr-row">
                     {!readOnly && c.state === 'failed' && (
-                      <button className="btn sm primary" disabled={failed} onClick={() => add(c)}>
+                      <button className="btn sm primary" disabled={failed || loading} onClick={() => add(c)}>
                         {t('pr.draft')}
                       </button>
                     )}
@@ -398,16 +440,25 @@ export function PullReview({
           )}
           {!readOnly && tab !== 'checks' && (
             <>
+              {anchor && <small>{anchor}</small>}
               <textarea
                 aria-label={t('pr.note')}
                 placeholder={t('pr.note')}
                 value={note}
                 onChange={(e) => {
+                  const at = !e.target.value
+                    ? undefined
+                    : note
+                      ? anchor
+                      : tab === 'changes' && location.file
+                        ? location.file + (location.line ? ':' + location.line : '')
+                        : undefined
+                  bindNote(at)
                   write(e.target.value)
-                  saved.set(revision.current, { ...location, note: e.target.value })
+                  saved.set(revision.current, { ...location, note: e.target.value, anchor: at })
                 }}
               />
-              <button className="btn sm" disabled={failed || !note.trim()} onClick={() => add()}>
+              <button className="btn sm" disabled={failed || loading || !note.trim()} onClick={() => add()}>
                 {t('pr.add')}
               </button>
             </>
