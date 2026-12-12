@@ -4,11 +4,11 @@ import { commitSettingsRecovery } from './settingsRecoveryCommit'
 import { execFile } from 'node:child_process'
 import { isDeepStrictEqual, promisify } from 'node:util'
 import { createHash } from 'node:crypto'
-import { basename,dirname,isAbsolute,join,parse as parsePath,relative,resolve as resolvePath,sep } from 'node:path'
+import { basename,dirname,isAbsolute,join,relative,sep } from 'node:path'
 import { diff3Merge } from 'node-diff3'
 import { withDbLock } from './amadeus/fs/dbLock'
 import { withTextWriteLock } from './amadeus/fs/vaultHandlers'
-import { forsionHomeDir } from './forsionHome'
+import { canonRoot,legacySyncOwnership } from './legacySyncOwnership'
 import { mergeDbFile,type DbMergeDetails } from '../../tangu-agent/src/contracts/dbRowMerge'
 import { mergeText3With,splitLogBlocks,mergeBlocks,mergeLogHeaders } from '../../tangu-agent/src/contracts/contentMerge'
 import { isMemoryDetailPath } from '../../tangu-agent/src/contracts/memoryLayers'
@@ -21,35 +21,7 @@ import { RETIRED_BUILTIN_AGENT_SLUGS,agentSlugLocalOnly,dropForgottenFacts,merge
 const mergeText3=(ours:string,base:string,theirs:string)=>mergeText3With(ours,base,theirs,diff3Merge)
 const sha256=(b:Buffer|string)=>createHash('sha256').update(b).digest('hex')
 
-/** Same account key and private state file as Extend; no token is persisted here. */
-export function contentSyncOwned(account:string|null):boolean {
-  if(!account)return false
-  const name=createHash('sha256').update(account).digest('hex')+'.json'
-  try{return JSON.parse(readFileSync(join(forsionHomeDir(),'content-sync',name),'utf8')).owned===true}catch{return false}
-}
-/** 同上,严格版:没有文件 = false;读不了 / 坏了就抛(ownership.get 和旧引擎的遮罩用:读失败 ≠ 没认领)。
- *  「坏了」= 解析不了、顶层不是对象、owned 在却不是 boolean(Codex 12b 一轮第 3 条:`"true"` 读成 false 会放行旧引擎)。
- *  Extend 自己写的这份恒带 boolean 的 owned;它读的时候判得更严(contentSyncValidation.assertStoredContentState),这里判坏的都在它判坏的里面。
- *  没有 owned 键照旧 = false。抛固定的话,不带文件原文。 */
-export function contentSyncOwnedStrict(account:string|null):boolean {
-  if(!account)return false
-  const name=createHash('sha256').update(account).digest('hex')+'.json'
-  let raw:string
-  try{raw=readFileSync(join(forsionHomeDir(),'content-sync',name),'utf8')}catch(e:any){if(e?.code==='ENOENT')return false;throw e}
-  let state:unknown
-  try{state=JSON.parse(raw)}catch{throw Error('content sync state is unparseable')}
-  if(!state||typeof state!=='object'||Array.isArray(state))throw Error('content sync state is malformed')
-  const owned=(state as {owned?:unknown}).owned
-  if(owned!==undefined&&typeof owned!=='boolean')throw Error('content sync state is malformed')
-  return owned===true
-}
-
-/** 本机库根的比较口径(契约实现期修订 H-1 第 5 条):realpath.native(mac 上纠正大小写、解开符号链接),不存在就 resolve,去尾斜杠。 */
-export function canonRoot(p:string):string{
-  let r:string
-  try{r=realpathSync.native(p)}catch{r=resolvePath(p)}
-  return r!==parsePath(r).root?r.replace(/[\\/]+$/,''):r
-}
+export { canonRoot,contentSyncOwned,contentSyncOwnedStrict } from './legacySyncOwnership'
 /** 这个账号的按根认领读成什么:v2 = 有 syncOwnershipV2;none = 没有(走老的 .owned);unknown = 配置读不了。 */
 export type OwnershipRead={kind:'v2';value:SyncOwnershipV2}|{kind:'none'}|{kind:'unknown'}
 /** 宿主递给 Extend 旧在线引擎的 readConfig 遮罩(amadeus/ipc.ts)。磁盘上的配置一条不动,只改这份读数。
@@ -480,7 +452,7 @@ export function contentSyncOwnershipV2(host:SyncOwnershipHost){
     assertAccount(identity)
     const v2=await host.readV2(identity);assertAccount(identity)
     if(v2)return normalizeOwnership(v2)
-    if(host.legacyOwned(identity))return normalizeOwnership({entryRoots:await host.entryRoots(identity),mirror:'off',human:'content'})
+    if(host.legacyOwned(identity))return legacySyncOwnership(await host.entryRoots(identity))
     return defaultSyncOwnership()
   }
 

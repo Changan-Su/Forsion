@@ -445,6 +445,37 @@ describe('card 3: human handover generation and handoverHuman (12-09)', () => {
     return { host, calls, engine, stored: () => stored, seam: contentSyncOwnershipV2(host) }
   }
 
+  it('keeps the legacy mask through handover and removal of the owned ledger', async () => {
+    const cfg = { cloudSync: { enabled: true, vaultId: 'v' }, entrySync: [entry(vaultB), entry(vaultA + '/'), entry(vaultA)] }
+    const ledger = join(dir, 'content-sync', cloudAccountNamespace(A) + '.json')
+    mkdirSync(join(dir, 'content-sync'))
+    writeFileSync(ledger, '{"owned":true}')
+    writeFileSync(join(dir, 'amadeus-config.json'), JSON.stringify({ cloudAccounts: { [cloudAccountNamespace(A)]: cfg } }))
+    const seam = contentSyncOwnershipV2({
+      ...handoverFixture().host, readV2: readSyncOwnershipV2, bumpHumanGeneration: bumpSyncOwnershipHumanGeneration,
+      legacyOwned: contentSyncOwnedStrict, entryRoots: async () => cfg.entrySync.map(e => e.vaultRoot),
+    })
+    const masked = async () => {
+      const value = await readSyncOwnershipV2(A)
+      return maskAmadeusConfig(cfg, value ? { kind: 'v2', value } : { kind: 'none' }, contentSyncOwnedStrict(A))
+    }
+    const before = await masked(), claim = await seam.get(A)
+    expect(before).toEqual({ cloudSync: { enabled: false, vaultId: 'v' }, entrySync: [] })
+    expect(claim).toEqual({ entryRoots: [vaultA, vaultB].map(canonRoot).sort(), mirror: 'off', human: 'content' })
+    await seam.handoverHuman!(A)
+    expect(await masked()).toEqual(before)
+    rmSync(ledger)
+    expect(await masked()).toEqual(before)
+    expect(await readSyncOwnershipV2(A)).toEqual({ ...claim, humanGeneration: 1 })
+  })
+  it('refuses a broken legacy claim without writing a default generation', async () => {
+    mkdirSync(join(dir, 'content-sync'))
+    writeFileSync(join(dir, 'content-sync', cloudAccountNamespace(A) + '.json'), '{"owned":"true"}')
+    await expect(bumpSyncOwnershipHumanGeneration(A)).rejects.toThrow('malformed')
+    expect(await readSyncOwnershipV2(A)).toBeNull()
+    expect(existsSync(join(dir, 'amadeus-config.json'))).toBe(false)
+  })
+
   it('posts the handover (no PUT content-owner, no restart), reads the bit back, then bumps and reads back the generation', async () => {
     const f = handoverFixture()
     expect(await f.seam.handoverHuman!(A)).toEqual({ generation: 1, uncertain: ['human/WidgetData/w_1/data.db'], drained: true })

@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { app } from 'electron'
 import { isDevMode } from '../forsionHome'
+import { contentSyncOwnedStrict, legacySyncOwnership } from '../legacySyncOwnership'
 import { publishSyncRootConfig } from '../syncRootAdmission'
 import { loadTanguCreds } from '../forsionAuth'
 import { forsionAccountId } from '../../shared/forsionAccount'
@@ -256,7 +257,10 @@ export function bumpSyncOwnershipHumanGeneration(accountId: string): Promise<num
     const key = cloudAccountNamespace(accountId)
     const accounts = strictCloudAccounts(disk)
     const account: CloudAccountConfig = { ...accounts[key] }
-    const cur = storedOwnership(account) ?? defaultSyncOwnership()
+    // 和 ownership.get 同一个旧认领,但根从写队列里这份底稿取,不能重读缓存或等自己的写。
+    const cur = storedOwnership(account) ?? (contentSyncOwnedStrict(accountId)
+      ? legacySyncOwnership(entrySyncListStrict(account.entrySync).map(entry => entry.vaultRoot))
+      : defaultSyncOwnership())
     const generation = (cur.humanGeneration ?? 0) + 1
     account.syncOwnershipV2 = { ...cur, human: 'content', humanGeneration: generation }
     await writeStored({ ...disk, cloudAccounts: { ...accounts, [key]: account } })
