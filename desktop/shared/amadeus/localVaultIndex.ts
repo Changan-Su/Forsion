@@ -1,6 +1,7 @@
 // Local indexing is shared by Electron, Unit and mobile. Only the host reads files.
-import { decodeCharRefs, pageKey, parseEmbeds, parseTags, plainSnippet, resolvePageName, stripForIndex, tagMatches } from './links'
+import { decodeCharRefs, pageKey, parseEmbeds, parseTags, plainSnippet, stripForIndex, tagMatches } from './links'
 import { backlinkHits, mentionHits, noteFmMeta, noteLinkTargets, unresolvedLinkNames, type FmLinkProp, type UnresolvedLink } from './linkIndex'
+import { resolveSnapshotPage } from './pageLookup'
 import { parseBody, stripFrontmatter } from './compiler'
 import { sliceEmbedSubpath, splitNoteEmbed } from './noteEmbed'
 import type { BacklinkHit, BacklinkRef, SearchHit, TagCount, UnlinkedMention } from './ipc'
@@ -65,6 +66,26 @@ interface LocalVault {
 
 export abstract class LocalVaultIndex<V extends LocalVault> {
   protected entries = new Map<string, Entry>()
+  private sortedPages?: string[]
+  private legacyBlocks?: Map<string, { entry: Entry; content: string }[]>
+
+  protected get pages(): readonly string[] {
+    return this.sortedPages ??= [...this.entries.keys()].sort()
+  }
+
+  private publish(entries: Map<string, Entry>): void {
+    this.entries = entries
+    this.sortedPages = this.legacyBlocks = undefined
+  }
+
+  private replace(path: string, entry: Entry | null): void {
+    if (this.entries.has(path) !== !!entry) this.sortedPages = undefined
+    if (entry) this.entries.set(path, entry)
+    else this.entries.delete(path)
+    this.legacyBlocks = undefined
+    this.touched?.add(path)
+  }
+
   /** 在途重建期间被增量 update/remove 过的路径:换表时以增量为准(重建更早读到的可能是改前盘面)。 */
   private touched: Set<string> | null = null
   private building: Promise<void> | null = null
@@ -106,7 +127,7 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
         pages = await this.vault.listPages()
       } catch {
         // 只有「还没开库」会抛(collectFiles 逐目录吞掉 fs 错误),此时空表就是对的
-        this.entries = new Map()
+        this.publish(new Map())
         return
       }
       const next = new Map<string, Entry>()
@@ -120,7 +141,7 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
         if (e) next.set(p, e)
         else next.delete(p)
       }
-      this.entries = next
+      this.publish(next)
     } finally {
       this.touched = null
     }
@@ -133,16 +154,13 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
     const e = await this.readEntry(pagePath)
     // 读盘期间被更晚的 update/remove 取代,或库根换了:旧读不许回写(删掉的页会被塞回来 / 旧库同名页串进新库)
     if (this.seq.get(pagePath) !== mine || this.vault.getRoot() !== root) return
-    if (e) this.entries.set(pagePath, e)
-    else this.entries.delete(pagePath)
-    this.touched?.add(pagePath)
+    this.replace(pagePath, e)
   }
 
   remove(pagePathIn: string): void {
     const pagePath = this.relative(pagePathIn)
     this.bump(pagePath)
-    this.entries.delete(pagePath)
-    this.touched?.add(pagePath)
+    this.replace(pagePath, null)
   }
 
   private bump(pagePath: string): number {
@@ -215,18 +233,25 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
     const bare = subpath ? `${note}#${subpath}` : note
     // 被嵌笔记按**源笔记所在处**就近解析(同目录 → 源的 .fd 子笔记 → 全库,四级规则同 `[[链接]]`);
     // 原先不带 sourcePath,同名笔记一律取全库第一篇 = 嵌错。笔记名为空(`![[#标题]]`)= 源笔记自己。
-    const pages = [...this.entries.keys()].sort()
-    const ownerPath = note ? resolvePageName(note, pages, sourcePath) : sourcePath && this.entries.has(sourcePath) ? sourcePath : null
+    const pages = this.pages
+    const ownerPath = note ? resolveSnapshotPage(note, pages, sourcePath) : sourcePath && this.entries.has(sourcePath) ? sourcePath : null
     const owner = ownerPath ? this.entries.get(ownerPath) : undefined
     // ① v3 标记块 `![[笔记#3]]`(按 id,笔记名限域):先看就近解析到的那篇,再退回按名扫全库(与从前逐字一致)。
     const { noteKey, id } = parseEmbedTarget(bare)
-    const own = owner?.blocks.find((x) => x.id === id)
-    if (owner && own) return { path: owner.path, content: own.content, type: 'markdown' }
-    for (const e of this.entries.values()) {
-      if (noteKey && e.key !== noteKey) continue
-      const b = e.blocks.find((x) => x.id === id)
-      if (b) return { path: e.path, content: b.content, type: 'markdown' }
+    if (!this.legacyBlocks) {
+      // Fallback for v3 markers follows entry insertion order, not sorted path order.
+      this.legacyBlocks = new Map()
+      for (const entry of this.entries.values()) {
+        for (const block of entry.blocks) {
+          const matches = this.legacyBlocks.get(block.id) ?? []
+          matches.push({ entry, content: block.content })
+          this.legacyBlocks.set(block.id, matches)
+        }
+      }
     }
+    const matches = this.legacyBlocks.get(id)
+    const found = matches?.find(b => b.entry === owner) ?? matches?.find(b => !noteKey || b.entry.key === noteKey)
+    if (found) return { path: found.entry.path, content: found.content, type: 'markdown' }
     // ② v4 素文件:`#标题` 只读切出那一节,`#^块` 只读解析已有的块锚(shared/noteEmbed)。
     if (subpath) {
       const content = owner ? sliceEmbedSubpath(owner.text, subpath) : null
@@ -321,12 +346,11 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
     if (!pageKey(targetPath)) return []
     // 逐条把原始链接按「源笔记上下文」重解析,只有真正解析到 targetPath 的才算反链
     // (重名笔记不再互相污染)。pages 排序 = 解析规则(4)的确定性并列序。
-    // ponytail: O(entries×links×pages) 朴素扫,个人 vault 规模足够。
-    const pages = [...this.entries.keys()].sort()
+    const pages = this.pages
     const out: BacklinkRef[] = []
     for (const e of this.entries.values()) {
       if (e.path === targetPath) continue
-      const isMatch = (l: string): boolean => resolvePageName(l, pages, e.path) === targetPath
+      const isMatch = (l: string): boolean => resolveSnapshotPage(l, pages, e.path) === targetPath
       if (!e.links.some(isMatch)) continue
       // 逐处命中(L-16):属性区的链接排最前(line 0),正文按行;摘录去掉 md 语法。
       const hits: BacklinkHit[] = [

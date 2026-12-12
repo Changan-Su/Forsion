@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { resolvePageName } from '@amadeus-shared/links'
+import { resolveSnapshotPage } from '@amadeus-shared/pageLookup'
 import { assetKey, assetRefs } from '@amadeus-shared/assets'
 import { parseMdMarks, type MdMark } from '@amadeus-shared/mdMarks'
 import { LocalVaultIndex } from '@amadeus-shared/localVaultIndex'
@@ -26,8 +26,20 @@ export class VaultIndex extends LocalVaultIndex<VaultManager> {
   ): Promise<{ pages: string[]; files: string[]; subPages: string[] }> {
     const nfc = (s: string): string => s.replace(/\\/g, '/').normalize('NFC')
     const root = nfc(rootRel)
-    const allPages = [...this.entries.keys()].sort()
-    const byNfc = new Map(allPages.map((p) => [nfc(p), p]))
+    const allPages = this.pages
+    const byNfc = new Map<string, string>()
+    const descendants = new Map<string, string[]>()
+    for (const p of allPages) {
+      const key = nfc(p)
+      byNfc.set(key, p)
+      // Keep every ancestor, even when an intermediate .fd has no owner note.
+      for (const match of key.matchAll(/\.fd\//g)) {
+        const prefix = key.slice(0, match.index! + 4)
+        const children = descendants.get(prefix) ?? []
+        children.push(p)
+        descendants.set(prefix, children)
+      }
+    }
     const seedFd = `${root.replace(/\.md$/i, '')}.fd/`
     const inSeedScope = (rel: string): boolean => {
       const r = nfc(rel)
@@ -59,9 +71,9 @@ export class VaultIndex extends LocalVaultIndex<VaultManager> {
       const e = this.entries.get(p)
       if (!e) continue
       const fd = `${p.replace(/\.md$/i, '')}.fd/`
-      for (const q of allPages) if (nfc(q).startsWith(nfc(fd)) && !visited.has(q)) queue.push(q)
+      for (const q of descendants.get(nfc(fd)) ?? []) if (!visited.has(q)) queue.push(q)
       for (const t of e.links) {
-        const hit = resolvePageName(t, allPages, p)
+        const hit = resolveSnapshotPage(t, allPages, p)
         if (hit && !visited.has(hit)) queue.push(hit)
       }
       for (const raw of e.embeds) {
@@ -70,7 +82,7 @@ export class VaultIndex extends LocalVaultIndex<VaultManager> {
         if (!base) continue // 本笔记内块嵌入
         const ext = /\.([a-z0-9]+)$/i.exec(base)?.[1]
         if (!ext || /^md$/i.test(ext)) {
-          const hit = resolvePageName(base.replace(/\.md$/i, ''), allPages, p) ?? byNfc.get(nfc(base))
+          const hit = resolveSnapshotPage(base.replace(/\.md$/i, ''), allPages, p) ?? byNfc.get(nfc(base))
           if (hit && !visited.has(hit)) queue.push(hit)
         } else {
           await addFile(p, base)
