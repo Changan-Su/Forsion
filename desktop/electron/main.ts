@@ -24,7 +24,7 @@ import { startMiniPassThrough, readComputerUseForeground, topRightPosition } fro
 import { createMiniResizeQueue } from './miniResizeQueue'
 import { miniResizeShape } from './miniResizeShape'
 import { createMiniResizeBacking, miniFrameCoversEdges } from './miniResizeBacking'
-import { createMiniFreeResize, miniFreeResizeEnvelope } from './miniFreeResize'
+import { createMiniFreeResize, miniFreeResizeEnvelope, miniInitialResizeBacking } from './miniFreeResize'
 import { showMiniResizeCover } from './miniResizeCover'
 import { protectWindowsAudioClock } from './windowsAudioClock'
 import { startMiniAutoPanel } from './miniAutoPanel'
@@ -2872,6 +2872,9 @@ interface MiniEntry {
   resizeFrom: { bounds: Rect; cursor: Electron.Point; radius: number; edge: string; envelope?: Rect } | null
   resizeDock: MiniDockState | null
   resizeMaskActive: boolean
+  retainedResizeScale?: number
+  initialVisibility?: 'focus' | 'inactive' | 'hidden'
+  initialShowTimer?: ReturnType<typeof setTimeout>
   resizeUpdates: ReturnType<typeof createMiniResizeQueue>
   resizeBacking: ReturnType<typeof createMiniResizeBacking> | null
   freeResize: ReturnType<typeof createMiniFreeResize> | null
@@ -2959,7 +2962,25 @@ function findMini(key: string): MiniEntry | undefined {
   return all.sort((a, b) => rank(a) - rank(b))[0]
   function rank(m: MiniEntry): number { const i = miniOrder.indexOf(m.id); return i < 0 ? Number.MAX_SAFE_INTEGER : i }
 }
-function presentMini(m: MiniEntry): void { touchMini(m); present(m.win) }
+function presentMini(m: MiniEntry): void {
+  touchMini(m)
+  if (m.initialVisibility) m.initialVisibility = QUIET_WINDOWS ? 'inactive' : 'focus'
+  else present(m.win)
+}
+function finishMiniInitialVisibility(m: MiniEntry): void {
+  const visibility = m.initialVisibility
+  m.initialVisibility = undefined
+  clearTimeout(m.initialShowTimer)
+  m.initialShowTimer = undefined
+  if (m.win.isDestroyed() || !visibility || visibility === 'hidden') return
+  // Win32 can report delayed movement on the first real show. That
+  // notification must not dock a card just reopened at a saved edge.
+  m.suppressMoved = true
+  if (m.movedTimer) clearTimeout(m.movedTimer)
+  if (visibility === 'focus') present(m.win)
+  if (visibility === 'inactive') m.win.showInactive()
+  m.movedTimer = setTimeout(() => { m.suppressMoved = false }, 60)
+}
 /** 改置顶(带目标再开时按那次的请求)。撤置顶时若正贴边:先展开、解除吸附,再撤 —— 折着的卡压到别的窗口下面就够不着了。 */
 function setMiniPinned(m: MiniEntry, pinned: boolean): void {
   if (m.pinned === pinned || m.win.isDestroyed()) return
@@ -2985,7 +3006,7 @@ function rememberMiniLayout(m: MiniEntry, sizeOnly = false): void {
   scheduleSaveMiniLayouts()
 }
 function clearIdleMiniResizeMask(m: MiniEntry): void {
-  if (!m.resizeMaskActive || m.resizeFrom || m.dock || m.win.isDestroyed()) return
+  if (!m.resizeMaskActive || m.resizeFrom || m.dock || m.freeResize?.active() || m.freeResize?.hasRetained() || m.win.isDestroyed()) return
   m.resizeBacking?.clear()
   m.resizeMaskActive = false
   m.win.setShape([])
@@ -3110,6 +3131,9 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
     ? back : stackPosition({ width, height }, wa, occupied)
   const id = `m${++miniSeq}`
   const pinned = restored?.pinned ?? (opts?.pin !== false)
+  const card = { x: pos.x, y: pos.y, width, height }
+  const display = process.platform === 'win32' ? screen.getDisplayMatching(card) : undefined
+  const initialBacking = display && miniInitialResizeBacking(card, MINI_MAX, display.workArea)
   const win = new BrowserWindow({
     width, height,
     x: pos.x,
@@ -3123,7 +3147,7 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
     skipTaskbar: true,
     hasShadow: true,
     backgroundColor: '#00000000',
-    show: !QUIET_WINDOWS && restored?.visible !== false,
+    show: !initialBacking && !QUIET_WINDOWS && restored?.visible !== false,
     webPreferences: satelliteWebPreferences(),
   })
   const contents = win.webContents
@@ -3163,6 +3187,7 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
     resizeBacking, freeResize: null, stopPassThrough: null,
   }
   if (process.platform === 'win32') m.freeResize = createMiniFreeResize({
+    readBacking: () => win.isDestroyed() ? undefined : win.getContentBounds(),
     cover: (rect, backing, radius, signal) => showMiniResizeCover(win, rect, backing, radius, signal),
     setBounds: (rect) => {
       if (win.isDestroyed()) return
@@ -3172,15 +3197,20 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
       m.movedTimer = setTimeout(() => { m.suppressMoved = false }, 60)
       return win.getContentBounds()
     },
-    setShape: (rects) => win.setShape(rects),
+    setShape: (rects) => {
+      win.setShape(rects)
+      m.resizeMaskActive = rects.length > 0
+    },
     send: (layout) => {
       if (!contents.isDestroyed() && !contents.isCrashed()) contents.send('window:miniFreeResizeLayout', layout)
     },
-    finished: (bounds, radius) => {
+    finished: (bounds, radius, retained) => {
       m.resizeMaskActive = true
       if (!m.resizeFrom) rememberMiniLayout(m, true)
-      const scale = screen.getDisplayMatching(bounds).scaleFactor
-      m.resizeBacking?.settle(screen.dipToScreenRect(win, bounds), radius * scale)
+      const scale = screen.getDisplayMatching(retained ? win.getContentBounds() : bounds).scaleFactor
+      m.retainedResizeScale = retained ? scale : undefined
+      if (retained) m.resizeBacking?.clear()
+      else m.resizeBacking?.settle(screen.dipToScreenRect(win, bounds), radius * scale)
     },
   })
   minis.set(id, m)
@@ -3188,8 +3218,23 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
   // The transparent Windows HWND can start a few DIP larger than constructor
   // width/height at fractional DPI. Restore the remembered CONTENT rect after
   // native creation, just as the resize path does, before the renderer paints.
-  if (process.platform === 'win32') win.setContentBounds({ x: pos.x, y: pos.y, width, height })
-  if (QUIET_WINDOWS && restored?.visible !== false) win.showInactive()
+  if (initialBacking && m.freeResize?.reserveBeforeShow(card, initialBacking, 16)) {
+    m.retainedResizeScale = display?.scaleFactor
+    m.initialVisibility = restored?.visible === false ? 'hidden' : QUIET_WINDOWS ? 'inactive' : 'focus'
+    // Renderer startup may fail without delivering miniReady or crashing its
+    // process. Preserve the ability to see, reload, or close that Mini.
+    m.initialShowTimer = setTimeout(() => {
+      m.freeResize?.compactRetained()
+      finishMiniInitialVisibility(m)
+    }, 4000)
+    m.initialShowTimer.unref()
+  } else {
+    if (process.platform === 'win32') win.setContentBounds(card)
+    if (restored?.visible !== false) {
+      if (QUIET_WINDOWS) win.showInactive()
+      else if (initialBacking) win.show()
+    }
+  }
   if (pinned) win.setAlwaysOnTop(true, 'floating')
   win.webContents.setWindowOpenHandler(openUrlHandler(win.webContents))
   hardenNav(win.webContents)
@@ -3204,22 +3249,27 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
   m.stopPassThrough = startMiniPassThrough(win, {
     active: () => miniAutoPanel?.following() ?? false,
     cursor: () => screen.getCursorScreenPoint(),
+    bounds: () => miniBounds(m),
   })
   if (process.platform === 'win32') m.dockMotion = createMiniDockMotion(win)
   win.webContents.on('did-start-navigation', (_e, _url, isInPlace, isMainFrame) => {
     if (!isMainFrame || isInPlace) return // SketchCard/media iframe loads are not Mini reloads
     m.freeResize?.finish()
+    if (!m.initialVisibility) m.freeResize?.compactRetained()
     m.resizeBacking?.clear()
     m.resizeUpdates.cancel(); m.resizeFrom = null; m.resizeDock = null
     if (m.dock && !m.dockMotion) setMiniBounds(m, expandedBounds(miniBounds(m), m.dock.edge, m.dock.workArea), false)
-    m.dockMotion?.reset(false); m.dock = null; stopMiniPoll(m)
+    if (m.dock || m.dockMotion?.pending()) m.dockMotion?.reset(false)
+    m.dock = null; stopMiniPoll(m)
   })
   win.webContents.on('render-process-gone', () => {
     m.freeResize?.finish()
+    m.freeResize?.compactRetained()
     m.resizeUpdates.cancel()
     m.resizeFrom = null
     m.resizeDock = null
     m.resizeBacking?.clear()
+    finishMiniInitialVisibility(m)
   })
   win.on('move', () => onMiniMoved(m))
   // Chromium stores this region in physical pixels. Drop it BEFORE ordinary
@@ -3231,7 +3281,9 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
   })
   win.on('resize', () => { if (!m.suppressMoved) clearIdleMiniResizeMask(m) })
   win.on('hide', () => {
+    if (m.initialVisibility) m.initialVisibility = 'hidden'
     m.freeResize?.finish()
+    m.freeResize?.compactRetained()
     m.resizeUpdates.cancel()
     m.resizeFrom = null
     m.resizeDock = null
@@ -3242,6 +3294,7 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
   win.on('page-title-updated', () => refreshTrayMenu())
   win.on('close', () => rememberMiniLayout(m))
   win.on('closed', () => {
+    clearTimeout(m.initialShowTimer)
     m.freeResize?.dispose()
     m.resizeUpdates.cancel()
     m.resizeBacking?.clear()
@@ -3274,7 +3327,7 @@ function saveOpenMiniWindows(): void {
   miniSessionFile?.write(liveMinis().filter((m) => m.key !== VOICE_CALL_VIEW).map((m) => ({
     target: normalizeMiniOpenOptions(m.target),
     bounds: m.dock ? expandedBounds(miniBounds(m), m.dock.edge, m.dock.workArea) : miniBounds(m),
-    pinned: m.pinned, visible: m.win.isVisible(),
+    pinned: m.pinned, visible: m.initialVisibility ? m.initialVisibility !== 'hidden' : m.win.isVisible(),
   })))
 }
 
@@ -3411,6 +3464,7 @@ function openMiniWindow(opts?: MiniOpenOptions): MiniOpenResult {
   if (!opts) {
     const m = recentMini()
     if (!m) return createMini(undefined, miniEntityKey(undefined))
+    if (m.initialVisibility) m.initialVisibility = 'hidden'
     if (m.win.isVisible()) m.win.hide()
     else presentMini(m)
     return { ok: true, reused: true }
@@ -3464,6 +3518,7 @@ function setMiniBounds(m: MiniEntry, r: Rect, animate = true): void {
   const changed: Partial<Rect> = {}
   for (const key of ['x', 'y', 'width', 'height'] as const) if (r[key] !== previous[key]) changed[key] = r[key]
   if (Object.keys(changed).length === 0) return
+  m.freeResize?.compactRetained()
   m.suppressMoved = true
   // Partial setBounds reuses the rounded OUTER size on Windows, growing it on each move
   // at 125% DPI. Write the complete CONTENT rect instead; its size remains stable.
@@ -3489,7 +3544,14 @@ function setMiniBounds(m: MiniEntry, r: Rect, animate = true): void {
 
 // moved 连发 = 用户在拖窗;只在**停稳 200ms 后**才判贴边(拖拽过程中绝不折叠 → 能自由拖出)。
 function onMiniMoved(m: MiniEntry): void {
-  if (m.win.isDestroyed() || m.suppressMoved || m.resizeFrom || m.freeResize?.bounds()) return // 程序化移动 / 拖缩放边不算用户拖窗
+  if (m.win.isDestroyed() || m.suppressMoved || m.resizeFrom || m.freeResize?.active()) return // 程序化移动 / 拖缩放边不算用户拖窗
+  if (m.freeResize?.hasRetained()) {
+    const scale = screen.getDisplayMatching(m.win.getContentBounds()).scaleFactor
+    if (m.retainedResizeScale !== scale) {
+      m.retainedResizeScale = scale
+      m.freeResize.refreshRetainedShape()
+    }
+  }
   m.resizeBacking?.clear()
   clearIdleMiniResizeMask(m)
   if (m.dock) { m.dockMotion?.reset(); m.dock = null; stopMiniPoll(m) }
@@ -3506,6 +3568,7 @@ function onMiniSettled(m: MiniEntry): void {
   const edge = m.pinned ? nearestEdge(b, wa) : null // 不置顶的不贴边折叠(见 MiniEntry.pinned)
   if (edge) {
     rememberMiniLayout(m) // 折起来之前记下用户放下的位置
+    m.freeResize?.compactRetained()
     m.dock = { edge, expanded: false, displayId: display.id, workArea: wa }
     if (m.dockMotion) {
       setMiniBounds(m, expandedBounds(b, edge, wa), false)
@@ -6467,6 +6530,20 @@ app.whenReady().then(async () => {
   ipcMain.on('window:miniReady', (e) => {
     const m = isTrustedSender(e) ? miniBySender(e.sender) : undefined
     if (m?.target) e.sender.send('window:miniTarget', { ...m.target, gen: m.gen })
+    if (m?.initialVisibility && m.freeResize) {
+      const contents = e.sender
+      m.freeResize.waitForInitialPaint(() => {
+        if (m.win.isDestroyed() || contents.isDestroyed()) return
+        const card = miniBounds(m), backing = m.win.getContentBounds()
+        const finish = () => finishMiniInitialVisibility(m)
+        const timeout = setTimeout(finish, 300)
+        timeout.unref()
+        // CSS layout can acknowledge while the HWND is still hidden. Request
+        // a local frame through Chromium before exposing the prepared region.
+        void contents.capturePage({ ...card, x: card.x - backing.x, y: card.y - backing.y },
+          { stayHidden: true, stayAwake: true }).catch(() => undefined).then(() => { clearTimeout(timeout); finish() })
+      })
+    }
     if (isTrustedSender(e) && e.sender === autoMiniWindow?.webContents && autoMiniSessionId) e.sender.send('window:miniTarget', { sessionId: autoMiniSessionId })
   })
   ipcMain.on('window:miniDockMotionDone', (e, id: unknown) => {
@@ -6518,7 +6595,8 @@ app.whenReady().then(async () => {
       if (m.settleTimer) { clearTimeout(m.settleTimer); m.settleTimer = null }
       m.dragging = false
       m.resizeDock = m.dock ? { ...m.dock } : null
-      m.dockMotion?.reset(); m.dock = null; stopMiniPoll(m)
+      if (m.dock || m.dockMotion?.pending()) m.dockMotion?.reset()
+      m.dock = null; stopMiniPoll(m)
       const bounds = miniBounds(m)
       const radius = p && Number.isFinite(p.radius) ? Math.max(0, Math.min(64, p.radius!)) : 16
       const envelope = m.freeResize && !m.resizeDock

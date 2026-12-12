@@ -64,6 +64,13 @@
 }
 /* Mini 窗(11-03 加的文件搜索):顶上那条透明拖拽区会穿过遮罩接住点击,开着面板时整窗不拖,点遮罩才关得掉。 */
 [data-window='mini'] .amx-qf-scrim { -webkit-app-region: no-drag; }
+[data-window='mini'][data-mini-surface] .amx-qf-scrim {
+  inset: var(--mini-surface-top, 0) 0 0 var(--mini-surface-left, 0);
+  width: var(--mini-surface-width, auto);
+  height: var(--mini-surface-height, auto);
+  padding-top: calc(var(--mini-surface-height, 100vh) * .12);
+}
+[data-window='mini'][data-mini-surface] .amx-qf { width: min(680px, 92%); max-height: calc(var(--mini-surface-height, 100vh) * .66); }
 
 /* 笔记 / 多维表 / 文件预览(12-11,quickFindPreview.tsx)。正文层 pointer-events:none:滚轮照样落到外层滚动容器,
    但预览里的 [[双链]] 不弹全局悬停浮卡、按下不跳走。放宽时给面板一个最小高度:结果只有两三行时预览栏不至于被压扁。 */
