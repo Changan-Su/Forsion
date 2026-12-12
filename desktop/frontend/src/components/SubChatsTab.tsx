@@ -9,7 +9,7 @@ import type { AgentRunEvent, SubChat, SubChatSeg } from '../types'
 import { subscribeRunEvents } from '../services/agentRunService'
 import { getBackgroundSessions, listAllMessages } from '../services/backendService'
 import { readGroupSpeech } from '../../../../tangu-agent/src/contracts/groupSpeech'
-import { targetForSession } from '../services/engine/targets'
+import { engineFetch, targetForSession } from '../services/engine/targets'
 import { Markdown } from './Markdown'
 import { useI18n } from '../i18n'
 
@@ -64,30 +64,31 @@ const DiscussionView: React.FC<{ sessionId: string; runId: string }> = ({ sessio
     const target = targetForSession(sessionId)
     // Retention can remove old tokens while leaving speaker and terminal events. A discussion
     // has its own session. Only replace the transcript for an exact, settled child run.
-    const recover = async (): Promise<void | false> => {
-      try {
-        const child = (await getBackgroundSessions(target, sessionId)).find(row => row.runId === runId)
-        if (ac.signal.aborted || !child?.sessionId || !['done', 'failed', 'aborted', 'interrupted'].includes(child.runStatus || '')) return false
-        const history = await listAllMessages(target, child.sessionId, { timeoutMs: 15000 })
-        if (ac.signal.aborted) return
-        if (!history.complete) return false
-        const saved: SubChatSeg[] = []
-        for (const row of history.messages) {
-          if (row.role !== 'model' && row.role !== 'assistant') continue
-          const speech = readGroupSpeech(row.content || '')
-          const name = speech?.name
-          const slug = 'agent_slug' in row && typeof row.agent_slug === 'string' ? row.agent_slug : name
-          const text = speech?.text ?? row.content
-          if (text) saved.push({ t: 'text', speaker: name, color: color(slug || ''), text })
-          for (const tool of row.tool_calls || []) saved.push({ t: 'tool', name: tool.function?.name || tool.name || '' })
-        }
-        if (!saved.length) return false
-        setSegs(saved)
-        setStreaming(false)
-        ac.abort()
-      } catch { return false }
+    const readHistory = async (): Promise<SubChatSeg[] | 'active' | undefined> => {
+      const child = (await getBackgroundSessions(target, sessionId)).find(row => row.runId === runId)
+      if (ac.signal.aborted || !child?.sessionId) return
+      if (child.runStatus === 'running' || child.runStatus === 'queued') return 'active'
+      if (!['done', 'failed', 'aborted', 'interrupted'].includes(child.runStatus || '')) return
+      const history = await listAllMessages(target, child.sessionId, { timeoutMs: 15000 })
+      if (ac.signal.aborted || !history.complete) return
+      const saved: SubChatSeg[] = []
+      for (const row of history.messages) {
+        if (row.role !== 'model' && row.role !== 'assistant') continue
+        const speech = readGroupSpeech(row.content || '')
+        const name = speech?.name
+        const slug = 'agent_slug' in row && typeof row.agent_slug === 'string' ? row.agent_slug : name
+        const text = speech?.text ?? row.content
+        if (text) saved.push({ t: 'text', speaker: name, color: color(slug || ''), text })
+        for (const tool of row.tool_calls || []) saved.push({ t: 'tool', name: tool.function?.name || tool.name || '' })
+      }
+      return saved.length ? saved : undefined
     }
-    void subscribeRunEvents(target, runId, (ev: AgentRunEvent) => {
+    let lastSeq = 0
+    const onEvent = (ev: AgentRunEvent) => {
+      if (Number.isFinite(ev.seq)) {
+        if (ev.seq <= lastSeq) return
+        lastSeq = ev.seq
+      }
       const p = ev.payload || {}
       switch (ev.type) {
         case 'group_speaker':
@@ -98,7 +99,44 @@ const DiscussionView: React.FC<{ sessionId: string; runId: string }> = ({ sessio
         case 'group_vote': setSegs((s) => [...s, { t: 'vote', text: `${p.endCount}/${p.total} ${t('panel.subchats.voteEnd')}` }]); break
         case 'group_ended': case 'done': case 'error': setStreaming(false); break
       }
-    }, ac.signal, recover).catch(() => { if (!ac.signal.aborted) setStreaming(false) })
+      return ev.type === 'done' || ev.type === 'error'
+    }
+    const recover = async (): Promise<void | false> => {
+      const saved = await readHistory().catch(() => undefined)
+      if (ac.signal.aborted) return
+      if (saved === 'active') return false
+      if (saved) {
+        setSegs(saved)
+        setStreaming(false)
+        ac.abort()
+        return
+      }
+      // The strict subscriber already cancelled the gapped reader. For this read-only transcript
+      // reopen at the last displayed seq and use the original replay rule: skip duplicates only.
+      try {
+        const res = await engineFetch(target, `/agent/runs/${encodeURIComponent(runId)}/events?fromSeq=${lastSeq}`, { signal: ac.signal })
+        if (!res.ok || !res.body) return false
+        const reader = res.body.getReader(), decoder = new TextDecoder()
+        let buf = ''
+        while (!ac.signal.aborted) {
+          const { done, value } = await reader.read()
+          if (done || ac.signal.aborted) break
+          const lines = (buf + decoder.decode(value, { stream: true })).split('\n')
+          buf = lines.pop() || ''
+          let terminal = false
+          for (const line of lines) {
+            const data = line.trim()
+            if (!data.startsWith('data:')) continue
+            try {
+              if (onEvent(JSON.parse(data.slice(5)))) terminal = true
+            } catch { /* Skip malformed frames as in the main subscriber. */ }
+          }
+          if (terminal) { ac.abort(); return }
+        }
+      } catch { /* Let the subscriber retry a failed read. */ }
+      return false
+    }
+    void subscribeRunEvents(target, runId, onEvent, ac.signal, recover).catch(() => { if (!ac.signal.aborted) setStreaming(false) })
     return () => ac.abort()
   }, [sessionId, runId, t])
   useEffect(() => { endRef.current?.scrollIntoView({ block: 'end' }) }, [segs])
