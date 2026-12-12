@@ -15,7 +15,6 @@ import { CALL_TEXT_MAX, getCallPresence, onCallEvent, openCallLayer, sendTextToC
 import { resolveRealtimeCall } from '../../services/realtimeModel'
 import { claimComposerPrefill, subscribeComposerPrefill } from '../../amadeus/plugins/tanguSeam'
 import { VoiceRecordingBar } from './VoiceRecordingBar'
-import { THINKING_LEVELS } from '../../../../../tangu-agent/src/contracts/clientTypes'
 
 // context 视图已知注入段 key(与引擎 agentLoop ctxMark 调用一一对应);未知 key 显示原样
 import type { AgentConfig, Attachment, CtxInfo, DefaultModelSlot, MessageRecord, ModelInfo, ModelsResponse, NormalAgentDef, SkillInfo } from '../../../../../tangu-agent/src/contracts/clientTypes'
@@ -34,7 +33,7 @@ import { noteRefInsert } from '../../components/wikiChat'
 import { refToText, type ChatRef } from '../../components/chatDragRef'
 import { useApp } from '../../stores/appStore'
 import { ApprovalRulesModal } from '../../components/ApprovalRulesModal'
-import { thinkingLabel } from '../../components/thinkingLabel'
+import { thinkingChoices, thinkingLabel, useExtraLevels } from '../../components/thinkingLabel'
 import { AttachmentTile, isLeaving, tileKey } from '../../components/AttachmentTile'
 import { useUploads } from '../../services/uploads'
 import { imageMimeForFile } from '../../services/fileKinds'
@@ -854,6 +853,11 @@ export const Composer2: React.FC<{
   const allowUltra = isHost && !isChat && !engineId && !groupChat
   // 与发送侧 settleUltra 同口径:只跟 max 同在(陈旧的「ultra + 别的档」不显示 Ultra,发送时也不带)
   const ultraOn = allowUltra && !!ultra && thinkingLevel === 'max'
+  const [showExtra] = useExtraLevels(modelId)
+  const thinkingModel = engineId ? undefined : models?.find(m => m.id === modelId)
+  const effortChoices = useMemo(() => thinkingChoices(thinkingModel, thinkingLevel || 'medium', showExtra),
+    [thinkingModel, thinkingLevel, showExtra])
+  const slashLevels = effortChoices.fixed ? [] : effortChoices.visible
   // 进度环分母(09-27 Ultra 拉满上下文,口径见 contextRingWindow):切了 Ultra 还没发下一条时按下一轮会用的窗口现算;
   // 过时的那份 context_info 只丢窗口相关的(压缩线、封顶提示),注入段分解 / 指令文件照旧。
   const { window: ringWindow, stale: ctxStale } = contextRingWindow({
@@ -861,7 +865,7 @@ export const Composer2: React.FC<{
     model: modelsResponse?.models.find((m) => m.id === modelId), engineUncapped: modelsResponse?.ultraUncapped,
   })
   const ringCtxInfo = ctxStale && ctxInfo ? { ...ctxInfo, ctxWindow: ringWindow || ctxInfo.ctxWindow, compactAt: undefined } : ctxInfo
-  // 开 Ultra 的所有入口(滑杆第 8 格 / `/think ultra` / 斜杠菜单)都过这里:没勾过「以后不再显示」就先弹确认(09-27 用户要求)。
+  // 开 Ultra 的所有入口(滑杆最后一格 / `/think ultra` / 斜杠菜单)都过这里:没勾过「以后不再显示」就先弹确认(09-27 用户要求)。
   // 返回是否已当场生效(弹了确认就是 false,由确认框收尾)。
   const [ultraAsk, setUltraAsk] = useState(false)
   const applyThinking = (lv: NonNullable<AgentConfig['thinkingLevel']>, u?: boolean): boolean => {
@@ -1146,13 +1150,10 @@ export const Composer2: React.FC<{
     }
     // 思考档位:每档一条,直接点选(比先 /think 再敲档位快)。
     if (onThinkingChange) {
-      // 外部引擎会话:modelId 是 Tangu 侧回退值,不是引擎实际用的模型——不标注,免得标错方向
-      const supported = engineId ? undefined : models?.find((m) => m.id === modelId)?.thinkingLevels
-      for (const lv of THINKING_LEVELS) {
-        const unsupported = !!supported && !supported.includes(lv)
+      for (const lv of slashLevels) {
         items.push({
           cmd: `/think ${lv}`,
-          desc: `${t('input.slash.thinkDesc', { level: thinkingLabel(lv, t) })}${unsupported ? ` ${t('pill.thinkUnsupported')}` : ''}${!ultraOn && thinkingLevel === lv ? t('input.slash.current') : ''}`,
+          desc: `${t('input.slash.thinkDesc', { level: thinkingLabel(lv, t) })}${!ultraOn && effortChoices.level === lv ? t('input.slash.current') : ''}`,
           // 显式点一档 = 关掉 Ultra(Ultra 开着时引擎只认 max,不关的话这一下静默无效)。
           run: () => { applyThinking(lv, allowUltra ? false : undefined); close() },
         })
@@ -1191,7 +1192,7 @@ export const Composer2: React.FC<{
     }
     return items
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [feedbackChannel, running, onStop, planMode, voiceMode, onVoiceModeChange, thinkingLevel, maxIterations, onMaxIterationsChange, verifyCommand, onVerifyCommandChange, models, modelId, skills, onPlanModeChange, onThinkingChange, onModelChange, onNewSession, onBranch, onCompact, onGroupChange, isChat, onPresetChange, engineId, engineCommands, customCommands, describe, execConfig, agentDef, sessionTokens, ctxTokens, ringWindow, runCost, costLimit, ctxInfo, !!onBtw, allowUltra, ultraOn])
+  }, [effortChoices, feedbackChannel, running, onStop, planMode, voiceMode, onVoiceModeChange, thinkingLevel, maxIterations, onMaxIterationsChange, verifyCommand, onVerifyCommandChange, models, modelId, skills, onPlanModeChange, onThinkingChange, onModelChange, onNewSession, onBranch, onCompact, onGroupChange, isChat, onPresetChange, engineId, engineCommands, customCommands, describe, execConfig, agentDef, sessionTokens, ctxTokens, ringWindow, runCost, costLimit, ctxInfo, !!onBtw, allowUltra, ultraOn])
 
   const slash = useMemo(() => {
     if (disabled || slashDismissed) return null
@@ -1551,11 +1552,13 @@ export const Composer2: React.FC<{
       if (allowUltra && (lv as string) === 'ultra') {
         // 弹了确认框就不报「已设为」:还没生效,确认框本身就是反馈
         if (applyThinking('max', true)) setHint(t('input.slash.thinkSet', { level: t('pill.ultra') }))
-      } else if (THINKING_LEVELS.includes(lv)) {
+      } else if (!effortChoices.fixed && effortChoices.all.includes(lv)) {
         applyThinking(lv, allowUltra ? false : undefined)
         setHint(t('input.slash.thinkSet', { level: thinkingLabel(lv, t) }))
+      } else if (effortChoices.fixed && !allowUltra) {
+        setHint(t('pill.fixedEffort'))
       } else {
-        setHint(t('input.slash.thinkUsage', { levels: [...THINKING_LEVELS, ...(allowUltra ? ['ultra'] : [])].join('|') }))
+        setHint(t('input.slash.thinkUsage', { levels: [...slashLevels, ...(allowUltra ? ['ultra'] : [])].join('|') }))
       }
       setDraft('')
       return

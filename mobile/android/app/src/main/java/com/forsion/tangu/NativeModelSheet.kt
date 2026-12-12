@@ -38,7 +38,11 @@ internal fun NativeModelSheet(payload: ModelPickerPayload, onCancel: () -> Unit,
         var page by remember { mutableStateOf("model") }
         var query by remember { mutableStateOf("") }
         var values by remember { mutableStateOf(payload.initialValues()) }
-        val field = payload.fields.find { it.id == page }
+        val effort = remember(values["model"]) { payload.thinkingFor(values["model"]) }
+        val field = if (page == "thinking") effort else payload.fields.find { it.id == page }
+        // Changing models previews the effective level without overwriting the saved preference.
+        val selectedEffort = if (values["thinking"] == payload.initialValues()["thinking"]) effort?.value else values["thinking"]
+        var more by remember(page, values["model"]) { mutableStateOf(false) }
         // Context limits describe the model when opened. Do not apply them to another selection.
         val secondary = payload.fields.filter { it.id != "model" && it.id != "thinking" &&
             (it.id != "context" || values["model"] == payload.initialValues()["model"]) }
@@ -72,9 +76,9 @@ internal fun NativeModelSheet(payload: ModelPickerPayload, onCancel: () -> Unit,
                             modifier = Modifier.fillMaxWidth().onFocusChanged { if (it.isFocused) scope.launch { sheet.expand() } },
                             colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = scheme.onSurface.copy(alpha = .09f), focusedBorderColor = accent))
                         Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            payload.fields.find { it.id == "thinking" }?.let { f ->
+                            effort?.takeIf { it.groups.any { g -> g.options.isNotEmpty() } }?.let { f ->
                                 TextButton(onClick = { page = f.id }, contentPadding = PaddingValues(horizontal = 0.dp)) {
-                                    Text("${f.label}  ·  ${f.labelFor(values[f.id] ?: "")}  ›", color = scheme.onSurfaceVariant, fontSize = 13.sp)
+                                    Text("${f.label}  ·  ${f.labelFor(selectedEffort ?: "")}  ›", color = scheme.onSurfaceVariant, fontSize = 13.sp)
                                 }
                             }
                             Spacer(Modifier.weight(1f))
@@ -87,11 +91,21 @@ internal fun NativeModelSheet(payload: ModelPickerPayload, onCancel: () -> Unit,
                     LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 28.dp)) {
                         if (sections.isEmpty()) item { Text(payload.labels.getValue("empty"), Modifier.padding(vertical = 28.dp), color = scheme.onSurfaceVariant) }
                         sections.forEachIndexed { sectionIndex, group ->
-                            if (group.label.isNotBlank()) item(key = "heading-$sectionIndex") {
+                            if (page == "thinking" && sectionIndex > 0 && !more) {
+                                item { TextButton(onClick = { more = true }) { Text(group.label) } }
+                                return@forEachIndexed
+                            }
+                            if (page != "thinking" && group.label.isNotBlank()) item(key = "heading-$sectionIndex") {
                                 Text(group.label, Modifier.padding(top = 18.dp, bottom = 8.dp, start = 4.dp), color = scheme.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                             }
                             items(group.options, key = { "choice-$sectionIndex-${it.value}" }) { option ->
-                                ChoiceRow(option, values[field.id] == option.value, accent) {
+                                ChoiceRow(option, (if (page == "thinking") selectedEffort else values[field.id]) == option.value, accent) {
+                                    if (field.id == "model" && values["model"] != option.value && values.containsKey("thinking")) {
+                                        val target = payload.thinkingFor(option.value)
+                                        if (target?.groups?.none { g -> g.options.any { it.value == values["thinking"] } } == true) {
+                                            values = values + ("thinking" to payload.initialValues().getValue("thinking"))
+                                        }
+                                    }
                                     values = values + (field.id to option.value)
                                     if (field.id == "model" && values.containsKey("context")) {
                                         values = values + ("context" to payload.initialValues().getValue("context"))
