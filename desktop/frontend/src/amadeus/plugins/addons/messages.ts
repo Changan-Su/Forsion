@@ -108,6 +108,12 @@ registerMessages({
   },
   // 第 2 期第 4 步:拓展自带的样例(samples.ts)
   'settings.amadeusPlugins.addons.badge.sampleChecking': { zh: '正在核对样例', en: 'Checking samples' },
+  // F2 返修第二轮:商店拓展的样例要按这台设备的「读取数据」选择跑,那份读不出来 → 核对不了,照旧停着
+  'settings.amadeusPlugins.addons.badge.sampleStalled': { zh: '已暂停 · 核对不了', en: 'Paused · Can\'t check' },
+  'settings.amadeusPlugins.addons.touch.sampleStalled': {
+    zh: '{base} 换到 {version} 了。它的样例要按这台设备上的「读取数据」选择来跑，可那份选择读不出来，核对不了，先停着；读得出来后会自动接着核对。',
+    en: '{base} moved to {version}. Its samples run with this device\'s "Read data" choices, which can\'t be read, so they can\'t be checked and it stays paused. The check picks up on its own once they can be read.',
+  },
   'settings.amadeusPlugins.addons.badge.sampleFailed': { zh: '已暂停 · 样例没过', en: 'Paused · Samples failed' },
   'settings.amadeusPlugins.addons.touch.sampleChecking': {
     zh: '{base} 换到 {version} 了，正在单独的沙箱里跑它自带的样例，跑完就启用。',

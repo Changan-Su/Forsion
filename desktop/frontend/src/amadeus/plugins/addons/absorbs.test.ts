@@ -44,7 +44,7 @@ const { usePluginStore } = await import('../pluginStore')
 const { setAddonsEnabledForTest } = await import('./flag')
 const { resetAddonFaultsForTest } = await import('./attribution')
 const { resetAddonDataForTest } = await import('./data')
-const { ADDON_ABSORBED_PREFIX, ADDON_ABSORBED_OK_PREFIX } = await import('./absorbs')
+const { ADDON_ABSORBED_PREFIX, ADDON_ABSORBED_OK_PREFIX, ADDON_ABSORBS_REASK_LIMIT } = await import('./absorbs')
 const control = await import('./control')
 
 type G = { __ups: Record<string, number> }
@@ -89,7 +89,7 @@ function installBridge(): void {
   }
 }
 
-async function relaunch(sources: ExternalPluginSource[], opts: { disabled?: string[]; inboxRetryMs?: number; absorbsTimeoutMs?: number; absorbsRetryMs?: number } = {}): Promise<void> {
+async function relaunch(sources: ExternalPluginSource[], opts: { disabled?: string[]; inboxRetryMs?: number; absorbsTimeoutMs?: number; absorbsRetryMs?: number; absorbsReaskMs?: number } = {}): Promise<void> {
   await settle(2)
   const kept = Object.entries({ ...localStorage }).filter(([k]) => k.startsWith('forsion.pluginAddons.'))
   for (const id of [...st().activeIds].reverse()) st().disable(id)
@@ -98,7 +98,7 @@ async function relaunch(sources: ExternalPluginSource[], opts: { disabled?: stri
   usePluginStore.setState({ plugins: [], activeIds: [], disabledIds: opts.disabled ?? [], disposers: {}, lastSetupError: {}, initialized: false, commands: [], views: [], settings: [] })
   resetAddonDataForTest()
   resetAddonFaultsForTest()
-  control.resetAddonControlForTest({ summarySettleMs: 0, ...(opts.inboxRetryMs ? { inboxRetryMs: opts.inboxRetryMs } : {}), ...(opts.absorbsTimeoutMs ? { absorbsTimeoutMs: opts.absorbsTimeoutMs } : {}), ...(opts.absorbsRetryMs ? { absorbsRetryMs: opts.absorbsRetryMs } as object : {}) })
+  control.resetAddonControlForTest({ summarySettleMs: 0, ...(opts.inboxRetryMs ? { inboxRetryMs: opts.inboxRetryMs } : {}), ...(opts.absorbsTimeoutMs ? { absorbsTimeoutMs: opts.absorbsTimeoutMs } : {}), ...(opts.absorbsRetryMs ? { absorbsRetryMs: opts.absorbsRetryMs } as object : {}), ...(opts.absorbsReaskMs ? { absorbsReaskMs: opts.absorbsReaskMs } as object : {}) })
   g.__ups = {}
   calls.length = 0
   env.sources = sources
@@ -468,6 +468,73 @@ describe('③ 汇总信与时序', () => {
   })
 })
 
+describe('换上适配副本:先重载再对齐,中间不让旧对象起来(C5 复核;F2 返修第二轮:重载成功后才改记录)', () => {
+  /** 换上的适配副本:同一个拓展、同一版,代码不同(起来时记在 anki-new 名下)。 */
+  const ADAPTED = (): ExternalPluginSource => src('anki', `${up('anki-new')}
+  ctx.base.commands.after('export', () => {})`, { apiVersion: 2, version: '0.1.0', extends: [{ id: 'flashcards' }], dir: 'anki', name: 'Anki 同步' })
+  /** rebase.ts 里「换上」那条路:记下换上前那一代 → 主进程把文件夹换成副本 → 重载 → 改记录 → 结束。旧包一次都不该起(更细的几种在 swap.test.ts)。 */
+  async function swapIn(): Promise<void> {
+    const oldRuns = g.__ups.anki ?? 0
+    control.beginAddonRebaseSwap(plugin('anki'))
+    await settle(10)
+    expect(active('anki')).toBe(false)
+    env.sources = env.sources.map((x) => (x.id === 'anki' ? ADAPTED() : x))
+    await st().reloadOne('anki', { force: true, strict: true })
+    await settle(10)
+    control.applyAddonRebaseSwap(plugin('anki'), { confirmData: false })
+    control.endAddonRebaseSwap('anki')
+    await settle(10)
+    expect(g.__ups.anki ?? 0).toBe(oldRuns)
+  }
+
+  it('已并入停着:换上后旧包一次没起,起来的是换上的副本', async () => {
+    await startOnV1()
+    verdicts.set('flashcards|anki', { kind: 'same', declared: SAME, local: SAME })
+    await relaunch(V2())
+    await until(() => status('anki').state === 'merged')
+    await relaunch(V2()) // 重启:一开始就按记录停着,旧包这次运行里一次没起
+    expect(status('anki').state).toBe('merged')
+    expect(g.__ups.anki).toBeUndefined()
+    verdicts.set('flashcards|anki', { kind: 'different', declared: SAME, local: OTHER })
+    await swapIn()
+    await until(() => active('anki'))
+    expect(active('anki')).toBe(true)
+    expect(g.__ups).toMatchObject({ 'anki-new': 1 })
+    expect(g.__ups.anki).toBeUndefined()
+  })
+
+  it('熔断停着:换上解开熔断,旧包一次没起,起来的是换上的副本', async () => {
+    await startOnV1()
+    localStorage.setItem(`${control.ADDON_HOLD_PREFIX}anki`, JSON.stringify({ reason: 'faulted', version: '0.1.0', at: Date.now(), errors: ['boom'] }))
+    await relaunch([BASE('flashcards', '1.0.0', '闪卡'), ADDON('anki', ['flashcards'], { name: 'Anki 同步' })])
+    expect(status('anki')).toMatchObject({ state: 'faulted', holdReason: 'faulted' })
+    expect(g.__ups.anki).toBeUndefined()
+    await swapIn()
+    expect(localStorage.getItem(`${control.ADDON_HOLD_PREFIX}anki`)).toBeNull() // 熔断解开了
+    expect(active('anki')).toBe(true)
+    expect(g.__ups).toMatchObject({ 'anki-new': 1 })
+    expect(g.__ups.anki).toBeUndefined()
+  })
+
+  it('重载没换成、换回去:写回的记录照旧停着;都写进去了就按记录判,不再按记下的原因钉着(用户点「重新启用」照常起来)', async () => {
+    await startOnV1()
+    localStorage.setItem(`${control.ADDON_HOLD_PREFIX}anki`, JSON.stringify({ reason: 'faulted', version: '0.1.0', at: Date.now(), errors: ['boom'] }))
+    await relaunch([BASE('flashcards', '1.0.0', '闪卡'), ADDON('anki', ['flashcards'], { name: 'Anki 同步' })])
+    const snap = control.snapshotAddonRebaseRecords(plugin('anki'))!
+    control.beginAddonRebaseSwap(plugin('anki'))
+    // 主进程换了文件夹、重载失败(旧对象还在),换回:写回换上前的记录(熔断那条)→ 照旧停着
+    control.restoreAddonRebaseRecords(plugin('anki'), snap)
+    control.endAddonRebaseSwap('anki')
+    await settle(10)
+    expect(status('anki').holdReason).toBe('faulted')
+    expect(active('anki')).toBe(false)
+    expect(control.addonSwapStaleForTest()).toEqual([])
+    control.reenableAddon('anki')
+    await settle(10)
+    expect(active('anki')).toBe(true)
+  })
+})
+
 describe('④ 适配拓展', () => {
   it('两个原插件里任一个声明并入、摘要相同 → 停用,写明是哪一个;另一个没写不影响', async () => {
     const SRC = (fc: string) => [BASE('flashcards', fc, '闪卡'), BASE('calendar', '1.0.0', '日历'), ADDON('bridge', ['flashcards', 'calendar'], { name: '桥' })]
@@ -483,6 +550,49 @@ describe('④ 适配拓展', () => {
     expect(calls.sort()).toEqual(['calendar|bridge', 'flashcards|bridge'])
     expect(env.inbox[0].body).toContain('闪卡 从 1.0.0 换到 2.0.0：1 个已做进这一版，已停用，可以移除（「桥」）。')
     expect(localStorage.getItem(`${ADDON_ABSORBED_PREFIX}bridge~flashcards`)).toContain('"verdict":"same"')
+  })
+})
+
+describe('暂时性的「不知道」隔一阵再问(F2 追加:主进程拿不到文件夹锁回 unknown / folder busy)', () => {
+  const asked = () => calls.filter((k) => k === 'flashcards|anki').length
+
+  it('第一次回「folder busy」→ 不记成这次运行判过:隔一阵再问,拿到「相同」→ 停用', async () => {
+    await startOnV1()
+    verdicts.set('flashcards|anki', { kind: 'unknown', reason: 'folder busy' })
+    await relaunch(V2(), { absorbsReaskMs: 150 })
+    await until(() => asked() >= 1)
+    await settle(10)
+    expect(asked()).toBe(1)
+    expect(active('anki')).toBe(true) // 不知道 = 不停
+    verdicts.set('flashcards|anki', { kind: 'same', declared: SAME, local: SAME })
+    // 负对照:unknown 也记进这次运行判过的 → 整场不再问,一直照跑
+    await until(() => status('anki').state === 'merged')
+    expect(status('anki').state).toBe('merged')
+    expect(active('anki')).toBe(false)
+    expect(asked()).toBe(2)
+    await wait(80)
+    // 汇总信在第一次「不知道」之后就发了(说它照常);再问判出「相同」、停用以后不补第二封 —— 和改前下次启动才判出来时一样
+    expect(env.inbox).toHaveLength(1)
+    expect(env.inbox[0].body).toContain('1 个照常（「Anki 同步」）')
+  })
+
+  it('一直「folder busy」:有上限地再问(不一直问);确定的「不知道」(前缀不认识)这次运行不再问', async () => {
+    await startOnV1()
+    verdicts.set('flashcards|anki', { kind: 'unknown', reason: 'folder busy' })
+    await relaunch(V2(), { absorbsReaskMs: 10 })
+    await until(() => asked() >= 1 + ADDON_ABSORBS_REASK_LIMIT)
+    await wait(300)
+    expect(asked()).toBe(1 + ADDON_ABSORBS_REASK_LIMIT)
+    expect(active('anki')).toBe(true)
+    fresh()
+    verdicts.clear()
+    await startOnV1()
+    verdicts.set('flashcards|anki', { kind: 'unknown', reason: 'unknown digest prefix' })
+    await relaunch(V2(), { absorbsReaskMs: 10 })
+    await until(() => asked() >= 1)
+    await wait(200)
+    expect(asked()).toBe(1)
+    expect(active('anki')).toBe(true)
   })
 })
 
@@ -533,7 +643,12 @@ describe('⑤ 返修(Codex 12-12)', () => {
     await until(() => status('anki').state === 'merged' && rec()?.told === true)
     holdNext = true
     verdicts.set('flashcards|anki', { kind: 'different', declared: SAME, local: OTHER })
+    control.beginAddonRebaseSwap(plugin('anki'))
+    await settle(10)
+    expect(active('anki')).toBe(false) // 重载之前旧对象照旧停着(C5 复核:换上顺序)
+    await st().reloadOne('anki', { force: true }) // 换上之后 rebase.ts 接着重载(新对象),重载成功才改记录
     control.applyAddonRebaseSwap(plugin('anki'), { confirmData: false })
+    control.endAddonRebaseSwap('anki')
     await settle(10)
     expect(status('anki').state).not.toBe('merged')
     expect(rec()).toMatchObject({ verdict: 'unknown', sameBefore: true, told: true })
@@ -542,6 +657,42 @@ describe('⑤ 返修(Codex 12-12)', () => {
     holdNext = false
     await until(() => rec()?.verdict === 'different')
     expect(env.inbox).toHaveLength(1)
+  })
+
+  it('P1-3 余下(C5 复核):普通同版本重装(代码换了,不经适配副本换上)→ 旧的「相同」立刻失效、放开,不等新的探测回来;说过的记号带着走', async () => {
+    await startOnV1()
+    verdicts.set('flashcards|anki', { kind: 'same', declared: SAME, local: SAME })
+    await relaunch(V2())
+    await until(() => status('anki').state === 'merged' && rec()?.told === true)
+    holdNext = true
+    verdicts.set('flashcards|anki', { kind: 'different', declared: SAME, local: OTHER })
+    // 商店同版本重装:文件夹换成另一份包(代码不同、版本相同),宿主热重载这一个
+    env.sources = V2().map((x) => (x.id === 'anki' ? { ...x, code: `${x.code}\n// reinstalled` } : x))
+    await st().reloadOne('anki')
+    await settle(10)
+    expect(held.length).toBeGreaterThan(0) // 新的探测还挂着没回来
+    expect(rec()).toMatchObject({ verdict: 'unknown', sameBefore: true, told: true }) // 负对照:沿用旧的 same、一直停着
+    expect(status('anki').state).not.toBe('merged')
+    await until(() => active('anki'))
+    expect(active('anki')).toBe(true)
+    for (const h of held) h.release()
+    holdNext = false
+    await until(() => rec()?.verdict === 'different')
+    expect(env.inbox).toHaveLength(1)
+  })
+
+  it('P1-3 余下:插件表只刷元数据(代码没换,比如装了别的插件)→ 不失效,停着的照旧停着(不先起来再被停)', async () => {
+    await startOnV1()
+    verdicts.set('flashcards|anki', { kind: 'same', declared: SAME, local: SAME })
+    await relaunch(V2())
+    await until(() => status('anki').state === 'merged')
+    const runs = g.__ups.anki ?? 0
+    await st().reloadOne('anki') // 来源没变:只刷元数据(新对象、同一份 setup)
+    await settle(10)
+    control.runAddonCheckup(); await settle(10)
+    expect(rec()?.verdict).toBe('same')
+    expect(status('anki').state).toBe('merged')
+    expect(g.__ups.anki ?? 0).toBe(runs)
   })
 
   it('P1-4 重新判出「不同」但写不进去(存储满):这一轮的结论立刻作数、放开;写入另行重试', async () => {

@@ -21,6 +21,8 @@ const suites = {
     'src/contracts/intelligentUiCatalog.test.ts', 'src/tools/webSources.test.ts',
     'src/services/agentLoop.webSources.test.ts', 'src/services/uiStateSeen.test.ts',
     'src/contracts/intelligentUiSnapshot.test.ts',
+    // Plugin add-ons: rebase request / reason contract shared with the renderer.
+    'src/contracts/addonRebase.test.ts',
   ],
   desktop: [
     '../lcl/engine/layoutCoordinator.test.ts', '../lcl/engine/pinnedViews.test.ts', '../lcl/engine/spaceRegistry.test.ts', '../lcl/engine/spaceTransition.test.ts',
@@ -60,6 +62,14 @@ const suites = {
     'frontend/src/stores/appStore.continue.test.ts',
     'frontend/src/services/agentRunService.renew.test.ts', 'frontend/src/stores/appStore.streamBatch.test.ts',
     'frontend/src/services/uiRendererCapabilities.test.ts', 'frontend/src/services/agentRunService.client.test.ts',
+    // Plugin add-ons: no stale package runs during a swap, records restored without overwriting user choices,
+    // inbox letters not re-sent while the first request is pending, account checked before writing a subscription,
+    // samples never released on an unknown data choice.
+    'frontend/src/amadeus/plugins/addons/swap.test.ts', 'frontend/src/amadeus/plugins/addons/absorbs.test.ts',
+    'frontend/src/amadeus/plugins/addons/rebase.test.ts', 'frontend/src/amadeus/plugins/addons/rebase.store.test.ts',
+    'frontend/src/amadeus/plugins/addons/upgrade.test.ts', 'frontend/src/amadeus/plugins/addons/samples.test.ts',
+    'frontend/src/components/PluginAddonsSection.actions.test.ts', 'frontend/src/components/PluginAddonsSection.data.test.ts',
+    'frontend/src/views/inbox/AddonProposalCard.test.ts',
   ],
 };
 function run(project, args) {

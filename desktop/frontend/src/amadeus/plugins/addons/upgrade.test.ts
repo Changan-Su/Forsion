@@ -22,6 +22,13 @@ const env = vi.hoisted(() => ({
   data: new Map<string, string>(),
   inbox: [] as { sender: string; title: string; body: string }[],
   failInbox: false,
+  /** 发信的请求连上了、回包一直不来(R3 P1-6):挂着的那几下记在 pending 里,测试让它晚到成功(这时才进收件箱)/ 失败。 */
+  hangInbox: false,
+  /** 引擎已经写进去、回包晚到(F2 返修第二轮):信当场进收件箱,回包挂在 pending 里。 */
+  lateInbox: false,
+  /** 只挂一下:挂过一下就把 hangInbox / lateInbox 关掉,后面的照常。 */
+  holdOnce: false,
+  pending: [] as { ok: () => void; fail: () => void }[],
   /** 发信试了几次(成功、失败都算)。 */
   posts: 0,
   peeks: 0,
@@ -41,8 +48,15 @@ vi.mock('../../../services/backendService', async (importOriginal) => ({
   ...await importOriginal<object>(),
   postInboxMessage: vi.fn(async (_t: unknown, m: { title: string; body?: string; sender_id?: string }) => {
     env.posts++
+    const letter = { sender: m.sender_id ?? '', title: m.title, body: m.body ?? '' }
+    if (env.hangInbox || env.lateInbox) {
+      const late = env.lateInbox
+      if (late) env.inbox.push(letter)
+      if (env.holdOnce) { env.hangInbox = false; env.lateInbox = false }
+      return new Promise((res, rej) => { env.pending.push({ ok: () => { if (!late) env.inbox.push(letter); res({ id: 'm' }) }, fail: () => rej(new Error('offline')) }) })
+    }
     if (env.failInbox) throw new Error('offline')
-    env.inbox.push({ sender: m.sender_id ?? '', title: m.title, body: m.body ?? '' })
+    env.inbox.push(letter)
     return { id: 'm' }
   }),
 }))
@@ -90,7 +104,7 @@ const OLD = JSON.stringify({ settings: { limit: 20 }, deck: { name: 'S' } })
 const NEW = JSON.stringify({ settings: { dailyLimit: 20 }, deck: { name: 'S' } })
 
 /** 「重启」:拆掉所有插件,只留本机记录(拓展的几份、读过的字段),内存里的全清掉,再起一次。 */
-async function relaunch(sources: ExternalPluginSource[], opts: { summary?: 'open' | 'done'; inboxRetryMs?: number } = {}): Promise<void> {
+async function relaunch(sources: ExternalPluginSource[], opts: { summary?: 'open' | 'done'; inboxRetryMs?: number; inboxTimeoutMs?: number } = {}): Promise<void> {
   await settle(2) // 读过的字段落盘(setTimeout 0)
   const kept = Object.entries({ ...localStorage }).filter(([k]) => k.startsWith('forsion.pluginAddons.') || k.startsWith('amadeus.addon.dataFields.'))
   for (const id of [...st().activeIds].reverse()) st().disable(id)
@@ -109,7 +123,7 @@ async function relaunch(sources: ExternalPluginSource[], opts: { summary?: 'open
 beforeEach(() => {
   localStorage.clear()
   usePluginStore.setState({ plugins: [], activeIds: [], disabledIds: [], disposers: {}, lastSetupError: {}, initialized: false, commands: [], views: [], settings: [] })
-  env.sources = []; env.data.clear(); env.inbox = []; env.failInbox = false; env.posts = 0; env.holdPeek = null; env.peeks = 0
+  env.sources = []; env.data.clear(); env.inbox = []; env.failInbox = false; env.hangInbox = false; env.lateInbox = false; env.holdOnce = false; env.pending = []; env.posts = 0; env.holdPeek = null; env.peeks = 0
   g.__ctx = {}; g.__after = []; g.__gate = null
   vi.spyOn(console, 'error').mockImplementation(() => {})
   vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -419,6 +433,98 @@ describe('② 汇总信', () => {
       expect(env.inbox).toHaveLength(1)
       expect(env.inbox[0].title).toBe('flashcards 换到 1.1.0 后，核对了上面的拓展')
     } finally { clock.mockRestore() }
+  })
+
+  it('收件箱 POST 连上了、回包一直不来(R3 P1-6 → F2 返修第二轮):过了期限也不补发同一封;挂着的那一下最后失败了才补发,补发那一刻重新合成,发成功才清待发,只一封', async () => {
+    env.sources = TWO('1.0.0', '0.3.0')
+    await st().loadExternal(); await settle()
+    env.hangInbox = true
+    await relaunch(TWO('1.1.0', '0.3.0'), { inboxRetryMs: 20, inboxTimeoutMs: 60 })
+    await until(() => env.posts >= 1)
+    await wait(300) // 过了好几轮期限、补发间隔
+    expect(env.posts).toBe(1) // 原请求还没落定:不重发
+    expect(env.inbox).toHaveLength(0)
+    expect(pendingItems()).toEqual(['anki'])
+    env.hangInbox = false
+    env.pending[0].fail() // 挂着的那一下最后失败了 → 这才进补发
+    await until(() => env.inbox.length > 0)
+    await wait(100)
+    expect(env.posts).toBe(2)
+    expect(env.inbox).toHaveLength(1)
+    expect(env.inbox[0].body).toContain('flashcards 从 1.0.0 换到 1.1.0')
+    expect(pendingItems()).toEqual([])
+  })
+
+  it('第 1 期那封(按原插件)也一样:挂住不回过了期限也不补发;最后失败了才补发,补发送到,只一封', async () => {
+    const ONE = (v: string, cmds?: string[]) => [BASE('flashcards', v, cmds), ADDON('anki', 'flashcards', '', { name: 'Anki 同步' })]
+    env.sources = ONE('1.0.0')
+    await st().loadExternal(); await settle()
+    env.hangInbox = true
+    await relaunch(ONE('1.1.0', ['start-review']), { summary: 'done', inboxRetryMs: 20, inboxTimeoutMs: 60 }) // 必需的 export 没了 → 没对上
+    expect(state('anki')).toBe('mismatch')
+    await until(() => env.posts >= 1)
+    await wait(300)
+    expect(env.posts).toBe(1)
+    expect(env.inbox).toHaveLength(0)
+    env.hangInbox = false
+    env.pending[0].fail()
+    await until(() => env.inbox.length > 0)
+    await wait(100)
+    expect(env.posts).toBe(2)
+    expect(env.inbox).toHaveLength(1)
+    expect(env.inbox[0].title).toBe('flashcards：有拓展对不上')
+  })
+
+  it('汇总信:引擎已经写进去、回包晚到(过了期限)→ 不补发,收件箱只有 1 封;回包到了才算发过、清待发(F2 返修第二轮,Codex 复现出 3 封)', async () => {
+    env.sources = TWO('1.0.0', '0.3.0')
+    await st().loadExternal(); await settle()
+    env.lateInbox = true
+    await relaunch(TWO('1.1.0', '0.3.0'), { inboxRetryMs: 20, inboxTimeoutMs: 60 })
+    await until(() => env.posts >= 1)
+    await wait(300)
+    expect(env.posts).toBe(1)
+    expect(env.inbox).toHaveLength(1)
+    expect(pendingItems()).toEqual(['anki']) // 回包还没到:不清
+    env.pending[0].ok()
+    await until(() => pendingItems().length === 0)
+    await wait(100)
+    expect(pendingItems()).toEqual([])
+    expect(env.posts).toBe(1)
+    expect(env.inbox).toHaveLength(1)
+  })
+
+  it('第 1 期那封:引擎已经写进去、回包晚到 → 不补发,只有 1 封;回包到了记下发过,之后不再发', async () => {
+    const ONE = (v: string, cmds?: string[]) => [BASE('flashcards', v, cmds), ADDON('anki', 'flashcards', '', { name: 'Anki 同步' })]
+    env.sources = ONE('1.0.0')
+    await st().loadExternal(); await settle()
+    env.lateInbox = true
+    await relaunch(ONE('1.1.0', ['start-review']), { summary: 'done', inboxRetryMs: 20, inboxTimeoutMs: 60 })
+    expect(state('anki')).toBe('mismatch')
+    await until(() => env.posts >= 1)
+    await wait(300)
+    expect(env.posts).toBe(1)
+    expect(env.inbox).toHaveLength(1)
+    env.pending[0].ok()
+    await wait(50)
+    control.runAddonCheckup(); await settle(10)
+    await wait(100)
+    expect(env.posts).toBe(1)
+    expect(env.inbox).toHaveLength(1)
+    expect(env.inbox[0].title).toBe('flashcards：有拓展对不上')
+  })
+
+  it('汇总信挂住过了期限:不补发它,只放开第 1 期那封的排队(让位上限比期限长也不等到上限)', async () => {
+    const ONE = (v: string, cmds?: string[]) => [BASE('flashcards', v, cmds), ADDON('anki', 'flashcards', '', { name: 'Anki 同步' })]
+    env.sources = ONE('1.0.0')
+    await st().loadExternal(); await settle()
+    env.hangInbox = true; env.holdOnce = true // 只挂汇总信那一下
+    await relaunch(ONE('1.1.0', ['start-review']), { inboxRetryMs: 20, inboxTimeoutMs: 60 })
+    expect(state('anki')).toBe('mismatch')
+    await until(() => env.inbox.length > 0) // 让位上限(20 秒)远长于这里等的
+    await wait(200)
+    expect(env.posts).toBe(2) // 挂着的汇总信 + 放开的第 1 期那封;汇总信没补发
+    expect(env.inbox).toHaveLength(1)
+    expect(env.inbox[0].title).toBe('flashcards：有拓展对不上')
   })
 
   it('补发时待发读不出来 = 不知道:不当成没有、不清、不发,接着等;读得出来后照发', async () => {

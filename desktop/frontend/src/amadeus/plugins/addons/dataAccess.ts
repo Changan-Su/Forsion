@@ -82,6 +82,12 @@ export async function setAddonDataChoices(addonId: string, patch: Record<string,
   emit()
 }
 
+/** 选择变了(读到 / 读不出 / 主进程广播 / 写成了)就叫一声;不顺带读(control.ts 体检据此接上:R2 P1-5,读到之后样例再发)。返回退订。 */
+export function subscribeAddonDataChoices(l: () => void): () => void {
+  listeners.add(l)
+  return () => { listeners.delete(l) }
+}
+
 /** React:选择变了就重渲染(第一次用时顺带读一次)。 */
 const subscribe = (l: () => void): (() => void) => { listeners.add(l); void loadAddonDataChoices(); return () => { listeners.delete(l) } }
 const snapshot = (): AddonDataChoicesState => state

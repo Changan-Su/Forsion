@@ -15,6 +15,8 @@
  *   4. P5–P6 kai 再提一个,lin 的桌面(英文)点开 →「婉拒」写一句话 → 服务端 declined、带那句话;
  *   5. P7 mori 的引擎 + 桌面(中文):收到「推荐了」那封 → 只读的提议人卡,没有推荐 / 婉拒 / 屏蔽;
  *   6. P8 lin 停用 Extend 的桌面:点开的是引擎那份,照普通消息显示,不挂卡。
+ * 桌面和引擎连的云端经一层本机转发(holdProxy,原样转到台架):P2 / P7 点开信之前把那条提议的详情 GET 扣住,先核「详情回来之前卡只读」
+ * (角色 unverified、只有「在商店里看」),再放行、等角色判出来(C5 复核:原来按 `role !== 'unverified'` 等,旧卡从首帧就按信给角色,也会过)。
  * `--off`(先 `node flag.mjs off`):lin 的新桌面拉到同样的信,卡不挂、按钮一个没有,信照普通消息显示。
  *
  * 环境变量:ADDONS_SERVER=http://127.0.0.1:<C4_API_PORT>  ADDONS_FIXTURES=<C4_STATE>(tokens.json / ids.json)
@@ -27,6 +29,7 @@ const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const net = require('net')
+const http = require('http')
 const { spawn } = require('child_process')
 const electron = require('./lib/launch-electron.cjs')
 const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
@@ -69,6 +72,56 @@ setTimeout(() => {
 }, WATCHDOG_MS).unref()
 const freePort = () => new Promise((resolve) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)) }) })
 
+/** 桌面和引擎连的云端:开着那半经 holdProxy(main 里起),关着那半直连台架。 */
+let CLOUD = SERVER
+/** 原样转到台架的一层本机转发;`hold(id)` 之后那条提议的详情 GET(/api/market/proposals/<id>)先扣着,`release(id)` 才放行。
+ *  扣着的那一下记 seen(卡真发了这个 GET)。WebSocket 升级照样转。 */
+async function startHoldProxy() {
+  const target = new URL(SERVER)
+  const holds = new Map()
+  const forward = (req, res) => {
+    const up = http.request({ host: target.hostname, port: target.port, method: req.method, path: req.url, headers: { ...req.headers, host: target.host } }, (r) => { res.writeHead(r.statusCode || 502, r.headers); r.pipe(res) })
+    up.on('error', () => { try { res.writeHead(502); res.end() } catch { /* 已经回过了 */ } })
+    req.pipe(up)
+  }
+  const server = http.createServer((req, res) => {
+    const m = /^(?:\/api)?\/market\/proposals\/([0-9a-f-]{36})$/.exec((req.url || '').split('?')[0])
+    const h = req.method === 'GET' && m ? holds.get(m[1]) : null
+    if (!h) return forward(req, res)
+    h.seen++
+    void h.wait.then(() => forward(req, res))
+  })
+  server.on('upgrade', (req, socket, head) => {
+    const up = net.connect(Number(target.port), target.hostname, () => {
+      const headers = Object.entries({ ...req.headers, host: target.host }).flatMap(([k, v]) => (Array.isArray(v) ? v.map((x) => `${k}: ${x}`) : [`${k}: ${v}`]))
+      up.write(`${req.method} ${req.url} HTTP/1.1\r\n${headers.join('\r\n')}\r\n\r\n`)
+      if (head && head.length) up.write(head)
+      socket.pipe(up).pipe(socket)
+    })
+    up.on('error', () => socket.destroy())
+    socket.on('error', () => up.destroy())
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const url = `http://127.0.0.1:${server.address().port}`
+  mark(`云端转发 ${url} → ${SERVER}`)
+  const release = (id) => { const h = holds.get(id); if (h) { holds.delete(id); h.release() } }
+  return {
+    url,
+    hold(id) { let done; const wait = new Promise((r) => { done = r }); const h = { seen: 0, wait, release: done }; holds.set(id, h); return h },
+    release,
+    close: () => new Promise((resolve) => { for (const id of [...holds.keys()]) release(id); server.close(() => resolve()); server.closeAllConnections?.() }),
+  }
+}
+/** 点开信之前扣住详情 GET:卡挂出来、GET 发到了以后读一眼卡(这一刻详情还没回来)、拍一张(`shotName`),再放行。回那一眼。 */
+async function earlyCard(win, proxy, h, id, shotName) {
+  await waitFor(async () => h.seen > 0 && !!(await readCard(win, id)), 10000)
+  await win.waitForTimeout(600) // 让卡把手上能画的(信里的)都画完
+  const early = await readCard(win, id)
+  if (shotName) await shot(win, shotName) // 放行之前拍:拍到的是详情回来之前那一帧
+  proxy.release(id)
+  return { seen: h.seen, card: early }
+}
+
 async function api(who, method, p, body) {
   const r = await fetch(`${SERVER}/api${p}`, { method, headers: { Authorization: `Bearer ${T[who].token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined })
   return { status: r.status, json: await r.json().catch(() => null) }
@@ -103,7 +156,7 @@ async function startEngine(who) {
   const log = fs.openSync(path.join(OUT, `engine-${who}${OFF ? '-off' : ''}.log`), 'w')
   const child = spawn(process.execPath, [path.join(ENGINE, 'dist/standalone/main.js')], {
     cwd: ENGINE, stdio: ['ignore', log, log],
-    env: { ...process.env, TANGU_HOME: home, TANGU_DATA_DIR: path.join(home, 'data'), TANGU_PORT: String(port), TANGU_HOST: '127.0.0.1', TANGU_LOCAL_TOKEN: LOCAL_TOKEN, TANGU_CLOUD_URL: SERVER, TANGU_TOKEN: T[who].token, TANGU_SANDBOX: 'none' },
+    env: { ...process.env, TANGU_HOME: home, TANGU_DATA_DIR: path.join(home, 'data'), TANGU_PORT: String(port), TANGU_HOST: '127.0.0.1', TANGU_LOCAL_TOKEN: LOCAL_TOKEN, TANGU_CLOUD_URL: CLOUD, TANGU_TOKEN: T[who].token, TANGU_SANDBOX: 'none' },
   })
   LIVE.add(child.pid); child.once('exit', () => LIVE.delete(child.pid))
   mark(`引擎(${who})pid ${child.pid} 端口 ${port}`)
@@ -128,7 +181,7 @@ async function pulled(engine, proposalId, event) {
 /** 构建好的桌面,外部模式连 `engine`、账号登录成 `who`(cloudFetch 打台架)。 */
 async function launchDesktop(engine, who, lang, { extendOff = false } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), `forsion-proposals-desk-${who}-`))
-  fs.writeFileSync(path.join(home, 'auth.json'), JSON.stringify({ cloudUrl: SERVER, token: T[who].token }))
+  fs.writeFileSync(path.join(home, 'auth.json'), JSON.stringify({ cloudUrl: CLOUD, token: T[who].token }))
   const udDev = path.join(home, 'userdata-dev')
   fs.mkdirSync(udDev, { recursive: true })
   // extendOff = 用户在插件页停用了内置的 Forsion Extend(桌面配置 disabledBundles):没有云端收件箱通道,也没有 cloudFetch
@@ -136,7 +189,7 @@ async function launchDesktop(engine, who, lang, { extendOff = false } = {}) {
   const app = await electron.launch({
     args: [`--user-data-dir=${path.join(home, 'userdata')}`, `--lang=${lang}`, '--use-mock-keychain', APP],
     cwd: APP,
-    env: { ...process.env, TANGU_HOME: home, TANGU_CLOUD_URL: SERVER, TANGU_BACKEND_URL: engine.url, TANGU_HARNESS_QUIET: '1' },
+    env: { ...process.env, TANGU_HOME: home, TANGU_CLOUD_URL: CLOUD, TANGU_BACKEND_URL: engine.url, TANGU_HARNESS_QUIET: '1' },
   })
   const pid = app.process()?.pid
   if (pid) LIVE.add(pid)
@@ -241,6 +294,7 @@ async function main() {
   const report = { server: SERVER, app: APP, engine: ENGINE, off: OFF, steps: {} }
   const engines = []
   const feat = await fetch(`${SERVER}/api/features`).then((r) => r.json()).catch(() => ({}))
+  let proxy = null
   try {
     if (OFF) {
       check('PO0 台架开关关着(/features 不报 market_addons)', feat.market_addons !== true, JSON.stringify(feat))
@@ -264,6 +318,8 @@ async function main() {
       return report
     }
     check('P0 台架开关开着', feat.market_addons === true, JSON.stringify(feat))
+    proxy = await startHoldProxy()
+    CLOUD = proxy.url
     for (const who of ['mori', 'kai']) await withdrawOpen(who)
     // 1. mori 提一个(说明 + 自述的挂接)
     const p1 = await propose('mori', 'Anki 同步', '把复习结果同步到 Anki。\n只读复习记录，不改你的卡片。', [{ kind: 'command', id: 'flashcards-from-note', where: 'after' }, { text: 'Listens to the review-finished event' }])
@@ -281,7 +337,11 @@ async function main() {
       try {
         s.plugins = await pluginIds(d.win)
         mark(`插件:${JSON.stringify(s.plugins)}`)
+        const held = proxy.hold(p1.id) // 详情 GET 先扣着:看详情回来之前卡是不是只读(C5 复核)
         s.opened = await openLetter(d.win, p1.name, 'author-zh') // 不看 e1:Extend 在跑时信是云端那份,和引擎核没核过无关
+        s.early = await earlyCard(d.win, proxy, held, p1.id, 'card-zh-author-before-detail')
+        check('P2a 详情回来之前:卡挂着、只读 —— 角色还没判(unverified)、只有「在商店里看」(旧卡首帧就按信给作者角色和全部按钮,这条红)',
+          s.early.seen > 0 && !!s.early.card && s.early.card.role === 'unverified' && JSON.stringify(s.early.card.actions) === JSON.stringify(['store']), JSON.stringify(s.early))
         await waitFor(async () => { const c = await readCard(d.win, p1.id); return !!c && c.role !== 'unverified' }, 10000) // 角色按鉴权后的详情 + 本机账号判出来才算挂好(Codex 12-12)
         await d.win.waitForTimeout(800)
         s.card = await readCard(d.win, p1.id)
@@ -338,7 +398,11 @@ async function main() {
       const d = await launchDesktop(mori, 'mori', 'zh-CN')
       const s = report.steps.proposer = { engine: e3 && { title: e3.title, event: e3.thread.event, status: e3.thread.status } }
       try {
+        const held = proxy.hold(p1.id)
         s.opened = await openLetter(d.win, p1.name, 'proposer-zh')
+        s.early = await earlyCard(d.win, proxy, held, p1.id, 'card-zh-proposer-before-detail')
+        check('P7a 详情回来之前:提议人那封也只读、角色还没判(旧卡首帧就按信给提议人角色,这条红)',
+          s.early.seen > 0 && !!s.early.card && s.early.card.role === 'unverified' && JSON.stringify(s.early.card.actions) === JSON.stringify(['store']), JSON.stringify(s.early))
         await waitFor(async () => { const c = await readCard(d.win, p1.id); return !!c && c.role !== 'unverified' }, 10000) // 角色按鉴权后的详情 + 本机账号判出来才算挂好(Codex 12-12)
         await d.win.waitForTimeout(800)
         s.card = await readCard(d.win, p1.id)
@@ -376,6 +440,7 @@ async function main() {
     check('台架跑完', false, String(e && e.message || e))
   } finally {
     for (const e of engines) { await e.stop(); if (!KEEP) fs.rmSync(e.home, { recursive: true, force: true }) }
+    if (proxy) await proxy.close().catch(() => {})
     report.results = results
     fs.writeFileSync(path.join(OUT, `result${OFF ? '-off' : ''}.json`), JSON.stringify(report, null, 2))
   }

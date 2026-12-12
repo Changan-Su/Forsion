@@ -27,7 +27,8 @@
  * 设置页说清楚并给「仍然启用」重新确认(写之前照旧先另存读不出来的原文)。
  * 换包(同版本换上 / 换回适配副本,control.ts):invalidateAddonAbsorbs 让这个拓展的旧结论立刻失效(same / different → unknown,
  * sameBefore / told 带着走),在问的那一次回来也不作数;同版本重装(插件表换了新对象)同理 —— 回来时插件对象、换包代次、
- * 记录的时刻有一样变了就不写,下一轮按此刻的文件重新问。
+ * 记录的时刻有一样变了就不写,下一轮按此刻的文件重新问。普通的同版本重装(不经适配副本换上)也让旧结论立刻失效:主窗体检时
+ * 认出这个拓展装载的代码换了(noteAddonLoad,同一版、setup 换了新的)就走同一个口径,不等新的探测回来(C5 复核)。
  * 主窗这一轮判出来的结论先在内存里作数(谁新用谁:按记录的 at),再落盘;落盘失败(存储满)另行重试,不因为写不进去
  * 继续扣着拓展(Codex 12-12)。
  * 主进程问不到(桥抛错、ADDON_ABSORBS_TIMEOUT_MS 内不回、回的形状不对、读不到 manifest)= 按此刻装载的版本记 unknown:
@@ -229,6 +230,31 @@ const probed = new Map<string, string>()
 const inFlight = new Set<string>()
 /** 换包代次(拓展 id → 次数):换上 / 换回适配副本时加一,在问的那一次回来时对不上就不作数。 */
 const gens = new Map<string, number>()
+/** 主进程回的「不知道」里这几种是确定的(文件不变就一直这样):这次运行里不再问。其余的(拿不到文件夹锁 'folder busy'、读不到清单 / 文件、
+ *  算不出本机摘要、没写原因)和桥抛错算暂时的:不记成这次运行判过,隔一阵再问,最多 ADDON_ABSORBS_REASK_LIMIT 次(F2 追加:一次锁忙
+ *  就让本该「已并入」的拓展整场照跑)。超时、回的形状不对不再问(主进程卡住 / 协议对不上,再问也一样)。 */
+const DEFINITE_UNKNOWN = new Set(['absorbs is malformed', 'unknown digest prefix', 'bad folder'])
+export const ADDON_ABSORBS_REASK_LIMIT = 3
+/** 第一次再问隔多久(之后翻倍)。 */
+export const ADDON_ABSORBS_REASK_MS = 5_000
+let absorbsReaskMs = ADDON_ABSORBS_REASK_MS
+/** 记录 key → 判的那一对插件对象 + 已经再问了几次(换了对象从头数)。 */
+const reasks = new Map<string, { sig: string; n: number }>()
+const reaskTimers = new Set<ReturnType<typeof setTimeout>>()
+/** 暂时性的「不知道」:隔一阵把这一对从「判过」里拿掉、再体检一次(体检里重新问)。到上限就不再问(照旧按「不知道」照跑)。 */
+function reaskLater(key: string, sig: string, done: () => void): void {
+  const prev = reasks.get(key)
+  const n = prev && prev.sig === sig ? prev.n : 0
+  if (n >= ADDON_ABSORBS_REASK_LIMIT) return
+  reasks.set(key, { sig, n: n + 1 })
+  const t = setTimeout(() => {
+    reaskTimers.delete(t)
+    if (probed.get(key) !== sig || inFlight.has(key)) return // 已经换了对象 / 失效过 / 又在问了:那边自己会问
+    probed.delete(key)
+    done()
+  }, absorbsReaskMs * 2 ** n)
+  reaskTimers.add(t)
+}
 /** 落盘失败后多久再试。 */
 export const ADDON_ABSORBS_RETRY_MS = 30_000
 let absorbsRetryMs = ADDON_ABSORBS_RETRY_MS
@@ -239,10 +265,11 @@ export function addonAbsorbsInFlight(key?: string): boolean {
 }
 
 /** 主进程回来的东西 → 结论;形状不对 = null(当没问到)。 */
-function parseCheck(r: unknown): { baseVersion: string; addonVersion: string; verdict: AbsorbedVerdict; declared?: string; local?: string } | null {
+function parseCheck(r: unknown): { baseVersion: string; addonVersion: string; verdict: AbsorbedVerdict; declared?: string; local?: string; reason?: string } | null {
   if (!isObj(r) || !isStr(r.baseVersion) || !isStr(r.addonVersion) || !isObj(r.verdict)) return null
   const kind = r.verdict.kind
-  if (kind === 'none' || kind === 'unknown') return { baseVersion: r.baseVersion, addonVersion: r.addonVersion, verdict: kind }
+  if (kind === 'none') return { baseVersion: r.baseVersion, addonVersion: r.addonVersion, verdict: kind }
+  if (kind === 'unknown') return { baseVersion: r.baseVersion, addonVersion: r.addonVersion, verdict: kind, ...(isStr(r.verdict.reason) ? { reason: r.verdict.reason } : {}) }
   if ((kind === 'same' || kind === 'different') && isStr(r.verdict.declared) && FT1.test(r.verdict.declared) && isStr(r.verdict.local) && FT1.test(r.verdict.local)) {
     if (kind === 'same' && r.verdict.declared !== r.verdict.local) return null
     return { baseVersion: r.baseVersion, addonVersion: r.addonVersion, verdict: kind, declared: r.verdict.declared, local: r.verdict.local }
@@ -268,8 +295,8 @@ export function probeAddonAbsorbs(a: AmadeusPlugin, base: AmadeusPlugin, opts: {
   const at0 = effective(key)?.at ?? 0
   let over = false
   let timer: ReturnType<typeof setTimeout> | null = null
-  /** `r` = null:问不到 / 形状不对 / 超时(当 unknown 记)。 */
-  const finish = (r: ReturnType<typeof parseCheck>): void => {
+  /** `r` = null:问不到 / 形状不对 / 超时(当 unknown 记)。`thrown` = 桥抛错(暂时的,隔一阵再问)。 */
+  const finish = (r: ReturnType<typeof parseCheck>, thrown = false): void => {
     if (over) return
     over = true
     if (timer) clearTimeout(timer)
@@ -287,6 +314,8 @@ export function probeAddonAbsorbs(a: AmadeusPlugin, base: AmadeusPlugin, opts: {
       if (commitVerdict(key, { v: 1, base: base.id, baseVersion: base.version, addonVersion: a.version, verdict, ...(r?.declared ? { declared: r.declared } : {}), ...(r?.local ? { local: r.local } : {}), at: Date.now() })) {
         opts.changed()
       }
+      // 暂时性的「不知道」:记下了(不知道 = 不停),但不算这次运行判过,隔一阵再问
+      if (verdict === 'unknown' && (thrown || (r !== null && !DEFINITE_UNKNOWN.has(r.reason ?? '')))) reaskLater(key, sig, opts.done)
     } finally {
       inFlight.delete(key)
       opts.done()
@@ -297,7 +326,7 @@ export function probeAddonAbsorbs(a: AmadeusPlugin, base: AmadeusPlugin, opts: {
   try { asked = ask({ base: base.dir!, addon: a.dir! }) } catch (e) { asked = Promise.reject(e) }
   void Promise.resolve(asked).then(
     (raw) => finish(parseCheck(raw)),
-    (e) => { console.warn(`[amadeus] add-on absorbs check failed (${key}); treated as unknown`, e); finish(null) },
+    (e) => { console.warn(`[amadeus] add-on absorbs check failed (${key}); treated as unknown`, e); finish(null, true) },
   )
   return true
 }
@@ -357,7 +386,9 @@ function armRetry(): void {
  *  下一轮体检按此刻的文件重新判。`keys` = 这个拓展的记录 key(适配拓展每个原插件一份)。 */
 export function invalidateAddonAbsorbs(addonId: string, keys: readonly string[]): void {
   gens.set(addonId, (gens.get(addonId) ?? 0) + 1)
+  quietLoads.delete(addonId)
   for (const k of [...probed.keys()]) if (k === addonId || k.startsWith(`${addonId}~`)) probed.delete(k)
+  for (const k of [...reasks.keys()]) if (k === addonId || k.startsWith(`${addonId}~`)) reasks.delete(k)
   for (const key of new Set(keys)) {
     const v = effective(key)
     if (!v || (v.verdict !== 'same' && v.verdict !== 'different')) continue
@@ -366,10 +397,46 @@ export function invalidateAddonAbsorbs(addonId: string, keys: readonly string[])
   }
 }
 
+/** 换回换上前那份之后(control.ts restoreAddonRebaseRecords 已按换上前的原文写回结论,F2 返修第二轮):不改盘上的结论(换回来的就是
+ *  那份文件夹),只让在问的那一次不作数、这次运行判过的 / 再问的计数 / 内存里没落盘的结论作废,下一轮按此刻的文件重新问;
+ *  接下来那一次装载换了代码(换回来的旧包重载)不当成「同版本换了代码」(noteAddonLoad),不然刚写回的结论又被它弄失效。 */
+export function forgetAddonAbsorbs(addonId: string): void {
+  gens.set(addonId, (gens.get(addonId) ?? 0) + 1)
+  const mine = (k: string): boolean => k === addonId || k.startsWith(`${addonId}~`)
+  for (const m of [probed, reasks, mem] as Map<string, unknown>[]) for (const k of [...m.keys()]) if (mine(k)) m.delete(k)
+  for (const k of [...unsaved]) if (mine(k)) unsaved.delete(k)
+  quietLoads.add(addonId)
+}
+/** 下一次换了代码的装载不让结论失效的拓展(forgetAddonAbsorbs;显式失效时作罢)。 */
+const quietLoads = new Set<string>()
+
+/** 主窗体检时见过的每个拓展装载的那一份代码(setup 函数:插件表只刷元数据时原样留着,重载了代码才换新的 = 安装代次)和版本。 */
+const seenLoads = new Map<string, { setup: unknown; version: string }>()
+
+/** 主窗体检时(问主进程之前):同一个拓展、同一版,装载的代码换了(普通的同版本重装,不经适配副本换上;换上 / 换回也算)→ 旧结论立刻失效,
+ *  口径同 invalidateAddonAbsorbs(same / different → unknown,sameBefore / told 带着走),不等新的探测回来(C5 复核 P1-3 余下)。
+ *  只看代码换没换:插件表只刷元数据(装了别的插件、reloadExternal)会换对象、不换代码,不算 —— 不然停着的拓展每次都先起来再被停。
+ *  这次运行里头一回见(刚启动)不算:每次启动先按上次的记录停。换了版本不在这里管(记录的版本自然对不上)。回 true = 失效了(调用方重新对齐)。 */
+export function noteAddonLoad(a: AmadeusPlugin, keys: readonly string[]): boolean {
+  if (!a.extends?.length || a.dev || !addonsEnabled()) return false
+  const prev = seenLoads.get(a.id)
+  seenLoads.set(a.id, { setup: a.setup, version: a.version })
+  if (!prev || prev.setup === a.setup || prev.version !== a.version) return false
+  if (quietLoads.delete(a.id)) return false // 换回换上前那份之后的那次重载:结论已按换上前的原文写回
+  invalidateAddonAbsorbs(a.id, keys)
+  return true
+}
+
 /** 只给测试用。 */
-export function resetAddonAbsorbsForTest(timeoutMs = ADDON_ABSORBS_TIMEOUT_MS, retryMs = ADDON_ABSORBS_RETRY_MS): void {
+export function resetAddonAbsorbsForTest(timeoutMs = ADDON_ABSORBS_TIMEOUT_MS, retryMs = ADDON_ABSORBS_RETRY_MS, reaskMs = ADDON_ABSORBS_REASK_MS): void {
   absorbsTimeoutMs = timeoutMs
   absorbsRetryMs = retryMs
+  absorbsReaskMs = reaskMs
+  for (const t of reaskTimers) clearTimeout(t)
+  reaskTimers.clear()
+  reasks.clear()
+  seenLoads.clear()
+  quietLoads.clear()
   probed.clear()
   inFlight.clear()
   gens.clear()
