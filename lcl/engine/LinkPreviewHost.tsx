@@ -72,8 +72,6 @@ function Panel({ stack }: { stack: Stack }): ReactElement {
     panel.focus({ preventScroll: true })
     const onKey = (e: KeyboardEvent): void => {
       if (e.defaultPrevented || isImeKeyEvent(e) || e.getModifierState?.('AltGraph')) return
-      // Menus and dialogs use portals outside the panel. Let their own Escape run first.
-      if (document.querySelector('.ctx-menu, .cmd-overlay, [role="menu"], [role="dialog"]:not(.lcl-preview)')) return
       if (e.target instanceof Element && e.target !== document.body && !panel.contains(e.target)) return
       const mod = e.metaKey || e.ctrlKey
       let action: (() => void) | undefined
@@ -86,6 +84,12 @@ function Panel({ stack }: { stack: Stack }): ReactElement {
         if (e.key === ']') action = () => movePreview(1)
       }
       if (!action) return
+      // Menus and dialogs use portals outside the panel. Let their own Escape run first.
+      // OverlayAt leaves an inert copy behind during its exit animation.
+      const overlays = document.querySelectorAll('.ctx-menu, .cmd-overlay, [role="menu"], [role="dialog"]:not(.lcl-preview)')
+      for (const el of overlays) {
+        if (!el.closest('[inert], [hidden], [aria-hidden="true"], [data-lcl-exit]')) return
+      }
       e.preventDefault()
       e.stopImmediatePropagation()
       if (!e.repeat) action()

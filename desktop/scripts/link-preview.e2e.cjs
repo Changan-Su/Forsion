@@ -105,6 +105,15 @@ async function run() {
     await gone()
     assert.match(fs.readFileSync(path.join(vault, '路径积分.md'), 'utf8'), /EDIT42/)
     console.log('PASS editing and strict flush on dismissal')
+    await link('定位到小节').click()
+    await panel.locator('.am-citeflash').waitFor()
+    assert.ok(await panel.evaluate(el => {
+      const node = getSelection()?.anchorNode
+      return el.contains(node) && node?.parentElement?.closest('h2')?.textContent.includes('经典极限')
+    }))
+    await win.keyboard.press('Escape')
+    await gone()
+    console.log('PASS scoped heading target and visible preview highlight')
     await link('第二页').click()
     await panel.locator('.pdfa-container .page[data-page-number="2"]').waitFor()
     await win.waitForTimeout(600)
@@ -123,6 +132,10 @@ async function run() {
     await source.click({ button: 'right' })
     await win.locator('.amx-link-menu [data-act=preview]').click()
     await next.waitFor()
+    // AltGr can look like Ctrl+Alt. Let the editor receive the typed character.
+    assert.ok(await panel.evaluate(el => el.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'ń', code: 'KeyN', ctrlKey: true, altKey: true, modifierAltGraph: true, bubbles: true, cancelable: true,
+    }))))
     const child = app.waitForEvent('window', { timeout: 20000 })
     await win.keyboard.press(mod + '+Alt+n')
     const detached = await child
