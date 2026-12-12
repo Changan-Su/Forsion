@@ -5,9 +5,11 @@ import type { MarketCard } from '../types'
 import type { ContentHere } from './marketContent'
 import {
   AccountMovedError, collectionRecords, createCollection, editCollectionText, forgetCollection, getCollection, listCollections, newEntries, parseCollectionDetail,
-  planCollection, readPlanBases, rememberCollection, replaceCollectionItems, reportCollection, retryLater, runCollectionPlan, subscribeCollection,
-  type CollectionEntry, type PlanContext, type RunEnv,
+  listSubscribedCollections, parseOneClick, parseSubscribedCollections, planCollection, readPlanBases, rememberCollection, replaceCollectionItems, reportCollection, retryLater, runCollectionPlan,
+  seenAfterEach, seenAfterOneClick, seenAll, setCollectionSeen, subscribeCollection, unsubscribeCollection,
+  type CollectionEntry, type OneClickAnswer, type PlanContext, type RunEnv,
 } from './marketCollections'
+import { collectionSubsKnown, collectionSubsNow, myItemIdsKnown, resetSubscriptionsForTest } from './marketSubscriptions'
 
 const plugin = (id: string, version: string, packageId?: string) => ({ id, name: id, version, packageId, setup: () => {} }) as AmadeusPlugin
 const tally = plugin('market-p-tally', '1.2.0', 'tally')
@@ -185,6 +187,29 @@ describe('running it', () => {
     expect(out.undoFailed).toEqual([])
   })
 
+  it('C3: the card\'s data choice is kept for each code add-on this run subscribed, before it installs; never for one the account already had, content, or a skipped one', async () => {
+    const entries = [entry('a1'), entry('had'), entry('own'), entry('content', {}, { addon: { kind: 'content', parents: [] } }), entry('a2')]
+    const plan = planCollection(entries, ctx({ mine: new Set(['own']) }))
+    let e!: ReturnType<typeof env>
+    const saveDataAccess = vi.fn(async (card: MarketCard) => { e.log.push(`data:${card.id}`) })
+    e = env({ serverSays: [['a1', 'subscribed'], ['had', 'already'], ['own', 'subscribed'], ['content', 'subscribed'], ['a2', 'subscribed']], saveDataAccess })
+    await runCollectionPlan(plan, e)
+    expect(e.log).toEqual(['POST', 'DELETE:own', 'DELETE:content', 'data:a1', 'install:a1', 'install:had', 'data:a2', 'install:a2'])
+    // one by one too; a failed save never stops the install; signed in as someone else meanwhile → nothing written
+    const e2 = env({ mode: 'each', saveDataAccess: vi.fn(async () => { throw new Error('offline') }) })
+    expect((await runCollectionPlan(planCollection([entry('n1')], ctx()), e2)).results[0].outcome).toBe('installed')
+    let who = 'acc-1'
+    const e3 = env({ serverSays: [['a1', 'subscribed']], saveDataAccess: vi.fn(async () => {}), currentAccount: async () => who })
+    e3.subscribeAll = vi.fn(async () => { who = 'acc-2'; return { items: [{ addonId: 'a1', result: 'subscribed' as const, reason: null }] } })
+    await runCollectionPlan(planCollection([entry('a1')], ctx()), e3)
+    expect(e3.saveDataAccess).not.toHaveBeenCalled()
+    // one by one: the server says the account already had it (created: false) → its choice stays as it was
+    const e4 = env({ mode: 'each', saveDataAccess: vi.fn(async () => {}), subscribeOne: vi.fn(async (id: string) => ({ itemId: id, subscribed: true, created: id !== 'had' })) })
+    const out4 = await runCollectionPlan(planCollection([entry('had'), entry('n1')], ctx()), e4)
+    expect((e4.saveDataAccess as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0].id)).toEqual(['n1'])
+    expect(out4.results.map((r) => [r.addonId, r.outcome])).toEqual([['had', 'installed'], ['n1', 'installed']])
+  })
+
   it('content add-ons (C7): placed in the vault, never installed as a plugin; already there = only subscribed; a failed placement keeps the others', async () => {
     const c = (id: string) => entry(id, {}, { addon: { kind: 'content', parents: [{ id: 'p-tally', name: 'Tally', packageId: 'tally', minVersion: null }] } })
     const plan = planCollection([entry('a1'), c('c-new'), c('c-there'), c('c-fail')], ctx({ content: (id) => (id === 'c-there' ? 'there' : 'absent') }))
@@ -303,5 +328,176 @@ describe('this device\'s record of subscribed collections', () => {
     expect(collectionRecords('acc-1')[0].known).toEqual(['a1', 'gone', 'own', 'a3'])
     forgetCollection('acc-1', 'c1')
     expect(collectionRecords('acc-1')).toEqual([])
+  })
+})
+
+// ── S9: the skip list, the account's subscribed collections, what was seen (C6b) ──
+describe('S9: the capability bit', () => {
+  beforeEach(() => resetSubscriptionsForTest())
+  it('only `collectionSubscriptions: true` on /market/mine counts; read with the own-items answer (one request); a failed read = not known', async () => {
+    routes['GET /market/mine'] = () => ({ status: 200, json: { items: [{ id: 'own1' }], dryRun: true, collectionSubscriptions: true } })
+    expect(await collectionSubsKnown('acc-1')).toBe(true)
+    expect([...(await myItemIdsKnown('acc-1'))!]).toEqual(['own1'])
+    expect(calls.filter((c) => c.path === '/market/mine')).toHaveLength(1)
+    resetSubscriptionsForTest()
+    for (const v of [undefined, 'true', 1, false]) {
+      routes['GET /market/mine'] = () => ({ status: 200, json: { items: [], ...(v === undefined ? {} : { collectionSubscriptions: v }) } })
+      resetSubscriptionsForTest()
+      expect(await collectionSubsKnown('acc-1')).toBe(false)
+      expect(await collectionSubsNow()).toBe(false)
+    }
+    resetSubscriptionsForTest()
+    routes['GET /market/mine'] = () => ({ status: 500, json: {} })
+    expect(await collectionSubsKnown('acc-1')).toBeNull() // not known, which is not "no"
+    expect(await collectionSubsNow()).toBe(false) // right before the one click: the old way
+  })
+  it('right before the one click it is read again (a remembered "yes" is not trusted)', async () => {
+    let on = true
+    routes['GET /market/mine'] = () => ({ status: 200, json: { items: [], ...(on ? { collectionSubscriptions: true } : {}) } })
+    expect(await collectionSubsKnown('acc-1')).toBe(true)
+    on = false
+    expect(await collectionSubsNow()).toBe(false)
+    expect(calls.filter((c) => c.path === '/market/mine')).toHaveLength(2)
+  })
+})
+
+describe('S9: the one click with a skip list', () => {
+  /** A server that takes the skip list (S9) or ignores it (older): the same entries, the same accounts. */
+  function serverEnv(kind: 'S9' | 'old', over: Partial<RunEnv> = {}, says: Record<string, 'subscribed' | 'already' | 'unavailable'> = {}) {
+    const log: string[] = []
+    const sent: Array<string[] | null> = []
+    const e: RunEnv & { log: string[]; sent: Array<string[] | null> } = {
+      account: 'acc-1', currentAccount: async () => 'acc-1', installBase: vi.fn(async () => ({ ok: true })), plugins: () => [tally], mode: 'all',
+      subscribeAll: vi.fn(async (skip: string[] | null) => {
+        sent.push(skip); log.push('POST')
+        const honour = kind === 'S9' && skip
+        const items = Object.entries(says).map(([addonId, r]) => ({ addonId, result: r !== 'subscribed' ? r : honour && skip.includes(addonId) ? 'skipped' as const : r, reason: null }))
+        return { items, ...(honour ? { skipped: items.filter((x) => x.result === 'skipped').length, skipIgnored: skip.filter((x) => !(x in says)) } : {}) } as OneClickAnswer
+      }),
+      subscribeOne: vi.fn(async (id: string) => { log.push(`PUT:${id}`) }),
+      unsubscribe: vi.fn(async (id: string) => { log.push(`DELETE:${id}`) }),
+      install: vi.fn(async (c: MarketCard) => { log.push(`install:${c.id}`); return { ok: true } }),
+      installed: () => false, markHere: vi.fn(), log, sent, ...over,
+    }
+    return e
+  }
+  const entries = () => [entry('a1'), entry('own'), entry('new', {}, { minAppVersion: '99.0.0' }), entry('gone', { available: false, reason: 'unlisted' }), entry('had')]
+  const planOf = () => planCollection(entries(), ctx({ mine: new Set(['own']) }))
+  const says = { a1: 'subscribed', own: 'subscribed', new: 'subscribed', gone: 'unavailable', had: 'already' } as const
+
+  it('the server says it takes one: the skipped entries go with the call and nothing is taken off afterwards', async () => {
+    const e = serverEnv('S9', { takesSkip: async () => true }, says)
+    const out = await runCollectionPlan(planOf(), e)
+    expect(e.sent).toEqual([['own', 'new', 'gone']]) // what this device does not take ("had" is taken: already subscribed)
+    expect(e.log).toEqual(['POST', 'install:a1', 'install:had'])
+    expect(e.unsubscribe).not.toHaveBeenCalled()
+    expect(out.skipSent).toBe(true)
+    expect(out.recorded).toBe(true)
+    expect(out.results.map((r) => [r.addonId, r.outcome])).toEqual([['a1', 'installed'], ['own', 'skipped'], ['new', 'skipped'], ['gone', 'skipped'], ['had', 'installed']])
+  })
+
+  it('no capability (or not asked): no skip list; the skipped ones the server subscribed come off one by one, as before', async () => {
+    for (const takesSkip of [async () => false, undefined]) {
+      const e = serverEnv('old', takesSkip ? { takesSkip } : {}, says)
+      const out = await runCollectionPlan(planOf(), e)
+      expect(e.sent).toEqual([null])
+      expect(e.log).toEqual(['POST', 'DELETE:own', 'DELETE:new', 'install:a1', 'install:had'])
+      expect(out.skipSent).toBe(false)
+    }
+  })
+
+  it('negative control: a skip list sent to an older server is ignored — it subscribes them, and only the sweep takes them off', async () => {
+    const e = serverEnv('old', { takesSkip: async () => true }, says)
+    const out = await runCollectionPlan(planOf(), e)
+    expect(e.sent).toEqual([['own', 'new', 'gone']])
+    expect(e.log).toEqual(['POST', 'DELETE:own', 'DELETE:new', 'install:a1', 'install:had'])
+    expect(out.answer).not.toHaveProperty('skipped')
+  })
+
+  it('an entry the collection gained after the card was drawn is not in the skip list: subscribed by the server, taken off again', async () => {
+    const e = serverEnv('S9', { takesSkip: async () => true }, { ...says, late: 'subscribed' })
+    await runCollectionPlan(planOf(), e)
+    expect(e.log).toEqual(['POST', 'DELETE:late', 'install:a1', 'install:had'])
+  })
+
+  it('a skipped entry the server no longer has (skipIgnored) says so after the run; the capability is asked once, only for the one click', async () => {
+    const takesSkip = vi.fn(async () => true)
+    const { own: _own, ...rest } = says
+    const e = serverEnv('S9', { takesSkip }, rest)
+    const out = await runCollectionPlan(planOf(), e)
+    expect(out.answer?.skipIgnored).toEqual(['own'])
+    expect(out.results.find((r) => r.addonId === 'own')).toMatchObject({ outcome: 'skipped', skip: 'mine', notInCollection: true })
+    expect(out.results.find((r) => r.addonId === 'new')).not.toHaveProperty('notInCollection')
+    expect(takesSkip).toHaveBeenCalledTimes(1)
+    const each = serverEnv('S9', { takesSkip, mode: 'each' })
+    await runCollectionPlan(planCollection([entry('n1')], ctx()), each)
+    expect(takesSkip).toHaveBeenCalledTimes(1) // entry by entry: never asked, never a one click
+    expect(each.subscribeAll).not.toHaveBeenCalled()
+  })
+
+  it('the answer: `skipped` / `skipIgnored` only when the server sent them (no skip list = no new keys)', async () => {
+    expect(parseOneClick({ items: [{ addonId: 'a', result: 'subscribed' }] })).toEqual({ items: [{ addonId: 'a', result: 'subscribed', reason: null }] })
+    expect(parseOneClick({ items: [{ addonId: 'a', result: 'skipped' }, { addonId: 'b', result: 'bogus' }], skipped: 1, skipIgnored: ['x', 7, ''] }))
+      .toEqual({ items: [{ addonId: 'a', result: 'skipped', reason: null }], skipped: 1, skipIgnored: ['x'] })
+    routes['POST /market/collections/c1/subscribe'] = () => ({ status: 200, json: { items: [] } })
+    await subscribeCollection('c1')
+    await subscribeCollection('c1', null)
+    await subscribeCollection('c1', ['a', 'b'])
+    await subscribeCollection('c1', [])
+    expect(calls.map((c) => c.body)).toEqual([undefined, undefined, { skip: ['a', 'b'] }, { skip: [] }])
+  })
+})
+
+describe('S9: the account\'s subscribed collections', () => {
+  const ITEM = (over: Record<string, unknown> = {}) => ({
+    collectionId: 'c1', subscribedAt: '2026-12-11T00:00:00Z', available: true, reason: null,
+    collection: { id: 'c1', name: 'Starter', summary: 'S', owner: 'kai', parentId: 'p-tally', parent: { id: 'p-tally', name: 'Tally', installSlug: 'market-p-tally', packageId: 'tally' } },
+    snapshot: ['a1', 'a2'], seen: ['a1', 'a2'], items: ['a1', 'a2', 'a3'], newItems: ['a3'], ...over,
+  })
+  it('lists them; one that cannot be used keeps its last name, says why, and has no entries (not known, not "none")', async () => {
+    routes['GET /market/subscriptions/collections'] = () => ({ status: 200, json: { items: [
+      ITEM(),
+      ...['deleted', 'parent_gone', 'parent_unavailable', 'parent_closed', 'unlisted', 'rejected'].map((reason, i) => ITEM({ collectionId: `g${i}`, available: false, reason, items: null, newItems: [], collection: { id: `g${i}`, name: `Old ${i}`, summary: '', owner: 'kai', parentId: null, parent: null } })),
+      { bogus: true },
+    ] } })
+    const l = await listSubscribedCollections()
+    expect(l[0]).toEqual({ id: 'c1', subscribedAt: '2026-12-11T00:00:00Z', available: true, reason: null, name: 'Starter', summary: 'S', owner: 'kai', parentId: 'p-tally',
+      parent: { id: 'p-tally', name: 'Tally', installSlug: 'market-p-tally', packageId: 'tally' }, seen: ['a1', 'a2'], items: ['a1', 'a2', 'a3'], newItems: ['a3'] })
+    expect(l.slice(1).map((x) => [x.name, x.available, x.reason, x.items, x.newItems])).toEqual(
+      ['deleted', 'parent_gone', 'parent_unavailable', 'parent_closed', 'unlisted', 'rejected'].map((r, i) => [`Old ${i}`, false, r, null, []]))
+    expect(parseSubscribedCollections({ items: [ITEM({ available: false, reason: null, items: ['a1'], newItems: ['a1'] })] })[0]).toMatchObject({ reason: 'unknown', items: null, newItems: [] })
+    expect(() => parseSubscribedCollections({})).toThrow()
+  })
+
+  it('"N new" = newItems; "Not now" sends everything in it now; after subscribing the new ones: seen + handled, left-to-try-again ones stay new', async () => {
+    const [s] = parseSubscribedCollections({ items: [ITEM({ seen: ['a1', 'gone-meanwhile'], items: ['a1', 'a2', 'a3', 'a4'], newItems: ['a2', 'a3', 'a4'] })] })
+    expect(s.newItems).toHaveLength(3)
+    expect(seenAll(s)).toEqual(['a1', 'a2', 'a3', 'a4'])
+    // a3 failed (to try again); a4 was added after the list was read (not handled): both stay new; order = the collection's
+    expect(seenAfterEach(s, ['a4', 'a1', 'a2', 'a3'], new Set(['a2']))).toEqual(['a1', 'a2'])
+    routes['PUT /market/collections/c1/seen'] = () => ({ status: 200, json: {} })
+    await setCollectionSeen('c1', ['a1', 'a2', 'a1'])
+    expect(calls.at(-1)).toEqual({ path: '/market/collections/c1/seen', method: 'PUT', body: { seen: ['a1', 'a2'] } })
+  })
+
+  it('after the one click with a skip list: the server counted all as seen; ones left to try again and ones the card did not show are not (null = nothing to send)', () => {
+    const answer: OneClickAnswer = { items: ['a1', 'a2', 'late', 'a3'].map((addonId) => ({ addonId, result: 'subscribed' as const, reason: null })) }
+    expect(seenAfterOneClick(answer, new Set(['a1', 'a2', 'a3']), new Set(['a2']))).toEqual(['a1', 'a3'])
+    expect(seenAfterOneClick(answer, new Set(['a1', 'a2', 'late', 'a3']), new Set())).toBeNull()
+  })
+
+  it('unsubscribing from a collection is one DELETE on the collection, never on its add-ons', async () => {
+    routes['DELETE /market/collections/c1/subscription'] = () => ({ status: 200, json: { collectionId: 'c1', subscribed: false, removed: true } })
+    await unsubscribeCollection('c1')
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(['DELETE /market/collections/c1/subscription'])
+  })
+
+  it('a detail\'s entries keep what the server read for the row (touches / absorbedBy) beside the card, only when it sent them', () => {
+    const d = parseCollectionDetail({ id: 'c1', items: [
+      { addonId: 'a1', available: true, item: card('a1'), touches: { code: true }, absorbedBy: [] },
+      { addonId: 'c1', available: true, item: card('c1'), absorbedBy: [] },
+      { addonId: 'a2', available: true, item: card('a2') },
+    ] })
+    expect(d.items.map((e) => e.facts)).toEqual([{ absorbedBy: [], touches: { code: true } }, { absorbedBy: [] }, undefined])
   })
 })

@@ -265,12 +265,17 @@ export function buildAddonRebasePrompt(i: AddonRebasePromptInput): string {
   ].join('\n')
 }
 
-/** 回复最后那一行 `Result: …`(宿主只拿来放进卡面的原因,不当结论)。 */
+/** 回复最后那一行 `Result: …`(宿主只拿来放进卡面的原因,不当结论)。
+ *  整行包在反引号里时去掉包着的那个;句末行内代码的收尾反引号留着(12-11 走查:`指向新命令 \`flashcards-generate\`` 被削成没配对的半个)。 */
 export function parseAddonRebaseResult(reply: string): { outcome: 'adapted' | 'cannot'; text: string } | null {
   const lines = reply.trim().split('\n').reverse()
   for (const l of lines.slice(0, 6)) {
-    const m = /^\s*`?Result:\s*(adapted|cannot adapt)\s*[-–—:]\s*(.{0,300})`?\s*$/i.exec(l)
-    if (m) return { outcome: m[1].toLowerCase() === 'adapted' ? 'adapted' : 'cannot', text: m[2].replace(/`+$/, '').trim() }
+    const m = /^\s*(`?)Result:\s*(adapted|cannot adapt)\s*[-–—:]\s*(.{0,300}?)\s*$/i.exec(l)
+    if (!m) continue
+    let text = m[3]
+    // 包着整行的那个反引号:只在开头有、结尾也有、而且去掉之后反引号成对时才去
+    if (m[1] && text.endsWith('`') && (text.match(/`/g) ?? []).length % 2 === 1) text = text.slice(0, -1)
+    return { outcome: m[2].toLowerCase() === 'adapted' ? 'adapted' : 'cannot', text: text.trim() }
   }
   return null
 }

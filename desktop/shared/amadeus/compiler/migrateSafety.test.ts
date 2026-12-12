@@ -1,6 +1,7 @@
 // 旧格式(v1 侧车 / v2 目录)迁移的数据安全:读不全 ≠ 空。迁移会重写 note.md 并删旧文件,
 // 只要有一块没读到、清单读不了、或旧文件只是 v3 之后的残留,就绝不能拿「空 / 旧」内容盖掉现有正文。
 // 另钉只读加载(persist:false,page:read 走这条):悬停预览 / 模板 / 远程只读通道一个字节都不写。
+import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { loadPage, type CompilerIO } from './page'
 import type { LoadedPage } from './types'
@@ -33,12 +34,6 @@ function memFs(initial: Record<string, string>, broken: string[] = []) {
       const names = new Set<string>()
       for (const k of [...files.keys(), ...broken]) if (k.startsWith(pre)) names.add(k.slice(pre.length).split('/')[0])
       return [...names]
-    },
-    removeDir: async (rel) => {
-      for (const k of [...files.keys()]) if (k.startsWith(`${rel}/`)) {
-        deletes.push(k)
-        files.delete(k)
-      }
     },
   }
   return { io, files, writes, deletes }
@@ -370,4 +365,53 @@ describe('Codex 复评返修', () => {
     expect(fs.writes).toEqual([])
     expect(fs.deletes).toEqual([])
   })
+})
+
+const legacyFixture = (v2: boolean, count: number) => {
+  const meta = v2 ? 'note.amadeus/index.json' : '.note.amadeus.json'
+  const ids = Array.from({ length: count }, (_, i) => 'b_' + (100 + i))
+  const block = (id: string) => v2 ? 'note.amadeus/' + id + '.block.md' : '.note.' + id + '.md'
+  const files: Record<string, string> = { 'note.md': foreignNote,
+    [meta]: JSON.stringify({ blocks: Object.fromEntries(ids.map(id => [id, { type: 'markdown' }])) }) }
+  for (const id of ids) files[block(id)] = 'old body ' + id
+  return { files, ids, block, meta }
+}
+
+it('5f69f6699 / 600b9595c / 733d4bd2b • incomplete and read-only legacy opens preserve every file, and recovery imports all blocks', async () => {
+  await fc.assert(fc.asyncProperty(fc.boolean(), fc.integer({ min: 2, max: 5 }), fc.nat(),
+    fc.constantFrom('missing', 'io', 'manifest', 'extra', 'path', 'readonly'), async (v2, n, k, fault) => {
+      const { files, ids, block, meta } = legacyFixture(v2 || fault === 'path', n)
+      const name = block(ids[k % n])
+      const before = { ...files }
+      if (fault === 'missing') delete before[name]
+      if (fault === 'manifest') before[meta] = '{'
+      if (fault === 'extra') before[block('b_extra')] = 'outside manifest'
+      if (fault === 'path') before[meta] = JSON.stringify({ blocks: { '../name': {} } })
+      const disk = memFs(before, fault === 'io' ? [name] : [])
+      await loadPage(disk.io, 'note.md', NOW, { persist: fault !== 'readonly' })
+      expect(Object.fromEntries(disk.files)).toEqual(before)
+      expect([disk.writes, disk.deletes]).toEqual([[], []])
+      const recovered = memFs(files)
+      const page = await loadPage(recovered.io, 'note.md', NOW)
+      for (const id of ids) {
+        expect(text(page)).toContain(files[block(id)])
+        expect(recovered.files.get('note.md')).toContain(files[block(id)])
+      }
+    }), { seed: 21112026, numRuns: 60 })
+})
+
+it('203a6f2af / 524f970db • newer schemas win over complete stale sidecars even without a legacy page ID', async () => {
+  await fc.assert(fc.asyncProperty(fc.boolean(), fc.boolean(), fc.integer({ min: 4, max: 9 }), fc.nat(),
+    async (v2, hasId, major, n) => {
+      const { files } = legacyFixture(v2, 2)
+      const body = 'current ' + n
+      files['note.md'] = ['---', ...(hasId ? ['amadeus_page: pg_current'] : []),
+        'amadeus_schema: amadeus.page/' + major, 'amadeus_layout: {"v":4,"rows":[]}', '---', body].join('\n')
+      const disk = memFs(files)
+      const page = await loadPage(disk.io, 'note.md', NOW, { createIfMissing: false })
+      expect(Object.fromEntries(disk.files)).toEqual(files)
+      expect([disk.writes, disk.deletes]).toEqual([[], []])
+      expect(text(page)).toContain(body)
+      expect(page.manifest.id).toBeTruthy()
+    }), { seed: 30112026, numRuns: 40 })
 })

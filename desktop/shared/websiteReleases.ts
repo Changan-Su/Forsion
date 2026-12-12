@@ -40,6 +40,12 @@ export function compareVersions(a: string, b: string): number {
   return parts(a) - parts(b)
 }
 
+// The renderer promotes a lone H1 to the article title, leaving no body.
+export function hasReleaseBody(raw?: string): boolean {
+  const value = raw?.trim()
+  return !!value && !/^#[ \t]+[^\n]+$/.test(value)
+}
+
 export interface WhatsNewEntry {
   version: string
   /** Editorial label only; updater identity and website anchors remain real versions. */
@@ -73,14 +79,23 @@ export function buildWhatsNewEntries(input: {
   const map = new Map<string, WhatsNewEntry>()
   const flags = (v: string) => ({ isNew: !!installed && compareVersions(v, installed) > 0, installed: v === installed })
   for (const r of input.website ?? []) {
-    map.set(r.version, { version: r.version, date: r.date, markdown: r.markdown[locale] ?? r.markdown[other], scope: r.scope[locale] ?? r.scope[other], ...flags(r.version) })
+    map.set(r.version, { version: r.version, date: r.date, markdown: r.markdown[locale] || r.markdown[other], scope: r.scope[locale] ?? r.scope[other], ...flags(r.version) })
   }
   for (const c of input.changelog) {
-    if (!articleVersion(c.version) || map.has(c.version)) continue // Unreleased 不是版本
+    if (!articleVersion(c.version)) continue
+    const existing = map.get(c.version)
+    if (existing) {
+      if (!hasReleaseBody(existing.markdown)) existing.lines = c.lines
+      continue
+    }
     map.set(c.version, { version: c.version, date: c.date, lines: c.lines, ...flags(c.version) })
   }
   const u = input.update
-  if (u?.version && articleVersion(u.version) && !map.has(u.version)) map.set(u.version, { version: u.version, date: '', notes: u.notes, ...flags(u.version) })
+  if (u?.version && articleVersion(u.version)) {
+    const entry = map.get(u.version)
+    if (!entry) map.set(u.version, { version: u.version, date: '', notes: u.notes, ...flags(u.version) })
+    else if (!hasReleaseBody(entry.markdown) && !entry.lines?.length) entry.notes = u.notes
+  }
   // The 2.13.6 article/changelog is the consolidated 2.13.5 + 2.13.6 edition.
   // Keep its numeric identity for sorting/update actions; a cached 2.13.5 post must not duplicate it.
   const combined = map.get('2.13.6')
@@ -95,9 +110,9 @@ export function buildWhatsNewEntries(input: {
   if (combined2141 && (combined2141.markdown || combined2141.lines?.length)) {
     combined2141.displayVersion = '2.14.0–2.14.1'
     combined2141.installed ||= installed === '2.14.0'
-    if (!combined2141.markdown) {
+    if (!hasReleaseBody(combined2141.markdown)) {
       const previous = input.changelog.find(c => c.version === '2.14.0')
-      combined2141.lines = [...combined2141.lines!, ...(previous?.lines ?? [])]
+      combined2141.lines = [...(combined2141.lines ?? []), ...(previous?.lines ?? [])]
     }
     map.delete('2.14.0')
   }

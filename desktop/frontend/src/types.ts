@@ -10,7 +10,7 @@ import type { LocalUnitsApi } from '../../shared/localUnits'
 export type { DesktopPermissionId, DesktopPermissionRequestOptions, DesktopPermissionsSnapshot, DesktopPermissionState } from '../../shared/desktopPermissions'
 import type { MuseTodoEvidence } from '../../../tangu-agent/src/contracts/clientTypes'
 // 核心插件化第 2b 步:与 Tangu 共用的数据形状搬进了契约(tangu-agent/src/contracts/clientTypes.ts),这里原样转出,宿主的 import 方不动。
-export type { ThinkingLevel, DefaultModelSlot, VisionMode, TanguDesktopConfig, AgentRunEvent, SubChatSeg, SubChat, SessionRecord, PendingApprovalInfo, HistorianActivityItem, AutomationActionSpec, AutomationWhere, MuseTriggerInfo, AgentScheduleEntry, TeamDef, NormalAgentDef, StandInInfo, BuiltinUpdate, BuiltinUpdateField, AgentConfig, ChannelKind, WorkspaceDescriptor, MessageRecord, FailedRunRecord, ModelInfo, ModelsResponse, ProviderQuota, ProjectSettings, ProjectDocInfo, ProjectSkillInfo, ProjectPlanInfo, GitRemoteInfo, GitCommitInfo, GitChangeInfo, GitSummary, GitIdentity, ProjectContext, ProjectRepoInfo, ProjectMemoryView, ProjectMemoryOrganizeOutcome, SkillInfo, SkillCatalogEntry, ToolsResponse, WorkspaceFileMeta, Attachment, DisplayFile, CtxInfo, ToolEvent, MsgSeg, ApprovalRequest, AnswerBy, ApprovalBrowser, ApprovalRemote, ApprovalReason, ApprovalPreviewI18n, InquiryRequest, MuseTodoEvidence, MuseTodoEvidenceKind, SketchItem, TodoItem, TeamWork, LiveWait, UiMessage, BackendStatusInfo, StoredDesktopConfig, UnitInfo } from '../../../tangu-agent/src/contracts/clientTypes'
+export type { ThinkingLevel, DefaultModelSlot, VisionMode, TanguDesktopConfig, AgentRunEvent, SubChatSeg, SubChat, SessionRecord, PendingApprovalInfo, HistorianActivityItem, AutomationActionSpec, AutomationWhere, MuseTriggerInfo, AgentScheduleEntry, TeamDef, NormalAgentDef, StandInInfo, BuiltinUpdate, BuiltinUpdateField, AgentConfig, ChannelKind, WorkspaceDescriptor, MessageRecord, FailedRunRecord, UIStateSeenRecord, ModelInfo, ModelsResponse, ProviderQuota, ProjectSettings, ProjectDocInfo, ProjectSkillInfo, ProjectPlanInfo, GitRemoteInfo, GitCommitInfo, GitChangeInfo, GitSummary, GitIdentity, ProjectContext, ProjectRepoInfo, ProjectMemoryView, ProjectMemoryOrganizeOutcome, SkillInfo, SkillCatalogEntry, ToolsResponse, WorkspaceFileMeta, Attachment, DisplayFile, CtxInfo, ToolEvent, MsgSeg, ApprovalRequest, AnswerBy, ApprovalBrowser, ApprovalRemote, ApprovalReason, ApprovalPreviewI18n, InquiryRequest, MuseTodoEvidence, MuseTodoEvidenceKind, SketchItem, TodoItem, TeamWork, LiveWait, UiMessage, BackendStatusInfo, StoredDesktopConfig, UnitInfo } from '../../../tangu-agent/src/contracts/clientTypes'
 export { THINKING_LEVELS, isHomeSession, SHOW_SYSTEM_PROMPT_KEY, isTeamImageAvatar, isIndependentOrbitConfig, CLOUD_WORKSPACE_KEY, ROOTLESS_WORKSPACE_KEY, DEFAULT_LOCAL_WORKSPACE_KEY, DEFAULT_CLOUD_PROJECT, cloudProjectKey, sessionWorkspaceKey, isProjectIconFile } from '../../../tangu-agent/src/contracts/clientTypes'
 import type { AgentScheduleEntry, AutomationActionSpec, AutomationWhere, BackendStatusInfo, MuseTriggerInfo, StoredDesktopConfig, UnitInfo } from '../../../tangu-agent/src/contracts/clientTypes'
 
@@ -89,6 +89,8 @@ export interface MuseConfig {
   mode?: 'ask' | 'agent' | 'auto'
   /** 心跳间隔(分钟;0=只按日程/规则醒来)。2026-09-11 由小时改分钟;旧引擎仍回 heartbeatHours,读端 ×60 兜底。 */
   heartbeatMinutes?: number
+  cacheKeepalive?: boolean
+  cacheKeepaliveMinutes?: number
   /** @deprecated 旧引擎字段(小时),只读不写。 */
   heartbeatHours?: number
   /** 通知策略:immediate=逐条进收件箱 / digest=只发日报。 */
@@ -199,6 +201,24 @@ export interface MuseStatusInfo {
 
 /** Muse Space「今日简报」的布局协议(引擎与宿主共用一份契约,见 tangu-agent/src/contracts/museSpace.ts)。 */
 export type { MuseSpaceView, MusePlacementOp, MuseSpaceCard, MuseCardRef, MuseBuiltinCard, MuseSpaceProposal } from '../../../tangu-agent/src/contracts/museSpace'
+export interface MuseUsageStats {
+  calls: number
+  input: number
+  output: number
+  reportedInput: number
+  cached: number
+}
+export interface MuseRuntimeRound {
+  startedAt: number
+  endedAt: number | null
+  status: string
+  model: string | null
+  trigger: 'heartbeat' | 'rule' | 'schedule' | 'manual' | 'unknown'
+  settings: Pick<MuseConfig, 'mode' | 'heartbeatMinutes' | 'cacheKeepalive' | 'cacheKeepaliveMinutes'> | null
+  run: MuseUsageStats
+  keepalive: MuseUsageStats
+  lastRefreshAt: number | null
+}
 /** GET /agent/special/muse/rounds 的一行(面板「最近几轮」,2026-11-08)。trigger = 引擎 cycleTrigger 的原串:
  *  manual / heartbeat / rule:<id>+<id> / schedule:<名字>+<名字>;升级前跑的轮次没记 → null。 */
 export interface MuseRoundInfo {
@@ -461,6 +481,8 @@ export type { WebsiteRelease }
 
 /** 应用内自动更新状态(electron-updater 经 'updater:status' 广播;mac 仅检测)。 */
 export interface UpdaterStatusInfo {
+  /** APK version without enabling desktop-only appVersion capabilities. */
+  installedVersion?: string
   phase: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error' | 'unsupported'
   version?: string
   releaseNotes?: string
@@ -799,6 +821,8 @@ declare global {
       getUpdateRegion?(): Promise<boolean | null>
       /** 下载中换到另一边。 */
       switchUpdateSource?(): Promise<boolean>
+      /** One browser handoff for the checked Android version. Does not change source preferences. */
+      openApkUpdate?(version: string, source: 'auto' | 'website' | 'github'): Promise<boolean>
       /** mac:在浏览器里开这一版 .dmg 的下载链接。 */
       openUpdateInstaller?(): Promise<boolean>
       /** What's new 弹窗正文:官网更新动态的已发布快照;拿不到 = null(退回打包的 CHANGELOG)。 */
@@ -863,6 +887,14 @@ declare global {
       /** 拓展自带的样例跑一轮(主进程排队、在样例自己的沙箱槽位里跑;回的东西用 shared/addonSamples.ts 的 parseAddonSampleRun 规整)。
        *  没有这座桥(网页 / 手机 / 旧壳)= 不跑也不扣着拓展。 */
       addonsRunSamples?(req: { folder: string; id: string; version: string; baseVersion: string; baseData: boolean; bases?: { id: string; version: string }[]; baseDataBy?: Record<string, boolean> }): Promise<unknown>
+      /** 「已并入原版」(插件拓展 C5):主进程现读两份 manifest、现算拓展的文件夹摘要。回 AbsorbCheck(electron/addonAbsorbs.ts),只有主窗调。 */
+      addonsAbsorbs?(req: { base: string; addon: string }): Promise<unknown>
+      /** 拓展读原插件另存数据的用户选择(插件拓展 C3):形状见 amadeus/plugins/addons/dataAccess.ts。 */
+      addonDataAccess?: {
+        get(): Promise<unknown>
+        set(addonId: string, patch: Record<string, boolean | null> | null): Promise<unknown>
+        onChanged(cb: (r: unknown) => void): () => void
+      }
       /** 让 Tangu 适配(插件拓展第 2 期第 6 步):形状见 amadeus/plugins/addons/rebase.ts。 */
       addonsRebase?: {
         list(): Promise<unknown>

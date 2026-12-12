@@ -110,4 +110,12 @@ describe('parseAddonRebaseResult', () => {
     expect(parseAddonRebaseResult('`Result: cannot adapt - the export feature is gone`')).toEqual({ outcome: 'cannot', text: 'the export feature is gone' })
     expect(parseAddonRebaseResult('no marker')).toBeNull()
   })
+
+  it('句末的行内代码保留收尾反引号;整行包在反引号里只去包着的那个(12-11 走查)', () => {
+    expect(parseAddonRebaseResult('Result: adapted - 已将生成后提示 hook 指向新命令 `flashcards-generate`'))
+      .toEqual({ outcome: 'adapted', text: '已将生成后提示 hook 指向新命令 `flashcards-generate`' })
+    expect(parseAddonRebaseResult('`Result: adapted - moved to `flashcards-generate``')).toEqual({ outcome: 'adapted', text: 'moved to `flashcards-generate`' })
+    expect(parseAddonRebaseResult('`Result: cannot adapt - `export` is gone`')).toEqual({ outcome: 'cannot', text: '`export` is gone' })
+    expect(parseAddonRebaseResult('Result: adapted - kept `a` and `b`  ')).toEqual({ outcome: 'adapted', text: 'kept `a` and `b`' })
+  })
 })

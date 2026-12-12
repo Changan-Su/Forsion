@@ -140,11 +140,31 @@ describe('样例运行器', () => {
     expect(fake.log[1]).toBe(`start ${join(sandboxPaths(home, 'flashcards-next', 'samples').root, 'pkg', 'flashcards-next')}`)
   })
 
+  it('C3:商店来的拓展按主进程那份用户选择(给 → 给;没表态 / 不给 / 读不出 → 不给);渲染层说不给照样不给;手装的拓展给了也不算', async () => {
+    const ADDON = 'market-5d5d5d5d-4b6a-4c3e-9f1a-2d5b8e6a0c41'
+    const home = tmp(); installBase(home)
+    const d = join(home, 'plugins', ADDON)
+    mkdirSync(d, { recursive: true })
+    writeFileSync(join(d, 'manifest.json'), JSON.stringify({ id: 'flashcards-next', name: 'Next review', version: '0.2.0', main: 'main.js', apiVersion: 2, extends: { id: 'flashcards' }, samples: 'samples.json' }))
+    writeFileSync(join(d, 'main.js'), ''); writeFileSync(join(d, 'samples.json'), JSON.stringify(CASES))
+    const req: AddonSampleRequest = { folder: ADDON, id: ADDON, version: '0.2.0', baseVersion: '2.0.0', baseData: true }
+    const starts: unknown[] = []
+    for (const [answer, asked] of [[true, true], [undefined, true], [false, true], [true, false]] as const) {
+      const fake = fakeSandbox(home)
+      const r = createAddonSampleRunner({ sandbox: fake.sandbox, forsionHome: () => home, addonsEnabled: () => true, copyPackage: copy, log: () => {}, dataGrant: async (a, b) => (a === ADDON && b === 'flashcards' ? answer : undefined) })
+      expect(await r.run({ ...req, baseData: asked })).toEqual({ result: 'passed', cases: 2 })
+      starts.push(fake.starts[0].opts)
+    }
+    expect(starts).toEqual([{ baseData: true }, { baseData: false }, { baseData: false }, { baseData: false }])
+    // 手装的拓展(不是 market-…):主进程的选择不管它,照旧不给
+    expect(await installedAddonBaseDataGrant('flashcards', 'flashcards-next', async () => true)).toBe(false)
+    expect(await installedAddonBaseDataGrant('server-admin', ADDON, async () => true)).toBe(false) // 封存
+  })
   it('读原插件数据的闸只能被渲染层收窄:请求里带 baseData: true,沙箱照样按主进程的结论(装在 plugins/ 里的不是开发副本 → 不给)起(12-09 Codex)', async () => {
     const home = tmp(); installBase(home); const req = installAddon(home)
     const fake = fakeSandbox(home)
     const { r } = runner(home, fake)
-    expect(installedAddonBaseDataGrant('flashcards')).toBe(false)
+    expect(await installedAddonBaseDataGrant('flashcards')).toBe(false)
     expect(await r.run({ ...req, baseData: true })).toEqual({ result: 'passed', cases: 2 })
     expect(await r.run({ ...req, baseData: 'yes' as unknown as boolean })).toEqual({ result: 'passed', cases: 2 })
     expect(fake.starts.map((x) => x.baseData)).toEqual([false, false])
@@ -291,7 +311,7 @@ describe('样例运行器 · 适配拓展', () => {
 
   it('过了:两个原插件都核过版本、起来后按包名核 status.addons;闸逐个收窄(请求说给,主进程不给),baseData = 第一个那一项;日志写两个版本', async () => {
     const { home, req } = setup()
-    expect(installedAddonBaseDataGrant('reading-log')).toBe(false)
+    expect(await installedAddonBaseDataGrant('reading-log')).toBe(false)
     const fake = fakeSandbox(home, { status: { addon: null, addons: [...BOTH.addons].reverse() } }) // 不按下标:倒着报也认
     const { r, logs } = runner(home, fake)
     expect(await r.run({ ...req, baseData: true, baseDataBy: { flashcards: true, 'reading-log': true } })).toEqual({ result: 'passed', cases: 2 })

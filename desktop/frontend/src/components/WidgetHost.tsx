@@ -1,9 +1,9 @@
 // 小组件(对话里做出来的卡)的宿主:对话卡头第二行(版本 · 归属 · 三个去处)+ 卡片区 / 仪表盘 / 主页按 id 画同一份原件。
 // 这一版只开原生文档型;网页型三个去处灰着,只在对话里用(卡内 WebRTC 外泄,要等隔离方案)。
-// 界面状态(滑杆、勾选、按钮改过的值)按小组件 id 存本机一份,四处共用、换版本不清。
+// 界面状态(滑杆、勾选、按钮改过的值)按小组件 id 存本机一份,四处共用、换版本不清;形状变了的字段(数值↔选项、选项集、初值类型)按新版初值显示,不按名沿用(#1091)。
 import { useState } from 'react'
 import { Check, Ellipsis, House, LayoutDashboard, LayoutGrid, PanelRight } from 'lucide-react'
-import { validateUIDocument, type UIDocument } from '../../../../tangu-agent/src/contracts/intelligentUi'
+import { readUIDocument, type UIDocument } from '../../../../tangu-agent/src/contracts/intelligentUi'
 import type { ToolEvent } from '../../../../tangu-agent/src/contracts/clientTypes'
 import { readTanguIntelligentUi } from '../amadeus/plugins/tanguSeam'
 import { ContextMenu, type CtxMenu } from './RightPanel'
@@ -64,7 +64,7 @@ export function useWidgetOwner(w: Pick<WidgetOriginal, 'scope' | 'agentSlug'> | 
 const rowsOf = (w: WidgetOriginal): WidgetRecordRow[] => (w.records.status === 'ok' ? w.records.rows : [])
 
 function docOf(w: WidgetOriginal): UIDocument | null {
-  try { return validateUIDocument(JSON.parse(w.content)) } catch { return null }
+  try { return readUIDocument(JSON.parse(w.content)) } catch { return null }
 }
 
 // ── 对话卡头第二行 ──
@@ -134,13 +134,13 @@ export function WidgetMeta({ saved, html, deleted, sessionSlug }: { saved: Saved
 
 /** 对话里的 intelligent_ui 调用:存成了小组件的,标题下多一行卡头;同一张改过几版,只有最新那次是活的,之前的压成一行。
  *  生成中与存好后是同一棵树(#1090 07a):结果回来才认出小组件,换一棵树会把生成中改过的值、焦点和选区都扔掉。 */
-export function ChatIntelligentUi({ event, live, stateScope, onAsk, sessionId }: { event: ToolEvent; live: boolean; stateScope?: string; onAsk?: (text: string) => void; sessionId?: string }): React.JSX.Element {
+export function ChatIntelligentUi({ event, live, stateScope, onAsk, onCompose, sessionId, messageId }: { event: ToolEvent; live: boolean; stateScope?: string; onAsk?: (text: string) => void; onCompose?: (text: string) => void; sessionId?: string; messageId?: string }): React.JSX.Element {
   const saved = event.done && !event.isError && currentPlatform() === 'desktop' ? savedWidgetOf(event.result) : null
   if (!readTanguIntelligentUi()) return <></> // 只在 Tangu 的对话里用到,Tangu 激活时已交出渲染件
-  return <ChatWidgetCall event={event} live={live} onAsk={onAsk} saved={saved} sessionId={sessionId} stateScope={stateScope} />
+  return <ChatWidgetCall event={event} live={live} onAsk={onAsk} onCompose={onCompose} saved={saved} sessionId={sessionId} messageId={messageId} stateScope={stateScope} />
 }
 
-function ChatWidgetCall({ event, live, onAsk, saved, sessionId, stateScope }: { event: ToolEvent; live: boolean; onAsk?: (text: string) => void; saved: SavedWidget | null; sessionId?: string; stateScope?: string }): React.JSX.Element {
+function ChatWidgetCall({ event, live, onAsk, onCompose, saved, sessionId, messageId, stateScope }: { event: ToolEvent; live: boolean; onAsk?: (text: string) => void; onCompose?: (text: string) => void; saved: SavedWidget | null; sessionId?: string; messageId?: string; stateScope?: string }): React.JSX.Element {
   const { t } = useI18n()
   const st = useWidget(saved?.id)
   const [peek, setPeek] = useState(false)
@@ -167,7 +167,7 @@ function ChatWidgetCall({ event, live, onAsk, saved, sessionId, stateScope }: { 
   // 存好后状态改存小组件自己的键(卡片区 / 仪表盘共用);生成中改过的那几项由 NativeDocument 交接过去。
   return (
     <div data-widget-id={saved?.id} data-widget-live={saved ? '' : undefined}>
-      <IntelligentUi event={event} live={live} onAsk={onAsk} records={records} stateScope={stateScope} stateKey={saved ? widgetStateKey(saved.id) : undefined}
+      <IntelligentUi event={event} live={live} onAsk={onAsk} onCompose={onCompose} actionScope={sessionId} records={records} stateScope={stateScope} stateKey={saved ? widgetStateKey(saved.id) : undefined} sessionId={sessionId} messageId={saved ? undefined : messageId}
         head={saved ? <WidgetMeta saved={saved} html={false} deleted={!!latest?.deletedAt} sessionSlug={sessionSlug} /> : undefined} />
     </div>
   )
@@ -203,7 +203,7 @@ export function WidgetHost({ id, onRemove, titled }: { id: string; onRemove?: ()
   if (!doc || !NativeDocument) return <WidgetPlaceholder kind="unreadable" id={id} />
   return (
     <div className={`wgt-host${titled ? ' wgt-titled' : ''}`} data-widget-id={id}>
-      <NativeDocument key={`${id}:${w.rev}`} doc={doc} complete live={false} stateKey={widgetStateKey(id)} records={rowsOf(w)} />
+      <NativeDocument key={`${id}:${w.rev}`} doc={doc} complete live={false} stateKey={widgetStateKey(id)} contentRevision={w.rev} records={rowsOf(w)} />
       {w.records.status === 'error' && <div className="wgt-note">{t('widget.recordsUnreadable')}</div>}
     </div>
   )

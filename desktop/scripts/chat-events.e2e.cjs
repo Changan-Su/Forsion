@@ -956,7 +956,8 @@ async function main() {
       update: document.querySelector('[data-inquiry-update]')?.textContent || '',
       bubble: [...document.querySelectorAll('.t2-user')].some((b) => (b.textContent || '').includes('inquiry_update')),
     }))
-    check('PQ2 答案到了是一行通知(你答了「冲突副本放哪?」.conflicts/),不是用户气泡;托盘清空', /你答了「冲突副本放哪\?」/.test(qfin.update) && /\.conflicts\//.test(qfin.update) && !qfin.bubble && qfin.tray === 0, JSON.stringify(qfin))
+    // 12-11 起答案画成你的气泡(引用行「回答：问题」+ 气泡里只有答案);bubble 仍断言原始 <inquiry_update> 文本没漏进气泡
+    check('PQ2 答案到了画成你的回答气泡(回答：冲突副本放哪? / .conflicts/),原始标记不漏;托盘清空', /回答：冲突副本放哪\?/.test(qfin.update) && /\.conflicts\//.test(qfin.update) && !qfin.bubble && qfin.tray === 0, JSON.stringify(qfin))
     await inputTa.click().catch(() => {})
     await inputTa.fill('').catch(() => {})
     await win.keyboard.press('ArrowUp')

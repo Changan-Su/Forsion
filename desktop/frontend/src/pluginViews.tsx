@@ -96,6 +96,10 @@ export const PluginViewHost: React.FC<ViewProps & { def: ViewContribution; plugi
     const check = (): void => { if (!alive) throw new Error('View has been disposed') }
     const kind = windowKind()
     const floated = floatSurface.current
+    const liveParams = (): Record<string, unknown> => {
+      const { leaf, params } = current.current
+      return leaf.preview ? leaf.params : useWorkspace.getState().leafById(leaf.id)?.params ?? params
+    }
     const isMini = kind === 'mini' || floated?.form === 'mini'
     const isFloating = !isMini && (kind === 'floating' || !!el.closest('.floating-panel-window') || !!floated)
     // 记下「用户刚在这个插件的视图里点过 / 按过键」(捕获阶段、只认 isTrusted):ctx.agent.updateTodo 的手势闸只认它
@@ -143,8 +147,8 @@ export const PluginViewHost: React.FC<ViewProps & { def: ViewContribution; plugi
         onLayout: (listener) => { check(); const off = geometry.subscribe(value => { if (alive) listener(value) }); layoutSubscriptions.add(off); return () => { off(); layoutSubscriptions.delete(off) } },
         // pip(Computer Use 悬浮小画面)排第一:那扇窗也算卫星窗,但视图要画紧凑卡
         extendView, surface: kind === 'pip' ? 'pip' : isMini ? 'mini' : isFloating ? 'floating' : 'main',
-        getParams: () => { check(); return { ...(useWorkspace.getState().leafById(current.current.leaf.id)?.params ?? current.current.params) } },
-        setParams: (patch) => { check(); current.current.leaf.setParams({ ...(useWorkspace.getState().leafById(current.current.leaf.id)?.params ?? current.current.params), ...patch }) },
+        getParams: () => { check(); return { ...liveParams() } },
+        setParams: (patch) => { check(); current.current.leaf.setParams({ ...liveParams(), ...patch }) },
         setCompanionsVisible: (visible) => { check(); if (kind === 'main' && !isFloating && !isMini) setPluginCompanions(pluginId, current.current.leaf.id, def, visible) },
         close: () => { check(); current.current.leaf.close() },
         onParamsChanged: (listener) => { check(); listeners.current.add(listener); return () => { listeners.current.delete(listener) } },

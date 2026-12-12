@@ -14,6 +14,7 @@ import { fileViewKey, readFileView, writeFileView } from '../../lib/fileViewMemo
 
 import { usePluginStore } from '../../plugins/pluginStore'
 import { XUAN_ID } from './xuanSource'
+import type { ShellProps } from './boardShell'
 declare global {
   interface Window {
     EXCALIDRAW_ASSET_PATH?: string
@@ -40,14 +41,14 @@ registerMessages({
 /** preview:Desk 磁贴 / 笔记卡片的只读缩略(整张适配、引擎界面全收);同样一笔不写。
  *  chrome:交给 Xuan 的界面档(笔记卡片编辑态 = 'embed');不传 = 引擎缺省(整套)。
  *  rememberViewport=false:不读也不写 fileViewMemory 的视口(笔记卡片每次从整张适配开始)。 */
-export function ExcalidrawEmbed({ target, pagePath, readOnly = false, preview = false, chrome, rememberViewport = true }: {
+export function ExcalidrawEmbed({ target, pagePath, readOnly = false, preview = false, chrome, rememberViewport = true, ...shell }: {
   target: string
   pagePath: string
   readOnly?: boolean
   preview?: boolean
   chrome?: 'full' | 'embed'
   rememberViewport?: boolean
-}): React.JSX.Element {
+} & ShellProps): React.JSX.Element {
   const disabled = usePluginStore(s => s.disabledIds.includes(XUAN_ID))
   const entry = useDrawStore((s) => s.entries[fileReferenceKey(pagePath, target)])
   const generation = useDrawStore((s) => s.gen)
@@ -81,13 +82,13 @@ export function ExcalidrawEmbed({ target, pagePath, readOnly = false, preview = 
       </div>
     )
   }
-  return <Board key={`${generation}:${entry.identity ?? target}`} target={entry.identity ?? fileReferenceKey(pagePath, target)} settings={entry.settings} context={pagePath === entry.path ? '' : pagePath} generation={generation} readOnly={readOnly || preview} preview={preview} chrome={chrome} rememberViewport={rememberViewport} />
+  return <Board key={`${generation}:${entry.identity ?? target}`} target={entry.identity ?? fileReferenceKey(pagePath, target)} settings={entry.settings} context={pagePath === entry.path ? '' : pagePath} generation={generation} readOnly={readOnly || preview} preview={preview} chrome={chrome} rememberViewport={rememberViewport} {...shell} />
 }
 
 /** 只在 entry 成 ok 后挂载,好把 initialData 一次性定种:<Excalidraw> 挂载后自持编辑态,
  *  initialData 之后再变它也不看。种子必须取 seedFor(最新落盘态,含防抖窗内的 pending)——
  *  取初次载入的旧 scene 就是「白板关掉重开回到旧内容」,旧种子再画一笔还会盖掉磁盘新内容。 */
-function Board({ target, settings, context, generation, readOnly = false, preview = false, chrome, rememberViewport = true }: {
+function Board({ target, settings, context, generation, readOnly = false, preview = false, chrome, rememberViewport = true, ...shell }: {
   target: string
   settings: BoardSettings
   context: string
@@ -96,7 +97,7 @@ function Board({ target, settings, context, generation, readOnly = false, previe
   preview?: boolean
   chrome?: 'full' | 'embed'
   rememberViewport?: boolean
-}): React.JSX.Element {
+} & ShellProps): React.JSX.Element {
   const owner = useRef({})
   const [seed] = useState(() => useDrawStore.getState().seedFor(target) ?? {})
   const [initialTools] = useState(() => useDrawStore.getState().toolsFor(target))
@@ -126,6 +127,7 @@ function Board({ target, settings, context, generation, readOnly = false, previe
           settings={settings}
           viewMode={readOnly}
           preview={preview}
+          {...shell}
           {...(chrome ? { chrome } : {})}
           onSettings={(patch) => { if (!readOnly && useDrawStore.getState().gen === generation) void useDrawStore.getState().setSettings(target, patch) }}
           onSceneChange={(readScene, penDown) => {

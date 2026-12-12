@@ -55,7 +55,7 @@ export function useSpaceAmbient(): void {
   const space = useSpaceStore((s) => s.activeSpaceId)
   useEffect(() => () => clearPalette(), [])
   useEffect(() => {
-    if (lang !== 'lovable' || !glass || !ambient) { clearPalette(); return }
+    if ((lang !== 'lovable' && lang !== 'genesis-2') || !glass || !ambient) { clearPalette(); return }
     const root = document.documentElement
     let disposed = false
     let running = false

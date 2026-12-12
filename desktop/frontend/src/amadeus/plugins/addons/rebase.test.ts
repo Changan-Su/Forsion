@@ -6,13 +6,19 @@
  *  ③ 结局 → 信:少了几处写进标题;说过的不再说;
  *  ④ 换上 / 换回时的本机记录:换回只写这个拓展的那几种 key(别的拓展同前缀的、别的命名空间的不碰);
  *  ⑤ 模型够不到「换上」:不是工具、不是命令、不在 ctx 里;唯一的调用方是收件箱卡;主进程只收主窗(静态核对,自带负对照)。
+ *  ⑦ 换上后的再体检等拓展和原插件的 setup 都落定才判过(第 2 期第 7 步);⑧ 信发不出去时按 1 / 2 / 4 / 8 分钟再试(第 2 期第 7 步)。
  */
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AmadeusPlugin } from '../types'
-import { addonRebaseReason, parseAddonRebaseRequest, type RebaseJobView } from './rebaseState'
-import { addonRebaseSessionConfig, rebaseNotice, rebaseNoticeKind } from './rebase'
+import { addonRebaseReason, parseAddonRebaseRequest, useAddonRebase, type RebaseJobView } from './rebaseState'
+import { addonRebaseSessionConfig, addonSetupUnsettled, notifyAll, postCheckAddon, rebaseNotice, rebaseNoteText, rebaseNoticeKind, resetAddonRebaseForTest, type PostCheckIo } from './rebase'
+import { postInboxMessage } from '../../../services/backendService'
+import { useApp } from '../../../stores/appStore'
+
+// ⑧ 只换掉发信这一个出口(引擎 / 云端收件箱),别的照真的走
+vi.mock('../../../services/backendService', async (orig) => ({ ...(await orig<typeof import('../../../services/backendService')>()), postInboxMessage: vi.fn() }))
 import { sanitizeExtends } from '../../../../../shared/amadeus/ipc'
 import { extendsEntries } from '../../../../../../tangu-agent/src/contracts/addonRebase'
 import { stickyDefaults } from '../../../../../../tangu-agent/src/contracts/sessionDefaults'
@@ -206,5 +212,142 @@ describe('⑥ 交付前评审(Codex 12-11 第二轮)之后补的', () => {
       const contract = extendsEntries({ extends: { id: 'a', minVersion: v } })[0]?.minVersion
       expect({ v, contract }).toEqual({ v, contract: loader })
     }
+  })
+})
+
+describe('⑦ 换上后的再体检等拓展和原插件的 setup 都落定才判过(第 2 期第 7 步)', () => {
+  /** 假的读口:t = 从再体检开始过了多少毫秒(sleep 推时钟),script(t) 给那一刻的状态和还没落定的那几个。 */
+  const io = (script: (t: number) => { state: string; required?: number; setupError?: string; unsettled?: string[] }): PostCheckIo & { t: () => number } => {
+    let t = 0
+    return {
+      t: () => t,
+      plugin: () => addon(),
+      status: () => { const x = script(t); return { state: x.state, setupError: x.setupError, mismatched: { required: Array.from({ length: x.required ?? 0 }, () => ({}) as never), optional: [] } } as never },
+      unsettled: () => script(t).unsettled ?? [],
+      sleep: async (ms) => { t += ms },
+      now: () => t,
+    }
+  }
+  it('原插件的 async setup 还没落定(命令没登记,等它登记):不先判过;落定后命令真没了 → 没过', async () => {
+    const r = await postCheckAddon('review-boost', io((t) => (t < 10_000 ? { state: 'waiting', unsettled: ['flashcards'] } : { state: 'mismatch', required: 1 })))
+    expect(r.pass).toBe(false)
+    expect(r.detail).toContain('mismatch')
+  })
+  it('落定后对得上 → 过(而且是在落定之后才判的)', async () => {
+    const f = io((t) => (t < 10_000 ? { state: 'waiting', unsettled: ['flashcards'] } : { state: 'running' }))
+    expect(await postCheckAddon('review-boost', f)).toEqual({ pass: true, detail: 'running' })
+    expect(f.t()).toBeGreaterThanOrEqual(10_000)
+  })
+  it('拓展自己的 setup 没落定也等;一直不落定 → 超时算没过,不判过', async () => {
+    const f = io(() => ({ state: 'waiting', unsettled: ['review-boost'] }))
+    const r = await postCheckAddon('review-boost', f)
+    expect(r.pass).toBe(false)
+    expect(f.t()).toBeGreaterThanOrEqual(120_000)
+  })
+  it('没过的那几种不等落定:加载失败当场判没过', async () => {
+    const f = io(() => ({ state: 'failed', setupError: 'boom', unsettled: ['flashcards'] }))
+    const r = await postCheckAddon('review-boost', f)
+    expect(r.pass).toBe(false)
+    expect(r.detail).toContain('boom')
+    expect(f.t()).toBeLessThan(5_000)
+  })
+  it('一直不落定的那几个写进原因(说是谁没起来完)', async () => {
+    const r = await postCheckAddon('review-boost', io(() => ({ state: 'waiting', unsettled: ['flashcards'] })))
+    expect(r.detail).toContain('Review boost') // 假读口里每个 id 都叫这个名字
+    expect(r.detail).toContain('没起来完')
+  })
+  it('等过落定、之后状态一直在变到超时:原因说超时,不说「没起来完」', async () => {
+    const r = await postCheckAddon('review-boost', io((t) => (t < 5_000 ? { state: 'waiting', unsettled: ['flashcards'] } : { state: Math.floor(t / 500) % 2 ? 'running' : 'partial' })))
+    expect(r.pass).toBe(false)
+    expect(r.detail).not.toContain('没起来完')
+  })
+  it('真读口(addonSetupUnsettled):只算开着的;原插件关着 / 适配拓展只开着一边时不干等(负对照:不按开着过滤就会等关着的那个)', () => {
+    const base = (id: string) => ({ id, name: id, version: '2.0.0', dir: id, setup: () => {} }) as unknown as AmadeusPlugin
+    const pair = addon({ extends: [{ id: 'flashcards' }, { id: 'calendar' }] })
+    const plugins = [base('flashcards'), base('calendar'), pair]
+    const notYet = (id: string) => id === 'review-boost' // settled():拓展自己落定了,两个原插件都还没
+    expect(addonSetupUnsettled(pair, { plugins, activeIds: ['flashcards', 'calendar', 'review-boost'] }, notYet)).toEqual(['flashcards', 'calendar'])
+    expect(addonSetupUnsettled(pair, { plugins, activeIds: ['flashcards', 'review-boost'] }, notYet)).toEqual(['flashcards'])
+    expect(addonSetupUnsettled(pair, { plugins, activeIds: [] }, notYet)).toEqual([])
+    // 拓展自己没开(关着 / 只跑原版):不等开着的原插件(负对照:不先看拓展开没开就会等 flashcards)
+    expect(addonSetupUnsettled(pair, { plugins, activeIds: ['flashcards', 'calendar'] }, () => false)).toEqual([])
+    expect(addonSetupUnsettled(addon(), { plugins: [base('flashcards'), addon()], activeIds: ['flashcards', 'review-boost'] }, () => true)).toEqual([])
+    expect(addonSetupUnsettled(addon(), { plugins: [base('flashcards'), addon()], activeIds: ['flashcards', 'review-boost'] }, (id) => id === 'flashcards')).toEqual(['review-boost'])
+  })
+  it('留着(第 2 期第 7 步记下,没改):拓展换上后停在关着 / 原插件关着 / 只跑原版 / 原插件没装,再体检照旧判过 —— 钉住现状,改这条要连同说明一起改', async () => {
+    for (const state of ['off', 'base-off', 'original-only', 'base-missing']) {
+      const r = await postCheckAddon('review-boost', io(() => ({ state })))
+      expect(r).toEqual({ pass: true, detail: state })
+    }
+  })
+  it('都落定了、照常跑:和以前一样,两次一样就判过', async () => {
+    const f = io(() => ({ state: 'running' }))
+    expect(await postCheckAddon('review-boost', f)).toEqual({ pass: true, detail: 'running' })
+    expect(f.t()).toBeLessThan(5_000)
+  })
+})
+
+describe('⑧ 信发不出去(第 2 期第 7 步)', () => {
+  const post = vi.mocked(postInboxMessage)
+  let toast: ReturnType<typeof vi.spyOn>
+  const report = vi.fn(async () => ({ ok: true }))
+  beforeEach(() => {
+    resetAddonRebaseForTest()
+    post.mockReset()
+    report.mockClear()
+    toast = vi.spyOn(useApp.getState(), 'toast').mockImplementation(() => {})
+    ;(window as unknown as { tangu?: unknown }).tangu = { addonsRebase: { report } }
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(1_000_000)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    toast.mockRestore()
+    delete (window as unknown as { tangu?: unknown }).tangu
+    useAddonRebase.setState({ jobs: [] })
+  })
+  it('信发不出去:第一次弹一句,之后按 1 / 2 / 4 / 8 分钟再试,不到点不试;第 5 次还不成记成说过(不带信的 id),之后不再发', async () => {
+    post.mockResolvedValue({ ok: false, id: '' } as never)
+    useAddonRebase.setState({ jobs: [job({ phase: 'ready' })] })
+    const t0 = 1_000_000
+    const at = [0, 60_000, 180_000, 420_000, 900_000] // 累计:1、2、4、8 分钟的间隔
+    for (const [i, dt] of at.entries()) {
+      if (i) { vi.setSystemTime(t0 + dt - 1); await notifyAll(); expect(post).toHaveBeenCalledTimes(i) }
+      vi.setSystemTime(t0 + dt); await notifyAll(); expect(post).toHaveBeenCalledTimes(i + 1)
+    }
+    expect(toast).toHaveBeenCalledTimes(1)
+    expect(report).toHaveBeenCalledTimes(1)
+    expect(report).toHaveBeenCalledWith('0123456789abcdef', { noticed: 'ready' })
+    useAddonRebase.setState({ jobs: [job({ phase: 'ready', noticed: 'ready' })] }) // 主进程记下「说过了」后镜像过来的样子
+    vi.setSystemTime(t0 + 10 * 60 * 60_000); await notifyAll()
+    expect(post).toHaveBeenCalledTimes(5)
+  })
+  it('再试时发出去了:报说过 + 信的 id,计数清零;同一作业换了一种结局从第一次算(又弹一句)', async () => {
+    post.mockResolvedValueOnce({ ok: false, id: '' } as never).mockResolvedValueOnce({ ok: true, id: 'letter-1' } as never)
+    useAddonRebase.setState({ jobs: [job({ phase: 'ready' })] })
+    await notifyAll()
+    vi.setSystemTime(1_000_000 + 60_000); await notifyAll()
+    expect(report).toHaveBeenLastCalledWith('0123456789abcdef', { noticed: 'ready', inbox: 'letter-1' })
+    expect(toast).toHaveBeenCalledTimes(1)
+    post.mockResolvedValue({ ok: false, id: '' } as never)
+    useAddonRebase.setState({ jobs: [job({ phase: 'failed', noticed: 'ready', failure: { code: 'checks', detail: 'x' } })] })
+    await notifyAll()
+    expect(post).toHaveBeenCalledTimes(3)
+    expect(toast).toHaveBeenCalledTimes(2)
+    await notifyAll() // 不到 1 分钟:不试
+    expect(post).toHaveBeenCalledTimes(3)
+  })
+})
+
+describe('⑨ 卡上「Tangu：」那句(12-11 走查)', () => {
+  it('中文句子里的英文 hook 换成「挂接」,行内代码里的不动、收尾反引号还在;英文原样', async () => {
+    const { parseAddonRebaseResult } = await import('../../../../../../tangu-agent/src/contracts/addonRebase')
+    const r = parseAddonRebaseResult('已将“生成后提示”的必需命令 hook 改好了。\n\nResult: adapted - 已将生成后提示 hook 指向新命令 `flashcards-generate`')!
+    expect(rebaseNoteText(r.text)).toBe('已将生成后提示挂接指向新命令 `flashcards-generate`')
+    expect(rebaseNoteText('2 个 hooks 跟到了新命令，`ctx.base.hook` 没动')).toBe('2 个挂接跟到了新命令，`ctx.base.hook` 没动')
+    expect(rebaseNoteText('把 onReady hook 改成 after')).toBe('把 onReady 挂接改成 after')
+    expect(rebaseNoteText('pointed the hook at `flashcards-generate`')).toBe('pointed the hook at `flashcards-generate`')
+    expect(rebaseNoteText('Hooked 不算')).toBe('Hooked 不算')
+    expect(rebaseNoteText('改了 ctx.base.hooks 和 pre-hook 的写法')).toBe('改了 ctx.base.hooks 和 pre-hook 的写法')
   })
 })

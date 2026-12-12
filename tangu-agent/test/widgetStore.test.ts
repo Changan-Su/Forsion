@@ -283,6 +283,28 @@ describe('soft delete', () => {
     expect(existsSync(inP.dir)).toBe(true);
     expect(existsSync(bad.dir)).toBe(true);
   });
+
+  // 卡三(12-09):新同步只凭这份意图把小组件数据的删除传到云端
+  it('records a deletion intent before purging a user widget\'s records, and only for user widgets', async () => {
+    const agent = (await make()).widget;
+    const user = (await make({ name: 'shared', scope: 'user' })).widget;
+    await softDeleteWidget(place(), agent.manifest.id);
+    await softDeleteWidget(place(), user.manifest.id);
+    const when = Date.now() + 31 * day;
+    expect(await purgeExpiredWidgets(when)).toBe(2);
+    const file = join(humanDir(), '.widget-purge-intents.json');
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ version: 1, intents: [{ id: `WidgetData/${user.manifest.id}`, at: when }] });
+  });
+  it('an unreadable intents file stops the purge instead of being overwritten', async () => {
+    const user = (await make({ name: 'shared', scope: 'user' })).widget;
+    await softDeleteWidget(place(), user.manifest.id);
+    const file = join(humanDir(), '.widget-purge-intents.json');
+    writeFileSync(file, '{"version":1,"intents":[');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try { expect(await purgeExpiredWidgets(Date.now() + 31 * day)).toBe(0); } finally { warn.mockRestore(); }
+    expect(existsSync(user.dir)).toBe(true);
+    expect(readFileSync(file, 'utf8')).toBe('{"version":1,"intents":[');
+  });
 });
 
 describe('tools', () => {

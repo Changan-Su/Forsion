@@ -4,12 +4,19 @@
 const electron = require('./lib/launch-electron.cjs')
 const { startStubEngine } = require('./lib/stub-engine.cjs')
 const { enterSpace } = require('./lib/uiux-electron.cjs')
-const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), assert = require('node:assert/strict')
+const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), assert = require('node:assert/strict'), crypto = require('node:crypto')
 const ROOT = path.resolve(__dirname, '..'), OUT = path.join(ROOT, 'outputs/intelligent-ui')
 const fixtures = require('./fixtures/intelligent-ui.json')
 const DEMO = process.argv.includes('--demo')
 const PREVIEW = process.argv.includes('--preview')
 const RETRY_ONLY = process.argv.includes('--retry-only')
+/** Card actions todo.add / compose (#1086 03b) run in their own launch (own home, vault and stub calendar) after the main flow.
+ *  --todo-only runs just that launch. IUI_TODO_NEGCTL=append|probe is the negative control: it patches the built executor's
+ *  "already in the calendar" check out of out/renderer for one run (restored afterwards) and lists which checks went red. */
+const TODO_ONLY = process.argv.includes('--todo-only')
+const NEGCTL = process.env.IUI_TODO_NEGCTL || ''
+// A leftover ELECTRON_RENDERER_URL would make Electron load whatever dev server it names instead of this checkout's build.
+if (process.env.ELECTRON_RENDERER_URL) { console.warn(`ignoring ELECTRON_RENDERER_URL=${process.env.ELECTRON_RENDERER_URL}: this check runs the built renderer`); delete process.env.ELECTRON_RENDERER_URL }
 const evidence = process.argv.find(s => s.startsWith('--evidence='))?.slice(11)
 const SESSION = { id: 's1', title: 'Forsion Intelligent UI', summary: '', model_id: 'm1', archived: false, agent_config: null, project_path: '/tmp/intelligent-ui-demo', project_name: 'Intelligent UI', created_at: '2026-10-09 09:00:00', updated_at: '2026-10-09 09:00:00' }
 const argsOf = doc => JSON.stringify({ document: JSON.stringify(doc) })
@@ -35,6 +42,17 @@ async function reveal(win, target) {
   await heading.evaluate(el => el.scrollIntoView({ block: 'start', behavior: 'instant' }))
   await win.waitForTimeout(250)
   assert.ok(await heading.evaluate(el => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom < innerHeight }), 'screenshot shows the intended document heading')
+}
+/** Wait until a card's images have all loaded. The options go in the third slot: page.waitForFunction(fn, arg, options);
+ * in the second they are the predicate's argument and the default 30s applies. On timeout, say which image is missing. */
+async function imagesLoaded(win, id, count, timeout = 20000) {
+  await win.waitForFunction(([id, count]) => {
+    const imgs = [...document.querySelectorAll(`[data-document-id="${id}"] img`)]
+    return imgs.length === count && imgs.every(i => i.complete && i.naturalWidth > 0)
+  }, [id, count], { timeout }).catch(async error => {
+    const state = await win.evaluate(id => [...document.querySelectorAll(`[data-document-id="${id}"] img`)].map(i => ({ src: (i.getAttribute('src') || '').split('/').pop(), complete: i.complete, naturalWidth: i.naturalWidth, top: Math.round(i.getBoundingClientRect().top) })), id).catch(() => null)
+    throw new Error(`${id}: ${count} images did not load in ${timeout}ms (viewport height ${await win.evaluate(() => innerHeight).catch(() => '?')}): ${JSON.stringify(state)}\n${error.message}`)
+  })
 }
 async function checkFailedRetry(win, stub, check) {
   const originalMessages = stub.state.messages
@@ -80,6 +98,248 @@ async function checkFailedRetry(win, stub, check) {
   await win.locator('.t2-asst-col').waitFor()
   check('failed call without a retry keeps its error record only', await win.locator('.tool-group').count() > 0 && await oldCard.count() === 0 && !(await win.locator('.t2-asst-col').innerText()).includes('FAILED-CARD-CONTENT'))
   stub.state.messages = originalMessages
+}
+// ── Card actions todo.add / compose (#1086 03b) ──────────────────────────────────────────────────────────────────────────
+const TODO_PROMPT = '帮我把这几件事排进周六的日程'
+const TODO_DAY = '2026-12-12'
+const TODO_DOC = { version: 1, id: 'todo-card', title: '周末要办的事', inputs: [], resources: [], blocks: [
+  { id: 'list', kind: 'checklist', title: '清单', items: [{ id: 'veg', label: '买菜' }, { id: 'car', label: '洗车' }, { id: 'parcel', label: '取快递' }] },
+  { id: 'acts', kind: 'actions', items: [
+    { id: 'todo', label: '加进待办', kind: 'command', command: 'todo.add', checklist: 'list', date: TODO_DAY },
+    { id: 'draft', label: '写进输入框', kind: 'compose', prompt: TODO_PROMPT }] }] }
+// Two more cards for the failure paths: the write is refused (6a), the write lands but its answer is lost (6b).
+const twoItemCard = (id, title, items) => ({ version: 1, id, title, inputs: [], resources: [], blocks: [
+  { id: 'list', kind: 'checklist', title: '清单', items },
+  { id: 'acts', kind: 'actions', items: [{ id: 'todo', label: '存成待办', kind: 'command', command: 'todo.add', checklist: 'list' }] }] })
+const RETRY_DOC = twoItemCard('todo-retry', '下周要办的事', [{ id: 'bank', label: '去银行' }, { id: 'gift', label: '买礼物' }])
+const LOST_DOC = twoItemCard('todo-lost', '月底要办的事', [{ id: 'rent', label: '交房租' }, { id: 'plant', label: '给花浇水' }])
+/** Row ids are 'iui-' + 20 hex chars of a SHA-256 over the card's identity (session, call, document and its content) and the
+ *  item key; the exact derivation is unit-tested (intelligentUiCommands.test.ts). Here: the shape, and that they stay put. */
+const TODO_ID = /^iui-[0-9a-f]{20}$/
+const localDay = () => { const d = new Date(), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}` }
+/** human/CALENDAR.db as the engine serves it (tangu-agent routes/human.ts): GET { status, data, version }, PUT compare-and-swap
+ *  on version (409 on mismatch). Without this route the stub's catch-all answers 200 to everything and every write "succeeds".
+ *  mode: 'ok' | 'refuse' (500, nothing stored) | 'lose-answer' (stored, then 500: the answer is lost on the way back). */
+function calendarStub() {
+  const seed = { id: 'seed', cells: { name: '看牙医', date: localDay(), done: false } }
+  const cal = { mode: 'ok', seq: 1, version: 'v1', gets: 0, puts: [], file: { version: 2, name: '我的日历', columns: [
+    { id: 'name', name: '名称', type: 'text' }, { id: 'date', name: '日期', type: 'calendarDate' }, { id: 'done', name: '完成', type: 'checkbox' }], rows: [seed] } }
+  cal.rows = () => cal.file.rows
+  cal.todoRows = () => cal.file.rows.filter(r => String(r.id).startsWith('iui-'))
+  cal.unique = () => new Set(cal.file.rows.map(r => r.id)).size === cal.file.rows.length
+  cal.seedKept = () => cal.file.rows.some(r => r.id === 'seed' && r.cells.name === '看牙医')
+  cal.handle = async ({ path: p, method, body }) => {
+    if (p !== '/agent/human/CALENDAR.db') return undefined
+    if (method === 'GET') { cal.gets++; return { status: 'ok', data: cal.file, version: cal.version } }
+    if (method !== 'PUT') return undefined
+    const b = await body()
+    const put = { at: Date.now(), rows: (b.data?.rows || []).map(r => r.id) }
+    cal.puts.push(put)
+    if (cal.mode === 'refuse') return { __code: put.status = 500, body: { error: 'HUMAN_FAILED', detail: 'stub: write refused' } }
+    if ((b.version ?? null) !== cal.version) return { __code: put.status = 409, body: { error: 'HUMAN_CONFLICT' } }
+    cal.file = JSON.parse(JSON.stringify(b.data)); cal.version = `v${++cal.seq}`
+    if (cal.mode === 'lose-answer') { cal.mode = 'ok'; return { __code: put.status = 500, body: { error: 'HUMAN_FAILED', detail: 'stub: stored, answer lost' } } }
+    put.status = 200
+    return { ok: true, version: cal.version }
+  }
+  return cal
+}
+/** Negative control: take one "already there" check out of the built executor (out/renderer is unminified) for one run. */
+const NEG_PATCHES = {
+  append: [['if (have.has(r.id)) continue;', 'if (false) continue;']], // addTodos: the dedupe inside the replayed append
+  probe: [['const found = [...ids].filter((id) => have.has(id)).length;', 'const found = 0;']], // probeTodos: what a card finds on load
+}
+function patchExecutor(mode) {
+  const swaps = NEG_PATCHES[mode]
+  assert.ok(swaps, `IUI_TODO_NEGCTL must be one of ${Object.keys(NEG_PATCHES).join(', ')}`)
+  const dir = path.join(ROOT, 'out/renderer/assets')
+  const file = fs.readdirSync(dir).filter(f => f.endsWith('.js')).map(f => path.join(dir, f)).find(f => fs.readFileSync(f, 'utf8').includes('async function todoRowId('))
+  assert.ok(file, 'the built renderer holds the todo executor')
+  const original = fs.readFileSync(file)
+  let code = original.toString('utf8')
+  for (const [from, to] of swaps) { assert.equal(code.split(from).length, 2, `exactly one "${from}" in ${file}`); code = code.replace(from, to) }
+  const hash = b => crypto.createHash('sha256').update(b).digest('hex')
+  fs.writeFileSync(file, code)
+  console.log(`NEGCTL ${mode}: patched ${path.relative(ROOT, file)} (${hash(original).slice(0, 12)} → ${hash(code).slice(0, 12)})`)
+  return () => { fs.writeFileSync(file, original); assert.equal(hash(fs.readFileSync(file)), hash(original)); console.log(`NEGCTL ${mode}: restored ${path.relative(ROOT, file)} (${hash(original).slice(0, 12)})`) }
+}
+async function poll(cond, ms) { const end = Date.now() + ms; while (Date.now() < end) { if (await cond()) return true; await new Promise(r => setTimeout(r, 50)) } return !!(await cond()) }
+async function todoMain() {
+  const restore = NEGCTL ? patchExecutor(NEGCTL) : null
+  try { await todoRun() } finally { restore?.() }
+}
+async function todoRun() {
+  fs.mkdirSync(OUT, { recursive: true })
+  const checks = [], reds = [], notes = []
+  const check = (name, ok, detail) => {
+    if (ok) { checks.push(name); console.log(`PASS ${name}`); return true }
+    reds.push(name); console.log(`FAIL ${name}${detail === undefined ? '' : `  | ${typeof detail === 'string' ? detail : JSON.stringify(detail)}`}`)
+    if (!NEGCTL) assert.fail(name)
+    return false
+  }
+  // Under the negative control a red step must not stop the rest: each step records its own abort and the run goes on.
+  const step = async (name, fn) => { try { await fn() } catch (e) { if (!NEGCTL) throw e; check(`${name} (aborted: ${String(e.message || e).split('\n')[0]})`, false) } }
+  const cal = calendarStub()
+  const stub = await startStubEngine({ sessions: [SESSION], messages: [], models: [{ id: 'm1', name: 'Intelligent UI test', provider: 'stub', contextWindow: 128000 }], handle: cal.handle })
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-iui-todo-'))
+  const vault = path.join(home, 'vault')
+  fs.mkdirSync(vault); fs.writeFileSync(path.join(vault, 'Welcome.md'), '# Test vault\n')
+  for (const dir of [path.join(home, 'userdata'), path.join(home, 'userdata-dev')]) {
+    fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'tangu-desktop-config.json'), JSON.stringify({ mode: 'external', backendUrl: stub.url, token: 'test' }))
+  }
+  // todo.add needs an open vault (calendar settings are per vault); an empty one leaves human/CALENDAR.db as the only target.
+  fs.writeFileSync(path.join(home, 'userdata-dev', 'amadeus-config.dev.json'), JSON.stringify({ lastVault: vault, localVault: vault }))
+  const app = await electron.launch({ args: [`--user-data-dir=${path.join(home, 'userdata')}`, '--lang=zh-CN', ROOT], cwd: ROOT, env: { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: stub.url } })
+  let win
+  // Negative-control runs draw a broken build: their pictures get their own names so they never replace the real ones.
+  const pic = name => path.join(OUT, NEGCTL ? `negctl-${NEGCTL}-${name}` : name)
+  const shot = async (target, name) => { await win.evaluate(() => document.activeElement?.blur?.()); await win.mouse.move(5, 5); await reveal(win, target); await win.screenshot({ path: pic(name) }) }
+  try {
+    win = await app.firstWindow()
+    await win.setViewportSize({ width: 1280, height: 860 })
+    await win.waitForSelector('#root')
+    await win.evaluate(version => { localStorage.setItem('forsion_tangu_onboarding_version', version); localStorage.setItem('tangu_locale', 'zh'); localStorage.setItem('forsion_theme_pref', 'light'); localStorage.setItem('forsion_default_space', 'tangu'); localStorage.setItem('forsion_tangu_onboarding_done', '1') }, require('../package.json').version)
+    await win.reload()
+    for (const label of ['跳过引导', 'Skip']) { const b = win.getByText(label, { exact: true }); if (await b.count()) await b.first().click().catch(() => {}) }
+    await openSession(win)
+    // The card arrives live, as a user first meets it; history later replays the same call id.
+    const callId = 'ui-todo', args = argsOf(TODO_DOC)
+    stub.script([
+      { type: 'tool_stream', payload: { id: callId, name: 'intelligent_ui', delta: args }, delay: 100 },
+      { type: 'tool_call', payload: { id: callId, name: 'intelligent_ui', arguments: args } },
+      { type: 'tool_result', payload: { id: callId, result: 'Intelligent UI rendered.' } },
+    ])
+    await send(win, '把周末要办的事列一下')
+    const runId = await poll(() => stub.seen.runs.length === 1, 10000) && stub.seen.runs[0].runId
+    const card = win.locator('.intelligent-ui[data-document-id="todo-card"]')
+    await win.waitForSelector('.intelligent-ui[data-document-id="todo-card"][data-complete="true"]', { timeout: 20000 })
+    check('the e2e runs the Tangu UI compiled into this build (not a ui/main.js bundle)', await win.evaluate(() => document.documentElement.dataset.coreTangu === undefined))
+    const add = card.getByRole('button', { name: '加进待办', exact: true })
+    const compose = card.getByRole('button', { name: '写进输入框', exact: true })
+    const line = card.locator('.iui-action-result')
+    const lineText = async (l = line) => (await l.count()) ? (await l.locator('span').first().innerText()).trim() : ''
+    const box = label => card.locator('.iui-check-rows label').filter({ hasText: label }).getByRole('checkbox')
+    const settled = async (scope = card) => { await win.waitForTimeout(100); await poll(async () => !(await scope.locator('[aria-busy]').count()), 15000); await win.waitForTimeout(1200) } // > the 500 ms write debounce
+    const idOf = label => cal.todoRows().find(r => r.cells.name === label)?.id
+    let firstIds
+    await poll(() => add.isEnabled(), 20000)
+    check('the todo button is enabled in a chat card with a vault open', await add.isEnabled(), await add.getAttribute('title'))
+    await poll(() => cal.gets > 0, 10000); await win.waitForTimeout(800) // the card's look-up on mount
+    check('the calendar is read through the engine route (the stub saw GET /agent/human/CALENDAR.db)', cal.gets > 0)
+    check('an unpressed card shows no result line and writes nothing', await line.count() === 0 && cal.puts.length === 0, { lines: await line.count(), puts: cal.puts.length })
+    check('the button says how many it would add', await add.getAttribute('title') === '把 3 条加进你的待办', await add.getAttribute('title'))
+    await shot(card, 'todo-idle.png')
+
+    await step('① first press', async () => {
+      await box('买菜').check()
+      check('① ticking one row leaves two to add', await add.getAttribute('title') === '把 2 条加进你的待办', await add.getAttribute('title'))
+      await add.click()
+      await line.filter({ hasText: '已加进' }).waitFor({ timeout: 15000 }).catch(() => {})
+      check('① the result line names two to-dos in the default calendar', await lineText() === '已加进「我的日历」：2 条待办', await lineText())
+      const rows = cal.todoRows()
+      check('① the calendar holds exactly the two unticked rows, with iui- ids', cal.rows().length === 3 && rows.length === 2 && cal.seedKept() && rows.every(r => TODO_ID.test(r.id)) && cal.unique(), cal.rows())
+      firstIds = { car: idOf('洗车'), parcel: idOf('取快递') }
+      check('① each row has the item label, the card date and is not done', rows.map(r => r.cells.name).sort().join() === ['取快递', '洗车'].sort().join() && rows.every(r => r.cells.date === TODO_DAY && !r.cells.done), rows)
+      const tops = await card.evaluate(el => { const top = s => Math.round(el.querySelector(s)?.getBoundingClientRect().top ?? -1); const btns = [...el.querySelectorAll('.iui-actions > button')]; return { buttons: btns.map(b => Math.round(b.getBoundingClientRect().top)), result: top('.iui-action-result') } })
+      const under = tops.buttons.every(t => t < tops.result)
+      notes.push(`result line under every button: ${under} ${JSON.stringify(tops)}`)
+      console.log(`${under ? 'OK  ' : 'NOTE'} the result line sits under all the buttons  | ${JSON.stringify(tops)}`)
+      await shot(card, 'todo-success.png')
+    })
+    await step('② pressing again', async () => {
+      await add.click()
+      await line.filter({ hasText: '这张卡的' }).waitFor({ timeout: 15000 }).catch(() => {})
+      await settled()
+      check('② pressing again adds nothing and says they are already there', await lineText() === '这张卡的 2 条待办在「我的日历」里' && cal.todoRows().length === 2 && cal.unique(), { line: await lineText(), rows: cal.rows().map(r => r.id) })
+      await add.dblclick()
+      await settled()
+      check('② a double click adds nothing either', cal.todoRows().length === 2 && cal.rows().length === 3 && cal.unique() && await lineText() === '这张卡的 2 条待办在「我的日历」里', { line: await lineText(), rows: cal.rows().map(r => r.id) })
+    })
+    // History as the engine stores it: the live answer (same message id keeps the card's ticks) plus the two failure-path cards.
+    stub.state.messages = [record(`a-${runId}`, callId, TODO_DOC), record('todo-retry-msg', 'ui-todo-retry', RETRY_DOC), record('todo-lost-msg', 'ui-todo-lost', LOST_DOC)]
+    await step('③ reload', async () => {
+      const puts = cal.puts.length, before = JSON.stringify(cal.rows())
+      await win.reload(); await openSession(win)
+      await card.waitFor({ timeout: 15000 })
+      await line.filter({ hasText: '这张卡的' }).waitFor({ timeout: 15000 }).catch(() => {})
+      await win.waitForTimeout(1500)
+      check('③ after a reload the card finds its rows and says so', await lineText() === '这张卡的 2 条待办在「我的日历」里', await lineText())
+      check('③ loading the card wrote nothing to the calendar', cal.puts.length === puts && JSON.stringify(cal.rows()) === before, { puts: [puts, cal.puts.length] })
+      await shot(card, 'todo-there.png')
+    })
+    await step('④ untick and add', async () => {
+      check('④ the tick survives the reload', await box('买菜').isChecked() && !(await box('洗车').isChecked()))
+      await box('买菜').uncheck()
+      check('④ all three are unticked now', await add.getAttribute('title') === '把 3 条加进你的待办', await add.getAttribute('title'))
+      // Two clicks in one task: React has not disabled the button yet, so only the card's own in-flight guard stops the second.
+      await add.evaluate(el => { el.click(); el.click() })
+      await line.filter({ hasText: '原本就在' }).waitFor({ timeout: 15000 }).catch(() => {})
+      await settled()
+      check('④ only the newly unticked row is added', await lineText() === '已加进「我的日历」1 条，另有 2 条原本就在', await lineText())
+      check('④ the calendar gains exactly that row; the earlier two keep their ids', cal.todoRows().length === 3 && cal.rows().length === 4 && cal.unique() && cal.seedKept()
+        && TODO_ID.test(idOf('买菜') || '') && idOf('洗车') === firstIds?.car && idOf('取快递') === firstIds?.parcel, cal.rows())
+    })
+    await step('⑤ compose', async () => {
+      const ta = win.locator('.t2c-ta').first()
+      await ta.fill('先记下：')
+      const runs = stub.seen.runs.length, puts = cal.puts.length
+      await compose.click()
+      await poll(async () => (await ta.inputValue()).includes(TODO_PROMPT), 5000)
+      check('⑤ compose appends the prompt after what was already typed', await ta.inputValue() === `先记下：\n\n${TODO_PROMPT}`, await ta.inputValue())
+      check('⑤ the message box has focus', await ta.evaluate(el => document.activeElement === el))
+      await win.waitForTimeout(1000)
+      check('⑤ compose sends nothing and writes nothing', stub.seen.runs.length === runs && cal.puts.length === puts, { runs: [runs, stub.seen.runs.length] })
+      await reveal(win, card); await win.screenshot({ path: pic('todo-compose.png') })
+    })
+    const retry = win.locator('.intelligent-ui[data-document-id="todo-retry"]'), retryAdd = retry.getByRole('button', { name: '存成待办', exact: true }), retryLine = retry.locator('.iui-action-result')
+    await step('⑥a refused write', async () => {
+      const rows = cal.rows().length
+      await reveal(win, retry)
+      cal.mode = 'refuse'
+      await retryAdd.click()
+      await retryLine.filter({ hasText: '还没确认' }).waitFor({ timeout: 20000 }).catch(() => {})
+      check('⑥a a refused write says it is not confirmed and offers a re-check', await lineText(retryLine) === '还没确认有没有存上。' && await retry.getByRole('button', { name: '再查一次', exact: true }).isVisible(), await lineText(retryLine))
+      check('⑥a nothing reached the calendar', cal.rows().length === rows && cal.puts.some(p => p.status === 500))
+      await win.evaluate(() => document.activeElement?.blur?.()); await win.mouse.move(5, 5); await win.screenshot({ path: pic('todo-unknown.png') })
+      await retry.getByRole('button', { name: '再查一次', exact: true }).click({ timeout: 5000 })
+      await win.waitForTimeout(200)
+      await poll(async () => !(await retry.locator('[aria-busy]').count()) && (await lineText(retryLine)) !== '正在核对…', 10000)
+      check('⑥a re-checking while the calendar still refuses stays "not confirmed"', await lineText(retryLine) === '还没确认有没有存上。', await lineText(retryLine))
+      cal.mode = 'ok'
+      check('⑥a the held write lands by itself once the calendar accepts writes', await poll(() => cal.rows().length === rows + 2, 15000), cal.rows().map(r => r.id))
+      await retry.getByRole('button', { name: '再查一次', exact: true }).click({ timeout: 5000 })
+      await retryLine.filter({ hasText: '这张卡的' }).waitFor({ timeout: 15000 }).catch(() => {})
+      check('⑥a the re-check then finds both rows', await lineText(retryLine) === '这张卡的 2 条待办在「我的日历」里', await lineText(retryLine))
+      await retryAdd.click(); await settled(retry)
+      const mine = ['去银行', '买礼物'].map(idOf)
+      check('⑥a pressing again afterwards adds no duplicate; the rows carry today', cal.rows().length === rows + 2 && cal.unique() && mine.every(id => TODO_ID.test(id || '') && cal.rows().find(r => r.id === id)?.cells.date === localDay()), cal.rows())
+    })
+    await step('⑥b answer lost', async () => {
+      const lost = win.locator('.intelligent-ui[data-document-id="todo-lost"]'), lostLine = lost.locator('.iui-action-result')
+      const rows = cal.rows().length, puts = cal.puts.length
+      await reveal(win, lost)
+      cal.mode = 'lose-answer'
+      await lost.getByRole('button', { name: '存成待办', exact: true }).click()
+      await poll(async () => /^(已加进|这张卡的|还没确认)/.test(await lineText(lostLine)), 20000)
+      await settled(lost)
+      const after = cal.puts.slice(puts).map(p => p.status)
+      check('⑥b a write whose answer was lost is retried, hits a conflict, and replays without a duplicate', cal.rows().length === rows + 2 && cal.unique() && after.includes(409), { statuses: after, rows: cal.rows().map(r => r.id) })
+      // The run that reached the disk found both rows already there (its own lost write), so either wording is true.
+      const said = await lineText(lostLine)
+      check('⑥b the card then reports the two rows as saved', ['已加进「我的日历」：2 条待办', '这张卡的 2 条待办在「我的日历」里'].includes(said), said)
+      notes.push(`⑥b line: ${said}`)
+    })
+    check('the seeded calendar row survived every write', cal.seedKept())
+    fs.writeFileSync(path.join(OUT, NEGCTL ? `todo-negctl-${NEGCTL}.json` : 'todo-results.json'), JSON.stringify({ checks, reds, notes, puts: cal.puts.map(p => p.status), gets: cal.gets }, null, 2))
+    if (NEGCTL) {
+      console.log(`NEGCTL ${NEGCTL}: ${reds.length} red\n${reds.map(r => `  RED ${r}`).join('\n')}`)
+      if (!reds.length) throw new Error(`negative control ${NEGCTL} stayed green: the checks do not see this fault`)
+      process.exitCode = 1
+    } else console.log(`${checks.length} todo/compose checks passed. Screenshots: ${OUT}`)
+  } catch (error) {
+    if (win) await win.screenshot({ path: pic('todo-failure.png') }).catch(() => {})
+    throw error
+  } finally { await app.close().catch(() => {}); await stub.close(); for (const dir of [home, `${home}-workspace`]) fs.rmSync(dir, { recursive: true, force: true }) }
 }
 async function main() {
   fs.mkdirSync(OUT, { recursive: true })
@@ -131,6 +391,63 @@ async function main() {
       }
       fs.writeFileSync(path.join(OUT, 'reading-results.json'), JSON.stringify({ checks }, null, 2));
       return;
+    }
+    // #1088 原生数据视图:预算(滑块 + 读数 + 条形图 + 同源表格)、存钱曲线(折线)、备考时间线。亮 / 暗 × 375 / 720 截图,
+    // 拖滑块后图表、表格、读数同步重算(0 次模型调用),超支画成负条。
+    if (process.argv.includes('--data-only')) {
+      const budget = { version: 2, id: 'budget', title: '每月预算', inputs: [
+        { id: 'income', kind: 'number', label: '月收入', initial: 12000, min: 0, max: 100000, step: 500, control: 'slider', unit: '元' },
+        { id: 'rent', kind: 'number', label: '房租', initial: 4000, min: 0, max: 50000, step: 100, control: 'slider', unit: '元' }],
+      derived: [{ id: 'rows', expr: "[{label:'房租', value:rent}, {label:'餐饮', value:2500}, {label:'交通', value:600}, {label:'结余', value:income - rent - 3100}]" }, { id: 'left', expr: 'income - rent - 3100' }],
+      resources: [], blocks: [
+        { id: 'in', kind: 'controls', inputIds: ['income', 'rent'] },
+        { id: 'sum', kind: 'stats', items: [{ label: '每月结余', value: "format(left, 'number', 0) + ' 元'" }, { label: '储蓄率', value: "format(left / income, 'percent', 0)" }] },
+        { id: 'split', kind: 'chart', title: '支出构成', chart: 'bar', data: 'rows', unit: '元', basis: 'computed' },
+        { id: 'detail', kind: 'table', columns: ['项目', '金额（元）'], rows: "each(rows, 'r', [r.label, format(r.value, 'number', 0)])" }] }
+      const curve = { version: 2, id: 'curve', title: '每月定存 10 年', inputs: [{ id: 'monthly', kind: 'number', label: '每月存', initial: 2000, min: 0, max: 20000, step: 100, control: 'slider', unit: '元' }],
+        derived: [{ id: 'years', expr: "each(range(1, 10), 'y', {label: y + ' 年', value: round(monthly * 12 * y * (1 + 0.015 * y), 0)})" }], resources: [], blocks: [
+          { id: 'in', kind: 'controls', inputIds: ['monthly'] },
+          { id: 'line', kind: 'chart', title: '累计金额（年化约 3%，示意）', chart: 'line', data: 'years', unit: '元', basis: 'example' }] }
+      const plan = { version: 1, id: 'plan', title: '4 周雅思备考', inputs: [], resources: [], blocks: [{ id: 'tl', kind: 'timeline', items: [
+        { id: 'w1', at: '第 1 周', label: '摸底与听力', detail: '做一套完整真题，定目标分' }, { id: 'w2', at: '第 2 周', label: '阅读精读' },
+        { id: 'w3', at: '第 3 周', label: '写作结构', detail: '大作文 4 篇、小作文 4 篇' }, { id: 'w4', at: '第 4 周', label: '口语与全真模考' }] }] }
+      stub.state.messages = [record('budget', 'budget-call', budget), record('curve', 'curve-call', curve), record('plan', 'plan-call', plan)]
+      await win.reload(); await openSession(win)
+      const card = win.locator('[data-document-id="budget"]')
+      await card.waitFor()
+      const cells = async () => card.evaluate(el => ({
+        bars: [...el.querySelectorAll('.iui-chart-row')].map(r => r.querySelector('.iui-chart-value').textContent),
+        table: [...el.querySelectorAll('[data-block-id="detail"] tbody td:last-child')].map(td => td.textContent),
+        left: el.querySelector('.iui-stats dd').textContent, negative: !!el.querySelector('.iui-chart-bar[data-negative]') }))
+      const before = await cells()
+      check('chart, table and stats read one dataset', before.bars[3] === '4,900 元' && before.table[3] === '4,900' && before.left === '4,900 元')
+      const sent = stub.seen.runs.length
+      const rent = card.locator('.iui-slider').nth(1).locator('.iui-slider-field input')
+      await rent.fill('12000'); await rent.press('Enter')
+      const after = await cells()
+      check('typing an exact rent recomputes chart, table and stats locally', after.bars[0] === '12,000 元' && after.table[3] === '-3,100' && after.left === '-3,100 元')
+      check('a shortfall is drawn as a negative bar', after.negative)
+      check('no model request for local recompute', stub.seen.runs.length === sent)
+      await rent.fill('999999'); await rent.press('Enter')
+      check('an out-of-range entry keeps what was typed and says the range', await rent.inputValue() === '999999' && await card.locator('.iui-slider-error').isVisible() && (await cells()).left === '-3,100 元')
+      await card.locator('.iui-chart-data summary').click()
+      check('chart data table opens', await card.locator('.iui-chart-data tbody tr').count() === 4)
+      check('line chart and timeline render', await win.locator('[data-document-id="curve"] .iui-chart-line polyline').count() === 1 && await win.locator('[data-document-id="plan"] .iui-timeline > li').count() === 4)
+      for (const [theme, width] of [['light', 720], ['dark', 375]]) {
+        await win.evaluate(theme => localStorage.setItem('forsion_theme_pref', theme), theme)
+        await win.reload(); await openSession(win)
+        for (const id of ['budget', 'curve', 'plan']) {
+          const c = win.locator(`[data-document-id="${id}"]`)
+          await c.evaluate((el, width) => { el.style.maxWidth = `${width}px` }, width)
+          check(`${id} fits ${width}px`, await c.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+        }
+        await reveal(win, card)
+        await win.screenshot({ path: path.join(OUT, `data-budget-${theme}-${width}.png`) })
+        await reveal(win, win.locator('[data-document-id="curve"]'))
+        await win.screenshot({ path: path.join(OUT, `data-curve-plan-${theme}-${width}.png`) })
+      }
+      fs.writeFileSync(path.join(OUT, 'data-results.json'), JSON.stringify({ checks }, null, 2))
+      return
     }
     if (PREVIEW) {
       const previews = [record('preview-dinner', 'preview-dinner', fixtures.dinner), record('preview-media', 'preview-media', fixtures.media), record('preview-pick', 'preview-pick', fixtures.pick), record('preview-research', 'preview-research', fixtures.research)]
@@ -226,10 +543,34 @@ async function main() {
     }
     stub.state.messages = records
     await win.reload(); await openSession(win)
+    // Just opened, following the bottom, the historical Sketch (last record) in view: a reader wheels up with the pointer
+    // over its iframe. The wheel fires inside the frame, so the chat used to keep following and snapped back to the
+    // bottom on the next growth (12-11). The card runtime forwards the gesture; growth below must now leave the reader be.
+    if (!evidence) {
+      const frame = win.locator('iframe.sketch-frame').first()
+      await frame.waitFor()
+      await win.waitForTimeout(500)
+      const box = await frame.boundingBox()
+      const gap = () => win.evaluate(() => { const el = document.querySelector('.t2-stream'); return Math.round(el.scrollHeight - el.scrollTop - el.clientHeight) })
+      const hit = await win.evaluate(([x, y]) => document.elementFromPoint(x, y)?.tagName, [box.x + box.width / 2, box.y + box.height / 2])
+      assert.ok(hit === 'IFRAME' && await gap() < 40, `setup: following the bottom with the pointer over the Sketch (hit=${hit})`)
+      await win.mouse.move(box.x + box.width / 2, box.y + box.height / 2); await win.mouse.wheel(0, -600); await win.waitForTimeout(400)
+      const up = await gap()
+      await win.evaluate(() => { const d = document.createElement('div'); d.id = 'grow-probe'; d.style.height = '400px'; document.querySelector('.t2-stream-inner').appendChild(d) })
+      await win.waitForTimeout(400)
+      const after = await gap()
+      await win.evaluate(() => document.getElementById('grow-probe')?.remove())
+      console.log(`  Sketch wheel: gap after wheel=${up}, after growth=${after}`)
+      check('wheeling up over a Sketch card releases bottom-following', up > 300 && after > up)
+    }
     const media = win.locator('.intelligent-ui[data-document-id="images"]')
-    await media.scrollIntoViewIfNeeded()
-    await win.waitForFunction(() => [...document.querySelectorAll('[data-document-id="images"] img')].length === 3 && [...document.querySelectorAll('[data-document-id="images"] img')].every(i => i.complete && i.naturalWidth > 0), { timeout: 20000 })
+    // Reach the card the way a reader does: reveal() starts with a real upward wheel, which releases bottom-following.
+    // A bare scrollIntoView does not, so the chat follows the content as it grows and pulls the card back out of view,
+    // and the third (lazy) image never starts loading.
+    await reveal(win, media)
+    await imagesLoaded(win, 'images', 3)
     check('three real remote images load in native renderer', await media.locator('img').count() === 3)
+    check('the card stays where the reader scrolled while its images load', await media.locator('.iui-title').evaluate(el => { const r = el.getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight }))
     await media.locator('.iui-image-toggle').first().click()
     check('image expands at original ratio', await media.locator('.iui-picture[data-expanded]').count() === 1)
     await media.locator('.iui-image-toggle').first().click()
@@ -245,7 +586,7 @@ async function main() {
     // Picture options: one row of selectable cards. Looking closer must never change the choice.
     const pick = win.locator('.intelligent-ui[data-document-id="cover-pick"]'), cards = pick.locator('.iui-pick-card')
     await reveal(win, pick)
-    await win.waitForFunction(() => [...document.querySelectorAll('[data-document-id="cover-pick"] img')].length === 3 && [...document.querySelectorAll('[data-document-id="cover-pick"] img')].every(i => i.complete && i.naturalWidth > 0), { timeout: 20000 })
+    await imagesLoaded(win, 'cover-pick', 3)
     const tops = await cards.evaluateAll(es => es.map(e => Math.round(e.getBoundingClientRect().top)))
     check('picture options sit in one row', tops.length === 3 && new Set(tops).size === 1 && await pick.locator('.iui-gallery, .iui-comparison').count() === 0)
     await cards.nth(1).click()
@@ -363,4 +704,12 @@ async function main() {
     throw error
   } finally { await app.close().catch(() => {}); await stub.close(); fs.rmSync(home, { recursive: true, force: true }) }
 }
-main().catch(e => { console.error(e); process.exitCode = 1 })
+// The todo / compose case runs after the full flow (its own launch); --todo-only and the negative control run it alone.
+const FULL = !PREVIEW && !RETRY_ONLY && !DEMO && !process.argv.includes('--reading-only')
+// A red in the main flow still lets the independent todo launch run; the main error is reported after it.
+;(async () => {
+  let failed
+  if (!TODO_ONLY && !NEGCTL) await main().catch(e => { failed = e; console.error(e) })
+  if (TODO_ONLY || NEGCTL || FULL) await todoMain()
+  if (failed) process.exitCode = 1
+})().catch(e => { console.error(e); process.exitCode = 1 })

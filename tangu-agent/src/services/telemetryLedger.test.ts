@@ -10,6 +10,7 @@ import { createSqliteHost } from '../adapters/standalone/sqliteHost.js';
 import { runMigration } from '../db/migrate.js';
 import { STANDALONE_SCHEMA } from '../db/schemaStandalone.js';
 import { toSqliteDDL } from '../core/dialectDDL.js';
+import { museUsage, noteMuseUsage } from './museTelemetry.js';
 import { ledger, pruneLedger, agentRoleOf, utcDay, isLedgerField, isCardKind, resetLedgerWarningsForTest, LEDGER_RETENTION_DAYS } from './telemetryLedger.js';
 
 let db: Database.Database;
@@ -31,6 +32,25 @@ const cell = (event: string, field: string, dim = '', day = utcDay()) =>
 
 describe('telemetry ledger', () => {
   beforeEach(async () => { await setup(); });
+
+  it('handles gross and uncached-only input without counting estimates as cache reports', () => {
+    expect(museUsage({ prompt: 10, cached: 100, cacheWritten: 20, cacheReported: true })).toMatchObject({ input: 130, cached: 100 });
+    expect(museUsage({ prompt: 130, cached: 100, cacheWritten: 20, cacheReported: true })).toMatchObject({ input: 130, cached: 100 });
+    expect(museUsage({ prompt: 80, cached: 50, promptEstimated: true, cacheReported: true })).toMatchObject({ input: 80, cached: null });
+  });
+
+  it('uses only reported input for cache rates and keeps explicit zero hits', async () => {
+    noteMuseUsage({ prompt: 900, completion: 10, cached: 0, cacheReported: false }, 'run');
+    noteMuseUsage({ prompt: 100, completion: 0, cached: 0, cacheReported: true }, 'run');
+    noteMuseUsage({ prompt: 200, completion: 1, cached: 0 }, 'keepalive');
+    await settle();
+    expect(cell('daily_muse', 'runInputTokens')).toBe(1000);
+    expect(cell('daily_muse', 'runReportedInputTokens')).toBe(100);
+    expect(cell('daily_muse', 'runCachedTokens')).toBe(0);
+    expect(cell('daily_muse', 'keepaliveReportedInputTokens')).toBeUndefined();
+    expect(cell('daily_muse', 'keepaliveCachedTokens')).toBeUndefined();
+    expect(cell('daily_muse', 'keepaliveCalls')).toBe(1);
+  });
 
   it('inc 累加,set 覆盖', async () => {
     ledger.inc('daily_muse', 'cyclesDone');

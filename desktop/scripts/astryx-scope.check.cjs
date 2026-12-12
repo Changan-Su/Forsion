@@ -329,7 +329,7 @@ async function main() {
       check(`跨窗切明暗(${base.mode} → ${other})后日历仍挂着:<html> 不带属性`, flipped.mode === other && flipped.attr === null && flipped.prose > 0, JSON.stringify(flipped))
       await calParity(`${other} 模式周视图`)
       await captureWindow(app, path.join(SHOTS, `calendar-${other}.png`))
-      const lang2 = base.lang === 'lovable' ? 'genesis-glass' : 'lovable'
+      const lang2 = base.lang === 'lovable' ? 'genesis-2' : 'lovable'
       await broadcast({ lang: lang2, modePref: other })
       await win.waitForFunction((l) => document.documentElement.dataset.theme === l, lang2, { timeout: 5000 }).catch(() => {})
       await sleep(600)

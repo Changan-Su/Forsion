@@ -8,9 +8,15 @@
 .self-receipt > summary { list-style: none; }
 .self-receipt > summary::-webkit-details-marker { display: none; }
 .self-receipt > summary:focus-visible, .human-acked:focus-visible, .self-act:focus-visible { outline: var(--focus-ring, 2px) solid var(--signal-line); outline-offset: 2px; }
-.self-receipt-ic { flex: none; color: var(--green); }
-.self-receipt-first { color: var(--text); font-weight: 600; }
-.self-receipt-chev { flex: none; transition: transform var(--duration-fast, .15s); }
+.self-receipt > summary { font-size: var(--ui-font-body); }
+.self-receipt > summary:hover { color: var(--text); }
+/* 12-11 用户选 A(方案页 docs/ToBeImproved/Chat细节美化方案_2026-12-11/):和过程行(.tool-group-head)同一副样子 ——
+   13px 淡色书签、灰字不加粗、箭头悬停 / 键盘焦点 / 已展开才露,触屏常显。别改回绿芽 + 加粗。 */
+.self-receipt-ic { flex: none; color: var(--text-faint); }
+.self-receipt-first { color: inherit; font-weight: inherit; }
+.self-receipt-chev { flex: none; color: var(--text-faint); opacity: 0; transition: transform var(--duration-fast, .15s), opacity var(--duration-fast, .15s); }
+.self-receipt > summary:hover .self-receipt-chev, .self-receipt > summary:focus-visible .self-receipt-chev, .self-receipt[open] .self-receipt-chev { opacity: 1; }
+@media (hover: none) { .self-receipt-chev { opacity: 1; } }
 .self-receipt[open] .self-receipt-chev { transform: rotate(90deg); }
 
 .self-rows { margin-top: 4px; }

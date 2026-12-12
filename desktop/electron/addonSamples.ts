@@ -20,7 +20,8 @@
  */
 import { lstat, readFile, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
-import { effectivePluginId } from '../shared/products'
+import { effectivePluginId, MARKET_ITEM_ID } from '../shared/products'
+import { SEALED_BASES } from '../shared/addonDataAccess'
 import { parseAddonSamples, runAddonSampleCases, type AddonSampleRun } from '../shared/addonSamples'
 import { findSandboxBase, readSamplesFile, sandboxExtendsIds, sandboxPaths, type PluginSandbox } from './pluginSandbox'
 
@@ -47,12 +48,13 @@ export interface AddonSampleRequest {
 }
 
 /** 主进程这一侧的读数据闸(12-09 Codex):渲染层带来的结论只能收窄、不能放宽 —— 插件代码就跑在主窗渲染层里,
- *  能自己调 addons:runSamples 带上 baseData: true。用户那份的闸此刻只放开发副本(addonMadeHere),运行器只跑
- *  装在 plugins/ 里的包,它们都不是开发副本 → 此刻恒为不给。以后加了安装授权,在这里按主进程那份授权记录算。
+ *  能自己调 addons:runSamples 带上 baseData: true。运行器只跑装在 plugins/ 里的包,它们都不是开发副本(「本机做的」那一支不适用);
+ *  C3(12-11)起商店来的拓展(market-<条目 id>)按主进程那份用户选择(addonDataAccess.ts)算:点过「给」才给,
+ *  没表态 / 不给 / 读不出 / 封存的原插件 = 不给。别的(手放进插件文件夹的)照旧不给。
  *  baseId = 原插件包名(适配拓展逐个原插件问一次;12-09)。 */
-export function installedAddonBaseDataGrant(baseId: string): boolean {
-  void baseId
-  return false
+export async function installedAddonBaseDataGrant(baseId: string, addonFolder?: string, grant?: (addonId: string, basePackage: string) => Promise<boolean | undefined>): Promise<boolean> {
+  if (!addonFolder || !grant || !MARKET_ITEM_ID.test(addonFolder) || SEALED_BASES.has(baseId)) return false
+  return (await grant(addonFolder, baseId).catch(() => undefined)) === true
 }
 
 const PKG_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
@@ -85,6 +87,8 @@ export interface AddonSampleRunnerDeps {
   copyPackage(src: { dir: string; folder: string }, toDir: string): Promise<void>
   log(msg: string): void
   roundMs?: number
+  /** 商店来的拓展读原插件数据的用户选择(C3:主进程那份 addonDataAccess.grant)。不给 = 一律不给。 */
+  dataGrant?(addonId: string, basePackage: string): Promise<boolean | undefined>
 }
 
 /** 这一轮走到哪一步了(超时时据此决定能不能马上停沙箱)。 */
@@ -132,8 +136,9 @@ export function createAddonSampleRunner(o: AddonSampleRunnerDeps) {
     }
     // 读原插件数据的闸:渲染层带来的结论只能收窄,这里按清单里的原插件逐个和主进程自己的结论取「且」(包名在这里才确定)。
     // 适配拓展的 baseData = 第一个原插件那一项(和状态的 addon 同一个口径);单原插件不带 baseDataBy
-    const baseDataBy = adapter ? Object.fromEntries(extendsIds.map((id) => [id, req.baseDataBy?.[id] === true && installedAddonBaseDataGrant(id)])) as Record<string, boolean> : undefined
-    const baseData = baseDataBy ? baseDataBy[extendsIds[0]] === true : req.baseData === true && installedAddonBaseDataGrant(extendsIds[0])
+    const allowed = async (id: string, asked: boolean): Promise<boolean> => asked && (await installedAddonBaseDataGrant(id, req.folder, o.dataGrant))
+    const baseDataBy = adapter ? Object.fromEntries(await Promise.all(extendsIds.map(async (id) => [id, await allowed(id, req.baseDataBy?.[id] === true)] as const))) as Record<string, boolean> : undefined
+    const baseData = baseDataBy ? baseDataBy[extendsIds[0]] === true : await allowed(extendsIds[0], req.baseData === true)
     // 槽位按包名(沙箱 readSandboxManifest 的 pluginId):跑的是拷进槽位的那一份
     const pkgId = typeof m.id === 'string' && PKG_ID.test(m.id) ? m.id : req.folder
     if (!PKG_ID.test(pkgId)) return { result: 'unrunnable', reason: 'error', detail: 'the add-on id is not a valid package id' }

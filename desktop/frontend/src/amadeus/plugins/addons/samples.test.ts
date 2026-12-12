@@ -45,6 +45,7 @@ const { resetAddonDataForTest } = await import('./data')
 const { addonLastCheckup } = await import('./surface')
 const { ADDON_SAMPLES_OK_PREFIX, ADDON_SAMPLES_PREFIX } = await import('./samples')
 const control = await import('./control')
+const { resetAddonDataChoicesForTest } = await import('./dataAccess')
 
 type G = { __ctx: Record<string, PluginContext> }
 const g = globalThis as unknown as G
@@ -392,5 +393,31 @@ describe('④ 读失败 = 不知道', () => {
     await relaunch([BASE('3.0.0'), ADDON()])
     expect(runs).toHaveLength(0)
     expect(active('next')).toBe(true)
+  })
+})
+
+describe('C3:商店拓展读原插件数据要看用户的选择', () => {
+  it('这台设备的选择还没读到:样例先不发(不拿「没表态」去跑);读到「给」→ 体检接上,带 baseData: true 发出', async () => {
+    const MID = 'market-0f0e0d0c-0b0a-4908-8706-050403020100'
+    const MADDON = () => src(MID, `${keep(MID)}
+      ctx.base.commands.after('export', () => {})`, { apiVersion: 2, version: '0.1.0', name: '下次复习', extends: [{ id: 'flashcards' }], dir: MID, samples: 'samples.json' })
+    let release: (() => void) | null = null
+    const get = vi.fn(() => new Promise((resolve) => { release = () => resolve({ ok: true, choices: { [MID]: { flashcards: true } } }) }))
+    ;(window as unknown as { tangu: Record<string, unknown> }).tangu.addonDataAccess = { get, set: vi.fn(), onChanged: () => () => {} }
+    resetAddonDataChoicesForTest()
+    env.sources = [BASE('1.0.0'), MADDON()]
+    await st().loadExternal()
+    await settle()
+    release!(); await settle()
+    expect(runs).toHaveLength(0) // 新装的:不跑
+    // 原插件换版后重启;这一次读选择慢了一拍(IPC 还没回来)
+    resetAddonDataChoicesForTest(); release = null
+    await relaunch([BASE('2.0.0'), MADDON()])
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(status(MID)).toMatchObject({ holdReason: 'sample-checking' })
+    expect(runs).toHaveLength(0) // 选择还没读到:不发
+    release!(); await settle()
+    expect(runs.map((r) => [r.req.id, r.req.baseData])).toEqual([[MID, true]])
+    resetAddonDataChoicesForTest()
   })
 })

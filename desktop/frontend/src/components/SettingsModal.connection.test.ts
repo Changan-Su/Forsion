@@ -56,7 +56,6 @@ vi.mock('./RemoteSyncSection', () => ({ RemoteSyncSection: () => null, openPenzo
 vi.mock('./UpdateActions', () => ({ UpdateActions: () => null }))
 vi.mock('./ModelGroupList', () => ({ ModelGroupList: () => null }))
 vi.mock('./ModelSelect', () => ({ ModelSelect: () => null }))
-vi.mock('./AgentsTab', () => ({ AgentsTab: () => null }))
 vi.mock('./SpecialAgentsTab', () => ({ SpecialAgentsTab: () => null }))
 vi.mock('./TtsVoiceStudio', () => ({ TtsVoiceStudio: () => null }))
 vi.mock('./ShortcutsTab', () => ({ ShortcutsTab: () => null }))

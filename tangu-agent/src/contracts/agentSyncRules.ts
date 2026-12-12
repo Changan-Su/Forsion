@@ -25,6 +25,8 @@ export const HUMAN_SYNC_FILES = ['HUMAN.md', 'AGENT.md', 'SOUL.md', 'MEMORY.md',
 /** 忘掉的事实(墓碑):点开头里唯一上云的一份。 */
 export const MEMORY_TOMBSTONES = '.memory-tombstones.json';
 export const MUSE_SLUG = 'muse';
+/** 退役的内置 Agent(引擎 listAgents 不列它们,也就不会凭它们的许可同步任何东西)。宿主判「B 的同意」要同一张名单(卡三 §6.1 D5,12-09)。 */
+export const RETIRED_BUILTIN_AGENT_SLUGS: readonly string[] = Object.freeze(['general-assistant', 'code-reviewer', 'writing-polish']);
 
 export const isWidgetDataPath = (p: string): boolean => /^WidgetData\/[a-z0-9][a-z0-9_-]{0,63}\/data\.db$/.test(p);
 /** 随账号走的设置文件(2026-11-10):human/Settings/<name>.db,可选族 `settings`(服务端声明了才同步,和 widget-data 同一套做法)。

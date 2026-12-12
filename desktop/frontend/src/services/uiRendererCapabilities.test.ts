@@ -1,16 +1,16 @@
 // #1085:每端只报自己渲染得了的卡片能力。手机 App 报原生文档 v1 / v2(同一份 IntelligentUi 渲染件),
-// 不报 HTML 卡的随包库、不报小组件、不送应用卡目录;桌面 / 网页与改造前逐项相同。
+// 不报 HTML 卡的随包库、不报小组件、不送应用卡目录。三端都参与逐轮形式选择。
 import { describe, expect, it } from 'vitest'
 import { sendsAppCardCatalog, uiRendererCapabilities } from './uiRendererCapabilities'
 
 describe('uiRendererCapabilities', () => {
   it('reports native documents on the phone app, and nothing that needs model HTML or widgets', () => {
-    expect(uiRendererCapabilities('mobile')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2'])
+    expect(uiRendererCapabilities('mobile')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-data.v1', 'intelligent-ui-form.v1'])
     expect(sendsAppCardCatalog('mobile')).toBe(false)
   })
-  it('keeps desktop and web as before, plus HTML card render receipts (#1089)', () => {
-    expect(uiRendererCapabilities('desktop')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-libs.v1', 'intelligent-ui-receipts.v1', 'widget.v1'])
-    expect(uiRendererCapabilities('web')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-libs.v1', 'intelligent-ui-receipts.v1'])
+  it('announces answer form selection on desktop and web and keeps widgets and actions desktop-only', () => {
+    expect(uiRendererCapabilities('desktop')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-data.v1', 'intelligent-ui-libs.v1', 'intelligent-ui-receipts.v1', 'widget.v1', 'intelligent-ui-actions.v1', 'intelligent-ui-form.v1'])
+    expect(uiRendererCapabilities('web')).toEqual(['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-data.v1', 'intelligent-ui-libs.v1', 'intelligent-ui-receipts.v1', 'intelligent-ui-form.v1'])
     expect(sendsAppCardCatalog('desktop')).toBe(true)
     expect(sendsAppCardCatalog('web')).toBe(true)
   })
