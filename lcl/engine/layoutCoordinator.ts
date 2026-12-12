@@ -45,9 +45,10 @@ export class LayoutCoordinator {
   private dragSide: DockSide | null = null
   private dragKey: string | null = null
   private dragStart = new Map<string, LayoutRect>()
-  /** A sidebar sash drag owned here: every pointer move re-solves the whole workspace, so Views follow live and release changes nothing. */
+  /** A sidebar sash drag owned here: the latest pointer position is applied once per frame, so Views follow live and release changes nothing. */
   private sideDrag: { side: DockSide; axis: 'width' | 'height'; sign: 1 | -1; origin: number; pos: number; start: number; min: number; zoom: number
     tree: LayoutNode; branch: LayoutBranch; sash: HTMLElement; pointerId: number } | null = null
+  private dragFrame: number | null = null
   private overlayFrame = 0
   private reassertFrame = 0
   private targetSignature = ''
@@ -69,7 +70,8 @@ export class LayoutCoordinator {
       if (this.applying) return
       if (e.kind === 'clear' || e.kind === 'load') { this.cancel(); this.skipMotion = true; this.ratios = {}; this.ratioBranches.clear(); this.activeRatioKeys.clear(); this.intent.clear(); this.rendered.clear() }
     }), api.onDidMutateLayout(() => this.request()), api.onDidActivePanelChange(() => { this.updateOverlays(); this.request() }),
-      api.onDidLayoutChange(() => this.updateOverlays()))
+      // Our own layout pass positions the Views after all groups have their final size.
+      api.onDidLayoutChange(() => { if (!this.applying) this.updateOverlays() }))
     const watch = (panel: DockviewApi['panels'][number]) => {
       this.panelSubscriptions.get(panel.id)?.dispose()
       this.panelSubscriptions.set(panel.id, panel.api.onDidParametersChange(() => this.request()))
@@ -134,7 +136,12 @@ export class LayoutCoordinator {
   }
   private sideMove = (e: PointerEvent): void => {
     const d = this.sideDrag
-    if (d && e.pointerId === d.pointerId) this.dragTo(d.axis === 'width' ? e.clientX : e.clientY)
+    if (!d || e.pointerId !== d.pointerId) return
+    d.pos = d.axis === 'width' ? e.clientX : e.clientY
+    if (this.dragFrame === null) this.dragFrame = requestAnimationFrame(() => {
+      this.dragFrame = null
+      if (this.sideDrag === d) this.dragTo(d.pos)
+    })
   }
   private dragTo(pos: number): void {
     const d = this.sideDrag
@@ -158,6 +165,8 @@ export class LayoutCoordinator {
   private endSideDrag(): void {
     const d = this.sideDrag
     if (!d) return
+    if (this.dragFrame !== null) cancelAnimationFrame(this.dragFrame)
+    this.dragFrame = null
     this.sideDrag = null
     window.removeEventListener('pointermove', this.sideMove, true)
     d.sash.removeEventListener('lostpointercapture', this.pointerUp)
@@ -168,6 +177,9 @@ export class LayoutCoordinator {
   private pointerUp = (e?: Event): void => {
     if (!this.dragging) return
     if (this.sideDrag && e instanceof PointerEvent && e.pointerId !== this.sideDrag.pointerId) return // another finger lifted
+    // A release can precede the scheduled paint. Persist the last move, never a
+    // synthetic pointercancel/lostpointercapture event's default coordinates.
+    if (this.sideDrag && this.dragFrame !== null) this.dragTo(this.sideDrag.pos)
     this.dragging = false
     this.endSideDrag()
     cancelAnimationFrame(this.overlayFrame); this.overlayFrame = 0
@@ -310,7 +322,7 @@ export class LayoutCoordinator {
       finally { this.applying = false }
       // Re-evaluate sash affordances after releasing exact frame constraints.
       this.applying = true
-      try { this.api.layout(this.extent.width, this.extent.height, true); this.updateOverlays() } finally { this.applying = false }
+      try { this.api.layout(this.extent.width, this.extent.height, true) } finally { this.applying = false }
       this.clippedContent.clear(); this.updateOverlays()
       this.viewport.dataset.layoutPhase = 'settled'
       const callbacks = [...this.completions.values()]; this.completions.clear(); callbacks.forEach(f => f())
@@ -350,21 +362,45 @@ export class LayoutCoordinator {
    * containers, but own their logical-pixel geometry in the same frame as their native groups.
    * CSS properties are non-inheriting: heavy View subtrees are not restyled by every frame. */
   private updateOverlays(): void {
+    // Read all native group geometry before writing any overlay styles. Updating
+    // data-lcl-visible also wakes each View's layout observer, even for equal values.
+    const roots = new Map<HTMLElement, { rect: DOMRect; zoom: number }>()
+    const slots = []
     for (const panel of this.api.panels) {
       const overlay = panel.view.content.element.closest<HTMLElement>('.dv-render-overlay')
-      const group = panel.group, reference = group.element.querySelector<HTMLElement>('.dv-content-container')
-      if (!overlay || !reference) continue
-      const content = overlay.firstElementChild as HTMLElement | null, clipped = this.clippedContent.get(group.id)
-      if (content) { content.style.minWidth = clipped?.width ? `${clipped.width}px` : ''; content.style.minHeight = clipped?.height ? `${Math.max(0, clipped.height - (group.api.height - reference.clientHeight))}px` : '' }
-      overlay.dataset.lclGroup = group.id
-      overlay.dataset.lclLoc = location(group)
-      overlay.dataset.lclVisible = String(panel.api.isVisible)
-      overlay.dataset.lclActive = String(panel.api.isVisible && this.api.activePanel === panel)
-      overlay.inert = !panel.api.isVisible
-      if (!panel.api.isVisible) continue
-      const root = overlay.parentElement!, rr = root.getBoundingClientRect(), r = reference.getBoundingClientRect()
-      const zoom = root.offsetWidth ? rr.width / root.offsetWidth : 1
-      for (const [name, value] of Object.entries({ x: (r.left - rr.left) / zoom, y: (r.top - rr.top) / zoom, w: r.width / zoom, h: r.height / zoom })) overlay.style.setProperty(`--lcl-panel-${name}`, `${value}px`)
+      if (!overlay) continue
+      const group = panel.group, clipped = this.clippedContent.get(group.id)
+      const visible = panel.api.isVisible
+      const reference = visible || clipped?.height ? group.element.querySelector<HTMLElement>('.dv-content-container') : null
+      let bounds
+      if (visible && reference && overlay.parentElement) {
+        const parent = overlay.parentElement
+        let root = roots.get(parent)
+        if (!root) {
+          const rect = parent.getBoundingClientRect(), width = parent.offsetWidth
+          root = { rect, zoom: (width && rect.width / width) || 1 }
+          roots.set(parent, root)
+        }
+        const r = reference.getBoundingClientRect()
+        bounds = { x: (r.left - root.rect.left) / root.zoom, y: (r.top - root.rect.top) / root.zoom, w: r.width / root.zoom, h: r.height / root.zoom }
+      }
+      const minHeight = clipped?.height && reference ? Math.max(0, clipped.height - (group.api.height - reference.clientHeight)) : undefined
+      slots.push({ overlay, group, visible, active: visible && this.api.activePanel === panel, minWidth: clipped?.width, minHeight, bounds })
+    }
+    for (const { overlay, group, visible, active, minWidth, minHeight, bounds } of slots) {
+      const content = overlay.firstElementChild as HTMLElement | null
+      if (content) {
+        content.style.minWidth = minWidth ? `${minWidth}px` : ''
+        content.style.minHeight = minHeight == null ? '' : `${minHeight}px`
+      }
+      const data = overlay.dataset, loc = location(group)
+      if (data.lclGroup !== group.id) data.lclGroup = group.id
+      if (data.lclLoc !== loc) data.lclLoc = loc
+      if (data.lclVisible !== String(visible)) data.lclVisible = String(visible)
+      if (data.lclActive !== String(active)) data.lclActive = String(active)
+      if (overlay.inert !== !visible) overlay.inert = !visible
+      if (!bounds) continue
+      for (const [name, value] of Object.entries(bounds)) overlay.style.setProperty(`--lcl-panel-${name}`, `${value}px`)
       // Dockview hides a new overlay until its own next-frame placement. A panel rebuilt under the same id inside
       // that frame never gets one: the pending placement stays bound to the removed element and blocks a new
       // request, so the View stays blank until the next resize. Geometry is already owned here; reveal it.

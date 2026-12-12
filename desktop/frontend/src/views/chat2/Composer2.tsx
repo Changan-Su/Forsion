@@ -929,10 +929,13 @@ export const Composer2: React.FC<{
   useEffect(() => {
     const ta = taRef.current
     if (!ta || typeof ResizeObserver === 'undefined') return
-    let w = ta.clientWidth
+    let width = ta.clientWidth
     const ro = new ResizeObserver(() => {
-      if (ta.clientWidth === w) return
-      w = ta.clientWidth
+      const nextWidth = ta.clientWidth
+      // 草稿在隐藏时可能没量到高度。回来时即使还是原来的宽，也要补量。
+      const needsHeight = nextWidth > 0 && ta.style.height === 'auto'
+      if (nextWidth === width && !needsHeight) return
+      width = nextWidth
       autoGrow()
     })
     ro.observe(ta)
@@ -962,7 +965,6 @@ export const Composer2: React.FC<{
     requestAnimationFrame(() => {
       const ta = taRef.current
       if (ta) { ta.focus(); ta.selectionStart = ta.selectionEnd = r.val.length; setCursorPos(r.val.length) }
-      autoGrow()
     })
   }
 
@@ -978,7 +980,6 @@ export const Composer2: React.FC<{
       requestAnimationFrame(() => {
         const ta = taRef.current
         if (ta) { ta.focus(); ta.selectionStart = ta.selectionEnd = text.length; setCursorPos(text.length) }
-        autoGrow()
       })
     })
   }
@@ -993,7 +994,7 @@ export const Composer2: React.FC<{
     if (!seedText) return
     setDraft(seedText)
     onSeedConsumed?.()
-    requestAnimationFrame(() => { taRef.current?.focus(); autoGrow() })
+    requestAnimationFrame(() => taRef.current?.focus())
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [seedText])
 
@@ -1025,7 +1026,6 @@ export const Composer2: React.FC<{
       const ta = taRef.current
       // 斜杠菜单里点的项弹了确认框(开 Ultra):别在下一帧把焦点从确认框抢回输入框(creview 09-27 P1)
       if (ta) { if (!useApp.getState().feedbackOpen && !document.querySelector('[data-keep-menus]')) ta.focus(); ta.selectionStart = ta.selectionEnd = caret; setCursorPos(caret) }
-      autoGrow()
     })
     return start
   }
@@ -1274,7 +1274,6 @@ export const Composer2: React.FC<{
     requestAnimationFrame(() => {
       const ta = taRef.current
       if (ta) { ta.focus(); ta.selectionStart = ta.selectionEnd = caret; setCursorPos(caret) }
-      autoGrow()
     })
   }
   const pickMention = (a: NormalAgentDef) => {
@@ -1356,7 +1355,7 @@ export const Composer2: React.FC<{
     const files = got.flatMap((g) => g.attachments ?? [])
     setDraft(previous => [...(previous.trim() ? [previous] : []), ...texts].join('\n\n'))
     if (files.length) setAttachments(previous => [...previous, ...files])
-    requestAnimationFrame(() => { taRef.current?.focus(); autoGrow() })
+    requestAnimationFrame(() => taRef.current?.focus())
   }, [prefillTick, activeSessionId]) // eslint-disable-line react-hooks/exhaustive-deps
   const refCands = useMemo<RefCand[]>(() => {
     if (!fileRefCtx) return []
@@ -1457,7 +1456,6 @@ export const Composer2: React.FC<{
     ta.setRangeText(piece, start, end, 'end')
     setDraft(ta.value)
     setCursorPos(start + piece.length)
-    requestAnimationFrame(autoGrow)
   }
   /** 把一条引用写进草稿的 [start, end) 处(顺手挂进「已选择」),光标落在它后面。 */
   const insertInline = (chip: RefChip, start: number, end: number, keepText = false): void => {
@@ -1487,7 +1485,6 @@ export const Composer2: React.FC<{
     if (feedbackMatch && window.tangu?.submitFeedback) {
       if (useApp.getState().openFeedback(feedbackMatch[1]?.trim())) {
         setDraft('')
-        requestAnimationFrame(autoGrow)
       }
       return
     }
@@ -1497,7 +1494,6 @@ export const Composer2: React.FC<{
       onBtw(btwMatch[1]?.trim() || undefined, composeQuotes(quotes, quoteNotes).trim() || undefined) // 回应一起带过去,别丢
       if (quotes.length) onClearQuote?.()
       setDraft('')
-      requestAnimationFrame(autoGrow)
       return
     }
     // 只挂引用不写字也算一条消息:芯片化之前拖引用会往草稿塞文本,所以「拖完直接回车」是能发的;
@@ -1508,7 +1504,6 @@ export const Composer2: React.FC<{
     if (compactMatch && onCompact) {
       onCompact((compactMatch[1] || '').trim() || undefined)
       setDraft('')
-      requestAnimationFrame(autoGrow)
       return
     }
     const loopMatch = /^\/loop(?:\s+(\d+|off|default|reset))?$/i.exec(cmd)
@@ -1524,7 +1519,6 @@ export const Composer2: React.FC<{
         setHint(t('input.slash.loop', { current: loopCap()[0] }))
       }
       setDraft('')
-      requestAnimationFrame(autoGrow)
       return
     }
     // /verify <命令|off>:设/清本会话验证命令(收尾闸门;引擎收尾前自动跑,不绿不许收)。
@@ -1541,7 +1535,6 @@ export const Composer2: React.FC<{
         setHint(t('input.slash.verifySet', { cmd: arg }))
       }
       setDraft('')
-      requestAnimationFrame(autoGrow)
       return
     }
     if (onVoiceModeChange && /^\/(voice|text)$/i.test(cmd)) {
@@ -1549,7 +1542,6 @@ export const Composer2: React.FC<{
       onVoiceModeChange(on)
       setHint(on ? t('input.slash.voiceOnHint') : t('input.slash.voiceOffHint'))
       setDraft('')
-      requestAnimationFrame(autoGrow)
       return
     }
     // /think|/effort <档位>:敲完回车直接生效(菜单点选之外的键盘路径)。
@@ -1566,7 +1558,6 @@ export const Composer2: React.FC<{
         setHint(t('input.slash.thinkUsage', { levels: [...THINKING_LEVELS, ...(allowUltra ? ['ultra'] : [])].join('|') }))
       }
       setDraft('')
-      requestAnimationFrame(autoGrow)
       return
     }
     // 用户自定义命令:服务端展开($ARGUMENTS/$1..$9)后当普通消息发出去。
@@ -1575,7 +1566,6 @@ export const Composer2: React.FC<{
       const name = customMatch[1].toLowerCase()
       const args = customMatch[2] || ''
       setDraft('')
-      requestAnimationFrame(autoGrow)
       void expandCustomCommand(homeTarget(), name, args)
         .then((expanded) => onSend(expanded, [], [], undefined, undefined, running && opts?.newTopic ? { newTopic: true } : undefined))
         .catch((e: any) => setHint(String(e?.message || e)))
@@ -1586,7 +1576,6 @@ export const Composer2: React.FC<{
     // Mini 没确认(崩了 / 刚挂)就改走普通发送并提示 —— 打的字不能丢。override(兜底重发、听写)不再进这条。
     if (inCall && !override && text && text.length <= CALL_TEXT_MAX && !attachments.length && !wsFiles.length && !allRefChips.length && !quotes.length && !pastes.length && !elements.length && !pinnedSkills.length) {
       setDraft(''); setHistPos(0); setHint(null)
-      requestAnimationFrame(autoGrow)
       return sendTextToCall(activeSessionId!, text).then(async (ok) => {
         if (ok) return true
         const sent = (await Promise.resolve(sendMessage(text)).catch(() => false)) ?? false // 普通路径会先清提示,所以发完再提示
@@ -1765,10 +1754,7 @@ export const Composer2: React.FC<{
     if (!seedShare) return
     const share = takeSeedShare?.()
     if (!share) return
-    if (share.text) {
-      setDraft((d) => (d.trim() ? `${trimDraftEnd(d)}\n\n${share.text}` : share.text))
-      requestAnimationFrame(() => autoGrow())
-    }
+    if (share.text) setDraft((d) => (d.trim() ? `${trimDraftEnd(d)}\n\n${share.text}` : share.text))
     if (share.files.length) {
       const dt = new DataTransfer()
       share.files.forEach((f) => dt.items.add(f))
@@ -2139,7 +2125,6 @@ export const Composer2: React.FC<{
               setRefDismissed(false)
               if (histPos) setHistPos(0) // 用户实际打字 → 退出历史召回态
               if (!e.target.value.includes('@')) { setMentionedSlug(''); setMentionAgents([]) }
-              autoGrow()
             }}
             onSelect={(e) => setCursorPos((e.target as HTMLTextAreaElement).selectionStart || 0)}
             onPaste={(e) => {
@@ -2235,7 +2220,6 @@ export const Composer2: React.FC<{
                 requestAnimationFrame(() => {
                   const ta = taRef.current
                   if (ta) { ta.selectionStart = ta.selectionEnd = text.length; setCursorPos(text.length) }
-                  autoGrow()
                 })
                 return
               }

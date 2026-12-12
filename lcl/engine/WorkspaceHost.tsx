@@ -122,13 +122,15 @@ function releaseLeaf(id: string): void {
 function closableInGroup(panelId: string): { all: string[]; others: string[]; right: string[] } {
   const ws = useWorkspace.getState()
   const panels = (ws.api?.getPanel(panelId)?.group?.panels ?? []) as Array<{ id: string; params?: unknown; api: unknown }>
-  const ok = (p: { id: string; params?: unknown; api: unknown }): boolean => {
-    const type = tabTypeOf(p)
-    return !PLACEHOLDER_TABS.has(type) && getView(type)?.closable !== false && !ws.isPinnedLeaf(p.id)
-  }
   const at = panels.findIndex((p) => p.id === panelId)
-  const all = panels.filter(ok).map((p) => p.id)
-  return { all, others: all.filter((id) => id !== panelId), right: panels.slice(at + 1).filter(ok).map((p) => p.id) }
+  const all: string[] = [], right: string[] = []
+  panels.forEach((p, i) => {
+    const type = tabTypeOf(p)
+    if (PLACEHOLDER_TABS.has(type) || getView(type)?.closable === false || ws.isPinnedLeaf(p.id)) return
+    all.push(p.id)
+    if (i > at) right.push(p.id)
+  })
+  return { all, others: all.filter((id) => id !== panelId), right }
 }
 
 /** 从 Dockview panel props 造引擎 Leaf。 */
@@ -636,10 +638,12 @@ export const WorkspaceHost: React.FC<{
     if (!edge || !host) return
     let raf = 0
     const mark = (): void => {
-      cancelAnimationFrame(raf)
+      if (raf) return
       raf = requestAnimationFrame(() => {
+        raf = 0
         // offsetWidth 是布局 px(与 CSS 变量同坐标系,不受祖先 zoom 影响);+6 = 浮钮组的 right 偏移,+4 = 呼吸位
-        host.style.setProperty('--dv-edge-actions-w', `${edge.offsetWidth + 10}px`)
+        const edgeWidth = `${edge.offsetWidth + 10}px`
+        if (host.style.getPropertyValue('--dv-edge-actions-w') !== edgeWidth) host.style.setProperty('--dv-edge-actions-w', edgeWidth)
         const er = edge.getBoundingClientRect()
         if (leftEdge && document.documentElement.dataset.platform === 'mac') {
           const workLeft = `${host.getBoundingClientRect().left}px`
@@ -655,8 +659,12 @@ export const WorkspaceHost: React.FC<{
           // 浮钮组左边剩下的宽度放不下这条标签头的内容(Windows 上浮钮组还带着系统按钮的让位,窄右栏只剩几十 px)
           // → 标出来,engine.css 末尾让标签落到第二行。内容宽用 scrollWidth(不随让位缩),两边都换成布局 px 比:
           // 放下 / 不放下都不改这两个读数,不会来回跳。
-          const zoom = el.offsetWidth > 0 ? r.width / el.offsetWidth : 1
-          const need = [...el.children].reduce((w, c) => c.classList.contains('dv-void-container') ? w : w + c.scrollWidth, 0)
+          let stacked = false
+          if (under) {
+            const width = el.offsetWidth, zoom = width > 0 ? r.width / width : 1
+            const need = [...el.children].reduce((w, c) => c.classList.contains('dv-void-container') ? w : w + c.scrollWidth, 0)
+            stacked = (er.left - r.left) / zoom < need + 8
+          }
           const underLeft = leftRect && r.width > 0 && r.top < leftRect.bottom && r.bottom > leftRect.top
             && r.right > leftRect.left && r.left < leftRect.right
           // 26px 开关与首个 28px 侧栏标签留 3px，加上标签自己的 2px 内缩，图标中心距同为 32px。
@@ -665,7 +673,7 @@ export const WorkspaceHost: React.FC<{
             if (leftInset) el.style.setProperty('--dv-left-edge-inset', leftInset)
             else el.style.removeProperty('--dv-left-edge-inset')
           }
-          el.classList.toggle('dv-edge-stacked', under && (er.left - r.left) / zoom < need + 8)
+          el.classList.toggle('dv-edge-stacked', stacked)
           // mac 独立窗 / Space 窗口没有 ribbon,交通灯直接落在左上角那条标签头上 → 同样按几何标出来让位(engine.css 末尾)。
           // 不按「左栏开没开」猜:没有左栏组的 Space(主页)主区标签头就在最左,而 leftVisible 照样是 true。
           // 70×28 = 交通灯占的原生区域,不随界面缩放;getBoundingClientRect 也是缩放后的读数,两边同一把尺。

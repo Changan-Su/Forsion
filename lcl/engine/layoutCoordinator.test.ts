@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import fc from 'fast-check'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createDockview, type DockviewApi } from 'dockview-core'
 import { LayoutCoordinator } from './layoutCoordinator'
@@ -24,7 +25,7 @@ const host = () => {
   c = attachLayoutCoordinator(api, viewport, canvas); c.initialize()
   return { a, b, l, viewport, resize: (w: number) => { width = w; c.refresh(false) } }
 }
-afterEach(() => { c?.dispose(); api?.dispose(); ['probe', 'other', 'third', 'sidebar-empty'].forEach(unregisterView); useWorkspace.setState({ api: null }); document.body.replaceChildren(); vi.unstubAllGlobals() })
+afterEach(() => { c?.dispose(); api?.dispose(); ['probe', 'other', 'third', 'sidebar-empty'].forEach(unregisterView); useWorkspace.setState({ api: null, sideProfileKey: null }); document.body.replaceChildren(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 describe('LCL real Dockview coordination', () => {
   it('sizes the actual native groups and scroll canvas without shrinking Views below their minima', () => {
     const { a, b, l, resize } = host()
@@ -210,4 +211,81 @@ describe('LCL real Dockview coordination', () => {
     expect(overlay().style.visibility).toBe('')
   })
 
+})
+
+it('89c644cd3 • coalesces sidebar moves per paint, flushing the held pointer before release', () => {
+  const { l, viewport } = host()
+  useWorkspace.setState({ sideProfileKey: 'drag-coalescing' })
+  const sash = viewport.querySelector<HTMLElement>('.dv-sash')!
+  const pending = new Map<number, FrameRequestCallback>()
+  let id = 0
+  vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => { pending.set(++id, fn); return id })
+  vi.stubGlobal('cancelAnimationFrame', (key: number) => pending.delete(key))
+  const paint = () => {
+    const queue = [...pending.values()]
+    pending.clear()
+    for (const fn of queue) fn(performance.now())
+  }
+  const pointer = (type: string, clientX: number, pointerId = 5) =>
+    sash.dispatchEvent(new PointerEvent(type, { button: 0, bubbles: true, pointerId, clientX }))
+  const layouts = vi.spyOn(api, 'layout')
+  fc.assert(fc.property(fc.array(fc.integer({ min: 240, max: 335 }), { minLength: 2, maxLength: 15 }), fc.boolean(), fc.constantFrom('pointerup', 'pointercancel', 'lostpointercapture'), (moves, releaseEarly, end) => {
+    const before = l.group.api.width
+    pointer('pointerdown', before)
+    expect(sash.hasAttribute('data-lcl-dragging')).toBe(true)
+    layouts.mockClear()
+    moves.forEach(x => pointer('pointermove', x))
+    pointer('pointermove', 500, 6)
+    pointer('pointerup', 500, 6)
+    expect(layouts).not.toHaveBeenCalled()
+    const last = moves[moves.length - 1]
+    if (!releaseEarly) {
+      paint()
+      expect(layouts).toHaveBeenCalledTimes(1)
+      expect(l.group.api.width).toBeCloseTo(last, 0)
+    }
+    pointer(end, end === 'pointerup' ? last : 0)
+    expect(sash.hasAttribute('data-lcl-dragging')).toBe(false)
+    // The stored size ignores adjustments within the existing 2px tolerance.
+    const remembered = Math.abs(last - before) <= 2 ? before : last
+    expect(l.group.api.width).toBeCloseTo(remembered, 0)
+    expect(useWorkspace.getState().sideWidths.left).toBeCloseTo(remembered, 0)
+    paint()
+    expect(l.group.api.width).toBeCloseTo(remembered, 0)
+  }), { seed: 17112026, numRuns: 24 })
+})
+
+it('00a62b868 • unchanged frames do not publish new visibility records, including parked tabs', () => {
+  const { b, resize } = host()
+  const inactive = api.addPanel({ id: 'background', component: 'probe', params: { __loc: 'main', __type: 'probe' }, position: { referencePanel: b.id }, inactive: true })
+  c.refresh(false)
+  const overlay = (p: typeof b) => p.view.content.element.closest<HTMLElement>('.dv-render-overlay')!
+  const observer = new MutationObserver(() => {})
+  for (const panel of [b, inactive]) observer.observe(overlay(panel), { attributes: true, attributeFilter: ['data-lcl-visible', 'inert'] })
+  try {
+    for (const w of [1200, 1201, 980, 1500]) resize(w)
+    expect(observer.takeRecords().map(r => r.attributeName)).toEqual([])
+    inactive.api.setActive()
+    c.refresh(false)
+    expect(overlay(inactive).dataset.lclVisible).toBe('true')
+    expect(overlay(inactive).inert).toBe(false)
+    expect(overlay(b).dataset.lclVisible).toBe('false')
+    expect(overlay(b).inert).toBe(true)
+  } finally { observer.disconnect() }
+})
+
+it('ordinary tab subscriptions skip the full panel list and pinned tabs still guard the last copy', () => {
+  const { a, b, l } = host()
+  const ws = useWorkspace.getState()
+  ws.setPinned({ left: [{ type: 'probe', params: {} }] })
+  const reads = vi.spyOn(api, 'panels', 'get')
+  try {
+    for (const p of [a, b]) expect(ws.isPinnedLeaf(p.id)).toBe(false)
+    expect(reads).not.toHaveBeenCalled()
+    expect(ws.isPinnedLeaf(l.id)).toBe(true)
+    ws.setPinned({ main: [{ type: 'probe', params: {} }] })
+    expect(ws.isPinnedLeaf(a.id)).toBe(false)
+    api.removePanel(b)
+    expect(ws.isPinnedLeaf(a.id)).toBe(true)
+  } finally { reads.mockRestore() }
 })
