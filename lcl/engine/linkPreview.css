@@ -74,8 +74,18 @@
   .lcl-preview-head button { padding-inline: 4px; }
   .lcl-preview-head button[data-mode] svg { display: none; }
 }
+/* Fade a single composite. Keep desktop text at its final pixels from the first frame. */
+.lcl-preview-mask {
+  transition: opacity var(--menu-enter-duration, 180ms) var(--ease-calm, cubic-bezier(.33, 1, .68, 1));
+}
+@starting-style {
+  .lcl-preview-mask { opacity: 0; }
+}
 @media (prefers-reduced-motion: no-preference) {
-  .lcl-preview { animation: lcl-preview-in var(--duration-fast) var(--ease-surface); }
-  .lcl-preview-mask[data-sheet] .lcl-preview { --preview-offset: 28px; }
-  @keyframes lcl-preview-in { from { opacity: 0; transform: translateY(var(--preview-offset, 8px)) scale(.994); } }
+  :root:not([data-motion-fade='on']) .lcl-preview-mask[data-sheet] .lcl-preview {
+    transition: translate var(--menu-enter-duration, 180ms) var(--ease-calm, cubic-bezier(.33, 1, .68, 1));
+  }
+  @starting-style {
+    :root:not([data-motion-fade='on']) .lcl-preview-mask[data-sheet] .lcl-preview { translate: 0 12px; }
+  }
 }
