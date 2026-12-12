@@ -137,10 +137,34 @@ describe('④ 换上 / 换回时的本机记录', () => {
     localStorage.removeItem(HOLD)
     // 主进程交回来的:换上适配副本之前的原文
     const back = { [OK]: null, [RES]: 'store results', [HOLD]: 'store hold' }
-    restoreAddonRebaseRecords(a, back, { since })
+    restoreAddonRebaseRecords(a, back, { reinstall: true, since })
     expect(localStorage.getItem(OK)).toBe('waived during download') // 别处改过:不拿旧记录盖掉
     expect(localStorage.getItem(HOLD)).toBeNull() // 别处删了:不写回来
     expect(localStorage.getItem(RES)).toBe('store results') // 没人动过:照旧写回换上前的原文
+  })
+
+  it('商店同版本重装(F2 返修第二轮第 5 条):没拍到 since,或 since 里没有这把 key → 此刻有值的不覆盖,只补空的', () => {
+    const a = addon()
+    const OK = 'forsion.pluginAddons.samplesOk.v1.review-boost'
+    const RES = 'forsion.pluginAddons.samples.v1.review-boost'
+    const HOLD = 'forsion.pluginAddons.hold.review-boost'
+    const PAIR = 'forsion.pluginAddons.dataOk.v1.review-boost~flashcards'
+    const back = { [OK]: 'store waiver', [RES]: 'store results', [HOLD]: null, [PAIR]: 'store pair' }
+    // ① 没拍到 since(重装开始时读不了存储):此刻有值的(用户设过的)留着,空的补上
+    localStorage.setItem(OK, 'user waived')
+    localStorage.setItem(HOLD, 'current hold')
+    restoreAddonRebaseRecords(a, back, { reinstall: true })
+    expect(localStorage.getItem(OK)).toBe('user waived')
+    expect(localStorage.getItem(HOLD)).toBe('current hold') // 交回来的是「删掉」也不删此刻有的
+    expect(localStorage.getItem(RES)).toBe('store results')
+    expect(localStorage.getItem(PAIR)).toBe('store pair')
+    // ② since 拍到了,但里头没有这把 key(这一对 dataOk 是重装开始后才出现的):有值不覆盖
+    localStorage.clear()
+    const since = { [OK]: null, [RES]: null, [HOLD]: null }
+    localStorage.setItem(PAIR, 'set after the reinstall began')
+    restoreAddonRebaseRecords(a, back, { reinstall: true, since })
+    expect(localStorage.getItem(PAIR)).toBe('set after the reinstall began')
+    expect(localStorage.getItem(OK)).toBe('store waiver') // since 里是空、此刻也空:没人动过,写回
   })
 
   it('不带 since(退回适配前 / 换上后没过自动换回):照旧整份写回', () => {

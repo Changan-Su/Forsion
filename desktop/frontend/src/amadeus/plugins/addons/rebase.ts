@@ -23,7 +23,7 @@ import { setInboxCard } from '../inboxCards'
 import { pluginSetupSettled, usePluginStore } from '../pluginStore'
 import type { AmadeusPlugin } from '../types'
 import { resolveAddonBases } from './adapter'
-import { addonHookStates, addonStatus, applyAddonRebaseSwap, restoreAddonRebaseRecords, snapshotAddonRebaseRecords } from './control'
+import { addonHookStates, addonStatus, applyAddonRebaseSwap, beginAddonRebaseSwap, endAddonRebaseSwap, restoreAddonRebaseRecords, snapshotAddonRebaseRecords } from './control'
 import { changelogSection } from './preswap'
 import { addonSurfaceRecord, compareAddonSurface } from './surface'
 import type { AddonHookRecord } from './types'
@@ -491,16 +491,21 @@ export async function swapAddonRebase(jobId: string): Promise<{ ok: boolean; cod
   if (!a) return { ok: false, code: 'missing', error: translate('addonRebase.err.notInstalled') }
   let done: () => void = () => {}
   swapping.set(jobId, new Promise<void>((r) => { done = r }))
+  let swapped = false
   try {
     const snap = snapshotAddonRebaseRecords(a)
+    // 换上前那一代在各窗口照旧停着(按 setup 认),直到各自重载换成新的;记录等本窗口重载成功、广播之后才改(F2 返修第二轮,control.ts)
+    beginAddonRebaseSwap(a)
     const r = await b.swap(jobId, snap ?? null) as { ok: boolean; code?: string; error?: string }
     if (!r.ok) return r
-    // 先改记录(停着的旧对象被钉住,这一段里不会起来),再重载:起来的只有换上的这份(C5 复核:换上顺序,control.ts swapPins)
-    applyAddonRebaseSwap(a, {
-      samples: job.verify?.samples.result === 'passed' ? { result: 'passed', cases: job.verify.samples.cases ?? 0 } : undefined,
-      confirmData: job.reason === 'data-changed',
-    })
+    swapped = true
     const reloaded = await reloadAddon(a.id)
+    if (reloaded) {
+      applyAddonRebaseSwap(pluginOf(a.id) ?? a, {
+        samples: job.verify?.samples.result === 'passed' ? { result: 'passed', cases: job.verify.samples.cases ?? 0 } : undefined,
+        confirmData: job.reason === 'data-changed',
+      })
+    }
     const check = reloaded ? await postCheckAddon(a.id) : { pass: false, detail: translate('addonRebase.post.reload') }
     if (!check.pass) {
       const back = await b.restore(jobId, 'post-check', check.detail) as { ok: boolean; error?: string; records?: Record<string, string | null> | null }
@@ -517,7 +522,7 @@ export async function swapAddonRebase(jobId: string): Promise<{ ok: boolean; cod
     }
     await refreshAddonRebaseSwapped()
     return { ok: true }
-  } finally { swapping.delete(jobId); done() }
+  } finally { endAddonRebaseSwap(a.id, !swapped); swapping.delete(jobId); done() }
 }
 
 /** 「退回适配前」:当前那份还是换上的副本时换回留的底,记录写回换上前的原文。 */

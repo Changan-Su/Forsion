@@ -386,6 +386,7 @@ function armRetry(): void {
  *  下一轮体检按此刻的文件重新判。`keys` = 这个拓展的记录 key(适配拓展每个原插件一份)。 */
 export function invalidateAddonAbsorbs(addonId: string, keys: readonly string[]): void {
   gens.set(addonId, (gens.get(addonId) ?? 0) + 1)
+  quietLoads.delete(addonId)
   for (const k of [...probed.keys()]) if (k === addonId || k.startsWith(`${addonId}~`)) probed.delete(k)
   for (const k of [...reasks.keys()]) if (k === addonId || k.startsWith(`${addonId}~`)) reasks.delete(k)
   for (const key of new Set(keys)) {
@@ -395,6 +396,19 @@ export function invalidateAddonAbsorbs(addonId: string, keys: readonly string[])
     save(key, { ...rest, verdict: 'unknown', ...(v.verdict === 'same' || v.sameBefore ? { sameBefore: true as const } : {}), at: Math.max(Date.now(), v.at + 1) })
   }
 }
+
+/** 换回换上前那份之后(control.ts restoreAddonRebaseRecords 已按换上前的原文写回结论,F2 返修第二轮):不改盘上的结论(换回来的就是
+ *  那份文件夹),只让在问的那一次不作数、这次运行判过的 / 再问的计数 / 内存里没落盘的结论作废,下一轮按此刻的文件重新问;
+ *  接下来那一次装载换了代码(换回来的旧包重载)不当成「同版本换了代码」(noteAddonLoad),不然刚写回的结论又被它弄失效。 */
+export function forgetAddonAbsorbs(addonId: string): void {
+  gens.set(addonId, (gens.get(addonId) ?? 0) + 1)
+  const mine = (k: string): boolean => k === addonId || k.startsWith(`${addonId}~`)
+  for (const m of [probed, reasks, mem] as Map<string, unknown>[]) for (const k of [...m.keys()]) if (mine(k)) m.delete(k)
+  for (const k of [...unsaved]) if (mine(k)) unsaved.delete(k)
+  quietLoads.add(addonId)
+}
+/** 下一次换了代码的装载不让结论失效的拓展(forgetAddonAbsorbs;显式失效时作罢)。 */
+const quietLoads = new Set<string>()
 
 /** 主窗体检时见过的每个拓展装载的那一份代码(setup 函数:插件表只刷元数据时原样留着,重载了代码才换新的 = 安装代次)和版本。 */
 const seenLoads = new Map<string, { setup: unknown; version: string }>()
@@ -408,6 +422,7 @@ export function noteAddonLoad(a: AmadeusPlugin, keys: readonly string[]): boolea
   const prev = seenLoads.get(a.id)
   seenLoads.set(a.id, { setup: a.setup, version: a.version })
   if (!prev || prev.setup === a.setup || prev.version !== a.version) return false
+  if (quietLoads.delete(a.id)) return false // 换回换上前那份之后的那次重载:结论已按换上前的原文写回
   invalidateAddonAbsorbs(a.id, keys)
   return true
 }
@@ -421,6 +436,7 @@ export function resetAddonAbsorbsForTest(timeoutMs = ADDON_ABSORBS_TIMEOUT_MS, r
   reaskTimers.clear()
   reasks.clear()
   seenLoads.clear()
+  quietLoads.clear()
   probed.clear()
   inFlight.clear()
   gens.clear()

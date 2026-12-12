@@ -100,7 +100,7 @@ import type { AddonHookRecord, AddonHookStatus, AddonPresence } from './types'
 import { addonExtendsEntryFor, addonIdOfPairKey, addonPairKey, installedAddonBases, isAdapterAddon, resolveAddonBases } from './adapter'
 import type { AddonSampleRun } from '../../../../../shared/addonSamples'
 import {
-  ADDON_ABSORBED_OK_PREFIX, ADDON_ABSORBED_PREFIX, addonAbsorbedOn, addonAbsorbedSettledBefore, markAddonAbsorbedTold, addonAbsorbedView, addonAbsorbsInFlight, addonMergedInto, invalidateAddonAbsorbs, noteAddonLoad, probeAddonAbsorbs,
+  ADDON_ABSORBED_OK_PREFIX, ADDON_ABSORBED_PREFIX, addonAbsorbedOn, addonAbsorbedSettledBefore, markAddonAbsorbedTold, addonAbsorbedView, addonAbsorbsInFlight, addonMergedInto, forgetAddonAbsorbs, invalidateAddonAbsorbs, noteAddonLoad, probeAddonAbsorbs,
   resetAddonAbsorbsForTest, waiveAddonAbsorbed, type AddonAbsorbedView,
 } from './absorbs'
 import './messages'
@@ -443,9 +443,9 @@ export type AddonHoldReason = 'original-only' | 'merged' | 'faulted' | 'sample-f
  *  只停一边会让另一边做一半的事(比如只记不同步);设置页那一行写明是哪一边开的(`originalOnlyBy`)。 */
 export function addonHoldReason(p: AmadeusPlugin, plugins: readonly AmadeusPlugin[]): AddonHoldReason | null {
   if (!p.extends?.length) return null
-  // 正在换上适配副本、换上前停着的那份旧对象:照旧按换上前的原因停着,等重载换成新对象(见 applyAddonRebaseSwap)
-  const pin = swapPins.get(p.id)
-  if (pin && pin.obj === p) return pin.reason
+  // 正在换上适配副本、换上前停着的那一代(按 setup 认):照旧按换上前的原因停着,等重载换成新的(见 beginAddonRebaseSwap)
+  const stale = staleGens.get(p.id)
+  if (stale && stale.setup === p.setup) return stale.reason
   if (originalOnlyBy(p, plugins)) return 'original-only'
   if (addonMergedInto(p, plugins)) return 'merged'
   if (addonHold(p)) return 'faulted'
@@ -484,15 +484,9 @@ export function setOriginalOnly(baseId: string, on: boolean): void {
   host?.reconcile()
 }
 
-/** 「重新启用」:解开熔断,清掉它的错账(这个窗口的;别的窗口经 storage 事件各自清)。用户亲手点的:换上适配副本时钉住的旧对象一并放开
- *  (重载、换回都没成、旧对象还在时,不让它按换上前的原因一直停着)。 */
+/** 「重新启用」:解开熔断,清掉它的错账(这个窗口的;别的窗口经 storage 事件各自清)。
+ *  正在换上适配副本时不放开换上前那一代(staleGens 按 setup 认,重载换成新的才作罢):用户这一下解开的是记录,起来的是换上的那份。 */
 export function reenableAddon(addonId: string): void {
-  swapPins.delete(addonId)
-  unhold(addonId)
-}
-
-/** 解开熔断(不碰换上时的钉子:applyAddonRebaseSwap 自己解熔断时旧对象还得钉着)。 */
-function unhold(addonId: string): void {
   if (addonControlState().holds[addonId]) {
     memHolds.delete(addonId)
     setHold(addonId, null)
@@ -506,7 +500,6 @@ function unhold(addonId: string): void {
  *  开关关着 / 不是拓展:什么都不做(不读不写存储)。 */
 export function addonUserEnabled(p: AmadeusPlugin): void {
   if (!addonsEnabled() || !p.extends?.length) return
-  swapPins.delete(p.id) // 用户亲手打开:换上时钉住的旧对象不再替他停着
   forgetFaults(p.id)
   if (p.dev) return // 开发副本本来就不吃停住记录;别替它把同 id 安装版的那条解了
   cache = null // 别的窗口可能刚写下停住、storage 事件还没到:重读一遍再判
@@ -730,21 +723,72 @@ export function snapshotAddonRebaseRecords(a: AmadeusPlugin): Record<string, str
   return out
 }
 
-/** 换上适配副本这一段里,换上前停着的那份旧插件对象 → 它当时停着的原因(C5 复核:换上顺序)。
- *  按对象认:这一份旧对象照旧停着 —— 解熔断、「已并入」失效之后到重载换成新对象之前,任何一次对齐都不会起它(内存里旧包的 setup
- *  不会先跑一次);重载(rebase.ts reloadAddon)换上新对象,新对象按这时的记录判,该起就起。换回时(restoreAddonRebaseRecords)撤掉。 */
-const swapPins = new Map<string, { obj: AmadeusPlugin; reason: AddonHoldReason }>()
+// ── 换上适配副本:换上前那一代照旧停着(C5 复核;F2 返修第二轮) ──────────────────────────────────────
+// 顺序(rebase.ts 里「换上」那条路):beginAddonRebaseSwap(记下换上前那一代、告诉别的窗口)→ 主进程换文件夹 → 本窗口重载、广播 →
+// applyAddonRebaseSwap 才改记录(解熔断、「已并入」失效、样例结果)→ 再体检;没过 / 重载失败就换回(restoreAddonRebaseRecords)、再重载。
+// 换上前停着的那一代在每个窗口里按 setup 认(插件表只刷元数据时换了包装对象、setup 还是那一个,照样认得出),直到这个窗口重载换成别的
+// setup:这期间记录怎么变(另一个窗口先改了记录、广播还没到;用户点了「重新启用」)都不会拿内存里的旧包先跑一次 setup。
 
-/** 换上之后:解开熔断(新代码重新给机会);样例按宿主刚在沙箱里拿这份跑出来的结果记;
- *  用户在「数据格式变了」那张卡上点了「换上」= 确认这一版的数据(confirmData,两边都确认)。
- *  顺序(C5 复核):先把此刻停着的旧对象钉住(swapPins),再改记录;真正起来的是重载之后的新对象(调用方接着 reloadAddon,重载里对齐)。
- *  已并入停着、熔断停着、样例没过停着的,都不会在重载之前拿内存里的旧包先跑一次 setup。 */
+/** 拓展 id → 换上前停着的那一代(setup)和它当时停着的原因。没停着的(在跑的)不记:旧代在跑、重载会换掉它,记录变了也不会多起一次。 */
+const staleGens = new Map<string, { setup: AmadeusPlugin['setup']; reason: AddonHoldReason }>()
+/** 换上这一段里发起的窗口自己拍的「已并入」结论原文(主进程留的记录原文不含这几把 key):换回时按它写回,换回来的旧包照旧按换上前的结论判。 */
+const absorbSnaps = new Map<string, Record<string, string | null>>()
+/** 「这个拓展正在换上」:发起的窗口在主进程换文件夹之前写、结束时删;别的窗口收到写入就按此刻手上那一代记下(staleGens)。
+ *  值 `{ v: 1, at, aborted? }`;aborted = 没换成(文件夹没动),别的窗口放开刚记下的那一代。 */
+export const ADDON_SWAP_PREFIX = `${PREFIX}swapping.v1.`
+
+function noteStale(cur: AmadeusPlugin, plugins: readonly AmadeusPlugin[]): void {
+  const reason = addonHoldReason(cur, plugins)
+  if (reason) staleGens.set(cur.id, { setup: cur.setup, reason })
+}
+/** 这个窗口里已经换成别的 setup(重载过了)/ 卸掉了的不再记着。 */
+function pruneStale(): void {
+  if (!staleGens.size) return
+  const ps = host?.snapshot().plugins ?? []
+  for (const [id, s] of [...staleGens]) {
+    const cur = ps.find((p) => p.id === id)
+    if (!cur || cur.setup !== s.setup) staleGens.delete(id)
+  }
+}
+
+/** 换上开始(主进程换文件夹之前):记下此刻那一代、拍「已并入」结论原文、告诉别的窗口。开关关着 / 不是拓展:什么都不做。 */
+export function beginAddonRebaseSwap(a: AmadeusPlugin): void {
+  if (!addonsEnabled() || !a.extends?.length) return
+  const plugins = host?.snapshot().plugins ?? []
+  noteStale(plugins.find((p) => p.id === a.id) ?? a, plugins)
+  const snap: Record<string, string | null> = {}
+  for (const b of basesOfAddon(a, plugins)) {
+    const k = `${ADDON_ABSORBED_PREFIX}${addonPairKey(a, b.id)}`
+    try { snap[k] = localStorage.getItem(k) } catch { /* 读不了:换回时不写这一把(照旧让它失效、重新判) */ }
+  }
+  absorbSnaps.set(a.id, snap)
+  try { localStorage.setItem(`${ADDON_SWAP_PREFIX}${a.id}`, JSON.stringify({ v: 1, at: Date.now() })) } catch { /* 写不进去:别的窗口只能等重载广播 */ }
+}
+
+/** 换上结束(换成了 / 换回了 / 没换成)。`aborted` = 文件夹没动(主进程没换):这一代不必再停,别的窗口也放开。
+ *  换成了 / 换回了:这一代照旧记着,直到各窗口重载换成别的 setup(pruneStale)。 */
+export function endAddonRebaseSwap(addonId: string, aborted = false): void {
+  absorbSnaps.delete(addonId)
+  if (aborted) staleGens.delete(addonId)
+  const key = `${ADDON_SWAP_PREFIX}${addonId}`
+  try {
+    if (aborted) localStorage.setItem(key, JSON.stringify({ v: 1, at: Date.now(), aborted: true }))
+    localStorage.removeItem(key)
+  } catch { /* 存储用不了:别的窗口等重载 */ }
+  pruneStale()
+  if (aborted) host?.reconcile()
+}
+
+/** 只给测试用:此刻还记着的换上前那一代(拓展 id)。 */
+export function addonSwapStaleForTest(): string[] {
+  pruneStale()
+  return [...staleGens.keys()]
+}
+
+/** 换上之后(本窗口重载成功、广播之后):解开熔断(新代码重新给机会);样例按宿主刚在沙箱里拿这份跑出来的结果记;
+ *  用户在「数据格式变了」那张卡上点了「换上」= 确认这一版的数据(confirmData,两边都确认)。重载之前不改这些记录(见上)。 */
 export function applyAddonRebaseSwap(a: AmadeusPlugin, o: { samples?: AddonSampleRun; confirmData: boolean }): void {
-  const before = host?.snapshot().plugins ?? []
-  const old = before.find((p) => p.id === a.id) ?? a
-  const was = addonHoldReason(old, before)
-  if (was) swapPins.set(a.id, { obj: old, reason: was })
-  if (addonControlState().holds[a.id]) unhold(a.id)
+  if (addonControlState().holds[a.id]) reenableAddon(a.id)
   const plugins = host?.snapshot().plugins ?? []
   // 同版本换了代码:「已并入」的旧结论立刻失效、在问的那一次不作数,下一轮按换上的这份重新判(第 3 期 C5;Codex 12-12)
   invalidateAddonAbsorbs(a.id, basesOfAddon(a, plugins).map((b) => addonPairKey(a, b.id)))
@@ -755,6 +799,7 @@ export function applyAddonRebaseSwap(a: AmadeusPlugin, o: { samples?: AddonSampl
       if (b.version && addonDataPaused(addonPairKey(a, b.id), { id: b.id, version: b.version }).paused) confirmAddonData(addonPairKey(a, b.id), { id: b.id, version: b.version })
     }
   }
+  pruneStale()
   cache = null
   bumpViews()
   host?.reconcile()
@@ -762,29 +807,40 @@ export function applyAddonRebaseSwap(a: AmadeusPlugin, o: { samples?: AddonSampl
 }
 
 /** 换回之后:把换上前的原文写回去,丢掉这个窗口的内存结论,重新对齐、体检。
- *  `since`(商店同版本重装,R1 P0-5):重装开始那一刻拍的原文(snapshotAddonRebaseRecords)。只写回此刻还和它一样的键 ——
- *  下载期间别处改过的(另一个窗口点了「仍然启用」、熔断记了一条)留着此刻的值,不拿重装前的旧记录盖掉;since 里没有的键照旧写回。
- *  不带 since(退回适配前、换上后没过自动换回):照旧整份写回。 */
-export function restoreAddonRebaseRecords(a: AmadeusPlugin, snap: Record<string, string | null>, opts?: { since?: Record<string, string | null> }): boolean {
+ *  换回(退回适配前、换上后没过 / 重载失败自动换回;不带 `reinstall`):整份写回。这一段里发起的窗口自己拍过「已并入」结论原文的
+ *  (beginAddonRebaseSwap)也写回、不让它失效 —— 换回来的就是换上前那份文件夹,旧包照旧按换上前的结论判,不在重新判出来之前先起一次;
+ *  没拍到的(以后才点的「退回适配前」)照旧让它失效、重新判。都写进去了:内存里那一代(重载失败时还是换上前那份)和盘上、记录又对上了,
+ *  按写回的记录判,不再按换上前记下的原因钉着(用户点「重新启用」照常管用);有没写进去的照旧钉着,等重载换成别的 setup。
+ *  `reinstall`(商店同版本重装,R1 P0-5):文件夹换成了商店的包,不整份写回 —— `since`(重装开始那一刻拍的原文)里有的键,此刻还和它
+ *  一样才写回(下载期间别处改过的留着此刻的值);since 里没有的键(没拍到 / 拍不了),此刻有值就不覆盖、只补空的。「已并入」照旧失效、重新判。 */
+export function restoreAddonRebaseRecords(a: AmadeusPlugin, snap: Record<string, string | null>, opts?: { reinstall?: boolean; since?: Record<string, string | null> }): boolean {
   let ok = true
   // 只写回这个拓展的那几种 key(主进程交回来的也再筛一遍)
   const mine = new Set(addonRebaseRecordKeys(a))
   const pair = `${ADDON_DATA_OK_PREFIX}${a.id}~`
-  const since = opts?.since
+  const since = opts?.reinstall ? opts.since : undefined
   for (const [k, v] of Object.entries(snap)) {
     if (!mine.has(k) && !(k.startsWith(pair) && !/[.~/\\]/.test(k.slice(pair.length)))) continue
-    if (since && hasOwn(since, k)) {
+    if (opts?.reinstall) {
       let cur: string | null
       try { cur = localStorage.getItem(k) } catch { ok = false; continue }
-      if (cur !== since[k]) { console.info(`[amadeus] ${k} changed while the add-on was being reinstalled; the current value is kept`); continue }
+      if (since && hasOwn(since, k) ? cur !== since[k] : cur !== null) { console.info(`[amadeus] ${k} has a value set since the reinstall began; it is kept`); continue }
     }
     try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v) } catch { ok = false }
   }
   memHolds.delete(a.id)
-  swapPins.delete(a.id) // 换回了:不再替换上前的旧对象钉着,按写回的记录判
   forgetAddonSampleMemory(a.id)
-  invalidateAddonAbsorbs(a.id, basesOfAddon(a, host?.snapshot().plugins ?? []).map((b) => addonPairKey(a, b.id)))
-  for (const b of basesOfAddon(a, host?.snapshot().plugins ?? [])) probedAt.delete(addonPairKey(a, b.id))
+  const plugins = host?.snapshot().plugins ?? []
+  const pairs = basesOfAddon(a, plugins).map((b) => addonPairKey(a, b.id))
+  const absorbed = opts?.reinstall ? undefined : absorbSnaps.get(a.id)
+  if (absorbed) {
+    for (const [k, v] of Object.entries(absorbed)) {
+      try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v) } catch { ok = false }
+    }
+    forgetAddonAbsorbs(a.id) // 在问的那一次不作数、下一轮重新问;换回来的这一代装上时不当成「同版本换了代码」
+  } else invalidateAddonAbsorbs(a.id, pairs)
+  if (!opts?.reinstall && ok) staleGens.delete(a.id)
+  for (const k of pairs) probedAt.delete(k)
   cache = null
   bumpViews()
   host?.reconcile()
@@ -798,7 +854,7 @@ export function waiveAddonSampleFailure(a: AmadeusPlugin): boolean {
   const base = host ? sampleBaseOf(a, host.snapshot().plugins) : undefined
   if (!base?.version) return false
   const ok = waiveAddonSamples(a, base)
-  if (ok) { swapPins.delete(a.id); bumpViews(); host?.reconcile(); scheduleCheckup() }
+  if (ok) { bumpViews(); host?.reconcile(); scheduleCheckup() }
   return ok
 }
 
@@ -810,7 +866,7 @@ export function waiveAddonMerged(a: AmadeusPlugin): boolean {
   const base = v.kind === 'merged' || v.kind === 'unsure' ? v.base : undefined
   if (!base) return false
   const ok = waiveAddonAbsorbed(a, base)
-  if (ok) { swapPins.delete(a.id); bumpViews(); host?.reconcile(); scheduleCheckup() }
+  if (ok) { bumpViews(); host?.reconcile(); scheduleCheckup() }
   return ok
 }
 
@@ -938,6 +994,7 @@ function onActivityLogged(baseId: string, name: string): void {
 /** 逐条核对一遍(见文件头「最小体检」)。幂等:结果没变就什么都不改、不通知(见过的活动名也只在集合长了才写)。 */
 export function runAddonCheckup(): void {
   if (!host) return
+  pruneStale()
   const snap = host.snapshot()
   // 这次起来已经落定的原插件:第 2 步的命令核对据此把「没登记」从「还没出现」改判成「没了」(AddonPresenceEnv.settledBases)。
   const settledBases = snap.plugins.filter((p) => snap.activeIds.includes(p.id) && host!.settled(p.id)).map((p) => p.id)
@@ -1607,6 +1664,16 @@ let offs: (() => void)[] = []
 
 function onStorage(e: StorageEvent): void {
   if (e.key !== null && !e.key.startsWith(PREFIX)) return
+  // 别的窗口在换上适配副本(换文件夹之前写):此刻手上那一代停着的照旧停着,等这个窗口重载换成新的;没换成(aborted)= 放开(F2 返修第二轮)
+  if (e.key?.startsWith(ADDON_SWAP_PREFIX)) {
+    const id = e.key.slice(ADDON_SWAP_PREFIX.length)
+    let aborted = false
+    try { aborted = !!e.newValue && (JSON.parse(e.newValue) as { aborted?: unknown }).aborted === true } catch { /* 读不出来 = 当在换 */ }
+    if (aborted) { staleGens.delete(id); host?.reconcile() }
+    else if (e.newValue && host) { const ps = host.snapshot().plugins; const cur = ps.find((p) => p.id === id); if (cur) noteStale(cur, ps) }
+    else pruneStale()
+    return
+  }
   if (e.key === NOTIFIED_KEY) return
   // 见过的活动名:别的窗口记下了声明 / 「这一版记过」→ 重新体检一次(体检只在集合长了才写,不会两个窗口来回写)
   if (e.key === ADDON_EVENTS_KEY) { seenCache = readSeenEvents(); scheduleCheckup(); return }
@@ -1709,7 +1776,8 @@ export function resetAddonControlForTest(opts?: { check?: Checker; summary?: 'op
   cache = null
   strikes.clear()
   memHolds.clear()
-  swapPins.clear()
+  staleGens.clear()
+  absorbSnaps.clear()
   memLogged.clear()
   seenCache = null
   backedUp.clear()
