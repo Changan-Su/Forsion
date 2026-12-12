@@ -26,7 +26,7 @@ function fixtures() {
   }
 }
 
-type Report = { phase: string; loadMs?: number; disposer?: boolean; inspect: () => Promise<unknown> }
+type Report = { phase: string; loadMs?: number; disposer?: boolean; inspect: (messageNonce?: string) => Promise<unknown> }
 type SpikeWindow = Window & { __worldSpikeReport?: Report }
 
 export function selectedSpike(src: ExternalPluginSource): SpikeBridge | undefined {
@@ -49,7 +49,7 @@ export function runSpike(bridge: SpikeBridge, src: ExternalPluginSource, ctx: Pl
   }
   const report: Report = {
     phase: 'starting',
-    async inspect() {
+    async inspect(messageNonce) {
       const host = { mode: bridge.mode, version: src.version, globals: visibility() }
       if (bridge.mode === 'main') return { ...host, latency: benchmark(ctx) }
       const paths = [...new Set([...Object.getOwnPropertyNames(ctx), ...calendarPaths, 'app.vaultKind'])]
@@ -58,7 +58,7 @@ export function runSpike(bridge: SpikeBridge, src: ExternalPluginSource, ctx: Pl
       const raw = await bridge.inspect!(paths, key => {
         if (key.startsWith('case:')) return cases[key.slice(5) as keyof typeof cases]()
         return read(key)
-      }, Object.keys(cases))
+      }, Object.keys(cases), messageNonce)
       const { via, target, ...results } = JSON.parse(raw)
       return { ...host, ...results, members: compareMembers(source, via, target) }
     },

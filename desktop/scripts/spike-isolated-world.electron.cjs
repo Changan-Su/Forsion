@@ -15,7 +15,21 @@ const BUNDLE = path.join(ROOT, 'node_modules', '@forsion', 'calendar', 'main.js'
 const PLUGIN = '.forsion-calendar.fc-view-calendar .amx-cal'
 const result = {
   plugin: ID, runs: {},
-  boundary: { script: 'not-tested', inlineHandler: 'not-tested', javascriptUrl: 'not-tested', postMessage: 'not-tested' },
+  boundary: { script: 'not-tested', inlineHandler: 'not-tested', javascriptUrl: 'not-tested', postMessage: 'not-tested', eval: 'not-tested' },
+}
+
+function classifyEvaluation(probe) {
+  const main = probe?.globals?.tangu
+  const isolated = probe?.isolatedGlobals?.tangu
+  return Object.fromEntries(['eval', 'functionConstructor'].map(key => {
+    const value = probe?.dynamicEvaluation?.[key]
+    if (value?.status === 'blocked') return [key, { status: 'blocked', error: value.error }]
+    const type = value?.tangu
+    const world = value?.status === 'executed' && main !== isolated && typeof type === 'string'
+      ? type === isolated ? 'isolated' : type === main ? 'main' : 'unknown'
+      : 'unknown'
+    return [key, { status: world, tangu: type ?? null, mainTangu: main ?? null, isolatedTangu: isolated ?? null }]
+  }))
 }
 
 function profile(tmp, backend, mode) {
@@ -134,7 +148,30 @@ async function runOne(mode) {
     catch (error) { run.errors.push({ step: 'compare bundle', name: error.name }) }
     step = 'diagnostics'
     try {
-      run.probe = await win.evaluate(() => window.__worldSpikeReport.inspect())
+      const nonce = mode === 'isolated' ? randomUUID() : null
+      if (nonce) await win.evaluate(nonce => {
+        const listener = event => {
+          if (event.data?.kind === 'forsion-world-spike' && event.data.nonce === nonce) {
+            window.__spikeMessageReceived = true
+            window.removeEventListener('message', listener)
+          }
+        }
+        window.__spikeMessageReceived = false
+        window.__spikeMessageCleanup = () => window.removeEventListener('message', listener)
+        window.addEventListener('message', listener)
+      }, nonce)
+      try {
+        run.probe = await win.evaluate(nonce => window.__worldSpikeReport.inspect(nonce), nonce)
+        if (nonce) {
+          const received = await win.waitForFunction(() => window.__spikeMessageReceived === true, null, { timeout: 2000 }).then(() => true, () => false)
+          result.boundary.postMessage = received
+            ? { status: 'reachable', fact: 'Main-world listener received the matching message' }
+            : { status: 'unknown', fact: 'No matching message observed before timeout' }
+          result.boundary.eval = classifyEvaluation(run.probe)
+        }
+      } finally {
+        if (nonce) await win.evaluate(() => { window.__spikeMessageCleanup?.(); delete window.__spikeMessageCleanup; delete window.__spikeMessageReceived })
+      }
     } catch (error) { run.errors.push({ step, name: error.name }) }
     if (mode === 'isolated') {
       run.debug = {}
@@ -176,5 +213,5 @@ async function main() {
   }
 }
 
-module.exports = { debugCalendar, profile, exercise }
+module.exports = { classifyEvaluation, debugCalendar, profile, exercise }
 if (require.main === module) main().catch(error => { console.error('Probe interrupted', error.name); process.exitCode = 1 })

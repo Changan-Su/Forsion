@@ -115,7 +115,7 @@ export function createWorldSpike(mode: Mode, bridge: Bridge, frame: Frame): Spik
       let dispose: Dispose | undefined
       let failed = false
       // Keep diagnosis independent of setup, including when the full bridge rejects a member.
-      inspect = async (paths, sample, names) => {
+      inspect = async (paths, sample, names, messageNonce) => {
         const via: Shapes = {}, target: Shapes = {}
         const incomplete: string[] = []
         const report: Record<string, unknown> = { setup, via, target, incomplete }
@@ -151,6 +151,22 @@ export function createWorldSpike(mode: Mode, bridge: Bridge, frame: Frame): Spik
           }
         }
         report.isolatedGlobals = await observe('globals', `(${visibility})()`)
+        report.dynamicEvaluation = await observe('dynamicEvaluation', `(() => {
+          const run = (fn) => {
+            try { return { status: 'executed', tangu: fn() } }
+            catch (e) { return { status: 'blocked', error: e?.name || 'Error' } }
+          }
+          return {
+            eval: run(() => eval('typeof window.tangu')),
+            functionConstructor: run(() => new Function('return typeof window.tangu')()),
+          }
+        })()`)
+        if (messageNonce) {
+          report.messageSent = await observe('message', `(() => {
+            window.postMessage({ kind: 'forsion-world-spike', nonce: ${JSON.stringify(messageNonce)} }, '*')
+            return true
+          })()`)
+        }
         if (dispose) report.latency = await observe('latency', `(${benchmark})(globalThis.${ctxKey}.value)`)
         const cases: Record<string, unknown> = {}
         const ready: string[] = []

@@ -31,7 +31,7 @@ export type Read = (key: string) => unknown
 export interface SpikeBridge {
   mode: Mode
   start?(code: string, read: Read, accept: (dispose: Dispose) => void): Promise<void>
-  inspect?(paths: string[], read: Read, cases: string[]): Promise<string>
+  inspect?(paths: string[], read: Read, cases: string[], messageNonce?: string): Promise<string>
 }
 
 // Sent as source to the isolated world. Keep these functions self-contained.

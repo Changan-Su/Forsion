@@ -66,9 +66,9 @@ node ../../../.claude/hooks/devlock.cjs run --vehicle=e2e --what="Calendar isola
 
 ## 4. 全局可见性与页面策略
 
-对照 `probe.globals` 和 `probe.isolatedGlobals` 中的类型，覆盖 tangu、amadeusLocal、amadeus、remoteSync、syncRecords 和主世界观测对象。各轮 `cspMeta` 只收集当前文档的 CSP meta；没有替换页面策略或给世界指定额外 CSP。两个世界仍共用页面。四种主动跨界尝试均为 `not-tested`。仅凭全局不可见或策略文本无法确认安全边界，也没有实现身份签发或主进程鉴权。
+对照 `probe.globals` 和 `probe.isolatedGlobals` 中的类型，覆盖 tangu、amadeusLocal、amadeus、remoteSync、syncRecords 和主世界观测对象。各轮 `cspMeta` 只收集当前文档的 CSP meta；没有替换页面策略或给世界指定额外 CSP。两个世界仍共用页面。消息探针从隔离世界发送带随机标识的消息，主世界监听只记录是否收到。超时记为 unknown。动态求值分别记录 eval 和 Function 是否执行及其读到的 tangu 类型。三种 DOM 执行路径仍为 `not-tested`。仅凭全局不可见或策略文本无法确认安全边界，也没有实现身份签发或主进程鉴权。
 
-**可见性及 CSP 记录**　待填。**逃逸及拦截结论**　未测。
+**可见性及 CSP 记录**　待填。**消息可达性及动态求值**　待填。**DOM 执行路径**　未测。
 
 ## 5. 调试体验
 

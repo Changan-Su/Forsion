@@ -109,6 +109,21 @@ describe('isolated-world spike', () => {
     expect(r.latency.amortized).toMatchObject({ batch: 64, n: 1000 })
   })
 
+  it('checks dynamic evaluation and sends only the requested marker message', async () => {
+    const f = fixture()
+    await runSpike(f.bridge, src, f.ctx)
+    const isolatedWindow = f.worlds.get(1001)!.window as EventTarget & { postMessage: ReturnType<typeof vi.fn> }
+    isolatedWindow.postMessage = vi.fn()
+    const r = await report().inspect('probe-nonce')
+    expect(r.dynamicEvaluation).toEqual({
+      eval: { status: 'executed', tangu: 'undefined' },
+      functionConstructor: { status: 'executed', tangu: 'undefined' },
+    })
+    expect(r.messageSent).toBe(true)
+    expect(isolatedWindow.postMessage).toHaveBeenCalledOnce()
+    expect(isolatedWindow.postMessage).toHaveBeenCalledWith({ kind: 'forsion-world-spike', nonce: 'probe-nonce' }, '*')
+  })
+
   it('retries a rejected object by group without double setup or claiming full success', async () => {
     const f = fixture(true)
     await runSpike(f.bridge, { ...src, code: 'globalThis.ran = (globalThis.ran || 0) + 1; return () => {}' }, f.ctx)
@@ -225,7 +240,16 @@ describe('isolated-world spike', () => {
 })
 
 describe('probe helpers without launching Electron', () => {
-  const { debugCalendar, profile, exercise } = require('../scripts/spike-isolated-world.electron.cjs')
+  const { classifyEvaluation, debugCalendar, profile, exercise } = require('../scripts/spike-isolated-world.electron.cjs')
+
+  it('classifies evaluation only when world observations distinguish the result', () => {
+    const probe = { globals: { tangu: 'object' }, isolatedGlobals: { tangu: 'undefined' }, dynamicEvaluation: {
+      eval: { status: 'executed', tangu: 'undefined' }, functionConstructor: { status: 'executed', tangu: 'object' },
+    } }
+    expect(classifyEvaluation(probe)).toMatchObject({ eval: { status: 'isolated' }, functionConstructor: { status: 'main' } })
+    expect(classifyEvaluation({ ...probe, isolatedGlobals: { tangu: 'object' } }).eval.status).toBe('unknown')
+    expect(classifyEvaluation({ ...probe, dynamicEvaluation: { eval: { status: 'blocked', error: 'EvalError' } } }).eval.status).toBe('blocked')
+  })
 
   it('uses disposable profiles and does not inherit host overrides', () => {
     const tmp = mkdtempSync(join(tmpdir(), 'spike-test-'))
