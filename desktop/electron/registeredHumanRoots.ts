@@ -1,8 +1,10 @@
 // Read-only projection of the version 1 Human registration. An invalid
 // known unit cannot prove that a destination is outside every sync tree.
 import { isAbsolute } from 'node:path'
+import { agentContentSyncable } from '../../tangu-agent/src/contracts/agentSyncRules'
 
 type RecordValue = Record<string, unknown>
+type AddRoot = (path: unknown, reservedSettings?: boolean) => void
 function check(condition: unknown): asserts condition {
   if (!condition) throw Error('state_unreadable')
 }
@@ -22,16 +24,40 @@ function handover(value: unknown) {
   check(Number.isSafeInteger(h.generation) && Number.isFinite(h.at))
   return h
 }
-function registration(row: RecordValue, migrating: boolean, add: (path: unknown) => void) {
+function registration(row: RecordValue, migrating: boolean, add: AddRoot) {
   check(typeof row.enabled === 'boolean' && (row.ask === null || (!row.enabled && (row.ask === 'partial' || row.ask === 'unknown-off'))))
   check(row.source === 'b' || row.source === 'legacy' || row.source === 'none')
   add(row.root)
   directory(row.rootIdentity)
-  if (migrating || row.settingsRoot !== null) add(row.settingsRoot)
-  if (row.settingsIdentity !== (migrating ? null : undefined)) directory(row.settingsIdentity)
+  const reserved = row.settingsIdentity === (migrating ? null : undefined)
+  if (migrating || row.settingsRoot !== null) add(row.settingsRoot, reserved)
+  if (!reserved) directory(row.settingsIdentity)
 }
 const hash = /^[0-9a-f]{64}$/
-function migration(value: unknown, add: (path: unknown) => void, bound?: RecordValue) {
+// A recheck can justify an older migration receipt only if the recheck itself is readable.
+function recheck(value: unknown) {
+  const r = record(value)
+  const uuid = (v: unknown) => typeof v === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(v)
+  const file = (p: string) => p.startsWith('human/') && agentContentSyncable(p, 'file') === true
+  check(uuid(r.id) && (r.phase === 'draining' || r.phase === 'ready'))
+  check([r.scan, r.whole].every(v => v === undefined || typeof v === 'boolean'))
+  check(r.legacy === null || (typeof r.legacy === 'string' && hash.test(r.legacy)))
+  for (const [path, entry] of Object.entries(record(r.b))) {
+    const v = record(entry)
+    check(file(path) && typeof v.pending === 'boolean')
+    check(v.seq === null || (typeof v.seq === 'number' && Number.isSafeInteger(v.seq) && v.seq >= 0))
+    check(v.hash === null || (typeof v.hash === 'string' && hash.test(v.hash)))
+  }
+  for (const [path, entry] of Object.entries(record(r.paths))) {
+    check(file(path))
+    if (entry === null) continue
+    const v = record(entry)
+    check(typeof v.version === 'string' && /^\d+:[a-f0-9]{64}$/.test(v.version))
+    check(v.id === undefined || uuid(v.id))
+    check(v.file === undefined || (v.id !== undefined && typeof v.file === 'string' && v.file.length > 0))
+  }
+}
+function migration(value: unknown, add: AddRoot, bound?: RecordValue) {
   const m = record(value)
   registration(m, true, add)
   check(typeof m.id === 'string' && /^[0-9a-f-]{36}$/.test(m.id))
@@ -71,23 +97,26 @@ function migration(value: unknown, add: (path: unknown) => void, bound?: RecordV
     } else check(Object.keys(hashes).every(k => k === 'account' || k === 'ledger' || /^[a-f0-9]{64}(?:\.tmp-[a-f0-9-]+)?$/.test(k)))
   }
   if (bound) {
-    check(!m.released && m.source === bound.source && h?.generation === bound.generation)
+    check(!m.released && m.source === bound.source)
+    // A history recheck advances the unit's handover, never the published migration.
+    check(h?.generation === bound.generation || (bound.recheck !== undefined && h
+      && typeof h.generation === 'number' && typeof bound.generation === 'number' && h.generation < bound.generation))
     check(last?.name === 'bound' && last.done)
   }
 }
 
-export function registeredHumanRoots(book: RecordValue): string[] {
+export function registeredHumanRoots(book: RecordValue) {
+  const paths: { path: string; reservedSettings: boolean }[] = []
   check(book.version === 1)
   const kinds = record(book.kinds)
   check(!Object.hasOwn(kinds, '__proto__'))
-  if (kinds.human === undefined) return []
+  if (kinds.human === undefined) return paths
   const human = record(kinds.human)
   const units = record(human.units)
   check(!Object.hasOwn(units, '__proto__'))
-  const paths: string[] = []
-  const add = (path: unknown) => {
+  const add: AddRoot = (path, reservedSettings = false) => {
     check(typeof path === 'string' && isAbsolute(path) && !path.includes('\0'))
-    paths.push(path)
+    paths.push({ path, reservedSettings })
   }
   if (human.migration !== undefined) {
     check(units.human === undefined)
@@ -98,7 +127,8 @@ export function registeredHumanRoots(book: RecordValue): string[] {
     registration(unit, false, add)
     check(unit.id === 'kind-human' && unit.state === 'bound' && Number.isFinite(unit.publishedAt))
     check(Number.isSafeInteger(unit.generation))
-    handover(unit.handover)
+    check(handover(unit.handover).generation === unit.generation)
+    if (unit.recheck !== undefined) recheck(unit.recheck)
     check(unit.paused === null || (typeof unit.paused === 'string' && unit.paused.length > 0))
     check(unit.pauseId === undefined || (typeof unit.pauseId === 'string' && unit.pauseId.length > 0))
     check(unit.recovering === undefined || unit.recovering === 'cloud' || unit.recovering === 'both')

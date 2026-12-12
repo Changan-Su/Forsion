@@ -9,7 +9,7 @@ beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'legacy-human-gate-')) })
 afterEach(() => { rmSync(dir, { recursive: true, force: true }) })
 const record = () => JSON.parse(readFileSync(join(dir, LEGACY_HUMAN_RECORD), 'utf8'))
 const legacy = () => {
-  const roots = vi.fn(async () => [{ prefix: '', root: '/work' }, { prefix: 'human', root: '/data/human' }])
+  const roots = vi.fn(() => [{ prefix: '', root: '/work' }, { prefix: 'human', root: '/data/human' }])
   const claim = vi.fn(async (_a: string, _on: boolean) => {})
   const changed = vi.fn(async (_a: string) => {})
   return { roots, claim, changed }
@@ -18,7 +18,7 @@ const legacy = () => {
 describe('card 3 §7 (D7): minimum Extend gate for the old account content sync (12-09)', () => {
   it('no record: nothing is gated, arguments pass through', async () => {
     const gate = createLegacyHumanGate(() => dir)
-    const l = legacy(), seam = gateLegacyContentSync(gate, l.roots, { claim: l.claim, changed: l.changed })
+    const l = legacy(), seam = gateLegacyContentSync(gate, async () => ({}), l.roots, l)
     expect(gate.blocked()).toBe(false)
     expect(await seam.roots()).toHaveLength(2)
     await seam.claim('acct', true); await seam.changed('acct')
@@ -31,7 +31,7 @@ describe('card 3 §7 (D7): minimum Extend gate for the old account content sync 
     expect(record()).toEqual({ version: 1, minExtend: '0.11.0', at: 42 })
     expect(gate.blocked()).toBe(false) // the Extend that wrote it is not gated
     gate.setLoadedExtend('0.10.19') // downgraded
-    const l = legacy(), seam = gateLegacyContentSync(gate, l.roots, { claim: l.claim, changed: l.changed })
+    const l = legacy(), seam = gateLegacyContentSync(gate, async () => ({}), l.roots, l)
     expect(gate.blocked()).toBe(true)
     expect(await seam.roots()).toEqual([]) // without any root the old sync cannot fall back to the workspace root and write human/…
     expect(l.roots).not.toHaveBeenCalled()

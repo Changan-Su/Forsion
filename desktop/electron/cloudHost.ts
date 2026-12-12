@@ -45,7 +45,7 @@ export interface CloudHost {
     /** 2.13.8 起:Agent 文件夹(agents/、human/)的墓碑投影与旧同步影子(contentSyncHost.agentContentHooks)。老宿主没有 → 没有投影、没有基线。 */
     agentFiles?: {
       prepare(): Promise<void>
-      baseline(path:string): Promise<{seq:number;hash:string;base?:string;pending:boolean}|null>
+      baseline(path:string): Promise<import('./contentSyncHost').AgentFileBaseline|null>
       /** 12-09 起(可选,卡三 §6.4 / §10.2a):B 的两份影子严格读,只回 {seq, hash, pending}(contentSyncHost.HumanShadowVersions)。
        *  scope 不是当前账号的 → settings 为 null;任一份读坏抛 shadow_unreadable:human / shadow_unreadable:settings。老宿主没有 → 不迁。 */
       shadowVersions?(scope:string): Promise<import('./contentSyncHost').HumanShadowVersions>

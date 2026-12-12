@@ -94,6 +94,9 @@ export interface BindingStatusView {
   error?: string
   /** 有 error 时它是哪一类(Extend 12-09 起):files = 只是有文件在失败退避(那几个在 failures 里);round = 整路级的。老 Extend 不给。 */
   errorScope?: 'files' | 'round'
+  errorCode?: string
+  errorClass?: 'server' | 'timeout' | 'busy'
+  errorQuiet?: boolean
   notice?: 'takeover' | 'needs-choice' | 'needs-card' | 'refused'
   reason?: BindingReason
   /** reason = remote_dir_in_use 时:谁占着这个远端目录(E-17) */
@@ -189,10 +192,15 @@ export interface VaultSyncGet {
 
 // ── 卡三:「我的资料」(human 文件夹)接进新同步。形状照 Extend 的 src/core/vaultSync.ts(HumanKindView),两边同改 ──
 /** 没在跑的原因;认不得的码按「暂时没在同步」写,不留空。 */
-export type HumanReason = 'legacy_active' | 'legacy_unreadable' | 'migration_pending' | 'b_unreadable' | 'server_unsupported' | 'root_missing' | 'root_changed'
-  | 'root_overlap' | 'owner_mismatch' | 'generation_changed' | 'state_unreadable' | 'not_signed_in' | 'server_unreachable' | 'host_unsupported' | 'ledger_lost'
+export const HUMAN_REASON_CODES = [
+  'legacy_active', 'legacy_unreadable', 'migration_pending', 'b_unreadable', 'server_unsupported', 'root_missing', 'root_changed',
+  'root_overlap', 'owner_mismatch', 'generation_changed', 'state_unreadable', 'not_signed_in', 'server_unreachable', 'host_unsupported', 'ledger_lost', 'history_changed',
+] as const
+export type HumanReason = typeof HUMAN_REASON_CODES[number]
+export const HUMAN_PAUSE_CODES = ['root-changed', 'owner-mismatch', 'ledger-lost', 'legacy-paused', 'legacy-review'] as const
+export type HumanPause = typeof HUMAN_PAUSE_CODES[number]
 export type HumanAction = 'cloud' | 'both' | 'claim' | 'resume'
-export type HumanHold = 'base-missing' | 'base-dropped' | 'unmergeable' | 'ticket-pending' | 'settings-ambiguous' | 'settings-changed'
+export type HumanHold = 'base-missing' | 'base-dropped' | 'unmergeable' | 'ticket-pending' | 'settings-ambiguous' | 'settings-changed' | 'history-diverged'
 export interface HumanKindView {
   minExtend?: string
   held?: Array<{ path: string; ref: HeldRef; reason: HumanHold; actions: HumanAction[]; canSaveOriginal: boolean }>
@@ -205,12 +213,12 @@ export interface HumanKindView {
   id: 'kind-human'
   /** running = 在跑;off = 用户关着(只留这台);paused = 整库暂停(paused 写原因);waiting = 没在跑,看 reason。 */
   state: 'running' | 'off' | 'paused' | 'waiting'
-  reason?: HumanReason | string
-  paused?: string
+  reason?: HumanReason | (string & {})
+  paused?: HumanPause | (string & {})
   ask?: 'partial' | 'unknown-off'
   /** 固定位置(只显示)。 */
   root: string | null
-  status: Pick<BindingStatusView, 'phase' | 'lastSyncAt' | 'pendingChanges' | 'failures' | 'error' | 'errorScope'> & { held: number }
+  status: Pick<BindingStatusView, 'phase' | 'lastSyncAt' | 'pendingChanges' | 'failures' | 'error' | 'errorScope' | 'errorQuiet' | 'errorCode' | 'errorClass'> & { held: number }
   lastRound: LastRoundView | null
   cadence: BindingCadenceView
   /** 云端承载不是我们的、这一轮没碰的份数;其中被老版本按索引改过名的份数。 */

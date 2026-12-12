@@ -1,14 +1,15 @@
 import { SETTINGS_ACCOUNT_PARTITION, SETTINGS_SYNC_SHADOW, settingsAccountKeyOf } from '../../tangu-agent/src/contracts/forsionAccount'
-import { readFileSync,existsSync,mkdirSync,writeFileSync,renameSync,realpathSync,openSync,closeSync,unlinkSync,lstatSync,fstatSync,readdirSync,constants,type Stats } from 'node:fs'
+import { readFileSync,existsSync,mkdirSync,writeFileSync,renameSync,realpathSync,openSync,closeSync,unlinkSync,lstatSync,statSync,fstatSync,readdirSync,constants,type Stats } from 'node:fs'
 import { commitSettingsRecovery } from './settingsRecoveryCommit'
 import { execFile } from 'node:child_process'
 import { isDeepStrictEqual, promisify } from 'node:util'
 import { createHash } from 'node:crypto'
-import { basename,dirname,isAbsolute,join,parse as parsePath,relative,resolve as resolvePath,sep } from 'node:path'
+import { basename,dirname,isAbsolute,join,relative,sep } from 'node:path'
 import { diff3Merge } from 'node-diff3'
 import { withDbLock } from './amadeus/fs/dbLock'
 import { withTextWriteLock } from './amadeus/fs/vaultHandlers'
-import { forsionHomeDir } from './forsionHome'
+import { canonRoot,legacySyncOwnership } from './legacySyncOwnership'
+import { realPathLoose } from './pathOverlap'
 import { mergeDbFile,type DbMergeDetails } from '../../tangu-agent/src/contracts/dbRowMerge'
 import { mergeText3With,splitLogBlocks,mergeBlocks,mergeLogHeaders } from '../../tangu-agent/src/contracts/contentMerge'
 import { isMemoryDetailPath } from '../../tangu-agent/src/contracts/memoryLayers'
@@ -17,39 +18,28 @@ import type { MirrorRetirementPatch, SyncOwnershipV2 } from './amadeus/settings'
 import { defaultSyncOwnership } from './amadeus/cloudSeam'
 import { parseSyncShadow,syncShadowVersionOf,humanShadowKeyUsed,type SyncShadowVersion } from '../../tangu-agent/src/contracts/agentSyncShadow'
 import { HUMAN_LIBRARY_MARKER,parseHumanLibraryMarker,serializeHumanLibraryMarker,parseWidgetPurgeIntents,WIDGET_PURGE_INTENTS,type WidgetPurgeIntent } from '../../tangu-agent/src/contracts/humanLibrary'
-import { RETIRED_BUILTIN_AGENT_SLUGS,agentSlugLocalOnly,dropForgottenFacts,mergeAgentSyncContent,isSettingsPath,mergeTombstoneLists,parseAgentContentPath,parseTombstones,sameTombstones,serializeTombstones,validAgentSyncSlug,MEMORY_TOMBSTONES,type WireTombstone } from '../../tangu-agent/src/contracts/agentSyncRules'
+import { RETIRED_BUILTIN_AGENT_SLUGS,agentSlugLocalOnly,dropForgottenFacts,mergeAgentSyncContent,isSettingsPath,isWidgetDataPath,mergeTombstoneLists,parseAgentContentPath,parseTombstones,sameTombstones,serializeTombstones,validAgentSyncSlug,MEMORY_TOMBSTONES,type WireTombstone } from '../../tangu-agent/src/contracts/agentSyncRules'
 const mergeText3=(ours:string,base:string,theirs:string)=>mergeText3With(ours,base,theirs,diff3Merge)
 const sha256=(b:Buffer|string)=>createHash('sha256').update(b).digest('hex')
 
-/** Same account key and private state file as Extend; no token is persisted here. */
-export function contentSyncOwned(account:string|null):boolean {
-  if(!account)return false
-  const name=createHash('sha256').update(account).digest('hex')+'.json'
-  try{return JSON.parse(readFileSync(join(forsionHomeDir(),'content-sync',name),'utf8')).owned===true}catch{return false}
-}
-/** 同上,严格版:没有文件 = false;读不了 / 坏了就抛(ownership.get 和旧引擎的遮罩用:读失败 ≠ 没认领)。
- *  「坏了」= 解析不了、顶层不是对象、owned 在却不是 boolean(Codex 12b 一轮第 3 条:`"true"` 读成 false 会放行旧引擎)。
- *  Extend 自己写的这份恒带 boolean 的 owned;它读的时候判得更严(contentSyncValidation.assertStoredContentState),这里判坏的都在它判坏的里面。
- *  没有 owned 键照旧 = false。抛固定的话,不带文件原文。 */
-export function contentSyncOwnedStrict(account:string|null):boolean {
-  if(!account)return false
-  const name=createHash('sha256').update(account).digest('hex')+'.json'
-  let raw:string
-  try{raw=readFileSync(join(forsionHomeDir(),'content-sync',name),'utf8')}catch(e:any){if(e?.code==='ENOENT')return false;throw e}
-  let state:unknown
-  try{state=JSON.parse(raw)}catch{throw Error('content sync state is unparseable')}
-  if(!state||typeof state!=='object'||Array.isArray(state))throw Error('content sync state is malformed')
-  const owned=(state as {owned?:unknown}).owned
-  if(owned!==undefined&&typeof owned!=='boolean')throw Error('content sync state is malformed')
-  return owned===true
+export { canonRoot,contentSyncOwned,contentSyncOwnedStrict } from './legacySyncOwnership'
+
+let warnedHumanRoot=false
+export function contentSyncRoots(workspace:string,memoryBase:string,vault?:string){
+  const human=join(memoryBase,'human')
+  // external 没有本机引擎初始化目录,托管引擎也可能还没启动。Extend 拿到根就会核目录身份。
+  try{mkdirSync(human,{recursive:true,mode:0o700})}
+  catch(error){
+    // 仍返回完整根清单,由 Extend 核验各根。每次都重试,只记一次错误码。
+    if(!warnedHumanRoot){
+      warnedHumanRoot=true
+      console.warn('[content-sync] Cannot create Human directory',(error as NodeJS.ErrnoException).code)
+    }
+  }
+  return [{prefix:'',root:workspace},{prefix:'agents',root:join(memoryBase,'agents')},
+    {prefix:'human',root:human},{prefix:'Amadeus',root:vault??join(workspace,'Amadeus')}]
 }
 
-/** 本机库根的比较口径(契约实现期修订 H-1 第 5 条):realpath.native(mac 上纠正大小写、解开符号链接),不存在就 resolve,去尾斜杠。 */
-export function canonRoot(p:string):string{
-  let r:string
-  try{r=realpathSync.native(p)}catch{r=resolvePath(p)}
-  return r!==parsePath(r).root?r.replace(/[\\/]+$/,''):r
-}
 /** 这个账号的按根认领读成什么:v2 = 有 syncOwnershipV2;none = 没有(走老的 .owned);unknown = 配置读不了。 */
 export type OwnershipRead={kind:'v2';value:SyncOwnershipV2}|{kind:'none'}|{kind:'unknown'}
 /** 宿主递给 Extend 旧在线引擎的 readConfig 遮罩(amadeus/ipc.ts)。磁盘上的配置一条不动,只改这份读数。
@@ -130,20 +120,54 @@ export function mergeSyncContent(path:string,ours:string,base:string|null,theirs
   const content=mergeText3(ours,base,theirs);return content===null?null:{content,conflict:false}
 }
 
+// 只改大小写的重命名也只能拿一次锁。去重、排序用同一份键,实际开锁保留路径原样。
+function sortedLockTargets(paths:string[]):string[]{
+  const fold=process.platform==='darwin'||process.platform==='win32'
+  const targets=new Map<string,string>()
+  for(const p of paths)targets.set(fold?p.toLowerCase():p,p)
+  return [...targets.keys()].sort().map(key=>targets.get(key)!)
+}
+function humanDatabase(rel:string):boolean{
+  if(rel==='CALENDAR.db'||isWidgetDataPath(rel))return true
+  const [partition,account,...tail]=rel.split('/')
+  return partition===SETTINGS_ACCOUNT_PARTITION&&/^[a-f0-9]{32}$/.test(account)&&isSettingsPath('Settings/'+tail.join('/'))
+}
 export async function withContentWriteLock(abs:string|string[],memoryBase:string,commit:()=>void):Promise<void>{
   const paths=[...new Set(typeof abs==='string'?[abs]:abs)].sort()
-  const bases=[...new Set(paths.flatMap(p=>{
-    const [area,name]=relative(memoryBase,p).split(sep)
-    const base=area==='human'?join(memoryBase,'human'):area==='agents'&&name?join(memoryBase,'agents',name):null
-    const accountSettings=area==='human'&&name===SETTINGS_ACCOUNT_PARTITION
-    return base&&(accountSettings||existsSync(base))?[base]:[]
-  }))].sort()
+  // Extend 传真实路径,本机数据目录可能走软链。未创建的分区也按已有前缀解链,同一目录只拿一次锁。
+  const rawHuman=join(memoryBase,'human'),rawAgents=join(memoryBase,'agents')
+  const human=realPathLoose(rawHuman)??rawHuman,agents=realPathLoose(rawAgents)??rawAgents
+  const memoryRoots:string[]=[],projections=new Set<string>(),databases:string[]=[]
+  function inside(root:string,file:string){
+    const rel=relative(root,file)
+    return isAbsolute(rel)||rel==='..'||rel.startsWith('..'+sep)?undefined:rel
+  }
+  for(const p of paths){
+    // 和 dbLockPath 一样只解目录,保留写入名(Windows 解整个文件会改掉 CALENDAR.db 的大小写)。
+    const physical=join(realPathLoose(dirname(p))??dirname(p),basename(p))
+    const rel=(inside(human,p)??inside(rawHuman,p)??inside(human,physical))?.split(sep).join('/')
+    // Human 下的目录移动也要锁。空串是根本身,父库改名会把锁文件一起搬走,不能在里面建锁。
+    if(rel){
+      memoryRoots.push(human)
+      if(rel==='MEMORY.md')projections.add(human)
+      // human 可能链接到智库,普通表还要和编辑器共用逐文件锁。
+      if(/\.db$/i.test(p)&&!humanDatabase(rel))databases.push(physical)
+      continue
+    }
+    const [slug,...rest]=(inside(agents,physical)??inside(rawAgents,p)??'').split(sep)
+    const base=slug&&join(agents,slug)
+    if(base&&existsSync(base)){
+      const key=realPathLoose(base)??base
+      memoryRoots.push(key)
+      if(rest.join(sep)==='MEMORY.md')projections.add(key)
+    }else if(/\.db$/i.test(p))databases.push(physical)
+  }
+  // 混合批次统一先拿文本锁,再按物理路径排序拿表锁,最后按目录排序拿记忆锁(引擎旧日历镜像也先表后记忆)。
+  const tables=sortedLockTargets(databases),bases=sortedLockTargets(memoryRoots)
   // 记忆仓库提交到一半断了(状态写了、MEMORY.md 还没换):这时盘上那份是旧的,照它合出来的写下去,引擎下次读会判成要人工恢复。
   // 先不写,等引擎自己补完那半(它下次读记忆时就补),下一轮重读重合
-  const memoryFiles=paths.filter(p=>basename(p)==='MEMORY.md'&&bases.includes(dirname(p)))
-  const memory=()=>bases.reduceRight<()=>void>((next,base)=>()=>withContentMemoryLock(base,next),()=>{for(const p of memoryFiles)refuseMidCommit(dirname(p));commit()})()
-  const databases=paths.filter(p=>/\.db$/i.test(p)&&!bases.some(b=>p.startsWith(b+sep)))
-  const db=()=>databases.reduceRight<()=>Promise<void>>((next,p)=>()=>withDbLock(p,next),async()=>memory())()
+  const memory=()=>bases.reduceRight<()=>void>((next,base)=>()=>withContentMemoryLock(base,next),()=>{for(const base of projections)refuseMidCommit(base);commit()})()
+  const db=()=>tables.reduceRight<()=>Promise<void>>((next,p)=>()=>withDbLock(p,next),async()=>memory())()
   await withTextWriteLock(paths,db)
 }
 
@@ -480,7 +504,7 @@ export function contentSyncOwnershipV2(host:SyncOwnershipHost){
     assertAccount(identity)
     const v2=await host.readV2(identity);assertAccount(identity)
     if(v2)return normalizeOwnership(v2)
-    if(host.legacyOwned(identity))return normalizeOwnership({entryRoots:await host.entryRoots(identity),mirror:'off',human:'content'})
+    if(host.legacyOwned(identity))return legacySyncOwnership(await host.entryRoots(identity))
     return defaultSyncOwnership()
   }
 
@@ -532,6 +556,7 @@ export function contentSyncOwnershipV2(host:SyncOwnershipHost){
     ...(host.bumpHumanGeneration && { handoverHuman }),
     ...(patch && {
       async patchMirrorRetired(account: string, change: MirrorRetirementPatch, canCommit: () => boolean): Promise<boolean> {
+        // Strict config reads or shape checks may reject. Extend treats rejection like false.
         // Order the disk transaction with set(), which reads before entering the config write queue.
         const snapshot = { ...change }
         const changed = await serialized(account, () => patch(account, snapshot, canCommit))
@@ -672,7 +697,8 @@ function readHumanConsent(memoryBase:string,scope:string):{master:boolean|null;a
     try{
       const dir=join(memoryBase,'agents',slug),st=lstatSync(dir)
       if(!st.isDirectory())continue // 和 listAgents 一样:不是目录(含符号链接)不算 Agent
-      try{if(!lstatSync(join(dir,'config.toml')).isFile())continue}catch(e:any){if(e?.code==='ENOENT')continue;throw e}
+      // 单账号的 listAgents / parseAgentFolder 跟随 config.toml 软链,但不跟随 Agent 目录软链。
+      try{if(!statSync(join(dir,'config.toml')).isFile())continue}catch(e:any){if(e?.code==='ENOENT')continue;throw e}
       const f=readLocalJson(memoryBase,['agents',slug,'.cloudsync-accounts.json']) as {accounts?:unknown}|undefined
       if(f!==undefined&&(!isRecord(f)||(f.accounts!==undefined&&!isRecord(f.accounts))))throw Error('malformed')
       const p=(f?.accounts as Record<string,unknown>|undefined)?.[scope]

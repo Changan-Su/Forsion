@@ -6,6 +6,7 @@
 import type { SyncFailure, SyncOp, SyncRoundRecord, SyncScope, SyncTarget, VaultSyncView } from '../../../shared/vaultSync'
 import { vaultReviewCount } from '../../../shared/vaultSync'
 import { registerMessages, translate } from '../i18n'
+import '../components/syncSettingsMessages'
 
 registerMessages({
   'vsync.synced': { zh: '已同步 · {ago}', en: 'Synced · {ago}' },
@@ -191,6 +192,8 @@ const FAILURE_CODE_TEXT: Record<string, string> = {
   'base-missing': 'vsync.code.baseMissing', 'base-dropped': 'vsync.code.baseDropped', unmergeable: 'vsync.code.unmergeable',
   'ticket-pending': 'vsync.code.ticketPending', 'settings-ambiguous': 'vsync.code.settingsAmbiguous',
   'settings-changed': 'vsync.code.settingsChanged', settings_changed: 'vsync.code.settingsChanged',
+  history_changed: 'ssync.human.reason.history_changed', 'history-diverged': 'ssync.human.reason.history-diverged',
+  'legacy-review': 'ssync.human.paused.legacy-review',
   settings_unavailable: 'vsync.code.settingsUnavailable', widget_intents_unreadable: 'vsync.code.widgetIntents',
   settings_recovery_unsupported: 'vsync.code.settingsRecovery', recovery_roots_unsupported: 'vsync.code.rootsUnsupported',
   recovery_roots_changed: 'vsync.code.rootsChanged', legacy_held_reserved: 'vsync.code.legacyReserved',
@@ -208,7 +211,7 @@ const FAILURE_CODE_TEXT: Record<string, string> = {
   STORAGE_QUOTA_EXCEEDED: 'vsync.code.quota', QUOTA: 'vsync.code.quota',
   STORAGE_BUSY: 'vsync.code.cloudBusy', STORAGE_RECONCILIATION_REQUIRED: 'vsync.code.cloudBusy',
   ETIMEDOUT: 'vsync.code.timeout', timeout: 'vsync.code.timeout',
-  ENOSPC: 'vsync.code.diskFull', EBUSY: 'vsync.code.fileBusy', EACCES: 'vsync.code.noAccess', EPERM: 'vsync.code.noAccess',
+  ENOSPC: 'vsync.code.diskFull', EBUSY: 'vsync.code.fileBusy', ETXTBSY: 'vsync.code.fileBusy', EACCES: 'vsync.code.noAccess', EPERM: 'vsync.code.noAccess',
   CLIENT_UPGRADE_REQUIRED: 'vsync.code.upgrade',
 }
 /** 认得出来的失败码对应的词条;认不出 = null(界面用不带原码的那句)。服务器 5xx(新同步 content_http_5xx / 旧同步 http 5xx)按类认。 */

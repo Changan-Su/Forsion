@@ -36,7 +36,7 @@ import { DownloadVaultDialog } from './DownloadVaultDialog'
 import type { SyncFocus } from '../sync/v2/openSyncSettings'
 import type { StatusBindingExtras } from '../sync/v2/feed'
 import { PENZOR_SPACE_ID } from '../services/syncSetup'
-import { CREATE_CANDIDATE, type HeldRef, type HumanAction, type HumanKindView, type RemoteDirHolder, type TakeoverHoldReason, type TakeoverView } from '../sync/v2/types'
+import { CREATE_CANDIDATE, HUMAN_PAUSE_CODES, HUMAN_REASON_CODES, type HeldRef, type HumanAction, type HumanKindView, type RemoteDirHolder, type TakeoverHoldReason, type TakeoverView } from '../sync/v2/types'
 import { useApp } from '../stores/appStore'
 import { panelToast } from './PanelNotice'
 import { addFolderTarget, canAuth, cancelAuth, currentTargetKey, finishAuth, hasTargets, listTargets, onAuth, isUnsupportedKind, previewTargetOf, startAuth, targetErrorKey, targetIdentity, type AuthEvent, type AuthKind } from '../sync/v2/targets'
@@ -902,9 +902,8 @@ interface AuthState { root: string; bindingId: string; attempt: string; mode: 'a
 
 /** 「我的资料」自己的缺省间隔(Extend kinds.ts HUMAN_CADENCE_DEFAULT,设计稿 §1:60 秒)。get() 还不带它,先写在这里;两边同改。 */
 const HUMAN_DEFAULT_CADENCE: CadenceSetting = { kind: 'interval', seconds: 60 }
-const HUMAN_REASONS = new Set(['legacy_active', 'legacy_unreadable', 'migration_pending', 'b_unreadable', 'server_unsupported', 'server_unreachable', 'root_missing',
-  'root_changed', 'root_overlap', 'owner_mismatch', 'generation_changed', 'state_unreadable', 'not_signed_in', 'ledger_lost', 'host_unsupported'])
-const HUMAN_PAUSES = new Set(['root-changed', 'owner-mismatch', 'ledger-lost', 'legacy-paused'])
+const HUMAN_REASONS = new Set<string>(HUMAN_REASON_CODES)
+const HUMAN_PAUSES = new Set<string>(HUMAN_PAUSE_CODES)
 /** 行下那句原因。认不出的码不塞进句子(和 vaultSyncText 同一口径):不另起一行(状态那段已经写了「已暂停」/「暂时没在同步」),原码放状态那段的悬停提示。 */
 export function humanReasonText(h: Pick<HumanKindView, 'state' | 'reason' | 'paused'>, t: TFn): string | null {
   if (h.state === 'paused') return h.paused && HUMAN_PAUSES.has(h.paused) ? t(`ssync.human.paused.${h.paused}`) : null

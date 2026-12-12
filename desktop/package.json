@@ -170,6 +170,7 @@
     "check:floatingsession": "node scripts/floating-session.check.cjs",
     "check:btw": "node scripts/btw.check.cjs",
     "check:browserpick": "node scripts/browser-pick.check.cjs",
+    "check:deckpill": "node scripts/deck-pill.check.cjs",
     "check:childpill": "node scripts/child-pill.check.cjs",
     "check:delegateresume": "node scripts/delegate-resume.check.cjs",
     "check:commapolish": "node scripts/chat-comma-polish.check.cjs",
@@ -661,7 +662,7 @@
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
     "zod": "^4.4.3",
     "zustand": "^5.0.2",
-    "@forsion/xuan": "0.2.1"
+    "@forsion/xuan": "0.2.2"
   },
   "devDependencies": {
     "@electron/rebuild": "^3.7.1",

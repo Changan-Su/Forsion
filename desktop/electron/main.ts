@@ -3,7 +3,7 @@ import type { WindowDropPoint, WindowView } from '../shared/windowDrop'
 import { applyMcpSnapshot, mergeMcpImport, parseMcpInput } from '../shared/mcpConfig'
 import { assertMarketplaceRequirements } from '../shared/marketplace'
 import { pickRecoveryDestination } from './recoveryDestination'
-import { mergeSyncContent,withContentWriteLock,contentSyncOwnership,contentSyncOwnershipV2,contentSyncOwnedStrict,agentContentHooks,recoverHumanRows,CONTENT_MERGE_FAMILIES,CONTENT_SETTINGS_PARTITION,MIRROR_RETIRE } from './contentSyncHost'
+import { mergeSyncContent,withContentWriteLock,contentSyncRoots,contentSyncOwnership,contentSyncOwnershipV2,contentSyncOwnedStrict,agentContentHooks,recoverHumanRows,CONTENT_MERGE_FAMILIES,CONTENT_SETTINGS_PARTITION,MIRROR_RETIRE } from './contentSyncHost'
 import { createLegacyHumanGate,gateLegacyContentSync } from './legacyHumanGate'
 /** 卡三 §7:旧的账号级内容同步跟不上 Human 库时的最低 Extend 版本闸(记录在 forsionHome;装载 Extend 时记下实际版本)。 */
 const legacyHumanGate = createLegacyHumanGate(() => forsionHomeDir())
@@ -175,7 +175,7 @@ import type { ExternalPluginSource } from '@amadeus-shared/ipc'
 import { gatePluginManifest, gateDesktopPlugin, IPC as AMADEUS_IPC } from '@amadeus-shared/ipc'
 import { assertNotContentAddon, registerMarketContentIpc, storeItemAddonKind } from './marketContentIpc'
 import { currentOnlineOpened } from './amadeus/activeVault'
-import { bumpSyncOwnershipHumanGeneration, currentCloudAccountId as currentAmadeusAccountId, patchSyncOwnershipMirrorRetired, readConfig as readAmadeusConfig, readSyncOwnershipV2, writeSyncOwnershipV2 } from './amadeus/settings'
+import { bumpSyncOwnershipHumanGeneration, currentCloudAccountId as currentAmadeusAccountId, patchSyncOwnershipMirrorRetired, readConfig as readAmadeusConfig, readLegacyEntryRoots, readSyncOwnershipV2, writeSyncOwnershipV2 } from './amadeus/settings'
 import { cloudVaultDir } from './amadeus/cloudPaths'
 import { createOnlineLandingHost } from './amadeus/onlineLanding'
 import { createOnlineLandingEngine } from './amadeus/onlineLandingEngine'
@@ -4254,10 +4254,8 @@ app.whenReady().then(async () => {
       syncRecords: syncRecordSink,
       contentSync: {
         // 卡三 §7:roots / claim / changed 套上最低 Extend 版本闸(低于记下的版本:roots 回空,claim / changed 抛 extend_too_old)
-        ...gateLegacyContentSync(legacyHumanGate, async () => {
-          const cfg=await readAmadeusConfig()
-          return [{prefix:'',root:forsionWorkspaceDir()},{prefix:'agents',root:join(tanguDataDir(),'agents')},
-            {prefix:'human',root:join(tanguDataDir(),'human')},{prefix:'Amadeus',root:syncVaultRoot(cfg)??join(forsionWorkspaceDir(),'Amadeus')}] // 切库不换同步根(vaultList.ts)
+        ...gateLegacyContentSync(legacyHumanGate, readAmadeusConfig, (cfg) => {
+          return contentSyncRoots(forsionWorkspaceDir(),tanguDataDir(),syncVaultRoot(cfg)) // 切库不换同步根(vaultList.ts)
         }, contentSyncOwnership({
           accountId: () => { const c = loadTanguCreds(); return forsionAccountId(c.cloudUrl || '', c.token || '') },
           // 认领同步归属要等新引擎起来再写:不延后(engine_restart)
@@ -4274,7 +4272,7 @@ app.whenReady().then(async () => {
           bumpHumanGeneration: (account) => bumpSyncOwnershipHumanGeneration(account), // 卡三:ownership.handoverHuman
           humanLocked: () => legacyHumanGate.blocked(), // 卡三 §7:低于最低版本的 Extend 不许把 human 改回去
           patchMirrorRetired: (account, patch, canCommit) => patchSyncOwnershipMirrorRetired(account, patch, canCommit, cloudVaultDir, contentSyncOwnedStrict),
-          entryRoots: async (account) => (await readAmadeusConfig(account)).entrySync?.map((v) => v.vaultRoot) ?? [],
+          entryRoots: readLegacyEntryRoots,
           legacyOwned: (account) => contentSyncOwnedStrict(account),
           log: (m) => console.warn(m),
         }),

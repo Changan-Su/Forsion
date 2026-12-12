@@ -71,12 +71,18 @@ export function createLegacyHumanGate(dir: () => string, now: () => number = Dat
 }
 
 /** 旧的账号级内容同步那几个口子套上闸(main.ts 用)。roots 闸着回空;claim / changed 闸着抛 extend_too_old,参数原样转过去。 */
-export function gateLegacyContentSync<C extends (...a: any[]) => Promise<void>, H extends (...a: any[]) => Promise<void>>(
-  gate: Pick<LegacyHumanGate, 'blocked'>, roots: () => Promise<Array<{ prefix: string; root: string }>>, legacy: { claim: C; changed: H },
+export function gateLegacyContentSync<T, C extends (...a: any[]) => Promise<void>, H extends (...a: any[]) => Promise<void>>(
+  gate: Pick<LegacyHumanGate, 'blocked'>, readConfig: () => Promise<T>,
+  roots: (config: T) => Array<{ prefix: string; root: string }>, legacy: { claim: C; changed: H },
 ): { roots(): Promise<Array<{ prefix: string; root: string }>>; claim: C; changed: H } {
   const shut = (): void => { if (gate.blocked()) throw Error('extend_too_old') }
   return {
-    roots: async () => (gate.blocked() ? [] : roots()),
+    async roots() {
+      if (gate.blocked()) return []
+      const config = await readConfig()
+      // 等配置时版本闸可能已关。复核后同步建目录并返回,中间不再让出执行权。
+      return gate.blocked() ? [] : roots(config)
+    },
     claim: (async (...a: Parameters<C>) => { shut(); return legacy.claim(...a) }) as C,
     changed: (async (...a: Parameters<H>) => { shut(); return legacy.changed(...a) }) as H,
   }

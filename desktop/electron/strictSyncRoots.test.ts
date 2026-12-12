@@ -196,7 +196,9 @@ describe('strictSyncRoots', () => {
     expect(order).toEqual(['created', 'registered'])
     expect((await snapshot()).roots).toContain(root)
   })
-  it('validates the published migration and retains both spellings after a unit moves', async () => {
+  const kindsFile = 'vault-sync/' + scope + '/kinds.json'
+  const saveUnit = (human: unknown) => put(kindsFile, { version: 1, kinds: { human: { units: { human } } } })
+  function boundUnit() {
     const identity = { dev: 3, ino: 9 }
     const steps = ['handover', 'prepare', 'publish', 'retire', 'owner', 'bound'].map(name => ({
       name, done: true, intent: { from: 'old', to: 'next', hashes: {} },
@@ -206,17 +208,70 @@ describe('strictSyncRoots', () => {
       root: dir('prior'), rootIdentity: identity, settingsRoot: dir('prior/settings'), settingsIdentity: null,
       handover: { generation: 2, at: 100, uncertain: [] }, steps,
     }
-    const unit = {
+    return {
       id: 'kind-human', state: 'bound', source: 'none', enabled: true, ask: null, paused: null,
       generation: 2, handover: { generation: 2, at: 100 }, publishedAt: 200, firstRound: { paths: {} },
       root: dir('current'), rootIdentity: identity, settingsRoot: null, migration,
     }
-    const book = { version: 1, kinds: { human: { units: { human: unit } } } }
-    const name = 'vault-sync/' + scope + '/kinds.json'
-    put(name, book)
+  }
+  it('validates the published migration and retains both spellings after a unit moves', async () => {
+    const unit = boundUnit(), { migration } = unit
+    saveUnit(unit)
     expect((await snapshot()).roots).toEqual(expect.arrayContaining([migration.root, migration.settingsRoot, unit.root]))
-    steps[1].done = false
-    put(name, book)
+    migration.steps[1].done = false
+    saveUnit(unit)
+    await expect(snapshot()).rejects.toThrow('state_unreadable')
+  })
+  it('accepts an older migration receipt only after a Human history recheck', async () => {
+    // Extend src/desktop/sync/kinds.ts:210-239 (validRecheck, validHumanUnit): the original migration stays immutable.
+    const recheck = {
+      id: '11111111-2222-4333-8444-555555555555', phase: 'ready', legacy: null,
+      b: { 'human/CALENDAR.db': { seq: 1, hash: scope, pending: false } },
+      paths: { 'human/CALENDAR.db': { version: '1:' + scope }, 'human/MEMORY.md': null },
+    }
+    const unit = { ...boundUnit(), generation: 3, handover: { generation: 3, at: 300 } }
+    saveUnit(unit)
+    await expect(snapshot()).rejects.toThrow('state_unreadable')
+    saveUnit({ ...unit, recheck })
+    expect((await snapshot()).roots).toEqual(expect.arrayContaining([unit.root, unit.migration.root, unit.migration.settingsRoot]))
+    for (const bad of [null, {}, { ...recheck, phase: 'unknown' }, { ...recheck, b: { 'human/CALENDAR.db': {} } },
+      { ...recheck, paths: { 'human/CALENDAR.db': { version: 'invalid' } } }]) {
+      saveUnit({ ...unit, recheck: bad })
+      await expect(snapshot()).rejects.toThrow('state_unreadable')
+    }
+    saveUnit({ ...unit, recheck, handover: { generation: 2, at: 100 } })
+    await expect(snapshot()).rejects.toThrow('state_unreadable')
+    unit.migration.handover.generation = 4
+    saveUnit({ ...unit, recheck })
+    await expect(snapshot()).rejects.toThrow('state_unreadable')
+  })
+  it.each(['unit', 'migration'])('reserves missing Settings without an identity on a %s and versions creation', async kind => {
+    const unit = boundUnit(), settingsRoot = path('current/.account-settings/' + scope.slice(0, 32))
+    if (kind === 'unit') saveUnit({ ...unit, settingsRoot })
+    else {
+      const migration = { ...unit.migration, settingsRoot, steps: [], handover: undefined }
+      put(kindsFile, { version: 1, kinds: { human: { units: {}, migration } } })
+    }
+    const absent = await snapshot()
+    expect(absent.roots).toContain(settingsRoot)
+    expect(await snapshot()).toEqual(absent)
+    mkdirSync(settingsRoot, { recursive: true })
+    const present = await snapshot()
+    expect(present.roots).toEqual(absent.roots)
+    expect(present.version).not.toBe(absent.version)
+  })
+  it('keeps identified, multiply registered and dangling Settings roots strict', async () => {
+    const unit = boundUnit(), settingsRoot = path('unavailable')
+    const migration = { ...unit.migration, settingsRoot }
+    saveUnit({ ...unit, settingsRoot, settingsIdentity: unit.rootIdentity, migration })
+    await expect(snapshot()).rejects.toThrow('state_unreadable')
+    saveUnit({ ...unit, settingsRoot, migration: { ...migration, settingsIdentity: unit.rootIdentity } })
+    await expect(snapshot()).rejects.toThrow('state_unreadable')
+    saveUnit({ ...unit, settingsRoot, migration })
+    put(registry, { lastVault: settingsRoot })
+    await expect(snapshot()).rejects.toThrow('state_unreadable')
+    put(registry, {})
+    symlinkSync(path('gone'), settingsRoot, 'dir')
     await expect(snapshot()).rejects.toThrow('state_unreadable')
   })
 })
