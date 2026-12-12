@@ -15,6 +15,7 @@ import { IntelligentAppCard } from './IntelligentAppCard'
 import { CarryFromLine, CarryHistoryLine, CarryStatusLine, useCardCarry, type CardCarry } from './intelligentUiCarry'
 import { Checklist, planListKey, planOf, planText, PlanReady, PlanRow, usePlanFocus, type ListMode, type PlanList } from './intelligentUiPlan'
 import { addTodos, probeTodos, useTodoCommandAvailable, type UICommandTarget, type UITodoItem } from './intelligentUiCommands'
+import { NativeChart, NativeTimeline, SliderNumber } from './IntelligentUiData'
 import { reducedMotion } from '@lcl/engine'
 
 registerMessages({
@@ -386,6 +387,8 @@ export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onA
       case 'text': { const md = doc.version === 2 ? env.slots(block.markdown) : undefined; return <div className="iui-prose"><RichText text={md?.markdown ?? block.markdown} values={md?.values} /></div> }
       case 'stats': return <dl className="iui-stats">{block.items.map((item, i) => <div key={i}><dt>{item.label}</dt><dd aria-live="polite">{env.text(item.value)}</dd></div>)}</dl>
       case 'table': return <Table block={block} env={env} />
+      case 'chart': return <NativeChart block={block} env={env} resources={resources} />
+      case 'timeline': return <NativeTimeline block={block} />
       case 'controls': return <div className="iui-controls">{block.inputIds.map(id => {
         const input = doc.inputs.find(i => i.id === id)!
         const setValue = (value: string | number): void => {
@@ -393,10 +396,11 @@ export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onA
           // Only a pick that shows or hides blocks or list rows is a reflow; a plain selection stays a plain update.
           if (moves({ ...values, [id]: value }, vars)) reflow(root.current, apply); else apply()
         }
+        if (input.kind === 'number' && input.control === 'slider') return <SliderNumber key={id} input={input} value={Number(values[id])} onChange={setValue} />
         if (input.kind === 'number') return <div key={id} className="iui-number" role="group" aria-label={input.label}>
           <span>{input.label}</span><div className="iui-stepper">
             <button type="button" aria-label={`${input.label} −`} disabled={Number(values[id]) <= input.min} onClick={() => setValue(snapUIValue(Number(values[id]) - input.step, input))}><Minus size={16} /></button>
-            <output aria-live="polite">{formatUIQuantity(Number(values[id]))}</output>
+            <output aria-live="polite">{formatUIQuantity(Number(values[id]))}{input.unit && <small> {input.unit}</small>}</output>
             <button type="button" aria-label={`${input.label} +`} disabled={Number(values[id]) >= input.max} onClick={() => setValue(snapUIValue(Number(values[id]) + input.step, input))}><Plus size={16} /></button>
           </div>
         </div>

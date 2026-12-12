@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentRunEvent } from '../types'
-const service = vi.hoisted(() => ({ subscribe: vi.fn(), stop: vi.fn(), active: vi.fn(), messages: vi.fn() }))
+const service = vi.hoisted(() => ({ subscribe: vi.fn(), stop: vi.fn(), active: vi.fn(), messages: vi.fn(), history: vi.fn() }))
 vi.mock('../services/agentRunService', async (original) => ({
   ...await original<typeof import('../services/agentRunService')>(),
   subscribeRunEvents: service.subscribe, abortRunAndWait: service.stop, listActiveRuns: service.active,
 }))
 vi.mock('../services/backendService', async (original) => ({
-  ...await original<typeof import('../services/backendService')>(), listMessages: service.messages,
+  ...await original<typeof import('../services/backendService')>(), listMessages: service.messages, listAllMessages: service.history,
 }))
 import { useApp } from './appStore'
 import { abortAllTanguRuns } from '../tangu/store/tanguSlice'
@@ -99,6 +99,97 @@ describe('sequence gap recovery', () => {
     tool_calls: [{ id: 'call_0', function: { name: 'intelligent_ui', arguments: '{"document":"complete"}' }, ui_content_offset: 1 }],
     tool_results: [{ tool_call_id: 'call_0', content: 'Rendered' }],
   }
+  it('lets the first cursor retry finish even if the watchdog polls a settled run', async () => {
+    await vi.advanceTimersByTimeAsync(29999)
+    service.subscribe.mock.calls[0][5]()
+    await vi.advanceTimersByTimeAsync(2)
+    expect(service.messages).not.toHaveBeenCalled()
+    expect(message().status).toBe('streaming')
+    emit('token', { delta: 'first' })
+    emit('turn_boundary', { finalizedAssistantId: 'a', userMessages: [{ id: 'u', content: 'next' }], newAssistantId: 'a2' })
+    emit('token', { delta: 'last' })
+    emit('done')
+    expect(useApp.getState().messagesBySession['batch-session'].map(m => m.content)).toEqual(['first', 'next', 'last'])
+  })
+  it('anchors at a confirmed steer when the empty first segment was never persisted', async () => {
+    const sid = 'batch-session'
+    useApp.setState({ steerPendingBySession: { [sid]: [{ id: 'u2', text: 'next' }] } })
+    service.messages.mockResolvedValue([
+      { id: 'old', role: 'model', content: 'unrelated earlier message' },
+      { id: 'u2', role: 'user', content: 'next' },
+      { id: 'a2', role: 'model', content: 'last' },
+    ])
+    await recover()
+    expect(useApp.getState().messagesBySession[sid].map(m => m.id)).toEqual(['u2', 'a2'])
+    expect(useApp.getState().steerRestoreBySession[sid]).toBeUndefined()
+    expect(useApp.getState().steerPendingBySession[sid]).toEqual([])
+  })
+  it('restores missed turns once and only returns unconsumed steers to the composer', async () => {
+    const sid = 'batch-session'
+    useApp.setState({
+      steerPendingBySession: { [sid]: [{ id: 'u2', text: 'second' }, { id: 'u3', text: 'third' }, { id: 'other', text: 'pending' }] },
+      messagesBySession: { [sid]: [message(), { id: 'u2', role: 'user', content: 'second', timestamp: 2 }] },
+    })
+    service.messages.mockResolvedValue([
+      { id: 'old', role: 'user', content: 'outside this run' }, persisted,
+      { id: 'u2', role: 'user', content: 'second', timestamp: 2 },
+      { id: 'a2', role: 'model', content: 'reply two', timestamp: 3 },
+      { id: 'u3', role: 'user', content: 'third', timestamp: 4 },
+      { id: 'a3', role: 'model', content: 'reply three', timestamp: 5 },
+    ])
+    await recover()
+    const state = useApp.getState()
+    expect(state.messagesBySession[sid].map(m => [m.id, m.content, m.status])).toEqual([
+      ['a', 'AB', 'done'], ['u2', 'second', 'done'], ['a2', 'reply two', 'done'],
+      ['u3', 'third', 'done'], ['a3', 'reply three', 'done'],
+    ])
+    expect(state.steerRestoreBySession[sid]).toBe('pending')
+    expect(state.runningBySession[sid]).toBeUndefined()
+  })
+  it('reads across the history page boundary without accepting a partial tail as the whole turn', async () => {
+    const tail = Array.from({ length: 500 }, (_, i) => ({ id: 'row-' + i, role: i % 2 ? 'model' : 'user', content: String(i) }))
+    service.messages.mockResolvedValue(tail)
+    service.history.mockResolvedValueOnce({ messages: tail, complete: false }).mockResolvedValueOnce({ messages: [persisted, ...tail], complete: true })
+    await recover()
+    expect(message().status).toBe('streaming')
+    await recover()
+    const restored = useApp.getState().messagesBySession['batch-session']
+    expect(restored).toHaveLength(501)
+    expect(restored.at(-1)).toMatchObject({ id: 'row-499', content: '499', status: 'done' })
+  })
+  it('does not attribute a later run to the interrupted subscription', async () => {
+    service.active.mockResolvedValue([
+      { id: 'new-run', status: 'running', assistant_message_id: 'later' },
+      { id: 'batch-run', status: 'aborted', assistant_message_id: 'a' },
+    ])
+    service.messages.mockResolvedValue([persisted,
+      { id: 'other-question', role: 'user', content: 'another turn' },
+      { id: 'later', role: 'model', content: 'partial answer' },
+    ])
+    await recover()
+    expect(useApp.getState().messagesBySession['batch-session'].map(m => [m.id, m.status])).toEqual([['a', 'stopped']])
+  })
+  it('restores delivered files, plans and sketches while retaining runtime fields', async () => {
+    useApp.getState().patchMessage('batch-session', 'a', m => ({ ...m, reasoningMs: 123, agentId: 'writer' }))
+    const files = [{ name: 'report.pdf', path: 'Work/report.pdf' }]
+    service.messages.mockResolvedValue([{
+      ...persisted, display_files: files,
+      tool_calls: [
+        { id: 'p', function: { name: 'exit_plan_mode', arguments: JSON.stringify({ plan: 'Saved plan' }) } },
+        { id: 's', function: { name: 'sketch', arguments: JSON.stringify({ html: '<p>Saved</p>' }) } },
+      ],
+      tool_results: [{ tool_call_id: 's', content: 'Rendered' }],
+    }])
+    await recover()
+    expect(message()).toMatchObject({ content: 'AB', status: 'done', displayFiles: files, reasoningMs: 123, agentId: 'writer',
+      planProposal: 'Saved plan', sketches: [{ callId: 's', html: '<p>Saved</p>' }] })
+  })
+  it('accepts a file-only terminal reply', async () => {
+    const files = [{ name: 'plot.png', path: 'Work/plot.png' }]
+    service.messages.mockResolvedValue([{ id: 'a', role: 'model', content: null, display_files: files }])
+    await recover()
+    expect(message()).toMatchObject({ status: 'done', displayFiles: files })
+  })
   it('settles the text, ordered parts and tool arguments together from a terminal snapshot', async () => {
     service.messages.mockResolvedValue([persisted])
     emit('token', { delta: 'A' })

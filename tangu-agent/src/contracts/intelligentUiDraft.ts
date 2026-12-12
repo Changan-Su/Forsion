@@ -4,11 +4,12 @@ import { UI_DOCUMENT_LIMIT, validateUIDocument, type UIDocument } from './intell
  * One stream of cumulative document strings. Only scan the suffix. A draft can change at the opening of
  * "blocks" or the end of a complete member. Validate the whole candidate there: later blocks can affect
  * version inference and validation of earlier blocks. Keep the previous valid prefix on a bad candidate.
- * A replacement (including a rewind) starts a fresh scan. parseUIDraft remains the stateless reference.
+ * A replacement (including a rewind) starts a fresh scan. readUIDraft remains the stateless reference.
  */
-export function createUIDraftParser({ actions }: { actions?: boolean } = {}): (text: string) => UIDocument | undefined {
+export function createUIDraftParser({ actions = true }: { actions?: boolean } = {}): (text: string) => UIDocument | undefined {
   const encoder = new TextEncoder()
   let previous = '', bytes = 0, draft: UIDocument | undefined
+  let hasDataDraft = false
   let quoted = false, escaped = false, depth = 0, blocks = false, closed = false
   return text => {
     if (text === previous) return draft
@@ -16,6 +17,7 @@ export function createUIDraftParser({ actions }: { actions?: boolean } = {}): (t
     if (text.slice(0, previous.length) !== previous) {
       previous = ''
       draft = undefined
+      hasDataDraft = false
       bytes = depth = 0
       quoted = escaped = blocks = closed = false
     }
@@ -47,11 +49,17 @@ export function createUIDraftParser({ actions }: { actions?: boolean } = {}): (t
         if (blocks && depth === 1) { closed = true; break }
       }
     }
-    for (let i = ends.length - 1; i >= 0; i--) {
-      try {
-        draft = validateUIDocument(JSON.parse(text.slice(0, ends[i] + 1) + ']}'), { actions, draft: true })
-        break
-      } catch { /* Try an earlier new boundary, then fall back to the previous draft. */ }
+    // readUIDraft prefers *any* data-valid prefix over even a longer legacy prefix.
+    // Once there is one, later failures can only fall back to that data draft.
+    for (const data of [true, false]) {
+      if (!data && hasDataDraft) break
+      for (let i = ends.length - 1; i >= 0; i--) {
+        try {
+          draft = validateUIDocument(JSON.parse(text.slice(0, ends[i] + 1) + ']}'), { actions, data, draft: true })
+          hasDataDraft = data
+          return draft
+        } catch { /* Try an earlier new boundary, then fall back to the previous draft. */ }
+      }
     }
     return draft
   }

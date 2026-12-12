@@ -1,6 +1,6 @@
 /** Chat card versions (#1090). Derived from the loaded transcript only. No model-supplied links or writes. */
 import type { ToolEvent, UiMessage } from './clientTypes.js'
-import { validateUIDocument, type UIDocument } from './intelligentUi.js'
+import { readUIDocument, type UIDocument } from './intelligentUi.js'
 import type { UIStateSeen } from './intelligentUiSnapshot.js'
 import { isContinuationRow } from './turnResume.js'
 
@@ -10,7 +10,7 @@ export const uiStateKey = (scope: string, callId: string, documentId: string): s
 /** Only completed, successful documents can be carried or form a revision. */
 export function intelligentDocOf(ev: ToolEvent): UIDocument | undefined {
   if (ev.name !== 'intelligent_ui' || !ev.done || ev.isError || typeof ev.result !== 'string' || /^Error[:\s]/i.test(ev.result) || !ev.arguments) return undefined
-  try { return validateUIDocument(JSON.parse(JSON.parse(ev.arguments).document), { actions: true }) } catch { return undefined }
+  try { return readUIDocument(JSON.parse(JSON.parse(ev.arguments).document)) } catch { return undefined }
 }
 
 export const uiChecklists = (doc: UIDocument) => doc.blocks.flatMap(b => b.kind === 'checklist' ? [b] : [])

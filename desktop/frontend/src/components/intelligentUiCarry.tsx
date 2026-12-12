@@ -118,7 +118,11 @@ export function cardCarryOf(list: readonly UiMessage[], messageId: string, callI
     let stop = -1
     answer.forEach((a, k) => { if (a.role === 'user' && a.content.startsWith('<turn_interrupted>')) stop = k })
     const stopped = stop >= 0 && !answer.slice(stop + 1).some(a => a.role === 'assistant')
-    const continued = replies.some(r => r.toolEvents?.some(ev => { const d = intelligentDocOf(ev); return !!d && index.get(key(r.id, ev.id, d.id))?.baseKey === hereKey }))
+    // A user can revisit an older card. A successful answer still counts even when it starts a new surface.
+    const continued = !!card && replies.some(r => r.toolEvents?.some(ev => {
+      const d = intelligentDocOf(ev)
+      return !!d && continues(doc, d)
+    }))
     let tone: CarryTone
     if (unsure) tone = 'unknown'
     else if (!last || last.status === 'streaming') tone = 'pending'

@@ -30,6 +30,16 @@ describe('carried card state (#1097 step 2)', () => {
     expect(old(chat([]))?.status?.tone).toBe('pending')
     expect(old(chat([{ status: 'done', toolEvents: [ev('c2', REST)] }]))?.status).toEqual({ tone: 'sent', done: 2, continued: true, answerId: 'a2-0' })
   })
+  it('counts a successful continuation of an older revision even if another draw failed', () => {
+    const rows = chat([{ status: 'done', toolEvents: [ev('c2', REST)] }])
+    rows.push(
+      { id: 'u3', role: 'user', content: 'update the first plan', timestamp: 5, uiCarry: { cards: [receipt] } },
+      { id: 'a3', role: 'assistant', content: '', status: 'done', timestamp: 6,
+        toolEvents: [ev('c3', REST), ev('failed', OTHER, { isError: true, result: 'Error: invalid document' })] },
+    )
+    expect(old(rows)?.status).toEqual({ tone: 'sent', done: 2, continued: true, answerId: 'a3' })
+    expect(cardCarryOf(rows, 'a3', 'c3', REST)?.from).toBeUndefined()
+  })
   it('says failed, stopped or unconfirmed as such', () => {
     expect(old(chat([{ status: 'error' }]))?.status?.tone).toBe('failed')
     expect(old(chat([{ status: 'done', toolEvents: [ev('c2', REST, { isError: true, result: 'Error: invalid document' })] }]))?.status?.tone).toBe('failed')

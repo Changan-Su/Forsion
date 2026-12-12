@@ -4,6 +4,7 @@
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it } from 'vitest'
+import { intelligentDocumentOf } from './intelligentUiStream'
 import { IntelligentUi } from './IntelligentUi'
 import type { ToolEvent } from '../types'
 
@@ -32,6 +33,16 @@ const budget = (income = 8000) => ({
 const text = (el: Element | null | undefined) => el?.textContent?.replace(/\s+/g, ' ').trim()
 
 describe('native data views (#1088)', () => {
+  it('keeps native chart and slider data in both stored cards and interrupted drafts', () => {
+    const args = JSON.stringify({ document: JSON.stringify(budget()) })
+    const ev = { id: 'call', name: 'intelligent_ui', arguments: args, done: true, result: 'Rendered' } as ToolEvent
+    for (const complete of [false, true]) {
+      const read = intelligentDocumentOf(complete ? ev : { ...ev, arguments: args.slice(0, -3), result: undefined }, false)
+      expect(read.complete).toBe(complete)
+      expect(read.doc?.inputs[0]).toMatchObject({ control: 'slider', unit: 'CNY' })
+      expect(read.doc?.blocks.map(b => b.kind)).toContain('chart')
+    }
+  })
   it('chart, its data table, the table block and the stats read one dataset', () => {
     const { host, unmount } = mount(budget())
     const bars = [...host.querySelectorAll('.iui-chart-row')].map(r => [text(r.querySelector('.iui-chart-label')), text(r.querySelector('.iui-chart-value'))])

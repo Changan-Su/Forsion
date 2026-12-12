@@ -478,8 +478,10 @@ export async function subscribeRunEvents(
   runId: string,
   onEvent: (ev: AgentRunEvent) => void,
   signal?: AbortSignal,
-  /** A settled run may already have pruned frames. Its owner can recover the persisted message and abort. */
-  onGap?: () => Promise<void>,
+  /** Only after replay also has a hole. Abort on recovery, or return false for bounded retries. */
+  onGap?: () => Promise<void | false>,
+  /** Give the first cursor replay precedence over an independent watchdog. */
+  onReplay?: () => void,
 ): Promise<void> {
   const unit = t.via === 'unit'
   let lastSeq = 0, gaps = 0
@@ -592,11 +594,14 @@ export async function subscribeRunEvents(
     if (signal?.aborted) return
     if (gap) {
       void reader.cancel().catch(() => {})
-      await onGap?.()
-      if (signal?.aborted) return
-      // The chat watchdog can settle a long-running generation even when the missing frame
-      // never persisted. Consumers without a snapshot path must not retry a permanent hole forever.
-      if (++gaps > MAX && !onGap) throw new Error(translate('app.eventStreamInterrupted'))
+      // A terminal run can still have a complete replay (including turn boundaries).
+      // Only a second hole at the same cursor warrants falling back to history.
+      if (++gaps === 1) onReplay?.()
+      else {
+        const bounded = !onGap || await onGap() === false
+        if (signal?.aborted) return
+        if (bounded && gaps > MAX) throw new Error(translate('app.eventStreamInterrupted'))
+      }
       await sleep(800 * Math.min(gaps, MAX), signal)
     } else await delay(800)
   }

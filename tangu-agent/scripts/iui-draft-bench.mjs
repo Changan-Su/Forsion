@@ -9,7 +9,7 @@ registerHooks({
     return next(specifier.startsWith('./') && specifier.endsWith('.js') ? specifier.slice(0, -3) + '.ts' : specifier, context)
   },
 })
-const { parseUIDraft, validateUIDocument } = await import('../src/contracts/intelligentUi.ts')
+const { readUIDraft, readUIDocument } = await import('../src/contracts/intelligentUi.ts')
 const { createUIDraftParser } = await import('../src/contracts/intelligentUiDraft.ts')
 const fixture = new URL('../../desktop/scripts/fixtures/iui-plan.json', import.meta.url)
 const { doc } = JSON.parse(readFileSync(fixture, 'utf8')).turns[0]
@@ -19,8 +19,7 @@ const notes = Array.from({ length: 16 }, (_, i) => ({
 }))
 doc.blocks.splice(-1, 0, ...notes)
 const text = JSON.stringify(doc)
-const options = { actions: true }
-const final = validateUIDocument(doc, options)
+const final = readUIDocument(doc)
 console.log(`Node ${process.version}, ${Buffer.byteLength(text)} bytes, ${text.length} UTF-16 units, ${final.blocks.length} blocks`)
 
 function measure(size, parse) {
@@ -39,12 +38,12 @@ function measure(size, parse) {
   return { cpu: (user + system) / 1000, max, first, calls }
 }
 
-const baseline = prefix => parseUIDraft(prefix, options)
+const baseline = readUIDraft
 measure(256, baseline) // warm-up
-measure(256, createUIDraftParser(options))
+measure(256, createUIDraftParser())
 for (const size of [8, 32, 256]) {
   const a = measure(size, baseline)
-  const b = measure(size, createUIDraftParser(options))
+  const b = measure(size, createUIDraftParser())
   assert.equal(b.first, a.first)
   const stats = r => `cpu=${r.cpu.toFixed(2)}ms max=${r.max.toFixed(3)}ms first=${r.first}`
   console.log(`chunk=${size} calls=${a.calls} baseline ${stats(a)} incremental ${stats(b)} saved=${(100 * (1 - b.cpu / a.cpu)).toFixed(1)}%`)

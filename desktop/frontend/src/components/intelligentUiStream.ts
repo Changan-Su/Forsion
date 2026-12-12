@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef } from 'react'
 import type { ToolEvent } from '../../../../tangu-agent/src/contracts/clientTypes'
-import { parseUIDraft, type UIDocument } from '../../../../tangu-agent/src/contracts/intelligentUi'
+import { readUIDraft, type UIDocument } from '../../../../tangu-agent/src/contracts/intelligentUi'
 import { createUIDraftParser } from '../../../../tangu-agent/src/contracts/intelligentUiDraft'
 import { intelligentDocOf } from '../../../../tangu-agent/src/contracts/intelligentUiSurface'
 import { streamingArgString } from '../views/streamingWrite'
@@ -13,13 +13,13 @@ export function intelligentDocumentOf(ev: ToolEvent, live: boolean, parse?: Retu
   // History and cancellation use the stateless fallback. No actions until the full call succeeds.
   const text = streamingArgString(ev.arguments, 'document')
   if (!text) return { complete: false }
-  return { doc: live && parse ? parse(text) : parseUIDraft(text, { actions: true }), complete: false }
+  return { doc: live && parse ? parse(text) : readUIDraft(text), complete: false }
 }
 
 /** A reconnect can replay a shorter prefix. Retain the committed blocks until it catches up, but
  * never retain action readiness. A successful, fully validated replacement always wins. */
 export function useIntelligentDocument(event: ToolEvent, live: boolean, sessionId?: string, messageId?: string): Reading {
-  const parse = useMemo(() => createUIDraftParser({ actions: true }), [event.id, sessionId, messageId])
+  const parse = useMemo(() => createUIDraftParser(), [event.id, sessionId, messageId])
   const reading = useMemo(() => intelligentDocumentOf(event, live, parse),
     [parse, event.name, event.arguments, event.done, event.isError, event.result, live])
   const last = useRef<{ parse: typeof parse; doc: UIDocument; args: string } | undefined>(undefined)
