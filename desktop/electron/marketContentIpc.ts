@@ -46,6 +46,9 @@ import type { ContentFailCode, ContentInstallResult, ContentRemovePlan, ContentR
 const ITEM_ID = /^[A-Za-z0-9_-]{1,128}$/
 const versionOf = (v: unknown): string | null => (typeof v === 'string' && v.trim() && v.length <= 64 ? v.trim() : null)
 
+/** 服务端认得的、带代码的拓展种类(服务端 addons.ts 的 AddonKind 去掉 content)。 */
+const CODE_ADDON_KINDS: ReadonlySet<string> = new Set(['feature', 'adapter'])
+
 /** 插件安装那条路的闸:包是拓展(写了 extends),而服务端把这个条目标成内容 → 拒;读不出种类 → 也拒(不知道就不当代码装)。 */
 export async function assertNotContentAddon(buf: Buffer, itemId: string, kind: MarketContentDeps['kind']): Promise<void> {
   let manifest: unknown = null
@@ -56,9 +59,11 @@ export async function assertNotContentAddon(buf: Buffer, itemId: string, kind: M
   } catch { return } // 包的好坏 checkMarketPackage 判过
   if (!manifest || typeof manifest !== 'object' || !declaresExtends(manifest as { extends?: unknown })) return
   const k = await kind(itemId)
-  // 服务端答了、却没说种类({ kind: null },详情里没有 addon 那一格)同样是不知道:不放行(12-12 返修 E 第二轮第 4 条)
-  if (!k || typeof k.kind !== 'string' || !k.kind) throw new Error('resolve: add-on kind unreadable')
+  // 服务端答了、却没说种类({ kind: null },详情里没有 addon 那一格)同样是不知道:不放行(12-12 返修 E 第二轮第 4 条);
+  // 说了个不认识的种类也是不知道 —— 只放行认得的非内容种类(第三轮)
+  if (!k || typeof k.kind !== 'string') throw new Error('resolve: add-on kind unreadable')
   if (k.kind === 'content') throw new Error('install: content add-on')
+  if (!CODE_ADDON_KINDS.has(k.kind)) throw new Error('resolve: add-on kind unreadable')
 }
 
 export function registerMarketContentIpc(ipc: { handle(channel: string, fn: (e: IpcMainInvokeEvent, ...args: any[]) => unknown): void }, deps: MarketContentDeps) {

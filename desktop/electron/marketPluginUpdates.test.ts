@@ -655,10 +655,10 @@ describe('add-on packages: automatic updates pass the same gates as a manual ins
     const next = createMarketPluginUpdater(f.options); await next.init()
     expect(await mainJs(f)).toBe('old')
   })
-  it('switch on and the Store says code: staged and swapped in; switch off: the Store is never asked (as before) (R1 P0-4)', async () => {
+  it('switch on and the Store says feature: staged and swapped in; switch off: the Store is never asked (as before) (R1 P0-4)', async () => {
     for (const on of [true, false]) {
       const asked: string[] = []
-      const f = await addonFixture(on, { assertAddonKind: kindGate({ kind: 'code' }, asked) })
+      const f = await addonFixture(on, { assertAddonKind: kindGate({ kind: 'feature' }, asked) })
       await f.updater.setAutoUpdate(f.item.id, true); await f.updater.check()
       expect({ on, asked }).toEqual({ on, asked: on ? [f.item.id] : [] })
       const next = createMarketPluginUpdater(f.options); await next.init()
@@ -839,4 +839,96 @@ it('switch off, a paused store source and a staged manifest cut short: stays sta
   const off = createMarketPluginUpdater({ ...f.options, addonsOn: async () => false, paused: () => true }); await off.init()
   expect(off.snapshot().items[0]).toMatchObject({ phase: 'staged', pendingVersion: '1.1.0' })
   expect((await lstat(pending)).isDirectory()).toBe(true)
+})
+
+// ── 返修 E 第三轮(Codex 复核第二轮):开关关着、普通插件的缺省路径 ──
+const prevDir = (home: string) => join(home, '.market-updates', 'amadeus-plugin', '.test-plugin.previous')
+const pendingOf = (home: string) => join(home, '.market-updates', 'amadeus-plugin', 'test-plugin')
+const quarantined = async (home: string) => (await readdir(join(home, '.market-updates', 'amadeus-plugin'))).filter((n) => n.startsWith('.test-plugin.previous.unreadable-'))
+
+// 第 1 条(第二轮带进来的回归):崩溃留下一份缺 main.js 的普通插件 .previous,而版本库里已有这个版本的好副本。第二轮按坏副本清单原文的
+// 版本号归档,替掉了好副本。现在:按原文版本号归档只给本来就没代码的拓展包;过不了门禁的副本不替换已有的同版本副本,坏的那份改名隔离。
+// 负对照:照第二轮按原文版本号 stash → 版本库里 1.0.0 的 main.js 没了(红)。
+it('switch off, a damaged .previous (an ordinary plugin missing main.js) never replaces the good copy of that version already kept; it is set aside', async () => {
+  const f = await catalogFixture()
+  const off = { ...f.options, addonsOn: async () => false }
+  const u = createMarketPluginUpdater(off); await u.init(); await u.check()
+  const applied = createMarketPluginUpdater(off); await applied.init() // 1.1.0 live, a good 1.0.0 kept
+  const good = kept(f.home, 'amadeus-plugin', 'test-plugin', '1.0.0')
+  const before = { manifest: await readFile(join(good, 'manifest.json'), 'utf8'), main: await readFile(join(good, 'main.js'), 'utf8') }
+  await mkdir(prevDir(f.home), { recursive: true })
+  await writeFile(join(prevDir(f.home), 'manifest.json'), JSON.stringify({ id: 'different-id', version: '1.0.0', apiVersion: 1 })) // no main.js
+  const next = createMarketPluginUpdater(off); await next.init()
+  expect({ manifest: await readFile(join(good, 'manifest.json'), 'utf8'), main: await readFile(join(good, 'main.js'), 'utf8').catch((e) => e.code) }).toEqual(before)
+  await expect(lstat(prevDir(f.home))).rejects.toMatchObject({ code: 'ENOENT' })
+  expect(await quarantined(f.home)).toHaveLength(1)
+})
+
+// 第 2 条(关态行为变了):普通插件的暂存清单读出错(这里 chmod 造 EACCES),改前清掉自动更新指针、下次重新检查下载;第二轮保留了指针,
+// 下次启动会不经新检查就换上旧下载。读失败保留只给回退意图和拓展包。这条在改前代码上绿,在第二轮代码上红。
+it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('an ordinary plugin whose staged manifest can\'t be read: the automatic update pointer is cleared as before, switch on or off (a fresh check downloads it again)', async () => {
+  for (const on of [true, false]) {
+    const f = await catalogFixture()
+    await f.updater.check()
+    expect(f.updater.snapshot().items[0]).toMatchObject({ phase: 'staged', pendingVersion: '1.1.0' })
+    await chmod(join(pendingOf(f.home), 'manifest.json'), 0o000)
+    try {
+      const u = createMarketPluginUpdater({ ...f.options, addonsOn: async () => on }); await u.init()
+      expect({ on, phase: u.snapshot().items[0].phase, pending: u.snapshot().items[0].pendingVersion }).toEqual({ on, phase: 'error', pending: undefined })
+      expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('old')
+    } finally { await chmod(join(pendingOf(f.home), 'manifest.json'), 0o644).catch(() => {}) }
+  }
+})
+
+// 第 3 条:.previous 的清单永久截断。第二轮每次启动都跳过这个插件的激活(卸载重装也不清 .previous)。现在读不出的 .previous 不删、也不卡住:
+// 改名隔离(不进版本库、不参与恢复),照常往下走。负对照:第二轮那样留在原处、这一项报错不换 → 暂存的更新一直换不上(红)。
+it('a .previous whose manifest is cut short is set aside (renamed, not deleted, not filed) and the staged update still goes in', async () => {
+  const f = await catalogFixture()
+  await f.updater.check()
+  await mkdir(prevDir(f.home), { recursive: true })
+  await writeFile(join(prevDir(f.home), 'manifest.json'), '{"id":"different-id","vers')
+  await writeFile(join(prevDir(f.home), 'main.js'), 'whatever was there')
+  const next = createMarketPluginUpdater({ ...f.options, addonsOn: async () => false }); await next.init()
+  expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('new')
+  expect(next.snapshot().items[0]).toMatchObject({ phase: 'current', installedVersion: '1.1.0' })
+  const aside = await quarantined(f.home)
+  expect(aside).toHaveLength(1)
+  expect(await readFile(join(f.home, '.market-updates', 'amadeus-plugin', aside[0], 'main.js'), 'utf8')).toBe('whatever was there')
+})
+
+// 第 5 条:版本号带空格("1.0.0 ")过了更新器的校验(比较时会去掉空格),换上新版后 stash 却因为它不能当文件夹名把旧版删掉。
+// 现在 stash 和校验用同一个口径(去掉首尾空格)。负对照:照旧 → 旧版没了(红)。
+it('an installed version written with a stray space ("1.0.0 ") is still kept as 1.0.0 when an update replaces it, not deleted', async () => {
+  const f = await catalogFixture()
+  await writeFile(join(f.target, 'manifest.json'), JSON.stringify({ id: 'different-id', version: '1.0.0 ', apiVersion: 1 }))
+  await f.updater.check()
+  expect(f.updater.snapshot().items[0]).toMatchObject({ phase: 'staged', pendingVersion: '1.1.0' })
+  const next = createMarketPluginUpdater(f.options); await next.init()
+  expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('new')
+  expect(await readFile(join(kept(f.home, 'amadeus-plugin', 'test-plugin', '1.0.0'), 'main.js'), 'utf8').catch((e) => e.code)).toBe('old')
+})
+
+// 第 6 条:排着的回退在查入口文件时读出错(入口放在子目录 lib/ 里,lib 不可进入 → EACCES;清单本身读得到)。第二轮把它当一般校验错误
+// (plugin entry missing)清掉了回退意图、留下钉版。现在和清单读出错同一个口径:意图、钉版、暂存都留着,下次再判。负对照:照旧清掉(红)。
+it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a queued rollback whose entry file can\'t be checked this time (a read error) keeps its intent and pin for the next launch', async () => {
+  const f = await catalogFixture()
+  const m = (version: string) => ({ id: 'different-id', version, apiVersion: 1, main: 'lib/main.js' })
+  await rm(join(f.target, 'main.js'))
+  await writeFile(join(f.target, 'manifest.json'), JSON.stringify(m('1.0.0'))); await mkdir(join(f.target, 'lib')); await writeFile(join(f.target, 'lib', 'main.js'), 'old')
+  f.options.download = vi.fn(async () => new JSZip().file('manifest.json', JSON.stringify(m('1.1.0'))).file('lib/main.js', 'new').generateAsync({ type: 'nodebuffer' }))
+  await f.updater.check()
+  const applied = createMarketPluginUpdater(f.options); await applied.init() // 1.1.0 live, 1.0.0 kept
+  expect(await readFile(join(f.target, 'lib', 'main.js'), 'utf8')).toBe('new')
+  await cp(kept(f.home, 'amadeus-plugin', 'test-plugin', '1.0.0'), pendingOf(f.home), { recursive: true })
+  const stateFile = join(f.home, '.market-updates', 'state.json')
+  const st = JSON.parse(await readFile(stateFile, 'utf8'))
+  st.items[0] = { ...st.items[0], pendingVersion: '1.0.0', pendingRollback: true, pinnedVersion: '1.0.0', phase: 'staged' }
+  await writeFile(stateFile, JSON.stringify(st))
+  await chmod(join(pendingOf(f.home), 'lib'), 0o600)
+  try {
+    const u = createMarketPluginUpdater(f.options); await u.init()
+    expect(u.snapshot().items[0]).toMatchObject({ pendingVersion: '1.0.0', pendingRollback: true, pinnedVersion: '1.0.0' })
+  } finally { await chmod(join(pendingOf(f.home), 'lib'), 0o755).catch(() => {}) }
+  const again = createMarketPluginUpdater(f.options); await again.init()
+  expect(await readFile(join(f.target, 'lib', 'main.js'), 'utf8')).toBe('old')
 })

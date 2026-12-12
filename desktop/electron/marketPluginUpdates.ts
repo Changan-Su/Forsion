@@ -23,10 +23,11 @@ import { assertMarketplaceRequirements, type MarketplaceRequirements } from '../
  *   add-on package (one that passes with the switch on) is deferred, not discarded: package, rollback intent and pin are kept.
  *   A later check whose kind gate refuses (content, or the kind unreadable, `{ kind: null }` included) voids the approval of the
  *   version staged before too. What counts as a bundle comes from the loader (`readPluginBundle`).
- * - Read failure ≠ empty (round 2): a read error on the staged package (EIO, EACCES…, not "missing", not a bad file) keeps the
- *   package, a rollback's intent, the pin and the holds for the next launch; old copies (`.previous`, `.old-*`) are filed by the
- *   version their raw manifest names (a code-less add-on fails the full manifest check with the switch off) and left in place when
- *   even that can't be read — never deleted for it.
+ * - Read failure ≠ empty (rounds 2–3): a read error on the staged package (EIO, EACCES…, not "missing", not a bad file) keeps the
+ *   package, a rollback's intent, the pin and the holds for the next launch — for a rollback or an add-on item only; an ordinary
+ *   automatic update is cleared as before. Old copies: a code-less add-on (it fails the full check with the switch off) is filed by
+ *   the version its raw manifest names, into a free slot only; a `.previous` that can't be filed is set aside (renamed, not deleted)
+ *   and never replaces a kept copy. Versions are kept as the version check reads them (trimmed).
  */
 import { cp, lstat, mkdir, readFile, readdir, rename, rm, stat, utimes } from 'node:fs/promises'
 import { join, isAbsolute } from 'node:path'
@@ -45,11 +46,12 @@ const pluginType = (type: unknown): type is MarketPluginType => type === 'plugin
 const PLUGIN_TYPES: MarketPluginType[] = ['amadeus-plugin', 'plugin']
 const errorText = (e: unknown) => e instanceof Error ? e.message : String(e)
 const exists = (p: string) => lstat(p).then(() => true, () => false)
-/** A filesystem read error (EIO, EACCES, EBUSY…) = "don't know right now", unlike "not there" (ENOENT / ENOTDIR) or a bad file
- *  (a parse / validation error, which carries no errno code). Read failure ≠ empty. */
+/** A filesystem read error (EIO, EACCES, EBUSY…) = "don't know right now", unlike "not there" (ENOENT / ENOTDIR), a bad file
+ *  (a parse / validation error, no errno code) or a bad path (ENAMETOOLONG, ELOOP…). Read failure ≠ empty. */
+const READ_FAILURES = new Set(['EIO', 'EACCES', 'EPERM', 'EBUSY', 'EAGAIN', 'EMFILE', 'ENFILE', 'ETIMEDOUT', 'ESTALE', 'EINTR', 'ENOTCONN', 'EDEADLK'])
 const readFailure = (e: unknown): boolean => {
   const code = (e as NodeJS.ErrnoException | null)?.code
-  return typeof code === 'string' && /^E[A-Z]+$/.test(code) && code !== 'ENOENT' && code !== 'ENOTDIR'
+  return typeof code === 'string' && READ_FAILURES.has(code)
 }
 /** Old versions kept per plugin, besides a copy of the installed version (hand-copied plugins). */
 export const KEPT_VERSIONS = 2
@@ -125,13 +127,15 @@ export function createMarketPluginUpdater(o: {
     if (typeof entry !== 'string' || !entry || isAbsolute(entry) || entry.split(/[\\/]/).some((p) => p === '..')) throw new Error('install: invalid plugin entry')
     const entryStat = await lstat(join(dir, entry)).catch((e: NodeJS.ErrnoException) => e)
     const hasEntry = !(entryStat instanceof Error) && entryStat.isFile()
+    // Same message as ever; a read error on the entry (not "missing") carries its errno code, so init can tell "don't know" (round 3)
+    const entryMissing = () => Object.assign(new Error('install: plugin entry missing'), entryStat instanceof Error && readFailure(entryStat) ? { code: (entryStat as NodeJS.ErrnoException).code } : {})
     if (!hasEntry) {
       // An add-on package while the switch is on: the desktop loader's own rule, word for word — what counts as a bundle
       // (`readPluginBundle`: no dot folders) and when the entry may be absent (`pluginEntryOptional`: no `main`, and a bundle or an
       // add-on whose main.js does not exist). A7: the updater's own bundle rule let through what the loader then refused.
       if (type === 'amadeus-plugin' && addonsRead && addonsOn && declaresExtends(m)) {
         const missing = entryStat instanceof Error && (entryStat as NodeJS.ErrnoException).code === 'ENOENT'
-        if (!pluginEntryOptional(m, { bundle: !!(await readPluginBundle(dir)), missing })) throw new Error('install: plugin entry missing')
+        if (!pluginEntryOptional(m, { bundle: !!(await readPluginBundle(dir)), missing })) throw entryMissing()
       } else {
         // The host also accepts a contribution-only bundle without a renderer entry. (Not an add-on, or the switch off: as before.)
         let bundle = false
@@ -141,7 +145,7 @@ export function createMarketPluginUpdater(o: {
             for (const child of children) if (child.isDirectory() && await lstat(join(dir, sub, child.name, marker)).then((s) => s.isFile(), () => false)) bundle = true
           }
         }
-        if (!bundle) throw new Error('install: plugin entry missing')
+        if (!bundle) throw entryMissing()
       }
     }
     if (type === 'plugin' && m.apiVersion !== 1) throw new Error('install: incompatible plugin API')
@@ -182,14 +186,37 @@ export function createMarketPluginUpdater(o: {
       return (await gateInstalledPlugin(dir, m, o.appVersion, { addons: true, selfId: typeof m.id === 'string' ? m.id : undefined })).blocked ? 'no' : 'wait'
     } catch { return 'no' }
   }
-  /** The version a package's manifest names, read from the raw text (no entry or gate checks: a code-less add-on with the switch off
-   *  still names its version). Can't read / parse it, or it names none = undefined ("don't know": the caller keeps the folder). */
-  const rawVersion = async (type: MarketPluginType, dir: string): Promise<string | undefined> => {
+  /** A Forsion plugin add-on package that has no code at all (manifest `extends`, no `main`, no main.js): the only kind of copy that
+   *  may be filed by the version its raw manifest names when the full check fails (with the switch off, or before init reads it, the
+   *  full check refuses a missing entry). Anything else = undefined: never filed from its raw manifest (round 3). */
+  const codeLessAddonVersion = async (type: MarketPluginType, dir: string): Promise<string | undefined> => {
+    if (type !== 'amadeus-plugin') return undefined
     try {
       const v: unknown = JSON.parse(await readFile(join(dir, MARKET_MANIFEST[type][0]), 'utf8'))
-      const version = v && typeof v === 'object' && !Array.isArray(v) ? (v as { version?: unknown }).version : undefined
-      return typeof version === 'string' && version ? version : undefined
+      if (!v || typeof v !== 'object' || Array.isArray(v) || !declaresExtends(v as { extends?: unknown })) return undefined
+      const m = v as { id?: unknown; main?: unknown; version?: unknown }
+      if (m.main || !isSafeSlug(m.id) || o.protectedIds().has(m.id as string)) return undefined
+      const entry = await lstat(join(dir, 'main.js')).catch((e: NodeJS.ErrnoException) => e)
+      if (!(entry instanceof Error) || (entry as NodeJS.ErrnoException).code !== 'ENOENT') return undefined
+      const version = typeof m.version === 'string' ? m.version.trim() : ''
+      return isKeepableVersion(version) ? version : undefined
     } catch { return undefined }
+  }
+  /** Set a `.previous` that can't be filed aside: renamed next to it (`.<slug>.previous.unreadable-<time>`), not deleted, not in the
+   *  version store, never recovered from — so it neither blocks the next swap nor is lost (round 3). */
+  const setAside = async (type: MarketPluginType, slug: string, dir: string): Promise<void> => {
+    const to = join(root, type, `.${slug}.previous.unreadable-${Date.now()}-${randomUUID().slice(0, 8)}`)
+    await rename(dir, to)
+    console.warn('[market-updates] an old copy that could not be filed was set aside:', to)
+  }
+  /** "Read failure ≠ empty" keeps a staged package only for a rollback's intent (and its pin) or an add-on item (the installed copy
+   *  declares `extends`). An ordinary automatic update goes on as before add-ons existed: its pointer is cleared and the next check
+   *  downloads it again (round 3: keeping it could swap in an old download without a fresh check). */
+  const keepOnReadFailure = async (x: Entry): Promise<boolean> => {
+    if (x.pendingRollback) return true
+    if (x.type !== 'amadeus-plugin') return false
+    const v: unknown = await readFile(join(dest(x), MARKET_MANIFEST[x.type][0]), 'utf8').then((t) => JSON.parse(t)).catch(() => null)
+    return !!v && typeof v === 'object' && !Array.isArray(v) && declaresExtends(v as { extends?: unknown })
   }
   const write = (next: Entry[]) => {
     if (!stateReadable) throw new Error('install: update state unreadable')
@@ -235,6 +262,8 @@ export function createMarketPluginUpdater(o: {
   }
   /** Move a complete package directory into the store as `version` (newest copy wins). */
   async function stash(type: MarketPluginType, slug: string, dir: string, version: string): Promise<void> {
+    // The same reading as the version check (compareMarketVersions trims): "1.0.0 " passed it, so it is kept as 1.0.0, not deleted (round 3)
+    version = typeof version === 'string' ? version.trim() : version
     if (!isKeepableVersion(version)) { await rm(dir, { recursive: true, force: true }); return }
     const store = storeDir(type, slug), at = join(store, version), was = join(store, `.old-${randomUUID()}`)
     await mkdir(store, { recursive: true })
@@ -260,16 +289,11 @@ export function createMarketPluginUpdater(o: {
             if (e.name.startsWith('.swap-') && !await exists(target)) { await rename(dir, target); continue }
             if (e.name.startsWith('.swap-')) { await stash(type, s.name, dir, (await manifest(type, dir)).version); continue }
             // `.old-*` is a kept copy whose replacement never landed; `.copy-*` an unfinished copy.
-            // The version comes from the raw manifest: filing needs a version, not a package this launch could run (a code-less add-on
-            // fails manifest() here, before the switch is read). Unreadable = don't know: left for the next launch, never deleted.
-            if (e.name.startsWith('.old-')) {
-              const was = await rawVersion(type, dir)
-              if (was === undefined) continue
-              if (isKeepableVersion(was) && !await exists(join(store, was))) await rename(dir, join(store, was))
-              else await rm(dir, { recursive: true, force: true })
-              continue
-            }
-            await rm(dir, { recursive: true, force: true })
+            // A code-less add-on fails manifest() here (before the switch is read): it is filed by the version its raw manifest names.
+            const m = e.name.startsWith('.old-') ? await manifest(type, dir).catch(() => null) : null
+            const was = m ? m.version.trim() : e.name.startsWith('.old-') ? await codeLessAddonVersion(type, dir) : undefined
+            if (was && !await exists(join(store, was))) await rename(dir, join(store, was))
+            else await rm(dir, { recursive: true, force: true })
           } catch (err) { console.warn('[market-updates] recover version store:', errorText(err)) }
         }
       }
@@ -370,18 +394,24 @@ export function createMarketPluginUpdater(o: {
         if (await exists(backup)) {
           if (!await exists(target)) await rename(backup, target)
           else {
-            // Filing it needs only its version, read from the raw manifest: a code-less add-on with the switch off fails manifest()
-            // and used to be filed under '' = deleted (12-12 fix E, round 2). Unreadable = don't know: `.previous` stays where it is
-            // (judged again at the next launch) and nothing is swapped this launch (the swap would need that name).
-            const was = await rawVersion(x.type, backup)
-            if (was === undefined) { x.phase = 'error'; x.error = 'install: the previous version could not be read; kept for the next launch'; continue }
-            await stash(x.type, x.slug, backup, was)
+            // A copy that passes the full check is filed under its version (newest copy wins), as before. One that doesn't used to be
+            // filed under '' = deleted. Now: a code-less add-on (it fails the check with the switch off) is filed by its raw version,
+            // only into a free slot; anything else — unreadable, cut short, missing its entry — never replaces a kept copy: it is set
+            // aside (renamed, not deleted) and the launch goes on (12-12 fix E, rounds 2–3).
+            const m = await manifest(x.type, backup).catch(() => null)
+            const was = m ? m.version : await codeLessAddonVersion(x.type, backup)
+            if (m || (was && !await exists(join(storeDir(x.type, x.slug), was)))) await stash(x.type, x.slug, backup, was!)
+            else await setAside(x.type, x.slug, backup)
           }
         }
         // "Plugin add-ons" is off at this launch and the staged package is an add-on that passes with it on: defer, don't discard —
         // the package, its version, a rollback's intent and the pin all stay; the next launch with the switch on goes on (R1 P1-3).
-        // Its manifest unreadable this time (a read error) waits the same way; a bad file goes on exactly as before add-ons existed.
-        if (x.pendingVersion && !addonsOn && await addonWaitsForSwitch(x) !== 'no') { x.phase = 'staged'; continue }
+        // Its manifest unreadable this time (a read error) waits the same way, but only for a rollback or an add-on item; an ordinary
+        // automatic update and a bad file go on exactly as before add-ons existed.
+        if (x.pendingVersion && !addonsOn) {
+          const probe = await addonWaitsForSwitch(x)
+          if (probe === 'wait' || (probe === 'unknown' && await keepOnReadFailure(x))) { x.phase = 'staged'; continue }
+        }
         const old = await manifest(x.type, target)
         x.installedVersion = old.version
         // A hold / waiver only ever applies to the version that is staged now (a newer download voided it).
@@ -424,9 +454,10 @@ export function createMarketPluginUpdater(o: {
         // A failed move leaves `.previous` behind; the recovery above files it on the next startup.
         await stash(x.type, x.slug, backup, old.version).catch((e) => console.warn('[market-updates] keep old version:', errorText(e)))
       } catch (e) {
-        // A read error (EIO, EACCES…: not "missing", not a bad file) = don't know: the staged package, a rollback's intent, the pin
-        // and the holds all stay for the next launch (they used to be cleared, leaving a pin without its rollback). 12-12 fix E, round 2
-        if (x.pendingVersion && readFailure(e)) { x.phase = 'error'; x.error = errorText(e); continue }
+        // A read error (EIO, EACCES…: not "missing", not a bad file), in the manifest or the entry check, = don't know: for a rollback
+        // (its intent and pin) or an add-on item, the staged package, intent, pin and holds all stay for the next launch (they used to
+        // be cleared, leaving a pin without its rollback). An ordinary automatic update is cleared as before. 12-12 fix E, rounds 2–3
+        if (x.pendingVersion && readFailure(e) && await keepOnReadFailure(x)) { x.phase = 'error'; x.error = errorText(e); continue }
         x.phase = 'error'; x.error = errorText(e); x.pendingVersion = undefined; x.pendingRollback = undefined; Object.assign(x, NO_HOLD)
       }
     }
