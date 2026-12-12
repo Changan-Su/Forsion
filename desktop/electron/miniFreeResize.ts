@@ -55,7 +55,7 @@ interface Gesture {
   coverHold?: ReturnType<typeof setTimeout>
   compactPaint?: number
   released: boolean
-  pending?: { id: number; rect: Rect }
+  pending?: { id: number; rect: Rect; compact?: true }
 }
 
 export function createMiniFreeResize(surface: FreeResizeSurface) {
@@ -148,6 +148,16 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
     if (current.cover && current.backing) layout.viewport = { width: origin.width, height: origin.height }
     surface.send(layout)
   }
+  const stageCompact = (current: Gesture, backing: Rect): void => {
+    if (!current.cover) { compact(current, false); return }
+    // The compact HWND can briefly reuse the larger compositor frame. Paint
+    // the card at the new viewport origin while the cover still masks it.
+    const id = ++sequence
+    const rect = { ...current.painted, x: 0, y: 0 }
+    current.pending = { id, rect, compact: true }
+    arm(() => compact(current, true))
+    surface.send({ id, rect, viewport: { width: backing.width, height: backing.height } })
+  }
   const next = (current: Gesture): void => {
     const backing = current.backing
     if (current.pending || current.coverAttempt || current.coverHold || current.compactPaint || !backing) return
@@ -155,7 +165,7 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
       askToPaint(current, current.requested, backing)
     } else if (current.released) {
       if (originMoves(backing, current.requested)) {
-        takeCover(current, current.painted, backing, () => compact(current, true))
+        takeCover(current, current.painted, backing, () => stageCompact(current, backing))
       } else compact(current, false)
     }
   }
@@ -211,6 +221,10 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
       if (request?.id !== id) return
       clearTimeout(deadline)
       current.pending = undefined
+      if (request.compact) {
+        holdPaint(current, () => compact(current, true))
+        return
+      }
       if (!current.backing) {
         const actual = surface.setBounds(current.envelope)
         if (!actual || !coversRoundedEnvelope(actual, current.envelope)) { compact(current, true); return }
