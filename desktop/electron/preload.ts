@@ -372,6 +372,7 @@ const api = {
   pickPaths: (): Promise<Array<{ path: string; isDirectory: boolean }>> => ipcRenderer.invoke('dialog:pickPaths'),
   // 插件 ctx.app.pickFolder:只弹框回路径,不登记项目根(与 pickDirectory 分开的一条)
   pickFolder: (opts?: { title?: string; defaultPath?: string }): Promise<string | null> => ipcRenderer.invoke('dialog:pickFolder', opts),
+  pickNewFile: (name: string): Promise<string | null> => ipcRenderer.invoke('dialog:pickNewFile', name),
   /** 另存为文本文件(导出日志等);取消返回 { ok:false }。 */
   saveTextFile: (defaultName: string, content: string): Promise<{ ok: boolean; path: string | null }> =>
     ipcRenderer.invoke('dialog:saveTextFile', defaultName, content),

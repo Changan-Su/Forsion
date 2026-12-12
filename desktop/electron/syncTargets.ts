@@ -12,10 +12,11 @@ import { createHash, randomUUID } from 'node:crypto'
 import { promises as fs, realpath as realpathCb } from 'node:fs'
 import path from 'node:path'
 import { ipcMain } from 'electron'
+import { strictSyncRoots } from './strictSyncRoots'
 import { readConfig as readAmadeusConfig } from './amadeus/settings'
 import { normalizeLocal, vaultList } from './amadeus/vaultList'
 import { cloudVaultDir, isManagedCloudVault } from './amadeus/cloudPaths'
-import { cancelTargetAuth, finishTargetAuth, legacyRemoteSync, remoteSyncNet, startTargetAuth, syncTargetsStore, takeTargetAuthTicket, type LegacyRemoteSyncView, type TargetAuthOutcome } from './remotesyncIpc'
+import { cancelTargetAuth, finishTargetAuth, legacyRemoteSync, remoteSyncNet, startTargetAuth, syncConfigPaths, syncTargetsStore, takeTargetAuthTicket, type LegacyRemoteSyncView, type TargetAuthOutcome } from './remotesyncIpc'
 import { openTargetFs, type TargetFs, type TargetSpec } from './remotesync/targetFs'
 import { normPrefix } from './remotesync/fsS3'
 import { dropboxAccountId, normBaseDir } from './remotesync/fsDropbox'
@@ -26,6 +27,7 @@ import { SYNC_TARGET_KINDS, UNSUPPORTED_SYNC_TARGET_KINDS, isSupportedSyncTarget
 export interface SyncTargetSummary { id: string; kind: StoredSyncTargetKind; label: string; dirDefault: string; source: 'remotesync' | 'user' }
 
 export interface SyncTargetsSeam {
+  strictSyncRoots?(): Promise<{ version: string; roots: string[] }>
   list(): Promise<SyncTargetSummary[]>
   open(id: string, dir?: string): Promise<TargetFs>
   /** targetId = 上一次导入的那条(store 里记的);currentTargetId = 和旧同步**当前**配置同一位置、现在导入会复用的那条
@@ -432,6 +434,10 @@ async function targetIdentity(id: string, dir: string, touch: () => Promise<void
 export function createSyncTargets(): SyncTargetsSeam {
   const touch = (): Promise<void> => legacyRemoteSync.touch()
   return {
+    async strictSyncRoots() {
+      await touch()
+      return strictSyncRoots(syncConfigPaths)
+    },
     async list() {
       await touch()
       const f = await syncTargetsStore.read()
