@@ -2596,7 +2596,11 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     // P1-K6 S2:run 的目标在订阅时定一次(S2 = 焦点);unit 目标不健康(离线 / 引擎没起)时看门狗不收尾 ——
     // 查不到活跃集是因为连不上,不是 run 没了(SSE 那边正暂停等恢复)。
     const runKey = targetForSession(sessionId).key
-    runWatchdogs.set(runId, setInterval(() => { void (async () => {
+    // A live history row has no seq watermark. Only a terminal snapshot can replace the stream;
+    // while active, the SSE reader must recover from the last contiguous seq instead.
+    let sawGap = false
+    const recoverSnapshot = async (gap = false): Promise<void> => {
+      if (gap) sawGap = true
       if (get().runningBySession[sessionId] !== runId) return
       if (stoppedRuns.has(runId)) return // 停止请求的退出确认归 stop() 管,DB 终态不等于清理完毕。
       if (runKey !== 'home' && healthOf(runKey).state !== 'ready') return
@@ -2610,6 +2614,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       // 别处按停的(aborted)= 停止。列表只给最近五条、在跑的排前,这个 run 被挤出去就查不到 —— 查不到时从历史里找线索
       // (失败记录 / 紧跟的带原因中断说明),都没有就画「事件流中断」,不因为有半截正文就说做完了。
       const recorded = active.find((r) => r.id === runId)?.status
+      if (gap && recorded !== 'done' && recorded !== 'aborted' && recorded !== 'failed' && recorded !== 'interrupted') return
       let rec: any
       let failedError: string | undefined
       let noticeReason: InterruptReason | undefined
@@ -2624,25 +2629,40 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         }
       } catch { return }
       if (ac.signal.aborted || stoppedRuns.has(runId) || get().runningBySession[sessionId] !== runId) return
+      // Check after both reads: the watchdog can race a gap recovery, in either order.
+      if (assistantRef.current !== cur.id) return
+      const matched = rec?.id === cur.id && (rec.role === 'model' || rec.role === 'assistant')
+        && (typeof rec.content === 'string' || rec.content === null)
+      const saved = sawGap && matched ? recordToUi(rec) : undefined
+      const snapshot = saved && (saved.content || saved.toolEvents?.length || saved.refused) ? saved : undefined
+      if (gap && !snapshot) return
       // Persisted content is authoritative. Flush BEFORE applying it: aborting after the
       // snapshot must not append an already-persisted buffered delta a second time.
       events.flush()
       const outcome = recorded === 'done' || recorded === 'aborted' || recorded === 'interrupted' || recorded === 'failed' ? recorded
         : failedError ? 'failed' : noticeReason ? 'interrupted' : 'unknown'
       get().patchMessage(sessionId, assistantRef.current, (m) => {
-        const content = rec?.content || m.content
+        // Rebuild text and tools together at the persisted offsets. Never dispatch replayed commands.
+        if (snapshot) {
+          const content = capContent(snapshot.content)
+          const toolEvents = snapshot.toolEvents
+          m = { ...m, content, toolEvents, segments: segmentsFromHistory(content, toolEvents), reasoning: snapshot.reasoning,
+            refused: snapshot.refused, live: undefined }
+        }
+        const content = sawGap ? m.content : rec?.content || m.content
         if (outcome === 'interrupted') return { ...m, content, status: 'stopped' as const, error: interruptedRunError(noticeReason), toolEvents: markUnfinishedInflight(m.toolEvents) }
         if (outcome === 'failed') return { ...m, content, status: 'error' as const, error: failedError || get().tr('app.eventStreamInterrupted') }
         if (outcome === 'aborted') return { ...m, content, status: 'stopped' as const }
-        if (outcome === 'done' && content) return { ...m, content, status: 'done' as const }
+        if (outcome === 'done' && (content || snapshot)) return { ...m, content, status: 'done' as const }
         return { ...m, content, status: 'error' as const, error: get().tr('app.eventStreamInterrupted') }
       })
       stoppedRuns.add(runId)
       ac.abort() // 停掉还在空转的 SSE 重连循环
       expireRunPrompts(set, sessionId, runId) // 引擎查实已不跑:它那边的审批早没了,托盘里别留死卡
       endRun(set, get, sessionId, runId)
-    })() }, 30000))
-    void subscribeRunEvents(targetForSession(sessionId), runId, events.push, ac.signal)
+    }
+    runWatchdogs.set(runId, setInterval(() => { void recoverSnapshot() }, 30000))
+    void subscribeRunEvents(targetForSession(sessionId), runId, events.push, ac.signal, () => recoverSnapshot(true))
       .catch((e) => {
         events.flush() // buffered output precedes transport failure, just as it precedes an SSE error
         if (get().runningBySession[sessionId] !== runId || stoppedRuns.has(runId)) return

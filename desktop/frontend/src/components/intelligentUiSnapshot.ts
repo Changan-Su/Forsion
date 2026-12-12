@@ -8,7 +8,8 @@
  * "Last saw" is a signature per card, so an unchanged card is never resent and a change made after a send is.
  * Folds and zoom are display state and stay out.
  */
-import { readUIDocument, type UIDocument } from '../../../../tangu-agent/src/contracts/intelligentUi'
+import { intelligentDocOf } from '../../../../tangu-agent/src/contracts/intelligentUiSurface'
+import type { UIDocument } from '../../../../tangu-agent/src/contracts/intelligentUi'
 import { documentEnv, sameValue, uiText, type UIRecordRow, type UIValue } from '../../../../tangu-agent/src/contracts/intelligentUiExpr'
 import { UI_STATE_LIMITS, type UIStateChecklist, type UIStateSnapshot } from '../../../../tangu-agent/src/contracts/intelligentUiSnapshot'
 import type { ToolEvent } from '../../../../tangu-agent/src/contracts/clientTypes'
@@ -99,10 +100,7 @@ export function forgetUICardsSent(keys: readonly string[]): void {
   } catch { /* storage denied: the resend may go without the card; the next message carries it */ }
 }
 
-export function intelligentDocOf(ev: ToolEvent): UIDocument | undefined {
-  if (ev.name !== 'intelligent_ui' || !ev.done || ev.isError || typeof ev.result !== 'string' || /^Error[:\s]/i.test(ev.result) || !ev.arguments) return undefined
-  try { return readUIDocument(JSON.parse(JSON.parse(ev.arguments).document)) } catch { return undefined }
-}
+export { intelligentDocOf }
 
 type ScanMessage = { id: string; role: string; toolEvents?: ToolEvent[] }
 /** carried: the state is in this message's own text (the card's button); not sent again as `ui_state`. */

@@ -8,9 +8,8 @@
  *  - on a card in the answer that continues the carried one: which card it continues and the items already done there.
  *
  * The facts come from the user message's receipt (UiMessage.uiCarry: the run response while sending, the messages
- * endpoint after a reopen) and the answer's own state. Which card "continues" which is a display hint read from the two
- * documents (a list id or two items in common), not a version link: versions of a plan (#1090's surface / revision)
- * do not exist yet. Without that evidence nothing is claimed.
+ * endpoint after a reopen) and the answer's own state. Confirmed continuations use the shared surface
+ * chain (#1090). Unconfirmed hints remain labelled as such and never enter the chain.
  */
 import { useMemo } from 'react'
 import { AlertCircle, ArrowDown, ArrowUp, Check, CornerDownRight, HelpCircle, RotateCw } from 'lucide-react'
@@ -20,8 +19,10 @@ import type { ToolEvent, UiMessage } from '../../../../tangu-agent/src/contracts
 import { isContinuationRow } from '../../../../tangu-agent/src/contracts/turnResume'
 import { registerMessages, useI18n } from '../i18n'
 import { useApp } from '../stores/appStore'
-import { intelligentDocOf as parseDoc } from './intelligentUiSnapshot'
+import { buildUISurfaces, continues, intelligentDocOf as parseDoc, uiChecklists as checklists, uiStateKey } from '../../../../tangu-agent/src/contracts/intelligentUiSurface'
 import './IntelligentUi.css'
+
+export { continues }
 
 registerMessages({
   'iui.carry.ticks': { zh: '带上了「{title}」的勾选 · {n} 项已完成', en: 'Carried your ticks from "{title}" · {n} done' },
@@ -61,20 +62,28 @@ export type CardStatus = { tone: CarryTone; done: number; continued: boolean; an
 export type CardFrom = { title: string; done: number; doneLabels: string[]; unknown: boolean; omitted: boolean; messageId: string }
 export type CardCarry = { status?: CardStatus; from?: CardFrom }
 
-const docOfCall = (list: readonly UiMessage[], before: number, callId: string): { doc: UIDocument; messageId: string } | undefined => {
-  for (let i = before - 1; i >= 0; i--) {
-    const ev = list[i].role === 'assistant' ? list[i].toolEvents?.find(e => e.id === callId) : undefined
-    if (ev) { const doc = intelligentDocOf(ev); return doc ? { doc, messageId: list[i].id } : undefined }
-  }
-  return undefined
+// All mounted cards in a transcript share one index. Tool events are immutable across text-only updates.
+const surfaces = new WeakMap<readonly UiMessage[], { sessionId: string; index: ReturnType<typeof buildUISurfaces> }>()
+function surfacesOf(sessionId: string, list: readonly UiMessage[]) {
+  const cached = surfaces.get(list)
+  if (cached?.sessionId === sessionId) return cached.index
+  const index = buildUISurfaces(sessionId, list, intelligentDocOf)
+  surfaces.set(list, { sessionId, index })
+  return index
 }
-const checklists = (doc: UIDocument) => doc.blocks.flatMap(b => b.kind === 'checklist' ? [b] : [])
-/** A later document carries the earlier one forward: a list kept its id, or two items came over word for word. */
-export function continues(earlier: UIDocument, later: UIDocument): boolean {
-  const before = checklists(earlier)
-  if (!before.length) return false
-  const ids = new Set(before.map(b => b.id)), labels = new Set(before.flatMap(b => b.items.map(i => i.label.trim())))
-  return checklists(later).some(b => ids.has(b.id) || b.items.filter(i => labels.has(i.label.trim())).length >= 2)
+
+function sourceOf(list: readonly UiMessage[], before: number, ref: Ref): { doc: UIDocument; messageId: string } | undefined {
+  let source
+  for (let i = before - 1; i >= 0; i--) {
+    if (list[i].role !== 'assistant') continue
+    for (const e of list[i].toolEvents ?? []) {
+      const doc = e.id === ref.callId ? intelligentDocOf(e) : undefined
+      if (doc?.id !== ref.documentId) continue
+      if (source && source.messageId !== list[i].id) return undefined
+      source = { doc, messageId: list[i].id }
+    }
+  }
+  return source
 }
 /** The rows that answer the user message at `at`: up to the next thing the user said (resume markers are not). */
 const answerOf = (list: readonly UiMessage[], at: number): UiMessage[] => {
@@ -88,17 +97,20 @@ const answerOf = (list: readonly UiMessage[], at: number): UiMessage[] => {
 const failedDraw = (ev: ToolEvent): boolean => ev.name === 'intelligent_ui' && !!ev.done && (!!ev.isError || (typeof ev.result === 'string' && /^Error[:\s]/i.test(ev.result)))
 
 /** What a card in message `messageId` (call `callId`, document `doc`) should say about carried state. */
-export function cardCarryOf(list: readonly UiMessage[], messageId: string, callId: string, doc: UIDocument): CardCarry | null {
+export function cardCarryOf(list: readonly UiMessage[], messageId: string, callId: string, doc: UIDocument, sessionId = ''): CardCarry | null {
   const here = list.findIndex(m => m.id === messageId)
   if (here < 0) return null
   const out: CardCarry = {}
+  const index = surfacesOf(sessionId, list)
+  const key = (id: string, call: string, document: string) => uiStateKey(`${sessionId}:${id}`, call, document)
+  const hereKey = key(messageId, callId, doc.id)
   // This card was carried: the latest message that carried it, and how its answer went.
   for (let i = list.length - 1; i > here; i--) {
     const m = list[i]
     if (m.role !== 'user' || !m.uiCarry) continue
     const ref = { callId, documentId: doc.id }
     const card = m.uiCarry.cards.find(c => same(c, ref)), unsure = !card ? m.uiCarry.unconfirmed?.find(c => same(c, ref)) : undefined
-    if (!card && !unsure) continue
+    if ((!card && !unsure) || sourceOf(list, i, ref)?.messageId !== messageId) continue
     // The lines speak of ticks and plans: a card carried for its inputs alone gets no line.
     if (!(card ? card.lists : unsure!.lists)) break
     const answer = answerOf(list, i), replies = answer.filter(a => a.role === 'assistant'), last = replies.at(-1)
@@ -106,7 +118,7 @@ export function cardCarryOf(list: readonly UiMessage[], messageId: string, callI
     let stop = -1
     answer.forEach((a, k) => { if (a.role === 'user' && a.content.startsWith('<turn_interrupted>')) stop = k })
     const stopped = stop >= 0 && !answer.slice(stop + 1).some(a => a.role === 'assistant')
-    const continued = replies.some(r => r.toolEvents?.some(ev => { const d = intelligentDocOf(ev); return !!d && continues(doc, d) }))
+    const continued = replies.some(r => r.toolEvents?.some(ev => { const d = intelligentDocOf(ev); return !!d && index.get(key(r.id, ev.id, d.id))?.baseKey === hereKey }))
     let tone: CarryTone
     if (unsure) tone = 'unknown'
     else if (!last || last.status === 'streaming') tone = 'pending'
@@ -124,9 +136,10 @@ export function cardCarryOf(list: readonly UiMessage[], messageId: string, callI
   if (carry) {
     const candidates: (UIStateReceiptCard | (Unconfirmed & { unknown: true }))[] = [...carry.cards, ...(carry.unconfirmed || []).map(c => ({ ...c, unknown: true as const }))]
     for (const c of candidates) {
-      const earlier = docOfCall(list, u, c.callId)
-      if (!earlier || earlier.doc.id === doc.id && c.callId === callId || !continues(earlier.doc, doc)) continue
+      const earlier = sourceOf(list, u, c)
+      if (!earlier) continue
       const unknown = 'unknown' in c
+      if (unknown ? !continues(earlier.doc, doc) : index.get(hereKey)?.baseKey !== key(earlier.messageId, c.callId, c.documentId)) continue
       const doneLabels = unknown ? [] : c.doneLabels
       // Receipt labels carry a quantity ("Eggs 6 pcs") and may be cut ("… (n more characters)"); match them the same way.
       const listed = checklists(doc).flatMap(b => b.items.map(i => i.label.trim()))
@@ -151,7 +164,7 @@ export function useCardCarry(sessionId: string | undefined, messageId: string | 
     const id = `${messageId}\u0000${callId}\u0000${doc!.id}\u0000${doc!.blocks.length}`
     let v = known.get(id)
     if (v === undefined) {
-      const carry = list.some(m => m.uiCarry) ? cardCarryOf(list, messageId!, callId, doc!) : null
+      const carry = list.some(m => m.uiCarry) ? cardCarryOf(list, messageId!, callId, doc!, sessionId) : null
       known.set(id, v = carry ? JSON.stringify(carry) : '')
     }
     return v

@@ -55,6 +55,20 @@ describe('carried card state (#1097 step 2)', () => {
     const qty = chat([{ status: 'done', toolEvents: [ev('c2', again)] }], { cards: [{ ...receipt, doneLabels: ['Two exercises 2 sets'] }] })
     expect(fresh(qty, again)?.from?.omitted).toBe(false)
   })
+  it('matches both ids before the question and lets a revision reuse the pair in a different message', () => {
+    const rows = chat([{ status: 'done', toolEvents: [ev('c1', WEEK)] }])
+    rows.splice(2, 0, { id: 'other', role: 'assistant', content: '', timestamp: 2, toolEvents: [ev('c1', OTHER)] })
+    expect(fresh(rows, WEEK, 'c1')?.from?.messageId).toBe('a1')
+    expect(old(rows)?.status?.continued).toBe(true)
+    const ambiguous = [...rows, ...chat([{ status: 'done', toolEvents: [ev('c3', REST)] }]).slice(2).map(m => ({ ...m, id: 'again-' + m.id }))]
+    expect(cardCarryOf(ambiguous, 'again-a2-0', 'c3', REST)).toBeNull()
+    expect(fresh(ambiguous, WEEK, 'c1')?.status).toBeUndefined()
+  })
+  it('keeps the unconfirmed hint separate from a confirmed continuation', () => {
+    const rows = chat([{ status: 'done', toolEvents: [ev('c2', REST)] }], { cards: [], unconfirmed: [receipt] })
+    expect(old(rows)?.status).toMatchObject({ tone: 'unknown', continued: false })
+    expect(fresh(rows)?.from).toMatchObject({ unknown: true, done: 0, doneLabels: [] })
+  })
   it('claims nothing for an unrelated answer to a message that happened to carry ticks', () => {
     const quiz = chat([{ status: 'done', toolEvents: [ev('c2', QUIZ)] }])
     expect(fresh(quiz, QUIZ)).toBeNull()

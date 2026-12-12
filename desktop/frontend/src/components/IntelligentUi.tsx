@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { Check, ChevronDown, CircleAlert, Copy, ExternalLink, ListPlus, Maximize2, Minimize2, Minus, PencilLine, Plus, RotateCcw, Zap } from 'lucide-react'
-import { readUIDocument, readUIDraft, safeUIUrl, snapUIValue, UI_VERSION, type UIAction, type UIBlock, type UIDocument, type UIInput, type UIResource, type UISetStep } from '../../../../tangu-agent/src/contracts/intelligentUi'
+import { safeUIUrl, snapUIValue, UI_VERSION, type UIAction, type UIBlock, type UIDocument, type UIInput, type UIResource, type UISetStep } from '../../../../tangu-agent/src/contracts/intelligentUi'
 import { applyUISteps, documentEnv, sameValue, truthy, UI_SLOT, uiTableRows, uiText, type DocumentEnv, type UIRecordRow, type UIValue } from '../../../../tangu-agent/src/contracts/intelligentUiExpr'
 import type { ToolEvent } from '../../../../tangu-agent/src/contracts/clientTypes'
-import { streamingArgString } from '../views/streamingWrite'
+import { useIntelligentDocument } from './intelligentUiStream'
 import { registerMessages, useI18n } from '../i18n'
 import { ChatWebLink } from './ChatWikiLink'
 import { ReadOnlyMarkdown } from './Markdown'
@@ -15,7 +15,6 @@ import { IntelligentAppCard } from './IntelligentAppCard'
 import { CarryFromLine, CarryHistoryLine, CarryStatusLine, useCardCarry, type CardCarry } from './intelligentUiCarry'
 import { Checklist, planListKey, planOf, planText, PlanReady, PlanRow, usePlanFocus, type ListMode, type PlanList } from './intelligentUiPlan'
 import { addTodos, probeTodos, useTodoCommandAvailable, type UICommandTarget, type UITodoItem } from './intelligentUiCommands'
-import { NativeChart, NativeTimeline, SliderNumber } from './IntelligentUiData'
 import { reducedMotion } from '@lcl/engine'
 
 registerMessages({
@@ -54,16 +53,7 @@ registerMessages({
   'iui.todo.checking': { zh: '正在核对…', en: 'Checking…' },
 })
 
-export function intelligentDocumentOf(ev: ToolEvent, live: boolean): { doc?: UIDocument; complete: boolean } {
-  if (ev.name !== 'intelligent_ui' || !ev.arguments) return { complete: false }
-  const successful = ev.done && !ev.isError && typeof ev.result === 'string' && !/^Error[:\s]/i.test(ev.result)
-  if (successful) {
-    try { return { doc: readUIDocument(JSON.parse(JSON.parse(ev.arguments).document)), complete: true } } catch { /* preserve validated prefix below */ }
-  }
-  // Complete units survive cancellation too; no model actions until the whole call succeeds.
-  const text = streamingArgString(ev.arguments, 'document')
-  return { doc: text ? readUIDraft(text) : undefined, complete: false }
-}
+export { intelligentDocumentOf } from './intelligentUiStream'
 
 /** head = 标题下一行(小组件卡头的版本、归属、去处);records = 小组件 data.db 的行(原生文档的只读 `records`);
  *  stateKey = 界面状态的存放键:小组件按 id 存一份,对话 / 卡片区 / 仪表盘 / 主页共用。
@@ -72,10 +62,8 @@ export function intelligentDocumentOf(ev: ToolEvent, live: boolean): { doc?: UID
 /** sessionId + messageId = where the card sits in a chat: a card a follow-up carried, or one continuing such a card, says so (#1097). */
 export function IntelligentUi({ event, live, stateScope, onAsk, onCompose, actionScope, head, records, stateKey, sessionId, messageId }: { event: ToolEvent; live: boolean; stateScope?: string; onAsk?: (text: string) => void; onCompose?: (text: string) => void; actionScope?: string; head?: React.ReactNode; records?: readonly UIRecordRow[]; stateKey?: string; sessionId?: string; messageId?: string }): React.JSX.Element {
   const { t } = useI18n()
-  const current = useMemo(() => intelligentDocumentOf(event, live), [event.arguments, event.done, event.isError, event.result, live])
-  const last = useRef<UIDocument | undefined>(undefined)
-  if (current.doc) last.current = current.doc
-  const doc = current.doc || last.current
+  const current = useIntelligentDocument(event, live, sessionId, messageId)
+  const doc = current.doc
   // A document from a later Forsion: show its title and opening text, and say why the rest is missing.
   const newer = useMemo(() => {
     if (doc || !event.done) return undefined
@@ -398,8 +386,6 @@ export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onA
       case 'text': { const md = doc.version === 2 ? env.slots(block.markdown) : undefined; return <div className="iui-prose"><RichText text={md?.markdown ?? block.markdown} values={md?.values} /></div> }
       case 'stats': return <dl className="iui-stats">{block.items.map((item, i) => <div key={i}><dt>{item.label}</dt><dd aria-live="polite">{env.text(item.value)}</dd></div>)}</dl>
       case 'table': return <Table block={block} env={env} />
-      case 'chart': return <NativeChart block={block} env={env} resources={resources} />
-      case 'timeline': return <NativeTimeline block={block} />
       case 'controls': return <div className="iui-controls">{block.inputIds.map(id => {
         const input = doc.inputs.find(i => i.id === id)!
         const setValue = (value: string | number): void => {
@@ -407,11 +393,10 @@ export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onA
           // Only a pick that shows or hides blocks or list rows is a reflow; a plain selection stays a plain update.
           if (moves({ ...values, [id]: value }, vars)) reflow(root.current, apply); else apply()
         }
-        if (input.kind === 'number' && input.control === 'slider') return <SliderNumber key={id} input={input} value={Number(values[id])} onChange={setValue} />
         if (input.kind === 'number') return <div key={id} className="iui-number" role="group" aria-label={input.label}>
           <span>{input.label}</span><div className="iui-stepper">
             <button type="button" aria-label={`${input.label} −`} disabled={Number(values[id]) <= input.min} onClick={() => setValue(snapUIValue(Number(values[id]) - input.step, input))}><Minus size={16} /></button>
-            <output aria-live="polite">{formatUIQuantity(Number(values[id]))}{input.unit && <small> {input.unit}</small>}</output>
+            <output aria-live="polite">{formatUIQuantity(Number(values[id]))}</output>
             <button type="button" aria-label={`${input.label} +`} disabled={Number(values[id]) >= input.max} onClick={() => setValue(snapUIValue(Number(values[id]) + input.step, input))}><Plus size={16} /></button>
           </div>
         </div>

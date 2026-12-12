@@ -1,5 +1,6 @@
 import { snapUIValue, type UIBlock, type UICondition, type UIDocument, type UIInput } from '../../../../tangu-agent/src/contracts/intelligentUi'
 import { truthy, uiValueIssue, type DocumentEnv, type UIValue } from '../../../../tangu-agent/src/contracts/intelligentUiExpr'
+export { uiStateKey } from '../../../../tangu-agent/src/contracts/intelligentUiSurface'
 
 /**
  * What the user did on a native Intelligent UI card, kept on this device (#1091 IUI-08).
@@ -41,7 +42,6 @@ export const UI_STATE_FORMAT = 2
 const MAX_STATE = 65_536
 /** A bounded cache: past this many cards the oldest go first, those holding only folds before any with progress. */
 const MAX_CARDS = 200
-export const uiStateKey = (scope: string, callId: string, documentId: string): string => JSON.stringify([scope, callId, documentId, 1])
 /** list = a plan's checklist opened from its one-line row (#1097); display state like the rest, never sent to the model. */
 export const uiExpansionKey = (kind: 'source' | 'disclosure' | 'image' | 'list', blockId: string, resourceId?: string): string => JSON.stringify([kind, blockId, resourceId || null])
 const BAD_KEY = (k: string): boolean => k === '__proto__' || k === 'constructor' || k === 'prototype' || k.length > 240

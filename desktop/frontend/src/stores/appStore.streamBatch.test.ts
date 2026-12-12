@@ -91,3 +91,79 @@ describe('run subscription batching × real store lifecycle', () => {
     expect(useApp.getState().runningBySession['batch-session']).toBe('new-run')
   })
 })
+
+describe('sequence gap recovery', () => {
+  const recover = () => service.subscribe.mock.calls[0][4]() as Promise<void>
+  const persisted = {
+    id: 'a', role: 'model', content: 'AB',
+    tool_calls: [{ id: 'call_0', function: { name: 'intelligent_ui', arguments: '{"document":"complete"}' }, ui_content_offset: 1 }],
+    tool_results: [{ tool_call_id: 'call_0', content: 'Rendered' }],
+  }
+  it('settles the text, ordered parts and tool arguments together from a terminal snapshot', async () => {
+    service.messages.mockResolvedValue([persisted])
+    emit('token', { delta: 'A' })
+    emit('tool_stream', { id: 'call_0', name: 'intelligent_ui', delta: '{"doc' })
+    await recover()
+    expect(service.messages).toHaveBeenCalledOnce()
+    expect(message()).toMatchObject({
+      content: 'AB', status: 'done',
+      segments: [{ t: 'text', text: 'A' }, { t: 'tools', ids: ['call_0'] }, { t: 'text', text: 'B' }],
+      toolEvents: [{ id: 'call_0', arguments: '{"document":"complete"}', done: true, result: 'Rendered' }],
+    })
+    emit('token', { delta: 'late' })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(message().content).toBe('AB')
+    expect(useApp.getState().runningBySession['batch-session']).toBeUndefined()
+  })
+  it('cannot lose the recovered tools when the watchdog reads the terminal row first', async () => {
+    let finish!: (rows: unknown[]) => void
+    service.messages.mockImplementationOnce(() => new Promise(resolve => { finish = resolve })).mockResolvedValue([persisted])
+    emit('tool_stream', { id: 'call_0', name: 'intelligent_ui', delta: '{"doc' })
+    const recovery = recover()
+    await vi.advanceTimersByTimeAsync(30000)
+    finish([persisted])
+    await recovery
+    expect(message().toolEvents?.[0]).toMatchObject({ done: true, arguments: '{"document":"complete"}' })
+    expect(message().segments).toEqual([{ t: 'text', text: 'A' }, { t: 'tools', ids: ['call_0'] }, { t: 'text', text: 'B' }])
+  })
+  it('accepts a card-only answer without requiring a text token', async () => {
+    service.messages.mockResolvedValue([{ ...persisted, content: '', tool_calls: [{ ...persisted.tool_calls[0], ui_content_offset: 0 }] }])
+    await recover()
+    expect(message()).toMatchObject({ content: '', status: 'done', segments: [{ t: 'tools', ids: ['call_0'] }] })
+  })
+  it('leaves the contiguous prefix alone while active and when the snapshot is unreadable or missing', async () => {
+    emit('token', { delta: 'A' })
+    service.active.mockResolvedValueOnce([{ id: 'batch-run', status: 'running' }])
+    await recover()
+    expect(service.messages).not.toHaveBeenCalled()
+    service.messages.mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce([]).mockResolvedValueOnce([{ ...persisted, role: 'user' }])
+    for (let i = 0; i < 3; i++) {
+      await recover()
+      expect(message()).toMatchObject({ content: 'A', status: 'streaming' })
+    }
+    emit('token', { delta: 'B' })
+    emit('done')
+    expect(message().content).toBe('AB')
+  })
+  it('honours an explicitly replaced final answer without leaking an earlier draft into it', async () => {
+    emit('token', { delta: 'discarded' })
+    emit('tool_stream', { id: 'call_0', name: 'intelligent_ui', delta: 'draft' })
+    service.messages.mockResolvedValue([{ id: 'a', role: 'model', content: 'Final', origin: 'refused' }])
+    await recover()
+    expect(message()).toMatchObject({ content: 'Final', status: 'done', refused: true })
+    expect(message().segments).toBeUndefined()
+    expect(message().toolEvents).toBeUndefined()
+  })
+  it('cannot replace a newer run with a late snapshot', async () => {
+    let finish!: (rows: unknown[]) => void
+    service.messages.mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    const pending = recover()
+    await vi.advanceTimersByTimeAsync(1)
+    useApp.setState({ runningBySession: { 'batch-session': 'another' } })
+    finish([persisted])
+    await pending
+    expect(message().content).toBe('')
+    expect(message().toolEvents).toBeUndefined()
+    expect(useApp.getState().runningBySession['batch-session']).toBe('another')
+  })
+})
