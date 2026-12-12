@@ -40,12 +40,16 @@ export function setDraftField<K extends keyof ComposerDraft>(key: string, field:
 }
 
 /** 发出去了 → 清掉那一份。keepText:这次发的不是输入框里的字(实时转写),字留着。 */
-export function clearDraft(key: string, keepText = false): void {
+export function clearDraft(key: string, keepText = false, sentText?: string): void {
   useComposerDrafts.setState((all) => {
     const cur = all[key]
     if (!cur) return all
     const { [key]: _sent, ...rest } = all
-    return keepText && cur.text ? { ...rest, [key]: { ...EMPTY, text: cur.text } } : rest
+    // A review or another view may append text while the send is pending.
+    const text = keepText ? cur.text : sentText !== undefined && cur.text !== sentText
+      ? (cur.text.startsWith(sentText) ? cur.text.slice(sentText.length).replace(/^\n\n/, '') : cur.text)
+      : ''
+    return text ? { ...rest, [key]: { ...EMPTY, text } } : rest
   }, true)
 }
 

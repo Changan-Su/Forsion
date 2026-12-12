@@ -101,3 +101,14 @@ describe('发送后的收尾', () => {
     expect(useComposerDrafts.getState()[NEW_CHAT_DRAFT].text).toBe('又一句')
   })
 })
+
+it('preserves a PR request added after the sent snapshot', () => {
+  setDraftField('A', 'text', 'sent\n\nreview #128')
+  clearDraft('A', false, 'sent')
+  expect(useComposerDrafts.getState().A.text).toBe('review #128')
+  setDraftField('A','text','replacement')
+  clearDraft('A', false, 'earlier')
+  expect(useComposerDrafts.getState().A.text).toBe('replacement')
+  clearDraft('A', false, 'replacement')
+  expect(useComposerDrafts.getState().A).toBeUndefined()
+})
