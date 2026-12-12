@@ -5,7 +5,7 @@
  * - syncOwnershipV2 落盘:读坏的配置不当成「没认领」,也不被这一写盖掉;别的账号、条目同步注册表原样留着。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join, parse, resolve } from 'node:path'
@@ -18,7 +18,8 @@ vi.mock('../shared/forsionAccount', () => ({ forsionAccountId: () => env.account
 vi.mock('./amadeus/fs/vaultHandlers', () => ({ withTextWriteLock: async (_p: string, fn: () => Promise<void>) => fn() }))
 
 import { canonRoot, contentSyncOwnedStrict, contentSyncOwnership, contentSyncOwnershipV2, maskAmadeusConfig, readMaskedAmadeusConfig, readOfflineContentOwns, setOfflineContentOwner, type OwnershipRead } from './contentSyncHost'
-import { bumpSyncOwnershipHumanGeneration, cloudAccountNamespace, readConfig, readLegacyEntryRoots, readSyncOwnershipV2, writeConfig, writeSyncOwnershipV2, type SyncOwnershipV2 } from './amadeus/settings'
+import { legacySyncOwnership } from './legacySyncOwnership'
+import { bumpSyncOwnershipHumanGeneration, cloudAccountNamespace, foldLegacySyncOwnership, readConfig, readLegacyEntryRoots, readSyncOwnershipV2, writeConfig, writeSyncOwnershipV2, type SyncOwnershipV2 } from './amadeus/settings'
 
 let dir = ''
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'forsion-owner-')); env.userData = dir; env.account = 'https://cloud.test/api::alice' })
@@ -106,8 +107,8 @@ describe('ownership seam', () => {
       stopSync: vi.fn(async () => {}),
       restartSync: vi.fn(async () => { log.push('restart') }),
       readV2: vi.fn(async () => stored),
+      foldLegacyOwnership: async () => legacySyncOwnership([vaultA, vaultB], stored),
       writeV2: vi.fn(async (_a: string, next: SyncOwnershipV2 | null) => { log.push(`v2:${next ? next.human : 'null'}`); stored = next }),
-      entryRoots: async () => [vaultA, vaultB],
       legacyOwned: () => opts.legacy === true,
       log: (m: string) => log.push(m),
     }
@@ -159,6 +160,49 @@ describe('ownership seam', () => {
     g.fetchFixture.mockImplementationOnce(async () => new Response('', { status: 500 }))
     await expect(g.seam.set({ entryRoots: [vaultA], mirror: 'off', human: 'engine' }, A)).rejects.toThrow()
     expect(g.stored()).toEqual(prev)
+  })
+
+  it.each([true, false])('preserves a newly persisted off during set rollback (engine return confirmed: %s)', async confirmed => {
+    const prev: SyncOwnershipV2 = { entryRoots: [vaultA], mirror: 'keep', human: 'content' }
+    await writeSyncOwnershipV2(A, prev)
+    const f = fixture({ engine: confirmed ? { human: true, agents: false } : 'old' })
+    if (confirmed) f.fetchFixture.mockImplementationOnce(async () => new Response('', { status: 500 }))
+    const patch = vi.fn(async () => false)
+    const seam = contentSyncOwnershipV2({
+      ...f.host, readV2: readSyncOwnershipV2, writeV2: writeSyncOwnershipV2, patchMirrorRetired: patch,
+    })
+    let running = true
+    f.host.restartSync.mockImplementationOnce(async () => {
+      // The restart can re-enter both the account queue and the config queue.
+      await seam.patchMirrorRetired!(A, { vaultId: 'v', from: false, to: true }, () => true)
+      const value = await seam.get(A)
+      running = maskAmadeusConfig({ cloudSync: { enabled: true } }, { kind: 'v2', value }, false).cloudSync.enabled
+    })
+    await expect(seam.set({ entryRoots: [vaultB], mirror: 'off', human: 'engine' }, A)).rejects.toThrow(
+      confirmed ? 'Content sync ownership failed (500)' : 'engine_owner_unverifiable',
+    )
+    expect(await readSyncOwnershipV2(A)).toEqual({ ...prev, mirror: 'off', human: confirmed ? 'content' : 'engine' })
+    expect(f.host.restartSync).toHaveBeenCalledOnce()
+    expect(patch).toHaveBeenCalledOnce()
+    expect(running).toBe(false)
+  })
+
+  it('restores the legacy Human owner when a failed set first persisted off', async () => {
+    const f = fixture({ legacy: true, engine: { human: true, agents: false } })
+    mkdirSync(join(dir, 'content-sync'))
+    writeFileSync(join(dir, 'content-sync', cloudAccountNamespace(A) + '.json'), '{"owned":true}')
+    await writeSyncOwnershipV2(A, null)
+    await writeConfig({ entrySync: [entry(vaultA), entry(vaultB)] }, A)
+    const seam = contentSyncOwnershipV2({
+      ...f.host, readV2: readSyncOwnershipV2, writeV2: writeSyncOwnershipV2, legacyOwned: contentSyncOwnedStrict, foldLegacyOwnership: foldLegacySyncOwnership,
+    })
+    const previous = await seam.get(A)
+    f.fetchFixture.mockImplementationOnce(async () => new Response('', { status: 500 }))
+    await expect(seam.set({ ...previous, human: 'engine' }, A)).rejects.toThrow('Content sync ownership failed (500)')
+    expect(f.engine?.human).toBe(true)
+    expect(await readSyncOwnershipV2(A)).toEqual({ ...previous, entryRoots: [] })
+    expect(await seam.get(A)).toEqual(previous)
+    expect(await readSyncOwnershipV2(A)).toEqual(previous)
   })
 
   it('an engine without the read-back endpoint makes a human change fail instead of guessing', async () => {
@@ -426,9 +470,10 @@ describe('card 3: human handover generation and handoverHuman (12-09)', () => {
       engineToken: () => 't', loadConfig: async () => ({ mode: opts.mode ?? 'managed' }), dataDir: () => dir,
       stopSync: vi.fn(async () => {}), restartSync: vi.fn(async () => { calls.push('restart') }),
       readV2: vi.fn(async () => stored),
+      foldLegacyOwnership: foldLegacySyncOwnership,
       writeV2: vi.fn(async (_a: string, next: SyncOwnershipV2 | null) => { calls.push('writeV2'); stored = next }),
       bumpHumanGeneration: vi.fn(async () => { calls.push('bump'); const g = (stored?.humanGeneration ?? 0) + 1; stored = { ...(stored ?? { entryRoots: [], mirror: 'keep' as const, human: 'engine' as const }), human: 'content', humanGeneration: g }; return g }),
-      entryRoots: async () => [], legacyOwned: () => false, log: () => {},
+      legacyOwned: () => false, log: () => {},
     }
     const fetchFixture = vi.fn<typeof fetch>(async (input, init) => {
       const url = String(input), method = init?.method ?? 'GET'
@@ -469,6 +514,182 @@ describe('card 3: human handover generation and handoverHuman (12-09)', () => {
     expect(await masked()).toEqual(before)
     expect(await readSyncOwnershipV2(A)).toEqual({ ...claim, humanGeneration: 1 })
   })
+
+  function legacyFixture(stored?: SyncOwnershipV2, owned = true, roots = [vaultA, vaultB]) {
+    const cfg = { cloudSync: { enabled: true, vaultId: 'v' }, entrySync: roots.map(entry) }
+    const ledger = join(dir, 'content-sync', cloudAccountNamespace(A) + '.json')
+    const file = join(dir, 'amadeus-config.json')
+    mkdirSync(join(dir, 'content-sync'))
+    writeFileSync(ledger, JSON.stringify({ owned }))
+    writeFileSync(file, JSON.stringify({ cloudAccounts: { [cloudAccountNamespace(A)]: { ...cfg, syncOwnershipV2: stored } } }))
+    const host = {
+      ...handoverFixture().host, readV2: readSyncOwnershipV2, writeV2: writeSyncOwnershipV2,
+      bumpHumanGeneration: bumpSyncOwnershipHumanGeneration, legacyOwned: contentSyncOwnedStrict,
+    }
+    const masked = async () => {
+      const value = await readSyncOwnershipV2(A)
+      return maskAmadeusConfig(cfg, value ? { kind: 'v2', value } : { kind: 'none' }, contentSyncOwnedStrict(A))
+    }
+    return { host, seam: contentSyncOwnershipV2(host), ledger, file, cfg, masked }
+  }
+
+  const vaultC = resolve('/x/VaultC')
+  const fullMask = { cloudSync: { enabled: false, vaultId: 'v' }, entrySync: [] }
+  it.each([
+    { mirror: 'keep', entryRoots: [vaultA] },
+    { mirror: 'off', entryRoots: [vaultA] },
+    { mirror: 'keep', entryRoots: [vaultA, vaultB] },
+  ] satisfies Pick<SyncOwnershipV2, 'mirror' | 'entryRoots'>[])('keeps the full mask after moving the ledger with V2 $mirror and $entryRoots', async preV2 => {
+    const stored = { ...preV2, human: 'engine' as const }
+    const { seam, ledger, masked } = legacyFixture(stored)
+    const claim = { entryRoots: [vaultA, vaultB].map(canonRoot).sort(), mirror: 'off', human: 'engine' }
+    expect(await masked()).toEqual(fullMask)
+    expect.soft(await seam.get(A)).toEqual(claim)
+    expect(await readSyncOwnershipV2(A)).toEqual(claim)
+    await seam.handoverHuman!(A)
+    expect(await masked()).toEqual(fullMask)
+    rmSync(ledger)
+    expect(await masked()).toEqual(fullMask)
+    expect(await readSyncOwnershipV2(A)).toEqual({ ...claim, human: 'content', humanGeneration: 1 })
+  })
+
+  it('unions canonical roots, preserves retirement and increments the stored generation', async () => {
+    const stored: SyncOwnershipV2 = {
+      entryRoots: [vaultC + '/', vaultA], mirror: 'keep', human: 'engine', mirrorRetired: true, humanGeneration: 7,
+    }
+    const { seam } = legacyFixture(stored, true, [vaultB, vaultA + '/', vaultB])
+    const folded = { ...stored, entryRoots: [vaultA, vaultB, vaultC].map(canonRoot).sort(), mirror: 'off' }
+    expect(await seam.get(A)).toEqual(folded)
+    expect(await bumpSyncOwnershipHumanGeneration(A)).toBe(8)
+    expect(await readSyncOwnershipV2(A)).toEqual({ ...folded, human: 'content', humanGeneration: 8 })
+  })
+
+  it('repairs a completed handover on resume before Extend moves the ledger without another bump', async () => {
+    const stored: SyncOwnershipV2 = { entryRoots: [vaultA], mirror: 'keep', human: 'content', humanGeneration: 3, mirrorRetired: true }
+    const { seam, ledger, file, masked } = legacyFixture(stored)
+    const expected = { ...stored, entryRoots: [vaultA, vaultB].map(canonRoot).sort(), mirror: 'off' }
+    expect(await seam.get(A)).toEqual(expected)
+    const repaired = statSync(file).ino
+    expect(await seam.get(A)).toEqual(expected)
+    expect(statSync(file).ino).toBe(repaired)
+    rmSync(ledger)
+    expect(await masked()).toEqual(fullMask)
+    expect(await readSyncOwnershipV2(A)).toEqual(expected)
+  })
+
+  it('persists a root paired after handover even when Extend skips set because get already lists it', async () => {
+    const { seam, ledger, cfg, file, masked } = legacyFixture(undefined, true, [vaultA])
+    const before = readFileSync(file, 'utf8')
+    expect((await seam.get(A)).entryRoots).toEqual([canonRoot(vaultA)])
+    expect(readFileSync(file, 'utf8')).toBe(before)
+    await seam.handoverHuman!(A)
+    cfg.entrySync.push(entry(vaultB))
+    await writeConfig({ entrySync: cfg.entrySync }, A)
+    expect((await readSyncOwnershipV2(A))?.entryRoots).toEqual([canonRoot(vaultA)])
+    const paired = await seam.get(A)
+    expect(paired.entryRoots).toContain(canonRoot(vaultB))
+    rmSync(ledger)
+    expect(await readSyncOwnershipV2(A)).toEqual(paired)
+    expect(await seam.get(A)).toEqual(paired)
+    expect(await masked()).toEqual(fullMask)
+  })
+
+  it.each([true, false])('uses the queued V2 and registry after a concurrent change (V2 initially present: %s)', async present => {
+    const { host } = legacyFixture(present ? { entryRoots: [vaultA], mirror: 'keep', human: 'engine' } : undefined, true, [vaultA])
+    const seam = contentSyncOwnershipV2({
+      ...host, readV2: async id => {
+        const before = await readSyncOwnershipV2(id)
+        await writeSyncOwnershipV2(id, { entryRoots: [vaultC], mirror: 'keep', human: 'content' })
+        await writeConfig({ entrySync: [entry(vaultB)] }, id)
+        return before
+      },
+    })
+    const current = { entryRoots: [vaultB, vaultC].map(canonRoot).sort(), mirror: 'off', human: 'content' }
+    expect(await seam.get(A)).toEqual(current)
+    expect(await readSyncOwnershipV2(A)).toEqual(current)
+  })
+
+  it.each(['config', 'ledger'])('does not write if the strict %s reread fails in the fold queue', async source => {
+    const { host, ledger, file } = legacyFixture({ entryRoots: [vaultA], mirror: 'keep', human: 'content' })
+    const before = readFileSync(file, 'utf8')
+    const seam = contentSyncOwnershipV2({
+      ...host, readV2: async id => {
+        const snapshot = await readSyncOwnershipV2(id)
+        writeFileSync(source === 'config' ? file : ledger, '{')
+        return snapshot
+      },
+    })
+    await expect(seam.get(A)).rejects.toThrow('unparseable')
+    expect(readFileSync(file, 'utf8')).toBe(source === 'config' ? '{' : before)
+    expect(host.restartSync).not.toHaveBeenCalled()
+  })
+
+  it('leaves the V2 mask alone when the legacy ledger is unowned', async () => {
+    const stored: SyncOwnershipV2 = { entryRoots: [vaultA], mirror: 'keep', human: 'engine', humanGeneration: 2 }
+    const { seam, masked } = legacyFixture(stored, false)
+    expect(await seam.get(A)).toEqual(stored)
+    await seam.handoverHuman!(A)
+    expect(await readSyncOwnershipV2(A)).toEqual({ ...stored, human: 'content', humanGeneration: 3 })
+    expect(await masked()).toEqual({ cloudSync: { enabled: true, vaultId: 'v' }, entrySync: [entry(vaultB)] })
+  })
+
+  it.each(['get', 'mask'])('keeps the full mask if the ledger moves during the V2 read for %s', async reader => {
+    const { ledger, cfg } = legacyFixture({ entryRoots: [vaultA], mirror: 'keep', human: 'content' })
+    const reads = {
+      legacyOwned: contentSyncOwnedStrict,
+      readV2: async () => {
+        const snapshot = await readSyncOwnershipV2(A)
+        if (!existsSync(ledger)) return snapshot
+        await bumpSyncOwnershipHumanGeneration(A)
+        rmSync(ledger)
+        // A root registered after retirement was never covered by the legacy claim.
+        await writeConfig({ entrySync: [...cfg.entrySync, entry(vaultC)] }, A)
+        return snapshot
+      },
+    }
+    if (reader === 'get') {
+      const seam = contentSyncOwnershipV2({ ...handoverFixture().host, ...reads })
+      expect(await seam.get(A)).toMatchObject({ entryRoots: [vaultA, vaultB].map(canonRoot).sort(), mirror: 'off' })
+      expect(await readSyncOwnershipV2(A)).toEqual({ entryRoots: [vaultA, vaultB].map(canonRoot).sort(), mirror: 'off', human: 'content', humanGeneration: 1 })
+    } else {
+      const masked = await readMaskedAmadeusConfig({
+        ...reads, looseReadFailed: () => false, readConfig: async () => ({ ...cfg, cloudAccountId: A }),
+      })
+      expect(masked).toMatchObject(fullMask)
+    }
+  })
+
+  it('accepts an older takeover seal without restarting the mirror after legacy handover', async () => {
+    const { seam, ledger, cfg, masked } = legacyFixture()
+    await seam.handoverHuman!(A)
+    rmSync(ledger)
+    const before = await seam.get(A)
+    expect(before).toEqual({ entryRoots: [vaultA, vaultB].map(canonRoot).sort(), mirror: 'off', human: 'content', humanGeneration: 1 })
+    cfg.entrySync.push(entry(vaultC))
+    await writeConfig({ entrySync: cfg.entrySync }, A)
+    await seam.set({ entryRoots: [...before.entryRoots, vaultC], mirror: 'keep', human: before.human }, A)
+    expect(await masked()).toEqual(fullMask)
+    expect(await readSyncOwnershipV2(A)).toEqual({ ...before, entryRoots: [vaultA, vaultB, vaultC].map(canonRoot).sort() })
+  })
+
+  it.each(['ledger', 'entry roots'])('fails closed on unreadable legacy %s even with V2 present', async source => {
+    const stored: SyncOwnershipV2 = { entryRoots: [vaultA], mirror: 'keep', human: 'engine' }
+    const { seam, ledger, file } = legacyFixture(stored, true, source === 'ledger' ? [vaultA] : ['relative'])
+    if (source === 'ledger') writeFileSync(ledger, '{"owned":"true"}')
+    const before = readFileSync(file, 'utf8')
+    await expect(seam.get(A)).rejects.toThrow('malformed')
+    await expect(bumpSyncOwnershipHumanGeneration(A)).rejects.toThrow('malformed')
+    expect(readFileSync(file, 'utf8')).toBe(before)
+  })
+
+  it('keeps mirror off when a null write restores defaults alongside protected fields', async () => {
+    legacyFixture({ entryRoots: [vaultA], mirror: 'off', human: 'content', mirrorRetired: true, humanGeneration: 4 }, false)
+    await writeSyncOwnershipV2(A, null)
+    expect(await readSyncOwnershipV2(A)).toEqual({
+      entryRoots: [], mirror: 'off', human: 'engine', mirrorRetired: true, humanGeneration: 4,
+    })
+  })
+
   it('refuses a broken legacy claim without writing a default generation', async () => {
     mkdirSync(join(dir, 'content-sync'))
     writeFileSync(join(dir, 'content-sync', cloudAccountNamespace(A) + '.json'), '{"owned":"true"}')
