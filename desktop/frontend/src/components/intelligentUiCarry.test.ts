@@ -70,7 +70,28 @@ describe('confirmed chat versions (#1097 step 3)', () => {
   it('can show the version without claiming a tick count for an inputs-only receipt', () => {
     const rows = chat([{ status: 'done', toolEvents: [ev('c2', REST)] }], { cards: [{ ...receipt, lists: 0, done: 0, total: 0, doneLabels: [] }] })
     expect(fresh(rows)?.version).toEqual({ revision: 2, changed: ['tomorrow'] })
-    expect(fresh(rows)?.from).toBeUndefined()
+    expect(fresh(rows)?.from?.messageId).toBe('a1')
+    expect(fresh(rows)?.from?.done).toBeUndefined()
+  })
+  it('does not lock a plan after a refused done, even with a successful tool result', () => {
+    for (const rows of [
+      chat([{ status: 'done', refused: true, toolEvents: [ev('c2', REST)] }]),
+      chat([{ status: 'done', toolEvents: [ev('c2', REST)] }, { status: 'done', refused: true }]),
+    ]) {
+      expect(old(rows)?.version).toBeUndefined()
+      expect(fresh(rows)?.version).toBeUndefined()
+    }
+  })
+  it('keeps a desktop plan editable when the new version is a saved widget without a chat anchor', () => {
+    const result = 'Rendered. Saved widget "Plan" (id w_plan, rev 1, saved to you)'
+    const rows = chat([{ status: 'done', toolEvents: [ev('c2', REST, { result })] }])
+    expect(old(rows)?.status?.continued).toBe(true)
+    expect(old(rows)?.version).toBeUndefined()
+    expect(fresh(rows)?.version).toBeUndefined()
+  })
+  it('does not fall back to a message-only link for a missing card address', () => {
+    const rows = chat([{ id: '', status: 'done', toolEvents: [ev('c2', REST)] }])
+    expect(old(rows)?.version).toBeUndefined()
   })
 })
 

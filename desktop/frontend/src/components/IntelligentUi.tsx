@@ -13,6 +13,7 @@ import { noteUICardInMessage, uiCardSignature, uiCardState, type UICardState } f
 import './IntelligentUi.css'
 import { IntelligentAppCard } from './IntelligentAppCard'
 import { CarryFromLine, CarryHistoryLine, CarryStatusLine, useCardCarry, type CardCarry } from './intelligentUiCarry'
+import { consumeUIArrival, uiArrivalKey } from '../tangu/store/intelligentUiArrivals'
 import { flashChangedBlocks, VersionBody } from './intelligentUiVersions'
 import { Checklist, planListKey, planOf, planText, PlanReady, PlanRow, usePlanFocus, type ListMode, type PlanList } from './intelligentUiPlan'
 import { addTodos, probeTodos, useTodoCommandAvailability, type UICommandFailure, type UICommandTarget, type UITodoItem, type UITodoSource } from './intelligentUiCommands'
@@ -87,14 +88,8 @@ export function IntelligentUi({ event, live, stateScope, onAsk, onCompose, actio
     } catch { return undefined }
   }, [doc, event.done, event.arguments])
   const carry = useCardCarry(sessionId, messageId, event.id, doc)
-  // The tool may finish before the answer. Only consume the completion edge of a stream seen
-  // here, never a first mount of history, a later receipt refresh or an unrelated message.
-  const streaming = useRef<{ sessionId: string; messageId: string; callId: string } | undefined>(undefined)
-  const previous = streaming.current
-  const arrived = !live && current.complete && previous && previous.sessionId === sessionId && previous.messageId === messageId && previous.callId === event.id
-  useLayoutEffect(() => {
-    streaming.current = live && sessionId && messageId ? { sessionId, messageId, callId: event.id } : undefined
-  }, [live, sessionId, messageId, event.id])
+  const arrival = !live && current.complete && sessionId && messageId && carry?.version?.changed?.length
+    ? uiArrivalKey(sessionId, messageId, event.id) : undefined
   if (newer) return <section className="intelligent-ui">{newer.title && <h3 className="iui-title">{newer.title}</h3>}{newer.lead && <div className="iui-prose"><RichText text={newer.lead} /></div>}<div className="iui-status" role="status">{t('iui.newer')}</div></section>
   if (!doc) return live && !event.done ? <div className="intelligent-ui"><Skeleton /></div> : <div className="iui-status" role="status">{t('iui.invalid')}</div>
   const chatKey = stateScope ? uiStateKey(stateScope, event.id, doc.id) : undefined
@@ -104,7 +99,7 @@ export function IntelligentUi({ event, live, stateScope, onAsk, onCompose, actio
   // Content too: some providers and the text fallback reuse call ids across turns (call_0, call_fb_0), and a revised card keeps its ids.
   // The whole document, not a short hash of it: the row ids already come from SHA-256 over this, and a 32-bit hash collides.
   const actionIdentity = actionScope && current.complete ? JSON.stringify([actionScope, event.id, doc.id, JSON.stringify(doc)]) : undefined
-  return <NativeDocument key={uiStateKey('', event.id, doc.id)} handOffFrom={stateKey && chatKey !== stateKey ? chatKey : undefined} doc={doc} complete={current.complete} live={live && !event.done} stateKey={key} onAsk={onAsk} onCompose={onCompose} actionIdentity={actionIdentity} todoCall={actionScope ? { sessionId: actionScope, callId: event.id } : undefined} head={head} records={records} carry={carry} sessionId={sessionId} flash={arrived ? carry?.version?.changed : undefined} />
+  return <NativeDocument key={uiStateKey('', event.id, doc.id)} handOffFrom={stateKey && chatKey !== stateKey ? chatKey : undefined} doc={doc} complete={current.complete} live={live && !event.done} stateKey={key} onAsk={onAsk} onCompose={onCompose} actionIdentity={actionIdentity} todoCall={actionScope ? { sessionId: actionScope, callId: event.id } : undefined} head={head} records={records} carry={carry} sessionId={sessionId} arrival={arrival} />
 }
 
 type MdNode = { type: string; value?: string; url?: string; children?: MdNode[]; data?: { hChildren?: MdNode[] } }
@@ -317,7 +312,7 @@ function TodoCommand({ action, identity, source, ready, items, allIds }: { actio
   </>
 }
 
-export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onAsk, onCompose, actionIdentity, todoCall, head, records, carry, sessionId, contentRevision, flash }: { doc: UIDocument; complete: boolean; live: boolean; stateKey?: string; handOffFrom?: string; contentRevision?: string | number; onAsk?: (text: string) => void; onCompose?: (text: string) => void; actionIdentity?: string; todoCall?: Pick<UITodoSource, 'sessionId' | 'callId'>; head?: React.ReactNode; records?: readonly UIRecordRow[]; carry?: CardCarry; sessionId?: string; flash?: string[] }): React.JSX.Element {
+export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onAsk, onCompose, actionIdentity, todoCall, head, records, carry, sessionId, contentRevision, arrival }: { doc: UIDocument; complete: boolean; live: boolean; stateKey?: string; handOffFrom?: string; contentRevision?: string | number; onAsk?: (text: string) => void; onCompose?: (text: string) => void; actionIdentity?: string; todoCall?: Pick<UITodoSource, 'sessionId' | 'callId'>; head?: React.ReactNode; records?: readonly UIRecordRow[]; carry?: CardCarry; sessionId?: string; arrival?: string }): React.JSX.Element {
   const { t, locale } = useI18n()
   // Hydrate before the first paint. Model defaults are never written over the user's state.
   // A card first seen under its widget key picks up what was changed under its chat key while it streamed (the chat may
@@ -326,12 +321,15 @@ export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onA
   const [notice, setNotice] = useState('')
   const root = useRef<HTMLElement>(null)
   const readOnlyChecks = !!carry?.version?.latest
+  const flash = carry?.version?.changed
   useLayoutEffect(() => {
     const el = root.current
-    if (!el || !flash?.length || document.hidden) return
+    if (!el || !arrival || !flash?.length || document.hidden) return
     // The old card above may still be collapsing synchronously in this commit.
-    requestAnimationFrame(() => { if (el.isConnected) flashChangedBlocks(el, flash) })
-  }, [flash])
+    requestAnimationFrame(() => {
+      if (el.isConnected && consumeUIArrival(arrival)) flashChangedBlocks(el, flash)
+    })
+  }, [arrival, flash])
   const self = useRef({}).current
   // What the user changed here, so a move to another storage key carries those entries and nothing else.
   const touched = useRef(noTouches()).current

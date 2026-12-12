@@ -19,6 +19,7 @@ import type { ToolEvent, UiMessage } from '../../../../tangu-agent/src/contracts
 import { isContinuationRow } from '../../../../tangu-agent/src/contracts/turnResume'
 import { registerMessages, useI18n } from '../i18n'
 import { useApp } from '../stores/appStore'
+import { savedChatWidget } from '../services/widgetClient'
 import { buildUISurfaces, continues, intelligentDocOf as parseDoc, uiChecklists as checklists, uiStateKey } from '../../../../tangu-agent/src/contracts/intelligentUiSurface'
 import { sameValue } from '../../../../tangu-agent/src/contracts/intelligentUiExpr'
 import './IntelligentUi.css'
@@ -63,7 +64,7 @@ export type CarryTone = 'pending' | 'sent' | 'failed' | 'cut' | 'unknown'
 /** On a card a later message carried. answerId = the answer's last message (retry regenerates it, "below" jumps to it). */
 export type CardStatus = { tone: CarryTone; done: number; continued: boolean; answerId?: string; /** The answer is the conversation's last: Retry rewrites nothing after it. */ retry?: boolean }
 /** On a card that continues one its question carried. */
-export type CardFrom = { title: string; done: number; doneLabels: string[]; unknown: boolean; omitted: boolean; messageId: string }
+export type CardFrom = { title: string; done?: number; doneLabels: string[]; unknown: boolean; omitted: boolean; messageId: string }
 export type CardVersion = {
   revision: number
   /** Only superseded cards have a target. Their checks stay read-only even while expanded. */
@@ -82,12 +83,13 @@ export function changedBlockIds(base: UIDocument, current: UIDocument): string[]
 }
 
 // All mounted cards in a transcript share one index. Tool events are immutable across text-only updates.
-type LocatedCard = { doc: UIDocument; messageId: string; finished: boolean }
-const surfaces = new WeakMap<readonly UiMessage[], { sessionId: string; index: ReturnType<typeof buildUISurfaces>; cards: Map<string, LocatedCard> }>()
-function surfacesOf(sessionId: string, list: readonly UiMessage[]) {
+type LocatedCard = { doc: UIDocument; messageId: string; finished: boolean; chatTarget: boolean }
+type RunCheck = { tailPending: boolean; blocked?: readonly string[] }
+const surfaces = new WeakMap<readonly UiMessage[], RunCheck & { sessionId: string; index: ReturnType<typeof buildUISurfaces>; cards: Map<string, LocatedCard> }>()
+function surfacesOf(sessionId: string, list: readonly UiMessage[], runs: RunCheck) {
   const cached = surfaces.get(list)
-  if (cached?.sessionId === sessionId) return cached
-  const index = buildUISurfaces(sessionId, list, intelligentDocOf)
+  if (cached?.sessionId === sessionId && cached.tailPending === runs.tailPending && cached.blocked === runs.blocked) return cached
+  const index = cached?.sessionId === sessionId ? cached.index : buildUISurfaces(sessionId, list, intelligentDocOf)
   // The index owns every link. Keep the address and document for each key so jumping and comparing
   // never have to guess from a reused call id or from the last message in a multi-message answer.
   const cards = new Map<string, LocatedCard>()
@@ -96,16 +98,19 @@ function surfacesOf(sessionId: string, list: readonly UiMessage[]) {
     if (m.role === 'user' && !isContinuationRow(m.content)) {
       const answer = m.uiCarry?.cards.length ? answerOf(list, i) : undefined
       finished = answer?.tone === 'sent' && answer.last?.status === 'done'
+        && !(answer.atEnd && runs.tailPending)
+        && answer.replies.every(r => r.status === 'done' && !r.refused && !runs.blocked?.includes(r.id))
     }
     if (m.role !== 'assistant') continue
     for (const event of m.toolEvents ?? []) {
       const doc = intelligentDocOf(event)
       if (!doc) continue
       const key = uiStateKey(`${sessionId}:${m.id}`, event.id, doc.id)
-      if (!cards.has(key)) cards.set(key, { doc, messageId: m.id, finished })
+      const chatTarget = !!m.id && !!event.id && !savedChatWidget(event)
+      if (!cards.has(key)) cards.set(key, { doc, messageId: m.id, finished, chatTarget })
     }
   }
-  const result = { sessionId, index, cards }
+  const result = { sessionId, index, cards, tailPending: runs.tailPending, blocked: runs.blocked }
   surfaces.set(list, result)
   return result
 }
@@ -140,15 +145,15 @@ function answerOf(list: readonly UiMessage[], at: number) {
 const failedDraw = (ev: ToolEvent): boolean => ev.name === 'intelligent_ui' && !!ev.done && (!!ev.isError || (typeof ev.result === 'string' && /^Error[:\s]/i.test(ev.result)))
 
 /** What a card in message `messageId` (call `callId`, document `doc`) should say about carried state. */
-export function cardCarryOf(list: readonly UiMessage[], messageId: string, callId: string, doc: UIDocument, sessionId = ''): CardCarry | null {
+export function cardCarryOf(list: readonly UiMessage[], messageId: string, callId: string, doc: UIDocument, sessionId = '', runs: RunCheck = { tailPending: false }): CardCarry | null {
   const here = list.findIndex(m => m.id === messageId)
   if (here < 0) return null
   const out: CardCarry = {}
-  const { index, cards } = surfacesOf(sessionId, list)
+  const { index, cards } = surfacesOf(sessionId, list, runs)
   const key = (id: string, call: string, document: string) => uiStateKey(`${sessionId}:${id}`, call, document)
   const hereKey = key(messageId, callId, doc.id)
   const revision = index.get(hereKey), current = cards.get(hereKey)
-  if (revision && current) {
+  if (revision && current?.chatTarget && cards.get(revision.latestKey)?.chatTarget) {
     // A tool can succeed before its answer stops or fails. Keep the last finished version editable
     // until the next answer succeeds, without reopening the earlier history of a longer chain.
     let latestKey = revision.latestKey
@@ -158,7 +163,7 @@ export function cardCarryOf(list: readonly UiMessage[], messageId: string, callI
       latestKey = base
     }
     const latest = cards.get(latestKey), tip = index.get(latestKey)
-    if (latestKey !== hereKey && latest?.finished && tip && tip.revision > revision.revision) {
+    if (latestKey !== hereKey && latest?.finished && latest.chatTarget && tip && tip.revision > revision.revision) {
       out.version = { revision: revision.revision, latest: { key: latestKey, messageId: latest.messageId, revision: tip.revision } }
     } else if (revision.baseKey && current.finished) {
       const base = cards.get(revision.baseKey)
@@ -195,12 +200,11 @@ export function cardCarryOf(list: readonly UiMessage[], messageId: string, callI
       if (!earlier) continue
       const unknown = 'unknown' in c
       if (unknown ? !continues(earlier.doc, doc) : revision?.baseKey !== key(earlier.messageId, c.callId, c.documentId)) continue
-      if (!unknown && !c.lists) break
-      const doneLabels = unknown ? [] : c.doneLabels
+      const doneLabels = unknown || !c.lists ? [] : c.doneLabels
       // Receipt labels carry a quantity ("Eggs 6 pcs") and may be cut ("… (n more characters)"); match them the same way.
       const listed = checklists(current?.doc ?? doc).flatMap(b => b.items.map(i => i.label.trim()))
       const isListed = (label: string): boolean => { const d = label.trim(), cut = d.indexOf('… ('); return listed.some(l => d === l || d.startsWith(`${l} `) || (cut > 0 && l.startsWith(d.slice(0, cut)))) }
-      out.from = { title: c.title, done: unknown ? 0 : c.done, doneLabels, unknown, omitted: doneLabels.length > 0 && !doneLabels.some(isListed), messageId: earlier.messageId }
+      out.from = { title: c.title, done: unknown ? 0 : c.lists ? c.done : undefined, doneLabels, unknown, omitted: doneLabels.length > 0 && !doneLabels.some(isListed), messageId: earlier.messageId }
       break
     }
   }
@@ -209,19 +213,26 @@ export function cardCarryOf(list: readonly UiMessage[], messageId: string, callI
 
 /** The carried-state facts for one chat card, recomputed as the conversation changes; a string key keeps the card from
  *  re-rendering on every streamed token. */
-const memo = new WeakMap<readonly UiMessage[], Map<string, string>>()
+const memo = new WeakMap<readonly UiMessage[], RunCheck & { values: Map<string, string> }>()
 export function useCardCarry(sessionId: string | undefined, messageId: string | undefined, callId: string, doc: UIDocument | undefined): CardCarry | undefined {
   const key = useApp(s => {
     const list = sessionId && messageId && doc ? s.messagesBySession[sessionId] : undefined
-    if (!list) return ''
+    if (!list || !sessionId) return ''
+    const check = s.uiRunCheckBySession[sessionId]
+    const tailPending = check === 'pending' || !!s.runningBySession[sessionId]
+      || s.sessions.some(session => session.id === sessionId && session.busy)
+    const blocked = check === 'pending' ? undefined : check
     // Store changes elsewhere (other sessions, settings) leave this list as it was: answer from the memo.
     let known = memo.get(list)
-    if (!known) memo.set(list, known = new Map())
+    if (!known || known.tailPending !== tailPending || known.blocked !== blocked) {
+      known = { tailPending, blocked, values: new Map() }
+      memo.set(list, known)
+    }
     const id = uiStateKey(`${sessionId}:${messageId}`, callId, doc!.id) + doc!.blocks.length
-    let v = known.get(id)
+    let v = known.values.get(id)
     if (v === undefined) {
-      const carry = list.some(m => m.uiCarry) ? cardCarryOf(list, messageId!, callId, doc!, sessionId) : null
-      known.set(id, v = carry ? JSON.stringify(carry) : '')
+      const carry = list.some(m => m.uiCarry) ? cardCarryOf(list, messageId!, callId, doc!, sessionId, known) : null
+      known.values.set(id, v = carry ? JSON.stringify(carry) : '')
     }
     return v
   })
@@ -247,8 +258,8 @@ export function CarryStatusLine({ status, sessionId }: { status: CardStatus; ses
 export function CarryFromLine({ from, sessionId, revision }: { from?: CardFrom; sessionId?: string; revision?: number }): React.JSX.Element | null {
   const { t } = useI18n()
   if (revision && revision >= 2) {
-    const known = from && !from.unknown && Number.isInteger(from.done)
-    const previous = t('iui.version.previous', { n: revision - 1 })
+    const known = from && !from.unknown && typeof from.done === 'number' && Number.isInteger(from.done)
+    const previous = known ? t('iui.version.previous', { n: revision - 1 }) : t('iui.carry.back')
     return <div className="iui-carry-meta iui10-meta"><CornerDownRight size={13} />
       <span>{known ? t('iui.version.continued', { n: revision, k: from.done }) : t('iui.version.number', { n: revision })}</span>
       {sessionId && from && !from.unknown && <button type="button" className="iui-carry-link" aria-label={previous} onClick={() => jump(sessionId, from.messageId)}><ArrowUp size={12} />{previous}</button>}

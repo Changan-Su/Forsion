@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setTanguIntelligentUi } from '../amadeus/plugins/tanguSeam'
 import { HostLocaleProvider } from '../i18n'
 import { useApp } from '../stores/appStore'
-import { recordToUi } from '../tangu/store/tanguSlice'
+import { abortAllTanguRuns, recordToUi, resetTanguAuthScope } from '../tangu/store/tanguSlice'
 import '../tangu/store/standalone'
 import type { UiMessage } from '../types'
 import { EditorialMessage } from '../views/chat2/EditorialMessage'
@@ -13,6 +13,15 @@ import { IntelligentUi, NativeDocument } from './IntelligentUi'
 import { readUIState, uiStateKey } from './intelligentUiState'
 
 const effects = vi.hoisted(() => ({ add: vi.fn(), probe: vi.fn(async () => ({ status: 'absent' })), ask: vi.fn(), compose: vi.fn() }))
+const service = vi.hoisted(() => ({ start: vi.fn(), subscribe: vi.fn(), active: vi.fn(), history: vi.fn() }))
+vi.mock('../services/agentRunService', async original => ({
+  ...await original<typeof import('../services/agentRunService')>(),
+  startRun: service.start, subscribeRunEvents: service.subscribe, listActiveRuns: service.active,
+}))
+vi.mock('../services/backendService', async original => ({
+  ...await original<typeof import('../services/backendService')>(), listHistory: service.history,
+  getSessionConfig: async () => ({}), getSessionUsage: async () => ({ ctx: 0, base: 0 }),
+}))
 vi.mock('./intelligentUiCommands', () => ({
   useTodoCommandAvailability: () => ({ available: true }), probeTodos: effects.probe, addTodos: effects.add,
 }))
@@ -57,6 +66,8 @@ beforeEach(() => {
 })
 afterEach(async () => {
   await act(async () => root.unmount())
+  abortAllTanguRuns()
+  resetTanguAuthScope()
   setTanguIntelligentUi(null)
   host.remove()
   useApp.setState(initial, true)
@@ -110,6 +121,45 @@ describe('Intelligent UI version presentation', () => {
   }
   const rect = (top: number) => new DOMRect(20, top, 320, 60)
   const oldKey = uiStateKey('s:a', 'call_0', 'plan')
+  it('keeps persisted done editable until the active run ends, even with the same transcript', async () => {
+    useApp.setState({ runningBySession: { s: 'active' } })
+    await show([card('a', false), question, card('b', false)])
+    expect(host.querySelector('input')?.disabled).toBe(false)
+    expect(host.querySelector('.iui10-stub')).toBeNull()
+    const busy = { id: 's', busy: true, title: 'Plan', model_id: null, archived: false, emoji: null, agent_config: null, created_at: '', updated_at: '' }
+    await act(async () => { useApp.setState({ runningBySession: {}, sessions: [busy] }) })
+    expect(host.querySelector('input')?.disabled).toBe(false)
+    await act(async () => { useApp.setState({ sessions: [] }) })
+    expect(host.querySelector('.iui10-stub')).toBeTruthy()
+  })
+  it('keeps history editable while the run lookup is pending or failed, then accepts a successful poll', async () => {
+    let fail!: () => void
+    service.active.mockReturnValueOnce(new Promise((_, reject) => { fail = () => reject(new Error('offline')) }))
+    const persisted = (id: string) => ({ ...row, id, timestamp: id === 'a' ? 2 : 4,
+      tool_calls: [{ ...row.tool_calls[0], function: { name: 'intelligent_ui', arguments: card(id, false).toolEvents![0].arguments } }] })
+    service.history.mockResolvedValue({ messages: [persisted('a'), question, persisted('b')], failedRuns: [],
+      uiStateSeen: [{ user_message_id: 'q', cards: question.uiCarry!.cards }] })
+    useApp.setState({ activeId: 's', connState: 'ok' })
+    const loading = useApp.getState().loadSessionHistory('s')
+    await vi.waitFor(() => expect(useApp.getState().messagesBySession.s?.at(-1)?.status).toBe('done'))
+    await show(useApp.getState().messagesBySession.s)
+    expect.soft(host.querySelector('input')?.disabled).toBe(false)
+    await act(async () => { fail(); await loading })
+    expect.soft(host.querySelector('input')?.disabled).toBe(false)
+    for (const run of [{ status: 'running', assistant_message_id: null }, { status: 'aborted', assistant_message_id: 'b' }]) {
+      service.active.mockResolvedValueOnce([{ id: 'run', ...run }])
+      await act(async () => useApp.getState().pollSession('s'))
+      expect.soft(host.querySelector('input')?.disabled).toBe(false)
+    }
+    service.active.mockResolvedValueOnce([{ id: 'retry', status: 'done', assistant_message_id: 'b' }])
+    await act(async () => useApp.getState().pollSession('s'))
+    expect(host.querySelector('.iui10-stub')).toBeTruthy()
+    // A reconnect can return exactly the same rows, without triggering a transcript update.
+    resetTanguAuthScope()
+    service.active.mockRejectedValueOnce(new Error('offline'))
+    await act(async () => useApp.getState().loadSessionHistory('s'))
+    expect(host.querySelector('input')?.disabled).toBe(false)
+  })
   it.each([true, false])('folds, expands read-only and restores editing when the receipt disappears (plan=%s)', async plan => {
     const a = card('a', plan), b = card('b', plan)
     await show([a])
@@ -152,8 +202,81 @@ describe('Intelligent UI version presentation', () => {
     const receipt = { ...question.uiCarry!.cards[0], done: 0, doneLabels: [] }
     await show([a, { ...question, uiCarry: { cards: [receipt] } }, b])
     expect(host.querySelector('.iui10-meta')?.textContent).toContain('第 2 版 · 接续上一版，带入已完成 0 项')
-    await show([a, { ...question, uiCarry: { cards: [{ ...receipt, lists: 0 }] } }, b])
-    expect(host.querySelector('.iui10-meta')?.textContent).toBe('第 2 版')
+    await show([a, { ...question, uiCarry: { cards: [{ ...receipt, lists: 0 }] } }, card('b', true)])
+    expect(host.querySelector('.iui10-meta span')?.textContent).toBe('第 2 版')
+    const back = host.querySelector<HTMLButtonElement>('.iui10-meta button')
+    expect(back?.textContent).toBe('回到原计划')
+    await act(async () => back!.click())
+    expect(useApp.getState().jumpTarget).toMatchObject({ sessionId: 's', messageId: 'a' })
+  })
+  async function runCard(fresh: boolean, mode = '') {
+    const a = card('a', false), b = card('b', false)
+    const runId = fresh ? 'fresh' : 'recovered'
+    useApp.setState({ activeId: 's', connState: 'ok', messagesBySession: { s: [a] }, refreshSessions: async () => [] })
+    service.subscribe.mockImplementation((_target, _id, _receive, signal) =>
+      new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true })))
+    if (fresh) {
+      service.start.mockResolvedValue({ runId, userMessageId: 'q', assistantMessageId: 'b' })
+      expect(await useApp.getState().send('Revise', [], undefined, undefined, undefined, 's')).toBe(true)
+    } else {
+      useApp.setState({ messagesBySession: { s: [a, question, { ...b, status: 'streaming', toolEvents: [] }] } })
+      useApp.getState().subscribeRun('s', runId, 'b')
+    }
+    const receive = service.subscribe.mock.calls.at(-1)![2]
+    const rows = () => [a, question, useApp.getState().messagesBySession.s.at(-1)!]
+    useApp.setState({ messagesBySession: { s: rows() } })
+    receive({ seq: 1, type: 'token', payload: { delta: 'Before.' } })
+    if (mode === 'rewind') receive({ seq: 5, type: 'token', payload: { delta: 'After.' } })
+    if (mode === 'reconnect') service.subscribe.mock.calls.at(-1)![6]?.()
+    const { id, name, arguments: args } = b.toolEvents![0]
+    receive({ seq: 2, type: 'tool_call', payload: { id, name, arguments: args } })
+    receive({ seq: 3, type: 'tool_result', payload: { id: 'call_0', result: 'Rendered' } })
+    return { rows, finish: () => receive({ seq: 4, type: 'done', payload: { content: 'Before.' } }) }
+  }
+  it('expires an unmounted live result before reopening history', async () => {
+    const pending: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => pending.push(cb))
+    const paint = () => pending.splice(0).forEach(cb => cb(0))
+    const run = await runCard(true)
+    run.finish()
+    paint()
+    paint()
+    await show(run.rows())
+    const note = host.querySelectorAll<HTMLElement>('[data-block-id="note"]')[1]
+    const animate = vi.fn()
+    note.getBoundingClientRect = () => rect(100)
+    Object.assign(note, { animate })
+    paint()
+    expect(animate).not.toHaveBeenCalled()
+  })
+  it.each(['recovery', 'rewind', 'reconnect', 'voice'])('consumes only a real arrival once across remounts (%s)', async mode => {
+    const pending: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => pending.push(cb))
+    const run = await runCard(mode !== 'recovery', mode)
+    const draw = () => root.render(createElement(HostLocaleProvider, {
+      children: createElement(EditorialMessage, { msg: run.rows()[2],
+        voice: { on: mode === 'voice', cfg: initial.cfg, stored: null },
+        fileCtx: { cfg: initial.cfg, sessionId: 's', onOpenPreview: () => {} } as never }),
+    }))
+    const note = () => host.querySelector<HTMLElement>('[data-block-id="note"]')!
+    const animate = vi.fn()
+    const paint = () => {
+      note().getBoundingClientRect = () => rect(100)
+      Object.assign(note(), { animate })
+      pending.splice(0).forEach(cb => cb(0))
+    }
+    await act(async () => draw())
+    const inline = note()
+    expect(inline).toBeTruthy()
+    await act(async () => { run.finish(); draw() })
+    expect(host.querySelector('.iui10-meta')).toBeTruthy()
+    if (mode === 'voice') expect(note()).not.toBe(inline)
+    paint()
+    expect(animate).toHaveBeenCalledTimes(mode === 'voice' ? 1 : 0)
+    await act(async () => root.render(null))
+    await act(async () => draw())
+    paint()
+    expect(animate).toHaveBeenCalledTimes(mode === 'voice' ? 1 : 0)
   })
   it.each([true, false])('flashes visible changes only on live completion, never on reopen (reduced=%s)', async calm => {
     const a = card('a', false), b = card('b', false)
@@ -164,7 +287,8 @@ describe('Intelligent UI version presentation', () => {
     vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => pending.push(cb))
     const paint = () => pending.splice(0).forEach(cb => cb(0))
     // A successful tool result before the answer has finished must not consume the flash.
-    await show([a, question, { ...b, status: 'streaming' }])
+    const run = await runCard(true)
+    await show(run.rows())
     const [old, current] = host.querySelectorAll<HTMLElement>('.intelligent-ui')
     host.className = 't2-stream'
     host.getBoundingClientRect = () => new DOMRect(0, 50, 400, 200)
@@ -179,7 +303,8 @@ describe('Intelligent UI version presentation', () => {
     }
     paint()
     expect(visible).not.toHaveBeenCalled()
-    await show([a, question, b])
+    await act(async () => run.finish())
+    await show(run.rows())
     paint()
     expect(old.querySelector('.iui10-body')?.hasAttribute('data-instant')).toBe(calm)
     expect(visible).toHaveBeenCalledTimes(1)

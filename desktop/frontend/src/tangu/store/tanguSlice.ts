@@ -9,6 +9,7 @@
 import { useChildChat } from '../../stores/childChatStore'
 import { readGroupSpeech, splitDoneMark } from '../../../../../tangu-agent/src/contracts/groupSpeech'
 import { createRunEventBatch } from './runEventBatch'
+import { publishUIArrivals, uiArrivalKey } from './intelligentUiArrivals'
 import type { ProjectSettings, AgentConfig, AgentRunEvent, Attachment, CtxInfo, FailedRunRecord, UIStateSeenRecord, ModelsResponse, NormalAgentDef, MsgSeg, SessionRecord, SketchItem, SubChat, TanguDesktopConfig, TodoItem, ToolEvent, UiMessage, WorkspaceDescriptor, StoredDesktopConfig, TeamDef, ThinkingLevel } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { clearDeviceSticky, noteDeviceRefusal } from '../../services/deviceMarks' // P1-K7a
 import { tanguDelegatedAdmin } from '../delegatedRole'
@@ -1250,7 +1251,7 @@ function restoreReply(saved: UiMessage, local?: UiMessage): UiMessage {
   }
 }
 
-function mergeHistory(sid: string, reply: HistoryReply, previous?: api.ChatPage): void {
+function mergeHistory(sid: string, reply: HistoryReply, previous?: api.ChatPage, awaitingRuns = false): void {
   store.set(s => {
     const existing = s.messagesBySession[sid] || []
     const removed = new Set(reply.page?.removed)
@@ -1272,7 +1273,11 @@ function mergeHistory(sid: string, reply: HistoryReply, previous?: api.ChatPage)
     }
     const merged = reconcileHistory([...byId.values()], reply, s, sid)
     if (merged.length === existing.length && merged.every((m, i) => existing[i] === m)) return s
-    return { messagesBySession: { ...s.messagesBySession, [sid]: merged } }
+    // Persisted tool results can precede the run's terminal event. Publish the guard with
+    // the new rows, without delaying history or making an unchanged poll unfold old cards.
+    const pending = awaitingRuns && !s.runningBySession[sid] && merged.some(m => m.uiCarry?.cards.length)
+    return { messagesBySession: { ...s.messagesBySession, [sid]: merged },
+      ...(pending ? { uiRunCheckBySession: { ...s.uiRunCheckBySession, [sid]: 'pending' as const } } : {}) }
   })
 }
 
@@ -1291,6 +1296,19 @@ function recoverActiveRuns(sid: string, active: Awaited<ReturnType<typeof listAc
     })
     store.get().subscribeRun(sid, run.id, id)
   }
+  // Active rows are now streaming. Keep any contrary terminal evidence even if the
+  // history projection itself says done (e.g. a tool result persisted before a stop).
+  const unresolved = active.some(r => !r.assistant_message_id && !['done', 'failed', 'aborted', 'interrupted'].includes(r.status))
+  const blocked = active.flatMap(r => r.assistant_message_id && !['running', 'queued', 'done'].includes(r.status) ? [r.assistant_message_id] : [])
+  const check = unresolved ? 'pending' : blocked.length ? blocked : undefined
+  store.set(s => {
+    const prev = s.uiRunCheckBySession[sid]
+    if (prev === check || (Array.isArray(prev) && Array.isArray(check) && prev.length === check.length && prev.every((id, i) => id === check[i]))) return s
+    const next = { ...s.uiRunCheckBySession }
+    if (check) next[sid] = check
+    else delete next[sid]
+    return { uiRunCheckBySession: next }
+  })
 }
 
 function sessionTargetScope(target: EngineTarget): string {
@@ -1430,8 +1448,8 @@ export interface TanguState {
   activeSpecial: SpecialKind | null
   pushNotice(text: string): void
   patchMessage(sessionId: string, messageId: string, fn: (m: UiMessage) => UiMessage): void
-  reduceEvent(sessionId: string, runId: string, assistantRef: { current: string }, ev: AgentRunEvent): void
-  subscribeRun(sessionId: string, runId: string, assistantId: string): void
+  reduceEvent(sessionId: string, runId: string, assistantRef: { current: string; liveCards?: Set<string> }, ev: AgentRunEvent): void
+  subscribeRun(sessionId: string, runId: string, assistantId: string, fresh?: boolean): void
   refreshSessions(c: TanguDesktopConfig): Promise<SessionRecord[]>
   refreshCloudProjects(c: TanguDesktopConfig): Promise<void>
   /** 新建云端 Project 并选为 new chat 目标。 */
@@ -1441,6 +1459,8 @@ export interface TanguState {
   refreshAgents(): void
   /** 历史拉取在途(按会话):ChatView 据此显示会话骨架屏而非空状态(module 级 loadedHistory 不响应式)。 */
   historyLoading: Record<string, boolean>
+  /** A pending run lookup guards the history tail. Known unsuccessful replies are guarded by id. */
+  uiRunCheckBySession: Record<string, 'pending' | readonly string[] | undefined>
   loadSessionHistory(sessionId: string): Promise<void>
   historyTail(sessionId: string): api.ChatPage | undefined
   readTranscriptPage(sessionId: string, cursor: api.ChatPageCursor): Promise<TranscriptPage>
@@ -1674,6 +1694,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
   filePreview: null,
   messagesBySession: {},
   historyLoading: {},
+  uiRunCheckBySession: {},
   configBySession: {},
   // 上次各会话展示的内容随快照复活("上次展示的东西还展示着");直播格是瞬态,不在快照里
   deskBySession: typeof localStorage !== 'undefined' ? unpackDeskMap(localStorage.getItem(DESK_PERSIST_KEY)) : {},
@@ -1858,9 +1879,12 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         if (!pl.isError) get().deskAutoShow(sessionId, String(pl.id)) // 成功:磁盘真身顶格(覆盖直播格)
         // 插件结果卡片声明落点 desk 的:直播到达这一刻进 Desk 一次(按需加载:卡片模块拉着插件宿主,store 不静态引它)
         if (!pl.isError && !pl.parked) void import('../../components/PluginToolCard').then((m) => m.placeLiveToolCard(sessionId, String(pl.id))).catch(() => {})
+        const call = list.find((m) => m.id === owner)?.toolEvents?.find((tt) => tt.id === pl.id)
+        if (call?.name === 'intelligent_ui' && !call.done && !pl.isError && !pl.parked) {
+          assistantRef.liveCards?.add(uiArrivalKey(sessionId, owner, call.id))
+        }
         // 动过小组件的工具回来 → 卡片区 / 仪表盘 / 主页上同一张原件重读
-        const toolName = list.find((m) => m.id === owner)?.toolEvents?.find((tt) => tt.id === pl.id)?.name
-        if (!pl.isError) void import('../../services/widgetClient').then((m) => m.noteToolResult(toolName)).catch(() => {})
+        if (!pl.isError) void import('../../services/widgetClient').then((m) => m.noteToolResult(call?.name)).catch(() => {})
         get().deskLiveClear(sessionId, String(pl.id)) // 失败/未切换成功的直播格残留在此清场(成功路径上是 no-op)
         break
       }
@@ -2270,6 +2294,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         break
       }
       case 'done':
+        if (assistantRef.liveCards && !pl.refused) publishUIArrivals(assistantRef.liveCards)
         clearEngineNotices(set, sessionId)
         set((s) => ({ messagesBySession: { ...s.messagesBySession, [sessionId]: (s.messagesBySession[sessionId] || []).map((m) =>
           m.compaction?.runId === runId && m.compaction.status === 'running'
@@ -2593,14 +2618,18 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     }
   },
 
-  subscribeRun: (sessionId, runId, assistantId) => {
+  subscribeRun: (sessionId, runId, assistantId, fresh = false) => {
     if (subscribedRuns.has(runId)) return
     subscribedRuns.add(runId)
     clearSuggestion(sessionId) // 输入建议只活到下一轮起跑;在这里作废,不看这个会话的输入框此刻挂没挂着
     cancelQuotaReminder(sessionId) // 这个会话又跑了一轮(重试 / 接着聊 / 别的窗口发的):「到时提醒我」挂的那一轮已不是最后失败的那轮
     const ac = new AbortController()
     runAborts.set(runId, ac)
-    const assistantRef = { current: assistantId }
+    // Reattaching to an existing run starts at seq 0. A resumed stream has no
+    // reliable live boundary either, even when transport deduplication hides the rewind.
+    const assistantRef = { current: assistantId, liveCards: fresh ? new Set<string>() : undefined }
+    const replay = () => { assistantRef.liveCards = undefined }
+    let lastSeq = 0
     const events = createRunEventBatch((ev) => get().reduceEvent(sessionId, runId, assistantRef, ev))
     const closeEvents = () => events.close()
     ac.signal.addEventListener('abort', closeEvents, { once: true })
@@ -2714,11 +2743,15 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       endRun(set, get, sessionId, runId)
     }
     runWatchdogs.set(runId, setInterval(() => { void recoverSnapshot() }, watchdogMs))
-    void subscribeRunEvents(targetForSession(sessionId), runId, events.push, ac.signal, () => recoverSnapshot(true), () => {
+    void subscribeRunEvents(targetForSession(sessionId), runId, ev => {
+      if (!Number.isSafeInteger(ev.seq) || ev.seq <= lastSeq) replay()
+      lastSeq = ev.seq
+      events.push(ev)
+    }, ac.signal, () => recoverSnapshot(true), () => {
       // Defer even an in-flight watchdog poll for one interval. A stalled transport still has a backstop.
       sawGap = true
       replayUntil = Date.now() + watchdogMs
-    })
+    }, replay)
       .catch((e) => {
         events.flush() // buffered output precedes transport failure, just as it precedes an SSE error
         if (get().runningBySession[sessionId] !== runId || stoppedRuns.has(runId)) return
@@ -2925,12 +2958,17 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     let landed!: () => void
     const inflight = new Promise<void>((r) => { landed = r })
     historyInflight.set(sessionId, inflight)
-    set((s) => ({ historyLoading: { ...s.historyLoading, [sessionId]: true } }))
+    // The same rows can be returned on reconnect. Start the run check independently
+    // of whether mergeHistory replaces any messages. A failed lookup remains pending.
+    set((s) => ({
+      historyLoading: { ...s.historyLoading, [sessionId]: true },
+      uiRunCheckBySession: { ...s.uiRunCheckBySession, [sessionId]: 'pending' as const },
+    }))
     try {
       const target = targetForSession(sessionId)
       const scope = historyConnectionKey(target)
       const configRead = api.getSessionConfig(target, sessionId).catch(() => ({} as AgentConfig))
-      const runsRead = listActiveRuns(target, sessionId).catch(() => [])
+      const runsRead = listActiveRuns(target, sessionId).catch(() => undefined)
       const reply = await readTail(sessionId, target)
       if (generation !== host.authGen() || historyInflight.get(sessionId) !== inflight) return
       if (!reply || scope !== historyConnectionKey(targetForSession(sessionId))) { loadedHistory.delete(sessionId); return }
@@ -2965,7 +3003,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         })
         .catch(() => {})
       await Promise.all([applyConfig, runsRead.then(active => {
-        if (stillOpen()) recoverActiveRuns(sessionId, active)
+        if (stillOpen() && active) recoverActiveRuns(sessionId, active)
       })])
     } catch (e: any) {
       if (generation !== host.authGen() || historyInflight.get(sessionId) !== inflight) return
@@ -3015,11 +3053,15 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     const key = JSON.stringify([scope, sessionId])
     const runKey = JSON.stringify([targetScope, sessionId])
     let runs: Promise<void> | undefined
+    let runsChecked = false
     if (!pollingRuns.has(runKey)) {
       pollingRuns.add(runKey)
       runs = listActiveRuns(target, sessionId).then(active => {
         if (get().activeId === sessionId && !get().runningBySession[sessionId]
-          && targetScope === sessionTargetScope(targetForSession(sessionId))) recoverActiveRuns(sessionId, active)
+          && targetScope === sessionTargetScope(targetForSession(sessionId))) {
+          recoverActiveRuns(sessionId, active)
+          runsChecked = true
+        }
       }).catch(() => { /* retry on the next poll */ }).finally(() => { pollingRuns.delete(runKey) })
     }
     if ((web && document.visibilityState === 'hidden') || historyInflight.has(sessionId) || pollingHistory.has(key)) {
@@ -3059,10 +3101,10 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
             if (!part.page.newer || next === afterId || part.page.ids.includes(reply.page.ids[0])) break
             afterId = next
           }
-          for (const part of bridge) mergeHistory(sessionId, part)
+          for (const part of bridge) mergeHistory(sessionId, part, undefined, !runsChecked)
         }
         if (reply.page) tailPages.set(sessionId, reply.page)
-        mergeHistory(sessionId, reply, reply.page ? previous : undefined)
+        mergeHistory(sessionId, reply, reply.page ? previous : undefined, !runsChecked)
         if (conditional) webHistoryValidator = reply.etag ? { key, etag: reply.etag } : undefined
       }
     } catch { /* retry on the next poll */ } finally {
@@ -3904,7 +3946,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
           { id: r.assistantMessageId, role: 'assistant', content: '', status: 'streaming', timestamp: sentAt + 1, ...stamp },
         ] },
       }))
-      get().subscribeRun(sessionId, r.runId, r.assistantMessageId)
+      get().subscribeRun(sessionId, r.runId, r.assistantMessageId, true)
       set((s) => ({ usageBySession: { ...s.usageBySession, [sessionId]: { ctx: s.usageBySession[sessionId]?.ctx || 0, base: s.usageBySession[sessionId]?.base || 0, live: 0 } } }))
       const sess = get().sessions.find((s) => s.id === sessionId)
       if (sess && (!sess.title || sess.title === 'New Chat') && !sess.agent_config?.soloAgentSlug) void get().renameSession(sessionId, text.slice(0, 30), true) // 私聊没起过题时显示 Agent 名(soloSessionTitle)
@@ -4727,6 +4769,7 @@ function endRun(set: (fn: (s: AppState) => Partial<AppState>) => void, get: () =
     const rs = s.runStatsBySession[sessionId]
     return {
       runningBySession: next,
+      ...(s.uiRunCheckBySession[sessionId] === 'pending' ? { uiRunCheckBySession: { ...s.uiRunCheckBySession, [sessionId]: undefined } } : {}),
       // Poll/confirmed stop can finish without an SSE terminal. Retire the pending action too.
       ...((s.messagesBySession[sessionId] || []).some(m => m.compaction?.runId === runId && m.compaction.status === 'running') ? {
         messagesBySession: { ...s.messagesBySession, [sessionId]: s.messagesBySession[sessionId].map(m =>

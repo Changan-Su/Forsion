@@ -487,9 +487,12 @@ export async function subscribeRunEvents(
   onGap?: () => Promise<void | false>,
   /** Give the first cursor replay precedence over an independent watchdog. */
   onReplay?: () => void,
+  /** Notify live-only effects before a retry can deliver buffered events. */
+  onReconnect?: () => void,
 ): Promise<void> {
   const unit = t.via === 'unit'
   let lastSeq = 0, gaps = 0
+  let firstConnection = true
   let failures = 0
   const MAX = 6
   /** unit 离线类:记健康、等恢复。中止 → 返回 false(调用方退出);终局 → 抛。 */
@@ -510,6 +513,8 @@ export async function subscribeRunEvents(
 
   while (true) {
     if (signal?.aborted) return
+    if (!firstConnection) onReconnect?.()
+    firstConnection = false
     let res: Response
     try {
       res = await engineRequest(
