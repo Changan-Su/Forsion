@@ -575,6 +575,7 @@
     "check:permissions": "node scripts/permissions.check.cjs",
     "check:mininative": "node scripts/mini-auto.check.cjs --native-helper",
     "e2e:notemove:handoff": "node scripts/note-move-handoff.e2e.cjs",
+    "e2e:humanhost": "HUMAN_HOST_E2E=1 vitest run electron/humanHost.e2e.test.ts",
     "e2e:contentsync": "GENESIS_DESKTOP=. node scripts/content-sync.e2e.cjs",
     "e2e:syncrelease": "node scripts/sync-release.e2e.cjs --all",
     "test:security-deps": "node --test scripts/dependency-security.test.cjs build/runtime-policy.test.cjs scripts/release-security.test.cjs",

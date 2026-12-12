@@ -356,7 +356,7 @@ export function readOfflineContentOwns(memoryBase:string,identity:string):Conten
   return contentOwnsOf(state.accounts?.[scope])
 }
 
-interface ContentSyncOwnershipHost {
+export interface ContentSyncOwnershipHost {
   accountId(): string | null
   ensureBackend(): Promise<void>
   backendStatus(): { state: string; url: string | null }
