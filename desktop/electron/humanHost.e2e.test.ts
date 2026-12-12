@@ -99,11 +99,11 @@ async function startEngine(creds: { cloudUrl: string; token: string }) {
 }
 
 it.skipIf(process.env.HUMAN_HOST_E2E !== '1').each([
-  { scenario: 'no V2', hasV2: false, resume: false },
-  { scenario: 'pre-existing V2 with mirror keep', hasV2: true, resume: false },
-  { scenario: 'resume after handover on the previous host', hasV2: true, resume: true },
-])('migrates the legacy Human library through Genesis and the engine ($scenario)', async ({ hasV2, resume }) => {
-  vi.resetModules() // Each migration has its own home, config cache and engine.
+  { scenario: 'migrates without V2', hasV2: false, release: false },
+  { scenario: 'migrates with pre-existing V2 and mirror keep', hasV2: true, release: false },
+  { scenario: 'releases a legacy claim without migration and exposes a newly registered root', hasV2: true, release: true },
+])('legacy Human library through Genesis and the engine ($scenario)', async ({ hasV2, release }) => {
+  vi.resetModules() // Each scenario has its own home, config cache and engine.
   const temp = realpathSync(mkdtempSync(join(tmpdir(), 'human-host-')))
   onTestFinished(() => {
     vi.restoreAllMocks()
@@ -143,7 +143,8 @@ it.skipIf(process.env.HUMAN_HOST_E2E !== '1').each([
   const scope = cloudAccountScope(origin, forsionTokenUserId(token)!)
   writeFileSync(join(data, 'agents/agent-one/config.toml'), 'name = "Test agent"\n')
   setAgentSyncPermission('agent-one', scope, true, true)
-  await cfg.writeConfig({ cloudSync: { enabled: true, vaultId: 'test-vault' }, entrySync: [{ vaultRoot: entry, cloudName: 'Notes', entries: [] }] })
+  const entrySync = [{ vaultRoot: entry, cloudName: 'Notes', entries: [] }]
+  await cfg.writeConfig({ cloudSync: { enabled: true, vaultId: 'test-vault' }, entrySync: release ? [] : entrySync })
   const other = join(temp, 'v2-entry')
   const stored = hasV2 ? { entryRoots: [other], mirror: 'keep' as const, human: 'engine' as const } : null
   if (stored) {
@@ -165,11 +166,11 @@ it.skipIf(process.env.HUMAN_HOST_E2E !== '1').each([
   const { createSyncTargets } = await import('./syncTargets')
   const { readMaskedAmadeusConfig } = await import('./contentSyncHost')
   const legacy = await import('./legacySyncOwnership')
-  // Reproduce the old get and bump preference for stored V2 without changing the mask or the ledger.
-  const synthesize = legacy.legacySyncOwnership
-  const oldHost = resume || (hasV2 && negative === 'skip-fold')
-    ? vi.spyOn(legacy, 'legacySyncOwnership').mockImplementation((roots, v2) => v2 ?? synthesize(roots))
-    : undefined
+  if (hasV2 && negative === 'skip-fold') {
+    // Reproduce the old get and bump preference for stored V2 without changing the mask or the ledger.
+    const synthesize = legacy.legacySyncOwnership
+    vi.spyOn(legacy, 'legacySyncOwnership').mockImplementation((roots, v2) => v2 ?? synthesize(roots))
+  }
   const masked = () => readMaskedAmadeusConfig({
     readConfig: cfg.readConfig, looseReadFailed: cfg.looseConfigReadFailed,
     readV2: cfg.readSyncOwnershipV2, legacyOwned: legacy.contentSyncOwnedStrict,
@@ -184,13 +185,26 @@ it.skipIf(process.env.HUMAN_HOST_E2E !== '1').each([
     ensureBackend: async () => { throw Error('Unexpected restart') }, loadConfig: async () => ({ mode: 'managed' }),
     stopSync: () => undefined, restartSync: () => undefined, trash: async () => { throw Error('Unexpected trash') },
   })
+  if (release) {
+    expect(legacy.contentSyncOwnedStrict(account)).toBe(true)
+    await cfg.writeConfig({ entrySync })
+  }
   const before = await masked()
   expect(contentSyncOwnership(scope)).toEqual({ human: false, agents: false })
   expect(before).toMatchObject({ cloudSync: { enabled: false }, entrySync: [] })
   expect(await cfg.readSyncOwnershipV2(account)).toEqual(stored)
   const claim = await sync.ownership.get(account)
   const roots = hasV2 ? [entry, other].sort() : [entry]
-  expect.soft(claim, 'effective ownership before handover').toEqual(resume ? stored : { entryRoots: roots, mirror: 'off', human: hasV2 ? 'engine' : 'content' })
+  expect.soft(claim, 'effective ownership while claimed').toEqual({ entryRoots: roots, mirror: 'off', human: hasV2 ? 'engine' : 'content' })
+  expect(await cfg.readSyncOwnershipV2(account), 'get must leave V2 unchanged').toEqual(stored)
+  if (release) {
+    const file = fixture.legacyFile(home, account)
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(read(file)), owned: false }))
+    expect(await sync.ownership.get(account)).toEqual(stored)
+    expect(await masked()).toMatchObject({ cloudSync: { enabled: true, vaultId: 'test-vault' }, entrySync })
+    expect(contentSyncOwnership(scope)).toEqual({ human: false, agents: false })
+    return
+  }
   const generation = (claim.humanGeneration ?? 0) + 1
   const expected = { entryRoots: roots, mirror: 'off', human: 'content', humanGeneration: generation }
   const consent = vi.spyOn(sync.agentFiles, 'humanConsent')
@@ -199,13 +213,10 @@ it.skipIf(process.env.HUMAN_HOST_E2E !== '1').each([
     // Only the bump reads .owned during handover. Leave discovery and the ledger itself intact.
     if (!hasV2 && negative === 'ignore-owned') vi.spyOn(legacy, 'contentSyncOwnedStrict').mockReturnValueOnce(false)
     const receipt = await handover(id)
-    // A later get can repair a bad bump, so inspect the raw record before Extend validates the receipt.
-    if (!resume) {
-      expect.soft(legacy.contentSyncOwnedStrict(account)).toBe(true)
-      expect.soft(await masked(), 'old-sync mask at handover').toEqual(before)
-      expect.soft(await cfg.readSyncOwnershipV2(account), 'persisted mask at handover').toEqual(expected)
-    }
-    if (resume || negative !== 'drop-drained') return receipt
+    expect.soft(legacy.contentSyncOwnedStrict(account)).toBe(true)
+    expect.soft(await masked(), 'old-sync mask at handover').toEqual(before)
+    expect.soft(await cfg.readSyncOwnershipV2(account), 'persisted mask at handover').toEqual(expected)
+    if (negative !== 'drop-drained') return receipt
     const damaged = { ...receipt }
     Reflect.deleteProperty(damaged, 'drained')
     return damaged
@@ -238,36 +249,10 @@ it.skipIf(process.env.HUMAN_HOST_E2E !== '1').each([
   // Keep unrelated vault discovery and heartbeats offline, as in Extend's journeys.
   const offline = async () => { throw Object.assign(Error('offline'), { status: 0 }) }
   const api = { snapshot: () => ({ account, api }), libraries: offline, libraryList: offline, devices: async () => [], putDevice: async () => {} }
-  const boot = (humanCrash: (at: string) => Promise<void>) => registerVaultSync(host, {
-    api: () => api, watch: false, startDelayMs: 1e9, heartbeatMs: 1e9, humanCrash,
+  const rt = registerVaultSync(host, {
+    api: () => api, watch: false, startDelayMs: 1e9, heartbeatMs: 1e9,
+    humanCrash: (at: string) => at === 'copy-state' ? writeSettings() : undefined,
   })
-  if (resume) {
-    const interrupted = boot(async at => { if (at === 'copy-state') throw Error('interrupted after handover') })
-    try {
-      await interrupted.started
-      const { migration } = await fixture.readSide({ kindsFile })
-      expect(migration.steps).toContainEqual(expect.objectContaining({ name: 'handover', done: true }))
-      expect(migration.steps.at(-1)).toMatchObject({ name: 'freeze', done: false })
-      expect(legacy.contentSyncOwnedStrict(account)).toBe(true)
-      expect(await cfg.readSyncOwnershipV2(account)).toEqual({ ...stored, human: 'content', humanGeneration: generation })
-    } finally { await interrupted.close() }
-    oldHost!.mockRestore()
-    handover.mockClear()
-    // Inspect the move itself. A later cold-start ownership check can request another handover.
-    const atMove = vi.fn(async () => ({
-      handovers: handover.mock.calls.length, ownership: await cfg.readSyncOwnershipV2(account), mask: await masked(),
-    }))
-    const resumed = boot(async at => { if (at === 'legacy-renamed') await atMove() })
-    try {
-      await resumed.started
-      expect(atMove).toHaveBeenCalledOnce()
-      expect(await atMove.mock.results[0].value).toEqual({ handovers: 0, ownership: expected, mask: before })
-      expect(existsSync(fixture.legacyFile(home, account))).toBe(false)
-      expect(await masked()).toEqual(before)
-    } finally { await resumed.close() }
-    return
-  }
-  const rt = boot(async at => { if (at === 'copy-state') await writeSettings() })
   try {
     await rt.started
     const cloudInvoke = (name: string, ...args: unknown[]) => handlers.get(name)!({}, ...args)
