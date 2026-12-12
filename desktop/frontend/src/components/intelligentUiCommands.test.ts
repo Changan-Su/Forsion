@@ -7,6 +7,10 @@
  * Negative controls (run 12-11, one change at a time): the "already there" check inside the mutate function removed → the
  * repeat, superset repeat, double click, CAS replay and both retry tests go red (the counts taken outside are a report, not a
  * guard); addTodos answering success without waiting for the write → every test that reads the engine after success goes red.
+ * Desktop pin (run 12-12): saving the pin only after the rows are confirmed (instead of before writing them) → "an unconfirmed
+ * first write keeps the pin" goes red (the retry follows the new star); writing a pinned vault table through the ordinary
+ * mutate queue instead of the bound write → the rename, delete, unconfirmed-first-write and nothing-handed-over tests go red.
+ * The api mock's bound CAS follows the main process contract (ipc.dbTableIdentity.test covers the real one).
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { createHash } from 'node:crypto'
@@ -41,16 +45,38 @@ const disk: Record<string, { data: DbFile; version: number }> = {}
 const readDatabase = vi.fn(async (p: string) => (disk[p]
   ? { status: 'ok' as const, path: p, data: structuredClone(disk[p].data), version: `v${disk[p].version}` }
   : { status: 'missing' as const }))
-const writeDatabaseCas = vi.fn(async (p: string, data: DbFile, version: string) => {
+type CasOpts = { table?: string; claim?: boolean }
+type CasOut = { ok: boolean; version: string; table?: 'missing' | 'mismatch' | 'unreadable' }
+/** Same contract as the main process (vaultHandlers boundDbWriteCas): a bound write checks the file is there and is that table
+ *  (claim: or untagged), then the version; it never creates a file. An ordinary CAS creates a missing file, as before. */
+const casDisk = (p: string, data: DbFile, version: string, opts?: CasOpts): CasOut => {
   const cur = disk[p]
+  if (opts?.table) {
+    if (data.tableId !== opts.table) return { ok: false, version: '', table: 'mismatch' }
+    if (!cur) return { ok: false, version: '', table: 'missing' }
+    const id = cur.data.tableId
+    if (opts.claim ? id !== undefined && id !== opts.table : id !== opts.table) return { ok: false, version: `v${cur.version}`, table: 'mismatch' }
+  }
   if (cur && `v${cur.version}` !== version) return { ok: false, version: `v${cur.version}` }
   disk[p] = { data: structuredClone(data), version: (cur?.version ?? 0) + 1 }
   return { ok: true, version: `v${disk[p].version}` }
+}
+let casImpl: ((p: string, data: DbFile, version: string, opts?: CasOpts) => Promise<CasOut>) | null = null
+const writeDatabaseCas = vi.fn(async (p: string, data: DbFile, version: string, opts?: CasOpts) => (casImpl ? casImpl(p, data, version, opts) : casDisk(p, data, version, opts)))
+let findImpl: ((id: string, hint?: string) => Promise<unknown>) | null = null
+const findDatabaseByTableId = vi.fn(async (id: string, hint?: string) => {
+  if (findImpl) return findImpl(id, hint)
+  const hits = Object.keys(disk).filter((p) => disk[p].data.tableId === id)
+  if (hint && hits.includes(hint)) return { status: 'found', path: hint }
+  return hits.length === 1 ? { status: 'found', path: hits[0] } : hits.length ? { status: 'ambiguous' } : { status: 'none' }
 })
+/** false = an online-vault style bridge: three-argument CAS, no lookup by table id. */
+let boundWrites = true
 vi.mock('../amadeus/api', () => ({
   amadeus: {
     readDatabase: (p: string) => readDatabase(p),
-    writeDatabaseCas: (p: string, d: DbFile, v: string) => writeDatabaseCas(p, d, v),
+    writeDatabaseCas: (p: string, d: DbFile, v: string, o?: CasOpts) => writeDatabaseCas(p, d, v, boundWrites ? o : undefined),
+    get findDatabaseByTableId() { return boundWrites ? (id: string, hint?: string) => findDatabaseByTableId(id, hint) : undefined },
     writeDatabase: async () => { throw new Error('unconditional write not expected') },
     onDbExternalChange: undefined,
   },
@@ -59,7 +85,7 @@ vi.mock('../amadeus/store/automationKick', () => ({ kickAutomation: () => {}, se
 vi.mock('../amadeusPlugins', () => ({ ensureAmadeusReady: () => {} }))
 
 const { useDbStore } = await import('../amadeus/store/dbStore')
-const { usePageStore } = await import('../amadeus/store/pageStore')
+const { usePageStore, remapScopePaths } = await import('../amadeus/store/pageStore')
 const { useCalendarConfig } = await import('../amadeus/store/calendarConfigStore')
 const { fmtStamp, startOfDay } = await import('../views/calendar/dateUtils')
 const { addTodos, probeTodos, todoRowId, todoCommandAvailable } = await import('./intelligentUiCommands')
@@ -79,6 +105,8 @@ const expectedId = (identity: string, item: string): string => `iui-${createHash
 beforeEach(() => {
   vi.clearAllMocks()
   human = calendar(); humanVersion = 'h1'; humanMissing = null; humanWriteImpl = null
+  casImpl = null; findImpl = null; boundWrites = true
+  localStorage.clear() // every test uses the same card identity and vault: pins must not leak between tests
   for (const k of Object.keys(disk)) delete disk[k]
   // A gen bump also retires queued writes, save timers and in-flight writes left by the previous test.
   useDbStore.setState((s) => ({ entries: {}, gen: s.gen + 1 }))
@@ -175,11 +203,14 @@ describe('addTodos', () => {
     expect(r).toMatchObject({ added: 0, kept: 3 }) // counted on the replay that reached the disk, not on this window's stale copy
   })
 
-  it('answers unknown, not none, when asked about a calendar the default no longer points at', async () => {
+  it('without a pin, answers unknown, not none, about a calendar the default does not point at; a pinned card answers about its pin', async () => {
+    // A card never pressed on this build: the path it kept from an earlier write is not the default → unknown.
+    expect(await probeTodos({ identity: `${ID}-old`, itemIds: ITEMS.map((i) => i.id), path: 'Other.db' })).toEqual({ status: 'unknown' })
     const r = await addTodos({ identity: ID, items: ITEMS })
     expect(r.status).toBe('success')
     expect(await probeTodos({ identity: ID, itemIds: ITEMS.map((i) => i.id), path: H })).toMatchObject({ status: 'found', found: 3 })
-    expect(await probeTodos({ identity: ID, itemIds: ITEMS.map((i) => i.id), path: 'Other.db' })).toEqual({ status: 'unknown' })
+    // Pressed here: the pin decides, the kept path is moot.
+    expect(await probeTodos({ identity: ID, itemIds: ITEMS.map((i) => i.id), path: 'Other.db' })).toMatchObject({ status: 'found', found: 3, target: { path: H } })
   })
 
   it('strips control, zero-width and bidi characters from model-written labels', async () => {
@@ -238,6 +269,7 @@ describe('addTodos', () => {
     const r = await addTodos({ identity: ID, items: ITEMS, date: '2026-12-20' })
     expect(r).toEqual({ status: 'success', added: 3, kept: 0, target: { path: 'Work.db', name: 'Work' } })
     expect(disk['Work.db'].data.rows.map((x) => [x.cells.n, x.cells.d])).toEqual([['Old', '2026-12-01'], ['Buy milk', '2026-12-20'], ['Call mom', '2026-12-20'], ['Book flights', '2026-12-20']])
+    expect(disk['Work.db'].data.tableId).toMatch(/\S/) // tagged before the rows went in
     expect(humanWrite).not.toHaveBeenCalled()
     expect(await probeTodos({ identity: ID, itemIds: ['a', 'b', 'c'] })).toMatchObject({ status: 'found', found: 3, target: { path: 'Work.db' } })
   })
@@ -245,19 +277,33 @@ describe('addTodos', () => {
 
 describe('addTodos keeps to one calendar (Codex review)', () => {
   const todoTable = (): DbFile => table('Todo', [{ id: 'n', name: 'Name', type: 'text' }, { id: 'd', name: 'Date', type: 'calendarDate' }, { id: 'k', name: 'Done', type: 'checkbox' }])
-  it('uses the current desktop star on each confirmed press and replays a file CAS conflict', async () => {
+  it('a pressed card keeps writing to My calendar after the star moves to a vault table', async () => {
     const input = { identity: ID, items: ITEMS }
     expect(await addTodos(input)).toMatchObject({ status: 'success', target: { path: H } })
     disk['Work.db'] = { data: todoTable(), version: 1 }
     usePageStore.setState({ files: ['Work.db'] })
     useCalendarConfig.setState({ byVault: { '/V': { colors: {}, hidden: [], defaultDbPath: 'Work.db', members: {} } } })
+    expect(await addTodos(input)).toMatchObject({ status: 'success', added: 0, kept: 3, target: { path: H } })
+    expect(writeDatabaseCas).not.toHaveBeenCalled()
+    expect(disk['Work.db'].data.rows).toHaveLength(1)
+    expect(human.rows).toHaveLength(3)
+  })
+  it('a first press on a vault table replays its CAS conflicts: tag, then rows, and keeps what another writer changed', async () => {
+    disk['Work.db'] = { data: todoTable(), version: 1 }
+    usePageStore.setState({ files: ['Work.db'] })
+    useCalendarConfig.setState({ byVault: { '/V': { colors: {}, hidden: [], defaultDbPath: 'Work.db', members: {} } } })
     await useDbStore.getState().load('Work.db', 'Work.db')
-    disk['Work.db'].data.rows[0].cells.n = 'Edited'
-    disk['Work.db'].version++
-    expect(await addTodos(input)).toMatchObject({ status: 'success', added: 3, target: { path: 'Work.db' } })
-    expect(writeDatabaseCas).toHaveBeenCalledTimes(2)
-    expect(disk['Work.db'].data.rows[0].cells.n).toBe('Edited')
-    expect(ids(disk['Work.db'].data.rows).slice(1)).toEqual(ids(human.rows))
+    // Another writer gets in before each of our writes (the tag and the rows): both go back, re-read, replay.
+    let raced = 0
+    casImpl = async (p, data, version, opts) => {
+      if (raced < 2) { raced++; disk[p].data.rows[0].cells.n = `Edited ${raced}`; disk[p].version++ }
+      return casDisk(p, data, version, opts)
+    }
+    expect(await addTodos({ identity: ID, items: ITEMS })).toMatchObject({ status: 'success', added: 3, target: { path: 'Work.db' } })
+    expect(writeDatabaseCas).toHaveBeenCalledTimes(4) // claim: conflict + ok; rows: conflict + ok
+    expect(Object.keys(localStorage).filter((k) => k.startsWith('forsion_iui_todo_pin:'))).toHaveLength(1) // the pin stays
+    expect(disk['Work.db'].data.rows[0].cells.n).toBe('Edited 2')
+    expect(ids(disk['Work.db'].data.rows).slice(1)).toEqual(await Promise.all(ITEMS.map((it) => todoRowId(ID, it.id))))
   })
   it('a retry pinned to the calendar of an unconfirmed write goes there or nowhere, never to a newly resolved default', async () => {
     disk['Work.db'] = { data: todoTable(), version: 1 }
@@ -277,6 +323,190 @@ describe('addTodos keeps to one calendar (Codex review)', () => {
     expect(await addTodos({ identity: ID, items: ITEMS })).toMatchObject({ status: 'success', added: 3, target: { path: H } })
     expect(writeDatabaseCas).not.toHaveBeenCalled()
     expect(human.rows).toHaveLength(3)
+  })
+})
+
+describe('the desktop pin: a card keeps to the calendar of its first press', () => {
+  const cols: DbFile['columns'] = [{ id: 'n', name: 'Name', type: 'text' }, { id: 'd', name: 'Date', type: 'calendarDate' }, { id: 'k', name: 'Done', type: 'checkbox' }]
+  const star = (path: string): void => useCalendarConfig.setState({ byVault: { '/V': { colors: {}, hidden: [], defaultDbPath: path, members: {} } } })
+  const pinKeys = (): string[] => Object.keys(localStorage).filter((k) => k.startsWith('forsion_iui_todo_pin:'))
+  const rowIds = (): Promise<string[]> => Promise.all(ITEMS.map((it) => todoRowId(ID, it.id)))
+  /** Work.db starred and pressed once: it now carries an id and the card is pinned to it. */
+  const pressWork = async (): Promise<string> => {
+    disk['Work.db'] = { data: table('Work', cols), version: 1 }
+    disk['Home.db'] = { data: table('Home', cols), version: 1 }
+    usePageStore.setState({ files: ['Home.db', 'Work.db'] })
+    star('Work.db')
+    expect(await addTodos({ identity: ID, items: ITEMS.slice(0, 2) })).toMatchObject({ status: 'success', added: 2, target: { path: 'Work.db' } })
+    const id = disk['Work.db'].data.tableId!
+    expect(id).toBeTruthy()
+    expect(pinKeys()).toHaveLength(1)
+    expect(JSON.parse(localStorage.getItem(pinKeys()[0])!)).toEqual({ v: 1, table: id, path: 'Work.db' })
+    return id
+  }
+  const forget = (): void => useDbStore.setState((s) => ({ entries: {}, gen: s.gen + 1 })) // a reload: nothing in memory
+
+  it('after a reload and with the star moved, the next press still writes to the first table', async () => {
+    await pressWork()
+    forget()
+    star('Home.db')
+    expect(await addTodos({ identity: ID, items: ITEMS })).toMatchObject({ status: 'success', added: 1, kept: 2, target: { path: 'Work.db' } })
+    expect(ids(disk['Work.db'].data.rows).slice(1)).toEqual(await rowIds())
+    expect(disk['Home.db'].data.rows).toHaveLength(1)
+    expect(humanWrite).not.toHaveBeenCalled()
+    expect(await probeTodos({ identity: ID, itemIds: ['a', 'b', 'c'] })).toMatchObject({ status: 'found', found: 3, target: { path: 'Work.db' } })
+  })
+
+  it('after a rename the press writes to the new path, never recreating the old one, and the pin follows', async () => {
+    const id = await pressWork()
+    // Renamed elsewhere (another window, the engine): this window still holds the old entry.
+    disk['Job.db'] = disk['Work.db']
+    delete disk['Work.db']
+    usePageStore.setState({ files: ['Home.db', 'Job.db'] })
+    expect(await addTodos({ identity: ID, items: ITEMS })).toMatchObject({ status: 'success', added: 1, kept: 2, target: { path: 'Job.db' } })
+    expect(disk['Work.db']).toBeUndefined()
+    expect(ids(disk['Job.db'].data.rows).slice(1)).toEqual(await rowIds())
+    expect(JSON.parse(localStorage.getItem(pinKeys()[0])!)).toEqual({ v: 1, table: id, path: 'Job.db' })
+    expect(await probeTodos({ identity: ID, itemIds: ['a', 'b', 'c'] })).toMatchObject({ status: 'found', found: 3, target: { path: 'Job.db' } })
+  })
+
+  it('after a rename this window has followed, locating the pin leaves the moved entry and its queued edit alone', async () => {
+    const id = await pressWork()
+    disk['Job.db'] = disk['Work.db']
+    delete disk['Work.db']
+    usePageStore.setState({ files: ['Home.db', 'Job.db'] })
+    remapScopePaths('Work.db', 'Job.db', 'file') // the rename broadcast every window runs
+    expect(useDbStore.getState().entries['Work.db']).toMatchObject({ status: 'ok', path: 'Job.db' })
+    useDbStore.getState().mutate('Work.db', (d) => ({ ...d, name: 'Job (edited)' })) // an open table still being edited
+    expect(await probeTodos({ identity: ID, itemIds: ['a', 'b'] })).toMatchObject({ status: 'found', found: 2, target: { path: 'Job.db' } })
+    expect(useDbStore.getState().entries['Work.db']).toMatchObject({ status: 'ok', path: 'Job.db' })
+    expect(await addTodos({ identity: ID, items: ITEMS })).toMatchObject({ status: 'success', added: 1, kept: 2, target: { path: 'Job.db' } })
+    await useDbStore.getState().flushAll()
+    expect(useDbStore.getState().entries['Work.db']).toMatchObject({ status: 'ok', path: 'Job.db' })
+    expect(disk['Job.db'].data.name).toBe('Job (edited)')
+    expect(disk['Job.db'].data.tableId).toBe(id)
+    expect(ids(disk['Job.db'].data.rows).slice(1)).toEqual(await rowIds())
+    expect(disk['Work.db']).toBeUndefined()
+  })
+
+  it('deleted: gone, nothing written anywhere; a new table under the same name is not it; back from the trash it works again', async () => {
+    const id = await pressWork()
+    const saved = disk['Work.db']
+    delete disk['Work.db']
+    usePageStore.setState({ files: ['Home.db'] })
+    writeDatabaseCas.mockClear()
+    expect(await addTodos({ identity: ID, items: ITEMS })).toEqual({ status: 'error', reason: 'gone' }) // this window still held it
+    forget() // once this window has let go of it (the delete broadcast, a reload), a check says so too
+    expect(await probeTodos({ identity: ID, itemIds: ['a'] })).toEqual({ status: 'gone' })
+    // Same name, new table (no id): still gone, and that table is left alone.
+    disk['Work.db'] = { data: table('Work', cols), version: 1 }
+    usePageStore.setState({ files: ['Home.db', 'Work.db'] })
+    forget()
+    expect(await addTodos({ identity: ID, items: ITEMS })).toEqual({ status: 'error', reason: 'gone' })
+    expect(writeDatabaseCas).not.toHaveBeenCalled()
+    expect(humanWrite).not.toHaveBeenCalled()
+    expect(disk['Work.db'].data.rows).toHaveLength(1)
+    expect(disk['Home.db'].data.rows).toHaveLength(1)
+    expect(pinKeys()).toHaveLength(1) // no tombstone, and the pin is not dropped
+    // Restored from the trash next to the new one.
+    disk['Work 2.db'] = saved
+    usePageStore.setState({ files: ['Home.db', 'Work 2.db', 'Work.db'] })
+    expect(await addTodos({ identity: ID, items: ITEMS })).toMatchObject({ status: 'success', added: 1, target: { path: 'Work 2.db' } })
+    expect(disk['Work 2.db'].data.tableId).toBe(id)
+    expect(disk['Work.db'].data.rows).toHaveLength(1)
+  })
+
+  it('the table could not be looked up (unreadable / ambiguous): unavailable, never written elsewhere', async () => {
+    await pressWork()
+    delete disk['Work.db']
+    forget()
+    findImpl = async () => ({ status: 'unknown' })
+    expect(await addTodos({ identity: ID, items: ITEMS })).toEqual({ status: 'error', reason: 'unavailable' })
+    expect(await probeTodos({ identity: ID, itemIds: ['a'] })).toEqual({ status: 'unknown' })
+    findImpl = async () => ({ status: 'ambiguous' })
+    expect(await addTodos({ identity: ID, items: ITEMS })).toEqual({ status: 'error', reason: 'unavailable' })
+    expect(disk['Home.db'].data.rows).toHaveLength(1)
+    expect(humanWrite).not.toHaveBeenCalled()
+  })
+
+  it('an unconfirmed first write keeps the pin: the retry goes to the same table after the star moved', async () => {
+    disk['Work.db'] = { data: table('Work', cols), version: 1 }
+    disk['Home.db'] = { data: table('Home', cols), version: 1 }
+    usePageStore.setState({ files: ['Home.db', 'Work.db'] })
+    star('Work.db')
+    // The tag goes in; the rows write is lost on the way back (the engine of the main process died, a timeout).
+    casImpl = async (p, data, version, opts) => {
+      if (!opts?.claim) throw new Error('IPC reply lost')
+      return casDisk(p, data, version, opts)
+    }
+    expect(await addTodos({ identity: ID, items: ITEMS })).toMatchObject({ status: 'unknown', target: { path: 'Work.db' } })
+    expect(pinKeys()).toHaveLength(1)
+    casImpl = null
+    star('Home.db')
+    forget()
+    expect(await addTodos({ identity: ID, items: ITEMS })).toMatchObject({ status: 'success', added: 3, target: { path: 'Work.db' } })
+    expect(disk['Home.db'].data.rows).toHaveLength(1)
+  })
+
+  it('a first press that handed nothing over leaves no pin: the next press picks the default again', async () => {
+    disk['Work.db'] = { data: table('Work', cols), version: 1 }
+    disk['Home.db'] = { data: table('Home', cols), version: 1 }
+    usePageStore.setState({ files: ['Home.db', 'Work.db'] })
+    star('Work.db')
+    casImpl = async (p, data, version, opts) => opts?.claim ? casDisk(p, data, version, opts) : { ok: false, version: '', table: 'unreadable' }
+    expect(await addTodos({ identity: ID, items: ITEMS })).toMatchObject({ status: 'error', reason: 'unavailable' })
+    expect(pinKeys()).toEqual([])
+    casImpl = null
+    star('Home.db')
+    expect(await addTodos({ identity: ID, items: ITEMS })).toMatchObject({ status: 'success', added: 3, target: { path: 'Home.db' } })
+  })
+
+  it('an unreadable pin record: unavailable on press and check, nothing written, the record left as it was', async () => {
+    await pressWork()
+    for (const bad of ['{ not json', JSON.stringify({ v: 2, table: 'x', path: 'Work.db' })]) {
+      localStorage.setItem(pinKeys()[0], bad)
+      writeDatabaseCas.mockClear()
+      expect(await addTodos({ identity: ID, items: ITEMS })).toEqual({ status: 'error', reason: 'unavailable' })
+      expect(await probeTodos({ identity: ID, itemIds: ['a'] })).toEqual({ status: 'error', reason: 'unavailable' })
+      expect(localStorage.getItem(pinKeys()[0])).toBe(bad)
+      expect(writeDatabaseCas).not.toHaveBeenCalled()
+      expect(humanWrite).not.toHaveBeenCalled()
+    }
+  })
+
+  it('a check never tags a table or pins it', async () => {
+    disk['Work.db'] = { data: table('Work', cols), version: 1 }
+    usePageStore.setState({ files: ['Work.db'] })
+    star('Work.db')
+    expect(await probeTodos({ identity: ID, itemIds: ['a'] })).toEqual({ status: 'none', target: { path: 'Work.db', name: 'Work' } })
+    expect(writeDatabaseCas).not.toHaveBeenCalled()
+    expect(disk['Work.db'].data.tableId).toBeUndefined()
+    expect(pinKeys()).toEqual([])
+  })
+
+  it('My calendar is pinned as "human": absent on this host is gone, not answering is unavailable', async () => {
+    expect(await addTodos({ identity: ID, items: ITEMS })).toMatchObject({ status: 'success', target: { path: H } })
+    expect(JSON.parse(localStorage.getItem(pinKeys()[0])!)).toEqual({ v: 1, table: 'human', path: H })
+    humanMissing = 'unknown'
+    forget()
+    expect(await addTodos({ identity: ID, items: ITEMS })).toEqual({ status: 'error', reason: 'unavailable' })
+    humanMissing = 'absent'
+    forget()
+    disk['Work.db'] = { data: table('Work', cols), version: 1 }
+    usePageStore.setState({ files: ['Work.db'] })
+    expect(await addTodos({ identity: ID, items: ITEMS })).toEqual({ status: 'error', reason: 'gone' })
+    expect(await probeTodos({ identity: ID, itemIds: ['a'] })).toEqual({ status: 'gone' })
+    expect(writeDatabaseCas).not.toHaveBeenCalled()
+  })
+
+  it('on a bridge without bound writes (online vault) a vault table is written as before, unpinned', async () => {
+    boundWrites = false
+    disk['Work.db'] = { data: table('Work', cols), version: 1 }
+    usePageStore.setState({ files: ['Work.db'] })
+    star('Work.db')
+    expect(await addTodos({ identity: ID, items: ITEMS })).toMatchObject({ status: 'success', added: 3, target: { path: 'Work.db' } })
+    expect(disk['Work.db'].data.tableId).toBeUndefined()
+    expect(pinKeys()).toEqual([])
   })
 })
 

@@ -406,6 +406,20 @@ describe('Intelligent UI arguments and transcript replay', () => {
     }
     expect(effects.probe).toHaveBeenCalledTimes(2) // Read-only status lookup, never a write.
   })
+  it('a card whose pinned calendar is gone: the button is disabled with the reason; checking again re-enables it once the table is back', async () => {
+    effects.probe.mockResolvedValueOnce({ status: 'gone' })
+    await render(recordToUi(freeze(row)))
+    await act(async () => {})
+    const add = () => host.querySelector<HTMLButtonElement>('.iui-actions button')!
+    expect(add().textContent).toBe('Add tasks')
+    expect(add().disabled).toBe(true)
+    expect(host.querySelector('.iui-action-result')?.textContent).toContain('这张卡之前存进的日历已经不在了')
+    effects.probe.mockResolvedValueOnce({ status: 'found', found: 2, target: { path: 'Work 2.db', name: 'Work' } } as never)
+    await act(async () => host.querySelector<HTMLButtonElement>('.iui-action-result .iui-inline')!.click())
+    expect(add().disabled).toBe(false)
+    expect(host.querySelector('.iui-action-result')?.textContent).toContain('Work')
+    expect(effects.add).not.toHaveBeenCalled()
+  })
   it('accepts a shorter replacement with a new header even when it is interrupted', async () => {
     await stream(args)
     const replacement = JSON.stringify({ document: JSON.stringify({ ...doc, title: 'Revised', blocks: doc.blocks.slice(0, 1) }) })

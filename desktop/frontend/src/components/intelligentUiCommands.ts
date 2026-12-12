@@ -11,18 +11,22 @@
  * dbStore replays that function on the latest disk data after a CAS conflict and after an external change, and calendar
  * rows sync and merge by row id, so double clicks, retries after a timeout, reloads and a second device never add a row twice.
  * This only holds within one table: the target must not drift between attempts, which is why resolution reports "could not
- * tell" instead of falling through to the next calendar when a read failed or is still running.
+ * tell" instead of falling through to the next calendar when a read failed or is still running, and why the desktop pins the
+ * table of the first press (DbFile.tableId, kept across renames and moves) and never writes anywhere else afterwards.
  *
  * Results: success only once the rows are confirmed written; 'unknown' once the write was handed over but not confirmed
  * (the caller probes before telling the user anything); 'error' only when nothing was handed over.
  */
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
-import type { CellValue, DbFile } from '@amadeus-shared/db/schema'
+import type { CellValue, DbColumn, DbFile } from '@amadeus-shared/db/schema'
+import type { DbFindResult } from '@amadeus-shared/ipc'
+import { amadeus } from '../amadeus/api'
 import { newRowCells } from '../amadeus/blocks/database/propertyTypes'
 import { defaultDbPath, isMigrated, memberOf, readCalendarStar, useCalendarConfig } from '../amadeus/store/calendarConfigStore'
 import { resolveCalendarMembers, withHumanCal, type CalMemberDb } from '../amadeus/store/calendarMembers'
-import { getAggDb, type AggDb } from '../amadeus/store/dbAggregateStore'
-import { dbBusy, useDbStore } from '../amadeus/store/dbStore'
+import { defaultLock } from '../amadeus/store/calendarSettingsSync'
+import { getAggDb, isDateCol, type AggDb } from '../amadeus/store/dbAggregateStore'
+import { dbBusy, pinnedWritesSupported, useDbStore, writePinnedDb, type DbEntry } from '../amadeus/store/dbStore'
 import { HUMAN_CAL } from '../amadeus/store/humanCalendarIo'
 import { usePageStore } from '../amadeus/store/pageStore'
 import { translate } from '../i18n'
@@ -30,13 +34,14 @@ import { accountStorageId, onAccountStorageChanged, useSessionBindings } from '.
 import { currentPlatform } from '../services/platform'
 import { lookupTodoAdd, probeTodoAdd, submitTodoAdd, todoCloudScope, useTodoAddSupport, type TodoFailure, type TodoSource } from '../services/todoAdd'
 import { fmtStamp, startOfDay } from '../views/calendar/dateUtils'
-import { prepareTodoAdd, settleTodoAdd, todoReplayKey, todoRowId } from './todoCommandState'
+import { dropTodoPin, moveTodoPin, prepareTodoAdd, readTodoPin, settleTodoAdd, TODO_PIN_HUMAN, todoPinKey, todoReplayKey, todoRowId, writeTodoPin, type TodoPin } from './todoCommandState'
 
 export { todoRowId }
 export type UITodoItem = { id: string; label: string; itemId?: string }
 export type UITodoSource = TodoSource
 type CommandInput = { identity: string; source?: UITodoSource; items: UITodoItem[]; date?: string; path?: string; receiptKey?: string }
-export type UICommandFailure = TodoFailure | 'failed' | Blocked
+/** gone: the calendar this card first wrote to no longer exists (desktop pin); nothing is written anywhere else. */
+export type UICommandFailure = TodoFailure | 'failed' | 'gone' | Blocked
 export type UICommandTarget = { path: string; name: string }
 export type UICommandResult =
   | { status: 'success'; added: number; kept: number; target: UICommandTarget }
@@ -47,6 +52,7 @@ export type UICommandProbe =
   | { status: 'found'; found: number; target: UICommandTarget; confirmed?: boolean } // found ≥ 1 of the asked ids
   | { status: 'none'; target: UICommandTarget } // target read OK, none of the ids there
   | { status: 'unknown'; receiptKey?: string } // could not read (no target, load failed): NOT the same as none
+  | { status: 'gone' } // desktop: the pinned calendar was read as deleted (every table read, none is it)
   | { status: 'error'; reason: UICommandFailure }
 
 const DEFAULT_TIMEOUT_MS = 8000
@@ -252,40 +258,14 @@ async function confirmWritten(ref: string, gen: number, ids: string[], deadline:
   return ids.every((id) => have.has(id))
 }
 
-/** path: the calendar an earlier, unconfirmed write of this card went to. A retry goes there or nowhere: row ids only dedupe
- *  within one table, so writing to a newly starred default while the first write may still land would add the rows twice. */
-export async function addTodos(input: CommandInput, opts?: { timeoutMs?: number }): Promise<UICommandResult> {
-  const deadline = Date.now() + (opts?.timeoutMs ?? DEFAULT_TIMEOUT_MS)
-  if (input.date !== undefined && !DAY_RE.test(input.date)) return { status: 'error', reason: 'failed' }
-  if (currentPlatform() !== 'desktop') return addCloudTodos(input)
-  const items = normalizeItems(input.items)
-  const resolved = await resolveTarget(deadline)
-  if (resolved.kind === 'none') return { status: 'error', reason: 'no-target' }
-  if (resolved.kind === 'unknown') return { status: 'error', reason: 'unavailable' }
-  const { member, target, root, gen } = resolved
-  if (input.path !== undefined && input.path !== target.path) return { status: 'unknown' }
-  if (!items.length) return { status: 'success', added: 0, kept: 0, target }
-  const ids = await Promise.all(items.map((it) => todoRowId(input.identity, it.id)))
-  const rows = items.map((it, i) => ({ id: ids[i], label: it.label }))
-
-  // Nothing has been handed over yet: past the deadline, after a vault switch or with the table gone, stop without writing.
-  const ref = member.db.path
-  const st = useDbStore.getState()
-  const entry = st.entries[ref]
-  if (Date.now() >= deadline || st.gen !== gen || usePageStore.getState().vaultRoot !== root || entry?.status !== 'ok' || !entry.data) {
-    return { status: 'error', reason: 'unavailable', target }
-  }
-  // Same cell layout as the quick add (createAggEvent → addAggRow): the date in the member's date column, the label in the
-  // first column unless that is the date column, stamps (auto number / created) last and computed inside the function.
-  const day = input.date ?? fmtStamp(startOfDay(new Date()), true)
-  const dateCol = member.dateCol
-  const nameCol = member.db.columns[0]
-  // Counted inside the function, reset on every run: its last run is the one applied to what is on disk (a CAS replay after
-  // another device wrote the same rows adds nothing, and the card must not say it added them).
+/** The cell layout of the quick add (createAggEvent → addAggRow): the date in the date column, the label in the first column
+ *  unless that is the date column, stamps (auto number / created) last and computed inside the function. The "already there"
+ *  check must live inside it: it is replayed on the latest disk data after a CAS conflict (another device may already have
+ *  written these rows) and after an external change. added is counted inside and reset on every run: its last run is the one
+ *  applied to what is on disk, and the card must not claim rows another device added. */
+function appender(rows: { id: string; label: string }[], day: string, dateCol: string, nameCol: DbColumn | undefined) {
   let added = 0
-  const append = (d: DbFile): DbFile => {
-    // This check must live inside the function: dbStore replays it on the latest disk data after a CAS conflict
-    // (another device may already have written these rows) and after an external change.
+  const fn = (d: DbFile): DbFile => {
     const have = new Set(d.rows.map((r) => r.id))
     let out = d
     added = 0
@@ -299,30 +279,226 @@ export async function addTodos(input: CommandInput, opts?: { timeoutMs?: number 
     }
     return out
   }
+  return { fn, added: () => added }
+}
+
+type Cols = { dateCol: string; nameCol?: DbColumn }
+
+/** Through dbStore's own write path (debounce, CAS, re-read and replay on conflict), then wait for it to be confirmed. For My
+ *  calendar (cannot be renamed or deleted) and for a vault table on a bridge without bound writes (online vault). */
+async function appendViaStore(ref: string, gen: number, root: string, cols: Cols, rows: { id: string; label: string }[], day: string,
+  target: UICommandTarget, deadline: number): Promise<UICommandResult> {
+  // Nothing has been handed over yet: past the deadline, after a vault switch or with the table gone, stop without writing.
+  const st = useDbStore.getState()
+  const entry = st.entries[ref]
+  if (Date.now() >= deadline || st.gen !== gen || usePageStore.getState().vaultRoot !== root || entry?.status !== 'ok' || !entry.data) {
+    return { status: 'error', reason: 'unavailable', target }
+  }
+  const add = appender(rows, day, cols.dateCol, cols.nameCol)
   try {
-    useDbStore.getState().mutate(ref, append)
+    useDbStore.getState().mutate(ref, add.fn)
   } catch {
     return { status: 'error', reason: 'failed', target } // thrown before queueing (the table is being renamed)
   }
-  return (await confirmWritten(ref, gen, ids, deadline))
-    ? { status: 'success', added, kept: rows.length - added, target }
+  return (await confirmWritten(ref, gen, rows.map((r) => r.id), deadline))
+    ? { status: 'success', added: add.added(), kept: rows.length - add.added(), target }
     : { status: 'unknown', target }
 }
 
-/** Reads only (never flushes or writes): how many of these items' rows the target holds. Rows still waiting in the write queue
- *  are optimistic (a timed-out add would read as saved), so a target still busy after PROBE_BUSY_MS is 'unknown'. */
-/** path: the calendar an earlier write went to. Row ids only dedupe within one table, so when the default now resolves to another
- *  one (the star moved, another vault is open) the answer is unknown, never "none" about the wrong calendar. */
+/** This card's pin record key on this account, vault and vault side; null without a vault. */
+async function pinKeyOf(identity: string): Promise<string | null> {
+  const { vaultRoot, vaultSide } = usePageStore.getState()
+  return vaultRoot ? todoPinKey(accountStorageId(), vaultRoot, vaultSide, identity) : null
+}
+
+type Located = { kind: 'ok'; path: string; data: DbFile; gen: number } | { kind: 'gone' } | { kind: 'unknown' }
+const targetOf = (loc: { path: string; data: DbFile }): UICommandTarget => ({ path: loc.path, name: loc.data.name || loc.path })
+
+/** Read p through dbStore (load skips an entry that is already ok) and wait for that read to settle. */
+async function loaded(p: string, deadline: number): Promise<DbEntry | undefined> {
+  const cur = useDbStore.getState().entries[p]
+  // This key already followed a move (its entry points at the new path): re-reading p would publish "missing" over that table
+  // under every key it has, stranding its open views and queued edits. Leave it as it is.
+  if (cur?.status === 'ok' && cur.path !== p) return cur
+  if ((await beforeDeadline(useDbStore.getState().load(p, p).catch(() => undefined), deadline)) === 'timeout') return undefined
+  if (!(await until(() => finished(p), deadline))) return undefined
+  return useDbStore.getState().entries[p]
+}
+const holds = (e: DbEntry | undefined, p: string, table: string): e is DbEntry & { data: DbFile } =>
+  e?.status === 'ok' && !!e.data && (table === TODO_PIN_HUMAN ? p === HUMAN_CAL : e.path === p && e.data.tableId === table)
+
+/** Where the pinned table is now; reads only. My calendar: there, or gone when the engine says this host has none. A vault
+ *  table: the last known path if it still carries the id (skipHint: not even that), else the main process looks the id up
+ *  across the vault. gone only when every table there was read and none carries it; anything unread is unknown. */
+async function locatePin(pin: TodoPin, deadline: number, skipHint = false): Promise<Located> {
+  const root = usePageStore.getState().vaultRoot
+  const gen = useDbStore.getState().gen
+  const same = (): boolean => usePageStore.getState().vaultRoot === root && useDbStore.getState().gen === gen
+  if (pin.table === TODO_PIN_HUMAN) {
+    const e = await loaded(HUMAN_CAL, deadline)
+    if (!same()) return { kind: 'unknown' }
+    if (holds(e, HUMAN_CAL, pin.table)) return { kind: 'ok', path: HUMAN_CAL, data: e.data, gen }
+    return e?.status === 'missing' && e.reason === 'absent' ? { kind: 'gone' } : { kind: 'unknown' }
+  }
+  if (!pinnedWritesSupported()) return { kind: 'unknown' }
+  if (!skipHint && DB_RE.test(pin.path)) {
+    // The entry under the last known path may already have followed a rename here: then look where it went.
+    const moved = useDbStore.getState().entries[pin.path]
+    const at = moved?.status === 'ok' && moved.path && moved.path !== pin.path ? moved.path : pin.path
+    const e = await loaded(at, deadline)
+    if (!same()) return { kind: 'unknown' }
+    if (holds(e, at, pin.table)) return { kind: 'ok', path: at, data: e.data, gen }
+  }
+  const found = await beforeDeadline(amadeus.findDatabaseByTableId!(pin.table, pin.path).catch((): DbFindResult => ({ status: 'unknown' })), deadline)
+  if (!same() || found === 'timeout') return { kind: 'unknown' }
+  if (found.status === 'none') return { kind: 'gone' }
+  if (found.status !== 'found') return { kind: 'unknown' } // ambiguous (a copy) or something could not be read
+  let e = await loaded(found.path, deadline)
+  // An entry already open there may predate the move (another table used to live at that path): read it once more.
+  if (same() && e?.status === 'ok' && !holds(e, found.path, pin.table)) {
+    await useDbStore.getState().reloadByPath(found.path)
+    e = useDbStore.getState().entries[found.path]
+  }
+  if (!same()) return { kind: 'unknown' }
+  return holds(e, found.path, pin.table) ? { kind: 'ok', path: found.path, data: e.data, gen } : { kind: 'unknown' }
+}
+
+/** The pinned table's date column: its calendar member mapping while it still is a member, else the first date / calendar
+ *  date column (a "created" stamp is not one). None (or a note view) = cannot add here. */
+function pinnedColumns(root: string, path: string, d: DbFile): Cols | null {
+  if (d.source) return null
+  const stored = path === HUMAN_CAL ? undefined : memberOf(root, useCalendarConfig.getState().byVault, path)?.dateCol
+  const dateCol = (stored && d.columns.some((c) => c.id === stored) ? stored : undefined) ?? d.columns.find((c) => isDateCol(c) && c.type !== 'created')?.id
+  return dateCol ? { dateCol, nameCol: d.columns[0] } : null
+}
+
+const newTableId = (): string => typeof crypto.randomUUID === 'function'
+  ? crypto.randomUUID()
+  : Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('')
+
+/** Give the table an identity before anything is pinned to it: a write of its own that only sets tableId. A table that already
+ *  has one keeps it, and one tagged by someone else meanwhile is adopted (writePinnedDb re-reads after a lost claim). */
+async function claimTable(path: string, deadline: number): Promise<string | null> {
+  const mine = newTableId()
+  const r = await writePinnedDb(path, (d) => d.source ? null
+    : d.tableId ? { table: d.tableId, next: d }
+    : { table: mine, claim: true, next: { ...d, tableId: mine } }, deadline)
+  return r.status === 'ok' ? r.table : null
+}
+
+/** Add the rows to the pinned table, wherever it is now. Never to another table: gone when it is gone, unavailable when that
+ *  cannot be told. A vault table is written with writePinnedDb (bound to its id, never recreated); My calendar as before. */
+async function addToPin(pin: TodoPin, key: string, items: UITodoItem[], input: CommandInput, deadline: number): Promise<UICommandResult> {
+  const root = usePageStore.getState().vaultRoot
+  let loc = await locatePin(pin, deadline)
+  if (loc.kind === 'gone') return { status: 'error', reason: 'gone' }
+  if (loc.kind !== 'ok' || !root) return { status: 'error', reason: 'unavailable' }
+  if (pin.table !== TODO_PIN_HUMAN) moveTodoPin(key, pin, loc.path)
+  let target = targetOf(loc)
+  if (!items.length) return { status: 'success', added: 0, kept: 0, target }
+  const ids = await Promise.all(items.map((it) => todoRowId(input.identity, it.id)))
+  const rows = items.map((it, i) => ({ id: ids[i], label: it.label }))
+  const day = input.date ?? fmtStamp(startOfDay(new Date()), true)
+  if (pin.table === TODO_PIN_HUMAN) {
+    const cols = pinnedColumns(root, HUMAN_CAL, loc.data)
+    return cols ? appendViaStore(HUMAN_CAL, loc.gen, root, cols, rows, day, target, deadline) : { status: 'error', reason: 'unavailable', target }
+  }
+  for (let round = 0; ; round++) {
+    const cols = pinnedColumns(root, loc.path, loc.data)
+    if (!cols) return { status: 'error', reason: 'unavailable', target }
+    const add = appender(rows, day, cols.dateCol, cols.nameCol)
+    const r = await writePinnedDb(loc.path, (d) => d.tableId === pin.table && !d.source ? { table: pin.table, next: add.fn(d) } : null, deadline)
+    if (r.status === 'ok') return { status: 'success', added: add.added(), kept: rows.length - add.added(), target }
+    if (r.status === 'unknown') return { status: 'unknown', target }
+    if ((r.status !== 'missing' && r.status !== 'mismatch') || round) return { status: 'error', reason: 'unavailable', target }
+    // Renamed, moved, replaced or deleted since it was located: look the id up once more in the main process. What this window
+    // holds for the old path is left to the rename / delete broadcast (re-reading it now would mark the table missing before
+    // that broadcast can move its open views and queued edits to the new path).
+    const again = await locatePin(pin, deadline, true)
+    if (again.kind === 'gone') return { status: 'error', reason: 'gone' }
+    if (again.kind !== 'ok') return { status: 'error', reason: 'unavailable', target }
+    loc = again
+    moveTodoPin(key, pin, loc.path)
+    target = targetOf(loc)
+  }
+}
+
+/** Under the card's lock. First press: resolve the default as the To-do list does, tag the table, save the pin, then write. */
+async function addLocked(input: CommandInput, key: string, deadline: number): Promise<UICommandResult> {
+  const items = normalizeItems(input.items)
+  let pin: TodoPin | null
+  try { pin = readTodoPin(key) } catch { return { status: 'error', reason: 'unavailable' } } // never written over
+  if (pin) return addToPin(pin, key, items, input, deadline) // the pin decides; a path the card kept from an unknown is moot
+  const resolved = await resolveTarget(deadline)
+  if (resolved.kind === 'none') return { status: 'error', reason: 'no-target' }
+  if (resolved.kind === 'unknown') return { status: 'error', reason: 'unavailable' }
+  const { member, target, root, gen } = resolved
+  if (input.path !== undefined && input.path !== target.path) return { status: 'unknown' }
+  if (!items.length) return { status: 'success', added: 0, kept: 0, target }
+  const ref = member.db.path
+  if (ref !== HUMAN_CAL && !pinnedWritesSupported()) {
+    // A bridge without bound writes (online vault): no pin; the To-do list's own write, as before pins existed.
+    const ids = await Promise.all(items.map((it) => todoRowId(input.identity, it.id)))
+    const rows = items.map((it, i) => ({ id: ids[i], label: it.label }))
+    const day = input.date ?? fmtStamp(startOfDay(new Date()), true)
+    return appendViaStore(ref, gen, root, { dateCol: member.dateCol, nameCol: member.db.columns[0] }, rows, day, target, deadline)
+  }
+  // Order: tag the table (a write of only its id) → save the pin → write the rows. A pin is never saved without an identity
+  // in the file, and no row is written before the pin is saved.
+  const table = ref === HUMAN_CAL ? TODO_PIN_HUMAN : await claimTable(ref, deadline)
+  if (!table) return { status: 'error', reason: 'unavailable', target }
+  const fresh: TodoPin = { v: 1, table, path: ref }
+  try { writeTodoPin(key, fresh) } catch { return { status: 'error', reason: 'unavailable', target } }
+  const result = await addToPin(fresh, key, items, input, deadline)
+  if (result.status === 'error') dropTodoPin(key, fresh) // nothing was handed over: as if never pressed
+  return result
+}
+
+/** Desktop: the first press pins the calendar it writes to (see TodoPin); later presses write there or nowhere. Row ids only
+ *  dedupe within one table, so a retry must never land in a newly starred default while the first write may still land. */
+export async function addTodos(input: CommandInput, opts?: { timeoutMs?: number }): Promise<UICommandResult> {
+  const deadline = Date.now() + (opts?.timeoutMs ?? DEFAULT_TIMEOUT_MS)
+  if (input.date !== undefined && !DAY_RE.test(input.date)) return { status: 'error', reason: 'failed' }
+  if (currentPlatform() !== 'desktop') return addCloudTodos(input)
+  const key = await pinKeyOf(input.identity)
+  if (!key) return { status: 'error', reason: 'unavailable' }
+  // One press per card at a time, across windows (the lock prepareTodoAdd uses): a double click or a second window never
+  // pins two tables, and the pin is read, created and used together.
+  return defaultLock()(key, () => addLocked(input, key, deadline))
+}
+
+/** Reads only (never flushes or writes, never tags a table): how many of these items' rows the target holds. Rows still waiting
+ *  in the write queue are optimistic (a timed-out add would read as saved), so a target still busy after PROBE_BUSY_MS is
+ *  'unknown'. With a pin: the pinned table wherever it is now, or gone. Without one, the default as the press would resolve it;
+ *  path (an earlier write went there) other than that is unknown, never "none" about the wrong calendar. */
 export async function probeTodos(input: Omit<CommandInput, 'items'> & { itemIds: string[]; items?: UITodoItem[] }): Promise<UICommandProbe> {
   if (currentPlatform() !== 'desktop') return probeCloudTodos({ ...input, items: input.items ?? [] })
   const deadline = Date.now() + PROBE_TIMEOUT_MS
-  const resolved = await resolveTarget(deadline)
-  if (resolved.kind !== 'ok') return { status: 'unknown' }
-  const { target, gen } = resolved
-  if (input.path !== undefined && input.path !== target.path) return { status: 'unknown' }
-  const ref = target.path
+  const key = await pinKeyOf(input.identity)
+  let pin: TodoPin | null = null
+  if (key) {
+    try { pin = readTodoPin(key) } catch { return { status: 'error', reason: 'unavailable' } }
+  }
+  let ref: string, gen: number, target: UICommandTarget
+  if (pin) {
+    const loc = await locatePin(pin, deadline)
+    if (loc.kind === 'gone') return { status: 'gone' }
+    if (loc.kind !== 'ok') return { status: 'unknown' }
+    ;({ path: ref, gen } = loc)
+    target = targetOf(loc)
+  } else {
+    const resolved = await resolveTarget(deadline)
+    if (resolved.kind !== 'ok') return { status: 'unknown' }
+    if (input.path !== undefined && input.path !== resolved.target.path) return { status: 'unknown' }
+    ;({ target, gen } = resolved)
+    ref = target.path
+  }
+  const table = pin?.table
   const ids = new Set(await Promise.all((Array.isArray(input.itemIds) ? input.itemIds : []).map((id) => todoRowId(input.identity, String(id)))))
-  const live = (): boolean => useDbStore.getState().gen === gen && useDbStore.getState().entries[ref]?.status === 'ok'
+  const live = (): boolean => {
+    const e = useDbStore.getState().entries[ref]
+    return useDbStore.getState().gen === gen && e?.status === 'ok' && (!table || holds(e, ref, table))
+  }
   if (!(await until(() => !live() || !dbBusy(ref), Math.min(deadline, Date.now() + PROBE_BUSY_MS))) || !live()) return { status: 'unknown' }
   const have = new Set((useDbStore.getState().entries[ref]?.data?.rows ?? []).map((r) => r.id))
   const found = [...ids].filter((id) => have.has(id)).length
