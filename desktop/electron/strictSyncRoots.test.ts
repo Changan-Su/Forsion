@@ -224,12 +224,23 @@ describe('strictSyncRoots', () => {
   })
   it('accepts an older migration receipt only after a Human history recheck', async () => {
     // Extend src/desktop/sync/kinds.ts:210-239 (validRecheck, validHumanUnit): the original migration stays immutable.
-    const recheck = { id: '11111111-2222-4333-8444-555555555555', phase: 'ready', legacy: null, b: {}, paths: {} }
+    const recheck = {
+      id: '11111111-2222-4333-8444-555555555555', phase: 'ready', legacy: null,
+      b: { 'human/CALENDAR.db': { seq: 1, hash: scope, pending: false } },
+      paths: { 'human/CALENDAR.db': { version: '1:' + scope }, 'human/MEMORY.md': null },
+    }
     const unit = { ...boundUnit(), generation: 3, handover: { generation: 3, at: 300 } }
     saveUnit(unit)
     await expect(snapshot()).rejects.toThrow('state_unreadable')
     saveUnit({ ...unit, recheck })
     expect((await snapshot()).roots).toEqual(expect.arrayContaining([unit.root, unit.migration.root, unit.migration.settingsRoot]))
+    for (const bad of [null, {}, { ...recheck, phase: 'unknown' }, { ...recheck, b: { 'human/CALENDAR.db': {} } },
+      { ...recheck, paths: { 'human/CALENDAR.db': { version: 'invalid' } } }]) {
+      saveUnit({ ...unit, recheck: bad })
+      await expect(snapshot()).rejects.toThrow('state_unreadable')
+    }
+    saveUnit({ ...unit, recheck, handover: { generation: 2, at: 100 } })
+    await expect(snapshot()).rejects.toThrow('state_unreadable')
     unit.migration.handover.generation = 4
     saveUnit({ ...unit, recheck })
     await expect(snapshot()).rejects.toThrow('state_unreadable')

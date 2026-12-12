@@ -1,6 +1,7 @@
 // Read-only projection of the version 1 Human registration. An invalid
 // known unit cannot prove that a destination is outside every sync tree.
 import { isAbsolute } from 'node:path'
+import { agentContentSyncable } from '../../tangu-agent/src/contracts/agentSyncRules'
 
 type RecordValue = Record<string, unknown>
 type AddRoot = (path: unknown, reservedSettings?: boolean) => void
@@ -33,6 +34,29 @@ function registration(row: RecordValue, migrating: boolean, add: AddRoot) {
   if (!reserved) directory(row.settingsIdentity)
 }
 const hash = /^[0-9a-f]{64}$/
+// A recheck can justify an older migration receipt only if the recheck itself is readable.
+function recheck(value: unknown) {
+  const r = record(value)
+  const uuid = (v: unknown) => typeof v === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(v)
+  const file = (p: string) => p.startsWith('human/') && agentContentSyncable(p, 'file') === true
+  check(uuid(r.id) && (r.phase === 'draining' || r.phase === 'ready'))
+  check([r.scan, r.whole].every(v => v === undefined || typeof v === 'boolean'))
+  check(r.legacy === null || (typeof r.legacy === 'string' && hash.test(r.legacy)))
+  for (const [path, entry] of Object.entries(record(r.b))) {
+    const v = record(entry)
+    check(file(path) && typeof v.pending === 'boolean')
+    check(v.seq === null || (typeof v.seq === 'number' && Number.isSafeInteger(v.seq) && v.seq >= 0))
+    check(v.hash === null || (typeof v.hash === 'string' && hash.test(v.hash)))
+  }
+  for (const [path, entry] of Object.entries(record(r.paths))) {
+    check(file(path))
+    if (entry === null) continue
+    const v = record(entry)
+    check(typeof v.version === 'string' && /^\d+:[a-f0-9]{64}$/.test(v.version))
+    check(v.id === undefined || uuid(v.id))
+    check(v.file === undefined || (v.id !== undefined && typeof v.file === 'string' && v.file.length > 0))
+  }
+}
 function migration(value: unknown, add: AddRoot, bound?: RecordValue) {
   const m = record(value)
   registration(m, true, add)
@@ -103,7 +127,8 @@ export function registeredHumanRoots(book: RecordValue) {
     registration(unit, false, add)
     check(unit.id === 'kind-human' && unit.state === 'bound' && Number.isFinite(unit.publishedAt))
     check(Number.isSafeInteger(unit.generation))
-    handover(unit.handover)
+    check(handover(unit.handover).generation === unit.generation)
+    if (unit.recheck !== undefined) recheck(unit.recheck)
     check(unit.paused === null || (typeof unit.paused === 'string' && unit.paused.length > 0))
     check(unit.pauseId === undefined || (typeof unit.pauseId === 'string' && unit.pauseId.length > 0))
     check(unit.recovering === undefined || unit.recovering === 'cloud' || unit.recovering === 'both')
