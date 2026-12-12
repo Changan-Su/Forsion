@@ -18,7 +18,7 @@
  *   每条被掐的流都是**半截断开**(hub destroy 两侧),不是干净收尾 —— 与生产同形。
  * ⚠️ 「终稿」那条单独判不出丢帧:引擎的 done 事件带整段正文,appStore 收尾时用它覆盖流式拼出来的内容 —— 丢 / 重只在流式过程中可见,
  *   所以真正有牙的是「过程采样都是终稿的前缀」那条(负对照实测:两种故障终稿都完整,红的是采样)。
- * 负对照:NEGCTL=drop(hub 在第 2 次续订的回放里丢一帧 → 流式过程缺 token,须红)。
+ * 缺口恢复(#1090):NEGCTL=drop 让 hub 在第 2 次续订丢一帧,现在应从原游标补齐。
  *   (原 NEGCTL=fromseq0 在 M1B 客户端按 seq 去重后变成正向场景,已并进缺省流程;去重本身的负对照 = 删掉 subscribeRunEvents 里那行
  *   `ev.seq <= lastSeq` 判断、重构 mobile 后实跑,M1B 交付时实跑须红。)
  *
@@ -106,6 +106,11 @@ async function main() {
     const fromSeqs = evGets.map((x) => Number(/fromSeq=(\d+)/.exec(x.path)?.[1] ?? NaN))
     info('断流', `${cuts.length} 次(${[...new Set(cuts.map((c) => c.reason))].join('/')}),各次存活 ${cuts.map((c) => c.afterMs).join('/')}ms`)
     info('续订请求 fromSeq 序列', fromSeqs.join(' → '))
+    if (NEGCTL === 'drop') {
+      const drop = world.hub.ledger.cuts.find(c => c.reason === 'negctl-drop')
+      const cursor = Number(/fromSeq=(\d+)/.exec(drop?.path || '')?.[1])
+      check('确实丢了一帧,客户端从同一游标重取', cursor > 0 && fromSeqs.some((v, i) => v === cursor && fromSeqs[i + 1] === v), fromSeqs.join(','))
+    }
     check(`断流 ≥ 7 次(越过 subscribeRunEvents 的 6 次失败上限;含总时长与空闲两种)`, cuts.length >= 7 && cuts.some((c) => c.reason === 'total') && cuts.some((c) => c.reason === 'idle'), `${cuts.length} 次`)
     check('每次断流后都重连且带 fromSeq(首连 0,之后 > 0、单调不减)', evGets.length >= cuts.length + 1 && fromSeqs[0] === 0 && fromSeqs.slice(1).every((v, i) => v > 0 && v >= fromSeqs[i]), fromSeqs.join(','))
     check('每次重连都带有效 X-Forsion-Caller(票每请求现取,不因流被掐而丢)', evGets.every((x) => x.callerHeader && x.callerUnit === native.identity?.unitId && !x.rejected), `${evGets.filter((x) => !x.callerUnit).length} 条缺`)

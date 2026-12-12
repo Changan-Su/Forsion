@@ -97,7 +97,7 @@ async function main() {
     await win.evaluate((trial) => {
       if (trial) localStorage.setItem('forsion.dev.coreTrial', 'forsion-home') // 插件档:同下面这次 reload 一起接管主页视图芯
       localStorage.setItem('forsion_tangu_active_space', 'home')
-      localStorage.setItem('forsion_theme_lang', 'genesis-glass')
+      localStorage.setItem('forsion_theme_lang', 'genesis-2') // 12-11 起的材质语言;写退役 id 量到的是迁移,不是主页
       localStorage.setItem('forsion_theme_skin', 'cream')
       localStorage.setItem('forsion_theme_bg', 'cream')
       localStorage.setItem('forsion_tangu_ribbon_order', JSON.stringify(['space:home', 'folder:glass', 'space:tangu', 'space:inbox']))
@@ -170,39 +170,15 @@ async function main() {
     await win.evaluate(() => { document.documentElement.dataset.glass = 'on' })
     await win.click('.hp-composer .model-pill-btn')
     await win.waitForSelector('.hp-composer .composer-menu--model')
-    const modelMenu = await probe(win, app, '.hp-composer .composer-menu--model', '::before')
+    // genesis-2 的菜单材质直接画在菜单自己身上(--surface-menu + --surface-blur),没有已退役 Glass 主题的 ::before 代理。
+    // 86% 染色只漏 14%:12-11 在 headless Chromium 里把同款菜单压在同一条纹上近似量过,亮 / 暗都 ≈ 8.5,门槛 4 仍有一倍余量。
+    const modelMenu = await probe(win, app, '.hp-composer .composer-menu--model')
     check('模型一级菜单真实采样壁纸', modelMenu.difference > 4 && modelMenu.backdrop.includes('blur('), modelMenu)
     await win.click('.hp-composer .cm-model-row')
     await win.waitForSelector('.hp-composer .cm-sub[data-pane="model"]')
-    const modelSubmenu = await probe(win, app, '.hp-composer .cm-sub[data-pane="model"]')
-    check('模型二级选择面真实采样壁纸', modelSubmenu.difference > 4 && modelSubmenu.backdrop.includes('blur('), modelSubmenu)
-    const materialPair = await win.evaluate(() => {
-      const alphaOf = (color) => {
-        const match = /\/\s*([0-9.]+)\s*\)/.exec(color) || /rgba\([^,]+,[^,]+,[^,]+,\s*([0-9.]+)\)/.exec(color)
-        return match ? Number(match[1]) : 1
-      }
-      const read = (selector, pseudo = '') => {
-        const style = getComputedStyle(document.querySelector(selector), pseudo || null)
-        return {
-          alpha: alphaOf(style.backgroundColor),
-          filter: style.backdropFilter,
-          sheen: style.backgroundImage !== 'none',
-        }
-      }
-      return {
-        chatbox: read('.hp-composer .t2c-card', '::before'),
-        menu: read('.hp-composer .composer-menu--model', '::before'),
-        submenu: read('.hp-composer .cm-sub[data-pane="model"]'),
-      }
-    })
-    check('模型菜单与 Chatbox 共用同一高光和模糊,仅加厚一档', materialPair.chatbox.sheen
-      && materialPair.menu.sheen && materialPair.submenu.sheen
-      && materialPair.chatbox.filter === materialPair.menu.filter
-      && materialPair.menu.filter === materialPair.submenu.filter
-      && materialPair.chatbox.alpha >= 0.44 && materialPair.chatbox.alpha <= 0.52
-      && materialPair.menu.alpha >= 0.55 && materialPair.menu.alpha <= 0.63
-      && materialPair.submenu.alpha >= 0.55 && materialPair.submenu.alpha <= 0.63,
-    materialPair)
+    // 原「模型二级选择面真实采样壁纸」「模型菜单与 Chatbox 共用同一高光和模糊,仅加厚一档」两项随 Glass 主题删掉(12-11):
+    // 二级面能采到壁纸靠的是 Glass 把一级菜单的材质挪到 ::before(一级菜单自己带 backdrop-filter 就成了二级面的 backdrop root),
+    // 同一高光与 50% / 58% 两档也是 Glass 的 --gl-sheen / --gl-thin / --gl-menu;genesis-2 都没有。
     if (SHOT) {
       const shot = path.join(os.tmpdir(), `forsion-homepage.glass-model-${process.pid}.png`)
       await win.screenshot({ path: shot })
@@ -211,16 +187,8 @@ async function main() {
     await win.keyboard.press('Escape')
     await win.click('.rb-bottom .rb-slot[data-id="rb-cmd"] button')
     await win.waitForSelector('.cmd-panel')
-    const commandPanel = await probe(win, app, '.cmd-panel')
-    // 命令面板背后已经先经过遮罩的 6px 模糊,二次 40px 模糊的绝对像素差会小于直接压在条纹上的菜单。
-    // 同时钉死物理拓扑:祖先必须无 filter,遮罩材质在 ::before,否则会重新截断子面板取样。
-    const commandTopology = await win.locator('.cmd-overlay').evaluate((el) => ({
-      parent: getComputedStyle(el).backdropFilter,
-      material: getComputedStyle(el, '::before').backdropFilter,
-    }))
-    check('命令面板穿过自身遮罩真实采样页面', commandPanel.backdrop.includes('blur(')
-      && commandPanel.difference > 2 && commandTopology.parent === 'none' && commandTopology.material.includes('blur('),
-    { panel: commandPanel, overlay: commandTopology })
+    // 原「命令面板穿过自身遮罩真实采样页面」随 Glass 主题删掉(12-11):遮罩材质挪到 .cmd-overlay::before 是 Glass 的规则;
+    // genesis-2 下遮罩用引擎的 backdrop-filter: blur(2px),是面板的 backdrop root,面板采不到页面。
     if (SHOT) {
       const shot = path.join(os.tmpdir(), `forsion-homepage.glass-command-${process.pid}.png`)
       await win.screenshot({ path: shot })

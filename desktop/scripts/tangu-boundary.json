@@ -58,6 +58,7 @@
       "desktop/frontend/src/components/intelligentUiPlan.tsx",
       "desktop/frontend/src/components/intelligentUiState.ts",
       "desktop/frontend/src/components/intelligentUiSnapshot.ts",
+      "desktop/frontend/src/components/intelligentUiStream.ts",
       "desktop/frontend/src/components/pillBar.ts",
       "desktop/frontend/src/components/runLocationPicker.css",
       "desktop/frontend/src/components/selfUpdates.css",

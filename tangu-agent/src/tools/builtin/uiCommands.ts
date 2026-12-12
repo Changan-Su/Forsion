@@ -65,7 +65,7 @@ const SETTING_KEYS = [
 ] as const;
 
 // ⚠️ 这里**刻意不枚举合法值**:主题包与插件字体可上盘,内置设计语言的真实 id 也是
-// `genesis-glass|lovable|zhi`。引擎侧写一份提示 = 保证会漂,而漂了的表现是模型照着提示
+// `lovable|genesis-2|soft`(Genesis 的 id 是 lovable)。引擎侧写一份提示 = 保证会漂,而漂了的表现是模型照着提示
 // 发一个必被拒的值(Codex 评审 2026-09-04 P2-11)。合法值一律由 list_ui_commands 现给。
 const KEY_HINT = 'locale = interface language. theme_lang = design language, NOT the interface language. '
   + 'accent = accent colour, background = page background. ui_zoom takes "reset" or a number.';

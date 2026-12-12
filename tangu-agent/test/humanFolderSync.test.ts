@@ -981,6 +981,22 @@ describe('sync shadow unreadable (12-09)', () => {
 // 卡三(12-09):human/ 交给新同步的 Human 库。交接翻 owner 位但不中止在途请求(§6.2 D1),发出了写云请求、影子没跟上的路径报成 uncertain;
 // 交接之后镜像对库里的日历换规矩(§6.7):不补种、没有可验证的共同版本就不并,旧库那份留成原稿。
 describe('card 3: handing human/ to the Human library (12-09)', () => {
+  it('files kept in human/.legacy-held/ never reach the cloud: one engine round sends no request for them', async () => {
+    const cloud = fakeCloud(['human', 'human-folder', 'human-widgets']);
+    const a = device('held'); made.push(a);
+    await a.enroll(cloud);
+    mkdirSync(join(a.home, 'human', '.legacy-held'), { recursive: true });
+    writeFileSync(join(a.home, 'human', '.legacy-held', 'Calendar-0123456789abcdef.db'), JSON.stringify(CAL([['r1', 'kept aside']])));
+    writeFileSync(join(a.home, 'human', 'HUMAN.md'), '# Me\n');
+    const sent: string[] = [];
+    const put = cloud.putFile.bind(cloud), del = cloud.deleteFile.bind(cloud);
+    cloud.putFile = async (...args: Parameters<typeof put>) => { sent.push(`put ${args[1]}/${args[2]}`); return put(...args); };
+    cloud.deleteFile = async (...args: Parameters<typeof del>) => { sent.push(`delete ${args[1]}/${args[2]}`); return del(...args); };
+    await a.sync(cloud);
+    expect(sent.some((x) => x.includes('HUMAN.md')), JSON.stringify(sent)).toBe(true); // the round did upload human/
+    expect(sent.filter((x) => x.includes('.legacy-held'))).toEqual([]);
+    expect([...cloud._rows.keys()].filter((k) => k.includes('.legacy-held'))).toEqual([]);
+  });
   const WIDGET = 'WidgetData/w_1/data.db';
   const WDB = (ids: string[]) => JSON.stringify({ version: 2, name: 'Ledger', columns: [{ id: 'n', name: 'n', type: 'text' }], rows: ids.map((id) => ({ id, cells: { n: id } })) });
   /** 一台同步过一份小组件数据,然后本机删了它:下一轮旧通道要发删除。deleteFile 卡在 gate 上,放行前不落云。 */

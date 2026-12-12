@@ -7,6 +7,7 @@
  * 不 import appStore 的值 —— 它是组装点,反过来引会成环。
  */
 import { useChildChat } from '../../stores/childChatStore'
+import { readGroupSpeech, splitDoneMark } from '../../../../../tangu-agent/src/contracts/groupSpeech'
 import { createRunEventBatch } from './runEventBatch'
 import type { ProjectSettings, AgentConfig, AgentRunEvent, Attachment, CtxInfo, FailedRunRecord, UIStateSeenRecord, ModelsResponse, NormalAgentDef, MsgSeg, SessionRecord, SketchItem, SubChat, TanguDesktopConfig, TodoItem, ToolEvent, UiMessage, WorkspaceDescriptor, StoredDesktopConfig, TeamDef, ThinkingLevel } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { clearDeviceSticky, noteDeviceRefusal } from '../../services/deviceMarks' // P1-K7a
@@ -106,9 +107,6 @@ function saveUnread(s: Set<string>): void {
   try { localStorage.setItem(UNREAD_KEY(), JSON.stringify([...s])) } catch { /* ignore */ }
 }
 
-/** 群聊发言落库为 `**🗣 名字**\n\n正文`(DB 无结构化发言人列)。重载时据此还原发言人身份并剥前缀。 */
-const GROUP_SPEAKER_RE = /^\*\*🗣\s*([^*\n]+?)\s*\*\*\n+([\s\S]*)$/
-
 /** sketch 工具事件 → 卡片载荷。只认**有结果**且非错的调用:引擎尺寸闸拒掉的不画;
  *  result 闸兼防重载分歧——recordToUi 对历史事件一律 done:true,run 中止在 tool_result 前的调用
  *  只有它能挡住(直播路径没画过的卡,重载也不该补画)。参数残缺=当没有。 */
@@ -156,12 +154,11 @@ export function recordToUi(r: any, resolveGroup?: (name: string, slug?: string) 
   let teamDone = false
   let agentColor: string | undefined
   if (role === 'assistant' && resolveGroup) {
-    const m = GROUP_SPEAKER_RE.exec(content)
-    if (m) {
-      agentName = m[1].trim()
-      content = m[2]
-      const dm = splitDoneMark(content)
-      if (dm.done) { content = dm.text; teamDone = true }
+    const speech = readGroupSpeech(content)
+    if (speech) {
+      agentName = speech.name
+      content = speech.text
+      teamDone = speech.done
       const g = resolveGroup(agentName, r.agent_slug)
       agentId = g.slug
       agentName = g.name || agentName
@@ -355,15 +352,7 @@ export interface TeamWorkMember {
   activity?: string
   since: number
 }
-/** 团队成员发言末尾的 DONE(独占一行或缀在末句;与引擎 isDoneSpeech 同口径):剥掉,气泡上改用「已完成」标记。 */
-export function splitDoneMark(text: string): { text: string; done: boolean } {
-  const lines = text.trimEnd().split('\n')
-  const last = (lines[lines.length - 1] || '').trim()
-  if (last === 'DONE') return { text: lines.slice(0, -1).join('\n').trimEnd(), done: true }
-  const m = /^(.*?)(?:^|\s)DONE[.。!！]?$/.exec(last)
-  if (m && !/\bNOT\s+DONE[.。!！]?$/.test(last)) return { text: [...lines.slice(0, -1), m[1].trimEnd()].join('\n').trimEnd(), done: true }
-  return { text, done: false }
-}
+export { splitDoneMark }
 /** 团队成员转发的审批 / 询问按它本次激活的占位气泡落;没带 messageId(普通 run / 老引擎)落当前发言人气泡。 */
 const targetOfFor = (get: () => AppState, sessionId: string, current: () => string) => (pl: any): string => {
   const mid = typeof pl?.messageId === 'string' ? pl.messageId : ''
@@ -1220,6 +1209,45 @@ export function compareHistoryRows(a: UiMessage, b: UiMessage): number {
 function reconcileHistory(rows: UiMessage[], reply: HistoryReply, state: AppState, sid: string): UiMessage[] {
   const withFailures = withFailedRuns(rows, reply.failedRuns, agentStamp(state, state.configBySession[sid]))
   return withInterruptedTurns(withUICarry(withFailures.sort(compareHistoryRows), reply.uiStateSeen))
+}
+
+// A missed turn_boundary can leave several persisted messages after the streaming bubble.
+// Only anchor at that bubble or a confirmed steer: the engine omits an empty first segment.
+function recoveredTurn(
+  records: HistoryReply['messages'], cur: UiMessage, state: AppState, sid: string, otherRuns: Set<string>,
+): UiMessage[] | undefined {
+  let start = records.findIndex(r => r.id === cur.id)
+  if (start >= 0) {
+    if (!['model', 'assistant'].includes(records[start].role)) return
+  } else {
+    if (cur.content || cur.toolEvents?.length || cur.displayFiles?.length || cur.work || cur.approvals?.length || cur.inquiries?.length) return
+    const pending = new Set((state.steerPendingBySession[sid] || []).filter(p => !p.localOnly).map(p => p.id))
+    start = records.findIndex(r => r.role === 'user' && pending.has(r.id))
+    if (start < 0) return
+  }
+  // A different run may have started on another client. Its question and streaming
+  // reply must never inherit this run's terminal status.
+  let end = records.findIndex((r, i) => i > start && otherRuns.has(r.id))
+  if (end < 0) end = records.length
+  else while (end > start && records[end - 1].role === 'user') end--
+  const messages = records.slice(start, end)
+  if (messages.some(r => !r.id || (typeof r.content !== 'string' && r.content !== null) || !['model', 'assistant', 'user'].includes(r.role))) return
+  const rows = historyRows({ messages, failedRuns: [] }, state)
+  if (!rows.some(m => m.role === 'assistant' && (m.content || m.toolEvents?.length || m.displayFiles?.length || m.refused))) return
+  return rows
+}
+
+// Retain local run details (approvals, timing, identity) while replacing the persisted payload
+// as a unit. Optional parts absent from the final answer must not leak out of a discarded draft.
+function restoreReply(saved: UiMessage, local?: UiMessage): UiMessage {
+  const content = capContent(saved.content)
+  return {
+    ...local, ...saved, ...(local && endThink(local)), content, live: undefined,
+    timestamp: saved.timestamp || local?.timestamp || 0,
+    agentId: saved.agentId ?? local?.agentId, agentName: saved.agentName ?? local?.agentName, agentColor: saved.agentColor ?? local?.agentColor,
+    toolEvents: saved.toolEvents, segments: content === saved.content ? saved.segments : segmentsFromHistory(content, saved.toolEvents),
+    sketches: saved.sketches, planProposal: saved.planProposal, todos: saved.todos, refused: saved.refused,
+  }
 }
 
 function mergeHistory(sid: string, reply: HistoryReply, previous?: api.ChatPage): void {
@@ -2596,13 +2624,19 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     // P1-K6 S2:run 的目标在订阅时定一次(S2 = 焦点);unit 目标不健康(离线 / 引擎没起)时看门狗不收尾 ——
     // 查不到活跃集是因为连不上,不是 run 没了(SSE 那边正暂停等恢复)。
     const runKey = targetForSession(sessionId).key
-    runWatchdogs.set(runId, setInterval(() => { void (async () => {
+    // A live history row has no seq watermark. Only a terminal snapshot can replace the stream;
+    // while active, the SSE reader must recover from the last contiguous seq instead.
+    const watchdogMs = 30000
+    let sawGap = false, replayUntil = 0
+    const recoverSnapshot = async (gap = false): Promise<void> => {
+      if (gap) { sawGap = true; replayUntil = 0 }
+      if (Date.now() < replayUntil) return
       if (get().runningBySession[sessionId] !== runId) return
       if (stoppedRuns.has(runId)) return // 停止请求的退出确认归 stop() 管,DB 终态不等于清理完毕。
       if (runKey !== 'home' && healthOf(runKey).state !== 'ready') return
       const cur = (get().messagesBySession[sessionId] || []).find((m) => m.id === assistantRef.current)
       if (!cur || cur.status !== 'streaming') return
-      let active: Array<{ id: string; status?: string }> = []
+      let active: Awaited<ReturnType<typeof listActiveRuns>>
       try { active = await listActiveRuns(targetForSession(sessionId), sessionId) } catch { return }
       if (active.some((r) => r.id === runId && (r.status === 'running' || r.status === 'queued' || !r.status))) return
       // 后端已不跑此 run,但 UI 还卡 streaming → 重载消息收尾。
@@ -2610,39 +2644,81 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       // 别处按停的(aborted)= 停止。列表只给最近五条、在跑的排前,这个 run 被挤出去就查不到 —— 查不到时从历史里找线索
       // (失败记录 / 紧跟的带原因中断说明),都没有就画「事件流中断」,不因为有半截正文就说做完了。
       const recorded = active.find((r) => r.id === runId)?.status
-      let rec: any
+      if (gap && recorded !== 'done' && recorded !== 'aborted' && recorded !== 'failed' && recorded !== 'interrupted') return
+      let records: HistoryReply['messages']
       let failedError: string | undefined
       let noticeReason: InterruptReason | undefined
       try {
         if (recorded === 'done' || recorded === 'aborted') {
-          rec = (await api.listMessages(targetForSession(sessionId), sessionId)).find((r: any) => r.id === assistantRef.current)
+          records = await api.listMessages(targetForSession(sessionId), sessionId, sawGap ? 500 : undefined)
         } else {
-          const h = await api.listHistory(targetForSession(sessionId), sessionId)
-          rec = h.messages.find((r: any) => r.id === assistantRef.current)
+          const h = await api.listHistory(targetForSession(sessionId), sessionId, sawGap ? 500 : undefined)
+          records = h.messages
           failedError = h.failedRuns.find((f) => f.assistant_message_id === assistantRef.current)?.error || undefined
           noticeReason = interruptedNoticeAfter(h.messages, assistantRef.current)
         }
+        if (!Array.isArray(records)) return
+        if (sawGap && records.length >= 500 && !records.some(r => r.id === cur.id)) {
+          const history = await api.listAllMessages(targetForSession(sessionId), sessionId, { timeoutMs: 15000 })
+          if (!history.complete && !history.messages.some(r => r.id === cur.id)) return
+          records = history.messages
+        }
       } catch { return }
       if (ac.signal.aborted || stoppedRuns.has(runId) || get().runningBySession[sessionId] !== runId) return
-      // Persisted content is authoritative. Flush BEFORE applying it: aborting after the
-      // snapshot must not append an already-persisted buffered delta a second time.
+      // Check after both reads: the watchdog can race a gap recovery, in either order.
+      if (assistantRef.current !== cur.id || Date.now() < replayUntil) return
+      const rec = records.find(r => r.id === cur.id)
+      const otherRuns = new Set(active.flatMap(r => r.id !== runId && r.assistant_message_id ? [r.assistant_message_id] : []))
+      const snapshot = sawGap ? recoveredTurn(records, cur, get(), sessionId, otherRuns) : undefined
+      if (gap && !snapshot) return
+      // Flush before replacing the text and anchored tools together. No command is replayed.
       events.flush()
       const outcome = recorded === 'done' || recorded === 'aborted' || recorded === 'interrupted' || recorded === 'failed' ? recorded
         : failedError ? 'failed' : noticeReason ? 'interrupted' : 'unknown'
-      get().patchMessage(sessionId, assistantRef.current, (m) => {
-        const content = rec?.content || m.content
-        if (outcome === 'interrupted') return { ...m, content, status: 'stopped' as const, error: interruptedRunError(noticeReason), toolEvents: markUnfinishedInflight(m.toolEvents) }
-        if (outcome === 'failed') return { ...m, content, status: 'error' as const, error: failedError || get().tr('app.eventStreamInterrupted') }
-        if (outcome === 'aborted') return { ...m, content, status: 'stopped' as const }
-        if (outcome === 'done' && content) return { ...m, content, status: 'done' as const }
-        return { ...m, content, status: 'error' as const, error: get().tr('app.eventStreamInterrupted') }
+      const settle = (m: UiMessage): UiMessage => {
+        const content = sawGap ? m.content : rec?.content || m.content
+        if (outcome === 'interrupted') return { ...m, content, status: 'stopped', error: interruptedRunError(noticeReason), toolEvents: markUnfinishedInflight(m.toolEvents) }
+        if (outcome === 'failed') return { ...m, content, status: 'error', error: failedError || get().tr('app.eventStreamInterrupted') }
+        if (outcome === 'aborted') return { ...m, content, status: 'stopped' }
+        if (outcome === 'done' && (content || snapshot)) return { ...m, content, status: 'done' }
+        return { ...m, content, status: 'error', error: get().tr('app.eventStreamInterrupted') }
+      }
+      if (!snapshot) get().patchMessage(sessionId, cur.id, settle)
+      else set(s => {
+        const list = s.messagesBySession[sessionId] || []
+        const index = list.findIndex(m => m.id === cur.id)
+        if (index < 0) return s
+        const existing = new Map(list.map(m => [m.id, m]))
+        const pending = s.steerPendingBySession[sessionId] || []
+        const injected = new Set<string>()
+        const restored = snapshot.map(m => {
+          const local = existing.get(m.id)
+          if (m.role === 'user') {
+            injected.add(m.id)
+            return { ...local, ...m, attachments: m.attachments ?? local?.attachments ?? pending.find(p => p.id === m.id)?.attachments }
+          }
+          return restoreReply(m, local)
+        })
+        const last = restored.map(m => m.role).lastIndexOf('assistant')
+        restored[last] = settle(restored[last])
+        const ids = new Set(restored.map(m => m.id))
+        const next = [...list.slice(0, index), ...restored, ...list.slice(index + 1).filter(m => !ids.has(m.id))]
+        return {
+          messagesBySession: { ...s.messagesBySession, [sessionId]: next },
+          steerPendingBySession: { ...s.steerPendingBySession, [sessionId]: pending.filter(p => p.localOnly || !injected.has(p.id)) },
+        }
       })
       stoppedRuns.add(runId)
       ac.abort() // 停掉还在空转的 SSE 重连循环
       expireRunPrompts(set, sessionId, runId) // 引擎查实已不跑:它那边的审批早没了,托盘里别留死卡
       endRun(set, get, sessionId, runId)
-    })() }, 30000))
-    void subscribeRunEvents(targetForSession(sessionId), runId, events.push, ac.signal)
+    }
+    runWatchdogs.set(runId, setInterval(() => { void recoverSnapshot() }, watchdogMs))
+    void subscribeRunEvents(targetForSession(sessionId), runId, events.push, ac.signal, () => recoverSnapshot(true), () => {
+      // Defer even an in-flight watchdog poll for one interval. A stalled transport still has a backstop.
+      sawGap = true
+      replayUntil = Date.now() + watchdogMs
+    })
       .catch((e) => {
         events.flush() // buffered output precedes transport failure, just as it precedes an SSE error
         if (get().runningBySession[sessionId] !== runId || stoppedRuns.has(runId)) return
@@ -3940,7 +4016,13 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       const records = await api.listMessages(targetForSession(sid), sid, PAGE)
       const onServer = new Set(records.map((r) => r.id))
       const last = records[records.length - 1]
-      if (last && records.some((r) => removedIds.has(r.id) && r.role !== 'user' && !!(r.content || '').trim())) {
+      // A persisted native card can be the whole reply. A missing result or an older schema must not
+      // make it disposable. Also protect a card whose saved row may be beyond this page.
+      const hasAnswer = records.some(r => removedIds.has(r.id) && r.role !== 'user' && (
+        (r.content || '').trim() || r.tool_calls?.some(c => (c.function?.name || c.name) === 'intelligent_ui')
+      ))
+      const unverifiedCard = records.length >= PAGE && removed.some(m => !onServer.has(m.id) && m.toolEvents?.some(e => e.name === 'intelligent_ui'))
+      if (last && (hasAnswer || unverifiedCard)) {
         const before = list.slice(0, fromIndex).reverse()
         // ponytail: 改的那句比最新一页还早(>500 条之前)时,页外的按「不是占位」猜
         const fork = before.find((m) => onServer.has(m.id))

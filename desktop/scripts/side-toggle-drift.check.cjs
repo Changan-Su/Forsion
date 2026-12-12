@@ -45,17 +45,28 @@ async function main() {
         (await edge.left.getAttribute('aria-pressed')) === String(open)
         && (open ? near(now.left, base.left) : now.left === 0)
         && hit && Math.abs(bounds.x - box.x) < 0.5 && Math.abs(bounds.y - box.y) < 0.5, JSON.stringify({ box, widths: now, hit }))
-      const tabsClear = await edge.left.evaluate((button) => {
+      const layout = await edge.left.evaluate((button) => {
         const buttonRect = button.getBoundingClientRect()
         const row = [...document.querySelectorAll('.dv-tabs-and-actions-container')].find((el) => {
           const r = el.getBoundingClientRect()
           return r.left <= buttonRect.left && r.right >= buttonRect.right && r.top <= buttonRect.top && r.bottom >= buttonRect.bottom
         })
-        const controls = row?.querySelectorAll('.dv-nav-btn, .dv-tab') ?? []
-        if (!controls.length) return false
-        return [...controls].every((control) => control.getBoundingClientRect().left >= buttonRect.right)
+        if (!row) return null
+        const controls = [...row.querySelectorAll('.lcl-viewnav button, .dv-tab')].filter((el) => el.getBoundingClientRect().width > 0)
+        const centerY = (el) => {
+          const r = el.getBoundingClientRect()
+          return r.top + r.height / 2
+        }
+        const icons = document.querySelectorAll('.dv-edge-left svg, .dv-edge-right svg')
+        return {
+          clear: controls.length > 0 && controls.every((control) => control.getBoundingClientRect().left >= buttonRect.right),
+          rowY: centerY(row),
+          iconY: [...icons].map(centerY)
+        }
       })
-      R.check('左侧标签和导航避开折叠钮', tabsClear)
+      R.check('左侧标签和导航避开折叠钮', layout?.clear, JSON.stringify(layout))
+      R.check('左右开关图标与标签行垂直居中', layout?.iconY.length === 2
+        && layout.iconY.every((y) => Math.abs(y - layout.rowY) < 0.5), JSON.stringify(layout))
       if (process.env.SHOT_DIR) {
         const clip = { x: 0, y: 0, width: 540, height: 120 }
         await win.screenshot({ path: path.join(shotDir('sidetoggle'), `left-${open ? 'open' : 'closed'}.png`), clip })

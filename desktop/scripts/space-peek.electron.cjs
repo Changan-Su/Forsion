@@ -209,11 +209,11 @@ async function main() {
     await sleep(500)
     check('L3 指针回主区 → 收起,眼前还是原来那块左栏', (await peek(win)) === null && (await activeSpace(win)) === here)
 
-    // ── 另外两档只截图(观感自己看):当前主题的暗色、玻璃主题(材质画在 ::before 上,模糊要采得到卡片身后的像素) ──
+    // ── 另一档只截图(观感自己看):当前主题的暗色 ──
+    // 原先还截一档玻璃主题(它给 .rb-peek::before 上磨砂);那套规则 12-11 随 Glass 主题退役,genesis-2 不碰 .rb-peek,删掉。
     if (shots) {
       const theme0 = await win.evaluate(() => document.documentElement.dataset.theme || '')
-      // 玻璃主题的明暗由主题自己锁(跟系统),所以只截它当下那一档。
-      for (const [lang, mode] of [[theme0, 'dark'], ['genesis-glass', 'light']]) {
+      for (const [lang, mode] of [[theme0, 'dark']]) {
         await win.evaluate(([l, m]) => { if (l) localStorage.setItem('forsion_theme_lang', l); localStorage.setItem('forsion_theme_pref', m) }, [lang, mode])
         await win.reload({ waitUntil: 'domcontentloaded' })
         await win.waitForSelector('.dv-groupview', { timeout: 30_000 })

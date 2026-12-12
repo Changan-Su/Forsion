@@ -41,9 +41,9 @@ function check(name, ok, detail) {
 
 const SRC = path.join(__dirname, '../frontend/src')
 const read = (p) => fs.readFileSync(path.join(SRC, p), 'utf8')
-// 真源:base.css(token 契约 + 组件类)+ skins.css(配色轴)+ 三个随包内置的语言包(Genesis / Glass / Soft)。
+// 真源:base.css(token 契约 + 组件类)+ skins.css(配色轴)+ 三个随包内置的语言包(Genesis / Genesis 2.0 / Soft)。
 // 任意用户主题天然管不到。
-const LANGS = ['lovable', 'genesis-glass', 'soft']
+const LANGS = ['lovable', 'genesis-2', 'soft']
 const CSS = [
   read('styles/base.css'),
   read('theme/skins.css'),
@@ -97,7 +97,7 @@ body { margin: 0; }
       <label>设计语言</label>
       <div class="theme-grid">
         <button class="theme-card active"><div class="theme-preview"></div><div class="theme-meta"><div class="theme-name">Genesis</div></div></button>
-        <button class="theme-card"><div class="theme-preview"></div><div class="theme-meta"><div class="theme-name">Glass</div></div></button>
+        <button class="theme-card"><div class="theme-preview"></div><div class="theme-meta"><div class="theme-name">Genesis 2.0</div></div></button>
       </div>
     </div>
     <div class="field">
