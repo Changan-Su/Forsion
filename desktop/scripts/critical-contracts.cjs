@@ -18,6 +18,7 @@ const suites = {
   desktop: [
     'electron/remotesync/uploadConsistency.test.ts', 'frontend/src/services/cloudHttpBody.test.ts',
     'frontend/src/services/cloudBridgeCas.test.ts',
+    'frontend/src/views/AgentProfile.sealed.test.ts',
     'frontend/src/amadeus/lib/pageTree.test.ts', 'shared/amadeus/links.property.test.ts',
     'electron/amadeus/fs/vaultIndex.property.test.ts', 'frontend/src/mobileVaultIndex.test.ts',
     'electron/amadeus/fs/vaultIntegrity.test.ts', 'electron/amadeus/fs/trashLock.test.ts', 'electron/amadeus/fs/textWriteCas.test.ts',
