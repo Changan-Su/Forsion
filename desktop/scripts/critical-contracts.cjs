@@ -26,6 +26,7 @@ const suites = {
   ],
   desktop: [
     'frontend/src/views/homeContinue.test.ts',
+    'electron/humanHost.e2e.test.ts', // Requires an Extend checkout. Opt in with npm run e2e:humanhost.
     'electron/contentSyncHost.test.ts', 'electron/cloudHost.test.ts', 'electron/syncOwnership.test.ts', 'electron/strictSyncRoots.test.ts',
     'frontend/src/components/SyncSettings.human.test.ts', 'frontend/src/sync/vaultSyncText.test.ts', 'frontend/src/syncSettingsHarness.smoke.test.ts',
     'frontend/src/sync/syncNotices.test.ts', 'frontend/src/sync/composeVaultSync.test.ts', 'frontend/src/sync/v2/v2.test.ts',

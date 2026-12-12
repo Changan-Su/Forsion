@@ -212,6 +212,7 @@ npm run dev
 | `desktop/` | `npm run build` | 构建 Electron 主进程、preload 与渲染层。 |
 | `desktop/` | `npm run dist` | 为当前平台生成安装包。 |
 | `desktop/` | `npm run e2e:editor` | 运行 Amadeus 编辑器端到端测试。 |
+| `desktop/` | `npm run e2e:humanhost` | 用真实宿主和引擎路由验证 Human 库首次迁移。用 `EXTEND_DIR` 指定其他 Extend 源码目录，`EXTEND_VERSION=0.10.22` 模拟装载新版。用 `HUMAN_HOST_NEG=drop-drained` 或 `ignore-owned` 复现故障。 |
 
 ### 运行 TUI 或无头服务
 
