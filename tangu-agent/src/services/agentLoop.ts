@@ -29,8 +29,7 @@ import { humanProjectScope } from './humanContext.js';
  * 执行工具 → 回灌 → 直到无 tool_calls；finalize 把最终 assistant 消息写回 chat_messages（共享层）。
  */
 import { v4 as uuidv4 } from 'uuid';
-import { createHash } from 'node:crypto';
-import { usageSessionInput } from '../contracts/usageSession.js';
+import { usageSessionKeyOf } from '../contracts/usageSession.js';
 import { deps } from '../seams/runtime.js';
 import { cacheWriteArg, cacheWriteOf, type CacheWriteUsage } from '../seams/billing.js';
 import { resolveProfile } from '../seams/appProfile.js';
@@ -1852,8 +1851,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     : undefined;
   const modelId = run.model_id || '';
   const input = typeof run.input === 'string' ? safeParse(run.input) : run.input || {};
-  const usageIdentity = !input.background ? usageSessionInput(sessionId) : undefined;
-  const usageSessionKey = usageIdentity ? createHash('sha256').update(usageIdentity).digest('hex') : undefined;
+  const usageSessionKey = !input.background ? usageSessionKeyOf(sessionId) : undefined;
   const agentConfig = plainObject(input.agentConfig); // 非普通对象(字符串/数组)一律当 {}:下面会直接给它赋字段
   // 记忆 / 会话召回的查询句:自动续跑那一轮(trigger: recovery)的消息是续跑行,召回按被续的那一句(runResume.buildResumeInput 带的 resumeQuery)
   const recallQuery = input.trigger === 'recovery' && typeof input.resumeQuery === 'string' ? input.resumeQuery

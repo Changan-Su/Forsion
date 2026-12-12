@@ -35,13 +35,12 @@ import {
 } from '@amadeus/plugins/tanguSeam'
 import { activeChatModelId, currentAuthGeneration, useApp, type AppState } from './stores/appStore'
 import { sessionWorkspaceKey } from '../../../tangu-agent/src/contracts/clientTypes'
-import { usageSessionInput } from '../../../tangu-agent/src/contracts/usageSession'
 import { stickyDefaults } from '../../../tangu-agent/src/contracts/sessionDefaults'
 import { agentStatusOfTarget, resolveStatusTarget, statusKey } from './stores/agentStatus'
 import { pipAgentClient } from './computerUsePipAgent'
 import { usePluginChat } from './stores/pluginChatStore'
 import type { TanguDesktopConfig } from './types'
-import { getSessionDetail, listSessions, getAgentSchedules, getMuseLibrary, getMuseLibraryFile, getMuseStatus, getMuseTodos, patchMuseTodo } from './services/backendService'
+import { getSessionDetail, resolveLocalUsageChats, getAgentSchedules, getMuseLibrary, getMuseLibraryFile, getMuseStatus, getMuseTodos, patchMuseTodo } from './services/backendService'
 import { hasNativeFeature } from './features/runtime'
 import { completeInline, fimInline, FIM_UNAVAILABLE } from './services/inlineAi'
 import { translate } from './i18n'
@@ -602,26 +601,20 @@ export function installTanguProbe(fromTangu: Pick<TanguProbe, 'askInChat'> = {})
     } : {}),
     ...(hasNativeFeature('tangu') ? { usageChats: async (keys: readonly string[]): Promise<readonly UsageChatMatch[]> => {
       // Only interrogate the desktop's local engine, using the same auth-scoped listing as the chat sidebar.
-      if (!keys.length || window.tangu?.executionCapabilities?.host === false || !globalThis.crypto?.subtle) return []
+      if (!keys.length || window.tangu?.executionCapabilities?.host === false) return []
       const generation = currentAuthGeneration()
       const cfg = await waitBackend(5_000)
       const host = window.tangu?.executionCapabilities?.host ?? (useApp.getState().desktopConfig?.mode === 'managed')
       if (!cfg || !host || generation !== currentAuthGeneration()) return []
-      const target = connectionTarget(cfg)
-      const [active, archived] = await Promise.all([listSessions(target), listSessions(target, true)])
+      const sessions = await resolveLocalUsageChats(connectionTarget(cfg), keys)
+      if (generation !== currentAuthGeneration()) return []
       const workspaces = useApp.getState().workspaces()
-      const wanted = new Set(keys)
-      const matches = await Promise.all([...active, ...archived].map(async (session) => {
-        const input = usageSessionInput(session.id)
-        if (!input) return null
-        const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input))
-        const key = Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('')
-        if (!wanted.has(key)) return null
+      return sessions.map((session) => {
         const projectKey = session.projectless ? null : sessionWorkspaceKey(session, workspaces)
-        const projectName = workspaces.find((workspace) => workspace.key === projectKey)?.name ?? session.project_name
-        return { key, sessionId: session.id, title: session.title, projectKey, projectName: projectName ?? null }
-      }))
-      return generation === currentAuthGeneration() ? matches.filter((match): match is UsageChatMatch => match !== null) : []
+        const projectName = workspaces.find((workspace) => workspace.key === projectKey)?.name
+          || session.project_name || session.project_path?.split(/[\\/]/).filter(Boolean).at(-1) || null
+        return { key: session.key, sessionId: session.id, title: session.title, projectKey, projectName }
+      })
     } } : {}),
     ...(hasNativeFeature('tangu') ? { openSession: async (id: string, alive: () => boolean = () => true) => {
       const cfg = await waitBackend(15_000);
