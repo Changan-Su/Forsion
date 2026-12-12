@@ -15,7 +15,10 @@ import { hasMarketplaceCards, MARKETPLACE_CARDS_CAPABILITY, MARKETPLACE_RECOMMEN
 import { normalizeUIAppCards } from '../shared/intelligentCards.js';
 import { normalizeUIStateSnapshots, uiStateContext } from '../contracts/intelligentUiSnapshot.js';
 import { computedUiEnabledFor, intelligentUiEnabledFor, intelligentUiSection, intelligentUiV2Section, looksLikeLeakedUiDocument, UI_DOCUMENT_LEAK_CHECK } from '../tools/builtin/intelligentUi.js';
+import { intelligentUiDataSection, uiDataAnnounced } from '../tools/builtin/intelligentUiData.js';
 import { awaitRenderReceipts, closeRenderReceipts, takeRenderRepairNote } from './renderReceipts.js';
+import { INTELLIGENT_UI_ACTIONS_SECTION, uiActionsAnnounced } from '../tools/builtin/intelligentUiActions.js';
+import { ANSWER_FORM_CAPABILITY, answerTurnSignalFor, steeringFormFor } from '../tools/builtin/answerForm.js';
 import { withTaskProjectQueue } from './taskProjectQueue.js';
 import { HUMAN_GUIDANCE, readHuman, renderHumanContext } from '../agents/humanStore.js';
 import { humanProjectScope } from './humanContext.js';
@@ -34,7 +37,8 @@ import { LlmError, type ThinkingLevel, type ChatMessage, type ToolCall } from '.
 import { clampThinkingLevel, resolveModelCapability } from '../llm/modelCapabilities.js';
 import { PROTOCOL_MARK, DIRECT_MARK, ACCOUNT_MARK } from '../llm/openaiCompat.js';
 import { existsSync, mkdirSync, realpathSync } from 'node:fs';
-import { publish, drain, cleanup } from './eventBus.js';
+import { noteMuseUsage } from './museTelemetry.js';
+import { publish, drain, cleanup, subscribe } from './eventBus.js';
 import { makeUiSettingsUpdater } from './uiAck.js';
 import { gateToolCall, requestApproval, normalizeApprovalMode, USER_REJECT_REASON, setApprovalTray, setRunApprovalCap, type ApprovalDecision, type ApprovalMode } from './approvals.js';
 import { PARKED_USER_REJECT_REASON } from '../contracts/toolRejection.js';
@@ -73,7 +77,7 @@ import { canonicalToolName, resolveTools, isComputerUseTool, computerUseHiddenNa
 import { AUTOMATION_DRAFT_BACKGROUND, AUTOMATION_DRAFT_TOOLS } from './automationDraft.js';
 import { parsePreset, presetOf, type Preset } from '../core/presetTable.js';
 import { WIDGET_SECTION, widgetsEnabledFor } from '../tools/builtin/manageWidget.js';
-import { LEGACY_HTML_CARD_TOOL, SKETCH_SECTION, htmlCardToWire, isHtmlCardTool, sketchEnabledFor, sketchTurnSignalFor, visualsLessNote, visualsPrefOf, withHtmlCardName } from '../tools/builtin/sketch.js';
+import { HTML_CARD_TOOL, LEGACY_HTML_CARD_TOOL, SKETCH_SECTION, htmlCardToWire, isHtmlCardTool, sketchEnabledFor, sketchTurnSignalFor, visualsLessNote, visualsPrefOf, withHtmlCardName } from '../tools/builtin/sketch.js';
 import { loadTodos as loadSessionTodos, renderTodos, type TodoItem } from '../tools/builtin/todo.js';
 import { collectGitState, formatRuntimeContext, renderTodoState, runVerifyCommand } from './runtimeContext.js';
 import { fileChangeSection, wrapMidRunFileChanges } from '../tools/fileChangeNotice.js';
@@ -117,6 +121,7 @@ import { replayAssistantHistory, replayUserContext, stepLlmResponse, loadReplayS
 import { looksLikeToolCallText } from '../llm/textToolCalls.js';
 import { isRetryableLlmError, isAuthExpiredLlmError, isQuotaExhaustedLlmError, isForeignReasoningLlmError, isRateLimitedLlmError, withLlmRetry, MODEL_MAX_RETRIES, sleepOrAbort, LlmRetryChain, llmBackoffMs, isOverloadedLlmError, retryAfterVerdict, probeBeforeResume, awaitNetwork, createRunNetLedger, MIDSTREAM_MAX_FREE_RESUMES, type LlmRetryPlan, type LlmNetworkHooks } from '../llm/retry.js';
 import { relaySettings, noteQuotaExhausted, quotaExhaustedUntil, quotaAskSuffix } from '../llm/quotaRelay.js';
+import { rememberMusePrefix } from './museCacheKeepalive.js';
 import { acquireChannel, channelKeyOf, type ChannelSlot } from '../llm/channelGate.js';
 import { classifyRunError } from '../llm/runErrorKind.js';
 import { runCostCeiling, isOverRunCost } from './runBudget.js';
@@ -722,6 +727,11 @@ async function dispatchRun(runId: string, ac: AbortController): Promise<void> {
       // P1-K2 单一扼流点(方案 §6.5):锁定时非本机 run 一律不起 —— 覆盖新起的远程 / 通道 / 无人值守 run、锁定前已排队的、
       // 引擎重启后 recoverQueuedRuns 捡回的,以及以后新加的任何生产者。先登记(活动快照 / 急停看得见),收尾在 startRun 的 finally。
       registerRun(runId, run.session_id, input);
+      // Subscribe after claiming the persisted run, including queued work recovered on restart.
+      // cleanup() removes the listener. Refreshes can arrive later and account for themselves.
+      if (input.background === 'muse') subscribe(runId, (ev) => {
+        if (ev.type === 'usage' && ev.payload?.phase !== 'muse-keepalive') noteMuseUsage(ev.payload, 'run');
+      });
       await onChildRunStart(run.session_id, input, runId).catch(() => {}); // 清「等你」;记下待送的回报;用户自己发的一轮归零自动接着做的计数
       if (lockedOut(input, runId)) {
         abortReasons.set(runId, 'remote_locked');
@@ -2814,6 +2824,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     const harnessFold = foldNote(harnessTagged.skipped);
     if (harnessBlock || harnessFold) systemParts.push([harnessBlock || '## My Evolution Record (self-curated)', harnessFold].filter(Boolean).join('\n'));
     ctxMark('harness');
+    const beforeHuman = systemParts.length;
     // HUMAN is collaboration context, including projectless Chat and Coding. It never
     // changes tool permissions. All documents are read anew at each user turn.
     const humanCorrections: string[] = [];
@@ -2866,16 +2877,30 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     //     visuals(渲染端 ui_settings 快照):off → 段与工具一起缺席;less → 段还在但只认明确要求(隐式信号与收尾补催不触发)。
     // subAgentDepth 与下面造 toolCtx 时同一口径:委派出去的会话(用户之后在里面续聊)没有这两个工具,段和本轮提醒也不能发(Codex 10-13)。
     const visualGate = { client: clientTag, planMode, channelSession, preset, uiSettings, subAgentDepth: agentConfig.delegatedFrom ? 1 : undefined };
-    const sketchEnabled = sketchEnabledFor(visualGate);
     const visualsPref = visualsPrefOf(uiSettings);
+    // Only opted-in runs need the resolved tool set at this point. Reuse the same gate for the
+    // deferred catalog and execution below. Older clients retain their original assembly order.
+    const htmlAvailable = sketchEnabledFor(visualGate);
+    const nativeAvailable = intelligentUiEnabledFor({ ...visualGate, clientCapabilities });
+    const formEnabled = (htmlAvailable || nativeAvailable) && !!clientCapabilities?.includes(ANSWER_FORM_CAPABILITY);
+    const formToolGate = formEnabled ? await prepareToolGate() : undefined;
+    const formTools = formToolGate && resolveTools(profile, formToolGate as ToolContext);
+    const sketchEnabled = htmlAvailable && (!formTools || formTools.has(HTML_CARD_TOOL));
     // 原生文档有自己的门(#1085):手机 App 报了 intelligent-ui.v1 就开,HTML 卡照旧关着。两道门共用 off / 计划 / 通道 / 子代理边界。
-    const nativeUiEnabled = intelligentUiEnabledFor({ ...visualGate, clientCapabilities });
+    const nativeUiEnabled = nativeAvailable && (!formTools || formTools.has('intelligent_ui'));
     // intelligent-ui.v2:客户端能渲染带计算层的文档(state / derived / 表达式)→ 多一段说明,计算器类从 sketch 改道过来。
-    const computedUiEnabled = computedUiEnabledFor({ ...visualGate, clientCapabilities });
+    const computedUiEnabled = nativeUiEnabled && computedUiEnabledFor({ ...visualGate, clientCapabilities });
     // 应用卡:与 list_intelligent_cards 同一判定(有目录才在),没有目录的端(手机)段里也不教 app-card。
     const appCardsEnabled = nativeUiEnabled && uiCards.length > 0;
     const anyVisualTool = sketchEnabled || nativeUiEnabled;
-    const sketchTurnSignal = anyVisualTool ? sketchTurnSignalFor(String(input.message || ''), visualsPref, nativeUiEnabled, computedUiEnabled, sketchEnabled) : undefined;
+    // #1087:判定和下文实际发给模型的卡片状态共用同一份限长结果。只在原提醒上按需叠加，不加模型回合。
+    const uiState = uiStateContext(normalizeUIStateSnapshots(input.uiState));
+    const formGates = { visuals: visualsPref, nativeUi: nativeUiEnabled, computed: computedUiEnabled, html: sketchEnabled, data: uiDataAnnounced({ clientCapabilities }) };
+    let sketchTurnSignal = answerTurnSignalFor({
+      ...formGates, message: String(input.message || ''), uiState: uiState.seen,
+      machine: !!(input.childReport || input.fromSession || input.trigger === 'recovery' || input.backgroundUpdate),
+      history: formEnabled && currentUserIndex >= 0 ? history.slice(0, currentUserIndex) : undefined,
+    }, clientCapabilities);
     // 商店卡片之后的重画守卫(10-17):本段出过商店卡片 + 用户没点名要图 → sketch / intelligent_ui 不执行。
     // 单个调用一完成就置位;纯续写分段(applySteering([]))保留,真用户转向开新段时清零、按新消息重算「点名要图」。
     let marketplaceCardsShown = false;
@@ -2884,7 +2909,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 段各跟各的工具(提示段在场 ⟺ 工具在场);两者都在时次序与改造前相同(HTML → 原生 → v2 → 小组件 → less)。
     if (sketchEnabled) systemParts.push(SKETCH_SECTION);
     if (nativeUiEnabled) systemParts.push(intelligentUiSection({ html: sketchEnabled, appCards: appCardsEnabled }));
-    if (computedUiEnabled) systemParts.push(intelligentUiV2Section(sketchEnabled));
+    // 卡片动作(#1086 03b):compose / todo.add 只教给报了 intelligent-ui-actions.v1 的客户端;没报的提示与改造前逐字相同。
+    if (nativeUiEnabled && uiActionsAnnounced({ clientCapabilities })) systemParts.push(INTELLIGENT_UI_ACTIONS_SECTION);
+    if (computedUiEnabled) systemParts.push(intelligentUiV2Section(sketchEnabled, uiDataAnnounced({ clientCapabilities })));
+    // 原生图表 / 时间线 / 滑块(#1088):只教给报了 intelligent-ui-data.v1 的客户端;没报的提示与改造前逐字相同。
+    if (computedUiEnabled && uiDataAnnounced({ clientCapabilities })) systemParts.push(intelligentUiDataSection(sketchEnabled));
     if (anyVisualTool) {
       // 小组件只在桌面报 widget.v1,而桌面恒有 HTML 卡;放在 sketchEnabled 下与改造前一致,manage_widget 的说明里也点名了 intelligent_ui_html
       if (sketchEnabled && widgetsEnabledFor({ ...visualGate, execMode, clientCapabilities })) systemParts.push(WIDGET_SECTION);
@@ -2893,6 +2922,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       if (sketchTurnSignal && volatilePlacement === 'system') systemParts.push(sketchTurnSignal.section);
     }
     ctxMark('guidance');
+    // Muse 延续只取第一段用户资料之前的连续前缀。遗忘记忆、清空画像后不能靠缓存再发出去。
+    const museHead = input.background === 'muse'
+      ? systemParts.slice(0, humanCurrentBlocks.length ? beforeHuman : systemParts.length).join('\n\n') : '';
     // 4) 人的文件夹 human/(所有 agent 可见,半稳定):人写给所有 Agent 的 AGENT.md、人自己写的 MEMORY.md(原 USER.md)、
     //    Agent 们对人的认识 SOUL.md。替换原来那段 USER.md,不并排加(提示词体量)。HUMAN.md 共识走下面协作说明那段。读失败不阻断。
     //    连着聊天通道的会话(别人也可能在读)不注入人的本子和画像,只留 AGENT.md 那段要求(10-29 画像写入方案 细节 5)。
@@ -3023,96 +3055,99 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 一行/工具的目录(列全量、不随解锁状态变——稳定文本护前缀缓存);模型经 load_tools 按需解锁,
     // 解锁只活在本 run(与 use_skill 每-run 按需同模式;hydrate 不带 tool_calls,历史重放无数据源)。
     // 系统驱动的 run(Muse/自动化)的内置工具不吃这套:registry 全量可见;MCP 工具照样按需(11-06,见 toolRegistry.isMcpDeferred)。
-    const toolsMode = agentConfig.toolsMode === 'allow' || agentConfig.toolsMode === 'deny' ? agentConfig.toolsMode : undefined;
-    const toolsList = Array.isArray(agentConfig.toolsList)
-      ? (agentConfig.toolsList as unknown[]).filter((t): t is string => typeof t === 'string').map(canonicalToolName)
-      : undefined;
     const deferBypass = !!agentConfig.muse || !!agentConfig.automationOrigin;
-    // 目录与工具面必须用**同一套门禁字段**:少传一个,目录就与真实工具面分叉 —— set_ui_setting 的
-    // 门禁是 `client + uiCommands`,此前这里两个都没传,真实 GUI run 的「Additional Tools」里根本
-    // 没有它,而它的完整定义又因 deferred 被藏起来 → 用户开口要求换主题时模型无从解锁(Codex 评审三轮·tools #1)。
-    // 故抽成一个字面量,下面的 toolCtx 原样展开它;新增门禁字段只需加在这里一处。
-    // 私聊里 @ 了的项目:派遣工具只在「本会话是 Agent 私聊 + 本轮确有项目提及」时可见,且只能派往这些 realpath(creview 09-16 P0:
-    // 否则任何 host 会话都能把 / 或家目录升级成新会话工作区)。
-    const dispatchTargets: string[] = typeof agentConfig.soloAgentSlug === 'string' && Array.isArray(agentConfig.mentionedProjects)
-      ? agentConfig.mentionedProjects.map((p: any) => (p && typeof p.path === 'string' ? safeRealpath(p.path) : '')).filter(Boolean).slice(0, 8)
-      : [];
-    // 会话属于一个本机项目 → remember 露出「项目级」(定义多一段说明和一个参数);别的会话拿到的是精简定义。
-    const projectRef = profile.capabilities.hostExec && !standIn ? await resolveProjectMemory(userId, sessionId) : null;
-    const projectScoped = projectRef ? true : undefined;
-    const projectPath = projectRef?.project;
-    // MCP 工具(deps().mcp 仅 standalone/TUI 装配):run 开始取一次快照、run 内冻结——
-    // server 集/工具集变更只对之后的 run 生效,杜绝 run 中途 defs 漂移打爆前缀缓存。
-    // agent_config.enabledMcpServers(string[],缺省=全部已连接 server)做会话级过滤。
-    // 取在门禁字段之前(11-06):MCP 缺省按需加载,下面拼「Additional Tools」目录时就要知道有哪些 MCP 工具。
-    let mcpTools: Map<string, import('../mcp/toolBridge.js').LoadedMcpTool> | undefined;
-    if (deps().mcp && !planMode && !automationDraft && ps.externalTools && !standIn) { // 分身不给 MCP
-      const enabledMcp = Array.isArray(agentConfig.enabledMcpServers) ? agentConfig.enabledMcpServers : undefined;
-      await deps().mcp!.reloadConfig?.();
-      const snapshot = deps().mcp!.toolsForRun(enabledMcp);
-      if (snapshot.size) {
-        mcpTools = snapshot;
-        console.log(`[agent-core] run=${runId} mcp tools: ${[...snapshot.keys()].join(', ')}`);
-      }
-    }
-
-    // 自定义工具（HTTP/JS）：从 custom_tools 表 + 启用技能自带工具加载，喂给 LLM 并在云端执行。
-    // 计划模式下整体跳过(外部副作用不可知,不属于只读集);chat 同(PRESET_TABLE.externalTools=false)。
-    // profile.features.customTools=false 的 app(Connect manifest / admin 覆盖)同样整体跳过:此前该开关无人读。
-    // 同 MCP 取在门禁字段之前(11-06):目录 / defs / load_tools 的撞名判定要看同一份自定义工具名。
-    let customTools: Map<string, LoadedCustomTool> | undefined;
-    if (!planMode && !automationDraft && ps.externalTools && profile.features.customTools && !standIn) { // 分身不给自定义工具
-      try {
-        const loaded = await loadCustomTools(appId, agentConfig);
-        if (loaded.length) {
-          customTools = new Map(loaded.map((t) => [t.name, t]));
-          console.log(`[agent-core] run=${runId} custom tools: ${loaded.map((t) => `${t.name}(${t.executor})`).join(', ')}`);
+    async function prepareToolGate() {
+      const toolsMode = agentConfig.toolsMode === 'allow' || agentConfig.toolsMode === 'deny' ? agentConfig.toolsMode : undefined;
+      const toolsList = Array.isArray(agentConfig.toolsList)
+        ? (agentConfig.toolsList as unknown[]).filter((t): t is string => typeof t === 'string').map(canonicalToolName)
+        : undefined;
+      // 目录与工具面必须用**同一套门禁字段**:少传一个,目录就与真实工具面分叉 —— set_ui_setting 的
+      // 门禁是 `client + uiCommands`,此前这里两个都没传,真实 GUI run 的「Additional Tools」里根本
+      // 没有它,而它的完整定义又因 deferred 被藏起来 → 用户开口要求换主题时模型无从解锁(Codex 评审三轮·tools #1)。
+      // 故抽成一个字面量,下面的 toolCtx 原样展开它;新增门禁字段只需加在这里一处。
+      // 私聊里 @ 了的项目:派遣工具只在「本会话是 Agent 私聊 + 本轮确有项目提及」时可见,且只能派往这些 realpath(creview 09-16 P0:
+      // 否则任何 host 会话都能把 / 或家目录升级成新会话工作区)。
+      const dispatchTargets: string[] = typeof agentConfig.soloAgentSlug === 'string' && Array.isArray(agentConfig.mentionedProjects)
+        ? agentConfig.mentionedProjects.map((p: any) => (p && typeof p.path === 'string' ? safeRealpath(p.path) : '')).filter(Boolean).slice(0, 8)
+        : [];
+      // 会话属于一个本机项目 → remember 露出「项目级」(定义多一段说明和一个参数);别的会话拿到的是精简定义。
+      const projectRef = profile.capabilities.hostExec && !standIn ? await resolveProjectMemory(userId, sessionId) : null;
+      const projectScoped = projectRef ? true : undefined;
+      const projectPath = projectRef?.project;
+      // MCP 工具(deps().mcp 仅 standalone/TUI 装配):run 开始取一次快照、run 内冻结——
+      // server 集/工具集变更只对之后的 run 生效,杜绝 run 中途 defs 漂移打爆前缀缓存。
+      // agent_config.enabledMcpServers(string[],缺省=全部已连接 server)做会话级过滤。
+      // 取在门禁字段之前(11-06):MCP 缺省按需加载,下面拼「Additional Tools」目录时就要知道有哪些 MCP 工具。
+      let mcpTools: Map<string, import('../mcp/toolBridge.js').LoadedMcpTool> | undefined;
+      if (deps().mcp && !planMode && !automationDraft && ps.externalTools && !standIn) { // 分身不给 MCP
+        const enabledMcp = Array.isArray(agentConfig.enabledMcpServers) ? agentConfig.enabledMcpServers : undefined;
+        await deps().mcp!.reloadConfig?.();
+        const snapshot = deps().mcp!.toolsForRun(enabledMcp);
+        if (snapshot.size) {
+          mcpTools = snapshot;
+          console.log(`[agent-core] run=${runId} mcp tools: ${[...snapshot.keys()].join(', ')}`);
         }
-      } catch (e) {
-        console.warn('[agent-core] loadCustomTools failed:', e);
       }
-    }
 
-    const toolGateCtx = {
-      userId, sessionId, appId, runId, client: clientTag,
-      ...(input.localDesktopBrowser === true ? { localDesktopBrowser: true as const } : {}),
-      channelSession, channelUnknown, preset, uiCommands, uiSettings, uiCards, clientCapabilities, projectScoped, projectPath,
-      visuals: visualsPref, // run 冻结的可视化档位:与上面拼提示用的同一个值,set_ui_setting 中途改了也到下一次 run 才生效
-      runOrigin: runCategory(input), // P1-K2:后台进程来源标签取这条 run 自己的来源(channelSession 是会话级旗标)
-      dispatchTargets,
-      hostSandbox: runHostSandbox,
-      enabledSkillIds, execMode, cwd, extraRoots, approvalMode, approvalModeSessionId: modeSessionId, profile, modelId, planMode, wsProject,
-      noChildSessions: agentConfig.noChildSessions === true || undefined, // 会话设置「不开子会话」:start_session / delegate 不进工具表
-      memoryOff: memoryOff || undefined, // 设置 › 记忆「让 Agent 记住你」关着:remember 不进工具表(run 起点冻结的那一份)
-      pastSessionsOff: pastSessionsOff || undefined, // 「搜索和引用过去的对话」关着:search_sessions / read_session 不进工具表
-      userInvokedSkillIds: skillLoadout.requested.map((s) => s.id),
-      remote,
-      muse: !!agentConfig.muse,
-      activityAccess: !!agentConfig.activityAccess,
-      automationOrigin: typeof agentConfig.automationOrigin === 'string' ? agentConfig.automationOrigin : undefined,
-      supportsReadOnlyCode: true,
-      coreToolsOnly: automationDraft,
-      toolsStrict: agentConfig.toolsStrict === true,
-      toolsMode,
-      toolsList,
-      shelvedTools: shelved.tools.size ? shelved.tools : undefined, // agent 自己收起的工具 → 走按需目录(isDeferredIn)
-      subAgentDepth: agentConfig.delegatedFrom ? 1 : undefined,
-      subAgentGrants: agentConfig.delegatedFrom ? new Set<string>(agentConfig.subAgentGrants || []) : undefined,
-      subAgentDelegator: agentConfig.delegatedBy,
-      agentSlug: activeAgentSlug,
-      amadeusVault, amadeusWork,
-      standIn, // 分身的权限域(工具面 / 读写根 / 委派 / 画像),子代理随 ctx 继承
-      thinkingLevel,
-      teamSessionId: isTeamMember ? String(teamMember.teamSessionId) : undefined,
-      inDiscussion: isTeamMember || undefined, // 团队成员不可再起讨论 / 派遣 / 界面动作(防裂变;与旧群聊发言人同款)
-      ephemeral: !!inlineMemberDef || undefined, // 临时成员:记忆 / 日志 / 人格 / 工作笔记等持久写面全关(没有自己的文件夹可写)
-      computerUseUnavailable: undefined as NoImagesReason | undefined, // 见下
-      customTools, mcpTools, // 目录(listDeferredTools)要列按需加载的 MCP、按自定义工具判撞名;toolCtx 原样展开
-    };
+      // 自定义工具（HTTP/JS）：从 custom_tools 表 + 启用技能自带工具加载，喂给 LLM 并在云端执行。
+      // 计划模式下整体跳过(外部副作用不可知,不属于只读集);chat 同(PRESET_TABLE.externalTools=false)。
+      // profile.features.customTools=false 的 app(Connect manifest / admin 覆盖)同样整体跳过:此前该开关无人读。
+      // 同 MCP 取在门禁字段之前(11-06):目录 / defs / load_tools 的撞名判定要看同一份自定义工具名。
+      let customTools: Map<string, LoadedCustomTool> | undefined;
+      if (!planMode && !automationDraft && ps.externalTools && profile.features.customTools && !standIn) { // 分身不给自定义工具
+        try {
+          const loaded = await loadCustomTools(appId, agentConfig);
+          if (loaded.length) {
+            customTools = new Map(loaded.map((t) => [t.name, t]));
+            console.log(`[agent-core] run=${runId} custom tools: ${loaded.map((t) => `${t.name}(${t.executor})`).join(', ')}`);
+          }
+        } catch (e) {
+          console.warn('[agent-core] loadCustomTools failed:', e);
+        }
+      }
+
+      return {
+        userId, sessionId, appId, runId, client: clientTag,
+        ...(input.localDesktopBrowser === true ? { localDesktopBrowser: true as const } : {}),
+        channelSession, channelUnknown, preset, uiCommands, uiSettings, uiCards, clientCapabilities, projectScoped, projectPath,
+        visuals: visualsPref, // run 冻结的可视化档位:与上面拼提示用的同一个值,set_ui_setting 中途改了也到下一次 run 才生效
+        runOrigin: runCategory(input), // P1-K2:后台进程来源标签取这条 run 自己的来源(channelSession 是会话级旗标)
+        dispatchTargets,
+        hostSandbox: runHostSandbox,
+        enabledSkillIds, execMode, cwd, extraRoots, approvalMode, approvalModeSessionId: modeSessionId, profile, modelId, planMode, wsProject,
+        noChildSessions: agentConfig.noChildSessions === true || undefined, // 会话设置「不开子会话」:start_session / delegate 不进工具表
+        memoryOff: memoryOff || undefined, // 设置 › 记忆「让 Agent 记住你」关着:remember 不进工具表(run 起点冻结的那一份)
+        pastSessionsOff: pastSessionsOff || undefined, // 「搜索和引用过去的对话」关着:search_sessions / read_session 不进工具表
+        userInvokedSkillIds: skillLoadout.requested.map((s) => s.id),
+        remote,
+        muse: !!agentConfig.muse,
+        activityAccess: !!agentConfig.activityAccess,
+        automationOrigin: typeof agentConfig.automationOrigin === 'string' ? agentConfig.automationOrigin : undefined,
+        supportsReadOnlyCode: true,
+        coreToolsOnly: automationDraft,
+        toolsStrict: agentConfig.toolsStrict === true,
+        toolsMode,
+        toolsList,
+        shelvedTools: shelved.tools.size ? shelved.tools : undefined, // agent 自己收起的工具 → 走按需目录(isDeferredIn)
+        subAgentDepth: agentConfig.delegatedFrom ? 1 : undefined,
+        subAgentGrants: agentConfig.delegatedFrom ? new Set<string>(agentConfig.subAgentGrants || []) : undefined,
+        subAgentDelegator: agentConfig.delegatedBy,
+        agentSlug: activeAgentSlug,
+        amadeusVault, amadeusWork,
+        standIn, // 分身的权限域(工具面 / 读写根 / 委派 / 画像),子代理随 ctx 继承
+        thinkingLevel,
+        teamSessionId: isTeamMember ? String(teamMember.teamSessionId) : undefined,
+        inDiscussion: isTeamMember || undefined, // 团队成员不可再起讨论 / 派遣 / 界面动作(防裂变;与旧群聊发言人同款)
+        ephemeral: !!inlineMemberDef || undefined, // 临时成员:记忆 / 日志 / 人格 / 工作笔记等持久写面全关(没有自己的文件夹可写)
+        computerUseUnavailable: undefined as NoImagesReason | undefined, // 见下
+        customTools, mcpTools, // 目录(listDeferredTools)要列按需加载的 MCP、按自定义工具判撞名;toolCtx 原样展开
+      };
+    }
+    const toolGateCtx = formToolGate ?? await prepareToolGate();
     // 这一 run 里确有 Computer Use 工具才等上面那次判定(没有就无事可做,不为它多等)。
     // ponytail: 最多等 2s、可中止 —— 网络卡住时不能让「停止」和首帧陪着等到 HTTP 超时。没等到 = 这一 run 照旧给工具
     // (改动前的行为:截图转成文字)。结果有 60s 缓存,下一 run 通常就有了。
-    const computerUseTools = [...resolveTools(profile, toolGateCtx as ToolContext).values()].filter(isComputerUseTool).map((t) => t.name);
+    const computerUseTools = [...(formTools ?? resolveTools(profile, toolGateCtx as ToolContext)).values()].filter(isComputerUseTool).map((t) => t.name);
     if (computerUseTools.length) {
       toolGateCtx.computerUseUnavailable = (await Promise.race([
         noImagesP,
@@ -3352,6 +3387,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     const thinkingEffective = clampThinkingLevel(
       resolveModelCapability({
         thinkingLevels: model?.pluginThinkingLevels,
+        hosted: !(model as any)?.[DIRECT_MARK],
         baseUrl: (model as any)?.defaultBaseUrl || baseUrl,
         provider: model?.provider,
         modelId: apiModelId || modelId,
@@ -3522,7 +3558,6 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // 用户在卡片上做过、模型还没看到的事(#1086 03a):作为数据附在本轮 user 尾部,不落 chat_messages、不进历史回放。
       // 续跑沿用同一份(续跑答的仍是这一轮,块里写明「发这条消息时的样子」)。归一是幂等的,input 来自续跑 / 交接也照样归一。
       // 日志只记 run、卡数与长度(live 台架据此断言注入),不记正文。
-      const uiState = uiStateContext(normalizeUIStateSnapshots(input.uiState));
       if (uiState.text) {
         appendToLastUserMessage(uiState.text);
         console.log(`[intelligent-ui] card state injected run=${runId} cards=${uiState.seen.length} chars=${uiState.text.length}`);
@@ -3550,7 +3585,17 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       const firstUser = msgs.findIndex(m => !m.machine);
       for (const message of msgs) if (message.receivedTurn) scope.pending.delete(message.receivedTurn);
       actionAskText += msgs.map((m) => `\n${String(m.content || '')}`).join('');
-      if (msgs.length) { marketplaceCardsShown = false; visualAsked = msgs.some((m) => sketchTurnSignalFor(String(m.content || ''), visualsPref, nativeUiEnabled, computedUiEnabled, sketchEnabled)?.kind === 'explicit'); }
+      // 插话也按最新用户意图选一次。机器结局行不算提问，旧客户端仍走原来的商店卡守卫。
+      const steer = formEnabled && anyVisualTool && firstUser >= 0 ? steeringFormFor(msgs, formGates) : undefined;
+      if (msgs.length) {
+        marketplaceCardsShown = false;
+        if (steer) {
+          sketchTurnSignal = steer.signal;
+          visualAsked = sketchTurnSignal?.kind === 'explicit';
+        } else if (!formEnabled) {
+          visualAsked = msgs.some(m => sketchTurnSignalFor(String(m.content || ''), visualsPref, nativeUiEnabled, computedUiEnabled, sketchEnabled, formGates.data)?.kind === 'explicit');
+        }
+      }
       toolFailureGuard.reset(); repeatedToolFailure = false; windowRecoveryExhausted = false;
       const finalizedId = currentAssistantId;
       const finalizedContent = finalContent;
@@ -3594,6 +3639,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         const ts = await messageTimestamp(m.id); // 刚落库的转向消息也是已落库行
         if (ts) tagMessageSource(pushed, { id: m.id, ts });
       }
+      if (steer?.signal) workingMessages.push({ role: 'user', content: steer.signal.section });
       finalContent = '';
       uiLeakRollback = null; // 换了回合:留着的那条已经随上一条消息落库,不再退
       nudgeRestore = null; // 换了回合:催之前那条回复已随上一段落库
@@ -3657,7 +3703,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     const toolCtx: ToolContext = {
       // 门禁字段单源:与上面 listDeferredTools 拿到的是同一份,目录与工具面不会分叉。
       ...toolGateCtx,
-      signal: ac.signal, customTools, mcpTools,
+      signal: ac.signal,
       // costTotal / runCostLimit 在下面循环前才声明:两个闭包只在工具执行期被调(那时早已初始化),不会撞 TDZ。
       chargeRunCost: (cost) => { if (Number.isFinite(cost) && cost > 0) delegatedCost += cost; },
       runCostExceeded: () => isOverRunCost(costTotal + delegatedCost, runCostLimit),
@@ -4609,9 +4655,17 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           // 先放掉槽位:秒级限流 → 整条通道暂停到报错给出的时刻(别的会话排队,不各自去撞);然后才去退避 / 等网 / 续写
           if (slot) { slot.failed(err); slot.release(); slot = undefined; }
           rateLimitedLast = isRateLimitedLlmError(err);
+          const failedUsage = (err as LlmError)?.partialUsage;
+          // Muse also pays for partial streams. Record the observed tokens once before retry or abort.
+          // The cost gate below already prices them. Do not trigger a second billing call.
+          if (input.background === 'muse' && (failedUsage?.prompt_tokens || failedUsage?.completion_tokens)) {
+            await publish(runId, 'usage', {
+              phase: 'muse-partial', iteration, prompt: failedUsage.prompt_tokens || 0, completion: failedUsage.completion_tokens || 0,
+              cached: failedUsage.cached_tokens ?? 0, cacheReported: failedUsage.cached_tokens != null, cacheWritten: failedUsage.cache_write_tokens,
+            }).catch(() => {});
+          }
           if (ac.signal.aborted) throw err;
           // 失败尝试已知的用量(流里先报了 usage 再断,如 Anthropic message_start 之后断流):记进本 run 成本,重发前的成本闸据此判
-          const failedUsage = (err as LlmError)?.partialUsage;
           if (failedUsage && (failedUsage.prompt_tokens || failedUsage.completion_tokens)) {
             costTotal += await calculateCost(callModelId, failedUsage.prompt_tokens, failedUsage.completion_tokens, undefined, failedUsage.cached_tokens, cacheWriteOf(failedUsage)).catch(() => 0);
           }
@@ -4784,6 +4838,10 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
 
       // 供应商可能在取消之后才返回成功;不允许迟到的结果启动工具/续跑或发布 done。
       ac.signal.throwIfAborted();
+      if (museHead && !res.streamEndedEarly && workingMessages[0]?.role === 'system' &&
+          typeof workingMessages[0].content === 'string' && workingMessages[0].content.startsWith(museHead)) {
+        rememberMusePrefix(runId, callModelId, { model, apiModelId, baseUrl, apiKey }, museHead, thinkingLevel, lastIter ? undefined : toolDefs);
+      }
       contextUsage.observe(workingMessages, res.usage.prompt_tokens || 0);
       // A4/C-2:「上游没报缓存」与「真 0 命中」必须分得开 —— 解析层不报时给 undefined,这里才落 0。
       const cacheReported = res.usage.cached_tokens !== undefined;
@@ -4819,6 +4877,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         prompt: res.usage.prompt_tokens || 0,
         completion: res.usage.completion_tokens || 0,
         cached: cachedTokens,
+        ...(input.background === 'muse' ? { cacheWritten: res.usage.cache_write_tokens, promptEstimated: res.usage.prompt_estimated } : {}),
         // 首帧/上传/整次调用毫秒 + 上传字节:scripts/stall-timeline.mjs 据此把「等模型」的秒数归属到上传 vs 上游
         ...llmTiming,
         requestBytes,
@@ -5026,8 +5085,24 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // HTML 卡渲染回执(#1089):收尾前有界地等还没回报的卡(≤3s,见 renderReceipts),有画坏的就回灌一次修复提示(不落库不上屏)。
         // 与上面文档写成正文的纠正共用一次预算;下一轮要能再画一张,所以同样不能是收尾轮。迟到的回执登记表直接拒,起不了调用。
         if (!uiDocumentRecovered && !lastIter && iteration < maxIterations - 2 && !(consumed && consumed.ok === false)) {
-          await awaitRenderReceipts(runId, ac.signal);
-          const renderRepair = ac.signal.aborted ? null : takeRenderRepairNote(runId);
+          // 插话一到就不等了(用户的话不该排在卡的回执后面);按停同理。
+          const waitAc = new AbortController();
+          const wakeWait = (): void => waitAc.abort();
+          ac.signal.addEventListener('abort', wakeWait, { once: true });
+          const offSteerWake = onSteerArrival(runId, wakeWait);
+          if (ac.signal.aborted) waitAc.abort(); // 上一个 await(计费 / 用量日志)期间就按了停:监听挂上时事件早过了
+          try { await awaitRenderReceipts(runId, waitAc.signal); } finally { offSteerWake(); ac.signal.removeEventListener('abort', wakeWait); }
+          // 等的这一会儿(≤3s)用户按了停:走中止路径(同验证命令那条),别带着这一轮的回复假 done(评审 12-11 #1)。
+          if (ac.signal.aborted) throw new AbortLikeError();
+          // 等的这一会儿用户插了话:上面那次 drain 已经过去,不再取一次就会以 done 收尾、插话被丢回输入框(附件丢,评审 #2)。
+          // 先答插话;画坏的卡还没报过、留在登记表里,下一次收尾边界照样取得到修复提示。
+          const steeredDuringWait = drainSteer(runId);
+          if (steeredDuringWait.length) {
+            pushTurn();
+            await applySteering(steeredDuringWait);
+            continue;
+          }
+          const renderRepair = takeRenderRepairNote(runId);
           if (renderRepair) {
             uiDocumentRecovered = true;
             pushTurn();

@@ -66,7 +66,13 @@ const UPGRADE_IDS = [...range('V', 1, 32), ...range('VO', 1, 7)] // V15 / V16:�
 const ADAPTER_IDS = range('AD', 1, 7)
 
 /** 第 2 期第 6 步(2026-12-11):让 Tangu 适配那一段(`--only rebase`,整套也跑)。整套时核用例集合用。 */
-const REBASE_IDS = [...range('RB', 1, 13), 'RBO1']
+const REBASE_IDS = [...range('RB', 1, 14), 'RBO1']
+
+/** 12-11:引擎晚起时的汇总信那一段(`--only letter`,整套也跑;LT0 是夹具)。整套时核用例集合用。 */
+const LETTER_IDS = range('LT', 0, 3)
+
+/** 第 3 期 C5(2026-12-11):已并入原版那一段(`--only absorbs`,整套也跑;AB0 是夹具,ABE 是英文界面那一遍)。整套时核用例集合用。 */
+const ABSORBS_IDS = [...range('AB', 0, 5), ...range('ABE', 1, 3)]
 
 /** 冒烟结果的 id:名字开头那一段(O1 / SO / UO1 / TO8 / OLDK3 / V2 …);「台架跑完」这类没有 id。 */
 const idOf = (name) => (String(name).match(/^([A-Z]{1,5}\d{0,3})(?=\s)/) || [])[1] || null
@@ -113,6 +119,9 @@ const UNIT_FILES = {
   sampleStep: ['desktop', 'frontend/src/sandbox/sandboxSampleStep.test.ts'],
   bundles: ['agent', 'src/plugins/bundles.test.ts'],
   mobile: ['mobile', 'scripts/plugin-host.test.cjs'],
+  // 第 3 期 C5(2026-12-11):已并入原版 —— 主进程的判定(读 absorbs、算摘要)、渲染层的停 / 恢复 / 信
+  absorbsMain: ['desktop', 'electron/addonAbsorbs.test.ts'],
+  absorbs: ['desktop', 'frontend/src/amadeus/plugins/addons/absorbs.test.ts'],
 }
 /** 单测匹配:文件 + describe 里的一段字(d)+ 测试标题里的一段字(t);至少 min 条、条条 passed。 */
 const u = (f, t, opts = {}) => ({ f, t, d: opts.d ?? null, min: opts.min ?? 1 })
@@ -254,6 +263,8 @@ const CLAUSES = [
       units: [ud('rebaseUi', '⑦ 换上后的再体检等拓展和原插件的 setup 都落定才判过', 9)] },
     { text: '(第 2 期第 7 步补)结局信发不出去:第一次弹一句,之后按 1 / 2 / 4 / 8 分钟再试、不到点不试,第 5 次还不成记成说过(不带信的 id);发出去了清零,换一种结局重新算',
       units: [ud('rebaseUi', '⑧ 信发不出去', 2)] },
+    { text: '(12-11 走查补)卡上「Tangu：」那句:句末行内代码的收尾反引号不削掉;中文句子里的英文 hook 换成「挂接」(行内代码里的不动),英文照旧',
+      smoke: ['RB14'], units: [u('rebaseContract', '句末的行内代码保留收尾反引号'), ud('rebaseUi', '⑨ 卡上「Tangu：」那句', 1)] },
   ] },
   // 第 2 期第 1–4 步(第 7 步总检查 12-11 从第 6 条里拆出来单列;第 6 条只留方案第五节那几句,第 2 期第 4 步补上的「同名字段换了单位」仍在第 6 条)
   { n: 16, text: '(第 2 期第 1 步)地基:拓展的整体状态算成一处;原插件的「拓展面」按版本落盘', parts: [
@@ -277,7 +288,11 @@ const CLAUSES = [
         u('upgrade', '换版后读过的字段没了'), u('upgrade', '退回放行过的那一版 → 自动放开'), u('upgrade', '熔断停住的退回旧版照样停着'), u('upgrade', 'setup 里就读数据'), u('upgrade', '探出「不知道」')] },
     { text: '(第 2 期第 2 步)换版后一封汇总信:每次启动最多一封、只主窗、跨原插件合一封,等落定和数据探测;按 4.5 分类带名字;汇总说过的不再单发;发不出去下次启动再发',
       smoke: ['V4', 'V18'], units: [ud('summary', '换版汇总信', 6), u('upgrade', '两个原插件在同一次启动里都换了版'), u('upgrade', '等 async setup 落定才写'),
-        u('upgrade', '等数据核对的探测回来才写'), u('upgrade', '发不出去:这次运行不再试'), u('upgrade', '换版写不进 upgrades'), u('upgrade', '换版走第 1 期按原插件的那封')] },
+        u('upgrade', '等数据核对的探测回来才写'), u('upgrade', '整次运行都发不出去'), u('upgrade', '换版写不进 upgrades'), u('upgrade', '换版走第 1 期按原插件的那封')] },
+    // 12-11 走查:启动那一下托管引擎还没起来,汇总信被拒后这次运行不再试、下次启动又一样,信永远不来(真窗口 LT 那段在应用和假引擎之间放一个先不开门的口子)
+    { text: '(12-11)引擎晚起时信发不出去:同一次运行里按退避补发、引擎连上立刻补;同一批只发一封、发成功才清待发、补发期间第 1 期那封不抢先;读不出待发 = 不知道;开关关着不订阅不发',
+      smoke: ['LT1', 'LT2', 'LT3'], units: [u('upgrade', '发不出去(引擎还没起来)'), u('upgrade', '补发等过了 20 秒的让位上限'), u('upgrade', '补发时待发读不出来'),
+        u('upgrade', '引擎连上的那一刻'), u('control', '收件箱信发失败(引擎晚起')] },
   ] },
   { n: 18, text: '(第 2 期第 3 步)换版前先查,和按插件的「有拓展对不上时先别更新」', parts: [
     { text: '(第 2 期第 3 步)换版前先查:商店暂存了新版、还没换上时只按清单判(听的活动没了 / 门禁过不了 / 退回低于 minVersion),其余「换上后才知道」;只有会停时才发信、同一暂存版本一封;换上后只有汇总信',
@@ -308,6 +323,14 @@ const CLAUSES = [
       smoke: ['V31'], units: [u('sandboxChild', 'command 的回答'), u('sandbox', '经子进程到运行器')] },
     { text: '(第 2 期第 4 步补)样例子进程里的系统对话框、页面 alert / confirm / prompt 与 <input type=file> 当场按「用户取消」答,不等、不显示',
       smoke: ['V32'], units: [u('sandboxChild', '消息框按「用户取消」答')] },
+  ] },
+  { n: 20, text: '(第 3 期 C5)已并入原版:原插件新版的 absorbs 按摘要认本机那份拓展', parts: [
+    { text: '(第 3 期 C5)没改过(摘要相同)→ 宿主停用它(不卸、不删、不拨开关),设置页「已并入原版」+「移除」「仍然启用」,汇总信说一句;再启动一开始就不起来、不再发信',
+      smoke: ['AB1', 'AB3', 'AB4', 'ABE1', 'ABE3'], units: [u('absorbs', '相同 → 停用'), u('absorbs', '「仍然启用」'), ud('absorbsMain', 'checkAddonAbsorbed', 4)] },
+    { text: '(第 3 期 C5)改过(摘要不同)→ 不动,只提示「原版这一版已经有类似的功能」;算不出来 / 前缀不认识 / 清单读不到 / 问不到 = 不知道:什么都不做',
+      smoke: ['AB2', 'ABE2'], units: [u('absorbs', '不同(本机改过)'), u('absorbs', '不知道'), u('absorbs', '这次问不到'), u('absorbsMain', 'unknown')] },
+    { text: '(第 3 期 C5)退回不带 absorbs 的旧版自动恢复(只恢复宿主停的,用户自己关的照旧关着);适配拓展任一边声明并入就停、写明是哪一边;汇总信不为同一次换版发两封',
+      smoke: ['AB5'], units: [u('absorbs', '退回不带 absorbs'), ud('absorbs', '④ 适配拓展', 1), u('absorbs', '同一次换版不再发一封')] },
   ] },
 ]
 
@@ -569,7 +592,7 @@ function evaluate(report, drop = DROP) {
   // 用例 id 集合(只在整套时核):main 上的 75 条 + 带 --baseline 的 B1–B4 + 带 --old 的旧版几条 + V_SLOTS 里填了的
   let idCheck = null
   if (!flags.only) {
-    const want = [...new Set([...MAIN_IDS, ...(flags.baseline ? BASELINE_IDS : []), ...(flags.old ? OLD_IDS : []), ...UPGRADE_IDS, ...ADAPTER_IDS, ...REBASE_IDS, ...Object.values(V_SLOTS).flat()])]
+    const want = [...new Set([...MAIN_IDS, ...(flags.baseline ? BASELINE_IDS : []), ...(flags.old ? OLD_IDS : []), ...UPGRADE_IDS, ...ADAPTER_IDS, ...REBASE_IDS, ...LETTER_IDS, ...ABSORBS_IDS, ...Object.values(V_SLOTS).flat()])]
     const ran = new Set([...byId.keys(), ...(report.gapProbes || []).map((g) => g.id)])
     idCheck = { want: want.length, missing: want.filter((id) => !ran.has(id)), extra: [...ran].filter((id) => !want.includes(id)) }
   }
@@ -652,7 +675,7 @@ function fromResult() {
   process.exit(t.clauses.some((c) => c.status === '红') || t.idCheck?.missing.length ? 1 : 0)
 }
 
-module.exports = { MAIN_IDS, BASELINE_IDS, OLD_IDS, UPGRADE_IDS, ADAPTER_IDS, REBASE_IDS, V_SLOTS, CLAUSES, UNIT_FILES, DROP, FROM, idOf, runUnits, judgeOldDesktop, probeOldModules, evaluate, printTable, finish, fromResult }
+module.exports = { MAIN_IDS, BASELINE_IDS, OLD_IDS, UPGRADE_IDS, ADAPTER_IDS, REBASE_IDS, LETTER_IDS, ABSORBS_IDS, V_SLOTS, CLAUSES, UNIT_FILES, DROP, FROM, idOf, runUnits, judgeOldDesktop, probeOldModules, evaluate, printTable, finish, fromResult }
 
 if (require.main === module && process.argv[2] === '--probe-old') {
   probeOldChild(JSON.parse(process.argv[3])).then(

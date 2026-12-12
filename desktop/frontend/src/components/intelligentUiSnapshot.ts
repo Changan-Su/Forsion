@@ -8,7 +8,8 @@
  * "Last saw" is a signature per card, so an unchanged card is never resent and a change made after a send is.
  * Folds and zoom are display state and stay out.
  */
-import { validateUIDocument, type UIDocument } from '../../../../tangu-agent/src/contracts/intelligentUi'
+import { intelligentDocOf } from '../../../../tangu-agent/src/contracts/intelligentUiSurface'
+import type { UIDocument } from '../../../../tangu-agent/src/contracts/intelligentUi'
 import { documentEnv, sameValue, uiText, type UIRecordRow, type UIValue } from '../../../../tangu-agent/src/contracts/intelligentUiExpr'
 import { UI_STATE_LIMITS, type UIStateChecklist, type UIStateSnapshot } from '../../../../tangu-agent/src/contracts/intelligentUiSnapshot'
 import type { ToolEvent } from '../../../../tangu-agent/src/contracts/clientTypes'
@@ -99,10 +100,7 @@ export function forgetUICardsSent(keys: readonly string[]): void {
   } catch { /* storage denied: the resend may go without the card; the next message carries it */ }
 }
 
-export function intelligentDocOf(ev: ToolEvent): UIDocument | undefined {
-  if (ev.name !== 'intelligent_ui' || !ev.done || ev.isError || typeof ev.result !== 'string' || /^Error[:\s]/i.test(ev.result) || !ev.arguments) return undefined
-  try { return validateUIDocument(JSON.parse(JSON.parse(ev.arguments).document)) } catch { return undefined }
-}
+export { intelligentDocOf }
 
 type ScanMessage = { id: string; role: string; toolEvents?: ToolEvent[] }
 /** carried: the state is in this message's own text (the card's button); not sent again as `ui_state`. */
@@ -121,8 +119,8 @@ export function seenUICards(cards: readonly PendingUICard[], receipt: readonly {
  * The key is the one the chat renders the card under (`${sessionId}:${messageId}`); saved widgets keep their
  * own key and are left to their own surface.
  */
-export function pendingUICards(sessionId: string, messages: readonly ScanMessage[], locale: Locale, opts: { skip?: (ev: ToolEvent) => boolean; read?: (key: string) => UIUserState } = {}): PendingUICard[] {
-  const read = opts.read ?? readUIState
+export function pendingUICards(sessionId: string, messages: readonly ScanMessage[], locale: Locale, opts: { skip?: (ev: ToolEvent) => boolean; read?: (key: string, doc: UIDocument) => UIUserState } = {}): PendingUICard[] {
+  const read = opts.read ?? ((key: string, doc: UIDocument) => readUIState(key, undefined, doc))
   const sent = sentMap()
   const out: PendingUICard[] = []
   for (let m = messages.length - 1, seen = 0; m >= 0 && seen < 40 && out.length < UI_STATE_LIMITS.cards; m--) {
@@ -135,7 +133,7 @@ export function pendingUICards(sessionId: string, messages: readonly ScanMessage
       const doc = intelligentDocOf(ev)
       if (!doc) continue
       const key = uiStateKey(`${sessionId}:${msg.id}`, ev.id, doc.id)
-      const now = uiCardState(doc, read(key), locale)
+      const now = uiCardState(doc, read(key, doc), locale)
       const signature = uiCardSignature(now)
       if (signature === (sent[key] ?? uiCardSignature(uiCardState(doc, emptyUIState(), locale)))) continue
       // Read once: this send carries the button's message, or the note is stale and the card goes as ui_state.

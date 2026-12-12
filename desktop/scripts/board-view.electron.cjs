@@ -2,7 +2,7 @@
  * 白板打开 / 查看 / 禅模式 / 右键悬停 —— 真 Electron + 隔离库里种的三张白板(远离原点 / A4 纸张 / 空白)。
  *   F 首开 100%,远处内容居中;视口不进文件;再次打开恢复本机视口且不改写文件
  *   V Option+R 查看模式真能开关,画布右键菜单里有「查看模式」(受控 prop 会让这两样一起失效)
- *   Z 禅模式:工具岛连同数字角标淡出,「退出禅模式」在底部正中、不压缩放条、是胶囊(亮 / 暗)
+ *   Z 禅模式:工具岛连同工具按钮淡出,「退出禅模式」在底部正中、不压缩放条、是胶囊(亮 / 暗)
  *   C 右键菜单悬停行的字看得见(亮 / 暗)
  *   P 纸张白板从第一页 100% 打开,随后的视口钳制是空操作(不拉扯);E 空白板仍是原点 100%
  *   H 后台(隐藏)挂载的白板露出来时才恢复视口,不按窗口尺寸算
@@ -93,9 +93,21 @@ async function main() {
     const shot = async (name) => { await win.waitForTimeout(500); await win.screenshot({ path: path.join(OUT, `${name}.png`) }) }
     const canvasFocus = async () => { await win.mouse.click(1350, 820); await win.waitForTimeout(200) }
     const press = async (k) => { await canvasFocus(); await win.keyboard.press(k); await win.waitForTimeout(700); await win.mouse.move(1300, 760) }
-    const toggleDark = async (on) => {
-      const cur = await win.evaluate(() => document.documentElement.dataset.mode)
-      if ((cur === 'dark') !== on) { await win.locator('.rb-slot[data-id="rb-mode"] button').first().click(); await win.waitForTimeout(1200) }
+    // 1512×950 下顶栏的明暗按钮会被收进「+N」点不到:直接写明暗偏好再重载,然后重开刚才那张白板
+    const toggleDark = async (on, reopen) => {
+      const want = on ? 'dark' : 'light'
+      if (await win.evaluate(() => document.documentElement.dataset.mode) === want) return
+      await win.evaluate((m) => localStorage.setItem('forsion_theme_pref', m), want)
+      await win.reload({ waitUntil: 'domcontentloaded' })
+      await win.waitForSelector('.dv-groupview', { timeout: 30000, state: 'attached' })
+      await win.waitForFunction((m) => document.documentElement.dataset.mode === m, want, { timeout: 15000 })
+      // 重载后后面的 open() 都靠笔记列表:没恢复到笔记空间就点回去
+      const list = win.locator('.t2s-srow').first()
+      await list.waitFor({ state: 'visible', timeout: 8000 }).catch(() => {})
+      if (!await list.isVisible().catch(() => false)) {
+        await win.locator('.rb-space[aria-label="笔记"], .rb-space[aria-label="Note"]').first().click({ timeout: 15000 })
+      }
+      if (reopen) await open(reopen)
     }
 
     // ── 2 打开时适配全图(无限画布,内容远离原点) ──
@@ -130,7 +142,7 @@ async function main() {
 
     // ── 3 禅模式 / 4 右键悬停:亮暗各一遍 ──
     for (const mode of ['light', 'dark']) {
-      await toggleDark(mode === 'dark')
+      await toggleDark(mode === 'dark', '竖长白板.excalidraw')
       await press('Alt+KeyZ')
       await win.waitForTimeout(1200) // 引擎给退出按钮的 visibility 延迟 0.8s + 0.3s
       const zen = await win.evaluate(() => {
@@ -141,13 +153,13 @@ async function main() {
         // 视图岛(feat/board-view-island)也在底部、和退出胶囊同一块地方:禅模式下它得被引擎的过渡挪走
         const isle = host.querySelector('.amx-viewisle'), ir = isle && r(isle)
         const hit = (a, b) => !(a.x > b.x + b.w || a.x + a.w < b.x || a.y > b.y + b.h || a.y + a.h < b.y)
-        return { isle: ir, overlapIsle: !!ir && hit(br, ir), tbCls: tb.className, tbOpacity: cs.opacity, tbVis: cs.visibility, keyVis: getComputedStyle(host.querySelector('.amx-tool-key')).visibility,
+        return { isle: ir, overlapIsle: !!ir && hit(br, ir), tbCls: tb.className, tbOpacity: cs.opacity, tbVis: cs.visibility, keyVis: getComputedStyle(host.querySelector('.amx-tool[data-digit]')).visibility,
           btnVisible: getComputedStyle(btn).visibility, center: br.x + br.w / 2 - (hr.x + hr.w / 2),
           overlapZoom: !(br.x > zr.x + zr.w || br.x + br.w < zr.x || br.y > zr.y + zr.h || br.y + br.h < zr.y),
           radius: getComputedStyle(btn).borderRadius, shadow: getComputedStyle(btn).boxShadow, bg: getComputedStyle(btn).backgroundColor, btn: br }
       })
       check(`Z1[${mode}] 工具岛带 zen-mode 并淡出`, /zen-mode/.test(zen.tbCls) && zen.tbOpacity === '0' && zen.tbVis === 'hidden', `${zen.tbCls} op=${zen.tbOpacity} vis=${zen.tbVis}`)
-      check(`Z2[${mode}] 数字角标跟着藏`, zen.keyVis === 'hidden', zen.keyVis)
+      check(`Z2[${mode}] 工具按钮跟着藏(数字键在按钮的 data-digit 上)`, zen.keyVis === 'hidden', zen.keyVis)
       check(`Z3[${mode}] 退出按钮在底部正中、不压缩放条`, Math.abs(zen.center) < 2 && !zen.overlapZoom && zen.btnVisible === 'visible', JSON.stringify({ center: zen.center, overlap: zen.overlapZoom, btn: zen.btn }))
       check(`Z6[${mode}] 退出胶囊不压视图岛`, !!zen.isle && !zen.overlapIsle, JSON.stringify({ isle: zen.isle, btn: zen.btn }))
       check(`Z4[${mode}] 退出按钮是胶囊`, parseFloat(zen.radius) >= 16 && zen.shadow !== 'none', `${zen.radius} | ${zen.bg}`)

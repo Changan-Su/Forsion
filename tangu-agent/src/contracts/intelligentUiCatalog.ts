@@ -6,6 +6,10 @@
  *
  *  Pure data: no imports, so the validator, the engine prompt and the renderers can all read it. */
 
+/** Native charts, timelines and slider inputs (#1088 IUI-04). Renderers that draw them announce it; the engine then reads
+ *  them (validateUIDocument `data: true`) and adds the data section to the prompt. */
+export const UI_DATA_CAPABILITY = 'intelligent-ui-data.v1'
+
 export type UICatalogSlot = 'input' | 'resource' | 'block' | 'action'
 /** What a client must announce before a model may use the component. version 2 = intelligent-ui.v2; appCards = the run
  *  has an app-card catalog (list_intelligent_cards); capability = one more renderer capability (format of runs.ts
@@ -125,6 +129,19 @@ export const UI_CATALOG: readonly UICatalogEntry[] = [
     host: 'Renders the live view of the user\'s own data; the model never sees the records.',
     example: { blocks: [{ id: 'cal', kind: 'app-card', cardId: 'native:calendar' }] } },
 
+  { slot: 'block', kind: 'chart', gate: { version: 2, capability: UI_DATA_CAPABILITY },
+    contract: '{chart:"bar"|"line",data,unit?:string,basis:"computed"|"input"|"retrieved"|"example",sourceIds?:sourceId[]}. data is an expression giving a list of {label,value} (max 50), or that list written out',
+    use: 'Seeing figures helps the task: a budget split, a cost or savings curve, amounts compared side by side. Bar for categories, line for a series over time or quantity.',
+    avoid: 'One or two numbers (use stats); figures you do not have (never invent values); decoration for a prose answer.',
+    host: 'Axes, zero baseline for negatives, a data table of the same values, the basis line and an empty state.',
+    example: { inputs: [NUMBER], derived: [{ id: 'rows', expr: "[{label:'Rent', value:n * 100}, {label:'Food', value:50}]" }], blocks: [controls('n'), { id: 'ch', kind: 'chart', chart: 'bar', data: 'rows', unit: 'USD', basis: 'computed' }] } },
+  { slot: 'block', kind: 'timeline', gate: { version: 1, capability: UI_DATA_CAPABILITY },
+    contract: 'items:[{id,label,at:string,detail?:string}] (2-20, in order; at is the date or step label shown, e.g. "Week 1")',
+    use: 'A schedule or sequence where when each step happens matters: a study plan, a trip, a project.',
+    avoid: 'Steps the user ticks off (checklist) or an unordered list (prose).',
+    host: 'Ordered list semantics, markers and wrapping.',
+    example: { blocks: [{ id: 'tl', kind: 'timeline', items: [{ id: 'a', label: 'Start', at: 'Week 1' }, { id: 'b', label: 'Review', at: 'Week 2' }] }] } },
+
   { slot: 'action', kind: 'model', gate: { version: 1 },
     contract: '{id,label,kind:"model",prompt:string}',
     use: 'Genuinely new reasoning for the picked values (redo the answer for another assumption).',
@@ -146,6 +163,20 @@ export const UI_CATALOG: readonly UICatalogEntry[] = [
     use: 'A button that changes only the card (next card, score, reveal) without calling the model.',
     host: 'Runs the steps locally in order.',
     example: { state: [{ id: 'k', initial: 0 }], blocks: [actions({ kind: 'set', steps: [{ set: 'k', to: 'k + 1' }] })] } },
+  // #1086 03b: read only with validateUIDocument(…, { actions: true }); their schema text is the hand-written "Card actions"
+  // section (tools/builtin/intelligentUiActions.ts), pushed only to clients that announce the capability.
+  { slot: 'action', kind: 'compose', gate: { version: 1, capability: 'intelligent-ui-actions.v1' },
+    contract: '{id,label,kind:"compose",prompt}',
+    use: 'A follow-up the user should finish first (which day, what changed) before sending.',
+    avoid: 'A follow-up that needs no editing: kind "model" sends at once.',
+    host: 'Appends the prompt to this chat\'s message box and focuses it; nothing is sent.',
+    example: { blocks: [actions({ kind: 'compose', prompt: 'Move it to ' })] } },
+  { slot: 'action', kind: 'command', gate: { version: 1, capability: 'intelligent-ui-actions.v1' },
+    contract: '{id,label,kind:"command",command:"todo.add",checklist:checklistBlockId,items?:"remaining"|"all",date?:"YYYY-MM-DD"}',
+    use: 'Saving a plan checklist\'s items as the user\'s to-dos when they press it.',
+    avoid: 'Lists not worth keeping; claiming the tasks are saved (the model is not told that it ran).',
+    host: 'The registered command: row ids from card and item (no duplicates), the user\'s calendar, pending / saved / unknown result.',
+    example: { blocks: [{ id: 'ck', kind: 'checklist', items: [{ id: 'one', label: 'Buy rice' }] }, actions({ kind: 'command', command: 'todo.add', checklist: 'ck' })] } },
 ]
 
 /** Entries a client with these gates may use, in catalog order. */
@@ -153,9 +184,10 @@ export function uiCatalogFor(gate: { version: 1 | 2; appCards?: boolean; capabil
   return UI_CATALOG.filter(e => e.gate.version <= gate.version && (!e.gate.appCards || !!gate.appCards)
     && (!e.gate.capability || !!gate.capabilities?.includes(e.gate.capability)))
 }
-/** Kinds of one slot readable at a document version (ignores appCards / capability: those are checked where the data is). */
-export function uiCatalogKinds(slot: UICatalogSlot, version: 1 | 2): string[] {
-  return UI_CATALOG.filter(e => e.slot === slot && e.gate.version <= version && !e.gate.capability).map(e => e.kind)
+/** Kinds of one slot readable at a document version, plus those of the given renderer capabilities (appCards is checked
+ *  where the card catalog is). */
+export function uiCatalogKinds(slot: UICatalogSlot, version: 1 | 2, capabilities: readonly string[] = []): string[] {
+  return UI_CATALOG.filter(e => e.slot === slot && e.gate.version <= version && (!e.gate.capability || capabilities.includes(e.gate.capability))).map(e => e.kind)
 }
 export function uiCatalogEntry(slot: UICatalogSlot, kind: string): UICatalogEntry {
   const e = UI_CATALOG.find(x => x.slot === slot && x.kind === kind)
@@ -163,4 +195,8 @@ export function uiCatalogEntry(slot: UICatalogSlot, kind: string): UICatalogEntr
   return e
 }
 /** Blocks that only exist from version 2 (a version 1 document using one is read as version 2 where allowed). */
-export const UI_V2_BLOCKS: ReadonlySet<string> = new Set(UI_CATALOG.filter(e => e.slot === 'block' && e.gate.version === 2).map(e => e.kind))
+export const UI_V2_BLOCKS: ReadonlySet<string> = new Set(uiV2Blocks())
+/** The same, plus the v2 blocks of these renderer capabilities (a chart only counts where the client draws charts). */
+export function uiV2Blocks(capabilities: readonly string[] = []): string[] {
+  return UI_CATALOG.filter(e => e.slot === 'block' && e.gate.version === 2 && (!e.gate.capability || capabilities.includes(e.gate.capability))).map(e => e.kind)
+}

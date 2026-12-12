@@ -161,7 +161,7 @@ export function AgentsSpaceView({ leaf, params, extendView }: ViewProps) {
     setRosterBusy(true); setRosterError('')
     try {
       const created = await saveAgentDef(homeTarget(), { slug: newSlug, name: agentName({ name: '', nameZh, nameEn }), nameZh, nameEn, description: newPurpose.trim(), systemPrompt: instructions })
-      track('agent.create') // 成就 / 使用指南「创建你的 Agent」(设置里的旧入口 AgentsTab 也记这一条)
+      track('agent.create') // 成就 / 使用指南「创建你的 Agent」
       useApp.setState((s) => ({ agentDefs: [...s.agentDefs, created] }))
       useApp.getState().refreshAgents()
       emitAgentsChange()

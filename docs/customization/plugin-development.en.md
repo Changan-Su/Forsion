@@ -311,6 +311,12 @@ A plugin can also skip the full Space and open a registered compact view directl
 
 ### One way to open views: `ctx.workspace.open` (2.13.8+)
 
+**Links in a view.** Call `ctx.workspace.open({ view: 'board', params: { id } }, { event })` from a click handler. The workbench renders your existing main view in an editable preview. It keeps one local back/forward history and passes the latest view parameters on to the selected destination. A preview is temporary and stays out of saved Space layouts.
+
+To choose a destination, pass `{ mode: 'split', event }`. The modes are `preview`, `current`, `newTab`, `split` and `newWindow`. Pass the click event to let Cmd/Ctrl-click take precedence. Without a mode, the user’s **Preview links first** setting applies. Turning it off restores the previous dock behavior. Explicit `layer` or `form` requests also keep their existing behavior. Do not combine them with `mode`.
+
+Only your own registered views can open this way. The view must support `main`. A preview reports `layer.float === 'space'` and `form === 'main'`. A split needs a desktop layout and a view that can be copied. A new window needs a desktop window host. Handle `ok: false` for unavailable destinations. Older hosts may ignore `mode`.
+
 The ways to open a view above (`openView` docked, `openMiniPanel` small window, `openFloatingPanel` panel window) are now forms of one entry point that writes **where** (`layer`) apart from **what it looks like** (`form`). The three old calls keep working and go through it inside the host; new code can call it directly:
 
 ```js

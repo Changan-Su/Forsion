@@ -1,6 +1,31 @@
-import { snapUIValue, type UIBlock, type UICondition, type UIDocument } from '../../../../tangu-agent/src/contracts/intelligentUi'
+import { snapUIValue, type UIBlock, type UICondition, type UIDocument, type UIInput } from '../../../../tangu-agent/src/contracts/intelligentUi'
 import { truthy, uiValueIssue, type DocumentEnv, type UIValue } from '../../../../tangu-agent/src/contracts/intelligentUiExpr'
+export { uiStateKey } from '../../../../tangu-agent/src/contracts/intelligentUiSurface'
 
+/**
+ * What the user did on a native Intelligent UI card, kept on this device (#1091 IUI-08).
+ *
+ * Two kinds of state, stored apart in one record per card:
+ *  - semantic (`values`, `purchased`, `vars`): the user's progress. Continuations (`ui_state`) and any later sync use only this;
+ *  - view (`expanded`): folds and zoom, this device only.
+ * Business records (a widget's data.db) are never copied here.
+ *
+ * Revisions: a document's content revision (a widget's `rev`) is not its state schema. Each stored input value and state var
+ * keeps the shape it was written under (number / choice + its option set; the type of a var's initial value). A revision that
+ * changes a field's shape shows that field at its initial value instead of reusing the old value by name; the old value stays
+ * stored, so a view of the older revision still reads it, and the next edit of the field under the new shape replaces it.
+ * Values written before shapes were kept fall back to a type check.
+ *
+ * Writes are patches: the entries this update changed, laid over a fresh read of the card's record. Two windows changing
+ * different entries both keep theirs. Each entry carries the id of the write that set it; when another window's write lands
+ * a stale copy over an entry this window just set (cross-process storage is eventually consistent), the `storage` event puts
+ * it back. A later deliberate change by the other window carries a new write id and wins.
+ *
+ * Lifecycle: an unreadable record is copied aside before it is replaced; a record from a newer format is never overwritten
+ * (this view works in memory); storage that throws leaves the card working in memory. The old single list of 48 cards is
+ * copied over once, card by card, and removed only after every card reads back. Deleting a chat deletes its cards' records.
+ * Restoring from the chat record or another device is not here: the engine keeps no raw card state (#1091 follow-up).
+ */
 export type UIUserState = {
   values: Record<string, string | number>
   purchased: Record<string, number | true>
@@ -9,12 +34,17 @@ export type UIUserState = {
   vars: Record<string, UIValue>
 }
 export const emptyUIState = (): UIUserState => ({ values: {}, purchased: {}, expanded: {}, vars: {} })
-const STORAGE = 'forsion_intelligent_ui_v1'
+const LEGACY = 'forsion_intelligent_ui_v1'
+/** One record per card: PREFIX + its `uiStateKey`. */
+export const UI_STATE_PREFIX = 'forsion_iui_state:'
+const SET_ASIDE = 'forsion_iui_state_unreadable:'
+export const UI_STATE_FORMAT = 2
 const MAX_STATE = 65_536
-type Entry = { key: string; state: UIUserState }
-export const uiStateKey = (scope: string, callId: string, documentId: string): string => JSON.stringify([scope, callId, documentId, 1])
+/** A bounded cache: past this many cards the oldest go first, those holding only folds before any with progress. */
+const MAX_CARDS = 200
 /** list = a plan's checklist opened from its one-line row (#1097); display state like the rest, never sent to the model. */
 export const uiExpansionKey = (kind: 'source' | 'disclosure' | 'image' | 'list', blockId: string, resourceId?: string): string => JSON.stringify([kind, blockId, resourceId || null])
+const BAD_KEY = (k: string): boolean => k === '__proto__' || k === 'constructor' || k === 'prototype' || k.length > 240
 function stateOf(raw: unknown): UIUserState {
   const out = emptyUIState()
   if (!raw || typeof raw !== 'object') return out
@@ -22,7 +52,7 @@ function stateOf(raw: unknown): UIUserState {
     const v = (raw as Record<string, unknown>)[field]
     if (!v || typeof v !== 'object' || Array.isArray(v)) continue
     for (const [k, x] of Object.entries(v)) {
-      if (k === '__proto__' || k === 'constructor' || k === 'prototype' || k.length > 240) continue
+      if (BAD_KEY(k)) continue
       if (field === 'values' && (typeof x === 'string' && x.length <= 80 || typeof x === 'number' && Number.isFinite(x))) out.values[k] = x as string | number
       if (field === 'purchased' && (x === true || typeof x === 'number' && Number.isFinite(x) && x >= 0)) out.purchased[k] = x
       if (field === 'expanded' && typeof x === 'boolean') out.expanded[k] = x
@@ -31,30 +61,304 @@ function stateOf(raw: unknown): UIUserState {
   }
   return out
 }
-function entries(storage: Storage): Entry[] {
-  const raw = storage.getItem(STORAGE)
-  if (!raw || raw.length > MAX_STATE * 48) return []
-  let parsed: unknown
-  try { parsed = JSON.parse(raw) } catch { return [] }
-  return Array.isArray(parsed) ? parsed.filter((v): v is Entry => !!v && typeof v.key === 'string' && v.key.length < 1000).slice(-48) : []
+
+// ── State schema: the shape each stored field was written under ──
+/** Per field id: input → `n` | `c:<option set>`; var → the type of its initial value. */
+export type UIStateShape = { values: Record<string, string>; vars: Record<string, string> }
+const hash = (s: string): string => {
+  let h = 0x811c9dc5
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619)
+  return (h >>> 0).toString(36)
 }
-export function readUIState(key: string, storage?: Storage): UIUserState {
-  try { return stateOf(entries(storage ?? localStorage).find(e => e.key === key)?.state) } catch { return emptyUIState() }
+export const uiInputShape = (input: UIInput): string =>
+  input.kind === 'choice' ? `c:${hash(JSON.stringify(input.options.map(o => o.id).sort()))}` : 'n'
+export const uiValueShape = (v: UIValue): string => v === null ? 'null' : Array.isArray(v) ? 'list' : typeof v === 'object' ? 'record' : typeof v
+/** The document's state schema version: changes exactly when some input or state var changes shape. Content edits (labels,
+ *  text, blocks, bounds) leave it alone. */
+export function uiStateSchema(doc: UIDocument): string {
+  return hash(JSON.stringify([doc.inputs.map(i => [i.id, uiInputShape(i)]).sort(), (doc.state || []).map(s => [s.id, uiValueShape(s.initial)]).sort()]))
 }
-// One saved widget can be on screen in several places (chat, card rail, dashboard) under one key.
+const legacyFits = (input: UIInput, v: string | number): boolean =>
+  input.kind === 'choice' ? input.options.some(o => o.id === v) : typeof v === 'number' && Number.isFinite(v)
+/** The stored state as this document can use it. A field stored under another shape is left out (the document's initial value
+ *  shows) and listed in `reset`; nothing is written. Fields the document does not have are kept for the views that do. */
+export function reconcileUIState(doc: UIDocument, state: UIUserState, shape?: UIStateShape): { state: UIUserState; reset: string[] } {
+  const reset: string[] = []
+  const values = { ...state.values }, vars = { ...state.vars }
+  for (const input of doc.inputs) {
+    if (!Object.hasOwn(values, input.id)) continue
+    const was = shape?.values[input.id]
+    if (was !== undefined ? was !== uiInputShape(input) : !legacyFits(input, values[input.id])) { delete values[input.id]; reset.push(`input:${input.id}`) }
+  }
+  for (const s of doc.state || []) {
+    if (!Object.hasOwn(vars, s.id)) continue
+    const was = shape?.vars[s.id], now = uiValueShape(s.initial)
+    // Before shapes were kept: the value's own type against the initial's (a null initial takes any value).
+    if (was !== undefined ? was !== now : now !== 'null' && uiValueShape(vars[s.id]) !== now) { delete vars[s.id]; reset.push(`state:${s.id}`) }
+  }
+  return { state: reset.length ? { ...state, values, vars } : state, reset }
+}
+
+// ── The stored record ──
+const FIELDS = ['values', 'purchased', 'expanded', 'vars'] as const
+type Field = (typeof FIELDS)[number]
+type Rec = Record<string, unknown>
+type Envelope = {
+  f: typeof UI_STATE_FORMAT
+  /** Last write, ms: eviction order. */
+  at: number
+  sem: { values: Rec; purchased: Rec; vars: Rec }
+  view: { expanded: Rec }
+  shape: UIStateShape
+  /** The write id that last set or removed each entry, `field\u0000key`. */
+  by: Record<string, string>
+  /** The state schema and content revision of the last writer's document. */
+  schema?: string
+  content?: string | number
+}
+type Loaded =
+  | { status: 'ok'; env: Envelope }
+  | { status: 'absent' }
+  /** Not JSON or not a record: copied aside before anything replaces it. */
+  | { status: 'unreadable'; raw: string }
+  /** Written by a newer Forsion: read as empty here, never overwritten. */
+  | { status: 'newer' }
+const blank = (): Envelope => ({ f: UI_STATE_FORMAT, at: 0, sem: { values: {}, purchased: {}, vars: {} }, view: { expanded: {} }, shape: { values: {}, vars: {} }, by: {} })
+const strings = (v: unknown): Record<string, string> => {
+  const out: Record<string, string> = {}
+  if (v && typeof v === 'object' && !Array.isArray(v)) for (const [k, x] of Object.entries(v)) if (!BAD_KEY(k) && typeof x === 'string' && x.length <= 64) out[k] = x
+  return out
+}
+function load(target: Storage, key: string): Loaded {
+  const raw = target.getItem(UI_STATE_PREFIX + key)
+  if (raw === null) return { status: 'absent' }
+  let v: any
+  try { v = JSON.parse(raw) } catch { return { status: 'unreadable', raw } }
+  if (!v || typeof v !== 'object' || Array.isArray(v) || typeof v.f !== 'number') return { status: 'unreadable', raw }
+  if (v.f > UI_STATE_FORMAT) return { status: 'newer' }
+  if (v.f !== UI_STATE_FORMAT) return { status: 'unreadable', raw }
+  const s = stateOf({ ...(v.sem || {}), expanded: v.view?.expanded })
+  return { status: 'ok', env: {
+    f: UI_STATE_FORMAT, at: typeof v.at === 'number' ? v.at : 0,
+    sem: { values: s.values, purchased: s.purchased, vars: s.vars }, view: { expanded: s.expanded },
+    shape: { values: strings(v.shape?.values), vars: strings(v.shape?.vars) }, by: strings(v.by),
+    ...(typeof v.schema === 'string' ? { schema: v.schema } : {}),
+    ...(typeof v.content === 'string' || typeof v.content === 'number' ? { content: v.content } : {}),
+  } }
+}
+const stateFrom = (env: Envelope): UIUserState =>
+  ({ values: env.sem.values, purchased: env.sem.purchased, expanded: env.view.expanded, vars: env.sem.vars }) as UIUserState
+const fieldOf = (env: Envelope, f: Field): Rec => f === 'expanded' ? env.view.expanded : env.sem[f]
+const isEmpty = (r: Rec): boolean => Object.keys(r).length === 0
+const hasProgress = (env: Envelope): boolean => !isEmpty(env.sem.values) || !isEmpty(env.sem.purchased) || !isEmpty(env.sem.vars)
+const sameEntry = (a: Rec, b: Rec, k: string): boolean =>
+  Object.hasOwn(a, k) ? Object.hasOwn(b, k) && (Object.is(a[k], b[k]) || JSON.stringify(a[k]) === JSON.stringify(b[k])) : !Object.hasOwn(b, k)
+
+// ── The old list of 48, copied over once ──
+let legacyStuck: string | undefined
+function migrateLegacy(target: Storage): void {
+  const raw = target.getItem(LEGACY)
+  if (raw === null || raw === legacyStuck) return
+  let list: unknown
+  try { list = JSON.parse(raw) } catch { list = undefined }
+  // Unparseable: left as it is (read failure is not "empty"), and not retried in this window.
+  if (!Array.isArray(list)) { legacyStuck = raw; return }
+  // What the old reader read: the last 48 well-formed entries, newest last.
+  const cards = list.filter((e): e is { key: string; state: unknown } => !!e && typeof e.key === 'string' && e.key.length < 1000).slice(-48)
+  const now = Date.now()
+  cards.forEach((e, i) => {
+    // A card already in the new store was written since: it wins.
+    if (target.getItem(UI_STATE_PREFIX + e.key) !== null) return
+    const s = stateOf(e.state), env = blank()
+    env.at = now - (cards.length - i); env.sem = { values: s.values, purchased: s.purchased, vars: s.vars }; env.view = { expanded: s.expanded }
+    try { target.setItem(UI_STATE_PREFIX + e.key, JSON.stringify(env)) } catch { /* checked below */ }
+  })
+  if (cards.every(e => target.getItem(UI_STATE_PREFIX + e.key) !== null)) { try { target.removeItem(LEGACY) } catch { legacyStuck = raw } }
+  else legacyStuck = raw // storage full: the old list stays whole; the next start tries again
+}
+
+// ── Eviction ──
+function cardKeys(target: Storage): string[] {
+  const out: string[] = []
+  if (typeof target.key !== 'function' || typeof target.length !== 'number') return out
+  for (let i = 0; i < target.length; i++) { const k = target.key(i); if (k?.startsWith(UI_STATE_PREFIX)) out.push(k.slice(UI_STATE_PREFIX.length)) }
+  return out
+}
+/** Drops `count` cards (folds-only first, saved widgets last), never `keep` and never a record this version cannot read. */
+function evict(target: Storage, count: number, keep: string): void {
+  const all = cardKeys(target).filter(k => k !== keep).flatMap(k => {
+    const l = load(target, k)
+    let widget = false
+    try { widget = (JSON.parse(k) as unknown[])[0] === 'widget' } catch { /* a chat card's key */ }
+    return l.status === 'ok' ? [{ k, at: l.env.at, progress: hasProgress(l.env), widget }] : []
+  })
+  // Folds-only first, then chat cards, saved widgets (their dashboard state) last; oldest first within each.
+  all.sort((a, b) => Number(a.progress) - Number(b.progress) || Number(a.widget) - Number(b.widget) || a.at - b.at)
+  for (const c of all.slice(0, count)) target.removeItem(UI_STATE_PREFIX + c.k)
+}
+function put(target: Storage, key: string, env: Envelope): boolean {
+  const text = JSON.stringify(env)
+  if (text.length > MAX_STATE * 4) return false
+  try { target.setItem(UI_STATE_PREFIX + key, text) } catch {
+    // Full: make room once, from the oldest cards.
+    try { evict(target, 16, key); target.setItem(UI_STATE_PREFIX + key, text) } catch { return false }
+  }
+  try { const n = cardKeys(target).length; if (n > MAX_CARDS) evict(target, n - MAX_CARDS, key) } catch { /* the cache stays a little over */ }
+  return true
+}
+
+// ── Reading ──
+const storageOf = (storage?: Storage): Storage => storage ?? localStorage
+/** How a card's record reads: `unreadable` and `newer` are not "nothing stored". */
+export function readUIStateStatus(key: string, storage?: Storage): 'ok' | 'absent' | 'unreadable' | 'newer' | 'denied' {
+  try { const target = storageOf(storage); migrateLegacy(target); return load(target, key).status } catch { return 'denied' }
+}
+/** The card's stored state; with the document, as that document can use it (`reconcileUIState`). Anything but a readable
+ *  record reads as empty (the card shows its initial values); writes still never replace what could not be read. */
+export function readUIState(key: string, storage?: Storage, doc?: UIDocument): UIUserState {
+  try {
+    const target = storageOf(storage)
+    migrateLegacy(target)
+    const l = load(target, key)
+    if (l.status !== 'ok') return emptyUIState()
+    const state = stateFrom(l.env)
+    return doc ? reconcileUIState(doc, state, l.env.shape).state : state
+  } catch { return emptyUIState() }
+}
+
+// One saved widget can be on screen in several places (chat, card rail, dashboard) under one key, and in several windows.
 // A write tells the others to re-read, so none of them writes its stale snapshot back over it.
 const readers = new Set<(key: string, from: unknown) => void>()
+const tell = (key: string, from: unknown): void => { queueMicrotask(() => { for (const f of readers) f(key, from) }) }
 export function subscribeUIState(fn: (key: string, from: unknown) => void): () => void {
+  listenAcrossWindows()
   readers.add(fn)
   return () => { readers.delete(fn) }
 }
-export function writeUIState(key: string, state: UIUserState, storage?: Storage, from?: unknown): void {
+
+// ── Writing ──
+/** `shape`: what this write recorded as the entry's shape (undefined = none), so a repair restores it with the value. */
+type Change = { f: Field; k: string; has: boolean; v?: unknown; base?: string; shape?: string }
+/** What this window set lately, per card, so a stale copy another window lands over it can be put back. */
+const recent = new Map<string, { at: number; id: string; changes: Change[] }[]>()
+const RECENT_MS = 10_000
+let seq = 0
+const writeId = (): string => `${Date.now().toString(36)}.${(seq++).toString(36)}.${Math.random().toString(36).slice(2, 6)}`
+function applyChanges(env: Envelope, changes: readonly Change[], id: string, doc?: UIDocument): void {
+  const inputs = new Map(doc?.inputs.map(i => [i.id, i]) ?? []), vars = new Map((doc?.state || []).map(s => [s.id, s]))
+  for (const c of changes) {
+    const to = fieldOf(env, c.f)
+    if (c.has) to[c.k] = c.v; else delete to[c.k]
+    env.by[`${c.f}\u0000${c.k}`] = id
+    if (c.f !== 'values' && c.f !== 'vars') continue
+    const shape = env.shape[c.f]
+    const sig = !c.has ? undefined : c.f === 'values' ? (inputs.get(c.k) ? uiInputShape(inputs.get(c.k)!) : undefined) : (vars.get(c.k) ? uiValueShape(vars.get(c.k)!.initial) : undefined)
+    c.shape = sig
+    if (sig) shape[c.k] = sig; else delete shape[c.k]
+  }
+  // Ids of removed entries are kept while they may still be needed to restore a removal; past 200 the oldest go.
+  const gone = Object.keys(env.by).filter(k => { const [f, key] = k.split('\u0000'); return !Object.hasOwn(fieldOf(env, f as Field) ?? {}, key) })
+  for (const k of gone.slice(0, Math.max(0, gone.length - 200))) delete env.by[k]
+}
+/** Stores the card's state. With `previous` (the state this view last had), only what changed from it is written, over a fresh
+ *  read: entries another view or window changed meanwhile are kept. Without it, the whole state replaces the stored one.
+ *  False = not stored (too big, storage full or denied, a newer-format record): the caller keeps what it would have dropped. */
+export function writeUIState(key: string, state: UIUserState, storage?: Storage, from?: unknown, opts: { doc?: UIDocument; previous?: UIUserState; contentRevision?: string | number } = {}): boolean {
   try {
-    if (new TextEncoder().encode(JSON.stringify(state)).length > MAX_STATE) return
-    const target = storage ?? localStorage
-    target.setItem(STORAGE, JSON.stringify([...entries(target).filter(e => e.key !== key).slice(-47), { key, state }]))
-    queueMicrotask(() => { for (const f of readers) f(key, from) })
-  } catch { /* Storage denied/full: in-memory interactions remain available. */ }
+    if (new TextEncoder().encode(JSON.stringify(state)).length > MAX_STATE) return false
+    const target = storageOf(storage)
+    migrateLegacy(target)
+    listenAcrossWindows()
+    const l = load(target, key)
+    if (l.status === 'newer') return false
+    if (l.status === 'unreadable') { try { if (target.getItem(SET_ASIDE + key) === null) target.setItem(SET_ASIDE + key, l.raw) } catch { return false } }
+    const env = l.status === 'ok' ? l.env : blank()
+    const previous = opts.previous ?? stateFrom(env)
+    const changes: Change[] = []
+    for (const f of FIELDS) {
+      const a = previous[f] as Rec, b = state[f] as Rec
+      if (a === b) continue
+      for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
+        if (sameEntry(a, b, k)) continue
+        changes.push({ f, k, has: Object.hasOwn(b, k), v: b[k], base: env.by[`${f}\u0000${k}`] })
+      }
+    }
+    if (!changes.length) return true
+    const id = writeId()
+    applyChanges(env, changes, id, opts.doc)
+    env.at = Date.now()
+    if (opts.doc) env.schema = uiStateSchema(opts.doc)
+    if (opts.contentRevision !== undefined) env.content = opts.contentRevision
+    if (!put(target, key, env)) return false
+    const now = Date.now(), list = (recent.get(key) || []).filter(r => now - r.at < RECENT_MS)
+    list.push({ at: now, id, changes })
+    recent.set(key, list)
+    tell(key, from)
+    return true
+  } catch { return false /* Storage denied/full: in-memory interactions remain available. */ }
+}
+
+/** Another window wrote this card. Entries this window set lately that now read as they did before its write (the other
+ *  window wrote a stale copy, not a change of its own) are put back. */
+function repair(target: Storage, key: string): void {
+  const now = Date.now(), mine = (recent.get(key) || []).filter(r => now - r.at < RECENT_MS)
+  if (!mine.length) { recent.delete(key); return }
+  recent.set(key, mine)
+  const l = load(target, key)
+  if (l.status !== 'ok') return
+  const env = l.env, back: Change[] = []
+  // Per entry: our latest change, every id we wrote it under, and the id it had before our first write still remembered.
+  const slots = new Map<string, { id: string; c: Change; ours: Set<string>; base: string | undefined }>()
+  for (const r of mine) for (const c of r.changes) {
+    const slot = `${c.f}\u0000${c.k}`, had = slots.get(slot)
+    if (had) { had.ours.add(r.id); had.id = r.id; had.c = c } else slots.set(slot, { id: r.id, c, ours: new Set([r.id]), base: c.base })
+  }
+  const ids = new Map<Change, string>()
+  for (const [slot, { id, c, ours, base }] of slots) {
+    const by = env.by[slot]
+    if (by === id) continue // still ours
+    // Back to an id from before our latest write (ours, or the one it had before we started): the other window wrote a stale
+    // copy and never touched this entry. Any other id is a change of its own.
+    if (ours.has(by) || by === base) { back.push(c); ids.set(c, id) }
+  }
+  if (!back.length) return
+  for (const c of back) {
+    const to = fieldOf(env, c.f)
+    if (c.has) to[c.k] = c.v; else delete to[c.k]
+    env.by[`${c.f}\u0000${c.k}`] = ids.get(c)!
+    if (c.f === 'values' || c.f === 'vars') { if (c.shape) env.shape[c.f][c.k] = c.shape; else delete env.shape[c.f][c.k] }
+  }
+  env.at = now
+  put(target, key, env)
+}
+let listening = false
+function listenAcrossWindows(): void {
+  if (listening || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return
+  listening = true
+  window.addEventListener('storage', (e: StorageEvent) => {
+    if (!e.key?.startsWith(UI_STATE_PREFIX)) return
+    const key = e.key.slice(UI_STATE_PREFIX.length)
+    try { repair(localStorage, key) } catch { /* storage denied: the other window's state shows as it is */ }
+    tell(key, undefined)
+  })
+}
+/** For tests: another window's write to this card arrived. */
+export function noteUIStateWrittenElsewhere(key: string, storage?: Storage): void {
+  try { repair(storageOf(storage), key) } catch { /* as above */ }
+  tell(key, undefined)
+}
+
+/** The chat was deleted: its cards' records go with it (saved widgets keep theirs). */
+export function forgetUIStateForSession(sessionId: string, storage?: Storage): void {
+  try {
+    const target = storageOf(storage)
+    migrateLegacy(target)
+    for (const k of cardKeys(target)) {
+      let scope: unknown
+      try { scope = (JSON.parse(k) as unknown[])[0] } catch { continue }
+      if (typeof scope === 'string' && scope.startsWith(`${sessionId}:`)) { target.removeItem(UI_STATE_PREFIX + k); target.removeItem(SET_ASIDE + k); recent.delete(k) }
+    }
+  } catch { /* storage denied: nothing was stored */ }
 }
 export function inputValues(doc: UIDocument, state: UIUserState): Record<string, string | number> {
   return Object.fromEntries(doc.inputs.map(input => {
@@ -96,16 +400,13 @@ export function deriveChecklist(block: Extract<UIBlock, { kind: 'checklist' }>, 
 }
 export function formatUIQuantity(value: number): string { return new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(value) }
 
-const FIELDS = ['values', 'purchased', 'expanded', 'vars'] as const
 /** Entries one view of a card changed, per field: what it hands on when the card moves to another storage key. */
-export type UITouched = Record<(typeof FIELDS)[number], Set<string>>
+export type UITouched = Record<Field, Set<string>>
 export const noTouches = (): UITouched => ({ values: new Set(), purchased: new Set(), expanded: new Set(), vars: new Set() })
 export const touchedAny = (touched: UITouched): boolean => FIELDS.some(f => touched[f].size > 0)
-const sameEntry = (a: Record<string, unknown>, b: Record<string, unknown>, k: string): boolean =>
-  Object.hasOwn(a, k) ? Object.hasOwn(b, k) && (Object.is(a[k], b[k]) || JSON.stringify(a[k]) === JSON.stringify(b[k])) : !Object.hasOwn(b, k)
 export function noteUITouches(touched: UITouched, before: UIUserState, after: UIUserState): void {
   for (const f of FIELDS) {
-    const a = before[f] as Record<string, unknown>, b = after[f] as Record<string, unknown>
+    const a = before[f] as Rec, b = after[f] as Rec
     if (a === b) continue
     for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) if (!sameEntry(a, b, k)) touched[f].add(k)
   }
@@ -114,7 +415,7 @@ export function noteUITouches(touched: UITouched, before: UIUserState, after: UI
 export function overlayUIState(stored: UIUserState, local: UIUserState, touched: UITouched): UIUserState {
   const out: UIUserState = { values: { ...stored.values }, purchased: { ...stored.purchased }, expanded: { ...stored.expanded }, vars: { ...stored.vars } }
   for (const f of FIELDS) {
-    const from = local[f] as Record<string, unknown>, to = out[f] as Record<string, unknown>
+    const from = local[f] as Rec, to = out[f] as Rec
     for (const k of touched[f]) { if (Object.hasOwn(from, k)) to[k] = from[k]; else delete to[k] }
   }
   return out
@@ -122,20 +423,22 @@ export function overlayUIState(stored: UIUserState, local: UIUserState, touched:
 /** A card moves from one storage key to another (a chat card saved as a widget): the entries changed under the old key
  *  go over the new key's stored state, once; the old entry is then dropped so it cannot override later changes.
  *  `local` = the state and touches of the view doing the move (covers cleared entries too); without it, what the old
- *  key stored (the card was not on screen when it moved). */
-export function handOffUIState(from: string, to: string, local?: { state: UIUserState; touched: UITouched }, storage?: Storage): UIUserState {
-  const target = storage ?? localStorage
-  const stored = readUIState(to, target)
+ *  key stored (the card was not on screen when it moved). `doc` = the card's document: the moved fields keep its shapes. */
+export function handOffUIState(from: string, to: string, local?: { state: UIUserState; touched: UITouched }, storage?: Storage, doc?: UIDocument): UIUserState {
+  let target: Storage
+  try { target = storageOf(storage) } catch { return local?.state ?? emptyUIState() }
+  const stored = readUIState(to, target, doc)
   let had = false
-  try { had = entries(target).some(e => e.key === from) } catch { /* storage denied */ }
+  try { had = load(target, from).status === 'ok' } catch { /* storage denied */ }
   let next = stored
   if (local && touchedAny(local.touched)) next = overlayUIState(stored, local.state, local.touched)
   else if (had) {
-    const old = readUIState(from, target), touched = noTouches()
+    const old = readUIState(from, target, doc), touched = noTouches()
     for (const f of FIELDS) for (const k of Object.keys(old[f])) touched[f].add(k)
     next = overlayUIState(stored, old, touched)
   }
-  if (next !== stored) writeUIState(to, next, target)
-  if (had) try { target.setItem(STORAGE, JSON.stringify(entries(target).filter(e => e.key !== from))) } catch { /* storage denied */ }
+  // The old record goes only once the new one holds its entries; else it stays and the next hand-off tries again.
+  const moved = next === stored || writeUIState(to, next, target, undefined, { doc, previous: stored })
+  if (had && moved) try { target.removeItem(UI_STATE_PREFIX + from); recent.delete(from) } catch { /* storage denied */ }
   return next
 }

@@ -104,7 +104,7 @@ export function normalizeUiCommands(v: unknown): Array<Record<string, unknown>> 
 
 /** 每项设置上送 `{value, allowed}`。
  *  ⚠️ **合法值必须由渲染端给**,引擎不许自己维护一份枚举:主题包与插件字体是可上盘的,
- *  三个内置设计语言的真实 id 也是 `genesis-glass|lovable|zhi`(不是 genesis|soft)。
+ *  三个内置设计语言的真实 id 也是 `lovable|genesis-2|soft`(Genesis 的 id 是 lovable,不是 genesis)。
  *  引擎侧硬编码提示 = 保证会漂,而漂了的表现是模型照着提示发一个必被拒的值(Codex 评审 P2-11)。 */
 export function normalizeUiSettings(v: unknown): Record<string, { value: string; allowed?: string[] }> | undefined {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;

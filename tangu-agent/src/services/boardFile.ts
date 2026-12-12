@@ -58,7 +58,7 @@ export function blankDrawing(sceneJson: string): string {
 
 /** 空场景,与 desktop 的 BLANK_SCENE_JSON 逐字节一致。 */
 export const BLANK_SCENE_JSON =
-  '{"type":"excalidraw","version":2,"source":"Forsion Amadeus","elements":[],"appState":{"gridSize":null,"viewBackgroundColor":"#ffffff"}}';
+  '{"type":"excalidraw","version":2,"source":"Forsion Amadeus","elements":[],"appState":{"gridSize":null,"viewBackgroundColor":"transparent"}}';
 
 const stripNewlines = (s: string): string => s.replace(/[\n\r]/g, '');
 // ── 抄本到此为止 ─────────────────────────────────────────────────────────────

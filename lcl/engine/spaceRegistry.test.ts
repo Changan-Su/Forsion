@@ -1,3 +1,4 @@
+import fc from 'fast-check'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { useSpaceStore, getActiveSpace, spaceLayoutName, setActiveSpaceCold, adoptSpaceLayoutCold, bumpRecent } from './spaceRegistry'
 import { useWorkspace } from './workspaceStore'
@@ -49,8 +50,7 @@ describe('spaceRegistry', () => {
     useWorkspace.setState({
       saveNamed: (n: string) => { calls.push(`saveNamed:${n}`) },
       setSidebarDefaults: () => { calls.push('setSidebarDefaults') },
-      namedLayouts: () => [] as string[],
-      applyNamed: () => { calls.push('applyNamed'); return true },
+      applyNamed: (name) => { calls.push(`applyNamed:${name}`); return false },
       resetLayout: () => { calls.push('resetLayout') },
       saveCurrent: () => { calls.push('saveCurrent') },
     })
@@ -60,7 +60,7 @@ describe('spaceRegistry', () => {
 
     expect(useSpaceStore.getState().activeSpaceId).toBe('amadeus')
     expect(localStorage.getItem('forsion_tangu_active_space')).toBe('amadeus')
-    expect(calls).toEqual([`saveNamed:${spaceLayoutName('tangu')}`, 'setSidebarDefaults', 'resetLayout'])
+    expect(calls).toEqual([`saveNamed:${spaceLayoutName('tangu')}`, 'setSidebarDefaults', `applyNamed:${spaceLayoutName('amadeus')}`, 'resetLayout'])
   })
 
   it('switch with saved layout: applyNamed(in) → saveCurrent, no resetLayout', () => {
@@ -68,7 +68,7 @@ describe('spaceRegistry', () => {
     useWorkspace.setState({
       saveNamed: () => { calls.push('saveNamed') },
       setSidebarDefaults: () => { calls.push('setSidebarDefaults') },
-      namedLayouts: () => [spaceLayoutName('tangu')],
+      namedLayouts: vi.fn(() => [spaceLayoutName('tangu')]),
       applyNamed: () => { calls.push('applyNamed'); return true },
       resetLayout: () => { calls.push('resetLayout') },
       saveCurrent: () => { calls.push('saveCurrent') },
@@ -76,6 +76,7 @@ describe('spaceRegistry', () => {
     useSpaceStore.setState({ spaces: [mkSpace('tangu'), mkSpace('amadeus')], activeSpaceId: 'amadeus' })
 
     useSpaceStore.getState().setActiveSpace('tangu')
+    expect(useWorkspace.getState().namedLayouts).not.toHaveBeenCalled()
     expect(calls).toContain('applyNamed')
     expect(calls).toContain('saveCurrent')
     expect(calls).not.toContain('resetLayout')
@@ -103,7 +104,7 @@ describe('spaceRegistry', () => {
     useWorkspace.setState({
       sideProfileKey: 'user-space', // liveLayoutOwner() 的来源(启动还原出来的归属同样经它返回,见 bottomPanel.test)
       saveNamed: (n: string) => { calls.push(n) }, setSidebarDefaults: () => {},
-      namedLayouts: () => [] as string[], resetLayout: () => {},
+      applyNamed: () => false, resetLayout: () => {},
     })
     useSpaceStore.setState({ spaces: [mkSpace('tangu'), mkSpace('amadeus')], activeSpaceId: 'tangu' })
     useSpaceStore.getState().setActiveSpace('amadeus')
@@ -307,4 +308,30 @@ describe('adoptSpaceLayoutCold', () => {
     setActiveSpaceCold('tangu')
     expect(useSpaceStore.getState().recent).toEqual(['cal', 'amadeus', 'tangu'])
   })
+})
+
+it('887199864 • switch sequences archive the live owner and restore or rebuild each new destination once', () => {
+  const ids = ['tangu', 'amadeus', 'cal']
+  fc.assert(fc.property(fc.array(fc.tuple(fc.constantFrom(...ids), fc.boolean()), { minLength: 1, maxLength: 24 }), steps => {
+    let active = ids[0], owner = 'previous-session'
+    const events: string[] = []
+    useSpaceStore.setState({ spaces: ids.map(mkSpace), activeSpaceId: active, recent: [] })
+    useWorkspace.setState({
+      api: null, sideProfileKey: owner, setSidebarDefaults: () => {},
+      saveNamed: name => { events.push(`archive ${name}`) },
+      namedLayouts: () => { throw Error('layout list would parse all saved layouts twice') },
+      resetLayout: () => { events.push('reset') },
+      ensurePinned: () => { events.push('pins') },
+      saveCurrent: () => { events.push('save') },
+    })
+    for (const [id, saved] of steps) {
+      events.length = 0
+      useWorkspace.setState({ applyNamed: name => { events.push(`load ${name}`); return saved } })
+      useSpaceStore.getState().setActiveSpace(id)
+      expect(useSpaceStore.getState().activeSpaceId).toBe(id)
+      if (active === id) { expect(events).toEqual([]); continue }
+      expect(events).toEqual([`archive ${spaceLayoutName(owner)}`, `load ${spaceLayoutName(id)}`, ...(saved ? ['pins', 'save'] : ['reset'])])
+      owner = active = id
+    }
+  }), { seed: 887199, numRuns: 60 })
 })

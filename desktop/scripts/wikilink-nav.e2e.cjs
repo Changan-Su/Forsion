@@ -84,6 +84,8 @@ async function main() {
       if (await b.count().catch(() => 0)) { await b.click().catch(() => {}); break }
     }
     await win.waitForSelector('.dv-groupview', { timeout: 40_000 })
+    // Legacy click navigation is still supported with preview off. link-preview.e2e covers the default.
+    await win.evaluate(() => localStorage.setItem('forsion.linkPreview', 'off'))
     await win.evaluate(`localStorage.setItem('forsion_default_space', 'amadeus'); ${ZOOM === 1 ? `localStorage.removeItem('forsion_ui_zoom')` : `localStorage.setItem('forsion_ui_zoom', '${ZOOM}')`}`)
     await win.reload({ waitUntil: 'domcontentloaded' })
     await win.waitForSelector('#root', { timeout: 40_000 })

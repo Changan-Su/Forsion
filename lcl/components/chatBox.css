@@ -1,7 +1,6 @@
 /* Shared Chat Box surface. t2c names remain stable for existing theme packages. */
 /* 悬浮卡 —— 字面意义上的悬浮:输入区**不占布局**,正文铺满整列从它底下穿过去
-   (见 chat2.css 的 .composer-anchor)。所以底色必须是**不透明**的:它要真的挡住底下滚过的字。
-   glass 主题把这层换成半透磨砂(genesis-glass/theme.css 3.5),那里糊的正是底下的正文。 */
+   (见 chat2.css 的 .composer-anchor)。所以底色必须是**不透明**的:它要真的挡住底下滚过的字。 */
 .t2c-card {
   --t2c-font-body: 13px;
   --t2c-font-control: var(--ui-font-meta);
