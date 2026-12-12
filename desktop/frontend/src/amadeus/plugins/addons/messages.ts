@@ -231,6 +231,11 @@ registerMessages({
     zh: '「{base}」{version} 已经有这个功能；你选了仍然启用。',
     en: '“{base}” {version} already has this built in; you chose to keep it on.',
   },
+  // Codex 12-12:「仍然启用」那份记录读不出来 —— 不知道用户放没放行:不停、照常跑,请用户重新确认一次
+  'settings.amadeusPlugins.addons.note.unsure': {
+    zh: '「{base}」{version} 已经有这个功能；读不出你之前是否选了仍然启用，先照常在用。要继续用就再点一次「仍然启用」。',
+    en: '“{base}” {version} already has this built in. Your earlier choice to keep it on can’t be read, so it keeps running for now. Choose “Turn on anyway” again to keep it.',
+  },
   // #1203 走查:适配好了、卡已经进了收件箱,那一行别再回到「让 Tangu 适配」(换上 / 不要都在卡上)
   'settings.amadeusPlugins.addons.rebaseReady': { zh: '适配好了，去收件箱看卡', en: 'Adapted. See the card in your inbox' },
   'settings.amadeusPlugins.addons.rebaseReadyHint': {

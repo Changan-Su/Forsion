@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 /** 提议线程的核对(和引擎 routes/inbox.ts 同一套)与卡上按钮打的接口(请求体)。 */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { addonProposalOf, fetchProposal, parseAddonProposalThread, proposalRole, respondProposal, setProposalBlock } from './addonProposals'
+import { addonProposalOf, currentAccount, fetchProposal, isSignedInAs, parseAddonProposalThread, parseProposalDetail, proposalRole, respondProposal, setProposalBlock } from './addonProposals'
 
 const PID = '22222222-2222-4222-8222-222222222222'
 const raw = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
@@ -41,6 +41,37 @@ describe('线程', () => {
   })
 })
 
+const DETAIL = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+  id: PID, status: 'open', statusNote: null, parentId: 'item-1', parent: { id: 'item-1', name: '闪卡', installSlug: 'x', packageId: 'flashcards' },
+  addon: { name: 'Anki 同步', packageId: 'anki-sync', version: '0.1.0', kind: 'feature' }, message: 'hi',
+  hooks: { declared: { extends: [{ id: 'flashcards' }], overlay: null }, reported: null }, proposer: { id: 'user-9', name: 'lin' }, reviewed: false, ...over,
+})
+
+describe('鉴权后的详情(Codex 12-12 P0-1)', () => {
+  it('形状对才收;id / 父条目 / 提议人 / 状态 / 挂接哪一项不对 = null', () => {
+    expect(parseProposalDetail(DETAIL())).toMatchObject({ id: PID, parentId: 'item-1', parentName: '闪卡', proposer: { id: 'user-9' }, status: 'open' })
+    expect(parseProposalDetail(DETAIL({ parent: null }))).toMatchObject({ parentName: null })
+    for (const bad of [{ id: 'x' }, { parentId: 'a b' }, { parent: { id: 'other', name: 'x' } }, { proposer: { id: '', name: 'x' } }, { status: 'weird' }, { hooks: { declared: { extends: 'x' } } }, { addon: { name: '', kind: 'feature' } }]) {
+      expect(parseProposalDetail(DETAIL(bad)), JSON.stringify(bad)).toBeNull()
+    }
+  })
+  it('本机登录的账号:读得到才给,没登录 / 没有 authStatus / 抛错 = null;是不是这个用户按 forsionAccountId 的契约比', async () => {
+    ;(window as unknown as { tangu: unknown }).tangu = { authStatus: async () => ({ loggedIn: true, accountId: 'http://127.0.0.1:3293::u1', cloudUrl: 'http://127.0.0.1:3293/' }) }
+    const acct = (await currentAccount())!
+    expect(acct).toEqual({ accountId: 'http://127.0.0.1:3293::u1', cloudUrl: 'http://127.0.0.1:3293/' })
+    expect(isSignedInAs(acct, 'u1')).toBe(true)
+    expect(isSignedInAs(acct, 'u2')).toBe(false)
+    expect(isSignedInAs({ accountId: 'u1', cloudUrl: 'http://127.0.0.1:3293' }, 'u1')).toBe(false) // 不是契约的样子 = 不认
+    ;(window as unknown as { tangu: unknown }).tangu = { authStatus: async () => ({ loggedIn: false, accountId: 'x::u1', cloudUrl: 'https://c' }) }
+    expect(await currentAccount()).toBeNull()
+    ;(window as unknown as { tangu: unknown }).tangu = { authStatus: async () => { throw new Error('x') } }
+    expect(await currentAccount()).toBeNull()
+    ;(window as unknown as { tangu: unknown }).tangu = {}
+    expect(await currentAccount()).toBeNull()
+    delete (window as unknown as { tangu?: unknown }).tangu
+  })
+})
+
 describe('接口', () => {
   const calls: { path: string; method?: string; body?: unknown }[] = []
   const install = (reply: (req: { path: string; method?: string; body?: unknown }) => { status: number; json?: unknown }) => {
@@ -49,11 +80,11 @@ describe('接口', () => {
   }
   afterEach(() => { delete (window as unknown as { tangu?: unknown }).tangu })
 
-  it('respond:action + 婉拒的那句话;推荐 / 计划不带 note;回来的状态照用', async () => {
-    install(() => ({ status: 200, json: { id: PID, status: 'declined', statusNote: 'Not now.' } }))
-    expect(await respondProposal(PID, 'decline', '  Not now. ')).toEqual({ ok: true, value: { status: 'declined', statusNote: 'Not now.' } })
+  it('respond:action + 婉拒的那句话;推荐 / 计划不带 note;回来的详情照用(操作要用的 id 都从详情里取)', async () => {
+    install(() => ({ status: 200, json: DETAIL({ status: 'declined', statusNote: 'Not now.' }) }))
+    expect(await respondProposal(PID, 'decline', '  Not now. ')).toMatchObject({ ok: true, value: { id: PID, parentId: 'item-1', proposer: { id: 'user-9', name: 'lin' }, status: 'declined', statusNote: 'Not now.' } })
     expect(calls[0]).toEqual({ path: `/market/proposals/${PID}/respond`, method: 'POST', body: { action: 'decline', note: 'Not now.' } })
-    install(() => ({ status: 200, json: { id: PID, status: 'recommended', statusNote: null } }))
+    install(() => ({ status: 200, json: DETAIL({ status: 'recommended' }) }))
     await respondProposal(PID, 'recommend')
     await respondProposal(PID, 'plan', '   ')
     expect(calls.map((c) => c.body)).toEqual([{ action: 'recommend' }, { action: 'plan' }])

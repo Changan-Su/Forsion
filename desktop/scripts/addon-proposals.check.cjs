@@ -282,7 +282,7 @@ async function main() {
         s.plugins = await pluginIds(d.win)
         mark(`插件:${JSON.stringify(s.plugins)}`)
         s.opened = await openLetter(d.win, p1.name, 'author-zh') // 不看 e1:Extend 在跑时信是云端那份,和引擎核没核过无关
-        await waitFor(async () => !!(await readCard(d.win, p1.id))?.status, 10000)
+        await waitFor(async () => { const c = await readCard(d.win, p1.id); return !!c && c.role !== 'unverified' }, 10000) // 角色按鉴权后的详情 + 本机账号判出来才算挂好(Codex 12-12)
         await d.win.waitForTimeout(800)
         s.card = await readCard(d.win, p1.id)
         s.from = await letterSource(lin, 'lin', p1.id, 'created')
@@ -314,7 +314,7 @@ async function main() {
       const s = report.steps.authorEn = {}
       try {
         s.opened = await openLetter(d.win, p2.name, 'author-en')
-        await waitFor(async () => !!(await readCard(d.win, p2.id))?.status, 10000)
+        await waitFor(async () => { const c = await readCard(d.win, p2.id); return !!c && c.role !== 'unverified' }, 10000) // 角色按鉴权后的详情 + 本机账号判出来才算挂好(Codex 12-12)
         await d.win.waitForTimeout(800)
         s.card = await readCard(d.win, p2.id)
         await shot(d.win, 'card-en-author')
@@ -339,7 +339,7 @@ async function main() {
       const s = report.steps.proposer = { engine: e3 && { title: e3.title, event: e3.thread.event, status: e3.thread.status } }
       try {
         s.opened = await openLetter(d.win, p1.name, 'proposer-zh')
-        await waitFor(async () => !!(await readCard(d.win, p1.id))?.status, 10000)
+        await waitFor(async () => { const c = await readCard(d.win, p1.id); return !!c && c.role !== 'unverified' }, 10000) // 角色按鉴权后的详情 + 本机账号判出来才算挂好(Codex 12-12)
         await d.win.waitForTimeout(800)
         s.card = await readCard(d.win, p1.id)
         await shot(d.win, 'card-zh-proposer')

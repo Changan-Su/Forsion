@@ -176,17 +176,32 @@ function dataChangedView(t: T, a: AmadeusPlugin, changes: readonly AddonDataChan
   }
 }
 
-/** 已并入原版(第 3 期 C5)那行小字:停着的那种写在那一行正文里,这里只管在跑的两种。 */
-function absorbedNote(t: T, s: AddonStatus, locale: 'zh' | 'en'): string | undefined {
+/** 已并入原版(第 3 期 C5)那行小字:停着的那种写在那一行正文里,这里只管在跑的三种(类似 / 放行过 / 放行记录读不出来)。 */
+export function absorbedNote(t: T, s: Pick<AddonStatus, 'absorbed'>, locale: 'zh' | 'en'): string | undefined {
   const v = s.absorbed
   if (!v || v.kind === 'merged') return undefined
-  return t(v.kind === 'similar' ? 'settings.amadeusPlugins.addons.note.similar' : 'settings.amadeusPlugins.addons.note.waived', { base: pluginDisplayName(v.base, locale), version: v.base.version })
+  const key = v.kind === 'similar' ? 'similar' : v.kind === 'unsure' ? 'unsure' : 'waived'
+  return t(`settings.amadeusPlugins.addons.note.${key}`, { base: pluginDisplayName(v.base, locale), version: v.base.version })
 }
 
 function rowView(t: T, a: AmadeusPlugin, base: AmadeusPlugin, baseName: string, blockedLabel: (p: AmadeusPlugin) => string, locale: 'zh' | 'en'): RowView {
   const view = rowViewOf(t, a, base, baseName, blockedLabel, locale)
-  const absorbed = absorbedNote(t, addonStatus(a), locale)
-  return absorbed ? { ...view, absorbed } : view
+  const s = addonStatus(a)
+  const absorbed = absorbedNote(t, s, locale)
+  if (!absorbed) return view
+  // 放行记录读不出来(Codex 12-12):照常跑,给「仍然启用」重新确认(写之前照旧先另存读不出来的原文)
+  if (s.absorbed?.kind === 'unsure' && !view.action) {
+    return {
+      ...view, absorbed,
+      action: (
+        <button type="button" className="btn ghost sm" data-addon-keep-merged={a.id} title={t('settings.amadeusPlugins.addons.keepMergedHint')}
+          onClick={() => { waiveAddonMerged(a) }}>
+          {t('settings.amadeusPlugins.addons.confirmData')}
+        </button>
+      ),
+    }
+  }
+  return { ...view, absorbed }
 }
 
 function rowViewOf(t: T, a: AmadeusPlugin, base: AmadeusPlugin, baseName: string, blockedLabel: (p: AmadeusPlugin) => string, locale: 'zh' | 'en'): RowView {

@@ -1,7 +1,9 @@
 // @vitest-environment happy-dom
 // #1203 走查(第 3 期 C5 顺带):适配好了、卡已进收件箱 → 原插件设置页「拓展」那一行指向收件箱,不再回到「让 Tangu 适配」。
 import { describe, expect, it } from 'vitest'
-import { addonRebaseReadyInInbox } from './PluginAddonsSection'
+import { absorbedNote, addonRebaseReadyInInbox } from './PluginAddonsSection'
+import { translate } from '../i18n'
+import '../amadeus/plugins/addons/messages'
 import type { RebaseJobView } from '../amadeus/plugins/addons/rebaseState'
 
 const job = (over: Partial<RebaseJobView>): RebaseJobView => ({
@@ -27,5 +29,17 @@ describe('适配好了、卡已进收件箱', () => {
     expect(addonRebaseReadyInInbox(ANKI, [ANKI, { id: 'flashcards', version: '3.0.0' }], [job({})])).toBeUndefined()
     expect(addonRebaseReadyInInbox({ id: 'anki', version: '0.2.0' }, NOW, [job({})])).toBeUndefined()
     expect(addonRebaseReadyInInbox(ANKI, [ANKI], [job({})])).toBeUndefined()
+  })
+})
+
+describe('已并入原版那行小字(Codex 12-12 P2-8)', () => {
+  const base = { id: 'flashcards', name: '闪卡', version: '2.0.0' } as never
+  const t = (k: string, v?: Record<string, string | number>) => translate(k, v)
+  it('放行记录读不出来(unsure):说读不出来、请再点一次「仍然启用」,不说「你选了仍然启用」', () => {
+    const line = absorbedNote(t, { absorbed: { kind: 'unsure', base } }, 'zh')!
+    expect(line).toContain('读不出你之前是否选了仍然启用')
+    expect(line).not.toContain('你选了仍然启用。')
+    expect(absorbedNote(t, { absorbed: { kind: 'waived', base } }, 'zh')).toContain('你选了仍然启用')
+    expect(absorbedNote(t, { absorbed: { kind: 'merged', base } }, 'zh')).toBeUndefined()
   })
 })

@@ -6,6 +6,9 @@
  *     (做完给一个「撤销」);「在商店里看」。
  *   · 提议人那几封(推荐 / 计划 / 婉拒 / 并入):只读,说作者怎么回的,加「在商店里看」。
  *   · 状态以服务端此刻的为准(挂上时 GET 一次;信里的是发信那一刻的)。
+ *   · 按钮只认鉴权后的详情(Codex 12-12):详情 GET 成功之前、拿不到、或读不到本机登录的账号 → 只读(「在商店里看」照旧);
+ *     respond / 屏蔽用详情里的提议 id、父条目、提议人,角色 = 详情里的提议人是不是本机登录的账号;卡上的人名、插件名、拓展、
+ *     挂接、提议人的话也按详情画。信里的 thread 只在详情回来之前用来画。
  *
  * 降级:没有云端接缝(网页 / 手机)、「插件拓展」开关关着、服务端的拓展开关关着(/features 不报 market_addons,或接口回 404
  * market_addon_disabled)→ 不挂卡,信照普通消息显示(标题和正文是服务端写好的,自己读得通)。
@@ -21,8 +24,8 @@ import { addonsEnabled } from '../../amadeus/plugins/addons/flag'
 import { marketAddonsSupported } from '../../services/marketAddons'
 import type { InboxMessage } from '../../services/backendService'
 import {
-  ADDON_PROPOSAL_NOTE_MAX, addonProposalOf, fetchProposal, proposalRole, respondProposal, setProposalBlock,
-  type AddonProposalAction, type AddonProposalStatus, type AddonProposalThread, type ProposalCall, type ReportedHook,
+  ADDON_PROPOSAL_NOTE_MAX, addonProposalOf, currentAccount, fetchProposal, isSignedInAs, proposalRole, respondProposal, setProposalBlock,
+  type AddonProposalAction, type AddonProposalStatus, type AddonProposalThread, type ProposalCall, type ProposalDetail, type ReportedHook, type SignedInAccount,
 } from '../../services/addonProposals'
 import './addonProposal.css'
 
@@ -65,7 +68,8 @@ registerMessages({
   'inbox.addonProposal.proposer.absorbedAt': { zh: '已经做进了「{plugin}」{version} 版。', en: 'It is now built into “{plugin}” version {version}.' },
   'inbox.addonProposal.author.withdrawn': { zh: '提议人已撤回，不用再回复。', en: 'The proposer withdrew it; there is nothing to answer.' },
   'inbox.addonProposal.author.absorbed': { zh: '已经做进原版，不用再回复。', en: 'It is already built into the original; there is nothing to answer.' },
-  'inbox.addonProposal.loadFail': { zh: '没取到这条提议此刻的状态，下面是发信时的。', en: 'Couldn’t load where this proposal stands now; showing it as of this message.' },
+  'inbox.addonProposal.loadFail': { zh: '没取到这条提议此刻的状态，下面是发信时的；先不能在这里回复。', en: 'Couldn’t load where this proposal stands now. This shows it as of this message, and you can’t reply from here yet.' },
+  'inbox.addonProposal.noAccount': { zh: '读不出本机登录的是哪个账号，先不能在这里回复。', en: 'Couldn’t tell which account is signed in here, so you can’t reply from here yet.' },
   'inbox.addonProposal.fail': { zh: '没成功：{e}', en: 'That didn’t go through: {e}' },
   'inbox.addonProposal.noStore': { zh: '这台设备打不开商店的投稿页。', en: 'This device can’t open the Store’s submissions page.' },
 })
@@ -125,7 +129,10 @@ const hookLabel = (h: ReportedHook): string => {
 
 function ProposalCard({ thread }: { thread: AddonProposalThread }) {
   const { t, locale } = useI18n()
-  const role = proposalRole(thread)
+  /** 鉴权后的详情:按钮、角色、卡上画的都以它为准(Codex 12-12)。null = 还没回来 / 拿不到 → 只读。 */
+  const [detail, setDetail] = useState<ProposalDetail | null>(null)
+  /** 本机登录的账号(null = 读不出来 → 只读)。 */
+  const [me, setMe] = useState<SignedInAccount | null>(null)
   const [now, setNow] = useState<{ status: AddonProposalStatus; note: string | null }>({ status: thread.status, note: thread.note })
   const [state, setState] = useState<'loading' | 'ready' | 'stale' | 'off'>('loading')
   const [busy, setBusy] = useState<AddonProposalAction | 'block' | 'unblock' | null>(null)
@@ -134,38 +141,54 @@ function ProposalCard({ thread }: { thread: AddonProposalThread }) {
   const [err, setErr] = useState('')
   const [blocked, setBlocked] = useState(false)
 
+  /** 详情对得上这封信说的那条提议才收(服务端回了别的 id = 不认)。 */
+  const take = (d: ProposalDetail): boolean => {
+    if (d.id !== thread.proposalId) return false
+    setDetail(d)
+    setNow({ status: d.status, note: d.statusNote })
+    return true
+  }
   useEffect(() => {
     let live = true
-    void fetchProposal(thread.proposalId).then((r) => {
+    void Promise.all([fetchProposal(thread.proposalId), currentAccount()]).then(([r, acct]) => {
       if (!live) return
-      if (r.ok) { setNow({ status: r.value.status, note: r.value.statusNote }); setState('ready') }
+      setMe(acct)
+      if (r.ok) setState(take(r.value) ? 'ready' : 'stale')
       else setState(r.off ? 'off' : 'stale')
     })
     return () => { live = false }
-  }, [thread.proposalId])
+  }, [thread.proposalId]) // eslint-disable-line react-hooks/exhaustive-deps -- take 只用 thread.proposalId
 
   if (state === 'off') return null // 服务端的拓展开关关着:信照普通消息显示
+
+  /** 角色只按详情里的提议人和本机登录的账号判;判不出来 = null(只读)。 */
+  const role: 'author' | 'proposer' | null = detail && me ? (isSignedInAs(me, detail.proposer.id) ? 'proposer' : 'author') : null
+  /** 画哪一侧的说法:判出来的角色;判出来之前按信的 event(只影响说法,不给按钮)。 */
+  const shownRole = role ?? proposalRole(thread)
+  const canAct = role === 'author' && !!detail
 
   const failText = (r: Extract<ProposalCall<unknown>, { ok: false }>): string =>
     t('inbox.addonProposal.fail', { e: (locale === 'en' && r.detailEn) || r.detail || `HTTP ${r.status}` })
 
   const respond = async (action: AddonProposalAction): Promise<void> => {
+    if (!canAct || !detail) return
     setBusy(action); setErr('')
     try {
-      const r = await respondProposal(thread.proposalId, action, action === 'decline' ? note : undefined)
-      if (r.ok) { setNow({ status: r.value.status, note: r.value.statusNote }); setDeclining(false); setNote(''); setState('ready') }
+      const r = await respondProposal(detail.id, action, action === 'decline' ? note : undefined)
+      if (r.ok) { take(r.value); setDeclining(false); setNote(''); setState('ready') }
       else {
         if (r.off) { setState('off'); return }
         setErr(failText(r))
         // 409:提议人刚撤回 / 已经并入了 —— 拉一次此刻的状态,按钮跟着收
-        if (r.status === 409) { const cur = await fetchProposal(thread.proposalId); if (cur.ok) setNow({ status: cur.value.status, note: cur.value.statusNote }) }
+        if (r.status === 409) { const cur = await fetchProposal(detail.id); if (cur.ok) take(cur.value) }
       }
     } finally { setBusy(null) }
   }
   const block = async (on: boolean): Promise<void> => {
+    if (!canAct || !detail) return
     setBusy(on ? 'block' : 'unblock'); setErr('')
     try {
-      const r = await setProposalBlock(thread.itemId, thread.proposer.id, on)
+      const r = await setProposalBlock(detail.parentId, detail.proposer.id, on)
       if (r.ok) setBlocked(r.value.blocked)
       else if (r.off) setState('off')
       else setErr(failText(r))
@@ -173,24 +196,28 @@ function ProposalCard({ thread }: { thread: AddonProposalThread }) {
   }
   const viewInStore = (): void => { if (!openProposalInStore()) setErr(t('inbox.addonProposal.noStore')) }
 
-  const plugin = thread.parent.name || thread.parent.id
-  const ext = thread.hooks.declared?.extends.map((x) => x.id) ?? []
-  const cmds = Object.keys(thread.hooks.declared?.overlay?.commands ?? {})
-  const reported = thread.hooks.reported?.items ?? []
+  // 画的内容:详情回来以后按详情(操作的就是看到的这一条),之前按信
+  const shown = detail
+    ? { who: detail.proposer.name, plugin: detail.parentName || detail.parentId, addon: detail.addon, hooks: detail.hooks, message: detail.message }
+    : { who: thread.proposer.name, plugin: thread.parent.name || thread.parent.id, addon: thread.addon, hooks: thread.hooks, message: thread.message }
+  const plugin = shown.plugin
+  const ext = shown.hooks.declared?.extends.map((x) => x.id) ?? []
+  const cmds = Object.keys(shown.hooks.declared?.overlay?.commands ?? {})
+  const reported = shown.hooks.reported?.items ?? []
   const closed = now.status === 'withdrawn' || now.status === 'absorbed'
 
   return (
-    <div className="t2-taskcard ibx-prop" data-addon-proposal={thread.proposalId} data-proposal-role={role} data-proposal-status={now.status}>
+    <div className="t2-taskcard ibx-prop" data-addon-proposal={thread.proposalId} data-proposal-role={role ?? 'unverified'} data-proposal-status={now.status}>
       <div className="t2-taskcard-head">
         <Puzzle size={13} /> <b>{t('inbox.addonProposal.title')}</b>
         <span className="ibx-prop-unreviewed" data-proposal-unreviewed><ShieldAlert size={12} />{t('inbox.addonProposal.unreviewed')}</span>
         <span className={`t2-taskcard-tag ibx-prop-status st-${now.status}`}>{t(`inbox.addonProposal.status.${now.status}`)}</span>
       </div>
-      <div className="ibx-prop-who">{t('inbox.addonProposal.who', { who: thread.proposer.name, plugin })}</div>
+      <div className="ibx-prop-who">{t('inbox.addonProposal.who', { who: shown.who, plugin })}</div>
       <div className="ibx-prop-addon">
-        <span>{t('inbox.addonProposal.addon', { name: thread.addon.name })}</span>
-        {thread.addon.version && <span className="ibx-prop-ver">{thread.addon.version}</span>}
-        {thread.addon.kind === 'adapter' && <span className="ibx-prop-ver">{t('inbox.addonProposal.adapter')}</span>}
+        <span>{t('inbox.addonProposal.addon', { name: shown.addon.name })}</span>
+        {shown.addon.version && <span className="ibx-prop-ver">{shown.addon.version}</span>}
+        {shown.addon.kind === 'adapter' && <span className="ibx-prop-ver">{t('inbox.addonProposal.adapter')}</span>}
       </div>
       <div className="ibx-prop-hooks" data-proposal-hooks>
         <span className="ibx-prop-label">{t('inbox.addonProposal.hooks')}</span>
@@ -205,18 +232,19 @@ function ProposalCard({ thread }: { thread: AddonProposalThread }) {
         </ul>
       )}
       <div className="t2-taskcard-note">{t('inbox.addonProposal.hooksCode')}</div>
-      {thread.message && <blockquote className="ibx-prop-msg">{thread.message}</blockquote>}
+      {shown.message && <blockquote className="ibx-prop-msg">{shown.message}</blockquote>}
       {state === 'stale' && <div className="t2-taskcard-note">{t('inbox.addonProposal.loadFail')}</div>}
-      {role === 'proposer' && (
+      {state === 'ready' && !me && <div className="t2-taskcard-note">{t('inbox.addonProposal.noAccount')}</div>}
+      {shownRole === 'proposer' && (
         <div className="ibx-prop-decision" data-proposal-decision>
           {now.status === 'absorbed'
             ? (thread.version ? t('inbox.addonProposal.proposer.absorbedAt', { plugin, version: thread.version }) : t('inbox.addonProposal.proposer.absorbed', { plugin }))
             : t(`inbox.addonProposal.proposer.${now.status}`)}
         </div>
       )}
-      {role === 'author' && closed && <div className="ibx-prop-decision">{t(`inbox.addonProposal.author.${now.status}`)}</div>}
+      {shownRole === 'author' && closed && <div className="ibx-prop-decision">{t(`inbox.addonProposal.author.${now.status}`)}</div>}
       {now.note && <div className="ibx-prop-note">{t('inbox.addonProposal.authorNote', { note: now.note })}</div>}
-      {role === 'author' && !closed && declining && (
+      {canAct && !closed && declining && (
         <div className="ibx-prop-decline">
           <input
             className="ibx-prop-input" value={note} maxLength={ADDON_PROPOSAL_NOTE_MAX} placeholder={t('inbox.addonProposal.declineNote')} autoFocus
@@ -230,7 +258,7 @@ function ProposalCard({ thread }: { thread: AddonProposalThread }) {
         </div>
       )}
       <div className="t2-taskcard-actions">
-        {role === 'author' && !closed && !declining && <>
+        {canAct && !closed && !declining && <>
           <button className={now.status === 'recommended' ? 'is-current' : 'primary'} disabled={!!busy || now.status === 'recommended'} onClick={() => void respond('recommend')} data-proposal-action="recommend">
             <ThumbsUp size={12} />{t('inbox.addonProposal.recommend')}
           </button>
@@ -240,13 +268,13 @@ function ProposalCard({ thread }: { thread: AddonProposalThread }) {
           <button disabled={!!busy || now.status === 'declined'} onClick={() => { setDeclining(true); setErr('') }} data-proposal-action="decline">{t('inbox.addonProposal.decline')}</button>
         </>}
         <button onClick={viewInStore} data-proposal-action="store"><ExternalLink size={12} />{t('inbox.addonProposal.viewInStore')}</button>
-        {role === 'author' && !blocked && (
+        {canAct && !blocked && (
           <button disabled={!!busy} onClick={() => void block(true)} data-proposal-action="block"><Ban size={12} />{t('inbox.addonProposal.block')}</button>
         )}
       </div>
-      {role === 'author' && blocked && (
+      {canAct && blocked && (
         <div className="ibx-prop-note" data-proposal-blocked>
-          {t('inbox.addonProposal.blocked', { who: thread.proposer.name })}
+          {t('inbox.addonProposal.blocked', { who: shown.who })}
           <button className="ibx-fb-link" disabled={!!busy} onClick={() => void block(false)} data-proposal-action="unblock">{t('inbox.addonProposal.unblock')}</button>
         </div>
       )}

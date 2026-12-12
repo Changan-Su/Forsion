@@ -30,6 +30,8 @@ export interface AddonSummaryAddon {
   notShown: number
   /** 原插件这一版声明已含它,本机这份改过、照常在跑(第 3 期 C5)。 */
   similar?: boolean
+  /** 适配拓展因为另一个原插件那一版并入了它而停着(这一段的原插件没并入它):算「没在跑」,不说「已做进这一版」(Codex 12-12)。 */
+  mergedElsewhere?: boolean
 }
 
 export interface AddonSummaryBase {
@@ -72,7 +74,7 @@ function paragraph(b: AddonSummaryBase): string | null {
     if (a.notShown > 0) { ui.push(a.name); uiCount += a.notShown }
     if (a.similar) similar.push(a.name)
     if (a.state === 'not-shown') continue // 不写成照常:只在「挂在界面上」那一句
-    const bucket = BUCKET_OF[a.state]
+    const bucket = a.state === 'merged' && a.mergedElsewhere ? 'stopped' : BUCKET_OF[a.state]
     if (bucket) groups.set(bucket, [...(groups.get(bucket) ?? []), a.name])
   }
   const parts = ORDER.filter((k) => groups.has(k)).map((k) => translate(`pluginhost.addonSummary.${k}`, { n: groups.get(k)!.length, names: names(groups.get(k)!) }))

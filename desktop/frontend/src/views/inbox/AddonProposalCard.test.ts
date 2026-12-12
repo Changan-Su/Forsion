@@ -4,7 +4,7 @@ import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const env = vi.hoisted(() => ({ serverOn: true }))
+const env = vi.hoisted(() => ({ serverOn: true, me: 'author-1' as string | null }))
 vi.mock('../../services/marketAddons', () => ({ marketAddonsSupported: async () => env.serverOn }))
 const openSettings = vi.hoisted(() => vi.fn())
 vi.mock('../../stores/appStore', () => ({ useApp: { getState: () => ({ openSettings }) } }))
@@ -29,9 +29,18 @@ const msg = (t: unknown, sender: Msg['sender_kind'] = 'server'): Msg => ({
   read_at: null, archived_at: null, created_at: '2026-12-11 10:00:00',
 })
 
+/** 鉴权后的详情(服务端 GET /market/proposals/:id、respond 回的那份)。 */
+const detail = (st: string, note: string | null = null, over: Record<string, unknown> = {}): Record<string, unknown> => ({
+  id: PID, status: st, statusNote: note, decidedAt: null, parentId: 'item-1', parent: { id: 'item-1', name: '闪卡', installSlug: 'market-item-1', packageId: 'flashcards' }, baseId: 'flashcards',
+  addon: { name: 'Anki 同步', packageId: 'anki-sync', version: '0.1.0', kind: 'feature' },
+  message: '导出到 Anki。', hooks: thread().hooks, proposer: { id: 'user-9', name: 'lin' },
+  reviewed: false, publish: false, published: null, package: { available: true, bytes: 10, sha256: null, digest: null, purgeAfter: null, purgedAt: null },
+  createdAt: '2026-12-11', updatedAt: '2026-12-11', ...over,
+})
+
 let calls: { path: string; method?: string; body?: unknown }[] = []
 let status = 'open'
-let reply: (req: { path: string; method?: string; body?: unknown }) => { status: number; json?: unknown } = () => ({ status: 200, json: { status, statusNote: null } })
+let reply: (req: { path: string; method?: string; body?: unknown }) => { status: number; json?: unknown } = () => ({ status: 200, json: detail(status) })
 let host: HTMLDivElement
 let root: Root
 const flush = async () => { for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve() }) }
@@ -46,13 +55,16 @@ const click = async (el: Element | null) => { expect(el).toBeTruthy(); await act
 beforeEach(() => {
   calls = []; status = 'open'; env.serverOn = true
   reply = (req) => {
-    if (req.path.endsWith('/respond')) { const a = (req.body as { action: string }).action; status = { recommend: 'recommended', plan: 'planned', decline: 'declined' }[a]!; return { status: 200, json: { status, statusNote: (req.body as { note?: string }).note ?? null } } }
+    if (req.path.endsWith('/respond')) { const a = (req.body as { action: string }).action; status = { recommend: 'recommended', plan: 'planned', decline: 'declined' }[a]!; return { status: 200, json: detail(status, (req.body as { note?: string }).note ?? null) } }
     if (req.path.includes('/proposal-blocks/')) return { status: 200, json: { blocked: req.method === 'PUT' } }
-    return { status: 200, json: { status, statusNote: null } }
+    return { status: 200, json: detail(status) }
   }
+  env.me = 'author-1'
   ;(window as unknown as { tangu: unknown }).tangu = {
     cloudFetch: vi.fn(async (req: { path: string; method?: string; body?: unknown }) => { calls.push(req); return reply(req) }),
     openAccountCenter: vi.fn(async () => ({ ok: true })),
+    // accountId 的样子照 forsionAccountId:`<云端>::<用户 id>`(12-12 真宿主上踩过:拿它直接和用户 id 比,提议人被当成了作者)
+    authStatus: vi.fn(async () => ({ loggedIn: !!env.me, accountId: env.me ? `https://cloud.test::${env.me}` : null, cloudUrl: 'https://cloud.test/', username: env.me, tokenSource: null })),
   }
   setAddonsEnabledForTest(true)
   openSettings.mockClear()
@@ -121,7 +133,7 @@ describe('作者那封', () => {
     await show(msg(thread()))
     reply = (req) => req.path.endsWith('/respond')
       ? { status: 409, json: { detail: '这条提议现在是「withdrawn」,不能再这样操作', error: 'market_proposal_state', detailEn: 'This proposal is withdrawn' } }
-      : { status: 200, json: { status: 'withdrawn', statusNote: null } }
+      : { status: 200, json: detail('withdrawn') }
     await click(btn('recommend'))
     expect(host.querySelector('[role="alert"]')!.textContent).toContain('这条提议现在是「withdrawn」')
     expect(card()!.dataset.proposalStatus).toBe('withdrawn')
@@ -143,7 +155,8 @@ describe('作者那封', () => {
 describe('提议人那几封', () => {
   it('只读:说作者怎么回的 + 作者的话 + 在商店里看,没有推荐 / 婉拒 / 屏蔽', async () => {
     status = 'declined'
-    reply = () => ({ status: 200, json: { status: 'declined', statusNote: '这次先不做。' } })
+    env.me = 'user-9'
+    reply = () => ({ status: 200, json: detail('declined', '这次先不做。') })
     await show(msg(thread({ event: 'declined', status: 'declined', note: '这次先不做。' })))
     expect(card()!.dataset.proposalRole).toBe('proposer')
     expect(host.querySelector('[data-proposal-decision]')!.textContent).toBe('作者婉拒了。')
@@ -152,9 +165,53 @@ describe('提议人那几封', () => {
     expect(btn('store')).toBeTruthy()
   })
   it('并入:写明做进了哪一版', async () => {
-    reply = () => ({ status: 200, json: { status: 'absorbed', statusNote: null } })
+    env.me = 'user-9'
+    reply = () => ({ status: 200, json: detail('absorbed') })
     await show(msg(thread({ event: 'absorbed', status: 'absorbed', version: '2.0.0' })))
     expect(host.querySelector('[data-proposal-decision]')!.textContent).toBe('已经做进了「闪卡」2.0.0 版。')
+  })
+})
+
+describe('操作只认鉴权后的详情(Codex 12-12 P0-1)', () => {
+  const ACTIONS = ['recommend', 'plan', 'decline', 'block', 'unblock']
+  const noActions = () => { for (const a of ACTIONS) expect(btn(a), a).toBeNull() }
+  it('详情还没回来:只读,一个操作按钮都没有(「在商店里看」照旧)', async () => {
+    reply = () => new Promise(() => {}) as never
+    await show(msg(thread()))
+    expect(card()).toBeTruthy()
+    noActions()
+    expect(btn('store')).toBeTruthy()
+  })
+  it('详情拿不到(500):只读,说状态没取到', async () => {
+    reply = () => ({ status: 500, json: { detail: 'boom' } })
+    await show(msg(thread()))
+    expect(card()).toBeTruthy()
+    noActions()
+    expect(card()!.textContent).toContain('没取到这条提议此刻的状态')
+  })
+  it('推荐 / 屏蔽打的是详情里的提议、父条目、提议人,不是信里 thread 写的;卡上的人名、插件名也按详情', async () => {
+    const d = detail('open', null, { parentId: 'item-2', parent: { id: 'item-2', name: '记忆闪卡', installSlug: 'x', packageId: 'flashcards' }, proposer: { id: 'user-7', name: 'kai' } })
+    reply = (req) => req.path.includes('/proposal-blocks/') ? { status: 200, json: { blocked: req.method === 'PUT' } } : { status: 200, json: d }
+    await show(msg(thread()))
+    expect(card()!.textContent).toContain('「kai」给「记忆闪卡」提了一个拓展')
+    await click(btn('block'))
+    expect(calls.at(-1)).toMatchObject({ path: '/market/mine/item-2/proposal-blocks/user-7', method: 'PUT' })
+    expect(host.querySelector('[data-proposal-blocked]')!.textContent).toContain('「kai」')
+  })
+  it('角色按详情和本账号:信是「created」(作者那封),详情里的提议人就是我 → 只读的提议人卡', async () => {
+    env.me = 'user-9'
+    await show(msg(thread()))
+    expect(card()!.dataset.proposalRole).toBe('proposer')
+    noActions()
+  })
+  it('读不到本账号 / 详情的 id 和信里的对不上:只读', async () => {
+    env.me = null
+    await show(msg(thread()))
+    noActions()
+    env.me = 'author-1'
+    reply = () => ({ status: 200, json: detail('open', null, { id: '33333333-3333-4333-8333-333333333333' }) })
+    await show(msg({ ...thread(), message: '换一封' }))
+    noActions()
   })
 })
 

@@ -11,8 +11,11 @@
  *   POST /market/proposals/:id/respond { action, note? }         作者:recommend / plan / decline(婉拒必须带一句话)
  *   PUT / DELETE /market/mine/:parentId/proposal-blocks/:userId  作者:不再收 / 恢复收这个人给这个插件的提议
  * 卡上从不取包、不装、不跑提议的代码:试用一律去商店的投稿页(那里在沙箱里试)。
+ * 信里的 thread 只用来画;按钮只认鉴权后的详情(GET /market/proposals/:id 成功之后才给按钮;respond / 屏蔽用详情里的
+ * 提议 id、父条目、提议人,角色按详情里的提议人和本机登录的账号判 —— Codex 12-12:信是渲染层读来的,不能拿它当操作依据)。
  */
 import type { InboxMessage } from './backendService'
+import { forsionAccountIdForUser } from '../../../../tangu-agent/src/contracts/forsionAccount'
 
 export const ADDON_PROPOSAL_EVENTS = ['created', 'recommended', 'planned', 'declined', 'absorbed'] as const
 export const ADDON_PROPOSAL_STATUSES = ['open', 'recommended', 'planned', 'declined', 'withdrawn', 'absorbed'] as const
@@ -157,8 +160,42 @@ export type ProposalCall<T> =
   /** off = 服务端「插件拓展」开关关着(404 market_addon_disabled)或这台没有云端接缝:卡降级为普通消息。 */
   | { ok: false; off: boolean; status: number; code: string | null; detail: string; detailEn: string | null }
 
-/** 服务端回的这条提议此刻的样子(只取卡要用的)。 */
-export interface ProposalNow { status: AddonProposalStatus; statusNote: string | null }
+/** 鉴权后的详情(服务端 GET /market/proposals/:id、respond 回的那份,只取卡要用的)。卡上的操作只用这里的 id。 */
+export interface ProposalDetail {
+  id: string
+  parentId: string
+  parentName: string | null
+  addon: AddonProposalThread['addon']
+  hooks: AddonProposalThread['hooks']
+  message: string
+  proposer: { id: string; name: string }
+  status: AddonProposalStatus
+  statusNote: string | null
+}
+
+/** 详情的形状(服务端 proposals.ts out());哪一项不对 = null(卡只读)。 */
+export function parseProposalDetail(j: unknown): ProposalDetail | null {
+  if (!isObj(j) || typeof j.id !== 'string' || !UUID.test(j.id)) return null
+  if (typeof j.parentId !== 'string' || !ITEM_ID.test(j.parentId)) return null
+  if (!(ADDON_PROPOSAL_STATUSES as readonly unknown[]).includes(j.status)) return null
+  if (!nullable(j.statusNote, (x): x is string => text(x, ADDON_PROPOSAL_NOTE_MAX))) return null
+  const { parent, addon, proposer } = j
+  if (parent !== null && parent !== undefined && (!isObj(parent) || parent.id !== j.parentId || !nullable(parent.name, (x): x is string => text(x, 255)))) return null
+  if (!isObj(addon) || !text(addon.name, 100, true) || !addon.name.trim()) return null
+  if (!nullable(addon.packageId, (x): x is string => typeof x === 'string' && PLUGIN_ID.test(x))) return null
+  if (!nullable(addon.version, (x): x is string => text(x, 64, true))) return null
+  if (addon.kind !== 'feature' && addon.kind !== 'adapter') return null
+  if (!isObj(proposer) || typeof proposer.id !== 'string' || !ITEM_ID.test(proposer.id) || !text(proposer.name, 100, true)) return null
+  if (!text(j.message ?? '', ADDON_PROPOSAL_MESSAGE_MAX)) return null
+  const hooks = hooksOf(j.hooks)
+  if (!hooks) return null
+  return {
+    id: j.id, parentId: j.parentId, parentName: isObj(parent) ? (parent.name as string | null | undefined) ?? null : null,
+    addon: { name: addon.name, packageId: (addon.packageId as string | null | undefined) ?? null, version: (addon.version as string | null | undefined) ?? null, kind: addon.kind },
+    hooks, message: (j.message as string | undefined) ?? '', proposer: { id: proposer.id, name: proposer.name },
+    status: j.status as AddonProposalStatus, statusNote: (j.statusNote as string | null | undefined) ?? null,
+  }
+}
 
 async function call<T>(path: string, method: string, body: unknown, pick: (json: unknown) => T | null): Promise<ProposalCall<T>> {
   const fetch = typeof window !== 'undefined' ? window.tangu?.cloudFetch : undefined
@@ -181,19 +218,27 @@ async function call<T>(path: string, method: string, body: unknown, pick: (json:
   }
 }
 
-const nowOf = (j: unknown): ProposalNow | null =>
-  isObj(j) && (ADDON_PROPOSAL_STATUSES as readonly unknown[]).includes(j.status) && (j.statusNote === null || j.statusNote === undefined || typeof j.statusNote === 'string')
-    ? { status: j.status as AddonProposalStatus, statusNote: (j.statusNote as string | null | undefined) ?? null } : null
-
-export function fetchProposal(id: string): Promise<ProposalCall<ProposalNow>> {
-  return call(`/market/proposals/${encodeURIComponent(id)}`, 'GET', undefined, nowOf)
+export function fetchProposal(id: string): Promise<ProposalCall<ProposalDetail>> {
+  return call(`/market/proposals/${encodeURIComponent(id)}`, 'GET', undefined, parseProposalDetail)
 }
 
 /** 作者回提议。婉拒必须带一句话(服务端也核);note 只在有字时带。 */
-export function respondProposal(id: string, action: AddonProposalAction, note?: string): Promise<ProposalCall<ProposalNow>> {
+export function respondProposal(id: string, action: AddonProposalAction, note?: string): Promise<ProposalCall<ProposalDetail>> {
   const n = note?.trim()
-  return call(`/market/proposals/${encodeURIComponent(id)}/respond`, 'POST', { action, ...(n ? { note: n } : {}) }, nowOf)
+  return call(`/market/proposals/${encodeURIComponent(id)}/respond`, 'POST', { action, ...(n ? { note: n } : {}) }, parseProposalDetail)
 }
+
+/** 本机此刻登录的是哪个账号(Extend 的 authStatus:accountId 是 forsionAccountId = `<云端>::<用户 id>`;读不到 = null,卡只读)。 */
+export interface SignedInAccount { accountId: string; cloudUrl: string }
+export async function currentAccount(): Promise<SignedInAccount | null> {
+  try {
+    const st = typeof window !== 'undefined' ? await window.tangu?.authStatus?.() : undefined
+    return st?.loggedIn && typeof st.accountId === 'string' && st.accountId && typeof st.cloudUrl === 'string' && st.cloudUrl
+      ? { accountId: st.accountId, cloudUrl: st.cloudUrl } : null
+  } catch { return null }
+}
+/** 这个用户 id(详情里的提议人)是不是本机登录的这个账号:按同一份契约(forsionAccountIdForUser)拼出来比,不自己拆串。 */
+export const isSignedInAs = (acct: SignedInAccount, userId: string): boolean => forsionAccountIdForUser(acct.cloudUrl, userId) === acct.accountId
 
 /** 作者:不再收(blocked = true)/ 恢复收这个人给这个插件的提议。 */
 export function setProposalBlock(parentId: string, proposerId: string, blocked: boolean): Promise<ProposalCall<{ blocked: boolean }>> {

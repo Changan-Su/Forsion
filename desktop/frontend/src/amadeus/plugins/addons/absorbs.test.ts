@@ -79,8 +79,9 @@ function installBridge(): void {
     addonsAbsorbs: async (req: { base: string; addon: string }) => {
       const key = `${req.base}|${req.addon}`
       calls.push(key)
-      if (holdNext) await new Promise<void>((r) => { held.push({ key, release: r }) })
+      // 主进程是在问的那一刻读文件、算摘要的:结论按问的那一刻定,挂起只是晚回
       const v = verdicts.get(key)
+      if (holdNext) await new Promise<void>((r) => { held.push({ key, release: r }) })
       if (v === 'throw') throw new Error('bridge down')
       const version = (dir: string) => env.sources.find((s) => s.dir === dir)?.version ?? ''
       return { baseVersion: version(req.base), addonVersion: version(req.addon), addonPackage: req.addon, verdict: v ?? { kind: 'none' } }
@@ -88,7 +89,7 @@ function installBridge(): void {
   }
 }
 
-async function relaunch(sources: ExternalPluginSource[], opts: { disabled?: string[]; inboxRetryMs?: number; absorbsTimeoutMs?: number } = {}): Promise<void> {
+async function relaunch(sources: ExternalPluginSource[], opts: { disabled?: string[]; inboxRetryMs?: number; absorbsTimeoutMs?: number; absorbsRetryMs?: number } = {}): Promise<void> {
   await settle(2)
   const kept = Object.entries({ ...localStorage }).filter(([k]) => k.startsWith('forsion.pluginAddons.'))
   for (const id of [...st().activeIds].reverse()) st().disable(id)
@@ -97,7 +98,7 @@ async function relaunch(sources: ExternalPluginSource[], opts: { disabled?: stri
   usePluginStore.setState({ plugins: [], activeIds: [], disabledIds: opts.disabled ?? [], disposers: {}, lastSetupError: {}, initialized: false, commands: [], views: [], settings: [] })
   resetAddonDataForTest()
   resetAddonFaultsForTest()
-  control.resetAddonControlForTest({ summarySettleMs: 0, ...(opts.inboxRetryMs ? { inboxRetryMs: opts.inboxRetryMs } : {}), ...(opts.absorbsTimeoutMs ? { absorbsTimeoutMs: opts.absorbsTimeoutMs } : {}) })
+  control.resetAddonControlForTest({ summarySettleMs: 0, ...(opts.inboxRetryMs ? { inboxRetryMs: opts.inboxRetryMs } : {}), ...(opts.absorbsTimeoutMs ? { absorbsTimeoutMs: opts.absorbsTimeoutMs } : {}), ...(opts.absorbsRetryMs ? { absorbsRetryMs: opts.absorbsRetryMs } as object : {}) })
   g.__ups = {}
   calls.length = 0
   env.sources = sources
@@ -254,7 +255,7 @@ describe('① 三档', () => {
     }
   })
 
-  it('放行记录读不出来 = 当放行过(读失败 ≠ 空:不据此又停掉)', async () => {
+  it('放行记录读不出来 = 不知道(Codex 12-12 P2-8):不当成用户放行过,也不自动停用;可以重新确认,写之前先另存原文', async () => {
     await startOnV1()
     verdicts.set('flashcards|anki', { kind: 'same', declared: SAME, local: SAME })
     await relaunch(V2())
@@ -262,9 +263,15 @@ describe('① 三档', () => {
     localStorage.setItem(`${ADDON_ABSORBED_OK_PREFIX}anki`, '{ broken')
     await relaunch(V2())
     await settle(10)
-    expect(active('anki')).toBe(true)
-    expect(status('anki')).toMatchObject({ state: 'running', absorbed: { kind: 'waived' } })
+    expect(active('anki')).toBe(true) // 不自动停用
+    expect(status('anki')).toMatchObject({ state: 'running', absorbed: { kind: 'unsure', base: { id: 'flashcards' } } }) // 不是「你选了仍然启用」
     expect(localStorage.getItem(`${ADDON_ABSORBED_OK_PREFIX}anki`)).toBe('{ broken') // 读不出来的原文不动
+    // 重新确认(「仍然启用」):先把读不出来的原文另存,再写一份好的
+    expect(control.waiveAddonMerged(plugin('anki'))).toBe(true)
+    await settle(5)
+    expect(Object.entries({ ...localStorage }).find(([k]) => k.startsWith(`${ADDON_ABSORBED_OK_PREFIX}anki.unreadable.`))?.[1]).toBe('{ broken')
+    expect(JSON.parse(localStorage.getItem(`${ADDON_ABSORBED_OK_PREFIX}anki`)!)).toMatchObject({ base: 'flashcards', waived: { [`2.0.0#${SAME}`]: {} } })
+    expect(status('anki')).toMatchObject({ state: 'running', absorbed: { kind: 'waived' } })
   })
 
   it('记录读不出来 = 不停(不知道不停用)', async () => {
@@ -476,5 +483,129 @@ describe('④ 适配拓展', () => {
     expect(calls.sort()).toEqual(['calendar|bridge', 'flashcards|bridge'])
     expect(env.inbox[0].body).toContain('闪卡 从 1.0.0 换到 2.0.0：1 个已做进这一版，已停用，可以移除（「桥」）。')
     expect(localStorage.getItem(`${ADDON_ABSORBED_PREFIX}bridge~flashcards`)).toContain('"verdict":"same"')
+  })
+})
+
+describe('⑤ 返修(Codex 12-12)', () => {
+  const rec = (k = 'anki') => JSON.parse(localStorage.getItem(`${ADDON_ABSORBED_PREFIX}${k}`) ?? 'null') as Record<string, unknown> | null
+
+  it('P1-3 同版本换上适配副本:在问的那一次回来的「相同」不作数(不写、不停),换下来的这份重新判', async () => {
+    await startOnV1()
+    verdicts.set('flashcards|anki', { kind: 'same', declared: SAME, local: SAME })
+    holdNext = true
+    await relaunch(V2())
+    await until(() => held.length === 1)
+    verdicts.set('flashcards|anki', { kind: 'different', declared: SAME, local: OTHER })
+    control.applyAddonRebaseSwap(plugin('anki'), { confirmData: false }) // 回包前换上了同版本的适配副本
+    held[0].release()
+    await until(() => held.length === 2) // 换下来的这份重新问(挂着,看中间态)
+    expect(rec()?.verdict).not.toBe('same')
+    expect(status('anki').state).not.toBe('merged')
+    expect(active('anki')).toBe(true)
+    holdNext = false
+    held[1].release()
+    await until(() => rec()?.verdict === 'different')
+    expect(status('anki')).toMatchObject({ state: 'running', absorbed: { kind: 'similar' } })
+  })
+
+  it('P1-3 同版本重装(插件表换了新对象):在问的那一次回来的「相同」不作数,按新装的这份重新判', async () => {
+    await startOnV1()
+    verdicts.set('flashcards|anki', { kind: 'same', declared: SAME, local: SAME })
+    holdNext = true
+    await relaunch(V2())
+    await until(() => held.length === 1)
+    verdicts.set('flashcards|anki', { kind: 'different', declared: SAME, local: OTHER })
+    usePluginStore.setState({ plugins: st().plugins.map((p) => (p.id === 'anki' ? { ...p } : p)) }) // 同版本重装:新对象
+    held[0].release()
+    await until(() => held.length === 2)
+    expect(rec()?.verdict).not.toBe('same')
+    expect(active('anki')).toBe(true)
+    holdNext = false
+    held[1].release()
+    await until(() => rec()?.verdict === 'different')
+    expect(active('anki')).toBe(true)
+  })
+
+  it('P1-3 已经停着(相同)时换上适配副本:旧结论立刻失效、放开,不等重新判完;说过的记号带着走', async () => {
+    await startOnV1()
+    verdicts.set('flashcards|anki', { kind: 'same', declared: SAME, local: SAME })
+    await relaunch(V2())
+    await until(() => status('anki').state === 'merged' && rec()?.told === true)
+    holdNext = true
+    verdicts.set('flashcards|anki', { kind: 'different', declared: SAME, local: OTHER })
+    control.applyAddonRebaseSwap(plugin('anki'), { confirmData: false })
+    await settle(10)
+    expect(status('anki').state).not.toBe('merged')
+    expect(rec()).toMatchObject({ verdict: 'unknown', sameBefore: true, told: true })
+    await until(() => active('anki'))
+    for (const h of held) h.release()
+    holdNext = false
+    await until(() => rec()?.verdict === 'different')
+    expect(env.inbox).toHaveLength(1)
+  })
+
+  it('P1-4 重新判出「不同」但写不进去(存储满):这一轮的结论立刻作数、放开;写入另行重试', async () => {
+    await startOnV1()
+    verdicts.set('flashcards|anki', { kind: 'same', declared: SAME, local: SAME })
+    await relaunch(V2())
+    await until(() => status('anki').state === 'merged')
+    verdicts.set('flashcards|anki', { kind: 'different', declared: SAME, local: OTHER })
+    const realSet = localStorage.setItem.bind(localStorage)
+    let full = true
+    const spy = vi.spyOn(localStorage, 'setItem').mockImplementation((k: string, v: string) => {
+      if (full && k.startsWith(ADDON_ABSORBED_PREFIX) && v.includes('"verdict":"different"')) throw new DOMException('full', 'QuotaExceededError')
+      return realSet(k, v)
+    })
+    expect(() => localStorage.setItem(`${ADDON_ABSORBED_PREFIX}probe`, '{"verdict":"different"}')).toThrow() // 注入真生效了
+    try {
+      await relaunch(V2(), { absorbsRetryMs: 40 })
+      await until(() => active('anki'))
+      expect(active('anki')).toBe(true)
+      expect(status('anki')).toMatchObject({ state: 'running', absorbed: { kind: 'similar' } })
+      expect(rec()?.verdict).toBe('same') // 还没写进去
+      full = false
+      await until(() => rec()?.verdict === 'different')
+      expect(rec()).toMatchObject({ verdict: 'different', sameBefore: true, told: true })
+      expect(active('anki')).toBe(true)
+    } finally { spy.mockRestore() }
+  })
+
+  it('P1-5 用户自己关着的拓展被原插件新版并入:不进这一轮,不会每次启动都为同一次换版再发一封', async () => {
+    const KANJI = () => ADDON('kanji', ['flashcards'], { name: '汉字' })
+    await startOnV1([KANJI()])
+    verdicts.set('flashcards|anki', { kind: 'same', declared: SAME, local: SAME })
+    await relaunch(V2([KANJI()]), { disabled: ['anki'] })
+    await until(() => env.inbox.length > 0)
+    await wait(80); await settle()
+    expect(env.inbox).toHaveLength(1)
+    expect(env.inbox[0].body).toContain('闪卡 从 1.0.0 换到 2.0.0：1 个照常（「汉字」）。')
+    await relaunch(V2([KANJI()]), { disabled: ['anki'] })
+    await wait(150); await settle()
+    await relaunch(V2([KANJI()]), { disabled: ['anki'] })
+    await wait(150); await settle()
+    expect(env.inbox).toHaveLength(1)
+  })
+
+  it('P2-7 适配拓展的「已并入」只算在并入它的那个原插件下:只有另一个原插件换版时,那一段不说「已做进这一版」,也不替前一个记「说过了」', async () => {
+    const SRC = (fc: string, cal: string) => [BASE('flashcards', fc, '闪卡'), BASE('calendar', cal, '日历'), ADDON('bridge', ['flashcards', 'calendar'], { name: '桥' }), ADDON('cal', ['calendar'], { name: '日程' })]
+    env.sources = SRC('1.0.0', '1.0.0')
+    await st().loadExternal(); await settle()
+    expect(active('bridge')).toBe(true)
+    verdicts.set('flashcards|bridge', { kind: 'same', declared: SAME, local: SAME })
+    await relaunch(SRC('2.0.0', '1.0.0'))
+    await until(() => env.inbox.length > 0)
+    expect(env.inbox[0].body).toContain('闪卡 从 1.0.0 换到 2.0.0：1 个已做进这一版，已停用，可以移除（「桥」）。')
+    // 记号没落下(信发出去以后、记 told 之前退出了),闪卡那一边的上次体检已经在 2.0.0:这一轮不再为闪卡说
+    const rk = 'bridge~flashcards'
+    const r = rec(rk)!; delete r.told; localStorage.setItem(`${ADDON_ABSORBED_PREFIX}${rk}`, JSON.stringify(r))
+    const ck = 'forsion.pluginAddons.checked.v1.bridge~flashcards'
+    localStorage.setItem(ck, JSON.stringify({ ...JSON.parse(localStorage.getItem(ck)!), baseVersion: '2.0.0' }))
+    await relaunch(SRC('2.0.0', '2.0.0'))
+    await until(() => env.inbox.length > 1)
+    await wait(50)
+    expect(env.inbox[1].body).toContain('日历 从 1.0.0 换到 2.0.0')
+    expect(env.inbox[1].body).not.toContain('已做进这一版')
+    expect(env.inbox[1].body).toContain('没在跑（「桥」）')
+    expect(rec(rk)?.told).toBeUndefined()
   })
 })

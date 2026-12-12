@@ -99,7 +99,7 @@ import type { AddonHookRecord, AddonHookStatus, AddonPresence } from './types'
 import { addonExtendsEntryFor, addonIdOfPairKey, addonPairKey, installedAddonBases, isAdapterAddon, resolveAddonBases } from './adapter'
 import type { AddonSampleRun } from '../../../../../shared/addonSamples'
 import {
-  ADDON_ABSORBED_OK_PREFIX, ADDON_ABSORBED_PREFIX, addonAbsorbedOn, addonAbsorbedSettledBefore, markAddonAbsorbedTold, addonAbsorbedView, addonAbsorbsInFlight, addonMergedInto, forgetAddonAbsorbsProbe, probeAddonAbsorbs,
+  ADDON_ABSORBED_OK_PREFIX, ADDON_ABSORBED_PREFIX, addonAbsorbedOn, addonAbsorbedSettledBefore, markAddonAbsorbedTold, addonAbsorbedView, addonAbsorbsInFlight, addonMergedInto, invalidateAddonAbsorbs, probeAddonAbsorbs,
   resetAddonAbsorbsForTest, waiveAddonAbsorbed, type AddonAbsorbedView,
 } from './absorbs'
 import './messages'
@@ -717,8 +717,9 @@ export function snapshotAddonRebaseRecords(a: AmadeusPlugin): Record<string, str
  *  用户在「数据格式变了」那张卡上点了「换上」= 确认这一版的数据(confirmData,两边都确认)。 */
 export function applyAddonRebaseSwap(a: AmadeusPlugin, o: { samples?: AddonSampleRun; confirmData: boolean }): void {
   if (addonControlState().holds[a.id]) reenableAddon(a.id)
-  forgetAddonAbsorbsProbe(a.id) // 同版本换了代码:「已并入」下一轮重新判(第 3 期 C5)
   const plugins = host?.snapshot().plugins ?? []
+  // 同版本换了代码:「已并入」的旧结论立刻失效、在问的那一次不作数,下一轮按换上的这份重新判(第 3 期 C5;Codex 12-12)
+  invalidateAddonAbsorbs(a.id, basesOfAddon(a, plugins).map((b) => addonPairKey(a, b.id)))
   const base = sampleBaseOf(a, plugins)
   if (o.samples && base?.version) recordAddonSampleResultForRebase(a, base, o.samples)
   if (o.confirmData) {
@@ -744,7 +745,7 @@ export function restoreAddonRebaseRecords(a: AmadeusPlugin, snap: Record<string,
   }
   memHolds.delete(a.id)
   forgetAddonSampleMemory(a.id)
-  forgetAddonAbsorbsProbe(a.id)
+  invalidateAddonAbsorbs(a.id, basesOfAddon(a, host?.snapshot().plugins ?? []).map((b) => addonPairKey(a, b.id)))
   for (const b of basesOfAddon(a, host?.snapshot().plugins ?? [])) probedAt.delete(addonPairKey(a, b.id))
   cache = null
   bumpViews()
@@ -766,7 +767,9 @@ export function waiveAddonSampleFailure(a: AmadeusPlugin): boolean {
 /** 「仍然启用」(设置页「已并入原版」那一行,第 3 期 C5):记下用户放行这个拓展在「原插件这一版 + 声明的摘要」上(absorbs.ts,任何窗口写),
  *  放开它。写不进去回 false,照旧停着。 */
 export function waiveAddonMerged(a: AmadeusPlugin): boolean {
-  const base = host ? addonMergedInto(a, host.snapshot().plugins) : undefined
+  // 停着的(merged),或放行记录读不出来、要用户重新确认的(unsure,Codex 12-12:写之前照旧先另存读不出来的原文)
+  const v = host ? addonAbsorbedView(a, host.snapshot().plugins) : { kind: 'none' as const }
+  const base = v.kind === 'merged' || v.kind === 'unsure' ? v.base : undefined
   if (!base) return false
   const ok = waiveAddonAbsorbed(a, base)
   if (ok) { bumpViews(); host?.reconcile(); scheduleCheckup() }
@@ -1046,7 +1049,8 @@ function noteCheckups(snap: ReturnType<AddonStoreHost['snapshot']>, settledBases
         // 第 3 期 C5:已并入原版被停着的,同理 —— 信里还没说过的才记(说过 = 汇总信发成功时记下的 told,重启不再发);
         // 适配拓展只记并入的那一边(停是整体的,信里在那个原插件下面说一次)
         const last = addonLastCheckup(pk)
-        const mergedHere = held === 'merged' && addonMergedInto(a, snap.plugins)?.id === base.id && !addonAbsorbedSettledBefore(a, base, last.kind === 'ok' ? last.value.at : undefined)
+        // 用户自己关着的不记(Codex 12-12):汇总信不写关着的,told 永远记不上,每次启动都会为同一次换版再发一封
+        const mergedHere = held === 'merged' && host!.wanted(a) && addonMergedInto(a, snap.plugins)?.id === base.id && !addonAbsorbedSettledBefore(a, base, last.kind === 'ok' ? last.value.at : undefined)
         if (((held === 'sample-checking' && sampleRunnable(a, snap)) || (held === 'sample-failed' && !!sampleBase && addonSampleFailedHere(a, sampleBase)) || mergedHere) && (summaryPhase !== 'done' || hasUpgradeItem(pk))) {
           const prev = addonLastCheckup(pk)
           if (prev.kind === 'ok' && prev.value.base === base.id && prev.value.baseVersion !== base.version) noteUpgrade(pk, base.id, prev.value.baseVersion, base.version)
@@ -1426,12 +1430,17 @@ function sendSummary(): void {
       name: pluginDisplayName(base, locale), from, to: base.version,
       addons: addonsOf(base.id, snap.plugins).flatMap((a) => {
         if (listed.has(a.id)) return []
-        listed.add(a.id)
         const both = isAdapterAddon(a) && basesOfAddon(a, snap.plugins).filter((b) => upgradedBases.has(b.id)).length > 1
         const st = isAdapterAddon(a) && !both ? addonStatus(a, base.id) : addonStatus(a)
-        if (st.state === 'merged' && st.absorbed?.kind === 'merged') told.push([a, st.absorbed.base])
+        // 适配拓展的「已并入」只算在并入它的那个原插件下(Codex 12-12):那个原插件这一轮也换了版 → 留给那一段说;
+        // 没换 → 在这一段里算「没在跑」(设置页那一行写着为什么),不说「已做进这一版」,也不替那个原插件记 told
+        const into = st.state === 'merged' && st.absorbed?.kind === 'merged' ? st.absorbed.base : null
+        if (into && into.id !== base.id && upgradedBases.has(into.id)) return []
+        listed.add(a.id)
+        if (into && into.id === base.id) told.push([a, into])
         return [{
           name: pluginDisplayName(a, locale), state: st.state, notShown: ADDON_RUNNING_STATES.has(st.state) ? st.counts['not-shown'] ?? 0 : 0,
+          ...(into && into.id !== base.id ? { mergedElsewhere: true } : {}),
           // 第 3 期 C5:这个原插件这一版说已含它、本机这份改过 → 照常跑,信里另说一句「原版这一版已经有类似的功能」
           ...(ADDON_RUNNING_STATES.has(st.state) && st.absorbed?.kind === 'similar' && st.absorbed.base.id === base.id ? { similar: true } : {}),
         }]
@@ -1586,7 +1595,7 @@ export function startAddonControl(): void {
 
 /** 只给测试用:撤掉订阅、清空缓存和计数;`check` 换掉核对函数(四种结果都能喂);`summary: 'done'` = 这次启动的汇总信已经发过
  *  (换版走第 1 期按原插件那封);`summarySettleMs` 换掉合成前等的那一段;`inboxRetryMs` 换掉发信失败后补发的退避起点。 */
-export function resetAddonControlForTest(opts?: { check?: Checker; summary?: 'open' | 'done'; summarySettleMs?: number; inboxRetryMs?: number; absorbsTimeoutMs?: number }): void {
+export function resetAddonControlForTest(opts?: { check?: Checker; summary?: 'open' | 'done'; summarySettleMs?: number; inboxRetryMs?: number; absorbsTimeoutMs?: number; absorbsRetryMs?: number }): void {
   for (const off of offs) off()
   offs = []
   started = false
@@ -1622,7 +1631,7 @@ export function resetAddonControlForTest(opts?: { check?: Checker; summary?: 'op
   summaryWaitsForSamples = false
   resetAddonPreswapForTest()
   resetAddonSamplesForTest()
-  resetAddonAbsorbsForTest(opts?.absorbsTimeoutMs)
+  resetAddonAbsorbsForTest(opts?.absorbsTimeoutMs, opts?.absorbsRetryMs)
 }
 
 /** 只给测试用:此刻有没有挂上订阅。 */
