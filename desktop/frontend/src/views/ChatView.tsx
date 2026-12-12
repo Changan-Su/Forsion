@@ -1306,7 +1306,7 @@ export function ChatView({ leaf, params }: ViewProps) {
             const list = quotesFor(prev, quoteSid)
             return quoteNoted({ sid: quoteSid, list: list.filter((_, i) => i !== index), notes: notesFor(prev, quoteSid) }, quoteSid, list[index] ?? '', '')
           })}
-          onClearQuote={() => setQuoteDraft({ sid: quoteSid, list: [] })}
+          onClearQuote={() => setQuoteDraft((current) => current === quoteDraft ? { sid: quoteSid, list: [] } : current)}
           // /btw [问题]:带本会话上下文旁聊(会话级浮窗);输入框挂着的引用一并带过去
           onBtw={activeId ? (question, quote) => openBtw({ sessionId: activeId, title: activeSession?.title, question, quote, modelId: mvModelId || undefined }) : undefined}
           // 引擎 context_info 报的窗口是真实预算口径(覆盖表/族兜底),优先于模型列表值——两边可能不一致

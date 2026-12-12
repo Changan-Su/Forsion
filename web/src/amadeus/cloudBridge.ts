@@ -41,6 +41,7 @@ import { parseFmObject, setFmExtraOnSource } from '@amadeus-shared/db/pageFrontm
 import type {
   AmadeusApi,
   BacklinkRef,
+  CloudReadOptions,
   DbReadResult,
   DrawingReadResult,
   EmbedResolved,
@@ -62,7 +63,7 @@ import { findEmbedBlock } from './shareBridge'
 import { movedUnder, propagateNoteRenames, queueStructureOps, rewriteExistingFiles, type RenamePropagationIO } from '@amadeus-shared/propagateNoteRenames'
 import { attachmentRenamePath } from '@amadeus-shared/attachmentRenamePath'
 import { toastRenameRewriteFailed } from '@/amadeus/lib/renameLinksToast'
-import { createCloudHttp, is404, isConflict409, isVaultDeleted, isVaultMoved, HttpError, type CloudHttp } from './cloudHttp'
+import { createCloudHttp, is404, isConflict409, isVaultDeleted, isVaultMoved, HttpError, trackCloudDownload, type CloudHttp } from './cloudHttp'
 import { startCloudEvents } from './cloudEvents'
 import {
   CLOUD_CONTENT_CAPS,
@@ -1008,8 +1009,11 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
   // 路径一律是视图路径;toWire 换成服务端的库 + 路径,409 VAULT_MOVED 换路由重发一次(routed)。
 
   /** probe:读不到时先认一次分库再下结论(本会话见过的路径自动算;旁挂文件「读不到 = 没有」的判断也要)。 */
-  const getFile = async (path: string): Promise<FileDto> => {
-    const f = await routed([path], ([w]) => http.get<FileDto>(`${vbase(w.v)}/file`, { path: w.p }), true)
+  const getFile = async (path: string, options?: CloudReadOptions): Promise<FileDto> => {
+    const f = await routed([path], ([w]) => {
+      options?.onProgress?.(0, null) // A vault move may restart the transfer at a new URL.
+      return http.get<FileDto>(`${vbase(w.v)}/file`, { path: w.p }, options)
+    }, true)
     noteSeq(path, f.seq)
     seqFp.set(path, { seq: f.seq, fp: textFingerprint(f.content) })
     return { ...f, path }
@@ -1168,17 +1172,23 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
   // 一律 400(写 BINARY_PATH / 读 BINARY)。所以文本读写落到字节通道 + UTF-8,两端看到的是同一行。
   /** 按 vault 相对路径**精确**取这个文件的字节;没有这个文件 → null,读失败照抛(插件拿「读不到」当「没有」,下一步
    *  就是把现有文件整份盖掉)。服务端这个端点只认 `ref`(带 `path` 是 400 ref required)。 */
-  const fetchAssetExact = async (norm: string): Promise<Response | null> => {
+  const fetchAssetExact = async (norm: string, options?: CloudReadOptions): Promise<Uint8Array | null> => {
     await ensureVault()
     for (let attempt = 0; ; attempt++) {
+      options?.signal?.throwIfAborted()
+      cfg.signal?.throwIfAborted()
+      options?.onProgress?.(0, null)
       const w = toWire(norm)
       if (deleted && w.v === vid()) throw new HttpError(410, { code: 'VAULT_DELETED', purgeAt: deleted.purgeAt }, 'Vault deleted')
       // ref 末尾带 '/':对不含 '/' 的 ref,服务端在精确路径找不到时会按文件名全库兜底(给 `![[pic.png]]` 用的),会把别的
       // 目录里的同名文件读成库根这一个。带上 '/' 就只做精确匹配(server routes.ts 的 /asset:normalizePath 剥掉尾斜杠,
       // 兜底只在原始 ref 不含 '/' 时才走)。
-      // 超时闸(同 cloudHttp,到响应头为止):无超时的 fetch 在弱网下挂死,插件的 readFile 就永不返回。
+      // 限制无数据的等待时间，慢速下载只要仍有数据就继续。
       const ctrl = new AbortController()
-      const timer = setTimeout(() => ctrl.abort(), 30_000)
+      const abort = () => ctrl.abort()
+      let timer = setTimeout(abort, 30_000)
+      options?.signal?.addEventListener('abort', abort, { once: true })
+      cfg.signal?.addEventListener('abort', abort, { once: true })
       let r: Response
       try {
         if (cfg.transport) {
@@ -1189,26 +1199,37 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
           // assetAuth 收 Bearer 主 token,无需等 asset-token;能力头同 cloudHttp(这条不经它)
           { headers: { Authorization: `Bearer ${cfg.getToken?.() ?? ''}`, 'X-Content-Caps': CLOUD_CONTENT_CAPS }, signal: ctrl.signal },
         )
+        if (r.ok) {
+          const body = trackCloudDownload(r, ctrl.signal, (received, total) => {
+            clearTimeout(timer)
+            timer = setTimeout(abort, 30_000)
+            options?.onProgress?.(received, total)
+          })
+          return new Uint8Array(await body.arrayBuffer())
+        }
+        if (r.status === 410 && w.v === vid()) {
+          let body: ConflictBody | null = null
+          try { body = (await r.json()) as ConflictBody } catch { /* 非 JSON */ }
+          if (body?.code === 'VAULT_DELETED') noteDeleted(typeof body.purgeAt === 'string' ? body.purgeAt : null)
+        } else void r.body?.cancel().catch(() => {})
       } catch (e) {
+        options?.signal?.throwIfAborted()
+        cfg.signal?.throwIfAborted()
         if (e instanceof HttpError) throw e
         throw new HttpError(0, null, ctrl.signal.aborted
           ? translate('amxbridge.timeout', { s: 30 })
           : translate('amxbridge.network', { msg: e instanceof Error ? e.message : String(e) }))
       } finally {
         clearTimeout(timer)
-      }
-      if (r.ok) return r
-      if (r.status === 410 && w.v === vid()) {
-        let body: ConflictBody | null = null
-        try { body = (await r.json()) as ConflictBody } catch { /* 非 JSON */ }
-        if (body?.code === 'VAULT_DELETED') noteDeleted(typeof body.purgeAt === 'string' ? body.purgeAt : null)
+        options?.signal?.removeEventListener('abort', abort)
+        cfg.signal?.removeEventListener('abort', abort)
       }
       if (r.status !== 404) throw new HttpError(r.status, null, translate('amxbridge.readFailed', { status: r.status }))
       // 404 有两种:没有这一行;行在、对象取不到(别处正好在覆盖:查到的是旧对象,旧对象随即被删)。后一种不能当「没有」。
       // 用文本端点按精确路径分辨:404 = 真没有;400 BINARY / 200 = 行在 → 重取一次,还取不到就抛。
       // 分库刚提交时也是 404(新客户端不读影子):这一问会先认一次分库(probe),路由变了就到新库再取。
       try {
-        await routed([norm], ([pw]) => http.get<FileDto>(`${vbase(pw.v)}/file`, { path: pw.p }), true)
+        await routed([norm], ([pw]) => http.get<FileDto>(`${vbase(pw.v)}/file`, { path: pw.p }, { signal: options?.signal }), true)
       } catch (e) {
         if (is404(e)) return null
         if (!(e instanceof HttpError && (e.body as { code?: unknown } | null)?.code === 'BINARY')) throw e
@@ -1218,9 +1239,9 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
     }
   }
   /** UTF-8 解码并**保留 BOM**(`Response.text()` 会吞掉它):与文本端点、桌面读盘同口径,读了再写回不改字节,base 指纹也对得上。 */
-  const readBinaryText = async (norm: string): Promise<string | null> => {
-    const r = await fetchAssetExact(norm)
-    return r ? new TextDecoder('utf-8', { ignoreBOM: true }).decode(await r.arrayBuffer()) : null
+  const readBinaryText = async (norm: string, options?: CloudReadOptions): Promise<string | null> => {
+    const bytes = await fetchAssetExact(norm, options)
+    return bytes ? new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes) : null
   }
   /** 无 base = 原地覆盖、后写胜(桌面本地写盘的语义,也是下面文本分支「409 后按最新 seq 强写」的语义);别处删了就照写
    *  重建 —— movedTo / recovered 那一套是给开着的笔记编辑器用的,旁挂文件不走。
@@ -2172,11 +2193,11 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
       if (!norm) throw new Error(translate('amxbridge.pathOutsideVault'))
       await postBinary(norm, basenamePosix(norm), bytes, false) // 无 ifAbsent = 原地覆盖
     },
-    readVaultBytes: async (vaultRel) => {
+    readVaultBytes: async (vaultRel, options) => {
       const norm = normalizePosix(vaultRel.replace(/\\/g, '/'))
-      const r = norm ? await fetchAssetExact(norm) : null
-      if (!r) throw new Error(translate('amxbridge.readFailed', { status: 404 }))
-      return new Uint8Array(await r.arrayBuffer())
+      const bytes = norm ? await fetchAssetExact(norm, options) : null
+      if (!bytes) throw new Error(translate('amxbridge.readFailed', { status: 404 }))
+      return bytes
     },
 
     // ---- 书签卡 / 封面图搜索 -----------------------------------------------------
@@ -2300,14 +2321,14 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
 
     // ---- 插件自定义文件类型的纯文本读写(desktop ipc.ts readTextFile/writeTextFile 同款) ----
     // 不存在返回 null(桌面语义);写走同一条 enqueue 串行队列,避免与笔记保存互相踩 seq。
-    readTextFile: async (p): Promise<string | null> => {
+    readTextFile: async (p, options): Promise<string | null> => {
       await ensureVault()
       if (!isCloudTextPath(p)) {
         const norm = normalizePosix(p.replace(/\\/g, '/'))
-        return norm ? readBinaryText(norm) : null
+        return norm ? readBinaryText(norm, options) : null
       }
       try {
-        return (await getFile(p)).content
+        return (await getFile(p, options)).content
       } catch (e) {
         if (is404(e)) return null
         throw e

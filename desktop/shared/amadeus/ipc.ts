@@ -1087,6 +1087,12 @@ export interface WorkFolderMigration {
 }
 export interface WorkFolderMigrationResult { status: 'needed' | 'complete'; backup?: string }
 
+/** Optional renderer-only read controls used by the cloud bridge. */
+export interface CloudReadOptions {
+  signal?: AbortSignal
+  onProgress?(received: number, total: number | null): void
+}
+
 export interface AmadeusApi {
   openVault(): Promise<VaultInfo | null>
   /** Re-open the last vault (persisted across launches), or null if none/unavailable. */
@@ -1180,7 +1186,7 @@ export interface AmadeusApi {
   saveVaultBytes(path: string, bytes: Uint8Array): Promise<void>
   /** Read a vault file's raw bytes by vault-relative path (PDF 阅读器 getDocument({data}) 等;避免自定义
    *  scheme 的跨源 XHR 限制——dev 渲染器是 http://localhost 源,XHR 到 amadeus-asset:// 会被 Chromium 拦)。 */
-  readVaultBytes(path: string): Promise<Uint8Array>
+  readVaultBytes(path: string, options?: CloudReadOptions): Promise<Uint8Array>
   /** Kind, size and times of a vault-relative path (2026-11-16+, `ctx.app.stat`). null = missing (ENOENT / ENOTDIR) or
    *  no vault; escaping the vault and other IO errors reject. `ctime` = creation time (birthtime), null when the file
    *  system does not record it. Optional: hosts whose listing has no times (cloud / Unit RPC / share) leave it out. */
@@ -1362,7 +1368,7 @@ export interface AmadeusApi {
   /** 按 `drawing:read` 返回的确切 vault 相对路径原子写回(记自写账本,watcher 不把自己的写当外部改动)。 */
   writeDrawing(drawingPath: string, source: string, base?: string): Promise<void | TextWriteResult>
   /** 读取 vault 内确切相对路径的 UTF-8 文本(供插件文件类型);越界/不存在返回 null。 */
-  readTextFile(path: string): Promise<string | null>
+  readTextFile(path: string, options?: CloudReadOptions): Promise<string | null>
   /** Authorized cloud preview snapshots, in groups of up to 24 paths. */
   readNoteReplaceSources?(paths: string[]): Promise<Array<{ path: string; source: string; fileId: string }>>
   readNoteReplaceSource?(path: string): Promise<{ source: string; fileId?: string } | null>
