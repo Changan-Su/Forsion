@@ -1741,10 +1741,15 @@ function sendSummary(): void {
     results.push([base, checkupResult(base, byAddon, snap).result])
   }
   /** 核销:只删此刻还原样是写进信那一条的(拓展卸了的直接删)。 */
-  const forget = (done: readonly [string, PendingUpgrade][], drop: readonly string[]): void => {
-    if (!done.length && !drop.length) return
+  const forget = (done: readonly [string, PendingUpgrade][], drop: readonly string[], sent?: string): void => {
+    if (!done.length && !drop.length && !sent) return
     updateJson<Upgrades>(ADDON_UPGRADES_KEY, parseUpgrades, emptyUpgrades, (x) => {
       let n = 0
+      // 核销后两份签名可能变得一样。把已确认的信排在前面，重启时优先取它的发件人和键。
+      if (sent && x.letters) {
+        const index = x.letters.findIndex((l) => l.idempotencyKey === sent)
+        if (index > 0) { x.letters.unshift(...x.letters.splice(index, 1)); n++ }
+      }
       for (const id of drop) if (hasOwn(x.items, id)) { delete x.items[id]; n++ }
       for (const [id, it] of done) {
         const cur = hasOwn(x.items, id) ? x.items[id] : undefined
@@ -1791,7 +1796,7 @@ function sendSummary(): void {
     summarySlow = false
     summaryPhase = 'done'
     inboxSent()
-    forget(covered, gone)
+    forget(covered, gone, idempotencyKey)
     // 汇总里已经说过的,第 1 期那封按原插件的信不再单发同一个结果
     for (const [base, result] of results) markNotified(base, result)
     for (const [base, mark] of stalledTold) markNotified(base, mark)

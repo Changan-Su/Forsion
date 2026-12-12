@@ -332,11 +332,19 @@ describe('③ 汇总信等样例', () => {
     vi.useRealTimers()
   }
 
-  it('idempotency: settling a silent base keeps the checking summary sender and key', async () => {
+  it.each([false, true])('idempotency: settling a silent base keeps the checking summary sender and key (earlier failure: %s)', async (failedFirst) => {
     await startOnV1()
-    localStorage.setItem(control.ADDON_UPGRADES_KEY, JSON.stringify({
-      v: 1, items: { muted: { base: 'calendar', from: '0.9.0', to: '1.0.0', at: 1 } },
-    }))
+    if (failedFirst) {
+      const { postInboxMessage } = await import('../../../services/backendService')
+      vi.mocked(postInboxMessage).mockRejectedValueOnce(new Error('offline'))
+      await relaunch([BASE('2.0.0'), ADDON()])
+      await expireWait()
+      expect(env.inbox).toHaveLength(0)
+    }
+    const pending = JSON.parse(localStorage.getItem(control.ADDON_UPGRADES_KEY) ?? '{"v":1,"items":{}}')
+    if (failedFirst) expect(pending.letters).toHaveLength(1)
+    pending.items.muted = { base: 'calendar', from: '0.9.0', to: '1.0.0', at: 1 }
+    localStorage.setItem(control.ADDON_UPGRADES_KEY, JSON.stringify(pending))
     for (let i = 0; i < 2; i++) {
       await relaunch([BASE('2.0.0'), ADDON(), src('calendar', ''), src('muted', '', { apiVersion: 2, extends: [{ id: 'calendar' }] })], { disabled: ['muted'] })
       await expireWait()

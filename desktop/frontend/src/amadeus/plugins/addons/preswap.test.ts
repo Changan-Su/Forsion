@@ -318,6 +318,17 @@ describe('② 主窗', () => {
     expect(letters).toHaveLength(2)
     expect(letters[1].body).toContain('「done」')
   })
+  it('idempotency: a temporarily unreadable rollback does not split a confirmed verdict', async () => {
+    addons = [{ ...REQ, extends: [{ id: BASE.id, minVersion: '1.3.1' }] }, OPT]
+    setMarket({ pendingRollback: true, pendingVersion: '1.3.0' })
+    t.staged = stagedInfo(['done'], { version: '1.3.0', rollback: true })
+    await settle()
+    expect(letters[0].body).toContain('Optional listener')
+    resetAddonPreswapForTest(t.market)
+    t.staged = null
+    await settle()
+    expect(letters).toHaveLength(1)
+  })
   it('idempotency: an unscoped legacy receipt cannot confirm the latest staged verdict', async () => {
     // 旧版写回的 stop 可以已经是 B，而键和回执仍是 A 的。
     const oldKey = 'addon.preswap.' + 'a'.repeat(21)

@@ -472,8 +472,8 @@ export function runAddonPreswap(env: AddonPreswapEnv): void {
     if (stop.length) {
       const scope = preswapScope(rec, held)
       let letter = letters.find((l) => l.scope === scope)
-      // 只沿用上次的「会停」时，读不到的挂接可能令 partial / later 暂时缺失，不生成第二封。
-      if (!letter && (result.stop.length || !previous)) {
+      // 沿用上次的「会停」或暂存包读不到时，partial / later 可能暂时缺失。即使能独立判定退回版本太低，也不为残缺结论另发一封。
+      if (!letter && (!previous || (info && result.stop.length))) {
         letter = { scope, idempotencyKey: `addon.preswap.${nanoid()}` }
         letters.push(letter)
       }
