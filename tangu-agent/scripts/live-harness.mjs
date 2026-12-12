@@ -285,6 +285,7 @@ import { fromDb, report as timelineReport } from './stall-timeline.mjs';
 import { bootWithLiveModel } from './lib/live-engine-boot.mjs';
 import { launchChromePipe, pairExtension } from './lib/chrome-pipe.mjs';
 import { pageInstructionsLive } from './lib/page-instructions-live.mjs';
+import { iuiInputsLive } from './lib/iui-inputs-live.mjs';
 import { iuiFormLive } from './lib/iui-form-live.mjs';
 import { realUseLive } from './lib/real-use-live.mjs';
 import { humanRealLive } from './lib/human-real-live.mjs';
@@ -458,6 +459,7 @@ OPT_IN.add('visualauto'); KEYS.push('visualauto'); // --only visualauto:消息�
 OPT_IN.add('uileak'); KEYS.push('uileak'); // --only uileak:模型把卡片的文档 JSON 写进正文时,引擎让它改成真的调用工具(3 个 run);改 agentLoop 的文档自愈后跑
 OPT_IN.add('iuitodo'); KEYS.push('iuitodo'); // --only iuitodo(#1086 03b):报了 intelligent-ui-actions.v1 的桌面上,要把计划存进待办时卡上出 todo.add 按钮(command 指向本卡的清单、校验通过),释义 / 翻译两条反例不出卡,回答不说「已存好」(5 个 run);--iuitodo-old 1 = 不报能力(负对照:不该出 command,出了就会被工具拒)
 OPT_IN.add('iuicalc'); KEYS.push('iuicalc'); // --only iuicalc:计算层(intelligent-ui.v2)该算的卡走原生文档、带 state / derived,不再落到 sketch;两条反例不该出计算卡(6 正 + 2 反 = 8 个 run);改 v2 说明段 / 工具描述 / 本轮信号后跑
+OPT_IN.add('iuiinputs'); KEYS.push('iuiinputs'); // #1088 multi-select, short form and same-run sources. --iuiinputs-old 1 omits the gate.
 OPT_IN.add('iuidata'); KEYS.push('iuidata'); // --only iuidata(#1088):报 intelligent-ui-data.v1 时预算 / 存钱曲线走原生图表,图表与表格 / 读数共用一份 derived;释义、翻译两条反例不出卡;负对照 --iuidata-old 1(不报能力:不该出图表块)
 OPT_IN.add('iuiparity'); KEYS.push('iuiparity'); // --only iuiparity:和 ChatGPT 同题的 13 条首问 + 5 条跟进,另加让它办事的两句(共 20 个 run):出不出、出在回答的哪儿、先说话还是先出卡、末尾有没有追问;改本轮信号 / Intelligent UI 提示段后跑
 OPT_IN.add('visualize'); // --only visualize: real model -> sketch controls/state; HTML can feed desktop check:visualize.
@@ -3564,6 +3566,9 @@ try {
       toolCalls: rows.flatMap(r => r.toolCalls),
     };
   });
+
+  await scenario('iuiinputs', 'Intelligent UI inputs and web sources', () =>
+    iuiInputsLive({ run, OUT, old: opt('iuiinputs-old', '') === '1', tokensOf, ttft }));
 
   // iuidata(12-11,#1088 原生图表):报了 intelligent-ui-data.v1 时,预算 / 曲线类的回答出原生 chart 块(不再落到 HTML 卡),
   // chart 的 data 指向一个 derived,同一文档里的 table / stats 也读它(同源数据);basis 如实。反例(释义、翻译)不出卡。

@@ -2,20 +2,31 @@
  * No HTML, styles, network actions or arbitrary component names. v1 has no expressions; v2 adds
  * state, derived values and expressions over a fixed function list (intelligentUiExpr.ts). */
 import { validAppCardId } from './intelligentCards.js'
-import { UI_DATA_CAPABILITY, UI_V2_BLOCKS, uiCatalogKinds, uiV2Blocks } from './intelligentUiCatalog.js'
+import { UI_DATA_CAPABILITY, UI_INPUTS_CAPABILITY, UI_V2_BLOCKS, uiCatalogKinds, uiV2Blocks } from './intelligentUiCatalog.js'
 import { compileExpr, documentScope, EXPR_LIMITS, interpolationSources, reservedUIName, UI_NAME, UI_RECORDS, uiValueIssue, type ExprScope, type UIValue } from './intelligentUiExpr.js'
 export type { UIValue } from './intelligentUiExpr.js'
 export type UICondition = { input: string; equals: string | number } | { expr: string }
 export type UIStateVar = { id: string; initial: UIValue }
 export type UIDerived = { id: string; expr: string }
 export type UISetStep = { set: string; to: string } | { toggle: string; value?: string } | { append: string; value: string } | { remove: string; value: string } | { reset: string }
+export type UIInputValue = number | string | string[]
+export const UI_FORM_VALUE_LIMIT = 500
+export type UIFormField = { id: string; label: string; required: boolean } & (
+  | { kind: 'text'; maxLength: number }
+  | { kind: 'number'; min?: number; max?: number; step?: number }
+  | { kind: 'date' }
+  | { kind: 'choice'; options: { id: string; label: string }[] }
+)
 export type UIInput =
   /** control and unit (and a negative min) only with `data: true` (#1088). */
   | { id: string; kind: 'number'; label: string; initial: number; min: number; max: number; step: number; control?: 'slider'; unit?: string }
-  | { id: string; kind: 'choice'; label: string; initial: string; options: { id: string; label: string; description?: string; imageId?: string }[] }
+  | ({ id: string; kind: 'choice'; label: string; options: { id: string; label: string; description?: string; imageId?: string }[] } & (
+    | { multiple?: false; initial: string }
+    | { multiple: true; initial: string[]; min: number; max: number }
+  ))
 export type UIResource =
   | { id: string; kind: 'image'; url: string; alt: string; sourceId?: string }
-  | { id: string; kind: 'source'; url: string; title: string; description?: string }
+  | { id: string; kind: 'source'; url: string; title: string; description?: string; sourceRef?: string }
 export type UIQuantity = { value: number; unit: string; scaleBy?: string; base?: number }
 export type UICheckItem = { id: string; label: string; itemKey?: string; quantity?: UIQuantity; when?: UICondition }
 type BlockBase = { id: string; title?: string; when?: UICondition }
@@ -23,6 +34,7 @@ export type UIBlock = BlockBase & (
   | { kind: 'text'; markdown: string }
   | { kind: 'app-card'; cardId: string; query?: string }
   | { kind: 'controls'; inputIds: string[] }
+  | { kind: 'form'; fields: UIFormField[] }
   | { kind: 'gallery'; resourceIds: string[] }
   | { kind: 'sources'; resourceIds: string[] }
   | { kind: 'comparison'; items: { id: string; title: string; description: string; imageId?: string; facts: string[] }[] }
@@ -86,6 +98,35 @@ function num(x: unknown, p: string, min = 0, max = 1e9): number {
   if (typeof x !== 'number' || !Number.isFinite(x) || x < min || x > max) fail(p, `expected number in ${min}…${max}`)
   return x
 }
+function count(x: unknown, p: string, min: number, max: number): number {
+  const n = num(x, p, min, max)
+  if (!Number.isInteger(n)) fail(p, 'expected an integer')
+  return n
+}
+function formField(v: unknown, p: string): UIFormField {
+  const o = obj(v, p)
+  if (o.required !== undefined && typeof o.required !== 'boolean') fail(`${p}.required`, 'expected boolean')
+  const common = { id: id(o.id, `${p}.id`), label: str(o.label, `${p}.label`, 160), required: o.required === true }
+  switch (o.kind) {
+    case 'text': return { ...common, kind: o.kind, maxLength: o.maxLength === undefined ? 160 : count(o.maxLength, `${p}.maxLength`, 1, UI_FORM_VALUE_LIMIT) }
+    case 'date': return { ...common, kind: o.kind }
+    case 'number': {
+      const min = o.min === undefined ? undefined : num(o.min, `${p}.min`, -1e9)
+      const max = o.max === undefined ? undefined : num(o.max, `${p}.max`, min ?? -1e9)
+      const step = o.step === undefined ? undefined : num(o.step, `${p}.step`, 0.001)
+      return { ...common, kind: o.kind, min, max, step }
+    }
+    case 'choice': {
+      const options = unique(list(o.options, `${p}.options`, 8, (v, q) => {
+        const a = obj(v, q)
+        return { id: id(a.id, `${q}.id`), label: str(a.label, `${q}.label`, 160) }
+      }), `${p}.options`)
+      if (!options.length) fail(p, 'expected at least one option')
+      return { ...common, kind: o.kind, options }
+    }
+    default: return fail(p, 'expected text, number, choice or date')
+  }
+}
 function list<T>(x: unknown, p: string, max: number, parse: (x: unknown, p: string) => T): T[] {
   if (!Array.isArray(x) || x.length > max) fail(p, `expected array (max ${max})`)
   return x.map((v, i) => parse(v, `${p}[${i}]`))
@@ -115,9 +156,9 @@ function usesVersion2(d: Record<string, unknown>, data = false): boolean {
       || (b.kind === 'checklist' && typeof a?.label === 'string' && a.label.includes('{{'))))))
 }
 /** actions: also read compose and command actions (see UIAction). data: also read charts, timelines and slider
- *  inputs (#1088). The engine passes each only for clients that announce it (intelligent-ui-actions.v1 /
- *  intelligent-ui-data.v1); renderers that draw them pass it everywhere they read a stored document. */
-export function validateUIDocument(raw: unknown, options: { draft?: boolean; maxVersion?: number; actions?: boolean; data?: boolean } = {}): UIDocument {
+ *  inputs. inputs: multi-select, short forms and source call references (#1088). Each option requires
+ *  its own renderer capability. Use readUIDocument / readUIDraft for history and streaming. */
+export function validateUIDocument(raw: unknown, options: { draft?: boolean; maxVersion?: number; actions?: boolean; data?: boolean; inputs?: boolean; widget?: boolean } = {}): UIDocument {
   if (uiDocumentTooLarge(JSON.stringify(raw) || '')) fail('document', 'too large')
   const d = obj(raw, 'document')
   const maxVersion = options.maxVersion ?? UI_VERSION
@@ -137,6 +178,7 @@ export function validateUIDocument(raw: unknown, options: { draft?: boolean; max
     for (const src of interpolationSources(str(x, p, 400))) expr(src, `${p} {{${src.slice(0, 40)}}}`, scope)
     return x
   }
+  const allowInputs = !!options.inputs
   const inputs = unique(list(d.inputs, 'inputs', 8, (v, p): UIInput => {
     const o = obj(v, p), common = { id: id(o.id, `${p}.id`), label: str(o.label, `${p}.label`, 160) }
     if (o.kind === 'number') {
@@ -155,6 +197,16 @@ export function validateUIDocument(raw: unknown, options: { draft?: boolean; max
       }), `${p}.options`)
       // Picture options render as one row of selectable cards; a mixed row has no sensible layout.
       if (options.some(v => v.imageId) && !options.every(v => v.imageId)) fail(p, 'imageId must be set on every option or none')
+      if (allowInputs && o.multiple === true) {
+        if (!options.length) fail(p, 'expected at least one option')
+        const min = o.min === undefined ? 0 : count(o.min, `${p}.min`, 0, options.length)
+        const max = o.max === undefined ? options.length : count(o.max, `${p}.max`, Math.max(1, min), options.length)
+        const initial = o.initial === undefined ? [] : list(o.initial, `${p}.initial`, max, id)
+        if (initial.length && initial.length < min) fail(p, 'initial has fewer selections than min; omit it to start unanswered')
+        if (new Set(initial).size !== initial.length || initial.some(k => !options.some(v => v.id === k))) fail(p, 'initial must contain distinct option ids')
+        return { ...common, kind: 'choice', multiple: true, min, max, options, initial }
+      }
+      if (allowInputs && o.multiple !== undefined && o.multiple !== false) fail(p, 'multiple must be boolean')
       const initial = id(o.initial, `${p}.initial`)
       if (!options.some(v => v.id === initial)) fail(p, 'initial must reference an option')
       return { ...common, kind: 'choice', options, initial }
@@ -194,6 +246,7 @@ export function validateUIDocument(raw: unknown, options: { draft?: boolean; max
     if (v2 && (x as Record<string, unknown> | null)?.expr !== undefined) return { expr: expr(obj(x, p).expr, `${p}.expr`, scope) }
     const o = obj(x, p), input = id(o.input, `${p}.input`), target = inputMap.get(input)
     if (!target) fail(p, 'unknown input')
+    if (target.kind === 'choice' && target.multiple) fail(p, 'use a v2 expression for multiple choices')
     if (target.kind === 'choice' ? !target.options.some(v => v.id === o.equals) : typeof o.equals !== 'number' || o.equals < target.min || o.equals > target.max) fail(p, 'invalid condition value')
     return { input, equals: o.equals as string | number }
   }
@@ -201,7 +254,12 @@ export function validateUIDocument(raw: unknown, options: { draft?: boolean; max
     const o = obj(v, p), common = { id: id(o.id, `${p}.id`), url: str(o.url, `${p}.url`, 2048) }
     if (!safeUIUrl(common.url)) fail(p, 'expected public HTTPS URL without credentials')
     if (o.kind === 'image') return { ...common, kind: 'image', alt: str(o.alt, `${p}.alt`, 400), ...(o.sourceId === undefined ? {} : { sourceId: id(o.sourceId, `${p}.sourceId`) }) }
-    if (o.kind === 'source') return { ...common, kind: 'source', title: str(o.title, `${p}.title`, 200), ...(o.description === undefined ? {} : { description: str(o.description, `${p}.description`) }) }
+    if (o.kind === 'source') return {
+      ...common, kind: 'source',
+      ...(allowInputs && o.sourceRef !== undefined ? { sourceRef: id(o.sourceRef, `${p}.sourceRef`) } : {}),
+      title: allowInputs && o.title === undefined ? common.url : str(o.title, `${p}.title`, 200),
+      ...(o.description === undefined ? {} : { description: str(o.description, `${p}.description`) }),
+    }
     return fail(p, 'unknown resource kind')
   }), 'resources')
   const resourceMap = new Map(resources.map(x => [x.id, x]))
@@ -212,7 +270,7 @@ export function validateUIDocument(raw: unknown, options: { draft?: boolean; max
   }
   for (const r of resources) if (r.kind === 'image' && r.sourceId) resourceRef(r.sourceId, `${r.id}.sourceId`, 'source')
   for (const i of inputs) if (i.kind === 'choice') for (const o of i.options) if (o.imageId) resourceRef(o.imageId, `${i.id}.${o.id}.imageId`, 'image')
-  const blockKinds = uiCatalogKinds('block', v2 ? 2 : 1, options.data ? [UI_DATA_CAPABILITY] : [])
+  const blockKinds = uiCatalogKinds('block', v2 ? 2 : 1, [...(options.data ? [UI_DATA_CAPABILITY] : []), ...(allowInputs ? [UI_INPUTS_CAPABILITY] : [])])
   const unknownBlock = (p: string, kind: unknown): never => fail(p, `unknown block kind ${JSON.stringify(kind)} — use ${blockKinds.join(', ')}`)
   const parsed = unique(list(d.blocks, 'blocks', 40, (v, p): UIBlock => {
     const o = obj(v, p), common: BlockBase = { id: id(o.id, `${p}.id`), ...(o.title === undefined ? {} : { title: str(o.title, `${p}.title`, 200) }), when: condition(o.when, `${p}.when`) }
@@ -264,6 +322,13 @@ export function validateUIDocument(raw: unknown, options: { draft?: boolean; max
         const a = obj(v, q)
         return { id: id(a.id, `${q}.id`), label: str(a.label, `${q}.label`, 200), at: str(a.at, `${q}.at`, 60), ...(a.detail === undefined ? {} : { detail: str(a.detail, `${q}.detail`, 600) }) }
       }), `${p}.items`) }
+      case 'form': {
+        if (options.widget) fail(p, 'short forms cannot be saved as widgets because widget answers are not sent to the chat. Call intelligent_ui without widget')
+        if (common.when) fail(p, 'form must remain visible (no when)')
+        const fields = unique(list(o.fields, `${p}.fields`, 6, formField), `${p}.fields`)
+        if (!fields.length) fail(p, 'expected 1-6 fields')
+        return { ...common, kind: 'form', fields }
+      }
       case 'controls': return { ...common, kind: 'controls', inputIds: list(o.inputIds, `${p}.inputIds`, 8, (v, q) => {
         const ref = id(v, q); if (!inputMap.has(ref)) fail(q, 'unknown input'); return ref
       }) }
@@ -322,6 +387,7 @@ export function validateUIDocument(raw: unknown, options: { draft?: boolean; max
     }
     return unknownBlock(p, o.kind)
   }), 'blocks')
+  if (parsed.filter(b => b.kind === 'form').length > 1) fail('form', 'use one form with up to six fields')
   if (parsed.some(b => b.kind === 'controls' && b.when)) fail('controls', 'controls must remain visible (no when)')
   // An input shown again in a later controls block is dropped there, not rejected: models restate the
   // same inputs next to the closing action (live 2026-10-13), and a rejected call leaves a broken
@@ -344,23 +410,32 @@ export function validateUIDocument(raw: unknown, options: { draft?: boolean; max
   return v2 ? { version: 2, ...head, state, derived, resources, blocks } : { version: 1, ...head, resources, blocks }
 }
 
+/** All readers, including the incremental parser, prefer the newest supported rules. Older cards
+ * may have extra properties (e.g. a non-slider control) ignored by the reader that drew them. */
+export const UI_READ_MODES = [{ data: true, inputs: true }, { data: true }, { inputs: true }, {}] as const
+const ACTION_READ_MODES = [...UI_READ_MODES.filter(m => !('inputs' in m)), ...UI_READ_MODES.filter(m => 'inputs' in m)]
+export function readUIDocument(raw: unknown, purpose: 'render' | 'actionIdentity' = 'render'): UIDocument {
+  let firstError: unknown
+  // Historical calls have no capability stamp. A command on any document the pre-input reader
+  // accepted must keep its exact old serialization, including which extra properties it ignored.
+  const modes = purpose === 'actionIdentity' ? ACTION_READ_MODES : UI_READ_MODES
+  for (const mode of modes) {
+    try { return validateUIDocument(raw, { actions: true, ...mode }) } catch (err) { firstError ??= err }
+  }
+  throw firstError
+}
+
+export function readUIDraft(text: string): UIDocument | undefined {
+  for (const mode of UI_READ_MODES) {
+    const doc = parseUIDraft(text, { actions: true, ...mode })
+    if (doc) return doc
+  }
+  return undefined
+}
+
 /** Parse only complete JSON properties and complete array members. No repairs of model tokens.
  * The metadata must precede blocks. A truncated/invalid block cannot make later blocks interactive. */
-/** How renderers read a stored or streamed document (#1088): with the data kinds (and card actions, #1086 03b),
- *  and when that fails, by the rules in force before the data kinds. A saved card the old reader drew (say an input whose `control` is not "slider", or a long
- *  `unit`) still draws; a document that passes only the old rules has no chart or timeline, so it draws as before. */
-export function readUIDocument(raw: unknown): UIDocument {
-  try { return validateUIDocument(raw, { actions: true, data: true }) } catch (err) {
-    try { return validateUIDocument(raw, { actions: true }) } catch { throw err }
-  }
-}
-
-/** Streaming counterpart of readUIDocument. */
-export function readUIDraft(text: string): UIDocument | undefined {
-  return parseUIDraft(text, { actions: true, data: true }) ?? parseUIDraft(text, { actions: true })
-}
-
-export function parseUIDraft(text: string, options: { actions?: boolean; data?: boolean } = {}): UIDocument | undefined {
+export function parseUIDraft(text: string, options: { actions?: boolean; data?: boolean; inputs?: boolean } = {}): UIDocument | undefined {
   if (uiDocumentTooLarge(text)) return undefined
   let quoted = false, escaped = false, depth = 0, arrayStart = -1
   const ends: number[] = []

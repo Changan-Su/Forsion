@@ -130,7 +130,7 @@ import { canonicalCloud, fetchCloudRoute } from '../../tangu-agent/src/contracts
 import { loadBuiltinDesktopEntries, type CloudHost } from './cloudHost'
 import { appUpdateProps, coreUpdateProps, createStartupTracker, createTelemetryHost, crashFromError, engineExitProps, processGoneProps, storeUpdateTelemetry, telemetryPackaged, updateProps } from './telemetryHost'
 import { npmDownloadCandidates, npmTarballToZip, type NpmInstallSnapshot } from './npmMarketInstall'
-import { installMarketZip, writeStorePlugin, storeKeepBefore, checkMarketPackage, assertAddonInstallTarget, detectMarketType, MARKET_SUBDIR, MARKET_MANIFEST, isSafeSlug, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, marketItemDir, downloadCandidates, downloadZip, packageIntegrityOf, GZIP_MAGIC, ZIP_MAGIC, type DownloadProgress } from './marketInstall'
+import { installMarketZip, writeStorePlugin, storeKeepBefore, removeStaleCrossTypeCopy, checkMarketPackage, assertAddonInstallTarget, detectMarketType, MARKET_SUBDIR, MARKET_MANIFEST, isSafeSlug, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, marketItemDir, downloadCandidates, downloadZip, packageIntegrityOf, GZIP_MAGIC, ZIP_MAGIC, type DownloadProgress } from './marketInstall'
 import { servePathRoot, serveInlineHtml, stopCodePreview, setForsionPreviewHooks, transpileForServe, MIME } from './codePreview'
 import { createCodeStudioProjectWatcher, createCodeStudioSnapshot, listCodeStudioSnapshots, restoreCodeStudioSnapshot } from './codeStudioProjects'
 import { installPreviewPersistence, previewOriginFor, registerProductsIpc } from './productsIpc'
@@ -4034,6 +4034,9 @@ app.whenReady().then(async () => {
     paused: (id) => sources.updatesPaused(id),
     // 「有拓展对不上时先别更新」只在「插件拓展」开着时算数(init 在 initPluginAddons 之前跑,这里自己读一次配置;读不到 = 关、不挡)
     addonsOn: async () => (await loadConfig()).pluginAddonsEnabled === true,
+    // 自动更新暂存拓展包时过手动安装那同一道「服务端标成内容的条目不当代码装」(读不出种类也不装;来源条目不问,同手动安装)。
+    // 更新器只在开关开着时调(R1 P0-4)
+    assertAddonKind: (id, buf) => (isSourceCardId(id) ? Promise.resolve() : assertNotContentAddon(buf, id, marketItemKind)),
     lookup: async (id) => {
       if (isSourceCardId(id)) return sources.lookup(id)
       const base = await marketBase()
@@ -5925,16 +5928,9 @@ app.whenReady().then(async () => {
     // 插件家族:清掉同 slug 在「另一插件目录」里那份**误装的旧副本**(修复前 Forsion 插件被装进引擎位等),
     // 消除 split-brain 双份。⚠ 身份守卫:若那份带对方类型的合法 manifest(是恰好同 slug 的**另一个合法插件**),
     // 绝不删 —— 宁可留一份陈旧也不误删他人插件(install_slug 无全局唯一约束,跨类型可能撞名)。
-    if (effType === 'plugin' || effType === 'amadeus-plugin') {
-      const otherType = effType === 'plugin' ? 'amadeus-plugin' : 'plugin'
-      const otherDir = join(tanguHomeDir(), MARKET_SUBDIR[otherType], info.installSlug)
-      // 仅当「对方类型 manifest 确实不存在(ENOENT)」才判为误装旧副本并删除:读到=合法插件保留;
-      // 其它错误(EACCES/EIO/锁定等)不确定 → 保守保留,绝不因一时读不到就删掉可能合法的插件(codex R3)。
-      const staleMisinstall = await readFile(join(otherDir, MARKET_MANIFEST[otherType][0]), 'utf8')
-        .then(() => false)
-        .catch((e: NodeJS.ErrnoException) => e?.code === 'ENOENT')
-      if (staleMisinstall) await rm(otherDir, { recursive: true, force: true }).catch(() => {})
-    }
+    // 仅当「对方类型 manifest 确实不存在(ENOENT)」才删;其它读错 = 不确定,保留(codex R3)。
+    // 判定和删除在对方文件夹那把锁里(本目录的锁上面已经放了,不嵌套):对方正被「让 Tangu 适配」换上 / 换回时不会把刚落进来的删掉(R1 P1-1)
+    if (effType === 'plugin' || effType === 'amadeus-plugin') await removeStaleCrossTypeCopy(tanguHomeDir(), effType, info.installSlug, pluginFolderLock)
     // Forsion 插件带回装载器认的那个 id(manifest id 不合法时回落目录名,与 listPlugins 同一条规则):
     // 渲染层要按 id 通知别的窗口重载 —— 同版本重装比不出版本差,只能点名。
     const pluginId = effType === 'amadeus-plugin'
@@ -7146,7 +7142,8 @@ ipcMain.handle('addons:absorbs', async (e, req: unknown) => {
   const off = { baseVersion: '', addonVersion: '', addonPackage: '', verdict: { kind: 'unknown', reason: 'not available here' } }
   if (!isTrustedSender(e) || !pluginAddonsEnabled() || !mainWindow || mainWindow.isDestroyed() || e.sender !== mainWindow.webContents) return off
   const r = (req && typeof req === 'object' ? req : {}) as Record<string, unknown>
-  return checkAddonAbsorbedShared(join(forsionHomeDir(), 'plugins'), String(r.base ?? ''), String(r.addon ?? ''))
+  // 读清单、算摘要和换上 / 换回 / 商店重装排同一把文件夹锁(读不到换到一半的目录;等不到锁 = 不知道)
+  return checkAddonAbsorbedShared(join(forsionHomeDir(), 'plugins'), String(r.base ?? ''), String(r.addon ?? ''), { lock: pluginFolderLock })
 })
 // ── 让 Tangu 适配(插件拓展第 2 期第 6 步,addonRebase.ts):作业的事实在主进程;核对和样例共用样例实例、排同一个队。
 // 动作只收主窗(卡上的按钮 / 主窗发起);列表和商店来源谁都能读(设置窗那一行的按钮状态、「本机适配过」标记)。

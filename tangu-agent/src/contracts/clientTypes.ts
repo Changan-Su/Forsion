@@ -1031,6 +1031,8 @@ export interface ToolEvent {
  *  回放逐字不变。渲染层拿它给正文里指向它的链接编号、出来源卡、在右栏「来源」里列结果。 */
 export interface WebSource {
   url: string
+  /** Engine retrieval time (Unix ms), distinct from the page publication date. Absent in old history. */
+  retrievedAt?: number
   title?: string
   /** 主机名,去掉 www.。 */
   site?: string

@@ -14,22 +14,22 @@
  */
 import type { ClientPlatform } from './platform'
 
-/** intelligent-ui-data.v1(#1088):原生图表 / 时间线 / 滑块,同一份 IntelligentUi 画,三端都报。 */
-export const NATIVE_UI_CAPABILITIES = ['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-data.v1'] as const
+/** #1088 三端共用 IntelligentUi，均支持原生图表、时间线、滑块、多选和短表单。 */
+export const NATIVE_UI_CAPABILITIES = ['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-data.v1', 'intelligent-ui-inputs.v1'] as const
 /** #1087 三端都支持原生文档与续问状态。形式选择仍按各端实际可用的工具做，手机不开 HTML。 */
 export const ANSWER_FORM_CAPABILITY = 'intelligent-ui-form.v1'
 export const IUI_LIBS_CAPABILITY = 'intelligent-ui-libs.v1'
 export const IUI_RECEIPTS_CAPABILITY = 'intelligent-ui-receipts.v1'
 export const WIDGET_CAPABILITY = 'widget.v1'
-/** 卡片的 compose / todo.add 动作(#1086 03b)。只在桌面报:todo.add 写的是本机引擎上的默认日历,网页 / 手机那条路(server 的日历接口)
- *  还没验过;没报的端引擎既不教、也不收这两种动作,老客户端照旧只见 model / copy / open / set。 */
+/** 卡片的 compose / todo.add 动作。网页和手机仅在当前云端确认支持 todo.add 后上报。 */
 export const INTELLIGENT_UI_ACTIONS_CAPABILITY = 'intelligent-ui-actions.v1'
 
-export function uiRendererCapabilities(platform: ClientPlatform): string[] {
+export function uiRendererCapabilities(platform: ClientPlatform, cloudTodos = false): string[] {
   return [
     ...NATIVE_UI_CAPABILITIES,
     ...(platform !== 'mobile' ? [IUI_LIBS_CAPABILITY, IUI_RECEIPTS_CAPABILITY] : []),
-    ...(platform === 'desktop' ? [WIDGET_CAPABILITY, INTELLIGENT_UI_ACTIONS_CAPABILITY] : []),
+    ...(platform === 'desktop' ? [WIDGET_CAPABILITY] : []),
+    ...(platform === 'desktop' || cloudTodos ? [INTELLIGENT_UI_ACTIONS_CAPABILITY] : []),
     ANSWER_FORM_CAPABILITY,
   ]
 }

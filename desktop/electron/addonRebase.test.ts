@@ -2,20 +2,34 @@
  * 「让 Tangu 适配」主进程这一半(addonRebase.ts)不靠模型的单测:手做的「诚实 / 作弊」副本喂给核对,每条都带负对照。
  * 沙箱是桩:副本里的 hooks.json 就是它「在沙箱里打开视图后看到的挂接」,commands.json 是命令 → 返回值(没有的命令 = 宿主那句 no command)。
  */
-import { cp, lstat, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { cp, lstat, mkdtemp, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import JSZip from 'jszip'
 import { addonFolderDigest, projectTreeDigest } from './addonDigest'
-import { installMarketZip, writeStorePlugin } from './marketInstall'
+import { ADDON_KEEP_FAILED, installMarketZip, writeStorePlugin } from './marketInstall'
 import { copyTreeStrict, createAddonRebase, createFolderLock, pluginFolderKey, sanitizeRebaseRecords, REBASE_KEEP_SWAPS, type AddonRebaseDeps, type FolderLock, type RebaseJob, type StoreReinstallRequest } from './addonRebase'
+
+/** rename 的钩子(缺省直通):只给「换到一半进程没了」「记账写不进」这几条用。返回 null = 照常 rename;real = 真的那个。 */
+const fsHook = vi.hoisted(() => ({
+  rename: null as null | ((from: string, to: string) => Promise<void> | null),
+  real: null as null | ((from: string, to: string) => Promise<void>),
+}))
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:fs/promises')>()
+  fsHook.real = (from, to) => real.rename(from, to)
+  return { ...real, rename: (from: string, to: string) => fsHook.rename?.(String(from), String(to)) ?? real.rename(from, to) }
+})
+/** 永不返回(进程在这一步没了)。 */
+const never = (): Promise<void> => new Promise(() => {})
+const ioError = (): Promise<void> => Promise.reject(Object.assign(new Error('EIO: i/o error, rename'), { code: 'EIO' }))
 
 // Multi-step transactions perform real filesystem I/O, which can exceed 5 seconds on Windows.
 if (process.platform === 'win32') vi.setConfig({ testTimeout: 20_000 })
 
 const tmp: string[] = []
-afterEach(async () => { await Promise.all(tmp.splice(0).map((d) => rm(d, { recursive: true, force: true }))) })
+afterEach(async () => { fsHook.rename = null; await Promise.all(tmp.splice(0).map((d) => rm(d, { recursive: true, force: true }))) })
 
 type Hook = { kind: string; base: string; target: string; selector?: string; optional?: boolean; status?: string }
 const BASE = { id: 'flashcards', version: '2.0.0' }
@@ -524,6 +538,16 @@ describe('商店同版本重装留底(商店那一侧第 1 件,12-11)', () => {
     return { ...s, j: v, storeDigest: await addonFolderDigest(join(s.home, 'addon-rebase', v.id, 'backup')) }
   }
   const dots = async (plugins: string): Promise<string[]> => (await readdir(plugins)).filter((n) => n.startsWith('.'))
+  /** 商店重装解到一半「进程没了」:extract 写了一半就停住、永不返回(收尾那段轮不到),返回暂存目录。之后另起一个实例当下次启动。 */
+  const crashMidExtract = async (rb: ReturnType<typeof createAddonRebase>): Promise<string> => {
+    let stage = ''
+    let reached: () => void = () => {}
+    const halfway = new Promise<void>((resolve) => { reached = resolve })
+    void rb.storeReinstall(req({ extract: async (dir) => { stage = dir; await put(dir, { 'main.js': 'half' }); reached(); await new Promise(() => {}) } })).catch(() => {})
+    await halfway
+    expect((await lstat(stage)).isDirectory()).toBe(true)
+    return stage
+  }
 
   it('有记录:装着的(适配的)那份进留底、目录整个换成商店的包(多出来的文件没了)、摘要 = 商店包;「本机适配过」灭;退回重装前 = 适配的那份回来、标记重新亮', async () => {
     const s = await adapted()
@@ -606,13 +630,92 @@ describe('商店同版本重装留底(商店那一侧第 1 件,12-11)', () => {
     await rm(s.dir, { recursive: true }); await copyTreeStrict(s.j.copyDir, s.dir)
     expect((await s.rb.swapped())[FOLDER]).toMatchObject({ jobId: s.j.id, adapted: true, canRestore: true })
   })
-  it('载入时删掉商店重装留下的点开头暂存目录(只认那个名字)', async () => {
+  // 返修 E(R1 P0-3,12-12):以前载入时按名字删插件目录里的 `.X.reinstall-xxxxxxxx`(开关关着也删),用户手工留的同名备份会被整个删掉。
+  // 现在只删这里登记过的暂存目录(建之前登记、删完才撤)。负对照:改回按名字扫 → 手工留的那两份被删、这条红。
+  it('载入时只删登记过的暂存目录(解压到一半进程没了留下的那个);名字一样、没登记的(手工留的备份)不碰,开关开着关着都一样(R1 P0-3)', async () => {
+    for (const on of [true, false]) {
+      const s = await setup({ folder: FOLDER })
+      const handMade = [`.${FOLDER}.reinstall-12345678`, `.${FOLDER}.rebase-0a1b2c3d`]
+      for (const n of handMade) await put(join(s.plugins, n), { 'notes.md': 'mine' })
+      await s.rb.ready()
+      const stage = await crashMidExtract(s.rb)
+      const next = createAddonRebase({ ...s.deps, addonsEnabled: () => on })
+      await next.ready()
+      await expect(lstat(stage)).rejects.toMatchObject({ code: 'ENOENT' })
+      for (const n of handMade) expect({ on, n, text: await readFile(join(s.plugins, n, 'notes.md'), 'utf8') }).toEqual({ on, n, text: 'mine' })
+    }
+  })
+  // 返修 E 第二轮(10a):走真的换上 / 换回(replaceDir),不手造登记。暂存目录挪进原位那一步看 .stages:登记在;做完登记和目录都不留。
+  // 换到一半进程没了(挪进原位那一步永不返回)→ 下次载入(开关关着)删掉暂存目录、撤登记,装着的那份挪回原位。
+  // 负对照:replaceDir 不登记 → registered 为 false(红);释放时不撤登记 → marks 不空(红)。
+  it('换上 / 换回的暂存目录走同一套登记:挪进原位那一刻登记在、做完不留;换到一半进程没了 → 下次载入删掉、原位挪回(R1 P0-3)', async () => {
+    for (const op of ['swap', 'restore'] as const) {
+      for (const crash of [false, true]) {
+        const s = await setup({ folder: FOLDER })
+        const j0 = await started(s); await HONEST(j0)
+        const v = await s.rb.verify(j0.id, null) as RebaseJob
+        if (op === 'restore') expect((await s.rb.swap(v.id, null)).ok).toBe(true)
+        const live = await addonFolderDigest(s.dir)
+        const stages = join(s.home, 'addon-rebase', '.stages')
+        let stage = '', checked = false, registered = false
+        fsHook.rename = (from, to) => {
+          if (!/\.rebase-[0-9a-f]{8}$/.test(from)) return null
+          stage = from
+          return (async () => {
+            registered = (await readdir(stages).catch(() => [] as string[])).includes(basename(from))
+            checked = true
+            if (crash) return never()
+            await fsHook.real!(from, to)
+          })()
+        }
+        const run = op === 'swap' ? s.rb.swap(v.id, null) : s.rb.restore(v.id, 'user')
+        if (crash) { void run.catch(() => {}); await vi.waitFor(() => { if (!checked) throw new Error('not yet') }) }
+        else expect((await run).ok).toBe(true)
+        fsHook.rename = null
+        expect({ op, crash, registered }).toEqual({ op, crash, registered: true })
+        if (crash) {
+          expect((await lstat(stage)).isDirectory()).toBe(true) // 进程没了:暂存目录还在
+          await createAddonRebase({ ...s.deps, addonsEnabled: () => false }).ready()
+          expect({ op, back: await addonFolderDigest(s.dir) }).toEqual({ op, back: live }) // 装着的那份挪回原位
+        }
+        expect({ op, crash, dots: await dots(s.plugins), marks: await readdir(stages) }).toEqual({ op, crash, dots: [], marks: [] })
+      }
+    }
+  })
+  // 返修 E 第二轮第 1 条:登记只认当初建的那个目录(建的时候记下它是哪个)。崩溃留下登记后,同名位置换成了别的目录 ——
+  // 从备份恢复进来的、或整个插件根换了一个 —— 只撤登记、不碰它(开关关着也一样)。负对照:只按名字认 → 两份都被整个删掉(红)。
+  it('崩溃留下登记后,同名位置换成了别的目录(恢复的备份 / 换了插件根):只撤登记、目录不碰(R1 P0-3 返修)', async () => {
+    for (const how of ['restored', 'new-root'] as const) {
+      const s = await setup({ folder: FOLDER })
+      await s.rb.ready()
+      const stage = await crashMidExtract(s.rb)
+      if (how === 'restored') {
+        const other = join(s.home, 'restored-from-backup')
+        await put(other, { 'notes.md': 'mine' }) // 和暂存目录同时在时建的:不会是同一个目录
+        await rm(stage, { recursive: true }); await rename(other, stage)
+      } else {
+        await rename(s.plugins, `${s.plugins}.before`)
+        await cp(`${s.plugins}.before`, s.plugins, { recursive: true })
+        await put(stage, { 'notes.md': 'mine' })
+      }
+      await createAddonRebase({ ...s.deps, addonsEnabled: () => false }).ready()
+      expect({ how, text: await readFile(join(stage, 'notes.md'), 'utf8').catch((e) => e.code) }).toEqual({ how, text: 'mine' })
+      expect({ how, marks: await readdir(join(s.home, 'addon-rebase', '.stages')) }).toEqual({ how, marks: [] })
+    }
+  })
+  // 返修 E 第二轮第 7 条:插件根暂时不在(外接卷没挂上,realpath ENOENT)= 不知道,登记留着;挂回来后下次载入照样删。
+  // 负对照:当「插件根没有」撤掉登记 → 挂回来后暂存目录没人管(红)。
+  it('插件根暂时不在(外接卷没挂上):登记留着;挂回来后下次载入照样删(R1 P0-3 返修)', async () => {
     const s = await setup({ folder: FOLDER })
-    await put(join(s.plugins, `.${FOLDER}.reinstall-0a1b2c3d`), { 'main.js': 'half' })
-    await put(join(s.plugins, `.${FOLDER}.rebase-0a1b2c3d`), { 'main.js': 'not ours' })
     await s.rb.ready()
-    expect(await readdir(s.plugins)).toEqual(expect.arrayContaining([`.${FOLDER}.rebase-0a1b2c3d`]))
-    expect(await readdir(s.plugins)).not.toContain(`.${FOLDER}.reinstall-0a1b2c3d`)
+    const stage = await crashMidExtract(s.rb)
+    await rename(s.plugins, `${s.plugins}.unmounted`)
+    await createAddonRebase(s.deps).ready()
+    expect((await readdir(join(s.home, 'addon-rebase', '.stages'))).length).toBe(1)
+    await rename(`${s.plugins}.unmounted`, s.plugins)
+    await createAddonRebase(s.deps).ready()
+    await expect(lstat(stage)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readdir(join(s.home, 'addon-rebase', '.stages'))).toEqual([])
   })
   it('没记录也能留(记录读不全时商店那边照样调):留底在、能退回', async () => {
     const s = await setup({ folder: FOLDER })
@@ -777,8 +880,133 @@ describe('商店同版本重装留底(商店那一侧第 1 件,12-11)', () => {
       expect(await dots(s.plugins)).toEqual([])
     }
   })
-  it('插件拓展关着:启动 ready() 只删重装暂存目录、收拾带 txn 的作业;别的作业(核过了的、超过 2 次的底、7 天前的)job.json 与留底逐字节不变,list / swapped 也不写;开关后来打开,第一次载入补上降回重核和清扫', async () => {
+  // ── 返修 E(12-12,Codex 补评 R1)──
+  // P0-1:以前记录读不全(unknown)时,留底那条路在动目录之前走不通('source' 不是 market- 文件夹 / 'digest' 装着的认不准 /
+  // 'untouched' 换到一半挪回去了)就回落原地解压,本机改过的文件被商店的包盖掉。现在不回落:报 install: 失败码、装着的那份一字不动。
+  // 负对照:同一份装着的、记录读得全(no)→ 照旧原地解压(说明这条测得出「被盖了」);把回落改回来 → unknown 那两例红。
+  it('记录读不全(unknown)+ 留底走不了(不是 market- 文件夹 / 装着的认不准):不回落原地解压,报 install: 失败码、装着的那份一字不动(R1 P0-1);负对照:记录读得全照旧原地解压', async () => {
+    const { chmod } = await import('node:fs/promises')
+    const canChmod = process.platform !== 'win32' && process.getuid?.() !== 0
+    const zip = new JSZip()
+    for (const [n, t] of Object.entries(addonFiles())) zip.file(n, t)
+    const buf = Buffer.from(await zip.generateAsync({ type: 'nodebuffer' }))
+    const cases = [{ folder: 'review-boost', unreadable: false }, ...(canChmod ? [{ folder: FOLDER, unreadable: true }] : [])]
+    for (const c of cases) for (const unknown of [true, false]) {
+      const s = await setup({ folder: c.folder })
+      if (unknown) {
+        await mkdir(join(s.home, 'addon-rebase', '0123456789abcdef'), { recursive: true })
+        await writeFile(join(s.home, 'addon-rebase', '0123456789abcdef', 'job.json'), '{ not json')
+      }
+      await put(s.dir, { 'main.js': 'locally edited' })
+      const rb = createAddonRebase(s.deps); await rb.ready()
+      expect(await rb.storeRecord(c.folder)).toBe(unknown ? 'unknown' : 'no')
+      if (c.unreadable) await chmod(join(s.dir, 'main.js'), 0o200) // 写得进、读不出:摘要算不出来
+      const keeps: boolean[] = []
+      let outcome: unknown
+      try {
+        outcome = await writeStorePlugin({ buf, dest: s.dir, slug: c.folder, keepBefore: async (r) => { keeps.push(r) }, rebase: rb, isBuiltin: () => false }).then(() => 'installed', (e: Error) => e.message)
+      } finally { if (c.unreadable) await chmod(join(s.dir, 'main.js'), 0o644) }
+      const main = await readFile(join(s.dir, 'main.js'), 'utf8')
+      if (unknown) {
+        expect({ c, refused: /^install: the installed copy could not be kept\b/.test(String(outcome)), outcome, keeps, main }).toMatchObject({ c, refused: true, keeps: [], main: 'locally edited' })
+      } else {
+        expect({ c, outcome, main }).toEqual({ c, outcome: 'installed', main: 'export default { setup() {} }' })
+      }
+      expect(await dots(s.plugins)).toEqual([])
+    }
+  })
+  // P0-2:同版本重装两次 rename 之后、提交之前进程没了;下次启动时原位和留底的摘要都算不出来(这里用一个链接造)。以前照样清掉 txn、
+  // 作业留在 dismissed,7 天后清扫连唯一的留底一起删。现在:不知道 = 不动,txn 与留底都留着、阶段不变;认得出来以后照常收拾。
+  // 负对照:recover 里摘要算不出来时照旧往下走、清 txn → 第一条断言就红(往后 16 天那次连作业目录都没了)。
+  it('收拾时原位和留底的摘要都算不出来(不知道):txn 与留底都留着、阶段不动,过了 7 天也不被扫掉;认得出来以后照常收拾(R1 P0-2)', async () => {
     const s = await adapted()
+    const r = await s.rb.storeReinstall(req())
+    if (!r.kept) throw new Error('not kept')
+    const jobRoot = join(s.home, 'addon-rebase', r.jobId)
+    const file = join(jobRoot, 'job.json')
+    const raw = JSON.parse(await readFile(file, 'utf8'))
+    raw.txn = { op: 'swap', at: Date.now() }; raw.phase = 'dismissed'; delete raw.swap
+    await writeFile(file, JSON.stringify(raw))
+    await symlink(tmpdir(), join(s.dir, 'odd-link'))
+    await symlink(tmpdir(), join(jobRoot, 'backup', 'odd-link'))
+    const later = (days: number) => createAddonRebase({ ...s.deps, now: () => Date.now() + days * 24 * 3600_000 })
+    const first = (await later(8).list()).find((x) => x.id === r.jobId)
+    expect({ txn: !!first?.txn, phase: first?.phase }).toEqual({ txn: true, phase: 'dismissed' })
+    await later(16).list()
+    expect((await lstat(join(jobRoot, 'backup'))).isDirectory()).toBe(true)
+    expect(JSON.parse(await readFile(file, 'utf8')).txn).toBeTruthy()
+    // 认得出来了:换好的那份 = 商店的包 → 认下(swapped),记号清掉
+    await rm(join(s.dir, 'odd-link')); await rm(join(jobRoot, 'backup', 'odd-link'))
+    const job = (await createAddonRebase(s.deps).list()).find((x) => x.id === r.jobId)!
+    expect(job.txn).toBeUndefined()
+    expect(job).toMatchObject({ phase: 'swapped', origin: 'store-reinstall' })
+  })
+  // 返修 E 第二轮第 3 条(P0-2 补全):普通换上落地之后、记账之前进程没了(job.json 还是 ready + txn);再启动时装着的那份摘要暂时算不出
+  // (这里用一个链接造)。收拾延期了,可启动把 ready 作业降回重核时抹掉了 verify(copyDigest),读恢复后认不出换好的那份:记号清掉、
+  // 作业成了 running,留底随后能被关掉 / 清掉。现在带记号的作业不降回重核。负对照:照旧降 → 第二次启动后 phase 是 running、copyDigest 没了(红)。
+  it('普通换上落地后进程没了、再启动时摘要暂时算不出:不降回重核、不抹 copyDigest;读恢复后认下换好的那份(swapped,留底在)', async () => {
+    const s = await setup()
+    const j = await started(s); await HONEST(j)
+    const v = await s.rb.verify(j.id, null) as RebaseJob
+    expect((await s.rb.swap(v.id, null)).ok).toBe(true)
+    const file = join(s.home, 'addon-rebase', v.id, 'job.json')
+    const raw = JSON.parse(await readFile(file, 'utf8'))
+    raw.txn = { op: 'swap', at: Date.now() }; raw.phase = 'ready'; delete raw.swap
+    await writeFile(file, JSON.stringify(raw))
+    await symlink(tmpdir(), join(s.dir, 'odd-link'))
+    const second = (await createAddonRebase(s.deps).list()).find((x) => x.id === v.id)!
+    expect({ txn: !!second.txn, phase: second.phase, copyDigest: second.verify?.copyDigest }).toEqual({ txn: true, phase: 'ready', copyDigest: v.verify!.copyDigest })
+    await rm(join(s.dir, 'odd-link'))
+    const third = (await createAddonRebase(s.deps).list()).find((x) => x.id === v.id)!
+    expect({ txn: third.txn, phase: third.phase }).toEqual({ txn: undefined, phase: 'swapped' })
+    expect(await addonFolderDigest(join(s.home, 'addon-rebase', v.id, 'backup'))).toBe(v.installedDigest)
+  })
+  // 返修 E 第二轮第 8 条:两次 rename 都成了、最后记账写不进(这里让 job.json 那次 rename 报 EIO)。商店那份其实已经换上、留底在:
+  // 按实际报(kept),记号留在盘上,下次载入把账补齐(swapped)。负对照:照旧把错抛出去 → 商店那边报「什么都没换」(红)。
+  it('两次 rename 都成了、最后记账写不进:按实际报 —— 商店那份已换上、留底在;下次载入补齐账(返修 E 第 8 条)', async () => {
+    const s = await setup({ folder: FOLDER })
+    await put(s.dir, { 'hand-edit.js': 'x' })
+    const before = await addonFolderDigest(s.dir)
+    await s.rb.ready()
+    let landed = false
+    fsHook.rename = (from, to) => {
+      if (/\.reinstall-[0-9a-f]{8}$/.test(from)) { landed = true; return null }
+      return landed && basename(to) === 'job.json' ? ioError() : null
+    }
+    const r = await s.rb.storeReinstall(req()).catch((e: Error) => ({ threw: e.message }))
+    fsHook.rename = null
+    expect(r).toMatchObject({ kept: true, adapted: false })
+    await expect(lstat(join(s.dir, 'hand-edit.js'))).rejects.toMatchObject({ code: 'ENOENT' })
+    if (!('kept' in r) || !r.kept) throw new Error('not kept')
+    const job = (await createAddonRebase(s.deps).list()).find((x) => x.id === r.jobId)!
+    expect({ txn: job.txn, phase: job.phase, origin: job.origin }).toEqual({ txn: undefined, phase: 'swapped', origin: 'store-reinstall' })
+    expect(await addonFolderDigest(join(s.home, 'addon-rebase', r.jobId, 'backup'))).toBe(before)
+  })
+  // 同上第 8 条的另一半:商店的包挪不进原位、装着的那份也挪不回来(两次都 EIO)。以前原样抛出去,记录读不全时商店那边包成「什么都没换」——
+  // 其实装着的那份正挪在留底里。现在报 'moved'(不包);下次载入挪回原位。负对照:照旧抛原错 → 消息带 ADDON_KEEP_FAILED(红)。
+  it('换不进去、也挪不回来(两次都 EIO):不报「什么都没换」,报装着的那份挪开了、留在作业里;下次载入挪回原位(返修 E 第 8 条)', async () => {
+    const s = await setup({ folder: FOLDER })
+    await put(s.dir, { 'hand-edit.js': 'x' })
+    const before = await addonFolderDigest(s.dir)
+    await mkdir(join(s.home, 'addon-rebase', '0123456789abcdef'), { recursive: true })
+    await writeFile(join(s.home, 'addon-rebase', '0123456789abcdef', 'job.json'), '{ not json') // 记录读不全(unknown)
+    const rb = createAddonRebase(s.deps); await rb.ready()
+    const zip = new JSZip()
+    for (const [n, t] of Object.entries(STORE)) zip.file(n, t)
+    const buf = Buffer.from(await zip.generateAsync({ type: 'nodebuffer' }))
+    fsHook.rename = (from) => (/\.reinstall-[0-9a-f]{8}$/.test(from) || basename(from) === 'backup' ? ioError() : null)
+    const err = await writeStorePlugin({ buf, dest: s.dir, slug: FOLDER, keepBefore: async () => {}, rebase: rb, isBuiltin: () => false }).then(() => null, (e: Error & { code?: string }) => e)
+    fsHook.rename = null
+    expect({ keepFailed: !!err?.message.includes(ADDON_KEEP_FAILED), code: err?.code }).toEqual({ keepFailed: false, code: 'moved' })
+    await createAddonRebase(s.deps).ready()
+    expect(await addonFolderDigest(s.dir)).toBe(before)
+  })
+  it('插件拓展关着:启动 ready() 只删登记过的重装暂存目录(没登记的同名目录不碰)、收拾带 txn 的作业;别的作业(核过了的、超过 2 次的底、7 天前的)job.json 与留底逐字节不变,list / swapped 也不写;开关后来打开,第一次载入补上降回重核和清扫', async () => {
+    const s = await adapted()
+    // 登记过的暂存目录(解压到一半进程没了)+ 一份名字一样、没登记的手工备份(R1 P0-3:只删前者)
+    const stage = await crashMidExtract(s.rb)
+    const handMade = `.${FOLDER}.reinstall-12345678`
+    await put(join(s.plugins, handMade), { 'notes.md': 'mine' })
     const root = join(s.home, 'addon-rebase')
     const jobPath = (id: string): string => join(root, id, 'job.json')
     const readJob = async (id: string): Promise<RebaseJob> => JSON.parse(await readFile(jobPath(id), 'utf8'))
@@ -801,8 +1029,6 @@ describe('商店同版本重装留底(商店那一侧第 1 件,12-11)', () => {
     await clone(C, { swap: { ...aRaw.swap!, at: aRaw.swap!.at - 2000 } })
     await clone(D, { phase: 'ready', swap: undefined })
     await clone(E, { phase: 'dismissed', swap: undefined, updatedAt: 1 })
-    const stage = `.${FOLDER}.reinstall-0a1b2c3d`
-    await put(join(s.plugins, stage), { 'main.js': 'half' })
     const snap = async (id: string): Promise<Record<string, string>> => {
       const out: Record<string, string> = {}
       const walk = async (d: string, rel: string): Promise<void> => {
@@ -820,7 +1046,8 @@ describe('商店同版本重装留底(商店那一侧第 1 件,12-11)', () => {
     await rb.ready()
     await rb.list(); await rb.swapped()
     // 必要的两件做了
-    expect(await readdir(s.plugins)).not.toContain(stage)
+    await expect(lstat(stage)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(join(s.plugins, handMade, 'notes.md'), 'utf8')).toBe('mine')
     expect((await readJob(F)).txn).toBeUndefined()
     expect(await addonFolderDigest(s.dir)).toBe(s.j.verify!.copyDigest) // 适配的那份挪回原位
     // 别的一个字节没动

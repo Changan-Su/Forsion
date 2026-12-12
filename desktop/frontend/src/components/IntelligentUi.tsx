@@ -1,21 +1,24 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { Check, ChevronDown, CircleAlert, Copy, ExternalLink, ListPlus, Maximize2, Minimize2, Minus, PencilLine, Plus, RotateCcw, Zap } from 'lucide-react'
-import { safeUIUrl, snapUIValue, UI_VERSION, type UIAction, type UIBlock, type UIDocument, type UIInput, type UIResource, type UISetStep } from '../../../../tangu-agent/src/contracts/intelligentUi'
+import { safeUIUrl, snapUIValue, UI_VERSION, type UIAction, type UIBlock, type UIDocument, type UIInput, type UIInputValue, type UIResource, type UISetStep } from '../../../../tangu-agent/src/contracts/intelligentUi'
 import { applyUISteps, documentEnv, sameValue, truthy, UI_SLOT, uiTableRows, uiText, type DocumentEnv, type UIRecordRow, type UIValue } from '../../../../tangu-agent/src/contracts/intelligentUiExpr'
 import type { ToolEvent } from '../../../../tangu-agent/src/contracts/clientTypes'
-import { useIntelligentDocument } from './intelligentUiStream'
+import { uiActionIdentity, useIntelligentDocument } from './intelligentUiStream'
 import { registerMessages, useI18n } from '../i18n'
 import { ChatWebLink } from './ChatWikiLink'
 import { ReadOnlyMarkdown } from './Markdown'
-import { deriveChecklist, emptyUIState, formatUIQuantity, handOffUIState, inputValues, noTouches, noteUITouches, readUIState, stateVars, subscribeUIState, uiExpansionKey, uiStateKey, visible, writeUIState, type UIUserState } from './intelligentUiState'
+import { commitUIPicks, deriveChecklist, emptyUIState, formatUIQuantity, handOffUIState, inputValues, noTouches, noteUITouches, readUIState, readUIStateIfKnown, stateVars, subscribeUIState, uiExpansionKey, uiStateKey, visible, writeUIState, type UIUserState } from './intelligentUiState'
 import { noteUICardInMessage, uiCardSignature, uiCardState, type UICardState } from './intelligentUiSnapshot'
 import './IntelligentUi.css'
 import { IntelligentAppCard } from './IntelligentAppCard'
 import { CarryFromLine, CarryHistoryLine, CarryStatusLine, useCardCarry, type CardCarry } from './intelligentUiCarry'
+import { consumeUIArrival, uiArrivalKey } from '../tangu/store/intelligentUiArrivals'
+import { flashChangedBlocks, VersionBody } from './intelligentUiVersions'
 import { Checklist, planListKey, planOf, planText, PlanReady, PlanRow, usePlanFocus, type ListMode, type PlanList } from './intelligentUiPlan'
-import { addTodos, probeTodos, useTodoCommandAvailable, type UICommandTarget, type UITodoItem } from './intelligentUiCommands'
-import { NativeChart, NativeTimeline, SliderNumber } from './IntelligentUiData'
+import { addTodos, probeTodos, useTodoCommandAvailability, type UICommandFailure, type UICommandTarget, type UITodoItem, type UITodoSource } from './intelligentUiCommands'
+import { ShortForm } from './IntelligentUiInputs'
+import { NativeChart, NativeTimeline, SliderNumber, SourceLink } from './IntelligentUiData'
 import { reducedMotion } from '@lcl/engine'
 
 registerMessages({
@@ -25,6 +28,9 @@ registerMessages({
   'iui.copy': { zh: '复制清单', en: 'Copy list' },
   'iui.copied': { zh: '已复制', en: 'Copied' },
   'iui.copyFailed': { zh: '复制失败，请重试', en: 'Copy failed. Try again.' },
+  'iui.multi.unsaved': { zh: '尚未保存，选择仍保留在这里。', en: 'Not saved yet. Your selections are still here.' },
+  'iui.multi.conflict': { zh: '尚未保存。合并其他窗口的选择后超过上限，请取消部分选择。', en: 'Not saved yet. Combined selections exceed the limit. Deselect some options.' },
+  'iui.multi.retry': { zh: '重试保存', en: 'Retry saving' },
   'iui.reset': { zh: '清空勾选', en: 'Clear checks' },
   'iui.progress': { zh: '已完成 {done}/{total} 项', en: '{done} of {total} complete' },
   'iui.remaining': { zh: '还需 {quantity}', en: '{quantity} still needed' },
@@ -46,11 +52,21 @@ registerMessages({
   'iui.todo.savedSome': { zh: '已加进「{target}」{added} 条，另有 {kept} 条原本就在', en: 'Added {added} to {target}; {kept} were already there' },
   'iui.todo.there': { zh: '这张卡的 {count} 条待办在「{target}」里', en: '{count} to-dos from this card are in {target}' },
   'iui.todo.unknown': { zh: '还没确认有没有存上。', en: 'Not confirmed yet whether they were saved.' },
+  'iui.todo.pending': { zh: '上一次结果还不确定，请再查一次或按原来的勾选重试。', en: 'The last result is still uncertain. Check again or retry with the original selection.' },
   'iui.todo.check': { zh: '再查一次', en: 'Check again' },
   'iui.todo.notSaved': { zh: '没有存上，可以再试一次。', en: 'They were not saved. You can try again.' },
   'iui.todo.noTarget': { zh: '没有能写入待办的日历。', en: 'There is no calendar to add to-dos to.' },
   'iui.todo.unavailable': { zh: '日历暂时读不到，什么都没改。', en: "The calendar can't be read right now. Nothing changed." },
   'iui.todo.failed': { zh: '没能加进待办，什么都没改。', en: "Couldn't add the to-dos. Nothing changed." },
+  'iui.todo.starred': { zh: '这张卡只能写入云端的「我的日历」。你已星标其他日历。', en: 'This card can only add to My calendar in the cloud. You starred a different calendar.' },
+  'iui.todo.merged': { zh: '清单合并了多个条目，无法逐项添加到云端日历。', en: 'This list combines several items into one row. They cannot be added individually to the cloud calendar.' },
+  'iui.todo.conflict': { zh: '这次请求与之前的记录冲突，请核对日历。', en: 'This request conflicts with an earlier one. Check your calendar.' },
+  'iui.todo.invalid': { zh: '无法核对这张卡的清单，请检查原对话。', en: 'The checklist could not be verified. Check the original chat.' },
+  'iui.todo.not-found': { zh: '在原对话中找不到这张卡。', en: 'This card could not be found in the original chat.' },
+  'iui.todo.too-large': { zh: '日历文件过大，无法添加待办。', en: 'The calendar file is too large to add more to-dos.' },
+  'iui.todo.ambiguous': { zh: '原对话中有多张匹配的卡，无法确定要添加哪一张。', en: 'More than one card matches in the original chat.' },
+  'iui.todo.denied': { zh: '当前账号无权向这本日历添加待办。', en: 'This account cannot add to-dos to this calendar.' },
+  'iui.todo.busy': { zh: '日历服务繁忙，请稍后重试。', en: 'The calendar service is busy. Try again later.' },
   'iui.todo.checking': { zh: '正在核对…', en: 'Checking…' },
 })
 
@@ -61,7 +77,7 @@ export { intelligentDocumentOf } from './intelligentUiStream'
  *  onCompose = 把文字放进这段对话的输入框(compose 动作);actionScope = 卡所在的会话 id,领域命令(todo.add)靠它算出
  *  每条待办固定的行 id —— 没有就不能存(卡片区 / 仪表盘里的那份没有所在的对话)。 */
 /** sessionId + messageId = where the card sits in a chat: a card a follow-up carried, or one continuing such a card, says so (#1097). */
-export function IntelligentUi({ event, live, stateScope, onAsk, onCompose, actionScope, head, records, stateKey, sessionId, messageId }: { event: ToolEvent; live: boolean; stateScope?: string; onAsk?: (text: string) => void; onCompose?: (text: string) => void; actionScope?: string; head?: React.ReactNode; records?: readonly UIRecordRow[]; stateKey?: string; sessionId?: string; messageId?: string }): React.JSX.Element {
+export function IntelligentUi({ event, messageEvents, live, stateScope, onAsk, onCompose, actionScope, head, records, stateKey, sessionId, messageId }: { event: ToolEvent; messageEvents?: readonly ToolEvent[]; live: boolean; stateScope?: string; onAsk?: (text: string) => void; onCompose?: (text: string) => void; actionScope?: string; head?: React.ReactNode; records?: readonly UIRecordRow[]; stateKey?: string; sessionId?: string; messageId?: string }): React.JSX.Element {
   const { t } = useI18n()
   const current = useIntelligentDocument(event, live, sessionId, messageId)
   const doc = current.doc
@@ -76,6 +92,8 @@ export function IntelligentUi({ event, live, stateScope, onAsk, onCompose, actio
     } catch { return undefined }
   }, [doc, event.done, event.arguments])
   const carry = useCardCarry(sessionId, messageId, event.id, doc)
+  const arrival = !live && current.complete && sessionId && messageId && carry?.version?.changed?.length
+    ? uiArrivalKey(sessionId, messageId, event.id) : undefined
   if (newer) return <section className="intelligent-ui">{newer.title && <h3 className="iui-title">{newer.title}</h3>}{newer.lead && <div className="iui-prose"><RichText text={newer.lead} /></div>}<div className="iui-status" role="status">{t('iui.newer')}</div></section>
   if (!doc) return live && !event.done ? <div className="intelligent-ui"><Skeleton /></div> : <div className="iui-status" role="status">{t('iui.invalid')}</div>
   const chatKey = stateScope ? uiStateKey(stateScope, event.id, doc.id) : undefined
@@ -84,8 +102,15 @@ export function IntelligentUi({ event, live, stateScope, onAsk, onCompose, actio
   // Same card action, same to-do rows, whichever message id or storage key the card is shown under (#1086 03b).
   // Content too: some providers and the text fallback reuse call ids across turns (call_0, call_fb_0), and a revised card keeps its ids.
   // The whole document, not a short hash of it: the row ids already come from SHA-256 over this, and a 32-bit hash collides.
-  const actionIdentity = actionScope && current.complete ? JSON.stringify([actionScope, event.id, doc.id, JSON.stringify(doc)]) : undefined
-  return <NativeDocument key={uiStateKey('', event.id, doc.id)} handOffFrom={stateKey && chatKey !== stateKey ? chatKey : undefined} doc={doc} complete={current.complete} live={live && !event.done} stateKey={key} onAsk={onAsk} onCompose={onCompose} actionIdentity={actionIdentity} head={head} records={records} carry={carry} sessionId={sessionId} />
+  const actionIdentity = actionScope && current.complete ? uiActionIdentity(actionScope, event, doc) : undefined
+  // Scope by the owning message and event object. Never look up a call id in the current session,
+  // which may have changed, or attribute a page fetched later to an earlier card.
+  const index = messageEvents?.indexOf(event) ?? -1
+  const sources = messageEvents && index > 0 ? messageEvents.slice(0, index).filter(ev => {
+    if (!ev.sources?.length || (event.parallelGroup && ev.parallelGroup === event.parallelGroup)) return false
+    return event.startedAt == null || ev.startedAt == null || ev.elapsedMs == null || ev.startedAt + ev.elapsedMs <= event.startedAt
+  }) : []
+  return <NativeDocument sourceEvents={sources} key={uiStateKey(sessionId ?? '', event.id, doc.id)} handOffFrom={stateKey && chatKey !== stateKey ? chatKey : undefined} doc={doc} complete={current.complete} live={live && !event.done} stateKey={key} onAsk={onAsk} onCompose={onCompose} actionIdentity={actionIdentity} todoCall={actionScope ? { sessionId: actionScope, callId: event.id } : undefined} head={head} records={records} carry={carry} sessionId={sessionId} arrival={arrival} />
 }
 
 type MdNode = { type: string; value?: string; url?: string; children?: MdNode[]; data?: { hChildren?: MdNode[] } }
@@ -145,13 +170,13 @@ function Skeleton(): React.JSX.Element {
 }
 /** One selectable picture card. The radio owns selection and arrow keys; expanding the picture is a
  * separate corner button so looking closer never changes the choice. */
-function PickCard({ name, option, resource, source, selected, onSelect, expanded, onExpand, flip }: { name: string; option: ChoiceInput['options'][number]; resource: ImageResource; source?: UIResource; selected: boolean; onSelect: () => void; expanded: boolean; onExpand: (expanded: boolean) => void; flip: string }): React.JSX.Element {
+function PickCard({ name, multiple, disabled, option, resource, source, selected, onSelect, expanded, onExpand, flip }: { name: string; multiple?: boolean; disabled?: boolean; option: ChoiceInput['options'][number]; resource: ImageResource; source?: UIResource; selected: boolean; onSelect: () => void; expanded: boolean; onExpand: (expanded: boolean) => void; flip: string }): React.JSX.Element {
   const { t } = useI18n()
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
   return <div className="iui-pick-card" data-selected={selected || undefined} data-expanded={expanded || undefined} data-flip={flip}>
     <label>
-      <input type="radio" name={name} value={option.id} checked={selected} onChange={onSelect} />
+      <input type={multiple ? 'checkbox' : 'radio'} disabled={disabled} name={name} value={option.id} checked={selected} onChange={onSelect} />
       {failed ? <span className="iui-image-error"><span>{resource.alt}</span><small>{t('iui.failedImage')}</small></span>
         : <img key={`${resource.url}:${attempt}`} src={resource.url} alt={resource.alt} loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} />}
       <span className="iui-pick-text"><strong>{option.label}</strong>{option.description && <small>{option.description}</small>}</span>
@@ -234,64 +259,93 @@ type TodoPhase =
   | { phase: 'idle' } | { phase: 'saving' } | { phase: 'checking' }
   | { phase: 'saved'; added: number; kept: number; target: UICommandTarget }
   | { phase: 'there'; count: number; target: UICommandTarget }
-  | { phase: 'unknown'; ids: string[]; path?: string }
-  | { phase: 'error'; reason: 'no-target' | 'unavailable' | 'failed' | 'not-saved' }
+  | { phase: 'unknown'; ids: string[]; path?: string; receiptKey?: string }
+  | { phase: 'error'; reason: UICommandFailure | 'not-saved' }
 /** A todo.add button (#1086 03b). Saving runs only on a press; a replayed card only looks up what is already there. Row ids come
  *  from the card action and item, so pressing again, retrying after a timeout or pressing on another device adds nothing twice.
  *  Local feedback and the calendar's answer are kept apart: "saved" only after the write is confirmed, "unknown" until checked. */
-function TodoCommand({ action, identity, ready, items, allIds }: { action: Extract<UIAction, { kind: 'command' }>; identity?: string; ready: boolean; items: UITodoItem[]; allIds: string[] }): React.JSX.Element {
+function TodoCommand({ action, identity, source, ready, items, allIds }: { action: Extract<UIAction, { kind: 'command' }>; identity?: string; source?: UITodoSource; ready: boolean; items: UITodoItem[]; allIds: string[] }): React.JSX.Element {
   const { t } = useI18n()
   const [st, setSt] = useState<TodoPhase>({ phase: 'idle' })
   const running = useRef(false)
-  const available = useTodoCommandAvailable() && !!identity
+  const { available: supported, blocked, cloud } = useTodoCommandAvailability(source, items)
+  const [replayed, setReplayed] = useState<string>()
+  const available = supported && !!identity
+  const context = { source, items, date: action.date }
+  const receiptKey = st.phase === 'unknown' ? st.receiptKey : undefined
   const idsKey = allIds.join('\u0000')
   useEffect(() => {
-    if (!ready || !available || !identity) return
+    if (!ready || !available || !identity) { setReplayed(undefined); return }
     let gone = false
-    void probeTodos({ identity, itemIds: allIds }).then(p => { if (!gone && p.status === 'found') setSt(s => s.phase === 'idle' ? { phase: 'there', count: p.found, target: p.target } : s) }, () => {})
+    void probeTodos({ ...context, identity, itemIds: allIds }).then(p => {
+      if (gone) return
+      setReplayed(identity)
+      setSt(s => s.phase !== 'idle' ? s
+        : p.status === 'found' ? { phase: 'there', count: p.found, target: p.target }
+        : p.status === 'error' ? { phase: 'error', reason: p.reason }
+        : p.status === 'unknown' && p.receiptKey ? { phase: 'unknown', ids: items.map(i => i.id), receiptKey: p.receiptKey } : s)
+    }, () => {})
     return () => { gone = true }
   }, [ready, available, identity, idsKey]) // eslint-disable-line react-hooks/exhaustive-deps
   const settle = async <T,>(phase: TodoPhase, work: () => Promise<T>, done: (r: T) => TodoPhase): Promise<void> => {
     if (!identity || running.current) return
     running.current = true
     setSt(phase)
-    try { setSt(done(await work())) } catch { setSt({ phase: 'unknown', ids: items.map(i => i.id), path: st.phase === 'unknown' ? st.path : undefined }) } finally { running.current = false }
+    try { setSt(done(await work())) } catch { setSt({ phase: 'unknown', ids: items.map(i => i.id), path: st.phase === 'unknown' ? st.path : undefined, receiptKey }) } finally { running.current = false }
   }
   const run = (): Promise<void> => {
     const ids = items.map(i => i.id)
     const pinned = st.phase === 'unknown' ? st.path : undefined
-    return settle({ phase: 'saving' }, () => addTodos({ identity: identity!, items, date: action.date, path: pinned }), r =>
+    return settle({ phase: 'saving' }, () => addTodos({ ...context, identity: identity!, path: pinned, receiptKey }), r =>
       r.status === 'success' ? (r.added ? { phase: 'saved', added: r.added, kept: r.kept, target: r.target } : { phase: 'there', count: r.kept, target: r.target })
-      : r.status === 'unknown' ? { phase: 'unknown', ids, path: r.target?.path ?? pinned } : { phase: 'error', reason: r.reason })
+      : r.status === 'unknown' ? { phase: 'unknown', ids, path: r.target?.path ?? pinned, receiptKey: r.receiptKey } : { phase: 'error', reason: r.reason })
   }
-  const check = (ids: string[], path?: string): Promise<void> => settle({ phase: 'checking' }, () => probeTodos({ identity: identity!, itemIds: ids, path }), p =>
+  const check = (ids: string[], path?: string): Promise<void> => settle({ phase: 'checking' }, () => probeTodos({ ...context, identity: identity!, itemIds: ids, path, receiptKey }), p =>
     // Some but not all of them there is not saved: pressing again adds only the missing ones.
-    p.status === 'found' && p.found >= ids.length ? { phase: 'there', count: p.found, target: p.target } : p.status === 'unknown' ? { phase: 'unknown', ids, path } : { phase: 'error', reason: 'not-saved' })
-  const busy = st.phase === 'saving' || st.phase === 'checking'
-  const line = st.phase === 'saving' ? t('iui.todo.saving') : st.phase === 'checking' ? t('iui.todo.checking')
+    p.status === 'error' ? { phase: 'error', reason: p.reason }
+      : p.status === 'found' && (p.confirmed || p.found >= ids.length) ? { phase: 'there', count: p.found, target: p.target }
+      : p.status === 'unknown' ? { phase: 'unknown', ids, path, receiptKey: p.receiptKey ?? receiptKey } : { phase: 'error', reason: 'not-saved' })
+  const busy = st.phase === 'saving' || st.phase === 'checking' || (cloud && replayed !== identity)
+  const reason = blocked ?? (st.phase === 'error' ? st.reason : undefined)
+  const line = reason ? t(reason === 'not-saved' ? 'iui.todo.notSaved' : reason === 'no-target' ? 'iui.todo.noTarget' : `iui.todo.${reason}`)
+    : st.phase === 'saving' ? t('iui.todo.saving') : st.phase === 'checking' ? t('iui.todo.checking')
     : st.phase === 'saved' ? (st.kept ? t('iui.todo.savedSome', { added: st.added, kept: st.kept, target: st.target.name }) : t('iui.todo.saved', { count: st.added, target: st.target.name }))
     : st.phase === 'there' ? t('iui.todo.there', { count: st.count, target: st.target.name })
-    : st.phase === 'unknown' ? t('iui.todo.unknown')
-    : st.phase === 'error' ? t(st.reason === 'not-saved' ? 'iui.todo.notSaved' : st.reason === 'no-target' ? 'iui.todo.noTarget' : st.reason === 'unavailable' ? 'iui.todo.unavailable' : 'iui.todo.failed') : ''
-  const title = !identity ? t('iui.todo.chatOnly') : !available ? t('iui.todo.noTarget') : items.length ? t('iui.todo.intent', { count: items.length }) : t('iui.todo.none')
+    : st.phase === 'unknown' ? t(st.receiptKey ? 'iui.todo.pending' : 'iui.todo.unknown') : ''
+  const title = !identity ? t('iui.todo.chatOnly') : blocked ? line : !available ? t('iui.todo.noTarget') : items.length ? t('iui.todo.intent', { count: items.length }) : t('iui.todo.none')
   return <>
     <button type="button" disabled={!ready || !available || busy || !items.length} title={title} aria-busy={busy || undefined} onClick={() => void run()}><ListPlus size={14} />{action.label}</button>
-    {line && <div className="iui-action-result" role="status" data-tone={st.phase === 'error' || st.phase === 'unknown' ? 'warn' : undefined}>
-      {st.phase === 'saved' || st.phase === 'there' ? <Check size={14} /> : st.phase === 'error' || st.phase === 'unknown' ? <CircleAlert size={14} /> : null}
+    {line && <div className="iui-action-result" role="status" data-tone={reason || st.phase === 'unknown' ? 'warn' : undefined}>
+      {reason || st.phase === 'unknown' ? <CircleAlert size={14} /> : st.phase === 'saved' || st.phase === 'there' ? <Check size={14} /> : null}
       <span>{line}</span>
-      {st.phase === 'unknown' && <button type="button" className="iui-inline" onClick={() => void check(st.ids, st.path)}>{t('iui.todo.check')}</button>}
+      {available && st.phase === 'unknown' && <button type="button" className="iui-inline" onClick={() => void check(st.ids, st.path)}>{t('iui.todo.check')}</button>}
     </div>}
   </>
 }
 
-export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onAsk, onCompose, actionIdentity, head, records, carry, sessionId, contentRevision }: { doc: UIDocument; complete: boolean; live: boolean; stateKey?: string; handOffFrom?: string; contentRevision?: string | number; onAsk?: (text: string) => void; onCompose?: (text: string) => void; actionIdentity?: string; head?: React.ReactNode; records?: readonly UIRecordRow[]; carry?: CardCarry; sessionId?: string }): React.JSX.Element {
+export function NativeDocument({ doc, sourceEvents = [], complete, live, stateKey, handOffFrom, onAsk, onCompose, actionIdentity, todoCall, head, records, carry, sessionId, contentRevision, arrival }: { doc: UIDocument; sourceEvents?: readonly ToolEvent[]; complete: boolean; live: boolean; stateKey?: string; handOffFrom?: string; contentRevision?: string | number; onAsk?: (text: string) => void; onCompose?: (text: string) => void; actionIdentity?: string; todoCall?: Pick<UITodoSource, 'sessionId' | 'callId'>; head?: React.ReactNode; records?: readonly UIRecordRow[]; carry?: CardCarry; sessionId?: string; arrival?: string }): React.JSX.Element {
   const { t, locale } = useI18n()
   // Hydrate before the first paint. Model defaults are never written over the user's state.
   // A card first seen under its widget key picks up what was changed under its chat key while it streamed (the chat may
   // have been closed before the save result came back).
   const [state, setState] = useState<UIUserState>(() => !stateKey ? emptyUIState() : handOffFrom ? handOffUIState(handOffFrom, stateKey, undefined, undefined, doc) : readUIState(stateKey, undefined, doc))
   const [notice, setNotice] = useState('')
+  // Failed edits are visible and retryable, but never promoted to the card's semantic state.
+  const [unsaved, setUnsaved] = useState(() => new Map<string, { edits: Map<string, boolean>; saving: boolean }>())
   const root = useRef<HTMLElement>(null)
+  const readOnlyChecks = !!carry?.version?.latest
+  // A newer version can finish while this card's multi-select is waiting for the write lock.
+  const checksLocked = useRef(readOnlyChecks)
+  useLayoutEffect(() => { checksLocked.current = readOnlyChecks }, [readOnlyChecks])
+  const flash = carry?.version?.changed
+  useLayoutEffect(() => {
+    const el = root.current
+    if (!el || !arrival || !flash?.length || document.hidden) return
+    // The old card above may still be collapsing synchronously in this commit.
+    requestAnimationFrame(() => {
+      if (el.isConnected && consumeUIArrival(arrival)) flashChangedBlocks(el, flash)
+    })
+  }, [arrival, flash])
   const self = useRef({}).current
   // What the user changed here, so a move to another storage key carries those entries and nothing else.
   const touched = useRef(noTouches()).current
@@ -307,7 +361,11 @@ export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onA
     // Before paint: the new key's stored state (a widget's, shared with its other places) under this view's own edits.
     setState(handOffUIState(from, stateKey, { state, touched }, undefined, doc))
   }, [stateKey]) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => stateKey ? subscribeUIState((key, from) => { if (key === stateKey && from !== self) setState(readUIState(stateKey, undefined, docRef.current)) }) : undefined, [stateKey, self])
+  useEffect(() => stateKey ? subscribeUIState((key, from) => {
+    if (key !== stateKey || from === self) return
+    const latest = readUIStateIfKnown(stateKey, undefined, docRef.current)
+    if (latest) setState(latest)
+  }) : undefined, [stateKey, self])
   // Blocks fade in only for a document that was seen arriving; replayed history stays still.
   const streamed = useRef(live).current
   const values = inputValues(doc, state)
@@ -336,11 +394,20 @@ export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onA
     if (held) (root.current?.querySelector<HTMLElement>('[data-plan="focus"] input[type=checkbox]:not(:checked)') ?? folding.querySelector<HTMLElement>('.iui-list-row'))?.focus({ preventScroll: true })
   })
   const modeOf = (blockId: string): ListMode => !plan?.ids.includes(blockId) ? 'flat' : blockId === focus ? 'focus' : 'row'
+  const storeChanges = (previous: UIUserState, next: UIUserState): boolean =>
+    !stateKey || writeUIState(stateKey, next, undefined, self, { doc, previous, contentRevision })
+  const confirmForm = (changes: Record<string, string>): boolean => {
+    const next = { ...state, values: { ...state.values, ...changes } }
+    if (!storeChanges(state, next)) return false
+    noteUITouches(touched, state, next)
+    setState(next)
+    return true
+  }
   const update = (fn: (s: UIUserState) => UIUserState): void => setState(previous => {
     const next = fn(previous)
     noteUITouches(touched, previous, next)
     // Only what this update changed goes over a fresh read: another view's or window's changes stay.
-    if (stateKey) writeUIState(stateKey, next, undefined, self, { doc, previous, contentRevision })
+    storeChanges(previous, next)
     return next
   })
   const copy = async (text: string): Promise<void> => {
@@ -361,7 +428,7 @@ export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onA
     if (stale.length) update(s => ({ ...s, expanded: Object.fromEntries(Object.entries(s.expanded).filter(([k]) => !stale.includes(k))) }))
   })
   // Layout moves (blocks or rows appearing, tables changing length) glide; v1 only when visibility changes.
-  const moves = (nextValues: Record<string, string | number>, nextVars: Map<string, UIValue>): boolean => {
+  const moves = (nextValues: Record<string, UIInputValue>, nextVars: Map<string, UIValue>): boolean => {
     if (live) return false
     if (doc.version === 2) return true
     const next = documentEnv(doc, nextValues, nextVars, env.locale, records)
@@ -378,7 +445,7 @@ export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onA
     const list = doc.blocks.find((b): b is Extract<UIBlock, { kind: 'checklist' }> => b.kind === 'checklist' && b.id === action.checklist)
     if (!list || !shows(list.when)) return []
     return deriveChecklist(list, values, state, env).filter(r => action.items === 'all' || !r.checked)
-      .map(r => ({ id: r.key, label: r.amount === undefined ? r.label : `${r.label} ${formatUIQuantity(r.shortfall ?? r.amount)} ${r.unit}` }))
+      .map(r => ({ id: r.key, itemId: r.itemId, label: r.amount === undefined ? r.label : `${r.label} ${formatUIQuantity(r.shortfall ?? r.amount)} ${r.unit}` }))
   }
   // A picture changing size reflows its row and everything below it. Folds animate in CSS and keep using expand().
   const zoom = (id: string, expanded: boolean): void => live ? expand(id, expanded) : reflow(root.current, () => expand(id, expanded))
@@ -387,11 +454,12 @@ export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onA
       case 'text': { const md = doc.version === 2 ? env.slots(block.markdown) : undefined; return <div className="iui-prose"><RichText text={md?.markdown ?? block.markdown} values={md?.values} /></div> }
       case 'stats': return <dl className="iui-stats">{block.items.map((item, i) => <div key={i}><dt>{item.label}</dt><dd aria-live="polite">{env.text(item.value)}</dd></div>)}</dl>
       case 'table': return <Table block={block} env={env} />
-      case 'chart': return <NativeChart block={block} env={env} resources={resources} />
+      case 'chart': return <NativeChart block={block} env={env} resources={resources} events={sourceEvents} />
+      case 'form': return <ShortForm block={block} ready={complete && !live} readOnly={readOnlyChecks} values={state.values} onConfirm={confirmForm} />
       case 'timeline': return <NativeTimeline block={block} />
       case 'controls': return <div className="iui-controls">{block.inputIds.map(id => {
         const input = doc.inputs.find(i => i.id === id)!
-        const setValue = (value: string | number): void => {
+        const setValue = (value: UIInputValue): void => {
           const apply = (): void => update(s => ({ ...s, values: { ...s.values, [id]: value } }))
           // Only a pick that shows or hides blocks or list rows is a reflow; a plain selection stays a plain update.
           if (moves({ ...values, [id]: value }, vars)) reflow(root.current, apply); else apply()
@@ -407,22 +475,74 @@ export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onA
         const name = `${stateKey || doc.id}:${id}`, pictured = !!input.options[0]?.imageId
         // Four pictures sit two by two: three in a row would leave the fourth alone on the next line.
         const columns = pictured && input.options.length === 4 ? 2 : Math.min(3, input.options.length)
-        return <fieldset key={id} className={`iui-choice${pictured ? ' iui-pick' : segmented(input) ? ' iui-seg' : ''}`}><legend>{input.label}</legend><div className="iui-parallel" data-columns={columns}>{input.options.map(option => {
-          const selected = values[id] === option.id, image = option.imageId && resources.get(option.imageId) as ImageResource
-          // The source host stays on the card only when no sources block already lists that source.
-          if (image) return <PickCard key={option.id} name={name} option={option} resource={image} source={image.sourceId && !listed.has(image.sourceId) ? resources.get(image.sourceId) : undefined} selected={selected} onSelect={() => setValue(option.id)}
-            expanded={!!state.expanded[uiExpansionKey('image', block.id, option.imageId)]} onExpand={value => zoom(uiExpansionKey('image', block.id, option.imageId), value)} flip={`p:${block.id}:${option.imageId}`} />
-          return <label key={option.id} data-selected={selected || undefined}>
-            <input type="radio" name={name} value={option.id} checked={selected} onChange={() => setValue(option.id)} />
-            <span><strong>{option.label}</strong>{option.description && <small>{option.description}</small>}</span>
-          </label>
-        })}</div></fieldset>
+        const value = values[id], saved = Array.isArray(value) ? value : []
+        const pending = input.multiple ? unsaved.get(id) : undefined
+        const draft = pending?.edits
+        const picksWith = (edits?: Map<string, boolean>): string[] => {
+          const next = new Set(saved)
+          edits?.forEach((checked, key) => { if (checked) next.add(key); else next.delete(key) })
+          return [...next]
+        }
+        const picks = draft ? picksWith(draft) : saved
+        const savePicks = async (edits: Map<string, boolean>): Promise<void> => {
+          if (!input.multiple || readOnlyChecks) return
+          const wanted = picksWith(edits)
+          const next = { ...state, values: { ...state.values, [id]: wanted } }
+          setUnsaved(previous => new Map(previous).set(id, { edits, saving: true }))
+          const result = wanted.length <= input.max && (stateKey
+            ? await commitUIPicks(stateKey, doc, input, edits, self, contentRevision, () => !checksLocked.current)
+            : next)
+          if (heldKey.current !== stateKey) return
+          setUnsaved(previous => {
+            // A later click already includes these edits. Do not clear its draft on this completion.
+            if (previous.get(id)?.edits !== edits) return previous
+            const updated = new Map(previous)
+            if (result) updated.delete(id); else updated.set(id, { edits, saving: false })
+            return updated
+          })
+          if (!result) {
+            // A concurrent edit may have filled the last slot. Show it alongside the local draft.
+            const latest = stateKey && readUIStateIfKnown(stateKey, undefined, doc)
+            if (latest) setState(latest)
+            return
+          }
+          noteUITouches(touched, state, next)
+          const apply = () => setState(result)
+          if (moves(inputValues(doc, result), vars)) reflow(root.current, apply); else apply()
+        }
+        const short = input.multiple && picks.length < input.min
+        return <fieldset key={id} aria-busy={pending?.saving || undefined} className={`iui-choice${pictured ? ' iui-pick' : !input.multiple && segmented(input) ? ' iui-seg' : ''}`}>
+          <legend>{input.label}{input.multiple && <small aria-live="polite">
+            {t('iui.multi.count', { min: input.min, max: input.max, count: picks.length })}
+            {short && <span className="iui-field-error"> {t('iui.multi.min', { min: input.min })}</span>}
+          </small>}</legend>
+          <div className="iui-parallel" data-columns={columns}>{input.options.map(option => {
+            const selected = input.multiple ? picks.includes(option.id) : value === option.id
+            const disabled = input.multiple && (readOnlyChecks || (!selected && picks.length >= input.max))
+            const onSelect = (): void => {
+              if (!input.multiple) setValue(option.id)
+              else if (!disabled) void savePicks(new Map(draft).set(option.id, !selected))
+            }
+            const image = option.imageId && resources.get(option.imageId) as ImageResource
+            // The source host stays on the card only when no sources block already lists that source.
+            if (image) return <PickCard key={option.id} name={name} option={option} resource={image} source={image.sourceId && !listed.has(image.sourceId) ? resources.get(image.sourceId) : undefined} selected={selected} multiple={input.multiple} disabled={disabled} onSelect={onSelect}
+              expanded={!!state.expanded[uiExpansionKey('image', block.id, option.imageId)]} onExpand={value => zoom(uiExpansionKey('image', block.id, option.imageId), value)} flip={`p:${block.id}:${option.imageId}`} />
+            return <label key={option.id} data-selected={selected || undefined}>
+              <input type={input.multiple ? 'checkbox' : 'radio'} disabled={disabled} name={name} value={option.id} checked={selected} onChange={onSelect} />
+              <span><strong>{option.label}</strong>{option.description && <small>{option.description}</small>}</span>
+            </label>
+          })}</div>
+          {draft && !pending?.saving && input.multiple && <div role="alert" className="iui-field-error">
+            {t(picks.length > input.max ? 'iui.multi.conflict' : 'iui.multi.unsaved')}
+            <button type="button" disabled={readOnlyChecks || picks.length > input.max} onClick={() => void savePicks(draft)}>{t('iui.multi.retry')}</button>
+          </div>}
+        </fieldset>
       })}</div>
       case 'gallery': return <div className="iui-gallery">{block.resourceIds.filter(id => !optionImages.has(id)).map(id => <Picture key={id} resource={resources.get(id) as Extract<UIResource, { kind: 'image' }>} sources={resources} expanded={!!state.expanded[uiExpansionKey('image', block.id, id)]} onExpand={value => zoom(uiExpansionKey('image', block.id, id), value)} flip={`p:${block.id}:${id}`} />)}</div>
       case 'sources': return <div className="iui-sources">{block.resourceIds.map(id => {
         const r = resources.get(id) as Extract<UIResource, { kind: 'source' }>
         // The summary itself is the two-line preview; opening it only lifts the clamp.
-        return <div key={id} className="iui-source"><ChatWebLink href={r.url} quote=""><span>{r.title}</span><small>{new URL(r.url).hostname}</small><ExternalLink size={14} /></ChatWebLink>{r.description && <details open={!!state.expanded[uiExpansionKey('source', block.id, id)]} onToggle={e => expand(uiExpansionKey('source', block.id, id), e.currentTarget.open)}><summary><span>{r.description}</span></summary></details>}</div>
+        return <div key={id} className="iui-source"><SourceLink resource={r} events={sourceEvents} list />{r.description && <details open={!!state.expanded[uiExpansionKey('source', block.id, id)]} onToggle={e => expand(uiExpansionKey('source', block.id, id), e.currentTarget.open)}><summary><span>{r.description}</span></summary></details>}</div>
       })}</div>
       case 'app-card': return complete ? <IntelligentAppCard cardId={block.cardId} query={block.query} /> : live ? <Skeleton /> : <div className="iui-status">{t('iui.incomplete')}</div>
       case 'comparison': return <div className="iui-parallel iui-comparison" data-columns={Math.min(3, block.items.length)}>{block.items.map(item => <article key={item.id}>
@@ -431,7 +551,7 @@ export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onA
       </article>)}</div>
       case 'checklist': {
         const rows = lists.find(l => l.block.id === block.id)?.rows ?? deriveChecklist(block, values, state, env), key = planListKey(block.id)
-        return <Checklist block={block} rows={rows} mode={modeOf(block.id)} open={!!state.expanded[key]} state={state} update={update} onToggle={() => expand(key, !state.expanded[key])} onCopy={text => void copy(text)} />
+        return <Checklist block={block} rows={rows} mode={modeOf(block.id)} open={!!state.expanded[key]} state={state} update={update} readOnly={readOnlyChecks} onToggle={() => expand(key, !state.expanded[key])} onCopy={text => void copy(text)} />
       }
       case 'disclosure': {
         const md = doc.version === 2 ? env.slots(block.markdown) : undefined
@@ -447,7 +567,8 @@ export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onA
         // Fills the message box and stops there. The card's changes ride along when the user sends (03a ui_state), not in the text.
         : action.kind === 'compose' ? <button type="button" key={action.id} disabled={!complete || !onCompose || live} title={t('iui.compose')} onClick={() => onCompose?.(action.prompt)}><PencilLine size={14} />{action.label}</button>
         // Keyed by the checklist, not the button: two buttons on one list (remaining / all, or repeated) share row ids.
-        : action.kind === 'command' ? <TodoCommand key={action.id} action={action} identity={actionIdentity && JSON.stringify([actionIdentity, action.checklist])} ready={complete && !live} items={todoItems(action)} allIds={todoItems({ ...action, items: 'all' }).map(i => i.id)} />
+        : action.kind === 'command' ? <TodoCommand key={action.id} action={action} identity={actionIdentity && JSON.stringify([actionIdentity, action.checklist])}
+          source={todoCall && actionIdentity ? { ...todoCall, documentId: doc.id, checklistId: action.checklist } : undefined} ready={complete && !live} items={todoItems(action)} allIds={todoItems({ ...action, items: 'all' }).map(i => i.id)} />
         // Same chip as the suggestions under an answer: it sends a visible user message.
         : <button type="button" key={action.id} className="t2-suggest-chip" disabled={!complete || !onAsk || live} title={t('iui.modelAction')} onClick={() => {
           // Inputs as set, what is ticked, and state the card's buttons changed, in full (#1086 03a); derived values stay out
@@ -461,16 +582,15 @@ export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onA
         }}><Zap size={13} />{action.label}</button>)}</div>
     }
   }
-  return <section ref={root} className="intelligent-ui" aria-label={doc.title} data-document-id={doc.id} data-complete={complete} data-streamed={streamed || undefined} data-follow-hold="">
+  const body = <>
     <h3 className="iui-title">{doc.title}</h3>
     {head}
-    {/* The follow-up lines speak of plans (re-planning, continues): only a plan card shows them. */}
-    {plan && carry?.from && <CarryFromLine from={carry.from} sessionId={sessionId} />}
+    {(carry?.version || (plan && carry?.from)) && <CarryFromLine from={carry?.from} revision={carry?.version?.revision} sessionId={sessionId} />}
     {doc.blocks.filter(b => shows(b.when) && !(b.kind === 'gallery' && b.resourceIds.length && b.resourceIds.every(id => optionImages.has(id)))).flatMap(block => [
       // The plan's own row sits where its first list starts.
       ...(plan && block.id === plan.ids[0] ? [<div key="iui-plan" className="iui-block iui-block-plan" data-flip="b:iui-plan">
         <PlanRow plan={plan} lists={plan.ids.length} arriving={live && !complete} onCopy={() => void copy(planText(lists, plan))}
-          canClear={lists.some(l => plan.ids.includes(l.block.id) && l.rows.some(r => state.purchased[r.key] !== undefined))}
+          canClear={!readOnlyChecks && lists.some(l => plan.ids.includes(l.block.id) && l.rows.some(r => state.purchased[r.key] !== undefined))}
           onClear={() => update(s => ({ ...s, purchased: Object.fromEntries(Object.entries(s.purchased).filter(([key]) => !lists.some(l => plan.ids.includes(l.block.id) && l.rows.some(r => r.key === key)))) }))}
           status={carry?.status && <CarryStatusLine status={carry.status} sessionId={sessionId} />} />
         {carry?.from && <CarryHistoryLine from={carry.from} />}
@@ -482,5 +602,8 @@ export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onA
     {plan && streamed && complete && <PlanReady plan={plan} lists={plan.ids.length} />}
     {!complete && (live ? <Skeleton /> : <div className="iui-status" role="status">{t('iui.incomplete')}</div>)}
     {notice && <div className="iui-notice" role="status"><Check size={14} />{notice}</div>}
+  </>
+  return <section ref={root} className={readOnlyChecks ? 'intelligent-ui iui10-previous' : 'intelligent-ui'} aria-label={doc.title} data-document-id={doc.id} data-complete={complete} data-streamed={streamed || undefined} data-follow-hold="" data-iui-key={carry?.version ? stateKey : undefined}>
+    {sessionId ? <VersionBody version={carry?.version} title={doc.title} sessionId={sessionId}>{body}</VersionBody> : body}
   </section>
 }

@@ -17,6 +17,10 @@ const suites = {
     'src/contracts/intelligentUiSurface.test.ts', 'src/contracts/intelligentUiDraft.test.ts',
     'src/tools/intelligentUiGolden.test.ts', 'src/tools/answerForm.test.ts',
     'src/services/agentLoop.renderRepair.test.ts', 'test/iuiFormLive.test.mjs',
+    'src/tools/intelligentUiInputs.test.ts', 'test/iuiInputsLive.test.mjs',
+    'src/contracts/intelligentUiCatalog.test.ts', 'src/tools/webSources.test.ts',
+    'src/services/agentLoop.webSources.test.ts', 'src/services/uiStateSeen.test.ts',
+    'src/contracts/intelligentUiSnapshot.test.ts',
     // Plugin add-ons: rebase request / reason contract shared with the renderer.
     'src/contracts/addonRebase.test.ts',
   ],
@@ -51,6 +55,9 @@ const suites = {
     'frontend/src/components/OnboardingWizard.test.ts',
     'electron/updater.test.ts', 'frontend/src/components/WhatsNewDialog.autoDownload.test.ts', 'shared/websiteReleases.test.ts', 'frontend/src/components/sketchWrapper.test.ts',
     'frontend/src/components/intelligentUiCarry.test.ts', 'frontend/src/components/intelligentUiReplay.test.ts',
+    'frontend/src/components/intelligentUiCommands.test.ts', 'frontend/src/components/intelligentUiCloudTodos.test.ts',
+    'frontend/src/components/intelligentUiInputs.test.ts', 'frontend/src/components/intelligentUiPersist.test.ts',
+    'frontend/src/components/intelligentUiSnapshot.test.ts',
     'frontend/src/components/intelligentUiData.test.ts', 'frontend/src/components/SubChatsTab.test.ts',
     'frontend/src/stores/appStore.continue.test.ts',
     'frontend/src/services/agentRunService.renew.test.ts', 'frontend/src/stores/appStore.streamBatch.test.ts',
@@ -77,4 +84,5 @@ for (const [project, files] of Object.entries(suites)) {
 }
 if (!process.argv.includes('--list')) {
   run('desktop', ['--test', 'build/runtime-policy.test.cjs', 'scripts/dependency-security.test.cjs', 'scripts/release-security.test.cjs']);
+  run('desktop', ['--test', 'scripts/lib/intelligent-ui-probes.test.cjs']);
 }

@@ -10,6 +10,8 @@
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { createHash } from 'node:crypto'
+import { validateUIDocument } from '../../../../tangu-agent/src/contracts/intelligentUi'
+import { intelligentDocumentOf, uiActionIdentity } from './intelligentUiStream'
 import type { DbFile } from '@amadeus-shared/db/schema'
 
 const H = 'human://CALENDAR.db'
@@ -97,6 +99,22 @@ describe('todoRowId', () => {
 })
 
 describe('addTodos', () => {
+  it('keeps the original to-do row when retrying a pre-input card after an upgrade', async () => {
+    const raw = { version: 1, id: 'plan', title: 'Plan', inputs: [],
+      resources: [{ id: 'ref', kind: 'source', url: 'https://example.org/plan', title: 'Page', sourceRef: 'search' }],
+      blocks: [{ id: 'tasks', kind: 'checklist', items: [{ id: 'a', label: 'Read' }] },
+        { id: 'next', kind: 'actions', items: [{ id: 'save', kind: 'command', command: 'todo.add', label: 'Save', checklist: 'tasks' }] }] }
+    const ev = { id: 'call', name: 'intelligent_ui', arguments: JSON.stringify({ document: JSON.stringify(raw) }), done: true, result: 'OK' }
+    const old = validateUIDocument(raw, { actions: true, data: true })
+    const oldIdentity = JSON.stringify(['session', ev.id, old.id, JSON.stringify(old)])
+    const save = (card: string) => addTodos({ identity: JSON.stringify([card, 'tasks']), items: [{ id: JSON.stringify(['tasks', 'a', null]), label: 'Read' }] })
+    expect(await save(oldIdentity)).toMatchObject({ added: 1 })
+    const current = intelligentDocumentOf(ev, false).doc!
+    expect(current.resources[0]).toHaveProperty('sourceRef', 'search')
+    expect(await save(uiActionIdentity('session', ev, current)!)).toMatchObject({ added: 0, kept: 1 })
+    expect(human.rows).toHaveLength(1)
+  })
+
   it('writes the items into the default calendar the way the quick add does, and confirms the write', async () => {
     const r = await addTodos({ identity: ID, items: ITEMS })
     expect(r).toEqual({ status: 'success', added: 3, kept: 0, target: { path: H, name: 'My calendar' } })
@@ -227,6 +245,20 @@ describe('addTodos', () => {
 
 describe('addTodos keeps to one calendar (Codex review)', () => {
   const todoTable = (): DbFile => table('Todo', [{ id: 'n', name: 'Name', type: 'text' }, { id: 'd', name: 'Date', type: 'calendarDate' }, { id: 'k', name: 'Done', type: 'checkbox' }])
+  it('uses the current desktop star on each confirmed press and replays a file CAS conflict', async () => {
+    const input = { identity: ID, items: ITEMS }
+    expect(await addTodos(input)).toMatchObject({ status: 'success', target: { path: H } })
+    disk['Work.db'] = { data: todoTable(), version: 1 }
+    usePageStore.setState({ files: ['Work.db'] })
+    useCalendarConfig.setState({ byVault: { '/V': { colors: {}, hidden: [], defaultDbPath: 'Work.db', members: {} } } })
+    await useDbStore.getState().load('Work.db', 'Work.db')
+    disk['Work.db'].data.rows[0].cells.n = 'Edited'
+    disk['Work.db'].version++
+    expect(await addTodos(input)).toMatchObject({ status: 'success', added: 3, target: { path: 'Work.db' } })
+    expect(writeDatabaseCas).toHaveBeenCalledTimes(2)
+    expect(disk['Work.db'].data.rows[0].cells.n).toBe('Edited')
+    expect(ids(disk['Work.db'].data.rows).slice(1)).toEqual(ids(human.rows))
+  })
   it('a retry pinned to the calendar of an unconfirmed write goes there or nowhere, never to a newly resolved default', async () => {
     disk['Work.db'] = { data: todoTable(), version: 1 }
     usePageStore.setState({ files: ['Work.db'] })
