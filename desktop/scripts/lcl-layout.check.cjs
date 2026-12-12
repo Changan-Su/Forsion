@@ -114,6 +114,16 @@ async function run(){
   assert(await page.evaluate(()=>{const e=document.querySelector('.dv-render-overlay[data-lcl-loc="main"][data-lcl-visible="true"]');return getComputedStyle(e).paddingLeft==='8px'&&getComputedStyle(e.firstElementChild).borderRadius!=='0px'}),'default theme restores the inset rounded paper on stable content')
   await page.emulateMedia({reducedMotion:'reduce'});await sample(false)
   assert(!(await state()).groups.find(g=>g.loc==='left').visible,'reduced motion reaches collapsed state')
+  // Genesis 2.0 hairline with the left column collapsed: the parked sash starts at left:0, its midline used to land 2px inside the paper (12-12 "extra line" beside the ribbon).
+  await page.mouse.move(10,10)
+  await page.evaluate(()=>{document.documentElement.dataset.theme='genesis-2';document.documentElement.style.setProperty('--border','rgb(1, 2, 3)')});await page.waitForTimeout(300) // sash ::after fades its background over 150ms
+  const seam=await page.evaluate(()=>[...document.querySelectorAll('.dv-split-view-container')].flatMap(c=>{const views=[...c.querySelectorAll(':scope > .dv-view-container > .dv-view')],sashes=[...c.querySelectorAll(':scope > .dv-sash-container > .dv-sash')],out=[],horiz=c.classList.contains('dv-horizontal')
+   if(views.length>1&&!views[0].classList.contains('visible')&&horiz){const s=sashes[0],a=getComputedStyle(s,'::after'),next=views.find(v=>v.classList.contains('visible'));if(next)out.push({kind:'head',line:s.getBoundingClientRect().left+parseFloat(a.left)-(a.transform==='none'?0:parseFloat(a.width)/2),seam:next.getBoundingClientRect().left,bg:a.backgroundColor})}
+   if(views.length>1&&!views.at(-1).classList.contains('visible'))out.push({kind:'tail',bg:getComputedStyle(sashes.at(-1),'::after').backgroundColor})
+   return out}))
+  assert(seam.some(s=>s.kind==='head')&&seam.filter(s=>s.kind==='head').every(s=>Math.abs(s.line-s.seam)<0.6&&s.bg==='rgb(1, 2, 3)'),'Genesis 2.0 draws the collapsed-sidebar hairline on the seam, not inside the paper',seam)
+  assert(seam.filter(s=>s.kind==='tail').every(s=>s.bg==='rgba(0, 0, 0, 0)'),'Genesis 2.0 draws no hairline against a collapsed trailing edge',seam)
+  await page.evaluate(()=>document.documentElement.style.removeProperty('--border'))
   await page.screenshot({path:path.join(out,'workspace.png')})
   assert(!errors.length,'no uncaught runtime errors',errors)
   console.log(`Artifacts: ${out}`)

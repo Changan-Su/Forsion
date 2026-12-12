@@ -52,6 +52,23 @@
 [data-theme='genesis-2'] .dockview-theme-lcl .dv-sash-container .dv-sash:not(:hover):not(:active):not([data-lcl-dragging])::after {
   background: var(--border);
 }
+/* 收起的侧栏 / 底部面板(group.api.setVisible(false))在网格里还占着一格,dockview 把它的 sash 压到容器的头 / 尾。
+ * 头:左栏收起 → sash 从 left:0 起(宽 4px),中线落在主区里 2px,和 ribbon→主区的色阶错开,读成两道边
+ *    (12-12 用户报「左栏收起时 ribbon 和主区之间多一条线」)。ribbon 与侧栏是同一片,ribbon|主区就是真缝:
+ *    把线挪到 sash 起点 = 接缝上,和展开时(sash 骑在缝中线上)一致。
+ * 尾:右栏 / 底部收起 → sash 中线压在网格最右 / 最下沿,外侧什么都没有,不是缝,静止不画。
+ * 中间的格子收起时两根 sash 叠在两块可见视图之间,仍是真缝,照画。 */
+[data-theme='genesis-2'] .dockview-theme-lcl .dv-split-view-container.dv-horizontal:has(> .dv-view-container > .dv-view:first-child:not(.visible)) > .dv-sash-container > .dv-sash:first-child::after {
+  left: 0;
+  transform: none;
+}
+[data-theme='genesis-2'] .dockview-theme-lcl .dv-split-view-container.dv-vertical:has(> .dv-view-container > .dv-view:first-child:not(.visible)) > .dv-sash-container > .dv-sash:first-child::after {
+  top: 0;
+  transform: none;
+}
+[data-theme='genesis-2'] .dockview-theme-lcl .dv-split-view-container:has(> .dv-view-container > .dv-view:last-child:not(.visible)) > .dv-sash-container > .dv-sash:last-child:not(:hover):not(:active):not([data-lcl-dragging])::after {
+  background: transparent;
+}
 
 /* ═══ 浮层磨砂(毛玻璃开着时;DESIGN §3「浮层表面 token」)═══
  * 只给四个表面 token,不逐个列类名。浓度刻意比 Glass 厚(菜单 86% / 弹窗 90%):Claude 的浮层近乎实色,
