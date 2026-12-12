@@ -661,7 +661,7 @@
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
     "zod": "^4.4.3",
     "zustand": "^5.0.2",
-    "@forsion/xuan": "0.2.0"
+    "@forsion/xuan": "0.2.1"
   },
   "devDependencies": {
     "@electron/rebuild": "^3.7.1",
