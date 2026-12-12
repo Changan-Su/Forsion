@@ -1140,6 +1140,48 @@ describe('商店同版本重装留底(商店那一侧第 1 件,12-11)', () => {
     fsHook.rename = null
     expect(JSON.parse(await readFile(s.file, 'utf8')).txn).toBeUndefined()
   })
+  // ⑥ Codex 第 1 轮(P1):原位只剩空目录 / 残包时「就用现在这份」以前也 released —— 唯一完整的那份在留底里,dismissed 后会被「不要」
+  // 当场删、或 7 天后被清扫。现在只有原位那份过装载器的整道门禁(清单读得出、拓展闸、不带引擎那一半、入口在或可省)才 released;
+  // 否则 unknown,记号和留底都不动。负对照:第 1 轮的代码(released)。
+  it('⑥ 原位是空目录 / 清单坏了的残包 → releaseStuck 回 unknown,记号、stuck、留底都不动;补完整之后才 released', async () => {
+    const s = await stuckReinstall()
+    const backup = join(s.jobRoot, 'backup')
+    for (const name of await readdir(s.dir)) if (name !== 'odd-link') await rm(join(s.dir, name), { recursive: true, force: true })
+    const rb = createAddonRebase(s.deps)
+    expect((await rb.list()).find((x) => x.id === s.jobId)?.stuck).toBe('digest-unreadable')
+    expect(await rb.releaseStuck(s.jobId)).toEqual({ ok: false, reason: 'unknown' })
+    const listed = (await rb.list()).find((x) => x.id === s.jobId)!
+    expect({ stuck: listed.stuck, txn: !!listed.txn }).toEqual({ stuck: 'digest-unreadable', txn: true })
+    expect(JSON.parse(await readFile(s.file, 'utf8')).txn).toBeTruthy()
+    expect((await lstat(backup)).isDirectory()).toBe(true)
+    // 清单写坏了(读得出、不是清单)= 也不 released
+    await writeFile(join(s.dir, 'manifest.json'), '{"id":"review-boost","vers')
+    await writeFile(join(s.dir, 'main.js'), 'export default { setup() {} }')
+    expect(await rb.releaseStuck(s.jobId)).toEqual({ ok: false, reason: 'unknown' })
+    expect(JSON.parse(await readFile(s.file, 'utf8')).txn).toBeTruthy()
+    // 补成完整的一份(摘要仍算不出:odd-link 还在)→ released
+    await put(s.dir, STORE)
+    expect(await rb.releaseStuck(s.jobId)).toEqual({ ok: true, outcome: 'released' })
+    expect((await lstat(backup)).isDirectory()).toBe(true)
+  })
+  it('⑥ 原位那份装载器的拓展闸不收(o.gate 回原因)→ 不 released', async () => {
+    const s = await stuckReinstall()
+    const rb = createAddonRebase({ ...s.deps, gate: () => 'blocked: api' })
+    expect(await rb.releaseStuck(s.jobId)).toEqual({ ok: false, reason: 'unknown' })
+    expect(JSON.parse(await readFile(s.file, 'utf8')).txn).toBeTruthy()
+  })
+  // ⑩ Codex 第 1 轮(A 节):适配那次的记录读不出来 = 不知道,不写 pendingRecords(不写 ≠ 写空);重装照旧回 records: null,渲染层走原有快照路径。
+  // 第 1 轮代码已经如此(readJson 读不出 → null → 不挂),这条是钉子。
+  it('⑩ 适配那次的记录读不出来 → 不挂 pendingRecords(不写空的),回 records: null、adapted: true', async () => {
+    const s = await adapted()
+    const records = join(s.home, 'addon-rebase', s.j.id, 'records.json')
+    await rm(records, { force: true }); await mkdir(records) // 读它 = EISDIR
+    const r = await s.rb.storeReinstall(req({ records: { [HOLD]: 'adapted-state' } }))
+    expect(r).toMatchObject({ kept: true, adapted: true, records: null })
+    if (!r.kept) throw new Error('not kept')
+    expect(await s.rb.pendingRecords()).toEqual([])
+    expect(JSON.parse(await readFile(join(s.home, 'addon-rebase', r.jobId, 'job.json'), 'utf8')).pendingRecords).toBeUndefined()
+  })
   // ⑩(Codex R1 P1-2):同版本重装时主进程已换目录、渲染层还没把重装前的记录写回时窗口关了,记录丢失,也补不回来。现在要写回的记录
   // (适配那次换上前的原文 + 重装开始那一刻渲染层拍的原文)和重装作业同一份 job.json 落盘(与 txn 同一次写),渲染层写回后 ack 才清;
   // 下次启动 pendingRecords() 还拿得到。列表 / 广播不带记录原文。负对照:没有这两个口(红)。

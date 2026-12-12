@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { cp, mkdtemp, mkdir, writeFile, readFile, readdir, rm, rename, symlink, lstat, chmod, truncate } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import JSZip from 'jszip'
 import { createMarketPluginUpdater, type MarketUpdateItem } from './marketPluginUpdates'
 import { compareMarketVersions, type MarketPluginType } from '../shared/marketPluginUpdates'
@@ -1037,10 +1037,14 @@ describe('set-aside copies (.previous.unreadable-*): registered when set aside, 
   })
   it('registered, then a different folder put at that name (another inode): not removed; the registration is dropped', async () => {
     const f = await setAsideOnce()
+    // registered the moment it was set aside (Codex round 1, C: assert the registration itself, not only that nothing was removed)
+    const marker = join(f.home, '.market-updates', '.aside', 'amadeus-plugin', basename(f.aside))
+    expect(JSON.parse(await readFile(marker, 'utf8'))).toMatchObject({ dev: expect.any(String), ino: expect.any(String), at: expect.any(Number) })
     await rename(f.aside, `${f.aside}-moved`) // keeps the original inode alive elsewhere, so the replacement can't reuse it
     await mkdir(f.aside); await writeFile(join(f.aside, 'main.js'), 'restored from a backup')
     await f.at(31).init()
     expect(await readFile(join(f.aside, 'main.js'), 'utf8')).toBe('restored from a backup')
+    await expect(lstat(marker)).rejects.toMatchObject({ code: 'ENOENT' }) // the registration is dropped
     await f.at(62).init()
     expect(await readFile(join(f.aside, 'main.js'), 'utf8')).toBe('restored from a backup')
     expect(await readFile(join(`${f.aside}-moved`, 'main.js'), 'utf8')).toBe('whatever was there')

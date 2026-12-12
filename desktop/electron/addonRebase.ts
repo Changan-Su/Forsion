@@ -40,14 +40,15 @@
  */
 import { randomBytes } from 'node:crypto'
 import { cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, writeFile } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import {
   addonRebaseIdentity, compareAddonRebase, extendsEntries, samplesChangedCount,
   type AddonRebaseChanges, type AddonRebaseHook,
 } from '../../tangu-agent/src/contracts/addonRebase'
 import { effectivePluginId } from '../shared/products'
 import { parseAddonSamples, runAddonSampleCases } from '../shared/addonSamples'
-import { ENGINE_HALF_DIRS } from '../shared/amadeus/ipc'
+import { declaresExtends, ENGINE_HALF_DIRS } from '../shared/amadeus/ipc'
+import { engineHalfIn, pluginEntryOptional, readPluginBundle } from './marketInstall'
 import { addonFolderDigest, digestFiles, projectTreeDigest } from './addonDigest'
 import type { AddonRebaseAckResult, AddonRebasePendingRecords, AddonRebaseReleaseResult, AddonRebaseStuck } from '../shared/addonRebaseIpc'
 import { findSandboxBase, readSamplesFile, sandboxPaths, type PluginSandbox } from './pluginSandbox'
@@ -1107,8 +1108,24 @@ export function createAddonRebase(o: AddonRebaseDeps) {
 
   async function list(): Promise<RebaseJobView[]> { await load(); return views() }
 
+  /** ⑥ The folder in place loads: the desktop loader's whole gate on it, as for an installed plugin (manifest readable; `gateInstalledPlugin`'s
+   *  two halves = the desktop gate (`o.gate`) + no engine half; its entry readable, or absent only where the loader allows it). */
+  async function loadsInPlace(j: RebaseJob): Promise<boolean> {
+    const dir = j.source.dir
+    const st = await lstat(dir).catch(() => null)
+    if (!st || !st.isDirectory()) return false
+    const m = await readJson(join(dir, 'manifest.json'))
+    if (!m || o.gate(m, j.source.folder ?? j.addon.packageId)) return false
+    if (declaresExtends(m) && await engineHalfIn(dir)) return false
+    const main = typeof m.main === 'string' && m.main ? m.main : 'main.js'
+    if (isAbsolute(main) || main.split(/[\\/]/).includes('..')) return false
+    return readFile(join(dir, main)).then(() => true, async (e: NodeJS.ErrnoException) =>
+      e?.code === 'ENOENT' && pluginEntryOptional(m, { bundle: !!(await readPluginBundle(dir)), missing: true }))
+  }
+
   /** ⑥「就用现在这份」:记号因摘要算不出而留着的作业。在这个文件夹的锁里再收拾一次:算得出 → 照常收尾(resolved);
    *  仍算不出 → 清记号、作业标 dismissed(released),留底不在这一刻删,按结束作业的清扫期限(REBASE_KEEP_DONE_MS)走。
+   *  只有原位那份过装载器的整道门禁(loadsInPlace)才 released;原位是空目录 / 残包 → unknown,记号和留底都不动(Codex 第 1 轮)。
    *  锁等不到 = busy(排着的那一份轮到时什么都不做);没有记号 / 已不是因为摘要算不出而留着 = not-stuck;没有这个作业 / 出错 = unknown。 */
   async function releaseStuck(jobId: string): Promise<AddonRebaseReleaseResult> {
     await load()
@@ -1126,6 +1143,9 @@ export function createAddonRebase(o: AddonRebaseDeps) {
       const why = await recover(j)
       if (!j.txn) return { ok: true, outcome: 'resolved' }
       if (why !== 'digest-unreadable') return { ok: false, reason: 'not-stuck' }
+      // Released only when the folder in place loads (Codex round 1, P1): an empty folder or a cut-short package there would leave the
+      // backup as the only complete copy, and a released job's backup goes with the clean-up → unknown; the journal and its backup stay
+      if (!(await loadsInPlace(j))) { o.log(`[addon-rebase] job ${j.id}: not released: the add-on folder in place does not load as a complete package`); return { ok: false, reason: 'unknown' } }
       const was = { txn: j.txn, phase: j.phase }
       delete j.txn
       j.phase = 'dismissed'
