@@ -487,6 +487,19 @@ describe('card 3: human handover generation and handoverHuman (12-09)', () => {
     await seam.set({ ...stale, entryRoots: [vaultA], human: 'content' }, A) // human 没变:照常
     expect((await seam.get(A)).entryRoots).toEqual([vaultA])
   })
+  it('an Extend below the recorded minimum cannot move human either way; roots still move (§7 D7)', async () => {
+    writeFileSync(join(dir, 'amadeus-config.json'), '{}')
+    let locked = false
+    const host = { ...handoverFixture().host, humanLocked: () => locked, readV2: (a: string) => readSyncOwnershipV2(a), writeV2: (a: string, n: SyncOwnershipV2 | null) => writeSyncOwnershipV2(a, n), bumpHumanGeneration: (a: string) => bumpSyncOwnershipHumanGeneration(a) }
+    const seam = contentSyncOwnershipV2(host)
+    await seam.handoverHuman!(A)
+    const cur = await seam.get(A)
+    locked = true
+    await expect(seam.set({ ...cur, human: 'engine' }, A)).rejects.toThrow('extend_too_old') // even with the current generation
+    expect((await seam.get(A)).human).toBe('content')
+    await seam.set({ ...cur, entryRoots: [vaultA] }, A)
+    expect((await seam.get(A)).entryRoots).toEqual([vaultA])
+  })
   it('a host without the generation writer offers no handoverHuman', () => {
     const f = handoverFixture(); const { bumpHumanGeneration: _, ...old } = f.host
     expect(contentSyncOwnershipV2(old).handoverHuman).toBeUndefined()

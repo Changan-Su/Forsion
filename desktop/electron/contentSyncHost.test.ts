@@ -4,10 +4,11 @@ import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,existsSync,symli
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 vi.mock('./amadeus/fs/vaultHandlers',()=>({withTextWriteLock:async(_p:string,fn:()=>Promise<void>)=>fn()}))
-import {setOfflineContentOwner,mergeSyncContent,withContentWriteLock,agentContentHooks,contentSyncOwnership,CONTENT_MERGE_FAMILIES,CONTENT_SETTINGS_PARTITION,MIRROR_RETIRE} from './contentSyncHost'
+import {setOfflineContentOwner,mergeSyncContent,withContentWriteLock,agentContentHooks,recoverHumanRows,type HumanLost,contentSyncOwnership,CONTENT_MERGE_FAMILIES,CONTENT_SETTINGS_PARTITION,MIRROR_RETIRE} from './contentSyncHost'
 import {createMemoryRepository} from '../../tangu-agent/src/services/memoryRepository'
 import {mergeSettingsDb,mergeTombstoneLists,parseTombstones,serializeTombstones} from '../../tangu-agent/src/contracts/agentSyncRules'
-import {cloudAccountScope,agentSyncDefault,setAgentSyncDefault} from '../../tangu-agent/src/services/cloudSyncAccount'
+import {cloudAccountScope,agentSyncDefault,setAgentSyncDefault,setAgentSyncPermission,agentSyncPermission,setContentSyncOwnership} from '../../tangu-agent/src/services/cloudSyncAccount'
+import {serializeWidgetPurgeIntents,WIDGET_PURGE_INTENTS} from '../../tangu-agent/src/contracts/humanLibrary'
 let home:string,prev:string|undefined
 beforeEach(()=>{home=mkdtempSync(join(tmpdir(),'forsion-sync-host-'));prev=process.env.TANGU_HOME;process.env.TANGU_HOME=home})
 afterEach(()=>{if(prev===undefined)delete process.env.TANGU_HOME;else process.env.TANGU_HOME=prev;rmSync(home,{recursive:true,force:true})})
@@ -325,5 +326,172 @@ describe('card 3: the engine sync shadows read strictly for the new sync (shadow
   expect((await hooks(null).shadowVersions(scope)).settings).toBeNull()
   expect((await hooks(`${origin}::account-b`).shadowVersions(scope)).settings).toBeNull()
   for(const bad of ['../x','default',scope.toUpperCase(),scope+'0',''])await expect(hooks().shadowVersions(bad)).rejects.toThrow('invalid_scope')
+ })
+})
+
+describe('card 3: host seams for the Human library (humanConsent, recoverRows, merge details, widget purge intents; 12-09)',()=>{
+ const origin='https://cloud.example.test/gateway',account=`${origin}::account-a`
+ const scope=cloudAccountScope(origin,'account-a')
+ const hooks=(id:string|null=account)=>agentContentHooks(home,()=>id)
+ const agent=(slug:string,config=true)=>{mkdirSync(join(home,'agents',slug),{recursive:true});if(config)writeFileSync(join(home,'agents',slug,'config.toml'),'name = "x"\n')}
+ /** 引擎自己怎么判「B 在同步我的资料」:列得出来的 Agent(有 config.toml、不是只在本机的)里,有一个 human 区的许可既 enabled 又 shared。 */
+ const engineShared=(slugs:string[])=>slugs.filter(s=>existsSync(join(home,'agents',s,'config.toml'))).some(s=>{const p=agentSyncPermission(s,scope,'human');return p.enabled&&p.shared})
+ it('reads the same consent the engine acts on, for every way the engine setters can leave it',async()=>{
+  const slugs=['xyra','writer','reader']
+  const check=async(master:boolean|null)=>{const r=await hooks().humanConsent(scope);expect(r).toEqual({master,agentShared:engineShared(slugs)});return r.agentShared}
+  expect(await check(null)).toBe(false) // nothing set
+  agent('xyra',false);agent('writer');agent('reader')
+  setAgentSyncDefault(scope,true)
+  expect(await check(true)).toBe(false) // the default agent has no config.toml: the engine does not list it
+  agent('xyra')
+  expect(await check(true)).toBe(true) // master on, default agent never set on its own: shares
+  setAgentSyncPermission('xyra',scope,true,false)
+  expect(await check(true)).toBe(false) // set on its own without sharing
+  setAgentSyncPermission('writer',scope,true,true)
+  expect(await check(true)).toBe(true)
+  setAgentSyncDefault(scope,false) // writer becomes follow:true
+  expect(await check(false)).toBe(false)
+  setAgentSyncDefault(scope,true)
+  expect(await check(true)).toBe(true) // follow comes back with the master
+  setAgentSyncDefault(scope,false);setAgentSyncPermission('reader',scope,true,true)
+  expect(await check(false)).toBe(true) // master off, one agent shares on its own (D5)
+  writeFileSync(join(home,'agents','reader','.cloudsync-accounts.json'),JSON.stringify({accounts:{[scope]:{enabled:false,shared:true,revision:9}}}))
+  expect(await check(false)).toBe(false) // shared without enabled: the engine refuses to capture it
+ })
+ it('reads the stored values, not the owner bit: after the handover the reading does not change',async()=>{
+  agent('writer');setAgentSyncDefault(scope,false);setAgentSyncPermission('writer',scope,true,true)
+  const before=await hooks().humanConsent(scope)
+  setContentSyncOwnership(scope,{human:true},{abort:false})
+  expect(agentSyncPermission('writer',scope,'human').shared).toBe(false) // the engine now reads it as off
+  expect(await hooks().humanConsent(scope)).toEqual(before)
+  expect(before).toEqual({master:false,agentShared:true})
+ })
+ it('skips local-only folders and non-agent entries, like the engine',async()=>{
+  setAgentSyncDefault(scope,false)
+  for(const slug of ['muse','historian-abc','xyra-standin-wechat','general-assistant']){agent(slug);writeFileSync(join(home,'agents',slug,'.cloudsync-accounts.json'),JSON.stringify({accounts:{[scope]:{enabled:true,shared:true,revision:1}}}))}
+  writeFileSync(join(home,'agents','notes.txt'),'x')
+  expect(await hooks().humanConsent(scope)).toEqual({master:false,agentShared:false}) // a retired built-in is not listed by the engine either (Codex review)
+ })
+ it('unreadable: the master file always throws; an agent file throws unless the master already says on',async()=>{
+  agent('xyra');agent('writer')
+  writeFileSync(join(home,'agents','writer','.cloudsync-accounts.json'),'{not json')
+  await expect(hooks().humanConsent(scope)).rejects.toThrow('consent_unreadable') // master never set: writer could be the one that consents
+  setAgentSyncDefault(scope,false)
+  await expect(hooks().humanConsent(scope)).rejects.toThrow('consent_unreadable')
+  setAgentSyncDefault(scope,true)
+  expect(await hooks().humanConsent(scope)).toEqual({master:true,agentShared:true}) // the default agent already consents
+  setAgentSyncDefault(scope,false) // (before the bad file: the engine's "off" rewrites truthy entries)
+  writeFileSync(join(home,'agents','writer','.cloudsync-accounts.json'),JSON.stringify({accounts:{[scope]:{enabled:'yes'}}}))
+  await expect(hooks().humanConsent(scope)).rejects.toThrow('consent_unreadable') // wrong shape counts as unreadable
+  writeFileSync(join(home,'agents','.cloudsync-default.json'),'')
+  await expect(hooks().humanConsent(scope)).rejects.toThrow('consent_unreadable') // zero bytes is not "never set"
+  writeFileSync(join(home,'agents','.cloudsync-default.json'),JSON.stringify({accounts:{[scope]:{enabled:1}}}))
+  await expect(hooks().humanConsent(scope)).rejects.toThrow('consent_unreadable')
+  for(const bad of ['default','',scope.toUpperCase()])await expect(hooks().humanConsent(bad)).rejects.toThrow('invalid_scope')
+ })
+
+ const cal=(rows:Array<{id:string;cells?:Record<string,unknown>;body?:string}>,columns=['n','t'])=>({version:2,name:'Calendar',columns:columns.map(id=>({id,name:id,type:'text'})),rows})
+ const calFile=()=>join(home,'human','CALENDAR.db')
+ const put=(file:string,db:unknown)=>{mkdirSync(join(file,'..'),{recursive:true});writeFileSync(file,JSON.stringify(db))}
+ const read=(file:string)=>JSON.parse(readFileSync(file,'utf8'))
+ const cell=(row:string,column:string,ours:unknown,result:unknown):HumanLost=>({kind:'cell',row,column,reason:'conflict',
+  ours:ours===undefined?{present:false}:{present:true,value:ours},result:result===undefined?{present:false}:{present:true,value:result}})
+ it('puts back only the cells the merge replaced, leaves rows added since on both sides alone, never deletes a row (D8)',async()=>{
+  put(calFile(),cal([{id:'a',cells:{n:'cloud title',t:'9:00'}},{id:'d',cells:{n:'from the web'}},{id:'e',cells:{n:'added here'}}]))
+  const r=await recoverHumanRows(home,()=>account,{path:'human/CALENDAR.db',account,lost:[cell('a','n','my title','cloud title')]})
+  expect(r).toEqual({restored:1,skipped:0})
+  const db=read(calFile())
+  expect(db.rows.map((x:any)=>x.id)).toEqual(['a','d','e'])
+  expect(db.rows[0].cells).toEqual({n:'my title',t:'9:00'})
+ })
+ it('skips a cell that changed after the merge, a row deleted since, a column deleted since, and whole-row entries',async()=>{
+  put(calFile(),cal([{id:'a',cells:{n:'edited again',t:'9:00'}},{id:'b',cells:{n:'x',t:'cloud t'}}],['n']))
+  const before=readFileSync(calFile(),'utf8')
+  const r=await recoverHumanRows(home,()=>account,{path:'human/CALENDAR.db',lost:[
+   cell('a','n','mine','cloud title'), // changed since
+   cell('gone','n','mine','cloud'),     // row deleted since: not brought back
+   cell('b','t','mine','cloud t'),      // column t deleted since
+   {kind:'row',row:'z',column:null,ours:{present:false},result:{present:true,value:{n:'kept'}},reason:'conflict',oursIntent:'deleted'},
+  ]})
+  expect(r).toEqual({restored:0,skipped:4})
+  expect(readFileSync(calFile(),'utf8')).toBe(before) // nothing to put back: the file is not rewritten
+  expect(read(calFile()).rows.map((x:any)=>x.id)).toEqual(['a','b'])
+ })
+ it('a cell the merge filled in is cleared again; row keys (body) go back too; id and cells are never touched',async()=>{
+  put(calFile(),cal([{id:'a',cells:{n:'t',t:'cloud time'},body:'cloud body'}]))
+  const r=await recoverHumanRows(home,()=>account,{path:'human/CALENDAR.db',lost:[
+   cell('a','t',undefined,'cloud time'),
+   {kind:'field',row:'a',column:'body',ours:{present:true,value:'my body'},result:{present:true,value:'cloud body'},reason:'conflict'},
+   {kind:'field',row:'a',column:'id',ours:{present:true,value:'b'},result:{present:true,value:'a'},reason:'conflict'},
+  ]})
+  expect(r).toEqual({restored:2,skipped:1})
+  expect(read(calFile()).rows).toEqual([{id:'a',cells:{n:'t'},body:'my body'}])
+ })
+ it('values compare by content, not key order; null and missing are the same',async()=>{
+  put(calFile(),cal([{id:'a',cells:{n:{b:1,a:2},t:null}}]))
+  const r=await recoverHumanRows(home,()=>account,{path:'human/CALENDAR.db',lost:[cell('a','n','mine',{a:2,b:1}),cell('a','t','x',undefined)]})
+  expect(r).toEqual({restored:2,skipped:0})
+  expect(read(calFile()).rows[0].cells).toEqual({n:'mine',t:'x'})
+ })
+ it('settings go back to the current account partition; another account, no account, or a path outside human/ is refused',async()=>{
+  const part=join(home,'human','.account-settings',createHash('sha256').update(account).digest('hex').slice(0,32),'calendar.db')
+  put(part,cal([{id:'s',cells:{n:'cloud'}}]))
+  expect(await recoverHumanRows(home,()=>account,{path:'human/Settings/calendar.db',account,lost:[cell('s','n','mine','cloud')]})).toEqual({restored:1,skipped:0})
+  expect(read(part).rows[0].cells.n).toBe('mine')
+  expect(existsSync(join(home,'human','Settings'))).toBe(false) // not the flat legacy folder
+  await expect(recoverHumanRows(home,()=>account,{path:'human/Settings/calendar.db',account:`${origin}::account-b`,lost:[]})).rejects.toThrow('account_changed')
+  await expect(recoverHumanRows(home,()=>null,{path:'human/Settings/calendar.db',lost:[]})).rejects.toThrow('account_changed')
+  for(const path of ['human/MEMORY.md','human/../agents/x/CALENDAR.db','agents/xyra/CALENDAR.db','human/WidgetData/../CALENDAR.db'])
+   await expect(recoverHumanRows(home,()=>account,{path,lost:[]})).rejects.toThrow('unsupported_path')
+  await expect(recoverHumanRows(home,()=>account,{path:'human/CALENDAR.db',lost:[{kind:'cell',row:'a'} as any]})).rejects.toThrow('invalid_lost')
+ })
+ it('a widget data file works the same; a missing file skips everything; an unreadable one throws and is left as is',async()=>{
+  const w=join(home,'human','WidgetData','clock','data.db')
+  put(w,cal([{id:'r',cells:{n:'cloud'}}]))
+  expect(await recoverHumanRows(home,()=>account,{path:'human/WidgetData/clock/data.db',lost:[cell('r','n','mine','cloud')]})).toEqual({restored:1,skipped:0})
+  expect(await recoverHumanRows(home,()=>account,{path:'human/WidgetData/other/data.db',lost:[cell('r','n','mine','cloud')]})).toEqual({restored:0,skipped:1})
+  expect(existsSync(join(home,'human','WidgetData','other'))).toBe(false)
+  mkdirSync(join(home,'human'),{recursive:true});writeFileSync(calFile(),'{broken')
+  await expect(recoverHumanRows(home,()=>account,{path:'human/CALENDAR.db',lost:[cell('a','n','x','y')]})).rejects.toThrow('recover_unreadable')
+  expect(readFileSync(calFile(),'utf8')).toBe('{broken')
+ })
+ it('duplicate row or column ids, inherited property names and already-restored cells (Codex review)',async()=>{
+  put(calFile(),{version:2,name:'Calendar',columns:[{id:'n'},{id:'t'},{id:'t'},{id:'constructor'}],
+   rows:[{id:'a',cells:{n:'cloud'}},{id:'a',cells:{n:'cloud'}},{id:'b',cells:{n:'mine',t:'x'}},{id:'c',cells:{}}]})
+  const before=readFileSync(calFile(),'utf8')
+  expect(await recoverHumanRows(home,()=>account,{path:'human/CALENDAR.db',lost:[
+   cell('a','n','mine','cloud'),  // two rows called a: which one?
+   cell('b','t','y','x'),         // two columns called t
+   cell('b','n','mine','mine'),   // the merge wrote what this computer had: nothing to put back, no rewrite
+  ]})).toEqual({restored:0,skipped:3})
+  expect(readFileSync(calFile(),'utf8')).toBe(before) // not rewritten
+  expect(await recoverHumanRows(home,()=>account,{path:'human/CALENDAR.db',lost:[cell('c','constructor','mine',undefined)]})).toEqual({restored:1,skipped:0})
+  expect(read(calFile()).rows[3].cells).toEqual({constructor:'mine'})
+ })
+ it('no human/ folder yet: everything is skipped and nothing is created',async()=>{
+  expect(await recoverHumanRows(home,()=>account,{path:'human/CALENDAR.db',lost:[cell('a','n','mine','cloud')]})).toEqual({restored:0,skipped:1})
+  expect(existsSync(join(home,'human'))).toBe(false)
+ })
+ it('writes under the human/ lock: a held lock refuses and leaves the file as it was',async()=>{
+  put(calFile(),cal([{id:'a',cells:{n:'cloud'}}]))
+  writeFileSync(join(home,'human','.memory.lock'),'busy')
+  await expect(recoverHumanRows(home,()=>account,{path:'human/CALENDAR.db',lost:[cell('a','n','mine','cloud')]})).rejects.toThrow('locked')
+  expect(read(calFile()).rows[0].cells.n).toBe('cloud')
+ })
+ it('a cell merge of human/CALENDAR.db hands its details (conflicts, baseDropped) to the caller; text merges have none',()=>{
+  const base=cal([{id:'a',cells:{n:'base'}}]),ours=cal([{id:'a',cells:{n:'mine'}}]),theirs=cal([{id:'a',cells:{n:'cloud'}}])
+  const r=mergeSyncContent('human/CALENDAR.db',JSON.stringify(ours),JSON.stringify(base),JSON.stringify(theirs),home)!
+  expect(r.details).toBeDefined()
+  expect(r.details!.conflicts.length).toBeGreaterThan(0)
+  expect(r.details!.baseDropped).toBeNull()
+  expect(mergeSyncContent('human/HUMAN.md','a\n','a\n','a\nb\n',home)?.details).toBeUndefined()
+ })
+ it('widget purge intents: none yet is [], the engine file reads back, a broken one throws',async()=>{
+  expect(await hooks().widgetPurgeIntents()).toEqual([])
+  mkdirSync(join(home,'human'),{recursive:true})
+  writeFileSync(join(home,'human',WIDGET_PURGE_INTENTS),serializeWidgetPurgeIntents([{id:'WidgetData/clock',at:5}]))
+  expect(await hooks().widgetPurgeIntents()).toEqual([{id:'WidgetData/clock',at:5}])
+  writeFileSync(join(home,'human',WIDGET_PURGE_INTENTS),'')
+  await expect(hooks().widgetPurgeIntents()).rejects.toThrow('widget_intents_unreadable')
  })
 })
