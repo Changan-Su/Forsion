@@ -55,7 +55,7 @@ describe('startRun client tag', () => {
   it('移动端只报原生卡能力:不报 HTML 卡库与小组件，也不发 app 卡目录(#1085)', async () => {
     vi.stubGlobal('window', { tangu: { mobile: true } })
     const body = await sentBody()
-    expect(body.client_capabilities).toEqual(['marketplace-cards.v2', 'intelligent-ui.v1', 'intelligent-ui.v2'])
+    expect(body.client_capabilities).toEqual(['marketplace-cards.v2', ...uiRendererCapabilities('mobile')])
     expect(body).not.toHaveProperty('ui_cards')
   })
 

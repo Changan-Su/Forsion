@@ -16,6 +16,8 @@ import type { ClientPlatform } from './platform'
 
 /** intelligent-ui-data.v1(#1088):原生图表 / 时间线 / 滑块,同一份 IntelligentUi 画,三端都报。 */
 export const NATIVE_UI_CAPABILITIES = ['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-data.v1'] as const
+/** #1087 三端都支持原生文档与续问状态。形式选择仍按各端实际可用的工具做，手机不开 HTML。 */
+export const ANSWER_FORM_CAPABILITY = 'intelligent-ui-form.v1'
 export const IUI_LIBS_CAPABILITY = 'intelligent-ui-libs.v1'
 export const IUI_RECEIPTS_CAPABILITY = 'intelligent-ui-receipts.v1'
 export const WIDGET_CAPABILITY = 'widget.v1'
@@ -28,6 +30,7 @@ export function uiRendererCapabilities(platform: ClientPlatform): string[] {
     ...NATIVE_UI_CAPABILITIES,
     ...(platform !== 'mobile' ? [IUI_LIBS_CAPABILITY, IUI_RECEIPTS_CAPABILITY] : []),
     ...(platform === 'desktop' ? [WIDGET_CAPABILITY, INTELLIGENT_UI_ACTIONS_CAPABILITY] : []),
+    ANSWER_FORM_CAPABILITY,
   ]
 }
 
