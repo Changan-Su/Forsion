@@ -14,7 +14,7 @@
  * 负对照:删掉收尾处 `nudgeRestore` 那段 → ① ③ ③b 红;把 turnMsg 改回见 outputItems 就推 → ④ 红。
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -271,4 +271,45 @@ describe('finish nudges: the model writes nothing after the nudge → finish as 
     const msgs = seedOf(r.runId).getMessages();
     expect(msgs[msgs.length - 1]).toMatchObject({ role: 'assistant', content: MORE });
   });
+});
+
+it('limits successful-read nudges to the next payload, without persisting them', async () => {
+  const read = () => callTool('list_dir', { path: home });
+  script = [read(), read(), read(), callTool('list_dir', { path: '.' }), say('Finished.')];
+  const n = await runToEnd('List this folder', {}, undefined, { execMode: 'host' });
+  expect(n.status).toBe('done');
+  const tag = 'same read succeeded';
+  expect(seen.map(m => hasNotice(m, tag))).toEqual([false, false, false, true, false]);
+  await expectCleanNextRun(tag, 'Finished.');
+});
+
+it('defers a detour before dispatch after opening the requested note and permits a justified retry', async () => {
+  const note = join(home, 'Atlas.md');
+  writeFileSync(note, '# Images');
+  const external = join(home, '..', 'absent-' + runSeq, 'example.md');
+  const outside = () => callTool('read_file', { path: external });
+  script = [
+    callTool('read_file', { path: note }), callTool('list_dir', { path: home }),
+    callTool('list_dir', { path: '.' }), outside(), outside(), say('Done.'),
+  ];
+  const n = await runToEnd('[[' + note + '|Atlas]]\n排成并排分栏', {}, undefined, { execMode: 'host' });
+  expect(n.status).toBe('done');
+  expect(hasNotice(seen[4], 'outside the note workspace')).toBe(true);
+  expect(hasNotice(seen[5], 'file not found')).toBe(true);
+});
+
+it('dispatches native column edits through the ordinary host approval and write path', async () => {
+  const note = join(home, 'Atlas.md');
+  writeFileSync(note, '# Atlas\n\nNorth\n\nSouth\n');
+  script = [
+    callTool('read_file', { path: note }),
+    callTool('multi_edit', { path: note, edits: [], note_columns: ['3,5'] }),
+    say('Done.'),
+  ];
+  const n = await runToEnd('[[' + note + '|Atlas]]\n排成并排分栏', {}, undefined, { execMode: 'host', approvalMode: 'full-auto' });
+  expect(n.status).toBe('done');
+  expect(hasNotice(seen[2], 'applied 2 edit')).toBe(true);
+  const updated = readFileSync(note, 'utf8');
+  expect(updated).toContain('amadeus_layout: ');
+  expect(updated).toMatch(/North[\s\S]*South/);
 });

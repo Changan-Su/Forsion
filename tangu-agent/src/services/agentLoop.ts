@@ -43,7 +43,10 @@ import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { noteMuseUsage } from './museTelemetry.js';
 import { publish, drain, cleanup, subscribe } from './eventBus.js';
 import { makeUiSettingsUpdater } from './uiAck.js';
-import { gateToolCall, requestApproval, normalizeApprovalMode, USER_REJECT_REASON, setApprovalTray, setRunApprovalCap, type ApprovalDecision, type ApprovalMode } from './approvals.js';
+import { changedColumnPlan, ColumnRead } from '../tools/noteColumns.js';
+import { resolvePath } from '../tools/hostExec.js';
+import { TaskProgressGuard } from './taskProgressGuard.js';
+import { isKnownSafeBash, gateToolCall, requestApproval, normalizeApprovalMode, USER_REJECT_REASON, setApprovalTray, setRunApprovalCap, type ApprovalDecision, type ApprovalMode } from './approvals.js';
 import { PARKED_USER_REJECT_REASON } from '../contracts/toolRejection.js';
 import { takeRunThinking } from './sessionSettings.js';
 import { registerLiveRun, unregisterLiveRun, type RunStatus } from './runStatus.js';
@@ -2242,6 +2245,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   // custom/MCP 工具整体跳过;run 级冻结——批准退出后下一轮 run 才拿到完整工具集。
   const planMode = !!agentConfig.planMode && profile.capabilities.hostExec && ps.planMode;
 
+  const progressFor = (message: string) => new TaskProgressGuard(
+    execMode === 'host' && !planMode && !input.background && !automationDraft ? message : '', cwd, pinnedLocalRoot);
+  let columns = new ColumnRead();
+  let taskProgress = progressFor(String(input.message || ''));
+
   // —— Lifecycle Hooks 派发上下文（host-only；云端因 hostExec:false 在 runHooks 顶部即空判定，绝不 spawn）——
   let runHostSandbox: ToolContext['hostSandbox'];
   const hookCtx = (signal = ac.signal): HookRunContext => ({ profile, execMode, cwd, sessionId, runId, agentSlug: activeAgentSlug, signal, hostSandbox: runHostSandbox, disableHooks: automationDraft });
@@ -3620,6 +3628,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           visualAsked = msgs.some(m => sketchTurnSignalFor(String(m.content || ''), visualsPref, nativeUiEnabled, computedUiEnabled, sketchEnabled, formGates.data)?.kind === 'explicit');
         }
       }
+      if (firstUser >= 0) columns = new ColumnRead();
+      if (firstUser >= 0) taskProgress = progressFor(msgs.filter(m => !m.machine).map(m => m.content).join('\n'));
       toolFailureGuard.reset(); repeatedToolFailure = false; windowRecoveryExhausted = false;
       finalRedoUsed = false; finalRedoPending = false; finalRedoProse = '';
       const finalizedId = currentAssistantId;
@@ -3906,6 +3916,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         toolMessage: { role: 'tool', content: msg, tool_call_id: call.id } as ChatMessage,
       };
     };
+    const changedPlan = 'Error: Prepared column edits changed. File unchanged. Read the note and prepare a new preview.';
+    const columnErrors = new WeakMap<ToolCall, string>();
     const executeOneToolCall = async (call: ToolCall, parallelGroup?: string, ptc?: { parentCallId: string; signal: AbortSignal }): Promise<ExecutedToolCall> => {
       (ptc?.signal ?? ac.signal).throwIfAborted();
       const startedAt = Date.now();
@@ -3942,6 +3954,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         : call;
       const preCtxText = hookContextText(preV); // PreToolUse 注入的上下文 → 拼进本工具结果尾部（保序）
 
+      if (changedColumnPlan(call, effCall)) return mkRejected(call, startedAt, parallelGroup, changedPlan);
+      const columnError = columnErrors.get(call);
+      if (columnError) return mkRejected(call, startedAt, parallelGroup, columnError);
+      const scopeHint = !ptc && !preV.updatedInput && taskProgress.before(effCall);
+      if (scopeHint) return mkRejected(effCall, startedAt, parallelGroup, scopeHint);
       const redirected = macAppShellRoute(effCall, toolCtx);
       if (redirected) return mkRejected(effCall, startedAt, parallelGroup, redirected, ptc?.parentCallId);
 
@@ -4020,6 +4037,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 放行之后的执行段:执行 → 封顶 → tool_result → PostToolUse。常规调用与「挂起后被批准」的调用共用这一条路。
     // writeProtect:闸门按 known-safe 放行的 git 读命令(没人看过卡)→ 这一次在写拒绝 profile 里跑(G5 方案 B,macOS、宿主沙箱关)。
     const runApprovedCall = async (call: ToolCall, execCall: ToolCall, startedAt: number, parallelGroup: string | undefined, preCtxText: string, writeProtect?: boolean, ptc?: { parentCallId: string; signal: AbortSignal }, approvedTurn?: string | null, expectSite?: string): Promise<ExecutedToolCall> => {
+      if (changedColumnPlan(call, execCall)) return mkRejected(call, startedAt, parallelGroup, changedPlan);
       (ptc?.signal ?? ac.signal).throwIfAborted();
       // 意图先落盘(E2):执行前把「已开始」写进这一行 —— 崩在执行中,下次回放说「结局不明,先核对」,而不是「没跑过」。
       // 只读程序里嵌套的调用(ptc)不在 allToolCalls 里,不记。
@@ -4035,7 +4053,16 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       const currentApproval = approvedTurn === undefined || approvedTurn === turn;
       const userTurnSignal = currentApproval ? (turn ? scope.lifetime.signal : undefined) : AbortSignal.abort();
       const executionContext = { ...toolCtx, userTurnId: currentApproval ? turn : undefined, userTurnSignal, userConfirmedCall: !!turn && turn === approvedTurn, ...(execCall.function.name === 'web_search' ? { modelId: searchModelId } : {}), toolCallId: call.id, expectSite, ...(writeProtect ? { writeProtectShell: true } : {}), ...(ptc ? { ptcRead: true, signal: ptc.signal } : handoffAllowed() ? { steerHandoff } : {}) };
-      const result = await executeTool(execCall, executionContext);
+      // Shorter defaults only for trusted, single-command probes, after approval and argument rewrites.
+      const command = !ptc && taskProgress.editingNote && execCall.function.name === 'run_bash'
+        ? safeParse(execCall.function.arguments)?.command : undefined;
+      const probeMs = typeof command === 'string' && /^(ls|grep|rg)\s/.test(command) && isKnownSafeBash(command, cwd)
+        ? (command.startsWith('ls') ? 5_000 : 10_000) : undefined;
+      const result = await executeTool(execCall, {
+        ...executionContext,
+        ...probeMs ? { shellProbeTimeoutMs: probeMs } : {},
+        ...!ptc && execCall.function.name === 'read_file' ? { onNoteRead: columns.remember.bind(columns) } : {},
+      });
       if (result.metadata?.credentialReadDenied === true) amadeusWorkRejected = true;
       if (result.isError && !amadeusWork &&
           (scopeAmadeusWork(execCall, executionContext).amadeusWorkAccess ||
@@ -4448,7 +4475,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // 不落库不上屏的 user 消息(同 NO_VISION_NOTE),本 run 之后的调用都看得见。第 0 轮已由开头的 runtime_context 报过。
       if (iteration > 0 && execMode === 'host') {
         const fileChanges = await fileChangeSection({ sessionId, cwd, runId }, 'mid-run');
-        if (fileChanges) workingMessages.push({ role: 'user', content: wrapMidRunFileChanges(fileChanges) } as ChatMessage);
+        if (fileChanges) {
+          // The user or a shell command may have changed the target. Allow fresh verification.
+          taskProgress = progressFor('');
+          workingMessages.push({ role: 'user', content: wrapMidRunFileChanges(fileChanges) } as ChatMessage);
+        }
       }
 
       // 每轮前复查配额（多轮 run 可能远超首轮预估）
@@ -4516,6 +4547,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           void publish(runId, 'status', { phase: 'llm_network_back', since, waitedMs, stage, iteration });
         },
       });
+      const progressHint = taskProgress.notice;
       // attachments 恒传空:图片已由 hydrateHistory 物化进最新 user 消息的 parts(每轮字节一致,
       // 缓存稳定且多轮可见;旧链路只在第 0 轮注入,前缀分叉还会让模型第 1 轮起丢图)。
       // 有界重试 + 接 run signal:build-payload 是一次真实上传(带图时 body 数 MB),此前在下面的
@@ -4526,7 +4558,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         apiModelId,
         // 末轮追加「本轮无工具」说明(副本,不落 workingMessages);首轮即末轮用短版。
         // 重做收尾时仍只发**一条**说明:原末轮说明 + 「上一发写成了正文、已丢弃、只写纯文字」后缀(tools 照旧不发)。
-        messages: withHtmlCardName(lastIter ? [...workingMessages, finalNoteWithRedo(windowRecoveryExhausted ? WINDOW_RECOVERY_FINAL_NOTE : repeatedToolFailure ? TOOL_FAILURE_FINAL_NOTE : finalTurnNoteFor(iteration))] : workingMessages),
+        messages: withHtmlCardName(lastIter ? [...workingMessages, finalNoteWithRedo(windowRecoveryExhausted ? WINDOW_RECOVERY_FINAL_NOTE : repeatedToolFailure ? TOOL_FAILURE_FINAL_NOTE : finalTurnNoteFor(iteration))]
+          : progressHint ? [...workingMessages, { role: 'user', content: progressHint } as ChatMessage] : workingMessages),
         projectSource: appId,
         client: clientTag,
         temperature: 0.7,
@@ -5487,7 +5520,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       glueJoint = null; // 续写那一发直接去调工具了:工具卡已经隔开,后面的正文照常另起一段
 
       workingMessages.push(assistantTurnOf(res, res.content || '', res.toolCalls));
-      persistToolCallsAtCurrentOffset(res.toolCalls);
+      // Preserve native provider items and compact model history. All approval, UI and execution
+      // paths use the same exact diff, never a request to regenerate it after the user has approved.
+      const executionCalls = execMode === 'host' ? res.toolCalls.map(call =>
+        columns.expand(call, p => resolvePath(toolCtx, p), columnErrors)) : res.toolCalls;
+      persistToolCallsAtCurrentOffset(executionCalls);
       usedTools = true; // 到达本行说明这一轮在调工具并继续循环;若后续顶到 lastIter 即为真·循环耗尽
       // 意图先落盘(E2):这批调用执行之前先把这一段(含每个调用的 pending 记录)写进库。
       if (progressOn) {
@@ -5497,7 +5534,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         await requestProgress();
       }
 
-      const toolResults = await executeToolCallsInOrder(res.toolCalls);
+      const toolResults = await executeToolCallsInOrder(executionCalls);
       // 工具(view_image)读到的图片 → 物化成一条 user 图像消息追加到尾部,下一轮模型即可"看见"。
       // 仅 in-memory(不落库):本 run 内多轮可见即可,避免历史每轮重发多 MB base64(对齐附件物化纪律)。
       if (pendingToolImages.length) {
@@ -5540,6 +5577,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // A fresh model turn follows the first refusal. If it tries the exhausted window again, finish in text.
       // A mixed batch can still have unrelated work. Only executor metadata can trigger this boundary.
       windowRecoveryExhausted = toolResults.length > 0 && toolResults.every(r => r.isError && r.metadata?.computerUseRecoveryExhausted === true);
+      taskProgress.record(res.toolCalls, toolResults);
       repeatedToolFailure = toolFailureGuard.record(res.toolCalls, toolResults);
       if (repeatedToolFailure) {
         judgeSignals.push(toolLoopSignal(res.toolCalls.map((c) => c.function.name)));
