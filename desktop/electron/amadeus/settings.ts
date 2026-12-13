@@ -344,6 +344,46 @@ export function bumpSyncOwnershipHumanGeneration(accountId: string): Promise<num
   return work
 }
 
+/**
+ * G1 cutover commit (legacyCutoverHost.commit): human → 'content', humanGeneration + 1, mirror → 'off' (written explicitly)
+ * and cutoverTxId = txId, all in ONE config write through the write queue. Idempotent on the marker written by that same rename:
+ * the disk already carrying cutoverTxId === txId answers with its stored generation and writes nothing.
+ * Another txId on disk → legacy-cutover-tx-conflict. CAS: the disk generation must still be expectedGeneration
+ * (else generation_conflict). Strict read; unreadable / malformed throws without writing. Not the current account → account_changed.
+ */
+export function commitLegacyCutoverOwnership(
+  accountId: string,
+  txId: string,
+  opts: { expectedGeneration: number; entryRoots: readonly string[] },
+): Promise<number> {
+  const work = writes.then(async () => {
+    if (!accountId || currentCloudAccountId() !== accountId) throw new Error('account_changed')
+    if (typeof txId !== 'string' || !txId) throw new Error('legacy-cutover-invalid-tx')
+    const disk = await storedConfigStrict()
+    const key = cloudAccountNamespace(accountId)
+    const accounts = strictCloudAccounts(disk)
+    const account: CloudAccountConfig = { ...accounts[key] }
+    const stored = storedOwnership(account)
+    if (stored?.cutoverTxId === txId) {
+      if (stored.human !== 'content' || stored.mirror !== 'off' || !stored.humanGeneration) throw new Error('legacy-cutover-marker-inconsistent')
+      return stored.humanGeneration
+    }
+    if (stored?.cutoverTxId !== undefined) throw new Error('legacy-cutover-tx-conflict')
+    const cur = contentSyncOwnedStrict(accountId)
+      ? legacySyncOwnership(legacyEntryRoots(disk, account), stored)
+      : stored ?? defaultSyncOwnership()
+    if ((cur.humanGeneration ?? 0) !== opts.expectedGeneration) throw new Error('generation_conflict')
+    if (opts.entryRoots.some((r) => typeof r !== 'string' || !path.isAbsolute(r))) throw new Error('invalid syncOwnershipV2')
+    const entryRoots = [...new Set([...cur.entryRoots, ...opts.entryRoots.map(canonRoot)])]
+    const generation = (cur.humanGeneration ?? 0) + 1
+    account.syncOwnershipV2 = { ...cur, entryRoots, human: 'content', mirror: 'off', humanGeneration: generation, cutoverTxId: txId }
+    await writeStored({ ...disk, cloudAccounts: { ...accounts, [key]: account } })
+    return generation
+  })
+  writes = work.then(() => {}, () => {})
+  return work
+}
+
 /** P-15: CAS 只改当前账号的退役位。严格读盘，保留未归一化的其他字段。 */
 export function patchSyncOwnershipMirrorRetired(
   accountId: string,

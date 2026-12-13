@@ -1,0 +1,382 @@
+/**
+ * G1 legacy cutover host: the Genesis side of the human/ handover for one cutover transaction (txId).
+ *
+ * - reserve / begin: reserve the transaction's roots in registry Q (origin.root + cutover.initial.root), persist a durable
+ *   handover record beside Q (`handover/<txId>.json`, tmp + fsync + rename), then (begin) ask Tangu to flip the owner bit
+ *   (POST /agent/sync/human-handover {txId, waitMs: 0}).
+ * - drain: re-call the same route until Tangu reports drained; each answer is persisted. `uncertain` / `widened` are kept
+ *   verbatim (widened:true = all of human/ is at risk).
+ * - commit: refused unless the record says drained. One config write (settings.commitLegacyCutoverOwnership) bumps the
+ *   human generation, writes mirror:'off' explicitly and the cutoverTxId marker; then Tangu /commit with that generation.
+ *   A retry answers from the marker (same generation), so a crash between the config write and the record update resumes.
+ * - exitProof: built from the raw disk (readSyncOwnershipDisk), never from ownership.get(). current() is synchronous and
+ *   returns null once anything it was built from may have moved (Q, record, config) or while a publish is in flight.
+ *
+ * Fail closed throughout: a missing / unreadable record, Q or config is an error, never an empty result.
+ */
+import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs'
+import { createHash, randomBytes } from 'node:crypto'
+import path from 'node:path'
+import { legacyCutoverRootsPath, readLegacyCutoverRoots, reserveLegacyCutoverRoots } from './legacyCutoverRoots'
+import { canonRoot, contentSyncOwnedStrict } from './legacySyncOwnership'
+import { publishSyncRootConfig, syncRootRevision } from './syncRootAdmission'
+import { commitLegacyCutoverOwnership, readSyncOwnershipDisk, type SyncOwnershipDisk } from './amadeus/settings'
+
+// ---- ExitProof shape: must match Extend src/desktop/sync/cutoverArchive.ts (ExitPermit / ExitProof) ----
+export interface TransactionIdentity {
+  txId: string
+  accountHash: string
+  deviceId: string
+  accountEpoch: string
+}
+export interface ExitPermit extends TransactionIdentity {
+  hostRevision: number
+  receiptHash: string
+}
+export interface ExitProof extends ExitPermit {
+  current(): ExitPermit | null
+  writersStopped: true
+  ownership: 'unclaimed' | 'release-settled' | {
+    drained: true
+    owner: 'content'
+    disk: { human: 'content'; mirror: 'off'; humanGeneration: number }
+    committedGeneration: number
+    masksPreserved: true
+  }
+}
+
+/** Injected Tangu engine caller (local engine HTTP). Resolve with the HTTP status and parsed JSON body; reject on transport failure. */
+export type TanguCaller = (req: { method: 'POST' | 'GET'; path: string; body?: unknown; timeoutMs?: number }) => Promise<{ status: number; body: unknown }>
+
+/** What begin needs besides txId / account: the rest of the transaction identity and the roots to reserve. */
+export interface LegacyCutoverBeginInput {
+  accountHash: string
+  deviceId: string
+  accountEpoch: string
+  origin: { root?: string }
+  cutover?: { initial?: { root?: string } }
+}
+
+export type LegacyCutoverState = 'reserved' | 'begun' | 'drain-unconfirmed' | 'drained' | 'committed'
+export interface LegacyCutoverRecord {
+  version: 1
+  identity: TransactionIdentity
+  account: string
+  /** Canonical roots reserved in Q for this txId (sorted). */
+  roots: string[]
+  state: LegacyCutoverState
+  /** Last Tangu handover state as reported (intent | owner-flipped | drain-unconfirmed | drained | committed). */
+  engineState?: string
+  /** Verbatim from Tangu. widened:true ⇒ contains 'human/' (whole human/ at risk; never compare exact paths). */
+  uncertain: string[]
+  widened: boolean
+  drainAttempts: number
+  /** Raw disk humanGeneration (0 = none) observed when Tangu reported drained: the commit CAS base. */
+  expectedGeneration?: number
+  committedGeneration?: number
+  updatedAt: string
+}
+
+export interface LegacyCutoverHostOptions {
+  call: TanguCaller
+  /** Registry Q file; the handover records live beside it in `handover/`. */
+  rootsFile?: string
+  /** Engine waitMs per drain call (Tangu caps it at 120 s). */
+  drainWaitMs?: number
+  /** Drain calls before giving up with state drain-unconfirmed (the record stays resumable). */
+  maxDrainAttempts?: number
+  now?: () => Date
+}
+
+export interface LegacyCutoverHost {
+  reserve(txId: string, account: string, input: LegacyCutoverBeginInput): Promise<LegacyCutoverRecord>
+  begin(txId: string, account: string, input: LegacyCutoverBeginInput): Promise<LegacyCutoverRecord>
+  drain(txId: string): Promise<LegacyCutoverRecord>
+  commit(txId: string): Promise<number>
+  read(txId: string): Promise<{ record: LegacyCutoverRecord; disk: SyncOwnershipDisk }>
+  exitProof(txId: string): Promise<ExitProof>
+  /** In-memory host revision: bumped on every Q, record or config change made through this host. */
+  revision(): number
+}
+
+export const LEGACY_CUTOVER_DRAIN_WAIT_MS = 30_000
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const HEX64 = /^[0-9a-f]{64}$/
+const STATES: readonly LegacyCutoverState[] = ['reserved', 'begun', 'drain-unconfirmed', 'drained', 'committed']
+const ENGINE_STATES = ['intent', 'owner-flipped', 'drain-unconfirmed', 'drained', 'committed']
+const RECORD_UNREADABLE = 'legacy-cutover-record-unreadable'
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+const isStrArr = (v: unknown): v is string[] => Array.isArray(v) && v.every((s) => typeof s === 'string')
+const sameIdentity = (a: TransactionIdentity, b: TransactionIdentity) =>
+  a.txId === b.txId && a.accountHash === b.accountHash && a.deviceId === b.deviceId && a.accountEpoch === b.accountEpoch
+
+const stableJson = (v: unknown): string => {
+  if (Array.isArray(v)) return `[${v.map(stableJson).join(',')}]`
+  if (v && typeof v === 'object') return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stableJson((v as Record<string, unknown>)[k])}`).join(',')}}`
+  return JSON.stringify(v ?? null)
+}
+
+function parseRecord(raw: string, txId: string): LegacyCutoverRecord {
+  let v: unknown
+  try { v = JSON.parse(raw) } catch { throw new Error(RECORD_UNREADABLE) }
+  if (!isRecord(v) || v.version !== 1 || !isRecord(v.identity) || typeof v.account !== 'string' || !v.account
+    || !isStrArr(v.roots) || !v.roots.length || !STATES.includes(v.state as LegacyCutoverState)
+    || !isStrArr(v.uncertain) || typeof v.widened !== 'boolean' || !Number.isSafeInteger(v.drainAttempts)) throw new Error(RECORD_UNREADABLE)
+  const id = v.identity
+  if (id.txId !== txId || typeof id.accountHash !== 'string' || typeof id.deviceId !== 'string' || typeof id.accountEpoch !== 'string') throw new Error(RECORD_UNREADABLE)
+  for (const k of ['expectedGeneration', 'committedGeneration'] as const) {
+    if (v[k] !== undefined && (!Number.isSafeInteger(v[k]) || (v[k] as number) < 0)) throw new Error(RECORD_UNREADABLE)
+  }
+  if (v.state === 'committed' && !((v.committedGeneration as number) >= 1)) throw new Error(RECORD_UNREADABLE)
+  if (v.state === 'drained' && v.expectedGeneration === undefined) throw new Error(RECORD_UNREADABLE)
+  return v as unknown as LegacyCutoverRecord
+}
+
+function atomicWrite(file: string, data: string): void {
+  const dir = path.dirname(file)
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const tmp = `${file}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`
+  const fd = openSync(tmp, 'wx', 0o600)
+  try {
+    writeSync(fd, data)
+    fsyncSync(fd)
+  } catch (e) {
+    closeSync(fd)
+    try { unlinkSync(tmp) } catch { /* best effort */ }
+    throw e
+  }
+  closeSync(fd)
+  try { renameSync(tmp, file) } catch (e) {
+    try { unlinkSync(tmp) } catch { /* best effort */ }
+    throw e
+  }
+  try { const d = openSync(dir, 'r'); try { fsyncSync(d) } finally { closeSync(d) } } catch { /* directory fsync unsupported (Windows) */ }
+}
+
+/** Roots the transaction reserves: origin.root and cutover.initial.root (canonical, deduped, sorted). */
+export function legacyCutoverTxRoots(input: LegacyCutoverBeginInput): string[] {
+  const raw = [input.origin?.root, input.cutover?.initial?.root].filter((r): r is string => r !== undefined)
+  if (!raw.length || raw.some((r) => typeof r !== 'string' || !path.isAbsolute(r))) throw new Error('legacy-cutover-invalid-root')
+  return [...new Set(raw.map(canonRoot))].sort()
+}
+
+interface EngineAnswer { state: string; drained: boolean; uncertain: string[]; widened: boolean }
+
+function parseEngineAnswer(res: { status: number; body: unknown }, txId: string): EngineAnswer {
+  const b = res.body
+  if (res.status !== 200) {
+    const code = isRecord(b) ? String(b.detail ?? b.error ?? '') : ''
+    throw new Error(`legacy-cutover-engine-${res.status}${code ? `:${code}` : ''}`)
+  }
+  if (!isRecord(b) || b.ok !== true || b.txId !== txId || !ENGINE_STATES.includes(b.state as string) || typeof b.drained !== 'boolean'
+    || !isStrArr(b.uncertain) || typeof b.widened !== 'boolean') throw new Error('legacy-cutover-engine-malformed')
+  // Contract: widened ⇒ 'human/' is in uncertain. A widened answer without it is not trusted.
+  if (b.widened && !b.uncertain.includes('human/')) throw new Error('legacy-cutover-engine-malformed')
+  if (b.drained !== (b.state === 'drained' || b.state === 'committed')) throw new Error('legacy-cutover-engine-malformed')
+  return { state: b.state as string, drained: b.drained, uncertain: [...b.uncertain], widened: b.widened }
+}
+
+export function createLegacyCutoverHost(opts: LegacyCutoverHostOptions): LegacyCutoverHost {
+  const rootsFile = () => opts.rootsFile ?? legacyCutoverRootsPath()
+  const recordFile = (txId: string) => {
+    if (typeof txId !== 'string' || !UUID.test(txId)) throw new Error('legacy-cutover-invalid-tx')
+    return path.join(path.dirname(rootsFile()), 'handover', `${txId.toLowerCase()}.json`)
+  }
+  const now = () => (opts.now?.() ?? new Date()).toISOString()
+  let revision = 0
+  let publishing = 0
+  const chains = new Map<string, Promise<unknown>>()
+
+  /** Per-txId serial: begin / drain / commit for one transaction never interleave in this process. */
+  const serial = <T>(txId: string, work: () => Promise<T>): Promise<T> => {
+    const prev = chains.get(txId) ?? Promise.resolve()
+    const next = prev.then(work, work)
+    chains.set(txId, next.catch(() => {}))
+    return next
+  }
+
+  /** Every host write: bump the revision before and after, and mark a publish in flight meanwhile. */
+  const publish = async <T>(work: () => Promise<T> | T): Promise<T> => {
+    publishing++
+    revision++
+    try { return await work() } finally { revision++; publishing-- }
+  }
+
+  /** null = no record. Anything else that cannot be read throws (a dangling link is not "no record"). */
+  const readRecord = (txId: string): LegacyCutoverRecord | null => {
+    const file = recordFile(txId)
+    let raw: string
+    try { raw = readFileSync(file, 'utf8') } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        let entry: unknown
+        try { entry = lstatSync(file, { throwIfNoEntry: false }) } catch { throw new Error(RECORD_UNREADABLE) }
+        if (!entry) return null
+      }
+      throw new Error(RECORD_UNREADABLE)
+    }
+    return parseRecord(raw, txId)
+  }
+  const requireRecord = (txId: string): LegacyCutoverRecord => {
+    const r = readRecord(txId)
+    if (!r) throw new Error('legacy-cutover-record-missing')
+    return r
+  }
+  const writeRecord = (rec: LegacyCutoverRecord) =>
+    publish(() => atomicWrite(recordFile(rec.identity.txId), JSON.stringify({ ...rec, updatedAt: now() }, null, 2)))
+      .then(() => requireRecord(rec.identity.txId))
+
+  const handoverCall = (rec: LegacyCutoverRecord, waitMs: number) => opts.call({
+    method: 'POST',
+    path: '/agent/sync/human-handover',
+    body: { txId: rec.identity.txId, expectedAccount: rec.account, waitMs },
+    timeoutMs: waitMs + 15_000,
+  }).then((res) => parseEngineAnswer(res, rec.identity.txId))
+
+  /** Persist an engine answer. drained only from drained === true; uncertain / widened verbatim. */
+  const applyAnswer = async (rec: LegacyCutoverRecord, a: EngineAnswer): Promise<LegacyCutoverRecord> => {
+    const next: LegacyCutoverRecord = { ...rec, engineState: a.state, uncertain: a.uncertain, widened: a.widened }
+    if (a.drained) {
+      const disk = await readSyncOwnershipDisk(rec.account)
+      if (disk.cutoverTxId !== null && disk.cutoverTxId !== rec.identity.txId) throw new Error('legacy-cutover-tx-conflict')
+      next.state = 'drained'
+      // CAS base for commit; a marker already on disk (crash after the config write) keeps the stored base.
+      next.expectedGeneration = disk.cutoverTxId === rec.identity.txId ? (rec.expectedGeneration ?? 0) : (disk.v2?.humanGeneration ?? 0)
+    } else {
+      next.state = a.state === 'intent' ? 'begun' : 'drain-unconfirmed'
+    }
+    return writeRecord(next)
+  }
+
+  const reserveInner = async (txId: string, account: string, input: LegacyCutoverBeginInput): Promise<LegacyCutoverRecord> => {
+    if (typeof txId !== 'string' || !UUID.test(txId)) throw new Error('legacy-cutover-invalid-tx')
+    if (typeof account !== 'string' || !account) throw new Error('invalid-account')
+    const identity: TransactionIdentity = { txId, accountHash: input?.accountHash, deviceId: input?.deviceId, accountEpoch: input?.accountEpoch }
+    if (typeof identity.accountHash !== 'string' || !HEX64.test(identity.accountHash)) throw new Error('legacy-cutover-invalid-identity')
+    if (typeof identity.deviceId !== 'string' || !identity.deviceId) throw new Error('legacy-cutover-invalid-identity')
+    if (typeof identity.accountEpoch !== 'string' || !UUID.test(identity.accountEpoch)) throw new Error('legacy-cutover-invalid-identity')
+    const roots = legacyCutoverTxRoots(input)
+    const existing = readRecord(txId)
+    if (existing && (!sameIdentity(existing.identity, identity) || existing.account !== account
+      || existing.roots.length !== roots.length || existing.roots.some((r, i) => r !== roots[i]))) throw new Error('legacy-cutover-tx-mismatch')
+    // Q first: a root must be masked before anything can claim it. Same txId + same roots = no write.
+    await publish(() => publishSyncRootConfig(() => reserveLegacyCutoverRoots(txId, roots, rootsFile())))
+    if (existing) return existing
+    return writeRecord({ version: 1, identity, account, roots, state: 'reserved', uncertain: [], widened: false, drainAttempts: 0, updatedAt: now() })
+  }
+
+  const host: LegacyCutoverHost = {
+    reserve: (txId, account, input) => serial(txId, () => reserveInner(txId, account, input)),
+
+    begin: (txId, account, input) => serial(txId, async () => {
+      const rec = await reserveInner(txId, account, input)
+      if (rec.state === 'drained' || rec.state === 'committed') return rec
+      // Same txId re-call = drain retry on the engine side; it never rewrites the owner bit.
+      const answer = await handoverCall(rec, 0)
+      const begun = rec.state === 'reserved' ? { ...rec, state: 'begun' as const } : rec
+      return applyAnswer(begun, answer)
+    }),
+
+    drain: (txId) => serial(txId, async () => {
+      let rec = requireRecord(txId)
+      if (rec.state === 'reserved') throw new Error('legacy-cutover-not-begun')
+      const max = Math.max(1, opts.maxDrainAttempts ?? 4)
+      for (let i = 0; i < max && rec.state !== 'drained' && rec.state !== 'committed'; i++) {
+        const answer = await handoverCall(rec, opts.drainWaitMs ?? LEGACY_CUTOVER_DRAIN_WAIT_MS)
+        rec = await applyAnswer({ ...rec, drainAttempts: rec.drainAttempts + 1 }, answer)
+      }
+      return rec
+    }),
+
+    commit: (txId) => serial(txId, async () => {
+      const rec = requireRecord(txId)
+      if (rec.state === 'committed') {
+        const disk = await readSyncOwnershipDisk(rec.account)
+        if (disk.cutoverTxId !== txId || disk.v2?.humanGeneration !== rec.committedGeneration) throw new Error('legacy-cutover-disk-diverged')
+        return rec.committedGeneration as number
+      }
+      if (rec.state !== 'drained' || rec.expectedGeneration === undefined) throw new Error('legacy-cutover-not-drained')
+      // One config write: bump + mirror:'off' + cutoverTxId. A retry after a crash answers from the marker (no second bump).
+      const generation = await publish(() => commitLegacyCutoverOwnership(rec.account, txId, { expectedGeneration: rec.expectedGeneration as number, entryRoots: rec.roots }))
+      const res = await opts.call({
+        method: 'POST',
+        path: '/agent/sync/human-handover/commit',
+        body: { txId, generation, expectedAccount: rec.account },
+        timeoutMs: 15_000,
+      })
+      if (res.status !== 200) {
+        const b = res.body
+        const code = isRecord(b) ? String(b.detail ?? b.error ?? '') : ''
+        throw new Error(`legacy-cutover-engine-${res.status}${code ? `:${code}` : ''}`)
+      }
+      await writeRecord({ ...rec, state: 'committed', engineState: 'committed', committedGeneration: generation })
+      return generation
+    }),
+
+    read: async (txId) => {
+      const record = requireRecord(txId)
+      return { record, disk: await readSyncOwnershipDisk(record.account) }
+    },
+
+    exitProof: async (txId) => {
+      const start = snapshot(txId)
+      if (!start) throw new Error('legacy-cutover-exit-busy')
+      const rec = requireRecord(txId)
+      const disk = await readSyncOwnershipDisk(rec.account)
+      const q = readLegacyCutoverRoots(rootsFile())
+      const reserved = new Set((q?.roots ?? []).filter((r) => r.txId === txId).map((r) => r.root))
+      if (!rec.roots.every((r) => reserved.has(r))) throw new Error('legacy-cutover-exit-refused:roots-unreserved')
+
+      let ownership: ExitProof['ownership']
+      if (rec.state === 'committed') {
+        const v2 = disk.v2
+        const g = rec.committedGeneration as number
+        if (!v2 || disk.cutoverTxId !== txId || v2.human !== 'content' || v2.mirror !== 'off' || v2.humanGeneration !== g) {
+          throw new Error('legacy-cutover-exit-refused:disk')
+        }
+        ownership = { drained: true, owner: 'content', disk: { human: 'content', mirror: 'off', humanGeneration: g }, committedGeneration: g, masksPreserved: true }
+      } else if (rec.state === 'reserved' && disk.v2 === null && disk.cutoverTxId === null && !disk.legacyEntryRoots.length
+        && !contentSyncOwnedStrict(rec.account)) {
+        ownership = 'unclaimed'
+      } else {
+        // 'release-settled' is out of scope here: never produced. Anything in between is a refusal.
+        throw new Error(`legacy-cutover-exit-refused:${rec.state}`)
+      }
+
+      const end = snapshot(txId)
+      if (!end || end.key !== start.key) throw new Error('legacy-cutover-exit-busy')
+      const hostRevision = end.revision
+      const receiptHash = createHash('sha256').update(stableJson({
+        identity: rec.identity, hostRevision, ownership, diskDigest: disk.digest, qRevision: q?.revision ?? null, roots: rec.roots,
+      })).digest('hex')
+      const permit: ExitPermit = { ...rec.identity, hostRevision, receiptHash }
+      const bound = end.key
+      return {
+        ...permit,
+        writersStopped: true,
+        ownership,
+        current: () => {
+          const now = snapshot(txId)
+          return now && now.key === bound ? { ...permit } : null
+        },
+      }
+    },
+
+    revision: () => revision,
+  }
+
+  /** Synchronous fingerprint of everything a proof depends on: host revision, config publish revision, Q revision and the
+   *  record bytes. null while a publish is in flight (here or any config publish) or when anything is unreadable. */
+  function snapshot(txId: string): { key: string; revision: number } | null {
+    if (publishing) return null
+    try {
+      const config = syncRootRevision() // throws state_unreadable while a config publish is in flight
+      const q = readLegacyCutoverRoots(rootsFile())
+      let rec = ''
+      try { rec = readFileSync(recordFile(txId), 'utf8') } catch (e) { if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') return null }
+      const recHash = createHash('sha256').update(rec).digest('hex')
+      return { key: `${revision}:${config}:${q?.revision ?? 'none'}:${recHash}`, revision }
+    } catch { return null }
+  }
+
+  return host
+}
