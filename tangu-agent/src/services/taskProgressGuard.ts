@@ -66,6 +66,8 @@ export class TaskProgressGuard {
     let tree = false;
     if (name === 'run_bash' && typeof a.command === 'string') {
       const command = a.command.trim();
+      // A probe launched from a parent directory may be checking the named file itself.
+      if (this.target && command.includes(path.basename(this.target))) return;
       scan = /\b(?:rg|find|grep\s+-[a-zA-Z]*[rR][a-zA-Z]*)\b/.test(command);
       tree = scan && /^cd\s+[^;&\n]+&&\s*for\s/.test(command);
       if (!probe(command) && !tree) return;

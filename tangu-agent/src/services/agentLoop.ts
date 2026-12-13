@@ -4456,7 +4456,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // 不落库不上屏的 user 消息(同 NO_VISION_NOTE),本 run 之后的调用都看得见。第 0 轮已由开头的 runtime_context 报过。
       if (iteration > 0 && execMode === 'host') {
         const fileChanges = await fileChangeSection({ sessionId, cwd, runId }, 'mid-run');
-        if (fileChanges) workingMessages.push({ role: 'user', content: wrapMidRunFileChanges(fileChanges) } as ChatMessage);
+        if (fileChanges) {
+          // The user or a shell command may have changed the target. Allow fresh verification.
+          taskProgress = progressFor('');
+          workingMessages.push({ role: 'user', content: wrapMidRunFileChanges(fileChanges) } as ChatMessage);
+        }
       }
 
       // 每轮前复查配额（多轮 run 可能远超首轮预估）

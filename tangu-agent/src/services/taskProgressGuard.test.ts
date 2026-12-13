@@ -60,6 +60,8 @@ describe('task progress nudges', () => {
     expect(batch(g, [bash('ls notes')], 46_000)).toContain('minimal local edit');
     expect(g.before(bash('cd notes && grep -r data .'))).toBeUndefined();
     expect(g.before(bash('cd notes2 && npm test'))).toBeUndefined();
+    expect(g.before(bash('cd . && grep -n amadeus_layout "notes/design file.md"'))).toBeUndefined();
+    expect(g.before(bash('cd . && grep -rn amadeus_layout other'))).toContain('outside');
     batch(g, [call('multi_edit', { path: 'notes/design file.md' })]);
     expect(g.before(bash('ls project'))).toBeUndefined();
     expect(g.editingNote).toBe(false);
