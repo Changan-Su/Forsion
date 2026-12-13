@@ -40,7 +40,8 @@ export function DetachedRoot() {
   useEffect(() => installFileDropGuard(), []) // 独立窗也装全局拖放守卫
   useEffect(() => window.tangu?.onMainAction?.((action) => {
     // 旧 Agents / 自动化 / 造物的 Space 窗再被叫到前面:窗口锁在 Tangu,把对应的页开到前台(main.ts createDetachedWindow)。
-    const page = action === 'open-agents' ? 'agents' : action === 'open-automation' ? 'automation' : action === 'open-artificial' ? 'artificial' : null
+    const page = action === 'open-agents' ? 'agents' : action === 'open-automation' ? 'automation' : action === 'open-artificial' ? 'artificial'
+      : action === 'open-coding' ? 'coding' : action === 'open-image-studio' ? 'image-studio' : null
     if (page && WINDOW_SPACE_ID === 'tangu') openStartupPage(page)
     if (action === 'sessions-changed') {
       const app = useApp.getState()

@@ -50,6 +50,21 @@
 /* 作品还没起来时,状态块自己占满这一列(栅格那边的状态块在普通块流里,不受影响)。 */
 .art-product .art-state { flex: 1; justify-content: center; }
 
+.art-tools {display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:22px}
+.art-tools .t2s-vaultseg {width:260px;margin:0;max-width:100%}
+.art-tools .t2s-vaultseg button {flex:1;min-width:0;padding-inline:2px}
+.art-tools .csl-search {margin-left:auto;width:180px;padding:8px 10px;background:var(--bg-card);border-radius:var(--radius-sm)}
+.art-tools input {font-size:var(--ui-font-meta)}
+.art-recent .art-card {overflow:hidden;gap:8px;cursor:default}
+.art-recent button.art-card {cursor:pointer}
+.art-recent .ims-cover,.art-recent .art-card-main {height:108px;box-sizing:border-box;flex:none;margin:-12px -12px 0;padding:9px;background:var(--overlay-light);border-radius:0;justify-content:center}
+.art-recent .ims-cover-in {height:100%;width:auto;aspect-ratio:auto}
+.art-recent .ims-cover-img {height:100%;width:auto!important}
+.art-recent .art-card-name {flex:none;text-align:left;font-size:var(--ui-font-body);color:var(--text)}
+.art-recent button.art-card-name,.art-quick {border:0;padding:0;background:transparent;cursor:pointer}
+.art-quick {font-size:var(--ui-font-caption);color:var(--accent-ink)}
+.art-recent button:hover .art-card-name,.art-recent button.art-card-name:hover {color:var(--accent-ink)}
+
 /* ── 覆盖块:必须留在文件末尾(DESIGN.md §7)───────────────────────────────
    base.css 的 .newtab-card:hover 会描边 + 抬起整张卡 —— 那是给「整张卡就是一颗按钮」的启动器写的。
    造物的卡是**容器**:能点的只有里面那颗 data-action=open(种类不能启动又没有工作室可去时它还是灰的),

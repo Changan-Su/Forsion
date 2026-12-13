@@ -361,6 +361,7 @@ export function slashTokenAt(text: string, cursor: number): { start: number; tok
 
 export const Composer2: React.FC<{
   /** 缺省 = 跟随 appStore.activeId;`null` = 明确按新对话语义跑(主页复用时用)。 */
+  draftScope?: string
   sessionId?: string | null
   /** Chatbox 自身向上延伸的内联 header（如额度提醒）；必须留在卡内共享同一主题材质。 */
   advisory?: React.ReactNode
@@ -502,7 +503,7 @@ export const Composer2: React.FC<{
   withdrawSteerRequest?: string | null
   onWithdrawSteerRequestDone?: () => void
 }> = ({
-  sessionId, advisory, approvalTray, autoFocus, disabled, disabledPlaceholder, running, execConfig, teamApproval,
+  sessionId, draftScope, advisory, approvalTray, autoFocus, disabled, disabledPlaceholder, running, execConfig, teamApproval,
   models, modelsResponse, modelId, onModelChange, engines, engineId,
   engineModels, engineModelId, onEngineModelChange, engineCommands,
   thinkingLevel: sessionThinkingLevel, onThinkingChange, ultra, fast, onFastChange,
@@ -524,7 +525,7 @@ export const Composer2: React.FC<{
   // 没发出去的输入按会话存(composerDrafts),切会话 = 换一份,不把上一个会话打了一半的字带过来。
   // 没给 sessionId 的(设置里的预览)用自己的私有一份,不碰真会话的草稿。
   const previewKey = useId()
-  const draftKey = sessionId === undefined ? `preview:${previewKey}` : sessionId ?? NEW_CHAT_DRAFT
+  const draftKey = sessionId === undefined ? `preview:${previewKey}` : sessionId ?? draftScope ?? NEW_CHAT_DRAFT
   const draftKeyRef = useRef(draftKey)
   draftKeyRef.current = draftKey
   const [draft, setDraft] = useDraftField(draftKey, 'text')
@@ -1616,7 +1617,7 @@ export const Composer2: React.FC<{
     // 返回这次发送的 promise:实时对话据此判断「上一句还在途中」(键盘/按钮调用方忽略返回值)。
     // 清的是**发出时**那个会话的草稿:新对话的第一句发到一半会话才建出来,输入框那时已经换到新会话上了。
     const sentKey = draftKey
-    const known = sentKey === NEW_CHAT_DRAFT ? new Set(useApp.getState().sessions.map((x) => x.id)) : null
+    const known = sentKey === NEW_CHAT_DRAFT || sentKey === draftScope ? new Set(useApp.getState().sessions.map((x) => x.id)) : null
     noteSend(outgoing, taRef.current) // 发送动效:气泡从这一行升上去(sendFlight.ts)
     announceSend('press', sentKey, taRef.current) // 空对话居中的那一块此刻落底(freshLayout.ts / EmptyState2)
     const sentAtts = attachments.filter((a) => !isLeaving(a))

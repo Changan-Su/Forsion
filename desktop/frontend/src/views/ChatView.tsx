@@ -198,7 +198,10 @@ export function ChatView({ leaf, params }: ViewProps) {
   const studioChat = followActive && (!!params.studio || inCodingSpace)
   const studioRoot = useCodeStudio(state => state.activeProject)
   const pinnedSessionId = typeof params.sessionId === 'string' ? params.sessionId : null
-  const activeId = followActive ? globalActiveId : pinnedSessionId
+  const behindCode = useWorkspace(state=>state.mainTabs.some(tab=>tab.active && tab.type==='code-studio'))
+  const preceding = useRef(globalActiveId)
+  if(!behindCode || studioChat) preceding.current=globalActiveId
+  const activeId = followActive ? preceding.current : pinnedSessionId
   // 手机的「⋯」只装这一页的事:主区的对话页把这条对话的动作交给外壳(右栏里的对话面板、子会话没有)
   useChatPageMenu(leaf.loc === 'main' && leaf.type !== 'chat-panel' && !params.childSurface && !params.readOnly ? activeId : null)
   // P1-K6:输入框对着的那台是「我的电脑」且没连上 → 「等待那台连上」;S4 起按本会话所在的那台(空白新对话 = 焦点)
@@ -548,6 +551,7 @@ export function ChatView({ leaf, params }: ViewProps) {
   // 每个 leaf 维护自己的标题，避免分屏时误改第一块 Chat tab。会话清单尚未加载但 sessionId 已从
   // Mini handoff 到达时用稳定占位；不能再另挂一段「新对话」标题 effect 与本段来回改名(React #185)。
   useEffect(() => {
+    if (params.studio && !inCodingSpace) return
     leaf.setTitle(activeSession?.title ? soloSessionTitle(activeSession.title, soloAgent, t) : (activeId ? 'Tangu Agent' : t('sidebar.newChat')))
   }, [activeId, activeSession?.title, soloAgent, leaf, t])
 
@@ -1210,6 +1214,7 @@ export function ChatView({ leaf, params }: ViewProps) {
           )}
           advisory={!params.childSurface ? <TargetHealthNotice sessionId={activeId} /> : undefined}
           // 实时语音:只有跟随侧栏的主区聊天接得住(固定会话的分屏/隐藏标签不许抢交接);发往的就是本视图的会话
+          draftScope={studioChat && studioRoot ? 'studio:'+studioRoot : undefined}
           liveOwner={followActive && leaf.loc === 'main'}
           liveSessionKey={activeId}
           disabled={!!params.readOnly || !composerTargetReady || (studioChat && !studioRoot) || agentEngineHere !== 'ready'}

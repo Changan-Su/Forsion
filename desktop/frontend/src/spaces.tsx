@@ -6,7 +6,7 @@ import { hasNativeFeature, amadeusAvailable, inboxAvailable } from './features/r
 import { Bot, Inbox, NotebookText, Code2, Workflow, Rocket, Users } from 'lucide-react'
 import { INBOX_WORKSPACE_MODE } from './views/workspaceMode'
 import { adoptSingleColumnLayoutCold } from '@lcl/engine/singleColumnStore'
-import { setActiveSpaceCold, adoptSpaceLayoutCold, registerSpace, addRibbonIcon, useSpaceStore, useWorkspace, deleteNamedLayout, clearLayout, resetSpaceLayouts, WINDOW_SPACE_ID, loadLayout, loadNamedLayout, spaceLayoutName, BOOT_ACTIVE_SPACE_ID } from '@lcl/engine'
+import { setActiveSpaceCold, adoptSpaceLayoutCold, setActiveSpace, unregisterSpace, removeRibbonIcon, registerSpace, addRibbonIcon, useSpaceStore, useWorkspace, deleteNamedLayout, clearLayout, resetSpaceLayouts, WINDOW_SPACE_ID, loadLayout, loadNamedLayout, spaceLayoutName, BOOT_ACTIVE_SPACE_ID } from '@lcl/engine'
 import type { SpaceDefinition, PersistedPanel, SidebarDefaults } from '@lcl/engine'
 import { useApp } from './stores/appStore'
 import { VIEW_FILE_MATCH } from './viewFileMatch'
@@ -15,7 +15,7 @@ import { installAmadeusCommands } from './amadeusCommands'
 import { migrateTanguDetailsLayouts } from './tanguDetailsLayout'
 import './views/agentProfileMessages'
 import { SpaceButton } from './components/SpaceButton'
-import { builtinEnabled } from './builtins'
+import { builtinEnabled, useBuiltins } from './builtins'
 import { calendarAvailable, calendarSpace, calendarSidesAreOld } from './builtins/calendar'
 import { museAvailable, museSpace } from './builtins/muse'
 
@@ -333,8 +333,8 @@ const builtInSpaces = (): SpaceDefinition[] => isDelegatedAdmin() ? (hasNativeFe
   // Inbox 与视图、轮询共用 inboxAvailable:桌面/Unit 引擎,或 Web/mobile 客户端收件箱。
   ...(inboxAvailable() ? [inboxSpace] : []),
   // Coding 依赖 host 文件桥 + 本地静态预览服务器(仅桌面 electron;Tangu Web 无 codePreviewServe → 不注册)。
-  ...(PRODUCT.nativeFeatures === undefined && PRODUCT.spaces.includes('coding') && window.tangu?.codePreviewServe ? [codingSpace] : []),
-  ...(imageStudioAvailable() && builtinEnabled('image-studio') ? [imageStudioSpace] : []),
+  ...(PRODUCT.nativeFeatures === undefined && PRODUCT.spaces.includes('coding') && window.tangu?.codePreviewServe && !artificialInTangu() ? [codingSpace] : []),
+  ...(imageStudioAvailable() && builtinEnabled('image-studio') && !artificialInTangu() ? [imageStudioSpace] : []),
   // 造物也是**内置插件**(builtins/artificial:Space + artificial/product 两个视图随插件启停)。
   // 插件页关掉后下次启动即整条不出现。12-12 起有 Tangu 时并进 Tangu(左栏入口行 + 主区标签),不再单独注册。
   ...(artificialAvailable() && builtinEnabled('artificial') && !artificialInTangu() ? [artificialSpace] : []),
@@ -348,7 +348,30 @@ const builtInSpaces = (): SpaceDefinition[] => isDelegatedAdmin() ? (hasNativeFe
   ...(hasNativeFeature('public') && (window.tangu?.connectPublish || window.amadeusCollab) ? [publicSpace] : []),
 ]
 
+// When Creations is disabled the two studios still have independent entry points.
+let stopWatchingStudios: (() => void) | undefined
+function syncStudioSpaces(): void {
+  const wanted = builtInSpaces()
+  for (const sp of [codingSpace, imageStudioSpace]) {
+    const state = useSpaceStore.getState()
+    const present = state.spaces.some(s => s.id === sp.id)
+    if (wanted.includes(sp) === present) continue
+    if (present) {
+      if (state.activeSpaceId === sp.id) setActiveSpace('tangu')
+      unregisterSpace(sp.id)
+      removeRibbonIcon(`space:${sp.id}`)
+    } else {
+      registerSpace(sp)
+      addRibbonIcon({ id: `space:${sp.id}`, side: 'top', component: ({ expanded }) => <SpaceButton space={sp} expanded={expanded} /> })
+    }
+  }
+}
+
 export function registerSpaces(): void {
+  stopWatchingStudios?.()
+  stopWatchingStudios = useBuiltins.subscribe((next, prev) => {
+    if (next.enabled.artificial !== prev.enabled.artificial) syncStudioSpaces()
+  })
   if (hasNativeFeature('tangu')) migrateTanguDetailsLayouts()
   const spaces = builtInSpaces()
   for (const sp of spaces) {

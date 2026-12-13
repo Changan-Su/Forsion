@@ -1,3 +1,4 @@
+import { useBuiltins } from '../builtins'
 /**
  * 对话区内联文件:agent 经 display_file / generate_image / 表情包展示给用户的文件。
  * 图片 = 缩略图;音视频 = 内联播放器;其它 = 可点击文件卡片(打开 WorkspaceFilePreview)。
@@ -10,7 +11,8 @@
  *   看图器的列表按缩略图收(主图不标 data-viewable,免得同一张收两次)。
  */
 import React, { useEffect, useRef, useState } from 'react'
-import { CornerDownRight, PenLine, RefreshCw } from 'lucide-react'
+import { imageInTangu } from "../spaceLanding"
+import { Images, CornerDownRight, PenLine, RefreshCw } from 'lucide-react'
 import type { DisplayFile, TanguDesktopConfig } from '../types'
 import type { PreviewTarget, PreviewData } from './WorkspaceFilePreview'
 import { b64ToBytes, iconForFile, mimeForExt, previewKindFor } from '../services/fileKinds'
@@ -173,6 +175,7 @@ const fileKey = (f: DisplayFile): string => `${f.path || ''}|${f.name}`
 /** 1B:主图 + 缩略条。窄了缩略条换到下面横排(容器查询,见 base.css)。 */
 const ImageSet: React.FC<{ files: DisplayFile[]; cfg: TanguDesktopConfig; sessionId: string; execMode: ExecMode; open: (f: DisplayFile) => void }> = ({ files, cfg, sessionId, execMode, open }) => {
   // 选中项 / 字节 / 读失败都按文件认(不按序号):流式里第 3 张晚到,选中的第 2 张不跳、已读出的 blob 不重读
+  const canvasEnabled = useBuiltins(s => s.enabled.artificial && s.enabled['image-studio']) && imageInTangu()
   const [selKey, setSelKey] = useState<string | null>(null)
   const [srcs, setSrcs] = useState<Record<string, string | null>>({})
   const [bad, setBad] = useState<Record<string, boolean>>({})
@@ -220,6 +223,7 @@ const ImageSet: React.FC<{ files: DisplayFile[]; cfg: TanguDesktopConfig; sessio
         {mainSrc && !/\.gif$/i.test(f.name) && (
           <button type="button" className="inline-set-link" onClick={() => void continueWithImage(mainSrc, f.name, sessionId)}><CornerDownRight size={12} />{translate('inlineSet.useThis')}</button>
         )}
+        {canvasEnabled && <button type="button" className="inline-set-link" disabled={good.some(x=>!srcs[fileKey(x)])} onClick={()=>void import('../views/imageStudio/fromChat').then(m=>m.editChatImages(sessionId,good.map(x=>({name:x.name,src:srcs[fileKey(x)]!}))))}><Images size={12}/>{translate('viewer.canvas')}</button>}
         <button type="button" className="inline-set-link" onClick={more}><RefreshCw size={12} />{translate('inlineSet.more', { count: files.length })}</button>
       </div>
       {files.map((x) => (bad[fileKey(x)] ? <FileCard key={fileKey(x)} f={x} onClick={() => open(x)} /> : null))}
