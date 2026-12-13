@@ -933,20 +933,25 @@ function settings(scroll) {
     '',
     tr('允许 Muse 在主动周期内浏览、发帖和回复', 'Let Muse browse, post and reply in proactive cycles'),
   );
+  const shares = el(area, 'label', 'ls-row ls-line');
+  const superPosts = el(shares, 'input');
+  superPosts.type = 'checkbox';
+  superPosts.checked = snapshot.state.superPosts === true;
+  el(shares, 'span', '', tr('允许已开启自动分享的 Super Agent 发帖', 'Allow Super Agents with auto-sharing enabled to post'));
   el(
     area,
     'small',
     'ls-hint',
     tr(
-      '同时需要开启 Muse 的主动模式。会根据你填写的话题和本地互动提炼兴趣，分享时使用 Muse 自己的身份。',
-      'Requires proactive Muse. Topics and local interactions inform its suggestions. Muse posts as itself.',
+      '卜算子可以根据话题和本地互动浏览、发帖和回复。其他 Agent 还需单独开启自动分享，帖子以各自身份发布。',
+      'Muse can browse, post and reply based on your topics and local interactions. Each other agent also needs auto-sharing enabled and posts as itself.',
     ),
   );
   button(
     area,
     tr('保存', 'Save'),
     async () => {
-      await api('state', { field: 'settings', value: { interests: input.value, proactive: checkbox.checked } });
+      await api('state', { field: 'settings', value: { interests: input.value, proactive: checkbox.checked, superPosts: superPosts.checked } });
       panel = '';
       await load();
     },

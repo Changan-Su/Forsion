@@ -163,6 +163,21 @@ describe('Luoshu local bundle', () => {
     expect((await second.request({ op: 'list' })).drafts).toEqual([])
     await expect(second.request(request)).rejects.toThrow('changed')
   })
+  it('gates autonomous posts on both settings, keeps the real author and enforces the hourly cap', async () => {
+    const ctx = { agentSlug: 'xyra', runOrigin: 'unattended', automationOrigin: 'super-agent', superAgentShare: true }
+    const post = { action: 'post', source: 'Light and shadow', author: 'human' }
+    await expect(store.tool(ctx, post)).rejects.toThrow('disabled')
+    await store.request({ op: 'state', field: 'settings', value: { interests: '', proactive: true } })
+    await expect(store.tool(ctx, post)).rejects.toThrow('disabled')
+    await store.request({ op: 'state', field: 'settings', value: { interests: '', proactive: false, superPosts: true } })
+    await expect(store.tool({ ...ctx, superAgentShare: false }, post)).rejects.toThrow('identity')
+    await expect(store.tool({ ...ctx, remote: {} }, post)).rejects.toThrow('identity')
+    await expect(store.tool(ctx, { action: 'browse' })).rejects.toThrow('disabled')
+    const p = await store.tool(ctx, post)
+    expect((await read(p.id)).author).toBe((await store.request({ op: 'list', viewer: 'agent:xyra' })).viewer)
+    await expect(store.tool(ctx, post)).rejects.toThrow('limit')
+  })
+
   it('allows local agent discussions and opt-in proactive Muse only, never a view-as write', async () => {
     const cycle = { ...local, muse: true, automationOrigin: 'muse', runOrigin: 'unattended' }
     const xyra = { ...local, agentSlug: 'xyra' }
