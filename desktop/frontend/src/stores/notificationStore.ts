@@ -36,6 +36,8 @@ export interface NotifyInput {
   sticky?: boolean
   /** 无视开关强制弹出(仅设置页「发送测试通知」用,预览位置/样式)。 */
   force?: boolean
+  /** 不看这一类(event)自己的开关,总开关照旧管。只给「每个 id 认领成功后必须说一次」的提示用(旧同步已停,用户 12-13 定)。 */
+  ignoreEventPref?: boolean
   action?: { label: string; run(): void }
   /** 自定义停留时长(ms,>0 才生效);缺省按 level。带撤销钮的提示用它留够反应时间(U-06:约 8 秒)。sticky 优先。 */
   durationMs?: number
@@ -487,7 +489,7 @@ export const useNotifications = create<NtfState>((set, get) => {
       const st = get()
       if (!input.force && !input.receipt) {
         if (!st.prefs.enabled) return null
-        if (!(st.prefs.events[event] ?? eventDefaultOn(event))) return null
+        if (!input.ignoreEventPref && !(st.prefs.events[event] ?? eventDefaultOn(event))) return null
       }
       const sticky = input.sticky ?? level === 'error'
       const durationMs = customDuration(input.durationMs)

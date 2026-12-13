@@ -115,7 +115,8 @@ export function installNotificationWiring(): void {
       }
     }
   }
-  // 「旧同步已停」:独立于上面的变化检测(首次见到也要说),先认领、拿到 true 才弹一次(syncNotices.ts takeLegacyStopNotice)。
+  // 「旧同步已停」:独立于上面的变化检测(首次见到也要说),先认领、拿到 true 才弹一次(syncNotices.ts takeLegacyStopNotice);
+  //  不受「同步出错」开关约束(12-13 用户定:总是弹一次),总开关照旧。
   //  认领失败的下次状态变化(至少每 30 秒 now 走一格)再试。
   const legacyStopMemo = newLegacyStopMemo()
   const onLegacyStop = (): void => {
@@ -124,6 +125,7 @@ export function installNotificationWiring(): void {
         event: 'sync.error', level: 'warning',
         title: translate('ssync.legacy.disabled.title'), text: translate('ssync.legacy.disabled.desc'),
         dedupeKey: `sync.legacyStop:${noticeId}`, action: viewAction,
+        ignoreEventPref: true, // 总是弹一次:同步通知关了也照样说(认领 true 才到这里,一个 noticeId 一次)
       })
     }, isFullSync)
   }
