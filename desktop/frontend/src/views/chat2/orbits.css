@@ -324,9 +324,14 @@
 .t2o-head .t2s-special { padding-inline: 14px 6px; gap: 8px; min-height: 36px; }
 .t2o-head .t2s-special-ic { width: 28px; height: 28px; align-items: center; justify-content: center; }
 .t2o-head .t2s-special-group { margin-bottom: 0; }
-/* Keep one 4px gap between the creation row and list, matching the selected round-2 demo. */
-.t2o-head ~ .t2o-projects .t2s-scroll { padding-top: 4px; }
-.t2o-head ~ .t2o-projects .t2s-scroll > .t2s-group:first-child { margin-top: 0; }
+/* Desktop entry rows scroll with the list (12-13): the head is the first child of SidebarPane's .t2s-scroll (via listHead),
+   the filter chips stay outside it, pinned. Chips → first entry row = the chips' own 4px margin, so the scroller drops its
+   1.5px top pad (`.t2o-filters ~` = desktop only; phone has no .t2o-filters). The scroller already pads 6px inline, so the
+   head drops its own 6px; inside .t2s-side --t2s-icon falls back to 13px, so restate the 16.9px entry icon.
+   Then keep one 4px gap between the last entry row and the list, matching the selected round-2 demo. */
+.t2o-filters ~ .t2o-projects .t2s-scroll { padding-top: 0; }
+.t2s-scroll > .t2o-head { padding-inline: 0; margin-bottom: 4px; --t2s-icon: 16.9px; }
+.t2s-scroll > .t2o-head + .t2s-group { margin-top: 0; }
 /* 胶囊左右各 12px(5.17,原先对齐 30px 图标左缘的 20px):880 窄窗下四格各只剩 44px、字贴着格边。 */
 .t2o-filters.t2s-vaultseg { width: auto; height: 28px; margin-block: 4px; margin-inline: 12px; flex-shrink: 0; }
 .t2o-filters.t2s-vaultseg button { flex: 1; min-width: 0; padding-inline: 3px; font-size: var(--ui-font-caption, 11px); }

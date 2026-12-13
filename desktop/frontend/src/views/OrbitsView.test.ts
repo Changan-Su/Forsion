@@ -91,6 +91,9 @@ it('keeps all four creation targets and the saved agent value, with one separate
   localStorage.setItem('forsion_orbits_filter', 'agent')
   await renderSidebar()
   expect(find('[data-filter="agent"][aria-selected="true"]')?.textContent).toBe('私聊')
+  // 12-13: entry rows scroll with the list (first child of the scroller); the filter chips stay pinned outside it.
+  expect(find('.t2s-scroll')?.firstElementChild?.classList.contains('t2o-head')).toBe(true)
+  expect(find('.t2o-filters')?.closest('.t2s-scroll')).toBeNull()
   for (const filter of ['all', 'team', 'project', 'agent']) {
     await click(`[data-filter="${filter}"]`)
     const actions = [...host.querySelectorAll('.t2o-head [data-act]')].map((el) => el.getAttribute('data-act'))

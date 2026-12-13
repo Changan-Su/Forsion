@@ -621,20 +621,9 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
     project: { id: 'new-project', label: t('orbits.create.project'), run: createProject },
   }[filter]
 
-  return (
-    <div className="t2o">
-      {/* 手机的整屏列表:新建在悬浮主按钮上(见文末),这里只留分类胶囊。 */}
-      {phone && <ListChips label={t('orbits.filter.label')} items={FILTERS.map((id) => ({ id, label: t(`orbits.filter.${id}`) }))} value={filter} onChange={pickFilter} />}
-      {/* 格数 / 当前格走 --seg-n / --seg-i(同 ⌘P 四格),滑块按左右两条边定位 —— 别在滑块上写 transform / width。 */}
-      {!phone && <div className="t2o-filters t2s-vaultseg" role="tablist" aria-label={t('orbits.filter.label')}
-        style={{ '--seg-n': FILTERS.length, '--seg-i': filterAt } as React.CSSProperties}>
-        <div ref={filterThumb} className="t2s-vaultseg-thumb" data-dir={filterDir} />
-        {FILTERS.map((kind) => <button key={kind} role="tab" type="button"
-          data-filter={kind} aria-selected={filter === kind} className={filter === kind ? 'on' : undefined}
-          onClick={() => pickFilter(kind)}>{t(`orbits.filter.${kind}`)}</button>)}
-      </div>}
-      {/* The selected category controls the primary creation action; + keeps all three shortcuts. */}
-      {!phone && <div className="t2o-head">
+  // Desktop entry rows (new + Agents / Automation / Creations) live inside the list's scroller (12-13): they scroll away
+  // with the sessions while the filter chips above stay pinned. The selected category drives the primary action; + keeps all shortcuts.
+  const entryHead = phone ? null : <div className="t2o-head">
         <div className="t2s-special-group">
           <div className="t2s-special-row">
             {/* 尺寸由 `.t2o .t2s-special-ic > svg` 的 --t2s-icon 接管,故不传 size(传了也无效)。
@@ -660,15 +649,27 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
             <SpecialRow icon={<Blocks />} title={t('space.artificial')} active={creationsFront} act="artificial" onClick={openCreationsPage} />
           </div>}
         </div>
-      </div>}
+      </div>
 
+  return (
+    <div className="t2o">
+      {/* 手机的整屏列表:新建在悬浮主按钮上(见文末),这里只留分类胶囊。 */}
+      {phone && <ListChips label={t('orbits.filter.label')} items={FILTERS.map((id) => ({ id, label: t(`orbits.filter.${id}`) }))} value={filter} onChange={pickFilter} />}
+      {/* 格数 / 当前格走 --seg-n / --seg-i(同 ⌘P 四格),滑块按左右两条边定位 —— 别在滑块上写 transform / width。 */}
+      {!phone && <div className="t2o-filters t2s-vaultseg" role="tablist" aria-label={t('orbits.filter.label')}
+        style={{ '--seg-n': FILTERS.length, '--seg-i': filterAt } as React.CSSProperties}>
+        <div ref={filterThumb} className="t2s-vaultseg-thumb" data-dir={filterDir} />
+        {FILTERS.map((kind) => <button key={kind} role="tab" type="button"
+          data-filter={kind} aria-selected={filter === kind} className={filter === kind ? 'on' : undefined}
+          onClick={() => pickFilter(kind)}>{t(`orbits.filter.${kind}`)}</button>)}
+      </div>}
       {/* 项目轨道 + 上面的轨道行:整段复用 SidebarPane(折叠持久化 / 多选 / 右键菜单全白拿;activity 排序下组拖拽禁用)。 */}
       <div className="t2o-projects">
         <SidebarPane
           collapsed={false}
           // 手机:「项目」之外的三档都是一条按时间排的两行列表;「项目」照旧按项目分组(项目级的操作都在组头上)。
           timeline={phone && filter !== 'project'}
-          listHead={phone && <>
+          listHead={entryHead || <>
             {filter !== 'project' && <ListHint id="tangu">{t('orbits.phone.hint')}</ListHint>}
             <div data-timeline={filter === 'project' ? '' : undefined}>
               <SidebarRow as="button" className="t2o-agents-entry" style={{ paddingLeft: undefined }} lead={<Users size={22} color="var(--text-muted)" />} onClick={openPhoneAgentsRoster}>
@@ -698,7 +699,7 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
           modelId={activeSession?.model_id || s.cfg.modelId || s.modelsResp?.defaultModelId || ''}
           activeSession={activeSession}
           onSelect={(id, o) => openSession(id, o)}
-          // 「新对话」行由 .t2o-head 自己画(要挂胶囊与「+」菜单),这里关掉免得画两份。
+          // 「新对话」行由 entryHead(.t2o-head,经 listHead 进滚动区)自己画(要挂「+」菜单),这里关掉免得画两份。
           showSpecial={false}
           onNewChat={() => openNewChat()}
           rowIcon={teamIcon}
