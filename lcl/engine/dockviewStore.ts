@@ -1158,6 +1158,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     }
     if (panelType(panel) === 'home') return // home 是主区空态占位,不可关(无 close 入口,防御性)
     if (!force && guarded(api, panel)) return // 固定 View:区内最后一个关不掉
+    if (!force && getView(panelType(panel))?.closeGuard?.() === false) return // 视图自己拦(没保存的修改)
     emitLeafClose({ id, type: panelType(panel), params: makeLeaf(panel).params }) // 真关(这时面板还在):切 Space / 移到新窗口 / 就地换文件都不走这里
     const loc = ((panel.params ?? {}) as PanelMeta).__loc ?? 'main'
     if (!force && loc !== 'main' && layoutCoordinator(api) && !layoutCoordinator(api)!.visible(loc)) {

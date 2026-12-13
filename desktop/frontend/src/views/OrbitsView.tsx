@@ -163,7 +163,8 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
   // 自动化 / 造物入口行(12-12):闸同原来注册那两个 Space 的闸;造物跟着插件页的开关即时出没。
   const automationRow = automationInTangu()
   const creationsRow = useBuiltins((b) => b.enabled.artificial) && artificialHostAvailable()
-  const creationsFront = useWorkspace((w) => w.mainTabs.find((tab) => tab.active)?.type === 'artificial' && (!w.api || ((activeMainPanel(w.api)?.params ?? {}) as { __type?: string }).__type === 'artificial'))
+  // 同宿主 useActiveMainType:有 Dockview 时看主区前台面板(焦点在侧栏也算),单列壳看激活的标签
+  const creationsFront = useWorkspace((w) => w.api ? ((activeMainPanel(w.api)?.params ?? {}) as { __type?: string }).__type === 'artificial' : w.mainTabs.find((tab) => tab.active)?.type === 'artificial')
   // 快速查找走宿主注册的命令(核心插件化 2e-5:不直连宿主的 quickFind 模块)
   const openSearch = (): void => useCommandStore.getState().run('quick-find')
   useNativeChromeExtras(phone ? { where: 'list', search: { label: t('orbits.phone.search'), run: openSearch } } : null)

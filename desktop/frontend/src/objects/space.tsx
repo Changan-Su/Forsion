@@ -77,9 +77,10 @@ export function installSpaceObject(): void {
     openModes: ['here', 'newWindow'],
     open: (ref, how) => openSpace(ref.id, how),
     // 定义对象本身当版本:同 id 重新注册(配方更新、删了又建一个同名的)就不是弹菜单时那个了
-    snapshot: (ref) => spaceDef(ref.id),
+    // 旧 id 落到 Tangu 的对应页:按落点判这个对象还在不在
+    snapshot: (ref) => spaceDef(resolveSpaceLanding(ref.id).id),
     verify: (ref, snap) => {
-      const def = spaceDef(ref.id)
+      const def = spaceDef(resolveSpaceLanding(ref.id).id)
       if (!def) return translate('objects.space.gone')
       return snap !== undefined && snap !== def ? translate('objects.space.changed') : null
     },

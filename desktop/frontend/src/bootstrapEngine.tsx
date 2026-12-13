@@ -22,6 +22,7 @@ import { findSupported, openFindBar } from './findInPage'
 import { useRecentViews } from './recentViews'
 import { planChatRestore, planSpaceSwitch } from './sessionOpenPlan'
 import { registerSpaces, applyStartupLanding } from './spaces'
+import { resolveSpaceLanding } from './spaceLanding'
 import { loadUserSpaces, settleAsyncStartupSpace, parkOnStartupFallback, saveCurrentAsSpace, createBlankSpace } from './userSpaces'
 import { installAmadeusPlugins } from './amadeusPlugins'
 import { resetGuide } from '@amadeus/plugins/guideTips'
@@ -202,7 +203,7 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
     // 上次退出在哪:用模块装载时的快照,**不是**此刻的 activeSpaceId —— 上面的 registerSpaces()
     // 已经把「尚未注册」的用户 Space id 归一成了产品默认(见 BOOT_ACTIVE_SPACE_ID 的注释)。
     if (applyStartupLanding(BOOT_ACTIVE_SPACE_ID).waitingFor !== null) parkOnStartupFallback()
-  } else if (windowKind() === 'main' && UI_MODE === 'mobile' && BOOT_ACTIVE_SPACE_ID === 'agents') {
+  } else if (windowKind() === 'main' && UI_MODE === 'mobile' && resolveSpaceLanding(BOOT_ACTIVE_SPACE_ID).page) {
     applyStartupLanding(BOOT_ACTIVE_SPACE_ID, true)
   }
   // Space 窗口(整个 Space 开在自己的窗口里):第一次打开照这个 Space 存着的布局摆,之后记自己的。须在 Dockview 就绪之前。

@@ -14,6 +14,7 @@ import { parseDeepLink, isSafeVaultPath, isSafeId, type DeepLinkIntent } from '.
 import { fileMatchViewType } from './viewFileMatch'
 import { windowKind } from './windowKind'
 import { registerMessages, translate } from './i18n'
+import { resolveSpaceLanding } from './spaceLanding'
 
 registerMessages({
   'deeplink.unrecognized': { zh: '无法识别的 Forsion 链接', en: 'Unrecognized Forsion link' },
@@ -69,11 +70,13 @@ export function whenWorkspaceReady(timeoutMs = 8000): Promise<void> {
  *  开到了它自己的窗口;null = 不认识 / 没打开。同 id no-op。 */
 function switchSpace(id: string): 'here' | 'elsewhere' | null {
   const st = useSpaceStore.getState()
-  if (!st.spaces.some((s) => s.id === id)) return null
-  const elsewhere = spaceOpensElsewhere(id)
+  // 已并进 Tangu 的旧 id(agents / automation / artificial):按落到的 Space 判在不在,原 id 照传给对象层去选页
+  const owner = resolveSpaceLanding(id).id
+  if (!st.spaces.some((s) => s.id === owner)) return null
+  const elsewhere = spaceOpensElsewhere(owner)
   void openObject({ type: 'space', id }, 'here', { kind: 'deeplink' })
   if (elsewhere) return 'elsewhere'
-  return useSpaceStore.getState().activeSpaceId === id ? 'here' : null
+  return useSpaceStore.getState().activeSpaceId === owner ? 'here' : null
 }
 
 export async function resolveDeepLink(intent: DeepLinkIntent, expectedVaultRoot?: string): Promise<boolean> {
