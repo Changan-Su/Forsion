@@ -14,8 +14,8 @@ import { toLocalDate } from '../views/calendar/dateUtils'
 import type { MdMark } from '@amadeus-shared/mdMarks'
 import type { SyncFeedReport } from '../../../shared/vaultSync'
 import { translate } from '../i18n'
-import { ensureVaultSyncSubscribed, feedsOf, useVaultSyncRaw } from '../sync/vaultSyncStore'
-import { takeSyncNotices, type FeedMemo } from '../sync/syncNotices'
+import { claimLegacyStopNotice, ensureVaultSyncSubscribed, feedsOf, useVaultSyncRaw } from '../sync/vaultSyncStore'
+import { newLegacyStopMemo, takeLegacyStopNotice, takeSyncNotices, type FeedMemo } from '../sync/syncNotices'
 import { requestVaultSyncPanel } from '../sync/panelBus'
 import { openSyncSettings } from '../sync/vaultSyncActions'
 import { failureCodeKey, failureText } from '../sync/vaultSyncText'
@@ -114,10 +114,24 @@ export function installNotificationWiring(): void {
       }
     }
   }
+  // 「旧同步已停」:独立于上面的变化检测(首次见到也要说),先认领、拿到 true 才弹一次(syncNotices.ts takeLegacyStopNotice)。
+  //  认领失败的下次状态变化(至少每 30 秒 now 走一格)再试。
+  const legacyStopMemo = newLegacyStopMemo()
+  const onLegacyStop = (): void => {
+    void takeLegacyStopNotice(legacyStopMemo, useVaultSyncRaw.getState().legacyStop, claimLegacyStopNotice, (noticeId) => {
+      notifyApp({
+        event: 'sync.error', level: 'warning',
+        title: translate('ssync.legacy.disabled.title'), text: translate('ssync.legacy.disabled.desc'),
+        dedupeKey: `sync.legacyStop:${noticeId}`, action: viewAction,
+      })
+    })
+  }
+  onLegacyStop()
   useVaultSyncRaw.subscribe((st, prev) => {
     // A binding's first status and its retry can both arrive without a content update.
     const v2Only = st.legacy === prev.legacy && st.entryVaults === prev.entryVaults && st.content === prev.content && st.pinnedRoot === prev.pinnedRoot
     if (!v2Only || st.v2 !== prev.v2) onFeeds(v2Only)
+    onLegacyStop()
   })
 
   // B. remotesync:running true→false 收一份报告。

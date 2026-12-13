@@ -178,6 +178,8 @@ registerMessages({
   'ssync.reason.remote.server_unsupported': { zh: '这一版的 Forsion 还不能同步到这种网盘，先停着', en: 'This version of Forsion can’t sync to this drive yet, so it’s paused' },
   'ssync.reason.remote.remote_same_root': { zh: '这个库正在同步到蓬洲云，这条网盘同步先不跑', en: 'This vault is syncing to Penzor Cloud, so this drive sync is on hold' },
   'ssync.reason.unknown': { zh: '同步停下了（{code}）', en: 'Sync stopped ({code})' },
+  'ssync.legacy.disabled.title': { zh: '旧版同步已停止', en: 'Legacy sync has stopped' },
+  'ssync.legacy.disabled.desc': { zh: '旧版同步已停止。请更新 Forsion 以使用新同步。本机文件会保留。', en: 'Legacy sync has stopped. Update Forsion to use the new sync service. Your local files will be kept.' },
   'ssync.reason.remote_same_root': { zh: '这个库也配着同步到网盘', en: 'This vault is also set to sync to a network drive' },
   // 只在云端
   'ssync.cloudOnly': { zh: '只在云端', en: 'Cloud only' },

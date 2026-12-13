@@ -1,7 +1,8 @@
 /** 同步通知只在转移时弹、首次读到不弹;同步记录那句话;远程服务报告里的问题怎么分。 */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { remoteReportProblems, type SyncFeedReport, type SyncRoundRecord } from '../../../shared/vaultSync'
-import { takeSyncNotices } from './syncNotices'
+import { newLegacyStopMemo, takeLegacyStopNotice, takeSyncNotices } from './syncNotices'
+import { legacyStopOf } from './vaultSyncStore'
 import { recordFeedLabel, recordSummary } from './vaultSyncText'
 
 const t = (k: string, v?: Record<string, string | number>): string => (v ? `${k}${JSON.stringify(v)}` : k)
@@ -175,5 +176,77 @@ describe('remote report problems', () => {
       { path: '../x', reason: 'invalid-name' },
     ])
     expect(r.roundErrors).toEqual(['setup: ENOTFOUND', 'save state: EACCES'])
+  })
+})
+
+describe('legacy stop notice (claim before deliver, independent of change detection)', () => {
+  const stop = (over: Partial<{ noticeId: string; delivered: boolean }> = {}) => ({ noticeId: 'n1', delivered: false, ...over })
+
+  it('(a) delivered:false + claim true → delivers exactly once', async () => {
+    const memo = newLegacyStopMemo()
+    const claim = vi.fn(async () => true)
+    const deliver = vi.fn()
+    await takeLegacyStopNotice(memo, stop(), claim, deliver)
+    await takeLegacyStopNotice(memo, stop(), claim, deliver)
+    expect(deliver).toHaveBeenCalledTimes(1)
+    expect(deliver).toHaveBeenCalledWith('n1')
+  })
+
+  it('(b) claim false (another window took it) → not delivered, not asked again', async () => {
+    const memo = newLegacyStopMemo()
+    const claim = vi.fn(async () => false)
+    const deliver = vi.fn()
+    await takeLegacyStopNotice(memo, stop(), claim, deliver)
+    await takeLegacyStopNotice(memo, stop(), claim, deliver)
+    expect(deliver).not.toHaveBeenCalled()
+    expect(claim).toHaveBeenCalledTimes(1)
+  })
+
+  it('(c) same noticeId on consecutive polls → claim called once, even while the first claim is in flight', async () => {
+    const memo = newLegacyStopMemo()
+    let release!: (v: boolean) => void
+    const claim = vi.fn(() => new Promise<boolean | null>((r) => { release = r }))
+    const deliver = vi.fn()
+    const first = takeLegacyStopNotice(memo, stop(), claim, deliver)
+    await takeLegacyStopNotice(memo, stop(), claim, deliver)
+    release(true)
+    await first
+    await takeLegacyStopNotice(memo, stop(), claim, deliver)
+    expect(claim).toHaveBeenCalledTimes(1)
+    expect(deliver).toHaveBeenCalledTimes(1)
+  })
+
+  it('(d) the very first sighting already being a legacy stop still delivers', async () => {
+    const deliver = vi.fn()
+    await takeLegacyStopNotice(newLegacyStopMemo(), stop(), async () => true, deliver)
+    expect(deliver).toHaveBeenCalledTimes(1)
+  })
+
+  it('claim failure / missing channel → no delivery, retried next poll', async () => {
+    const memo = newLegacyStopMemo()
+    const claim = vi.fn<(id: string) => Promise<boolean | null>>().mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('x')).mockResolvedValueOnce(true)
+    const deliver = vi.fn()
+    await takeLegacyStopNotice(memo, stop(), claim, deliver)
+    await takeLegacyStopNotice(memo, stop(), claim, deliver)
+    expect(deliver).not.toHaveBeenCalled()
+    await takeLegacyStopNotice(memo, stop(), claim, deliver)
+    expect(claim).toHaveBeenCalledTimes(3)
+    expect(deliver).toHaveBeenCalledTimes(1)
+  })
+
+  it('delivered:true / no legacyStop → nothing claimed', async () => {
+    const claim = vi.fn(async () => true)
+    const deliver = vi.fn()
+    await takeLegacyStopNotice(newLegacyStopMemo(), stop({ delivered: true }), claim, deliver)
+    await takeLegacyStopNotice(newLegacyStopMemo(), null, claim, deliver)
+    expect(claim).not.toHaveBeenCalled()
+    expect(deliver).not.toHaveBeenCalled()
+  })
+
+  it('legacyStopOf keeps only noticeId / delivered; old Extend (no field) → null', () => {
+    expect(legacyStopOf({ legacyStop: { state: 'legacy-disabled', code: 'CLIENT_UPGRADE_REQUIRED', reason: 'LEGACY_CONTENT_DISABLED', noticeId: 'n1', delivered: false, extra: 1 } })).toEqual({ noticeId: 'n1', delivered: false })
+    expect(legacyStopOf({ running: false })).toBeNull()
+    expect(legacyStopOf(null)).toBeNull()
+    expect(legacyStopOf({ legacyStop: { state: 'other', noticeId: 'n1', delivered: false } })).toBeNull()
   })
 })
