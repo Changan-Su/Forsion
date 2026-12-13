@@ -10,6 +10,7 @@
  *
  * core 的 agentLoop 已把 agent 基底系统提示拼进 workingMessages[0],故直连面不会丢系统提示。
  */
+import { sendWithEffort, confirmEffort } from './effortWire.js';
 import type { BuildPayloadOpts, StreamOpts, StreamResult } from '../seams/cloudBrain.js';
 import { learnFromUpstreamError } from '../services/contextWindowStore.js';
 import { LlmError, type AgentModel, type ThinkingLevel, type ToolCall } from '../core/types.js';
@@ -328,12 +329,12 @@ async function runOpenAiCompatStream(opts: StreamOpts, guard: StreamIdleGuard): 
   // OpenCode Go 没有这个头一律 400(先于鉴权);后台阶段没传会话键时用 run id 兜底。
   if (isOpenCodeHost(baseUrl)) Object.assign(headers, buildOpenCodeHeaders(sessionMark || runMark));
 
-  const response = await fetch(`${baseUrl}/chat/completions`, {
+  const response = await sendWithEffort('chat', baseUrl, apiKey, streamPayload, wire => fetch(`${baseUrl}/chat/completions`, {
     method: 'POST',
     headers,
-    body: stringifyWellFormed(streamPayload),
+    body: stringifyWellFormed(wire),
     signal: guard.signal,
-  });
+  }));
   opts.onResponseStart?.();
 
   if (!response.ok || !response.body) {
@@ -484,5 +485,6 @@ async function runOpenAiCompatStream(opts: StreamOpts, guard: StreamIdleGuard): 
     }
   }
 
+  confirmEffort(response, finishReason, outContent, toolCalls.length);
   return { content: outContent, reasoning, toolCalls, usage, finishReason, ...(!doneFrame && !finishReason ? { streamEndedEarly: true } : {}) };
 }

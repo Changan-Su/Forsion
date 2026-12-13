@@ -43,6 +43,8 @@ registerMessages({
   'pill.noModels': { zh: '暂无可用模型', en: 'No available models' },
   'pill.showEffort': { zh: '显示 {levels} 档', en: 'Show {levels}' },
   'pill.moreEffort': { zh: '显示更多档位', en: 'Show more levels' },
+  'pill.promptEffort': { zh: '仅提示词', en: 'Prompt only' },
+  'pill.promptNote': { zh: '仅调整提示词，Off 也无法保证关闭模型思考。', en: 'Prompt only. Off may still allow the model to reason.' },
   'pill.unknownEffort': { zh: '模型支持的档位未知', en: 'Supported levels unknown' },
   'pill.adjustedEffort': { zh: '偏好为 {level}，此模型使用 {actual}', en: 'Preferred {level}, this model uses {actual}' },
   'pill.thinking': { zh: '思考', en: 'Thinking' },
@@ -98,7 +100,7 @@ export function fastTierText(desc: string, t: (key: string, vars?: Record<string
   return t(/increased usage/i.test(desc) ? 'pill.fastDescUsage' : 'pill.fastDesc', { speed })
 }
 
-export interface ModelPillOption extends Pick<ModelInfo, 'id' | 'name' | 'tags' | 'multiplier' | 'thinkingLevels' | 'thinkingAliases' | 'thinkingControl'> { description?: string; source?: ModelInfo['source'] }
+export interface ModelPillOption extends Pick<ModelInfo, 'id' | 'name' | 'tags' | 'multiplier' | 'thinkingLevels' | 'thinkingAliases' | 'thinkingControl' | 'thinkingMode'> { description?: string; source?: ModelInfo['source'] }
 export interface ModelPillGroup { key?: string; label: string; source?: ModelInfo['source']; options: ModelPillOption[] }
 type Thinking = NonNullable<AgentConfig['thinkingLevel']>
 type Pane = 'model' | 'context' | DefaultModelSlot
@@ -632,11 +634,11 @@ export const ModelPill: React.FC<{
     setPillOpen(true); setPane('model'); setLockTip(id)
   }
 
-  const thinkingField = (c: ReturnType<typeof thinkingChoices>): PickerField => {
+  const thinkingField = (c: ReturnType<typeof thinkingChoices>, mode = current?.thinkingMode): PickerField => {
     const option = (lv: Thinking) => ({ value: lv, label: c.toggle && lv !== 'off' ? t('pill.thinkingOn') : effortDisplay(lv, t) })
     const options = c.fixed ? [] : c.visible.map(option)
     const extra = c.all.filter(l => !c.visible.includes(l)).map(option)
-    return { id: 'thinking', label: t('pill.rowEffort'), value: isUltra ? 'ultra' : c.fixed && allowUltra ? 'max' : c.level, groups: [
+    return { id: 'thinking', label: mode === 'prefix' ? t('pill.promptEffort') : t('pill.rowEffort'), value: isUltra ? 'ultra' : c.fixed && allowUltra ? 'max' : c.level, groups: [
       { label: '', options: [
         ...options,
         ...(allowUltra && c.fixed ? [{ value: 'max', label: t('pill.fixedEffort') }] : []),
@@ -756,7 +758,7 @@ export const ModelPill: React.FC<{
       const indices = new Map<string, number>()
       const map = new Map(all.map(m => [m.id, m]))
       for (const option of fields[0].groups.flatMap(g => g.options)) {
-        const variant = thinkingField(thinkingChoices(map.get(option.value), requested))
+        const variant = thinkingField(thinkingChoices(map.get(option.value), requested), map.get(option.value)?.thinkingMode ?? 'native')
         const key = JSON.stringify(variant)
         if (!indices.has(key)) { indices.set(key, variants.length); variants.push(variant) }
         option.thinkingIndex = indices.get(key)
@@ -958,6 +960,7 @@ export const ModelPill: React.FC<{
                 <span key={isUltra ? 'ultra' : effLevel} className="cm-effort-value">{effortText}{effectiveText}</span>
               </div>
               {adjustment && <div className="cm-fast-note">{adjustment}</div>}
+              {current?.thinkingMode === 'prefix' && <div className="cm-fast-note">{t('pill.promptNote')}</div>}
               {!choices.known && <div className="cm-fast-note">{t('pill.unknownEffort')}</div>}
               {(levels.length > 1 || allowUltra) && <>
               <div className="cm-effort-ends"><span>{levelText(levels[0])}</span><span>{allowUltra ? t('pill.ultra') : levelText(levels[levels.length - 1])}</span></div>

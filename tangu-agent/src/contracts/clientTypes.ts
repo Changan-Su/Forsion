@@ -621,6 +621,7 @@ export interface ModelInfo {
   /** 兼容旧引擎的可接受档位。展示时按 thinkingAliases 去重，不改写请求偏好。 */
   thinkingLevels?: string[]
   thinkingAliases?: Partial<Record<ThinkingLevel, ThinkingLevel>>
+  thinkingMode?: 'native' | 'prefix' | 'none'
   thinkingControl?: 'toggle' | 'fixed'
   /** Fast 档说明原文:Codex `/models` 的 service_tiers(如「1.5x speed」「2x speed, increased usage」),
    *  或官方 API 的单价倍数(「2x price」,见 providerRegistry OFFICIAL_FAST)。
