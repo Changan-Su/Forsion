@@ -10,7 +10,7 @@ import { withDbLock } from './amadeus/fs/dbLock'
 import { withTextWriteLock } from './amadeus/fs/vaultHandlers'
 import { canonRoot,normalizeOwnershipRoots } from './legacySyncOwnership'
 import { realPathLoose } from './pathOverlap'
-import { overlapsReserved } from './legacyCutoverRoots'
+import { overlapsReserved } from './pathOverlap' // not ./legacyCutoverRoots: that imports electron, and this module is bundled into the standalone Unit vault
 import { mergeDbFile,type DbMergeDetails } from '../../tangu-agent/src/contracts/dbRowMerge'
 import { mergeText3With,splitLogBlocks,mergeBlocks,mergeLogHeaders } from '../../tangu-agent/src/contracts/contentMerge'
 import { isMemoryDetailPath } from '../../tangu-agent/src/contracts/memoryLayers'

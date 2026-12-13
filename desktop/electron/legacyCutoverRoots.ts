@@ -16,7 +16,6 @@ import path from 'node:path'
 import { app } from 'electron'
 import { isDevMode } from './forsionHome'
 import { canonRoot } from './legacySyncOwnership'
-import { pathRelation } from './pathOverlap'
 
 export interface LegacyCutoverReservation { txId: string; root: string; [extra: string]: unknown }
 export interface LegacyCutoverRoots { version: 1; revision: number; roots: LegacyCutoverReservation[]; [extra: string]: unknown }
@@ -97,7 +96,5 @@ export function reserveLegacyCutoverRoots(txId: string, roots: readonly string[]
   return next
 }
 
-/** Does root touch any reserved root (equal / inside / contains / alias)? 'unknown' counts as overlap. */
-export function overlapsReserved(root: string, reserved: readonly string[]): boolean {
-  return reserved.some((r) => pathRelation(root, r) !== 'none')
-}
+/** Lives in the Electron-free pathOverlap (contentSyncHost is bundled into the standalone Unit vault); re-exported here. */
+export { overlapsReserved } from './pathOverlap'
