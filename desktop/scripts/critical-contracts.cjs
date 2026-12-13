@@ -31,9 +31,10 @@ const suites = {
     'src/contracts/addonRebase.test.ts', 'src/routes/inbox.idempotency.test.ts', 'src/db/migrate.inbox.test.ts',
   ],
   desktop: [
-    'frontend/src/components/LocalMigrationCheck.test.ts', 'frontend/src/components/remarkLlmMath.test.ts',
+    'electron/blankWindowDrag.test.ts',
     'frontend/src/theme/spaceAppearance.test.ts',
     'electron/cloudServiceRoutes.test.ts',
+    'frontend/src/components/LocalMigrationCheck.test.ts', 'frontend/src/components/remarkLlmMath.test.ts',
     'frontend/src/components/modelPill.test.ts', 'frontend/src/components/modelPickerHost.test.ts',
     'frontend/src/views/chat2/pullReviewModel.test.ts', 'frontend/src/views/chat2/composerDrafts.test.ts', 'frontend/src/views/homeContinue.test.ts',
     'electron/humanHost.e2e.test.ts', // Requires an Extend checkout. Opt in with npm run e2e:humanhost.
