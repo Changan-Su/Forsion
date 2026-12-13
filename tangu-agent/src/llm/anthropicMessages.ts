@@ -17,6 +17,7 @@
  *    才不被官方拒 —— 即拿 Claude Code 的身份去消费订阅额度。要用订阅走 `src/engines/`(ACP,直接
  *    跑真的 Claude Code,鉴权是它自己的)。
  */
+import { sendWithEffort } from './effortWire.js';
 import type { StreamOpts, StreamResult } from '../seams/cloudBrain.js';
 import { LlmError } from '../core/types.js';
 import { withRetryAfter } from './retry.js';
@@ -223,7 +224,7 @@ export function openaiToAnthropicBody(payload: any): any {
     if (think.type === 'enabled' && typeof think.budget_tokens === 'number' && body.max_tokens <= think.budget_tokens) {
       body.max_tokens = think.budget_tokens + 1024;
     }
-    if (think.type === 'adaptive' && payload.output_config) body.output_config = payload.output_config;
+    if (thinkOn && payload.output_config?.effort) body.output_config = payload.output_config;
   }
   // 思考开时 Anthropic 拒 temperature≠1,索性不发。
   if (!thinkOn && typeof payload.temperature === 'number') body.temperature = payload.temperature;
@@ -272,7 +273,7 @@ async function runAnthropicStream(opts: StreamOpts, guard: StreamIdleGuard): Pro
   const openCodeHeaders = isOpenCodeHost(url) ? buildOpenCodeHeaders(payload?.[SESSION_MARK] || payload?.[RUN_MARK]) : {};
   const bindKey = `${url}\n${apiKey}\n${body.model}`; // 带上端点:同一个 key 换到别的代理,那边没点名要过
   const send = (bind: boolean): Promise<Response> =>
-    fetch(url, {
+    sendWithEffort('messages', baseUrl, apiKey, body, wire => fetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -285,10 +286,10 @@ async function runAnthropicStream(opts: StreamOpts, guard: StreamIdleGuard): Pro
         ...openCodeHeaders,
       },
       body: stringifyWellFormed(
-        bind ? { ...body, thinking: { ...body.thinking, block_binding: { prefix_mismatch_behavior: 'drop_block' } } } : body,
+        bind ? { ...wire, thinking: { ...wire.thinking, block_binding: { prefix_mismatch_behavior: 'drop_block' } } } : wire,
       ),
       signal: guard.signal,
-    });
+    }));
 
   const bound = canBind && bindingEnforced.has(bindKey);
   let response = await send(bound);
