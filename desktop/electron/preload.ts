@@ -22,7 +22,7 @@ import { APPROVAL_OPEN_CHANNEL, type ApprovalOpenPayload } from '../shared/appro
 import { UI_APPEARANCE_CHANNEL, UI_LOCALE_CHANNEL } from '../shared/uiSync' // P1-KF
 import { PRODUCT } from './product'
 import { cloudPresent } from './cloudPresent'
-import './amadeus/preload' // Amadeus Space:暴露 window.amadeusLocal(vault IPC 桥;window.amadeus 由渲染层转发壳装),副作用导入
+import { hostPreload } from './amadeus/preload' // Amadeus Space:暴露 window.amadeusLocal(vault IPC 桥;window.amadeus 由渲染层转发壳装),副作用导入
 import './remotesyncPreload' // 本地库远程同步:暴露 window.remoteSync,副作用导入
 import './syncRecordsPreload' // 同步记录:暴露 window.syncRecords,副作用导入
 
@@ -396,8 +396,7 @@ const api = {
    *  不带 expect 与以前逐字相同(IPC 也不多带一个参数)。 */
   addonDataAccess: {
     get: (): Promise<unknown> => ipcRenderer.invoke('addons:dataAccess:get'),
-    set: ((addonId: string, patch: Record<string, boolean | null> | null, expect?: AddonDataExpect): Promise<unknown> =>
-      (expect === undefined ? ipcRenderer.invoke('addons:dataAccess:set', addonId, patch) : ipcRenderer.invoke('addons:dataAccess:set', addonId, patch, expect))) as {
+    set: hostPreload.set as {
       (addonId: string, patch: Record<string, boolean | null> | null): Promise<unknown>
       (addonId: string, patch: Record<string, boolean | null> | null, expect: AddonDataExpect): Promise<AddonDataSetResult>
     },
@@ -1159,4 +1158,5 @@ if (sandboxSelf) {
   }
 }
 
+contextBridge.exposeInMainWorld('takePluginHost', hostPreload.take)
 contextBridge.exposeInMainWorld('tangu', api)

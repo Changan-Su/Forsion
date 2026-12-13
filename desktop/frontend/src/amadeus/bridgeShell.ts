@@ -36,6 +36,7 @@ interface BridgeShell {
   local: AmadeusApi
   replace(next: AmadeusApi): void
   hold(): () => void
+  runLocal<T>(invoke: () => T): T
   drain(): Promise<void>
 }
 const shells = new WeakMap<ShellWindow, BridgeShell>()
@@ -68,6 +69,16 @@ export function installBridgeShell(win: ShellWindow): boolean {
       entry.off?.()
     }
   }
+  function runLocal<T>(invoke: () => T): T {
+    if (held) throw new Error('vault-scope-changed')
+    const result = invoke()
+    if (result && typeof (result as { then?: unknown }).then === 'function') {
+      const promise = Promise.resolve(result)
+      running.add(promise)
+      void promise.then(() => running.delete(promise), () => running.delete(promise))
+    }
+    return result
+  }
   function value(key: PropertyKey): unknown {
     const bridge = owner(key)
     const original = Reflect.get(bridge, key)
@@ -86,13 +97,7 @@ export function installBridgeShell(win: ShellWindow): boolean {
         const { vaultFolder: _onlineFolder, ...opts } = args[1] as NonNullable<Parameters<NonNullable<AmadeusApi['uninstallPlugin']>>[1]>
         args[1] = opts
       }
-      const result: unknown = Reflect.apply(original, bridge, args)
-      if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
-        const promise = Promise.resolve(result)
-        running.add(promise)
-        void promise.then(() => running.delete(promise), () => running.delete(promise))
-      }
-      return result
+      return runLocal(() => Reflect.apply(original, bridge, args))
     }
   }
   const shell = new Proxy({} as AmadeusApi, {
@@ -111,7 +116,7 @@ export function installBridgeShell(win: ShellWindow): boolean {
   })
   try { Object.defineProperty(win, 'amadeus', { value: shell, writable: false, configurable: false, enumerable: true }) } catch { return false }
   shells.set(win, {
-    local,
+    local, runLocal,
     replace(next) {
       if (next === impl) return
       gen++

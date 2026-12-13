@@ -1,5 +1,14 @@
 # Plugin add-ons: `extends` and `ctx.base` (2026-12-05+, experimental)
 
+## Choose the host or a base
+
+Use `ctx.host` for your own capabilities. The five groups correspond to commands, signals, data, views and menus
+on `ctx.base`. The add-on’s `ctx.host.data.account` still omits `request`.
+Read base data only through `ctx.base.data.read()` or `ctx.base.storage` under the existing grants.
+An adapter uses `ctx.bases[packageId]` for each base independently. Replace direct `peekPluginData` calls
+and cross-plugin storage reads with these read-only APIs. Let the user change grants in Settings.
+Direct `addonDataAccess` writes count as legacy attempts even when rejected.
+
 An add-on is an ordinary Forsion plugin that sits on top of another installed plugin (its **base**) without changing
 the base's files. It starts / stops with its base, can hook the base's **commands**, add to its **views, menus and
 styles**, **listen** to what the base tells the host and **read** its data (sections below); the user sees, switches,

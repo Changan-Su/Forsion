@@ -2,7 +2,7 @@
 name: forsion-plugin
 description: 当用户要给 Forsion / Tangu 做插件、主题、Space、智能体(agent)或捆绑包(bundle)——或要把某个能力做成可分发/可上架商店的扩展——时使用;已装的插件 / Space / 视图不出现、加载失败、更新后不工作要排查时也用(带一份插件体检脚本 tools/check-plugin.mjs)。内置五类官方模板(samples/),讲清各自的格式基线与硬约束(尤其两种"插件"是完全不同的系统),照抄模板改比从零写靠谱。Also use it whenever the user wants to add a feature to, or change the behaviour, look or calculations of, a plugin they installed (e.g. "给闪卡加个朗读按钮", "add a button to the Calendar plugin"), also when they only name it or a part of it without saying "plugin" (look in ~/.forsion/plugins/ before taking it for something else; an agent a bundle seeded is not the plugin). That is done with an add-on, never by editing the installed package or this skill's samples.
 metadata:
-  version: 1.166.1
+  version: 1.167.0
   author: Forsion
   category: Forsion
 ---
@@ -92,7 +92,7 @@ Read the matching `references/` file before using an API listed below or followi
 - [references/view-runtime-rules.md](references/view-runtime-rules.md): behaviour with no open vault (per method), following the appearance switches, the dispose contract of host mounts, self-drawn floats / HUDs, pointer math under host zoom.
 - [references/vault-and-assets.md](references/vault-and-assets.md): read-only vault queries (`listPages` / `listFiles` / `searchVault` / `vaultRoot` / `reveal` / `platformAccounts` / `trash`), `ctx.app.onVaultEvent`, choosing a folder and listing local vaults (`pickFolder` / `vaults`, desktop only), binary assets and bundling third-party libraries, the working folder and automatic upgrade of old data, templates and new notes. Treat a `vaults()` rejection as an unknown list, including while recovery is pending after startup quarantines damaged settings.
 - [references/manifest-declarations.md](references/manifest-declarations.md): `onboarding.requires` and `registerReadiness`, `requiresPlugins` and the setup / dispose lifecycle, bilingual labels and icons, `guide` tips, home widgets (`widgets` + `ctx.widgets`).
-- [references/more-host-apis.md](references/more-host-apis.md): list sources (`registerListSource`), the Tangu / calendar / Spaces / home / databases pointers, Floating Panel, Coding Studio sandbox, `ctx.account`, Unit and browser asset paths, API-backed Markdown editor, whiteboard layer, Chat Box selection and Director hand-off, startup appearance, LCL view layout coordination, the 2026-11-12 host UI additions.
+- [references/more-host-apis.md](references/more-host-apis.md): Start here for the five `ctx.host` groups and migration from direct desktop bridge calls. Also covers list sources (`registerListSource`), the Tangu / calendar / Spaces / home / databases pointers, Floating Panel, Coding Studio sandbox, `ctx.account`, Unit and browser asset paths, API-backed Markdown editor, whiteboard layer, Chat Box selection and Director hand-off, startup appearance, LCL view layout coordination, the 2026-11-12 host UI additions.
 
 ## Troubleshooting an installed plugin: Space missing, view blank, "stopped working after an update" (2026-10-10)
 

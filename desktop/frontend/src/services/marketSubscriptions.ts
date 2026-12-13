@@ -26,6 +26,7 @@
  * round does not install an add-on whose choice is still noted after that (the account's cell for it is not that choice
  * yet), nor any while the notes can't be read.
  */
+import { hostGrant } from '../amadeus/plugins/hostRuntime'
 import { compareAppVersions, marketplaceCompatibility } from '../../../shared/marketplace'
 import { addonsEnabled } from '../amadeus/plugins/addons/flag'
 import { addonDataChoicesOf, choicesStateOf, loadAddonDataChoices, setAddonDataChoices } from '../amadeus/plugins/addons/dataAccess'
@@ -447,7 +448,7 @@ async function dropRefused(account: string, p: PendingDataChoice): Promise<void>
     const b = window.tangu?.addonDataAccess
     if (!b || !stillNoted(account, p)) return
     const expect = Object.fromEntries(Object.keys(fix).map((pkg) => [pkg, true]))
-    const result = await b.set(p.slug, fix, expect).catch(() => null)
+    const result = await hostGrant(b)(p.slug, fix, expect).catch(() => null)
     if (!result || (!result.ok && result.reason !== 'changed')) return
     // The whole patch was rejected. Only an explicit "no" settles a revocation. An unset choice is still pending.
     if (!result.ok) {

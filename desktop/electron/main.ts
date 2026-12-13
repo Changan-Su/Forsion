@@ -39,6 +39,7 @@ import { createPluginSandbox, readSandboxManifest, sandboxSeedPlugins, type Plug
 import { copyPluginPackage, createPluginStage, StageError, STAGE_MESSAGES } from './pluginStage'
 import { createAddonSampleRunner } from './addonSamples'
 import { createAddonRebase, createFolderLock, sanitizeRebaseRecords, type RebaseJob } from './addonRebase'
+import { pluginHostIdentity } from './pluginHostIdentity'
 import { createAddonDataAccess, type AddonDataPatch } from './addonDataAccess'
 import type { AddonDataExpect } from '../shared/addonDataAccess'
 import { getProduct } from './productsRegistry'
@@ -6898,6 +6899,7 @@ ipcMain.on('pluginSandbox:self', (e) => { e.returnValue = SANDBOX ? { ...SANDBOX
 // 角色(hostRole.ts):preload 同步问一次,收掉不归这一份管的桥键(Clip 安装只归默认那台;文件夹 Unit 不录电脑历史)。
 ipcMain.on('host:role', (e) => { e.returnValue = { machineOwner: MACHINE_OWNER, folderUnit: !!LOCAL_UNIT } })
 // 「插件拓展」本次启动的值(同步:渲染层登记第一条插件命令之前就要知道包不包一层)。拨开关不改它,重启才生效。
+pluginHostIdentity.register(ipcMain, isTrustedSender, builtinPluginIds, forsionHomeDir)
 ipcMain.on('plugins:addonsEnabled', (e) => { e.returnValue = pluginAddonsEnabled() })
 /** 父进程渲染层最近一次带来的主题键(起沙箱时随 exec 报上来)。 */
 let sandboxStorage: Record<string, string> = {}
@@ -7094,7 +7096,7 @@ const addonDataAccess = createAddonDataAccess({
 })
 ipcMain.handle('addons:dataAccess:get', (e) => (isTrustedSender(e) && pluginAddonsEnabled() ? addonDataAccess.read() : { ok: false }))
 // 只收主窗、商店窗(确认卡;桌面上商店是 id 为 market 的浮窗)和设置窗(原插件页「拓展」一节),插件拓展开着时
-ipcMain.handle('addons:dataAccess:set', (e, addonId: unknown, patch: unknown, expect?: unknown) => {
+ipcMain.handle('addons:dataAccess:set', pluginHostIdentity.observeGrant('set', (e, addonId: unknown, patch: unknown, expect?: unknown) => {
   const builtinWin = (id: 'settings' | 'market'): BrowserWindow | null => {
     const w = floatingTargets.get(id)?.builtin === id ? floatingWindows.get(id) : undefined
     return w && !w.isDestroyed() ? w : null
@@ -7106,7 +7108,7 @@ ipcMain.handle('addons:dataAccess:set', (e, addonId: unknown, patch: unknown, ex
   // 比较后写(后续小包 G ⑯):expect = 原插件包名 → 此刻应是的值(null = 没设过),同一次写盘里比对,不等不写
   if (!expect || typeof expect !== 'object' || Array.isArray(expect)) throw new Error('bad request')
   return addonDataAccess.update(addonId, patch as AddonDataPatch, expect as AddonDataExpect)
-})
+}))
 const addonSampleRunner = sampleSandbox ? createAddonSampleRunner({
   dataGrant: (addonId, basePackage) => addonDataAccess.grant(addonId, basePackage),
   sandbox: sampleSandbox,

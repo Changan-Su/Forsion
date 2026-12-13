@@ -672,6 +672,38 @@ const { usePageStore } = await ctx.internals.raw.import('host:desktop/frontend/s
 
 Check it with `node check-plugin.mjs <plugin folder>`: it reports use without declaring, declaring level two alone and reaching into React's internals, and lists the level-two modules the plugin takes.
 
+## Access the host through `ctx.host`
+
+In `setup(ctx)`, `ctx.host` refers to Forsion. An add-on’s `ctx.base` refers to the plugin it extends. Both organize capabilities into five groups, with different methods for each target. Existing calls still work. For example, `ctx.host.commands.registerCommand === ctx.registerCommand`, so register each command once.
+
+| Host group | Common members | Corresponding base API |
+| --- | --- | --- |
+| `ctx.host.commands` | `registerCommand`, `runCommand`, template and new note processors | `ctx.base.commands` |
+| `ctx.host.signals` | `subscribeLocale`, `onVaultEvent`, `subscribePage`, `subscribeMotion` | `ctx.base.on` |
+| `ctx.host.data` | `loadData`, `saveData`, `storage`, `app`, network, secrets and account | `ctx.base.data.read()`, `ctx.base.storage` |
+| `ctx.host.ui` | `registerView`, `mountChatBox`, `widgets` | `ctx.base.view(id)`, `ctx.base.style` |
+| `ctx.host.menu` | `contextMenu`, `spaceContextMenu`, `registerFileCreator` | `ctx.base.menu(match).add` |
+
+`ctx.host.ui.surface === ctx.ui`. Each mount function keeps its original identity. The five groups are read-only and shallowly frozen. Command restrictions, permissions and cleanup rules still apply. Mount controls when the view mounts, release them on unmount and unsubscribe when the plugin stops.
+
+```js
+const commands = ctx.host?.commands ?? ctx
+const signals = ctx.host?.signals ?? ctx
+const storage = ctx.host?.data.storage ?? ctx.storage
+const refresh = () => console.log(signals.getLocale?.(), Boolean(storage))
+const remove = commands.registerCommand({ id: 'refresh', title: 'Refresh', run: refresh })
+const unsubscribe = signals.subscribeLocale?.(() => refresh())
+return () => { unsubscribe?.(); remove() }
+```
+
+Use `ctx.host.data.loadData` and `ctx.host.data.saveData` for small settings, `storage` for private files and `ctx.host.data.app.workFolder()` for files the user opens in the vault. Check for missing members on older hosts. If a read fails, preserve the original and treat its contents as unknown. Never overwrite it with defaults or retry a failed write through an alias.
+
+**Migrate direct calls.** Replace global bridge calls that supply your own ID with the members above. To read a base plugin’s data, replace direct `peekPluginData` and storage calls targeting another ID with the add-on’s read-only APIs. An adapter uses `ctx.bases[packageId]` and honors each base’s grant separately. Let users choose access in Settings. Avoid writing `addonDataAccess` directly. An add-on’s `ctx.host.data.account` also omits `request`.
+
+Desktop binds identity to each activation. Disable or reload revokes it. Use the fresh `ctx` on the next activation. Plugins still share a JavaScript environment. Web and mobile expose the same groups with platform-specific members and no desktop identity. The reserved `hostApi` field has no effect. Keep using the existing manifest `apiVersion` rules.
+
+**Developer notices.** Desktop records legacy attempts locally. Existing allow and deny rules still apply. In developer mode or for a dev copy, plugin details show counts by operation. Counts include failed attempts. Stack attribution is an estimate. Unknown callers appear only in the aggregate developer log and are never attributed to the target. Records omit data contents, paths, raw stacks and grant values.
+
 ## Plugin add-ons: adding features to an installed plugin (`extends` and `ctx.base`, 2026-12-05+, experimental)
 
 An add-on is an ordinary plugin that sits on top of another installed plugin (its base): it doesn't change a single file of the base, the base keeps getting its updates, and the add-on starts and stops with it. To add a button to someone else's plugin, run a step after one of its actions or export its data, write an add-on instead of copying the base and editing it.

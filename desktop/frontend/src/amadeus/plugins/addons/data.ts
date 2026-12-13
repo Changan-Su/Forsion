@@ -33,6 +33,7 @@
  *
  * 测试:data.test.ts。
  */
+import { dataFor } from '../hostRuntime'
 import { amadeus } from '../../api'
 import { windowKind } from '../../../windowKind'
 import { readLocalPluginData } from '../pluginLocalData'
@@ -376,7 +377,7 @@ export function createDataMembers(env: AddonFacadeEnv): AddonDataMembers {
   const storageCall = async <T>(op: 'readText' | 'list', path: string, allowRoot: boolean): Promise<T> => {
     const rel = normalizeStoragePath(path, { allowRoot, appLayer: true }) // 不合法的路径当场拒(和 ctx.storage 同一条规则)
     const base = await privateRead('storage')
-    const bridge = amadeus?.pluginStorage
+    const bridge = dataFor(amadeus, env.scope)?.pluginStorage
     if (!bridge) throw new AddonDataError('unavailable', 'Plugin storage is not available on this host')
     let out: T
     try { out = await bridge.call(amadeus, { id: base.id, op, path: rel, addon: env.addonId } as never) as T } catch (e) { throw mainDenial(e, base.packageId ?? base.id) ?? e }
@@ -400,7 +401,7 @@ export function createDataMembers(env: AddonFacadeEnv): AddonDataMembers {
     data: {
       async read<T>(): Promise<T | null> {
         const base = await privateRead('data')
-        const bridge = amadeus?.peekPluginData // 没有只读口的宿主不退回 readPluginData(那条会记账)
+        const bridge = dataFor(amadeus, env.scope)?.peekPluginData // 没有只读口的宿主不退回 readPluginData(那条会记账)
         if (!bridge) throw new AddonDataError('unavailable', 'Plugin data is not available on this host')
         // 只读本机那份(readLocalPluginData:读错误 / 坏 JSON → PluginDataUnreadableError),不碰同步、不记账
         const pausedError = (changed: readonly { path: string }[]): AddonDataError => {
