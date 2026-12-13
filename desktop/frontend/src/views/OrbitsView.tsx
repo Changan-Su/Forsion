@@ -381,7 +381,7 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
   const agentNames = useMemo(() => agents.map((a) => agentName(a)), [agents])
 
   // 高亮源 = 当前会话的轨道身份,不另造通道(§3.2)。
-  const activeCfg = s.activeId ? s.configBySession[s.activeId] : undefined
+  const activeCfg = selectedSessionId ? s.configBySession[selectedSessionId] : undefined
   const activeSpaceId = useSpaceStore((st) => st.activeSpaceId)
   // Agent workspaces are local-only; the cloud sidebar does not expose them.
   const showOrbitBlock = sideFilter !== 'cloud' && (agents.length > 0 || engineRows.length > 0 || teams.length > 0 || tombstones.length > 0)
