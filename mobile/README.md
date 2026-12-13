@@ -43,6 +43,15 @@ cd android && ./gradlew assembleDebug
 
 需本机/CI 具备 Android SDK + JDK 21 + gradle。`android/` 已入库(含深链 intent-filter),CI 直接 build 即可。
 
+## Android Mobile Use
+
+1. Install or update the local environment under **Run on → This phone**. The installed Android engine must include `dist/contracts/phoneMcp.json`. Publish that signed engine before shipping this APK. A desktop engine update alone will not change a phone.
+2. Under **Settings → Advanced → Experimental features**, enable **Allow Tangu to operate this phone**. The basic actions work for cloud and on-device conversations. Screen control requires an on-device conversation.
+3. Extract the companion APK from the matching `Forsion-Tangu-<version>-Hands.zip`. Install it, then manually enable **Forsion Hands** in Android accessibility settings. For development, build both APKs together with the [local environment](android/local-engine/README.md) enabled. The debug companion is `android/hands/build/outputs/apk/debug/hands-debug.apk`. Mixing debug and release signatures will not work.
+4. Start a new task on **This phone**, keep the device unlocked and approve screen control on the phone. Use the visible **Stop** control to end it. A grant lasts at most ten minutes for one task. Screen contents may reach your model. Monitor the task and handle sensitive input and final confirmations yourself.
+
+The [phone protocol](../tangu-agent/docs/phone-control.md) describes the capability checks and failure cases. Run `node scripts/phone-hands.e2e.cjs` for the settings states, and `cd android && ./gradlew :hands:testDebugUnitTest :app:testDebugUnitTest --tests 'com.forsion.tangu.Phone*'` for native tests. On a fresh emulator with the local launcher and no installed engine, `node scripts/phone-control-emu.cjs routes` checks routing against the local test gateway specified in the script. None of those tests need the accessibility service enabled.
+
 ## Android 原生交互试点（2026-10-01）
 
 首个交付是 Kotlin + Jetpack Compose 模型选择半屏面板。聊天与插件共用的 `ModelPill`

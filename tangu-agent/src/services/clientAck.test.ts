@@ -6,6 +6,7 @@
  * 两种超时文案还决定了模型对用户说「没发生」还是「可能发生了」。
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { clearRunRemoteTaint, taintRunRemote } from './remoteOrigin.js';
 import { createHash } from 'node:crypto';
 import { configureTangu } from '../seams/runtime.js';
 import { createTanguProfile } from '../profiles/index.js';
@@ -43,6 +44,31 @@ const claim = (runId: string, ackId: string, body: string) => resolveClientActio
 const claimAs = (runId: string, ackId: string, body: string, claimant: string) => resolveClientAction(runId, ackId, { phase: 'claim', digest: sha(body), claimant });
 const DEV_A = 'devA_0123456789abcdef';
 const DEV_B = 'devB_0123456789abcdef';
+
+describe('Mobile Use transport', () => {
+  afterEach(() => { clearRunRemoteTaint('r1'); vi.unstubAllEnvs(); });
+  it('requires both a phone-mode engine and the exact phone.hands capability', async () => {
+    vi.stubEnv('TANGU_PHONE', undefined);
+    const req = { ns: 'phone', op: 'mcp' };
+    expect((await requestClientAction(bind({ caps: ['phone.hands'] }), req)).code).toBe('undeclared');
+    vi.stubEnv('TANGU_PHONE', '1');
+    expect((await requestClientAction(bind(), req)).code).toBe('undeclared');
+    expect(events).toHaveLength(0);
+  });
+  it('a remote steer revokes pending consent, drops late results and blocks subsequent commands', async () => {
+    vi.stubEnv('TANGU_PHONE', '1');
+    const b = bind({ caps: ['phone.hands'] });
+    const { p, ackId, body } = await start(b, 'mcp');
+    const nonce = claim('r1', ackId, body)?.nonce;
+    expect(nonce).toBeTruthy();
+    taintRunRemote('r1', { marked: false });
+    expect((await p).code).toBe('aborted_claimed');
+    expect(resolveClientAction('r1', ackId, { phase: 'commit', nonce })).toBeNull();
+    expect(resolveClientAction('r1', ackId, { phase: 'result', nonce, result: { ok: true } })).toBeNull();
+    expect((await requestClientAction(b, { ns: 'phone', op: 'mcp' })).code).toBe('undeclared');
+    expect(events).toHaveLength(1);
+  });
+});
 
 describe('出向电文', () => {
   it('事件名 client_cmd,且 ≤24 字符(agent_run_events.type 是 VARCHAR(24))', async () => {

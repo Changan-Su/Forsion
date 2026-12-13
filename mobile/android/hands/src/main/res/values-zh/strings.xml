@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">扶桑之手</string>
+    <string name="hands_a11y_label">扶桑之手</string>
+    <string name="hands_a11y_description">每次任务经你确认后，Tangu 可以读取屏幕、截图、点按、输入、滑动和按键。屏幕内容可能发送给所选模型，并存入对话记录。你可以点「停止」结束操作，或在这里关闭服务。</string>
+</resources>

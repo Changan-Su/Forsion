@@ -18,6 +18,9 @@ import { enqueueRun, abortRun, enqueueSteer, expediteSteer, cancelSteer, waitFor
 import { isInterruptReason } from '../contracts/turnResume.js';
 import { subscribe, type AgentEvent } from '../services/eventBus.js';
 import { skipRunCompaction } from '../services/runCompaction.js';
+import { sanitizeMultilineText } from '../services/clientAck.js';
+export { sanitizeMultilineText } from '../services/clientAck.js';
+import { PHONE_HANDS, phoneMode } from '../core/phoneMode.js';
 import { parseRemoteOrigin, sanitizeRemoteAgentConfig, taintRunRemote, remoteCwdViolation, remoteCwdErrorBody } from '../services/remoteOrigin.js';
 
 const router = Router();
@@ -147,18 +150,6 @@ export function normalizeClientCapabilities(v: unknown): string[] | undefined {
   return out.size ? [...out].sort() : undefined;
 }
 
-/**
- * 多行文本消毒(客户端动作回执的 text:候选列表 / 以后 T2 的屏幕树,**要保留换行**)。
- * 与 sanitizeText 同一份危险字符集(控制字符 + 零宽 + bidi 覆写),只放过 \n 与 \t;\r 统一成 \n。
- * 剥掉而不是换空格:这里不折叠空白,换空格会把对齐的行弄乱。
- */
-export function sanitizeMultilineText(v: string, max: number): string {
-  return v
-    .replace(/\r\n?/g, '\n')
-    .replace(/[\u0000-\u0008\u000B-\u001F\u007F\u200B-\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069]/g, '')
-    .slice(0, max);
-}
-
 const CLIENT_RESULT_CODE_RE = /^[a-z_]{1,32}$/;
 const CLIENT_RESULT_IMAGE_RE = /^data:image\/(jpeg|png);base64,[A-Za-z0-9+/]+={0,2}$/;
 const MAX_CLIENT_RESULT_TEXT = 48_000;
@@ -217,14 +208,16 @@ router.post('/agent/runs', authMiddleware, async (req: AuthRequest, res) => {
     // 客户端面标识(desktop/2.7.4 等,统计维度,与 app_id 正交)。客户端自报,白名单校验后
     // 随 input 落库(不加列:input 本就是 JSONB,免动 stateStore 接缝);不合法静默丢弃。
     const clientTag = normalizeClientTag(client);
-    const localDesktopBrowser = !remote && /^desktop\//.test(clientTag || '')
-      && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '');
+    const local = !remote && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '');
+    const localDesktopBrowser = local && /^desktop\//.test(clientTag || '');
     // 秘密环境变量(sandbox/runSecretEnv.ts):只在内存、不进 input、不落库;远程来源静默丢弃(不让插件的 run 因此失败)。
     const secretEnv = normalizeSecretEnv(secret_env);
     if (!secretEnv) return res.status(400).json({ detail: 'secret_env must map UPPER_CASE names to strings' });
     const uiCommandsNorm = normalizeUiCommands(ui_commands);
     const uiSettingsNorm = normalizeUiSettings(ui_settings);
-    const clientCapsNorm = normalizeClientCapabilities(client_capabilities);
+    // Only a direct connection to the embedded phone engine may advertise Mobile Use.
+    const clientCapsNorm = normalizeClientCapabilities(client_capabilities)
+      ?.filter(cap => cap !== PHONE_HANDS || (local && phoneMode() && /^mobile\//.test(clientTag || '')));
     // 接缝①(G1):app_id 经请求流入(缺省=本进程装配的 profile);未知 app_id 拒绝。
     const profile = resolveProfile(app_id);
     if (!profile) {
@@ -305,7 +298,7 @@ router.post('/agent/runs', authMiddleware, async (req: AuthRequest, res) => {
         // 同一类握手:在场 = 渲染端有输入框上方的审批托盘(能攒多张、run 往后跑了也兑现得了)。缺席照旧串行阻塞。
         ...(approval_tray === true ? { approvalTray: true } : {}),
         // 客户端原生能力(phone.intents 等):只从本路由进 —— 派生 run(团队 / 讨论 / 子代理)自建 input,不继承。
-        ...(clientCapsNorm ? { clientCapabilities: clientCapsNorm } : {}),
+        ...(clientCapsNorm?.length ? { clientCapabilities: clientCapsNorm } : {}),
         ...(voiceHint ? { ephemeralHint: voiceHint } : {}),
         // 「换之前先问我」卡上点了「改用 X」:这一轮直接用设置里的后备模型(llm/quotaRelay.ts)
         ...(quota_fallback === true ? { quotaFallbackNow: true } : {}),

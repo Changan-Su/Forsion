@@ -4,7 +4,7 @@
 // on a Linux file system, so native modules are built for linux-arm64 glibc and case-distinct names survive.
 //
 //   --phase stage --tangu <dir> --lock <lock.json> --out <dir> [--version x.y.z]
-//       no key in this container: stage the engine (.js only, skills) → npm ci --omit=dev of the engine's own lock (runs
+//       no key in this container: stage the engine (runtime JS, phone catalog, skills) → npm ci --omit=dev of the engine's own lock (runs
 //       dependency install scripts) → bundle node_modules → drop native binaries for other platforms → refuse DDL outside
 //       the schema files → list exactly what `npm pack` will ship → <out>/.stage/{stage.tar,files.json}
 //   --phase sign --lock <lock.json> --out <dir> --expect-key <hex>
@@ -48,8 +48,8 @@ if (!existsSync(path.join(tangu, 'dist/standalone/main.js'))) fail('tangu-agent/
 rmSync(work, { recursive: true, force: true })
 mkdirSync(stage, { recursive: true })
 
-// 1. engine code: runtime .js only (same filter as tangu-agent/scripts/pack-engine.mjs), skills, licence
-cpSync(path.join(tangu, 'dist'), path.join(stage, 'dist'), { recursive: true, filter: (f) => !path.basename(f).includes('.') || /\.m?js$/.test(f) })
+// 1. engine code: runtime JS and the phone MCP contract (same filter as tangu-agent/scripts/pack-engine.mjs), skills, licence
+cpSync(path.join(tangu, 'dist'), path.join(stage, 'dist'), { recursive: true, filter: (f) => !path.basename(f).includes('.') || /\.m?js$/.test(f) || f === path.join(tangu, 'dist/contracts/phoneMcp.json') })
 for (const d of ['skills', 'agent-skills']) if (existsSync(path.join(tangu, d))) cpSync(path.join(tangu, d), path.join(stage, d), { recursive: true })
 const licence = [path.join(tangu, 'LICENSE'), path.join(tangu, '..', 'LICENSE')].find(existsSync)
 if (!licence) fail('LICENSE not found')
@@ -144,6 +144,7 @@ for (const [root, add] of addTo) {
 }
 if (outside.size) console.error(`not part of the bundle (npm leaves them out; not shipped): ${[...outside].join(', ')}`)
 listed = packList()
+if (!listed.has('dist/contracts/phoneMcp.json')) fail('The Android engine is missing its Mobile Use catalog')
 const stillMissing = onDisk.filter((r) => !listed.has(r) && path.posix.basename(r) !== '.package-lock.json' && !outside.has(pkgRoot(r) || r))
 if (stillMissing.length) fail(`files npm would still leave out: ${stillMissing.slice(0, 10).join(', ')}`)
 const rels = [...listed].filter((p) => p !== SIGNED_FILE && p !== SIG_FILE)

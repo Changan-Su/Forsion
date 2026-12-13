@@ -30,7 +30,10 @@ function expectedFiles(version, android) {
     const channel = flavor ? 'latest-no-extend' : 'latest'
     for (const platform of ['', '-mac', '-linux']) files.add(channel + platform + '.yml')
   }
-  if (android) files.add(android)
+  if (android) {
+    files.add(android)
+    files.add(`Forsion-Tangu-${version}-Hands.zip`)
+  }
   return files
 }
 
@@ -47,6 +50,9 @@ function collect(inDir, outDir, version, commit, run, promoted) {
   if (apks.length > 1 || (promoted && !apkName) ||
       (apkName && ![`Forsion-Tangu-${version}-android.apk`, `Forsion-Tangu-${version}-android-debug.apk`].includes(apkName))) {
     throw new Error('Unexpected APK inventory for ' + version)
+  }
+  if (apkName && !manifest.platforms.android.artifacts.some(a => a.name === `Forsion-Tangu-${version}-Hands.zip`)) {
+    throw new Error('Missing Hands build evidence')
   }
   const files = expectedFiles(version, apkName)
   files.add('build-materials.json')

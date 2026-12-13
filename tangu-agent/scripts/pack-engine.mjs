@@ -71,10 +71,10 @@ const stage = path.join(outDir, 'package')
 rmSync(stage, { recursive: true, force: true })
 mkdirSync(stage, { recursive: true })
 
-// Runtime .js/.mjs only; declarations and source maps are not needed.
+// Runtime JS and the shared Android MCP tool manifest; declarations and source maps are not needed.
 cpSync(path.join(root, 'dist'), path.join(stage, 'dist'), {
   recursive: true,
-  filter: (from) => !path.basename(from).includes('.') || /\.(?:m?js)$/.test(from),
+  filter: (from) => !path.basename(from).includes('.') || /\.(?:m?js)$/.test(from) || from === path.join(root, 'dist', 'contracts', 'phoneMcp.json'),
 })
 for (const dir of ['skills', 'agent-skills']) cpSync(path.join(root, dir), path.join(stage, dir), { recursive: true })
 mkdirSync(path.join(stage, path.dirname(UI_FILES.main)), { recursive: true })

@@ -7,15 +7,18 @@
  *  ③ **JS 永不回执**:每个用例都断言 sendUiAck 没被调(回执归原生,这是和 ui_cmd 的本质区别)。
  * 另有 endRun → onRunEnd、登出(非 managed 的 onAuthChanged)→ onReset。
  *
- * ⚠️ 模块级 Set(uiActionOwnedRuns / uiActionDoneAcks / stoppedRuns)不随 useApp.setState(initial) 复位 →
+ * ⚠️ 模块级登记表(uiActionOwnedRuns / uiActionDoneAcks / stoppedRuns)不随 useApp.setState(initial) 复位 →
  *    每个用例用各自的 runId / ackId,需要归属的用例最后用终态事件走一遍 endRun 释放。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-const service = vi.hoisted(() => ({ stop: vi.fn(), steer: vi.fn(), ack: vi.fn(), testConnection: vi.fn() }))
+const service = vi.hoisted(() => ({ start: vi.fn(), stop: vi.fn(), steer: vi.fn(), ack: vi.fn(), testConnection: vi.fn() }))
 vi.mock('../services/agentRunService', async (original) => ({
   ...await original<typeof import('../services/agentRunService')>(),
-  abortRunAndWait: service.stop, steerRun: service.steer, sendUiAck: service.ack, testConnection: service.testConnection,
+  subscribeRunEvents: () => new Promise(() => {}),
+  startRun: service.start, abortRunAndWait: service.stop, steerRun: service.steer, sendUiAck: service.ack, testConnection: service.testConnection,
 }))
+import { bindSession, forgetSession } from '../services/engine/targets'
+import { PHONE_REF } from '../services/engine/phoneEngine'
 import { useApp } from './appStore'
 import { uiActionLog } from '../diag'
 import { __resetClientSurfacesForTest, registerClientSurface, type ClientSurface } from '../services/clientSurfaces'
@@ -48,17 +51,44 @@ beforeEach(() => {
   __resetClientSurfacesForTest()
   uiActionLog.length = 0
   exec = vi.fn(); onRunEnd = vi.fn(); onReset = vi.fn()
-  vi.stubGlobal('window', { tangu: {} })
+  vi.stubGlobal('window', { tangu: { mobile: true, localEngine: {} } })
   vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} })
   useApp.setState(initial, true)
-  useApp.setState({ activeId: 's', tr: (key) => key, toast: vi.fn(),
+  useApp.setState({ cfg: { ...initial.cfg, token: 'tok' }, desktopConfig: { cloudApiBase: 'https://example.test/api' } as any,
+    activeId: 's', tr: (key) => key, toast: vi.fn(),
     messagesBySession: { s: [{ id: 'a', role: 'assistant', content: '', timestamp: 1, status: 'streaming' }] },
     stoppingBySession: {},
   })
 })
-afterEach(() => { useApp.setState(initial, true); __resetClientSurfacesForTest(); vi.unstubAllGlobals(); vi.useRealTimers() })
+afterEach(() => { forgetSession('s'); useApp.setState(initial, true); __resetClientSurfacesForTest(); vi.unstubAllGlobals(); vi.useRealTimers() })
 
 describe('client_cmd 早筛与转交', () => {
+  it.each(['start', 'steer'] as const)('routes phone commands to the engine used for %s even after losing the session binding', async (action) => {
+    phone()
+    expect(bindSession('s', PHONE_REF)).toBe('bound')
+    const runId = 'r-phone-' + action
+    if (action === 'start') {
+      service.start.mockResolvedValueOnce({ runId, userMessageId: 'u', assistantMessageId: 'a' })
+      expect(await useApp.getState().send('go', [], undefined, undefined, undefined, 's')).toBe(true)
+    } else await own(runId)
+    expect(service[action].mock.calls[0][0].via).toBe('phone')
+    forgetSession('s')
+    cmd(runId, 'cc_' + action)
+    expect(exec).toHaveBeenCalledWith(expect.objectContaining({ runId, local: true }))
+    expect(service.ack).not.toHaveBeenCalled()
+    event(runId, 'error', { aborted: true })
+  })
+
+  it('rejects phone commands from remote units even when the event claims to be local', async () => {
+    phone()
+    expect(bindSession('s', { kind: 'unit', unitId: '00000000-0000-4000-8000-000000000002' })).toBe('bound')
+    await own('r-unit')
+    cmd('r-unit', 'cc_unit', { local: true })
+    expect(exec).not.toHaveBeenCalled()
+    expect(drops()).toEqual(['unsupported-target'])
+    event('r-unit', 'error', { aborted: true })
+  })
+
   it('本窗口发起的 run:转交给能力面一次,原样带 runId/ackId/body,且 JS 不回执', async () => {
     phone()
     await own('r-pass')
@@ -178,10 +208,15 @@ describe('能力面生命周期', () => {
 
   it('登出 / 鉴权重置(非 managed:run 被直接 abort、不走 endRun)→ onReset', async () => {
     phone()
+    await own('r-before-reset')
     const broadcastAuth = await bootWith('external')
     expect(onReset).not.toHaveBeenCalled()
     broadcastAuth()
     expect(onReset).toHaveBeenCalledOnce()
+    useApp.setState({ runningBySession: { s: 'r-before-reset' } })
+    cmd('r-before-reset', 'cc_after_reset')
+    expect(drops()).toEqual(['not-owner'])
+    expect(exec).not.toHaveBeenCalled()
   })
 
   it('managed 的鉴权变化不中止 run → 不发 onReset(run 照常经 endRun 收尾)', async () => {

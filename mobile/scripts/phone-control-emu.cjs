@@ -10,6 +10,7 @@
  *
  * 用法:
  *   node scripts/phone-control-emu.cjs           全部用例
+ *   node scripts/phone-control-emu.cjs routes    fresh local-engine APK, no installed engine, no system permission changes
  *   node scripts/phone-control-emu.cjs soak 300  中继存活:Clock 在前台 300 秒,WebView 里的 SSE 循环每 10s 转交一条 volume 指令
  *
  * 判据只认假引擎这一侧的账(收到几次 claim / result、结果码),辅以 logcat 的 START 与顶层 Activity ——
@@ -187,13 +188,28 @@ async function runCases() {
   let r = await waitResult(c.ackId)
   check('disabled → result code disabled', r && r.ok === false && r.code === 'disabled', r)
 
+  if (process.argv[2] === 'routes') {
+    const st = await evaluate(`${PC}.status()`)
+    check('no installed engine → no Hands capability', st.hands === 'engine_missing' && !st.capabilities.includes('phone.hands'), st)
+    const local = issue('volume', { dir: 'up' })
+    const accepted = await exec({ ...local, local: true })
+    const remote = await exec(issue('mcp', { jsonrpc: '2.0', method: 'tools/list', id: 'test', params: {} }))
+    check('remote MCP refused before claim', remote.accepted === false, remote)
+    await sleep(2000)
+    check('stopped local engine never falls through to cloud', accepted.accepted === true && !ledger.some(x => x.ackId === local.ackId), accepted)
+    return
+  }
+
   // 1 · 开启:原生确认框,由台架点「确认」
-  const enabling = evaluate(`${PC}.setEnabled({ enabled: true })`)
-  const tapped = await tapButtonWithText(/允许|开启|Allow|Enable|Turn on|OK|确定/i)
-  const en = await enabling.catch((e) => ({ error: e.message }))
+  // Dispatch before any blocking UIAutomator dumps. Match only the button, never dialog copy.
+  await evaluate(`(() => { window.__phoneEnable = ${PC}.setEnabled({ enabled: true }); return true })()`)
+  const tapped = await tapButtonWithText(/^(允许|开启|Allow|Enable|Turn on|OK|确定)$/i, 15000)
+  const en = tapped && await evaluate('window.__phoneEnable').catch((e) => ({ error: e.message }))
   check('setEnabled(true) via native dialog', en && en.enabled === true, { tapped, en })
   const st = await evaluate(`${PC}.status()`)
   check('status reports phone.intents', st && st.enabled && (st.capabilities || []).includes('phone.intents'), st)
+
+  if (!st.enabled) throw new Error('Phone control was not enabled')
 
   // 2 · 后台可用的 op:volume
   c = issue('volume', { dir: 'up' })

@@ -72,7 +72,8 @@ test('release collects the exact unique installer set and validates its origin',
   fs.mkdirSync(meta, {recursive:true})
   fs.mkdirSync(payload)
   const apk = 'Forsion-Tangu-1.2.3-android.apk'
-  const manifest = {commit:'abc', sbom:{identical:true}, platforms:{android:{run:'123', commit:'abc', artifacts:[{name:apk}]}}}
+  const hands = 'Forsion-Tangu-1.2.3-Hands.zip'
+  const manifest = {commit:'abc', sbom:{identical:true}, platforms:{android:{run:'123', commit:'abc', artifacts:[{name:apk},{name:hands}]}}}
   fs.writeFileSync(path.join(meta,'build-materials.json'), JSON.stringify(manifest))
   const fill = () => {
     fs.writeFileSync(path.join(meta,'build-materials.json'), JSON.stringify(manifest))
@@ -82,6 +83,9 @@ test('release collects the exact unique installer set and validates its origin',
   const run = (id = '123') => collect(dir, path.join(root, 'out'+(++attempt)), '1.2.3', 'abc', id, true)
   fill()
   assert.throws(() => run('other'), /selected commit and run/)
+  fs.unlinkSync(path.join(payload, hands))
+  assert.throws(() => run(), /Missing release assets/)
+  fill()
   fs.unlinkSync(path.join(payload, apk))
   assert.throws(() => run(), /Missing release assets/)
   fill()

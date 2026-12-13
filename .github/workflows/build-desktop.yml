@@ -598,12 +598,17 @@ jobs:
             printf '%s' "$ANDROID_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
             export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/release.keystore"
             ./gradlew assembleRelease --no-daemon
+            HANDS=hands/build/outputs/apk/release/hands-release.apk
             cp app/build/outputs/apk/release/app-release.apk "Forsion-Tangu-${VN}-android.apk"
           else
             echo "::notice::未配置 ANDROID_KEYSTORE_B64,产出 debug 签名 APK(可安装;配齐四个 secrets 后自动改出正式签名包)"
             ./gradlew assembleDebug --no-daemon
+            HANDS=hands/build/outputs/apk/debug/hands-debug.apk
             cp app/build/outputs/apk/debug/app-debug.apk "Forsion-Tangu-${VN}-android-debug.apk"
           fi
+
+          # Keep the updater's single main APK unambiguous.
+          zip -j "Forsion-Tangu-${VN}-Hands.zip" "$HANDS"
 
       - name: Record Android build materials
         run: node desktop/scripts/release-materials.cjs mobile/android build-android
@@ -613,7 +618,9 @@ jobs:
         with:
           name: forsion-android
           compression-level: 0
-          path: mobile/android/Forsion-Tangu-*.apk
+          path: |
+            mobile/android/Forsion-Tangu-*.apk
+            mobile/android/Forsion-Tangu-*-Hands.zip
 
       - name: Upload Android build materials
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7.0.2

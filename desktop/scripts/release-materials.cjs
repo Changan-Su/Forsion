@@ -26,7 +26,7 @@ for (const project of ['desktop', 'web', 'mobile', 'tangu-agent']) {
         { name: 'npm:resolved', value: item.resolved || '' }] });
   }
 }
-for (const file of ['desktop/build/runtime-manifest.json', 'desktop/build/python-requirements.txt', 'desktop/build/python-constraints.txt', 'mobile/android/build.gradle', 'mobile/android/app/build.gradle', 'mobile/android/variables.gradle', 'mobile/android/gradle/wrapper/gradle-wrapper.properties']) {
+for (const file of ['desktop/build/runtime-manifest.json', 'desktop/build/python-requirements.txt', 'desktop/build/python-constraints.txt', 'mobile/android/build.gradle', 'mobile/android/app/build.gradle', 'mobile/android/hands/build.gradle', 'mobile/android/signing.gradle', 'mobile/android/variables.gradle', 'mobile/android/gradle/wrapper/gradle-wrapper.properties']) {
   materials.push({ path: file, sha256: hash(path.join(root, file)) });
 }
 fs.mkdirSync(out, { recursive: true });

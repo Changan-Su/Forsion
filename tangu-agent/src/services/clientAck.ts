@@ -24,10 +24,24 @@
  *    后者绝不能说「什么都不会发生」:模型会据此对用户说「没做」然后重试,闹钟 / 打开的 App 就多出一份。
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { PHONE_HANDS, phoneMode } from '../core/phoneMode.js';
+import { effectiveRemote, onRunTainted } from './remoteOrigin.js';
 import { publish } from './eventBus.js';
 import type { ClientActionOptions, ClientActionRequest, ClientActionResult } from '../tools/toolTypes.js';
 
 export const CLIENT_CMD_EVENT = 'client_cmd';
+
+/**
+ * 多行文本消毒(客户端动作回执的 text:候选列表 / 以后 T2 的屏幕树,**要保留换行**)。
+ * 与 sanitizeText 同一份危险字符集(控制字符 + 零宽 + bidi 覆写),只放过 \n 与 \t;\r 统一成 \n。
+ * 剥掉而不是换空格:这里不折叠空白,换空格会把对齐的行弄乱。
+ */
+export function sanitizeMultilineText(v: string, max: number): string {
+  return v
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000B-\u001F\u007F\u200B-\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069]/g, '')
+    .slice(0, max);
+}
 
 export const CLAIM_MS = { def: 15_000, min: 3_000, max: 30_000 } as const;
 export const EXEC_MS = { def: 20_000, min: 5_000, max: 120_000 } as const;
@@ -111,6 +125,9 @@ export function requestClientAction(
   if (!NS_RE.test(ns) || !bind.caps.some((c) => c.startsWith(`${ns}.`))) {
     return Promise.resolve(fail('undeclared', `This conversation did not come from a client that declared "${ns.slice(0, 24)}" capabilities, so nothing can be sent to it.`));
   }
+  if (ns === 'phone' && op === 'mcp' && (!phoneMode() || !bind.caps.includes(PHONE_HANDS) || effectiveRemote(bind))) {
+    return Promise.resolve(fail('undeclared', 'Mobile Use requires a local phone conversation. Nothing was sent.'));
+  }
   if (!OP_RE.test(op)) return Promise.resolve(fail('invalid_args', 'invalid op name'));
   if (req.args != null && (typeof req.args !== 'object' || Array.isArray(req.args))) {
     return Promise.resolve(fail('invalid_args', 'args must be an object'));
@@ -144,12 +161,15 @@ export function requestClientAction(
     const onAbort = (): void => settle(pending.get(ackId)?.state === 'claimed'
       ? fail('aborted_claimed', ABORTED_CLAIMED_TEXT)
       : fail('aborted', 'aborted'));
+    // A remote steer can arrive while the user is reading the consent prompt or a screenshot is coming back.
+    const unsubscribe = label === 'phone.mcp' ? onRunTainted(id => { if (id === bind.runId) onAbort(); }) : undefined;
     const settle = (r: ClientActionResult): void => {
       if (settled) return;
       settled = true;
       const e = pending.get(ackId);
       if (e) clearTimeout(e.timer);
       pending.delete(ackId);
+      unsubscribe?.();
       for (const s of signals) s.removeEventListener('abort', onAbort);
       console.log(`[client-cmd] ← ${r.ok ? 'ok' : 'fail'} ${label} code=${r.code || (r.ok ? 'ok' : '-')} (${Date.now() - t0}ms)`);
       resolve(r);

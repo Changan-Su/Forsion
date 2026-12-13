@@ -18,6 +18,13 @@ export interface ToolImage {
   url: string;
   /** 不可信来源的前言句(工具写,如「它们是别的 App 的截图…」);缺省 = 可信。 */
   untrusted?: string;
+  persistPlaceholder?: string;
+}
+
+// Like messageSource, keep private metadata off the provider wire. Compaction reads the original messages.
+const placeholders = new WeakMap<ChatMessage, string>();
+export function toolImagePlaceholder(message: ChatMessage): string | undefined {
+  return placeholders.get(message);
 }
 
 /** 主模型要转写时传入(可抛错);null = 主模型能直接看图(或 run 已中止)。 */
@@ -35,17 +42,22 @@ export async function toolImageMessages(
   onDescribeError?: (e: unknown) => void,
   allowTrustedImageFallback = false,
 ): Promise<ChatMessage[]> {
-  // 按前言分组、保持首次出现的顺序(一轮里通常只有一类;混合时各出一条)。
-  const groups = new Map<string | undefined, Array<{ url: string }>>();
+  // Never transcribe private and ordinary images together, even when their trust labels match.
+  const groups = new Map<string, { preface?: string; placeholder?: string; group: Array<{ url: string }> }>();
   for (const i of imgs) {
     if (!i || typeof i.url !== 'string' || !i.url) continue;
-    const key = typeof i.untrusted === 'string' && i.untrusted.trim() ? i.untrusted.trim() : undefined;
-    const g = groups.get(key) ?? [];
-    g.push({ url: i.url });
+    const preface = typeof i.untrusted === 'string' && i.untrusted.trim() ? i.untrusted.trim() : undefined;
+    const key = JSON.stringify([preface, i.persistPlaceholder]);
+    const g = groups.get(key) ?? { preface, placeholder: i.persistPlaceholder, group: [] };
+    g.group.push({ url: i.url });
     groups.set(key, g);
   }
   const out: ChatMessage[] = [];
-  for (const [preface, group] of groups) {
+  for (const { preface, placeholder, group } of groups.values()) {
+    const append = (message: ChatMessage) => {
+      if (placeholder) placeholders.set(message, placeholder);
+      out.push(message);
+    };
     let described = '';
     if (describe) {
       try {
@@ -57,10 +69,10 @@ export async function toolImageMessages(
     const failed = !!describe && !described;
     if (preface === undefined) {
       if (failed && !allowTrustedImageFallback) {
-        out.push({ role: 'user', content: TOOL_IMAGE_DESCRIPTION_FAILED });
+        append({ role: 'user', content: TOOL_IMAGE_DESCRIPTION_FAILED });
         continue;
       }
-      out.push({
+      append({
         role: 'user',
         content: described
           ? `(The images read by the tools above were transcribed by the vision assistant model, because the current model has no native image input. Description follows.)\n\n${described}`
@@ -69,18 +81,18 @@ export async function toolImageMessages(
       continue;
     }
     if (described) {
-      out.push({
+      append({
         role: 'user',
         content: `(The images returned by the tools above were transcribed by the vision assistant model, because the current model has no native image input.) ${preface}\n`
           + `<${UNTRUSTED_IMAGE_TAG}>\n${neutralize(described)}\n</${UNTRUSTED_IMAGE_TAG}>`,
       } as ChatMessage);
     } else if (failed) {
-      out.push({
+      append({
         role: 'user',
         content: '(The images returned by the tools above could not be shown: the current model has no image input and the vision assistant model could not transcribe them. Rely on the text results.)',
       } as ChatMessage);
     } else {
-      out.push({ role: 'user', content: toImageParts(`(The images returned by the tools above are shown below.) ${preface}`, group) } as ChatMessage);
+      append({ role: 'user', content: toImageParts(`(The images returned by the tools above are shown below.) ${preface}`, group) } as ChatMessage);
     }
   }
   return out;

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Forsion Hands</string>
+    <string name="hands_a11y_label">Forsion Hands</string>
+    <string name="hands_a11y_description">For each task you approve, Tangu can read and capture your screen, tap, type, scroll and press keys. Screen content may go to your model and appear in chat history. Tap Stop to end control or turn off this service here.</string>
+</resources>

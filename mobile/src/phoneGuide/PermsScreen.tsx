@@ -24,8 +24,8 @@ registerMessages({
   'phonePerms.notify.hint': { zh: '任务做完、要你点头时发通知。', en: 'Get a notification when a task finishes or needs your OK.' },
   'phonePerms.control.name': { zh: '操作这台手机', en: 'Operate this phone' },
   'phonePerms.control.hint': {
-    zh: '打开 App 和链接、设闹钟、起草短信和日程；发送和拨打始终由你按。',
-    en: 'Open apps and links, set alarms, draft messages and events. Sending and calling are always up to you.',
+    zh: '打开 App 和链接、设闹钟、起草短信和日程。操作屏幕需要单独确认。',
+    en: 'Open apps and links, set alarms, draft messages and events. Screen control requires separate consent.',
   },
   'phonePerms.voice.name': { zh: '用语音说', en: 'Talk by voice' },
   'phonePerms.voice.hint': { zh: '按住说话、语音通话时用麦克风。', en: 'Uses the microphone for hold-to-talk and voice calls.' },

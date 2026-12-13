@@ -12,6 +12,7 @@ import type { ToolImpl, ToolContext } from './toolTypes.js';
 import type { AppProfile } from '../seams/appProfile.js';
 import { presetOf } from '../core/presetTable.js';
 import { isHostSandboxRestricted, isHostSandboxToolAllowed, resolveHostSandboxPolicy } from '../sandbox/hostSandboxPolicy.js';
+import { PHONE_HANDS, phoneMode } from '../core/phoneMode.js';
 import { effectiveRemote } from '../services/remoteOrigin.js';
 import { toolDefinitionIssue, warnInvalidTool, usableToolDefinition } from './toolDefinitionValidation.js';
 import { mcpDeclaredApproval } from '../mcp/connectors.js';
@@ -245,7 +246,7 @@ const CLIENT_FOR_NS: Readonly<Record<string, RegExp>> = { plugin: /^desktop\//, 
  */
 export function clientCapabilityAllowed(
   t: Pick<ToolDef, 'name' | 'clientCapability'>,
-  ctx: Pick<ToolContext, 'client' | 'clientCapabilities' | 'subAgentDepth' | 'planMode' | 'channelSession' | 'inDiscussion'>,
+  ctx: Pick<ToolContext, 'client' | 'clientCapabilities' | 'subAgentDepth' | 'planMode' | 'channelSession' | 'inDiscussion' | 'runId' | 'remote' | 'muse' | 'automationOrigin'>,
 ): boolean {
   if (t.clientCapability === undefined) return true;
   const cap = t.clientCapability;
@@ -253,6 +254,7 @@ export function clientCapabilityAllowed(
   const clientRe = Object.prototype.hasOwnProperty.call(CLIENT_FOR_NS, ns) ? CLIENT_FOR_NS[ns] : MOBILE_CLIENT_RE;
   return (
     clientRe.test(ctx.client || '')
+    && (cap !== PHONE_HANDS || (phoneMode() && !effectiveRemote(ctx) && !ctx.muse && !ctx.automationOrigin))
     && Array.isArray(ctx.clientCapabilities) && ctx.clientCapabilities.includes(cap)
     && !((ctx.subAgentDepth ?? 0) >= 1)
     && !ctx.planMode
@@ -280,7 +282,11 @@ export function bindClientActionToTool(ctx: ToolContext, t: Pick<ToolDef, 'clien
     ...ctx,
     requestClientAction: (req, opts) => {
       const want = String(req?.ns ?? '');
-      if (want === ns) return base(req, opts);
+      // T1 and Mobile Use share the 'phone' namespace, but only the latter may issue MCP requests.
+      const op = String(req?.op ?? '');
+      if (want === ns && (ns !== 'phone' || ((op === 'mcp') === (cap === PHONE_HANDS)))) {
+        return base({ ns, op, args: req.args }, opts);
+      }
       return Promise.resolve({
         ok: false, code: 'undeclared',
         error: `This tool only declared the "${ns}" client capability, so it cannot send "${want.slice(0, 24)}" actions. Nothing was sent.`,
@@ -432,6 +438,7 @@ export function resolveTools(profile: AppProfile, ctx: ToolContext, origins?: Ma
     if (isComputerUseTool(t) && effectiveRemote(ctx)) return;
     // 主模型看不到图:整组不给(ctx.computerUseUnavailable 的注释)。没有截图它只能照文字猜坐标去点。
     if (isComputerUseTool(t) && ctx.computerUseUnavailable) return;
+    if (t.clientCapability === PHONE_HANDS && (fromPlugin || !isBuiltin)) return;
     if (!clientCapabilityAllowed(t, ctx)) return;
     if (sandboxRestricted && (!isBuiltin || fromPlugin || !isHostSandboxToolAllowed(t.name, sandboxCtx))) return;
     const m = t.mode || 'both';

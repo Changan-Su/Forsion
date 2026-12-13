@@ -14,9 +14,12 @@ import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
 import android.media.AudioManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.Settings;
+import android.util.Base64;
 import android.util.Log;
 import android.view.KeyEvent;
 
@@ -29,6 +32,7 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.time.ZoneId;
@@ -38,6 +42,7 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -71,6 +76,7 @@ public class PhoneControlPlugin extends Plugin {
     private static final String TAG = "PhoneControl";
     static final int PROTO = 1;
     static final String CAP_INTENTS = "phone.intents";
+    static final String CAP_UI = "phone.hands";
     private static final String PREFS = "forsion_phone_control";
     private static final String KEY_ENABLED = "enabled";
     private static final long DEADLINE_MARGIN_MS = PhoneVerbs.DEADLINE_MARGIN_MS;
@@ -86,6 +92,8 @@ public class PhoneControlPlugin extends Plugin {
     private final Handler main = new Handler(Looper.getMainLooper());
     private volatile boolean foreground;
     private volatile Map<String, String> strings;
+    /** 伴随包客户端(T2)。懒建;绑定 / 状态判定都在里面(契约 §9.1)。 */
+    private volatile HandsClient hands;
     /** 见过的 ackId(契约 §3.1 的本机 LRU)。校验通过的那一刻就占位 —— 重复转交在 claim 发出之前就被挡掉。 */
     private final PhoneVerbs.SeenAcks seenAcks = new PhoneVerbs.SeenAcks(LRU_SIZE);
 
@@ -116,7 +124,9 @@ public class PhoneControlPlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         super.handleOnDestroy();
-        pool.shutdown();
+        server.clear();
+        if (hands != null) hands.close();
+        pool.shutdownNow();
     }
 
     // ───────────────────────────── 插件方法(契约 §6) ─────────────────────────────
@@ -124,14 +134,49 @@ public class PhoneControlPlugin extends Plugin {
     @PluginMethod
     public void status(PluginCall call) {
         boolean on = isEnabled();
+        // hands 状态如实报告(与开关无关,契约 §6):没装 / 签名 / 无障碍 / proto。可能懒绑定,故不在主线程调
+        //(Capacitor 插件方法默认在线程池上跑,阻塞 ≤1.5s 可接受)。
+        com.forsion.tangu.localengine.LocalEngine engine = com.forsion.tangu.localengine.LocalEngine.get(getContext());
+        String requirement = engine.available() ? engine.handsRequirement() : null;
+        HandsClient.State hs = requirement == null && engine.available() ? hands().state() : null;
         JSObject r = new JSObject();
         r.put("enabled", on);
         JSArray caps = new JSArray();
-        if (on) caps.put(CAP_INTENTS);
+        if (on) {
+            caps.put(CAP_INTENTS);
+            if (hs == HandsClient.State.READY) caps.put(CAP_UI); // §9.1:开关开 ∧ 伴随包就绪
+        }
         r.put("capabilities", caps);
         r.put("foreground", foreground);
         r.put("proto", PROTO);
+        if (requirement != null) r.put("hands", requirement);
+        else if (hs != null) r.put("hands", HandsClient.stateName(hs));
+        r.put("sdk", Build.VERSION.SDK_INT);
         call.resolve(r);
+    }
+
+    /** 打开系统无障碍设置页(设置页「打开无障碍设置」调用,契约 §6)。 */
+    @PluginMethod
+    public void openAccessibilitySettings(PluginCall call) {
+        Intent i = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Activity a = getActivity();
+        try {
+            (a != null ? a : getContext()).startActivity(i);
+            call.resolve();
+        } catch (RuntimeException e) {
+            call.reject("cannot open accessibility settings");
+        }
+    }
+
+    private HandsClient hands() {
+        HandsClient h = hands;
+        if (h == null) {
+            synchronized (this) {
+                if (hands == null) hands = new HandsClient(getContext());
+                h = hands;
+            }
+        }
+        return h;
     }
 
     @PluginMethod
@@ -143,6 +188,9 @@ public class PhoneControlPlugin extends Plugin {
         }
         if (!want) {
             prefs().edit().putBoolean(KEY_ENABLED, false).apply();
+            // 关开关 = 连同伴随包的租约一起撤(药丸、事件订阅):否则「已关闭」之后 10 分钟内药丸还挂着、租约还能被沿用。
+            server.clear();
+            hands().cancelAll();
             resolveEnabled(call, false);
             return;
         }
@@ -202,13 +250,41 @@ public class PhoneControlPlugin extends Plugin {
             return;
         }
         strings = Collections.unmodifiableMap(s);
+        // T2:把租约浮层 / 药丸文案转交伴随包(§6)。伴随包除无障碍 label/description 外没有用户可见字面量。
+        pushHandsStrings(s);
+        call.resolve();
+    }
+
+    /** 把 T2 文案子集下发给伴随包(缓存于 HandsClient,绑定成功后自动补推)。 */
+    private void pushHandsStrings(Map<String, String> s) {
+        JSONObject o = new JSONObject();
+        for (String k : PhoneVerbs.HANDS_STRING_KEYS) put(o, k, s.get(k));
+        hands().configure(o.toString());
+    }
+
+    private final PhoneMcpServer server = new PhoneMcpServer(id -> {
+        if (hands != null) hands.endRun(id);
+    });
+
+    @PluginMethod
+    public void endRun(PluginCall call) {
+        String id = call.getString("runId");
+        if (id != null) server.end(id);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void resetHands(PluginCall call) {
+        server.clear();
+        if (hands != null) hands.cancelAll();
         call.resolve();
     }
 
     @PluginMethod
     public void exec(PluginCall call) {
         PhoneVerbs.Command cmd = PhoneVerbs.parseCommand(call.getString("runId"), call.getString("ackId"), call.getString("body"));
-        boolean accepted = cmd != null && seenAcks.add(cmd.ackId);
+        boolean local = Boolean.TRUE.equals(call.getBoolean("local", false));
+        boolean accepted = cmd != null && (local || !"mcp".equals(cmd.op)) && seenAcks.add(cmd.ackId);
         JSObject r = new JSObject();
         r.put("accepted", accepted);
         call.resolve(r);
@@ -217,7 +293,7 @@ public class PhoneControlPlugin extends Plugin {
             return;
         }
         try {
-            pool.execute(() -> run(cmd));
+            pool.execute(() -> run(cmd, local));
         } catch (RuntimeException e) { // 池已关(Activity 销毁中)/ 队列满:不 claim,引擎按 not_picked_up 兑现
             Log.w(TAG, "[phone] exec dropped: " + e.getClass().getSimpleName());
         }
@@ -225,10 +301,14 @@ public class PhoneControlPlugin extends Plugin {
 
     // ───────────────────────────── 指令主流程(池线程) ─────────────────────────────
 
-    private void run(PhoneVerbs.Command cmd) {
-        String apiBase = NativeConfig.apiBase(getContext());
-        if (apiBase == null) return;
-        PhoneClaim wire = new PhoneClaim(getContext(), apiBase, cmd.runId, cmd.ackId);
+    private void run(PhoneVerbs.Command cmd, boolean local) {
+        // The renderer selects a route, never an endpoint. Only a matching pending command can be claimed.
+        try (PhoneClaim wire = PhoneClaim.open(getContext(), local, cmd.runId, cmd.ackId)) {
+            if (wire != null) execute(cmd, wire);
+        }
+    }
+
+    private void execute(PhoneVerbs.Command cmd, PhoneClaim wire) {
         PhoneClaim.Claimed claimed = wire.claim(PhoneVerbs.sha256Hex(cmd.body));
         if (claimed == null) return; // 伪造 / 重放 / 过期 / 他人的 run:不执行、不回执
         // ⚠️ 锚在成功那次响应的到达时刻,不是第一次发出:丢响应重试时引擎回的是剩余时长(见 PhoneVerbs.localDeadline)。
@@ -246,6 +326,11 @@ public class PhoneControlPlugin extends Plugin {
     /** 返回 null = 不执行也不回执(过了本地期限 / commit 被引擎拒绝:引擎那边已经兑现了超时或 abort)。 */
     private JSONObject perform(PhoneVerbs.Command cmd, long deadline, PhoneClaim wire, String nonce) throws Exception {
         if (!isEnabled()) return disabled();
+        // T2 屏幕操作:转交伴随包(不受前台约束,受租约 + 策略约束)。走 lease → commit → run 两段(契约 §9.5)。
+        if ("mcp".equals(cmd.op)) {
+            return server.dispatch(cmd, wire.accountKey(), () -> getContext().getAssets().open("phoneMcp.json"),
+                (action, active) -> uiOp(action, deadline, wire, nonce, active));
+        }
         PhoneVerbs.Plan plan;
         try {
             plan = PhoneVerbs.plan(cmd.op, cmd.args, getContext().getPackageName(), ZoneId.systemDefault());
@@ -363,6 +448,96 @@ public class PhoneControlPlugin extends Plugin {
             if (s != Started.NO_HANDLER) return notStarted(s);
         }
         return fail("no_handler", "No app on this phone can open these links.");
+    }
+
+    // ───────────────────────────── T2:屏幕操作(转交伴随包,契约 §9) ─────────────────────────────
+
+    /**
+     * 一条 T2 op 的两段流程:lease(判租约,首条弹浮层)→(needsCommit 时)commit → run(执行 + 回新 observation)。
+     * ⚠️ 只有主包能 claim / commit;伴随包做浮层与执行。deadline(elapsedRealtime)一并传入,两进程同一时钟。
+     */
+    private JSONObject uiOp(PhoneVerbs.Command cmd, long deadline, PhoneClaim wire, String nonce, BooleanSupplier active) throws Exception {
+        HandsClient hc = hands();
+        switch (hc.state()) {
+            case MISSING: return fail("hands_missing", "The companion app (Forsion Hands) is not installed on this phone.");
+            case SIGNATURE_MISMATCH: return fail("hands_signature_mismatch", "The installed companion app is not signed by Forsion, so it will not be used.");
+            case DISABLED: return fail("hands_disabled", "The companion app's accessibility service is not turned on.");
+            case PROTO_MISMATCH: return fail("hands_disabled", "The companion app version does not match this Forsion; ask the user to update both.");
+            default: break; // READY
+        }
+        if (expired(deadline)) return null;
+        // 执行道:与 R3 同一条;排到本地期限还没轮到 → 什么都没做,如实回 busy(不能沉默 → no_report)。
+        if (!lane.tryAcquire(Math.max(0, deadline - SystemClock.elapsedRealtime()), TimeUnit.MILLISECONDS)) {
+            return fail("busy", "Another phone action was still waiting for the user, so this one ran out of time before it could start. Nothing was done.");
+        }
+        try {
+            if (!isEnabled()) return disabled();
+            if (expired(deadline)) return null;
+            // Waiting for the lane can outlive the task. Recheck before any permission UI.
+            if (!active.getAsBoolean() || !wire.commit(nonce) || expired(deadline)) return null;
+            // 账号键(§9.5 / §9.7):伴随包的租约认它,换号后的第一条 T2 op 一定重新弹同意。只给 token 的摘要,不给 token。
+            String acct = wire.accountKey();
+            if (acct == null) return fail("error", "The phone engine is no longer running.");
+            // lease 阶段:租约期内直接放行;否则弹浮层等用户(浮层到期自动关 = declined)。
+            JSONObject lease = execHands(hc, active, stage("lease", cmd, deadline).put("acct", acct));
+            if (lease == null) return fail("error", "The companion app did not respond.");
+            if (lease.optBoolean("expired", false)) return null;
+            if (!lease.optBoolean("granted", false)) {
+                String code = lease.optString("code", "lease_declined");
+                return fail(code, uiCodeMessage(code));
+            }
+            // A valid lease does not replace the engine's check that this action is still pending.
+            if (!active.getAsBoolean() || expired(deadline) || !wire.commit(nonce) || expired(deadline)) {
+                if (active.getAsBoolean()) hc.endRun(cmd.runId);
+                return null;
+            }
+            // ⚠️ 发 run 之前再认一次开关(09-26 评审 P1):等浮层 / commit 的这段时间里用户可能关了开关 ——
+            //    关开关会 cancelAll,但那一发可能输给这里;伴随包的撤销代数兜住它那一侧,这里兜住主包这一侧。
+            if (!isEnabled()) return disabled();
+            // run 阶段
+            JSONObject res = execHands(hc, active, stage("run", cmd, deadline).put("acct", acct));
+            if (res == null) return fail("error", "The companion app did not respond.");
+            if (res.optBoolean("expired", false)) return null;
+            // 截图回填:伴随包只给 token,字节经管道单独拉,base64 成 data URI(引擎按 image 消毒,上限 2.5MB)。
+            String token = res.optString("image_pending", "");
+            if (!token.isEmpty()) {
+                res.remove("image_pending");
+                byte[] img = hc.readImage(token);
+                if (img != null) put(res, "image", "data:image/jpeg;base64," + Base64.encodeToString(img, Base64.NO_WRAP));
+            }
+            return res;
+        } finally {
+            lane.release();
+        }
+    }
+
+    /** hc.exec 的 JSON 封装:null(绑不上 / binder 死)→ null。 */
+    private static JSONObject execHands(HandsClient hc, BooleanSupplier active, JSONObject stageJson) {
+        String out = hc.exec(stageJson.toString(), active);
+        if (out == null) return null;
+        try {
+            return new JSONObject(out);
+        } catch (JSONException e) {
+            return null;
+        }
+    }
+
+    private static JSONObject stage(String name, PhoneVerbs.Command cmd, long deadline) {
+        JSONObject o = new JSONObject();
+        put(o, "stage", name);
+        put(o, "runId", cmd.runId);
+        put(o, "op", cmd.op);
+        put(o, "args", cmd.args);
+        put(o, "deadline", deadline);
+        return o;
+    }
+
+    private static String uiCodeMessage(String code) {
+        switch (code) {
+            case "lease_declined": return "The user did not allow Tangu to operate the screen.";
+            case "locked": return "The phone screen is off or locked.";
+            default: return "Screen control could not start (" + code + ").";
+        }
     }
 
     /**
