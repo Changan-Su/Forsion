@@ -42,7 +42,8 @@ import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { noteMuseUsage } from './museTelemetry.js';
 import { publish, drain, cleanup, subscribe } from './eventBus.js';
 import { makeUiSettingsUpdater } from './uiAck.js';
-import { gateToolCall, requestApproval, normalizeApprovalMode, USER_REJECT_REASON, setApprovalTray, setRunApprovalCap, type ApprovalDecision, type ApprovalMode } from './approvals.js';
+import { TaskProgressGuard } from './taskProgressGuard.js';
+import { isKnownSafeBash, gateToolCall, requestApproval, normalizeApprovalMode, USER_REJECT_REASON, setApprovalTray, setRunApprovalCap, type ApprovalDecision, type ApprovalMode } from './approvals.js';
 import { PARKED_USER_REJECT_REASON } from '../contracts/toolRejection.js';
 import { takeRunThinking } from './sessionSettings.js';
 import { registerLiveRun, unregisterLiveRun, type RunStatus } from './runStatus.js';
@@ -2241,6 +2242,10 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   // custom/MCP 工具整体跳过;run 级冻结——批准退出后下一轮 run 才拿到完整工具集。
   const planMode = !!agentConfig.planMode && profile.capabilities.hostExec && ps.planMode;
 
+  const progressFor = (message: string) => new TaskProgressGuard(
+    execMode === 'host' && !planMode && !input.background && !automationDraft ? message : '', cwd, pinnedLocalRoot);
+  let taskProgress = progressFor(String(input.message || ''));
+
   // —— Lifecycle Hooks 派发上下文（host-only；云端因 hostExec:false 在 runHooks 顶部即空判定，绝不 spawn）——
   let runHostSandbox: ToolContext['hostSandbox'];
   const hookCtx = (signal = ac.signal): HookRunContext => ({ profile, execMode, cwd, sessionId, runId, agentSlug: activeAgentSlug, signal, hostSandbox: runHostSandbox, disableHooks: automationDraft });
@@ -3615,6 +3620,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           visualAsked = msgs.some(m => sketchTurnSignalFor(String(m.content || ''), visualsPref, nativeUiEnabled, computedUiEnabled, sketchEnabled, formGates.data)?.kind === 'explicit');
         }
       }
+      if (firstUser >= 0) taskProgress = progressFor(msgs.filter(m => !m.machine).map(m => m.content).join('\n'));
       toolFailureGuard.reset(); repeatedToolFailure = false; windowRecoveryExhausted = false;
       finalRedoUsed = false; finalRedoPending = false; finalRedoProse = '';
       const finalizedId = currentAssistantId;
@@ -3937,6 +3943,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         : call;
       const preCtxText = hookContextText(preV); // PreToolUse 注入的上下文 → 拼进本工具结果尾部（保序）
 
+      const scopeHint = !ptc && !preV.updatedInput && taskProgress.before(effCall);
+      if (scopeHint) return mkRejected(effCall, startedAt, parallelGroup, scopeHint);
       const redirected = macAppShellRoute(effCall, toolCtx);
       if (redirected) return mkRejected(effCall, startedAt, parallelGroup, redirected, ptc?.parentCallId);
 
@@ -4030,7 +4038,12 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       const currentApproval = approvedTurn === undefined || approvedTurn === turn;
       const userTurnSignal = currentApproval ? (turn ? scope.lifetime.signal : undefined) : AbortSignal.abort();
       const executionContext = { ...toolCtx, userTurnId: currentApproval ? turn : undefined, userTurnSignal, userConfirmedCall: !!turn && turn === approvedTurn, ...(execCall.function.name === 'web_search' ? { modelId: searchModelId } : {}), toolCallId: call.id, expectSite, ...(writeProtect ? { writeProtectShell: true } : {}), ...(ptc ? { ptcRead: true, signal: ptc.signal } : handoffAllowed() ? { steerHandoff } : {}) };
-      const result = await executeTool(execCall, executionContext);
+      // Shorter defaults only for trusted, single-command probes, after approval and argument rewrites.
+      const command = !ptc && taskProgress.editingNote && execCall.function.name === 'run_bash'
+        ? safeParse(execCall.function.arguments)?.command : undefined;
+      const probeMs = typeof command === 'string' && /^(ls|grep|rg)\s/.test(command) && isKnownSafeBash(command, cwd)
+        ? (command.startsWith('ls') ? 5_000 : 10_000) : undefined;
+      const result = await executeTool(execCall, probeMs ? { ...executionContext, shellProbeTimeoutMs: probeMs } : executionContext);
       if (result.metadata?.credentialReadDenied === true) amadeusWorkRejected = true;
       if (result.isError && !amadeusWork &&
           (scopeAmadeusWork(execCall, executionContext).amadeusWorkAccess ||
@@ -4511,6 +4524,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           void publish(runId, 'status', { phase: 'llm_network_back', since, waitedMs, stage, iteration });
         },
       });
+      const progressHint = taskProgress.notice;
       // attachments 恒传空:图片已由 hydrateHistory 物化进最新 user 消息的 parts(每轮字节一致,
       // 缓存稳定且多轮可见;旧链路只在第 0 轮注入,前缀分叉还会让模型第 1 轮起丢图)。
       // 有界重试 + 接 run signal:build-payload 是一次真实上传(带图时 body 数 MB),此前在下面的
@@ -4521,7 +4535,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         apiModelId,
         // 末轮追加「本轮无工具」说明(副本,不落 workingMessages);首轮即末轮用短版。
         // 重做收尾时仍只发**一条**说明:原末轮说明 + 「上一发写成了正文、已丢弃、只写纯文字」后缀(tools 照旧不发)。
-        messages: withHtmlCardName(lastIter ? [...workingMessages, finalNoteWithRedo(windowRecoveryExhausted ? WINDOW_RECOVERY_FINAL_NOTE : repeatedToolFailure ? TOOL_FAILURE_FINAL_NOTE : finalTurnNoteFor(iteration))] : workingMessages),
+        messages: withHtmlCardName(lastIter ? [...workingMessages, finalNoteWithRedo(windowRecoveryExhausted ? WINDOW_RECOVERY_FINAL_NOTE : repeatedToolFailure ? TOOL_FAILURE_FINAL_NOTE : finalTurnNoteFor(iteration))]
+          : progressHint ? [...workingMessages, { role: 'user', content: progressHint } as ChatMessage] : workingMessages),
         projectSource: appId,
         client: clientTag,
         temperature: 0.7,
@@ -5535,6 +5550,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // A fresh model turn follows the first refusal. If it tries the exhausted window again, finish in text.
       // A mixed batch can still have unrelated work. Only executor metadata can trigger this boundary.
       windowRecoveryExhausted = toolResults.length > 0 && toolResults.every(r => r.isError && r.metadata?.computerUseRecoveryExhausted === true);
+      taskProgress.record(res.toolCalls, toolResults);
       repeatedToolFailure = toolFailureGuard.record(res.toolCalls, toolResults);
       if (repeatedToolFailure) {
         judgeSignals.push(toolLoopSignal(res.toolCalls.map((c) => c.function.name)));

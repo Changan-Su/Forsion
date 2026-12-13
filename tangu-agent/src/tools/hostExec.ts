@@ -308,7 +308,7 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
       const command = String(args.command ?? '').trim();
       if (!command) return 'Error: command is required';
       const cwd = ctx.cwd || process.cwd();
-      const timeout = Number.isFinite(Number(args.timeout_ms)) && Number(args.timeout_ms) > 0 ? Number(args.timeout_ms) : BASH_TIMEOUT_MS;
+      const timeout = Number.isFinite(Number(args.timeout_ms)) && Number(args.timeout_ms) > 0 ? Number(args.timeout_ms) : ctx.shellProbeTimeoutMs ?? BASH_TIMEOUT_MS;
       const started = Date.now();
       const wrapped = remoteShellSeatbeltApplies(ctx); // 与 spawnHostShell 同一判定(同一时刻现查 steer 染色)
       // findstr 定死到 System32 只对 cmd.exe 有意义;bash 下命令原样交给 bash(hostShell.ts)。
@@ -341,10 +341,11 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
       const notes = wrapped ? remoteShellNotes(r.stderr) : '';
       if (notes) out += `${notes}\n`;
       out += `exit_code: ${r.code} | wall_time: ${((Date.now() - started) / 1000).toFixed(1)}s`;
-      if (r.code !== 0 || r.timedOut || r.aborted) ctx.noteToolFailure?.({ reason: 'shell_exit_failed' });
+      if (r.code !== 0 || r.timedOut || r.aborted) ctx.noteToolFailure?.({ reason: 'shell_exit_failed', timedOut: r.timedOut });
       if (r.timedOut) {
         out += ` (timed out after ${timeout}ms; process group killed)`;
-        out += '\nNote: the command did not return within the timeout. For long-running/persistent commands (dev server, watch, http.server, …) ' +
+        if (ctx.shellProbeTimeoutMs) out += '\nNarrow this lookup or use the results already available. Check partial output before retrying.';
+        else out += '\nNote: the command did not return within the timeout. For long-running/persistent commands (dev server, watch, http.server, …) ' +
           'start them with run_background instead, then inspect via read_process_output / list_processes — do not block on them here.';
       } else if (r.aborted) {
         out += ' (aborted)';

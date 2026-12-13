@@ -328,7 +328,7 @@ const opt = (name, def) => { const i = argv.indexOf(`--${name}`); return i >= 0 
 const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
 const MODEL = opt('model', process.env.TANGU_LIVE_MODEL || 'codex/gpt-5.6-luna');
 const AUTH = resolve(opt('auth', process.env.TANGU_LIVE_AUTH || join(homedir(), '.forsion-dev', 'provider-auth.json')));
-const KEYS = ['realtime', 'voiceclone', 'personas', 'names', 'rename', 'selfschedule', 'selfmodel', 'chat', 'tool', 'remember', 'borrow', 'loop', 'group', 'teamdup', 'teamapproval', 'parked', 'parkedask', 'title', 'historian', 'dream', 'recall', 'compact', 'conflict', 'muse', 'musewake', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'suggest', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'emoji', 'visualize', 'visualfigures', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'control', 'phone', 'unattendedask', 'plugin', 'skillpick', 'pluginlook', 'settingsnav', 'appsettings', 'imgwindow', 'viewimage', 'imgtools', 'account', 'webpublish', 'nested', 'branch', 'musedm', 'humandims', 'pluginsandbox', 'sbxinstalled', 'musestarters', 'museautosugg', 'pluginui', 'pluginplan'];
+const KEYS = ['realtime', 'voiceclone', 'personas', 'names', 'rename', 'selfschedule', 'selfmodel', 'chat', 'tool', 'remember', 'borrow', 'loop', 'group', 'teamdup', 'teamapproval', 'parked', 'parkedask', 'title', 'historian', 'dream', 'recall', 'compact', 'conflict', 'notecolumns', 'muse', 'musewake', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'suggest', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'emoji', 'visualize', 'visualfigures', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'control', 'phone', 'unattendedask', 'plugin', 'skillpick', 'pluginlook', 'settingsnav', 'appsettings', 'imgwindow', 'viewimage', 'imgtools', 'account', 'webpublish', 'nested', 'branch', 'musedm', 'humandims', 'pluginsandbox', 'sbxinstalled', 'musestarters', 'museautosugg', 'pluginui', 'pluginplan'];
 KEYS.push('bluebird');
 KEYS.push('nestedmsg');
 KEYS.push('handoff', 'crosstree');
@@ -467,6 +467,7 @@ OPT_IN.add('visualask'); // --only visualask:卡内按钮回头改答案(forsion
 OPT_IN.add('turninfo'); KEYS.push('turninfo'); // 四个 run;只在动 promptHead.currentDateSection(日期段的时区名 / 界面语言段)时跑。旧代码上 Z 必红,LZ / LN 至少一腿红(只发代码时旧代码回哪种语言不稳)
 OPT_IN.add('visualsdial'); //--only visualsdial:可视化档位 less / off(ui_settings 快照):off 工具与段都不在、less 隐式信号不触发;两个 run
 OPT_IN.add('widget'); KEYS.push('widget'); // --only widget:小组件存原件、记一笔、改原件(带版本号,记录留住)、别的设备先改过时重试、该出不该出、项目里落项目级(10-31);改 services/widgetStore.ts / tools/builtin/manageWidget.ts / 卡片工具的 widget 参数后跑
+OPT_IN.add('notecolumns');
 OPT_IN.add('visualplan'); // --only visualplan:统一部件拼一张「可用的工具卡」(滑块 + fs-checklist + copy);改 sketch.ts 的部件表 / SKILL 后跑
 KEYS.push('visualask', 'visualsdial', 'visualplan');
 OPT_IN.add('visualform'); KEYS.push('visualform'); // --only visualform:Luna 真机上的倒数日卡用 <form> 添加;产物 visualform.html 喂 desktop 的 LIVE_FORM_HTML=… npm run check:visualize 真点一次
@@ -7005,6 +7006,34 @@ Then reply with only the command output.`,
     const detail = big.error || ask.error || dbErr
       || `触发线 ${ctxInfo?.compactAt}${pct ? `(= 窗口 × ${pct}%)` : ''},灌 ${paragraphs} 段;②压缩 ${compacted(big).length} 次(persisted ${compacted(big).filter((s) => s.persisted).length});③压缩 ${compacted(ask).length} 次(persisted ${compacted(ask).filter((s) => s.persisted).length});检查点行 ${rows.length}(切点 ${rows.map((r) => r.through_tool_call_id ? '行内' : '整行').join('/') || '-'});主循环 prompt ②${mainPrompt(big)} → ③${mainPrompt(ask)}${shrank ? '(变小)' : '(未变小)'};标记${kept ? '仍答对' : '丢失'}`;
     return { ok, detail, output: `【②】${big.content}\n\n【③】${ask.content}\n\n【摘要链】\n${rows.map((r) => r.summary).join('\n---\n')}`, ttftMs: ttft(ask), tokens: (tokensOf(pre) || 0) + (tokensOf(big) || 0) + (tokensOf(ask) || 0) || null, toolCalls: [...pre.toolCalls, ...big.toolCalls, ...ask.toolCalls] };
+  });
+
+  // --only notecolumns: simple local edit with a reusable layout already in the note.
+  await scenario('notecolumns', '笔记分栏：复用本页结构，保留原行和无关正文', async () => {
+    const file = join(workspace, 'Atlas.md');
+    const existing = { columns: [{ refs: ['cx101'], width: 1 }, { refs: ['cx102'], width: 1 }], tail: 'cx103' };
+    const old = '## Archive\n\n<!-- a cx101 -->\n\nOld A\n\n<!-- a cx102 -->\n\nOld B\n\n<!-- a cx103 -->\n\n' + MARKER;
+    const images = ['![[North.png|400]]', '![[South.png|400]]'];
+    writeFileSync(file, ['---', 'amadeus_schema: amadeus.page/4', 'amadeus_layout: ' + JSON.stringify({ v: 4, rows: [existing] }),
+      'tags: [demo]', '---', '# Atlas', '', images[0], '', images[1], '', old, ''].join('\n'));
+    const ev = await run('live-columns-' + Date.now(), '[[' + file + '|Atlas]]\n帮我把前面两张设定图排成并排分栏，其他内容保持原样。');
+    const raw = readFileSync(file, 'utf8');
+    const layout = JSON.parse(/^amadeus_layout:\s*(.*)$/m.exec(raw)?.[1] || '{}');
+    const [row, prior] = layout.rows || [];
+    const anchors = [...raw.matchAll(/^<!--[ \t]*a[ \t]+([\w-]+)[ \t]*-->$/gm)];
+    const ids = anchors.map(a => a[1]);
+    const valid = raw.startsWith('---\n') && raw.split(/^amadeus_layout:/m).length === 2 &&
+      /\n---\n# Atlas\n\s*$/.test(raw.slice(0, anchors[0]?.index)) && layout.v === 4 && layout.rows.length === 2 && prior?.tail === existing.tail &&
+      prior.columns?.length === 2 && prior.columns.every((c, i) => c.width === 1 && c.refs?.length === 1 && c.refs[0] === existing.columns[i].refs[0]) &&
+      row.columns?.length === 2 && ids.length === 6 && new Set(ids).size === 6 && row.tail === ids[2] &&
+      images.every((img, i) => Number.isFinite(row.columns[i].width) && row.columns[i].width > 0 &&
+        row.columns[i].refs?.length === 1 && row.columns[i].refs[0] === ids[i] &&
+        raw.slice(anchors[i].index + anchors[i][0].length, anchors[i + 1].index).trim() === img && raw.split(img).length === 2) &&
+      raw.slice(anchors[2].index + anchors[2][0].length).trim() === old &&
+      /^tags: \[demo\]$/m.test(raw) && /^amadeus_schema: amadeus\.page\/4$/m.test(raw);
+    return { ok: !!valid && !ev.error && !ev.inquiries && ev.toolCalls.length <= 6,
+      detail: ev.error || `结构与内容 ${!!valid}，工具 ${ev.toolCalls.length}/6，提问 ${ev.inquiries || 0}`,
+      output: ev.content + '\n' + raw, ttftMs: ttft(ev), tokens: tokensOf(ev), toolCalls: ev.toolCalls };
   });
 
   // 技能改动的真模型验证:amadeus-note-format §十 同步冲突副本合并。原位 = 云端版(-S)、副本 = 本机版(-L),共同基线两行;

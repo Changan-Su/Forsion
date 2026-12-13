@@ -565,11 +565,14 @@ export async function executeTool(call: ToolCall, ctx: ToolContext): Promise<Too
     let webSources: WebSource[] | undefined;
     let credentialReadDenied = false;
     let shellExitFailed = false;
+    let shellTimedOut = false;
     const boundCtx = bindClientActionToTool({
       ...timed.scopedCtx,
       noteToolFailure: failure => {
-        if (failure.reason === 'shell_exit_failed') shellExitFailed = true;
-        else if (ctx.amadeusWorkAccess && ctx.amadeusWork && pathWithin(path.resolve(failure.path), ctx.amadeusWork.root)) {
+        if (failure.reason === 'shell_exit_failed') {
+          shellExitFailed = true;
+          shellTimedOut ||= !!failure.timedOut;
+        } else if (ctx.amadeusWorkAccess && ctx.amadeusWork && pathWithin(path.resolve(failure.path), ctx.amadeusWork.root)) {
           credentialReadDenied = true;
         }
       },
@@ -616,11 +619,12 @@ export async function executeTool(call: ToolCall, ctx: ToolContext): Promise<Too
       if (!ctx.amadeusWorkAccess) logAgentEdit(name, args, ctx, text);
       // 内置工具**用返回串表达失败**(不抛),此前一律标 isError:false —— 于是真失败在 SSE/hooks/
       // 持久化里都是「成功」。与下面自定义工具分支(早就按 'Error:' 判)口径统一。
-      const isError = text.startsWith('Error:');
+      const isError = shellTimedOut || text.startsWith('Error:');
       if (!isError && name === 'amadeus_write_note') ctx.amadeusWork?.noteSaved();
       // 来源只随成功结果走(metadata 落库、发事件,不进模型那份文字)
       return { toolCallId: call.id, name, result: text, isError, ...(credentialReadDenied
         ? { metadata: { credentialReadDenied: true } }
+        : shellTimedOut ? { metadata: { shellTimedOut: true } }
         : !isError && webSources?.length ? { metadata: { sources: webSources } } : {}) };
     } catch (e: any) {
       if (e instanceof DockerCleanupError) throw e;
