@@ -42,6 +42,8 @@ import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { noteMuseUsage } from './museTelemetry.js';
 import { publish, drain, cleanup, subscribe } from './eventBus.js';
 import { makeUiSettingsUpdater } from './uiAck.js';
+import { changedColumnPlan, ColumnRead } from '../tools/noteColumns.js';
+import { resolvePath } from '../tools/hostExec.js';
 import { TaskProgressGuard } from './taskProgressGuard.js';
 import { isKnownSafeBash, gateToolCall, requestApproval, normalizeApprovalMode, USER_REJECT_REASON, setApprovalTray, setRunApprovalCap, type ApprovalDecision, type ApprovalMode } from './approvals.js';
 import { PARKED_USER_REJECT_REASON } from '../contracts/toolRejection.js';
@@ -2244,6 +2246,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
 
   const progressFor = (message: string) => new TaskProgressGuard(
     execMode === 'host' && !planMode && !input.background && !automationDraft ? message : '', cwd, pinnedLocalRoot);
+  let columns = new ColumnRead();
   let taskProgress = progressFor(String(input.message || ''));
 
   // —— Lifecycle Hooks 派发上下文（host-only；云端因 hostExec:false 在 runHooks 顶部即空判定，绝不 spawn）——
@@ -3620,6 +3623,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           visualAsked = msgs.some(m => sketchTurnSignalFor(String(m.content || ''), visualsPref, nativeUiEnabled, computedUiEnabled, sketchEnabled, formGates.data)?.kind === 'explicit');
         }
       }
+      if (firstUser >= 0) columns = new ColumnRead();
       if (firstUser >= 0) taskProgress = progressFor(msgs.filter(m => !m.machine).map(m => m.content).join('\n'));
       toolFailureGuard.reset(); repeatedToolFailure = false; windowRecoveryExhausted = false;
       finalRedoUsed = false; finalRedoPending = false; finalRedoProse = '';
@@ -3907,6 +3911,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         toolMessage: { role: 'tool', content: msg, tool_call_id: call.id } as ChatMessage,
       };
     };
+    const changedPlan = 'Error: Prepared column edits changed. File unchanged. Read the note and prepare a new preview.';
+    const columnErrors = new WeakMap<ToolCall, string>();
     const executeOneToolCall = async (call: ToolCall, parallelGroup?: string, ptc?: { parentCallId: string; signal: AbortSignal }): Promise<ExecutedToolCall> => {
       (ptc?.signal ?? ac.signal).throwIfAborted();
       const startedAt = Date.now();
@@ -3943,6 +3949,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         : call;
       const preCtxText = hookContextText(preV); // PreToolUse 注入的上下文 → 拼进本工具结果尾部（保序）
 
+      if (changedColumnPlan(call, effCall)) return mkRejected(call, startedAt, parallelGroup, changedPlan);
+      const columnError = columnErrors.get(call);
+      if (columnError) return mkRejected(call, startedAt, parallelGroup, columnError);
       const scopeHint = !ptc && !preV.updatedInput && taskProgress.before(effCall);
       if (scopeHint) return mkRejected(effCall, startedAt, parallelGroup, scopeHint);
       const redirected = macAppShellRoute(effCall, toolCtx);
@@ -4023,6 +4032,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 放行之后的执行段:执行 → 封顶 → tool_result → PostToolUse。常规调用与「挂起后被批准」的调用共用这一条路。
     // writeProtect:闸门按 known-safe 放行的 git 读命令(没人看过卡)→ 这一次在写拒绝 profile 里跑(G5 方案 B,macOS、宿主沙箱关)。
     const runApprovedCall = async (call: ToolCall, execCall: ToolCall, startedAt: number, parallelGroup: string | undefined, preCtxText: string, writeProtect?: boolean, ptc?: { parentCallId: string; signal: AbortSignal }, approvedTurn?: string | null, expectSite?: string): Promise<ExecutedToolCall> => {
+      if (changedColumnPlan(call, execCall)) return mkRejected(call, startedAt, parallelGroup, changedPlan);
       (ptc?.signal ?? ac.signal).throwIfAborted();
       // 意图先落盘(E2):执行前把「已开始」写进这一行 —— 崩在执行中,下次回放说「结局不明,先核对」,而不是「没跑过」。
       // 只读程序里嵌套的调用(ptc)不在 allToolCalls 里,不记。
@@ -4043,7 +4053,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         ? safeParse(execCall.function.arguments)?.command : undefined;
       const probeMs = typeof command === 'string' && /^(ls|grep|rg)\s/.test(command) && isKnownSafeBash(command, cwd)
         ? (command.startsWith('ls') ? 5_000 : 10_000) : undefined;
-      const result = await executeTool(execCall, probeMs ? { ...executionContext, shellProbeTimeoutMs: probeMs } : executionContext);
+      const result = await executeTool(execCall, {
+        ...executionContext,
+        ...probeMs ? { shellProbeTimeoutMs: probeMs } : {},
+        ...!ptc && execCall.function.name === 'read_file' ? { onNoteRead: columns.remember.bind(columns) } : {},
+      });
       if (result.metadata?.credentialReadDenied === true) amadeusWorkRejected = true;
       if (result.isError && !amadeusWork &&
           (scopeAmadeusWork(execCall, executionContext).amadeusWorkAccess ||
@@ -5501,7 +5515,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       glueJoint = null; // 续写那一发直接去调工具了:工具卡已经隔开,后面的正文照常另起一段
 
       workingMessages.push(assistantTurnOf(res, res.content || '', res.toolCalls));
-      persistToolCallsAtCurrentOffset(res.toolCalls);
+      // Preserve native provider items and compact model history. All approval, UI and execution
+      // paths use the same exact diff, never a request to regenerate it after the user has approved.
+      const executionCalls = execMode === 'host' ? res.toolCalls.map(call =>
+        columns.expand(call, p => resolvePath(toolCtx, p), columnErrors)) : res.toolCalls;
+      persistToolCallsAtCurrentOffset(executionCalls);
       usedTools = true; // 到达本行说明这一轮在调工具并继续循环;若后续顶到 lastIter 即为真·循环耗尽
       // 意图先落盘(E2):这批调用执行之前先把这一段(含每个调用的 pending 记录)写进库。
       if (progressOn) {
@@ -5511,7 +5529,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         await requestProgress();
       }
 
-      const toolResults = await executeToolCallsInOrder(res.toolCalls);
+      const toolResults = await executeToolCallsInOrder(executionCalls);
       // 工具(view_image)读到的图片 → 物化成一条 user 图像消息追加到尾部,下一轮模型即可"看见"。
       // 仅 in-memory(不落库):本 run 内多轮可见即可,避免历史每轮重发多 MB base64(对齐附件物化纪律)。
       if (pendingToolImages.length) {

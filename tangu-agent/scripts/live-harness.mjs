@@ -7031,8 +7031,10 @@ Then reply with only the command output.`,
         raw.slice(anchors[i].index + anchors[i][0].length, anchors[i + 1].index).trim() === img && raw.split(img).length === 2) &&
       raw.slice(anchors[2].index + anchors[2][0].length).trim() === old &&
       /^tags: \[demo\]$/m.test(raw) && /^amadeus_schema: amadeus\.page\/4$/m.test(raw);
-    return { ok: !!valid && !ev.error && !ev.inquiries && ev.toolCalls.length <= 6,
-      detail: ev.error || `结构与内容 ${!!valid}，工具 ${ev.toolCalls.length}/6，提问 ${ev.inquiries || 0}`,
+    const native = ev.toolArgs.some(t => t.name === 'multi_edit' && JSON.parse(t.arguments).note_revision &&
+      ev.toolResults.some(r => r.id === t.id && !r.isError));
+    return { ok: !!valid && native && !ev.error && !ev.inquiries && ev.toolCalls.length <= 6,
+      detail: ev.error || `原生分栏 ${native}，结构与内容 ${!!valid}，工具 ${ev.toolCalls.length}/6，提问 ${ev.inquiries || 0}`,
       output: ev.content + '\n' + raw, ttftMs: ttft(ev), tokens: tokensOf(ev), toolCalls: ev.toolCalls };
   });
 

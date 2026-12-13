@@ -251,6 +251,8 @@ export interface ToolContext {
   /** 只在执行 web_search / web_fetch 时由 executeTool 挂上(每次调用一份,并行搜索互不串):工具把结构化来源交给它,
    *  落进 ToolResult.metadata.sources → tool_result 事件与 chat_messages.tool_results,**不进模型那份文字**。 */
   noteWebSources?: (sources: WebSource[]) => void;
+  /** Set only on a direct host read. The current run may construct an exact column diff from this snapshot. */
+  onNoteRead?: (abs: string, text: string) => void;
   shellProbeTimeoutMs?: number;
   noteToolFailure?: (failure: { reason: 'credential_read_denied'; path: string } | { reason: 'shell_exit_failed'; timedOut?: boolean }) => void;
   /**

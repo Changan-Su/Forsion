@@ -8,6 +8,8 @@
  * 破坏性操作（run_bash / write_file / edit_file）由 agentLoop 在执行前经审批闸门把关
  * （见 services/approvals.ts）；本文件只管「真去做」，不含审批逻辑。
  */
+import { createHash } from 'node:crypto';
+import { withDbLock } from '../services/amadeusDb.js';
 import { noteDetailFileRead } from '../services/memoryUsage.js';
 import { spawnHostShell, hostSandboxEnabled, isCutoverCommand, remoteShellSeatbeltApplies } from '../sandbox/hostSandbox.js';
 import { VaultCutoverWriteError, vaultCutoverShellMessage } from '../core/amadeusWorkProtocol.js';
@@ -423,6 +425,9 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
             + (blockIds ? ` or [[${ref}#^<block id>]] (one of the \`^id\` markers at the end of a line above)` : '')
             + ` or [[${ref}]] — copy BOTH bracket pairs; renders as a clickable chip.`
           : `\nCite for the user: [[${ref}#L<n>]] or a range [[${ref}#L<a>-L<b>]] (line numbers as shown) — copy BOTH bracket pairs; renders as a clickable chip opening the file at that line.`;
+      if (ctx.onNoteRead && !offset && text.length <= 32_000 && text.split('\n').length <= Math.min(limit ?? READ_MAX_LINES, READ_MAX_LINES)) {
+        ctx.onNoteRead(abs, text);
+      }
       return pageInstructionsForFile(text, abs) + paginate(text, offset, limit, relDisplay(ctx, abs)) + hint;
     },
   },
@@ -602,6 +607,10 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
           type: 'object',
           properties: {
             path: { type: 'string', description: 'File path (relative to cwd or absolute)' },
+            note_columns: {
+              type: 'array', items: { type: 'string' },
+              description: 'Local Markdown: after read_file, pass edits: [] and one string per new row of adjacent columns. Use 1-based inclusive line ranges, e.g. ["8,10","14-18,20-24"]. Preserves existing v4 rows. Omit for ordinary edits.',
+            },
             edits: {
               type: 'array',
               description: 'List of replacements to apply in order',
@@ -623,6 +632,7 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
       const abs = resolvePath(ctx, String(args.path ?? ''));
       const guard = checkWritePath(ctx, abs);
       if (guard.hardDeny) return `Error: ${guard.reason}`;
+      if (args.note_columns != null && !(Array.isArray(args.note_columns) && !args.note_columns.length)) return 'Error: Column selection was not prepared. Re-read the note in the main session. File unchanged.';
       const edits = Array.isArray(args.edits) ? args.edits : null;
       if (!edits?.length) return 'Error: edits must be a non-empty array';
       let text: string;
@@ -631,6 +641,9 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
       } catch (e: any) {
         if (hostSandboxEnabled(ctx)) return `Error: ${e?.message || e}`;
         return `Error: file not found: ${args.path} (check the path with list_dir, or use write_file to create it)`;
+      }
+      if (args.note_revision != null && contentFingerprint(text) !== args.note_revision) {
+        return 'Error: Note changed after reading. Re-read it and select the current ranges. File unchanged.';
       }
       // 先在内存里全部应用,任一失败整体放弃(原子性)
       let next = text;
@@ -646,7 +659,19 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
         next = next.slice(0, first) + newStr + next.slice(first + oldStr.length);
       }
       try {
-        await hostSandboxFs(ctx).writeFile(abs, next, 'utf-8');
+        const io = hostSandboxFs(ctx);
+        if (args.note_revision != null) {
+          // Mirror desktop/electron/amadeus/fs/textWriteLock.ts. Only the opaque lock key is
+          // in the engine's temp dir, all access to note content still goes through host policy.
+          const name = path.basename(abs).normalize('NFC').toLowerCase();
+          const key = path.join(os.tmpdir(), 'forsion-md-' + createHash('sha256').update(name).digest('hex'));
+          const committed = await withDbLock(key, async () => {
+            if (!name.endsWith('.md') || !(await io.lstat(abs)).isFile() || await io.readFile(abs, 'utf-8') !== text) return false;
+            await io.writeFile(abs, next, 'utf-8');
+            return true;
+          });
+          if (!committed) return 'Error: Note changed or is not a regular Markdown file. Re-read it. File unchanged.';
+        } else await io.writeFile(abs, next, 'utf-8');
       } catch (e: any) {
         return `Error: ${e?.message || e}`;
       }

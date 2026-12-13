@@ -4504,6 +4504,13 @@
               "type": "string",
               "description": "File path (relative to cwd or absolute)"
             },
+            "note_columns": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Local Markdown: after read_file, pass edits: [] and one string per new row of adjacent columns. Use 1-based inclusive line ranges, e.g. [\"8,10\",\"14-18,20-24\"]. Preserves existing v4 rows. Omit for ordinary edits."
+            },
             "edits": {
               "type": "array",
               "description": "List of replacements to apply in order",
@@ -5921,6 +5928,13 @@
             "path": {
               "type": "string",
               "description": "File path (relative to cwd or absolute)"
+            },
+            "note_columns": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Local Markdown: after read_file, pass edits: [] and one string per new row of adjacent columns. Use 1-based inclusive line ranges, e.g. [\"8,10\",\"14-18,20-24\"]. Preserves existing v4 rows. Omit for ordinary edits."
             },
             "edits": {
               "type": "array",
@@ -9116,6 +9130,13 @@
               "type": "string",
               "description": "File path (relative to cwd or absolute)"
             },
+            "note_columns": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Local Markdown: after read_file, pass edits: [] and one string per new row of adjacent columns. Use 1-based inclusive line ranges, e.g. [\"8,10\",\"14-18,20-24\"]. Preserves existing v4 rows. Omit for ordinary edits."
+            },
             "edits": {
               "type": "array",
               "description": "List of replacements to apply in order",
@@ -10534,6 +10555,13 @@
               "type": "string",
               "description": "File path (relative to cwd or absolute)"
             },
+            "note_columns": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Local Markdown: after read_file, pass edits: [] and one string per new row of adjacent columns. Use 1-based inclusive line ranges, e.g. [\"8,10\",\"14-18,20-24\"]. Preserves existing v4 rows. Omit for ordinary edits."
+            },
             "edits": {
               "type": "array",
               "description": "List of replacements to apply in order",
@@ -11932,6 +11960,13 @@
             "path": {
               "type": "string",
               "description": "File path (relative to cwd or absolute)"
+            },
+            "note_columns": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Local Markdown: after read_file, pass edits: [] and one string per new row of adjacent columns. Use 1-based inclusive line ranges, e.g. [\"8,10\",\"14-18,20-24\"]. Preserves existing v4 rows. Omit for ordinary edits."
             },
             "edits": {
               "type": "array",
@@ -14783,6 +14818,13 @@
             "path": {
               "type": "string",
               "description": "File path (relative to cwd or absolute)"
+            },
+            "note_columns": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Local Markdown: after read_file, pass edits: [] and one string per new row of adjacent columns. Use 1-based inclusive line ranges, e.g. [\"8,10\",\"14-18,20-24\"]. Preserves existing v4 rows. Omit for ordinary edits."
             },
             "edits": {
               "type": "array",
