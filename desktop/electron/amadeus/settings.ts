@@ -232,7 +232,8 @@ export async function readSyncOwnershipV2(accountId: string | null): Promise<Syn
 /** 写 / 删这个账号的按根认领。普通写和回滚都不能重启已停的旧引擎,退役位和 human 交接代次也只认盘上的值。 */
 export function writeSyncOwnershipV2(accountId: string, next: SyncOwnershipV2 | null): Promise<void> {
   const claim = next === null ? null : { ...next }
-  if (claim) { delete claim.mirrorRetired; delete claim.humanGeneration }
+  // Only the cutover commit writes cutoverTxId; an ordinary write keeps the one on disk (below) and never adds one.
+  if (claim) { delete claim.mirrorRetired; delete claim.humanGeneration; delete claim.cutoverTxId }
   if (claim !== null && !isOwnership(claim)) return Promise.reject(new Error('invalid syncOwnershipV2'))
   const snapshot = structuredClone(claim)
   const work = writes.then(async () => {
@@ -685,6 +686,8 @@ export function adoptLegacyCloudState(
       }
       const [entry] = normalized
       if (!entry || !normalized.every((candidate) => isDeepStrictEqual(candidate, entry))) continue
+      // The config write below would be refused for a Q-reserved root: decide before moving the shadow, not after.
+      if (legacyCutoverWouldRefuse(key, root, stored)) continue
       if (shadow === 'matching') {
         if (!renameShadow) continue
         const from = `amadeus-sync-entry-${hash}`
@@ -810,8 +813,24 @@ function admitLegacyCutoverReservations(out: StoredConfig, file: string): void {
   try { disk = JSON.parse(readFileSync(file, 'utf8')) } catch { disk = {} }
   const existing = new Set(entryRegistrations(disk).map((r) => r.key))
   for (const r of entryRegistrations(out)) {
-    if (!existing.has(r.key) && overlapsReserved(r.root, reserved)) throw new Error('legacy-cutover-root-reserved')
+    if (refusedRegistration(r, existing, reserved)) throw new Error('legacy-cutover-root-reserved')
   }
+}
+
+/** The admission rule itself: a registration not already on disk that overlaps a Q-reserved root is refused. */
+function refusedRegistration(r: { key: string; root: string }, existing: Set<string>, reserved: string[]): boolean {
+  return !existing.has(r.key) && overlapsReserved(r.root, reserved)
+}
+
+/** Pre-check for adoptLegacyCloudState: would replaceStored refuse registering `root` under account `key`, against `disk`?
+ *  Same rule as admitLegacyCutoverReservations; an unreadable Q counts as refused (fail closed). */
+function legacyCutoverWouldRefuse(key: string, root: string, disk: unknown): boolean {
+  if (!legacyCutoverQPresent()) return false
+  let reserved: string[]
+  try { reserved = readLegacyCutoverRoots()?.roots.map((r) => r.root) ?? [] } catch { return true }
+  if (!reserved.length) return false
+  const existing = new Set(entryRegistrations(disk).map((r) => r.key))
+  return refusedRegistration({ key: JSON.stringify([`account:${key}`, canonRoot(root)]), root }, existing, reserved)
 }
 
 async function replaceStored(out: StoredConfig, canCommit?: () => boolean): Promise<boolean> {

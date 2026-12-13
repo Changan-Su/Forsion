@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
+import { createHash } from 'node:crypto'
 
 const env = vi.hoisted(() => ({ userData: '', account: 'https://cloud.test/api::alice' as string | null }))
 vi.mock('electron', () => ({ app: { getPath: () => env.userData } }))
@@ -120,5 +121,49 @@ describe('replaceStored admission against registry Q', () => {
     await expect(s.writeSyncOwnershipV2(A, { entryRoots: [], mirror: 'keep', human: 'engine' })).rejects.toThrow('legacy-cutover-roots-unreadable')
     expect(await bytes()).toBe(before)
     expect(await tmpLeft()).toEqual([])
+  })
+})
+
+describe('adoptLegacyCloudState pre-checks admission before moving the shadow', () => {
+  const h8 = (v: string) => createHash('sha256').update(v).digest('hex').slice(0, 8)
+  const renameShadow = vi.fn(async (from: string, to: string) => {
+    await fs.rename(path.join(env.userData, `${from}.json`), path.join(env.userData, `${to}.json`))
+    return true
+  })
+
+  it('a root overlapping Q is skipped: no rename, shadow name unchanged, not adopted', async () => {
+    await fs.writeFile(file(), JSON.stringify({
+      legacyCloudState: { cloudSync: { vaultId: 'v' }, entrySync: [entry(rootA), entry(other)] },
+      cloudAccounts: { [s.cloudAccountNamespace(A)]: { cloudSync: { vaultId: 'v' } } },
+    }))
+    const shadowA = `amadeus-sync-entry-${h8(rootA)}.json`, shadowOther = `amadeus-sync-entry-${h8(other)}.json`
+    await fs.writeFile(path.join(env.userData, shadowA), JSON.stringify({ vaultId: 'v', vaultRoot: rootA }))
+    await fs.writeFile(path.join(env.userData, shadowOther), JSON.stringify({ vaultId: 'v', vaultRoot: other }))
+    q.reserveLegacyCutoverRoots(TX, [path.join(rootA, 'child')])
+    renameShadow.mockClear()
+    expect(await s.adoptLegacyCloudState(A, renameShadow)).toBe(true) // the unreserved root still lands
+    expect(await roots()).toEqual([other])
+    expect(renameShadow.mock.calls.map(([from]) => from)).toEqual([`amadeus-sync-entry-${h8(other)}`])
+    const names = await fs.readdir(env.userData)
+    expect(names).toContain(shadowA) // untouched
+    expect(names).not.toContain(shadowOther)
+    expect(JSON.parse(await bytes()).legacyCloudState.entrySync.map((e: { vaultRoot: string }) => e.vaultRoot)).toEqual([rootA])
+  })
+})
+
+describe('writeSyncOwnershipV2 never writes cutoverTxId itself', () => {
+  const v2 = async () => JSON.parse(await bytes()).cloudAccounts[s.cloudAccountNamespace(A)].syncOwnershipV2
+  const claim = () => ({ entryRoots: [rootA], mirror: 'keep' as const, human: 'engine' as const })
+
+  it('no marker on disk: a snapshot carrying cutoverTxId does not put one there', async () => {
+    await s.writeSyncOwnershipV2(A, { ...claim(), cutoverTxId: TX })
+    expect(await v2()).not.toHaveProperty('cutoverTxId')
+  })
+
+  it('marker on disk: an ordinary write keeps it (and cannot replace it)', async () => {
+    await s.writeConfig({ entrySync: [entry(rootA)] }, A)
+    await s.commitLegacyCutoverOwnership(A, TX, { expectedGeneration: 0, entryRoots: [rootA] })
+    await s.writeSyncOwnershipV2(A, { ...claim(), cutoverTxId: '99999999-2222-4333-8444-555555555555' })
+    expect((await v2()).cutoverTxId).toBe(TX)
   })
 })

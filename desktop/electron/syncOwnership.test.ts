@@ -615,6 +615,18 @@ describe('card 3: human handover generation and handoverHuman (12-09)', () => {
     expect(await readSyncOwnershipDisk('https://cloud.test/api::bob')).toMatchObject({ v2: null, legacyEntryRoots: [], cutoverTxId: null })
   })
 
+  it('get() never exposes cutoverTxId; set() built from that view writes back with the disk marker intact', async () => {
+    const tx = '11111111-2222-4333-8444-555555555555'
+    const stored: SyncOwnershipV2 = { entryRoots: [vaultA], mirror: 'keep', human: 'engine', cutoverTxId: tx }
+    const { file, seam } = legacyFixture(stored, false, [vaultA])
+    const view = await seam.get(A)
+    expect(view).not.toHaveProperty('cutoverTxId')
+    await seam.set({ ...view, entryRoots: [vaultA, vaultB] }, A)
+    const onDisk = JSON.parse(readFileSync(file, 'utf8')).cloudAccounts[cloudAccountNamespace(A)].syncOwnershipV2
+    expect(onDisk.entryRoots).toEqual([vaultA, vaultB])
+    expect(onDisk.cutoverTxId).toBe(tx)
+  })
+
   it('release does not stick at off or hide a root registered while owned without migration', async () => {
     const stored: SyncOwnershipV2 = { entryRoots: [vaultA], mirror: 'keep', human: 'engine' }
     const { seam, ledger, cfg, masked } = legacyFixture(undefined, false, [vaultA])

@@ -214,8 +214,12 @@ export function registeredHumanRoots(book: RecordValue, scope: string) {
   }
   // The cutover origin may legitimately be gone ('root-missing'): reserve it, don't require it.
   if (book.version === 2) {
-    const root = (book.cutover as CutoverRecord).origin.root
+    const cutover = book.cutover as CutoverRecord
+    const root = cutover.origin.root
     if (root !== undefined) add(root, true)
+    // The initial root (before a W02+ origin rewrite) is still a root the cutover touched: reserve it too.
+    const initialRoot = (cutover.initial as Origin).root
+    if (initialRoot !== undefined && initialRoot !== root) add(initialRoot, true)
   }
   if (kinds.human === undefined) return paths
   const human = record(kinds.human)

@@ -307,6 +307,11 @@ describe('strictSyncRoots', () => {
     rmSync(path('current'), { recursive: true })
     await expect(snapshot()).rejects.toThrow('state_unreadable')
   })
+  it('reserves the initial root too when the cutover origin moved off it', async () => {
+    const moved = cutover(path('origin'))
+    saveV2({ ...moved, initial: { ...(cutover(path('initial')).initial as object) }, phase: 'W03', outcome: 'history-only', snapshotHash: 'f'.repeat(64) })
+    expect((await snapshot()).roots).toEqual(expect.arrayContaining([path('origin'), path('initial')]))
+  })
   it.each([
     ['wrong account', { version: 2, legacyFence: true, cutover: { ...cutover(), accountHash: 'b'.repeat(64) }, kinds: {} }],
     ['no fence', { version: 2, cutover: cutover(), kinds: {} }],
