@@ -163,7 +163,7 @@ async function boot() {
       }
     }
   });
-  // 主题 CSS 只抽 token:有的 token 只在主题自己的 theme.css 里声明(如 genesis-2 的 --g2-pane、--lcl-card-inset),
+  // 主题 CSS 只抽 token:有的 token 只在主题自己的 theme.css 里声明(如 genesis-2 的 --g2-pane),
   // 不收就等于 token 面板永远看不到它们。
   let themeTokens = 0;
   for (const txt of themeTexts) for (const sec of parseCss(txt)) for (const r of sec.rules) {

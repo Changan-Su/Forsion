@@ -32,6 +32,7 @@ const suites = {
   ],
   desktop: [
     'frontend/src/components/LocalMigrationCheck.test.ts', 'frontend/src/components/remarkLlmMath.test.ts',
+    'frontend/src/theme/spaceAppearance.test.ts',
     'electron/cloudServiceRoutes.test.ts',
     'frontend/src/components/modelPill.test.ts', 'frontend/src/components/modelPickerHost.test.ts',
     'frontend/src/views/chat2/pullReviewModel.test.ts', 'frontend/src/views/chat2/composerDrafts.test.ts', 'frontend/src/views/homeContinue.test.ts',
