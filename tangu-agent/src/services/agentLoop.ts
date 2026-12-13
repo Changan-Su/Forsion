@@ -120,7 +120,7 @@ import { toolImageMessages, type ToolImage } from './toolImages.js';
 import { PLUGIN_MODEL_PREFIX } from '../llm/pluginModels.js';
 import { dropStaleToolImages } from './toolImageWindow.js';
 import { replayAssistantHistory, replayUserContext, stepLlmResponse, loadReplaySteps, dropCoveredCalls, reasoningAccountKey } from './historyReplay.js';
-import { looksLikeToolCallText } from '../llm/textToolCalls.js';
+import { looksLikeToolCallText, isTextFallbackCall, textToolCallIssue } from '../llm/textToolCalls.js';
 import { isRetryableLlmError, isAuthExpiredLlmError, isQuotaExhaustedLlmError, isForeignReasoningLlmError, isRateLimitedLlmError, withLlmRetry, MODEL_MAX_RETRIES, sleepOrAbort, LlmRetryChain, llmBackoffMs, isOverloadedLlmError, retryAfterVerdict, probeBeforeResume, awaitNetwork, createRunNetLedger, MIDSTREAM_MAX_FREE_RESUMES, type LlmRetryPlan, type LlmNetworkHooks } from '../llm/retry.js';
 import { relaySettings, noteQuotaExhausted, quotaExhaustedUntil, quotaAskSuffix } from '../llm/quotaRelay.js';
 import { rememberMusePrefix } from './museCacheKeepalive.js';
@@ -2141,7 +2141,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   let windowRecoveryExhausted = false;
   const WINDOW_RECOVERY_FINAL_NOTE: ChatMessage = {
     role: 'user',
-    content: '[System] Computer Use refused further input after the window could not be recovered. Summarize what was completed and where the task stopped in the user’s language. Do not claim that an unverified action succeeded.',
+    content:
+      '[System] Computer Use refused further input after the window could not be recovered. Tools are unavailable for this final response; do not call tools or write tool calls as text. ' +
+      'This overrides any instruction in the tool errors to observe the window or retry. ' +
+      'Summarize what was completed and where the task stopped in the user’s language. Do not claim that an unverified action succeeded. ' +
+      'If the blocked step was a submit or send, say whether that input was already sent, was refused, or is unconfirmed (based on the tool errors), and what to check before retrying.',
   };
   const TOOL_FAILURE_FINAL_NOTE: ChatMessage = {
     role: 'user',
@@ -4997,6 +5001,17 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         finalTurnNoTools = lastIter;
         break;
       }
+      // 正文里解析出来的调用(文本兜底,id call_fb_N)没有 provider 按本轮 tools 的约束:名字不在本轮工具表 / 参数对不上 schema 的
+      // 整批不执行,走下面的纠错回灌(原因拼进提示)。过了闸的与原生调用走同一套审批(executeOneToolCall → gateToolCall)。
+      // 末轮不验:那一发不带 tools,解析出来的调用本来就丢。
+      let textCallIssue: string | null = null;
+      if (!lastIter && res.toolCalls?.length && res.toolCalls.every(isTextFallbackCall)) {
+        textCallIssue = textToolCallIssue(res.toolCalls, toolDefs, canonicalToolName);
+        if (textCallIssue) {
+          console.warn(`[agent-core] run=${runId} 文本解析出的工具调用被拒:${textCallIssue}`);
+          res = { ...res, toolCalls: [] };
+        }
+      }
       if (!res.toolCalls || res.toolCalls.length === 0 || lastIter) {
         // 安全网:模型把工具调用当正文吐(原生 tool_calls 空且文本兜底没解出来),但正文带工具
         // 调用标记 —— 别静默收尾。回灌一次纠正提示让它改用原生函数调用重试(预算内、非最后一轮)。
@@ -5006,7 +5021,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           (!res.toolCalls || res.toolCalls.length === 0) &&
           !(consumed && consumed.ok === false) && // 额度已不足就别再起一轮纠正重试(下轮 :404 会收尾)
           toolCallRecoveryUsed < MAX_TOOLCALL_RECOVERY &&
-          looksLikeToolCallText(res.content)
+          (looksLikeToolCallText(res.content) || !!textCallIssue)
         ) {
           toolCallRecoveryUsed++;
           workingMessages.push(assistantTurnOf(res, res.content || ''));
@@ -5015,7 +5030,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
             content:
               '⚠️ 系统提示:你上一条消息里的工具调用用了无法被解析的文本格式(如 <invoke …> / ' +
               '<｜tool▁call▁begin｜> 标记),并未被实际执行。请改用本平台的原生函数调用机制重新发起这次' +
-              '工具调用 —— 不要把这些标记当作正文输出。',
+              '工具调用 —— 不要把这些标记当作正文输出。' +
+              (textCallIssue ? `\n\nReason: ${textCallIssue} Use only the tools offered in this turn, with arguments that match their schema.` : ''),
           } as ChatMessage);
           void publish(runId, 'status', { phase: 'toolcall_format_recovery', iteration });
           await appendStep({
@@ -5052,7 +5068,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // 本轮为空(整条都是工具标记被剔空)时保留已累积值,仍为空则给一条可读提示,避免最终消息全空白。
         // 未执行的工具标记不进终稿:末轮(或纠错预算耗尽后)模型仍把调用写成正文 —— 此前原样上屏、还进 Historian 尾部
         // (Codex 09-13 #5);末轮被文本兜底解析出来又因不带 tools 而丢弃的调用同理。改成一句可读的停止说明 + 耗尽提示(下方)。
-        const leakedText = looksLikeToolCallText(res.content || '');
+        const leakedText = looksLikeToolCallText(res.content || '') || !!textCallIssue;
         const droppedCalls = lastIter && !!res.toolCalls?.length;
         // 作品卡补催之后的那一发:带了卡才并进终稿;没带(模型说「不是在提议」之类)→ 丢掉,终稿还是催之前那条回复。
         //    认没认上按拼进终稿后的整段判;原回复停在没收口的围栏里时,creationOutcome.text 已先补了一行收口。
