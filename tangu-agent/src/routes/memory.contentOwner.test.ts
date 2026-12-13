@@ -250,6 +250,30 @@ describe('cutover §C5: durable human handover keyed by txId (G1)', () => {
     expect(state.drain).not.toHaveBeenCalled();
   });
 
+  it('release-drain requires the current Human fence and never writes ownership or the Human marker', async () => {
+    const releaseDrain = (expectedOwnerRevision: number) => call('POST', '/agent/sync/human-handover/release-drain', {
+      txId: TX, expectedAccount: origin + '::alpha', expectedOwnerRevision,
+    });
+    expect((await releaseDrain(revision())).status).toBe(409);
+    expect(state.drain).not.toHaveBeenCalled();
+    setContentSyncOwnership(alpha, { human: true });
+    const live = revision();
+    const frozen = readFileSync(ownerFile(), 'utf8');
+    expect((await releaseDrain(live - 1)).status).toBe(409);
+    const response = await releaseDrain(live);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ txId: TX, state: 'drained', drained: true });
+    expect(readFileSync(ownerFile(), 'utf8')).toBe(frozen);
+    expect(existsSync(recordFile())).toBe(false);
+    expect(state.mark).not.toHaveBeenCalled();
+    state.drain.mockImplementationOnce(async () => {
+      setContentSyncOwnership(alpha, { agents: true });
+      return { drained: true, uncertain: [] };
+    });
+    expect((await releaseDrain(live)).status).toBe(409);
+    expect(contentSyncOwnerState(alpha)).toEqual({ human: true, agents: true, revision: live + 1 });
+  });
+
   it('an unconfirmed drain is durable, blocks the bump, and is re-drained on retry; the bump is idempotent per txId', async () => {
     state.drain.mockResolvedValueOnce({ drained: false, uncertain: ['human/MEMORY.md'] });
     expect(await (await begin()).json()).toMatchObject({ state: 'drain-unconfirmed', drained: false });

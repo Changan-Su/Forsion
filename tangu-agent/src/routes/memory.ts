@@ -17,7 +17,7 @@ import { AGENT_SYNC_SEALED, agentSyncDefault, agentSyncIdentity, agentSyncScope,
 import { parseRemoteOrigin } from '../services/remoteOrigin.js';
 import { markHumanLibrary, mirrorLegacyHuman } from '../agents/humanFolder.js';
 import { drainHumanSync } from '../services/agentFileSync.js';
-import { beginHumanHandover, commitHumanHandover, HandoverError, readHumanHandover, validTxId, type HandoverRecord } from '../services/humanHandover.js';
+import { beginHumanHandover, commitHumanHandover, drainHumanForRelease, HandoverError, readHumanHandover, validTxId, type HandoverRecord } from '../services/humanHandover.js';
 import { factWithScope, runTagContext } from '../services/deviceTagContext.js';
 
 const router = Router();
@@ -91,6 +91,18 @@ router.post('/agent/sync/human-handover',authMiddleware,async(req:AuthRequest,re
   let owns;
   try{owns=contentSyncOwnership(identity.scope);}catch(e){return void res.status(500).json({detail:'Content sync ownership unreadable'});}
   res.json({ok:true,...owns,drained,uncertain});
+});
+// Dedicated route so an old engine cannot interpret a release as the ordinary owner flip.
+router.post('/agent/sync/human-handover/release-drain',authMiddleware,async(req:AuthRequest,res)=>{
+  const identity=contentOwnerIdentity(req,res);if(!identity)return;
+  const {txId,expectedOwnerRevision,waitMs}=req.body??{};
+  if(!validTxId(txId))return void res.status(400).json({detail:'invalid_tx'});
+  if(!Number.isSafeInteger(expectedOwnerRevision)||expectedOwnerRevision<0)return void res.status(400).json({detail:'invalid_owner_revision'});
+  const wait=typeof waitMs==='number'&&Number.isFinite(waitMs)?Math.min(Math.max(waitMs,0),120_000):30_000;
+  try{
+    const {drained,risk}=await drainHumanForRelease(identity,expectedOwnerRevision,wait);
+    res.json({ok:true,txId,state:drained?'drained':'drain-unconfirmed',drained,uncertain:risk.map(t=>t.path),widened:risk.some(t=>t.prefix===true)});
+  }catch(e){handoverFailure(res,e);}
 });
 /** Cutover §C5 bump record: the host reports the Human generation it committed for this txId. Only after a durable drain. */
 router.post('/agent/sync/human-handover/commit',authMiddleware,async(req:AuthRequest,res)=>{

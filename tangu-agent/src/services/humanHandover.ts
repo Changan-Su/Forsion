@@ -159,6 +159,23 @@ async function drainLocked(id: HandoverIdentity, file: HandoverFile, rec: Handov
   return save(id.scope, file, { ...rec, state: drained ? 'drained' : 'drain-unconfirmed', drain: { at: t, attempts: (rec.drain?.attempts ?? 0) + 1, drained, uncertain: risk } }, t);
 }
 
+/** Release can certify a drain only while the existing owner bit already fences legacy Human writes. */
+export function drainHumanForRelease(id: HandoverIdentity, expectedOwnerRevision: number, waitMs: number) {
+  return serialized(id.scope, async () => {
+    const verifyOwner = () => {
+      const owner = contentSyncOwnerState(id.scope);
+      if (owner.revision !== expectedOwnerRevision) {
+        throw new HandoverError('owner_revision_conflict', 'Owner revision changed during release', { ownerRevision: owner.revision });
+      }
+      if (!owner.human) throw new HandoverError('owner_changed', 'Human writes are not fenced for release');
+    };
+    verifyOwner();
+    const { drained, uncertain } = await drainHumanSync(id.scope, waitMs);
+    verifyOwner();
+    return { drained, risk: collectHumanRisk(id.scope, id.settingsKey, uncertain) };
+  });
+}
+
 /** Record the host's committed Human generation (the bump). Refused unless the drain is durably confirmed. */
 export function commitHumanHandover(id: HandoverIdentity, txId: string, generation: number, now: () => number = Date.now): Promise<HandoverRecord> {
   return serialized(id.scope, async () => {

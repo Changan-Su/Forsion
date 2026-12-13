@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { promises as fs } from 'node:fs'
+import { createHash } from 'node:crypto'
 import path from 'node:path'
 import os from 'node:os'
 
@@ -538,10 +539,10 @@ describe('legacyCutoverHost G2: engine shape', () => {
     expect(h.createLegacyCutoverHost({ call: fakeTangu([{}]).call }).engine()).toBe('local')
   })
 
-  it('refuses release mode before creating an ordinary flip intent', async () => {
+  it('refuses release mode without an expected owner revision before opening an intent', async () => {
     const { call } = ownerTangu()
     const host = h.createLegacyCutoverHost({ allowNewTransactions: true, call })
-    await expect(host.begin(TX, A, { ...input(), mode: 'release' })).rejects.toThrow('legacy-cutover-mode-unsupported')
+    await expect(host.begin(TX, A, { ...input(), mode: 'release' })).rejects.toThrow('legacy-cutover-invalid-owner-revision')
     expect(call).not.toHaveBeenCalled()
     expect(q.readLegacyCutoverRoots()).toBeNull()
   })
@@ -602,6 +603,75 @@ describe('legacyCutoverHost G2: receiptHash binds only this transaction', () => 
     await fs.mkdir(path.join(env.userData, 'content-sync'), { recursive: true })
     await fs.writeFile(path.join(env.userData, 'content-sync', createHash('sha256').update(A).digest('hex') + '.json'), JSON.stringify({ owned: true }))
     expect(proof.current()).toBeNull()
+  })
+})
+
+describe('legacy cutover release', () => {
+  const payload = { version: 1, owned: true, paused: true, files: { 'a.md': { hash: 'a' } } }
+  const ledger = () => path.join(env.userData, 'content-sync', createHash('sha256').update(A).digest('hex') + '.json')
+  const releasedBytes = JSON.stringify({ ...payload, owned: false })
+  const releaseInput = () => ({ ...input(), mode: 'release' as const, expectedOwnerRevision: 7 })
+
+  async function seed() {
+    await fs.mkdir(path.dirname(ledger()), { recursive: true })
+    await fs.writeFile(ledger(), JSON.stringify(payload))
+  }
+
+  it('preserves Human ownership, generation and masks, and issues a stable release proof after archiving', async () => {
+    await seed()
+    await s.writeSyncOwnershipV2(A, { entryRoots: [], human: 'engine', mirror: 'keep' })
+    await s.writeConfig({ entrySync: [{ vaultRoot: rootA, entries: [], cloudName: 'Entry' }] }, A)
+    const call = vi.fn(async (req: Call) => {
+      const drained = req.body.waitMs !== 0 || call.mock.calls.length > 1
+      return { status: 200, body: { ok: true, txId: TX, drained, state: drained ? 'drained' : 'drain-unconfirmed', uncertain: ['human/'], widened: true } }
+    })
+    const first = h.createLegacyCutoverHost({ allowNewTransactions: true, call })
+    expect(await first.begin(TX, A, releaseInput())).toMatchObject({ state: 'drain-unconfirmed', mode: 'release', expectedOwnerRevision: 7 })
+    const resumed = h.createLegacyCutoverHost({ call })
+    await expect(resumed.begin(TX, A, input())).rejects.toThrow('legacy-cutover-tx-mismatch')
+    await expect(resumed.commit(TX)).rejects.toThrow('legacy-cutover-tx-mismatch')
+    await expect(resumed.release(TX)).rejects.toThrow('legacy-cutover-not-release-drained')
+    expect(await fs.readFile(ledger(), 'utf8')).toBe(JSON.stringify(payload))
+    expect(await resumed.drain(TX)).toMatchObject({ state: 'drained', mode: 'release' })
+    expect(await resumed.release(TX)).toMatchObject({ state: 'released', mode: 'release' })
+    expect(await fs.readFile(ledger(), 'utf8')).toBe(releasedBytes)
+    expect((await s.readSyncOwnershipDisk(A)).v2).toEqual({
+      entryRoots: [rootA], human: 'engine', mirror: 'off', cutoverTxId: TX,
+    })
+    expect(await resumed.pending(A)).toEqual([])
+    expect(call).toHaveBeenCalledTimes(3)
+    for (const [req] of call.mock.calls) {
+      expect(req).toMatchObject({ path: '/agent/sync/human-handover/release-drain', body: { expectedOwnerRevision: 7 } })
+    }
+    const proof = await resumed.exitProof(TX)
+    expect(proof.ownership).toBe('release-settled')
+    expect(proof.current()).not.toBeNull()
+    await fs.writeFile(ledger(), JSON.stringify({ ...payload, owned: false, paused: false }))
+    expect(proof.current()).toBeNull()
+    await fs.writeFile(ledger(), releasedBytes)
+    await fs.rename(ledger(), ledger() + '.archived')
+    expect(proof.current()).not.toBeNull()
+    const restarted = h.createLegacyCutoverHost({ call })
+    expect((await restarted.release(TX)).state).toBe('released')
+    expect((await restarted.exitProof(TX)).receiptHash).toBe(proof.receiptHash)
+  })
+
+  it('resumes with the same marker after a partial release and refuses a changed ledger', async () => {
+    await seed()
+    const call = vi.fn(async () => ({ status: 200, body: { ok: true, txId: TX, state: 'drained', drained: true, widened: false, uncertain: [] } }))
+    const host = h.createLegacyCutoverHost({ allowNewTransactions: true, call })
+    await host.begin(TX, A, releaseInput())
+    call.mockRejectedValueOnce(new Error('engine stopped'))
+    await expect(host.release(TX)).rejects.toThrow('engine stopped')
+    expect((await s.readSyncOwnershipDisk(A)).cutoverTxId).toBe(TX)
+    expect(await fs.readFile(ledger(), 'utf8')).toBe(JSON.stringify(payload))
+    const restarted = h.createLegacyCutoverHost({ call })
+    await fs.writeFile(ledger(), JSON.stringify({ ...payload, paused: false }))
+    await expect(restarted.release(TX)).rejects.toThrow('legacy-cutover-release-stale')
+    // Crash after clearing owned but before updating the host record.
+    await fs.writeFile(ledger(), releasedBytes)
+    expect(await restarted.release(TX)).toMatchObject({ state: 'released' })
+    expect((await restarted.exitProof(TX)).ownership).toBe('release-settled')
   })
 })
 

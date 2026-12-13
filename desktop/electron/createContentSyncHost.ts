@@ -78,6 +78,7 @@ export function createContentSyncHost(host: Host) {
       }),
       drain: cutover.drain.bind(cutover),
       commit: cutover.commit.bind(cutover),
+      release: cutover.release.bind(cutover),
       read: cutover.read.bind(cutover),
       exitProof: cutover.exitProof.bind(cutover),
       revision: cutover.revision.bind(cutover),

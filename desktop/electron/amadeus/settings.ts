@@ -403,6 +403,41 @@ export function commitLegacyCutoverOwnership(
   return work
 }
 
+/** Settle the off path while preserving the effective legacy masks and the existing Human claim. */
+export function markLegacyCutoverRelease(accountId: string, txId: string): Promise<void> {
+  const work = writes.then(async () => {
+    if (!accountId || currentCloudAccountId() !== accountId) throw new Error('account_changed')
+    if (!txId) throw new Error('legacy-cutover-invalid-tx')
+    const disk = await storedConfigStrict(false)
+    const accounts = strictCloudAccounts(disk)
+    const key = cloudAccountNamespace(accountId)
+    const account = { ...accounts[key] }
+    const stored = storedOwnership(account)
+    if (stored?.cutoverTxId === txId) {
+      if (stored.mirror !== 'off') throw new Error('legacy-cutover-marker-inconsistent')
+    } else {
+      if (stored?.cutoverTxId !== undefined) throw new Error('legacy-cutover-tx-conflict')
+      if (!contentSyncOwnedStrict(accountId)) throw new Error('legacy-cutover-release-unclaimed')
+      account.syncOwnershipV2 = { ...legacySyncOwnership(legacyEntryRoots(disk, account), stored), cutoverTxId: txId }
+      const written = await replaceStored({ ...disk, cloudAccounts: { ...accounts, [key]: account } },
+        () => currentCloudAccountId() === accountId && contentSyncOwnedStrict(accountId))
+      if (!written) throw new Error('legacy-cutover-release-stale')
+    }
+    // The ledger can only be rewritten after the marker survives a restart.
+    const file = configFile()
+    const fd = await fs.open(file, 'r+')
+    try { await fd.sync() } finally { await fd.close() }
+    try {
+      const dir = await fs.open(path.dirname(file), 'r')
+      try { await dir.sync() } finally { await dir.close() }
+    } catch (error) {
+      if (process.platform !== 'win32') throw error
+    }
+  })
+  writes = work.then(() => {}, () => {})
+  return work
+}
+
 /** P-15: CAS 只改当前账号的退役位。严格读盘，保留未归一化的其他字段。 */
 export function patchSyncOwnershipMirrorRetired(
   accountId: string,

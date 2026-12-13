@@ -94,7 +94,7 @@ export interface CloudHost {
       readonly engine: import('./legacyCutoverHost').LegacyCutoverEngine
       /** Strict W03 facts for the active account and its existing reservation. */
       retirementFacts?(txId: string, account: string): Promise<import('./legacyRetirementFacts').RetirementFacts>
-    } & Pick<import('./legacyCutoverHost').LegacyCutoverHost,'reserve'|'begin'|'pending'|'drain'|'commit'|'read'|'exitProof'|'revision'>
+    } & Pick<import('./legacyCutoverHost').LegacyCutoverHost,'reserve'|'begin'|'pending'|'drain'|'commit'|'release'|'read'|'exitProof'|'revision'>
   }
   /** 智库同步第 2 步起(可选):「同步到哪」(契约 §3.4、§3.8 D、实现期修订 H-1 第 1–4 条;syncTargets.ts)。凭据留在宿主,Extend 只拿句柄。 */
   syncTargets?: import('./syncTargets').SyncTargetsSeam
