@@ -54,7 +54,7 @@ async function main() {
         localStorage.removeItem('forsion_theme_forced_scheme')
       }, item)
       await main.reload({ waitUntil: 'domcontentloaded' })
-      await skipOnboarding(main)
+      await skipOnboarding(main, 1200)
       await main.waitForFunction((lang) => document.documentElement.dataset.theme === lang, item.lang, { timeout: 20000 })
       await main.locator('.shell').waitFor({ timeout: 20000 })
       if (item.lang !== 'soft') {
@@ -96,7 +96,7 @@ async function main() {
     await settings.locator('.settings-theme-language .theme-card').first().waitFor()
     const names = await settings.locator('.settings-theme-language .theme-name').allTextContents()
     check('retired Zhi and Glass languages absent; Genesis, Genesis 2.0 and Soft available', names.includes('Genesis') && names.includes('Genesis 2.0') && names.includes('Soft') && !names.includes('Glass') && !names.includes('知'), names)
-    check('legacy blue palette is named Clear blue', (await settings.locator('.settings-theme-palette').innerText()).includes('晴蓝'))
+    check('legacy blue palette is named Mist', (await settings.locator('.settings-theme-palette').innerText()).includes('雾蓝'))
     await settings.screenshot({ path: path.join(shots, 'settings-zh.png') })
 
     await settings.evaluate(() => localStorage.setItem('tangu_locale', 'en'))
