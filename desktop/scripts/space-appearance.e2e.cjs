@@ -43,9 +43,15 @@ async function main() {
     await page.waitForFunction(() => document.documentElement.style.getPropertyValue('--space-ambient-top'))
     const layer = await page.evaluate(() => ({
       root: getComputedStyle(document.documentElement).transitionProperty,
+      rootDuration: getComputedStyle(document.documentElement).transitionDuration,
+      glowDuration: getComputedStyle(document.querySelector('.shell'), '::before').transitionDuration,
+      reduced: matchMedia('(prefers-reduced-motion: reduce)').matches,
       glow: getComputedStyle(document.querySelector('.shell'), '::before').transitionProperty,
     }))
-    check('default tint animates on the glow only', !layer.root.includes('ambient') && layer.glow.includes('--space-ambient-tint-top'), layer)
+    check('default tint animates on the glow only', (!/all|ambient/.test(layer.root) ||
+      layer.rootDuration.split(',').every(v => parseFloat(v) === 0)) &&
+      layer.glow.includes('--space-ambient-tint-top') &&
+      layer.glowDuration.split(',').every(v => layer.reduced ? parseFloat(v) === 0 : parseFloat(v) > 0), layer)
     await page.screenshot({ path: path.join(shots, 'genesis-light-default.png') })
     const settingsOpened = app.waitForEvent('window')
     await page.keyboard.press('Meta+Comma')
@@ -98,9 +104,14 @@ async function main() {
     await page.locator('.rb-space').first().waitFor()
     await waitAxes(page, { skin: 'coral', bg: 'lavender', mode: 'dark' })
     check('Space switch and reload preserve local appearance', true)
-    await page.locator('[data-id="rb-mode"] button').click()
+    const toggleMode = async () => {
+      const mode = page.locator('[data-id="rb-mode"] button')
+      if (!await mode.isVisible()) await page.locator('[data-rb-more="bottom"]').click()
+      await mode.click()
+    }
+    await toggleMode()
     await waitAxes(page, { mode: 'light' })
-    await page.locator('[data-id="rb-mode"] button').click()
+    await toggleMode()
     await waitAxes(page, { mode: 'dark' })
     check('Ribbon mode toggle affects the local override', await page.evaluate(() => localStorage.getItem('forsion_theme_pref') === 'light'))
     await page.screenshot({ path: path.join(shots, 'genesis-dark.png') })
@@ -172,6 +183,8 @@ async function main() {
     await page.evaluate(() => { localStorage.setItem('forsion_glass', 'off') })
     await page.reload({ waitUntil: 'domcontentloaded' })
     await page.locator('.shell').waitFor()
+    await page.locator('#tangu-splash').waitFor({ state: 'detached' })
+    await page.waitForTimeout(1600)
     const off = await page.evaluate(() => ({ glass: document.documentElement.dataset.glass, pseudo: getComputedStyle(document.querySelector('.shell'), '::before').content, palette: document.documentElement.style.getPropertyValue('--space-ambient-top') }))
     check('glass off removes material and sampling', off.glass === 'off' && off.pseudo === 'none' && !off.palette, off)
     check('no runtime errors', errors.length === 0, errors)

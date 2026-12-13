@@ -93,7 +93,7 @@ async function main() {
       }, [name !== 'glass-off', name === 'ambient-off' ? 'off' : name.startsWith('ambient') ? 'on' : null])
       await win.reload({ waitUntil: 'domcontentloaded' })
       await win.waitForSelector('.dv-groupview', { timeout: 30_000 })
-      if (name === 'ambient-notrans') await win.addStyleTag({ content: ':root{--space-ambient-duration:0ms!important}' })
+      if (name === 'ambient-notrans') await win.addStyleTag({ content: ':root{--duration-ambient:0ms!important}' })
       if (name === 'ambient-noset') await win.evaluate(() => { const o = CSSStyleDeclaration.prototype.setProperty; CSSStyleDeclaration.prototype.setProperty = function (k, ...r) { if (String(k).startsWith('--space-ambient-')) return; return o.call(this, k, ...r) } })
       await sleep(2000)
       await win.locator('.t2s-srow, .t2o-row').filter({ hasText: 'Probe session one' }).first().click({ timeout: 10_000 }).catch((e) => say(`⚠️ 没点开会话: ${String(e).slice(0, 80)}`))

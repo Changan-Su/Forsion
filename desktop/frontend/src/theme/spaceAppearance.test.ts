@@ -140,6 +140,9 @@ describe('persistent global settings versus rendered Space settings', () => {
     expect(useTheme.getState().ambient).toBe(true)
     expect(document.documentElement.dataset.ambient).toBe('on')
     expect(localStorage.getItem('forsion_theme_ambient')).toBeNull()
+    localStorage.setItem('forsion_theme_ambient', 'off')
+    window.dispatchEvent(new StorageEvent('storage', { key: 'forsion_theme_ambient' }))
+    expect(useTheme.getState().ambient).toBe(false)
     useTheme.getState().setAmbient(false)
     expect(document.documentElement.dataset.ambient).toBe('off')
     useTheme.getState().setAmbient(true)
@@ -155,7 +158,9 @@ describe('persistent global settings versus rendered Space settings', () => {
     expect(useTheme.getState().ambient).toBe(true)
     // 开关本身不排那条异步路:消息一到就落(否则晚到的旧重放会盖掉更新的选择)。
     s.syncFromWindow({ theme: { ...axes, lang: 'disk-theme-not-here', ambient: true } })
+    localStorage.setItem('forsion_theme_ambient', 'off') // written by the settings window
     s.syncFromWindow({ theme: { ...axes, ambient: false } })
+    s.syncFromWindow({ theme: { ...axes, ambient: true } }) // delayed older notification
     expect(document.documentElement.dataset.ambient).toBe('off')
     expect(useVisualTheme.getState().ambient).toBe(false)
     await new Promise((r) => setTimeout(r, 30)) // 让两条延后的重放都跑完

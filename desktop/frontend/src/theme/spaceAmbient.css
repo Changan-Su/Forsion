@@ -23,7 +23,7 @@
   --space-ambient-tint-top: oklch(from var(--space-ambient-top) var(--space-ambient-lightness) min(c, 0.12) h);
   --space-ambient-tint-middle: oklch(from var(--space-ambient-middle) var(--space-ambient-lightness) min(c, 0.12) h);
   --space-ambient-tint-bottom: oklch(from var(--space-ambient-bottom) var(--space-ambient-lightness) min(c, 0.12) h);
-  transition: --space-ambient-tint-top var(--space-ambient-duration, 700ms) ease, --space-ambient-tint-middle var(--space-ambient-duration, 700ms) ease, --space-ambient-tint-bottom var(--space-ambient-duration, 700ms) ease;
+  transition: --space-ambient-tint-top var(--duration-ambient, 700ms) ease, --space-ambient-tint-middle var(--duration-ambient, 700ms) ease, --space-ambient-tint-bottom var(--duration-ambient, 700ms) ease;
   content: ''; position: absolute; inset: -36px; z-index: -1; pointer-events: none;
   background:
     radial-gradient(ellipse at 5% 5%, var(--space-ambient-tint-top), transparent 65%),
@@ -59,10 +59,10 @@
    selector of the same specificity that loads earlier, so it is excluded here rather than re-cleared. */
 :is([data-theme='lovable'], [data-theme='genesis-2']):where([data-ambient='on']):not([data-glass='off']) .mb-shell:not(.mini-shell) .mb-cap:not(:has(> .mb-icon-btn--ghost:only-child)) {
   --space-ambient-tint-top: oklch(from var(--space-ambient-top) var(--space-ambient-lightness) min(c, 0.12) h);
-  transition: --space-ambient-tint-top var(--space-ambient-duration, 700ms) ease;
+  transition: --space-ambient-tint-top var(--duration-ambient, 700ms) ease;
   background: color-mix(in srgb, var(--space-ambient-tint-top) 22%, var(--bg-card));
   backdrop-filter: blur(28px) saturate(125%);
 }
 @media (prefers-reduced-motion: reduce) {
-  :root { --space-ambient-duration: 0ms; }
+  :root { --duration-ambient: 0ms; }
 }
