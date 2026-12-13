@@ -17,7 +17,7 @@ import { DialogOverlay } from '@amadeus/components/DialogOverlay'
 import { useEscape } from '@amadeus/components/Dialogs'
 import { addonsEnabled } from '@amadeus/plugins/addons/flag'
 import { addonDataChoicesOf, addonDataChoicesState, loadAddonDataChoices, useAddonDataChoices } from '@amadeus/plugins/addons/dataAccess'
-import { SEALED_BASES } from '../../../shared/addonDataAccess'
+import { SEALED_BASES, UNBOUND_LEGACY_REFUSAL, grantGeneration } from '../../../shared/addonDataAccess'
 import { MARKET_ITEM_ID } from '../../../shared/products'
 import { pluginDisplayName } from '@amadeus/plugins/display'
 import { externalPluginsLoaded, usePluginStore } from '@amadeus/plugins/pluginStore'
@@ -809,9 +809,11 @@ export function MarketSubscriptions({ store }: { store: AddonStore }) {
     else if (waiting) status = t('market.subs.st.waitBase', { name: waiting.name || waiting.packageId })
     else status = t('market.subs.st.notHere')
     const reviews = switchOn && !content && grants.status === 'ok'
-      ? Object.entries(grants.records?.[account]?.[slug] ?? {}).filter(([, r]) => r.state === 'review') : []
+      ? Object.entries(grants.records?.[account]?.[slug] ?? {}).filter(([pkg, r]) => r.state === 'review' &&
+        (pkg !== UNBOUND_LEGACY_REFUSAL || bases.some((p) => grantGeneration(grants.gens, slug, p.packageId) === 0))) : []
     const review = reviews.length > 0
-    const removed = s.available && bases.length ? reviews.filter(([pkg]) => !bases.some((p) => p.packageId === pkg)) : []
+    const removed = s.available && bases.length
+      ? reviews.filter(([pkg]) => pkg !== UNBOUND_LEGACY_REFUSAL && !bases.some((p) => p.packageId === pkg)) : []
     const revokeRemoved = async (pkg: string, id: string) => {
       try {
         if (await currentAccount() !== account) throw new Error(t('market.subs.accountMoved'))

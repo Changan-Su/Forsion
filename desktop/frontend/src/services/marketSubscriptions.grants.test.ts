@@ -309,6 +309,42 @@ describe('grant delivery', () => {
     expect(await open().grant(slug, 'tally')).toBe(false)
     expect(puts()).toEqual([])
   })
+
+  it('R22 does not bind a settings refusal to an unverified account response', async () => {
+    const saved = await confirmSetting()
+    const before = await record()
+    fetch.mockImplementationOnce(async () => {
+      account = 'B' // The transport picks B's token after A's preflight.
+      const response = { status: 200, json: { caps, items: [{ ...subscription, subscriptionId: 'B-instance' }] } }
+      account = 'A' // A pre/post authStatus comparison alone accepts this response.
+      return response
+    }).mockResolvedValueOnce(conflict('not_subscribed'))
+    await pushDataAccess('A', slug, 'tally', saved, parents).catch(() => {})
+    expect.soft(await record()).toEqual(before)
+    expect.soft(puts()).toEqual([])
+    expect(fetch.mock.calls[0][0]).toMatchObject({ method: 'GET', expectAccountId: 'A' })
+    fetch.mockReset()
+    fetch.mockResolvedValueOnce(list()).mockResolvedValueOnce(ok)
+    await pushDataAccess('A', slug, 'tally', saved, parents)
+    expect(puts()[0]).toMatchObject({
+      expectAccountId: 'A', body: { dataAccessPatch: { p: false }, expect: { subscriptionId: 's1' } },
+    })
+    expect(await record()).toBeUndefined()
+
+    const next = await confirmSetting()
+    fetch.mockClear()
+    const readAccount = window.tangu!.authStatus!
+    window.tangu!.authStatus = vi.fn(readAccount)
+      .mockImplementationOnce(readAccount)
+      .mockImplementationOnce(async () => {
+        account = 'B'
+        return { loggedIn: true, accountId: account, username: null, cloudUrl: '', tokenSource: null }
+      })
+    await expect(pushDataAccess('A', slug, 'tally', next, parents)).rejects.toMatchObject({ code: 'account_changed' })
+    expect(fetch).not.toHaveBeenCalled()
+    expect(await record()).toBeUndefined()
+    expect(await open().grant(slug, 'tally')).toBe(false)
+  })
   it('R4 queued replay uses the annotated snapshot after a settings 503', async () => {
     const saved = await confirmSetting()
     let resume!: () => void
@@ -508,6 +544,25 @@ describe('failure boundaries and migration', () => {
 })
 
 describe('grant recovery after interruption', () => {
+  it('R21 a v1 refusal with an unknown local baseline still masks after a legacy 400 and restore', async () => {
+    await bridge.update(slug, { tally: true })
+    localStorage.setItem(V1, JSON.stringify({ A: { [itemId]: { ...note, here: null } } }))
+    await migrateGrantNotes()
+    expect.soft(await record()).toMatchObject({ gen: 0, want: false, state: 'send' })
+    fetch.mockResolvedValueOnce(list(false)).mockResolvedValueOnce({
+      ...ok, status: 400, json: { error: 'market_subscription_choice_invalid' },
+    })
+    await replayDataChoices('A')
+    expect(puts()[0].body.dataAccess.p).toBe(false)
+    await replayDataChoices('A')
+    fetch.mockResolvedValueOnce(list(false))
+    const r = restore()
+    await r.run()
+    expect.soft(r.install).not.toHaveBeenCalled()
+    expect.soft(await record()).toMatchObject({ state: 'review', reason: 'legacy' })
+    expect(await open().grant(slug, 'tally')).toBe(false)
+  })
+
   it('R16 v1 here=true refusal stays denied through legacy 400, another replay and restore', async () => {
     await bridge.update(slug, { tally: true })
     localStorage.setItem(V1, JSON.stringify({ A: { [itemId]: { ...note, here: { p: true } } } }))
@@ -600,6 +655,19 @@ describe('grant recovery after interruption', () => {
     await r.run()
     expect(r.install).toHaveBeenCalledOnce()
     expectQuarantined()
+  })
+
+  it('isolates malformed v1 entries, imports a valid neighbor and lets unrelated restore proceed', async () => {
+    const bad = { ...note, want: { p: 'false' } }
+    localStorage.setItem(V1, JSON.stringify({ B: { invalid: null, wrongShape: bad, [itemId]: note } }))
+    const r = restore()
+    await r.run()
+    expect.soft(r.install).toHaveBeenCalledOnce()
+    expect.soft(await record('B')).toMatchObject({ want: false })
+    const isolated = Object.keys(localStorage).filter((key) => key.startsWith(V1 + '.unreadable.'))
+    expect(isolated).toHaveLength(1)
+    expect(JSON.parse(localStorage.getItem(isolated[0])!)).toEqual({ B: { invalid: null, wrongShape: bad } })
+    expect(localStorage.getItem(V1)).toBeNull()
   })
 
   it.each(['read', 'backup'])('R9 v1 %s I/O failure holds restore and preserves source', async (fault) => {

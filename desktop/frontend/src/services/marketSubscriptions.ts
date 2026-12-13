@@ -28,7 +28,7 @@ import { compareAppVersions, marketplaceCompatibility } from '../../../shared/ma
 import { addonsEnabled } from '../amadeus/plugins/addons/flag'
 import { addonDataChoicesOf, grantBridge, readGrants, writeGrants } from '../amadeus/plugins/addons/dataAccess'
 import { MARKET_ITEM_ID } from '../../../shared/products'
-import { SEALED_BASES, type GrantState, type GrantDecision, type GrantRecord, type GrantReason, type LegacyGrantNote } from '../../../shared/addonDataAccess'
+import { SEALED_BASES, UNBOUND_LEGACY_REFUSAL, grantGeneration, isLegacyGrantNote, legacyGrantKey, type GrantState, type GrantDecision, type GrantRecord, type GrantReason, type LegacyGrantNote } from '../../../shared/addonDataAccess'
 import { externalPluginsLoaded, usePluginStore } from '../amadeus/plugins/pluginStore'
 import type { AmadeusPlugin } from '../amadeus/plugins/types'
 import { panelToast } from '../components/PanelNotice'
@@ -88,6 +88,8 @@ function accountChanged(account?: string): never {
   window.dispatchEvent(new CustomEvent(STORE_ACCOUNT_CHANGED, { detail: account }))
   throw new SubscriptionError(0, 'account_changed', translate('market.subs.changed'))
 }
+const accountUnverified = () =>
+  new SubscriptionError(0, 'account_unverified', translate('market.subs.requestFailed', { status: 0 }))
 
 /** A signed-in Store request (no body unless given): a non-2xx answer throws `SubscriptionError` with the server's wording. */
 export async function accountCall<T>(path: string, method = 'GET', body?: unknown, account?: string): Promise<T> {
@@ -96,16 +98,26 @@ export async function accountCall<T>(path: string, method = 'GET', body?: unknow
 }
 
 // No await between a replay's final generation check and dispatch.
-async function dispatch<T>(path: string, method: string, body?: unknown, account?: string): Promise<T> {
+async function dispatch<T>(path: string, method: string, body?: unknown, account?: string, requireAccountProof = false): Promise<T> {
   const fetch = window.tangu?.cloudFetch
   if (!fetch) throw new SubscriptionError(401, 'not_signed_in', translate('market.subs.requestFailed', { status: 401 }))
   const bind = !!account && currentPlatform() === 'desktop'
-  const r = await fetch({ path, method, ...(body !== undefined ? { body } : {}), ...(bind ? { expectAccountId: account } : {}) })
+  if (requireAccountProof && !bind) throw accountUnverified()
+  const r = await fetch({ path, method, ...(body !== undefined ? { body } : {}), ...(bind ? { expectAccountId: account } : {}) }).catch((error) => {
+    if (requireAccountProof) throw accountUnverified()
+    throw error
+  })
   // An older Extend has no dispatch check. Do not settle a pending choice against another session.
   if (r.error === 'account_changed' || r.json?.error === 'account_changed') accountChanged(account)
-  if (account && !(bind && r.accountChecked === true)) {
+  const checked = bind && r.accountChecked === true
+  if (requireAccountProof && !checked) throw accountUnverified()
+  // A verified disabled answer only retires an existing generation. It is
+  // still authoritative if the deciding account signed out after dispatch.
+  const disabled = checked && method === 'GET' && path === '/market/subscriptions' &&
+    r.status === 404 && r.json?.error === 'market_addon_disabled'
+  if (account && (requireAccountProof || !checked)) {
     const now = await window.tangu?.authStatus?.().catch(() => null)
-    if (!now?.loggedIn || (bind ? now.accountId : accountKeyOf(now)) !== account) accountChanged(account)
+    if (!disabled && (!now?.loggedIn || (bind ? now.accountId : accountKeyOf(now)) !== account)) accountChanged(account)
   }
   if (r.status >= 200 && r.status < 300) return r.json as T
   const j = (r.json && typeof r.json === 'object' ? r.json : {}) as { detail?: unknown; detailEn?: unknown; error?: unknown }
@@ -159,6 +171,15 @@ function dataAccessOf(raw: unknown): Record<string, boolean> {
 }
 
 export const listSubscriptions = async (): Promise<SubscriptionList> => parseList(await call<unknown>('/market/subscriptions'))
+async function listSubscriptionsForSetting(account: string, onAccountMismatch?: () => Promise<unknown>): Promise<SubscriptionList> {
+  const status = await window.tangu?.authStatus?.().catch(() => null)
+  if (!status) throw accountUnverified()
+  if (accountKeyOf(status) !== account) {
+    await onAccountMismatch?.()
+    accountChanged(account)
+  }
+  return parseList(await dispatch<unknown>('/market/subscriptions', 'GET', undefined, account, true))
+}
 /** Without `dataAccess` no body: the stored choice stays as it is. With it, that whole cell is replaced (C3: send every parent). */
 export const subscribeAddon = (itemId: string, dataAccess?: Record<string, boolean>, account?: string): Promise<unknown> =>
   call(subscriptionPath(itemId), 'PUT', dataAccess ? { dataAccess } : undefined, account)
@@ -218,14 +239,29 @@ export async function migrateGrantNotes(): Promise<void> {
       // a known bad value after saving its exact bytes under a fresh key.
       let all: unknown
       try { all = JSON.parse(raw) } catch { all = null }
-      if (!object(all) || !Object.values(all).every(object)) {
+      if (!object(all)) {
         localStorage.setItem(V1 + '.unreadable.' + crypto.randomUUID(), raw)
         localStorage.removeItem(V1)
         throw new Error('Invalid saved choices')
       }
+      const imports = new Map<string, LegacyGrantNote[]>()
+      const isolated: Array<[string, unknown]> = []
       for (const [account, notes] of Object.entries(all)) {
-        await writeGrants(grantBridge().importLegacy(account, Object.values(notes as Record<string, LegacyGrantNote>)))
+        if (!legacyGrantKey(account) || !object(notes)) {
+          isolated.push([account, notes])
+          continue
+        }
+        const valid: LegacyGrantNote[] = []
+        const bad: Array<[string, unknown]> = []
+        for (const [id, note] of Object.entries(notes)) {
+          if (isLegacyGrantNote(note)) valid.push(note)
+          else bad.push([id, note])
+        }
+        if (valid.length) imports.set(account, valid)
+        if (bad.length) isolated.push([account, Object.fromEntries(bad)])
       }
+      if (isolated.length) localStorage.setItem(V1 + '.unreadable.' + crypto.randomUUID(), JSON.stringify(Object.fromEntries(isolated)))
+      for (const [account, notes] of imports) await writeGrants(grantBridge().importLegacy(account, notes))
       localStorage.setItem(V1 + '.imported', '1')
     }
     localStorage.setItem(V1 + '.backup', raw)
@@ -265,7 +301,7 @@ function queue<T>(itemId: string, work: () => Promise<T>): Promise<T> {
 
 type Parent = Pick<AddonParentRef, 'id' | 'packageId'>
 type Cell = Record<string, boolean>
-type Entry = { account: string; slug: string; base: string; record: GrantRecord }
+type Entry = { account: string; slug: string; base: string; record: GrantRecord; currentSetting?: true }
 function entries(s: GrantState, account: string, slug: string): Entry[] {
   return Object.entries(s.records[account]?.[slug] ?? {}).map(([base, record]) => ({ account, slug, base, record }))
 }
@@ -291,10 +327,12 @@ interface Confirmation {
   digest?: string | null
 }
 export async function confirmGrant(c: Confirmation): Promise<GrantState> {
-  try { await migrateGrantNotes() } catch (e) {
-    // Never strand an existing local grant behind damaged v1 storage. Leave
-    // refusals in the file so import cannot resurrect the superseded notes.
-    if (Object.values(c.data).some(Boolean)) throw e
+  if (c.mode !== 'settings') {
+    try { await migrateGrantNotes() } catch (e) {
+      // Never strand an existing local grant behind damaged v1 storage. Leave
+      // refusals in the file so import cannot resurrect the superseded notes.
+      if (Object.values(c.data).some(Boolean)) throw e
+    }
   }
   const patch: Record<string, GrantDecision> = {}
   // Settings are local until the detail read supplies a parent ID.
@@ -322,13 +360,19 @@ export async function confirmGrant(c: Confirmation): Promise<GrantState> {
   return writeGrants(grantBridge().confirm(c.account, c.slug, patch, record))
 }
 
-async function stillSending(batch: Entry[]): Promise<GrantState | null> {
+async function stillSending(batch: Entry[], retireOnAccountChange = false): Promise<GrantState | null> {
   const account = batch[0].account
-  if (await currentAccount() !== account) accountChanged(account)
+  const status = await window.tangu?.authStatus?.().catch(() => null)
+  if (!status) throw accountUnverified()
+  if (accountKeyOf(status) !== account) {
+    if (retireOnAccountChange) await retire(batch[0])
+    accountChanged(account)
+  }
   const state = await readGrants()
-  return batch.every(({ slug, base, record }) => {
+  return batch.every(({ slug, base, record, currentSetting }) => {
     const now = state.records[account]?.[slug]?.[base]
-    return now?.gen === record.gen && now.state === 'send'
+    return now?.gen === record.gen && now.state === 'send' &&
+      (!currentSetting || state.gens[slug]?.[base] === record.gen)
   }) ? state : null
 }
 
@@ -350,6 +394,7 @@ async function sendPatch(e: Entry, afterPost = false): Promise<void> {
     }
     const checked = await writeGrants(grantBridge().annotate(...ref(e), {
       proto: 'patch', parentId: id, was: r.legacy.was, snap: r.snap,
+      ...(e.currentSetting ? { requireCurrentGen: true as const } : {}),
     }))
     const current = checked.records[e.account]?.[e.slug]?.[e.base]
     if (current?.gen !== r.gen || current.state !== 'send' || current.verifyDigest) return
@@ -360,7 +405,7 @@ async function sendPatch(e: Entry, afterPost = false): Promise<void> {
   }
   if (!(await stillSending([e]))) return
   try {
-    await dispatch(subscriptionPath(r.itemId), 'PUT', body, e.account)
+    await dispatch(subscriptionPath(r.itemId), 'PUT', body, e.account, r.fromSettings)
   } catch (error) {
     if (!(error instanceof SubscriptionError) || notThisItem(error)) throw error
     if (!definitive(error)) return
@@ -383,7 +428,7 @@ async function sendWhole(batch: Entry[], cell: Cell | ((now: GrantState) => Cell
   const { record: { itemId }, account } = batch[0]
   if (mark !== undefined && cellGen(itemId) !== mark) return
   bumpCellGen(itemId)
-  try { await dispatch(subscriptionPath(itemId), 'PUT', { dataAccess: body }, account) }
+  try { await dispatch(subscriptionPath(itemId), 'PUT', { dataAccess: body }, account, batch.some((e) => e.record.fromSettings)) }
   catch (error) {
     if (notThisItem(error)) throw error
     if (definitive(error)) for (const e of batch) await settle(e, 'legacy')
@@ -406,18 +451,24 @@ export function pushDataAccess(account: string, slug: string, base: string, save
   const r = saved.records[account]?.[slug]?.[base]
   if (!r) return Promise.resolve()
   return queue(r.itemId, async () => {
-    const entry = { account, slug, base, record: r }
+    const entry: Entry = { account, slug, base, record: r, currentSetting: true }
     await migrateGrantNotes()
-    if (!(await stillSending([entry]))) return
-    const list = await listSubscriptions().catch(async (error) => {
+    if (!(await stillSending([entry], true))) return
+    const list = await listSubscriptionsForSetting(account, () => retire(entry)).catch(async (error) => {
+      if (error instanceof SubscriptionError) {
+        if (error.status === 404 && error.code === 'market_addon_disabled') {
+          await retire(entry)
+          throw error
+        }
+        if (error.code === 'account_unverified' || error.code === 'account_changed') throw error
+      }
       // A failed lookup has no protocol to bind. Persist that distinct outcome
       // so an old server can still replay against an unanswered cell.
       if (r.verifyDigest && !r.snap) await writeGrants(grantBridge().annotate(...ref(entry), {
-        parentId: r.parentId, was: null, wasUnknown: true, snap: null,
+        parentId: r.parentId, was: null, wasUnknown: true, snap: null, requireCurrentGen: true,
       }))
       throw error
     })
-    if (await currentAccount() !== account) accountChanged(account)
     const sub = list.items.find((s) => s.itemId === r.itemId)
     if (!sub) { await retire(entry); return }
     const patch = hasPatch(list.caps)
@@ -427,12 +478,13 @@ export function pushDataAccess(account: string, slug: string, base: string, save
     const theirs = sub.dataAccess ?? {}
     const info = {
       parentId: id, was: theirs[id] ?? null, snap: patch ? snap(sub, id) : null,
+      requireCurrentGen: true as const,
       ...(patch ? { proto: 'patch' as const } : {}),
       ...(patch && r.want ? { verifyDigest: true as const } : {}),
     }
     const bound = await writeGrants(grantBridge().annotate(...ref(entry), info))
     const updated = bound.records[account]?.[slug]?.[base]
-    if (updated?.gen !== r.gen || updated.state !== 'send') return
+    if (bound.gens[slug]?.[base] !== r.gen || updated?.gen !== r.gen || updated.state !== 'send') return
     entry.record = updated
     if (patch) return sendPatch(entry)
     await sendWhole([entry], (now) => {
@@ -504,7 +556,8 @@ async function legacyReplay(batch: Entry[], s: Subscription, mark: string) {
     const then = legacy.parts ? legacy.here ?? undefined : want
     const unreadable = legacy.parts?.unreadable
     const moved = !parents.some((x) => x.id === id && x.packageId === base)
-    const changed = want === false ? !unreadable && current === true && then !== true : !unreadable ? current !== then : current === false
+    const changed = want === false ? !legacy.unresolvedRefusal && !unreadable && current === true && then !== true
+      : !unreadable ? current !== then : current === false
     if (!id || moved || (legacy.parts && changed) || theirs[id] !== (legacy.wasUnknown ? undefined : legacy.was ?? undefined)) {
       if (legacy.parts || (id && theirs[id] === want && !moved)) await retire(e)
       else await settle(e, 'legacy')
@@ -531,7 +584,7 @@ export async function replayDataChoices(account: string, only?: readonly string[
         // A missed CAS never masks a newer choice, but still needs a decision
         // on the original account when it could not be delivered.
         const unresolved = e.record.gen === -1 && !e.record.want && e.record.legacy.here === true
-        const gen = Object.hasOwn(state.gens[slug] ?? {}, e.base) ? state.gens[slug][e.base] : 0
+        const gen = grantGeneration(state.gens, slug, e.base)
         if (!unresolved && e.record.gen !== gen) await retire(e)
       }
     }
@@ -542,8 +595,9 @@ export async function replayDataChoices(account: string, only?: readonly string[
       const mark = cellGen(itemId)
       if (await currentAccount() !== account) accountChanged(account)
       if (batch.some((e) => e.record.snap?.subscriptionId) && !(await stillSending(batch))) return
-      const list = await listSubscriptions()
-      if (await currentAccount() !== account) accountChanged(account)
+      const fromSettings = batch.some((e) => e.record.fromSettings)
+      const list = fromSettings ? await listSubscriptionsForSetting(account) : await listSubscriptions()
+      if (!fromSettings && await currentAccount() !== account) accountChanged(account)
       // annotate can bind the same generation while this replay waits in the queue.
       const latest = await readGrants()
       const current = entries(latest, account, slug).filter((x) => x.record.state === 'send' &&
@@ -783,7 +837,9 @@ export async function restoreSubscriptions(env: RestoreEnv): Promise<RestoreResu
     if (isContentAddon(item)) { skip('content'); continue }
     if (installedBySlug(installed, s.install.installSlug)) { markInstalledHere(account, s.itemId); skip('here'); continue }
     const slug = s.install.installSlug
-    const pending = (state?: GrantState) => !!Object.keys(state?.records[account]?.[slug] ?? {}).length
+    const originals = item.addon.parents
+    const pending = (state?: GrantState) => Object.keys(state?.records[account]?.[slug] ?? {}).some((base) =>
+      base !== UNBOUND_LEGACY_REFUSAL || originals.some((p) => grantGeneration(state?.gens, slug, p.packageId) === 0))
     if (pending(before)) { skip('data-access'); continue }
     if (device.seen.includes(s.itemId)) { skip('removed-here'); continue }
     if ((device.failed[s.itemId]?.n ?? 0) >= MAX_FAILS) { skip('failed'); continue }

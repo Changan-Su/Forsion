@@ -6,6 +6,7 @@
  * 渲染层的 addonDataGrant 读它的缓存,主进程的读口(pluginDataPeek / pluginStorage 代拓展读)自己读这份文件,不信渲染层带来的结论。
  * 读失败 = 不知道:谁也不给,也不拿「不知道」去写回(盖掉原来那份)。
  */
+import { MARKET_ITEM_ID } from './products'
 
 /**
  * 封存名单:已知把令牌 / 密钥存进 `saveData` 那份 JSON(或数据文件夹)的原插件,按包名(manifest id)封,拓展读不到这两样。
@@ -75,6 +76,7 @@ export interface GrantBaseline {
   // Only imported v1 decisions can have a different local baseline.
   here?: boolean | null
   parts?: { unreadable: boolean; unknown: boolean }
+  unresolvedRefusal?: true
 }
 export interface GrantDecision {
   proto?: 'patch'
@@ -86,11 +88,15 @@ export interface GrantDecision {
   snap: GrantSnapshot | null
   legacy: GrantBaseline
 }
-export type GrantRecord = GrantDecision & { gen: number; at: number } & (
+export type GrantRecord = GrantDecision & { gen: number; at: number; fromSettings?: true } & (
   { state: 'send' } | { state: 'review'; reason: GrantReason }
 )
 export type GrantGens = Record<string, Record<string, number>>
 export type GrantRecords = Record<string, Record<string, Record<string, GrantRecord>>>
+export function grantGeneration(gens: GrantGens | undefined, addon: string, base: string): number {
+  const row = gens?.[addon]
+  return row && Object.hasOwn(row, base) ? row[base] : 0
+}
 export interface GrantState {
   ok: true
   choices: AddonDataChoices
@@ -106,11 +112,48 @@ export interface LegacyGrantNote {
   want: Record<string, boolean>
   pkg: Record<string, string>
   was: Record<string, boolean>
-  here: Record<string, boolean> | null
+  here: Record<string, boolean | null> | null
   wasUnknown?: boolean
   parts?: Record<string, { at: number; unknown?: boolean; unreadable?: boolean }>
 }
-export type GrantAnnotation = Pick<GrantDecision, 'snap' | 'parentId' | 'proto' | 'verifyDigest'> & { was: boolean | null; wasUnknown?: true }
+
+// A v1 refusal without a package mapping applies to each original until that
+// original receives its own explicit confirmation.
+export const UNBOUND_LEGACY_REFUSAL = '*'
+
+export const legacyGrantKey = (value: unknown): value is string =>
+  typeof value === 'string' && !!value && value !== '__proto__'
+const legacyObject = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === 'object' && !Array.isArray(value)
+const legacyChoices = (value: unknown, nullable = false): boolean => legacyObject(value) &&
+  Object.entries(value).every(([id, choice]) => legacyGrantKey(id) && (typeof choice === 'boolean' || (nullable && choice === null)))
+const optionalBoolean = (value: unknown) => value === undefined || typeof value === 'boolean'
+
+export function legacyGrantBase(note: LegacyGrantNote, id: string): string | undefined {
+  const base = Object.hasOwn(note.pkg, id) ? note.pkg[id] : undefined
+  if (validBasePackage(base)) return base
+  const placeholder = id.startsWith('@') ? id.slice(1) : undefined
+  if (note.want[id] === false && validBasePackage(placeholder)) return placeholder
+}
+
+export function isLegacyGrantNote(value: unknown): value is LegacyGrantNote {
+  if (!legacyObject(value) || !legacyGrantKey(value.itemId) || !validAddonId(value.slug) ||
+      !MARKET_ITEM_ID.test(value.slug) || value.slug !== 'market-' + value.itemId || !Number.isFinite(value.at) ||
+      !legacyChoices(value.want) || !legacyChoices(value.was) || !legacyObject(value.pkg) ||
+      (value.here !== null && !legacyChoices(value.here, true)) || !optionalBoolean(value.wasUnknown)) return false
+  if (value.parts !== undefined && (!legacyObject(value.parts) || !Object.entries(value.parts).every(([id, part]) =>
+    legacyGrantKey(id) && legacyObject(part) && Number.isFinite(part.at) && optionalBoolean(part.unknown) &&
+    optionalBoolean(part.unreadable)))) return false
+  const note = value as unknown as LegacyGrantNote
+  return Object.keys(note.want).every((id) => legacyGrantBase(note, id) !== undefined ||
+    (note.want[id] === false && !Object.hasOwn(note.pkg, id)))
+}
+
+export type GrantAnnotation = Pick<GrantDecision, 'snap' | 'parentId' | 'proto' | 'verifyDigest'> & {
+  was: boolean | null
+  wasUnknown?: true
+  requireCurrentGen?: true
+}
 export type GrantResult = 'done' | { review: GrantReason }
 export interface GrantOperations {
   confirm(account: string | null, addon: string, patch: Record<string, GrantDecision>, record?: boolean): Promise<GrantState>

@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { addonReadAllowed, createAddonDataAccess, installedPackageOf, ADDON_DATA_ACCESS_FILE, type AddonReadGateInput } from './addonDataAccess'
+import { UNBOUND_LEGACY_REFUSAL } from '../shared/addonDataAccess'
 
 const made: string[] = []
 afterEach(() => { for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true }) })
@@ -295,6 +296,12 @@ describe('A4 single-commit grant records', () => {
     const imported = await s.importLegacy('A', [legacy])
     expect(imported.choices[ADDON][base]).toBe(false)
     expect(imported.records.A[ADDON][base].gen).toBe(-1)
+    await s.confirm('A', ADDON, decision(true), false)
+    const duringDetailLookup = await s.importLegacy('A', [legacy])
+    expect(duringDetailLookup.records.A[ADDON][base].gen).toBe(-1)
+    expect(await s.grant(ADDON, base)).toBe(true)
+    const queued = await s.queueSetting('A', ADDON, base, duringDetailLookup.gens[ADDON][base], 'p', true)
+    expect(queued.records.A[ADDON][base]).toMatchObject({ gen: 2, want: true })
   })
 
   it('R16 import atomically narrows a failed refusal and never widens a legacy allow', async () => {
@@ -309,6 +316,25 @@ describe('A4 single-commit grant records', () => {
     expect(out.records.A[ADDON][base]).toMatchObject({ gen: 0, state: 'send', legacy: { here: true, was: true } })
     expect(out.records.A[ADDON].aux.gen).toBe(-1)
     expect(await gate(h)).toMatchObject({ ok: false })
+  })
+
+  it('R21 preserves a per-parent unreadable refusal and masks an unbound refusal until each parent is confirmed', async () => {
+    const s = open(home())
+    await s.update(ADDON, { [base]: true, aux: true })
+    const unreadable = await s.importLegacy('A', [{ ...legacy, here: { p: false }, parts: { p: { at: 4, unreadable: true } } }])
+    expect(unreadable.records.A[ADDON][base]).toMatchObject({ gen: 0, want: false })
+    expect(unreadable.choices[ADDON][base]).toBe(true)
+    expect(unreadable.masked[ADDON][base]).toBe(false)
+    await s.retire('A', ADDON, base, 0)
+    await s.importLegacy('B', [{ ...legacy, pkg: {} }])
+    const unbound = await s.fill(ADDON, { other: true }, {})
+    expect(unbound.records.B[ADDON][UNBOUND_LEGACY_REFUSAL]).toMatchObject({ gen: 0, want: false, state: 'review' })
+    expect(unbound.masked[ADDON].aux).toBe(false)
+    expect(unbound.choices[ADDON].other).toBeUndefined()
+    expect(unbound.records.A[ADDON][base].state).toBe('review')
+    await s.confirm('B', ADDON, decision(true), false)
+    expect(await s.grant(ADDON, base)).toBe(true)
+    expect(await s.grant(ADDON, 'aux')).toBe(false)
   })
 
   it('R9 an imported refusal whose local value has changed is never a mask', async () => {

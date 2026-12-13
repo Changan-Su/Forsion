@@ -17,7 +17,7 @@ import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { extendsEntries } from '../../tangu-agent/src/contracts/addonRebase'
 import { MARKET_ITEM_ID } from '../shared/products'
-import { SEALED_BASES, parseAddonDataChoices, validAddonId, validBasePackage, type AddonDataChoices, type AddonDataExpect, type AddonDataSetResult } from '../shared/addonDataAccess'
+import { SEALED_BASES, UNBOUND_LEGACY_REFUSAL, grantGeneration as generation, isLegacyGrantNote, legacyGrantBase, parseAddonDataChoices, validAddonId, validBasePackage, type AddonDataChoices, type AddonDataExpect, type AddonDataSetResult } from '../shared/addonDataAccess'
 
 import { addonFolderDigest } from './addonDigest'
 import type { GrantGens, GrantRecords, GrantRecord, GrantRead, GrantState, GrantOperations, GrantDecision, GrantReason } from '../shared/addonDataAccess'
@@ -38,7 +38,6 @@ function check(ok: unknown): asserts ok {
 
 type Raw = { v: 1; choices: Record<string, unknown>; gens?: GrantGens; records?: GrantRecords }
 type Store = Required<Raw>
-const generation = (r: GrantGens, a: string, b: string) => Object.hasOwn(r[a] ?? {}, b) ? r[a][b] : 0
 function checkGens(row: Record<string, number>) {
   check(dict(row))
   for (const [base, gen] of Object.entries(row)) check(validBasePackage(base) && Number.isSafeInteger(gen) && gen >= 0)
@@ -53,6 +52,7 @@ function checkDecision(d: GrantDecision) {
   check(dict(legacy) && bit(legacy.was) && typeof legacy.wasUnknown === 'boolean')
   if ('here' in legacy) check(bit(legacy.here))
   if ('parts' in legacy) check(dict(legacy.parts) && typeof legacy.parts.unknown === 'boolean' && typeof legacy.parts.unreadable === 'boolean')
+  if ('unresolvedRefusal' in legacy) check(legacy.unresolvedRefusal === true && !d.want)
 }
 
 // Invalid sections cannot be treated as empty. Keep the original object for legacy revocation writes.
@@ -68,6 +68,14 @@ function snapshot(raw: Raw): GrantState {
       check(market(a) && dict(row))
       for (const [b, r] of Object.entries(row)) {
         checkDecision(r)
+        if ('fromSettings' in r) check(r.fromSettings === true)
+        if (b === UNBOUND_LEGACY_REFUSAL) {
+          check(r.legacy.unresolvedRefusal && r.state === 'review' && r.reason === 'legacy' && r.gen === 0 && Number.isFinite(r.at))
+          for (const base of Object.keys(choices[a] ?? {})) {
+            if (generation(gens, a, base) === 0) masked[a][base] = false
+          }
+          continue
+        }
         const g = generation(gens, a, b)
         check(validBasePackage(b) && Number.isSafeInteger(r.gen) && r.gen >= -1 && r.gen <= g && Number.isFinite(r.at))
         check(r.state === 'send' || (r.state === 'review' && reasons.includes(r.reason)))
@@ -78,7 +86,9 @@ function snapshot(raw: Raw): GrantState {
   return { ok: true, choices, masked, gens, records }
 }
 function held(s: GrantState, a: string, b: string) {
-  return Object.values(s.records).some((rows) => rows[a]?.[b]?.gen === generation(s.gens, a, b))
+  const gen = generation(s.gens, a, b)
+  return Object.values(s.records).some((rows) => rows[a]?.[b]?.gen === gen ||
+    (gen === 0 && !!rows[a]?.[UNBOUND_LEGACY_REFUSAL]))
 }
 function writeChoice(s: Raw, a: string, b: string, value: boolean | null) {
   const row = dict(s.choices[a]) ? s.choices[a] : {}
@@ -155,12 +165,12 @@ export function createAddonDataAccess(o: {
       return out
     })
   }
-  function onRecord(account: string, a: string, b: string, gen: number, edit: (r: GrantRecord, store: Store) => void) {
+  function onRecord(account: string, a: string, b: string, gen: number, edit: (r: GrantRecord, store: Store) => void | false) {
     return change((s) => {
       check(key(account) && market(a) && validBasePackage(b) && Number.isSafeInteger(gen))
       const r = s.records[account]?.[a]?.[b]
       if (r?.gen !== gen) return false
-      edit(r, s)
+      return edit(r, s)
     })
   }
   const ops: GrantOperations = {
@@ -183,17 +193,17 @@ export function createAddonDataAccess(o: {
     queueSetting: (account, a, b, gen, parentId, want) => change((s, before) => {
       check(key(account) && market(a) && validBasePackage(b) && key(parentId) && typeof want === 'boolean')
       if (!(gen > 0) || gen !== generation(s.gens, a, b) || before.choices[a]?.[b] !== want ||
-          Object.hasOwn(s.records[account]?.[a] ?? {}, b)) return false
+          s.records[account]?.[a]?.[b]?.gen === gen) return false
       put(s.records, account, a, b, {
-        itemId: a.slice('market-'.length), parentId, want, gen, state: 'send', at: Date.now(),
+        itemId: a.slice('market-'.length), parentId, want, gen, state: 'send', at: Date.now(), fromSettings: true,
         // Until the GET outcome is durable a crash or failed rename cannot
         // certify that an allow is eligible for the legacy protocol.
         ...(want ? { verifyDigest: true as const } : {}),
         snap: null, legacy: { was: null, wasUnknown: true },
       })
     }),
-    annotate: (account, a, b, gen, info) => onRecord(account, a, b, gen, (r) => {
-      if (r.state !== 'send') return
+    annotate: (account, a, b, gen, info) => onRecord(account, a, b, gen, (r, s) => {
+      if (r.state !== 'send' || r.legacy.unresolvedRefusal || (info.requireCurrentGen && gen !== generation(s.gens, a, b))) return false
       if (info.proto === 'patch') r.proto = info.proto
       if (info.verifyDigest) r.verifyDigest = true
       else delete r.verifyDigest
@@ -202,10 +212,16 @@ export function createAddonDataAccess(o: {
       r.legacy = { was: info.was, wasUnknown: info.wasUnknown === true }
     }),
     settle: (account, a, b, gen, result) => onRecord(account, a, b, gen, (r, s) => {
-      if (result === 'done') drop(s.records, account, a, b)
+      if (result === 'done' && r.legacy.unresolvedRefusal && gen === generation(s.gens, a, b))
+        Object.assign(r, { state: 'review', reason: 'legacy' })
+      else if (result === 'done') drop(s.records, account, a, b)
       else Object.assign(r, { state: 'review', reason: result.review })
     }),
-    retire: (account, a, b, gen) => onRecord(account, a, b, gen, (_, s) => drop(s.records, account, a, b)),
+    retire: (account, a, b, gen) => onRecord(account, a, b, gen, (r, s) => {
+      if (r.legacy.unresolvedRefusal && gen === generation(s.gens, a, b))
+        Object.assign(r, { state: 'review', reason: 'legacy' })
+      else drop(s.records, account, a, b)
+    }),
     fill: (a, patch, seen) => change((s, before) => {
       check(market(a) && dict(patch))
       checkGens(seen)
@@ -224,34 +240,48 @@ export function createAddonDataAccess(o: {
       if (seen !== null) checkGens(seen)
       const mine = s.records[account]?.[a] ?? {}
       for (const b of new Set([...Object.keys(before.choices[a] ?? {}), ...Object.keys(mine)])) {
+        if (b === UNBOUND_LEGACY_REFUSAL) continue
         if (seen !== null && generation(s.gens, a, b) !== (Object.hasOwn(seen, b) ? seen[b] : 0)) continue
         writeChoice(s, a, b, null)
-        drop(s.records, account, a, b)
+        if (!mine[b]?.legacy?.unresolvedRefusal || mine[b].gen !== generation(s.gens, a, b)) drop(s.records, account, a, b)
       }
     }),
     importLegacy: (account, notes) => change((s, before) => {
       check(key(account) && Array.isArray(notes))
       for (const n of notes) {
+        check(isLegacyGrantNote(n))
         const a = n.slug
-        check(market(a) && dict(n.want) && dict(n.pkg) && dict(n.was) && (n.here === null || dict(n.here)))
         for (const [id, want] of Object.entries(n.want)) {
-          const b = n.pkg[id]
-          check(validBasePackage(b) && typeof want === 'boolean')
+          const b = legacyGrantBase(n, id) ?? UNBOUND_LEGACY_REFUSAL
           if (Object.hasOwn(s.records[account]?.[a] ?? {}, b)) continue
-          const part = n.parts?.[id]
+          const part = Object.hasOwn(n.parts ?? {}, id) ? n.parts![id] : undefined
           const unknown = (part ? part.unknown : n.wasUnknown) === true
-          const unreadable = part ? part.unreadable === true : n.here === null
-          // A v1 refusal could be noted after the local write failed. Compare
-          // its original value and narrow it in the same rename as the record.
-          const here = n.here?.[id]
+          const unreadable = n.here === null || part?.unreadable === true
+          const here = n.here && Object.hasOwn(n.here, id) ? n.here[id] : null
+          if (b === UNBOUND_LEGACY_REFUSAL) {
+            put(s.records, account, a, b, {
+              itemId: n.itemId, parentId: id, gen: 0, at: part?.at ?? n.at, want: false,
+              state: 'review', reason: 'legacy', snap: null,
+              legacy: { was: null, wasUnknown: true, unresolvedRefusal: true },
+            })
+            continue
+          }
+          const unresolvedRefusal = !want && (unreadable || here === null || id === '@' + b)
+          const currentGen = generation(s.gens, a, b)
+          // A v2 confirmation can now reach the host before the v1 migration.
+          if (unresolvedRefusal && currentGen > 0) continue
           const current = before.choices[a]?.[b]
           const failedRefusal = !want && here === true
           const matches = failedRefusal ? current === here : current === want
-          if (failedRefusal && matches) writeChoice(s, a, b, false)
-          const gen = matches ? generation(s.gens, a, b) : -1
+          if (currentGen === 0 && failedRefusal && matches) writeChoice(s, a, b, false)
+          const gen = currentGen === 0 && (matches || unresolvedRefusal) ? currentGen : -1
           put(s.records, account, a, b, {
             itemId: n.itemId, parentId: id, gen, at: part?.at ?? n.at, want, state: 'send', snap: null,
-            legacy: { was: n.was[id] ?? null, wasUnknown: unknown, here: n.here?.[id] ?? null, parts: { unknown, unreadable } },
+            legacy: {
+              was: Object.hasOwn(n.was, id) ? n.was[id] : null,
+              wasUnknown: unknown, here, parts: { unknown, unreadable },
+              ...(unresolvedRefusal ? { unresolvedRefusal: true as const } : {}),
+            },
           })
         }
       }

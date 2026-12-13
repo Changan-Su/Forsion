@@ -47,11 +47,11 @@ import { pluginDisplayName } from '../amadeus/plugins/display'
 import { registerMessages, useI18n } from '../i18n'
 import { useAddonDataChoices } from '../amadeus/plugins/addons/dataAccess'
 import { addonExtendsEntryFor } from '../amadeus/plugins/addons/adapter'
-import { SEALED_BASES } from '../../../shared/addonDataAccess'
+import { SEALED_BASES, UNBOUND_LEGACY_REFUSAL, grantGeneration } from '../../../shared/addonDataAccess'
 import { MARKET_ITEM_ID } from '../../../shared/products'
 import { getMarketDetail } from '../services/marketService'
 import { marketAddonsSupported } from '../services/marketAddons'
-import { accountKeyOf, confirmGrant, pushDataAccess, queueSetting, whileBindingGrant, SubscriptionError, type AddonParentRef } from '../services/marketSubscriptions'
+import { accountKeyOf, confirmGrant, currentAccount, pushDataAccess, queueSetting, whileBindingGrant, SubscriptionError, type AddonParentRef } from '../services/marketSubscriptions'
 import { addonFailureText, ipcLocalized } from '../amadeus/plugins/addons/failureText'
 import { addonPreswapNotice, addonPreswapRevision, composeAddonPreswapText, marketItemOfBase, subscribeAddonPreswap } from '../amadeus/plugins/addons/preswap'
 import { useMarketPluginUpdates } from './MarketPluginAutoUpdate'
@@ -400,22 +400,11 @@ registerMessages({
   'settings.amadeusPlugins.addons.data.accountChanged': { zh: '这次的选择还没推给账号时账号换了，只存在这台设备上。要推给现在登录的账号，关掉再打开一次。', en: 'The account changed before this choice reached it, so it was kept on this device only. Turn it off and on again to send it to the account you\'re signed in to now.' },
 })
 
-/** 此刻登录的是哪个账号(推给账号前后各读一次,对不上就不写;F2 返修第二轮)。Extend / 网页给 accountId,手机只给云端 + 用户 id;
- *  没登录 / 读不出 = null(不往账号写:没有账号可写,或者认不出是不是同一个)。 */
-async function signedInKey(): Promise<{ key: string; account: string | null } | null> {
-  try {
-    const st = await window.tangu?.authStatus?.() as (Record<string, unknown> & { loggedIn?: unknown }) | undefined
-    if (!st || st.loggedIn !== true) return null
-    const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null)
-    const id = str(st.accountId) ?? str(st.userId) ?? str(st.username)
-    // account = the key the Store notes choices under (accountKeyOf), from the same answer
-    return id ? { key: `${str(st.cloudUrl) ?? ''}|${id}`, account: accountKeyOf({ loggedIn: true, accountId: str(st.accountId), username: str(st.username) }) } : null
-  } catch { return null }
-}
-
 /** C3:商店来的拓展在这个原插件页上的「读取数据」开关(适配拓展两边各一个,在各自原插件的页上)。没表态 = 关 + 「要你决定」;
  *  这台设备的选择读不出 = 开关灰着(不往回写)。改了立刻生效于闸(主进程那份 + 广播),再推给账号(只在还订阅着时,带全两边)。 */
-export function AddonDataSwitch({ addon, pkg, baseName }: { addon: AmadeusPlugin; pkg: string; baseName: string }) {
+export function AddonDataSwitch({ addon, pkg, baseName, grantAccount }: {
+  addon: AmadeusPlugin; pkg: string; baseName: string; grantAccount?: string | null
+}) {
   const { t } = useI18n()
   const st = useAddonDataChoices()
   const [busy, setBusy] = useState(false)
@@ -425,40 +414,41 @@ export function AddonDataSwitch({ addon, pkg, baseName }: { addon: AmadeusPlugin
   const known = st.status === 'ok'
   const value = known ? st.choices[addon.id]?.[pkg] : undefined
   const review = known && Object.values(st.records ?? {}).some((rows) => {
-    const record = rows[addon.id]?.[pkg]
-    return record?.state === 'review' && record.gen === (st.gens?.[addon.id]?.[pkg] ?? 0)
+    const row = rows[addon.id]
+    const gen = grantGeneration(st.gens, addon.id, pkg)
+    return (row?.[pkg]?.state === 'review' && row[pkg].gen === gen) ||
+      (gen === 0 && !!row?.[UNBOUND_LEGACY_REFUSAL])
   })
   const set = async (on: boolean): Promise<void> => {
     setBusy(true); setErr(''); setErrKind('')
+    const account = grantAccount === undefined ? accountKeyOf(useApp.getState().authInfo) : grantAccount
+    const itemId = addon.id.slice('market-'.length)
+    const changed = () => {
+      const msg = t('settings.amadeusPlugins.addons.data.accountChanged')
+      setErr(msg); setErrKind('account-changed')
+      try { useApp.getState().toast(msg, true) } catch { /* no app store */ }
+    }
     try {
-      // Identify the account before the single local commit. No Store request precedes it.
-      const who = await signedInKey()
-      const itemId = addon.id.slice('market-'.length)
+      // Send the IPC in click order, before auth or the replay coordination lock.
+      const local = confirmGrant({
+        account, itemId, slug: addon.id, mode: 'settings',
+        parents: [{ id: '@' + pkg, packageId: pkg }], data: { [pkg]: on },
+      })
+      const checkedAccount = account ? currentAccount() : null
       await whileBindingGrant(itemId, async () => {
-        const saved = await confirmGrant({
-          account: who?.account ?? null, itemId, slug: addon.id, mode: 'settings',
-          parents: [{ id: '@' + pkg, packageId: pkg }], data: { [pkg]: on },
-        })
+        const saved = await local
+        if (account && await checkedAccount !== account) return changed()
         if (!(await marketAddonsSupported())) return
+        if (!account) return
         const parents = ((await getMarketDetail(itemId).catch(() => null)) as { addon?: { parents?: AddonParentRef[] } } | null)?.addon?.parents ?? []
         const parent = parents.find((p) => p.packageId === pkg)
         if (!parent?.id) return // No Store key: this choice stays local.
-        // 写之前再核一次:没登录 / 读不出 = 不写;换了号 = 不写、说一声(本机这份已经存了)
-        const now = await signedInKey()
-        const changed = () => {
-          if (who) {
-            const msg = t('settings.amadeusPlugins.addons.data.accountChanged')
-            setErr(msg); setErrKind('account-changed')
-            try { useApp.getState().toast(msg, true) } catch { /* 没有 app store */ }
-          }
-        }
-        if (!who || now?.key !== who.key) return changed()
-        if (!who.account) return
+        if (await currentAccount() !== account) return changed()
         // only this side; the other keeps the account's answer. Didn't land (offline, the Store busy): noted for this account and
         // sent again later (replayDataChoices, G-ui ⑯)
-        const queued = await queueSetting(who.account, addon.id, pkg, saved, parent.id, on)
+        const queued = await queueSetting(account, addon.id, pkg, saved, parent.id, on)
         if (!queued) return
-        await pushDataAccess(who.account, addon.id, pkg, queued, parents).catch((e) => {
+        await pushDataAccess(account, addon.id, pkg, queued, parents).catch((e) => {
           if (e instanceof SubscriptionError && e.code === 'account_changed') changed()
           else if (!(e instanceof SubscriptionError)) throw e
         })
@@ -482,6 +472,7 @@ export function AddonDataSwitch({ addon, pkg, baseName }: { addon: AmadeusPlugin
 
 type SectionProps = {
   base: AmadeusPlugin
+  grantAccount?: string | null
   /** 拓展的开关:和插件卡同一颗(停用先问理由、按意图翻、亲手打开时解开熔断)。 */
   renderSwitch: (addon: AmadeusPlugin) => React.ReactNode
   blockedLabel: (p: AmadeusPlugin) => string
@@ -494,7 +485,7 @@ const whenOn = <P extends object>(Inner: React.FC<P>): React.FC<P> => {
 }
 
 /** 详情页「拓展」一节。不是给拓展自己的详情页用的(那边见 `PluginAddonOf`)。 */
-export const PluginAddonsSection = whenOn<SectionProps>(({ base, renderSwitch, blockedLabel }) => {
+export const PluginAddonsSection = whenOn<SectionProps>(({ base, grantAccount, renderSwitch, blockedLabel }) => {
   const { t, locale } = useI18n()
   useAddonRevisions()
   usePluginStore((s) => s.plugins)
@@ -643,7 +634,7 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, renderSwitch, b
                       {stuck ? <button type="button" className="btn ghost sm" data-addon-rebase-release={a.id}
                         onClick={() => requestAddonRebase({ op: 'release', jobId: stuck.id })}>{t('addonRebase.release')}</button> : rebaseAction(t, a)}
                       {view.badge && <Badge tone={view.badge.tone} state={view.badge.state}>{view.badge.text}</Badge>}
-                      {isMarketInstall(a) && <AddonDataSwitch addon={a} pkg={addonExtendsEntryFor(a, base.id, usePluginStore.getState().plugins)?.id ?? base.packageId ?? base.id} baseName={baseName} />}
+                      {isMarketInstall(a) && <AddonDataSwitch addon={a} pkg={addonExtendsEntryFor(a, base.id, usePluginStore.getState().plugins)?.id ?? base.packageId ?? base.id} baseName={baseName} grantAccount={grantAccount} />}
                       {renderSwitch(a)}
                     </span>
                   )} />

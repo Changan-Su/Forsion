@@ -12,11 +12,13 @@ import { addonDataChoice, resetAddonDataChoicesForTest } from '../amadeus/plugin
 import type { AmadeusPlugin } from '../amadeus/plugins/types'
 import { setAddonsEnabledForTest } from '../amadeus/plugins/addons/flag'
 import { resetMarketAddonsSupport } from '../services/marketAddons'
+import { useApp } from '../stores/appStore'
+import type { GrantRead } from '../../../shared/addonDataAccess'
 
 const ID = 'market-0f0e0d0c-0b0a-4908-8706-050403020100'
 const ITEM = ID.slice('market-'.length)
 const addon = { id: ID, name: 'Tally extras', version: '1.0.0', setup: () => {} } as AmadeusPlugin
-type Req = { path: string; method?: string; body?: unknown }
+type Req = { path: string; method?: string; body?: unknown; expectAccountId?: string }
 let cloudFetch: ReturnType<typeof vi.fn>
 let choices: Record<string, Record<string, boolean>>
 let getOk: boolean
@@ -44,6 +46,7 @@ beforeEach(() => {
   localStorage.clear(); localStorage.setItem('tangu_locale', 'en')
   resetAddonDataChoicesForTest(); setAddonsEnabledForTest(true)
   choices = {}; getOk = true; account = { 'p-aux': true }; serverOn = true; acct = 'acc-1'; switchOnFeatures = null
+  useApp.setState({ authInfo: { loggedIn: true, accountId: acct, cloudUrl: '', username: null, tokenSource: null } })
   resetMarketAddonsSupport()
   cloudFetch = vi.fn(async (req: Req) => {
     if (req.path === '/features') { if (switchOnFeatures) acct = switchOnFeatures; return { status: 200, json: { market_addons: serverOn } } }
@@ -52,7 +55,12 @@ beforeEach(() => {
     return { status: 404, json: {} }
   })
   ;(window as any).tangu = {
-    cloudFetch, marketList: vi.fn(async () => ({ items: [] })),
+    cloudFetch: async (req: Req) => {
+      if (!req.expectAccountId) return cloudFetch(req)
+      if (req.expectAccountId !== acct) return { status: 0, error: 'account_changed' }
+      return { ...await cloudFetch(req), accountChecked: true }
+    },
+    marketList: vi.fn(async () => ({ items: [] })),
     authStatus: async () => ({ loggedIn: true, accountId: acct }),
     marketDetail: vi.fn(async () => ({ id: ITEM, addon: { kind: 'feature', parents: [{ id: 'p-tally', name: 'Tally', packageId: 'tally' }, { id: 'p-aux', name: 'Aux', packageId: 'aux' }] } })),
   }
@@ -60,6 +68,7 @@ beforeEach(() => {
 })
 afterEach(async () => {
   await act(async () => root.unmount()); host.remove()
+  useApp.setState({ authInfo: null })
   resetAddonDataChoicesForTest(); setAddonsEnabledForTest(undefined); delete (window as any).tangu
 })
 
@@ -154,6 +163,45 @@ describe('C3: the "Read data" switch on the original plugin\'s page', () => {
     expect(cloudFetch.mock.calls.filter((c) => c[0].method === 'PUT')).toHaveLength(0)
     expect(el('tally')!.dataset.addonDataError).toBe('account-changed')
     expect(el('tally')!.title).toBe('The account changed before this choice reached it, so it was kept on this device only. Turn it off and on again to send it to the account you\'re signed in to now.')
+  })
+
+  it('R23 a later refusal in a second window wins while the first click waits for auth', async () => {
+    serverOn = false
+    await mount(['tally'])
+    const bridge = window.tangu!.addonDataAccess!
+    await act(async () => {
+      const review = await bridge.confirm(acct, ID, {
+        tally: { want: true, itemId: ITEM, parentId: 'p-tally', snap: null, legacy: { was: null, wasUnknown: false } },
+      })
+      await bridge.settle(acct, ID, 'tally', review.gens[ID].tally, { review: 'legacy' })
+    })
+    const otherHost = document.createElement('div')
+    document.body.appendChild(otherHost)
+    const otherRoot = createRoot(otherHost)
+    let resume!: () => void
+    const slow = new Promise<void>((resolve) => { resume = resolve })
+    const signedIn = () => ({ loggedIn: true, accountId: acct })
+    const auth = vi.fn(async () => signedIn()).mockImplementationOnce(async () => { await slow; return signedIn() })
+    try {
+      await act(async () => {
+        otherRoot.render(React.createElement(LocaleProvider, null,
+          React.createElement(AddonDataSwitch, { addon, pkg: 'tally', baseName: 'Tally', grantAccount: acct })))
+      })
+      ;(window as any).tangu.authStatus = auth
+      await act(async () => { host.querySelector<HTMLButtonElement>('[data-grant-allow]')!.click() })
+      await vi.waitFor(() => expect(auth).toHaveBeenCalled())
+      const deny = otherHost.querySelector<HTMLButtonElement>('[data-grant-deny], [data-addon-data-switch]')!
+      await act(async () => { deny.click() })
+      await vi.waitFor(async () => { await tick(); expect(choices[ID]?.tally).toBe(false) })
+      resume(); await settle()
+      const final = await bridge.get() as GrantRead
+      expect(final.ok && final.choices[ID].tally).toBe(false)
+      expect(addonDataChoice(ID, 'tally')).toBe(false)
+    } finally {
+      resume()
+      await act(async () => { otherRoot.unmount() })
+      otherHost.remove()
+    }
   })
 
   it('a sealed original: no switch at all', async () => {
@@ -263,14 +311,32 @@ describe('G-ui: the "Read data" switch when the account is slow or a push fails'
     expect(await records()).toEqual(before)
   })
 
-  it('a disabled response leaves the unsent decision on disk', async () => {
+  it('a disabled settings GET keeps the local choice without replaying it after recovery', async () => {
     const ok = realFetch()
-    cloudFetch.mockImplementation(async (r: Req) => r.path === '/market/subscriptions' ? { status: 404, json: { error: 'market_addon_disabled' } } : ok(r))
-    await mount(['aux'])
+    account = {}
+    let disabled = true
+    let changeAccountOnResponse = false
+    cloudFetch.mockImplementation(async (r: Req) => {
+      if (r.path !== '/market/subscriptions') return ok(r)
+      if (!disabled) return listed()
+      if (changeAccountOnResponse) acct = 'acc-2'
+      return { status: 404, json: { error: 'market_addon_disabled' } }
+    })
+    await mount(['aux', 'tally'])
     await act(async () => sw('aux').click()); await settle()
     expect(choices[ID]).toEqual({ aux: true })
-    expect(await records()).toMatchObject([{ state: 'send', want: true }])
+    expect.soft(await records()).toEqual([])
+    disabled = false
+    const { replayDataChoices } = await import('../services/marketSubscriptions')
+    await replayDataChoices(acct)
     expect(puts()).toEqual([])
+
+    disabled = true; changeAccountOnResponse = true
+    await act(async () => sw('tally').click()); await settle()
+    expect(acct).toBe('acc-2')
+    acct = 'acc-1'
+    expect(choices[ID].tally).toBe(true)
+    expect(await records()).toEqual([])
   })
 
   it('G3 C5 unreadable detail keeps the setting local without a replay record', async () => {
@@ -293,7 +359,7 @@ describe('G-ui: the "Read data" switch when the account is slow or a push fails'
     expect(puts()).toHaveLength(0)
   })
 
-  it('⑭c with the Store\'s add-ons switch off, binds the deciding account before the local commit', async () => {
+  it('⑭c with the Store\'s add-ons switch off, revokes locally while the deciding account check is pending', async () => {
     choices = { [ID]: { tally: true } }
     serverOn = false
     let release: () => void = () => {}
@@ -302,7 +368,7 @@ describe('G-ui: the "Read data" switch when the account is slow or a push fails'
     await mount(['tally'])
     await act(async () => { sw('tally').click() })
     expect(sw('tally').disabled).toBe(true)
-    expect(choices[ID]).toEqual({ tally: true })
+    await vi.waitFor(async () => { await tick(); expect(choices[ID]).toEqual({ tally: false }) })
     release(); await settle()
     expect(choices[ID]).toEqual({ tally: false })
   })
