@@ -1,10 +1,10 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import type { Server } from 'node:http';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { agentSyncDefault, cloudAccountScope, contentSyncOwnership, registerAgentSyncIdentity, setAgentSyncDefault } from '../services/cloudSyncAccount.js';
+import { agentSyncDefault, cloudAccountScope, contentSyncOwnership, registerAgentSyncIdentity, setAgentSyncDefault, setContentSyncOwnership } from '../services/cloudSyncAccount.js';
 import { agentsDir } from '../core/tanguHome.js';
 import type { AgentFilesBrain } from '../seams/cloudBrain.js';
 
@@ -191,5 +191,85 @@ describe('card 3: POST human-handover (12-09)', () => {
     expect((await call('POST', '/agent/sync/human-handover', {})).status).toBe(500);
     expect(readFileSync(file(), 'utf8')).toBe(before);
     expect(state.drain).not.toHaveBeenCalled();
+  });
+});
+
+describe('cutover §C5: durable human handover keyed by txId (G1)', () => {
+  const ownerFile = () => join(agentsDir(), '.cloudsync-default.json');
+  const revision = () => JSON.parse(readFileSync(ownerFile(), 'utf8')).accounts[alpha].revision as number;
+  const recordFile = () => join(agentsDir(), `.human-handover-${alpha}.json`);
+  const record = (tx: string) => JSON.parse(readFileSync(recordFile(), 'utf8')).records[tx];
+  const TX = 'tx-0001-aaaa', TX2 = 'tx-0002-bbbb';
+  const begin = (body: Record<string, unknown> = {}) => call('POST', '/agent/sync/human-handover', { txId: TX, expectedAccount: origin + '::alpha', ...body });
+
+  it('flips once: a same-txId retry neither rewrites the owner bit nor re-marks the library, and returns the stored drain', async () => {
+    const before = revision();
+    const r = await begin({ expectedOwnerRevision: before });
+    expect(r.status).toBe(200);
+    const body = await r.json();
+    expect(body).toMatchObject({ ok: true, txId: TX, state: 'drained', drained: true, uncertain: ['human/'], widened: true }); // no ticket ledger yet: widened
+    expect(body.handover.drain.uncertain).toEqual([{ path: 'human/', prefix: true, sources: ['untracked-history'] }]);
+    expect(revision()).toBe(before + 1);
+    expect(record(TX)).toMatchObject({ state: 'drained', ownerRevisionBefore: before, flip: { ownerRevision: before + 1 } });
+    const again = await begin({ expectedOwnerRevision: before });
+    expect(again.status).toBe(200);
+    expect((await again.json()).handover).toEqual(body.handover);
+    expect(revision()).toBe(before + 1);
+    expect(state.mark).toHaveBeenCalledTimes(1);
+    expect(state.drain).toHaveBeenCalledTimes(1);
+  });
+
+  it('an unconfirmed drain is durable, blocks the bump, and is re-drained on retry; the bump is idempotent per txId', async () => {
+    state.drain.mockResolvedValueOnce({ drained: false, uncertain: ['human/MEMORY.md'] });
+    expect(await (await begin()).json()).toMatchObject({ state: 'drain-unconfirmed', drained: false });
+    const commit = (generation: number) => call('POST', '/agent/sync/human-handover/commit', { txId: TX, generation, expectedAccount: origin + '::alpha' });
+    const refused = await commit(7);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ detail: 'not_drained', state: 'drain-unconfirmed' });
+    const rev = revision();
+    const second = await (await begin()).json();
+    expect(second).toMatchObject({ state: 'drained', drained: true });
+    expect(second.uncertain).toContain('human/MEMORY.md'); // risk is monotone across attempts
+    expect(second.handover.drain.attempts).toBe(2);
+    expect(revision()).toBe(rev);
+    expect(await (await commit(7)).json()).toMatchObject({ state: 'committed', handover: { bump: { generation: 7 } } });
+    const at = record(TX).bump.at;
+    expect((await commit(7)).status).toBe(200);
+    expect(record(TX).bump.at).toBe(at);
+    const other = await commit(8);
+    expect(other.status).toBe(409);
+    expect(await other.json()).toMatchObject({ detail: 'generation_conflict', generation: 7 });
+    const read = await call('GET', `/agent/sync/human-handover/${TX}?expectedAccount=${encodeURIComponent(origin + '::alpha')}`);
+    expect(await read.json()).toMatchObject({ state: 'committed', human: true, ownerRevision: rev, handover: { bump: { generation: 7 } } });
+  });
+
+  it('recovers a crash between the persisted intent and the recorded flip without flipping twice', async () => {
+    const before = revision();
+    writeFileSync(recordFile(), JSON.stringify({ version: 1, records: { [TX]: { version: 1, txId: TX, account: origin + '::alpha', state: 'intent', expectedOwnerRevision: null, ownerRevisionBefore: before, createdAt: 1, updatedAt: 1 } } }));
+    setContentSyncOwnership(alpha, { human: true }, { abort: false }); // the flip landed, the record did not
+    const body = await (await begin()).json();
+    expect(body).toMatchObject({ state: 'drained', handover: { flip: { ownerRevision: before + 1, recovered: true } } });
+    expect(revision()).toBe(before + 1);
+    expect(state.mark).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails closed: stale owner revision, a second txId, unreadable tickets or record, unknown txId', async () => {
+    const before = revision();
+    const stale = await begin({ expectedOwnerRevision: before + 5 });
+    expect(stale.status).toBe(409);
+    expect(existsSync(recordFile())).toBe(false);
+    state.drain.mockResolvedValueOnce({ drained: false, uncertain: [] });
+    expect((await begin()).status).toBe(200);
+    const busy = await call('POST', '/agent/sync/human-handover', { txId: TX2 });
+    expect(busy.status).toBe(409);
+    expect(await busy.json()).toEqual({ detail: 'handover_in_progress', txId: TX });
+    writeFileSync(join(agentsDir(), `.human-write-tickets-${alpha}.json`), '{"version":1');
+    expect((await begin()).status).toBe(500);
+    expect(record(TX).state).toBe('drain-unconfirmed'); // never recorded as drained on an unreadable ledger
+    expect((await call('GET', `/agent/sync/human-handover/${TX}`)).status).toBe(500);
+    expect((await call('GET', '/agent/sync/human-handover/tx-unknown-1')).status).toBe(404);
+    expect((await call('POST', '/agent/sync/human-handover', { txId: 'bad id' })).status).toBe(400);
+    writeFileSync(recordFile(), '{');
+    expect((await begin()).status).toBe(500);
   });
 });
