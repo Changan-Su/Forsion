@@ -182,7 +182,7 @@ import { createOnlineLandingEngine } from './amadeus/onlineLandingEngine'
 import { cloudAccountNamespace } from './amadeus/settings'
 import { createActiveVaultHost } from './amadeus/activeVault'
 import { syncVaultRoot } from './amadeus/vaultList'
-import { legacyRemoteSync, registerRemoteSync } from './remotesyncIpc'
+import { legacyRemoteSync, registerRemoteSync, syncConfigPaths } from './remotesyncIpc'
 import { createSyncTargets, registerSyncTargetsIpc } from './syncTargets'
 import { flushPendingSyncRecords, flushSyncRecords, registerSyncRecordsIpc, syncRecordSink } from './syncRecordsIpc'
 import { registerRemoteSyncBackend } from './remotesync/backends'
@@ -972,6 +972,15 @@ remoteSafety.onChange((st) => {
 function openRemoteSafetySettings(): void {
   showMainWindow()
   openFloatingPanel({ id: 'settings', title: mt('main.remoteSafety.settingsTitle'), builtin: 'settings', params: { tab: 'remote-sessions', skillKey: null, nonce: Date.now() } }) // nonce:设置窗口开着、停在别的页时也落得回来(同渲染层 openSettings)
+}
+
+/** The shell mode is on disk after startup migration; unknown modes fence legacy cutover. */
+function cutoverEngine() {
+  if (!PRODUCT.agentBackend || SANDBOX) return 'external'
+  try {
+    const mode = (JSON.parse(readFileSync(configPath(), 'utf8')) as { mode?: unknown })?.mode
+    return mode === 'managed' || mode === 'unit' ? 'local' : 'external'
+  } catch { return 'external' }
 }
 
 async function readShellConfig(): Promise<Partial<TanguStoredConfig>> {
@@ -4259,6 +4268,7 @@ app.whenReady().then(async () => {
         gate: legacyHumanGate, accountId: contentAccountId, workspaceDir: forsionWorkspaceDir, dataDir: tanguDataDir,
         ensureBackend: () => ensureBackend('engine_restart'), loadConfig, backendStatus: () => backend.getStatus(), engineToken: () => backend.getToken(),
         stopSync: () => stopAmadeusSync?.(), restartSync: () => restartAmadeusSync?.(),
+        cutoverEngine, cutoverConfigPaths: syncConfigPaths,
         trash: (p) => shell.trashItem(p),
       }),
       // ── 智库同步第 2 步:「同步到哪」(凭据留在宿主,Extend 只拿句柄;接手旧 remotesync 的封口 / 归档也在这里)──

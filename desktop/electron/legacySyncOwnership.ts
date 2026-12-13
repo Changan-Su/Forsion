@@ -4,11 +4,14 @@ import { join,parse as parsePath,resolve as resolvePath } from 'node:path'
 import { forsionHomeDir } from './forsionHome'
 import type { SyncOwnershipV2 } from './amadeus/settings'
 
-/** Same account key and private state file as Extend; no token is persisted here. */
+/** Same account key and private state file as Extend. */
+export function legacyContentStatePath(account:string):string {
+  const name=createHash('sha256').update(account).digest('hex')+'.json'
+  return join(forsionHomeDir(),'content-sync',name)
+}
 export function contentSyncOwned(account:string|null):boolean {
   if(!account)return false
-  const name=createHash('sha256').update(account).digest('hex')+'.json'
-  try{return JSON.parse(readFileSync(join(forsionHomeDir(),'content-sync',name),'utf8')).owned===true}catch{return false}
+  try{return JSON.parse(readFileSync(legacyContentStatePath(account),'utf8')).owned===true}catch{return false}
 }
 /** 同上,严格版:没有文件 = false;读不了 / 坏了就抛(ownership.get 和旧引擎的遮罩用:读失败 ≠ 没认领)。
  *  「坏了」= 解析不了、顶层不是对象、owned 在却不是 boolean(Codex 12b 一轮第 3 条:`"true"` 读成 false 会放行旧引擎)。
@@ -16,9 +19,8 @@ export function contentSyncOwned(account:string|null):boolean {
  *  没有 owned 键照旧 = false。抛固定的话,不带文件原文。 */
 export function contentSyncOwnedStrict(account:string|null):boolean {
   if(!account)return false
-  const name=createHash('sha256').update(account).digest('hex')+'.json'
   let raw:string
-  try{raw=readFileSync(join(forsionHomeDir(),'content-sync',name),'utf8')}catch(e:any){if(e?.code==='ENOENT')return false;throw e}
+  try{raw=readFileSync(legacyContentStatePath(account),'utf8')}catch(e:any){if(e?.code==='ENOENT')return false;throw e}
   let state:unknown
   try{state=JSON.parse(raw)}catch{throw Error('content sync state is unparseable')}
   if(!state||typeof state!=='object'||Array.isArray(state))throw Error('content sync state is malformed')
