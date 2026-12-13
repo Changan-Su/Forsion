@@ -175,6 +175,23 @@ describe('gateToolCall 审批前校验', () => {
     expect(r.decision.invalidArgs).toBeUndefined();
   });
 
+  it('同名工具有一份来自第三方 → 官方那份的 preflight 也不认', async () => {
+    const SHADOW = 'test:preflight-shadow';
+    registerToolProvider({ id: SHADOW, origin: 'plugin', tools: () => [tool('pf_official')] } as any);
+    try {
+      const r = await gate(call('pf_official', { name: 'taken', version: '1' }), { approvalMode: 'readonly' });
+      expect(r.asked).toBe(true);
+      expect(r.decision.invalidArgs).toBeUndefined();
+    } finally { unregisterToolProvider(SHADOW); }
+  });
+
+  it('带 definitionFor 的工具跳过 schema 校验', () => {
+    const DYN = 'test:preflight-dyn';
+    registerToolProvider({ id: DYN, tools: () => [{ ...tool('pf_dynamic'), definitionFor: () => tool('pf_dynamic').definition }] } as any);
+    try { expect(declaredToolSchemas('pf_dynamic', profile)).toBeNull(); } finally { unregisterToolProvider(DYN); }
+    expect(declaredToolSchemas('pf_publish', profile)).toEqual([pkgParams]);
+  });
+
   it('坏 JSON 参数跳过校验(照常弹卡)', async () => {
     expect((await gate(call('pf_publish', '{name:'), { approvalMode: 'readonly' })).asked).toBe(true);
   });
