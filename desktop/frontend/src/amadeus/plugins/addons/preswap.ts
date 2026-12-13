@@ -471,7 +471,11 @@ export function runAddonPreswap(env: AddonPreswapEnv): void {
     }
     if (stop.length) {
       const scope = preswapScope(rec, held)
-      let letter = letters.find((l) => l.scope === scope)
+      // A hold preference changes the live notice, not the compatibility verdict.
+      // Keep both forms readable for receipts written before this distinction.
+      const alternate = preswapScope(rec, !held)
+      const matches = letters.filter((l) => l.scope === scope || l.scope === alternate)
+      let letter = matches.find((l) => l.notified) ?? matches[0]
       // 沿用上次的「会停」或暂存包读不到时，partial / later 可能暂时缺失。即使能独立判定退回版本太低，也不为残缺结论另发一封。
       if (!letter && (!previous || (info && result.stop.length))) {
         letter = { scope, idempotencyKey: `addon.preswap.${nanoid()}` }

@@ -96,6 +96,7 @@ const suites = {
     // a thrown read of the noted data choices is not "nothing noted", an untouched "Your call" row stays undecided.
     'frontend/src/amadeus/plugins/addons/failureText.test.ts', 'frontend/src/amadeus/plugins/addons/rebase.notify.test.ts',
     'frontend/src/amadeus/plugins/addons/preswap.test.ts', 'frontend/src/services/marketSubscriptions.test.ts',
+    'frontend/src/services/marketSubscriptions.grants.test.ts', 'electron/addonDataAccess.test.ts', 'frontend/src/amadeus/plugins/addons/dataAccess.test.ts',
     'frontend/src/components/MarketAddons.subscribe.test.ts',
     'frontend/src/components/MarketCollections.test.ts', 'frontend/src/services/marketService.test.ts',
   ],
