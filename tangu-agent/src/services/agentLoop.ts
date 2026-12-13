@@ -5014,13 +5014,17 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       }
       // 正文里解析出来的调用(文本兜底,id call_fb_N)没有 provider 按本轮 tools 的约束:名字不在本轮工具表 / 参数对不上 schema 的
       // 整批不执行,走下面的纠错回灌(原因拼进提示)。过了闸的与原生调用走同一套审批(executeOneToolCall → gateToolCall)。
+      // 混批(原生 + 文本兜底)也逐条验文本兜底那几条,任一不过整批都不执行(Codex 12-13 #4)。
       // 末轮不验:那一发不带 tools,解析出来的调用本来就丢。
       let textCallIssue: string | null = null;
-      if (!lastIter && res.toolCalls?.length && res.toolCalls.every(isTextFallbackCall)) {
-        textCallIssue = textToolCallIssue(res.toolCalls, toolDefs, canonicalToolName);
+      const textFallbackCalls = !lastIter && res.toolCalls?.length ? res.toolCalls.filter(isTextFallbackCall) : [];
+      if (textFallbackCalls.length) {
+        textCallIssue = textToolCallIssue(textFallbackCalls, toolDefs, canonicalToolName);
         if (textCallIssue) {
           console.warn(`[agent-core] run=${runId} 文本解析出的工具调用被拒:${textCallIssue}`);
-          res = { ...res, toolCalls: [] };
+          // 一起撤掉的原生调用:它的 provider 输出项(Responses function_call)也撤,免得纠错那发带着没有结果的调用
+          const droppedNative = (res.toolCalls?.length ?? 0) > textFallbackCalls.length;
+          res = { ...res, toolCalls: [], ...(droppedNative ? { outputItems: undefined } : {}) };
         }
       }
       if (!res.toolCalls || res.toolCalls.length === 0 || lastIter) {

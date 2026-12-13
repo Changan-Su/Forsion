@@ -6,6 +6,7 @@
  *   (c) maxIterations 用尽的收尾轮泄漏 → 重做得散文,耗尽提示照旧。
  *   (d) 正文里解析出来的调用写了本轮没有的工具 / 缺必填参数 → 不执行,走 toolcall_format_recovery 并把原因告诉模型。
  *   (e) 正文解析出来的 run_bash 与原生调用走同一套审批:auto-edit 下发 approval_request,拒绝后命令没跑。
+ *   (f) 原生 + 文本兜底混批:逐条验文本兜底那条,不过就整批不执行(原生那条也不跑)。
  * 真内存 SQLite + 真 agentLoop + 脚本化 fake llm(套路同 agentLoop.safetyStop.test.ts);泄漏的那发用真实 DSML 串过
  * parseTextToolCalls(同 openaiCompat 的文本兜底)。
  */
@@ -224,6 +225,17 @@ describe('tool calls parsed out of prose', () => {
     expect(r.events.some((e: any) => e.type === 'tool_call' || e.type === 'tool_result')).toBe(false);
     expect(lastUserText(payloads[1])).toMatch(reason);
     expect(payloads[1].tools, '纠错那发仍带工具').toBeDefined();
+    expect(r.done?.content).toBe(PROSE);
+  }, 15_000);
+
+  it('(f) validates the text-parsed calls in a mixed batch and runs neither call when one is not offered', async () => {
+    writeFileSync(join(home, 'note.txt'), 'hello');
+    script = [native([{ id: 'n1', name: 'read_file', args: { path: 'note.txt' } }, { id: 'call_fb_0', name: 'wipe_disk', args: { target: '/' } }]), textReply(PROSE)];
+    const r = await runTurn('Read note.txt');
+    expect(streamCalls).toBe(2);
+    expect(r.statuses).toContain('toolcall_format_recovery');
+    expect(r.events.some((e: any) => e.type === 'tool_call' || e.type === 'tool_result'), '原生那条也不执行').toBe(false);
+    expect(lastUserText(payloads[1])).toMatch(/"wipe_disk" is not available/);
     expect(r.done?.content).toBe(PROSE);
   }, 15_000);
 
