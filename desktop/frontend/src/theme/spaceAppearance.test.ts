@@ -135,9 +135,12 @@ describe('persistent global settings versus rendered Space settings', () => {
     expect(useVisualTheme.getState().mode).toBe('dark')
     expect(useTheme.getState().modePref).toBe('light') // 全局偏好没被动
   })
-  it('content-tinted chrome stays off until the user turns it on, follows another window, and survives a restart', async () => {
+  it('content tint defaults on without writing and honors explicit choices across windows and restarts', async () => {
     const { useTheme, useVisualTheme } = await import('../stores/themeStore')
-    expect(useTheme.getState().ambient).toBe(false)
+    expect(useTheme.getState().ambient).toBe(true)
+    expect(document.documentElement.dataset.ambient).toBe('on')
+    expect(localStorage.getItem('forsion_theme_ambient')).toBeNull()
+    useTheme.getState().setAmbient(false)
     expect(document.documentElement.dataset.ambient).toBe('off')
     useTheme.getState().setAmbient(true)
     expect(document.documentElement.dataset.ambient).toBe('on')
@@ -158,7 +161,11 @@ describe('persistent global settings versus rendered Space settings', () => {
     await new Promise((r) => setTimeout(r, 30)) // 让两条延后的重放都跑完
     expect(useTheme.getState().ambient).toBe(false)
     expect(localStorage.getItem('forsion_theme_ambient')).toBe('off')
-    localStorage.setItem('forsion_theme_ambient', 'on')
+    vi.resetModules()
+    const disabled = await import('../stores/themeStore')
+    expect(disabled.useTheme.getState().ambient).toBe(false)
+    expect(document.documentElement.dataset.ambient).toBe('off')
+    disabled.useTheme.getState().setAmbient(true)
     vi.resetModules()
     delete document.documentElement.dataset.ambient
     const again = await import('../stores/themeStore')

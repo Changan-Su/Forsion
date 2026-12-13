@@ -137,7 +137,7 @@ function readFlat(): boolean {
   try { return localStorage.getItem('forsion_theme_flat') === '1' } catch { return false }
 }
 function readAmbient(): boolean {
-  try { return localStorage.getItem('forsion_theme_ambient') === 'on' } catch { return false }
+  try { return localStorage.getItem('forsion_theme_ambient') !== 'off' } catch { return false }
 }
 
 function hasForcedSchemeHint(): boolean {

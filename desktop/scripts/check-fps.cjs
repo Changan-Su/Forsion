@@ -10,7 +10,7 @@
  * (切 Space)偏悲观。
  *
  * 选项:
- *   --configs=default,ambient,default   default = 毛玻璃开、取色关(出厂缺省);ambient = 取色开;glass-off = 毛玻璃关;
+ *   --configs=default,ambient-off,default   default = 毛玻璃开、取色开(出厂缺省);ambient-off = 取色关;glass-off = 毛玻璃关;
  *                                       ambient-noset = 取色照跑但结果不写入;ambient-notrans = 去掉取色的 700ms 过渡
  *   --msgs=80      会话里的消息条数(400 = 长会话)
  *   --reps=2       第一次(冷)之后每个动作再量几次
@@ -30,8 +30,8 @@ const { sleep } = U
 const arg = (k, d) => { const a = process.argv.find((x) => x.startsWith(`--${k}=`)); return a ? a.split('=')[1] : d }
 const BURN = process.argv.includes('--burn')
 const REPS = Number(arg('reps', 2))
-const CONFIGS = arg('configs', 'default,ambient,default').split(',')
-const LABELS = { default: '缺省(毛玻璃开·取色关)', ambient: '取色开', 'glass-off': '毛玻璃关', 'ambient-noset': '取色开·结果不写入', 'ambient-notrans': '取色开·去掉过渡' }
+const CONFIGS = arg('configs', 'default,ambient-off,default').split(',')
+const LABELS = { default: '缺省(毛玻璃开·取色开)', 'ambient-off': '取色关', ambient: '取色开', 'glass-off': '毛玻璃关', 'ambient-noset': '取色开·结果不写入', 'ambient-notrans': '取色开·去掉过渡' }
 
 const body = (i) => `第 ${i} 条。这是一段把聊天区撑长的正文,有 **粗体**、\`代码\` 和列表:\n\n- 一\n- 二\n- 三\n\n\`\`\`ts\nconst x = ${i}\nfor (let k = 0; k < x; k++) console.log(k)\n\`\`\`\n\n| 列 A | 列 B |\n|---|---|\n| ${i} | ${i * 2} |\n`
 const MESSAGES = Array.from({ length: Number(arg('msgs', 80)) }, (_, i) => ({ id: `m${i}`, role: i % 2 ? 'model' : 'user', content: body(i), timestamp: i + 1 }))
@@ -89,11 +89,11 @@ async function main() {
       const cfg = `${c + 1}. ${LABELS[name]}`
       await win.evaluate(([glass, ambient]) => {
         localStorage.setItem('forsion_glass', glass ? 'on' : 'off'); localStorage.setItem('forsion_theme_flat', '0')
-        if (ambient) localStorage.setItem('forsion_theme_ambient', 'on'); else localStorage.removeItem('forsion_theme_ambient')
-      }, [name !== 'glass-off', name.startsWith('ambient')])
+        if (ambient) localStorage.setItem('forsion_theme_ambient', ambient); else localStorage.removeItem('forsion_theme_ambient')
+      }, [name !== 'glass-off', name === 'ambient-off' ? 'off' : name.startsWith('ambient') ? 'on' : null])
       await win.reload({ waitUntil: 'domcontentloaded' })
       await win.waitForSelector('.dv-groupview', { timeout: 30_000 })
-      if (name === 'ambient-notrans') await win.addStyleTag({ content: ':root{transition:none!important}' })
+      if (name === 'ambient-notrans') await win.addStyleTag({ content: ':root{--space-ambient-duration:0ms!important}' })
       if (name === 'ambient-noset') await win.evaluate(() => { const o = CSSStyleDeclaration.prototype.setProperty; CSSStyleDeclaration.prototype.setProperty = function (k, ...r) { if (String(k).startsWith('--space-ambient-')) return; return o.call(this, k, ...r) } })
       await sleep(2000)
       await win.locator('.t2s-srow, .t2o-row').filter({ hasText: 'Probe session one' }).first().click({ timeout: 10_000 }).catch((e) => say(`⚠️ 没点开会话: ${String(e).slice(0, 80)}`))
