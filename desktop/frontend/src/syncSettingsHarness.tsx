@@ -6,7 +6,8 @@
  *   &ask=partial|unknown-off(off 时问一句)/ &error=<码>&scope=files|round(在跑时的出错)/ &held=<n> / &renamed=<n> /
  *   &unreadable=<逗号分隔的槽>(引擎旧同步上一轮跳过的槽,缺省 human/,agents/helper/;给空串 = 没有)/ &synced=<几秒前>(缺省 60;none = 没同步过)/
  *   ?held=2 / ?state=paused&paused=ledger-lost / ?deletes=2 / ?recovery=result&restored=2&skipped=1 / ?recovery=error
- *   &conflicts=2 / &cancelSave / &recovery=list / &nokinds(老 Extend:get() 不带 kinds)/ &lang=en / &dark / &w=<卡宽>(缺省 760)。
+ *   &conflicts=2 / &cancelSave / &recovery=list / &nokinds(老 Extend:get() 不带 kinds)/ &lang=en / &dark / &w=<卡宽>(缺省 760)/
+ *   &mode=compat(get() 回 compat,整页画桩出来的旧界面 [data-harness-legacy])/ &legacyStop=1(penzor:sync:status 报旧同步已停,store.legacyStop = {n1, delivered})。
  * window.__syncHarness:calls = 发出的写通道(setEnabled / setBindingCadence / run);engine = 打到引擎的路径。
  * 跑法:npm run check:synchumanrow(自起 vite);--shot=<目录> 出 5 种状态 × 中英 × 亮暗的图。
  */
@@ -17,6 +18,7 @@ import './styles/base.css'
 import './components/settingsModal.css'
 import { applyTheme } from './theme/loader'
 import { SyncSettings } from './components/SyncSettings'
+import { useVaultSyncRaw, type LegacyStopLite } from './sync/vaultSyncStore'
 import { installEngineHost } from './services/engine/targets'
 import type { TanguDesktopConfig } from './types'
 import type { BindingView, HumanKindView, RecoveryEventView, VaultSyncGet } from './sync/v2/types'
@@ -31,6 +33,10 @@ installEngineHost({ cfg: () => ({ backendUrl: BACKEND, token: 'stub' } as TanguD
 
 const harness = { calls: [] as Array<{ channel: string; arg: unknown }>, engine: [] as string[] }
 ;(window as unknown as { __syncHarness: typeof harness }).__syncHarness = harness
+
+const compat = params.get('mode') === 'compat'
+const legacyStop: LegacyStopLite | null = params.has('legacyStop') ? { noticeId: 'n1', delivered: true } : null
+if (legacyStop) useVaultSyncRaw.setState({ legacyStop })
 
 const now = Date.now()
 const ROOT = '/Users/test/Documents/Notes'
@@ -97,7 +103,10 @@ const WRITES = new Set(['vaultsync:setEnabled', 'vaultsync:setBindingCadence', '
 const cloudInvoke = async (channel: string, arg?: unknown): Promise<unknown> => {
   if (WRITES.has(channel)) { harness.calls.push({ channel, arg }); return { ok: true, value: {} } }
   switch (channel) {
-    case 'vaultsync:get': return { ok: true, value: data }
+    case 'vaultsync:get': return { ok: true, value: compat ? { ...data, mode: 'compat' } : data }
+    case 'penzor:sync:status':
+      if (!legacyStop) throw new Error(`not a Forsion Extend channel: ${channel}`)
+      return { ok: true, value: { legacyStop: { state: 'legacy-disabled', ...legacyStop } } }
     case 'vaultsync:status': return { ok: true, value: { mode: 'full', bindings: [binding] } }
     case 'vaultsync:libraries': return { ok: true, value: { list: { generatedAt: new Date(now).toISOString(), libraries: [] }, fetchedAt: now, stale: false } }
     case 'vaultsync:recovery:list': return { ok: true, value: (arg as { includeHuman?: boolean })?.includeHuman ? events : [] }
@@ -144,7 +153,10 @@ createRoot(document.getElementById('root')!).render(
     <section className="settings-main" style={{ maxWidth: width + 32, margin: '0 auto' }}>
       <div className="settings-body" style={{ padding: '24px 16px' }}>
         <div className="settings-sub settings-sub--sync" data-settings-sub="s-remote">
-          <SyncSettings legacy={null} />
+          <SyncSettings legacy={compat ? (
+            // 桩:compat 时宿主给的「今天的整页」(旧规则的操作)。停旧时不该画出来
+            <div data-harness-legacy=""><button type="button" className="btn sm" data-harness-legacy-rule="">Legacy sync rules</button></div>
+          ) : null} />
         </div>
       </div>
     </section>
