@@ -188,7 +188,7 @@ describe('legacy cutover root registry Q', () => {
     expect(mod.sameReservedDirectory(moved, [{ root: rootA, identity: { ...identity, dev: st.dev + 1, volumeId: 'vol' } }])).toBe(true)
   })
 
-  it('the old engine mask also drops a row naming a reserved directory by identity after it moved; without identity it stays', async () => {
+  it('the old engine masks the new parent of a moved reservation until its location is known', async () => {
     const rootA = path.join(base, 'A')
     const st = await fs.stat(rootA)
     mod.reserveLegacyCutoverRoots(TX_A, [{ root: rootA, identity: { dev: st.dev, ino: st.ino, ...(st.birthtimeMs > 0 ? { birthtimeMs: st.birthtimeMs } : {}) } }])
@@ -196,8 +196,8 @@ describe('legacy cutover root registry Q', () => {
     await fs.mkdir(path.dirname(moved), { recursive: true })
     await fs.rename(rootA, moved)
     const keep = { vaultRoot: path.join(base, 'other'), entries: [{ id: 'k' }] }
-    const cfg: Cfg = { cloudAccountId: 'B', cloudSync: { enabled: true }, entrySync: [{ vaultRoot: moved, entries: [{ id: 'm' }] }, { vaultRoot: path.join(moved, 'child'), entries: [] }, keep] }
-    expect(await maskedWithQ(cfg)).toEqual({ cloudAccountId: 'B', cloudSync: { enabled: true }, entrySync: [keep] })
+    const cfg: Cfg = { cloudAccountId: 'B', cloudSync: { enabled: true }, entrySync: [{ vaultRoot: moved, entries: [{ id: 'm' }] }, { vaultRoot: path.dirname(moved), entries: [] }, keep] }
+    expect(await maskedWithQ(cfg)).toEqual({ cloudAccountId: 'B', cloudSync: { enabled: true }, entrySync: [] })
     // Control: the same rows against a Q row without identity (paths only) are not dropped.
     const file = mod.legacyCutoverRootsPath()
     await fs.writeFile(file, JSON.stringify({ version: 1, revision: 1, roots: [{ txId: TX_A, root: rootA }] }))

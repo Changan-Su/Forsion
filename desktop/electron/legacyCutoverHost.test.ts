@@ -287,6 +287,19 @@ describe('legacyCutoverHost G2: new-transaction switch', () => {
     }
   })
 
+  it('keeps an ownerless Q fenced even when a host record exists', async () => {
+    const { call } = fakeTangu([{}])
+    const host = h.createLegacyCutoverHost({ allowNewTransactions: true, call })
+    await host.reserve(TX, A, input())
+    const file = q.legacyCutoverRootsPath()
+    const before = { version: 1, revision: 1, roots: [rootA, rootB].map(root => ({ txId: TX, root })) }
+    await fs.writeFile(file, JSON.stringify(before))
+    const restarted = h.createLegacyCutoverHost({ call })
+    await expect(restarted.begin(TX, A, input())).rejects.toThrow('legacy-cutover-tx-mismatch')
+    expect(call).not.toHaveBeenCalled()
+    expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual(before)
+  })
+
   it('default off still resumes an existing transaction: from its record, and from a Q row whose record was never written', async () => {
     await h.createLegacyCutoverHost({ allowNewTransactions: true, call: fakeTangu([{}]).call }).reserve(TX, A, input())
     const t = fakeTangu([{}])
@@ -609,12 +622,22 @@ describe('legacyCutoverHost G2: receiptHash binds only this transaction', () => 
 describe('legacy cutover release', () => {
   const payload = { version: 1, owned: true, paused: true, files: { 'a.md': { hash: 'a' } } }
   const ledger = () => path.join(env.userData, 'content-sync', createHash('sha256').update(A).digest('hex') + '.json')
+  const ownerFile = () => path.join(env.userData, 'agents', '.cloudsync-default.json')
+  const scope = createHash('sha256').update(JSON.stringify(['https://cloud.test/api', 'alice'])).digest('hex')
+  const writeFence = (active: boolean) => fs.writeFile(ownerFile(), JSON.stringify({
+    accounts: { [scope]: active ? { owner: 'content', humanCutover: { txId: TX, mode: 'release' } } : {} },
+  }))
+  let releaseFence: NonNullable<import('./legacyCutoverHost').LegacyCutoverHostOptions['releaseFence']>
   const releasedBytes = JSON.stringify({ ...payload, owned: false })
   const releaseInput = () => ({ ...input(), mode: 'release' as const, expectedOwnerRevision: 7 })
 
   async function seed() {
     await fs.mkdir(path.dirname(ledger()), { recursive: true })
     await fs.writeFile(ledger(), JSON.stringify(payload))
+    await fs.mkdir(path.dirname(ownerFile()), { recursive: true })
+    await writeFence(true)
+    const { verifyHumanReleaseFence } = await import('./contentSyncHost')
+    releaseFence = (account, txId, commit) => verifyHumanReleaseFence(env.userData, account, txId, commit)
   }
 
   it('preserves Human ownership, generation and masks, and issues a stable release proof after archiving', async () => {
@@ -625,9 +648,9 @@ describe('legacy cutover release', () => {
       const drained = req.body.waitMs !== 0 || call.mock.calls.length > 1
       return { status: 200, body: { ok: true, txId: TX, drained, state: drained ? 'drained' : 'drain-unconfirmed', uncertain: ['human/'], widened: true } }
     })
-    const first = h.createLegacyCutoverHost({ allowNewTransactions: true, call })
+    const first = h.createLegacyCutoverHost({ allowNewTransactions: true, call, releaseFence })
     expect(await first.begin(TX, A, releaseInput())).toMatchObject({ state: 'drain-unconfirmed', mode: 'release', expectedOwnerRevision: 7 })
-    const resumed = h.createLegacyCutoverHost({ call })
+    const resumed = h.createLegacyCutoverHost({ call, releaseFence })
     await expect(resumed.begin(TX, A, input())).rejects.toThrow('legacy-cutover-tx-mismatch')
     await expect(resumed.commit(TX)).rejects.toThrow('legacy-cutover-tx-mismatch')
     await expect(resumed.release(TX)).rejects.toThrow('legacy-cutover-not-release-drained')
@@ -646,12 +669,15 @@ describe('legacy cutover release', () => {
     const proof = await resumed.exitProof(TX)
     expect(proof.ownership).toBe('release-settled')
     expect(proof.current()).not.toBeNull()
+    await writeFence(false)
+    expect(proof.current()).toBeNull()
+    await writeFence(true)
     await fs.writeFile(ledger(), JSON.stringify({ ...payload, owned: false, paused: false }))
     expect(proof.current()).toBeNull()
     await fs.writeFile(ledger(), releasedBytes)
     await fs.rename(ledger(), ledger() + '.archived')
     expect(proof.current()).not.toBeNull()
-    const restarted = h.createLegacyCutoverHost({ call })
+    const restarted = h.createLegacyCutoverHost({ call, releaseFence })
     expect((await restarted.release(TX)).state).toBe('released')
     expect((await restarted.exitProof(TX)).receiptHash).toBe(proof.receiptHash)
   })
@@ -659,13 +685,18 @@ describe('legacy cutover release', () => {
   it('resumes with the same marker after a partial release and refuses a changed ledger', async () => {
     await seed()
     const call = vi.fn(async () => ({ status: 200, body: { ok: true, txId: TX, state: 'drained', drained: true, widened: false, uncertain: [] } }))
-    const host = h.createLegacyCutoverHost({ allowNewTransactions: true, call })
+    const host = h.createLegacyCutoverHost({ allowNewTransactions: true, call, releaseFence })
     await host.begin(TX, A, releaseInput())
+    const answer = await call()
+    call.mockImplementationOnce(async () => { await writeFence(false); return answer })
+    await expect(host.release(TX)).rejects.toThrow('legacy-cutover-release-fence-lost')
+    expect(await fs.readFile(ledger(), 'utf8')).toBe(JSON.stringify(payload))
+    await writeFence(true)
     call.mockRejectedValueOnce(new Error('engine stopped'))
     await expect(host.release(TX)).rejects.toThrow('engine stopped')
     expect((await s.readSyncOwnershipDisk(A)).cutoverTxId).toBe(TX)
     expect(await fs.readFile(ledger(), 'utf8')).toBe(JSON.stringify(payload))
-    const restarted = h.createLegacyCutoverHost({ call })
+    const restarted = h.createLegacyCutoverHost({ call, releaseFence })
     await fs.writeFile(ledger(), JSON.stringify({ ...payload, paused: false }))
     await expect(restarted.release(TX)).rejects.toThrow('legacy-cutover-release-stale')
     // Crash after clearing owned but before updating the host record.

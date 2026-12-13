@@ -115,7 +115,7 @@ describe('replaceStored admission against registry Q', () => {
     await fs.symlink(moved, link)
     expect(q.overlapsReserved(moved, [rootA])).toBe(false)
     const before = await bytes()
-    for (const [account, root] of [[A, moved], [A, path.join(moved, 'child')], [A, link], [B, moved]] as const) {
+    for (const [account, root] of [[A, moved], [A, path.join(moved, 'child')], [A, link], [B, moved], [B, path.dirname(moved)]] as const) {
       await expect(s.writeConfig({ entrySync: [entry(other), entry(root)] }, account)).rejects.toThrow('legacy-cutover-root-reserved')
       expect(await bytes()).toBe(before)
       expect(await tmpLeft()).toEqual([])

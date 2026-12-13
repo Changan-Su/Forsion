@@ -2,7 +2,7 @@ import type { CloudHost } from './cloudHost'
 import {
   agentContentHooks, contentSyncOwnedStrict, contentSyncOwnership, contentSyncOwnershipV2, contentSyncRoots,
   CONTENT_MERGE_FAMILIES, CONTENT_SETTINGS_PARTITION, mergeSyncContent, MIRROR_RETIRE, recoverHumanRows,
-  tanguEngineCaller, withContentWriteLock, type ContentSyncOwnershipHost,
+  tanguEngineCaller, verifyHumanReleaseFence, withContentWriteLock, type ContentSyncOwnershipHost,
 } from './contentSyncHost'
 import { createLegacyCutoverHost, type LegacyCutoverEngine } from './legacyCutoverHost'
 import { validLegacyCutoverTxId } from './legacyCutoverRoots'
@@ -35,6 +35,7 @@ export function createContentSyncHost(host: Host) {
     call: tanguEngineCaller(host, () => host.cutoverEngine() === 'local'),
     allowNewTransactions: LEGACY_CUTOVER_ALLOW_NEW,
     engine: () => host.cutoverEngine(),
+    releaseFence: (account, txId, commit) => verifyHumanReleaseFence(dataDir(), account, txId, commit),
   })
   return {
     ...gateLegacyContentSync(gate, readConfig, cfg =>

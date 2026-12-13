@@ -1,10 +1,12 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
+import { buildSync } from 'esbuild';
+import { spawnSync } from 'node:child_process';
 import type { Server } from 'node:http';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { agentSyncDefault, cloudAccountScope, contentSyncOwnerState, contentSyncOwnership, registerAgentSyncIdentity, setAgentSyncDefault, setContentSyncOwnership } from '../services/cloudSyncAccount.js';
+import { claimHumanCutover, agentSyncDefault, cloudAccountScope, contentSyncOwnerState, contentSyncOwnership, registerAgentSyncIdentity, setAgentSyncDefault, setContentSyncOwnership } from '../services/cloudSyncAccount.js';
 import { agentsDir } from '../core/tanguHome.js';
 import type { AgentFilesBrain } from '../seams/cloudBrain.js';
 
@@ -246,11 +248,12 @@ describe('cutover §C5: durable human handover keyed by txId (G1)', () => {
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({ detail: 'owner_revision_conflict', ownerRevision: before + 1 });
     expect(contentSyncOwnerState(alpha)).toEqual({ human: false, agents: true, revision: before + 1 });
-    expect(record(TX)).toMatchObject({ state: 'intent', ownerRevisionBefore: before });
+    expect(record(TX)).toBeUndefined();
     expect(state.drain).not.toHaveBeenCalled();
+    expect((await begin({ expectedOwnerRevision: before + 1 })).status).toBe(200);
   });
 
-  it('release-drain requires the current Human fence and never writes ownership or the Human marker', async () => {
+  it('release-drain preserves owner bits and durably blocks another process from flipping them', async () => {
     const releaseDrain = (expectedOwnerRevision: number) => call('POST', '/agent/sync/human-handover/release-drain', {
       txId: TX, expectedAccount: origin + '::alpha', expectedOwnerRevision,
     });
@@ -258,19 +261,30 @@ describe('cutover §C5: durable human handover keyed by txId (G1)', () => {
     expect(state.drain).not.toHaveBeenCalled();
     setContentSyncOwnership(alpha, { human: true });
     const live = revision();
-    const frozen = readFileSync(ownerFile(), 'utf8');
+    const frozen = contentSyncOwnerState(alpha);
     expect((await releaseDrain(live - 1)).status).toBe(409);
     const response = await releaseDrain(live);
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ txId: TX, state: 'drained', drained: true });
-    expect(readFileSync(ownerFile(), 'utf8')).toBe(frozen);
+    expect(contentSyncOwnerState(alpha)).toEqual(frozen);
     expect(existsSync(recordFile())).toBe(false);
     expect(state.mark).not.toHaveBeenCalled();
+    const peerCode = buildSync({ platform: 'node', format: 'esm', bundle: true, packages: 'external', write: false,
+      stdin: { resolveDir: process.cwd(), contents: `
+      import { setContentSyncOwnership, setContentSyncOwner } from './src/services/cloudSyncAccount.ts';
+      for (const change of [() => setContentSyncOwnership(process.argv[1], { human: false }), () => setContentSyncOwner(process.argv[1], false)]) {
+        try { change(); process.exit(2); } catch (e) { if (e.message !== 'Human cutover is fenced') throw e; }
+      }
+    ` } }).outputFiles[0].text;
+    const peer = spawnSync(process.execPath, ['--input-type=module', '-e', peerCode, alpha], { encoding: 'utf8' });
+    expect(peer.status, peer.stderr).toBe(0);
+    expect((await put({ enabled: false })).status).toBe(500);
+    expect(contentSyncOwnerState(alpha)).toEqual(frozen);
     state.drain.mockImplementationOnce(async () => {
       setContentSyncOwnership(alpha, { agents: true });
       return { drained: true, uncertain: [] };
     });
-    expect((await releaseDrain(live)).status).toBe(409);
+    expect((await releaseDrain(live)).status).toBe(200);
     expect(contentSyncOwnerState(alpha)).toEqual({ human: true, agents: true, revision: live + 1 });
   });
 
@@ -301,7 +315,7 @@ describe('cutover §C5: durable human handover keyed by txId (G1)', () => {
   it('recovers a crash between the persisted intent and the recorded flip without flipping twice', async () => {
     const before = revision();
     writeFileSync(recordFile(), JSON.stringify({ version: 1, records: { [TX]: { version: 1, txId: TX, account: origin + '::alpha', state: 'intent', expectedOwnerRevision: null, ownerRevisionBefore: before, createdAt: 1, updatedAt: 1 } } }));
-    setContentSyncOwnership(alpha, { human: true }, { abort: false }); // the flip landed, the record did not
+    expect(claimHumanCutover(alpha, before, { txId: TX, mode: 'flip' })).toBe(true); // the flip landed, the record did not
     const body = await (await begin()).json();
     expect(body).toMatchObject({ state: 'drained', handover: { flip: { ownerRevision: before + 1, recovered: true } } });
     expect(revision()).toBe(before + 1);

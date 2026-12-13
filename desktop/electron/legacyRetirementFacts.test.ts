@@ -57,14 +57,14 @@ describe('legacy retirement facts', () => {
     expect(facts.protectedRoots[0].ancestorIdentities.length).toBe(p('elsewhere').split('/').length - 1)
   })
 
-  it('ignores an entry writer fenced by the reservation identity after a rename', async () => {
+  it('fences classification when a reserved directory moved and its parent may be a writer', async () => {
     const original = dir('original')
     const { dev, ino } = statSync(original)
     q([{ txId, root: original, account, identity: { dev, ino } }])
     const moved = p('moved')
     renameSync(original, moved)
     put('amadeus-config.json', { entrySync: [{ vaultRoot: moved, entries: [] }] })
-    expect(roots(await read())).toEqual([])
+    await expect(read()).rejects.toThrow(RETIREMENT_FACTS_UNREADABLE)
     q([{ txId, root: original, account }])
     expect(roots(await read())).toEqual([moved])
   })

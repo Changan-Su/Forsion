@@ -10,11 +10,11 @@ import { withDbLock } from './amadeus/fs/dbLock'
 import { withTextWriteLock } from './amadeus/fs/vaultHandlers'
 import { canonRoot,normalizeOwnershipRoots } from './legacySyncOwnership'
 import { realPathLoose } from './pathOverlap'
-import { overlapsReserved, sameReservedDirectory, type ReservedRoot } from './pathOverlap' // not ./legacyCutoverRoots: that imports electron, and this module is bundled into the standalone Unit vault
+import { hasUnlocatedReservation, overlapsReserved, sameReservedDirectory, type ReservedRoot } from './pathOverlap' // not ./legacyCutoverRoots: that imports electron, and this module is bundled into the standalone Unit vault
 import { mergeDbFile,type DbMergeDetails } from '../../tangu-agent/src/contracts/dbRowMerge'
 import { mergeText3With,splitLogBlocks,mergeBlocks,mergeLogHeaders } from '../../tangu-agent/src/contracts/contentMerge'
 import { isMemoryDetailPath } from '../../tangu-agent/src/contracts/memoryLayers'
-import { contentOwnsOf,withContentOwns,withLegacyContentOwner,type ContentOwns } from '../../tangu-agent/src/contracts/contentSyncOwner'
+import { contentOwnsOf,humanCutoverFence,withContentOwns,withLegacyContentOwner,type ContentOwns } from '../../tangu-agent/src/contracts/contentSyncOwner'
 import type { MirrorRetirementPatch, SyncOwnershipV2 } from './amadeus/settings'
 import { defaultSyncOwnership } from './amadeus/cloudSeam'
 import { parseSyncShadow,syncShadowVersionOf,humanShadowKeyUsed,type SyncShadowVersion } from '../../tangu-agent/src/contracts/agentSyncShadow'
@@ -59,6 +59,7 @@ export function maskAmadeusConfig<T extends {cloudSync?:{enabled?:boolean;mirror
 function dropReservedRoots<T extends {entrySync?:Array<{vaultRoot:string}>}>(cfg:T,reserved:readonly (string|ReservedRoot)[]):T{
   const rows=cfg.entrySync
   const list=reserved.map(r=>typeof r==='string'?{root:r}:r)
+  if(hasUnlocatedReservation(list))return rows?.length?{...cfg,entrySync:[]}:cfg
   const paths=list.map(r=>r.root)
   const hit=(root:string)=>overlapsReserved(root,paths)||sameReservedDirectory(root,list)
   if(!rows?.length)return cfg
@@ -363,6 +364,22 @@ export function setOfflineContentOwner(memoryBase:string,identity:string,owned:b
     state.accounts[scope]=typeof owned==='boolean'?withLegacyContentOwner(state.accounts[scope],owned):withContentOwns(state.accounts[scope],owned)
     const temp=file+`.tmp-${process.pid}-${Date.now()}`;writeFileSync(temp,JSON.stringify(state),{mode:0o600});renameSync(temp,file)
   })
+}
+/** Desktop and Tangu share the same lock for the fence check and the ledger write. */
+export function verifyHumanReleaseFence(memoryBase:string,account:string,txId:string,commit?:()=>void):boolean{
+  const dir=join(memoryBase,'agents')
+  const verify=()=>{
+    try{
+      const entry=JSON.parse(readFileSync(join(dir,'.cloudsync-default.json'),'utf8'))?.accounts?.[ownerScope(account)]
+      if(!isRecord(entry))return false
+      if(entry.contentOwns!==undefined&&(!isRecord(entry.contentOwns)||typeof entry.contentOwns.human!=='boolean'))return false
+      const fence=humanCutoverFence(entry)
+      if(!contentOwnsOf(entry).human||fence?.txId!==txId||fence.mode!=='release')return false
+    }catch{return false}
+    commit?.()
+    return true
+  }
+  return commit?withContentMemoryLock(dir,verify):verify()
 }
 /** external 引擎模式下的交接(卡三 §6.7):和引擎 markHumanLibrary 同一份标记(contracts/humanLibrary.ts),在翻 owner 位之前写。已经有、读得懂就不动。 */
 export function markOfflineHumanLibrary(memoryBase:string,now=Date.now()):void{

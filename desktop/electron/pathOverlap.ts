@@ -119,6 +119,17 @@ function mayBeReservedDirectory(saved: DirectoryIdentity, current: { dev: number
     && (saved.volumeId !== undefined || saved.dev === current.dev)
 }
 
+/** A displaced identity can be below any candidate parent. Until located, no entry root can be cleared. */
+export function hasUnlocatedReservation(reserved: readonly ReservedRoot[]): boolean {
+  return reserved.some(({root, identity}) => {
+    if (!identity) return false
+    try {
+      const current = statSync(root)
+      return !current.isDirectory() || !mayBeReservedDirectory(identity, current)
+    } catch { return true }
+  })
+}
+
 /**
  * Is `root` (or a directory it sits in) a reserved directory by identity, whatever path it has now (moved, renamed, aliased)?
  * Missing roots can still match a live ancestor. An unresolvable path counts as a match (fail closed).

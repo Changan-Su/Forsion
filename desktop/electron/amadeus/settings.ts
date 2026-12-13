@@ -8,7 +8,7 @@ import { app } from 'electron'
 import { isDevMode } from '../forsionHome'
 import { canonRoot, contentSyncOwnedStrict, legacySyncOwnership } from '../legacySyncOwnership'
 import {
-  legacyCutoverRootsPath, overlapsReserved, readLegacyCutoverRoots, sameReservedDirectory, type LegacyCutoverReservation,
+  legacyCutoverRootsPath, hasUnlocatedReservation, overlapsReserved, readLegacyCutoverRoots, sameReservedDirectory, type LegacyCutoverReservation,
 } from '../legacyCutoverRoots'
 import { publishSyncRootConfig } from '../syncRootAdmission'
 import { loadTanguCreds } from '../forsionAuth'
@@ -877,7 +877,7 @@ function admitLegacyCutoverReservations(out: StoredConfig, file: string): void {
 /** The admission rule itself: a registration not already on disk that overlaps a Q-reserved root, or is (or sits in) a reserved
  *  directory by identity, is refused. */
 function refusedRegistration(r: { key: string; root: string }, existing: Set<string>, reserved: readonly LegacyCutoverReservation[]): boolean {
-  return !existing.has(r.key) && (overlapsReserved(r.root, reserved.map((x) => x.root)) || sameReservedDirectory(r.root, reserved))
+  return !existing.has(r.key) && (hasUnlocatedReservation(reserved) || overlapsReserved(r.root, reserved.map((x) => x.root)) || sameReservedDirectory(r.root, reserved))
 }
 
 /** Pre-check for adoptLegacyCloudState: would replaceStored refuse registering `root` under account `key`, against `disk`?

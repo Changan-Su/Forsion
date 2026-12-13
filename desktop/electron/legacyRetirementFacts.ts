@@ -19,7 +19,7 @@ import { readConfig, readConfigStrict, readEntrySyncSnapshotStrict, looseConfigR
 import { legacyCloudVaultDir, unscopedCloudVaultDir } from './amadeus/cloudPaths'
 import { syncVaultRoot } from './amadeus/vaultList'
 import { forsionHomeDir } from './forsionHome'
-import { overlapsReserved, readLegacyCutoverRoots, sameReservedDirectory, validLegacyCutoverTxId, type DirectoryIdentity } from './legacyCutoverRoots'
+import { hasUnlocatedReservation, overlapsReserved, readLegacyCutoverRoots, sameReservedDirectory, validLegacyCutoverTxId, type DirectoryIdentity } from './legacyCutoverRoots'
 import { syncRootRevision } from './syncRootAdmission'
 import { isDeepStrictEqual } from 'node:util'
 import { pathRelation } from './pathOverlap'
@@ -116,7 +116,7 @@ async function collect({ txId, accountId, workspaceDir, configPaths }: LegacyRet
   const notes = raw.syncVault ?? raw.localVault ?? path.join(workspace, 'Amadeus')
 
   const q = readLegacyCutoverRoots()
-  if (!q) fail()
+  if (!q || hasUnlocatedReservation(q.roots)) fail()
   const own = q.roots.filter((r) => r.txId === txId)
   if (!own.length || own.some((r) => r.account !== accountId)) fail()
   const ownRoots = own.map((r) => r.root)

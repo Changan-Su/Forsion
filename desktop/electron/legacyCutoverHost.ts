@@ -111,6 +111,8 @@ export interface LegacyCutoverHostOptions {
   allowNewTransactions?: boolean
   /** Current engine shape (desktop: managed = local). Absent = local. A failed read counts as external. */
   engine?: () => LegacyCutoverEngine
+  /** When writing L, recheck the durable engine fence under the owner file lock. */
+  releaseFence?(account: string, txId: string, commit?: () => void): boolean
   /** Engine waitMs per drain call (Tangu caps it at 120 s). */
   drainWaitMs?: number
   /** Drain calls before giving up with state drain-unconfirmed (the record stays resumable). */
@@ -316,6 +318,13 @@ export function createLegacyCutoverHost(opts: LegacyCutoverHostOptions): LegacyC
     publish(() => atomicWrite(recordFile(rec.identity.txId), JSON.stringify({ ...rec, updatedAt: now() }, null, 2)))
       .then(() => requireRecord(rec.identity.txId))
 
+  async function reopenAfterOwnerConflict(rec: LegacyCutoverRecord, error: unknown) {
+    if (rec.state !== 'begun' || !(error instanceof Error) || error.message !== OWNER_REVISION_MISMATCH ||
+      !await engineHasNoRecord(rec)) return
+    const { expectedOwnerRevision: _revision, mode: _mode, ...back } = rec
+    await writeRecord({ ...back, state: 'reserved' })
+  }
+
   const handoverCall = async (rec: LegacyCutoverRecord, waitMs: number) => {
     requireLocalEngine()
     const res = await opts.call({
@@ -419,12 +428,8 @@ export function createLegacyCutoverHost(opts: LegacyCutoverHostOptions): LegacyC
       // Same txId re-call = drain retry on the engine side; it never rewrites the owner bit.
       let answer: EngineAnswer
       try { answer = await handoverCall(rec, 0) } catch (e) {
-        // Tangu refused the CAS before opening an intent: back to 'reserved' (only once Tangu confirms it has no record),
-        // so the caller can read a fresh owner revision and begin again. Otherwise the record stays 'begun'.
-        if (fresh && e instanceof Error && e.message === OWNER_REVISION_MISMATCH && await engineHasNoRecord(rec)) {
-          const { expectedOwnerRevision: _revision, mode: _mode, ...back } = rec
-          await writeRecord({ ...back, state: 'reserved' })
-        }
+        // Only reopen once Tangu proves it has no surviving intent.
+        await reopenAfterOwnerConflict(rec, e)
         throw e
       }
       return applyAnswer(rec, answer)
@@ -462,7 +467,11 @@ export function createLegacyCutoverHost(opts: LegacyCutoverHostOptions): LegacyC
       if (rec.state === 'reserved') throw new Error('legacy-cutover-not-begun')
       const max = Math.max(1, opts.maxDrainAttempts ?? 4)
       for (let i = 0; i < max && rec.state !== 'drained' && rec.state !== 'committed' && rec.state !== 'released'; i++) {
-        const answer = await handoverCall(rec, opts.drainWaitMs ?? LEGACY_CUTOVER_DRAIN_WAIT_MS)
+        let answer: EngineAnswer
+        try { answer = await handoverCall(rec, opts.drainWaitMs ?? LEGACY_CUTOVER_DRAIN_WAIT_MS) } catch (e) {
+          await reopenAfterOwnerConflict(rec, e)
+          throw e
+        }
         rec = await applyAnswer({ ...rec, drainAttempts: rec.drainAttempts + 1 }, answer)
       }
       return rec
@@ -507,6 +516,7 @@ export function createLegacyCutoverHost(opts: LegacyCutoverHostOptions): LegacyC
         if (!releaseSettled(rec, readSyncOwnershipDiskNow(account))) throw new Error('legacy-cutover-release-stale')
         return rec
       }
+      if (!opts.releaseFence?.(account, txId)) throw new Error('legacy-cutover-release-fence-lost')
       const source = releaseLedger(file)
       if (!source || (rec.releaseLedgerHash ? source.hash !== rec.releaseLedgerHash : !source.owned)) {
         throw new Error('legacy-cutover-release-stale')
@@ -524,7 +534,9 @@ export function createLegacyCutoverHost(opts: LegacyCutoverHostOptions): LegacyC
         if (!live || live.hash !== rec.releaseLedgerHash || !releaseMasks(rec, readSyncOwnershipDiskNow(account))) {
           throw new Error('legacy-cutover-release-stale')
         }
-        if (live.owned) atomicWrite(file, live.released)
+        if (!opts.releaseFence?.(account, txId, () => {
+          if (live.owned) atomicWrite(file, live.released)
+        })) throw new Error('legacy-cutover-release-fence-lost')
         if (!releaseLedger(file) || !releaseSettled(rec, readSyncOwnershipDiskNow(account))) {
           throw new Error('legacy-cutover-release-stale')
         }
@@ -612,7 +624,8 @@ export function createLegacyCutoverHost(opts: LegacyCutoverHostOptions): LegacyC
   }
 
   function releaseSettled(rec: LegacyCutoverRecord, disk: SyncOwnershipDisk): boolean {
-    if (currentCloudAccountId() !== rec.account || !releaseMasks(rec, disk)) return false
+    if (currentCloudAccountId() !== rec.account || !releaseMasks(rec, disk) ||
+      !opts.releaseFence?.(rec.account, rec.identity.txId)) return false
     const ledger = releaseLedger(legacyContentStatePath(rec.account))
     return !ledger || (!ledger.owned && ledger.hash === rec.releaseLedgerHash)
   }

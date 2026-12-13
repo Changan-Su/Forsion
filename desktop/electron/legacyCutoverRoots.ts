@@ -154,4 +154,4 @@ export function reserveLegacyCutoverRoots(
 }
 
 /** Lives in the Electron-free pathOverlap (contentSyncHost is bundled into the standalone Unit vault); re-exported here. */
-export { overlapsReserved, sameReservedDirectory } from './pathOverlap'
+export { hasUnlocatedReservation, overlapsReserved, sameReservedDirectory } from './pathOverlap'

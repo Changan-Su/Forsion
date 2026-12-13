@@ -100,7 +100,7 @@ router.post('/agent/sync/human-handover/release-drain',authMiddleware,async(req:
   if(!Number.isSafeInteger(expectedOwnerRevision)||expectedOwnerRevision<0)return void res.status(400).json({detail:'invalid_owner_revision'});
   const wait=typeof waitMs==='number'&&Number.isFinite(waitMs)?Math.min(Math.max(waitMs,0),120_000):30_000;
   try{
-    const {drained,risk}=await drainHumanForRelease(identity,expectedOwnerRevision,wait);
+    const {drained,risk}=await drainHumanForRelease(identity,txId,expectedOwnerRevision,wait);
     res.json({ok:true,txId,state:drained?'drained':'drain-unconfirmed',drained,uncertain:risk.map(t=>t.path),widened:risk.some(t=>t.prefix===true)});
   }catch(e){handoverFailure(res,e);}
 });
