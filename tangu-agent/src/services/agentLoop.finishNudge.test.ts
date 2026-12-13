@@ -222,6 +222,39 @@ describe('finish nudges: the model writes nothing after the nudge → finish as 
     expect(last.role === 'assistant' && String(last.content) === REPLY, '那条回复没被挪到工具结果后面').toBe(false);
   });
 
+  it('a background receipt starting a new run cannot request an action', async () => {
+    script = [say('好，我记下了。'), say('')];
+    const r = await runToEnd('帮我记下来：周五交报告。', { backgroundUpdate: true });
+    expect(r.status).toBe('done');
+    expect(r.statuses.some(s => s?.phase === 'action_delivery_nudge')).toBe(false);
+  });
+
+  it('a lookup for a new plan does not reactivate the old checklist', async () => {
+    script = [callTool('todo_write', { todos: TODOS_OPEN }), say('清单已列好。'), say('')];
+    const old = await runToEnd('请先列一份清单。');
+    expect(old.statuses.some(s => s?.phase === 'completion_audit')).toBe(true);
+    script = [callTool('get_datetime', {}), say('方案分两步。'), say('')];
+    const r = await runToEnd('查日期，只给活动方案。');
+    expect(r.status).toBe('done');
+    expect(r.statuses.some(s => s?.phase === 'completion_audit')).toBe(false);
+  });
+
+  it.each([true, false])('uses only human steering for action intent (machine=%s)', async (machine) => {
+    let runId = '';
+    script = [
+      async (o) => {
+        expect(enqueueSteer(runId, { id: 'scope', machine, content: '帮我记下来：周五交报告。' })).toBe(true);
+        return say('收到。')(o);
+      },
+      say('好，我记下了。'),
+      say(''),
+    ];
+    const r = await runToEnd('今天星期几？', {}, (_p, id) => { runId = id; });
+    expect(r.status).toBe('done');
+    expect(hasNotice(seen[1], '周五交报告')).toBe(true);
+    expect(r.statuses.some(s => s?.phase === 'action_delivery_nudge')).toBe(!machine);
+  });
+
   it('④ the empty follow-up carries only reasoning items and a steer arrives: no empty assistant turn, nudge withdrawn', async () => {
     const REPLY = '好，我记下了。';
     let runId = '';
