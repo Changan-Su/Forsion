@@ -1,6 +1,6 @@
 /**
  * 审批前校验(approvalArgs.invalidArgsMessage + capabilities.preflight):参数注定失败的调用不弹卡,错误直接回模型。
- * 钉的是:缺必填一次列全、宽松类型不误拒、apply_patch 的 input 别名、同名多份取交集;闸上只在要弹卡的调用跑、
+ * 钉的是:缺必填一次列全、宽松类型不误拒、同名多份取交集;插件 schema 在弹卡和改参重闸时校验。
  * 官方插件 preflight 才生效、preflight 抛错照常弹卡。
  * 负对照(实跑):注释掉 gateToolCall 里「审批前校验」那段 → gate 用例里「缺参」「官方 preflight」两条红。
  */
@@ -78,13 +78,6 @@ describe('invalidArgsMessage(纯函数)', () => {
     expect(invalidArgsMessage('t', JSON.stringify({ v: { a: 1 }, w: { a: 1 } }), [loose])).toBeNull();
   });
 
-  it('apply_patch:input 可替 patch', () => {
-    const ap = schema({ patch: { type: 'string' } }, ['patch']);
-    expect(invalidArgsMessage('apply_patch', JSON.stringify({ input: '*** Begin Patch' }), [ap])).toBeNull();
-    expect(invalidArgsMessage('apply_patch', '{}', [ap])).toContain('missing required "patch"');
-    expect(invalidArgsMessage('other_tool', JSON.stringify({ input: 'x' }), [ap])).toContain('missing required "patch"');
-  });
-
   it('同名多份:required 取交集,类型各份一致才查', () => {
     const a = schema({ path: { type: 'string' }, mode: { type: 'string' } }, ['path', 'mode']);
     const b = schema({ path: { type: 'string' }, mode: { type: 'integer' } }, ['path']);
@@ -106,11 +99,11 @@ const call = (name: string, args: Record<string, unknown> | string = {}): ToolCa
 
 let home: string;
 let seq = 0;
-async function gate(c: ToolCall, ctx: Record<string, any>): Promise<{ asked: boolean; decision: any }> {
+async function gate(c: ToolCall, ctx: Record<string, any>, editedOnCard = false): Promise<{ asked: boolean; decision: any }> {
   const runId = `P${++seq}`;
   const ac = new AbortController();
   const before = state.publish.mock.calls.length;
-  const p = gateToolCall(runId, c, { sessionId: 'S', execMode: 'host', profile, ...ctx } as any, ac.signal);
+  const p = gateToolCall(runId, c, { sessionId: 'S', execMode: 'host', profile, ...ctx } as any, ac.signal, editedOnCard);
   const settled = await Promise.race([p.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 150))]);
   const request = state.publish.mock.calls.slice(before).find((x: any[]) => x[0] === runId && x[1] === 'approval_request')?.[2];
   if (!settled) {
@@ -128,7 +121,7 @@ beforeAll(() => {
   home = mkdtempSync(join(tmpdir(), 'tangu-approval-preflight-'));
   process.env.TANGU_HOME = home;
   configureTangu({ host: {} as any, brain: {} as any, billing: {} as any, profile, state: { getAgentConfig: async () => null } as any } as any);
-  registerToolProvider({ id: PLAIN, tools: () => [tool('pf_publish')] } as any);
+  registerToolProvider({ id: PLAIN, origin: 'plugin', tools: () => [tool('pf_publish')] } as any);
   registerToolProvider({
     id: OFFICIAL, origin: 'plugin', official: true,
     tools: () => [
@@ -145,7 +138,7 @@ afterAll(() => {
 });
 
 describe('gateToolCall 审批前校验', () => {
-  it('要弹卡的调用缺必填 → 直接拒(invalidArgs),不发审批事件', async () => {
+  it('要弹卡的插件调用缺必填 → 直接拒(invalidArgs),不发审批事件', async () => {
     const r = await gate(call('pf_publish', { name: 'a' }), { approvalMode: 'readonly' });
     expect(r.asked).toBe(false);
     expect(r.decision).toEqual({
@@ -154,6 +147,22 @@ describe('gateToolCall 审批前校验', () => {
     });
     const ok = await gate(call('pf_publish', { name: 'a', version: '1' }), { approvalMode: 'readonly' });
     expect(ok.asked).toBe(true);
+  });
+
+  it('内置 edit_file 省略 new_string 时仍弹审批卡', async () => {
+    const r = await gate(call('edit_file', { path: 'notes.txt', old_string: 'remove me' }), { approvalMode: 'readonly', cwd: home });
+    expect(r.asked).toBe(true);
+    expect(r.decision.invalidArgs).toBeUndefined();
+  });
+
+  it('同名工具有应用 provider 时跳过 schema 校验', async () => {
+    const app = {
+      ...profile,
+      toolLoadout: { ...profile.toolLoadout, providers: [{ id: 'app:publish', tools: () => [tool('pf_publish')] }] },
+    };
+    const r = await gate(call('pf_publish', { name: 'a' }), { approvalMode: 'readonly', profile: app });
+    expect(r.asked).toBe(true);
+    expect(r.decision.invalidArgs).toBeUndefined();
   });
 
   it('官方插件 preflight 回串 → 不弹卡,补 Error: 前缀;回 null 照常弹卡', async () => {
@@ -167,6 +176,12 @@ describe('gateToolCall 审批前校验', () => {
     const r = await gate(call('pf_throws', { name: 'a', version: '1' }), { approvalMode: 'readonly' });
     expect(r.asked).toBe(true);
     expect(r.decision.invalidArgs).toBeUndefined();
+  });
+
+  it('审批卡改参后的重闸仍拒绝 preflight 错误', async () => {
+    const r = await gate(call('pf_official', { name: 'taken', version: '1' }), { approvalMode: 'readonly' }, true);
+    expect(r.asked).toBe(false);
+    expect(r.decision).toEqual({ action: 'reject', invalidArgs: true, rejectReason: 'Error: Name "taken" already exists.' });
   });
 
   it('第三方插件的 preflight 被忽略', async () => {
@@ -187,7 +202,7 @@ describe('gateToolCall 审批前校验', () => {
 
   it('带 definitionFor 的工具跳过 schema 校验', () => {
     const DYN = 'test:preflight-dyn';
-    registerToolProvider({ id: DYN, tools: () => [{ ...tool('pf_dynamic'), definitionFor: () => tool('pf_dynamic').definition }] } as any);
+    registerToolProvider({ id: DYN, origin: 'plugin', tools: () => [{ ...tool('pf_dynamic'), definitionFor: () => tool('pf_dynamic').definition }] } as any);
     try { expect(declaredToolSchemas('pf_dynamic', profile)).toBeNull(); } finally { unregisterToolProvider(DYN); }
     expect(declaredToolSchemas('pf_publish', profile)).toEqual([pkgParams]);
   });
@@ -196,10 +211,8 @@ describe('gateToolCall 审批前校验', () => {
     expect((await gate(call('pf_publish', '{name:'), { approvalMode: 'readonly' })).asked).toBe(true);
   });
 
-  it('免审批调用不校验(full-auto 下的 read_file 缺 path 照样放行)', async () => {
-    // 先证明 read_file 的 schema 本身会被判缺参 —— 放行是因为闸在免审批分支早退,不是校验没生效
-    expect(invalidArgsMessage('read_file', '{}', declaredToolSchemas('read_file', profile))).toContain('missing required');
-    const r = await gate(call('read_file', {}), { approvalMode: 'full-auto' });
+  it('免审批的插件调用仍跳过校验', async () => {
+    const r = await gate(call('pf_publish', { name: 'a' }), { approvalMode: 'full-auto' });
     expect(r.asked).toBe(false);
     expect(r.decision.action).toBe('approve');
   });

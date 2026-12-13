@@ -569,15 +569,15 @@ export function declaredPreflight(name: string, ...profiles: Array<Pick<AppProfi
 }
 
 /**
- * 审批前参数校验用:同名工具每一份 definition.function.parameters(全局 provider + 各 profile 的 app provider)。
- * 任一份带 definitionFor(按 ctx 变形的定义,静态那份不代表模型实际看到的)或 parameters 不是对象 → null(跳过校验);
- * 一份都没有(MCP、未知工具)→ null。
+ * 审批前参数校验用:只取全由插件提供的同名工具的静态参数 schema。
+ * 任一匹配的 provider 不是插件、定义随 ctx 变化、parameters 不是对象或没有匹配 → 跳过校验。
  */
 export function declaredToolSchemas(name: string, ...profiles: Array<Pick<AppProfile, 'toolLoadout'> | undefined>): Array<Record<string, any>> | null {
   const out: Array<Record<string, any>> = [];
   for (const p of [...providers, ...profiles.flatMap((pr) => pr?.toolLoadout?.providers ?? [])]) {
     for (const t of providerTools(p)) {
       if (t.name !== name) continue;
+      if (p.origin !== 'plugin') return null;
       const impl = t as Partial<ToolImpl>;
       if (typeof impl.definitionFor === 'function') return null;
       const params = (impl.definition as any)?.function?.parameters;

@@ -80,7 +80,7 @@ export interface ApprovalDecision {
   action: ApprovalAction;
   /** Set only when the user approves an interactive card. */
   userConfirmed?: true;
-  /** 审批前校验没过(缺必填参数 / 顶层类型明显错 / 官方插件 preflight 回了错误):没弹卡、不是用户拒的,
+  /** 插件参数校验没过(缺必填参数 / 顶层类型明显错 / 官方插件 preflight 回了错误):拒绝来自引擎,
    *  rejectReason 是给模型的 `Error: Not run — …`。调用方据此别记成「用户拒绝」。 */
   invalidArgs?: true;
   /** 用户在审批时修改了参数（如改 bash 命令）：用这份覆盖原 call 的 arguments 执行。 */
@@ -1384,13 +1384,10 @@ export async function gateToolCall(
   if (permV.block) return { action: 'reject', rejectReason: 'Denied by a PermissionRequest hook.' };
   // hook 的 allow 对远程污点 run 同样不越过上限档(C3):上限档本身要问的,hook 也不代答;block 照常生效。
   if (permV.allow && !protectedAsk && !alwaysAsk && !(cap && (await capWouldAsk(call, cap, escCtx, remote)))) return { action: 'approve' };
-  // 改参重闸:「这个档位下这个工具要不要问」刚在审批卡上被答过(批准者就是在那张卡上改的参数),不问第二遍 ——
-  // 否则桌面 / TUI 改完 bash 命令还得再批一次。越界写与 custom ask 规则看的是**参数**,照新参数重问(上面的 deny 规则与 hook 也已按新参数判过)。
-  if (editedOnCard && !escalate && !forceAsk && !protectedAsk) return { action: 'approve' };
-
-  // 审批前校验(弹卡前最后一道):参数注定失败的不让用户批,错误直接回模型。没人能答的 run 下面本来就直接拒,不在这儿抢先。
+  // 弹卡前和改参重闸都校验插件参数,错误直接回模型。没人能答的 run 走下面的无人值守拒绝。
   if (!(ctx.unattended && !ctx.approvalDeferral)) {
-    const invalid = invalidArgsMessage(name, call.function.arguments, declaredToolSchemas(name, ctx.profile, profileOrUndefined()));
+    const schemas = declaredToolSchemas(name, ctx.profile, profileOrUndefined());
+    const invalid = schemas && invalidArgsMessage(name, call.function.arguments, schemas);
     if (invalid) return { action: 'reject', rejectReason: invalid, invalidArgs: true };
     const preflight = declaredPreflight(name, ctx.profile, profileOrUndefined());
     const pfArgs = preflight ? parseArgsForPreflight(call.function.arguments) : null;
@@ -1402,6 +1399,10 @@ export async function gateToolCall(
       }
     }
   }
+
+  // 改参重闸:「这个档位下这个工具要不要问」刚在审批卡上被答过(批准者就是在那张卡上改的参数),不问第二遍 ——
+  // 否则桌面 / TUI 改完 bash 命令还得再批一次。越界写与 custom ask 规则看的是**参数**,照新参数重问(上面的 deny 规则与 hook 也已按新参数判过)。
+  if (editedOnCard && !escalate && !forceAsk && !protectedAsk) return { action: 'approve' };
 
   // 控制面调用因保护配置而问(完全放行档改默认工作目录)时,卡上同样先放引擎自己读到的事实,不只是模型写的那句。
   const base = control || (protectedAsk && isControl) ? await controlPreview(call)

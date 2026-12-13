@@ -1,16 +1,11 @@
 /**
- * 审批前参数校验(approvals.gateToolCall 在弹卡前调用):模型漏了必填参数 / 顶层类型明显错时,不让用户批一张
+ * 插件参数校验(approvals.gateToolCall 在弹卡前和改参重闸时调用):模型漏了必填参数 / 顶层类型明显错时,不让用户批一张
  * 注定失败的卡,直接把错误回给模型重来。只拦「肯定错」的:宽松规则下拿不准的一律放行。
  *
  * - arguments 空串 / 缺省按 `{}` 校验(漏参的典型形态);JSON 解析抛错或不是普通对象 → 跳过(null)。
  * - 同名多份 schema(host / sandbox 双版本):required 取交集;类型只在各份对同一键声明的 `type` 是同一个字符串时才查。
  * - 必填:缺键 / undefined / null 算缺,空串不算。只查顶层;type 是数组或带 anyOf / oneOf 跳过;非必填给 null 不报。
  */
-
-/** 窄别名表:执行端认的替身键(缺左键但有右键不报缺)。apply_patch 执行读 `args.patch ?? args.input`。 */
-const REQUIRED_ALIASES: Record<string, Record<string, string[]>> = {
-  apply_patch: { patch: ['input'] },
-};
 
 const isPlainObject = (v: unknown): v is Record<string, any> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -75,8 +70,7 @@ export function invalidArgsMessage(toolName: string, rawArguments: unknown, sche
 
   const reqLists = schemas.map((s) => (Array.isArray(s.required) ? s.required.filter((k: unknown): k is string => typeof k === 'string') : []));
   const required = reqLists[0].filter((k) => reqLists.every((l) => l.includes(k)));
-  const aliases = REQUIRED_ALIASES[toolName] ?? {};
-  const missing = required.filter((k) => !present(args[k]) && !(aliases[k] ?? []).some((a) => present(args[a])));
+  const missing = required.filter((k) => !present(args[k]));
 
   const wrong: string[] = [];
   for (const [k, v] of Object.entries(args)) {

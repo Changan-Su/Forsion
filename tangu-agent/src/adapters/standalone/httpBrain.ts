@@ -907,9 +907,11 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
         if (f) form.append(f.field, new Blob([f.data as Uint8Array<ArrayBuffer>], { type: f.type || 'application/zip' }), f.name);
       }
       const token = bindingToken();
-      const health = rawPath === '/api/wellness/agent/summary';
-      const binding = health ? runCloudAccount() : undefined;
-      if (health && binding !== bindingOf(token)) return {status:403, error:'account_changed'};
+      const accountBound = rawPath === '/api/wellness/agent/summary' || (method === 'POST' && (
+        rawPath === '/api/market/submit' || /^\/api\/market\/mine\/[^/]+\/update$/.test(rawPath)
+      ));
+      const binding = accountBound ? runCloudAccount() : undefined;
+      if (accountBound && binding !== bindingOf(token)) return { status: 403, error: 'account_changed' };
       if (!token) return { status: 401, json: null, error: 'not_signed_in' };
       const timeout = AbortSignal.timeout(Math.max(1_000, Number(req.timeoutMs) || CLOUD_REQUEST_TIMEOUT_MS));
       try {
@@ -923,7 +925,7 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
           signal: req.signal ? AbortSignal.any([req.signal, timeout]) : timeout,
         });
         const json = await r.json().catch(() => null);
-        if (health && binding !== bindingOf(bindingToken())) return {status:403, error:'account_changed'};
+        if (accountBound && binding !== bindingOf(bindingToken())) return { status: 403, error: 'account_changed' };
         return { status: r.status, json };
       } catch (e: any) {
         return { status: 0, error: e?.name === 'TimeoutError' ? 'timeout' : e?.name === 'AbortError' ? 'aborted' : String(e?.message || e) };
