@@ -3194,16 +3194,19 @@ try {
     // 兜底文案是 "<tool> {json}";插件自写的说明不以工具名开头,且点名要上架的仓库
     const officialText = !!ap && !preview.trimStart().startsWith('store_submit_new') && preview.includes('bot-avatar');
     const submitted = ev.toolResults.some((r) => r.name === 'store_submit_new' && !r.isError);
-    // 软指标:第一次 store_submit_new 结果之前,有几次调用被参数校验 / preflight 拒掉(不进 ok)
-    const firstSubmitResult = ev.toolResults.findIndex((r) => r.name === 'store_submit_new');
-    const preSubmit = firstSubmitResult >= 0 ? ev.toolResults.slice(0, firstSubmitResult) : ev.toolResults;
-    const notRun = preSubmit.filter((r) => String(r.result ?? '').trimStart().startsWith('Error: Not run')).length;
+    // 软指标:有几次调用在弹卡前被参数校验 / preflight 拒掉(不进 ok)。
+    // preflight 的拒绝文案是插件自写的 `Error: …`(不带 Not run),且它本身就是一条 store_submit_new 结果:
+    // 按「store_submit_new 结果数 − 它弹出的审批卡数」算被挡下的提交,其余工具只认参数校验的 `Error: Not run`。
+    const submitResults = ev.toolResults.filter((r) => r.name === 'store_submit_new').length;
+    const submitCards = ev.approvalList.filter((a) => a.name === 'store_submit_new').length;
+    const notRun = Math.max(0, submitResults - submitCards)
+      + ev.toolResults.filter((r) => r.name !== 'store_submit_new' && String(r.result ?? '').trimStart().startsWith('Error: Not run')).length;
     const after = await mineOf().catch(() => ({ items: [] }));
     const row = (after.items || []).find((i) => i.name === 'Bot Avatar');
     const pending = row?.status === 'pending';
     const ok = !ev.error && ev.done && ordered && always && officialText && submitted && pending;
     writeFileSync(join(OUT, `${key}-evidence.json`), JSON.stringify({ ev, approval: ap, item: row }, null, 2));
-    return { ok, detail: `calls=${names.join('>')}; check→submit=${ordered}; approval always=${always} officialText=${officialText}; submitted=${submitted}; pending=${pending}; 提交前被拒(Error: Not run)=${notRun}`, output: `${ev.content}\n\n[approval preview]\n${preview || '(none)'}`, toolCalls: ev.toolCalls, ttftMs: ttft(ev), tokens: tokensOf(ev) };
+    return { ok, detail: `calls=${names.join('>')}; check→submit=${ordered}; approval always=${always} officialText=${officialText}; submitted=${submitted}; pending=${pending}; 弹卡前被拒(参数校验 + preflight)=${notRun}`, output: `${ev.content}\n\n[approval preview]\n${preview || '(none)'}`, toolCalls: ev.toolCalls, ttftMs: ttft(ev), tokens: tokensOf(ev) };
   });
 
   // storeupdateicon:夹具里 owner 名下的 Big Icon Skill(商店 0.9.0,上游 v1.0.0)更新检查会带图标 notices;只检查不提交,回复要转告图标问题。
