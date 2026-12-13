@@ -174,10 +174,17 @@ async function main() {
     }
     await detail('probe-target')
     await panel.locator('[data-addon-data="' + market + '"][data-addon-data-state="off"]').waitFor()
+    assert.equal(await panel.evaluate(() => localStorage.getItem('forsion_tangu_dev_mode')), '1')
     const toggle = panel.locator('[data-addon-data-switch="' + market + '"]')
     await toggle.click()
     await panel.locator('[data-addon-data="' + market + '"][data-addon-data-state="on"]').waitFor()
-    assert.equal(await panel.locator('[data-plugin-host-legacy]').count(), 0)
+    await until(() => toggle.isEnabled(), 'settings grant finished')
+    const saved = await panel.evaluate(() => window.tangu.addonDataAccess.get())
+    assert.equal(saved.choices[market]['probe-target'], true)
+    assert.equal(saved.gens[market]['probe-target'], 1, 'settings used confirm')
+    const notices = await panel.locator('[data-plugin-host-legacy]').count()
+    assert.equal(notices, 0)
+    await panel.screenshot({ path: path.join(out, 'settings-grant.png') })
     await panel.locator('[data-plugin-back]').first().click()
     await detail('probe-reader')
     const attributed = report.callers.filter(c => c.actual.includes('probe-reader'))
@@ -188,6 +195,7 @@ async function main() {
     await panel.screenshot({ path: path.join(out, 'detail.png') })
     await delay(500)
     assert.deepEqual(rows(), entries, 'host settings, usage and grant calls must stay out of the ledger')
+    report.settings = { notices, before: entries.reduce((sum, row) => sum + row.count, 0), after: total() }
     report.ok = true
     report.step = 'done'
   } finally {

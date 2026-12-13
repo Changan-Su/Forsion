@@ -1,3 +1,4 @@
+import type { GrantOperations } from './addonDataAccess'
 import { IPC, type AmadeusApi } from './amadeus/ipc'
 import type { PluginStorageRequest } from './amadeus/pluginStorage'
 
@@ -6,11 +7,18 @@ export const HOST_IPC = {
   usage: 'pluginHost:usage', changed: 'pluginHost:changed',
 } as const
 
-// Grant mutations only. A4 adds one entry per new write here (use null for a batch
-// without a single claimed id). Reads and change notifications stay outside this table.
+// Use the single add-on id, never the account. Multi-add-on imports have no claimed id.
 export const grantWrites = {
   set: { channel: 'addons:dataAccess:set', claimedIndex: 0 },
-} as const satisfies Record<string, { channel: string; claimedIndex: number | null }>
+  confirm: { channel: 'addons:dataAccess:confirm', claimedIndex: 1 },
+  queueSetting: { channel: 'addons:dataAccess:queueSetting', claimedIndex: 1 },
+  annotate: { channel: 'addons:dataAccess:annotate', claimedIndex: 1 },
+  settle: { channel: 'addons:dataAccess:settle', claimedIndex: 1 },
+  retire: { channel: 'addons:dataAccess:retire', claimedIndex: 1 },
+  fill: { channel: 'addons:dataAccess:fill', claimedIndex: 0 },
+  unsubscribed: { channel: 'addons:dataAccess:unsubscribed', claimedIndex: 1 },
+  importLegacy: { channel: 'addons:dataAccess:importLegacy', claimedIndex: null },
+} as const satisfies Record<'set' | Exclude<keyof GrantOperations, 'digest'>, { channel: string; claimedIndex: number | null }>
 export type GrantWrite = keyof typeof grantWrites
 export const storageOperations = [
   'readText', 'readBytes', 'stat', 'remove', 'list', 'write', 'append', 'move',

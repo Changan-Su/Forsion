@@ -696,7 +696,7 @@ async function runC6() {
       await close()
       // ── C6b, device two: lin on a fresh home (nothing remembered here). S9: the account's collection follows, with its
       // "1 new" (kai's "Ledger late"); "Not now" → 0 on the screen and on the server; then (the harness un-sees it again
-      // over the API) "Review" subscribes it alone and sends the whole seen list; unsubscribing from the collection
+      // over the API) "Review" subscribes it alone and marks it seen; unsubscribing from the collection
       // leaves every add-on subscription. An older server: no collection listed here (only device one remembers it). ──
       {
         const homeB = c2Home(stub.url); homes.push(homeB)
@@ -715,7 +715,11 @@ async function runC6() {
           check('device two: "Not now" → 0 here and on the server (newItems)', await waitUntil(async () => (await coll().getAttribute('data-collection-new')) === '0', 10_000) && (await serverNew()) === 0)
           const now = ((await api('lin', 'GET', `/market/collections/${C6.collection}`)).json?.items || []).map((e) => e.addonId)
           const dismissPut = (await writes(app)).filter((w) => w.method === 'PUT' && w.path === `/api/market/collections/${C6.collection}/seen`).map(bodyOf)
-          check('"Not now" sent the whole seen list = everything in the collection now', dismissPut.length === 1 && JSON.stringify(dismissPut[0]?.seen) === JSON.stringify(now), JSON.stringify(dismissPut))
+          const caps = (await api('lin', 'GET', '/market/subscriptions/collections')).json?.caps
+          const delta = Array.isArray(caps) && caps.includes('seen-delta')
+          const expected = delta ? { add: [C6.late] } : { seen: now }
+          check(delta ? '"Not now" adds only the new entry' : '"Not now" sends the whole seen list',
+            JSON.stringify(dismissPut) === JSON.stringify([expected]), JSON.stringify(dismissPut))
           await c6Shot(sp, '13-device2-dismissed')
           // the harness un-sees "Ledger late" (as if it had just been added) to walk "Review" on this device
           check('(harness) un-see "Ledger late" over the API', (await api('lin', 'PUT', `/market/collections/${C6.collection}/seen`, { seen: now.filter((x) => x !== C6.late) })).status === 200)
@@ -727,9 +731,9 @@ async function runC6() {
           check('device two: "Review" lists only the new one', JSON.stringify(await sp.locator('[data-collection-confirm-entry]').evaluateAll((els) => els.map((e) => e.getAttribute('data-collection-confirm-entry')))) === JSON.stringify([C6.late]))
           await sp.locator('[data-collection-confirm-go]').click()
           await waitUntil(async () => await sp.locator('[data-collection-confirm-done]').count() === 1, 120_000)
-          const reviewPut = (await writes(app)).filter((w) => w.method === 'PUT' && w.path === `/api/market/collections/${C6.collection}/seen`).map(bodyOf).at(-1)
-          check('device two: the new one subscribed alone (no one click), installed here, and the seen list sent whole (seen before + it)', (await linSubs()).includes(C6.late) && (await installedHere(B.win)).includes(`market-${C6.late}`)
-            && !(await writes(app)).some((w) => w.method === 'POST' && w.path.endsWith('/subscribe')) && JSON.stringify(reviewPut?.seen) === JSON.stringify(now), JSON.stringify(reviewPut))
+          const reviewPut = (await writes(app)).filter((w) => w.method === 'PUT' && w.path === `/api/market/collections/${C6.collection}/seen`).map(bodyOf).slice(dismissPut.length)
+          check('device two: the new one subscribed alone, installed here and marked seen using ' + (delta ? 'add' : 'seen'), (await linSubs()).includes(C6.late) && (await installedHere(B.win)).includes(`market-${C6.late}`)
+            && !(await writes(app)).some((w) => w.method === 'POST' && w.path.endsWith('/subscribe')) && JSON.stringify(reviewPut) === JSON.stringify([expected]), JSON.stringify(reviewPut))
           await sp.locator('[data-collection-confirm-done]').click()
           check('device two: then nothing new (here and on the server)', await waitUntil(async () => (await coll().getAttribute('data-collection-new')) === '0', 10_000) && (await serverNew()) === 0)
           // unsubscribe from the collection: its add-ons stay subscribed
@@ -1589,10 +1593,10 @@ async function runC3() {
 //   G3 (R2 P1-2) this device has "no"; the account subscribes with no answer → the restore round installs it and the "no"
 //      stays in the file
 //   G4 (R2 P1-4) a collection's one click, the card unticked, and the PUT that carries the choice fails (injected) → next
-//      start the restore round sends it: the account has "no"
+//      start either replays the old cell (S9) or asks for confirmation without inventing an instance (grant-patch)
 //   G6 (R2 P0-4, the collection half) the file keeps "yes" for a collection's add-on and can't be written → the card
-//      unticked, the one click subscribes it, the account gets the "no", it is not installed here and the card says why;
-//      next start (the file writable again) the restore round writes the account's "no" here and installs it
+//      unticked, the one click subscribes it, no grant PUT, it is not installed here and the card says why;
+//      the previous choice stays unchanged on disk
 //   G5 (R3 P1-4) right before the one click GET /market/mine fails (injected) → no POST, the card stays and says why;
 //      once it reads again the one click goes with its skip list
 // G5 runs last: on a build without the fix its one click goes the old way and the run stops there.
@@ -1727,7 +1731,39 @@ async function runF1() {
     check('G4 the account did not get it (the PUT failed)', same((await cell(ids.readerB)) ?? {}, {}), JSON.stringify(await cell(ids.readerB)))
     await close()
     ;({ app, win } = await c2Launch(home, stub.url, logs)); watch(win)
-    check('G4 next start: the account has "no"', await waitUntil(async () => same(await cell(ids.readerB), { [ids.abacus]: false }), 60_000), JSON.stringify(await cell(ids.readerB)))
+    const caps = (await api('lin', 'GET', '/market/subscriptions')).json?.caps
+    const modern = Array.isArray(caps) && caps.includes('grant-patch')
+    if (modern) {
+      await settle(app, win)
+      const slug = M(ids.readerB)
+      const review = () => Object.values(JSON.parse(fs.readFileSync(file(), 'utf8')).records || {}).some((row) => row[slug]?.[P.abacus]?.state === 'review')
+      check('G4 missing instance becomes review after restart without a PUT', review() && !(await subWrites(ids.readerB)).length)
+      await win.evaluate((tab) => window.tangu.openFloatingPanel({ id: 'settings', title: 'Settings', builtin: 'settings', params: { tab, nonce: Date.now() } }), `fplugin:${M(ids.abacus)}`)
+      const selector = `[data-addon-data="${slug}"][data-addon-data-state="review"]`
+      let settings
+      await waitUntil(async () => {
+        for (const w of app.windows()) if (await w.locator(selector).count()) { settings = w; return true }
+        return false
+      }, 20_000)
+      check('G4 Settings has both decisions', !!settings && await settings.locator(selector + ' [data-grant-allow], ' + selector + ' [data-grant-deny]').count() === 2)
+      if (settings) {
+        await settings.locator(selector).scrollIntoViewIfNeeded()
+        await shot(settings, 'g4-review-settings')
+      }
+      sp = await installedTab(app, win)
+      const action = sp.locator(`[data-grant-confirm="${ids.readerB}"]`)
+      await action.waitFor({ timeout: 15_000 })
+      check('G4 subscribed list asks for a decision', await sp.locator(`[data-grant-review="${ids.readerB}"]`).count() === 1)
+      await action.scrollIntoViewIfNeeded()
+      await shot(sp, 'g4-review-list')
+      await action.click()
+      await sp.locator('[data-addon-confirm-go="install"]').click()
+      check('G4 explicit confirmation settles', await waitUntil(async () => !review() && same(await cell(ids.readerB), { [ids.abacus]: false }), 20_000))
+      const body = JSON.parse((await subWrites(ids.readerB))[0]?.body || '{}')
+      check('G4 confirmed against displayed instance', !!body.expect?.subscriptionId && body.ifSubscribed === true && body.dataAccessPatch?.[ids.abacus] === false)
+    } else {
+      check('G4 next start: the account has "no"', await waitUntil(async () => same(await cell(ids.readerB), { [ids.abacus]: false }), 60_000), JSON.stringify(await cell(ids.readerB)))
+    }
     await close()
 
     // ── G6 (R2 P0-4, collection): "yes" kept here for a collection's add-on, the file can't be written ──
@@ -1748,13 +1784,15 @@ async function runF1() {
       await shot(sp, 'g6-collection-not-saved')
       await sp.waitForTimeout(3000)
       check('G6 not installed', !(await installedHere(win)).includes(M(ids.readerD)))
-      check('G6 subscribed, the account has "no"', same(await cell(ids.readerD), { [ids.abacus]: false }), JSON.stringify(await cell(ids.readerD)))
+      check('G6 subscribed, no grant PUT after failed commit', (await subWrites(ids.readerD)).length === 0 && same(await cell(ids.readerD), {}), JSON.stringify(await cell(ids.readerD)))
       check('G6 the file still says "yes" (nothing else wrote it)', same(fileChoices()?.[M(ids.readerD)], { [P.abacus]: true }), JSON.stringify(fileChoices()))
     } finally { require('child_process').execFileSync('chflags', ['nouchg', file()]) }
     await close()
     ;({ app, win } = await c2Launch(home, stub.url, logs)); watch(win)
-    check('G6 next start: restored here', await waitUntil(async () => (await installedHere(win)).includes(M(ids.readerD)), 90_000))
-    check('G6 next start: the account\'s "no" is what this device has', same(fileChoices()?.[M(ids.readerD)], { [P.abacus]: false }), JSON.stringify(fileChoices()))
+    await settle(app, win)
+    check('G6 next start: failed denial requires manual installation', !(await installedHere(win)).includes(M(ids.readerD)) &&
+      await win.evaluate((id) => Object.keys(localStorage).some(k => k.startsWith('forsion.addon.manual-install.') && k.includes(id)), ids.readerD))
+    check('G6 next start: no invented decision', same(fileChoices()?.[M(ids.readerD)], { [P.abacus]: true }), JSON.stringify(fileChoices()))
     await close()
 
     // ── G5 (R3 P1-4): the bit can't be read right before the one click ──
