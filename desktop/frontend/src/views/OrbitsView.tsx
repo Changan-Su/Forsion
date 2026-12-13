@@ -17,7 +17,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { isRosterEngine } from '../tangu/agentEngine'
 import { Archive, ArrowLeft, Blocks, Info, MoreHorizontal, Pencil, Pin, PinOff, Plus, Settings, SquarePen, Trash2, UserPlus, Users, UsersRound, FolderPlus, MessageSquarePlus, Workflow } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
-import { OverlayAt, setActiveSpace, useCommandStore, useListFirst, useNativeChromeExtras, useNativeSheetMenu, useSegDir, useSpaceStore, useSegFlow, useWorkspace, type SheetMenuItem } from '@lcl/engine'
+import { OverlayAt, setActiveSpace, useCommandStore, useListFirst, useNativeChromeExtras, useNativeSheetMenu, useSegDir, useSpaceStore, useSegFlow, useWorkspace, activeMainPanel, type SheetMenuItem } from '@lcl/engine'
 import { CtxMenuButtons } from '../components/CtxMenuButtons'
 import { SidebarPane, SpecialRow, sessionActivityAt } from './chat2/SidebarPane'
 import { SidebarRow } from '../components/SidebarRow'
@@ -49,9 +49,7 @@ import { announceOrbitPins, isOrbitPinned, onOrbitPinsChanged, readOrbitPins, sa
 import { onProjectRelinked } from './chat2/ProjectRelink'
 import './chat2/orbits.css'
 import { homeTarget, useRemoteCapability } from '../services/engine/targets'
-import { openAutomationPage, openCreationsPage } from './tanguPageNav'
-import { useActiveMainType } from './activeMainType'
-import { artificialHostAvailable, automationInTangu } from '../spaceLanding'
+import { artificialHostAvailable, automationInTangu, openAutomationPage, openCreationsPage } from './tanguPageNav'
 import { useBuiltins } from '../builtins'
 import { backToChats, openAgentCreation, openAgentProfile, openAgentsSpace, openPhoneAgentsRoster } from './agentProfileNav'
 import { askString } from '../amadeus/components/askString'
@@ -165,7 +163,7 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
   // 自动化 / 造物入口行(12-12):闸同原来注册那两个 Space 的闸;造物跟着插件页的开关即时出没。
   const automationRow = automationInTangu()
   const creationsRow = useBuiltins((b) => b.enabled.artificial) && artificialHostAvailable()
-  const creationsFront = useActiveMainType(true) === 'artificial'
+  const creationsFront = useWorkspace((w) => w.mainTabs.find((tab) => tab.active)?.type === 'artificial' && (!w.api || ((activeMainPanel(w.api)?.params ?? {}) as { __type?: string }).__type === 'artificial'))
   // 快速查找走宿主注册的命令(核心插件化 2e-5:不直连宿主的 quickFind 模块)
   const openSearch = (): void => useCommandStore.getState().run('quick-find')
   useNativeChromeExtras(phone ? { where: 'list', search: { label: t('orbits.phone.search'), run: openSearch } } : null)

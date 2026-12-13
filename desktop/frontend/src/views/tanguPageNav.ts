@@ -2,6 +2,8 @@
  *  闸不通(这台装的 Unit 没有 Tangu、只有自动化)时退回原来的独立 Space。 */
 import { mainOpensBeside, setActiveSpace, useWorkspace } from '@lcl/engine'
 import { resolveSpaceLanding, type TanguPage } from '../spaceLanding'
+// Tangu 界面(OrbitsView 的入口行)只经这一个宿主模块拿闸和跳转,不再直连 spaceLanding(tangu-boundary 接缝面)。
+export { artificialHostAvailable, automationInTangu } from '../spaceLanding'
 import { useAutomation, type AutomationSel } from '../stores/automationStore'
 import { openAgentsSpace } from './agentProfileNav'
 

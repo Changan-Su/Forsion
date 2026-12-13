@@ -252,6 +252,7 @@
       "desktop/frontend/src/views/inbox/InboxBody.tsx",
       "desktop/frontend/src/views/itemSelect.ts",
       "desktop/frontend/src/views/streamingWrite.ts",
+      "desktop/frontend/src/views/tanguPageNav.ts",
       "desktop/frontend/src/views/wsFileNav.ts",
       "desktop/frontend/src/windowKind.ts",
       "desktop/shared/amadeus/excalidraw/format.ts",
