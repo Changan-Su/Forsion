@@ -227,6 +227,12 @@ const pointsNotices = new Map<string | null, string>()
 const BEIJING = 8 * 3600e3
 const DAY = 86400e3
 
+/** weeklyResetAt 是北京日历日 YYYY-MM-DD:手工拆,不过 new Date(str)(按 UTC 解析,西时区会差一天)。 */
+export function weeklyResetTime(d?: string): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(d || '')
+  return m ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) - BEIJING) : null
+}
+
 /** 托管额度按北京时间 0 点换日。 */
 export const msToDailyReset = (now: number): number => DAY - ((now + BEIJING) % DAY)
 

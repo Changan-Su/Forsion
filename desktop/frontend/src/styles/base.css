@@ -537,6 +537,9 @@ a:hover { color: var(--accent-ink); }
   justify-content: center;
 }
 .ribbon-account .account-avatar { width: 30px; height: 30px; }
+/* 展开卡原先把外沿裁在 30px 内。只放开头像环，名字仍由 account-meta 截断。 */
+.rb > .rb-pinned .account-card:has(.account-week-ring) { overflow: visible; }
+.account-week-ring { position: absolute; inset: -4px; pointer-events: none; }
 /* 账号过期态:紧凑头像加红点角标 + 完整卡副标题转危险色(点击=重新登录)。 */
 .ribbon-account.expired { position: relative; }
 .ribbon-account.expired::after {
