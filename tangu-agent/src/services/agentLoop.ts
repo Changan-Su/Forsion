@@ -5090,11 +5090,12 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // (Codex 09-13 #5);末轮被文本兜底解析出来又因不带 tools 而丢弃的调用同理。改成一句可读的停止说明 + 耗尽提示(下方)。
         const leakedText = looksLikeToolCallText(res.content || '') || !!textCallIssue;
         const droppedCalls = lastIter && !!res.toolCalls?.length;
+        const droppedOnlyTextCalls = droppedCalls && res.toolCalls?.every(isTextFallbackCall);
         // 末轮把调用写成了正文(泄漏 / 被丢弃):这一发整个作废,带「只写纯文字」后缀再做一次收尾(每段一次),
         // 免得用户只看到一句停止说明、没有总结。作废那发:不记步骤(重做复用同一 stepNo,agent_steps 撞号会静默丢后面那步)、
         // 不进上下文、不进终稿、不记思考;它直播出去的字在 done 时被终稿换掉。额度不足 / 作品卡补催那一发不重做;
         // 重做又泄漏 → 落到下面原有的停止说明;重做那发自己没留下散文时,先垫上这发去掉调用后的散文(finalRedoProse)。
-        if (lastIter && (leakedText || droppedCalls) && !finalRedoUsed && consumed?.ok !== false && !creationFollowUpNow) {
+        if (lastIter && (leakedText || droppedOnlyTextCalls) && !finalRedoUsed && consumed?.ok !== false && !creationFollowUpNow) {
           finalRedoUsed = true;
           finalRedoPending = true;
           finalRedoProse = proseWithoutToolCalls(res.content || '');
