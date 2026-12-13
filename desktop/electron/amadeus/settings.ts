@@ -809,8 +809,11 @@ function legacyCutoverQPresent(): boolean {
 function admitLegacyCutoverReservations(out: StoredConfig, file: string): void {
   const reserved = readLegacyCutoverRoots()?.roots.map((r) => r.root) ?? []
   if (!reserved.length) return
+  // Only a missing file counts as empty; any other read / parse failure refuses the write (a failed read is not "no rows").
   let disk: unknown = {}
-  try { disk = JSON.parse(readFileSync(file, 'utf8')) } catch { disk = {} }
+  try { disk = JSON.parse(readFileSync(file, 'utf8')) } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') throw new Error('legacy-cutover-config-unreadable')
+  }
   const existing = new Set(entryRegistrations(disk).map((r) => r.key))
   for (const r of entryRegistrations(out)) {
     if (refusedRegistration(r, existing, reserved)) throw new Error('legacy-cutover-root-reserved')

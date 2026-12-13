@@ -8,10 +8,15 @@ import path from 'node:path'
 import os from 'node:os'
 import { createHash } from 'node:crypto'
 
-const env = vi.hoisted(() => ({ userData: '', account: 'https://cloud.test/api::alice' as string | null }))
+const env = vi.hoisted(() => ({ userData: '', account: 'https://cloud.test/api::alice' as string | null, beforePublish: null as null | (() => Promise<void>) }))
 vi.mock('electron', () => ({ app: { getPath: () => env.userData } }))
 vi.mock('../forsionHome', () => ({ isDevMode: () => false, forsionHomeDir: () => env.userData }))
 vi.mock('../forsionAuth', () => ({ loadTanguCreds: () => ({ cloudUrl: 'https://cloud.test/api', token: '' }) }))
+// Lets a test change the disk between the caller's own read and replaceStored's admission (a concurrent / torn write).
+vi.mock('../syncRootAdmission', async (original) => {
+  const real = await original<typeof import('../syncRootAdmission')>()
+  return { ...real, publishSyncRootConfig: async <T,>(fn: () => Promise<T>): Promise<T> => { const hook = env.beforePublish; env.beforePublish = null; if (hook) await hook(); return real.publishSyncRootConfig(fn) } }
+})
 vi.mock('../../shared/forsionAccount', () => ({ forsionAccountId: () => env.account }))
 
 const A = 'https://cloud.test/api::alice'
@@ -28,6 +33,7 @@ beforeEach(async () => {
   vi.resetModules()
   env.userData = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'settings-legacy-cutover-')))
   env.account = A
+  env.beforePublish = null
   base = path.join(env.userData, 'vaults')
   rootA = path.join(base, 'A')
   other = path.join(base, 'other')
@@ -70,6 +76,16 @@ describe('replaceStored admission against registry Q', () => {
     await s.writeConfig({ entrySync: [entry(other, 2)] }, B)
     expect((await s.readConfig(A)).lastPage).toBe('q.md')
     expect(await roots(B)).toEqual([other])
+  })
+
+  it('a config on disk that cannot be parsed is not read as empty: the write is refused and the file stays as it was', async () => {
+    await s.writeConfig({ entrySync: [entry(other)] }, A)
+    q.reserveLegacyCutoverRoots(TX, [rootA])
+    const torn = '{"entrySync":[{"vaultRoot":'
+    env.beforePublish = () => fs.writeFile(file(), torn) // the caller read a good file; admission now meets half a JSON
+    await expect(s.writeConfig({ lastPage: 'p.md', entrySync: [entry(other)] }, A)).rejects.toThrow('legacy-cutover-config-unreadable')
+    expect(await bytes()).toBe(torn)
+    expect(await tmpLeft()).toEqual([])
   })
 
   it('rows already on disk stay writable: writeSyncOwnershipV2, bump and rewriting the same rows', async () => {
