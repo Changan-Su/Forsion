@@ -4,6 +4,7 @@
  *       用户只看到散文、没有停止说明;act_ui 只执行一次;重做那发不带 tools、只有一条合并后的末轮说明;最后一条 agent_steps 是散文。
  *   (b) 重做又泄漏 → 落到原有的停止说明(中文 / 英文跟用户那句话);重做那发不带 tools,解析出的调用不执行。
  *   (g) 重做又泄漏且自己没写散文 → 垫上第一发去掉调用后的总结,再跟停止说明。
+ *   (h) 重做又泄漏但写了散文 → 保留重做的散文,再跟停止说明。
  *   (c) maxIterations 用尽的收尾轮泄漏 → 重做得散文,耗尽提示照旧。
  *   (d) 正文里解析出来的调用写了本轮没有的工具 / 缺必填参数 → 不执行,走 toolcall_format_recovery 并把原因告诉模型。
  *   (e) 正文解析出来的 run_bash 与原生调用走同一套审批:auto-edit 下发 approval_request,拒绝后命令没跑。
@@ -210,6 +211,24 @@ describe('final turn that writes a tool call as text', () => {
     expect(streamCalls).toBe(3);
     expect(r.statuses.filter((s) => s === 'final_turn_redo')).toHaveLength(1);
     expect(r.done?.content).toBe(`${summary}\n\n${STOP_EN}`);
+  }, 15_000);
+
+  it('(h) redo with its own prose that also leaks keeps the redo prose', async () => {
+    const firstProse = 'FIRST-ATTEMPT-PROSE';
+    const redoProse = 'REDO-PROSE';
+    script = [
+      native([{ id: 'c1', name: 'act_ui', args: {} }]),
+      textReply(dsml('act_ui', { actions: '[{"type":"observe"}]' }, firstProse)),
+      textReply(dsml('act_ui', { actions: '[{"type":"observe"}]' }, redoProse)),
+    ];
+    const r = await runTurn('Submit the form in the app');
+    expect(act).toHaveBeenCalledTimes(1);
+    expect(streamCalls).toBe(3);
+    expect(r.statuses.filter((s) => s === 'final_turn_redo')).toHaveLength(1);
+    expect(r.done?.content).toBe(`${redoProse}\n\n${STOP_EN}`);
+    expect(payloads[1].tools).toBeUndefined();
+    expect(payloads[2].tools).toBeUndefined();
+    expect(r.events.filter((e: any) => e.type === 'tool_call')).toHaveLength(1);
   }, 15_000);
 
   it('(c) redoes a leaked final turn at the iteration limit and keeps the exhaustion notice', async () => {
