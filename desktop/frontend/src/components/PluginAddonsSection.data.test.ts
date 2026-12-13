@@ -29,7 +29,13 @@ let switchOnFeatures: string | null
 let host: HTMLDivElement
 let root: Root
 const tick = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
-const settle = async () => { for (let i = 0; i < 40; i++) { await tick(); if (i >= 3 && !host.querySelector('[data-addon-data-switch]:disabled')) return } }
+// The switch stays disabled through confirm, annotate, dispatch and settlement.
+// A busy CI worker must never turn an unfinished save into a successful wait.
+const settle = () => vi.waitFor(async () => {
+  await tick()
+  if (getOk) expect(host.querySelector('[data-addon-data-switch]:disabled')).toBeNull()
+  else expect(host.querySelector('[data-addon-data-state="unknown"]')).toBeTruthy()
+}, { interval: 10, timeout: 3000 })
 const el = (pkg: string) => document.body.querySelector<HTMLElement>(`[data-addon-data-base="${pkg}"]`)
 const sw = (pkg: string) => el(pkg)!.querySelector<HTMLButtonElement>('[data-addon-data-switch]')!
 
@@ -239,7 +245,12 @@ describe('G-ui: the "Read data" switch when the account is slow or a push fails'
     account = { 'p-aux': true, 'p-tally': true }
     const ok = realFetch()
     cloudFetch.mockImplementation(async (req: Req) => {
-      if (req.method === 'PUT') { account = { ...(req.body as { dataAccess: Record<string, boolean> }).dataAccess }; return { status: 200, json: {} } }
+      if (req.method === 'PUT') {
+        // The full desktop suite can take longer than 40 timer ticks to complete a write.
+        await new Promise((resolve) => setTimeout(resolve, 120))
+        account = { ...(req.body as { dataAccess: Record<string, boolean> }).dataAccess }
+        return { status: 200, json: {} }
+      }
       if (req.path === '/market/subscriptions') return listed()
       return ok(req)
     })
@@ -289,7 +300,8 @@ describe('G-ui: the "Read data" switch when the account is slow or a push fails'
     const slow = new Promise<void>((r) => { release = r })
     ;(window as any).tangu.authStatus = async () => { await slow; return { loggedIn: true, accountId: acct } }
     await mount(['tally'])
-    await act(async () => { sw('tally').click() }); await settle()
+    await act(async () => { sw('tally').click() })
+    expect(sw('tally').disabled).toBe(true)
     expect(choices[ID]).toEqual({ tally: true })
     release(); await settle()
     expect(choices[ID]).toEqual({ tally: false })
