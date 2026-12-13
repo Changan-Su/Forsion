@@ -221,7 +221,32 @@ type JsonSchemaLite = {
   properties?: Record<string, { type?: unknown } | undefined>;
   required?: unknown;
   additionalProperties?: unknown;
+  patternProperties?: Record<string, { type?: unknown } | undefined>;
 };
+
+/** 键名太长就不拿第三方 schema 的 pattern 去试(pattern 来自 MCP 等工具定义,可能回溯爆炸),按放行算。 */
+const PATTERN_KEY_MAX = 256;
+
+/** additionalProperties:false 时,键名命中 patternProperties 里任一 pattern 也算允许。返回命中的子 schema;
+ *  pattern 编译不过 / 键名太长 → 返回 {}(放行、不验类型);都不命中 → null。 */
+function patternPropertyFor(schema: JsonSchemaLite, key: string): { type?: unknown } | null {
+  if (!isPlainObject(schema.patternProperties)) return null;
+  for (const [pattern, sub] of Object.entries(schema.patternProperties)) {
+    if (key.length > PATTERN_KEY_MAX) return {};
+    let re: RegExp;
+    try {
+      re = new RegExp(pattern, 'u');
+    } catch {
+      try {
+        re = new RegExp(pattern);
+      } catch {
+        return {}; // 编译不过的 pattern 不拦
+      }
+    }
+    if (re.test(key)) return isPlainObject(sub) ? sub : {};
+  }
+  return null;
+}
 
 const NUMERIC_STRING = /^\s*-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?\s*$/i;
 
@@ -265,7 +290,7 @@ function matchesType(value: unknown, type: unknown): boolean {
 /**
  * 正文里解析出来的调用能不能执行:返回英文原因(拼进纠错提示给模型看),能执行返回 null。
  * 原生调用由 provider 按本轮 tools 约束;正文里写的调用没有这层,模型可能写出本轮没给的工具(延迟加载 / 被白名单拿掉的)
- * 或残缺参数。名字(原名或 canonical 后)必须在本轮 offeredDefs 里;参数是对象、必填齐、additionalProperties:false 时无多余键、顶层类型对得上。
+ * 或残缺参数。名字(原名或 canonical 后)必须在本轮 offeredDefs 里;参数是对象、必填齐、additionalProperties:false 时无多余键(命中 patternProperties 的不算多余)、顶层类型对得上。
  * 审批不在这里:过了闸的调用与原生调用走同一套审批闸门。
  */
 export function textToolCallIssue(
@@ -293,10 +318,12 @@ export function textToolCallIssue(
       if (!(key in args) || args[key] === undefined) return `The call to "${raw}" is missing the required argument "${key}".`;
     }
     for (const [key, value] of Object.entries(args)) {
-      const prop = props[key];
+      let prop = props[key];
       if (!prop) {
-        if (schema.additionalProperties === false) return `The call to "${raw}" has an unexpected argument "${key}".`;
-        continue;
+        if (schema.additionalProperties !== false) continue;
+        const matched = patternPropertyFor(schema, key);
+        if (!matched) return `The call to "${raw}" has an unexpected argument "${key}".`;
+        prop = matched;
       }
       if (isPlainObject(prop) && !matchesType(value, prop.type)) {
         return `The argument "${key}" for "${raw}" does not match the expected type ${JSON.stringify(prop.type)}.`;

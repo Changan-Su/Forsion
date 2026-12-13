@@ -230,4 +230,20 @@ describe('textToolCallIssue', () => {
     // additionalProperties 没写 false 的不拦多余键
     expect(textToolCallIssue([callOf('act_ui', { actions: [], note: 'x' })], defs)).toBeNull();
   });
+
+  it('honours patternProperties when additionalProperties is false', () => {
+    const mcp = [{ function: { name: 'mcp_tool', parameters: {
+      type: 'object', properties: { id: { type: 'string' } }, additionalProperties: false,
+      patternProperties: { '^arg_': { type: 'string' }, '^n_\\d+$': { type: 'integer' } },
+    } } }];
+    expect(textToolCallIssue([callOf('mcp_tool', { arg_name: 'x' })], mcp)).toBeNull();
+    expect(textToolCallIssue([callOf('mcp_tool', { id: 'a', n_1: '3' })], mcp)).toBeNull();
+    expect(textToolCallIssue([callOf('mcp_tool', { other: 'x' })], mcp)).toMatch(/unexpected argument "other"/);
+    expect(textToolCallIssue([callOf('mcp_tool', { n_1: 'three' })], mcp)).toMatch(/"n_1"/);
+    expect(textToolCallIssue([callOf('mcp_tool', { arg_obj: { a: 1 } })], mcp)).toMatch(/"arg_obj"/);
+    // 编译不过的 pattern 不拦;键名过长不拿第三方 pattern 去试
+    const broken = [{ function: { name: 'b', parameters: { type: 'object', additionalProperties: false, patternProperties: { '([': {} } } } }];
+    expect(textToolCallIssue([callOf('b', { anything: 1 })], broken)).toBeNull();
+    expect(textToolCallIssue([callOf('mcp_tool', { ['z'.repeat(300)]: 'x' })], mcp)).toBeNull();
+  });
 });
