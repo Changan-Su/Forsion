@@ -33,10 +33,11 @@ if (sessionStorage.getItem('forsion.hostProbe') !== '1' || new URLSearchParams(l
 const results = window.__hostChecks = []
 async function run(stage) {
   try {
+    const settle = p => p.then(v => v, e => { results.push({ stage, part: true, error: String(e && e.message || e).slice(0, 200) }); throw e })
     const [peek, read, grant] = await Promise.all([
-      window.amadeusLocal.peekPluginData('probe-target', 'probe-reader'),
-      window.amadeusLocal.pluginStorage({ id: 'probe-target', op: 'readText', path: 'fixture.txt' }),
-      window.tangu.addonDataAccess.set('probe-reader', { 'probe-target': true })
+      settle(window.amadeusLocal.peekPluginData('probe-target', 'probe-reader')),
+      settle(window.amadeusLocal.pluginStorage({ id: 'probe-target', op: 'readText', path: 'fixture.txt' })),
+      settle(window.tangu.addonDataAccess.set('probe-reader', { 'probe-target': true }))
     ])
     await ctx.storage.write('own.txt', stage)
     const own = await ctx.storage.readText('own.txt')
@@ -45,7 +46,7 @@ async function run(stage) {
       grant: grant?.ok === true && grant.choices?.['probe-reader']?.['probe-target'] === true,
       own: own === stage && ctx.host?.data.storage === ctx.storage
     })
-  } catch { results.push({ stage, failed: true }) }
+  } catch (e) { results.push({ stage, failed: true, error: String(e && e.message || e).slice(0, 200) }) }
 }
 const button = document.createElement('button')
 button.id = 'host-probe-button'
@@ -123,9 +124,9 @@ async function main() {
     for (const stage of ['setup', 'button']) {
       report.step = stage
       if (stage === 'button') await win.locator('#host-probe-button').dispatchEvent('click')
-      await win.waitForFunction(name => window.__hostChecks?.some(r => r.stage === name), stage)
-      const check = await win.evaluate(name => window.__hostChecks.find(r => r.stage === name), stage)
-      report.checks.push(check)
+      await win.waitForFunction(name => window.__hostChecks?.some(r => r.stage === name && !r.part), stage)
+      const check = await win.evaluate(name => window.__hostChecks.find(r => r.stage === name && !r.part), stage)
+      report.checks.push(...await win.evaluate(name => window.__hostChecks.filter(r => r.stage === name && r.part), stage), check)
       assert.deepEqual(check, { stage, peek: true, read: true, grant: true, own: true })
       await until(() => total() >= (stage === 'setup' ? 3 : 6), 'legacy writes')
     }
