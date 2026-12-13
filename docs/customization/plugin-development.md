@@ -48,7 +48,7 @@ ctx.listCapabilities?.includes('tree' | 'items' | 'rename')
 
 引擎插件的工具用 `capabilities.approval` 声明动手前要不要问用户。不写 = 只读,不问;`'edit'`(2026-11-26 起)= 与改文件同一档,只在「询问我批准」时问,「替我批准」和完全放行直接做,给只改插件自己那份数据、参数里不带路径的写工具用(存稿、出图这类),旧引擎不认得,当不写处理(不问),所以先判 `ctx.toolCapabilities?.approvalEdit`,没有就声明 `'command'`,免得在旧引擎的「询问我批准」下不问就写;`'command'` = 与跑命令同一档,「询问我批准」和「替我批准」时每次问,用户点过「总允许」或开了完全放行就不再问;`'always'` = 每次调用都由用户本人在卡上确认 —— 完全通行、「总允许」、用户写的放行规则都跳不过,聊天会话与云端会话照样弹卡,自动化、Muse 后台和远程会话里直接被拒。花掉用户的东西、替用户对外发出内容这类动作用 `'always'`;读和写拆成两个工具名,只给写的那个声明。卡上显示的是这次调用的参数,所以一次调用只做一件事。
 
-只给官方插件的三样(2026-10-27 起):`ctx.cloud`(以用户的 Forsion 账号请求云端,只放商店「我的条目」与提交更新两个接口)、工具的 `capabilities.approvalPreview`(插件自己写审批卡上的文案)、以及进聊天(Chat)会话的工具面。官方 = 插件在 Forsion 签名的捆绑包里(包根 `SIGNATURE` 用引擎内置的公钥验过,插件的清单和入口都签在里面)。第三方插件拿到的 `ctx.cloud` 是 `undefined`,写了 `approvalPreview` 也被忽略(卡上照旧是这次调用的参数),工具也不进聊天会话。
+只给官方插件的四样(2026-10-27 起):`ctx.cloud`(以用户的 Forsion 账号请求云端,只放商店「我的条目」、提交更新与首次上架提交(`POST /api/market/submit`,可带 `?dryRun=1`)三个接口,其余回 403 `path_not_allowed`;首次上架那个可以改用 `multipart: { fields, file? }` 上传安装包,与 `body` 二选一,上限 50 MB)、工具的 `capabilities.approvalPreview`(插件自己写审批卡上的文案)、工具的 `capabilities.preflight`(弹卡前先检查参数,返回非空字符串就不弹卡,这串字直接作为错误结果回给模型;抛错或返回非字符串照常弹卡)、以及进聊天(Chat)会话的工具面。官方 = 插件在 Forsion 签名的捆绑包里(包根 `SIGNATURE` 用引擎内置的公钥验过,插件的清单和入口都签在里面)。第三方插件拿到的 `ctx.cloud` 是 `undefined`,写了 `approvalPreview` / `preflight` 也被忽略(卡上照旧是这次调用的参数,照常弹卡),工具也不进聊天会话。
 
 引擎插件的工具可以在执行时调用 `ctx.presentDesk`,把自己的视图摆上 Agent Desk,和模型调 `desk_present` 效果一样,但不依赖模型记得去调。每轮只摆一次,用 `ctx.runId` 记(没有时用 `ctx.sessionId`);视图不带 `name` 时宿主用注册时的视图标题。没有 Desk 的环境里 `presentDesk` 不存在,所以用可选链。用户关掉 Desk 后,到下一条用户消息之前不会再弹出来。
 

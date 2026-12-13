@@ -32,3 +32,16 @@ it('restart hold: refuses before any run row exists, and a refused operation clo
  expect(vi.mocked(updateRunStatus).mock.calls).toEqual([[runId,'failed',{error:'Engine is restarting'}]]);
  expect(m.exec).not.toHaveBeenCalled();
 });
+
+it('invalid-argument gate rejection returns the reason and records a failure, not a user decline',async()=>{
+ const {updateRunStatus}=await import('../services/runStore.js');
+ vi.mocked(updateRunStatus).mockClear();
+ m.decision={action:'approve',argsOverride:{id:'B'}};m.gate={action:'reject',rejectReason:'Missing required argument "id".',invalidArgs:true};
+ const r=await callPluginExternalTool('u','test_exposed',{id:'A'},new AbortController().signal);
+ expect(r).toEqual({isError:true,result:'Missing required argument "id".'});
+ expect(m.exec).not.toHaveBeenCalled();
+ const calls=vi.mocked(updateRunStatus).mock.calls;
+ expect(calls.at(-1)?.[1]).toBe('failed');
+ expect(String((calls.at(-1)?.[2] as any)?.error)).toMatch(/Invalid arguments/);
+ expect(JSON.stringify(calls)).not.toMatch(/declined/);
+});

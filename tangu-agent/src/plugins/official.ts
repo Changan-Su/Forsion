@@ -1,9 +1,11 @@
 /**
  * 「官方」引擎插件:捆绑包根的 SIGNATURE 用引擎里钉死的公钥(./officialKeys.ts,按捆绑包 manifest.json 的 id 取)验得过,
- * 且这个引擎插件的 tangu-plugin.json 与入口文件都被签进去、磁盘上 sha256 一致。只有官方插件拿得到三扇门:
- *   ① ctx.cloud(以用户的 Forsion 账号请求云端;路径白名单见 cloudPathAllowed);
+ * 且这个引擎插件的 tangu-plugin.json 与入口文件都被签进去、磁盘上 sha256 一致。只有官方插件拿得到四扇门:
+ *   ① ctx.cloud(以用户的 Forsion 账号请求云端;路径白名单见 cloudPathAllowed,含首次上架 POST /api/market/submit[?dryRun=1];
+ *      multipart 上传只对 submit,与 body 互斥,文件 ≤ 50 MB,见 createOfficialCloud);
  *   ② 工具 capabilities.approvalPreview(插件自己写审批卡文案;见 toolRegistry.declaredApprovalPreview);
- *   ③ chat 预设的工具面(只认 PRESET_TABLE.chat.toolFace.officialPlugin 里点名的工具)。
+ *   ③ chat 预设的工具面(只认 PRESET_TABLE.chat.toolFace.officialPlugin 里点名的工具);
+ *   ④ 工具 capabilities.preflight(审批前自拦;见 toolRegistry.declaredPreflight)。
  * 第三方插件拿到的是 undefined / 被忽略,与今天逐字节一致。
  *
  * 判定在每次激活时现做(bootstrap.startEntry,首次 import 之前):升级 / 重扫换了代码就重新核。
@@ -21,7 +23,8 @@
 import { createHash, createPublicKey, verify as verifySignature } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import type { CloudAccountBrain, CloudResponse } from '../seams/cloudBrain.js';
+import type { CloudAccountBrain, CloudMultipart, CloudResponse } from '../seams/cloudBrain.js';
+import { copyCloudMultipart } from '../seams/cloudBrain.js';
 import { deps } from '../seams/runtime.js';
 import { OFFICIAL_BUNDLE_KEYS } from './officialKeys.js';
 import type { DiscoveredPlugin } from './loader.js';
@@ -136,6 +139,7 @@ export async function isOfficialEnginePlugin(d: DiscoveredPlugin, keys: Readonly
 // 按签名捆绑包分配账号接口。新增路由须核对服务端权限,并在此精确匹配。
 const MINE_PATH = '/api/market/mine';
 const UPDATE_PATH = /^\/api\/market\/mine\/[A-Za-z0-9_-]{1,128}\/update$/;
+const SUBMIT_PATH = '/api/market/submit';
 
 /** ctx.cloud 的路径闸:按原串精确匹配(不解码、不规整),通过的就是原样发出去的那串。 */
 export function cloudPathAllowed(rawPath: unknown, method: unknown, bundleId = 'forsion-extend'): boolean {
@@ -146,7 +150,7 @@ export function cloudPathAllowed(rawPath: unknown, method: unknown, bundleId = '
   const pathname = q < 0 ? rawPath : rawPath.slice(0, q);
   const query = q < 0 ? null : rawPath.slice(q + 1);
   if (method === 'GET') return pathname === MINE_PATH && query === null;
-  if (method === 'POST') return UPDATE_PATH.test(pathname) && (query === null || query === 'dryRun=1');
+  if (method === 'POST') return (UPDATE_PATH.test(pathname) || pathname === SUBMIT_PATH) && (query === null || query === 'dryRun=1');
   return false;
 }
 
@@ -159,6 +163,15 @@ export function createOfficialCloud(live: () => boolean, bundleId = 'forsion-ext
       const method = req?.method ?? 'GET';
       const p = req?.path;
       if (!cloudPathAllowed(p, method, bundleId)) return { status: 403, error: 'path_not_allowed' };
+      let multipart: CloudMultipart | undefined;
+      if (req.multipart !== undefined) {
+        if (req.body !== undefined) return { status: 0, error: 'body_and_multipart' };
+        const pathname = (p as string).split('?')[0];
+        if (method !== 'POST' || pathname !== SUBMIT_PATH) return { status: 0, error: 'multipart_not_allowed' };
+        const copied = copyCloudMultipart(req.multipart);
+        if (!copied.ok) return { status: 0, error: copied.error };
+        multipart = copied.value;
+      }
       if (!live()) return { status: 0, error: 'plugin_disabled' };
       let cloud: CloudAccountBrain | undefined;
       try { cloud = deps().brain?.cloud; } catch { cloud = undefined; }
@@ -169,7 +182,7 @@ export function createOfficialCloud(live: () => boolean, bundleId = 'forsion-ext
         const r = await cloud.request({
           path: p as string,
           method,
-          ...(method === 'POST' && req.body !== undefined ? { body: req.body } : {}),
+          ...(multipart ? { multipart } : method === 'POST' && req.body !== undefined ? { body: req.body } : {}),
           ...(Number.isFinite(timeout) && timeout > 0 ? { timeoutMs: Math.min(timeout, MAX_TIMEOUT_MS) } : {}),
           ...(req.signal ? { signal: req.signal } : {}),
         });

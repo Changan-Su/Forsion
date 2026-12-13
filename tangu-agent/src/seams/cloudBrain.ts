@@ -514,9 +514,40 @@ export interface CloudRequest {
   path: string;
   method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
   body?: unknown;
+  /** multipart/form-data 上传;只对 POST /api/market/submit,与 body 互斥,文件 ≤ CLOUD_MULTIPART_MAX_BYTES。 */
+  multipart?: CloudMultipart;
   /** 缺省 15s。 */
   timeoutMs?: number;
   signal?: AbortSignal;
+}
+/** 一次 multipart 上传:fields 逐个作为文本字段,file 作为文件字段(type 缺省 application/zip)。 */
+export interface CloudMultipart {
+  fields: Record<string, string>;
+  file?: { field: string; name: string; data: Uint8Array; type?: string };
+}
+export const CLOUD_MULTIPART_MAX_BYTES = 50 * 1024 * 1024;
+/** 校验并拷贝一份 multipart(字段值必须是字符串,文件 data 是 Uint8Array 且不超上限);返回的是新对象,data 也拷贝。 */
+export function copyCloudMultipart(m: unknown): { ok: true; value: CloudMultipart } | { ok: false; error: 'invalid_multipart' | 'file_too_large' } {
+  const bad = { ok: false as const, error: 'invalid_multipart' as const };
+  if (!m || typeof m !== 'object' || Array.isArray(m)) return bad;
+  const src = m as { fields?: unknown; file?: unknown };
+  if (!src.fields || typeof src.fields !== 'object' || Array.isArray(src.fields)) return bad;
+  const fields: Record<string, string> = Object.create(null);
+  for (const [k, v] of Object.entries(src.fields as Record<string, unknown>)) {
+    if (!k || typeof v !== 'string') return bad;
+    fields[k] = v;
+  }
+  const value: CloudMultipart = { fields: { ...fields } };
+  if (src.file !== undefined) {
+    const f = src.file as { field?: unknown; name?: unknown; data?: unknown; type?: unknown } | null;
+    if (!f || typeof f !== 'object') return bad;
+    if (typeof f.field !== 'string' || !f.field || typeof f.name !== 'string' || !f.name) return bad;
+    if (!(f.data instanceof Uint8Array)) return bad;
+    if (f.type !== undefined && typeof f.type !== 'string') return bad;
+    if (f.data.byteLength > CLOUD_MULTIPART_MAX_BYTES) return { ok: false, error: 'file_too_large' };
+    value.file = { field: f.field, name: f.name, data: new Uint8Array(f.data), ...(f.type ? { type: f.type } : {}) };
+  }
+  return { ok: true, value };
 }
 /** status 0 = 没发出去或没收到(error 写原因);401 + error:'not_signed_in' = 本机没有云端凭据,请求根本没发。json 解不出给 null。 */
 export interface CloudResponse { status: number; json?: any; error?: string }

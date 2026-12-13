@@ -31,7 +31,8 @@ import { WRITE_TOOLS, writeTargetsOf } from '../tools/writeTargets.js';
 import type { ToolCall } from '../core/types.js';
 import { runHooks } from '../hooks/index.js';
 import { currentAgentSlug } from '../seams/runContext.js';
-import { canonicalToolName, declaredApproval, declaredApprovalPreview, toolNameSpellings } from '../tools/toolRegistry.js';
+import { canonicalToolName, declaredApproval, declaredApprovalPreview, declaredPreflight, declaredToolSchemas, toolNameSpellings } from '../tools/toolRegistry.js';
+import { invalidArgsMessage, parseArgsForPreflight } from './approvalArgs.js';
 import { SITE_GRANT_ACTIONS, USER_BROWSER_ACTIONS, userBrowserActionGated, userBrowserSite } from '../tools/builtin/browserTools.js';
 import { grantSite, isSiteGranted } from './browserSiteGrants.js';
 import { getRawSection } from '../core/config.js';
@@ -79,6 +80,9 @@ export interface ApprovalDecision {
   action: ApprovalAction;
   /** Set only when the user approves an interactive card. */
   userConfirmed?: true;
+  /** 插件参数校验没过(缺必填参数 / 顶层类型明显错 / 官方插件 preflight 回了错误):拒绝来自引擎,
+   *  rejectReason 是给模型的 `Error: Not run — …`。调用方据此别记成「用户拒绝」。 */
+  invalidArgs?: true;
   /** 用户在审批时修改了参数（如改 bash 命令）：用这份覆盖原 call 的 arguments 执行。 */
   argsOverride?: Record<string, any>;
   /** 拒绝原因（仅规则自动拒绝时有）：让模型与用户都看得见是**哪条规则**挡的，否则无从调起。 */
@@ -1380,6 +1384,22 @@ export async function gateToolCall(
   if (permV.block) return { action: 'reject', rejectReason: 'Denied by a PermissionRequest hook.' };
   // hook 的 allow 对远程污点 run 同样不越过上限档(C3):上限档本身要问的,hook 也不代答;block 照常生效。
   if (permV.allow && !protectedAsk && !alwaysAsk && !(cap && (await capWouldAsk(call, cap, escCtx, remote)))) return { action: 'approve' };
+  // 弹卡前和改参重闸都校验插件参数,错误直接回模型。没人能答的 run 走下面的无人值守拒绝。
+  if (!(ctx.unattended && !ctx.approvalDeferral)) {
+    const schemas = declaredToolSchemas(name, ctx.profile, profileOrUndefined());
+    const invalid = schemas && invalidArgsMessage(name, call.function.arguments, schemas);
+    if (invalid) return { action: 'reject', rejectReason: invalid, invalidArgs: true };
+    const preflight = declaredPreflight(name, ctx.profile, profileOrUndefined());
+    const pfArgs = preflight ? parseArgsForPreflight(call.function.arguments) : null;
+    if (preflight && pfArgs) {
+      let msg: unknown;
+      try { msg = preflight(pfArgs); } catch { msg = undefined; }
+      if (typeof msg === 'string' && msg.trim()) {
+        return { action: 'reject', rejectReason: /^Error:/.test(msg) ? msg : `Error: ${msg}`, invalidArgs: true };
+      }
+    }
+  }
+
   // 改参重闸:「这个档位下这个工具要不要问」刚在审批卡上被答过(批准者就是在那张卡上改的参数),不问第二遍 ——
   // 否则桌面 / TUI 改完 bash 命令还得再批一次。越界写与 custom ask 规则看的是**参数**,照新参数重问(上面的 deny 规则与 hook 也已按新参数判过)。
   if (editedOnCard && !escalate && !forceAsk && !protectedAsk) return { action: 'approve' };

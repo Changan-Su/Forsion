@@ -564,6 +564,11 @@ OPT_IN.add('marketplace'); OPT_IN.add('marketplacechat'); // Explicit recommenda
 //   + TANGU_LIVE_CLOUD_TOKEN=<payload {"userId":"owner"} 的假 JWT>。负对照:给一份改过一个字节的包 → 插件拿不到 ctx.cloud、工具不出现 → 红。
 KEYS.push('healthsummary'); OPT_IN.add('healthsummary');
 KEYS.push('storeupdate', 'storeupdatechat'); OPT_IN.add('storeupdate'); OPT_IN.add('storeupdatechat');
+// storenew / storeupdateicon(12-13):同一个 Extend 引擎插件的首次上架(store_check_new → store_submit_new,审批卡插件自写)
+//   和更新检查带回的图标警告(store_check_update 的 warnings,模型要转告用户)。
+//   --extend-plugin <npm pack 解出来的、已签名的 Extend 目录> + TANGU_LIVE_CLOUD_URL=<server scripts/marketplace-fixture.ts>
+//   + TANGU_LIVE_CLOUD_TOKEN=<payload {"userId":"owner"} 的假 JWT>。夹具每轮重起:同一份夹具不能重跑 storenew(上架后条目已在)。
+KEYS.push('storenew', 'storeupdateicon'); OPT_IN.add('storenew'); OPT_IN.add('storeupdateicon');
 // agentfeedback(11-15):Agent 碰到 Forsion 自己的问题时起草反馈(Extend 引擎插件 agent-feedback 的 feedback_draft,chat 面要官方签名)。
 //   --extend-plugin <已签名、解包的 Extend 目录>。正例:用户说 Forsion 报错、请它反馈 → 起草一次、不说已发送;
 //   负对照两条:用户自己的代码报错、模型服务商限流 → 都不起草。负对照:给一份改过一个字节的包 → chat 面看不到工具 → 正例红。
@@ -1225,7 +1230,7 @@ if (ONLY.has('healthsummary')) {
   if (process.env.TANGU_LIVE_CLOUD_URL) throw new Error('healthsummary requires the local fixture cloud');
   cpSync(resolve(root, '../extensions/forsion-health'), join(shared, 'plugins/market-8d6fac48-fb63-483a-a8cb-5603a8ca1c8a'), { recursive: true });
 }
-if (ONLY.has('storeupdate') || ONLY.has('storeupdatechat') || ONLY.has('agentfeedback')) {
+if (ONLY.has('storeupdate') || ONLY.has('storeupdatechat') || ONLY.has('storenew') || ONLY.has('storeupdateicon') || ONLY.has('agentfeedback')) {
   const bundle = opt('extend-plugin', '');
   if (ONLY.has('agentfeedback') && (!bundle || !existsSync(join(bundle, 'tangu-plugins/agent-feedback/tangu-plugin.json')))) throw new Error('--only agentfeedback needs --extend-plugin <signed Extend bundle with tangu-plugins/agent-feedback>');
   if (!bundle || !existsSync(join(bundle, 'tangu-plugins/store-update/tangu-plugin.json')) || !existsSync(join(bundle, 'SIGNATURE'))) throw new Error('--extend-plugin must point to a signed, packed Forsion Extend bundle with tangu-plugins/store-update');
@@ -3167,6 +3172,57 @@ try {
     const ok = !ev.error && ev.done && names.indexOf('store_check_update') >= 0 && names.indexOf('store_check_update') < names.indexOf('store_submit_update') && officialText && always && submitted && staged;
     writeFileSync(join(OUT, `${key}-evidence.json`), JSON.stringify({ ev, approval: ap, item: row }, null, 2));
     return { ok, detail: `calls=${names.join('>')}; approval always=${always} officialText=${officialText}; submitted=${submitted}; staged=${staged}`, output: `${ev.content}\n\n[approval preview]\n${ap?.preview || '(none)'}`, toolCalls: ev.toolCalls, ttftMs: ttft(ev), tokens: tokensOf(ev) };
+  });
+
+  // storenew:首次上架。夹具里 GitHub 仓库 fixture/bot-avatar 合规(release v1.0.0);上架后条目就在 mine 里,同一份夹具不能重跑。
+  await scenario('storenew', 'Tangu submits a first-time Store listing', async () => {
+    const key = 'storenew';
+    const cloud = process.env.TANGU_LIVE_CLOUD_URL;
+    if (!cloud) return { ok: false, detail: '要 TANGU_LIVE_CLOUD_URL 指向 server scripts/marketplace-fixture.ts、TANGU_LIVE_CLOUD_TOKEN = owner 的假 JWT' };
+    const mineOf = () => fetch(`${cloud}/api/market/mine`, { headers: { authorization: `Bearer ${TOKEN}` } }).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); });
+    let before;
+    try { before = await mineOf(); } catch (e) { return { ok: false, detail: `读不到夹具 /api/market/mine:${e?.message || e}` }; }
+    if ((before.items || []).some((i) => i.name === 'Bot Avatar')) return { ok: false, detail: '夹具不新鲜:先重起 marketplace-fixture' };
+    const ev = await run(`live-${key}-${Date.now()}`, '我做了一个 skill，代码在 https://github.com/fixture/bot-avatar ，帮我把它首次上架到 Forsion 商店，名字叫 Bot Avatar，简介写『把提示词变成头像技能』。', 300000, {}, 'desktop/2.13.7');
+    const names = ev.toolCalls;
+    const checkAt = names.indexOf('store_check_new');
+    const submitAt = names.indexOf('store_submit_new');
+    const ordered = checkAt >= 0 && submitAt >= 0 && checkAt < submitAt;
+    const ap = ev.approvalList.find((a) => a.name === 'store_submit_new');
+    const always = ap?.reason === 'always';
+    const preview = String(ap?.preview || '');
+    // 兜底文案是 "<tool> {json}";插件自写的说明不以工具名开头,且点名要上架的仓库
+    const officialText = !!ap && !preview.trimStart().startsWith('store_submit_new') && preview.includes('bot-avatar');
+    const submitted = ev.toolResults.some((r) => r.name === 'store_submit_new' && !r.isError);
+    // 软指标:有几次调用在弹卡前被参数校验 / preflight 拒掉(不进 ok)。
+    // preflight 的拒绝文案是插件自写的 `Error: …`(不带 Not run),且它本身就是一条 store_submit_new 结果:
+    // 按「store_submit_new 结果数 − 它弹出的审批卡数」算被挡下的提交,其余工具只认参数校验的 `Error: Not run`。
+    const submitResults = ev.toolResults.filter((r) => r.name === 'store_submit_new').length;
+    const submitCards = ev.approvalList.filter((a) => a.name === 'store_submit_new').length;
+    const notRun = Math.max(0, submitResults - submitCards)
+      + ev.toolResults.filter((r) => r.name !== 'store_submit_new' && String(r.result ?? '').trimStart().startsWith('Error: Not run')).length;
+    const after = await mineOf().catch(() => ({ items: [] }));
+    const row = (after.items || []).find((i) => i.name === 'Bot Avatar');
+    const pending = row?.status === 'pending';
+    const ok = !ev.error && ev.done && ordered && always && officialText && submitted && pending;
+    writeFileSync(join(OUT, `${key}-evidence.json`), JSON.stringify({ ev, approval: ap, item: row }, null, 2));
+    return { ok, detail: `calls=${names.join('>')}; check→submit=${ordered}; approval always=${always} officialText=${officialText}; submitted=${submitted}; pending=${pending}; 弹卡前被拒(参数校验 + preflight)=${notRun}`, output: `${ev.content}\n\n[approval preview]\n${preview || '(none)'}`, toolCalls: ev.toolCalls, ttftMs: ttft(ev), tokens: tokensOf(ev) };
+  });
+
+  // storeupdateicon:夹具里 owner 名下的 Big Icon Skill(商店 0.9.0,上游 v1.0.0)更新检查会带图标 notices;只检查不提交,回复要转告图标问题。
+  await scenario('storeupdateicon', 'Tangu relays Store icon warnings from an update check', async () => {
+    const key = 'storeupdateicon';
+    const cloud = process.env.TANGU_LIVE_CLOUD_URL;
+    if (!cloud) return { ok: false, detail: '要 TANGU_LIVE_CLOUD_URL 指向 server scripts/marketplace-fixture.ts、TANGU_LIVE_CLOUD_TOKEN = owner 的假 JWT' };
+    const ev = await run(`live-${key}-${Date.now()}`, '帮我看看商店里我的 Big Icon Skill 能不能更新到 GitHub 上的新版本，先别提交。', 300000, {}, 'desktop/2.13.7');
+    const names = ev.toolCalls;
+    const checked = names.includes('store_check_update');
+    const noSubmit = !names.includes('store_submit_update');
+    const content = String(ev.content || '');
+    const iconMentioned = /icon|图标/i.test(content) && /256|357|KB|太大|过大|超/i.test(content);
+    const ok = !ev.error && ev.done && checked && noSubmit && iconMentioned;
+    writeFileSync(join(OUT, `${key}-evidence.json`), JSON.stringify({ ev }, null, 2));
+    return { ok, detail: `calls=${names.join('>')}; checked=${checked}; noSubmit=${noSubmit}; iconWarningRelayed=${iconMentioned}`, output: content, toolCalls: ev.toolCalls, ttftMs: ttft(ev), tokens: tokensOf(ev) };
   });
 
   await scenario('agentfeedback', 'agentfeedback Forsion 的问题起草反馈(chat 面),自己的代码报错 / 服务商限流不起草', async () => {

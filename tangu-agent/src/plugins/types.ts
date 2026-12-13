@@ -18,7 +18,7 @@ import type { PluginMeta } from './registry.js';
 import type * as PluginStore from './settingsStore.js';
 import type { AppProfile } from '../seams/appProfile.js';
 import type { HostServices } from '../seams/hostServices.js';
-import type { CloudBrainServices } from '../seams/cloudBrain.js';
+import type { CloudBrainServices, CloudMultipart } from '../seams/cloudBrain.js';
 import type { BillingServices } from '../seams/billing.js';
 import type { createTanguModule } from '../index.js';
 import type { createHttpBrain } from '../adapters/standalone/httpBrain.js';
@@ -115,6 +115,8 @@ export interface PluginCloudRequest {
   path: string;
   method?: 'GET' | 'POST';
   body?: unknown;
+  /** multipart/form-data 上传:只对 `POST /api/market/submit`,与 body 互斥,文件 ≤ 50 MB。 */
+  multipart?: CloudMultipart;
   /** 缺省 15s,上限 120s。 */
   timeoutMs?: number;
   signal?: AbortSignal;
