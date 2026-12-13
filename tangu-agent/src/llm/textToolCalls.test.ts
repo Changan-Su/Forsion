@@ -146,6 +146,21 @@ describe('parseTextToolCalls — DSML wrappers', () => {
     expect(looksLikeToolCallText('DSML is a markup language; it calls things.')).toBe(false);
   });
 
+  it('treats only the fullwidth-bar DSML tag as a wrapper, not prose that mentions DSML calls', () => {
+    for (const prose of ['<note about DSML calls>', 'Example: <DSML function_calls>', '</ DSML tool_calls>', '<|DSML|function_calls>']) {
+      expect(looksLikeToolCallText(prose), prose).toBe(false);
+    }
+    // 旁边有真调用时也原样留下(带 function_calls / tool_calls 字样的另归游离标记清理管,不在这里断言)
+    for (const prose of ['<note about DSML calls>', '<|DSML| calls>']) {
+      const r = parseTextToolCalls(`Intro ${prose}\n<invoke name="f"><parameter name="a">1</parameter></invoke>`);
+      expect(r.toolCalls).toHaveLength(1);
+      expect(r.cleaned, prose).toContain(prose);
+    }
+    for (const tag of ['<｜DSML｜function_calls>', '</｜DSML｜function_calls>', '<｜｜DSML｜｜ calls>', '<｜DSML｜tool_calls >']) {
+      expect(looksLikeToolCallText(`Summary. ${tag}`), tag).toBe(true);
+    }
+  });
+
   it('stays fast on a long DSML-ish string near the size limit', () => {
     const big = '<' + 'DSML'.repeat(49_000) + ' calls';
     const many = '<DSML calls '.repeat(16_000);
