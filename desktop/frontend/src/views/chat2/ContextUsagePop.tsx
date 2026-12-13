@@ -13,7 +13,7 @@ import { registerMessages, useI18n } from '../../i18n'
 import { useApp } from '../../stores/appStore'
 import { TierBadge } from '../../components/TierBadge'
 import { formatDateTime } from '../../format/time'
-import { msToDailyReset, pointsReadToken, publishAccountQuota, reconcilePointsRead, remainingPercent, subscribeAccountQuota, type AccountQuotaView } from '../../services/accountQuota'
+import { msToDailyReset, weeklyResetTime, pointsReadToken, publishAccountQuota, reconcilePointsRead, remainingPercent, subscribeAccountQuota, type AccountQuotaView } from '../../services/accountQuota'
 import '../../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
 
 registerMessages({
@@ -89,13 +89,7 @@ export function ctxSegments(used: number, info: CtxInfo | null, t: (k: string, v
   return [messages, tools, ...groups].filter((s) => s.tokens > 0)
 }
 
-const BEIJING = 8 * 3600e3
-export { msToDailyReset } from '../../services/accountQuota'
-/** weeklyResetAt 是北京日历日 YYYY-MM-DD:手工拆,不过 new Date(str)(按 UTC 解析,西时区会差一天)。 */
-export function weeklyResetTime(d?: string): Date | null {
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(d || '')
-  return m ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) - BEIJING) : null
-}
+export { msToDailyReset, weeklyResetTime } from '../../services/accountQuota'
 
 interface Props {
   open: boolean

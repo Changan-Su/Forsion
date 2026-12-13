@@ -5,10 +5,11 @@
  * 换号(resetAccountQuotaScope)→ 清成 null 并按新账号重读;旧账号的回包晚到丢掉(倍率上限别把 A 的带给 B)。
  */
 import { useEffect, useState } from 'react'
-import { accountQuotaEpoch, subscribeAccountQuota, subscribeAccountQuotaScope, type AccountQuotaView } from './accountQuota'
+import { weeklyResetTime, accountQuotaEpoch, subscribeAccountQuota, subscribeAccountQuotaScope, type AccountQuotaView } from './accountQuota'
 
-export function useAccountQuota(enabled = true): AccountQuotaView | null {
+export function useAccountQuota(enabled = true, refreshOnWeeklyReset = false): AccountQuotaView | null {
   const [quota, setQuota] = useState<AccountQuotaView | null>(null)
+  const [cycle, setCycle] = useState(0)
   const [scope, setScope] = useState(accountQuotaEpoch)
   useEffect(() => subscribeAccountQuotaScope(() => setScope(accountQuotaEpoch())), [])
   useEffect(() => {
@@ -23,7 +24,17 @@ export function useAccountQuota(enabled = true): AccountQuotaView | null {
       if (alive && !pushed && epoch === accountQuotaEpoch() && r?.status === 200 && r.json) setQuota(r.json)
     }).catch(() => {})
     return () => { alive = false; off() }
-  }, [enabled, scope])
+  }, [enabled, scope, cycle])
+  // 常驻头像可能跨周不卸载。到期只重读一次，旧窗口回包不能触发循环。
+  const reset = refreshOnWeeklyReset ? weeklyResetTime(quota?.weeklyResetAt)?.getTime() : undefined
+  useEffect(() => {
+    if (!enabled || !reset) return
+    const wait = reset - Date.now()
+    if (wait <= 0 || wait > 2147483000) return
+    const timer = window.setTimeout(() => setCycle((n) => n + 1), wait + 500)
+    return () => window.clearTimeout(timer)
+  }, [enabled, reset])
+  if (refreshOnWeeklyReset && (!enabled || (reset != null && reset <= Date.now()))) return null
   return quota
 }
 
