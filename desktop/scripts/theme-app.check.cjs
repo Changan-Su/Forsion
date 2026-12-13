@@ -57,6 +57,7 @@ async function main() {
       await skipOnboarding(main, 1200)
       await main.waitForFunction((lang) => document.documentElement.dataset.theme === lang, item.lang, { timeout: 20000 })
       await main.locator('.shell').waitFor({ timeout: 20000 })
+      await main.locator('#tangu-splash').waitFor({ state: 'detached', timeout: 20000 })
       if (item.lang !== 'soft') {
         const panel = main.locator('.dv-render-overlay[data-lcl-loc="main"][data-lcl-visible="true"]').first()
         await panel.waitFor({ timeout: 20000 })
@@ -75,6 +76,8 @@ async function main() {
         return {
           lang: root.dataset.theme,
           mode: root.dataset.mode,
+          skin: root.dataset.skin,
+          bg: root.dataset.bg,
           radius: css.getPropertyValue('--radius-md').trim(),
           shellPad: getComputedStyle(shell).paddingTop,
           ribbonRadius: ribbon ? getComputedStyle(ribbon).borderTopLeftRadius : '',
@@ -83,6 +86,8 @@ async function main() {
         }
       })
       check(`${item.name} theme CSS loaded`, actual.cssEnabled && actual.lang === item.lang && actual.radius === item.radius, actual)
+      check(`${item.name} mode and palette`, actual.mode === item.mode &&
+        actual.skin === (item.palette || 'coral') && actual.bg === (item.palette || 'teal'), actual)
       check(`${item.name} no page overflow`, actual.overflowX <= 1, actual)
       if (item.lang === 'soft') check(`${item.name} floating shell geometry`, actual.shellPad === '8px' && actual.ribbonRadius === '18px', actual)
       await main.screenshot({ path: path.join(shots, `${item.name}.png`) })

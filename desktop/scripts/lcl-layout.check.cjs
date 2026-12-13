@@ -164,6 +164,17 @@ async function run(){
     assert(lines.every(l=>l.bg===CLEAR)&&Object.entries(need).every(([k,n])=>lines.filter(l=>l.kind===k).length>=n),
       'Genesis 2.0 hides idle dividers: '+label,lines)
   }
+  await page.setViewportSize({width:1920,height:900})
+  await settle()
+  for (const theme of ['lovable','genesis-2']) {
+    await frame(theme,'on')
+    const drag = await dragSide('left',32)
+    const delta = drag.after[drag.id].w - drag.before[drag.id].w
+    assert(Math.abs(delta-32)<=1, theme+' responds to a real sidebar drag', {delta})
+    await dragSide('left',-32)
+    await page.mouse.move(10,10)
+  }
+  await page.setViewportSize({width:1440,height:900})
   await g2('left open',{between:1})
   await page.emulateMedia({reducedMotion:'reduce'});await sample(false)
   assert(!(await state()).groups.find(g=>g.loc==='left').visible,'reduced motion reaches collapsed state')
