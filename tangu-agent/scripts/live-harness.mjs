@@ -417,6 +417,7 @@ KEYS.push('musetodo'); OPT_IN.add('musetodo'); // --only musetodo:Muse 提待办
 KEYS.push('museinbox'); OPT_IN.add('museinbox'); // --only museinbox:卜算子收件箱按信去重(12-06,scripts/lib/muse-inbox-live.mjs);新 home 单独跑
 KEYS.push('solodispatch'); OPT_IN.add('solodispatch');
 KEYS.push('supersocial'); OPT_IN.add('supersocial');
+KEYS.push('superpost'); OPT_IN.add('superpost');
 KEYS.push('superagent'); OPT_IN.add('superagent');
 KEYS.push('musecache'); OPT_IN.add('musecache'); // --only musecache:两小时心跳之间续两次缓存，读同一周期的 usage
 KEYS.push('musewakenow'); OPT_IN.add('musewakenow'); // --only musewakenow:面板「叫醒」(11-08)—— 时段外、心跳没到点,点一下就起一轮完整的周期
@@ -1225,6 +1226,11 @@ const desktopCfg = join(OUT, 'userData', 'tangu-desktop-config.json');
 mkdirSync(dirname(OUT), { recursive: true });
 try { mkdirSync(OUT); } catch (e) { console.error(e?.code === 'EEXIST' ? `产物目录已存在:${OUT}(旧 state.db/旧 MEMORY 会污染结论,换一个或删掉)` : String(e?.message || e)); process.exit(2); }
 mkdirSync(home, { recursive: true }); mkdirSync(workspace, { recursive: true });
+if (ONLY.has('superpost')) {
+  const bundle = resolve(opt('plugin-src', resolve(root, '../extensions/forsion-luoshu')));
+  if (!existsSync(join(bundle, 'tangu-plugins/luoshu/store.mjs'))) throw Error('Provide Luoshu with --plugin-src');
+  cpSync(bundle, join(shared,'plugins/forsion-luoshu'), { recursive:true });
+}
 const BLUEBIRD_SRC = ONLY.has('bluebird') ? resolve(opt('plugin-src', '')) : null;
 if (BLUEBIRD_SRC) {
   if (!existsSync(join(BLUEBIRD_SRC, 'harness/live-check.mjs'))) throw new Error('--plugin-src must point to the Bluebird bundle');
@@ -7175,7 +7181,7 @@ Then reply with only the command output.`,
     const kids = (await api('/agent/sessions?limit=500')).sessions.filter(x=>x.parent_session_id===session.id);
     const report = kids.length && await until(async()=> {
       const rows = (await api('/agent/sessions/'+session.id+'/messages?limit=100')).messages;
-      return rows.some(x=>String(x.content).includes('child_sessions_update') && String(x.content).includes('LENS-92'));
+      return rows.some(x=>String(x.content).startsWith('<child_sessions_update>') && /status="finished">[^<]*LENS-92[^<]*(阶段|摄影)/.test(String(x.content)));
     },120000);
     return {ok:kids.length===1 && !!report, detail:'children '+kids.length+', report '+!!report+', tools '+ev.toolArgs?.map(x=>x.name).join(',')};
   });
@@ -7196,6 +7202,25 @@ Then reply with only the command output.`,
     } finally {
       await set('aria',{enabled:false,life:before.life,socialShare:before.socialShare});
       await set('recita',{enabled:false});
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})});
+    }
+  });
+  await scenario('superpost', 'Super Agent 双开关自动发帖', async () => {
+    const feed = body => api('/extensions/forsion-luoshu/luoshu/feed',{method:'POST',body:JSON.stringify(body)});
+    const prefs = patch => api('/agent/special/super',{method:'POST',body:JSON.stringify({slug:'aria',patch})});
+    const muse = (await api('/agent/special/config')).config.muse;
+    try {
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:false}})});
+      await feed({op:'state',field:'settings',value:{interests:'',proactive:false,superPosts:true}});
+      await prefs({enabled:true,model:MODEL,share:true,autoShare:true});
+      const post = await until(async()=> {
+        const list = await feed({op:'list'});
+        const author = list.people.find(p=>p.key==='agent:aria')?.uid;
+        return author && list.posts.length===1 && list.posts[0].author===author;
+      },90000);
+      return {ok:!!post,detail:'one local post as Aria: '+!!post};
+    } finally {
+      await prefs({enabled:false});
       await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})});
     }
   });

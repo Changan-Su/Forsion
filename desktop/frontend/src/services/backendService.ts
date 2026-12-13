@@ -2070,7 +2070,7 @@ export async function fetchProjectIcon(t: EngineTarget, ref: { sessionId: string
 }
 
 export interface SuperSettings {
-  enabled:boolean; model:string; focus:string; autonomy:string; pace:number; social:boolean; share:boolean
+  enabled:boolean; model:string; focus:string; autonomy:string; pace:number; social:boolean; share:boolean; autoShare:boolean
   total:number; hours:number; cap:number; life:number; socialShare:number; spent:number
   interest:string; plan:string; next:number; impressions:Record<string,string>
   entries:Array<{id:string; from:string; to:string[]; text:string; at:number; kind:string}>

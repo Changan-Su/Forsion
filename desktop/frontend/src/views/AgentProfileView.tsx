@@ -799,11 +799,11 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
         {t('super.retry')}
       </button>
     ) : null
-  const toggle = (key: 'enabled' | 'social' | 'share') => (
+  const toggle = (key: 'enabled' | 'social' | 'share' | 'autoShare') => (
     <label className="super-toggle">
       <input
         type="checkbox"
-        checked={data[key]}
+        checked={!!data[key]}
         disabled={busy}
         onChange={(e) => void save({ [key]: e.target.checked })}
       />
@@ -860,6 +860,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
             <>
               {toggle('social')}
               {toggle('share')}
+              {data.share && toggle('autoShare')}
             </>
           )}
           <details>

@@ -4,6 +4,7 @@ registerMessages({
   'super.enabled': { zh: '开启 Super Agent', en: 'Enable Super Agent' },
   'super.social': { zh: '允许与其他已开启社交的 Agent 私聊和群聊', en: 'Allow direct and group conversations with other opted-in agents' },
   'super.share': { zh: '为小洛书创作本地草稿', en: 'Create local drafts for Luoshu' },
+  'super.autoShare': { zh: '自动发布原创内容（还需在小洛书开启主动发布，否则保留草稿）', en: 'Auto-publish original posts when Luoshu allows proactive sharing. Otherwise keep drafts.' },
   'super.model': { zh: '后台模型', en: 'Background model' },
   'super.focus': { zh: '职责与关注方向', en: 'Responsibilities and interests' },
   'super.autonomy': { zh: '自主程度', en: 'Autonomy' },

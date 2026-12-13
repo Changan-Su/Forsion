@@ -183,6 +183,12 @@ router.post('/agent/special/config', authMiddleware, async (req: AuthRequest, re
     // 旧自定义 muse prompt 必须在保存前捕获:保存落盘的是 normalize 后的段(已不含 prompt 键)。
     const legacy = legacyMusePrompt();
     const config = saveSpecialAgentsConfig(patch);
+    if (patch.muse?.enabled!==undefined || patch.muse?.modelId!==undefined) {
+      const {state}=await import('../services/superAgent.js');
+      if(state().profiles.muse) state(s=>{
+        if (s.profiles.muse) Object.assign(s.profiles.muse,{enabled:config.muse.enabled,model:config.muse.modelId});
+      });
+    }
     if (!config.muse.enabled || !config.muse.cacheKeepalive || !config.muse.heartbeatMinutes ||
         patch.muse?.modelId !== undefined || patch.memory?.remember !== undefined) clearMuseCache();
     // 刚启用 Muse → 立即播种其系统 agent 文件夹(名册马上可见)并催一次巡检,免得等满一个周期。
@@ -496,7 +502,7 @@ router.post('/agent/special/super', authMiddleware, async (req: AuthRequest, res
   if (parseRemoteOrigin(req.headers)) return void res.sendStatus(403);
   try {
     const { slug, patch, approve } = req.body;
-    const { snapshot, state, updatePreferences, valid } = await import('../services/superAgent.js');
+    const { snapshot, state, updatePreferences, valid, bindIdentity } = await import('../services/superAgent.js');
     if (!valid(slug) || !(await (await import('../agents/agentRegistry.js')).getAgent(slug)))
       return void res.sendStatus(400);
     if (typeof approve === 'string' && !patch) {
@@ -507,9 +513,10 @@ router.post('/agent/special/super', authMiddleware, async (req: AuthRequest, res
     const { total, ...prefs } = patch;
     if (total !== undefined && (!Number.isInteger(total) || total < 0 || total > 100000000))
       return void res.sendStatus(400);
-    const next = state((s) =>
-      updatePreferences(s, slug, slug === 'muse' ? { enabled: cfg.enabled, model: cfg.modelId, ...prefs } : prefs),
-    );
+    const next = state((s) => {
+      bindIdentity(s,slug);
+      updatePreferences(s, slug, slug === 'muse' ? { enabled: cfg.enabled, model: cfg.modelId, ...prefs } : prefs);
+    });
     const p = next.profiles[slug];
     if (slug === 'muse' || total !== undefined)
       saveSpecialAgentsConfig({
