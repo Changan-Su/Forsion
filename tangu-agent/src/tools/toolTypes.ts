@@ -345,6 +345,10 @@ export interface ToolCapabilities {
    *  其余工具(含第三方插件)一律忽略,卡上照旧是整份参数。返回值过同一道 previewText;抛错或不是字符串 → 退回整份参数。
    *  内置工具有自己的预览分支,这里覆盖不了它们。 */
   approvalPreview?: (args: any) => string;
+  /** 审批前自检(同步,收到本次调用解析后的参数)。**只对官方插件的工具生效**(与 approvalPreview 同一判定):
+   *  返回非空字符串 = 参数不对,不弹审批卡,这句作为错误结果回给模型(没以 `Error:` 开头宿主补上);
+   *  返回 null / undefined / 空串 = 通过;抛错或返回非字符串 = 当作通过(照常弹卡)。只在要弹卡的调用上跑。 */
+  preflight?: (args: any) => string | null | undefined;
 }
 
 export interface ToolImpl {

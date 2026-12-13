@@ -554,6 +554,40 @@ export function declaredApprovalPreview(name: string, ...profiles: Array<Pick<Ap
   return found;
 }
 
+/** 插件自己写的审批前自检(capabilities.preflight)。判定与 declaredApprovalPreview 逐行一致:只认官方插件,
+ *  同名工具只要有一份来自非官方 provider 就不给。 */
+export function declaredPreflight(name: string, ...profiles: Array<Pick<AppProfile, 'toolLoadout'> | undefined>): ((args: any) => string | null | undefined) | undefined {
+  let found: ((args: any) => string | null | undefined) | undefined;
+  for (const p of [...providers, ...profiles.flatMap((pr) => pr?.toolLoadout?.providers ?? [])]) {
+    for (const t of providerTools(p)) {
+      if (t.name !== name) continue;
+      if (p.origin !== 'plugin' || p.official !== true || !providers.includes(p)) return undefined;
+      if (typeof t.capabilities?.preflight === 'function') found = t.capabilities.preflight;
+    }
+  }
+  return found;
+}
+
+/**
+ * 审批前参数校验用:同名工具每一份 definition.function.parameters(全局 provider + 各 profile 的 app provider)。
+ * 任一份带 definitionFor(按 ctx 变形的定义,静态那份不代表模型实际看到的)或 parameters 不是对象 → null(跳过校验);
+ * 一份都没有(MCP、未知工具)→ null。
+ */
+export function declaredToolSchemas(name: string, ...profiles: Array<Pick<AppProfile, 'toolLoadout'> | undefined>): Array<Record<string, any>> | null {
+  const out: Array<Record<string, any>> = [];
+  for (const p of [...providers, ...profiles.flatMap((pr) => pr?.toolLoadout?.providers ?? [])]) {
+    for (const t of providerTools(p)) {
+      if (t.name !== name) continue;
+      const impl = t as Partial<ToolImpl>;
+      if (typeof impl.definitionFor === 'function') return null;
+      const params = (impl.definition as any)?.function?.parameters;
+      if (!params || typeof params !== 'object' || Array.isArray(params)) return null;
+      out.push(params);
+    }
+  }
+  return out.length ? out : null;
+}
+
 /** 工具自声明的自动化可用性(capabilities.automationSafe)。与 declaredApproval 同款遍历语义。 */
 export function declaredAutomationSafe(name: string): boolean {
   let found = false;
