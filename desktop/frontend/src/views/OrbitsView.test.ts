@@ -14,6 +14,11 @@ import { TANGU_SLICE } from '../tangu/store/tanguSlice'
 import { backToChats, openAgentsSpace, trackChatActivations } from './agentProfileNav'
 import { WorkspaceView } from './WorkspaceView'
 import { showDetails } from '../stores/detailsSubject'
+import { registerOperationsViews } from '../features/operations'
+import { installArtificialViews } from '../builtins/artificial'
+import { useBuiltins } from '../builtins'
+import { usePluginStore } from '../amadeus/plugins/pluginStore'
+import { AUTOMATION_WORKSPACE_MODE } from './workspaceMode'
 
 vi.mock('@lcl/engine/workspaceStore', async () => import('@lcl/engine/singleColumnStore'))
 vi.mock('./AgentStandIns', () => ({ useStandInsByBody: () => new Map(), StandInRosterRows: () => null }))
@@ -38,7 +43,11 @@ beforeAll(() => {
   installTanguSlice(TANGU_SLICE)
   registerTanguViews()
   // Keep the actual navigation contracts. The main editors would also mount the backend and streaming UI.
-  for (const type of ['chat', 'agent-profile']) registerView({ ...getView(type)!, factory: () => null })
+  registerOperationsViews()
+  installArtificialViews()
+  for (const type of ['chat', 'agent-profile', 'automation-detail', 'artificial']) registerView({ ...getView(type)!, factory: () => null })
+  // The real rule list polls the backend; the drill tests install a fake one with the same id.
+  usePluginStore.setState((s) => ({ listSources: s.listSources.filter((o) => o.pluginId !== 'automation') }))
 })
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -61,6 +70,7 @@ afterEach(async () => {
   detach = undefined
   setLocaleGlobal('zh')
   vi.unstubAllGlobals()
+  usePluginStore.setState((s) => ({ listSources: s.listSources.filter((o) => o.pluginId !== 'automation') }))
 })
 
 async function renderSidebar(phone = false, mode = 'orbits') {
@@ -205,4 +215,88 @@ it('returns to the last surviving chat on the single-column shell', () => {
   } finally {
     stop()
   }
+})
+
+// Automation and Creations folded into Tangu (12-12): two entry rows under Agents, behind the host gates.
+const automationEntry = '[data-act="automation"]'
+const automationBack = '[data-act="automation-back"]'
+const creationsEntry = '[data-act="artificial"]'
+const headActs = () => [...host.querySelectorAll('.t2o-head [data-act]')].map((el) => el.getAttribute('data-act'))
+function gatesOn() {
+  vi.stubGlobal('tangu', { backendStatus: async () => ({ ok: true }), productsList: async () => [] })
+  // enabled is computed when the store is created; toggle() would also install Spaces.
+  useBuiltins.setState((s) => ({ enabled: { ...s.enabled, artificial: true } }))
+  usePluginStore.setState((s) => ({ listSources: [...s.listSources, { pluginId: 'automation', item: {
+    id: 'rules', title: 'Rules', items: () => [], subscribe: () => () => {}, open() {},
+  } }] }))
+}
+
+it('lists new chat, Agents, Automation and Creations in order only while their gates are open', async () => {
+  await renderSidebar()
+  expect(headActs()).toEqual(['new-chat', 'agents'])
+  await act(async () => root.unmount())
+  root = createRoot(host)
+  useWorkspace.setState({ mainLeaves: [], leftLeaves: [], rightLeaves: [], activeMainId: null })
+  gatesOn()
+  await renderSidebar()
+  expect(headActs()).toEqual(['new-chat', 'agents', 'automation', 'artificial'])
+  expect(find(automationEntry)?.textContent).toBe(translate('space.automation'))
+  expect(find(creationsEntry)?.textContent).toBe(translate('space.artificial'))
+})
+
+it('drills the left column into Automation, goes back to the chat and leaves the tab, and closes back to the sessions', async () => {
+  gatesOn()
+  await renderSidebar()
+  expect(getView('automation-detail')?.workspaceSource).toBe(AUTOMATION_WORKSPACE_MODE)
+  await click(automationEntry)
+  const page = () => ws().mainLeaves.filter((leaf) => leaf.type === 'automation-detail')
+  expect(page()).toHaveLength(1)
+  expect(ws().getActiveLeaf()?.type).toBe('automation-detail')
+  expect(find(automationBack)).toBeTruthy()
+  expect(find(automationEntry)).toBeNull()
+  expect(find(entry)).toBeNull()
+  expect(ws().leftLeaves.map((l) => l.type)).toEqual(['workspace'])
+  await click(automationBack)
+  expect(ws().getActiveLeaf()?.type).toBe('chat')
+  expect(page()).toHaveLength(1)
+  expect(find(automationBack)).toBeNull()
+  expect(find(automationEntry)).toBeTruthy()
+  await click(automationEntry)
+  expect(page()).toHaveLength(1)
+  expect(find(automationBack)).toBeTruthy()
+  await act(async () => ws().closeLeaf(page()[0].id))
+  expect(find(automationBack)).toBeNull()
+  expect(find(automationEntry)).toBeTruthy()
+  expect(ws().leftLeaves[0].params.mode).toBe('orbits')
+})
+
+// S1 is a direct chat with a local Writer (its orbit row stands for it); S2 is a plain chat shown as a session row.
+it.each([
+  ['agent orbit', 'S1', '.t2o-row'],
+  ['session', 'S2', '.t2s-srow'],
+])('highlights only the Creations row while its tab is in front, then restores the %s highlight', async (_, activeId, rowSel) => {
+  gatesOn()
+  const now = Date.now()
+  const session = (id: string, title: string) => ({ id, title, created_at: now, updated_at: now, model_id: '', summary: '', projectless: true })
+  useApp.setState({
+    agentDefs: useApp.getState().agentDefs.map((a) => a.slug === 'writer' ? { ...a, libraryDir: '/agents/writer' } : a),
+    sessions: [session('S1', 'Writer chat'), session('S2', 'Plain chat')] as unknown as ReturnType<typeof useApp.getState>['sessions'],
+    activeId,
+    configBySession: { S1: { soloAgentSlug: 'writer' } } as unknown as ReturnType<typeof useApp.getState>['configBySession'],
+  })
+  await renderSidebar()
+  const activeRows = () => [...host.querySelectorAll<HTMLElement>('.active')]
+  const rowActive = () => activeRows().some((el) => el.matches(rowSel) && !!el.textContent?.includes(activeId === 'S1' ? 'Writer' : 'Plain chat'))
+  // Positive control: before Creations, the selected chat's row is highlighted.
+  expect(rowActive()).toBe(true)
+  expect(find(creationsEntry + '.active')).toBeNull()
+  const chat = ws().getActiveLeaf()!.id
+  await click(creationsEntry)
+  expect(ws().getActiveLeaf()?.type).toBe('artificial')
+  expect(activeRows()).toEqual([find(creationsEntry)])
+  expect(useApp.getState().activeId).toBe(activeId)
+  expect(find('.agents-roster')).toBeNull()
+  await act(async () => ws().activateLeaf(chat))
+  expect(find(creationsEntry + '.active')).toBeNull()
+  expect(rowActive()).toBe(true)
 })
