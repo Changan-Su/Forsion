@@ -115,6 +115,19 @@ describe('built-in roster and non-destructive upgrades', () => {
     expect(existsSync(join(home, 'agents', 'recita', '.avatar-removed'))).toBe(false);
   });
 
+  it('leaves a blank avatar on existing agents, including Muse on installations that did not record deletion', async () => {
+    await registry.listAgents();
+    for (const slug of ['xyra', 'aria', 'recita', 'muse']) {
+      const config = join(home, 'agents', slug, 'config.toml');
+      writeFileSync(config, readFileSync(config, 'utf8').replace(/^avatar = .*\n/m, ''));
+    }
+    await restart();
+    for (const slug of ['xyra', 'aria', 'recita', 'muse']) {
+      expect((await registry.getAgent(slug))?.avatar).toBeUndefined();
+      expect(await registry.readAgentAvatar(slug)).toBeNull();
+    }
+  });
+
   it('preserves an existing user agent using a new built-in slug and user ordering', async () => {
     const dir = join(home, 'agents', 'aria');
     mkdirSync(dir, { recursive: true });
