@@ -1,3 +1,4 @@
+import { sanitizeComputerUseOutcome, type ComputerUseOutcomeReceipt } from './computerUseOutcome.js';
 import { canonicalFuturePath, pathWithin } from '../sandbox/hostSandboxProtection.js';
 import { amadeusCutoverToolError, prepareAmadeusTool, scopeAmadeusWork } from './amadeusWorkContext.js';
 import { shellActivatesMacApp } from './macAppActivation.js';
@@ -450,7 +451,11 @@ export function toolOriginOf(name: string, ctx: ToolContext): ToolOrigin {
   const origins = new Map<string, 'plugin' | 'core'>();
   const owners = new Map<string, ToolPluginOwner>();
   if (!resolveTools(currentProfile(ctx), ctx, origins, owners).has(canonical)) return { source: 'plugin' };
-  if (origins.get(canonical) === 'plugin') return pluginOrigin(owners.get(canonical));
+  return resolvedOriginOf(canonical, origins.get(canonical), owners.get(canonical));
+}
+
+function resolvedOriginOf(canonical: string, source: 'plugin' | 'core' | undefined, owner: ToolPluginOwner | undefined): ToolOrigin {
+  if (source === 'plugin') return pluginOrigin(owner);
   // builtin 只认全局注册的核心 provider(引擎自己的代码);profile 注入的 app 工具等一律当 plugin
   const core = listToolProviders().some((p) => {
     if (p.origin === 'plugin') return false;
@@ -547,7 +552,12 @@ export async function executeTool(call: ToolCall, ctx: ToolContext): Promise<Too
     markAccountUsageDirty(id);
   }
 
-  const available = resolveTools(currentProfile(ctx), ctx);
+  // A nested invocation cannot inherit another call's reporter.
+  if (ctx.reportComputerUseOutcome) ctx = { ...ctx, reportComputerUseOutcome: undefined };
+  const trackOrigin = name === 'act_ui';
+  const owners = trackOrigin ? new Map<string, ToolPluginOwner>() : undefined;
+  const origins = trackOrigin ? new Map<string, 'plugin' | 'core'>() : undefined;
+  const available = resolveTools(currentProfile(ctx), ctx, origins, owners);
   const impl: ToolDef | undefined = available.get(name);
   const redirect = macAppShellRoute(call, ctx, available);
   if (redirect) return { toolCallId: call.id, name, isError: true, result: redirect };
@@ -574,7 +584,21 @@ export async function executeTool(call: ToolCall, ctx: ToolContext): Promise<Too
         }
       },
     }, impl);
-    const scopedCtx: ToolContext = WEB_SOURCE_TOOLS.has(name) ? { ...boundCtx, noteWebSources: (s) => { webSources = s; } } : boundCtx;
+    const owner = owners?.get(name);
+    const resolvedToolOrigin = trackOrigin ? resolvedOriginOf(name, origins?.get(name), owner) : undefined;
+    const computerUseOwner = owner?.registered && owner.ownerPlugin === 'computer-use' ? owner : undefined;
+    let reportedOutcome: ComputerUseOutcomeReceipt | undefined;
+    let reportOpen = false;
+    const reportComputerUseOutcome = (receipt: unknown): void => {
+      if (reportOpen && !boundCtx.signal?.aborted && !reportedOutcome) reportedOutcome = sanitizeComputerUseOutcome(receipt);
+    };
+    const scopedCtx: ToolContext = computerUseOwner ? { ...boundCtx, reportComputerUseOutcome }
+      : WEB_SOURCE_TOOLS.has(name) ? { ...boundCtx, noteWebSources: (s) => { webSources = s; } } : boundCtx;
+    const executionMetadata = (other?: ToolResult['metadata']): Pick<ToolResult, 'metadata' | 'resolvedToolOrigin'> => {
+      const metadata = computerUseOwner && reportedOutcome && !scopedCtx.signal?.aborted && !ctx.userTurnSignal?.aborted
+        ? { ...other, computerUse: reportedOutcome } : other;
+      return { ...(metadata ? { metadata } : {}), ...(resolvedToolOrigin ? { resolvedToolOrigin } : {}) };
+    };
     // ⚠️「拍 pre-image → 执行 → 取写后指纹 / 撤销」必须整段在**同一把写锁**里(codex 2026-08-17 P1)。
     // 原来快照在锁外拍:两个子代理/会话同时写同一个文件时,双方都会在任一方进锁之前拍完快照 ——
     // 后写的那个拍到的是**前写者改动之前**的字节,回退它就把前者的改动一起抹掉。
@@ -597,7 +621,11 @@ export async function executeTool(call: ToolCall, ctx: ToolContext): Promise<Too
         undoSnapshot = undo;
         try {
           scopedCtx.signal?.throwIfAborted();
-          const execute = async () => String(await impl.execute(args, scopedCtx));
+          const execute = async () => {
+            reportOpen = true;
+            try { return String(await impl.execute(args, scopedCtx)); }
+            finally { reportOpen = false; }
+          };
           const out = changesWork ? await ctx.amadeusWork!.track(execute,
             name === 'run_bash' ? undefined : writeTargetsOf(canonicalCall).map(target => path.resolve(ctx.cwd || process.cwd(), target)),
             result => !shellExitFailed && !result.startsWith('Error:'))
@@ -619,19 +647,19 @@ export async function executeTool(call: ToolCall, ctx: ToolContext): Promise<Too
       const isError = text.startsWith('Error:');
       if (!isError && name === 'amadeus_write_note') ctx.amadeusWork?.noteSaved();
       // 来源只随成功结果走(metadata 落库、发事件,不进模型那份文字)
-      return { toolCallId: call.id, name, result: text, isError, ...(credentialReadDenied
-        ? { metadata: { credentialReadDenied: true } }
-        : !isError && webSources?.length ? { metadata: { sources: webSources } } : {}) };
+      return { toolCallId: call.id, name, result: text, isError, ...executionMetadata(credentialReadDenied
+        ? { credentialReadDenied: true }
+        : !isError && webSources?.length ? { sources: webSources } : undefined) };
     } catch (e: any) {
       if (e instanceof DockerCleanupError) throw e;
       if (undoSnapshot) await (undoSnapshot as () => Promise<void>)();
       if (scopedCtx.signal?.aborted && !ctx.signal?.aborted) {
-        return { toolCallId: call.id, name, result: `Error: tool timed out after ${caps.defaultTimeoutMs}ms. If you retry, narrow the operation (smaller file / shorter command) or split it into steps.`, isError: true };
+        return { toolCallId: call.id, name, result: `Error: tool timed out after ${caps.defaultTimeoutMs}ms. If you retry, narrow the operation (smaller file / shorter command) or split it into steps.`, isError: true, ...executionMetadata() };
       }
       if (isComputerUseTool(impl) && e?.code === 'computer_use_recovery_exhausted') {
-        return { toolCallId: call.id, name, result: `Error: ${e.message}`, isError: true, metadata: { computerUseRecoveryExhausted: true } };
+        return { toolCallId: call.id, name, result: `Error: ${e.message}`, isError: true, ...executionMetadata({ computerUseRecoveryExhausted: true }) };
       }
-      return { toolCallId: call.id, name, result: `Error: ${e?.message || e}`, isError: true };
+      return { toolCallId: call.id, name, result: `Error: ${e?.message || e}`, isError: true, ...executionMetadata() };
     } finally {
       cleanup();
     }
@@ -640,13 +668,14 @@ export async function executeTool(call: ToolCall, ctx: ToolContext): Promise<Too
   const externalOk = presetOf(ctx.preset).externalTools && !isHostSandboxRestricted(ctx) && !isMultiAccount(); // 与 getToolDefinitions 同判
   const custom = externalOk ? ctx.customTools?.get(name) : undefined;
   if (custom && usableToolDefinition(custom.definition, 'custom', custom.name)) {
+    const origin = trackOrigin ? { resolvedToolOrigin: { source: 'plugin' as const } } : {};
     try {
       const result = await executeCustomTool(custom, args, ctx);
       const isError = typeof result === 'string' && result.startsWith('Error:');
-      return { toolCallId: call.id, name, result: String(result), isError };
+      return { toolCallId: call.id, name, result: String(result), isError, ...origin };
     } catch (e: any) {
       if (e instanceof DockerCleanupError) throw e;
-      return { toolCallId: call.id, name, result: `Error: ${e?.message || e}`, isError: true };
+      return { toolCallId: call.id, name, result: `Error: ${e?.message || e}`, isError: true, ...origin };
     }
   }
 
@@ -655,7 +684,7 @@ export async function executeTool(call: ToolCall, ctx: ToolContext): Promise<Too
   const mcpTool = externalOk ? ctx.mcpTools?.get(name) : undefined;
   if (mcpTool && usableToolDefinition(mcpTool.definition, `mcp:${mcpTool.serverName}`, mcpTool.name) && deps().mcp) {
     const r = await deps().mcp!.callTool(mcpTool, args, ctx.signal);
-    return { toolCallId: call.id, name, result: mcpResultForModel(r, mcpTool, ctx.collectImage), isError: r.isError };
+    return { toolCallId: call.id, name, result: mcpResultForModel(r, mcpTool, ctx.collectImage), isError: r.isError, ...(trackOrigin ? { resolvedToolOrigin: { source: 'mcp' } } : {}) };
   }
 
   // 错误消息即提示词:说明「为什么不可用 + 下一步做什么」,不留死胡同(借 pi/Codex 的恢复导向文案)。
