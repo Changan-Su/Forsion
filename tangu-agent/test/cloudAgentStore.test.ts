@@ -73,14 +73,21 @@ describe('cloudAgentsEnabled', () => {
 describe('cloudListAgents — 虚拟预设(零落库)', () => {
   it('shows the five current presets and serves built-in portraits without storage writes', async () => {
     expect((await cloudListAgents('u1')).map((a) => a.slug)).toEqual(['xyra', 'aria', 'recita', 'coding', 'muse']);
-    for (const slug of ['xyra', 'aria', 'recita']) {
-      expect((await cloudGetAgent('u1', slug))?.avatar).toBe('avatar.jpg');
-      expect((await cloudReadAgentAvatar('u1', slug))?.mimeType).toBe('image/jpeg');
+    for (const slug of ['xyra', 'aria', 'recita', 'muse']) {
+      expect((await cloudGetAgent('u1', slug))?.avatar).toBe('builtin-avatar.webp');
+      expect((await cloudReadAgentAvatar('u1', slug))?.mimeType).toBe('image/webp');
     }
     expect(agentFiles.store.size).toBe(0);
     await cloudDeleteAgentAvatar('u1', 'aria');
     expect(await cloudReadAgentAvatar('u1', 'aria')).toBeNull();
     expect(await cloudReadAgentAvatar('u2', 'aria')).not.toBeNull();
+  });
+
+  it('keeps a custom JPEG for an existing preset and leaves the other account on the default', async () => {
+    const photo = Buffer.from('custom JPEG fixture');
+    await cloudSaveAgentAvatar('u1', 'xyra', photo.toString('base64'), 'image/jpeg');
+    expect(await cloudReadAgentAvatar('u1', 'xyra')).toEqual({ data: photo, mimeType: 'image/jpeg' });
+    expect((await cloudReadAgentAvatar('u2', 'xyra'))?.mimeType).toBe('image/webp');
   });
 
   it('retires stored preset identities regardless of customized fields or default selection, without deleting history', async () => {

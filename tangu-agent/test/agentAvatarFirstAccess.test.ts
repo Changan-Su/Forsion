@@ -1,7 +1,7 @@
 /**
- * 头像读-写入队(Codex 09-25 二轮 #3)× 首访播种的重入:播种 ensureAgentsReady → ensureBuiltinAvatar → saveAgentAvatar(xyra)。
+ * 头像读-写入队(Codex 09-25 二轮 #3)× 首访播种的重入:播种 ensureAgentsReady → ensureBuiltinAvatar(xyra)。
  * 若进程里第一次访问恰是 saveAgentAvatar / deleteAgentAvatar(xyra),而首访播种经**锁内**的 getAgent 触发 = 外层持着 xyra 的队、
- * 播种里那次 saveAgentAvatar(xyra) 排在它后面 —— 自己等自己,永久挂死。所以两者都在入队前先跑 ensureAgentsReady。
+ * 播种的头像写锁排在它后面 —— 自己等自己,永久挂死。所以两者都在入队前先跑 ensureAgentsReady。
  * 每个用例 vi.resetModules() 拿一份新的模块实例(播种标志与队都是模块级)+ 全新的家目录 → 播种一定没跑过。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -28,7 +28,7 @@ afterEach(() => {
 });
 
 describe('头像操作 · 进程首次访问就改默认 agent 的头像', () => {
-  it('saveAgentAvatar(xyra) 不因首访播种里的 saveAgentAvatar(xyra) 自锁挂死', async () => {
+  it('saveAgentAvatar(xyra) 不因首访播种里的头像写锁自锁挂死', async () => {
     const reg = await import('../src/agents/agentRegistry.js');
     const { DEFAULT_AGENT_SLUG } = await import('../src/core/tanguHome.js');
     const { builtinAgentAvatar } = await import('../src/agents/builtinAvatars.js');

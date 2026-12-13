@@ -34,15 +34,15 @@ async function restart() {
 }
 
 describe('built-in roster and non-destructive upgrades', () => {
-  it('seeds exactly five agents in order, three portraits, and keeps Arioso as default', async () => {
+  it('seeds exactly five agents in order, four portraits, and keeps Arioso as default', async () => {
     const agents = await registry.listAgents();
     expect(agents.map((a) => a.slug)).toEqual(['xyra', 'aria', 'recita', 'coding', 'muse']);
     expect(agents.map((a) => a.name)).toEqual(['Arioso', 'Aria', 'Recita', 'Coding', 'Muse']);
     expect(registry.readAgentsMeta().defaultSlug).toBe('xyra');
-    for (const slug of ['xyra', 'aria', 'recita']) {
+    for (const slug of ['xyra', 'aria', 'recita', 'muse']) {
       const avatar = await registry.readAgentAvatar(slug);
-      expect(avatar?.mimeType).toBe('image/jpeg');
-      expect(avatar?.data.subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
+      expect(avatar?.mimeType).toBe('image/webp');
+      expect(avatar?.data.toString('ascii', 8, 12)).toBe('WEBP');
       expect(avatar!.data.length).toBeLessThan(100_000);
     }
     expect((await registry.getAgent('muse'))?.createdBy).toBe('system');
@@ -93,20 +93,25 @@ describe('built-in roster and non-destructive upgrades', () => {
     expect(arioso.soul).toBe('My soul');
   });
 
-  it('respects agent deletion, avatar removal, replacement, and repairs missing portrait files', async () => {
+  it('respects agent deletion, avatar removal, replacement, and preserves configured paths for missing portraits', async () => {
     await registry.listAgents();
     await registry.deleteAgent('aria');
     await registry.deleteAgentAvatar('recita');
+    await registry.deleteAgentAvatar('muse');
     await restart();
     expect(await registry.getAgent('aria')).toBeNull();
     expect(await registry.readAgentAvatar('recita')).toBeNull();
+    expect(await registry.readAgentAvatar('muse')).toBeNull();
     const custom = Buffer.from('custom-image');
+    await registry.saveAgentAvatar('xyra', custom.toString('base64'), 'image/jpeg');
     await registry.saveAgentAvatar('recita', custom.toString('base64'), 'image/png');
     await restart();
     expect((await registry.readAgentAvatar('recita'))?.data).toEqual(custom);
+    expect((await registry.readAgentAvatar('xyra'))?.data).toEqual(custom);
     rmSync(join(home, 'agents', 'recita', 'Library', 'avatar.png'));
     await restart();
-    expect((await registry.readAgentAvatar('recita'))?.mimeType).toBe('image/jpeg');
+    expect(await registry.readAgentAvatar('recita')).toBeNull();
+    expect((await registry.getAgent('recita'))?.avatar).toBe('avatar.png');
     expect(existsSync(join(home, 'agents', 'recita', '.avatar-removed'))).toBe(false);
   });
 

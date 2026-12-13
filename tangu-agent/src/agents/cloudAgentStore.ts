@@ -16,7 +16,7 @@ import {
   isRetiredBuiltin, normalizeAgentsMeta, sortAgentDefs, upgradeAriosoPersona, resolveMemorySlug,
   type NormalAgentDef, type SaveAgentInput, type AgentsMeta, type AgentPatch,
 } from './agentRegistry.js';
-import { builtinAgentAvatar } from './builtinAvatars.js';
+import { BUILTIN_AVATAR_FILENAME, builtinAgentAvatar, isLegacyBuiltinAvatar, uploadedAvatarName } from './builtinAvatars.js';
 import { parseHarness, type HarnessEntry } from './harnessStore.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { isMemoryTombstoneActive, memoryContentVersion, memoryFactFingerprint, normalizeMemoryFact, validateMemoryTombstones, MemoryRepositoryError, type MemoryEntry, type MemorySnapshot, type MemoryTombstone } from '../services/memoryRepository.js';
@@ -295,7 +295,7 @@ export async function cloudSaveAgentAvatar(userId: string, slug: string, base64:
   if (!buf.length) throw new Error('empty image');
   if (buf.length > AVATAR_MAX_BYTES) throw new Error('image too large (max 1MB)');
   if (!isValidSlug(slug)) throw new Error('agent not found');
-  const filename = `avatar.${ext}`;
+  const filename = uploadedAvatarName(slug, ext, buf);
   const rel = `Library/${filename}`;
   return withCloudAgentLock(userId, slug, async () => {
     // 预检:已删 / 不存在就别白传 1MB。
@@ -327,13 +327,15 @@ export async function cloudSaveAgentAvatar(userId: string, slug: string, base64:
 export async function cloudReadAgentAvatar(userId: string, slug: string): Promise<{ data: Buffer; mimeType: string } | null> {
   const cur = await cloudGetAgent(userId, slug);
   if (!cur?.avatar) return null;
-  const rel = cur.avatar.includes('/') ? cur.avatar : `Library/${cur.avatar}`;
-  const f = await files().getFile(userId, slug, rel).catch(() => null);
-  // 虚拟内置头像零落库;显式删除后的墓碑或空 avatar 不回退。
-  if (!f && cur.avatar === 'avatar.jpg') return builtinAgentAvatar(slug);
+  const rel = avatarRel(cur.avatar);
+  const f = await files().getFile(userId, slug, rel);
+  // 虚拟头像零落库(含老版本写入配置的 avatar.jpg 虚拟引用);显式删除的墓碑不回退。
+  if (!f && (cur.avatar === BUILTIN_AVATAR_FILENAME || cur.avatar === 'avatar.jpg')) return builtinAgentAvatar(slug);
   if (!f || f.deleted || !f.isBinary || !f.contentBase64) return null;
+  const data = Buffer.from(f.contentBase64, 'base64');
+  if (cur.avatar === 'avatar.jpg' && isLegacyBuiltinAvatar(slug, data)) return builtinAgentAvatar(slug);
   const ext = (cur.avatar.split('.').pop() || '').toLowerCase();
-  return { data: Buffer.from(f.contentBase64, 'base64'), mimeType: AVATAR_EXT_MIME[ext] || 'application/octet-stream' };
+  return { data, mimeType: AVATAR_EXT_MIME[ext] || 'application/octet-stream' };
 }
 
 /** 删除头像:清空 config.avatar(其余字段取锁内现读、审批档 KEEP),config 写成之后再墓碑头像文件。 */
