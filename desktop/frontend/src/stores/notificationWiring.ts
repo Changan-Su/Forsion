@@ -16,6 +16,7 @@ import type { SyncFeedReport } from '../../../shared/vaultSync'
 import { translate } from '../i18n'
 import { claimLegacyStopNotice, ensureVaultSyncSubscribed, feedsOf, useVaultSyncRaw } from '../sync/vaultSyncStore'
 import { newLegacyStopMemo, takeLegacyStopNotice, takeSyncNotices, type FeedMemo } from '../sync/syncNotices'
+import { isFullSync } from '../sync/v2/mode'
 import { requestVaultSyncPanel } from '../sync/panelBus'
 import { openSyncSettings } from '../sync/vaultSyncActions'
 import { failureCodeKey, failureText } from '../sync/vaultSyncText'
@@ -124,7 +125,7 @@ export function installNotificationWiring(): void {
         title: translate('ssync.legacy.disabled.title'), text: translate('ssync.legacy.disabled.desc'),
         dedupeKey: `sync.legacyStop:${noticeId}`, action: viewAction,
       })
-    })
+    }, isFullSync)
   }
   onLegacyStop()
   useVaultSyncRaw.subscribe((st, prev) => {

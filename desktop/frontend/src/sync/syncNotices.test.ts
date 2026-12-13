@@ -216,6 +216,18 @@ describe('legacy stop notice (claim before deliver, independent of change detect
     expect(deliver).toHaveBeenCalledTimes(1)
   })
 
+  it('full mode (new sync in charge) → not claimed, not delivered; re-judged once out of full', async () => {
+    const memo = newLegacyStopMemo()
+    const claim = vi.fn(async () => true)
+    const deliver = vi.fn()
+    await takeLegacyStopNotice(memo, stop(), claim, deliver, () => true)
+    expect(claim).not.toHaveBeenCalled()
+    expect(deliver).not.toHaveBeenCalled()
+    await takeLegacyStopNotice(memo, stop(), claim, deliver, () => false)
+    expect(claim).toHaveBeenCalledTimes(1)
+    expect(deliver).toHaveBeenCalledTimes(1)
+  })
+
   it('(d) the very first sighting already being a legacy stop still delivers', async () => {
     const deliver = vi.fn()
     await takeLegacyStopNotice(newLegacyStopMemo(), stop(), async () => true, deliver)

@@ -67,6 +67,16 @@ describe('legacy stop on the sync settings page', () => {
     expect(host.querySelector('[data-legacy]')).toBeNull()
   })
 
+  it('state-unreadable keeps the read-only retry block ahead of the stop notice', async () => {
+    reply = { ok: true, value: { ...compat, compatReason: 'state-unreadable' } }
+    useVaultSyncRaw.setState({ legacyStop: { noticeId: 'n3', delivered: true } })
+    await renderSync()
+    expect(host.querySelector('[data-compat-reason="state-unreadable"]')?.textContent).toContain(translate('ssync.unreadable.title'))
+    expect([...host.querySelectorAll('button')].some((b) => b.textContent === translate('ssync.retry'))).toBe(true)
+    expect(host.querySelector('[data-ssync-legacy-stop-notice]')).toBeNull()
+    expect(host.querySelector('[data-legacy]')).toBeNull()
+  })
+
   it('keeps the legacy page when nothing reported a stop', async () => {
     await renderSync()
     expect(host.querySelector('[data-ssync-legacy-stop-notice]')).toBeNull()
