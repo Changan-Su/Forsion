@@ -2139,6 +2139,13 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   const toolFailureGuard = new RepeatedToolFailureGuard();
   let repeatedToolFailure = false;
   let windowRecoveryExhausted = false;
+  // 末轮把调用写成了正文(泄漏 / 解析出来又因不带 tools 被丢):那一发整个作废,带一句「只写纯文字」重做一次收尾。
+  // 每段一次(applySteering 换段时清);pending = 下一发 payload 的末轮说明要拼上 FINAL_REDO_SUFFIX。
+  let finalRedoUsed = false;
+  let finalRedoPending = false;
+  const FINAL_REDO_SUFFIX =
+    'Your previous attempt at this final response contained a tool call written as text. It was discarded and nothing ran. ' +
+    'Reply in plain prose only, with no tool calls and no tool markup.';
   const WINDOW_RECOVERY_FINAL_NOTE: ChatMessage = {
     role: 'user',
     content:
@@ -2147,6 +2154,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       'Summarize what was completed and where the task stopped in the user’s language. Do not claim that an unverified action succeeded. ' +
       'If the blocked step was a submit or send, say whether that input was already sent, was refused, or is unconfirmed (based on the tool errors), and what to check before retrying.',
   };
+  const finalNoteWithRedo = (note: ChatMessage): ChatMessage =>
+    finalRedoPending ? { ...note, content: `${String(note.content || '')}\n\n${FINAL_REDO_SUFFIX}` } : note;
   const TOOL_FAILURE_FINAL_NOTE: ChatMessage = {
     role: 'user',
     content: '[System] Tool calls have failed three consecutive times with unchanged arguments and the same error. Tools are unavailable for this final response. Explain the failure and what remains incomplete in the user\'s language. Do not claim the failed operation succeeded, call tools, or write tool calls as text.',
@@ -3605,6 +3614,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         }
       }
       toolFailureGuard.reset(); repeatedToolFailure = false; windowRecoveryExhausted = false;
+      finalRedoUsed = false; finalRedoPending = false;
       const finalizedId = currentAssistantId;
       const finalizedContent = finalContent;
       if (finalContent.trim() || allToolCalls.length) {
@@ -4507,7 +4517,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         model,
         apiModelId,
         // 末轮追加「本轮无工具」说明(副本,不落 workingMessages);首轮即末轮用短版。
-        messages: withHtmlCardName(lastIter ? [...workingMessages, windowRecoveryExhausted ? WINDOW_RECOVERY_FINAL_NOTE : repeatedToolFailure ? TOOL_FAILURE_FINAL_NOTE : finalTurnNoteFor(iteration)] : workingMessages),
+        // 重做收尾时仍只发**一条**说明:原末轮说明 + 「上一发写成了正文、已丢弃、只写纯文字」后缀(tools 照旧不发)。
+        messages: withHtmlCardName(lastIter ? [...workingMessages, finalNoteWithRedo(windowRecoveryExhausted ? WINDOW_RECOVERY_FINAL_NOTE : repeatedToolFailure ? TOOL_FAILURE_FINAL_NOTE : finalTurnNoteFor(iteration))] : workingMessages),
         projectSource: appId,
         client: clientTag,
         temperature: 0.7,
@@ -5013,6 +5024,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         }
       }
       if (!res.toolCalls || res.toolCalls.length === 0 || lastIter) {
+        if (lastIter) finalRedoPending = false; // 重做那一发已经发出去了;它再被插话续跑时不再带后缀
         // 安全网:模型把工具调用当正文吐(原生 tool_calls 空且文本兜底没解出来),但正文带工具
         // 调用标记 —— 别静默收尾。回灌一次纠正提示让它改用原生函数调用重试(预算内、非最后一轮)。
         // 这能兜住「兜底解析器认不出的新网关格式」,把硬停转成自愈,正常完成(无标记)零影响。
@@ -5070,6 +5082,18 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // (Codex 09-13 #5);末轮被文本兜底解析出来又因不带 tools 而丢弃的调用同理。改成一句可读的停止说明 + 耗尽提示(下方)。
         const leakedText = looksLikeToolCallText(res.content || '') || !!textCallIssue;
         const droppedCalls = lastIter && !!res.toolCalls?.length;
+        // 末轮把调用写成了正文(泄漏 / 被丢弃):这一发整个作废,带「只写纯文字」后缀再做一次收尾(每段一次),
+        // 免得用户只看到一句停止说明、没有总结。作废那发:不记步骤(重做复用同一 stepNo,agent_steps 撞号会静默丢后面那步)、
+        // 不进上下文、不进终稿、不记思考;它直播出去的字在 done 时被终稿换掉。额度不足 / 作品卡补催那一发不重做;
+        // 重做又泄漏 → 落到下面原有的停止说明。
+        if (lastIter && (leakedText || droppedCalls) && !finalRedoUsed && consumed?.ok !== false && !creationFollowUpNow) {
+          finalRedoUsed = true;
+          finalRedoPending = true;
+          pendingGlue = glueJoint; // 这一发若是截断续写,重做那发照样粘在断处
+          void publish(runId, 'status', { phase: 'final_turn_redo', iteration, ...(droppedCalls ? { droppedCalls: res.toolCalls?.length ?? 0 } : {}) });
+          iteration -= 1;
+          continue;
+        }
         // 作品卡补催之后的那一发:带了卡才并进终稿;没带(模型说「不是在提议」之类)→ 丢掉,终稿还是催之前那条回复。
         //    认没认上按拼进终稿后的整段判;原回复停在没收口的围栏里时,creationOutcome.text 已先补了一行收口。
         //    留下:这一发没直播过,按终稿实际追加的那段(空行 + 可能补的收口 + 代码块)一次发出去,直播与终稿逐字对得上
@@ -5357,7 +5381,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           composedMessage = finalTurnText.trim();
         }
         if (leakedText || droppedCalls) {
-          const stop = '(模型把工具调用写成了正文、未被执行,该段已丢弃。发送「继续」可让我接着操作。)';
+          const stop = /[\u3400-\u9fff]/.test(String(input.message || ''))
+            ? '(模型把工具调用写成了正文、未被执行,该段已丢弃。发送「继续」可让我接着操作。)'
+            : '(The model wrote a tool call as text instead of running it, so that part was discarded. Send "continue" to let me resume.)';
           finalContent = finalContent.trim() ? `${finalContent.trimEnd()}\n\n${stop}` : stop;
         }
         // 循环耗尽提示:① 顶到 lastIter ② 本 run 用过工具、或末轮仍在试图调用(泄漏/被丢弃)—— 纯聊天/maxIterations=1
