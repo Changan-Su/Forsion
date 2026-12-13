@@ -83,7 +83,13 @@ async function main() {
       button?.click()
     }, ['Agent', 'Tangu'])
     await win.waitForTimeout(1500)
-    if (!(await win.locator('.t2s-search input').first().count().catch(() => 0))) { await win.click('.dv-edge-left').catch(() => {}); await win.waitForTimeout(700) }
+    // 左栏收着时打开(同 lib/uiux-electron 的 enterTanguPage:.dv-edge-toggle 的 aria-pressed;旧的 .dv-edge-left 已点不开)
+    if (!(await win.locator('.t2s-search input:visible').first().count().catch(() => 0))) {
+      const left = win.locator('.dv-edge-toggle').first()
+      if (await left.getAttribute('aria-pressed').catch(() => null) === 'false') await left.click().catch(() => {})
+      else await win.click('.dv-edge-left').catch(() => {})
+      await win.waitForTimeout(700)
+    }
     const row = win.locator('.t2s-srow', { hasText: SESSION.title }).first()
     const rowSeen = await row.waitFor({ timeout: 15_000 }).then(() => true, () => false)
     const tRow = Date.now() - t0

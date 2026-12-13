@@ -70,9 +70,10 @@ async function main() {
     // 12-12 起自动化并进 Tangu:左栏头「自动化」行下钻到规则列表,主区开 automation-detail(不再是 ribbon 上的 Space)。
     assert.ok(await openAutomation(win), 'Tangu 左栏有「自动化」入口行')
     await win.waitForSelector('.auto-home')
+    // 11-22 起「入门与模板」菜单撤了(0cd81bc84):列表工具栏的「新建自动化」= 回首页,模板就在首页上。
     const showGuide = async () => {
-      await win.getByRole('button', { name: '自动化操作', exact: true }).click()
-      await win.getByRole('menuitem', { name: '入门与模板', exact: true }).click()
+      await win.locator('.t2sw-plug').getByRole('button', { name: /^(新建自动化|New automation)$/ }).first().click()
+      await win.locator('.auto-home').waitFor()
     }
     check('shared workspace collects navigation above the list in two compact rows', await win.locator('.t2sw-plug-list').evaluate((el) => el.getBoundingClientRect().top - el.closest('.t2sw-plug').getBoundingClientRect().top < 90))
     check('first visit offers four real starter templates', await win.locator('.auto-starter').count() === 4)
