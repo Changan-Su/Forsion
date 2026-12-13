@@ -18,7 +18,7 @@ import { registerMessages, useI18n } from '../i18n'
 import { TierBadge } from './TierBadge'
 import { track } from '../achievements/store'
 import { AccountSwitcher, accountSwitcherModel } from './AccountSwitcher'
-import { tooltipProps } from '@lcl/components'
+import { attachTooltip } from '@lcl/components'
 import { useAccountQuota } from '../services/useAccountQuota'
 import { weeklyResetTime, formatRemaining, mergeQuotaView, pointsReadToken, reconcilePointsRead, publishAccountQuota, remainingPercent, type AccountQuotaView } from '../services/accountQuota'
 import { loadAccountRewards, emptyAccountRewards, ACCOUNT_REWARDS_CHANGED, type AccountRewards } from '../services/accountRewards'
@@ -497,20 +497,24 @@ export const AccountCard: React.FC<{
   const stateLabel = engineDown ? t('sidebar.account.engineDown') : engineStarting ? t('sidebar.account.engineStarting') : expired ? t('sidebar.account.expired') : loggedIn ? display : canLogin ? t('sidebar.account.login') : t('sidebar.account.notSignedIn')
   const picture = loggedIn && auth?.avatar && !imgError ? auth.avatar : undefined
   // 菜单每次打开会先清掉自己的快照。常驻环独立订阅同一份账号广播，避免开菜单时闪烁。
-  const ringQuota = useAccountQuota(!!weeklyRing && loggedIn && hasQuota && !expired && !engineDown && !engineStarting && !loggingIn, true)
+  const settingsOpen = useApp((s) => !!weeklyRing && s.settingsOpen)
+  const ringEnabled = !!weeklyRing && loggedIn && hasQuota && !expired && !engineDown && !engineStarting && !loggingIn
+  const ringQuota = useAccountQuota(ringEnabled, { settingsOpen })
   const pct = ringQuota ? remainingPercent(ringQuota.weeklyLimit, ringQuota.weeklyRemaining, ringQuota.weeklyPercent ?? undefined) : null
   const ringLabel = pct == null ? '' : t('sidebar.account.weekLeft', { pct: formatRemaining(pct, '') })
-  const ringHint = (): string => {
-    const reset = weeklyResetTime(ringQuota?.weeklyResetAt)
+  const resetAt = ringQuota?.weeklyResetAt
+  const ringHint = useCallback((): string => {
+    const reset = weeklyResetTime(resetAt)
     const days = reset && Math.ceil((reset.getTime() - Date.now()) / 86400e3)
     const when = days && days > 0 ? (days === 1 ? t('sidebar.account.weekResetSoon') : t('sidebar.account.weekReset', { n: days })) : ''
     return [display, ringLabel, when].filter(Boolean).join(' · ')
-  }
-  const hintProps = ringLabel ? {
-    'aria-label': display + ' · ' + ringLabel,
-    ...tooltipProps(ringHint, { side: 'right' }),
-  } : {}
+  }, [display, resetAt, ringLabel, t])
   const anchorRef = useRef<HTMLElement | null>(null)
+  useLayoutEffect(() => {
+    if (!ringLabel || !anchorRef.current || menu) return
+    const tip = attachTooltip(anchorRef.current, ringHint, { side: 'right' })
+    return () => tip.dispose()
+  }, [compact, ringHint, ringLabel, menu])
   const activateRef = useRef(toggleFrom)
   activateRef.current = toggleFrom
   const sectionsRef = useRef(loadSections)
@@ -700,7 +704,7 @@ export const AccountCard: React.FC<{
           ref={(el) => { anchorRef.current = el }}
           className={`ribbon-account${stateClass}`}
           title={ringLabel ? undefined : stateLabel}
-          {...hintProps}
+          aria-label={ringLabel ? display + ' · ' + ringLabel : undefined}
           onClick={activate}
         >
           {badgedAvatarEl}
@@ -718,7 +722,7 @@ export const AccountCard: React.FC<{
         className={`account-card${stateClass}`}
         role="button"
         tabIndex={0}
-        {...hintProps}
+        aria-label={ringLabel ? display + ' · ' + ringLabel : undefined}
         title={ringLabel ? undefined : engineDown ? t('sidebar.account.engineDown') : engineStarting ? t('sidebar.account.engineStarting') : expired ? t('sidebar.account.expired') : loggedIn ? display : canLogin ? t('sidebar.account.loginHint') : t('sidebar.account.notSignedIn')}
         onClick={activate}
         onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(e) } }}

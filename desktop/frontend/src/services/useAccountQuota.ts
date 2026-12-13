@@ -7,34 +7,55 @@
 import { useEffect, useState } from 'react'
 import { weeklyResetTime, accountQuotaEpoch, subscribeAccountQuota, subscribeAccountQuotaScope, type AccountQuotaView } from './accountQuota'
 
-export function useAccountQuota(enabled = true, refreshOnWeeklyReset = false): AccountQuotaView | null {
+export function useAccountQuota(enabled = true, weekly?: { settingsOpen: boolean }): AccountQuotaView | null {
   const [quota, setQuota] = useState<AccountQuotaView | null>(null)
-  const [cycle, setCycle] = useState(0)
+  const watchWeek = !!weekly
+  const paused = !!weekly?.settingsOpen
   const [scope, setScope] = useState(accountQuotaEpoch)
   useEffect(() => subscribeAccountQuotaScope(() => setScope(accountQuotaEpoch())), [])
   useEffect(() => {
     setQuota(null)
-    if (!enabled) return
-    let alive = true
-    let pushed = false
+    if (!enabled || paused) return // 内嵌设置页关闭后重读，独立设置窗靠 focus。
     const epoch = accountQuotaEpoch()
-    // null 广播 = 登出 / 切号 / 读失败:清掉,别留着上一个账号的计入模型
-    const off = subscribeAccountQuota((q) => { if (alive) { pushed = true; setQuota(q) } })
-    void window.tangu?.accountQuota?.().then((r) => {
-      if (alive && !pushed && epoch === accountQuotaEpoch() && r?.status === 200 && r.json) setQuota(r.json)
-    }).catch(() => {})
-    return () => { alive = false; off() }
-  }, [enabled, scope, cycle])
-  // 常驻头像可能跨周不卸载。到期只重读一次，旧窗口回包不能触发循环。
-  const reset = refreshOnWeeklyReset ? weeklyResetTime(quota?.weeklyResetAt)?.getTime() : undefined
-  useEffect(() => {
-    if (!enabled || !reset) return
-    const wait = reset - Date.now()
-    if (wait <= 0 || wait > 2147483000) return
-    const timer = window.setTimeout(() => setCycle((n) => n + 1), wait + 500)
-    return () => window.clearTimeout(timer)
-  }, [enabled, reset])
-  if (refreshOnWeeklyReset && (!enabled || (reset != null && reset <= Date.now()))) return null
+    let revision = 0
+    let timer: number | undefined
+    const accept = (q: AccountQuotaView | null): void => {
+      const reset = watchWeek ? weeklyResetTime(q?.weeklyResetAt)?.getTime() : undefined
+      const wait = reset == null ? null : reset - Date.now()
+      // 上周广播晚到，不能清掉本周数据或作废正等着的新读数。
+      if (wait != null && wait <= 0) return
+      ++revision
+      window.clearTimeout(timer)
+      setQuota(q)
+      if (wait != null && wait < 2147483000) {
+        timer = window.setTimeout(() => { setQuota(null); read() }, wait + 500)
+      }
+    }
+    function read(): void {
+      const request = ++revision
+      void window.tangu?.accountQuota?.().then((r) => {
+        if (request !== revision || epoch !== accountQuotaEpoch()) return
+        if (r?.status === 200 && r.json) accept(r.json)
+        else if (watchWeek) accept(null)
+      }).catch(() => {
+        if (watchWeek && request === revision && epoch === accountQuotaEpoch()) accept(null)
+      })
+    }
+    const off = subscribeAccountQuota(accept)
+    read()
+    if (watchWeek) {
+      window.addEventListener('focus', read)
+      window.addEventListener('online', read)
+    }
+    return () => {
+      ++revision
+      off()
+      window.clearTimeout(timer)
+      window.removeEventListener('focus', read)
+      window.removeEventListener('online', read)
+    }
+  }, [enabled, scope, watchWeek, paused])
+  if (watchWeek && (!enabled || paused)) return null
   return quota
 }
 

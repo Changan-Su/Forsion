@@ -580,3 +580,48 @@ it('re-reads once at Beijing midnight and hides stale weekly data', async () => 
     expect(window.tangu!.accountQuota).toHaveBeenCalledTimes(2)
   } finally { vi.useRealTimers() }
 })
+
+it('recovers on reconnect and ignores a late previous-week broadcast during a new read', async () => {
+  const { publishAccountQuota } = await import('../services/accountQuota')
+  const previous = { dailyLimit: 10, weeklyLimit: 100, weeklyRemaining: 10, weeklyResetAt: '2026-12-16' }
+  vi.useFakeTimers()
+  try {
+    vi.setSystemTime(new Date('2026-12-15T15:59:59Z'))
+    let finish!: (v: unknown) => void
+    window.tangu!.accountQuota = vi.fn()
+      .mockResolvedValueOnce({ status: 200, json: previous })
+      .mockResolvedValueOnce({ status: 503 })
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    await mountRing()
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+    expect(host.querySelector('.account-week-ring')).toBeNull()
+    await act(async () => {
+      window.dispatchEvent(new Event('online'))
+      publishAccountQuota(previous)
+      finish({ status: 200, json: { ...previous, weeklyRemaining: 99, weeklyResetAt: '2026-12-23' } })
+    })
+    expect(host.querySelector('.ribbon-account')?.getAttribute('aria-label')).toContain('99%')
+  } finally { vi.useRealTimers() }
+})
+
+it('rechecks quota on focus and after closing inline settings', async () => {
+  const { useApp } = await import('../stores/appStore')
+  const snapshot = (weeklyRemaining: number) => ({ status: 200, json: { weeklyLimit: 100, weeklyRemaining } })
+  window.tangu!.accountQuota = vi.fn().mockResolvedValueOnce(snapshot(10)).mockResolvedValueOnce(snapshot(77)).mockResolvedValue(snapshot(100))
+  await mountRing()
+  await act(async () => { window.dispatchEvent(new Event('focus')) })
+  expect(host.querySelector('.ribbon-account')?.getAttribute('aria-label')).toContain('77%')
+  await act(async () => { useApp.setState({ settingsOpen: true }) })
+  await act(async () => { useApp.setState({ settingsOpen: false }) })
+  expect(host.querySelector('.ribbon-account')?.getAttribute('aria-label')).toContain('100%')
+})
+
+it('dismisses the open tooltip when the weekly limit disappears', async () => {
+  const { publishAccountQuota } = await import('../services/accountQuota')
+  window.tangu!.accountQuota = vi.fn().mockResolvedValue({ status: 200, json: { weeklyLimit: 100, weeklyRemaining: 68 } })
+  await mountRing()
+  host.querySelector('.ribbon-account')!.dispatchEvent(new MouseEvent('mouseenter'))
+  await vi.waitFor(() => expect(document.querySelector('.lcl-tip-head')?.textContent).toContain('68%'))
+  await act(async () => publishAccountQuota(null))
+  await vi.waitFor(() => expect(document.querySelector('.lcl-tip-head')).toBeNull())
+})
