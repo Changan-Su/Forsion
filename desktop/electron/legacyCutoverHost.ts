@@ -268,12 +268,14 @@ export function createLegacyCutoverHost(opts: LegacyCutoverHostOptions): LegacyC
     reserve: (txId, account, input) => serial(txId, () => reserveInner(txId, account, input)),
 
     begin: (txId, account, input) => serial(txId, async () => {
-      const rec = await reserveInner(txId, account, input)
+      let rec = await reserveInner(txId, account, input)
       if (rec.state === 'drained' || rec.state === 'committed') return rec
+      // Persist intent before contacting the engine: 'reserved' only ever means the engine was never asked
+      // (a timeout / crash after the engine flipped must not leave a record that exitProof reads as unclaimed).
+      if (rec.state === 'reserved') rec = await writeRecord({ ...rec, state: 'begun' })
       // Same txId re-call = drain retry on the engine side; it never rewrites the owner bit.
       const answer = await handoverCall(rec, 0)
-      const begun = rec.state === 'reserved' ? { ...rec, state: 'begun' as const } : rec
-      return applyAnswer(begun, answer)
+      return applyAnswer(rec, answer)
     }),
 
     drain: (txId) => serial(txId, async () => {

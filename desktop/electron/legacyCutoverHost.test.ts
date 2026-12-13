@@ -198,6 +198,19 @@ describe('legacyCutoverHost', () => {
     await expect(host.exitProof(TX)).rejects.toThrow('legacy-cutover-exit-refused:reserved')
   })
 
+  it('begin persists intent before the engine call: a failed POST leaves begun, never unclaimed, and drain resumes', async () => {
+    const t = fakeTangu([{ state: 'drained', drained: true }])
+    const call = vi.fn(async (req: Call) => {
+      if (call.mock.calls.length === 1) throw new Error('timeout')
+      return t.call(req)
+    })
+    const host = h.createLegacyCutoverHost({ call, drainWaitMs: 0 })
+    await expect(host.begin(TX, A, input())).rejects.toThrow('timeout')
+    expect((await host.read(TX)).record.state).toBe('begun')
+    await expect(host.exitProof(TX)).rejects.toThrow('legacy-cutover-exit-refused:begun')
+    expect((await host.drain(TX)).state).toBe('drained')
+  })
+
   it('current() returns null after a revision change (record, Q or config)', async () => {
     const { host } = await drained()
     await host.commit(TX)
