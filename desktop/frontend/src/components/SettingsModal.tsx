@@ -76,6 +76,7 @@ import { ShortcutsTab } from './ShortcutsTab'
 import { PluginsTab } from './PluginsTab'
 import { CorePluginUpdates } from './CorePluginUpdates'
 import { AmadeusPluginsTab, PluginSettingsView, pluginListDetailBack } from './AmadeusPluginsTab'
+import { accountKeyOf } from '../services/marketSubscriptions'
 import { cloudViewKey, cloudViewTitle, cloudTabTitle, resolveCloudSettingsKey, cloudSettingsParent, cloudSettingsTabs, cloudAccountSearchKey } from './settingsCloudNavigation'
 import { pluginWanted, usePluginStore } from '@amadeus/plugins/pluginStore'
 import { isPlacedSettingsView, pluginDisplayName, pluginsWithSettingsPanel } from '../amadeus/plugins/display'
@@ -777,6 +778,7 @@ export const SettingsModal: React.FC<{
   const [logs, setLogs] = useState<string[] | null>(null)
   // Forsion 账号 / provider OAuth 登录态
   const [authSt, setAuthSt] = useState<AuthStatusInfo | null>(null)
+  const pluginGrantAccount = authSt ? accountKeyOf(authSt) : undefined
   const authRequest = useRef(0)
   const syncRequest = useRef(0)
   const [providers, setProviders] = useState<Array<{ id: string; loggedIn: boolean }> | null>(null)
@@ -2886,10 +2888,10 @@ export const SettingsModal: React.FC<{
                     设备页(unitPage)与 Android App 不传级联三件套:cfg 缺省=cascadeAfterToggle 不级联 —— 否则捆绑包
                     启停会经代理持久改对方引擎插件(Codex P1)/ 打到云端网关;引擎插件区同因整块桌面专属。 */}
                 {tab === 'amadeus-plugins' && activeSub === 'pl-core' && !!window.amadeus && (
-                  <AmadeusPluginsTab key="core" section="core" onOpenSettings={openForsionSettings} {...(pluginCascade ? { cfg: p.cfg, onEngineReload: reloadPlugins, enginePlugins: plugins } : {})} />
+                  <AmadeusPluginsTab key="core" section="core" grantAccount={pluginGrantAccount} onOpenSettings={openForsionSettings} {...(pluginCascade ? { cfg: p.cfg, onEngineReload: reloadPlugins, enginePlugins: plugins } : {})} />
                 )}
                 {tab === 'amadeus-plugins' && activeSub === 'pl-forsion' && !!window.amadeus && (
-                  <AmadeusPluginsTab key="installed" section="installed" onOpenSettings={openForsionSettings} {...(pluginCascade ? { cfg: p.cfg, onEngineReload: reloadPlugins, enginePlugins: plugins } : {})} />
+                  <AmadeusPluginsTab key="installed" section="installed" grantAccount={pluginGrantAccount} onOpenSettings={openForsionSettings} {...(pluginCascade ? { cfg: p.cfg, onEngineReload: reloadPlugins, enginePlugins: plugins } : {})} />
                 )}
                 {tab === 'amadeus-plugins' && activeSub === 'pl-engine' && isDesktop && (
                   <>
@@ -2914,6 +2916,7 @@ export const SettingsModal: React.FC<{
                     ? <ForsionPluginSettingsPage plugin={pl} onClose={p.onClose} {...(pluginCascade ? { onEngineReload: reloadPlugins } : {})} />
                     : <AmadeusPluginsTab
                       {...(pluginCascade ? { cfg: p.cfg, onEngineReload: reloadPlugins, enginePlugins: plugins } : {})}
+                      grantAccount={pluginGrantAccount}
                       controlledDetail={{ id, onBack: () => goTab('amadeus-plugins') }}
                       onOpenSettings={openForsionSettings}
                     />

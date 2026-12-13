@@ -975,6 +975,7 @@ const PluginDataSection: React.FC<{ p: AmadeusPlugin; usage: PluginStorageUsage 
 
 const PluginDetail: React.FC<{
   plugin: AmadeusPlugin
+  grantAccount?: string | null
   onBack: () => void
   /** 从卡片列表点进来的(非受控):原生顶栏在场时 Web「返回列表」钮让位给顶栏的返回(base.css 按这个标记藏)。 */
   fromList?: boolean
@@ -982,7 +983,7 @@ const PluginDetail: React.FC<{
   onEngineReload?: () => void
   enginePlugins?: PluginInfo[] | null
   onOpenSettings?: (id: string) => void
-}> = ({ plugin: p, onBack, fromList, cfg, onEngineReload, enginePlugins, onOpenSettings }) => {
+}> = ({ plugin: p, grantAccount, onBack, fromList, cfg, onEngineReload, enginePlugins, onOpenSettings }) => {
   const { t, locale } = useI18n()
   const activeIds = usePluginStore((s) => s.activeIds)
   const commands = addonCommandRows(usePluginStore((s) => s.commands).filter((o) => o.pluginId === p.id)) // 拓展改了标题 / 隐藏的命令这里也跟着(插件拓展;关着原样)
@@ -1122,7 +1123,7 @@ const PluginDetail: React.FC<{
       )}
       {/* 插件拓展(测试性,开关关着这两行什么都不画):原插件页列它上面的拓展;拓展自己的页说一句它叠在谁上面 */}
       <PluginAddonOf addon={p} />
-      <PluginAddonsSection base={p} blockedLabel={(a) => blockedLabel(t, a)} renderSwitch={(a) => (
+      <PluginAddonsSection base={p} grantAccount={grantAccount} blockedLabel={(a) => blockedLabel(t, a)} renderSwitch={(a) => (
         <PluginSwitch p={a} onFlip={(reason, want) => flipPlugin(a, t, locale, () => cascadeAfterToggle(a, onEngineReload), reason, want)} />
       )} />
       <SupersededSection p={p} />
@@ -1185,6 +1186,7 @@ const PluginDetail: React.FC<{
 export const AmadeusPluginsTab: React.FC<{
   /** 引擎连接配置:捆绑包启停级联内嵌引擎插件用(缺省 = 不级联,仅本地启停)。 */
   cfg?: TanguDesktopConfig | null
+  grantAccount?: string | null
   section?: 'core' | 'installed'
   /** 级联改动引擎插件启用态后刷新引擎插件清单(SettingsModal 的 reloadPlugins)。 */
   onEngineReload?: () => void
@@ -1196,7 +1198,7 @@ export const AmadeusPluginsTab: React.FC<{
   controlledDetail?: { id: string; onBack: () => void }
   /** 详情页的「设置」直达(插件有设置时才出):落到它在「设置 › 插件设置」里的那一页。不给 = 不出这颗按钮。 */
   onOpenSettings?: (id: string) => void
-}> = ({ cfg, onEngineReload, enginePlugins, controlledDetail, onOpenSettings, section = 'installed' }) => {
+}> = ({ cfg, grantAccount, onEngineReload, enginePlugins, controlledDetail, onOpenSettings, section = 'installed' }) => {
   const { t, locale } = useI18n()
   const plugins = usePluginStore((s) => s.plugins)
   const activeIds = usePluginStore((s) => s.activeIds)
@@ -1226,7 +1228,7 @@ export const AmadeusPluginsTab: React.FC<{
   }, [listDetailOpen])
   if (detailPlugin) {
     const back = controlled && controlledDetail ? controlledDetail.onBack : () => setDetail(null)
-    return <PluginDetail plugin={detailPlugin} onBack={back} fromList={!controlled} cfg={cfg} onEngineReload={onEngineReload} enginePlugins={enginePlugins} onOpenSettings={onOpenSettings} />
+    return <PluginDetail plugin={detailPlugin} grantAccount={grantAccount} onBack={back} fromList={!controlled} cfg={cfg} onEngineReload={onEngineReload} enginePlugins={enginePlugins} onOpenSettings={onOpenSettings} />
   }
 
   // 核心独立一页；已安装页把编辑器扩展、宿主内置能力与开发操作折叠收纳。

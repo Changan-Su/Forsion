@@ -11,7 +11,7 @@ import type { AppearancePatch, StartupAppearance } from '../shared/startupAppear
 import type { DocumentTaskClaimsApi } from '../shared/documentTasks'
 import type { DesktopPermissionId, DesktopPermissionRequestOptions, DesktopPermissionsSnapshot } from '../shared/desktopPermissions'
 import type { ComputerHistoryApi, ComputerHistoryView } from '../shared/computerHistory'
-import type { AddonDataExpect, AddonDataSetResult } from '../shared/addonDataAccess'
+import type { GrantOperations, AddonDataExpect, AddonDataSetResult } from '../shared/addonDataAccess'
 import type { AddonRebaseAckResult, AddonRebasePendingRecords, AddonRebaseReleaseResult } from '../shared/addonRebaseIpc'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { LocalUnitRow, LocalUnitsApi, LocalUnitsResult, LocalUnitsSnapshot } from '../shared/localUnits'
@@ -390,11 +390,20 @@ const api = {
   addonsRunSamples: (req: { folder: string; id: string; version: string; baseVersion: string; baseData: boolean; bases?: { id: string; version: string }[]; baseDataBy?: Record<string, boolean> }): Promise<unknown> => ipcRenderer.invoke('addons:runSamples', req),
   /** 「已并入原版」(插件拓展第 3 期 C5,electron/addonAbsorbs.ts):原插件这一版的 absorbs 有没有本机这份拓展(按文件夹摘要)。只有主窗调,只交两个安装目录名。 */
   addonsAbsorbs: (req: { base: string; addon: string }): Promise<unknown> => ipcRenderer.invoke('addons:absorbs', req),
-  /** 拓展读原插件另存数据的用户选择(插件拓展 C3,electron/addonDataAccess.ts):get / onChanged 谁都能用;set 只收主窗和设置窗。
+  /** 拓展读原插件另存数据的用户选择(插件拓展 C3,electron/addonDataAccess.ts):get / onChanged 谁都能用;写入与摘要只收主窗、商店窗和设置窗。
    *  get / onChanged 回 { ok: true, choices: { 拓展: { 原插件包名: 布尔 } } } 或 { ok: false }(读不出 = 不知道)。set 的 patch:原插件包名 → 布尔 / null(删),null = 这个拓展全删。
    *  set 的 expect(可选,比较后写):原插件包名 → 此刻应是的值(null = 没设过);主进程同一次写盘里比对,回 AddonDataSetResult(shared/addonDataAccess.ts)。
    *  不带 expect 与以前逐字相同(IPC 也不多带一个参数)。 */
   addonDataAccess: {
+    confirm: (...args: Parameters<GrantOperations['confirm']>) => hostPreload.grant('confirm', ...args),
+    queueSetting: (...args: Parameters<GrantOperations['queueSetting']>) => hostPreload.grant('queueSetting', ...args),
+    annotate: (...args: Parameters<GrantOperations['annotate']>) => hostPreload.grant('annotate', ...args),
+    settle: (...args: Parameters<GrantOperations['settle']>) => hostPreload.grant('settle', ...args),
+    retire: (...args: Parameters<GrantOperations['retire']>) => hostPreload.grant('retire', ...args),
+    fill: (...args: Parameters<GrantOperations['fill']>) => hostPreload.grant('fill', ...args),
+    unsubscribed: (...args: Parameters<GrantOperations['unsubscribed']>) => hostPreload.grant('unsubscribed', ...args),
+    importLegacy: (...args: Parameters<GrantOperations['importLegacy']>) => hostPreload.grant('importLegacy', ...args),
+    digest: (...args: Parameters<GrantOperations['digest']>) => ipcRenderer.invoke('addons:dataAccess:digest', ...args),
     get: (): Promise<unknown> => ipcRenderer.invoke('addons:dataAccess:get'),
     set: hostPreload.set as {
       (addonId: string, patch: Record<string, boolean | null> | null): Promise<unknown>

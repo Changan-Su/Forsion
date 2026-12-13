@@ -16,8 +16,8 @@ import { Box, Check, Cloud, Database, Loader2, Monitor, Puzzle, Settings, Shield
 import { DialogOverlay } from '@amadeus/components/DialogOverlay'
 import { useEscape } from '@amadeus/components/Dialogs'
 import { addonsEnabled } from '@amadeus/plugins/addons/flag'
-import { addonDataChoice, addonDataChoicesState, loadAddonDataChoices, setAddonDataChoices, useAddonDataChoices } from '@amadeus/plugins/addons/dataAccess'
-import { SEALED_BASES } from '../../../shared/addonDataAccess'
+import { addonDataChoicesOf, addonDataChoicesState, loadAddonDataChoices, useAddonDataChoices } from '@amadeus/plugins/addons/dataAccess'
+import { SEALED_BASES, UNBOUND_LEGACY_REFUSAL, grantGeneration } from '../../../shared/addonDataAccess'
 import { MARKET_ITEM_ID } from '../../../shared/products'
 import { pluginDisplayName } from '@amadeus/plugins/display'
 import { externalPluginsLoaded, usePluginStore } from '@amadeus/plugins/pluginStore'
@@ -32,7 +32,7 @@ import {
 } from '../services/marketAddons'
 import type { InstalledItem } from '../services/marketService'
 import {
-  baseState, currentAccount, dataChoicesNow, deviceRecord, isContentAddon, listSubscriptions, localBase, markInstalledHere, MAX_FAILS, myItemIds, notePendingDataChoice, pluginBySlug, readMissingBases, replayDataChoices, subscribeAddon, subscribedTo,
+  baseState, currentAccount, confirmGrant, deviceRecord, isContentAddon, listSubscriptions, localBase, markInstalledHere, MAX_FAILS, myItemIds, sendConfirmed, pluginBySlug, readMissingBases, replayDataChoices, subscribeConfirmed, subscribedTo,
   STORE_ACCOUNT_CHANGED, SubscriptionError, unsubscribeAndRemove, type AddonParentRef, type Subscription, type SubscriptionList,
 } from '../services/marketSubscriptions'
 import { canPlaceContent, contentHere, dismissContentVersion, newerContent } from '../services/marketContent'
@@ -87,11 +87,8 @@ registerMessages({
   'market.subs.data.row': { zh: '读取「{name}」另存的数据（只读）', en: 'Read the data "{name}" saves (read-only)' },
   'market.subs.data.hint': { zh: '不含钥匙串和账号；之后可在 设置 › 插件 里改。', en: 'Never your keychain or accounts. You can change this later in Settings › Plugins.' },
   'market.subs.data.sealed': { zh: '这个插件的数据里存着登录信息，拓展读不到。', en: 'This plugin keeps sign-in details in its data, so add-ons can\'t read it.' },
-  'market.subs.data.notSaved': { zh: '「{name}」读数据的选择没在本机存下来，它暂时读不到原插件的数据；可在 设置 › 插件 里再设。', en: 'The data choice for "{name}" was not saved on this device, so it can\'t read the original plugin\'s data for now. You can set it in Settings › Plugins.' },
   'market.subs.data.decide': { zh: '要你决定', en: 'Your call' },
   'market.subs.data.unknownHint': { zh: '这台设备上的选择暂时读不出来：不勾就保持这台原来的选择，也不告诉账号；之后可在 设置 › 插件 里定。', en: 'The choices on this device can\'t be read right now. Left unticked, this device keeps what it has and your account gets nothing; decide later in Settings › Plugins.' },
-  'market.subs.data.revokeNotSaved': { zh: '没能在本机存下「{name}」不读取数据的选择（这台可能还留着之前的「可以读」），这次没有订阅也没有装。稍后再试。', en: 'Could not keep "don\'t read its data" for "{name}" on this device (an earlier "yes" may still be kept here), so nothing was subscribed or installed. Try again later.' },
-  'market.subs.data.revokeNotSavedHere': { zh: '没能在本机存下「{name}」不读取数据的选择（这台可能还留着之前的「可以读」），这次没有装到这台。稍后再试。', en: 'Could not keep "don\'t read its data" for "{name}" on this device (an earlier "yes" may still be kept here), so it was not installed here. Try again later.' },
   'market.subs.intro': { zh: '订阅 = 装上并跟着更新；换台设备登录同一个账号，会自动装回来。', en: 'Subscribing installs it and keeps it updated; sign in on another device and it is installed there too.' },
   'market.subs.reviewed': { zh: '商店 · 已审核', en: 'Store · Reviewed' },
   'market.subs.sitsOn': { zh: '叠在「{name}」上', en: 'Sits on "{name}"' },
@@ -126,6 +123,10 @@ registerMessages({
   'market.subs.doneNotHere': { zh: '已订阅「{name}」，但这台没装上，原因见上一条；下次启动再试。', en: 'Subscribed to "{name}", but it could not be installed here (see above); it is tried again next start.' },
   'market.subs.unsubTitle': { zh: '退订「{name}」？', en: 'Unsubscribe from "{name}"?' },
   'market.subs.unsubMsg': { zh: '其他设备上不会再自动装它。', en: 'Your other devices will no longer install it.' },
+  'market.subs.review': { zh: '要你决定', en: 'Your call' },
+  'market.subs.removeOld': { zh: '撤销旧版对「{name}」的本机读取权限', en: 'Revoke local access to "{name}" from the previous version' },
+  'market.subs.reviewAction': { zh: '确认读取权限', en: 'Confirm read access' },
+  'market.subs.saveFailed': { zh: '没能保存读取权限，请重试。', en: 'Could not save read access. Please try again.' },
   'market.subs.rowAccount': { zh: '账号上的订阅', en: 'Subscription on your account' },
   'market.subs.rowHere': { zh: '这台的这份', en: 'The copy on this device' },
   'market.subs.rowSettings': { zh: '它的设置', en: 'Its settings' },
@@ -493,7 +494,7 @@ export function initialDataChoices(parents: readonly Pick<AddonParentRef, 'id' |
   return Object.fromEntries(parents.map((p) => {
     if (SEALED_BASES.has(p.packageId)) return [p.packageId, false]
     const answered = server && typeof server[p.id] === 'boolean' ? server[p.id] : undefined
-    const here = slug ? addonDataChoice(slug, p.packageId) : undefined
+    const here = slug ? addonDataChoicesOf(slug)?.[p.packageId] : undefined
     return [p.packageId, answered ?? here ?? true]
   }))
 }
@@ -539,10 +540,11 @@ type BaseRow = { p: AddonParentRef; name: string; localVersion: string | null; s
  * to the account with the subscription. `dataAccess` replaces those rows when given; `initialData` = the account's answer
  * (Install here), keyed by parent store id.
  */
-export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 'subscribe', version, dataAccess, initialData, onClose, onDone }: {
+export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 'subscribe', version, dataAccess, initialData, subscription, caps, reviewOnly, onClose, onDone }: {
   card: AddonCard; absorbed?: AddonAbsorbed | null; store: AddonStore; account: string; mode?: 'subscribe' | 'install'
   /** A content add-on only (C7): place this version (the versions tab, "Save a new copy"), beside any copy already here. */
   version?: string
+  subscription?: Subscription; caps?: string[]; reviewOnly?: boolean
   dataAccess?: ReactNode; initialData?: Record<string, boolean> | null; onClose: () => void; onDone: () => void
 }) {
   const { t, locale } = useI18n()
@@ -579,7 +581,7 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
   // turn an untouched row into the default "yes" — only this device's own choice for that original, if it has one, shows.
   const shownUndecided = useRef(new Set<string>())
   for (const k of undecidedDataBases(parents, slug, initialData)) shownUndecided.current.add(k)
-  const undecided = new Set([...shownUndecided.current].filter((k) => !Object.hasOwn(touched, k) && (slug ? addonDataChoice(slug, k) : undefined) === undefined))
+  const undecided = new Set([...shownUndecided.current].filter((k) => !Object.hasOwn(touched, k) && (slug ? addonDataChoicesOf(slug)?.[k] : undefined) === undefined))
   const readData = { ...initialDataChoices(parents, slug, initialData), ...Object.fromEntries([...undecided].map((k) => [k, false])), ...touched }
   const blockers = [
     ...(!parents.length ? [t('market.subs.blockNoBase')] : []),
@@ -594,6 +596,7 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
   const blocked = !switchOn || !loaded || blockers.length > 0 || contentBlocked
   const sep = t('common.listSep')
   const label = busy ? t('market.subs.working')
+    : reviewOnly ? t('market.subs.reviewAction')
     : missing.length ? t(mode === 'install' ? 'market.subs.installBasesThenHere' : 'market.subs.installBasesThen', { list: missing.map((b) => b.name).join(sep) })
     : content ? t(mode === 'install' ? 'market.content.goHere' : target.here === 'absent' ? 'market.content.go' : 'market.subs.subscribe')
     : t(mode === 'install' ? 'market.subs.installHere' : 'market.subs.subscribe')
@@ -601,14 +604,14 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
   const go = async (): Promise<void> => {
     setBusy(true); setError('')
     try {
-      const read = await readMissingBases(missing, appVersion)
+      const read = await readMissingBases(reviewOnly ? [] : missing, appVersion)
       if (!read.ok) throw new Error(read.problem === 'incompatible' ? t('market.subs.baseIncompatible', { name: read.name }) : t('market.subs.baseStoreOld', { name: read.name, version: read.version, need: read.need }))
       for (const base of read.cards) {
         if (!(await store.install(base)).ok) return // the Store said why; nothing subscribed
       }
       const now = usePluginStore.getState().plugins
       const still = parents.find((p) => baseState(p, now) !== null)
-      if (still) throw new Error(t('market.subs.baseStill', { name: still.name || still.packageId }))
+      if (!reviewOnly && still) throw new Error(t('market.subs.baseStill', { name: still.name || still.packageId }))
       // signed in as someone else meanwhile (placing a content add-on without subscribing writes nothing for the account)
       if (!(content && mode === 'install') && (await currentAccount()) !== account) throw new Error(t('market.subs.accountMoved'))
       // C3: the data choice per original, kept on this device before it is installed (its first read already sees it)
@@ -620,38 +623,29 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
       const data = shown ? Object.fromEntries(parents.filter((p) => !open.has(p.packageId)).map((p) => [p.packageId, !SEALED_BASES.has(p.packageId) && shown[p.packageId] !== false])) : null
       // as the account gets it: parent store id → choice (only the ones decided here)
       const cell = data ? Object.fromEntries(parents.filter((p) => Object.hasOwn(data, p.packageId)).map((p) => [p.id, data[p.packageId]])) : null
-      // this device's choices for it once the card's are kept (or not): what the gate reads from now on (null = not known)
-      let hereNow: Record<string, boolean> | null = null
-      const tellAccount = (): void => {
-        // Install here: tell the account too, only while it still subscribes, and only where it still has what the card
-        // showed (another device's newer answer stays); noted first, so a send that does not land goes again later
-        if (mode !== 'install' || !cell || !Object.keys(cell).length || !slug) return
-        notePendingDataChoice(account, card.id, cell, { parents, slug, here: hereNow, was: Object.fromEntries(Object.keys(cell).flatMap((k) => (typeof initialData?.[k] === 'boolean' ? [[k, initialData[k]]] : []))) })
-        void replayDataChoices(account, [card.id]).catch(() => {})
-      }
-      if (data && slug && Object.keys(data).length) {
-        const saved = await setAddonDataChoices(slug, data).then(() => true, () => false)
-        // not kept: read what this device has now from the main process (this window's copy may be older)
-        hereNow = saved ? { ...data } : await dataChoicesNow(slug)
-        // a "no" that did not land where this device still keeps a "yes" (or can't tell): the add-on is not installed
-        // (nor subscribed) this time; the account still gets the "no" when it is already subscribed (restore respects it)
-        if (!saved && Object.entries(data).some(([pkg, v]) => v === false && !SEALED_BASES.has(pkg) && (hereNow === null || hereNow[pkg] === true))) {
-          tellAccount()
-          throw new Error(t(mode === 'install' ? 'market.subs.data.revokeNotSavedHere' : 'market.subs.data.revokeNotSaved', { name: card.name }))
-        }
-        if (!saved) panelToast(t('market.subs.data.notSaved', { name: card.name }), true)
-      }
-      // "Install here" is for what the list says is subscribed: it does not subscribe again (that may have been undone elsewhere)
+      const decision = data && slug && Object.keys(data).length
+        ? { account, itemId: card.id, slug, parents, data, mode, subscription, initialData, caps } : null
+      const saved = decision ? await confirmGrant(decision).catch(() => {
+        throw new Error(t('market.subs.saveFailed'))
+      }) : null
       if (mode === 'subscribe') {
-        const choice = cell && Object.keys(cell).length ? cell : undefined // nothing decided: no body (an empty cell would wipe it)
-        await subscribeAddon(card.id, choice, account).catch((e: unknown) => {
-          // the card's originals no longer match the Store's (it changed since the card was read): subscribe as before; this
-          // device keeps the choice, the account has none for now (another device asks again)
-          if (choice && e instanceof SubscriptionError && e.code === 'market_subscription_choice_invalid') return subscribeAddon(card.id, undefined, account)
-          throw e
+        await subscribeConfirmed(account, card.id, cell && Object.keys(cell).length ? cell : undefined,
+          saved && slug ? { saved, slug } : undefined)
+      } else if (decision && saved) {
+        // The account can be offline. A pending decision will be replayed from disk.
+        const delivery = sendConfirmed(decision, saved)
+        if (!caps?.includes('grant-patch') && !reviewOnly) {
+          // Legacy Install here starts replay before installation. The list refresh
+          // may queue its own replay while this one is still in flight.
+          void delivery.catch((e) => {
+            if (!(e instanceof SubscriptionError)) panelToast(t('market.subs.saveFailed'), true)
+            else if (e.code === 'account_changed') panelToast(t('market.subs.accountMoved'), true)
+          })
+        } else await delivery.catch((e) => {
+          if (!(e instanceof SubscriptionError) || e.code === 'account_changed') throw e
         })
       }
-      else tellAccount()
+      if (reviewOnly) { onDone(); onClose(); return }
       if (content) {
         // copied into the vault the card showed (main checks it is still the open one); already there = only subscribed
         if ((target.here === 'absent' || target.copy) && target.state?.vault) await placeAndReport({ itemId: card.id, name: card.name, state: target.state, subscribed: mode === 'subscribe', version, copy: target.copy, syncOn: target.sync.on, reveal: store.reveal })
@@ -681,7 +675,7 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
     <div className="am-app tangu-lovable" style={{ display: 'contents' }} data-addon-confirm={card.id}>
       <DialogOverlay onMouseDown={() => { if (!busy) onClose() }}>
         <div className="dialog un-dlg mk-addon-confirm" role="dialog" aria-modal="true" aria-labelledby={titleId} onMouseDown={(e) => e.stopPropagation()}>
-          <div className="dialog-title" id={titleId}>{t(mode === 'install' ? (content ? (version ? 'market.content.titleVersion' : 'market.content.titleHere') : 'market.subs.titleHere') : 'market.subs.title', { name: card.name, version: version ?? '' })}</div>
+          <div className="dialog-title" id={titleId}>{reviewOnly ? t('market.subs.reviewAction') : t(mode === 'install' ? (content ? (version ? 'market.content.titleVersion' : 'market.content.titleHere') : 'market.subs.titleHere') : 'market.subs.title', { name: card.name, version: version ?? '' })}</div>
           {mode === 'subscribe' && <div className="dialog-msg">{t(content ? 'market.content.intro' : 'market.subs.intro')}</div>}
           <div className="un-list">
             <div className="un-row" data-addon-confirm-row="item"><Puzzle {...ic} /><div className="un-tx">{card.name}<small>{[card.author, card.latestVersion ? `v${card.latestVersion}` : ''].filter(Boolean).join(' · ')}</small></div>
@@ -733,7 +727,8 @@ function AddonUnsubscribeDialog({ itemId, name, slug, store, account, onClose, o
       const r = await unsubscribeAndRemove(account, itemId, slug || `market-${itemId}`, name)
       onDone()
       await store.refresh()
-      if (!r.here) panelToast(t('market.subs.unsubscribed', { name })) // with a copy here the uninstall said how it went (its undo, or its error)
+      if (!r.cleared) panelToast(t('market.subs.clearFailed'), true)
+      else if (!r.here) panelToast(t('market.subs.unsubscribed', { name })) // with a copy here the uninstall said how it went (its undo, or its error)
     } catch (e) {
       panelToast(e instanceof SubscriptionError ? e.message : ipcErrorText(e), true)
     }
@@ -743,6 +738,7 @@ function AddonUnsubscribeDialog({ itemId, name, slug, store, account, onClose, o
 
 /** Store › Installed: what this account subscribes to, and how each stands on this device. Nothing subscribed = nothing shown. */
 export function MarketSubscriptions({ store }: { store: AddonStore }) {
+  const grants = useAddonDataChoices()
   const { t, locale } = useI18n()
   const live = useAddonsLive(canSubscribeHere())
   const account = useAccount(live) // the server switch off: not even the account is asked (Store › Installed stays as on main)
@@ -812,6 +808,19 @@ export function MarketSubscriptions({ store }: { store: AddonStore }) {
     else if (device.seen.includes(s.itemId)) status = t('market.subs.st.removedHere')
     else if (waiting) status = t('market.subs.st.waitBase', { name: waiting.name || waiting.packageId })
     else status = t('market.subs.st.notHere')
+    const reviews = switchOn && !content && grants.status === 'ok'
+      ? Object.entries(grants.records?.[account]?.[slug] ?? {}).filter(([pkg, r]) => r.state === 'review' &&
+        (pkg !== UNBOUND_LEGACY_REFUSAL || bases.some((p) => grantGeneration(grants.gens, slug, p.packageId) === 0))) : []
+    const review = reviews.length > 0
+    const removed = s.available && bases.length
+      ? reviews.filter(([pkg]) => pkg !== UNBOUND_LEGACY_REFUSAL && !bases.some((p) => p.packageId === pkg)) : []
+    const revokeRemoved = async (pkg: string, id: string) => {
+      try {
+        if (await currentAccount() !== account) throw new Error(t('market.subs.accountMoved'))
+        await confirmGrant({ account, itemId: s.itemId, slug, mode: 'removedParent', subscription: s,
+          parents: [{ id, packageId: pkg }], data: { [pkg]: false } })
+      } catch (error) { panelToast(ipcErrorText(error), true) }
+    }
     const canInstall = s.available && !rec && !!s.item && switchOn && !content
     const canPlace = content && s.available && !!s.item && switchOn && here === 'absent'
     const absorbed = s.absorbed[0]
@@ -825,8 +834,12 @@ export function MarketSubscriptions({ store }: { store: AddonStore }) {
           {!!rec?.version && <span>v{rec.version}</span>}
         </div>
         <p className="mk-subs-status" data-tone={tone}>{status}</p>
+        {review && <p className="mk-subs-status" data-tone="warn" data-grant-review={s.itemId}>{t('market.subs.review')}</p>}
       </div>
       <div className="mk-addon-act">
+        {removed.map(([pkg, r]) => <button key={pkg} type="button" className="btn sm" data-grant-remove={pkg}
+          onClick={() => void revokeRemoved(pkg, r.parentId)}>{t('market.subs.removeOld', { name: pkg })}</button>)}
+        {reviews.length > removed.length && rec && s.available && s.item && <button type="button" className="btn sm primary" data-grant-confirm={s.itemId} onClick={() => setAsking({ kind: 'install', s })}>{t('market.subs.reviewAction')}</button>}
         {canInstall && <button type="button" className="btn sm primary" data-subscription-install={s.itemId} onClick={() => setAsking({ kind: 'install', s })}>{fail && fail.n >= MAX_FAILS ? t('market.subs.retry') : t('market.subs.installHere')}</button>}
         {canPlace && <button type="button" className="btn sm primary" data-subscription-place={s.itemId} onClick={() => setAsking({ kind: 'install', s })}>{t('market.content.goHere')}</button>}
         {newer && switchOn && !!cstate?.vault && <>
@@ -842,7 +855,7 @@ export function MarketSubscriptions({ store }: { store: AddonStore }) {
     {!switchOn && <p className="mk-addons-note" data-subscriptions-switch-off>{t('market.subs.switchOffList')}
       <button type="button" className="btn sm ghost" data-addon-open-setting onClick={() => store.openSettings(ADDONS_SETTING)}><Settings size={13} />{t('market.subs.openSetting')}</button></p>}
     <div className="mk-addon-list">{list.items.map(row)}</div>
-    {asking?.kind === 'install' && asking.s.item && <AddonSubscribeDialog mode="install" version={asking.version} card={asking.s.item} absorbed={asking.s.absorbed[0] ? { version: asking.s.absorbed[0].version, match: 'unknown' } : null} initialData={asking.s.dataAccess ?? null} store={store} account={account} onClose={() => setAsking(null)} onDone={reload} />}
+    {asking?.kind === 'install' && asking.s.item && <AddonSubscribeDialog mode="install" version={asking.version} subscription={asking.s} caps={list.caps} reviewOnly={!isContentAddon(asking.s.item) && !!store.installed(asking.s.item.installSlug)} card={asking.s.item} absorbed={asking.s.absorbed[0] ? { version: asking.s.absorbed[0].version, match: 'unknown' } : null} initialData={asking.s.dataAccess ?? null} store={store} account={account} onClose={() => setAsking(null)} onDone={reload} />}
     {asking?.kind === 'unsubscribe' && (isContentAddon(asking.s.item)
       ? <ContentUnsubscribeDialog account={account} itemId={asking.s.itemId} name={asking.s.item?.name || t('market.subs.goneName')} onClose={() => setAsking(null)} onDone={reload} />
       : <AddonUnsubscribeDialog itemId={asking.s.itemId} name={asking.s.item?.name || t('market.subs.goneName')} slug={asking.s.install?.installSlug ?? asking.s.item?.installSlug ?? `market-${asking.s.itemId}`} store={store} account={account} onClose={() => setAsking(null)} onDone={reload} />)}

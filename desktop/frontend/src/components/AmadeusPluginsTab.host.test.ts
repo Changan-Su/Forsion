@@ -67,3 +67,34 @@ it('claims once and uses the host grant for the settings and subscription overlo
   expect(old).not.toHaveBeenCalled()
   expect(grant.mock.calls).toEqual([['set', 'reader', null], ['set', 'reader', { notes: false }, { notes: true }]])
 })
+
+it('routes grant record writes through the host and keeps digest on the read bridge', async () => {
+  const { grantBridge } = await import('../amadeus/plugins/addons/dataAccess')
+  const { setAddonsEnabledForTest } = await import('../amadeus/plugins/addons/flag')
+  const digest = vi.fn(async () => 'digest')
+  const previous = window.tangu
+  setAddonsEnabledForTest(true)
+  window.tangu = { addonDataAccess: { digest } } as unknown as typeof window.tangu
+  grant.mockClear()
+  try {
+    const b = grantBridge()
+    const ref = ['account', 'reader', 'base', 1] as const
+    await b.confirm('account', 'reader', {}, false)
+    await b.queueSetting(...ref, 'parent', true)
+    await b.annotate(...ref, { snap: null, parentId: 'parent', was: null })
+    await b.settle(...ref, 'done')
+    await b.retire(...ref)
+    await b.fill('reader', {}, {})
+    await b.unsubscribed('account', 'reader', null)
+    await b.importLegacy('account', [])
+    expect(await b.digest('reader')).toBe('digest')
+    expect(digest).toHaveBeenCalledWith('reader')
+    expect(grant.mock.calls.map(([op]) => op)).toEqual([
+      'confirm', 'queueSetting', 'annotate', 'settle', 'retire', 'fill', 'unsubscribed', 'importLegacy',
+    ])
+  } finally {
+    grant.mockClear()
+    setAddonsEnabledForTest(undefined)
+    window.tangu = previous
+  }
+})

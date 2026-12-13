@@ -48,7 +48,7 @@ import {
 
 export type CollectionStatus = 'pending' | 'approved' | 'rejected'
 /** A card in an entry: the add-on as listed now, or its last public snapshot (no `addon`) once it was taken down. */
-export type CollectionCard = MarketCard & { addon?: { kind?: string; parents?: AddonParentRef[] }; subscribed?: boolean; absorbedBy?: unknown }
+export type CollectionCard = MarketCard & { digest?: string | null; addon?: { kind?: string; parents?: AddonParentRef[] }; subscribed?: boolean; absorbedBy?: unknown }
 export interface CollectionSummary { id: string; name: string; summary: string; owner: string; items: number; available: number; subscribers: number }
 export interface CollectionEntry {
   addonId: string; note: string | null; available: boolean; reason: string | null; item: CollectionCard | null
@@ -179,6 +179,7 @@ export const reportCollection = (parentId: string, id: string, reason: typeof RE
 /** Why a subscribed collection cannot be used now (server `followReason`). */
 export const SUBSCRIBED_GONE = ['deleted', 'parent_gone', 'parent_unavailable', 'parent_closed', 'unlisted', 'rejected'] as const
 export interface SubscribedCollection {
+  caps?: string[]
   id: string
   subscribedAt: string
   available: boolean
@@ -212,9 +213,25 @@ export function parseSubscribedCollections(json: unknown): SubscribedCollection[
     }]
   })
 }
-export const listSubscribedCollections = async () => parseSubscribedCollections(await accountCall<unknown>('/market/subscriptions/collections'))
-/** Replaces the whole seen list (the server keeps only ids still in the collection). */
-export const setCollectionSeen = (id: string, seen: readonly string[], account?: string) => accountCall<unknown>(`/market/collections/${enc(id)}/seen`, 'PUT', { seen: [...new Set(seen)] }, account)
+// Keep capabilities with the list that supplied them, including an empty list.
+// Opening a detail or confirming a card must not trigger a discovery GET.
+let loaded: { account: string; caps: string[] } | undefined
+export const collectionCaps = (account: string) => loaded?.account === account ? loaded.caps : []
+export const listSubscribedCollections = async (account?: string) => {
+  loaded = undefined
+  const raw = await accountCall<unknown>('/market/subscriptions/collections')
+  const list = parseSubscribedCollections(raw)
+  const caps = ids(obj(raw)?.caps)
+  if (account) loaded = { account, caps }
+  return caps.length ? list.map((s) => ({ ...s, caps })) : list
+}
+export const setCollectionSeen = (id: string, seen: readonly string[], account?: string, action: 'seen' | 'add' | 'remove' = 'seen') =>
+  accountCall<unknown>(`/market/collections/${enc(id)}/seen`, 'PUT', { [action]: [...new Set(seen)] }, account)
+
+export function seenRemovals(answer: OneClickAnswer, results: RunResult[]): string[] {
+  const temporary = new Set(results.filter((r) => r.skip === 'baseUnreadable' || r.skip === 'contentUnknown').map((r) => r.addonId))
+  return answer.items.filter((r) => r.result === 'skipped' && temporary.has(r.addonId)).map((r) => r.addonId)
+}
 /** The collection only: the add-ons in it stay subscribed. */
 export const unsubscribeCollection = (id: string, account?: string) => accountCall<unknown>(`/market/collections/${enc(id)}/subscription`, 'DELETE', undefined, account)
 /** "Not now" on a collection's new entries: everything in it now is seen. */

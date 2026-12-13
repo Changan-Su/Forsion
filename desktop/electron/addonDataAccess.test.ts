@@ -1,11 +1,13 @@
 /**
  * 「读取原插件另存的数据」主进程那一份(addonDataAccess.ts):存取(读失败 = 不知道、不写回)和主进程的读闸三档,每条带负对照。
  */
+import { rename, writeFile } from 'node:fs/promises'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { addonReadAllowed, createAddonDataAccess, installedPackageOf, ADDON_DATA_ACCESS_FILE, type AddonReadGateInput } from './addonDataAccess'
+import { UNBOUND_LEGACY_REFUSAL } from '../shared/addonDataAccess'
 
 const made: string[] = []
 afterEach(() => { for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true }) })
@@ -34,7 +36,7 @@ describe('存取', () => {
     const h = home()
     const seen: unknown[] = []
     const s = createAddonDataAccess({ home: () => h, broadcast: (r) => seen.push(r) })
-    expect(await s.read()).toEqual({ ok: true, choices: {} })
+    expect(await s.read()).toMatchObject({ ok: true, choices: {} })
     expect(await s.grant(ADDON, 'flashcards')).toBeUndefined()
     await s.update(ADAPTER, { flashcards: true, 'reading-log': false })
     expect(await s.grant(ADAPTER, 'flashcards')).toBe(true)
@@ -43,7 +45,7 @@ describe('存取', () => {
     expect(await s.grant(ADAPTER, 'flashcards')).toBeUndefined()
     expect(await s.grant(ADAPTER, 'reading-log')).toBe(false)
     await s.update(ADAPTER, null)
-    expect(await s.read()).toEqual({ ok: true, choices: {} })
+    expect(await s.read()).toMatchObject({ ok: true, choices: {} })
     expect(seen.length).toBe(3)
     expect(JSON.parse(readFileSync(join(h, ADDON_DATA_ACCESS_FILE), 'utf8'))).toEqual({ v: 1, choices: {} })
   })
@@ -66,7 +68,7 @@ describe('存取', () => {
     writeFileSync(join(h, ADDON_DATA_ACCESS_FILE), JSON.stringify({ v: 1, choices: { [ADDON]: { flashcards: true } } }))
     const s = createAddonDataAccess({ home: () => h })
     await s.update(ADAPTER, { 'reading-log': true })
-    expect((await s.read())).toEqual({ ok: true, choices: { [ADDON]: { flashcards: true }, [ADAPTER]: { 'reading-log': true } } })
+    expect((await s.read())).toMatchObject({ ok: true, choices: { [ADDON]: { flashcards: true }, [ADAPTER]: { 'reading-log': true } } })
   })
   it('封存的原插件不收 true(写被拒;文件里手写的 true 读出来是 false);不合格的键 / 值不收', async () => {
     const h = home()
@@ -77,7 +79,7 @@ describe('存取', () => {
     await expect(s.update('../x', { flashcards: true })).rejects.toThrow(/bad add-on id/)
     await expect(s.update('review-boost', { flashcards: true })).rejects.toThrow(/only Store add-ons/) // 手装的不收
     writeFileSync(join(h, ADDON_DATA_ACCESS_FILE), JSON.stringify({ v: 1, choices: { [ADDON]: { 'server-admin': true, flashcards: 'yes', ok: true } } }))
-    expect(await s.read()).toEqual({ ok: true, choices: { [ADDON]: { 'server-admin': false, ok: true } } })
+    expect(await s.read()).toMatchObject({ ok: true, choices: { [ADDON]: { 'server-admin': false, ok: true } } })
   })
 })
 
@@ -197,4 +199,197 @@ describe('比较后写(expect,⑯)', () => {
     await expect(s.update(ADDON, { flashcards: true }, { 'Bad Id': null })).rejects.toThrow(/bad choice/)
     await expect(s.update(ADDON, { flashcards: true }, { flashcards: 'yes' as unknown as boolean })).rejects.toThrow(/bad choice/)
   })
+})
+
+describe('A4 single-commit grant records', () => {
+  const base = 'flashcards'
+  const decision = (want: boolean) => ({
+    [base]: { want, parentId: 'p', itemId: ADDON.slice(7), snap: null, legacy: { was: null, wasUnknown: true } },
+  })
+  const legacy = { slug: ADDON, itemId: ADDON.slice(7), at: 3, pkg: { p: base }, want: { p: false }, was: { p: true }, here: { p: true } }
+  const open = (h: string) => createAddonDataAccess({ home: () => h })
+  const gate = (h: string) => addonReadAllowed({ home: h, addonId: ADDON, baseRuntimeId: base, sandbox: null, grant: open(h).grant })
+
+  it('I1 a closed receiver cannot turn a committed rename into a failed confirmation', async () => {
+    const h = world()
+    const s = createAddonDataAccess({ home: () => h, broadcast: () => { throw Error('closed') } })
+    const saved = await s.confirm('A', ADDON, decision(true))
+    expect(await open(h).read()).toEqual(saved)
+    expect(await gate(h)).toEqual({ ok: true })
+  })
+
+  it('R6 R7 a package called constructor starts at generation zero', async () => {
+    const h = world(), s = open(h)
+    await s.update(ADDON, { constructor: true })
+    await s.fill(ADDON, { constructor: false }, {})
+    expect(await s.grant(ADDON, 'constructor')).toBe(false)
+    await s.unsubscribed('A', ADDON, {})
+    expect(await s.grant(ADDON, 'constructor')).toBeUndefined()
+  })
+
+  it('I1 R13 atomically replaces the same account even without a new record', async () => {
+    const h = world(), s = open(h)
+    const [first, second] = await Promise.all([s.confirm('A', ADDON, decision(false)), s.confirm('A', ADDON, decision(true), false)])
+    expect(first.records.A[ADDON][base].gen).toBe(1)
+    expect(second.gens[ADDON][base]).toBe(2)
+    expect(second.records).toEqual({})
+    expect(await gate(h)).toEqual({ ok: true })
+    await expect(s.confirm('B', ADDON, { 'server-admin': decision(true)[base] })).rejects.toThrow()
+  })
+
+  it('I3 R12 R14 an undelivered refusal outlives B unsubscribing and blocks C until delivery', async () => {
+    const h = world(), s = open(h)
+    const first = await s.confirm('A', ADDON, decision(false))
+    const seen = first.gens[ADDON]
+    const cleared = await s.unsubscribed('B', ADDON, seen)
+    expect(cleared.gens).toEqual(first.gens)
+    expect(cleared.choices).toEqual({})
+    expect((await s.fill(ADDON, { [base]: true }, seen)).choices).toEqual({})
+    await expect(s.update(ADDON, { [base]: true })).rejects.toThrow('held')
+    await expect(s.update(ADDON, null)).rejects.toThrow('held')
+    expect(await s.update(ADDON, { [base]: true }, { [base]: null })).toEqual({ ok: false, reason: 'held' })
+    expect(await gate(h)).toMatchObject({ ok: false })
+    await s.settle('A', ADDON, base, 1, 'done')
+    await s.fill(ADDON, { [base]: true }, seen)
+    expect(await gate(h)).toEqual({ ok: true })
+  })
+
+  it('I3 review masks raw true for every account, fill, old CAS and import cannot replace it', async () => {
+    const h = world(), s = open(h)
+    await s.confirm('A', ADDON, decision(true))
+    const review = await s.settle('A', ADDON, base, 1, { review: 'changed' })
+    expect(review.choices[ADDON][base]).toBe(true)
+    expect(review.masked[ADDON][base]).toBe(false)
+    expect(await s.update(ADDON, { [base]: false }, { [base]: true })).toMatchObject({ reason: 'held' })
+    await s.fill(ADDON, { [base]: false }, review.gens[ADDON])
+    await s.importLegacy('A', [legacy])
+    expect(await s.read()).toEqual(review)
+    expect(await gate(h)).toEqual({ ok: false, reason: 'not-allowed' })
+  })
+
+  it('I4 R6 R7 stale settle, retire, annotate, fill and DELETE cannot touch a later decision', async () => {
+    const s = open(home())
+    const old = await s.confirm('A', ADDON, decision(false))
+    const fresh = await s.confirm('A', ADDON, decision(true))
+    await s.retire('A', ADDON, base, 1)
+    await s.settle('A', ADDON, base, 1, { review: 'invalid' })
+    await s.annotate('A', ADDON, base, 1, { was: true, parentId: 'old', snap: null })
+    await s.unsubscribed('A', ADDON, old.gens[ADDON])
+    expect(await s.read()).toEqual(fresh)
+    await s.settle('A', ADDON, base, 2, 'done')
+    await s.fill(ADDON, { [base]: false }, old.gens[ADDON])
+    expect(await s.grant(ADDON, base)).toBe(true)
+  })
+
+  it('R19 late detail cannot enqueue a replaced or cleared setting', async () => {
+    const h = world(), s = open(h)
+    await s.confirm('A', ADDON, decision(true), false)
+    const next = await s.confirm('A', ADDON, decision(true), false)
+    expect(await s.queueSetting('A', ADDON, base, 1, 'p', true)).toEqual(next)
+    const cleared = await s.unsubscribed('A', ADDON, null)
+    expect(await s.queueSetting('A', ADDON, base, 2, 'p', true)).toEqual(cleared)
+  })
+
+  it('R16 missed CAS leaves a newer local answer alone', async () => {
+    const s = open(home())
+    await s.confirm(null, ADDON, decision(false))
+    const imported = await s.importLegacy('A', [legacy])
+    expect(imported.choices[ADDON][base]).toBe(false)
+    expect(imported.records.A[ADDON][base].gen).toBe(-1)
+    await s.confirm('A', ADDON, decision(true), false)
+    const duringDetailLookup = await s.importLegacy('A', [legacy])
+    expect(duringDetailLookup.records.A[ADDON][base].gen).toBe(-1)
+    expect(await s.grant(ADDON, base)).toBe(true)
+    const queued = await s.queueSetting('A', ADDON, base, duringDetailLookup.gens[ADDON][base], 'p', true)
+    expect(queued.records.A[ADDON][base]).toMatchObject({ gen: 2, want: true })
+  })
+
+  it('R16 import atomically narrows a failed refusal and never widens a legacy allow', async () => {
+    const h = world(), s = open(h)
+    await s.update(ADDON, { [base]: true, aux: false })
+    const raw = readFileSync(s.file(), 'utf8')
+    const failing = createAddonDataAccess({ home: () => h, io: { writeFile, rename: async () => { throw Error('rename') } } })
+    await expect(failing.importLegacy('A', [legacy])).rejects.toThrow('rename')
+    expect(readFileSync(s.file(), 'utf8')).toBe(raw)
+    const out = await s.importLegacy('A', [{ ...legacy, pkg: { p: base, q: 'aux' }, want: { p: false, q: true }, here: { p: true, q: false } }])
+    expect(out.choices[ADDON]).toEqual({ [base]: false, aux: false })
+    expect(out.records.A[ADDON][base]).toMatchObject({ gen: 0, state: 'send', legacy: { here: true, was: true } })
+    expect(out.records.A[ADDON].aux.gen).toBe(-1)
+    expect(await gate(h)).toMatchObject({ ok: false })
+  })
+
+  it('R21 preserves a per-parent unreadable refusal and masks an unbound refusal until each parent is confirmed', async () => {
+    const s = open(home())
+    await s.update(ADDON, { [base]: true, aux: true })
+    const unreadable = await s.importLegacy('A', [{ ...legacy, here: { p: false }, parts: { p: { at: 4, unreadable: true } } }])
+    expect(unreadable.records.A[ADDON][base]).toMatchObject({ gen: 0, want: false })
+    expect(unreadable.choices[ADDON][base]).toBe(true)
+    expect(unreadable.masked[ADDON][base]).toBe(false)
+    await s.retire('A', ADDON, base, 0)
+    await s.importLegacy('B', [{ ...legacy, pkg: {} }])
+    const unbound = await s.fill(ADDON, { other: true }, {})
+    expect(unbound.records.B[ADDON][UNBOUND_LEGACY_REFUSAL]).toMatchObject({ gen: 0, want: false, state: 'review' })
+    expect(unbound.masked[ADDON].aux).toBe(false)
+    expect(unbound.choices[ADDON].other).toBeUndefined()
+    expect(unbound.records.A[ADDON][base].state).toBe('review')
+    await s.confirm('B', ADDON, decision(true), false)
+    expect(await s.grant(ADDON, base)).toBe(true)
+    expect(await s.grant(ADDON, 'aux')).toBe(false)
+  })
+
+  it('R9 an imported refusal whose local value has changed is never a mask', async () => {
+    const h = world(), s = open(h)
+    await s.confirm(null, ADDON, decision(true))
+    const out = await s.importLegacy('A', [{ ...legacy, here: { p: false } }])
+    expect(out.records.A[ADDON][base]).toMatchObject({ gen: -1, legacy: { here: false, was: true } })
+    expect(await gate(h)).toEqual({ ok: true })
+  })
+
+  it.each([{ gens: [] }, { gens: { [ADDON]: { [base]: -1 } } }, { records: null }, { records: { A: { [ADDON]: { [base]: {} } } } }])(
+    'I5 corrupt sections deny grants but preserve raw legacy revocation CAS %j', async (broken) => {
+      const h = world(), s = open(h)
+      writeFileSync(s.file(), JSON.stringify({ v: 1, choices: { [ADDON]: { [base]: true } }, ...broken }))
+      expect(await gate(h)).toMatchObject({ ok: false })
+      await expect(s.confirm('A', ADDON, decision(true))).rejects.toThrow()
+      await expect(s.fill(ADDON, { [base]: false }, {})).rejects.toThrow()
+      await expect(s.update(ADDON, { [base]: true })).rejects.toThrow()
+      expect(await s.update(ADDON, { [base]: false }, { [base]: true })).toEqual({ ok: true, choices: { [ADDON]: { [base]: false } } })
+      await s.update(ADDON, { [base]: null })
+      expect(JSON.parse(readFileSync(s.file(), 'utf8'))).toEqual({ v: 1, choices: {}, ...broken })
+    })
+
+  for (const fault of ['writeFile', 'rename', 'exit'] as const) {
+    it.each(['confirm', 'queueSetting', 'annotate', 'settle', 'retire', 'fill', 'unsubscribed', 'importLegacy'] as const)(
+      'I1 I2 %s ' + fault + ' preserves bytes, gate and records across restart', async (op) => {
+        const h = world(), s = open(h)
+        const first = await s.confirm('A', ADDON, decision(op === 'confirm'), op !== 'queueSetting')
+        const before = readFileSync(s.file())
+        const prior = await gate(h)
+        const fail = async () => { throw new Error('injected failure') }
+        let broadcasts = 0
+        let paused!: () => void
+        const stopped = new Promise<void>((resolve) => { paused = resolve })
+        const interrupted = async () => { paused(); await new Promise<never>(() => {}) }
+        const target = createAddonDataAccess({ home: () => h, broadcast: () => { broadcasts++ }, io: {
+          writeFile: fault === 'writeFile' ? fail : writeFile,
+          rename: fault === 'exit' ? interrupted : fail,
+        } })
+        const attempt = {
+          confirm: () => target.confirm('A', ADDON, decision(false)),
+          queueSetting: () => target.queueSetting('A', ADDON, base, 1, 'p', false),
+          annotate: () => target.annotate('A', ADDON, base, 1, { was: true, parentId: 'p', snap: null }),
+          settle: () => target.settle('A', ADDON, base, 1, 'done'),
+          retire: () => target.retire('A', ADDON, base, 1),
+          fill: () => target.fill(ADDON, { other: true }, {}),
+          unsubscribed: () => target.unsubscribed('A', ADDON, first.gens[ADDON]),
+          importLegacy: () => target.importLegacy('B', [legacy]),
+        }[op]()
+        if (fault === 'exit') await Promise.race([stopped, attempt.then(() => { throw Error('expected interrupted rename') })])
+        else await expect(attempt).rejects.toThrow('injected failure')
+        expect(broadcasts).toBe(0)
+        expect(readFileSync(s.file())).toEqual(before)
+        expect(await open(h).read()).toEqual(first)
+        expect(await gate(h)).toEqual(prior)
+      })
+  }
 })
