@@ -3,7 +3,12 @@ import { mkdirSync, mkdtempSync, promises as fs, renameSync, rmSync, symlinkSync
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-const env = vi.hoisted(() => ({ root: '' }))
+const env = vi.hoisted(() => ({ root: '', q: undefined as string | undefined }))
+// Default = the real Q path (derived from the unmocked settings); a test may point it elsewhere.
+vi.mock('./legacyCutoverRoots', async importOriginal => {
+  const m = await importOriginal<typeof import('./legacyCutoverRoots')>()
+  return { ...m, legacyCutoverRootsPath: () => env.q ?? m.legacyCutoverRootsPath() }
+})
 vi.mock('electron', () => ({ app: { getPath: () => env.root }, ipcMain: { handle() {} }, BrowserWindow: { getAllWindows: () => [] } }))
 vi.mock('./forsionHome', () => ({
   isDevMode: () => false, forsionHomeDir: () => env.root, tanguDataDir: () => join(env.root, 'data'),
@@ -29,6 +34,7 @@ const scope = 'a'.repeat(64)
 const snapshot = () => createSyncTargets().strictSyncRoots!()
 beforeEach(() => {
   env.root = mkdtempSync(join(tmpdir(), 'sync-roots-'))
+  env.q = undefined
   for (const name of ['work/Amadeus', 'data/human', 'data/agents']) dir(name)
 })
 afterEach(() => { vi.restoreAllMocks(); rmSync(env.root, { recursive: true, force: true }) })
@@ -272,6 +278,81 @@ describe('strictSyncRoots', () => {
     await expect(snapshot()).rejects.toThrow('state_unreadable')
     put(registry, {})
     symlinkSync(path('gone'), settingsRoot, 'dir')
+    await expect(snapshot()).rejects.toThrow('state_unreadable')
+  })
+
+  // Extend K v2: { version: 2, legacyFence: true, cutover } fences the legacy engine.
+  const uuid = (c: string) => `${c.repeat(8)}-${c.repeat(4)}-${c.repeat(4)}-${c.repeat(4)}-${c.repeat(12)}`
+  function cutover(root?: string) {
+    const origin = { ledgerHash: 'd'.repeat(64), rulesHash: 'e'.repeat(64), enabled: true, paused: false, owned: true,
+      ...(root ? { root, rootIdentity: { dev: 1, ino: 2 } } : {}) }
+    return { protocol: 1, legacyFence: true, txId: uuid('1'), accountHash: scope, deviceId: 'dev-1', accountEpoch: uuid('2'),
+      phase: 'W01', outcome: 'undecided', initial: { ...origin }, origin, steps: [], handover: { state: 'pending' }, outbox: [],
+      firstCheck: 'not-applicable' } as Record<string, unknown>
+  }
+  const saveV2 = (c: unknown, kinds: unknown = {}) => put(kindsFile, { version: 2, legacyFence: true, cutover: c, kinds })
+  it('reads a K v2 and reserves its cutover origin, present or missing', async () => {
+    saveV2(cutover(path('origin')))
+    expect((await snapshot()).roots).toContain(path('origin'))
+    dir('origin')
+    expect((await snapshot()).roots).toContain(path('origin'))
+    saveV2({ ...cutover(path('origin')), phase: 'W03', outcome: 'history-only', snapshotHash: 'f'.repeat(64) })
+    expect((await snapshot()).roots).toContain(path('origin'))
+    saveV2(cutover())
+    expect((await snapshot()).roots).not.toContain(path('origin'))
+    // The fenced Human registration is still projected, and its own roots stay strict.
+    const unit = boundUnit()
+    saveV2(cutover(path('origin')), { human: { units: { human: unit } } })
+    expect((await snapshot()).roots).toEqual(expect.arrayContaining([path('origin'), path('current'), path('prior')]))
+    rmSync(path('current'), { recursive: true })
+    await expect(snapshot()).rejects.toThrow('state_unreadable')
+  })
+  it.each([
+    ['wrong account', { version: 2, legacyFence: true, cutover: { ...cutover(), accountHash: 'b'.repeat(64) }, kinds: {} }],
+    ['no fence', { version: 2, cutover: cutover(), kinds: {} }],
+    ['no cutover', { version: 2, legacyFence: true, kinds: {} }],
+    ['W01 with a snapshot', { version: 2, legacyFence: true, cutover: { ...cutover(), snapshotHash: 'f'.repeat(64) }, kinds: {} }],
+    ['W01 origin drift', { version: 2, legacyFence: true, cutover: { ...cutover(), initial: { ...cutover().initial as object, paused: true } }, kinds: {} }],
+    ['relative origin', { version: 2, legacyFence: true, cutover: cutover('relative'), kinds: {} }],
+    ['v1 with cutover', { version: 1, cutover: cutover(), kinds: {} }],
+    ['v1 with fence', { version: 1, legacyFence: true, kinds: {} }],
+    ['v3', { version: 3, legacyFence: true, cutover: cutover(), kinds: {} }],
+  ])('refuses a K with %s', async (_, raw) => {
+    put(kindsFile, raw)
+    await expect(snapshot()).rejects.toThrow('state_unreadable')
+  })
+  it('keeps plain K v1 as before', async () => {
+    put(kindsFile, { version: 1, kinds: {} })
+    const empty = await snapshot()
+    saveUnit(boundUnit())
+    expect((await snapshot()).roots).toEqual(expect.arrayContaining([path('current'), path('prior'), path('prior/settings')]))
+    expect(empty.roots).not.toContain(path('current'))
+  })
+  const qFile = 'legacy-cutover/roots.json'
+  it('leaves the digest alone without a Q file and reserves Q roots when present', async () => {
+    const before = await snapshot()
+    env.q = path('elsewhere/roots.json') // An absent Q contributes nothing, whatever its path.
+    expect(await snapshot()).toEqual(before)
+    env.q = undefined
+    put(qFile, { version: 1, revision: 1, roots: [{ txId: uuid('3'), root: path('qRoot') }] })
+    const reserved = await snapshot()
+    expect(reserved.roots).toContain(path('qRoot'))
+    expect(reserved.version).not.toBe(before.version)
+    dir('qRoot')
+    expect((await snapshot()).roots).toContain(path('qRoot'))
+    rmSync(path(qFile))
+    expect((await snapshot()).roots).toEqual(before.roots)
+  })
+  it.each(['{', { version: 2, revision: 1, roots: [] }, { version: 1, revision: 1, roots: [{ txId: 'x', root: '/' }] },
+    { version: 1, revision: 1, roots: [{ txId: uuid('3'), root: 'relative' }] }])('fails closed on a corrupt Q %j', async raw => {
+    put(qFile, raw)
+    await expect(snapshot()).rejects.toThrow('state_unreadable')
+  })
+  it('fails closed when Q is not a file', async () => {
+    dir(qFile)
+    await expect(snapshot()).rejects.toThrow('state_unreadable')
+    rmSync(path(qFile), { recursive: true })
+    symlinkSync(path('gone'), path(qFile))
     await expect(snapshot()).rejects.toThrow('state_unreadable')
   })
 })

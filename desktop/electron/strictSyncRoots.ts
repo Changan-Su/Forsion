@@ -9,6 +9,7 @@ import { defaultWorkspaceDir, forsionHomeDir, tanguDataDir } from './forsionHome
 import { validateSyncTargets } from './syncTargetsStore'
 import { admitSyncRootSnapshot, syncRootRevision } from './syncRootAdmission'
 import { registeredHumanRoots } from './registeredHumanRoots'
+import { legacyCutoverRootsPath, readLegacyCutoverRoots } from './legacyCutoverRoots'
 
 type ConfigPaths = () => { legacy: string; targets: string }
 const identity = (s: BigIntStats) => {
@@ -128,7 +129,7 @@ async function collect(paths: ConfigPaths) {
         if (!(await fs.lstat(file)).isDirectory()) throw Error('state_unreadable')
         await bindings(join(file, 'bindings.default.json'), true)
         const kinds = await read(join(file, 'kinds.json'))
-        if (kinds) for (const row of registeredHumanRoots(kinds)) {
+        if (kinds) for (const row of registeredHumanRoots(kinds, name)) {
           if (row.reservedSettings) reservedSettings.add(row.path)
           else add(row.path)
         }
@@ -142,6 +143,15 @@ async function collect(paths: ConfigPaths) {
         }
       }
     }
+  }
+  // Q: roots reserved by a legacy cutover (all accounts). They may be gone on disk.
+  // Only a present Q enters the digest, so devices without one keep their version.
+  const cutoverRoots = legacyCutoverRootsPath()
+  if (await observe(cutoverRoots)) {
+    await read(cutoverRoots, true)
+    const q = readLegacyCutoverRoots(cutoverRoots)
+    if (!q) throw Error('state_unreadable')
+    for (const row of q.roots) reservedSettings.add(row.root)
   }
   // A required registration always wins, even across books. Recheck absence at admission.
   const sorted = [...new Set([...roots, ...reservedSettings])].sort()

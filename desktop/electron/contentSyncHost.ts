@@ -10,6 +10,7 @@ import { withDbLock } from './amadeus/fs/dbLock'
 import { withTextWriteLock } from './amadeus/fs/vaultHandlers'
 import { canonRoot,normalizeOwnershipRoots } from './legacySyncOwnership'
 import { realPathLoose } from './pathOverlap'
+import { overlapsReserved } from './legacyCutoverRoots'
 import { mergeDbFile,type DbMergeDetails } from '../../tangu-agent/src/contracts/dbRowMerge'
 import { mergeText3With,splitLogBlocks,mergeBlocks,mergeLogHeaders } from '../../tangu-agent/src/contracts/contentMerge'
 import { isMemoryDetailPath } from '../../tangu-agent/src/contracts/memoryLayers'
@@ -47,8 +48,18 @@ export type OwnershipRead={kind:'v2';value:SyncOwnershipV2}|{kind:'none'}|{kind:
  *  - 有 syncOwnershipV2:只滤掉接手的那几个根,镜像照 mirror(keep = 照用户的开关;off = enabled:false,旧引擎全停);
  *    mirror:'keep' + mirrorRetired(第 3 步,H3 定稿第 1 节)= 只加 cloudSync.mirror:false,enabled 不动:条目、与我共享照跑,只停镜像;
  *  - 都没有:原样。 */
-export function maskAmadeusConfig<T extends {cloudSync?:{enabled?:boolean;mirror?:boolean};entrySync?:Array<{vaultRoot:string}>}>(cfg:T,own:OwnershipRead,legacyOwned:boolean):T{
+export function maskAmadeusConfig<T extends {cloudSync?:{enabled?:boolean;mirror?:boolean};entrySync?:Array<{vaultRoot:string}>}>(cfg:T,own:OwnershipRead,legacyOwned:boolean,reserved:readonly string[]=[]):T{
   if(own.kind==='unknown'||legacyOwned)return {...cfg,cloudSync:{...cfg.cloudSync,enabled:false},entrySync:[]}
+  return reserved.length?dropReservedRoots(maskOwned(cfg,own),reserved):maskOwned(cfg,own)
+}
+/** Device registry Q (legacyCutoverRoots): reserved roots belong to ANY account's cutover, so the filter is account-agnostic.
+ *  Whole rows go; never `entries: []`. No overlapping row = the same object back. */
+function dropReservedRoots<T extends {entrySync?:Array<{vaultRoot:string}>}>(cfg:T,reserved:readonly string[]):T{
+  const rows=cfg.entrySync
+  if(!rows?.some(v=>overlapsReserved(v.vaultRoot,reserved)))return cfg
+  return {...cfg,entrySync:rows.filter(v=>!overlapsReserved(v.vaultRoot,reserved))}
+}
+function maskOwned<T extends {cloudSync?:{enabled?:boolean;mirror?:boolean};entrySync?:Array<{vaultRoot:string}>}>(cfg:T,own:Exclude<OwnershipRead,{kind:'unknown'}>):T{
   if(own.kind==='none')return cfg
   const roots=new Set(own.value.entryRoots.map(canonRoot))
   const mirror=own.value.mirror==='off'?{cloudSync:{...cfg.cloudSync,enabled:false}}:own.value.mirrorRetired===true?{cloudSync:{...cfg.cloudSync,mirror:false}}:{}
@@ -64,6 +75,8 @@ export interface MaskedConfigReads<T> {
   readV2(account:string|null):Promise<SyncOwnershipV2|null>
   /** 老的全局认领(新同步状态文件的 .owned)严格读:没有文件 = false,读不了 / 坏了就抛。 */
   legacyOwned(account:string|null):boolean
+  /** Device registry Q roots (all accounts). null / absent = no Q file; throws = unreadable ⇒ unknown ⇒ full mask. */
+  reservedRoots?():readonly string[]|null
 }
 const isRecord=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v)
 /** 旧引擎读得动的账号配置:cloudSync 是对象(enabled 在的话是 boolean),entrySync 是一列带字符串 vaultRoot 和 entries 数组的根。 */
@@ -79,7 +92,7 @@ export async function readMaskedAmadeusConfig<T extends {cloudAccountId?:string|
   try{cfg=await reads.readConfig()}catch{return {cloudSync:{enabled:false},entrySync:[]} as unknown as T}
   if(!maskableShape(cfg))return {...cfg,cloudSync:{enabled:false},entrySync:[]}
   const account=cfg.cloudAccountId??null
-  let own:OwnershipRead,legacy=false
+  let own:OwnershipRead,legacy=false,reserved:readonly string[]=[]
   try{
     if(reads.looseReadFailed())throw Error('amadeus-config-unreadable')
     // Keep a live claim across the async read: the ledger can move after V2 was opened but before it returns.
@@ -87,8 +100,10 @@ export async function readMaskedAmadeusConfig<T extends {cloudAccountId?:string|
     const v2=await reads.readV2(account)
     own=v2?{kind:'v2',value:v2}:{kind:'none'}
     legacy ||= reads.legacyOwned(account)
+    // Read Q after the last await: a reservation landing during readV2 is still seen by this mask.
+    reserved=reads.reservedRoots?.()??[]
   }catch{own={kind:'unknown'}}
-  return maskAmadeusConfig(cfg,own,legacy)
+  return maskAmadeusConfig(cfg,own,legacy,reserved)
 }
 /** 宿主对新同步(Forsion Extend contentSync)的能力声明:这些可选族 merge() 会按它们自己的规则合并(契约 agentSyncRules)。
  *  'settings' = 随账号走的设置文件 human/Settings/<name>.db 走 mergeSettingsDb(恒有结果、不出冲突副本、本机独有的行不丢)。

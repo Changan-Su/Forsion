@@ -1,5 +1,6 @@
 import { pluginHostIdentity } from '../pluginHostIdentity'
 import { contentSyncOwned, contentSyncOwnedStrict, readMaskedAmadeusConfig } from '../contentSyncHost'
+import { readLegacyCutoverRoots } from '../legacyCutoverRoots'
 import { onQuitProceeding } from '../syncQuitGate'
 import { readExternalPdf, writeExternalPdfAnnotations, exportExternalPdfCopy } from './externalPdf'
 import { constants as fsConstants, promises as fs, readdirSync, readFileSync } from 'node:fs'
@@ -1399,6 +1400,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
       looseReadFailed: looseConfigReadFailed,
       readV2: readSyncOwnershipV2,
       legacyOwned: contentSyncOwnedStrict,
+      reservedRoots: () => readLegacyCutoverRoots()?.roots.map((r) => r.root) ?? null,
     }),
     // Extend 取得写入 Promise,由它的 IPC / 引擎调用方处理失败;宿主不吞掉失败。
     writeConfig, updateConfig, adoptLegacyCloudState,

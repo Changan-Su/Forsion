@@ -19,7 +19,7 @@ vi.mock('./amadeus/fs/vaultHandlers', () => ({ withTextWriteLock: async (_p: str
 
 import { canonRoot, contentSyncOwnedStrict, contentSyncOwnership, contentSyncOwnershipV2, maskAmadeusConfig, readMaskedAmadeusConfig, readOfflineContentOwns, setOfflineContentOwner, type OwnershipRead } from './contentSyncHost'
 import { legacySyncOwnership } from './legacySyncOwnership'
-import { bumpSyncOwnershipHumanGeneration, cloudAccountNamespace, foldLegacySyncOwnership, readConfig, readLegacyEntryRoots, readSyncOwnershipV2, writeConfig, writeSyncOwnershipV2, type SyncOwnershipV2 } from './amadeus/settings'
+import { bumpSyncOwnershipHumanGeneration, cloudAccountNamespace, foldLegacySyncOwnership, readConfig, readLegacyEntryRoots, readSyncOwnershipDisk, readSyncOwnershipV2, writeConfig, writeSyncOwnershipV2, type SyncOwnershipV2 } from './amadeus/settings'
 
 let dir = ''
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'forsion-owner-')); env.userData = dir; env.account = 'https://cloud.test/api::alice' })
@@ -579,6 +579,40 @@ describe('card 3: human handover generation and handoverHuman (12-09)', () => {
     writeFileSync(ledger, '{"owned":false}')
     expect(await seam.get(A)).toEqual(stored)
     expect(await masked()).toEqual({ cloudSync: { enabled: true, vaultId: 'v', mirror: false }, entrySync: [entry(vaultB)] })
+  })
+
+  it('readSyncOwnershipDisk reports the raw file under .owned, never the fold; cutoverTxId survives writeV2 and bump', async () => {
+    const tx = '11111111-2222-4333-8444-555555555555'
+    const stored: SyncOwnershipV2 = { entryRoots: [vaultA], mirror: 'keep', human: 'engine', cutoverTxId: tx }
+    const { file, seam } = legacyFixture(stored)
+    // The fixture really is in the folded regime: the fold says off and widens the roots.
+    expect((await foldLegacySyncOwnership(A))?.mirror).toBe('off')
+    const disk = await readSyncOwnershipDisk(A)
+    expect(disk.v2).toEqual(stored) // raw: mirror keep, roots exactly as stored
+    expect(disk.v2?.mirror).toBe('keep')
+    expect(disk.legacyEntryRoots).toEqual([vaultA, vaultB])
+    expect(disk.cutoverTxId).toBe(tx)
+    expect(disk.digest).toMatch(/^[0-9a-f]{64}$/)
+    // Unrelated write: same proof, same digest. Reading never writes.
+    const before = readFileSync(file, 'utf8')
+    await readSyncOwnershipDisk(A)
+    expect(readFileSync(file, 'utf8')).toBe(before)
+    // (raw edit: the module cache may hold another test's config, so writeConfig here would not be "unrelated")
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(before), lastPage: 'p.md', cloudAccounts: { ...JSON.parse(before).cloudAccounts, other: { entrySync: [entry(vaultC)] } } }))
+    expect((await readSyncOwnershipDisk(A)).digest).toBe(disk.digest)
+    // writeSyncOwnershipV2 keeps the stored cutoverTxId (callers don't carry it); bump keeps it too.
+    await writeSyncOwnershipV2(A, { entryRoots: [vaultA, vaultB], mirror: 'keep', human: 'engine' })
+    const afterWrite = await readSyncOwnershipDisk(A)
+    expect(afterWrite.cutoverTxId).toBe(tx)
+    expect(afterWrite.digest).not.toBe(disk.digest)
+    await bumpSyncOwnershipHumanGeneration(A)
+    expect((await readSyncOwnershipDisk(A)).cutoverTxId).toBe(tx)
+    expect(JSON.parse(readFileSync(file, 'utf8')).cloudAccounts[cloudAccountNamespace(A)].syncOwnershipV2.cutoverTxId).toBe(tx)
+    expect(await seam.get(A)).toBeTruthy() // the seam read accepts a V2 carrying cutoverTxId
+    await writeSyncOwnershipV2(A, null) // a delete keeps a default claim carrying it
+    expect((await readSyncOwnershipDisk(A)).cutoverTxId).toBe(tx)
+    // No V2 on disk: null, not a default claim.
+    expect(await readSyncOwnershipDisk('https://cloud.test/api::bob')).toMatchObject({ v2: null, legacyEntryRoots: [], cutoverTxId: null })
   })
 
   it('release does not stick at off or hide a root registered while owned without migration', async () => {
