@@ -182,6 +182,7 @@ const api: AmadeusApi = {
   pluginStorageUrl: (pluginId, rootRel) => `${ASSET_SCHEME}://plugin-data/${encodeURIComponent(pluginId)}/${String(rootRel).split('/').map(encodeURIComponent).join('/')}`,
   writePluginData: hostPreload.data.writePluginData,
   listPlugins: () => ipcRenderer.invoke(IPC.listPlugins),
+  inspectLocalPlugins: () => ipcRenderer.invoke(IPC.listPlugins, 'inspect'),
   pluginFileExtensions: () => ipcRenderer.invoke(IPC.pluginFileExtensions),
   onPluginFileExtensionsChanged: (cb) => subscribe(IPC.pluginFileExtensionsChanged, cb),
   openPluginsFolder: (dir) => ipcRenderer.invoke(IPC.openPluginsFolder, dir),

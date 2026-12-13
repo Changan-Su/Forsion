@@ -17,6 +17,7 @@ import { redactRunSecrets, runSecretRedactor } from '../sandbox/runSecretEnv.js'
 import { RemoteShellProtectionError, remoteShellNotes } from '../sandbox/remoteShellSeatbelt.js';
 import { fromShellPath, hostShell, hostShellName, hostShellQuoting } from './hostShell.js';
 import { pinSystemFindstr } from './cmdReadOnly.js';
+import { revisionTools, digest } from './documentRevision.js';
 import { HOST_FILE_OP_TOOLS } from './hostFileOps.js';
 import { hostSandboxFs, parseHostDocument } from '../sandbox/hostSandboxFs.js';
 import { isMultiAccount } from '../core/accountScope.js';
@@ -33,6 +34,7 @@ import { readBetterPdfAnnotations } from './betterPdfAnnotations.js';
 import { amadeusVaultPath } from './builtin/amadeus.js';
 import { contentFingerprint, noteAgentWrite, noteRead, readFingerprint } from './readState.js';
 import { pageInstructionsForFile } from '../services/pageInstructions.js';
+import { imageMimeFromBytes } from '../services/imageFormat.js';
 import { fitImageForModel } from '../services/imageShrink.js';
 import { killProcessTree } from '../utils/boundedProcess.js';
 import { adoptForegroundProcess, handoffMaxMs } from './processRegistry.js';
@@ -60,10 +62,71 @@ const READ_DOC_MAX_BYTES = 50 * 1024 * 1024; // ponytail: 文本型 PDF 足够;�
 // 提到 5000 并在触顶时明说截断——页码报错比慢一点危险得多。
 const READ_DOC_MAX_PAGES = 5000;
 
-/** vault 根(配置缺失/损坏时 null —— 引用锚点退回文件名,绝不让 read_document 因此失败)。 */
-/** 上一次 read_document 的解析结果（键=路径+mtime+size+ino+ocr）。定位→读页是两趟调用，别重解析整本书。
+/** 上一次 read_document 的解析结果（键=路径+内容摘要+ocr）。定位→读页是两趟调用，别重解析整本书。
  *  plainText = 没走 LibreOffice 的 docx 纯文本兜底（整篇算一页，没有排版页）。 */
-let docMemo: { key: string; pages: DocPage[]; plainText?: boolean } | null = null;
+let docMemo: { key: string; pages: DocPage[]; paginated?: boolean; plainText?: boolean } | null = null;
+
+async function loadDocument(abs: string, ctx: ToolContext, ocr: boolean) {
+  const guard = checkReadPath(abs, ctx);
+  if (!guard.ok) return `Error: ${guard.reason}`;
+  let stat: { size: number; isFile(): boolean };
+  try {
+    stat = await hostSandboxFs(ctx).stat(abs);
+  } catch (e: any) {
+    if (hostSandboxEnabled(ctx)) return `Error: ${e?.message || e}`;
+    return `Error: file not found: ${abs}`;
+  }
+  if (!stat.isFile()) return 'Error: expected a regular document.';
+  if (stat.size > READ_DOC_MAX_BYTES) {
+    return `Error: document too large (${(stat.size / 1024 / 1024).toFixed(1)}MB, limit ${Math.round(READ_DOC_MAX_BYTES / 1024 / 1024)}MB).`;
+  }
+  // 定位→读页 是两趟调用，每趟重解析一遍整本书太亏；上一份解析结果留着（换文档即失效）。
+  // ponytail: 单条备忘 + 整本解析。想只解析某几页可以走 LiteParse 的 targetPages，
+  // 但那样 search 和 pages 就成了两条码路——真遇到大到解析不起的文档再拆。
+  const hashSource = async () => digest(await hostSandboxFs(ctx).readFile(abs));
+  const baseDigest = await hashSource();
+  const memoKey = JSON.stringify([abs, baseDigest, ocr, hostSandboxEnabled(ctx)]);
+  let memo = docMemo?.key === memoKey ? docMemo : null;
+  let transient = false; // 随包引擎这次失败了:回落结果不进备忘,下次读同一文件还给引擎机会(Codex)
+  if (!memo) {
+    try {
+      const options = { outputFormat: 'markdown', ocrEnabled: ocr, quiet: true, maxPages: READ_DOC_MAX_PAGES };
+      let result: any;
+      if (hostSandboxEnabled(ctx)) {
+        result = await parseHostDocument(ctx, abs, options);
+      } else {
+        const { LiteParse } = await import('@llamaindex/liteparse');
+        const office = await officeKitPdf(abs, ctx.signal);
+        // 取消 / 工具超时打断的转换不是「引擎坏了」:别再起一轮收不回来的 liteparse 回落(Codex)。
+        if (office === 'failed' && ctx.signal?.aborted) return 'Error: read_document was cancelled or timed out.';
+        transient = office === 'failed';
+        const kitPdf = office === 'failed' ? null : office;
+        try {
+          result = await new LiteParse(options as any).parse(kitPdf?.pdf ?? abs);
+        } finally {
+          if (kitPdf) await fs.rm(kitPdf.dir, { recursive: true, force: true });
+        }
+      }
+      const md = String(typeof result === 'string' ? result : result?.text ?? result?.markdown ?? '').trim();
+      const parsed = Array.isArray(result?.pages) ? result.pages : [];
+      // pages 缺席 → 整篇当一页，页码标记退化但正文照给。
+      // ⚠️ 会走到这的是 txt/md/csv 这类被 liteparse 直接吃掉的;docx/xlsx/pptx 只要装了
+      //    LibreOffice 就有**真 pages**（实测）。别拿本行当「非 PDF 没有页码」的依据 ——
+      //    教不教页码锚一律**按后缀**判(documentPages.citeHowFor,理由写在那儿)。
+      memo = { key: memoKey, paginated: !!parsed.length, pages: parsed.length ? pagesOf(md, parsed) : md ? [{ page: 1, text: md }] : [] };
+    } catch (e: any) {
+      // docx 在没装 LibreOffice(或 soffice 转换失败)的机器上退回纯文本 —— 否则模型只能自己写 python-docx
+      // 脚本去啃(2026-09-11 Windows 实报,连环出错)。装了就走上面那条:真分页优先。
+      // 纯文本也抽不出字(坏档 / 通篇是图)才报原错 —— 那种情况装 LibreOffice(+ocr)确实是出路。
+      const text = /\.docx$/i.test(abs) ? await hostSandboxFs(ctx).readFile(abs).then(docxText).catch(() => '') : '';
+      if (!text) return `Error: document parsing failed (${e?.message || e}). docx/xlsx/pptx need LibreOffice (bundled with the Forsion desktop app; otherwise install it on this machine).`;
+      memo = { key: memoKey, pages: [{ page: 1, text }], plainText: true };
+    }
+    if (await hashSource() !== baseDigest) return 'Error: document changed during parsing. Read it again.';
+    if (!transient) docMemo = memo;
+  }
+  return { memo, baseDigest };
+}
 
 /** 随包 LibreOffice 转换引擎能吃的格式(@deepseek-ai/libreoffice-kit 的 CONVERSION_FORMATS → pdf)。 */
 const OFFICE_KIT_EXT = /\.(docx?|odt|xlsx?|ods|pptx?|odp)$/i;
@@ -707,19 +770,24 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
       const abs = resolvePath(ctx, rawPath);
       const readGuard = checkReadPath(abs, ctx); // 凭据文件读硬拒(C4):改个 .png 的软链名也按 realpath 拦
       if (!readGuard.ok) return `Error: ${readGuard.reason}`;
-      const mime = imageMimeForPath(abs);
-      if (!mime) {
-        return `Error: unsupported image format (only png/jpg/jpeg/gif/webp/bmp): ${rawPath}`;
-      }
       let buf: Buffer;
       try {
-        buf = await hostSandboxFs(ctx).readFile(abs);
+        const io = hostSandboxFs(ctx);
+        const stat = await io.stat(abs);
+        if (!stat.isFile()) return 'Error: expected a regular image file.';
+        if (stat.size > VIEW_IMAGE_MAX_BYTES) return 'Error: image too large (limit 5MB). Compress or crop it first.';
+        buf = await io.readFile(abs);
       } catch (e: any) {
         if (hostSandboxEnabled(ctx)) return `Error: ${e?.message || e}`;
         return `Error: file not found: ${rawPath}`;
       }
       if (buf.length > VIEW_IMAGE_MAX_BYTES) {
         return `Error: image too large (${(buf.length / 1024 / 1024).toFixed(1)}MB, limit ${Math.round(VIEW_IMAGE_MAX_BYTES / 1024 / 1024)}MB). Compress or crop it first (e.g. with sips/ImageMagick via run_bash), then view the smaller copy.`;
+      }
+      const mime = imageMimeFromBytes(buf);
+      if (!mime) {
+        return imageMimeForPath(abs) ? `Error: invalid or truncated image: ${rawPath}`
+          : `Error: unsupported image format (only png/jpg/jpeg/gif/webp/bmp): ${rawPath}`;
       }
       if (!ctx.collectImage) {
         return 'Error: this runtime cannot display images (no image return channel).';
@@ -788,59 +856,9 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
       const want = spec ? pageFilter(spec) : null;
       if (spec && !want) return `Error: pages must look like "12", "12-18" or "3,7,9-11" (got "${spec}").`;
       const search = String(args.search ?? '').trim();
-      let stat: { size: number; mtimeMs: number; ino: number };
-      try {
-        stat = await hostSandboxFs(ctx).stat(abs);
-      } catch (e: any) {
-        if (hostSandboxEnabled(ctx)) return `Error: ${e?.message || e}`;
-        return `Error: file not found: ${rawPath}`;
-      }
-      if (stat.size > READ_DOC_MAX_BYTES) {
-        return `Error: document too large (${(stat.size / 1024 / 1024).toFixed(1)}MB, limit ${Math.round(READ_DOC_MAX_BYTES / 1024 / 1024)}MB).`;
-      }
-      // 定位→读页 是两趟调用，每趟重解析一遍整本书太亏；上一份解析结果留着（换文档即失效）。
-      // ponytail: 单条备忘 + 整本解析。想只解析某几页可以走 LiteParse 的 targetPages，
-      // 但那样 search 和 pages 就成了两条码路——真遇到大到解析不起的文档再拆。
-      // 备忘键带 size+ino:同步/备份还原可以保留原 mtime 换掉内容,只认 mtime 会一直吐旧正文(Codex)。
-      const memoKey = `${abs}|${stat.mtimeMs}|${stat.size}|${stat.ino}|${args.ocr === true}`;
-      let memo = docMemo?.key === memoKey ? docMemo : null;
-      let transient = false; // 随包引擎这次失败了:回落结果不进备忘,下次读同一文件还给引擎机会(Codex)
-      if (!memo) {
-        try {
-          const options = { outputFormat: 'markdown', ocrEnabled: args.ocr === true, quiet: true, maxPages: READ_DOC_MAX_PAGES };
-          let result: any;
-          if (hostSandboxEnabled(ctx)) {
-            result = await parseHostDocument(ctx, abs, options);
-          } else {
-            const { LiteParse } = await import('@llamaindex/liteparse');
-            const office = await officeKitPdf(abs, ctx.signal);
-            // 取消 / 工具超时打断的转换不是「引擎坏了」:别再起一轮收不回来的 liteparse 回落(Codex)。
-            if (office === 'failed' && ctx.signal?.aborted) return 'Error: read_document was cancelled or timed out.';
-            transient = office === 'failed';
-            const kitPdf = office === 'failed' ? null : office;
-            try {
-              result = await new LiteParse(options as any).parse(kitPdf?.pdf ?? abs);
-            } finally {
-              if (kitPdf) await fs.rm(kitPdf.dir, { recursive: true, force: true });
-            }
-          }
-          const md = String(typeof result === 'string' ? result : result?.text ?? result?.markdown ?? '').trim();
-          const parsed = Array.isArray(result?.pages) ? result.pages : [];
-          // pages 缺席 → 整篇当一页，页码标记退化但正文照给。
-          // ⚠️ 会走到这的是 txt/md/csv 这类被 liteparse 直接吃掉的;docx/xlsx/pptx 只要装了
-          //    LibreOffice 就有**真 pages**（实测）。别拿本行当「非 PDF 没有页码」的依据 ——
-          //    教不教页码锚一律**按后缀**判(documentPages.citeHowFor,理由写在那儿)。
-          memo = { key: memoKey, pages: parsed.length ? pagesOf(md, parsed) : md ? [{ page: 1, text: md }] : [] };
-        } catch (e: any) {
-          // docx 在没装 LibreOffice(或 soffice 转换失败)的机器上退回纯文本 —— 否则模型只能自己写 python-docx
-          // 脚本去啃(2026-09-11 Windows 实报,连环出错)。装了就走上面那条:真分页优先。
-          // 纯文本也抽不出字(坏档 / 通篇是图)才报原错 —— 那种情况装 LibreOffice(+ocr)确实是出路。
-          const text = /\.docx$/i.test(abs) ? await hostSandboxFs(ctx).readFile(abs).then(docxText).catch(() => '') : '';
-          if (!text) return `Error: document parsing failed (${e?.message || e}). docx/xlsx/pptx need LibreOffice (bundled with the Forsion desktop app; otherwise install it on this machine).`;
-          memo = { key: memoKey, pages: [{ page: 1, text }], plainText: true };
-        }
-        if (!transient) docMemo = memo;
-      }
+      const loaded = await loadDocument(abs, ctx, args.ocr === true).catch((e: Error) => `Error: ${e.message}`);
+      if (typeof loaded === 'string') return loaded;
+      const { memo, baseDigest } = loaded;
       const { pages } = memo;
       // Re-read annotations even when the PDF text cache is still valid.
       const annotations = await readBetterPdfAnnotations(abs, ctx, pages);
@@ -856,7 +874,8 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
       const extent = memo.plainText
         ? 'plain text only: LibreOffice unavailable, so no page layout; equations are flattened'
         : `${pages.length} pages${capped}`;
-      const head = `# ${path.basename(abs)} (${extent}) — ${citeHowFor(abs, citeRef)}\n\n`;
+      const head = `# ${path.basename(abs)} (${extent}) — ${citeHowFor(abs, citeRef)}\n` +
+        `Source revision: ${JSON.stringify({ sourceId: abs, baseDigest })}${args.ocr === true ? ' OCR: verify against the original.' : ''}\n\n`;
       if (search) {
         const bodyHits = grepPages(pages, search);
         const annotationHits = grepPages([...annotations].map(([page, notes]) => ({ page, text: notes })), search);
@@ -900,4 +919,12 @@ export const hostExecProvider: ToolProvider = {
       ...t,
       isEnabledFor: (profile) => profile.capabilities.hostExec,
     })),
+};
+
+export const DOCUMENT_REVISION_TOOLS = revisionTools(loadDocument);
+export const documentRevisionProvider: ToolProvider = {
+  id: 'builtin:document-revision',
+  tools: () => Object.entries(DOCUMENT_REVISION_TOOLS).map(([name, tool]) => ({
+    name, ...tool, isEnabledFor: profile => profile.capabilities.hostExec,
+  })),
 };

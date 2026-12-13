@@ -54,6 +54,7 @@ export const CLASSIFICATION = {
   // ── runs.ts:远程会话的主干 ──
   'POST /agent/runs': [A, 'start a run (field / approval-mode clamping is engine-side, P0 ④)'],
   'GET /agent/runs': [A, 'list runs'],
+  'GET /agent/runs/receipt': [A, 'check acceptance for an owned session and request'],
   'GET /agent/runs/:id/events': [A, 'run event stream'],
   'POST /agent/runs/:id/abort': [A, 'stop a run'],
   'POST /agent/runs/:id/compaction/skip': [A, 'skip an optional idle summary for an owned run and operation'],

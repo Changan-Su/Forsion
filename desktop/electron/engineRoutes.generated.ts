@@ -242,6 +242,7 @@ export const ENGINE_ROUTES: readonly EngineRoute[] = [
   { method: 'GET', path: '/agent/runs/:id/events', access: 'allow', src: 'routes/runs.ts', why: 'run event stream' },
   { method: 'POST', path: '/agent/runs/:id/steer', access: 'allow', src: 'routes/runs.ts', why: 'steer a running run' },
   { method: 'DELETE', path: '/agent/runs/:id/steer/:messageId', access: 'allow', src: 'routes/runs.ts', why: 'withdraw a queued steer message' },
+  { method: 'GET', path: '/agent/runs/receipt', access: 'allow', src: 'routes/runs.ts', why: 'check acceptance for an owned session and request' },
   { method: 'GET', path: '/agent/compaction', access: 'allow', src: 'routes/sessions.ts', why: 'read compaction settings' },
   { method: 'PUT', path: '/agent/compaction', access: 'deny-remote', src: 'routes/sessions.ts', why: 'global compaction config' },
   { method: 'GET', path: '/agent/sessions', access: 'allow', src: 'routes/sessions.ts', why: 'session list' },

@@ -44,11 +44,18 @@ function hitNotNegated(re: RegExp, text: string, after?: RegExp): boolean {
 /** 只看短回复:live 里所有漏做的收尾都是一两句话;长回复是交付了正文(写诗、排计划),不该被催去调工具(Codex 10-02)。 */
 const MAX_REPLY_CHARS = 200;
 
+export function userRequestedAction(userMessage: string): boolean {
+  return hitNotNegated(USER_ACTION, userMessage.replace(/[’‘]/g, "'"));
+}
+
 export function actionDeliveryNudgeNeeded(userMessage: string, reply: string): boolean {
+  return userRequestedAction(userMessage) && claimsAction(reply);
+}
+
+/** Also used in shadow mode after unrelated tools. A claim is never a receipt. */
+export function claimsAction(reply: string): boolean {
   const r = reply.replace(/[’‘]/g, "'").trim(); // 弯撇号「I’ve」也要认
   if (!r || r.length > MAX_REPLY_CHARS) return false;
-  // 用户那句里动作词前面带否定(「今天不打算新建」)= 没在要这个动作(12-08 creationask 误触)
-  if (!hitNotNegated(USER_ACTION, userMessage.replace(/[’‘]/g, "'"))) return false;
   return REPLY_PROMISE.test(r) || hitNotNegated(CLAIM_VERB, r, CLAIM_DONE_AFTER) || hitNotNegated(REPLY_CLAIM_OTHER, r);
 }
 

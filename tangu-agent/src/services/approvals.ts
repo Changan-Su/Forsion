@@ -1424,6 +1424,9 @@ export async function gateToolCall(
         : escalate
           ? { kind: 'escalate', mode }
           : control ? { kind: 'control', mode } : { kind: 'mode', mode };
+  if (ctx.approvalTurnIsCurrent?.() === false) {
+    return { action: 'reject', rejectReason: 'The user changed the request before approval. Reassess the current turn.' };
+  }
   // 无人值守且没有异步审批通道(自动化 / Muse 完全通行档,被远端 steer 染色后才会走到这里):没人答,await 就是永久挂起 → 直接拒。
   if (ctx.unattended && !ctx.approvalDeferral) {
     return { action: 'reject', rejectReason: UNATTENDED_REJECT_REASON };

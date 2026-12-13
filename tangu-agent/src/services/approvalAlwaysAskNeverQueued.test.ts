@@ -34,3 +34,12 @@ describe('每次都问的工具不进无人值守排队', () => {
     expect(state.publish).not.toHaveBeenCalled();
   });
 });
+
+it('does not publish a stale prompt after the request changed', async () => {
+  const d = await gateToolCall('stale', call('publish_web_page', { path: '/tmp/example.html' }), {
+    sessionId: 'old', execMode: 'host', approvalMode: 'full-auto', cwd: '/tmp', park: true,
+    approvalTurnIsCurrent: () => false,
+  });
+  expect(d).toMatchObject({ action: 'reject', rejectReason: expect.stringContaining('changed') });
+  expect(state.publish).not.toHaveBeenCalled();
+});

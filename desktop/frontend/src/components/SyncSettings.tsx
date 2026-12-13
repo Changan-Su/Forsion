@@ -27,6 +27,7 @@ import { type VsResult, CHANNEL_MISSING, EXTEND_UNAVAILABLE, deviceName, vaultSy
 import { modeFrom, setSyncMode } from '../sync/v2/mode'
 import { K4_CODES, humanSyncError, syncErrorText } from '../sync/v2/errors'
 import { formatDate } from '../format/time'
+import { IdentityCheck, LocalMigrationCheck } from './LocalMigrationCheck'
 import { addedItems, closureItems, isExcluded, mergeScope, rebaseScope, removeItem, scopeCovers, parseSyncIgnorePaths, topLevelEntries } from '../sync/v2/scope'
 import { downloadPreviewHandoff, type DownloadLibrary } from '../sync/v2/download'
 import { CADENCE_PRESETS, CUSTOM_MAX_MINUTES, CUSTOM_MIN_MINUTES, defaultCadenceOf, defaultFloorText, durationText, effectiveCadenceOf, everyText, minutesText, presetValue, raisedText, settingOfMinutes, settingOfPreset } from '../sync/v2/cadence'
@@ -162,6 +163,7 @@ export function SyncSettings({ focus, legacy, drive }: { focus?: SyncFocus; lega
   const { t, locale } = useI18n()
   const [gate, setGate] = useState<Gate>({ kind: 'loading' })
   const legacyStop = useVaultSyncRaw((s) => s.legacyStop)
+  const legacyActive = useVaultSyncRaw(s => s.content?.session === true)
   const reads = useRef({ account: 0, issued: 0, confirmed: 0, pending: 0 })
   const load = useCallback(async (): Promise<void> => {
     const scope = reads.current
@@ -245,7 +247,10 @@ export function SyncSettings({ focus, legacy, drive }: { focus?: SyncFocus; lega
   // 用不带「开关在蓬洲云 › 同步」那句的那份(drive):Extend 停用时蓬洲云不在,那个按钮是死路(台架 probe-states off 截图看出来的)
   if (gate.kind === 'off') return <div className="ssync-page" data-ssync-mode="off"><ExtendOffNotice />{drive ?? legacy}</div>
   if (gate.kind === 'compat') {
-    return <div className="ssync-page" data-ssync-mode="compat" data-compat-reason={gate.reason ?? 'channel-missing'}>{legacy}</div>
+    return <div className="ssync-page" data-ssync-mode="compat" data-compat-reason={gate.reason ?? 'channel-missing'}>
+      {legacyActive && window.tangu?.cloudInvoke && !window.tangu.mobile && <IdentityCheck key={account} />}
+      {legacy}
+    </div>
   }
   return <SyncSettingsFull key={account} data={gate.data} reload={load} retryMirror={retryMirror} isCurrentAccount={isCurrentAccount} focus={focus} legacy={drive ?? legacy} />
 }
@@ -751,6 +756,15 @@ function SyncSettingsFull({ data, reload, retryMirror, isCurrentAccount, focus, 
       reload={async () => { refreshHumanStatus(); setRecKey(k => k + 1); await reload() }} />
   ) }] : []
 
+  const migrationBinding = data.bindings.find(b => b.root === current && b.role === 'primary')
+  const legacyActive = useVaultSyncRaw(s => s.content?.session === true && !s.legacyStop)
+  const migrationItems: HostSettingsItem[] = typeof window.amadeus?.readVaultBytes === 'function' && window.tangu?.cloudInvoke && !window.tangu.mobile ? [{
+    type: 'block', id: 'local-migration', node: <LocalMigrationCheck
+      key={JSON.stringify([data.device?.id, current, migrationBinding?.id, migrationBinding?.generation, migrationBinding?.scope,
+        migrationBinding?.target, migrationBinding?.enabled, migrationBinding?.paused, migrationBinding?.state, migrationBinding?.firstRound])}
+      legacyActive={legacyActive}
+      binding={migrationBinding} />,
+  }] : []
   const groups: HostSettingsGroup[] = [
     {
       id: 'ssync-vaults', anchor: 'ssync-vaults', icon: <Cloud size={16} />, title: t('ssync.vaults'),
@@ -767,7 +781,7 @@ function SyncSettingsFull({ data, reload, retryMirror, isCurrentAccount, focus, 
           <RefreshCw size={12} aria-hidden="true" /> {t('ssync.syncNow')}
         </button>
       ),
-      items: [...humanItems, ...rows.map((r) => ({
+      items: [...humanItems, ...migrationItems, ...rows.map((r) => ({
         type: 'block' as const, id: `vault:${r.root}`, node: (
           <VaultRow key={r.root} row={r} binding={bindingOf(r.root)} data={data} names={names[r.root]} message={msg[r.root]}
             busy={busy || pending?.root === r.root} expanded={expanded === r.root} entries={r.current && entries?.root === r.root ? entries : null}

@@ -44,14 +44,13 @@ it.each([
   { window: 80_000, prompt: 60_000, fail: false, budgetError: true },
   { window: 80_000, prompt: 30_000, fail: false, budgetError: false, calls: 2 },
 ])('loads complete instructions or returns a recoverable error: %j', async ({ window, prompt, fail, budgetError, calls = 1 }) => {
-  let reads = 0;
   const { host, db } = createSqliteHost({ dataDir: 'memory', localToken: 'x', userId: 'u1' });
   db.exec(toSqliteDDL(STANDALONE_SCHEMA));
   configureTangu({ host, profile: createTanguProfile({ sandboxMode: 'none', toolBuiltins: ['use_skill', 'read_tool_output'] }),
     brain: {
       assets: { getSkill: async (id: string) => {
         if (id !== skill.id) return null;
-        if (++reads > 1 && fail) throw new Error(skill.content);
+        if (payloads.length > 0 && fail) throw new Error(skill.content);
         return skill;
       } },
       llm: {
@@ -107,7 +106,9 @@ it.each([
       expect(existsSync(join(home, 'tool-spill'))).toBe(false);
     } else if (fail) {
       expect(result?.content).not.toContain('MIDDLE_INSTRUCTION');
-      expect(result?.content).toContain('read_tool_output');
+      expect(result?.content).toBe('Error: skill read failed. Installation status unknown.');
+      expect(result?.content).not.toContain('read_tool_output');
+      expect(existsSync(join(home, 'tool-spill'))).toBe(false);
     } else {
       expect(result?.content).toContain('MIDDLE_INSTRUCTION: Publish through the Store.');
       expect(result?.content).toBe(expected);

@@ -21,7 +21,8 @@ import { isHostSandboxRestricted } from '../sandbox/hostSandboxPolicy.js';
  *   - 连接器(mcp.json 带 `connector`,connectors.ts):地址模板里的 `{userKey}` 连接时才换成本机 Key,没 Key = 待登录(填 Key);
  *     报错 / 日志 / 回给模型的文本先把 Key 换回模板。目录 alwaysAsk 里的工具经 setMcpApprovalLookup 进「每次都问」
  */
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { CatalogClient } from './toolPages.js';
+import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
@@ -82,6 +83,7 @@ interface ServerEntry {
   cfg: McpServerConfig;
   transport: 'stdio' | 'http' | 'sse';
   client: Client | null;
+  refresh?: object;
   tools: LoadedMcpTool[];
   status: McpServerStatus['status'];
   error?: string;
@@ -339,9 +341,13 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
   }
 
   async function refreshTools(entry: ServerEntry): Promise<void> {
-    if (!entry.client) return;
+    const client = entry.client;
+    if (!client) return;
+    const refresh = entry.refresh = {};
     try {
-      const r = await entry.client.listTools();
+      const r = await client.listTools({}, { timeout: connectTimeoutMs });
+      if (entry.client !== client || refresh !== entry.refresh) return;
+      entry.error = undefined;
       const used = new Set<string>(); // server 内去重(跨 server 撞名在 toolsForRun 处理)
       const tools: LoadedMcpTool[] = [];
       // (server, tool) 字典序 → defs 顺序确定性
@@ -359,7 +365,9 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
       entry.tools = tools;
       if (started) claimTools(entry); // 首批由 start() 按名字典序统一认领
     } catch (e: any) {
-      console.warn(`[mcp] ${entry.name}: listTools 失败:`, red(entry, String(e?.message || e)));
+      if (entry.client !== client || refresh !== entry.refresh) return;
+      entry.error = red(entry, String(e?.message || e)).slice(0, ERROR_CAP_CHARS);
+      console.warn(`[mcp] ${entry.name}: listTools 失败:`, entry.error);
     }
   }
 
@@ -429,7 +437,7 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
         entry.configError = true;
         throw e;
       }
-      const c = new Client({ name: 'tangu-agent', version: '1.0.0' });
+      const c = new CatalogClient({ name: 'tangu-agent', version: '1.0.0' });
       client = c;
       entry.pendingClient = c;
       c.onclose = () => onClientClosed(entry, c);
@@ -448,7 +456,6 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
       await refreshTools(entry);
       if (entry.client !== c) return; // 列工具期间就断了:onClientClosed 已记错误并排好重试
       entry.status = 'connected';
-      entry.error = undefined;
       console.log(`[mcp] ${entry.name}(${entry.transport}) 已连接,${entry.tools.length} 个工具`);
     } catch (e: any) {
       entry.status = entry.needsLogin ? 'needs-login' : 'error';
@@ -484,14 +491,14 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         if (isHostSandboxRestricted()) throw new Error('MCP servers are unavailable while the local sandbox is enabled');
-        const c = new Client({ name: 'tangu-agent', version: '1.0.0' });
+        const c = new CatalogClient({ name: 'tangu-agent', version: '1.0.0' });
         client = c;
         probing.add(c); // dispose 要能关掉它,否则引擎退出时留下 stdio 子进程
         const timeout = new Promise<never>((_, rej) => {
           timer = setTimeout(() => rej(new Error(`connect timed out (${connectTimeoutMs / 1000}s)`)), connectTimeoutMs);
           timer.unref?.();
         });
-        const listed = await Promise.race([(async () => { await c.connect(buildTransport(entry)); return c.listTools(); })(), timeout]);
+        const listed = await Promise.race([(async () => { await c.connect(buildTransport(entry)); return c.listTools({}, { timeout: connectTimeoutMs }); })(), timeout]);
         if (entry.needsLogin) return { ok: false, needsLogin: true, error: 'needs-login' };
         return { ok: true, tools: (listed.tools ?? []).map((t) => t.name).sort() };
       } catch (e: any) {

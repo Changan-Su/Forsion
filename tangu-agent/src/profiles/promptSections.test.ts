@@ -237,3 +237,54 @@ describe('记忆指引 × 记住你 / 过去的对话 两个开关', () => {
     expect(defaultPromptSections({ execMode: 'host', cwd: '/w', preset: 'coding', memoryOff: true }).guidance).toEqual([]);
   });
 });
+
+it('requires consent and a blocked screenshot handoff even on plain text channels', async () => {
+  const { responseStyleSection } = await import('./promptSections.js');
+  for (const channel of [false, true]) {
+    expect(responseStyleSection(channel)).toMatch(/actual client.*Never prefill success.*wait for consent.*shortest handoff/);
+  }
+});
+
+describe('runtime tool guidance', () => {
+  const view = (...names: string[]) => ({ has: (name: string) => names.includes(name), computerUse: false });
+  it('keeps planning read only, including after an edited approval, and cannot invent a channel', async () => {
+    const { planModeSection, presetContractSection } = await import('./promptSections.js');
+    const full = planModeSection(view('read_file', 'ask_user', 'exit_plan_mode'));
+    expect(full).toMatch(/read-only, even after approval/);
+    expect(full).toContain('approved revision');
+    expect(full).toContain('new run only');
+    expect(full).toContain('exit_plan_mode as the only call');
+    expect(full).not.toMatch(/browser_|web_search|todo_write|write_file/);
+    const noChannel = planModeSection(view('web_fetch'));
+    expect(noChannel).toContain('approval channel is unavailable');
+    expect(noChannel).not.toMatch(/ask_user|exit_plan_mode|read_file/);
+    expect(presetContractSection('coding', { planMode: true, pyExec: false, workspace: false })).toBeNull();
+    expect(presetContractSection('coding', { pyExec: false, workspace: false })).toBe(CODING_CONTRACT_SECTION);
+  });
+
+  it('does not advertise disabled tools in the chat contract, marketplace or execution environment', async () => {
+    const { capabilityGuidance, marketplaceSection, chatContractSection } = await import('./promptSections.js');
+    const tools = view('read_file');
+    const chat = chatContractSection({ pyExec: true, workspace: true, tools });
+    const host = hostEnvSection('/w', [], { machine: '', tools });
+    expect(chat + host).not.toMatch(/web_search|web_fetch|run_python|browser_|display_file|write_file|run_bash/);
+    expect(host).toContain('read_file');
+    expect(marketplaceSection(tools)).toBe('');
+    expect(marketplaceSection(view('search_marketplace'))).not.toMatch(/web_search|web_fetch|get_marketplace_plugin/);
+    expect(capabilityGuidance(view('web_search', 'display_file'), { chat: true })).toBe('');
+    expect(responseStyleSection(false, { tools })).not.toContain('Report scheduling');
+  });
+
+  it('projects only active web, device, document and timer routes and preserves refusal limits', async () => {
+    const { capabilityGuidance } = await import('./promptSections.js');
+    const text = capabilityGuidance(view('web_fetch', 'computer_use_browser', 'read_document', 'manage_schedule'));
+    expect(text).toContain('web_fetch');
+    expect(text).toContain('Forsion task tab');
+    expect(text).toContain('Stop on denial');
+    expect(text).toContain('read_document');
+    expect(text).toContain('manage_schedule');
+    expect(text).not.toMatch(/web_search|browser_tabs|browser_task|manage_automation/);
+    expect(capabilityGuidance(view())).toBe('');
+    expect(capabilityGuidance(view('manage_schedule'), { planMode: true })).toBe('');
+  });
+});

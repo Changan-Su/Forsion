@@ -16,7 +16,7 @@ const env = vi.hoisted(() => ({ sources: [] as ExternalPluginSource[] }))
 vi.mock('../api', () => ({
   amadeus: { listPlugins: async () => env.sources, listPages: async () => [], listFiles: async () => [] },
 }))
-const { usePluginStore, pluginFootprint, unmetPluginDeps, pluginSetupSettled, onPluginSetupSettled } = await import('./pluginStore')
+const { usePluginStore, pluginFootprint, unmetPluginDeps, windowPluginStatus, pluginSetupSettled, onPluginSetupSettled } = await import('./pluginStore')
 const { createEffectScope } = await import('./effectScope')
 
 type Log = string[]
@@ -213,5 +213,47 @@ describe('差量重载', () => {
     expect(g.__log).toEqual(['down:app', 'down:lib']) // 依赖方先停
     expect(st().plugins.map((p) => p.id)).toEqual(['app'])
     expect(st().activeIds).toEqual([])
+  })
+})
+
+describe('windowPluginStatus', () => {
+  it('keeps the activation version through metadata refresh and detects same-version replacements', async () => {
+    const first = src('comparison', LOGGED('first'))
+    env.sources = [first]
+    await st().loadExternal()
+    const read = () => windowPluginStatus(first.id, env.sources[0])
+    expect(read()).toEqual({ status: 'same', loaded: '1.0.0' })
+    env.sources = [{ ...first, version: '2.0.0' }]
+    await st().reloadExternal()
+    expect(read()).toEqual({ status: 'manifest', loaded: '1.0.0' })
+    env.sources = [{ ...first, code: LOGGED('other') }]
+    expect(read()).toEqual({ status: 'different', loaded: '1.0.0' })
+    await st().reloadExternal()
+    expect(read().status).toBe('same')
+    env.sources = [first]
+    await st().reloadExternal()
+    expect(read().status).toBe('same')
+    expect(windowPluginStatus(first.id, { ...first, inventoryIncomplete: true }).status).toBe('unknown')
+    env.sources = []
+    await st().reloadExternal()
+    expect(read().loaded).toBeUndefined()
+  })
+
+  it('ignores stale success after replacement and never confirms a failed setup', async () => {
+    const pending = src('delayed', 'return new Promise(resolve => {globalThis.__finishSetup = resolve})')
+    env.sources = [pending]
+    await st().loadExternal()
+    expect(windowPluginStatus(pending.id, pending).status).toBe('starting')
+    env.sources = [{ ...pending, version: '2', code: LOGGED('replacement') }]
+    await st().reloadExternal()
+    const host = globalThis as unknown as { __finishSetup?: () => void }
+    host.__finishSetup!()
+    delete host.__finishSetup
+    await Promise.resolve()
+    expect(windowPluginStatus(pending.id, env.sources[0])).toEqual({ status: 'same', loaded: '2' })
+    env.sources = [{ ...pending, code: 'return Promise.reject(new Error("failed"))' }]
+    await st().reloadExternal()
+    await Promise.resolve()
+    expect(windowPluginStatus(pending.id, env.sources[0])).toEqual({ status: 'failed' })
   })
 })

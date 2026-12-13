@@ -20,7 +20,7 @@
 import { sendWithEffort, confirmEffort } from './effortWire.js';
 import type { StreamOpts, StreamResult } from '../seams/cloudBrain.js';
 import { LlmError } from '../core/types.js';
-import { withRetryAfter } from './retry.js';
+import { providerErrorMessage, withRetryAfter } from './retry.js';
 import { isStreamContextOverflow } from '../services/contextWindowStore.js';
 import { PROTOCOL_MARK, RUN_MARK, SESSION_MARK } from './openaiCompat.js';
 import { buildOpenCodeHeaders, isOpenCodeHost } from './opencodeGo.js';
@@ -256,7 +256,7 @@ const bindingEnforced = new Set<string>();
 async function upstreamErrorDetail(response: Response): Promise<string> {
   try {
     const j: any = await response.json();
-    return j?.error?.message || JSON.stringify(j).slice(0, 300);
+    return providerErrorMessage(j?.error?.code || j?.error?.type, j?.error?.message || JSON.stringify(j).slice(0, 300));
   } catch {
     return '';
   }
@@ -303,7 +303,7 @@ async function runAnthropicStream(opts: StreamOpts, guard: StreamIdleGuard): Pro
   opts.onResponseStart?.(); // 放在重发之后:白挨的那次 400 不算「已受理」
 
   if (!response.ok || !response.body) {
-    const status = response.status === 401 || response.status === 403 ? 502 : response.status || 502;
+    const status = response.status || 502;
     throw withRetryAfter(new LlmError(status, detail || `Anthropic upstream error ${response.status}`), response.headers);
   }
 
@@ -412,7 +412,7 @@ async function runAnthropicStream(opts: StreamOpts, guard: StreamIdleGuard): Pro
           // 流里的超长(代理把 400 包进 SSE 时会这样)按 400 抛,同 openaiResponses:压缩后重试,不当 5xx 重发
           const msg = ev.error?.message || 'Anthropic stream error';
           const overflow = isStreamContextOverflow(ev.error?.type, msg);
-          throw Object.assign(new LlmError(overflow ? 400 : 502, msg), ev.error?.type ? { code: ev.error.type } : {}, { partialUsage: usageSoFar() });
+          throw Object.assign(new LlmError(overflow ? 400 : 502, providerErrorMessage(ev.error?.type, msg)), ev.error?.type ? { code: ev.error.type } : {}, { partialUsage: usageSoFar() });
         }
         default:
           break; // ping / message_stop / content_block_stop

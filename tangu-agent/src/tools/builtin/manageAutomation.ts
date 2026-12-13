@@ -1,3 +1,5 @@
+import { scheduleTime } from '../../services/agentSchedule.js';
+import { splitZone } from '../../contracts/requestZone.js';
 /**
  * manage_automation(原 muse_watch)—— 在任意聊天里管理自动化规则:触发条件 × 动作链。
  *
@@ -24,6 +26,9 @@ import {
   upsertTrigger,
   canObserve,
   condSummary,
+  nextRunAt,
+  evaluateTriggers,
+  triggerRev,
   isPluginTriggerId,
   precheckWatchCols,
   MAX_ACTIONS,
@@ -51,7 +56,36 @@ function pluginTriggersNote(): string {
   return list.length ? ` Plugin triggers: ${list.join(', ')}.` : '';
 }
 
-function fmt(t: MuseTrigger): string {
+// nextRunAt supplies the clock anchor. The executor applies weekday, local
+// hour and daily limits at tick time, including overdue catch-up. Check only
+// built-in clocks: listing rules must not query any external trigger sources.
+async function eligibleTime(t: MuseTrigger, now: Date): Promise<Date | undefined> {
+  if (!['at', 'daily_at', 'every'].includes(t.cond.type)) return;
+  let from = now;
+  // A blocked slot may become eligible at the next window or at midnight.
+  // Bound the search to two boundaries per day plus a full weekly cycle.
+  for (let i = 0; i < 18; i++) {
+    const next = nextRunAt(t, from);
+    if (!next) return;
+    const at = new Date(Math.max(from.getTime(), Date.parse(next)));
+    if (!Number.isFinite(+at)) return;
+    if (!t.only && !t.maxPerDay) return at;
+    if ((await evaluateTriggers([t], { now: at })).length) return at;
+    const start = t.only?.hours?.start;
+    from = new Date(at);
+    from.setHours(start !== undefined && start > at.getHours() ? start : 24, 0, 0, 0);
+  }
+}
+
+async function timing(t: MuseTrigger): Promise<string> {
+  if (!t.enabled || t.observe || triggerUnmet(t)) return '';
+  const next = await eligibleTime(t, new Date());
+  if (!next) return '';
+  const zone = 'timeZone' in t.cond ? t.cond.timeZone : undefined;
+  return ` Next due ${scheduleTime(next, zone)} on this device while awake. ${t.cond.type === 'at' ? 'One occurrence.' : 'Repeats until disabled or removed.'}`;
+}
+
+async function fmt(t: MuseTrigger): Promise<string> {
   const act = t.actions?.length
     ? `, actions: ${t.actions.map((a) =>
         a.type === 'tool_call' ? `tool_call(${a.tool})`
@@ -59,9 +93,9 @@ function fmt(t: MuseTrigger): string {
         : a.type === 'send_message' ? `send_message(${a.agentSlug} → ${a.delivery}, ${a.source})`
         : a.type === 'db_row_add' || a.type === 'db_row_edit' ? `${a.type}(${a.path})`
         : a.type).join(' → ')}`
-    : t.agentSlug ? `, runs agent "${t.agentSlug}"` : '';
+    : t.agentSlug ? `, runs agent "${t.agentSlug}"` : ', wakes Muse';
   const cd = t.cooldownHours ? `, cooldown ${t.cooldownHours}h` : '';
-  return `${t.id}${t.enabled ? (t.observe ? ' (observing)' : '') : ' (disabled)'} — ${t.desc} [${condSummary(t.cond)}]${act}${cd}, last fired ${t.lastFiredAt || 'never'}`;
+  return `${t.id}${t.enabled ? (t.observe ? ' (observing)' : '') : ' (disabled)'} — ${t.desc} [${condSummary(t.cond)}]${act}${cd}, last fired ${t.lastFiredAt || 'never'}.${await timing(t)}`;
 }
 
 /** 规则命中后会跑 agent、调工具或写表格(只发提醒、通知、叫醒 Muse 的不算)。 */
@@ -106,8 +140,7 @@ export const manageAutomationProvider: ToolProvider = {
         function: {
           name: 'manage_automation',
           description:
-            'Manage automation rules: triggers plus ordered actions, checked periodically at zero cost. ' +
-            'Use for timed reminders, recurring tasks or watching for events. ' +
+            'User-authorized rules only. Confirm owner, local time, zone, output and destination. Never duplicate manage_schedule or automate vague deferrals or current waits. Saved or queued does not mean delivered. ' +
             'Triggers: at (one time; the rule disables itself after firing), every (recurring), daily_at (once a day after HH:MM), ' +
             'event_seen (in-app activity contains match), file_chars_gte (file reaches n non-whitespace chars), ' +
             'manual (fires from a button block in a note), ' +
@@ -122,9 +155,9 @@ export const manageAutomationProvider: ToolProvider = {
             properties: {
               action: { type: 'string', enum: ['set', 'list', 'remove'], description: 'set=add/update, list, remove=delete by id' },
               id: { type: 'string', description: 'Rule id: list details, update or remove' },
-              desc: { type: 'string', description: 'set: human-readable description shown to the user' },
+              desc: { type: 'string', description: 'set: user-facing description' },
               cond_type: { type: 'string', enum: listTriggerSources().map((s) => s.id), description: 'set: trigger type' },
-              params: { type: 'object', description: 'set(computer.*, calendar.before, plugin triggers): trigger parameters, see the trigger list above' },
+              params: { type: 'object', description: 'computer.*, calendar.before and plugin parameters' },
               only: {
                 type: 'object',
                 description: 'set: fire only in these local hours and weekdays',
@@ -136,8 +169,8 @@ export const manageAutomationProvider: ToolProvider = {
               max_per_day: { type: 'number', description: 'set: at most this many firings a day' },
               observe: { type: 'boolean', description: 'set: true = record each firing and run nothing, not even a Muse wake or `agent` (not for at or manual rules). Only the user can turn an observing rule on.' },
               event: { type: 'string', enum: ['row_added', 'cell_changed'], description: 'set(db_changed): which change to watch' },
-              column_id: { type: 'string', description: 'set(cell_changed): the column ID, NOT its name (names are neither unique nor stable); read the .db JSON to find it' },
-              column_ids: { type: 'array', items: { type: 'string' }, description: 'set(cell_changed): several column IDs, fires when ANY changes (max 10; union with column_id). Prefer this over one rule per column.' },
+              column_id: { type: 'string', description: 'cell_changed: column ID from .db JSON, NOT its name' },
+              column_ids: { type: 'array', items: { type: 'string' }, description: 'cell_changed: ANY listed column ID (max 10, union with column_id). Prefer one rule.' },
               equals: { type: 'string', description: 'set(cell_changed): fire only when the cell becomes exactly this value (omit = any change)' },
               where: {
                 type: 'array',
@@ -152,9 +185,9 @@ export const manageAutomationProvider: ToolProvider = {
                   required: ['column', 'op'],
                 },
               },
-              datetime: { type: 'string', description: 'set(at): local "YYYY-MM-DD HH:mm"' },
+              datetime: { type: 'string', description: 'at: YYYY-MM-DD HH:mm[@Area/City]' },
               interval: { type: 'string', description: 'set(every): interval like "30m"/"2h"/"1d" (min 15m; min 1h when any agent runs)' },
-              time: { type: 'string', description: 'set(daily_at): local "HH:MM"' },
+              time: { type: 'string', description: 'daily_at: HH:mm[@Area/City]' },
               match: { type: 'string', description: 'set(event_seen): substring, e.g. a file name, "note.edit", "run.done agent=historian", "plugin:activitywatch:focus"' },
               path: { type: 'string', description: 'set(file_chars_gte): file path, absolute or relative to the current workspace. set(db_changed): vault-relative .db path, e.g. "Tasks.db"' },
               n: { type: 'number', description: 'set(file_chars_gte): the threshold' },
@@ -214,7 +247,7 @@ export const manageAutomationProvider: ToolProvider = {
             const rule = list.find((t) => t.id === id);
             return rule ? JSON.stringify(rule) : `Error: rule ${id} not found`;
           }
-          return list.length ? `${list.length} automation rule(s):\n${list.map(fmt).join('\n')}` : '(no automation rules)';
+          return list.length ? `${list.length} automation rule(s):\n${(await Promise.all(list.map(fmt))).join('\n')}` : '(no automation rules)';
         }
         // ask / agent 档的 Muse:只能看、只能提。
         const proposing = !!ctx.muse && ctx.approvalMode !== 'full-auto';
@@ -234,7 +267,14 @@ export const manageAutomationProvider: ToolProvider = {
 
         // 工具参数名是 agent(对模型友好),校验层键是 agent_slug——这里显式映射(修 muse_watch 时代静默掉落的 bug)。
         const vaultPath = amadeusVaultPath(ctx);
-        const v = validateTriggerInput({ ...args, agent_slug: args.agent_slug ?? args.agent } as any, { cwd: ctx.cwd, vaultPath: vaultPath ?? undefined });
+        const id = String(args.id || '').trim() || undefined;
+        const prev = id ? (await loadTriggers()).find((x) => x.id === id) : undefined;
+        if (id && !prev) return 'Error: rule not found or unreadable. List rules before editing.';
+        const key = args.cond_type === 'at' ? 'datetime' : args.cond_type === 'daily_at' ? 'time' : undefined;
+        const { local, zone } = splitZone(key && args[key]);
+        const time_zone = zone ?? (prev && prev.cond.type === args.cond_type ? ('timeZone' in prev.cond ? prev.cond.timeZone : undefined) : ctx.timeZone);
+        const normalized = key ? { ...args, [key]: local, time_zone } : args;
+        const v = validateTriggerInput({ ...normalized, agent_slug: args.agent_slug ?? args.agent } as any, { cwd: ctx.cwd, vaultPath: vaultPath ?? undefined });
         if (!v.ok) return `Error: ${v.error}`;
         // Muse 自激防线:没有动作、也没有 agent 的规则 = 唤醒 Muse。事件它自己造不出来的触发源(电脑上 / 日历)才行;
         // 含 agent_run→muse 的动作链在 validate 里已拒。
@@ -245,10 +285,10 @@ export const manageAutomationProvider: ToolProvider = {
         if (v.value.agentSlug && !(await getAgent(v.value.agentSlug))) {
           return `Error: agent "${v.value.agentSlug}" not found (use manage_agent action=list to see agents)`;
         }
-        const id = String(args.id || '').trim() || undefined;
+
         // 插件种子规则归插件的 ensure 管，聊天 Agent 不能修改或伪造。
         if (id && isPluginTriggerId(id)) return `Error: rule ${id} is managed by a plugin and cannot be changed with this tool.`;
-        const prev = id ? (await loadTriggers()).find((x) => x.id === id) : undefined;
+
         const senderActions = v.value.actions === undefined ? prev?.actions : v.value.actions;
         if (v.value.enabled || !prev) {
           for (const a of senderActions ?? []) {
@@ -262,7 +302,7 @@ export const manageAutomationProvider: ToolProvider = {
             return `Error: agent "${a.agentSlug}" not found (use manage_agent action=list to see agents)`;
           }
         }
-        if (proposing) return proposeRule(ctx.userId, ctx.cwd, args, v.value);
+        if (proposing) return proposeRule(ctx.userId, ctx.cwd, normalized, v.value);
         // auto 档 Muse 自建的会执行动作的规则先观察。
         const forcedObserve = !!ctx.muse && !id && canObserve(v.value.cond) && rewritesThings(v.value) && !v.value.observe;
         if (ctx.muse && !id && canObserve(v.value.cond) && rewritesThings(v.value)) v.value.observe = true;
@@ -279,25 +319,21 @@ export const manageAutomationProvider: ToolProvider = {
           if (badCol) return `Error: ${badCol}`;
         }
         // actor='user':agent 经本工具的启停是**显式**操作(与面板同档),不是插件 ensure 那种幂等重放。
-        const r = await upsertTrigger(v.value, id, { actor: 'user', ...(ctx.muse ? { observeBy: 'muse' as const } : {}) });
+        const r = await upsertTrigger(v.value, id, { actor: 'user', ...(prev && { expectedRev: triggerRev(prev) }), ...(ctx.muse ? { observeBy: 'muse' as const } : {}) });
         if (!r.ok) return `Error: ${r.error}`;
+        const saved = (await loadTriggers()).find(x => x.id === r.trigger.id);
+        if (!saved || saved.enabled !== v.value.enabled || triggerRev(saved) !== triggerRev(r.trigger)) {
+          return 'Error: automation state unconfirmed. List rules before retrying.';
+        }
         if (r.created) ledger.inc('daily_muse', ctx.muse ? 'ruleCreatedMuse' : 'ruleCreatedUser');
         if (r.created && forcedObserve) ledger.inc('daily_muse', 'ruleObserveForced');
-        const c = v.value.cond;
-        const note = c.type === 'manual'
-          ? ' (never fires on its own; the user runs it by clicking a button block that points at this rule in a note)'
-          : v.value.actions?.length
-          ? ' (evaluated about every 5 minutes; when it fires, the action steps run in order)'
-          : v.value.agentSlug
-            ? ` (when it fires, agent "${v.value.agentSlug}" runs it unattended with full access; evaluated about every 5 minutes)`
-            : c.type === 'daily_at'
-              ? ' (fires at the first check after that time each day; if Muse has active hours set, a firing outside them is delivered once they begin)'
-              : ' (evaluated by Muse about every 5 minutes; Muse must be enabled in Settings)';
-        const state = v.value.enabled ? (r.trigger.observe ? ' [observing: it records what it would do and runs nothing until the user enables it]' : '') : ' [disabled]';
-        const paused = v.value.enabled && triggerUnmet(r.trigger) ? ' It stays paused until Computer History is turned on in Settings.' : '';
+        const paused = saved.enabled && triggerUnmet(saved) ? ' Paused until Computer History is enabled.' : '';
+        const state = saved.enabled && saved.observe ? ' Runs nothing until the user enables it.' : '';
+        const note = saved.cond.type === 'manual' ? ' Manual only.'
+          : !saved.enabled || saved.observe || paused ? '' : ' Periodically evaluated while awake.';
         // auto 档的 Muse 直接建,用户不会自己翻到这条规则。
         const tell = ctx.muse && r.created ? ' Tell the user in one short message_user line what you set up and how to turn it off.' : '';
-        return `${r.created ? 'Created' : 'Updated'} automation ${r.trigger.id}${state}: "${v.value.desc}" [${condSummary(c)}]${note}${paused}${tell}`;
+        return `${r.created ? 'Created' : 'Updated'} automation ${await fmt(saved)}${state}${note}${paused}${tell} Rule state only. Execution and delivery are unverified.`;
       },
     },
   ],

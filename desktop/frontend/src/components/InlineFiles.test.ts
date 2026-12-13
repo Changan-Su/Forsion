@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { targetFor } from './InlineFiles'
+import { imageSourceKey, targetFor } from './InlineFiles'
 import * as api from '../services/backendService'
 import { targetForSession } from '../services/engine/targets'
 
@@ -26,4 +26,12 @@ describe('forwarded file provenance', () => {
     expect(read[read.length - 1][0]).toBe(targetForSession('parent'))
     expect(read[read.length - 1].slice(1)).toEqual(['parent', 'own.txt'])
   })
+})
+
+it('labels only the current display record, including after history replay', () => {
+  const file = { name: 'screenshot.png', path: 'screenshot.png' }
+  for (const source of ['generate_image', 'edit_image', 'recover_image']) {
+    expect(imageSourceKey(JSON.parse(JSON.stringify({ ...file, source })))).toBe('delivery.imageTool')
+  }
+  expect(imageSourceKey(file)).toBe('delivery.imageUnknown')
 })
