@@ -4000,7 +4000,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         };
       }
       if (decision.action === 'reject') {
-        amadeusWorkRejected = true;
+        // 参数校验 / preflight 拦下的不是用户拒绝,别触发「用户拒了 Amadeus 写入」的收尾。
+        if (!decision.invalidArgs) amadeusWorkRejected = true;
         // 模型面文案英文、按原因区分:规则 / hook / 无人值守排队 / 中止各自带 rejectReason;
         // 没带 = 用户在审批卡或通道里点了拒绝(中止在上一行已抛 AbortLikeError,不会走到这里)。
         return mkRejected(call, startedAt, parallelGroup, decision.rejectReason || USER_REJECT_REASON, ptc?.parentCallId);
@@ -4210,7 +4211,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         let notStarted = false;
         let done: ExecutedToolCall;
         if (d.action === 'reject') {
-          amadeusWorkRejected = true;
+          if (!d.invalidArgs) amadeusWorkRejected = true;
           status = 'rejected';
           done = await mkRejected(e.call, Date.now(), e.parallelGroup, d.rejectReason || PARKED_USER_REJECT_REASON);
         } else {
