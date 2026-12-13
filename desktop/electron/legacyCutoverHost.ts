@@ -4,6 +4,10 @@
  * - reserve / begin: reserve the transaction's roots in registry Q (origin.root + cutover.initial.root), persist a durable
  *   handover record beside Q (`handover/<txId>.json`, tmp + fsync + rename), then (begin) ask Tangu to flip the owner bit
  *   (POST /agent/sync/human-handover {txId, waitMs: 0}).
+ *   Q rows carry the root DirectoryIdentity and the transaction owner. Without allowNewTransactions === true a txId that has
+ *   neither a record nor a Q row is refused before any write; an existing transaction resumes.
+ * - pending(account): every transaction of the account in a record or in Q (a Q row without a record = crash window) that
+ *   is not committed. Anything it cannot attribute throws (the caller fences the account).
  * - drain: re-call the same route until Tangu reports drained; each answer is persisted. `uncertain` / `widened` are kept
  *   verbatim (widened:true = all of human/ is at risk).
  * - commit: refused unless the record says drained. One config write (settings.commitLegacyCutoverOwnership) bumps the
@@ -14,10 +18,12 @@
  *
  * Fail closed throughout: a missing / unreadable record, Q or config is an error, never an empty result.
  */
-import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs'
+import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs'
 import { createHash, randomBytes } from 'node:crypto'
 import path from 'node:path'
-import { legacyCutoverRootsPath, readLegacyCutoverRoots, reserveLegacyCutoverRoots } from './legacyCutoverRoots'
+import {
+  legacyCutoverRootsPath, readLegacyCutoverRoots, reserveLegacyCutoverRoots, type DirectoryIdentity, type LegacyCutoverRootRequest,
+} from './legacyCutoverRoots'
 import { canonRoot, contentSyncOwnedStrict } from './legacySyncOwnership'
 import { publishSyncRootConfig, syncRootRevision } from './syncRootAdmission'
 import { commitLegacyCutoverOwnership, readSyncOwnershipDisk, type SyncOwnershipDisk } from './amadeus/settings'
@@ -53,8 +59,8 @@ export interface LegacyCutoverBeginInput {
   accountHash: string
   deviceId: string
   accountEpoch: string
-  origin: { root?: string }
-  cutover?: { initial?: { root?: string } }
+  origin: { root?: string; rootIdentity?: DirectoryIdentity }
+  cutover?: { initial?: { root?: string; rootIdentity?: DirectoryIdentity } }
 }
 
 export type LegacyCutoverState = 'reserved' | 'begun' | 'drain-unconfirmed' | 'drained' | 'committed'
@@ -81,6 +87,8 @@ export interface LegacyCutoverHostOptions {
   call: TanguCaller
   /** Registry Q file; the handover records live beside it in `handover/`. */
   rootsFile?: string
+  /** Only === true lets reserve / begin open a txId that has no record and no Q row yet. */
+  allowNewTransactions?: boolean
   /** Engine waitMs per drain call (Tangu caps it at 120 s). */
   drainWaitMs?: number
   /** Drain calls before giving up with state drain-unconfirmed (the record stays resumable). */
@@ -91,6 +99,8 @@ export interface LegacyCutoverHostOptions {
 export interface LegacyCutoverHost {
   reserve(txId: string, account: string, input: LegacyCutoverBeginInput): Promise<LegacyCutoverRecord>
   begin(txId: string, account: string, input: LegacyCutoverBeginInput): Promise<LegacyCutoverRecord>
+  /** Uncommitted transactions of the account, from the records and from Q rows without a record. Sorted by txId. */
+  pending(account: string): Promise<TransactionIdentity[]>
   drain(txId: string): Promise<LegacyCutoverRecord>
   commit(txId: string): Promise<number>
   read(txId: string): Promise<{ record: LegacyCutoverRecord; disk: SyncOwnershipDisk }>
@@ -155,9 +165,14 @@ function atomicWrite(file: string, data: string): void {
 
 /** Roots the transaction reserves: origin.root and cutover.initial.root (canonical, deduped, sorted). */
 export function legacyCutoverTxRoots(input: LegacyCutoverBeginInput): string[] {
-  const raw = [input.origin?.root, input.cutover?.initial?.root].filter((r): r is string => r !== undefined)
-  if (!raw.length || raw.some((r) => typeof r !== 'string' || !path.isAbsolute(r))) throw new Error('legacy-cutover-invalid-root')
-  return [...new Set(raw.map(canonRoot))].sort()
+  return [...new Set(legacyCutoverRootRequests(input).map((r) => canonRoot(r.root)))].sort()
+}
+
+/** origin and cutover.initial as Q requests, each with its root identity when given. */
+function legacyCutoverRootRequests(input: LegacyCutoverBeginInput): LegacyCutoverRootRequest[] {
+  const raw = [input?.origin, input?.cutover?.initial].filter((r) => r?.root !== undefined) as Array<{ root: unknown; rootIdentity?: DirectoryIdentity }>
+  if (!raw.length || raw.some((r) => typeof r.root !== 'string' || !path.isAbsolute(r.root))) throw new Error('legacy-cutover-invalid-root')
+  return raw.map((r) => ({ root: r.root as string, ...(r.rootIdentity !== undefined ? { identity: r.rootIdentity } : {}) }))
 }
 
 interface EngineAnswer { state: string; drained: boolean; uncertain: string[]; widened: boolean }
@@ -254,14 +269,40 @@ export function createLegacyCutoverHost(opts: LegacyCutoverHostOptions): LegacyC
     if (typeof identity.accountHash !== 'string' || !HEX64.test(identity.accountHash)) throw new Error('legacy-cutover-invalid-identity')
     if (typeof identity.deviceId !== 'string' || !identity.deviceId) throw new Error('legacy-cutover-invalid-identity')
     if (typeof identity.accountEpoch !== 'string' || !UUID.test(identity.accountEpoch)) throw new Error('legacy-cutover-invalid-identity')
+    const requests = legacyCutoverRootRequests(input)
     const roots = legacyCutoverTxRoots(input)
     const existing = readRecord(txId)
     if (existing && (!sameIdentity(existing.identity, identity) || existing.account !== account
       || existing.roots.length !== roots.length || existing.roots.some((r, i) => r !== roots[i]))) throw new Error('legacy-cutover-tx-mismatch')
-    // Q first: a root must be masked before anything can claim it. Same txId + same roots = no write.
-    await publish(() => publishSyncRootConfig(() => reserveLegacyCutoverRoots(txId, roots, rootsFile())))
+    // Q first: a root must be masked before anything can claim it. Same txId + same rows = no write.
+    // A record without Q rows is still an existing transaction; Q itself refuses a txId it has never seen when new ones are off.
+    const allowNew = opts.allowNewTransactions === true || !!existing
+    const owner = { account, accountHash: identity.accountHash, deviceId: identity.deviceId, accountEpoch: identity.accountEpoch }
+    await publish(() => publishSyncRootConfig(() => reserveLegacyCutoverRoots(txId, requests, rootsFile(), { owner, allowNew })))
     if (existing) return existing
     return writeRecord({ version: 1, identity, account, roots, state: 'reserved', uncertain: [], widened: false, drainAttempts: 0, updatedAt: now() })
+  }
+
+  /** Every handover record on disk. A missing directory = none; an unreadable directory or record throws. */
+  const allRecords = (): LegacyCutoverRecord[] => {
+    const dir = path.join(path.dirname(rootsFile()), 'handover')
+    let names: string[]
+    try { names = readdirSync(dir) } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return []
+      throw new Error(RECORD_UNREADABLE)
+    }
+    const out: LegacyCutoverRecord[] = []
+    for (const name of names) {
+      const m = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json$/.exec(name)
+      if (!m) continue
+      let raw: string
+      try { raw = readFileSync(path.join(dir, name), 'utf8') } catch { throw new Error(RECORD_UNREADABLE) }
+      let txId: unknown
+      try { txId = (JSON.parse(raw) as { identity?: { txId?: unknown } })?.identity?.txId } catch { throw new Error(RECORD_UNREADABLE) }
+      if (typeof txId !== 'string' || txId.toLowerCase() !== m[1]) throw new Error(RECORD_UNREADABLE)
+      out.push(parseRecord(raw, txId))
+    }
+    return out
   }
 
   const host: LegacyCutoverHost = {
@@ -277,6 +318,33 @@ export function createLegacyCutoverHost(opts: LegacyCutoverHostOptions): LegacyC
       const answer = await handoverCall(rec, 0)
       return applyAnswer(rec, answer)
     }),
+
+    pending: async (account) => {
+      if (typeof account !== 'string' || !account) throw new Error('invalid-account')
+      // Q before the records: reserve writes Q first, so a transaction is never missed between the two reads.
+      const q = readLegacyCutoverRoots(rootsFile())
+      const records = new Map(allRecords().map((r) => [r.identity.txId.toLowerCase(), r]))
+      const out = new Map<string, TransactionIdentity>()
+      for (const [key, rec] of records) if (rec.account === account && rec.state !== 'committed') out.set(key, { ...rec.identity })
+      const qOnly = new Map<string, { account: string; id: TransactionIdentity }>()
+      for (const row of q?.roots ?? []) {
+        const key = row.txId.toLowerCase()
+        const rec = records.get(key)
+        if (rec) {
+          if (row.account !== undefined && row.account !== rec.account) throw new Error('legacy-cutover-pending-unknown')
+          continue
+        }
+        // Only Q: the record was never written. A row that cannot name its owner fences every account.
+        if (typeof row.account !== 'string' || typeof row.accountHash !== 'string' || typeof row.deviceId !== 'string'
+          || typeof row.accountEpoch !== 'string') throw new Error('legacy-cutover-pending-unknown')
+        const id: TransactionIdentity = { txId: row.txId, accountHash: row.accountHash, deviceId: row.deviceId, accountEpoch: row.accountEpoch }
+        const seen = qOnly.get(key)
+        if (seen && (seen.account !== row.account || !sameIdentity(seen.id, id))) throw new Error('legacy-cutover-pending-unknown')
+        qOnly.set(key, { account: row.account, id })
+      }
+      for (const [key, row] of qOnly) if (row.account === account) out.set(key, row.id)
+      return [...out.values()].sort((a, b) => (a.txId < b.txId ? -1 : a.txId > b.txId ? 1 : 0))
+    },
 
     drain: (txId) => serial(txId, async () => {
       let rec = requireRecord(txId)

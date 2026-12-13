@@ -7,7 +7,9 @@ import { isDeepStrictEqual } from 'node:util'
 import { app } from 'electron'
 import { isDevMode } from '../forsionHome'
 import { canonRoot, contentSyncOwnedStrict, legacySyncOwnership } from '../legacySyncOwnership'
-import { legacyCutoverRootsPath, overlapsReserved, readLegacyCutoverRoots } from '../legacyCutoverRoots'
+import {
+  legacyCutoverRootsPath, overlapsReserved, readLegacyCutoverRoots, sameReservedDirectory, type LegacyCutoverReservation,
+} from '../legacyCutoverRoots'
 import { publishSyncRootConfig } from '../syncRootAdmission'
 import { loadTanguCreds } from '../forsionAuth'
 import { forsionAccountId } from '../../shared/forsionAccount'
@@ -803,11 +805,12 @@ function legacyCutoverQPresent(): boolean {
   try { return !!lstatSync(legacyCutoverRootsPath(), { throwIfNoEntry: false }) } catch { return true }
 }
 
-/** Synchronous (no await): reject a write that adds an entry-sync registration overlapping a root reserved in Q, compared with
- *  the config on disk right now. Rows already on disk stay allowed (bump / cutover commit must still write).
+/** Synchronous (no await): reject a write that adds an entry-sync registration overlapping a root reserved in Q, or naming the
+ *  same directory by identity under another path, compared with the config on disk right now. Rows already on disk stay
+ *  allowed (bump / cutover commit must still write).
  *  Unreadable Q throws legacy-cutover-roots-unreadable (never treated as empty). */
 function admitLegacyCutoverReservations(out: StoredConfig, file: string): void {
-  const reserved = readLegacyCutoverRoots()?.roots.map((r) => r.root) ?? []
+  const reserved = readLegacyCutoverRoots()?.roots ?? []
   if (!reserved.length) return
   // Only a missing file counts as empty; any other read / parse failure refuses the write (a failed read is not "no rows").
   let disk: unknown = {}
@@ -820,17 +823,18 @@ function admitLegacyCutoverReservations(out: StoredConfig, file: string): void {
   }
 }
 
-/** The admission rule itself: a registration not already on disk that overlaps a Q-reserved root is refused. */
-function refusedRegistration(r: { key: string; root: string }, existing: Set<string>, reserved: string[]): boolean {
-  return !existing.has(r.key) && overlapsReserved(r.root, reserved)
+/** The admission rule itself: a registration not already on disk that overlaps a Q-reserved root, or is (or sits in) a reserved
+ *  directory by identity, is refused. */
+function refusedRegistration(r: { key: string; root: string }, existing: Set<string>, reserved: readonly LegacyCutoverReservation[]): boolean {
+  return !existing.has(r.key) && (overlapsReserved(r.root, reserved.map((x) => x.root)) || sameReservedDirectory(r.root, reserved))
 }
 
 /** Pre-check for adoptLegacyCloudState: would replaceStored refuse registering `root` under account `key`, against `disk`?
  *  Same rule as admitLegacyCutoverReservations; an unreadable Q counts as refused (fail closed). */
 function legacyCutoverWouldRefuse(key: string, root: string, disk: unknown): boolean {
   if (!legacyCutoverQPresent()) return false
-  let reserved: string[]
-  try { reserved = readLegacyCutoverRoots()?.roots.map((r) => r.root) ?? [] } catch { return true }
+  let reserved: LegacyCutoverReservation[]
+  try { reserved = readLegacyCutoverRoots()?.roots ?? [] } catch { return true }
   if (!reserved.length) return false
   const existing = new Set(entryRegistrations(disk).map((r) => r.key))
   return refusedRegistration({ key: JSON.stringify([`account:${key}`, canonRoot(root)]), root }, existing, reserved)

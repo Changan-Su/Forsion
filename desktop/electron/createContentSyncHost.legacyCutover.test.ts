@@ -25,14 +25,14 @@ afterEach(() => vi.unstubAllGlobals())
 process.on('exit', () => rmSync(home, { recursive: true, force: true }))
 
 describe('contentSync.legacyCutover registration', () => {
-  it('exposes protocol 1, no new transactions, and the seven cutover methods', () => {
+  it('exposes protocol 1, no new transactions, and the eight cutover methods', () => {
     const sync = createContentSyncHost({
       ...engineHost(), gate: createLegacyHumanGate(() => home), workspaceDir: () => home, trash: async () => {},
     })
     const lc = sync.legacyCutover
     expect(lc.protocol).toBe(1)
     expect(lc.allowNewTransactions).toBe(false)
-    for (const m of ['reserve', 'begin', 'drain', 'commit', 'read', 'exitProof', 'revision'] as const) {
+    for (const m of ['reserve', 'begin', 'pending', 'drain', 'commit', 'read', 'exitProof', 'revision'] as const) {
       expect(typeof lc[m]).toBe('function')
     }
     expect(lc.revision()).toBe(0)

@@ -64,7 +64,7 @@ beforeEach(async () => {
 afterEach(async () => { await fs.rm(env.userData, { recursive: true, force: true }) })
 
 async function drained(t = fakeTangu([{}, { state: 'drained', drained: true }])) {
-  const host = h.createLegacyCutoverHost({ call: t.call, drainWaitMs: 0 })
+  const host = h.createLegacyCutoverHost({ allowNewTransactions: true, call: t.call, drainWaitMs: 0 })
   await host.begin(TX, A, input())
   await host.drain(TX)
   return { host, t }
@@ -73,7 +73,7 @@ async function drained(t = fakeTangu([{}, { state: 'drained', drained: true }]))
 describe('legacyCutoverHost', () => {
   it('begin reserves origin.root and cutover.initial.root, persists the record, calls the route with txId; idempotent', async () => {
     const t = fakeTangu([{}])
-    const host = h.createLegacyCutoverHost({ call: t.call })
+    const host = h.createLegacyCutoverHost({ allowNewTransactions: true, call: t.call })
     const r1 = await host.begin(TX, A, input())
     expect(r1.state).toBe('drain-unconfirmed')
     expect(q.readLegacyCutoverRoots()!.roots.map((r) => r.root).sort()).toEqual([rootA, rootB].sort())
@@ -92,7 +92,7 @@ describe('legacyCutoverHost', () => {
 
   it('drain re-calls until drained; widened keeps uncertain verbatim', async () => {
     const t = fakeTangu([{}, { state: 'drain-unconfirmed', uncertain: ['human/a.md'] }, { state: 'drained', drained: true, widened: true, uncertain: ['human/', 'human/a.md'] }])
-    const host = h.createLegacyCutoverHost({ call: t.call, drainWaitMs: 5 })
+    const host = h.createLegacyCutoverHost({ allowNewTransactions: true, call: t.call, drainWaitMs: 5 })
     await host.begin(TX, A, input())
     const rec = await host.drain(TX)
     expect(rec.state).toBe('drained')
@@ -107,7 +107,7 @@ describe('legacyCutoverHost', () => {
 
   it('drain gives up after the attempt cap as drain-unconfirmed (resumable)', async () => {
     const t = fakeTangu([{ state: 'drain-unconfirmed', uncertain: ['human/x.md'] }])
-    const host = h.createLegacyCutoverHost({ call: t.call, drainWaitMs: 0, maxDrainAttempts: 3 })
+    const host = h.createLegacyCutoverHost({ allowNewTransactions: true, call: t.call, drainWaitMs: 0, maxDrainAttempts: 3 })
     await host.begin(TX, A, input())
     const rec = await host.drain(TX)
     expect(rec.state).toBe('drain-unconfirmed')
@@ -116,7 +116,7 @@ describe('legacyCutoverHost', () => {
 
   it('commit refuses when not drained: no config write, no engine /commit', async () => {
     const t = fakeTangu([{ state: 'drain-unconfirmed' }])
-    const host = h.createLegacyCutoverHost({ call: t.call, drainWaitMs: 0, maxDrainAttempts: 1 })
+    const host = h.createLegacyCutoverHost({ allowNewTransactions: true, call: t.call, drainWaitMs: 0, maxDrainAttempts: 1 })
     await host.begin(TX, A, input())
     await host.drain(TX)
     const before = await cfg()
@@ -188,7 +188,7 @@ describe('legacyCutoverHost', () => {
 
   it('unclaimed only when the disk shows no claim at all; .owned is a claim', async () => {
     const t = fakeTangu([{}])
-    const host = h.createLegacyCutoverHost({ call: t.call })
+    const host = h.createLegacyCutoverHost({ allowNewTransactions: true, call: t.call })
     await host.reserve(TX, A, input())
     expect((await host.exitProof(TX)).ownership).toBe('unclaimed')
     expect(t.calls).toHaveLength(0)
@@ -204,7 +204,7 @@ describe('legacyCutoverHost', () => {
       if (call.mock.calls.length === 1) throw new Error('timeout')
       return t.call(req)
     })
-    const host = h.createLegacyCutoverHost({ call, drainWaitMs: 0 })
+    const host = h.createLegacyCutoverHost({ allowNewTransactions: true, call, drainWaitMs: 0 })
     await expect(host.begin(TX, A, input())).rejects.toThrow('timeout')
     expect((await host.read(TX)).record.state).toBe('begun')
     await expect(host.exitProof(TX)).rejects.toThrow('legacy-cutover-exit-refused:begun')
@@ -233,7 +233,7 @@ describe('legacyCutoverHost', () => {
   })
 
   it('fails closed: missing record, unreadable record, unreadable Q', async () => {
-    const host = h.createLegacyCutoverHost({ call: fakeTangu([{}]).call })
+    const host = h.createLegacyCutoverHost({ allowNewTransactions: true, call: fakeTangu([{}]).call })
     await expect(host.read(TX)).rejects.toThrow('legacy-cutover-record-missing')
     await expect(host.commit(TX)).rejects.toThrow('legacy-cutover-record-missing')
     await host.reserve(TX, A, input())
@@ -245,6 +245,123 @@ describe('legacyCutoverHost', () => {
     await fs.writeFile(q.legacyCutoverRootsPath(), 'nope')
     await expect(host.exitProof(TX)).rejects.toThrow()
     await expect(host.begin(TX, A, input())).rejects.toThrow('legacy-cutover-roots-unreadable')
+  })
+})
+
+const B = 'https://cloud.test/api::bob'
+const TX2 = '22222222-2222-4333-8444-555555555555'
+const handoverDir = () => path.join(path.dirname(q.legacyCutoverRootsPath()), 'handover')
+const dirIdentity = async (p: string) => {
+  const st = await fs.stat(p)
+  return { dev: st.dev, ino: st.ino, ...(st.birthtimeMs > 0 ? { birthtimeMs: st.birthtimeMs } : {}) }
+}
+
+describe('legacyCutoverHost G2: new-transaction switch', () => {
+  it('default off: reserve / begin refuse a fresh txId before any write or engine call', async () => {
+    for (const allowNewTransactions of [undefined, false, 1 as never, 'true' as never]) {
+      const t = fakeTangu([{}])
+      const host = h.createLegacyCutoverHost({ call: t.call, allowNewTransactions })
+      await expect(host.reserve(TX, A, input())).rejects.toThrow('legacy-cutover-new-transactions-disabled')
+      await expect(host.begin(TX, A, input())).rejects.toThrow('legacy-cutover-new-transactions-disabled')
+      expect(t.calls).toHaveLength(0)
+      expect(q.readLegacyCutoverRoots()).toBeNull()
+      await expect(fs.readdir(handoverDir())).rejects.toMatchObject({ code: 'ENOENT' })
+    }
+  })
+
+  it('default off still resumes an existing transaction: from its record, and from a Q row whose record was never written', async () => {
+    await h.createLegacyCutoverHost({ allowNewTransactions: true, call: fakeTangu([{}]).call }).reserve(TX, A, input())
+    const t = fakeTangu([{}])
+    const off = h.createLegacyCutoverHost({ call: t.call })
+    expect((await off.begin(TX, A, input())).state).toBe('drain-unconfirmed')
+    expect(handoverCalls(t.calls)).toHaveLength(1)
+
+    // Crash window: Q reserved with its owner, no record. The off host writes the record and continues.
+    const rootC = path.join(env.userData, 'vaults', 'C')
+    q.reserveLegacyCutoverRoots(TX2, [rootC], q.legacyCutoverRootsPath(), { owner: { account: A, ...ID } })
+    const rec = await off.reserve(TX2, A, { ...ID, origin: { root: rootC } })
+    expect(rec).toMatchObject({ state: 'reserved', account: A, roots: [rootC] })
+    // Another txId with a different root set is still a new transaction.
+    await expect(off.reserve('33333333-2222-4333-8444-555555555555', A, input())).rejects.toThrow('legacy-cutover-new-transactions-disabled')
+  })
+})
+
+describe('legacyCutoverHost G2: root identity in Q', () => {
+  it('begin stores each root identity and the transaction owner on its Q rows; a changed identity is a mismatch', async () => {
+    const idA = await dirIdentity(rootA)
+    const idB = await dirIdentity(rootB)
+    const withIds = () => ({ ...ID, origin: { root: rootA, rootIdentity: idA }, cutover: { initial: { root: rootB, rootIdentity: idB } } })
+    const host = h.createLegacyCutoverHost({ allowNewTransactions: true, call: fakeTangu([{}]).call })
+    await host.begin(TX, A, withIds())
+    const rows = q.readLegacyCutoverRoots()!.roots
+    expect(rows.find((r) => r.root === rootA)).toEqual({ txId: TX, root: rootA, identity: idA, account: A, ...ID })
+    expect(rows.find((r) => r.root === rootB)).toEqual({ txId: TX, root: rootB, identity: idB, account: A, ...ID })
+    const bytes = await fs.readFile(q.legacyCutoverRootsPath(), 'utf8')
+    await host.begin(TX, A, withIds()) // same rows: no rewrite
+    expect(await fs.readFile(q.legacyCutoverRootsPath(), 'utf8')).toBe(bytes)
+
+    await expect(host.begin(TX, A, { ...withIds(), origin: { root: rootA, rootIdentity: { ...idA, ino: idA.ino + 1 } } })).rejects.toThrow('legacy-cutover-tx-mismatch')
+    await expect(host.begin(TX, A, { ...withIds(), origin: { root: rootA } })).rejects.toThrow('legacy-cutover-tx-mismatch')
+    expect(await fs.readFile(q.legacyCutoverRootsPath(), 'utf8')).toBe(bytes)
+  })
+
+  it('an invalid or self-contradicting identity is refused before Q is written', async () => {
+    const host = h.createLegacyCutoverHost({ allowNewTransactions: true, call: fakeTangu([{}]).call })
+    await expect(host.reserve(TX, A, { ...input(), origin: { root: rootA, rootIdentity: { dev: 1, ino: 0 } } })).rejects.toThrow('legacy-cutover-invalid-root-identity')
+    await expect(host.reserve(TX, A, { ...ID, origin: { root: rootA, rootIdentity: { dev: 1, ino: 2 } }, cutover: { initial: { root: rootA, rootIdentity: { dev: 1, ino: 3 } } } }))
+      .rejects.toThrow('legacy-cutover-invalid-root-identity')
+    expect(q.readLegacyCutoverRoots()).toBeNull()
+  })
+})
+
+describe('legacyCutoverHost G2: pending(account)', () => {
+  it('lists uncommitted transactions per account from records and Q-only rows, across a restart; committed drop out', async () => {
+    const host = h.createLegacyCutoverHost({ allowNewTransactions: true, call: fakeTangu([{}, { state: 'drained', drained: true }]).call, drainWaitMs: 0 })
+    expect(await host.pending(A)).toEqual([])
+    // Q-only window for A.
+    const rootC = path.join(env.userData, 'vaults', 'C')
+    q.reserveLegacyCutoverRoots(TX2, [rootC], q.legacyCutoverRootsPath(), { owner: { account: A, ...ID } })
+    expect(await host.pending(A)).toEqual([{ txId: TX2, ...ID }])
+    expect(await host.pending(B)).toEqual([])
+    // A record for A (reserved) plus a Q-only row for B.
+    await host.reserve(TX, A, input())
+    const idB = { accountHash: 'b'.repeat(64), deviceId: 'dev-9', accountEpoch: '77777777-2222-4333-8444-555555555555' }
+    const txB = '44444444-2222-4333-8444-555555555555'
+    q.reserveLegacyCutoverRoots(txB, [path.join(env.userData, 'vaults', 'D')], q.legacyCutoverRootsPath(), { owner: { account: B, ...idB } })
+    const restarted = h.createLegacyCutoverHost({ call: fakeTangu([{}]).call })
+    expect(await restarted.pending(A)).toEqual([{ txId: TX, ...ID }, { txId: TX2, ...ID }])
+    expect(await restarted.pending(B)).toEqual([{ txId: txB, ...idB }])
+
+    await host.begin(TX, A, input())
+    await host.drain(TX)
+    await host.commit(TX)
+    expect(await restarted.pending(A)).toEqual([{ txId: TX2, ...ID }])
+  })
+
+  it('fails closed: an ownerless Q-only row, a record disagreeing with its Q row, an unreadable record or Q', async () => {
+    const host = h.createLegacyCutoverHost({ allowNewTransactions: true, call: fakeTangu([{}]).call })
+    await expect(host.pending('')).rejects.toThrow('invalid-account')
+    q.reserveLegacyCutoverRoots(TX2, [path.join(env.userData, 'vaults', 'C')]) // old-format row: no owner, no record
+    await expect(host.pending(A)).rejects.toThrow('legacy-cutover-pending-unknown')
+    await expect(host.pending(B)).rejects.toThrow('legacy-cutover-pending-unknown')
+    await fs.rm(q.legacyCutoverRootsPath())
+
+    await host.reserve(TX, A, input())
+    expect(await host.pending(A)).toEqual([{ txId: TX, ...ID }])
+    const file = q.legacyCutoverRootsPath()
+    const good = await fs.readFile(file, 'utf8')
+    const stored = JSON.parse(good)
+    await fs.writeFile(file, JSON.stringify({ ...stored, roots: stored.roots.map((r: object) => ({ ...r, account: B })) }))
+    await expect(host.pending(A)).rejects.toThrow('legacy-cutover-pending-unknown')
+    await fs.writeFile(file, good)
+
+    const recFile = path.join(handoverDir(), `${TX}.json`)
+    const rec = await fs.readFile(recFile, 'utf8')
+    await fs.writeFile(recFile, '{')
+    await expect(host.pending(A)).rejects.toThrow('legacy-cutover-record-unreadable')
+    await fs.writeFile(recFile, rec)
+    await fs.writeFile(file, 'nope')
+    await expect(host.pending(A)).rejects.toThrow('legacy-cutover-roots-unreadable')
   })
 })
 
@@ -308,7 +425,7 @@ describe('exitProof against Extend verifyExit (copied)', () => {
   })
 
   it('unclaimed proof passes only for Extend off + origin not owned', async () => {
-    const host = h.createLegacyCutoverHost({ call: fakeTangu([{}]).call })
+    const host = h.createLegacyCutoverHost({ allowNewTransactions: true, call: fakeTangu([{}]).call })
     await host.reserve(TX, A, input())
     const proof = await host.exitProof(TX)
     expect(() => extendAccepts(rec('off', false), proof)).not.toThrow()

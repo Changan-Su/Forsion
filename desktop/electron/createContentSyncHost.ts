@@ -14,6 +14,8 @@ import {
 import { syncVaultRoot } from './amadeus/vaultList'
 
 export const CONTENT_LIBRARY_KINDS = ['human'] as const
+/** New legacy cutover transactions stay off: the capability flag and the host refusal read the same value. */
+const LEGACY_CUTOVER_ALLOW_NEW = false
 
 interface Host extends ContentSyncOwnershipHost {
   gate: LegacyHumanGate
@@ -25,7 +27,7 @@ interface Host extends ContentSyncOwnershipHost {
 export function createContentSyncHost(host: Host) {
   const { gate, dataDir, accountId } = host
   const agentFiles = agentContentHooks(dataDir(), accountId)
-  const cutover = createLegacyCutoverHost({ call: tanguEngineCaller(host) })
+  const cutover = createLegacyCutoverHost({ call: tanguEngineCaller(host), allowNewTransactions: LEGACY_CUTOVER_ALLOW_NEW })
   return {
     ...gateLegacyContentSync(gate, readConfig, cfg =>
       contentSyncRoots(host.workspaceDir(), dataDir(), syncVaultRoot(cfg)), contentSyncOwnership(host)),
@@ -54,9 +56,10 @@ export function createContentSyncHost(host: Host) {
     trash: host.trash,
     legacyCutover: {
       protocol: 1,
-      allowNewTransactions: false,
+      allowNewTransactions: LEGACY_CUTOVER_ALLOW_NEW,
       reserve: cutover.reserve.bind(cutover),
       begin: cutover.begin.bind(cutover),
+      pending: cutover.pending.bind(cutover),
       drain: cutover.drain.bind(cutover),
       commit: cutover.commit.bind(cutover),
       read: cutover.read.bind(cutover),

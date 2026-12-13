@@ -135,4 +135,51 @@ describe('legacy cutover root registry Q', () => {
     expect(JSON.stringify(await maskedWithQ(cfg, v2))).toBe(JSON.stringify(host.maskAmadeusConfig(cfg, { kind: 'v2', value: v2 }, false)))
     await expect(fs.readdir(path.join(env.root, 'legacy-cutover'))).rejects.toMatchObject({ code: 'ENOENT' }) // reading creates nothing
   })
+
+  it('rows keep their directory identity; a malformed stored identity makes Q unreadable', async () => {
+    const rootA = path.join(base, 'A')
+    const identity = { dev: 7, ino: 42, birthtimeMs: 1234.5, volumeId: 'vol-1' }
+    const next = mod.reserveLegacyCutoverRoots(TX_A, [{ root: rootA, identity: { ...identity, extra: 1 } as never }])
+    expect(next.roots).toEqual([{ txId: TX_A, root: rootA, identity }])
+    expect(mod.readLegacyCutoverRoots()!.roots[0].identity).toEqual(identity)
+    const file = mod.legacyCutoverRootsPath()
+    for (const bad of [{ dev: -1, ino: 1 }, { dev: 1, ino: 0 }, { dev: 1, ino: 2, birthtimeMs: 0 }, { dev: 1, ino: 2, volumeId: '' }, 'x']) {
+      await fs.writeFile(file, JSON.stringify({ version: 1, revision: 1, roots: [{ txId: TX_A, root: rootA, identity: bad }] }))
+      expect(() => mod.readLegacyCutoverRoots()).toThrow('legacy-cutover-roots-unreadable')
+    }
+  })
+
+  it('allowNew:false refuses a txId with no row and writes nothing; a known txId still answers', async () => {
+    const rootA = path.join(base, 'A')
+    expect(() => mod.reserveLegacyCutoverRoots(TX_A, [rootA], undefined, { allowNew: false })).toThrow('legacy-cutover-new-transactions-disabled')
+    expect(mod.readLegacyCutoverRoots()).toBeNull()
+    const first = mod.reserveLegacyCutoverRoots(TX_A, [rootA])
+    expect(mod.reserveLegacyCutoverRoots(TX_A, [rootA], undefined, { allowNew: false })).toEqual(first)
+    expect(() => mod.reserveLegacyCutoverRoots(TX_B, [path.join(base, 'other')], undefined, { allowNew: false })).toThrow('legacy-cutover-new-transactions-disabled')
+    expect(mod.readLegacyCutoverRoots()).toEqual(first)
+  })
+
+  it('sameReservedDirectory finds a reserved directory by identity after a move, also from inside it or through a link', async () => {
+    const rootA = path.join(base, 'A')
+    const st = await fs.stat(rootA)
+    const identity = { dev: st.dev, ino: st.ino, ...(st.birthtimeMs > 0 ? { birthtimeMs: st.birthtimeMs } : {}) }
+    const reserved = [{ txId: TX_A, root: rootA, identity }]
+    const moved = path.join(env.root, 'elsewhere', 'Renamed')
+    await fs.mkdir(path.dirname(moved), { recursive: true })
+    await fs.rename(rootA, moved)
+    const link = path.join(env.root, 'link-to-moved')
+    await fs.symlink(moved, link)
+    expect(mod.overlapsReserved(moved, [rootA])).toBe(false) // the path rule alone no longer sees it
+    expect(mod.sameReservedDirectory(moved, reserved)).toBe(true)
+    expect(mod.sameReservedDirectory(path.join(moved, 'child'), reserved)).toBe(true)
+    expect(mod.sameReservedDirectory(path.join(moved, 'not-yet', 'deeper'), reserved)).toBe(true)
+    expect(mod.sameReservedDirectory(link, reserved)).toBe(true)
+    // Controls: unrelated directory, a reservation without identity, another device number, another birth time.
+    expect(mod.sameReservedDirectory(path.join(base, 'other'), reserved)).toBe(false)
+    expect(mod.sameReservedDirectory(moved, [{ txId: TX_A, root: rootA }])).toBe(false)
+    expect(mod.sameReservedDirectory(moved, [{ txId: TX_A, root: rootA, identity: { ...identity, dev: st.dev + 1 } }])).toBe(false)
+    if (identity.birthtimeMs) expect(mod.sameReservedDirectory(moved, [{ txId: TX_A, root: rootA, identity: { ...identity, birthtimeMs: identity.birthtimeMs + 1 } }])).toBe(false)
+    // A volume id means the device number may have changed (reboot): inode + birth time decide.
+    expect(mod.sameReservedDirectory(moved, [{ txId: TX_A, root: rootA, identity: { ...identity, dev: st.dev + 1, volumeId: 'vol' } }])).toBe(true)
+  })
 })
