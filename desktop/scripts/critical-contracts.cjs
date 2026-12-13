@@ -7,7 +7,7 @@ const suites = {
     'src/services/checkpoints.changes.test.ts', 'src/tui/approvalPrompt.test.ts',
     'src/routes/memory.contentOwner.test.ts',
     'src/tools/noteColumns.test.ts', 'test/writeFileStale.test.ts',
-    'src/services/taskProgressGuard.test.ts', 'src/services/agentLoop.finishNudge.test.ts', 'test/hostExec.test.ts',
+    'src/profiles/promptSections.test.ts', 'src/services/taskProgressGuard.test.ts', 'src/services/agentLoop.finishNudge.test.ts', 'test/hostExec.test.ts',
     'src/services/pullReview.test.ts', 'test/repoAgentsDoc.test.ts', 'src/services/thinkingCatalog.test.ts', 'src/llm/effortWire.test.ts',
     'src/tools/customHttp.security.test.ts', 'test/publicHttp.security.test.ts',
     'test/webFetch.test.ts', 'src/standalone/diagnostics.test.ts',
