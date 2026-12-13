@@ -15,7 +15,7 @@
  * 用法:cd desktop && npx electron-vite build && npm run check:emptystates
  */
 const path = require('path')
-const { launch, boot, openAgents, enterSpace, sleep, shotDir, makeReporter } = require('./lib/uiux-electron.cjs')
+const { launch, boot, openAgents, openCreations, enterSpace, sleep, shotDir, makeReporter } = require('./lib/uiux-electron.cjs')
 
 const OUT = shotDir('emptystates')
 const { check, note, summary } = makeReporter()
@@ -147,10 +147,10 @@ async function main() {
     } else note('D 发布管理 Space 不在(本构建没开)')
 
     // ── E 造物 ──
-    if (await enterSpace(win, 'artificial')) {
-      await win.locator('.empty-state[data-state="empty"]').first().waitFor({ timeout: 10_000 }).catch(() => {})
-      check('E 造物:同一个空态组件', (await win.locator('.art-inner .empty-state[data-state="empty"]').count()) === 1)
-    } else note('E 造物 Space 不在(本构建没开)')
+    // 12-12 起造物 = Tangu 左栏的「造物」行(主区开卡片墙标签),不再是 Space;行不在就红,不再静默跳过。
+    check('E 进入造物(Tangu 左栏行)', await openCreations(win))
+    await win.locator('.empty-state[data-state="empty"]').first().waitFor({ timeout: 10_000 }).catch(() => {})
+    check('E 造物:同一个空态组件', (await win.locator('.art-inner .empty-state[data-state="empty"]').count()) === 1)
 
     // ── F Agents 运行设置 ──
     check('F 进入 Agents', await openAgents(win))

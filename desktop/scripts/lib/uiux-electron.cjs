@@ -164,7 +164,6 @@ const SPACE_NAMES = {
   inbox: ['收件箱', 'Inbox'],
   amadeus: ['笔记', 'Notes', 'Amadeus'],
   calendar: ['日历', 'Calendar'],
-  artificial: ['造物', 'Creations'],
 }
 
 /** 点 ribbon 上某个 Space,返回**是否真的切到了它**(活动 Space == id)。
@@ -205,24 +204,47 @@ async function enterSpace(win, id, { real = false, timeout = 4000 } = {}) {
   return false
 }
 
-/** Use the visible sidebar, including after restoring a profile in Tangu. Legacy startup can leave
+/** Tangu 左栏头的入口页(12-12 起 Agents / 自动化 / 造物都并进 Tangu,不再是 Space)。
+ *  agents / automation 是下钻(左栏换成名册 / 规则列表,头上一行「← X」= [data-act="X-back"]);
+ *  artificial 在主区开卡片墙标签、左栏不动,它在前台时那一行 .active。page = null 回到会话列表。
+ *  幂等:已经在那一页就不再点(重载后恢复出来的下钻态照认)。入口行不在(闸没开)返回 false,不等超时。
+ *  Use the visible sidebar, including after restoring a profile in Tangu. Legacy startup can leave
  *  the previous Space id on disk, so the sidebar itself is the assertion here. */
-async function enterTanguPage(win, agents) {
-  const entry = win.locator('.t2sw .t2o-head [data-act="agents"]:visible').first()
-  const back = win.locator('.t2sw .t2o-head [data-act="agents-back"]:visible').first()
+const TANGU_HEAD = '.t2sw .t2o-head'
+const TANGU_READY = {
+  agents: '.t2sw .agents-roster:visible',
+  automation: `${TANGU_HEAD} [data-act="automation-back"]:visible`,
+  artificial: `${TANGU_HEAD} [data-act="artificial"].active:visible`,
+}
+const TANGU_CONTENT = { automation: '.t2sw .t2sw-plug:visible', artificial: '[data-artificial-root]:visible' }
+async function enterTanguPage(win, page) {
+  const anyBack = win.locator(`${TANGU_HEAD} [data-act$="-back"]:visible`).first()
+  const agentsRow = win.locator(`${TANGU_HEAD} [data-act="agents"]:visible`).first()
   if (!await win.locator('.rb [data-space-id="tangu"][aria-current="page"]').count()) {
     await enterSpace(win, 'tangu')
   }
   const left = win.locator('.dv-edge-toggle').first()
   if (await left.getAttribute('aria-pressed') === 'false') await left.click()
-  await entry.or(back).first().waitFor({ timeout: 15_000 })
-  if (agents && await entry.isVisible()) await entry.click()
-  if (!agents && await back.isVisible()) await back.click()
-  await (agents ? win.locator('.t2sw .agents-roster:visible').first() : entry).waitFor({ timeout: 15_000 })
+  await agentsRow.or(anyBack).first().waitFor({ timeout: 15_000 })
+  const ready = page ? win.locator(TANGU_READY[page]).first() : null
+  const already = ready && await ready.isVisible().catch(() => false)
+  if (!already && await anyBack.isVisible().catch(() => false)) {
+    await anyBack.click()
+    await agentsRow.waitFor({ timeout: 15_000 })
+  }
+  if (page && !already) {
+    const row = win.locator(`${TANGU_HEAD} [data-act="${page}"]:visible`).first()
+    if (!await row.count()) return false
+    await row.click()
+  }
+  await (ready || agentsRow).waitFor({ timeout: 15_000 })
+  if (TANGU_CONTENT[page]) await win.locator(TANGU_CONTENT[page]).first().waitFor({ timeout: 15_000 })
   return true
 }
-const openAgents = (win) => enterTanguPage(win, true)
-const openTanguChats = (win) => enterTanguPage(win, false)
+const openAgents = (win) => enterTanguPage(win, 'agents')
+const openAutomation = (win) => enterTanguPage(win, 'automation')
+const openCreations = (win) => enterTanguPage(win, 'artificial')
+const openTanguChats = (win) => enterTanguPage(win, null)
 
 /** 当前活动 Space id(spaceRegistry 写的 localStorage 键)。 */
 const activeSpace = (win) => win.evaluate(() => localStorage.getItem('forsion_tangu_active_space'))
@@ -234,4 +256,4 @@ async function captureWindow(app, file) {
   return file
 }
 
-module.exports = { ROOT, sleep, shotDir, makeReporter, defaultFixtures, launch, boot, enterSpace, openAgents, openTanguChats, SPACE_NAMES, activeSpace, captureWindow }
+module.exports = { ROOT, sleep, shotDir, makeReporter, defaultFixtures, launch, boot, enterSpace, enterTanguPage, openAgents, openAutomation, openCreations, openTanguChats, SPACE_NAMES, activeSpace, captureWindow }
