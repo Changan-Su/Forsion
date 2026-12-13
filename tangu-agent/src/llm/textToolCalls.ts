@@ -25,8 +25,17 @@ export interface ParsedTextToolCall {
 
 type ParseResult = { toolCalls: ParsedTextToolCall[]; cleaned: string };
 
+/** 文本兜底解析出的调用 id 前缀(server 侧同一前缀)。agentLoop 据此认出「正文里解析出来的调用」,执行前过 textToolCallIssue 闸。 */
+export const TEXT_FALLBACK_CALL_ID_PREFIX = 'call_fb_';
+const TEXT_FALLBACK_CALL_ID = /^call_fb_\d+$/;
+
+/** 这条调用是不是文本兜底解析出来的(而非 provider 原生 tool_calls)。 */
+export function isTextFallbackCall(c: { id?: unknown } | null | undefined): boolean {
+  return typeof c?.id === 'string' && TEXT_FALLBACK_CALL_ID.test(c.id);
+}
+
 function call(idx: number, name: string, argsJson: string): ParsedTextToolCall {
-  return { id: `call_fb_${idx}`, type: 'function', function: { name, arguments: argsJson } };
+  return { id: `${TEXT_FALLBACK_CALL_ID_PREFIX}${idx}`, type: 'function', function: { name, arguments: argsJson } };
 }
 
 /** 标记型正则(前缀容错 [^<>]*? 吸收 antml:/｜｜DSML｜｜/任意非'<>'占位;不含 '<' 杜绝 ReDoS)。 */
@@ -34,9 +43,13 @@ const INVOKE_OPEN = /<[^<>]*?invoke\s+name="([^"]+)"\s*>/gi;
 const INVOKE_CLOSE = /<\/[^<>]*?invoke\s*>/gi;
 const PARAM_OPEN = /<[^<>]*?parameter\s+name="([^"]+)"(?:\s+string="([^"]*)")?\s*>/gi;
 const PARAM_CLOSE = /<\/[^<>]*?parameter\s*>/gi;
-const TOOLCALLS_TAG = /<\/?[^<>]*?tool_calls\s*>/gi;
-/** 剔除工具标记后,清掉正文里游离的 invoke/parameter/tool_calls 收尾标记(值里写了字面闭合标记时的泄漏)。 */
-const STRAY_TAGS = /<\/?[^<>]*?(?:invoke|parameter|tool_calls)[^<>]*?>/gi;
+/** 剔除工具标记后,清掉正文里游离的 invoke/parameter/tool_calls/function_calls 收尾标记(值里写了字面闭合标记时的泄漏)。 */
+const STRAY_TAGS = /<\/?[^<>]*?(?:invoke|parameter|tool_calls|function_calls)[^<>]*?>/gi;
+/** DSML 外壳:网关把 antml: 换成 ｜DSML｜ / ｜｜DSML｜｜ 占位后,调用外面那层 `<｜DSML｜function_calls>` / `<｜｜DSML｜｜ calls>`
+ *  (12-13 实证:invoke 剥掉了、外壳留在正文里上屏)。裸 `calls` 只在前缀含 DSML 时才算;前后缀有界、不含 '<',无 ReDoS。 */
+const DSML_WRAPPER = /<\/?[^<>]{0,32}?DSML[^<>]{0,32}?(?:function_|tool_)?calls\s*>/gi;
+/** 非 global 副本给 .test 用(global 正则的 lastIndex 会在两次 test 之间串位)。 */
+const DSML_WRAPPER_ONCE = new RegExp(DSML_WRAPPER.source, 'i');
 
 const MAX_LEN = 200_000;
 
@@ -110,7 +123,7 @@ function parseAnthropic(content: string): ParseResult | null {
   }
   if (!calls.length) return null;
 
-  // 拼出剔除工具调用区间后的正文 + 清理游离的 invoke/parameter/tool_calls 标记(值里写了字面闭合标记时的泄漏)。
+  // 拼出剔除工具调用区间后的正文 + 清理游离的 invoke/parameter/tool_calls 标记与 DSML 外壳(值里写了字面闭合标记时的泄漏)。
   let cleaned = '';
   let cur = 0;
   for (const [s, e] of spans) {
@@ -118,7 +131,7 @@ function parseAnthropic(content: string): ParseResult | null {
     cur = Math.max(cur, e);
   }
   cleaned += content.slice(cur);
-  cleaned = cleaned.replace(STRAY_TAGS, '').trim();
+  cleaned = cleaned.replace(STRAY_TAGS, '').replace(DSML_WRAPPER, '').trim();
   return { toolCalls: calls, cleaned };
 }
 
@@ -185,10 +198,107 @@ export function looksLikeToolCallText(content: string): boolean {
   if (!content || content.length > MAX_LEN) return false;
   return (
     /<[^<>]*?invoke\s+name="/i.test(content) ||
+    // 只剩 DSML 外壳(invoke 已剥 / 没写全)也算:外壳本身就不该上屏
+    DSML_WRAPPER_ONCE.test(content) ||
     content.includes('<|tool_call_begin|>') ||
     content.includes('｜tool▁call▁begin｜') ||
     // ④ Harmony / 网关裸渲染:` to=list_dir code:\n{"path":…}`、`commentary to=functions.x json{…}`(09-13 用户导出实证:
     //    末轮不带 tools 时模型这么写,原样上了屏)。要求紧跟 `{"` 以免散文里的 to= 误判;只做识别(纠错重试 / 终稿丢弃),不解析。
     /\bto=(?:functions\.)?[A-Za-z_][\w.\-]*\s*(?:code|json)?\s*:?\s*\{"/.test(content)
   );
+}
+
+/** 本轮真正发给模型的工具定义(OpenAI function 形状的最小结构)。 */
+export interface OfferedToolDef {
+  function: { name: string; parameters?: unknown };
+}
+
+type JsonSchemaLite = {
+  type?: unknown;
+  properties?: Record<string, { type?: unknown } | undefined>;
+  required?: unknown;
+  additionalProperties?: unknown;
+};
+
+const NUMERIC_STRING = /^\s*-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?\s*$/i;
+
+function parsesTo(value: string, pred: (v: unknown) => boolean): boolean {
+  try {
+    return pred(JSON.parse(value));
+  } catch {
+    return false;
+  }
+}
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** 顶层类型的保守检查:只拦明显对不上的(对象当字符串、乱字当数字…);字符串编码的数字 / 布尔 / JSON 照放(文本格式本来就是字符串)。 */
+function matchesType(value: unknown, type: unknown): boolean {
+  if (value === null || value === undefined) return true;
+  const types = Array.isArray(type) ? type : [type];
+  if (!types.length || types.some((t) => typeof t !== 'string')) return true;
+  return types.some((t) => {
+    switch (t) {
+      case 'string':
+        return typeof value !== 'object';
+      case 'number':
+        return (typeof value === 'number' && Number.isFinite(value)) || (typeof value === 'string' && NUMERIC_STRING.test(value));
+      case 'integer':
+        return (typeof value === 'number' && Number.isInteger(value)) || (typeof value === 'string' && NUMERIC_STRING.test(value) && Number.isInteger(Number(value)));
+      case 'boolean':
+        return typeof value === 'boolean' || value === 'true' || value === 'false';
+      case 'array':
+        return Array.isArray(value) || (typeof value === 'string' && parsesTo(value, Array.isArray));
+      case 'object':
+        return isPlainObject(value) || (typeof value === 'string' && parsesTo(value, isPlainObject));
+      case 'null':
+        return false;
+      default:
+        return true; // 不认识的类型不拦
+    }
+  });
+}
+
+/**
+ * 正文里解析出来的调用能不能执行:返回英文原因(拼进纠错提示给模型看),能执行返回 null。
+ * 原生调用由 provider 按本轮 tools 约束;正文里写的调用没有这层,模型可能写出本轮没给的工具(延迟加载 / 被白名单拿掉的)
+ * 或残缺参数。名字(原名或 canonical 后)必须在本轮 offeredDefs 里;参数是对象、必填齐、additionalProperties:false 时无多余键、顶层类型对得上。
+ * 审批不在这里:过了闸的调用与原生调用走同一套审批闸门。
+ */
+export function textToolCallIssue(
+  calls: ReadonlyArray<{ function: { name: string; arguments: string } }>,
+  offeredDefs: ReadonlyArray<OfferedToolDef> | null | undefined,
+  canonical: (name: string) => string = (n) => n,
+): string | null {
+  const offered = new Map<string, OfferedToolDef>();
+  for (const d of offeredDefs || []) if (d?.function?.name) offered.set(d.function.name, d);
+  for (const c of calls) {
+    const raw = String(c?.function?.name || '').trim();
+    const def = offered.get(raw) || offered.get(canonical(raw));
+    if (!def) return `The tool "${raw || '(empty)'}" is not available in this turn.`;
+    let args: unknown;
+    try {
+      args = JSON.parse(c.function.arguments || '{}');
+    } catch {
+      return `The arguments for "${raw}" are not valid JSON.`;
+    }
+    if (!isPlainObject(args)) return `The arguments for "${raw}" must be a JSON object.`;
+    const schema = (isPlainObject(def.function.parameters) ? def.function.parameters : {}) as JsonSchemaLite;
+    const props = isPlainObject(schema.properties) ? schema.properties : {};
+    const required = Array.isArray(schema.required) ? schema.required.filter((k): k is string => typeof k === 'string') : [];
+    for (const key of required) {
+      if (!(key in args) || args[key] === undefined) return `The call to "${raw}" is missing the required argument "${key}".`;
+    }
+    for (const [key, value] of Object.entries(args)) {
+      const prop = props[key];
+      if (!prop) {
+        if (schema.additionalProperties === false) return `The call to "${raw}" has an unexpected argument "${key}".`;
+        continue;
+      }
+      if (isPlainObject(prop) && !matchesType(value, prop.type)) {
+        return `The argument "${key}" for "${raw}" does not match the expected type ${JSON.stringify(prop.type)}.`;
+      }
+    }
+  }
+  return null;
 }

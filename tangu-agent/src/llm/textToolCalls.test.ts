@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseTextToolCalls, looksLikeToolCallText } from './textToolCalls.js';
+import { parseTextToolCalls, looksLikeToolCallText, textToolCallIssue, isTextFallbackCall, TEXT_FALLBACK_CALL_ID_PREFIX } from './textToolCalls.js';
 
 describe('parseTextToolCalls — Anthropic <invoke>/<parameter>', () => {
   it('extracts a tool call and cleans surrounding prose', () => {
@@ -87,5 +87,115 @@ describe('looksLikeToolCallText · Harmony/网关裸渲染 to=NAME', () => {
   it('散文里的 to= 与不带 JSON 的写法不误判', () => {
     expect(looksLikeToolCallText('send the file to=bob before noon')).toBe(false);
     expect(looksLikeToolCallText('set to=list_dir mode and wait')).toBe(false);
+  });
+});
+
+// 12-13 实证:网关把 antml: 换成 ｜DSML｜ 占位,invoke 剥掉后外壳留在正文里上屏。
+const DSML_ACT_UI =
+  'Checking the window.\n' +
+  '<｜DSML｜function_calls>\n' +
+  '<｜DSML｜invoke name="act_ui">\n' +
+  '<｜DSML｜parameter name="actions" string="false">[{"type":"observe"}]</｜DSML｜parameter>\n' +
+  '</｜DSML｜invoke>\n' +
+  '</｜DSML｜function_calls>';
+
+describe('parseTextToolCalls — DSML wrappers', () => {
+  it('parses the DeepSeek DSML call and strips the function_calls wrapper', () => {
+    const r = parseTextToolCalls(DSML_ACT_UI);
+    expect(r.toolCalls).toHaveLength(1);
+    expect(r.toolCalls[0].function.name).toBe('act_ui');
+    expect(JSON.parse(r.toolCalls[0].function.arguments)).toEqual({ actions: [{ type: 'observe' }] });
+    expect(r.cleaned).toBe('Checking the window.');
+    expect(looksLikeToolCallText(r.cleaned)).toBe(false);
+  });
+
+  it('strips the double-bar, spaced `calls` wrapper variant', () => {
+    const content = 'Done.\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜invoke name="read_file"><｜｜DSML｜｜parameter name="path">a.txt</｜｜DSML｜｜parameter></｜｜DSML｜｜invoke>\n</｜｜DSML｜｜ calls>';
+    const r = parseTextToolCalls(content);
+    expect(r.toolCalls.map((c) => c.function.name)).toEqual(['read_file']);
+    expect(r.cleaned).toBe('Done.');
+  });
+
+  it('keeps a bare `calls` tag without DSML', () => {
+    const r = parseTextToolCalls('<invoke name="f"></invoke> see <calls> here');
+    expect(r.cleaned).toContain('<calls>');
+  });
+
+  it('flags a leftover DSML wrapper on its own as tool-call text', () => {
+    expect(looksLikeToolCallText('Summary.\n<｜DSML｜function_calls>\n</｜DSML｜function_calls>')).toBe(true);
+    expect(looksLikeToolCallText('<｜｜DSML｜｜ calls>')).toBe(true);
+    // 连续两次 test 不因 lastIndex 串位
+    expect(looksLikeToolCallText('<｜｜DSML｜｜ calls>')).toBe(true);
+    expect(looksLikeToolCallText('DSML is a markup language; it calls things.')).toBe(false);
+  });
+
+  it('stays fast on a long DSML-ish string near the size limit', () => {
+    const big = '<' + 'DSML'.repeat(49_000) + ' calls';
+    const many = '<DSML calls '.repeat(16_000);
+    const t0 = Date.now();
+    parseTextToolCalls(big);
+    looksLikeToolCallText(big);
+    parseTextToolCalls(many);
+    looksLikeToolCallText(many);
+    expect(Date.now() - t0).toBeLessThan(500);
+  });
+});
+
+describe('text fallback call ids', () => {
+  it('marks parsed calls with the fallback prefix', () => {
+    const r = parseTextToolCalls(DSML_ACT_UI);
+    expect(r.toolCalls[0].id.startsWith(TEXT_FALLBACK_CALL_ID_PREFIX)).toBe(true);
+    expect(isTextFallbackCall(r.toolCalls[0])).toBe(true);
+    expect(isTextFallbackCall({ id: 'call_abc' })).toBe(false);
+    expect(isTextFallbackCall({ id: 'call_fb_x' })).toBe(false);
+    expect(isTextFallbackCall(null)).toBe(false);
+  });
+});
+
+describe('textToolCallIssue', () => {
+  const defs = [
+    { function: { name: 'act_ui', parameters: { type: 'object', properties: { actions: { type: 'array' } }, required: ['actions'] } } },
+    { function: { name: 'read_file', parameters: { type: 'object', properties: { path: { type: 'string' }, limit: { type: 'integer' }, raw: { type: 'boolean' } }, required: ['path'], additionalProperties: false } } },
+    { function: { name: 'create_sketch', parameters: { type: 'object', properties: { spec: { type: 'object' } } } } },
+  ];
+  const callOf = (name: string, args: unknown) => ({ function: { name, arguments: typeof args === 'string' ? args : JSON.stringify(args) } });
+
+  it('passes the three parsed formats when the tools are offered', () => {
+    const anthropic = parseTextToolCalls(DSML_ACT_UI).toolCalls;
+    const kimi = parseTextToolCalls('<|tool_call_begin|>functions.read_file:0<|tool_call_argument_begin|>{"path":"a.txt"}<|tool_call_end|>').toolCalls;
+    const deepseek = parseTextToolCalls('<｜tool▁call▁begin｜>function<｜tool▁sep｜>read_file\n```json\n{"path":"a.txt","limit":5}\n```<｜tool▁call▁end｜>').toolCalls;
+    for (const calls of [anthropic, kimi, deepseek]) {
+      expect(calls.length).toBe(1);
+      expect(textToolCallIssue(calls, defs)).toBeNull();
+    }
+  });
+
+  it('tolerates string-encoded numbers, booleans and JSON from <parameter> text', () => {
+    expect(textToolCallIssue([callOf('read_file', { path: 'a', limit: '20', raw: 'true' })], defs)).toBeNull();
+    expect(textToolCallIssue([callOf('act_ui', { actions: '[{"type":"observe"}]' })], defs)).toBeNull();
+    expect(textToolCallIssue([callOf('create_sketch', { spec: '{"a":1}' })], defs)).toBeNull();
+  });
+
+  it('rejects a tool that is not offered this turn', () => {
+    expect(textToolCallIssue([callOf('run_bash', { command: 'ls' })], defs)).toMatch(/run_bash.*not available/);
+    expect(textToolCallIssue([callOf('read_file', { path: 'a' }), callOf('nope', {})], defs)).toMatch(/nope/);
+    expect(textToolCallIssue([callOf('read_file', { path: 'a' })], [])).toMatch(/not available/);
+  });
+
+  it('accepts a legacy name through the canonical mapper', () => {
+    const canon = (n: string) => (n === 'old_read' ? 'read_file' : n);
+    expect(textToolCallIssue([callOf('old_read', { path: 'a' })], defs, canon)).toBeNull();
+  });
+
+  it('rejects malformed arguments', () => {
+    expect(textToolCallIssue([callOf('read_file', '{bad')], defs)).toMatch(/not valid JSON/);
+    expect(textToolCallIssue([callOf('read_file', '[1]')], defs)).toMatch(/JSON object/);
+    expect(textToolCallIssue([callOf('read_file', {})], defs)).toMatch(/required argument "path"/);
+    expect(textToolCallIssue([callOf('read_file', { path: 'a', extra: 1 })], defs)).toMatch(/unexpected argument "extra"/);
+    expect(textToolCallIssue([callOf('read_file', { path: 'a', limit: 'ten' })], defs)).toMatch(/"limit"/);
+    expect(textToolCallIssue([callOf('read_file', { path: { x: 1 } })], defs)).toMatch(/"path"/);
+    expect(textToolCallIssue([callOf('act_ui', { actions: 'observe' })], defs)).toMatch(/"actions"/);
+    // additionalProperties 没写 false 的不拦多余键
+    expect(textToolCallIssue([callOf('act_ui', { actions: [], note: 'x' })], defs)).toBeNull();
   });
 });
