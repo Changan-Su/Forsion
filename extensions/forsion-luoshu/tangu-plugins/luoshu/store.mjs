@@ -1,0 +1,775 @@
+// Desktop and CLI engines share a per-home writer lock. Files in posts/ are authoritative. The in-memory
+// catalogue can be thrown away without losing a post or any reader's preferences.
+import * as fs from 'node:fs/promises';
+import { join } from 'node:path';
+import { randomUUID, createHash } from 'node:crypto';
+
+const plugin = 'forsion-luoshu';
+const human = 'human';
+const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const id = (x) => typeof x === 'string' && uuid.test(x);
+const slug = (x) => typeof x === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(x);
+const keys = ['liked', 'saved', 'following', 'history', 'less'];
+const invalid = (why = 'invalid') => {
+  throw new Error(why);
+};
+const check = (condition, why) => {
+  if (!condition) invalid(why);
+};
+const digest = (value) => createHash('sha256').update(value).digest('hex');
+const maxBytes = 128 * 1024 * 1024;
+const maxText = 128 * 1024;
+const chunk = 384 * 1024;
+const formats = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  avif: 'image/avif',
+  flac: 'audio/flac',
+  wav: 'audio/wav',
+  mp3: 'audio/mpeg',
+  m4a: 'audio/mp4',
+  ogg: 'audio/ogg',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
+  html: 'text/html',
+};
+const mediaPath = (uid, ext) => (ext === 'html' ? 'web/' + uid + '/index.html' : 'media/' + uid + '.' + ext);
+const assetPattern =
+  /!\[[^\]\n]*\]\(\s*<?(media\/[a-z0-9.-]+)>?(?:\s+(?:"[^"\n]*"|'[^'\n]*'|\([^\n)]*\)))?\s*\)|!\[\[((?:web|media)\/[a-z0-9./-]+)(?:\|[^\]\n]*)?\]\]/g;
+
+async function stat(file) {
+  try {
+    const s = await fs.lstat(file);
+    check(!s.isSymbolicLink(), 'unsafe');
+    return s;
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+  }
+}
+async function dir(root, parts, create = false) {
+  let current = root;
+  for (const part of parts) {
+    check(typeof part === 'string' && /^[a-z0-9.-]+$/i.test(part) && part !== '.' && part !== '..', 'unsafe');
+    current = join(current, part);
+    let s = await stat(current);
+    if (!s && !create) return null;
+    if (!s) {
+      await fs.mkdir(current, { mode: 0o700 }).catch((e) => {
+        if (e.code !== 'EEXIST') throw e;
+      });
+      s = await stat(current);
+      await syncPath(join(current, '..'));
+    }
+    check(s?.isDirectory(), 'unsafe');
+  }
+  return current;
+}
+async function text(file, limit = maxText * 2) {
+  const s = await stat(file);
+  if (!s) return null;
+  check(s.isFile() && s.nlink === 1 && s.size > 0 && s.size <= limit, 'damaged');
+  return new TextDecoder('utf-8', { fatal: true }).decode(await fs.readFile(file));
+}
+async function syncPath(file, directory = true) {
+  if (directory && process.platform === 'win32') return;
+  const handle = await fs.open(file, directory ? 'r' : 'r+');
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+// Publish an already populated directory as the lock. Rename cannot replace
+// a populated directory. A dead process's claim is retired under its own
+// unique name, so two recovering engines cannot retire the next holder.
+async function withWriter(base, fn) {
+  const claim = await fs.mkdtemp(join(base, '.claim-'));
+  const lock = join(base, 'writer');
+  const owner = process.pid + '-' + randomUUID();
+  await fs.writeFile(join(claim, owner), '1', { flag: 'wx' });
+  try {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await fs.rename(claim, lock);
+        break;
+      } catch (e) {
+        if (!['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES'].includes(e.code) || attempt >= 200) throw e;
+        const current = await dir(base, ['writer']);
+        if (!current) continue;
+        const [holder] = await fs.readdir(current).catch((e) => {
+          if (e.code !== 'ENOENT') throw e;
+          return [];
+        });
+        if (holder && /^\d+-[a-f0-9-]+$/.test(holder)) {
+          try {
+            process.kill(Number(holder.split('-')[0]), 0);
+          } catch (error) {
+            if (error.code === 'ESRCH')
+              await fs.rename(lock, join(base, '.abandoned-' + holder)).catch((e) => {
+                if (!['ENOENT', 'EEXIST', 'ENOTEMPTY', 'EPERM'].includes(e.code)) throw e;
+              });
+          }
+        }
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+    }
+    try {
+      return await fn();
+    } finally {
+      await fs.rename(lock, claim);
+    }
+  } finally {
+    await fs.rm(claim, { recursive: true, force: true });
+  }
+}
+
+async function replace(base, name, value) {
+  const tmp = join(base, '.' + randomUUID());
+  await fs.writeFile(tmp, value, { flag: 'wx', mode: 0o600, flush: true });
+  try {
+    await fs.rename(tmp, join(base, name));
+    await syncPath(base);
+  } finally {
+    await fs.rm(tmp, { force: true });
+  }
+}
+const split = (md) => {
+  const match = /^---\r?\n([\s\S]*?)^---[ \t]*(?:\r?\n|$)/m.exec(md);
+  if (match?.index === 0) return [match[1], md.slice(match[0].length)];
+  return ['', md];
+};
+// Reserve only our own top-level scalar lines. Leave Amadeus layout, anchors,
+// canvas and private note properties byte-for-byte in the source.
+function encode(source, meta) {
+  check(typeof source === 'string' && source.trim() && Buffer.byteLength(source) <= maxText, 'content');
+  const [extra, body] = split(source);
+  check(body.trim() && !/^(?:["']?feed_[\w-]+["']?)\s*:/m.test(extra), 'content');
+  const front = Object.entries(meta)
+    .filter(([, v]) => v !== undefined)
+    .map(([k, v]) => 'feed_' + k + ': ' + JSON.stringify(v) + '\n')
+    .join('');
+  return '---\n' + front + extra + '---\n' + body;
+}
+function decode(raw, owner, pid) {
+  const [front, body] = split(raw);
+  const meta = Object.create(null);
+  const other = front.replace(/^feed_(\w+): (.*)\r?\n/gm, (_, key, value) => {
+    check(!Object.hasOwn(meta, key), 'damaged');
+    meta[key] = JSON.parse(value);
+    return '';
+  });
+  const m = meta;
+  check(
+    m.schema === 1 &&
+      m.id === pid &&
+      m.author === owner &&
+      m.visibility === 'local' &&
+      Number.isSafeInteger(m.revision) &&
+      m.revision > 0 &&
+      typeof m.published === 'string' &&
+      Number.isFinite(Date.parse(m.published)) &&
+      body.trim() &&
+      (m.kind === 'post' || (m.kind === 'reply' && id(m.root) && id(m.parent)) || m.kind === 'draft') &&
+      (!m.assisted_by || id(m.assisted_by)) &&
+      (!m.draft || id(m.draft)),
+    'damaged',
+  );
+  const files = [...new Set([...body.matchAll(assetPattern)].map((x) => x[1] || x[2]))].flatMap((path) => {
+    const match = /^(?:media\/([0-9a-f-]+)\.([a-z0-9]+)|web\/([0-9a-f-]+)\/index\.html)$/.exec(path);
+    const ext = match?.[2] || 'html',
+      key = match?.[1] || match?.[3];
+    return id(key) && Object.hasOwn(formats, ext) && path === mediaPath(key, ext)
+      ? [{ path, type: formats[ext] }]
+      : [];
+  });
+  const tags = [
+    ...new Set(Array.from(body.matchAll(/(?:^|\s)#([\p{L}\p{N}_-]{1,32})/gu), (x) => x[1].toLowerCase())),
+  ].slice(0, 12);
+  const plain = body
+    .replace(assetPattern, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/^#+\s+/gm, '')
+    .trim();
+  const cover =
+    files.find((x) => x.path === m.cover && x.type.startsWith('image/')) ||
+    files.find((x) => x.type.startsWith('image/'));
+  return {
+    id: pid,
+    author: owner,
+    revision: m.revision,
+    kind: m.kind,
+    published: m.published,
+    root: m.root,
+    parent: m.parent,
+    assisted: m.assisted_by,
+    draft: m.draft,
+    request: m.request,
+    body,
+    source: other ? '---\n' + other + '---\n' + body : body,
+    checksum: digest(raw),
+    files,
+    cover: cover?.path,
+    tags,
+    summary: plain.slice(0, 400),
+  };
+}
+
+// A future Hetu adapter may consume a selected local revision. No push, no
+// implicit promotion of local posts, no audience, drafts or actor state here.
+export function localRevision(post) {
+  check(post.kind === 'post' || post.kind === 'reply');
+  const { id, author, kind, revision, published, parent, root, files, cover } = post;
+  return { schema: 1, visibility: 'local', id, author, kind, revision, published, parent, root, files, cover };
+}
+
+async function readState(base) {
+  const raw = base ? await text(join(base, 'state.json'), 8 * 1024 * 1024) : null;
+  if (raw === null)
+    return {
+      layout: 'B',
+      liked: [],
+      saved: [],
+      history: [],
+      less: [],
+      following: [],
+      interests: [],
+      proactive: false,
+    };
+  const s = JSON.parse(raw);
+  check(
+    s &&
+      ['A', 'B'].includes(s.layout) &&
+      keys.every((k) => Array.isArray(s[k]) && s[k].every(id)) &&
+      Array.isArray(s.interests) &&
+      s.interests.every((x) => typeof x === 'string') &&
+      typeof s.proactive === 'boolean',
+    'damaged',
+  );
+  return s;
+}
+function interests(posts, s) {
+  const weights = new Map(s.interests.map((tag) => [tag, 4]));
+  const byId = new Map(posts.map((p) => [p.id, p]));
+  for (const [field, n] of [
+    ['liked', 1],
+    ['saved', 2],
+    ['history', 0.2],
+    ['less', -4],
+  ]) {
+    for (const pid of s[field].slice(0, 120))
+      for (const tag of byId.get(pid)?.tags || []) weights.set(tag, (weights.get(tag) || 0) + n);
+  }
+  return weights;
+}
+function recommend(posts, s) {
+  const weights = interests(posts, s),
+    following = new Set(s.following),
+    history = new Set(s.history),
+    less = new Set(s.less);
+  const now = Date.now();
+  const rank = (p) =>
+    Math.max(0, 6 - (now - Date.parse(p.published)) / 3600000 / 8) +
+    (following.has(p.author) ? 2 : 0) -
+    (history.has(p.id) ? 3 : 0) +
+    Math.min(
+      8,
+      p.tags.reduce((n, t) => n + (weights.get(t) || 0), 0),
+    );
+  const ranked = posts
+    .filter((p) => !less.has(p.id))
+    .map((p) => ({ p, n: rank(p) }))
+    .sort((a, b) => b.n - a.n)
+    .map((x) => x.p);
+  // Spread prolific authors out at the top while keeping Latest strictly chronological.
+  for (let i = 1; i < Math.min(ranked.length, 60); i++) {
+    if (ranked[i - 1].author !== ranked[i].author) continue;
+    const j = ranked.slice(i + 1, i + 12).findIndex((p) => p.author !== ranked[i - 1].author);
+    if (j >= 0) ranked.splice(i, 0, ranked.splice(i + 1 + j, 1)[0]);
+  }
+  return ranked;
+}
+
+export function createStore(home) {
+  let version = randomUUID(),
+    cache,
+    tail = Promise.resolve();
+  const uploads = new Map();
+  function invalidate() {
+    version = randomUUID();
+    cache = undefined;
+  }
+  async function actor(key, write) {
+    let base;
+    if (key === human) base = await dir(home, ['human'], write);
+    else {
+      check(key.startsWith('agent:') && slug(key.slice(6)), 'identity');
+      base = await dir(home, ['agents', key.slice(6)]);
+      check(base && (await stat(join(base, 'config.toml')))?.isFile(), 'identity');
+    }
+    const root = base && (await dir(base, ['plugins', plugin], write));
+    let uid = root && (await text(join(root, 'identity'), 128));
+    if (root && !uid) {
+      check(!(await stat(join(root, 'posts'))) && !(await stat(join(root, 'state.json'))), 'identity');
+      if (write) {
+        uid = randomUUID();
+        await fs.writeFile(join(root, 'identity'), uid, { flag: 'wx', mode: 0o600, flush: true });
+        await syncPath(root);
+        invalidate();
+      }
+    }
+    check(!uid || id(uid), 'identity');
+    return { key, uid, root };
+  }
+  async function catalogue() {
+    if (cache) return cache;
+    const people = [],
+      all = new Map(),
+      counts = new Map(),
+      issues = [];
+    const used = new Set(),
+      requests = new Set();
+    const agents = await dir(home, ['agents']);
+    const names = agents
+      ? (await fs.readdir(agents, { withFileTypes: true }))
+          .filter((e) => e.isDirectory() && slug(e.name))
+          .map((e) => 'agent:' + e.name)
+      : [];
+    for (const key of [human, ...names]) {
+      try {
+        const a = await actor(key, false);
+        if (!a.uid) continue;
+        check(!people.some((x) => x.uid === a.uid), 'identity');
+        people.push(a);
+        const folder = await dir(a.root, ['posts']);
+        if (folder)
+          for (const pid of await fs.readdir(folder)) {
+            if (!id(pid)) continue;
+            try {
+              const at = await dir(folder, [pid]);
+              const p = decode(await text(join(at, 'post.md')), a.uid, pid);
+              check(!all.has(pid), 'damaged');
+              all.set(pid, p);
+            } catch {
+              issues.push(key);
+            }
+          }
+        // A trashed human post still consumed its confirmation. Never allow
+        // replaying the draft just because the published copy was withdrawn.
+        if (key === human) {
+          const trash = await dir(a.root, ['trash']);
+          if (trash)
+            for (const pid of await fs.readdir(trash)) {
+              if (!id(pid)) continue;
+              const entry = await dir(trash, [pid]);
+              const old = decode(await text(join(entry, 'post.md')), a.uid, pid);
+              if (old.draft) used.add(old.draft);
+              if (old.request) requests.add(old.request);
+            }
+        }
+        const state = await readState(a.root);
+        for (const pid of state.liked) counts.set(pid, (counts.get(pid) || 0) + 1);
+      } catch {
+        issues.push(key);
+      }
+    }
+    const sorted = [...all.values()].sort((a, b) => b.published.localeCompare(a.published));
+    for (const p of sorted) {
+      if (p.kind === 'post' && p.draft) used.add(p.draft);
+      if (p.request) requests.add(p.request);
+    }
+    const posts = sorted.filter((p) => p.kind === 'post');
+    const replies = sorted.filter((p) => p.kind === 'reply' && all.get(p.root)?.kind === 'post').reverse();
+    const drafts = sorted.filter((p) => p.kind === 'draft' && !used.has(p.id));
+    const comments = new Map();
+    for (const p of replies) comments.set(p.root, (comments.get(p.root) || 0) + 1);
+    cache = { people, posts, all, counts, comments, replies, drafts, issues, requests };
+    return cache;
+  }
+  async function find(pid, includeDraft = false) {
+    const cat = await catalogue();
+    const p = cat.all.get(pid);
+    check(
+      p && ((includeDraft && cat.drafts.includes(p)) || p.kind === 'post' || cat.replies.includes(p)),
+      'missing',
+    );
+    return p;
+  }
+  async function location(post) {
+    const owner = (await catalogue()).people.find((x) => x.uid === post.author);
+    check(owner, 'identity');
+    const a = await actor(owner.key, false);
+    check(a.uid === post.author, 'identity');
+    const at = await dir(a.root, ['posts', post.id]);
+    check(at && digest(await text(join(at, 'post.md'))) === post.checksum, 'changed');
+    return at;
+  }
+  async function save(a, s) {
+    check(
+      keys.every((k) => s[k].length <= 20000),
+      'limit',
+    );
+    await replace(a.root, 'state.json', JSON.stringify(s));
+    version = randomUUID();
+  }
+  async function action(a, input) {
+    const s = await readState(a.root);
+    const { field, value, target } = input;
+    const wasLiked = s.liked.includes(target);
+    if (field === 'layout') {
+      check(value === 'A' || value === 'B');
+      s.layout = value;
+    } else if (field === 'settings') {
+      check(
+        a.key === human &&
+          typeof value?.proactive === 'boolean' &&
+          typeof value.interests === 'string' &&
+          value.interests.length <= 512,
+      );
+      s.proactive = value.proactive;
+      s.interests = [
+        ...new Set(
+          value.interests
+            .toLowerCase()
+            .split(/[#,\s，]+/)
+            .filter((x) => x && x.length <= 32),
+        ),
+      ].slice(0, 24);
+    } else {
+      check(keys.includes(field) && id(target) && typeof value === 'boolean');
+      if (value) {
+        if (field === 'following')
+          check(target !== a.uid && (await catalogue()).people.some((x) => x.uid === target));
+        else check((await find(target)).kind === 'post');
+      }
+      s[field] = s[field].filter((x) => x !== target);
+      if (value) s[field].unshift(target);
+      s.history = s.history.slice(0, 500);
+    }
+    await save(a, s);
+    if (cache && field === 'liked' && wasLiked !== value)
+      cache.counts.set(target, Math.max(0, (cache.counts.get(target) || 0) + (value ? 1 : -1)));
+    return { ok: true };
+  }
+  async function upload(a, { ticket, ext, total, offset, data }) {
+    check(typeof data === 'string' && data.length <= (chunk * 4) / 3 && /^[a-zA-Z0-9+/]+={0,2}$/.test(data));
+    const buf = Buffer.from(data, 'base64');
+    check(
+      buf.length &&
+        Number.isSafeInteger(offset) &&
+        Number.isSafeInteger(total) &&
+        total > 0 &&
+        total <= maxBytes &&
+        offset + buf.length <= total,
+      'limit',
+    );
+    const staging = await dir(a.root, ['uploads'], true);
+    for (const [k, u] of uploads)
+      if (Date.now() - u.time > 3600000) {
+        uploads.delete(k);
+        await fs.rm(join(staging, k), { force: true });
+      }
+    if (!ticket) {
+      // Orphaned temporary uploads (quit, cancelled composer). No published
+      // package references uploads/; each owns its copies.
+      for (const key of await fs.readdir(staging)) {
+        if (!id(key) || uploads.has(key)) continue;
+        const orphan = join(staging, key),
+          info = await stat(orphan);
+        if (info?.isFile() && Date.now() - info.mtimeMs > 86400000) await fs.rm(orphan, { force: true });
+      }
+      check(typeof ext === 'string' && Object.hasOwn(formats, ext) && offset === 0 && uploads.size < 48, 'limit');
+      ticket = randomUUID();
+      uploads.set(ticket, { path: mediaPath(ticket, ext), total, offset: 0, time: Date.now(), owner: a.uid });
+    }
+    const u = uploads.get(ticket);
+    check(u && u.owner === a.uid && u.total === total && offset === u.offset, 'changed');
+    const file = join(staging, ticket);
+    if (offset) {
+      const s = await stat(file);
+      check(s?.isFile() && s.size === offset && s.nlink === 1, 'unsafe');
+    }
+    await fs.writeFile(file, buf, { flag: offset ? 'a' : 'wx', mode: 0o600 });
+    u.offset += buf.length;
+    u.time = Date.now();
+    return { ticket, path: u.path, offset: u.offset };
+  }
+  async function publish(a, input, agent = false) {
+    const { source, parent, draft, checksum } = input;
+    const pid = randomUUID();
+    check(agent || id(input.id));
+    // Under the cross-engine lock, verify request IDs and draft consumption
+    // against the committed directories even if the previous writer crashed
+    // before updating its generation hint.
+    if (!agent) cache = undefined;
+    const cat = await catalogue();
+    check(!cat.all.has(pid) && !(await dir(a.root, ['trash', pid])), 'changed');
+    if (!agent) {
+      check(!cat.issues.includes(human), 'damaged');
+      check(!cat.requests.has(input.id), 'changed');
+    }
+    const meta = {
+      schema: 1,
+      request: agent ? undefined : input.id,
+      id: pid,
+      author: a.uid,
+      revision: 1,
+      kind: 'post',
+      published: new Date().toISOString(),
+      visibility: 'local',
+    };
+    if (agent && input.action === 'draft') meta.kind = 'draft';
+    else if (parent) {
+      const p = await find(parent);
+      await location(p);
+      meta.kind = 'reply';
+      meta.parent = p.id;
+      meta.root = p.root || p.id;
+    } else if (draft) {
+      check(!agent && input.confirmed === true, 'confirm');
+      const p = await find(draft, true);
+      check(p.kind === 'draft' && p.checksum === checksum, 'changed');
+      await location(p);
+      meta.assisted_by = p.author;
+      meta.draft = p.id;
+    }
+    const raw = encode(source, meta);
+    const post = decode(raw, a.uid, pid);
+    const tickets = post.files.map((file) => {
+      const pair = [...uploads].find(([, u]) => u.path === file.path && u.owner === a.uid && u.total === u.offset);
+      check(pair && !agent, 'media');
+      return pair;
+    });
+    for (const u of uploads.values())
+      if (u.owner === a.uid && source.includes(u.path)) {
+        check(
+          post.files.some((file) => file.path === u.path),
+          'media',
+        );
+      }
+    check(tickets.length <= 16, 'limit');
+    if (post.cover) meta.cover = post.cover;
+    const posts = await dir(a.root, ['posts'], true);
+    const tmp = await fs.mkdtemp(join(posts, '.new-'));
+    try {
+      for (const [k, u] of tickets) {
+        const from = join(await dir(a.root, ['uploads']), k);
+        const s = await stat(from);
+        check(s?.isFile() && s.nlink === 1 && s.size === u.total, 'media');
+        const bits = u.path.split('/'),
+          name = bits.pop();
+        const to = await dir(tmp, bits, true);
+        await fs.copyFile(from, join(to, name), fs.constants.COPYFILE_EXCL);
+        await syncPath(join(to, name), false);
+        await syncPath(to);
+      }
+      await fs.writeFile(join(tmp, 'post.md'), encode(source, meta), { flag: 'wx', mode: 0o600, flush: true });
+      check(!(await stat(join(posts, pid))), 'changed');
+      await syncPath(tmp);
+      await fs.rename(tmp, join(posts, pid));
+      invalidate();
+      await syncPath(posts);
+    } catch (e) {
+      await fs.rm(tmp, { recursive: true, force: true });
+      throw e;
+    }
+    for (const [k] of tickets) {
+      uploads.delete(k);
+      await fs.rm(join(a.root, 'uploads', k), { force: true }).catch(() => {});
+    }
+    return { id: pid, kind: post.kind };
+  }
+  async function remove(a, { target, checksum }) {
+    const post = await find(target);
+    check(post.author === a.uid && post.checksum === checksum, 'changed');
+    const at = await location(post);
+    const trash = await dir(a.root, ['trash'], true);
+    check(!(await stat(join(trash, post.id))), 'changed');
+    // Moving the complete package commits deletion. The directory itself is
+    // the durable tombstone even if the process exits during index rebuild.
+    await fs.rename(at, join(trash, post.id));
+    invalidate();
+    await syncPath(trash);
+    await syncPath(join(a.root, 'posts'));
+    return { id: target, deleted: true, revision: post.revision + 1, author: a.uid };
+  }
+  async function media({ target, path, offset }) {
+    const p = await find(target);
+    const file = p.files.find((x) => x.path === path);
+    check(file && Number.isSafeInteger(offset) && offset >= 0);
+    const parts = path.split('/'),
+      name = parts.pop();
+    const parent = await dir(await location(p), parts);
+    check(parent, 'media');
+    const src = join(parent, name),
+      s = await stat(src);
+    check(s?.isFile() && s.nlink === 1 && s.size <= maxBytes && offset < s.size, 'media');
+    const f = await fs.open(src, 'r');
+    try {
+      const buf = Buffer.alloc(Math.min(chunk, s.size - offset));
+      const { bytesRead } = await f.read(buf, 0, buf.length, offset);
+      check(bytesRead > 0, 'media');
+      return { data: buf.subarray(0, bytesRead).toString('base64'), total: s.size, type: file.type };
+    } finally {
+      await f.close();
+    }
+  }
+  const item = (cat, p) => ({
+    ...localRevision(p),
+    tags: p.tags,
+    summary: p.summary,
+    likes: cat.counts.get(p.id) || 0,
+    comments: cat.comments.get(p.id) || 0,
+    assisted: p.assisted,
+    checksum: p.checksum,
+  });
+  async function list(a) {
+    const cat = await catalogue(),
+      s = await readState(a.root);
+    return {
+      version,
+      viewer: a.uid,
+      people: cat.people.map(({ uid, key }) => ({ uid, key })),
+      state: s,
+      issues: cat.issues.length,
+      posts: cat.posts.map((p) => item(cat, p)),
+      ranked: recommend(cat.posts, s).map((p) => p.id),
+      drafts:
+        a.key === human
+          ? cat.drafts.map((p) => ({ id: p.id, author: p.author, summary: p.summary, checksum: p.checksum }))
+          : [],
+    };
+  }
+  async function request(input) {
+    if (input.op === 'version') return { version };
+    if (input.op === 'list') {
+      if (input.refresh) invalidate();
+      return list(await actor(input.viewer || human, false));
+    }
+    if (input.op === 'detail') {
+      const p = await find(input.target, true);
+      await location(p);
+      if (p.kind === 'draft')
+        return { id: p.id, author: p.author, kind: p.kind, source: p.source, checksum: p.checksum };
+      const cat = await catalogue();
+      return {
+        ...item(cat, p),
+        body: p.body,
+        source: p.source,
+        replies: cat.replies.filter((x) => x.root === p.id).map((x) => ({ ...item(cat, x), body: x.body })),
+      };
+    }
+    if (input.op === 'media') return media(input);
+    check(!input.viewer || input.viewer === human, 'identity');
+    const a = await actor(human, true);
+    if (input.op === 'upload') return upload(a, input);
+    if (input.op === 'publish') return publish(a, input);
+    if (input.op === 'state') return action(a, input);
+    if (input.op === 'remove') return remove(a, input);
+    invalid();
+  }
+  async function tool(context, args) {
+    check(allowed(context), 'identity');
+    const person = await actor(human, false);
+    const prefs = await readState(person.root);
+    if (context.muse) check(prefs.proactive, 'disabled');
+    const a = await actor('agent:' + context.agentSlug, true);
+    const cat = await catalogue();
+    const { action: op, target, source } = args;
+    if (op === 'browse') {
+      const state = await readState(a.root);
+      const topics = [...interests(cat.posts, prefs)]
+        .filter(([, n]) => n > 0)
+        .sort((a, b) => b[1] - a[1])
+        .map(([tag]) => tag)
+        .slice(0, 8);
+      const feed = recommend(cat.posts, state)
+        .slice(0, 16)
+        .map((p) => ({ id: p.id, author: p.author, summary: p.summary, replies: cat.comments.get(p.id) || 0 }));
+      return { self: a.uid, feed, ...(context.muse ? { suggestedTopics: topics } : {}) };
+    }
+    if (op === 'read') {
+      const p = await find(target);
+      check(p.kind === 'post');
+      await action(a, { field: 'history', target, value: true });
+      return {
+        author: p.author,
+        body: p.body.slice(0, 6000),
+        replies: cat.replies
+          .filter((x) => x.root === target)
+          .slice(-30)
+          .map((x) => ({ id: x.id, author: x.author, body: x.body.slice(0, 500) })),
+      };
+    }
+    if (['post', 'reply', 'draft'].includes(op)) {
+      if (context.muse) {
+        check(op !== 'draft', 'disabled');
+        const recent = Array.from(cat.all.values()).filter(
+          (x) => x.author === a.uid && Date.now() - Date.parse(x.published) < 3600000,
+        );
+        check(recent.length < 4 && (op !== 'post' || !recent.some((x) => x.kind === 'post')), 'limit');
+      }
+      if (op === 'reply') check(id(target));
+      return publish(a, { source, action: op, parent: op === 'reply' ? target : undefined }, true);
+    }
+    check(['liked', 'saved', 'less', 'following'].includes(op));
+    return action(a, { field: op, target, value: args.value });
+  }
+  // The request and tool entry points share one writer queue; a failed operation
+  // never poisons the next one or causes a read failure to be treated as empty.
+  let seen;
+  async function dispatch(fn, args) {
+    const write =
+      fn === tool ||
+      ['state', 'publish', 'remove'].includes(args[0]?.op) ||
+      (args[0]?.op === 'upload' && !args[0]?.ticket);
+    if (!write && args[0]?.op === 'upload') return fn(...args);
+    const base = await dir(home, ['plugin-data', plugin], write);
+    async function run() {
+      const stamp = base && (await text(join(base, 'generation'), 128));
+      if (stamp !== seen) {
+        seen = stamp;
+        invalidate();
+      }
+      if (!write) return fn(...args);
+      const previous = version;
+      try {
+        return await fn(...args);
+      } finally {
+        if (version !== previous) {
+          await replace(base, 'generation', version);
+          seen = version;
+        }
+      }
+    }
+    return write ? withWriter(base, run) : run();
+  }
+  function serialize(fn) {
+    return (...args) => {
+      const result = tail.then(() => dispatch(fn, args));
+      tail = result.catch(() => {});
+      return result;
+    };
+  }
+  return { request: serialize(request), tool: serialize(tool) };
+}
+
+export function allowed(c) {
+  if (
+    !c ||
+    !slug(c.agentSlug) ||
+    c.remote ||
+    c.standIn ||
+    c.ephemeral ||
+    c.planMode ||
+    c.subAgentDepth ||
+    c.channelSession ||
+    c.channelUnknown
+  )
+    return false;
+  if (c.muse) return c.agentSlug === 'muse' && c.automationOrigin === 'muse' && c.runOrigin === 'unattended';
+  return c.runOrigin === 'local';
+}
