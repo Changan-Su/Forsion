@@ -612,7 +612,7 @@ html[lang^='en'] .rb { --rb-w-expanded: 168px; } /* 写在 .rb 上(不只展开�
      → 底部回 4px(比其他三边窄 4px,可忽略),零副作用。 */
   /* 顶边距 0:纸卡直接吊在 tab 栏下沿(tab 与其内容归属更明确,也把主区上边界从 44 提到 32)。
      左右/底部仍留 8px —— 浮卡观感靠这三边 + 圆角维持。 */
-  /* 内缩量走 --lcl-card-inset(缺省 8px):设计语言可把主区摊平成满铺纸面(Genesis 2.0 = 0)。
+  /* 内缩量走 --lcl-card-inset(缺省 8px):设计语言可把主区摊平成满铺纸面。
      sashAffordance.ts 的 tick 偏移读同一个变量,两边一起跟。 */
   padding: 0 var(--lcl-card-inset, 8px) calc(var(--lcl-card-gap-bottom, 4px) + var(--sb-h, 0px));
 }

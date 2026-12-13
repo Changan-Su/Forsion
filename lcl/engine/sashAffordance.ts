@@ -8,7 +8,7 @@
 
 import { zoomOf } from './menuAnchor'
 
-/** 主区浮卡的内缩量:与 engine.css 主区卡规则同读 --lcl-card-inset(缺省 8px;Genesis 2.0 摊平成 0)。 */
+/** 主区浮卡的内缩量:与 engine.css 主区卡规则同读 --lcl-card-inset(缺省 8px)。 */
 const DEFAULT_CARD_INSET = 8
 function cardInset(): number {
   try {
