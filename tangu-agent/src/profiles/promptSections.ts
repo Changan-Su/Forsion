@@ -32,7 +32,7 @@ export function responseStyleSection(channelSession?: boolean, opts?: { noPreamb
   // 与编码契约的「终稿按改动定标 2-5 句」直接冲突——Codex 评审 #8)。
   const preamble = (channelSession || opts?.noPreamble)
     ? ''
-    : '\n- Before a long stretch of tool calls, say in one short sentence what you are about to do; drop another brief line when you change direction or find something important mid-way. One line each — do not work silently for many steps, and do not narrate routine single calls.';
+    : '\n- If the user requests only the result or an exact format, omit all progress text, including before tools. Otherwise, briefly announce long work and significant changes of direction. Skip routine narration.';
   return (
     '## Response Style\n' +
     '- Lead with the answer or result; put supporting detail after it. Be as brief as completeness allows — do not pad, restate the question, or narrate tool calls you already made.\n' +

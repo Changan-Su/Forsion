@@ -16,11 +16,18 @@ import {
   CODING_CONTRACT_SECTION,
   AUTONOMY_SECTION,
   PERSISTENCE_SECTION,
+  responseStyleSection,
   efficiencySection,
   APP_REF_SECTION,
 } from './promptSections.js';
 
 describe('Task Persistence · 按用户要求的结果收尾', () => {
+  it('keeps progress narration out of exact replies and silent surfaces', () => {
+    expect(responseStyleSection()).toContain('omit all progress text');
+    expect(responseStyleSection(true)).not.toContain('announce long work');
+    expect(responseStyleSection(false, { noPreamble: true })).not.toContain('announce long work');
+  });
+
   it('只要方案或诊断时可以直接交付，要求执行时还要做完并核验', () => {
     expect(PERSISTENCE_SECTION).toContain('only an answer, diagnosis, draft or plan');
     expect(PERSISTENCE_SECTION).toContain('Do not execute proposed steps unless authorized');
