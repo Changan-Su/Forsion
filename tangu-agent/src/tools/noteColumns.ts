@@ -46,7 +46,8 @@ export function planNoteColumns(text: string, specs: unknown): Edit[] {
     if (id) {
       requireLayout(!ids.has(id), 'Duplicate marker.');
       ids.set(id, i + 1);
-    } else requireLayout(!/<!--\s*\/?a\s/.test(s), 'Unrecognized or paired marker.');
+    } else requireLayout(!/<!--|-->|^\s*(?:<\/?[a-zA-Z]|\$\$)|^(?: {4}|\t)\S/.test(s),
+      'Cannot safely infer blocks around HTML, math, indentation or paired markers.');
   });
   const rows: { first: number; last: number; row: Row }[] = [];
   const ordered = [...ids.keys()];

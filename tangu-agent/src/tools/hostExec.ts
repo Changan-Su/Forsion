@@ -668,6 +668,7 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
           const committed = await withDbLock(key, async () => {
             if (!name.endsWith('.md') || !(await io.lstat(abs)).isFile() || await io.readFile(abs, 'utf-8') !== text) return false;
             await io.writeFile(abs, next, 'utf-8');
+            ctx.onNoteCommit?.(abs, next);
             return true;
           });
           if (!committed) return 'Error: Note changed or is not a regular Markdown file. Re-read it. File unchanged.';

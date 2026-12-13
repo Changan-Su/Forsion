@@ -566,8 +566,12 @@ export async function executeTool(call: ToolCall, ctx: ToolContext): Promise<Too
     let credentialReadDenied = false;
     let shellExitFailed = false;
     let shellTimedOut = false;
+    let noteCommit: { path: string; text: string } | undefined;
     const boundCtx = bindClientActionToTool({
       ...timed.scopedCtx,
+      ...(name === 'multi_edit' && args.note_revision != null ? {
+        onNoteCommit: (path: string, text: string) => { noteCommit = { path, text }; },
+      } : {}),
       noteToolFailure: failure => {
         if (failure.reason === 'shell_exit_failed') {
           shellExitFailed = true;
@@ -606,7 +610,7 @@ export async function executeTool(call: ToolCall, ctx: ToolContext): Promise<Too
             result => !shellExitFailed && !result.startsWith('Error:'))
             : await execute();
           if (undo && out.startsWith('Error')) await undo();
-          else if (undo) await recordPostWrite(ctx.sessionId, ctx.runId!, writeTargetsAbs(call, ctx));
+          else if (undo) await recordPostWrite(ctx.sessionId, ctx.runId!, writeTargetsAbs(call, ctx), noteCommit);
           return out;
         } catch (err) {
           // A container may still be mutating its mount. Do not rollback into it or hide this as a tool timeout.

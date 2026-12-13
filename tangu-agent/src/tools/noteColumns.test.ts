@@ -57,6 +57,10 @@ describe('note column plans', () => {
     expect(() => apply('---\n' + property + '\n---\nLeft\n\nRight', ['4,6'])).toThrow(/frontmatter/);
   });
 
+  it.each(['<!--', '<pre>', '$$'])('refuses blocks inside %s', start => {
+    expect(() => apply(start + '\n\nNorth\n\nSouth\n\n-->\n', ['3,5'])).toThrow();
+  });
+
   it('never splits contiguous Markdown lines into columns', () => {
     expect(() => apply('Title\n====\n', ['1,2'])).toThrow(/blank lines/);
   });

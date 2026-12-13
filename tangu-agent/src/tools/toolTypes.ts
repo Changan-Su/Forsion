@@ -253,6 +253,8 @@ export interface ToolContext {
   noteWebSources?: (sources: WebSource[]) => void;
   /** Set only on a direct host read. The current run may construct an exact column diff from this snapshot. */
   onNoteRead?: (abs: string, text: string) => void;
+  /** Only the native column writer supplies the exact committed text to the checkpoint. */
+  onNoteCommit?: (abs: string, text: string) => void;
   shellProbeTimeoutMs?: number;
   noteToolFailure?: (failure: { reason: 'credential_read_denied'; path: string } | { reason: 'shell_exit_failed'; timedOut?: boolean }) => void;
   /**
