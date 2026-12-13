@@ -22,7 +22,7 @@ applyTheme(q.get('theme') || 'lovable', 'cream', 'cream', q.has('dark') ? 'dark'
 
 const quota = {
   dailyLimit: q.has('unlimited') ? -1 : 100, dailyRemaining: q.has('unlimited') ? -1 : 88, dailyPercent: 12,
-  weeklyLimit: 500, weeklyRemaining: 40, weeklyPercent: 92, weeklyResetAt: '2026-10-02',
+  weeklyLimit: 500, weeklyRemaining: 40, weeklyPercent: 92, weeklyResetAt: new Date(Date.now() + 8 * 3600e3 + 3 * 86400e3).toISOString().slice(0, 10), // 北京日历日
   ...(q.has('unlimited') ? { pointsBalance: 1280 } : {}), // 积分:不限那档隐藏后的那一行(11-20)
 }
 let account = 'A'

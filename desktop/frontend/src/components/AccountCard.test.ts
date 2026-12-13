@@ -527,3 +527,101 @@ it('renders the two account-card classes the device frame hides on the remote pa
   await tick()
   expect(host.querySelector('.account-card')).toBeTruthy()
 })
+
+async function mountRing(compact = true) {
+  await act(async () => root.render(React.createElement(LocaleProvider, {
+    children: React.createElement(AccountCard, { onToast, compact, weeklyRing: true }),
+  })))
+}
+
+it('shows only the main weekly remaining share on the ribbon and follows quota broadcasts', async () => {
+  const { publishAccountQuota } = await import('../services/accountQuota')
+  const quota = { dailyLimit: 100, dailyRemaining: 3, weeklyLimit: 500, weeklyRemaining: 340 }
+  window.tangu!.accountQuota = vi.fn().mockResolvedValue({ status: 200, json: quota })
+  await mountRing()
+  const arc = () => host.querySelector('.account-week-ring circle:last-child')
+  expect(arc()?.getAttribute('stroke-dasharray')).toBe('68 100')
+  expect(host.querySelector('.ribbon-account')?.getAttribute('aria-label')).toContain('68%')
+  await mountRing(false)
+  expect(host.querySelector('.account-card .account-week-ring')).toBeTruthy()
+  for (const [left, color] of [[100, 'signal-mark'], [15, 'warning'], [5, 'danger'], [0, 'danger']] as const) {
+    await act(async () => publishAccountQuota({ ...quota, weeklyRemaining: left * 5 }))
+    expect(arc()?.getAttribute('stroke')).toBe('var(--' + color + ')')
+    expect(arc()?.getAttribute('stroke-dasharray')).toBe(left + ' 100')
+  }
+  await act(async () => publishAccountQuota({ ...quota, weeklyLimit: -1 }))
+  expect(arc()).toBeNull()
+  await act(async () => publishAccountQuota({ ...quota, weeklyRemaining: undefined, weeklyPercent: 30 }))
+  expect(arc()?.getAttribute('stroke-dasharray')).toBe('70 100')
+  await act(async () => publishAccountQuota(null))
+  expect(arc()).toBeNull()
+})
+
+it('does not read quota for signed out or expired accounts', async () => {
+  for (const status of [signedOut, { ...alice, tokenValid: false }]) {
+    window.tangu!.authStatus = vi.fn().mockResolvedValue(status)
+    await mountRing()
+    expect(host.querySelector('.account-week-ring')).toBeNull()
+    await act(async () => root.render(null))
+  }
+  expect(window.tangu!.accountQuota).not.toHaveBeenCalled()
+})
+
+it('re-reads once at Beijing midnight and hides stale weekly data', async () => {
+  vi.useFakeTimers()
+  try {
+    vi.setSystemTime(new Date('2026-12-15T15:59:59Z'))
+    const json = { weeklyLimit: 100, weeklyRemaining: 10, weeklyResetAt: '2026-12-16' }
+    window.tangu!.accountQuota = vi.fn().mockResolvedValue({ status: 200, json })
+    await mountRing()
+    expect(host.querySelector('.account-week-ring')).toBeTruthy()
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+    expect(host.querySelector('.account-week-ring')).toBeNull()
+    expect(window.tangu!.accountQuota).toHaveBeenCalledTimes(2)
+  } finally { vi.useRealTimers() }
+})
+
+it('recovers on reconnect and ignores a late previous-week broadcast during a new read', async () => {
+  const { publishAccountQuota } = await import('../services/accountQuota')
+  const previous = { dailyLimit: 10, weeklyLimit: 100, weeklyRemaining: 10, weeklyResetAt: '2026-12-16' }
+  vi.useFakeTimers()
+  try {
+    vi.setSystemTime(new Date('2026-12-15T15:59:59Z'))
+    let finish!: (v: unknown) => void
+    window.tangu!.accountQuota = vi.fn()
+      .mockResolvedValueOnce({ status: 200, json: previous })
+      .mockResolvedValueOnce({ status: 503 })
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    await mountRing()
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+    expect(host.querySelector('.account-week-ring')).toBeNull()
+    await act(async () => {
+      window.dispatchEvent(new Event('online'))
+      publishAccountQuota(previous)
+      finish({ status: 200, json: { ...previous, weeklyRemaining: 99, weeklyResetAt: '2026-12-23' } })
+    })
+    expect(host.querySelector('.ribbon-account')?.getAttribute('aria-label')).toContain('99%')
+  } finally { vi.useRealTimers() }
+})
+
+it('rechecks quota on focus and after closing inline settings', async () => {
+  const { useApp } = await import('../stores/appStore')
+  const snapshot = (weeklyRemaining: number) => ({ status: 200, json: { weeklyLimit: 100, weeklyRemaining } })
+  window.tangu!.accountQuota = vi.fn().mockResolvedValueOnce(snapshot(10)).mockResolvedValueOnce(snapshot(77)).mockResolvedValue(snapshot(100))
+  await mountRing()
+  await act(async () => { window.dispatchEvent(new Event('focus')) })
+  expect(host.querySelector('.ribbon-account')?.getAttribute('aria-label')).toContain('77%')
+  await act(async () => { useApp.setState({ settingsOpen: true }) })
+  await act(async () => { useApp.setState({ settingsOpen: false }) })
+  expect(host.querySelector('.ribbon-account')?.getAttribute('aria-label')).toContain('100%')
+})
+
+it('dismisses the open tooltip when the weekly limit disappears', async () => {
+  const { publishAccountQuota } = await import('../services/accountQuota')
+  window.tangu!.accountQuota = vi.fn().mockResolvedValue({ status: 200, json: { weeklyLimit: 100, weeklyRemaining: 68 } })
+  await mountRing()
+  host.querySelector('.ribbon-account')!.dispatchEvent(new MouseEvent('mouseenter'))
+  await vi.waitFor(() => expect(document.querySelector('.lcl-tip-head')?.textContent).toContain('68%'))
+  await act(async () => publishAccountQuota(null))
+  await vi.waitFor(() => expect(document.querySelector('.lcl-tip-head')).toBeNull())
+})
