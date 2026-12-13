@@ -8,8 +8,11 @@ These shallowly frozen groups expose the final context members. For example,
 `ctx.host.commands.registerCommand === ctx.registerCommand` and `ctx.host.ui.surface === ctx.ui`.
 Register once. Check members before use, for example `const storage = ctx.host?.data.storage ?? ctx.storage`.
 Older hosts may omit the handle. Web and mobile share the groups with platform-specific capabilities.
-Desktop binds identity to an activation. Discard old references on reload. The reserved `hostApi` manifest field has no effect.
+Desktop issues an identity at activation. Discard old references on reload. The reserved `hostApi` manifest field has no effect.
+If the host cannot issue an identity, `ctx.host` remains available and its methods work as usual.
+Requests for that activation use the legacy bridge and may appear in legacy access records.
 
+Each desktop instance keeps its own local records of legacy attempts.
 Direct cross-plugin storage and JSON access, direct peeks and grant writes may produce local legacy notices.
 Developer mode and dev copies show counts of attempts, including failures. Stack attribution is approximate.
 Unknown callers stay in the aggregate log. Existing restrictions still apply.

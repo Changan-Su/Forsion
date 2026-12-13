@@ -2103,6 +2103,8 @@ export const usePluginStore = create<PluginState>((set, get) => {
     const localData: LocalData | null = amadeus?.readPluginData && amadeus?.writePluginData
       ? {
           read: () => readLocalPluginData(pluginId, () => local.readPluginData!(pluginId)),
+          // Only the upload queue gets this read, bound to this plugin's local file.
+          readForPush: () => readLocalPluginData(pluginId, () => dataFor(amadeus).readPluginData!(pluginId)),
           // 同步拉下来的云端那份不是合法 JSON(老版本可能把读坏的本机文件推上去过)→ 不写,本机这份不被它盖掉
           write: (text, opts) => !isJsonText(text)
             ? Promise.reject(new Error(`Refusing to store non-JSON data for plugin "${pluginId}"`))

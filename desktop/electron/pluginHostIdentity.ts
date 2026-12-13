@@ -36,7 +36,8 @@ export function createHostIdentity() {
       watching.add(wc)
       const id = wc.id
       const clear = () => { if (docs.get(id)?.webContents === wc) docs.delete(id) }
-      wc.on('did-start-navigation', event => { if (event.isMainFrame && !event.isSameDocument) clear() })
+      // A navigation attempt can be cancelled. Only a committed main-frame document replaces this one.
+      wc.on('did-navigate', clear)
       wc.on('render-process-gone', clear)
       wc.once('destroyed', clear)
     }
@@ -81,7 +82,12 @@ export function createHostIdentity() {
           }
           return handler(event, ...args as A)
         }
-        if (matches && typeof hint === 'string' && doc.inventory.has(hint)) inferred = hint
+        // Discovery gates new activations. A later partial scan cannot revoke a running one.
+        if (matches && typeof hint === 'string') {
+          for (const entry of doc.stamps.values()) {
+            if (entry.pluginId === hint) { inferred = hint; break }
+          }
+        }
       }
       usage?.note(channel, args, inferred)
       return handler(event, ...args as A)
@@ -97,7 +103,7 @@ export function createHostIdentity() {
       try { doc.webContents.send(HOST_IPC.changed, rows) } catch { /* closing window */ }
     }
   }
-  function register(ipc: Electron.IpcMain, trust: typeof trusted, bundles: typeof bundled, home: () => string) {
+  function register(ipc: Electron.IpcMain, trust: typeof trusted, bundles: typeof bundled, app: Pick<Electron.App, 'getPath'>) {
     trusted = trust
     bundled = bundles
     const sync = (channel: string, run: (e: Sender, ...args: any[]) => unknown) => {
@@ -107,7 +113,7 @@ export function createHostIdentity() {
     }
     sync(HOST_IPC.claim, e => {
       const keys = claim(e)
-      if (keys) usage ??= createHostUsage(home(), broadcast)
+      if (keys) usage ??= createHostUsage(app.getPath('userData'), broadcast)
       return keys
     })
     sync(HOST_IPC.open, open)

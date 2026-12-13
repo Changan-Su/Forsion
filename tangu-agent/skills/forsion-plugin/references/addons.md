@@ -8,6 +8,8 @@ Read base data only through `ctx.base.data.read()` or `ctx.base.storage` under t
 An adapter uses `ctx.bases[packageId]` for each base independently. Replace direct `peekPluginData` calls
 and cross-plugin storage reads with these read-only APIs. Let the user change grants in Settings.
 Direct `addonDataAccess` writes count as legacy attempts even when rejected.
+If desktop cannot issue an identity, `ctx.host` remains available and authorized base reads work as usual.
+Those reads use the legacy bridge and may appear in legacy access records even when made through `ctx.base`.
 
 An add-on is an ordinary Forsion plugin that sits on top of another installed plugin (its **base**) without changing
 the base's files. It starts / stops with its base, can hook the base's **commands**, add to its **views, menus and

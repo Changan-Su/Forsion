@@ -4,7 +4,9 @@
 
 Use `ctx.host.data.storage` (the same object as `ctx.storage`) for plugin files and
 `ctx.host.data.loadData` / `ctx.host.data.saveData` for small JSON settings. Use `ctx.host.data.app.workFolder()`
-for vault files the user keeps. The host supplies the caller ID. Avoid global bridge calls with a self-reported ID.
+for vault files the user keeps. Avoid global bridge calls with a self-reported ID.
+If desktop cannot issue an identity, `ctx.host` remains available and storage calls work as usual.
+They use the legacy bridge and may appear in legacy access records.
 Treat a failed read as unknown, preserve the original and never write defaults over it.
 Choose an available method before calling it. Never retry a failed write through the other spelling.
 

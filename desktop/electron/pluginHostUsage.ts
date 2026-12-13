@@ -47,9 +47,9 @@ function read(file: string): string | null {
   return readFileSync(file, 'utf8')
 }
 
-/** One bounded main-process aggregate. Load once at boot, never on the legacy call path. */
-export function createHostUsage(home: string, changed: (rows: HostUsageSummary) => void = () => {}) {
-  const file = join(home, 'plugin-host-usage.v1.json')
+/** Record per instance in Electron userData. Several instances may share a Forsion home. */
+export function createHostUsage(userData: string, changed: (rows: HostUsageSummary) => void = () => {}) {
+  const file = join(userData, 'plugin-host-usage.v1.json')
   let previous: string | null | undefined
   let rows = new Map<string, HostUsageRow>()
   let incomplete = false
@@ -84,7 +84,7 @@ export function createHostUsage(home: string, changed: (rows: HostUsageSummary) 
     if (previous === undefined) return
     const tmp = file + '.' + randomUUID() + '.tmp'
     const text = JSON.stringify(snapshot())
-    await fs.mkdir(home, { recursive: true })
+    await fs.mkdir(userData, { recursive: true })
     await fs.writeFile(tmp, text, { flag: 'wx', mode: 0o600 })
     try {
       // Serialize writers in this app and don't clobber externally changed or unreadable history.

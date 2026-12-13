@@ -700,9 +700,11 @@ Use `ctx.host.data.loadData` and `ctx.host.data.saveData` for small settings, `s
 
 **Migrate direct calls.** Replace global bridge calls that supply your own ID with the members above. To read a base plugin’s data, replace direct `peekPluginData` and storage calls targeting another ID with the add-on’s read-only APIs. An adapter uses `ctx.bases[packageId]` and honors each base’s grant separately. Let users choose access in Settings. Avoid writing `addonDataAccess` directly. An add-on’s `ctx.host.data.account` also omits `request`.
 
-Desktop binds identity to each activation. Disable or reload revokes it. Use the fresh `ctx` on the next activation. Plugins still share a JavaScript environment. Web and mobile expose the same groups with platform-specific members and no desktop identity. The reserved `hostApi` field has no effect. Keep using the existing manifest `apiVersion` rules.
+Desktop issues an identity when a plugin starts. Disabling or reloading the plugin revokes it. Use the fresh `ctx` on the next activation. If the host cannot issue an identity, `ctx.host` remains available and its methods work as usual. Requests for that activation use the legacy bridge and may appear in legacy access records even when made through `ctx`.
 
-**Developer notices.** Desktop records legacy attempts locally. Existing allow and deny rules still apply. In developer mode or for a dev copy, plugin details show counts by operation. Counts include failed attempts. Stack attribution is an estimate. Unknown callers appear only in the aggregate developer log and are never attributed to the target. Records omit data contents, paths, raw stacks and grant values.
+Plugins still share a JavaScript environment. Web and mobile expose the same groups with platform-specific members and no desktop identity. The reserved `hostApi` field has no effect. Keep using the existing manifest `apiVersion` rules.
+
+**Developer notices.** Desktop keeps local records of legacy attempts separately for each instance. Existing allow and deny rules still apply. In developer mode or for a dev copy, plugin details show counts by operation. Counts include failed attempts. Stack attribution is an estimate. Unknown callers appear only in the aggregate developer log and are never attributed to the target. Records omit data contents, paths, raw stacks and grant values.
 
 ## Plugin add-ons: adding features to an installed plugin (`extends` and `ctx.base`, 2026-12-05+, experimental)
 

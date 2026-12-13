@@ -1,13 +1,16 @@
 import { EventEmitter } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { createPluginStorage } from '../frontend/src/amadeus/plugins/pluginStorageCtx'
 import { IPC, type ExternalPluginSource } from '../shared/amadeus/ipc'
 import { attributeCaller, pluginFrames } from '../shared/legacyCaller'
 import { HOST_IPC, grantWrites, storageOperations, type HostUsageSummary } from '../shared/pluginHostChannels'
 import { createHostIdentity } from './pluginHostIdentity'
 import { createHostPreload } from './pluginHostPreload'
+import { createAddonDataAccess, type AddonDataPatch } from './addonDataAccess'
 
 let home: string
 let flush: () => Promise<void> | undefined
@@ -23,12 +26,13 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true, maxRetries: 3 })
 })
 
-async function fixture(frames = () => [url]) {
+async function fixture(frames = () => [url], userData = home, probe?: (channel: string, preload: boolean, main: boolean) => void) {
   const identity = createHostIdentity()
   flush = identity.flush
   const handlers = new Map<string, (...args: any[]) => any>()
   const on = (key: string, fn: (...args: any[]) => any) => handlers.set(key, fn)
-  identity.register({ on, handle: on } as unknown as Electron.IpcMain, e => e.senderFrame === e.sender.mainFrame, () => new Set(['bundle']), () => home)
+  identity.register({ on, handle: on } as unknown as Electron.IpcMain, e => e.senderFrame === e.sender.mainFrame,
+    () => new Set(['bundle']), { getPath: name => name === 'userData' ? userData : home })
   const sender = Object.assign(new EventEmitter(), { id: 1, mainFrame: {}, send() {} })
   const event = { sender, senderFrame: sender.mainFrame }
   const sync = (channel: string, ...args: unknown[]) => {
@@ -37,7 +41,7 @@ async function fixture(frames = () => [url]) {
     return e.returnValue
   }
   const result = Promise.resolve({ ok: true })
-  const business = vi.fn((_event: unknown, ..._args: unknown[]) => result)
+  const business = vi.fn((_event: unknown, ..._args: unknown[]): Promise<unknown> => result)
   let last: unknown[] = []
   const invoke = (channel: string, ...wire: unknown[]) => {
     last = wire
@@ -45,13 +49,30 @@ async function fixture(frames = () => [url]) {
     return identity.observe(channel, business)(event, ...wire)
   }
   const preload = createHostPreload({ sendSync: sync, invoke } as unknown as Electron.IpcRenderer)
-  const factory = preload.take(frames)!
+  const factory = preload.take(frames, probe)!
   await identity.list(event, async () => ['reader', 'target'].map(id => ({ id, version: '1' }) as ExternalPluginSource))
   const untrack = factory.track(url, 'reader')
   const usage = (): HostUsageSummary => handlers.get(HOST_IPC.usage)!(event)
   return { factory, preload, result, business, event, sender, invoke, identity, untrack, usage, sync,
     replay: () => invoke(IPC.pluginDataRead, ...last) }
 }
+
+it('keeps separate userData ledgers for two instances sharing a home', async () => {
+  const a = join(home, 'profile-a')
+  const b = join(home, 'profile-b')
+  const first = await fixture(undefined, a)
+  const second = await fixture(undefined, b)
+  first.preload.data.peekPluginData('target', 'reader')
+  second.preload.set('reader', null)
+  await Promise.all([first.identity.flush(), second.identity.flush()])
+  const operations = async (dir: string) => {
+    const saved = JSON.parse(await readFile(join(dir, 'plugin-host-usage.v1.json'), 'utf8'))
+    return saved.rows.map((r: { operation: string }) => r.operation)
+  }
+  expect(await operations(a)).toEqual(['peekPluginData'])
+  expect(await operations(b)).toEqual(['set'])
+  await expect(operations(home)).rejects.toMatchObject({ code: 'ENOENT' })
+})
 
 it('claims the factory and document once, verifies discovery and version', async () => {
   const f = await fixture()
@@ -76,7 +97,17 @@ it('closes one activation synchronously without deleting its successor', async (
   expect(f.business).toHaveBeenCalledTimes(2)
 })
 
-it.each(['destroyed', 'did-start-navigation', 'render-process-gone'])('invalidates the whole document on %s', async name => {
+it('keeps both identities when navigation starts but is cancelled', async () => {
+  const f = await fixture()
+  const bridge = f.factory.open('reader', '1')!
+  f.sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+  f.sender.emit('did-fail-provisional-load', {}, -3, 'ERR_ABORTED')
+  expect(bridge.readPluginData('reader')).toBe(f.result)
+  expect(f.factory.grant('set', 'reader', null)).toBe(f.result)
+  expect(f.usage()).toEqual([])
+})
+
+it.each(['destroyed', 'did-navigate', 'render-process-gone'])('invalidates the whole document on %s', async name => {
   const f = await fixture()
   const bridge = f.factory.open('reader', '1')!
   f.sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true })
@@ -132,6 +163,7 @@ it('unwraps without editing the arguments and excludes host and plugin calls', a
 
 it('counts each legacy class once, including refused writes, without blaming the target', async () => {
   const f = await fixture()
+  f.factory.open('reader', '1')
   f.preload.data.pluginStorage({ id: 'target', op: 'list' })
   f.preload.data.peekPluginData('target', 'other')
   f.business.mockImplementationOnce(() => { throw new Error('denied') })
@@ -140,6 +172,19 @@ it('counts each legacy class once, including refused writes, without blaming the
   f.untrack()
   f.preload.data.readPluginData('target')
   expect(f.usage().at(-1)).toEqual({ caller: { kind: 'unknown' }, operation: 'readPluginData', count: 1 })
+})
+
+it('checks attribution against live activations even after an incomplete rescan', async () => {
+  const f = await fixture()
+  const reader = f.factory.open('reader', '1')!
+  await f.identity.list(f.event, async () => [])
+  f.preload.data.peekPluginData('target', 'reader')
+  expect(f.usage()[0].caller).toEqual({ kind: 'inferred', id: 'reader' })
+  expect(!!f.factory.open('reader', '1')).toBe(false)
+  reader.close()
+  await f.identity.list(f.event, async () => [{ id: 'reader', version: '1' } as ExternalPluginSource])
+  f.preload.data.peekPluginData('target', 'reader')
+  expect(f.usage().at(-1)?.caller).toEqual({ kind: 'unknown' })
 })
 
 it('falls back to unknown when the stack collector fails', async () => {
@@ -161,7 +206,17 @@ it('uses complete active locations only, preferring preload, with no ambiguous o
   expect(attributeCaller(map, () => [], undefined, stack(url) + '\n' + stack(agent))).toBeNull()
   expect(attributeCaller(map, () => [], undefined, 'Error: ' + url + ':4:12\n' + stack('prefix/' + url))).toBeNull()
   map.delete(url)
-  expect(attributeCaller(map, () => [agent], undefined, stack(url))).toBeNull()
+  expect(attributeCaller(map, () => [], undefined, stack(url))).toBeNull()
+})
+
+it('ignores revoked frames before checking uniqueness in either world', () => {
+  const next = 'forsion-host/2/main.js'
+  const active = new Map([[next, 'reader']])
+  const stale = '    at old (' + url + ':1:1)'
+  const mixed = stale + '\n    at current (' + next + ':1:1)'
+  expect(attributeCaller(active, () => [], undefined, mixed)).toBe('reader')
+  expect(attributeCaller(active, () => [url, next], undefined, '')).toBe('reader')
+  expect(attributeCaller(active, () => [next], undefined, stale)).toBe('reader')
 })
 
 const cases: Array<[string, string, unknown[], (api: ReturnType<typeof createHostPreload>) => unknown]> = []
@@ -204,4 +259,50 @@ it('passes arbitrary bare arguments through and keeps Unit RPC out of observatio
   const remote = f.identity.observe(IPC.pluginDataRead, f.business)
   expect(remote(null, 'reader')).toBe(f.result)
   expect(f.usage()).toEqual([{ operation: 'readPluginData', caller: { kind: 'unknown' }, count: 1 }])
+})
+
+it('runs the probe reader through the real grant handler in setup and the button callback offline', async () => {
+  const { readerCode, verifyAttribution } = createRequire(import.meta.url)('../scripts/check-host-handle.electron.cjs')
+  const stacks: object[] = []
+  let stage = 'setup'
+  const f = await fixture(undefined, home, (channel, preload, main) => stacks.push({ stage, channel, preload, main }))
+  const id = 'probe-reader'
+  await f.identity.list(f.event, async () => [{ id, version: '1' } as ExternalPluginSource])
+  const bridge = f.factory.open(id, '1')!
+  f.factory.track(url, id)
+  const grants = createAddonDataAccess({ home: () => home })
+  const storage = createPluginStorage({ pluginId: id, call: bridge.pluginStorage, alive: () => true,
+    vaultRoot: () => null, importRoots: () => [] })
+  let own: unknown
+  f.business.mockImplementation(async (_event, target, patch) => {
+    if (target === 'probe-target' && patch === id) return '{"demo":true}'
+    if (typeof target === 'string') {
+      try { return await grants.update(target, patch as AddonDataPatch) }
+      catch (e) { throw new Error("Error invoking remote method '" + grant + "': " + String(e)) }
+    }
+    const req = target as { id: string; op: string; data: unknown }
+    if (req.id === 'probe-target') return 'fixture'
+    if (req.op === 'write') own = req.data
+    return own
+  })
+  const button = { onclick: () => {} }
+  const win = { amadeusLocal: f.preload.data, tangu: { addonDataAccess: { set: f.preload.set } }, __hostChecks: [] as object[] }
+  const run = new Function('ctx', 'window', 'document', 'sessionStorage', 'location', readerCode)
+  run({ storage, host: { data: { storage } } }, win, { createElement: () => button, body: { appendChild() {} } },
+    { getItem: () => '1' }, { search: '' })
+  for (stage of ['setup', 'button']) {
+    if (stage === 'button') await button.onclick()
+    await vi.waitFor(() => expect(win.__hostChecks).toHaveLength(stage === 'setup' ? 2 : 4))
+    expect(win.__hostChecks.at(-2)).toMatchObject({ stage, part: true, error: expect.stringContaining('bad add-on id (only Store add-ons)') })
+    expect(win.__hostChecks.at(-1)).toEqual({ stage, peek: true, read: true, refused: true, grant: true, own: true })
+  }
+  const market = 'market-11111111-1111-4111-8111-111111111111'
+  expect(await grants.grant(market, 'probe-target')).toBe(false)
+  await f.factory.grant('set', market, { 'probe-target': true })
+  expect(await grants.grant(market, 'probe-target')).toBe(true)
+  await f.identity.flush()
+  const { rows } = JSON.parse(await readFile(join(home, 'plugin-host-usage.v1.json'), 'utf8'))
+  expect(verifyAttribution(rows, stacks)).toContainEqual({ operation: 'set', actual: Array(4).fill(id) })
+  expect(() => verifyAttribution(rows.map((r: { claimedId: string }) =>
+    r.claimedId === market ? { ...r, claimedId: id } : r), stacks)).toThrow()
 })

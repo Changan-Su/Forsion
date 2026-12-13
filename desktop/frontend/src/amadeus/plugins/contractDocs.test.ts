@@ -83,6 +83,23 @@ describe('插件契约 ↔ 作者手册漂移', () => {
     }
   })
 
+  const manual = (suffix = '') => readFileSync(path.resolve(HERE,
+    '../../../../../docs/customization/plugin-development' + suffix + '.md'), 'utf8')
+  it('documents per-instance legacy records in both manuals', () => {
+    expect(manual().includes('按实例记录')).toBe(true)
+    expect(/legacy attempts .*each instance/.test(manual('.en'))).toBe(true)
+  })
+
+  it('documents the identity fallback in the Chinese manual', () => {
+    expect(/签发失败.*`ctx\.host`.*可用.*功能照常.*走旧接口.*可能.*记录/.test(manual())).toBe(true)
+  })
+  it.each(['manual', 'more-host-apis', 'plugin-storage', 'addons'])('documents the identity fallback in %s', name => {
+    const text = name === 'manual' ? manual('.en') : readFileSync(path.join(REFS, name + '.md'), 'utf8')
+    const paragraph = text.split(/\n\n/).find(p => p.includes('cannot issue an identity'))
+    expect(paragraph).toMatch(/`ctx\.host` remains available .*work as usual/)
+    expect(paragraph).toMatch(/use the legacy bridge .*may appear in legacy access records/)
+  })
+
   it('①b CommandContribution 每个字段都在 SKILL.md 露过面', () => {
     // 规则 ① 只枚举 PluginContext 顶层成员,给 **贡献点类型** 加字段是静默绿 —— 2026-09-04 加
     // `invoke` 时踩到:插件作者按手册写,永远不知道有这个字段。贡献点类型也得有一条。

@@ -9,9 +9,13 @@ const env = vi.hoisted(() => ({
   sources: [] as ExternalPluginSource[],
   fallback: vi.fn(async () => 'local'),
   issued: vi.fn(async () => 'issued'),
-  read: vi.fn(async () => '{"ok":true}'), write: vi.fn(async () => {}), peek: vi.fn(async () => '{}'),
+  disk: new Map<string, string>(),
+  read: vi.fn(async (id: string) => env.disk.get(id) ?? '{"ok":true}'),
+  hostRead: vi.fn(async (id: string) => env.disk.get(id) ?? null),
+  write: vi.fn(async (id: string, text: string) => { env.disk.set(id, text) }), peek: vi.fn(async () => '{}'),
   close: vi.fn(), untrack: vi.fn(), track: vi.fn(), fail: false,
 }))
+vi.mock('../../services/syncSeal', () => ({ AGENT_SYNC_SEALED: true, PLUGIN_DATA_SYNC_SEALED: false }))
 vi.mock('../api', () => ({
   amadeus: { listPlugins: async () => env.sources, listPages: async () => [], listFiles: async () => [],
     pluginStorage: env.fallback, readPluginData: async () => null, writePluginData: async () => {} },
@@ -19,7 +23,18 @@ vi.mock('../api', () => ({
 const contexts = new Map<string, PluginContext>()
 Object.assign(globalThis, { contexts })
 const factory = {
-  open: () => env.fail ? null : { close: env.close, pluginStorage: env.issued, readPluginData: env.read, writePluginData: env.write, peekPluginData: env.peek },
+  host: { readPluginData: env.hostRead },
+  open() {
+    if (env.fail) return null
+    let live = true
+    const guarded = <A extends unknown[], R>(call: (...args: A) => Promise<R>) =>
+      (...args: A) => live ? call(...args) : Promise.reject(new Error('plugin-disposed'))
+    return {
+      close() { live = false; env.close() },
+      pluginStorage: guarded(env.issued), readPluginData: guarded(env.read),
+      writePluginData: guarded(env.write), peekPluginData: guarded(env.peek),
+    }
+  },
   track: (url: string, id: string) => { env.track(url, id); return env.untrack },
   watch: vi.fn(),
 } as unknown as HostFactory
@@ -36,6 +51,7 @@ beforeEach(() => {
   localStorage.clear()
   vi.clearAllMocks()
   contexts.clear()
+  env.disk.clear()
   env.fail = false
   usePluginStore.setState({ plugins: [], activeIds: [], disabledIds: [], disposers: {}, lastSetupError: {}, initialized: false, settings: [] })
   window.tangu = { account: { request: vi.fn() } } as unknown as typeof window.tangu
@@ -159,6 +175,63 @@ it('uses the same activation for JSON and both delegated data paths', async () =
   await ctx.base!.storage.readText('a')
   expect(env.peek).toHaveBeenCalledWith('notes', 'reader')
   expect(env.issued).toHaveBeenCalledWith({ addon: 'reader', id: 'notes', op: 'readText', path: 'a' })
+})
+
+it('finishes a queued sync upload after disable without keeping the plugin bridge alive', async () => {
+  let release!: () => void
+  const first = new Promise<void>(resolve => { release = resolve })
+  const uploads: string[] = []
+  const cloudFetch = vi.fn(async ({ method, path, body }) => {
+    if (method !== 'PUT' || path !== '/plugin-data/notes') return { status: 404 }
+    uploads.push(body.value)
+    if (uploads.length === 1) await first
+    return { status: 200, json: { version: uploads.length } }
+  })
+  Object.assign(window.tangu!, { cloudFetch })
+  env.sources = [plugin('notes', [], { syncData: true })]
+  await store().loadExternal()
+  const ctx = contexts.get('notes')!
+  await ctx.saveData!({ n: 1 })
+  await vi.waitFor(() => expect(uploads).toEqual(['{"n":1}']))
+  await ctx.saveData!({ n: 2 })
+  store().disable('notes')
+  expect(env.close).toHaveBeenCalledOnce()
+  await expect(ctx.saveData!({ n: 3 })).rejects.toThrow('plugin-disposed')
+  await expect(ctx.loadData!()).rejects.toMatchObject({ code: 'plugin-data-unreadable' })
+  expect(uploads).toHaveLength(1)
+  release()
+  await vi.waitFor(() => expect(uploads).toEqual(['{"n":1}', '{"n":2}']))
+  expect(env.hostRead.mock.calls).toEqual([['notes'], ['notes']])
+  expect(env.write).toHaveBeenCalledTimes(2)
+})
+
+it.each(['data', 'storage'] as const)('preserves disposed for %s while waiting for access and before IPC', async kind => {
+  const { AddonDataError } = await import('./addons/data')
+  const { addonHooks } = await import('./addons/hookTable')
+  env.sources = [plugin('notes'), plugin('reader', ['notes'], { dev: true })]
+  await store().loadExternal()
+  const read = () => {
+    const base = contexts.get('reader')!.base!
+    return kind === 'data' ? base.data.read() : base.storage.readText('a')
+  }
+  const disposed = async (pending: Promise<unknown>) => {
+    await expect(pending).rejects.toBeInstanceOf(AddonDataError)
+    await expect(pending).rejects.toMatchObject({ code: 'addon-data-denied', reason: 'disposed' })
+  }
+  const pending = read()
+  store().disable('reader')
+  await disposed(pending)
+  await disposed(read())
+  store().enable('reader')
+  expect(store().activeIds).toContain('reader')
+  // Queue disable after the permission check succeeds, before the awaiting caller can use the bridge.
+  const stop = addonHooks.subscribe(({ type, hook }) => {
+    if (type === 'add' && hook.kind === 'data-read') queueMicrotask(() => store().disable('reader'))
+  })
+  try { await disposed(read()) } finally { stop() }
+  expect(env.close).toHaveBeenCalledTimes(2)
+  expect(env.issued).not.toHaveBeenCalled()
+  expect(env.peek).not.toHaveBeenCalled()
 })
 
 it('releases the old activation on reload and unload', async () => {
