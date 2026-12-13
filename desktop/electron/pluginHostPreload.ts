@@ -20,7 +20,7 @@ export function createHostPreload(ipc: Transport) {
   let documentKey: string | undefined
   let identify: ((channel: string) => string | null) | undefined
   let inspecting = false
-  // Four transport arguments are distinct from every public signature (one to three).
+  // The envelope carries a document key and an argument array, including for four-argument writes.
   // No promise wrapper, retries, or inspection of user-supplied objects.
   const legacy: Invoke = (channel, ...args) => {
     if (!documentKey) return ipc.invoke(channel, ...args)

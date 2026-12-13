@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { AmadeusApi } from '@amadeus-shared/ipc'
-import { grantWrites, type DataBridge, type HostFactory, type HostUsageSummary, type IssuedBridge, type TakeHostFactory } from '../../../../shared/pluginHostChannels'
+import type { GrantOperations } from '../../../../shared/addonDataAccess'
+import { grantWrites, type DataBridge, type GrantWrite, type HostFactory, type HostUsageSummary, type IssuedBridge, type TakeHostFactory } from '../../../../shared/pluginHostChannels'
 import { pluginFrames } from '../../../../shared/legacyCaller'
 import { getBridgeShell } from '../bridgeShell'
 import { registerMessages, translate } from '../../i18n'
@@ -113,7 +114,15 @@ export function dataFor(fallback: AmadeusApi, scope?: EffectScope): Partial<Data
 }
 
 type GrantBridge = NonNullable<NonNullable<typeof window.tangu>['addonDataAccess']>
+const signedWrites = factory && Object.fromEntries(
+  (Object.keys(grantWrites) as GrantWrite[]).map(op => [op, (...args: unknown[]) => factory.grant(op, ...args)]),
+) as Pick<GrantBridge, GrantWrite>
+
+export function hostGrantOperations(fallback: GrantBridge): GrantOperations {
+  if (!signedWrites) return fallback
+  return { ...signedWrites, digest: addon => fallback.digest(addon) }
+}
+
 export function hostGrant(fallback: GrantBridge): GrantBridge['set'] {
-  if (!factory) return fallback.set.bind(fallback)
-  return ((...args: unknown[]) => factory.grant('set', ...args)) as GrantBridge['set']
+  return signedWrites?.set ?? fallback.set.bind(fallback)
 }

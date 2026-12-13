@@ -206,6 +206,15 @@ describe('② 主窗', () => {
     const inPage = composeAddonPreswapText(notice!.record, '记忆闪卡', true, undefined, false).body
     expect(inPage).toContain('先没换上：换上后 1 个拓展会停'); expect(inPage).not.toContain('点「仍然更新」')
   })
+  it.each([true, false])('V21: toggling hold alone never duplicates an acknowledged warning (starts %s)', async (held) => {
+    for (const holdOnAddonMismatch of [held, !held, held]) {
+      setMarket({ holdOnAddonMismatch })
+      await settle()
+      expect(!!t.market!.items[0].addonHold).toBe(holdOnAddonMismatch)
+    }
+    expect(letters).toHaveLength(1)
+  })
+
   it('不再有会停的(拓展被关 / 卸了)→ 放行;「不知道」不放:上次记下会停、这次没在跑的拓展照旧算', async () => {
     setMarket({ holdOnAddonMismatch: true })
     await settle()
