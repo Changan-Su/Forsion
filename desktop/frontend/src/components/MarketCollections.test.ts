@@ -747,6 +747,13 @@ describe('S9: Store › Installed lists the account\'s collections', () => {
     expect(calls('PUT', '/market/collections/c1/seen').map((r) => r.body)).toEqual([{ add: ['a2'] }])
   })
 
+  async function waitForCollectionDone() {
+    // Wait for the file-backed grant and its follow-up request, even on a busy worker.
+    const deadline = Date.now() + 3000
+    while (!q('[data-collection-confirm-done]') && Date.now() < deadline) await tick()
+    expect(q('[data-collection-confirm-done]')).toBeTruthy()
+  }
+
   it.each(['dismiss', 'each'])('I6 collection %s', async (mode) => {
     const slug = 'market-00000000-0000-4000-8000-000000000002'
     ;(window as any).tangu.addonDataAccess = grantTestBridge()
@@ -758,9 +765,10 @@ describe('S9: Store › Installed lists the account\'s collections', () => {
     else {
       await click(q('[data-collection-look-new="c1"]'))
       await click(q('[data-collection-confirm-go]'))
+      await waitForCollectionDone()
       expect(calls('PUT', '/market/items/a2/subscription').map((r) => r.body)).toEqual([undefined, { dataAccess: { 'p-tally': true } }])
     }
-    expect(calls('PUT', '/market/collections/c1/seen')).toHaveLength(1)
+    await vi.waitFor(() => expect(calls('PUT', '/market/collections/c1/seen')).toHaveLength(1), { timeout: 3000 })
     // Both lists reload after the action. Include their reads in this trace,
     // even if replay must first cross the process boundary to read the file.
     await vi.waitFor(() => {
@@ -782,6 +790,7 @@ describe('S9: Store › Installed lists the account\'s collections', () => {
     await mountInstalled()
     await click(q('[data-collection-look-new="c1"]'))
     await click(q('[data-collection-confirm-go]'))
+    await waitForCollectionDone()
     expect(calls('PUT', '/market/items/a2/subscription').map((r) => r.body)).toEqual([undefined,
       { ifSubscribed: true, dataAccessPatch: { 'p-tally': true }, expect: { dataAccess: { 'p-tally': null } } }])
     expect(await bridge.grant(slug, 'tally')).toBe(true)

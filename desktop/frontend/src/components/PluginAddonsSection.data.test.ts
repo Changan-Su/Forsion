@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { AddonDataSwitch } from './PluginAddonsSection'
 import { LocaleProvider } from '../i18n'
-import { addonDataChoice, resetAddonDataChoicesForTest } from '../amadeus/plugins/addons/dataAccess'
+import { addonDataChoice, loadAddonDataChoices, resetAddonDataChoicesForTest } from '../amadeus/plugins/addons/dataAccess'
 import type { AmadeusPlugin } from '../amadeus/plugins/types'
 import { setAddonsEnabledForTest } from '../amadeus/plugins/addons/flag'
 import { resetMarketAddonsSupport } from '../services/marketAddons'
@@ -35,8 +35,10 @@ const tick = () => act(async () => { await new Promise((resolve) => setTimeout(r
 // A busy CI worker must never turn an unfinished save into a successful wait.
 const settle = () => vi.waitFor(async () => {
   await tick()
-  if (getOk) expect(host.querySelector('[data-addon-data-switch]:disabled')).toBeNull()
-  else expect(host.querySelector('[data-addon-data-state="unknown"]')).toBeTruthy()
+  if (getOk) {
+    const controls = host.querySelectorAll<HTMLButtonElement>('[data-addon-data-switch], [data-grant-deny], [data-grant-allow]')
+    for (const control of controls) expect(control.disabled).toBe(false)
+  } else expect(host.querySelector('[data-addon-data-state="unknown"]')).toBeTruthy()
 }, { interval: 10, timeout: 3000 })
 const el = (pkg: string) => document.body.querySelector<HTMLElement>(`[data-addon-data-base="${pkg}"]`)
 const sw = (pkg: string) => el(pkg)!.querySelector<HTMLButtonElement>('[data-addon-data-switch]')!
@@ -77,6 +79,8 @@ async function mount(pkgs: string[], io?: Parameters<typeof grantTestBridge>[1])
   if (!getOk) bridge.get.mockResolvedValue({ ok: false })
   ;(window as any).tangu.addonDataAccess = bridge
   await act(async () => { root.render(React.createElement(LocaleProvider, null, pkgs.map((pkg) => React.createElement(AddonDataSwitch, { key: pkg, addon, pkg, baseName: pkg })))) })
+  // Even a sealed original subscribes. Finish its read before the fixture is removed.
+  await act(async () => { await loadAddonDataChoices() })
   await settle()
 }
 
