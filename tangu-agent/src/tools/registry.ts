@@ -610,7 +610,11 @@ export async function executeTool(call: ToolCall, ctx: ToolContext): Promise<Too
             result => !shellExitFailed && !result.startsWith('Error:'))
             : await execute();
           if (undo && out.startsWith('Error')) await undo();
-          else if (undo) await recordPostWrite(ctx.sessionId, ctx.runId!, writeTargetsAbs(call, ctx), noteCommit);
+          else if (undo) {
+            const targets = writeTargetsAbs(call, ctx);
+            if (noteCommit) await recordPostWrite(ctx.sessionId, ctx.runId!, targets, noteCommit);
+            else await recordPostWrite(ctx.sessionId, ctx.runId!, targets);
+          }
           return out;
         } catch (err) {
           // A container may still be mutating its mount. Do not rollback into it or hide this as a tool timeout.
