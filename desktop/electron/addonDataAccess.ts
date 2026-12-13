@@ -46,6 +46,8 @@ function checkGens(row: Record<string, number>) {
 function checkDecision(d: GrantDecision) {
   check(dict(d) && key(d.itemId) && key(d.parentId) && typeof d.want === 'boolean')
   const { snap, legacy } = d
+  if ('proto' in d) check(d.proto === 'patch' && snap !== null)
+  if ('verifyDigest' in d) check(d.verifyDigest === true && d.want && (d.proto === 'patch' || (snap === null && legacy.wasUnknown)))
   check(snap === null || (dict(snap) && (snap.subscriptionId === null || key(snap.subscriptionId)) &&
     (snap.digest === null || key(snap.digest)) && bit(snap.expect)))
   check(dict(legacy) && bit(legacy.was) && typeof legacy.wasUnknown === 'boolean')
@@ -95,6 +97,9 @@ function drop(records: GrantRecords, account: string, a: string, b: string) {
 function put(records: GrantRecords, account: string, a: string, b: string, r: GrantRecord) {
   if (!Object.hasOwn(records, account)) records[account] = {}
   const row = records[account][a] ??= {}
+  // Keep the item in place, but move a reconfirmed parent behind its siblings
+  // just like the legacy pending-cell merge.
+  delete row[b]
   row[b] = r
 }
 
@@ -108,14 +113,26 @@ export function createAddonDataAccess(o: {
   let tail: Promise<unknown> = Promise.resolve()
   const serial = <T>(fn: () => Promise<T>): Promise<T> => { const p = tail.then(fn, fn); tail = p.catch(() => {}); return p }
 
+  function notify(out: GrantRead) {
+    try { o.broadcast?.(out) } catch { /* A closed receiver cannot undo a rename. */ }
+  }
   async function load(): Promise<Raw> {
     let text: string
     try { text = await readFile(file(), 'utf8') } catch (e) { if (isMissing(e)) return { v: 1, choices: {} }; throw e }
     parseAddonDataChoices(text)
     return JSON.parse(text)
   }
+  async function readStore() {
+    try {
+      const raw = await load()
+      return { raw, before: snapshot(raw) }
+    } catch (error) {
+      notify({ ok: false })
+      throw error
+    }
+  }
   async function read(): Promise<GrantRead> {
-    try { return snapshot(await load()) } catch { return { ok: false } }
+    try { return (await readStore()).before } catch { return { ok: false } }
   }
   async function save(raw: Raw, out: GrantRead) {
     const text = JSON.stringify(raw, null, 2)
@@ -125,14 +142,12 @@ export function createAddonDataAccess(o: {
       await io.writeFile(tmp, text)
       await io.rename(tmp, file())
     } catch (e) { await rm(tmp, { force: true }).catch(() => {}); throw e }
-    // A closed receiver cannot undo a successful rename.
-    try { o.broadcast?.(out) } catch { /* best-effort notification */ }
+    notify(out)
   }
 
   function change(edit: (raw: Store, before: GrantState) => void | false): Promise<GrantState> {
     return serial(async () => {
-      const raw = await load()
-      const before = snapshot(raw)
+      const { raw, before } = await readStore()
       const store = Object.assign(raw, { gens: before.gens, records: before.records })
       if (edit(store, before) === false) return before
       const out = snapshot(store)
@@ -158,17 +173,33 @@ export function createAddonDataAccess(o: {
         ;(s.gens[a] ??= {})[b] = gen
         writeChoice(s, a, b, d.want)
         if (account !== null) {
-          // Replace in place so a retry still visits items in the original order.
           if (record) put(s.records, account, a, b, { ...d, gen, at: Date.now(), state: 'send' })
           else drop(s.records, account, a, b)
         }
       }
     }),
+    // Settings first commit the local choice without Store access. Only a known
+    // parent makes it eligible for delivery, and only while that same choice stands.
+    queueSetting: (account, a, b, gen, parentId, want) => change((s, before) => {
+      check(key(account) && market(a) && validBasePackage(b) && key(parentId) && typeof want === 'boolean')
+      if (!(gen > 0) || gen !== generation(s.gens, a, b) || before.choices[a]?.[b] !== want ||
+          Object.hasOwn(s.records[account]?.[a] ?? {}, b)) return false
+      put(s.records, account, a, b, {
+        itemId: a.slice('market-'.length), parentId, want, gen, state: 'send', at: Date.now(),
+        // Until the GET outcome is durable a crash or failed rename cannot
+        // certify that an allow is eligible for the legacy protocol.
+        ...(want ? { verifyDigest: true as const } : {}),
+        snap: null, legacy: { was: null, wasUnknown: true },
+      })
+    }),
     annotate: (account, a, b, gen, info) => onRecord(account, a, b, gen, (r) => {
       if (r.state !== 'send') return
+      if (info.proto === 'patch') r.proto = info.proto
+      if (info.verifyDigest) r.verifyDigest = true
+      else delete r.verifyDigest
       r.parentId = info.parentId
       r.snap = info.snap
-      r.legacy = { was: info.was, wasUnknown: false }
+      r.legacy = { was: info.was, wasUnknown: info.wasUnknown === true }
     }),
     settle: (account, a, b, gen, result) => onRecord(account, a, b, gen, (r, s) => {
       if (result === 'done') drop(s.records, account, a, b)
@@ -190,10 +221,10 @@ export function createAddonDataAccess(o: {
     }),
     unsubscribed: (account, a, seen) => change((s, before) => {
       check(key(account) && market(a))
-      checkGens(seen)
+      if (seen !== null) checkGens(seen)
       const mine = s.records[account]?.[a] ?? {}
       for (const b of new Set([...Object.keys(before.choices[a] ?? {}), ...Object.keys(mine)])) {
-        if (generation(s.gens, a, b) !== (Object.hasOwn(seen, b) ? seen[b] : 0)) continue
+        if (seen !== null && generation(s.gens, a, b) !== (Object.hasOwn(seen, b) ? seen[b] : 0)) continue
         writeChoice(s, a, b, null)
         drop(s.records, account, a, b)
       }
@@ -210,7 +241,14 @@ export function createAddonDataAccess(o: {
           const part = n.parts?.[id]
           const unknown = (part ? part.unknown : n.wasUnknown) === true
           const unreadable = part ? part.unreadable === true : n.here === null
-          const gen = before.choices[a]?.[b] === want ? generation(s.gens, a, b) : -1
+          // A v1 refusal could be noted after the local write failed. Compare
+          // its original value and narrow it in the same rename as the record.
+          const here = n.here?.[id]
+          const current = before.choices[a]?.[b]
+          const failedRefusal = !want && here === true
+          const matches = failedRefusal ? current === here : current === want
+          if (failedRefusal && matches) writeChoice(s, a, b, false)
+          const gen = matches ? generation(s.gens, a, b) : -1
           put(s.records, account, a, b, {
             itemId: n.itemId, parentId: id, gen, at: part?.at ?? n.at, want, state: 'send', snap: null,
             legacy: { was: n.was[id] ?? null, wasUnknown: unknown, here: n.here?.[id] ?? null, parts: { unknown, unreadable } },
@@ -255,6 +293,7 @@ export function createAddonDataAccess(o: {
       }
       let full: GrantState | undefined
       try { full = snapshot(raw) } catch {
+        notify({ ok: false })
         if (entries.some(([, v]) => v === true)) {
           if (expected) return { ok: false, reason: 'unreadable' }
           throw new Error('addon data access: the saved choices could not be read; not overwriting them')

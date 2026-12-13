@@ -51,7 +51,7 @@ import { SEALED_BASES } from '../../../shared/addonDataAccess'
 import { MARKET_ITEM_ID } from '../../../shared/products'
 import { getMarketDetail } from '../services/marketService'
 import { marketAddonsSupported } from '../services/marketAddons'
-import { accountKeyOf, confirmGrant, pushDataAccess, whileBindingGrant, SubscriptionError, type AddonParentRef } from '../services/marketSubscriptions'
+import { accountKeyOf, confirmGrant, pushDataAccess, queueSetting, whileBindingGrant, SubscriptionError, type AddonParentRef } from '../services/marketSubscriptions'
 import { addonFailureText, ipcLocalized } from '../amadeus/plugins/addons/failureText'
 import { addonPreswapNotice, addonPreswapRevision, composeAddonPreswapText, marketItemOfBase, subscribeAddonPreswap } from '../amadeus/plugins/addons/preswap'
 import { useMarketPluginUpdates } from './MarketPluginAutoUpdate'
@@ -441,8 +441,8 @@ export function AddonDataSwitch({ addon, pkg, baseName }: { addon: AmadeusPlugin
         })
         if (!(await marketAddonsSupported())) return
         const parents = ((await getMarketDetail(itemId).catch(() => null)) as { addon?: { parents?: AddonParentRef[] } } | null)?.addon?.parents ?? []
-        // No parent ID yet. Keep the unbound decision for replay.
-        if (!parents.length) return
+        const parent = parents.find((p) => p.packageId === pkg)
+        if (!parent?.id) return // No Store key: this choice stays local.
         // 写之前再核一次:没登录 / 读不出 = 不写;换了号 = 不写、说一声(本机这份已经存了)
         const now = await signedInKey()
         const changed = () => {
@@ -456,7 +456,9 @@ export function AddonDataSwitch({ addon, pkg, baseName }: { addon: AmadeusPlugin
         if (!who.account) return
         // only this side; the other keeps the account's answer. Didn't land (offline, the Store busy): noted for this account and
         // sent again later (replayDataChoices, G-ui ⑯)
-        await pushDataAccess(who.account, addon.id, pkg, saved, parents).catch((e) => {
+        const queued = await queueSetting(who.account, addon.id, pkg, saved, parent.id, on)
+        if (!queued) return
+        await pushDataAccess(who.account, addon.id, pkg, queued, parents).catch((e) => {
           if (e instanceof SubscriptionError && e.code === 'account_changed') changed()
           else if (!(e instanceof SubscriptionError)) throw e
         })

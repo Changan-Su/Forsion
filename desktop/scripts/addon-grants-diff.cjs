@@ -8,17 +8,18 @@ const desktop = path.resolve(__dirname, '..')
 const tmp = fs.mkdtempSync(path.join(desktop, '.grant-diff-'))
 const git = (...args) => execFileSync('git', args, { cwd: desktop, encoding: 'utf8' })
 const rev = git('rev-parse', '--verify', process.argv[2] || 'origin/main').trim()
-const files = ['services/marketSubscriptions.ts', 'services/marketCollections.ts', 'components/MarketAddons.tsx',
+const renderer = ['services/marketSubscriptions.ts', 'services/marketCollections.ts', 'components/MarketAddons.tsx',
   'components/MarketCollections.tsx', 'components/PluginAddonsSection.tsx', 'amadeus/plugins/addons/dataAccess.ts']
+const files = ['electron/addonDataAccess.ts', 'shared/addonDataAccess.ts', ...renderer.map((file) => 'frontend/src/' + file)]
 function run(side) {
   const dir = path.join(tmp, side)
   fs.mkdirSync(dir)
   const modules = {}
   if (side === 'main') {
     for (const file of files) {
-      const original = path.join(dir, path.basename(file))
-      fs.writeFileSync(original, git('show', rev + ':desktop/frontend/src/' + file))
-      modules[path.join(desktop, 'frontend/src', file)] = original
+      const original = path.join(dir, file.replaceAll('/', '-'))
+      fs.writeFileSync(original, git('show', rev + ':desktop/' + file))
+      modules[path.join(desktop, file)] = original
     }
   }
   const config = path.join(tmp, 'vitest.' + side + '.mjs')
@@ -38,7 +39,7 @@ function run(side) {
     }] }
   `)
   execFileSync(process.execPath, ['node_modules/vitest/vitest.mjs', 'run', '--config', config, '--maxWorkers=1',
-    'MarketAddons.subscribe.test.ts', 'MarketCollections.test.ts', 'PluginAddonsSection.data.test.ts', '-t', 'I6 '],
+    'MarketAddons.subscribe.test.ts', 'MarketCollections.test.ts', 'PluginAddonsSection.data.test.ts', 'marketSubscriptions.grants.test.ts', '-t', 'I6 (settings|card|one-click|legacy|collection)'],
   { cwd: desktop, stdio: 'inherit', env: { ...process.env, ADDON_TRACE_DIR: dir } })
   if (side === 'main') {
     const loaded = fs.readFileSync(path.join(dir, 'loaded'), 'utf8').split('\n')
@@ -50,10 +51,12 @@ try {
   const a = run('main')
   const b = run('branch')
   let total = 0
-  for (const name of ['settings-503', 'settings-400', 'settings-409', 'settings-not-subscribed', 'card-subscribe', 'card-install', 'collection']) {
+  for (const name of ['settings-503', 'settings-400', 'settings-409', 'settings-not-subscribed', 'card-subscribe', 'card-install', 'collection',
+    'restore', 'unsubscribe', 'migration', 'settings-merge', 'settings-detail-failure', 'collection-each', 'collection-dismiss']) {
     const read = (dir) => fs.readFileSync(path.join(dir, name + '.json'), 'utf8')
     const bytes = read(a)
     assert.equal(read(b), bytes, name)
+    assert.notEqual(bytes, '[]', name)
     const n = JSON.parse(bytes).length
     console.log(name, n, 'requests identical')
     total += n

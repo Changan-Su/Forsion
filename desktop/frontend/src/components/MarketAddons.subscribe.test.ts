@@ -672,3 +672,26 @@ it('review of a removed parent needs explicit local denial and never sends that 
   expect(cloudFetch.mock.calls.some(([r]) => r.method === 'PUT')).toBe(false)
   resetAddonDataChoicesForTest()
 })
+
+it('I1 legacy Install here reports a failed settlement even after closing the card', async () => {
+  const slug = 'market-0f0e0d0c-0b0a-4908-8706-050403020100'
+  resetAddonDataChoicesForTest()
+  vi.mocked(panelToast).mockClear()
+  const bridge = grantTestBridge()
+  ;(window as any).tangu.addonDataAccess = bridge
+  const save = vi.spyOn(bridge, 'settle').mockRejectedValue(Error('rename'))
+  const card = addon('a1', { installSlug: slug })
+  routes['GET /market/subscriptions'] = () => ({ status: 200, json: { items: [{
+    itemId: card.id, available: true, item: card, dataAccess: { 'p-tally': true },
+    install: { id: card.id, type: card.type, installSlug: slug },
+  }] } })
+  routes['PUT /market/items/a1/subscription'] = () => ({ status: 200, json: { subscribed: true } })
+  await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketSubscriptions, { store }))) })
+  await settle()
+  await click(q('[data-subscription-install="a1"]'))
+  await click(q('[data-addon-data-row="tally"] input'))
+  await click(q('[data-addon-confirm-go]'))
+  await vi.waitFor(() => expect(save).toHaveBeenCalled())
+  expect(panelToast).toHaveBeenCalledWith('Could not save read access. Please try again.', true)
+  expect(await bridge.read()).toMatchObject({ records: { 'acc-1': { [slug]: { tally: { state: 'send' } } } } })
+})

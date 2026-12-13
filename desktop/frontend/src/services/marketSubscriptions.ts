@@ -214,11 +214,17 @@ export async function migrateGrantNotes(): Promise<void> {
     const raw = localStorage.getItem(V1)
     if (raw === null) return
     if (!localStorage.getItem(V1 + '.imported')) {
-      const all: unknown = JSON.parse(raw)
-      if (!object(all)) throw new Error('Invalid saved choices')
+      // A read error must never be mistaken for malformed text. Only remove
+      // a known bad value after saving its exact bytes under a fresh key.
+      let all: unknown
+      try { all = JSON.parse(raw) } catch { all = null }
+      if (!object(all) || !Object.values(all).every(object)) {
+        localStorage.setItem(V1 + '.unreadable.' + crypto.randomUUID(), raw)
+        localStorage.removeItem(V1)
+        throw new Error('Invalid saved choices')
+      }
       for (const [account, notes] of Object.entries(all)) {
-        if (!object(notes)) throw new Error('Invalid saved choices')
-        await writeGrants(grantBridge().importLegacy(account, Object.values(notes) as LegacyGrantNote[]))
+        await writeGrants(grantBridge().importLegacy(account, Object.values(notes as Record<string, LegacyGrantNote>)))
       }
       localStorage.setItem(V1 + '.imported', '1')
     }
@@ -267,6 +273,7 @@ const ref = (e: Entry) => [e.account, e.slug, e.base, e.record.gen] as const
 const settle = (e: Entry, reason?: GrantReason) => writeGrants(grantBridge().settle(...ref(e), reason ? { review: reason } : 'done'))
 const retire = (e: Entry) => writeGrants(grantBridge().retire(...ref(e)))
 const hasPatch = (caps?: string[]) => Array.isArray(caps) && caps.includes('grant-patch')
+const patchOnly = (r: GrantRecord) => r.proto === 'patch' || !!r.snap?.subscriptionId || r.verifyDigest === true
 const snap = (s: Subscription, id: string) => ({
   subscriptionId: s.subscriptionId ?? null, digest: s.digest ?? null, expect: s.dataAccess?.[id] ?? null,
 })
@@ -290,11 +297,15 @@ export async function confirmGrant(c: Confirmation): Promise<GrantState> {
     if (Object.values(c.data).some(Boolean)) throw e
   }
   const patch: Record<string, GrantDecision> = {}
+  // Settings are local until the detail read supplies a parent ID.
+  const record = c.mode === 'install' || c.mode === 'collection'
+  const modern = record && hasPatch(c.caps)
   for (const { id, packageId: base } of c.parents) {
     if (!Object.hasOwn(c.data, base)) continue
     patch[base] = {
       want: c.data[base], itemId: c.itemId, parentId: id,
-      snap: !hasPatch(c.caps) ? null : c.subscription ? snap(c.subscription, id)
+      ...(modern ? { proto: 'patch' as const } : {}),
+      snap: !modern ? null : c.subscription ? snap(c.subscription, id)
         : { subscriptionId: null, digest: c.digest ?? null, expect: null },
       legacy: { was: c.initialData?.[id] ?? null, wasUnknown: c.mode === 'settings' },
     }
@@ -308,7 +319,7 @@ export async function confirmGrant(c: Confirmation): Promise<GrantState> {
       throw new Error(translate('market.subs.decisionChanged'))
     }
   }
-  return writeGrants(grantBridge().confirm(c.account, c.slug, patch, c.mode !== 'subscribe' && c.mode !== 'removedParent'))
+  return writeGrants(grantBridge().confirm(c.account, c.slug, patch, record))
 }
 
 async function stillSending(batch: Entry[]): Promise<GrantState | null> {
@@ -329,7 +340,20 @@ async function sendPatch(e: Entry, afterPost = false): Promise<void> {
   const instance = r.snap?.subscriptionId
   const digest = r.snap?.digest
   if (!instance && !afterPost) { await settle(e, 'no-instance'); return }
-  if (!digest && r.want) { await settle(e, 'no-digest'); return }
+  // The immediate collection write is part of the explicit subscription.
+  // The collection detail and receipt can both lack a digest and instance.
+  if (!afterPost && !digest && r.want) { await settle(e, 'no-digest'); return }
+  if (r.verifyDigest) {
+    if (!digest || digest !== await grantBridge().digest(e.slug).catch(() => null)) {
+      await settle(e, 'no-digest')
+      return
+    }
+    const checked = await writeGrants(grantBridge().annotate(...ref(e), {
+      proto: 'patch', parentId: id, was: r.legacy.was, snap: r.snap,
+    }))
+    const current = checked.records[e.account]?.[e.slug]?.[e.base]
+    if (current?.gen !== r.gen || current.state !== 'send' || current.verifyDigest) return
+  }
   const body = {
     ifSubscribed: true, dataAccessPatch: { [id]: r.want },
     expect: { ...(instance ? { subscriptionId: instance } : {}), dataAccess: { [id]: r.snap?.expect ?? null }, ...(digest ? { digest } : {}) },
@@ -368,8 +392,16 @@ async function sendWhole(batch: Entry[], cell: Cell | ((now: GrantState) => Cell
   for (const e of batch) await settle(e)
 }
 
-// Settings confirms before the existing lookups. Bind exactly that GET before
-// sending so even an exit here cannot replace the user's baseline on restart.
+// The detail lookup has established that this setting has a Store parent.
+// An older lookup may not enqueue work for a subsequent local decision.
+export async function queueSetting(account: string, slug: string, base: string, saved: GrantState, parentId: string, want: boolean) {
+  const gen = saved.gens[slug][base]
+  const queued = await writeGrants(grantBridge().queueSetting(account, slug, base, gen, parentId, want))
+  return queued.records[account]?.[slug]?.[base]?.gen === gen ? queued : null
+}
+
+// Persist the GET before computing ft1. After an exit, replay must finish
+// verification against that same snapshot and may never use the old protocol.
 export function pushDataAccess(account: string, slug: string, base: string, saved: GrantState, parents: readonly Parent[]) {
   const r = saved.records[account]?.[slug]?.[base]
   if (!r) return Promise.resolve()
@@ -377,7 +409,14 @@ export function pushDataAccess(account: string, slug: string, base: string, save
     const entry = { account, slug, base, record: r }
     await migrateGrantNotes()
     if (!(await stillSending([entry]))) return
-    const list = await listSubscriptions()
+    const list = await listSubscriptions().catch(async (error) => {
+      // A failed lookup has no protocol to bind. Persist that distinct outcome
+      // so an old server can still replay against an unanswered cell.
+      if (r.verifyDigest && !r.snap) await writeGrants(grantBridge().annotate(...ref(entry), {
+        parentId: r.parentId, was: null, wasUnknown: true, snap: null,
+      }))
+      throw error
+    })
     if (await currentAccount() !== account) accountChanged(account)
     const sub = list.items.find((s) => s.itemId === r.itemId)
     if (!sub) { await retire(entry); return }
@@ -386,10 +425,10 @@ export function pushDataAccess(account: string, slug: string, base: string, save
     if (!parent) { await settle(entry, patch ? 'invalid' : 'legacy'); return }
     const id = parent.id
     const theirs = sub.dataAccess ?? {}
-    const info = { parentId: id, was: theirs[id] ?? null, snap: patch ? snap(sub, id) : null }
-    if (patch && r.want && (!sub.digest || sub.digest !== await grantBridge().digest(slug).catch(() => null))) {
-      await settle(entry, 'no-digest')
-      return
+    const info = {
+      parentId: id, was: theirs[id] ?? null, snap: patch ? snap(sub, id) : null,
+      ...(patch ? { proto: 'patch' as const } : {}),
+      ...(patch && r.want ? { verifyDigest: true as const } : {}),
     }
     const bound = await writeGrants(grantBridge().annotate(...ref(entry), info))
     const updated = bound.records[account]?.[slug]?.[base]
@@ -403,7 +442,7 @@ export function pushDataAccess(account: string, slug: string, base: string, save
         const other = now.records[account]?.[slug]?.[pkg]
         // Never use the click-time copy of a sibling: it may since have been
         // revoked, masked by another account, or bound to a newer service.
-        const hidden = other?.snap?.subscriptionId || other?.state === 'review' ||
+        const hidden = (other && patchOnly(other)) || other?.state === 'review' ||
           (now.choices[slug]?.[pkg] === true && now.masked[slug]?.[pkg] !== true)
         const v = pkg === base ? r.want : theirs[p.id] ?? (hidden ? undefined : now.choices[slug]?.[pkg])
         if (typeof v === 'boolean') body[p.id] = v
@@ -449,8 +488,8 @@ export async function sendConfirmed(c: Confirmation & { account: string }, saved
 }
 
 async function legacyReplay(batch: Entry[], s: Subscription, mark: string) {
-  // An instance-bound decision must never be downgraded on rollback.
-  const eligible = batch.filter((e) => !e.record.snap?.subscriptionId)
+  // Even without an instance, a patch must never be downgraded on rollback.
+  const eligible = batch.filter((e) => !patchOnly(e.record))
   if (!eligible.length) return
   const state = await readGrants()
   const parents = s.item?.addon?.parents ?? []
@@ -487,7 +526,14 @@ export async function replayDataChoices(account: string, only?: readonly string[
     for (const e of entries(state, account, slug)) {
       if (only && !only.includes(e.record.itemId)) continue
       if (e.record.state === 'send') batch.push(e)
-      else if (e.record.gen !== (Object.hasOwn(state.gens[slug] ?? {}, e.base) ? state.gens[slug][e.base] : 0)) await retire(e)
+      else {
+        // Another account may already have narrowed this imported refusal.
+        // A missed CAS never masks a newer choice, but still needs a decision
+        // on the original account when it could not be delivered.
+        const unresolved = e.record.gen === -1 && !e.record.want && e.record.legacy.here === true
+        const gen = Object.hasOwn(state.gens[slug] ?? {}, e.base) ? state.gens[slug][e.base] : 0
+        if (!unresolved && e.record.gen !== gen) await retire(e)
+      }
     }
     if (!batch.length) continue
     const itemId = batch[0].record.itemId
@@ -504,10 +550,15 @@ export async function replayDataChoices(account: string, only?: readonly string[
         batch.some((e) => e.base === x.base && e.record.gen === x.record.gen))
       const sub = list.items.find((x) => x.itemId === itemId)
       if (!sub) {
-        for (const e of current) if (hasPatch(list.caps) || !e.record.snap?.subscriptionId) await retire(e)
+        for (const e of current) if (hasPatch(list.caps) || !patchOnly(e.record)) await retire(e)
       } else if (hasPatch(list.caps)) {
         for (const e of current) await sendPatch(e)
-      } else await legacyReplay(current, sub, mark)
+      } else {
+        for (const e of current) {
+          if (patchOnly(e.record) && !e.record.snap?.subscriptionId) await settle(e, 'no-instance')
+        }
+        await legacyReplay(current, sub, mark)
+      }
     })
   }
 }
@@ -659,9 +710,10 @@ export async function unsubscribeAndRemove(account: string, itemId: string, slug
   await unsubscribeAddon(itemId, account)
   forgetHere(account, itemId)
   let cleared = !needsClear
-  if (before) {
+  if (needsClear) {
     try {
-      await writeGrants(grantBridge().unsubscribed(account, slug, before.gens[slug] ?? {}))
+      // A transient preflight error must not skip the post-DELETE cleanup.
+      await writeGrants(grantBridge().unsubscribed(account, slug, before ? before.gens[slug] ?? {} : null))
       cleared = true
     } catch { /* DELETE succeeded. Report cleanup separately and still try uninstall. */ }
   }

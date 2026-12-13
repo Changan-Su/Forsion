@@ -7111,6 +7111,7 @@ function requireGrantWindow(e: Electron.IpcMainInvokeEvent) {
   if (!isTrustedSender(e) || !fromUi || !pluginAddonsEnabled()) throw new Error('not available here')
 }
 ipcMain.handle('addons:dataAccess:confirm', (e, ...args: Parameters<GrantOperations['confirm']>) => { requireGrantWindow(e); return addonDataAccess.confirm(...args) })
+ipcMain.handle('addons:dataAccess:queueSetting', (e, ...args: Parameters<GrantOperations['queueSetting']>) => { requireGrantWindow(e); return addonDataAccess.queueSetting(...args) })
 ipcMain.handle('addons:dataAccess:annotate', (e, ...args: Parameters<GrantOperations['annotate']>) => { requireGrantWindow(e); return addonDataAccess.annotate(...args) })
 ipcMain.handle('addons:dataAccess:settle', (e, ...args: Parameters<GrantOperations['settle']>) => { requireGrantWindow(e); return addonDataAccess.settle(...args) })
 ipcMain.handle('addons:dataAccess:retire', (e, ...args: Parameters<GrantOperations['retire']>) => { requireGrantWindow(e); return addonDataAccess.retire(...args) })

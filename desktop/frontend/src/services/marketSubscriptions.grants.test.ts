@@ -3,14 +3,14 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { rename, writeFile } from 'node:fs/promises'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createAddonDataAccess } from '../../../electron/addonDataAccess'
-import { readGrants, resetAddonDataChoicesForTest } from '../amadeus/plugins/addons/dataAccess'
+import { addonDataChoice, loadAddonDataChoices, readGrants, resetAddonDataChoicesForTest } from '../amadeus/plugins/addons/dataAccess'
 import { setAddonsEnabledForTest } from '../amadeus/plugins/addons/flag'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
 import type { AmadeusPlugin } from '../amadeus/plugins/types'
 import { uninstallForsionPlugin } from '../components/pluginUninstall'
-import { grantTestBridge } from './grantTestBridge'
+import { grantTestBridge, legacyTrace } from './grantTestBridge'
 import {
-  confirmGrant, liveEnv, resetSubscriptionsForTest, migrateGrantNotes, pushDataAccess, replayDataChoices, restoreSubscriptions, sendConfirmed,
+  confirmGrant, liveEnv, resetSubscriptionsForTest, migrateGrantNotes, pushDataAccess, queueSetting, replayDataChoices, restoreSubscriptions, sendConfirmed,
   subscribeConfirmed, unsubscribeAndRemove, type Subscription,
 } from './marketSubscriptions'
 
@@ -44,6 +44,13 @@ let account: string
 let bridge: ReturnType<typeof grantTestBridge>
 const open = () => createAddonDataAccess({ home: () => bridge.home })
 const plugin = { id: slug, dir: slug, packageId: 'extra' } as AmadeusPlugin
+async function confirmSetting(want = false, who = 'A', base = 'tally') {
+  const saved = await confirmGrant({ account: who, slug, itemId, parents, mode: 'settings', data: { [base]: want } })
+  const parent = parents.find((p) => p.packageId === base)!
+  const queued = await queueSetting(who, slug, base, saved, parent.id, want)
+  if (!queued) throw Error('setting was replaced')
+  return queued
+}
 function restore() {
   const install = vi.fn(async () => ({ type: 'amadeus-plugin' }))
   const env = {
@@ -214,12 +221,15 @@ describe('grant delivery', () => {
     expect(fetch).toHaveBeenCalledTimes(1)
   })
 
-  it('I2 collection patch without an instance is only sent once, then reviewed on replay', async () => {
-    const c = { ...input(true), mode: 'collection' as const, subscription: undefined, digest }
+  it('R15 R17 collection patch without an instance is only sent once, then reviewed on replay', async () => {
+    const c = { ...input(true), mode: 'collection' as const, subscription: undefined }
     fetch.mockResolvedValueOnce(offline)
     await expect(sendConfirmed(c, await confirmGrant(c))).rejects.toMatchObject({ status: 503 })
-    expect(puts()[0].body).toEqual({ ifSubscribed: true, dataAccessPatch: { p: true }, expect: { dataAccess: { p: null }, digest } })
-    expect(await record()).toMatchObject({ state: 'send' })
+    expect(puts()[0].body).toEqual({ ifSubscribed: true, dataAccessPatch: { p: true }, expect: { dataAccess: { p: null } } })
+    expect(await record()).toMatchObject({ state: 'send', proto: 'patch' })
+    fetch.mockResolvedValueOnce({ ...ok, json: { items: [] } })
+    await replayDataChoices('A')
+    expect(await record()).toMatchObject({ state: 'send', proto: 'patch' })
     await replayDataChoices('A')
     expect(puts()).toHaveLength(1)
     expect(await record()).toMatchObject({ state: 'review', reason: 'no-instance' })
@@ -261,7 +271,7 @@ describe('grant delivery', () => {
   })
 
   it('R4 persists legacy was before an interrupted PUT, restart uses that exact baseline', async () => {
-    const saved = await confirmGrant({ ...input(), mode: 'settings' })
+    const saved = await confirmSetting()
     fetch.mockResolvedValueOnce(list(false)).mockResolvedValueOnce(offline)
     await expect(pushDataAccess('A', slug, 'tally', saved, parents)).rejects.toMatchObject({ status: 503 })
     expect((await open().read())).toMatchObject({ records: { A: { [slug]: { tally: { legacy: { was: true, wasUnknown: false } } } } } })
@@ -271,7 +281,7 @@ describe('grant delivery', () => {
     expect(puts().map((r) => r.body)).toEqual(Array(2).fill({ dataAccess: { p: false, q: true } }))
   })
   it('R4 exit after settings GET and annotate, replay uses persisted was before the first PUT', async () => {
-    const saved = await confirmGrant({ ...input(), mode: 'settings', caps: undefined })
+    const saved = await confirmSetting()
     fetch.mockResolvedValueOnce(list(false))
     let interrupted!: () => void
     const stopped = new Promise<void>((resolve) => { interrupted = resolve })
@@ -292,7 +302,7 @@ describe('grant delivery', () => {
     expect(await record()).toBeUndefined()
   })
   it('R4 local ft1 mismatch requires review without a PUT', async () => {
-    const saved = await confirmGrant({ ...input(true), mode: 'settings' })
+    const saved = await confirmSetting(true)
     vi.spyOn(bridge, 'digest').mockResolvedValue('ft1:' + '2'.repeat(64))
     await pushDataAccess('A', slug, 'tally', saved, parents)
     expect(await record()).toMatchObject({ state: 'review', reason: 'no-digest' })
@@ -300,7 +310,7 @@ describe('grant delivery', () => {
     expect(puts()).toEqual([])
   })
   it('R4 queued replay uses the annotated snapshot after a settings 503', async () => {
-    const saved = await confirmGrant({ ...input(), mode: 'settings' })
+    const saved = await confirmSetting()
     let resume!: () => void
     fetch.mockImplementationOnce(() => new Promise((resolve) => { resume = () => resolve(list()) })).mockResolvedValueOnce(offline)
     const first = pushDataAccess('A', slug, 'tally', saved, parents)
@@ -340,18 +350,19 @@ describe('grant delivery', () => {
     await confirmGrant({ ...input(true), data: { other: true } })
     await bridge.settle('A', slug, 'other', 1, { review: 'changed' })
     account = 'B'
-    const saved = await confirmGrant({ ...input(false, 'B'), mode: 'settings', caps: undefined })
-    if (why === 'revoked') await confirmGrant({ ...input(false, 'B'), mode: 'settings', caps: undefined, data: { other: false } })
+    const saved = await confirmSetting(false, 'B')
+    if (why === 'revoked') await confirmSetting(false, 'B', 'other')
     fetch.mockResolvedValueOnce({ ...ok, json: { items: [{ ...subscription, dataAccess: {} }] } })
     await pushDataAccess('B', slug, 'tally', saved, parents)
     expect(puts()[0].body.dataAccess).toEqual(why === 'review' ? { p: false } : { p: false, q: false })
   })
-  it('I2 missing collection digest asks again without discovering or transmitting an allow', async () => {
-    const c = { ...input(true), mode: 'collection' as const, subscription: undefined }
-    await sendConfirmed(c, await confirmGrant(c))
-    expect(await record()).toMatchObject({ state: 'review', reason: 'no-digest' })
-    expect(await open().grant(slug, 'tally')).toBe(false)
-    expect(fetch).not.toHaveBeenCalled()
+  it('R17 collection confirm marks patch before dispatch and hides the unbound sibling on rollback', async () => {
+    await confirmGrant({ ...input(true), mode: 'collection', subscription: undefined, initialData: {} })
+    expect.soft(await record()).toMatchObject({ state: 'send', proto: 'patch' })
+    const sibling = await confirmSetting(false, 'A', 'other')
+    fetch.mockResolvedValueOnce({ ...ok, json: { items: [{ ...subscription, dataAccess: {} }] } })
+    await pushDataAccess('A', slug, 'other', sibling, parents)
+    expect(puts()[0].body).toEqual({ dataAccess: { q: false } })
   })
   it('I3 a decision during the last account check blocks automatic installation', async () => {
     const r = restore()
@@ -374,7 +385,7 @@ describe('grant delivery', () => {
     expect(await unsubscribeAndRemove('A', itemId, slug, 'Extra')).toMatchObject({ cleared: true, removed: true })
     expect(await open().grant(slug, 'tally')).toBeUndefined()
     expect(await record()).toBeUndefined()
-    expect(localStorage.getItem(V1)).toBe('{')
+    expectQuarantined()
   })
   it('I6 replacement retains legacy item order when the first replay fails', async () => {
     const c = { ...input(), caps: undefined }
@@ -392,7 +403,7 @@ describe('grant delivery', () => {
     fetch.mockResolvedValueOnce(list(false))
     await replayDataChoices('A')
     expect(puts()).toHaveLength(0)
-    const saved = await confirmGrant({ ...input(), mode: 'settings', data: { other: false }, caps: undefined })
+    const saved = await confirmSetting(false, 'A', 'other')
     fetch.mockResolvedValueOnce({ ...ok, json: { items: [{ ...subscription, dataAccess: {} }] } })
     await pushDataAccess('A', slug, 'other', saved, parents)
     expect(puts()[0].body).toEqual({ dataAccess: { q: false } })
@@ -432,7 +443,7 @@ describe('failure boundaries and migration', () => {
     localStorage.setItem(V1, '{')
     await confirmGrant(input(false))
     expect(await open().grant(slug, 'tally')).toBe(false)
-    expect(localStorage.getItem(V1)).toBe('{')
+    expectQuarantined()
     expect(await record()).toMatchObject({ want: false })
   })
   it('R9 v1 here and parts obey legacy skip rules without masking newer local choices', async () => {
@@ -470,8 +481,7 @@ describe('failure boundaries and migration', () => {
       const io = { rename, writeFile }
       bridge = grantTestBridge({}, io)
       ;(window as any).tangu.addonDataAccess = bridge
-      const c = { ...input(), mode: 'settings' as const, caps: undefined }
-      const saved = await confirmGrant(c)
+      const saved = await confirmSetting()
       let before = readFileSync(bridge.file())
       let stop!: () => void
       const stopped = new Promise<void>((resolve) => { stop = resolve })
@@ -495,4 +505,191 @@ describe('failure boundaries and migration', () => {
       expect(await open().read()).toMatchObject({ records: { A: { [slug]: { tally: { state: 'send', want: false } } } } })
     })
   }
+})
+
+describe('grant recovery after interruption', () => {
+  it('R16 v1 here=true refusal stays denied through legacy 400, another replay and restore', async () => {
+    await bridge.update(slug, { tally: true })
+    localStorage.setItem(V1, JSON.stringify({ A: { [itemId]: { ...note, here: { p: true } } } }))
+    await migrateGrantNotes()
+    expect.soft(await open().grant(slug, 'tally')).toBe(false)
+    expect.soft(await record()).toMatchObject({ gen: 0, want: false, state: 'send', legacy: { was: true, here: true } })
+    fetch.mockResolvedValueOnce(list(false)).mockResolvedValueOnce({ ...ok, status: 400, json: { error: 'market_subscription_choice_invalid' } })
+    await replayDataChoices('A')
+    expect(puts()[0].body.dataAccess.p).toBe(false)
+    expect.soft(await open().grant(slug, 'tally')).toBe(false)
+    await replayDataChoices('A')
+    expect.soft(await open().grant(slug, 'tally')).toBe(false)
+    fetch.mockResolvedValueOnce(list(false))
+    const r = restore()
+    await r.run()
+    expect.soft(r.install).not.toHaveBeenCalled()
+    expect.soft(await record()).toMatchObject({ state: 'review', reason: 'legacy' })
+    expect(await open().grant(slug, 'tally')).toBe(false)
+  })
+
+  it.each(['matching', 'mismatch'])('R17 settings exit during ft1, rollback, then %s retry', async (result) => {
+    const saved = await confirmSetting(true)
+    const compute = vi.spyOn(bridge, 'digest').mockImplementation(() => new Promise<never>(() => {}))
+    void pushDataAccess('A', slug, 'tally', saved, parents)
+    await vi.waitFor(() => expect(compute).toHaveBeenCalledOnce())
+    expect.soft(await record()).toMatchObject({ proto: 'patch', snap: { subscriptionId: 's1', digest, expect: true }, legacy: { was: true } })
+    resetSubscriptionsForTest()
+    resetAddonDataChoicesForTest()
+    const restarted = open()
+    const retry = vi.fn(async () => result === 'matching' ? digest : null)
+    ;(window as any).tangu.addonDataAccess = { ...restarted, get: restarted.read, digest: retry }
+    fetch.mockResolvedValueOnce({ ...ok, json: { items: [{ ...subscription, dataAccess: {} }] } })
+    await replayDataChoices('A')
+    expect.soft(puts()).toHaveLength(0)
+    expect.soft(await record()).toMatchObject({ state: 'send' })
+    await replayDataChoices('A')
+    expect(retry).toHaveBeenCalledOnce()
+    if (result === 'matching') {
+      expect(puts().map((r) => r.body)).toEqual([{ ifSubscribed: true, dataAccessPatch: { p: true },
+        expect: { subscriptionId: 's1', dataAccess: { p: true }, digest } }])
+      expect(await record()).toBeUndefined()
+    } else {
+      expect(puts()).toHaveLength(0)
+      expect(await record()).toMatchObject({ state: 'review', reason: 'no-digest' })
+    }
+  })
+
+  it('R17 a failed digest annotation cannot dispatch an unchecked allow', async () => {
+    const saved = await confirmSetting(true)
+    vi.spyOn(bridge, 'digest').mockResolvedValue(digest)
+    const annotate = bridge.annotate
+    vi.spyOn(bridge, 'annotate').mockImplementationOnce(annotate).mockRejectedValueOnce(Error('rename'))
+    await expect(pushDataAccess('A', slug, 'tally', saved, parents)).rejects.toThrow('rename')
+    expect(puts()).toHaveLength(0)
+    expect(await record()).toMatchObject({ state: 'send', proto: 'patch' })
+  })
+
+  it('R18 failed pre-DELETE read still clears before a remote resubscription with no choice', async () => {
+    await confirmGrant(input(true))
+    bridge.get.mockRejectedValueOnce(Error('transient read'))
+    const out = await unsubscribeAndRemove('A', itemId, slug, 'Extra')
+    expect(fetch.mock.calls.map(([r]) => r.method)).toEqual(['DELETE'])
+    expect.soft(out).toMatchObject({ removed: true, cleared: true })
+    expect.soft(await record()).toBeUndefined()
+    fetch.mockResolvedValueOnce({ ...ok, json: { items: [{ ...subscription, subscriptionId: 's2', dataAccess: {} }], caps } })
+    const r = restore()
+    await r.run()
+    expect(r.install).toHaveBeenCalledOnce()
+    expect(await open().grant(slug, 'tally')).toBeUndefined()
+  })
+
+  it('I5 invalid records immediately invalidate an already cached renderer grant', async () => {
+    await bridge.update(slug, { tally: true })
+    await loadAddonDataChoices()
+    expect(addonDataChoice(slug, 'tally')).toBe(true)
+    const raw = readFileSync(bridge.file(), 'utf8')
+    writeFileSync(bridge.file(), JSON.stringify({ ...JSON.parse(raw), records: [] }))
+    expect(await bridge.grant(slug, 'tally')).toBeUndefined()
+    expect(addonDataChoice(slug, 'tally')).toBeUndefined()
+    writeFileSync(bridge.file(), raw)
+    await loadAddonDataChoices()
+    expect(addonDataChoice(slug, 'tally')).toBe(true)
+  })
+
+  it('R9 malformed v1 JSON is copied aside once and the next restore proceeds', async () => {
+    localStorage.setItem(V1, '{')
+    const r = restore()
+    await r.run()
+    expect(r.install).not.toHaveBeenCalled()
+    await r.run()
+    expect(r.install).toHaveBeenCalledOnce()
+    expectQuarantined()
+  })
+
+  it.each(['read', 'backup'])('R9 v1 %s I/O failure holds restore and preserves source', async (fault) => {
+    localStorage.setItem(V1, '{')
+    const storage = localStorage
+    const fail = () => { throw Error('I/O') }
+    vi.stubGlobal('localStorage', {
+      getItem: fault === 'read' ? fail : storage.getItem.bind(storage),
+      setItem: fault === 'backup' ? fail : storage.setItem.bind(storage),
+      removeItem: storage.removeItem.bind(storage),
+    })
+    const r = restore()
+    await r.run()
+    expect(r.install).not.toHaveBeenCalled()
+    expect(storage.getItem(V1)).toBe('{')
+  })
+})
+
+function expectQuarantined() {
+  expect(localStorage.getItem(V1)).toBeNull()
+  const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)!).filter((k) => k.startsWith(V1 + '.unreadable.'))
+  expect(keys.map((k) => localStorage.getItem(k))).toEqual(['{'])
+}
+
+it.each(['restore', 'unsubscribe', 'migration'])('I6 legacy %s', async (mode) => {
+  fetch.mockImplementation(async (r) => r.method === 'GET' ? list(false) : ok)
+  if (mode === 'restore') {
+    const r = restore()
+    await r.run()
+    expect(r.install).toHaveBeenCalledOnce()
+    expect(await open().grant(slug, 'tally')).toBe(true)
+  } else if (mode === 'unsubscribe') {
+    await bridge.update(slug, { tally: true })
+    await unsubscribeAndRemove('A', itemId, slug, 'Extra')
+    expect(uninstallForsionPlugin).toHaveBeenCalledOnce()
+    expect(await open().grant(slug, 'tally')).toBeUndefined()
+  } else {
+    await bridge.update(slug, { tally: false })
+    localStorage.setItem(V1, JSON.stringify({ A: { [itemId]: note } }))
+    await replayDataChoices('A')
+    expect(puts().map((r) => r.body)).toEqual([{ dataAccess: { p: false, q: true } }])
+  }
+  legacyTrace(mode, fetch.mock.calls.map(([r]) => r))
+})
+
+describe('interrupted grant writes across server changes', () => {
+  it('R17 failed first annotation cannot become a legacy allow', async () => {
+    const saved = await confirmSetting(true)
+    vi.spyOn(bridge, 'annotate').mockRejectedValueOnce(Error('rename'))
+    await expect(pushDataAccess('A', slug, 'tally', saved, parents)).rejects.toThrow('rename')
+    ;(window as any).tangu.addonDataAccess = { ...open(), get: open().read }
+    fetch.mockResolvedValueOnce({ ...ok, json: { items: [{ ...subscription, dataAccess: {} }] } })
+    await replayDataChoices('A')
+    expect(puts()).toEqual([])
+    expect(await record()).toMatchObject({ state: 'review', reason: 'no-instance' })
+  })
+
+  it('R17 an unavailable GET still permits the legacy unknown-baseline replay', async () => {
+    const saved = await confirmSetting(true)
+    fetch.mockResolvedValueOnce(offline)
+    await expect(pushDataAccess('A', slug, 'tally', saved, parents)).rejects.toMatchObject({ status: 503 })
+    fetch.mockResolvedValueOnce({ ...ok, json: { items: [{ ...subscription, dataAccess: {} }] } })
+    await replayDataChoices('A')
+    expect(puts().map((r) => r.body)).toEqual([{ dataAccess: { p: true } }])
+  })
+
+  it('R16 two accounts importing the same failed refusal retain both reviews without a second mask', async () => {
+    await bridge.update(slug, { tally: true })
+    const failed = { [itemId]: { ...note, here: { p: true } } }
+    localStorage.setItem(V1, JSON.stringify({ A: failed, B: failed }))
+    await migrateGrantNotes()
+    expect(await record('A')).toMatchObject({ gen: 0, want: false })
+    expect(await record('B')).toMatchObject({ gen: -1, want: false })
+    for (account of ['A', 'B']) {
+      await replayDataChoices(account)
+      await replayDataChoices(account)
+      expect(await record(account)).toMatchObject({ state: 'review', reason: 'no-instance' })
+    }
+    expect(await bridge.grant(slug, 'tally')).toBe(false)
+  })
+
+  it('R15 rollback after collection 503 keeps the unbound decision for review', async () => {
+    const c = { ...input(true), mode: 'collection' as const, subscription: undefined, initialData: {} }
+    fetch.mockResolvedValueOnce(offline)
+    await expect(sendConfirmed(c, await confirmGrant(c))).rejects.toMatchObject({ status: 503 })
+    expect(await record()).toMatchObject({ state: 'send', proto: 'patch' })
+    fetch.mockResolvedValueOnce({ ...ok, json: { items: [{ ...subscription, dataAccess: {} }] } })
+    await replayDataChoices('A')
+    expect(puts()).toHaveLength(1)
+    expect(await record()).toMatchObject({ state: 'review', reason: 'no-instance' })
+    expect(await bridge.grant(slug, 'tally')).toBe(false)
+  })
 })

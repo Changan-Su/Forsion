@@ -50,7 +50,12 @@ export function loadAddonDataChoices(): Promise<void> {
   // 「插件拓展」关着:一次也不读(不发 IPC、不碰那份文件),和没有这项功能时一样
   const b = addonsEnabled() ? bridge() : null
   if (!b) { if (state.status !== 'unknown') { state = { status: 'unknown' }; emit() } return Promise.resolve() }
-  unsubscribe ??= b.onChanged((r) => { gen++; state = choicesStateOf(r); emit() })
+  unsubscribe ??= b.onChanged((r) => {
+    gen++
+    state = choicesStateOf(r)
+    if (state.status === 'unknown') loading = null
+    emit()
+  })
   const g = gen
   const p: Promise<void> = b.get().then((r) => { if (gen === g) state = choicesStateOf(r) }, () => { if (gen === g) state = { status: 'unknown' } }).finally(() => {
     if (state.status === 'unknown' && loading === p) loading = null

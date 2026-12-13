@@ -534,6 +534,9 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, sub, store, acc
         if (seen && (!delta || seen.length) && (await currentAccount()) === account) {
           await setCollectionSeen(c.id, seen, account, delta ? 'remove' : 'seen').catch((e) => panelToast(t('market.coll.seenFail', { error: errText(e) }), true))
         }
+        if (out.answer && (delta || caps.includes('grant-patch')) && (await currentAccount()) === account) {
+          await listSubscribedCollections(account).catch(() => panelToast(t('market.coll.loadFail'), true))
+        }
       } else {
         rememberCollection(account, { id: c.id, parentId, name: c.name }, out.results.filter((r) => !again.has(r.addonId)).map((r) => r.addonId))
         if (sub && (await currentAccount()) === account) {

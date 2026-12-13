@@ -637,7 +637,10 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
         if (!caps?.includes('grant-patch') && !reviewOnly) {
           // Legacy Install here starts replay before installation. The list refresh
           // may queue its own replay while this one is still in flight.
-          void delivery.catch(() => {})
+          void delivery.catch((e) => {
+            if (!(e instanceof SubscriptionError)) panelToast(t('market.subs.saveFailed'), true)
+            else if (e.code === 'account_changed') panelToast(t('market.subs.accountMoved'), true)
+          })
         } else await delivery.catch((e) => {
           if (!(e instanceof SubscriptionError) || e.code === 'account_changed') throw e
         })

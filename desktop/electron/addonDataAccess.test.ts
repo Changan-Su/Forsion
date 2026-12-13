@@ -280,11 +280,42 @@ describe('A4 single-commit grant records', () => {
     expect(await s.grant(ADDON, base)).toBe(true)
   })
 
+  it('R19 late detail cannot enqueue a replaced or cleared setting', async () => {
+    const h = world(), s = open(h)
+    await s.confirm('A', ADDON, decision(true), false)
+    const next = await s.confirm('A', ADDON, decision(true), false)
+    expect(await s.queueSetting('A', ADDON, base, 1, 'p', true)).toEqual(next)
+    const cleared = await s.unsubscribed('A', ADDON, null)
+    expect(await s.queueSetting('A', ADDON, base, 2, 'p', true)).toEqual(cleared)
+  })
+
+  it('R16 missed CAS leaves a newer local answer alone', async () => {
+    const s = open(home())
+    await s.confirm(null, ADDON, decision(false))
+    const imported = await s.importLegacy('A', [legacy])
+    expect(imported.choices[ADDON][base]).toBe(false)
+    expect(imported.records.A[ADDON][base].gen).toBe(-1)
+  })
+
+  it('R16 import atomically narrows a failed refusal and never widens a legacy allow', async () => {
+    const h = world(), s = open(h)
+    await s.update(ADDON, { [base]: true, aux: false })
+    const raw = readFileSync(s.file(), 'utf8')
+    const failing = createAddonDataAccess({ home: () => h, io: { writeFile, rename: async () => { throw Error('rename') } } })
+    await expect(failing.importLegacy('A', [legacy])).rejects.toThrow('rename')
+    expect(readFileSync(s.file(), 'utf8')).toBe(raw)
+    const out = await s.importLegacy('A', [{ ...legacy, pkg: { p: base, q: 'aux' }, want: { p: false, q: true }, here: { p: true, q: false } }])
+    expect(out.choices[ADDON]).toEqual({ [base]: false, aux: false })
+    expect(out.records.A[ADDON][base]).toMatchObject({ gen: 0, state: 'send', legacy: { here: true, was: true } })
+    expect(out.records.A[ADDON].aux.gen).toBe(-1)
+    expect(await gate(h)).toMatchObject({ ok: false })
+  })
+
   it('R9 an imported refusal whose local value has changed is never a mask', async () => {
     const h = world(), s = open(h)
     await s.confirm(null, ADDON, decision(true))
-    const out = await s.importLegacy('A', [legacy])
-    expect(out.records.A[ADDON][base]).toMatchObject({ gen: -1, legacy: { here: true, was: true } })
+    const out = await s.importLegacy('A', [{ ...legacy, here: { p: false } }])
+    expect(out.records.A[ADDON][base]).toMatchObject({ gen: -1, legacy: { here: false, was: true } })
     expect(await gate(h)).toEqual({ ok: true })
   })
 
@@ -302,10 +333,10 @@ describe('A4 single-commit grant records', () => {
     })
 
   for (const fault of ['writeFile', 'rename', 'exit'] as const) {
-    it.each(['confirm', 'annotate', 'settle', 'retire', 'fill', 'unsubscribed', 'importLegacy'] as const)(
+    it.each(['confirm', 'queueSetting', 'annotate', 'settle', 'retire', 'fill', 'unsubscribed', 'importLegacy'] as const)(
       'I1 I2 %s ' + fault + ' preserves bytes, gate and records across restart', async (op) => {
         const h = world(), s = open(h)
-        const first = await s.confirm('A', ADDON, decision(op === 'confirm'))
+        const first = await s.confirm('A', ADDON, decision(op === 'confirm'), op !== 'queueSetting')
         const before = readFileSync(s.file())
         const prior = await gate(h)
         const fail = async () => { throw new Error('injected failure') }
@@ -319,6 +350,7 @@ describe('A4 single-commit grant records', () => {
         } })
         const attempt = {
           confirm: () => target.confirm('A', ADDON, decision(false)),
+          queueSetting: () => target.queueSetting('A', ADDON, base, 1, 'p', false),
           annotate: () => target.annotate('A', ADDON, base, 1, { was: true, parentId: 'p', snap: null }),
           settle: () => target.settle('A', ADDON, base, 1, 'done'),
           retire: () => target.retire('A', ADDON, base, 1),

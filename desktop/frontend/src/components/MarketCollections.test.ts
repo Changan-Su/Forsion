@@ -747,6 +747,46 @@ describe('S9: Store › Installed lists the account\'s collections', () => {
     expect(calls('PUT', '/market/collections/c1/seen').map((r) => r.body)).toEqual([{ add: ['a2'] }])
   })
 
+  it.each(['dismiss', 'each'])('I6 collection %s', async (mode) => {
+    const slug = 'market-00000000-0000-4000-8000-000000000002'
+    ;(window as any).tangu.addonDataAccess = grantTestBridge()
+    routes['GET /market/collections/c1'] = () => ({ status: 200, json: { ...DETAIL, items: DETAIL.items.map((e) =>
+      e.addonId === 'a2' ? { ...e, item: { ...e.item, installSlug: slug } } : e) } })
+    routes['PUT /market/items/a2/subscription'] = () => ({ status: 200, json: { created: true } })
+    await mountInstalled()
+    if (mode === 'dismiss') await click(q('[data-collection-dismiss-new="c1"]'))
+    else {
+      await click(q('[data-collection-look-new="c1"]'))
+      await click(q('[data-collection-confirm-go]'))
+      expect(calls('PUT', '/market/items/a2/subscription').map((r) => r.body)).toEqual([undefined, { dataAccess: { 'p-tally': true } }])
+    }
+    expect(calls('PUT', '/market/collections/c1/seen')).toHaveLength(1)
+    // Both lists reload after the action. Include their reads in this trace,
+    // even if replay must first cross the process boundary to read the file.
+    await vi.waitFor(() => {
+      expect(calls('GET', '/market/subscriptions')).toHaveLength(2)
+      expect(calls('GET', '/market/subscriptions/collections')).toHaveLength(2)
+      expect(calls('GET', '/market/collections/c1')).toHaveLength(2)
+    })
+    legacyTrace('collection-' + mode, cloudFetch.mock.calls.map(([r]) => r))
+  })
+
+  it('R15 each sends the initial patch for a #263 detail item without digest', async () => {
+    const slug = 'market-00000000-0000-4000-8000-000000000002'
+    const bridge = grantTestBridge()
+    ;(window as any).tangu.addonDataAccess = bridge
+    routes['GET /market/subscriptions/collections'] = () => ({ status: 200, json: { ...LIST().json, caps: ['grant-patch', 'seen-delta'] } })
+    routes['GET /market/collections/c1'] = () => ({ status: 200, json: { ...DETAIL, items: DETAIL.items.map((e) =>
+      e.addonId === 'a2' ? { ...e, item: { ...e.item, installSlug: slug }, absorbedBy: [] } : e) } })
+    routes['PUT /market/items/a2/subscription'] = () => ({ status: 200, json: { created: true } })
+    await mountInstalled()
+    await click(q('[data-collection-look-new="c1"]'))
+    await click(q('[data-collection-confirm-go]'))
+    expect(calls('PUT', '/market/items/a2/subscription').map((r) => r.body)).toEqual([undefined,
+      { ifSubscribed: true, dataAccessPatch: { 'p-tally': true }, expect: { dataAccess: { 'p-tally': null } } }])
+    expect(await bridge.grant(slug, 'tally')).toBe(true)
+  })
+
   it.each(['dismiss', 'each'])('I8 R11 seen-delta %s adds only the handled entry', async (mode) => {
     routes['GET /market/subscriptions/collections'] = () => ({ status: 200, json: { ...LIST().json, caps: ['seen-delta'] } })
     routes['PUT /market/items/a2/subscription'] = () => ({ status: 200, json: { created: true } })
@@ -901,14 +941,13 @@ it('I6 one-click, grant, limit and seen without an extra GET', async () => {
 
 it('I8 R11 one-click with loaded caps patches a new grant and removes only the temporarily unreadable skip', async () => {
   const slug = 'market-00000000-0000-4000-8000-000000000001'
-  const digest = 'ft1:' + '1'.repeat(64)
   const aux = { addonId: 'ax', note: null, available: true, reason: null, item: addon('ax', { addon: { kind: 'feature', parents: [{ id: 'p-aux', name: 'Aux', packageId: 'aux', minVersion: null }] } }) }
   ;(window as any).tangu.addonDataAccess = grantTestBridge()
   ;(window as any).tangu.marketDetail = vi.fn(async () => { throw new Error('timeout') })
   routes['GET /market/mine'] = () => ({ status: 200, json: { items: [{ id: 'own1' }], collectionSubscriptions: true } })
   routes['GET /market/subscriptions/collections'] = () => ({ status: 200, json: { items: [], caps: ['grant-patch', 'seen-delta'] } })
   routes['GET /market/collections/c1'] = () => ({ status: 200, json: { ...DETAIL, items: [...DETAIL.items.map((e) =>
-    e.addonId === 'a1' ? { ...e, item: { ...e.item, installSlug: slug, digest } } : e), aux] } })
+    e.addonId === 'a1' ? { ...e, item: { ...e.item, installSlug: slug } } : e), aux] } })
   routes['POST /market/collections/c1/subscribe'] = () => ({ status: 200, json: { items: [
     { addonId: 'a1', result: 'subscribed' }, { addonId: 'a2', result: 'limit' }, { addonId: 'cx', result: 'subscribed' },
     { addonId: 'own1', result: 'skipped' }, { addonId: 'gone', result: 'unavailable' }, { addonId: 'ax', result: 'skipped' },
@@ -920,9 +959,10 @@ it('I8 R11 one-click with loaded caps patches a new grant and removes only the t
   await click(q('[data-collection-open="c1"]'))
   await click(q('[data-collection-subscribe="c1"]'))
   await click(q('[data-collection-confirm-go]'))
-  expect(calls('GET', '/market/subscriptions/collections')).toHaveLength(1)
+  expect.soft(calls('GET', '/market/subscriptions/collections')).toHaveLength(2)
+  expect.soft(cloudFetch.mock.calls.at(-2)?.[0].path).toBe('/market/subscriptions/collections')
   expect(calls('PUT').map((r) => r.body)).toEqual([
-    { ifSubscribed: true, dataAccessPatch: { 'p-tally': true }, expect: { dataAccess: { 'p-tally': null }, digest } },
+    { ifSubscribed: true, dataAccessPatch: { 'p-tally': true }, expect: { dataAccess: { 'p-tally': null } } },
     { remove: ['ax'] },
   ])
 })

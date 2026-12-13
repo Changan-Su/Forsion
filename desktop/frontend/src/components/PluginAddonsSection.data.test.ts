@@ -273,7 +273,7 @@ describe('G-ui: the "Read data" switch when the account is slow or a push fails'
     expect(puts()).toEqual([])
   })
 
-  it('G3 C5 cached support and unreadable detail keep an unbound choice until the parent is known', async () => {
+  it('G3 C5 unreadable detail keeps the setting local without a replay record', async () => {
     const { marketAddonsSupported } = await import('../services/marketAddons')
     const { replayDataChoices } = await import('../services/marketSubscriptions')
     expect(await marketAddonsSupported()).toBe(true)
@@ -287,10 +287,10 @@ describe('G-ui: the "Read data" switch when the account is slow or a push fails'
     await act(async () => sw('aux').click()); await settle()
     expect(choices[ID]).toEqual({ aux: true })
     expect(window.tangu!.marketDetail).toHaveBeenCalled()
-    expect(await records()).toMatchObject([{ state: 'send', parentId: '@aux' }])
+    expect(await records()).toEqual([])
     serverOn = true
     await replayDataChoices(acct)
-    expect(puts()).toHaveLength(1)
+    expect(puts()).toHaveLength(0)
   })
 
   it('⑭c with the Store\'s add-ons switch off, binds the deciding account before the local commit', async () => {
@@ -331,4 +331,38 @@ it.each(['503', '400', '409', 'not-subscribed'])('I6 settings and replay %s', as
   await act(async () => { await replayDataChoices(acct) })
   expect(count).toBe(failure === 'not-subscribed' ? 0 : failure === '503' ? 2 : 1)
   legacyTrace('settings-' + failure, cloudFetch.mock.calls.map(([r]) => r))
+})
+
+it.each(['merge', 'detail-failure'])('I6 settings %s', async (mode) => {
+  account = {}
+  const original = cloudFetch.getMockImplementation()!
+  const parents = [{ id: 'p', packageId: 'tally' }, { id: 'q', packageId: 'aux' }]
+  ;(window as any).tangu.marketDetail = vi.fn(async () => {
+    if (mode === 'detail-failure') throw Error('offline')
+    return { id: ITEM, addon: { kind: 'feature', parents } }
+  })
+  let replay = false
+  cloudFetch.mockImplementation(async (r: Req) => {
+    if (r.path === '/market/subscriptions') return { status: 200, json: { items: [
+      { itemId: ITEM, item: { id: ITEM, addon: { parents } }, dataAccess: {} },
+    ] } }
+    if (r.method === 'PUT' && !replay) return { status: 503, json: {} }
+    return original(r)
+  })
+  await mount(['tally', 'aux'])
+  for (const pkg of mode === 'merge' ? ['tally', 'aux', 'tally'] : ['tally']) {
+    await act(async () => sw(pkg).click()); await settle()
+  }
+  replay = true
+  const { replayDataChoices } = await import('../services/marketSubscriptions')
+  await act(async () => { await replayDataChoices(acct) })
+  legacyTrace('settings-' + mode, cloudFetch.mock.calls.map(([r]) => r))
+  const writes = cloudFetch.mock.calls.map(([r]) => r).filter((r) => r.method === 'PUT')
+  if (mode === 'merge') {
+    expect(writes).toHaveLength(4)
+    expect(Object.keys(writes.at(-1).body.dataAccess)).toEqual(['q', 'p'])
+  } else {
+    expect(writes).toEqual([])
+    expect(choices[ID]).toEqual({ tally: true })
+  }
 })

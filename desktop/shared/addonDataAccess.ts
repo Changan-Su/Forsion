@@ -77,6 +77,9 @@ export interface GrantBaseline {
   parts?: { unreadable: boolean; unknown: boolean }
 }
 export interface GrantDecision {
+  proto?: 'patch'
+  /** A settings allow still needs the GET result or the installed ft1 check. */
+  verifyDigest?: true
   want: boolean
   itemId: string
   parentId: string
@@ -107,15 +110,16 @@ export interface LegacyGrantNote {
   wasUnknown?: boolean
   parts?: Record<string, { at: number; unknown?: boolean; unreadable?: boolean }>
 }
-export type GrantAnnotation = Pick<GrantDecision, 'snap' | 'parentId'> & { was: boolean | null }
+export type GrantAnnotation = Pick<GrantDecision, 'snap' | 'parentId' | 'proto' | 'verifyDigest'> & { was: boolean | null; wasUnknown?: true }
 export type GrantResult = 'done' | { review: GrantReason }
 export interface GrantOperations {
   confirm(account: string | null, addon: string, patch: Record<string, GrantDecision>, record?: boolean): Promise<GrantState>
+  queueSetting(account: string, addon: string, base: string, gen: number, parentId: string, want: boolean): Promise<GrantState>
   annotate(account: string, addon: string, base: string, gen: number, annotation: GrantAnnotation): Promise<GrantState>
   settle(account: string, addon: string, base: string, gen: number, result: GrantResult): Promise<GrantState>
   retire(account: string, addon: string, base: string, gen: number): Promise<GrantState>
   fill(addon: string, patch: Record<string, boolean>, gensSeen: Record<string, number>): Promise<GrantState>
-  unsubscribed(account: string, addon: string, gensSeen: Record<string, number>): Promise<GrantState>
+  unsubscribed(account: string, addon: string, gensSeen: Record<string, number> | null): Promise<GrantState>
   importLegacy(account: string, notes: LegacyGrantNote[]): Promise<GrantState>
   digest(addon: string): Promise<string | null>
 }

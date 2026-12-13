@@ -396,6 +396,7 @@ const api = {
    *  不带 expect 与以前逐字相同(IPC 也不多带一个参数)。 */
   addonDataAccess: {
     confirm: (...args: Parameters<GrantOperations['confirm']>) => ipcRenderer.invoke('addons:dataAccess:confirm', ...args),
+    queueSetting: (...args: Parameters<GrantOperations['queueSetting']>) => ipcRenderer.invoke('addons:dataAccess:queueSetting', ...args),
     annotate: (...args: Parameters<GrantOperations['annotate']>) => ipcRenderer.invoke('addons:dataAccess:annotate', ...args),
     settle: (...args: Parameters<GrantOperations['settle']>) => ipcRenderer.invoke('addons:dataAccess:settle', ...args),
     retire: (...args: Parameters<GrantOperations['retire']>) => ipcRenderer.invoke('addons:dataAccess:retire', ...args),
