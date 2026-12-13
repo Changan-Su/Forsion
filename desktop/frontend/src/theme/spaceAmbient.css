@@ -1,20 +1,16 @@
-/* Content-tinted chrome. Off unless the user turns it on (data-ambient='on'): every rule below is gated on it,
- * so the default is the plain Genesis glass shell. Cost when on: the inherited colour transition on :root
- * restyles the whole document every frame while it runs (2026-10-05 measurement, check:fps).
- * The gate is written with :where() so it adds no specificity: overrides that rely on equal specificity and
- * source order (the dark lightness below, reduced motion at the end) keep working.
- * Filter only the empty material layer; fixed descendants keep viewport coordinates. */
+/* Content tint defaults on. Only the empty chrome layer animates on desktop.
+ * Keep the sampled inputs stable between samples so descendants never inherit
+ * a changing colour on every frame. :where keeps the gate specificity neutral. */
 @property --space-ambient-top { syntax: '<color>'; inherits: true; initial-value: transparent; }
 @property --space-ambient-middle { syntax: '<color>'; inherits: true; initial-value: transparent; }
 @property --space-ambient-bottom { syntax: '<color>'; inherits: true; initial-value: transparent; }
+@property --space-ambient-tint-top { syntax: '<color>'; inherits: false; initial-value: transparent; }
+@property --space-ambient-tint-middle { syntax: '<color>'; inherits: false; initial-value: transparent; }
+@property --space-ambient-tint-bottom { syntax: '<color>'; inherits: false; initial-value: transparent; }
 :root:is([data-theme='lovable'], [data-theme='genesis-2']):where([data-ambient='on']):not([data-glass='off']) {
   /* Keep sampled hue/chroma, constrain lightness so a white video frame cannot
    * wash out dark chrome and a black image cannot darken light chrome. */
   --space-ambient-lightness: 90%;
-  --space-ambient-tint-top: oklch(from var(--space-ambient-top) var(--space-ambient-lightness) min(c, 0.12) h);
-  --space-ambient-tint-middle: oklch(from var(--space-ambient-middle) var(--space-ambient-lightness) min(c, 0.12) h);
-  --space-ambient-tint-bottom: oklch(from var(--space-ambient-bottom) var(--space-ambient-lightness) min(c, 0.12) h);
-  transition: --space-ambient-top 700ms ease, --space-ambient-middle 700ms ease, --space-ambient-bottom 700ms ease;
 }
 /* Dark: the chrome must stay one step below the paper (approved surfaces: sidebar #262528, paper #2a292b).
  * 30% plus a --bg-card wash lifted the chrome to the paper's lightness and every panel edge disappeared
@@ -24,6 +20,10 @@
 :root.dark:is([data-theme='lovable'], [data-theme='genesis-2']) { --space-ambient-lightness: 27%; }
 :is([data-theme='lovable'], [data-theme='genesis-2']):where([data-ambient='on']):not([data-glass='off']) .shell { position: relative; isolation: isolate; background: var(--sidebar-bg); }
 :is([data-theme='lovable'], [data-theme='genesis-2']):where([data-ambient='on']):not([data-glass='off']) .shell::before {
+  --space-ambient-tint-top: oklch(from var(--space-ambient-top) var(--space-ambient-lightness) min(c, 0.12) h);
+  --space-ambient-tint-middle: oklch(from var(--space-ambient-middle) var(--space-ambient-lightness) min(c, 0.12) h);
+  --space-ambient-tint-bottom: oklch(from var(--space-ambient-bottom) var(--space-ambient-lightness) min(c, 0.12) h);
+  transition: --space-ambient-tint-top var(--duration-ambient, 700ms) ease, --space-ambient-tint-middle var(--duration-ambient, 700ms) ease, --space-ambient-tint-bottom var(--duration-ambient, 700ms) ease;
   content: ''; position: absolute; inset: -36px; z-index: -1; pointer-events: none;
   background:
     radial-gradient(ellipse at 5% 5%, var(--space-ambient-tint-top), transparent 65%),
@@ -53,14 +53,16 @@
 .space-appearance-color { width: 100%; display: flex; align-items: center; gap: 8px; min-width: 0; }
 .space-appearance-color select { flex: 1; min-width: 0; }
 .space-appearance-color input[type='color'] { width: 32px; min-width: 32px; padding: 2px; }
-@media (prefers-reduced-motion: reduce) {
-  :root:is([data-theme='lovable'], [data-theme='genesis-2']):where([data-ambient='on']):not([data-glass='off']) { transition: none; }
-}
 
 /* The single-column host has floating capsules instead of a surrounding frame.
    An empty capsule (ghost placeholder only) stays unpainted: singleColumn.css clears it with a
    selector of the same specificity that loads earlier, so it is excluded here rather than re-cleared. */
 :is([data-theme='lovable'], [data-theme='genesis-2']):where([data-ambient='on']):not([data-glass='off']) .mb-shell:not(.mini-shell) .mb-cap:not(:has(> .mb-icon-btn--ghost:only-child)) {
+  --space-ambient-tint-top: oklch(from var(--space-ambient-top) var(--space-ambient-lightness) min(c, 0.12) h);
+  transition: --space-ambient-tint-top var(--duration-ambient, 700ms) ease;
   background: color-mix(in srgb, var(--space-ambient-tint-top) 22%, var(--bg-card));
   backdrop-filter: blur(28px) saturate(125%);
+}
+@media (prefers-reduced-motion: reduce) {
+  :root { --duration-ambient: 0ms; }
 }

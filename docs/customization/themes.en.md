@@ -19,7 +19,7 @@ Themes are made of three independent axes that combine freely:
 
 ## Genesis 2.0
 
-The Genesis paper layout with a flatter frame: a flat sidebar, an edge-to-edge main view and a hairline between them. On macOS, with glass turned on, the ribbon and sidebar show the system glass behind the window; the main paper surface stays opaque, so text never shows the background through it. Menus and dialogs get a light frost while glass is on.
+Uses the same rounded panels and layout as Genesis. On macOS, with glass turned on, the ribbon and sidebar show the system glass behind the window; the main paper surface stays opaque, so text never shows the background through it. Menus and dialogs get a light frost while glass is on.
 
 Selecting it switches to the Genesis 2.0 palette (in dark mode the main view is darkest, with a lighter sidebar and lighter cards again; light mode matches Classic). You can still change the palette afterwards. Light and dark follow your own setting.
 
