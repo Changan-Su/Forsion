@@ -6,7 +6,7 @@
  * 两台的行按 id 合并,到点执行只在排它的那台。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -1346,5 +1346,22 @@ describe('cutover §C5: durable human write tickets (G1)', () => {
     expect(collectHumanRisk(scope, undefined, []).map((t) => t.path)).toEqual(['human/', `human/${NEW}`]);
     writeFileSync(join(a.home, 'agents', `.human-write-tickets-${scope}.json`), '{"version":1');
     expect(() => collectHumanRisk(scope, undefined, [])).toThrow(); // unreadable is not empty
+  });
+
+  it('a ledger that cannot be written does not skip the human/ pull; the trail stays incomplete (widened), never marked complete', async () => {
+    const cloud = fakeCloud(['human', 'human-folder', 'widget-data']);
+    const [a, b] = [device('ro-a'), device('ro-b')]; made.push(a, b);
+    await a.enroll(cloud); await a.sync(cloud);
+    await b.enroll(cloud); await b.sync(cloud);
+    const scope = agentSyncScope(cloud, 'u')!;
+    const ledger = join(a.home, 'agents', `.human-write-tickets-${scope}.json`);
+    a.use(); rmSync(ledger); // only an older engine ran here: no ledger yet
+    await b.editMemory((s) => `${s}\n- written on b while a cannot write its ledger`); await b.sync(cloud);
+    chmodSync(join(a.home, 'agents'), 0o555); // agents/ readable but not writable: the ledger cannot be created
+    try { await a.sync(cloud); } finally { chmodSync(join(a.home, 'agents'), 0o755); }
+    expect(a.human('MEMORY.md')).toContain('written on b while a cannot write its ledger'); // the pull still happened
+    expect(existsSync(ledger)).toBe(false); // nothing claimed a complete trail
+    const { collectHumanRisk } = await import('../src/services/humanHandover.js');
+    expect(collectHumanRisk(scope, undefined, [])).toEqual([{ path: 'human/', prefix: true, sources: ['untracked-history'] }]);
   });
 });

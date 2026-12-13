@@ -550,6 +550,7 @@ async function syncHumanSlot(cloud: AgentFilesBrain, uid: string, scope: string,
     ? [...new Set([...humanWidgetFiles(home, dir), ...remote.keys(), ...Object.keys(prev.files)])].filter(isWidgetDataPath)
     : [];
   let clean = true; // every file of this round reconciled (no per-file failure)
+  let ticketTrail = true; // the ledger was writable at the start of every pass of this round
   /** false = 影子读不懂,这一份整个没跑 */
   const syncFiles = async (what: string, shadow: string, files: (prev: PrevState) => string[], localFile?: (p: string) => string): Promise<boolean> => {
     const read = readPrevFile(home, shadow);
@@ -564,7 +565,9 @@ async function syncHumanSlot(cloud: AgentFilesBrain, uid: string, scope: string,
     const writes = humanWritesOf(scope);
     // Durable tickets (cutover §C5): the ledger exists before any request of this round, so a later handover can tell
     // "no ticket-capable round yet" from "nothing in flight".
-    ensureHumanWriteLedger(scope);
+    // A ledger that cannot be written must not cost the round (default-off behavior stays): log, and leave the trail incomplete.
+    try { ensureHumanWriteLedger(scope); }
+    catch (e) { ticketTrail = false; console.warn('[agent sync] human write ledger not writable; this round leaves the ticket trail incomplete:', e instanceof Error ? e.message : String(e)); }
     for (const p of files(prev)) {
       guard();
       const key = `human/${p}`, before = prev.files[p];
@@ -587,7 +590,11 @@ async function syncHumanSlot(cloud: AgentFilesBrain, uid: string, scope: string,
     (p) => join(partition, p.slice('Settings/'.length)));
   }
   // Only a clean full round (human/ and the Settings partition) completes the ticket trail; anything less keeps it incomplete.
-  if (humanRan && settingsRan && clean) { guard(); markHumanWriteLedgerComplete(scope); }
+  if (humanRan && settingsRan && clean && ticketTrail) {
+    guard();
+    try { markHumanWriteLedgerComplete(scope); }
+    catch (e) { console.warn('[agent sync] could not mark the human write ledger complete; it stays incomplete:', e instanceof Error ? e.message : String(e)); }
+  }
   // human/ 这一轮没跑(影子读不懂):搬家标记也不建,这一槽这一轮云端一个字节都不写
   if (!humanRan || remote.get(HUMAN_LAYOUT)?.deleted === false) return;
   guard();
