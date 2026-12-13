@@ -145,6 +145,14 @@ it('keeps the profile and opens a fresh chat if the previous chat was closed', a
   expect(find(entry)).toBeTruthy()
 })
 
+it('closes the + menu when the list scrolls, since its anchor scrolls away with the entry rows', async () => {
+  await renderSidebar()
+  await click('.t2o-plus')
+  expect(find('.ctx-menu')).toBeTruthy()
+  await act(async () => { find('.t2s-scroll')!.dispatchEvent(new Event('scroll')) })
+  expect(find('.ctx-menu')).toBeNull()
+})
+
 it('keeps details compact but edits the selected agent in the main profile', async () => {
   await renderSidebar()
   await click('.t2o-row .t2o-tail')

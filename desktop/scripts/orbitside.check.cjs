@@ -650,7 +650,9 @@ async function run(app, win) {
     if (!sc || !f || !head || !ag) return null
     const r = (e) => { const b = e.getBoundingClientRect(); return { top: b.top, bottom: b.bottom, left: b.left } }
     return { inScroll: head.parentElement === sc && sc.firstElementChild === head, chipsOut: !f.closest('.t2s-scroll'),
-      overflow: sc.scrollHeight - sc.clientHeight, scrollTop: sc.scrollTop, sc: r(sc), f: r(f), ag: r(ag), head: r(head) }
+      overflow: sc.scrollHeight - sc.clientHeight, scrollTop: sc.scrollTop, sc: r(sc), f: r(f), ag: r(ag), head: r(head),
+      icon: head.querySelector('.t2s-special-ic > svg')?.getBoundingClientRect().width / Number(getComputedStyle(document.body).zoom || 1),
+      nextGap: head.nextElementSibling ? head.nextElementSibling.getBoundingClientRect().top - head.getBoundingClientRect().bottom : null }
   })()`
   const scrollEntries = async (label, shot) => {
     const before = await win.evaluate(scrollProbe)
@@ -658,10 +660,11 @@ async function run(app, win) {
     await sleep(400)
     const after = await win.evaluate(scrollProbe)
     check(`13${label} 入口块是滚动区第一项、胶囊在滚动区外`, before && before.inScroll && before.chipsOut, JSON.stringify(before && { inScroll: before.inScroll, chipsOut: before.chipsOut }))
-    check(`13${label} 未滚动时胶囊 → 新建行 4px`, before && near(before.head.top - before.f.bottom, 4, 0.6), JSON.stringify(before && r1(before.head.top - before.f.bottom)))
+    check(`13${label} 未滚动时胶囊 → 新建行 4px、入口块 → 列表 4px、入口图标 16.9px`, before && near(before.head.top - before.f.bottom, 4, 0.6) && near(before.nextGap, 4, 0.6) && near(before.icon, 16.9, 0.3),
+      JSON.stringify(before && { chipGap: r1(before.head.top - before.f.bottom), listGap: r1(before.nextGap), icon: r1(before.icon) }))
     check(`13${label} 矮窗下列表溢出、真的滚了`, before && after && before.overflow > 40 && after.scrollTop > 40, JSON.stringify(after && { overflow: r1(before.overflow), scrollTop: r1(after.scrollTop) }))
-    check(`13${label} 滚动后胶囊不动、Agents 行滚出滚动区顶边`, before && after && near(after.f.top, before.f.top, 0.5) && after.ag.bottom <= after.sc.top + 0.5,
-      JSON.stringify(after && { chipsTop: [r1(before.f.top), r1(after.f.top)], agentsBottom: r1(after.ag.bottom), scrollerTop: r1(after.sc.top) }))
+    check(`13${label} 滚动后胶囊不动、整个入口块(含自动化 / 造物)滚出滚动区顶边`, before && after && near(after.f.top, before.f.top, 0.5) && after.head.bottom <= after.sc.top + 0.5,
+      JSON.stringify(after && { chipsTop: [r1(before.f.top), r1(after.f.top)], headBottom: r1(after.head.bottom), scrollerTop: r1(after.sc.top) }))
     await win.mouse.move(1270, 430)
     await sleep(300)
     await (await leftPane(win)).screenshot({ path: shot })

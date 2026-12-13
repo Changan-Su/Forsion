@@ -284,9 +284,13 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
   useEffect(() => {
     if (!plusMenu && !rowMenu) return
     const close = (): void => { setPlusMenu(null); setRowMenu(null) }
+    // The + button and rows live inside the list scroller (12-13): a menu pinned at its open-time coordinates would
+    // detach from its anchor once the list scrolls, so scrolling closes it (scrolls inside the menu itself don't).
+    const onScroll = (e: Event): void => { if (!(e.target instanceof Element && e.target.closest('.ctx-menu'))) close() }
     window.addEventListener('click', close)
     window.addEventListener('contextmenu', close)
-    return () => { window.removeEventListener('click', close); window.removeEventListener('contextmenu', close) }
+    document.addEventListener('scroll', onScroll, true)
+    return () => { window.removeEventListener('click', close); window.removeEventListener('contextmenu', close); document.removeEventListener('scroll', onScroll, true) }
   }, [plusMenu, rowMenu])
 
   // 侧过滤:会话的云/本地归属 = project_path 有无(appStore 同判据);工作区按 kind。
