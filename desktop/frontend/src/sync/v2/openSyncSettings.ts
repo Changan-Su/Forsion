@@ -7,6 +7,7 @@
  */
 import { openPenzorSync, penzorSyncReady } from '../../services/syncSetup'
 import { useApp } from '../../stores/appStore'
+import { useVaultSyncRaw } from '../vaultSyncStore'
 import { isDesktopExtendOff, isFullSync, isLegacySync } from './mode'
 import { parseDownloadPreview } from './download'
 import type { ScopeItemKind, VaultSyncPreviewArgs } from './types'
@@ -64,7 +65,8 @@ export function downloadPreviewFocus(preview: VaultSyncPreviewArgs): SyncFocus {
 export function openSyncSettings(focus?: SyncFocus): void {
   if (!isFullSync()) {
     // 旧同步明确在管才去蓬洲云的同步页;停用 / 读不出 / 还没问出来 → 设置 › 同步(那里写清楚是怎么回事)
-    if (isLegacySync() && !isDesktopExtendOff() && penzorSyncReady()) openPenzorSync()
+    // Extend 报旧同步已停(legacyStop)→ 蓬洲云的旧配置页没有可做的了,落到设置 › 同步的停旧说明
+    if (!useVaultSyncRaw.getState().legacyStop && isLegacySync() && !isDesktopExtendOff() && penzorSyncReady()) openPenzorSync()
     else useApp.getState().openSettings('sync')
     return
   }

@@ -17,6 +17,7 @@ import { AGENT_SYNC_SEALED, agentSyncDefault, agentSyncIdentity, agentSyncScope,
 import { parseRemoteOrigin } from '../services/remoteOrigin.js';
 import { markHumanLibrary, mirrorLegacyHuman } from '../agents/humanFolder.js';
 import { drainHumanSync } from '../services/agentFileSync.js';
+import { beginHumanHandover, commitHumanHandover, HandoverError, readHumanHandover, validTxId, type HandoverRecord } from '../services/humanHandover.js';
 import { factWithScope, runTagContext } from '../services/deviceTagContext.js';
 
 const router = Router();
@@ -67,6 +68,15 @@ router.post('/agent/sync/human-handover',authMiddleware,async(req:AuthRequest,re
   const identity=contentOwnerIdentity(req,res);if(!identity)return;
   const asked=Number(req.body?.waitMs);
   const waitMs=Number.isFinite(asked)?Math.min(Math.max(asked,0),120_000):30_000;
+  // Cutover §C5: with txId the handover is durable and idempotent (services/humanHandover.ts); without it, unchanged below.
+  if(req.body?.txId!==undefined){
+    if(!validTxId(req.body.txId))return void res.status(400).json({detail:'invalid_tx'});
+    const rev=req.body?.expectedOwnerRevision;
+    if(rev!==undefined&&!(Number.isSafeInteger(rev)&&rev>=0))return void res.status(400).json({detail:'invalid_owner_revision'});
+    try{res.json(handoverBody(await beginHumanHandover(identity,req.body.txId,{waitMs,...(rev!==undefined?{expectedOwnerRevision:rev}:{})})));}
+    catch(e){handoverFailure(res,e);}
+    return;
+  }
   try{await markHumanLibrary();setContentSyncOwnership(identity.scope,{human:true},{abort:false});}
   catch(e){return void res.status(500).json({detail:'Content sync ownership failed'});}
   const {drained,uncertain}=await drainHumanSync(identity.scope,waitMs);
@@ -74,6 +84,30 @@ router.post('/agent/sync/human-handover',authMiddleware,async(req:AuthRequest,re
   try{owns=contentSyncOwnership(identity.scope);}catch(e){return void res.status(500).json({detail:'Content sync ownership unreadable'});}
   res.json({ok:true,...owns,drained,uncertain});
 });
+/** Cutover §C5 bump record: the host reports the Human generation it committed for this txId. Only after a durable drain. */
+router.post('/agent/sync/human-handover/commit',authMiddleware,async(req:AuthRequest,res)=>{
+  const identity=contentOwnerIdentity(req,res);if(!identity)return;
+  if(!validTxId(req.body?.txId))return void res.status(400).json({detail:'invalid_tx'});
+  const generation=req.body?.generation;
+  if(!Number.isSafeInteger(generation)||generation<1)return void res.status(400).json({detail:'invalid_generation'});
+  try{res.json(handoverBody(await commitHumanHandover(identity,req.body.txId,generation)));}
+  catch(e){handoverFailure(res,e);}
+});
+/** Cutover §C5 re-query after a crash or a lost ACK: the durable record, the live owner bits and the live risk list. */
+router.get('/agent/sync/human-handover/:txId',authMiddleware,async(req:AuthRequest,res)=>{
+  const identity=contentOwnerIdentity(req,res);if(!identity)return;
+  if(!validTxId(req.params.txId))return void res.status(400).json({detail:'invalid_tx'});
+  try{const r=await readHumanHandover(identity,req.params.txId);res.json({...handoverBody(r.handover),human:r.owner.human,agents:r.owner.agents,ownerRevision:r.owner.revision,risk:r.risk});}
+  catch(e){handoverFailure(res,e);}
+});
+function handoverBody(rec:HandoverRecord){
+  return {ok:true,txId:rec.txId,state:rec.state,drained:rec.state==='drained'||rec.state==='committed',uncertain:(rec.drain?.uncertain??[]).map(t=>t.path),widened:(rec.drain?.uncertain??[]).some(t=>t.prefix===true),handover:rec};
+}
+function handoverFailure(res:import('express').Response,e:unknown):void{
+  if(e instanceof HandoverError)return void res.status(e.code==='not_found'?404:e.code==='invalid_tx'?400:409).json({detail:e.code,...e.extra});
+  console.warn('[human-handover] durable handover failed:',e instanceof Error?e.message:String(e));
+  res.status(500).json({detail:'Content sync handover failed'});
+}
 router.post('/agent/sync/content-touched',authMiddleware,async(req:AuthRequest,res)=>{
   const identity=contentOwnerIdentity(req,res);if(!identity)return;
   try{if(contentSyncOwnership(identity.scope).human)await mirrorLegacyHuman();res.json({ok:true});}

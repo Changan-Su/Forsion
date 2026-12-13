@@ -66,3 +66,33 @@ export function takeSyncNotices(memo: Map<string, FeedMemo> | null, feeds: SyncF
   }
   return { notices, memo: next }
 }
+
+/**
+ * 「旧同步已停」通知(Extend E3 legacyStop):**不走上面的变化检测** —— 启动时第一眼就是停旧也要说(那里首次只记不弹)。
+ * delivered=false 时先认领(penzor:sync:legacyStopSeen),只有拿到 true 才投递一次;拿到 false = 别的窗口 / 进程说过了,
+ * 本进程不再问;null(通道不在 / 调用失败)= 不投递、下次再试。同一 noticeId 正在认领或已处理过就不再调认领。
+ * 完整模式(新同步在管,isFull)不认领也不投递:切到新同步后不再弹过时的「请更新」;不记 handled,模式退回时照常再判。
+ */
+export interface LegacyStopMemo { handled: Set<string>; inflight: Set<string> }
+
+export const newLegacyStopMemo = (): LegacyStopMemo => ({ handled: new Set(), inflight: new Set() })
+
+export async function takeLegacyStopNotice(
+  memo: LegacyStopMemo,
+  stop: { noticeId: string; delivered: boolean } | null,
+  claim: (noticeId: string) => Promise<boolean | null>,
+  deliver: (noticeId: string) => void,
+  isFull: () => boolean = () => false,
+): Promise<boolean> {
+  if (!stop || stop.delivered || isFull()) return false
+  const id = stop.noticeId
+  if (memo.handled.has(id) || memo.inflight.has(id)) return false
+  memo.inflight.add(id)
+  let won: boolean | null = null
+  try { won = await claim(id) } catch { won = null } finally { memo.inflight.delete(id) }
+  if (won === null) return false
+  memo.handled.add(id)
+  if (!won) return false
+  deliver(id)
+  return true
+}

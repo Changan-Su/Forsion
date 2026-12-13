@@ -99,3 +99,8 @@ export function guardConflict(p: string, g: PathGuard): string | null {
   }
   return null
 }
+
+/** Does root touch any reserved root (equal / inside / contains / alias)? 'unknown' counts as overlap. */
+export function overlapsReserved(root: string, reserved: readonly string[]): boolean {
+  return reserved.some((r) => pathRelation(root, r) !== 'none')
+}

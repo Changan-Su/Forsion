@@ -5,7 +5,7 @@
  *   给了 HARNESS_URL 就复用那个服务(测的是那个进程的代码,不一定是这个检出)。
  * 断言:没有 kinds 不画、有就排智库卡第一行(左缘与智库行对齐、两行之间有分隔线);在等时开关灰着、写原因、只写「我的资料」那几个跳过的槽;
  *   在跑不读旧同步;开关 /「打开同步」/ 间隔按单元 id kind-human 发;errorScope files 不算出错;认不得的码写通用句、原码放悬停;
- *   英文没有汉字、窄卡不横向溢出。--shot 出 5 种状态 × 中英 × 亮暗,裁到智库卡(约 760 宽)。
+ *   英文没有汉字、窄卡不横向溢出。--shot 出 5 种状态 × 中英 × 亮暗,裁到智库卡(约 760 宽);外加停旧态(compat + legacyStop)截整个同步节。
  */
 const fs = require('fs')
 const os = require('os')
@@ -99,6 +99,8 @@ const STATES = [
   ['4-off-ask-partial', 'state=off&ask=partial'],
   ['5-waiting-unknown', 'state=waiting&reason=mystery_code&unreadable='],
 ]
+// 停旧态:compat + Extend 报旧同步已停。整页没有智库卡,只剩停旧说明 —— 单独开、截整个同步节
+const LEGACY_STOPPED = ['6-legacy-stopped', 'mode=compat&legacyStop=1']
 
 async function main() {
   const shotArg = process.argv.find((a) => a === '--shot' || a.startsWith('--shot='))
@@ -115,6 +117,12 @@ async function main() {
       await page.goto(server.base.href + (query ? `?${query}` : ''))
       await card(page).locator('.ssync-vault').last().waitFor({ timeout: 60_000 })
       await page.waitForTimeout(450) // .settings-sub 进场动画 0.22s + 旧同步状态那一读
+    }
+    const section = (page) => page.locator('.settings-sub--sync')
+    const openLegacyStopped = async (page, extra = '') => {
+      await page.goto(server.base.href + `?${LEGACY_STOPPED[1]}${extra}`)
+      await page.locator('[data-ssync-legacy-stop-notice]').waitFor({ timeout: 60_000 })
+      await page.waitForTimeout(450)
     }
     const noteText = async (page, sel) => { const n = row(page).locator(sel); return (await n.count()) ? (await n.first().textContent()) : null }
 
@@ -200,6 +208,15 @@ async function main() {
     await open(zh, 'state=running&error=remote_timeout&scope=round')
     check('errorScope round:有出错那句', await row(zh).locator('[data-ssync-human-error]').count() === 1 && (await row(zh).locator('.ssync-vault-status').textContent()).includes('同步出错'))
 
+    // ── 停旧态:compat 时只剩停旧说明,宿主给的旧界面(旧规则的操作)不画 ──
+    await zh.goto(server.base.href + '?mode=compat')
+    await zh.locator('[data-ssync-mode="compat"]').waitFor({ timeout: 60_000 })
+    check('对照:compat 没停旧时旧界面照画(桩的旧规则按钮在)', await zh.locator('[data-harness-legacy-rule]').count() === 1 && await zh.locator('[data-ssync-legacy-stop-notice]').count() === 0)
+    await openLegacyStopped(zh)
+    const stopTitle = zh.locator('[data-ssync-legacy-stop-notice] b')
+    check('停旧态:停旧说明标题可见', await stopTitle.isVisible() && (await stopTitle.textContent()).trim().length > 0, await stopTitle.textContent())
+    check('停旧态:旧规则按钮不存在', await zh.locator('[data-harness-legacy-rule]').count() === 0 && await zh.locator('[data-harness-legacy]').count() === 0)
+
     // ── 英文:五种状态里没有汉字;窄卡不横向溢出 ──
     for (const [name, query] of STATES) {
       await open(en, `${query}&lang=en`)
@@ -227,6 +244,9 @@ async function main() {
             const file = path.join(out, `${name}-${lang}-${theme}.png`)
             await card(page).screenshot({ path: file })
           }
+          await openLegacyStopped(page, `${lang === 'en' ? '&lang=en' : ''}${theme === 'dark' ? '&dark' : ''}`)
+          await page.mouse.move(0, 0)
+          await section(page).screenshot({ path: path.join(out, `${LEGACY_STOPPED[0]}-${lang}-${theme}.png`) })
         }
       }
       console.log(`截图:${out}`)

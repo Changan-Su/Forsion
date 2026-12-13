@@ -6,7 +6,7 @@
  * 两台的行按 id 合并,到点执行只在排它的那台。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -1294,5 +1294,74 @@ describe('card 3: handing human/ to the Human library (12-09)', () => {
       await mirrorLegacyHuman();
       expect(existsSync(join(a.home, 'human', 'CALENDAR.db'))).toBe(false);
     });
+  });
+});
+
+// Kept last: vi.resetModules() leaves the earlier module instance holding this test's in-memory path.
+describe('cutover §C5: durable human write tickets (G1)', () => {
+  const WDB = (ids: string[]) => JSON.stringify({ version: 2, name: 'Ledger', columns: [{ id: 'n', name: 'n', type: 'text' }], rows: ids.map((id) => ({ id, cells: { n: id } })) });
+  // Cutover §C5 (G1): a first-time create has no shadow entry, so `pending` cannot mark it. Only the durable ticket survives a restart.
+  it('a first-time create accepted just before a crash stays at risk after restart through its durable ticket', async () => {
+    const cloud = fakeCloud(['human', 'human-folder', 'widget-data']);
+    const a = device('ticket'); made.push(a); await a.enroll(cloud);
+    await a.sync(cloud);
+    const scope = agentSyncScope(cloud, 'u')!;
+    const NEW = 'WidgetData/w_2/data.db', NEW_KEY = `__human__\0${NEW}`;
+    mkdirSync(join(a.home, 'human', 'WidgetData', 'w_2'), { recursive: true });
+    writeFileSync(join(a.home, 'human', NEW), WDB(['fresh']));
+    const round = runAgentFilesSync(cloud, 'u', { assertActive() { if (cloud._rows.get(NEW_KEY)) throw new Error('crash after create'); } });
+    expect((await round).error).toContain('crash after create');
+    expect(cloud._rows.get(NEW_KEY)?.deleted).toBe(false);
+    const shadowFile = join(a.home, 'human', `.cloudsync-${scope}.json`);
+    expect(existsSync(shadowFile) ? JSON.parse(readFileSync(shadowFile, 'utf8')).files[NEW] : undefined).toBeUndefined(); // no shadow says anything about it
+
+    vi.resetModules();
+    const fresh = await import('../src/services/agentFileSync.js');
+    const { collectHumanRisk } = await import('../src/services/humanHandover.js');
+    const memory = (await fresh.drainHumanSync(scope, 0)).uncertain;
+    expect(memory).toEqual([]); // the in-memory set is gone after the restart
+    const risk = collectHumanRisk(scope, undefined, memory);
+    expect(risk.map((t) => t.path)).toEqual([`human/${NEW}`]);
+    expect(risk[0].sources).toEqual(['ticket']);
+
+    // The next full round reconciles the path; the ticket settles and the risk list is empty again.
+    a.use(); expect((await fresh.runAgentFilesSync(cloud, 'u')).error ?? '').toBe('');
+    expect(collectHumanRisk(scope, undefined, (await fresh.drainHumanSync(scope, 0)).uncertain)).toEqual([]);
+  });
+
+  it('without a ticket trail after a legacy round, the handover risk widens to all of human/ instead of reading empty', async () => {
+    const cloud = fakeCloud(['human', 'human-folder', 'widget-data']);
+    const a = device('untracked'); made.push(a); await a.enroll(cloud);
+    await a.sync(cloud);
+    const scope = agentSyncScope(cloud, 'u')!;
+    const { collectHumanRisk } = await import('../src/services/humanHandover.js');
+    expect(collectHumanRisk(scope, undefined, [])).toEqual([]);
+    rmSync(join(a.home, 'agents', `.human-write-tickets-${scope}.json`)); // as if only an older engine had run the rounds
+    expect(collectHumanRisk(scope, undefined, [])).toEqual([{ path: 'human/', prefix: true, sources: ['untracked-history'] }]);
+    // A first ticket-capable round that does not finish cleanly keeps the trail incomplete: still widened, never empty.
+    const NEW = 'WidgetData/w_3/data.db';
+    mkdirSync(join(a.home, 'human', 'WidgetData', 'w_3'), { recursive: true });
+    writeFileSync(join(a.home, 'human', NEW), WDB(['x']));
+    a.use(); expect((await runAgentFilesSync(cloud, 'u', { assertActive() { if (cloud._rows.get(`__human__\0${NEW}`)) throw new Error('aborted'); } })).error).toContain('aborted');
+    expect(collectHumanRisk(scope, undefined, []).map((t) => t.path)).toEqual(['human/', `human/${NEW}`]);
+    writeFileSync(join(a.home, 'agents', `.human-write-tickets-${scope}.json`), '{"version":1');
+    expect(() => collectHumanRisk(scope, undefined, [])).toThrow(); // unreadable is not empty
+  });
+
+  it('a ledger that cannot be written does not skip the human/ pull; the trail stays incomplete (widened), never marked complete', async () => {
+    const cloud = fakeCloud(['human', 'human-folder', 'widget-data']);
+    const [a, b] = [device('ro-a'), device('ro-b')]; made.push(a, b);
+    await a.enroll(cloud); await a.sync(cloud);
+    await b.enroll(cloud); await b.sync(cloud);
+    const scope = agentSyncScope(cloud, 'u')!;
+    const ledger = join(a.home, 'agents', `.human-write-tickets-${scope}.json`);
+    a.use(); rmSync(ledger); // only an older engine ran here: no ledger yet
+    await b.editMemory((s) => `${s}\n- written on b while a cannot write its ledger`); await b.sync(cloud);
+    chmodSync(join(a.home, 'agents'), 0o555); // agents/ readable but not writable: the ledger cannot be created
+    try { await a.sync(cloud); } finally { chmodSync(join(a.home, 'agents'), 0o755); }
+    expect(a.human('MEMORY.md')).toContain('written on b while a cannot write its ledger'); // the pull still happened
+    expect(existsSync(ledger)).toBe(false); // nothing claimed a complete trail
+    const { collectHumanRisk } = await import('../src/services/humanHandover.js');
+    expect(collectHumanRisk(scope, undefined, [])).toEqual([{ path: 'human/', prefix: true, sources: ['untracked-history'] }]);
   });
 });

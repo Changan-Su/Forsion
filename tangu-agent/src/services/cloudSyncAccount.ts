@@ -122,6 +122,13 @@ export function contentSyncOwnership(scope: string): ContentOwns {
   if (!/^[a-f0-9]{64}$/.test(scope)) throw new Error('invalid cloud account scope');
   return contentOwnsOf(readDefaultsStrict()[scope]);
 }
+/** Strict owner bits plus the entry revision (cutover handover CAS): an unreadable file throws, a missing entry reads as revision 0. */
+export function contentSyncOwnerState(scope: string): ContentOwns & { revision: number } {
+  if (!/^[a-f0-9]{64}$/.test(scope)) throw new Error('invalid cloud account scope');
+  const entry = readDefaultsStrict()[scope];
+  if (entry?.revision !== undefined && (typeof entry.revision !== 'number' || !Number.isSafeInteger(entry.revision))) throw new Error('content sync owner file is malformed');
+  return { ...contentOwnsOf(entry), revision: entry?.revision ?? 0 };
+}
 /** 只改给的那一位或两位(智库同步第 2 步:human 单独交接、单独读回)。
  *  abort:false(卡三交接 human 给 Human 库,§6.2 D1):不中止在途的同步请求,让它们自然结束 —— 中止的请求服务端照样可能收下,
  *  结果反而不明。revision 照样 +1:在途那一轮下一次 guard() 就抛(总闸那份同意比 revision、按 Agent 的 human 共享在 owner 位翻了时读作关),不再发新请求。 */

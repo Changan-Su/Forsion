@@ -161,6 +161,7 @@ function refreshHumanStatus(): void {
 export function SyncSettings({ focus, legacy, drive }: { focus?: SyncFocus; legacy: ReactNode; drive?: ReactNode }) {
   const { t, locale } = useI18n()
   const [gate, setGate] = useState<Gate>({ kind: 'loading' })
+  const legacyStop = useVaultSyncRaw((s) => s.legacyStop)
   const reads = useRef({ account: 0, issued: 0, confirmed: 0, pending: 0 })
   const load = useCallback(async (): Promise<void> => {
     const scope = reads.current
@@ -215,11 +216,7 @@ export function SyncSettings({ focus, legacy, drive }: { focus?: SyncFocus; lega
   if (gate.kind === 'error') {
     return <SettingsPage host schema={{ state: { kind: 'error', title: t('ssync.loadFailed'), desc: ipcErrorText(gate.error), action: { label: t('ssync.retry'), onClick: () => load() } } }} />
   }
-  // Extend 停用 = 同步到蓬洲云的停了(11-28 用户定);下面原来方式的网盘同步是宿主自己的引擎(Extend 不握手时 H 会交还给它),
-  // 停用时照样在跑,这里得能管它 —— 不做成只读
-  // 用不带「开关在蓬洲云 › 同步」那句的那份(drive):Extend 停用时蓬洲云不在,那个按钮是死路(台架 probe-states off 截图看出来的)
-  if (gate.kind === 'off') return <div className="ssync-page" data-ssync-mode="off"><ExtendOffNotice />{drive ?? legacy}</div>
-  // 同步记录读不出来:引擎已经停下;这时不给旧界面的写入口(读失败 ≠ 空,Codex P1-7),只说清楚 + 重试
+  // 同步记录读不出来:引擎已经停下(停旧时也先说这个,只读保护 + 刷新优先于停旧说明);这时不给旧界面的写入口(读失败 ≠ 空,Codex P1-7),只说清楚 + 重试
   if (gate.kind === 'compat' && gate.reason === 'state-unreadable') {
     return (
       <div className="ssync-page" data-ssync-mode="compat" data-compat-reason="state-unreadable">
@@ -230,6 +227,23 @@ export function SyncSettings({ focus, legacy, drive }: { focus?: SyncFocus; lega
       </div>
     )
   }
+  // Extend 报旧同步已停(legacyStop):蓬洲云这一节只剩停旧说明,不给旧规则的操作(legacy 整页里的迁移 / 选目录 / 接回都不画);
+  // 宿主自己管的网盘(drive)照旧。完整模式是新同步在管,不受影响
+  if (legacyStop && (gate.kind === 'off' || gate.kind === 'compat')) {
+    return (
+      <div className="ssync-page" data-ssync-mode={gate.kind} data-ssync-legacy-stop={legacyStop.noticeId}>
+        {gate.kind === 'off' && <ExtendOffNotice />}
+        <div className="ssync-off" role="status" data-ssync-legacy-stop-notice="">
+          <b>{t('ssync.legacy.disabled.title')}</b><p>{t('ssync.legacy.disabled.desc')}</p>
+        </div>
+        {drive ?? null}
+      </div>
+    )
+  }
+  // Extend 停用 = 同步到蓬洲云的停了(11-28 用户定);下面原来方式的网盘同步是宿主自己的引擎(Extend 不握手时 H 会交还给它),
+  // 停用时照样在跑,这里得能管它 —— 不做成只读
+  // 用不带「开关在蓬洲云 › 同步」那句的那份(drive):Extend 停用时蓬洲云不在,那个按钮是死路(台架 probe-states off 截图看出来的)
+  if (gate.kind === 'off') return <div className="ssync-page" data-ssync-mode="off"><ExtendOffNotice />{drive ?? legacy}</div>
   if (gate.kind === 'compat') {
     return <div className="ssync-page" data-ssync-mode="compat" data-compat-reason={gate.reason ?? 'channel-missing'}>{legacy}</div>
   }
