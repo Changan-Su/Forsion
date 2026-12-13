@@ -248,6 +248,75 @@ describe('legacyCutoverHost', () => {
   })
 })
 
+// ---- Extend verifyExit, copied line-for-line (no cross-repo import) ----
+// Source: Forsion-Extend src/desktop/sync/cutoverArchive.ts @ 568ed23, verifyExit lines 43–56 and the recover()
+// authorize closure lines 198–202; `check` = requireCutover from src/desktop/sync/cutoverStore.ts lines 118–120.
+// Only the record fields verifyExit reads are modelled.
+type ExtendRecord = { txId: string; accountHash: string; deviceId: string; accountEpoch: string
+  outcome: 'binding' | 'history-only' | 'off' | 'undecided'; origin: { owned: boolean } }
+function check(ok: unknown): asserts ok {
+  if (!ok) throw Error('cutover_state_mismatch')
+}
+function verifyExit(r: ExtendRecord, proof: Omit<import('./legacyCutoverHost').ExitProof, 'current'>) {
+  check(Number.isSafeInteger(proof.hostRevision) && proof.hostRevision >= 0)
+  check(proof.txId === r.txId && proof.accountHash === r.accountHash && proof.deviceId === r.deviceId
+    && proof.accountEpoch === r.accountEpoch && proof.writersStopped === true && /^[a-f0-9]{64}$/.test(proof.receiptHash))
+  const o = proof.ownership
+  if (r.outcome === 'off') {
+    check(o === (r.origin.owned ? 'release-settled' : 'unclaimed'))
+    return
+  }
+  check(typeof o === 'object' && o.drained === true && o.owner === 'content' && o.masksPreserved === true
+    && o.disk.human === 'content' && o.disk.mirror === 'off' && Number.isSafeInteger(o.committedGeneration)
+    && o.committedGeneration >= 0 && o.disk.humanGeneration === o.committedGeneration)
+}
+/** recover(): pin a structuredClone of the issued fields, verifyExit, then authorize against current(). */
+function extendAccepts(r: ExtendRecord, exit: import('./legacyCutoverHost').ExitProof) {
+  const { current, ...issued } = exit
+  const proof = structuredClone(issued)
+  const authorize = () => {
+    const live = current.call(exit)
+    check(live && live.hostRevision === proof.hostRevision && live.receiptHash === proof.receiptHash
+      && live.txId === proof.txId && live.deviceId === proof.deviceId && live.accountHash === proof.accountHash
+      && live.accountEpoch === proof.accountEpoch)
+  }
+  verifyExit(r, proof)
+  authorize()
+}
+
+describe('exitProof against Extend verifyExit (copied)', () => {
+  const rec = (outcome: ExtendRecord['outcome'], owned: boolean): ExtendRecord => ({ txId: TX, ...ID, outcome, origin: { owned } })
+
+  it('committed proof passes for binding / history-only; a broken field or a moved host fails', async () => {
+    const { host } = await drained()
+    await host.commit(TX)
+    const proof = await host.exitProof(TX)
+    expect(() => extendAccepts(rec('binding', true), proof)).not.toThrow()
+    expect(() => extendAccepts(rec('history-only', true), proof)).not.toThrow()
+
+    const o = proof.ownership as Exclude<typeof proof.ownership, string>
+    const bad = (patch: Partial<typeof proof>) => ({ ...proof, ...patch })
+    expect(() => extendAccepts(rec('binding', true), bad({ ownership: { ...o, disk: { ...o.disk, humanGeneration: o.committedGeneration + 1 } } })))
+      .toThrow('cutover_state_mismatch')
+    expect(() => extendAccepts(rec('binding', true), bad({ receiptHash: proof.receiptHash.toUpperCase() }))).toThrow('cutover_state_mismatch')
+    expect(() => extendAccepts({ ...rec('binding', true), accountEpoch: '88888888-2222-4333-8444-555555555555' }, proof)).toThrow('cutover_state_mismatch')
+    // Extend 'off' wants unclaimed / release-settled, never a committed claim.
+    expect(() => extendAccepts(rec('off', true), proof)).toThrow('cutover_state_mismatch')
+    // authorize() fails once current() goes null (any config publish moves the host).
+    await s.writeConfig({ lastPage: 'q.md' }, A)
+    expect(() => extendAccepts(rec('binding', true), proof)).toThrow('cutover_state_mismatch')
+  })
+
+  it('unclaimed proof passes only for Extend off + origin not owned', async () => {
+    const host = h.createLegacyCutoverHost({ call: fakeTangu([{}]).call })
+    await host.reserve(TX, A, input())
+    const proof = await host.exitProof(TX)
+    expect(() => extendAccepts(rec('off', false), proof)).not.toThrow()
+    expect(() => extendAccepts(rec('off', true), proof)).toThrow('cutover_state_mismatch') // needs release-settled (not produced by G1)
+    expect(() => extendAccepts(rec('binding', false), proof)).toThrow('cutover_state_mismatch')
+  })
+})
+
 describe('commitLegacyCutoverOwnership', () => {
   it('CAS on expectedGeneration and refuses another txId', async () => {
     await expect(s.commitLegacyCutoverOwnership(A, TX, { expectedGeneration: 3, entryRoots: [rootA] })).rejects.toThrow('generation_conflict')
