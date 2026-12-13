@@ -96,6 +96,8 @@ import { HUMAN_CAL } from '../store/humanCalendarIo'
 import { createDatabasesApi, createNoteTasksApi, pluginDatabasePath } from './pluginData'
 import { loadSyncedPluginData, notePluginDataEdit, notePluginDataUnverifiedWrite, pluginDataSyncOn, pluginSyncSnapshot, pushPluginData, type LocalData } from './pluginDataSync'
 import { isJsonText, isPluginDataUnreadable, PluginDataUnreadableError, readLocalPluginData } from './pluginLocalData'
+import { attachHost, withHost } from './hostContext'
+import { closeHost, dataFor, openHost, sourceFor } from './hostRuntime'
 import { createPluginStorage } from './pluginStorageCtx'
 import { createCalendarApi } from './pluginCalendar'
 import { createCalendarEventsApi } from './pluginCalendarEvents'
@@ -1154,31 +1156,21 @@ function toPlugin(src: ExternalPluginSource): AmadeusPlugin {
     // 开发副本与已安装插件同一套(过期判定看这一次激活的那本账还活不活)。
     setup: (ctx) => {
       if (src === packagedXuan) return activateXuan(src, 1)
-      // 已安装插件:求值路径与从前**逐字相同**(一个形参、一个实参)。开发态那条多带一个 console ——
-      // new Function 的栈帧是 <anonymous>,不在求值时把按插件记账的 console 塞进作用域,
-      // 事后没有任何办法把一行输出归到是哪个插件说的(window.onerror 也归不了)。
-      // 例外只有 agent 自建 Space(src.agent):末尾打一行 sourceURL,栈帧才认得出是它 —— 挂载之后在异步回调 / 事件处理里
-      // 抛的错(宿主的 try/catch 与 mount 的 Promise 都罩不住)才能回写给 agent(09-27 live:选择器拿到 null,数据卡全空,
-      // 报错只进控制台,Muse 一无所知)。
+      // Retain the original arity and dev console. Reuse the existing fault-attribution URLs.
+      const scope = liveScopes.get(src.id)
       if (!src.dev) {
-        let code = src.code
-        let url: string | null = null
-        // 声明了 internals 的插件(2026-11-16+)同理打 sourceURL:没接住的错按栈认到它当前这一版头上,熔断用(pluginInternals.ts)。
-        // 其余已安装插件的求值路径仍与从前逐字相同。开发副本(下面 src.dev 那条)照样拿到 ctx.internals 但**有意不熔断**:
-        // 作者正对着它调,错进沙箱的控制台;调到一半被宿主停掉反而碍事(Codex 11-16 指出,定为有意,手册写明)。
+        let url: string | undefined
         const internals = !src.agent && !!src.capabilities?.includes('internals') && internalsAvailable()
         if (src.agent) {
           const n = (agentLoads.get(src.id) ?? 0) + 1
           url = `forsion-agent-space/${src.id}/${n}/main.js`
           agentLoads.set(src.id, n)
-          code = `${src.code}\n//# sourceURL=${url}`
         } else if (internals) {
           url = nextInternalsSourceUrl(src.id)
-          code = `${src.code}\n//# sourceURL=${url}`
         }
-        const fn = new Function('ctx', code) as (c: PluginContext) => ReturnType<AmadeusPlugin['setup']>
+        const fn = new Function('ctx', sourceFor(scope, src.code, url)) as (c: PluginContext) => ReturnType<AmadeusPlugin['setup']>
         const d = fn(src.id === XUAN_ID && src.preinstalled
-          ? Object.assign({}, ctx, { xuan: { activate: (api: number) => activateXuan(src, api) } })
+          ? withHost(Object.assign({}, ctx, { xuan: { activate: (api: number) => activateXuan(src, api) } }), ctx.host)
           : ctx)
         // 跑成功了才算「正在运行的那一版」:同步 setup 抛错 → 由加载失败那条回写负责,它残留的定时器不再另报(Codex 09-27 三轮)
         if (url) {
@@ -1187,7 +1179,7 @@ function toPlugin(src: ExternalPluginSource): AmadeusPlugin {
         }
         return d
       }
-      const fn = new Function('ctx', 'console', src.code) as (c: PluginContext, console: Console) => ReturnType<AmadeusPlugin['setup']>
+      const fn = new Function('ctx', 'console', sourceFor(scope, src.code)) as (c: PluginContext, console: Console) => ReturnType<AmadeusPlugin['setup']>
       return fn(ctx, devConsoleFor(src.id))
     },
   }
@@ -1701,10 +1693,14 @@ export const usePluginStore = create<PluginState>((set, get) => {
     // 旧代码持有的引用从此是哑的 —— 然后才逐条撤别的副作用。
     const { api: appApi, revokeSurface } = makeAppApi(pluginId, () => get().plugins.find((p) => p.id === pluginId)?.name || pluginId)
     const scope = createEffectScope(pluginId, () => {
+      closeHost(scope)
       lastGesture.delete(pluginId) // 旧实例上的点击不许授权重载后的新实例(Codex 09-27)
       revokeSurface()
     })
     liveScopes.set(pluginId, scope)
+    const owner = get().plugins.find(p => p.id === pluginId)!
+    openHost(scope, owner.version, !!owner.dev)
+    const local = dataFor(amadeus, scope)
     // ctx 级活性闸(ctx.app 的 alive 管不到 ctx.tangu / ctx.desk):吊销后 startChat 不再开对话、
     // registerCompanion 不再挂新伴随面、旧 handle 变哑。语言 / 模型 / 账号订阅、仪表盘 / 原生表 / 宿主 UI 挂载、
     // 字体、伴随面……插件自己能撤,但**最终责任人是宿主**:全记在 scope 上,关账统一撤(codex 评审 2026-08-14 起的纪律)。
@@ -2106,11 +2102,13 @@ export const usePluginStore = create<PluginState>((set, get) => {
     let lastLoadUnreadable = false
     const localData: LocalData | null = amadeus?.readPluginData && amadeus?.writePluginData
       ? {
-          read: () => readLocalPluginData(pluginId, () => amadeus.readPluginData!(pluginId)),
+          read: () => readLocalPluginData(pluginId, () => local.readPluginData!(pluginId)),
+          // Only the upload queue gets this read, bound to this plugin's local file.
+          readForPush: () => readLocalPluginData(pluginId, () => dataFor(amadeus).readPluginData!(pluginId)),
           // 同步拉下来的云端那份不是合法 JSON(老版本可能把读坏的本机文件推上去过)→ 不写,本机这份不被它盖掉
           write: (text, opts) => !isJsonText(text)
             ? Promise.reject(new Error(`Refusing to store non-JSON data for plugin "${pluginId}"`))
-            : opts?.backup ? amadeus.writePluginData!(pluginId, text, { backup: true }) : amadeus.writePluginData!(pluginId, text),
+            : opts?.backup ? local.writePluginData!(pluginId, text, { backup: true }) : local.writePluginData!(pluginId, text),
         }
       : null
     const hostAccount = hostTangu()?.account ?? desktopAccount(hostTangu())
@@ -2592,7 +2590,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
     // manifest `syncData: true` 的插件:本地优先,云端在旁边对账(pluginDataSync.ts),本机读不出来时不拉云端盖它。
     loadData: async () => {
       if (!amadeus?.readPluginData) return null
-      const readLocal = () => readLocalPluginData(pluginId, () => amadeus.readPluginData!(pluginId))
+      const readLocal = () => readLocalPluginData(pluginId, () => local.readPluginData!(pluginId))
       let raw: string | null
       try {
         raw = pluginDataSyncOn(get().plugins.find((p) => p.id === pluginId)) && localData
@@ -2618,7 +2616,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
       // 先记这次编辑、再写本机(拉取落盘前核对代号);声明了 syncData 就记,同步关着也记 —— 重新打开时认得出本机更新
       const undoEdit = p?.syncData ? (unverified ? notePluginDataUnverifiedWrite(pluginId) : notePluginDataEdit(pluginId)) : undefined
       try {
-        await amadeus.writePluginData(pluginId, text)
+        await local.writePluginData!(pluginId, text)
       } catch (e) {
         undoEdit?.() // 没写成:撤掉这次记下的记号,放回原来的
         throw e
@@ -2630,7 +2628,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
     ...(amadeus?.pluginStorage ? { storage: createPluginStorage({
       pluginId,
       alive: ctxAlive,
-      call: (req) => amadeus.pluginStorage!(req),
+      call: (req) => local.pluginStorage!(req),
       url: amadeus.pluginStorageUrl ? (id, rel) => amadeus.pluginStorageUrl!(id, rel) : undefined,
       vaultRoot: () => usePageStore.getState().vaultRoot,
       hostExec: () => readTangu()?.hostExecution?.() ?? hostTangu()?.executionCapabilities?.host ?? false, // 同 ctx.app.hostPath
@@ -3666,7 +3664,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
         return DEAD_HANDLE
       }
     }
-    return ctx
+    return attachHost(ctx)
   }
 
   /** 拆一个插件(不碰偏好):先跑它自己的 disposer(此时 ctx 还活着,收尾要用),再关账 —— 判死、杀 facade、

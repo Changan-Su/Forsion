@@ -661,6 +661,40 @@ const { usePageStore } = await ctx.internals.raw.import('host:desktop/frontend/s
 
 检查：`node check-plugin.mjs <插件目录>` 会报出没声明就用、只声明第二级、直接摸 React 内部结构这几种问题，并列出第二级取用的模块。
 
+## 从 `ctx.host` 访问宿主
+
+在 `setup(ctx)` 里，`ctx.host` 指向 Forsion，拓展的 `ctx.base` 指向它所拓展的原插件。两者按相同的五类能力组织，具体方法随对象而变。原有写法继续可用。比如 `ctx.host.commands.registerCommand === ctx.registerCommand`，只需注册一次。
+
+| 宿主入口 | 常用成员 | 拓展与原插件交互时 |
+| --- | --- | --- |
+| `ctx.host.commands` | `registerCommand`、`runCommand`、模板与新笔记处理器 | `ctx.base.commands` |
+| `ctx.host.signals` | `subscribeLocale`、`onVaultEvent`、`subscribePage`、`subscribeMotion` | `ctx.base.on` |
+| `ctx.host.data` | `loadData`、`saveData`、`storage`、`app`、网络、密钥与账号 | `ctx.base.data.read()`、`ctx.base.storage` |
+| `ctx.host.ui` | `registerView`、`mountChatBox`、`widgets` | `ctx.base.view(id)`、`ctx.base.style` |
+| `ctx.host.menu` | `contextMenu`、`spaceContextMenu`、`registerFileCreator` | `ctx.base.menu(match).add` |
+
+`ctx.host.ui.surface === ctx.ui`，各个挂载方法也与原方法相同。五个分组只读、浅冻结。原有命令执行限制、权限和释放职责都保留。只在视图挂载时创建控件，卸载时释放它们，并在停用时退订。
+
+```js
+const commands = ctx.host?.commands ?? ctx
+const signals = ctx.host?.signals ?? ctx
+const storage = ctx.host?.data.storage ?? ctx.storage
+const refresh = () => console.log(signals.getLocale?.(), Boolean(storage))
+const remove = commands.registerCommand({ id: 'refresh', title: 'Refresh', run: refresh })
+const unsubscribe = signals.subscribeLocale?.(() => refresh())
+return () => { unsubscribe?.(); remove() }
+```
+
+小份设置用 `ctx.host.data.loadData` 和 `ctx.host.data.saveData`，插件私有文件用 `storage`，用户要在智库里直接打开的文件放在 `ctx.host.data.app.workFolder()` 下。先探测成员是否存在，兼容旧宿主。读取失败时保留原件和未知状态，不用默认值写回。写入报错后不要换一种写法重试。
+
+**迁移直接调用。** 请把指定自身 ID 读写数据的全局桥调用换成以上成员。需要读原插件时，用拓展的只读接口，替换直接 `peekPluginData` 或按其他 ID 访问存储的写法。适配拓展用 `ctx.bases[packageId]`，两边分别遵守读取授权。由用户在设置中选择授权，插件不要直接写 `addonDataAccess`。拓展的 `ctx.host.data.account` 也没有 `request`。
+
+桌面端在激活插件时签发身份，无需插件自报。停用或重载会撤销本次身份，下次从新的 `ctx` 取用。如果身份签发失败，`ctx.host` 仍然可用，功能照常。本次激活的请求会走旧接口，即使通过 `ctx` 调用，也可能出现在旧接口调用记录中。
+
+插件仍共享脚本环境。网页和手机有同样的分组，按平台提供成员，不签发桌面身份。`hostApi` 仅预留，当前不生效，清单仍按原有 `apiVersion` 规则填写。
+
+**开发提示。** 桌面端在本机按实例记录上述旧接口的调用尝试，原有放行和拒绝条件不变。开发者模式或开发副本的插件详情页会按操作显示次数。次数包含失败的尝试，调用栈只能推断来源。来源未知的记录只进开发日志汇总，不归给目标插件。记录不含数据内容、路径、栈原文或授权值。
+
 ## 插件拓展：给装好的插件加功能（`extends` 与 `ctx.base`，2026-12-05 起，测试性）
 
 拓展是叠在另一个已装插件（原插件）上的普通插件：不改原插件的一个文件，原插件照常更新，拓展跟着它起停。想给别人的插件加一个按钮、在它的动作后面接一步、把它的数据导出去，用拓展，不用复制一份原插件来改。

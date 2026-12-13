@@ -2520,7 +2520,33 @@ export interface PluginStorage {
   hostPath?(path?: string): Promise<string | null>
 }
 
+type HostKeys = typeof import('./hostContext').hostMembers
+type HostGroup<K extends keyof HostKeys> = Readonly<Pick<PluginContext, HostKeys[K][number]>>
+type HostSurface = NonNullable<PluginContext['ui']>
+
+/** The same functions and objects as the final context, grouped by purpose.
+ * Groups are shallowly frozen. Availability and permissions follow the original members. */
+export interface PluginHost {
+  /** Register commands and processors, or run a command where supported. */
+  readonly commands: HostGroup<'commands'> & Readonly<Pick<PluginAppApi, 'runCommand'>>
+  /** Subscribe to host changes and publish plugin events. */
+  readonly signals: HostGroup<'signals'> & Readonly<Pick<PluginAppApi, typeof import('./hostContext').appSignals[number]>>
+  /** Access this plugin's data and services. Add-ons receive an account without request. */
+  readonly data: Omit<HostGroup<'data'>, 'account'> & {
+    readonly account?: Omit<PluginAccount, 'request'> & { readonly request?: PluginAccount['request'] }
+  }
+  /** Register views and mount UI. The original UI object is available as surface. */
+  readonly ui: HostGroup<'ui'> & Readonly<Partial<HostSurface>> & { readonly surface?: HostSurface }
+  /** Contribute menu items and open menus with their original overloads. */
+  readonly menu: HostGroup<'menu'> & {
+    readonly contextMenu?: HostSurface['contextMenu']
+    readonly spaceContextMenu?: NonNullable<PluginContext['spaces']>['contextMenu']
+  }
+}
+
 export interface PluginContext {
+  /** Non-enumerable host capabilities for this activation. Older hosts omit this member. */
+  readonly host?: PluginHost
   /** Explicit read-only Agent fields; never export a raw settings blob. Revoked on disable/reload. */
   registerAgentSettings?(def: import('../../../../../tangu-agent/src/contracts/agentSettings').AgentSettingsContribution): void
   /** Replace the read-only note surface (API v1). The host retains document ownership, saving and undo.

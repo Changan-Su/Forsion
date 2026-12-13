@@ -1,3 +1,4 @@
+import { dataFor, legacyNotice, useHostUsage } from '../amadeus/plugins/hostRuntime'
 import { isCorePlugin } from '../../../shared/corePlugins'
 import { CorePluginUpdates, EngineVersionHint } from './CorePluginUpdates'
 import { APP_VERSION } from '../changelog'
@@ -319,16 +320,25 @@ const RunBadge: React.FC<{ p: AmadeusPlugin }> = ({ p }) => {
 
 /** 只有本机托管引擎才放行的接口:外部引擎模式下给带引擎半身的插件注明一句,另列这个插件被宿主拒掉的请求(hostDenials.ts)。
  *  拒绝的记录各窗口共用(设置是独立浮窗,插件多半跑在主窗)。请求后来成功了记录自己会撤掉。 */
-const HostAccess: React.FC<{ p: AmadeusPlugin }> = ({ p }) => {
+export const HostAccess: React.FC<{ p: AmadeusPlugin }> = ({ p }) => {
   const { t } = useI18n()
   useApp((s) => s.desktopConfig?.mode) // 切引擎模式时重算下面的判定
   const refused = liveHostDenials(useHostDenials((s) => s.byPlugin[p.id]))
   const external = !!p.bundle?.enginePlugins?.length && readTangu()?.hostExecutionBlock?.() === 'external-engine'
-  if (!external && !refused.length) return null
+  const legacy = useHostUsage(s => s.rows.get(p.id))
+  let visible = !!p.dev
+  try { visible ||= localStorage.getItem('forsion_tangu_dev_mode') === '1' } catch { /* unavailable */ }
+  const notices = visible ? legacy : undefined
+  if (!external && !refused.length && !notices?.length) return null
   const card = { display: 'flex', flexDirection: 'column', gap: 4, fontSize: 'var(--ui-font-meta, 12px)' } as const
   return (
     <div data-plugin-host-access style={{ display: 'contents' }}>
       {external && <div className="plugin-card" data-plugin-engine-needs-managed style={{ ...card, color: 'var(--warn, #b8860b)' }}>{t('settings.amadeusPlugins.engineNeedsManaged')}</div>}
+      {!!notices?.length && (
+        <div className="plugin-card" style={card} data-plugin-host-legacy>
+          {notices.map(row => <div key={row.operation} data-host-operation={row.operation}>{legacyNotice(row)}</div>)}
+        </div>
+      )}
       {refused.length > 0 && (
         <>
           <div className="hint">{t('settings.amadeusPlugins.hostRefusedTitle')}</div>
@@ -892,7 +902,7 @@ function useStorageUsage(pluginId: string): [PluginStorageUsage | null, (u: Plug
   useEffect(() => {
     let live = true
     if (!amadeus?.pluginStorage || window.tangu?.unitPage) return
-    void amadeus.pluginStorage({ id: pluginId, op: 'usage' })
+    void dataFor(amadeus).pluginStorage!({ id: pluginId, op: 'usage' })
       .then((u) => { if (live) setUsage(u as PluginStorageUsage) })
       .catch(() => { if (live) setUsage(null) })
     return () => { live = false }
@@ -924,7 +934,7 @@ const PluginDataSection: React.FC<{ p: AmadeusPlugin; usage: PluginStorageUsage 
   const revealLabel = t(IS_MAC ? 'settings.amadeusPlugins.superseded.reveal' : 'settings.amadeusPlugins.superseded.revealWin')
   const clearCache = (): void => {
     setBusy(true)
-    void amadeus.pluginStorage!({ id: p.id, op: 'clearCache' })
+    void dataFor(amadeus).pluginStorage!({ id: p.id, op: 'clearCache' })
       .then((u) => { setUsage(u as PluginStorageUsage); panelToast(t('settings.amadeusPlugins.data.cleared', { name: pluginDisplayName(p, locale) })) })
       .catch((e) => panelToast(ipcErrorText(e), true))
       .finally(() => setBusy(false))
@@ -946,7 +956,7 @@ const PluginDataSection: React.FC<{ p: AmadeusPlugin; usage: PluginStorageUsage 
           t('settings.amadeusPlugins.data.title', { size: fmtBytes(usage!.bytes) }),
           t(mobile ? 'settings.amadeusPlugins.data.subMobile' : 'settings.amadeusPlugins.data.sub'),
           <>
-            {canReveal && <button className="btn ghost sm" data-plugin-data-reveal onClick={() => void amadeus.pluginStorage!({ id: p.id, op: 'reveal' }).catch(() => {})}>{revealLabel}</button>}
+            {canReveal && <button className="btn ghost sm" data-plugin-data-reveal onClick={() => void dataFor(amadeus).pluginStorage!({ id: p.id, op: 'reveal' }).catch(() => {})}>{revealLabel}</button>}
             {!mobile && usage!.cacheBytes > 0 && <button className="btn ghost sm" data-plugin-data-clear disabled={busy} onClick={clearCache}>{t('settings.amadeusPlugins.data.clearCache', { size: fmtBytes(usage!.cacheBytes) })}</button>}
           </>,
           { 'data-plugin-data-row': 'storage' },

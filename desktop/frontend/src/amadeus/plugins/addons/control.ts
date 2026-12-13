@@ -74,6 +74,7 @@
  * ⚠️ 开关关着:这里一个 key 不写、一个监听不挂。pluginStore 只在创建时 `attachAddonStoreHost` 存一个引用,
  * 真正订阅要等开关开着时第一次走到 host.ts 的入口(`startAddonControl`);设置页的组件开关关着时不挂载订阅的那一层。
  */
+import { dataFor } from '../hostRuntime'
 import { nanoid } from 'nanoid'
 import { pluginDependencyIndex } from '../../../../../shared/pluginAliases'
 import { amadeus } from '../../api'
@@ -1493,7 +1494,7 @@ function probeData(snap: ReturnType<AddonStoreHost['snapshot']>, settledBases: r
       if (probedAt.get(pk) === `${base.id}@${base.version}`) continue
       if (choicesPending(a)) continue // 用户的读数据选择还没读到:这一轮不探(读到后体检再探)
       if (baseSealed(base) || !addonBaseDataAllowed(a, snap.plugins, addonExtendsEntryFor(a, base.id, snap.plugins)?.id ?? base.packageId ?? base.id)) continue
-      const bridge = amadeus?.peekPluginData
+      const bridge = dataFor(amadeus)?.peekPluginData
       if (!bridge) continue
       probedAt.set(pk, `${base.id}@${base.version}`)
       probing.add(pk)

@@ -33,6 +33,7 @@
  *
  * 测试:data.test.ts。
  */
+import { dataFor } from '../hostRuntime'
 import { amadeus } from '../../api'
 import { windowKind } from '../../../windowKind'
 import { readLocalPluginData } from '../pluginLocalData'
@@ -342,6 +343,7 @@ export function createDataMembers(env: AddonFacadeEnv): AddonDataMembers {
   /** 数据格式的基线 / 放行、读过的字段记在哪把 key 上(适配拓展按原插件分开,context.ts 给)。 */
   const rid = env.recordKey ?? env.addonId
   const disposed = (): AddonDataError => new AddonDataError('disposed', 'The add-on was turned off')
+  const settled = <T>(v: T): T => { if (!alive()) throw disposed(); return v }
   // 每种读一条挂接(同一处读多少次都只一条;被宿主停了的这一处就不给读)
   const hooks = new Map<string, AddonHookRecord>()
   const touch = (name: string): void => {
@@ -358,7 +360,8 @@ export function createDataMembers(env: AddonFacadeEnv): AddonDataMembers {
   const privateRead = async (what: string): Promise<AmadeusPlugin> => {
     if (!alive()) throw disposed()
     await loadAddonDataChoices() // 用户的选择先读到(还没读到 = 没表态,会把刚启动时的第一次读错拒掉)
-    const plugins = await pluginCatalog()
+    if (!alive()) throw disposed()
+    const plugins = settled(await pluginCatalog())
     const base = plugins.find((p) => p.id === env.base.id)
     if (!base) throw new AddonDataError('base-missing', `The base plugin "${env.base.packageId}" is not installed`)
     if (baseSealed(base)) throw new AddonDataError('sealed', `"${base.packageId ?? base.id}" keeps credentials in its ${what}; add-ons can't read it`)
@@ -371,12 +374,11 @@ export function createDataMembers(env: AddonFacadeEnv): AddonDataMembers {
     touch(what)
     return base
   }
-  const settled = <T>(v: T): T => { if (!alive()) throw disposed(); return v }
 
   const storageCall = async <T>(op: 'readText' | 'list', path: string, allowRoot: boolean): Promise<T> => {
     const rel = normalizeStoragePath(path, { allowRoot, appLayer: true }) // 不合法的路径当场拒(和 ctx.storage 同一条规则)
-    const base = await privateRead('storage')
-    const bridge = amadeus?.pluginStorage
+    const base = settled(await privateRead('storage'))
+    const bridge = dataFor(amadeus, env.scope)?.pluginStorage
     if (!bridge) throw new AddonDataError('unavailable', 'Plugin storage is not available on this host')
     let out: T
     try { out = await bridge.call(amadeus, { id: base.id, op, path: rel, addon: env.addonId } as never) as T } catch (e) { throw mainDenial(e, base.packageId ?? base.id) ?? e }
@@ -399,8 +401,8 @@ export function createDataMembers(env: AddonFacadeEnv): AddonDataMembers {
     },
     data: {
       async read<T>(): Promise<T | null> {
-        const base = await privateRead('data')
-        const bridge = amadeus?.peekPluginData // 没有只读口的宿主不退回 readPluginData(那条会记账)
+        const base = settled(await privateRead('data'))
+        const bridge = dataFor(amadeus, env.scope)?.peekPluginData // 没有只读口的宿主不退回 readPluginData(那条会记账)
         if (!bridge) throw new AddonDataError('unavailable', 'Plugin data is not available on this host')
         // 只读本机那份(readLocalPluginData:读错误 / 坏 JSON → PluginDataUnreadableError),不碰同步、不记账
         const pausedError = (changed: readonly { path: string }[]): AddonDataError => {

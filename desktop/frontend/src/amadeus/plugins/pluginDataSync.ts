@@ -118,7 +118,12 @@ function remoteIndex(): Promise<Index | null> {
 /** 本机那份。read:没写过 → null;读不出来 → 抛 PluginDataUnreadableError(pluginLocalData.ts),
  *  同步绝不把读不出来当「本机没有」去拉云端盖它,也不把它推上去。
  *  write 的 backup:宿主写之前先把本机现有那份另存(拷不出来就不写、抛出去);拉云端盖 unverified 的本机那份时用。 */
-export interface LocalData { read(): Promise<string | null>; write(text: string, opts?: { backup?: boolean }): Promise<void> }
+export interface LocalData {
+  read(): Promise<string | null>
+  /** Host-owned uploads can outlive the plugin activation that queued them. */
+  readForPush?(): Promise<string | null>
+  write(text: string, opts?: { backup?: boolean }): Promise<void>
+}
 
 const chains = new Map<string, Promise<void>>()
 
@@ -133,7 +138,7 @@ export function pushPluginData(id: string, local: LocalData): Promise<void> {
       // 本机读不出来(坏文件 / 读错误,local.read 抛 PluginDataUnreadableError):不推半截内容、不改状态,dirty 留着。
       // 调用方都是 `void pushPluginData(…)`,这里绝不能 reject。
       let text: string | null
-      try { text = await local.read() } catch { return }
+      try { text = await (local.readForPush ? local.readForPush() : local.read()) } catch { return }
       if (text == null) return
       // 读本机这段时间里插进来一次读失败后的保存(记号是读的时候才打上的):读到的可能就是那份默认值,不推
       if (readState(id).unverified && !st.unverified) return

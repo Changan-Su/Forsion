@@ -1,9 +1,8 @@
 /**
  * Forsion Sandbox 的「开发态记账」(2026-09-21):开发副本(dev 来源)跑起来之后,**它自己说的话**去哪了。
  *
- * 为什么要单开一层:`new Function` 求值出来的代码,栈帧一律是 `<anonymous>` —— window.onerror / 控制台里
- * 看得见报错,却归不到是哪个插件说的;开发者只能在一整片宿主日志里大海捞针。所以开发副本求值时多带一个
- * `console` 形参(见 pluginStore.toPlugin),转发给真 console **一个字不改**,顺手按插件 id 落进环形缓冲。
+ * 只给开发副本注入按插件记账的 console。宿主访问的 sourceURL 用来推断旧接口调用者，
+ * 不改变 console 转发和开发日志归属。
  *
  * 本模块刻意**零依赖**(只要 zustand):pluginStore 写、pluginViews 写、devSandbox 读 —— 三方都指向这里,
  * 谁也不 import 谁,免得绕出一圈 import 环(pluginStore ↔ devSandbox)。
@@ -25,7 +24,7 @@ export type DevLogLevel = DevPluginLog['level']
 const MAX_LOGS = 200
 const MAX_TEXT = 2000
 const MAX_MOUNT_ERRORS = 20
-/** 栈头:最多两帧。`new Function` 的帧名是 <anonymous>,给多了也只是噪音。 */
+/** 栈头最多两帧，避免日志被调用链淹没。 */
 const STACK_HEAD_LINES = 2
 
 export interface DevPluginRecord {

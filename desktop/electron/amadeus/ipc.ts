@@ -1,3 +1,4 @@
+import { pluginHostIdentity } from '../pluginHostIdentity'
 import { contentSyncOwned, contentSyncOwnedStrict, readMaskedAmadeusConfig } from '../contentSyncHost'
 import { onQuitProceeding } from '../syncQuitGate'
 import { readExternalPdf, writeExternalPdfAnnotations, exportExternalPdfCopy } from './externalPdf'
@@ -1034,7 +1035,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     }
     return out
   }
-  handle(IPC.listPlugins, () => readExternalPlugins({ agents: true, dev: true, addons: true }))
+  handle(IPC.listPlugins, e => pluginHostIdentity.list(e, () => readExternalPlugins({ agents: true, dev: true, addons: true })))
 
   handle(IPC.openPluginsFolder, async (_e, sub?: unknown) => {
     const dir = globalPluginsDir()
@@ -1087,7 +1088,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   // 同一个文件的写排队:两次写挤在同一毫秒时临时文件 / 备份名会撞,后一次要么写坏前一次的临时文件、要么被拒
   const pluginDataWrites = new Map<string, Promise<void>>()
   let pluginDataSeq = 0
-  handle(IPC.pluginDataRead, async (_e, id: string): Promise<string | null> => {
+  handle(IPC.pluginDataRead, pluginHostIdentity.observe(IPC.pluginDataRead, async (_e, id: string): Promise<string | null> => {
     const f = pluginDataFile(id)
     if (!f) return null
     let text: string
@@ -1101,14 +1102,14 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     // 不是合法 JSON(零字节、写到一半、被手改坏):原文照回,由渲染层判成读失败;这里只记下来,写之前先另存原件
     try { JSON.parse(text) } catch { unreadablePluginData.add(f) }
     return text
-  })
+  }))
 
   // 插件拓展读原插件那份(addons/data.ts,2026-12-05):只读快照,**不碰 unreadablePluginData** —— 拓展读到坏文件不该让
   // 原插件下一次保存先另存原件(另存不成那次保存就被拒,原本能成的写变成失败)。坏 JSON 原文照回,由渲染层判成读失败。
   // 只在本机桌面(desktopOnly:不进 /vault/rpc 的派发表,远端调不到),只在「插件拓展」开着时(启动快照)。
   // 那份文件是符号链接的不读(12-05 Codex 终审:别让一份能读的 JSON 指到封存插件那份上)。
   // C3(12-11):带上代哪个拓展读(addonId),主进程自己按用户选择(addon-data-access.json)和封存名单再判一次(addonDataAccess.ts),不信渲染层的结论。
-  handle(IPC.pluginDataPeek, async (_e, id: string, addonId?: unknown): Promise<string | null> => {
+  handle(IPC.pluginDataPeek, pluginHostIdentity.observe(IPC.pluginDataPeek, async (_e, id: string, addonId?: unknown): Promise<string | null> => {
     if (!pluginAddonsEnabled()) throw new Error('Plugin add-ons are turned off')
     const f = pluginDataFile(id)
     if (!f) return null
@@ -1120,11 +1121,11 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
       if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return null
       throw e
     }
-  }, true)
+  }), true)
 
   // opts.backup(渲染层同步拉云端那份、盖「读失败后插件按默认值存下的」本机数据时要):写之前把现有那份另存成
   // <id>.json.replaced-<时间>,读失败之后用户在默认值上做的修改不随这次覆盖消失;拷不出来同样拒写。
-  handle(IPC.pluginDataWrite, async (_e, id: string, text: string, opts?: { backup?: boolean }): Promise<void> => {
+  handle(IPC.pluginDataWrite, pluginHostIdentity.observe(IPC.pluginDataWrite, async (_e, id: string, text: string, opts?: { backup?: boolean }): Promise<void> => {
     const f = pluginDataFile(id)
     if (!f) throw new Error('非法插件 id')
     const backupFirst = opts?.backup === true
@@ -1150,7 +1151,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     const next = (pluginDataWrites.get(f) ?? Promise.resolve()).then(run, run)
     pluginDataWrites.set(f, next)
     try { await next } finally { if (pluginDataWrites.get(f) === next) pluginDataWrites.delete(f) }
-  })
+  }))
 
   // ── 插件数据文件夹(ctx.storage,2026-11-26):<tanguDataDir>/plugin-data/<id>/,与同 ID 引擎插件的 paths.dataDir 同一个。
   // 智库外,不需要打开的库;库那一层(vaults/<库标识>/)按当前库核。实现与纪律见 ./pluginStorage.ts。
@@ -1163,7 +1164,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   })
   // 代拓展读原插件的数据文件夹(addons/data.ts 带 addon;只读 readText / list):主进程同样按用户选择再判一次。不带 addon 的是插件读自己那份,照旧。
   // 代读只给跟应用的那一层(ctx.base.storage 的契约):带 vault 一律拒。只传 id / op / path,由存储宿主再核真实路径。
-  handle(IPC.pluginStorage, async (_e, req: PluginStorageRequest) => {
+  handle(IPC.pluginStorage, pluginHostIdentity.observe(IPC.pluginStorage, async (_e, req: PluginStorageRequest) => {
     if (req && typeof req === 'object' && Object.prototype.hasOwnProperty.call(req, 'addon')) {
       if (!pluginAddonsEnabled()) throw new Error('Plugin add-ons are turned off')
       if (req.op !== 'readText' && req.op !== 'list') throw new Error('addon-data-denied: read-only')
@@ -1172,7 +1173,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
       return pluginStorage.readForAddon(req.id, req.op, req.path)
     }
     return pluginStorage.handle(req)
-  })
+  }))
 
   handle(IPC.revealInFileManager, async (_e, targetPath: string) => {
     // Clamp to the vault, then select the item in the OS file manager. showItemInFolder

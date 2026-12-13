@@ -9,6 +9,7 @@
  *  - 写只经主进程(它读 → 改 → 原子写;读不出原来那份就拒写)。封存的原插件(SEALED_BASES)不存 true。
  * 测试:dataAccess.test.ts。
  */
+import { hostGrant } from '../hostRuntime'
 import { useSyncExternalStore } from 'react'
 import { SEALED_BASES, type AddonDataChoices } from '../../../../../shared/addonDataAccess'
 import { addonsEnabled } from './flag'
@@ -77,7 +78,7 @@ export async function setAddonDataChoices(addonId: string, patch: Record<string,
   const b = bridge()
   if (!b) throw new Error('Saving this choice is not available here')
   if (patch) for (const [base, v] of Object.entries(patch)) if (v === true && SEALED_BASES.has(base)) throw new Error(`"${base}" keeps credentials in its data; add-ons can't read it`)
-  const r = await b.set(addonId, patch)
+  const r = await hostGrant(b)(addonId, patch)
   state = choicesStateOf(r)
   emit()
 }
