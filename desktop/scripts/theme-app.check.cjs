@@ -42,13 +42,14 @@ async function main() {
       { lang: 'lovable', mode: 'light', radius: '12px', name: 'genesis-light' },
       { lang: 'soft', mode: 'light', radius: '14px', name: 'soft-light' },
       { lang: 'soft', mode: 'dark', radius: '14px', name: 'soft-dark' },
+      { lang: 'genesis-2', mode: 'dark', palette: 'genesis2', radius: '12px', name: 'genesis2-dark' },
       { lang: 'genesis-2', mode: 'light', radius: '12px', name: 'genesis2-light' }, // 留在最后:设置页的选项面板跟当前语言走
     ]
     for (const item of cases) {
-      await main.evaluate(({ lang, mode }) => {
+      await main.evaluate(({ lang, mode, palette }) => {
         localStorage.setItem('forsion_theme_lang', lang)
-        localStorage.setItem('forsion_theme_skin', 'coral')
-        localStorage.setItem('forsion_theme_bg', 'teal')
+        localStorage.setItem('forsion_theme_skin', palette || 'coral')
+        localStorage.setItem('forsion_theme_bg', palette || 'teal')
         localStorage.setItem('forsion_theme_pref', mode)
         localStorage.removeItem('forsion_theme_forced_scheme')
       }, item)
@@ -56,6 +57,16 @@ async function main() {
       await skipOnboarding(main)
       await main.waitForFunction((lang) => document.documentElement.dataset.theme === lang, item.lang, { timeout: 20000 })
       await main.locator('.shell').waitFor({ timeout: 20000 })
+      if (item.lang !== 'soft') {
+        const panel = main.locator('.dv-render-overlay[data-lcl-loc="main"][data-lcl-visible="true"]').first()
+        await panel.waitFor({ timeout: 20000 })
+        const card = await panel.evaluate(e => ({
+          inset: getComputedStyle(e).paddingLeft, radius: getComputedStyle(e.firstElementChild).borderRadius,
+          blur: getComputedStyle(document.documentElement).getPropertyValue('--surface-blur').trim(),
+        }))
+        check(item.name + ' rounded inset panel', card.inset === '8px' && card.radius === '16px', card)
+        if (item.lang === 'genesis-2' && process.platform === 'darwin') check(item.name + ' frosted overlays', card.blur.includes('blur('), card)
+      }
       const actual = await main.evaluate(() => {
         const root = document.documentElement
         const shell = document.querySelector('.shell')
