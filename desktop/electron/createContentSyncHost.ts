@@ -2,8 +2,9 @@ import type { CloudHost } from './cloudHost'
 import {
   agentContentHooks, contentSyncOwnedStrict, contentSyncOwnership, contentSyncOwnershipV2, contentSyncRoots,
   CONTENT_MERGE_FAMILIES, CONTENT_SETTINGS_PARTITION, mergeSyncContent, MIRROR_RETIRE, recoverHumanRows,
-  withContentWriteLock, type ContentSyncOwnershipHost,
+  tanguEngineCaller, withContentWriteLock, type ContentSyncOwnershipHost,
 } from './contentSyncHost'
+import { createLegacyCutoverHost } from './legacyCutoverHost'
 import { gateLegacyContentSync, type LegacyHumanGate } from './legacyHumanGate'
 import { cloudVaultDir } from './amadeus/cloudPaths'
 import {
@@ -24,6 +25,7 @@ interface Host extends ContentSyncOwnershipHost {
 export function createContentSyncHost(host: Host) {
   const { gate, dataDir, accountId } = host
   const agentFiles = agentContentHooks(dataDir(), accountId)
+  const cutover = createLegacyCutoverHost({ call: tanguEngineCaller(host) })
   return {
     ...gateLegacyContentSync(gate, readConfig, cfg =>
       contentSyncRoots(host.workspaceDir(), dataDir(), syncVaultRoot(cfg)), contentSyncOwnership(host)),
@@ -50,5 +52,16 @@ export function createContentSyncHost(host: Host) {
     retireLegacyHuman: o => gate.retire(o),
     withWriteLock: (path, commit) => withContentWriteLock(path, dataDir(), commit),
     trash: host.trash,
+    legacyCutover: {
+      protocol: 1,
+      allowNewTransactions: false,
+      reserve: cutover.reserve.bind(cutover),
+      begin: cutover.begin.bind(cutover),
+      drain: cutover.drain.bind(cutover),
+      commit: cutover.commit.bind(cutover),
+      read: cutover.read.bind(cutover),
+      exitProof: cutover.exitProof.bind(cutover),
+      revision: cutover.revision.bind(cutover),
+    },
   } satisfies NonNullable<CloudHost['contentSync']>
 }

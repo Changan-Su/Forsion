@@ -20,6 +20,7 @@ import { defaultSyncOwnership } from './amadeus/cloudSeam'
 import { parseSyncShadow,syncShadowVersionOf,humanShadowKeyUsed,type SyncShadowVersion } from '../../tangu-agent/src/contracts/agentSyncShadow'
 import { HUMAN_LIBRARY_MARKER,parseHumanLibraryMarker,serializeHumanLibraryMarker,parseWidgetPurgeIntents,WIDGET_PURGE_INTENTS,type WidgetPurgeIntent } from '../../tangu-agent/src/contracts/humanLibrary'
 import { RETIRED_BUILTIN_AGENT_SLUGS,agentSlugLocalOnly,dropForgottenFacts,mergeAgentSyncContent,isSettingsPath,isWidgetDataPath,mergeTombstoneLists,parseAgentContentPath,parseTombstones,sameTombstones,serializeTombstones,validAgentSyncSlug,MEMORY_TOMBSTONES,type WireTombstone } from '../../tangu-agent/src/contracts/agentSyncRules'
+import type { TanguCaller } from './legacyCutoverHost'
 const mergeText3=(ours:string,base:string,theirs:string)=>mergeText3With(ours,base,theirs,diff3Merge)
 const sha256=(b:Buffer|string)=>createHash('sha256').update(b).digest('hex')
 
@@ -461,6 +462,26 @@ const ownershipView=(o:SyncOwnershipV2,retired=o.mirrorRetired===true):SyncOwner
     ...(typeof o.humanGeneration==='number'?{humanGeneration:o.humanGeneration}:{})})
 const normalizeOwnership=(o:SyncOwnershipV2,retired?:boolean):SyncOwnershipV2=>
   ownershipView({...o,entryRoots:normalizeOwnershipRoots(o.entryRoots)},retired)
+
+/** 12-13 起(旧同步退役交接):legacyCutoverHost 用的本机 Tangu 引擎调用器。和 handoverHuman 同一套拿地址的办法:
+ *  引擎在 ready 就直接用(不重启,重启会带走在途请求);不在才 ensureBackend 一次,仍不 ready 就 reject。
+ *  回 HTTP 状态码 + JSON 体(解析不了 body=null);传输失败 / 超时 reject。 */
+export function tanguEngineCaller(host:Pick<ContentSyncOwnershipHost,'backendStatus'|'ensureBackend'|'engineToken'>):TanguCaller{
+  const up=(s:{state:string;url:string|null})=>s.state==='ready'&&!!s.url
+  return async({method,path,body,timeoutMs})=>{
+    if(!up(host.backendStatus()))await host.ensureBackend()
+    const status=host.backendStatus()
+    if(!up(status))throw Error('Local engine unavailable')
+    const r=await fetch(status.url!.replace(/\/+$/,'')+path,{method,
+      headers:{Authorization:`Bearer ${host.engineToken()}`,'Content-Type':'application/json'},
+      ...(body===undefined?{}:{body:JSON.stringify(body)}),
+      ...(timeoutMs===undefined?{}:{signal:AbortSignal.timeout(timeoutMs)})})
+    const text=await r.text()
+    let parsed:unknown=null
+    try{parsed=text?JSON.parse(text):null}catch{parsed=null}
+    return {status:r.status,body:parsed}
+  }
+}
 
 export function contentSyncOwnershipV2(host:SyncOwnershipHost){
   function assertAccount(identity:string|null|undefined):asserts identity is string{if(!identity||host.accountId()!==identity)throw Error('account_changed')}
