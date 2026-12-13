@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createPluginStorage } from '../frontend/src/amadeus/plugins/pluginStorageCtx'
 import { IPC, type ExternalPluginSource } from '../shared/amadeus/ipc'
 import { attributeCaller, pluginFrames } from '../shared/legacyCaller'
-import { HOST_IPC, grantWrites, storageOperations, type HostUsageSummary } from '../shared/pluginHostChannels'
+import { HOST_IPC, grantWrites, storageOperations, type GrantWrite, type HostUsageSummary } from '../shared/pluginHostChannels'
 import { createHostIdentity } from './pluginHostIdentity'
 import { createHostPreload } from './pluginHostPreload'
 import { createAddonDataAccess, type AddonDataPatch } from './addonDataAccess'
@@ -45,7 +45,8 @@ async function fixture(frames = () => [url], userData = home, probe?: (channel: 
   let last: unknown[] = []
   const invoke = (channel: string, ...wire: unknown[]) => {
     last = wire
-    if (channel === grant) return identity.observeGrant('set', business)(event as unknown as Electron.IpcMainInvokeEvent, ...wire)
+    const op = (Object.keys(grantWrites) as GrantWrite[]).find(key => grantWrites[key].channel === channel)
+    if (op) return identity.observeGrant(op, business)(event as unknown as Electron.IpcMainInvokeEvent, ...wire)
     return identity.observe(channel, business)(event, ...wire)
   }
   const preload = createHostPreload({ sendSync: sync, invoke } as unknown as Electron.IpcRenderer)
@@ -159,6 +160,36 @@ it('unwraps without editing the arguments and excludes host and plugin calls', a
     ['target', 'reader'], ['reader', null], ['reader', {}, { target: true }],
   ])
   expect(f.usage()).toEqual([])
+})
+
+it('preserves grant arguments and records only public attempts with the add-on id, never the account', async () => {
+  const f = await fixture()
+  const writes = [
+    ['confirm', ['account', 'target', {}, false]],
+    ['queueSetting', ['account', 'target', 'base', 1, 'parent', true]],
+    ['annotate', ['account', 'target', 'base', 1, {}]],
+    ['settle', ['account', 'target', 'base', 1, 'done']],
+    ['retire', ['account', 'target', 'base', 1]],
+    ['fill', ['target', {}, {}]],
+    ['unsubscribed', ['account', 'target', null]],
+    ['importLegacy', ['account', []]],
+  ] as const
+  for (const [op, args] of writes) {
+    expect(f.factory.grant(op, ...args)).toBe(f.result)
+    expect(f.business).toHaveBeenLastCalledWith(f.event, ...args)
+    f.business.mockImplementationOnce(() => { throw new Error('denied') })
+    expect(() => f.preload.grant(op, ...args)).toThrow('denied')
+    expect(f.business).toHaveBeenLastCalledWith(f.event, ...args)
+  }
+  await f.identity.flush()
+  const { rows } = JSON.parse(await readFile(join(home, 'plugin-host-usage.v1.json'), 'utf8'))
+  expect(rows).toHaveLength(writes.length)
+  for (const [operation] of writes) {
+    expect(rows).toContainEqual(expect.objectContaining({
+      channel: 'addons:dataAccess:' + operation, operation, count: 1,
+      claimedId: operation === 'importLegacy' ? null : 'target',
+    }))
+  }
 })
 
 it('counts each legacy class once, including refused writes, without blaming the target', async () => {

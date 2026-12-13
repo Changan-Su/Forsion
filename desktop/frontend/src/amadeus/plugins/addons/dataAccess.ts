@@ -9,7 +9,7 @@
  *  - 写只经主进程(它读 → 改 → 原子写;读不出原来那份就拒写)。封存的原插件(SEALED_BASES)不存 true。
  * 测试:dataAccess.test.ts。
  */
-import { hostGrant } from '../hostRuntime'
+import { hostGrant, hostGrantOperations } from '../hostRuntime'
 import { useSyncExternalStore } from 'react'
 import { SEALED_BASES, type AddonDataChoices, type GrantRecords, type GrantGens, type GrantState, type GrantRead } from '../../../../../shared/addonDataAccess'
 import { addonsEnabled } from './flag'
@@ -104,7 +104,7 @@ export async function readGrants(): Promise<GrantState> {
 export function grantBridge() {
   const b = bridge()
   if (!b || !addonsEnabled()) throw new Error('Saving this choice is not available here')
-  return b
+  return hostGrantOperations(b)
 }
 
 export async function writeGrants(operation: Promise<GrantState>): Promise<GrantState> {

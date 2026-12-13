@@ -395,14 +395,14 @@ const api = {
    *  set 的 expect(可选,比较后写):原插件包名 → 此刻应是的值(null = 没设过);主进程同一次写盘里比对,回 AddonDataSetResult(shared/addonDataAccess.ts)。
    *  不带 expect 与以前逐字相同(IPC 也不多带一个参数)。 */
   addonDataAccess: {
-    confirm: (...args: Parameters<GrantOperations['confirm']>) => ipcRenderer.invoke('addons:dataAccess:confirm', ...args),
-    queueSetting: (...args: Parameters<GrantOperations['queueSetting']>) => ipcRenderer.invoke('addons:dataAccess:queueSetting', ...args),
-    annotate: (...args: Parameters<GrantOperations['annotate']>) => ipcRenderer.invoke('addons:dataAccess:annotate', ...args),
-    settle: (...args: Parameters<GrantOperations['settle']>) => ipcRenderer.invoke('addons:dataAccess:settle', ...args),
-    retire: (...args: Parameters<GrantOperations['retire']>) => ipcRenderer.invoke('addons:dataAccess:retire', ...args),
-    fill: (...args: Parameters<GrantOperations['fill']>) => ipcRenderer.invoke('addons:dataAccess:fill', ...args),
-    unsubscribed: (...args: Parameters<GrantOperations['unsubscribed']>) => ipcRenderer.invoke('addons:dataAccess:unsubscribed', ...args),
-    importLegacy: (...args: Parameters<GrantOperations['importLegacy']>) => ipcRenderer.invoke('addons:dataAccess:importLegacy', ...args),
+    confirm: (...args: Parameters<GrantOperations['confirm']>) => hostPreload.grant('confirm', ...args),
+    queueSetting: (...args: Parameters<GrantOperations['queueSetting']>) => hostPreload.grant('queueSetting', ...args),
+    annotate: (...args: Parameters<GrantOperations['annotate']>) => hostPreload.grant('annotate', ...args),
+    settle: (...args: Parameters<GrantOperations['settle']>) => hostPreload.grant('settle', ...args),
+    retire: (...args: Parameters<GrantOperations['retire']>) => hostPreload.grant('retire', ...args),
+    fill: (...args: Parameters<GrantOperations['fill']>) => hostPreload.grant('fill', ...args),
+    unsubscribed: (...args: Parameters<GrantOperations['unsubscribed']>) => hostPreload.grant('unsubscribed', ...args),
+    importLegacy: (...args: Parameters<GrantOperations['importLegacy']>) => hostPreload.grant('importLegacy', ...args),
     digest: (...args: Parameters<GrantOperations['digest']>) => ipcRenderer.invoke('addons:dataAccess:digest', ...args),
     get: (): Promise<unknown> => ipcRenderer.invoke('addons:dataAccess:get'),
     set: hostPreload.set as {
