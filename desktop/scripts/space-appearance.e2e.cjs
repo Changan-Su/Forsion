@@ -25,6 +25,7 @@ async function main() {
   try {
     app = await electron.launch({ args: [`--user-data-dir=${userdata}`, '--lang=zh-CN', ROOT], cwd: ROOT, env: { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: stub.url } })
     const page = await app.firstWindow()
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
     const errors = []
     page.on('pageerror', (e) => errors.push(e.message))
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1280, 850))
@@ -45,13 +46,12 @@ async function main() {
       root: getComputedStyle(document.documentElement).transitionProperty,
       rootDuration: getComputedStyle(document.documentElement).transitionDuration,
       glowDuration: getComputedStyle(document.querySelector('.shell'), '::before').transitionDuration,
-      reduced: matchMedia('(prefers-reduced-motion: reduce)').matches,
       glow: getComputedStyle(document.querySelector('.shell'), '::before').transitionProperty,
     }))
     check('default tint animates on the glow only', (!/all|ambient/.test(layer.root) ||
       layer.rootDuration.split(',').every(v => parseFloat(v) === 0)) &&
       layer.glow.includes('--space-ambient-tint-top') &&
-      layer.glowDuration.split(',').every(v => layer.reduced ? parseFloat(v) === 0 : parseFloat(v) > 0), layer)
+      layer.glowDuration.split(',').every(v => parseFloat(v) > 0), layer)
     await page.screenshot({ path: path.join(shots, 'genesis-light-default.png') })
     const settingsOpened = app.waitForEvent('window')
     await page.keyboard.press('Meta+Comma')
@@ -108,6 +108,7 @@ async function main() {
       const mode = page.locator('[data-id="rb-mode"] button')
       if (!await mode.isVisible()) await page.locator('[data-rb-more="bottom"]').click()
       await mode.click()
+      await page.locator('.rb-more-fly').waitFor({ state: 'hidden' })
     }
     await toggleMode()
     await waitAxes(page, { mode: 'light' })
@@ -157,8 +158,15 @@ async function main() {
     await app.evaluate(({ BrowserWindow }) => { const settings = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('window=floating')); settings?.setSize(620, 760) })
     await settings.screenshot({ path: path.join(shots, 'settings-en-narrow.png') })
     check('narrow settings has no horizontal overflow', await settings.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1))
+    await page.bringToFront()
     await page.emulateMedia({ reducedMotion: 'reduce' })
-    await page.waitForFunction(() => getComputedStyle(document.querySelector('.shell'), '::before').transitionDuration.split(',').every((v) => parseFloat(v) <= 0.00001))
+    // The global reduced-motion guard retains short opacity and color fades.
+    // The sampled custom properties must not interpolate under that guard.
+    await page.waitForFunction(() => {
+      const glow = getComputedStyle(document.querySelector('.shell'), '::before')
+      return matchMedia('(prefers-reduced-motion: reduce)').matches &&
+        (!/all|ambient/.test(glow.transitionProperty) || glow.transitionDuration.split(',').every(v => parseFloat(v) === 0))
+    })
     check('reduced motion disables color interpolation', true)
     // Dark step (2026-10-04, user-reported "panel edges are hard to see"): the tinted chrome must stay darker than the
     // paper. The approved dark surfaces are sidebar #262528 / paper #2a292b; a brighter tint erases every panel edge.
