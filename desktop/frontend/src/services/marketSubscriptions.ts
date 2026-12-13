@@ -24,6 +24,8 @@
  * original baseline, and automatic restore waits for that account's records to clear.
  * A refusal or a decision awaiting review masks a local grant in the same generation.
  */
+import { accountKeyOf } from './addonAccount'
+export { accountKeyOf } from './addonAccount'
 import { compareAppVersions, marketplaceCompatibility } from '../../../shared/marketplace'
 import { addonsEnabled } from '../amadeus/plugins/addons/flag'
 import { addonDataChoicesOf, grantBridge, readGrants, writeGrants } from '../amadeus/plugins/addons/dataAccess'
@@ -658,9 +660,6 @@ export async function replayDataChoices(account: string, only?: readonly string[
 export const unsubscribeAddon = (itemId: string, account?: string): Promise<unknown> =>
   addonsEnabled() ? call(subscriptionPath(itemId), 'DELETE', undefined, account) : call(subscriptionPath(itemId), 'DELETE')
 
-/** Which account a signed-in status belongs to (null = signed out): the key of this device's per-account record. */
-export const accountKeyOf = (st: { loggedIn?: boolean; accountId?: string | null; username?: string | null } | null | undefined): string | null =>
-  st?.loggedIn ? (st.accountId || st.username || null) : null
 export const currentAccount = async (): Promise<string | null> => accountKeyOf(await window.tangu?.authStatus?.().catch(() => null))
 
 /** Whether this account subscribes to an item, from the signed-in detail answer (the Store's own detail read is anonymous,
