@@ -10,7 +10,7 @@
  *
  * core 的 agentLoop 已把 agent 基底系统提示拼进 workingMessages[0],故直连面不会丢系统提示。
  */
-import { sendWithEffort } from './effortWire.js';
+import { sendWithEffort, confirmEffort } from './effortWire.js';
 import type { BuildPayloadOpts, StreamOpts, StreamResult } from '../seams/cloudBrain.js';
 import { learnFromUpstreamError } from '../services/contextWindowStore.js';
 import { LlmError, type AgentModel, type ThinkingLevel, type ToolCall } from '../core/types.js';
@@ -485,5 +485,6 @@ async function runOpenAiCompatStream(opts: StreamOpts, guard: StreamIdleGuard): 
     }
   }
 
+  confirmEffort(response, finishReason, outContent, toolCalls.length);
   return { content: outContent, reasoning, toolCalls, usage, finishReason, ...(!doneFrame && !finishReason ? { streamEndedEarly: true } : {}) };
 }

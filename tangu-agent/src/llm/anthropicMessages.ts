@@ -17,7 +17,7 @@
  *    才不被官方拒 —— 即拿 Claude Code 的身份去消费订阅额度。要用订阅走 `src/engines/`(ACP,直接
  *    跑真的 Claude Code,鉴权是它自己的)。
  */
-import { sendWithEffort } from './effortWire.js';
+import { sendWithEffort, confirmEffort } from './effortWire.js';
 import type { StreamOpts, StreamResult } from '../seams/cloudBrain.js';
 import { LlmError } from '../core/types.js';
 import { withRetryAfter } from './retry.js';
@@ -446,5 +446,6 @@ async function runAnthropicStream(opts: StreamOpts, guard: StreamIdleGuard): Pro
     )
     .filter(Boolean) as any[];
 
+  confirmEffort(response, finishReason, content, toolCalls.length);
   return { content, reasoning, toolCalls, usage, finishReason, ...(!finishReason ? { streamEndedEarly: true } : {}), ...(outputItems.length ? { outputItems } : {}) };
 }

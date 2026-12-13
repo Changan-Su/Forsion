@@ -10,7 +10,7 @@
  *
  * ⚠️ 私有契约,随官方变动易碎。account_id 缺失会 401(登录时从 id_token JWT 解出,见 providerOAuth)。
  */
-import { sendWithEffort } from './effortWire.js';
+import { sendWithEffort, confirmEffort } from './effortWire.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { StreamOpts, StreamResult } from '../seams/cloudBrain.js';
 import { LlmError } from '../core/types.js';
@@ -376,5 +376,6 @@ async function runOpenAiResponsesStream(opts: StreamOpts, guard: StreamIdleGuard
   if (usage.completion_tokens === 0 && content) usage.completion_tokens = Math.ceil(content.length / 4);
 
   const orderedItems = outputItems.sort((a, b) => a.__idx - b.__idx).map((o) => o.item);
+  if (terminal) confirmEffort(response, finishReason, content, toolCalls.length);
   return { content, reasoning, toolCalls, usage, finishReason, ...(!terminal ? { streamEndedEarly: true } : {}), ...(filtered || incomplete || !orderedItems.length ? {} : { outputItems: orderedItems }) };
 }

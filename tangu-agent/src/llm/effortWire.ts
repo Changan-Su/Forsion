@@ -4,6 +4,19 @@ import { createHash } from 'node:crypto';
 
 const ranks = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const entries = new Map<string, { until: number; effort: string }>();
+// A 200 can still carry an SSE error. Only the protocol parser can confirm
+// that a complete, usable reply followed the header. Failed streams fall out
+// of this weak map with their Response.
+const pending = new WeakMap<Response, { key: string; effort: string }>();
+export function confirmEffort(response: Response, finish: string | undefined, text: string, toolCount: number) {
+  const candidate = pending.get(response);
+  if (!candidate) return;
+  pending.delete(response);
+  if ((finish !== 'stop' && finish !== 'tool_calls') || (!text.trim() && !toolCount)) return;
+  if (entries.size >= 512) entries.delete(entries.keys().next().value!);
+  entries.set(candidate.key, { until: Date.now() + 600_000, effort: candidate.effort });
+}
+
 export type EffortWire = {
   protocol: 'chat' | 'responses' | 'messages';
   field: string;
@@ -104,9 +117,6 @@ export async function sendWithEffort(
   void response.body?.cancel().catch(() => {});
   emit(next, 'retry');
   const second = await transmit(next);
-  if (second.ok) {
-    if (entries.size >= 512) entries.delete(entries.keys().next().value!);
-    entries.set(key, { until: Date.now() + 600_000, effort: next });
-  }
+  if (second.ok) pending.set(second, { key, effort: next });
   return second;
 }

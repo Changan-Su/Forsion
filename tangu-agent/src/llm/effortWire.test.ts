@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { sendWithEffort } from './effortWire.js';
+import { sendWithEffort, confirmEffort } from './effortWire.js';
 import { openaiToAnthropicBody } from './anthropicMessages.js';
 import { tuneOpenAiDirectPayload, PROTOCOL_MARK } from './openaiCompat.js';
 import { hostedOptions } from '../services/modelCatalog.js';
@@ -35,7 +35,7 @@ it.each(['chat', 'messages', 'responses'] as const)('retries one explicit reject
     sent.push(value);
     return value === 'high' ? new Response('ok') : new Response('Invalid ' + field + '. Supported values: ["low","high"]', { status: 400 });
   };
-  for (const account of ['one', 'one', 'two']) await sendWithEffort(protocol, 'example', account, body, send);
+  for (const account of ['one', 'one', 'two']) confirmEffort(await sendWithEffort(protocol, 'example', account, body, send), 'stop', 'ok', 0);
   expect(sent).toEqual(['max', 'high', 'high', 'max', 'high']);
   await sendWithEffort(protocol, 'example', 'one', body, send, undefined, true);
   expect(sent.at(-1)).toBe('max');
@@ -79,7 +79,7 @@ it('expires learned values and never caches a failed retry', async () => {
     };
     for (const advance of [0, 0, 599999, 2]) {
       now += advance;
-      await sendWithEffort('chat', 'clock', '', { reasoning_effort: 'max' }, send);
+      confirmEffort(await sendWithEffort('chat', 'clock', '', { reasoning_effort: 'max' }, send), 'stop', 'ok', 0);
     }
     expect(seen).toEqual(['max', 'high', 'max', 'high', 'high', 'max', 'high']);
   } finally { Date.now = realNow; }
@@ -94,4 +94,19 @@ it('reads a common Responses allowed-values error without a param and keeps reje
   });
   expect(reasons).toEqual([body.reasoning, { effort: 'high', summary: 'auto' }]);
   expect(await result.text()).toContain('Unsupported value');
+});
+
+it('does not learn a downgrade on a 200 SSE error, truncated stream, or empty answer', async () => {
+  const sent: string[] = [];
+  const send = async (b: any) => {
+    sent.push(b.reasoning_effort);
+    return b.reasoning_effort === 'max'
+      ? new Response('Invalid reasoning_effort. Supported values: high', { status: 400 })
+      : new Response('data: {"error":{"message":"failed"}}\n\n');
+  };
+  for (const finish of ['error', 'length', 'stop', 'error']) {
+    const res = await sendWithEffort('chat', 'sse', '', { reasoning_effort: 'max' }, send);
+    if (finish !== 'error') confirmEffort(res, finish, finish === 'stop' ? '' : 'partial', 0);
+  }
+  expect(sent).toEqual(['max','high','max','high','max','high','max','high']);
 });
