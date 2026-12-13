@@ -527,7 +527,7 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, sub, store, acc
       if (switchOn) {
         for (const e of plan.entries) {
           if (e.action !== 'install' || !e.card || isContentAddon(e.card)) continue
-          if (e.card.addon?.parents.some(p => dataValue[p.packageId] === false))
+          if (e.card.addon?.parents?.some(p => dataValue[p.packageId] === false))
             requireManualInstall(account, e.addonId)
         }
       }

@@ -311,7 +311,7 @@ const bindingInProgress = (itemId: string) => navigator.locks
 // Serialize the full read/compare/send transaction across windows. In
 // particular a refusal that already matches the server cannot be overtaken
 // by an earlier allow. Never wait for network I/O to revoke local access.
-function withDelivery<T>(itemId: string, work: () => Promise<T>): Promise<T> {
+async function withDelivery<T>(itemId: string, work: () => Promise<T>): Promise<T> {
   return navigator.locks ? navigator.locks.request('addon-grant-delivery:' + itemId, work) : work()
 }
 
