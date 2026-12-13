@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { backgroundAdvisoryFor, pickQuotaAdvisory, quotaAdvisoryFor } from './accountQuota'
+import { backgroundAdvisoryFor, pickQuotaAdvisory, quotaAdvisoryFor, quotaPace, tightestPace } from './accountQuota'
 
 describe('quotaAdvisoryFor', () => {
   it('uses the tighter finite period and exact remaining values', () => {
@@ -60,3 +60,50 @@ describe('background quota advisory (Muse / automations)', () => {
     expect(pickQuotaAdvisory(null, null)).toBeNull()
   })
 })
+
+describe('quotaPace (usage pace tick, 2026-12-13)', () => {
+  const DAY = 86400e3
+  const end = Date.UTC(2026, 11, 15, 16)
+  const week = 7 * DAY
+
+  it('places the even-pace point at the elapsed share of the window', () => {
+    const pace = quotaPace(50, end, week, end - 2 * DAY)!
+    expect(pace.elapsed).toBeCloseTo(5 / 7)
+    expect(pace.used).toBe(0.5)
+    expect(pace.runOutAt).toBeNull()
+  })
+
+  it('projects when a fast week runs out before the reset', () => {
+    const now = end - 2 * DAY
+    const pace = quotaPace(82, end, week, now)!
+    // 82% in 5 days → 16.4% a day → the last 18% lasts ~1.1 days, ~0.9 days before the reset
+    expect(pace.runOutAt).not.toBeNull()
+    expect((pace.runOutAt! - now) / DAY).toBeCloseTo(18 / 16.4, 3)
+    expect(pace.runOutAt!).toBeLessThan(end)
+  })
+
+  it('does not warn for small drift, the very start of a window, or a spent quota', () => {
+    expect(quotaPace(73, end, week, end - 2 * DAY)!.runOutAt).toBeNull() // 2 points over pace
+    expect(quotaPace(30, end, DAY, end - DAY + 0.03 * DAY)!.runOutAt).toBeNull() // 3% into the day
+    expect(quotaPace(33, 1, 1, 0.3)!.runOutAt).toBeNull() // exactly 3 points ahead is not "fast" (no float drift)
+    expect(quotaPace(100, end, week, end - 2 * DAY)!.runOutAt).toBeNull()
+  })
+
+  it('clamps outside the window and rejects unknown inputs', () => {
+    expect(quotaPace(10, end, DAY, end + DAY)!.elapsed).toBe(1)
+    expect(quotaPace(10, end, DAY, end - 3 * DAY)!.elapsed).toBe(0)
+    expect(quotaPace(null, end, DAY)).toBeNull()
+    expect(quotaPace(10, null, DAY)).toBeNull()
+    expect(quotaPace(10, end, 0)).toBeNull()
+  })
+
+  it('tightestPace picks the earliest run-out', () => {
+    const now = end - 2 * DAY
+    const weekly = { label: 'w', pace: quotaPace(82, end, week, now) }
+    const daily = { label: 'd', pace: quotaPace(90, now + 4 * 3600e3, DAY, now) }
+    const calm = { label: 'c', pace: quotaPace(10, end, week, now) }
+    expect(tightestPace([weekly, calm, daily])?.label).toBe('d')
+    expect(tightestPace([calm])).toBeNull()
+  })
+})
+

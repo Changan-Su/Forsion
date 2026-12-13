@@ -36,6 +36,7 @@ import { resolveProfile } from '../seams/appProfile.js';
 import type { StreamOpts, BuildPayloadOpts } from '../seams/cloudBrain.js';
 import { maskSpans, maskSettings, MASKING_SECTION, staysOnMachine } from '../llm/outboundMask.js';
 import { LlmError, type ThinkingLevel, type ChatMessage, type ToolCall } from '../core/types.js';
+import { effectiveThinkingOn } from './modelCatalog.js';
 import { clampThinkingLevel, resolveModelCapability } from '../llm/modelCapabilities.js';
 import { PROTOCOL_MARK, DIRECT_MARK, ACCOUNT_MARK } from '../llm/openaiCompat.js';
 import { existsSync, mkdirSync, realpathSync } from 'node:fs';
@@ -3411,7 +3412,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // ⚠️ 托管模型的 baseUrl 是网关占位,匹配不到任何 host 规则;真实思考在服务端按 vendor
     // defaultBaseUrl 应用——model 行带着它(resolve 只剥 apiKey),优先用它对齐 wire 口径(评审实证)。
     // protocol 同理必须带上:anthropic-messages 直连的 legacy claude,少了它会报 off 生效而 wire 实发预算。
-    const thinkingEffective = clampThinkingLevel(
+    const hostedOptions = !(model as any)?.[DIRECT_MARK] && (model as any)?.thinkingOptions;
+    const mapped = effectiveThinkingOn(thinkingLevel, hostedOptions?.thinkingLevels);
+    const thinkingEffective = hostedOptions?.thinkingControl === 'fixed' ? undefined
+      : hostedOptions?.thinkingLevels?.length ? hostedOptions.thinkingAliases?.[mapped] ?? mapped
+      : clampThinkingLevel(
       resolveModelCapability({
         thinkingLevels: model?.pluginThinkingLevels,
         hosted: !(model as any)?.[DIRECT_MARK],

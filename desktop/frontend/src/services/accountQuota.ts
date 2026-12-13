@@ -236,6 +236,52 @@ export function weeklyResetTime(d?: string): Date | null {
 /** 托管额度按北京时间 0 点换日。 */
 export const msToDailyReset = (now: number): number => DAY - ((now + BEIJING) % DAY)
 
+/**
+ * 额度节奏(2026-12-13 用户定,对标 Claude 用量页的时间刻度):这个周期走到了哪(elapsed),按现在的速度会不会在重置前用完。
+ * 匀速点 = elapsed;已用越过它就是用得偏快。runOutAt 只在「明显偏快且会在重置前用完」时给,别为一点抖动吓人:
+ * 周期过了 4% 以上、已用比匀速多 3 个百分点以上、线性外推的用完时刻早于重置。
+ */
+export interface QuotaPace {
+  /** 周期已流逝的比例 0–1 */
+  elapsed: number
+  /** 已用比例 0–1 */
+  used: number
+  /** 周期总长(ms),用来写「现在:第 n 天 / 共 7 天」 */
+  span: number
+  /** 已流逝的毫秒数 */
+  elapsedMs: number
+  /** 重置时刻 */
+  end: number
+  /** 照现在的速度用完的时刻;没偏快或到重置都用不完 = null */
+  runOutAt: number | null
+}
+
+export function quotaPace(usedPercent: number | null | undefined, end: number | null | undefined, span: number, now = Date.now()): QuotaPace | null {
+  if (usedPercent == null || !Number.isFinite(usedPercent) || end == null || !Number.isFinite(end) || !(span > 0)) return null
+  const start = end - span
+  const elapsedMs = Math.max(0, Math.min(span, now - start))
+  const elapsed = elapsedMs / span
+  const used = Math.max(0, Math.min(1, usedPercent / 100))
+  let runOutAt: number | null = null
+  if (elapsed > 0.04 && used - elapsed > 0.03 + 1e-9 && used < 1) {
+    const at = now + (1 - used) / (used / elapsedMs)
+    if (at < end) runOutAt = at
+  }
+  return { elapsed, used, span, elapsedMs, end, runOutAt }
+}
+
+/** 几条额度里最紧的那条偏快的(最早用完);都没偏快 = null。 */
+export function tightestPace<T extends { pace: QuotaPace | null }>(rows: T[]): (T & { pace: QuotaPace & { runOutAt: number } }) | null {
+  let best: (T & { pace: QuotaPace & { runOutAt: number } }) | null = null
+  for (const r of rows) {
+    const at = r.pace?.runOutAt
+    if (at != null && (!best || at < best.pace.runOutAt)) best = r as T & { pace: QuotaPace & { runOutAt: number } }
+  }
+  return best
+}
+
+export const QUOTA_DAY_MS = DAY
+
 export function pointsContinuationPeriod(quota: AccountQuotaView, now = Date.now()): string {
   if (remainingPercent(quota.weeklyLimit, quota.weeklyRemaining, quota.weeklyPercent) === 0) {
     return `weekly:${quota.weeklyResetAt ?? ''}`

@@ -6,14 +6,14 @@
  * 分项口径:引擎 context_info 只给系统提示各段与历史消息的**估算**,工具定义不单列 → 真实占用减去两者的余数
  * 记作「工具与本轮」。按「系统段 → 历史 → 余数」依次截断:压缩后占用回落、分项仍是 run 开始时的值,也不会出负数。
  */
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { ChevronRight } from 'lucide-react'
 import type { CtxInfo, ProviderQuota } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { registerMessages, useI18n } from '../../i18n'
 import { useApp } from '../../stores/appStore'
 import { TierBadge } from '../../components/TierBadge'
 import { formatDateTime } from '../../format/time'
-import { msToDailyReset, weeklyResetTime, pointsReadToken, publishAccountQuota, reconcilePointsRead, remainingPercent, subscribeAccountQuota, type AccountQuotaView } from '../../services/accountQuota'
+import { msToDailyReset, pointsReadToken, publishAccountQuota, QUOTA_DAY_MS, quotaPace, reconcilePointsRead, remainingPercent, subscribeAccountQuota, tightestPace, weeklyResetTime, type AccountQuotaView, type QuotaPace } from '../../services/accountQuota'
 import '../../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
 
 registerMessages({
@@ -40,6 +40,15 @@ registerMessages({
   'ctx.quota.hours': { zh: '{n} 小时', en: '{n} hours' },
   'ctx.quota.days': { zh: '{n} 天', en: '{n} days' },
   'ctx.quota.balance': { zh: '余额', en: 'Balance' },
+  'ctx.pace.day': { zh: '现在：第 {n} 天 / 共 {total} 天', en: 'Now: day {n} of {total}' },
+  'ctx.pace.hours': { zh: '现在：已过 {h} 小时 / {total} 小时', en: 'Now: {h} of {total} hr' },
+  'ctx.pace.minutes': { zh: '现在：已过 {m} 分钟 / {total} 小时', en: 'Now: {m} min of {total} hr' },
+  'ctx.pace.ahead': { zh: '{name}用得偏快：照现在的速度，约 {when} 用完，比重置早 {early}。', en: '{name}: running fast. At this pace it runs out around {when}, {early} before the reset.' },
+  'ctx.pace.earlyDay': { zh: '1 天', en: '1 day' },
+  'ctx.pace.earlyDays': { zh: '{n} 天', en: '{n} days' },
+  'ctx.pace.earlyHours': { zh: '{n} 小时', en: '{n} hr' },
+  'ctx.pace.earlyMinutes': { zh: '{n} 分钟', en: '{n} min' },
+  'ctx.pace.onTrack': { zh: '节奏正常，到重置前还有余量。', en: 'On track. You should reach the reset with room to spare.' },
 })
 
 /** token 计数进位:满千 k、满百万 M,一位小数。截断而非四舍五入 —— 999,999 是 999.9k,不是 1000k。 */
@@ -205,7 +214,8 @@ function QuotaLimits({ open }: { open: boolean }) {
     return () => { alive = false }
   }, [open, account, can])
   if (!can || !quota) return null
-  const left = msToDailyReset(Date.now())
+  const now = Date.now()
+  const left = msToDailyReset(now)
   const weekly = weeklyResetTime(quota.weeklyResetAt)
   const rows = [
     {
@@ -218,13 +228,20 @@ function QuotaLimits({ open }: { open: boolean }) {
       rem: remainingPercent(quota.weeklyLimit, quota.weeklyRemaining, quota.weeklyPercent),
       reset: weekly ? t('ctx.limit.resetsAt', { when: formatDateTime(weekly, { locale }) }) : '',
     },
-  ].flatMap((r) => (r.rem === null ? [] : [{ ...r, rem: r.rem }]))
+  ].flatMap((r) => (r.rem === null ? [] : [{
+    ...r,
+    rem: r.rem,
+    pace: r.key === 'daily'
+      ? quotaPace(100 - r.rem, now + left, QUOTA_DAY_MS, now)
+      : weekly ? quotaPace(100 - r.rem, weekly.getTime(), 7 * QUOTA_DAY_MS, now) : null,
+  }]))
   // 不用 pointsBalanceOf:它夹到 0,后台调成负数时这里要照实写(和账号菜单的背包那行一致)
   const points = typeof quota.pointsBalance === 'number' && Number.isFinite(quota.pointsBalance) ? quota.pointsBalance : null
   if (!rows.length && points === null) return null
   return (
     <span className="t2c-cu-limits">
       <span className="t2c-cu-limits-title">{t('ctx.limit.title')}<TierBadge tier={tier} /></span>
+      <PaceHead rows={rows.map((r) => ({ label: r.label, pace: r.pace, exhausted: r.rem <= 0 }))} />
       {rows.map((r) => (
         <span key={r.key} className="t2c-cu-limit" data-limit={r.key}>
           <span className="t2c-cu-limit-line">
@@ -232,7 +249,7 @@ function QuotaLimits({ open }: { open: boolean }) {
             <span className="t2c-cu-limit-reset">{r.reset}</span>
             <span>{t('ctx.limit.used', { pct: Math.round(100 - r.rem) })}</span>
           </span>
-          <span className="t2c-cu-bar" data-warn={r.rem <= 15 || undefined} aria-hidden="true"><span style={{ width: `${100 - r.rem}%` }} /></span>
+          <LimitBar usedPct={100 - r.rem} warn={r.rem <= 15} pace={r.pace} />
         </span>
       ))}
       {points !== null && (
@@ -275,17 +292,20 @@ function ProviderLimits({ open, model }: { open: boolean; model: { id: string; l
   const money = (b: { currency: string; amount: number }): string => {
     try { return new Intl.NumberFormat(locale === 'zh' ? 'zh-CN' : 'en-US', { style: 'currency', currency: b.currency }).format(b.amount) } catch { return `${b.amount} ${b.currency}` }
   }
+  const now = Date.now()
+  const windows = (quota.windows ?? []).map((w) => ({ ...w, label: winName(w.seconds), pace: w.resetAt ? quotaPace(w.usedPercent, w.resetAt, w.seconds * 1000, now) : null }))
   return (
     <span className="t2c-cu-limits">
       <span className="t2c-cu-limits-title">{t('ctx.quota.title', { provider: quota.providerId })}</span>
-      {quota.windows?.map((w) => (
+      <PaceHead rows={windows.map((w) => ({ label: w.label, pace: w.pace, exhausted: w.usedPercent >= 100 }))} />
+      {windows.map((w) => (
         <span key={w.seconds} className="t2c-cu-limit" data-limit={`w${w.seconds}`}>
           <span className="t2c-cu-limit-line">
-            <span className="t2c-cu-limit-name">{winName(w.seconds)}</span>
+            <span className="t2c-cu-limit-name">{w.label}</span>
             <span className="t2c-cu-limit-reset">{resetText(w.resetAt)}</span>
             <span>{t('ctx.limit.used', { pct: Math.round(w.usedPercent) })}</span>
           </span>
-          <span className="t2c-cu-bar" data-warn={w.usedPercent >= 85 || undefined} aria-hidden="true"><span style={{ width: `${w.usedPercent}%` }} /></span>
+          <LimitBar usedPct={w.usedPercent} warn={w.usedPercent >= 85} pace={w.pace} />
         </span>
       ))}
       {quota.balance && (
@@ -296,6 +316,70 @@ function ProviderLimits({ open, model }: { open: boolean; model: { id: string; l
           </span>
         </span>
       )}
+    </span>
+  )
+}
+
+/**
+ * 额度条 + 节奏刻度(2026-12-13 用户定「影子 + 缺口」,对标 Claude 用量页的时间刻度):
+ * 起点到匀速点铺一段填充色的淡影子;填充越过匀速点时,缺口在填充上切出匀速点。条下写「现在:第 n 天 / 共 7 天」。
+ * 方案页 docs/ToBeImproved/额度节奏刻度方案_2026-12-13/round2.html。
+ */
+function LimitBar({ usedPct, warn, pace }: { usedPct: number; warn: boolean; pace: QuotaPace | null }) {
+  const { t } = useI18n()
+  const at = pace ? `${pace.elapsed * 100}%` : ''
+  return (
+    <>
+      <span className="t2c-cu-bar" data-warn={warn || undefined} data-pace={pace ? '' : undefined} aria-hidden="true">
+        {pace && <i className="t2c-cu-pace-ghost" style={{ width: at }} />}
+        <span style={{ width: `${Math.max(0, Math.min(100, usedPct))}%` }} />
+        {pace && <i className="t2c-cu-pace-notch" style={{ left: at }} />}
+      </span>
+      {pace && <span className="t2c-cu-pace-now" style={paceAlign(pace.elapsed)}>{paceNowText(pace, t)}</span>}
+    </>
+  )
+}
+
+/** 「现在」那行贴着匀速点:过半右对齐,否则左对齐;5em 是让字的中段大致落在刻度下。 */
+function paceAlign(x: number): CSSProperties {
+  return x > 0.5
+    ? { textAlign: 'right', paddingRight: `max(0px, calc(${(1 - x) * 100}% - 5em))` }
+    : { paddingLeft: `max(0px, calc(${x * 100}% - 5em))` }
+}
+
+export function paceNowText(p: QuotaPace, t: (k: string, v?: Record<string, unknown>) => string): string {
+  const H = 3600e3
+  if (p.span >= 2 * QUOTA_DAY_MS) {
+    const total = Math.round(p.span / QUOTA_DAY_MS)
+    return t('ctx.pace.day', { n: Math.min(total, Math.floor(p.elapsedMs / QUOTA_DAY_MS) + 1), total })
+  }
+  const total = Math.round(p.span / H)
+  return p.elapsedMs < H ? t('ctx.pace.minutes', { m: Math.floor(p.elapsedMs / 60e3), total }) : t('ctx.pace.hours', { h: Math.floor(p.elapsedMs / H), total })
+}
+
+/** 比重置早多久:满一天按天(一位小数),满一小时按小时,否则按分钟。 */
+export function paceEarlyText(early: number, t: (k: string, v?: Record<string, unknown>) => string): string {
+  if (early >= QUOTA_DAY_MS) {
+    const n = Math.round((early / QUOTA_DAY_MS) * 10) / 10
+    return n === 1 ? t('ctx.pace.earlyDay') : t('ctx.pace.earlyDays', { n })
+  }
+  return early >= 3600e3 ? t('ctx.pace.earlyHours', { n: Math.round(early / 3600e3) }) : t('ctx.pace.earlyMinutes', { n: Math.max(1, Math.round(early / 60e3)) })
+}
+
+/** 标题下一句节奏判断:最紧的那条偏快就写约何时用完(警示色),否则「节奏正常」;已有一条用尽时让给现有的用尽提示,不叠这句。 */
+function PaceHead({ rows }: { rows: Array<{ label: string; pace: QuotaPace | null; exhausted: boolean }> }) {
+  const { t, locale } = useI18n()
+  if (!rows.some((r) => r.pace) || rows.some((r) => r.exhausted)) return null
+  const worst = tightestPace(rows)
+  if (!worst) return <span className="t2c-cu-pace-head">{t('ctx.pace.onTrack')}</span>
+  const early = worst.pace.end - worst.pace.runOutAt
+  return (
+    <span className="t2c-cu-pace-head" data-ahead="">
+      {t('ctx.pace.ahead', {
+        name: worst.label,
+        when: formatDateTime(new Date(worst.pace.runOutAt), { locale }),
+        early: paceEarlyText(early, t),
+      })}
     </span>
   )
 }
