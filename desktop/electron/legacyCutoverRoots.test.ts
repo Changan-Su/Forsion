@@ -37,7 +37,7 @@ const maskedWithQ = (cfg: Cfg, v2: null | { entryRoots: string[]; mirror: 'keep'
     looseReadFailed: () => false,
     readV2: async () => v2 as never,
     legacyOwned: () => false,
-    reservedRoots: () => mod.readLegacyCutoverRoots()?.roots.map((r) => r.root) ?? null,
+    reservedRoots: () => mod.readLegacyCutoverRoots()?.roots ?? null,
   })
 
 describe('legacy cutover root registry Q', () => {
@@ -169,17 +169,40 @@ describe('legacy cutover root registry Q', () => {
     await fs.rename(rootA, moved)
     const link = path.join(env.root, 'link-to-moved')
     await fs.symlink(moved, link)
+    const child = path.join(moved, 'child')
+    const childLink = path.join(env.root, 'link-to-child')
+    await fs.mkdir(child, { recursive: true })
+    await fs.symlink(child, childLink)
     expect(mod.overlapsReserved(moved, [rootA])).toBe(false) // the path rule alone no longer sees it
     expect(mod.sameReservedDirectory(moved, reserved)).toBe(true)
     expect(mod.sameReservedDirectory(path.join(moved, 'child'), reserved)).toBe(true)
     expect(mod.sameReservedDirectory(path.join(moved, 'not-yet', 'deeper'), reserved)).toBe(true)
     expect(mod.sameReservedDirectory(link, reserved)).toBe(true)
+    expect(mod.sameReservedDirectory(childLink, reserved)).toBe(true)
     // Controls: unrelated directory, a reservation without identity, another device number, another birth time.
     expect(mod.sameReservedDirectory(path.join(base, 'other'), reserved)).toBe(false)
-    expect(mod.sameReservedDirectory(moved, [{ txId: TX_A, root: rootA }])).toBe(false)
-    expect(mod.sameReservedDirectory(moved, [{ txId: TX_A, root: rootA, identity: { ...identity, dev: st.dev + 1 } }])).toBe(false)
-    if (identity.birthtimeMs) expect(mod.sameReservedDirectory(moved, [{ txId: TX_A, root: rootA, identity: { ...identity, birthtimeMs: identity.birthtimeMs + 1 } }])).toBe(false)
+    expect(mod.sameReservedDirectory(moved, [{ root: rootA }])).toBe(false)
+    expect(mod.sameReservedDirectory(moved, [{ root: rootA, identity: { ...identity, dev: st.dev + 1 } }])).toBe(false)
+    if (identity.birthtimeMs) expect(mod.sameReservedDirectory(moved, [{ root: rootA, identity: { ...identity, birthtimeMs: identity.birthtimeMs + 1 } }])).toBe(false)
     // A volume id means the device number may have changed (reboot): inode + birth time decide.
-    expect(mod.sameReservedDirectory(moved, [{ txId: TX_A, root: rootA, identity: { ...identity, dev: st.dev + 1, volumeId: 'vol' } }])).toBe(true)
+    expect(mod.sameReservedDirectory(moved, [{ root: rootA, identity: { ...identity, dev: st.dev + 1, volumeId: 'vol' } }])).toBe(true)
+  })
+
+  it('the old engine mask also drops a row naming a reserved directory by identity after it moved; without identity it stays', async () => {
+    const rootA = path.join(base, 'A')
+    const st = await fs.stat(rootA)
+    mod.reserveLegacyCutoverRoots(TX_A, [{ root: rootA, identity: { dev: st.dev, ino: st.ino, ...(st.birthtimeMs > 0 ? { birthtimeMs: st.birthtimeMs } : {}) } }])
+    const moved = path.join(env.root, 'elsewhere', 'Renamed')
+    await fs.mkdir(path.dirname(moved), { recursive: true })
+    await fs.rename(rootA, moved)
+    const keep = { vaultRoot: path.join(base, 'other'), entries: [{ id: 'k' }] }
+    const cfg: Cfg = { cloudAccountId: 'B', cloudSync: { enabled: true }, entrySync: [{ vaultRoot: moved, entries: [{ id: 'm' }] }, { vaultRoot: path.join(moved, 'child'), entries: [] }, keep] }
+    expect(await maskedWithQ(cfg)).toEqual({ cloudAccountId: 'B', cloudSync: { enabled: true }, entrySync: [keep] })
+    // Control: the same rows against a Q row without identity (paths only) are not dropped.
+    const file = mod.legacyCutoverRootsPath()
+    await fs.writeFile(file, JSON.stringify({ version: 1, revision: 1, roots: [{ txId: TX_A, root: rootA }] }))
+    expect(await maskedWithQ(cfg)).toBe(cfg)
+    // Plain string lists (older callers) still work.
+    expect(host.maskAmadeusConfig(cfg, { kind: 'none' }, false, [moved]).entrySync).toEqual([keep])
   })
 })

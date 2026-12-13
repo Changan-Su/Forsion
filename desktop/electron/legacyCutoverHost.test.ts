@@ -211,7 +211,7 @@ describe('legacyCutoverHost', () => {
     expect((await host.drain(TX)).state).toBe('drained')
   })
 
-  it('current() returns null after a revision change (record, Q or config)', async () => {
+  it('current() rechecks live: a config publish, this transaction\'s Q rows or a host publish void it; another tx in Q does not', async () => {
     const { host } = await drained()
     await host.commit(TX)
     const p1 = await host.exitProof(TX)
@@ -221,8 +221,25 @@ describe('legacyCutoverHost', () => {
 
     const p2 = await host.exitProof(TX)
     expect(p2.current()).not.toBeNull()
+    expect(p2.receiptHash).toBe(p1.receiptHash) // lastPage is not this transaction's evidence
     q.reserveLegacyCutoverRoots('22222222-2222-4333-8444-555555555555', [path.join(env.userData, 'vaults', 'C')])
+    expect(p2.current()).toEqual({ ...ID, txId: TX, hostRevision: p2.hostRevision, receiptHash: p2.receiptHash }) // unrelated Q row
+    expect((await host.exitProof(TX)).receiptHash).toBe(p2.receiptHash)
+
+    // This transaction's own Q row changed on disk (outside any publish): void.
+    const file = q.legacyCutoverRootsPath()
+    const good = await fs.readFile(file, 'utf8')
+    const stored = JSON.parse(good)
+    await fs.writeFile(file, JSON.stringify({ ...stored, roots: stored.roots.map((r: { txId: string }) => (r.txId === TX ? { ...r, note: 'x' } : r)) }))
     expect(p2.current()).toBeNull()
+    await fs.writeFile(file, good)
+    expect(p2.current()).not.toBeNull()
+    // The record changed on disk: void.
+    const recFile = path.join(path.dirname(file), 'handover', `${TX}.json`)
+    const rec = await fs.readFile(recFile, 'utf8')
+    await fs.writeFile(recFile, JSON.stringify({ ...JSON.parse(rec), drainAttempts: 99 }))
+    expect(p2.current()).toBeNull()
+    await fs.writeFile(recFile, rec)
 
     const p3 = await host.exitProof(TX)
     expect(p3.current()).not.toBeNull()
@@ -362,6 +379,229 @@ describe('legacyCutoverHost G2: pending(account)', () => {
     await fs.writeFile(recFile, rec)
     await fs.writeFile(file, 'nope')
     await expect(host.pending(A)).rejects.toThrow('legacy-cutover-roots-unreadable')
+  })
+})
+
+/** Fake Tangu with a live owner revision and Tangu's own CAS: a new intent compares expectedOwnerRevision first. */
+function ownerTangu(start = 3) {
+  const t = { revision: start, opened: new Set<string>(), calls: [] as Call[], stateFails: false as false | 'throw' | 404 | 'bad', recordRead: null as null | number }
+  const call = vi.fn(async (req: Call) => {
+    t.calls.push(req)
+    if (req.method === 'GET' && req.path.startsWith('/agent/sync/content-owner/state?')) {
+      if (t.stateFails === 'throw') throw new Error('Local engine unavailable')
+      if (t.stateFails === 404) return { status: 404, body: { detail: 'Not found' } }
+      if (t.stateFails === 'bad') return { status: 200, body: { ok: true, revision: -1 } }
+      return { status: 200, body: { ok: true, human: false, agents: false, revision: t.revision } }
+    }
+    if (req.method === 'GET' && req.path.startsWith('/agent/sync/human-handover/')) {
+      const tx = decodeURIComponent(req.path.split('/')[4].split('?')[0])
+      if (t.recordRead !== null) return { status: t.recordRead, body: { detail: 'x' } }
+      return t.opened.has(tx) ? { status: 200, body: { ok: true, txId: tx, state: 'owner-flipped' } } : { status: 404, body: { detail: 'not_found' } }
+    }
+    if (req.path === '/agent/sync/human-handover') {
+      const tx = req.body.txId
+      if (!t.opened.has(tx)) {
+        if (req.body.expectedOwnerRevision !== undefined && req.body.expectedOwnerRevision !== t.revision) {
+          return { status: 409, body: { detail: 'owner_revision_conflict', ownerRevision: t.revision } }
+        }
+        t.opened.add(tx)
+        t.revision++
+      }
+      return { status: 200, body: { ok: true, txId: tx, state: 'owner-flipped', drained: false, uncertain: [], widened: false } }
+    }
+    return { status: 404, body: {} }
+  })
+  return { t, call }
+}
+
+describe('legacyCutoverHost G2: ownerRevision', () => {
+  it('read() returns the live owner revision from Tangu; unknown (down, old engine, bad answer) is null', async () => {
+    const { t, call } = ownerTangu(3)
+    const host = h.createLegacyCutoverHost({ allowNewTransactions: true, call })
+    await host.reserve(TX, A, input())
+    expect((await host.read(TX)).ownerRevision).toBe(3)
+    t.revision = 9 // live, never cached
+    expect((await host.read(TX)).ownerRevision).toBe(9)
+    expect(t.calls.at(-1)!.path).toBe(`/agent/sync/content-owner/state?expectedAccount=${encodeURIComponent(A)}`)
+    for (const fail of ['throw', 404, 'bad'] as const) {
+      t.stateFails = fail
+      const r = await host.read(TX)
+      expect(r.ownerRevision).toBeNull()
+      expect(r.record.state).toBe('reserved')
+    }
+  })
+
+  it('begin forwards expectedOwnerRevision, keeps it in the record and sends it on every later handover call', async () => {
+    const { t, call } = ownerTangu(3)
+    const host = h.createLegacyCutoverHost({ allowNewTransactions: true, call, drainWaitMs: 0, maxDrainAttempts: 2 })
+    const rec = await host.begin(TX, A, { ...input(), expectedOwnerRevision: 3 })
+    expect(rec).toMatchObject({ state: 'drain-unconfirmed', expectedOwnerRevision: 3 })
+    expect(t.revision).toBe(4)
+    await host.drain(TX)
+    const posts = t.calls.filter((c) => c.path === '/agent/sync/human-handover')
+    expect(posts).toHaveLength(3)
+    expect(posts.every((c) => c.body.expectedOwnerRevision === 3)).toBe(true)
+    // A retry with the same value is fine; another value is another intent.
+    expect((await host.begin(TX, A, { ...input(), expectedOwnerRevision: 3 })).expectedOwnerRevision).toBe(3)
+    await expect(host.begin(TX, A, { ...input(), expectedOwnerRevision: 4 })).rejects.toThrow('legacy-cutover-tx-mismatch')
+  })
+
+  it('an invalid expectedOwnerRevision is refused before anything is written', async () => {
+    const { t, call } = ownerTangu()
+    const host = h.createLegacyCutoverHost({ allowNewTransactions: true, call })
+    for (const bad of [-1, 1.5, '3', Number.MAX_SAFE_INTEGER + 1]) {
+      await expect(host.begin(TX, A, { ...input(), expectedOwnerRevision: bad as never })).rejects.toThrow('legacy-cutover-invalid-owner-revision')
+    }
+    expect(t.calls).toHaveLength(0)
+    expect(q.readLegacyCutoverRoots()).toBeNull()
+  })
+
+  it('a stale revision throws owner-revision-mismatch, nothing flips, the record returns to reserved; a fresh read then begins', async () => {
+    const { t, call } = ownerTangu(3)
+    const host = h.createLegacyCutoverHost({ allowNewTransactions: true, call })
+    await host.reserve(TX, A, input())
+    const seen = (await host.read(TX)).ownerRevision!
+    t.revision = 5 // another writer moved the owner entry after the read
+    await expect(host.begin(TX, A, { ...input(), expectedOwnerRevision: seen })).rejects.toThrow('owner-revision-mismatch')
+    expect(t.opened.size).toBe(0)
+    expect(t.revision).toBe(5)
+    const back = (await host.read(TX)).record
+    expect(back.state).toBe('reserved')
+    expect(back.expectedOwnerRevision).toBeUndefined()
+    const fresh = (await host.read(TX)).ownerRevision!
+    expect(fresh).toBe(5)
+    expect((await host.begin(TX, A, { ...input(), expectedOwnerRevision: fresh })).state).toBe('drain-unconfirmed')
+    expect(t.revision).toBe(6)
+  })
+
+  it('control: without Tangu confirming it has no record, a mismatch leaves the record begun (never reads as unclaimed)', async () => {
+    for (const status of [200, 500]) {
+      const { t, call } = ownerTangu(3)
+      t.recordRead = status
+      const host = h.createLegacyCutoverHost({ allowNewTransactions: true, call })
+      const tx = status === 200 ? TX : TX2
+      await host.reserve(tx, A, input())
+      await expect(host.begin(tx, A, { ...input(), expectedOwnerRevision: 1 })).rejects.toThrow('owner-revision-mismatch')
+      expect((await host.read(tx)).record.state).toBe('begun')
+      await expect(host.exitProof(tx)).rejects.toThrow('legacy-cutover-exit-refused:begun')
+    }
+  })
+})
+
+describe('legacyCutoverHost G2: engine shape', () => {
+  it('external: begin refuses before any write or engine call, drain / commit refuse, ownerRevision is null', async () => {
+    const { t, call } = ownerTangu()
+    let mode: 'local' | 'external' = 'external'
+    const host = h.createLegacyCutoverHost({ allowNewTransactions: true, call, engine: () => mode, drainWaitMs: 0, maxDrainAttempts: 1 })
+    await expect(host.begin(TX, A, input())).rejects.toThrow('legacy-cutover-engine-external')
+    expect(t.calls).toHaveLength(0)
+    expect(q.readLegacyCutoverRoots()).toBeNull()
+    await host.reserve(TX, A, input()) // reserve touches no engine: allowed
+    expect((await host.read(TX)).ownerRevision).toBeNull()
+    expect(t.calls).toHaveLength(0)
+
+    mode = 'local'
+    await host.begin(TX, A, input())
+    mode = 'external'
+    const posts = t.calls.length
+    await expect(host.drain(TX)).rejects.toThrow('legacy-cutover-engine-external')
+    expect(t.calls).toHaveLength(posts)
+  })
+
+  it('commit refuses on an external engine before the config write', async () => {
+    let mode: 'local' | 'external' = 'local'
+    const host = h.createLegacyCutoverHost({ allowNewTransactions: true, call: fakeTangu([{}, { state: 'drained', drained: true }]).call, engine: () => mode, drainWaitMs: 0 })
+    await host.begin(TX, A, input())
+    await host.drain(TX)
+    const before = await cfg()
+    mode = 'external'
+    await expect(host.commit(TX)).rejects.toThrow('legacy-cutover-engine-external')
+    expect(await cfg()).toBe(before)
+    mode = 'local'
+    expect(await host.commit(TX)).toBe(1)
+  })
+
+  it('engine() follows live mode changes and a failed read is external', () => {
+    let mode: 'local' | 'external' = 'local'
+    let fail = false
+    const host = h.createLegacyCutoverHost({ call: fakeTangu([{}]).call, engine: () => {
+      if (fail) throw new Error('config')
+      return mode
+    } })
+    expect(host.engine()).toBe('local')
+    mode = 'external'
+    expect(host.engine()).toBe('external')
+    mode = 'local'
+    expect(host.engine()).toBe('local')
+    fail = true
+    expect(host.engine()).toBe('external')
+    expect(h.createLegacyCutoverHost({ call: fakeTangu([{}]).call }).engine()).toBe('local')
+  })
+
+  it('refuses release mode before creating an ordinary flip intent', async () => {
+    const { call } = ownerTangu()
+    const host = h.createLegacyCutoverHost({ allowNewTransactions: true, call })
+    await expect(host.begin(TX, A, { ...input(), mode: 'release' })).rejects.toThrow('legacy-cutover-mode-unsupported')
+    expect(call).not.toHaveBeenCalled()
+    expect(q.readLegacyCutoverRoots()).toBeNull()
+  })
+})
+
+describe('legacyCutoverHost G2: receiptHash binds only this transaction', () => {
+  it('the same durable evidence gives the same receipt after a restart; host revision is not in it', async () => {
+    const { host } = await drained()
+    await host.commit(TX)
+    await s.writeConfig({ lastPage: 'x.md' }, A) // bumps host-independent counters only
+    const before = await host.exitProof(TX)
+    expect(before.hostRevision).toBeGreaterThan(0)
+
+    const restarted = h.createLegacyCutoverHost({ call: fakeTangu([{}]).call })
+    const after = await restarted.exitProof(TX)
+    expect(after.hostRevision).toBe(0)
+    expect(after.receiptHash).toBe(before.receiptHash)
+    expect(after.current()).toEqual({ ...ID, txId: TX, hostRevision: 0, receiptHash: before.receiptHash })
+    // Another transaction reserved in between: same receipt.
+    q.reserveLegacyCutoverRoots(TX2, [path.join(env.userData, 'vaults', 'C')])
+    expect((await restarted.exitProof(TX)).receiptHash).toBe(before.receiptHash)
+  })
+
+  it('negative control: this transaction\'s evidence changing changes the receipt (record, own Q row, ownership digest)', async () => {
+    const { host } = await drained()
+    await host.commit(TX)
+    const base = (await host.exitProof(TX)).receiptHash
+    const file = q.legacyCutoverRootsPath()
+    const stored = JSON.parse(await fs.readFile(file, 'utf8'))
+    await fs.writeFile(file, JSON.stringify({ ...stored, roots: stored.roots.map((r: { txId: string }) => ({ ...r, extra: 1 })) }))
+    expect((await host.exitProof(TX)).receiptHash).not.toBe(base)
+    await fs.writeFile(file, JSON.stringify(stored))
+    expect((await host.exitProof(TX)).receiptHash).toBe(base)
+    await s.writeConfig({ entrySync: [{ vaultRoot: path.join(env.userData, 'vaults', 'other'), cloudName: 'V', entries: [] }] }, A) // this account's legacy roots: digest moves
+    expect((await host.exitProof(TX)).receiptHash).not.toBe(base)
+  })
+
+  it('current() rejects a raw ownership edit made outside the config queue', async () => {
+    const { host } = await drained()
+    await host.commit(TX)
+    const proof = await host.exitProof(TX)
+    const file = s.amadeusConfigPath()
+    const disk = JSON.parse(await fs.readFile(file, 'utf8'))
+    disk.lastPage = 'unrelated.md'
+    await fs.writeFile(file, JSON.stringify(disk))
+    expect(proof.current()).not.toBeNull()
+    disk.cloudAccounts[s.cloudAccountNamespace(A)].syncOwnershipV2.mirror = 'keep'
+    await fs.writeFile(file, JSON.stringify(disk))
+    expect(proof.current()).toBeNull()
+  })
+
+  it('unclaimed: current() goes null live once the account shows a .owned claim', async () => {
+    const host = h.createLegacyCutoverHost({ allowNewTransactions: true, call: fakeTangu([{}]).call })
+    await host.reserve(TX, A, input())
+    const proof = await host.exitProof(TX)
+    expect(proof.current()).not.toBeNull()
+    const { createHash } = await import('node:crypto')
+    await fs.mkdir(path.join(env.userData, 'content-sync'), { recursive: true })
+    await fs.writeFile(path.join(env.userData, 'content-sync', createHash('sha256').update(A).digest('hex') + '.json'), JSON.stringify({ owned: true }))
+    expect(proof.current()).toBeNull()
   })
 })
 

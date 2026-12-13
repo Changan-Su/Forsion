@@ -4,7 +4,7 @@ import type { Server } from 'node:http';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { agentSyncDefault, cloudAccountScope, contentSyncOwnership, registerAgentSyncIdentity, setAgentSyncDefault, setContentSyncOwnership } from '../services/cloudSyncAccount.js';
+import { agentSyncDefault, cloudAccountScope, contentSyncOwnerState, contentSyncOwnership, registerAgentSyncIdentity, setAgentSyncDefault, setContentSyncOwnership } from '../services/cloudSyncAccount.js';
 import { agentsDir } from '../core/tanguHome.js';
 import type { AgentFilesBrain } from '../seams/cloudBrain.js';
 
@@ -122,6 +122,23 @@ it('a wrongly typed owner bit is unreadable, never read as "the engine owns huma
   }
 });
 
+it('GET content-owner/state returns the live bits and owner revision; stale account 409, corrupt file 500 (never revision 0)', async () => {
+  const ownerState = async () => (await call('GET', '/agent/sync/content-owner/state?expectedAccount=' + encodeURIComponent(origin + '::alpha'))).json();
+  const before = contentSyncOwnerState(alpha).revision;
+  expect(await ownerState()).toEqual({ ok: true, human: false, agents: false, revision: before });
+  expect((await put({ human: true })).status).toBe(200);
+  const after = await ownerState();
+  expect(after).toMatchObject({ ok: true, human: true, agents: false });
+  expect(after.revision).toBe(contentSyncOwnerState(alpha).revision);
+  expect(after.revision).toBe(before + 1);
+  expect(await (await call('GET', '/agent/sync/content-owner')).json()).toEqual({ human: true, agents: false }); // old read unchanged
+  expect((await call('GET', '/agent/sync/content-owner/state?expectedAccount=' + encodeURIComponent(origin + '::beta'))).status).toBe(409);
+  for (const invalid of [{ accounts: { [alpha]: { revision: 'x' } } }, { accounts: { [alpha]: { revision: -1 } } }, []]) {
+    writeFileSync(join(agentsDir(), '.cloudsync-default.json'), JSON.stringify(invalid));
+    expect((await call('GET', '/agent/sync/content-owner/state')).status).toBe(500);
+  }
+});
+
 it('content-touched never writes the owner and mirrors human/ only while content owns it', async () => {
   const file = join(agentsDir(), '.cloudsync-default.json');
   const before = readFileSync(file, 'utf8');
@@ -217,6 +234,20 @@ describe('cutover §C5: durable human handover keyed by txId (G1)', () => {
     expect(revision()).toBe(before + 1);
     expect(state.mark).toHaveBeenCalledTimes(1);
     expect(state.drain).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects an owner revision changed while the Human marker was waiting', async () => {
+    const before = revision();
+    state.mark.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      setContentSyncOwnership(alpha, { agents: true });
+    });
+    const response = await begin({ expectedOwnerRevision: before });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ detail: 'owner_revision_conflict', ownerRevision: before + 1 });
+    expect(contentSyncOwnerState(alpha)).toEqual({ human: false, agents: true, revision: before + 1 });
+    expect(record(TX)).toMatchObject({ state: 'intent', ownerRevisionBefore: before });
+    expect(state.drain).not.toHaveBeenCalled();
   });
 
   it('an unconfirmed drain is durable, blocks the bump, and is re-drained on retry; the bump is idempotent per txId', async () => {

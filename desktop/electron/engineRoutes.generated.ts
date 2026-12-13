@@ -147,6 +147,7 @@ export const ENGINE_ROUTES: readonly EngineRoute[] = [
   { method: 'POST', path: '/agent/sync', access: 'deny-remote', src: 'routes/memory.ts', why: 'memory sync (design appendix C)' },
   { method: 'GET', path: '/agent/sync/content-owner', access: 'deny-remote', src: 'routes/memory.ts', why: 'local folder-sync ownership read-back (human / agents bits); local host only' },
   { method: 'PUT', path: '/agent/sync/content-owner', access: 'deny-remote', src: 'routes/memory.ts', why: 'local folder-sync ownership; remote devices cannot change upload consent' },
+  { method: 'GET', path: '/agent/sync/content-owner/state', access: 'deny-remote', src: 'routes/memory.ts', why: 'live human / agents owner bits and owner revision (legacy cutover CAS base); local host only' },
   { method: 'POST', path: '/agent/sync/content-touched', access: 'deny-remote', src: 'routes/memory.ts', why: 'local content-sync change notice (mirrors legacy human/); local host only' },
   { method: 'GET', path: '/agent/sync/default', access: 'allow', src: 'routes/memory.ts', why: 'account-level agent sync switch (read)' },
   { method: 'PUT', path: '/agent/sync/default', access: 'deny-remote', src: 'routes/memory.ts', why: 'account-level agent sync switch: only this computer decides what it uploads' },

@@ -13,15 +13,15 @@
  *   survive a read + rewrite unchanged.
  * - Leaf module: amadeus/settings imports it (config write admission), so it must not import settings back.
  */
-import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeSync, type Stats } from 'node:fs'
+import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import path from 'node:path'
 import { app } from 'electron'
 import { isDevMode } from './forsionHome'
 import { canonRoot } from './legacySyncOwnership'
 
-/** Same shape and validation as Extend src/core/directoryIdentity.ts. */
-export interface DirectoryIdentity { dev: number; ino: number; birthtimeMs?: number; volumeId?: string }
+import type { DirectoryIdentity } from './pathOverlap'
+export type { DirectoryIdentity } from './pathOverlap'
 export interface LegacyCutoverOwner { account: string; accountHash: string; deviceId: string; accountEpoch: string }
 export interface LegacyCutoverReservation extends Partial<LegacyCutoverOwner> { txId: string; root: string; identity?: DirectoryIdentity; [extra: string]: unknown }
 export interface LegacyCutoverRoots { version: 1; revision: number; roots: LegacyCutoverReservation[]; [extra: string]: unknown }
@@ -35,6 +35,7 @@ export interface LegacyCutoverReserveOptions {
 const UNREADABLE = 'legacy-cutover-roots-unreadable'
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+export const validLegacyCutoverTxId = (txId: unknown): txId is string => typeof txId === 'string' && UUID.test(txId)
 const OWNER_KEYS = ['account', 'accountHash', 'deviceId', 'accountEpoch'] as const
 
 export function validDirectoryIdentity(value: unknown): value is DirectoryIdentity {
@@ -65,7 +66,7 @@ export function parseLegacyCutoverRoots(raw: string): LegacyCutoverRoots {
   try { v = JSON.parse(raw) } catch { throw new Error(UNREADABLE) }
   if (!isRecord(v) || v.version !== 1 || !Number.isSafeInteger(v.revision) || (v.revision as number) < 0 || !Array.isArray(v.roots)) throw new Error(UNREADABLE)
   const roots = v.roots.map((r): LegacyCutoverReservation => {
-    if (!isRecord(r) || typeof r.txId !== 'string' || !UUID.test(r.txId) || typeof r.root !== 'string' || !path.isAbsolute(r.root)) throw new Error(UNREADABLE)
+    if (!isRecord(r) || !validLegacyCutoverTxId(r.txId) || typeof r.root !== 'string' || !path.isAbsolute(r.root) || r.root.includes('\0')) throw new Error(UNREADABLE)
     if (r.identity !== undefined && !validDirectoryIdentity(r.identity)) throw new Error(UNREADABLE)
     return { ...r, txId: r.txId, root: r.root }
   })
@@ -119,9 +120,9 @@ export function reserveLegacyCutoverRoots(
   file: string = legacyCutoverRootsPath(),
   opts: LegacyCutoverReserveOptions = {},
 ): LegacyCutoverRoots {
-  if (!UUID.test(txId)) throw new Error('legacy-cutover-invalid-tx')
+  if (!validLegacyCutoverTxId(txId)) throw new Error('legacy-cutover-invalid-tx')
   const requests = roots.map((r) => (typeof r === 'string' ? { root: r } : r))
-  if (!requests.length || requests.some((r) => !r || typeof r.root !== 'string' || !path.isAbsolute(r.root))) throw new Error('legacy-cutover-invalid-root')
+  if (!requests.length || requests.some((r) => !r || typeof r.root !== 'string' || !path.isAbsolute(r.root) || r.root.includes('\0'))) throw new Error('legacy-cutover-invalid-root')
   const identities = new Map<string, DirectoryIdentity | undefined>()
   for (const r of requests) {
     if (r.identity !== undefined && !validDirectoryIdentity(r.identity)) throw new Error('legacy-cutover-invalid-root-identity')
@@ -152,32 +153,5 @@ export function reserveLegacyCutoverRoots(
   return next
 }
 
-/** Could `current` be the directory a reservation recorded? Without a volume id the device number must match too.
- *  With one (dev numbers change across reboots and it cannot be read here) inode + birth time decide: a false hit only
- *  refuses a registration. */
-function mayBeReservedDirectory(saved: DirectoryIdentity, current: { dev: number; ino: number; birthtimeMs: number }): boolean {
-  return saved.ino === current.ino
-    && (saved.birthtimeMs === undefined || saved.birthtimeMs === current.birthtimeMs)
-    && (saved.volumeId !== undefined || saved.dev === current.dev)
-}
-
-/**
- * Is `root` (or a directory it sits in) a reserved directory by identity, whatever path it has now (moved, renamed, aliased)?
- * A root that does not exist has no identity to match. A stat failure other than "no entry" counts as a match (fail closed).
- */
-export function sameReservedDirectory(root: string, reserved: readonly LegacyCutoverReservation[]): boolean {
-  const saved = reserved.map((r) => r.identity).filter((v): v is DirectoryIdentity => v !== undefined)
-  if (!saved.length) return false
-  for (let cur = path.resolve(root); ; cur = path.dirname(cur)) {
-    let st: Stats | undefined
-    try { st = statSync(cur, { throwIfNoEntry: false }) } catch (e) {
-      const code = (e as NodeJS.ErrnoException)?.code
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') return true
-    }
-    if (st && saved.some((id) => mayBeReservedDirectory(id, st))) return true
-    if (path.dirname(cur) === cur) return false
-  }
-}
-
 /** Lives in the Electron-free pathOverlap (contentSyncHost is bundled into the standalone Unit vault); re-exported here. */
-export { overlapsReserved } from './pathOverlap'
+export { overlapsReserved, sameReservedDirectory } from './pathOverlap'

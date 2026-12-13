@@ -134,6 +134,9 @@ export function beginHumanHandover(id: HandoverIdentity, txId: string, opts: { e
       let recovered = false;
       if (owner.revision === rec.ownerRevisionBefore) {
         await markHumanLibrary();
+        // The marker takes a directory lock and yields. Recheck at the synchronous owner write.
+        const live = contentSyncOwnerState(id.scope);
+        if (live.revision !== rec.ownerRevisionBefore) throw new HandoverError('owner_revision_conflict', 'Owner revision changed before the flip', { ownerRevision: live.revision });
         setContentSyncOwnership(id.scope, { human: true }, { abort: false });
       } else if (owner.revision === rec.ownerRevisionBefore + 1 && owner.human) {
         recovered = true; // the flip landed before a crash; the marker is idempotent and another writer may have done the +1

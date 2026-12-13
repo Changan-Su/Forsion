@@ -215,6 +215,7 @@ export const CLASSIFICATION = {
   'GET /agent/sync/status': [A, 'memory sync status'],
   'PUT /agent/sync/content-owner': [D, 'local folder-sync ownership; remote devices cannot change upload consent'],
   'GET /agent/sync/content-owner': [D, 'local folder-sync ownership read-back (human / agents bits); local host only'],
+  'GET /agent/sync/content-owner/state': [D, 'live human / agents owner bits and owner revision (legacy cutover CAS base); local host only'],
   'POST /agent/sync/content-touched': [D, 'local content-sync change notice (mirrors legacy human/); local host only'],
   'POST /agent/sync/human-handover': [D, 'hands human/ to the new sync (owner bit, no abort, waits for the round); local host only'],
   'POST /agent/sync/human-handover/commit': [D, 'commits a durable human/ handover transaction (legacy cutover); local host only'],

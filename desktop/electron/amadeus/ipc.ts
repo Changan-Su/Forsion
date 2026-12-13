@@ -1400,7 +1400,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
       looseReadFailed: looseConfigReadFailed,
       readV2: readSyncOwnershipV2,
       legacyOwned: contentSyncOwnedStrict,
-      reservedRoots: () => readLegacyCutoverRoots()?.roots.map((r) => r.root) ?? null,
+      reservedRoots: () => readLegacyCutoverRoots()?.roots ?? null,
     }),
     // Extend 取得写入 Promise,由它的 IPC / 引擎调用方处理失败;宿主不吞掉失败。
     writeConfig, updateConfig, adoptLegacyCloudState,

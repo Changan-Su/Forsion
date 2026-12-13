@@ -8,13 +8,21 @@
  *   neither a record nor a Q row is refused before any write; an existing transaction resumes.
  * - pending(account): every transaction of the account in a record or in Q (a Q row without a record = crash window) that
  *   is not committed. Anything it cannot attribute throws (the caller fences the account).
+ * - ownerRevision: read() asks Tangu for the account's live owner revision (null = unknown). begin forwards
+ *   expectedOwnerRevision, keeps it in the record and sends it on every handover call; Tangu compares it atomically when it
+ *   opens the intent and a mismatch throws `owner-revision-mismatch`. When Tangu confirms it holds no record, the host
+ *   record goes back to 'reserved' so the caller can read a fresh revision and begin again.
+ * - engine(): 'local' | 'external' (unknown = external). begin / drain / commit read it live and refuse an
+ *   external engine (no offline handover yet).
  * - drain: re-call the same route until Tangu reports drained; each answer is persisted. `uncertain` / `widened` are kept
  *   verbatim (widened:true = all of human/ is at risk).
  * - commit: refused unless the record says drained. One config write (settings.commitLegacyCutoverOwnership) bumps the
  *   human generation, writes mirror:'off' explicitly and the cutoverTxId marker; then Tangu /commit with that generation.
  *   A retry answers from the marker (same generation), so a crash between the config write and the record update resumes.
- * - exitProof: built from the raw disk (readSyncOwnershipDisk), never from ownership.get(). current() is synchronous and
- *   returns null once anything it was built from may have moved (Q, record, config) or while a publish is in flight.
+ * - exitProof: built from the raw disk (readSyncOwnershipDisk), never from ownership.get(). receiptHash binds only this
+ *   transaction's durable evidence (record, its own Q rows, this account's ownership digest, the ownership answer), so the
+ *   same evidence gives the same hash after a restart. current() is synchronous and rechecks live: host revision, config
+ *   publish revision, the raw ownership, the record, this transaction's Q rows and (unclaimed) the .owned claim.
  *
  * Fail closed throughout: a missing / unreadable record, Q or config is an error, never an empty result.
  */
@@ -26,7 +34,7 @@ import {
 } from './legacyCutoverRoots'
 import { canonRoot, contentSyncOwnedStrict } from './legacySyncOwnership'
 import { publishSyncRootConfig, syncRootRevision } from './syncRootAdmission'
-import { commitLegacyCutoverOwnership, readSyncOwnershipDisk, type SyncOwnershipDisk } from './amadeus/settings'
+import { commitLegacyCutoverOwnership, readSyncOwnershipDisk, readSyncOwnershipDiskNow, type SyncOwnershipDisk } from './amadeus/settings'
 
 // ---- ExitProof shape: must match Extend src/desktop/sync/cutoverArchive.ts (ExitPermit / ExitProof) ----
 export interface TransactionIdentity {
@@ -61,6 +69,9 @@ export interface LegacyCutoverBeginInput {
   accountEpoch: string
   origin: { root?: string; rootIdentity?: DirectoryIdentity }
   cutover?: { initial?: { root?: string; rootIdentity?: DirectoryIdentity } }
+  /** From read().ownerRevision. Tangu refuses the flip when the live owner revision differs (`owner-revision-mismatch`). */
+  expectedOwnerRevision?: number
+  mode?: 'release'
 }
 
 export type LegacyCutoverState = 'reserved' | 'begun' | 'drain-unconfirmed' | 'drained' | 'committed'
@@ -80,8 +91,12 @@ export interface LegacyCutoverRecord {
   /** Raw disk humanGeneration (0 = none) observed when Tangu reported drained: the commit CAS base. */
   expectedGeneration?: number
   committedGeneration?: number
+  /** Forwarded to Tangu on every handover call of this transaction. */
+  expectedOwnerRevision?: number
   updatedAt: string
 }
+
+export type LegacyCutoverEngine = 'local' | 'external'
 
 export interface LegacyCutoverHostOptions {
   call: TanguCaller
@@ -89,6 +104,8 @@ export interface LegacyCutoverHostOptions {
   rootsFile?: string
   /** Only === true lets reserve / begin open a txId that has no record and no Q row yet. */
   allowNewTransactions?: boolean
+  /** Current engine shape (desktop: managed = local). Absent = local. A failed read counts as external. */
+  engine?: () => LegacyCutoverEngine
   /** Engine waitMs per drain call (Tangu caps it at 120 s). */
   drainWaitMs?: number
   /** Drain calls before giving up with state drain-unconfirmed (the record stays resumable). */
@@ -103,13 +120,16 @@ export interface LegacyCutoverHost {
   pending(account: string): Promise<TransactionIdentity[]>
   drain(txId: string): Promise<LegacyCutoverRecord>
   commit(txId: string): Promise<number>
-  read(txId: string): Promise<{ record: LegacyCutoverRecord; disk: SyncOwnershipDisk }>
+  read(txId: string): Promise<{ record: LegacyCutoverRecord; disk: SyncOwnershipDisk; ownerRevision: number | null }>
   exitProof(txId: string): Promise<ExitProof>
   /** In-memory host revision: bumped on every Q, record or config change made through this host. */
   revision(): number
+  /** Current engine shape; unknown is external. */
+  engine(): LegacyCutoverEngine
 }
 
 export const LEGACY_CUTOVER_DRAIN_WAIT_MS = 30_000
+export const OWNER_REVISION_MISMATCH = 'owner-revision-mismatch'
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const HEX64 = /^[0-9a-f]{64}$/
 const STATES: readonly LegacyCutoverState[] = ['reserved', 'begun', 'drain-unconfirmed', 'drained', 'committed']
@@ -117,6 +137,7 @@ const ENGINE_STATES = ['intent', 'owner-flipped', 'drain-unconfirmed', 'drained'
 const RECORD_UNREADABLE = 'legacy-cutover-record-unreadable'
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 const isStrArr = (v: unknown): v is string[] => Array.isArray(v) && v.every((s) => typeof s === 'string')
+const isCounter = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
 const sameIdentity = (a: TransactionIdentity, b: TransactionIdentity) =>
   a.txId === b.txId && a.accountHash === b.accountHash && a.deviceId === b.deviceId && a.accountEpoch === b.accountEpoch
 
@@ -134,7 +155,7 @@ function parseRecord(raw: string, txId: string): LegacyCutoverRecord {
     || !isStrArr(v.uncertain) || typeof v.widened !== 'boolean' || !Number.isSafeInteger(v.drainAttempts)) throw new Error(RECORD_UNREADABLE)
   const id = v.identity
   if (id.txId !== txId || typeof id.accountHash !== 'string' || typeof id.deviceId !== 'string' || typeof id.accountEpoch !== 'string') throw new Error(RECORD_UNREADABLE)
-  for (const k of ['expectedGeneration', 'committedGeneration'] as const) {
+  for (const k of ['expectedGeneration', 'committedGeneration', 'expectedOwnerRevision'] as const) {
     if (v[k] !== undefined && (!Number.isSafeInteger(v[k]) || (v[k] as number) < 0)) throw new Error(RECORD_UNREADABLE)
   }
   if (v.state === 'committed' && !((v.committedGeneration as number) >= 1)) throw new Error(RECORD_UNREADABLE)
@@ -181,6 +202,7 @@ function parseEngineAnswer(res: { status: number; body: unknown }, txId: string)
   const b = res.body
   if (res.status !== 200) {
     const code = isRecord(b) ? String(b.detail ?? b.error ?? '') : ''
+    if (res.status === 409 && code === 'owner_revision_conflict') throw new Error(OWNER_REVISION_MISMATCH)
     throw new Error(`legacy-cutover-engine-${res.status}${code ? `:${code}` : ''}`)
   }
   if (!isRecord(b) || b.ok !== true || b.txId !== txId || !ENGINE_STATES.includes(b.state as string) || typeof b.drained !== 'boolean'
@@ -201,6 +223,34 @@ export function createLegacyCutoverHost(opts: LegacyCutoverHostOptions): LegacyC
   let revision = 0
   let publishing = 0
   const chains = new Map<string, Promise<unknown>>()
+  const engineMode = (): LegacyCutoverEngine => {
+    if (!opts.engine) return 'local'
+    try { return opts.engine() === 'local' ? 'local' : 'external' } catch { return 'external' }
+  }
+  const requireLocalEngine = () => {
+    if (engineMode() !== 'local') throw new Error('legacy-cutover-engine-external')
+  }
+
+  /** The account's live owner revision from Tangu. null = unknown (external engine, engine down, old engine, bad answer). */
+  const liveOwnerRevision = async (account: string): Promise<number | null> => {
+    if (engineMode() !== 'local') return null
+    try {
+      const res = await opts.call({ method: 'GET', path: `/agent/sync/content-owner/state?expectedAccount=${encodeURIComponent(account)}`, timeoutMs: 15_000 })
+      const b = res.body
+      return engineMode() === 'local' && res.status === 200 && isRecord(b) && b.ok === true && isCounter(b.revision) ? b.revision : null
+    } catch { return null }
+  }
+  /** True only when Tangu answers that it holds no handover record for txId (the intent was never opened). */
+  const engineHasNoRecord = async (rec: LegacyCutoverRecord): Promise<boolean> => {
+    try {
+      const res = await opts.call({
+        method: 'GET',
+        path: `/agent/sync/human-handover/${encodeURIComponent(rec.identity.txId)}?expectedAccount=${encodeURIComponent(rec.account)}`,
+        timeoutMs: 15_000,
+      })
+      return res.status === 404 && isRecord(res.body) && res.body.detail === 'not_found'
+    } catch { return false }
+  }
 
   /** Per-txId serial: begin / drain / commit for one transaction never interleave in this process. */
   const serial = <T>(txId: string, work: () => Promise<T>): Promise<T> => {
@@ -240,12 +290,19 @@ export function createLegacyCutoverHost(opts: LegacyCutoverHostOptions): LegacyC
     publish(() => atomicWrite(recordFile(rec.identity.txId), JSON.stringify({ ...rec, updatedAt: now() }, null, 2)))
       .then(() => requireRecord(rec.identity.txId))
 
-  const handoverCall = (rec: LegacyCutoverRecord, waitMs: number) => opts.call({
-    method: 'POST',
-    path: '/agent/sync/human-handover',
-    body: { txId: rec.identity.txId, expectedAccount: rec.account, waitMs },
-    timeoutMs: waitMs + 15_000,
-  }).then((res) => parseEngineAnswer(res, rec.identity.txId))
+  const handoverCall = async (rec: LegacyCutoverRecord, waitMs: number) => {
+    requireLocalEngine()
+    const res = await opts.call({
+      method: 'POST',
+      path: '/agent/sync/human-handover',
+      body: {
+        txId: rec.identity.txId, expectedAccount: rec.account, waitMs,
+        ...(rec.expectedOwnerRevision !== undefined ? { expectedOwnerRevision: rec.expectedOwnerRevision } : {}),
+      },
+      timeoutMs: waitMs + 15_000,
+    })
+    return parseEngineAnswer(res, rec.identity.txId)
+  }
 
   /** Persist an engine answer. drained only from drained === true; uncertain / widened verbatim. */
   const applyAnswer = async (rec: LegacyCutoverRecord, a: EngineAnswer): Promise<LegacyCutoverRecord> => {
@@ -309,13 +366,30 @@ export function createLegacyCutoverHost(opts: LegacyCutoverHostOptions): LegacyC
     reserve: (txId, account, input) => serial(txId, () => reserveInner(txId, account, input)),
 
     begin: (txId, account, input) => serial(txId, async () => {
+      if (input?.mode !== undefined) throw new Error('legacy-cutover-mode-unsupported')
+      const expected = input?.expectedOwnerRevision
+      if (expected !== undefined && !isCounter(expected)) throw new Error('legacy-cutover-invalid-owner-revision')
+      // No offline handover: an external engine is refused before anything is written.
+      requireLocalEngine()
       let rec = await reserveInner(txId, account, input)
       if (rec.state === 'drained' || rec.state === 'committed') return rec
+      const fresh = rec.state === 'reserved'
+      // A retry keeps the revision this transaction was begun with; another value is another intent.
+      if (!fresh && expected !== undefined && rec.expectedOwnerRevision !== expected) throw new Error('legacy-cutover-tx-mismatch')
       // Persist intent before contacting the engine: 'reserved' only ever means the engine was never asked
       // (a timeout / crash after the engine flipped must not leave a record that exitProof reads as unclaimed).
-      if (rec.state === 'reserved') rec = await writeRecord({ ...rec, state: 'begun' })
+      if (fresh) rec = await writeRecord({ ...rec, state: 'begun', ...(expected !== undefined ? { expectedOwnerRevision: expected } : {}) })
       // Same txId re-call = drain retry on the engine side; it never rewrites the owner bit.
-      const answer = await handoverCall(rec, 0)
+      let answer: EngineAnswer
+      try { answer = await handoverCall(rec, 0) } catch (e) {
+        // Tangu refused the CAS before opening an intent: back to 'reserved' (only once Tangu confirms it has no record),
+        // so the caller can read a fresh owner revision and begin again. Otherwise the record stays 'begun'.
+        if (fresh && e instanceof Error && e.message === OWNER_REVISION_MISMATCH && await engineHasNoRecord(rec)) {
+          const { expectedOwnerRevision: _dropped, ...back } = rec
+          await writeRecord({ ...back, state: 'reserved' })
+        }
+        throw e
+      }
       return applyAnswer(rec, answer)
     }),
 
@@ -365,8 +439,10 @@ export function createLegacyCutoverHost(opts: LegacyCutoverHostOptions): LegacyC
         return rec.committedGeneration as number
       }
       if (rec.state !== 'drained' || rec.expectedGeneration === undefined) throw new Error('legacy-cutover-not-drained')
+      requireLocalEngine()
       // One config write: bump + mirror:'off' + cutoverTxId. A retry after a crash answers from the marker (no second bump).
       const generation = await publish(() => commitLegacyCutoverOwnership(rec.account, txId, { expectedGeneration: rec.expectedGeneration as number, entryRoots: rec.roots }))
+      requireLocalEngine()
       const res = await opts.call({
         method: 'POST',
         path: '/agent/sync/human-handover/commit',
@@ -384,7 +460,9 @@ export function createLegacyCutoverHost(opts: LegacyCutoverHostOptions): LegacyC
 
     read: async (txId) => {
       const record = requireRecord(txId)
-      return { record, disk: await readSyncOwnershipDisk(record.account) }
+      const disk = await readSyncOwnershipDisk(record.account)
+      // Read last and live: the caller forwards it as expectedOwnerRevision and Tangu compares it at the flip.
+      return { record, disk, ownerRevision: await liveOwnerRevision(record.account) }
     },
 
     exitProof: async (txId) => {
@@ -413,30 +491,51 @@ export function createLegacyCutoverHost(opts: LegacyCutoverHostOptions): LegacyC
       }
 
       const end = snapshot(txId)
-      if (!end || end.key !== start.key) throw new Error('legacy-cutover-exit-busy')
+      if (!end || end.key !== start.key || readSyncOwnershipDiskNow(rec.account).digest !== disk.digest) {
+        throw new Error('legacy-cutover-exit-busy')
+      }
       const hostRevision = end.revision
-      const receiptHash = createHash('sha256').update(stableJson({
-        identity: rec.identity, hostRevision, ownership, diskDigest: disk.digest, qRevision: q?.revision ?? null, roots: rec.roots,
-      })).digest('hex')
+      const receiptHash = receiptOf(rec, txRows(q, txId), disk.digest, ownership)
       const permit: ExitPermit = { ...rec.identity, hostRevision, receiptHash }
-      const bound = end.key
+      const account = rec.account
       return {
         ...permit,
         writersStopped: true,
         ownership,
+        // Live recheck, including ownership writes made outside this process.
         current: () => {
-          const now = snapshot(txId)
-          return now && now.key === bound ? { ...permit } : null
+          if (publishing || revision !== hostRevision) return null
+          try {
+            if (syncRootRevision() !== end.config) return null
+            const live = readRecord(txId)
+            const liveDisk = readSyncOwnershipDiskNow(account)
+            if (!live || receiptOf(live, txRows(readLegacyCutoverRoots(rootsFile()), txId), liveDisk.digest, ownership) !== receiptHash) return null
+            if (ownership === 'unclaimed' && contentSyncOwnedStrict(account)) return null
+            return { ...permit }
+          } catch { return null }
         },
       }
     },
 
     revision: () => revision,
+
+    engine: engineMode,
+  }
+
+  /** This transaction's own Q rows, in a stable order (other transactions' rows and the global Q revision stay out). */
+  function txRows(q: ReturnType<typeof readLegacyCutoverRoots>, txId: string) {
+    return (q?.roots ?? []).filter((r) => r.txId === txId).sort((a, b) => (a.root < b.root ? -1 : a.root > b.root ? 1 : 0))
+  }
+  /** Durable evidence only: the record (minus its write time), its Q rows, this account's ownership digest and the answer. */
+  function receiptOf(rec: LegacyCutoverRecord, rows: unknown[], diskDigest: string, ownership: ExitProof['ownership']): string {
+    const { updatedAt: _written, ...record } = rec
+    return createHash('sha256').update(stableJson({ record, rows, diskDigest, ownership })).digest('hex')
   }
 
   /** Synchronous fingerprint of everything a proof depends on: host revision, config publish revision, Q revision and the
-   *  record bytes. null while a publish is in flight (here or any config publish) or when anything is unreadable. */
-  function snapshot(txId: string): { key: string; revision: number } | null {
+   *  record bytes, used to detect a write landing while a proof is built. null while a publish is in flight (here or any
+   *  config publish) or when anything is unreadable. */
+  function snapshot(txId: string): { key: string; revision: number; config: number } | null {
     if (publishing) return null
     try {
       const config = syncRootRevision() // throws state_unreadable while a config publish is in flight
@@ -444,7 +543,7 @@ export function createLegacyCutoverHost(opts: LegacyCutoverHostOptions): LegacyC
       let rec = ''
       try { rec = readFileSync(recordFile(txId), 'utf8') } catch (e) { if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') return null }
       const recHash = createHash('sha256').update(rec).digest('hex')
-      return { key: `${revision}:${config}:${q?.revision ?? 'none'}:${recHash}`, revision }
+      return { key: `${revision}:${config}:${q?.revision ?? 'none'}:${recHash}`, revision, config }
     } catch { return null }
   }
 

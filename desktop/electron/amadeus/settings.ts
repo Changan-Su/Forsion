@@ -1,6 +1,6 @@
 // Local vault preferences belong to this device. Cloud bindings belong to one
 // stable Forsion account at one cloud origin, independent of token renewal.
-import { promises as fs, lstatSync, readFileSync, realpathSync, renameSync } from 'node:fs'
+import { promises as fs, lstatSync, readFileSync, readdirSync, realpathSync, renameSync } from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
@@ -121,12 +121,12 @@ function configFile(): string {
 
 const corruptConfigPrefix = (file: string): string => `${file}.corrupt-`
 
-async function missingConfig(file: string): Promise<StoredConfig> {
+function missingConfig(file: string): StoredConfig {
   try {
     // readFile 也会对悬空链接报 ENOENT。目录项还在就不能用空配置替换它。
     if (lstatSync(file, { throwIfNoEntry: false })) throw new Error('amadeus-config-unreadable')
     const prefix = path.basename(corruptConfigPrefix(file))
-    const names = await fs.readdir(path.dirname(file))
+    const names = readdirSync(path.dirname(file))
     // Startup can be interrupted between quarantining the file and writing the replacement.
     return names.some((name) => name.startsWith(prefix)) ? { vaultRegistryRecoveryPending: true } : {}
   } catch (e) {
@@ -201,11 +201,15 @@ async function storedConfigStrict(normalize = true): Promise<StoredConfig> {
     if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return missingConfig(file)
     throw new Error('amadeus-config-unreadable')
   }
+  const stored = parseStoredConfig(raw)
+  return normalize ? normalizeStored(stored) : stored
+}
+
+function parseStoredConfig(raw: string): StoredConfig {
   let parsed: unknown
   try { parsed = JSON.parse(raw) } catch { throw new Error('amadeus-config-unparseable') }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('amadeus-config-malformed')
-  const stored = parsed as StoredConfig
-  return normalize ? normalizeStored(stored) : stored
+  return parsed as StoredConfig
 }
 
 const isOwnership = (v: unknown): v is SyncOwnershipV2 => {
@@ -281,18 +285,30 @@ const stableJson = (v: unknown): string => {
 
 /** Queued strict read of the raw file (not normalized, not folded). Unreadable / malformed throws (unknown, never "none"). */
 export function readSyncOwnershipDisk(accountId: string): Promise<SyncOwnershipDisk> {
-  const work = writes.then(async () => {
-    if (!accountId) throw new Error('invalid-account')
-    const disk = await storedConfigStrict(false)
-    const account = strictCloudAccounts(disk)[cloudAccountNamespace(accountId)]
-    const v2 = structuredClone(storedOwnership(account) ?? null)
-    const roots = legacyEntryRoots(disk, account)
-    const cutoverTxId = v2?.cutoverTxId ?? null
-    const digest = createHash('sha256').update(stableJson({ v2, legacyEntryRoots: roots, cutoverTxId })).digest('hex')
-    return { v2, legacyEntryRoots: roots, cutoverTxId, digest }
-  })
+  const work = writes.then(async () => syncOwnershipDisk(await storedConfigStrict(false), accountId))
   writes = work.then(() => {}, () => {})
   return work
+}
+
+/** ExitProof.current reads in the same turn as archive authorization. */
+export function readSyncOwnershipDiskNow(accountId: string): SyncOwnershipDisk {
+  const file = configFile()
+  let raw: string
+  try { raw = readFileSync(file, 'utf8') } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return syncOwnershipDisk(missingConfig(file), accountId)
+    throw new Error('amadeus-config-unreadable')
+  }
+  return syncOwnershipDisk(parseStoredConfig(raw), accountId)
+}
+
+function syncOwnershipDisk(disk: StoredConfig, accountId: string): SyncOwnershipDisk {
+  if (!accountId) throw new Error('invalid-account')
+  const account = strictCloudAccounts(disk)[cloudAccountNamespace(accountId)]
+  const v2 = structuredClone(storedOwnership(account) ?? null)
+  const roots = legacyEntryRoots(disk, account)
+  const cutoverTxId = v2?.cutoverTxId ?? null
+  const digest = createHash('sha256').update(stableJson({ v2, legacyEntryRoots: roots, cutoverTxId })).digest('hex')
+  return { v2, legacyEntryRoots: roots, cutoverTxId, digest }
 }
 
 function legacyEntryRoots(disk: StoredConfig, account: CloudAccountConfig | undefined): string[] {

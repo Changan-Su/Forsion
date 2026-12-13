@@ -389,7 +389,7 @@ describe('content sync ownership at the desktop host boundary', () => {
 
  it('declares only the Human library for Extend sync', () => {
   const sync = createContentSyncHost({
-   ...ownership().host, gate: createLegacyHumanGate(() => home), workspaceDir: () => home, trash: async () => {},
+   ...ownership().host, gate: createLegacyHumanGate(() => home), workspaceDir: () => home, trash: async () => {}, cutoverEngine: () => 'local',
   })
   expect(sync.libraryKinds).toEqual(['human'])
  })

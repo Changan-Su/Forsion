@@ -13,7 +13,7 @@ import { syncNow, getSyncStatus } from '../services/memorySyncService.js';
 import { runWithAgentSlug } from '../seams/runContext.js';
 import { getAgent, listAgents, resolveMemorySlug, isValidSlug } from '../agents/agentRegistry.js';
 import { MemoryRepositoryError } from '../services/memoryRepository.js';
-import { AGENT_SYNC_SEALED, agentSyncDefault, agentSyncIdentity, agentSyncScope, contentSyncOwnership, setAgentSyncDefault, setContentSyncOwner, setContentSyncOwnership } from '../services/cloudSyncAccount.js';
+import { AGENT_SYNC_SEALED, agentSyncDefault, agentSyncIdentity, agentSyncScope, contentSyncOwnerState, contentSyncOwnership, setAgentSyncDefault, setContentSyncOwner, setContentSyncOwnership } from '../services/cloudSyncAccount.js';
 import { parseRemoteOrigin } from '../services/remoteOrigin.js';
 import { markHumanLibrary, mirrorLegacyHuman } from '../agents/humanFolder.js';
 import { drainHumanSync } from '../services/agentFileSync.js';
@@ -59,6 +59,14 @@ router.get('/agent/sync/content-owner',authMiddleware,async(req:AuthRequest,res)
   const identity=contentOwnerIdentity(req,res);if(!identity)return;
   try{res.json(contentSyncOwnership(identity.scope));}
   catch(e){res.status(500).json({detail:'Content sync ownership unreadable'});}
+});
+/** Legacy cutover: the live owner bits plus the entry revision (the CAS base the host forwards as expectedOwnerRevision).
+ *  Strict read: an unreadable owner file is 500, never revision 0. */
+router.get('/agent/sync/content-owner/state',authMiddleware,async(req:AuthRequest,res)=>{
+  const identity=contentOwnerIdentity(req,res);if(!identity)return;
+  let owner;
+  try{owner=contentSyncOwnerState(identity.scope);}catch(e){return void res.status(500).json({detail:'Content sync ownership unreadable'});}
+  res.json({ok:true,human:owner.human,agents:owner.agents,revision:owner.revision});
 });
 /** 卡三 §6.2 第 2–3 步:把 human 交给新同步的 Human 库。和 PUT content-owner {human:true} 不同:
  *  先记 Human 库标记(镜像换规矩)、再翻 human 那一位,不中止在途的旧通道请求,不跑镜像;等这个账号排着的同步轮次自然结束(最多 waitMs,

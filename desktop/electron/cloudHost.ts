@@ -85,8 +85,16 @@ export interface CloudHost {
     mirrorRetire?: { readonly version: 1 }
     /** 12-13 起(可选):旧同步退役交接(legacyCutoverHost)。allowNewTransactions:false = 本版只恢复 / 续做已有事务,不新建。
      *  宿主 reserve / begin 也按同一个值拒新 txId。pending(account) 列出该账号未提交的事务(含只有 Q 预留、没有交接记录的)。
+     *  engine:local = 本机托管引擎;external = 外部 tangu-server,宿主拒 begin / drain / commit(没有离线交接)。
+     *  read 带实时 ownerRevision(未知 = null),begin 的 expectedOwnerRevision 原样转给 Tangu,不等抛 owner-revision-mismatch。
      *  Forsion-Extend 仓 src/desktop/host.d.ts 是镜像,两边同改。 */
-    legacyCutover?: { protocol: 1; allowNewTransactions: boolean } & Pick<import('./legacyCutoverHost').LegacyCutoverHost,'reserve'|'begin'|'pending'|'drain'|'commit'|'read'|'exitProof'|'revision'>
+    legacyCutover?: {
+      protocol: 1
+      allowNewTransactions: boolean
+      readonly engine: import('./legacyCutoverHost').LegacyCutoverEngine
+      /** Strict W03 facts for the active account and its existing reservation. */
+      retirementFacts?(txId: string, account: string): Promise<import('./legacyRetirementFacts').RetirementFacts>
+    } & Pick<import('./legacyCutoverHost').LegacyCutoverHost,'reserve'|'begin'|'pending'|'drain'|'commit'|'read'|'exitProof'|'revision'>
   }
   /** 智库同步第 2 步起(可选):「同步到哪」(契约 §3.4、§3.8 D、实现期修订 H-1 第 1–4 条;syncTargets.ts)。凭据留在宿主,Extend 只拿句柄。 */
   syncTargets?: import('./syncTargets').SyncTargetsSeam
