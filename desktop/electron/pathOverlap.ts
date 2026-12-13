@@ -5,7 +5,7 @@
  *
  * 说不准(没权限、悬空软链、软链成环)一律回 unknown,调用方按「有冲突」处理(拒绝),不当成「不相干」放行。
  */
-import { lstatSync, realpathSync, statSync } from 'node:fs'
+import { lstatSync, realpathSync, statSync, type Stats } from 'node:fs'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 
 /** a 相对于 b:equal 同一个;inside a 在 b 里面;contains a 盖住了 b;none 不相干;unknown 说不准。 */
@@ -103,4 +103,49 @@ export function guardConflict(p: string, g: PathGuard): string | null {
 /** Does root touch any reserved root (equal / inside / contains / alias)? 'unknown' counts as overlap. */
 export function overlapsReserved(root: string, reserved: readonly string[]): boolean {
   return reserved.some((r) => pathRelation(root, r) !== 'none')
+}
+
+/** Same shape and validation as Extend src/core/directoryIdentity.ts. */
+export interface DirectoryIdentity { dev: number; ino: number; birthtimeMs?: number; volumeId?: string }
+/** A reserved root as registry Q stores it: the path and, when known, its directory identity. */
+export interface ReservedRoot { root: string; identity?: DirectoryIdentity }
+
+/** Could `current` be the directory a reservation recorded? Without a volume id the device number must match too.
+ *  With one (dev numbers change across reboots and it cannot be read here) inode + birth time decide: a false hit only
+ *  refuses a registration. */
+function mayBeReservedDirectory(saved: DirectoryIdentity, current: { dev: number; ino: number; birthtimeMs: number }): boolean {
+  return saved.ino === current.ino
+    && (saved.birthtimeMs === undefined || saved.birthtimeMs === current.birthtimeMs)
+    && (saved.volumeId !== undefined || saved.dev === current.dev)
+}
+
+/** A displaced identity can be below any candidate parent. Until located, no entry root can be cleared. */
+export function hasUnlocatedReservation(reserved: readonly ReservedRoot[]): boolean {
+  return reserved.some(({root, identity}) => {
+    if (!identity) return false
+    try {
+      const current = statSync(root)
+      return !current.isDirectory() || !mayBeReservedDirectory(identity, current)
+    } catch { return true }
+  })
+}
+
+/**
+ * Is `root` (or a directory it sits in) a reserved directory by identity, whatever path it has now (moved, renamed, aliased)?
+ * Missing roots can still match a live ancestor. An unresolvable path counts as a match (fail closed).
+ */
+export function sameReservedDirectory(root: string, reserved: readonly ReservedRoot[]): boolean {
+  const saved = reserved.map((r) => r.identity).filter((v): v is DirectoryIdentity => v !== undefined)
+  if (!saved.length) return false
+  const physical = realPathLoose(root)
+  if (!physical) return true
+  for (let cur = physical; ; cur = dirname(cur)) {
+    let st: Stats | undefined
+    try { st = statSync(cur, { throwIfNoEntry: false }) } catch (e) {
+      const code = (e as NodeJS.ErrnoException)?.code
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return true
+    }
+    if (st && saved.some((id) => mayBeReservedDirectory(id, st))) return true
+    if (dirname(cur) === cur) return false
+  }
 }

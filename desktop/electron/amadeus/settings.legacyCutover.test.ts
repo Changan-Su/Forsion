@@ -99,6 +99,39 @@ describe('replaceStored admission against registry Q', () => {
     await expect(s.writeConfig({ entrySync: [entry(rootA), entry(path.join(rootA, 'child'))] }, A)).rejects.toThrow('legacy-cutover-root-reserved')
   })
 
+  const moveRootA = async () => {
+    const moved = path.join(env.userData, 'elsewhere', 'Renamed')
+    await fs.mkdir(path.dirname(moved), { recursive: true })
+    await fs.rename(rootA, moved)
+    return moved
+  }
+
+  it('refuses the reserved directory by identity after it moved to a path that no longer overlaps', async () => {
+    await s.writeConfig({ lastPage: 'p.md', entrySync: [entry(other)] }, A)
+    const st = await fs.stat(rootA)
+    q.reserveLegacyCutoverRoots(TX, [{ root: rootA, identity: { dev: st.dev, ino: st.ino, ...(st.birthtimeMs > 0 ? { birthtimeMs: st.birthtimeMs } : {}) } }])
+    const moved = await moveRootA()
+    const link = path.join(env.userData, 'link-to-renamed')
+    await fs.symlink(moved, link)
+    expect(q.overlapsReserved(moved, [rootA])).toBe(false)
+    const before = await bytes()
+    for (const [account, root] of [[A, moved], [A, path.join(moved, 'child')], [A, link], [B, moved], [B, path.dirname(moved)]] as const) {
+      await expect(s.writeConfig({ entrySync: [entry(other), entry(root)] }, account)).rejects.toThrow('legacy-cutover-root-reserved')
+      expect(await bytes()).toBe(before)
+      expect(await tmpLeft()).toEqual([])
+    }
+    await s.writeConfig({ entrySync: [entry(other, 2)] }, A)
+    expect(await roots()).toEqual([other])
+  })
+
+  it('control: the same move with a reservation that has no identity is admitted (the identity is what refuses)', async () => {
+    await s.writeConfig({ entrySync: [entry(other)] }, A)
+    q.reserveLegacyCutoverRoots(TX, [rootA])
+    const moved = await moveRootA()
+    await s.writeConfig({ entrySync: [entry(other), entry(moved)] }, A)
+    expect(await roots()).toEqual([other, moved])
+  })
+
   const legacyFixture = () => fs.writeFile(file(), JSON.stringify({
     legacyCloudState: { cloudSync: { vaultId: 'v' }, entrySync: [entry(rootA)] },
     legacyCloudStateExtra: [{ cloudSync: { vaultId: 'w' }, entrySync: [entry(other)] }],
