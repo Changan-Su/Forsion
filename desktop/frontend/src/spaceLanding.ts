@@ -2,11 +2,29 @@ import { nativeFeatureEnabled } from '../../shared/nativeFeatures'
 import { PRODUCT } from './product'
 import { isDelegatedAdmin } from './services/delegatedAdmin'
 
+/** Tangu 里的三个入口页(12-12):旧 Agents / 自动化 / 造物 Space 的落点都改成 Tangu 加这一页。 */
+export type TanguPage = 'agents' | 'automation' | 'artificial'
+
+/** 这几道闸在工作区 store 之前就要能问(Space 独立窗的落点在模块加载时定),所以不 import builtins / spaces,
+ *  直接照它们的判据再写一遍:自动化 = spaces.tsx 原来注册 Space 的闸,造物 = builtins/artificial 的 artificialAvailable
+ *  加上内置插件开关(builtins/index 的 readFlag 口径:没存过 = 开)。 */
+const tanguHere = (): boolean => !isDelegatedAdmin() && nativeFeatureEnabled(PRODUCT, 'tangu')
+export const automationInTangu = (): boolean =>
+  tanguHere() && nativeFeatureEnabled(PRODUCT, 'automation') && !!window.tangu?.backendStatus
+export const artificialHostAvailable = (): boolean =>
+  PRODUCT.nativeFeatures === undefined && PRODUCT.spaces.includes('artificial') && !!window.tangu?.productsList
+const artificialSwitchOn = (): boolean => { try { return localStorage.getItem('builtin.artificial.enabled') !== '0' } catch { return true } }
+export const artificialInTangu = (): boolean => tanguHere() && artificialHostAvailable() && artificialSwitchOn()
+
+const PAGE_GATES: Record<TanguPage, () => boolean> = { agents: tanguHere, automation: automationInTangu, artificial: artificialInTangu }
+const isTanguPage = (id: string): id is TanguPage => Object.prototype.hasOwnProperty.call(PAGE_GATES, id)
+
 /** Keep the requested id across the OS window boundary. Only the destination
- * resolves it into a Space and an optional page, including restored shortcuts. */
-export function resolveSpaceLanding(requested: string) {
-  const agents = requested === 'agents' && !isDelegatedAdmin() && nativeFeatureEnabled(PRODUCT, 'tangu')
-  return { id: agents ? 'tangu' : requested, agents }
+ * resolves it into a Space and an optional page, including restored shortcuts.
+ * 闸不通(插件关了 / 没有本机引擎)就原样返回,交给「Space 没注册」那条老回落。 */
+export function resolveSpaceLanding(requested: string): { id: string; page: TanguPage | null } {
+  const page = isTanguPage(requested) && PAGE_GATES[requested]() ? requested : null
+  return { id: page ? 'tangu' : requested, page }
 }
 
 export const HOME_SLOT_KEY = 'forsion_home_slot_space'
@@ -15,7 +33,8 @@ export function homeSlotChoice(): string | null {
   try { return localStorage.getItem(HOME_SLOT_KEY) || null } catch { return null } // 隐私模式
 }
 
-// 主位从旧 Agents 改选 Tangu 时按钮不会重挂,普通点击和对象菜单都在执行时读。
+// 主位从旧 Agents / 自动化 / 造物改选 Tangu 时按钮不会重挂,普通点击和对象菜单都在执行时读。
 export function homeSlotRequest(id: string): string {
-  return id === 'tangu' && homeSlotChoice() === 'agents' ? 'agents' : id
+  const choice = homeSlotChoice()
+  return id === 'tangu' && choice && resolveSpaceLanding(choice).page ? choice : id
 }

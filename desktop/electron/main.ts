@@ -2549,7 +2549,8 @@ function createDetachedWindow(opts: { id?: string; views?: ViewDesc[]; bounds?: 
     if (unit && process.platform === 'win32') applyShortcutTaskbarIdentity(open, UNIT_SHORTCUT, unit)
     if (open.isMinimized()) open.restore()
     if (readyDetachedWindows.has(open)) {
-      if (space === 'agents') open.webContents.send('window:mainAction', 'open-agents')
+      // 这三个旧 Space 的窗口落在 Tangu 里(渲染层 spaceLanding),再叫到前面时把对应的页开到前台。
+      if (space === 'agents' || space === 'automation' || space === 'artificial') open.webContents.send('window:mainAction', `open-${space}`)
       present(open)
     }
     return id

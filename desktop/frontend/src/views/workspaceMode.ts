@@ -9,9 +9,16 @@ export type WorkspaceMode = 'orbits' | 'sessions' | 'files' | 'notes'
 /** 扩展模式 = 内置三档 + 插件列表源(`plugin:<pid>:<srcId>`,View 基座 P2)。 */
 export type WorkspaceModeEx = WorkspaceMode | `plugin:${string}`
 
-/** 名册是 Tangu 左栏会话档的临时下一级,不存进 params.mode,也不接管别的 Space 或用户固定的文件栏。 */
-export function showsAgentsRoster(spaceId: string, loc: ViewLocation, mode: WorkspaceModeEx, source: string | null): boolean {
-  return spaceId === 'tangu' && loc === 'left' && (mode === 'orbits' || mode === 'sessions') && source === 'agents'
+/** 自动化列表源(宿主内置):automation-detail 声明的 workspaceSource。放在这里而不是 automationListSource,
+ *  下面的纯函数要用它、又不能把自动化的 store 拖进 node 单测。 */
+export const AUTOMATION_WORKSPACE_MODE = 'plugin:automation:rules' as const
+
+/** Tangu 左栏会话档的临时下一级:主区前台是 Agents 资料页 → 名册,是自动化页 → 规则列表(12-12)。
+ *  不存进 params.mode,也不接管别的 Space 或用户固定的文件栏。造物不下钻(用户定的例外,卡片墙在主区)。 */
+export type TanguDrill = 'agents' | 'automation'
+export function tanguDrill(spaceId: string, loc: ViewLocation, mode: WorkspaceModeEx, source: string | null): TanguDrill | null {
+  if (spaceId !== 'tangu' || loc !== 'left' || (mode !== 'orbits' && mode !== 'sessions')) return null
+  return source === 'agents' ? 'agents' : source === AUTOMATION_WORKSPACE_MODE ? 'automation' : null
 }
 
 /** 收件箱列表源(宿主内置,2026-09-11):Inbox Space 默认档 + 阅读面板的 workspaceSource 都指它。

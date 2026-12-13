@@ -17,6 +17,8 @@ import { nextOccurrence, triggerWakes } from './agentScheduleLib'
 import type { AgentScheduleEntry, MuseTriggerInfo, TanguDesktopConfig } from '../../../../tangu-agent/src/contracts/clientTypes'
 import '../views/agentProfile.css'
 import { homeTarget, connectionKey } from '../services/engine/targets'
+import { openAutomationPage } from '../views/tanguPageNav'
+import { automationInTangu } from '../spaceLanding'
 
 type Props = { cfg: TanguDesktopConfig; slug: string; /** run 起止时重读:Agent 刚用 manage_schedule 排的条目不用手动刷新。 */ running?: boolean }
 
@@ -97,7 +99,7 @@ const AgentScheduleBody: React.FC<Props> = ({ cfg, slug, running }) => {
             <Zap size={13} aria-hidden="true" />
             <span><strong>{tr.desc}</strong><small>{condText(t, tr.cond)}{tr.enabled ? tr.nextRunAt ? ` · ${t('automation.nextRun', { time: fmtTime(tr.nextRunAt) })}` : '' : ` · ${t('agentProfile.scheduleRuleOff')}`}</small></span>
           </li>)}</ul>
-          {has('automation') && <button type="button" className="agent-profile-link" onClick={() => go('automation')}>{t('agentProfile.scheduleOpenAutomation')}<ExternalLink size={13} /></button>}
+          {(has('automation') || automationInTangu()) && <button type="button" className="agent-profile-link" onClick={() => { useApp.getState().closeSettings(); openAutomationPage() }}>{t('agentProfile.scheduleOpenAutomation')}<ExternalLink size={13} /></button>}
         </section>}
       </>}
   </div>

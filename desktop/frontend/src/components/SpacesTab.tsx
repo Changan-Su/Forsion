@@ -20,6 +20,8 @@ import { SpaceAppearancePanel } from './SpaceAppearancePanel'
 
 /** 每行副标题 = 这个 Space 是干什么的(走查续五 5.7),不再露内部 id(id 进行的悬停提示)。
  *  内置的在这张表里;插件 Space 用插件 manifest 的说明;都没有就空着,不回退成 id。 */
+/** 已并进 Tangu 的旧 Space → 它在设置里显示的名字。 */
+const LEGACY_STARTUP: Record<string, string> = { agents: 'agentProfile.space', automation: 'space.automation', artificial: 'space.artificial' }
 const BUILTIN_PURPOSE = ['home', 'tangu', 'amadeus', 'calendar', 'inbox', 'agents', 'coding', 'image-studio', 'artificial', 'automation', 'muse', 'public']
 registerMessages({
   'settings.spaces.purpose.home': { zh: '壁纸、时钟和完整的输入区，打开 App 先到这里', en: 'Wallpaper, clock and the full input, where the app opens' },
@@ -77,8 +79,9 @@ export const SpacesTab: React.FC<{ phone?: boolean }> = ({ phone }) => {
             <select value={startup} onChange={(e) => changeStartup(e.target.value)}>
               <option value={HOME_SLOT_SPACE}>{phone ? t('settings.spaces.homeSlotStartupPhone', { name: homeSlotName }) : t('settings.spaces.homeSlotStartup', { name: homeSlotName })}</option>
               <option value={LAST_EXIT_SPACE}>{t('settings.spaces.lastExit')}</option>
-              {startup === 'agents' && !spaces.some(sp => sp.id === 'agents') && (
-                <option value="agents">{t('agentProfile.space')}</option>
+              {/* 旧值指着已并进 Tangu 的 Space:照原值显示,不改写(落点在读取时改成 Tangu 的对应页) */}
+              {LEGACY_STARTUP[startup] && !spaces.some(sp => sp.id === startup) && (
+                <option value={startup}>{t(LEGACY_STARTUP[startup])}</option>
               )}
               {spaces.map((sp) => <option key={sp.id} value={sp.id}>{label(sp.name)}</option>)}
             </select>

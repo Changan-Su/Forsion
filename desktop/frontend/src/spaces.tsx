@@ -25,9 +25,9 @@ import { artificialAvailable, artificialSpace } from './builtins/artificial'
 import { homeSlotChoice, homeSlotSpaceId, installHomeSlot } from './homeSlot'
 import { windowKind } from './windowKind'
 import { isDelegatedAdmin } from './services/delegatedAdmin'
-import { resolveSpaceLanding } from './spaceLanding'
+import { artificialInTangu, automationInTangu, resolveSpaceLanding, type TanguPage } from './spaceLanding'
 import { spaceWindowLanding } from './spaceWindowLanding'
-import { openAgentsSpace } from './views/agentProfileNav'
+import { openTanguPage } from './views/tanguPageNav'
 
 const ws = () => useWorkspace.getState()
 const app = () => useApp.getState()
@@ -51,31 +51,31 @@ export function startupSpacePref(): string {
 /** 安卓壳在系统还原本页时注入(见 mobile AppActivity):进程在后台被杀 / 渲染进程被收后回来,而不是用户新开。 */
 export const launchRestored = (): boolean => (window as { __forsionRestored?: boolean }).__forsionRestored === true
 
-/** 冷启动和异步补定位共用。旧 Agents 落点要在主位 / 未注册 Space 回落之前认出来。
+/** 冷启动和异步补定位共用。旧 Agents / 自动化 / 造物落点要在主位 / 未注册 Space 回落之前认出来(page = Tangu 里开哪页)。
  *  解析本身不写盘。主位和启动偏好始终保留原值。 */
 export function resolveStartupLanding(lastExit: string, restore = launchRestored()) {
-  if (isDelegatedAdmin()) return { id: agentsSpace.id, agents: false, waitingFor: null }
+  if (isDelegatedAdmin()) return { id: agentsSpace.id, page: null, waitingFor: null }
   const pref = restore ? LAST_EXIT_SPACE : startupSpacePref()
   const named = pref === HOME_SLOT_SPACE ? homeSlotChoice() : pref === LAST_EXIT_SPACE ? lastExit : pref
   const has = (id: string) => useSpaceStore.getState().spaces.some((s) => s.id === id)
   const landing = named && resolveSpaceLanding(named)
-  if (landing && landing.agents && has(landing.id)) return { ...landing, waitingFor: null }
-  if (pref === LAST_EXIT_SPACE) return { id: lastExit, agents: false, waitingFor: null }
+  if (landing && landing.page && has(landing.id)) return { ...landing, waitingFor: null }
+  if (pref === LAST_EXIT_SPACE) return { id: lastExit, page: null, waitingFor: null }
   const waitingFor = named && !has(named) ? named : null
   const id = pref === HOME_SLOT_SPACE ? homeSlotSpaceId() ?? PRODUCT.defaultSpace : waitingFor ? PRODUCT.defaultSpace : pref
-  return { id, agents: false, waitingFor }
+  return { id, page: null, waitingFor }
 }
 
 /** 活动键记录实际布局的主人,不是启动偏好。只有等异步注册的临时回落和委托管理员不落盘。
  *  窄屏网页只认上次退出,且只交接单列布局。手机 App 经引擎替换走常规交接。 */
 export function applyStartupLanding(lastExit: string, narrowWeb = false) {
   const landing = resolveStartupLanding(lastExit, narrowWeb || launchRestored())
-  const { id, agents, waitingFor } = landing
-  if (narrowWeb && !agents) return landing
+  const { id, page, waitingFor } = landing
+  if (narrowWeb && !page) return landing
   setActiveSpaceCold(id, waitingFor === null && !isDelegatedAdmin())
   if (narrowWeb) adoptSingleColumnLayoutCold(lastExit, id, id)
   else adoptSpaceLayoutCold(lastExit, id)
-  if (agents) openStartupAgents()
+  if (page) openStartupPage(page)
   return landing
 }
 
@@ -94,9 +94,9 @@ export function awaitedStartupSpace(): string | null {
 }
 
 /** 还原旧布局和首次构建都在壳挂载后才有主标签。等这一轮同步布局全部结束,只打开一次。 */
-export function openStartupAgents(): void {
+export function openStartupPage(page: TanguPage): void {
   const open = () => queueMicrotask(() => {
-    if (useSpaceStore.getState().activeSpaceId === tanguSpace.id && ws().mainTabs.length) openAgentsSpace()
+    if (useSpaceStore.getState().activeSpaceId === tanguSpace.id && ws().mainTabs.length) openTanguPage(page)
   })
   if (ws().mainTabs.length) return open()
   const off = useWorkspace.subscribe((s) => {
@@ -336,10 +336,11 @@ const builtInSpaces = (): SpaceDefinition[] => isDelegatedAdmin() ? (hasNativeFe
   ...(PRODUCT.nativeFeatures === undefined && PRODUCT.spaces.includes('coding') && window.tangu?.codePreviewServe ? [codingSpace] : []),
   ...(imageStudioAvailable() && builtinEnabled('image-studio') ? [imageStudioSpace] : []),
   // 造物也是**内置插件**(builtins/artificial:Space + artificial/product 两个视图随插件启停)。
-  // 插件页关掉后下次启动即整条不出现。
-  ...(artificialAvailable() && builtinEnabled('artificial') ? [artificialSpace] : []),
+  // 插件页关掉后下次启动即整条不出现。12-12 起有 Tangu 时并进 Tangu(左栏入口行 + 主区标签),不再单独注册。
+  ...(artificialAvailable() && builtinEnabled('artificial') && !artificialInTangu() ? [artificialSpace] : []),
   // Automation 依赖本地 tangu 后端(triggers/automation 端点都是本地特性;Tangu Web 无 backendStatus → 不注册)。
-  ...(hasNativeFeature('automation') && window.tangu?.backendStatus ? [automationSpace] : []),
+  // 同上:有 Tangu 时并进 Tangu 下钻;只装了自动化没装 Tangu 的 Unit 仍是独立 Space。
+  ...(hasNativeFeature('automation') && window.tangu?.backendStatus && !automationInTangu() ? [automationSpace] : []),
   // Muse 也是**内置插件**(builtins/muse:Space + 两个视图随插件启停;本地后端特性)。同 Calendar 的槽位纪律。
   ...(museAvailable() && builtinEnabled('muse') ? [museSpace] : []),
 
@@ -358,7 +359,7 @@ export function registerSpaces(): void {
   // 必须在上面那轮 addRibbonIcon 之后 —— 它靠 upsert 覆盖刚注册的那一份。
   // 委托管理员只有一个 Space、Ribbon 只读:不装主位槽(它的右键菜单会改主位指向)
   if (!isDelegatedAdmin()) installHomeSlot()
-  if (spaceWindowLanding?.agents) openStartupAgents()
+  if (spaceWindowLanding?.page) openStartupPage(spaceWindowLanding.page)
   // 活动 Space 不在本产品档案里 → 回落档案默认(单品变体首启:localStorage 可能存着全家桶的 'tangu')。
   // ⚠️ 只改内存,**不写 localStorage**:此刻不在表里的 id 多半是异步注册的用户 / 插件 Space,盘上那个值是「上次退出在哪」
   // 的唯一记录(下次启动的 BOOT_ACTIVE_SPACE_ID)。写回由真正定了位的人做 —— bootstrapEngine 的 setActiveSpaceCold、

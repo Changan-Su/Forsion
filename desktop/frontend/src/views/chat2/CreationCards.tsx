@@ -16,6 +16,7 @@ import { normPath } from '../coding/studioModel'
 import { resolveInside } from './creationPath'
 import type { CreationCard } from './suggest'
 import { creationDoneKey, markTaskHandled, refreshCardMarks, syncCardMarks, taskHandled, useTaskHandledVersion, TASK_CARD_TTL_MS } from './pendingTasks'
+import { openCreationsPage } from '../tanguPageNav'
 
 registerMessages({
   'creation.card.createTitle': { zh: '做成作品：{name}', en: 'Make it a creation: {name}' },
@@ -118,7 +119,7 @@ function CreationTraces({ cards, sessionId, onJump }: { cards: CreationCard[]; s
             <div key={key} className="t2-dim t2-tasktrace" data-creation-trace={made ? 'made' : 'dismissed'}>
               {made ? <Check size={13} /> : <X size={13} />}
               <span>{t(!rec ? 'creation.card.traceIn' : made ? 'creation.card.traceMade' : 'creation.card.traceDismissed', { name: card.name })}</span>
-              {made && <button type="button" className="t2-taskcard-toggle" onClick={() => setActiveSpace('artificial')}>{t('creation.card.openCreations')}</button>}
+              {made && <button type="button" className="t2-taskcard-toggle" onClick={() => openCreationsPage()}>{t('creation.card.openCreations')}</button>}
             </div>
           )
         }
@@ -210,7 +211,7 @@ export function CreationCardView({ card, sessionId }: { card: CreationCard; sess
           {t(done.moved ? 'creation.card.done' : 'creation.card.doneNewChat', { name: done.name })}
           <div className="t2-taskcard-actions">
             <button onClick={openStudio}><Code2 size={12} /> {t('creation.card.openStudio')}</button>
-            <button onClick={() => setActiveSpace('artificial')}><AppWindow size={12} /> {t('creation.card.openCreations')}</button>
+            <button onClick={() => openCreationsPage()}><AppWindow size={12} /> {t('creation.card.openCreations')}</button>
           </div>
         </div>
       ) : dismissed ? (
@@ -218,7 +219,7 @@ export function CreationCardView({ card, sessionId }: { card: CreationCard; sess
       ) : recordedMade ? (
         <div className="t2-taskcard-done" data-creation-done>
           {t('creation.card.made')}
-          <div className="t2-taskcard-actions"><button onClick={() => setActiveSpace('artificial')}><AppWindow size={12} /> {t('creation.card.openCreations')}</button></div>
+          <div className="t2-taskcard-actions"><button onClick={() => openCreationsPage()}><AppWindow size={12} /> {t('creation.card.openCreations')}</button></div>
         </div>
       ) : (
         <>

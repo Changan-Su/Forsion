@@ -16,7 +16,7 @@ import {
 import { SPACE_ID_RE } from '../../../shared/spaceAppearance'
 import { deleteUserSpace, isUserSpace } from '../userSpaces'
 import { homeSlotRequest, resolveSpaceLanding } from '../spaceLanding'
-import { openAgentsSpace } from '../views/agentProfileNav'
+import { openTanguPage } from '../views/tanguPageNav'
 import { registerMessages, translate } from '../i18n'
 
 registerMessages({
@@ -44,7 +44,7 @@ export { spaceOpensElsewhere }
  *  `animate`:人在菜单里点的「打开」走带推移动效的 switchSpace;程序入口(openObject:插件、Agent、深链、主页磁贴)
  *  保持同步的 setActiveSpace —— 切完要接着在新 Space 里开东西(见 spaceTransition.ts 顶注)。 */
 export function openSpace(requested: string, how: OpenMode, animate = false): void {
-  const { id, agents } = resolveSpaceLanding(requested)
+  const { id, page } = resolveSpaceLanding(requested)
   const api = getDetachApi()
   if (how === 'newWindow' || spaceOpensElsewhere(id)) {
     if (!api?.openSpace) throw new Error(OBJECT_REASON.unavailable)
@@ -52,8 +52,8 @@ export function openSpace(requested: string, how: OpenMode, animate = false): vo
     return
   }
   if (WINDOW_SPACE_ID && WINDOW_SPACE_ID !== id) throw new Error(OBJECT_REASON.unavailable) // 锁着又开不了窗:不悄悄切走
-  if (animate) switchSpace(id, agents ? openAgentsSpace : undefined)
-  else if (agents) openAgentsSpace()
+  if (animate) switchSpace(id, page ? () => openTanguPage(page) : undefined)
+  else if (page) openTanguPage(page)
   else setActiveSpace(id)
 }
 
