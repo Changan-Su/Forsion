@@ -1,4 +1,4 @@
-import { useBuiltins } from '../builtins'
+import { useCanvasEntry } from '../useCanvasEntry'
 /**
  * 对话区内联文件:agent 经 display_file / generate_image / 表情包展示给用户的文件。
  * 图片 = 缩略图;音视频 = 内联播放器;其它 = 可点击文件卡片(打开 WorkspaceFilePreview)。
@@ -11,7 +11,6 @@ import { useBuiltins } from '../builtins'
  *   看图器的列表按缩略图收(主图不标 data-viewable,免得同一张收两次)。
  */
 import React, { useEffect, useRef, useState } from 'react'
-import { imageInTangu } from "../spaceLanding"
 import { Images, CornerDownRight, PenLine, RefreshCw } from 'lucide-react'
 import type { DisplayFile, TanguDesktopConfig } from '../types'
 import type { PreviewTarget, PreviewData } from './WorkspaceFilePreview'
@@ -175,7 +174,7 @@ const fileKey = (f: DisplayFile): string => `${f.path || ''}|${f.name}`
 /** 1B:主图 + 缩略条。窄了缩略条换到下面横排(容器查询,见 base.css)。 */
 const ImageSet: React.FC<{ files: DisplayFile[]; cfg: TanguDesktopConfig; sessionId: string; execMode: ExecMode; open: (f: DisplayFile) => void }> = ({ files, cfg, sessionId, execMode, open }) => {
   // 选中项 / 字节 / 读失败都按文件认(不按序号):流式里第 3 张晚到,选中的第 2 张不跳、已读出的 blob 不重读
-  const canvasEnabled = useBuiltins(s => s.enabled.artificial && s.enabled['image-studio']) && imageInTangu()
+  const canvasEnabled = useCanvasEntry()
   const [selKey, setSelKey] = useState<string | null>(null)
   const [srcs, setSrcs] = useState<Record<string, string | null>>({})
   const [bad, setBad] = useState<Record<string, boolean>>({})

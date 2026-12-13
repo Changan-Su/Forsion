@@ -1,4 +1,4 @@
-import { useBuiltins } from '../builtins'
+import { useCanvasEntry } from '../useCanvasEntry'
 /**
  * 看图(10-17,借鉴 Claude 第二轮 A2):点对话里的图,在当前窗口里铺开看。
  * - 范围 = 同一条对话流(.t2-stream-inner)里所有标了 data-viewable 的图,按出现顺序;「1 / N」。
@@ -15,7 +15,6 @@ import { useBuiltins } from '../builtins'
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { createRoot } from 'react-dom/client'
-import { imageInTangu } from "../spaceLanding"
 import { Images, ChevronLeft, ChevronRight, Copy, CornerDownRight, Download, ExternalLink, LayoutGrid, Minus, MoreHorizontal, PenLine, Plus, Scan, X } from 'lucide-react'
 import { useNativeChromeClaim, useNativeChromeInstalled, type NativeChromeClaim } from '@lcl/engine'
 import { registerMessages, translate as tr } from '../i18n'
@@ -519,7 +518,7 @@ function Viewer({ items, start, markupAtStart, onDone }: { items: Item[]; start:
       setBusy(false)
     }
   }
-  const canvasEnabled = useBuiltins(s => s.enabled.artificial && s.enabled['image-studio']) && imageInTangu()
+  const canvasEnabled = useCanvasEntry()
   const sendAllRef = useRef(sendAll)
   sendAllRef.current = sendAll
   const useThis = async (): Promise<void> => {
