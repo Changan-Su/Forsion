@@ -43,8 +43,10 @@ const INVOKE_OPEN = /<[^<>]*?invoke\s+name="([^"]+)"\s*>/gi;
 const INVOKE_CLOSE = /<\/[^<>]*?invoke\s*>/gi;
 const PARAM_OPEN = /<[^<>]*?parameter\s+name="([^"]+)"(?:\s+string="([^"]*)")?\s*>/gi;
 const PARAM_CLOSE = /<\/[^<>]*?parameter\s*>/gi;
-/** 剔除工具标记后,清掉正文里游离的 invoke/parameter/tool_calls/function_calls 收尾标记(值里写了字面闭合标记时的泄漏)。 */
-const STRAY_TAGS = /<\/?[^<>]*?(?:invoke|parameter|tool_calls|function_calls)[^<>]*?>/gi;
+/** 剔除工具标记后,清掉正文里游离的 invoke/parameter/tool_calls/function_calls 收尾标记(值里写了字面闭合标记时的泄漏)。
+ *  前后缀都有界:不收口的 `<` 后跟成千上万个关键词时,无界的 `[^<>]*?` 会每个关键词都把后缀扫到文末 → O(n²)(Codex 12-13 #1)。
+ *  真实前缀只有 antml:/｜DSML｜/｜｜DSML｜｜,后缀是 ` name="…" string="…"`,64 / 256 绰绰有余。 */
+const STRAY_TAGS = /<\/?[^<>]{0,64}?(?:invoke|parameter|tool_calls|function_calls)[^<>]{0,256}?>/gi;
 /** DSML 外壳:网关把 antml: 换成 ｜DSML｜ / ｜｜DSML｜｜ 占位后,调用外面那层 `<｜DSML｜function_calls>` / `<｜｜DSML｜｜ calls>`
  *  (12-13 实证:invoke 剥掉了、外壳留在正文里上屏)。裸 `calls` 只在前缀含 DSML 时才算;前后缀有界、不含 '<',无 ReDoS。 */
 const DSML_WRAPPER = /<\/?[^<>]{0,32}?DSML[^<>]{0,32}?(?:function_|tool_)?calls\s*>/gi;

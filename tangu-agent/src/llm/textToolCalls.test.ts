@@ -65,6 +65,23 @@ describe('parseTextToolCalls — safety', () => {
     expect(r.toolCalls).toHaveLength(0);
     expect(r.cleaned).toBe(huge);
   });
+  // 合法 invoke 之后跟一个不收口的 `<` 和成千上万个关键词:游离标记清理的正则不能每个关键词都把后缀重扫一遍(O(n²))
+  it.each(['function_calls', 'tool_calls', 'invoke', 'parameter'])(
+    'cleans an unterminated `<` followed by thousands of `%s` tokens in linear time',
+    (token) => {
+      const head = '<invoke name="f"><parameter name="a">1</parameter></invoke><';
+      const unit = ` ${token}`;
+      const input = head + unit.repeat(Math.floor((200_000 - head.length) / unit.length));
+      expect(input.length).toBeLessThanOrEqual(200_000);
+      expect(input.length).toBeGreaterThan(199_000);
+      parseTextToolCalls(head + unit.repeat(100)); // 预热
+      const t0 = performance.now();
+      const r = parseTextToolCalls(input);
+      const ms = performance.now() - t0;
+      expect(r.toolCalls).toHaveLength(1);
+      expect(ms).toBeLessThan(50);
+    },
+  );
 });
 
 describe('looksLikeToolCallText', () => {
