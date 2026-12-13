@@ -120,7 +120,7 @@ import { toolImageMessages, type ToolImage } from './toolImages.js';
 import { PLUGIN_MODEL_PREFIX } from '../llm/pluginModels.js';
 import { dropStaleToolImages } from './toolImageWindow.js';
 import { replayAssistantHistory, replayUserContext, stepLlmResponse, loadReplaySteps, dropCoveredCalls, reasoningAccountKey } from './historyReplay.js';
-import { looksLikeToolCallText, isTextFallbackCall, textToolCallIssue } from '../llm/textToolCalls.js';
+import { looksLikeToolCallText, isTextFallbackCall, textToolCallIssue, proseWithoutToolCalls } from '../llm/textToolCalls.js';
 import { isRetryableLlmError, isAuthExpiredLlmError, isQuotaExhaustedLlmError, isForeignReasoningLlmError, isRateLimitedLlmError, withLlmRetry, MODEL_MAX_RETRIES, sleepOrAbort, LlmRetryChain, llmBackoffMs, isOverloadedLlmError, retryAfterVerdict, probeBeforeResume, awaitNetwork, createRunNetLedger, MIDSTREAM_MAX_FREE_RESUMES, type LlmRetryPlan, type LlmNetworkHooks } from '../llm/retry.js';
 import { relaySettings, noteQuotaExhausted, quotaExhaustedUntil, quotaAskSuffix } from '../llm/quotaRelay.js';
 import { rememberMusePrefix } from './museCacheKeepalive.js';
@@ -2143,6 +2143,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   // 每段一次(applySteering 换段时清);pending = 下一发 payload 的末轮说明要拼上 FINAL_REDO_SUFFIX。
   let finalRedoUsed = false;
   let finalRedoPending = false;
+  // 作废那发去掉调用后的散文:重做那发又泄漏、自己没留下散文时垫底(Codex 12-13 #2);与 finalRedoPending 同寿命
+  let finalRedoProse = '';
   const FINAL_REDO_SUFFIX =
     'Your previous attempt at this final response contained a tool call written as text. It was discarded and nothing ran. ' +
     'Reply in plain prose only, with no tool calls and no tool markup.';
@@ -3614,7 +3616,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         }
       }
       toolFailureGuard.reset(); repeatedToolFailure = false; windowRecoveryExhausted = false;
-      finalRedoUsed = false; finalRedoPending = false;
+      finalRedoUsed = false; finalRedoPending = false; finalRedoProse = '';
       const finalizedId = currentAssistantId;
       const finalizedContent = finalContent;
       if (finalContent.trim() || allToolCalls.length) {
@@ -5028,7 +5030,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         }
       }
       if (!res.toolCalls || res.toolCalls.length === 0 || lastIter) {
-        if (lastIter) finalRedoPending = false; // 重做那一发已经发出去了;它再被插话续跑时不再带后缀
+        // 重做那一发已经发出去了;它再被插话续跑时不再带后缀。垫底散文接到本地、外层清空,之后同段再泄漏不会拼上旧字
+        const redoFallbackProse = lastIter && finalRedoPending ? finalRedoProse : '';
+        if (lastIter) { finalRedoPending = false; finalRedoProse = ''; }
         // 安全网:模型把工具调用当正文吐(原生 tool_calls 空且文本兜底没解出来),但正文带工具
         // 调用标记 —— 别静默收尾。回灌一次纠正提示让它改用原生函数调用重试(预算内、非最后一轮)。
         // 这能兜住「兜底解析器认不出的新网关格式」,把硬停转成自愈,正常完成(无标记)零影响。
@@ -5089,10 +5093,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // 末轮把调用写成了正文(泄漏 / 被丢弃):这一发整个作废,带「只写纯文字」后缀再做一次收尾(每段一次),
         // 免得用户只看到一句停止说明、没有总结。作废那发:不记步骤(重做复用同一 stepNo,agent_steps 撞号会静默丢后面那步)、
         // 不进上下文、不进终稿、不记思考;它直播出去的字在 done 时被终稿换掉。额度不足 / 作品卡补催那一发不重做;
-        // 重做又泄漏 → 落到下面原有的停止说明。
+        // 重做又泄漏 → 落到下面原有的停止说明;重做那发自己没留下散文时,先垫上这发去掉调用后的散文(finalRedoProse)。
         if (lastIter && (leakedText || droppedCalls) && !finalRedoUsed && consumed?.ok !== false && !creationFollowUpNow) {
           finalRedoUsed = true;
           finalRedoPending = true;
+          finalRedoProse = proseWithoutToolCalls(res.content || '');
           pendingGlue = glueJoint; // 这一发若是截断续写,重做那发照样粘在断处
           void publish(runId, 'status', { phase: 'final_turn_redo', iteration, ...(droppedCalls ? { droppedCalls: res.toolCalls?.length ?? 0 } : {}) });
           iteration -= 1;
@@ -5111,7 +5116,10 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           res = { ...res, content: '', reasoning: '', outputItems: undefined };
         }
         const finalBefore = finalContent.trimEnd();
-        appendFinal(leakedText || creationDrop ? '' : creationOutcome ? creationOutcome.text : (res.content || ''));
+        const ownFinalText = leakedText || creationDrop ? '' : creationOutcome ? creationOutcome.text : (res.content || '');
+        // 重做那发又泄漏、自己没留下散文:垫上作废那发的散文(再跟停止说明),两发不拼在一起。只进终稿 ——
+        // finalTurnText / 自动化草稿 / 发布判断仍按这一发算,没收好尾的散文不往外发。
+        appendFinal(ownFinalText.trim() || !(leakedText || droppedCalls) ? ownFinalText : redoFallbackProse);
         if (creationOutcome?.keep && finalContent.startsWith(finalBefore)) void publish(runId, 'token', { delta: finalContent.slice(finalBefore.length) });
         finalReasoning = res.reasoning || finalReasoning;
         // 补催之后这一发什么正文都没写(照提示「说清了就别再写」):催的那条已经答完了,现在就从上下文撤掉;这一发本身也不进上下文 ——

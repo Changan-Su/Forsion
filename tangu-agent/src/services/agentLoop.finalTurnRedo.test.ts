@@ -2,7 +2,8 @@
  * 末轮把工具调用写成正文(DSML 泄漏)时重做一次纯文字收尾,以及正文解析出来的调用的执行闸。
  *   (a) Computer Use 窗口恢复失败 → 不带工具的收尾轮写出 DSML 调用 → 那一发整个作废,重做一次得到散文:
  *       用户只看到散文、没有停止说明;act_ui 只执行一次;重做那发不带 tools、只有一条合并后的末轮说明;最后一条 agent_steps 是散文。
- *   (b) 重做又泄漏 → 落到原有的停止说明(中文 / 英文跟用户那句话)。
+ *   (b) 重做又泄漏 → 落到原有的停止说明(中文 / 英文跟用户那句话);重做那发不带 tools,解析出的调用不执行。
+ *   (g) 重做又泄漏且自己没写散文 → 垫上第一发去掉调用后的总结,再跟停止说明。
  *   (c) maxIterations 用尽的收尾轮泄漏 → 重做得散文,耗尽提示照旧。
  *   (d) 正文里解析出来的调用写了本轮没有的工具 / 缺必填参数 → 不执行,走 toolcall_format_recovery 并把原因告诉模型。
  *   (e) 正文解析出来的 run_bash 与原生调用走同一套审批:auto-edit 下发 approval_request,拒绝后命令没跑。
@@ -193,6 +194,22 @@ describe('final turn that writes a tool call as text', () => {
     expect(String(r.done?.content).endsWith(stop)).toBe(true);
     expect(r.done?.content).not.toContain('DSML');
     expect(r.done?.content).not.toContain(stop === STOP_ZH ? STOP_EN : STOP_ZH);
+    // 重做那发不带工具,它解析出来的调用也不执行:整轮只有第一发那条原生调用
+    expect(payloads[2].tools).toBeUndefined();
+    expect(r.events.filter((e: any) => e.type === 'tool_call')).toHaveLength(1);
+  }, 15_000);
+
+  it.each([
+    ['a DSML call with no prose', dsml('act_ui', { actions: '[{"type":"observe"}]' }, '')],
+    ['a Harmony-style call', ' to=act_ui code:\n{"actions":[{"type":"observe"}]}'],
+  ])('(g) keeps the first attempt\'s prose when the redo leaks again as %s', async (_label, redo) => {
+    const summary = 'The form was filled. Submit was refused.';
+    script = [native([{ id: 'c1', name: 'act_ui', args: {} }]), textReply(dsml('act_ui', { actions: '[{"type":"observe"}]' }, summary)), textReply(redo)];
+    const r = await runTurn('Submit the form in the app');
+    expect(act).toHaveBeenCalledTimes(1);
+    expect(streamCalls).toBe(3);
+    expect(r.statuses.filter((s) => s === 'final_turn_redo')).toHaveLength(1);
+    expect(r.done?.content).toBe(`${summary}\n\n${STOP_EN}`);
   }, 15_000);
 
   it('(c) redoes a leaked final turn at the iteration limit and keeps the exhaustion notice', async () => {

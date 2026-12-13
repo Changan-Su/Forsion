@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseTextToolCalls, looksLikeToolCallText, textToolCallIssue, isTextFallbackCall, TEXT_FALLBACK_CALL_ID_PREFIX } from './textToolCalls.js';
+import { parseTextToolCalls, looksLikeToolCallText, textToolCallIssue, isTextFallbackCall, TEXT_FALLBACK_CALL_ID_PREFIX, proseWithoutToolCalls } from './textToolCalls.js';
 
 describe('parseTextToolCalls — Anthropic <invoke>/<parameter>', () => {
   it('extracts a tool call and cleans surrounding prose', () => {
@@ -170,6 +170,16 @@ describe('parseTextToolCalls — DSML wrappers', () => {
     parseTextToolCalls(many);
     looksLikeToolCallText(many);
     expect(Date.now() - t0).toBeLessThan(500);
+  });
+});
+
+describe('proseWithoutToolCalls', () => {
+  it('keeps the prose around a parsed or leftover call and drops what still looks like a call', () => {
+    expect(proseWithoutToolCalls(DSML_ACT_UI)).toBe('Checking the window.');
+    expect(proseWithoutToolCalls('Summary.\n<｜DSML｜function_calls>\n</｜DSML｜function_calls>')).toBe('Summary.');
+    expect(proseWithoutToolCalls('Plain answer.')).toBe('Plain answer.');
+    expect(proseWithoutToolCalls('Summary. to=act_ui code:\n{"actions":[]}')).toBe('');
+    expect(proseWithoutToolCalls('')).toBe('');
   });
 });
 

@@ -191,6 +191,16 @@ export function parseTextToolCalls(content: string): ParseResult {
 }
 
 /**
+ * 去掉工具调用标记后剩下的散文:末轮重做又泄漏时,拿第一发的总结垫底(agentLoop)。
+ * 剥完仍像工具调用(Harmony `to=` 之类认不出的格式)就返回空串 —— 宁可不留,也不让没执行的调用上屏。
+ */
+export function proseWithoutToolCalls(content: string): string {
+  if (!content || content.length > MAX_LEN) return '';
+  const cleaned = parseTextToolCalls(content).cleaned.replace(DSML_WRAPPER, '').trim();
+  return looksLikeToolCallText(cleaned) ? '' : cleaned;
+}
+
+/**
  * 正文是否「看起来含工具调用意图」但没被解析成结构化调用。
  * agent loop 的安全网:原生 tool_calls 为空、文本兜底也没解出来,但正文带工具调用标记时,
  * 别静默收尾——而是回灌一条纠正提示让模型用原生函数调用重试(见 agentLoop 的 recovery)。
