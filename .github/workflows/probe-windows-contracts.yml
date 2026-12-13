@@ -50,6 +50,9 @@ jobs:
         run: |
           npx vitest run src/services/gitActions.test.ts src/services/gitActions.credentials.test.ts src/services/gitCredentials.test.ts src/services/forsionGit.test.ts src/services/forsionGitPublish.test.ts src/services/gitTrust.test.ts test/forsionPluginCheck.test.ts --maxWorkers=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The add-on sample controls use the built host contract to validate command results.
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/live-harness.mjs --selftest
           exit $LASTEXITCODE
       - name: Build and verify desktop contracts
