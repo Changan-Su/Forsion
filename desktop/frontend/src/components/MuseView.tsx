@@ -11,7 +11,7 @@
  */
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Sparkles, Check, X, Trash2, ShieldQuestion, MessageSquarePlus, FolderOpen, Settings, Pause, Play, Pencil, HeartPulse, AlarmClock, Zap, ChevronRight } from 'lucide-react'
-import { setActiveSpace, useWorkspace } from '@lcl/engine'
+import { useWorkspace } from '@lcl/engine'
 import {
   getMuseStatus, getMuseTodos, patchMuseTodo, injectMuseTodos, listMessages, getMuseTriggers, deleteMuseTrigger, saveMuseTrigger,
   listMuseApprovals, decideMuseApproval, getAgentSchedules, deleteAgentScheduleEntry, postMuseFeedback, wakeMuse, getMuseRounds,
@@ -32,6 +32,7 @@ import { previewNeedsScrollHint } from './approvalText'
 import { SelectField } from './SelectField'
 import { colTime, roundDuration, roundOutcome, roundTrigger, trackWhen } from './museViewFormat'
 import './museView.css'
+import { openAutomationPage, openAutomationRule } from '../views/tanguPageNav'
 
 registerMessages({
   'special.muse.off': { zh: '未开启', en: 'Off' },
@@ -290,8 +291,8 @@ export const MuseView: React.FC<{
       setTriggers((p) => p.map((x) => (x.id === tg.id ? { ...x, ...saved } : x)))
     } catch (e) { fail(e) }
   }
-  const openRule = (id: string): void => { useApp.getState().closeSettings(); setActiveSpace('automation'); void useAutomation.getState().openRule(id) }
-  const openAutomation = (): void => { useApp.getState().closeSettings(); setActiveSpace('automation') }
+  const openRule = (id: string): void => { useApp.getState().closeSettings(); openAutomationRule(id) }
+  const openAutomation = (): void => { useApp.getState().closeSettings(); openAutomationPage() }
   const openSettings = (): void => useApp.getState().openSettings('agents/ag-special/muse')
   const openRound = (sessionId: string): void => onInjected(sessionId)
   const wake = async (): Promise<void> => {

@@ -1,15 +1,27 @@
 /** 统一工作区视图的自动模式规则 + 布局迁移(退役视图改名/主区 frame 化)。 */
 import { describe, it, expect } from 'vitest'
-import { autoWorkspaceMode, resolveWorkspaceModes, showsAgentsRoster, workspaceKeyForPath, INBOX_WORKSPACE_MODE } from './workspaceMode'
+import { autoWorkspaceMode, resolveWorkspaceModes, tanguDrill, workspaceKeyForPath, AUTOMATION_WORKSPACE_MODE, INBOX_WORKSPACE_MODE } from './workspaceMode'
 import { migrateLayoutBlob } from '@lcl/engine/dockviewStore'
 import { ROOTLESS_WORKSPACE_KEY, cloudProjectKey, sessionWorkspaceKey } from '../types'
 
 it('limits the roster to the Tangu session sidebar while the profile is in front', () => {
-  expect(showsAgentsRoster('tangu', 'left', 'orbits', 'agents')).toBe(true)
-  expect(showsAgentsRoster('tangu', 'left', 'orbits', 'orbits')).toBe(false)
-  expect(showsAgentsRoster('tangu', 'right', 'orbits', 'agents')).toBe(false)
-  expect(showsAgentsRoster('tangu', 'left', 'files', 'agents')).toBe(false)
-  expect(showsAgentsRoster('amadeus', 'left', 'orbits', 'agents')).toBe(false)
+  expect(tanguDrill('tangu', 'left', 'orbits', 'agents')).toBe('agents')
+  expect(tanguDrill('tangu', 'left', 'orbits', 'orbits')).toBeNull()
+  expect(tanguDrill('tangu', 'right', 'orbits', 'agents')).toBeNull()
+  expect(tanguDrill('tangu', 'left', 'files', 'agents')).toBeNull()
+  expect(tanguDrill('amadeus', 'left', 'orbits', 'agents')).toBeNull()
+})
+
+it('drills the Tangu session sidebar into the rule list while Automation is in front', () => {
+  for (const mode of ['orbits', 'sessions'] as const) expect(tanguDrill('tangu', 'left', mode, AUTOMATION_WORKSPACE_MODE)).toBe('automation')
+  expect(tanguDrill('tangu', 'right', 'orbits', AUTOMATION_WORKSPACE_MODE)).toBeNull()
+  expect(tanguDrill('tangu', 'left', 'files', AUTOMATION_WORKSPACE_MODE)).toBeNull()
+  expect(tanguDrill('tangu', 'left', 'notes', AUTOMATION_WORKSPACE_MODE)).toBeNull()
+  expect(tanguDrill('automation', 'left', 'orbits', AUTOMATION_WORKSPACE_MODE)).toBeNull()
+  expect(tanguDrill('amadeus', 'left', 'sessions', AUTOMATION_WORKSPACE_MODE)).toBeNull()
+  // Creations keeps the session list (no drill); other plugin sources never drill either.
+  expect(tanguDrill('tangu', 'left', 'orbits', null)).toBeNull()
+  expect(tanguDrill('tangu', 'left', 'orbits', INBOX_WORKSPACE_MODE)).toBeNull()
 })
 
 describe('autoWorkspaceMode', () => {

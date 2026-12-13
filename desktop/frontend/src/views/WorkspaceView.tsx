@@ -30,7 +30,8 @@ import type { PreviewTarget } from '../components/WorkspaceFilePreview'
 import { AmadeusPagesView, AmadeusOutlineView, ScopedPageOutline } from '../amadeusViews'
 import { usePageStore } from '@amadeus/store/pageStore'
 import type { WorkspaceDescriptor } from '../types'
-import { autoWorkspaceMode, resolveWorkspaceModes, showsAgentsRoster, workspaceKeyForPath, type WorkspaceModeEx } from './workspaceMode'
+import { useActiveMainType } from './activeMainType'
+import { AUTOMATION_WORKSPACE_MODE, autoWorkspaceMode, resolveWorkspaceModes, tanguDrill, workspaceKeyForPath, type WorkspaceModeEx } from './workspaceMode'
 import { useCodeStudio } from '../stores/codeStudioStore'
 import { VaultSideSwitch } from '../components/VaultSideSwitch'
 import { SidebarRow } from '../components/SidebarRow'
@@ -67,14 +68,6 @@ registerMessages({
   'wsview.phone.hintBoth': { zh: '向左滑动一行：{actions}。长按右下角的按钮：{more}。', en: 'Swipe a row left: {actions}. Press and hold the button at the bottom right: {more}.' },
 })
 
-/** 当前活动主 leaf 的视图类型(订阅 mainTabs 驱动重算;焦点在侧栏时 activeMainPanel 有组内回退)。 */
-function useActiveMainType(includeSingleColumn = false): string | null {
-  const tabs = useWorkspace((s) => s.mainTabs)
-  const api = useWorkspace.getState().api
-  if (!api) return includeSingleColumn ? tabs.find((tab) => tab.active)?.type ?? null : null
-  const am = activeMainPanel(api)
-  return am ? (((am.params ?? {}) as { __type?: string }).__type ?? null) : null
-}
 
 /** 当前主区打开的文件绝对路径 —— 文件面板据此把它所在的工作区置顶。
  *  两个来源就够:文件预览标签页(params.path)与 Coding Space 当前文件。
@@ -180,7 +173,11 @@ export function WorkspaceView({ leaf, defaultMode }: ViewProps & { defaultMode?:
     ? hasNotes ? 'notes' : liveSources.length ? `plugin:${liveSources[0].pluginId}:${liveSources[0].item.id}` : 'files'
     : mode
   const mode = availableMode(resolvedModes.active)
-  const Roster = showsAgentsRoster(spaceId, loc, mode, declaredLive) ? tangu?.Agents : null
+  const drill = tanguDrill(spaceId, loc, mode, declaredLive)
+  const Roster = drill === 'agents' ? tangu?.Agents : null
+  // 自动化下钻:「← 自动化」头 + 原来那份规则列表源(declaredLive 已保证源活着)。
+  const automationSrc = drill === 'automation' ? liveSources.find((o) => `plugin:${o.pluginId}:${o.item.id}` === AUTOMATION_WORKSPACE_MODE)?.item ?? null : null
+  const AutomationDrill = automationSrc ? tangu?.Automation ?? null : null
 
   const vaultRoot = usePageStore((s) => s.vaultRoot)
   const vaultKind = usePageStore(vaultKindOf)
@@ -203,6 +200,7 @@ export function WorkspaceView({ leaf, defaultMode }: ViewProps & { defaultMode?:
 
   const body: ReactNode =
     Roster ? <Roster />
+    : AutomationDrill && automationSrc ? <AutomationDrill><PluginListBody key={AUTOMATION_WORKSPACE_MODE} src={automationSrc} stateKey={AUTOMATION_WORKSPACE_MODE} /></AutomationDrill>
     : pluginSrc ? <PluginListBody key={mode} src={pluginSrc} stateKey={mode} />
     : mode === 'orbits' ? (tangu && <tangu.Orbits sideFilter={sideFilter} />)
     : mode === 'sessions' ? (tangu && <tangu.Sessions sideFilter={sideFilter} />)
@@ -212,7 +210,7 @@ export function WorkspaceView({ leaf, defaultMode }: ViewProps & { defaultMode?:
 
   return (
     <div className="t2sw">
-      {loc === 'left' && !Roster && <VaultSideSwitch />}
+      {loc === 'left' && !Roster && !AutomationDrill && <VaultSideSwitch />}
       <div className="t2sw-body">{body}</div>
     </div>
   )

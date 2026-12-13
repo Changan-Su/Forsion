@@ -319,9 +319,10 @@
 .t2-team-summary > summary { cursor: pointer; font-weight: 600; }
 .t2-team-summary .md-body { margin-top: 12px; color: var(--text); }
 
-/* Header uses the same 30px leading slot and 8px gap as first-level orbit rows. */
-.t2o-head .t2s-special { padding-inline: 14px 6px; gap: 8px; min-height: 40px; }
-.t2o-head .t2s-special-ic { width: 30px; height: 30px; align-items: center; justify-content: center; }
+/* Entry rows (new chat / Agents / Automation / Creations and the drill-down Back row): 36px tall, 28px leading slot,
+   8px gap. Tightened from 40/30 on 12-12 so four stacked rows read as one group, still a little taller than session rows. */
+.t2o-head .t2s-special { padding-inline: 14px 6px; gap: 8px; min-height: 36px; }
+.t2o-head .t2s-special-ic { width: 28px; height: 28px; align-items: center; justify-content: center; }
 .t2o-head .t2s-special-group { margin-bottom: 0; }
 /* Keep one 4px gap between the creation row and list, matching the selected round-2 demo. */
 .t2o-head ~ .t2o-projects .t2s-scroll { padding-top: 4px; }

@@ -12,7 +12,7 @@
  */
 const fs = require('fs')
 const path = require('path')
-const { sleep, shotDir, launch, boot, openAgents, enterSpace } = require('./lib/uiux-electron.cjs')
+const { sleep, shotDir, launch, boot, openAgents, enterTanguPage, enterSpace } = require('./lib/uiux-electron.cjs')
 
 const COMBOS = [
   { id: 'light-zh', mode: 'light', lang: 'zh', w: 1440 },
@@ -133,6 +133,7 @@ async function main() {
         await shot('space', id, async () => {
           const ok = id === 'homepage'
             ? await win.locator('.rb-home .rb-space').first().click().then(() => true)
+            : id === 'artificial' || id === 'automation' ? await enterTanguPage(win, id) // 12-12 起是 Tangu 里的页,不是 Space
             : await enterSpace(win, id)
           if (!ok) throw new Error('没切进去')
           await sleep(1500)

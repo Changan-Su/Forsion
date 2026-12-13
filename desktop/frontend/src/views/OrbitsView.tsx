@@ -15,9 +15,9 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { isRosterEngine } from '../tangu/agentEngine'
-import { Archive, ArrowLeft, Info, MoreHorizontal, Pencil, Pin, PinOff, Plus, Settings, SquarePen, Trash2, UserPlus, Users, UsersRound, FolderPlus, MessageSquarePlus } from 'lucide-react'
+import { Archive, ArrowLeft, Blocks, Info, MoreHorizontal, Pencil, Pin, PinOff, Plus, Settings, SquarePen, Trash2, UserPlus, Users, UsersRound, FolderPlus, MessageSquarePlus, Workflow } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
-import { OverlayAt, setActiveSpace, useCommandStore, useListFirst, useNativeChromeExtras, useNativeSheetMenu, useSegDir, useSpaceStore, useSegFlow, useWorkspace, type SheetMenuItem } from '@lcl/engine'
+import { OverlayAt, setActiveSpace, useCommandStore, useListFirst, useNativeChromeExtras, useNativeSheetMenu, useSegDir, useSpaceStore, useSegFlow, useWorkspace, activeMainPanel, type SheetMenuItem } from '@lcl/engine'
 import { CtxMenuButtons } from '../components/CtxMenuButtons'
 import { SidebarPane, SpecialRow, sessionActivityAt } from './chat2/SidebarPane'
 import { SidebarRow } from '../components/SidebarRow'
@@ -49,6 +49,8 @@ import { announceOrbitPins, isOrbitPinned, onOrbitPinsChanged, readOrbitPins, sa
 import { onProjectRelinked } from './chat2/ProjectRelink'
 import './chat2/orbits.css'
 import { homeTarget, useRemoteCapability } from '../services/engine/targets'
+import { artificialHostAvailable, automationInTangu, openAutomationPage, openCreationsPage } from './tanguPageNav'
+import { useBuiltins } from '../builtins'
 import { backToChats, openAgentCreation, openAgentProfile, openAgentsSpace, openPhoneAgentsRoster } from './agentProfileNav'
 import { askString } from '../amadeus/components/askString'
 import { agentName } from '../agentName'
@@ -104,13 +106,12 @@ registerMessages({
 interface MenuAt { x: number; y: number }
 interface RowMenu extends MenuAt { kind: 'agent' | 'engine' | 'team' | 'gone'; slug: string; entryKey: string }
 
-/** 名册仍在同一个左栏里。手机把返回交给原生页头和系统返回,资料页在屏上时让壳先退回名册。 */
-export function AgentsSidebar({ children }: { children: React.ReactNode }) {
-  const { t } = useI18n()
+/** 下钻的那一级仍在同一个左栏里(Agents 名册 / 自动化规则列表)。手机把返回交给原生页头和系统返回,资料页在屏上时让壳先退回名册。 */
+function DrillSidebar({ title, act, children }: { title: string; act: string; children: React.ReactNode }) {
   const phone = useListFirst()
   const shown = useWorkspace((s) => s.leftVisible)
   const holdsBack = phone && shown
-  useNativeChromeExtras(holdsBack ? { where: 'list', nestedList: { title: t('agentProfile.space'), onBack: () => backToChats(true) } } : null)
+  useNativeChromeExtras(holdsBack ? { where: 'list', nestedList: { title, onBack: () => backToChats(true) } } : null)
   useEffect(() => {
     if (!holdsBack) return
     const onBack = (e: Event): void => {
@@ -127,12 +128,23 @@ export function AgentsSidebar({ children }: { children: React.ReactNode }) {
     <div className="t2o-head">
       <div className="t2s-special-group">
         <div className="t2s-special-row">
-          <SpecialRow icon={<ArrowLeft />} title={t('agentProfile.space')} active={false} act="agents-back" onClick={() => backToChats(false)} />
+          <SpecialRow icon={<ArrowLeft />} title={title} active={false} act={act} onClick={() => backToChats(false)} />
         </div>
       </div>
     </div>
     {children}
   </div>
+}
+
+export function AgentsSidebar({ children }: { children: React.ReactNode }) {
+  const { t } = useI18n()
+  return <DrillSidebar title={t('agentProfile.space')} act="agents-back">{children}</DrillSidebar>
+}
+
+/** 自动化下钻(12-12):「← 自动化」= 切回最近的对话标签,自动化标签留着(同 Agents)。 */
+export function AutomationSidebar({ children }: { children: React.ReactNode }) {
+  const { t } = useI18n()
+  return <DrillSidebar title={t('space.automation')} act="automation-back">{children}</DrillSidebar>
 }
 
 /** 把按钮的矩形换成菜单锚点(贴左下角,留 4px 缝)。 */
@@ -148,6 +160,11 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
   const { t, locale } = useI18n()
   // 手机的整屏列表(两级导航的列表层):一颗悬浮主按钮 + 分类胶囊 + 按时间排的两行列表,搜索在原生顶栏上。
   const phone = useListFirst()
+  // 自动化 / 造物入口行(12-12):闸同原来注册那两个 Space 的闸;造物跟着插件页的开关即时出没。
+  const automationRow = automationInTangu()
+  const creationsRow = useBuiltins((b) => b.enabled.artificial) && artificialHostAvailable()
+  // 同宿主 useActiveMainType:有 Dockview 时看主区前台面板(焦点在侧栏也算),单列壳看激活的标签
+  const creationsFront = useWorkspace((w) => w.api ? ((activeMainPanel(w.api)?.params ?? {}) as { __type?: string }).__type === 'artificial' : w.mainTabs.find((tab) => tab.active)?.type === 'artificial')
   // 快速查找走宿主注册的命令(核心插件化 2e-5:不直连宿主的 quickFind 模块)
   const openSearch = (): void => useCommandStore.getState().run('quick-find')
   useNativeChromeExtras(phone ? { where: 'list', search: { label: t('orbits.phone.search'), run: openSearch } } : null)
@@ -197,6 +214,8 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
   const homeSessions = useMemo(() => s0.sessions.filter(isHomeSession), [s0.sessions])
   const homeArchived = useMemo(() => s0.archivedSessions.filter(isHomeSession), [s0.archivedSessions])
   const s = useMemo(() => ({ ...s0, sessions: homeSessions, archivedSessions: homeArchived }), [s0, homeSessions, homeArchived])
+  // 卡片墙在前台时选中的是「造物」行,会话 / 轨道行都不亮。
+  const selectedSessionId = creationsFront ? null : s.activeId
   // 旧的持久化快照 / 未刷新前可能没有 teams:按空表渲染,不让一个 undefined 把整块侧栏交给 ErrorBoundary。
   const teams = Array.isArray(s.teams) ? s.teams : []
   const [teamEditor, setTeamEditor] = useState<{ team: TeamDef | null } | null>(null)
@@ -363,7 +382,7 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
   const agentNames = useMemo(() => agents.map((a) => agentName(a)), [agents])
 
   // 高亮源 = 当前会话的轨道身份,不另造通道(§3.2)。
-  const activeCfg = s.activeId ? s.configBySession[s.activeId] : undefined
+  const activeCfg = selectedSessionId ? s.configBySession[selectedSessionId] : undefined
   const activeSpaceId = useSpaceStore((st) => st.activeSpaceId)
   // Agent workspaces are local-only; the cloud sidebar does not expose them.
   const showOrbitBlock = sideFilter !== 'cloud' && (agents.length > 0 || engineRows.length > 0 || teams.length > 0 || tombstones.length > 0)
@@ -497,7 +516,7 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
       const rowKey = `gone:${g.kind}:${g.id}`
       orbitRows.push({ key: rowKey, at: at(`${g.kind}:${g.id}`), node: orbitRow({
         rowKey, entryKey: `row:${rowKey}`, kind: 'gone', slug: g.id, gone: true,
-        active: !!(s.activeId === g.sessionId || (activeCfg && (activeCfg.soloAgentSlug === g.id || activeCfg.soloEngineId === g.id || activeCfg.teamSlug === g.id))),
+        active: !creationsFront && !!(s.activeId === g.sessionId || (activeCfg && (activeCfg.soloAgentSlug === g.id || activeCfg.soloEngineId === g.id || activeCfg.teamSlug === g.id))),
         tip: { title: t(g.kind === 'engine' ? 'orbits.gone.engine' : g.kind === 'team' ? 'orbits.gone.team' : 'orbits.gone.agent') },
         name: g.id, badge: t(g.kind === 'engine' ? 'orbits.gone.engineBadge' : g.kind === 'team' ? 'orbits.gone.teamBadge' : 'orbits.gone.agentBadge'), sub: t(g.kind === 'team' ? 'orbits.tip.team' : 'agentSelect.direct'), at: at(`${g.kind}:${g.id}`),
         onOpen: () => openSession(g.sessionId),
@@ -632,6 +651,14 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
           <div className="t2s-special-row">
             <SpecialRow icon={<Users />} title={t('agentProfile.space')} active={false} act="agents" onClick={openAgentsSpace} />
           </div>
+          {/* 自动化 / 造物并入 Tangu(12-12):四个胶囊档都显示,行里没有「＋」。自动化下钻,入口行上不需要选中态;
+              造物在主区开卡片墙标签、左栏不动,所以它在前台时这一行选中(会话行同时取消选中)。 */}
+          {automationRow && <div className="t2s-special-row">
+            <SpecialRow icon={<Workflow />} title={t('space.automation')} active={false} act="automation" onClick={openAutomationPage} />
+          </div>}
+          {creationsRow && <div className="t2s-special-row">
+            <SpecialRow icon={<Blocks />} title={t('space.artificial')} active={creationsFront} act="artificial" onClick={openCreationsPage} />
+          </div>}
         </div>
       </div>}
 
@@ -663,7 +690,7 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
           // 右键菜单/拖拽/计数仍要拿未经过模式与侧过滤的全集;会话查找统一走全局快速查找(⌘P)。
           allSessions={s.sessions}
           allArchived={s.archivedSessions}
-          activeId={s.activeId}
+          activeId={selectedSessionId}
           runningIds={runningIds}
           attentionIds={attentionIds}
           unreadIds={s.unread}
@@ -691,7 +718,7 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
           activeWorkspaceKey={s.activeWorkspaceKey}
           onEnterWorkspace={(key) => s.setActiveWorkspaceKey(key)}
           sessionWorkspaceKeyOf={(session) => inOrbit(session) ? null : sessionWorkspaceKey(session, workspaces)}
-          deviceSections={runLocationsAvailable() && (filter === 'all' || filter === 'project') ? <DeviceSessionSections activeId={s.activeId} runningIds={runningIds} unreadIds={s.unread} rowBadge={(x) => attentionBadge(attentionIds, x.id)} /> : undefined}
+          deviceSections={runLocationsAvailable() && (filter === 'all' || filter === 'project') ? <DeviceSessionSections activeId={selectedSessionId} runningIds={runningIds} unreadIds={s.unread} rowBadge={(x) => attentionBadge(attentionIds, x.id)} /> : undefined}
         />
       </div>
 

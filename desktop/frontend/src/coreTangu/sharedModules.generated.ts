@@ -143,17 +143,18 @@ import * as m137 from '@/views/coding/studioModel'
 import * as m138 from '@/views/inbox/InboxBody'
 import * as m139 from '@/views/itemSelect'
 import * as m140 from '@/views/streamingWrite'
-import * as m141 from '@/views/wsFileNav'
-import * as m142 from '@/windowKind'
-import * as m143 from '@amadeus-shared/excalidraw/format'
-import * as m144 from '../../../shared/appRefs'
-import * as m145 from '@lcl/components/index'
-import * as m146 from '@lcl/engine/index'
-import * as m147 from 'react'
-import * as m148 from 'react-dom'
-import * as m149 from 'react/jsx-runtime'
-import * as m150 from 'zustand'
-import * as m151 from 'zustand/react/shallow'
+import * as m141 from '@/views/tanguPageNav'
+import * as m142 from '@/views/wsFileNav'
+import * as m143 from '@/windowKind'
+import * as m144 from '@amadeus-shared/excalidraw/format'
+import * as m145 from '../../../shared/appRefs'
+import * as m146 from '@lcl/components/index'
+import * as m147 from '@lcl/engine/index'
+import * as m148 from 'react'
+import * as m149 from 'react-dom'
+import * as m150 from 'react/jsx-runtime'
+import * as m151 from 'zustand'
+import * as m152 from 'zustand/react/shallow'
 
 export const SHARED_MODULES: Record<string, object> = {
   'framer-motion': m0,
@@ -297,15 +298,16 @@ export const SHARED_MODULES: Record<string, object> = {
   'host:desktop/frontend/src/views/inbox/InboxBody.tsx': m138,
   'host:desktop/frontend/src/views/itemSelect.ts': m139,
   'host:desktop/frontend/src/views/streamingWrite.ts': m140,
-  'host:desktop/frontend/src/views/wsFileNav.ts': m141,
-  'host:desktop/frontend/src/windowKind.ts': m142,
-  'host:desktop/shared/amadeus/excalidraw/format.ts': m143,
-  'host:desktop/shared/appRefs.ts': m144,
-  'host:lcl/components/index.ts': m145,
-  'host:lcl/engine/index.ts': m146,
-  'react': m147,
-  'react-dom': m148,
-  'react/jsx-runtime': m149,
-  'zustand': m150,
-  'zustand/react/shallow': m151,
+  'host:desktop/frontend/src/views/tanguPageNav.ts': m141,
+  'host:desktop/frontend/src/views/wsFileNav.ts': m142,
+  'host:desktop/frontend/src/windowKind.ts': m143,
+  'host:desktop/shared/amadeus/excalidraw/format.ts': m144,
+  'host:desktop/shared/appRefs.ts': m145,
+  'host:lcl/components/index.ts': m146,
+  'host:lcl/engine/index.ts': m147,
+  'react': m148,
+  'react-dom': m149,
+  'react/jsx-runtime': m150,
+  'zustand': m151,
+  'zustand/react/shallow': m152,
 }

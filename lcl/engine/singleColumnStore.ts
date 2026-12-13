@@ -739,6 +739,7 @@ export const useWorkspace = create<WS>((set, get) => {
     closeLeaf(id, force) {
       const rec = find(id)
       if (!rec) return
+      if (!force && getView(rec.type)?.closeGuard?.() === false) return // 同桌面版:视图自己拦
       if (rec.type === '__extend') {
         const lease = drawerExtensions[rec.loc as 'left' | 'right']
         lease?.dismiss(); lease?.dispose(); return

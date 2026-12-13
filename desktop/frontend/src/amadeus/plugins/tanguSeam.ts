@@ -11,7 +11,7 @@
  */
 
 import type { TanguSliceModule } from '../../stores/appStore'
-import { createContext, createElement, type ComponentProps, type ComponentType, type ReactElement } from 'react'
+import { createContext, createElement, type ComponentProps, type ComponentType, type ReactElement, type ReactNode } from 'react'
 import type { BtwSeed } from '@tangu/ui/views/chat2/btwStore'
 import type { FilesPanel } from '@tangu/ui/views/chat2/FilesPanel'
 import type { IntelligentUi, NativeDocument } from '@tangu/ui/components/IntelligentUi'
@@ -585,6 +585,8 @@ export interface TanguSidebarModes {
   Orbits: ComponentType<{ sideFilter?: 'local' | 'cloud' }>
   Sessions: ComponentType<{ sideFilter?: 'local' | 'cloud' }>
   Agents?: ComponentType
+  /** 自动化下钻的「← 自动化」头;列表体由宿主放进 children(原生列表源 PluginListBody)。 */
+  Automation?: ComponentType<{ children: ReactNode }>
 }
 
 let sidebarModes: TanguSidebarModes | null = null

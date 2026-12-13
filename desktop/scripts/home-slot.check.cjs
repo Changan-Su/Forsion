@@ -147,7 +147,8 @@ async function main() {
     check('2 同一个 Space 不出现两次:主页只在主位槽,上区没有它', s0.slot[0] === '主页' && !s0.top.includes('主页'), JSON.stringify({ slot: s0.slot, top: s0.top }))
 
     // 2b 从没拖过(盘上没有顺序存档)的用户走默认序(10-09 用户定;= spaces.tsx 的 SPACES 注册序)。
-    const DEFAULT_ORDER = ['tangu', 'amadeus', 'calendar', 'inbox', 'coding', 'image-studio', 'artificial', 'automation', 'muse', 'public'].map((id) => `space:${id}`)
+    // 自动化 / 造物 12-12 并进 Tangu,不再是 Space,不在默认序里。
+    const DEFAULT_ORDER = ['tangu', 'amadeus', 'calendar', 'inbox', 'coding', 'image-studio', 'muse', 'public'].map((id) => `space:${id}`)
     const seen = idsOf(s0).filter((id) => DEFAULT_ORDER.includes(id))
     check(
       '2b 没有顺序存档时上区按默认序:Tangu → 笔记 → 日历 → 收件箱 → 编码 → 图像 → 其余',

@@ -9,7 +9,7 @@ import { installSpaceObject, spaceRef } from './objects/space'
 import { executeAction, setDetachApi, registerView, useRibbonStore, useSpaceStore, useWorkspace } from '@lcl/engine'
 import { HOME_SLOT_KEY, homeSlotSpaceId, setHomeSlotSpace, syncHomeSlot } from './homeSlot'
 import {
-  applyStartupLanding, awaitedStartupSpace, DEFAULT_SPACE_KEY, HOME_SLOT_SPACE, LAST_EXIT_SPACE, openStartupAgents, registerSpaces,
+  applyStartupLanding, awaitedStartupSpace, DEFAULT_SPACE_KEY, HOME_SLOT_SPACE, LAST_EXIT_SPACE, openStartupPage, registerSpaces,
   resolveStartupLanding, resolveStartupTarget, startupSpacePref,
 } from './spaces'
 import { openAgentsSpace } from './views/agentProfileNav'
@@ -60,7 +60,7 @@ it.each([
   expect(resolveStartupTarget(last)).toBe('tangu')
   expect(awaitedStartupSpace()).toBeNull()
   if (home === 'agents') expect(homeSlotSpaceId()).toBe('tangu')
-  expect(resolveStartupLanding(last)).toEqual({ id: 'tangu', agents: true, waitingFor: null })
+  expect(resolveStartupLanding(last)).toEqual({ id: 'tangu', page: 'agents', waitingFor: null })
   expect(startupSpacePref()).toBe(pref)
   expect(localStorage.getItem(HOME_SLOT_KEY)).toBe(home)
   expect(localStorage.getItem('forsion_tangu_active_space')).toBe(last)
@@ -70,10 +70,10 @@ it('honors system restore before startup preferences', () => {
   vi.stubGlobal('__forsionRestored', true)
   localStorage.setItem(DEFAULT_SPACE_KEY, 'late-plugin')
   expect(resolveStartupTarget('agents')).toBe('tangu')
-  expect(resolveStartupLanding('agents').agents).toBe(true)
+  expect(resolveStartupLanding('agents').page).toBe('agents')
   expect(awaitedStartupSpace()).toBeNull()
   localStorage.setItem(DEFAULT_SPACE_KEY, 'agents')
-  expect(resolveStartupLanding('tangu').agents).toBe(false)
+  expect(resolveStartupLanding('tangu').page).toBeNull()
 })
 
 it('opens Agents from the old home button until the user explicitly picks Tangu', async () => {
@@ -103,9 +103,9 @@ it('opens Agents from the old home button until the user explicitly picks Tangu'
 it('keeps waiting for an unregistered plugin, without interpreting a Tangu fallback as Agents', () => {
   localStorage.setItem(HOME_SLOT_KEY, 'late-plugin')
   expect(awaitedStartupSpace()).toBe('late-plugin')
-  expect(resolveStartupLanding('agents').agents).toBe(false)
+  expect(resolveStartupLanding('agents').page).toBeNull()
   localStorage.setItem(DEFAULT_SPACE_KEY, 'tangu')
-  expect(resolveStartupLanding('agents')).toEqual({ id: 'tangu', agents: false, waitingFor: null })
+  expect(resolveStartupLanding('agents')).toEqual({ id: 'tangu', page: null, waitingFor: null })
 })
 
 it('retains the administrator landing regardless of the device owner’s preference', () => {
@@ -130,7 +130,7 @@ it('does not redirect again when asynchronous Spaces finish loading', () => {
 
 const ready = () => useWorkspace.setState({ mainTabs: [{ type: 'chat', id: 'c', active: true, title: 'Chat', closable: false, front: true, followActive: true, sig: '' }] })
 it('waits for layout initialization and opens once, even if the main tabs change again', async () => {
-  openStartupAgents()
+  openStartupPage('agents')
   expect(openAgentsSpace).not.toHaveBeenCalled()
   ready()
   ready()
@@ -139,7 +139,7 @@ it('waits for layout initialization and opens once, even if the main tabs change
 })
 
 it('does not pull a user back if they already switched away', async () => {
-  openStartupAgents()
+  openStartupPage('agents')
   ready()
   useSpaceStore.setState({ activeSpaceId: 'home' })
   await Promise.resolve()

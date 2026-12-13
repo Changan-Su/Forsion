@@ -83,7 +83,10 @@ async function main() {
       button?.click()
     }, ['Agent', 'Tangu'])
     await win.waitForTimeout(1500)
-    if (!(await win.locator('.t2s-search input').first().count().catch(() => 0))) { await win.click('.dv-edge-left').catch(() => {}); await win.waitForTimeout(700) }
+    // 左栏收着才打开(同 lib/uiux-electron 的 enterTanguPage 看 .dv-edge-toggle 的 aria-pressed)。
+    // 以前按「没有 .t2s-search input」去点 .dv-edge-left:Orbits 侧栏没有那个输入框,一点反而把开着的左栏收起。
+    const leftToggle = win.locator('.dv-edge-toggle.dv-edge-left').first()
+    if (await leftToggle.getAttribute('aria-pressed').catch(() => null) === 'false') { await leftToggle.click().catch(() => {}); await win.waitForTimeout(700) }
     const row = win.locator('.t2s-srow', { hasText: SESSION.title }).first()
     const rowSeen = await row.waitFor({ timeout: 15_000 }).then(() => true, () => false)
     const tRow = Date.now() - t0
