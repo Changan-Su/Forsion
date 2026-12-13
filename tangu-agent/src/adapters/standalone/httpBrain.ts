@@ -15,7 +15,7 @@ import type {
   DecisionResult,
   AmadeusNotes,
 } from '../../seams/cloudBrain.js';
-import { fimUnsupportedError, FIM_UNSUPPORTED } from '../../seams/cloudBrain.js';
+import { fimUnsupportedError, FIM_UNSUPPORTED, copyCloudMultipart } from '../../seams/cloudBrain.js';
 import {
   AMADEUS_MAX_FILE_BYTES,
   AgentFileConflictError,
@@ -894,6 +894,18 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
         || lower === '/api/git/credential' || lower === '/api/github/credential') {
         return { status: 0, error: 'path_not_allowed' };
       }
+      // multipart 上传只开给首次上架(POST /api/market/submit),与 body 互斥;校验并拷贝后再发,任何不合都在发请求之前返回。
+      let form: FormData | undefined;
+      if (req.multipart !== undefined) {
+        if (req.body !== undefined) return { status: 0, error: 'body_and_multipart' };
+        if (method !== 'POST' || rawPath !== '/api/market/submit') return { status: 0, error: 'multipart_not_allowed' };
+        const copied = copyCloudMultipart(req.multipart);
+        if (!copied.ok) return { status: 0, error: copied.error };
+        form = new FormData();
+        for (const [k, v] of Object.entries(copied.value.fields)) form.append(k, v);
+        const f = copied.value.file;
+        if (f) form.append(f.field, new Blob([f.data as Uint8Array<ArrayBuffer>], { type: f.type || 'application/zip' }), f.name);
+      }
       const token = bindingToken();
       const health = rawPath === '/api/wellness/agent/summary';
       const binding = health ? runCloudAccount() : undefined;
@@ -903,8 +915,9 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
       try {
         const r = await fetch(url, {
           method,
-          headers: { ...origin, 'Content-Type':'application/json', Authorization:'Bearer ' + token },
-          ...(req.body === undefined || method === 'GET' ? {} : { body: JSON.stringify(req.body) }),
+          // multipart 不写 Content-Type:由 fetch 按 FormData 补上带 boundary 的那一个。
+          headers: form ? { ...origin, Authorization:'Bearer ' + token } : { ...origin, 'Content-Type':'application/json', Authorization:'Bearer ' + token },
+          ...(form ? { body: form } : req.body === undefined || method === 'GET' ? {} : { body: JSON.stringify(req.body) }),
           // 不跟重定向:同源的 3xx 会带着身份落到路径闸没看过的地址(比如 /api/auth/refresh),3xx 原样交回(Codex 10-10 #4)。
           redirect: 'manual',
           signal: req.signal ? AbortSignal.any([req.signal, timeout]) : timeout,

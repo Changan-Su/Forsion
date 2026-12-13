@@ -70,6 +70,36 @@ describe('brain.cloud.request', () => {
     expect(seen).toHaveLength(2)
   })
 
+  it('multipart:只给 POST /api/market/submit,到达服务端是 multipart/form-data 带文件字段', async () => {
+    const base = await start()
+    let ctype = ''
+    respond = (req, res) => { ctype = String(req.headers['content-type'] || ''); res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{"ok":true}') }
+    const cloud = createHttpBrain({ cloudUrl: base, token: 't' }).cloud!
+    const data = new TextEncoder().encode('PK-zip-bytes')
+    const r = await cloud.request({ path: '/api/market/submit?dryRun=1', method: 'POST', multipart: { fields: { kind: 'plugin', name: 'Demo' }, file: { field: 'file', name: 'demo.zip', data } } })
+    expect(r).toEqual({ status: 200, json: { ok: true } })
+    expect(seen).toHaveLength(1)
+    expect(seen[0].url).toBe('/api/market/submit?dryRun=1')
+    expect(seen[0].auth).toBe('Bearer t')
+    expect(ctype).toMatch(/^multipart\/form-data; boundary=/)
+    expect(seen[0].body).toContain('name="kind"')
+    expect(seen[0].body).toContain('name="file"; filename="demo.zip"')
+    expect(seen[0].body).toContain('Content-Type: application/zip')
+    expect(seen[0].body).toContain('PK-zip-bytes')
+  })
+
+  it('multipart:非 submit 路径 / 非 POST / 与 body 同给 / 超 50MB / 不合法 → 不发请求', async () => {
+    const { CLOUD_MULTIPART_MAX_BYTES } = await import('../../seams/cloudBrain.js')
+    const cloud = createHttpBrain({ cloudUrl: await start(), token: 't' }).cloud!
+    const file = { field: 'file', name: 'x.zip', data: new Uint8Array([1]) }
+    expect(await cloud.request({ path: '/api/market/mine/x/update', method: 'POST', multipart: { fields: {}, file } })).toEqual({ status: 0, error: 'multipart_not_allowed' })
+    expect(await cloud.request({ path: '/api/market/submit', method: 'PUT', multipart: { fields: {}, file } })).toEqual({ status: 0, error: 'multipart_not_allowed' })
+    expect(await cloud.request({ path: '/api/market/submit', method: 'POST', body: {}, multipart: { fields: {}, file } })).toEqual({ status: 0, error: 'body_and_multipart' })
+    expect(await cloud.request({ path: '/api/market/submit', method: 'POST', multipart: { fields: {}, file: { ...file, data: new Uint8Array(CLOUD_MULTIPART_MAX_BYTES + 1) } } })).toEqual({ status: 0, error: 'file_too_large' })
+    expect(await cloud.request({ path: '/api/market/submit', method: 'POST', multipart: { fields: {}, file: { ...file, data: [1] as any } } })).toEqual({ status: 0, error: 'invalid_multipart' })
+    expect(seen).toEqual([])
+  })
+
   it('查询串保留;响应不是 JSON → json 为 null,不抛', async () => {
     const base = await start()
     respond = (_req, res) => { res.writeHead(502, { 'Content-Type': 'text/html' }); res.end('<html>bad gateway</html>') }
