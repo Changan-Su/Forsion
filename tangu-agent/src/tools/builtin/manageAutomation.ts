@@ -85,7 +85,7 @@ async function timing(t: MuseTrigger): Promise<string> {
   return ` Next due ${scheduleTime(next, zone)} on this device while awake. ${t.cond.type === 'at' ? 'One occurrence.' : 'Repeats until disabled or removed.'}`;
 }
 
-async function fmt(t: MuseTrigger): Promise<string> {
+async function fmt(t: MuseTrigger, format: 'list' | 'receipt'): Promise<string> {
   const act = t.actions?.length
     ? `, actions: ${t.actions.map((a) =>
         a.type === 'tool_call' ? `tool_call(${a.tool})`
@@ -95,7 +95,11 @@ async function fmt(t: MuseTrigger): Promise<string> {
         : a.type).join(' → ')}`
     : t.agentSlug ? `, runs agent "${t.agentSlug}"` : ', wakes Muse';
   const cd = t.cooldownHours ? `, cooldown ${t.cooldownHours}h` : '';
-  return `${t.id}${t.enabled ? (t.observe ? ' (observing)' : '') : ' (disabled)'} — ${t.desc} [${condSummary(t.cond)}]${act}${cd}, last fired ${t.lastFiredAt || 'never'}.${await timing(t)}`;
+  const state = !t.enabled ? 'disabled' : t.observe ? 'observing' : '';
+  const header = format === 'receipt'
+    ? `${t.id}${state ? ` [${state}]` : ''}: ${JSON.stringify(t.desc)}`
+    : `${t.id}${state ? ` (${state})` : ''} — ${t.desc}`;
+  return `${header} [${condSummary(t.cond)}]${act}${cd}, last fired ${t.lastFiredAt || 'never'}.${await timing(t)}`;
 }
 
 /** 规则命中后会跑 agent、调工具或写表格(只发提醒、通知、叫醒 Muse 的不算)。 */
@@ -247,7 +251,7 @@ export const manageAutomationProvider: ToolProvider = {
             const rule = list.find((t) => t.id === id);
             return rule ? JSON.stringify(rule) : `Error: rule ${id} not found`;
           }
-          return list.length ? `${list.length} automation rule(s):\n${(await Promise.all(list.map(fmt))).join('\n')}` : '(no automation rules)';
+          return list.length ? `${list.length} automation rule(s):\n${(await Promise.all(list.map(t => fmt(t, 'list')))).join('\n')}` : '(no automation rules)';
         }
         // ask / agent 档的 Muse:只能看、只能提。
         const proposing = !!ctx.muse && ctx.approvalMode !== 'full-auto';
@@ -333,7 +337,7 @@ export const manageAutomationProvider: ToolProvider = {
           : !saved.enabled || saved.observe || paused ? '' : ' Periodically evaluated while awake.';
         // auto 档的 Muse 直接建,用户不会自己翻到这条规则。
         const tell = ctx.muse && r.created ? ' Tell the user in one short message_user line what you set up and how to turn it off.' : '';
-        return `${r.created ? 'Created' : 'Updated'} automation ${await fmt(saved)}${state}${note}${paused}${tell} Rule state only. Execution and delivery are unverified.`;
+        return `${r.created ? 'Created' : 'Updated'} automation ${await fmt(saved, 'receipt')}${state}${note}${paused}${tell} Rule state only. Execution and delivery are unverified.`;
       },
     },
   ],

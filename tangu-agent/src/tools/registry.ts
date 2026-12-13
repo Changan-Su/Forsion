@@ -537,7 +537,7 @@ export function macAppShellRoute(call: ToolCall, ctx: ToolContext, resolved?: Ma
 
 export const NOT_STARTED = {
   steered: 'Not run: new user input arrived before this action started.',
-  undeclared: 'Not run: this tool was not declared for that request. Use the current tool list. If listed on demand, load it first and wait for the next step.',
+  undeclared: 'This tool is not available in this session at this step. It was not declared for that request. Use the current tool list. If listed on demand, load it first and wait for the next step.',
   changed: 'Not run: this tool changed or is no longer available. Recheck the current tool list and permissions.',
 } as const;
 type DispatchBlock = Exclude<NotStartedReason, 'progress'>;

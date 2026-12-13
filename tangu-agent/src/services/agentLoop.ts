@@ -114,7 +114,7 @@ import { agentEngineHereError, agentEngineLabel as engineLabel, agentEngineOf, g
 import { loadHarness, shelvedOf, renderHarnessSection, isRefineInvocation, REFINE_DIRECTIVE, consumeHarnessCandidates, renderPendingHarnessCandidates } from '../agents/harnessStore.js';
 import { loadSchedule, entriesOf, upcomingScheduleLines } from './agentSchedule.js';
 import { agentIdentitySection, applyAgentActivation } from './agentActivation.js';
-import { clampApprovalMode, clearRunRemoteTaint, effectiveRemote, minCapMode, remoteApprovalCap, remoteOf, REMOTE_WRITABLE_CONFIG_KEYS, type CapMode } from './remoteOrigin.js';
+import { clampApprovalMode, remoteManagementDenied, clearRunRemoteTaint, effectiveRemote, minCapMode, remoteApprovalCap, remoteOf, REMOTE_WRITABLE_CONFIG_KEYS, type CapMode } from './remoteOrigin.js';
 import { remoteLocked, remoteLockedBody } from './remoteLock.js'; // P1-K2
 import { isChildBriefRun, isSiblingMessageRun, isUnattendedRun, registerRun, runCategory, unregisterRun, type RunCategory } from './remoteActivity.js'; // P1-K2
 import { requestInquiry } from './inquiries.js';
@@ -3022,8 +3022,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       let folderBlock =
         '## Your Personal Folder\n' +
         `You have a personal folder that persists across sessions: \`${home}\`, containing:\n` +
-        (promptTools.has('remember') ? '- MEMORY.md — your long-term memory\n' : '') +
-        (promptTools.has('log_event') || promptTools.has('read_log') ? '- LOG/<date>.md — your daily logs\n' : '') +
+        (promptTools.has('remember') ? '- `MEMORY.md` — your long-term memory\n' : '') +
+        (promptTools.has('log_event') || promptTools.has('read_log') ? '- `LOG/<date>.md` — your daily logs\n' : '') +
         '- SOUL.md — your persona\n' +
         '- Library/ (' + libDir + ') — your reference library. Preserve its contents and use only permitted file operations.\n' +
         (promptTools.has('manage_schedule') ? '- CALENDAR.db — your own schedule. Keep it separate from the user’s calendar.' : '');
@@ -3974,6 +3974,17 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       };
       await publish(runId, 'tool_call', basePayload);
       const blocked = toolStepBlock(step, call.function.name, toolCtx);
+      if (blocked === 'undeclared') {
+        // Keep the actionable refusal, without resolving or starting an undeclared call.
+        const name = canonicalToolName(call.function.name);
+        const action = safeParse(call.function.arguments)?.action;
+        const denied = isMultiAccount() && !multiAccountToolAllowed(name)
+          ? `Error: tool "${name}" is not available in multi-account mode.`
+          : effectiveRemote(toolCtx) ? remoteManagementDenied(name, typeof action === 'string' ? action : undefined) : null;
+        if (denied) return mkRejected(call, startedAt, parallelGroup, denied, ptc?.parentCallId, blocked);
+        if (hiddenForNoImages.includes(name)) return mkRejected(call, startedAt, parallelGroup,
+          `Tool "${name}" was not run. ${computerUseUnavailableReason(toolGateCtx.computerUseUnavailable)}`, ptc?.parentCallId, blocked);
+      }
       if (blocked) return mkRejected(call, startedAt, parallelGroup, NOT_STARTED[blocked], ptc?.parentCallId, blocked);
       // 商店卡片已经画出来了还要 sketch / intelligent_ui = 同一批插件画两遍(10-17 live 6 次里 2 次);标志见 marketplaceCardsShown。
       if ((isHtmlCardTool(call.function.name) || call.function.name === 'intelligent_ui') && !visualAsked
