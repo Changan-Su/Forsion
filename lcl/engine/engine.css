@@ -789,7 +789,6 @@ html[data-lcl-sash-drag='row'], html[data-lcl-sash-drag='row'] * { cursor: row-r
 /* tab 栏空白处可拖整个窗口(mac frameless,同 ribbon)。tab/前后缀按钮 no-drag 保持可点。 */
 .dockview-theme-lcl .dv-tabs-and-actions-container { -webkit-app-region: drag; }
 .dockview-theme-lcl .dv-tab,
-.dockview-theme-lcl .dv-prefix,
 .dockview-theme-lcl .dv-new-tab,
 .dockview-theme-lcl .dv-nav-btn,
 .dockview-theme-lcl .dv-edge-toggle { -webkit-app-region: no-drag; }
@@ -990,11 +989,10 @@ html[data-dv-dragging] .t2s-side { -webkit-app-region: no-drag; }
   .dockview-theme-lcl .dv-right-actions-container:focus-within,
   :is(.dv-edge-actions, .dv-edge-actions-left):hover > .dv-edge-toggle,
   :is(.dv-edge-actions, .dv-edge-actions-left) > .dv-edge-toggle:focus-visible { opacity: 1; }
-  /* Ribbon 两区的「+」(加 Space / 钉命令):v1 实拍里不在,平时整个收起,指针进 Ribbon 才以原来的 0.4 露出。 */
-  .rb:not(:hover) .rb-plus:not(:focus-visible) { opacity: 0; }
-  /* 侧栏只有一个 tab(第二轮 v5):那枚图标不是「在多个里选」,平时不画;指针进这条、或键盘焦点进来才出。
-     它仍是拖动面板的抓手,所以只淡不删。 */
-  .dockview-theme-lcl .dv-single-tab .wb-tab--icon { opacity: 0; transition: opacity var(--frame-reveal-duration, var(--duration-fast, 0.15s)); }
+  /* Keep the two non-draggable button hit areas visible even at rest. */
+  .rb:not(:hover) .rb-plus:not(:focus-visible) { opacity: 0.32; }
+  /* The single tab is still a panel drag handle. Keep its footprint visible. */
+  .dockview-theme-lcl .dv-single-tab .wb-tab--icon { opacity: 0.38; transition: opacity var(--frame-reveal-duration, var(--duration-fast, 0.15s)); }
   .dockview-theme-lcl .dv-single-tab:hover .wb-tab--icon,
   .dockview-theme-lcl .dv-single-tab:focus-within .wb-tab--icon { opacity: 1; }
 }
