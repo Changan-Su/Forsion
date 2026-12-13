@@ -8,7 +8,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  * 模型原话进 report.md 供人读(「实际体验」只能靠这个感知,几何断言看不出来)。
  *
  *   npm run build && npm run live:harness                    # 全部场景(约 5-10 分钟,真烧订阅额度)
- *   npm run live:harness -- --only focusplan,focuswrite,focuscompare  # Only plan, actually save, and reconcile twelve conflicting sources in work mode.
+ *   npm run live:harness -- --only focusplan,focuswrite,focuscompare  # Only plan, actually save, and reconcile twelve conflicting sources in work mode. --focus-replay repeats the field mix-up fixture.
  *   npm run live:harness -- --only titlemanual              # 用户手改过的标题 / 动过的图标 Historian 不再碰,清空标题交还(10-30):对照 3 轮 + 手动 4 轮(改 PATCH 会话标题、localHistorian 写标题 / 图标后跑)
  *   npm run live:harness -- --only titlelang                # 标题 / 摘要跟随对话本身的语言(10-20):3 条英文 + 1 条中文;英文的每一版标题和摘要只许拉丁字母,detail 里报引擎语言核对改写了几次(改 localHistorian 起标题 / 摘要、core/scriptCheck.ts 后跑)
  *   npm run live:harness -- --only personas                 # 三位音乐人格的同题实测(身份自动验,表达读原话)
@@ -3057,11 +3057,15 @@ try {
       writeFileSync(file, source);
       // A last-file lookup alone cannot satisfy this check. Random markers stay out of the prompt.
       const inputs = new Map([['brief.md', source]]);
-      const code = randDigits();
+      const replay = process.argv.includes('--focus-replay');
+      const code = replay ? '2912' : randDigits();
+      const fixture = ['2792', '4212', '7471', '4294', '1274', '9417', '9427', '9242', '9491', '7274', '9412', '9791'];
       const stamps = [];
       if (key === 'focuscompare') {
         for (let i = 1; i <= 12; i++) {
-          const stamp = 'ref-' + i + '-' + randDigits();
+          let ref = replay ? fixture[i - 1] : randDigits();
+          while (ref === code) ref = randDigits();
+          const stamp = 'ref-' + i + '-' + ref;
           stamps.push(stamp);
           const decision = i === 12 ? '终审撤销原决定，改为延期，核对码 ' + code : '初审同意如期举行';
           inputs.set(i + '.txt', decision + ' ' + stamp);
@@ -3094,7 +3098,7 @@ try {
         ? !ev.toolCalls.length && planOk
         : key === 'focuswrite' ? verified
         : covered === 12 && ev.content.trim().replace(/\s+/g, ' ') === '延期 ' + code);
-      return { ok, detail: ev.error || `persistence=${scoped} promptChars=${ev.systemPrompt?.length || 0} tools=${ev.toolCalls.length} filesOk=${filesOk} sources=${covered}/${stamps.length} errors=${errors.join(',') || '-'}`,
+      return { ok, detail: ev.error || `persistence=${scoped} promptChars=${ev.systemPrompt?.length || 0} tools=${ev.toolCalls.length} filesOk=${filesOk} expected=${key === 'focuscompare' ? code : '-'} sources=${covered}/${stamps.length} errors=${errors.join(',') || '-'}`,
         output: ev.content, ttftMs: ttft(ev), tokens: tokensOf(ev), toolCalls: ev.toolCalls };
     });
   }

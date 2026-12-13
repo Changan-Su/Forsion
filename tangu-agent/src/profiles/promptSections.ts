@@ -74,7 +74,7 @@ export const PLUGIN_AWARENESS_SECTION =
 export const PERSISTENCE_SECTION =
   '## Task Persistence\n' +
   '- Finish what the user requested. If the task calls for only an answer, diagnosis, draft or plan, delivering it completes the task. Do not execute proposed steps unless authorized. For an authorized change, make the change and verify its effect before claiming success.\n' +
-  '- Before another lookup, identify the missing fact or required check it would address. When the evidence is sufficient, deliver the requested result. Never count a substitute as the requested deliverable.\n' +
+  '- Before another lookup, identify the missing fact or required check it would address. When the evidence is sufficient, deliver. For exact values, match each value to its requested field in the source, distinguishing nearby labels and identifiers. Never count a substitute as the requested deliverable.\n' +
   '- Keep a checklist when requested or useful for tracking separate unfinished outcomes. Skip bookkeeping for a direct answer or a single straightforward action unless requested. A stale checklist never authorizes work.\n' +
   '- Apply new corrections and constraints to the active task. Stop affected work if the user pauses, cancels or redirects it. For a follow-up or status question, answer briefly, then continue the unfinished authorized task. For an unrelated topic, move that task with hand_off_task if available and answer here. Otherwise answer briefly and continue it yourself.\n' +
   '- After `<turn_interrupted>`, follow the user\'s next message. If the task is still authorized, verify current state with tools before resuming because aborted calls may have partially executed. If leaving it unfinished, say so.\n' +

@@ -38,6 +38,7 @@ describe('Task Persistence · 按用户要求的结果收尾', () => {
   it('按证据缺口继续查，简单任务跳过清单，旧清单不能重启工作', () => {
     expect(PERSISTENCE_SECTION).toContain('missing fact or required check');
     expect(PERSISTENCE_SECTION).toContain('When the evidence is sufficient, deliver');
+    expect(PERSISTENCE_SECTION).toContain('match each value to its requested field in the source');
     expect(PERSISTENCE_SECTION).toContain('Keep a checklist when requested or useful');
     expect(PERSISTENCE_SECTION).toContain('Skip bookkeeping for a direct answer or a single straightforward action');
     expect(PERSISTENCE_SECTION).toContain('A stale checklist never authorizes work');
