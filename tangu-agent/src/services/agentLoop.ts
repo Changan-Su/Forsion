@@ -3616,7 +3616,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       if (msgs.length) cancelCreationProbe('steer');
       const firstUser = msgs.findIndex(m => !m.machine);
       for (const message of msgs) if (message.receivedTurn) scope.pending.delete(message.receivedTurn);
-      actionAskText += msgs.map((m) => `\n${String(m.content || '')}`).join('');
+      // Background receipts and hook feedback are evidence, never new action requests.
+      const humanSteers = msgs.filter(m => !m.machine);
+      actionAskText += humanSteers.map((m) => `\n${String(m.content || '')}`).join('');
       // 插话也按最新用户意图选一次。机器结局行不算提问，旧客户端仍走原来的商店卡守卫。
       const steer = formEnabled && anyVisualTool && firstUser >= 0 ? steeringFormFor(msgs, formGates) : undefined;
       if (msgs.length) {
@@ -3628,8 +3630,12 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           visualAsked = msgs.some(m => sketchTurnSignalFor(String(m.content || ''), visualsPref, nativeUiEnabled, computedUiEnabled, sketchEnabled, formGates.data)?.kind === 'explicit');
         }
       }
-      if (firstUser >= 0) columns = new ColumnRead();
-      if (firstUser >= 0) taskProgress = progressFor(msgs.filter(m => !m.machine).map(m => m.content).join('\n'));
+      if (firstUser >= 0) {
+        columns = new ColumnRead();
+        auditCurrentTodos = false;
+      }
+      if (firstUser >= 0) taskProgress = progressFor(humanSteers.map(m => m.content).join('\n'));
+      else if (msgs.length) taskProgress.resetReads();
       toolFailureGuard.reset(); repeatedToolFailure = false; windowRecoveryExhausted = false;
       finalRedoUsed = false; finalRedoPending = false; finalRedoProse = '';
       const finalizedId = currentAssistantId;
@@ -4155,7 +4161,10 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         toolMessage: { role: 'tool', content: toolMsgContent, tool_call_id: call.id } as ChatMessage,
       };
     };
-    const executeToolCallsInOrder = async (calls: ToolCall[]): Promise<any[]> => {
+    const executeToolCallsInOrder = async (calls: ToolCall[]) => {
+      // Compare the evidence sent to the model, including transient hook feedback.
+      // Keep the stored and published results unchanged.
+      const visible: ChatMessage[] = [];
       const toolResults: any[] = [];
       for (let i = 0; i < calls.length;) {
         if (!canRunToolInParallel(calls[i])) {
@@ -4163,6 +4172,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           void noteCallDone(single.toolResult); // 不等:下一个调用开始时的那次进度写会把它合进去
           toolResults.push(single.toolResult);
           if (hasMarketplaceCards([single.toolResult])) marketplaceCardsShown = true;
+          visible.push(single.toolMessage);
           workingMessages.push(single.toolMessage);
           i += 1;
           continue;
@@ -4179,11 +4189,12 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         for (const item of executed) {
           toolResults.push(item.toolResult);
           if (hasMarketplaceCards([item.toolResult])) marketplaceCardsShown = true;
+          visible.push(item.toolMessage);
           workingMessages.push(item.toolMessage);
         }
         i += batch.length;
       }
-      return toolResults;
+      return { toolResults, visible };
     };
     /** 挂起调用兑现后,把结果放回它原来的位置:模型面 = 工具消息原位(仍是工具数据,不升格成用户话);落库面 = 所在段的
      *  tool_results(段还在累积 → 改累加器,随段落库;段已落库 → 用快照按同一 id 再 finalize,upsert 覆盖)。
@@ -4333,6 +4344,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     const runNetLedger = createRunNetLedger();
     let lengthResumed = false; // 纯文字写到输出上限:自动接着写只接一次,再撞上限就停下、交给界面的「继续生成」
     let finalTruncated = false; // 收尾那一发是被输出上限截断的(done 带 truncated,界面画「停在了半句」那行)
+    let auditCurrentTodos = false;
     let auditNudged = false; // 完成度审计只审一次:第二次收尾放行,避免「审计→敷衍收尾→再审计」死循环
     let planNudged = false; // 计划提交只催一次(理由同上;plan 模式也用于问答,催两次就成了逼它编计划)
     let sketchNudged = false; // 本轮已命中强视觉信号却没画:收尾前只补催一次,二次仍拒绝则放行
@@ -4351,7 +4363,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       creationFollowUp = null;
       void publish(runId, 'status', { phase: 'creation_card_nudge_result', iteration, added: false, cancelled: why });
     };
-    let actionAskText = String(input.message || ''); // 兑现兜底看的「用户要了什么」:原话 + 运行中插话(applySteering 追加;Codex 10-02)
+    let actionAskText = input.backgroundUpdate || input.childReport || input.fromSession || input.trigger === 'recovery'
+      ? '' : String(input.message || ''); // 兑现兜底看的「用户要了什么」:原话 + 运行中插话(applySteering 追加;Codex 10-02)
     let verifyRounds = 0; // 验证回路已跑次数(整 run 上限 VERIFY_MAX_ROUNDS,最后一次仍红则如实标注收尾)
     let tokensTotal = 0;
     let costTotal = 0; // 本 run 累计扣费点数(每-run 成本上限护栏用)
@@ -5274,8 +5287,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // —— 完成度审计(Codex Thread Goals 的 completion-audit 减配版):模型要收尾,但会话 todo 还有
         //    未完项 → 回灌一条不落库的审计指令,逼它「要么现在继续干,要么明说为什么停 + 把清单改真实」。
         //    整 run 只审一次(auditNudged),第二次收尾放行——审计的目的是拦「顺手忘了」,不是逼「永动」。
-        //    纯聊天(没用过工具)不审:带着旧清单问路的 run 不该被劫持。——
-        if (!auditNudged && usedTools && !planMode && !lastIter) {
+        // Only audit a checklist successfully adopted in this turn. A lookup alone cannot revive older work.
+        // Scheduled draft runs keep their existing workflow-specific audit contract.
+        if (!auditNudged && usedTools && (auditCurrentTodos || automationDraft) && !planMode && !lastIter) {
           const auditTodos = await loadSessionTodos(sessionId).catch(() => [] as TodoItem[]);
           const openCount = auditTodos.filter((t) => t.status !== 'completed').length;
           if (openCount > 0) {
@@ -5534,7 +5548,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         await requestProgress();
       }
 
-      const toolResults = await executeToolCallsInOrder(executionCalls);
+      const { toolResults, visible } = await executeToolCallsInOrder(executionCalls);
+      if (toolResults.some(r => r.name === 'todo_write' && r.isError === false && !r.parked)) auditCurrentTodos = true;
       // 工具(view_image)读到的图片 → 物化成一条 user 图像消息追加到尾部,下一轮模型即可"看见"。
       // 仅 in-memory(不落库):本 run 内多轮可见即可,避免历史每轮重发多 MB base64(对齐附件物化纪律)。
       if (pendingToolImages.length) {
@@ -5577,7 +5592,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // A fresh model turn follows the first refusal. If it tries the exhausted window again, finish in text.
       // A mixed batch can still have unrelated work. Only executor metadata can trigger this boundary.
       windowRecoveryExhausted = toolResults.length > 0 && toolResults.every(r => r.isError && r.metadata?.computerUseRecoveryExhausted === true);
-      taskProgress.record(res.toolCalls, toolResults);
+      taskProgress.record(executionCalls, toolResults.map((r, i) => ({ ...r, content: visible[i].content })));
       repeatedToolFailure = toolFailureGuard.record(res.toolCalls, toolResults);
       if (repeatedToolFailure) {
         judgeSignals.push(toolLoopSignal(res.toolCalls.map((c) => c.function.name)));

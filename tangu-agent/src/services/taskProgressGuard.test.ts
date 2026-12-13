@@ -96,7 +96,7 @@ describe('task progress nudges', () => {
     }
   });
 
-  it('reminds at 3/5/8 for successful repeated lookups without putting arguments into notices', () => {
+  it('preserves 3/5/8 for success-only callers without putting arguments into notices', () => {
     const g = new TaskProgressGuard('Look up a file');
     const hits = [];
     for (let i = 1; i <= 9; i++) {
@@ -104,5 +104,122 @@ describe('task progress nudges', () => {
       if (hint) { hits.push(i); expect(hint).not.toContain('private'); }
     }
     expect(hits).toEqual([3, 5, 8]);
+  });
+});
+
+describe('read evidence', () => {
+  const read = (path = 'a') => call('read_file', { path });
+  function record(g: TaskProgressGuard, calls: ToolCall[], contents: string[]) {
+    // Parallel results may arrive in a different order.
+    g.record(calls, calls.map((c, i) => ({ tool_call_id: c.id, isError: false, content: contents[i] })).reverse(), 0);
+    return g.notice;
+  }
+  function hits(count: number, step: (i: number) => string | undefined) {
+    const result: number[] = [];
+    for (let i = 0; i < count; i++) if (step(i)) result.push(i + 1);
+    return result;
+  }
+
+  it('nudges once per unchanged version, canonicalizes keys and retains no text or arguments', () => {
+    const g = new TaskProgressGuard('Compare');
+    const seen = hits(12, i => {
+      const path = 'private-path';
+      const c = call('read_file', i % 2 ? { path, offset: 0 } : { offset: 0, path });
+      expect(g.before(c)).toBeUndefined();
+      const hint = record(g, [c], ['private-body-' + (i < 8 ? 'v1' : 'v2')]);
+      if (hint) expect(hint).toContain('same read succeeded');
+      return hint;
+    });
+    expect(seen).toEqual([3, 11]);
+    expect(JSON.stringify(g, (_, v) => v instanceof Map ? [...v] : v)).not.toContain('private-');
+  });
+
+  it('does not confuse changing content, including oscillating versions, with a read cycle', () => {
+    const g = new TaskProgressGuard('Observe');
+    expect(hits(12, i => record(g, [read()], [String(i % 2)]))).toEqual([]);
+    expect(hits(12, i => record(g, [read(), read('b')], ['same', String(i)]))).toEqual([]);
+    expect(hits(12, offset => record(g, [call('read_file', { path: 'a', offset })], ['same']))).toEqual([]);
+  });
+
+  it('waits for three complete AB cycles and restarts on a change to either result', () => {
+    const g = new TaskProgressGuard('Compare');
+    expect(hits(20, i => record(g, [read(i % 2 ? 'b' : 'a')], [i >= 10 && i % 2 === 0 ? 'new' : 'old'])))
+      .toEqual([6, 16]);
+  });
+
+  it('compares batches by tool, arguments, result and multiplicity independent of order', () => {
+    const g = new TaskProgressGuard('Compare');
+    expect(hits(9, i => {
+      const a = read(), b = call('list_dir', { path: 'b' });
+      if (i < 2) return record(g, [a, b, read()], ['A', 'B', 'A']);
+      return i % 2 ? record(g, [b, a], ['B', 'A']) : record(g, [a, b], ['A', 'B']);
+    })).toEqual([5]);
+    expect(hits(6, i => record(g, [read(), read('b')], i % 2 ? ['B', 'A'] : ['A', 'B']))).toEqual([]);
+    expect(hits(4, i => record(g, [call(i < 2 ? 'read_file' : 'list_dir', { path: 'a' })], ['same']))).toEqual([]);
+  });
+
+  it('never bridges a missing or failed result, a write, an unknown tool or a progress reset', () => {
+    const g = new TaskProgressGuard('Compare');
+    const c = read();
+    const ok = { tool_call_id: c.id, isError: false, content: 'same' };
+    const unchanged = () => record(g, [c], ['same']);
+    for (const interrupt of [
+      () => g.record([c], []),
+      () => g.record([c], [{ ...ok, isError: true }]),
+      () => g.record([c], [{ ...ok, isError: undefined }]),
+      () => g.record([c], [{ ...ok, tool_call_id: 'other' }]),
+      () => g.record([c], [{ ...ok, name: 'other' }]),
+      () => g.record([c, read('b')], [ok, ok]),
+      () => g.record([c], [{ ...ok, metadata: { truncated: true } }]),
+      () => record(g, [c, call('edit_file', {})], ['same', 'ok']),
+      () => record(g, [call('task_status', {})], ['running']),
+      () => record(g, [bash('cat a')], ['same']),
+      () => g.resetReads(),
+    ]) {
+      expect(hits(2, unchanged)).toEqual([]);
+      interrupt();
+      expect(g.notice).toBeUndefined();
+    }
+    expect(hits(3, unchanged)).toEqual([3]);
+    g.resetReads();
+    expect(g.notice).toBeUndefined();
+    expect(hits(3, unchanged)).toEqual([3]);
+  });
+
+  it('keeps legacy successes separate from evidence and ignores partial batches', () => {
+    const g = new TaskProgressGuard('Compare');
+    const c = read(), b = read('b');
+    const unchanged = () => record(g, [c], ['same']);
+    expect(hits(2, unchanged)).toEqual([]);
+    expect(hits(3, () => batch(g, [c]))).toEqual([3]);
+    expect(hits(3, unchanged)).toEqual([3]);
+    expect(hits(8, () => batch(g, [c, b]))).toEqual([]);
+    expect(hits(8, () => record(g, [c, b], ['same']))).toEqual([]);
+  });
+
+  it('skips previews, non-text evidence and oversized inputs', () => {
+    const g = new TaskProgressGuard('Compare');
+    for (const text of ['', '…[truncated at 100 chars; continue with offset:8]', '…[omitted 10 of 50 characters]…',
+      '…[4 more line(s) below; read with offset:2]\nCite for the user: ...', 'a'.repeat(70_000)]) {
+      expect(hits(4, () => record(g, [read()], [text]))).toEqual([]);
+    }
+    expect(hits(4, () => record(g, [call('view_image', { path: 'a.png' })], ['Loaded image']))).toEqual([]);
+    expect(hits(4, () => record(g, [read('a'.repeat(4096))], ['same']))).toEqual([]);
+    expect(hits(4, () => record(g, Array.from({ length: 65 }, () => read()), Array(65).fill('same')))).toEqual([]);
+  });
+
+  it('keeps the note scope and its staged nudges independent of read history', () => {
+    const g = new TaskProgressGuard(request);
+    record(g, [target], ['note']);
+    record(g, [read('notes/other')], ['other']);
+    g.resetReads();
+    expect(g.editingNote).toBe(true);
+    const other = () => record(g, [read('notes/other')], ['other']);
+    expect(hits(3, other)).toEqual([3]);
+    expect(g.notice).toContain('same read succeeded');
+    expect(other()).toContain('minimal local edit');
+    g.resetReads();
+    expect(g.notice).toContain('minimal local edit');
+    expect(g.before(read('notes/other'))).toBeUndefined();
   });
 });

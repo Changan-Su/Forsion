@@ -15,8 +15,60 @@ import {
   chatMemoryGuidance,
   CODING_CONTRACT_SECTION,
   AUTONOMY_SECTION,
+  PERSISTENCE_SECTION,
+  responseStyleSection,
+  efficiencySection,
   APP_REF_SECTION,
 } from './promptSections.js';
+
+describe('Task Persistence · 按用户要求的结果收尾', () => {
+  it('keeps progress narration out of exact replies and silent surfaces', () => {
+    expect(responseStyleSection()).toContain('omit all progress text');
+    expect(responseStyleSection(true)).not.toContain('announce long work');
+    expect(responseStyleSection(false, { noPreamble: true })).not.toContain('announce long work');
+  });
+
+  it('只要方案或诊断时可以直接交付，要求执行时还要做完并核验', () => {
+    expect(PERSISTENCE_SECTION).toContain('only an answer, diagnosis, draft or plan');
+    expect(PERSISTENCE_SECTION).toContain('Do not execute proposed steps unless authorized');
+    expect(PERSISTENCE_SECTION).toContain('make the change and verify its effect before claiming success');
+    expect(PERSISTENCE_SECTION).not.toMatch(/re-read your last paragraph|carry the work through implementation/i);
+  });
+
+  it('按证据缺口继续查，简单任务跳过清单，旧清单不能重启工作', () => {
+    expect(PERSISTENCE_SECTION).toContain('missing fact or required check');
+    expect(PERSISTENCE_SECTION).toContain('When the evidence is sufficient, deliver');
+    expect(PERSISTENCE_SECTION).toContain('match each value to its requested field in the source');
+    expect(PERSISTENCE_SECTION).toContain('Keep a checklist when requested or useful');
+    expect(PERSISTENCE_SECTION).toContain('Skip bookkeeping for a direct answer or a single straightforward action');
+    expect(PERSISTENCE_SECTION).toContain('A stale checklist never authorizes work');
+    expect(PERSISTENCE_SECTION).not.toMatch(/todo_write|for multi-step tasks/i);
+  });
+
+  it('插话保留原任务，暂停或改目标时停手，打断后先核现场', () => {
+    expect(PERSISTENCE_SECTION).toContain('corrections and constraints');
+    expect(PERSISTENCE_SECTION).toContain('answer briefly, then continue the unfinished authorized task');
+    expect(PERSISTENCE_SECTION).toMatch(/unrelated topic.*hand_off_task.*if available.*otherwise/i);
+    expect(PERSISTENCE_SECTION).toContain('Stop affected work if the user pauses, cancels or redirects it');
+    expect(PERSISTENCE_SECTION).toMatch(/<turn_interrupted>.*verify current state with tools before resuming/);
+    expect(PERSISTENCE_SECTION).toContain('Do not quietly shrink the task');
+    expect(PERSISTENCE_SECTION).toContain('explain the blocker and what remains');
+  });
+
+  it('无执行环境时不能把 Markdown 当作用户指定的 xlsx 交付', () => {
+    const env = efficiencySection(false);
+    expect(env).toContain('required format');
+    expect(env).toContain('clearly labeled alternative');
+    expect(env).not.toContain('write the content as markdown instead');
+    expect(PERSISTENCE_SECTION).toContain('Never count a substitute as the requested deliverable');
+    expect(efficiencySection(true)).toContain('write the target file in one step');
+  });
+
+  it('两个常驻段各自不超过改前长度', () => {
+    expect(PERSISTENCE_SECTION.length).toBeLessThanOrEqual(1726);
+    expect(efficiencySection(false).length).toBeLessThanOrEqual(503);
+  });
+});
 
 describe('defaultPromptSections × preset=coding', () => {
   it('coding:guidance 清空,host 环境段无浏览器引导行、无 amadeus 段', () => {
