@@ -78,8 +78,10 @@ let saved = null, sessionModelSaved = null, avatarWrites = 0, avatarDeletes = 0
 const renamed = [] // POST /rename 收到的目标 slug,按序
 let app
 async function run() {
+  const autonomy = {enabled:false, social:false, share:false, autonomy:'independent',pace:120, cap:0,total:1000000,life:15,socialShare:15, hours:5, focus:'',model:'',entries:[],impressions:{},spent:0}
   const stub = await startStubEngine({ agents, sessions: [main, solo], messages: [{ id: 'main-user', role: 'user', content: 'Plan the research', timestamp: 1 }, { id: 'main-answer', role: 'model', content: 'The team is ready.', timestamp: 2 }], override: async ({ path: p, method, url: u, body }) => {
     const url = new URL(typeof u === 'string' ? u : u.toString(), 'http://stub')
+    if (p === '/agent/special/super') return Object.assign(autonomy, method==='POST'?(await body()).patch:{})
     const catalogAgent = url.searchParams.get('agentSlug')
     const catalogView = (entry) => {
       const shadow = entry.scope === 'user' && catalogAgent ? skillCatalog.find((item) => item.scope === 'agent' && item.owner === catalogAgent && item.slug === entry.slug) : null
@@ -247,6 +249,17 @@ async function run() {
     await win.locator('[data-tangu-details] [data-agent-profile="research"]').waitFor()
     assert.equal(await win.locator('.dv-tab[title="子聊天"], .dv-tab[title="记忆"], .dv-tab[title="Chat"]').count(), 0)
     const compact = win.locator('[data-tangu-details] [data-agent-profile="research"]')
+    const toggle = compact.locator('.super-toggle input').first()
+    await toggle.click()
+    await compact.locator('[data-profile-field="superModel"]').waitFor({timeout:6000})
+    await compact.locator('.super-toggle').last().scrollIntoViewIfNeeded()
+    await win.screenshot({path:path.join(home,'super-agent.png')})
+    console.log('Super Agent screenshot',home)
+    await toggle.click()
+    await compact.locator('[data-profile-field="superModel"]').waitFor({state:'detached',timeout:6000})
+    assert.equal(autonomy.enabled, false)
+    console.log('PASS Super Agent settings remain independent of chat defaults')
+    if (process.argv.includes('--super-only')) return
     await compact.locator('.agent-current-session .profile-model-trigger').click()
     await compact.getByLabel('搜索模型或输入模型 ID', { exact: true }).press('ArrowDown')
     assert.equal(await compact.locator('.profile-model-results button').first().evaluate((el) => el === document.activeElement), true)

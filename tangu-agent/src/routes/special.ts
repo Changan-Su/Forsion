@@ -481,6 +481,52 @@ router.post('/agent/special/muse/wake', authMiddleware, async (req: AuthRequest,
   }
 });
 
+router.get('/agent/special/super', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureLocal(res)) return;
+  if (parseRemoteOrigin(req.headers)) return void res.sendStatus(403);
+  try {
+    const { snapshot } = await import('../services/superAgent.js');
+    res.json(snapshot(String(req.query.slug), loadSpecialAgentsConfig().muse));
+  } catch {
+    res.sendStatus(503);
+  }
+});
+router.post('/agent/special/super', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureLocal(res)) return;
+  if (parseRemoteOrigin(req.headers)) return void res.sendStatus(403);
+  try {
+    const { slug, patch, approve } = req.body;
+    const { snapshot, state, updatePreferences, valid } = await import('../services/superAgent.js');
+    if (!valid(slug) || !(await (await import('../agents/agentRegistry.js')).getAgent(slug)))
+      return void res.sendStatus(400);
+    if (typeof approve === 'string' && !patch) {
+      await (await import('../services/superRuntime.js')).approveActivity(req.user!.userId, slug, approve);
+      return void res.json(snapshot(slug, loadSpecialAgentsConfig().muse));
+    }
+    const cfg = loadSpecialAgentsConfig().muse;
+    const { total, ...prefs } = patch;
+    if (total !== undefined && (!Number.isInteger(total) || total < 0 || total > 100000000))
+      return void res.sendStatus(400);
+    const next = state((s) =>
+      updatePreferences(s, slug, slug === 'muse' ? { enabled: cfg.enabled, model: cfg.modelId, ...prefs } : prefs),
+    );
+    const p = next.profiles[slug];
+    if (slug === 'muse' || total !== undefined)
+      saveSpecialAgentsConfig({
+        muse: {
+          ...(slug === 'muse' ? { enabled: p.enabled, modelId: p.model } : {}),
+          ...(total !== undefined ? { maxTokensPerWindow: total } : {}),
+        },
+      });
+    if (slug==='muse' && (prefs.model!==undefined || !p.enabled)) clearMuseCache();
+    (await import('../services/superRuntime.js')).cancelSuper();
+    kickMuse();
+    res.json(snapshot(slug, loadSpecialAgentsConfig().muse));
+  } catch {
+    res.sendStatus(400);
+  }
+});
+
 router.get('/agent/special/muse/runtime', authMiddleware, async (req: AuthRequest, res) => {
   if (!ensureLocal(res)) return;
   if (parseRemoteOrigin(req.headers)) return void res.status(403).json({ detail: 'Only on this computer' });
