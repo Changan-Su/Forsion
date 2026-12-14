@@ -201,7 +201,7 @@ export function choose(s: State, active: string[], now: number) {
       p.social && active.some((x) => x !== slug && s.profiles[x]?.social && s.profiles[x]?.autonomy !== 'work');
     const lanes: Lane[] = [];
     if (p.focus && 100 > s.life + s.social) lanes.push('work');
-    if (p.autonomy !== 'work' && chat && s.social) lanes.push('social');
+    if (p.autonomy !== 'work' && (chat || (p.social && p.share && p.autoShare)) && s.social) lanes.push('social');
     if (p.autonomy !== 'work' && s.life) lanes.push('life');
     if (!lanes.length) return [];
     const start = incoming && lanes.includes('social') ? lanes.indexOf('social') : turn % lanes.length;

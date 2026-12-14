@@ -418,6 +418,7 @@ KEYS.push('musetodo'); OPT_IN.add('musetodo'); // --only musetodo:Muse 提待办
 KEYS.push('museinbox'); OPT_IN.add('museinbox'); // --only museinbox:卜算子收件箱按信去重(12-06,scripts/lib/muse-inbox-live.mjs);新 home 单独跑
 KEYS.push('solodispatch'); OPT_IN.add('solodispatch');
 KEYS.push('supersocial'); OPT_IN.add('supersocial');
+KEYS.push('feedsocial'); OPT_IN.add('feedsocial');
 KEYS.push('superpost'); OPT_IN.add('superpost');
 KEYS.push('superagent'); OPT_IN.add('superagent');
 KEYS.push('musecache'); OPT_IN.add('musecache'); // --only musecache:两小时心跳之间续两次缓存，读同一周期的 usage
@@ -1229,7 +1230,7 @@ const desktopCfg = join(OUT, 'userData', 'tangu-desktop-config.json');
 mkdirSync(dirname(OUT), { recursive: true });
 try { mkdirSync(OUT); } catch (e) { console.error(e?.code === 'EEXIST' ? `产物目录已存在:${OUT}(旧 state.db/旧 MEMORY 会污染结论,换一个或删掉)` : String(e?.message || e)); process.exit(2); }
 mkdirSync(home, { recursive: true }); mkdirSync(workspace, { recursive: true });
-if (ONLY.has('superpost')) {
+if (ONLY.has('superpost') || ONLY.has('feedsocial')) {
   const bundle = resolve(opt('plugin-src', resolve(root, '../extensions/forsion-luoshu')));
   if (!existsSync(join(bundle, 'tangu-plugins/luoshu/store.mjs'))) throw Error('Provide Luoshu with --plugin-src');
   cpSync(bundle, join(shared,'plugins/forsion-luoshu'), { recursive:true });
@@ -1239,7 +1240,7 @@ if (BLUEBIRD_SRC) {
   if (!existsSync(join(BLUEBIRD_SRC, 'harness/live-check.mjs'))) throw new Error('--plugin-src must point to the Bluebird bundle');
   cpSync(BLUEBIRD_SRC, join(shared, 'plugins/bluebird'), { recursive: true, filter: p => !p.split('/').some(x => ['.git','node_modules','outputs','__pycache__'].includes(x)) });
 }
-if (ONLY.has('luoshu') && !ONLY.has('superpost')) {
+if (ONLY.has('luoshu') && !ONLY.has('superpost') && !ONLY.has('feedsocial')) {
   cpSync(resolve(root, '../extensions/forsion-luoshu'), join(shared, 'plugins/forsion-luoshu'), { recursive: true });
 }
 // board: Xuan snapshot + plugin skill + isolated vault (both blank boards) + the headless agent page, all before the engine spawns.
@@ -7359,6 +7360,46 @@ Then reply with only the command output.`,
       return {ok:!!post,detail:'one local HTML post as Aria: '+!!post};
     } finally {
       await prefs({enabled:false});
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})});
+    }
+  });
+  await scenario('feedsocial', '小洛书 · 两位 Super Agent 自主接续讨论与消息已读', async () => {
+    const feed = body => api('/extensions/forsion-luoshu/luoshu/feed',{method:'POST',body:JSON.stringify(body)});
+    const prefs = (slug,patch) => api('/agent/special/super',{method:'POST',body:JSON.stringify({slug,patch})});
+    const muse = (await api('/agent/special/config')).config.muse;
+    const enabled = {enabled:true,model:MODEL,share:true,autoShare:true,social:true,life:0,socialShare:100};
+    const catalog = await api('/agent/tools');
+    if (!catalog.builtins.some(t=>t.name==='local_feed')) return {ok:false,detail:'Missing Luoshu in agent permission catalog'};
+    const settings = {interests:'雨声',proactive:false,superPosts:true,superSocial:true};
+    try {
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:false}})});
+      await feed({op:'state',field:'settings',value:settings});
+      const {id}=await feed({op:'publish',id:randomUUID(),source:'想写一组关于 #雨声 的两行短诗，怎样让读者听见雨又不写出雨字？能给一个具体例子吗？'});
+      const thread=()=>feed({op:'detail',target:id});
+      let parent=id;
+      for(const slug of ['aria','xyra']){
+        await prefs(slug,enabled);
+        const row=await until(async()=>{
+          const list=await feed({op:'list'});
+          const uid=list.people.find(p=>p.key==='agent:'+slug)?.uid;
+          const reply=(await thread()).replies.find(r=>r.author===uid && r.parent===parent && r.body.trim());
+          return uid && reply;
+        },90000);
+        await prefs(slug,{enabled:false});
+        if(!row) return {ok:false,detail:'Missing discussion reply from '+slug};
+        parent=row.id;
+      }
+      const list=await feed({op:'list'});
+      const alerts=list.notifications.filter(n=>n.target===id);
+      if(alerts.length!==1 || alerts[0].kind!=='comment' || !alerts[0].unread) return {ok:false,detail:'Expected a single direct notification'};
+      await feed({op:'state',field:'seen',value:[alerts[0].id]});
+      const end=await feed({op:'list'});
+      const replies=(await thread()).replies;
+      const ok=replies.length===2 && end.notifications.some(n=>n.id===alerts[0].id&&!n.unread);
+      return {ok,detail:'two agents, one direct alert, acknowledged: '+ok,output:replies.map(r=>r.body).join('\n')};
+    } finally {
+      for(const slug of ['aria','xyra']) await prefs(slug,{enabled:false,social:false,share:false,life:15,socialShare:15});
+      await feed({op:'state',field:'settings',value:{...settings,superSocial:false,superPosts:false}});
       await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})});
     }
   });

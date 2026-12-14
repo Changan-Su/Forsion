@@ -238,10 +238,11 @@ async function withWriter(base, fn) {
   }
 }
 
-async function replace(base, name, value, onCommit) {
+async function replace(base, name, value, onCommit, guard) {
   const tmp = join(base, '.' + randomUUID());
   await fs.writeFile(tmp, value, { flag: 'wx', mode: 0o600, flush: true });
   try {
+    guard?.();
     await fs.rename(tmp, join(base, name));
     onCommit?.();
     await syncPath(base);
@@ -352,6 +353,7 @@ async function readState(base) {
       interests: [],
       proactive: false,
       superPosts: false,
+      superSocial: false,
     };
   const s = JSON.parse(raw);
   check(
@@ -361,6 +363,18 @@ async function readState(base) {
       Array.isArray(s.interests) &&
       s.interests.every((x) => typeof x === 'string') &&
       typeof s.proactive === 'boolean' &&
+      (s.superSocial === undefined || typeof s.superSocial === 'boolean') &&
+      (s.seen === undefined || (Array.isArray(s.seen) && s.seen.every(id))) &&
+      (s.reactions === undefined ||
+        (Array.isArray(s.reactions) &&
+          s.reactions.every(
+            (e) =>
+              id(e?.id) &&
+              id(e.target) &&
+              ['liked', 'following'].includes(e.kind) &&
+              typeof e.at === 'string' &&
+              Number.isFinite(Date.parse(e.at)),
+          ))) &&
       (s.personalized === undefined || typeof s.personalized === 'boolean'),
     'damaged',
   );
@@ -438,6 +452,50 @@ function recommend(posts, s, viewer) {
   return ranked;
 }
 
+// Derive activity from live objects. A withdrawn like, reply or follow
+// disappears without a second cross-author write or a stale copied body.
+function inbox(cat, uid, state, limit = 200) {
+  if (!uid) return [];
+  const events = [];
+  const seen = new Set(state.seen || []);
+  for (const r of cat.replies) {
+    if (r.author === uid) continue;
+    const parent = cat.all.get(r.parent);
+    if (parent?.author !== uid) continue;
+    events.push({
+      id: r.id,
+      kind: parent.kind === 'post' ? 'comment' : 'reply',
+      author: r.author,
+      at: r.published,
+      target: r.root,
+      excerpt: r.summary.slice(0, 150),
+    });
+  }
+  for (const event of cat.reactions) {
+    if (event.author === uid) continue;
+    const post = cat.all.get(event.target);
+    if (event.kind === 'liked') {
+      if (post?.kind !== 'post' || post.author !== uid) continue;
+      events.push({ ...event, excerpt: post.summary.slice(0, 100) });
+    } else if (event.target === uid) events.push(event);
+  }
+  return events
+    .sort((a, b) => b.at.localeCompare(a.at))
+    .slice(0, limit)
+    .map((e) => ({ ...e, unread: !seen.has(e.id) }));
+}
+function suggestedTopics(posts, prefs) {
+  const weights =
+    prefs.personalized === false
+      ? new Map(prefs.interests.map((t) => [t, 4]))
+      : preferences(posts, prefs).topics;
+  return [...weights]
+    .filter(([, n]) => n > 0)
+    .sort((a, b) => b[1] - a[1])
+    .map(([t]) => t)
+    .slice(0, 8);
+}
+
 export function createStore(home) {
   let version = randomUUID(),
     cache,
@@ -475,6 +533,7 @@ export function createStore(home) {
     const people = [],
       all = new Map(),
       counts = new Map(),
+      reactions = [],
       issues = [];
     const used = new Set(),
       removed = [],
@@ -528,6 +587,8 @@ export function createStore(home) {
             }
         }
         const state = await readState(a.root);
+        for (const e of state.reactions || [])
+          reactions.push({ id: e.id, author: a.uid, target: e.target, at: e.at, kind: e.kind });
         for (const pid of state.liked) counts.set(pid, (counts.get(pid) || 0) + 1);
       } catch {
         issues.push(key);
@@ -549,6 +610,7 @@ export function createStore(home) {
       posts,
       all,
       counts,
+      reactions,
       comments,
       replies,
       drafts,
@@ -575,19 +637,23 @@ export function createStore(home) {
     check(at && digest(await text(join(at, 'post.md'))) === post.checksum, 'changed');
     return at;
   }
-  async function save(a, s) {
+  async function save(a, s, guard) {
     check(
       keys.every((k) => s[k].length <= 20000),
       'limit',
     );
-    await replace(a.root, 'state.json', JSON.stringify(s));
+    await replace(a.root, 'state.json', JSON.stringify(s), undefined, guard);
     version = randomUUID();
   }
-  async function action(a, input) {
+  async function action(a, input, guard) {
     const s = await readState(a.root);
     const { field, value, target } = input;
-    const wasLiked = s.liked.includes(target);
-    if (field === 'layout') {
+    const reaction = ['liked', 'following'].includes(field) && s[field].includes(target) !== value;
+    if (field === 'seen') {
+      check(a.key === human && Array.isArray(value) && value.length <= 200 && value.every(id));
+      const current = new Set(inbox(await catalogue(), a.uid, s, Infinity).map((e) => e.id));
+      s.seen = [...new Set([...value.filter((k) => current.has(k)), ...(s.seen || [])])].slice(0, 2000);
+    } else if (field === 'layout') {
       check(value === 'A' || value === 'B');
       s.layout = value;
     } else if (field === 'settings') {
@@ -600,6 +666,10 @@ export function createStore(home) {
       if (value.superPosts !== undefined) {
         check(typeof value.superPosts === 'boolean');
         s.superPosts = value.superPosts;
+      }
+      if (value.superSocial !== undefined) {
+        check(typeof value.superSocial === 'boolean');
+        s.superSocial = value.superSocial;
       }
       if (value.personalized !== undefined) {
         check(typeof value.personalized === 'boolean');
@@ -625,9 +695,13 @@ export function createStore(home) {
       if (value) s[field].unshift(target);
       s.history = s.history.slice(0, 500);
     }
-    await save(a, s);
-    if (cache && field === 'liked' && wasLiked !== value)
-      cache.counts.set(target, Math.max(0, (cache.counts.get(target) || 0) + (value ? 1 : -1)));
+    if (reaction) {
+      const events = (s.reactions || []).filter((e) => e.target !== target || e.kind !== field);
+      if (value) events.unshift({ id: randomUUID(), kind: field, target, at: new Date().toISOString() });
+      s.reactions = events.slice(0, 500);
+    }
+    await save(a, s, guard);
+    if (reaction) cache = undefined;
     return { ok: true };
   }
   async function upload(a, { ticket, ext, total, offset, data }) {
@@ -835,7 +909,7 @@ export function createStore(home) {
     await syncPath(join(a.root, 'trash'));
     return { id: target };
   }
-  async function publish(a, input, agent = false, assets = []) {
+  async function publish(a, input, agent = false, assets = [], guard) {
     const { source, parent, draft, checksum } = input;
     const pid = randomUUID();
     check(agent || id(input.id));
@@ -901,6 +975,7 @@ export function createStore(home) {
       });
       check(!(await stat(join(posts, pid))), 'changed');
       await syncPath(tmp);
+      guard?.();
       await fs.rename(tmp, join(posts, pid));
       invalidate();
       await syncPath(posts);
@@ -963,6 +1038,7 @@ export function createStore(home) {
     return {
       version,
       viewer: a.uid,
+      notifications: inbox(cat, a.uid, s),
       people: cat.people.map(({ uid, key }) => ({ uid, key })),
       state: s,
       issues: cat.issues.length,
@@ -1019,6 +1095,75 @@ export function createStore(home) {
     if (input.op === 'remove') return remove(a, input);
     invalid();
   }
+  // Only the scheduler can supply this context. The model never chooses
+  // an ID, executes a tool or receives private conversation history.
+  async function social(a, cat, prefs, args, context) {
+    check(prefs.superSocial === true && context.superAgentSocial === true, 'disabled');
+    check(!args.attachments && ['browse', 'reply', 'liked', 'read'].includes(args.action), 'disabled');
+    const s = await readState(a.root);
+    const topics = suggestedTopics(cat.posts, prefs);
+    const now = Date.now();
+    const latest = new Map(),
+      participated = new Set();
+    for (const r of cat.replies) {
+      latest.set(r.root, r);
+      if (r.author === a.uid) participated.add(r.root);
+    }
+    const ignored = new Set([...prefs.less, ...s.liked, ...s.history]);
+    const candidates = recommend(cat.posts, s, a.uid)
+      .slice(0, 60)
+      .map(({ p }) => p)
+      .filter((p) => {
+        const last = latest.get(p.id) || p;
+        return (
+          !ignored.has(p.id) &&
+          !participated.has(p.id) &&
+          last.author !== a.uid &&
+          (cat.comments.get(p.id) || 0) < 12 &&
+          now - Date.parse(last.published) < 7 * 86400000 &&
+          !!last.summary.trim()
+        );
+      });
+    const p = candidates.find((p) => p.tags.some((t) => topics.includes(t))) || candidates[0];
+    if (!p) {
+      check(args.action === 'browse', 'changed');
+      return { empty: true };
+    }
+    const last = latest.get(p.id) || p;
+    await location(p);
+    if (last !== p) await location(last);
+    const token = digest(JSON.stringify([a.uid, p.checksum, last.checksum, topics]));
+    const ensure = () => check(context.socialAllowed?.() === true, 'disabled');
+    ensure();
+    if (args.action === 'browse')
+      return {
+        token,
+        post: p.summary,
+        reply: last === p ? undefined : last.summary,
+        canLike: p.author !== a.uid,
+      };
+    check(args.token === token, 'changed');
+    const recent = [...cat.all.values()].filter(
+      (x) => x.author === a.uid && now - Date.parse(x.published) < 3600000,
+    );
+    if (args.action === 'reply') {
+      check(recent.length < 4, 'limit');
+      check(
+        typeof args.source === 'string' &&
+          args.source.trim() &&
+          args.source.length <= 600 &&
+          !/[<>]|https?:|!\[|\]\(/i.test(args.source),
+        'content',
+      );
+      check(!recent.some((x) => x.summary === args.source.trim()), 'limit');
+      await publish(a, { action: 'reply', parent: last.id, source: args.source.trim() }, true, [], ensure);
+    } else if (args.action === 'liked') {
+      check(p.author !== a.uid, 'identity');
+      await action(a, { field: 'liked', target: p.id, value: true }, ensure);
+    }
+    await action(a, { field: 'history', target: p.id, value: true }, ensure);
+    return { ok: true };
+  }
   async function tool(context, args) {
     check(allowed(context), 'identity');
     const person = await actor(human, false);
@@ -1026,22 +1171,18 @@ export function createStore(home) {
     const superPost = context.runOrigin === 'unattended' && context.automationOrigin === 'super-agent';
     if (context.muse) check(prefs.proactive, 'disabled');
     if (superPost) check(prefs.superPosts === true, 'disabled');
-    if (superPost) check(args.action === 'post', 'disabled');
+    const interacting = superPost && context.superAgentSocial === true;
+    if (superPost && !interacting) check(args.action === 'post', 'disabled');
     const a = await actor('agent:' + context.agentSlug, true);
+    // A peer can exit after publishing but before updating the generation stamp.
+    if (interacting) cache = undefined;
     const cat = await catalogue();
+    if (interacting) return social(a, cat, prefs, args, context);
     const { action: op, target, source } = args;
     check(op === 'post' || args.attachments === undefined, 'media');
     if (op === 'browse') {
       const state = await readState(a.root);
-      const topics = [
-        ...(prefs.personalized === false
-          ? new Map(prefs.interests.map((t) => [t, 4]))
-          : preferences(cat.posts, prefs).topics),
-      ]
-        .filter(([, n]) => n > 0)
-        .sort((a, b) => b[1] - a[1])
-        .map(([tag]) => tag)
-        .slice(0, 8);
+      const topics = suggestedTopics(cat.posts, prefs);
       const feed = recommend(cat.posts, state, a.uid)
         .slice(0, 16)
         .map(({ p }) => ({
