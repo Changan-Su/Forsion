@@ -2,6 +2,11 @@
 
 <!-- English edition of CHANGELOG.md: same "## <version> (<date>)" headings, one bullet per Chinese bullet. Add both when releasing. -->
 
+## 2.14.8 (2026-12-14)
+
+- **Desktop test build** — This candidate checks that notes, flashcard review progress and plugin settings survive an upgrade from 2.14.7.
+- **Plugin add-ons** — Enable the experimental option and restart to see full command names, loading status and sandbox instructions in compact windows.
+
 ## 2.14.7 (2026-12-10)
 
 - **App updates** — Windows updates can reuse verified files in a standard installation, reducing installation time on restart. On macOS, the background engine shuts down and resumes more reliably during an update.
