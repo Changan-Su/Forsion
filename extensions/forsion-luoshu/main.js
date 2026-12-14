@@ -767,73 +767,259 @@ function compose(draft) {
   panel = 'write';
   draw();
 }
-function write(scroll) {
-  const area = el(scroll, 'div', 'ls-narrow');
-  el(
-    area,
-    'small',
-    '',
-    assisted
-      ? name(assisted.author) +
-          tr(' 协助起草 · 审阅后将以你的名义发布', ' helped draft this · Review before publishing as yourself')
-      : tr('以你的名义发布 · 仅本地可见', 'Post as yourself · Local only'),
-  );
+function write(scroll, top) {
+  const area = el(scroll, 'div', 'ls-narrow ls-compose');
+  const identity = row(area, 'ls-identity');
+  icon(el(identity, 'span', 'ls-avatar'), 'user');
+  el(identity, 'b', '', tr('我', 'Me'));
+  const scope = row(identity);
+  icon(scope, 'lock', 13);
+  el(scope, 'small', '', tr('仅本地可见', 'Local only'));
+  gap(top);
+  const attachments = new Map();
   const edit = el(area, 'div', 'ls-editor');
+  const list = el(area, 'div', 'ls-files');
+  const tools = row(area, 'ls-wrap ls-actions');
+  let publish,
+    previewing = false;
+  const sync = () => {
+    if (publish) publish.disabled = !attachments.size && !editor.getValue().trim();
+  };
   if (assisted) {
-    // Review proposed Markdown as inert source. Even previewing the draft
-    // must not request a URL chosen by an agent.
+    el(
+      identity,
+      'small',
+      '',
+      name(assisted.author) +
+        tr(' 协助起草 · 确认后以你的名义发布', ' helped draft this · Confirm to publish as yourself'),
+    );
+    // Never render unconfirmed agent Markdown or request its URLs.
     const source = el(edit, 'textarea', 'ls-review');
     source.value = assisted.source;
     source.setAttribute('aria-label', tr('审阅 Markdown 草稿', 'Review Markdown draft'));
     editor = { getValue: () => source.value };
+    source.oninput = sync;
+    source.focus();
   } else {
-    editor = ctx.ui.mountMarkdownEditor(edit, { value: '', label: tr('帖子正文', 'Post body') });
-    handles.push(editor);
+    const visual = el(edit, 'div', 'ls-visual');
+    const hint = el(visual, 'span', 'ls-placeholder', tr('有什么想分享的？', 'What’s on your mind?'));
+    const host = el(visual, 'div');
+    const source = el(edit, 'textarea', 'ls-review ls-source');
+    source.setAttribute('aria-label', tr('Markdown 源码', 'Markdown source'));
+    const preview = el(edit, 'div', 'ls-preview');
+    source.hidden = preview.hidden = true;
+    let raw = false,
+      rendered,
+      closeMenu;
+    const native = ctx.ui.mountMarkdownEditor(host, {
+      value: '',
+      modes: false,
+      label: tr('帖子正文', 'Post body'),
+      onChange: (value) => {
+        hint.hidden = !!value;
+        if (!raw && publish) publish.disabled = !attachments.size && !value.trim();
+      },
+    });
+    editor = { getValue: () => (raw ? source.value : native.getValue()) };
+    handles.push(native, {
+      dispose() {
+        closeMenu?.();
+        rendered?.dispose();
+      },
+    });
+    source.oninput = sync;
+    const focus = () => (raw ? source.focus() : native.focus());
+    const toggle = button(
+      top,
+      tr('预览', 'Preview'),
+      () => {
+        previewing = !previewing;
+        visual.hidden = previewing || raw;
+        source.hidden = previewing || !raw;
+        preview.hidden = !previewing;
+        tools.hidden = previewing;
+        more.hidden = previewing;
+        const label = previewing ? tr('继续编辑', 'Edit') : tr('预览', 'Preview');
+        toggle.lastElementChild.textContent = toggle.title = label;
+        toggle.setAttribute('aria-label', label);
+        if (previewing) {
+          const markdown = editor.getValue();
+          if (rendered) rendered.update({ markdown });
+          else rendered = ctx.ui.mountMarkdown(preview, { markdown });
+        } else focus();
+      },
+      'book-open',
+      'ls-preview-toggle',
+    );
+    const more = ib(top, 'more', tr('更多编辑选项', 'More editing options'), () => {
+      closeMenu = ctx.ui.contextMenu({ anchor: more, align: 'end' }, [
+        {
+          label: raw ? tr('Amadeus 编辑', 'Amadeus editor') : tr('Markdown 源码', 'Markdown source'),
+          run() {
+            if (!area.isConnected || previewing || busy) return;
+            if (raw) {
+              if (source.value !== native.getValue()) native.update({ value: source.value });
+              hint.hidden = !!source.value;
+            } else source.value = native.getValue();
+            raw = !raw;
+            visual.hidden = raw;
+            source.hidden = !raw;
+            focus();
+          },
+        },
+      ]);
+    });
+    visual.onclick = (e) => {
+      if (e.target === visual) native.focus();
+    };
+    focus();
   }
-  const tools = row(area, 'ls-wrap');
-  const attachments = new Map();
   const sourceNow = () => [editor.getValue(), ...attachments.values()].filter(Boolean).join('\n\n');
+  const zoom = el(area, 'dialog', 'ls-zoom');
+  const large = el(zoom, 'img');
+  zoom.onclick = () => zoom.close();
   const picker = el(tools, 'input');
   picker.type = 'file';
   picker.multiple = true;
   picker.hidden = true;
   picker.accept = '.jpg,.jpeg,.png,.webp,.gif,.avif,.flac,.wav,.mp3,.m4a,.ogg,.mp4,.webm,.mov,.html';
-  picker.onchange = () =>
-    execute(async () => {
-      const files = [...picker.files];
-      picker.value = '';
+  const accepts = picker.accept;
+  const images = '.jpg,.jpeg,.png,.webp,.gif,.avif';
+  // Drag and clipboard events can arrive while the previous upload is in flight.
+  let queue;
+  const add = (files) => {
+    if (queue) {
+      queue.push(...files);
+      return;
+    }
+    if (busy) {
+      error = tr('未添加附件，请稍后重试。', 'Attachments not added. Try again in a moment.');
+      status();
+      return;
+    }
+    return execute(async () => {
       const active = editor;
-      for (const file of files) {
-        const path = await upload(file);
-        if (!active || active !== editor) return;
-        const label = file.name.replace(/[[\]\\\r\n]/g, ' ').slice(0, 72);
-        const mark = /\.(jpg|jpeg|png|webp|gif|avif)$/i.test(file.name)
-          ? '![' + label + '](' + path + ')'
-          : '![[' + path + ']]';
-        const line = row(list, 'ls-file');
-        attachments.set(path, mark);
-        if (mark.startsWith('![[')) icon(line, 'attachment');
-        else {
-          const thumb = el(line, 'img', 'ls-thumb');
-          const url = URL.createObjectURL(file);
-          urls.add(url);
-          thumb.src = url;
-          thumb.alt = label;
+      queue = files;
+      try {
+        while (queue.length) {
+          const file = queue.shift();
+          let path;
+          try {
+            path = await upload(file);
+          } catch (e) {
+            if (active !== editor) return;
+            error = problem(e);
+            status();
+            continue;
+          }
+          if (!active || active !== editor) return;
+          const label = file.name.replace(/[[\]\\\r\n]/g, ' ').slice(0, 72);
+          const photo = /\.(jpg|jpeg|png|webp|gif|avif)$/i.test(file.name);
+          const line = row(list, photo ? 'ls-file ls-photo' : 'ls-file');
+          attachments.set(line, photo ? '![' + label + '](' + path + ')' : '![[' + path + ']]');
+          let url;
+          if (photo) {
+            url = URL.createObjectURL(file);
+            urls.add(url);
+            const open = button(
+              line,
+              label,
+              () => {
+                large.src = url;
+                large.alt = label;
+                zoom.showModal();
+              },
+              '',
+              'ls-enlarge',
+              true,
+            );
+            const thumb = el(open, 'img', 'ls-thumb');
+            thumb.src = url;
+            thumb.alt = label;
+          } else {
+            icon(line, 'attachment');
+            el(line, 'span', '', label);
+            gap(line);
+          }
+          ib(line, 'x', tr('移除此附件', 'Remove attachment'), () => {
+            attachments.delete(line);
+            line.remove();
+            if (url) {
+              urls.delete(url);
+              URL.revokeObjectURL(url);
+            }
+            sync();
+          });
+          sync();
         }
-        el(line, 'span', '', label);
-        gap(line);
-        ib(line, 'x', tr('移除此附件', 'Remove attachment'), () => {
-          attachments.delete(path);
-          line.remove();
-        });
+      } finally {
+        queue = undefined;
       }
     });
-  button(tools, tr('添加附件', 'Attach'), () => picker.click(), 'attachment', 'ls-soft');
+  };
+  picker.onchange = () => {
+    const files = [...picker.files];
+    picker.value = '';
+    add(files);
+  };
+  const pick = (types) => {
+    picker.accept = types;
+    picker.click();
+  };
+  button(tools, tr('图片', 'Photos'), () => pick(images), 'image');
+  button(tools, tr('附件', 'Attach'), () => pick(accepts), 'attachment');
+  const receive = (e) => {
+    const data = e.dataTransfer || e.clipboardData;
+    if (!data?.types.includes('Files')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.type === 'dragover' || previewing) return;
+    const files = [...data.files];
+    if (e.type === 'paste') {
+      const text = data.getData('text/plain');
+      if (text && edit.contains(e.target)) {
+        // Insert just the plain text so the editor does not import the same image twice.
+        if (!document.execCommand('insertText', false, text)) {
+          error = tr(
+            '未能粘贴，请分别添加文字和附件。',
+            'Paste failed. Add the text and attachments separately.',
+          );
+          status();
+          return;
+        }
+      }
+    }
+    add(files);
+  };
+  for (const event of ['drop', 'dragover', 'paste']) scroll.addEventListener(event, receive, true);
+  if (!assisted) {
+    const topic = button(tools, tr('话题', 'Topic'), () => {
+      const target = edit.querySelector(
+        '.ls-source:not([hidden]),.ls-visual:not([hidden]) [contenteditable="true"]',
+      );
+      target?.focus();
+      document.execCommand('insertText', false, '#');
+    });
+    topic.prepend(document.createTextNode('#'));
+    topic.onmousedown = (e) => e.preventDefault();
+  }
   if (!assisted && ctx.tangu?.startChat) {
+    const options = el(area, 'div', 'ls-assist');
+    options.hidden = true;
+    const line = row(options, 'ls-wrap');
+    button(
+      tools,
+      tr('帮我写', 'Help me write'),
+      () => {
+        options.hidden = !options.hidden;
+      },
+      'sparkles',
+    );
+    el(line, 'b', '', tr('请谁帮你写？', 'Choose an agent'));
     let agent = roster().find((a) => a.slug === 'muse')?.slug || roster()[0]?.slug;
     if (agent)
       control(
-        tools,
+        line,
         'select',
         agent,
         roster().map((a) => [a.slug, a.name]),
@@ -842,9 +1028,10 @@ function write(scroll) {
         },
         tr('选择 Agent', 'Choose agent'),
       );
+    gap(line);
     button(
-      tools,
-      tr('请 Agent 起草', 'Ask agent to draft'),
+      line,
+      tr('打开对话', 'Open chat'),
       async () => {
         const value = editor.getValue();
         const result = await ctx.tangu.startChat({
@@ -859,10 +1046,18 @@ function write(scroll) {
       'sparkles',
       'ls-soft',
     );
+    el(
+      options,
+      'small',
+      'ls-hint',
+      tr(
+        '发送后，回到「待确认草稿」审阅。只有你能确认发布。',
+        'After sending, review the draft in Luoshu. Only you can confirm publication.',
+      ),
+    );
   }
-  gap(tools);
-  button(
-    tools,
+  publish = button(
+    top,
     assisted ? tr('审阅并发布', 'Review & post') : tr('发布', 'Publish'),
     async () => {
       const current = editor,
@@ -878,13 +1073,18 @@ function write(scroll) {
       )
         return;
       if (!current || current !== editor || sourceNow() !== source) throw Error('changed');
-      await api('publish', {
-        id: formId,
-        source,
-        draft: assisted?.id,
-        checksum: assisted?.checksum,
-        confirmed: !!assisted,
-      });
+      area.inert = true;
+      try {
+        await api('publish', {
+          id: formId,
+          source,
+          draft: assisted?.id,
+          checksum: assisted?.checksum,
+          confirmed: !!assisted,
+        });
+      } finally {
+        area.inert = false;
+      }
       panel = '';
       section = 'home';
       filter = '';
@@ -895,26 +1095,25 @@ function write(scroll) {
     '',
     'ls-primary',
   );
-  const list = el(area, 'div', 'ls-files');
-  el(
-    area,
-    'small',
-    'ls-hint',
-    tr(
-      '支持图文、音乐、视频和单文件 HTML。用 #话题 标记内容。',
-      'Add images, audio, video or a single HTML file. Use #topics to tag a post.',
-    ),
-  );
-  if (!assisted)
-    el(
-      area,
-      'small',
-      'ls-hint',
-      tr(
-        '起草会打开对话。发送后，在小洛书「待确认草稿」中审阅。',
-        'Drafting opens a chat. After sending, return to Review drafts in Luoshu.',
-      ),
-    );
+  sync();
+  const shortcuts = (e) => {
+    if (e.isComposing || e.defaultPrevented || zoom.open) return;
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) publish.click();
+    } else if (e.key === 'Escape' && !edit.querySelector('[aria-expanded=true],.slash-menu,.wiki-suggest')) {
+      e.preventDefault();
+      top.querySelector('button').click();
+    }
+  };
+  const space = root;
+  space.addEventListener('keydown', shortcuts, true);
+  handles.push({
+    dispose() {
+      space.removeEventListener('keydown', shortcuts, true);
+    },
+  });
 }
 function settings(scroll) {
   const area = el(scroll, 'div', 'ls-narrow');
@@ -1001,7 +1200,7 @@ function draw() {
         settings: tr('兴趣与主动分享', 'Interests & sharing'),
       }[panel],
     );
-    if (panel === 'write') write(scroll);
+    if (panel === 'write') write(scroll,top);
     if (panel === 'detail') discussion(scroll);
     if (panel === 'settings') settings(scroll);
   } else {
@@ -1191,11 +1390,43 @@ ctx.addStyle(`
 .luoshu .ls-line{padding:15px 0;margin:13px 0;font-weight:530}
 .luoshu .ls-input{flex:1;min-width:0;font:inherit;padding:8px 11px;background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius-sm);color:var(--text)}
 .luoshu .ls-field,.luoshu .ls-files{display:grid;gap:8px;padding:12px 0}
-.luoshu .ls-editor{margin:12px 0;min-height:275px;padding:14px;display:flex;flex-direction:column;border-radius:var(--radius-md);border:1px solid var(--border);background:var(--bg-card);overflow:auto}
-.luoshu .ls-editor>*{flex:1}
+.luoshu .ls-compose{max-width:666px;padding:40px 24px}
+.luoshu .ls-identity{gap:9px;flex-wrap:wrap;min-height:34px}
+.luoshu .ls-identity .ls-avatar{width:32px;height:32px}
+.luoshu .ls-identity .ls-row,.luoshu .ls-identity small,.luoshu .ls-preview-toggle{color:var(--text-muted);gap:5px}
+.luoshu .ls-compose [hidden],.luoshu .ls-top [hidden]{display:none}
+.luoshu .ls-editor{margin:28px 0 23px;min-height:56px}
+.luoshu .ls-visual{position:relative;min-height:56px;cursor:text}
+.luoshu .ls-visual .ProseMirror .is-empty::before{content:none}
+.luoshu .ls-visual .ProseMirror p{margin-block:0;line-height:1.85}
+.luoshu .ls-compose:has(.ls-preview:not([hidden])) .ls-assist{display:none}
+.luoshu .ls-placeholder{position:absolute;top:3px;pointer-events:none;font-size:var(--ui-font-title);color:var(--text-muted)}
+.luoshu .ls-actions{margin:18px 0 0 -8px;gap:6px;color:var(--text-muted)}
+.luoshu .ls-actions button{gap:6px}
+.luoshu .ls-assist{background:var(--overlay-light);padding:12px 14px;border-radius:var(--radius-sm);margin-top:12px}
+.luoshu .ls-assist .ls-hint{padding-bottom:0}
+.luoshu .ls-compose .ls-files{grid-template-columns:repeat(2,minmax(0,1fr));padding:0;gap:10px}
+.luoshu .ls-files .ls-file:not(.ls-photo){grid-column:1/-1}
+.luoshu .ls-files .ls-photo{background:transparent;position:relative;padding:0;aspect-ratio:1}
+.luoshu .ls-files .ls-photo:only-child{grid-column:1/-1;aspect-ratio:auto}
+.luoshu .ls-photo .ls-enlarge{padding:0;width:100%;height:100%}
+.luoshu .ls-photo .ls-thumb{width:100%;height:100%;display:block;object-fit:cover;border-radius:var(--radius-md)}
+.luoshu .ls-photo:only-child .ls-thumb{height:auto;max-height:55vh;object-fit:contain}
+.luoshu .ls-photo .ls-icon{position:absolute;top:9px;right:9px;background:var(--bg-card);border-radius:50%;width:25px;min-width:25px;height:25px;color:var(--text)}
+.luoshu .ls-zoom{padding:0;background:transparent;border:0;cursor:zoom-out}
+.luoshu .ls-zoom::backdrop{background:var(--overlay-scrim)}
+.luoshu .ls-zoom img{display:block;max-width:90vw;max-height:90vh}
+.luoshu .ls-review.ls-source{font-family:var(--font-mono);min-height:40vh}
+.luoshu .ls-top:has(.ls-preview-toggle) .ls-primary{padding-inline:20px}
+@container (max-width:450px){
+.luoshu .ls-actions{gap:2px}
+.luoshu .ls-actions button{padding-inline:5px}
+.luoshu .ls-top:has(.ls-preview-toggle) .ls-primary{padding-inline:12px}
+.luoshu .ls-preview-toggle svg{display:none}
+}
 .luoshu .ls-review{width:100%;font:inherit;border:0;resize:vertical;min-height:210px;line-height:1.8;color:var(--text);background:transparent}
 .luoshu .ls-back{font-size:var(--ui-font-display);line-height:1}
-.luoshu .ls-thumb{width:65px;height:52px;object-fit:cover;border-radius:var(--radius-sm)}
+
 .luoshu .ls-file{padding:4px 8px;font-size:var(--ui-font-meta);color:var(--text-muted);border-radius:var(--radius-sm);background:var(--overlay-light)}
 .luoshu .ls-hint,.luoshu .ls-warning{display:block;padding:5px 0 12px;line-height:1.7}
 .luoshu .ls-draft{white-space:pre-wrap;justify-content:flex-start;text-align:left;width:100%;padding:14px}
