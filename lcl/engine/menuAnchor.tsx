@@ -227,6 +227,8 @@ export function keptPlacement(keptTop: number, keptH: number, rest: number, anch
 
 /** 跟着一段字走的那几个选项(划线条、结果卡、笔记格式栏;LCL 表面规范 · 划线菜单方案 B)。 */
 export interface FollowOpts {
+  /** 仅当 boundary 自身也是 fixed 的包含块(如手机预览的 translateZ(0) 设备框)才启用。 */
+  boundaryIsContainingBlock?: boolean
   /** 锚在一段字上:每次摆位现量(滚动、视图尺寸、内容变化都重摆);x / y / anchorTop 不再用。
    *  那段字看不见时浮层打 `data-anchor-hidden`(textAnchor.css:淡出、不吃指针),位置停在上一次。 */
   anchor?: TextAnchor | null
@@ -246,7 +248,7 @@ export function useClampedMenu(xOpt: number, yOpt: number, opts: AnchorOpts & Fo
   ref: RefObject<HTMLDivElement | null>
   style: CSSProperties
 } {
-  const { anchorTop: anchorTopOpt, prefer, flip, center, alignEnd, margin = 8, boundLeft, boundRight, boundary, anchor, gap = 8, keep, bounds } = opts
+  const { anchorTop: anchorTopOpt, prefer, flip, center, alignEnd, margin = 8, boundLeft, boundRight, boundary, boundaryIsContainingBlock, anchor, gap = 8, keep, bounds } = opts
   const ref = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState({ left: xOpt, top: yOpt, maxWidth: undefined as number | undefined, minWidth: undefined as number | undefined, maxHeight: undefined as number | undefined })
   useLayoutEffect(() => {
@@ -316,7 +318,11 @@ export function useClampedMenu(xOpt: number, yOpt: number, opts: AnchorOpts & Fo
           el.dataset.grow = k.grow
         } else delete el.dataset.grow
       }
-      const next = { left: (v.left + left) / z, top: (v.top + top) / z, maxWidth, minWidth, maxHeight }
+      // 先按可见区域夹取，再从视口坐标减去包含块的内边缘。框部分出屏时仍用真实原点。
+      const local = boundaryIsContainingBlock && boundary && rect
+      const originX = local ? local.left + boundary.clientLeft * zoomOf(boundary) : 0
+      const originY = local ? local.top + boundary.clientTop * zoomOf(boundary) : 0
+      const next = { left: (v.left + left - originX) / z, top: (v.top + top - originY) / z, maxWidth, minWidth, maxHeight }
       // 同步写进 DOM:setPos 要等下一次渲染才落到元素上,而父组件的 layout effect 在这之前跑(子先父后)——
       // 量浮层矩形的调用方(账号卡的液滴从头像流出,DESIGN §3)会量到没夹过的初始位置。下一次渲染写的是同值。
       el.style.left = `${next.left}px`
@@ -339,7 +345,7 @@ export function useClampedMenu(xOpt: number, yOpt: number, opts: AnchorOpts & Fo
       document.removeEventListener('scroll', apply, true)
       unfollow?.()
     }
-  }, [xOpt, yOpt, anchorTopOpt, prefer, flip, center, alignEnd, margin, boundLeft, boundRight, boundary, anchor, gap, keep, bounds])
+  }, [xOpt, yOpt, anchorTopOpt, prefer, flip, center, alignEnd, margin, boundLeft, boundRight, boundary, boundaryIsContainingBlock, anchor, gap, keep, bounds])
   return { ref, style: { left: pos.left, top: pos.top, maxWidth: pos.maxWidth, minWidth: pos.minWidth, maxHeight: pos.maxHeight } }
 }
 
@@ -683,6 +689,7 @@ export function OverlayAt({
   boundLeft,
   boundRight,
   boundary,
+  boundaryIsContainingBlock,
   anchor,
   gap,
   keep,
@@ -710,7 +717,7 @@ export function OverlayAt({
   style?: CSSProperties
   children?: ReactNode
 } & Omit<HTMLAttributes<HTMLDivElement>, 'style' | 'className' | 'children'>) {
-  const p = useClampedMenu(x, y, { anchorTop, prefer, flip, center, alignEnd, margin, boundLeft, boundRight, boundary, anchor, gap, keep, bounds })
+  const p = useClampedMenu(x, y, { anchorTop, prefer, flip, center, alignEnd, margin, boundLeft, boundRight, boundary, boundaryIsContainingBlock, anchor, gap, keep, bounds })
   useExitGhost(p.ref)
   return (
     <div

@@ -494,7 +494,7 @@ html[lang^='en'] .rb { --rb-w-expanded: 168px; } /* 写在 .rb 上(不只展开�
 .cmd-command-row { display: flex; align-items: center; gap: 4px; }
 .cmd-command-row > .cmd-item { flex: 1; min-width: 0; }
 .cmd-command-row .cmd-hotkey { flex-shrink: 0; white-space: nowrap; }
-.cmd-title-text { overflow: hidden; text-overflow: ellipsis; }
+.cmd-title-text { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .cmd-pin {
   display: grid;
   place-items: center;
