@@ -11,6 +11,9 @@
  * 只打印字段名、数量和自己建的那两扇窗口的标题,不打印机器上别的窗口 / 应用的名字。
  *
  * 用法(仅 Windows):node scripts/app-refs-windows.probe.cjs
+ * --compile-only compiles the embedded helper and verifies the native request rejects null handles. It opens no windows.
+ * --modifier-focus-only runs the handoff checks with only disposable WinForms windows.
+ * --modifier-electron sends a fixture hotkey event over an isolated named pipe to the built app, with real foreground observation.
  * 由 .github/workflows/probe-app-refs-windows.yml 调用。结果:outputs/app-refs-windows/results.json。
  * 测不到的(要人在真桌面上点):见该 workflow 头注释里列的那几项。
  */
@@ -18,6 +21,7 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const crypto = require('node:crypto')
+const net = require('node:net')
 const { execFile, execFileSync, spawn } = require('node:child_process')
 
 const ROOT = path.resolve(__dirname, '..')
@@ -98,14 +102,187 @@ function processByTitle(needle) {
 }
 const kill = (pid) => { try { process.kill(pid) } catch { /* 已经没了 */ } }
 
+async function withOwnedWindows(test) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fsn-appref-hotkey-'))
+  const exe = path.join(tmp, 'ForsionQAReference.exe')
+  const children = []
+  try {
+    execFileSync(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', `
+$ErrorActionPreference = 'Stop'
+Add-Type -ReferencedAssemblies System,System.Drawing,System.Windows.Forms -OutputType WindowsApplication -OutputAssembly $env:FSN_FIXTURE -TypeDefinition @'
+using System;
+using System.Windows.Forms;
+public static class Fixture {
+  [STAThread] public static void Main(string[] args) {
+    using (var window = new Form { Text = args[0], Width = 480, Height = 300 })
+      Application.Run(window);
+  }
+}
+'@
+`.replace(/\r?\n/g, '\r\n')], {
+      env: { ...process.env, FSN_FIXTURE: exe }, windowsHide: true, timeout: 30_000,
+    })
+    const start = async (role) => {
+      const title = `fsn-appref-${role}-${TOKEN}`
+      const child = spawn(exe, [title], { stdio: 'ignore' })
+      children.push(child)
+      const window = await until(() => processByTitle(title).find((entry) => entry.pid === child.pid), 10_000, 300)
+      if (!window) throw new Error(`Missing owned fixture window: ${role}`)
+      return window
+    }
+    await test(start, tmp)
+  } finally {
+    await Promise.all(children.map((child) => new Promise((resolve) => {
+      if (!child.pid || child.exitCode !== null) { resolve(); return }
+      child.once('close', resolve)
+      child.kill()
+    })))
+    if (path.dirname(path.resolve(tmp)) === path.resolve(os.tmpdir())) fs.rmSync(tmp, { recursive: true, force: true })
+  }
+}
+
+async function checkOwnedHandoff(focusWinWindowFromHotkey, unframe) {
+  await withOwnedWindows(async (start) => {
+    const target = await start('target')
+    const earlier = await start('earlier')
+    const current = await start('current')
+    const source = await until(() => {
+      const { fg } = native(0)
+      return [earlier, current].find((w) => w.hwnd === fg)
+    }, 5_000, 300)
+    if (!source) throw new Error('No source fixture received foreground; no activation attempted.')
+    const stale = source === earlier ? current : earlier
+    let result
+    const deps = {
+      ownPid: target.pid,
+      run: async (...args) => { const stdout = await run(...args); result = unframe(stdout); return stdout },
+    }
+    const denied = await focusWinWindowFromHotkey(deps, target.hwnd, { windowId: stale.hwnd, pid: source.pid }, Date.now())
+    const stillSource = native(0).fg === source.hwnd
+    if (!check('modifier handoff denies a stale HWND despite the matching foreground PID',
+      !denied && result?.step === 'source-changed' && stillSource,
+      { handled: denied, step: result?.step, sourceStillForeground: stillSource })) return
+    result = null
+    const accepted = await focusWinWindowFromHotkey(deps, target.hwnd, { windowId: source.hwnd, pid: source.pid }, Date.now())
+    const isTarget = !!(await until(() => native(0).fg === target.hwnd, 3_000, 300))
+    check('modifier handoff brings only the verified target forward through the attached queue',
+      accepted && result?.step === 'attached' && isTarget, { handled: accepted, step: result?.step, targetForeground: isTarget })
+  })
+}
+
+async function checkElectronHandoff() {
+  const { boot, launch } = require('./lib/uiux-electron.cjs')
+  await withOwnedWindows(async (start, tmp) => {
+    const helper = path.join(ROOT, 'node_modules/@forsion/tangu-computer-use/prebuilt/windows/windows-bridge.exe')
+    // Separate both the app profile and the live named pipe. The installed copy can have its own subscriber.
+    const hash = (value, n) => crypto.createHash('sha256').update(value).digest('hex').slice(0, n)
+    const domain = `forsion-qa-appref-${TOKEN}`
+    const user = hash(`${domain}\\${os.userInfo().username}`, 8)
+    const pipe = `\\\\.\\pipe\\tangu-computer-use-recorder-${user}-${hash(fs.readFileSync(helper), 12)}`
+    Object.assign(process.env, {
+      USERDOMAIN: domain, USERPROFILE: tmp, LOCALAPPDATA: path.join(tmp, 'local-data'),
+      PI_COMPUTER_USE_WINDOWS_HELPER_PATH: helper, TANGU_HARNESS_QUIET: '0',
+    })
+    let subscribed
+    const clients = new Set()
+    const server = net.createServer((socket) => {
+      clients.add(socket)
+      socket.on('close', () => clients.delete(socket))
+      socket.on('error', () => {})
+      socket.setEncoding('utf8')
+      let buffer = ''
+      socket.on('data', (part) => {
+        buffer += part
+        for (let nl; (nl = buffer.indexOf('\n')) >= 0;) {
+          const req = JSON.parse(buffer.slice(0, nl))
+          buffer = buffer.slice(nl + 1)
+          if (req.cmd === 'hotkeySubscribe' && req.gesture === 'modPair') {
+            socket.write(JSON.stringify({ id: req.id, ok: true, result: { subscribed: true } }) + '\n')
+            subscribed = { req, socket }
+          }
+        }
+      })
+    })
+    let ctx
+    try {
+      await new Promise((resolve, reject) => { server.once('error', reject); server.listen(pipe, resolve) })
+      ctx = await launch({ tag: 'appref-foreground', overrideHome: true })
+      const { app, win } = ctx
+      await boot(app, win, { space: 'tangu', width: 900, height: 620 })
+      const desktop = await app.evaluate(({ BrowserWindow }, url) => {
+        const window = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.getURL() === url)
+        if (!window) throw new Error('No owned Forsion window')
+        const handle = window.getNativeWindowHandle()
+        return { hwnd: handle.length === 8 ? Number(handle.readBigUInt64LE()) : handle.readUInt32LE(), pid: process.pid }
+      }, win.url())
+      await win.evaluate(() => {
+        window.__probeRefs = []
+        window.tangu.appRefs.onHotkey((ref) => window.__probeRefs.push(ref))
+        window.tangu.appRefs.setGlobalHotkey('mod+mod')
+      })
+      const connection = await until(() => subscribed?.req.excludePids?.includes(desktop.pid) && subscribed, 15_000, 100)
+      if (!connection) throw new Error('Isolated desktop did not subscribe to the fixture hotkey pipe')
+      await app.evaluate(({ BrowserWindow }, url) => {
+        BrowserWindow.getAllWindows().find((window) => window.webContents.getURL() === url)?.hide()
+      }, win.url())
+      const earlier = await start('electron-earlier')
+      const source = await start('electron-source')
+      if (!(await until(() => native(0).fg === source.hwnd, 6_000, 300))) {
+        throw new Error('The source fixture did not receive foreground; no hotkey event sent')
+      }
+      const send = (source, title) => connection.socket.write(JSON.stringify({
+        ev: { t: Date.now(), kind: 'hotkey', gesture: 'modPair', front: {
+          pid: source.pid, windowId: source.hwnd, app: 'Forsion QA Reference',
+          exe: 'ForsionQAReference.exe', path: path.join(tmp, 'ForsionQAReference.exe'),
+          title,
+        } },
+      }) + '\n')
+      const ref = (role) => `fsn-appref-electron-${role}-${TOKEN}`
+      send(earlier, ref('earlier'))
+      const oldRef = await until(async () => {
+        const refs = await win.evaluate(() => window.__probeRefs)
+        return refs.length === 1 && refs[0]?.name === ref('earlier')
+      }, 2500, 70)
+      await sleep(1600)
+      if (!check('a stale source keeps the original ref but leaves the newer foreground in place',
+        !!oldRef && native(0).fg === source.hwnd)) return
+      await win.evaluate(() => { window.__probeRefs = [] })
+      send(source, ref('source'))
+      const focused = !!(await until(() => native(0).fg === desktop.hwnd, 4_000, 150))
+      const refs = await win.evaluate(() => window.__probeRefs)
+      check('the hidden desktop receives exactly one fixture hotkey reference and reaches native foreground',
+        focused && refs.length === 1 && refs[0]?.kind === 'window' && refs[0]?.name === ref('source'),
+        { references: refs.length, targetForeground: focused })
+    } finally {
+      if (ctx) await ctx.close()
+      for (const socket of clients) socket.destroy()
+      if (server.listening) await new Promise((resolve) => server.close(resolve))
+    }
+  })
+}
+
 async function main() {
   if (process.platform !== 'win32') { console.error('This probe requires Windows'); process.exit(2) }
   fs.mkdirSync(OUT, { recursive: true })
   const backend = loadBackend()
-  const { PS_NATIVE, PS_SHELL, parseWinInstalled, parseWinSnapshot, resolveWinView, buildWinIndex, canonWinId, createWinAppRefs } = backend
+  const { PS_NATIVE, PS_SHELL, parseWinFocus, parseWinInstalled, parseWinSnapshot, resolveWinView, buildWinIndex, canonWinId, createWinAppRefs, focusWinWindowFromHotkey } = backend
   const refs = createWinAppRefs({ ownPid: process.pid, run, fileIcon: async (p) => (fs.existsSync(p) ? 'data:probe' : null) })
   const ps = (script, req, timeoutMs) => run(POWERSHELL, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script.replace(/\r?\n/g, '\r\n')],
     { env: { FSN_APPREFS_IN: Buffer.from(JSON.stringify(req), 'utf8').toString('base64') }, timeoutMs })
+  if (process.argv.includes('--compile-only')) {
+    const result = parseWinFocus(await ps(PS_NATIVE, { op: 'hotkey-focus', hwnd: 0, origin: 0 }, 20_000))
+    if (!check('PowerShell compiles the Windows helper and rejects null window handles', result?.focused === false, result)) process.exitCode = 1
+    return
+  }
+  const electronHandoff = process.argv.includes('--modifier-electron')
+  if (electronHandoff || process.argv.includes('--modifier-focus-only')) {
+    if (electronHandoff) await checkElectronHandoff()
+    else await checkOwnedHandoff(focusWinWindowFromHotkey, backend.unframe)
+    const file = electronHandoff ? 'modifier-electron.json' : 'modifier-focus.json'
+    fs.writeFileSync(path.join(OUT, file), JSON.stringify({ results, timings }, null, 2))
+    if (results.some((entry) => !entry.ok)) process.exitCode = 1
+    return
+  }
   const rawView = async () => resolveWinView(parseWinSnapshot(await ps(PS_NATIVE, { op: 'snapshot', own: process.pid }, 20_000)))
   const spawned = []
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fsn-appref-'))
