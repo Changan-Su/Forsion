@@ -220,6 +220,7 @@ export const DESK_PERSIST_KEY = contentStorageKey('forsion.deskBySession')
 /** Human Desk 的快照(humanDeskPlan.ts 用;放这里是为了 Tangu 那侧不再多一条对 LCL 存储作用域的依赖,check:tanguboundary)。 */
 export const HUMAN_DESK_PERSIST_KEY = contentStorageKey('forsion.humanDeskBySession')
 export const DESK_PERSIST_CAP = 40
+export const LIVE_VIEW = 'plugin:tangu-computer-use:live'
 
 /** 旧版新会话草稿 Desk 的保留键;ChatView 现在只在会话开始后挂载 Desk。
  *  保留落盘过滤与组件兼容,避免旧草稿状态进入会话快照。 */
@@ -252,6 +253,8 @@ export function packDeskMap(map: Record<string, DeskSnapshot>, cap = DESK_PERSIS
       // 钉住格里的直播(两格都钉时点「正在编辑」请进来的):落盘它顶掉的那样(带钉住),别把钉住的格从快照里丢了
       const items = (s.items || []).map((it) => (it.live && it.pin && it.live.bumped ? { ...unpinned(it.live.bumped), pin: true as const } : it))
       const out: DeskSnapshot = { ...s, items: items.filter(persistable) }
+      // Since inline previews, any saved live view was explicitly requested.
+      if (out.items.some(it => it.view?.type === LIVE_VIEW)) Object.assign(out, { explicitLive: true })
       if (recent.length) out.recent = recent; else delete out.recent
       if (out.fresh?.startsWith('live:')) delete out.fresh // 直播的那颗点是瞬态,同直播格一样不落盘
       return [sid, out] as const
@@ -291,12 +294,19 @@ export function unpackDeskMap(raw: string | null | undefined): Record<string, De
     const parse = (xs: unknown, cap: number): DeskItem[] =>
       (Array.isArray(xs) ? xs : []).map(unpackItem).filter((x): x is DeskItem => !!x).slice(0, cap)
     const items = parse(v.items, 2)
+    // Old automatic half-width live panes used the plugin's default title.
+    // Restore neither an obsolete stream nor its open flag. Keep named,
+    // pinned, resized and mixed presentations, as well as the recent list.
+    const [first] = items
+    const obsolete = !v.explicitLive && v.size === 'half' && !v.note && !v.userResized &&
+      items.length === 1 && !first.pin && first.view?.type === LIVE_VIEW && !first.view.params &&
+      first.key === `view:${LIVE_VIEW}@${first.at}:0` && [LIVE_VIEW, 'Controlled window', '被操控的窗口'].includes(first.name)
     const recent = parse(v.recent, DESK_RECENT_CAP).map(unpinned)
     const noteFor = Array.isArray(v.noteFor) ? v.noteFor.filter((x: unknown): x is string => typeof x === 'string') : null
     out[sid] = {
-      items,
+      items: obsolete ? [] : items,
       size: v.size === 'wide' ? 'wide' : 'half',
-      ...(v.mode === 'open' ? { mode: 'open' as const } : {}),
+      ...(!obsolete && v.mode === 'open' ? { mode: 'open' as const } : {}),
       ...(typeof v.fraction === 'number' && v.fraction > 0 && v.fraction < 1 ? { fraction: v.fraction } : {}),
       ...(v.userResized ? { userResized: true } : {}),
       ...(typeof v.note === 'string' && v.note ? { note: v.note } : {}),
