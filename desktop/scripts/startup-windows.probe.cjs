@@ -107,10 +107,10 @@ await import(${JSON.stringify(pathToFileURL(path.join(ROOT, 'out/main/main.js'))
         await win.waitForSelector('#tangu-splash .fts')
         const scene = await win.evaluate(() => {
           const splash = document.querySelector('#tangu-splash'), scene = splash.querySelector('.fts')
-          const verse = scene.querySelector('.fts-verse'), brand = scene.querySelector('.fts-brand')
+          const parts = [...scene.querySelectorAll('.crane-part')], brand = scene.querySelector('.fts-brand')
           const visible = (node) => { const r = node.getBoundingClientRect(); return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight }
-          return { mode: document.documentElement.dataset.mode, scale: devicePixelRatio, lines: [...verse.querySelectorAll('p')].map((p) => p.textContent),
-            inView: visible(verse) && visible(brand), classic: !!splash.querySelector('.tangu-splash-logo'),
+          return { mode: document.documentElement.dataset.mode, scale: devicePixelRatio, parts: parts.length,
+            inView: parts.every(visible) && visible(brand), classic: !!splash.querySelector('.tangu-splash-logo'),
             mediaReduce: matchMedia('(prefers-reduced-motion: reduce)').matches, nativeReduce: window.tangu.startupAppearance.prefersReducedMotion,
             reduce: splash.hasAttribute('data-reduced-motion'), performanceStill: splash.dataset.performanceStill, bitmap: [...scene.querySelectorAll('canvas')].map(c => [c.width, c.height]), animations: scene.getAnimations({ subtree: true }).length }
         })
@@ -122,8 +122,8 @@ await import(${JSON.stringify(pathToFileURL(path.join(ROOT, 'out/main/main.js'))
         }
         check(`${label}: hidden at creation, shown only after first paint`, native.events[0].visible === false && native.events.find((e) => e.event === 'show')?.painted)
         check(`${label}: first visible frame has the selected background`, native.pixel?.slice(0, 3).every((channel) => mode === 'dark' ? channel < 80 : channel > 150))
-        check(`${label}: tree shadow and verse fit at requested DPI`, scene.mode === mode && Math.abs(scene.scale - scale) < .02 && scene.inView && !scene.classic && scene.lines.length === 3)
-        if (process.env.STARTUP_SOFTWARE_GPU === '1') check(`${label}: software compositing uses a complete static scene`, scene.performanceStill === 'software' && scene.animations === 0 && scene.bitmap[0][0] <= 960)
+        check(`${label}: crane and calligraphy fit at requested DPI`, scene.mode === mode && Math.abs(scene.scale - scale) < .02 && scene.inView && !scene.classic && scene.parts === 5)
+        if (process.env.STARTUP_SOFTWARE_GPU === '1') check(`${label}: software compositing uses a complete static scene`, scene.performanceStill === 'software' && scene.animations === 0 && scene.bitmap.length === 0)
         await win.evaluate(() => {
           window.__startupFrames = []
           const scene = document.querySelector('#tangu-splash .fts')
@@ -152,9 +152,9 @@ await import(${JSON.stringify(pathToFileURL(path.join(ROOT, 'out/main/main.js'))
       const reduced = await win.evaluate(() => {
         const scene = document.querySelector('#tangu-splash .fts')
         return { reduce: document.querySelector('#tangu-splash').hasAttribute('data-reduced-motion'), animations: scene.getAnimations({ subtree: true }).length,
-          verse: getComputedStyle(scene.querySelector('.fts-verse p')).opacity, cloud: getComputedStyle(scene.querySelector('.fts-cloud')).opacity }
+          complete: [...scene.querySelectorAll('.crane-part')].every(part => getComputedStyle(part).maskImage === 'none') }
       })
-      check(`${mode}: ${process.env.STARTUP_SYSTEM_REDUCED === '1' ? 'OS' : 'emulated'} reduced motion paints a complete still scene`, reduced.reduce && reduced.animations === 0 && reduced.verse === '1' && reduced.cloud === '0')
+      check(`${mode}: ${process.env.STARTUP_SYSTEM_REDUCED === '1' ? 'OS' : 'emulated'} reduced motion paints a complete still scene`, reduced.reduce && reduced.animations === 0 && reduced.complete)
       await captureScene(win, `${mode}-reduced`)
       await app.evaluate(() => globalThis.__releaseStartupEntry?.())
       await win.locator('#tangu-splash').waitFor({ state: 'detached', timeout: 15000 })
