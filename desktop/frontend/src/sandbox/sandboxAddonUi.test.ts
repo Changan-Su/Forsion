@@ -12,10 +12,10 @@ import '../i18n.generated'
 import { embedSandboxStatus, type SandboxInstalled, type SandboxStatus } from '../../../../tangu-agent/src/contracts/pluginSandbox'
 import type { PluginSandboxState } from '../types'
 
-const mocks = vi.hoisted(() => ({ accessory: null as unknown, reload: null as unknown as ReturnType<typeof import('vitest').vi.fn> }))
+const mocks = vi.hoisted(() => ({ mobile: false, accessory: null as unknown, reload: null as unknown as ReturnType<typeof import('vitest').vi.fn> }))
 vi.mock('@lcl/engine', async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
-  UI_MODE: 'desktop',
+  get UI_MODE() { return mocks.mobile ? 'mobile' : 'desktop' },
   setEdgeAccessory: (node: unknown) => { mocks.accessory = node },
 }))
 // 「在 Forsion 中加载」的第二步(强制重载开发副本):只看调没调、调给谁
@@ -121,6 +121,7 @@ beforeEach(() => {
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
 })
 afterEach(async () => {
+  mocks.mobile = false
   await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals()
   usePluginStore.setState({ plugins: [] })
   setAddonsEnabledForTest(undefined)
@@ -285,7 +286,8 @@ describe('右栏卡:被测的是拓展', () => {
     await act(async () => btn('在 Forsion 中加载')!.click())
     await flush()
     expect(products.productsUpdate).toHaveBeenCalledWith('p1', { devLoad: true })
-    expect(text()).toContain('已在你的 Forsion 中加载这份开发副本')
+    expect(host.querySelector('.sbx-rail-fact[data-sandbox-addon="loaded"]')?.textContent).toBe('已在你的 Forsion 中加载这份开发副本')
+    expect(btn('在 Forsion 中加载')).toBeUndefined()
   })
   it('不是造物项目:没有按钮,一行说明', async () => {
     hostOpts.creation = false
@@ -313,6 +315,42 @@ describe('顶条(沙箱窗口里):被测的是拓展', () => {
   /** 沙箱自己装载的那份清单:拓展写了 extends(原插件拷没拷进来、用户那份开关开没开,子进程都不知道,顶条一律只说怎么加载)。 */
   const asAddon = () => usePluginStore.setState({ plugins: [{ id: 'demo-plug', name: 'Demo plug', version: '1.0.0', extends: [{ id: 'sbx-base' }] }] as never })
   const bar = () => host.querySelector('[data-testid="sandbox-chrome"]')!
+  it.each([true, false])('手机预览:有设备框 %s,说明和报告避开会再次偏移的 fixed 包含块', async (framed) => {
+    mocks.mobile = true
+    if (framed) host.className = 'sc-device'
+    asAddon()
+    stubChild(NONE)
+    await act(async () => root.render(React.createElement(SandboxChrome)))
+    const how = bar().querySelector<HTMLButtonElement>('[data-sandbox-addon="how"]')!
+    // happy-dom 不排版。模拟居中的手机框，按钮右下角相对框为 (372, 28)。
+    let left = 300
+    host.getBoundingClientRect = () => new DOMRect(left, 40, 390, 640)
+    host.getClientRects = () => [host.getBoundingClientRect()] as unknown as DOMRectList
+    how.getBoundingClientRect = () => new DOMRect(left + 282, 44, 90, 24)
+    await act(async () => how.click())
+    const receipt = document.querySelector<HTMLElement>('[data-testid="sandbox-install-receipt"]')!
+    expect(receipt.parentElement).toBe(host)
+    expect(receipt.style.top).toBe(framed ? '34px' : '74px')
+    if (framed) {
+      Object.defineProperty(receipt, 'offsetWidth', { value: 320 })
+      left = 220
+      await act(async () => { window.dispatchEvent(new Event('resize')) })
+      expect(receipt.style.left).toBe('52px')
+    }
+    expect(receipt.textContent).toContain('在 Forsion 中加载')
+    await act(async () => receipt.querySelector('button')!.click())
+    expect(receipt.isConnected).toBe(false)
+    const report = bar().querySelector<HTMLButtonElement>('[aria-label="报告问题"]')!
+    report.getBoundingClientRect = () => new DOMRect(left + 250, 44, 24, 24)
+    let initialLeft = ''
+    const focus = vi.spyOn(HTMLTextAreaElement.prototype, 'focus').mockImplementation(function (this: HTMLTextAreaElement) {
+      initialLeft = this.parentElement!.style.left
+    })
+    try { await act(async () => report.click()) } finally { focus.mockRestore() }
+    // 自动聚焦时不可先落在设备框外，否则整个预览会横滚，按钮也跟着移出框。
+    expect(initialLeft).toBe(framed ? '0px' : '574px')
+    expect(document.querySelector('.sbx-pop textarea')?.parentElement?.parentElement).toBe(host)
+  })
   for (const [name, installed] of [['没装', NONE], ['装过旧的(older)', OLDER], ['装的就是这一份(same)', SAME]] as const) {
     it(`拓展 · ${name}:不给「安装 / 更新 / 已安装」,换成「怎么加载」;点开说去造物里「在 Forsion 中加载」`, async () => {
       asAddon()
