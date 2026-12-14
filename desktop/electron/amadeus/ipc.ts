@@ -335,8 +335,9 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     watcher.start(root)
     // 只有默认库是我们种过的;失败不挡开库,下次再试
     if (path.resolve(root) === defaultVaultRoot()) await trashSeedCalendar(vault).catch((e) => console.warn('[amadeus] seed calendar cleanup failed', e))
-    const pages = await vault.listPages()
-    const folders = await vault.listFolders()
+    const { pages, folders } = await vault.listPageTree()
+    // Take a fresh listing for the index: the watcher can still be discovering
+    // initial files and suppress an addition made during the tree traversal.
     await index.build()
     const stored = (await readConfig()).lastPage
     const lastPage = stored && vaultRel(stored) // 老版本在 Windows 上记的是 `\` 写法
@@ -491,7 +492,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     const root = reuseActive === true ? vault.getRoot() : null
     const account = currentCloudAccountId()
     if (root && (!isManagedCloudVault(root) || (account && root === cloudVaultDir(account)))) {
-      const [pages, folders] = await Promise.all([vault.listPages(), vault.listFolders()])
+      const { pages, folders } = await vault.listPageTree()
       return { root, pages, folders, strictExistingWrites: true }
     }
     const atBoot = !bootRestoreDone

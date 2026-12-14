@@ -9,6 +9,9 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppRefList } from '../../../../../shared/appRefs'
 import { WikiSuggest } from './WikiSuggest'
+import * as recentPages from '../../lib/recents'
+import * as unresolved from '../../lib/vaultUnresolvedLinks'
+import * as aliases from '../../lib/vaultAliases'
 
 const LIST: AppRefList = {
   windows: [
@@ -64,6 +67,38 @@ afterEach(async () => {
   host.remove()
   stubHost(null)
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+it('refreshes ordered page and file snapshots, unresolved names and aliases while the picker stays open', async () => {
+  const recents = vi.spyOn(recentPages, 'getRecentPages').mockReturnValue(['gone.md', 'b/Topic.md'])
+  vi.spyOn(unresolved, 'useVaultUnresolvedLinks').mockReturnValue([
+    { name: 'Topic', count: 2, from: ['Other.md'] },
+    { name: 'Topical', count: 1, from: ['Other.md'] },
+    { name: 'TopSecret', count: 1, from: ['a/Host.md'] },
+  ])
+  vi.spyOn(aliases, 'useVaultAliases').mockReturnValue({ aliases: { 'a/Topic.md': ['Alias'] }, pending: false })
+  let pages = ['a/Topic.md', 'b/Topic.md']
+  let files = ['cover.png']
+  const extra = { getPageNames: () => pages, getFiles: () => files, sourcePath: 'a/Host.md' }
+  await show('', extra)
+  expect(rows()).toEqual(['*Topic', 'Topic', 'cover.png'])
+  await press('Enter')
+  expect(onPick).toHaveBeenLastCalledWith('b/Topic|Topic')
+  await show('Top', extra)
+  expect(rows()).toEqual(['*Topic', 'Topic', 'Topical', '新建链接 “Top”'])
+  await show('Alias', extra)
+  await press('Enter')
+  expect(onPick).toHaveBeenLastCalledWith('a/Topic|Alias')
+  recents.mockReturnValue(['a/Topic.md'])
+  pages = ['b/Topic.md', 'a/Topic.md', 'Topical.md']
+  files = ['new.pdf']
+  await show('', extra)
+  expect(rows()).toEqual(['*Topic', 'Topic', 'Topical', 'new.pdf'])
+  await press('Enter')
+  expect(onPick).toHaveBeenLastCalledWith('a/Topic|Topic')
+  await show('Topical', extra)
+  expect(rows()).toEqual(['*Topical'])
 })
 
 describe('没有宿主接口:面板与从前一样', () => {

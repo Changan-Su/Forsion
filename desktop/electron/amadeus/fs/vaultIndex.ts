@@ -5,7 +5,7 @@ import { maskCode, parseEmbeds } from '@amadeus-shared/links'
 import { assetKey, assetRefs, markdownImagePaths } from '@amadeus-shared/assets'
 import { parseMdMarks, type MdMark } from '@amadeus-shared/mdMarks'
 import { LocalVaultIndex } from '@amadeus-shared/localVaultIndex'
-import type { VaultManager } from './vaultManager'
+import { bareAttachmentKey, type VaultManager } from './vaultManager'
 import { vaultRel } from './vaultRel'
 
 export class VaultIndex extends LocalVaultIndex<VaultManager> {
@@ -61,15 +61,30 @@ export class VaultIndex extends LocalVaultIndex<VaultManager> {
     const visited = new Set<string>()
     const files = new Set<string>()
     const queue = [...seeds]
-    const addFile = async (pagePath: string, ref: string, markdown = false): Promise<void> => {
-      if (!vaultRoot) return
-      const abs = await this.attachmentPath(pagePath, ref, markdown).catch(() => null)
-      if (!abs) return
+    const bare = new Set<string>()
+    const batch: Promise<void>[] = []
+    const retry = new Set<string>()
+    const addFile = async (abs: string | null, bareName = false): Promise<void> => {
+      if (!vaultRoot || !abs) return
       const alive = await fs.stat(abs).then((s) => s.isFile()).catch(() => false)
-      if (!alive) return
+      if (!alive) {
+        if (bareName) retry.add(path.basename(abs).toLowerCase())
+        return
+      }
       const rel = path.relative(vaultRoot, abs).split(path.sep).join('/')
       if (rel.startsWith('..')) return
       files.add(rel)
+    }
+    const resolveFile = (page: string, ref: string, markdown: boolean) => {
+      if (!vaultRoot) return
+      const key = markdown ? null : bareAttachmentKey(ref)
+      if (key !== null) bare.add(key)
+      else batch.push(this.attachmentPath(page, ref, markdown).catch(() => null).then(addFile))
+    }
+    const flush = async () => {
+      await Promise.all(batch)
+      batch.length = 0
+      if (this.vault.getRoot() !== vaultRoot) throw new Error('Vault changed during sync preview')
     }
     while (queue.length) {
       const p = queue.pop()!
@@ -93,10 +108,30 @@ export class VaultIndex extends LocalVaultIndex<VaultManager> {
           const hit = resolveSnapshotPage(base.replace(/\.md$/i, ''), allPages, p) ?? byNfc.get(nfc(base))
           if (hit && !visited.has(hit)) queue.push(hit)
         } else {
-          await addFile(p, base)
+          resolveFile(p, base, false)
+          if (batch.length >= 16) await flush()
         }
       }
-      if (text.includes('![')) for (const ref of markdownImagePaths(text)) await addFile(p, ref, true)
+      if (text.includes('![')) for (const ref of markdownImagePaths(text)) {
+        resolveFile(p, ref, true)
+        if (batch.length >= 16) await flush()
+      }
+    }
+    if (bare.size) {
+      for (const abs of await this.vault.resolveBareAttachments(bare)) {
+        batch.push(addFile(abs, true))
+        if (batch.length >= 16) await flush()
+      }
+    }
+    if (batch.length || bare.size) await flush()
+    // A first match may disappear while other folders are being scanned.
+    // Give the next same-name file a chance, with one bounded retry.
+    if (retry.size) {
+      for (const abs of await this.vault.resolveBareAttachments(retry)) {
+        batch.push(addFile(abs))
+        if (batch.length >= 16) await flush()
+      }
+      await flush()
     }
     return {
       pages: [...visited].filter((p) => !inSeedScope(p)).sort(),
