@@ -8,7 +8,7 @@ vi.mock('./pluginUninstall', () => ({ uninstallForsionPlugin: vi.fn(async () => 
 vi.mock('../amadeus/plugins/pluginStore', async (orig) => ({ ...(await orig<typeof import('../amadeus/plugins/pluginStore')>()), externalPluginsLoaded: () => true }))
 
 import { AddonCountChip, AddonRow, MarketAddons, MarketSubscriptions, type AddonStore } from './MarketAddons'
-import { LocaleProvider } from '../i18n'
+import { LocaleProvider, setLocaleGlobal } from '../i18n'
 import { loadAddonDataChoices, resetAddonDataChoicesForTest } from '../amadeus/plugins/addons/dataAccess'
 import { setAddonsEnabledForTest } from '../amadeus/plugins/addons/flag'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
@@ -537,6 +537,30 @@ describe('collections in the Add-ons tab', () => {
     expect(calls('DELETE', '/market/collections/c1')).toHaveLength(1)
     expect(q('[data-collection-view="c1"]')).toBeNull()
     expect(q('[data-market-collections]')).toBeTruthy()
+  })
+
+  it.each([false, true])('an open report follows the UI language without resubmitting (duplicate: %s)', async (duplicate) => {
+    const path = '/market/mine/p-tally/collections/c1/report'
+    routes['GET /market/mine'] = () => ({ status: 200, json: { items: [{ id: 'p-tally' }] } })
+    routes['POST ' + path] = () => ({ status: 201, json: { duplicate } })
+    await mountTab()
+    await click(q('[data-collection-open="c1"]'))
+    await click(q('[data-collection-report="c1"]'))
+    const form = '[data-collection-report-form]'
+    const reason = q<HTMLSelectElement>(form + ' select')!
+    await act(async () => { reason.value = 'other'; reason.dispatchEvent(new Event('change', { bubbles: true })) })
+    await click(q(form + ' button[type="submit"]'))
+    expect(q(form + ' [role="alert"]')!.textContent).toContain('Add a few words')
+    await act(async () => setLocaleGlobal('zh'))
+    expect(q(form + ' [role="alert"]')!.textContent).toContain('请写几句说明')
+    expect(calls('POST', path)).toHaveLength(0)
+    await type(q(form + ' textarea'), 'Wrong description')
+    await click(q(form + ' button[type="submit"]'))
+    const message = () => q('[data-collection-report-done] [role="status"]')!.textContent
+    expect(message()).toContain(duplicate ? '已经举报' : '举报已提交')
+    await act(async () => setLocaleGlobal('en'))
+    expect(message()).toContain(duplicate ? 'already reported' : 'Report sent')
+    expect(calls('POST', path)).toHaveLength(1)
   })
 
   it('rejected: the reason shows; the plugin\'s author gets a quiet report link and sends a report', async () => {

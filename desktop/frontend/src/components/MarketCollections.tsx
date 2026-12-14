@@ -376,26 +376,29 @@ function CollectionReport({ account, parentId, c, onClose }: { account: string; 
   const [reason, setReason] = useState<typeof REPORT_REASONS[number]>('spam')
   const [detail, setDetail] = useState('')
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const [done, setDone] = useState<string | null>(null)
+  const [error, setError] = useState<'required' | { message: string } | null>(null)
+  const [done, setDone] = useState<'market.coll.reportDup' | 'market.coll.reported' | null>(null)
   const send = async (): Promise<void> => {
-    if (reason === 'other' && !detail.trim()) { setError(t('market.coll.detailRequired')); return }
-    setBusy(true); setError('')
-    try { const r = await reportCollection(parentId, c.id, reason, detail, account); setDone(t(r?.duplicate ? 'market.coll.reportDup' : 'market.coll.reported')) } catch (e) { setError(errText(e)) } finally { setBusy(false) }
+    if (reason === 'other' && !detail.trim()) { setError('required'); return }
+    setBusy(true); setError(null)
+    try {
+      const r = await reportCollection(parentId, c.id, reason, detail, account)
+      setDone(r?.duplicate ? 'market.coll.reportDup' : 'market.coll.reported')
+    } catch (e) { setError({ message: errText(e) }) } finally { setBusy(false) }
   }
-  if (done) return <div className="mk-coll-report" data-collection-report-done><p role="status">{done}</p><button type="button" className="btn sm" onClick={onClose}>{t('market.coll.sub.done')}</button></div>
+  if (done) return <div className="mk-coll-report" data-collection-report-done><p role="status">{t(done)}</p><button type="button" className="btn sm" onClick={onClose}>{t('market.coll.sub.done')}</button></div>
   return <form className="mk-coll-report" data-collection-report-form={c.id} onSubmit={(e) => { e.preventDefault(); void send() }}>
     <strong>{t('market.coll.reportTitle', { name: c.name })}</strong>
     <fieldset disabled={busy}>
       <label htmlFor={`${id}-reason`}><span>{t('market.coll.reason')}</span>
-        <select id={`${id}-reason`} value={reason} onChange={(e) => { setReason(e.target.value as typeof REPORT_REASONS[number]); setError('') }}>
+        <select id={`${id}-reason`} value={reason} onChange={(e) => { setReason(e.target.value as typeof REPORT_REASONS[number]); setError(null) }}>
           {REPORT_REASONS.map((k) => <option key={k} value={k}>{t(`market.coll.reason.${k}`)}</option>)}
         </select></label>
       <label htmlFor={`${id}-detail`}><span>{t('market.coll.detail')}</span>
-        <textarea id={`${id}-detail`} rows={3} maxLength={REPORT_DETAIL_MAX} value={detail} aria-required={reason === 'other' || undefined} onChange={(e) => { setDetail(e.target.value); setError('') }} /></label>
+        <textarea id={`${id}-detail`} rows={3} maxLength={REPORT_DETAIL_MAX} value={detail} aria-required={reason === 'other' || undefined} onChange={(e) => { setDetail(e.target.value); setError(null) }} /></label>
       <p className="mk-muted">{t('market.coll.detailHint')}</p>
     </fieldset>
-    {!!error && <p role="alert" className="mk-addons-fail">{error}</p>}
+    {!!error && <p role="alert" className="mk-addons-fail">{error === 'required' ? t('market.coll.detailRequired') : error.message}</p>}
     <div className="mk-coll-actions"><button type="submit" className="btn sm" disabled={busy}>{busy && <Loader2 size={13} className="mk-spin" />}{t('market.coll.reportSend')}</button><button type="button" className="btn sm ghost" disabled={busy} onClick={onClose}>{t('amdlg.cancel')}</button></div>
   </form>
 }
