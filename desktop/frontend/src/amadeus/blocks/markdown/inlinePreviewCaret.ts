@@ -1,3 +1,4 @@
+import type { ResolvedPos } from '@milkdown/kit/prose/model'
 import { TextSelection } from '@milkdown/kit/prose/state'
 import { Decoration, type EditorView } from '@milkdown/kit/prose/view'
 
@@ -20,13 +21,57 @@ export function inlinePreviewCaret(from: number, to: number, key: string): Decor
 // Capture the endpoint before Chromium moves the selection into hidden
 // source. By mouseup that selection can already have removed the widget.
 // Let ProseMirror distinguish a single click from dragging or multi-clicking.
-const pressed = new WeakMap<EditorView, { doc: EditorView['state']['doc'], pos: number }>()
+type PreviewPress = {
+  doc: EditorView['state']['doc']
+  pos: number
+  controller: AbortController
+  dragging: boolean
+}
+const pressed = new WeakMap<EditorView, PreviewPress>()
+
+export function clearPreviewPress(view: EditorView): void {
+  pressed.get(view)?.controller.abort()
+}
 
 export function rememberPreviewEdge(view: EditorView, event: MouseEvent): boolean {
-  pressed.delete(view)
+  clearPreviewPress(view)
   const pos = previewEdgeAt(view, event)
-  if (pos !== null) pressed.set(view, { doc: view.state.doc, pos })
+  const win = view.dom.ownerDocument.defaultView
+  if (pos === null || !win || event.shiftKey) return false
+  const controller = new AbortController()
+  const down = { doc: view.state.doc, pos, controller, dragging: false }
+  pressed.set(view, down)
+  const options = { capture: true, signal: controller.signal }
+  const stop = () => controller.abort()
+  controller.signal.addEventListener('abort', () => pressed.delete(view))
+  win.addEventListener('mousemove', e => {
+    if (!(e.buttons & 1)) return stop()
+    // Match ProseMirror's single-click tolerance.
+    if (Math.abs(e.clientX - event.clientX) > 4 || Math.abs(e.clientY - event.clientY) > 4) down.dragging = true
+  }, options)
+  // Clean up even if a popup stops propagation. ProseMirror's document
+  // mouseup handler still needs the recorded position for a single click.
+  win.addEventListener('mouseup', () => {
+    if (down.dragging) stop()
+    else win.setTimeout(stop, 0)
+  }, options)
+  win.addEventListener('blur', stop, { signal: controller.signal })
+  win.addEventListener('pointercancel', stop, options)
   return false
+}
+
+// Chromium can place the initial caret before the hidden source. Revealing
+// it replaces the DOM under the pointer and loses the native drag anchor.
+export function dragPreviewEdge(view: EditorView, head: ResolvedPos) {
+  const down = pressed.get(view)
+  if (!down) return null
+  // DOM edits can resolve a selection in a new document before view.state updates.
+  if (down.doc !== head.doc || down.doc !== view.state.doc || !view.editable) {
+    clearPreviewPress(view)
+    return null
+  }
+  const anchor = down.doc.resolve(down.pos)
+  return TextSelection.between(anchor, down.dragging ? head : anchor)
 }
 
 function previewEdgeAt(view: EditorView, event: MouseEvent): number | null {
@@ -56,7 +101,7 @@ function previewEdgeAt(view: EditorView, event: MouseEvent): number | null {
 
 export function inlinePreviewEdgeClick(view: EditorView, event: MouseEvent): boolean {
   const down = pressed.get(view)
-  pressed.delete(view)
+  down?.controller.abort()
   if (!view.editable || event.button !== 0 || event.detail > 1 || event.metaKey || event.ctrlKey || event.altKey) return false
   const pos = down && down.doc === view.state.doc ? down.pos : previewEdgeAt(view, event)
   if (pos === null) return false
