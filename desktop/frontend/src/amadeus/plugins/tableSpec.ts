@@ -15,7 +15,7 @@
  *  · 列 id = spec 的 `column.key`,行 id = `row.id` —— 与插件侧同一套标识,回调不需要任何映射表。
  *  · `__actions` 是保留列 id(操作列),插件不许自己用。
  */
-import { DB_VERSION, DEFAULT_DB_VIEW, type DbColumn, type DbFile, type DbRow, type CellValue } from '@amadeus-shared/db/schema'
+import { DEFAULT_DB_VERSION, DEFAULT_DB_VIEW, type DbColumn, type DbFile, type DbRow, type CellValue } from '@amadeus-shared/db/schema'
 import { groupValueKey } from '@amadeus-shared/db/groupRows'
 import type { TableCell, TableColumn, TableRow, TableSpec } from './types'
 
@@ -204,7 +204,7 @@ export function specToDb(spec: TableSpec): DbFile {
     if (spec.actions) cells[TABLE_ACTIONS_COL] = ''
     return { id: r.id, cells }
   })
-  return { version: DB_VERSION, name: spec.id, columns, rows, ...(spec.groupBy || spec.fold ? { views: [{
+  return { version: DEFAULT_DB_VERSION, name: spec.id, columns, rows, ...(spec.groupBy || spec.fold ? { views: [{
     ...DEFAULT_DB_VIEW,
     ...(spec.groupBy ? {
       groupBy: spec.groupBy.key, groupSort: spec.groupBy.sort,

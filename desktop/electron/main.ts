@@ -3086,7 +3086,7 @@ const pipAgentRelay = createPipAgentRelay({
 })
 const computerUsePip = createComputerUsePip({
   primaryWorkArea: () => screen.getPrimaryDisplay().workArea,
-  create: (bounds, onClosed) => {
+  create: (bounds, onClosed, runId) => {
     // focus 'keep':出现、更新都不抢焦点(mac = panel 型窗 + focusable:false + showInactive;点它照样会激活 Forsion,见 desktopFloat.ts)
     const win = createDesktopFloat({
       anchor: 'top-end', role: 'panel', focus: 'keep', pin: true, movable: true,
@@ -3108,7 +3108,7 @@ const computerUsePip = createComputerUsePip({
       if (isMainFrame && !isInPlace && pipWindow === win) pipAgentRelay.clear()
     })
     win.webContents.on('render-process-gone', () => { if (pipWindow === win) pipAgentRelay.clear() })
-    loadRendererWith(win, { window: 'pip' })
+    loadRendererWith(win, { window: 'pip', ...(runId ? { operationRun: runId } : {}) })
     return win
   },
   onGone: () => pipAgentRelay.clear(),
@@ -6648,7 +6648,11 @@ app.whenReady().then(async () => {
   })
   ipcMain.on('window:closeSelf', (e) => BrowserWindow.fromWebContents(e.sender)?.close())
   // Computer Use 悬浮小画面(宿主私有桥;插件作者手册里没有它):只响应 open(),插件不在 → false、不上屏
-  ipcMain.handle('computerUsePip:open', (e) => (isTrustedSender(e) && !computerUsePip.owns(e.sender.id) ? computerUsePip.open() : false))
+  ipcMain.handle('computerUsePip:open', (e, run?: unknown) => {
+    if (!isTrustedSender(e) || computerUsePip.owns(e.sender.id)) return false
+    if (run !== undefined && (typeof run !== 'string' || !run || run.length > 128)) return false
+    return computerUsePip.open(run)
+  })
   ipcMain.handle('computerUsePip:close', (e) => { if (isTrustedSender(e)) computerUsePip.close() })
   ipcMain.handle('computerUsePip:isOpen', (e) => isTrustedSender(e) && computerUsePip.isOpen())
   ipcMain.on('computerUsePip:ready', (e, ok: unknown, height: unknown) => { if (isTrustedSender(e)) computerUsePip.ready(e.sender.id, ok === true, height) })

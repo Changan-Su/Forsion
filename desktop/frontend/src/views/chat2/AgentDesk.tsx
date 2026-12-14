@@ -300,7 +300,7 @@ function DeskLivePane({ sessionId, item }: { sessionId: string; item: DeskItem }
 }
 
 /** 侧板拖宽(比例制,zoom 免疫);AgentDesk 与 TeamDesk 共用同一段手势与同一份 deskBySession.fraction。 */
-export function useDeskGrip(sessionId: string, rootRef: React.RefObject<HTMLDivElement | null>): (e: React.PointerEvent<HTMLDivElement>) => void {
+export function useDeskGrip(sessionId: string, rootRef: React.RefObject<HTMLDivElement | null>, onResize?: (fraction: number) => void): (e: React.PointerEvent<HTMLDivElement>) => void {
   return useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     const host = rootRef.current?.parentElement // .t2-chat-view(row 容器)
     if (!host) return
@@ -311,7 +311,8 @@ export function useDeskGrip(sessionId: string, rootRef: React.RefObject<HTMLDivE
     const rect = host.getBoundingClientRect() // 拖动中总宽不变,只有分割线在动
     const move = (ev: PointerEvent): void => {
       const f = Math.min(0.72, Math.max(0.25, (rect.right - ev.clientX) / rect.width))
-      useApp.getState().patchDesk(sessionId, { fraction: f, userResized: true })
+      if (onResize) onResize(f)
+      else useApp.getState().patchDesk(sessionId, { fraction: f, userResized: true })
     }
     // pointercancel / 失去捕获也要收场,否则残留的 move 监听会在下次拖动叠加
     const done = (): void => {
@@ -325,7 +326,7 @@ export function useDeskGrip(sessionId: string, rootRef: React.RefObject<HTMLDivE
     el.addEventListener('pointerup', done)
     el.addEventListener('pointercancel', done)
     el.addEventListener('lostpointercapture', done)
-  }, [sessionId, rootRef])
+  }, [sessionId, rootRef, onResize])
 }
 
 /** 「在主区打开」(方案 C 那一项):库内文件走 Amadeus 的打开方式(同「在 Amadeus 中打开」),库外文件开 wsfile 标签,

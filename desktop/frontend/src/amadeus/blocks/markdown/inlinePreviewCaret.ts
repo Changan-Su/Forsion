@@ -17,25 +17,54 @@ export function inlinePreviewCaret(from: number, to: number, key: string): Decor
   }, { side: -1, relaxedSide: true, key: `caret:${key}` })
 }
 
-/** Chromium may resolve a click in trailing whitespace into KaTeX's nested
- * non-editable DOM instead of the textblock endpoint. Only claim whitespace
- * after the final preview on its own line; clicking the preview stays native. */
-export function inlinePreviewEdgeClick(view: EditorView, event: MouseEvent): boolean {
-  if (!view.editable || event.button !== 0 || event.detail > 1 || event.metaKey || event.ctrlKey || event.altKey) return false
+// Capture the endpoint before Chromium moves the selection into hidden
+// source. By mouseup that selection can already have removed the widget.
+// Let ProseMirror distinguish a single click from dragging or multi-clicking.
+const pressed = new WeakMap<EditorView, { doc: EditorView['state']['doc'], pos: number }>()
+
+export function rememberPreviewEdge(view: EditorView, event: MouseEvent): boolean {
+  pressed.delete(view)
+  const pos = previewEdgeAt(view, event)
+  if (pos !== null) pressed.set(view, { doc: view.state.doc, pos })
+  return false
+}
+
+function previewEdgeAt(view: EditorView, event: MouseEvent): number | null {
+  if (!view.editable || event.button !== 0 || event.detail > 1 || event.metaKey || event.ctrlKey || event.altKey) return null
   const target = event.target instanceof Element ? event.target : null
-  if (!target || target.closest('[contenteditable="false"], button, input, textarea')) return false
+  if (!target || target.closest('[contenteditable="false"], button, input, textarea')) return null
   for (const edge of target.querySelectorAll<HTMLElement>('.amx-inline-caret')) {
     if (edge.parentElement !== target && !target.contains(edge)) continue
     const r = edge.getBoundingClientRect()
-    if (r.height <= 0 || event.clientX < r.right || event.clientY < r.top || event.clientY > r.bottom) continue
-    const pos = view.posAtDOM(edge, 0)
-    const anchor = event.shiftKey ? view.state.selection.anchor : pos
-    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, anchor, pos)))
-    view.focus()
-    event.preventDefault()
-    return true
+    if (r.height <= 0 || event.clientX < r.right) continue
+    if (event.clientY < r.top || event.clientY > r.bottom) {
+      // The marker covers the font, not the leading above and below it.
+      // Only extend into the last line of this block, never a preceding wrap.
+      const block = edge.closest<HTMLElement>('p,h1,h2,h3,h4,h5,h6')
+      if (!block || !block.offsetHeight) continue
+      const box = block.getBoundingClientRect()
+      const style = getComputedStyle(block)
+      const scale = box.height / block.offsetHeight
+      const leading = (parseFloat(style.lineHeight) * scale - r.height) / 2
+      if (!(event.clientY >= Math.max(box.top, Math.floor(r.top - leading)) &&
+            event.clientY < Math.min(box.bottom, Math.ceil(r.bottom + leading)))) continue
+    }
+    return view.posAtDOM(edge, 0)
   }
-  return false
+  return null
+}
+
+export function inlinePreviewEdgeClick(view: EditorView, event: MouseEvent): boolean {
+  const down = pressed.get(view)
+  pressed.delete(view)
+  if (!view.editable || event.button !== 0 || event.detail > 1 || event.metaKey || event.ctrlKey || event.altKey) return false
+  const pos = down && down.doc === view.state.doc ? down.pos : previewEdgeAt(view, event)
+  if (pos === null) return false
+  const anchor = event.shiftKey ? view.state.selection.anchor : pos
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, anchor, pos)))
+  view.focus()
+  event.preventDefault()
+  return true
 }
 
 /** Keep the boundary decoration transparent to backward editing. Native browser
