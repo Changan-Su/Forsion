@@ -3,6 +3,8 @@ import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { loadNamedLayout, saveLayout, saveNamedLayout, type LayoutBlob } from '@lcl/engine/layoutPersist'
+import { useBuiltins } from './builtins'
+import { resolveSpaceLanding } from './spaceLanding'
 import { SpacesTab } from './components/SpacesTab'
 import { setLocaleGlobal } from './i18n'
 import { installSpaceObject, spaceRef } from './objects/space'
@@ -228,4 +230,19 @@ it.each(['space.open', 'space.openInNewWindow'])('resolves the old home slot in 
   if (action === 'space.open') expect(openAgentsSpace).toHaveBeenCalledOnce()
   else expect(openSpace).toHaveBeenCalledWith('agents')
   expect(localStorage.getItem(HOME_SLOT_KEY)).toBe('agents')
+})
+
+it('routes legacy studios through Creations and restores standalone access on toggle', () => {
+  vi.stubGlobal('tangu', { productsList: vi.fn(), codePreviewServe: vi.fn() })
+  useSpaceStore.setState({ spaces: [] })
+  registerSpaces()
+  const studios = () => useSpaceStore.getState().spaces.map(s => s.id).filter(id => ['coding', 'image-studio'].includes(id))
+  expect(studios()).toEqual([])
+  for (const page of ['coding', 'image-studio']) expect(resolveSpaceLanding(page)).toEqual({ id: 'tangu', page })
+  useBuiltins.getState().toggle('artificial', false)
+  expect(studios()).toEqual(['coding', 'image-studio'])
+  useBuiltins.getState().toggle('artificial', true)
+  expect(studios()).toEqual([])
+  localStorage.setItem('builtin.image-studio.enabled', '0')
+  expect(resolveSpaceLanding('image-studio').page).toBeNull()
 })

@@ -122,14 +122,18 @@ function FilesBody({ vaultCtx, sideFilter }: { vaultCtx: { root: string; noteDir
     : s.setFilePreview
   // 置顶「当前打开文件所在的工作区」;编辑器场景的 vault 工作区本来就排在首位,直接用它。
   const curFile = useCurrentFilePath()
-  const pinnedWorkspaceKey = vaultKey ?? workspaceKeyForPath(workspaces, curFile)
+  const project = useCodeStudio(state => state.activeProject)
+  const studio = mainType === 'code-studio' && project && !sideFilter && !vaultCtx
+    ? { key: project, path: project, kind: 'local' as const, name: project.split(/[\\/]/).pop() || project }
+    : null
+  const pinnedWorkspaceKey = studio?.key ?? vaultKey ?? workspaceKeyForPath(workspaces, curFile)
   const FilesPanel = readTanguShell()?.FilesPanel
   if (!FilesPanel) return null
   return (
     <FilesPanel
-      workspaces={workspaces}
+      workspaces={studio ? [studio] : workspaces}
       onOpenPreview={onOpenPreview}
-      activeWorkspaceKey={vaultCtx ? localKey : s.activeWorkspaceKey}
+      activeWorkspaceKey={studio?.key ?? (vaultCtx ? localKey : s.activeWorkspaceKey)}
       onEnterWorkspace={(key) => (vaultCtx ? setLocalKey(key) : s.setActiveWorkspaceKey(key))}
       expandToPath={vaultCtx?.noteDir ?? null}
       pinnedWorkspaceKey={pinnedWorkspaceKey}
@@ -198,6 +202,12 @@ export function WorkspaceView({ leaf, defaultMode }: ViewProps & { defaultMode?:
     ? liveSources.find((o) => `plugin:${o.pluginId}:${o.item.id}` === mode)?.item ?? null
     : null
 
+  const codingRoot = useCodeStudio(s=>s.activeProject)
+  if (loc === 'left' && spaceId === 'tangu' && (mainType === 'code-studio' || mainType === 'image-studio')) {
+    const type = mainType === 'image-studio' ? 'image-studio-assets' : codingRoot ? 'chat' : 'coding-navigation'
+    const Side = getView(type)?.factory
+    if (Side) return <Side key={type} leaf={leaf} params={type === 'chat' ? {studio:true, followActive:true} : {}} />
+  }
   const body: ReactNode =
     Roster ? <Roster />
     : AutomationDrill && automationSrc ? <AutomationDrill><PluginListBody key={AUTOMATION_WORKSPACE_MODE} src={automationSrc} stateKey={AUTOMATION_WORKSPACE_MODE} /></AutomationDrill>

@@ -2558,8 +2558,8 @@ function createDetachedWindow(opts: { id?: string; views?: ViewDesc[]; bounds?: 
     if (unit && process.platform === 'win32') applyShortcutTaskbarIdentity(open, UNIT_SHORTCUT, unit)
     if (open.isMinimized()) open.restore()
     if (readyDetachedWindows.has(open)) {
-      // 这三个旧 Space 的窗口落在 Tangu 里(渲染层 spaceLanding),再叫到前面时把对应的页开到前台。
-      if (space === 'agents' || space === 'automation' || space === 'artificial') open.webContents.send('window:mainAction', `open-${space}`)
+      // 这些旧 Space 的窗口落在 Tangu 里(渲染层 spaceLanding),再叫到前面时把对应的页开到前台。
+      if (space === 'agents' || space === 'automation' || space === 'artificial' || space === 'coding' || space === 'image-studio') open.webContents.send('window:mainAction', `open-${space}`)
       present(open)
     }
     return id
@@ -6599,7 +6599,7 @@ app.whenReady().then(async () => {
     if (req.action === 'extensions-changed') pluginSandbox?.hostPluginsChanged()
     // 只有要用户回主窗看结果的才把主窗抢到前面:重开引导、带着草稿 / 引用去聊天、打开 Agent、设置 › 设备里选了去处、设置里点「在蓬洲云中查看」(open-space)。其余(⌘K 重算、测试通知卡、恢复布局、
     // 成就弹窗、撤 Space)用户还在设置浮窗里,别打断。
-    if (req.action === 'onboarding' || req.action === 'chat-draft' || req.action === 'chat-quote' || req.action === 'open-agents' || req.action === 'open-agent' || req.action === 'unit-route' || req.action === 'open-space' || req.action === 'open-link' || req.action === 'open-me' || req.action === 'open-agent-memory' || req.action === 'open-project-memory' || req.action === 'reveal-in-tree') showMainWindow()
+    if (req.action === 'onboarding' || req.action === 'chat-draft' || req.action === 'chat-quote' || req.action === 'open-agents' || req.action === 'open-agent' || req.action === 'unit-route' || req.action === 'open-space' || req.action === 'open-studio-item' || req.action === 'open-link' || req.action === 'open-me' || req.action === 'open-agent-memory' || req.action === 'open-project-memory' || req.action === 'reveal-in-tree') showMainWindow()
     // 设置里点「让 Tangu 适配」/ 卡外的「去会话」:作业在主窗编排;只有要看会话(op = open)才把主窗抢到前面
     if (req.action === 'addon-rebase' && /"op":"open"/.test(req.payload ?? '')) showMainWindow()
     const deliver = (): void => {

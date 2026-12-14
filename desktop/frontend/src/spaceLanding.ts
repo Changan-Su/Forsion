@@ -3,7 +3,7 @@ import { PRODUCT } from './product'
 import { isDelegatedAdmin } from './services/delegatedAdmin'
 
 /** Tangu 里的三个入口页(12-12):旧 Agents / 自动化 / 造物 Space 的落点都改成 Tangu 加这一页。 */
-export type TanguPage = 'agents' | 'automation' | 'artificial'
+export type TanguPage = 'agents' | 'automation' | 'artificial' | 'coding' | 'image-studio'
 
 /** 这几道闸在工作区 store 之前就要能问(Space 独立窗的落点在模块加载时定),所以不 import builtins / spaces,
  *  直接照它们的判据再写一遍:自动化 = spaces.tsx 原来注册 Space 的闸,造物 = builtins/artificial 的 artificialAvailable
@@ -16,7 +16,13 @@ export const artificialHostAvailable = (): boolean =>
 const artificialSwitchOn = (): boolean => { try { return localStorage.getItem('builtin.artificial.enabled') !== '0' } catch { return true } }
 export const artificialInTangu = (): boolean => tanguHere() && artificialHostAvailable() && artificialSwitchOn()
 
-const PAGE_GATES: Record<TanguPage, () => boolean> = { agents: tanguHere, automation: automationInTangu, artificial: artificialInTangu }
+export const codingInTangu = () => artificialInTangu() && PRODUCT.spaces.includes('coding') && !!window.tangu?.codePreviewServe
+export const imageInTangu = () => {
+  if (!artificialInTangu()) return false
+  try { return localStorage.getItem('builtin.image-studio.enabled') !== '0' } catch { return true }
+}
+
+const PAGE_GATES: Record<TanguPage, () => boolean> = { agents: tanguHere, automation: automationInTangu, artificial: artificialInTangu, coding: codingInTangu, 'image-studio': imageInTangu }
 const isTanguPage = (id: string): id is TanguPage => Object.prototype.hasOwnProperty.call(PAGE_GATES, id)
 
 /** Keep the requested id across the OS window boundary. Only the destination

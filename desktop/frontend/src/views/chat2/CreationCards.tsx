@@ -7,11 +7,10 @@
  * 只有桌面端渲染(按钮要宿主 IPC);卡片里的 path 是模型写的,先经 resolveInside 限定在会话工作目录内。 */
 import { useEffect, useState } from 'react'
 import { AppWindow, ArrowDown, Check, Code2, FolderInput, Loader2, Sparkles, X } from 'lucide-react'
-import { setActiveSpace } from '@lcl/engine'
 import { registerMessages, translate, useI18n } from '../../i18n'
 import { useApp } from '../../stores/appStore'
 import { lockSessionMove, unlockSessionMove } from '../../tangu/store/tanguSlice'
-import { useCodeStudio } from '../../stores/codeStudioStore'
+import { openCodeProject } from '../tanguPageNav'
 import { normPath } from '../coding/studioModel'
 import { resolveInside } from './creationPath'
 import type { CreationCard } from './suggest'
@@ -198,8 +197,7 @@ export function CreationCardView({ card, sessionId }: { card: CreationCard; sess
   }
   const openStudio = (): void => {
     if (!done) return
-    setActiveSpace('coding')
-    requestAnimationFrame(() => { useCodeStudio.getState().openProject(done.dir, done.name) })
+    openCodeProject(done.dir, done.name)
   }
 
   return (
