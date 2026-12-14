@@ -4,6 +4,8 @@ const { spawnSync } = require('node:child_process');
 const root = path.resolve(__dirname, '../..');
 const suites = {
   'tangu-agent': [
+    'src/services/delivery.test.ts', 'src/tools/documentRevision.test.ts',
+    'src/adapters/standalone/sqliteCopyCheck.test.ts', 'src/mcp/toolPages.test.ts',
     'src/services/checkpoints.changes.test.ts', 'src/tui/approvalPrompt.test.ts',
     'src/routes/memory.contentOwner.test.ts',
     'src/tools/noteColumns.test.ts', 'test/writeFileStale.test.ts',
@@ -32,6 +34,7 @@ const suites = {
     'electron/blankWindowDrag.test.ts',
     'frontend/src/theme/spaceAppearance.test.ts',
     'electron/cloudServiceRoutes.test.ts',
+    'frontend/src/components/LocalMigrationCheck.test.ts', 'frontend/src/components/remarkLlmMath.test.ts',
     'frontend/src/components/modelPill.test.ts', 'frontend/src/components/modelPickerHost.test.ts',
     'frontend/src/views/chat2/pullReviewModel.test.ts', 'frontend/src/views/chat2/composerDrafts.test.ts', 'frontend/src/views/homeContinue.test.ts',
     'electron/humanHost.e2e.test.ts', // Requires an Extend checkout. Opt in with npm run e2e:humanhost.

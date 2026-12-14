@@ -142,6 +142,10 @@ const test = async (name, fn) => {
     put(fs, 'plugins/hello/README.md', '# hi')
     put(fs, 'plugins/hello/CHANGELOG.md', '## 1.0.0')
     fs.files.set('plugins/hello/icon.png', png(64, 64))
+    const [inspected] = await host(fs).inspectLocalPlugins()
+    assert.equal(inspected.dir, 'hello')
+    assert.equal(inspected.code, 'ctx.x=1')
+    assert.deepEqual(fs.renamed, [])
     const [p] = await host(fs).listPlugins()
     assert.equal(p.id, 'hello'); assert.equal(p.code, 'ctx.x=1'); assert.equal(p.nameEn, 'Hello')
     assert.deepEqual(p.capabilities, ['activeWindow']); assert.deepEqual(p.fileExtensions, ['.x.md'])
@@ -774,6 +778,10 @@ const test = async (name, fn) => {
     const a = memFs()
     for (const [rel, text] of Object.entries(V1)) put(a, `plugins/.backup-keep/${rel}`, text)
     for (const [rel, text] of Object.entries(V2)) put(a, `plugins/.staging-keep/${rel}`, text)
+    const beforeInspection = [...a.files.keys()]
+    assert.deepEqual(await host(a).inspectLocalPlugins(), [])
+    assert.deepEqual([...a.files.keys()], beforeInspection)
+    assert.deepEqual(a.renamed, [])
     assert.deepEqual(await loaded(a), [['keep', '1.0.0', 'v1']])
     assert.deepEqual([...a.files.keys()].sort(), ['plugins/keep/lib/a.js', 'plugins/keep/main.js', 'plugins/keep/manifest.json'])
     // 现场 B:「暂存 → 正式」走的是复制 + 删源的非原子分支且没走完(正式目录半截、暂存还在)→ 丢掉半截,旧版挪回。

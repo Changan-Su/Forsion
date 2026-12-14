@@ -456,3 +456,12 @@ it('没有插件数据文件夹(或引擎卸载已先挪走)时卸载照常,不�
   await expect(invoke('plugins:uninstall-forsion', 'demo')).resolves.toMatchObject({ dirName: 'demo' })
   await expect(fs.access(pdir)).rejects.toThrow()
 })
+
+it('inspects the current entry code without evaluating it', async () => {
+  const dir = await installed('demo', DEV_MANIFEST, 'throw new Error("never evaluate")')
+  await boot()
+  const inspect = () => invoke('plugins:list', 'inspect') as Promise<ExternalPluginSource[]>
+  expect(await inspect()).toMatchObject([{ id: 'demo', code: 'throw new Error("never evaluate")' }])
+  await fs.writeFile(path.join(dir, 'main.js'), 'changed')
+  expect(await inspect()).toMatchObject([{ id: 'demo', version: DEV_MANIFEST.version, code: 'changed' }])
+})

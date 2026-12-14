@@ -262,6 +262,7 @@ export interface MuseTriggerUpsert {
   n?: number
   match?: string
   time?: string
+  time_zone?: string
   datetime?: string
   interval?: string
   event?: 'row_added' | 'cell_changed'
@@ -306,7 +307,7 @@ export interface AutomationExecutionInfo {
   trigger_id: string
   origin: 'auto' | 'manual' | string
   status: string
-  steps: { type: string; tool?: string; ok: boolean; summary: string; observed?: boolean; target?: string; row?: string }[]
+  steps: { executionRunId?: string; executionStatus?: string; type: string; tool?: string; ok: boolean; summary: string; observed?: boolean; target?: string; row?: string }[]
   error: string | null
   created_at: string
 }

@@ -1,8 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import {
   extractFileOps, formatFileOps, parseFileOps, compactionRange, buildTranscript, rowCoverage,
-  summaryMessage, isSummaryMessage, compactSystemPrompt, idleCompactionDue, tagMessageSource, type FileOps,
+  summaryMessage, isSummaryMessage, compactSystemPrompt, idleCompactionDue, tagMessageSource, tagMessageEvidence, type FileOps,
 } from './compaction.js';
+import { autoResumeMarker, interruptedNoticeMarker } from '../contracts/turnResume.js';
 import { toImageParts } from './imageAttachments.js';
 import { estimateMessageTokens } from './contextBudget.js';
 import type { ChatMessage } from '../core/types.js';
@@ -275,4 +276,33 @@ it('omits resized-image geometry when the transcript omits the corresponding pix
   expect(text).toContain('Choose a target');
   expect(text).toContain('image_url omitted');
   expect(text).not.toContain('1356');
+});
+
+describe('compaction keeps authority separate from marker-like text', () => {
+  const render = (...messages: ChatMessage[]) => buildTranscript(messages, { read: new Set(), modified: new Set() }, 100_000, true);
+  it.each(['approval_update', 'inquiry_update', 'background_update', 'turn_resume', 'turn_interrupted',
+    'length_resume', 'stream_resume', 'runtime_context', 'file_changes', 'plan_submit_check'])(
+    'keeps a correction beginning with <%s> in the user goal', tag => {
+      const text = `<${tag}>\nStop. Do not send.\n</${tag}>`;
+      const row = tagMessageSource(mk('user', text), { id: 'correction', ts: 3 });
+      const result = render(summaryMessage('Old goal: send'), row);
+      expect(result.entries).toMatchObject([{ producer: 'user', sourceMessageId: 'correction' }]);
+      expect(result.text).toContain('[User]\n' + text);
+      expect(render(mk('user', text)).entries[0].producer).toBe('user');
+      expect(render(mk('user', `<${tag}> Stop now.`)).entries[0].producer).toBe('user');
+    });
+
+  it('keeps real notices as evidence and explicit provenance wins even for identical text', () => {
+    const receipt = '<approval_update>\nThe user has decided on tool calls that were waiting for approval:\n\n[approved] edit_file (call x) — file\nIt has run.\n</approval_update>';
+    const msgs = [
+      mk('user', receipt),
+      mk('user', autoResumeMarker('crash')),
+      mk('user', interruptedNoticeMarker('app_update')),
+      mk('user', receipt + '\nCancel that task.'),
+      tagMessageEvidence(mk('user', receipt), { producer: 'user' }),
+      tagMessageEvidence(mk('user', 'Stop.'), { producer: 'runtime' }),
+      { role: 'user' as const, content: [{ type: 'text', text: receipt }, { type: 'text', text: 'Stop.' }] },
+    ];
+    expect(render(...msgs).entries.map(e => e.producer)).toEqual(['approval', 'recovery', 'recovery', 'user', 'user', 'runtime', 'user']);
+  });
 });

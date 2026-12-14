@@ -5,7 +5,7 @@ import { basename, join } from 'node:path';
 import { createSqliteHost } from '../adapters/standalone/sqliteHost.js';
 import { query } from '../core/db.js';
 import { toSqliteDDL } from '../core/dialectDDL.js';
-import { LlmError, type ChatMessage } from '../core/types.js';
+import { LlmError, type ChatMessage, type Tool } from '../core/types.js';
 import { runMigration } from '../db/migrate.js';
 import { STANDALONE_SCHEMA } from '../db/schemaStandalone.js';
 import { registerPluginModelProvider, withPluginModelProviders } from '../llm/pluginModels.js';
@@ -25,15 +25,20 @@ let home: string;
 let runId: string;
 let closeDb: () => void;
 let visionRequests: Array<{ messages: ChatMessage[]; maxTokens: number }>;
-let mainInputs: ChatMessage[][];
+let mainInputs: Array<{ messages: ChatMessage[]; tools: string[] }>;
 let mainSupportsVision: boolean | undefined;
 let visionFails: boolean;
 let visionFailureStatus: number;
 let unregisterPluginModel: (() => void) | undefined;
 
-async function replyToMain(messages: ChatMessage[], onToken?: (delta: string) => void) {
-  mainInputs.push(messages);
+async function replyToMain(messages: ChatMessage[], tools: Tool[] = [], onToken?: (delta: string) => void) {
+  mainInputs.push({ messages, tools: tools.map(t => t.function.name) });
   if (mainInputs.length === 1) {
+    return { content: '', reasoning: '', toolCalls: [
+      { id: 'load-shot', type: 'function' as const, function: { name: 'load_tools', arguments: JSON.stringify({ names: ['desk_screenshot'] }) } },
+    ], usage: USAGE, finishReason: 'tool_calls' };
+  }
+  if (mainInputs.length === 2) {
     return { content: '', reasoning: '', toolCalls: [
       { id: 'shot', type: 'function' as const, function: { name: 'desk_screenshot', arguments: '{}' } },
     ], usage: USAGE, finishReason: 'tool_calls' };
@@ -64,14 +69,14 @@ beforeEach(async () => {
     brain: withPluginModelProviders({
       llm: {
         resolveModelAndKey: async (id: string) => ({ model: { id, provider: 'fixture', name: id }, apiKey: 'fixture', baseUrl: 'fixture', apiModelId: id }),
-        buildProviderPayload: async (opts: any) => ({ id: opts.model.id, messages: structuredClone(opts.messages), maxTokens: opts.maxTokens }),
+        buildProviderPayload: async (opts: any) => ({ id: opts.model.id, tools: opts.tools, messages: structuredClone(opts.messages), maxTokens: opts.maxTokens }),
         streamProviderCompletion: async (opts: any) => {
           if (opts.payload.id === 'vision-fixture') {
             visionRequests.push(opts.payload);
             if (visionFails) throw new LlmError(visionFailureStatus, visionFailureStatus === 503 ? 'Service unavailable.' : OUTPUT_LIMIT);
             return { content: 'A blue circle', reasoning: '', toolCalls: [], usage: USAGE, finishReason: 'stop' };
           }
-          return replyToMain(opts.payload.messages, opts.onToken);
+          return replyToMain(opts.payload.messages, opts.payload.tools, opts.onToken);
         },
       },
       users: { getUserById: async () => ({ id: 'u1', username: 'fixture' }) },
@@ -104,9 +109,13 @@ async function screenshotRun(visionMode: 'auto' | 'always', modelId = 'main-fixt
       agentConfig: { execMode: 'host', cwd: home, approvalMode: 'full-auto', visionMode, compaction: { enabled: false } } },
   });
   const statuses: any[] = [];
+  let captures = 0;
   const finished = new Promise<void>((resolve) => {
     const off = subscribe(runId, (ev) => {
-      if (ev.type === 'desk_capture_request') resolveDeskShot(runId, ev.payload.shotId, { dataUrl: SHOT, mode: 'open' });
+      if (ev.type === 'desk_capture_request') {
+        captures++;
+        resolveDeskShot(runId, ev.payload.shotId, { dataUrl: SHOT, mode: 'open' });
+      }
       if (ev.type === 'status' && ev.payload.phase === 'describing_images') statuses.push(ev.payload);
       if (ev.type === 'done' || ev.type === 'error') { off(); resolve(); }
     });
@@ -115,7 +124,14 @@ async function screenshotRun(visionMode: 'auto' | 'always', modelId = 'main-fixt
   await finished;
   await waitForRunSettlement(runId, 2_000);
   const run = await getRun(runId);
-  return { statuses, status: run?.status, error: run?.error, nextInput: JSON.stringify(mainInputs[1]) };
+  expect(mainInputs, run?.error || undefined).toHaveLength(3);
+  expect(mainInputs[0].tools).toContain('load_tools');
+  expect(mainInputs[0].tools).not.toContain('desk_screenshot');
+  expect(mainInputs[1].messages.find(m => m.tool_call_id === 'load-shot')?.content).toContain('Loaded tool(s): desk_screenshot');
+  expect(mainInputs[1].tools).toContain('desk_screenshot');
+  expect(captures).toBe(1);
+  expect(mainInputs[2].messages).toContainEqual(expect.objectContaining({ role: 'tool', tool_call_id: 'shot' }));
+  return { statuses, status: run?.status, error: run?.error, nextInput: JSON.stringify(mainInputs[2].messages) };
 }
 
 it.each(['auto', 'always'] as const)('Agent Desk (%s) continues when auxiliary vision fails and the main model is text-only', async (mode) => {
@@ -150,7 +166,7 @@ it.each([
     id: 'fixture',
     listModels: async () => [metadata],
     resolveModel: async () => metadata,
-    stream: ({ messages, onToken }) => replyToMain(messages, onToken),
+    stream: ({ messages, tools, onToken }) => replyToMain(messages, tools, onToken),
   });
 
   const result = await screenshotRun('always', PLUGIN_MODEL);

@@ -238,6 +238,28 @@ export async function snapshotBeforeWrite(
 
 const hashOf = (b: Buffer): string => createHash('sha1').update(b).digest('hex');
 
+/** wx proves absence at creation. Publish the tombstone and writer's hash together,
+ * never a speculative deletion or the contents of a later user save. */
+export async function recordExclusiveCreate(sessionId: string, runId: string, abs: string, text: string): Promise<void> {
+  if (!sessionId || !runId || !path.isAbsolute(abs)) return;
+  const postHash = hashOf(Buffer.from(text, 'utf8'));
+  await serialize(sessionId, async () => {
+    const m: CpManifest = (await readManifest(sessionId, runId)) ??
+      { runId, at: Date.now(), order: await nextCheckpointOrder(sessionId), entries: [], next: 0 };
+    const previous = m.entries.find(e => e.path === abs);
+    if (previous) {
+      // Preserve the first pre-image if this run already touched the path.
+      previous.postHash = postHash;
+      delete previous.postAbsent;
+      delete previous.postUnknown;
+    } else {
+      m.entries.push({ path: abs, kind: 'created', postHash });
+    }
+    await writeManifest(sessionId, m);
+    if (!previous) await prune(sessionId);
+  });
+}
+
 /**
  * 工具**写成功之后**:给本 run 里写到的条目补写后状态(postHash / postAbsent)。
  * 有了它,恢复才分得清「删掉 agent 建的文件」(该删)与「删掉用户后来改过的文件」(不该删);

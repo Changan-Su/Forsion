@@ -14,7 +14,7 @@ import { getTriggerSources, saveMuseTrigger } from '../../services/backendServic
 import { currentLocale, useI18n } from '../../i18n'
 import {
   BUILTIN_EVENTS, MAX_WHERE, WEEKDAYS, WEEKEND, WHERE_OPS, blankStep, canObserve, cooldownPayload, hasUnsupportedParts, initialCooldown, isParamCond,
-  isFinishedTrigger, noticeText, onlyDraftFrom, onlyDraftValid, onlyToUpsert, parseLocalDatetime, stepsFrom, toSpec, triggerMenu, watchedColumnIds, whereDraftFrom, whereToUpsert,
+  initialTimerDatetime, isFinishedTrigger, noticeText, onlyDraftFrom, onlyDraftValid, onlyToUpsert, parseLocalDatetime, stepsFrom, toSpec, triggerMenu, watchedColumnIds, whereDraftFrom, whereToUpsert,
   type OnlyDraft, type StepDraft, type TriggerMenuItem, type WhereDraft,
 } from './lib'
 import { listPluginAutomationEvents } from '../../amadeus/plugins/pluginStore'
@@ -58,14 +58,6 @@ export interface AutomationBuilderProps {
 // StepDraft / stepsFrom / toSpec / hasUnsupportedParts 住 lib.ts(纯模块才进得了 vitest:往返不丢字段有仪器);
 // 这里只留 React 与表单。hasUnsupportedParts 仍从本模块出口,老引用不断。
 export { hasUnsupportedParts }
-
-/** 本地 datetime-local 初值:整点下一小时。 */
-function defaultDatetime(): string {
-  const d = new Date(Date.now() + 3600_000)
-  d.setMinutes(0, 0, 0)
-  const p = (x: number): string => String(x).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:00`
-}
 
 export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, draft, suggestion, starter, fixedManual, onSaved, onCancel, extendView }) => {
   const { t } = useI18n()
@@ -112,8 +104,9 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
   const [time, setTime] = useState(initCond?.type === 'daily_at' ? initCond.time : '09:00')
   // 已结束的一次性规则重置为下一整点；是否启用由「保存与启用」节点显式选择。
   // 仅"时刻刚过但仍 enabled"(引擎 tick 未至,提醒还欠着)不算——那时重置时间会静默吞掉待补发的提醒。
-  const expiredAt = !!editing && isFinishedTrigger(editing)
-  const [datetime, setDatetime] = useState(initCond?.type === 'at' && !expiredAt ? initCond.datetime.replace(' ', 'T') : defaultDatetime())
+  const [expiredAt] = useState(() => !!editing && isFinishedTrigger(editing))
+  const [timerZone] = useState(() => initCond && 'timeZone' in initCond ? initCond.timeZone : undefined)
+  const [datetime, setDatetime] = useState(() => initialTimerDatetime(initCond, expiredAt))
   const initIvl = initCond?.type === 'every' ? /^(\d+)([mhd])$/.exec(initCond.interval) : null
   const [ivlN, setIvlN] = useState(initIvl ? initIvl[1] : '1')
   const [ivlUnit, setIvlUnit] = useState<'m' | 'h' | 'd'>(initIvl ? (initIvl[2] as 'm' | 'h' | 'd') : 'h')
@@ -279,7 +272,7 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
   const save = async (mode?: 'observe', force = false): Promise<void> => {
     if (!canSave || busy) return
     // 预检:编辑器开久了 at 时刻悄悄过期(mount 时的 expiredAt 不会重算)——引擎同口径(5min 容忍)本地先拒
-    if (condType === 'at' && (parseLocalDatetime(datetime)?.getTime() ?? 0) < Date.now() - 5 * 60_000) {
+    if (condType === 'at' && !timerZone && (parseLocalDatetime(datetime)?.getTime() ?? 0) < Date.now() - 5 * 60_000) {
       setError(t('automation.builder.atPast'))
       return
     }
@@ -308,6 +301,7 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
         params: kind === 'param' ? paramValues : undefined,
         ...onlyToUpsert(onlyDraft),
         time: condType === 'daily_at' ? time : undefined,
+        ...((condType === 'at' || condType === 'daily_at') && timerZone && { time_zone: timerZone }),
         datetime: condType === 'at' ? datetime : undefined,
         interval: condType === 'every' ? `${Math.floor(Number(ivlN))}${ivlUnit}` : undefined,
         match: condType === 'event_seen' ? match.trim() : undefined,
@@ -529,11 +523,11 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
               </div>
             </div>
             {timerMode === 'daily_at' && (
-              <div className="field"><label>{t('automation.builder.time')}</label><input type="time" value={time} onChange={(e) => setTime(e.target.value)} /></div>
+              <div className="field"><label>{t('automation.builder.time')} {timerZone}</label><input type="time" value={time} onChange={(e) => setTime(e.target.value)} /></div>
             )}
             {timerMode === 'at' && (
               <div className="field">
-                <label>{t('automation.builder.datetime')}</label>
+                <label>{t('automation.builder.datetime')} {timerZone}</label>
                 <input type="datetime-local" value={datetime} onChange={(e) => setDatetime(e.target.value)} />
                 <div className="auto-hint">{expiredAt ? t('automation.builder.expiredReset') : t('automation.builder.onceHint')}</div>
               </div>

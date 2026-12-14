@@ -448,3 +448,16 @@ describe('F1 多列监听:游标 key 拼装与形状判定', () => {
     expect(condSummary(cond({ columnId: 'cust', columnIds: ['cust', 'st'] }))).toBe('any of columns cust, st changed in t.db');
   });
 });
+
+it('previews and fires the same zoned instant, including the first repeated minute', async () => {
+  for (const cond of [
+    { type: 'daily_at' as const, time: '01:30', timeZone: 'Europe/London' },
+    { type: 'at' as const, datetime: '2026-10-25T09:30', timeZone: 'Asia/Tokyo' },
+  ]) {
+    const t = rule({ cond });
+    const before = new Date('2026-10-25T00:29Z');
+    expect(nextRunAt(t, before)).toBe('2026-10-25T00:30:00.000Z');
+    expect(await evaluateTriggers([t], { now: before })).toHaveLength(0);
+    expect(await evaluateTriggers([t], { now: new Date('2026-10-25T00:30Z') })).toHaveLength(1);
+  }
+});

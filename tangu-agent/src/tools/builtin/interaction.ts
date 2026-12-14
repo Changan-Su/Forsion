@@ -226,7 +226,7 @@ export const interactionProvider: ToolProvider = {
             (verdict.revised
               ? `\n\n⚠️ The user **edited the plan**. Below is the final version; follow it, not your original draft:\n\n${finalPlan}\n\n`
               : '') +
-            'Now use todo_write to break the plan into a task list (to track progress), then briefly wrap up this turn. ' +
+            'Briefly wrap up this turn. Do not start implementation yet. ' +
             'The tool set for this turn is still read-only; ' +
             (autoStart
               ? 'execution will start automatically after you wrap up (no need to wait for the user).'

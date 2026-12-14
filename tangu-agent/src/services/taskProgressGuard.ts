@@ -1,3 +1,4 @@
+import { deliveryIntent, requestedDelivery } from './delivery.js';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import type { ToolCall } from '../core/types.js';
@@ -8,6 +9,7 @@ type Result = {
   tool_call_id: string;
   name?: string;
   isError?: boolean;
+  parked?: boolean;
   content?: unknown;
   truncated?: boolean;
   metadata?: { shellTimedOut?: boolean; truncated?: boolean; partial?: boolean };
@@ -43,7 +45,7 @@ function readBatch(calls: ToolCall[], byId: Map<string, Result>): ReadBatch | { 
     const { name, arguments: raw } = call.function;
     const result = byId.get(call.id);
     if (!reads.has(name) || typeof raw !== 'string' || raw.length >= 4096 || !call.id || seen.has(call.id) ||
-        result?.isError !== false || (result.name !== undefined && result.name !== name) ||
+        result?.isError !== false || result.parked || (result.name !== undefined && result.name !== name) ||
         result.truncated || result.metadata?.truncated || result.metadata?.partial || result.metadata?.shellTimedOut) return;
     seen.add(call.id);
     const input = args(call);
@@ -95,12 +97,21 @@ export class TaskProgressGuard {
   private warnedReads = false;
   private unknownRead?: string;
   private unknownRepeats = 0;
+  private awaitingDraft: boolean;
+  private draftNotice?: string;
   private readNotice?: string;
   private noteNotice?: string;
-  get notice(): string | undefined { return this.noteNotice ?? this.readNotice; }
+  get notice(): string | undefined { return this.draftNotice ?? this.noteNotice ?? this.readNotice; }
 
   constructor(text: string, private cwd = process.cwd(), private vault?: string) {
     this.target = editTarget(text, cwd);
+    const intent = deliveryIntent(text);
+    this.awaitingDraft = !intent && requestedDelivery(text).includes('file');
+    if (intent === 'draft') {
+      this.draftNotice = 'The user wants the current draft. Stop optional expansion now. Finish in-flight saves and essential checks, share what opens, and list gaps. This adds no permissions.';
+    } else if (intent === 'resume') {
+      this.draftNotice = 'Before resuming, read back the current file revision and prior external effects. Preserve user edits, skip confirmed actions, and pause for verification of unknown outcomes. Never blindly repeat submissions, payments or writes.';
+    }
   }
 
   // Defer the first unrelated directory probe and the first broad recursive scan separately.
@@ -181,14 +192,28 @@ export class TaskProgressGuard {
 
   // One batch = one decision. Count even successful repeated reads, but never force completion.
   record(calls: ToolCall[], results: Result[], now = Date.now()): void {
-    this.noteNotice = this.readNotice = undefined;
+    this.draftNotice = this.noteNotice = this.readNotice = undefined;
     const byId = new Map(results.map(r => [r.tool_call_id, r]));
+    if (this.awaitingDraft) {
+      const succeeded = (name: string) => calls.some(c => {
+        const r = byId.get(c.id);
+        return c.function.name === name && !!c.id && r?.isError === false && !r.parked &&
+          (!r.name || r.name === name) && !r.truncated && !r.metadata?.truncated &&
+          !r.metadata?.partial && !r.metadata?.shellTimedOut &&
+          results.filter(x => x.tool_call_id === c.id).length === 1 && calls.filter(x => x.id === c.id).length === 1;
+      });
+      if (succeeded('display_file')) this.awaitingDraft = false;
+      else if (succeeded('write_file') || succeeded('edit_file')) {
+        this.awaitingDraft = false;
+        this.draftNotice = 'A file write succeeded. Reopen the requested artifact and check required sections and placeholders. Once usable, share this revision before optional expansion. A write alone does not prove delivery.';
+      }
+    }
     this.recordReads(results.length === calls.length ? readBatch(calls, byId) : undefined);
     if (!this.target) return;
     let exploring = false;
     for (const call of calls) {
       const result = byId.get(call.id);
-      if (!result || result.isError === undefined) continue;
+      if (!result || result.parked || result.isError === undefined) continue;
       const name = call.function.name;
       const a = name === 'read_file' || name === 'run_bash' ? args(call) ?? {} : {};
       const targetRead = name === 'read_file' && typeof a.path === 'string' && path.resolve(this.cwd, a.path) === this.target;

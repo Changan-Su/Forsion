@@ -50,7 +50,7 @@ export function assertImageOutputFormat(format: ImageGenRequest['outputFormat'],
 /** 改图只收两种图:模型此刻看得见的图(本轮附件,没有就是上下文里最新那条带图消息的原图,压缩盖掉后就没了)
  *  和本会话生图工具自己产出的图(按文件名查展示记录)。Never resolve model-supplied URLs or paths. */
 const NO_IMAGES = 'No source images are available: nothing is attached to the current message, and no earlier image is visible in this conversation. File paths written in the message text are not attachments. Ask the user to attach the source images (paste or drag them into the chat) in their next message, then call edit_image again. Do not retry before that.';
-const IMAGE_TOOL_SOURCES = new Set(['generate_image', 'edit_image']);
+const IMAGE_TOOL_SOURCES = new Set(['generate_image', 'edit_image', 'recover_image']);
 
 function decodeImage(url: string) {
   const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(url);

@@ -688,7 +688,7 @@ export const Composer2: React.FC<{
     const msgs = sid ? st.messagesBySession[sid] || [] : []
     const lastUser = [...msgs].reverse().find((m) => m.role === 'user')
     if (!lastUser) { st.toast(t('input.slash.nothingToRetry'), true); return }
-    await st.retry(sid) // 运行中排到本轮结束后,到时重跑那时的最后一条用户消息
+    await st.retry(sid) // 运行中排到本轮结束后,保留点击时的原消息
   }
 
   // /export 高保真:经 REST 拉全量消息(含 tool_calls;内存 messagesBySession 只是渲染态切片),

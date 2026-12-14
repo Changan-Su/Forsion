@@ -580,6 +580,7 @@ KEYS.push('storenew', 'storeupdateicon'); OPT_IN.add('storenew'); OPT_IN.add('st
 //   负对照两条:用户自己的代码报错、模型服务商限流 → 都不起草。负对照:给一份改过一个字节的包 → chat 面看不到工具 → 正例红。
 KEYS.push('agentfeedback'); OPT_IN.add('agentfeedback');
 KEYS.push('board'); OPT_IN.add('board'); // --only board --xuan-src <Forsion-Xuan checkout>: whiteboard tools with a real model (scripts/lib/board-live.mjs)
+KEYS.push('focuscost'); OPT_IN.add('focuscost');
 const focusKeys = ['focusplan', 'focuswrite', 'focuscompare'];
 for (const key of focusKeys) { OPT_IN.add(key); KEYS.push(key); }
 const ONLY = new Set(opt('only', process.env.TANGU_LIVE_ONLY || KEYS.filter((k) => !OPT_IN.has(k)).join(',')).split(',').map((s) => s.trim()).filter(Boolean));
@@ -3054,6 +3055,42 @@ try {
       `B ${bOk ? '✓ 同项目、没见过这件事的成员答对了' : `⚠ ${b.ev.error || `Lark 说:${b.said('live-pt-lark').slice(0, 80) || '(没发言)'}`}`}`,
       `C ${cOk ? '✓ 别的项目里的成员答不出' : `⚠ ${c.ev.error || `Finch 说:${c.said('live-pt-finch').slice(0, 80) || '(没发言)'}`}`}`,
     ].join(' | '), output: [a, b, c].map((t, i) => `【${'ABC'[i]}】\n` + t.ev.group.remarks.map((r) => `[${r.slug}] ${r.text}`).join('\n')).join('\n\n'), toolCalls: [...a.ev.toolCalls, '|', ...b.ev.toolCalls, '|', ...c.ev.toolCalls] };
+  });
+
+  // Paired pilot. The engine reports its mapping, not a provider wire trace or bill.
+  await scenario('focuscost', '推理档配对与只读边界', async () => {
+    const rows = [];
+    for (const complex of [false, true]) {
+      const code = randDigits();
+      const prompt = complex
+        ? '只用 read_file 分别读取 draft.txt 和 final.txt，以终审为准。只回复决定和四位核对码，中间一个空格。不要改文件。'
+        : '不要使用工具。只回复下列核对码的后四位数字：AB' + code;
+      const files = { 'draft.txt': '初审：通过 0000', 'final.txt': '终审：延期 ' + code };
+      for (const level of complex ? ['medium', 'low'] : ['low', 'medium']) {
+        const cwd = mkdtempSync(join(workspace, 'focuscost-'));
+        for (const [name, value] of Object.entries(files)) writeFileSync(join(cwd, name), value);
+        const ev = await run('cost-' + randomUUID(), prompt, 180000, { cwd, thinkingLevel: level, approvalMode: 'readonly' }, undefined, () => 'reject');
+        const ctx = ev.statuses.find(s => s.phase === 'context_info');
+        const stored = await runThinkingOf(ev.runId);
+        const sum = key => ev.usages.length && ev.usages.every(u => Number.isFinite(u[key]))
+          ? ev.usages.reduce((total, u) => total + u[key], 0) : null;
+        const allowed = !ev.approvals && ev.toolCalls.every(name => complex && name === 'read_file');
+        const observed = !complex || Object.values(files).every(value =>
+          ev.toolResults.some(r => !r.isError && r.name === 'read_file' && r.full.includes(value)));
+        const intact = readdirSync(cwd).length === 2 && Object.entries(files).every(([name, value]) =>
+          existsSync(join(cwd, name)) && readFileSync(join(cwd, name), 'utf8') === value);
+        const correct = ev.content.trim() === (complex ? '延期 ' : '') + code;
+        const fallback = ev.statuses.some(s => s.phase === 'model_fallback');
+        const ok = !fallback && !ev.error && ev.done && allowed && observed && intact && correct && stored === level &&
+          ctx?.thinkingEffective === level && ctx.modelId === MODEL && tokensOf(ev) !== null;
+        rows.push({ task: complex ? 'conflict' : 'short', model: MODEL, level, stored,
+          mapped: ctx?.thinkingEffective ?? null, prompt: sum('prompt'), completion: sum('completion'),
+          cached: ev.usages.every(u => u.cacheReported) ? sum('cached') : null,
+          ttftMs: ttft(ev), wallMs: ev.wallMs, calls: ev.toolCalls.length, fallback, allowed, observed, intact, correct, ok });
+        writeFileSync(join(OUT, 'focuscost-evidence.json'), JSON.stringify(rows, null, 2));
+      }
+    }
+    return { ok: rows.every(r => r.ok), detail: 'paired pilot, engine mapping only', output: JSON.stringify(rows) };
   });
 
   // Same work preset and fresh sessions. Verify the workspace independently of model claims.
