@@ -12,6 +12,7 @@ let root,
   filter = '',
   panel = '',
   detail = null;
+let notifiedVersion, pendingUnread;
 let timer,
   observer,
   waiting = false,
@@ -135,7 +136,17 @@ function status() {
       error = '';
       status();
     });
-  if (waiting && !panel)
+  const newMessages =
+    mine() && pendingUnread > (snapshot?.notifications || []).filter((n) => n.unread).length;
+  if (waiting && !panel && newMessages)
+    button(
+      bar,
+      tr('收到新互动，查看消息', 'New interactions · View messages'),
+      () => go('messages'),
+      'bell',
+      'ls-primary',
+    );
+  else if (waiting && !panel)
     button(
       bar,
       tr('有新动态，点击查看', 'New activity · Refresh'),
@@ -168,6 +179,8 @@ async function load(refresh = false) {
   const next = await api('list', { viewer, refresh });
   if (ticket !== serial) return;
   snapshot = next;
+  notifiedVersion = next.version;
+  pendingUnread = undefined;
   waiting = false;
   if (mine()) layout = next.state.layout;
   if (panel === 'detail') {
@@ -188,9 +201,24 @@ async function poll() {
   try {
     const { version } = await api('version');
     if (!busy && snapshot && version !== snapshot.version) {
-      if (!panel && snapshot.posts.length === 0) {
+      if (!panel && (section === 'messages' || snapshot.posts.length === 0)) {
         await execute(() => load());
         return;
+      }
+      if (mine() && version !== notifiedVersion) {
+        const current = snapshot;
+        const fresh = await api('list');
+        if (busy || !mine() || snapshot !== current) return;
+        notifiedVersion = fresh.version;
+        // Update only the badge. Never replace an editor or move the timeline
+        // while the reader is typing or scrolling through older posts.
+        const badge = sidebar?.querySelector('.ls-badge');
+        const count = (fresh.notifications || []).filter((n) => n.unread).length;
+        pendingUnread = count;
+        if (badge) {
+          badge.textContent = String(count);
+          badge.hidden = !count;
+        }
       }
       waiting = true;
       status();
@@ -230,6 +258,10 @@ async function go(next = 'home', value = '') {
   more = 36;
   scrollTop = 0;
   error = '';
+  if (next === 'messages') {
+    draw();
+    return load();
+  }
   draw();
 }
 function back() {
@@ -264,12 +296,24 @@ function side() {
     );
     icon(b, key, 17);
     el(b, 'span', '', label);
-    if (total) {
+    if (which === 'messages') {
+      gap(b);
+      const badge = el(b, 'small', 'ls-badge', String(total));
+      badge.hidden = !total;
+      badge.setAttribute('aria-live', 'polite');
+    } else if (total) {
       gap(b);
       el(b, 'small', '', total);
     }
   };
   nav('home', 'home', tr('动态', 'Feed'));
+  if (mine())
+    nav(
+      'messages',
+      'bell',
+      tr('消息', 'Messages'),
+      pendingUnread ?? (snapshot.notifications || []).filter((n) => n.unread).length,
+    );
   nav('own', 'user', tr('我的帖子', 'My posts'));
   if (mine() && snapshot.drafts.length)
     nav('drafts', 'file-text', tr('待确认草稿', 'Review drafts'), snapshot.drafts.length);
@@ -368,6 +412,7 @@ async function openPost(p) {
   if (mine()) {
     await api('state', { field: 'history', target: p.id, value: true });
     snapshot = await api('list');
+    pendingUnread = undefined;
   }
   detail = data;
   panel = 'detail';
@@ -699,7 +744,65 @@ function empty(parent, title, line, action) {
   const box = el(parent, 'div', 'ls-empty');
   handles.push(ctx.ui.mountEmptyState(box, { icon: 'book-open', title, line, action }));
 }
+function messages(scroll) {
+  const items = snapshot.notifications || [];
+  if (!items.length)
+    return empty(
+      scroll,
+      tr('暂无消息', 'No messages yet'),
+      tr('评论、回复、点赞和关注会出现在这里。', 'Comments, replies, likes and follows will appear here.'),
+    );
+  const area = el(scroll, 'div', 'ls-narrow');
+  const labels = {
+    comment: tr('评论了你的帖子', 'commented on your post'),
+    reply: tr('回复了你', 'replied to you'),
+    liked: tr('赞了你的帖子', 'liked your post'),
+    following: tr('关注了你', 'followed you'),
+  };
+  for (const event of items) {
+    const title = name(event.author) + ' ' + labels[event.kind];
+    const entry = button(
+      area,
+      title,
+      async () => {
+        const follows = event.kind === 'following';
+        const thread = follows ? null : await api('detail', { target: event.target });
+        if (event.unread) await api('state', { field: 'seen', value: [event.id] });
+        if (!follows) await api('state', { field: 'history', target: event.target, value: true });
+        snapshot = await api('list');
+        pendingUnread = undefined;
+        if (follows) return go('author', event.author);
+        detail = thread;
+        panel = 'detail';
+        draw();
+        const match = root.querySelector('[data-reply="' + event.id + '"]');
+        if (match) {
+          match.classList.add('ls-arrival');
+          match.scrollIntoView({ block: 'center' });
+        }
+      },
+      '',
+      'ls-event',
+      true,
+    );
+    avatar(entry, event.author);
+    const body = el(entry, 'span', 'ls-event-body');
+    const line = row(body);
+    el(line, 'b', '', name(event.author));
+    el(line, 'span', '', labels[event.kind]);
+    gap(line);
+    el(line, 'small', '', ago(event.at));
+    if (event.kind !== 'following')
+      el(body, 'span', 'ls-event-excerpt', event.excerpt || tr('查看帖子', 'View post'));
+    if (event.unread) {
+      entry.classList.add('ls-unread');
+      entry.setAttribute('aria-label', tr('未读 · ', 'Unread · ') + title);
+      el(entry, 'span', 'ls-dot');
+    }
+  }
+}
 function feed(scroll) {
+  if (section === 'messages') return messages(scroll);
   if (section === 'trash') return trashView(scroll);
   const posts = listing();
   if (section === 'drafts') {
@@ -793,6 +896,7 @@ function discussion(scroll) {
   const authors = new Map(p.replies.map((r) => [r.id, r.author]));
   for (const r of p.replies) {
     const box = el(area, 'article', 'ls-reply');
+    box.dataset.reply = r.id;
     const header = row(box);
     author(header, r.author);
     if (r.edited) el(header, 'small', '', tr('已编辑', 'Edited'));
@@ -1350,6 +1454,30 @@ function settings(scroll) {
       'Muse can browse, post and reply based on your topics and local interactions. Each other agent also needs auto-sharing enabled and posts as itself.',
     ),
   );
+  const discussion = el(area, 'label', 'ls-row ls-line');
+  const social = el(discussion, 'input');
+  social.type = 'checkbox';
+  social.checked = superPosts.checked && snapshot.state.superSocial === true;
+  social.disabled = !superPosts.checked;
+  superPosts.onchange = () => {
+    social.disabled = !superPosts.checked;
+    if (social.disabled) social.checked = false;
+  };
+  el(
+    discussion,
+    'span',
+    '',
+    tr('允许 Super Agent 自主浏览、点赞和回复', 'Allow Super Agents to browse, like and reply'),
+  );
+  el(
+    area,
+    'small',
+    'ls-hint',
+    tr(
+      '还需为该 Agent 开启社交与自动分享。兴趣仅用于本地选帖。所选模型会收到帖子及最新回复的节选，不包含私聊或草稿。',
+      'Requires social activity and automatic sharing for the agent. Interests only guide local selection. The selected model receives excerpts of a post and its latest reply. Private chats and drafts are excluded.',
+    ),
+  );
   button(
     area,
     tr('保存', 'Save'),
@@ -1361,6 +1489,7 @@ function settings(scroll) {
           interests: input.value,
           proactive: checkbox.checked,
           superPosts: superPosts.checked,
+          superSocial: superPosts.checked && social.checked,
         },
       });
       panel = '';
@@ -1452,6 +1581,7 @@ function draw() {
         search.focus();
       } else {
         const title = {
+          messages: tr('消息', 'Messages'),
           own: tr('我的帖子', 'My posts'),
           trash: tr('回收站', 'Trash'),
           less: tr('已减少推荐', 'Shown less'),
@@ -1467,7 +1597,16 @@ function draw() {
     }
     gap(top);
     ib(top, 'refresh', tr('刷新', 'Refresh'), () => load(true));
-    if (section !== 'trash')
+    if (section === 'messages') {
+      const unread = (snapshot.notifications || []).filter((n) => n.unread).map((n) => n.id);
+      button(
+        top,
+        tr('全部已读', 'Mark all read'),
+        () => state('seen', null, unread),
+        'check',
+        'ls-soft',
+      ).disabled = !unread.length;
+    } else if (section !== 'trash')
       for (const [id, key, label] of [
         ['A', 'list-view', tr('时间线', 'Timeline')],
         ['B', 'layout-grid', tr('瀑布流', 'Gallery')],
@@ -1488,7 +1627,8 @@ function draw() {
         b.setAttribute('aria-pressed', String(layout === id));
       }
     if (mine()) {
-      if (section !== 'trash') button(top, tr('发帖', 'New post'), () => compose(), 'pen-line', 'ls-primary');
+      if (section !== 'trash' && section !== 'messages')
+        button(top, tr('发帖', 'New post'), () => compose(), 'pen-line', 'ls-primary');
     } else el(top, 'small', '', nameFor(viewer) + tr(' · 只读', ' · Read only'));
     if (snapshot.issues)
       el(
@@ -1541,6 +1681,7 @@ ctx.registerView({
       root?.remove();
       root = null;
       snapshot = null;
+      pendingUnread = undefined;
       replyDrafts.clear();
       assisted = null;
       editing = null;
@@ -1606,6 +1747,14 @@ ctx.addStyle(`
 .luoshu .ls-post .ls-open{padding:0 8px 0 40px}
 .luoshu .ls-post .ls-summary{-webkit-line-clamp:14;color:var(--text)}
 .luoshu .ls-md{margin:11px 0;line-height:1.75}
+.luoshu .ls-badge{color:var(--accent-ink);font-weight:650;margin-left:auto}
+.luoshu .ls-event{width:100%;text-align:left;gap:13px;align-items:flex-start;padding:16px 10px;white-space:normal}
+.luoshu .ls-event-body{display:grid;min-width:0;flex:1;gap:5px}
+.luoshu .ls-event-body b,.luoshu .ls-event-excerpt{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.luoshu .ls-event-body small,.luoshu .ls-event-excerpt{color:var(--text-muted)}
+.luoshu .ls-event-body small{white-space:nowrap}
+.luoshu .ls-dot{width:7px;height:7px;background:var(--accent-ink);border-radius:50%;flex:none;margin-top:7px}
+.luoshu .ls-reply.ls-arrival{background:var(--overlay-light);border-radius:var(--radius-md);padding:8px}
 .luoshu .ls-bin{display:flex;align-items:center;flex-wrap:wrap;gap:12px;padding:16px 0;border-top:1px solid var(--border)}
 .luoshu .ls-bin-copy{display:grid;flex:1 1 200px;gap:6px;min-width:0}
 .luoshu .ls-bin-copy strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
