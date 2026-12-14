@@ -51,8 +51,8 @@ export function createBrowserControl(main: () => WebContents | null) {
   let proxy: Promise<string> | undefined
   const proxyUrl = () => proxy ??= startBrowserControlProxy(!app.isPackaged && process.env.TANGU_HARNESS_QUIET === '1'
     ? process.env.FORSION_BROWSER_E2E_ORIGIN : undefined).catch(err => { proxy = undefined; throw err })
-  function notify(tab: Tab, phase: BrowserControlEvent['phase']) {
-    if (!tab.host.isDestroyed()) tab.host.send(CHANNEL, { id: tab.id, phase } satisfies BrowserControlEvent)
+  function notify(tab: Tab, phase: BrowserControlEvent['phase'], title?: string) {
+    if (!tab.host.isDestroyed()) tab.host.send(CHANNEL, { id: tab.id, phase, owner: tab.owner, origin: tab.origin, title } satisfies BrowserControlEvent)
   }
   function handoff(tab: Tab, reason?: string): BrowserControlReply {
     tab.handedOff = true
@@ -81,7 +81,7 @@ export function createBrowserControl(main: () => WebContents | null) {
         if (e.isMainFrame) { tab.state = ''; if (!e.isSameDocument) tab.httpStatus = undefined }
       })
       guest.on('did-navigate', (_e, _url, httpStatus) => { tab.httpStatus = httpStatus })
-      guest.once('destroyed', () => tabs.delete(id))
+      guest.once('destroyed', () => { tabs.delete(id); notify(tab, 'closed') })
       tab.ready(guest)
       return true
     })
@@ -121,6 +121,7 @@ export function createBrowserControl(main: () => WebContents | null) {
       })
       if (!guest) {
         tabs.delete(tab.id)
+        notify(tab, 'closed')
         return error('Forsion could not mount a browser tab. Check that the main window is open and Built-in Browser is enabled.')
       }
       const interrupt = () => { if (!guest.isDestroyed()) guest.stop() }
@@ -176,6 +177,7 @@ export function createBrowserControl(main: () => WebContents | null) {
         if (acted?.error) return error(String(acted.error))
         if (guest.isLoadingMainFrame() || guest.mainFrame !== document || guest.getURL() !== beforeUrl) {
           tab.state = ''
+          notify(tab, 'observed')
           return { text: JSON.stringify({ tab: tab.id, status: 'acted', next: 'Observe this tab after navigation.' }) }
         }
       }
@@ -205,13 +207,16 @@ export function createBrowserControl(main: () => WebContents | null) {
           if (observation?.handoff || tab.handedOff) return handoff(tab)
           if (denied(tab.httpStatus)) return handoff(tab, DENIED_REASON)
           if (observation && !observation.pending && sameDocument()) {
+            const title = guest.getTitle().slice(0, 240)
+            notify(tab, 'observed', title)
             return { text: JSON.stringify({ tab: tab.id, state, status: 'ready', origin: tab.origin,
-              httpStatus: tab.httpStatus, title: guest.getTitle().slice(0, 240), ...observation }) }
+              httpStatus: tab.httpStatus, title, ...observation }) }
           }
         }
         tab.state = ''
         const remaining = deadline - performance.now()
         if (remaining <= 0) {
+          notify(tab, 'observed')
           return { text: JSON.stringify({ tab: tab.id, status: 'content_unavailable', origin: tab.origin,
             httpStatus: tab.httpStatus, reason: 'No readable page content or controls appeared.',
             next: 'Observe this same tab once if the site is still loading. If content remains unavailable, report it or offer manual inspection.' }) }
