@@ -709,6 +709,8 @@ return () => { unsubscribe?.(); remove() }
 
 **在哪能跑**：只在桌面版，而且要在 设置 › 高级 › 测试性功能 里打开「插件拓展」。拨了要重启 Forsion 才生效：宿主在启动时读一次，运行中拨开关不改这一次启动。开关关着、设备页、网页版、旧版 Forsion，都把拓展包列成「接口版本不兼容」，代码一行不读。桌面开关关着时，商店的自动更新也不应用拓展包。**手机一律不装拓展包**：手机的商店不收，别的路放进去的也按「接口版本不兼容」列出。
 
+**从源码起步**　[两个可以直接运行的桌面项目](../../examples/addons/README.md#中文)附测试卡组、本地加载步骤、打包脚本和投稿检查。商店没有开放投稿时也可以做本地验证。
+
 ### 让 Tangu 写一个拓展
 
 最快的路是在对话里直接说，比如「给闪卡加个朗读按钮」。Tangu（内置技能 forsion-plugin 1.156.0 起）会：
@@ -734,7 +736,7 @@ return () => { unsubscribe?.(); remove() }
   "version": "0.1.0",
   "apiVersion": 2,
   "main": "main.js",
-  "extends": { "id": "flashcards", "market": "market-…", "minVersion": "1.3.0" }
+  "extends": { "id": "flashcards", "minVersion": "1.3.1" }
 }
 ```
 
@@ -1182,78 +1184,19 @@ for (const [id, deck] of Object.entries(saved.decks ?? {})) { /* … */ }
 
 ### 完整例子
 
-三个叠在闪卡 1.3.0 上的拓展。闪卡的清单 id 是 `flashcards`；复习台视图叫 `review`：头部 `.fc-hdr`，卡片 `.fc-card`，题目在第一个 `.fc-face`，翻面后答案在 `.fc-divider + .fc-face`，复习完显示 `.fc-cele`；卡组是智库里的 `*.deck.md`：每张卡是一行 `<!-- card:ID -->`，后面跟 `Q:` 一段、`A:` 一段。
+前两个项目基于记忆闪卡 1.3.1，第三个片段演示 1.3.0 就有的事件接口。闪卡的清单 id 是 `flashcards`；复习台视图叫 `review`：头部 `.fc-hdr`，卡片 `.fc-card`，题目在第一个 `.fc-face`，翻面后答案在 `.fc-divider + .fc-face`，复习完显示 `.fc-cele`；卡组是智库里的 `*.deck.md`：每张卡是一行 `<!-- card:ID -->`，后面跟 `Q:` 一段、`A:` 一段。
 
-**1. 复习台上的朗读按钮（界面那一圈）**
+**1. 复习台上的朗读按钮**
 
-`manifest.json`：
+[清单](../../examples/addons/flashcards-read-aloud/manifest.json) · [完整入口](../../examples/addons/flashcards-read-aloud/main.js)
 
-```json
-{
-  "id": "flashcards-read-aloud",
-  "name": "闪卡朗读", "nameEn": "Flashcards read aloud",
-  "version": "0.1.0",
-  "apiVersion": 2,
-  "main": "main.js",
-  "description": "在复习台头部加一个「朗读」按钮，读出当前卡片。",
-  "descriptionEn": "Adds a Read aloud button to the review desk header that reads the current card.",
-  "extends": { "id": "flashcards", "minVersion": "1.3.0" }
-}
-```
+示例要求记忆闪卡 1.3.1 或更新版本。用稳定的挂接 ID 在复习台头部插入一枚按钮。未翻面时读题，翻面后读答案。只使用系统本地中文或英文语音。显示的文字发生变化或停用拓展时停止朗读。
 
-`main.js`（整个文件就是 `setup(ctx)` 的函数体，返回的函数在拓展停用时跑）：
+**2. 导出到 Anki**
 
-```js
-const review = ctx.base.view('review')
-const en = () => ctx.getLocale?.() === 'en'
-const btn = document.createElement('button')
-btn.className = 'fc-btn ghost sm'                 // 用原插件自己的按钮类名，看起来像它的
-btn.textContent = en() ? 'Read aloud' : '朗读'
-btn.addEventListener('click', () => {
-  const synth = window.speechSynthesis
-  if (!synth) { ctx.notify?.(en() ? 'Speech is not available here' : '这里没有语音朗读', { level: 'warning' }); return }
-  if (synth.speaking) { synth.cancel(); return }  // 再点一下停
-  // text() = 卡片此刻显示的字（屏幕上没有卡片时是 null）；答案翻面后才有
-  const text = [review.text('.fc-card > .fc-face'), review.text('.fc-divider + .fc-face')].filter(Boolean).join('\n')
-  if (!text) return
-  const u = new SpeechSynthesisUtterance(text)
-  u.lang = /[\u4e00-\u9fff]/.test(text) ? 'zh-CN' : 'en-US'
-  synth.speak(u)
-})
-review.insert('.fc-hdr', btn, { id: 'read-aloud' })  // 原插件每次重画后宿主都放回去，始终只有一个
-return () => window.speechSynthesis?.cancel()
-```
+[清单](../../examples/addons/flashcards-anki/manifest.json) · [完整入口](../../examples/addons/flashcards-anki/main.js)
 
-跟用户说：一处挂接，复习台头部（`.fc-hdr`）的按钮，跟着原插件的界面走；只读卡片此刻显示的字，不读数据文件。
-
-**2. 导出到 Anki（稳的一圈：只读数据 + 自己的命令）**
-
-```js
-// 清单："id": "flashcards-anki"，"extends": { "id": "flashcards" }，"apiVersion": 2
-const cards = (text) => text.split(/^<!-- card:[^>]*-->\s*$/m).slice(1).flatMap((block) => {
-  const m = /^Q:\s?([\s\S]*?)^A:\s?([\s\S]*)$/m.exec(block.trim())
-  return m ? [[m[1].trim(), m[2].trim()]] : []
-})
-// Anki 的「导入」：一行一张，正面<Tab>背面，可以带 HTML
-const field = (s) => s.replace(/\t/g, ' ').replace(/\r?\n/g, '<br>')
-ctx.registerCommand({
-  id: 'anki-export',
-  title: () => (ctx.getLocale?.() === 'en' ? 'Export decks to Anki' : '导出卡组到 Anki'),
-  async run() {
-    const out = []
-    for (const path of await ctx.base.files('**/*.deck.md')) {
-      const lines = cards((await ctx.app.readFile(path)) || '').map(([q, a]) => `${field(q)}\t${field(a)}`)
-      const stem = path.split('/').pop().replace(/\.deck\.md$/, '')
-      let name = stem
-      for (let i = 2; out.includes(name); i++) name = `${stem} (${i})`  // 两个文件夹里可以各有一个同名卡组
-      if (lines.length) { await ctx.app.writeFile(`${ctx.app.workFolder()}/${name}.anki.txt`, lines.join('\n') + '\n'); out.push(name) }
-    }
-    ctx.notify?.(ctx.getLocale?.() === 'en' ? `Exported ${out.length} deck(s)` : `已导出 ${out.length} 个卡组`)
-  },
-})
-```
-
-跟用户说：不挂原插件的界面；读智库里的卡组文件（不改），把 `<卡组>.anki.txt` 写进自己的工作文件夹 `Plugins/flashcards-anki`。在 Anki 里「导入」这个文件，分成正面、背面两个字段。
+命令通过 `ctx.base.files('**/*.deck.md')` 找到智库中所有可读卡组，包括私人卡组。按实际配置取得工作文件夹，使用 `writeFileScoped` 和 `create: true` 保留已有导出。导出的文本只含问答。另见[导入步骤和测试卡组](../../examples/addons/README.md#中文)。
 
 **3. 每复习完一轮记一笔（稳的一圈 + 一处界面检查）**
 

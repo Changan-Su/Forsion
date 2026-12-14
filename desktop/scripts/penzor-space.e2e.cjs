@@ -376,8 +376,8 @@ async function main() {
     // 宿主落位时间线(lcl dockTrace:closeView 判定 / 关视图 / 开合 / 补占位 / 右栏标签变化),从开窗就记,① 之后停;① 红时落进 overview-right.json
     await win.evaluate(() => { globalThis.__forsionDockTrace = [] }).catch(() => {})
     if (PACKAGED_EXE) await win.waitForFunction(() => typeof window.tangu?.cloudFetch === 'function')
+    const installed = path.join(home, 'plugins', 'forsion-extend')
     if (PACKAGED_EXE) {
-      const installed = path.join(home, 'plugins', 'forsion-extend')
       const signature = JSON.parse(fs.readFileSync(path.join(EXTEND, 'SIGNATURE'), 'utf8'))
       const sameFiles = ['SIGNATURE', ...Object.keys(signature.files)].every(file => fs.existsSync(path.join(installed, file)) && createHash('sha256').update(fs.readFileSync(path.join(installed, file))).digest('hex') === createHash('sha256').update(fs.readFileSync(path.join(EXTEND, file))).digest('hex'))
       fs.writeFileSync(path.join(SHOTS, 'extend-signature.json'), JSON.stringify({ installedVersion: JSON.parse(fs.readFileSync(path.join(installed, 'package.json'), 'utf8')).version,
@@ -492,7 +492,7 @@ async function main() {
 
     // 在线网页的文件夹显示网页名、只读;没人引用的孤儿照常能管
     // Extend 0.9.6 起才有(#34);钉更早版本的打包验收显式跳过这一段
-    const extendVersion = JSON.parse(fs.readFileSync(path.join(EXTEND, 'package.json'), 'utf8')).version
+    const extendVersion = JSON.parse(fs.readFileSync(path.join(installed, 'package.json'), 'utf8')).version
     if (extendVersion.localeCompare('0.9.6', undefined, { numeric: true }) >= 0) {
       await win.locator('.t2s-srow-title', { hasText: /^Forsion Connect$/ }).first().click()
       const pageRow = win.locator('.pz-table tbody tr', { hasText: '下午茶接龙' }).first()
@@ -649,11 +649,21 @@ async function main() {
     check('⑥ 传完表格刷新出四个文件', ['组会纪要.md', 'WMOS 演示录屏.mov', '封面.png', '数据.csv'].every((n) => names1.includes(n)) && (await tableNames()).includes('WMOS 演示录屏.mov'), (await tableNames()).join(' | '))
     const note = win.locator('.pz-table tbody tr', { hasText: '组会纪要.md' }).first()
     await note.click()
-    await win.waitForSelector('.pz-preview', { timeout: 5000 })
-    check('⑥ 单击小文件在详情栏预览', await win.locator('.pz-preview').textContent() === 'Preview 组会纪要.md')
-    await shot('drive-preview')
-    await win.keyboard.press('ArrowUp')
-    check('⑥ 方向键切换详情', !(await note.evaluate(el => el.classList.contains('sel'))))
+    // Extend #219 added inline previews and arrow selection after the signed
+    // 0.10.23 release. A source build can still carry the same version string.
+    const signatureHash = createHash('sha256').update(fs.readFileSync(path.join(installed, 'SIGNATURE'))).digest('hex')
+    if (extendVersion === '0.10.23' && signatureHash === '5768b019eee5706348fe5cdfb4e63ee281ec5ee931f17a2e627f79e054c2ae29') {
+      await win.locator('.pz-side .pz-fname', { hasText: /^组会纪要\.md$/ }).waitFor({ timeout: 5000 })
+      const download = win.locator('.pz-side .pz-acts button', { hasText: /^下载$/ })
+      check('⑥ 已签名 Extend 0.10.23 选中文件显示详情及下载操作', await download.isVisible() && await download.isEnabled())
+      await shot('drive-details')
+    } else {
+      await win.waitForSelector('.pz-preview', { timeout: 5000 })
+      check('⑥ 单击小文件在详情栏预览', await win.locator('.pz-preview').textContent() === 'Preview 组会纪要.md')
+      await shot('drive-preview')
+      await win.keyboard.press('ArrowUp')
+      check('⑥ 方向键切换详情', !(await note.evaluate(el => el.classList.contains('sel'))))
+    }
     await shot('drive-done-fail')
     await win.locator('.pz-txfoot button', { hasText: '清除' }).click().catch(() => {})
     await win.waitForTimeout(400)
