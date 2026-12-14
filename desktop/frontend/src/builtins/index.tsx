@@ -1,4 +1,5 @@
 import { updateTaskTab } from './taskTabs'
+export { taskTabFor, useTaskTabs } from './taskTabs'
 import { refreshCanvasEntry } from '../useCanvasEntry'
 import { requestTerminalFocus } from './terminalFocus'
 import { hasNativeFeature } from '../features/runtime'

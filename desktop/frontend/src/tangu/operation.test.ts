@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { packDeskMap, unpackDeskMap } from '../stores/deskPlan'
+import { LIVE_VIEW, packDeskMap, unpackDeskMap } from '../stores/deskPlan'
 import { taskTabFor, updateTaskTab, useTaskTabs } from '../builtins/taskTabs'
 import type { UiMessage } from '../types'
-import { isAutoLiveView, lastActivity, LIVE_VIEW, previewFrame } from './operation'
+import { isAutoLiveView, lastActivity, previewFrame } from './operation'
 
 describe('inline operation preview', () => {
   it('only consumes the unnamed, automatic, single live view', () => {

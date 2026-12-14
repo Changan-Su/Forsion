@@ -3,9 +3,8 @@ import { ChevronDown, ChevronUp, Globe, Minimize2, Monitor, MousePointer2, Panel
 import { useWorkspace } from '@lcl/engine'
 import { registerMessages, useI18n } from '../../i18n'
 import { useApp } from '../../stores/appStore'
-import { usePluginStore } from '../../amadeus/plugins/pluginStore'
-import { pluginRequestPath } from '../../amadeus/plugins/engineRequest'
-import { taskTabFor, useTaskTabs } from '../../builtins/taskTabs'
+import { activePluginRoute } from '../../amadeus/plugins/pluginStore'
+import { taskTabFor, useTaskTabs } from '../../builtins'
 import { useDeskGrip } from './AgentDesk'
 import { request } from '../../services/backendService'
 import { targetForSession } from '../../services/engine/targets'
@@ -47,10 +46,8 @@ async function readFrame(sid: string, signal: AbortSignal, large = false): Promi
   const host = window.tangu
   const opts = { maxDimension: large ? 1200 : 420, quality: large ? 0.75 : 0.55 }
   if (host?.platform !== 'win32') return host?.computerUseLiveView?.(opts)
-  const plugins = usePluginStore.getState()
-  const bundle = plugins.plugins.find(p => p.id === pluginId)?.bundle
-  if (!bundle || !plugins.activeIds.includes(pluginId)) return
-  const route = pluginRequestPath(bundle.dir ?? pluginId, 'computer-use', '/live-window', bundle.enginePlugins ?? [])
+  const route = activePluginRoute(pluginId, 'computer-use', '/live-window')
+  if (!route) return
   return request<LiveFrame>(targetForSession(sid), route, { method: 'POST', body: JSON.stringify(opts), signal })
 }
 

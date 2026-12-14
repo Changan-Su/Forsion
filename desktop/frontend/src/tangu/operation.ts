@@ -1,6 +1,6 @@
 import type { CuLiveFrame, ToolEvent, UiMessage } from '../types'
 
-export const LIVE_VIEW = 'plugin:tangu-computer-use:live'
+import { LIVE_VIEW } from '../stores/deskPlan'
 export const BROWSER_TOOL = 'computer_use_browser'
 
 /** The plugin publishes this single bare view after delivering the first input.

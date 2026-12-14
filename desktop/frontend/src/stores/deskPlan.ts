@@ -1,5 +1,4 @@
 /** Agent Desk 纯决策(对标 sessionOpenPlan.ts:策略进纯函数可单测,appStore 只执行)。 */
-import { LIVE_VIEW } from '../tangu/operation'
 import { contentStorageKey } from '@lcl/engine/contentStorageScope'
 
 /** Agent Desk 一格演出项。磁盘态=WsFileView/原生 view 渲染;live 存在=流式演出格(正在生成中的编辑,
@@ -221,6 +220,7 @@ export const DESK_PERSIST_KEY = contentStorageKey('forsion.deskBySession')
 /** Human Desk 的快照(humanDeskPlan.ts 用;放这里是为了 Tangu 那侧不再多一条对 LCL 存储作用域的依赖,check:tanguboundary)。 */
 export const HUMAN_DESK_PERSIST_KEY = contentStorageKey('forsion.humanDeskBySession')
 export const DESK_PERSIST_CAP = 40
+export const LIVE_VIEW = 'plugin:tangu-computer-use:live'
 
 /** 旧版新会话草稿 Desk 的保留键;ChatView 现在只在会话开始后挂载 Desk。
  *  保留落盘过滤与组件兼容,避免旧草稿状态进入会话快照。 */
