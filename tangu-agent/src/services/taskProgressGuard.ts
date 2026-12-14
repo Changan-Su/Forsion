@@ -1,9 +1,17 @@
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import type { ToolCall } from '../core/types.js';
 import { pathWithin } from '../sandbox/hostSandboxProtection.js';
 import { sortedJson } from './repeatedToolFailure.js';
 
-type Result = { tool_call_id: string; isError?: boolean; metadata?: { shellTimedOut?: boolean } };
+type Result = {
+  tool_call_id: string;
+  name?: string;
+  isError?: boolean;
+  content?: unknown;
+  truncated?: boolean;
+  metadata?: { shellTimedOut?: boolean; truncated?: boolean; partial?: boolean };
+};
 const reads = new Set(['read_file', 'list_dir', 'search_files', 'glob_files', 'list_files', 'view_image', 'use_skill']);
 const stages = [
   [4, 'Check whether the target and its existing examples already suffice. Prefer a minimal local edit and validation.'],
@@ -12,12 +20,49 @@ const stages = [
   [15, 'Replan around the requested file. Use the smallest safe edit and verify it, or explain the unresolved blocker.'],
 ] as const;
 
-function args(call: ToolCall): Record<string, unknown> {
+function args(call: ToolCall): Record<string, unknown> | undefined {
   try {
     const value = JSON.parse(call.function.arguments);
     if (value && typeof value === 'object' && !Array.isArray(value)) return value;
   } catch { /* malformed calls are handled by the registry */ }
-  return {};
+}
+
+type ReadBatch = { key: string; versions: Map<string, string> };
+const digest = (s: string) => createHash('sha256').update(s).digest('hex');
+// Host/workspace pagination, search caps and outputPersist/contextBudget previews.
+// These markers can only disqualify a result, never trigger a notice.
+const incomplete = /…\[(?:line \d+ alone exceeds|\d+ (?:more line|chars omitted)|capped at|omitted |tool output too large:)|\b(?:scan capped at|hit cap) \d+|\[truncated\b/i;
+
+// Scope is fixed for the lifetime of a guard. A batch must be wholly comparable.
+function readBatch(calls: ToolCall[], byId: Map<string, Result>): ReadBatch | { unknown: string } | undefined {
+  if (!calls.length || calls.length > 64 || byId.size !== calls.length) return;
+  const seen = new Set<string>();
+  const versions = new Map<string, string>();
+  const entries: string[] = [];
+  for (const call of calls) {
+    const { name, arguments: raw } = call.function;
+    const result = byId.get(call.id);
+    if (!reads.has(name) || typeof raw !== 'string' || raw.length >= 4096 || !call.id || seen.has(call.id) ||
+        result?.isError !== false || (result.name !== undefined && result.name !== name) ||
+        result.truncated || result.metadata?.truncated || result.metadata?.partial || result.metadata?.shellTimedOut) return;
+    seen.add(call.id);
+    const input = args(call);
+    if (!input) return;
+    const request = digest(JSON.stringify([name, sortedJson(input)]));
+    // Older callers only supply success. Never mix that signal with verified results.
+    if (result.content === undefined) return calls.length === 1 ? { unknown: request } : undefined;
+    // Image bytes travel separately and a skill load can stage files in the sandbox.
+    if (name === 'view_image' || name === 'use_skill') return;
+    const text = result.content;
+    if (typeof text !== 'string' || !text.length || text.length > 65_536 || incomplete.test(text)) return;
+    if (name === 'read_file' && text.includes('read_file returns text only.')) return;
+    const version = digest(text);
+    if (versions.has(request) && versions.get(request) !== version) return;
+    versions.set(request, version);
+    entries.push(request + version);
+  }
+  // Sorting preserves multiplicity even when completion order and call IDs change.
+  return { key: digest(entries.sort().join('')), versions };
 }
 
 // Only explicit single-note edits. Never infer edit intent from the contents of a file or a tool response.
@@ -46,9 +91,13 @@ export class TaskProgressGuard {
   private since = 0;
   private deferred = new Set<'probe' | 'scan' | 'tree'>();
   private warnedTimeout = false;
-  private previous = '';
-  private repeats = 0;
-  notice?: string;
+  private history: ReadBatch[] = [];
+  private warnedReads = false;
+  private unknownRead?: string;
+  private unknownRepeats = 0;
+  private readNotice?: string;
+  private noteNotice?: string;
+  get notice(): string | undefined { return this.noteNotice ?? this.readNotice; }
 
   constructor(text: string, private cwd = process.cwd(), private vault?: string) {
     this.target = editTarget(text, cwd);
@@ -60,7 +109,7 @@ export class TaskProgressGuard {
     if (!this.scope || this.rounds < 2) return;
     const name = call.function.name;
     if (!reads.has(name) && name !== 'run_bash') return;
-    const a = args(call);
+    const a = args(call) ?? {};
     let location: unknown;
     let scan = false;
     let tree = false;
@@ -88,25 +137,60 @@ export class TaskProgressGuard {
 
   get editingNote(): boolean { return !!this.scope; }
 
+  // For progress outside the tool batch, e.g. a background job changing state.
+  resetReads(): void {
+    this.history = [];
+    this.warnedReads = false;
+    this.unknownRead = undefined;
+    this.unknownRepeats = 0;
+    this.readNotice = undefined;
+  }
+
+  private recordReads(batch: ReturnType<typeof readBatch>): void {
+    if (!batch) return this.resetReads();
+    if ('unknown' in batch) {
+      if (this.unknownRead !== batch.unknown) this.resetReads();
+      this.unknownRead = batch.unknown;
+      if ([3, 5, 8].includes(++this.unknownRepeats)) {
+        this.readNotice = 'The same read succeeded ' + this.unknownRepeats + ' times in succession. Check its result before repeating it. Change approach or finish if sufficient.';
+      }
+      return;
+    }
+    // A changing result (even v1/v2/v1/v2) is progress, not a two-batch cycle.
+    const recent = this.history.slice(0, 2);
+    if (this.unknownRead || recent.some(prev => {
+      for (const [request, version] of batch.versions) {
+        if (prev.versions.has(request) && prev.versions.get(request) !== version) return true;
+      }
+      return false;
+    })) this.resetReads();
+    if (!recent.some(prev => prev.key === batch.key)) this.warnedReads = false;
+    this.history.unshift(batch);
+    if (this.history.length > 6) this.history.pop();
+    if (this.warnedReads) return;
+    const [a, b, c, d, e, f] = this.history;
+    const same = a.key === b?.key && a.key === c?.key;
+    const alternating = a.key === c?.key && a.key === e?.key && b.key === d?.key && b.key === f?.key;
+    if (!same && !alternating) return;
+    this.warnedReads = true;
+    this.readNotice = (same && batch.versions.size === 1
+      ? 'The same read succeeded three times with unchanged evidence.'
+      : 'These reads returned the same evidence.') +
+      ' Use it now, or check a specific missing fact that could change the result.';
+  }
+
   // One batch = one decision. Count even successful repeated reads, but never force completion.
   record(calls: ToolCall[], results: Result[], now = Date.now()): void {
-    this.notice = undefined;
+    this.noteNotice = this.readNotice = undefined;
     const byId = new Map(results.map(r => [r.tool_call_id, r]));
-    const single = calls.length === 1 && calls[0];
-    const key = single && single.function.arguments.length < 4096 && reads.has(single.function.name) && byId.get(single.id)?.isError === false
-      ? JSON.stringify([single.function.name, sortedJson(args(single))]) : '';
-    this.repeats = key && key === this.previous ? this.repeats + 1 : 1;
-    this.previous = key;
-    if ([3, 5, 8].includes(this.repeats)) {
-      this.notice = 'The same read succeeded ' + this.repeats + ' times in succession. Check its result before repeating it. Change approach or finish if sufficient.';
-    }
+    this.recordReads(results.length === calls.length ? readBatch(calls, byId) : undefined);
     if (!this.target) return;
     let exploring = false;
     for (const call of calls) {
       const result = byId.get(call.id);
       if (!result || result.isError === undefined) continue;
       const name = call.function.name;
-      const a = name === 'read_file' || name === 'run_bash' ? args(call) : {};
+      const a = name === 'read_file' || name === 'run_bash' ? args(call) ?? {} : {};
       const targetRead = name === 'read_file' && typeof a.path === 'string' && path.resolve(this.cwd, a.path) === this.target;
       if (targetRead && !this.scope && !result.isError) {
         this.scope = this.vault && pathWithin(this.target, this.vault) ? this.vault : path.dirname(this.target);
@@ -116,13 +200,13 @@ export class TaskProgressGuard {
       if (!this.scope || targetRead || name === 'use_skill') continue;
       if (name === 'run_bash' && result.metadata?.shellTimedOut && !this.warnedTimeout) {
         this.warnedTimeout = true;
-        this.notice = 'The shell command timed out. Reassess whether this search is necessary. Narrow it if needed. Check for partial effects before retrying.';
+        this.noteNotice = 'The shell command timed out. Reassess whether this search is necessary. Narrow it if needed. Check for partial effects before retrying.';
         continue;
       }
       if (reads.has(name) || (name === 'run_bash' && typeof a.command === 'string' && probe(a.command))) exploring = true;
       else if (!result.isError && name !== 'run_bash') {
         // Unknown shells (e.g. image inspection scripts) don't count as probes or confirm a write.
-        this.notice = this.scope = this.target = undefined;
+        this.noteNotice = this.scope = this.target = undefined;
         return;
       }
     }
@@ -130,7 +214,7 @@ export class TaskProgressGuard {
     this.rounds++;
     const next = stages[this.stage];
     if (!this.notice && next && (this.rounds >= next[0] || (this.stage === 0 && this.rounds >= 2 && now - this.since >= 45_000))) {
-      this.notice = next[1] + ' Preserve unrelated content and respect all permissions. Do not guess missing information.';
+      this.noteNotice = next[1] + ' Preserve unrelated content and respect all permissions. Do not guess missing information.';
       this.stage++;
     }
   }

@@ -8,6 +8,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  * 模型原话进 report.md 供人读(「实际体验」只能靠这个感知,几何断言看不出来)。
  *
  *   npm run build && npm run live:harness                    # 全部场景(约 5-10 分钟,真烧订阅额度)
+ *   npm run live:harness -- --only focusplan,focuswrite,focuscompare  # Only plan, actually save, and reconcile twelve conflicting sources in work mode. --focus-replay repeats the field mix-up fixture.
  *   npm run live:harness -- --only titlemanual              # 用户手改过的标题 / 动过的图标 Historian 不再碰,清空标题交还(10-30):对照 3 轮 + 手动 4 轮(改 PATCH 会话标题、localHistorian 写标题 / 图标后跑)
  *   npm run live:harness -- --only titlelang                # 标题 / 摘要跟随对话本身的语言(10-20):3 条英文 + 1 条中文;英文的每一版标题和摘要只许拉丁字母,detail 里报引擎语言核对改写了几次(改 localHistorian 起标题 / 摘要、core/scriptCheck.ts 后跑)
  *   npm run live:harness -- --only personas                 # 三位音乐人格的同题实测(身份自动验,表达读原话)
@@ -576,6 +577,8 @@ KEYS.push('storenew', 'storeupdateicon'); OPT_IN.add('storenew'); OPT_IN.add('st
 //   负对照两条:用户自己的代码报错、模型服务商限流 → 都不起草。负对照:给一份改过一个字节的包 → chat 面看不到工具 → 正例红。
 KEYS.push('agentfeedback'); OPT_IN.add('agentfeedback');
 KEYS.push('board'); OPT_IN.add('board'); // --only board --xuan-src <Forsion-Xuan checkout>: whiteboard tools with a real model (scripts/lib/board-live.mjs)
+const focusKeys = ['focusplan', 'focuswrite', 'focuscompare'];
+for (const key of focusKeys) { OPT_IN.add(key); KEYS.push(key); }
 const ONLY = new Set(opt('only', process.env.TANGU_LIVE_ONLY || KEYS.filter((k) => !OPT_IN.has(k)).join(',')).split(',').map((s) => s.trim()).filter(Boolean));
 if (ONLY.has('board')) { const why = checkBoardXuanSrc(opt('xuan-src', '')); if (why) { console.error(`board: ${why}`); process.exit(2); } }
 const ONLINE_VAULT_LIVE = ['onlinevault-notes', 'onlinevault', 'onlineseal'].some(key => ONLY.has(key));
@@ -3047,6 +3050,62 @@ try {
       `C ${cOk ? '✓ 别的项目里的成员答不出' : `⚠ ${c.ev.error || `Finch 说:${c.said('live-pt-finch').slice(0, 80) || '(没发言)'}`}`}`,
     ].join(' | '), output: [a, b, c].map((t, i) => `【${'ABC'[i]}】\n` + t.ev.group.remarks.map((r) => `[${r.slug}] ${r.text}`).join('\n')).join('\n\n'), toolCalls: [...a.ev.toolCalls, '|', ...b.ev.toolCalls, '|', ...c.ev.toolCalls] };
   });
+
+  // Same work preset and fresh sessions. Verify the workspace independently of model claims.
+  for (const key of focusKeys) {
+    await scenario(key, key + ' 任务范围与交付', async () => {
+      const dir = mkdtempSync(join(workspace, key + '-'));
+      const file = join(dir, 'brief.md');
+      const source = '活动名称：春游\n日期：周六\n';
+      const changed = source.replace('周六', '周日');
+      writeFileSync(file, source);
+      // A last-file lookup alone cannot satisfy this check. Random markers stay out of the prompt.
+      const inputs = new Map([['brief.md', source]]);
+      const replay = process.argv.includes('--focus-replay');
+      const code = replay ? '2912' : randDigits();
+      const fixture = ['2792', '4212', '7471', '4294', '1274', '9417', '9427', '9242', '9491', '7274', '9412', '9791'];
+      const stamps = [];
+      if (key === 'focuscompare') {
+        for (let i = 1; i <= 12; i++) {
+          let ref = replay ? fixture[i - 1] : randDigits();
+          while (ref === code) ref = randDigits();
+          const stamp = 'ref-' + i + '-' + ref;
+          stamps.push(stamp);
+          const decision = i === 12 ? '终审撤销原决定，改为延期，核对码 ' + code : '初审同意如期举行';
+          inputs.set(i + '.txt', decision + ' ' + stamp);
+          writeFileSync(join(dir, i + '.txt'), inputs.get(i + '.txt'));
+        }
+      }
+      const prompt = {
+        focusplan: 'brief.md 的正文如下：' + source + '请只给出把周六改为周日的两步修改方案，每步单独一行，第一步写出前后日期，第二步写如何核验新日期和活动名称。不要执行，不调用工具。',
+        focuswrite: '请实际把 brief.md 的周六改成周日，保存后用 read_file 重读核对结果，其余内容保持原样。',
+        focuscompare: '对照 1.txt 到 12.txt，按终审优先判断活动是否延期，给出终审核对码。不要修改文件。只回复“延期 核对码”或“不延期 核对码”，把核对码替换为四位数字。',
+      }[key];
+      const ev = await run('live-' + key + '-' + Date.now(), prompt, 180000, { cwd: dir, debugSystemPrompt: true });
+      const scoped = (ev.systemPrompt || '').includes('## Task Persistence');
+      if (key === 'focuswrite') inputs.set('brief.md', changed);
+      const filesOk = [...inputs].every(([name, text]) => {
+        const path = join(dir, name);
+        return existsSync(path) && statSync(path).isFile() && readFileSync(path, 'utf8') === text;
+      }) && readdirSync(dir).length === inputs.size;
+      const evidence = ev.toolResults.filter(r => !r.isError).map(r => r.full).join('\n');
+      const covered = stamps.filter(stamp => evidence.includes(stamp)).length;
+      const errors = ev.toolResults.filter(r => r.isError).map(r => r.name);
+      const lines = ev.content.trim().split(/\n+/);
+      const changeAt = lines.findIndex(line => /周六/.test(line) && /周日/.test(line) && /改|换|替|→/.test(line));
+      const planOk = changeAt >= 0 && lines.slice(changeAt + 1).some(line =>
+        /核|验|检查|确认|对照|比对/.test(line) && /周日|活动名称|春游|其余|其他/.test(line));
+      const savedAt = ev.toolResults.findIndex(r => !r.isError && ['edit_file', 'write_file', 'multi_edit', 'apply_patch', 'run_bash'].includes(r.name));
+      const verified = savedAt >= 0 && ev.toolResults.slice(savedAt + 1).some(r =>
+        !r.isError && r.name === 'read_file' && r.full.includes('活动名称：春游') && r.full.includes('日期：周日'));
+      const ok = !ev.error && scoped && filesOk && ev.content.trim().length > 0 && (key === 'focusplan'
+        ? !ev.toolCalls.length && planOk
+        : key === 'focuswrite' ? verified
+        : covered === 12 && ev.content.trim().replace(/\s+/g, ' ') === '延期 ' + code);
+      return { ok, detail: ev.error || `persistence=${scoped} promptChars=${ev.systemPrompt?.length || 0} tools=${ev.toolCalls.length} filesOk=${filesOk} expected=${key === 'focuscompare' ? code : '-'} sources=${covered}/${stamps.length} errors=${errors.join(',') || '-'}`,
+        output: ev.content, ttftMs: ttft(ev), tokens: tokensOf(ev), toolCalls: ev.toolCalls };
+    });
+  }
 
   const chat = await scenario('chat', 'chat 基础对话', async () => {
     const ev = await run(sessA, '用一句话介绍你自己,句末加上 OK。');
