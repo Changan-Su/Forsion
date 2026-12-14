@@ -28,11 +28,13 @@ async function main() {
   fs.writeFileSync(path.join(home, 'probe.mjs'), `
 import { app, screen } from 'electron';
 import { writeFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 app.setAppPath(${JSON.stringify(ROOT)});
 globalThis.__startupProbe = { events: [] };
 app.on('browser-window-created', (_event, win) => {
   if (globalThis.__startupProbe.observed) return;
   globalThis.__startupProbe.observed = true;
+  globalThis.__startupProbe.windowId = win.id;
   if (process.env.STARTUP_CPU_RATE) {
     win.webContents.debugger.attach('1.3');
     globalThis.__startupProbe.cpuRate = Number(process.env.STARTUP_CPU_RATE);
@@ -43,10 +45,19 @@ app.on('browser-window-created', (_event, win) => {
     if (!display) throw new Error('Requested native display is unavailable');
     win.setBounds({ x: display.workArea.x + 80, y: display.workArea.y + 80, width: 1200, height: 820 });
   }
-  // Keep the HTML splash visible for font/scene capture, then let the actual application paint and exit it.
+  // A pending top-level module also blocks DOMContentLoaded. On Windows software compositing this
+  // prevents ready-to-show, so holding its request deadlocks the very first frame we need to inspect.
+  // Complete it with a tiny module instead; release dynamically imports the real, unmodified entry.
+  // The natural cold-start trace separately covers application parse/execute load without this hold.
+  const heldEntry = ${JSON.stringify(path.join(home, 'held-entry.mjs'))};
   win.webContents.session.webRequest.onBeforeRequest({ urls: ['file://*/*'] }, (details, cb) => {
-    if (!details.url.includes('/assets/index-') || !details.url.endsWith('.js')) { cb({}); return; }
-    globalThis.__releaseStartupEntry = () => { globalThis.__releaseStartupEntry = null; cb({}); };
+    const url = new URL(details.url);
+    if (!url.pathname.includes('/assets/index-') || !url.pathname.endsWith('.js') || url.search ||
+        (globalThis.__startupProbe.entryUrl && globalThis.__startupProbe.entryUrl !== details.url)) { cb({}); return; }
+    globalThis.__startupProbe.entryUrl = details.url;
+    url.searchParams.set('startup-probe-released', '1');
+    writeFileSync(heldEntry, 'window.__startupProbeLoadEntry = () => import(' + JSON.stringify(url.href) + ');');
+    cb({ redirectURL: pathToFileURL(heldEntry).href });
   });
   globalThis.__startupProbe.events.push({ event: 'created', visible: win.isVisible() });
   let painted = false;
@@ -74,25 +85,38 @@ await import(${JSON.stringify(pathToFileURL(path.join(ROOT, 'out/main/main.js'))
   const results = []
   let checks = 0
   const check = (name, ok) => { assert.ok(ok, name); checks++; console.log(`PASS ${name}`) }
+  const releaseEntry = async (win) => {
+    await win.evaluate(async () => {
+      const splash = document.querySelector('#tangu-splash')
+      if (!splash || splash.classList.contains('out')) throw new Error('Splash exited before application release')
+      await window.__startupProbeLoadEntry()
+    })
+    await win.waitForFunction(() => !!document.querySelector('#root')?.firstChild)
+  }
+  // Start the exit deadline at release, including entry import and application mount.
+  const releaseAndCheckExit = (win) => Promise.all([
+    win.locator('#tangu-splash').waitFor({ state: 'detached', timeout: 15000 }),
+    releaseEntry(win),
+  ])
   const captureScene = async (win, label) => {
-    // Locator screenshots wait for document.fonts.ready, which also waits for the held module.
-    // Capture the compositor directly while the initial scene is still mounted.
+    // Capture the compositor directly while the initial scene is still mounted and the app is held.
     await win.waitForTimeout(1800)
     assert.ok(await win.locator('#tangu-splash .fts').count(), 'Capture must contain the startup scene')
-    const png = await app.evaluate(async ({ BrowserWindow }) => (await BrowserWindow.getAllWindows()[0].webContents.capturePage()).toPNG().toString('base64'))
+    assert.equal(await win.evaluate(() => !!document.querySelector('#root')?.firstChild), false, 'Capture must precede application mount')
+    const png = await app.evaluate(async ({ BrowserWindow }) => (await BrowserWindow.fromId(globalThis.__startupProbe.windowId).webContents.capturePage()).toPNG().toString('base64'))
     fs.writeFileSync(path.join(OUT, `${label}.png`), Buffer.from(png, 'base64'))
     const brandRect = await win.locator('.fts-brand').evaluate(node => {
       const r = node.getBoundingClientRect()
       return { x: Math.floor(r.x) - 8, y: Math.floor(r.y) - 8, width: Math.ceil(r.width) + 16, height: Math.ceil(r.height) + 16 }
     })
-    const brand = await app.evaluate(async ({ BrowserWindow }, rect) => (await BrowserWindow.getAllWindows()[0].webContents.capturePage(rect)).toPNG().toString('base64'), brandRect)
+    const brand = await app.evaluate(async ({ BrowserWindow }, rect) => (await BrowserWindow.fromId(globalThis.__startupProbe.windowId).webContents.capturePage(rect)).toPNG().toString('base64'), brandRect)
     fs.writeFileSync(path.join(OUT, `${label}-brand.png`), Buffer.from(brand, 'base64'))
   }
   try {
     let win = await launch('seed')
     await win.waitForSelector('#tangu-splash .fts')
-    await app.evaluate(() => globalThis.__releaseStartupEntry?.())
-    await win.waitForSelector('#root')
+    await win.waitForFunction(() => typeof window.__startupProbeLoadEntry === 'function')
+    await releaseEntry(win)
     await win.evaluate(() => {
       localStorage.setItem('forsion_default_space', 'tangu')
       localStorage.setItem('tangu_locale', 'zh')
@@ -105,6 +129,7 @@ await import(${JSON.stringify(pathToFileURL(path.join(ROOT, 'out/main/main.js'))
         const label = `${mode}-${scale}`
         win = await launch(label, scale)
         await win.waitForSelector('#tangu-splash .fts')
+        await win.waitForFunction(() => typeof window.__startupProbeLoadEntry === 'function')
         const scene = await win.evaluate(() => {
           const splash = document.querySelector('#tangu-splash'), scene = splash.querySelector('.fts')
           const parts = [...scene.querySelectorAll('.crane-part')], brand = scene.querySelector('.fts-brand')
@@ -120,6 +145,7 @@ await import(${JSON.stringify(pathToFileURL(path.join(ROOT, 'out/main/main.js'))
           if (native.pixel) break
           await win.waitForTimeout(50)
         }
+        console.log(`${label}: native startup ${JSON.stringify(native)}`)
         check(`${label}: hidden at creation, shown only after first paint`, native.events[0].visible === false && native.events.find((e) => e.event === 'show')?.painted)
         check(`${label}: first visible frame has the selected background`, native.pixel?.slice(0, 3).every((channel) => mode === 'dark' ? channel < 80 : channel > 150))
         check(`${label}: crane and calligraphy fit at requested DPI`, scene.mode === mode && Math.abs(scene.scale - scale) < .02 && scene.inView && !scene.classic && scene.parts === 5)
@@ -132,13 +158,12 @@ await import(${JSON.stringify(pathToFileURL(path.join(ROOT, 'out/main/main.js'))
         })
         await captureScene(win, label)
         const system = await app.evaluate(async ({ app, BrowserWindow, screen }) => {
-          const win = BrowserWindow.getAllWindows()[0];
+          const win = BrowserWindow.fromId(globalThis.__startupProbe.windowId);
           return { bounds: win.getBounds(), maximized: win.isMaximized(), displays: screen.getAllDisplays().map(d => ({ id: d.id, bounds: d.bounds, scale: d.scaleFactor })), gpu: await app.getGPUInfo('basic'), gpuFeatures: app.getGPUFeatureStatus() };
         })
         if (process.env.STARTUP_SYSTEM_REDUCED === '1') { console.log('NOTE native reduced motion', scene); check(`${label}: OS animation setting produces a complete still scene`, scene.reduce && scene.animations === 0) }
         results.push({ label, scene, native, system })
-        await app.evaluate(() => globalThis.__releaseStartupEntry?.())
-        await win.locator('#tangu-splash').waitFor({ state: 'detached', timeout: 15000 })
+        await releaseAndCheckExit(win)
         const frames = await win.evaluate(() => window.__startupFrames)
         const gaps = frames.slice(1).map((at, i) => at - frames[i]).sort((a, b) => a - b)
         results[results.length - 1].timing = gaps.length ? { frames: frames.length, fps: 1000 * gaps.length / (frames.at(-1) - frames[0]), p95: gaps[Math.floor(gaps.length * .95)], max: gaps.at(-1) } : null
@@ -149,6 +174,7 @@ await import(${JSON.stringify(pathToFileURL(path.join(ROOT, 'out/main/main.js'))
       if (process.env.STARTUP_SYSTEM_REDUCED !== '1') await win.emulateMedia({ reducedMotion: 'reduce' })
       await win.reload({ waitUntil: 'commit' })
       await win.waitForSelector('#tangu-splash .fts')
+      await win.waitForFunction(() => typeof window.__startupProbeLoadEntry === 'function')
       const reduced = await win.evaluate(() => {
         const scene = document.querySelector('#tangu-splash .fts')
         return { reduce: document.querySelector('#tangu-splash').hasAttribute('data-reduced-motion'), animations: scene.getAnimations({ subtree: true }).length,
@@ -156,8 +182,7 @@ await import(${JSON.stringify(pathToFileURL(path.join(ROOT, 'out/main/main.js'))
       })
       check(`${mode}: ${process.env.STARTUP_SYSTEM_REDUCED === '1' ? 'OS' : 'emulated'} reduced motion paints a complete still scene`, reduced.reduce && reduced.animations === 0 && reduced.complete)
       await captureScene(win, `${mode}-reduced`)
-      await app.evaluate(() => globalThis.__releaseStartupEntry?.())
-      await win.locator('#tangu-splash').waitFor({ state: 'detached', timeout: 15000 })
+      await releaseAndCheckExit(win)
       check(`${mode}: reduced-motion splash exits`, true)
       results.push({ label: `${mode}-reduced-media`, reduced })
     }
