@@ -25,16 +25,11 @@ export function miniFreeResizeEnvelope(start: Rect, edge: string, min: RectSize,
   if (contains(workArea, envelope) && contains(envelope, start)) return envelope
 }
 
-/** Reserve all eight grip envelopes before showing the Mini. */
-export function miniInitialResizeBacking(card: Rect, max: RectSize, workArea: Rect): Rect | undefined {
-  if (!contains(workArea, card)) return
-  const right = card.x + card.width
-  const bottom = card.y + card.height
-  const x = Math.max(workArea.x, right - max.width)
-  const y = Math.max(workArea.y, bottom - max.height)
-  return { x, y,
-    width: Math.min(workArea.x + workArea.width, card.x + max.width) - x,
-    height: Math.min(workArea.y + workArea.height, card.y + max.height) - y }
+/** An earlier resize can move the anchor of the next grip. Keep every
+ * on-display sequence inside the same native viewport, including a reversal
+ * from one edge to its opposite. The native region still follows the card. */
+export function miniInitialResizeBacking(card: Rect, workArea: Rect): Rect | undefined {
+  if (contains(workArea, card)) return { ...workArea }
 }
 
 // A fractional-DPI HWND can round its content rect out by one DIP. All

@@ -3123,7 +3123,7 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
   const pinned = restored?.pinned ?? (opts?.pin !== false)
   const card = { x: pos.x, y: pos.y, width, height }
   const display = process.platform === 'win32' ? screen.getDisplayMatching(card) : undefined
-  const initialBacking = display && miniInitialResizeBacking(card, MINI_MAX, display.workArea)
+  const initialBacking = display && miniInitialResizeBacking(card, display.workArea)
   const win = new BrowserWindow({
     width, height,
     x: pos.x,

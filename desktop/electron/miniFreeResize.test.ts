@@ -20,7 +20,7 @@ function resizeFixture() {
 describe('Windows Mini free resize surface', () => {
   it('prepares all eight grip envelopes before showing and retains the painted viewport on release', () => {
     const { surface } = resizeFixture()
-    const backing = miniInitialResizeBacking(start, max, area)!
+    const backing = miniInitialResizeBacking(start, area)!
     const cover = vi.fn()
     const resize = createMiniFreeResize({ ...surface, cover, readBacking: () => backing })
     expect(resize.reserveBeforeShow(start, backing, 0)).toBe(true)
@@ -72,6 +72,36 @@ describe('Windows Mini free resize surface', () => {
     }
     expect(miniFreeResizeEnvelope({ ...start, x: -500 }, 'nw', min, max, area)).toBeUndefined()
     expect(miniFreeResizeEnvelope({ ...start, width: 650 }, 'w', min, max, area)).toBeUndefined()
+  })
+
+  it('keeps both grip directions on the original viewport after narrowing the opposite edge', () => {
+    const { surface } = resizeFixture()
+    const original = { x: 536, y: 77, width: 420, height: 444 }
+    const workArea = { x: 0, y: 0, width: 1024, height: 728 }
+    const backing = miniInitialResizeBacking(original, workArea)!
+    const cover = vi.fn()
+    const resize = createMiniFreeResize({ ...surface, cover, readBacking: () => backing })
+    expect(resize.reserveBeforeShow(original, backing, 16)).toBe(true)
+
+    const east = miniFreeResizeEnvelope(original, 'e', min, max, workArea)!
+    const narrow = resizeFromEdge(original, 'e', -100, 0, min, max, workArea)
+    resize.start(original, east, 16, 'e')
+    expect(resize.request(narrow)).toBe(true)
+    expect(resize.release()).toBe(true)
+    resize.painted(surface.send.mock.lastCall![0].id)
+
+    const west = miniFreeResizeEnvelope(narrow, 'w', min, max, workArea)!
+    const wide = resizeFromEdge(narrow, 'w', -260, 0, min, max, workArea)
+    resize.start(narrow, west, 16, 'w')
+    expect(resize.request(wide)).toBe(true)
+    expect(resize.release()).toBe(true)
+    resize.painted(surface.send.mock.lastCall![0].id)
+
+    expect(wide.x).toBeLessThan(original.x + original.width - max.width)
+    expect(wide.x + wide.width).toBe(narrow.x + narrow.width)
+    expect(surface.setBounds).toHaveBeenCalledExactlyOnceWith(backing)
+    expect(cover).not.toHaveBeenCalled()
+    expect(resize.bounds()).toEqual(wide)
   })
 
   it('keeps the native backing fixed, clips only acknowledged layouts, and restores the final rect on release', () => {
