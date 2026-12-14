@@ -1230,7 +1230,7 @@ function docExample(heading) {
   const doc = fs.readFileSync(ADDON_DOC, 'utf8')
   const at = doc.indexOf(heading)
   if (at < 0) throw new Error(`references/addons.md 里没有「${heading}」`)
-  const m = /```js\n([\s\S]*?)\n```/.exec(doc.slice(at))
+  const m = /```js\r?\n([\s\S]*?)\r?\n```/.exec(doc.slice(at))
   const id = m && /"id": "([a-z0-9-]+)"/.exec(m[1])
   if (!m || !id) throw new Error(`「${heading}」下面没有带 manifest 注释的 js 代码块`)
   return { id: id[1], code: m[1] }
