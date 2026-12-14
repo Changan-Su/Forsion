@@ -7,15 +7,60 @@ import { pageStateFromText } from '../amadeus/plugins/dashboardPage'
 
 export const museFile = 'Muse.dashboard.md'
 const brief = { kind: 'view', id: 'brief', type: 'muse-brief', w: 12, h: 10 } as const
-export function homeTemplate(template: 'today' | 'muse' | 'personal', pageId?: string) {
-  const cards: DashboardRecipe['cards'] = template === 'muse' ? [brief] : [
-    ...(template === 'personal' ? [brief] : []),
-    { kind: 'view', id: 'tasks', type: 'todo-list', w: 6, h: 6 },
-    { kind: 'view', id: 'calendar', type: 'calendar', w: 6, h: 6 },
-  ]
+export type HomeTemplate = 'today' | 'clock' | 'project' | 'muse'
+type Options = { calendar?: boolean; muse?: boolean; project?: string; dbPath?: string; vaultTag?: string }
+
+function workspaceCards(template: Exclude<HomeTemplate, 'muse'>, options: Options): DashboardRecipe['cards'] {
+  const { calendar = true, muse = true, dbPath, project } = options
+  const cards: DashboardRecipe['cards'] = []
+  const add = (id: string, w: number, h: number, params?: Record<string, string>) =>
+    cards.push({ kind: 'view', id, type: 'home-' + id, w, h, params })
+  if (template === 'clock') {
+    add('clock', 12, 4)
+    const width = calendar && muse ? 4 : 6
+    if (calendar) {
+      add('tasks', width, 3)
+      add('week', width, 3)
+    } else add('resume', muse ? 6 : 12, 3)
+    if (muse) add('brief', width, 3)
+  } else if (template === 'project') {
+    if (!dbPath || !/^[^\r\n]+\.db$/i.test(dbPath)) throw Error('Missing project database')
+    add('welcome', 12, 2, { project: project || dbPath.slice(0, -3) })
+    add('resume', calendar ? 7 : 12, 3)
+    if (calendar) add('tasks', 5, 3)
+    cards.push({ kind: 'view', id: 'progress', type: 'amadeus-db', w: muse ? 7 : 12, h: 4, params: { dbPath } })
+    if (muse) add('brief', 5, 4)
+  } else {
+    add('welcome', 12, 2)
+    add('resume', calendar || muse ? 6 : 12, 2)
+    if (calendar) {
+      add('week', 6, 2)
+      add('tasks', muse ? 6 : 12, 2)
+    }
+    if (muse) add('brief', 6, 2)
+  }
+  add('recent', 12, 2)
+  return cards
+}
+
+// Human home files are shared across vaults. Do not expose the local absolute path in a portable file.
+export async function projectVaultTag(scope: string): Promise<string> {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(scope))
+  return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
+export async function matchesProjectVault(extra: string, scope: string): Promise<boolean> {
+  const tag = /^home_project_vault:(.*)$/m.exec(extra)
+  return !tag || tag[1].trim() === await projectVaultTag(scope)
+}
+
+export function homeTemplate(template: HomeTemplate, pageId?: string, options: Options = {}) {
+  const cards: DashboardRecipe['cards'] = template === 'muse' ? [brief] : workspaceCards(template, options)
   const file = compileDashboardRecipe({ cards }, { pageId })
   if (!file.ok) throw Error(file.error)
-  return file.text
+  if (template !== 'project') return file.text
+  if (!options.vaultTag || !/^[0-9a-f]{64}$/.test(options.vaultTag)) throw Error('Missing project vault')
+  return file.text.replace(/^dashboard3:/m, 'home_project_vault: ' + options.vaultTag + '\ndashboard3:')
 }
 
 // Only accept the native grid format we can round-trip without discarding bytes.

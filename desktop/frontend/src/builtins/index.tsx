@@ -24,6 +24,7 @@ import { useApp } from '../stores/appStore'
 import { useUnitRemote } from '../components/UnitSwitcher'
 import { unitWindowId, windowKind } from '../windowKind'
 import { PluginLogo } from '../components/PluginLogo'
+import { cardTypes } from './homeCardTypes'
 import { calendarAvailable, installCalendarSpace, installCalendarViews, removeCalendarSpace } from './calendar'
 import { museAvailable, installMuseSpace, installMuseViews, removeMuseSpace } from './muse'
 
@@ -131,7 +132,7 @@ export const BUILTINS: BuiltinDef[] = [
   },
   {
     id: 'home', icon: House,
-    types: ['homepage'],
+    types: ['homepage', ...cardTypes('home')],
     name: () => tr('space.home'),
     description: () => tr('home.builtinDesc'),
     available: homepageAvailable,
@@ -141,7 +142,7 @@ export const BUILTINS: BuiltinDef[] = [
   },
   {
     id: 'calendar', icon: CalendarDays,
-    types: ['calendar', 'todo-list', 'calendar-config', 'calendar-side'],
+    types: ['calendar', 'todo-list', 'calendar-config', 'calendar-side', ...cardTypes('calendar')],
     name: () => tr('space.calendar'),
     description: () => tr('calendar.builtinDesc'),
     available: calendarAvailable,
@@ -161,7 +162,7 @@ export const BUILTINS: BuiltinDef[] = [
   },
   {
     id: 'muse', icon: Sparkles,
-    types: ['muse-library', 'muse-files', 'muse-panel'],
+    types: ['muse-library', 'muse-files', 'muse-panel', 'muse-brief', ...cardTypes('muse')],
     name: () => tr('space.muse'),
     description: () => tr('muse.builtinDesc'),
     available: museAvailable,

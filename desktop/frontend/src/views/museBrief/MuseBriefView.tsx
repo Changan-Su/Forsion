@@ -103,14 +103,14 @@ const greetingKey = (h = new Date().getHours()): string =>
 const baseName = (p: string): string => (p.split('/').pop() || p).replace(/\.md$/i, '')
 const dirName = (p: string): string => (p.includes('/') ? p.split('/').slice(0, -1).join('/') : 'Library')
 
-function openLibraryFile(root: string | undefined, rel: string): void {
+export function openLibraryFile(root: string | undefined, rel: string): void {
   if (!root) return
   useWorkspace.getState().openView('wsfile', { path: `${root}/${rel}`, name: rel.split('/').pop() || rel }, 'main', { newTab: true })
 }
 const openMuseSettings = (): void => useApp.getState().openSettings('agents/ag-special/muse')
 
 /** 那句话:把 [[Library 路径]] 画成链接,点了在主区新标签打开。 */
-function HeroText({ text, root }: { text: string; root?: string }): React.JSX.Element {
+export function HeroText({ text, root }: { text: string; root?: string }): React.JSX.Element {
   const parts: React.ReactNode[] = []
   const re = /\[\[([^\]|#]+)(?:\|([^\]]+))?\]\]/g
   let at = 0

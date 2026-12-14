@@ -18,6 +18,7 @@
  * 视图走 lazyRetry:本模块被 builtins/index 静态引,而 index 要能在 node 单测里导入
  * (HomepageView 里的 useApp / engine store 在 node 里活不下来)。
  */
+import { installHomeCards } from './homeCards'
 import { Suspense, useState } from 'react'
 import { House } from 'lucide-react'
 import {
@@ -156,6 +157,7 @@ export const homepageAvailable = (): boolean => PRODUCT.spaces.includes('home')
 
 /** 视图注册(启动 + 运行时开启共用)。 */
 export function installHomepageViews(): void {
+  installHomeCards('home')
   registerView({
     type: 'homepage',
     kind: 'page',

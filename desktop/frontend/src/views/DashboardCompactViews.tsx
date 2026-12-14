@@ -48,21 +48,21 @@ registerMessages({
 const limitFor = (size: DashboardCardSize, compact = 4): number =>
   size === 'full' ? compact + 4 : size === 'lg' ? compact + 2 : compact
 
-export function TodoDashboardCard({ size }: { size: DashboardCardSize }) {
-  const { t } = useI18n()
+export function usePendingTasks(midnight: number) {
+  const { locale } = useI18n()
   const members = useCalendarMembers()
   const marks = useMdMarks()
-  const today = useMemo(() => startOfDay(new Date()), [])
+  const today = useMemo(() => new Date(midnight), [midnight])
   // 摘要卡不认时间窗偏好(todoPrefs 已随待办视图重构下线):列出全部未完成,按到期排序。
-  const rows = useMemo(() => {
-    const out: Array<{ key: string; name: string; md?: true; complete: () => void; due: ReturnType<typeof todoDueMeta> }> = []
+  return useMemo(() => {
+    const out: Array<{ key: string; name: string; md?: true; readonly?: boolean; complete: () => void; due: ReturnType<typeof todoDueMeta> }> = []
     for (const member of members) {
       if (!member.checkboxCol) continue
       const checkCol = member.checkboxCol
       for (const row of todoRowsOf(member)) {
         if (row.cells[checkCol] === true) continue
         const raw = typeof row.cells[member.dateCol] === 'string' ? String(row.cells[member.dateCol]) : ''
-        out.push({ key: `db:${member.db.path}:${row.rowId}`, name: row.name, ...(todoTitleCol(member.db.columns, checkCol) ? { md: true as const } : {}), complete: () => setAggCell(member.db, row.rowId, checkCol, true), due: todoDueMeta(raw, today) })
+        out.push({ key: `db:${member.db.path}:${row.rowId}`, name: row.name, readonly: member.db.readonly, ...(todoTitleCol(member.db.columns, checkCol) ? { md: true as const } : {}), complete: () => setAggCell(member.db, row.rowId, checkCol, true), due: todoDueMeta(raw, today) })
       }
     }
     for (const mark of marks) if (mark.isTask && !mark.checked) {
@@ -72,7 +72,12 @@ export function TodoDashboardCard({ size }: { size: DashboardCardSize }) {
     }
     const plain = (r: { name: string; md?: true }): string => (r.md ? inlineMarkdownToPlain(r.name) : r.name)
     return out.sort((a, b) => a.due.sortTime - b.due.sortTime || plain(a).localeCompare(plain(b), 'zh'))
-  }, [members, marks, today])
+  }, [members, marks, today, locale])
+}
+
+export function TodoDashboardCard({ size }: { size: DashboardCardSize }) {
+  const { t } = useI18n()
+  const rows = usePendingTasks(startOfDay(new Date()).getTime())
   const undone = rows.length
   const shown = rows.slice(0, limitFor(size, 4))
   return (
@@ -94,7 +99,7 @@ export interface AgendaItem { key: string; title: string; start: Date; end: numb
 
 /** 未来 31 天(含正在进行的)日程,按开始时间排。主页的日历近况卡也读它 —— 那边不开 Agent 日程轮询、只用已经拉到的,
  *  所以 useAgentSchedulePolling 留在下面的卡片里,不放进这里。 */
-export function useAgendaItems(): AgendaItem[] {
+export function useAgendaItems(weekStartMs?: number): AgendaItem[] {
   const vault = usePageStore((s) => s.vaultRoot) ?? ''
   const members = useCalendarMembers()
   const agent = useAgentCalDbs()
@@ -110,24 +115,28 @@ export function useAgendaItems(): AgendaItem[] {
         .map((db) => ({ db, dateCol: firstDateCol(db)?.id ?? '' }))
         .filter((source) => source.dateCol),
     ]
-    const now = Date.now()
+    const now = weekStartMs ?? Date.now()
     const end = now + 31 * 86400_000
     const out: AgendaItem[] = []
+    // Only the weekly planner splits calendar events and tasks into separate cards.
+    const taskSources = new Set(members.filter(m => m.checkboxCol).map(m => m.db.path))
     sources.forEach(({ db, dateCol, md }: { db: (typeof sources)[number]['db']; dateCol: string; md?: boolean }, index) => {
+      if (weekStartMs !== undefined && taskSources.has(db.path)) return
       if (isHidden(vault, byVault, db.path)) return
       for (const row of db.rows) {
         const raw = typeof row.cells[dateCol] === 'string' ? String(row.cells[dateCol]) : ''
         const parsed = parseCalDate(raw)
         if (!parsed) continue
         const start = toLocalDate(parsed.start)
-        const eventEnd = parsed.end ? toLocalDate(parsed.end).getTime() : start.getTime() + 86400_000
+        const eventEnd = parsed.end ? toLocalDate(parsed.end).getTime()
+          : start.getTime() + (weekStartMs === undefined ? 86400_000 : 0)
         if (eventEnd < now || start.getTime() > end) continue
         // title 留空串,占位文案在渲染期用 t() 补 —— 写进 memo 会被 deps 冻住,切语言不跟。
         out.push({ key: `${db.path}:${row.rowId}`, title: row.name, start, end: eventEnd, allDay: parsed.allDay, source: db.name, color: colorForDb(vault, byVault, db.path, index), ...(md ? { md: true as const } : {}) })
       }
     })
     return out.sort((a, b) => a.start.getTime() - b.start.getTime())
-  }, [members, agent, other, ics, md, vault, byVault])
+  }, [members, agent, other, ics, md, vault, byVault, weekStartMs])
 }
 
 export function CalendarDashboardCard({ size }: { size: DashboardCardSize }) {

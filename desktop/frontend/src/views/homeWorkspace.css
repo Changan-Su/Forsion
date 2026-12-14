@@ -20,3 +20,12 @@
 .home-workspace [role=alert] { padding: 8px; color: var(--warning); }
 .home-workspace .home-recovery { position: relative; z-index: var(--z-view-float); background: var(--surface-float, var(--bg-card)); backdrop-filter: var(--surface-blur, none); overflow-wrap: anywhere; }
 .home-recovery a, .home-recovery button { margin-inline-start: 8px; }
+
+.home-workspace { container: home-workspace / inline-size; }
+@container home-workspace (width > 550px) {
+  .home-workspace:not(:has(.home-recovery)):has(.home-content .home-grid .amx-toolbar) > .home-switch {
+    position: absolute; inset: 0 auto auto 0; max-width: 55%; z-index: var(--z-view-float);
+  }
+  .home-switch button:first-child { overflow: hidden; white-space: nowrap; }
+  .home-switch button:last-child, .home-switch svg { flex: none; }
+}

@@ -1,3 +1,4 @@
+import { installHomeCards } from './homeCards'
 import { hasNativeFeature, amadeusAvailable } from '../features/runtime'
 /**
  * 内置插件「日历」= Calendar Space + 日历 / 待办清单 / 日历设置 三个视图。
@@ -109,6 +110,7 @@ export const calendarAvailable = (): boolean => hasNativeFeature('calendar') && 
 /** 三个视图的注册(启动 + 运行时开启共用)。 */
 export function installCalendarViews(): void {
   if (!calendarAvailable()) return
+  installHomeCards('calendar')
   // 空闲预热(U-40)。分块的 CSS 会随之提前注入整页:Astryx 重置已收进 @scope(theme/astryxReset.css),
   // 不再作用到日历以外 —— 以前是全局 `:where(*)`,预热会让别处样式跟着变(check:projectdetails 9c 错位 4px)。
   preloadWhenIdle(CalendarView, TodoListView, CalendarConfigView, CalendarSide)

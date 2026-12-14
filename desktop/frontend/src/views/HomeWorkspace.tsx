@@ -1,5 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { create } from 'zustand'
+import { useBuiltins } from '../builtins'
+import { vaultScopeKey } from '@amadeus/store/vaultKind'
+import { getView } from '@lcl/engine'
+import { ensureAmadeusReady } from '../amadeusPlugins'
 import { openDashboard } from '../amadeusNav'
 import { FolderOpen, House, Star, X } from 'lucide-react'
 import { registerMessages, useI18n } from '../i18n'
@@ -10,7 +14,7 @@ import { listHomeDashboards, readHomeDashboard, saveHomeDashboard, type HomeOwne
 import { disposePageStoreScope, pageStoreFor, usePageStore } from '@amadeus/store/pageStore'
 import { compile } from '@amadeus-shared/compiler/compile'
 import { Surface } from '@amadeus/plugins/dashboardSurface'
-import { decodeHome, homeTemplate, museFile } from './homeFile'
+import { decodeHome, homeTemplate, matchesProjectVault, museFile, projectVaultTag, type HomeTemplate } from './homeFile'
 import './homeWorkspace.css'
 
 registerMessages({
@@ -26,8 +30,11 @@ registerMessages({
   'homeFiles.MyDashboards': { zh: '我的主页', en: 'My dashboards' },
   'homeFiles.NewDashboardName': { zh: '新主页名称', en: 'New dashboard name' },
   'homeFiles.Template': { zh: '模板', en: 'Template' },
-  'homeFiles.TodayTasksAndCalendar': { zh: '今日 · 待办与日历', en: 'Today · Tasks and calendar' },
-  'homeFiles.TodayWithMuseBriefing': { zh: '今日与 Muse 简报', en: 'Today with Muse briefing' },
+  'homeFiles.Today': { zh: '今日安排', en: 'Daily planner' },
+  'homeFiles.Clock': { zh: '时钟主页', en: 'Clock and shortcuts' },
+  'homeFiles.Project': { zh: '项目工作台', en: 'Project workspace' },
+  'homeFiles.OtherVault': { zh: '请切换到创建此项目主页时使用的智库。', en: 'Switch to the vault where you created this project home.' },
+  'homeFiles.Database': { zh: '选择项目多维表', en: 'Choose a project database' },
   'homeFiles.Create': { zh: '新建', en: 'Create' },
   'homeFiles.ImportCopy': { zh: '导入副本', en: 'Import copy' },
   'homeFiles.EnableBriefingDashboard': { zh: '启用简报主页', en: 'Enable briefing dashboard' },
@@ -49,6 +56,8 @@ function ObjectGrid({ owner, name, fallback }: { owner: HomeOwner; name: string;
   const { t } = useI18n()
   const [scope, show] = useState('')
   const [failed, fail] = useState(false)
+  const [wrongVault, mismatch] = useState(false)
+  const vault = usePageStore(vaultScopeKey)
   const path = 'plugin:forsion-home/' + owner + '/' + name
   const account = useApp(s => s.authInfo?.accountId)
   useLayoutEffect(() => {
@@ -56,11 +65,14 @@ function ObjectGrid({ owner, name, fallback }: { owner: HomeOwner; name: string;
     const id = 'plugin:forsion-home:' + ++instance
     let active = true
     let mounted = false
-    show(''); fail(false)
-    void readHomeDashboard(target, owner, name).then(file => {
+    show(''); fail(false); mismatch(false)
+    void readHomeDashboard(target, owner, name).then(async file => {
       if (!active) return
       if (!file) throw Error('Missing dashboard')
       const page = decodeHome(file.text, name, owner === 'muse')
+      const matches = await matchesProjectVault(page.manifest.fmExtra ?? '', vault)
+      if (!active) return
+      if (!matches) { mismatch(true); return }
       let expected = file.version
       const store = pageStoreFor(id, {
         sink: async (_, manifest, contents) => {
@@ -86,7 +98,8 @@ function ObjectGrid({ owner, name, fallback }: { owner: HomeOwner; name: string;
       active = false
       if (mounted) disposePageStoreScope(id)
     }
-  }, [name, owner, account, path])
+  }, [name, owner, account, path, vault])
+  if (wrongVault) return <p role="alert">{t('homeFiles.OtherVault')}</p>
   if (failed) return fallback ?? <p role="alert">{t('homeFiles.CannotOpenThisHome')}</p>
   if (!scope) return null
   return <div className="home-grid">
@@ -108,13 +121,18 @@ function readDefault(key: string): Destination | null {
 
 export function HomeWorkspace({ account, children }: { account: string; children: ReactNode }) {
   const vault = usePageStore(s => s.vaultRoot)
-  return <Workspace key={vault} pref={'forsion.home.default.' + JSON.stringify([account, vault])}>{children}</Workspace>
+  useEffect(() => { if (getView('amadeus-editor')) ensureAmadeusReady() }, [])
+  const identity = usePageStore(vaultScopeKey)
+  return <Workspace key={identity} pref={'forsion.home.default.' + JSON.stringify([account, vault])}>{children}</Workspace>
 }
 
 function Workspace({ children, pref }: { children: ReactNode; pref: string }) {
   const { t } = useI18n()
   const [saved, star] = useState(() => readDefault(pref))
-  const [current, visit] = useState(saved)
+  const [selected, visit] = useState(saved)
+  const muse = useBuiltins(s => s.enabled.muse) && museAvailable()
+  const current = !muse && selected?.owner === 'muse' ? null : selected
+  const identity = usePageStore(vaultScopeKey)
   const recoveries = useRecoveries()
   const [panel, open] = useState(false)
   const [names, list] = useState<string[] | null>(null)
@@ -123,9 +141,10 @@ function Workspace({ children, pref }: { children: ReactNode; pref: string }) {
   const [error, report] = useState(false)
   const [busy, wait] = useState(false)
   const [title, setTitle] = useState('')
-  const [template, choose] = useState<'today' | 'personal'>('today')
+  const [template, choose] = useState<Exclude<HomeTemplate, 'muse'>>('today')
+  const [dbPath, bind] = useState('')
+  const databases = panel ? files.filter(path => /\.db$/i.test(path)) : []
   const picker = useRef<HTMLInputElement>(null)
-  const muse = museAvailable()
   const account = useApp(s => s.authInfo?.accountId)
   const pinned = current?.owner === saved?.owner && current?.name === saved?.name
   const go = (dest: Destination | null) => { visit(dest); open(false) }
@@ -144,10 +163,14 @@ function Workspace({ children, pref }: { children: ReactNode; pref: string }) {
     wait(true); report(false)
     try {
       const target = homeTarget()
+      if (owner === 'human' && !imported && template === 'project' && !databases.includes(dbPath)) throw Error('Project database unavailable')
       if (imported && imported.size > 1024 * 1024) throw Error('Too large')
-      const text = imported ? new TextDecoder('utf-8', { fatal: true }).decode(await imported.arrayBuffer()) : homeTemplate(owner === 'muse' ? 'muse' : template)
+      const text = imported ? new TextDecoder('utf-8', { fatal: true }).decode(await imported.arrayBuffer()) : homeTemplate(owner === 'muse' ? 'muse' : template, undefined, {
+        vaultTag: template === 'project' && owner === 'human' ? await projectVaultTag(identity) : undefined,
+        calendar: !!getView('home-tasks'), muse: muse && !!getView('home-brief'), project: title.trim(), dbPath,
+      })
       decodeHome(text, name, owner === 'muse')
-      if (account !== useApp.getState().authInfo?.accountId) throw Error('Account changed')
+      if (account !== useApp.getState().authInfo?.accountId || identity !== vaultScopeKey(usePageStore.getState())) throw Error('Workspace changed')
       await saveHomeDashboard(target, owner, name, text, null)
       setTitle('')
       go({ owner, name })
@@ -173,10 +196,15 @@ function Workspace({ children, pref }: { children: ReactNode; pref: string }) {
         {names?.map(name => <button key={name} onClick={() => go({ owner: 'human', name })}>{name.replace(/\.dashboard\.md$/i, '')}</button>)}
         <form onSubmit={e => { e.preventDefault(); void create('human') }}>
           <input required maxLength={64} placeholder={t('homeFiles.NewDashboardName')} value={title} onChange={e => setTitle(e.target.value)}/>
-          <select aria-label={t('homeFiles.Template')} value={template} onChange={e => choose(e.target.value === 'personal' ? 'personal' : 'today')}>
-            <option value="today">{t('homeFiles.TodayTasksAndCalendar')}</option>
-            {muse && <option value="personal">{t('homeFiles.TodayWithMuseBriefing')}</option>}
+          <select aria-label={t('homeFiles.Template')} value={template} onChange={e => choose(e.target.value as typeof template)}>
+            <option value="today">{t('homeFiles.Today')}</option>
+            <option value="clock">{t('homeFiles.Clock')}</option>
+            {databases.length > 0 && getView('amadeus-db') && <option value="project">{t('homeFiles.Project')}</option>}
           </select>
+          {template === 'project' && <select required aria-label={t('homeFiles.Database')} value={dbPath} onChange={e => bind(e.target.value)}>
+            <option value="">{t('homeFiles.Database')}</option>
+            {databases.map(path => <option key={path} value={path}>{path}</option>)}
+          </select>}
           <div><button type="submit" disabled={!names || busy}>{t('homeFiles.Create')}</button>
             <button type="button" disabled={!names || busy} onClick={() => picker.current?.click()}>{t('homeFiles.ImportCopy')}</button></div>
           <input ref={picker} type="file" hidden accept=".md" onChange={e => {
