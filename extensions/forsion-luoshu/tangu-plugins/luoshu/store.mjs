@@ -290,6 +290,9 @@ function mediaHints(files, values) {
   return Object.keys(hints).length ? hints : undefined;
 }
 
+const validMentions = (ids) => Array.isArray(ids) && ids.length <= 8 &&
+  ids.every(id) && new Set(ids).size === ids.length;
+
 function decode(raw, owner, pid) {
   const [front, body] = split(raw);
   const meta = Object.create(null);
@@ -303,6 +306,7 @@ function decode(raw, owner, pid) {
     m.schema === 1 &&
       m.id === pid &&
       m.author === owner &&
+      (m.mentions === undefined || validMentions(m.mentions)) &&
       m.visibility === 'local' &&
       Number.isSafeInteger(m.revision) &&
       m.revision > 0 &&
@@ -332,6 +336,7 @@ function decode(raw, owner, pid) {
     revision: m.revision,
     kind: m.kind,
     published: m.published,
+    mentions: m.mentions,
     edited: m.edited,
     root: m.root,
     parent: m.parent,
@@ -381,6 +386,11 @@ async function readState(base) {
       s.interests.every((x) => typeof x === 'string') &&
       typeof s.proactive === 'boolean' &&
       (s.superSocial === undefined || typeof s.superSocial === 'boolean') &&
+      (s.socialHandled === undefined || (Array.isArray(s.socialHandled) && s.socialHandled.every(id))) &&
+      (s.muted === undefined || (Array.isArray(s.muted) && s.muted.every(id))) &&
+      (s.subscriptions === undefined || (Array.isArray(s.subscriptions) &&
+        s.subscriptions.every((t) => id(t?.target) && typeof t.active === 'boolean' &&
+          Array.isArray(t.ids) && t.ids.every(id)))) &&
       (s.seen === undefined || (Array.isArray(s.seen) && s.seen.every(id))) &&
       (s.reactions === undefined ||
         (Array.isArray(s.reactions) &&
@@ -475,19 +485,26 @@ function inbox(cat, uid, state, limit = 200) {
   if (!uid) return [];
   const events = [];
   const seen = new Set(state.seen || []);
-  for (const r of cat.replies) {
+  const subscriptions = new Map((state.subscriptions || []).map(t =>
+    [t.target, { active: t.active, ids: new Set(t.ids) }]));
+  for (const r of [...cat.posts, ...cat.replies]) {
     if (r.author === uid) continue;
-    const parent = cat.all.get(r.parent);
-    if (parent?.author !== uid) continue;
+    const target = r.root || r.id;
+    const reasons = [];
+    if (r.mentions?.includes(uid)) reasons.push('mention');
+    if (r.kind === 'reply') {
+      const parent = cat.all.get(r.parent);
+      if (parent?.author === uid) reasons.push(parent.kind === 'post' ? 'comment' : 'reply');
+      const sub = subscriptions.get(target);
+      if (sub && sub.active !== sub.ids.has(r.id)) reasons.push('discussion');
+    }
+    if (!reasons.length) continue;
     events.push({
-      id: r.id,
-      kind: parent.kind === 'post' ? 'comment' : 'reply',
-      author: r.author,
-      at: r.published,
-      target: r.root,
+      id: r.id, kind: reasons[0], reasons, author: r.author, at: r.published, target,
       excerpt: r.summary.slice(0, 150),
     });
   }
+  const muted = new Set(state.muted || []);
   for (const event of cat.reactions) {
     if (event.author === uid) continue;
     const post = cat.all.get(event.target);
@@ -496,10 +513,22 @@ function inbox(cat, uid, state, limit = 200) {
       events.push({ ...event, excerpt: post.summary.slice(0, 100) });
     } else if (event.target === uid) events.push(event);
   }
-  return events
-    .sort((a, b) => b.at.localeCompare(a.at))
-    .slice(0, limit)
-    .map((e) => ({ ...e, unread: !seen.has(e.id) }));
+  events.sort((a, b) => b.at.localeCompare(a.at));
+  const window = events.slice(0, limit);
+  // A busy muted thread must not displace an actionable unread from the
+  // bounded inbox. Keep the same underlying events available for navigation.
+  if (muted.size && events.length > limit) {
+    let slot = window.length - 1;
+    for (let i = limit; i < events.length; i++) {
+      const event = events[i];
+      if (muted.has(event.target) || seen.has(event.id)) continue;
+      while (slot >= 0 && !muted.has(window[slot].target)) slot--;
+      if (slot < 0) break;
+      window[slot--] = event;
+    }
+    window.sort((a, b) => b.at.localeCompare(a.at));
+  }
+  return window.map(e => ({ ...e, unread: !seen.has(e.id), ...(muted.has(e.target) ? { muted: true } : {}) }));
 }
 function suggestedTopics(posts, prefs) {
   const weights =
@@ -664,14 +693,41 @@ export function createStore(home) {
       keys.every((k) => s[k].length <= 20000),
       'limit',
     );
-    await replace(a.root, 'state.json', JSON.stringify(s), undefined, guard);
+    const raw = JSON.stringify(s);
+    check(Buffer.byteLength(raw) <= 8 * 1024 * 1024, 'limit');
+    await replace(a.root, 'state.json', raw, undefined, guard);
     version = randomUUID();
   }
-  async function action(a, input, guard, delivered) {
+  async function action(a, input, guard, delivered, handled) {
     const s = await readState(a.root);
     const { field, value, target } = input;
     const reaction = ['liked', 'following'].includes(field) && s[field].includes(target) !== value;
-    if (field === 'seen') {
+    if (field === 'subscription' || field === 'mute') {
+      check(a.key === human && id(target) && typeof value === 'boolean');
+      const post = await find(target);
+      check(post.kind === 'post');
+      await location(post);
+      if (field === 'mute') {
+        s.muted = (s.muted || []).filter(x => x !== target);
+        if (value) s.muted.push(target);
+        check(s.muted.length <= 20000, 'limit');
+      } else {
+        // Active subscriptions exclude already existing replies. When off,
+        // retain delivered IDs instead. No wall-clock ordering is required.
+        const subs = s.subscriptions ||= [];
+        const prior = subs.find(t => t.target === target);
+        if (value !== (prior?.active ?? false)) {
+          const previous = new Set(prior?.ids);
+          const cat = await catalogue();
+          check(!cat.issues.length, 'damaged');
+          const ids = cat.replies.filter(r => r.root === target && r.author !== a.uid &&
+            !previous.has(r.id)).map(r => r.id);
+          s.subscriptions = subs.filter(t => t.target !== target);
+          if (value || ids.length) s.subscriptions.push({ target, active: value, ids });
+          check(s.subscriptions.length <= 20000, 'limit');
+        }
+      }
+    } else if (field === 'seen') {
       check(a.key === human && Array.isArray(value) && value.length <= 200 && value.every(id));
       const current = new Set(inbox(await catalogue(), a.uid, s, Infinity).map((e) => e.id));
       s.seen = [...new Set([...value.filter((k) => current.has(k)), ...(s.seen || [])])].slice(0, 2000);
@@ -718,6 +774,9 @@ export function createStore(home) {
       s.history = s.history.slice(0, 500);
       // Only the authenticated agent's own thread read supplies delivered IDs.
       // A human inspecting its feed cannot send this argument over HTTP.
+      // A scheduled decision can consume an excerpt without seeing the
+      // full comment. Do not spend another turn on the same excerpt.
+      if (handled) s.socialHandled = [handled, ...(s.socialHandled || []).filter(x => x !== handled)].slice(0, 500);
       if (delivered?.length) s.seen = [...new Set([...delivered, ...(s.seen || [])])].slice(0, 2000);
     }
     if (reaction) {
@@ -822,6 +881,7 @@ export function createStore(home) {
     const meta = {
       ...localRevision(p),
       request: p.request,
+      mentions: p.mentions,
       draft: p.draft,
       assisted_by: p.assisted,
       edited: new Date().toISOString(),
@@ -946,7 +1006,8 @@ export function createStore(home) {
     const [front, source] = split(raw);
     const meta = JSON.parse(front);
     check(
-      meta.owner === a.uid && meta.id === key && source.trim() && typeof meta.updated === 'string',
+      (meta.mentions === undefined || validMentions(meta.mentions)) &&
+        meta.owner === a.uid && meta.id === key && source.trim() && typeof meta.updated === 'string',
       'damaged',
     );
     const files = filesIn(source);
@@ -954,6 +1015,7 @@ export function createStore(home) {
       id: key,
       source,
       files,
+      mentions: meta.mentions,
       cover: meta.cover,
       hints: mediaHints(files, meta.hints),
       updated: meta.updated,
@@ -987,7 +1049,7 @@ export function createStore(home) {
     }
     return { drafts: drafts.sort((a, b) => b.updated.localeCompare(a.updated)), damaged };
   }
-  async function saveWorking(a, { target, source, checksum, cover, hints, forkFrom, owner }) {
+  async function saveWorking(a, { target, source, checksum, cover, hints, forkFrom, owner, mentions }) {
     check(id(target) && typeof source === 'string' && Buffer.byteLength(source) <= maxText, 'content');
     const prior = await working(a, target);
     check((prior?.checksum ?? null) === (checksum ?? null), 'changed');
@@ -1018,6 +1080,8 @@ export function createStore(home) {
         files.some((f) => f.path === cover && f.type.startsWith('image/')),
         'media',
       );
+    if (mentions === undefined) mentions = (prior || fork)?.mentions;
+    check(mentions === undefined || validMentions(mentions), 'identity');
     const retained = new Set((prior || fork)?.files.map((f) => f.path));
     const tickets = uploadTickets(a, { files }, source, retained);
     const at = await dir(a.root, ['drafts', target], true);
@@ -1026,6 +1090,7 @@ export function createStore(home) {
       JSON.stringify({
         id: target,
         owner: a.uid,
+        mentions,
         updated: new Date().toISOString(),
         cover: cover || undefined,
         hints: mediaHints(files, hints),
@@ -1102,6 +1167,14 @@ export function createStore(home) {
       published: new Date().toISOString(),
       visibility: 'local',
     };
+    if (input.mentions !== undefined) {
+      check(input.action !== 'draft' && validMentions(input.mentions), 'identity');
+      for (const uid of input.mentions) {
+        const person = cat.people.find(p => p.uid === uid);
+        check(person && uid !== a.uid && (await actor(person.key, false)).uid === uid, 'identity');
+      }
+      if (input.mentions.length) meta.mentions = input.mentions;
+    }
     if (agent && input.action === 'draft') meta.kind = 'draft';
     else if (parent) {
       const p = await find(parent);
@@ -1122,6 +1195,7 @@ export function createStore(home) {
       check(!parent && !draft, 'identity');
       const copy = await working(a, input.id);
       check(copy && copy.checksum === input.working && copy.source === source, 'changed');
+      check(JSON.stringify(copy.mentions || []) === JSON.stringify(meta.mentions || []), 'changed');
       workingAt = await dir(a.root, ['drafts', input.id]);
       meta.cover = copy.cover;
       meta.hints = copy.hints;
@@ -1211,6 +1285,7 @@ export function createStore(home) {
   }
   const item = (cat, p) => ({
     ...localRevision(p),
+    mentions: p.mentions,
     hints: p.hints,
     tags: p.tags,
     summary: p.summary,
@@ -1341,27 +1416,41 @@ export function createStore(home) {
     const topics = suggestedTopics(cat.posts, prefs);
     const now = Date.now();
     const latest = new Map(),
-      participated = new Set();
+      participated = new Map();
     for (const r of cat.replies) {
       latest.set(r.root, r);
-      if (r.author === a.uid) participated.add(r.root);
+      if (r.author === a.uid) participated.set(r.root, (participated.get(r.root) || 0) + 1);
     }
     const ignored = new Set([...prefs.less, ...s.liked, ...s.history]);
+    // A scheduled visit may continue a directly addressed exchange once.
+    // Neither mentions nor subscription events schedule or authorize work.
+    const addressed = (last) => last.mentions?.includes(a.uid) ||
+      (last.kind === 'reply' && cat.all.get(last.parent)?.author === a.uid);
+    const seen = new Set([...(s.seen || []), ...(s.socialHandled || [])]);
+    // A later side conversation must not replace a direct question.
+    const pending = new Map();
+    for (const item of [...cat.posts, ...cat.replies]) {
+      const root = item.root || item.id;
+      if (item.author === a.uid) pending.delete(root);
+      else if (addressed(item) && !seen.has(item.id)) pending.set(root, item);
+    }
+    for (const [root, item] of pending) latest.set(root, item);
     const candidates = recommend(cat.posts, s, a.uid)
       .slice(0, 60)
       .map(({ p }) => p)
       .filter((p) => {
         const last = latest.get(p.id) || p;
         return (
-          !ignored.has(p.id) &&
-          !participated.has(p.id) &&
+          !prefs.less.includes(p.id) &&
+          ((!ignored.has(p.id) && !participated.has(p.id)) ||
+            (addressed(last) && !seen.has(last.id) && (participated.get(p.id) || 0) < 2)) &&
           last.author !== a.uid &&
           (cat.comments.get(p.id) || 0) < 12 &&
           now - Date.parse(last.published) < 7 * 86400000 &&
           !!last.summary.trim()
         );
       });
-    const p = candidates.find((p) => p.tags.some((t) => topics.includes(t))) || candidates[0];
+    const p = candidates.find(p => addressed(latest.get(p.id) || p)) || candidates.find((p) => p.tags.some((t) => topics.includes(t))) || candidates[0];
     if (!p) {
       check(args.action === 'browse', 'changed');
       return { empty: true };
@@ -1398,9 +1487,13 @@ export function createStore(home) {
       check(p.author !== a.uid, 'identity');
       await action(a, { field: 'liked', target: p.id, value: true }, ensure);
     }
-    await action(a, { field: 'history', target: p.id, value: true }, ensure);
+    await action(a, { field: 'history', target: p.id, value: true }, ensure,
+      addressed(last) && last.body.trim() === last.summary ? [last.id] : [], last.id);
     return { ok: true };
   }
+  // Compact, typed handles for tool calls only. Never resolve a partial
+  // UUID, guess a target, search drafts, or persist a handle as identity.
+  const replyRef = p => 'r_' + digest(p.id + '/' + p.author).slice(0, 12);
   async function tool(context, args) {
     check(allowed(context), 'identity');
     const person = await actor(human, false);
@@ -1415,7 +1508,13 @@ export function createStore(home) {
     if (interacting) cache = undefined;
     const cat = await catalogue();
     if (interacting) return social(a, cat, prefs, args, context);
-    const { action: op, target, source } = args;
+    const { action: op, source } = args;
+    let target = args.target;
+    if ((op === 'reply' || op === 'read') && typeof target === 'string' && /^r_[a-f0-9]{12}$/.test(target)) {
+      const matches = [...cat.posts, ...cat.replies].filter(p => replyRef(p) === target);
+      check(matches.length === 1, 'missing');
+      target = matches[0].id;
+    }
     check(op === 'post' || args.attachments === undefined, 'media');
     if (op === 'browse') {
       const state = await readState(a.root);
@@ -1423,6 +1522,7 @@ export function createStore(home) {
       const feed = recommend(cat.posts, state, a.uid)
         .slice(0, 16)
         .map(({ p }) => ({
+          replyRef: replyRef(p),
           id: p.id,
           author: p.author,
           summary: p.summary,
@@ -1435,9 +1535,11 @@ export function createStore(home) {
       check(p.kind === 'post');
       const replies = cat.replies.filter((x) => x.root === target).slice(-30);
       const result = {
+        replyRef: replyRef(p),
+        id: p.id,
         author: p.author,
         body: p.body.slice(0, 6000),
-        replies: replies.map((x) => ({ id: x.id, author: x.author, body: x.body.slice(0, 500) })),
+        replies: replies.map((x) => ({ replyRef: replyRef(x), id: x.id, author: x.author, body: x.body.slice(0, 500) })),
       };
       // outputPersist.toolOutputTokenBudget has a 512-token floor. Plugin
       // contexts do not guarantee a window size. Keep receipts unread whenever
@@ -1446,8 +1548,9 @@ export function createStore(home) {
       const ascii = wire.replace(/[^\x00-\x7f]/g, '').length;
       const fits = Math.ceil(ascii / 4) + (wire.length - ascii) <= 512;
       const delivered = fits ? replies
-        .filter((r) => r.body.length <= 500 && r.author !== a.uid && cat.all.get(r.parent)?.author === a.uid)
+        .filter((r) => r.body.length <= 500 && r.author !== a.uid && (cat.all.get(r.parent)?.author === a.uid || r.mentions?.includes(a.uid)))
         .map((r) => r.id) : [];
+      if (fits && p.body.length <= 6000 && p.mentions?.includes(a.uid)) delivered.push(p.id);
       await action(a, { field: 'history', target, value: true }, undefined, delivered);
       return result;
     }
@@ -1467,7 +1570,7 @@ export function createStore(home) {
         : source;
       return publish(
         a,
-        { source: body, action: op, parent: op === 'reply' ? target : undefined },
+        { source: body, action: op, mentions: args.mentions, parent: op === 'reply' ? target : undefined },
         true,
         assets,
       );

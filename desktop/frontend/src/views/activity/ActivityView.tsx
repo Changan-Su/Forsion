@@ -121,9 +121,9 @@ function ActivityList({ compact, close, onSelect, onReply }: { onReply?: (id: st
   const messages = filter === 'archive' ? inbox.archived : inbox.messages
   if (filter === 'all') for (const [key, items] of discussions(feed.events)) {
     if (query && !items.some(e => (feed.title(e) + ' ' + (e.excerpt ?? '')).toLowerCase().includes(query))) continue
-    const first = items[0]
+    const first = items.find(e => e.unread && e.kind === 'mention') ?? items[0]
     const unread = items.filter(e => e.unread).length
-    rows.push({ key, date: Date.parse(first.at), priority: unread ? 1 : 0, element:
+    rows.push({ key, date: Date.parse(first.at), priority: unread && !first.muted ? 1 : 0, element:
       <button className="act-item" data-feed="" data-unread={unread > 0 || undefined}
         aria-current={!compact && group === key || undefined}
         onClick={() => {
@@ -131,7 +131,7 @@ function ActivityList({ compact, close, onSelect, onReply }: { onReply?: (id: st
           else { useActivity.setState({ discussion: key }); onSelect?.() }
         }}>
         <BookOpen size={17}/><span><b>{feed.title(first)}</b><span>{first.excerpt || t('activity.social')}</span>
-          <small>{t('activity.social')}{items.length > 1 && ' · ' + t('activity.group', {total:items.length, unread})}</small>
+          <small>{t('activity.social')}{first.muted && ' · ' + t('activity.muted')}{items.length > 1 && ' · ' + t('activity.group', {total:items.length, unread})}</small>
         </span><time>{formatListTime(Date.parse(first.at))}</time>
       </button> })
   }
@@ -212,7 +212,7 @@ export function ActivityButton({ expanded }: { expanded: boolean }) {
   const statuses = useSoloStatus()
   const dm = useAttention(s => s.dm)
   const source = useFeed(s => s.source)
-  const humanUnread = useFeed(s => s.data?.recipients.find(r => r.key === 'human')?.events?.some(e => e.unread))
+  const humanUnread = useFeed(s => s.data?.recipients.find(r => r.key === 'human')?.events?.some(e => e.unread && !e.muted))
   useEffect(() => {
     if (!source) return
     const refresh = () => { if (!document.hidden) void refreshFeed() }

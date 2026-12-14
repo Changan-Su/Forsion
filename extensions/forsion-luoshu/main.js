@@ -120,6 +120,7 @@ function ago(iso) {
 }
 function problem(e) {
   const messages = {
+    identity: tr('提及对象已变化，请重新选择。', 'A recipient changed. Select them again.'),
     content: tr('请填写正文，帖子上限为 128 KB。', 'Enter content up to 128 KB.'),
     limit: tr(
       '超过容量或频率限制。每个附件最多 128 MB。',
@@ -138,7 +139,7 @@ function problem(e) {
 async function api(op, input = {}) {
   const data = await ctx.tangu.request('luoshu', '/feed', { method: 'POST', body: { op, ...input } });
   if (data.error) throw Error(data.error);
-  if (op === 'state' && input.field === 'seen') refreshActivity?.();
+  if (op === 'state' && ['seen', 'mute', 'subscription'].includes(input.field)) refreshActivity?.();
   return data;
 }
 function status() {
@@ -153,7 +154,7 @@ function status() {
       status();
     });
   const newMessages =
-    mine() && pendingUnread > (snapshot?.notifications || []).filter((n) => n.unread).length;
+    mine() && pendingUnread > (snapshot?.notifications || []).filter((n) => n.unread && !n.muted).length;
   if (waiting && !panel && newMessages)
     button(
       bar,
@@ -186,6 +187,7 @@ async function execute(task) {
     if (!snapshot) draw();
   } finally {
     busy = false;
+    for (const control of root?.querySelectorAll('.ls-mute, .ls-subscribe') || []) control.disabled = false;
     notice = '';
     status();
   }
@@ -241,7 +243,7 @@ async function poll() {
         const incoming = latest.replies.filter((r) => !ids.has(r.id));
         const badge = root.querySelector('.ls-incoming');
         if (badge) {
-          badge.hidden = !incoming.length;
+          badge.hidden = !incoming.length || (mine() && snapshot.state.muted?.includes(previous.id));
           badge.textContent = tr(
             incoming.length + ' 条新回复 ↓',
             incoming.length + ' new ' + (incoming.length === 1 ? 'reply' : 'replies') + ' ↓',
@@ -258,7 +260,7 @@ async function poll() {
         // Update only the badge. Never replace an editor or move the timeline
         // while the reader is typing or scrolling through older posts.
         const badge = sidebar?.querySelector('.ls-badge');
-        const count = (fresh.notifications || []).filter((n) => n.unread).length;
+        const count = (fresh.notifications || []).filter((n) => n.unread && !n.muted).length;
         pendingUnread = count;
         if (badge) {
           badge.textContent = String(count);
@@ -359,7 +361,7 @@ function side() {
       'messages',
       'bell',
       tr('消息', 'Messages'),
-      pendingUnread ?? (snapshot.notifications || []).filter((n) => n.unread).length,
+      pendingUnread ?? (snapshot.notifications || []).filter((n) => n.unread && !n.muted).length,
     );
   if (mine()) nav('personal', 'file-text', tr('我的草稿', 'My drafts'), snapshot.personal?.drafts.length);
   nav('own', 'user', tr('我的帖子', 'My posts'));
@@ -819,7 +821,7 @@ async function openInteraction(next, event) {
   const thread = follows ? null : await api('detail', { target: event.target });
   if (!root || !root.getClientRects().length || panel === 'write') return false;
   const owner = next.people.find((p) => p.uid === next.viewer);
-  if (!owner || (thread && ['comment', 'reply'].includes(event.kind) &&
+  if (!owner || (thread && event.id !== event.target && !['liked', 'following'].includes(event.kind) &&
       !thread.replies.some((r) => r.id === event.id))) return false;
   viewer = owner.key;
   snapshot = next;
@@ -885,6 +887,8 @@ function messages(scroll) {
     );
   const area = el(scroll, 'div', 'ls-narrow');
   const labels = {
+    mention: tr('提到了你', 'mentioned you'),
+    discussion: tr('在你订阅的讨论中发言', 'joined a discussion you follow'),
     comment: tr('评论了你的帖子', 'commented on your post'),
     reply: tr('回复了你', 'replied to you'),
     liked: tr('赞了你的帖子', 'liked your post'),
@@ -1063,6 +1067,46 @@ function feed(scroll) {
       'ls-more',
     );
 }
+// Recipients are selected explicitly. Quoted Markdown, copied names and
+// pasted @ strings are ordinary text, never delivery instructions.
+function showMentions(parent, item) {
+  if (item.mentions?.length)
+    el(parent, 'small', 'ls-addressed', item.mentions.map(uid => '@' + name(uid)).join('  '));
+}
+function mentionPicker(parent, selected, changed) {
+  const people = snapshot.people.filter(p => p.uid !== snapshot.viewer);
+  if (!people.length && !selected.length) return;
+  const group = row(parent, 'ls-wrap ls-mentions');
+  let close;
+  handles.push({ dispose: () => close?.() });
+  const drawSelection = () => {
+    group.replaceChildren();
+    const trigger = button(group, '@', () => {
+      close?.();
+      close = ctx.ui.contextMenu({ anchor: trigger, align: 'start' }, people.map(({ uid, key }) => ({
+        label: (selected.includes(uid) ? '✓ ' : '') + name(uid) + ' · ' + key.slice(6),
+        run() {
+          if (!group.isConnected || busy || !mine()) return;
+          if (selected.includes(uid)) selected.splice(selected.indexOf(uid), 1);
+          else if (selected.length < 8) selected.push(uid);
+          changed();
+          drawSelection();
+        },
+      })));
+    }, '', 'ls-at');
+    trigger.title = tr('提及本地成员（最多 8 位）', 'Mention local participants (up to 8)');
+    trigger.setAttribute('aria-label', trigger.title);
+    trigger.disabled = !people.length || selected.length >= 8;
+    for (const uid of selected) {
+      button(group, '@' + name(uid) + ' ×', () => {
+        selected.splice(selected.indexOf(uid), 1);
+        changed();
+        drawSelection();
+      }, '', 'ls-soft');
+    }
+  };
+  drawSelection();
+}
 const replyDrafts = new Map();
 // If a Space is unmounted while the engine is offline, keep unsaved text in
 // memory for this identity until the user can copy it out or retry.
@@ -1219,6 +1263,7 @@ function discussion(scroll) {
   if (p.edited) el(by, 'small', '', tr('已编辑', 'Edited'));
   if (p.reason) el(area, 'small', 'ls-hint', p.reason);
   if (p.assisted) el(area, 'small', '', name(p.assisted) + tr(' 协助起草', ' assisted with this draft'));
+  showMentions(area, p);
   markdown(area, p, split);
   if (split) {
     gallery(scroll, p, images);
@@ -1240,6 +1285,17 @@ function discussion(scroll) {
   const header = row(area, 'ls-line');
   el(header, 'strong', '', tr('讨论', 'Discussion') + ' · ' + p.replies.length);
   gap(header);
+  if (mine()) {
+    const subscribed = snapshot.state.subscriptions?.some(t => t.target === p.id && t.active) || false;
+    const muted = snapshot.state.muted?.includes(p.id) || false;
+    const followThread = button(header, subscribed ? tr('已订阅', 'Following') : tr('订阅讨论', 'Follow discussion'),
+      () => state('subscription', p.id, !subscribed), subscribed ? 'check' : '', 'ls-subscribe');
+    followThread.setAttribute('aria-pressed', String(subscribed));
+    const silence = button(header, muted ? tr('取消静音', 'Unmute') : tr('静音', 'Mute'),
+      () => state('mute', p.id, !muted), '', 'ls-mute');
+    silence.setAttribute('aria-pressed', String(muted));
+    silence.disabled = followThread.disabled = busy;
+  }
   const incoming = button(
     header,
     tr('查看新回复', 'View new replies'),
@@ -1315,12 +1371,14 @@ function discussion(scroll) {
         });
         if (r.author === snapshot.viewer) manage(header, r);
       }
+      showMentions(box, r);
       markdown(box, r);
     }
   }
   if (!mine()) return;
   const footer = el(scroll, 'div', 'ls-respond');
   const quote = el(footer, 'small', 'ls-quote');
+  mentionPicker(footer, draft.mentions ||= [], () => replyDrafts.set(p.id, draft));
   const reply = row(footer, 'ls-line');
   input = el(reply, 'textarea', 'ls-input');
   input.rows = 2;
@@ -1354,7 +1412,7 @@ function discussion(scroll) {
       if (!input.value.trim()) return;
       input.readOnly = true;
       try {
-        draft.posted = (await api('publish', { id: draft.id, parent: draft.parent, source: input.value })).id;
+        draft.posted = (await api('publish', { id: draft.id, parent: draft.parent, source: input.value, mentions: draft.mentions })).id;
       } finally {
         input.readOnly = false;
       }
@@ -1448,6 +1506,9 @@ function write(scroll, top) {
   const edit = el(area, 'div', 'ls-editor');
   const list = el(area, 'div', 'ls-files');
   const tools = row(area, 'ls-wrap ls-actions');
+  const mentions = [...(working?.mentions || [])];
+  if (!editing) mentionPicker(identity, mentions, () => sync());
+  else showMentions(identity, editing);
   const personal = !assisted && !editing;
   const note = personal && el(top, 'small', 'ls-save');
   if (note) note.setAttribute('role', 'status');
@@ -1462,6 +1523,7 @@ function write(scroll, top) {
     cover = (editing || working)?.cover;
   let last = working?.source || '',
     lastCover = cover,
+    lastMentions = mentions.join(),
     chain = Promise.resolve();
   const sourceNow = () =>
     [owner.getValue(), ...Array.from(list.children, (line) => attachments.get(line))]
@@ -1474,25 +1536,28 @@ function write(scroll, top) {
     clearTimeout(timeout);
     if (!personal || finished) return Promise.resolve();
     const source = sourceNow(),
+      recipients = [...mentions],
       choice = cover;
     chain = chain
       .catch(() => {})
       .then(async () => {
         if (finished) return;
-        if (source !== last || lastCover !== choice) {
+        if (source !== last || lastCover !== choice || recipients.join() !== lastMentions) {
           const result = await api('saveWorking', {
             target: requestId,
             source,
             checksum,
             hints,
+            mentions: recipients,
             cover: choice,
           });
           uid ||= result.owner;
           checksum = result.checksum;
           last = source;
           lastCover = choice;
+          lastMentions = recipients.join();
         }
-        if (source === sourceNow() && choice === cover) indicate();
+        if (source === sourceNow() && choice === cover && lastMentions === mentions.join()) indicate();
       })
       .catch((e) => {
         note.textContent =
@@ -1623,7 +1688,7 @@ function write(scroll, top) {
       area.inert = true;
       try {
         await save();
-        if (editor !== owner || sourceNow() !== last || cover !== lastCover) throw Error('changed');
+        if (editor !== owner || sourceNow() !== last || cover !== lastCover || mentions.join() !== lastMentions) throw Error('changed');
         const result = await api('list', { viewer: human });
         if (editor !== owner) throw Error('changed');
         snapshot = result;
@@ -1655,6 +1720,7 @@ function write(scroll, top) {
                 await api('saveWorking', {
                   target: key,
                   forkFrom: requestId,
+                  mentions,
                   owner: uid,
                   source,
                   cover: choice,
@@ -2012,6 +2078,7 @@ function write(scroll, top) {
         if (current !== editor || sourceNow() !== source) throw Error('changed');
         await api('publish', {
           id: requestId,
+          mentions,
           cover,
           hints,
           working: personal ? checksum : undefined,
@@ -2479,6 +2546,10 @@ ctx.addStyle(`
 .luoshu .ls-lightbox .ls-icon{position:absolute;right:12px;top:12px;background:var(--bg-card);color:var(--text)}
 .luoshu .ls-lightbox :is(.ls-prev,.ls-next){top:50%}
 .luoshu .ls-lightbox .ls-prev{left:12px}
+.luoshu .ls-addressed,.luoshu .ls-at,.luoshu .ls-subscribe[aria-pressed=true]{color:var(--accent)}
+.luoshu .ls-mentions{gap:4px;min-width:0;flex-wrap:wrap}
+.luoshu .ls-mentions button{padding:2px 6px;max-width:100%;overflow-wrap:anywhere}
+.luoshu .ls-mute,.luoshu .ls-subscribe{font-size:var(--ui-font-meta);color:var(--text-muted)}
 .luoshu .ls-thread .ls-respond{background:var(--overlay-light);border-radius:var(--radius-md);padding:8px 12px}
 .luoshu .ls-respond .ls-line{border:0;margin:0;padding:0}
 .luoshu .ls-respond textarea{border:0;resize:none;background:transparent;min-width:0;padding:4px}

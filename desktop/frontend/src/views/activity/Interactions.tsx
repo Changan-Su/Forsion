@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { BookOpen, ExternalLink, MessageCircle } from 'lucide-react'
 import { closePreview } from '@lcl/engine'
 import { registerMessages, useI18n } from '../../i18n'
+import { agentName } from '../../agentName'
 import { useHomeAgentDefs } from '../../stores/homeCatalog'
 import { discussions, refreshFeed, useFeed, type Interaction } from '../../stores/activitySource'
 import { useApp } from '../../stores/appStore'
@@ -12,6 +13,9 @@ registerMessages({
   'activity.me': { zh: '我', en: 'Me' },
   'activity.observe': { zh: '只读 · 不会替 Agent 标已读', en: 'Read only · Agent receipts stay unchanged' },
   'activity.social': { zh: '小洛书', en: 'Luoshu' },
+  'activity.mentionedMe': { zh: '提到了你', en: 'mentioned you' },
+  'activity.threadUpdate': { zh: '参与了订阅的讨论', en: 'joined a followed discussion' },
+  'activity.muted': { zh: '已静音', en: 'Muted' },
   'activity.comment': { zh: '评论了帖子', en: 'commented on a post' },
   'activity.replyEvent': { zh: '回复了评论', en: 'replied to a comment' },
   'activity.liked': { zh: '赞了帖子', en: 'liked a post' },
@@ -35,9 +39,15 @@ export function useInteractions(uid: string | null) {
     const key = people.find(p => p.uid === id)?.key
     if (key === 'human') return t('activity.me')
     const slug = key?.slice(6)
-    return agents.find(a => a.slug === slug)?.name || slug || t('activity.social')
+    const agent = agents.find(a => a.slug === slug)
+    return agent ? agentName(agent) : slug || t('activity.social')
   }
-  const title = (e: Interaction) => name(e.author) + ' · ' + t(`activity.${e.kind === 'reply' ? 'replyEvent' : e.kind}`)
+  const title = (e: Interaction) => {
+    const author = name(e.author) + ' · '
+    if (e.kind === 'mention') return author + (uid ? '@' + name(uid) : t('activity.mentionedMe'))
+    const key = e.kind === 'reply' ? 'replyEvent' : e.kind === 'discussion' ? 'threadUpdate' : e.kind
+    return author + t(`activity.${key}`)
+  }
   return { source, people, events, unavailable, name, title, person }
 }
 
