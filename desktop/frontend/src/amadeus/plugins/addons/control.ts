@@ -105,7 +105,7 @@ import type { AddonHookRecord, AddonHookStatus, AddonPresence } from './types'
 import { addonExtendsEntryFor, addonIdOfPairKey, addonPairKey, installedAddonBases, isAdapterAddon, resolveAddonBases } from './adapter'
 import type { AddonSampleRun } from '../../../../../shared/addonSamples'
 import {
-  ADDON_ABSORBED_OK_PREFIX, ADDON_ABSORBED_PREFIX, addonAbsorbedOn, addonAbsorbedSettledBefore, markAddonAbsorbedTold, addonAbsorbedView, addonAbsorbsInFlight, addonMergedInto, forgetAddonAbsorbs, invalidateAddonAbsorbs, noteAddonLoad, probeAddonAbsorbs,
+  ADDON_ABSORBED_OK_PREFIX, ADDON_ABSORBED_PREFIX, addonAbsorbedOn, addonAbsorbedSettledBefore, markAddonAbsorbedTold, addonAbsorbedView, addonAbsorbsInFlight, addonMergedInto, forgetAddonAbsorbs, invalidateAddonAbsorbs, noteAddonLoad, probeAddonAbsorbs, restoredMatch,
   resetAddonAbsorbsForTest, waiveAddonAbsorbed, type AddonAbsorbedView,
 } from './absorbs'
 import './messages'
@@ -482,7 +482,13 @@ export function addonHoldReason(p: AmadeusPlugin, plugins: readonly AmadeusPlugi
 /** addonHoldReason 去掉「换上前那一代」之后的那一段:按此刻的记录判。 */
 function liveHoldReason(p: AmadeusPlugin, plugins: readonly AmadeusPlugin[]): AddonHoldReason | null {
   if (originalOnlyBy(p, plugins)) return 'original-only'
-  if (addonMergedInto(p, plugins)) return 'merged'
+  const merged = addonMergedInto(p, plugins)
+  if (merged) {
+    if (host && !host.isMain() && host.snapshot().activeIds.includes(p.id) && restoredMatch(p, merged)) {
+      staleGens.set(p.id, { setup: p.setup, reason: 'merged' })
+    }
+    return 'merged'
+  }
   if (addonHold(p)) return 'faulted'
   if (!p.samples) return null // 快路(同 addonSampleHold):没带样例的不读样例那几把 key
   const sb = sampleBaseOf(p, plugins)
@@ -941,7 +947,10 @@ export function waiveAddonMerged(a: AmadeusPlugin): boolean {
   const base = v.kind === 'merged' || v.kind === 'unsure' ? v.base : undefined
   if (!base) return false
   const ok = waiveAddonAbsorbed(a, base)
-  if (ok) { bumpViews(); host?.reconcile(); scheduleCheckup() }
+  if (ok) {
+    if (staleGens.get(a.id)?.reason === 'merged') retryStaleGen(a.id)
+    bumpViews(); host?.reconcile(); scheduleCheckup()
+  }
   return ok
 }
 
@@ -1890,6 +1899,18 @@ function onStorage(e: StorageEvent): void {
   // 已并入原版的结论(只主窗写)/ 用户点「仍然启用」(第 3 期 C5):设置页重画、对齐(停或放开)、主窗再体检一次。另存的原文什么都不触发
   if (e.key?.startsWith(ADDON_ABSORBED_PREFIX) || e.key?.startsWith(ADDON_ABSORBED_OK_PREFIX)) {
     if (e.key.includes('.unreadable.')) return
+    // The main window can confirm a restored package before its reload IPC
+    // arrives. A waiver must not reactivate the replaced setup in this window.
+    const prefix = e.key.startsWith(ADDON_ABSORBED_PREFIX) ? ADDON_ABSORBED_PREFIX : ADDON_ABSORBED_OK_PREFIX
+    const id = addonIdOfPairKey(e.key.slice(prefix.length))
+    const snap = host?.snapshot()
+    const cur = snap?.plugins.find((p) => p.id === id)
+    if (cur && snap && !swapInProgress(id)) {
+      const base = addonMergedInto(cur, snap.plugins)
+      if (base) {
+        if (restoredMatch(cur, base)) staleGens.set(id, { setup: cur.setup, reason: 'merged' })
+      } else if (staleGens.get(id)?.reason === 'merged') retryStaleGen(id)
+    }
     bumpViews()
     host?.reconcile()
     scheduleCheckup()
