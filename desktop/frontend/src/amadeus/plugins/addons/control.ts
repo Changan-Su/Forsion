@@ -887,21 +887,24 @@ export function applyAddonRebaseSwap(a: AmadeusPlugin, o: { samples?: AddonSampl
  *  (beginAddonRebaseSwap)也写回、不让它失效 —— 换回来的就是换上前那份文件夹,旧包照旧按换上前的结论判,不在重新判出来之前先起一次;
  *  没拍到的(以后才点的「退回适配前」)照旧让它失效、重新判。都写进去了:内存里那一代(重载失败时还是换上前那份)和盘上、记录又对上了,
  *  按写回的记录判,不再按换上前记下的原因钉着(用户点「重新启用」照常管用);有没写进去的照旧钉着,等重载换成别的 setup。
- *  `reinstall`(商店同版本重装,R1 P0-5):文件夹换成了商店的包,不整份写回 —— `since`(重装开始那一刻拍的原文)里有的键,此刻还和它
- *  一样才写回(下载期间别处改过的留着此刻的值);since 里没有的键(没拍到 / 拍不了),此刻有值就不覆盖、只补空的。「已并入」照旧失效、重新判。 */
+ *  商店同版本重装或手动退回重装前时，`since` 是操作开始时的快照。键未被别的窗口更改才写回，没拍到的键只补空值。
+ *  `reinstall` 是换成商店包的路径，即使没有快照也只补空值，并重新判断「已并入」。 */
 export function restoreAddonRebaseRecords(a: AmadeusPlugin, snap: Record<string, string | null>, opts?: { reinstall?: boolean; since?: Record<string, string | null> }): boolean {
   let ok = true
   // 只写回这个拓展的那几种 key(主进程交回来的也再筛一遍)
   const mine = new Set(addonRebaseRecordKeys(a))
   const pair = `${ADDON_DATA_OK_PREFIX}${a.id}~`
-  const since = opts?.reinstall ? opts.since : undefined
+  const since = opts?.since
+  const holdKey = ADDON_HOLD_PREFIX + a.id
+  let restoredHold: string | null | undefined
   for (const [k, v] of Object.entries(snap)) {
     if (!mine.has(k) && !(k.startsWith(pair) && !/[.~/\\]/.test(k.slice(pair.length)))) continue
-    if (opts?.reinstall) {
+    if (opts?.reinstall || since) {
       let cur: string | null
       try { cur = localStorage.getItem(k) } catch { ok = false; continue }
-      if (since && hasOwn(since, k) ? cur !== since[k] : cur !== null) { console.info(`[amadeus] ${k} has a value set since the reinstall began; it is kept`); continue }
+      if (since && hasOwn(since, k) ? cur !== since[k] : cur !== null) { console.info(`[amadeus] ${k} changed since the store operation began; the current value is kept`); continue }
     }
+    if (k === holdKey) restoredHold = v
     try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v) } catch { ok = false }
   }
   memHolds.delete(a.id)
@@ -918,8 +921,7 @@ export function restoreAddonRebaseRecords(a: AmadeusPlugin, snap: Record<string,
   if (!opts?.reinstall) {
     if (ok) staleGens.delete(a.id)
     // A later write can fail after the pause was already restored.
-    const raw = snap[ADDON_HOLD_PREFIX + a.id]
-    if (raw) pinPausedCopy(a.id, parseHold(raw) ?? undefined)
+    if (restoredHold) pinPausedCopy(a.id, parseHold(restoredHold) ?? undefined)
   }
   for (const k of pairs) probedAt.delete(k)
   cache = null

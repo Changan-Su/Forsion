@@ -294,6 +294,36 @@ describe('换上适配副本:旧包一次都不起(F2 返修第二轮)', () => {
     } finally { io.mockRestore() }
   }, 15_000)
 
+  it('keeps another window’s re-enable during Undo reinstall while restoring untouched records', async () => {
+    await startHeld('faulted')
+    const holdKey = control.ADDON_HOLD_PREFIX + 'anki'
+    const waiverKey = 'forsion.pluginAddons.samplesOk.v1.anki'
+    const previousHold = localStorage.getItem(holdKey)
+    expect(previousHold).not.toBeNull()
+    const initial = useAddonRebase.getState().jobs[0]!
+    const storeJob = { ...initial, origin: 'store-reinstall' as const }
+    useAddonRebase.setState({ jobs: [storeJob] })
+    const response = gate()
+    vi.mocked(window.tangu!.addonsRebase!.restore).mockImplementationOnce(async () => {
+      env.sources = [BASE(), ADAPTED()]
+      response.hit = true
+      await response.wait
+      return { ok: true, records: { [holdKey]: previousHold, [waiverKey]: 'older waiver' } }
+    })
+    const restoring = restoreAddonRebase(storeJob.id)
+    try {
+      await until(() => response.hit)
+      expect(response.hit).toBe(true)
+      fromOtherWindow(holdKey, null)
+    } finally { response.release() }
+    expect(await restoring).toBe(true)
+    expect(localStorage.getItem(holdKey)).toBeNull()
+    expect(localStorage.getItem(waiverKey)).toBe('older waiver')
+    await until(() => active('anki'))
+    expect(active('anki')).toBe(true)
+    expect(g.__ups['anki-new']).toBe(1)
+  })
+
   it('⑥ 换完以后不留着旧代的记账', async () => {
     await startHeld('faulted')
     expect(await swapAddonRebase('j1')).toEqual({ ok: true })
