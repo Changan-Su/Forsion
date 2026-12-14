@@ -33,7 +33,7 @@ import {
   getLocalWebSearch, type LocalWebSearchRedacted,
 } from '../services/backendService'
 import { ChannelsTab } from './ChannelsTab'
-import { unreadableSlots, unreadableText } from '../sync/legacyUnreadable'
+import { unreadableSlots } from '../sync/legacyUnreadable'
 import { DecisionGateField, disableDecisionGate } from './DecisionGateField'
 import { buildSessionLogPayload, sessionLogFilename } from '../services/sessionLog'
 import type {
@@ -46,6 +46,7 @@ import { HeldSyncNotice } from './CloudSyncDialog'
 import { getVisualsPref, setVisualsPref, VISUALS_VALUES, type VisualsPref } from '../visualsPref'
 import { CloudRouteSettings } from './CloudRouteSettings'
 import { registerMessages, useI18n } from '../i18n'
+import { syncRunFeedback, type SyncRunFeedback } from '../services/syncRunFeedback'
 import { formatDateTime } from '../format/time'
 import { LocaleToggle } from './LocaleToggle'
 import { BrandLogo } from './BrandLogo'
@@ -986,7 +987,7 @@ export const SettingsModal: React.FC<{
 
   // ── Forsion 账号退出 + Brain 记忆同步 ──
   const [syncing, setSyncing] = useState(false)
-  const [syncMsg, setSyncMsg] = useState('')
+  const [syncMsg, setSyncMsg] = useState<SyncRunFeedback | null>(null)
   const [syncSt, setSyncSt] = useState<SyncStatusResult | null>(null)
 
   // ── Amadeus 云 vault 同步(桌面专属;window.amadeusSync 缺省时整段隐藏)──
@@ -1004,35 +1005,37 @@ export const SettingsModal: React.FC<{
   const refreshSyncStatus = (): void => {
     const request = ++syncRequest.current
     backendGetSyncStatus(homeTarget()).then((value) => {
-      if (request === syncRequest.current) setSyncSt(value)
+      if (request === syncRequest.current) {
+        setSyncSt(value)
+        const feedback = value.lastResult && syncRunFeedback(value.lastResult, t)
+        setSyncMsg(feedback?.kind === 'success' ? null : feedback)
+      }
     }).catch(() => { if (request === syncRequest.current) setSyncSt(null) })
   }
 
-  const doSyncNow = async (): Promise<void> => {
+  const doSyncNow = async (accountId = stored?.forsionSyncAccountId): Promise<void> => {
     const request = ++syncRequest.current
-    const accountId = stored?.forsionSyncAccountId
     setSyncing(true)
-    setSyncMsg('')
+    setSyncMsg(null)
     try {
       const r = await backendSyncNow(homeTarget())
       if (request !== syncRequest.current) return
-      if (r.ok) {
-        // 引擎 #1105:读不懂同步记录的槽这一轮整个跳过、ok 照旧是 true —— 不能只报「已同步」
-        const skipped = unreadableText(unreadableSlots(r), t)
-        setSyncMsg(t('settings.forsion.syncOk', { memory: r.memory, logs: r.logs.length }) + (r.agents ? ` · ${r.agents} agent ↑${r.pushed ?? 0} ↓${r.pulled ?? 0}` : '') + (skipped ? `\n${skipped}` : ''))
+      const feedback = syncRunFeedback(r, t)
+      setSyncMsg(feedback)
+      // 部分跳过仍保留引擎的 ok=true，但不把它记成一次完整同步。
+      if (feedback.kind === 'success') {
         if (window.tangu?.setConfig) void window.tangu.setConfig({ forsionLastSyncedAt: Date.now(), forsionSyncAccountId: accountId }).then((value) => {
           if (request === syncRequest.current) setStored(value)
-        })
-      } else {
-        // 失败的那一轮也可能另有跳过的槽:一起说(Codex 评审)
-        const skipped = unreadableText(unreadableSlots(r), t)
-        setSyncMsg(t('settings.forsion.syncFail', { e: r.error || '?' }) + (skipped ? `\n${skipped}` : ''))
+        }).catch(() => {})
       }
-      refreshSyncStatus()
+      // 未登录 / 已中止的 POST 可能不写 lastResult，GET 不能用旧成功或 null 盖掉这次的直接结果。
+      void backendGetSyncStatus(homeTarget()).then((value) => {
+        if (request === syncRequest.current) setSyncSt(value)
+      }).catch(() => {})
     } catch (e: any) {
-      if (request === syncRequest.current) setSyncMsg(t('settings.forsion.syncFail', { e: e?.message || e }))
+      if (request === syncRequest.current) setSyncMsg({ kind: 'error', text: t('settings.forsion.syncFail', { e: e?.message || e }) })
     } finally {
-      setSyncing(false)
+      if (request === syncRequest.current) setSyncing(false)
     }
   }
 
@@ -1045,16 +1048,19 @@ export const SettingsModal: React.FC<{
       setTestResult('')
       setLogs(null)
       if (isDesktop) {
+        setSyncing(false)
         setCfgLoadError('')
+        refreshSyncStatus()
+        const request = syncRequest.current
         void window.tangu!.getConfig().then((s) => {
+          if (request !== syncRequest.current) return
           setStored(s)
           // 自动同步(默认关):开启则打开设置时拉一次;未登录时后端 no-op,不报错。
-          if (s.forsionSyncEnabled) void doSyncNow()
+          if (s.forsionSyncEnabled) void doSyncNow(s.forsionSyncAccountId)
         }).catch((e: any) => setCfgLoadError(String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')))
         void window.tangu!.backendStatus!().then(setBackendSt)
         refreshAuth()
         refreshCustomProviders()
-        refreshSyncStatus()
       }
     }
   }, [p.open, p.cfg, isDesktop])
@@ -1067,7 +1073,7 @@ export const SettingsModal: React.FC<{
       ++syncRequest.current
       setAuthSt(null)
       setSyncSt(null)
-      setSyncMsg('')
+      setSyncMsg(null)
       setSyncing(false)
       refreshAuth()
       const request = authRequest.current
@@ -2443,10 +2449,11 @@ export const SettingsModal: React.FC<{
                             ) : undefined}
                           />
                           <SettingsRow
-                            label={t('settings.forsion.lastSynced', {
-                              time: stored.forsionLastSyncedAt
-                                ? formatDateTime(stored.forsionLastSyncedAt)
-                                : (syncSt?.lastAt ? formatDateTime(syncSt.lastAt) : t('settings.forsion.never')),
+                            label={t(syncSt?.lastAt && syncSt.lastResult && (!syncSt.lastResult.ok || unreadableSlots(syncSt.lastResult).length)
+                              ? 'settings.forsion.lastSyncAttempt' : 'settings.forsion.lastSynced', {
+                              time: syncSt?.lastAt
+                                ? formatDateTime(syncSt.lastAt)
+                                : (stored.forsionLastSyncedAt ? formatDateTime(stored.forsionLastSyncedAt) : t('settings.forsion.never')),
                             })}
                             control={(
                               /* 没登录点了必失败;整页主按钮只留「登录 Forsion」一个(W-02) */
@@ -2455,11 +2462,11 @@ export const SettingsModal: React.FC<{
                               </button>
                             )}
                           />
-                          {syncMsg ? (
-                            <div className="settings-row-notes">{syncMsg.split('\n').map((line, i) => <div key={i} className={i ? 'hint is-warning' : 'hint'} data-sync-unreadable={i ? '' : undefined}>{line}</div>)}</div>
-                          ) : unreadableSlots(syncSt?.lastResult).length > 0 && (
-                            /* 上一轮(可能是后台自动那一轮)有跳过的槽:照实说,别让「上次同步」读起来像全都同步了 */
-                            <div className="settings-row-notes"><div className="hint is-warning" data-sync-unreadable="">{unreadableText(unreadableSlots(syncSt?.lastResult), t)}</div></div>
+                          {syncMsg && (
+                            <div className="settings-row-notes" role="status" data-agent-sync-result={syncMsg.kind}>
+                              <div className={syncMsg.kind === 'partial' ? 'hint is-warning' : 'hint'}>{syncMsg.text}</div>
+                              {syncMsg.detail && <div className="hint is-warning" data-sync-unreadable="">{syncMsg.detail}</div>}
+                            </div>
                           )}
                         </div>
                       </SettingsPanel>
