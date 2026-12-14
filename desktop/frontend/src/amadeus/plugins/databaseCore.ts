@@ -2,7 +2,7 @@ import { createContext } from 'react'
 import { create } from 'zustand'
 import type { AmadeusPlugin, DatabaseSourceContribution, PluginContext } from './types'
 
-export const InDashboardCard = createContext(false)
+export const InDashboardCard = createContext<string | null>(null)
 
 export const useDatabaseCore = create<{
   context: PluginContext | null

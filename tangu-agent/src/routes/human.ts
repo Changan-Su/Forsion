@@ -24,6 +24,8 @@ import { pinPortraitEntry, portraitOrganizeHistory, undoPortraitOrganize } from 
 import { agentOrganizeHistory, pinAgentEntry, readAgentLayers, undoAgentOrganize } from '../services/agentMemoryLayers.js';
 import { lastOrganize, organizeAvailable, organizeRunning, runOrganize, type OrganizeTarget } from '../services/memoryOrganize.js';
 
+import { listHomeDashboards, readHomeDashboard, saveHomeDashboard } from '../services/homeDashboards.js';
+
 const router = Router();
 function fail(res: Response, e: any) {
   const code = e?.code || 'HUMAN_FAILED';
@@ -201,6 +203,23 @@ function humanLocal(req: AuthRequest, res: Response): boolean {
   if (parseRemoteOrigin(req.headers)) { res.status(403).json({ error: 'HUMAN_REMOTE_DENIED', detail: 'Manage this on the host computer.' }); return false; }
   return true;
 }
+router.get('/agent/human/home-dashboards/:owner', authMiddleware, (req: AuthRequest, res) => {
+  if (!humanLocal(req, res)) return;
+  try {
+    const owner = req.params.owner;
+    res.set('Cache-Control', 'no-store');
+    if (req.query.name === undefined) res.json({ names: listHomeDashboards(owner) });
+    else res.json({ file: readHomeDashboard(owner, req.query.name) });
+  } catch { res.status(400).json({ error: 'HOME_READ_FAILED' }); }
+});
+router.put('/agent/human/home-dashboards/:owner', authMiddleware, async (req: AuthRequest, res) => {
+  if (!humanLocal(req, res)) return;
+  try {
+    const result = await saveHomeDashboard(req.params.owner, req.body?.name, req.body?.text, req.body?.expected);
+    if (!result) res.status(409).json({ error: 'HOME_CONFLICT' });
+    else res.json(result);
+  } catch { res.status(400).json({ error: 'HOME_WRITE_FAILED' }); }
+});
 const portraitBody = (doc: { version: string; content: string }) => ({ version: doc.version.slice(0, PORTRAIT_SHORT_VERSION), entries: portraitEntries(doc.content) });
 router.get('/agent/human/SOUL.md/entries', authMiddleware, async (req: AuthRequest, res) => {
   if (!humanLocal(req, res)) return;

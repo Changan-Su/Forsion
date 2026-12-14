@@ -98,3 +98,42 @@ describe('combined database views', () => {
     expect(useDatabaseCore.getState().feeds.size).toBe(0)
   })
 })
+
+describe('combined field mappings', () => {
+  const mappings = [{ source: 'self', title: 'subject', date: 'next', done: 'ready' }]
+  const subject: PluginDatabase = { ...db,
+    columns: ['text','date','checkbox'].map((base,i) => ({ id: ['subject','next','ready'][i], base, type: base, name: base })),
+    rows: [{ ...db.rows[0], cells: { ...db.rows[0].cells, subject: 'Alpha', next: '2026-12-17T14:00', ready: true } }],
+  }
+  it('keeps source identity, redirects only mapped writes, and never falls back to a different writable field', () => {
+    const runMapped = (self: PluginDatabase) => collectRows({ ...basePair, mappings }, input, ctx, db.path, self, vi.fn(), () => false)
+    const [item] = runMapped(subject).items
+    expect(item).toMatchObject({ title: 'Alpha', day: '2026-12-17', done: true })
+    item.toggle!()
+    expect(setCell).toHaveBeenLastCalledWith(db.path, 'one', 'ready', undefined, { value: true })
+    item.move!('2026-12-20')
+    expect(setCell).toHaveBeenLastCalledWith(db.path, 'one', 'next', '2026-12-20T14:00', { value: '2026-12-17T14:00' })
+    const stale = runMapped(db)
+    expect(stale.unavailable.has('self')).toBe(true)
+    expect(stale.items[0].toggle).toBeUndefined()
+    expect(stale.items[0].move).toBeUndefined()
+  })
+  it('uses original member columns for merged tasks and events', () => {
+    const spec = { ...basePair, sources: ['self', 'tasks', 'calendar'], mappings }
+    const [item] = collectRows(spec, input, ctx, db.path, subject, vi.fn(), () => false).items
+    expect(item).toMatchObject({ day: '2026-12-14', done: false })
+    item.toggle!()
+    expect(setCell).toHaveBeenLastCalledWith(db.path, 'one', 'done', true, { value: false })
+    item.move!('2026-12-20')
+    expect(setCell).toHaveBeenLastCalledWith(db.path, 'one', 'due', '2026-12-20T11:00', { value: '2026-12-14T11:00' })
+  })
+  it('upgrades only mapped files, follows source renames and leaves field IDs unchanged', () => {
+    const source = 'db:old.db'
+    const combined = { ...basePair, sources: [source], mappings: [{ source, title: source }] }
+    const raw = serializeDb({ ...file, views: [{ ...file.views![0], combined }] })
+    expect(JSON.parse(raw).version).toBe(4)
+    expect(JSON.parse(renameDbMetadata(raw, () => 'new.db')).views[0].combined).toMatchObject({
+      sources: ['db:new.db'], mappings: [{ source: 'db:new.db', title: source }],
+    })
+  })
+})

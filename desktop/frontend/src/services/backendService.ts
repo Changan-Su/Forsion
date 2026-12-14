@@ -1330,6 +1330,15 @@ export const getMuseStatus = (t: EngineTarget) =>
 /** 面板「叫醒」(2026-11-08):下一次巡检当作到点,回最新状态。旧引擎 404;Muse 关着 409。 */
 export const wakeMuse = (t: EngineTarget): Promise<MuseStatusInfo> =>
   request<{ status: MuseStatusInfo }>(t, '/agent/special/muse/wake', { method: 'POST', body: '{}' }).then((r) => r.status)
+export type HomeOwner = 'human' | 'muse'
+export type HomeFile = { text: string; version: string }
+export const listHomeDashboards = (t: EngineTarget, owner: HomeOwner) =>
+  request<{ names: string[] }>(t, '/agent/human/home-dashboards/' + owner).then(r => r.names)
+export const readHomeDashboard = (t: EngineTarget, owner: HomeOwner, name: string) =>
+  request<{ file: HomeFile | null }>(t, '/agent/human/home-dashboards/' + owner + '?name=' + encodeURIComponent(name)).then(r => r.file)
+export const saveHomeDashboard = (t: EngineTarget, owner: HomeOwner, name: string, text: string, expected: string | null) =>
+  request<{ version: string }>(t, '/agent/human/home-dashboards/' + owner, { method: 'PUT', body: JSON.stringify({ name, text, expected }) })
+
 /** Muse Space「今日简报」的布局(2026-11-08,方案 D):合成好的那份。旧引擎 404(主区照画内置卡,只是没有那句话 / 备好的)。 */
 export const getMuseSpace = (t: EngineTarget): Promise<MuseSpaceView> =>
   request<{ view: MuseSpaceView }>(t, '/agent/special/muse/space').then((r) => r.view)

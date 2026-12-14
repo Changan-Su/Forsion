@@ -98,7 +98,16 @@ registerMessages({
 
 /** 主页视图芯(主页插件化 S1,2026-10-18):核心插件 forsion-home 开着且注册了 `home` 视图 → 画它;
  *  没装、关着、或这一版挂载抛错 → 画内置那份。Space、`homepage` 视图类型、Ribbon 槽位一律不动(见 shared/corePlugins 的 HOST_VIEW_CLAIMS)。 */
+const HomeWorkspace = lazyRetry(() => import('../views/HomeWorkspace').then(m => ({ default: m.HomeWorkspace })))
 function HomepageSlot(props: ViewProps) {
+  const account = useApp(s => s.authInfo?.accountId ?? '')
+  const content = <HomepageContent {...props} />
+  if (!window.tangu?.backendStatus) return content
+  return <Suspense fallback={<Skeleton variant="document" />}>
+    <HomeWorkspace key={account} account={account}>{content}</HomeWorkspace>
+  </Suspense>
+}
+function HomepageContent(props: ViewProps) {
   const claim = usePluginStore((s) => claimedHostView(s, 'homepage'))
   // 只记「这一版」挂失败:插件重载出新的 item 就再试一次
   const [failed, setFailed] = useState<ViewContribution | null>(null)

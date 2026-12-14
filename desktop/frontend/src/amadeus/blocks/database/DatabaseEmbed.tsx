@@ -531,6 +531,7 @@ const MEM_REF = '__mem__'
 
 /** 内存源 / 只读 / 行点击 等「宿主挂载面」用的可选 prop(4 个既有消费者一个都不传 → 零破坏)。 */
 interface DbSurfaceProps {
+  placement?: string
   /** 内存源:给了就整段绕过 dbStore(不 load、不查 entries、不 mutate),行列由 props 给,视图态存本地。 */
   db?: DbFile
   /** 只读闸,**UI 层**:写口在函数体首行 return,绝不指望 store 自己 no-op(合成 ref 的 mutate 是静默失败的)。 */
@@ -633,7 +634,7 @@ const mergeIncoming = (next: DbFile, prev: DbFile, prevProp: DbFile): DbFile => 
   columns: next.columns.map((c) => ({ ...c, width: prev.columns.find((p) => p.id === c.id)?.width ?? c.width })),
 })
 
-function DbTable({ dbRef, db: dbProp, pagePath, initialView, onViewChange, memory, readOnly, onRowOpen, rowAttrs, cellMeta, popHost, hideHead, hideTools, selectedRowId, initialSort, onSort, foldMeta }: {
+function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewChange, memory, readOnly, onRowOpen, rowAttrs, cellMeta, popHost, hideHead, hideTools, selectedRowId, initialSort, onSort, foldMeta }: {
   dbRef: string
   db: DbFile
   pagePath: string
@@ -1173,6 +1174,12 @@ function DbTable({ dbRef, db: dbProp, pagePath, initialView, onViewChange, memor
   // 列拖拽:与行不同,**不受排序/筛选/分组影响** —— 列序是 db.columns 的数组序,和呈现出来的行没关系。
   const [colDrag, setColDrag] = useState<{ id: string; overId: string; after: boolean } | null>(null)
 
+  const placementKey = vault && !readOnly ? JSON.stringify([vault, inCard ? 'card' : 'note', inCard || pagePath, placement, dbPath, view.id]) : ''
+  const combinedSelf = useMemo(() => combined ? {
+    path: dbPath, name: db.name, kind: isNoteView ? 'notes' as const : 'table' as const,
+    columns: db.columns.map(c => ({ ...c, base: resolveBaseType(c.type) })),
+    rows: compRows.map(r => ({ id: r.id, name: rowTitle(r), cells: r.cells })),
+  } : null, [combined, dbPath, db.name, db.columns, isNoteView, compRows, t])
   const rows = useMemo(() => {
     const af = applyFilters(compRows, view.filters, kindOf, view.filterMode)
     const needle = q.trim().toLowerCase()
@@ -1561,12 +1568,10 @@ function DbTable({ dbRef, db: dbProp, pagePath, initialView, onViewChange, memor
       )}
 
       {combined ? databaseCore ? (
-        <CombinedView key={JSON.stringify([vault, dbPath, view.id])} context={databaseCore}
-          self={{ path: dbPath, name: db.name, kind: isNoteView ? 'notes' : 'table',
-            columns: db.columns.map(c => ({ ...c, base: resolveBaseType(c.type) })),
-            rows: compRows.map(r => ({ id: r.id, name: rowTitle(r), cells: r.cells })) }}
+        <CombinedView key={placementKey || JSON.stringify([vault, dbPath, view.id])} context={databaseCore}
+          placement={placementKey} self={combinedSelf!}
           reference={'![[' + dbPath + '|' + selectorForView(views, view) + ']]'}
-          embedded={pagePath !== dbPath || inCard}
+          embedded={pagePath !== dbPath || !!inCard}
           spec={view.combined ?? basePair}
           save={localMode ? undefined : patch => m(d => ({ ...d, views: viewsOf(d).map(v =>
             v.id === view.id && v.type === 'combined' ? { ...v, combined: { ...(v.combined ?? basePair), ...patch } } : v) }))}

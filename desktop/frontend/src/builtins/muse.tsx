@@ -26,6 +26,7 @@ import { openSession } from '../sessionNav'
 
 const MuseLibraryView = lazyRetry(() => import('../views/MuseLibraryView').then((m) => ({ default: m.MuseLibraryView })))
 const MuseViewLazy = lazyRetry(() => import('../components/MuseView').then((m) => ({ default: m.MuseView })))
+const MuseDashboard = lazyRetry(() => import('../views/HomeWorkspace').then(m => ({ default: m.MuseDashboard })))
 const MuseBriefLazy = lazyRetry(() => import('../views/museBrief/MuseBriefView').then((m) => ({ default: m.MuseBriefView })))
 
 const ws = () => useWorkspace.getState()
@@ -69,7 +70,11 @@ export { museAvailable } from '../features/runtime'
 export function installMuseViews(): void {
   registerView({
     type: 'muse-library', kind: 'page', displayName: () => app().tr('view.museHome'), icon: Sparkles,
-    factory: (props) => <MuseHome {...props} />, singleton: true,
+    factory: (props) => <Suspense fallback={<Skeleton variant="document" />}><MuseDashboard fallback={<MuseHome {...props} />} /></Suspense>, singleton: true,
+  })
+  registerView({
+    type: 'muse-brief', kind: 'page', displayName: () => app().tr('view.museHome'), icon: Sparkles,
+    factory: (props) => <MuseHome {...props} />, embeddable: true,
   })
   registerView({
     type: 'muse-files', kind: 'page', displayName: () => app().tr('view.museLibrary'), icon: Sparkles,

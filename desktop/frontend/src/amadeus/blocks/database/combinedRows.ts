@@ -3,6 +3,11 @@ import type { CombinedSpec } from '@amadeus-shared/db/schema'
 
 export type Layout = CombinedSpec['left']
 export const basePair: CombinedSpec = { sources: ['self'], left: 'chart', right: 'list', linked: true }
+export type Mapping = NonNullable<CombinedSpec['mappings']>[number]
+export function fieldChoices(db: PluginDatabase, key: 'title' | 'date' | 'done') {
+  return db.columns.filter(c => key === 'title' ? c.base === 'text' || c.base === 'page'
+    : key === 'date' ? c.type === 'calendarDate' || c.base === 'date' : c.base === 'checkbox')
+}
 export interface Item {
   key: string
   title: string
@@ -75,18 +80,29 @@ export function collectRows(
   for (const db of [...tables.values(), ...overlays]) {
     const readonly = 'origin' in db
     const member = members.get(db.path)
-    const direct = selected.has(db.path === path ? 'self' : 'db:' + db.path) && !readonly
-    const check = member?.checkboxCol ?? db.columns.find(c => c.base === 'checkbox')?.id
-    const date = member?.dateCol ?? db.columns.find(c => c.type === 'calendarDate' || c.base === 'date')?.id
-    if (!direct && !member && !readonly) continue
+    const source = db.path === path ? 'self' : 'db:' + db.path
+    const direct = selected.has(source) && !readonly
+    if (!direct && !(tasks && member?.checkboxCol) && !(events && (member || readonly))) continue
+    const fields = direct ? spec.mappings?.find(m => m.source === source) : undefined
+    const column = (role: 'title' | 'date' | 'done', fallback?: string) => {
+      const id = fields?.[role]
+      if (!id) return fallback
+      if (fieldChoices(db, role).some(c => c.id === id)) return id
+      // Never redirect writes to a different column when a mapping goes stale.
+      unavailable.add(source)
+      return undefined
+    }
+    const title = column('title')
+    const check = tasks && member?.checkboxCol || column('done', member?.checkboxCol ?? fieldChoices(db, 'done')[0]?.id)
+    const date = events && member?.dateCol || column('date', member?.dateCol ?? fieldChoices(db, 'date')[0]?.id)
     for (const row of db.rows) {
       const raw = date ? row.cells[date] : null
       const done = check ? row.cells[check] : undefined
       const task = !readonly && !!member?.checkboxCol
-      const event = !!(member || readonly) && !hidden.has(db.path) && !!dateFields(raw).day
+      const event = events && !!(member || readonly) && !hidden.has(db.path) && !!dateFields(member?.dateCol ? row.cells[member.dateCol] : raw).day
       const via = [
         ...(tasks && task ? ['tasks'] : []), ...(events && event ? ['calendar'] : []),
-        ...(direct ? [db.path === path ? 'self' : 'db:' + db.path] : []),
+        ...(direct ? [source] : []),
       ]
       const copies = via.length
       if (!copies) continue
@@ -94,11 +110,11 @@ export function collectRows(
       const key = !readonly && db.kind === 'notes' ? JSON.stringify(['page', row.id])
         : JSON.stringify([readonly ? 'ics' : 'row', db.path, row.id])
       add({
-        key, title: row.name, ...dateFields(raw),
+        key, title: title && typeof row.cells[title] === 'string' ? String(row.cells[title]) : row.name, ...dateFields(raw),
         source: via[0], via,
         done: check ? done === true : undefined,
         toggle: !readonly && db.kind === 'table' && check ? () => !!ctx.databases?.setCell(db.path, row.id, check, done === true ? undefined : true, { value: done }) : undefined,
-        move: !readonly && db.kind === 'table' && member && date && typeof raw === 'string' && raw && !raw.includes('/')
+        move: !readonly && db.kind === 'table' && date && (member?.dateCol === date || !!fields?.date) && typeof raw === 'string' && dateFields(raw).day && !raw.includes('/')
           ? next => !!ctx.databases?.setCell(db.path, row.id, date, next + raw.slice(10), { value: raw }) : undefined,
         open: db === self ? () => open(row.id) : undefined,
       }, copies)

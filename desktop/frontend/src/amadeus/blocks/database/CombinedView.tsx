@@ -6,7 +6,8 @@ import { useI18n } from '../../../i18n'
 import { findMdMark } from '../../store/mdMarkStore'
 import { useDatabaseCore } from '../../plugins/databaseCore'
 import type { DatabaseSourceRecord, PluginContext, PluginDatabase } from '../../plugins/types'
-import { collectRows, type Inputs, type Item, type Layout } from './combinedRows'
+import { localOverrides, readLayout, writeLayout } from './combinedLocal'
+import { collectRows, fieldChoices, type Mapping, type Inputs, type Item, type Layout } from './combinedRows'
 import './combined.css'
 
 const layouts: Record<Layout, [string, string]> = {
@@ -24,10 +25,11 @@ function useInputs(context: PluginContext, sources: string, managing: boolean) {
     let alive = true
     const off: (() => void)[] = []
     set(empty)
-    if (managing || calendar || ids.includes('self') || ids.some(id => id.startsWith('db:'))) {
+    const paths = ids.filter(id => id.startsWith('db:')).map(id => id.slice(3))
+    if (managing || calendar || paths.length) {
       if (context.databases) off.push(context.databases.subscribe(({ databases, ready }) => {
         if (alive) set(prev => ({ ...prev, databases, ready }))
-      }))
+      }, managing || calendar ? undefined : paths))
     }
     if (calendar) {
       if (context.calendar?.subscribe) off.push(context.calendar.subscribe(snapshot => {
@@ -73,6 +75,7 @@ function useInputs(context: PluginContext, sources: string, managing: boolean) {
 
 type Pick = { side: number; key: 'source' | 'day'; value: string }
 type Props = {
+  placement: string
   embedded: boolean
   context: PluginContext
   self: PluginDatabase
@@ -92,23 +95,28 @@ function week(offset: number) {
   })
 }
 
-export function CombinedView({ embedded, context, self, spec, save, open, reference }: Props) {
+export function CombinedView({ placement, embedded, context, self, spec, save, open, reference }: Props) {
   const { locale } = useI18n()
   const t = (zh: string, en: string) => locale === 'zh' ? zh : en
   const [draft, edit] = useState<string[] | null>(null)
+  const [fields, mapFields] = useState<Mapping[]>([])
+  const [filter, filterBy] = useState('')
+  const [stored, remember] = useState(() => readLayout(placement))
+  const [expanded, expand] = useState(false)
   const [search, searchFor] = useState('')
   const [pick, select] = useState<Pick>()
   const [detail, inspect] = useState('')
   const [offset, shift] = useState(0)
   const [message, notify] = useState('')
-  const [summary, compact] = useState(false)
-  const [local, setLocal] = useState<Partial<CombinedSpec>>({})
-  const [shared, setShared] = useState(!embedded && !!save)
+  const [summary, compact] = useState(stored?.data?.summary ?? false)
+  const [local, setLocal] = useState<Partial<CombinedSpec>>(() => localOverrides(stored?.data ?? null))
+  const [shared, setShared] = useState(!stored?.data && !embedded && !!save)
   const [pageSize, more] = useState(100)
-  const [source, limit] = useState('')
+  const [source, limit] = useState(stored?.data?.source ?? '')
   const providers = useDatabaseCore(s => s.feeds)
   const config = shared ? spec : { ...spec, ...local }
   const input = useInputs(context, JSON.stringify(config.sources), !!draft)
+  const tables = new Map(input.databases.map(db => ['db:' + db.path, db]))
   const labels = new Map<string, string>([
     ['self', self.name || self.path], ['tasks', t('待办', 'Tasks')], ['calendar', t('日历', 'Calendar')],
   ])
@@ -122,8 +130,25 @@ export function CombinedView({ embedded, context, self, spec, save, open, refere
       return !!current && current.text === note.text && current.due === note.due &&
         current.checked === note.checked && current.isTask === note.isTask
     }), [spec, local, shared, input, context, self, open])
+  const persist = (reset: boolean) => {
+    if (!stored || !writeLayout(placement, stored.raw, reset ? null : {
+      version: 1, layout: config, source, summary,
+    })) {
+      notify(t('本地配置已变化或不可写，未覆盖。请重新打开。','Local settings unavailable or changed. Reopen to retry.'))
+      return
+    }
+    const saved = readLayout(placement)
+    remember(saved)
+    if (saved?.data) setLocal(localOverrides(saved.data))
+    if (reset) {
+      setLocal({}); limit(''); compact(false); select(undefined); inspect('')
+      setShared(!embedded && !!save)
+    }
+    notify(reset ? t('已恢复共享配置','Shared settings restored') : t('已保存到本机，搜索和点选除外','Saved on device without search or selection'))
+  }
   const dates = week(offset)
-  const visible = items.filter(r => (!source || r.via.includes(source)) && r.title.toLowerCase().includes(search.trim().toLowerCase()))
+  const needle = search.trim().toLowerCase()
+  const visible = !needle && !source ? items : items.filter(r => (!source || r.via.includes(source)) && (!needle || r.title.toLowerCase().includes(needle)))
   const selected = items.find(r => r.key === detail)
   const update = (patch: Partial<CombinedSpec>) => {
     if (save && shared) save(patch)
@@ -154,7 +179,7 @@ export function CombinedView({ embedded, context, self, spec, save, open, refere
       <button aria-pressed={pick?.key === key && pick.value === value && side === pick.side}
         onClick={() => select(pick?.key === key && pick.value === value && side === pick.side ? undefined : { side, key, value })}>{text}</button>
     const buckets = new Map<string, Item[]>()
-    const kinds = Array.from(new Set(data.map(r => r.source)))
+    const kinds = style === 'chart' ? Array.from(new Set(data.map(r => r.source))) : []
     const counts = new Map<string, Map<string, number>>()
     const schedule = style === 'week' || style === 'timeline' || style === 'chart'
     if (schedule) dates.forEach(d => buckets.set(d, []))
@@ -200,25 +225,68 @@ export function CombinedView({ embedded, context, self, spec, save, open, refere
   }
   return <div className="cv" onKeyDown={e => { if (e.key === 'Escape') { inspect(''); edit(null); select(undefined) } }}>
     <div className="cv-bar">
-      <button aria-expanded={!!draft} onClick={() => edit(draft ? null : config.sources)}><Settings2/>{t('管理数据源', 'Sources')} · {config.sources.length}</button>
+      <button className="cv-more" aria-expanded={expanded} onClick={() => expand(!expanded)}>{t('选项','Options')}</button>
+      <button aria-expanded={!!draft} onClick={() => {
+        edit(draft ? null : config.sources); mapFields(config.mappings ?? []); filterBy('')
+      }}><Settings2/>{t('管理数据源', 'Sources')} · {config.sources.length}</button>
+      <button onClick={() => compact(!summary)}>{summary ? t('完整视图','Full view') : t('摘要','Summary')}</button>
+    </div>
+    <div className="cv-bar cv-secondary" data-expanded={expanded}>
       <select value={source} aria-label={t('仅此处', 'Local filter')} onChange={e => { limit(e.target.value); select(undefined) }}>
         <option value="">{t('全部来源', 'All sources')}</option>
         {Array.from(new Set([...config.sources, ...items.map(r => r.source), ...(source ? [source] : [])])).map(id => <option key={id} value={id}>{name(id)}</option>)}
       </select>
       <input type="search" placeholder={t('仅此处搜索', 'Local search')} value={search} onChange={e => searchFor(e.target.value)}/>
-      <button onClick={() => compact(!summary)}>{summary ? t('完整视图','Full view') : t('摘要','Summary')}</button>
+      {!shared && placement && !draft && <>
+        <button onClick={() => persist(false)}>{t('保存到本机','Save on device')}</button>
+        {stored?.data && <button onClick={() => persist(true)}>{t('恢复共享配置','Restore shared settings')}</button>}
+      </>}
       <button onClick={async () => {
         try { await navigator.clipboard.writeText(reference); notify(t('已复制笔记引用','Note link copied')) }
         catch { notify(reference) }
       }}>{t('复制引用','Copy link')}</button>
     </div>
     {draft && <div className="cv-settings">
-      <b>{t('选择要合并的来源', 'Choose sources to combine')}</b>
-      {[...labels].map(([id, label]) => <label key={id}><input type="checkbox" checked={draft.includes(id)}
-        onChange={e => edit(e.target.checked ? [...draft,id] : draft.filter(x => x !== id))}/>{label} <small>{id.startsWith('plugin:') ? t('插件 · 只读','Plugin · read-only') : id.startsWith('db:') ? id.slice(3) : ''}</small></label>)}
-      <div className="cv-bar">
+      <b>{shared ? t('选择要合并的来源 · 共享','Choose sources · Shared') : t('选择要合并的来源 · 仅此处','Choose sources · Local')}</b>
+      <input type="search" aria-label={t('搜索来源','Find source')} placeholder={t('搜索来源','Find source')} value={filter} onChange={e => filterBy(e.target.value)}/>
+      {[...labels].filter(([id, label]) => (id + ' ' + label).toLowerCase().includes(filter.trim().toLowerCase())).map(([id, label]) => {
+        const db = id === 'self' ? self : tables.get(id)
+        const checked = draft.includes(id)
+        const mapping = fields.find(m => m.source === id)
+        const hint = db ? db.path + ' · ' + db.rows.length + (db.kind === 'notes' ? t(' 条 · 笔记只读',' rows · notes read-only') : t(' 条 · 表格',' rows · table'))
+          : id === 'tasks' ? t('待办表及带 @todo 或 @日期 的任务，普通复选框不计入','Task tables and tasks tagged @todo or @date. Plain checkboxes excluded.')
+          : id === 'calendar' ? t('可见日历和带日期的笔记事项，订阅只读','Visible calendars and dated notes. Subscriptions read-only.')
+          : id.startsWith('plugin:') ? t('插件 · 只读','Plugin · read-only') : id
+        return <div key={id} className="cv-source">
+          <label><input type="checkbox" checked={checked} onChange={e => edit(e.target.checked ? [...draft,id] : draft.filter(x => x !== id))}/>{label}</label>
+          <small>{hint}</small>
+          {db && checked && <details>
+            <summary>{t('字段映射','Field mapping')}</summary>
+            {(['title','date','done'] as const).map(role => {
+              const choices = fieldChoices(db, role)
+              const value = mapping?.[role] ?? ''
+              return <label key={role}>{role === 'title' ? t('标题','Title') : role === 'date' ? t('日期','Date') : t('完成','Done')}
+                <select value={value} onChange={e => {
+                  const next = { ...mapping, source: id, [role]: e.target.value || undefined }
+                  mapFields([...fields.filter(m => m.source !== id), next])
+                }}>
+                  <option value="">{t('自动','Automatic')}</option>
+                  {value && !choices.some(c => c.id === value) && <option value={value}>{t('字段不可用','Missing field')}</option>}
+                  {choices.map(c => <option value={c.id} key={c.id}>{c.name}</option>)}
+                </select>
+              </label>
+            })}
+            <small>{db.kind === 'table' && t('合并待办或日历时优先使用其原始字段。','Merged tasks and calendar entries use their original fields first.')}</small>
+          </details>}
+        </div>
+      })}
+      {shared && fields.some(m => draft.includes(m.source) && (m.title || m.date || m.done)) &&
+        <small>{t('共享字段映射需要 v4，旧版无法打开此表。','Shared field mappings require v4. Older clients cannot open the file.')}</small>}
+      <div className="cv-bar cv-apply">
         <button onClick={() => edit(null)}>{t('取消','Cancel')}</button>
-        <button disabled={!draft.length} onClick={() => { update({ sources: draft }); edit(null); limit(''); inspect('') }}>{shared ? t('更新共享视图','Update shared view') : t('仅应用到此处','Apply locally')}</button>
+        <button disabled={!draft.length} onClick={() => {
+          const mappings = fields.filter(m => draft.includes(m.source) && (m.title || m.date || m.done))
+          update({ sources: draft, mappings: mappings.length ? mappings : undefined }); edit(null); limit(''); inspect('') }}>{shared ? t('更新共享视图','Update shared view') : t('仅应用到此处','Apply locally')}</button>
       </div>
     </div>}
     {unavailable.size > 0 && <p role="status">{t('部分来源未就绪，当前只显示已加载的记录','Partial data, some sources are unavailable')} · {[...unavailable].map(name).join(', ')}</p>}
@@ -226,9 +294,9 @@ export function CombinedView({ embedded, context, self, spec, save, open, refere
       <b>{visible.length} {t('项', 'items')}</b>
       {visible.filter(r => r.done === false).length} {t('项待办未完成', 'open tasks')}
       {duplicates > 0 && <span>{t('已合并重复项','Duplicates merged')} · {duplicates}</span>}
-      <button aria-pressed={!!config.unfinished} onClick={() => update({ unfinished: !config.unfinished })}>{t('隐藏已完成','Hide completed')}</button>
+      <button className="cv-secondary" data-expanded={expanded} aria-pressed={!!config.unfinished} onClick={() => update({ unfinished: !config.unfinished })}>{t('隐藏已完成','Hide completed')}</button>
     </div>
-    {!summary && <div className="cv-bar">
+    {!summary && <div className="cv-bar cv-secondary" data-expanded={expanded}>
       {layout('left')}{layout('right')}
       {config.right && <>
         <button title={t('交换左右','Swap sides')} onClick={() => update({ left: config.right, right: config.left })}><ArrowLeftRight/></button>
@@ -236,7 +304,7 @@ export function CombinedView({ embedded, context, self, spec, save, open, refere
       </>}
       <button disabled={!save || !!draft} aria-pressed={shared} onClick={() => {
         setShared(!shared); limit(''); select(undefined); inspect('')
-      }}>{shared ? t('编辑共享布局','Editing shared layout') : t('仅此处 · 临时','Local · temporary')}</button>
+      }}>{shared ? t('编辑共享布局','Editing shared layout') : stored?.data ? t('本机布局','Device layout') : t('仅此处 · 临时','Local · temporary')}</button>
       {[config.left,config.right].some(k => k === 'chart' || k === 'week' || k === 'timeline') && <>
         <button onClick={() => { shift(offset-1); select(undefined) }}><ChevronLeft/></button>
         <button onClick={() => { shift(0); select(undefined) }}>{dates[0]} – {day(dates[6])}</button>

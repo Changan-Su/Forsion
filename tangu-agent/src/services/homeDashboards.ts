@@ -1,0 +1,142 @@
+import { parse } from 'yaml';
+import { constants, closeSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { agentsDir, humanDir } from '../core/tanguHome.js';
+import { withKeyLock } from '../core/keyLock.js';
+
+const LIMIT = 1024 * 1024;
+const valid = (name: unknown): name is string =>
+  typeof name === 'string' && /^[\p{L}\p{N}_-][\p{L}\p{N}_ -]{0,63}\.dashboard\.md$/u.test(name)
+    && !/^(con|prn|aux|nul|com\d|lpt\d) *\./i.test(name);
+const missing = (e: unknown) => (e as NodeJS.ErrnoException)?.code === 'ENOENT';
+const versionOf = (path: string, text: string) => createHash('sha256').update(path).update('\0').update(text).digest('hex');
+
+function validate(owner: unknown, name: string, text: string) {
+  const invalid = () => { throw Error('Invalid dashboard'); };
+  if (Buffer.byteLength(text) > LIMIT || !text.startsWith('---\n') || text.includes('\0')) invalid();
+  const end = text.indexOf('\n---\n', 4);
+  if (end < 0) invalid();
+  const [id, schema, layout, ...extra] = text.slice(4, end).split('\n');
+  if (!/^amadeus_page: [\w-]+$/.test(id) || schema !== 'amadeus_schema: amadeus.page/3' ||
+    !layout?.startsWith('amadeus_layout: ')) invalid();
+  const root = JSON.parse(layout.slice('amadeus_layout: '.length));
+  if (root?.type !== 'stack' || !Array.isArray(root.children)) invalid();
+  const refs: string[] = [];
+  for (const row of root.children) {
+    if (row?.type !== 'row' || typeof row.id !== 'string' || !Array.isArray(row.columns)) invalid();
+    for (const col of row.columns) {
+      if (typeof col?.id !== 'string' || !Number.isFinite(col.width) || !Array.isArray(col.children)) invalid();
+      for (const item of col.children) {
+        if (typeof item?.ref !== 'string' || !/^[\w-]+$/.test(item.ref) || item.ref in Object.prototype) invalid();
+        refs.push(item.ref);
+      }
+    }
+  }
+  const body = text.slice(end + 5);
+  const markers = Array.from(body.matchAll(/^<!--\s*a\s+([\w-]+)\s*-->\s*$/gm), m => m[1]);
+  if (refs.length !== markers.length || new Set(refs).size !== refs.length || refs.some((ref, i) => ref !== markers[i])) invalid();
+  const meta = parse(extra.join('\n'), { maxAliasCount: 0 });
+  if (meta?.amadeus_next_id !== undefined && (!Number.isSafeInteger(meta.amadeus_next_id) || meta.amadeus_next_id < 1 ||
+    extra[0] !== 'amadeus_next_id: ' + meta.amadeus_next_id)) invalid();
+  if (!meta?.dashboard3 || meta.dashLayout === 'canvas' || Object.keys(meta).some(k => k.startsWith('amadeus_') && k !== 'amadeus_next_id')) invalid();
+  for (const [cells, count] of [[meta.dashboard3, 3], [meta.dashboard3x ?? {}, 2]] as const) {
+    if (typeof cells !== 'object' || Array.isArray(cells)) invalid();
+    for (const values of Object.values(cells)) {
+      if (!Array.isArray(values) || values.length !== count || !values.every(Number.isFinite)) invalid();
+    }
+  }
+  if (owner === 'muse' && (name !== 'Muse.dashboard.md' || refs.length !== 1 || refs[0] !== 'brief' ||
+    body !== '\n<!-- a brief -->\n\n```view\ntype: muse-brief\n```\n' ||
+    extra.join('\n') !== 'dashboard3:\n  brief: [ 0, 12, 10 ]' ||
+    layout !== 'amadeus_layout: {"type":"stack","children":[{"type":"row","id":"row_1","columns":[{"id":"col_1","width":1,"children":[{"ref":"brief"}]}]}]}')) invalid();
+}
+
+function directory(owner: unknown, create = false): string | null {
+  if (owner !== 'human' && owner !== 'muse') throw Error('Invalid owner');
+  let dir = owner === 'human' ? humanDir() : agentsDir();
+  for (const segment of owner === 'human' ? ['', 'plugins', 'forsion-home'] : ['', 'muse', 'plugins', 'forsion-home']) {
+    if (segment) dir = join(dir, segment);
+    // Never provision an agent. Only create its plugin directory under an existing home.
+    if (create && (owner === 'human' || segment === 'plugins' || segment === 'forsion-home')) {
+      try { mkdirSync(dir, { mode: 0o700 }); } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+      }
+    }
+    try {
+      if (!lstatSync(dir).isDirectory()) throw Error('Invalid directory');
+    } catch (e) { if (missing(e) && !create) return null; throw e; }
+  }
+  return dir;
+}
+
+export function listHomeDashboards(owner: unknown) {
+  const dir = directory(owner);
+  return dir ? readdirSync(dir, { withFileTypes: true }).filter(e => e.isFile() && valid(e.name) && (owner !== 'muse' || e.name === 'Muse.dashboard.md')).map(e => e.name).sort() : [];
+}
+
+export function readHomeDashboard(owner: unknown, name: unknown) {
+  if (!valid(name)) throw Error('Invalid name');
+  const dir = directory(owner);
+  if (!dir) return null;
+  const path = join(dir, name);
+  return readAt(path, path, owner, name);
+}
+
+function readAt(path: string, original: string, owner: unknown, name: string) {
+  let fd: number;
+  try {
+    if (!lstatSync(path).isFile()) throw Error('Invalid file');
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (e) { if (missing(e)) return null; throw e; }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > LIMIT || stat.nlink !== 1) throw Error('Invalid file');
+    const bytes = readFileSync(fd);
+    const text = bytes.toString('utf8');
+    if (!Buffer.from(text).equals(bytes)) throw Error('Invalid text');
+    validate(owner, name, text);
+    return { text, version: versionOf(original, text) };
+  } finally { closeSync(fd); }
+}
+
+export async function saveHomeDashboard(owner: unknown, name: unknown, text: unknown, expected: unknown) {
+  if (!valid(name) || typeof text !== 'string' || Buffer.byteLength(text) > LIMIT ||
+      !/^---\namadeus_page: [\w-]+\namadeus_schema: amadeus\.page\/3\namadeus_layout: /.test(text)
+      || !(expected === null || typeof expected === 'string' && /^[0-9a-f]{64}$/.test(expected))) throw Error('Invalid dashboard');
+  if (owner !== 'human' && owner !== 'muse') throw Error('Invalid owner');
+  validate(owner, name, text);
+  return withKeyLock('home-dashboard:' + owner, async () => {
+    const current = readHomeDashboard(owner, name);
+    if ((current?.version ?? null) !== expected) return null;
+    const dir = directory(owner, expected === null);
+    if (!dir) return null;
+    const dest = join(dir, name);
+    const temp = join(dir, '.' + randomUUID() + '.tmp');
+    const fd = openSync(temp, 'wx', 0o600);
+    try {
+      try { writeFileSync(fd, text); } finally { closeSync(fd); }
+      if (directory(owner) !== dir || (readHomeDashboard(owner, name)?.version ?? null) !== expected) return null;
+      if (expected === null) linkSync(temp, dest);
+      else {
+        // Take the old file out of the name before validating its final bytes.
+        // Publish without replacement. If an outside writer takes the name,
+        // leave its file intact and keep the displaced version for recovery.
+        const previous = temp + '.previous';
+        renameSync(dest, previous);
+        let published = false;
+        try {
+          if (readAt(previous, dest, owner, name)?.version !== expected) return null;
+          linkSync(temp, dest);
+          published = true;
+        } finally {
+          if (!published) linkSync(previous, dest);
+          unlinkSync(previous);
+        }
+      }
+      return { version: versionOf(dest, text) };
+    } finally {
+      try { unlinkSync(temp); } catch (e) { if (!missing(e)) throw e; }
+    }
+  });
+}

@@ -72,3 +72,17 @@
 .cv-directory section button:first-child { flex: 1; }
 .cv-directory button:hover, .cv-directory input { background: var(--overlay-light); }
 .cv .cv-settings { max-height: 310px; overflow: auto; }
+
+.cv .cv-source { padding-block: 7px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.cv .cv-source details small, .cv .cv-settings > b { display: block; margin-bottom: 5px; }
+.cv .cv-source summary { cursor: pointer; font-size: var(--db-meta-size); color: var(--text-muted); }
+.cv .cv-source details label { display: inline-flex; margin-inline-end: 10px; }
+.cv .cv-apply { position: sticky; bottom: -10px; background: var(--bg); padding-block: 6px; }
+.cv .cv-more { display: none; }
+@container (width < 460px) {
+  .cv .cv-more { display: inline-flex; }
+  .cv .cv-secondary[data-expanded=false] { display: none; }
+  .cv .cv-chart { min-width: 0; gap: 2px; }
+  .cv .cv-chart > div { min-width: 0; }
+  .cv .cv-chart button { padding-inline: 0; white-space: normal; overflow-wrap: anywhere; }
+}

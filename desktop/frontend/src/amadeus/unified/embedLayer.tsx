@@ -393,8 +393,9 @@ function CrossNoteEmbed({ target, pagePath, readOnly }: { target: string; pagePa
   )
 }
 
-function EmbedBody({ kind, pagePath, replaceText, insertAfter, startTask, onOpen, toc, readOnly = false, resizeDraw }: {
+function EmbedBody({ kind, placement, pagePath, replaceText, insertAfter, startTask, onOpen, toc, readOnly = false, resizeDraw }: {
   kind: EmbedKind
+  placement: string
   pagePath: string
   /** 白板卡片拖完把手:把 `|宽x高` 写回本块源码(单事务)。 */
   resizeDraw?: (width: number, height: number) => boolean
@@ -421,6 +422,7 @@ function EmbedBody({ kind, pagePath, replaceText, insertAfter, startTask, onOpen
       return (
         <DatabaseEmbed
           target={kind.name}
+          placement={placement}
           pagePath={pagePath}
           initialView={kind.view ?? undefined}
           readOnly={readOnly}
@@ -763,6 +765,7 @@ export function createEmbedLayer(opts: {
                 <HostLocaleProvider>
                 <EmbedBody
                   kind={nextKind}
+                  placement={dkey}
                   pagePath={opts.path}
                   onOpen={openTargetOf(nextKind) !== null ? openNow : undefined}
                   readOnly={!!opts.readOnly}

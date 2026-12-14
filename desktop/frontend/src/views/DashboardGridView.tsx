@@ -297,7 +297,9 @@ function GridInner({ leaf }: ViewProps) {
   const { t } = useI18n()
   const store = useScopedPageStore()
   const dashPath = useVaultRelParam(leaf, 'dashPath')
-  const locked = leaf.params.locked !== false
+  const isObject = dashPath.startsWith('plugin:')
+  const isMuse = dashPath === 'plugin:forsion-home/muse/Muse.dashboard.md'
+  const locked = isMuse || leaf.params.locked !== false
   const mode = useTheme((s) => s.mode)
   const manifest = usePageStore((s) => s.manifest)
   const blocks = usePageStore((s) => s.blocks)
@@ -318,7 +320,7 @@ function GridInner({ leaf }: ViewProps) {
 
   useEffect(() => { if (dashPath) leaf.setTitle(dashBaseName(dashPath)) }, [dashPath]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    if (dashPath && dashPath !== store.getState().activePage) void store.getState().loadPage(dashPath)
+    if (!isObject && dashPath && dashPath !== store.getState().activePage) void store.getState().loadPage(dashPath)
   }, [dashPath]) // eslint-disable-line react-hooks/exhaustive-deps
   const isActiveLeaf = useWorkspace((s) => s.mainTabs.find((t) => t.id === leaf.id)?.active ?? false)
   useEffect(() => { if (isActiveLeaf) setActivePageScope(leaf.id) }, [isActiveLeaf, leaf.id])
@@ -1020,7 +1022,7 @@ function GridInner({ leaf }: ViewProps) {
         }
       }}
       onDragOver={(e) => {
-        if (locked || !Array.from(e.dataTransfer?.types ?? []).includes('Files')) return
+        if (isObject || locked || !Array.from(e.dataTransfer?.types ?? []).includes('Files')) return
         e.preventDefault()
         setDragOver(true)
       }}
@@ -1028,21 +1030,21 @@ function GridInner({ leaf }: ViewProps) {
       onDrop={(e) => {
         setDragOver(false)
         const files = Array.from(e.dataTransfer?.files ?? [])
-        if (locked || !files.length) return
+        if (isObject || locked || !files.length) return
         e.preventDefault()
         setActivePageScope(leaf.id)
         void importToPage(files, dashPath)
       }}
     >
-      <div className="amx-toolbar">
-        <Breadcrumb />
+      {!isMuse && <div className="amx-toolbar">
+        {!isObject && <><Breadcrumb />
         <button
           className={`amx-mode-btn amx-pin-btn${pinned ? ' amx-pin-on' : ''}`}
           title={pinned ? t('dashgrid.unpin') : t('dashgrid.pin')}
           onClick={() => useAmadeusPrefs.getState().togglePin(dashPath)}
         >
           <Pin size={14} />
-        </button>
+        </button></>}
         <button
           className={`amx-mode-btn dash3-mode-btn${locked ? '' : ' amx-pin-on'}`}
           title={locked ? t('dashgrid.editLayoutTip') : t('dashgrid.done')}
@@ -1088,7 +1090,7 @@ function GridInner({ leaf }: ViewProps) {
           </motion.div>
           )}
         </AnimatePresence>
-        <button
+        {!isObject && <button
           className="amx-mode-btn amx-more-btn"
           title={t('dashgrid.more')}
           onClick={(e) => {
@@ -1098,8 +1100,8 @@ function GridInner({ leaf }: ViewProps) {
           }}
         >
           <MoreHorizontal size={14} />
-        </button>
-      </div>
+        </button>}
+      </div>}
 
       {!read3.ok && (
         <div className="dash-banner dash-banner-warn">

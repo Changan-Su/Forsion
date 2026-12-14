@@ -91,7 +91,7 @@ export function ViewCard({ dashLeafId, dashPath, blockId, opts, size, onClose }:
         if (type === 'amadeus-editor') setActivePageScope(leaf.id)
       }}
     >
-      <InDashboardCard.Provider value={true}>{body}</InDashboardCard.Provider>
+      <InDashboardCard.Provider value={JSON.stringify([dashPath, blockId])}>{body}</InDashboardCard.Provider>
     </div>
   )
 }
