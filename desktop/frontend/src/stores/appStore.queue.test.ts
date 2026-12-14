@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-const service = vi.hoisted(() => ({ branch: vi.fn(), receipt: vi.fn(), start: vi.fn(), steer: vi.fn(), compact: vi.fn(), del: vi.fn(), list: vi.fn() }))
+const service = vi.hoisted(() => ({ upload: vi.fn(), branch: vi.fn(), receipt: vi.fn(), start: vi.fn(), steer: vi.fn(), compact: vi.fn(), del: vi.fn(), list: vi.fn() }))
 vi.mock('../services/agentRunService', async (original) => ({
   ...await original<typeof import('../services/agentRunService')>(),
   checkRunReceipt: service.receipt, startRun: service.start, steerRun: service.steer,
 }))
 vi.mock('../services/backendService', async (original) => ({
   ...await original<typeof import('../services/backendService')>(),
-  branchSession: service.branch, compactSession: service.compact, deleteMessages: service.del, listMessages: service.list,
+  uploadWorkspaceFiles:service.upload, branchSession: service.branch, compactSession: service.compact, deleteMessages: service.del, listMessages: service.list,
 }))
 import { useApp } from './appStore'
 import * as targets from '../services/engine/targets'
@@ -318,4 +318,18 @@ it('queries a lost retry receipt with the failed run and the original request id
   expect(service.receipt).toHaveBeenCalledWith(expect.anything(), 's', failed.requestId, 'failed-run')
   expect(service.start).toHaveBeenCalledOnce()
   expect(useApp.getState().failedBySession.s).toHaveLength(0)
+})
+
+it.each([true,false])('retains input when workspace save fails (running=%s)',async running=>{
+  if(!running)useApp.setState({runningBySession:{}})
+  const files=[{name:'material.txt',size:3,mimeType:'text/plain',data:'QUJD'}]
+  const send=()=>useApp.getState().send('please review',[],files,undefined,undefined,'s')
+  service.upload.mockResolvedValueOnce({success:true,saved:0,total:1,errors:['docker ps: timeout']})
+  expect(await send()).toBe(false)
+  expect(service.start).not.toHaveBeenCalled()
+  expect(service.steer).not.toHaveBeenCalled()
+  expect(useApp.getState().toast).toHaveBeenCalledWith('app.workspaceUploadFail',true)
+  service.upload.mockResolvedValueOnce({success:true,saved:1,total:1,errors:[]})
+  expect(await send()).toBe(true)
+  expect(running?service.steer:service.start).toHaveBeenCalledTimes(1)
 })
