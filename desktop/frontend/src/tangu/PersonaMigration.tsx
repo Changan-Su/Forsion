@@ -4,7 +4,7 @@ import { useListFirst } from '@lcl/engine'
 import { useI18n, registerMessages } from '../i18n'
 import { useApp } from '../stores/appStore'
 import { confirmPersonaPlan, readPersonaPlan } from '../services/backendService'
-import { homeVia, homeTarget } from '../services/engine/targets'
+import { connectionKey, accountStorageId, homeVia, homeTarget } from '../services/engine/targets'
 import { openAgentProfile } from '../views/agentProfileNav'
 import { validPersonalId, type PersonaPlan, type PersonalChoice } from '../../../../tangu-agent/src/contracts/personaMigration'
 import type { AgentConfig } from '../../../../tangu-agent/src/contracts/clientTypes'
@@ -74,7 +74,8 @@ function refresh(choices: PersonalChoice[], moved: Record<string,string[]>, resu
 export function PersonaMigration({ manual = false }: { manual?: boolean }) {
   const { t, locale } = useI18n()
   const phone = useListFirst()
-  const cfg = useApp(s => s.cfg)
+  const connection = useApp(s => s.cfg ? connectionKey(s.cfg) : '')
+  const account = accountStorageId()
   const ready = useApp(s => s.connState === 'ok')
   const [plan, setPlan] = useState<PersonaPlan | null>(null)
   const [choices, setChoices] = useState<PersonalChoice[]>([])
@@ -104,7 +105,7 @@ export function PersonaMigration({ manual = false }: { manual?: boolean }) {
       if (!showing && (reload || (!manual && !deferred.has(p.token)))) { showing = key; setOpen(true) }
     }).catch(() => { if (live && manual) setError(true) })
     return () => { live = false; if (showing === key) showing = undefined }
-  }, [ready, cfg?.backendUrl, cfg?.token, manual, reload])
+  }, [ready, connection, account, manual, reload])
   useEffect(() => {
     if (!open) return
     const previous = document.activeElement as HTMLElement | null
@@ -120,7 +121,8 @@ export function PersonaMigration({ manual = false }: { manual?: boolean }) {
     setBusy(true)
     try {
       const { moved } = await confirmPersonaPlan(homeTarget(), plan.token, choices)
-      if (cfg?.token !== useApp.getState().cfg?.token || cfg?.backendUrl !== useApp.getState().cfg?.backendUrl) return
+      const current = useApp.getState().cfg
+      if (!current || connectionKey(current) !== connection || accountStorageId() !== account) return
       setDone(true)
       refresh(choices,moved,!!plan.resume)
     } catch { setError(true) }
