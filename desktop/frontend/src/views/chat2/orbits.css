@@ -31,6 +31,8 @@
 }
 /* 横向内边距对齐 `.t2s-scroll` 的 6px,头部与列表的左边缘才在同一条竖线上。 */
 .t2o-head { padding-inline: 6px; }
+/* Notes already sits inside the padded tree scroller. */
+.amx-tree .t2s-scroll > .t2o-head { padding-inline: 0; margin-bottom: 4px; --t2s-icon: 16.9px; }
 .t2o > .agents-roster { flex: 1 1 auto; min-height: 0; }
 .t2o-projects {
   display: flex;
