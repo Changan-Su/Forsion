@@ -234,7 +234,7 @@ describe('⑤ 模型够不到「换上」(静态核对)', () => {
   it('渲染层里只有收件箱卡调「换上」(定义在 rebase.ts,桥的类型在 types.ts);插件的 ctx、命令表、沙箱窗口都没有', () => {
     const src = join(GENESIS, 'desktop/frontend/src')
     const hits = walk(src).filter((f) => reachesSwap(readFileSync(f, 'utf8'))).map((f) => relative(src, f)).sort()
-    expect(hits).toEqual(['amadeus/plugins/addons/rebase.ts', 'components/AddonRebaseCard.tsx'])
+    expect(hits).toEqual([join('amadeus', 'plugins', 'addons', 'rebase.ts'), join('components', 'AddonRebaseCard.tsx')])
     const rebase = readFileSync(join(src, 'amadeus/plugins/addons/rebase.ts'), 'utf8')
     // rebase.ts 里「换上」只经桥的 swap 这一处
     expect((rebase.match(/\.swap\(/g) ?? []).length).toBe(1)
