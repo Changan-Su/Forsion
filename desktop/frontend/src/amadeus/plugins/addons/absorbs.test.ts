@@ -59,9 +59,8 @@ const BASE = (id: string, version: string, name = id): ExternalPluginSource => s
 const ADDON = (id: string, bases: string[], over: Partial<ExternalPluginSource> = {}): ExternalPluginSource => src(id, `${up(id)}
   ${bases.length > 1 ? bases.map((b) => `ctx.bases[${JSON.stringify(b)}].commands.after('export', () => {})`).join('\n') : "ctx.base.commands.after('export', () => {})"}`,
 { apiVersion: 2, version: '0.1.0', extends: bases.map((id) => ({ id })), dir: id, ...over })
-const tick = () => new Promise<void>((r) => setTimeout(r, 0))
-const settle = async (n = 10) => { for (let i = 0; i < n; i++) await tick() }
-const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+const wait = (ms: number) => vi.advanceTimersByTimeAsync(Math.max(ms, 1))
+const settle = async (n = 10) => { for (let i = 0; i < n; i++) await wait(1) }
 const until = async (fn: () => boolean, timeout = 3000): Promise<void> => { const end = Date.now() + timeout; while (!fn() && Date.now() < end) await wait(10) }
 const plugin = (id: string) => st().plugins.find((p) => p.id === id)!
 const status = (id: string) => control.addonStatus(plugin(id))
@@ -132,6 +131,8 @@ function fresh(): void {
 }
 
 beforeEach(() => {
+  // 用可控的时钟驱动超时和重试，避免系统计时器粒度让观测跨过断言的时间点。
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
   localStorage.clear()
   usePluginStore.setState({ plugins: [], activeIds: [], disabledIds: [], disposers: {}, lastSetupError: {}, initialized: false, commands: [], views: [], settings: [] })
   env.sources = []; env.inbox = []; env.failInbox = false
@@ -152,6 +153,7 @@ afterEach(() => {
   control.resetAddonControlForTest()
   delete (window as unknown as { tangu?: unknown }).tangu
   history.replaceState(null, '', '/')
+  vi.useRealTimers()
 })
 
 describe('① 三档', () => {
