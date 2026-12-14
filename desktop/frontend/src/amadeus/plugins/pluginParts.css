@@ -60,7 +60,7 @@ dialog.plugin-dialog {
   border-radius: var(--radius-lg);
   background: var(--bg-card);
   color: var(--text);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   font-family: var(--font-ui);
   font-size: var(--ui-font-body, 13px);
   overflow: auto;

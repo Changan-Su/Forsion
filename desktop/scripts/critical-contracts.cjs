@@ -33,6 +33,8 @@ const suites = {
     'src/contracts/addonRebase.test.ts', 'src/routes/inbox.idempotency.test.ts', 'src/db/migrate.inbox.test.ts',
   ],
   desktop: [
+    'frontend/src/views/activity/badge.test.ts',
+    'frontend/src/stores/activitySource.test.ts',
     'electron/computerUsePip.test.ts', 'frontend/src/tangu/operation.test.ts', 'frontend/src/stores/appStore.deskLive.test.ts',
     'shared/startupAppearance.test.ts', 'frontend/src/changelog.test.ts',
     'frontend/src/windowsType.test.ts',
@@ -102,7 +104,7 @@ const suites = {
     // Plugin add-ons: no stale package runs during a swap, records restored without overwriting user choices,
     // inbox letters not re-sent while the first request is pending, account checked before writing a subscription,
     // samples never released on an unknown data choice.
-    'frontend/src/amadeus/plugins/hostContext.test.ts', 'frontend/src/amadeus/plugins/contractDocs.test.ts',
+    'frontend/src/amadeus/plugins/hostContext.test.ts', 'frontend/src/amadeus/plugins/contractDocs.test.ts', 'frontend/src/amadeus/plugins/partsSurface.test.ts',
     'electron/pluginHostIdentity.test.ts', 'electron/pluginHostUsage.test.ts',
     'frontend/src/components/AmadeusPluginsTab.host.test.ts', 'frontend/src/amadeus/bridgeShell.test.ts',
     'frontend/src/amadeus/plugins/agentSpaceSource.test.ts',

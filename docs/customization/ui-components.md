@@ -10,6 +10,31 @@ Chat Box 的卡面、输入、操作栏和提交按钮由 `@lcl/components` 维�
 
 ## 插件使用
 
+### 卡片与分组列表 · ctx.ui.mountSurface
+
+在开发者模式下打开「设置 → 开发者选项 → 组件中心」，试用组件、切换配色、查看动效并复制代码。预览区不写入外观偏好。旧宿主需要先检查接口是否存在。
+
+传入空挂载点和一个未挂到页面上的 HTML 元素 `content`。单条内容用 `card`，默认半浮。长列表用一个 `group`，把每行作为 `content` 的直接子元素。只需平铺时用 `list`，默认透明。后两者默认贴底。可选的 `elevation` 为 `flat`、`low` 或 `raised`。用户的扁平设置优先。
+
+```js
+function mountRows(ctx, root, labels) {
+  const content = document.createElement('div')
+  for (const label of labels) {
+    const row = document.createElement('div')
+    row.textContent = label
+    content.append(row)
+  }
+  if (!ctx.ui?.mountSurface) {
+    root.append(content)
+    return () => content.remove()
+  }
+  const surface = ctx.ui.mountSurface(root, { type: 'group', content })
+  return () => surface.dispose()
+}
+```
+
+用 `handle.update({ elevation: 'low' })` 调整层级，仍保留同一批行与事件。也可以传新的独立 `content` 替换内容。视图卸载时调用 `dispose()`，同时清理自己注册的监听器。插件停用或挂载点被替换时宿主会清理原容器。菜单、弹窗和拖放反馈继续用宿主接口，它们自行处理前景与提起时的阴影。
+
 `ctx.ui?.mountChatBox` 可挂到插件自己的 View 中，不需要 React。当前支持文本输入、模型选择、思考档、键盘提交，以及工具栏、补全和插入文字三个插槽；附件、命令、审批和运行控制属于会话编排器，未接线的行为不显示。
 
 要整块「新对话」输入区（主页那一套：附件、模式、项目栏、运行位置、语音、通话）时用 `ctx.tangu?.mountComposer`：宿主组件是 `desktop/frontend/src/views/newChatComposer.tsx` 的 `NewChatComposer`，内置主页和插件挂的是同一份，发送一律由宿主建会话、切到 Tangu。
@@ -559,7 +584,7 @@ list.addEventListener('drop', async (e) => {
 | 接口 | 宿主那一份 | 约定 |
 | --- | --- | --- |
 | `ctx.ui.contextMenu(x, y \| { anchor, align, side }, entries, opts?)` | `.ctx-menu` 外壳 + `OverlayAt`(Android:`runNativeSheetMenu`) | 行 `{ label, run, icon?, shortcut?, checked?, disabled?, danger? }`、`{ separator: true }`、`{ section }`;有一项带图标,没图标的留同宽空位;首尾 / 相邻分隔与空小节自动去掉;`opts.keepOpen` + 句柄 `update(entries)`;`opts.onClose`。 |
-| `ctx.ui.confirm(opts)` / `ctx.ui.openDialog(opts)` | 原生 `<dialog>` + `showModal`,外观同笔记的 ConfirmDialog(420 / 560px、`--radius-lg`、卡片底、`--card-shadow`);Android 确认走 `presentNativeConfirm` | 主按钮在右,`danger` 时红、焦点落「取消」;Enter = 主按钮;Esc / 遮罩 = 取消;`run` 返回 `false` 不关;`mount(el)` 的清理在关闭时跑。 |
+| `ctx.ui.confirm(opts)` / `ctx.ui.openDialog(opts)` | 原生 `<dialog>` + `showModal`,外观同笔记的 ConfirmDialog(420 / 560px、`--radius-lg`、卡片底、`--card-shadow-front`);Android 确认走 `presentNativeConfirm` | 主按钮在右,`danger` 时红、焦点落「取消」;Enter = 主按钮;Esc / 遮罩 = 取消;`run` 返回 `false` 不关;`mount(el)` 的清理在关闭时跑。 |
 | `ctx.ui.mountControl(el, { type, size: 'toolbar', … })` | 分段 = `ViewModeSwitch`(看法胶囊);下拉 = 28px 文字钮 + `.ctx-menu` listbox(Android 原生抽屉) | 分段 2–5 项;下拉 6 项起带搜索;点了先挪过去再回调 `onChange`,`update({ value })` 以插件为准。 |
 | `ctx.ui.popover(anchor, { mount, side, align })` | `.ui-popover` 外壳,`clampMenu` + `zoomOf` 落位 | 锚定、夹边、界面缩放、Esc / 点外面 / 失焦关;同一时刻一个。 |
 | `ctx.ui.icon(name, { size })` | `PLUGIN_ICONS` 词表(Space 那 30 个名字已并入) | 返回新 `<svg>`;词表外 → null + 控制台警告一次(插件 id + 名字,带近似名);Space / 列表照旧回落(方块堆 / 文件)。某个名字第一次用时返回的是尺寸已对的空壳,字形在微任务里补上(下一次绘制之前,2026-11-15 起):照常 append;要多份就再调一次,别在同一拍里 `cloneNode` / 读 `outerHTML`。 |

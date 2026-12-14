@@ -76,7 +76,7 @@ interface InboxState {
   refreshList(): Promise<void>
   refreshUnread(): Promise<void>
   refreshArchived(): Promise<void>
-  select(id: string | null): void
+  select(id: string | null, options?: { preserveSelection?: boolean }): void
   markRead(id: string, read: boolean): void
   markArchived(id: string, archived: boolean): void
   readAll(): void
@@ -165,7 +165,11 @@ export const useInbox = create<InboxState>((set, get) => ({
             notifyApp({
               event: 'inbox.message', level: 'info',
               title: senderOf(m), text: m.title,
-              action: { label: useApp.getState().tr('ntf.view'), run: () => setActiveSpace('inbox') },
+              action: { label: useApp.getState().tr('ntf.view'), run: () => {
+                void import('../views/activity/activity').then(async ({ openActivity }) => {
+                  if (!await openActivity(m.id)) setActiveSpace('inbox')
+                })
+              } },
             })
           }
         } catch {
@@ -190,8 +194,8 @@ export const useInbox = create<InboxState>((set, get) => ({
   },
 
   // 选中即乐观标已读(Gmail 语义);PATCH 失败以服务器为准回收。
-  select: (id) => {
-    set({ selectedId: id })
+  select: (id, options) => {
+    if (!options?.preserveSelection) set({ selectedId: id })
     if (!id) return
     const m = findAny(get(), id)
     if (m && !m.read_at) {

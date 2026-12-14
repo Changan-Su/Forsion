@@ -60,8 +60,9 @@ describe('land', () => {
     expect(el.style.transition).toBe('opacity 1s')
     expect(el.style.transform).toBe('')
   })
-  it('起飞那一帧写的是反向位移 + 统一阴影 token(在 go() 之前量)', () => {
+  it('起飞那一帧写的是反向位移 + 提起层阴影 token(在 go() 之前量)', () => {
     const el = box({ x: 10, y: 90 }, 1.1)
+    el.style.boxShadow = 'var(--card-shadow-low)'
     const seen: string[] = []
     const real = el.getBoundingClientRect.bind(el)
     let n = 0
@@ -70,7 +71,8 @@ describe('land', () => {
     const [dx, dy] = xy(seen[0])
     expect(dx).toBeCloseTo(20) // 22 视口 px ÷ 1.1
     expect(dy).toBeCloseTo(110)
-    expect(seen[1]).toBe('var(--card-shadow)')
+    expect(seen[1]).toBe('var(--card-shadow-lift, var(--card-shadow))')
+    expect(el.style.boxShadow).toBe('var(--card-shadow-low)')
     expect(seen[2]).toBe('none')
   })
   it('元素原本就有内联 transform:位移叠在前面,飞完回到它自己的', () => {

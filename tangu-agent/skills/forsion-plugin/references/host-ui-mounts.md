@@ -428,6 +428,31 @@ await ctx.workspace?.open('pet', { layer: { float: 'desktop' }, form: 'bare' }) 
 - `form: 'bare'` (2026-11-26+; check `ctx.workspace.forms?.includes('bare')`): no card head, the view draws everything. On the desktop layer it is a transparent desktop window ([references/desktop-window.md](desktop-window.md)); in-window layers, or when the desktop window is not allowed / possible, a bare card (`surface` `'floating'`). A view without `forms.bare` is treated as `mini`.
 - Only your own views. Apart from `form: 'bare'`, `{ float: 'desktop' }` is just Mini / Floating Panel; `ctx.ui.float` still has no desktop scope. Bad shapes throw `TypeError`.
 
+### Cards and grouped rows with ctx.ui.mountSurface
+
+Open Settings → Developer options → Component gallery in developer mode to preview colors, motion and component options, and copy examples. Preview settings stay local. Feature-detect the method on older hosts.
+
+Provide an empty mount point and one detached HTML element as `content`. Choose `card` for an individual item (low by default), `group` for a long list (each direct child of `content` is a row), or `list` for a transparent stack. Groups and lists default to flat. Optional `elevation` accepts `flat`, `low`, or `raised`. The user's flat mode takes priority.
+
+```js
+function mountRows(ctx, root, labels) {
+  const content = document.createElement('div')
+  for (const label of labels) {
+    const row = document.createElement('div')
+    row.textContent = label
+    content.append(row)
+  }
+  if (!ctx.ui?.mountSurface) {
+    root.append(content)
+    return () => content.remove()
+  }
+  const surface = ctx.ui.mountSurface(root, { type: 'group', content })
+  return () => surface.dispose()
+}
+```
+
+Use `handle.update({ elevation: 'low' })` to keep the current rows and listeners or supply a new detached `content` to replace them. Call `dispose()` and clean up your own listeners on view teardown. Replacement at the same mount point and plugin disable also release the old surface. Use the host APIs for menus, dialogs and drag feedback so the host manages their temporary elevation.
+
 ### Settings parts: ctx.ui.mountSettingsPage / mountSettingsItem (2026-10-17+)
 
 For any settings-like page (account, quota, diagnostics, preferences — inside `registerSettingsView`, `registerStoreView` or your own view) describe the page as data and let the host draw it with its own settings parts. Do **not** copy the host's `.settings-*` CSS into your plugin: the copy breaks on phones (blank gaps, controls pushed off the row) and never follows later host changes.

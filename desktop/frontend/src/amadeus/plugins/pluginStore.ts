@@ -106,6 +106,8 @@ import { createSpacesApi } from './pluginSpaces'
 import { createHomeApi } from './pluginHome'
 import { HOST_VIEW_CLAIMS, canClaimHostView } from '../../../../shared/corePlugins'
 import { isFadeOnlyChosen, subscribeMotionTheme, systemReducesMotion } from '../../theme/motionTheme'
+import { desktopActivityAvailable } from '../../features/runtime'
+import { connectFeed, refreshFeed, resetFeed, useFeed, type FeedSource } from '../../stores/activitySource'
 import { clearSpaceProgressOf, setSpaceDot, setSpaceProgress } from '../../stores/spaceProgress'
 import { getSync, markSyncDecided, refreshSync, resolveNotes, runSyncNow, setSync, startSyncSetup, subscribeSync, syncKindSealed } from '../../services/syncSetup'
 import { POPUP_PRIORITY, queuePopup, releasePopupsOf } from '../../stores/popupQueue'
@@ -2005,6 +2007,31 @@ export const usePluginStore = create<PluginState>((set, get) => {
         dispose,
       }
     }
+    const uiMountSurface = (el: HTMLElement, options: import('./types').PluginSurfaceOptions): import('./types').PluginSurfaceHandle => {
+      if (!ctxAlive()) return { update() {}, dispose() {} }
+      if (!(el instanceof HTMLElement)) throw new TypeError('mountSurface needs an HTMLElement')
+      const validate = (o: typeof options, previous?: HTMLElement): typeof options => {
+        if (!o || !['card', 'group', 'list'].includes(o.type) ||
+          (o.elevation !== undefined && !['flat', 'low', 'raised'].includes(o.elevation))) {
+          throw new TypeError('mountSurface needs a valid type and elevation')
+        }
+        if (!(o.content instanceof HTMLElement) || o.content.contains(el) || (o.content !== previous && o.content.parentNode)) {
+          throw new TypeError('mountSurface needs a detached content element')
+        }
+        return { type: o.type, elevation: o.elevation, content: o.content }
+      }
+      let current = validate(options)
+      let disposed = false
+      const h = mountPart('surface', el, current, (m, v) => m.mountPluginSurface(el, v))
+      return {
+        update(patch) {
+          if (disposed || !ctxAlive() || !patch) return
+          current = validate({ ...current, ...patch }, current.content)
+          h.update(current)
+        },
+        dispose() { disposed = true; h.dispose() },
+      }
+    }
     const uiMountControl = (el: HTMLElement, c: import('./types').PluginToolbarControl): import('./types').PluginControlHandle => {
       if (!ctxAlive()) return { update() {}, dispose() {} }
       if (!(el instanceof HTMLElement)) throw new TypeError('mountControl needs an HTMLElement')
@@ -2814,6 +2841,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
       contextMenu: uiContextMenu as NonNullable<PluginContext['ui']>['contextMenu'],
       confirm: uiConfirm,
       openDialog: uiOpenDialog,
+      mountSurface: uiMountSurface,
       mountControl: uiMountControl,
       popover: uiPopover,
       icon: uiIcon,
@@ -3357,6 +3385,18 @@ export const usePluginStore = create<PluginState>((set, get) => {
             agents: () => readTangu()?.agents?.() ?? [],
             // Only the bundled local feed can display the same portraits as Chat.
             ...(pluginId === 'forsion-luoshu' && owner.preinstalled ? {
+              // Private adapter for the bundled desktop feed only. Dispose the
+              // projection with this exact activation, including in-flight reads.
+              connectActivity: (source: FeedSource) => {
+                if (ctxAlive() && windowKind() === 'main' && desktopActivityAvailable()) {
+                  scope.own('subscription', connectFeed(source), 'local feed')
+                  return () => {
+                    if (!ctxAlive() || useFeed.getState().source !== source) return
+                    resetFeed()
+                    void refreshFeed()
+                  }
+                }
+              },
               localPortrait: (slug: string | null) => ctxAlive() ? readTangu()?.localPortrait?.(slug) : undefined,
             } : {}),
             activeSpace: () => readTangu()?.activeSpace() ?? null,

@@ -138,6 +138,7 @@ function problem(e) {
 async function api(op, input = {}) {
   const data = await ctx.tangu.request('luoshu', '/feed', { method: 'POST', body: { op, ...input } });
   if (data.error) throw Error(data.error);
+  if (op === 'state' && input.field === 'seen') refreshActivity?.();
   return data;
 }
 function status() {
@@ -813,6 +814,67 @@ function empty(parent, title, line, action) {
   const box = el(parent, 'div', 'ls-empty');
   handles.push(ctx.ui.mountEmptyState(box, { icon: 'book-open', title, line, action }));
 }
+async function openInteraction(next, event) {
+  const follows = event.kind === 'following';
+  const thread = follows ? null : await api('detail', { target: event.target });
+  if (!root || !root.getClientRects().length || panel === 'write') return false;
+  const owner = next.people.find((p) => p.uid === next.viewer);
+  if (!owner || (thread && ['comment', 'reply'].includes(event.kind) &&
+      !thread.replies.some((r) => r.id === event.id))) return false;
+  viewer = owner.key;
+  snapshot = next;
+  layout = next.state.layout;
+  pendingUnread = undefined;
+  detail = thread;
+  panel = follows ? '' : 'detail';
+  section = follows ? 'author' : mine() ? 'messages' : 'home';
+  filter = follows ? event.author : '';
+  scrollTop = 0;
+  draw();
+  const match = root.querySelector('[data-reply="' + event.id + '"]');
+  if (match) {
+    match.classList.add('ls-arrival');
+    match.scrollIntoView({ block: 'center' });
+  }
+  // Inspecting an agent's view never writes the human's or agent's state.
+  if (mine()) {
+    if (event.unread) {
+      await api('state', { field: 'seen', value: [event.id] });
+      event.unread = false;
+    }
+    if (!follows) await api('state', { field: 'history', target: event.target, value: true });
+    const updated = await api('list', { viewer: owner.key });
+    if (snapshot === next && updated.viewer === next.viewer) {
+      snapshot = updated;
+      notifiedVersion = updated.version;
+      side();
+    }
+  }
+  return true;
+}
+
+// Private desktop integration. Resolve the identity and event again at opening
+// time. Never route by a display name or reuse a deleted account's slug.
+const refreshActivity = ctx.tangu?.connectActivity?.({
+  read: (version) => api('activity', { version }),
+  async open(uid, eventId) {
+    if (panel === 'write' || !(await ctx.app.openSpace('luoshu'))) return false;
+    for (let i = 0; i < 100 && (!root || busy); i++) await new Promise((resolve) => setTimeout(resolve, 40));
+    if (!root || busy || panel === 'write' || !root.getClientRects().length) return false;
+    let opened = false;
+    await execute(async () => {
+      const current = await api('activity');
+      const person = current.recipients.find((p) => p.uid === uid);
+      if (!person) return;
+      const next = await api('list', { viewer: person.key });
+      if (next.viewer !== uid) return;
+      const event = next.notifications.find((e) => e.id === eventId);
+      if (event) opened = await openInteraction(next, event);
+    });
+    return opened;
+  },
+});
+
 function messages(scroll) {
   const items = snapshot.notifications || [];
   if (!items.length)
@@ -833,23 +895,7 @@ function messages(scroll) {
     const entry = button(
       area,
       title,
-      async () => {
-        const follows = event.kind === 'following';
-        const thread = follows ? null : await api('detail', { target: event.target });
-        if (event.unread) await api('state', { field: 'seen', value: [event.id] });
-        if (!follows) await api('state', { field: 'history', target: event.target, value: true });
-        snapshot = await api('list');
-        pendingUnread = undefined;
-        if (follows) return go('author', event.author);
-        detail = thread;
-        panel = 'detail';
-        draw();
-        const match = root.querySelector('[data-reply="' + event.id + '"]');
-        if (match) {
-          match.classList.add('ls-arrival');
-          match.scrollIntoView({ block: 'center' });
-        }
-      },
+      () => openInteraction(snapshot, event),
       '',
       'ls-event',
       true,
