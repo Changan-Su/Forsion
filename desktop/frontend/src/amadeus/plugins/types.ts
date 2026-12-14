@@ -2670,6 +2670,8 @@ export interface PluginContext {
   /** Contribute a list source to the unified workspace sidebar (2026-08-25+). Old hosts lack it:
    *  always call as `ctx.registerListSource?.(…)`. See ListSourceContribution. */
   registerListSource?(src: ListSourceContribution): void
+  /** Offer a read-only feed in combined database views. Called only when selected. */
+  registerDatabaseSource?(source: DatabaseSourceContribution): void
   /** What this host's list can do beyond flat rows (2026-10-10+): 'tree' = `ListItem.parent` and
    *  folder rows, 'items' = dragging rows onto rows, 'rename' = in-place rename, 'group' = group heads
    *  (`folderStyle: 'group'`, `defaultOpen`; 2026-10-14+). Older hosts lack the field — treat a missing
@@ -3943,4 +3945,17 @@ export interface AmadeusPlugin {
    *  resolves to is installed then (or run at once if the plugin was stopped meanwhile), and a rejection
    *  rolls the whole activation back exactly like a synchronous throw. */
   setup(ctx: PluginContext): void | (() => void) | Promise<void | (() => void)>
+}
+
+/** IDs are stable within the providing plugin. null signals unavailable, [] means empty. */
+export interface DatabaseSourceContribution {
+  id: string
+  title: string
+  subscribe(publish: (rows: readonly DatabaseSourceRecord[] | null) => void): () => void
+}
+export interface DatabaseSourceRecord {
+  id: string
+  title: string
+  date?: string
+  done?: boolean
 }
