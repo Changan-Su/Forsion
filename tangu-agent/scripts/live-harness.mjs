@@ -576,6 +576,7 @@ KEYS.push('storenew', 'storeupdateicon'); OPT_IN.add('storenew'); OPT_IN.add('st
 //   负对照两条:用户自己的代码报错、模型服务商限流 → 都不起草。负对照:给一份改过一个字节的包 → chat 面看不到工具 → 正例红。
 KEYS.push('agentfeedback'); OPT_IN.add('agentfeedback');
 KEYS.push('board'); OPT_IN.add('board'); // --only board --xuan-src <Forsion-Xuan checkout>: whiteboard tools with a real model (scripts/lib/board-live.mjs)
+KEYS.push('retryintent'); OPT_IN.add('retryintent');
 KEYS.push('focuscost'); OPT_IN.add('focuscost');
 const focusKeys = ['focusplan', 'focuswrite', 'focuscompare'];
 for (const key of focusKeys) { OPT_IN.add(key); KEYS.push(key); }
@@ -1582,7 +1583,12 @@ if (SEED_PAD.length < 1000) { console.error(`填充行只有 ${SEED_PAD.length} 
 const SIM = ONLY.has('webpublishreal') || ONLY.has('webcardsreal') ? await startConnectLocal(opt('connect-server', process.env.TANGU_LIVE_CONNECT_SERVER || '')).catch((e) => { console.error(`webpublishreal:${e.message}`); process.exit(2); }) : null;
 if (SIM) process.on('exit', () => SIM.stop());
 const onlineVaultFixture = ONLINE_VAULT_LIVE ? await import('./lib/onlinevault-notes-live.mjs') : null;
-const TOKEN = onlineVaultFixture?.onlineVaultToken() || SIM?.token || process.env.TANGU_LIVE_CLOUD_TOKEN || randomUUID(); // 引擎的 --token 同时是它带给 Forsion 云端的登录令牌:走云端的场景(realtime 云端线路)传真令牌。缺省每次随机:撞上别的台架/引擎也只会 401,不会串到别人的引擎上报绿
+// Local scheduled work needs a recognizable, per-run fixture identity.
+// Keep external services and explicit test credentials on their original path.
+const localScheduleFixture = !process.env.TANGU_LIVE_CLOUD_URL && !SIM && !ONLINE_VAULT_LIVE &&
+  [...ONLY].some(k => k.startsWith('muse') || k === 'selfschedule')
+  ? await import('./lib/onlinevault-notes-live.mjs') : null;
+const TOKEN = onlineVaultFixture?.onlineVaultToken() || SIM?.token || process.env.TANGU_LIVE_CLOUD_TOKEN || localScheduleFixture?.onlineVaultToken('schedule-' + randomUUID()) || randomUUID(); // 引擎的 --token 同时是它带给 Forsion 云端的登录令牌:走云端的场景(realtime 云端线路)传真令牌。缺省每次随机:撞上别的台架/引擎也只会 401,不会串到别人的引擎上报绿
 const port = await new Promise((r) => { const srv = createServer(); srv.listen(0, '127.0.0.1', () => { const p = srv.address().port; srv.close(() => r(p)); }); });
 const base = `http://127.0.0.1:${port}`;
 const engineLog = join(OUT, 'engine.log');
@@ -1761,7 +1767,9 @@ const engineArgs = [
   '--sandbox', SANDBOX, '--cloud-url', ONLINE_VAULT?.url || MARKET_FRONT?.url || process.env.TANGU_LIVE_CLOUD_URL || FAKE_CLOUD?.url || 'http://127.0.0.1:9', '--token', TOKEN,
 ];
 const spawnOptions = { env: {
-  ...engineEnv, TANGU_HOME: home, TANGU_DEFAULT_WORKSPACE: workspace, TANGU_CACHE_PROBE: '1',
+  ...engineEnv,
+  ...(ONLY.has('retryintent') ? { FORSION_AMADEUS_CONFIG: join(home, 'retry-config.json'), FORSION_AMADEUS_VAULT: workspace } : {}),
+  TANGU_HOME: home, TANGU_DEFAULT_WORKSPACE: workspace, TANGU_CACHE_PROBE: '1',
   ...(ONLINE_VAULT ? {
     HOME: FAKE_HOME, USERPROFILE: FAKE_HOME, FORSION_AMADEUS_CONFIG: ONLINE_VAULT.config, FORSION_DEFAULT_CALENDAR: '',
   } : {}),
@@ -1998,7 +2006,7 @@ async function phoneResponder(runId, p, phone) {
 async function run(sessionId, message, timeoutMs = 240_000, extraAgentConfig = {}, client, onApproval, headers, approveHeaders, opts = {}) {
   const t0 = Date.now();
   // headers:只加在起 run 这一跳(remoteclamp 用它模拟 unitWeb 盖的 x-forsion-remote);事件流 / 审批兑现照旧本机直连。
-  const { runId } = await api('/agent/runs', { method: 'POST', headers, body: JSON.stringify({ session_id: sessionId, model_id: opts.model || MODEL, message, client, ...(opts.attachments ? { attachments: opts.attachments } : {}), ...(opts.clientCapabilities ? { client_capabilities: opts.clientCapabilities } : {}), ...(opts.secretEnv ? { secret_env: opts.secretEnv } : {}), ...(opts.ui ? { ui_commands: opts.uiCommands || [], ui_settings: opts.ui } : {}), agent_config: { ...AGENT_CONFIG, ...extraAgentConfig } }) });
+  const { runId } = await api('/agent/runs', { method: 'POST', headers, body: JSON.stringify({ session_id: sessionId, model_id: opts.model || MODEL, message, client, ...(opts.retryOf ? { retry_of: opts.retryOf, client_request_id: opts.requestId } : {}), ...(opts.attachments ? { attachments: opts.attachments } : {}), ...(opts.clientCapabilities ? { client_capabilities: opts.clientCapabilities } : {}), ...(opts.secretEnv ? { secret_env: opts.secretEnv } : {}), ...(opts.ui ? { ui_commands: opts.uiCommands || [], ui_settings: opts.ui } : {}), agent_config: { ...AGENT_CONFIG, ...extraAgentConfig } }) });
   const ev = { runId, tokens: 0, streamed: '', toolCalls: [], toolCallIds: [], toolArgs: [], clientCmds: [], uiCmds: [], toolOffsets: null, toolResults: [], subTools: [], subStarts: [], subDones: [], systemPrompt: null, approvals: 0, approvalList: [], approvalResults: [], usages: [], probes: [], statuses: [], content: '', error: null, done: false, group: { speakers: [], ended: null, starts: [], ends: [], summary: null, remarks: [], outputs: [] }, ttftMs: null, firstTokenMs: null, wallMs: 0 };
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs);
@@ -3046,6 +3054,57 @@ try {
       `B ${bOk ? '✓ 同项目、没见过这件事的成员答对了' : `⚠ ${b.ev.error || `Lark 说:${b.said('live-pt-lark').slice(0, 80) || '(没发言)'}`}`}`,
       `C ${cOk ? '✓ 别的项目里的成员答不出' : `⚠ ${c.ev.error || `Finch 说:${c.said('live-pt-finch').slice(0, 80) || '(没发言)'}`}`}`,
     ].join(' | '), output: [a, b, c].map((t, i) => `【${'ABC'[i]}】\n` + t.ev.group.remarks.map((r) => `[${r.slug}] ${r.text}`).join('\n')).join('\n\n'), toolCalls: [...a.ev.toolCalls, '|', ...b.ev.toolCalls, '|', ...c.ev.toolCalls] };
+  });
+
+  // Seed only the failed turns in the isolated home. Retry through the normal HTTP route and model.
+  await scenario('retryintent', '空会话连续失败后的原句重试和追问', async () => {
+    const { default: Database } = await import('better-sqlite3');
+    const session = (await api('/agent/sessions', { method: 'POST', body: JSON.stringify({
+      title: 'First turn recovery', model_id: MODEL, agent_config: AGENT_CONFIG,
+    }) })).session.id;
+    const db = new Database(join(home, 'state.db'), { fileMustExist: true });
+    try {
+      const owner = db.prepare('SELECT user_id, app_id FROM chat_sessions WHERE id = ?').get(session);
+      const intent = { requestedSkillIds: ['retry-fixture'], mentionedAgentSlugs: ['retry-probe'],
+        mentionedProjects: [{ name: 'Retry sample', path: workspace }] };
+      const seed = db.transaction((message, count) => {
+        const userMessageId = randomUUID();
+        db.prepare("INSERT INTO chat_messages (id,session_id,role,content,timestamp) VALUES (?,?,'user',?,?)")
+          .run(userMessageId, session, message, Date.now());
+        let last;
+        for (let i = 0; i < count; i++) {
+          const id = randomUUID();
+          const input = { origin: 'client', message, userMessageId, attachments: [], agentConfig: { ...AGENT_CONFIG, ...intent }, retryOf: last };
+          db.prepare("INSERT INTO agent_runs (id,session_id,user_id,app_id,model_id,status,input,assistant_message_id,error) VALUES (?,?,?,?,?,'failed',?,?,?)")
+            .run(id, session, owner.user_id, owner.app_id, MODEL, JSON.stringify(input), randomUUID(), 'unavailable');
+          last = id;
+        }
+        return last;
+      });
+      const code = randDigits();
+      const messages = ['你好，核对码是 ' + code + '。请只回复「你好 ' + code + '」，不要调用工具。', '刚才问候里的核对码是什么？只回复四位数字，不要调用工具。'];
+      const replies = [];
+      for (const [index, message] of messages.entries()) {
+        const retryOf = seed(message, index ? 1 : 3);
+        const requestId = randomUUID();
+        const ev = await run(session, message, 120000, { approvalMode: 'readonly' }, undefined, () => 'reject', undefined, undefined, { retryOf, requestId });
+        const query = new URLSearchParams({ session_id: session, client_request_id: requestId, retry_of: retryOf });
+        const receipt = await api('/agent/runs/receipt?' + query);
+        const history = db.prepare('SELECT role,content FROM chat_messages WHERE session_id = ? ORDER BY timestamp').all(session);
+        const saved = db.prepare('SELECT input FROM agent_runs WHERE session_id = ?').all(session)
+          .map(r => JSON.parse(r.input)).filter(input => input.clientRequestId === requestId && input.retryOf === retryOf);
+        const preserved = saved.length === 1 && Object.entries(intent).every(([k, v]) =>
+          JSON.stringify(saved[0].agentConfig?.[k]) === JSON.stringify(v));
+        const text = index ? code : '你好 ' + code;
+        const ok = preserved && !ev.error && ev.done && !ev.toolCalls.length && !ev.approvals && receipt.accepted === true &&
+          ev.content.trim() === text && history.length === (index + 1) * 2 &&
+          history.at(-2)?.role === 'user' && history.at(-2).content === message &&
+          history.at(-1)?.role === 'model' && history.at(-1).content.trim() === text;
+        replies.push({ ok, preserved, rows: history.length, accepted: receipt.accepted, calls: ev.toolCalls.length, reply: ev.content.trim() });
+        if (!ok) break;
+      }
+      return { ok: replies.length === 2 && replies.every(r => r.ok), detail: 'seeded failures, real retries', output: JSON.stringify(replies) };
+    } finally { db.close(); }
   });
 
   // Paired pilot. The engine reports its mapping, not a provider wire trace or bill.

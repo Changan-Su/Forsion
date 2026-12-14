@@ -1,3 +1,4 @@
+import { LocalPluginCheck } from './LocalPluginCheck'
 import { dataFor, legacyNotice, useHostUsage } from '../amadeus/plugins/hostRuntime'
 import { isCorePlugin } from '../../../shared/corePlugins'
 import { CorePluginUpdates, EngineVersionHint } from './CorePluginUpdates'
@@ -13,7 +14,7 @@ import { NativeFeaturesSection } from '../features/NativeFeaturesSection'
 import React, { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, Bot, CalendarDays, Cloud, Info, Languages, NotebookText, type LucideIcon } from 'lucide-react'
 import { useSpaceStore } from '@lcl/engine'
-import { pluginFootprint, pluginVaultFolder, pluginWanted, runningDependents, unmetPluginDeps, usePluginStore } from '@amadeus/plugins/pluginStore'
+import { pluginFootprint, pluginVaultFolder, pluginWanted, runningDependents, unmetPluginDeps, usePluginStore, writePluginSetting } from '@amadeus/plugins/pluginStore'
 import { PluginUninstallDialog, SupersededCleanupDialog } from './UninstallDialog'
 import { cleanupSupersededCopy, supersededVaultFolder, uninstallForsionPlugin } from './pluginUninstall'
 import { amadeus } from '@amadeus/api'
@@ -498,11 +499,8 @@ export const SettingRow: React.FC<{ pluginId: string; def: SettingContribution }
     return raw === null ? String(def.default) : raw
   })
   const write = (next: string): void => {
+    if (!writePluginSetting(pluginId, def, next)) return
     setVal(next)
-    try {
-      if (next === String(def.default)) localStorage.removeItem(lsKey) // 回到默认=清键,插件端 || default 兜底
-      else localStorage.setItem(lsKey, next)
-    } catch { /* 配额满等,忽略 */ }
     // 前置条件里可能有这一项(setting 类):徽标 / 检查卡的对勾要跟着这一笔走。非闸插件 evaluate 直接返回。
     void usePluginOnboarding.getState().evaluate(pluginId)
   }
@@ -1091,6 +1089,8 @@ const PluginDetail: React.FC<{
           ? window.tangu?.setBundleEnabled && <BundleSwitch p={p} />
           : <PluginSwitch p={p} onFlip={toggleHere} />}
       </div>
+      {!p.builtin && !p.agent && !p.dev && !window.tangu?.unitPage && window.amadeus?.inspectLocalPlugins &&
+        <LocalPluginCheck key={p.id} slug={p.dir ?? p.id} />}
       {!p.dev && !p.builtin && !p.preinstalled && !p.locked && !p.agent && (
         <LocalPluginVersions type="amadeus-plugin" pluginId={p.id} name={pluginDisplayName(p, locale)} say={panelToast}
           onRolledBack={async (res) => ({ restart: (await afterMarketInstall('amadeus-plugin', res, true, panelToast)).restart })} />

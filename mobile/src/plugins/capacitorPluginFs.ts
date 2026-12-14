@@ -30,8 +30,9 @@ export function capacitorPluginFs(): PluginFs {
       try {
         const s = await Filesystem.stat({ path, directory: DIR })
         return { type: s.type === 'directory' ? 'directory' : 'file', size: Number(s.size) || 0 }
-      } catch {
-        return null
+      } catch (error) {
+        if (await isMissing(path, error)) return null
+        throw error
       }
     },
     async removeDir(path) {

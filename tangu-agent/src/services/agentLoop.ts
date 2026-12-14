@@ -10,7 +10,18 @@ import { admitRun, holdsAdmission, releaseRun, RunAdmissionError, startRunClock,
 import { disposeRunScratch } from './pluginScripts.js';
 import { formatToolOutput, toolOutputWorkspaceKey } from '../tools/outputPersist.js';
 import { READ_ONLY_PROGRAM_TOOLS } from '../tools/readOnlyProgram.js';
-import { DeliveryTracker } from './delivery.js';
+import { DeliveryTracker, deliveryIntent } from './delivery.js';
+import { DeliveryContinuation, documentReceipt, fileMutation } from './deliveryContinuation.js';
+import { deliveryHooks, digest, imageDigest, localDigest, type Capture } from './deliveryArtifacts.js';
+import { tagMessageEvidence } from './compactionSources.js';
+import { browserToolsProvider } from '../tools/builtin/browserTools.js';
+import { deskPresentProvider } from '../tools/builtin/deskPresent.js';
+import { loadToolsProvider } from '../tools/builtin/loadTools.js';
+import { displayFileProvider } from '../tools/builtin/displayTools.js';
+import { workspaceFilesProvider } from '../tools/builtin/workspaceFiles.js';
+import { imageGenProvider } from '../tools/builtin/imageTools.js';
+import { checkReadPath } from '../tools/fsPolicy.js';
+import { readFingerprint } from '../tools/readState.js';
 import type { Delivery, DeliveryStop } from '../contracts/delivery.js';
 import { retryImageDeliveries } from '../tools/builtin/imageDelivery.js';
 import { clearRunSecretEnv } from '../sandbox/runSecretEnv.js';
@@ -47,7 +58,7 @@ import { noteMuseUsage } from './museTelemetry.js';
 import { publish, drain, cleanup, subscribe } from './eventBus.js';
 import { makeUiSettingsUpdater } from './uiAck.js';
 import { changedColumnPlan, ColumnRead } from '../tools/noteColumns.js';
-import { resolvePath } from '../tools/hostExec.js';
+import { documentRevisionProvider, hostExecProvider, resolvePath } from '../tools/hostExec.js';
 import { splitPath as workspacePathParts } from '../tools/fileWorkspace.js';
 import { TaskProgressGuard } from './taskProgressGuard.js';
 import { isKnownSafeBash, gateToolCall, requestApproval, normalizeApprovalMode, ABORTED_REJECT_REASON, USER_REJECT_REASON, setApprovalTray, setRunApprovalCap, type ApprovalDecision, type ApprovalMode } from './approvals.js';
@@ -95,7 +106,7 @@ import { fileChangeSection, wrapMidRunFileChanges } from '../tools/fileChangeNot
 import { loadCustomTools, type LoadedCustomTool } from '../tools/customTools.js';
 import { snapshotSession, refreshSessionWorkspace } from '../sandbox/sessionSandbox.js';
 import { DockerCleanupError } from '../sandbox/dockerLifecycle.js';
-import { resolveHostSandboxPolicy } from '../sandbox/hostSandboxPolicy.js';
+import { isHostSandboxRestricted, resolveHostSandboxPolicy } from '../sandbox/hostSandboxPolicy.js';
 import { listFilesLocal, sanitizeProjectName } from '../tools/fileWorkspace.js';
 import {
   effectiveContextWindowInfo, INPUT_HARD_RATIO, INPUT_WARN_RATIO, compactionThreshold,
@@ -284,13 +295,15 @@ export function enqueueSteer(runId: string, msg: SteerMsg): boolean {
     scope.id = uuidv4();
     scope.pending.add(scope.id);
     msg = { ...msg, receivedTurn: scope.id };
+  } else {
+    msg = { id: msg.id, content: msg.content, machine: true };
   }
   const q = steerQueue.get(runId);
   if (q) q.push(msg);
   else steerQueue.set(runId, [msg]);
   const w = steerArrivals.get(runId);
   if (w) { steerArrivals.delete(runId); w.resolve(); }
-  for (const cb of [...(steerListeners.get(runId) || [])]) {
+  if (!msg.machine) for (const cb of [...(steerListeners.get(runId) || [])]) {
     try { cb(); } catch { /* 订阅者的错误不挡入队 */ }
   }
   return true;
@@ -1731,7 +1744,7 @@ export async function hydrateHistory(
   /** false = 不等在飞的惰性检查点(旁聊 /btw:一句题外话不值得最多 45s 的等待,窗口外老行少一截可接受)。 */
   waitCheckpoint = true,
   signal?: AbortSignal,
-  recoveryReview?: DeliveryTracker['review'],
+  recoverDelivery?: (rows: import('../seams/stateStore.js').RawMessageRow[], userId: string) => Promise<void>,
 ): Promise<{
   messages: ChatMessage[]; currentUserIndex: number; checkpointThrough: { ts: number; rowId?: string; partial: boolean; peerIds?: string[] };
   /** 发给模型的那条带图消息的**原图**(缩图之前):本轮没附件时 edit_image 用它 —— 模型看得见什么就能改什么。 */
@@ -1765,7 +1778,7 @@ export async function hydrateHistory(
   // 显式 LIMIT(=窗口剩余条数)而非裸 OFFSET:SQLite 不允许无 LIMIT 的 OFFSET(PG 允许);
   // 取 [start, n) 区间,n/start 已知,两方言皆合法。
   const rows = await deps().state.listSessionMessagesWindow(sessionId, Math.max(0, n - start), start);
-  if (currentUserMessageId) recoveryReview?.recover(rows, currentUserMessageId);
+  if (currentUserMessageId && recoverDelivery) await recoverDelivery(rows, currentUserMessageId);
   const stepsByMessage = await loadReplaySteps(sessionId, rows);
   const out: ChatMessage[] = [];
   let lastUserWithImages = -1; // out 中最新带图 user 消息的下标
@@ -2438,7 +2451,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   const finalizedOnce = new Set<string>();
   const liveMarked = new Set<string>();
   /** done 已落库 / done 事件已发:之后哪怕被停或抛错,catch 也不许再改状态、再落一遍(那会把答完的一轮记成中断,下次被续跑)。 */
-  const tracker = new DeliveryTracker();
+  const deliveryScope = digest(JSON.stringify([sessionId, userId, appId, input.cloudAccount, execMode, cwd, remote?.via, remote?.callerUnit, !!remote]));
+  const tracker = new DeliveryTracker(runId, deliveryScope);
+  const continuation = new DeliveryContinuation(sessionId, deliveryScope);
   if (!machineInput) {
     tracker.request(String(input.message || ''));
   }
@@ -2735,7 +2750,12 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       typeof input.userMessageId === 'string' ? input.userMessageId : undefined,
       { apiModelId: replayModelKey, protocol: stepItemBinding.protocol, account: stepItemBinding.account },
       true, ac.signal,
-      input.trigger === 'recovery' || tracker.review.resuming ? tracker.review : undefined,
+      input.trigger === 'recovery' || tracker.review.resuming || (!machineInput && deliveryIntent(input.message || '') === 'draft')
+        ? async (rows, id) => {
+          tracker.review.recover(rows, id);
+          await continuation.recover(rows, id, tracker, input.trigger === 'recovery'
+            ? { sourceId: input.resumeSourceId, query: input.resumeQuery, review: input.resumeReviewRequired } : undefined);
+        } : undefined,
     );
     // 本轮没附件(「坚持合成」这类跟进):edit_image 用模型此刻看得见的那批图 —— hydrate 每轮都把它发给对话模型。
     if (!imageInputs.length && contextImages?.images.length) {
@@ -3657,6 +3677,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       for (const message of msgs) if (message.receivedTurn) scope.pending.delete(message.receivedTurn);
       // Background receipts and hook feedback are evidence, never new action requests.
       const humanSteers = msgs.filter(m => !m.machine);
+      continuation.steer(humanSteers.map(m => m.content), humanSteers.some(m => !!m.newTopic));
       actionAskText += humanSteers.map((m) => `\n${String(m.content || '')}`).join('');
       // 插话也按最新用户意图选一次。机器结局行不算提问，旧客户端仍走原来的商店卡守卫。
       for (const m of msgs) if (!m.machine) tracker.request(m.content, m.newTopic);
@@ -3669,7 +3690,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           sketchTurnSignal = steer.signal;
           visualAsked = sketchTurnSignal?.kind === 'explicit';
         } else if (!formEnabled) {
-          visualAsked = !tracker.requiresCapture && msgs.some(m => sketchTurnSignalFor(String(m.content || ''), visualsPref, nativeUiEnabled, computedUiEnabled, sketchEnabled, formGates.data)?.kind === 'explicit');
+          visualAsked = !tracker.requiresCapture && humanSteers.some(m => sketchTurnSignalFor(String(m.content || ''), visualsPref, nativeUiEnabled, computedUiEnabled, sketchEnabled, formGates.data)?.kind === 'explicit');
         }
       }
       if (firstUser >= 0) {
@@ -3702,7 +3723,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           ? `${m.content}\n\n[Attached images transcribed by the vision assistant]\n${described}`
           : images.length ? toImageParts(m.content, images) : m.content } as ChatMessage;
         // 「另起话题」:只进这一轮的上下文(不落库、界面不画),告诉模型这句是新话题、先把手头的挪出去
-        if (m.newTopic) {
+        if (!m.machine && m.newTopic) {
           const note = NEW_TOPIC_NOTE;
           if (typeof pushed.content === 'string') pushed.content = `${pushed.content}\n\n${note}`;
           else if (Array.isArray(pushed.content)) (pushed.content as any[]).push({ type: 'text', text: note });
@@ -3710,6 +3731,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         workingMessages.push(pushed);
         const ts = await messageTimestamp(m.id); // 刚落库的转向消息也是已落库行
         if (ts) tagMessageSource(pushed, { id: m.id, ts });
+        if (m.machine) tagMessageEvidence(pushed, { producer: m.content.startsWith(APPROVAL_UPDATE_OPEN) ? 'approval'
+          : m.content.startsWith(INQUIRY_UPDATE_OPEN) ? 'inquiry' : 'background', sourceMessageId: m.id });
       }
       if (steer?.signal) workingMessages.push({ role: 'user', content: steer.signal.section });
       finalContent = '';
@@ -3733,6 +3756,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // user 图像消息追加到对话尾部(尾部追加 → 不动前缀,缓存安全;复用 toImageParts)。
     // phone_observe 的截图带 `untrusted` 前言(别的 App 的屏幕),物化时单独成条、标不可信(toolImages.ts)。
     const pendingToolImages: ToolImage[] = [];
+    let untrustedImageTail = false;
     const MAX_TOOL_IMAGES_PER_ROUND = 8;
     // 仍带着图上 wire 的工具图消息(最近几条;更早的已换成占位,见 toolImageWindow.ts)。
     const liveToolImageTurns: ChatMessage[] = [];
@@ -3783,6 +3807,15 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         if (nested.toolResult.isError) throw new Error(String(nested.toolMessage.content));
         return String(nested.toolMessage.content);
       };
+    const cardProofs = new WeakMap<DisplayFileItem, { callId: string; sha256: string }>();
+    const trackCard = (item: DisplayFileItem, index: number) => {
+      const proof = cardProofs.get(item);
+      const prior = item.path && proof && continuation.file(item.path);
+      if (prior && prior.revision === proof?.sha256 && prior.revision) {
+        tracker.fileWritten(item.path!, { runId: prior.runId, callId: prior.callId, sha256: prior.revision });
+      }
+      tracker.display(currentAssistantId, index, !!item.source, item.path, proof);
+    };
     const toolCtx: ToolContext = {
       // 门禁字段单源:与上面 listDeferredTools 拿到的是同一份,目录与工具面不会分叉。
       ...toolGateCtx,
@@ -3825,7 +3858,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       displayFile: (item) => {
         if (pendingDisplayFiles.length >= MAX_DISPLAY_FILES_PER_RUN) throw new Error('File card limit reached. No additional card was accepted.');
         if (item && typeof item.name === 'string' && (item.path || item.dataUrl) && pendingDisplayFiles.length < MAX_DISPLAY_FILES_PER_RUN) {
-          tracker.display(currentAssistantId, pendingDisplayFiles.length, !!item.source, item.path);
+          trackCard(item, pendingDisplayFiles.length);
           pendingDisplayFiles.push(item);
           void publish(runId, 'display_file', item); // 即时扇出给在线桌面端
         }
@@ -3840,7 +3873,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // 边跑边落库开着时带上这一批的进度(同一行,只是此刻比收尾时多了在飞记录;收尾那次照常覆盖)。
         await finalizeSegment(currentAssistantId, finalContent, finalReasoning,
           [...allToolCalls], progressOn ? progressResults() : [...allToolResults], files);
-        items.forEach((_, i) => tracker.display(currentAssistantId, pendingDisplayFiles.length + i, true));
+        items.forEach((item, i) => trackCard(item, pendingDisplayFiles.length + i));
         pendingDisplayFiles.push(...items);
         for (const item of items) await publish(runId, 'display_file', item);
       },
@@ -3903,7 +3936,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 后一条可能读到前一条没写完的产物,Codex 11-21 P1-6)。远端插话不移交(路由在入队之后才染色,这里按消息自己的标记判)。
     const claimedSteers = new Set<string>();
     const steerHandoff: NonNullable<ToolContext['steerHandoff']> = {
-      pending: () => handoffAllowed() && !!steerQueue.get(runId)?.some((m) => !m.viaRemote && !claimedSteers.has(m.id)),
+      pending: () => handoffAllowed() && !!steerQueue.get(runId)?.some((m) => !m.machine && !m.viaRemote && !claimedSteers.has(m.id)),
       claim: () => { for (const m of steerQueue.get(runId) || []) claimedSteers.add(m.id); },
       onSteer: (cb) => onSteerArrival(runId, cb),
     };
@@ -4103,6 +4136,23 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // 意图先落盘(E2):执行前把「已开始」写进这一行 —— 崩在执行中,下次回放说「结局不明,先核对」,而不是「没跑过」。
       // 只读程序里嵌套的调用(ptc)不在 allToolCalls 里,不记。
       const effect = ptc ? 'read' : String(getToolCapabilities(execCall.function.name, toolCtx).sideEffect || 'unknown');
+      const name = canonicalToolName(execCall.function.name);
+      const provider = request.bindings.get(name)?.source;
+      // A continuation may reopen a card or load definitions. Only the bound built-ins qualify.
+      const replayEffect = provider === displayFileProvider || provider === loadToolsProvider ? 'read' : effect;
+      const saving = provider === documentRevisionProvider && name === 'save_document_revision' && userConfirmed && !ptc;
+      const args = fileMutation(name) || saving ? safeParse(execCall.function.arguments) : undefined;
+      const documents: string[] | undefined = saving && Array.isArray(args?.items) && args.items.length <= 20 &&
+        args.items.every((item: any) => typeof item?.to === 'string' && item.to)
+        ? args.items.map((item: { to: string }) => resolvePath(toolCtx, item.to)) : undefined;
+      const file = typeof args?.path === 'string' && args.path && (provider === hostExecProvider || provider === workspaceFilesProvider)
+        ? execMode === 'host' ? resolvePath(toolCtx, args.path) : workspacePathParts(args.path).join('/') : undefined;
+      const canCheckFile = () => file && execMode === 'host' && !isHostSandboxRestricted(toolCtx) && checkReadPath(file, toolCtx).ok;
+      if (!ptc) {
+        const revision = file && continuation.file(file) && canCheckFile() ? await localDigest(file) : undefined;
+        const refusal = continuation.guard(name, replayEffect, file, revision, documents);
+        if (refusal) return mkRejected(call, startedAt, parallelGroup, refusal, undefined, 'progress');
+      }
       if (!ptc) {
         const started = await markCallStarted(call.id, effect);
         (ac.signal).throwIfAborted();
@@ -4115,18 +4165,45 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         ? safeParse(execCall.function.arguments)?.command : undefined;
       const probeMs = typeof command === 'string' && /^(ls|grep|rg)\s/.test(command) && isKnownSafeBash(command, cwd)
         ? (command.startsWith('ls') ? 5_000 : 10_000) : undefined;
+      let frame: Capture | undefined;
+      const eligible = () => !ptc && tracker.active && !request.signal?.aborted && !ac.signal.aborted && request.turn === activeUserTurn();
+      const observeCapture = tracker.requiresCapture && (provider === browserToolsProvider && name === 'browser_screenshot'
+        || provider === deskPresentProvider && name === 'desk_screenshot');
+      const identify = (item: DisplayFileItem) => {
+        if (!eligible() || !(provider === displayFileProvider || provider === imageGenProvider)) return;
+        const sha256 = item.dataUrl ? imageDigest(item.dataUrl) : item.sha256;
+        if (sha256) cardProofs.set(item, { callId: call.id, sha256 });
+      };
       const result = await executeTool(execCall, {
         ...executionContext,
+        ...(eligible() && {
+          [deliveryHooks]: { digest: provider === displayFileProvider,
+            ...(observeCapture && { capture: (value: Capture) => { if (eligible()) frame = value; } }) },
+          displayFile: (item: DisplayFileItem) => { identify(item); toolCtx.displayFile!(item); },
+          persistImageFiles: async (items: DisplayFileItem[]) => { items.forEach(identify); await toolCtx.persistImageFiles!(items); },
+        }),
         ...probeMs ? { shellProbeTimeoutMs: probeMs } : {},
         ...!ptc && execCall.function.name === 'read_file' ? { onNoteRead: columns.remember.bind(columns) } : {},
       }, request);
       if (result.metadata?.notStarted) return mkRejected(call, startedAt, parallelGroup, result.result, ptc?.parentCallId, result.metadata.notStarted);
-      if (!ptc) tracker.review.result(result, effect);
-      if (!ptc && !request.signal?.aborted && result.isError === false &&
-          (result.name === 'write_file' || result.name === 'edit_file' || result.name === 'multi_edit')) {
-        const path = safeParse(execCall.function.arguments)?.path;
-        if (typeof path === 'string' && path) {
-          tracker.fileWritten(execMode === 'host' ? resolvePath(executionContext, path) : workspacePathParts(path).join('/'));
+      // The bound host writer can successfully decline an identical write.
+      // Its no-op must never become a new producer, including on later runs.
+      const unchanged = provider === hostExecProvider && name === 'write_file' && result.result.startsWith('unchanged ');
+      if (!ptc && !unchanged) tracker.review.result(result, effect);
+      const batch = documents && result.isError === false ? documentReceipt(documents, safeParse(result.result)) : undefined;
+      let revision: string | undefined;
+      if (!ptc && result.isError === false) {
+        if (frame && eligible()) tracker.capture(call.id, frame);
+        if (documents && batch && eligible()) batch.forEach((item, i) => {
+          if (item.status === 'saved' && item.revision) tracker.fileWritten(documents[i], { callId: call.id, sha256: item.revision });
+        });
+        if (file && !unchanged) {
+          if (name === 'write_file' && typeof args?.content === 'string') revision = digest(args.content);
+          else if (canCheckFile()) {
+            const known = readFingerprint(toolCtx, file);
+            if (known) revision = await localDigest(file, known);
+          }
+          if (eligible()) tracker.fileWritten(file, revision ? { callId: call.id, sha256: revision } : undefined);
         }
       }
       if (result.metadata?.credentialReadDenied === true) amadeusWorkRejected = true;
@@ -4207,6 +4284,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       return {
         toolResult: {
           tool_call_id: call.id,
+          ...(!ptc && { deliveryEffect: continuation.receipt(runId, call.id, wireToolName(result.name), replayEffect,
+            { path: file, revision, unchanged, documents: batch }) }),
           name: wireToolName(result.name),
           content: stored,
           isError: result.isError,
@@ -4640,7 +4719,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           void publish(runId, 'status', { phase: 'llm_network_back', since, waitedMs, stage, iteration });
         },
       });
-      const progressHint = taskProgress.notice;
+      // Keep the MCP image / transcript as the sole data turn after its tool result.
+      const progressHint = [taskProgress.notice, continuation.notice, !untrustedImageTail && tracker.notice].filter(Boolean).join('\n');
       // attachments 恒传空:图片已由 hydrateHistory 物化进最新 user 消息的 parts(每轮字节一致,
       // 缓存稳定且多轮可见;旧链路只在第 0 轮注入,前缀分叉还会让模型第 1 轮起丢图)。
       // 有界重试 + 接 run signal:build-payload 是一次真实上传(带图时 body 数 MB),此前在下面的
@@ -5670,6 +5750,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       if (toolResults.some(r => r.name === 'todo_write' && r.isError === false && !r.parked)) auditCurrentTodos = true;
       // 工具(view_image)读到的图片 → 物化成一条 user 图像消息追加到尾部,下一轮模型即可"看见"。
       // 仅 in-memory(不落库):本 run 内多轮可见即可,避免历史每轮重发多 MB base64(对齐附件物化纪律)。
+      untrustedImageTail = pendingToolImages.some(img => !!img.untrusted);
       if (pendingToolImages.length) {
         const imgs = pendingToolImages.splice(0);
         // 中止后不再为转写等模型目录或解析请求,它们没有 run signal。
@@ -5710,7 +5791,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // A fresh model turn follows the first refusal. If it tries the exhausted window again, finish in text.
       // A mixed batch can still have unrelated work. Only executor metadata can trigger this boundary.
       windowRecoveryExhausted = toolResults.length > 0 && toolResults.every(r => r.isError && r.metadata?.computerUseRecoveryExhausted === true);
-      taskProgress.record(executionCalls, toolResults.map((r, i) => ({ ...r, content: visible[i].content })));
+      taskProgress.record(executionCalls, toolResults.map((r, i) => ({ ...r, content: visible[i].content }))
+        .filter(r => !r.deliveryEffect?.unchanged));
       repeatedToolFailure = toolFailureGuard.record(res.toolCalls, toolResults);
       if (repeatedToolFailure) {
         judgeSignals.push(toolLoopSignal(res.toolCalls.map((c) => c.function.name)));

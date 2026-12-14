@@ -5,6 +5,7 @@
  * mode 'both':host 会话发绝对路径(桌面经 readHostFile 读字节;手机 / 设备页经 unitWeb 的 /unit/hostfile 预览、/unit/hostfile/download 下载);
  * sandbox 发工作区相对路径(经 /agent/workspace/read 读)。
  */
+import { deliveryHook, digest, openedDigest } from '../../services/deliveryArtifacts.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { getSessionDir } from '../../sandbox/sessionSandbox.js';
@@ -53,6 +54,7 @@ export const displayFileProvider: ToolProvider = {
         if (!ctx.displayFile) return 'Error: file cards are unavailable in this session.';
         ctx.signal?.throwIfAborted();
 
+        let sha256: string | undefined;
         if (ctx.execMode === 'host') {
           const abs = path.isAbsolute(rawPath) ? rawPath : path.resolve(ctx.cwd || process.cwd(), rawPath);
           // 契约 C4:展示 = 把文件交给用户(手机上还能下载)。凭据文件(按 realpath,软链改名同样拦)与 read_file 同一道硬拒,卡片都不发。
@@ -66,13 +68,18 @@ export const displayFileProvider: ToolProvider = {
               const opened = await file.stat();
               if (st.dev !== opened.dev || st.ino !== opened.ino || !opened.isFile()) return 'Error: file changed during verification.';
               if (opened.size && !(await file.read(Buffer.alloc(1), 0, 1, 0)).bytesRead) return 'Error: file unreadable.';
+              if (deliveryHook(ctx)?.digest) {
+                sha256 = await openedDigest(file);
+                const current = await fs.stat(abs);
+                if (current.dev !== opened.dev || current.ino !== opened.ino) return 'Error: file changed during verification.';
+              }
             } finally { await file.close(); }
           } catch {
             return 'Error: file missing or unreadable. No card requested.';
           }
           ctx.signal?.throwIfAborted();
           const name = path.basename(abs);
-          ctx.displayFile({ name, mime: mimeForName(name), path: abs });
+          ctx.displayFile({ name, mime: mimeForName(name), path: abs, ...(sha256 && { sha256 }) });
           return `Local file opened for reading. Card requested for ${JSON.stringify(name)}. Download unconfirmed.`;
         }
 
@@ -92,13 +99,14 @@ export const displayFileProvider: ToolProvider = {
           const data = dir ? await readConfined(dir, rel)
             : (await readWorkspaceFileRaw(ctx.userId, ctx.appId, scopeOf(ctx), rel, ctx.signal))?.content;
           bytes = data?.length;
+          if (data?.length && deliveryHook(ctx)?.digest) sha256 = digest(data);
         } catch (error) {
           ctx.signal?.throwIfAborted();
           if (error instanceof Error && error.name === 'AbortError') throw error;
         }
         ctx.signal?.throwIfAborted();
         if (bytes === undefined) return 'Error: workspace file missing or unreadable. No card requested.';
-        ctx.displayFile({ name, mime: mimeForName(name), path: rel });
+        ctx.displayFile({ name, mime: mimeForName(name), path: rel, ...(sha256 && { sha256 }) });
         return `Workspace readback: ${bytes} bytes. Card requested for ${JSON.stringify(rel)}. Client access and download unconfirmed.`;
       },
     },

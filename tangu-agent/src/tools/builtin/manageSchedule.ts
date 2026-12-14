@@ -24,6 +24,7 @@ import {
   ranHere,
   type ScheduleEntry,
 } from '../../services/agentSchedule.js';
+import { scheduleOutcome } from '../../services/agentScheduleExecution.js';
 import { getAgent } from '../../agents/agentRegistry.js';
 import { DEFAULT_AGENT_SLUG } from '../../core/tanguHome.js';
 import { effectiveRemote, remoteManagementDenied } from '../../services/remoteOrigin.js';
@@ -98,7 +99,7 @@ export const manageScheduleProvider: ToolProvider = {
           const db = await loadSchedule(slug);
           const entries = db ? entriesOf(db) : [];
           return entries.length
-            ? `${entries.length} schedule entr${entries.length > 1 ? 'ies' : 'y'} of "${slug}":\n${entries.map(fmt).join('\n')}`
+            ? `${entries.length} schedule entr${entries.length > 1 ? 'ies' : 'y'} of "${slug}":\n${(await Promise.all(entries.map(async e => fmt(e) + await scheduleOutcome(slug, e, ctx.userId)))).join('\n')}`
             : `(no schedule entries for "${slug}")`;
         }
         if (action === 'remove') {
@@ -126,10 +127,11 @@ export const manageScheduleProvider: ToolProvider = {
           return 'Error: schedule write could not be confirmed. List entries before retrying.';
         }
         const owner = ranHere(entry) ? 'this device' : 'the originating device';
+        const expected = entry.auto ? ` Expected work/output: ${JSON.stringify(entry.prompt)}.` : '';
         const note = entry.auto
           ? ` (estimated while awake on ${owner}; ${entry.repeat ? 'repeats until disabled or removed' : 'one occurrence'}; destination depends on the task)`
           : ' (planning-only; shows on the calendar, never runs by itself)';
-        return `${r.created ? 'Created' : id ? 'Updated' : 'Found existing'} schedule entry ${entry.id} for ${slug}: ${fmt(entry)}${note}. Scheduling only. Execution and delivery are unverified.`;
+        return `${r.created ? 'Created' : id ? 'Updated' : 'Found existing'} schedule entry ${entry.id} for ${slug}: ${fmt(entry)}${note}.${expected} Scheduling only. Execution and delivery are unverified.`;
       },
     },
   ],

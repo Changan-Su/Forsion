@@ -16,6 +16,19 @@ vi.mock('./services/engine/targets', () => ({ homeTarget: () => 'home' }))
 beforeEach(() => { store.enable.mockClear(); rescan.mockClear(); installed.mockClear(); vi.stubGlobal('window', { amadeus: {} }) })
 
 describe('afterMarketInstall', () => {
+  it('invalidates engine observations in other windows only after the host rescan settles', async () => {
+    const { afterMarketInstall } = await import('./marketPostInstall')
+    const { announceExtensionsChanged } = await import('./amadeusPlugins')
+    vi.mocked(announceExtensionsChanged).mockClear()
+    let finish!: (restart: boolean) => void
+    installed.mockImplementationOnce(() => new Promise<boolean>(resolve => { finish = resolve }))
+    const update = afterMarketInstall('plugin', { id: 'reader' }, true, () => {})
+    expect(announceExtensionsChanged).not.toHaveBeenCalled()
+    finish(true)
+    expect((await update).restart).toBe(true)
+    expect(announceExtensionsChanged).toHaveBeenCalledWith('plugin-runtime')
+  })
+
   it('新装上的若在停用名单里就打开,别的不碰', async () => {
     fresh.mockResolvedValue({ before: [], after: [{ id: 'was-off' }, { id: 'new-one' }], fresh: [{ id: 'was-off' }, { id: 'new-one' }] })
     const { afterMarketInstall } = await import('./marketPostInstall')

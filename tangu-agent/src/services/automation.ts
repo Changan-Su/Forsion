@@ -29,13 +29,14 @@ import { accountChanged, currentCloudAccount } from './cloudAccount.js';
 import { enqueueRun } from './agentLoop.js';
 import { agentCapOf, getAgent, listAgents, MUSE_AGENT_SLUG } from '../agents/agentRegistry.js';
 import { isWithinActiveHours, loadSpecialAgentsConfig, resolveBackgroundModelId } from './specialAgentsConfig.js';
-import { condSummary, cursorMismatch, disableTrigger, loadTriggers, normalizeVaultRel, replaceKeyPart, sameVault, watchedCols, type MuseTrigger, type ActionSpec, type TriggerContext } from './museTriggers.js';
+import { condSummary, cursorMismatch, disableTrigger, loadTriggers, nextRunAt, triggerEpoch, normalizeVaultRel, replaceKeyPart, sameVault, watchedCols, type MuseTrigger, type ActionSpec, type TriggerContext } from './museTriggers.js';
 import { mutateDb, readDbOrNull } from './amadeusDb.js';
 import { amadeusVaultPath } from '../tools/builtin/amadeus.js';
 import { loadCursors, setCursors, type DbCursor } from './dbCursors.js';
 import { expandTemplate } from './automationTemplate.js';
 import { applyDbAction, emptyTouch, mergeTouch, type DbTouch } from './automationDbAction.js';
 import { loadSchedule, entriesOf, dueHere, markEntryFired, nextScheduleOccurrence, scheduleTime, type ScheduleEntry } from './agentSchedule.js';
+import { executionRevision as revisionOf, failQueuedSchedule, occurrenceKey, scheduleKey, type ScheduleOccurrence } from './agentScheduleExecution.js';
 import { executeTool } from '../tools/registry.js';
 import { declaredApproval, declaredAutomationSafe } from '../tools/toolRegistry.js';
 import { sendInboxMessage } from '../tools/builtin/inboxSend.js';
@@ -134,9 +135,10 @@ export function automationMessage(t: MuseTrigger, prompt?: string): string {
 
 export interface UnattendedSpec {
   timeZone?: string;
-  occurrence?: { entryId: string; originRunId?: string; dueAt: string; owner: string };
+  occurrence?: ScheduleOccurrence;
   expectedEntry?: ScheduleEntry;
   onQueued?: (runId: string) => void;
+  clockId?: string;
   agentSlug: string;
   /** 常驻会话的归属键(agent_config.automationTriggerId):watch=规则 id;日程=`sched:<slug>:<rowId>`。 */
   triggerKey: string;
@@ -159,17 +161,21 @@ export async function launchUnattendedRun(spec: UnattendedSpec): Promise<boolean
   // A tick can die after the run insert but before marking the calendar. Keep
   // the same primary key through recovery, even if another tick made a session.
   // Never deduplicate ordinary runs by prompt, title or model.
-  const occurrenceId = occurrence && uuidv5(JSON.stringify([
-    'tangu:schedule', appId, userId, spec.triggerKey, occurrence.owner, occurrence.entryId, occurrence.dueAt,
-  ]), uuidv5.URL);
-  const runId = occurrenceId ? uuidv5('run', occurrenceId) : uuidv4();
+  const occurrenceId = occurrence && occurrenceKey(userId, appId, occurrence);
+  const runId = occurrenceId ? uuidv5('run', occurrenceId) : spec.clockId ? uuidv5('run', spec.clockId) : uuidv4();
+  if (spec.clockId) {
+    if (currentCloudAccount() === null) return false;
+    const prior = await getRunForUser(runId, userId);
+    if (prior) {
+      const saved = parseAgentConfig(prior.input);
+      return !accountChanged(saved) && saved.automationClockId === spec.clockId;
+    }
+  }
   // The origin is the editing run, not the identity of the accepted work.
   // A rename must not strand a receipt, but a change to the schedule or task
   // must not inherit that receipt even if the new anchor lands on the same slot.
   const entry = spec.expectedEntry;
-  const executionRevision = entry && uuidv5(JSON.stringify([
-    entry.device, entry.auto, entry.date, entry.timeZone, entry.repeat, entry.prompt, entry.description,
-  ]), uuidv5.URL);
+  const executionRevision = entry && revisionOf(entry);
   if (occurrence) {
     if (currentCloudAccount() === null) return false;
     const prior = await getRunForUser(runId, userId);
@@ -200,6 +206,7 @@ export async function launchUnattendedRun(spec: UnattendedSpec): Promise<boolean
     assistantMessageId: uuidv4(),
     input: {
       message: spec.message,
+      ...(spec.clockId && { automationClockId: spec.clockId }),
       ...(spec.timeZone && { timeZone: spec.timeZone }),
       ...(occurrence && { scheduleOccurrence: { ...occurrence, occurrenceId, executionRevision, executionRunId: runId } }),
       userMessageId: uuidv4(),
@@ -215,7 +222,11 @@ export async function launchUnattendedRun(spec: UnattendedSpec): Promise<boolean
       },
     },
   });
-  enqueueRun(sessionId, runId);
+  try { enqueueRun(sessionId, runId); }
+  catch (err) {
+    await failQueuedSchedule(userId, runId);
+    throw err;
+  }
   spec.onQueued?.(runId);
   log(`${spec.triggerKey} → agent "${spec.agentSlug}" 无人值守运行已入队(模型 ${modelId})`);
   return true;
@@ -329,17 +340,46 @@ export async function runActions(t: MuseTrigger, origin: ActionOrigin, ctx?: Tri
   }
 }
 
-async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: string | null, tctx?: TriggerContext): Promise<RunActionsResult & { status: 'done' | 'failed' }> {
+// Only built-in clock hits have a stable slot. A manual test, a button press
+// and two different rows in the same tick must remain independent.
+function clockExecutionId(t: MuseTrigger) {
+  if (!['at', 'daily_at', 'every'].includes(t.cond.type)) return;
+  const due = nextRunAt(t);
+  if (!due || Date.parse(due) > Date.now()) return;
+  return uuidv5(JSON.stringify(['tangu:automation', deps().profile.appId, automationUserId(), t.id, triggerEpoch(t), due]), uuidv5.URL);
+}
+
+async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: string | null, tctx?: TriggerContext): Promise<RunActionsResult> {
   const userId = automationUserId();
   const actions: ActionSpec[] = t.actions || [];
   const firstAgent = actions.find((a): a is Extract<ActionSpec, { type: 'agent_run' }> => a.type === 'agent_run');
   const sessionId = await ensureAutomationSession(t.id, firstAgent?.agentSlug || '', String(t.desc), '');
   const steps: ExecStepRecord[] = [];
   const touched: TouchedDbs = {};
+  const clockId = origin === 'auto' ? clockExecutionId(t) : undefined;
+  const execId = clockId ?? uuidv4();
+  if (clockId) {
+    // Claim before the first side effect. A lost lastFiredAt must not resend
+    // a reminder. An unresolved claim stays busy rather than replaying it.
+    const claim = await query<any[]>(`INSERT INTO automation_executions (id, user_id, trigger_id, origin, status, steps)
+      VALUES (?, ?, ?, ?, 'running', '[]') ON CONFLICT (id) DO NOTHING RETURNING id`, [execId, userId, t.id, origin]);
+    if (!claim.length) {
+      const [prior] = await query<any[]>('SELECT status, steps FROM automation_executions WHERE id=? AND user_id=? AND trigger_id=?', [execId, userId, t.id]);
+      if (prior?.status !== 'done' && prior?.status !== 'failed') return { execId, status: 'busy', steps, touched };
+      return { execId, status: prior.status, steps: JSON.parse(prior.steps), touched };
+    }
+  }
   let error: string | undefined;
   let composeDeadline: number | undefined;
   for (const a of actions) {
     try {
+      // An asynchronous run can still fail. An old rule must not publish its
+      // downstream message as if the result were already known.
+      if ((a.type === 'notify' || a.type === 'remind' || a.type === 'send_message') && steps.some(s => s.executionRunId)) {
+        error = 'Delivery skipped: agent execution has not been verified. Put delivery in the agent task after verification.';
+        steps.push({ type: a.type, ok: false, skipped: true, summary: error });
+        break;
+      }
       if (a.type === 'notify') {
         // 模板白名单之一:通知文本。展开在 automationTemplate 里做了消毒(块标记打断、单值截断)。
         const title = expandTemplate(a.title, tctx);
@@ -419,12 +459,12 @@ async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: 
   // 游标不在这里推:写完就推会被 muse 侧稍后的 ack(setCursors 整条替换)盖回评估时快照,自引用规则下一 tick
   // 必再触发(A 报告第 2 条)。改为把 touchedDbs 交给调用方,由 drain 在 ack **之后**推本规则自己的游标。
   const status: 'done' | 'failed' = error ? 'failed' : 'done';
-  const execId = uuidv4();
-  await query(
-    `INSERT INTO automation_executions (id, user_id, trigger_id, origin, status, steps, error)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    [execId, userId, t.id, origin, status, JSON.stringify(steps), error || null],
-  ).catch((e: any) => log(`执行账本写入失败:${e?.message || e}`));
+  const persist = clockId
+    ? query('UPDATE automation_executions SET status=?, steps=?, error=? WHERE id=? AND user_id=?',
+        [status, JSON.stringify(steps), error || null, execId, userId])
+    : query(`INSERT INTO automation_executions (id, user_id, trigger_id, origin, status, steps, error)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`, [execId, userId, t.id, origin, status, JSON.stringify(steps), error || null]);
+  await persist.catch((e: any) => log(`执行账本写入失败:${e?.message || e}`));
   // 人读投影:常驻会话里插一条 model 消息(桌面 Detail 的 transcript 白得展示;账本才是真源)。
   const lines = steps.map((s, i) => `${s.executionRunId ? '…' : s.ok ? '✓' : '✗'} ${i + 1}. ${s.type}${s.tool ? `(${s.tool})` : ''} — ${s.summary}`);
   await query(
@@ -613,6 +653,7 @@ export async function launchAutomationTriggers(hits: TriggerHit[], io: LaunchIo 
       } else {
         const ok = await launchUnattendedRun({
           agentSlug: String(t.agentSlug || ''),
+          clockId: clockExecutionId(t),
           triggerKey: t.id,
           title: String(t.desc),
           message: automationMessage(t),
@@ -685,7 +726,7 @@ export async function launchDueSchedules(now: Date = new Date()): Promise<void> 
         const ok = await launchUnattendedRun({
           agentSlug: a.slug,
           expectedEntry: e,
-          triggerKey: `sched:${a.slug}:${e.id}`,
+          triggerKey: scheduleKey(a.slug, e.id),
           title: e.name,
           message: scheduleMessage(e, occurrence),
           timeZone: e.timeZone,

@@ -6,6 +6,7 @@ import { createTanguProfile } from '../profiles/tangu.js';
 import { listCheckpoints, restoreCodeCheckpoint, snapshotBeforeWrite } from '../services/checkpoints.js';
 import { executeTool } from './registry.js';
 import { DOCUMENT_REVISION_TOOLS, documentRevisionProvider } from './hostExec.js';
+import { digest, revisionTools } from './documentRevision.js';
 import type { ToolContext } from './toolTypes.js';
 import { writeTargetsOf, WRITE_TOOLS } from './writeTargets.js';
 
@@ -29,6 +30,79 @@ beforeEach(async () => {
 afterEach(() => fs.rm(cwd, { recursive: true, force: true }));
 
 describe('document revisions', () => {
+  it('shows both style deltas before saving and preserves metadata, headings, links, anchors, fenced text and CRLF', async () => {
+    const lines = ['---', 'title: Keep', 'display: compact', '---', '# Locked', '', 'First body', '',
+      'Setext heading', '===', '', '```', '', 'Not body', '', '```', '', 'Second body', '',
+      '[[Dest#Anchor|Label]] ^block', '<!-- review -->', ''];
+    const raw = '\uFEFF' + lines.join('\r\n');
+    await fs.writeFile(file('a.md'), raw);
+    const style = (line: number, style = 'bold') => ({ line, style, basis: 'quote', before: lines[line - 1] });
+    const plan = { ...item('a'), lockTitle: true, scope: 'body', changes: [style(7), style(18, 'italic')] };
+    const [p, ...refused] = await run(false, [plan, { ...plan, lockTitle: false }, { ...plan, scope: 'page' },
+      ...[2, 3, 5, 9, 14, 20, 21].map(n => ({ ...plan, changes: [style(7), style(n)] }))]);
+    expect(refused.every(r => r.status === 'skipped')).toBe(true);
+    expect(p).toMatchObject({ lockTitle: true, scope: 'body', changes: [
+      { field: 'bodyStyle', style: { before: 'plain', after: 'bold' }, before: 'First body', after: '**First body**' },
+      { field: 'bodyStyle', style: { before: 'plain', after: 'italic' }, before: 'Second body', after: '*Second body*' },
+    ] });
+    expect(p.locked).toEqual(expect.arrayContaining(['title', 'headings', 'properties', 'links', 'annotations']));
+    expect(await fs.readdir(cwd)).toEqual(['a.md']);
+    const approved = { ...plan, previewId: p.previewId };
+    expect((await run(true, [{ ...approved, changes: [style(7)] }]))[0].status).toBe('skipped');
+    expect((await run(true, [approved]))[0].status).toBe('saved');
+    expect(await fs.readFile(file(plan.to), 'utf8')).toBe(raw.replace('First body', '**First body**').replace('Second body', '*Second body*'));
+    expect(await fs.readFile(file('a.md'), 'utf8')).toBe(raw);
+  });
+
+  it('binds the actual PDF page, source path and visible annotation set to each proposal', async () => {
+    const ctx = { userId: 'u', sessionId: 's', appId: 'app', cwd, execMode: 'host', userConfirmedCall: true } as ToolContext;
+    const tools = revisionTools(async source => ({ baseDigest: digest(await fs.readFile(source)),
+      memo: { paginated: true, pages: [{ page: 3, text: 'Agreed' }, { page: 7, text: 'Budget' }] } }));
+    for (const version of ['v1','v2']) {
+      await fs.mkdir(file(version));
+      await fs.writeFile(file(version + '/report.pdf'), version);
+    }
+    const sidecar = file('v1/.report.pdf.annot.json');
+    const annotate = (text: string) => fs.writeFile(sidecar, JSON.stringify({ version: 1, annots: [
+      { type: 'note', page: 6, comment: 'Disagree' }, { type: 'highlight', page: 2, text: 'Agreed', comment: text },
+    ] }));
+    await annotate('Check');
+    const plan = { path: 'v1/report.pdf', baseDigest: digest('v1'), to: 'v1/review.txt', changes: [
+      { basis: 'quote', before: 'Budget', page: 7, after: 'Revised budget' },
+      { basis: 'comment', before: 'Disagree', page: 7, after: 'Discuss' },
+      { basis: 'inference', before: 'Agreed', page: 3, after: 'Likely approved' },
+    ] };
+    const preview = async () => JSON.parse(await tools.preview_document_revision.execute({ items: [plan,
+      { ...plan, path: 'v2/report.pdf', to: 'v2/review.txt' },
+      { ...plan, changes: [{ ...plan.changes[0], page: 2 }] },
+      { ...plan, changes: [{ ...plan.changes[2], basis: 'comment' }] },
+    ] }, ctx)).results;
+    const [p, wrongVersion, wrongPage, markedText] = await preview();
+    expect([wrongVersion, wrongPage, markedText].map(r => r.status)).toEqual(['skipped', 'skipped', 'skipped']);
+    expect(p.annotationDigest).toMatch(/^[0-9a-f]{64}$/);
+    const save = async (previewId: string) => JSON.parse(await tools.save_document_revision.execute({ items: [{ ...plan, previewId }] }, ctx)).results[0];
+    await annotate('Changed');
+    expect((await save(p.previewId)).status).toBe('skipped');
+    const [next] = await preview();
+    const saved = await save(next.previewId);
+    expect(saved.sources[1]).toMatchObject({ locator: { page: 7 }, basis: 'comment' });
+    const output = await fs.readFile(file(plan.to), 'utf8');
+    for (const text of [plan.baseDigest, next.annotationDigest, `[[${file(plan.path)}#page=7]] · Source page 7`,
+      'Source comment\nDisagree', 'Source page 3', 'Evidence for inference\nAgreed']) expect(output).toContain(text);
+  });
+
+  it('stops between approved items and retries only the uncommitted copy', async () => {
+    const plans = [item('a'), { ...item('a'), to: 'third.md' }];
+    const tickets = await run(false, plans);
+    const approved = plans.map((plan, i) => ({ ...plan, previewId: tickets[i].previewId }));
+    const abort = new AbortController();
+    const partial = await run(true, approved, { userTurnSignal: abort.signal, onRevisionCommit: async () => abort.abort() });
+    expect(partial.map((r: any) => r.status)).toEqual(['saved', 'cancelled']);
+    expect(existsSync(file('third.md'))).toBe(false);
+    expect((await run(true, approved)).map((r: any) => r.status)).toEqual(['skipped', 'saved']);
+    expect(await fs.readFile(file('a.md'), 'utf8')).toBe(original);
+  });
+
   it('previews without writing and saves only the approved selection byte-for-byte', async () => {
     const [preview] = await run(false, [item('a')]);
     expect(preview.changes[0]).toMatchObject({ field: 'bodyStyle', locator: { line: 6 }, after: '**Body here**' });
