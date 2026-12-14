@@ -116,6 +116,33 @@ async function main() {
     source: '# 湖边的画室\n\n今天的水面很安静。 #画画',
   })
   await store.request({ op: 'state', field: 'settings', value: { interests: '画画', proactive: false } })
+  // A second engine writes while the user is composing. Poll must refresh
+  // the badge without replacing the live editor.
+  await press('发帖')
+  const pending = win.locator('.ls-editor [contenteditable="true"]').first()
+  await pending.click()
+  await win.keyboard.insertText('一行还没有发出去的笔记')
+  const { viewer } = await feed()
+  await store.tool(testing, { action: 'liked', target: original.id, value: true })
+  await store.tool(testing, { action: 'following', target: viewer, value: true })
+  await win.waitForFunction(() => document.querySelector('.ls-badge')?.textContent === '3', null, {
+    timeout: 10000,
+  })
+  assert.match(await pending.innerText(), /没有发出去/)
+  await press('返回')
+  await win.getByRole('button', { name: '放弃', exact: true }).last().click({ timeout: 5000 })
+  await sleep(500)
+  await press('消息')
+  assert.equal(await win.locator('.ls-event.ls-unread').count(), 3)
+  await shot('notifications')
+  await win.locator('.ls-event').filter({ hasText: '评论了你的帖子' }).click({ timeout: 4000 })
+  await win.waitForSelector('.ls-arrival', { timeout: 4000 })
+  assert.match(await win.locator('.ls-arrival').innerText(), /山水画/)
+  await press('返回')
+  assert.equal(await win.locator('.ls-event.ls-unread').count(), 2)
+  await press('全部已读')
+  assert((await feed()).notifications.every((n) => !n.unread))
+  await press('动态')
   await press('刷新')
   const open = async (id) => {
     await win.locator('article[data-post="' + id + '"] .ls-open').click({ timeout: 5000 })
@@ -162,10 +189,15 @@ async function main() {
   await press('恢复推荐')
   assert((await feed()).ranked.includes(other.id))
   await press('兴趣与主动分享')
+  const switches = win.locator('.ls-narrow input[type="checkbox"]')
+  assert(await switches.last().isDisabled())
+  await switches.nth(2).check()
+  await switches.last().check()
   await shot('settings')
   await win.locator('.ls-narrow input[type="checkbox"]').first().uncheck()
   await press('保存')
   assert.equal((await feed()).state.personalized, false)
+  assert.equal((await feed()).state.superSocial, true)
   await win.evaluate(() => {
     const r = document.documentElement
     r.dataset.mode = 'dark'

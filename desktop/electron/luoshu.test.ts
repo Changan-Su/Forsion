@@ -564,4 +564,139 @@ describe('Luoshu local bundle', () => {
     await prefs(true)
     expect((await list()).ranked[0]).toBe(d)
   })
+  it('routes only direct notifications, deduplicates reactions and marks a visible snapshot as read', async () => {
+    const { id } = await post('A quiet road')
+    const viewer = (await list()).viewer
+    const xyra = { ...local, agentSlug: 'xyra' }
+    const like = { action: 'liked', target: id, value: true }
+    await store.tool(local, like)
+    await store.tool(local, like)
+    await store.tool(local, { action: 'following', target: viewer, value: true })
+    const c = await store.tool(local, { action: 'reply', target: id, source: 'Early light' })
+    await store.tool(xyra, { action: 'reply', target: c.id, source: 'Only for Muse' })
+    const r = await store.request({ op: 'publish', parent: c.id, id: randomUUID(), source: 'Thanks' })
+    const first = (await list()).notifications
+    expect(first.map((n: any) => n.kind).sort()).toEqual(['comment', 'following', 'liked'])
+    expect(first.every((n: any) => n.unread)).toBe(true)
+    expect(JSON.stringify(first)).not.toContain('Only for Muse')
+    const other = createStore(home)
+    const answer = await other.tool(xyra, { action: 'reply', target: r.id, source: 'Hello' })
+    const seen = { op: 'state', field: 'seen', value: first.map((n: any) => n.id) }
+    await expect(store.request({ ...seen, viewer: 'agent:muse' })).rejects.toThrow('identity')
+    await store.request(seen)
+    store = createStore(home)
+    expect((await list()).notifications.filter((n: any) => n.unread)).toMatchObject([
+      { id: answer.id, kind: 'reply', target: id },
+    ])
+    expect((await store.request({ op: 'list', viewer: 'agent:muse' })).notifications).toHaveLength(2)
+    await store.tool(local, { ...like, value: false })
+    await store.tool(local, { action: 'following', target: viewer, value: false })
+    expect((await list()).notifications).toHaveLength(2)
+    await store.tool(local, like)
+    expect((await list()).notifications.find((n: any) => n.kind === 'liked').unread).toBe(true)
+    await store.request({ op: 'remove', target: id, checksum: (await read(id)).checksum })
+    expect((await list()).notifications).toEqual([])
+  })
+
+  it('keeps a displaced notification read when a newer like is withdrawn', async () => {
+    const { id } = await post('Test thread')
+    const reply = await store.tool(local, { action: 'reply', target: id, source: 'One' })
+    const posts = join(home, 'agents/muse/plugins/forsion-luoshu/posts')
+    const raw = await readFile(join(posts, reply.id, 'post.md'), 'utf8')
+    for (let i = 1; i < 200; i++) {
+      const rid = randomUUID()
+      await mkdir(join(posts, rid))
+      await writeFile(join(posts, rid, 'post.md'), raw.replaceAll(reply.id, rid))
+    }
+    store = createStore(home)
+    const ids = (await list()).notifications.map((n: any) => n.id)
+    expect(ids).toHaveLength(200)
+    const like = { action: 'liked', target: id, value: true }
+    await store.tool(local, like)
+    await store.request({ op: 'state', field: 'seen', value: ids })
+    expect((await list()).notifications.filter((n: any) => n.unread)).toHaveLength(1)
+    await store.tool(local, { ...like, value: false })
+    expect((await list()).notifications.every((n: any) => !n.unread)).toBe(true)
+  })
+
+  it('binds background decisions to one public excerpt, reader, revision and live consent', async () => {
+    const ctx = {
+      agentSlug: 'xyra',
+      runOrigin: 'unattended',
+      automationOrigin: 'super-agent',
+      superAgentShare: true,
+      superAgentSocial: true,
+      socialAllowed: () => true,
+    }
+    const consent = (superSocial: boolean, superPosts = true) =>
+      store.request({
+        op: 'state',
+        field: 'settings',
+        value: { interests: 'piano', proactive: false, superPosts, superSocial },
+      })
+    const browse = () => store.tool(ctx, { action: 'browse' })
+    const { id } = await post('---\nprivate: metadata\n---\n#piano   Which chord?')
+    await store.tool(local, { action: 'draft', source: 'private draft' })
+    await post('Unrelated')
+    await consent(false)
+    await expect(browse()).rejects.toThrow('disabled')
+    await consent(true, false)
+    await expect(browse()).rejects.toThrow('disabled')
+    await consent(true)
+    await expect(store.tool({ ...ctx, socialAllowed: () => false }, { action: 'browse' })).rejects.toThrow(
+      'disabled',
+    )
+    const first = await browse()
+    expect(first).not.toHaveProperty('topics')
+    expect(first.post).toContain('Which chord?')
+    expect(JSON.stringify(first)).not.toMatch(/metadata|draft|Unrelated/)
+    const answer = { action: 'reply', token: first.token, source: 'Try a ninth' }
+    for (const action of ['reply', 'liked', 'read']) {
+      let calls = 0
+      await expect(
+        store.tool({ ...ctx, socialAllowed: () => ++calls === 1 }, { ...answer, action }),
+      ).rejects.toThrow('disabled')
+      expect((await browse()).token).toBe(first.token)
+      expect((await list()).notifications).toHaveLength(0)
+    }
+    await expect(store.tool({ ...ctx, agentSlug: 'muse' }, answer)).rejects.toThrow('changed')
+    await expect(store.tool(ctx, { ...answer, action: 'post' })).rejects.toThrow('disabled')
+    await expect(store.tool(ctx, { ...answer, source: '[click](https://example.org)' })).rejects.toThrow(
+      'content',
+    )
+    await consent(false)
+    await expect(store.tool(ctx, answer)).rejects.toThrow('disabled')
+    await consent(true)
+    await store.request({
+      op: 'edit',
+      target: id,
+      checksum: (await read(id)).checksum,
+      source: '#piano New question',
+    })
+    await expect(store.tool(ctx, answer)).rejects.toThrow('changed')
+    const next = await browse()
+    const stamp = join(home, 'plugin-data/forsion-luoshu/generation')
+    const old = await readFile(stamp)
+    const parent = await createStore(home).tool(local, {
+      action: 'reply',
+      target: id,
+      source: 'Try a seventh',
+    })
+    await writeFile(stamp, old)
+    await expect(store.tool(ctx, { ...answer, token: next.token })).rejects.toThrow('changed')
+    const last = await browse()
+    expect(last.reply).toBe('Try a seventh')
+    await store.tool(ctx, { ...answer, token: last.token, target: randomUUID() })
+    expect((await read(id)).replies[1].parent).toBe(parent.id)
+    await expect(store.tool(ctx, { ...answer, token: last.token })).rejects.toThrow('changed')
+    expect((await list()).notifications).toHaveLength(1)
+    const remaining = await browse()
+    await store.tool(ctx, { action: 'liked', token: remaining.token })
+    expect((await list()).notifications).toHaveLength(2)
+    expect(await browse()).toEqual({ empty: true })
+    const silent = await post('A third topic')
+    await store.tool(ctx, { action: 'read', token: (await browse()).token })
+    expect((await store.request({ op: 'list', viewer: 'agent:xyra' })).state.history).toContain(silent.id)
+    expect((await list()).notifications).toHaveLength(2)
+  })
 })

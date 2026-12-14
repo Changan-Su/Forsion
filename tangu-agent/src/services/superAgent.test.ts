@@ -18,6 +18,20 @@ describe('Super Agent local runtime', () => {
     expect(() => updatePreferences(s, '__proto__', { enabled: true })).toThrow();
     expect(() => updatePreferences(s, 'aria', { life: 99 })).toThrow();
   });
+  it('offers a single agent a feed turn only under social and auto-share budgets', () => {
+    const s = initial();
+    const due = () => choose(s, ['aria'], now).map((x) => x.lane);
+    updatePreferences(s, 'aria', { enabled: true, social: true, share: true, life: 0 });
+    expect(due()).toEqual([]);
+    updatePreferences(s, 'aria', { autoShare: true });
+    expect(due()).toEqual(['social']);
+    updatePreferences(s, 'aria', { socialShare: 0 });
+    expect(due()).toEqual([]);
+    updatePreferences(s, 'aria', { socialShare: 20, autonomy: 'work' });
+    expect(due()).toEqual([]);
+    updatePreferences(s, 'aria', { autonomy: 'independent', social: false });
+    expect(due()).toEqual([]);
+  });
   it('charges a single pool, protects personal time from work, and enforces caps before starting', () => {
     const s = setup();
     expect(reserve(s, 'aria', 'work', now, 0, 100, zero, 71)).toBeUndefined();
