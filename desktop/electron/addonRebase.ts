@@ -677,6 +677,7 @@ export function createAddonRebase(o: AddonRebaseDeps) {
     const b = await digestFiles(to, skip)
     if (!a || !b) throw new RebaseError('files', 'the files could not be listed')
     const want = new Map(a.map((f) => [f.path, f.bytes]))
+    const current = new Map(b.map((f) => [f.path, f.bytes]))
     for (const f of b) if (!want.has(f.path)) await rm(join(to, ...f.path.split('/')), { force: true })
     // 目标里没有的文件夹(删空了的)也拿掉,深的先:文件夹换成同名文件、只改大小写的文件夹名(大小写不敏感的盘上
     // 不拿掉就还是旧的写法)都靠这一步。里面还有跳过的东西(.git、node_modules)就不空,rmdir 失败照旧留着
@@ -689,11 +690,17 @@ export function createAddonRebase(o: AddonRebaseDeps) {
     const gone = [...parentsOf(b.map((f) => f.path))].filter((d) => !keepDirs.has(d)).sort((x, y) => y.split('/').length - x.split('/').length)
     for (const d of gone) await rmdir(join(to, ...d.split('/'))).catch(() => {})
     for (const [p, bytes] of want) {
+      if (current.get(p)?.equals(bytes)) continue
       const out = join(to, ...p.split('/'))
       await mkdir(dirname(out), { recursive: true })
       const tmp = `${out}.rebase-${randomBytes(4).toString('hex')}.tmp`
-      await writeFile(tmp, bytes)
-      await rename(tmp, out)
+      try {
+        await writeFile(tmp, bytes)
+        await rename(tmp, out)
+      } catch (e) {
+        await rm(tmp, { force: true }).catch((cleanupError) => o.log(`[addon-rebase] temporary file cleanup deferred: ${msgOf(cleanupError)}`))
+        throw e
+      }
     }
   }
 
@@ -778,6 +785,10 @@ export function createAddonRebase(o: AddonRebaseDeps) {
     // 作业留在 dismissed,7 天后的清扫连唯一的留底一起删(12-12 返修 E,R1 P0-2)。prune 不碰带记号的作业
     const deferred = (what: string): AddonRebaseStuck => { o.log(`[addon-rebase] job ${j.id}: recovery deferred: ${what} can't be fingerprinted now; keeping the journal`); return unreadable() }
     if (now === undefined) return deferred('the add-on folder')
+    if (j.source.kind === 'dev' && now !== j.installedDigest && now !== j.verify?.copyDigest) {
+      // 可读但不完整的项目不能走「就用现在这份」，否则唯一完整的留底会被清扫。
+      throw new RebaseError('apply', 'recovery left the project incomplete; keeping the journal')
+    }
     if (t.op === 'swap') {
       // 商店重装留的底(origin)不是适配:不带 storeOrigin(installedDigest 是重装前那份,不是商店的包)
       if (now === j.verify?.copyDigest && now !== j.installedDigest) { j.phase = 'swapped'; j.swap = { at: t.at, ...(j.source.kind === 'market' && !j.origin ? { storeOrigin: { version: j.addon.version, digest: j.installedDigest } } : {}) } }
@@ -790,14 +801,25 @@ export function createAddonRebase(o: AddonRebaseDeps) {
     } else if (now === j.installedDigest) {
       j.phase = 'restored'
       j.failure = { code: 'user' }
-      await rm(backup, { recursive: true, force: true })
     }
     delete j.txn
     // 商店重装没换成(原位还是重装前那份):没有要写回的记录
     if (j.phase !== 'swapped') delete j.pendingRecords
     await save(j)
+    if (j.phase === 'restored') await cleanRestoredCopies(j)
     o.log(`[addon-rebase] job ${j.id}: recovered an interrupted ${t.op} (now ${j.phase})`)
     return undefined
+  }
+
+  /** 清理在退回记账之后进行；Windows 上仍打开的文件留给作业清扫。 */
+  async function cleanRestoredCopies(j: RebaseJob): Promise<void> {
+    const remove = (dir: string) => rm(dir, { recursive: true, force: true })
+      .catch((e) => o.log(`[addon-rebase] job ${j.id}: restore cleanup deferred: ${msgOf(e)}`))
+    await remove(join(jobDir(j.id), 'backup'))
+    const out = join(jobDir(j.id), 'swapped-out')
+    // 只删确认是刚挪出来的副本；要是有别的内容落在这里，就留着。
+    const copyDigest = j.verify?.copyDigest
+    if (j.source.kind !== 'dev' && copyDigest && (await addonFolderDigest(out)) === copyDigest) await remove(out)
   }
 
   async function swap(jobId: string, records?: RebaseRecords | null): Promise<{ ok: true; job: RebaseJob } | { ok: false; code: string; error: string; job?: RebaseJob }> {
@@ -893,15 +915,13 @@ export function createAddonRebase(o: AddonRebaseDeps) {
         return { ok: false, code: e instanceof RebaseError ? e.code : 'io', error: msgOf(e), job: j }
       }
       delete j.txn
-      await rm(backup, { recursive: true, force: true })
-      // 挪出来的那份正是换上的副本才删(防的是别的东西在最后那一刻落了进去:那份留着)
-      if ((await addonFolderDigest(out)) === j.verify.copyDigest || j.source.kind === 'dev') await rm(out, { recursive: true, force: true })
       // 记录原文留到作业被清时一起删:渲染层这次没写成,下次还能再要
       const records = sanitizeRebaseRecords(await readJson(join(jobDir(j.id), 'records.json')), j.addon.id)
       j.phase = 'restored'
       j.failure = { code: why === 'post-check' ? 'post-check' : 'user', ...(detail ? { detail: detail.slice(0, 400) } : {}) }
       delete j.pendingRecords // 「退回重装前」:重装前那份回来了,不再写回
       await save(j)
+      await cleanRestoredCopies(j)
       o.log(`[addon-rebase] job ${j.id}: restored (${why})`)
       return { ok: true, job: j, records }
     }))
