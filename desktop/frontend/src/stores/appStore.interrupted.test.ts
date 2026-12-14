@@ -177,6 +177,16 @@ describe('history restore: the answer right before a reasoned interrupted notice
   const facts = (sid: string) => summarizeTask(useApp.getState().messagesBySession[sid], false, '/tmp')
   beforeEach(() => { abortAllTanguRuns(); useApp.setState({ connState: 'ok', messagesBySession: { [SID]: [] }, runningBySession: {} }) })
 
+  it('preparing a reply preserves unread until opening the original session', async () => {
+    const id = 'history-preview'
+    service.history.mockResolvedValue({ messages: rows(), failedRuns: [] })
+    useApp.setState({ unread: new Set([id]) })
+    await useApp.getState().loadSessionHistory(id, { preserveUnread: true })
+    expect(useApp.getState().unread.has(id)).toBe(true)
+    await useApp.getState().loadSessionHistory(id)
+    expect(useApp.getState().unread.has(id)).toBe(false)
+  })
+
   it('loadSessionHistory: stopped with the reason, and the task summary does not say done', async () => {
     service.history.mockResolvedValue({ messages: rows(), failedRuns: [] })
     await useApp.getState().loadSessionHistory(LOAD)

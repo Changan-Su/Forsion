@@ -1,0 +1,116 @@
+// Native desktop, isolated temporary vault and scripted engine. No external delivery.
+const {launch, boot, sleep, shotDir} = require('./lib/uiux-electron.cjs')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const dir = shotDir('activity')
+const letter = { id:'letter-1', sender_kind:'agent', sender_id:'muse', title:'本周研究进展', body:'**64 个切片已收敛，端点保留半权。**\n\n### 组会准备\n\n我重新对照了三组计算。时间区间不变，切片从 32 个增加到 64 个后，误差明显下降。\n\n- 将 128 个切片的结果放入附录。\n- 请复核误差棒，再把图表补进组会记录。', created_at:'2026-12-14 13:50:00', archived_at:null,read_at:null }
+const cfg = { soloAgentSlug:'qin',agentSlug:'qin',execMode:'host',cwd:null }
+const session = {id:'dm-qin', title:'秦澈',agent_config:cfg,archived:false,model_id:'m1',projectless:true,updated_at:'2026-12-14 14:36:00',created_at:'2026-12-14 13:50:00'}
+const fixtures={agents:[{name:'秦澈',slug:'qin',createdBy:'user'},{name:'Muse',slug:'muse',createdBy:'system'}],sessions:[session,{...session,id:'dm-muse',title:'Muse',agent_config:{...cfg,soloAgentSlug:'muse',agentSlug:'muse'}}]}
+let reads=0, rejectNext=false, attempts=0, expansions=0
+function stubOverride({path:p,method,url}){
+  if(p==='/agent/commands')return {custom:[{name:'reviewdraft',description:'Review draft'}]}
+  if(p==='/agent/commands/reviewdraft/expand'){expansions++;return {__code:500,body:{detail:'offline'}}}
+  if(p==='/agent/runs' && method==='POST'){
+    attempts++
+    if(rejectNext){
+      rejectNext=false
+      return sleep(400).then(()=>({__code:500,body:{detail:'rejected'}}))
+    }
+  }
+  if(p==='/agent/inbox')return {messages:url.searchParams.get('filter')==='archived'?[]:[letter]}
+  if(p==='/agent/inbox/unread-count')return {count:letter.read_at?0:1,latestId:letter.id}
+  if(p==='/agent/inbox/letter-1'&&method==='PATCH'){reads++;letter.read_at='2026-12-14 15:00:00';return {ok:true}}
+  if(p==='/agent/sessions/dm-muse/config')return {agent_config:fixtures.sessions[1].agent_config}
+  if(p==='/agent/sessions/dm-muse/messages')return {messages:[]}
+  if(p==='/agent/sessions/dm-qin/config')return {agent_config:cfg}
+  if(p==='/agent/sessions/dm-qin/messages')return {messages:[{id:'u1',role:'user',content:'再算一组 128 个切片的结果吧。',timestamp:Date.now()-90000},{id:'m1',role:'model',timestamp:Date.now(),content:'误差图已经更新。附录里也放 128 个切片的结果吗？',origin:'proactive'}]}
+}
+;(async()=>{
+  const ctx=await launch({tag:'activity',overrideHome:true,fixtures,stubOverride,beforeLaunch:({vault,projectDir})=>{
+    fs.writeFileSync(path.join(vault,'路径积分的离散化.md'),'## 从连续路径到时间切片\n\n固定起点和终点，将时间区间分成 N 个等长的小段。')
+    cfg.cwd=fixtures.agents[0].libraryDir=projectDir
+  }})
+  const {win,app}=ctx
+  win.setDefaultTimeout(6000)
+  const errors=[]
+  win.on('pageerror',e=>errors.push(e.message))
+  const shot=async name=>{await win.mouse.move(950,16);await sleep(420);await win.screenshot({path:path.join(dir,name+'.png')})}
+  const click=selector=>win.locator(selector).first().click()
+  try{
+    await boot(app,win,{space:'amadeus',width:1512,height:950})
+    await win.evaluate(()=>localStorage.setItem('forsion_ui_zoom','1.1'))
+    await win.reload()
+    await win.locator('.t2s-srow:visible',{hasText:'路径积分的离散化'}).first().click()
+    await sleep(1300)
+    await click('[data-activity]')
+    await win.waitForSelector('.act-pop .act-item')
+    await shot('quick')
+    assert.equal(reads,0)
+    assert.equal(await win.locator('.rb [data-space-id="inbox"]').count(),0)
+    const draft='放进附录，正文保留 64 个切片的图。'
+    const composer=win.locator('.act-chat .t2c-card textarea:visible').first()
+    const answer=name=>win.locator('.act-pop .act-session',{hasText:name}).locator('.act-answer').click()
+    await answer(session.title)
+    await win.locator('.act-chat .t2-stream',{hasText:'误差图已经更新'}).waitFor()
+    await composer.fill('/reviewdraft appendix')
+    await click('.act-chat .t2c-send:enabled')
+    for(let i=0;i<50 && !expansions;i++)await sleep(100)
+    assert.equal(expansions,1)
+    await sleep(300)
+    assert.equal(await composer.inputValue(),'/reviewdraft appendix')
+    await composer.fill(draft)
+    await shot('mini')
+    assert.equal(await win.locator('.act-chat .t2c-refrow').count(),0)
+    await click('.act-chat > header button:first-child')
+    await answer('Muse')
+    await composer.waitFor()
+    assert.equal(await composer.inputValue(),'')
+    await win.keyboard.press('Escape')
+    await answer(session.title)
+    assert.equal(await composer.inputValue(),draft)
+    await click('.act-chat > header button:last-child')
+    await win.waitForSelector('.lcl-preview .act-chat .t2c-card')
+    await shot('preview')
+    assert.equal(await composer.inputValue(),draft)
+    assert.equal(reads,0)
+    assert.equal(await win.locator('.lcl-preview [data-mode=split]').count(),1)
+    await win.locator('.lcl-preview .act-item',{hasText:letter.title}).click()
+    await win.waitForSelector('.lcl-preview .ibx-reader-title')
+    await win.locator('.lcl-preview .act-session',{hasText:session.title}).locator('button').click()
+    assert.equal(await composer.inputValue(),draft)
+    await click('.lcl-preview [data-mode=newTab]')
+    await win.waitForSelector('.act-side .act-item')
+    await shot('tab')
+    assert.equal(reads,1)
+    await win.locator('.wb-tab:visible',{hasText:'路径积分的离散化'}).first().click()
+    await win.waitForSelector('.t2s-srow:visible')
+    assert.equal(await win.locator('.act-side:visible').count(),0)
+    await win.locator('.wb-tab:visible',{hasText:'动态'}).first().click()
+    await win.waitForSelector('.act-side')
+    assert.equal(await composer.inputValue(),draft)
+    const send='.act-chat .t2c-send:visible:enabled'
+    await win.waitForSelector(send)
+    await shot('reply')
+    rejectNext=true
+    await win.locator(send).evaluate(button=>{button.click();button.click()})
+    for(let i=0;i<50 && rejectNext;i++)await sleep(100)
+    assert.equal(rejectNext,false)
+    await sleep(900)
+    assert.equal(attempts,1)
+    assert.equal(await composer.inputValue(),draft)
+    assert.equal(ctx.stub.seen.runs.length,0)
+    await click(send)
+    await sleep(900)
+    assert.equal(ctx.stub.seen.runs.length,1)
+    assert.equal(ctx.stub.seen.runs[0].sessionId,session.id)
+    assert.equal(reads,1)
+    assert.equal(ctx.stub.seen.runs[0].message,draft)
+    assert.equal(await composer.inputValue(),'')
+    await shot('sent')
+    assert.deepEqual(errors,[])
+    console.log('PASS: preview, dock, restore, read once, targeted reply')
+  }catch(e){await shot('failure'); console.error(errors);throw e}
+  finally{await ctx.close()}
+})().catch(e=>{console.error(e);process.exitCode=1})

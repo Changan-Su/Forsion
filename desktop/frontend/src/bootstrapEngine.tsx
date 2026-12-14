@@ -1,3 +1,6 @@
+import { Bell as ActivityIcon } from 'lucide-react'
+import { ActivityButton, ActivityView } from './views/activity/ActivityView'
+import { activityEnabled, openActivity, useActivity } from './views/activity/activity'
 import { navigationParams, navigationSig } from '@lcl/engine/navigationTarget'
 import { openMiniWindow } from './mini/openMiniWindow'
 import { registerAmadeusViews } from './features/amadeus'
@@ -421,6 +424,12 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
   addRibbonIcon({ id: 'rb-settings', side: 'bottom', icon: Settings, tooltip: () => app().tr('settings.title'), onClick: () => app().openSettings() })
   moveModeLastOnce() // 老存档里明暗还在旧默认位(紧跟商店)→ 挪到最后,只一次(11-02 那版默认;下一行再接着换成 11-07 的)
   reorderCommandsOnce() // 老存档还是 11-02 默认(反馈在商店上、明暗最后)→ 换成 11-07 默认,只一次
+  if (!delegatedAdmin && activityEnabled()) {
+    registerView({ type: 'activity', kind: 'page', displayName: () => translate('activity.title'), icon: ActivityIcon,
+      factory: p => <ActivityView {...p}/>, copyParams: () => ({ letter: useActivity.getState().recipient || useActivity.getState().discussion ? null : useActivity.getState().mail }) })
+    addRibbonIcon({ id: 'rb-activity', side: 'bottom', pinned: true, component: ActivityButton })
+    addCommand({ id: 'activity', icon: ActivityIcon, title: () => translate('activity.title'), keywords: 'inbox 收件箱', run: () => { void openActivity() } })
+  }
   if (window.tangu?.restartForUpdate) addRibbonIcon({ id: 'rb-restart-update', side: 'bottom', pinned: true, component: RestartUpdateButton })
   // 账号卡随 Forsion Extend 出现:登录 / 登出 / 切号 / 状态那五个通道都住在 Extend(authStatus 是它们的桥键);
   // 没装 Extend(验签失败 / 缺包)连卡都不画,引擎重启入口仍在设置 → 连接。Unit 网页投射装了账号提供方时照旧(tangu.account)。

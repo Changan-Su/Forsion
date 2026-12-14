@@ -667,7 +667,7 @@ export function createStore(home) {
     await replace(a.root, 'state.json', JSON.stringify(s), undefined, guard);
     version = randomUUID();
   }
-  async function action(a, input, guard) {
+  async function action(a, input, guard, delivered) {
     const s = await readState(a.root);
     const { field, value, target } = input;
     const reaction = ['liked', 'following'].includes(field) && s[field].includes(target) !== value;
@@ -716,6 +716,9 @@ export function createStore(home) {
       s[field] = s[field].filter((x) => x !== target);
       if (value) s[field].unshift(target);
       s.history = s.history.slice(0, 500);
+      // Only the authenticated agent's own thread read supplies delivered IDs.
+      // A human inspecting its feed cannot send this argument over HTTP.
+      if (delivered?.length) s.seen = [...new Set([...delivered, ...(s.seen || [])])].slice(0, 2000);
     }
     if (reaction) {
       const events = (s.reactions || []).filter((e) => e.target !== target || e.kind !== field);
@@ -1253,6 +1256,41 @@ export function createStore(home) {
   async function request(input) {
     check(input.attachments === undefined, 'media');
     if (input.op === 'version') return { version };
+    // Read-only projection of existing local identities. No drafts, preferences,
+    // browsing history or filesystem paths cross the Activity boundary.
+    if (input.op === 'activity') {
+      // Registry removal and restore do not change the plugin generation.
+      // Recheck the identities without rescanning any post bodies on a hit.
+      if (cache) {
+        const agents = await dir(home, ['agents']);
+        const names = agents ? (await fs.readdir(agents, { withFileTypes: true }))
+          .filter((e) => e.isDirectory() && slug(e.name)).map((e) => 'agent:' + e.name) : [];
+        const current = [];
+        for (const key of [human, ...names]) {
+          try {
+            const { uid } = await actor(key, false);
+            if (uid) current.push([key, uid]);
+          } catch {
+            invalidate();
+            break;
+          }
+        }
+        if (cache && (cache.issues.length || JSON.stringify(current) !==
+            JSON.stringify(cache.people.map(({ key, uid }) => [key, uid])))) invalidate();
+      }
+      if (cache && input.version === version) return { version };
+      const cat = await catalogue();
+      const recipients = [];
+      for (const { key, uid, root } of cat.people) {
+        try {
+          const events = inbox(cat, uid, await readState(root));
+          recipients.push({ key, uid, events });
+        } catch {
+          recipients.push({ key, uid, events: null });
+        }
+      }
+      return { version, recipients, incomplete: cat.issues.length > 0 };
+    }
     if (input.op === 'list') {
       if (input.refresh) invalidate();
       return list(await actor(input.viewer || human, false));
@@ -1395,15 +1433,23 @@ export function createStore(home) {
     if (op === 'read') {
       const p = await find(target);
       check(p.kind === 'post');
-      await action(a, { field: 'history', target, value: true });
-      return {
+      const replies = cat.replies.filter((x) => x.root === target).slice(-30);
+      const result = {
         author: p.author,
         body: p.body.slice(0, 6000),
-        replies: cat.replies
-          .filter((x) => x.root === target)
-          .slice(-30)
-          .map((x) => ({ id: x.id, author: x.author, body: x.body.slice(0, 500) })),
+        replies: replies.map((x) => ({ id: x.id, author: x.author, body: x.body.slice(0, 500) })),
       };
+      // outputPersist.toolOutputTokenBudget has a 512-token floor. Plugin
+      // contexts do not guarantee a window size. Keep receipts unread whenever
+      // even one supported engine could omit the middle of this JSON result.
+      const wire = JSON.stringify(result);
+      const ascii = wire.replace(/[^\x00-\x7f]/g, '').length;
+      const fits = Math.ceil(ascii / 4) + (wire.length - ascii) <= 512;
+      const delivered = fits ? replies
+        .filter((r) => r.body.length <= 500 && r.author !== a.uid && cat.all.get(r.parent)?.author === a.uid)
+        .map((r) => r.id) : [];
+      await action(a, { field: 'history', target, value: true }, undefined, delivered);
+      return result;
     }
     if (['post', 'reply', 'draft'].includes(op)) {
       if (context.muse || superPost) {

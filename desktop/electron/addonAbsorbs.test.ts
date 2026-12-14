@@ -167,7 +167,8 @@ describe('与换目录串行(C5 复核 P1-3)', () => {
       const r = await checkAddonAbsorbed(root, 'flashcards', 'review-boost', { lock, waitMs: 40 })
       expect({ busy, verdict: r.verdict }).toEqual({ busy, verdict: { kind: 'unknown', reason: 'folder busy' } })
       open(); await held
-      expect((await checkAddonAbsorbed(root, 'flashcards', 'review-boost', { lock, waitMs: 40 })).verdict.kind).toBe('different')
+      // The short budget above forces the held-lock path. After release this assertion also reads and hashes files.
+      expect((await checkAddonAbsorbed(root, 'flashcards', 'review-boost', { lock })).verdict.kind).toBe('different')
     }
   })
 })

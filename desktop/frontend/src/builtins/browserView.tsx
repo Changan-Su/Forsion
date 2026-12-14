@@ -157,7 +157,7 @@ export const BrowserView: React.FC<ViewProps> = ({ leaf, params }) => {
       try { void control.attach(controlId, el.getWebContentsId()).catch(() => {}) } catch { /* guest not mounted */ }
     }
     const off = control.onChange(event => {
-      if (event.id === controlId && event.phase !== 'open') {
+      if (event.id === controlId && (event.phase === 'handoff' || event.phase === 'resume')) {
         setResumeError(false)
         handoffActive.current = event.phase === 'handoff'
         setTitle(el.getTitle() || shortTitle(el.getURL()))

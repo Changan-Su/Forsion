@@ -29,11 +29,11 @@ import { connectorsSupported } from '../services/connectorService'
 import {
   listModels, listTools, mcpLogin, mcpLogout, setModelContextWindow,
   syncNow as backendSyncNow, getSyncStatus as backendGetSyncStatus,
-  listPlugins, listAgents, type PluginInfo, type SyncStatusResult,
+  listPlugins, listAgents, type PluginInfo, type SyncRunResult, type SyncStatusResult,
   getLocalWebSearch, type LocalWebSearchRedacted,
 } from '../services/backendService'
 import { ChannelsTab } from './ChannelsTab'
-import { unreadableSlots, unreadableText } from '../sync/legacyUnreadable'
+import { unreadableSlots } from '../sync/legacyUnreadable'
 import { DecisionGateField, disableDecisionGate } from './DecisionGateField'
 import { buildSessionLogPayload, sessionLogFilename } from '../services/sessionLog'
 import type {
@@ -46,6 +46,7 @@ import { HeldSyncNotice } from './CloudSyncDialog'
 import { getVisualsPref, setVisualsPref, VISUALS_VALUES, type VisualsPref } from '../visualsPref'
 import { CloudRouteSettings } from './CloudRouteSettings'
 import { registerMessages, useI18n } from '../i18n'
+import { syncRunFeedback } from '../services/syncRunFeedback'
 import { formatDateTime } from '../format/time'
 import { LocaleToggle } from './LocaleToggle'
 import { BrandLogo } from './BrandLogo'
@@ -63,8 +64,8 @@ import { openWhatsNew } from './WhatsNewDialog'
 import { DefaultModelsPage } from './DefaultModelsPage'
 import { VoiceSettingsPage } from './VoiceSettingsPage'
 import { catalogByKind, type CatalogItem, type ModelKind } from './modelKinds'
-import { AddConnectionDialog, AddModelsDialog, SourceChips, type ConnectionDraft } from './ModelSources'
-import { bareModelId, canDropLlm, changeModelKind, LIST_KINDS, listKindOf, modelsIn, mutateProvider, removeModel, setTextOnly } from './providerModels'
+import { AddConnectionDialog, AddModelsDialog, ModelUndoNotice, SourceChips, type ConnectionDraft } from './ModelSources'
+import { type ModelAddition, bareModelId, canDropLlm, changeModelKind, LIST_KINDS, listKindOf, modelsIn, mutateProvider, removeModel, setTextOnly } from './providerModels'
 import { realtimeCandidates } from './RealtimeVoiceSettings'
 import { AgentSettingsOverview } from './AgentSettingsOverview'
 import { GlobalSkillsLibrary } from './GlobalSkillsLibrary'
@@ -781,6 +782,8 @@ export const SettingsModal: React.FC<{
   const pluginGrantAccount = authSt ? accountKeyOf(authSt) : undefined
   const authRequest = useRef(0)
   const syncRequest = useRef(0)
+  const syncStatusRequest = useRef(0)
+  const savedConfigRequest = useRef(0)
   const [providers, setProviders] = useState<Array<{ id: string; loggedIn: boolean }> | null>(null)
   const [providerBusy, setProviderBusy] = useState<string | null>(null)
   // 直连 provider 配置(~/.tangu/providers.json)
@@ -788,6 +791,8 @@ export const SettingsModal: React.FC<{
   /** 装了 Extend 且登录有效:语音通话的云端模型此时才可选(默认模型页、模型库、语音页三处同一口径)。 */
   const realtimeSignedIn = cloudAccount && !!authSt?.loggedIn && authSt.tokenValid !== false
   /** 模型与服务(11-26 C2):添加连接 / 添加模型两个弹窗,和模型清单「只看某条连接」。 */
+  const [lastAddition, setLastAddition] = useState<ModelAddition>()
+  const [lastProvider, setLastProvider] = useState<string>()
   const [addConnOpen, setAddConnOpen] = useState(false)
   const [addModels, setAddModels] = useState<{ draft?: ConnectionDraft; providerId?: string } | null>(null)
   const [libProvider, setLibProvider] = useState<string | null>(null)
@@ -986,8 +991,14 @@ export const SettingsModal: React.FC<{
 
   // ── Forsion 账号退出 + Brain 记忆同步 ──
   const [syncing, setSyncing] = useState(false)
-  const [syncMsg, setSyncMsg] = useState('')
+  const [syncAttempt, setSyncAttempt] = useState<{ result: SyncRunResult; at: number } | null>(null)
   const [syncSt, setSyncSt] = useState<SyncStatusResult | null>(null)
+  // 提前结束的 POST 不一定更新引擎状态。只有更新一轮的 GET 能取代本次的直接结果。
+  const directAttempt = syncAttempt && syncAttempt.at >= (syncSt?.lastAt ?? 0) ? syncAttempt : null
+  const latestSyncResult = directAttempt?.result ?? syncSt?.lastResult
+  const syncFeedback = latestSyncResult ? syncRunFeedback(latestSyncResult, t) : null
+  const syncTime = directAttempt?.at ?? (syncSt?.lastResult ? syncSt.lastAt : null) ?? stored?.forsionLastSyncedAt
+  const syncMsg = !syncing && (directAttempt || syncFeedback?.kind !== 'success') ? syncFeedback : null
 
   // ── Amadeus 云 vault 同步(桌面专属;window.amadeusSync 缺省时整段隐藏)──
   const [noteSync, setNoteSync] = useState<AmadeusSyncStatus | null>(null)
@@ -1002,37 +1013,35 @@ export const SettingsModal: React.FC<{
   }, [])
 
   const refreshSyncStatus = (): void => {
-    const request = ++syncRequest.current
-    backendGetSyncStatus(homeTarget()).then((value) => {
-      if (request === syncRequest.current) setSyncSt(value)
-    }).catch(() => { if (request === syncRequest.current) setSyncSt(null) })
+    const request = ++syncStatusRequest.current
+    void backendGetSyncStatus(homeTarget()).then((value) => {
+      if (request === syncStatusRequest.current) setSyncSt(value)
+    }).catch(() => {})
   }
 
-  const doSyncNow = async (): Promise<void> => {
+  const doSyncNow = async (knownAccountId?: string | null): Promise<void> => {
     const request = ++syncRequest.current
-    const accountId = stored?.forsionSyncAccountId
     setSyncing(true)
-    setSyncMsg('')
     try {
+      // 手动点击时读主进程现在的账号，避免用设置窗口上一份缓存的配置落盘。
+      const accountId = knownAccountId === undefined
+        ? (await window.tangu?.getConfig())?.forsionSyncAccountId : knownAccountId
+      if (request !== syncRequest.current) return
       const r = await backendSyncNow(homeTarget())
       if (request !== syncRequest.current) return
-      if (r.ok) {
-        // 引擎 #1105:读不懂同步记录的槽这一轮整个跳过、ok 照旧是 true —— 不能只报「已同步」
-        const skipped = unreadableText(unreadableSlots(r), t)
-        setSyncMsg(t('settings.forsion.syncOk', { memory: r.memory, logs: r.logs.length }) + (r.agents ? ` · ${r.agents} agent ↑${r.pushed ?? 0} ↓${r.pulled ?? 0}` : '') + (skipped ? `\n${skipped}` : ''))
-        if (window.tangu?.setConfig) void window.tangu.setConfig({ forsionLastSyncedAt: Date.now(), forsionSyncAccountId: accountId }).then((value) => {
-          if (request === syncRequest.current) setStored(value)
-        })
-      } else {
-        // 失败的那一轮也可能另有跳过的槽:一起说(Codex 评审)
-        const skipped = unreadableText(unreadableSlots(r), t)
-        setSyncMsg(t('settings.forsion.syncFail', { e: r.error || '?' }) + (skipped ? `\n${skipped}` : ''))
+      const at = Date.now()
+      setSyncAttempt({ result: r, at })
+      // 部分跳过仍保留引擎的 ok=true，但不把它记成一次完整同步。
+      if (r.ok && !unreadableSlots(r).length && accountId) {
+        void window.tangu?.setConfig({ forsionLastSyncedAt: at, forsionSyncAccountId: accountId }).catch(() => {})
       }
       refreshSyncStatus()
-    } catch (e: any) {
-      if (request === syncRequest.current) setSyncMsg(t('settings.forsion.syncFail', { e: e?.message || e }))
+    } catch (e) {
+      if (request === syncRequest.current) {
+        setSyncAttempt({ result: { ok: false, memory: 'skipped', logs: [], error: e instanceof Error ? e.message : String(e) }, at: Date.now() })
+      }
     } finally {
-      setSyncing(false)
+      if (request === syncRequest.current) setSyncing(false)
     }
   }
 
@@ -1040,23 +1049,31 @@ export const SettingsModal: React.FC<{
   const [aiImportOpen, setAiImportOpen] = useState(false)
 
   useEffect(() => {
-    if (p.open) {
-      setDraft(p.cfg)
-      setTestResult('')
-      setLogs(null)
-      if (isDesktop) {
-        setCfgLoadError('')
-        void window.tangu!.getConfig().then((s) => {
-          setStored(s)
-          // 自动同步(默认关):开启则打开设置时拉一次;未登录时后端 no-op,不报错。
-          if (s.forsionSyncEnabled) void doSyncNow()
-        }).catch((e: any) => setCfgLoadError(String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')))
-        void window.tangu!.backendStatus!().then(setBackendSt)
-        refreshAuth()
-        refreshCustomProviders()
-        refreshSyncStatus()
-      }
+    if (!p.open) {
+      setSyncSt(null)
+      setSyncAttempt(null)
+      setSyncing(false)
+      return
     }
+    setDraft(p.cfg)
+    setTestResult('')
+    setLogs(null)
+    if (!isDesktop) return
+    setCfgLoadError('')
+    refreshSyncStatus()
+    const configRequest = ++savedConfigRequest.current
+    const syncBeforeConfig = syncRequest.current
+    void window.tangu!.getConfig().then((s) => {
+      if (configRequest !== savedConfigRequest.current) return
+      setStored(s)
+      // 自动同步(默认关):开启则打开设置时拉一次;未登录时后端 no-op,不报错。
+      if (s.forsionSyncEnabled && !syncing && syncBeforeConfig === syncRequest.current) void doSyncNow(s.forsionSyncAccountId)
+    }).catch((e: any) => {
+      if (configRequest === savedConfigRequest.current) setCfgLoadError(String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''))
+    })
+    void window.tangu!.backendStatus!().then(setBackendSt)
+    refreshAuth()
+    refreshCustomProviders()
   }, [p.open, p.cfg, isDesktop])
 
   useEffect(() => {
@@ -1065,23 +1082,27 @@ export const SettingsModal: React.FC<{
     const off3 = window.tangu!.onAuthChanged?.(() => {
       ++authRequest.current
       ++syncRequest.current
+      ++syncStatusRequest.current
       setAuthSt(null)
+      setStored(null)
       setSyncSt(null)
-      setSyncMsg('')
+      setSyncAttempt(null)
       setSyncing(false)
       refreshAuth()
-      const request = authRequest.current
+      const configRequest = ++savedConfigRequest.current
       void window.tangu!.getConfig().then((value) => {
         // 登录 / 登出时引擎已带新凭据重启完(主进程重启完才广播):模型目录跟着重拉 —— 云端的通话模型、
         // 云端模型列表都随账号变,不拉的话「语音通话」这节还停在登录前的说法,和输入框的通话键对不上。
         // 不受下面那道序号闸管:登录态一变 p.cfg 跟着变,上面的 effect 会再调 refreshAuth 把序号顶掉。
         void loadModels(value)
-        if (request === authRequest.current) setStored(value)
+        if (configRequest === savedConfigRequest.current) setStored(value)
       }).catch(() => {})
     })
     return () => {
       ++authRequest.current
       ++syncRequest.current
+      ++syncStatusRequest.current
+      ++savedConfigRequest.current
       off1?.()
       off3?.()
     }
@@ -2443,10 +2464,9 @@ export const SettingsModal: React.FC<{
                             ) : undefined}
                           />
                           <SettingsRow
-                            label={t('settings.forsion.lastSynced', {
-                              time: stored.forsionLastSyncedAt
-                                ? formatDateTime(stored.forsionLastSyncedAt)
-                                : (syncSt?.lastAt ? formatDateTime(syncSt.lastAt) : t('settings.forsion.never')),
+                            label={t(syncTime && syncFeedback && syncFeedback.kind !== 'success'
+                              ? 'settings.forsion.lastSyncAttempt' : 'settings.forsion.lastSynced', {
+                              time: syncTime ? formatDateTime(syncTime) : t('settings.forsion.never'),
                             })}
                             control={(
                               /* 没登录点了必失败;整页主按钮只留「登录 Forsion」一个(W-02) */
@@ -2455,11 +2475,11 @@ export const SettingsModal: React.FC<{
                               </button>
                             )}
                           />
-                          {syncMsg ? (
-                            <div className="settings-row-notes">{syncMsg.split('\n').map((line, i) => <div key={i} className={i ? 'hint is-warning' : 'hint'} data-sync-unreadable={i ? '' : undefined}>{line}</div>)}</div>
-                          ) : unreadableSlots(syncSt?.lastResult).length > 0 && (
-                            /* 上一轮(可能是后台自动那一轮)有跳过的槽:照实说,别让「上次同步」读起来像全都同步了 */
-                            <div className="settings-row-notes"><div className="hint is-warning" data-sync-unreadable="">{unreadableText(unreadableSlots(syncSt?.lastResult), t)}</div></div>
+                          {syncMsg && (
+                            <div className="settings-row-notes" role="status" data-agent-sync-result={syncMsg.kind}>
+                              <div className={syncMsg.kind === 'partial' ? 'hint is-warning' : 'hint'}>{syncMsg.text}</div>
+                              {syncMsg.detail && <div className="hint is-warning" data-sync-unreadable="">{syncMsg.detail}</div>}
+                            </div>
                           )}
                         </div>
                       </SettingsPanel>
@@ -2592,12 +2612,14 @@ export const SettingsModal: React.FC<{
                       defaultChatId={draft.modelId || models?.defaultModelId || undefined}
                       rowActions={rowActions}
                       providerFilter={libProvider} onProviderFilter={setLibProvider}
-                      onAddModels={isDesktop ? () => setAddModels({}) : undefined}
+                      additionNotice={lastAddition && !addModels && isDesktop ? <ModelUndoNotice change={lastAddition}
+                        onSaved={providersChanged} onDismiss={() => setLastAddition(undefined)} /> : undefined}
+                      onAddConnection={isDesktop ? () => setAddConnOpen(true) : undefined}
+                      onAddModels={isDesktop ? () => customProviders.length ? setAddModels({}) : setAddConnOpen(true) : undefined}
                       sources={isDesktop ? <SourceChips target={homeTarget()} providers={customProviders} onProviders={providersChanged}
                         cloud={cloudAccount ? { signedIn: !!authSt?.loggedIn, count: cloudCount } : null} onManageCloud={() => goTab('forsion')}
                         subs={providers || []} subBusy={providerBusy} onSubLogin={(id) => void doProviderLogin(id)}
-                        onAddConnection={() => setAddConnOpen(true)}
-                        onShowModels={(id) => { setLibKind('llm'); setLibProvider(id) }} /> : undefined}
+                        onShowModels={(id) => { setLibKind('llm'); setLibProvider(id); setLastProvider(id) }} /> : undefined}
                       webSearch={isDesktop && wsRed ? <WebSearchSettings target={homeTarget()} cfg={wsRed} setCfg={setWsRed} /> : undefined}
                       footer={isDesktop ? <>
                         {libMsg && <div className="hint model-catalog-error" role="alert">{libMsg}</div>}
@@ -2617,10 +2639,10 @@ export const SettingsModal: React.FC<{
                         useApp.setState((s) => ({ modelsResp: next, ctxInfoBySession: Object.fromEntries(Object.entries(s.ctxInfoBySession).filter(([, v]) => v.modelId !== modelId)) }))
                       } : undefined} />
                     {addConnOpen && <AddConnectionDialog target={homeTarget()} providers={customProviders} onClose={() => setAddConnOpen(false)}
+                      onSaved={(list, id) => { providersChanged(list); setLastProvider(id); setAddConnOpen(false) }}
                       onNext={(d) => { setAddConnOpen(false); setAddModels({ draft: d }) }} />}
-                    {addModels && <AddModelsDialog target={homeTarget()} providers={customProviders} draft={addModels.draft} initialProviderId={addModels.providerId ?? libProvider}
-                      onClose={() => setAddModels(null)} onSaved={providersChanged}
-                      onAddConnection={() => { setAddModels(null); setAddConnOpen(true) }} />}
+                    {addModels && <AddModelsDialog onAddition={setLastAddition} target={homeTarget()} providers={customProviders} draft={addModels.draft} initialProviderId={addModels.providerId ?? lastProvider ?? libProvider}
+                      onClose={() => setAddModels(null)} onSaved={(list, id) => { providersChanged(list); setLastProvider(id) }} />}
                   </>
                 })()}
 

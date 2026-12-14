@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { skillsShHits, skillsShRef } from '../../tangu-agent/src/contracts/skillsSh'
 import type { WindowDropPoint, WindowView } from '../shared/windowDrop'
 import { applyMcpSnapshot, mergeMcpImport, parseMcpInput } from '../shared/mcpConfig'
@@ -59,7 +60,7 @@ import { normalizeUiAppearance, normalizeUiSync, UI_APPEARANCE_CHANNEL, UI_LOCAL
  * agent 调用由 renderer 直连 HTTP/SSE(localhost),不经主进程代理。
  */
 import { app, BaseWindow, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, net, powerMonitor, powerSaveBlocker, screen, globalShortcut, session, shell, nativeImage, Notification, systemPreferences, webContents } from 'electron'
-import { basename, dirname, isAbsolute, join, relative } from 'path'
+import { basename, dirname, isAbsolute, join, relative, toNamespacedPath } from 'path'
 import { pathToFileURL } from 'url'
 import { readFile, writeFile, mkdir, readdir, stat, lstat, rename, cp, rm } from 'fs/promises'
 import { writeHostTextFile } from './hostTextWrite'
@@ -218,6 +219,8 @@ setDevMode(!app.isPackaged) // dev 数据目录 ~/.forsion-dev,与正式版隔�
 /** 本进程是插件沙箱(用户那份 Forsion 按需另起的,见 pluginSandbox.ts)。沙箱不碰整机共享的东西:协议注册、托盘、全局快捷键、
  *  CLI、MCP 固定端口、更新检查、自动 Mini;关窗即退出。数据目录由父进程经 --user-data-dir / TANGU_HOME / FORSION_WORKSPACE_DIR 指进去。 */
 const SANDBOX = sandboxSelf()
+// Windows 的 Chromium 可能忽略过长的 --user-data-dir。显式使用已准备的沙箱目录，扩展路径也让单实例锁能创建锁文件。
+if (process.platform === 'win32' && SANDBOX?.root) app.setPath('userData', toNamespacedPath(join(SANDBOX.root, 'userdata')))
 
 // ── 本机多 Unit(localUnits.ts):`--forsion-unit=<id>` 必须在决定 userData / home 之前读 ─────────────────────────
 // 名册在**默认那台**的 userData 下:先记下它(此刻还没改 userData;开发版同下面那行挂 -dev),再按名册 + 标记文件核对 id 与通道。
@@ -469,25 +472,31 @@ interface DirectProviderConfig {
 
 async function readProvidersFile(): Promise<DirectProviderConfig[]> {
   const sec = (await readHomeConfig()).providers
-  if (sec !== undefined) return Array.isArray(sec) ? sec : []
-  return readLegacyProviders()
+  if (sec === undefined) return readLegacyProviders()
+  if (!Array.isArray(sec)) throw new Error('invalid-providers')
+  return sec
 }
-/** providers 段缺失时回落的 legacy providers.json(引擎首启迁移进 config.json 后就改名 .bak 了)。 */
-async function readLegacyProviders(): Promise<DirectProviderConfig[]> {
+/** Only an absent legacy file means no providers. Never shadow an unreadable list. */
+function readLegacyProviders(): DirectProviderConfig[] {
+  let raw: string
   try {
-    const parsed = JSON.parse(await readFile(join(tanguDataDir(), 'providers.json'), 'utf8')) // legacy 文件在引擎域
-    return Array.isArray(parsed) ? parsed : Array.isArray(parsed?.providers) ? parsed.providers : []
-  } catch {
-    return []
+    raw = readFileSync(join(tanguDataDir(), 'providers.json'), 'utf8')
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw new Error('unreadable-providers')
   }
+  let parsed
+  try { parsed = JSON.parse(raw) } catch { throw new Error('invalid-providers') }
+  const list = Array.isArray(parsed) ? parsed : parsed?.providers
+  if (!Array.isArray(list)) throw new Error('invalid-providers')
+  return list
 }
-
-/** 读改写 providers 段:锁内拿写入那一刻的列表算新列表,返回写入后的列表。legacy 回落文件只读、没有并发写者,锁外先读好。 */
+/** Resolve the fallback only when the locked configuration has no provider section. */
 async function updateProvidersFile(fn: (list: DirectProviderConfig[]) => DirectProviderConfig[]): Promise<DirectProviderConfig[]> {
-  const legacy = await readLegacyProviders()
   let next: DirectProviderConfig[] = []
   await saveHomeSection('providers', (sec: unknown) => { // 唯一真源:落 config.json providers 段(0600)
-    next = fn(sec === undefined ? legacy : Array.isArray(sec) ? sec : [])
+    if (sec !== undefined && !Array.isArray(sec)) throw new Error('invalid-providers')
+    next = fn(sec === undefined ? readLegacyProviders() : sec)
     return next
   })
   return next
@@ -3084,7 +3093,7 @@ const pipAgentRelay = createPipAgentRelay({
 })
 const computerUsePip = createComputerUsePip({
   primaryWorkArea: () => screen.getPrimaryDisplay().workArea,
-  create: (bounds, onClosed) => {
+  create: (bounds, onClosed, runId) => {
     // focus 'keep':出现、更新都不抢焦点(mac = panel 型窗 + focusable:false + showInactive;点它照样会激活 Forsion,见 desktopFloat.ts)
     const win = createDesktopFloat({
       anchor: 'top-end', role: 'panel', focus: 'keep', pin: true, movable: true,
@@ -3106,7 +3115,7 @@ const computerUsePip = createComputerUsePip({
       if (isMainFrame && !isInPlace && pipWindow === win) pipAgentRelay.clear()
     })
     win.webContents.on('render-process-gone', () => { if (pipWindow === win) pipAgentRelay.clear() })
-    loadRendererWith(win, { window: 'pip' })
+    loadRendererWith(win, { window: 'pip', ...(runId ? { operationRun: runId } : {}) })
     return win
   },
   onGone: () => pipAgentRelay.clear(),
@@ -5330,10 +5339,17 @@ app.whenReady().then(async () => {
 
   // ── 直连 provider 管理(写 ~/.tangu/providers.json;managed 模式保存后重启后端加载)──
   ipcMain.handle('providers:list', () => readProvidersFile())
-  ipcMain.handle('providers:save', async (_e, provider: DirectProviderConfig) => {
+  ipcMain.handle('providers:save', async (_e, provider: DirectProviderConfig, expected?: DirectProviderConfig | null) => {
     if (!provider?.providerId || !provider?.baseUrl) throw new Error('providerId 与 baseUrl 必填')
     const list = await updateProvidersFile((cur) => {
       const i = cur.findIndex((p) => p.providerId === provider.providerId)
+      // A snapshot guards edits, null is create-only. Legacy callers omit the precondition.
+      if (expected !== undefined && (
+        !isDeepStrictEqual(i < 0 ? null : cur[i], expected) ||
+        cur.some((p, index) => index !== i && p.providerId === provider.providerId)
+      )) {
+        throw new Error(expected === null ? 'provider-exists' : 'provider-stale')
+      }
       if (i >= 0) cur[i] = provider
       else cur.push(provider)
       return cur
@@ -6646,7 +6662,11 @@ app.whenReady().then(async () => {
   })
   ipcMain.on('window:closeSelf', (e) => BrowserWindow.fromWebContents(e.sender)?.close())
   // Computer Use 悬浮小画面(宿主私有桥;插件作者手册里没有它):只响应 open(),插件不在 → false、不上屏
-  ipcMain.handle('computerUsePip:open', (e) => (isTrustedSender(e) && !computerUsePip.owns(e.sender.id) ? computerUsePip.open() : false))
+  ipcMain.handle('computerUsePip:open', (e, run?: unknown) => {
+    if (!isTrustedSender(e) || computerUsePip.owns(e.sender.id)) return false
+    if (run !== undefined && (typeof run !== 'string' || !run || run.length > 128)) return false
+    return computerUsePip.open(run)
+  })
   ipcMain.handle('computerUsePip:close', (e) => { if (isTrustedSender(e)) computerUsePip.close() })
   ipcMain.handle('computerUsePip:isOpen', (e) => isTrustedSender(e) && computerUsePip.isOpen())
   ipcMain.on('computerUsePip:ready', (e, ok: unknown, height: unknown) => { if (isTrustedSender(e)) computerUsePip.ready(e.sender.id, ok === true, height) })

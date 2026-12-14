@@ -20,6 +20,8 @@ export const tanguProbeAvailable = (): boolean => PRODUCT.nativeFeatures === und
  * a cloud-only Unit still has no inbox transport. */
 const tanguLocalFace = (space: 'inbox' | 'muse'): boolean => nativeFeatureEnabled(PRODUCT, 'tangu', PRODUCT.spaces.includes(space))
 export const inboxAvailable = (): boolean => tanguLocalFace('inbox') && (!!window.tangu?.backendStatus || usesClientInbox())
+export const desktopActivityAvailable = (): boolean => typeof window !== 'undefined' && !!window.tangu?.backendStatus
+  && !window.tangu.mobile && !window.tangu.unitPage && window.navigator.userAgent.includes('Electron/') && inboxAvailable()
 export const museAvailable = (): boolean => tanguLocalFace('muse') && !!window.tangu?.backendStatus
 
 /** 本机多 Unit(shared/localUnits.ts):同一份安装在这台电脑上另跑的文件夹 Unit。只有桌面主窗、有本机引擎、不是插件沙箱时
