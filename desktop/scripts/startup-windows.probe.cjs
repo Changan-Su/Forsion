@@ -13,6 +13,90 @@ const ROOT = path.resolve(__dirname, '..')
 const OUT = path.join(ROOT, 'outputs/windows-startup')
 const SYSTEM_SCALE = process.env.STARTUP_SYSTEM_SCALE ? Number(process.env.STARTUP_SYSTEM_SCALE) : null
 
+// Runs in the renderer so DOM mutation ordering, rather than Playwright polling, determines readiness.
+function releaseAndObserveStartup({ timeoutMs = 15000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const splash = document.querySelector('#tangu-splash')
+    if (!splash || splash.classList.contains('out')) return reject(new Error('Splash exited before application release'))
+    const root = document.querySelector('#root'), started = performance.now()
+    let mounted = !!root?.firstChild, imported = false
+    const finish = (error) => {
+      clearTimeout(deadline)
+      observer.disconnect()
+      if (error) reject(error)
+      else resolve()
+    }
+    const inspect = () => {
+      if (performance.now() - started >= timeoutMs) return finish(new Error('Application import, mount and splash exit exceeded startup deadline'))
+      mounted ||= !!document.querySelector('#root')?.firstChild
+      if (!mounted && (!splash.isConnected || splash.classList.contains('out'))) {
+        finish(new Error('Splash exited before application mount'))
+      } else if (mounted && imported && !splash.isConnected) finish()
+    }
+    const observer = new MutationObserver((records) => {
+      for (let i = 0; i < records.length; i++) {
+        const record = records[i]
+        if (record.type === 'childList' && record.target === root && record.addedNodes.length) mounted = true
+        // Recover each class mutation's value, including multiple changes within one task.
+        const nextClass = records.slice(i + 1).find(r => r.target === splash && r.attributeName === 'class')
+        const classes = nextClass ? nextClass.oldValue : splash.getAttribute('class')
+        const exiting = record.target === splash && record.attributeName === 'class' && /(?:^|\s)out(?:\s|$)/.test(classes || '')
+        const removed = record.type === 'childList' && [...record.removedNodes].some(node => node === splash || node.contains(splash))
+        if (!mounted && (exiting || removed)) return finish(new Error('Splash exited before application mount'))
+      }
+      inspect()
+    })
+    const deadline = setTimeout(() => finish(new Error('Application import, mount and splash exit exceeded startup deadline')), timeoutMs)
+    observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'], attributeOldValue: true })
+    inspect()
+    Promise.resolve().then(() => window.__startupProbeLoadEntry()).then(() => { imported = true; inspect() }, finish)
+  })
+}
+
+// Fast DOM-level negative controls; no Electron build or Windows host required.
+async function selftest() {
+  const { chromium } = require('playwright-core')
+  const { findChromium } = require('./lib/find-chromium.cjs')
+  const browser = await chromium.launch({ executablePath: findChromium(), headless: true })
+  try {
+    const page = await browser.newPage()
+    const run = async (scenario) => {
+      await page.setContent('<div id="root"></div><div id="tangu-splash"></div>')
+      await page.evaluate((scenario) => {
+        window.__startupProbeLoadEntry = () => {
+          const root = document.querySelector('#root'), splash = document.querySelector('#tangu-splash')
+          if (scenario === 'late-mount') {
+            setTimeout(() => { root.textContent = 'App' }, 300)
+            return Promise.resolve()
+          }
+          if (scenario === 'same-task-early-exit') {
+            splash.classList.add('out')
+            root.textContent = 'App'
+            splash.remove()
+            return Promise.resolve()
+          }
+          if (scenario === 'early-exit') {
+            splash.classList.add('out')
+            setTimeout(() => { root.textContent = 'App'; splash.remove() }, 50)
+            return Promise.resolve()
+          }
+          root.textContent = 'App'
+          splash.classList.add('out')
+          splash.remove()
+          return scenario === 'hung-import' ? new Promise(() => {}) : Promise.resolve()
+        }
+      }, scenario)
+      return page.evaluate(releaseAndObserveStartup, { timeoutMs: 150 })
+    }
+    await run('mounted-before-exit')
+    await assert.rejects(run('late-mount'), /exceeded startup deadline/)
+    await assert.rejects(run('early-exit'), /exited before application mount/)
+    await assert.rejects(run('same-task-early-exit'), /exited before application mount/)
+    await assert.rejects(run('hung-import'), /exceeded startup deadline/)
+    console.log('PASS startup release: same-task mount and exit; late mount, early exit and hung import rejected')
+  } finally { await browser.close() }
+}
+
 async function main() {
   assert.equal(process.platform, 'win32', 'This probe requires Windows')
   fs.mkdirSync(OUT, { recursive: true })
@@ -94,11 +178,8 @@ await import(${JSON.stringify(pathToFileURL(path.join(ROOT, 'out/main/main.js'))
     })
     await win.waitForFunction(() => !!document.querySelector('#root')?.firstChild)
   }
-  // Start the exit deadline at release, including entry import and application mount.
-  const releaseAndCheckExit = (win) => Promise.all([
-    win.locator('#tangu-splash').waitFor({ state: 'detached', timeout: 15000 }),
-    releaseEntry(win),
-  ])
+  // One deadline covers import, real mount and exit; observe before releasing the entry.
+  const releaseAndCheckExit = (win) => win.evaluate(releaseAndObserveStartup)
   const captureScene = async (win, label) => {
     // Capture the compositor directly while the initial scene is still mounted and the app is held.
     await win.waitForTimeout(1800)
@@ -191,4 +272,4 @@ await import(${JSON.stringify(pathToFileURL(path.join(ROOT, 'out/main/main.js'))
     console.log(`${checks} checks passed; screenshots: ${OUT}`)
   } finally { if (app) await app.close(); await stub.close() }
 }
-main().catch((error) => { console.error(error); process.exitCode = 1 })
+;(process.argv.includes('--selftest') ? selftest() : main()).catch((error) => { console.error(error); process.exitCode = 1 })
