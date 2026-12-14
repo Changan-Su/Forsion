@@ -356,13 +356,22 @@ it('coalesces saves in an exact vault grant and rejects other notes, stale revis
     const later = Date.now() + 30000;
     const batch = projectEvents(s, names, root, later);
     expect(batch.size).toBe(1);
+    const eligible = projectEvents(s, names, root, later, true);
+    expect(eligible.get('recita')).toBe(eligible.get('aria'));
+    s.minds.aria.retryAfter = later + 1000;
+    expect(choose(s, names, later, eligible)[0].slug).toBe('recita');
+    delete s.minds.aria.retryAfter;
     expect(readProject(root, 'A.md', first.scope, batch.get('aria')!)).toBe('final');
     expect(choose(s, names, later, batch)).toHaveLength(1);
     const entry = record(s, 'aria', [], { text: 'summary' }, later, 'work')!;
     entry.event = batch.get('aria');
     entry.notify = 'pending';
-    expect(projectEvents(s, names, root, later).size).toBe(0);
-    updatePreferences(s, 'recita', { focus: 'Compare revisions' });
+    expect(projectEvents(s, names, root, later, true).size).toBe(0);
+    updatePreferences(s, 'recita', { reviewSkill: 'local:code-review' });
+    const key = projectEvents(s, names, root, later).get('recita')!;
+    expect(readProject(root, 'A.md', first.scope, key, '', 'local:code-review')).toBe('final');
+    expect(() => readProject(root, 'A.md', first.scope, key)).toThrow();
+    updatePreferences(s, 'recita', { focus: 'Compare revisions', reviewSkill: '' });
     expect([...projectEvents(s, names, root, later).keys()]).toEqual(['recita']);
     entry.notify = 'claimed';
     entry.batch = 'receipt';
@@ -375,4 +384,161 @@ it('coalesces saves in an exact vault grant and rejects other notes, stale revis
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+import { validReading, relatedDocuments } from './superReading.js';
+describe('Super Agent opt-in work', () => {
+  const start = 'https://example.org/guides/moon.html';
+  const page = extractObservation(
+    start,
+    'The Moon is an astronomical body. '.repeat(5) +
+      '[facts](facts.md) [bad](../bad.md) [another](https://example.com/guides/more.md) [self](moon.html) [api](logout) [hidden](more.md?user=2) [escape](%2e%2e/evil.md) [bad](https://u@example.org/guides/more.md)',
+    false,
+    false,
+  );
+  it('lets a worker pick one static sibling, never a model-supplied address', () => {
+    const s = setup();
+    updatePreferences(s, 'aria', { reading: start });
+    updatePreferences(s, 'aria', { discover: true, exchange: true, share: true, shareFindings: true });
+    expect(s.profiles.aria.exchange || s.profiles.aria.shareFindings).toBe(false);
+    const g = s.minds.aria.goal!;
+    expect(relatedDocuments(g, page, start)).toEqual(['https://example.org/guides/facts.md']);
+    g.phase = 'reading';
+    expect(completeReading(g, page, { note: 'Test', quote: 'The Moon', related: 0 }, start)).toBe(true);
+    expect(g.phase).toBe('queued');
+    expect(g.sources).toHaveLength(2);
+    expect(relatedDocuments(g, page, start)).toEqual([]);
+    expect(validReading(g, start, true)).toBe(true);
+    expect(validReading(g, start, false)).toBe(false);
+    const tampered = structuredClone(g);
+    tampered.sources[1] = tampered.discovered![0] = 'https://example.org/guides/unknown.html';
+    expect(validReading(tampered, start, true)).toBe(false);
+    const html = extractObservation(
+      start,
+      '<p>' + 'A guide. '.repeat(30) + '</p><a href="facts.md">Read this</a>',
+      true,
+      false,
+    );
+    expect(relatedDocuments(newResearch(start), html, start)).toEqual(['https://example.org/guides/facts.md']);
+    updatePreferences(s, 'aria', { discover: false });
+    expect(g.sources).toEqual([start]);
+    expect(g.phase).toBe('stopped');
+    for (const related of [0, 1, -1, 'https://untrusted.org']) {
+      const g = newResearch(start);
+      g.phase = 'reading';
+      completeReading(g, page, { note: 'Test', quote: 'The Moon', related }, related === 0 ? undefined : start);
+      expect(g.sources).toHaveLength(1);
+    }
+  });
+  it('shares only mutually authorized public evidence after project acceptance', () => {
+    const s = setup();
+    for (const name of ['aria', 'recita']) {
+      updatePreferences(s, name, { reading: start });
+      updatePreferences(s, name, { exchange: true });
+      const g = s.minds[name].goal!;
+      g.phase = 'reading';
+      completeReading(g, page, { note: 'PRIVATE', quote: 'The Moon' });
+    }
+    const room = connect(s, 'aria', ['recita'], 'check sources', 'project', now)!;
+    const view = () => conversation(s, 'recita', ['aria']);
+    expect(JSON.stringify(view())).not.toContain('The Moon');
+    changeRoom(s, 'recita', room.id, 'accept');
+    expect(view().evidence?.length).toBe(2);
+    expect(JSON.stringify(view())).not.toMatch(/PRIVATE|guides/);
+    updatePreferences(s, 'aria', { exchange: false });
+    expect(view().evidence).toBeUndefined();
+  });
+  it('checks updated criteria after pause and restart without discarding completed evidence', () => {
+    const s = setup();
+    updatePreferences(s, 'aria', { reading: start, criterion: 'old' });
+    control(s, 'aria', 'pause');
+    updatePreferences(s, 'aria', { criterion: 'Moon' });
+    const saved = JSON.parse(JSON.stringify(s));
+    expect(saved.minds.aria.goal.phase).toBe('paused');
+    const g = saved.minds.aria.goal;
+    const result = { quote: 'The Moon', note: 'Compare' };
+    for (const satisfied of [false, true]) {
+      saved.minds.aria.last = now;
+      control(saved, 'aria', 'resume');
+      expect(choose(saved, ['aria'], now + 1)[0].lane).toBe('work');
+      g.phase = 'reading';
+      expect(
+        completeReading(
+          g,
+          page,
+          { ...result, satisfied: true, note: satisfied ? 'The Moon' : 'Unrelated' },
+          undefined,
+          saved.profiles.aria.criterion,
+        ),
+      ).toBe(satisfied);
+      expect(g.cursor).toBe(Number(satisfied));
+    }
+    expect(g.acceptedCriterion).toBe('Moon');
+  });
+  it('coalesces a prefix only while in flight and expires shared cooldowns', async () => {
+    const { coolChannel, naturalPlan } = await import('./superAgent.js');
+    const s = setup();
+    s.charges.push({
+      id: 'one',
+      slug: 'aria',
+      lane: 'work',
+      tokens: 800,
+      gross: 800,
+      at: now,
+      group: 'first',
+      pending: true,
+    });
+    expect(naturalPlan(s, 'first', now).occupied).toBe(true);
+    expect(naturalPlan(s, 'other', now).occupied).toBe(false);
+    expect(naturalPlan(s, 'first', now + 1).occupied).toBe(false);
+    Object.assign(s.charges[0], { pending: false, cached: 100 });
+    expect(naturalPlan(s, 'first', now)).toMatchObject({ hits: 1, occupied: false });
+    const end = coolChannel(s, 'first', now);
+    expect(s.cooldowns?.first).toBe(now + 1800000);
+    coolChannel(s, 'other', end);
+    expect(s.cooldowns?.first).toBeUndefined();
+  });
+  it('remembers a two-person project across days only in the same pair and stops on block', () => {
+    const s = setup();
+    const dm = connect(s, 'aria', ['recita'], '', 'direct', now)!;
+    changeRoom(s, 'aria', dm.id, 'follow');
+    expect(conversation(s, 'aria', ['recita']).following).toEqual(['recita']);
+    expect(conversation(s, 'recita', ['aria']).following).toEqual([]);
+    const joint = connect(s, 'aria', ['recita'], 'Moon', 'project', now)!;
+    changeRoom(s, 'recita', joint.id, 'accept');
+    reserve(s, 'recita', 'social', now, 0, 1000000, zero, 500);
+    const post = record(
+      s,
+      'recita',
+      ['aria'],
+      { kind: 'chat', to: ['aria'], roomId: joint.id, text: 'Joint result' },
+      now + 1,
+      'social',
+    );
+    expect(post).toBeTruthy();
+    expect(joint.status).toBe('done');
+    const restored = JSON.parse(JSON.stringify(s));
+    record(
+      restored,
+      'recita',
+      ['aria'],
+      { kind: 'chat', to: ['aria'], roomId: dm.id, text: 'What about yesterday?' },
+      now + 86400000,
+      'social',
+    );
+    expect(conversation(restored, 'aria', ['recita']).shared).toEqual([{ title: 'Moon', at: now }]);
+    expect(JSON.stringify(conversation(restored, 'xyra', ['aria', 'recita']))).not.toContain('Moon');
+    changeRoom(restored, 'aria', dm.id, 'block');
+    expect(conversation(restored, 'aria', ['recita']).peers).toEqual([]);
+  });
+  it('keeps a queued task asleep during provider cooldown', () => {
+    const s = setup();
+    updatePreferences(s, 'aria', { reading: start });
+    const m = s.minds.aria;
+    m.continuation = 'work';
+    m.retryAfter = now + 1800000;
+    expect(choose(s, ['aria'], now)).toEqual([]);
+    expect(choose(s, ['aria'], m.retryAfter)[0].lane).toBe('work');
+    expect(() => updatePreferences(s, 'aria', { reviewSkill: 'local:git-workflow' })).toThrow();
+  });
 });

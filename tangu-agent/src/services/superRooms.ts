@@ -9,6 +9,7 @@ export interface Room {
   members: string[];
   invited: string[];
   muted: string[];
+  following?: string[];
   former: string[];
   created: number;
   status: 'open' | 'waiting' | 'declined' | 'done' | 'closed';
@@ -91,6 +92,13 @@ export function changeRoom(s: State, slug: string, id: string, action: string) {
     return;
   }
   if (!included) throw Error('Not a member');
+  if (action === 'follow' || action === 'unfollow') {
+    if (room.kind !== 'direct' || room.members.length !== 2 || !available(s, room, slug))
+      throw Error('Not a direct contact');
+    room.following = (room.following ?? []).filter((x) => x !== slug);
+    if (action === 'follow') room.following.push(slug);
+    return;
+  }
   if (action === 'mute') room.muted = [...new Set([...room.muted, slug])];
   else if (action === 'unmute') room.muted = room.muted.filter((x) => x !== slug);
   else if (action === 'leave') {
@@ -146,13 +154,44 @@ export function conversation(s: State, slug: string, peers: string[]) {
   const contacts = allowed.filter((x) =>
     rooms.some((r) => r.kind === 'direct' && r.status === 'open' && r.members.includes(x) && last.has(r.id)),
   );
+  // A joint work title can be recalled only by the same two participants.
+  // Never project private messages, quotes or notes into another room.
+  const shared =
+    active?.kind === 'direct' && active.members.length === 2
+      ? rooms
+          .filter(
+            (r) =>
+              r.kind === 'project' &&
+              r.status === 'done' &&
+              !r.muted.length &&
+              !r.former.length &&
+              same(r.members, active.members),
+          )
+          .slice(-3)
+          .map((r) => ({ title: r.title, at: r.created }))
+      : undefined;
+  const following = eligible
+    .filter((r) => r.kind === 'direct' && r.following?.includes(slug))
+    .flatMap((r) => r.members.filter((x) => x !== slug && allowed.includes(x)));
   return {
     slug,
+    shared,
+    following: active ? undefined : following,
     contacts: active ? undefined : contacts,
     peers: active ? replyTo : allowed,
     replyTo,
     roomId: active?.id,
     topic: active?.title,
+    // Only accepted, mutually opted-in collaborators. No journals, plans,
+    // focus, URLs, private annotations or other rooms enter this projection.
+    evidence:
+      active?.kind === 'project' && active.members.every((x) => s.profiles[x]?.exchange)
+        ? active.members.flatMap((x) => {
+            const g = s.minds[x]?.goal;
+            if (g?.phase !== 'done' || g.discovered?.length) return [];
+            return g.notes.slice(-2).map((n) => ({ from: x, title: n.observation.title, quote: n.quote }));
+          })
+        : undefined,
     kind: active?.kind,
     friends: active ? undefined : friends.filter((x) => allowed.includes(x)),
     impressions: replyTo.length === 1 ? s.minds[slug]?.impressions[replyTo[0]] : undefined,

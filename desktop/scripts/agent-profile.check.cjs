@@ -78,7 +78,7 @@ let saved = null, sessionModelSaved = null, avatarWrites = 0, avatarDeletes = 0
 const renamed = [] // POST /rename 收到的目标 slug,按序
 let app
 async function run() {
-  const autonomy = {enabled:false, social:false, share:false, autonomy:'independent',pace:120, cap:0,total:1000000,life:15,socialShare:15, hours:5, focus:'',model:'',entries:[],impressions:{},spent:0}
+  const autonomy = {criterion:'',reviewSkill:'',enabled:false, social:false, share:false, autonomy:'independent',pace:120, cap:0,total:1000000,life:15,socialShare:15, hours:5, focus:'',model:'',entries:[],impressions:{},spent:0}
   const stub = await startStubEngine({ agents, sessions: [main, solo], messages: [{ id: 'main-user', role: 'user', content: 'Plan the research', timestamp: 1 }, { id: 'main-answer', role: 'model', content: 'The team is ready.', timestamp: 2 }], override: async ({ path: p, method, url: u, body }) => {
     const url = new URL(typeof u === 'string' ? u : u.toString(), 'http://stub')
     if (p === '/agent/special/super') return Object.assign(autonomy, method==='POST'?(await body()).patch:{})
@@ -259,7 +259,9 @@ async function run() {
     assert.equal(autonomy.autoShare, true)
     const project=compact.locator('.super-study').filter({has:win.locator('[name="project"]')}).first()
     await project.locator('summary').click()
+    await project.locator('select').selectOption('local:code-review')
     await project.locator('input').fill('demo.md')
+    assert.equal(autonomy.reviewSkill,'local:code-review')
     await project.locator('input').press('Enter')
     await project.locator('button[type="button"]').click()
     await project.locator('button[type="button"]').waitFor({state:'detached'})
@@ -267,7 +269,10 @@ async function run() {
     await project.locator('summary').click()
     const study = compact.locator('.super-study').filter({has:win.locator('textarea')}).first()
     await study.locator('summary').click()
+    await study.locator('.super-field input[type="text"]').fill('documentation')
+    await study.locator('.super-field input[type="text"]').press('Enter')
     await study.locator('textarea').fill('https://example.com/')
+    assert.equal(autonomy.criterion,'documentation')
     await study.locator('button[type="submit"]').click()
     await study.locator('button[type="button"]').first().waitFor({timeout:6000})
     assert.equal(autonomy.reading, 'https://example.com/')

@@ -18,8 +18,12 @@ export const defaults = {
   model: '',
   focus: '',
   project: '',
+  reviewSkill: '',
+  criterion: '',
   reading: '',
   visibleBrowser: false,
+  discover: false,
+  exchange: false,
   shareFindings: false,
   freezeGrowth: false,
   pace: 120,
@@ -55,6 +59,7 @@ export interface Mind {
   growth?: { before: string; after: string; evidence: string[]; at: number; reverted?: boolean }[];
   candidate?: { interest: string; evidence: string };
   skip?: string;
+  retryAfter?: number;
   next: number;
   last: number;
   interest: string;
@@ -73,10 +78,13 @@ interface Charge {
   output?: number;
   model?: string;
   pending?: boolean;
+  group?: string;
+  elapsedMs?: number;
   phase?: string;
 }
 export interface State {
   version: 1;
+  cooldowns?: Record<string, number>;
   rooms?: Room[];
   blocks?: Record<string, string[]>;
   identities?: Record<string, string>;
@@ -114,8 +122,16 @@ export function updatePreferences(s: State, slug: string, patch: Record<string, 
     !Number.isInteger(value.pace) ||
     value.pace < 15 ||
     value.pace > 1440 ||
+    value.criterion.length > 160 ||
     value.focus.length > 800 ||
     value.model.length > 200 ||
+    ![
+      '',
+      'local:document-writing-cn',
+      'local:code-review',
+      'local:debugging-methodology',
+      'local:amadeus-note-format',
+    ].includes(value.reviewSkill) ||
     !['work', 'guided', 'independent'].includes(value.autonomy)
   )
     throw Error('Invalid settings');
@@ -125,6 +141,14 @@ export function updatePreferences(s: State, slug: string, patch: Record<string, 
     delete m.reviewed;
     m.next = 0;
   }
+  if (value.criterion !== (s.profiles[slug]?.criterion || '')) {
+    const m = s.minds[slug];
+    if (m?.goal && ['reading', 'queued', 'blocked', 'paused'].includes(m.goal.phase)) {
+      if (m.goal.phase === 'reading') m.goal.phase = 'queued';
+      delete m.goal.question;
+      if (m.goal.phase === 'queued') m.continuation = 'work';
+    }
+  }
   if (value.reading !== (s.profiles[slug]?.reading || '')) {
     sources(value.reading);
     const m = (s.minds[slug] ??= mind(s, slug));
@@ -132,7 +156,26 @@ export function updatePreferences(s: State, slug: string, patch: Record<string, 
     value.shareFindings = false;
     m.next = 0;
   }
-  if (!value.reading || !value.share) value.shareFindings = false;
+  // The opt-in belongs to this exact grant, never carry it to a replacement.
+  if (!value.reading || value.reading !== s.profiles[slug]?.reading) {
+    value.discover = false;
+    value.exchange = false;
+  }
+  if (value.visibleBrowser) value.discover = false;
+  if (!value.social || value.autonomy === 'work' || value.discover) value.exchange = false;
+  if (!value.discover && s.minds[slug]?.goal?.discovered?.length) {
+    const goal = s.minds[slug].goal!;
+    goal.sources = sources(value.reading);
+    goal.notes = goal.notes.filter((n) => goal.sources.includes(n.observation.url));
+    goal.cursor = goal.notes.length;
+    goal.phase = 'stopped';
+    delete goal.discovered;
+    delete goal.acceptedCriterion;
+    delete goal.question;
+    delete s.minds[slug].continuation;
+    for (const e of s.entries) if (e.goalId === goal.id && e.notify === 'pending') e.notify = 'cancelled';
+  }
+  if (!value.reading || !value.share || value.discover) value.shareFindings = false;
   const m = s.minds[slug];
   if (
     m &&
@@ -180,6 +223,7 @@ export function reconcileIdentities(s: State, root: string) {
   const remap = <T>(rows: Record<string, T>) => Object.fromEntries(Object.entries(rows).map(([k, v]) => [name(k), v]));
   for (const r of s.rooms ?? []) {
     r.owner = name(r.owner);
+    if (r.following) r.following = r.following.map(name);
     for (const c of r.receipts ?? []) c.slug = name(c.slug);
     for (const k of ['members', 'invited', 'muted', 'former'] as const) r[k] = r[k].map(name);
   }
@@ -257,6 +301,7 @@ export function control(s: State, slug: string, command: string) {
   if (command === 'pause' && !['done', 'stopped'].includes(goal.phase)) goal.phase = 'paused';
   else if (command === 'resume' && ['paused', 'blocked'].includes(goal.phase)) {
     goal.phase = 'queued';
+    m.continuation = 'work';
     delete goal.reason;
     m.next = 0;
   } else if (command === 'stop') {
@@ -264,6 +309,7 @@ export function control(s: State, slug: string, command: string) {
     p.shareFindings = false;
   } else if (command === 'restart') {
     m.goal = newResearch(p.reading);
+    m.continuation = 'work';
     m.next = 0;
   } else throw Error('Invalid transition');
 }
@@ -339,7 +385,7 @@ export function choose(s: State, active: string[], now: number, events = new Map
   const due = active.flatMap((slug) => {
     const p = s.profiles[slug],
       m = mind(s, slug);
-    if (!p?.enabled) return [];
+    if (!p?.enabled || (m.retryAfter ?? 0) > now) return [];
     if (m.continuation === 'work' && m.goal?.phase === 'queued' && s.life + s.social < 100)
       return [{ slug, lane: 'work' as Lane, last: m.last }];
     if (
@@ -376,6 +422,22 @@ export function choose(s: State, active: string[], now: number, events = new Map
     return [...lanes.slice(start), ...lanes.slice(0, start)].map((lane) => ({ slug, lane, last: m.last }));
   });
   return due.sort((a, b) => a.last - b.last);
+}
+// Only hash identifiers are stored. Never persist a transport key or prompt.
+export function coolChannel(s: State, hash: string, now: number) {
+  const map = (s.cooldowns ??= {});
+  for (const key of Object.keys(map)) if (map[key] <= now) delete map[key];
+  return (map[hash] = now + 30 * 60000);
+}
+export function naturalPlan(s: State, group: string, since: number) {
+  const turns = s.charges.filter((c) => c.group === group && c.at >= since);
+  const latest = turns.at(-1);
+  // No synthetic call for unpriced prefixes or missing usage.
+  return {
+    occupied: turns.some((c) => c.pending),
+    last: latest?.at,
+    hits: turns.filter((c) => !c.pending && (c.cached ?? 0) > 0).length,
+  };
 }
 export function usage(s: State, since: number) {
   const sums = { work: 0, life: 0, social: 0, gross: 0, total: 0 };

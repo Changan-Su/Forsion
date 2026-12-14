@@ -800,7 +800,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
         {t('super.retry')}
       </button>
     ) : null
-  const toggle = (key: 'enabled' | 'social' | 'share' | 'autoShare' | 'shareFindings' | 'freezeGrowth' | 'feedRead' | 'visibleBrowser') => (
+  const toggle = (key: 'enabled' | 'social' | 'share' | 'autoShare' | 'shareFindings' | 'freezeGrowth' | 'feedRead' | 'visibleBrowser' | 'discover' | 'exchange') => (
     <label className="super-toggle">
       <input
         type="checkbox"
@@ -811,13 +811,13 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
       {t(`super.${key}`)}
     </label>
   )
-  const field = (key: 'focus' | 'total' | 'cap' | 'life' | 'socialShare' | 'pace') => (
+  const field = (key: 'criterion' | 'focus' | 'total' | 'cap' | 'life' | 'socialShare' | 'pace') => (
     <label className="super-field" key={key + data[key]}>
       {t(`super.${key}`)}
       <input
-        type={key === 'focus' ? 'text' : 'number'}
+        type={(key === 'focus' || key === 'criterion') ? 'text' : 'number'}
         min={key === 'pace' ? 15 : 0}
-        maxLength={800}
+        maxLength={key==='criterion'?160:800}
         disabled={busy}
         defaultValue={data[key]}
         onKeyDown={(e) => {
@@ -827,7 +827,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
           const v = e.target.value
           if (v !== String(data[key])) {
             e.currentTarget.value = String(data[key])
-            if (key === 'focus' || v) void save({ [key]: key === 'focus' ? v : Number(v) })
+            if ((key === 'focus' || key === 'criterion') || v) void save({ [key]: (key === 'focus' || key === 'criterion') ? v : Number(v) })
           }
         }}
       />
@@ -860,6 +860,13 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
           <details className="super-study">
             <summary>{t('super.project')}</summary>
             <p>{t('super.projectHint')}</p>
+            <label>{t('super.method')}
+              <select value={data.reviewSkill||''} disabled={busy} onChange={event=>void save({reviewSkill:event.currentTarget.value})}>
+                <option value="">{t('super.basic')}</option>
+                {['document-writing-cn','code-review','debugging-methodology','amadeus-note-format'].map(id=><option key={id} value={'local:'+id}>{id}</option>)}
+              </select>
+            </label>
+            {data.skip==='skill' && <p>{t('super.needSkill')}</p>}
             <form key={data.project} onSubmit={event=>{
               event.preventDefault()
               void save({project:String(new FormData(event.currentTarget).get('project')||'').trim()})
@@ -873,6 +880,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
             <summary>{t('super.research')}</summary>
             <p className="agent-profile-muted">{t('super.readingHint')}</p>
             {toggle('visibleBrowser')}
+            {field('criterion')}
             <form key={data.reading} onSubmit={(event)=>{
               event.preventDefault()
               const reading=String(new FormData(event.currentTarget).get('reading') || '').trim()
@@ -884,6 +892,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
             </form>
             {data.goal && <>
               <p>{t(`super.phase.${data.goal.phase}`)} · {data.goal.cursor} / {data.goal.sources.length}</p>
+              {data.goal.acceptedCriterion && <p>✓ {data.goal.acceptedCriterion}</p>}
               {data.goal.skill && <small>{t('super.researchMethod')}</small>}
               {data.goal.question && <p>{data.goal.question}</p>}
               {data.goal.reason && <p>{t(`super.reason.${data.goal.reason}`)}</p>}
@@ -894,7 +903,9 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
                 <small>{formatDateTime(o.at)} · {t(o.partial?'super.partial':'super.read')}</small>
                 <p>{note}</p><q>{quote}</q>
               </article>)}
-              {data.share && data.autonomy!=='work' && toggle('shareFindings')}
+              {!data.visibleBrowser && toggle('discover')}
+              {!data.discover && data.social && data.autonomy!=='work' && toggle('exchange')}
+              {!data.discover && data.share && data.autonomy!=='work' && toggle('shareFindings')}
             </>}
           </details>
           {data.autonomy !== 'work' && (
@@ -936,6 +947,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
           </article>)}
           {data.growth?.some(x=>!x.reverted) && <button className="btn ghost sm" disabled={busy} onClick={()=>void save(undefined,undefined,'undo')}>{t('super.undo')}</button>}
         </details>
+        {data.skip==='rate' && <p>{t('super.rate')}</p>}
         {data.skip==='budget' && <p>{t('super.reason.budget')}</p>}
         <details>
           <summary>{t('super.ledger')}</summary>
@@ -955,7 +967,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
           {room.result && <p>{room.result}</p>}
           {room.receipts?.map(c=><p key={c.charge}>{c.slug} · {t(`super.room.${c.action}`)} · {c.tokens} tokens</p>)}
           {room.status==='open' && room.members.includes(slug) &&
-            [room.muted.includes(slug)?'unmute':'mute',room.owner===slug?'close':'leave',...(room.members.length===2?['block']:[])].map(op=>
+            [...(room.kind==='direct' && room.members.length===2 && !room.muted.includes(slug)?[room.following?.includes(slug)?'unfollow':'follow']:[]),room.muted.includes(slug)?'unmute':'mute',room.owner===slug?'close':'leave',...(room.members.length===2?['block']:[])].map(op=>
               <button className="btn ghost sm" key={op} disabled={busy} onClick={()=>void save(undefined,undefined,op+'/'+room.id)}>{t(`super.room.${op}`)}</button>)}
           {data.entries.filter(e=>e.roomId===room.id).map(e=><article key={e.id} className="super-entry"><small>{formatDateTime(e.at)} · {e.from}</small><p>{e.text}</p></article>)}
         </details>)}

@@ -58,6 +58,27 @@ describe('Muse prompt cache', () => {
     }
   });
 
+  it('postpones a refresh for natural work and coalesces same-group polls', async () => {
+    capture();
+    vi.advanceTimersByTime(19 * minute);
+    rememberMusePrefix('run', 'model', resolved, 'system', 'medium');
+    vi.advanceTimersByTime(minute);
+    await Promise.all([refresh(), refresh()]);
+    expect(llm.streamProviderCompletion).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(19 * minute);
+    await Promise.all([refresh(), refresh()]);
+    expect(llm.streamProviderCompletion).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['route', 'tools', 'system'])('drops the old plan after %s changes', async (change) => {
+    capture();
+    rememberMusePrefix('run', 'model', change === 'route' ? { ...resolved, apiModelId: 'another' } : resolved,
+      change === 'system' ? 'changed' : 'system', 'medium', change === 'tools' ? [] : undefined);
+    vi.advanceTimersByTime(21 * minute);
+    await refresh();
+    expect(llm.streamProviderCompletion).not.toHaveBeenCalled();
+  });
+
   it('reuses the fixed head and tools, never the volatile tail, and charges the source run exactly once per interval', async () => {
     capture();
     expect(due()).toBe(false);

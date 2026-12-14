@@ -15,9 +15,11 @@ export interface Research {
   sources: string[];
   cursor: number;
   phase: 'queued' | 'reading' | 'paused' | 'blocked' | 'done' | 'stopped';
-  reason?: 'unavailable' | 'budget' | 'changed' | 'permission';
+  reason?: 'unavailable' | 'budget' | 'changed' | 'permission' | 'criterion';
+  acceptedCriterion?: string;
   checkedAt?: number;
   question?: string;
+  discovered?: string[];
   skill?: string;
   notes: Array<{ observation: Observation; note: string; quote: string }>;
 }
@@ -72,13 +74,21 @@ export function extractObservation(url: string, raw: string, html: boolean, trun
 export async function observePublic(url: string, cancel: AbortSignal): Promise<Observation> {
   if (sources(url)[0] !== url) throw Error('Invalid source');
   const signal = AbortSignal.any([cancel, AbortSignal.timeout(15000)]);
-  const page = await fetchPublic(url, { signal, maxRedirects: 0, headers: { accept: 'text/html,text/plain' } });
+  const page = await fetchPublic(url, {
+    signal,
+    maxRedirects: 0,
+    headers: { accept: 'text/html,text/plain,text/markdown' },
+  });
   try {
     const type = String(page.headers['content-type'] || '')
       .split(';')[0]
       .trim()
       .toLowerCase();
-    if (page.status !== 200 || !['text/html', 'text/plain'].includes(type) || page.finalUrl.href !== url)
+    if (
+      page.status !== 200 ||
+      !['text/html', 'text/plain', 'text/markdown'].includes(type) ||
+      page.finalUrl.href !== url
+    )
       throw Error('No public document');
     const { buf, truncated } = await readBodyCapped(page, 512000, signal);
     signal.throwIfAborted();
@@ -88,7 +98,66 @@ export async function observePublic(url: string, cancel: AbortSignal): Promise<O
   }
 }
 
-export function completeReading(goal: Research, observation: Observation, output: unknown) {
+// A directory grant covers static sibling documents, never arbitrary
+// navigation. Candidates are data, and the model selects only an index.
+export function relatedDocuments(g: Research, o: Observation, grant: string) {
+  const roots = sources(grant);
+  if (g.cursor !== 0 || g.sources.length >= 5 || o.url !== roots[0]) return [];
+  const root = new URL(o.url);
+  const dir = new URL('.', root);
+  const result = new Set<string>();
+  for (const m of o.excerpt.matchAll(/\]\(([^\s()]{1,600})\)/g)) {
+    try {
+      if (/[%?#\\@]/.test(m[1])) continue;
+      const candidate = new URL(m[1], root);
+      if (
+        candidate.origin !== root.origin ||
+        new URL('.', candidate).href !== dir.href ||
+        !/\/[a-z0-9][a-z0-9._-]*\.(?:html?|txt|md)$/i.test(candidate.pathname) ||
+        roots.includes(candidate.href) ||
+        sources(candidate.href)[0] !== candidate.href
+      )
+        continue;
+      result.add(candidate.href);
+      if (result.size === 6) break;
+    } catch {
+      /* malformed link */
+    }
+  }
+  return [...result];
+}
+
+// Restore authority from the grant and first verified observation on every
+// step. Neither a persisted cursor nor a worker-selected URL confers access.
+export function validReading(g: Research, grant: string, discover: boolean) {
+  const roots = sources(grant);
+  if (
+    !roots.length ||
+    g.cursor !== g.notes.length ||
+    g.cursor < 0 ||
+    g.cursor >= g.sources.length ||
+    roots.some((url, i) => g.sources[i] !== url) ||
+    g.notes.some((note, i) => note.observation.url !== g.sources[i])
+  )
+    return false;
+  if (g.sources.length === roots.length) return !g.discovered?.length;
+  if (
+    !discover ||
+    !g.notes.length ||
+    g.sources.length !== roots.length + 1 ||
+    g.discovered?.length !== 1 ||
+    g.discovered[0] !== g.sources.at(-1)
+  )
+    return false;
+  return relatedDocuments(newResearch(grant), g.notes[0].observation, grant).includes(g.discovered[0]);
+}
+export function completeReading(
+  goal: Research,
+  observation: Observation,
+  output: unknown,
+  grant?: string,
+  criterion = '',
+) {
   if (goal.phase !== 'reading' || goal.sources[goal.cursor] !== observation.url) return false;
   const result = output as { note?: unknown; quote?: unknown };
   const note = typeof result?.note === 'string' ? result.note.trim().slice(0, 1200) : '';
@@ -98,8 +167,24 @@ export function completeReading(goal: Research, observation: Observation, output
     goal.reason = 'changed';
     return false;
   }
+
+  const pick = (output as { related?: unknown })?.related;
+  if (grant && typeof pick === 'number' && Number.isInteger(pick)) {
+    const target = relatedDocuments(goal, observation, grant)[pick];
+    if (target) {
+      goal.sources.push(target);
+      goal.discovered = [target];
+    }
+  }
+  if (criterion.trim() && goal.cursor + 1 === goal.sources.length) {
+    if (!note.includes(criterion.trim()) || !quote.includes(criterion.trim())) {
+      goal.phase = 'blocked';
+      goal.reason = 'criterion';
+      return false;
+    }
+    goal.acceptedCriterion = criterion.trim();
+  }
   goal.notes.push({ observation, note, quote });
-  // The worker may choose what to investigate next, never where to go.
   const next = (result as { nextQuestion?: unknown })?.nextQuestion;
   goal.question =
     typeof next === 'string' && goal.cursor + 1 < goal.sources.length ? next.trim().slice(0, 240) : undefined;

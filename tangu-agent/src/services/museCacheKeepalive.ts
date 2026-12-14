@@ -52,9 +52,24 @@ export function rememberMusePrefix(runId: string, modelId: string, resolved: Res
   if (!cycle || cycle.runId !== runId) return;
   if (cycle.modelId !== modelId) return clearMuseCache();
   cycle.lastAt = Date.now();
-  if (cycle.prefix || !system) return;
+  if (!system) return clearMuseCache();
   const { model, apiModelId, baseUrl, apiKey } = resolved;
   try {
+    const prior = cycle.prefix;
+    if (prior) {
+      // A normal turn replaces the next refresh only within the same group.
+      // A final tool-less turn is expected, a different tool set is not.
+      if (prior.channel !== channelKeyOf(model, baseUrl, apiKey, modelId) ||
+          prior.apiModelId !== apiModelId || prior.provider !== model.provider ||
+          prior.baseUrl !== baseUrl || prior.protocol !== model[PROTOCOL_MARK] ||
+          prior.system !== system || prior.thinkingLevel !== thinkingLevel ||
+          (tools !== undefined && JSON.stringify(prior.tools) !== JSON.stringify(tools))) {
+        clearMuseCache();
+      } else {
+        cycle.request?.abort();
+      }
+      return;
+    }
     cycle.prefix = {
       channel: channelKeyOf(model, baseUrl, apiKey, modelId), apiModelId, provider: model.provider, baseUrl,
       protocol: model[PROTOCOL_MARK], thinkingLevel, system, tools: tools && structuredClone(tools),

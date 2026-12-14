@@ -417,7 +417,7 @@ OPT_IN.add('musechat');
 KEYS.push('musetodo'); OPT_IN.add('musetodo'); // --only musetodo:Muse 提待办必带依据(11-20,scripts/lib/muse-todo-live.mjs);--todo-neg = 只有随口抱怨,不该提;新 home 单独跑
 KEYS.push('museinbox'); OPT_IN.add('museinbox'); // --only museinbox:卜算子收件箱按信去重(12-06,scripts/lib/muse-inbox-live.mjs);新 home 单独跑
 KEYS.push('solodispatch'); OPT_IN.add('solodispatch');
-for(const name of ['supernote','supertopics','supercoop']){KEYS.push(name);OPT_IN.add(name)}
+for(const name of ['supernote','supertopics','supercoop','supersteady','supercriterion']){KEYS.push(name);OPT_IN.add(name)}
 KEYS.push('superfinding'); OPT_IN.add('superfinding');
 KEYS.push('superload'); OPT_IN.add('superload');
 KEYS.push('superreading'); OPT_IN.add('superreading');
@@ -1786,7 +1786,7 @@ const engineArgs = [
 ];
 const spawnOptions = { env: {
   ...engineEnv,
-  ...(ONLY.has('supernote')?{FORSION_AMADEUS_VAULT:workspace,FORSION_AMADEUS_CONFIG:''}:{}),
+  ...(ONLY.has('supernote')||ONLY.has('supersteady')?{FORSION_AMADEUS_VAULT:workspace,FORSION_AMADEUS_CONFIG:''}:{}),
   ...(ONLY.has('retryintent') ? { FORSION_AMADEUS_CONFIG: join(home, 'retry-config.json'), FORSION_AMADEUS_VAULT: workspace } : {}),
   TANGU_HOME: home, TANGU_DEFAULT_WORKSPACE: workspace, TANGU_CACHE_PROBE: '1',
   ...(ONLINE_VAULT ? {
@@ -7455,6 +7455,82 @@ Then reply with only the command output.`,
     }finally{
       await set({enabled:false,reading:'',share:false});
       await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:cfg.enabled}})});
+    }
+  });
+  await scenario('supersteady','Super Agent 6h · 1/3/10 shared review',async()=>{
+    const fs=await import('node:fs');
+    const set=(slug,patch)=>api('/agent/special/super',{method:'POST',body:JSON.stringify({slug,patch})});
+    const read=slug=>api('/agent/special/super?slug='+slug);
+    const ids=[],rows=[],start=Date.now(),slot=1800000;
+    const waitTo=async ms=>{while(Date.now()<ms)await new Promise(r=>setTimeout(r,Math.min(60000,ms-Date.now())))};
+    await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:false}})});
+    for(let i=0;i<10;i++){
+      const slug='steady-'+i;
+      await api('/agent/agents',{method:'POST',body:JSON.stringify({slug,name:slug,systemPrompt:'Review workshop notes.'})});
+      ids.push(slug)
+    }
+    for(let i=0;i<12;i++){
+      await waitTo(start+i*slot);if(i===6)await restartOnlineVaultEngine();
+      const n=[1,3,10][i%3],file='meeting-'+i+'.md',marker='SLOT-'+i+'-OMEGA',at=Date.now();
+      fs.writeFileSync(join(workspace,file),'Draft');
+      for(const [j,slug] of ids.entries())await set(slug,{enabled:j<n,model:MODEL,project:j<n?file:'',focus:'Find the missing location. Quote the whole first line verbatim.',autonomy:'work',pace:30});
+      fs.writeFileSync(join(workspace,file),marker+' starts Friday at noon.\nDetails to follow.');
+      await waitTo(at+20000);
+      if(!(await read(ids[0])).ledger.some(c=>c.at>=at))await set(ids[0],{pace:31});
+      const all=()=>Promise.all(ids.map(read));
+      const entries=x=>x.flatMap(v=>v.entries.filter(e=>e.source===file));
+      const found=await until(async()=>entries(await all()).length,240000);
+      const ms=Date.now()-at;
+      await waitTo(at+60000);
+      const x=await all(),res=entries(x),calls=x.flatMap(v=>v.ledger.filter(c=>c.at>=at));
+      const row={i,n,at,ms,completed:res.length,calls:calls.length,window:x[0].hours,used:x[0].allocation.total,errors:x.filter(v=>v.skip).map(v=>v.skip),charges:calls.map(({pending,model,gross,cached,output,tokens,elapsedMs})=>({pending,model,gross,cached,output,tokens,elapsedMs})),ok:!!found&&res.length===1&&res[0].text.includes(marker)&&calls.length===1&&!calls[0].pending&&calls[0].model===MODEL&&x[0].allocation.total<=x[0].total};
+      rows.push(row);console.log(JSON.stringify(row));
+      fs.appendFileSync(join(OUT,'soak.jsonl'),JSON.stringify(row)+'\n');
+    }
+    await waitTo(start+12*slot);
+    const snapshots=await Promise.all(ids.map(read));
+    const count=snapshots.flatMap(v=>v.entries.filter(e=>e.source?.startsWith('meeting-'))).length;
+    // Reconcile the whole durable ledger. The public snapshot is a rolling
+    // five-hour window and would miss late submissions from early slots.
+    const dir=join(home,'super-agents');
+    const file=join(dir,fs.readdirSync(dir)[0],'super-agents.json');
+    const ledger=JSON.parse(fs.readFileSync(file,'utf8')).charges.filter(c=>c.at>=start);
+    const clean=ledger.length===12&&rows.every((r,i)=>{
+      const calls=ledger.filter(c=>c.at>=r.at&&c.at<(rows[i+1]?.at??Infinity));
+      return calls.length===1&&!calls[0].pending&&calls[0].model===MODEL&&calls[0].tokens===r.charges[0]?.tokens;
+    });
+    return {ok:clean&&count===12&&rows.every(r=>r.ok),detail:JSON.stringify({start,end:Date.now(),count,clean,calls:ledger.length,rows})};
+  });
+  await scenario('supercriterion','Super Agent · 中途修改验收条件后重启',async()=>{
+    const slug='restart-reader';
+    const post=(url,args)=>api(url,{method:'POST',body:JSON.stringify(args)});
+    const set=patch=>post('/agent/special/super',{slug,patch});
+    const read=()=>api('/agent/special/super?slug='+slug);
+    const cfg=(await api('/agent/special/config')).config.muse;
+    await post('/agent/agents',{slug,name:'Restart Reader',systemPrompt:'You read authorized public notes.'});
+    await post('/agent/special/config',{muse:{enabled:false}});
+    try{
+      const grant=await set({enabled:true,model:MODEL,autonomy:'work',reading:'https://example.com/ https://example.org/',focus:'Compare both pages.'});
+      const first=await until(async()=>{const x=await read();return x.goal.cursor===1&&x.goal.phase==='queued'&&x},90000,150);
+      if(!first)return {ok:false,detail:'No first checkpoint'};
+      const command=command=>post('/agent/special/super',{slug,command});
+      await command('pause');
+      const criterion='documentation';
+      await set({criterion});
+      await restartOnlineVaultEngine();
+      const restored=await read();
+      if(restored.goal?.id!==first.goal.id||restored.goal?.notes[0].quote!==first.goal.notes[0].quote)return {ok:false,detail:'checkpoint lost'};
+      if(restored.goal.phase!=='paused'||restored.criterion!==criterion)return {ok:false,detail:'lost pause or criterion'};
+      await command('resume');
+      const done=await until(async()=>{const x=await read();return x.goal.phase==='done'&&x},95000);
+      const stopped=await set({reading:''});
+      const ok=grant.goal.id===done?.goal.id&&done.ledger.length===2&&done.ledger.every(c=>!c.pending)&&
+        done.goal.acceptedCriterion===criterion&&/documentation/i.test(done.goal.notes[1].note)&&done.goal.notes.length===2&&done.goal.notes.every(n=>n.observation.excerpt.includes(n.quote))&&
+        done.entries.length===2&&!stopped.goal;
+      return {ok:!!ok,detail:'first '+first.goal.cursor+' restored '+restored.goal.cursor+' final '+done?.goal.cursor+' charges '+done?.ledger.length+' tokens '+done?.spent};
+    }finally{
+      await set({enabled:false,reading:''});
+      await post('/agent/special/config',{muse:{enabled:cfg.enabled}});
     }
   });
   await scenario('superload','Super Agent · 1/3/10 人固定总额真实计量', async()=>{
