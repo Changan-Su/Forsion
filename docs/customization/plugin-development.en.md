@@ -720,6 +720,8 @@ What an add-on can and can't do comes in three rings:
 
 **Where it runs**: the desktop app only, with Settings › Advanced › Experimental features › "Plugin add-ons" turned on. A change takes effect after restarting Forsion: the host reads the switch once at startup, and flipping it while Forsion runs doesn't change that session. With the switch off, and on the device page, the web app and older Forsion versions, an add-on package is listed as "incompatible API version" and its code is never read. Store auto-updates skip add-on packages while the desktop switch is off. **Phones never install add-on packages**: the phone store refuses them, and one put there any other way is listed as "incompatible API version".
 
+**Prefer to start from source?** [Two runnable desktop projects](../../examples/addons/README.md#english) include a sample deck, local setup, a ZIP builder and submission checks. You can test them before the store accepts submissions.
+
 ### Have Tangu write an add-on
 
 The quickest way is to say it in a conversation, for example "Add a read-aloud button to Flashcards". Tangu (built-in skill forsion-plugin 1.156.0+):
@@ -745,7 +747,7 @@ Writing one yourself works the same way: follow the manifest and examples below,
   "version": "0.1.0",
   "apiVersion": 2,
   "main": "main.js",
-  "extends": { "id": "flashcards", "market": "market-…", "minVersion": "1.3.0" }
+  "extends": { "id": "flashcards", "minVersion": "1.3.1" }
 }
 ```
 
@@ -1193,78 +1195,19 @@ When users subscribe to your collection, they can see the add-ons you put in it 
 
 ### Complete examples
 
-Three add-ons on Flashcards 1.3.0. Its manifest id is `flashcards`; its review desk view is `review`: header `.fc-hdr`, card `.fc-card` with the question in the first `.fc-face` and, after flipping, the answer in `.fc-divider + .fc-face`, and `.fc-cele` when the round is done. Decks are `*.deck.md` vault files: each card is a `<!-- card:ID -->` line followed by a `Q:` block and an `A:` block.
+The first two projects target Flashcard 1.3.1. The third illustrates the event API available in 1.3.0. Its manifest id is `flashcards`; its review desk view is `review`: header `.fc-hdr`, card `.fc-card` with the question in the first `.fc-face` and, after flipping, the answer in `.fc-divider + .fc-face`, and `.fc-cele` when the round is done. Decks are `*.deck.md` vault files: each card is a `<!-- card:ID -->` line followed by a `Q:` block and an `A:` block.
 
-**1. A read-aloud button on the review desk (UI ring)**
+**1. Read the visible face on the review board**
 
-`manifest.json`:
+[Manifest](../../examples/addons/flashcards-read-aloud/manifest.json) · [Entry point](../../examples/addons/flashcards-read-aloud/main.js)
 
-```json
-{
-  "id": "flashcards-read-aloud",
-  "name": "闪卡朗读", "nameEn": "Flashcards read aloud",
-  "version": "0.1.0",
-  "apiVersion": 2,
-  "main": "main.js",
-  "description": "在复习台头部加一个「朗读」按钮，读出当前卡片。",
-  "descriptionEn": "Adds a Read aloud button to the review desk header that reads the current card.",
-  "extends": { "id": "flashcards", "minVersion": "1.3.0" }
-}
-```
+This example requires Flashcard 1.3.1 or later. Insert one button into the review header with a stable hook ID. Read the answer when revealed, otherwise the question. The add-on uses local English or Chinese voices and stops playback when the visible text changes or the add-on is unloaded.
 
-`main.js` (the file is the body of `setup(ctx)`; the returned function runs when the add-on stops):
+**2. Export decks to Anki**
 
-```js
-const review = ctx.base.view('review')
-const en = () => ctx.getLocale?.() === 'en'
-const btn = document.createElement('button')
-btn.className = 'fc-btn ghost sm'                 // the base's own button classes: it looks like theirs
-btn.textContent = en() ? 'Read aloud' : '朗读'
-btn.addEventListener('click', () => {
-  const synth = window.speechSynthesis
-  if (!synth) { ctx.notify?.(en() ? 'Speech is not available here' : '这里没有语音朗读', { level: 'warning' }); return }
-  if (synth.speaking) { synth.cancel(); return }  // a second click stops it
-  // text() = what the card shows now (null when no card is on screen); the answer only after flipping
-  const text = [review.text('.fc-card > .fc-face'), review.text('.fc-divider + .fc-face')].filter(Boolean).join('\n')
-  if (!text) return
-  const u = new SpeechSynthesisUtterance(text)
-  u.lang = /[\u4e00-\u9fff]/.test(text) ? 'zh-CN' : 'en-US'
-  synth.speak(u)
-})
-review.insert('.fc-hdr', btn, { id: 'read-aloud' })  // the host puts it back after every redraw, exactly once
-return () => window.speechSynthesis?.cancel()
-```
+[Manifest](../../examples/addons/flashcards-anki/manifest.json) · [Entry point](../../examples/addons/flashcards-anki/main.js)
 
-What to tell the user: one hook, a button in the review desk header (`.fc-hdr`), which follows the base's UI; it reads only what the card shows on screen, no data files.
-
-**2. Export to Anki (steady ring: read-only data + its own command)**
-
-```js
-// manifest: "id": "flashcards-anki", "extends": { "id": "flashcards" }, "apiVersion": 2
-const cards = (text) => text.split(/^<!-- card:[^>]*-->\s*$/m).slice(1).flatMap((block) => {
-  const m = /^Q:\s?([\s\S]*?)^A:\s?([\s\S]*)$/m.exec(block.trim())
-  return m ? [[m[1].trim(), m[2].trim()]] : []
-})
-// Anki "Import": one note per line, front<TAB>back, HTML allowed
-const field = (s) => s.replace(/\t/g, ' ').replace(/\r?\n/g, '<br>')
-ctx.registerCommand({
-  id: 'anki-export',
-  title: () => (ctx.getLocale?.() === 'en' ? 'Export decks to Anki' : '导出卡组到 Anki'),
-  async run() {
-    const out = []
-    for (const path of await ctx.base.files('**/*.deck.md')) {
-      const lines = cards((await ctx.app.readFile(path)) || '').map(([q, a]) => `${field(q)}\t${field(a)}`)
-      const stem = path.split('/').pop().replace(/\.deck\.md$/, '')
-      let name = stem
-      for (let i = 2; out.includes(name); i++) name = `${stem} (${i})`  // two folders can each hold a deck with this name
-      if (lines.length) { await ctx.app.writeFile(`${ctx.app.workFolder()}/${name}.anki.txt`, lines.join('\n') + '\n'); out.push(name) }
-    }
-    ctx.notify?.(ctx.getLocale?.() === 'en' ? `Exported ${out.length} deck(s)` : `已导出 ${out.length} 个卡组`)
-  },
-})
-```
-
-What to tell the user: no hook on the base's UI; it reads the deck files in the vault (never writes them) and writes `<deck>.anki.txt` into its own working folder `Plugins/flashcards-anki`. In Anki, "Import" that file with two fields, Front and Back.
+The export command lists vault decks with `ctx.base.files('**/*.deck.md')`. It exports all readable decks, including private ones. It uses the configured work folder and `writeFileScoped` with `create: true` to preserve existing exports. Anki text contains questions and answers only. See the [import steps and test deck](../../examples/addons/README.md#english).
 
 **3. Note each finished review round (steady ring + one UI check)**
 
