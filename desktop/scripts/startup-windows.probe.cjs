@@ -26,9 +26,8 @@ async function main() {
   // Observe the native window before the real main module constructs it.
   fs.writeFileSync(path.join(home, 'package.json'), JSON.stringify({ name: 'forsion-desktop', version: require('../package.json').version, type: 'module', main: 'probe.mjs' }))
   fs.writeFileSync(path.join(home, 'probe.mjs'), `
-import { app, screen } from 'electron';
+import { app, screen, net } from 'electron';
 import { writeFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
 app.setAppPath(${JSON.stringify(ROOT)});
 globalThis.__startupProbe = { events: [] };
 app.on('browser-window-created', (_event, win) => {
@@ -45,19 +44,21 @@ app.on('browser-window-created', (_event, win) => {
     if (!display) throw new Error('Requested native display is unavailable');
     win.setBounds({ x: display.workArea.x + 80, y: display.workArea.y + 80, width: 1200, height: 820 });
   }
-  // A pending top-level module also blocks DOMContentLoaded. On Windows software compositing this
-  // prevents ready-to-show, so holding its request deadlocks the very first frame we need to inspect.
-  // Complete it with a tiny module instead; release dynamically imports the real, unmodified entry.
-  // The natural cold-start trace separately covers application parse/execute load without this hold.
-  const heldEntry = ${JSON.stringify(path.join(home, 'held-entry.mjs'))};
-  win.webContents.session.webRequest.onBeforeRequest({ urls: ['file://*/*'] }, (details, cb) => {
-    const url = new URL(details.url);
-    if (!url.pathname.includes('/assets/index-') || !url.pathname.endsWith('.js') || url.search ||
-        (globalThis.__startupProbe.entryUrl && globalThis.__startupProbe.entryUrl !== details.url)) { cb({}); return; }
-    globalThis.__startupProbe.entryUrl = details.url;
-    url.searchParams.set('startup-probe-released', '1');
-    writeFileSync(heldEntry, 'window.__startupProbeLoadEntry = () => import(' + JSON.stringify(url.href) + ');');
-    cb({ redirectURL: pathToFileURL(heldEntry).href });
+  // Keep the real entry URL out of the module cache until release. Lazy chunks import its exports.
+  const indexUrl = ${JSON.stringify(pathToFileURL(path.join(ROOT, 'out/renderer/index.html')).href)};
+  win.webContents.session.protocol.handle('file', async (request) => {
+    const response = await net.fetch(request.url, { bypassCustomProtocolHandlers: true });
+    if (request.url !== indexUrl) return response;
+    const html = await response.text();
+    let replaced = false;
+    const held = html.replace(/<script type="module" crossorigin src="([^"]+)"><\\/script>/, (_tag, src) => {
+      replaced = true;
+      const entryUrl = new URL(src, request.url).href;
+      globalThis.__startupProbe.entryUrl = entryUrl;
+      return '<script>window.__startupProbeLoadEntry = () => import(' + JSON.stringify(entryUrl) + ');</script>';
+    });
+    if (!replaced) throw new Error('Built startup entry script was not found');
+    return new Response(held, { headers: { 'content-type': 'text/html' } });
   });
   globalThis.__startupProbe.events.push({ event: 'created', visible: win.isVisible() });
   let painted = false;
