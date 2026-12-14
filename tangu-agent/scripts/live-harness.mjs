@@ -1223,13 +1223,13 @@ const desktopCfg = join(OUT, 'userData', 'tangu-desktop-config.json');
 mkdirSync(dirname(OUT), { recursive: true });
 try { mkdirSync(OUT); } catch (e) { console.error(e?.code === 'EEXIST' ? `产物目录已存在:${OUT}(旧 state.db/旧 MEMORY 会污染结论,换一个或删掉)` : String(e?.message || e)); process.exit(2); }
 mkdirSync(home, { recursive: true }); mkdirSync(workspace, { recursive: true });
-if (ONLY.has('luoshu')) {
-  cpSync(resolve(root, '../extensions/forsion-luoshu'), join(shared, 'plugins/forsion-luoshu'), { recursive: true });
-}
 const BLUEBIRD_SRC = ONLY.has('bluebird') ? resolve(opt('plugin-src', '')) : null;
 if (BLUEBIRD_SRC) {
   if (!existsSync(join(BLUEBIRD_SRC, 'harness/live-check.mjs'))) throw new Error('--plugin-src must point to the Bluebird bundle');
   cpSync(BLUEBIRD_SRC, join(shared, 'plugins/bluebird'), { recursive: true, filter: p => !p.split('/').some(x => ['.git','node_modules','outputs','__pycache__'].includes(x)) });
+}
+if (ONLY.has('luoshu') && !ONLY.has('superpost')) {
+  cpSync(resolve(root, '../extensions/forsion-luoshu'), join(shared, 'plugins/forsion-luoshu'), { recursive: true });
 }
 // board: Xuan snapshot + plugin skill + isolated vault (both blank boards) + the headless agent page, all before the engine spawns.
 const BOARD = ONLY.has('board') ? await plantBoard({ xuanSrc: opt('xuan-src', ''), out: OUT, shared }).catch((e) => { console.error(`board: ${e?.message || e}`); process.exit(2); }) : null;

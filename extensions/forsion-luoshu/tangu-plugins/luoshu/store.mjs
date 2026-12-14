@@ -238,6 +238,7 @@ async function readState(base) {
       following: [],
       interests: [],
       proactive: false,
+      superPosts: false,
     };
   const s = JSON.parse(raw);
   check(
@@ -429,6 +430,10 @@ export function createStore(home) {
           typeof value.interests === 'string' &&
           value.interests.length <= 512,
       );
+      if (value.superPosts !== undefined) {
+        check(typeof value.superPosts === 'boolean');
+        s.superPosts = value.superPosts;
+      }
       s.proactive = value.proactive;
       s.interests = [
         ...new Set(
@@ -675,7 +680,10 @@ export function createStore(home) {
     check(allowed(context), 'identity');
     const person = await actor(human, false);
     const prefs = await readState(person.root);
+    const superPost = context.runOrigin === 'unattended' && context.automationOrigin === 'super-agent';
     if (context.muse) check(prefs.proactive, 'disabled');
+    if (superPost) check(prefs.superPosts === true, 'disabled');
+    if (superPost) check(args.action === 'post', 'disabled');
     const a = await actor('agent:' + context.agentSlug, true);
     const cat = await catalogue();
     const { action: op, target, source } = args;
@@ -705,7 +713,7 @@ export function createStore(home) {
       };
     }
     if (['post', 'reply', 'draft'].includes(op)) {
-      if (context.muse) {
+      if (context.muse || superPost) {
         check(op !== 'draft', 'disabled');
         const recent = Array.from(cat.all.values()).filter(
           (x) => x.author === a.uid && Date.now() - Date.parse(x.published) < 3600000,
@@ -771,5 +779,6 @@ export function allowed(c) {
   )
     return false;
   if (c.muse) return c.agentSlug === 'muse' && c.automationOrigin === 'muse' && c.runOrigin === 'unattended';
+  if (c.runOrigin === 'unattended') return c.automationOrigin === 'super-agent' && c.superAgentShare === true;
   return c.runOrigin === 'local';
 }
