@@ -11,13 +11,13 @@ const JSZip = require('jszip')
 
 /** 被测模块打成**一个**包(同一份模块图,与 App 里一样):pluginHost 与 mobileMarket 共用 pluginFs 里的目录锁、
  *  同一个 UnpackLimitError 类 —— 各打各的包就成了两份互不相识的副本。 */
-const loadAll = async (entries) => {
+const loadAll = async (entries, stubs = {}) => {
   const out = (await build({
     stdin: { contents: entries.map((e) => `export * from ${JSON.stringify(e)}`).join('\n'), resolveDir: __dirname, loader: 'ts' },
-    bundle: true, write: false, logLevel: 'silent', platform: 'node', format: 'cjs',
+    external: Object.keys(stubs), bundle: true, write: false, logLevel: 'silent', platform: 'node', format: 'cjs',
   })).outputFiles[0].text
   const mod = { exports: {} }
-  new Function('module', 'exports', 'require', out)(mod, mod.exports, require)
+  new Function('module', 'exports', 'require', out)(mod, mod.exports, id => stubs[id] ?? require(id))
   return mod.exports
 }
 
@@ -135,6 +135,34 @@ const test = async (name, fn) => {
     assert.deepEqual(await host(memFs()).listPlugins(), [])
   })
 
+  await test('只读核对能区分未安装与清点失败，读取同版本的新代码且不恢复目录', async () => {
+    const fs = memFs()
+    const h = host(fs)
+    assert.deepEqual(await h.inspectLocalPlugins(), [])
+    put(fs, 'plugins/reader/manifest.json', manifest({ id: 'reader', version: '1' }))
+    put(fs, 'plugins/reader/main.js', 'old')
+    assert.equal((await h.inspectLocalPlugins())[0].code, 'old')
+    put(fs, 'plugins/reader/main.js', 'new')
+    assert.equal((await h.inspectLocalPlugins())[0].code, 'new')
+    fs.list = async () => { throw new Error('EIO') }
+    await assert.rejects(h.inspectLocalPlugins(), /EIO/)
+    assert.deepEqual(fs.renamed, [])
+  })
+
+  await test('Android inspection rejects simultaneous list and stat failures instead of reporting an empty inventory', async () => {
+    const Filesystem = {
+      readdir: async () => { throw new Error('EIO listing') },
+      stat: async () => { throw new Error('EIO stat') },
+    }
+    const { capacitorPluginFs } = await loadAll(['../src/plugins/capacitorPluginFs.ts'], {
+      '@capacitor/core': {}, '@capacitor/filesystem': { Filesystem, Directory: { Data: 'synthetic' } },
+    })
+    const h = host(capacitorPluginFs())
+    await assert.rejects(h.inspectLocalPlugins(), /EIO/)
+    Filesystem.stat = async () => { throw Object.assign(new Error('missing'), { code: 'OS-PLUG-FILE-0008' }) }
+    assert.deepEqual(await h.inspectLocalPlugins(), [])
+  })
+
   await test('合法插件:manifest 映射与桌面同一份(名称 / 英文镜像 / 能力白名单)、读 main / README / CHANGELOG / 图标', async () => {
     const fs = memFs()
     put(fs, 'plugins/hello/manifest.json', manifest({ id: 'hello', nameEn: 'Hello', capabilities: ['activeWindow', 'bogus'], fileExtensions: ['.x.md', 3] }))
@@ -142,6 +170,10 @@ const test = async (name, fn) => {
     put(fs, 'plugins/hello/README.md', '# hi')
     put(fs, 'plugins/hello/CHANGELOG.md', '## 1.0.0')
     fs.files.set('plugins/hello/icon.png', png(64, 64))
+    const [inspected] = await host(fs).inspectLocalPlugins()
+    assert.equal(inspected.dir, 'hello')
+    assert.equal(inspected.code, 'ctx.x=1')
+    assert.deepEqual(fs.renamed, [])
     const [p] = await host(fs).listPlugins()
     assert.equal(p.id, 'hello'); assert.equal(p.code, 'ctx.x=1'); assert.equal(p.nameEn, 'Hello')
     assert.deepEqual(p.capabilities, ['activeWindow']); assert.deepEqual(p.fileExtensions, ['.x.md'])
@@ -774,6 +806,10 @@ const test = async (name, fn) => {
     const a = memFs()
     for (const [rel, text] of Object.entries(V1)) put(a, `plugins/.backup-keep/${rel}`, text)
     for (const [rel, text] of Object.entries(V2)) put(a, `plugins/.staging-keep/${rel}`, text)
+    const beforeInspection = [...a.files.keys()]
+    assert.deepEqual(await host(a).inspectLocalPlugins(), [])
+    assert.deepEqual([...a.files.keys()], beforeInspection)
+    assert.deepEqual(a.renamed, [])
     assert.deepEqual(await loaded(a), [['keep', '1.0.0', 'v1']])
     assert.deepEqual([...a.files.keys()].sort(), ['plugins/keep/lib/a.js', 'plugins/keep/main.js', 'plugins/keep/manifest.json'])
     // 现场 B:「暂存 → 正式」走的是复制 + 删源的非原子分支且没走完(正式目录半截、暂存还在)→ 丢掉半截,旧版挪回。

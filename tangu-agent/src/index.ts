@@ -340,3 +340,6 @@ export type {
 } from './plugins/types.js';
 export type { PluginMeta, SettingsField, PluginSettingsSchema, SettingsScope, PluginPromptCtx } from './plugins/registry.js';
 export type { Scope, PluginFileMeta } from './plugins/settingsStore.js';
+
+export { sendWithEffort, confirmEffort, type EffortWire } from './llm/effortWire.js';
+export { thinkingCatalog } from './services/modelCatalog.js';

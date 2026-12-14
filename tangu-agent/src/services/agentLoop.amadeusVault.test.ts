@@ -275,7 +275,7 @@ it('P-19: writes back when the model stops normally on the last allowed iteratio
   await startTurn({ maxIterations: 2 });
   expect(await waitForRunSettlement(runId, 8000)).toBe(true);
   const events = await listEventsFrom(runId, 0);
-  expect(events.some(event => event.type === 'status' && event.payload.phase === 'loop_exhausted')).toBe(true);
+  expect(events.some(event => event.type === 'status' && event.payload.phase === 'loop_exhausted')).toBe(false);
   expect(write).toHaveBeenCalledOnce();
   expect(events.find(event => event.type === 'done')?.payload.content).not.toContain(keptWorkNotice);
 }, 12_000);

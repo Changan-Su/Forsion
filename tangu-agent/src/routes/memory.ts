@@ -13,11 +13,11 @@ import { syncNow, getSyncStatus } from '../services/memorySyncService.js';
 import { runWithAgentSlug } from '../seams/runContext.js';
 import { getAgent, listAgents, resolveMemorySlug, isValidSlug } from '../agents/agentRegistry.js';
 import { MemoryRepositoryError } from '../services/memoryRepository.js';
-import { AGENT_SYNC_SEALED, agentSyncDefault, agentSyncIdentity, agentSyncScope, contentSyncOwnership, setAgentSyncDefault, setContentSyncOwner, setContentSyncOwnership } from '../services/cloudSyncAccount.js';
+import { AGENT_SYNC_SEALED, agentSyncDefault, agentSyncIdentity, agentSyncScope, contentSyncOwnerState, contentSyncOwnership, setAgentSyncDefault, setContentSyncOwner, setContentSyncOwnership } from '../services/cloudSyncAccount.js';
 import { parseRemoteOrigin } from '../services/remoteOrigin.js';
 import { markHumanLibrary, mirrorLegacyHuman } from '../agents/humanFolder.js';
 import { drainHumanSync } from '../services/agentFileSync.js';
-import { beginHumanHandover, commitHumanHandover, HandoverError, readHumanHandover, validTxId, type HandoverRecord } from '../services/humanHandover.js';
+import { beginHumanHandover, commitHumanHandover, drainHumanForRelease, HandoverError, readHumanHandover, validTxId, type HandoverRecord } from '../services/humanHandover.js';
 import { factWithScope, runTagContext } from '../services/deviceTagContext.js';
 
 const router = Router();
@@ -60,6 +60,14 @@ router.get('/agent/sync/content-owner',authMiddleware,async(req:AuthRequest,res)
   try{res.json(contentSyncOwnership(identity.scope));}
   catch(e){res.status(500).json({detail:'Content sync ownership unreadable'});}
 });
+/** Legacy cutover: the live owner bits plus the entry revision (the CAS base the host forwards as expectedOwnerRevision).
+ *  Strict read: an unreadable owner file is 500, never revision 0. */
+router.get('/agent/sync/content-owner/state',authMiddleware,async(req:AuthRequest,res)=>{
+  const identity=contentOwnerIdentity(req,res);if(!identity)return;
+  let owner;
+  try{owner=contentSyncOwnerState(identity.scope);}catch(e){return void res.status(500).json({detail:'Content sync ownership unreadable'});}
+  res.json({ok:true,human:owner.human,agents:owner.agents,revision:owner.revision});
+});
 /** 卡三 §6.2 第 2–3 步:把 human 交给新同步的 Human 库。和 PUT content-owner {human:true} 不同:
  *  先记 Human 库标记(镜像换规矩)、再翻 human 那一位,不中止在途的旧通道请求,不跑镜像;等这个账号排着的同步轮次自然结束(最多 waitMs,
  *  缺省 30 秒、上限 120 秒),回读两位和 uncertain(发出了写云请求、影子没跟上的 human/… 路径,新同步按「两边都动过」处理)。
@@ -83,6 +91,18 @@ router.post('/agent/sync/human-handover',authMiddleware,async(req:AuthRequest,re
   let owns;
   try{owns=contentSyncOwnership(identity.scope);}catch(e){return void res.status(500).json({detail:'Content sync ownership unreadable'});}
   res.json({ok:true,...owns,drained,uncertain});
+});
+// Dedicated route so an old engine cannot interpret a release as the ordinary owner flip.
+router.post('/agent/sync/human-handover/release-drain',authMiddleware,async(req:AuthRequest,res)=>{
+  const identity=contentOwnerIdentity(req,res);if(!identity)return;
+  const {txId,expectedOwnerRevision,waitMs}=req.body??{};
+  if(!validTxId(txId))return void res.status(400).json({detail:'invalid_tx'});
+  if(!Number.isSafeInteger(expectedOwnerRevision)||expectedOwnerRevision<0)return void res.status(400).json({detail:'invalid_owner_revision'});
+  const wait=typeof waitMs==='number'&&Number.isFinite(waitMs)?Math.min(Math.max(waitMs,0),120_000):30_000;
+  try{
+    const {drained,risk}=await drainHumanForRelease(identity,txId,expectedOwnerRevision,wait);
+    res.json({ok:true,txId,state:drained?'drained':'drain-unconfirmed',drained,uncertain:risk.map(t=>t.path),widened:risk.some(t=>t.prefix===true)});
+  }catch(e){handoverFailure(res,e);}
 });
 /** Cutover §C5 bump record: the host reports the Human generation it committed for this txId. Only after a durable drain. */
 router.post('/agent/sync/human-handover/commit',authMiddleware,async(req:AuthRequest,res)=>{

@@ -25,6 +25,7 @@ import { pluginSetupSettled, usePluginStore } from '../pluginStore'
 import type { AmadeusPlugin } from '../types'
 import { resolveAddonBases } from './adapter'
 import { ADDON_INBOX_TIMEOUT_MS, addonHookStates, addonStatus, applyAddonRebaseSwap, beginAddonRebaseSwap, endAddonRebaseSwap, restoreAddonRebaseRecords, snapshotAddonRebaseRecords } from './control'
+import { checkRestoredAbsorbs, pendingRestoreHolds } from './absorbs'
 import { addonFailureText } from './failureText'
 import { changelogSection } from './preswap'
 import { addonSurfaceRecord, compareAddonSurface } from './surface'
@@ -429,11 +430,13 @@ export async function notifyAll(): Promise<void> {
 const pluginOf = (id: string): AmadeusPlugin | undefined => usePluginStore.getState().plugins.find((p) => p.id === id)
 
 /** 重载这一个(主窗强制重读代码),再广播给别的窗口。重载失败 = false(换上后的再体检据此判没过:旧的那份可能还在跑)。 */
-async function reloadAddon(id: string): Promise<boolean> {
+async function reloadAddon(id: string, restored = false): Promise<boolean> {
   let ok = true
   await usePluginStore.getState().reloadOne(id, { force: true, strict: true }).catch((e) => { ok = false; console.warn(`[amadeus] add-on ${id} reload after rebase failed`, e) })
   const { announceExtensionsChanged } = await import('../../../amadeusPlugins')
-  announceExtensionsChanged('amadeus-plugin', [id])
+  const holds = restored ? pendingRestoreHolds(id) : []
+  if (holds.length) announceExtensionsChanged('amadeus-plugin', [id], holds)
+  else announceExtensionsChanged('amadeus-plugin', [id])
   return ok
 }
 
@@ -579,7 +582,10 @@ export async function restoreAddonRebase(jobId: string): Promise<boolean> {
   if (!r.ok) { toast(translate('addonRebase.restoreFailed', { name: name(job), error: addonFailureText(r, 'restore') }), true); return false }
   const a = pluginOf(job.addon.id)
   if (a && r.records) restoreAddonRebaseRecords(a, r.records)
-  if (a) await reloadAddon(a.id)
+  if (a) {
+    await checkRestoredAbsorbs(a, () => usePluginStore.getState().plugins)
+    await reloadAddon(a.id, true)
+  }
   await refreshAddonRebaseSwapped()
   return true
 }

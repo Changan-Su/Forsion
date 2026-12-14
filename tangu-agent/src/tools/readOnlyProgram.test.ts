@@ -1,3 +1,5 @@
+import { readOnlyCodeProvider } from './builtin/readOnlyCode.js';
+import type { ToolContext } from './toolTypes.js';
 import { describe, expect, it, vi } from 'vitest';
 import { runReadOnlyProgram } from './readOnlyProgram.js';
 describe('isolated read-only programs', () => {
@@ -29,4 +31,20 @@ describe('isolated read-only programs', () => {
     await expect(runReadOnlyProgram('print(tool("read_file", {path:"x"}))', { call: async () => { throw new Error('Access denied'); } })).rejects.toThrow('Access denied');
     await expect(runReadOnlyProgram('tool("read_file", {})', { call: async () => 'x'.repeat(2_000_001) })).rejects.toThrow('input budget');
   });
+});
+
+it('retains the last counterexample and reports incomplete or failed reads without raw material', async () => {
+  const read = readOnlyCodeProvider.tools()[0].execute;
+  const code = 'for (let i=1;i<=12;i++) { const text=tool("read_file",{path:i+".txt"}); if(text.includes("disputed")) print([i,"disputed"]); }';
+  const output = await read({ code }, { runReadOnlyTool: async (_name, args) =>
+    args.path === '12.txt' ? '[lines 1-1 of 1]\ndisputed' : '[lines 2-3 of 5]\nprivate',
+  } as ToolContext);
+  expect(output).toContain('[12,"disputed"]');
+  expect(output).toContain('12 calls, 11 partial, 0 failed');
+  expect(output).toContain('"12.txt" [lines 1-1 of 1]');
+  expect(output).not.toContain('private');
+  await expect(read({ code }, { runReadOnlyTool: async (_name, args) => {
+    if (args.path === '12.txt') throw new Error('unavailable');
+    return 'private';
+  } } as ToolContext)).rejects.toThrow(/unavailable[\s\S]*12 calls, 0 partial, 1 failed[\s\S]*"12.txt" \(failed\)/);
 });

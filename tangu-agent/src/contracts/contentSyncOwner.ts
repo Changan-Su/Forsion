@@ -12,13 +12,29 @@
  * 只增不改:别把 owner 的意思改成别的;要加第三位就在 contentOwns 里加字段。
  */
 export interface ContentOwns { human: boolean; agents: boolean }
-export interface AccountSyncDefault { enabled: boolean; revision: number; owner?: 'content'; contentOwns?: ContentOwns }
+export interface HumanCutoverFence { txId: string; mode: 'flip' | 'release' }
+export interface AccountSyncDefault { humanCutover?: HumanCutoverFence; enabled: boolean; revision: number; owner?: 'content'; contentOwns?: ContentOwns }
 
 export function contentOwnsOf(entry: Partial<AccountSyncDefault> | null | undefined): ContentOwns {
   const owns = entry?.contentOwns;
   if (owns && typeof owns === 'object') return { human: owns.human === true, agents: owns.agents === true };
   if (entry?.owner === 'content') return { human: true, agents: true };
   return { human: false, agents: false };
+}
+
+export function humanCutoverFence(entry: Partial<AccountSyncDefault> | null | undefined): HumanCutoverFence | undefined {
+  const fence = entry?.humanCutover;
+  if (fence === undefined) return undefined;
+  if (!fence || typeof fence.txId !== 'string' || !fence.txId || (fence.mode !== 'flip' && fence.mode !== 'release')) {
+    throw new Error('invalid Human cutover fence');
+  }
+  return fence;
+}
+
+function keepHumanFence(entry: Partial<AccountSyncDefault> | null | undefined, human: boolean) {
+  const fence = humanCutoverFence(entry);
+  if (fence && !human) throw new Error('Human cutover is fenced');
+  return human && fence ? { humanCutover: fence } : {};
 }
 
 const nextRevision = (entry: Partial<AccountSyncDefault> | null | undefined): number =>
@@ -34,6 +50,7 @@ export function withContentOwns(entry: Partial<AccountSyncDefault> | null | unde
   return {
     enabled: entry?.enabled === true,
     revision: nextRevision(entry),
+    ...keepHumanFence(entry, owns.human),
     ...(owns.human ? { owner: 'content' as const } : {}),
     ...(owns.human || owns.agents ? { contentOwns: owns } : {}),
   };
@@ -42,5 +59,5 @@ export function withContentOwns(entry: Partial<AccountSyncDefault> | null | unde
 /** 老 claim(true / false,老宿主 PUT {enabled}、external 模式的老 claim)写出的形状,和第 2 步之前一字不差:
  *  开 = 只记 owner:'content'(contentOwnsOf 读作两位都是 content),关 = owner、contentOwns 都不写。新写法(contentOwns)只由新 body 写。 */
 export function withLegacyContentOwner(entry: Partial<AccountSyncDefault> | null | undefined, enabled: boolean): AccountSyncDefault {
-  return { enabled: entry?.enabled === true, revision: nextRevision(entry), ...(enabled ? { owner: 'content' as const } : {}) };
+  return { enabled: entry?.enabled === true, revision: nextRevision(entry), ...keepHumanFence(entry, enabled), ...(enabled ? { owner: 'content' as const } : {}) };
 }

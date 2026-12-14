@@ -432,6 +432,7 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
     pinned: true, // 账号卡钉死最底:不参与拖拽/收纳/溢出
     component: ({ expanded }) => (
       <AccountCard
+        weeklyRing={UI_MODE !== 'mobile' && !window.tangu?.mobile}
         compact={!expanded}
         onToast={app().toast}
         onAuthChange={PRODUCT.agentBackend ? () => setTimeout(() => void app().connect(app().cfg), 1500) : undefined}

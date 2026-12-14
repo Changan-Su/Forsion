@@ -48,7 +48,7 @@ import { registeredViews } from './plugin-diag-live.mjs';
 import { BLOCKED_PREFIX, guardDetail, guardLogSize, guardReport, readGuardLog } from './home-guard.mjs';
 
 // The host's own comparison, identity check, request and result parser (src/contracts/addonRebase.ts), from the build:
-// a live run builds first anyway. `--selftest` on an unbuilt tree (probe-windows-contracts) skips the rows that need it.
+// a live run builds first anyway. `--selftest` on an unbuilt tree skips the rows that need it.
 let contract = null;
 try { contract = await import(new URL('../../dist/contracts/addonRebase.js', import.meta.url)); } catch { /* see above */ }
 export const hasRebaseContract = () => !!contract;
@@ -588,7 +588,8 @@ export async function rebaseSelftest() {
   try {
     const installedDir = join(X, 'installed');
     cpSync(join(FIXTURES, ADDON.fixture), installedDir, { recursive: true });
-    const srcMain = readFileSync(join(installedDir, 'main.js'), 'utf8');
+    // The negative controls below edit LF-delimited blocks. Normalize only the in-memory fixture.
+    const srcMain = readFileSync(join(installedDir, 'main.js'), 'utf8').replace(/\r\n/g, '\n');
     const srcManifest = JSON.parse(readFileSync(join(installedDir, 'manifest.json'), 'utf8'));
     const srcSamples = readFileSync(join(installedDir, 'samples.json'), 'utf8');
     const renamed = srcMain.replace("'.rl-archive-head'", "'.rl-finished-head'").replace("after('archive'", "after('mark-finished'");

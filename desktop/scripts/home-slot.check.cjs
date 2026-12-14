@@ -148,11 +148,11 @@ async function main() {
 
     // 2b 从没拖过(盘上没有顺序存档)的用户走默认序(10-09 用户定;= spaces.tsx 的 SPACES 注册序)。
     // 自动化 / 造物 12-12 并进 Tangu,不再是 Space,不在默认序里。
-    const DEFAULT_ORDER = ['tangu', 'amadeus', 'calendar', 'inbox', 'coding', 'image-studio', 'muse', 'public'].map((id) => `space:${id}`)
+    const DEFAULT_ORDER = ['tangu', 'amadeus', 'calendar', 'inbox', 'muse', 'public'].map((id) => `space:${id}`)
     const seen = idsOf(s0).filter((id) => DEFAULT_ORDER.includes(id))
     check(
-      '2b 没有顺序存档时上区按默认序:Tangu → 笔记 → 日历 → 收件箱 → 编码 → 图像 → 其余',
-      s0.order.length === 0 && seen.length >= 5 && JSON.stringify(seen) === JSON.stringify(DEFAULT_ORDER.filter((id) => seen.includes(id))),
+      '2b 没有顺序存档时上区按默认序:Tangu → 笔记 → 日历 → 收件箱 → 其余',
+      !idsOf(s0).some(id => ['space:coding', 'space:image-studio'].includes(id)) && s0.order.length === 0 && seen.length >= 5 && JSON.stringify(seen) === JSON.stringify(DEFAULT_ORDER.filter((id) => seen.includes(id))),
       JSON.stringify({ order: s0.order, top: idsOf(s0) }),
     )
 

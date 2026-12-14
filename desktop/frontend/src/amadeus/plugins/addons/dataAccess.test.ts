@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AmadeusPlugin } from '../types'
 import { addonBaseDataAllowed, addonDataGrant, setAddonDataGrantForTest } from './data'
-import { addonDataChoice, addonDataChoicesOf, choicesStateOf, loadAddonDataChoices, resetAddonDataChoicesForTest, setAddonDataChoices } from './dataAccess'
+import { addonDataChoice, addonDataChoicesOf, choicesStateOf, loadAddonDataChoices, readGrants, resetAddonDataChoicesForTest, setAddonDataChoices } from './dataAccess'
 import { setAddonsEnabledForTest } from './flag'
 
 const ADDON = 'market-0f8f3c1e-2d4b-4c6a-9b1e-7a2f5d3c4b1a'
@@ -115,4 +115,26 @@ describe('只是加载这些模块', () => {
     expect(pluginAddonsEnabled).not.toHaveBeenCalled()
     expect(get).not.toHaveBeenCalled()
   })
+})
+
+it('I3 reads the mask in the gate and original choices in the UI after a review broadcast', async () => {
+  const choices = { [ADDON]: { flashcards: true } }
+  const bridge = fakeBridge({ ok: true, choices, masked: choices })
+  await loadAddonDataChoices()
+  expect(addonDataChoice(ADDON, 'flashcards')).toBe(true)
+  bridge.push({ ok: true, choices, masked: { [ADDON]: { flashcards: false } } })
+  expect(addonDataChoice(ADDON, 'flashcards')).toBe(false)
+  expect(addonDataChoicesOf(ADDON)).toEqual({ flashcards: true })
+})
+
+it('I5 a failed direct read invalidates a cached allow until the next successful read', async () => {
+  const choices = { [ADDON]: { flashcards: true } }
+  const bridge = fakeBridge({ ok: true, choices, masked: choices, records: {}, gens: {} })
+  await loadAddonDataChoices()
+  expect(addonDataChoice(ADDON, 'flashcards')).toBe(true)
+  bridge.get.mockResolvedValueOnce({ ok: false })
+  await expect(readGrants()).rejects.toThrow()
+  expect(addonDataChoice(ADDON, 'flashcards')).toBeUndefined()
+  await loadAddonDataChoices()
+  expect(addonDataChoice(ADDON, 'flashcards')).toBe(true)
 })

@@ -42,7 +42,7 @@ const call = (name: string, args: Record<string, unknown> = {}): ToolCall =>
 let home: string;
 let seq = 0;
 /** 跑一次闸;弹了卡就按 answer 兑现(缺省 = 中止,闸按拒绝收场)。 */
-async function gate(c: ToolCall, ctx: Record<string, any>, answer?: 'approve' | 'approve_always'): Promise<{ asked: boolean; decision: any; request?: any }> {
+async function gate(c: ToolCall, ctx: Record<string, any>, answer?: 'approve' | 'approve_always', beforeAnswer?: () => void): Promise<{ asked: boolean; decision: any; request?: any }> {
   const runId = `A${++seq}`;
   const ac = new AbortController();
   const before = state.publish.mock.calls.length;
@@ -51,7 +51,10 @@ async function gate(c: ToolCall, ctx: Record<string, any>, answer?: 'approve' | 
   const settled = await Promise.race([p.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 150))]);
   if (!settled) {
     request = state.publish.mock.calls.slice(before).find((x: any[]) => x[0] === runId && x[1] === 'approval_request')?.[2];
-    if (answer && request) resolveApproval(request.approvalId, { action: answer }, runId);
+    if (answer && request) {
+      beforeAnswer?.();
+      resolveApproval(request.approvalId, { action: answer }, runId);
+    }
     else ac.abort();
   }
   return { asked: !!request, decision: await p, request };
@@ -107,12 +110,38 @@ describe("capabilities.approval: 'always'", () => {
   });
 
   it('does not remember Always Allow from a superseded turn', async () => {
+    let current = true;
     const stale = await gate(call('plain_command'), {
-      approvalMode: 'auto-edit', sessionId: 'S-stale', approvalTurnIsCurrent: () => false,
-    }, 'approve_always');
+      approvalMode: 'auto-edit', sessionId: 'S-stale', approvalTurnIsCurrent: () => current,
+    }, 'approve_always', () => { current = false; });
     expect(stale.asked).toBe(true);
     expect(stale.decision.userConfirmed).toBe(true);
     expect(isAlwaysAllowed('S-stale', 'plain_command')).toBe(false);
+  });
+
+  it('never publishes a superseded approval, including one waiting behind another card', async () => {
+    const runId = 'queued-stale';
+    const ac = new AbortController();
+    let current = true;
+    const ctx = { sessionId: 'S-queued', execMode: 'host', profile, approvalMode: 'auto-edit' as const,
+      park: true, approvalTurnIsCurrent: () => current };
+    const cards = () => state.publish.mock.calls.filter(([id, event]) => id === runId && event === 'approval_request');
+    try {
+      const first = await gateToolCall(runId, call('plain_command'), ctx, ac.signal);
+      if (first.action !== 'park') throw new Error('expected an interactive approval');
+      await vi.waitFor(() => expect(cards()).toHaveLength(1));
+      const second = await gateToolCall(runId, call('spend_asset'), ctx, ac.signal);
+      if (second.action !== 'park') throw new Error('expected a queued approval');
+      current = false;
+      expect(resolveApproval(cards()[0][2].approvalId, { action: 'approve_always' }, runId)).toBe(true);
+      expect(await first.decided).toMatchObject({ action: 'approve', userConfirmed: true });
+      expect(isAlwaysAllowed(ctx.sessionId, 'plain_command')).toBe(false);
+      await new Promise(resolve => setImmediate(resolve));
+      expect(cards()).toHaveLength(1);
+      expect(await second.decided).toMatchObject({ action: 'reject', rejectReason: expect.stringContaining('changed') });
+      expect(await gateToolCall(runId, call('plain_command'), ctx, ac.signal)).toMatchObject({ action: 'reject' });
+      expect(cards()).toHaveLength(1);
+    } finally { ac.abort(); }
   });
 
   it('用户写的 allow 规则与 hook 的 allow 都不放行;deny 规则与 hook 的 block 照样拒', async () => {

@@ -7,7 +7,7 @@ import type { ActiveWindowSample } from '../../shared/activeWindow'
 import type { DesktopPermissionId, DesktopPermissionRequestOptions, DesktopPermissionsSnapshot } from '../../shared/desktopPermissions'
 import type { ComputerHistoryApi } from '../../shared/computerHistory'
 import type { LocalUnitsApi } from '../../shared/localUnits'
-import type { AddonDataExpect, AddonDataSetResult } from '../../shared/addonDataAccess'
+import type { GrantOperations, AddonDataExpect, AddonDataSetResult } from '../../shared/addonDataAccess'
 import type { AddonRebaseAckResult, AddonRebasePendingRecords, AddonRebaseReleaseResult } from '../../shared/addonRebaseIpc'
 export type { DesktopPermissionId, DesktopPermissionRequestOptions, DesktopPermissionsSnapshot, DesktopPermissionState } from '../../shared/desktopPermissions'
 import type { MuseTodoEvidence } from '../../../tangu-agent/src/contracts/clientTypes'
@@ -262,6 +262,7 @@ export interface MuseTriggerUpsert {
   n?: number
   match?: string
   time?: string
+  time_zone?: string
   datetime?: string
   interval?: string
   event?: 'row_added' | 'cell_changed'
@@ -306,7 +307,7 @@ export interface AutomationExecutionInfo {
   trigger_id: string
   origin: 'auto' | 'manual' | string
   status: string
-  steps: { type: string; tool?: string; ok: boolean; summary: string; observed?: boolean; target?: string; row?: string }[]
+  steps: { executionRunId?: string; executionStatus?: string; type: string; tool?: string; ok: boolean; summary: string; observed?: boolean; target?: string; row?: string }[]
   error: string | null
   created_at: string
 }
@@ -896,7 +897,7 @@ declare global {
       /** 「已并入原版」(插件拓展 C5):主进程现读两份 manifest、现算拓展的文件夹摘要。回 AbsorbCheck(electron/addonAbsorbs.ts),只有主窗调。 */
       addonsAbsorbs?(req: { base: string; addon: string }): Promise<unknown>
       /** 拓展读原插件另存数据的用户选择(插件拓展 C3):形状见 amadeus/plugins/addons/dataAccess.ts。 */
-      addonDataAccess?: {
+      addonDataAccess?: GrantOperations & {
         get(): Promise<unknown>
         set(addonId: string, patch: Record<string, boolean | null> | null): Promise<unknown>
         /** 比较后写:expect = 原插件包名 → 此刻应是的值(null = 没设过);不等回 changed + current、读不出回 unreadable,都不写。 */

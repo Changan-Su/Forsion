@@ -4,7 +4,14 @@ const { spawnSync } = require('node:child_process');
 const root = path.resolve(__dirname, '../..');
 const suites = {
   'tangu-agent': [
-    'src/services/pullReview.test.ts', 'test/repoAgentsDoc.test.ts', 'src/services/thinkingCatalog.test.ts',
+    'src/services/agentLoop.delivery.test.ts', 'src/tools/documentRevisionDocx.test.ts', 'test/museScheduleDelivery.test.ts', 'src/plugins/lifecycle.test.ts',
+    'src/services/delivery.test.ts', 'src/tools/documentRevision.test.ts',
+    'src/adapters/standalone/sqliteCopyCheck.test.ts', 'src/mcp/toolPages.test.ts',
+    'src/services/checkpoints.changes.test.ts', 'src/tui/approvalPrompt.test.ts',
+    'src/routes/memory.contentOwner.test.ts',
+    'src/tools/noteColumns.test.ts', 'test/writeFileStale.test.ts',
+    'src/profiles/promptSections.test.ts', 'src/services/taskProgressGuard.test.ts', 'src/services/agentLoop.finishNudge.test.ts', 'test/hostExec.test.ts',
+    'src/services/pullReview.test.ts', 'test/repoAgentsDoc.test.ts', 'src/services/thinkingCatalog.test.ts', 'src/llm/effortWire.test.ts',
     'src/tools/customHttp.security.test.ts', 'test/publicHttp.security.test.ts',
     'test/webFetch.test.ts', 'src/standalone/diagnostics.test.ts',
     'src/mcp/redirects.test.ts', 'src/mcp/manager.test.ts',
@@ -12,7 +19,7 @@ const suites = {
     'src/tools/registryArgs.test.ts', 'test/taskOutcomes.test.ts',
     // Agent-facing invariants: each failure message states the rule.
     'src/llm/outboundMask.marks.test.ts', 'test/directModelCalls.guard.test.ts', 'test/subscriptionProviders.guard.test.ts',
-    'src/services/museCacheKeepalive.test.ts', 'src/services/museCacheCycle.test.ts',
+    'src/services/superAgent.test.ts', 'src/services/museCacheKeepalive.test.ts', 'src/services/museCacheCycle.test.ts',
     'test/liveHarnessUtf8Stream.test.mjs',
     'src/contracts/intelligentUiSurface.test.ts', 'src/contracts/intelligentUiDraft.test.ts',
     'src/tools/intelligentUiGolden.test.ts', 'src/tools/answerForm.test.ts',
@@ -25,10 +32,20 @@ const suites = {
     'src/contracts/addonRebase.test.ts', 'src/routes/inbox.idempotency.test.ts', 'src/db/migrate.inbox.test.ts',
   ],
   desktop: [
+    'electron/luoshu.test.ts',
+    'electron/blankWindowDrag.test.ts',
+    'frontend/src/theme/spaceAppearance.test.ts',
+    'electron/cloudServiceRoutes.test.ts',
+    'frontend/src/components/LocalPluginCheck.test.ts', 'electron/unitWeb.remoteLock.test.ts', 'frontend/src/components/PluginSettingsHost.test.ts', 'frontend/src/amadeus/plugins/pluginLifecycle.test.ts',
+    'frontend/src/components/LocalMigrationCheck.test.ts', 'frontend/src/components/remarkLlmMath.test.ts',
     'frontend/src/components/modelPill.test.ts', 'frontend/src/components/modelPickerHost.test.ts',
     'frontend/src/views/chat2/pullReviewModel.test.ts', 'frontend/src/views/chat2/composerDrafts.test.ts', 'frontend/src/views/homeContinue.test.ts',
     'electron/humanHost.e2e.test.ts', // Requires an Extend checkout. Opt in with npm run e2e:humanhost.
-    'electron/contentSyncHost.test.ts', 'electron/cloudHost.test.ts', 'electron/syncOwnership.test.ts', 'electron/strictSyncRoots.test.ts',
+    'electron/contentSyncHost.test.ts', 'electron/cloudHost.test.ts', 'frontend/src/views/artificial/recentCreations.test.ts', 'frontend/src/views/imageStudio/fromChat.test.ts',
+    'electron/syncOwnership.test.ts', 'electron/strictSyncRoots.test.ts',
+    // Legacy cutover: Q root identity, admission by path or identity, pending(account), new transactions off by default.
+    'electron/legacyCutoverRoots.test.ts', 'electron/legacyCutoverHost.test.ts', 'electron/amadeus/settings.legacyCutover.test.ts',
+    'electron/createContentSyncHost.legacyCutover.test.ts', 'electron/legacyRetirementFacts.test.ts',
     'frontend/src/components/SyncSettings.human.test.ts', 'frontend/src/sync/vaultSyncText.test.ts', 'frontend/src/syncSettingsHarness.smoke.test.ts',
     'frontend/src/sync/syncNotices.test.ts', 'frontend/src/sync/composeVaultSync.test.ts', 'frontend/src/sync/v2/v2.test.ts',
     'frontend/src/stores/notificationWiring.sync.test.ts',
@@ -40,6 +57,7 @@ const suites = {
     'frontend/src/views/AgentProfile.sealed.test.ts',
     'frontend/src/views/agentProfileDock.test.ts', 'frontend/src/spaceWindowLanding.test.ts',
     'frontend/src/spaces.startup.test.ts', 'frontend/src/views/agentProfileNav.test.ts',
+    'frontend/src/views/workFileScope.test.ts', 'frontend/src/features/nativeFeatures.test.ts',
     'frontend/src/views/OrbitsView.test.ts', 'frontend/src/views/workspaceMode.test.ts',
     'frontend/src/amadeus/store/noteViewStore.test.ts',
     'frontend/src/amadeus/blocks/markdown/marks.test.ts',
@@ -92,6 +110,7 @@ const suites = {
     // a thrown read of the noted data choices is not "nothing noted", an untouched "Your call" row stays undecided.
     'frontend/src/amadeus/plugins/addons/failureText.test.ts', 'frontend/src/amadeus/plugins/addons/rebase.notify.test.ts',
     'frontend/src/amadeus/plugins/addons/preswap.test.ts', 'frontend/src/services/marketSubscriptions.test.ts',
+    'frontend/src/services/marketSubscriptions.grants.test.ts', 'electron/addonDataAccess.test.ts', 'frontend/src/amadeus/plugins/addons/dataAccess.test.ts',
     'frontend/src/components/MarketAddons.subscribe.test.ts',
     'frontend/src/components/MarketCollections.test.ts', 'frontend/src/services/marketService.test.ts',
   ],

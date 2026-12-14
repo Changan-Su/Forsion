@@ -54,6 +54,13 @@ import { citeIndexOf } from '../../../../../tangu-agent/src/contracts/citeSource
 import { CITE_HOVER } from './citeHover'
 
 registerMessages({
+  'delivery.captureMissing': { zh: '客户端实拍和结果尚未核实。请打开目标窗口，核对输入和结果后同屏截图。', en: 'Capture and outcome unverified. Open the client, check the input and result, and capture them together.' },
+  'delivery.fileMissing': { zh: '未记录文件展示，请确认交付位置。', en: 'No file display recorded. Check the delivery location.' },
+  'delivery.checkFile': { zh: '已展示文件，请打开核对内容。', en: 'File shown. Open it to check the contents.' },
+  'delivery.limit': { zh: '已到轮数上限（{count} 轮）', en: 'Turn limit reached ({count} turns)' },
+  'delivery.cut': { zh: '输出被截断', en: 'Output truncated' },
+  'delivery.repeated': { zh: '工具连续失败', en: 'Repeated tool failures' },
+  'delivery.recovery': { zh: '窗口恢复次数已用尽', en: 'Window recovery attempts exhausted' },
   'pc.openProfile': { zh: '查看 {name} 的资料', en: 'Open {name}\'s profile' },
   'pc.openMine': { zh: '查看我的资料', en: 'Open my profile' },
   'chat.team.working': { zh: '工作中 · {activity}', en: 'Working · {activity}' },
@@ -255,6 +262,8 @@ const SUB_EXPIRED_RE = /provided authentication token is expired|try signing in 
 const ERR_RULES: Array<[RegExp, string]> = [
   // 引擎自家错误码(agentLoop publish 的 error 字段是裸码):精确规则放前面
   [SUB_EXPIRED_RE, 'chat.err.subExpired'], // 比下面通用的 401 更具体,必须排在它前面
+  [/\b(?:invalid_model|model_not_found|model_not_available|unsupported_model)\b/i, 'chat.err.retryModel'],
+  [/\b(?:content_policy_violation|policy_violation|content_filter|safety_violation)\b/i, 'chat.err.retryPolicy'],
   [/token_quota_exceeded/i, 'chat.err.quota'],
   [/model_tier_locked/i, 'chat.err.tierLocked'], // 会员档位用不了这个模型(服务端 403);必须排在通用 401/403 前面
   [/masking_failed/, 'chat.err.maskFailed'], // 引擎 llm/outboundMask.ts:开着却跑不了 → 这一轮不发
@@ -351,6 +360,8 @@ registerMessages({
     zh: 'AI 额度用完了，积分也用完了：可以充值积分、使用重置卡立即恢复，或升级会员提高上限',
     en: 'Your AI quota and points are both used up — top up points, use a reset card to restore it now, or upgrade your plan',
   },
+  'chat.err.retryModel': { zh: '当前模型不可用，请检查模型名称或切换模型', en: 'This model is unavailable. Check its name or switch models.' },
+  'chat.err.retryPolicy': { zh: '服务商因内容政策拒绝了请求，请修改后再发送', en: 'The provider declined this request under its content policy. Revise it before sending.' },
   'chat.retry': { zh: '重试', en: 'Retry' },
   'chat.continue': { zh: '继续生成', en: 'Continue' },
   'chat.continueTip': { zh: '保留已生成的内容，从断开处接着写', en: 'Keep what was generated and pick up where it stopped' },
@@ -595,7 +606,7 @@ function RunErrorRow({ msg, sessionId, modelId, handlers }: { msg: UiMessage; se
       {(canRetry || (handlers?.onCopy && msg.error)) && (
         <div className="t2-retry-row">
           {canContinue && <button type="button" className="t2-retry-btn lead" data-testid="msg-continue" title={t('chat.continueTip')} onClick={() => handlers!.onContinue!()}><StepForward size={13} />{t('chat.continue')}</button>}
-          {canRetry && <button type="button" className={canContinue ? 't2-retry-btn' : 't2-retry-btn lead'} data-testid="msg-retry" title={canContinue ? t('chat.regenerateTip') : undefined} onClick={() => handlers!.onRetry!()}><RotateCcw size={13} />{t(canContinue ? 'chat.action.regenerate' : 'chat.retry')}</button>}
+          {canRetry && <button type="button" className={canContinue ? 't2-retry-btn' : 't2-retry-btn lead'} data-testid="msg-retry" title={canContinue ? t('chat.regenerateTip') : undefined} onClick={() => handlers!.onRetry!()}><RotateCcw size={13} />{t(canContinue ? 'chat.action.regenerate' : 'chat.retryOriginal')}</button>}
           {handlers?.onCopy && msg.error && <button type="button" className="t2-retry-btn" onClick={() => handlers.onCopy!(msg.error!)}><Copy size={13} />{t('chat.copyError')}</button>}
         </div>
       )}
@@ -1318,6 +1329,16 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
         {msg.inquiries?.filter((q) => q !== planInq && q.status !== 'pending').map((q) => (q.status === 'expired' && handlers?.onJumpDeck
           ? <div key={q.inquiryId} className="t2-dim t2-apv-pointer" data-inquiry-expired={q.inquiryId}><CircleX size={12} /><span>{t('chat.inquiry.expiredLine', { q: q.question })}</span></div>
           : <InquiryCard key={q.inquiryId} req={q} onAnswer={() => {}} />))}
+        {msg.status === 'done' && msg.delivery?.v === 1 && Array.isArray(msg.delivery.items) && (
+          <div className="t2-dim">
+            {msg.delivery.limit && t('delivery.limit', { count: msg.delivery.limit.turns })}
+            {msg.delivery.stopReason === 'output_limit' && !msg.truncated && t('delivery.cut')}
+            {msg.delivery.stopReason === 'repeated_failure' && t('delivery.repeated')}
+            {msg.delivery.stopReason === 'recovery_exhausted' && t('delivery.recovery')}
+            {msg.delivery.items.map(item => <div key={item.id}>{item.missingCode === 'capture_unverified'
+              ? t('delivery.captureMissing') : item.missingCode === 'file_missing' ? t('delivery.fileMissing') : t('delivery.checkFile')}</div>)}
+          </div>
+        )}
         {msg.status === 'done' && msg.refused && <div className="t2-dim" data-halt="refused">{t('chat.refused')}</div>}
         {msg.status === 'error' && <RunErrorRow msg={msg} sessionId={runSid} modelId={msg.fallback?.to ?? modelId} handlers={handlers} />}
         <HaltRow msg={msg} sessionId={runSid} handlers={handlers} />

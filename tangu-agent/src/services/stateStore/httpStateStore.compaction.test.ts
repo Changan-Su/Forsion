@@ -17,7 +17,7 @@ it('thin worker compacts over HTTP, then a fresh store hydrates the persisted ch
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: any) => {
     requests.push(url);
     let body: any;
-    if (url.endsWith('/compaction/messages')) body = [{ id: 'u', role: 'user', content: 'Remember CLOUD-STATE-42', timestamp: 100 }, { id: 'a', role: 'model', content: 'Remembered.', timestamp: 200 }];
+    if (url.endsWith('/compaction/messages')) body = [{ id: 'u', role: 'user', content: 'Remember CLOUD-STATE-42', timestamp: 100 }, { id: 'a', role: 'model', content: 'Remembered. ' + 'detail '.repeat(60), timestamp: 200 }];
     else if (url.endsWith('/compaction') && init.method === 'GET') body = { checkpoint, history: { through: 200, digest: 'a'.repeat(32) } };
     else if (url.endsWith('/compaction')) {
       const b = JSON.parse(init.body);

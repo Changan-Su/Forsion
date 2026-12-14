@@ -196,3 +196,12 @@ it('holds and drains private plugin calls without exposing the issuer on the pro
   shell.runLocal(call)
   expect(call).toHaveBeenCalledOnce()
 })
+
+it('keeps installation inspection on the local host while an online vault is open', async () => {
+  const inspectLocalPlugins = vi.fn(async () => [])
+  const w: Win = { amadeusLocal: { ...fakeLocal().api, inspectLocalPlugins } }
+  installBridgeShell(w)
+  getBridgeShell(w)!.replace(fakeLocal().api)
+  await w.amadeus!.inspectLocalPlugins!()
+  expect(inspectLocalPlugins).toHaveBeenCalledOnce()
+})

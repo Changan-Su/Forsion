@@ -61,6 +61,7 @@ export class CloudServiceRoutes {
     const readings: ServiceRouteState['readings'] = {}
     // One pair at a time. HEAD probes never run inference or duplicate a user request.
     for (const id of Object.keys(probePaths) as ApiService[]) {
+      const modelProbe = id === 'chat' || id === 'tts' || id === 'catalog'
       const direct: number[] = [], hk: number[] = [], pairedDirect: number[] = [], pairedHk: number[] = []
       let wins = 0
       for (let i=0; i<(available ? 6 : 1); i++) {
@@ -70,6 +71,10 @@ export class CloudServiceRoutes {
         if (b !== null) hk.push(b)
         if (a !== null && b !== null) { pairedDirect.push(a); pairedHk.push(b); if (b<a) wins++ }
         if (i === 1 && (!hk.length || !direct.length)) break
+        // selectNode needs six pairs and at least five HK wins. Once two
+        // complete pairs favour direct, no remaining sample can switch it.
+        // Keep each filter independent: one catalog can be unavailable.
+        if (modelProbe && pairedDirect.length - wins >= 2) break
       }
       const reading: RouteReading = { direct:median(pairedDirect.length ? pairedDirect : direct),
         hk:median(pairedHk.length ? pairedHk : hk), pairs:pairedDirect.length, hkWins:wins }

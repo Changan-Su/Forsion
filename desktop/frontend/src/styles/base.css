@@ -537,6 +537,9 @@ a:hover { color: var(--accent-ink); }
   justify-content: center;
 }
 .ribbon-account .account-avatar { width: 30px; height: 30px; }
+/* 展开卡原先把外沿裁在 30px 内。只放开头像环，名字仍由 account-meta 截断。 */
+.rb > .rb-pinned .account-card:has(.account-week-ring) { overflow: visible; }
+.account-week-ring { position: absolute; inset: -4px; pointer-events: none; }
 /* 账号过期态:紧凑头像加红点角标 + 完整卡副标题转危险色(点击=重新登录)。 */
 .ribbon-account.expired { position: relative; }
 .ribbon-account.expired::after {
@@ -5169,6 +5172,7 @@ body:has(.mb-shell[data-native-chrome]):has(.vc-bar) .ntf-banner-wrap { top: cal
 .mk-page .mk-main-head { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(220px, 360px) auto; align-items: center; gap: 12px; padding-bottom: 14px; }
 .mk-page .settings-main-title { max-width: none; margin: 0; font-size: var(--ui-font-display, 20px); }
 .mk-title-block { min-width: 0; }
+.mk-title-block .settings-main-title { overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .mk-title-subtitle { margin-top: 4px; font-size: var(--ui-font-meta, 12px); color: var(--text-faint); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .mk-search { height: 36px; min-width: 0; padding: 0 11px; display: flex; align-items: center; gap: 8px; border: var(--border-width) solid transparent; border-radius: var(--radius-pill, 999px); background: var(--overlay-light); color: var(--text-muted); transition: border-color var(--duration-fast), background var(--duration-fast); }
 .mk-search:focus-within { border-color: var(--accent-ink); background: var(--bg-card); }
@@ -5242,7 +5246,7 @@ body:has(.mb-shell[data-native-chrome]):has(.vc-bar) .ntf-banner-wrap { top: cal
 .mk-detail-icon { width: 70px; height: 70px; display: grid; place-items: center; flex: 0 0 auto; border-radius: var(--radius-lg); color: var(--accent-ink); background: var(--accent-light); }
 .mk-detail-intro { min-width: 0; }
 .mk-detail-kind { color: var(--accent-ink); font-size: var(--ui-font-caption, 11px); font-weight: 650; }
-.mk-detail-intro h2 { margin: 3px 0 0; color: var(--text); font-size: var(--ui-font-display, 20px); line-height: 1.2; }
+.mk-detail-intro h2 { overflow-wrap: anywhere; margin: 3px 0 0; color: var(--text); font-size: var(--ui-font-display, 20px); line-height: 1.2; }
 .mk-detail-intro p { max-width: 68ch; margin: 8px 0 0; color: var(--text-light); font-size: var(--ui-font-body, 13px); line-height: 1.6; }
 .mk-detail-byline { margin-top: 10px; color: var(--text-faint); font-size: var(--ui-font-caption, 11px); }
 .mk-detail-layout { display: grid; grid-template-columns: minmax(0, 1fr) 250px; align-items: start; gap: 22px; }

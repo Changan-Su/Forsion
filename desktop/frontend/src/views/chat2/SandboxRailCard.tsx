@@ -145,7 +145,7 @@ export function SandboxRailCard({ live, sessionId, open, onToggle, bodyCap, sque
       {state === 'running' && addon && (load.creation === false
         ? <div className="sbx-rail-note" data-sandbox-addon="not-creation">{addonNotCreationText(t)}</div>
         : load.creation && (load.loaded && !load.error
-          ? row('loaded', <PackageCheck size={14} />, t('sandbox.addon.loaded'), '')
+          ? <div className="sbx-fact ok sbx-rail-fact" data-sandbox-addon="loaded"><PackageCheck size={14} /><span>{t('sandbox.addon.loaded')}</span></div>
           : <>
             {row('load', load.busy ? <Loader2 size={14} className="spin" /> : <Play size={14} />, t('studio.sandbox.load'), '', () => void load.load(), load.busy)}
             <div className="sbx-rail-note" data-sandbox-addon="trust">{t('sandbox.addon.trust')}</div>

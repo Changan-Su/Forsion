@@ -1,3 +1,4 @@
+import { refreshCanvasEntry } from '../useCanvasEntry'
 import { requestTerminalFocus } from './terminalFocus'
 import { hasNativeFeature } from '../features/runtime'
 import { PRODUCT } from '../product'
@@ -212,6 +213,7 @@ export const useBuiltins = create<BuiltinState>((set, get) => ({
 
 function applyToggle(def: BuiltinDef, on: boolean): void {
   applyBuiltin(def, on)
+  if (def.id === 'image-studio' || def.id === 'artificial') refreshCanvasEntry()
 }
 
 /** 外链去哪:遵「应用内链接」开关 —— 开着走内置浏览器标签,否则交给系统浏览器。

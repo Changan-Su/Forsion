@@ -342,10 +342,10 @@ describe('装配行(源码文本钉)', () => {
   // 上面的用例都是自己造 ctx —— 删掉 agentLoop 里的装配它们照样绿。装配本身没有可跑的测试路径,只能钉源码。
   it('agentLoop 只在能力非空时装配 requestClientAction,闭包绑定 runId / sessionId / 能力 / run 信号', () => {
     const src = readFileSync(new URL('../../services/agentLoop.ts', import.meta.url), 'utf-8');
-    expect(src).toContain('...(clientCapabilities?.length ? { requestClientAction: makeClientActionRequester({ runId, sessionId, caps: clientCapabilities, runSignal: ac.signal }) } : {}),');
+    const requester = '...(clientCapabilities?.length ? { requestClientAction: makeClientActionRequester({ runId, sessionId, caps: clientCapabilities, runSignal: ac.signal }) } : {})';
+    expect(src).toContain(requester + ',');
     // 从真正的 `toolGateCtx` 绑定往回追,找出它可能取到的每一个门禁字面量,逐个要求同名简写字段 clientCapabilities:
-    // 现在是 `toolGateCtx = formToolGate ?? await prepareToolGate()`、`formToolGate = cond ? await prepareToolGate() : undefined`,
-    // 字面量在 prepareToolGate() 的 return 里;以前直接写成 `const toolGateCtx = { ... }`。认不出的形状(别的函数调用、
+    // 现在 toolGateCtx 展开 gate 后只加技能字段，gate 来自 prepareToolGate() 的 return。认不出的形状(别的函数调用、
     // 成员访问等)一律算没追到 → 红:宁可改测试,也不放过一条没核过的装配路径(比如外面再包一层把字段盖成 undefined)。
     const sf = ts.createSourceFile('agentLoop.ts', src, ts.ScriptTarget.Latest);
     const inits = new Map<string, ts.Expression>();
@@ -381,18 +381,38 @@ describe('装配行(源码文本钉)', () => {
       }
       return null;
     }
-    const literals = gateLiterals(inits.get('toolGateCtx'), new Set(['toolGateCtx']));
-    expect(literals, 'toolGateCtx 的装配认不出来了:按新形状改这条测试(别放宽成只找字面量)').not.toBeNull();
+    function contextLiteral(name: string) {
+      const expr = inits.get(name);
+      if (!expr || !ts.isObjectLiteralExpression(expr)) throw new Error(`${name} 缺少装配字面量`);
+      return expr;
+    }
+    function capabilityFields(literal: ts.ObjectLiteralExpression) {
+      return literal.properties.filter(({ name }) => name && (ts.isComputedPropertyName(name) ||
+        ((ts.isIdentifier(name) || ts.isStringLiteral(name)) && name.text === 'clientCapabilities')));
+    }
+    const ctx = contextLiteral('toolGateCtx');
+    const [spread, ...skills] = ctx.properties;
+    if (!ts.isSpreadAssignment(spread)) throw new Error('toolGateCtx 缺少门禁展开');
+    expect(spread.expression.getText(sf)).toBe('gate');
+    // 不许在展开后覆盖能力，包括通过计算属性或第二次展开间接覆盖。
+    expect(skills.map(p => ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && p.name.text))
+      .toEqual(['enabledSkillIds', 'userInvokedSkillIds']);
+    const literals = gateLiterals(spread.expression, new Set(['toolGateCtx']));
+    expect(literals, '未追到 gate 的所有装配路径').not.toBeNull();
     expect(literals!.length).toBeGreaterThan(0);
     for (const literal of literals!) {
       // 目录与工具面共用门禁。只认门禁字面量自己的同名简写字段,允许相邻字段用展开语法;不许再有显式的 clientCapabilities: 覆盖它。
-      const shorthandProperties = literal.properties.filter(ts.isShorthandPropertyAssignment).map((property) => property.name.text);
-      expect(shorthandProperties).toContain('clientCapabilities');
-      const explicit = literal.properties.filter((p) => ts.isPropertyAssignment(p) && p.name.getText(sf) === 'clientCapabilities');
-      expect(explicit).toEqual([]);
+      const fields = capabilityFields(literal);
+      expect(fields).toHaveLength(1);
+      expect(ts.isShorthandPropertyAssignment(fields[0])).toBe(true);
+      expect(literal.properties.slice(literal.properties.indexOf(fields[0]) + 1).some(ts.isSpreadAssignment)).toBe(false);
     }
+    // 执行面也必须继承同一份门禁，额外展开只允许按能力装配的请求闭包。
+    const execution = contextLiteral('toolCtx');
+    expect(execution.properties.filter(ts.isSpreadAssignment).map(p => p.getText(sf))).toEqual(['...toolGateCtx', requester]);
+    expect(capabilityFields(execution)).toHaveLength(0);
     // 装配之后也不许再改这个字段。
-    expect(src).not.toMatch(/\b(toolGateCtx|formToolGate)\??\.clientCapabilities\s*=(?!=)|delete\s+(toolGateCtx|formToolGate)\??\.clientCapabilities/);
+    expect(src).not.toMatch(/\b(?:delete\s+(?:gate|toolGateCtx|toolCtx)\??\.clientCapabilities|(?:gate|toolGateCtx|toolCtx)\??\.clientCapabilities\s*=(?!=))/);
   });
   it('子代理不继承 requestClientAction / clientCapabilities', () => {
     const src = readFileSync(new URL('../../services/subAgent.ts', import.meta.url), 'utf-8');

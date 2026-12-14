@@ -1,3 +1,4 @@
+import { validZone, wallError, wallInstants, wallMinute, uniqueInstant } from '../contracts/requestZone.js';
 /**
  * Muse 触发规则(watch)—— `~/.tangu/agents/muse/triggers.json`。
  *
@@ -31,9 +32,9 @@ import { ledger } from './telemetryLedger.js';
 export type MuseTriggerCond =
   | { type: 'file_chars_gte'; path: string; n: number }
   | { type: 'event_seen'; match: string }
-  | { type: 'daily_at'; time: string }
+  | { type: 'daily_at'; time: string; timeZone?: string }
   /** 一次性定时(本地 'YYYY-MM-DDTHH:mm');触发后 markTriggersFired 自动 enabled=false,改期再启用即复用。 */
-  | { type: 'at'; datetime: string }
+  | { type: 'at'; datetime: string; timeZone?: string }
   /** 周期定时(`\d+[mhd]`,锚=createdAt,复用日程「只补最近一次」语义;首触=锚+1 个间隔)。 */
   | { type: 'every'; interval: string }
   /**
@@ -287,6 +288,8 @@ export type UpsertActor = 'user' | 'plugin-ensure';
 
 export interface MuseTrigger {
   id: string;
+  /** Hash of the creating tool run and normalized rule. Never shared between independent runs. */
+  creationKey?: string;
   /** 人话描述(面板/列表展示)。 */
   desc: string;
   cond: MuseTriggerCond;
@@ -435,6 +438,7 @@ export interface TriggerInput {
   match?: unknown;
   time?: unknown;
   datetime?: unknown;
+  time_zone?: unknown;
   interval?: unknown;
   event?: unknown;
   vault?: unknown;
@@ -654,10 +658,19 @@ export function triggerRev(t: MuseTrigger): string {
  * **只有 HTTP 路由传 true**;manage_automation 工具不传——否则聊天 agent 能凭空造出伪装成插件的规则,
  * 还绕过 50 条帽(这条路照样过 MAX_TRIGGERS)。
  */
-export async function upsertTrigger(v: ValidatedTrigger, id?: string, opts: { allowPluginCreate?: boolean; actor?: UpsertActor; observeBy?: 'muse'; expectedRev?: string } = {}):
+export async function upsertTrigger(v: ValidatedTrigger, id?: string, opts: { allowPluginCreate?: boolean; actor?: UpsertActor; observeBy?: 'muse'; expectedRev?: string; originRunId?: string } = {}):
   Promise<{ ok: true; trigger: MuseTrigger; created: boolean } | { ok: false; error: string; conflict?: MuseTrigger }> {
   return withTriggersLock(async () => {
     const list = await loadTriggers();
+    const creationKey = !id && opts.originRunId
+      ? createHash('sha256').update(canonical([opts.originRunId, v])).digest('hex') : undefined;
+    const prior = creationKey && list.find(t => t.creationKey === creationKey);
+    if (prior) {
+      const expected: MuseTrigger = { ...v, id: prior.id, createdAt: prior.createdAt, lastFiredAt: prior.lastFiredAt,
+        actions: v.actions ?? undefined, only: v.only ?? undefined, maxPerDay: v.maxPerDay ?? undefined };
+      if (triggerRev(prior) !== triggerRev(expected)) return { ok: false as const, error: 'The previously created rule changed. List it before retrying.' };
+      return { ok: true as const, trigger: prior, created: false };
+    }
     const cur = id ? list.find((t) => t.id === id) : undefined;
     // 构建器带回的版本对不上 = 编辑期间别人改过:整条拒掉,把现在那份交回去让用户决定(比对在锁内,和写盘同一步)
     if (cur && opts.expectedRev && triggerRev(cur) !== opts.expectedRev) return { ok: false as const, error: 'trigger:conflict', conflict: cur };
@@ -738,6 +751,7 @@ export async function upsertTrigger(v: ValidatedTrigger, id?: string, opts: { al
     await dropCursors([newId]).catch(() => {});
     const rule: MuseTrigger = {
       id: newId,
+      ...(creationKey && { creationKey }),
       desc: v.desc,
       cond: v.cond,
       prompt: v.prompt,
@@ -1535,36 +1549,50 @@ export async function resumeAgentTriggers(ids: string[]): Promise<void> {
 const flat = (key: string, type: 'number' | 'text', required = true) => ({ key, type, required, name: { zh: key, en: key } });
 const typed = <K extends MuseTriggerCond['type']>(t: MuseTrigger): Extract<MuseTriggerCond, { type: K }> => t.cond as Extract<MuseTriggerCond, { type: K }>;
 
+// Daily rules skip a missing wall minute and fire once on a repeated minute.
+function dailyInstant(day: Date, time: string, zone: string, advance = 0) {
+  if (!validZone(zone)) return null;
+  const midnight = Date.parse(wallMinute(day, zone).slice(0, 10) + 'T00:00Z');
+  const date = new Date(midnight + advance * 86400000).toISOString().slice(0, 10);
+  return wallInstants(date + 'T' + time.padStart(5, '0'), zone)[0] ?? null;
+}
+
 registerTriggerSource({
   id: 'daily_at', group: 'time', name: { zh: '每天几点', en: 'Every day at' }, eventSource: 'clock', timed: true,
   params: [flat('time', 'text')],
   parse: (input): ParsedCond => {
     const time = String(input.time || '').trim();
     if (!/^\d{1,2}:\d{2}$/.test(time)) return { ok: false, error: 'daily_at 需要 time "HH:MM"' };
-    return { ok: true, cond: { type: 'daily_at', time } };
+    const timeZone = validZone(input.time_zone);
+    if (input.time_zone !== undefined && !timeZone) return { ok: false, error: 'Invalid IANA time zone.' };
+    if (timeZone && !/^([01]?\d|2[0-3]):[0-5]\d$/.test(time)) return { ok: false, error: 'Invalid local time.' };
+    return { ok: true, cond: { type: 'daily_at', time, ...(timeZone && { timeZone }) } };
   },
   evaluate: async (t, io) => {
     const c = typed<'daily_at'>(t);
     const m = /^(\d{1,2}):(\d{2})$/.exec(String(c.time || ''));
     if (!m) return;
-    const due = new Date(io.now);
-    due.setHours(Number(m[1]), Number(m[2]), 0, 0);
+    const due = c.timeZone ? dailyInstant(io.now, c.time, c.timeZone) : new Date(io.now);
+    if (!due) return;
+    if (!c.timeZone) due.setHours(Number(m[1]), Number(m[2]), 0, 0);
     // 钉锚:今天已过点、今天这个锚点还没触过、且规则在锚点前已存在。
     // (旧「距上次>20h」窗会让触发时刻按 lastFired 漂移;createdAt 闸防"晚上建每天早8点"当场补发。)
     const createdMs = Date.parse(t.createdAt || '') || 0;
     if (io.now >= due && io.lastMs < due.getTime() && createdMs < due.getTime()) io.hit();
   },
-  summary: (c) => `daily at ${(c as { time: string }).time}`,
+  summary: (c) => `daily at ${(c as { time: string }).time}${'timeZone' in c && c.timeZone ? ' ' + c.timeZone : ''}`,
   nextRunAt: (t, from) => {
     const c = typed<'daily_at'>(t);
     const m = /^(\d{1,2}):(\d{2})$/.exec(String(c.time || ''));
     if (!m) return null;
-    const due = new Date(from);
-    due.setHours(Number(m[1]), Number(m[2]), 0, 0);
+    const due = c.timeZone ? dailyInstant(from, c.time, c.timeZone) : new Date(from);
+    if (!due) return c.timeZone ? dailyInstant(from, c.time, c.timeZone, 1)?.toISOString() ?? null : null;
+    if (!c.timeZone) due.setHours(Number(m[1]), Number(m[2]), 0, 0);
     const lastMs = t.lastFiredAt ? Date.parse(t.lastFiredAt) : 0;
     const createdMs = Date.parse(t.createdAt || '') || 0;
     // 与 evaluate 钉锚同判:今天的锚点还欠着 → 就是"现在";否则明天。
     if (from >= due && lastMs < due.getTime() && createdMs < due.getTime()) return due.toISOString();
+    if (from >= due && c.timeZone) return (dailyInstant(from, c.time, c.timeZone, 1) ?? dailyInstant(from, c.time, c.timeZone, 2))?.toISOString() ?? null;
     if (from >= due) due.setDate(due.getDate() + 1);
     return due.toISOString();
   },
@@ -1575,20 +1603,26 @@ registerTriggerSource({
   params: [flat('datetime', 'text')],
   parse: (input): ParsedCond => {
     const raw = String(input.datetime || '').trim().replace(' ', 'T');
-    const d = parseLocalMinute(raw);
+    const timeZone = validZone(input.time_zone);
+    if (input.time_zone !== undefined && !timeZone) return { ok: false, error: 'Invalid IANA time zone.' };
+    const error = timeZone && wallError(raw, timeZone);
+    if (error) return { ok: false, error };
+    const d = timeZone ? uniqueInstant(raw, timeZone) : parseLocalMinute(raw);
     if (!d) return { ok: false, error: 'at 需要 datetime "YYYY-MM-DD HH:mm"(本地时区)' };
     if (d.getTime() < Date.now() - 5 * 60_000) return { ok: false, error: 'at 时刻已过去' };
     if (d.getTime() > Date.now() + 366 * 86_400_000) return { ok: false, error: 'at 最远一年内' };
-    return { ok: true, cond: { type: 'at', datetime: raw } };
+    return { ok: true, cond: { type: 'at', datetime: raw, ...(timeZone && { timeZone }) } };
   },
   evaluate: async (t, io) => {
-    const due = parseLocalMinute(typed<'at'>(t).datetime);
+    const c = typed<'at'>(t);
+    const due = c.timeZone ? uniqueInstant(c.datetime, c.timeZone) : parseLocalMinute(c.datetime);
     // 一次性:过点且从未在点后触过(markTriggersFired 会顺手 enabled=false,这里的 lastMs 判断兜双保险)。
     if (due && io.now.getTime() >= due.getTime() && io.lastMs < due.getTime()) io.hit();
   },
-  summary: (c) => `at ${(c as { datetime: string }).datetime.replace('T', ' ')}`,
+  summary: (c) => `at ${(c as { datetime: string }).datetime.replace('T', ' ')}${'timeZone' in c && c.timeZone ? ' ' + c.timeZone : ''}`,
   nextRunAt: (t) => {
-    const due = parseLocalMinute(typed<'at'>(t).datetime);
+    const c = typed<'at'>(t);
+    const due = c.timeZone ? uniqueInstant(c.datetime, c.timeZone) : parseLocalMinute(c.datetime);
     return due ? due.toISOString() : null;
   },
 });

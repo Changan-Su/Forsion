@@ -115,3 +115,9 @@ describe('Fast row in the desktop menu', () => {
     expect(el.querySelector('.model-pill-btn')!.textContent).not.toContain('快速')
   })
 })
+
+it('warns on a hosted prompt-only model in the phone menu', async () => {
+  await mount({ groups: [{ label: 'Cloud', options: [{ id: 'a', name: 'Model A', source: 'forsion', thinkingMode: 'prefix', thinkingLevels: ['off', 'low', 'high'] }] }] })
+  await tap()
+  expect(rows().find(r => r.id === 'field:thinking')?.label).toBe('仅提示词')
+})

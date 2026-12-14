@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { startRun } from './agentRunService'
+import { checkRunReceipt, startRun } from './agentRunService'
 import { connectionTarget } from './engine/targets'
 import { __resetClientSurfacesForTest, registerClientSurface } from './clientSurfaces'
 import { uiRendererCapabilities } from './uiRendererCapabilities'
@@ -30,6 +30,16 @@ describe('startRun client tag', () => {
   })
 
   afterEach(() => { vi.unstubAllGlobals(); __resetClientSurfacesForTest() })
+
+  it('includes retry_of only when looking up a retry receipt', async () => {
+    await checkRunReceipt(connectionTarget(cfg), 's', 'id', 'failed-run')
+    await checkRunReceipt(connectionTarget(cfg), 's', 'id')
+    const urls = vi.mocked(fetch).mock.calls.map(([url]) => String(url)).filter(url => url.includes('/runs/receipt?'))
+    expect(urls).toEqual([
+      expect.stringContaining('session_id=s&client_request_id=id&retry_of=failed-run'),
+      expect.stringMatching(/session_id=s&client_request_id=id$/),
+    ])
+  })
 
   it.each([
     [{ cloudWeb: true }, 'web/'],

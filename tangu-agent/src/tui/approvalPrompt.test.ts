@@ -255,3 +255,18 @@ describe('ApprovalPrompt on the user\'s own browser tab', () => {
   });
 });
 
+
+it('shows the native note edits in the terminal before approval', async () => {
+  const approval = pendingApprovalFromEvent({ approvalId: 'col', name: 'multi_edit', preview: 'multi_edit Atlas.md (2 edits)',
+    arguments: JSON.stringify({ path: 'Atlas.md', note_revision: 'read', edits: [
+      { old_string: 'North', new_string: '<!-- a left -->\nNorth' },
+      { old_string: 'old layout', new_string: 'amadeus_layout: updated' },
+    ] }) });
+  const { io, app, decisions } = await mount(approval);
+  try {
+    expect(io.last()).toContain('<!-- a left -->');
+    expect(io.last()).toContain('old layout');
+    expect(io.last()).toContain('amadeus_layout: updated');
+    expect(decisions).toEqual([]);
+  } finally { app.unmount(); }
+});

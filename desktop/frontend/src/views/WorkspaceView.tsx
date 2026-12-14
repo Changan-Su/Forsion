@@ -1,3 +1,5 @@
+import { LibraryBack, LibraryColumn } from './Library'
+import { setActiveSpace, WINDOW_SPACE_ID } from '@lcl/engine'
 import { vaultKindOf, workspaceVaultFilter } from '@amadeus/store/vaultKind'
 import { amadeusAvailable, sessionsAvailable } from '../features/runtime'
 /**
@@ -122,14 +124,18 @@ function FilesBody({ vaultCtx, sideFilter }: { vaultCtx: { root: string; noteDir
     : s.setFilePreview
   // 置顶「当前打开文件所在的工作区」;编辑器场景的 vault 工作区本来就排在首位,直接用它。
   const curFile = useCurrentFilePath()
-  const pinnedWorkspaceKey = vaultKey ?? workspaceKeyForPath(workspaces, curFile)
+  const project = useCodeStudio(state => state.activeProject)
+  const studio = mainType === 'code-studio' && project && !sideFilter && !vaultCtx
+    ? { key: project, path: project, kind: 'local' as const, name: project.split(/[\\/]/).pop() || project }
+    : null
+  const pinnedWorkspaceKey = studio?.key ?? vaultKey ?? workspaceKeyForPath(workspaces, curFile)
   const FilesPanel = readTanguShell()?.FilesPanel
   if (!FilesPanel) return null
   return (
     <FilesPanel
-      workspaces={workspaces}
+      workspaces={studio ? [studio] : workspaces}
       onOpenPreview={onOpenPreview}
-      activeWorkspaceKey={vaultCtx ? localKey : s.activeWorkspaceKey}
+      activeWorkspaceKey={studio?.key ?? (vaultCtx ? localKey : s.activeWorkspaceKey)}
       onEnterWorkspace={(key) => (vaultCtx ? setLocalKey(key) : s.setActiveWorkspaceKey(key))}
       expandToPath={vaultCtx?.noteDir ?? null}
       pinnedWorkspaceKey={pinnedWorkspaceKey}
@@ -145,8 +151,10 @@ export function WorkspaceView({ leaf, defaultMode }: ViewProps & { defaultMode?:
   const tangu = readTanguSidebarModes()
   const hasSessions = sessionsAvailable() && !!tangu
   const spaceId = useSpaceStore((s) => s.activeSpaceId)
+  const canReturn = useSpaceStore(s => s.spaces.some(space => space.id === 'amadeus'))
+  const compact = useListFirst()
   const loc = leaf.loc
-  const mainType = useActiveMainType(spaceId === 'tangu' && loc === 'left')
+  const mainType = useActiveMainType((spaceId === 'tangu' || (spaceId === 'amadeus' && !compact)) && loc === 'left')
   // 插件列表源(P2):活着的源集合 —— 写死的档 / 回落档落到已死的源(插件被禁)时回退,
   // 不渲染死模式(与 layoutViewsAllRegistered 同类防线:params.mode 随布局持久化,可能指向已卸载的源)。
   const liveSources = usePluginStore((s) => s.listSources)
@@ -198,6 +206,12 @@ export function WorkspaceView({ leaf, defaultMode }: ViewProps & { defaultMode?:
     ? liveSources.find((o) => `plugin:${o.pluginId}:${o.item.id}` === mode)?.item ?? null
     : null
 
+  const codingRoot = useCodeStudio(s=>s.activeProject)
+  if (loc === 'left' && spaceId === 'tangu' && (mainType === 'code-studio' || mainType === 'image-studio')) {
+    const type = mainType === 'image-studio' ? 'image-studio-assets' : codingRoot ? 'chat' : 'coding-navigation'
+    const Side = getView(type)?.factory
+    if (Side) return <Side key={type} leaf={leaf} params={type === 'chat' ? {studio:true, followActive:true} : {}} />
+  }
   const body: ReactNode =
     Roster ? <Roster />
     : AutomationDrill && automationSrc ? <AutomationDrill><PluginListBody key={AUTOMATION_WORKSPACE_MODE} src={automationSrc} stateKey={AUTOMATION_WORKSPACE_MODE} /></AutomationDrill>
@@ -208,10 +222,13 @@ export function WorkspaceView({ leaf, defaultMode }: ViewProps & { defaultMode?:
     : hasNotes ? <AmadeusPagesView />
     : <div className="t2sw-empty">{t('workspace.notesUnavailable')}</div>
 
+  const library = loc === 'left' && spaceId === 'amadeus' && mode === 'notes' && (mainType === 'library-shared' || mainType === 'library-work')
   return (
     <div className="t2sw">
-      {loc === 'left' && !Roster && !AutomationDrill && <VaultSideSwitch />}
-      <div className="t2sw-body">{body}</div>
+      {loc === 'left' && spaceId === 'forsion-penzor' && canReturn && !WINDOW_SPACE_ID && !compact && <LibraryBack back={() => setActiveSpace('amadeus')} />}
+      {loc === 'left' && !library && !Roster && !AutomationDrill && <VaultSideSwitch />}
+      <div className="t2sw-body" style={library ? { display: 'none' } : undefined}>{body}</div>
+      {library && <LibraryColumn />}
     </div>
   )
 }
