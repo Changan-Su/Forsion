@@ -11,15 +11,20 @@ import { addonFolderDigest, projectTreeDigest } from './addonDigest'
 import { ADDON_KEEP_FAILED, installMarketZip, writeStorePlugin } from './marketInstall'
 import { copyTreeStrict, createAddonRebase, createFolderLock, pluginFolderKey, sanitizeRebaseRecords, REBASE_KEEP_SWAPS, type AddonRebaseDeps, type FolderLock, type RebaseJob, type StoreReinstallRequest } from './addonRebase'
 
-/** rename 的钩子(缺省直通):只给「换到一半进程没了」「记账写不进」这几条用。返回 null = 照常 rename;real = 真的那个。 */
+/** 文件操作故障注入。返回 null 就调用真实文件操作。 */
 const fsHook = vi.hoisted(() => ({
   rename: null as null | ((from: string, to: string) => Promise<void> | null),
+  rm: null as null | ((path: string) => Promise<void> | null),
   real: null as null | ((from: string, to: string) => Promise<void>),
 }))
 vi.mock('node:fs/promises', async (importOriginal) => {
   const real = await importOriginal<typeof import('node:fs/promises')>()
   fsHook.real = (from, to) => real.rename(from, to)
-  return { ...real, rename: (from: string, to: string) => fsHook.rename?.(String(from), String(to)) ?? real.rename(from, to) }
+  return {
+    ...real,
+    rename: (from: string, to: string) => fsHook.rename?.(String(from), String(to)) ?? real.rename(from, to),
+    rm: (path: string, options?: Parameters<typeof real.rm>[1]) => fsHook.rm?.(String(path)) ?? real.rm(path, options),
+  }
 })
 /** 永不返回(进程在这一步没了)。 */
 const never = (): Promise<void> => new Promise(() => {})
@@ -29,7 +34,11 @@ const ioError = (): Promise<void> => Promise.reject(Object.assign(new Error('EIO
 if (process.platform === 'win32') vi.setConfig({ testTimeout: 20_000 })
 
 const tmp: string[] = []
-afterEach(async () => { fsHook.rename = null; await Promise.all(tmp.splice(0).map((d) => rm(d, { recursive: true, force: true }))) })
+afterEach(async () => {
+  fsHook.rename = null
+  fsHook.rm = null
+  await Promise.all(tmp.splice(0).map((d) => rm(d, { recursive: true, force: true })))
+})
 
 type Hook = { kind: string; base: string; target: string; selector?: string; optional?: boolean; status?: string }
 const BASE = { id: 'flashcards', version: '2.0.0' }
@@ -270,6 +279,63 @@ describe('swap / restore', () => {
     expect(back.records).toEqual({ 'forsion.pluginAddons.hold.review-boost': '{"x":1}' })
     expect(await addonFolderDigest(s.dir)).toBe(before)
     expect((await s.rb.swapped())['review-boost']).toBeUndefined()
+  })
+  it('commits restore and returns the saved records when the installed backup cannot be cleaned up', async () => {
+    const s = await setup()
+    const j = await ready(s)
+    const records = { 'forsion.pluginAddons.hold.review-boost': '{"x":1}' }
+    expect(await s.rb.swap(j.id, records)).toMatchObject({ ok: true })
+    const jobDir = join(s.home, 'addon-rebase', j.id)
+    const backup = join(jobDir, 'backup')
+    fsHook.rm = (path) => path === backup
+      ? Promise.reject(Object.assign(new Error('backup is busy'), { code: 'EBUSY' }))
+      : null
+    expect(await s.rb.restore(j.id, 'user')).toMatchObject({ ok: true, records, job: { phase: 'restored' } })
+    expect(JSON.parse(await readFile(join(jobDir, 'job.json'), 'utf8'))).not.toHaveProperty('txn')
+    expect(await addonFolderDigest(s.dir)).toBe(j.installedDigest)
+    expect(await addonFolderDigest(backup)).toBe(j.installedDigest)
+    const restarted = createAddonRebase(s.deps)
+    expect((await restarted.list()).find((job) => job.id === j.id)).toMatchObject({ phase: 'restored' })
+    expect(await restarted.swapped()).not.toHaveProperty('review-boost')
+  })
+  it('rolls back a failed development swap without replacing the locked unchanged file, then allows retry', async () => {
+    const s = await setup({ dev: true })
+    const j = await ready(s)
+    const locked = join(s.dir, 'main.js')
+    fsHook.rename = (_from, to) => to === locked
+      ? Promise.reject(Object.assign(new Error('file is in use'), { code: 'EPERM' }))
+      : null
+    expect(await s.rb.swap(j.id)).toMatchObject({ ok: false, code: 'io', job: { phase: 'ready' } })
+    expect((await s.rb.list()).find((job) => job.id === j.id)).not.toHaveProperty('txn')
+    expect((await readdir(s.dir, { recursive: true })).some((name) => name.endsWith('.tmp'))).toBe(false)
+    expect(await projectTreeDigest(s.dir, ['.git', 'node_modules', '.forsion'])).toBe(j.installedDigest)
+    fsHook.rename = null
+    expect(await s.rb.swap(j.id)).toMatchObject({ ok: true, job: { phase: 'swapped' } })
+  })
+  it('keeps the development backup across a restart when a changed file is still locked', async () => {
+    const s = await setup({ dev: true })
+    const j = await ready(s)
+    const jobDir = join(s.home, 'addon-rebase', j.id)
+    const backup = join(jobDir, 'backup')
+    const journal = join(jobDir, 'job.json')
+    const locked = join(s.dir, 'main.js')
+    const skip = ['.git', 'node_modules', '.forsion']
+    await copyTreeStrict(s.dir, backup, skip)
+    const txn = { op: 'swap', at: Date.now() }
+    await writeFile(journal, JSON.stringify({ ...j, txn }))
+    await cp(join(j.copyDir, 'main.js'), locked)
+    fsHook.rename = (_from, to) => to === locked
+      ? Promise.reject(Object.assign(new Error('file is in use'), { code: 'EPERM' }))
+      : null
+    const restarted = createAddonRebase(s.deps)
+    await restarted.ready()
+    expect(JSON.parse(await readFile(journal, 'utf8'))).toMatchObject({ txn })
+    expect(await projectTreeDigest(backup, skip)).toBe(j.installedDigest)
+    expect((await readdir(s.dir, { recursive: true })).some((name) => name.endsWith('.tmp'))).toBe(false)
+    fsHook.rename = null
+    await createAddonRebase(s.deps).ready()
+    expect(await projectTreeDigest(s.dir, skip)).toBe(j.installedDigest)
+    expect(JSON.parse(await readFile(journal, 'utf8'))).not.toHaveProperty('txn')
   })
   it('已过期:点换上时装着的那份 / 副本变了 → expired、什么都没换;负对照:没变就换上', async () => {
     for (const what of ['installed', 'copy'] as const) {
