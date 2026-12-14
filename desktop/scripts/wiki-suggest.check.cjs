@@ -34,6 +34,7 @@ function findChromium() {
 
 const BASE = process.env.HARNESS_URL || 'http://localhost:5173/harness.html'
 const PM = '.unified-body .ProseMirror'
+const LINE_START = process.platform === 'darwin' ? 'Meta+ArrowLeft' : 'Home'
 const results = []
 function check(name, ok, detail) {
   results.push({ name, ok })
@@ -188,11 +189,11 @@ async function main() {
   })
 
   // ── L-02:已闭合链接里改目标名 → 只替换目标名这一段 ──
-  // 光标进链接 = 行首 Meta+← 再 → 若干格(`see [[` 共 6 格);在里面打字才弹(T38 契约)。
+  // 光标进链接 = 回到行首再 → 若干格(`see [[` 共 6 格);在里面打字才弹(T38 契约)。
   const editLink = async (md, rightN, act) => {
     const page = await open(browser, md, PAGES)
     await clickEnd(page, `${PM} > p`)
-    await page.keyboard.press('Meta+ArrowLeft')
+    await page.keyboard.press(LINE_START)
     for (let i = 0; i < rightN; i++) await page.keyboard.press('ArrowRight')
     await waitCaret(page)
     await act(page)
@@ -223,7 +224,7 @@ async function main() {
     // 光标在别名里打字 = 在改别名,不是改目标 → 不给目标候选
     const page = await open(browser, '# T\n\nsee [[Alpha|al]] end\n', PAGES)
     await clickEnd(page, `${PM} > p`)
-    await page.keyboard.press('Meta+ArrowLeft')
+    await page.keyboard.press(LINE_START)
     for (let i = 0; i < 14; i++) await page.keyboard.press('ArrowRight') // `see [[Alpha|al` 之后
     await page.keyboard.type('x', { delay: 30 })
     await page.waitForTimeout(250)
@@ -499,7 +500,7 @@ async function main() {
     await page.waitForTimeout(150)
     check('L-14c 光标所在行不装饰(字面源码)', (await pills(page, 0)) === 0, String(await pills(page, 0)))
     // 光标挪到已有标签末尾(没打字)不弹
-    await page.keyboard.press('Meta+ArrowLeft')
+    await page.keyboard.press(LINE_START)
     for (let i = 0; i < 6; i++) await page.keyboard.press('ArrowRight') // `正文 #项目` 之后
     await page.waitForTimeout(200)
     check('L-14d 光标路过已有 #标签 不弹补全(不劫持 ↑↓)', (await page.locator('.tag-suggest').count()) === 0)

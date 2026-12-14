@@ -89,6 +89,9 @@ it('refreshes ordered page and file snapshots, unresolved names and aliases whil
   expect(rows()).toEqual(['*Topic', 'Topic', 'Topical', '新建链接 “Top”'])
   await show('Alias', extra)
   await press('Enter')
+  // On a cold start Enter is queued until the pinyin dictionary has loaded.
+  await act(async () => { await import('pinyinlite/index_full.js') })
+  expect(onPick).toHaveBeenCalledTimes(2)
   expect(onPick).toHaveBeenLastCalledWith('a/Topic|Alias')
   recents.mockReturnValue(['a/Topic.md'])
   pages = ['b/Topic.md', 'a/Topic.md', 'Topical.md']
