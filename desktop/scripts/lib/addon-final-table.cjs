@@ -339,7 +339,9 @@ const CLAUSES = [
 function runVitest(cwd, files, outFile) {
   const bin = path.join(cwd, 'node_modules', 'vitest', 'vitest.mjs') // 用 node 跑入口:Windows 上 .bin/vitest 是 shell 垫片,不能直接 spawn
   fs.rmSync(outFile, { force: true })
-  const r = spawnSync(process.execPath, [bin, 'run', '--no-cache', '--reporter=json', `--outputFile=${outFile}`, ...files], { cwd, encoding: 'utf8', timeout: 600_000, maxBuffer: 64 << 20 })
+  // Windows 上这些测试会并行操作真实目录、链接和压缩包。限制文件并发，避免文件系统拥堵吃掉用例的超时窗口。
+  const workers = process.platform === 'win32' ? ['--maxWorkers=2'] : []
+  const r = spawnSync(process.execPath, [bin, 'run', '--no-cache', '--reporter=json', `--outputFile=${outFile}`, ...workers, ...files], { cwd, encoding: 'utf8', timeout: 600_000, maxBuffer: 64 << 20 })
   fs.writeFileSync(`${outFile}.log`, `${r.stdout || ''}\n${r.stderr || ''}`)
   let json
   try { json = JSON.parse(fs.readFileSync(outFile, 'utf8')) } catch (e) { return { error: `vitest 没写出 JSON(退出码 ${r.status}${r.error ? ' / ' + r.error.message : ''}),见 ${outFile}.log`, tests: [] } }
