@@ -63,6 +63,10 @@
 真模型回归 `--only iuireading` 覆盖五段式教学→微观态交互→教材阅读→主动即时计算→五段式推导；
 `visualauto` 记录可选卡片使用情况，不再要求至少 4/6 出卡。
 
+报了 `intelligent-ui-form.v1` 的客户端在 `resolveTools` 确认可用的工具范围内沿用 `sketchTurnSignalFor`。只有明确的文字请求（释义、翻译、改写、简答或指定文字格式）且没有图、卡或小组件交付要求时才提示本轮禁卡。续跑、条件变化示意、数值图和意图不确定的消息保留原提醒。同批插话以最后一条明确的形式要求为准。续排时，只有上一答唯一成功的原生卡与本轮 `ui_state` 的 `callId`、`documentId` 都吻合，才在已有的行动建议后补一句沿用进度的提醒。
+
+在 `tangu-agent` 构建后运行 `npm run live:harness -- --only iuiform --model codex/gpt-6-luna`。五题各开一对独立会话，仅切换形式能力。逐题检查文字回答没有调用卡片工具、正例有对应工具的成功回执、主循环发送次数与完成回合数均不增加。`--iuiform-old 1` 单跑旧路径，明细见 `iuiform-evidence.json`。
+
 ### 文档 JSON 写进了正文
 
 模型偶尔把文档 JSON 当正文写出来、不调用工具,用户看到的是回答里夹一大段 JSON、没有卡。agentLoop 在收尾前认这种正文
@@ -85,6 +89,38 @@
 保持禁用原始 HTML、内嵌图片、笔记嵌入、代码执行和链接预览请求。动态值在解析后替换，公式中的值转义为 TeX 文本，链接标签可动态变化，链接目标不能动态注入；异常编码的引用降级成文字。
 窄容器里的长公式在自身区域横向滚动。验证：`node desktop/scripts/intelligent-ui.e2e.cjs --reading-only`（先构建 desktop）。
 
+## 组件目录
+
+每种输入、资源、块与动作在 `src/contracts/intelligentUiCatalog.ts` 登记一次：模型读的 schema 文字（`contract`）、
+用在哪（`use`）、不用在哪（`avoid`）、宿主负责什么（`host`）、要客户端报什么（`gate`：文档版本 / 应用卡目录 / 额外能力）、
+一个最小示例。工具提示段的 schema 行、validator 认的块种类与报错里列的种类、v2 块集合都从这里读；validator 不认目录里没有的块。
+加一个组件 = 目录一条 + validator 解析分支 + `IntelligentUi.tsx` 的 `draw()` 分支；新组件要新能力时提示文字另开一段、
+只推给报了那个能力的客户端，已有客户端的提示逐字不动（金样 `src/tools/intelligentUiGolden.test.ts`）。
+漂移测试：`src/contracts/intelligentUiCatalog.test.ts`（示例按 gate 验过、低版本拒、提示里有 contract、技能里的 JSON 示例全过）与
+desktop `intelligentUiCatalog.test.ts`（每个块 / 动作种类真渲染出东西）。
+
+### 原生数据视图(#1088)
+
+客户端报 `intelligent-ui-data.v1`(三端同一份渲染件都报)时,v2 文档另可用 `chart`(只在 v2)(bar / line,`data` 是给出
+`[{label,value}]` 的表达式或写死的行,`basis` = computed / input / retrieved / example,retrieved 必须带 `sourceIds`)、
+`timeline`(有序条目,v1 也可用),数值输入可加 `control:"slider"`(滑块 + 精确输入框)与 `unit`、`min` 可为负。引擎只对报了能力的
+客户端以 `data: true` 验证、推「Data views」段(段内组件行从目录生成)、工具描述里图表改归原生;没报的提示逐字不变。
+图表自带同一组行的数据表和来源性质一行;算不出来的不画零、显示原因并保留输入;越界的精确输入原样留着、提示范围,卡片值不变。
+真 Electron 验证:`node desktop/scripts/intelligent-ui.e2e.cjs --data-only`(先构建 desktop);真模型:`--only iuidata`(负对照 `--iuidata-old 1`)。
+已知限制:已发布的客户端打开带新块的历史卡会整卡显示无效(它们的 validator 不认);散点图尚未做。
+
+### 多选、短表单和网页出处 / Native inputs and web sources (#1088)
+
+- `intelligent-ui-inputs.v1` 独立开启 `inputs: true`。多选仍是 `controls` 里的 `choice`，加 `multiple:true`、整数 `min` / `max`。初值为选项 ID 数组，缺省或空数组表示尚未作答。未选够时保留选择，不把不完整的答案带进续问。
+- 每份文档可有一个常显 `form` 块，内联 1–6 个字段。单行 `text` 的 `maxLength` 缺省 160、上限 500。`number` 可指定上下界和步进，`choice` 单选，`date` 填写 YYYY-MM-DD。空的非必填项省略。草稿留在当前视图，确认后才按字段存入本地语义状态，随下条消息的 `ui_state.inputs` 传递。确认本身不发消息。
+- 来源列表和图表复用 `source` 资源。按同一条回答里卡片之前成功的网页工具记录精确匹配 URL。可选 `sourceRef` 指定调用 ID，指定后也要核对 URL。无匹配时只标「链接」。取回时间来自引擎，不拿发布日期代替。
+- 多个窗口按选项合并勾选和取消，再检查选择上限。保存失败会提示「尚未保存」，可在原处重试。短表单只能放在对话卡片中，不支持存成小组件。表单和被裁剪的输入通过 `uiStateSeen[].inputIds` 确认实际送达的字段。若答案未改，下一条消息只补送遗漏的输入。
+- The inputs capability adds multi-select choices and one form of up to six fields. Each option merges independently across windows. You can retry unsaved edits. Short forms are available in chat cards only. Confirmed answers travel with a follow-up. Field receipts list the included input IDs. Missing answers go with the next message. Chart and source links use structured web results from earlier in this answer. An explicit call ID also has to match the URL. A link alone is labelled as such.
+- 多选保存按卡片取得 Web Lock，在锁内重读、合并并核对存档版本。拿不到锁或合并超限时，保留当前窗口的草稿。小组件调低上限后，超限旧值仅在用户重新选择时替换。
+- Multi-select saves use a Web Lock per card. The host reads and merges the latest choices under the lock and checks the stored version before writing. If locking fails or the merged selection exceeds the limit, the draft stays in the current view. Lowering a widget’s limit preserves its old selections until the user makes a new choice.
+- Regression checks in `desktop` / 桌面回归：`npx vitest run --no-cache frontend/src/components/intelligentUi{Commands,Persist,Inputs,Snapshot}.test.ts`，`npm run check:intelligent-ui -- --inputs-only`（含锁竞争与键盘重试 / lock contention and keyboard retry）。
+- 验收 / Checks — `npm run check:intelligent-ui -- --inputs-only` (desktop), `--only iuiinputs` and `--only iuiinputs --iuiinputs-old 1` (live).
+
 ## 内容、状态与流式
 
 文档含 `inputs`、`resources`、`blocks`，v2 另有 `state`、`derived`（排在 inputs 之后、blocks 之前，流式时区块上屏前
@@ -100,8 +136,18 @@ Chat 模式不开放技能工具，必需格式也包含在 `INTELLIGENT_UI_SECT
 状态键为 `[session:message, callId, documentId, 1]`，不用内容哈希或流事件版本作为 React key。
 本机状态独立保存输入、已购数量、展开状态与 v2 按钮改过的 state（`vars`，可存列表）；派生量不保存、不自动发送给模型。
 追问消息另带已勾 / 部分完成的条目和「卡片里改过的」state（完整列表，不再只带前 5 项），不带 derived。正文含插值的折叠块按算出来的内容记展开，
-内容一变就收回（背单词换词时释义收起）。状态损坏会恢复为空，
-下一次编辑重建存储；存储不可用时保持本轮内存交互。最多 48 份快照，每份 64 KiB；没有跨设备同步。
+内容一变就收回（背单词换词时释义收起）。
+
+**本机状态的存法（#1091 IUI-08，2026-12-11）**：每张卡一条记录（`forsion_iui_state:<状态键>`，桌面
+`desktop/frontend/src/components/intelligentUiState.ts`），语义状态（`values` / `purchased` / `vars`，续问与日后同步只用这部分）
+与显示状态（`expanded`）分开存；小组件 data.db 的业务记录不复制进来。内容修订（小组件 `rev`）与状态 schema 分开：每个输入值 / state
+记下写入时的形状（数值 / 选项 + 选项集；state 初值的类型），新版里形状变了的字段按新版初值显示、不按 id 沿用旧值，旧值留着给旧版视图，
+用户在新版里改了才替换；改文字、改范围等兼容修订照旧保留。写入只写这次改动的条目、叠在重新读到的记录上，两个视图 / 窗口交错改不同条目
+都留下；别的窗口拿旧副本盖掉本窗口刚写的条目时，`storage` 事件按「写入 id」补回，对方真改了的不补。读不出的记录先另存一份再覆盖，
+更新格式的记录不覆盖（只在内存里用），存储不可用时保持内存交互。旧的 48 份合表一次性逐张搬过来，全部读回才删旧表。删会话连同其卡片记录
+一起删（小组件按自己的键，不受影响）。本机最多 200 张，超出先删只有折叠状态的、再删最旧的；每份 64 KiB。
+未做：从会话记录恢复与跨设备续接 —— 引擎只在 `agent_runs.input.uiState` 存发给模型的文字快照、不存原始值，需要新的引擎路由（类似
+`card-marks`）与云网关代理，另行拆出。
 
 采购清单先按语义 itemKey 和单位合并再缩放。不同单位不会混算。已购数量随菜单切换保留；
 人数增加后不足的项目显示差额与部分完成状态。小数步进统一归一化，避免显示 0.3 而条件拿到浮点残差。

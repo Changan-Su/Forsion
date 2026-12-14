@@ -5,10 +5,8 @@
  */
 import React, { useState } from 'react'
 import { ArrowUpRight, Check, CornerDownRight, MessageSquarePlus, MessagesSquare, X } from 'lucide-react'
-import { setActiveSpace } from '@lcl/engine'
 import { registerMessages, useI18n } from '../../i18n'
 import { useApp } from '../../stores/appStore'
-import { useAutomation } from '../../stores/automationStore'
 import { ContextMenu, type CtxMenu } from '../../components/RightPanel'
 import { panelToast } from '../../components/PanelNotice'
 import { displaySessionTitle } from '../../sessionTitle'
@@ -19,6 +17,7 @@ import { wakeMuse } from '../../services/backendService'
 import { homeTarget } from '../../services/engine/targets'
 import type { AgentScheduleEntry, MuseStatusInfo, MuseTodo } from '../../types'
 import { handTodosToAgent, setTodoStatus, useMuseJournalToday, useMuseTodosLive, useMuseTracksLive, type JournalSegment } from './museBriefData'
+import { openAutomationSelection } from '../tanguPageNav'
 
 registerMessages({
   'museBrief.card.todos': { zh: '待你看的', en: 'For you' },
@@ -119,8 +118,7 @@ export function TodosBody({ disabled, placeholder }: { disabled?: boolean; place
 
 export const openTrack = (e: AgentScheduleEntry): void => {
   useApp.getState().closeSettings()
-  setActiveSpace('automation')
-  useAutomation.getState().setSel({ kind: 'schedule', slug: 'muse', rowId: e.id })
+  openAutomationSelection({ kind: 'schedule', slug: 'muse', rowId: e.id })
 }
 
 export function TrackingBody(): React.JSX.Element {

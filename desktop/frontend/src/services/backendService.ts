@@ -4,7 +4,7 @@ import { AUTOMATION_COMPOSE_TIMEOUT_MS } from '../../../../tangu-agent/src/contr
  * 统一 Bearer + JSON 错误,错误信息抛 Error(detail)。
  */
 import type {
-  AgentConfig, AgentScheduleEntry, AgentScheduleEntryUpsert, AgentScheduleInfo, AgentsMeta, AutomationActionCatalogItem, AutomationExecutionInfo, AutomationRunInfo, AutomationSessionInfo, ChannelKind, FailedRunRecord, HistorianActivityItem, MessageRecord, ModelsResponse, ProviderQuota, MuseAutomationSuggestion, MuseLibraryEntry, MuseStarter, MuseRoundInfo, MuseSpaceView, MusePlacementOp, MuseStatusInfo, MuseTodo, MuseTriggerInfo, MuseTriggerUpsert, PendingApprovalInfo, TriggerSourceInfo,
+  AgentConfig, AgentScheduleEntry, AgentScheduleEntryUpsert, AgentScheduleInfo, AgentsMeta, AutomationActionCatalogItem, AutomationExecutionInfo, AutomationRunInfo, AutomationSessionInfo, ChannelKind, FailedRunRecord, UIStateSeenRecord, HistorianActivityItem, MessageRecord, ModelsResponse, ProviderQuota, MuseAutomationSuggestion, MuseLibraryEntry, MuseStarter, MuseRoundInfo, MuseRuntimeRound, MuseSpaceView, MusePlacementOp, MuseStatusInfo, MuseTodo, MuseTriggerInfo, MuseTriggerUpsert, PendingApprovalInfo, TriggerSourceInfo,
   BuiltinUpdate, GitIdentity, GitSettings, GitSummary, NormalAgentDef, ProjectContext, ProjectRepoInfo, ProjectMemoryView, ProjectMemoryOrganizeOutcome, ProjectSettings, ProjectSkillInfo, SessionRecord, SkillInfo, SkillCatalogEntry, SpecialAgentsConfig, StandInInfo,
   ToolsResponse, WorkspaceFileMeta, TeamDef } from '../types'
 import { authFetch } from './http'
@@ -184,6 +184,12 @@ export async function synthesizeTts(
 export const listSessions = (t: EngineTarget, archived = false) =>
   request<{ sessions: SessionRecord[] }>(t, `/agent/sessions?archived=${archived}&app_id=${encodeURIComponent(AGENT_APP_ID)}`).then((r) => r.sessions)
 
+export const resolveLocalUsageChats = (target: EngineTarget, keys: readonly string[]) =>
+  request<{ sessions: Array<Pick<SessionRecord, 'id' | 'title' | 'project_path' | 'project_name' | 'projectless'> & { key: string }> }>(
+    target, '/agent/sessions/usage-matches', {
+      method: 'POST', body: JSON.stringify({ app_id: AGENT_APP_ID, keys }),
+    }).then((result) => result.sessions)
+
 export const createSession = (
   t: EngineTarget,
   init?: { title?: string; model_id?: string; emoji?: string; project_path?: string; project_name?: string; projectless?: boolean; agent_config?: AgentConfig },
@@ -350,9 +356,10 @@ export interface ChatPage {
   missing: boolean
 }
 
-type HistoryResponse = { messages: MessageRecord[]; failed_runs?: FailedRunRecord[]; page?: ChatPage }
-const decodeHistory = (r: HistoryResponse) =>
-  ({ messages: r.messages, failedRuns: Array.isArray(r.failed_runs) ? r.failed_runs : [], page: r.page })
+type HistoryResponse = { messages: MessageRecord[]; failed_runs?: FailedRunRecord[]; ui_state_seen?: UIStateSeenRecord[]; page?: ChatPage }
+// ui_state_seen: absent = an engine without card receipts (#1097), which is not the same as none.
+const decodeHistory = (r: HistoryResponse): { messages: MessageRecord[]; failedRuns: FailedRunRecord[]; uiStateSeen?: UIStateSeenRecord[]; page?: ChatPage } =>
+  ({ messages: r.messages, failedRuns: Array.isArray(r.failed_runs) ? r.failed_runs : [], ...(Array.isArray(r.ui_state_seen) ? { uiStateSeen: r.ui_state_seen } : {}), page: r.page })
 
 function historyPath(sessionId: string, limit: number, before?: number, cursor?: ChatPageCursor) {
   const q = new URLSearchParams({ limit: String(limit) })
@@ -1329,6 +1336,9 @@ export const getMuseSpace = (t: EngineTarget): Promise<MuseSpaceView> =>
 /** 你在页上的一下(挪 / 隐藏 / 添加 / 接受或拒绝提议 / 恢复默认)。带 expectedRev:别处刚改过 → 409,调用方重读再说。 */
 export const postMuseSpacePlacement = (t: EngineTarget, expectedRev: number, op: MusePlacementOp): Promise<MuseSpaceView> =>
   request<{ view: MuseSpaceView }>(t, '/agent/special/muse/space/placement', { method: 'POST', body: JSON.stringify({ expectedRev, op }) }).then((r) => r.view)
+export const getMuseRuntime = (t: EngineTarget): Promise<MuseRuntimeRound[]> =>
+  request<{ rounds: MuseRuntimeRound[] }>(t, '/agent/special/muse/runtime').then((r) => r.rounds)
+
 /** 面板「最近几轮」(2026-11-08)。旧引擎 404(调用方当「不支持」,整块不画)。 */
 export const getMuseRounds = (t: EngineTarget, limit = 3): Promise<MuseRoundInfo[]> =>
   request<{ rounds: MuseRoundInfo[] }>(t, `/agent/special/muse/rounds?limit=${limit}`).then((r) => r.rounds)
@@ -1798,7 +1808,7 @@ export const claimOnEngine = (t: EngineTarget, id: string, client?: string) =>
 export const claimInboxAttachment = async (t: EngineTarget, id: string, client?: string) =>
   cloudId(id) ? requiredInboxChannel().claim(id, client)
     : usesClientInbox() ? Promise.reject(new Error('Cloud inbox unavailable')) : claimOnEngine(t, id, client)
-export const postInboxMessage = (t: EngineTarget, msg: { title: string; body?: string; sender_id?: string }) =>
+export const postInboxMessage = (t: EngineTarget, msg: { title: string; body?: string; sender_id?: string; idempotencyKey?: string }) =>
   usesClientInbox() ? Promise.resolve({ ok: false, id: '' })
     : request<{ ok: boolean; id: string }>(t, '/agent/inbox', { method: 'POST', body: JSON.stringify(msg) })
 
@@ -2058,3 +2068,13 @@ export async function fetchProjectIcon(t: EngineTarget, ref: { sessionId: string
     return URL.createObjectURL(await response.blob())
   } catch { return null }
 }
+
+export interface SuperSettings {
+  enabled:boolean; model:string; focus:string; autonomy:string; pace:number; social:boolean; share:boolean; autoShare:boolean
+  total:number; hours:number; cap:number; life:number; socialShare:number; spent:number
+  interest:string; plan:string; next:number; impressions:Record<string,string>
+  entries:Array<{id:string; from:string; to:string[]; text:string; at:number; kind:string}>
+}
+export const superSettings = (t: EngineTarget, slug:string, patch?:Partial<SuperSettings>,approve?:string) =>
+  request<SuperSettings>(t, '/agent/special/super' + (patch||approve?'':'?slug='+encodeURIComponent(slug)),
+    patch||approve ? {method:'POST',body:JSON.stringify({slug,patch,approve})} : {})

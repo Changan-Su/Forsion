@@ -69,16 +69,7 @@ async function main() {
     await win.waitForSelector('#root')
     check('首启引导已跳过', await skipOnboarding(win))
     const wait = async (fn, label, ms = 8000) => { for (let i = 0; i < ms / 50; i++) { if (await fn()) return true; await win.waitForTimeout(50) } console.log(`  (等待超时:${label})`); return false }
-    const enterAgents = async () => {
-      const slot = win.locator('.rb-slot[data-id="space:agents"] .rb-space').first()
-      if (await slot.count()) await slot.click()
-      else {
-        await win.locator('.rb-top .rb-more').first().click(); await win.waitForTimeout(300)
-        await win.locator('.rb-top .rb-space[aria-label="Agents"]').first().click()
-        await win.evaluate(() => document.querySelector('.rb-open-top .rb-more')?.click())
-      }
-      await win.locator('.agents-roster').first().waitFor({ timeout: 15000 })
-    }
+    const { openAgents } = require('./lib/uiux-electron.cjs')
     const askDelete = async () => {
       await win.getByRole('button', { name: 'Scout 的操作', exact: false }).first().click().catch(async () => {
         await win.locator('.agents-roster-row').filter({ hasText: 'Scout' }).locator('.agents-roster-more').first().click()
@@ -89,7 +80,7 @@ async function main() {
       await wait(async () => (await dlg.locator('.un-row').count()) >= 3 && !(await dlg.textContent()).includes('正在'), 'preview rows')
       return dlg
     }
-    await enterAgents()
+    await openAgents(win)
     await win.locator('.agents-roster-item').filter({ hasText: 'Scout' }).first().waitFor({ timeout: 10000 })
 
     // ① 确认框:逐项写去向,勾选项缺省不勾

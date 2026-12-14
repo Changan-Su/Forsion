@@ -50,6 +50,10 @@ async function startStubEngine(data = {}) {
     runDelayMs: 0,
     /** true = POST /agent/runs 回 500(测「发送没被接受」的收尾)。 */
     failRuns: false,
+    /** true = POST /agent/runs 对带来的 ui_state 回执 uiStateSeen(全收,同真引擎没超长时);缺省不回执 = 老引擎。 */
+    uiStateReceipts: false,
+    /** 消息接口一并带回的 ui_state_seen(#1097);缺省不带 = 老引擎。 */
+    uiStateSeen: data.uiStateSeen,
     /** 置 true 后检索端点回 500(测「失败 ≠ 无结果」)。 */
     failSearch: false,
     /** 置 true = 扮没有 PATCH /agent/sessions/:id/config 的老引擎(回 404),测客户端回落整对象 PUT。 */
@@ -106,6 +110,7 @@ async function startStubEngine(data = {}) {
         ...(Array.isArray(b.client_capabilities) ? { clientCapabilities: b.client_capabilities } : {}),
         // 插件经 secret_env 交给 run_bash 的秘密(青鸟的 B 站登录):台架反向断言它只在这里、不在 message 里
         ...(b.secret_env ? { secretEnv: b.secret_env } : {}),
+        ...(Array.isArray(b.ui_state) ? { uiState: b.ui_state } : {}),
         // 附件记摘要(data 头 64 字符够解出 PNG 宽高);2 MB 以下的连 data 一起留(台架要验截图内容),更大的不留,免得把台架进程撑大
         attachments: Array.isArray(b.attachments) ? b.attachments.map((a) => ({ name: a && a.name, mimeType: a && a.mimeType, size: a && a.size, dataLen: String((a && a.data) || '').length, head: String((a && a.data) || '').slice(0, 64), ...(String((a && a.data) || '').length < 2_000_000 ? { data: a.data } : {}) })) : [],
       });
@@ -113,7 +118,8 @@ async function startStubEngine(data = {}) {
       // 起 run 慢一拍(测「发送往返途中又来一句」这类在途竞态)
       if (state.runDelayMs) await new Promise((r) => setTimeout(r, state.runDelayMs));
       if (state.failRuns) return json({ detail: 'stub: run rejected' }, 500);
-      return json({ runId: id, assistantMessageId: `a-${id}`, userMessageId: `u-${id}` });
+      const seenCards = state.uiStateReceipts && Array.isArray(b.ui_state) ? b.ui_state.map((c) => ({ callId: c.callId, documentId: c.documentId })) : [];
+      return json({ runId: id, assistantMessageId: `a-${id}`, userMessageId: `u-${id}`, ...(seenCards.length ? { uiStateSeen: seenCards } : {}) });
     }
     if (/^\/agent\/runs\/[^/]+\/events$/.test(p)) {
       const id = p.split('/')[3];
@@ -225,7 +231,7 @@ async function startStubEngine(data = {}) {
       state.sessions = [s, ...state.sessions];
       return json({ session: s });
     }
-    if (/^\/agent\/sessions\/[^/]+\/messages$/.test(p)) return json({ messages: state.messages });
+    if (/^\/agent\/sessions\/[^/]+\/messages$/.test(p)) return json({ messages: state.messages, ...(state.uiStateSeen ? { ui_state_seen: state.uiStateSeen } : {}) });
     if (/^\/agent\/sessions\/[^/]+\/config$/.test(p)) {
       // data.sessionConfigs[sid] 可给个别会话换存值(如云端 sandbox 会话);缺省 = 本机 host 会话。
       const fixed = (data.sessionConfigs || {})[p.split('/')[3]] || { execMode: 'host', approvalMode: 'auto-edit' };

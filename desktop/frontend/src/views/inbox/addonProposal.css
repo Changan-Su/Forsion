@@ -1,0 +1,30 @@
+/* 收件箱的「拓展提议」卡(AddonProposalCard.tsx,插件拓展第 3 期 C5)。卡壳、卡头、按钮沿用 .t2-taskcard 那一套(chat2.css);
+   这里只补卡里的几行。「未经平台审核」是醒目的警示签(警示色,不描边,DESIGN 卡片描边纪律)。 */
+.ibx-prop { margin-top: 16px; }
+.ibx-prop .t2-taskcard-head > .ibx-prop-status { margin-left: auto; flex: none; }
+.ibx-prop-unreviewed {
+  display: inline-flex; align-items: center; gap: 4px; flex: none;
+  font-size: var(--ui-font-caption, 11px); line-height: 1; padding: 3px 7px; border-radius: var(--radius-pill, 999px);
+  color: var(--warning); background: color-mix(in srgb, var(--warning) 12%, transparent); font-weight: 600;
+}
+.ibx-prop-unreviewed > svg { flex: none; }
+.t2-taskcard-tag.ibx-prop-status.st-recommended, .t2-taskcard-tag.ibx-prop-status.st-planned, .t2-taskcard-tag.ibx-prop-status.st-absorbed { color: var(--accent-ink, var(--accent)); }
+.ibx-prop-who { font-weight: 600; overflow-wrap: anywhere; }
+.ibx-prop-addon, .ibx-prop-hooks { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; overflow-wrap: anywhere; }
+.ibx-prop-ver { color: var(--text-muted); }
+.ibx-prop-label { color: var(--text-muted); }
+.ibx-prop-reported { margin: 0; padding-left: 18px; color: var(--text-muted); display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
+.ibx-prop-msg {
+  margin: 2px 0; padding: 6px 10px; border-radius: var(--radius-sm, 8px); background: var(--overlay-light, rgba(127, 127, 127, 0.08));
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 30vh; overflow: auto;
+}
+.ibx-prop-decision { font-weight: 600; }
+.ibx-prop-note { color: var(--text-muted); overflow-wrap: anywhere; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ibx-prop-decline { display: flex; flex-direction: column; gap: 6px; }
+.ibx-prop-input {
+  font-family: var(--font-ui); font-size: var(--ui-font-meta, 12px); color: var(--text);
+  background: var(--bg-input, transparent); border: var(--border-width, 1px) solid var(--border); border-radius: var(--radius-sm, 8px); padding: 5px 8px;
+}
+.t2-taskcard-actions > button.is-current:disabled { opacity: 1; color: var(--text-faint); }
+.t2-taskcard-actions > button:disabled { opacity: 0.45; cursor: default; }
+.ibx-prop-err { color: var(--danger, var(--warning)); overflow-wrap: anywhere; }

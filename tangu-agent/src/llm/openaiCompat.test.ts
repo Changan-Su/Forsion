@@ -377,6 +377,11 @@ describe('streamOpenAiCompat(usage 解析 / wire 面)', () => {
     expect(silent.res.usage.cached_tokens).toBeUndefined();
   });
 
+  it('marks fallback prompt lengths and keeps nested cache writes for reporting', async () => {
+    const r = await run({ completion_tokens: 3, prompt_tokens_details: { cached_tokens: 64, cache_write_tokens: 12 } });
+    expect(r.res.usage).toMatchObject({ prompt_estimated: true, cached_tokens: 64, cache_write_tokens: 12 });
+  });
+
   it('DeepSeek 的 prompt_cache_hit_tokens 同样归一', async () => {
     const r = await run({ prompt_tokens: 100, completion_tokens: 5, prompt_cache_hit_tokens: 32 });
     expect(r.res.usage.cached_tokens).toBe(32);

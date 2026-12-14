@@ -138,7 +138,7 @@ export function AppearanceSettings(p: AppearanceSettingsProps): React.ReactEleme
   }
 
   // ── 配色与明暗:明暗是第一根轴,其后主题色 / 背景色 / 强调色(三根独立的轴,见 theme/skins.css) ──
-  const forced = forcedSchemeForLanguage(p.themeLang) // 主题锁了 colorScheme(如 Glass 固定 system):高亮强制值 + 禁用
+  const forced = forcedSchemeForLanguage(p.themeLang) // 主题锁了 colorScheme(磁盘主题的 manifest 可写,如固定 system):高亮强制值 + 禁用
   const activeMode = forced ?? p.themeModePref
   const modeAxis = (
     <div className="settings-palette-axis" data-setting-anchor="color-mode">
@@ -205,7 +205,7 @@ export function AppearanceSettings(p: AppearanceSettingsProps): React.ReactEleme
     const accent = p.themeSkin === 'custom' || !skinInfo ? p.themeSeed : skinSwatch(skinInfo, dark, 'accent')
     // 「跟随」圆点:左上主题色、右下它带的强调色(单色配色带柔蓝;自定义取 loader 同一个 --signal-skin)
     const follows = p.themeSkin === 'custom' ? customAccentVars(p.themeSeed, dark)['--signal-skin']
-      : tone(p.themeSkin === 'cream' || p.themeSkin === 'ink' ? 'blue' : p.themeSkin) || accent
+      : tone(p.themeSkin === 'cream' || p.themeSkin === 'ink' || p.themeSkin === 'genesis2' ? 'blue' : p.themeSkin) || accent
     const chips = [
       { id: '', label: t('settings.theme.signalFollow'), dot: `linear-gradient(135deg, ${accent} 0 50%, ${follows} 50% 100%)` },
       ...SIGNALS.map((x) => ({ id: x.id, label: x.id === 'blue' ? t('settings.theme.signalBlue') : t(`settings.theme.skin.${x.id}`), dot: dark ? x.dark : x.light })),

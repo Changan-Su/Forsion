@@ -1,7 +1,7 @@
 import { validateBrowserUrl } from '../core/browserUrl.js';
 import { createHash } from 'node:crypto';
 import { deps } from '../seams/runtime.js';
-import { tanguHome } from '../core/tanguHome.js';
+import { forsionSharedDir, pluginsDir, tanguHome } from '../core/tanguHome.js';
 import { createPluginRuns, pluginEngines } from './runs.js';
 import { createPluginWorkspaces } from './workspaces.js';
 import { createPluginAutomation } from './automation.js';
@@ -50,7 +50,7 @@ import { activeRunCount } from '../services/agentLoop.js';
 import { createThinWorker } from '../adapters/httpWorkerHost.js';
 import { createProfileStore } from '../profiles/profileStore.js';
 import {
-  activatePlugin, assertNativePluginsAllowed, cannotHotSwap, compareVersions, discoverPlugins, loadPlugin, orderByRequires,
+  activatePlugin, assertNativePluginsAllowed, cannotHotSwap, compareVersions, discoverPlugins, inspectPluginDisk, loadPlugin, orderByRequires,
   type DiscoveredPlugin, type PluginRequirement,
 } from './loader.js';
 import { appendActivityLine } from '../services/userActivity.js';
@@ -96,6 +96,7 @@ interface Instance {
   runtimeDisposers: (() => void)[];
   /** activate 已成功返回:此后 registerRoutes 立即挂;之前先攒着(激活失败就不必挂)。 */
   activated: boolean;
+  loaded?: { version: string; code?: string; resolution?: string };
   providerIds: Set<string>;
   /** 与所属条目共享同一个 Set:历次实例登记过的 meta 都记在条目上(卸载/消失时据此注销)。 */
   metaIds: Set<string>;
@@ -307,6 +308,8 @@ interface Entry {
   pluginOfficial?: boolean;
   /** 入口破缓存代号(0 = 原始 URL)。 */
   gen: number;
+  manifestOnly?: boolean;
+  restartBlocked?: boolean;
   /** 当前实例;undefined = 休眠。 */
   inst?: Instance;
   /** 上次激活抛错:reconcile 不自动重试,直到显式拨开关或重扫发现代码变了。 */
@@ -362,6 +365,10 @@ let hostRouters: PluginRouters | undefined;
 let genSeq = 0;
 /** 本进程 import 过的入口 URL(含失败的)。同一路径删了又装回来时据此破缓存,否则拿到的是旧模块。 */
 const importedUrls = new Set<string>();
+const importedScopes = new Map<string, string | undefined>();
+function resolutionChanged(d: DiscoveredPlugin): boolean {
+  return importedScopes.has(d.dir) && (!d.resolutionDigest || importedScopes.get(d.dir) !== d.resolutionDigest);
+}
 let queue: Promise<unknown> = Promise.resolve();
 
 /** 生命周期操作串行化。⚠️ 串行体内绝不能再 await 另一个串行操作(会自锁)。 */
@@ -456,6 +463,7 @@ async function withDeadline(e: Entry, what: string, ms: number, op: () => unknow
 async function startEntry(e: Entry): Promise<boolean> {
   const id = e.d.manifest.id;
   const inst = newInstance(e.metaIds);
+  const loaded = { version: String(e.d.manifest.version ?? ''), code: e.d.codeDigest, resolution: e.d.resolutionDigest };
   e.inst = inst;
   let official = false;
   try {
@@ -473,6 +481,7 @@ async function startEntry(e: Entry): Promise<boolean> {
         official = verified;
         if (!e.gen && importedUrls.has(e.d.entryUrl)) e.gen = ++genSeq; // 卸载后同路径重装:破入口缓存
         importedUrls.add(e.d.entryUrl);
+        importedScopes.set(e.d.dir, e.d.resolutionDigest);
         e.plugin = await loadPlugin(e.d, e.gen, admission ? admission.entry : undefined);
         e.pluginOfficial = verified;
       }
@@ -480,6 +489,7 @@ async function startEntry(e: Entry): Promise<boolean> {
       inst.official = official;
       await e.plugin.activate(makeContext(e.d, inst, official));
     });
+    inst.loaded = loaded;
     inst.activated = true;
     e.failed = false;
     e.lastError = undefined;
@@ -674,7 +684,9 @@ export function rescanPlugins(): Promise<{ addedIds: string[]; reloadedIds: stri
         removedIds.push(id);
       } else if (d.fingerprint === e.d.fingerprint) {
         e.d = d; // 代码没变:顺手刷新图标 / 前置等元数据
-      } else if (cannotHotSwap(d) || genSeq >= MAX_HOT_GENERATIONS) {
+        if (e.restartBlocked) needsRestart = true;
+        else pluginsNeedingRestart.delete(id); // disk rolled back to the running generation
+      } else if (resolutionChanged(d) || cannotHotSwap(d) || genSeq >= MAX_HOT_GENERATIONS) {
         pluginsNeedingRestart.add(id); // 老实例照跑,如实标需重启
         needsRestart = true;
       } else {
@@ -686,6 +698,8 @@ export function rescanPlugins(): Promise<{ addedIds: string[]; reloadedIds: stri
     for (const id of removedIds) dropEntry(id);
     for (const e of reloading) {
       const d = found.get(e.d.manifest.id)!;
+      e.manifestOnly = !!d.codeDigest && d.codeDigest === e.d.codeDigest && d.manifest.version !== e.d.manifest.version;
+      e.restartBlocked = false;
       Object.assign(e, { d, plugin: undefined, pluginOfficial: undefined, gen: ++genSeq, failed: false, lastError: undefined, leaving: false });
       pluginsNeedingRestart.delete(d.manifest.id);
     }
@@ -694,9 +708,10 @@ export function rescanPlugins(): Promise<{ addedIds: string[]; reloadedIds: stri
       if (entries.has(id)) continue;
       const e = newEntry(d);
       entries.set(id, e);
-      if (importedUrls.has(d.entryUrl) && (cannotHotSwap(d) || genSeq >= MAX_HOT_GENERATIONS)) {
+      if (resolutionChanged(d) || (importedUrls.has(d.entryUrl) && (cannotHotSwap(d) || genSeq >= MAX_HOT_GENERATIONS))) {
         // 同一路径本进程 import 过(删了又装回来),入口相对引入的旧模块还在缓存里 → 不拼凑新旧代码,重启后生效。
         e.failed = true;
+        e.restartBlocked = true;
         e.lastError = 'Plugin code changed on disk; restart the engine to load it';
         pluginsNeedingRestart.add(id);
         needsRestart = true;
@@ -730,7 +745,7 @@ export function setPluginEnabledLive(id: string, enabled: boolean): Promise<void
   return serial(async () => {
     await pluginStore.setPluginEnabled(id, enabled);
     const e = entries.get(id);
-    if (e) {
+    if (e && !e.restartBlocked) {
       e.failed = false;
       e.lastError = undefined;
     }
@@ -757,6 +772,28 @@ export function removePluginLive(id: string): Promise<void> {
 
 /** 从回收站放回来的同一份代码:撤掉卸载墓碑,下一次重扫照常加载。 */
 export function forgetUninstalled(id: string): void { uninstalled.delete(id); }
+
+/** Local market inspection must never invoke providers, expose paths or infer success from metadata. */
+export function pluginRuntime(id: string) {
+  const e = entries.get(id);
+  if (!e) return null;
+  const d = e.d;
+  const dir = d.bundled ? path.dirname(path.dirname(d.dir)) : d.dir;
+  const localRoot = d.bundled ? path.join(forsionSharedDir(), 'plugins') : pluginsDir();
+  const source = path.dirname(dir) !== localRoot ? 'other' : d.bundled ? 'bundle' : 'plugin';
+  const inst = e.inst;
+  const loaded = inst?.activated && !inst.disposed ? inst.loaded : undefined;
+  const state = loaded ? 'active' : e.failed ? 'failed' : inst || e.busy ? 'pending' : 'inactive';
+  const disk = inspectPluginDisk(d);
+  const comparison = !loaded?.code || !loaded.resolution || !disk?.codeDigest || !disk.resolutionDigest ? 'unknown'
+    : loaded.code !== disk.codeDigest || loaded.resolution !== disk.resolutionDigest ? 'different'
+    : loaded.version !== disk.version || e.manifestOnly ? 'manifest' : 'same';
+  return {
+    id, source, slug: path.basename(dir), state, comparison, needsRestart: pluginsNeedingRestart.has(id),
+    ...(loaded?.version ? { loadedVersion: loaded.version } : {}),
+    ...(disk?.version ? { diskVersion: disk.version } : {}),
+  };
+}
 
 /** 列表用的运行态(同步读,不进串行队列)。没进生命周期的 meta(编进 app 的 builtin 等):active = 启用态,无 version。 */
 export function pluginStatus(id: string): PluginStatus {

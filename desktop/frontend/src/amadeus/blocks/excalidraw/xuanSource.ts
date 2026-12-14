@@ -20,10 +20,16 @@ export function packagedXuanSource() {
 }
 
 export async function resolveXuanSource() {
-  const packaged = packagedXuanSource()
   if (!installed || installed === packagedXuan) {
     await discovery.catch(() => {})
   }
+  return currentXuanSource()
+}
+
+/** What this window would load right now, without waiting for plugin discovery (until it finishes: the packaged build).
+ *  Synchronous for the whiteboard tools' capability declaration (amadeus/boardAgent/surface.ts). */
+export function currentXuanSource() {
+  const packaged = packagedXuanSource()
   const current = installed
   if (!current?.xuanAssetBase || current.blocked) return packaged
   const url = new URL(current.xuanAssetBase)

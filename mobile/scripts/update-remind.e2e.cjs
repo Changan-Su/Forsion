@@ -27,7 +27,8 @@ const NEWER = '99.0.0'
 const OLDER = '0.0.1'
 const INSTALLED = require('../../desktop/package.json').version
 /** 自动弹出的 What's new 两栏弹窗(components/WhatsNewDialog.tsx,MobileRoot 挂了 WhatsNewHost)。 */
-const WHATS_NEW = '.wn-modal[role="dialog"]'
+// role="dialog" 挂在外层遮罩(它同时包住面板和「更多操作」菜单),.wn-modal 是里面的面板。
+const WHATS_NEW = '[role="dialog"][aria-modal="true"] .wn-modal'
 
 function findChromium() {
   if (process.env.CHROMIUM_EXE) return process.env.CHROMIUM_EXE
@@ -53,6 +54,53 @@ function findChromium() {
     if (fs.existsSync(exe)) return exe
   }
   throw new Error('找不到 chromium,设 CHROMIUM_EXE 环境变量')
+}
+
+/**
+ * aria-modal 焦点陷阱:真 Chromium 里逐步按 Tab / Shift+Tab(次数多于可停点,两头都得绕一圈),每一步焦点都得在弹窗里;
+ * 「更多操作」菜单开着也一样;Esc 先收菜单(焦点回 ⋯)、再关弹窗。关掉后回到触发按钮由单测 WhatsNewDialog.focusTrap 钉。
+ */
+async function checkFocusTrap(page, pass, fail) {
+  const where = () => page.evaluate(() => {
+    const a = document.activeElement
+    return { inside: !!a?.closest('[role="dialog"][aria-modal="true"]'), what: a ? (a.getAttribute('aria-label') || a.textContent || a.tagName).trim().slice(0, 30) : 'none' }
+  })
+  const stops = await page.evaluate(() => [...document.querySelectorAll('[role="dialog"][aria-modal="true"] button, [role="dialog"][aria-modal="true"] a[href], [role="dialog"][aria-modal="true"] summary')]
+    .filter(el => el.tabIndex >= 0 && !el.disabled && el.getClientRects().length > 0).length)
+  const walk = async (key, times) => {
+    const trail = []
+    for (let n = 0; n < times; n++) {
+      await page.keyboard.press(key)
+      const at = await where()
+      trail.push(at.what)
+      if (!at.inside) return { ok: false, trail }
+    }
+    return { ok: true, trail }
+  }
+  for (const key of ['Tab', 'Shift+Tab']) {
+    const r = await walk(key, stops + 3)
+    if (r.ok) pass(`焦点陷阱:${key} ×${stops + 3} 都在弹窗里`, r.trail.join(' → '))
+    else fail(`焦点陷阱:${key} 跑出弹窗`, r.trail.join(' → '))
+  }
+  const output = path.join(__dirname, '..', 'outputs/update-version'); fs.mkdirSync(output, { recursive: true })
+  await page.screenshot({ path: path.join(output, 'focus-trap.png') })
+  const more = page.locator('.wn-more')
+  if (!await more.count()) { fail('焦点陷阱:没有「更多操作」按钮'); return }
+  await more.click()
+  await page.locator('.wn-menu button').waitFor()
+  for (const key of ['Tab', 'Shift+Tab']) {
+    const r = await walk(key, 3)
+    if (r.ok && r.trail.every(t => t.startsWith('Skip'))) pass(`焦点陷阱:菜单开着 ${key} 每步都停在「跳过」上`, r.trail.join(' → '))
+    else fail(`焦点陷阱:菜单开着 ${key} 离开了菜单`, r.trail.join(' → '))
+  }
+  await page.screenshot({ path: path.join(output, 'focus-trap-menu.png') })
+  await page.keyboard.press('Escape')
+  const back = await page.evaluate(() => ({ menu: !!document.querySelector('.wn-menu:not([data-lcl-exit])'), onMore: document.activeElement?.classList.contains('wn-more') }))
+  if (!back.menu && back.onMore) pass('Esc 先收菜单,焦点回 ⋯')
+  else fail('Esc 先收菜单,焦点回 ⋯', JSON.stringify(back))
+  await page.keyboard.press('Escape')
+  if (!await page.locator(WHATS_NEW).count()) pass('再按 Esc 关弹窗')
+  else fail('再按 Esc 关弹窗')
 }
 
 async function main() {
@@ -93,6 +141,9 @@ async function main() {
         status: 200, contentType: 'application/json',
         body: JSON.stringify({ platforms: { android: { version, filename: `Forsion-Tangu-${version}-android.apk` } } }),
       }))
+      await ctxPage.route('**/website/releases', r => r.fulfill({ json: { releases: [
+        { version, date: '2026-12-09', markdown: { zh: '## 笔记更新\n\n笔记改名时，指向它的双链会同步更新。', en: '## Notes\n\nLinks follow renamed notes.' } },
+      ] } }))
       // 「下载更新」在 web 分支走 window.open —— 截下来看落点。
       await ctxPage.addInitScript(() => {
         window.__opened = []
@@ -121,6 +172,59 @@ async function main() {
       const urls = await page.evaluate(() => window.__opened || [])
       if (urls.some((u) => /\/website\/download\/android$/.test(u))) pass('「下载更新」落到网关安卓下载端点', urls.join(' '))
       else fail('「下载更新」落到网关安卓下载端点', urls.join(' ') || '(没开任何链接)')
+      await checkFocusTrap(page, pass, fail)
+      await ctx.close()
+    }
+
+    // A second source is only offered for the identical tag. Opening history
+    // must not retarget the installer, and browser handoff must not install.
+    for (const same of [true, false]) {
+      const gh = 'https://example.test/Forsion-99.0.0-android.apk'
+      const { ctx, page } = await open(NEWER, { github: {
+        tag_name: same ? 'v' + NEWER : 'v98.0.0',
+        assets: [{ name: 'Forsion-99.0.0-android.apk', browser_download_url: gh }],
+      } })
+      const modal = page.locator(WHATS_NEW)
+      await modal.waitFor()
+      const swap = modal.locator('.upd-src-switch')
+      if (!same) {
+        if (await swap.count()) fail('Different tag must not offer a switch')
+        else pass('Different tag stays single-source')
+        await ctx.close()
+        continue
+      }
+      await swap.waitFor()
+      const output = path.join(root, 'outputs/update-version')
+      fs.mkdirSync(output, { recursive: true })
+      const capture = name => page.screenshot({ path: path.join(output, name + '.png') })
+      await page.evaluate(() => { document.body.style.zoom = '1.1'; document.documentElement.style.setProperty('--uiz', '1.1') })
+      for (const width of [320, 390]) {
+        await page.setViewportSize({ width, height: width === 320 ? 568 : 844 })
+        const fits = await modal.evaluate(el => {
+          const box = el.getBoundingClientRect()
+          return Math.abs(box.x) < 2 && Math.abs(box.width - innerWidth) < 2 &&
+            [...el.querySelectorAll('.wn-head,.wn-foot,.wn-actions,.wn-actions button')].every(b =>
+              b.scrollWidth <= b.clientWidth + 1 && b.getBoundingClientRect().bottom <= innerHeight + 1)
+        })
+        if (!fits) fail('Full-screen phone layout ' + width)
+        else pass('Full-screen phone layout ' + width)
+        await capture('mobile-' + width)
+      }
+      await modal.locator('.wn-history').click()
+      await modal.locator('.wn-vers.expanded .wn-ver').nth(1).click()
+      await swap.click()
+      await capture('mobile-sources')
+      await modal.locator('.wn-option').last().click()
+      await modal.locator('.wn-actions .primary').click()
+      if ((await page.evaluate(() => window.__opened)).at(-1) === gh) pass('Same-version GitHub APK via the dialog')
+      else fail('Dialog used the wrong package')
+      await capture('mobile-browser')
+      await modal.locator('.wn-actions .primary').click()
+      await swap.click()
+      await modal.locator('.wn-option').first().click()
+      await modal.locator('.wn-actions .primary').click()
+      if (/website\/download\/android$/.test((await page.evaluate(() => window.__opened)).at(-1))) pass('Auto restores regional default')
+      else fail('Auto did not restore regional default')
       await ctx.close()
     }
 

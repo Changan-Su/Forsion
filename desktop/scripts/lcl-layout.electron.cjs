@@ -15,7 +15,7 @@ const check=(name,ok,detail)=>{results.push({name,ok,detail});console.log(`${ok?
   await open('Layout','.unified-page')
   await win.evaluate(()=>{const page=[...document.querySelectorAll('.unified-page')].find(e=>e.checkVisibility()),pane=page.closest('.amx-pane');pane.scrollTop=650;const iframe=document.createElement('iframe');iframe.srcdoc='<script>window.marker="retained"</script>';iframe.style.cssText='position:absolute;width:20px;height:20px;right:0;bottom:0';page.append(iframe);window.layoutMemory={page,pane,iframe}})
   await win.waitForTimeout(250)
-  const toggles=['.dv-prefix .dv-edge-toggle','.dv-edge-right','.dv-edge-bottom']
+  const toggles=['.dv-edge-left','.dv-edge-right','.dv-edge-bottom']
   for(const selector of toggles){
    for(let i=0;i<2;i++){await win.locator(selector).filter({visible:true}).first().click();await win.waitForTimeout(350)}
    const memory=await win.evaluate(()=>({node:layoutMemory.page.isConnected,top:layoutMemory.pane.scrollTop,marker:layoutMemory.iframe.contentWindow.marker}))

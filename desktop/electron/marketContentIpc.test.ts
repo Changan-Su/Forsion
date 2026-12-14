@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import JSZip from 'jszip'
-import { assertNotContentAddon, registerMarketContentIpc, type MarketContentDeps } from './marketContentIpc'
+import { assertNotContentAddon, registerMarketContentIpc, storeItemAddonKind, type MarketContentDeps } from './marketContentIpc'
 
 const ITEM = '0b7c1f9e-4d2a-4c3b-9e8f-1a2b3c4d5e6f'
 const FOLDER = `Plugins/market-${ITEM}`
@@ -294,9 +294,23 @@ describe('the plugin install path refuses what the server marks as content', () 
     const addon = await pack({ main: 'main.js' }, { 'main.js': 'x' })
     await expect(assertNotContentAddon(addon, ITEM, async () => ({ kind: 'content' }))).rejects.toThrow('install: content add-on')
     await expect(assertNotContentAddon(addon, ITEM, async () => null)).rejects.toThrow('resolve: add-on kind unreadable')
+    // 服务端答了、却没说种类(addon 那一格没有 kind)= 不知道 = 不放行(返修 E 第二轮第 4 条)
+    await expect(assertNotContentAddon(addon, ITEM, async () => ({ kind: null }))).rejects.toThrow('resolve: add-on kind unreadable')
     await expect(assertNotContentAddon(addon, ITEM, async () => ({ kind: 'feature' }))).resolves.toBeUndefined()
+    // 不认识的种类(非空、也不是 content)同样是不知道:只放行认得的 feature / adapter(返修 E 第三轮第 4 条)
+    await expect(assertNotContentAddon(addon, ITEM, async () => ({ kind: 'mystery' }))).rejects.toThrow('resolve: add-on kind unreadable')
+    await expect(assertNotContentAddon(addon, ITEM, async () => ({ kind: 'adapter' }))).resolves.toBeUndefined()
     const kind = vi.fn(async () => ({ kind: 'content' }))
     await assertNotContentAddon(await zip({ 'manifest.json': JSON.stringify({ id: 'p', version: '1', main: 'main.js' }), 'main.js': 'x' }), ITEM, kind)
     expect(kind).not.toHaveBeenCalled()
   })
+})
+
+// 后续小包 G ⑨:更新检查拿自己 lookup 到的条目详情判种类(和 kind() 读的同一个 /api/market/items/:id);来源条目不问(同手动安装)
+it('the update check\'s kind reading: feature / adapter = code; content, none, unknown = not code; store-source items are not asked', () => {
+  const isSource = (id: string) => id.startsWith('src:')
+  expect(storeItemAddonKind({ id: 'a', addon: { kind: 'feature' } }, isSource)).toBe('code')
+  expect(storeItemAddonKind({ id: 'a', addon: { kind: 'adapter' } }, isSource)).toBe('code')
+  for (const addon of [{ kind: 'content' }, { kind: null }, { kind: 'mystery' }, null, undefined]) expect(storeItemAddonKind({ id: 'a', addon }, isSource)).toBe('not-code')
+  expect(storeItemAddonKind({ id: 'src:x', addon: { kind: 'content' } }, isSource)).toBeUndefined()
 })

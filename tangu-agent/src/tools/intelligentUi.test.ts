@@ -70,9 +70,14 @@ describe('computed documents (intelligent-ui.v2)', () => {
     const broken = JSON.stringify(gallery.loan).replace(`"format(pay, 'number', 0) + ' 元'"`, `"format(pay, 'number', 0) + ' 元'`)
     expect(broken).not.toBe(JSON.stringify(gallery.loan))
     const out = await render.execute({ document: broken }, v2) as string
-    expect(out).toMatch(/^Error: invalid Intelligent UI document\. .* Near: ".*元'/)
-    expect(out).toContain('still ends with a double quote')
+    // #1213:v2 客户端直接点名漏了双引号的那个表达式(通用的「Near」指在后面,模型照着改不对)
+    expect(out).toMatch(/^Error: invalid Intelligent UI document\. .* The expression ending ".*元'" is missing its closing double quote/)
     expect(await render.execute({ document: broken }, v1)).not.toContain('double quote')
+    // 找不到这种位置时照旧给「Near」和通用提示
+    const other = JSON.stringify(gallery.loan).replace('"version":2', '"version":2,,')
+    const general = await render.execute({ document: other }, v2) as string
+    expect(general).toMatch(/ Near: /)
+    expect(general).toContain('still ends with a double quote')
   })
   it('lists values that fail at the initial values next to a successful render', async () => {
     const doc = structuredClone(gallery.loan); doc.derived[3].expr = 'payment(r, 0, p)'

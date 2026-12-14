@@ -167,7 +167,7 @@ describe('run 内自动压缩 → 持久检查点(行内切点)→ 下个 run �
   });
 
   it('安全兜底:切点 id 在行里对不上 → 该行整体原样回放(重复而非丢失)', async () => {
-    script = [reply('TURN1-MARKER', [call('t1')]), reply('TURN2-MARKER ' + 'b'.repeat(3_000), [call('t2')], WINDOW - 500), reply('FINAL')];
+    script = [reply('TURN1-MARKER ' + 'a'.repeat(300), [call('t1')]), reply('TURN2-MARKER ' + 'b'.repeat(3_000), [call('t2')], WINDOW - 500), reply('FINAL')];
     expect((await launch('R1', 'A1', 'U1', 'go')).status).toBe('done');
     await query(`UPDATE session_summaries SET through_tool_call_id = 'nonexistent' WHERE session_id = 'S'`);
     await tick();
@@ -212,7 +212,7 @@ describe('run 内自动压缩 → 持久检查点(行内切点)→ 下个 run �
   it('压缩覆盖到未落库的第 1 轮后被 steer 拆段:检查点落在段 A(t1),steer 消息与段 B 原样回放', async () => {
     const TURN2 = 'TURN2-MARKER ' + 'b'.repeat(3_000);
     script = [
-      reply('TURN1-MARKER', [call('t1')], 100),
+      reply('TURN1-MARKER ' + 'a'.repeat(300), [call('t1')], 100),
       reply(TURN2, [call('t2')], WINDOW - 500), // 第 2 轮后满载 → 压缩(pending t1)
       () => { enqueueSteer('R1', { id: 'S1', content: 'STEER-MSG' }); return reply('SEG-A-END', [call('t3')])(); }, // 下一迭代顶注入 → 段 A finalize
       reply('SEG-B-END'),
@@ -239,7 +239,7 @@ describe('run 内自动压缩 → 持久检查点(行内切点)→ 下个 run �
 
   it('压缩成功后 run 被中止:半截助手行落库时检查点一并补落,下个 run 回放未覆盖的轮次 + 打断标记', async () => {
     script = [
-      reply('TURN1-MARKER', [call('t1')], 100),
+      reply('TURN1-MARKER ' + 'a'.repeat(300), [call('t1')], 100),
       reply('TURN2-MARKER ' + 'b'.repeat(3_000), [call('t2')], WINDOW - 500),
       () => { abortRun('R1'); return new Promise((_, reject) => setTimeout(() => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), 20)); },
     ];
@@ -340,7 +340,7 @@ describe('上游拒收超长输入 → 强制压缩一次后重进本轮', () =>
     // 已有历史:U0 / A0(带一轮工具)→ 本 run U1
     await query(`INSERT INTO chat_messages (id, session_id, role, content, timestamp) VALUES ('U0', 'S', 'user', 'EARLIER-ASK', 1000)`);
     await query(`INSERT INTO chat_messages (id, session_id, role, content, timestamp, tool_calls, tool_results) VALUES ('A0', 'S', 'model', 'EARLIER-ANSWER', 2000, ?, ?)`,
-      [JSON.stringify([call('t0')]), JSON.stringify([{ tool_call_id: 't0', content: 'earlier todo' }])]);
+      [JSON.stringify([call('t0')]), JSON.stringify([{ tool_call_id: 't0', content: 'earlier todo ' + 'detail '.repeat(60) }])]);
     let overflowed = 0;
     script = [() => { overflowed++; return overflow()(); }, reply('RECOVERED')];
     const run = await launch('R1', 'A1', 'U1', 'CURRENT-ASK');

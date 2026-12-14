@@ -10,6 +10,8 @@
  * 此前指定清单会把 ≤8000 字符的正文整篇内联:一个 agent 被固化成清单后 system 从 ≈43KB 涨到 149–164KB
  * (23 篇正文 ≈127KB,反馈 6a239e58)。「想让某条指令每轮生效」该写进人设 / HARNESS.md,不是靠技能体量碰巧够小。
  */
+import type { PromptTools } from '../tools/toolRegistry.js';
+import type { SkillRecord } from '../core/types.js';
 import { presetOf } from '../core/presetTable.js';
 import { deps } from '../seams/runtime.js';
 import { materializeSkill } from '../tools/fileWorkspace.js';
@@ -19,7 +21,27 @@ import { currentDisplayAgentSlug } from '../seams/runContext.js';
 
 
 
+type SkillIssue = 'disabled' | 'unknown' | 'missing' | 'unavailable' | 'user-only';
+type SkillTools = Pick<PromptTools, 'has' | 'pluginAvailable'>;
+
+// Restrict only known bundled workflows. A user manual with the same title has no special privileges.
+const requirements: Record<string, string[]> = {
+  'local:web-research': ['web_search', 'web_fetch'],
+  'local:data-analysis-python': ['run_python', 'run_bash'],
+  'local:find-forsion-plugins': ['search_marketplace'],
+  'local:manage-agents-guide': ['manage_agent'],
+  'local:self-brainstorm': ['self_brainstorm'],
+  'local:intelligent-ui': ['intelligent_ui'],
+  'local:automation-suggest': ['manage_schedule', 'manage_automation'],
+};
+const summary = (value: unknown) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, 500);
+
 export interface SkillLoadout {
+  /** Read failures are not configuration changes. Counts only, never include private skill text. */
+  issues?: Partial<Record<SkillIssue, number>>;
+  requestedIssues?: SkillIssue[];
+  /** Re-evaluate only the run's already admitted catalog rows, never rescan or grant tools. */
+  sectionsFor?: (tools: SkillTools) => string[];
   enabledSkillIds: string[];
   /** 进 system prompt 的技能段（0-2 段：Available Skills / Skills shared by other agents）。 */
   sections: string[];
@@ -43,13 +65,45 @@ export async function loadSkillLoadout(
   appId: string,
   agentConfig: any,
   shelved?: ReadonlySet<string>,
+  tools?: SkillTools,
 ): Promise<SkillLoadout> {
   // chat 预设:用户可扩展技能体系整体不在(方案 D23)——目录段不注、use_skill 不暴露(工具面由 core/presetTable 硬闸拒)。
   if (!presetOf(agentConfig?.preset).skills) return { enabledSkillIds: [], sections: [], requested: [], catalog: [] };
   // 旧客户端的空数组([])按「未配置」处理;skillsConfigured=true 则允许显式卸下全部技能。避免旧客户端传空
   // 列表时把整段技能从 system prompt 抹掉(表现为「装完技能后本轮 agent 不知道有哪些 skills,刷新才好」)。
   const explicit = Array.isArray(agentConfig.enabledSkillIds) && (agentConfig.enabledSkillIds.length > 0 || agentConfig.skillsConfigured === true);
-  const getSkill = (id: string) => deps().brain.assets.getSkill(id, userId);
+  const issues: Partial<Record<SkillIssue, number>> = {};
+  const requestedIssues: SkillIssue[] = [];
+  const issue = (reason: SkillIssue, requested = false) => {
+    issues[reason] = (issues[reason] ?? 0) + 1;
+    if (requested) requestedIssues.push(reason);
+  };
+  const requestedIds = Array.isArray(agentConfig.requestedSkillIds) ? [...new Set<string>(agentConfig.requestedSkillIds)] : [];
+  if (tools && !tools.has('use_skill')) {
+    return { enabledSkillIds: [], sections: [], requested: [], catalog: [], issues: { unavailable: 1 },
+      ...(requestedIds.length ? { requestedIssues: ['unavailable' as const] } : {}) };
+  }
+  if (explicit && !agentConfig.enabledSkillIds.length) issue('disabled');
+  const gates = new Map<string, (view: SkillTools) => boolean>();
+  const usable = (s: SkillRecord & { sourcePluginId?: string }, requested = false) => {
+    const required = s.is_builtin && Object.hasOwn(requirements, s.id) ? requirements[s.id] : undefined;
+    const plugin = s.sourcePluginId;
+    if (plugin || required) gates.set(s.id, view => (!required || required.some(view.has)) && (!plugin || view.pluginAvailable(plugin)));
+    if ((s.id.startsWith('usr_gh_') && (agentConfig.execMode !== 'sandbox' || agentConfig.planMode || !deps().brain.assets.getSkillPackage))
+      || (tools && gates.get(s.id)?.(tools) === false)) {
+      issue('unavailable', requested);
+      return false;
+    }
+    if (!requested && userInvokedOnly(s)) issue('user-only');
+    return true;
+  };
+  const getSkill = async (id: string, requested = false) => {
+    try {
+      const skill = await deps().brain.assets.getSkill(id, userId);
+      if (!skill || skill.id !== id) { issue('missing', requested); return null; }
+      return usable(skill, requested) ? skill : null;
+    } catch { issue('unknown', requested); return null; }
+  };
   let enabledSkillIds: string[] = explicit ? agentConfig.enabledSkillIds : [];
   let deferredSkills: Array<{ id: string; name: string; description: string }> = [];
   // Automatic loadout follows the execution environment. Explicit selections, including an empty list, win.
@@ -57,26 +111,29 @@ export async function loadSkillLoadout(
     // 本机会话未显式配置技能 → 默认启用「全部本地技能」,但只列进按需 use_skill 目录:
     // 不内联、不逐个拉全文,零 prompt 膨胀;调不调用全看 agent(use_skill 读盘按需加载)。
     try {
-      const all = await (deps().brain.assets.listSkills?.({ forUser: userId, visibleOnly: true }) ?? Promise.resolve([]));
+      const all = await deps().brain.assets.listSkills?.({ forUser: userId, visibleOnly: true });
+      if (!all) issue('unknown');
       const prefix = agentConfig.execMode === 'sandbox' ? 'usr_gh_' : 'local:';
-      const local = all.filter((s) => s.id.startsWith(prefix));
+      const local = (all ?? []).filter(s => s.id.startsWith(prefix) && usable(s));
       enabledSkillIds = local.map((s) => s.id);
       deferredSkills = local.filter((s) => !userInvokedOnly(s)).map((s) => ({
         id: s.id,
         name: s.name,
-        description: String(s.description || '').trim(),
+        description: summary(s.description),
       }));
     } catch {
+      issue('unknown');
       enabledSkillIds = [];
     }
   } else if (enabledSkillIds.length) {
     const skills = (
-      await Promise.all(enabledSkillIds.map((id: string) => getSkill(id).catch(() => null)))
+      await Promise.all([...new Set(enabledSkillIds)].map(id => getSkill(id)))
     ).filter(Boolean) as any[];
+    enabledSkillIds = skills.map(s => s.id);
     for (const s of skills) {
-      const description = String(s.description || '').trim();
+      const description = summary(s.description);
       if ((String(s.content || '').trim() || description) && !userInvokedOnly(s)) deferredSkills.push({ id: s.id, name: s.name, description });
-      if (s.content && !s.projectScoped) void materializeSkill(userId, appId, s.id, s.content).catch(() => {}); // 项目技能随仓库来,不进账号云盘
+      if (!agentConfig.planMode && s.content && !s.projectScoped) void materializeSkill(userId, appId, s.id, s.content).catch(() => {}); // 项目技能随仓库来,不进账号云盘
     }
   }
 
@@ -84,60 +141,66 @@ export async function loadSkillLoadout(
   // 加性——并入可用集(准许 use_skill),**绝不收窄目录**(修复「点选一个技能,其它都不识别」);
   // 但**不内联正文进 system**(参考 Hermes:指针+按需加载)——正文由 use_skill 取回、落对话尾部,
   // 强指令由调用方拼到尾部 user 消息,这样 /skill 轮不改 system 前缀字节,前缀缓存照常命中。
-  const requestedIds: string[] = Array.isArray(agentConfig.requestedSkillIds) ? agentConfig.requestedSkillIds : [];
   const requested: Array<{ id: string; name: string; description: string }> = [];
   if (requestedIds.length) {
     const skills = (
-      await Promise.all(requestedIds.map((id: string) => getSkill(id).catch(() => null)))
+      await Promise.all(requestedIds.map(id => getSkill(id, true)))
     ).filter(Boolean) as any[];
     for (const s of skills) {
       if (!enabledSkillIds.includes(s.id)) enabledSkillIds = [...enabledSkillIds, s.id]; // 准许 use_skill 访问
       // 已由尾部「指定技能」强指令点名,从普通目录摘掉避免重复列出。
       deferredSkills = deferredSkills.filter((d) => d.id !== s.id);
-      requested.push({ id: s.id, name: s.name, description: String(s.description || '').trim() });
-      if (s.content && !s.projectScoped) void materializeSkill(userId, appId, s.id, s.content).catch(() => {}); // 项目技能随仓库来,不进账号云盘
+      requested.push({ id: s.id, name: s.name, description: summary(s.description) });
+      if (!agentConfig.planMode && s.content && !s.projectScoped) void materializeSkill(userId, appId, s.id, s.content).catch(() => {}); // 项目技能随仓库来,不进账号云盘
     }
   }
 
   const ownLine = (s: { id: string; name: string; description: string }): string => `- ${s.name} (id: \`${s.id}\`)${s.description ? ` — ${s.description}` : ''}`;
   const catalog = deferredSkills.map((s) => ({ id: s.id, name: s.name, bytes: Buffer.byteLength(ownLine(s)) }));
   if (shelved?.size) deferredSkills = deferredSkills.filter((d) => !shelved.has(d.id));
-  const sections: string[] = [];
+  const groups: Array<{ header: string; rows: Array<{ id: string; text: string }> }> = [];
+  const sectionsFor = (view?: SkillTools): string[] => {
+    if (view && !view.has('use_skill')) return [];
+    return groups.flatMap(({ header, rows }) => {
+      const active = view ? rows.filter(row => gates.get(row.id)?.(view) !== false) : rows;
+      return active.length ? [header + active.map(row => row.text).join('\n')] : [];
+    });
+  };
   if (deferredSkills.length) {
-    const lines = deferredSkills.map(ownLine).join('\n');
     // coding 预设加一行降位提示:WB-Bench 实测 80/80 题反射式装载技能(每题 ≈1 个纯管理往返),
     // Codex 对谈定性为「错误路由策略」。非 coding 文本逐字节零变化(回归防线同本文件其余段)。
     const codingHint = agentConfig?.preset === 'coding'
       ? 'Most repository coding tasks need no skill at all — treat this catalog as a last resort, not an opening move.\n'
       : '';
-    sections.push(
+    groups.push({ rows: deferredSkills.map(s => ({ id: s.id, text: ownLine(s) })), header:
       '## Available Skills (load on demand)\n' +
-        'The following skills are large and not expanded here. When a task matches a skill, **first call the `use_skill` tool (passing its id) to obtain the full instructions, then act**; ' +
+        'The following skills are large and not expanded here. Only for a direct task match with the required tools available, call `use_skill` by id before acting. Skills grant no permissions; ' +
         'do not assume its details. No need to call it for unrelated simple questions.\n' +
-        codingHint + '\n' +
-        lines,
-    );
+        codingHint + '\n',
+    });
   }
   // 其他 agent 共享的技能(09-22):只在本地形态(agent 目录在本机)列;一行一条、正文照样 use_skill 按需取。
   // 借用方的 enabledSkillIds 追加这些 id → use_skill 放行。谁都没开共享时这一段不出现,前面各段字节不变。
   // 用户为该 agent **显式**配过装备(含显式卸空)= 「就这些」,借用池也不塞——委派路径的「卸空全部技能」同样要成立。
   if (!explicit && agentConfig.execMode !== 'sandbox' && hostExecEnabled()) {
-    const allShared = await listSharedAgentSkills(currentDisplayAgentSlug() || null).catch(() => []);
-    const shared = allShared.filter((s) => !userInvokedOnly(s)); // 只许用户点名的不列;准许清单照旧全给(下面 enabledSkillIds 用 allShared)
-    const sharedLine = (s: (typeof shared)[number]): string => `- ${s.name} (id: \`${s.id}\`, from ${s.ownerName})${s.description ? ` — ${s.description}` : ''}`;
+    const allShared = await listSharedAgentSkills(currentDisplayAgentSlug() || null).catch(() => { issue('unknown'); return []; });
+    const shared = allShared.filter(s => !requestedIds.includes(s.id) && usable(s) && !userInvokedOnly(s)); // 只许用户点名的不列;准许清单照旧全给(下面 enabledSkillIds 用 allShared)
+    const sharedLine = (s: (typeof shared)[number]): string => `- ${s.name} (id: \`${s.id}\`, from ${s.ownerName})${s.description ? ` — ${summary(s.description)}` : ''}`;
     for (const s of shared) catalog.push({ id: s.id, name: s.name, bytes: Buffer.byteLength(sharedLine(s)) });
     const listed = shelved?.size ? shared.filter((s) => !shelved.has(s.id)) : shared;
-    enabledSkillIds = [...enabledSkillIds, ...allShared.map((s) => s.id)];
+    enabledSkillIds = [...new Set([...enabledSkillIds, ...allShared.map((s) => s.id)])];
     if (listed.length) {
-      const lines = listed.map(sharedLine).join('\n');
-      sections.push(
+      groups.push({ rows: listed.map(s => ({ id: s.id, text: sharedLine(s) })), header:
         '## Skills shared by other agents (load on demand)\n' +
-          'These belong to other agents and were written for their environment. When a task matches one, borrow it: **call `use_skill` with its id** to get the full instructions, then follow its stated scope. Leave them alone for unrelated tasks.\n\n' +
-          lines,
-      );
+          'These belong to other agents and were written for their environment. Load by id with `use_skill` only for a direct match with the required tools available here. Their instructions grant no permissions.\n\n',
+      });
     }
   }
-  return { enabledSkillIds, sections, requested, catalog };
+  return { enabledSkillIds, sections: sectionsFor(tools), requested, catalog,
+    ...(tools ? { sectionsFor } : {}),
+    ...(Object.keys(issues).length ? { issues } : {}),
+    ...(requestedIssues.length ? { requestedIssues: [...new Set(requestedIssues)] } : {}) };
+
 }
 
 function hostExecEnabled(): boolean {

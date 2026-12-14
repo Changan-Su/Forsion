@@ -20,7 +20,8 @@ import {
 } from 'lucide-react'
 import { useApp } from './stores/appStore'
 import { useVisualTheme as useTheme } from './stores/themeStore'
-import { isMountedLegacyMirror, activePageScope, birthNavGuard, claimTitleFocus, disposePageScope, MAIN_SCOPE, onNotePathGone, pageStoreFor, PageScopeCtx, setActivePageScope, useActivePageScope, usePageScope, usePageStore, useScopedPageStore } from '@amadeus/store/pageStore'
+import { requestLink } from '@amadeus/lib/linkRequest'
+import { flushNoteForReplace, isMountedLegacyMirror, activePageScope, birthNavGuard, claimTitleFocus, disposePageScope, MAIN_SCOPE, onNotePathGone, pageStoreFor, PageScopeCtx, setActivePageScope, useActivePageScope, usePageScope, usePageStore, useScopedPageStore } from '@amadeus/store/pageStore'
 import { retireUnifiedPath, insertFilesForPath, pathHit, unifiedInsertMarkdown } from '@amadeus/unified/lifecycle'
 import { treeRefBlocks } from '@amadeus/unified/treeRefDrop'
 import { appendPageRow } from '@amadeus/unified/turnPageLinks'
@@ -54,7 +55,7 @@ import { AmadeusPropertiesPanel } from './amadeusProperties'
 import { useAmadeusPrefs } from './amadeusPrefs'
 import type { TrashEntry } from '@amadeus-shared/ipc'
 import type { AmadeusSyncStatus } from './types'
-import { openNote, openDb, createDrawing, createDashboard, openSearch } from './amadeusNav'
+import { revealNoteSubpath, openNote, openDb, createDrawing, createDashboard, openSearch } from './amadeusNav'
 import { openTutorial } from './amadeusTutorial'
 import { canUploadToNote } from './amadeusNoteBar'
 import { printClone } from '@amadeus/lib/printClone'
@@ -2670,6 +2671,12 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
   })
   const facadeScope = useActivePageScope()
   const notePath = useVaultRelParam(leaf, 'notePath') || null
+  useEffect(() => {
+    const preview = leaf.preview
+    if (!preview || !notePath) return
+    preview.beforeLeave = () => flushNoteForReplace(notePath)
+    return () => { delete preview.beforeLeave }
+  }, [leaf, notePath])
   const prevActiveRef = useRef(false)
   // ── v4 绞杀者路由(spec §9 step 3 Phase A):先读原文按 fm 分类,素文件/外来 md/v4 →
   // UnifiedPage(统一实例),v3 标记文件 → 下面的 PageView 老路。分类必须**先于** effect ①:
@@ -2770,6 +2777,12 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
   }, [notePath, vaultRoot, noteKnown, retryTick, ownership])
   const routed = ownership === 'note' && route && route.forPath === notePath ? route.decision : null
   const unifiedRoute = routed?.editor === 'unified' ? routed : null
+  const subpath = leaf.params.wikiSubpath
+  useEffect(() => {
+    if (!unifiedRoute || !notePath || typeof subpath !== 'string') return
+    void revealNoteSubpath(notePath, subpath, leaf.id)
+    if (!leaf.preview) leaf.setParams({ wikiSubpath: undefined })
+  }, [notePath, subpath, unifiedRoute])
   const unreadableNote = !!notePath && !!route?.unreadable && route.forPath === notePath
   const missingNote = routed?.editor === 'missing' && !!notePath && !unreadableNote
   // 读不出时网络恢复(online)自动重试一次,不用等用户点「重试」。
@@ -2879,7 +2892,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
   // activeMainPanel 推断还准(那条要防「手快切到另一半屏,历史记到隔壁」)。
   // 只在判为 unified 后记:分类在途(routed=null)时不记,免得记成一条打不开的空历史。
   useEffect(() => {
-    if (!unifiedRoute || !notePath) return
+    if (!unifiedRoute || !notePath || leaf.preview) return
     recordNav(leaf.id, `amadeus:${notePath}`, () => {
       // 恢复 = 把本 leaf 切回编辑器并指到这篇;v4 不经 loadPage(那是 v3 的装载管线)。
       // params 在**恢复那一刻**现取(同 v3 那条用 leafById):闭包里捕获的是记这条历史时的快照,
@@ -2915,7 +2928,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
 
   // 记住每库最后打开的笔记(移动端 Space 重建后回填的数据源;桌面端只写不读)。
   useEffect(() => {
-    if (!notePath) return
+    if (!notePath || leaf.preview) return
     const vr = myPs().vaultRoot
     if (vr) { try { localStorage.setItem(`amx.lastNote:${vr}`, notePath) } catch { /* ignore */ } }
   }, [notePath]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -3011,7 +3024,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
     if (!href || hrefKind(href) !== 'file') return
     e.preventDefault()
     const page = myPs().activePage ?? barPath // unified 笔记 activePage 恒空(审计:附件点击死路)
-    if (page) void amadeus.openAttachment(page, href)
+    if (page && !requestLink({ inner: href, src: page, attachment: true, newTab: e.metaKey || e.ctrlKey })) void amadeus.openAttachment(page, href)
   }
   // 粘贴图片(Cmd/Ctrl+V 截图)→ 存 .amadeus/ 并按页相对路径嵌入。标题/重命名输入框放行,
   // 某块已自行处理(defaultPrevented)也放行;正文块粘贴图片才拦。

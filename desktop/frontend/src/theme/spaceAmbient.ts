@@ -55,7 +55,7 @@ export function useSpaceAmbient(): void {
   const space = useSpaceStore((s) => s.activeSpaceId)
   useEffect(() => () => clearPalette(), [])
   useEffect(() => {
-    if (lang !== 'lovable' || !glass || !ambient) { clearPalette(); return }
+    if ((lang !== 'lovable' && lang !== 'genesis-2') || !glass || !ambient) { clearPalette(); return }
     const root = document.documentElement
     let disposed = false
     let running = false
@@ -72,15 +72,21 @@ export function useSpaceAmbient(): void {
       running = true
       try {
         const palette = window.tangu?.sampleAmbientPalette ? await window.tangu.sampleAmbientPalette(rect) : domPalette(paper, rect)
-        if (disposed || document.hidden || !paper.isConnected || !palette) return
+        if (disposed || document.hidden || timer || !paper.isConnected || !palette) return
         palette.forEach((color, i) => root.style.setProperty(`--space-ambient-${['top', 'middle', 'bottom'][i]}`, color))
       } catch { /* host unavailable; keep last palette */ } finally { running = false }
     }
-    // Four updates/second while scrolling; once/second at rest catches canvas/video.
+    // Capture after scrolling settles. A compositor readback during a scroll can
+    // stall the next frame. Polling at rest still catches canvas and video.
     // Hidden windows do not sample. In-flight results are dropped after Space changes.
     const schedule = (): void => {
       if (disposed || document.hidden || timer) return
       timer = setTimeout(() => { timer = undefined; void sample() }, 260)
+    }
+    const onScroll = (): void => {
+      if (timer) clearTimeout(timer)
+      timer = undefined
+      schedule()
     }
     let poll: ReturnType<typeof setInterval> | undefined
     // 隐藏 / 最小化:定时器和每秒轮询都停,回到可见再起(挂载时就是隐藏的窗口也不起)。
@@ -93,7 +99,7 @@ export function useSpaceAmbient(): void {
       poll ??= setInterval(schedule, 1000)
       schedule()
     }
-    document.addEventListener('scroll', schedule, true)
+    document.addEventListener('scroll', onScroll, true)
     document.addEventListener('visibilitychange', onVisibility)
     window.addEventListener('resize', schedule)
     onVisibility()
@@ -101,7 +107,7 @@ export function useSpaceAmbient(): void {
       disposed = true
       if (poll) clearInterval(poll)
       if (timer) clearTimeout(timer)
-      document.removeEventListener('scroll', schedule, true)
+      document.removeEventListener('scroll', onScroll, true)
       document.removeEventListener('visibilitychange', onVisibility)
       window.removeEventListener('resize', schedule)
     }

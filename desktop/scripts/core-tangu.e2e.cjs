@@ -83,7 +83,10 @@ async function main() {
       button?.click()
     }, ['Agent', 'Tangu'])
     await win.waitForTimeout(1500)
-    if (!(await win.locator('.t2s-search input').first().count().catch(() => 0))) { await win.click('.dv-edge-left').catch(() => {}); await win.waitForTimeout(700) }
+    // 左栏收着才打开(同 lib/uiux-electron 的 enterTanguPage 看 .dv-edge-toggle 的 aria-pressed)。
+    // 以前按「没有 .t2s-search input」去点 .dv-edge-left:Orbits 侧栏没有那个输入框,一点反而把开着的左栏收起。
+    const leftToggle = win.locator('.dv-edge-toggle.dv-edge-left').first()
+    if (await leftToggle.getAttribute('aria-pressed').catch(() => null) === 'false') { await leftToggle.click().catch(() => {}); await win.waitForTimeout(700) }
     const row = win.locator('.t2s-srow', { hasText: SESSION.title }).first()
     const rowSeen = await row.waitFor({ timeout: 15_000 }).then(() => true, () => false)
     const tRow = Date.now() - t0
@@ -98,8 +101,9 @@ async function main() {
     })
     const { style } = probe
     await win.screenshot({ path: SHOT })
-    // P4 观感:Agent 页也截一张(Space 名就叫 Agents)
-    await win.evaluate(() => [...document.querySelectorAll('button.rb-space')].find((b) => (b.getAttribute('aria-label') || b.getAttribute('title') || b.textContent || '').trim() === 'Agents')?.click())
+    // P4: open the roster from the same Tangu sidebar in both bundled and static builds.
+    await win.locator('.t2o-head [data-act="agents"]').click()
+    await win.locator('.t2sw .agents-roster').waitFor()
     await win.waitForTimeout(2000)
     await win.screenshot({ path: SHOT.replace('.png', '-agents.png') })
     // 坏包那条:第一次加载求值失败 → 记标记 → 重载走编进宿主的那份;重载前的日志不一定抓得到,看重载后留下的标记

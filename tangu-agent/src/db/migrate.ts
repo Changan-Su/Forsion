@@ -5,6 +5,7 @@
  * 注：agent_sandboxes 表在 Phase B 沙箱落地时追加。
  */
 import { query, ddl, getDbType } from '../core/db.js';
+import { deps } from '../seams/runtime.js';
 
 /**
  * 两方言通吃的存量库补列:发裸 ALTER(经 ddl() 做 JSONB→TEXT 方言转换),只吞「列已存在」
@@ -294,6 +295,21 @@ export async function runMigration(): Promise<void> {
   // 谁标的已读:'muse' = Muse 替用户标的(收件箱行尾「Muse 已读」、撤回只认这个);用户自己碰过就清掉。
   await addColumnIfMissing('inbox_messages', 'read_by VARCHAR(16)');
   await addColumnIfMissing('inbox_messages', 'broadcast_kind VARCHAR(16)');
+  // 本地系统信的重试键随原行保留（包括软删）。旧行和不带键的消息不进索引。
+  await addColumnIfMissing('inbox_messages', 'idempotency_key TEXT');
+  const inboxIndex = `CREATE UNIQUE INDEX IF NOT EXISTS idx_inbox_messages_idempotency
+    ON inbox_messages(user_id, sender_kind, sender_id, idempotency_key) WHERE idempotency_key IS NOT NULL`;
+  if (getDbType() === 'postgres' && !deps().host.isPGlite) {
+    // IF NOT EXISTS 的查名与建索引之间有窗口。一个 DO 语句让连接池在同一连接、同一事务内先取锁再查名。
+    await query(`DO $migration$
+      BEGIN
+        PERFORM pg_advisory_xact_lock(hashtext('tangu.migrate'), hashtext('idx_inbox_messages_idempotency'));
+        ${inboxIndex};
+      END
+    $migration$`);
+  } else {
+    await query(inboxIndex);
+  }
 
   // 自动化动作链执行账本(本地特性,同 inbox 纪律直连 query())。真源在此;常驻 automation 会话里的
   // role='model' 合成消息只是它的人读投影。steps=JSON 数组 [{type,tool?,ok,summary}](TEXT,方言无关)。

@@ -24,6 +24,7 @@ import { createLocalMemoryStore } from '../adapters/standalone/localMemoryBrain.
 import { createMemoryRepository, withMemoryDirectoryLock, type MemoryTombstone } from './memoryRepository.js';
 import { isUntouchedCalendarSeed } from '../contracts/dbRowMerge.js';
 import { expirePhoneHumanOriginals, savePhoneHumanOriginals, type Original } from './phoneHumanRecovery.js';
+import { ensureHumanWriteLedger, issueHumanWriteTicket, markHumanWriteLedgerComplete, settleHumanWriteTickets, type HumanWriteOp } from './humanWriteTickets.js';
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const MAX_INLINE_BASE = 1024 * 1024;
@@ -179,8 +180,8 @@ export interface AgentFileSyncResult {
 export interface AgentFileSyncOptions { /** Display/owning agent slug, never its resolved memory bucket. */ onlySlug?: string; signal?: AbortSignal; assertActive?: () => void }
 const tails = new Map<string, Promise<void>>();
 /** 卡三 §6.2 第 2 步(D1):human 槽里发出了写云请求(推送 / 删除)、影子还没落盘反映它的路径(human/…),按账号 scope 记。
- *  删除发请求前不记 pending:请求落了云、紧跟的 guard() 却因为交接抛了,影子就还写着「有」—— 这种路径交给新同步按「两边都动过」处理。
- *  这一份正常走完、影子落盘就去掉;只在内存里(引擎重启之前的在途请求,和今天旧通道崩在半路一样,不在这里)。 */
+ *  这一份正常走完、影子落盘就去掉。引擎重启后这张表是空的,交接还会看影子里的 pending:
+ *  包括删除已落云、紧跟的 guard() 却因为交接抛了,影子还写着「有」的情况。 */
 const humanWrites = new Map<string, Set<string>>();
 const humanWritesOf = (scope: string): Set<string> => { let s = humanWrites.get(scope); if (!s) humanWrites.set(scope, s = new Set()); return s; };
 /** 交接(POST /agent/sync/human-handover)用:等这个账号排着的同步轮次(含 human 槽那一轮)自然结束,不中止在途请求,最多等 waitMs;
@@ -533,7 +534,7 @@ const HUMAN_SLOT = '__human__';
 /** 云端搬家标记:第一台新版设备建好槽位时写一次(只建不改),值 = 布局版本。云端 / 网页据此知道该读 __human__ 还是 __user__。 */
 const HUMAN_LAYOUT = '.layout';
 /** plain:不走 agent 记忆仓库(human/MEMORY.md 是人的本子,不是 Agent 的记忆);merge:两边都改了先合并;text:.db 也按文本传。 */
-interface ReconcileOptions { localFile?: string; plain?: boolean; merge?: boolean; text?: boolean; onRepair?: () => void; /** 把影子立刻落盘:merge 文件在推送 / 落合并结果之前要用 */ persist?: () => void; /** 写云请求发出之前叫一次(human 槽记下「发了、影子还没跟上」,交接时报给新同步) */ issued?: () => void }
+interface ReconcileOptions { localFile?: string; plain?: boolean; merge?: boolean; text?: boolean; onRepair?: () => void; /** 把影子立刻落盘:merge 文件在推送 / 落合并结果之前要用 */ persist?: () => void; /** 写云请求发出之前叫一次(human 槽记下「发了、影子还没跟上」,交接时报给新同步);抛了就不发 */ issued?: (op: HumanWriteOp) => void }
 /** 两边都改了怎么合:contracts/agentSyncRules.ts(新同步经桌面宿主调同一份)。画像合并只有引擎有,注入进去。 */
 const MERGE_DEPS: AgentMergeDeps = { diff3: diff3Merge, portrait: mergePortrait };
 /** 云端槽位 + 相对路径 → 规则用的内容路径(和新同步的路径一个样):agents/<slug>/x、human/x;USER.md 槽位就是 USER.md。 */
@@ -548,6 +549,8 @@ async function syncHumanSlot(cloud: AgentFilesBrain, uid: string, scope: string,
   const widgetFiles = (prev: PrevState): string[] => families.widgetData
     ? [...new Set([...humanWidgetFiles(home, dir), ...remote.keys(), ...Object.keys(prev.files)])].filter(isWidgetDataPath)
     : [];
+  let clean = true; // every file of this round reconciled (no per-file failure)
+  let ticketTrail = true; // the ledger was writable at the start of every pass of this round
   /** false = 影子读不懂,这一份整个没跑 */
   const syncFiles = async (what: string, shadow: string, files: (prev: PrevState) => string[], localFile?: (p: string) => string): Promise<boolean> => {
     const read = readPrevFile(home, shadow);
@@ -560,25 +563,37 @@ async function syncHumanSlot(cloud: AgentFilesBrain, uid: string, scope: string,
       if (next !== saved) { withMemoryDirectoryLock(dir, () => atomicSyncWrite(home, shadow, next, guard)); saved = next; }
     };
     const writes = humanWritesOf(scope);
+    // Durable tickets (cutover §C5): the ledger exists before any request of this round, so a later handover can tell
+    // "no ticket-capable round yet" from "nothing in flight".
+    // A ledger that cannot be written must not cost the round (default-off behavior stays): log, and leave the trail incomplete.
+    try { ensureHumanWriteLedger(scope); }
+    catch (e) { ticketTrail = false; console.warn('[agent sync] human write ledger not writable; this round leaves the ticket trail incomplete:', e instanceof Error ? e.message : String(e)); }
     for (const p of files(prev)) {
       guard();
-      const key = `human/${p}`; let done = false, wrote = false;
-      try { await reconcileFile(cloud, uid, HUMAN_SLOT, dir, p, remote.get(p), prev, signal, guard, result, home, { plain: true, merge: true, text: true, persist, localFile: localFile?.(p), onRepair: onRepair && (() => onRepair(p)), issued: () => { wrote = true; writes.add(key); } }); done = true; }
-      catch (e) { fail(result, e); }
+      const key = `human/${p}`, before = prev.files[p];
+      try { await reconcileFile(cloud, uid, HUMAN_SLOT, dir, p, remote.get(p), prev, signal, guard, result, home, { plain: true, merge: true, text: true, persist, localFile: localFile?.(p), onRepair: onRepair && (() => onRepair(p)), issued: (op) => { writes.add(key); issueHumanWriteTicket(scope, key, op); } }); }
+      catch (e) { clean = false; fail(result, e); }
       guard(); persist();
-      // 只在这一轮自己发的写正常走完、影子落了盘时才去掉。这一轮没发写(比如断掉的删除之后本机又恢复成原样、走了「两边都没动」)
-      // 不算对齐:那次删除可能还会晚些落下(Codex 复核),留着报给交接,多报只会让新同步按「两边都动过」合并
-      if (done && wrote) writes.delete(key);
+      // record() replaces the entry, and a settled deletion removes it. A no-op leaves
+      // the same entry in place, so a delayed request can still land after this round.
+      if (prev.files[p] !== before && !prev.files[p]?.pending) { writes.delete(key); settleHumanWriteTickets(scope, key); }
     }
     return true;
   };
   const humanRan = families.human && await syncFiles('human/', join(dir, `.cloudsync-${scope}.json`), (prev) => [...HUMAN_SYNC_FILES, ...widgetFiles(prev)]);
+  let settingsRan = true;
   if (families.settings) {
     const partition = settingsAccountDir(families.settings);
     // The shared human shadow predates account partitions. Its Settings entries cannot be a merge base here.
-    await syncFiles('human/Settings/', join(partition, SETTINGS_SYNC_SHADOW), (prev) =>
+    settingsRan = await syncFiles('human/Settings/', join(partition, SETTINGS_SYNC_SHADOW), (prev) =>
       [...new Set([...humanSettingsFiles(home, partition), ...remote.keys(), ...Object.keys(prev.files)])].filter(isSettingsPath),
     (p) => join(partition, p.slice('Settings/'.length)));
+  }
+  // Only a clean full round (human/ and the Settings partition) completes the ticket trail; anything less keeps it incomplete.
+  if (humanRan && settingsRan && clean && ticketTrail) {
+    guard();
+    try { markHumanWriteLedgerComplete(scope); }
+    catch (e) { console.warn('[agent sync] could not mark the human write ledger complete; it stays incomplete:', e instanceof Error ? e.message : String(e)); }
   }
   // human/ 这一轮没跑(影子读不懂):搬家标记也不建,这一槽这一轮云端一个字节都不写
   if (!humanRan || remote.get(HUMAN_LAYOUT)?.deleted === false) return;
@@ -613,7 +628,9 @@ async function reconcileFile(cloud: AgentFilesBrain, uid: string, slug: string, 
   const modern = !live || (typeof live.seq === 'number' && live.hash != null);
   if ((phoneHuman || phoneSeedAware) && !modern) throw new Error(`cloud upgrade required for safe phone sync: ${p}`);
   let decision: Decision;
-  if (modern) decision = decide(hash, pe?.seq != null && pe.hash ? { seq: pe.seq, hash: pe.hash } : null, live ? { seq: live.seq!, hash: live.hash ?? null } : null);
+  // Both copies are gone even if the pending legacy entry lacks a comparable hash or seq.
+  if (slug === HUMAN_SLOT && stored?.pending && initial === null && !live) decision = { kind: 'dropShadow' };
+  else if (modern) decision = decide(hash, pe?.seq != null && pe.hash ? { seq: pe.seq, hash: pe.hash } : null, live ? { seq: live.seq!, hash: live.hash ?? null } : null);
   else if (initial === null) decision = { kind: 'pull' };
   else if (Math.floor(statSync(abs).mtimeMs) > live!.mtimeMs) decision = { kind: 'push', baseSeq: -1 };
   else if (Math.floor(statSync(abs).mtimeMs) < live!.mtimeMs) decision = { kind: 'conflict' };
@@ -786,7 +803,7 @@ async function reconcileFile(cloud: AgentFilesBrain, uid: string, slug: string, 
     if (!current || !current.equals(out)) return; // 又被改了:下次同步再推
     const keepFetched = unsure(out);
     try {
-      opts.issued?.(); const res = await cloud.putFile(uid, slug, p, { content: out.toString('utf8'), isBinary: false, size: out.length, mtimeMs: Date.now(), deviceId: getDeviceId(), baseSeq: fetched.file.seq! }, { signal });
+      opts.issued?.('put'); const res = await cloud.putFile(uid, slug, p, { content: out.toString('utf8'), isBinary: false, size: out.length, mtimeMs: Date.now(), deviceId: getDeviceId(), baseSeq: fetched.file.seq! }, { signal });
       guard(); record(res.seq, sha256(out), res.mtimeMs, out); result.pushed++;
     } catch (e) {
       if (e instanceof AgentFileConflictError) { keepFetched(); throw new Error(`cloud file changed during sync: ${p}`); }
@@ -802,8 +819,17 @@ async function reconcileFile(cloud: AgentFilesBrain, uid: string, slug: string, 
   }
   if (decision.kind === 'dropShadow') { delete prev.files[p]; return; }
   if (decision.kind === 'pushDelete') {
-    guard(); opts.issued?.(); await cloud.deleteFile(uid, slug, p, Date.now(), getDeviceId(), pe?.seq, { signal }); guard();
-    delete prev.files[p]; result.deleted++; return;
+    guard();
+    const keep = slug === HUMAN_SLOT ? unsure() : undefined;
+    try {
+      opts.issued?.('delete');
+      await cloud.deleteFile(uid, slug, p, Date.now(), getDeviceId(), pe?.seq, { signal });
+    } catch (e) {
+      // Only a definite rejection rules out a late delete. A lost reply leaves pending on disk.
+      if (e instanceof AgentFileConflictError) keep?.();
+      throw e;
+    }
+    guard(); delete prev.files[p]; result.deleted++; return;
   }
   if (decision.kind === 'adopt') { record(live?.seq, live?.hash ?? undefined, live?.mtimeMs, initial ?? undefined); result.skipped++; return; }
   if (decision.kind === 'none') {
@@ -820,7 +846,7 @@ async function reconcileFile(cloud: AgentFilesBrain, uid: string, slug: string, 
   const isBinary = !opts.text && !TEXT_EXTS.has(extname(p).toLowerCase());
   const keep = unsure(initial);
   try {
-    opts.issued?.(); const res = await cloud.putFile(uid, slug, p, { ...(isBinary ? { contentBase64: initial.toString('base64') } : { content: initial.toString('utf8') }), isBinary, size: initial.length, mtimeMs: Date.now(), deviceId: getDeviceId(), ...(decision.kind === 'pushCreate' ? { baseSeq: 0 } : decision.baseSeq >= 0 ? { baseSeq: decision.baseSeq } : {}) }, { signal });
+    opts.issued?.('put'); const res = await cloud.putFile(uid, slug, p, { ...(isBinary ? { contentBase64: initial.toString('base64') } : { content: initial.toString('utf8') }), isBinary, size: initial.length, mtimeMs: Date.now(), deviceId: getDeviceId(), ...(decision.kind === 'pushCreate' ? { baseSeq: 0 } : decision.baseSeq >= 0 ? { baseSeq: decision.baseSeq } : {}) }, { signal });
     guard(); record(res.seq, sha256(initial), res.mtimeMs, initial); result.pushed++;
   } catch (e) {
     // A CAS collision never overwrites either side. Next sync reconciles the fresh cloud revision.

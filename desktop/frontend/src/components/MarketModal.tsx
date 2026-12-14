@@ -49,11 +49,14 @@ import type { MarketCard, MarketDetail, MarketInstallProgress } from '../types'
 import { PluginSettingsView, RequiredPlugins, type RequiredPluginsStore } from './AmadeusPluginsTab'
 import { isPlacedSettingsView, pluginDisplayName } from '../amadeus/plugins/display'
 import { installableDeps, planDeps, type DepPlan } from '../marketDeps'
+import { LocalPluginCheck } from './LocalPluginCheck'
 import { AutoUpdateAllRow, PinnedChip, PluginVersionBlock, useMarketPluginUpdates } from './MarketPluginAutoUpdate'
 import { ipcErrorText } from '../ipcError'
 import { compareMarketVersions, marketItemAddonHeld } from '../../../shared/marketPluginUpdates'
 import { addonsEnabled } from '../amadeus/plugins/addons/flag'
-import { restoreAddonRebaseRecords, snapshotAddonRebaseRecords } from '../amadeus/plugins/addons/control'
+import { ipcLocalized, marketAddonFailText } from '../amadeus/plugins/addons/failureText'
+import { applyReinstallRecords } from '../amadeus/plugins/addons/rebaseState'
+import { snapshotAddonRebaseRecords } from '../amadeus/plugins/addons/control'
 import { ConnectorStore } from './Connectors'
 import { connectorsSupported } from '../services/connectorService'
 import { SkillAgentPicker, applySkillAgentChoice, skillAgentsSupported, useSkillAgents, type SkillAgentChoice } from './MarketSkillAgents'
@@ -451,6 +454,8 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
     const info = installedInfo(c)
     return updateItem(c)?.keptVersions ?? pluginUpdates.local.find((x) => x.type === info?.realType && x.slug === c.installSlug)?.keptVersions ?? []
   }
+  /** 这一项走的是插件拓展那条路吗(商店说它是拓展,或本机装着的是拓展):主进程在这条路上的英文原文换成人话(G-ui ⑦;开关关着不判)。 */
+  const onAddonPath = (c: MarketCard): boolean => addonsEnabled() && (!!(c as { addon?: unknown }).addon || !!installedPlugin(c)?.extends?.length)
   /** 回退到本机留着的版本:换目录、不联网;之后走和安装同一条装后重载。 */
   const onRollback = async (c: MarketCard, version: string): Promise<void> => {
     const info = installedInfo(c)
@@ -463,7 +468,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
       if (restart) offerRestart(t('market.pluginInstalledRestartHint'))
       else toast(t('market.rolledBack', { name: c.name, version: `v${version}` }))
       await scanCatalog()
-    } catch (e) { toast(t('market.rollbackFailed', { error: ipcErrorText(e) }), true) }
+    } catch (e) { toast(t('market.rollbackFailed', { error: marketAddonFailText(e, onAddonPath(c), ipcErrorText, ipcLocalized) }), true) }
   }
   const versionBlock = (c: MarketCard) => (c.type === 'plugin' || c.type === 'amadeus-plugin') && isInstalled(c)
     ? <PluginVersionBlock id={c.id} item={updateItem(c)} installedVersion={installedEntry(c)?.version} kept={keptOf(c)} autoUpdateAll={pluginUpdates.autoUpdateAll}
@@ -515,8 +520,11 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
       const mine = addonsEnabled() ? installedPlugin(c) : undefined
       const addonRecords = mine?.extends?.length ? snapshotAddonRebaseRecords(mine) : undefined
       const res = await installMarket(c.id, version, isSourceCardId(c.id) ? { type: c.type, ...(isBuiltinCard(c) && c.commit ? { commit: c.commit } : {}), ...(opts.ack ? { ack: opts.ack } : {}) } : undefined, addonRecords ? { addonRecords } : undefined)
-      // 留了底:换上之前的本机记录写回去(同「退回适配前」),重载后按商店原版重新体检
-      if (res?.addonKept?.records && mine) restoreAddonRebaseRecords(mine, res.addonKept.records)
+      // 留了底:换上之前的本机记录写回去(同「退回适配前」),重载后按商店原版重新体检。
+      // 只写回下载开始以来没被别处改过的键(R1 P0-5:另一个窗口这期间点的「仍然启用」不被旧记录盖掉);没拍到的键此刻有值就不覆盖,只补空的
+      if (res?.addonKept?.records && mine) await applyReinstallRecords(mine, {
+        jobId: res.addonKept.jobId, addonId: mine.id, records: res.addonKept.records, since: addonRecords ?? null,
+      })
       const kept = res?.addonKept ? t(res.addonKept.adapted ? 'market.addonReinstallKept' : 'market.addonReinstallKeptOther', { name: c.name }) : null
       const effectiveType = ((res?.type as MarketType) || c.type)
       if (effectiveType === 'skill' && !wasInstalled && skillAgentsSupported()) {
@@ -561,7 +569,8 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
       setFailed((m) => ({ ...m, [c.id]: true }))
       // 包和商店审过的那份对不上不是网络问题:不附「开代理 / 开镜像」那条 GitHub 指引
       const integrityRefused = /install: package integrity mismatch/.test(String(e?.raw || e?.message || e))
-      toast(t('market.installFailNamed', { name: c.name, e: sourceErrorText(e, t) ?? (e?.message || String(e)) }), true, c.source === 'github' && e?.stage !== 'resolve' && !integrityRefused ? t('market.installHintGithub') : undefined)
+      const why = marketAddonFailText(e, onAddonPath(c), (x) => sourceErrorText(x, t) ?? ((x as Error)?.message || String(x)), (x) => sourceErrorText(x, t))
+      toast(t('market.installFailNamed', { name: c.name, e: why }), true, c.source === 'github' && e?.stage !== 'resolve' && !integrityRefused ? t('market.installHintGithub') : undefined)
       return { ok: false, restart: false }
     } finally {
       setInstalling((m) => omit(m, c.id))
@@ -1273,7 +1282,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
                       scripts={scriptsConfirm(detail) ? <ScriptsConfirmText steps={scriptsConfirm(detail)!.items} collected={detail.collected} sourceTitle={isBuiltinCard(detail) ? undefined : detail.origin?.sourceTitle} /> : undefined} />
                     : isContentAddon(detail) ? (addonSide ? <AddonSubscribe key={detail.id} card={detail} wide store={addonStore} /> : null) /* a content add-on is not a plugin: never the plugin install; subscribing places its files (C7) */
                     : addonSide && detailIsAddon ? <><AddonSubscribe key={detail.id} card={detail} wide store={addonStore} fallback={isInstalled(detail) ? null : installBtn(detail, 'mk-wide-btn')} />{isInstalled(detail) && installBtn(detail, 'mk-wide-btn')}</>
-                    : installBtn(detail, 'mk-wide-btn')}{uninstallBtn(detail, true)}{canOpenSettings(detail) && <button className="btn sm mk-wide-btn" onClick={() => openPluginSettings(detail)}><Settings size={13} />{t('market.openSettings')}</button>}{versionBlock(detail)}</div>
+                    : installBtn(detail, 'mk-wide-btn')}{uninstallBtn(detail, true)}{canOpenSettings(detail) && <button className="btn sm mk-wide-btn" onClick={() => openPluginSettings(detail)}><Settings size={13} />{t('market.openSettings')}</button>}{canOpenSettings(detail) && !window.tangu?.unitPage && <LocalPluginCheck key={detail.installSlug} slug={detail.installSlug} engineOnly={installedInfo(detail)?.realType === 'plugin'} />}{versionBlock(detail)}</div>
                   {detailPlugin && <RequiredPlugins p={detailPlugin} store={depsStore(detailPlugin)} />}
                   {detail.type === 'skill' && !isInstalled(detail) && <SkillAgentPicker hint agents={skillAgents} choice={skillChoice[detail.id] ?? null} disabled={!!installing[detail.id]} onChange={(next) => setSkillChoice((m) => ({ ...m, [detail.id]: next }))} />}
                   {isBuiltinCard(detail) && detail.collected && <CollectedNeeds c={detail.collected} />}

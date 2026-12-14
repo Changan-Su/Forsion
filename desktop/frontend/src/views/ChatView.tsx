@@ -3,9 +3,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { AnimatePresence } from 'framer-motion'
 import { ArrowDown, CircleAlert, Folder, MessageCircleQuestion, MessageSquare, Quote, Waypoints } from 'lucide-react'
 import type { AgentConfig, UiMessage } from '../../../../tangu-agent/src/contracts/clientTypes'
+import { appendReviewDraft, setDraftField } from './chat2/composerDrafts'
 import type { FailedSend } from '../tangu/store/failedSend'
 import { trackChatReadReceipt } from './chat2/chatReadReceipt'
-import { setDraftField } from './chat2/composerDrafts'
 import { Composer2 } from './chat2/Composer2'
 import { chatReadingKey, readChatPosition, trackChatReading, type ChatReadingController } from './chat2/chatReadingPosition'
 import { agentEngineOf, agentEnginePlaceholder, agentEngineState, chatEngineOf } from '../tangu/agentEngine'
@@ -53,6 +53,8 @@ import { MuseStarters } from './chat2/MuseStarters'
 import { freshCenterOn, startersPlace } from './chat2/freshLayout'
 import { NEW_CHAT_DRAFT } from './chat2/composerDrafts'
 import { FloatingToc } from './chat2/FloatingToc'
+import { PullReview, ReviewContext } from './chat2/PullReview'
+import type { ReviewTarget } from './chat2/pullReviewModel'
 import { TaskSummary } from './chat2/TaskSummary'
 import { useChatPageMenu } from './chat2/chatPageMenu'
 import { useChangeTrailDriver } from './chat2/changeTrail'
@@ -159,14 +161,14 @@ function selectedCanvasSessionId(): string | undefined {
  *  会排两次 /retry,第二次把第一次的回答删掉重跑(Codex 评审)。run 起来或 30 秒后放开。
  *  「继续生成」共用这一把闸:续写和重试同时点下去,后到的那个不许再发。没发出去(返回 false)当场放开。 */
 const retrying = new Set<string>()
-function retryOnce(sid: string | null | undefined, act: 'retry' | 'continue' = 'retry', reason?: TurnResumeReason): void {
+function retryOnce(sid: string | null | undefined, act: 'retry' | 'continue' = 'retry', reason?: TurnResumeReason, expectedTail?: string): void {
   if (!sid || retrying.has(sid)) return
   retrying.add(sid)
   const done = (): void => { retrying.delete(sid); off(); clearTimeout(timer) }
   const off = useApp.subscribe((s) => { if (s.runningBySession[sid]) done() })
   const timer = setTimeout(done, 30_000)
   const st = useApp.getState()
-  void (act === 'continue' ? st.continueRun(sid, reason ? { reason } : undefined) : st.retry(sid)).then((ok) => { if (!ok) done() }, done)
+  void (act === 'continue' ? st.continueRun(sid, reason ? { reason } : undefined) : st.retry(sid, undefined, expectedTail)).then((ok) => { if (!ok) done() }, done)
 }
 
 export function ChatView({ leaf, params }: ViewProps) {
@@ -196,7 +198,10 @@ export function ChatView({ leaf, params }: ViewProps) {
   const studioChat = followActive && (!!params.studio || inCodingSpace)
   const studioRoot = useCodeStudio(state => state.activeProject)
   const pinnedSessionId = typeof params.sessionId === 'string' ? params.sessionId : null
-  const activeId = followActive ? globalActiveId : pinnedSessionId
+  const behindCode = useWorkspace(state=>state.mainTabs.some(tab=>tab.active && tab.type==='code-studio'))
+  const preceding = useRef(globalActiveId)
+  if(!behindCode || studioChat) preceding.current=globalActiveId
+  const activeId = followActive ? preceding.current : pinnedSessionId
   // 手机的「⋯」只装这一页的事:主区的对话页把这条对话的动作交给外壳(右栏里的对话面板、子会话没有)
   useChatPageMenu(leaf.loc === 'main' && leaf.type !== 'chat-panel' && !params.childSurface && !params.readOnly ? activeId : null)
   // P1-K6:输入框对着的那台是「我的电脑」且没连上 → 「等待那台连上」;S4 起按本会话所在的那台(空白新对话 = 焦点)
@@ -546,6 +551,7 @@ export function ChatView({ leaf, params }: ViewProps) {
   // 每个 leaf 维护自己的标题，避免分屏时误改第一块 Chat tab。会话清单尚未加载但 sessionId 已从
   // Mini handoff 到达时用稳定占位；不能再另挂一段「新对话」标题 effect 与本段来回改名(React #185)。
   useEffect(() => {
+    if (params.studio && !inCodingSpace) return
     leaf.setTitle(activeSession?.title ? soloSessionTitle(activeSession.title, soloAgent, t) : (activeId ? 'Tangu Agent' : t('sidebar.newChat')))
   }, [activeId, activeSession?.title, soloAgent, leaf, t])
 
@@ -764,7 +770,7 @@ export function ChatView({ leaf, params }: ViewProps) {
         e.s.regenerate(id, e.activeId)
         if (e.transcript.browsing) { e.transcript.reset(); e.scrollToBottom() }
       }),
-      onRetry: readOnly ? undefined : () => retryOnce(env().activeId),
+      onRetry: readOnly ? undefined : () => retryOnce(env().activeId, 'retry', undefined, id),
       onContinue: readOnly ? undefined : (reason) => retryOnce(env().activeId, 'continue', reason),
       onBranch: childSurface ? undefined : () => void env().s.branchFromMessage(id, env().activeId),
       // 顺便问(挂在这条回答上):开在右边那块面板,不进对话
@@ -785,6 +791,13 @@ export function ChatView({ leaf, params }: ViewProps) {
       onInsertNote: canInsertNote ? (text) => void insertReplyToNote(text, askOriginOf(env().transcript.rows, id)) : undefined,
       // 插件结果卡片的 call.quote:同划线「引用」,挂进这块输入框
       onQuote: (text) => { const sid = env().activeId ?? null; setQuoteDraft((prev) => quoteAdded(prev, sid, text)) },
+      // 原生卡的 compose 动作(#1086 03b):接在已写的字后面、不发送,光标落进输入框。卡片改过的状态由发送时的 ui_state 带(03a),这里不重复写进字里。
+      onCompose: readOnly ? undefined : (text) => {
+        const sid = env().activeId
+        if (!sid) return
+        setDraftField(sid, 'text', (previous) => [previous, text].filter(Boolean).join('\n\n'))
+        requestAnimationFrame(() => { const el = composerRef.current?.querySelector<HTMLTextAreaElement>('textarea'); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length) } })
+      },
       ...(ttsEnabled ? { onSpeak: (text: string) => env().speak(id, text) } : {}),
     }
     handlerCache.set(id, h)
@@ -941,7 +954,10 @@ export function ChatView({ leaf, params }: ViewProps) {
     if (refs.length) s.appendRefs(refs)
   }
 
+  const [review, setReview] = useState<ReviewTarget>()
+  const showReview = review && review.sessionId === activeId && !canvasOn && !params.childSurface
   return (
+    <ReviewContext.Provider value={params.childSurface || canvasOn || window.tangu?.remoteCaller || sessionElsewhere ? null : setReview}>
     <ToolCardDeskContext.Provider value={toolCardDesk}>
     <div
       ref={registerChatView}
@@ -1049,10 +1065,16 @@ export function ChatView({ leaf, params }: ViewProps) {
                 fileCtx={fileCtx}
                 footer={
                   <div className="t2-failed" role="status">
-                    <span className="t2-failed-why" title={f.detail}><CircleAlert size={13} />{t(`chat.failed.${f.reason}`)}</span>
+                    <span className="t2-failed-why" title={f.detail}><CircleAlert size={13} />{t(f.review ? 'chat.retryReview' : f.uncertain ? 'chat.retryUnknown' : `chat.failed.${f.reason}`)}</span>
                     {f.reason === 'quota' && <button type="button" className="t2-failed-btn" onClick={() => useApp.getState().openSettings('forsion')}>{t('chat.failed.credits')}</button>}
                     <button type="button" className="t2-failed-btn" onClick={() => useApp.getState().discardFailed(activeId!, f.id)}>{t('chat.failed.discard')}</button>
-                    <button type="button" className="t2-failed-btn primary" onClick={() => { void useApp.getState().retryFailed(activeId!, f.id) }}>{t('chat.failed.retry')}</button>
+                    {(f.review || f.uncertain) && <button type="button" className="t2-failed-btn" onClick={() => {
+                      appendReviewDraft(activeId!, f.text)
+                      setDraftField(activeId!, 'attachments', old => [...old, ...f.attachments])
+                      if (f.workspaceFiles?.length) setDraftField(activeId!, 'wsFiles', old => [...old, ...f.workspaceFiles!])
+                      useApp.getState().discardFailed(activeId!, f.id)
+                    }}>{t('chat.retryEdit')}</button>}
+                    {!f.review && <button type="button" className="t2-failed-btn primary" onClick={() => { void useApp.getState().retryFailed(activeId!, f.id) }}>{t(f.uncertain ? 'chat.retryCheck' : 'chat.failed.retry')}</button>}
                   </div>
                 }
               />
@@ -1192,12 +1214,13 @@ export function ChatView({ leaf, params }: ViewProps) {
           // 「N 件等你」与子会话药丸(借鉴 Comma 2.2)同一排;两颗都不露时这一排是空的(CSS :empty 收掉)
           approvalTray={canvasOn ? (deck ?? undefined) : (
             <div className="t2-deckpill-row">
-              {deck && <DeckPill key={activeId ?? ''} rootRef={chatScrollRef} count={deckItems.length} todos={tailTodo?.todos} onClick={() => { transcript.reset(); scrollToBottom(true) }} />}
+              {deck && <DeckPill key={activeId ?? ''} rootRef={chatScrollRef} composerRef={composerRef} count={deckItems.length} todos={tailTodo?.todos} onClick={() => { transcript.reset(); scrollToBottom(true) }} />}
               <ChildSessionsPill key={`child-${activeId ?? ''}`} rootRef={chatScrollRef} sessionId={activeId} onJump={jumpToChildBlock} />
             </div>
           )}
           advisory={!params.childSurface ? <TargetHealthNotice sessionId={activeId} /> : undefined}
           // 实时语音:只有跟随侧栏的主区聊天接得住(固定会话的分屏/隐藏标签不许抢交接);发往的就是本视图的会话
+          draftScope={studioChat && studioRoot ? 'studio:'+studioRoot : undefined}
           liveOwner={followActive && leaf.loc === 'main'}
           liveSessionKey={activeId}
           disabled={!!params.readOnly || !composerTargetReady || (studioChat && !studioRoot) || agentEngineHere !== 'ready'}
@@ -1338,7 +1361,7 @@ export function ChatView({ leaf, params }: ViewProps) {
         * 锚在整列(.t2-chat-col,含输入框区);滚动条仍在最右缘(卡片右侧留 --tsum-gut 让 thumb 落位)。
         * 够宽才显示(容器查询),见 chat2.css .t2-rail */}
       {/* 画布模式下右侧车道收起,舞台铺满(刚切过去那 450ms 留着播卡片往右收);切回对话原样回来 */}
-      {!params.childSurface && (!canvasOn || railOut) && <div className="t2-rail" data-off={canvasOn ? '' : undefined}>
+      {!params.childSurface && (!canvasOn || railOut) && <div className="t2-rail" data-off={canvasOn || showReview ? '' : undefined}>
         {/* 后台记忆维护的观察者(12-05 起没有界面:状态条撤掉,提醒 / 留痕 / 图标回流照旧) */}
         {activeId && s.historianEnabled && <HistorianStatus key={activeId} sessionId={activeId} />}
         <TaskSummary
@@ -1388,13 +1411,15 @@ export function ChatView({ leaf, params }: ViewProps) {
         />
       </div>}
       </div>
-      {deskEnabled && activeId && !childSelections[activeId] && !canvasOn ? (
+      {showReview && <PullReview key={JSON.stringify(review)} target={review} readOnly={!!params.readOnly} close={() => setReview(undefined)} />}
+      {deskEnabled && activeId && !childSelections[activeId] && !canvasOn && !showReview ? (
         <AgentDesk sessionId={activeId} onQuote={deskQuote} switcher={<DeskSwitch sessionId={activeId} />}
           humanPanel={<HumanDeskPanel sessionId={activeId} switcher={<DeskSwitch sessionId={activeId} />} />} />
       ) : null}
       {!params.childSurface && activeId ? <ChildChatPanel key={activeId} parentId={activeId} /> : null}
     </div>
     </ToolCardDeskContext.Provider>
+    </ReviewContext.Provider>
   )
 }
 

@@ -83,7 +83,7 @@ async function main() {
       if (SHOTS) await sat.screenshot({ path: path.join(SHOTS, 'detached-chat.png') })
       check('D1 独立窗只有主区一组,没有左右栏', groups.length === 1 && !groups[0].icon, groups)
       check('D2 那一组里是拖出来的对话', groups.length >= 1 && groups.some((g) => g.types.includes('chat')), groups.map((g) => g.types))
-      check('D3 没有左右栏开合钮(底部面板钮照旧)', !(await sat.locator('.dv-prefix .dv-edge-toggle, .dv-edge-right').count()) && (await sat.locator('.dv-edge-bottom').count()) > 0)
+      check('D3 没有左右栏开合钮(底部面板钮照旧)', !(await sat.locator('.dv-edge-left, .dv-edge-right').count()) && (await sat.locator('.dv-edge-bottom').count()) > 0)
       // 快捷键 / 命令也开不出左右栏
       await sat.evaluate(() => { document.body.focus() })
       await sat.keyboard.press(process.platform === 'darwin' ? 'Meta+/' : 'Control+/')

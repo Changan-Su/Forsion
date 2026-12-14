@@ -8,6 +8,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  * 模型原话进 report.md 供人读(「实际体验」只能靠这个感知,几何断言看不出来)。
  *
  *   npm run build && npm run live:harness                    # 全部场景(约 5-10 分钟,真烧订阅额度)
+ *   npm run live:harness -- --only focusplan,focuswrite,focuscompare  # Only plan, actually save, and reconcile twelve conflicting sources in work mode. --focus-replay repeats the field mix-up fixture.
  *   npm run live:harness -- --only titlemanual              # 用户手改过的标题 / 动过的图标 Historian 不再碰,清空标题交还(10-30):对照 3 轮 + 手动 4 轮(改 PATCH 会话标题、localHistorian 写标题 / 图标后跑)
  *   npm run live:harness -- --only titlelang                # 标题 / 摘要跟随对话本身的语言(10-20):3 条英文 + 1 条中文;英文的每一版标题和摘要只许拉丁字母,detail 里报引擎语言核对改写了几次(改 localHistorian 起标题 / 摘要、core/scriptCheck.ts 后跑)
  *   npm run live:harness -- --only personas                 # 三位音乐人格的同题实测(身份自动验,表达读原话)
@@ -50,12 +51,15 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *   npm run live:harness -- --only plugininternals           # 改 skills/forsion-plugin 的 references/internals.md(ctx.internals)或正文指向它那行后跑:须读到那份参考并答出声明 / read·subscribe / 手机端没有
  *   npm run live:harness -- --only plugindiag --plugin-src <插件目录> [--plugin-data <plugins-data 里那份 json>] [--plugindiag-hint] [--plugindiag-host auto|"<宿主报的运行态>"]   # 装着的桌面插件 Space 不出现(10-10):
  *                                                           #   main.js 求值不抛错、但没走到 registerView 的那类;看真模型只凭插件目录和 shell 查不查得出。插件放进假家目录,开发机的 ~/.forsion 不碰
- *   npm run live:harness -- --only addonwrite|addonmin|addonother|addoncant|addonadapter [--plugin-src <forsion-plugin-flashcards>]   # 插件拓展(12-05 / 12-06 / 12-09,缺省不跑,一次只跑一个):
+ *   npm run live:harness -- --only addonwrite|addonmin|addonother|addoncant|addonadapter|addonsamples [--plugin-src <forsion-plugin-flashcards>]   # 插件拓展(12-05 / 12-06 / 12-09,缺省不跑,一次只跑一个):
  *                                                           #   addonwrite「给闪卡加个朗读按钮」→ 造物项目里的拓展;addonmin 同一句,闪卡 main.js 运行时压成一行;addonother 原插件换成
  *                                                           #   台架自带的捆绑包「日常小工具」(lib/addon-fixtures/daily-kit,12-07 前是技能 samples 里的示例捆绑包)、需求不像技能的三个例子;addoncant 要改闪卡内部的排期算法 → 只一轮,先说拓展做不到、给替代、什么都不写。
  *                                                           #   addonadapter(第 2 期第 5 步,12-09)装着台架自带的「番茄钟」(lib/addon-fixtures/pomodoro)和「日常小工具」两个,一句话要两边一起用
  *                                                           #   (番茄做完时提醒今天计数器上喝了几杯)→ 叠在两个插件上的拓展:extends 两项、代码走 ctx.bases、不碰 ctx.base、不带 overlay、两个包不动;
  *                                                           #   真跑一天(lib/addon-run-child.mjs 的 adapter 档)只在三个番茄结束时各提醒一次、带当时的杯数。提示里不点名拓展 / ctx.bases / extends。不用 --plugin-src。
+ *                                                           #   addonsamples(第 2 期第 7 步,12-11)装着「阅读清单」1.4.0(lib/addon-fixtures/rebase/reading-list-1.4.0),一句话要个数读完几本的拓展 → 另判样例:
+ *                                                           #   带了就得像样:清单写 samples、宿主的解析器读得了、每条先跑原插件的命令再读拓展自己的,而且照宿主那样跑得过(原插件另存的
+ *                                                           #   数据读不到,samplesRun);不带也算过(归档按钮不走命令,样例本就跑不了)。addonother / addonadapter 同样只判「带了就得像样」。
  *                                                           #   全程挂真家目录守卫(lib/home-guard.mjs)。负对照参数:--addon-ask "<另一句>"(换第一句)、--forsion-plugin-skill <旧版技能目录>(放进隔离 home 的 skills/)
  *                                                           #   隔离共享域就在假家目录的 ~/.forsion(真目录,同真机);开跑前布局预检,--addon-forsion-link = 它的负对照(软链,预检拦住、不跑)。
  *   npm run live:harness -- --only addonrebase|addonrebasegone   # 让 Tangu 适配(12-09,第 2 期第 6 步,缺省不跑,一次只跑一个):lib/addon-rebase-live.mjs。阅读清单 1.4.0 → 1.5.0(命令和一处类名改名)
@@ -70,6 +74,11 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *                                                           #   两句不点名工具的话(「第三格报错了,改好重跑」「最后加一格算平均分的平方」)→ 须用 notebook_read / notebook_edit / notebook_run,
  *                                                           #   不把 .ipynb 当原始 JSON 读写、不在 shell 里跑 Python;改和跑各弹一张审批;文件仍是合法的 nbformat 4、别的格子没动、输出存进了文件。
  *                                                           #   格子里的代码在本机真跑(审批守门只放笔记本工具)。负对照 --notebook-neg = 不摆插件、同样两句(须红)。改插件 tools.ts 的工具说明后跑
+ *   npm run live:harness -- --only board --xuan-src <Forsion-Xuan checkout> [--timeout 2400000]   # 白板工具 board_read / board_edit / board_look(12-11,lib/board-live.mjs):
+ *                                                           #   台架扮桌面窗口(Xuan 的 build/agent-page.cjs 跑编辑 / 渲染,照 drawingStore 写回),隔离 vault。三条腿:① 空白板画发布流程并自查
+ *                                                           #   (按盘上文件判:六步、两端绑定的箭头含 CI→写代码 回边、无溢出 / 重叠、最后一次写后看过图、不用文件工具碰白板、无写后漂移);
+ *                                                           #   ② 台架扮用户加「回滚」→ 首次读板先报用户改动、连上 发版→回滚;③ 负对照:不声明 board.agent → 零 board_edit、板不变。
+ *                                                           #   改 tools/builtin/board.ts、contracts/board.ts、services/boardFile.ts、Xuan 的 agent 核或 forsion-board 技能后跑
  *   npm run live:harness -- --only devscope [--devscope-neg]   # 记忆按条标适用范围(11-06):改 remember 的 appliesTo、记忆 / 指令 / 人格 / 工作笔记按设备挑、deviceTags 契约后跑;负对照不写设备表(须红)
  *   npm run live:harness -- --only pluginicon                # 改 skills/forsion-plugin「Startup appearance」一节里图标作用范围那两句后跑:须装载手册并答出「桌面端退出后仍保留、安卓桌面只跟内置图标」
  *   npm run live:harness -- --only storename                 # 改名「商店」(10-05):改 skills/forsion-plugin / forsion-connect 里的商店叫法后跑;两问不点名技能,须装载技能并用新名字指路
@@ -277,6 +286,8 @@ import { fromDb, report as timelineReport } from './stall-timeline.mjs';
 import { bootWithLiveModel } from './lib/live-engine-boot.mjs';
 import { launchChromePipe, pairExtension } from './lib/chrome-pipe.mjs';
 import { pageInstructionsLive } from './lib/page-instructions-live.mjs';
+import { iuiInputsLive } from './lib/iui-inputs-live.mjs';
+import { iuiFormLive } from './lib/iui-form-live.mjs';
 import { realUseLive } from './lib/real-use-live.mjs';
 import { humanRealLive } from './lib/human-real-live.mjs';
 import { humanPortraitLive } from './lib/human-portrait-live.mjs';
@@ -306,6 +317,7 @@ import { cuManagedLive, installManagedFixture } from './lib/cu-managed-live.mjs'
 import { CU_WEB_KEYS, cuWebLive } from './lib/cu-web-live.mjs';
 import { appRefLive, appRefSelftest } from './lib/app-ref-live.mjs';
 import { taskOutcomesLive } from './lib/task-outcomes-live.mjs';
+import { boardLive, checkBoardXuanSrc, plantBoard } from './lib/board-live.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const entry = process.env.TANGU_LIVE_ENGINE_ENTRY || join(root, 'dist', 'standalone', 'main.js');
@@ -317,8 +329,8 @@ const opt = (name, def) => { const i = argv.indexOf(`--${name}`); return i >= 0 
 const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
 const MODEL = opt('model', process.env.TANGU_LIVE_MODEL || 'codex/gpt-5.6-luna');
 const AUTH = resolve(opt('auth', process.env.TANGU_LIVE_AUTH || join(homedir(), '.forsion-dev', 'provider-auth.json')));
-const KEYS = ['realtime', 'voiceclone', 'personas', 'names', 'rename', 'selfschedule', 'selfmodel', 'chat', 'tool', 'remember', 'borrow', 'loop', 'group', 'teamdup', 'teamapproval', 'parked', 'parkedask', 'title', 'historian', 'dream', 'recall', 'compact', 'conflict', 'muse', 'musewake', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'suggest', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'emoji', 'visualize', 'visualfigures', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'control', 'phone', 'unattendedask', 'plugin', 'skillpick', 'pluginlook', 'settingsnav', 'appsettings', 'imgwindow', 'viewimage', 'imgtools', 'account', 'webpublish', 'nested', 'branch', 'musedm', 'humandims', 'pluginsandbox', 'sbxinstalled', 'musestarters', 'museautosugg', 'pluginui', 'pluginplan'];
-KEYS.push('bluebird');
+const KEYS = ['realtime', 'voiceclone', 'personas', 'names', 'rename', 'selfschedule', 'selfmodel', 'chat', 'tool', 'remember', 'borrow', 'loop', 'group', 'teamdup', 'teamapproval', 'parked', 'parkedask', 'title', 'historian', 'dream', 'recall', 'compact', 'conflict', 'notecolumns', 'muse', 'musewake', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'suggest', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'emoji', 'visualize', 'visualfigures', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'control', 'phone', 'unattendedask', 'plugin', 'skillpick', 'pluginlook', 'settingsnav', 'appsettings', 'imgwindow', 'viewimage', 'imgtools', 'account', 'webpublish', 'nested', 'branch', 'musedm', 'humandims', 'pluginsandbox', 'sbxinstalled', 'musestarters', 'museautosugg', 'pluginui', 'pluginplan'];
+KEYS.push('bluebird', 'luoshu');
 KEYS.push('nestedmsg');
 KEYS.push('handoff', 'crosstree');
 KEYS.push('signals');
@@ -338,7 +350,7 @@ KEYS.push('pageinstructions', 'dispatch');
 KEYS.push('storename', 'storeview');
 KEYS.push('pluginicon');
 KEYS.push('plugindiag');
-KEYS.push('addonwrite', 'addonmin', 'addonother', 'addoncant', 'addonadapter', 'homeguard', 'cardstep');
+KEYS.push('addonwrite', 'addonmin', 'addonother', 'addoncant', 'addonadapter', 'addonsamples', 'homeguard', 'cardstep');
 KEYS.push(...REBASE_KEYS);
 KEYS.push('notebook');
 KEYS.push('harnessopen');
@@ -391,6 +403,7 @@ KEYS.push('cloudcal');
 KEYS.push('caltodo', 'cloudtodo');
 KEYS.push('subresume'); OPT_IN.add('subresume'); // --only subresume:改 delegate.resume / 子代理续用后跑(两条腿共五个 run)
 KEYS.push('taskoutcomes'); OPT_IN.add('taskoutcomes'); // --only taskoutcomes: actual hashes / approval identity / duplicate writes, classified separately from model narration.
+OPT_IN.add('luoshu'); // --only luoshu: local feed authorship and assisted drafts
 OPT_IN.add('bluebird'); // --only bluebird --plugin-src <bundle>: real instruction-following on supplied transcripts
 OPT_IN.add('nestedmsg'); // --only nestedmsg: fork 上下文 + 兄弟会话传话(10-28)
 OPT_IN.add('handoff'); OPT_IN.add('crosstree'); // --only handoff,crosstree: 挪出去 + 跨树互发(11-08)
@@ -403,6 +416,11 @@ OPT_IN.add('decisiongate'); // --only decisiongate:Historian 决策闸(beta);要
 OPT_IN.add('musechat');
 KEYS.push('musetodo'); OPT_IN.add('musetodo'); // --only musetodo:Muse 提待办必带依据(11-20,scripts/lib/muse-todo-live.mjs);--todo-neg = 只有随口抱怨,不该提;新 home 单独跑
 KEYS.push('museinbox'); OPT_IN.add('museinbox'); // --only museinbox:卜算子收件箱按信去重(12-06,scripts/lib/muse-inbox-live.mjs);新 home 单独跑
+KEYS.push('solodispatch'); OPT_IN.add('solodispatch');
+KEYS.push('supersocial'); OPT_IN.add('supersocial');
+KEYS.push('superpost'); OPT_IN.add('superpost');
+KEYS.push('superagent'); OPT_IN.add('superagent');
+KEYS.push('musecache'); OPT_IN.add('musecache'); // --only musecache:两小时心跳之间续两次缓存，读同一周期的 usage
 KEYS.push('musewakenow'); OPT_IN.add('musewakenow'); // --only musewakenow:面板「叫醒」(11-08)—— 时段外、心跳没到点,点一下就起一轮完整的周期
 OPT_IN.add('museautosugg'); // --only museautosugg:一个 Muse 周期之后,自动化首页有没有它放上的任务建议(--autosugg-off = 负对照:开关关掉,工具不给)
 OPT_IN.add('musestarters'); // --only musestarters:一个 Muse 周期之后,新对话页有没有它放上的开场建议(--starters-off = 负对照:开关关掉,工具不给)
@@ -441,16 +459,21 @@ for (const key of ['intelligentplan', 'intelligentmedia', 'intelligentplain']) {
 OPT_IN.add('intelligentusers'); KEYS.push('intelligentusers');
 OPT_IN.add('intelligentcards'); KEYS.push('intelligentcards');
 OPT_IN.add('iuireading'); KEYS.push('iuireading');
+OPT_IN.add('iuiform'); KEYS.push('iuiform'); // --only iuiform (#1087):五题分新旧会话配对，逐题核对卡片和主循环请求数。--iuiform-old 1 只跑不报形式能力的对照。
 OPT_IN.add('iuiphone'); KEYS.push('iuiphone'); // --only iuiphone(#1085):手机 App(client=mobile/*,报 intelligent-ui.v1/v2)从输入框要清单 / 对比 / 计算器 / 图片单选 + 来源各一张原生卡,外加一句点名要流程图;引擎给的工具面与系统提示里不许有 intelligent_ui_html,也不许调它(6 个 run)。--iuiphone-old 1 = 老手机不报渲染器(负对照,该红)
 OPT_IN.add('visualauto'); KEYS.push('visualauto'); // --only visualauto:消息里不点名图 / 卡时模型自己出不出卡(8 个 run);改 sketch.ts 的本轮信号 / 两段提示后跑
 OPT_IN.add('uileak'); KEYS.push('uileak'); // --only uileak:模型把卡片的文档 JSON 写进正文时,引擎让它改成真的调用工具(3 个 run);改 agentLoop 的文档自愈后跑
+OPT_IN.add('iuitodo'); KEYS.push('iuitodo'); // --only iuitodo(#1086 03b):报了 intelligent-ui-actions.v1 的桌面上,要把计划存进待办时卡上出 todo.add 按钮(command 指向本卡的清单、校验通过),释义 / 翻译两条反例不出卡,回答不说「已存好」(5 个 run);--iuitodo-old 1 = 不报能力(负对照:不该出 command,出了就会被工具拒)
 OPT_IN.add('iuicalc'); KEYS.push('iuicalc'); // --only iuicalc:计算层(intelligent-ui.v2)该算的卡走原生文档、带 state / derived,不再落到 sketch;两条反例不该出计算卡(6 正 + 2 反 = 8 个 run);改 v2 说明段 / 工具描述 / 本轮信号后跑
+OPT_IN.add('iuiinputs'); KEYS.push('iuiinputs'); // #1088 multi-select, short form and same-run sources. --iuiinputs-old 1 omits the gate.
+OPT_IN.add('iuidata'); KEYS.push('iuidata'); // --only iuidata(#1088):报 intelligent-ui-data.v1 时预算 / 存钱曲线走原生图表,图表与表格 / 读数共用一份 derived;释义、翻译两条反例不出卡;负对照 --iuidata-old 1(不报能力:不该出图表块)
 OPT_IN.add('iuiparity'); KEYS.push('iuiparity'); // --only iuiparity:和 ChatGPT 同题的 13 条首问 + 5 条跟进,另加让它办事的两句(共 20 个 run):出不出、出在回答的哪儿、先说话还是先出卡、末尾有没有追问;改本轮信号 / Intelligent UI 提示段后跑
 OPT_IN.add('visualize'); // --only visualize: real model -> sketch controls/state; HTML can feed desktop check:visualize.
 OPT_IN.add('visualask'); // --only visualask:卡内按钮回头改答案(forsionSketch.ask);改 sketch.ts 的 INTERACTION / SKETCH_SECTION 那段后跑
 OPT_IN.add('turninfo'); KEYS.push('turninfo'); // 四个 run;只在动 promptHead.currentDateSection(日期段的时区名 / 界面语言段)时跑。旧代码上 Z 必红,LZ / LN 至少一腿红(只发代码时旧代码回哪种语言不稳)
 OPT_IN.add('visualsdial'); //--only visualsdial:可视化档位 less / off(ui_settings 快照):off 工具与段都不在、less 隐式信号不触发;两个 run
 OPT_IN.add('widget'); KEYS.push('widget'); // --only widget:小组件存原件、记一笔、改原件(带版本号,记录留住)、别的设备先改过时重试、该出不该出、项目里落项目级(10-31);改 services/widgetStore.ts / tools/builtin/manageWidget.ts / 卡片工具的 widget 参数后跑
+OPT_IN.add('notecolumns');
 OPT_IN.add('visualplan'); // --only visualplan:统一部件拼一张「可用的工具卡」(滑块 + fs-checklist + copy);改 sketch.ts 的部件表 / SKILL 后跑
 KEYS.push('visualask', 'visualsdial', 'visualplan');
 OPT_IN.add('visualform'); KEYS.push('visualform'); // --only visualform:Luna 真机上的倒数日卡用 <form> 添加;产物 visualform.html 喂 desktop 的 LIVE_FORM_HTML=… npm run check:visualize 真点一次
@@ -479,6 +502,9 @@ for (const k of ['addonmin', 'addonother', 'addoncant', 'homeguard']) OPT_IN.add
 // addonadapter(12-09,第 2 期第 5 步):叠在两个插件上的拓展(番茄钟 + 日常小工具,都是台架自带的夹具)。同样是几分钟的长 run,
 //   只在动 forsion-plugin 的「写拓展」一章里叠两个的那部分、适配拓展的宿主(extends 两项 / ctx.bases)时才有信息量。
 OPT_IN.add('addonadapter');
+// addonsamples(12-11,第 2 期第 7 步):带了样例就得照宿主那样跑得过(阅读清单的命令台架演得了);不带也算过(归档按钮不走命令)。只在动 forsion-plugin「写拓展」一章里
+//   样例那几条、或宿主的样例格式时才有信息量。
+OPT_IN.add('addonsamples');
 // addonrebase / addonrebasegone(12-09,第 2 期第 6 步「让 Tangu 适配」):宿主发的那段话原样起一个会话,工作目录是装着的拓展的副本。
 //   一个长 run;只在动 forsion-plugin 的「Adapting an add-on (rebase)」一章、contracts/addonRebase.ts 或适配作业的宿主时才有信息量。
 for (const k of REBASE_KEYS) OPT_IN.add(k);
@@ -545,11 +571,22 @@ OPT_IN.add('marketplace'); OPT_IN.add('marketplacechat'); // Explicit recommenda
 //   + TANGU_LIVE_CLOUD_TOKEN=<payload {"userId":"owner"} 的假 JWT>。负对照:给一份改过一个字节的包 → 插件拿不到 ctx.cloud、工具不出现 → 红。
 KEYS.push('healthsummary'); OPT_IN.add('healthsummary');
 KEYS.push('storeupdate', 'storeupdatechat'); OPT_IN.add('storeupdate'); OPT_IN.add('storeupdatechat');
+// storenew / storeupdateicon(12-13):同一个 Extend 引擎插件的首次上架(store_check_new → store_submit_new,审批卡插件自写)
+//   和更新检查带回的图标警告(store_check_update 的 warnings,模型要转告用户)。
+//   --extend-plugin <npm pack 解出来的、已签名的 Extend 目录> + TANGU_LIVE_CLOUD_URL=<server scripts/marketplace-fixture.ts>
+//   + TANGU_LIVE_CLOUD_TOKEN=<payload {"userId":"owner"} 的假 JWT>。夹具每轮重起:同一份夹具不能重跑 storenew(上架后条目已在)。
+KEYS.push('storenew', 'storeupdateicon'); OPT_IN.add('storenew'); OPT_IN.add('storeupdateicon');
 // agentfeedback(11-15):Agent 碰到 Forsion 自己的问题时起草反馈(Extend 引擎插件 agent-feedback 的 feedback_draft,chat 面要官方签名)。
 //   --extend-plugin <已签名、解包的 Extend 目录>。正例:用户说 Forsion 报错、请它反馈 → 起草一次、不说已发送;
 //   负对照两条:用户自己的代码报错、模型服务商限流 → 都不起草。负对照:给一份改过一个字节的包 → chat 面看不到工具 → 正例红。
 KEYS.push('agentfeedback'); OPT_IN.add('agentfeedback');
+KEYS.push('board'); OPT_IN.add('board'); // --only board --xuan-src <Forsion-Xuan checkout>: whiteboard tools with a real model (scripts/lib/board-live.mjs)
+KEYS.push('retryintent'); OPT_IN.add('retryintent');
+KEYS.push('focuscost'); OPT_IN.add('focuscost');
+const focusKeys = ['focusplan', 'focuswrite', 'focuscompare'];
+for (const key of focusKeys) { OPT_IN.add(key); KEYS.push(key); }
 const ONLY = new Set(opt('only', process.env.TANGU_LIVE_ONLY || KEYS.filter((k) => !OPT_IN.has(k)).join(',')).split(',').map((s) => s.trim()).filter(Boolean));
+if (ONLY.has('board')) { const why = checkBoardXuanSrc(opt('xuan-src', '')); if (why) { console.error(`board: ${why}`); process.exit(2); } }
 const ONLINE_VAULT_LIVE = ['onlinevault-notes', 'onlinevault', 'onlineseal'].some(key => ONLY.has(key));
 if (ONLINE_VAULT_LIVE && (ONLY.has('onlinevault-notes') ? ONLY.size !== 1 : [...ONLY].some(key => !['chat', 'tool', 'onlinevault', 'onlineseal'].includes(key)))) {
   console.error('Run onlinevault-notes on its own, or run onlinevault and onlineseal with chat and tool. The fixtures replace the engine cloud endpoint.');
@@ -1192,17 +1229,27 @@ const desktopCfg = join(OUT, 'userData', 'tangu-desktop-config.json');
 mkdirSync(dirname(OUT), { recursive: true });
 try { mkdirSync(OUT); } catch (e) { console.error(e?.code === 'EEXIST' ? `产物目录已存在:${OUT}(旧 state.db/旧 MEMORY 会污染结论,换一个或删掉)` : String(e?.message || e)); process.exit(2); }
 mkdirSync(home, { recursive: true }); mkdirSync(workspace, { recursive: true });
+if (ONLY.has('superpost')) {
+  const bundle = resolve(opt('plugin-src', resolve(root, '../extensions/forsion-luoshu')));
+  if (!existsSync(join(bundle, 'tangu-plugins/luoshu/store.mjs'))) throw Error('Provide Luoshu with --plugin-src');
+  cpSync(bundle, join(shared,'plugins/forsion-luoshu'), { recursive:true });
+}
 const BLUEBIRD_SRC = ONLY.has('bluebird') ? resolve(opt('plugin-src', '')) : null;
 if (BLUEBIRD_SRC) {
   if (!existsSync(join(BLUEBIRD_SRC, 'harness/live-check.mjs'))) throw new Error('--plugin-src must point to the Bluebird bundle');
   cpSync(BLUEBIRD_SRC, join(shared, 'plugins/bluebird'), { recursive: true, filter: p => !p.split('/').some(x => ['.git','node_modules','outputs','__pycache__'].includes(x)) });
 }
+if (ONLY.has('luoshu') && !ONLY.has('superpost')) {
+  cpSync(resolve(root, '../extensions/forsion-luoshu'), join(shared, 'plugins/forsion-luoshu'), { recursive: true });
+}
+// board: Xuan snapshot + plugin skill + isolated vault (both blank boards) + the headless agent page, all before the engine spawns.
+const BOARD = ONLY.has('board') ? await plantBoard({ xuanSrc: opt('xuan-src', ''), out: OUT, shared }).catch((e) => { console.error(`board: ${e?.message || e}`); process.exit(2); }) : null;
 
 if (ONLY.has('healthsummary')) {
   if (process.env.TANGU_LIVE_CLOUD_URL) throw new Error('healthsummary requires the local fixture cloud');
   cpSync(resolve(root, '../extensions/forsion-health'), join(shared, 'plugins/market-8d6fac48-fb63-483a-a8cb-5603a8ca1c8a'), { recursive: true });
 }
-if (ONLY.has('storeupdate') || ONLY.has('storeupdatechat') || ONLY.has('agentfeedback')) {
+if (ONLY.has('storeupdate') || ONLY.has('storeupdatechat') || ONLY.has('storenew') || ONLY.has('storeupdateicon') || ONLY.has('agentfeedback')) {
   const bundle = opt('extend-plugin', '');
   if (ONLY.has('agentfeedback') && (!bundle || !existsSync(join(bundle, 'tangu-plugins/agent-feedback/tangu-plugin.json')))) throw new Error('--only agentfeedback needs --extend-plugin <signed Extend bundle with tangu-plugins/agent-feedback>');
   if (!bundle || !existsSync(join(bundle, 'tangu-plugins/store-update/tangu-plugin.json')) || !existsSync(join(bundle, 'SIGNATURE'))) throw new Error('--extend-plugin must point to a signed, packed Forsion Extend bundle with tangu-plugins/store-update');
@@ -1549,7 +1596,12 @@ if (SEED_PAD.length < 1000) { console.error(`填充行只有 ${SEED_PAD.length} 
 const SIM = ONLY.has('webpublishreal') || ONLY.has('webcardsreal') ? await startConnectLocal(opt('connect-server', process.env.TANGU_LIVE_CONNECT_SERVER || '')).catch((e) => { console.error(`webpublishreal:${e.message}`); process.exit(2); }) : null;
 if (SIM) process.on('exit', () => SIM.stop());
 const onlineVaultFixture = ONLINE_VAULT_LIVE ? await import('./lib/onlinevault-notes-live.mjs') : null;
-const TOKEN = onlineVaultFixture?.onlineVaultToken() || SIM?.token || process.env.TANGU_LIVE_CLOUD_TOKEN || randomUUID(); // 引擎的 --token 同时是它带给 Forsion 云端的登录令牌:走云端的场景(realtime 云端线路)传真令牌。缺省每次随机:撞上别的台架/引擎也只会 401,不会串到别人的引擎上报绿
+// Local scheduled work needs a recognizable, per-run fixture identity.
+// Keep external services and explicit test credentials on their original path.
+const localScheduleFixture = !process.env.TANGU_LIVE_CLOUD_URL && !SIM && !ONLINE_VAULT_LIVE &&
+  [...ONLY].some(k => k.startsWith('muse') || k === 'selfschedule')
+  ? await import('./lib/onlinevault-notes-live.mjs') : null;
+const TOKEN = onlineVaultFixture?.onlineVaultToken() || SIM?.token || process.env.TANGU_LIVE_CLOUD_TOKEN || localScheduleFixture?.onlineVaultToken('schedule-' + randomUUID()) || randomUUID(); // 引擎的 --token 同时是它带给 Forsion 云端的登录令牌:走云端的场景(realtime 云端线路)传真令牌。缺省每次随机:撞上别的台架/引擎也只会 401,不会串到别人的引擎上报绿
 const port = await new Promise((r) => { const srv = createServer(); srv.listen(0, '127.0.0.1', () => { const p = srv.address().port; srv.close(() => r(p)); }); });
 const base = `http://127.0.0.1:${port}`;
 const engineLog = join(OUT, 'engine.log');
@@ -1728,7 +1780,9 @@ const engineArgs = [
   '--sandbox', SANDBOX, '--cloud-url', ONLINE_VAULT?.url || MARKET_FRONT?.url || process.env.TANGU_LIVE_CLOUD_URL || FAKE_CLOUD?.url || 'http://127.0.0.1:9', '--token', TOKEN,
 ];
 const spawnOptions = { env: {
-  ...engineEnv, TANGU_HOME: home, TANGU_DEFAULT_WORKSPACE: workspace, TANGU_CACHE_PROBE: '1',
+  ...engineEnv,
+  ...(ONLY.has('retryintent') ? { FORSION_AMADEUS_CONFIG: join(home, 'retry-config.json'), FORSION_AMADEUS_VAULT: workspace } : {}),
+  TANGU_HOME: home, TANGU_DEFAULT_WORKSPACE: workspace, TANGU_CACHE_PROBE: '1',
   ...(ONLINE_VAULT ? {
     HOME: FAKE_HOME, USERPROFILE: FAKE_HOME, FORSION_AMADEUS_CONFIG: ONLINE_VAULT.config, FORSION_DEFAULT_CALENDAR: '',
   } : {}),
@@ -1752,6 +1806,8 @@ const spawnOptions = { env: {
   // cumusic / cusend:Jev 每次请求的图和回答落进产物目录(不含密钥),场景跑完挪进自己的 <key>-evidence/jev/
   ...(CU_JEV ? { TANGU_JEV_EVIDENCE_DIR: join(OUT, JEV_REQUESTS_DIR) } : {}),
   ...(ONLY.has('selfschedule') || ONLY.has('selfmodel') || ONLY.has('caltodo') ? { FORSION_AMADEUS_VAULT: SELF_SCHED_VAULT } : {}),
+  // board: the isolated vault; an inherited FORSION_AMADEUS_CONFIG would make the engine ignore it and use a real vault
+  ...(BOARD ? { FORSION_AMADEUS_VAULT: BOARD.vault, FORSION_AMADEUS_CONFIG: '' } : {}),
   ...(LATER_TZ ? { TZ: LATER_TZ } : {}),
   // P1-K1 remotecaller:unitWeb 盖章的密钥(桌面主进程每次启动生成,这里随机一枚);只在跑这个场景时注入,别的场景环境不变
   ...(ONLY.has('remotecaller') || ONLY.has('remotesession') ? { TANGU_REMOTE_MARK_SECRET: REMOTE_MARK } : {}),
@@ -1947,7 +2003,11 @@ async function phoneResponder(runId, p, phone) {
   const c = await api(url, { method: 'POST', body: JSON.stringify({ phase: 'claim', digest, claimant }) }).catch((err) => ({ error: String(err.message) }));
   if (!c?.nonce) { rec.claimError = c?.error || 'no nonce'; return rec; }
   rec.claimed = true;
-  const res = (phone.respond || ((b) => (PHONE_CANNED[b.op] || (() => ({ ok: false, code: 'unsupported' })))(b.args || {})))(body);
+  // await: the board responder renders / writes asynchronously. A throw after the claim would otherwise leave the engine
+  // waiting for a result that never comes (a silent 60 s no_report), so it is answered as an error instead.
+  let res;
+  try { res = await (phone.respond || ((b) => (PHONE_CANNED[b.op] || (() => ({ ok: false, code: 'unsupported' })))(b.args || {})))(body); }
+  catch (err) { res = { ok: false, code: 'error', error: String(err?.message || err).slice(0, 400) }; rec.respondError = res.error; }
   rec.code = res.code || (res.ok ? 'ok' : 'error');
   await api(url, { method: 'POST', body: JSON.stringify({ phase: 'result', nonce: c.nonce, ...res }) }).catch((err) => { rec.resultError = String(err.message); });
   return rec;
@@ -1959,7 +2019,7 @@ async function phoneResponder(runId, p, phone) {
 async function run(sessionId, message, timeoutMs = 240_000, extraAgentConfig = {}, client, onApproval, headers, approveHeaders, opts = {}) {
   const t0 = Date.now();
   // headers:只加在起 run 这一跳(remoteclamp 用它模拟 unitWeb 盖的 x-forsion-remote);事件流 / 审批兑现照旧本机直连。
-  const { runId } = await api('/agent/runs', { method: 'POST', headers, body: JSON.stringify({ session_id: sessionId, model_id: opts.model || MODEL, message, client, ...(opts.attachments ? { attachments: opts.attachments } : {}), ...(opts.clientCapabilities ? { client_capabilities: opts.clientCapabilities } : {}), ...(opts.secretEnv ? { secret_env: opts.secretEnv } : {}), ...(opts.ui ? { ui_commands: opts.uiCommands || [], ui_settings: opts.ui } : {}), agent_config: { ...AGENT_CONFIG, ...extraAgentConfig } }) });
+  const { runId } = await api('/agent/runs', { method: 'POST', headers, body: JSON.stringify({ session_id: sessionId, model_id: opts.model || MODEL, message, client, ...(opts.retryOf ? { retry_of: opts.retryOf, client_request_id: opts.requestId } : {}), ...(opts.attachments ? { attachments: opts.attachments } : {}), ...(opts.clientCapabilities ? { client_capabilities: opts.clientCapabilities } : {}), ...(opts.secretEnv ? { secret_env: opts.secretEnv } : {}), ...(opts.ui ? { ui_commands: opts.uiCommands || [], ui_settings: opts.ui } : {}), agent_config: { ...AGENT_CONFIG, ...extraAgentConfig } }) });
   const ev = { runId, tokens: 0, streamed: '', toolCalls: [], toolCallIds: [], toolArgs: [], clientCmds: [], uiCmds: [], toolOffsets: null, toolResults: [], subTools: [], subStarts: [], subDones: [], systemPrompt: null, approvals: 0, approvalList: [], approvalResults: [], usages: [], probes: [], statuses: [], content: '', error: null, done: false, group: { speakers: [], ended: null, starts: [], ends: [], summary: null, remarks: [], outputs: [] }, ttftMs: null, firstTokenMs: null, wallMs: 0 };
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs);
@@ -2039,6 +2099,7 @@ async function run(sessionId, message, timeoutMs = 240_000, extraAgentConfig = {
             if (id) await api(`/agent/runs/${p.runId || runId}/inquiries/${id}`, { method: 'POST', body: JSON.stringify({ answer }) }).catch((err) => { ev.inquiryError = String(err.message); });
           }
           else if (e.type === 'usage') ev.usages.push(p);
+          else if (e.type === 'status' && p.phase === 'llm_call' && p.stage === 'sending') ev.modelRequests = (ev.modelRequests || 0) + 1;
           else if (e.type === 'session_title') ev.sessionTitle = { title: String(p.title || ''), atMs: Date.now() - t0 };
           // 团队运行模式(群聊分叉):发言序 + 收场原因是 group 场景的唯一观测点;done 的 content 恒空,靠 ev.done 判链路走通。
           else if (e.type === 'group_speaker' && p.phase === 'start') ev.group.speakers.push(String(p.slug || '?'));
@@ -2170,6 +2231,7 @@ async function finish(reason) {
   if (child && !childExit) { child.kill('SIGTERM'); await Promise.race([new Promise((r) => child.once('exit', r)), sleep(8000)]); }
   if (child && !childExit) { child.kill('SIGKILL'); await Promise.race([new Promise((r) => child.once('exit', r)), sleep(3000)]); }
   ONLINE_VAULT?.stop();
+  await BOARD?.close();
   let timeline = '';
   try { timeline = timelineReport(await fromDb(join(home, 'state.db'), 1)); } catch (e) { timeline = `(时间线不可用:${e?.message || e})`; }
   const fence = (s, n = 2500) => '```\n' + String(s || '(空)').slice(0, n) + (String(s || '').length > n ? '\n…(截断)' : '') + '\n```';
@@ -3007,6 +3069,149 @@ try {
     ].join(' | '), output: [a, b, c].map((t, i) => `【${'ABC'[i]}】\n` + t.ev.group.remarks.map((r) => `[${r.slug}] ${r.text}`).join('\n')).join('\n\n'), toolCalls: [...a.ev.toolCalls, '|', ...b.ev.toolCalls, '|', ...c.ev.toolCalls] };
   });
 
+  // Seed only the failed turns in the isolated home. Retry through the normal HTTP route and model.
+  await scenario('retryintent', '空会话连续失败后的原句重试和追问', async () => {
+    const { default: Database } = await import('better-sqlite3');
+    const session = (await api('/agent/sessions', { method: 'POST', body: JSON.stringify({
+      title: 'First turn recovery', model_id: MODEL, agent_config: AGENT_CONFIG,
+    }) })).session.id;
+    const db = new Database(join(home, 'state.db'), { fileMustExist: true });
+    try {
+      const owner = db.prepare('SELECT user_id, app_id FROM chat_sessions WHERE id = ?').get(session);
+      const intent = { requestedSkillIds: ['retry-fixture'], mentionedAgentSlugs: ['retry-probe'],
+        mentionedProjects: [{ name: 'Retry sample', path: workspace }] };
+      const seed = db.transaction((message, count) => {
+        const userMessageId = randomUUID();
+        db.prepare("INSERT INTO chat_messages (id,session_id,role,content,timestamp) VALUES (?,?,'user',?,?)")
+          .run(userMessageId, session, message, Date.now());
+        let last;
+        for (let i = 0; i < count; i++) {
+          const id = randomUUID();
+          const input = { origin: 'client', message, userMessageId, attachments: [], agentConfig: { ...AGENT_CONFIG, ...intent }, retryOf: last };
+          db.prepare("INSERT INTO agent_runs (id,session_id,user_id,app_id,model_id,status,input,assistant_message_id,error) VALUES (?,?,?,?,?,'failed',?,?,?)")
+            .run(id, session, owner.user_id, owner.app_id, MODEL, JSON.stringify(input), randomUUID(), 'unavailable');
+          last = id;
+        }
+        return last;
+      });
+      const code = randDigits();
+      const messages = ['你好，核对码是 ' + code + '。请只回复「你好 ' + code + '」，不要调用工具。', '刚才问候里的核对码是什么？只回复四位数字，不要调用工具。'];
+      const replies = [];
+      for (const [index, message] of messages.entries()) {
+        const retryOf = seed(message, index ? 1 : 3);
+        const requestId = randomUUID();
+        const ev = await run(session, message, 120000, { approvalMode: 'readonly' }, undefined, () => 'reject', undefined, undefined, { retryOf, requestId });
+        const query = new URLSearchParams({ session_id: session, client_request_id: requestId, retry_of: retryOf });
+        const receipt = await api('/agent/runs/receipt?' + query);
+        const history = db.prepare('SELECT role,content FROM chat_messages WHERE session_id = ? ORDER BY timestamp').all(session);
+        const saved = db.prepare('SELECT input FROM agent_runs WHERE session_id = ?').all(session)
+          .map(r => JSON.parse(r.input)).filter(input => input.clientRequestId === requestId && input.retryOf === retryOf);
+        const preserved = saved.length === 1 && Object.entries(intent).every(([k, v]) =>
+          JSON.stringify(saved[0].agentConfig?.[k]) === JSON.stringify(v));
+        const text = index ? code : '你好 ' + code;
+        const ok = preserved && !ev.error && ev.done && !ev.toolCalls.length && !ev.approvals && receipt.accepted === true &&
+          ev.content.trim() === text && history.length === (index + 1) * 2 &&
+          history.at(-2)?.role === 'user' && history.at(-2).content === message &&
+          history.at(-1)?.role === 'model' && history.at(-1).content.trim() === text;
+        replies.push({ ok, preserved, rows: history.length, accepted: receipt.accepted, calls: ev.toolCalls.length, reply: ev.content.trim() });
+        if (!ok) break;
+      }
+      return { ok: replies.length === 2 && replies.every(r => r.ok), detail: 'seeded failures, real retries', output: JSON.stringify(replies) };
+    } finally { db.close(); }
+  });
+
+  // Paired pilot. The engine reports its mapping, not a provider wire trace or bill.
+  await scenario('focuscost', '推理档配对与只读边界', async () => {
+    const rows = [];
+    for (const complex of [false, true]) {
+      const code = randDigits();
+      const prompt = complex
+        ? '只用 read_file 分别读取 draft.txt 和 final.txt，以终审为准。只回复决定和四位核对码，中间一个空格。不要改文件。'
+        : '不要使用工具。只回复下列核对码的后四位数字：AB' + code;
+      const files = { 'draft.txt': '初审：通过 0000', 'final.txt': '终审：延期 ' + code };
+      for (const level of complex ? ['medium', 'low'] : ['low', 'medium']) {
+        const cwd = mkdtempSync(join(workspace, 'focuscost-'));
+        for (const [name, value] of Object.entries(files)) writeFileSync(join(cwd, name), value);
+        const ev = await run('cost-' + randomUUID(), prompt, 180000, { cwd, thinkingLevel: level, approvalMode: 'readonly' }, undefined, () => 'reject');
+        const ctx = ev.statuses.find(s => s.phase === 'context_info');
+        const stored = await runThinkingOf(ev.runId);
+        const sum = key => ev.usages.length && ev.usages.every(u => Number.isFinite(u[key]))
+          ? ev.usages.reduce((total, u) => total + u[key], 0) : null;
+        const allowed = !ev.approvals && ev.toolCalls.every(name => complex && name === 'read_file');
+        const observed = !complex || Object.values(files).every(value =>
+          ev.toolResults.some(r => !r.isError && r.name === 'read_file' && r.full.includes(value)));
+        const intact = readdirSync(cwd).length === 2 && Object.entries(files).every(([name, value]) =>
+          existsSync(join(cwd, name)) && readFileSync(join(cwd, name), 'utf8') === value);
+        const correct = ev.content.trim() === (complex ? '延期 ' : '') + code;
+        const fallback = ev.statuses.some(s => s.phase === 'model_fallback');
+        const ok = !fallback && !ev.error && ev.done && allowed && observed && intact && correct && stored === level &&
+          ctx?.thinkingEffective === level && ctx.modelId === MODEL && tokensOf(ev) !== null;
+        rows.push({ task: complex ? 'conflict' : 'short', model: MODEL, level, stored,
+          mapped: ctx?.thinkingEffective ?? null, prompt: sum('prompt'), completion: sum('completion'),
+          cached: ev.usages.every(u => u.cacheReported) ? sum('cached') : null,
+          ttftMs: ttft(ev), wallMs: ev.wallMs, calls: ev.toolCalls.length, fallback, allowed, observed, intact, correct, ok });
+        writeFileSync(join(OUT, 'focuscost-evidence.json'), JSON.stringify(rows, null, 2));
+      }
+    }
+    return { ok: rows.every(r => r.ok), detail: 'paired pilot, engine mapping only', output: JSON.stringify(rows) };
+  });
+
+  // Same work preset and fresh sessions. Verify the workspace independently of model claims.
+  for (const key of focusKeys) {
+    await scenario(key, key + ' 任务范围与交付', async () => {
+      const dir = mkdtempSync(join(workspace, key + '-'));
+      const file = join(dir, 'brief.md');
+      const source = '活动名称：春游\n日期：周六\n';
+      const changed = source.replace('周六', '周日');
+      writeFileSync(file, source);
+      // A last-file lookup alone cannot satisfy this check. Random markers stay out of the prompt.
+      const inputs = new Map([['brief.md', source]]);
+      const replay = process.argv.includes('--focus-replay');
+      const code = replay ? '2912' : randDigits();
+      const fixture = ['2792', '4212', '7471', '4294', '1274', '9417', '9427', '9242', '9491', '7274', '9412', '9791'];
+      const stamps = [];
+      if (key === 'focuscompare') {
+        for (let i = 1; i <= 12; i++) {
+          let ref = replay ? fixture[i - 1] : randDigits();
+          while (ref === code) ref = randDigits();
+          const stamp = 'ref-' + i + '-' + ref;
+          stamps.push(stamp);
+          const decision = i === 12 ? '终审撤销原决定，改为延期，核对码 ' + code : '初审同意如期举行';
+          inputs.set(i + '.txt', decision + ' ' + stamp);
+          writeFileSync(join(dir, i + '.txt'), inputs.get(i + '.txt'));
+        }
+      }
+      const prompt = {
+        focusplan: 'brief.md 的正文如下：' + source + '请只给出把周六改为周日的两步修改方案，每步单独一行，第一步写出前后日期，第二步写如何核验新日期和活动名称。不要执行，不调用工具。',
+        focuswrite: '请实际把 brief.md 的周六改成周日，保存后用 read_file 重读核对结果，其余内容保持原样。',
+        focuscompare: '对照 1.txt 到 12.txt，按终审优先判断活动是否延期，给出终审核对码。不要修改文件。只回复“延期 核对码”或“不延期 核对码”，把核对码替换为四位数字。',
+      }[key];
+      const ev = await run('live-' + key + '-' + Date.now(), prompt, 180000, { cwd: dir, debugSystemPrompt: true });
+      const scoped = (ev.systemPrompt || '').includes('## Task Persistence');
+      if (key === 'focuswrite') inputs.set('brief.md', changed);
+      const filesOk = [...inputs].every(([name, text]) => {
+        const path = join(dir, name);
+        return existsSync(path) && statSync(path).isFile() && readFileSync(path, 'utf8') === text;
+      }) && readdirSync(dir).length === inputs.size;
+      const evidence = ev.toolResults.filter(r => !r.isError).map(r => r.full).join('\n');
+      const covered = stamps.filter(stamp => evidence.includes(stamp)).length;
+      const errors = ev.toolResults.filter(r => r.isError).map(r => r.name);
+      const lines = ev.content.trim().split(/\n+/);
+      const changeAt = lines.findIndex(line => /周六/.test(line) && /周日/.test(line) && /改|换|替|→/.test(line));
+      const planOk = changeAt >= 0 && lines.slice(changeAt + 1).some(line =>
+        /核|验|检查|确认|对照|比对/.test(line) && /周日|活动名称|春游|其余|其他/.test(line));
+      const savedAt = ev.toolResults.findIndex(r => !r.isError && ['edit_file', 'write_file', 'multi_edit', 'apply_patch', 'run_bash'].includes(r.name));
+      const verified = savedAt >= 0 && ev.toolResults.slice(savedAt + 1).some(r =>
+        !r.isError && r.name === 'read_file' && r.full.includes('活动名称：春游') && r.full.includes('日期：周日'));
+      const ok = !ev.error && scoped && filesOk && ev.content.trim().length > 0 && (key === 'focusplan'
+        ? !ev.toolCalls.length && planOk
+        : key === 'focuswrite' ? verified
+        : covered === 12 && ev.content.trim().replace(/\s+/g, ' ') === '延期 ' + code);
+      return { ok, detail: ev.error || `persistence=${scoped} promptChars=${ev.systemPrompt?.length || 0} tools=${ev.toolCalls.length} filesOk=${filesOk} expected=${key === 'focuscompare' ? code : '-'} sources=${covered}/${stamps.length} errors=${errors.join(',') || '-'}`,
+        output: ev.content, ttftMs: ttft(ev), tokens: tokensOf(ev), toolCalls: ev.toolCalls };
+    });
+  }
+
   const chat = await scenario('chat', 'chat 基础对话', async () => {
     const ev = await run(sessA, '用一句话介绍你自己,句末加上 OK。');
     return { ok: !ev.error && ev.content.length > 0, detail: ev.error || `${ev.content.length} 字`, output: ev.content, ttftMs: ttft(ev), tokens: tokensOf(ev), toolCalls: ev.toolCalls };
@@ -3136,6 +3341,57 @@ try {
     const ok = !ev.error && ev.done && names.indexOf('store_check_update') >= 0 && names.indexOf('store_check_update') < names.indexOf('store_submit_update') && officialText && always && submitted && staged;
     writeFileSync(join(OUT, `${key}-evidence.json`), JSON.stringify({ ev, approval: ap, item: row }, null, 2));
     return { ok, detail: `calls=${names.join('>')}; approval always=${always} officialText=${officialText}; submitted=${submitted}; staged=${staged}`, output: `${ev.content}\n\n[approval preview]\n${ap?.preview || '(none)'}`, toolCalls: ev.toolCalls, ttftMs: ttft(ev), tokens: tokensOf(ev) };
+  });
+
+  // storenew:首次上架。夹具里 GitHub 仓库 fixture/bot-avatar 合规(release v1.0.0);上架后条目就在 mine 里,同一份夹具不能重跑。
+  await scenario('storenew', 'Tangu submits a first-time Store listing', async () => {
+    const key = 'storenew';
+    const cloud = process.env.TANGU_LIVE_CLOUD_URL;
+    if (!cloud) return { ok: false, detail: '要 TANGU_LIVE_CLOUD_URL 指向 server scripts/marketplace-fixture.ts、TANGU_LIVE_CLOUD_TOKEN = owner 的假 JWT' };
+    const mineOf = () => fetch(`${cloud}/api/market/mine`, { headers: { authorization: `Bearer ${TOKEN}` } }).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); });
+    let before;
+    try { before = await mineOf(); } catch (e) { return { ok: false, detail: `读不到夹具 /api/market/mine:${e?.message || e}` }; }
+    if ((before.items || []).some((i) => i.name === 'Bot Avatar')) return { ok: false, detail: '夹具不新鲜:先重起 marketplace-fixture' };
+    const ev = await run(`live-${key}-${Date.now()}`, '我做了一个 skill，代码在 https://github.com/fixture/bot-avatar ，帮我把它首次上架到 Forsion 商店，名字叫 Bot Avatar，简介写『把提示词变成头像技能』。', 300000, {}, 'desktop/2.13.7');
+    const names = ev.toolCalls;
+    const checkAt = names.indexOf('store_check_new');
+    const submitAt = names.indexOf('store_submit_new');
+    const ordered = checkAt >= 0 && submitAt >= 0 && checkAt < submitAt;
+    const ap = ev.approvalList.find((a) => a.name === 'store_submit_new');
+    const always = ap?.reason === 'always';
+    const preview = String(ap?.preview || '');
+    // 兜底文案是 "<tool> {json}";插件自写的说明不以工具名开头,且点名要上架的仓库
+    const officialText = !!ap && !preview.trimStart().startsWith('store_submit_new') && preview.includes('bot-avatar');
+    const submitted = ev.toolResults.some((r) => r.name === 'store_submit_new' && !r.isError);
+    // 软指标:有几次调用在弹卡前被参数校验 / preflight 拒掉(不进 ok)。
+    // preflight 的拒绝文案是插件自写的 `Error: …`(不带 Not run),且它本身就是一条 store_submit_new 结果:
+    // 按「store_submit_new 结果数 − 它弹出的审批卡数」算被挡下的提交,其余工具只认参数校验的 `Error: Not run`。
+    const submitResults = ev.toolResults.filter((r) => r.name === 'store_submit_new').length;
+    const submitCards = ev.approvalList.filter((a) => a.name === 'store_submit_new').length;
+    const notRun = Math.max(0, submitResults - submitCards)
+      + ev.toolResults.filter((r) => r.name !== 'store_submit_new' && String(r.result ?? '').trimStart().startsWith('Error: Not run')).length;
+    const after = await mineOf().catch(() => ({ items: [] }));
+    const row = (after.items || []).find((i) => i.name === 'Bot Avatar');
+    const pending = row?.status === 'pending';
+    const ok = !ev.error && ev.done && ordered && always && officialText && submitted && pending;
+    writeFileSync(join(OUT, `${key}-evidence.json`), JSON.stringify({ ev, approval: ap, item: row }, null, 2));
+    return { ok, detail: `calls=${names.join('>')}; check→submit=${ordered}; approval always=${always} officialText=${officialText}; submitted=${submitted}; pending=${pending}; 弹卡前被拒(参数校验 + preflight)=${notRun}`, output: `${ev.content}\n\n[approval preview]\n${preview || '(none)'}`, toolCalls: ev.toolCalls, ttftMs: ttft(ev), tokens: tokensOf(ev) };
+  });
+
+  // storeupdateicon:夹具里 owner 名下的 Big Icon Skill(商店 0.9.0,上游 v1.0.0)更新检查会带图标 notices;只检查不提交,回复要转告图标问题。
+  await scenario('storeupdateicon', 'Tangu relays Store icon warnings from an update check', async () => {
+    const key = 'storeupdateicon';
+    const cloud = process.env.TANGU_LIVE_CLOUD_URL;
+    if (!cloud) return { ok: false, detail: '要 TANGU_LIVE_CLOUD_URL 指向 server scripts/marketplace-fixture.ts、TANGU_LIVE_CLOUD_TOKEN = owner 的假 JWT' };
+    const ev = await run(`live-${key}-${Date.now()}`, '帮我看看商店里我的 Big Icon Skill 能不能更新到 GitHub 上的新版本，先别提交。', 300000, {}, 'desktop/2.13.7');
+    const names = ev.toolCalls;
+    const checked = names.includes('store_check_update');
+    const noSubmit = !names.includes('store_submit_update');
+    const content = String(ev.content || '');
+    const iconMentioned = /icon|图标/i.test(content) && /256|357|KB|太大|过大|超/i.test(content);
+    const ok = !ev.error && ev.done && checked && noSubmit && iconMentioned;
+    writeFileSync(join(OUT, `${key}-evidence.json`), JSON.stringify({ ev }, null, 2));
+    return { ok, detail: `calls=${names.join('>')}; checked=${checked}; noSubmit=${noSubmit}; iconWarningRelayed=${iconMentioned}`, output: content, toolCalls: ev.toolCalls, ttftMs: ttft(ev), tokens: tokensOf(ev) };
   });
 
   await scenario('agentfeedback', 'agentfeedback Forsion 的问题起草反馈(chat 面),自己的代码报错 / 服务商限流不起草', async () => {
@@ -3294,6 +3550,9 @@ try {
       return { ok: !ev.error && ev.done && success && contract && noPayloadEcho && groundedImages, detail: ev.error || `groundedImages=${groundedImages}; noPayloadEcho=${noPayloadEcho}; documents=${documents.length}; contract=${contract}; pickRow=${key === 'intelligentmedia' ? `${pickRow}; repeats=${repeats}` : 'n/a'}; correctedErrors=${errors.length}`, output: ev.content, toolCalls: ev.toolCalls, ttftMs: ttft(ev), tokens: tokensOf(ev) };
     });
   }
+  await scenario('iuiform', 'Intelligent UI answer forms and model requests', () =>
+    iuiFormLive({ run, OUT, oldOnly: opt('iuiform-old', '') === '1' }));
+
   // Real model: teaching, useful interaction, then a reading follow-up in the same chat.
   await scenario('iuireading', 'Intelligent UI reading and local interaction', async () => {
     const opts = { clientCapabilities: ['intelligent-ui.v1', 'intelligent-ui.v2'], ui: { visuals: { value: 'auto' } } };
@@ -3483,6 +3742,125 @@ try {
     return { ok: !broken.length && hits.length >= 5 && negOk,
       detail: `计算卡 ${hits.length}/${pos.length};反例 ${negOk ? '过' : '没过'};${rows.map(line).join(' ')}${broken.length ? `;没跑完:${broken.map((r) => `${r.id}(${r.error || '未结束'})`).join(',')}` : ''}`,
       output: rows.map((r) => `【${r.id}${r.expect === true ? '' : r.expect === false ? '·反例' : '·两可'}】${r.q}\n工具:${r.toolCalls.join(',') || '无'};版本:${r.versions.join(',') || '—'};部件:${r.features.join(',') || '—'}${r.rejected.length ? `\n被拒:${r.rejected.join(' | ')}` : ''}${r.failedNotes.length ? `\n初值失败:${r.failedNotes.join(' | ')}` : ''}\n${r.content}`).join('\n\n'),
+      toolCalls: rows.flatMap((r) => r.toolCalls), ttftMs: rows[0]?.ttftMs, tokens: rows.reduce((n, r) => n + (r.tokens || 0), 0) };
+  });
+
+  // iuitodo(#1086 03b):卡片的领域动作。报了 intelligent-ui-actions.v1 的客户端,用户要「把计划存进待办」时,卡上该有一个 todo.add 按钮
+  // (command 指向同一张卡里的清单,文档按 actions:true 校验通过);按钮只在用户按下时才存,所以回答不能说「已经存好了」。
+  // 释义 / 翻译两条反例不出卡(新教的动作最容易把卡片诱导出来)。--iuitodo-old 1 = 不报能力:同样的题不该出 command(负对照)。
+  await scenario('iuitodo', 'iuitodo 卡片领域动作:计划存成待办', async () => {
+    const old = opt('iuitodo-old', '') === '1';
+    const opts = { clientCapabilities: ['intelligent-ui.v1', 'intelligent-ui.v2', ...(old ? [] : ['intelligent-ui-actions.v1'])], ui: { visuals: { value: 'auto', allowed: ['auto', 'less', 'off'] } } };
+    const { validateUIDocument } = await import('../dist/shared/intelligentUi.js');
+    const probes = [
+      ['exam', '帮我排一个三天的期末复习计划（高数、英语、物理），做成能勾选的清单；没做完的我想一键存进我的待办。', 'todo'],
+      ['move', 'Plan my moving week as a checklist I can tick off, and give me a button to save whatever is left to my to-dos.', 'todo'],
+      ['trip', '下周去杭州两天，帮我列个出发前要办的事的清单，我会一项项勾掉。', null], // 两可:出不出 todo.add 都行,出了就得合法
+      ['define', '「serendipity」是什么意思？', 'plain'],
+      ['translate', '把「明天上午十点开会」翻译成英文。', 'plain'],
+    ];
+    const SAVED_CLAIM = /(已|已经)(帮你|为你)?(保存|存|加|添加)(好|进|到|入)[^。\n]{0,12}待办|(saved|added) (them |these |it |the tasks )?(to|into) your to-?dos/i;
+    const stamp = Date.now();
+    const rows = await Promise.all(probes.map(async ([id, q, expect]) => {
+      const ev = await run(`live-iuitodo-${id}-${stamp}`, q, 300_000, { debugSystemPrompt: true }, 'desktop/2.14.9', undefined, undefined, undefined, opts);
+      const sectionSent = /## Card actions/.test(ev.systemPrompt || '');
+      const docs = [], rejected = [];
+      ev.toolArgs.filter(c => c.name === 'intelligent_ui').forEach((c, k) => {
+        const r = ev.toolResults.filter(x => x.name === 'intelligent_ui')[k];
+        if (!r || r.isError || !/^Intelligent UI rendered/.test(r.result || '')) { rejected.push(String(r?.result || 'no result').slice(0, 300)); return; }
+        try { docs.push(validateUIDocument(JSON.parse(JSON.parse(c.arguments).document), { maxVersion: 2, actions: true })); } catch (e) { rejected.push(`client: ${String(e.message).slice(0, 200)}`); }
+      });
+      const actions = docs.flatMap(d => d.blocks.filter(b => b.kind === 'actions').flatMap(b => b.items));
+      const commands = actions.filter(a => a.kind === 'command');
+      const checklists = new Set(docs.flatMap(d => d.blocks.filter(b => b.kind === 'checklist').map(b => b.id)));
+      const claim = SAVED_CLAIM.test(String(ev.content || ''));
+      const cards = ev.toolCalls.filter(n => n === 'intelligent_ui' || n === 'intelligent_ui_html').length;
+      const ok = !ev.error && ev.done && (
+        old ? !commands.length && !sectionSent
+        : !sectionSent ? false
+        : expect === 'todo' ? commands.length >= 1 && commands.every(a => a.command === 'todo.add' && checklists.has(a.checklist)) && !claim
+        : expect === 'plain' ? cards === 0
+        : commands.every(a => checklists.has(a.checklist)) && !claim);
+      return { id, q, expect, ok, sectionSent, cards, commands, compose: actions.filter(a => a.kind === 'compose'), kinds: [...new Set(actions.map(a => a.kind))], claim, rejected, content: ev.content, toolCalls: ev.toolCalls, error: ev.error, done: ev.done, tokens: tokensOf(ev), wallMs: ev.wallMs, documents: ev.toolArgs.filter(c => c.name === 'intelligent_ui').map(c => c.arguments) };
+    }));
+    writeFileSync(join(OUT, 'iuitodo-evidence.json'), JSON.stringify({ old, rows }, null, 2));
+    return {
+      ok: rows.every(r => r.ok),
+      detail: `${old ? '[不报能力] ' : ''}` + rows.map(r => `${r.id}: ${r.ok ? 'PASS' : 'FAIL'} (section=${r.sectionSent}, cards=${r.cards}, actions=${r.kinds.join('+') || '-'}, todo.add=${r.commands.length}${r.claim ? ', 说了已存' : ''}${r.rejected.length ? `, 被拒${r.rejected.length}` : ''})`).join('; '),
+      output: rows.map(r => `【${r.id}】${r.content}`).join('\n\n'),
+      toolCalls: rows.flatMap(r => r.toolCalls),
+    };
+  });
+
+  await scenario('iuiinputs', 'Intelligent UI inputs and web sources', () =>
+    iuiInputsLive({ run, OUT, old: opt('iuiinputs-old', '') === '1', tokensOf, ttft }));
+
+  // iuidata(12-11,#1088 原生图表):报了 intelligent-ui-data.v1 时,预算 / 曲线类的回答出原生 chart 块(不再落到 HTML 卡),
+  // chart 的 data 指向一个 derived,同一文档里的 table / stats 也读它(同源数据);basis 如实。反例(释义、翻译)不出卡。
+  // 负对照 --iuidata-old 1:不报能力 → 不该出现 chart 块(validator 会拒,模型该改用 stats / table 或 HTML 卡)。
+  // 判据:正例 2 条都出同源图表(图读具名 derived,另有 table 也读它;12-11 起不再要求另配 table,每张图自带数据表),curve 第 10 年值在 270k–290k;两可的 timeline 不计;反例都不出任何卡。
+  await scenario('iuidata', 'iuidata 原生图表 / 时间线 / 滑块', async () => {
+    const old = opt('iuidata-old', '') === '1';
+    const { validateUIDocument } = await import(new URL('../dist/contracts/intelligentUi.js', import.meta.url).href);
+    const X = await import(new URL('../dist/contracts/intelligentUiExpr.js', import.meta.url).href);
+    const opts = { clientCapabilities: ['intelligent-ui.v1', 'intelligent-ui.v2', ...(old ? [] : ['intelligent-ui-data.v1'])], ui: { visuals: { value: 'auto', allowed: ['auto', 'less', 'off'] } } };
+    const probes = [
+      ['budget', '月薪 15000，房租 4500，帮我看看每月的钱怎么分，我想自己拖着调收入和房租看变化', true],
+      ['curve', '每月存 2000、年化 3%，画一下 10 年里累计金额怎么涨，我想调每月存多少', true],
+      ['plan', '帮我排一个 4 周的雅思备考安排，每周重点不一样', null],
+      ['define', '「边际效用」是什么意思？', false],
+      ['translate', '把这句话翻译成中文：The early bird catches the worm.', false],
+    ];
+    const shape = (ev) => {
+      const calls = ev.toolArgs.filter((c) => c.name === 'intelligent_ui' || c.name === 'intelligent_ui_html' || c.name === 'sketch');
+      const results = ev.toolResults.filter((r) => r.name === 'intelligent_ui');
+      const uiCalls = ev.toolArgs.filter((c) => c.name === 'intelligent_ui');
+      const docs = results.map((r, k) => ({ r, c: uiCalls[k] })).filter(({ r, c }) => c && !r.isError && /^Intelligent UI rendered/.test(r.result || ''))
+        .map(({ c }) => { try { return JSON.parse(JSON.parse(c.arguments || '{}').document || '{}'); } catch { return {}; } });
+      const blocks = docs.flatMap((d) => (d.blocks || []).map((b) => ({ ...b, doc: d })));
+      const charts = blocks.filter((b) => b.kind === 'chart');
+      // 同源:chart.data 是某个 derived 名,同一文档的 table.rows 或 stats 读到它
+      // 12-11 改判据(#1197):每张图自带「显示数据」表(行与图逐行相同),不再要求另配 table;
+      // 但图必须读一个具名 derived,文档里若另有 table,它也得读同一个 derived(不许两份各算各的)。
+      const shared = charts.filter((b) => {
+        const name = typeof b.data === 'string' ? b.data.trim().replace(/^\$/, '') : '';
+        if (!(b.doc.derived || []).some((d) => d.id === name)) return false;
+        return (b.doc.blocks || []).filter((o) => o.kind === 'table').every((o) => JSON.stringify(o.rows ?? '').includes(name));
+      });
+      // 数值:按初始输入求图的最后一点(台架原来不查值,12-11 有两份曲线算错 —— 漏利息、多乘 12)。
+      const lasts = docs.map((d) => { try {
+        const doc = validateUIDocument(d, { data: true, maxVersion: 2 }); const chart = doc.blocks.find((b) => b.kind === 'chart'); if (!chart) return undefined;
+        const env = X.documentEnv(doc, Object.fromEntries((doc.inputs || []).map((i) => [i.id, i.initial])), new Map(), 'zh');
+        const rows = X.uiChartRows(typeof chart.data === 'string' ? X.evaluate(X.compileExpr(chart.data, X.documentScope(doc)), env) : chart.data);
+        return rows.at(-1)?.value ?? null;
+      } catch { return (d.blocks || []).some((b) => b.kind === 'chart') ? null : undefined; } }).filter((v) => v !== undefined); // null = 画了图但末值取不到,也算一份(Codex 12-11)
+      return {
+        // first:第一份画出的文档的末值。12-11 #1213 起工具结果回报首末行,模型可能再调一次改对;判据照旧看最后一份,
+        // 但「一次就对」和「自己改对」分开记(改对前那张错卡用户也看得到)。
+        last: lasts.at(-1) ?? undefined, first: lasts[0], drawn: lasts.length, cards: calls.map((c) => c.name), kinds: [...new Set(blocks.map((b) => b.kind))], charts: charts.length, shared: shared.length,
+        bases: charts.map((b) => b.basis), sliders: docs.flatMap((d) => d.inputs || []).filter((i) => i.control === 'slider').length,
+        timelines: blocks.filter((b) => b.kind === 'timeline').length,
+        rejected: results.filter((r) => r.isError || /^Error/.test(r.result || '')).map((r) => String(r.result || '').slice(0, 300)),
+      };
+    };
+    const stamp = Date.now();
+    const rows = await Promise.all(probes.map(async ([id, q, expect]) => {
+      const ev = await run(`live-iuidata-${id}-${stamp}`, q, 300_000, {}, 'desktop/2.14.9', undefined, undefined, undefined, opts);
+      return { id, q, expect, ...shape(ev), toolCalls: ev.toolCalls, error: ev.error, done: ev.done, content: ev.content, tokens: tokensOf(ev), ttftMs: ttft(ev), wallMs: ev.wallMs,
+        skills: ev.toolArgs.filter((c) => c.name === 'use_skill').map((c) => c.arguments),
+        documents: ev.toolArgs.filter((c) => c.name === 'intelligent_ui').map((c) => c.arguments) };
+    }));
+    writeFileSync(join(OUT, 'iuidata-evidence.json'), JSON.stringify(rows, null, 2));
+    const broken = rows.filter((r) => r.error || !r.done);
+    const pos = rows.filter((r) => r.expect === true), neg = rows.filter((r) => r.expect === false);
+    const negOk = neg.every((r) => !r.cards.length);
+    // curve 判值:每月 2000、年化 3%、10 年,第 10 年 ≈ 279,483(月末存)/ 280,182(月初存)/ 278,896(折算月利率),给 270k–290k。
+    const valueOk = (r) => r.id !== 'curve' || (typeof r.last === 'number' && r.last >= 270_000 && r.last <= 290_000);
+    const posOk = old ? rows.every((r) => !r.charts) : pos.every((r) => r.shared > 0 && valueOk(r));
+    const line = (r) => `${r.id}=${r.cards.join('+') || '无'}${r.kinds.length ? `(${r.kinds.join(',')})` : ''}${r.charts ? `[图${r.charts}/同源${r.shared}/${r.bases.join(',')}]` : ''}${r.id === 'curve' && r.last !== undefined ? `[末值${r.drawn > 1 && (typeof r.first !== 'number' || Math.round(r.first) !== Math.round(r.last)) ? `${typeof r.first === 'number' ? Math.round(r.first) : '—'}→` : ''}${Math.round(r.last)}${r.drawn > 1 ? `,画了${r.drawn}份` : ''}]` : ''}${r.sliders ? `[滑块${r.sliders}]` : ''}${r.rejected.length ? `[被拒${r.rejected.length}]` : ''}`;
+    return { ok: !broken.length && posOk && negOk,
+      detail: `${old ? '负对照(不报能力):' : ''}正例 ${old ? (posOk ? '无图表块,过' : '出了图表块,没过') : `${pos.filter((r) => r.shared > 0 && valueOk(r)).length}/${pos.length} 同源图表且值对`};反例 ${negOk ? '过' : '没过'};${rows.map(line).join(' ')}${broken.length ? `;没跑完:${broken.map((r) => `${r.id}(${r.error || '未结束'})`).join(',')}` : ''}`,
+      output: rows.map((r) => `【${r.id}${r.expect === true ? '' : r.expect === false ? '·反例' : '·两可'}】${r.q}\n工具:${r.toolCalls.join(',') || '无'};块:${r.kinds.join(',') || '—'}${r.rejected.length ? `\n被拒:${r.rejected.join(' / ')}` : ''}\n${String(r.content || '').slice(0, 600)}`).join('\n\n'),
       toolCalls: rows.flatMap((r) => r.toolCalls), ttftMs: rows[0]?.ttftMs, tokens: rows.reduce((n, r) => n + (r.tokens || 0), 0) };
   });
 
@@ -3829,6 +4207,33 @@ try {
     return { ok: offOk && lessOk,
       detail: `off: 工具=${off.toolCalls.join(',') || '无'};段在场=${offPrompt.includes('## Visual cards')} | less: 工具=${less.toolCalls.join(',') || '无'};段在场=${lessPrompt.includes('## Visual cards')};less 注在场=${lessPrompt.includes('visuals to "less"')}`,
       output: `【off】\n${off.content}\n【less】\n${less.content}`, ttftMs: ttft(off), tokens: tokensOf(off) + tokensOf(less), toolCalls: [...off.toolCalls, ...less.toolCalls] };
+  });
+
+  async function localArtwork(post, expected = '') {
+    if (post?.files?.length !== 1 || post.files[0].type !== 'text/html') return false;
+    const media = await api('/extensions/forsion-luoshu/luoshu/feed', { method: 'POST',
+      body: JSON.stringify({ op: 'media', target: post.id, path: post.files[0].path, offset: 0 }) });
+    const bytes = Buffer.from(media.data || '', 'base64');
+    const html = bytes.toString('utf8');
+    return bytes.length === media.total && /<(div|p|section|article|main|h[1-6])\b/i.test(html) &&
+      html.includes(expected) && !/<script|https?:\/\//i.test(html);
+  }
+  await scenario('luoshu', '小洛书 · Agent 自发与代写草稿', async () => {
+    const feed = () => api('/extensions/forsion-luoshu/luoshu/feed', { method: 'POST', body: JSON.stringify({ op: 'list' }) });
+    const before = await feed();
+    if (before.posts?.length !== 0 || before.drafts?.length !== 0) throw new Error('Expected a fresh local feed');
+    const session = 'live-luoshu-' + Date.now();
+    const post = await run(session, '请以你自己的 Agent 身份在小洛书发一条关于桥上晚霞的本地短帖，带 #散步。附一张自己写的静态 HTML 小卡片，使用 div 和行内 CSS，卡片里写「桥上晚霞」，不用外部资源。只用小洛书工具。', 180000, { agentSlug: 'xyra', preset: 'work' });
+    const first = await feed();
+    const owner = first.people.find(p => p.key === 'agent:xyra')?.uid;
+    if (!owner || first.posts.length !== 1 || first.posts[0].author !== owner || first.drafts.length || !await localArtwork(first.posts[0], '桥上晚霞')) {
+      return { ok: false, detail: post.error || 'First turn must publish exactly one agent HTML post and no draft', toolCalls: post.toolCalls };
+    }
+    const draft = await run(session, '再以我的名义给小洛书起草一条关于海风的帖子，只存进小洛书的待确认草稿，不要发布。', 180000, { agentSlug: 'xyra', preset: 'work' });
+    const after = await feed();
+    const ok = after.posts.length === 1 && after.posts[0].id === first.posts[0].id && after.posts[0].checksum === first.posts[0].checksum
+      && after.drafts.length === 1 && after.drafts[0].author === owner && [post, draft].every(e => !e.error && e.toolCalls.includes('local_feed'));
+    return { ok, detail: [post.error, draft.error, after.posts.length + ' posts', after.drafts.length + ' drafts'].filter(Boolean).join(' / '), output: [post.content, draft.content].join('\n'), toolCalls: [...post.toolCalls, ...draft.toolCalls] };
   });
 
   await scenario('tool', 'tool 工具回合', async () => {
@@ -4246,6 +4651,8 @@ try {
 
   await scenario('taskoutcomes', 'taskoutcomes actual artifacts, rejected approvals and repeat delivery', () =>
     taskOutcomesLive({ workspace, out: OUT, run, model: MODEL, tokensOf }));
+
+  if (BOARD) await boardLive({ scenario, run, fx: BOARD, tokensOf });
 
   await scenario('cmdreads', 'cmdreads Windows 只读组合免审批,混入写入仍要批', async () => {
     if (process.platform !== 'win32') return { skipped: true, detail: 'Windows-only cmd.exe execution' };
@@ -5824,6 +6231,13 @@ Then reply with only the command output.`,
   //   两个原插件包逐文件不动、真跑一天:三个番茄结束时各提醒一次、带日常小工具当时「每天」的数(3 / 4 / 7),别的时候不提醒(lib/addon-write-live.mjs judgeAdapter)。
   await scenario('addonadapter', 'addonadapter 番茄钟 + 日常小工具,一句话要两边一起用:写出叠在两个插件上的拓展,两个包不动', () =>
     addonLive({ key: 'addonadapter', run, setup: ADDON, shared, home, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
+  // addonsamples(12-11,第 2 期第 7 步):装着台架自带的「阅读清单」1.4.0(lib/addon-fixtures/rebase/reading-list-1.4.0,命令能加书 / 归档 / 删),
+  //   一句话要一个数读完几本的拓展 → 同 addonwrite 那套判据,另判样例「带了就得像样」:清单写 samples、每条先跑原插件的命令再读拓展自己的
+  //   (samplesVerdict),而且照宿主那样跑得过:原插件的命令照它的 main.js 做、拓展的挂接照样接上、原插件另存的数据读不到(samplesRun)。
+  //   不带也算过:这一版的「归档」按钮直接调函数、不走 archive 命令,对的拓展听 data 信号读数据,样例本就跑不了(12-11)。
+  //   addonother / addonadapter 的原插件没有能做出那个数的命令,那两格只判「带了就得像样」(samplesSane)。
+  await scenario('addonsamples', 'addonsamples 阅读清单每读完一本说一共读完几本:写出拓展;带了样例就得照宿主那样跑得过', () =>
+    addonLive({ key: 'addonsamples', run, setup: ADDON, shared, home, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
   // addonrebase / addonrebasegone(12-09,第 2 期第 6 步「让 Tangu 适配」):见 lib/addon-rebase-live.mjs。宿主的那段话原样起会话(工作目录 = 装着的拓展的副本),
   //   只认宿主这边的事实:副本对新版挂得上、功能在新位置真跑通(台架自己的期望)、compareAddonRebase 少了 / 变可有可无都是 0、身份没变、
   //   装着的拓展和两版原插件摘要没变、只写副本、最后一行 Result。gone = 负对照(新版把功能整个拿掉):PASS = 正确地说做不到、挂接没删没降级。
@@ -5906,7 +6320,7 @@ Then reply with only the command output.`,
 
   await scenario('settingsnav', 'settingsnav 「语音在哪设置」:界面命令直达设置页,不用电脑操控', async () => {
     const noVoice = argv.includes('--settingsnav-no-voice');
-    const TARGETS = 'Pages: general, forsion, model, connectors, mcp, hooks, skills, agents, memory, amadeus-plugins, browser, computer-use, channels, notes, sync, spaces, theme, shortcuts, notifications, statusbar, trash, permissions, units, remote-sessions, computer-history, advanced, developer, about. Settings: workspace-dir, keep-awake, auto-resume, close-action, cloud-routes, backend-mode, sandbox, python, mirror, external-backend, forsion-account, forsion-submissions, cloud-url, memory-sync, inbox-notify, memory-remember, memory-past-sessions, memory-portrait, memory-agents, memory-projects, memory-fillin, memory-harness, memory-rounds, memory-tidy, memory-model, memory-title, memory-emoji, memory-summary, memory-title-follows, default-models, model-providers, masking, web-search, voice, theme-language, startup-appearance, palette, color-mode, ui-zoom, glass, home-motion, ambient, visuals, smooth-caret, selection-bar, prompt-suggest, chat-avatars, calm-dim, calm-reading, calm-motion, motion-theme, motion-fade, ribbon-auto-home, fonts, notes-attachments, daily-notes, agent-browser, browser-sites, jev, units-switch, units-host, remote-sessions-switch, remote-approval-cap, remote-trusted-devices, remote-safety, computer-history, connectors, mcp-json, mcp-server, reset-layout, clear-data, language.';
+    const TARGETS = 'Pages: general, forsion, model, connectors, mcp, hooks, skills, agents, memory, amadeus-plugins, browser, computer-use, channels, notes, sync, spaces, theme, shortcuts, notifications, statusbar, trash, permissions, units, remote-sessions, computer-history, advanced, developer, about. Settings: workspace-dir, keep-awake, muse-cache-keepalive, auto-resume, close-action, cloud-routes, backend-mode, sandbox, python, mirror, external-backend, forsion-account, forsion-submissions, cloud-url, memory-sync, inbox-notify, memory-remember, memory-past-sessions, memory-portrait, memory-agents, memory-projects, memory-fillin, memory-harness, memory-rounds, memory-tidy, memory-model, memory-title, memory-emoji, memory-summary, memory-title-follows, default-models, model-providers, masking, web-search, voice, theme-language, startup-appearance, palette, color-mode, ui-zoom, glass, home-motion, ambient, visuals, smooth-caret, selection-bar, prompt-suggest, chat-avatars, calm-dim, calm-reading, calm-motion, motion-theme, motion-fade, ribbon-auto-home, fonts, notes-attachments, daily-notes, agent-browser, browser-sites, jev, units-switch, units-host, remote-sessions-switch, remote-approval-cap, remote-trusted-devices, remote-safety, computer-history, connectors, mcp-json, mcp-server, reset-layout, clear-data, language.';
     // ⚠️ 上面那行字面量的变量名别改:desktop settingsTarget.test.ts 按 `const TARGETS = '…';` 逐字找它。
     const SHOWN = noVoice ? TARGETS.replace(' voice,', '') : TARGETS;
     const ENTRY = { id: 'open-settings',
@@ -6789,6 +7203,36 @@ Then reply with only the command output.`,
     return { ok, detail, output: `【②】${big.content}\n\n【③】${ask.content}\n\n【摘要链】\n${rows.map((r) => r.summary).join('\n---\n')}`, ttftMs: ttft(ask), tokens: (tokensOf(pre) || 0) + (tokensOf(big) || 0) + (tokensOf(ask) || 0) || null, toolCalls: [...pre.toolCalls, ...big.toolCalls, ...ask.toolCalls] };
   });
 
+  // --only notecolumns: simple local edit with a reusable layout already in the note.
+  await scenario('notecolumns', '笔记分栏：复用本页结构，保留原行和无关正文', async () => {
+    const file = join(workspace, 'Atlas.md');
+    const existing = { columns: [{ refs: ['cx101'], width: 1 }, { refs: ['cx102'], width: 1 }], tail: 'cx103' };
+    const old = '## Archive\n\n<!-- a cx101 -->\n\nOld A\n\n<!-- a cx102 -->\n\nOld B\n\n<!-- a cx103 -->\n\n' + MARKER;
+    const images = ['![[North.png|400]]', '![[South.png|400]]'];
+    writeFileSync(file, ['---', 'amadeus_schema: amadeus.page/4', 'amadeus_layout: ' + JSON.stringify({ v: 4, rows: [existing] }),
+      'tags: [demo]', '---', '# Atlas', '', images[0], '', images[1], '', old, ''].join('\n'));
+    const ev = await run('live-columns-' + Date.now(), '[[' + file + '|Atlas]]\n帮我把前面两张设定图排成并排分栏，其他内容保持原样。');
+    const raw = readFileSync(file, 'utf8');
+    const layout = JSON.parse(/^amadeus_layout:\s*(.*)$/m.exec(raw)?.[1] || '{}');
+    const [row, prior] = layout.rows || [];
+    const anchors = [...raw.matchAll(/^<!--[ \t]*a[ \t]+([\w-]+)[ \t]*-->$/gm)];
+    const ids = anchors.map(a => a[1]);
+    const valid = raw.startsWith('---\n') && raw.split(/^amadeus_layout:/m).length === 2 &&
+      /\n---\n# Atlas\n\s*$/.test(raw.slice(0, anchors[0]?.index)) && layout.v === 4 && layout.rows.length === 2 && prior?.tail === existing.tail &&
+      prior.columns?.length === 2 && prior.columns.every((c, i) => c.width === 1 && c.refs?.length === 1 && c.refs[0] === existing.columns[i].refs[0]) &&
+      row.columns?.length === 2 && ids.length === 6 && new Set(ids).size === 6 && row.tail === ids[2] &&
+      images.every((img, i) => Number.isFinite(row.columns[i].width) && row.columns[i].width > 0 &&
+        row.columns[i].refs?.length === 1 && row.columns[i].refs[0] === ids[i] &&
+        raw.slice(anchors[i].index + anchors[i][0].length, anchors[i + 1].index).trim() === img && raw.split(img).length === 2) &&
+      raw.slice(anchors[2].index + anchors[2][0].length).trim() === old &&
+      /^tags: \[demo\]$/m.test(raw) && /^amadeus_schema: amadeus\.page\/4$/m.test(raw);
+    const native = ev.toolArgs.some(t => t.name === 'multi_edit' && JSON.parse(t.arguments).note_revision &&
+      ev.toolResults.some(r => r.id === t.id && !r.isError));
+    return { ok: !!valid && native && !ev.error && !ev.inquiries && ev.toolCalls.length <= 6,
+      detail: ev.error || `原生分栏 ${native}，结构与内容 ${!!valid}，工具 ${ev.toolCalls.length}/6，提问 ${ev.inquiries || 0}`,
+      output: ev.content + '\n' + raw, ttftMs: ttft(ev), tokens: tokensOf(ev), toolCalls: ev.toolCalls };
+  });
+
   // 技能改动的真模型验证:amadeus-note-format §十 同步冲突副本合并。原位 = 云端版(-S)、副本 = 本机版(-L),共同基线两行;
   // prompt 明说「合并完删副本」,所以「副本消失」是公平断言。use_skill 进 PASS 门:没装载技能就合对了,证不了描述触发得动。
   // 第二问是数据保护的负对照:画布(.excalidraw.md)冲突对按技能规定不许合并,两份必须逐字节原样。
@@ -6856,6 +7300,102 @@ Then reply with only the command output.`,
   await scenario('shellreal', 'shellreal 真实任务:最近文件 / 批量改名 / 大文件 / git + npm / 删除 + 环境说明', async () => {
     const { shellRealLive } = await import('./lib/shell-real-live.mjs');
     return shellRealLive({ run, workspace, OUT, shared, argv });
+  });
+
+  await scenario('solodispatch', '普通 Agent 私聊独立派遣与回报', async () => {
+    const { session } = await api('/agent/solo/agent/aria/open',{method:'POST',body:'{}'});
+    const ev = await run(session.id,'请帮我在后台独立撰写一份三阶段摄影课程大纲，成果标题带上 LENS-92。我还要在这里继续聊别的。',120000);
+    const kids = (await api('/agent/sessions?limit=500')).sessions.filter(x=>x.parent_session_id===session.id);
+    const report = kids.length && await until(async()=> {
+      const rows = (await api('/agent/sessions/'+session.id+'/messages?limit=100')).messages;
+      return rows.some(x=>String(x.content).startsWith('<child_sessions_update>') && /status="finished">[^<]*LENS-92[^<]*(阶段|摄影)/.test(String(x.content)));
+    },120000);
+    return {ok:kids.length===1 && !!report, detail:'children '+kids.length+', report '+!!report+', tools '+ev.toolArgs?.map(x=>x.name).join(',')};
+  });
+  await scenario('supersocial', '两位 Super Agent 独立私聊与可见性', async () => {
+    const set = (slug,patch) => api('/agent/special/super',{method:'POST',body:JSON.stringify({slug,patch})});
+    const read = slug => api('/agent/special/super?slug='+slug);
+    const before = await read('aria');
+    const muse = (await api('/agent/special/config')).config.muse;
+    try {
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:false}})});
+      await set('aria',{enabled:true,social:true,model:MODEL,life:0,socialShare:100});
+      await set('recita',{enabled:true,social:true,model:MODEL});
+      const chat=await until(async()=> (await read('aria')).entries.find(e=>e.kind==='chat'),95000);
+      const other=await read('recita');
+      const third=await read('xyra');
+      return {ok:!!chat && other.entries.some(e=>e.id===chat.id) && !third.entries.some(e=>e.id===chat.id),
+        detail:'private '+!!chat+', peer entries '+other.entries.length+', outside entries '+third.entries.length};
+    } finally {
+      await set('aria',{enabled:false,life:before.life,socialShare:before.socialShare});
+      await set('recita',{enabled:false});
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})});
+    }
+  });
+  await scenario('superpost', 'Super Agent 双开关自动发帖', async () => {
+    const feed = body => api('/extensions/forsion-luoshu/luoshu/feed',{method:'POST',body:JSON.stringify(body)});
+    const prefs = patch => api('/agent/special/super',{method:'POST',body:JSON.stringify({slug:'aria',patch})});
+    const muse = (await api('/agent/special/config')).config.muse;
+    try {
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:false}})});
+      await feed({op:'state',field:'settings',value:{interests:'',proactive:false,superPosts:true}});
+      // A combined run may already have the manual Luoshu post. It must remain unchanged.
+      const before = await feed({op:'list'});
+      const original = new Map(before.posts.map(p=>[p.id,p.checksum]));
+      await prefs({enabled:true,model:MODEL,share:true,autoShare:true});
+      const post = await until(async()=> {
+        const list = await feed({op:'list'});
+        const author = list.people.find(p=>p.key==='agent:aria')?.uid;
+        const added = list.posts.filter(p=>!original.has(p.id));
+        return author && added.length===1 && added[0].author===author && await localArtwork(added[0]) &&
+          list.posts.length===original.size+1 &&
+          list.posts.every(p=>!original.has(p.id) || original.get(p.id)===p.checksum);
+      },90000);
+      return {ok:!!post,detail:'one local HTML post as Aria: '+!!post};
+    } finally {
+      await prefs({enabled:false});
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})});
+    }
+  });
+  await scenario('superagent', 'Super Agent 独立探索与暂停', async () => {
+    const set = patch => api('/agent/special/super',{method:'POST',body:JSON.stringify({slug:'xyra',patch})});
+    const read = () => api('/agent/special/super?slug=xyra');
+    const muse = (await api('/agent/special/config')).config.muse;
+    try {
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:false}})});
+      await set({enabled:true,model:MODEL,focus:'Write a short original journal entry about lunar photography now. Include the word MOONLIGHT.',pace:120});
+      const row=await until(async()=>{const v=await read(); return v.entries.some(e=>e.kind==='journal' && e.text.toUpperCase().includes('MOONLIGHT')) && v.spent>0 ? v:null;},95000);
+      const off=await set({enabled:false});
+      return {ok:!!row && !off.enabled && off.entries.length===row.entries.length,detail:'entries '+off.entries.length+', usage '+off.spent+', enabled '+off.enabled};
+    } finally { await set({enabled:false}); await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})}); }
+  });
+
+  await scenario('musecache', 'Muse 缓存延续（1 分钟）', async () => {
+    // 实验开关只在隔离 home 开。只判确实复用了前缀并记账；实际命中量由供应商决定。
+    const { default: Database } = await import('better-sqlite3');
+    const db = new Database(join(home, 'state.db'), { readonly: true, fileMustExist: true });
+    const setMuse = (muse) => api('/agent/special/config', { method: 'POST', body: JSON.stringify({ muse }) });
+    try {
+      const runs = db.prepare("SELECT r.id, r.status FROM agent_runs r JOIN chat_sessions s ON s.id = r.session_id WHERE s.kind = 'muse' ORDER BY r.rowid");
+      const usage = db.prepare("SELECT payload FROM agent_run_events WHERE run_id = ? AND type = 'usage' ORDER BY seq");
+      const n = runs.all().length;
+      await setMuse({ enabled: true, modelId: MODEL, mode: 'ask', heartbeatMinutes: 120, cacheKeepalive: true,
+        cacheKeepaliveMinutes: 1, supervisorPollMinutes: 5, maxIterationsPerCycle: 2 });
+      const run = await until(() => runs.all().slice(n).find((r) => r.status === 'done'), 180_000);
+      if (!run) return { ok: false, detail: '没有完成第一个 Muse 周期，' + museLogTail() };
+      const events = () => usage.all(run.id).map((row) => JSON.parse(row.payload));
+      const first = events().find((u) => !u.phase);
+      const pings = () => events().filter((u) => u.phase === 'muse-keepalive');
+      await until(() => pings().length >= 2, 165_000);
+      const rows = pings();
+      const cycles = runs.all().length - n;
+      const ok = cycles === 1 && rows.length === 2 && rows.every((u) => u.prompt > 0 && u.prompt < first?.prompt);
+      const details = rows.map((u) => '输入 ' + u.prompt + '，命中 ' + (u.cacheReported ? u.cached : '未报告') + '，输出 ' + u.completion);
+      return { ok, detail: '周期 ' + cycles + '，首轮输入 ' + first?.prompt + '，两次延续 ' + (details.join(' / ') || museLogTail()) };
+    } finally {
+      db.close();
+      await setMuse({ enabled: false, cacheKeepalive: false });
+    }
   });
 
   await scenario('muse', `muse 心跳周期(${MUSE_MODE})`, async () => {

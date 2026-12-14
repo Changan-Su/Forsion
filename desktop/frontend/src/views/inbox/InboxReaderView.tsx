@@ -20,6 +20,7 @@ import { useWorkspace, setActiveSpace, type Leaf } from '@lcl/engine'
 import { InboxBody } from './InboxBody'
 import { SenderGlyph } from './SenderGlyph'
 import { FeedbackThread, feedbackThreadAvailable } from './FeedbackThread'
+import { AddonProposalCard } from './AddonProposalCard'
 import { inboxThreadOf } from './feedbackThreadLib'
 import { approvalThreadOf } from './approvalThreadLib'
 import { openSessionFromApproval } from '../../stores/attentionOpen'
@@ -182,6 +183,7 @@ export function InboxReaderView({ leaf }: { leaf?: Leaf }) {
           </div>
         )}
         <MarketCommentNotice message={msg} />
+        <AddonProposalCard msg={msg} />
         {thread && <FeedbackThread key={thread.ticketId} ticketId={thread.ticketId} event={thread.event} />}
       </div>
     </div>

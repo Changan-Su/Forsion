@@ -11,8 +11,8 @@ export function onlineVaultConfigPath(out) {
   return join(out, 'appData', 'forsion-desktop', 'amadeus-config.json');
 }
 
-export function onlineVaultToken() {
-  const payload = Buffer.from(JSON.stringify({ userId: 'online-vault-fixture', jti: randomUUID() })).toString('base64url');
+export function onlineVaultToken(userId = 'online-vault-fixture') {
+  const payload = Buffer.from(JSON.stringify({ userId, jti: randomUUID() })).toString('base64url');
   return `fixture.${payload}.unsigned`;
 }
 

@@ -1003,7 +1003,10 @@ export type PluginOpenLayer =
  *  2. Floating: `form` defaults to 'mini' ('side' / 'bottom' count as 'main'). 'mini' unsupported → 'main'; 'main' (the view
  *     itself) unsupported → 'mini'. The Mini look shows `forms.mini.view` when set, otherwise the view itself. */
 export interface PluginOpenOptions {
-  /** Default `{ dock: 'main' }`. */
+  /** Alternative to layer/form. Omit both for the user's default link behavior. */
+  mode?: 'preview' | 'current' | 'newTab' | 'split' | 'newWindow'
+  /** Pass the click so Cmd/Ctrl+click overrides the requested placement. */
+  event?: { metaKey?: boolean; ctrlKey?: boolean }
   layer?: PluginOpenLayer
   form?: PluginViewForm
   /** Which one of this view (Mini windows and floating cards): the same view + key opens the one already there and gives it
@@ -2517,7 +2520,33 @@ export interface PluginStorage {
   hostPath?(path?: string): Promise<string | null>
 }
 
+type HostKeys = typeof import('./hostContext').hostMembers
+type HostGroup<K extends keyof HostKeys> = Readonly<Pick<PluginContext, HostKeys[K][number]>>
+type HostSurface = NonNullable<PluginContext['ui']>
+
+/** The same functions and objects as the final context, grouped by purpose.
+ * Groups are shallowly frozen. Availability and permissions follow the original members. */
+export interface PluginHost {
+  /** Register commands and processors, or run a command where supported. */
+  readonly commands: HostGroup<'commands'> & Readonly<Pick<PluginAppApi, 'runCommand'>>
+  /** Subscribe to host changes and publish plugin events. */
+  readonly signals: HostGroup<'signals'> & Readonly<Pick<PluginAppApi, typeof import('./hostContext').appSignals[number]>>
+  /** Access this plugin's data and services. Add-ons receive an account without request. */
+  readonly data: Omit<HostGroup<'data'>, 'account'> & {
+    readonly account?: Omit<PluginAccount, 'request'> & { readonly request?: PluginAccount['request'] }
+  }
+  /** Register views and mount UI. The original UI object is available as surface. */
+  readonly ui: HostGroup<'ui'> & Readonly<Partial<HostSurface>> & { readonly surface?: HostSurface }
+  /** Contribute menu items and open menus with their original overloads. */
+  readonly menu: HostGroup<'menu'> & {
+    readonly contextMenu?: HostSurface['contextMenu']
+    readonly spaceContextMenu?: NonNullable<PluginContext['spaces']>['contextMenu']
+  }
+}
+
 export interface PluginContext {
+  /** Non-enumerable host capabilities for this activation. Older hosts omit this member. */
+  readonly host?: PluginHost
   /** Explicit read-only Agent fields; never export a raw settings blob. Revoked on disable/reload. */
   registerAgentSettings?(def: import('../../../../../tangu-agent/src/contracts/agentSettings').AgentSettingsContribution): void
   /** Replace the read-only note surface (API v1). The host retains document ownership, saving and undo.

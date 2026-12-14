@@ -210,7 +210,7 @@ export async function placeAndReport(o: { itemId: string; name: string; state: C
 }
 
 /** One confirm before unsubscribing a content add-on: off the account; this vault's unchanged files to the trash, changed ones kept. */
-export function ContentUnsubscribeDialog({ itemId, name, onClose, onDone }: { itemId: string; name: string; onClose: () => void; onDone: () => void }) {
+export function ContentUnsubscribeDialog({ account, itemId, name, onClose, onDone }: { account: string; itemId: string; name: string; onClose: () => void; onDone: () => void }) {
   const { t } = useI18n()
   const [state, setState] = useState<ContentStateAnswer | null | undefined>(undefined)
   const [plan, setPlan] = useState<ContentRemovePlan | null>(null)
@@ -236,7 +236,7 @@ export function ContentUnsubscribeDialog({ itemId, name, onClose, onDone }: { it
   ]
   const run = async (): Promise<void> => {
     try {
-      await unsubscribeAddon(itemId)
+      await unsubscribeAddon(itemId, account)
       // only this device's copy in the vault the card was about, by the record; none / not known = nothing touched
       let res: Awaited<ReturnType<typeof removeContentFiles>> | null = null
       if (!none) {

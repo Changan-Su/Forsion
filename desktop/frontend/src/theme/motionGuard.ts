@@ -27,7 +27,7 @@
 /** 宿主的动效 token。motionGuard.test.ts 扫宿主全部样式表(desktop / lcl / mobile):值是时长、缓动或引用动效 token 的变量,
  *  名字必须在这里 —— 新加一个动效 token 忘了登记,测试就红。 */
 export const MOTION_TOKEN_RE = new RegExp('^--(?:' + [
-  'duration-[a-z]+', 'dur-[a-z]+', 'ease-[a-z-]+',
+  'duration-[a-z]+', 'duration-phone-(?:input|tray)', 'dur-[a-z]+', 'ease-[a-z-]+',
   'menu-(?:enter|exit)-(?:duration|ease)', 'palette-enter-duration',
   'droplet-(?:duration|retract-ease)', 'stretch-open-duration', 'cap-(?:open|close)',
   'collapse-(?:duration|ease)',

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } 
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { amadeusProvider, amadeusVaultPath, pastStartNote } from './amadeus.js';
+import { amadeusPromptSection, amadeusProvider, amadeusVaultPath, pastStartNote, structuredRefusal } from './amadeus.js';
 import { configureTangu } from '../../seams/runtime.js';
 import { createTanguProfile } from '../../profiles/index.js';
 import { AmadeusConflictError, AmadeusNotFoundError, HumanCalendarConflictError, type AmadeusBrain } from '../../seams/cloudBrain.js';
@@ -577,9 +577,33 @@ describe('note tools', () => {
     await expect(
       Promise.resolve(tool.execute({ path: 'a.mindmap.md', content: '# 覆盖' }, { execMode: 'sandbox' } as any)),
     ).rejects.toThrow(/structured Amadeus file/);
+    // 白板另指一条路:board_read 读、board_edit 改(12-11 起;云端写白板第一期照旧拒)
     await expect(
       Promise.resolve(tools['amadeus_read_note'].execute({ path: 'b.excalidraw.md' }, { execMode: 'sandbox' } as any)),
-    ).rejects.toThrow(/structured Amadeus file/);
+    ).rejects.toThrow(/whiteboard.*board_read.*board_edit/);
+    await expect(
+      Promise.resolve(tool.execute({ path: 'b.excalidraw.md', content: '# 覆盖' }, { execMode: 'sandbox' } as any)),
+    ).rejects.toThrow(/whiteboard.*board_read/);
+  });
+
+  it('⚠️脑图 / 数据库的拒绝文案逐字不变(白板拆出去之后)', async () => {
+    const old = (rel: string) => `"${rel}" is a structured Amadeus file (mind map / whiteboard / database): its content lives in frontmatter `
+      + 'and inline block markers that these note tools strip and overwrite. There is no lossless cloud API for it yet, '
+      + 'so this would destroy the file. Ask the user to edit it in the app, or open it on a machine where the vault is '
+      + 'a real directory and use the ordinary file tools.';
+    expect(structuredRefusal('a.mindmap.md')).toBe(old('a.mindmap.md'));
+    expect(structuredRefusal('Data/x.db')).toBe(old('Data/x.db'));
+    const thrown = await Promise.resolve(tools['amadeus_read_note'].execute({ path: 'a.mindmap.md' }, { execMode: 'sandbox' } as any))
+      .then(() => '', (e: Error) => e.message);
+    expect(thrown).toBe(old('a.mindmap.md'));
+    expect(structuredRefusal('B.excalidraw.md')).toBe('"B.excalidraw.md" is a whiteboard: these note tools would strip and overwrite its drawing data. '
+      + 'Read it with board_read and change it with board_edit where those tools are available; otherwise ask the user to change it in the app.');
+  });
+
+  it('本机提示词:白板走 board_* 工具、别手改 JSON;数据库那句照旧', () => {
+    const section = amadeusPromptSection()!;
+    expect(section).toContain('`.excalidraw.md` (whiteboard) — never edit its JSON by hand: read it with `board_read` and change it with `board_edit` (load the `forsion-board` skill first); where `board_edit` is not available, ask the user to change it in the app;');
+    expect(section).toContain('`.db` (database) — do not hand-edit at all, ask the user to change them in the app.');
   });
 
   it('查找仍然可用(list 不受影响,它给的是路径)', async () => {

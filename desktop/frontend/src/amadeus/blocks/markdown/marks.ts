@@ -11,6 +11,8 @@ import { $command, $markSchema, $remark } from '@milkdown/kit/utils'
 import { toggleMark } from '@milkdown/kit/prose/commands'
 import type { Command } from '@milkdown/kit/prose/state'
 import type { MarkType } from '@milkdown/kit/prose/model'
+import { textOnHexFill } from '../../../theme/lcl/lovableData'
+import { MARK_ACCENT_FILL } from './colorPaletteValues'
 
 // mdast 节点类型名(仅存在于内存 AST,不落盘)
 const U = 'amadeusU'
@@ -309,14 +311,35 @@ export function pastedBgAttrs(dom: HTMLElement): { bg: string } {
   return { bg: paletteHit(HL_BG_NAMES, HL_BG_CANON, dom.getAttribute('data-hl'), dom.style.backgroundColor) ?? '' }
 }
 /** toDOM 查语义名:存量里被旧版粘贴写成 `rgb()` 的也认回来(只影响显示,不改盘上字节)。 */
-const semanticOf = (table: Record<string, string>, v: string): string | undefined => table[cssColorToHex(v) ?? v.toLowerCase()]
+export const textColorName = (v: string): string | undefined => HL_FG_NAMES[cssColorToHex(v) ?? v.toLowerCase()]
+
+// Handwritten Markdown can also use named colors, HSL and hex with alpha. Let the browser
+// normalize those for display only. No pixel readback or layout, and no change to paste rules.
+let colorParser: CanvasRenderingContext2D | null | undefined
+function opaqueHex(value: string): string | null {
+  if (typeof document === 'undefined' || /^(?:var\(|currentcolor$)/i.test(value)) return null
+  if (colorParser === undefined) colorParser = document.createElement('canvas').getContext('2d')
+  if (!colorParser) return null
+  colorParser.fillStyle = 'transparent' // Invalid assignments leave the previous value in place.
+  colorParser.fillStyle = value
+  return cssColorToHex(colorParser.fillStyle)
+}
+
+/** Themed fills inherit the surrounding ink. Only fixed, opaque custom fills need their own contrast pair. */
+export function highlightAppearance(bg: string): { name?: string; ink?: string } {
+  if (bg === MARK_ACCENT_FILL) return { name: 'accent' }
+  const hex = cssColorToHex(bg)
+  if (hex && HL_BG_NAMES[hex]) return { name: HL_BG_NAMES[hex] }
+  const fixed = hex ?? opaqueHex(bg)
+  return fixed ? { ink: textOnHexFill(fixed) } : {}
+}
 
 export const colorSchema = $markSchema('amadeusColor', () => ({
   attrs: { color: { default: '' } },
   parseDOM: [{ tag: 'span[style*="color"]', getAttrs: (dom) => pastedFgAttrs(dom as HTMLElement) }],
   toDOM: (mark) => {
     const c = String(mark.attrs.color)
-    const name = semanticOf(HL_FG_NAMES, c)
+    const name = textColorName(c)
     return ['span', { style: `color:${c}`, 'data-amx-fg': c, ...(name ? { 'data-hlc': name } : {}) }, 0]
   },
   parseMarkdown: {
@@ -341,8 +364,11 @@ export const bgSchema = $markSchema('amadeusBg', () => ({
   toDOM: (mark) => {
     const bg = String(mark.attrs.bg)
     if (!bg) return ['mark', { 'data-amx-bg': '' }, 0]
-    const name = semanticOf(HL_BG_NAMES, bg)
-    return ['mark', { style: `background:${bg}`, 'data-amx-bg': bg, ...(name ? { 'data-hl': name } : {}) }, 0]
+    const { name, ink } = highlightAppearance(bg)
+    const style = `background:${bg}` + (ink ? `;--amx-mark-ink:${ink}` : '')
+    return ['mark', {
+      style, 'data-amx-bg': bg, ...(name ? { 'data-hl': name } : {}), ...(ink ? { 'data-amx-contrast': '' } : {}),
+    }, 0]
   },
   parseMarkdown: {
     match: (node) => node.type === BG,

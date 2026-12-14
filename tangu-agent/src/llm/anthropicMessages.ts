@@ -17,9 +17,10 @@
  *    才不被官方拒 —— 即拿 Claude Code 的身份去消费订阅额度。要用订阅走 `src/engines/`(ACP,直接
  *    跑真的 Claude Code,鉴权是它自己的)。
  */
+import { sendWithEffort, confirmEffort } from './effortWire.js';
 import type { StreamOpts, StreamResult } from '../seams/cloudBrain.js';
 import { LlmError } from '../core/types.js';
-import { withRetryAfter } from './retry.js';
+import { providerErrorMessage, withRetryAfter } from './retry.js';
 import { isStreamContextOverflow } from '../services/contextWindowStore.js';
 import { PROTOCOL_MARK, RUN_MARK, SESSION_MARK } from './openaiCompat.js';
 import { buildOpenCodeHeaders, isOpenCodeHost } from './opencodeGo.js';
@@ -223,7 +224,7 @@ export function openaiToAnthropicBody(payload: any): any {
     if (think.type === 'enabled' && typeof think.budget_tokens === 'number' && body.max_tokens <= think.budget_tokens) {
       body.max_tokens = think.budget_tokens + 1024;
     }
-    if (think.type === 'adaptive' && payload.output_config) body.output_config = payload.output_config;
+    if (thinkOn && payload.output_config?.effort) body.output_config = payload.output_config;
   }
   // 思考开时 Anthropic 拒 temperature≠1,索性不发。
   if (!thinkOn && typeof payload.temperature === 'number') body.temperature = payload.temperature;
@@ -255,7 +256,7 @@ const bindingEnforced = new Set<string>();
 async function upstreamErrorDetail(response: Response): Promise<string> {
   try {
     const j: any = await response.json();
-    return j?.error?.message || JSON.stringify(j).slice(0, 300);
+    return providerErrorMessage(j?.error?.code || j?.error?.type, j?.error?.message || JSON.stringify(j).slice(0, 300));
   } catch {
     return '';
   }
@@ -272,7 +273,7 @@ async function runAnthropicStream(opts: StreamOpts, guard: StreamIdleGuard): Pro
   const openCodeHeaders = isOpenCodeHost(url) ? buildOpenCodeHeaders(payload?.[SESSION_MARK] || payload?.[RUN_MARK]) : {};
   const bindKey = `${url}\n${apiKey}\n${body.model}`; // 带上端点:同一个 key 换到别的代理,那边没点名要过
   const send = (bind: boolean): Promise<Response> =>
-    fetch(url, {
+    sendWithEffort('messages', baseUrl, apiKey, body, wire => fetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -285,10 +286,10 @@ async function runAnthropicStream(opts: StreamOpts, guard: StreamIdleGuard): Pro
         ...openCodeHeaders,
       },
       body: stringifyWellFormed(
-        bind ? { ...body, thinking: { ...body.thinking, block_binding: { prefix_mismatch_behavior: 'drop_block' } } } : body,
+        bind ? { ...wire, thinking: { ...wire.thinking, block_binding: { prefix_mismatch_behavior: 'drop_block' } } } : wire,
       ),
       signal: guard.signal,
-    });
+    }));
 
   const bound = canBind && bindingEnforced.has(bindKey);
   let response = await send(bound);
@@ -302,7 +303,7 @@ async function runAnthropicStream(opts: StreamOpts, guard: StreamIdleGuard): Pro
   opts.onResponseStart?.(); // 放在重发之后:白挨的那次 400 不算「已受理」
 
   if (!response.ok || !response.body) {
-    const status = response.status === 401 || response.status === 403 ? 502 : response.status || 502;
+    const status = response.status || 502;
     throw withRetryAfter(new LlmError(status, detail || `Anthropic upstream error ${response.status}`), response.headers);
   }
 
@@ -411,7 +412,7 @@ async function runAnthropicStream(opts: StreamOpts, guard: StreamIdleGuard): Pro
           // 流里的超长(代理把 400 包进 SSE 时会这样)按 400 抛,同 openaiResponses:压缩后重试,不当 5xx 重发
           const msg = ev.error?.message || 'Anthropic stream error';
           const overflow = isStreamContextOverflow(ev.error?.type, msg);
-          throw Object.assign(new LlmError(overflow ? 400 : 502, msg), ev.error?.type ? { code: ev.error.type } : {}, { partialUsage: usageSoFar() });
+          throw Object.assign(new LlmError(overflow ? 400 : 502, providerErrorMessage(ev.error?.type, msg)), ev.error?.type ? { code: ev.error.type } : {}, { partialUsage: usageSoFar() });
         }
         default:
           break; // ping / message_stop / content_block_stop
@@ -445,5 +446,6 @@ async function runAnthropicStream(opts: StreamOpts, guard: StreamIdleGuard): Pro
     )
     .filter(Boolean) as any[];
 
+  confirmEffort(response, finishReason, content, toolCalls.length);
   return { content, reasoning, toolCalls, usage, finishReason, ...(!finishReason ? { streamEndedEarly: true } : {}), ...(outputItems.length ? { outputItems } : {}) };
 }

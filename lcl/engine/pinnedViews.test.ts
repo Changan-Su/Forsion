@@ -605,6 +605,23 @@ describe('一页式 Space(onePage):落点与转开', () => {
     } finally { useSingle.getState().setPinned(undefined); useSingle.getState().resetLayout(); unregisterView('homev'); unregisterView('otherv') }
   })
 
+  it('links replace their original mobile tab and an explicit new tab keeps independent params', () => {
+    registerView({ type: 'probe', displayName: 'Probe', factory: () => null, singleton: true })
+    try {
+      const ws = useSingle.getState()
+      ws.resetLayout(); ws.setPinned(undefined)
+      const a = ws.openView('probe', { id: 1 }, 'main')!
+      const b = ws.openView('probe', { id: 2 }, 'main', { newTab: true, sourceId: a.id })!
+      expect(a.id).not.toBe(b.id)
+      expect(useSingle.getState().activeMainId).toBe(b.id)
+      const dest = ws.openView('probe', { id: 3 }, 'main', { sourceId: a.id })!
+      expect(dest.id).toBe(a.id)
+      expect(useSingle.getState().activeMainId).toBe(a.id)
+      expect(ws.leafById(b.id)?.params.id).toBe(2)
+      expect(ws.openView('probe', {}, 'main', { sourceId: 'gone' })).toBeNull()
+    } finally { useSingle.getState().resetLayout(); unregisterView('probe') }
+  })
+
   it('真的单列 store:被带过来开(钩子说换了 Space)时,现成的那个钉着别的会话 → 换成要开的这条;跟随档的、没换 Space 的照旧', async () => {
     const { setBeforeMainOpenHook } = await import('./singleColumnStore')
     registerView({ type: 'chatv', kind: 'entity', idParam: 'sessionId', displayName: 'Chat', factory: () => null, singleton: true })

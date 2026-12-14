@@ -105,7 +105,7 @@ async function geometry(page) {
       edge: er?.toJSON(), tabs: tr?.toJSON(), lastButton: lastButton?.toJSON(),
       points: [point('tab', mainTab), point('new-tab', main?.querySelector('.dv-new-tab')),
         point('back', prefix?.querySelector('[data-press="back"]')), point('forward', prefix?.querySelector('[data-press="forward"]')),
-        point('left-panel', prefix?.querySelector('.dv-edge-toggle')),
+        point('left-panel', document.querySelector('.dv-edge-left')),
         point('toolbar', edge?.lastElementChild),
         tr && { name: 'drag', x: (tr.left + tr.right) / 2, y: tr.top + tr.height / 2 },
         ...['minimize', 'maximize', 'close'].map((name, i) => ({ name, x: (area?.right ?? innerWidth) + width * (i + .5) / 3, y: (area?.height ?? 32) / 2 }))].filter(Boolean) }
@@ -148,7 +148,7 @@ async function checkParkedInput(app, page) {
   await inactive.evaluate(el => { el.dataset.tabInputProbe = '1' })
   await inactive.click()
   check('parked: switching tabs still works', await page.locator('.dv-tab[data-tab-input-probe]').evaluate(el => el.classList.contains('dv-active-tab')))
-  const left = page.locator('.dv-prefix .dv-edge-toggle')
+  const left = page.locator('.dv-edge-left')
   const wasOpen = await left.getAttribute('aria-pressed')
   await left.click()
   await pause(600)

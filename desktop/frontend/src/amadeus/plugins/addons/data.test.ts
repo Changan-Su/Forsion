@@ -33,10 +33,12 @@ vi.mock('../../api', () => ({
     listFiles: async () => { env.calls.push('listFiles'); if (env.failList) throw env.failList; return env.files },
     readTextFile: async () => '', statPath: async () => null, writeTextFile: async () => { env.calls.push('writeTextFile') },
     readPluginData: async (id: string) => { env.calls.push(`readPluginData:${id}`); return env.data.get(id) ?? null },
-    peekPluginData: async (id: string) => { env.calls.push(`peekPluginData:${id}`); if (env.failRead) throw env.failRead; return env.data.get(id) ?? null },
+    peekPluginData: async (id: string, addonId?: string) => { if (!addonId) throw new Error('addon-data-denied: no-addon'); env.calls.push(`peekPluginData:${id}`); if (env.failRead) throw env.failRead; return env.data.get(id) ?? null },
     writePluginData: async (id: string) => { env.calls.push(`writePluginData:${id}`) },
-    pluginStorage: async (req: { id: string; op: string; path: string }) => {
+    pluginStorage: async (req: { id: string; op: string; path: string; addon?: string }) => {
+      if (!req.addon) throw new Error('addon-data-denied: no-addon') // 代拓展读要带上是谁(C3:主进程的闸按它判)
       env.calls.push(`storage:${req.op}:${req.id}:${req.path}`)
+      if (env.failRead) throw env.failRead
       if (req.op === 'readText') return env.storage.get(`${req.id}/${req.path}`) ?? null
       if (req.op === 'list') return [...env.storage.keys()].filter((k) => k.startsWith(`${req.id}/`)).map((k) => ({ name: k.split('/').pop(), path: k.slice(req.id.length + 1), kind: 'file', size: 1, mtime: 0 }))
       throw new Error(`unexpected op ${req.op}`)
@@ -182,6 +184,25 @@ describe('② 谁能读另存的 JSON 和数据文件夹', () => {
 })
 
 describe('③ 数据文件夹', () => {
+  it('propagates storage I/O errors and only translates host denials', async () => {
+    await load(BASE(), ADDON())
+    env.failRead = Object.assign(new Error('I/O error'), { code: 'EIO' })
+    await expect(addon().storage.readText('cache.txt')).rejects.toBe(env.failRead)
+    await expect(addon().storage.list()).rejects.toBe(env.failRead)
+    env.failRead = new Error('addon-data-denied: app-layer-only')
+    expect(await reason(addon().storage.list())).toBe('denied:not-allowed')
+  })
+
+  it('keeps an IPC I/O error with a denial marker in the path', async () => {
+    await load(BASE(), ADDON())
+    const prefix = "Error invoking remote method 'plugins:storage': Error: "
+    const name = 'addon-data-denied: app-layer-only'
+    env.failRead = new Error(`${prefix}EIO: i/o error, open '${name}'`)
+    await expect(addon().storage.readText(name)).rejects.toBe(env.failRead)
+    env.failRead = new Error(prefix + name)
+    expect(await reason(addon().storage.readText(name))).toBe('denied:not-allowed')
+  })
+
   it('readText / list 走跟应用那一层的本机读口;不存在 = null / [];路径不合法当场拒', async () => {
     env.storage.set('flashcards/notes/a.txt', 'hello')
     await load(BASE(), ADDON())

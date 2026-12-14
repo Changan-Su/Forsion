@@ -112,6 +112,7 @@ void installMobileShim().then(async (ok) => {
       await refreshPluginExts()
       return plugins.host.listPlugins()
     },
+    inspectLocalPlugins: plugins.host.inspectLocalPlugins,
     uninstallPlugin: plugins.host.uninstallPlugin,
     readPluginData: plugins.host.readPluginData,
     writePluginData: plugins.host.writePluginData,

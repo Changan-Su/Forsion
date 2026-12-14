@@ -23,7 +23,7 @@ import { mirrorLegacyHuman } from './humanFolder.js';
 import { recordAgentRemoval } from '../services/cloudSyncAccount.js';
 import { moveToTrash, type TrashEntry } from '../services/trash.js';
 import { credentialReadTarget } from '../sandbox/hostSandboxProtection.js';
-import { isStandInSlugShape } from '../contracts/agentSyncRules.js';
+import { isStandInSlugShape, RETIRED_BUILTIN_AGENT_SLUGS } from '../contracts/agentSyncRules.js';
 import { isLibraryMemoryRel } from '../contracts/memoryLayers.js';
 import { builtinAgentAvatar } from './builtinAvatars.js';
 import { agentEngineLabel, isKnownAgentEngine } from '../contracts/agentEngine.js';
@@ -741,7 +741,7 @@ export function upgradeAriosoPersona(cur: NormalAgentDef): NormalAgentDef {
 
 /** 旧内置身份按固定 slug 退出名册,不以历史提示词/用户配置作为例外。文件保留供历史会话读取。 */
 export function isRetiredBuiltin(def: Pick<NormalAgentDef, 'slug'>): boolean {
-  return ['general-assistant', 'code-reviewer', 'writing-polish'].includes(def.slug);
+  return RETIRED_BUILTIN_AGENT_SLUGS.includes(def.slug);
 }
 
 /** 用户排序优先;缺省按内置名册顺序,其后为用户创建的 agent。 */

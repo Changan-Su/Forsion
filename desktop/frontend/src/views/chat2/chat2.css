@@ -1612,6 +1612,11 @@ button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.
 .t2-apv-update-what.is-question + .t2-apv-update-preview { flex: 0 1 auto; max-width: 40%; }
 /* 别处答的(执行的电脑本机 / 另一台设备 / 通道):结局行下一行说明「在哪批的」(M1B)。字号随 .t2-sys,只降一级颜色 */
 .t2-apv-update-by { max-width: 100%; color: var(--text-faint, var(--text-muted)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 回答提问(<inquiry_update>)画成你的气泡(12-11 方案 answered.html 选 A):气泡只放答案,上方一行引用问题,同「来自顺便问」小标的灰字。 */
+.t2-inquiry-answer { margin: 4px 0; }
+.t2-inquiry-quote { display: flex; align-items: center; gap: 4px; max-width: 100%; min-width: 0; font-family: var(--font-ui); font-size: var(--ui-font-caption, 11px); line-height: 1.6; color: var(--text-faint, var(--text-muted)); }
+.t2-inquiry-quote > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.t2-inquiry-quote > svg { flex: none; }
 
 /* ====== P1-K6 焦点目标连接态提示(components/TargetHealthNotice)======
  * 完全派生额度提示条 .t2-quota-advisory(同一段 Chatbox 延伸、同材质);只在图标色上分态:

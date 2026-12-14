@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { remapNav, useWorkspace } from '@lcl/engine'
+import { remapNav, remapPreview, useWorkspace } from '@lcl/engine'
 import { onNotePathGone, usePageStore } from '@amadeus/store/pageStore'
 import { pathHit } from '@amadeus/unified/lifecycle'
 
@@ -34,6 +34,12 @@ export function installLeafPathFollow(): void {
     const dead = (p: string): boolean => pathHit(p, from, kind)
     // 历史先改:标签跟到新路径时视图会记一条新 key,当前那条已是这个 key 就原位替换,不会把「前进」截掉(Codex 评审)
     followNavHistory(dead, (p) => (to ? (kind === 'file' ? to : to + p.slice(from.length)) : null))
+    remapPreview((type, params) => {
+      const key = PATH_PARAM[type]
+      const path = key ? params[key] : undefined
+      if (typeof path !== 'string' || !dead(path)) return undefined
+      return to ? { [key]: kind === 'file' ? to : to + path.slice(from.length) } : null
+    })
     useWorkspace.getState().remapLeaves((type, params) => {
       const key = PATH_PARAM[type]
       const path = key ? params[key] : undefined

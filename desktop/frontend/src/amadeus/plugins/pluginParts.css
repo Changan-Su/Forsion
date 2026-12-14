@@ -74,7 +74,7 @@ dialog.plugin-dialog .plugin-dialog-content:empty { display: none; }
 dialog.plugin-dialog .plugin-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 dialog.plugin-dialog .btn.primary[data-danger] { background: var(--danger); color: var(--on-danger); }
 
-/* 弹出层:宿主 .ui-popover 外壳(与菜单同材质,Glass 主题的材质表认这个类) */
+/* 弹出层:宿主 .ui-popover 外壳(与菜单同材质:读 --surface-* 表面 token) */
 .ui-popover.plugin-popover {
   z-index: 100;
   min-width: var(--menu-action-min);

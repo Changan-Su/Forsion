@@ -2,7 +2,7 @@
 import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { NEW_CHAT_DRAFT, clearDraft, moveDraft, setDraftField, useComposerDrafts, useDraftField } from './composerDrafts'
+import { NEW_CHAT_DRAFT, appendReviewDraft, bindDraftRecall, clearDraft, moveDraft, setDraftField, useComposerDrafts, useDraftField } from './composerDrafts'
 
 // 用户报的:在一个会话里打了没发的字,切到别的会话被带了过去。草稿按会话存,输入框只是它的视图。
 let host: HTMLDivElement
@@ -100,4 +100,24 @@ describe('发送后的收尾', () => {
     moveDraft(NEW_CHAT_DRAFT, NEW_CHAT_DRAFT) // 主页:输入框一直对着新对话
     expect(useComposerDrafts.getState()[NEW_CHAT_DRAFT].text).toBe('又一句')
   })
+})
+
+it('preserves a PR request added after the sent snapshot', () => {
+  setDraftField('A', 'text', 'sent\n\nreview #128')
+  clearDraft('A', false, 'sent')
+  expect(useComposerDrafts.getState().A.text).toBe('review #128')
+  setDraftField('A','text','replacement')
+  clearDraft('A', false, 'earlier')
+  expect(useComposerDrafts.getState().A.text).toBe('replacement')
+  clearDraft('A', false, 'replacement')
+  expect(useComposerDrafts.getState().A).toBeUndefined()
+})
+
+it('leaves history recall before appending a private review', () => {
+  setDraftField('A', 'text', 'old message')
+  const stop = bindDraftRecall('A', () => setDraftField('A','text','pending'))
+  appendReviewDraft('A', 'review')
+  stop()
+  appendReviewDraft('A', 'review')
+  expect(useComposerDrafts.getState().A.text).toBe('pending\n\nreview')
 })

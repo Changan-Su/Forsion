@@ -84,6 +84,8 @@ const CARDS = [
   { id: 'hidden-svg', html: '<svg width="200" height="80"><rect width="200" height="80" fill="steelblue"/></svg>', want: 'ready', hidden: true },
   // 纯色块拼的热力图:没有字、也没有 svg/canvas,但块有底色 —— 是画出来了,不许报 blank(否则白花一次修复、好卡挂报错)
   { id: 'div-heatmap', html: '<div style="display:grid;grid-template-columns:repeat(5,24px);gap:2px">' + Array.from({ length: 25 }, (_, i) => `<div style="height:24px;background:hsl(${i * 12},70%,55%)"></div>`).join('') + '</div>', want: 'ready' },
+  // 晚一点才画的卡(初始化后 600ms 才出内容,像图表库异步出图):不许在 250ms 那一刻判成 blank(Codex 评审 12-11)
+  { id: 'late-draw', html: '<div id="app"></div><script>setTimeout(() => { document.getElementById("app").textContent = "Loaded" }, 600)</script>', want: 'ready' },
   // 不是直播中的卡(历史 / 别的窗口):一条都不发;坏了照样在卡下提示
   { id: 'history-ok', html: '<p>Old card</p>', live: false, want: 'ready' },
   { id: 'history-bad', html: '<p>Old broken</p><script>null.x</script>', live: false, want: 'error' },
@@ -111,14 +113,19 @@ async function main() {
     await page.evaluate(() => window.__iui.mount({ callId: 'draft', html: '<h3>Live draft</h3><p>first part', draft: true }))
     await page.waitForTimeout(800)
     await page.evaluate(() => { window.__iui.live('draft'); window.__iui.finalize('draft', '<h3>Live draft</h3><p id="p">first part</p><script>document.getElementById("p").textContent += " and the rest"</script>') })
-    // 没出结果就卸载:挂上马上拿掉,晚一点(1.5s)报 cancelled
+    // 没出结果就卸载:挂上马上拿掉,晚一点(2.5s)报 cancelled
     await page.evaluate(() => { window.__iui.live('gone'); window.__iui.mount({ callId: 'gone', html: '<p>bye</p>' }) })
     await page.waitForTimeout(30)
     await page.evaluate(() => window.__iui.unmount('gone'))
     // 父层重排(同一张卡卸了马上又挂上):晚发的 cancelled 被新实例的结果顶掉
     await page.evaluate(() => { window.__iui.live('remount'); window.__iui.mount({ callId: 'remount', html: '<p>moved</p>' }) })
     await page.waitForTimeout(30)
-    await page.evaluate(() => { window.__iui.unmount('remount'); window.__iui.mount({ callId: 'remount', html: '<p>moved</p>' }) })
+    // 卸和挂要隔开一拍:同一个同步 tick 里先卸再挂,React 18 合并成一次渲染,根本没卸载(评审 12-11 发现这条原先什么都没测到)
+    await page.evaluate(async () => { window.__iui.unmount('remount'); await new Promise((r) => setTimeout(r, 50)); window.__iui.mount({ callId: 'remount', html: '<p>moved</p>' }) })
+    // 同上,但卡是真空白:新实例的 blank 要等空白宽限(~2s)才出,也得赶在旧实例那条晚发的 cancelled 之前(评审 12-11)
+    await page.evaluate(() => { window.__iui.live('remount-blank'); window.__iui.mount({ callId: 'remount-blank', html: '<div id="app"></div>' }) })
+    await page.waitForTimeout(30)
+    await page.evaluate(async () => { window.__iui.unmount('remount-blank'); await new Promise((r) => setTimeout(r, 50)); window.__iui.mount({ callId: 'remount-blank', html: '<div id="app"></div>' }) })
 
     await page.waitForTimeout(4000)
     const receipts = await page.evaluate(() => window.__iui.receipts)
@@ -142,7 +149,7 @@ async function main() {
         if (c.message) assert.match(String(t[0].message), c.message)
         assert.equal(t[0].runId, 'run-check')
       })
-      if (c.want === 'ready') check(`${c.id}: first-visible before ready`, () => assert.deepEqual(of(c.id).map((r) => r.phase), c.hidden ? ['ready'] : ['first-visible', 'ready']))
+      if (c.want === 'ready') check(`${c.id}: first-visible before ready`, () => assert.deepEqual(of(c.id).map((r) => r.phase), c.hidden ? ['ready'] : ['first-visible', 'ready'], JSON.stringify(of(c.id))))
       const notice = await page.locator(`.sketch-card[data-sketch-call-id="${c.id}"] [data-sketch-error]`).count()
       check(`${c.id}: error notice ${c.want === 'error' ? 'shown' : 'absent'}`, () => assert.equal(notice, c.want === 'error' ? 1 : 0))
     }
@@ -153,6 +160,7 @@ async function main() {
       assert.equal(d[0].beforeAccept, true)
     })
     check('remounted right away → the new instance\'s ready wins, no cancelled', () => assert.deepEqual(terminal('remount').map((r) => r.phase), ['ready'], JSON.stringify(of('remount'))))
+    check('remounted blank card → the new instance\'s blank wins, no cancelled', () => assert.deepEqual(terminal('remount-blank').map((r) => `${r.phase}/${r.stage}`), ['error/blank'], JSON.stringify(of('remount-blank'))))
     check('unmounted before a result → cancelled (late)', () => assert.deepEqual(terminal('gone').map((r) => r.phase), ['cancelled'], JSON.stringify(of('gone'))))
     const frames = await page.locator('.sketch-card[data-sketch-call-id="syntax"] iframe.sketch-frame').count()
     check('syntax: iframe still there under the notice', () => assert.equal(frames, 1))

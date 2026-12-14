@@ -4,7 +4,7 @@
  * 行本身 = 切回普通模式(`data-normal-work`,语义不变);右侧「当前 Agent ›」悬停 / 聚焦 / 点击展开 `.cm-sub`,
  * 选中 = 对话中切换 Agent(拍板 ⑪,只换人,不动计划 / 团队 / 审批档)。触屏没有悬停,右侧那枚是它唯一的入口。
  * 二级面板落位与 ModelPill 同一套:横向 右 → 左 → 叠在菜单上方,纵向贴触发行、越界向上夹。
- * 面板挂在行容器里、行容器**不定位** —— 包含块仍是 `.composer-menu--mode`,genesis-glass 已为它的二级浮面走 ::before 材质代理。
+ * 面板挂在行容器里、行容器**不定位** —— 包含块仍是 `.composer-menu--mode`。
  */
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Bot, Check, ChevronRight, ChevronLeft } from 'lucide-react'

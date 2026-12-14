@@ -1,3 +1,4 @@
+import { validZone } from '../contracts/requestZone.js';
 /**
  * agent-core 用户路由（handler 自带 authMiddleware）：
  *   POST /agent/runs                 起一个 run（异步），返回 {runId, assistantMessageId, userMessageId}
@@ -9,11 +10,14 @@ import { normalizeSecretEnv, setRunSecretEnv } from '../sandbox/runSecretEnv.js'
 import { normalizeUIAppCards } from '../shared/intelligentCards.js';
 import { normalizeUIStateSnapshots, uiStateContext } from '../contracts/intelligentUiSnapshot.js';
 import { Router } from 'express';
-import { v4 as uuidv4 } from 'uuid';
+import { isDeepStrictEqual } from 'node:util';
+import { currentCloudAccount, accountChanged } from '../services/cloudAccount.js';
+import { createHash } from 'node:crypto';
+import { v4 as uuidv4, v5 as uuidv5 } from 'uuid';
 import { authMiddleware, AuthRequest } from '../core/http.js';
 import { deps } from '../seams/runtime.js';
 import { resolveProfile } from '../seams/appProfile.js';
-import { createRun, getRunForUser, listActiveRunsBySession, listEventsFrom } from '../services/runStore.js';
+import { type AgentRun, createRun, getRunForUser, listActiveRunsBySession, listEventsFrom } from '../services/runStore.js';
 import { enqueueRun, abortRun, enqueueSteer, expediteSteer, cancelSteer, waitForRunSettlement, isRunLive } from '../services/agentLoop.js';
 import { isInterruptReason } from '../contracts/turnResume.js';
 import { subscribe, type AgentEvent } from '../services/eventBus.js';
@@ -104,7 +108,7 @@ export function normalizeUiCommands(v: unknown): Array<Record<string, unknown>> 
 
 /** 每项设置上送 `{value, allowed}`。
  *  ⚠️ **合法值必须由渲染端给**,引擎不许自己维护一份枚举:主题包与插件字体是可上盘的,
- *  三个内置设计语言的真实 id 也是 `genesis-glass|lovable|zhi`(不是 genesis|soft)。
+ *  三个内置设计语言的真实 id 也是 `lovable|genesis-2|soft`(Genesis 的 id 是 lovable,不是 genesis)。
  *  引擎侧硬编码提示 = 保证会漂,而漂了的表现是模型照着提示发一个必被拒的值(Codex 评审 P2-11)。 */
 export function normalizeUiSettings(v: unknown): Record<string, { value: string; allowed?: string[] }> | undefined {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
@@ -198,6 +202,57 @@ export function normalizeUiValues(v: unknown): Record<string, string> | undefine
   return Object.keys(out).length ? out : undefined;
 }
 
+// The run primary key is also the atomic acceptance boundary across workers.
+const validRequestId = (id: unknown): id is string => typeof id === 'string' && /^[a-z0-9-]{16,64}$/i.test(id);
+// Windows choose different request IDs. A failed run admits just one successor,
+// in a namespace disjoint from the string IDs of ordinary sends.
+const requestRunId = (user: string, session: string, id: string, retryOf?: string) =>
+  uuidv5(JSON.stringify([user, currentCloudAccount(), session, retryOf ? ['retry', retryOf] : id]), '8ef7f32a-b0ab-4ca0-89df-67d4efab09a5');
+
+// Serialize matching submissions before touching the worker completion outbox.
+// The database primary key still arbitrates races between processes.
+const creating = new Map<string, Promise<void>>();
+async function acceptRequest(run: Parameters<typeof createRun>[0]) {
+  const pending = creating.get(run.id);
+  if (pending) await pending;
+  const existing = await getRunForUser(run.id, run.userId);
+  if (existing) return existing;
+  const concurrent = creating.get(run.id);
+  if (concurrent) {
+    await concurrent;
+    const accepted = await getRunForUser(run.id, run.userId);
+    if (!accepted) throw new Error('Could not confirm run acceptance');
+    return accepted;
+  }
+  const insert = createRun(run);
+  creating.set(run.id, insert);
+  try {
+    await insert;
+    return null;
+  } catch (error) {
+    const accepted = await getRunForUser(run.id, run.userId);
+    if (!accepted) throw error;
+    return accepted;
+  } finally { creating.delete(run.id); }
+}
+
+router.get('/agent/runs/receipt', authMiddleware, async (req: AuthRequest, res) => {
+  const user = req.user!.userId;
+  const { session_id: session, client_request_id: id, retry_of: retryOf } = req.query;
+  if (typeof session !== 'string' || !validRequestId(id) || (retryOf !== undefined && !validRequestId(retryOf))) {
+    return res.sendStatus(400);
+  }
+  res.set('Cache-Control', 'no-store');
+  try {
+    if (await deps().state.getSessionOwner(session) !== user) return res.sendStatus(404);
+    const run = await getRunForUser(requestRunId(user, session, id, retryOf), user);
+    if (!run || run.session_id !== session) return res.json({ accepted: false });
+    if (!retryOf) return res.json({ accepted: true });
+    const input = typeof run.input === 'string' ? JSON.parse(run.input) : run.input;
+    return res.json({ accepted: input?.retryOf === retryOf && input.clientRequestId === id });
+  } catch { return res.sendStatus(503); }
+});
+
 // 起一个 run
 router.post('/agent/runs', authMiddleware, async (req: AuthRequest, res) => {
   try {
@@ -223,6 +278,7 @@ router.post('/agent/runs', authMiddleware, async (req: AuthRequest, res) => {
     const secretEnv = normalizeSecretEnv(secret_env);
     if (!secretEnv) return res.status(400).json({ detail: 'secret_env must map UPPER_CASE names to strings' });
     const uiCommandsNorm = normalizeUiCommands(ui_commands);
+    const timeZone = validZone(req.body?.time_zone);
     const uiSettingsNorm = normalizeUiSettings(ui_settings);
     const clientCapsNorm = normalizeClientCapabilities(client_capabilities);
     // 接缝①(G1):app_id 经请求流入(缺省=本进程装配的 profile);未知 app_id 拒绝。
@@ -273,7 +329,7 @@ router.post('/agent/runs', authMiddleware, async (req: AuthRequest, res) => {
     // ephemeral_hint 只进本 run 的模型上下文(实时模型对这句话的理解)。两项都不收远程来源的。
     const voiceRow = !remote && typeof user_message_id === 'string' && /^[0-9a-f-]{36}$/i.test(user_message_id) ? user_message_id : null;
     const voiceHint = !remote && typeof ephemeral_hint === 'string' ? ephemeral_hint.trim().slice(0, 2000) : '';
-    const userMessageId = voiceRow || uuidv4();
+    let userMessageId = voiceRow || uuidv4();
 
     // 卡片上用户改过、模型还没看到的状态(勾选 / 输入 / 按钮改过的值,#1086 03a):只有画原生卡的客户端才有。
     // 只进本 run 的上下文(agentLoop 附在本轮 user 尾部),不落 chat_messages;远程来源照收 —— 是用户自己卡上的数据,不带权限。
@@ -281,9 +337,50 @@ router.post('/agent/runs', authMiddleware, async (req: AuthRequest, res) => {
     const uiState = clientCapsNorm?.includes('intelligent-ui.v1') && Array.isArray(ui_state) && ui_state.length ? normalizeUIStateSnapshots(ui_state) : [];
     const uiStateSeen = uiStateContext(uiState).seen;
 
-    const runId = uuidv4();
+    const requestId = req.body.client_request_id;
+    if (requestId !== undefined && (!validRequestId(requestId) || secret_env != null)) {
+      return res.status(400).json({ detail: 'Invalid client request' });
+    }
+    const retryOf = req.body.retry_of;
+    if (retryOf !== undefined && (!validRequestId(retryOf) || !requestId || voiceRow)) return res.sendStatus(400);
+    const runId = requestId ? requestRunId(userId, session_id, requestId, retryOf) : uuidv4();
+    const fingerprint = requestId ? createHash('sha256').update(JSON.stringify([req.body, remote])).digest('hex') : undefined;
+    const receipt = (existing: AgentRun) => {
+      const stored = typeof existing.input === 'string' ? JSON.parse(existing.input) : existing.input;
+      if (existing.session_id !== session_id || stored?.requestFingerprint !== fingerprint) {
+        return res.status(409).json({ detail: 'Client request already used for a different payload' });
+      }
+      return res.json({ runId, assistantMessageId: existing.assistant_message_id, userMessageId: stored.userMessageId, ...(uiStateSeen.length ? { uiStateSeen } : {}) });
+    };
+    if (retryOf) {
+      // The accepted run may already have appended an answer or replaced the tail.
+      // Only the first submission needs to prove that the original is still retryable.
+      const accepted = await getRunForUser(runId, userId);
+      if (accepted) return receipt(accepted);
+      const previous = await getRunForUser(retryOf, userId);
+      const prior = typeof previous?.input === 'string' ? JSON.parse(previous.input) : previous?.input;
+      if (!previous || previous.session_id !== session_id || previous?.status !== 'failed' || !prior?.userMessageId ||
+          prior.origin !== 'client' || prior.message !== message || accountChanged(prior) ||
+          !isDeepStrictEqual(prior.remote, remote) || !isDeepStrictEqual(prior.attachments, attachments || [])) {
+        return res.status(409).json({ detail: 'Original request changed' });
+      }
+      const state = deps().state;
+      const count = await state.countSessionMessages(session_id);
+      const tail = count ? await state.listSessionMessagesWindow(session_id, 2, count - 1) : [];
+      if (tail.length !== 1 || tail[0].role !== 'user' || tail[0].id !== prior.userMessageId ||
+          tail[0].content !== prior.message || (await state.listSteps(retryOf)).some(step => step.toolCalls?.length || step.toolResults?.length)) {
+        // Another request may have finished between the receipt read and the tail read.
+        const concurrent = await getRunForUser(runId, userId);
+        if (concurrent) return receipt(concurrent);
+        return res.status(409).json({ detail: 'Review previous progress before sending' });
+      }
+      userMessageId = prior.userMessageId;
+      for (const key of ['requestedSkillIds', 'priorityAgent', 'mentionedAgentSlugs', 'mentionedProjects']) {
+        if (prior.agentConfig?.[key] !== undefined) agentConfig[key] = prior.agentConfig[key];
+      }
+    }
     const assistantMessageId = uuidv4();
-    await createRun({
+    const run = {
       id: runId,
       sessionId: session_id,
       userId,
@@ -292,6 +389,8 @@ router.post('/agent/runs', authMiddleware, async (req: AuthRequest, res) => {
       assistantMessageId,
       input: {
         message, userMessageId, attachments: attachments || [], agentConfig,
+        ...(fingerprint ? { requestFingerprint: fingerprint } : {}),
+        ...(retryOf ? { retryOf, clientRequestId: requestId } : {}),
         ...(clientTag ? { client: clientTag } : {}),
         ...(localDesktopBrowser ? { localDesktopBrowser: true } : {}),
         // 远程污点:只由这里(与派生 run 的显式抄写)落进 input,loop / 审批闸据此钳制;请求体里的同名字段不作数。
@@ -301,6 +400,7 @@ router.post('/agent/runs', authMiddleware, async (req: AuthRequest, res) => {
         origin: 'client',
         // 界面面能力握手:字段在场(哪怕空数组)= 渲染端够新,会处理 ui_cmd 事件。缺席 → 工具不注册。
         ...(uiCommandsNorm ? { uiCommands: uiCommandsNorm } : {}),
+        ...(timeZone && { timeZone }),
         ...(uiSettingsNorm ? { uiSettings: uiSettingsNorm } : {}),
         // 同一类握手:在场 = 渲染端有输入框上方的审批托盘(能攒多张、run 往后跑了也兑现得了)。缺席照旧串行阻塞。
         ...(approval_tray === true ? { approvalTray: true } : {}),
@@ -312,7 +412,9 @@ router.post('/agent/runs', authMiddleware, async (req: AuthRequest, res) => {
         ...(clientCapsNorm?.includes('intelligent-ui.v1') ? { uiCards: normalizeUIAppCards(ui_cards) } : {}),
         ...(uiState.length ? { uiState } : {}),
       },
-    });
+    };
+    const existing = requestId ? await acceptRequest(run) : await createRun(run);
+    if (existing) return receipt(existing);
 
     if (!remote) setRunSecretEnv(runId, secretEnv);
     enqueueRun(session_id, runId); // 同会话已有在飞 run 则排队，否则立刻起；均不 await
@@ -422,7 +524,7 @@ router.get('/agent/runs/:id/events', authMiddleware, async (req: AuthRequest, re
     if (['done', 'failed', 'aborted', 'interrupted'].includes(st) && !settlingLive) {
       const result = typeof fresh?.result === 'string' ? safeParse(fresh.result) : fresh?.result;
       if (st === 'done') {
-        writeEvent({ seq: lastSent + 1, type: 'done', payload: { content: result?.content ?? '' } });
+        writeEvent({ seq: lastSent + 1, type: 'done', payload: { content: result?.content ?? '', ...(result?.delivery?.v === 1 && { delivery: result.delivery }) } });
       } else if (st === 'interrupted') {
         // 与 run 收尾时发的那条同形(agentLoop catch):error 'interrupted' + aborted + interrupted 原因(从 error 'interrupted:<原因>' 取)
         const why = String(fresh?.error || '').replace(/^interrupted:/, '');

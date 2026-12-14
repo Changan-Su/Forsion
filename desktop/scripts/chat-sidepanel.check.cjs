@@ -15,7 +15,9 @@
  *  16-17 长代码行只在自己框里横滚,不顶宽聊天流(正文恒受 view 宽度约束)
  *  18-21 输入卡脱流悬浮在正文之上:正文铺满整列、按卡实高留白、卡两侧空当放行、
  *        渐隐只在卡下方那条缝(挂卡上沿被用户打回过)、「回到底」按钮抬过卡
- *  23-25 那批卡一律不描边;glass 输入卡主区走薄档,菜单走可调 float 磨砂(侧栏/portal 也有染色兜底)
+ *  23   那批卡一律不描边
+ *  25b-25d 浮层表面材质:材质主题(Genesis 2.0)下读 --surface-* 的浮层都是磨砂、非 mac 外壳回实色;缺省语言全部实底
+ *       (24 / 25 量的是已退役的 Glass 主题独有的输入卡薄档与菜单 ::before 分档,12-11 随它删掉)
  *  26   窄栏(≤520px 容器)滚到底,末条仍完整停在悬浮输入卡上方 —— 那档的 padding 简写
  *       曾把 calc 抹掉,末条被卡压住 178px
  *  27   16 的推广:用户原话是「不管宽度多少,一行内容过长就超出」——长单词/URL/行内 code/宽表/
@@ -703,11 +705,11 @@ async function main() {
   const restored = await win.evaluate(groupRect)
   check('13 折叠再展开后宽度仍是拖出来的那个', dragged > 0 && folded < 40 && Math.abs(restored - dragged) <= 6, `拖后 ${dragged}px → 折起 ${folded}px → 折返 ${restored}px(旧行为会打回黄金分割 ≈${before}px)`)
 
-  // ── 23-24 卡片不描边 / glass 输入卡真的是磨砂 ─────────────────────────────────
+  // ── 23 卡片不描边 / 25b-25d 浮层表面材质 ─────────────────────────────────────
   // 颜色可能被 Chrome 报成 `color(srgb r g b / a)`(color-mix 的结果),不只有 rgba() 那一种写法。
   // 样式表里所有读 --surface-menu / --surface-float 的规则,按类名链各插一颗探针、量计算后的底色与模糊。
   // 新浮层只要读了 token 就自动被量到 —— 不再只靠手写表(11-08 检修:10 月后新加的十几个浮层没进手写表,
-  // 在 Glass 下是实色,检查照样绿)。带属性 / 伪类 / 子代组合子的选择器交给手写表;
+  // 在当时的 Glass 主题下是实色,检查照样绿)。带属性 / 伪类 / 子代组合子的选择器交给手写表;
   // 懒加载还没进场的样式表(Amadeus 一部分)由 surfaceTokens.test.ts 静态兜住。
   // 自动探针只量「还读 token」的规则 —— 某个浮层退回实色就悄悄掉出探针表。常驻样式表里这几个必须一直在(Codex 评审 11-08)。
   const SURFACE_REQUIRED = ['.modal', '.memv-modal-box', '.ctx-menu', '.ui-popover', '.composer-menu', '.cm-sub', '.account-pop', '.ntf', '.ui-zoom-hud', '.cmd-panel', '.lcl-tip', '.lcl-hovercard', '.lcl-ftoc-panel']
@@ -790,73 +792,21 @@ async function main() {
       + ';缺:' + (SURFACE_REQUIRED.filter((k) => !(k in solidGenesis.auto)).join(' ') || '无'),
   )
 
-  // glass 主题只能这样验:启用它的样式表 + 打 data-theme(与 loader 做的事一致),等一帧再量。
-  // Glass 输入卡与菜单分档:输入卡主区 50% 看景深,菜单用可调 float 保证侧栏/portal 可读。
-  await win.evaluate(`(() => {
-    const n = document.getElementById('forsion-theme-css-genesis-glass')
-    if (n) n.disabled = false
-    document.documentElement.dataset.theme = 'genesis-glass'
+  // 材质主题只能这样验:启用它的样式表 + 打 data-theme(与 loader 做的事一致),等一帧再量。
+  // 量的是 Genesis 2.0(12-11 接替退役的 Glass 主题):毛玻璃开着时它只给 --surface-menu / --surface-float / --surface-blur。
+  // 原 24(输入卡主区薄档 / 侧栏加厚)与 25(菜单 ::before 代理、侧栏兜底档)量的是 Glass 独有的规则,genesis-2 没有,随 Glass 删掉。
+  const themed = await win.evaluate(`(() => {
+    const n = document.getElementById('forsion-theme-css-genesis-2')
+    if (!n) return false
+    n.disabled = false
+    document.documentElement.dataset.theme = 'genesis-2'
+    document.documentElement.dataset.glass = 'on' // genesis-2 的浮层磨砂挂在 :not([data-glass='off']) 上
+    return true
   })()`)
   await win.waitForTimeout(1200)
-  const glass = await win.evaluate(`(() => {
+  const glass = !themed ? null : await win.evaluate(`(() => {
     ${ALPHA}
     ${SURFACE_PROBES}
-    const card = document.querySelector('.t2c-card')
-    if (!card) return null
-    const shell = getComputedStyle(card)
-    const cs = getComputedStyle(card, '::before')
-    // 主区 vs 侧栏各插一颗输入卡探针:侧栏那边 CSS 模糊糊不出东西(backdrop 里没有 app 画的
-    // 不透明像素),只能靠染色浓度盖住底下的字 → 两边**本来就该是不同浓度**,这里逐边量。
-    const tier = {}
-    for (const g of document.querySelectorAll('.dv-groupview')) {
-      const side = !!g.querySelector('.wb-tab--icon')
-      const host = g.querySelector('.dv-react-part') || g
-      const p = document.createElement('div')
-      p.className = 't2c-card'
-      host.appendChild(p)
-      tier[side ? 'side' : 'main'] = alphaOf(getComputedStyle(p, '::before').backgroundColor)
-      p.remove()
-    }
-    // 菜单 / 二级浮面只有交互时才渲染 → 插同类名探针,量的是材质表收没收它们
-    const menus = {}
-    for (const [name, cls, pseudo, tierName, attr] of [
-      ['composer-menu', 'composer-menu', '', 'menu'],
-      ['composer-menu--model', 'composer-menu composer-menu--model', '::before', 'menu'],
-      ['composer-menu--mode', 'composer-menu composer-menu--mode', '::before', 'menu'],
-      ['composer-menu--add', 'composer-menu composer-menu--add', '::before', 'menu'],
-      ['cm-sub', 'cm-sub', '', 'menu'],
-      ['approval-hover-desc', 'approval-hover-desc', '', 'menu'],
-      ['ctx-menu', 'ctx-menu', '', 'menu'],
-      ['rb-menu', 'rb-menu', '', 'fallback'],
-      ['account-pop', 'account-pop', '', 'menu'],
-      ['ntf', 'ntf', '', 'float'],
-      ['wsfile-panel', 'wsfile-panel', '', 'float'],
-      ['unitsw-menu', 'unitsw-menu', '', 'fallback'],
-      ['selbar', 'ui-popover selbar', '', 'menu'],
-      ['selbar-dense', 'ui-popover selbar', '', 'fallback', 'data-dense'],
-      ['lcl-tip', 'lcl-tip', '', 'fallback'],
-      ['amx-db-pop', 'amx-db-pop', '', 'menu'],
-      ['amx-cal-agenda', 'amx-cal-agenda', '', 'menu'],
-      ['amx-cal-cardwrap', 'amx-cal-cardwrap', '', 'menu'],
-      ['amx-qf', 'amx-qf', '', 'float'],
-      ['amx-qf-card', 'amx-qf-card', '', 'float'],
-      ['amx-trash-pop', 'amx-trash-pop', '', 'float'],
-      ['amx-hoverprev', 'amx-hoverprev', '', 'float'],
-      ['amx-toast', 'amx-toast', '', 'float'],
-      ['modal', 'modal', '', 'float'],
-      ['amxc-panel', 'amxc-panel', '', 'float'],
-      ['amxc-card', 'amxc-card', '', 'float'],
-      ['csx-pub-card', 'csx-pub-card', '', 'float'],
-      ['dash-add-menu', 'dash-add-menu', '', 'menu'],
-    ]) {
-      const p = document.createElement('div')
-      p.className = cls
-      if (attr) p.setAttribute(attr, '') // 划线条开在侧栏对话上时由调用方打 data-dense(body 下的浮层认不出自己在哪)
-      document.body.appendChild(p)
-      const s = getComputedStyle(p, pseudo || null)
-      menus[name] = { b: (s.backdropFilter || s.webkitBackdropFilter) !== 'none', a: alphaOf(s.backgroundColor), tier: tierName }
-      p.remove()
-    }
     const auto = surfaceProbes()
     // 25c:非 mac(Windows / Linux / 浏览器)没有原生玻璃,外壳 / 侧栏要回实色,菜单的 CSS 磨砂照旧。
     const root = document.documentElement
@@ -876,55 +826,19 @@ async function main() {
     }
     probeMenu.remove()
     if (platform) root.dataset.platform = platform
-    const sideGroup = [...document.querySelectorAll('.dv-groupview')].find((g) => g.querySelector('.wb-tab--icon'))
-    if (sideGroup) {
-      const p = document.createElement('div')
-      p.className = 'composer-menu composer-menu--model'
-      sideGroup.appendChild(p)
-      const s = getComputedStyle(p, '::before')
-      menus['side-model-menu'] = { b: (s.backdropFilter || s.webkitBackdropFilter) !== 'none', a: alphaOf(s.backgroundColor), tier: 'fallback' }
-      p.remove()
-    }
-    return {
-      blur: cs.backdropFilter || cs.webkitBackdropFilter,
-      bgAlpha: alphaOf(cs.backgroundColor),
-      borderAlpha: alphaOf(shell.borderTopColor),
-      tier,
-      menus,
-      auto,
-      nonMac,
-    }
+    return { auto, nonMac }
   })()`)
-  // 侧栏那边**不能**也是薄档:08-14 实测,侧栏的 backdrop 里没有 app 画的不透明像素
-  // (pane 半透 → shell 全透 → 窗口原生 vibrancy),blur 出来是空的,50% 会让正文直接透过输入卡。
-  check(
-    '24 glass 主题:输入卡主区薄档磨砂 / 侧栏加厚(侧栏糊不出东西,只能靠浓度)',
-    !!glass && glass.blur && glass.blur !== 'none' && glass.borderAlpha === 0
-      && glass.tier.main >= 0.45 && glass.tier.main <= 0.6
-      && glass.tier.side >= 0.8,
-    JSON.stringify({ blur: glass && glass.blur, tier: glass && glass.tier, borderAlpha: glass && glass.borderAlpha })
-      + '(主区 ≈0.5 才糊得出来;侧栏须 ≥0.8,否则正文透过输入卡)',
-  )
-  // 三档共享同一磨砂配方,只按物理位置/内容密度调染色:菜单应接近 Chatbox,大型浮层稍厚,
-  // 侧栏 / ribbon 没有可靠页面像素可糊才回 84% 兜底。任何一档都不许退回实色或透明薄片。
-  const ranges = { menu: [0.55, 0.63], float: [0.68, 0.77], fallback: [0.8, 0.89] }
-  check(
-    '25 glass 主题:菜单与 Chatbox 同质,大型浮层/侧栏只按层级加厚',
-    !!glass && Object.values(glass.menus).every((m) => {
-      const [lo, hi] = ranges[m.tier]
-      return m.b && m.a >= lo && m.a <= hi
-    }),
-    glass ? Object.entries(glass.menus).map(([k, v]) => `${k}:${v.tier}/${v.b ? '糊' : '实色'}/${v.a}`).join(' ') : 'no probe',
-  )
+  // genesis-2 的浮层浓度:菜单 86%、弹窗 90%(「浮层浓度」滑块缺省值),都落在 0.5–0.92 之间。
   const autoBad = glass ? Object.entries(glass.auto).filter(([, v]) => !(v.b && v.a >= 0.5 && v.a <= 0.92)) : []
   check(
-    '25b glass 主题:所有读 --surface-* 的浮层都有磨砂、既非实色也非透明薄片(按样式表自动插探针)',
+    '25b 材质主题(genesis-2):所有读 --surface-* 的浮层都有磨砂、既非实色也非透明薄片(按样式表自动插探针)',
     !!glass && Object.keys(glass.auto).length >= 30 && autoBad.length === 0 && SURFACE_REQUIRED.every((k) => k in glass.auto),
-    glass ? `${Object.keys(glass.auto).length} 个探针;不合格:` + (autoBad.map(([k, v]) => `${k}:${v.tier}/${v.b ? '糊' : '实色'}/${v.a}`).join(' ') || '无')
+    !themed ? '没有 forsion-theme-css-genesis-2 这条样式表' : glass ? `${Object.keys(glass.auto).length} 个探针;不合格:` + (autoBad.map(([k, v]) => `${k}:${v.tier}/${v.b ? '糊' : '实色'}/${v.a}`).join(' ') || '无')
       + ';缺:' + (SURFACE_REQUIRED.filter((k) => !(k in glass.auto)).join(' ') || '无') : 'no probe',
   )
+  // 非 mac 时 genesis-2 的侧栏玻璃规则整块不命中:组底回引擎的实色 --sidebar-bg;浮层磨砂不看平台。
   check(
-    '25c glass 主题 · 非 mac:外壳 / 侧栏回实色,菜单仍是磨砂',
+    '25c 材质主题(genesis-2)· 非 mac:外壳 / 侧栏回实色,菜单仍是磨砂',
     !!glass && glass.nonMac.pane === 1 && glass.nonMac.chrome === 1 && glass.nonMac.menu.b && glass.nonMac.menu.a < 0.9,
     JSON.stringify(glass && glass.nonMac),
   )

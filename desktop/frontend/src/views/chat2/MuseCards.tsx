@@ -21,6 +21,7 @@ import { ReasonPrompt, canShareOriginal, sendOriginal, type ShareConsent } from 
 import { MarketPluginCards } from '../../components/MarketPluginCards'
 import { useAutomation } from '../../stores/automationStore'
 import { canObserve, condText, onlyText } from '../automation/lib'
+import { openAutomationRule } from '../tanguPageNav'
 
 registerMessages({
   'museCard.inDeck': { zh: '{title} · 在对话最下面', en: '{title} · at the end of the chat' },
@@ -254,7 +255,7 @@ export function MuseDeckCard({ card, sessionId }: { card: MuseCardInfo; sessionI
         {asking ? reasons : <div className="t2-taskcard-actions">
           <button type="button" className="primary" disabled={busy} onClick={() => void decide(card, 'accept')}>{t('museCard.ruleOk')}</button>
           {!!r.cond && canObserve(r.cond.type) && <button type="button" disabled={busy} onClick={() => void decide(card, 'observe')}>{t('museCard.ruleObserve')}</button>}
-          <button type="button" disabled={busy} onClick={() => { void decide(card, 'edit').then((id) => { if (typeof id === 'string') { setActiveSpace('automation'); void useAutomation.getState().openRule(id) } }) }}>{t('museCard.ruleEdit')}</button>
+          <button type="button" disabled={busy} onClick={() => { void decide(card, 'edit').then((id) => { if (typeof id === 'string') openAutomationRule(id) }) }}>{t('museCard.ruleEdit')}</button>
           <button type="button" disabled={busy} onClick={() => setAsking(true)}>{t('museCard.ruleNo')}</button>
         </div>}
       </div></div>
@@ -270,7 +271,7 @@ export function MuseDeckCard({ card, sessionId }: { card: MuseCardInfo; sessionI
           <button type="button" className="primary" disabled={busy} onClick={() => void decide(card, 'enable')}>{t('museCard.observedEnable')}</button>
           <button type="button" disabled={busy} onClick={() => void decide(card, 'extend')}>{t('museCard.observedExtend')}</button>
           <button type="button" disabled={busy} onClick={() => void decide(card, 'pause')}>{t('museCard.observedPause')}</button>
-          <button type="button" disabled={busy} onClick={() => { setActiveSpace('automation'); void useAutomation.getState().openRule(triggerId) }}>{t('museCard.observedView')}</button>
+          <button type="button" disabled={busy} onClick={() => openAutomationRule(triggerId)}>{t('museCard.observedView')}</button>
         </div>
       </div></div>
     )

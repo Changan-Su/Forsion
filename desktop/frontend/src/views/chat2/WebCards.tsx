@@ -21,6 +21,7 @@ import { useProcessPolling, useSessionProcesses } from './processStore'
 import '../../components/PluginToolCard.css'
 
 registerMessages({
+  'delivery.webPreview': { zh: '网页预览', en: 'HTML preview' },
   'webcard.local.title': { zh: '网页', en: 'Web page' },
   'webcard.service.title': { zh: '本地服务', en: 'Local server' },
   'webcard.local.pill': { zh: '本地', en: 'Local' },
@@ -214,7 +215,7 @@ export function LocalWebCard({ sessionId, path, onAsk, fallback = null }: { sess
     thumbnail: !gone && url ? { url, version: String(file.mtime) } : null,
     actions, trailing, menu, onTitle: setTitle,
   }
-  return <CardShell kind="local" title={t('webcard.local.title')} onDesk={gone || !url ? undefined : preview}><WebCard {...props} /></CardShell>
+  return <CardShell kind="local" title={t(props.thumbnail ? 'delivery.webPreview' : 'webcard.local.title')} onDesk={gone || !url ? undefined : preview}><WebCard {...props} /></CardShell>
 }
 
 const knownUrl = new Map<string, string>() // ponytail: 进程结束后引擎不再给 url,记在内存里;重开应用后已结束的服务卡不再出

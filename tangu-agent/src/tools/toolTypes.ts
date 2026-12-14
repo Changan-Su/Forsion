@@ -10,6 +10,7 @@ import type { Preset } from '../core/presetTable.js';
 import type { WebSource } from '../contracts/clientTypes.js';
 
 export interface ToolContext {
+  timeZone?: string;
   /** Internal read-only PTC bridge; policy checks remain in the agent loop. */
   supportsReadOnlyCode?: boolean;
   canReadToolOutput?: boolean;
@@ -250,8 +251,17 @@ export interface ToolContext {
   requestClientAction?: (req: ClientActionRequest, opts?: ClientActionOptions) => Promise<ClientActionResult>;
   /** 只在执行 web_search / web_fetch 时由 executeTool 挂上(每次调用一份,并行搜索互不串):工具把结构化来源交给它,
    *  落进 ToolResult.metadata.sources → tool_result 事件与 chat_messages.tool_results,**不进模型那份文字**。 */
+  /** Optional outcome self-report scoped to the registered Computer Use act_ui call. */
+  reportComputerUseOutcome?: (receipt: import('./computerUseOutcome.js').ComputerUseOutcomeReceipt) => void;
   noteWebSources?: (sources: WebSource[]) => void;
-  noteToolFailure?: (failure: { reason: 'credential_read_denied'; path: string } | { reason: 'shell_exit_failed' }) => void;
+  /** Set only on a direct host read. The current run may construct an exact column diff from this snapshot. */
+  onNoteRead?: (abs: string, text: string) => void;
+  /** Only the native column writer supplies the exact committed text to the checkpoint. */
+  onNoteCommit?: (abs: string, text: string) => void;
+  /** Report only a completed, exclusively created revision, with the bytes supplied by the writer. */
+  onRevisionCommit?: (abs: string, text: string) => Promise<void>;
+  shellProbeTimeoutMs?: number;
+  noteToolFailure?: (failure: { reason: 'credential_read_denied'; path: string } | { reason: 'shell_exit_failed'; timedOut?: boolean }) => void;
   /**
    * 当前 run 的在存工作消息数组冻结快照(self_brainstorm 用):返回主 loop workingMessages 的浅拷贝。
    * 分身补全的共享前缀**必须**取自这里而非 DB 重建——脚手架消息不落库、运行内折叠、pin 锚定都会让
@@ -265,6 +275,8 @@ export interface ToolContext {
   getImageInputs?: () => ReadonlyArray<{ url: string }>;
   /** Timestamp (ms) of the earlier user message getImageInputs fell back to; undefined = this run's own attachments. */
   getImageInputsSentAt?: () => number | undefined;
+  /** Image tool outputs in this run only, excluding attachments and persisted history. */
+  currentImageOutputs?: () => readonly DisplayFileItem[];
   /** This session's display files, newest first (current run + persisted); edit_image looks up its own outputs here. */
   listDisplayFiles?: () => Promise<DisplayFileItem[]>;
   /** 本 run 实际用的上下文窗口(token;Ultra 不封顶)。self_brainstorm 的超窗护栏与主 loop 同一分母;只有主 agentLoop 装配。 */
@@ -296,7 +308,7 @@ export interface DisplayFileItem {
   /** 内联数据 URL(data:<mime>;base64,...);用于无工作区路径的小文件。 */
   dataUrl?: string;
   /** 生图工具自己产出的图才打;edit_image 的 previous_outputs 只认带这个标记的(display_file 展示的本机文件不算)。 */
-  source?: 'generate_image' | 'edit_image';
+  source?: 'generate_image' | 'edit_image' | 'recover_image';
   /** path 型产出落盘时的 sha256:previous_outputs 读回来要对得上,防模型事后把文件换成别的图 / 软链。 */
   sha256?: string;
 }
@@ -308,6 +320,8 @@ export interface ToolResult {
   isError: boolean;
   artifactPath?: string;
   metadata?: Record<string, any>;
+  /** Execution-time origin for act_ui, including results without a receipt. */
+  resolvedToolOrigin?: import('./registry.js').ToolOrigin;
 }
 
 export interface ToolCapabilities {
@@ -345,6 +359,10 @@ export interface ToolCapabilities {
    *  其余工具(含第三方插件)一律忽略,卡上照旧是整份参数。返回值过同一道 previewText;抛错或不是字符串 → 退回整份参数。
    *  内置工具有自己的预览分支,这里覆盖不了它们。 */
   approvalPreview?: (args: any) => string;
+  /** 审批前自检(同步,收到本次调用解析后的参数)。**只对官方插件的工具生效**(与 approvalPreview 同一判定):
+   *  返回非空字符串 = 参数不对,不弹审批卡,这句作为错误结果回给模型(没以 `Error:` 开头宿主补上);
+   *  返回 null / undefined / 空串 = 通过;抛错或返回非字符串 = 当作通过(照常弹卡)。只在要弹卡的调用上跑。 */
+  preflight?: (args: any) => string | null | undefined;
 }
 
 export interface ToolImpl {

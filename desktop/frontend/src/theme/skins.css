@@ -520,3 +520,85 @@
   --tool-text: #a19d96;
   --glow: radial-gradient(110% 75% at 82% -12%, rgba(214, 188, 150, 0.1), transparent 56%);
 }
+
+/* ── Genesis 2.0(id genesis2;12-11 用户定:方案 E 先以新设计语言「Genesis 2.0」试用,经典不动)──────────
+ * 颜色仍只在这里(三轴不相交):设计语言 themes/genesis-2 只写结构,用 manifest 的 palette 字段在用户选它时把两轴切过来。
+ * 暗色:参考 Claude 桌面端 —— 主区 #1a1a1a 最深、侧栏 #202020 亮一档、卡片 #2b2b2b 再亮一档,和经典「侧栏最深」相反,是用户点名要试的;
+ *   纯中性灰(彩度 0);描边 = 白 8% 细线;正文三档是白 92% / 60% / 54% 叠在主区上的实色
+ *   (--text 有地方当实心填充,如 mini/voiceCall.css 静音键,不能半透)。
+ * 亮色:照抄经典(cream)。 */
+:root[data-skin='genesis2'] {
+  --signal-skin: #2c5f9e;
+  --accent: #1c1c1c;
+  --accent-ink: #1c1c1c;
+  --accent-hover: #000000;
+  --accent-light: rgba(28, 28, 28, 0.05);
+  --accent-rgb: 28, 28, 28;
+  --on-accent: #fbfbfa;
+  --user-bg: rgba(28, 28, 28, 0.04);
+  --action-fill: #383837;
+  --action-fill-hover: #1c1c1c;
+}
+:root[data-bg='genesis2'] {
+  --bg: #f8f7f6;
+  --bg-card: #fdfdfc;
+  --bg-glass: rgba(248, 247, 246, 0.9);
+  --sidebar-bg: #f2f1ef;
+  --text: #1c1c1c;
+  --text-light: rgba(28, 28, 28, 0.82);
+  --text-muted: #5f5f5d;
+  --text-faint: #726c67;
+  --text-ghost: rgba(28, 28, 28, 0.28);
+  --border: #eae9e7;
+  --shadow: rgba(0, 0, 0, 0.05);
+  --green: #4f6f52;
+  --danger: #a3503f;
+  --danger-light: rgba(163, 80, 63, 0.08);
+  --overlay-subtle: rgba(28, 28, 28, 0.03);
+  --overlay-light: rgba(28, 28, 28, 0.04);
+  --overlay-medium: rgba(28, 28, 28, 0.07);
+  --overlay-strong: rgba(28, 28, 28, 0.14);
+  --tool-bg: rgba(28, 28, 28, 0.03);
+  --tool-text: #5f5f5d;
+  --glow: radial-gradient(110% 75% at 82% -12%, rgba(191, 188, 182, 0.14), transparent 56%);
+}
+:root.dark[data-skin='genesis2'] {
+  --signal-skin: #8fb4e3;
+  --accent: #f1f1f1;
+  --accent-ink: #f1f1f1;
+  --accent-hover: #ffffff;
+  --accent-light: rgba(255, 255, 255, 0.14);
+  --accent-rgb: 241, 241, 241;
+  --on-accent: #1a1a1a;
+  --user-bg: rgba(255, 255, 255, 0.1);
+  /* 同经典 / 墨色:单色暗色的实心主按钮压到比正文暗一档,悬停提亮。 */
+  --action-fill: #dcdcdc;
+  --action-fill-hover: #eaeaea;
+}
+:root.dark[data-bg='genesis2'] {
+  /* 12-11 用户定:纯中性灰(彩度 0,同 Claude)。第一版取 #1a1a19 / #edede8 这类「蓝少 1」的值,色相落在约 107°(黄绿),
+   * 侧栏 / 卡片又是约 68° 的暖,近黑处读出来发绿、不干净。这里所有灰都必须 R=G=B,叠加层用纯白。 */
+  --bg: #1a1a1a;
+  --bg-card: #2b2b2b;
+  --bg-glass: rgba(32, 32, 32, 0.9);
+  --sidebar-bg: #202020;
+  /* 侧栏比主区亮,但只亮一小档:浮在侧栏上的卡取纸面色会比侧栏还暗、像个坑,照样取卡片色。 */
+  --sidebar-card-bg: var(--bg-card);
+  --text: #ededed;
+  --text-light: rgba(255, 255, 255, 0.8);
+  --text-muted: #a3a3a3;
+  --text-faint: #969696;
+  --text-ghost: rgba(255, 255, 255, 0.3);
+  --border: rgba(255, 255, 255, 0.08);
+  --shadow: rgba(0, 0, 0, 0.4);
+  --green: #8fb295;
+  --danger: #d99080;
+  --danger-light: rgba(217, 144, 128, 0.12);
+  --overlay-subtle: rgba(255, 255, 255, 0.03);
+  --overlay-light: rgba(255, 255, 255, 0.05);
+  --overlay-medium: rgba(255, 255, 255, 0.08);
+  --overlay-strong: rgba(255, 255, 255, 0.15);
+  --tool-bg: rgba(255, 255, 255, 0.04);
+  --tool-text: #a3a3a3;
+  --glow: radial-gradient(110% 75% at 82% -12%, rgba(200, 200, 200, 0.08), transparent 56%);
+}

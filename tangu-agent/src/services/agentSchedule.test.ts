@@ -1,12 +1,12 @@
 /**
  * 每-agent 日程:到期判定(锚点算术)纯函数矩阵 + 校验 + 盘面读写(TANGU_HOME 重定向)。
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  dueEntries, upcomingScheduleLines, parseLocalCalStart, validateEntryInput,
+  dueEntries, nextScheduleOccurrence, upcomingScheduleLines, parseLocalCalStart, validateEntryInput,
   loadSchedule, saveSchedule, ensureScheduleDb, upsertEntry, removeEntry, markEntryFired, entriesOf,
   scheduleFile, MAX_ENTRIES, type ScheduleEntry,
 } from './agentSchedule.js';
@@ -135,6 +135,40 @@ describe('盘面读写(TANGU_HOME 重定向)', () => {
     try { rmSync(home, { recursive: true, force: true }); } catch { /* ignore */ }
   });
 
+  it('reads back a single scheduled task on replay and respects explicit zones over the requester', async () => {
+    const agents = await import('../agents/agentRegistry.js');
+    const get = vi.spyOn(agents, 'getAgent').mockResolvedValue({ name: 'Alpha' } as any);
+    try {
+      const { manageScheduleProvider } = await import('../tools/builtin/manageSchedule.js');
+      const tool = manageScheduleProvider.tools()[0];
+      const ctx = { runId: 'origin', agentSlug: 'alpha', timeZone: 'Europe/London' } as any;
+      const args = { action: 'set', name: 'Report', prompt: 'Prepare report', auto: true, date: '2027-01-02T09:00@Asia/Tokyo' };
+      const answer = await tool.execute(args, ctx);
+      expect(answer).toContain('Execution and delivery are unverified');
+      expect(answer).toContain('Asia/Tokyo');
+      expect(answer).toContain('2027-01-02T00:00:00.000Z');
+      await tool.execute(args, ctx);
+      const saved = entriesOf((await loadSchedule('alpha'))!);
+      expect(saved).toHaveLength(1);
+      expect(saved[0]).toMatchObject({ auto: true, originRunId: 'origin', timeZone: 'Asia/Tokyo' });
+      expect(await tool.execute({ ...args, date: '2026-10-25T01:30' }, ctx)).toContain('occurs twice');
+      expect(entriesOf((await loadSchedule('alpha'))!)).toEqual(saved);
+    } finally { get.mockRestore(); }
+  });
+
+  it('does not mark a rescheduled entry from a stale occurrence', async () => {
+    const data = entry({ date: '2026-07-11T09:00', timeZone: 'Asia/Tokyo' });
+    const initial = await upsertEntry('alpha', data);
+    if (!initial.ok) throw new Error(initial.error);
+    const id = initial.entry.id;
+    await upsertEntry('alpha', { ...data, date: '2026-07-12T09:00' }, id);
+    const stale = await upsertEntry('alpha', data, id, undefined, initial.entry);
+    expect(stale.ok).toBe(false);
+    await markEntryFired('alpha', id, new Date('2026-07-12T11:00Z'), initial.entry);
+    const db = await loadSchedule('alpha');
+    expect(entriesOf(db!)[0]).toMatchObject({ timeZone: 'Asia/Tokyo', date: '2026-07-12T09:00', lastRun: '' });
+  });
+
   it('ensure 建 8 列骨架;upsert 新建/更新保留 lastRun 与未知 cells;remove;markEntryFired 只改一格', async () => {
     const db = await ensureScheduleDb('alpha', 'Alpha');
     expect(db.columns.map((c) => c.id)).toEqual(['name', 'date', 'repeat', 'auto', 'prompt', 'description', 'todo', 'lastRun']);
@@ -205,4 +239,40 @@ describe('盘面读写(TANGU_HOME 重定向)', () => {
     const r = await upsertEntry('gamma', (v as any).value);
     expect(r.ok).toBe(false);
   });
+});
+
+it('uses the request day across midnight and rejects ambiguous or missing anchors', () => {
+  const e = entry({ date: '2026-07-11T00:15', timeZone: 'Asia/Tokyo' });
+  expect(dueEntries([e], new Date('2026-07-10T15:14Z'))).toEqual([]);
+  expect(dueEntries([e], new Date('2026-07-10T15:15Z'))).toEqual([e]);
+  expect(upcomingScheduleLines([e], new Date('2026-07-10T05:00Z'))[0]).toContain('07-11 00:15 Asia/Tokyo');
+  for (const date of ['2026-03-29T01:30', '2026-10-25T01:30']) {
+    expect(validateEntryInput({ name: 'test', date, timeZone: 'Europe/London' }).ok).toBe(false);
+    expect(dueEntries([{ ...e, date, timeZone: 'Europe/London' }], new Date('2026-12-31'))).toEqual([]);
+  }
+});
+
+it('anchors the preview window to the entry day, including DST and opposite sides of midnight', () => {
+  const now = new Date('2026-07-10T15:05Z');
+  const day = (timeZone: string, date: string) => entry({ timeZone, date });
+  const entries = [
+    day('Asia/Tokyo', '2026-07-10T23:59'), day('Asia/Tokyo', '2026-07-11T23:59'),
+    day('America/Los_Angeles', '2026-07-10T00:01'), day('America/Los_Angeles', '2026-07-11T00:01'),
+  ];
+  expect(upcomingScheduleLines(entries, now, 1)).toEqual([
+    expect.stringContaining('07-10 00:01 America/Los_Angeles'), expect.stringContaining('07-11 23:59 Asia/Tokyo'),
+  ]);
+  const short = [day('Europe/London', '2026-03-30T00:15')];
+  expect(upcomingScheduleLines(short, new Date('2026-03-29T11:00Z'), 1)).toEqual([]);
+});
+
+it('previews only the latest missed slot and rolls daily intervals by 24 hours through DST', () => {
+  const e = entry({ timeZone: 'Europe/London', date: '2026-03-28T09:00', repeat: '1d' });
+  const now = new Date('2026-04-01T13:00Z');
+  expect(nextScheduleOccurrence(e, now)?.toISOString()).toBe('2026-04-01T09:00:00.000Z');
+  const fired = { ...e, lastRun: now.toISOString() };
+  expect(nextScheduleOccurrence(fired, now)?.toISOString()).toBe('2026-04-02T09:00:00.000Z');
+  expect(nextScheduleOccurrence({ ...fired, repeat: '' }, now)).toBeNull();
+  expect(nextScheduleOccurrence({ ...e, lastRun: 'corrupt' }, now)).toBeNull();
+  expect(nextScheduleOccurrence({ ...e, auto: false }, now)).toBeNull();
 });

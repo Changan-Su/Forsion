@@ -3,6 +3,7 @@ import { Palette } from 'lucide-react'
 import { label, useSpaceStore } from '@lcl/engine'
 import { registerMessages, useI18n } from '../i18n'
 import { forcedSchemeForLanguage, hasLanguage, listLanguages, listSkins } from '../theme/registry'
+import { spacePaletteForLanguageSwitch } from '../theme/languagePalette'
 import { useTheme } from '../stores/themeStore'
 import { setSpaceAppearance, useSpaceAppearance } from '../stores/spaceAppearanceStore'
 import type { SpaceAppearance } from '../../../shared/spaceAppearance'
@@ -44,7 +45,11 @@ export function SpaceAppearancePanel() {
     <SettingsRow label={t('spaceAppearance.space')} control={<select aria-label={t('spaceAppearance.space')} value={id} onChange={(e) => { select(e.target.value); setError(false) }}>
       {spaces.map((sp) => <option value={sp.id} key={sp.id}>{label(sp.name)}</option>)}
     </select>} />
-    <SettingsRow label={t('spaceAppearance.language')} control={<select aria-label={t('spaceAppearance.language')} value={appearance.lang ?? ''} onChange={(e) => update({ lang: e.target.value || undefined })}>
+    <SettingsRow label={t('spaceAppearance.language')} control={<select aria-label={t('spaceAppearance.language')} value={appearance.lang ?? ''} onChange={(e) => {
+      const lang = e.target.value || undefined
+      // 语言自带配色(Genesis 2.0):换过去两轴一起覆盖,换走时两轴仍是它就还原这个 Space 原先的覆盖
+      update({ lang, ...spacePaletteForLanguageSwitch(id, appearance.lang, lang, appearance.skin, appearance.bg) })
+    }}>
       <option value="">{t('spaceAppearance.inherit')}</option>
       {appearance.lang && !languages.some((entry) => entry.manifest.id === appearance.lang) && <option value={appearance.lang}>{t('spaceAppearance.missing')}</option>}
       {languages.map(({ manifest: m }) => <option key={m.id} value={m.id}>{locale === 'en' ? (m.nameEn || m.name) : m.name}</option>)}

@@ -52,7 +52,7 @@ import {
 } from './homepageWallpaper'
 import { HomeWallpaperArt } from './homepageWallpaperArt'
 import { DeskCardStatus } from './homeCardStatus'
-import { HomeContinue, useHomeSearch } from './homeContinue'
+import { PhoneHomeTray, useHomeSearch } from './homeContinue'
 import { watchAccountName } from '../services/accountName'
 import { DESKTOP_HOME_CARDS_KEY, HOME_CARDS_MAX, loadHomeCards, saveHomeCards, shownHomeCards } from './homeCards'
 import { HOME_PARTS, setHomeEditHandler, useHomeLayout, type HomePart } from './homeWidgets'
@@ -263,7 +263,7 @@ export function HomepageView(_props: ViewProps) {
   const zh = locale === 'zh'
   const clock = useClock(locale)
   const name = useAccountName()
-  // 手机(原生外壳画 Dock):布局「二」—— 问候在上、四张带近况的大卡片在下、输入区收成一条(homepage.css 文末 .hp-phone)。
+  // 手机(原生外壳画 Dock):布局「二」—— 问候在上、继续面板在下、输入区收成一条(homepage.css 文末 .hp-phone)。
   const phone = useNativeChromeSpaces()
   useHomeSearch(phone)
   const spaces = useSpaceStore((s) => s.spaces)
@@ -631,7 +631,7 @@ export function HomepageView(_props: ViewProps) {
   // 放不下就逐级让:四条 + 「继续」三行 → 四条 + 两行 → 两条 + 两行 → 不出(SUGGEST_FITS;样式在 homepage.css 文末)。
   // 每次都从头判:屏高变了(转屏、分屏)、问候折行、换语言、「继续」长出来或少了都重判,变宽裕了能放回来。
   // 档位直接写在根的 data-suggest-fit 上、不走 state:同一拍里试完几档才落定,中间不出一帧挤着的样子;
-  // 「继续」只在画的时候藏第三行(CSS :nth-child),HomeContinue 手里那份清单不动。
+  // 「继续」只在画的时候藏第三行(CSS :nth-child),PhoneHomeTray 手里那份清单不动。
   const suggestShown = showHomeSuggest({ phone, tangu: hasTangu, phoneApp, pending: suggestPending, onboarding, sent: sentOnce, composerFocused })
   useLayoutEffect(() => {
     if (!suggestShown) return
@@ -643,6 +643,8 @@ export function HomepageView(_props: ViewProps) {
     if (!root || !stack || !title || !block || !pill) return
     // 放得下 = 输入条没被挤出主页底边,并且问候和这一块之间除了固定间距还剩半个间距(刚好塞满时条和卡会被压扁,不算放得下)
     const fits = (): boolean => {
+      // Short viewports already had to give up the greeting. Preserve space for recents.
+      if (!title.getClientRects().length) return false
       const box = stack.getBoundingClientRect()
       // rowGap 是没算缩放的布局 px,外接矩形是画出来的坐标(手机壳的 body zoom、界面缩放):折到同一种坐标再比
       const zoom = stack.offsetHeight ? box.height / stack.offsetHeight : 1
@@ -807,25 +809,22 @@ export function HomepageView(_props: ViewProps) {
         </div>
     </>
   )
-  const composerNode = (
+  const composer = newChat && <newChat.Composer onDispatch={dispatchChat} onStartCall={startCallSession} onInputModeChange={setComposerFocused} liveSpaceId={SELF_SPACE} />
+  const composerNode = phone ? (
     <>
-        {newChat && <newChat.Composer onDispatch={dispatchChat} onStartCall={startCallSession} onInputModeChange={setComposerFocused} liveSpaceId={SELF_SPACE} />}
-        {!phone && <ComputerHistoryAsk />}
-        {/* 手机:输入区平时收成这一条(完整的那块留在页面里、只是不显示,草稿不丢),点一下展开。 */}
-        {phone && hasTangu && (
+      {suggestShown && <HomeSuggest onPick={pickSuggest} />}
+      <PhoneHomeTray focused={composerFocused} still={reduceMotion} closeInput={exitComposerInputMode}>
+        {composer}
+        {hasTangu && (
           <button type="button" className="hp-pill" data-act="home-pill" onClick={(event) => { event.stopPropagation(); openComposer(!!(event.target as Element).closest('.hp-pill-mic')) }}>
             <span className="hp-pill-text" data-draft={pillDraft ? '' : undefined}>{pillDraft || t('home.pill')}</span>
             <span className="hp-pill-mic" aria-hidden><Mic /></span>
             <span className="hp-pill-send" aria-hidden><ArrowUp /></span>
           </button>
         )}
-
-        {/* 手机(横竖屏一样):「继续」最近三项,点一行直接进那条对话 / 那篇笔记(见 homeContinue.tsx);一项都没有时不画,新用户在这里看到起步建议。
-            原来的近况卡片退场,卡片上放过的 Space 去了 Dock「应用」页的第一排。 */}
-        {suggestShown && <HomeSuggest onPick={pickSuggest} />}
-        {phone && <HomeContinue />}
+      </PhoneHomeTray>
     </>
-  )
+  ) : <>{composer}<ComputerHistoryAsk /></>
   const statusNode = deskCards.length > 0 && (
           <section className="hp-status-cards" style={{ '--hp-card-cols': deskCards.length <= 4 ? deskCards.length : 3, '--hp-card-cols-narrow': Math.min(deskCards.length, 2) } as React.CSSProperties}>
             {deskCards.map(({ id, space }) => (
@@ -936,7 +935,7 @@ export function HomepageView(_props: ViewProps) {
       data-focus-blur={wallpaperPrefs.focusBlur ? 'true' : 'false'}
       data-vignette={wallpaperPrefs.vignette ? 'true' : 'false'}
       onPointerDown={(event) => {
-        if (!(event.target as HTMLElement).closest('.hp-composer')) exitComposerInputMode()
+        if (!(event.target as HTMLElement).closest('.hp-composer, .hp-continue')) exitComposerInputMode()
       }}
       onContextMenu={showOrganizerFromBlank}
       onClick={closePops}

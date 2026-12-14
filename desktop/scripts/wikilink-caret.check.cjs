@@ -37,6 +37,7 @@ const SHAPES = [
   { key: 'mid', md: '参见 [[乙笔记]] 的说明', end: '的说明' },
   { key: 'ghost', md: '[[Forsion]]', end: 'Forsion' },
   { key: 'alias', md: '另见 [[乙笔记|别名]]', end: '别名' },
+  { key: 'highlight', md: '另见 <mark>[[乙笔记|高亮]]</mark>', end: '高亮' },
   { key: 'two', md: '[[甲笔记]] [[乙笔记]]', end: '乙笔记' },
   { key: 'list', md: '- 列表项 [[乙笔记]]', end: '乙笔记' },
   { key: 'task', md: '- [ ] 任务 [[乙笔记]]', end: '乙笔记' },
@@ -114,7 +115,7 @@ async function main() {
         check(`${tag} 从${from === 'above' ? '上一行' : '下一行'}行尾按 ${keyName} 走进来`, atEnd(c), JSON.stringify(c))
       }
       // ←/→ 从行尾往左一格:照旧走进链接里、露出源码(这是编辑链接的入口,别被上面的修正吃掉)
-      if (shape.md.trimEnd().endsWith(']]')) {
+      if (/\]\](?:<\/mark>)?$/.test(shape.md.trimEnd())) {
         await reset()
         g = await geom()
         await page.mouse.click(g.target.right + 10, g.target.y)

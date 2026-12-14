@@ -1,10 +1,12 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
+import { buildSync } from 'esbuild';
+import { spawnSync } from 'node:child_process';
 import type { Server } from 'node:http';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { agentSyncDefault, cloudAccountScope, contentSyncOwnership, registerAgentSyncIdentity, setAgentSyncDefault } from '../services/cloudSyncAccount.js';
+import { claimHumanCutover, agentSyncDefault, cloudAccountScope, contentSyncOwnerState, contentSyncOwnership, registerAgentSyncIdentity, setAgentSyncDefault, setContentSyncOwnership } from '../services/cloudSyncAccount.js';
 import { agentsDir } from '../core/tanguHome.js';
 import type { AgentFilesBrain } from '../seams/cloudBrain.js';
 
@@ -122,6 +124,23 @@ it('a wrongly typed owner bit is unreadable, never read as "the engine owns huma
   }
 });
 
+it('GET content-owner/state returns the live bits and owner revision; stale account 409, corrupt file 500 (never revision 0)', async () => {
+  const ownerState = async () => (await call('GET', '/agent/sync/content-owner/state?expectedAccount=' + encodeURIComponent(origin + '::alpha'))).json();
+  const before = contentSyncOwnerState(alpha).revision;
+  expect(await ownerState()).toEqual({ ok: true, human: false, agents: false, revision: before });
+  expect((await put({ human: true })).status).toBe(200);
+  const after = await ownerState();
+  expect(after).toMatchObject({ ok: true, human: true, agents: false });
+  expect(after.revision).toBe(contentSyncOwnerState(alpha).revision);
+  expect(after.revision).toBe(before + 1);
+  expect(await (await call('GET', '/agent/sync/content-owner')).json()).toEqual({ human: true, agents: false }); // old read unchanged
+  expect((await call('GET', '/agent/sync/content-owner/state?expectedAccount=' + encodeURIComponent(origin + '::beta'))).status).toBe(409);
+  for (const invalid of [{ accounts: { [alpha]: { revision: 'x' } } }, { accounts: { [alpha]: { revision: -1 } } }, []]) {
+    writeFileSync(join(agentsDir(), '.cloudsync-default.json'), JSON.stringify(invalid));
+    expect((await call('GET', '/agent/sync/content-owner/state')).status).toBe(500);
+  }
+});
+
 it('content-touched never writes the owner and mirrors human/ only while content owns it', async () => {
   const file = join(agentsDir(), '.cloudsync-default.json');
   const before = readFileSync(file, 'utf8');
@@ -191,5 +210,135 @@ describe('card 3: POST human-handover (12-09)', () => {
     expect((await call('POST', '/agent/sync/human-handover', {})).status).toBe(500);
     expect(readFileSync(file(), 'utf8')).toBe(before);
     expect(state.drain).not.toHaveBeenCalled();
+  });
+});
+
+describe('cutover §C5: durable human handover keyed by txId (G1)', () => {
+  const ownerFile = () => join(agentsDir(), '.cloudsync-default.json');
+  const revision = () => JSON.parse(readFileSync(ownerFile(), 'utf8')).accounts[alpha].revision as number;
+  const recordFile = () => join(agentsDir(), `.human-handover-${alpha}.json`);
+  const record = (tx: string) => JSON.parse(readFileSync(recordFile(), 'utf8')).records[tx];
+  const TX = 'tx-0001-aaaa', TX2 = 'tx-0002-bbbb';
+  const begin = (body: Record<string, unknown> = {}) => call('POST', '/agent/sync/human-handover', { txId: TX, expectedAccount: origin + '::alpha', ...body });
+
+  it('flips once: a same-txId retry neither rewrites the owner bit nor re-marks the library, and returns the stored drain', async () => {
+    const before = revision();
+    const r = await begin({ expectedOwnerRevision: before });
+    expect(r.status).toBe(200);
+    const body = await r.json();
+    expect(body).toMatchObject({ ok: true, txId: TX, state: 'drained', drained: true, uncertain: ['human/'], widened: true }); // no ticket ledger yet: widened
+    expect(body.handover.drain.uncertain).toEqual([{ path: 'human/', prefix: true, sources: ['untracked-history'] }]);
+    expect(revision()).toBe(before + 1);
+    expect(record(TX)).toMatchObject({ state: 'drained', ownerRevisionBefore: before, flip: { ownerRevision: before + 1 } });
+    const again = await begin({ expectedOwnerRevision: before });
+    expect(again.status).toBe(200);
+    expect((await again.json()).handover).toEqual(body.handover);
+    expect(revision()).toBe(before + 1);
+    expect(state.mark).toHaveBeenCalledTimes(1);
+    expect(state.drain).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects an owner revision changed while the Human marker was waiting', async () => {
+    const before = revision();
+    state.mark.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      setContentSyncOwnership(alpha, { agents: true });
+    });
+    const response = await begin({ expectedOwnerRevision: before });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ detail: 'owner_revision_conflict', ownerRevision: before + 1 });
+    expect(contentSyncOwnerState(alpha)).toEqual({ human: false, agents: true, revision: before + 1 });
+    expect(record(TX)).toBeUndefined();
+    expect(state.drain).not.toHaveBeenCalled();
+    expect((await begin({ expectedOwnerRevision: before + 1 })).status).toBe(200);
+  });
+
+  it('release-drain preserves owner bits and durably blocks another process from flipping them', async () => {
+    const releaseDrain = (expectedOwnerRevision: number) => call('POST', '/agent/sync/human-handover/release-drain', {
+      txId: TX, expectedAccount: origin + '::alpha', expectedOwnerRevision,
+    });
+    expect((await releaseDrain(revision())).status).toBe(409);
+    expect(state.drain).not.toHaveBeenCalled();
+    setContentSyncOwnership(alpha, { human: true });
+    const live = revision();
+    const frozen = contentSyncOwnerState(alpha);
+    expect((await releaseDrain(live - 1)).status).toBe(409);
+    const response = await releaseDrain(live);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ txId: TX, state: 'drained', drained: true });
+    expect(contentSyncOwnerState(alpha)).toEqual(frozen);
+    expect(existsSync(recordFile())).toBe(false);
+    expect(state.mark).not.toHaveBeenCalled();
+    const peerCode = buildSync({ platform: 'node', format: 'esm', bundle: true, packages: 'external', write: false,
+      stdin: { resolveDir: process.cwd(), contents: `
+      import { setContentSyncOwnership, setContentSyncOwner } from './src/services/cloudSyncAccount.ts';
+      for (const change of [() => setContentSyncOwnership(process.argv[1], { human: false }), () => setContentSyncOwner(process.argv[1], false)]) {
+        try { change(); process.exit(2); } catch (e) { if (e.message !== 'Human cutover is fenced') throw e; }
+      }
+    ` } }).outputFiles[0].text;
+    const peer = spawnSync(process.execPath, ['--input-type=module', '-e', peerCode, alpha], { encoding: 'utf8' });
+    expect(peer.status, peer.stderr).toBe(0);
+    expect((await put({ enabled: false })).status).toBe(500);
+    expect(contentSyncOwnerState(alpha)).toEqual(frozen);
+    state.drain.mockImplementationOnce(async () => {
+      setContentSyncOwnership(alpha, { agents: true });
+      return { drained: true, uncertain: [] };
+    });
+    expect((await releaseDrain(live)).status).toBe(200);
+    expect(contentSyncOwnerState(alpha)).toEqual({ human: true, agents: true, revision: live + 1 });
+  });
+
+  it('an unconfirmed drain is durable, blocks the bump, and is re-drained on retry; the bump is idempotent per txId', async () => {
+    state.drain.mockResolvedValueOnce({ drained: false, uncertain: ['human/MEMORY.md'] });
+    expect(await (await begin()).json()).toMatchObject({ state: 'drain-unconfirmed', drained: false });
+    const commit = (generation: number) => call('POST', '/agent/sync/human-handover/commit', { txId: TX, generation, expectedAccount: origin + '::alpha' });
+    const refused = await commit(7);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ detail: 'not_drained', state: 'drain-unconfirmed' });
+    const rev = revision();
+    const second = await (await begin()).json();
+    expect(second).toMatchObject({ state: 'drained', drained: true });
+    expect(second.uncertain).toContain('human/MEMORY.md'); // risk is monotone across attempts
+    expect(second.handover.drain.attempts).toBe(2);
+    expect(revision()).toBe(rev);
+    expect(await (await commit(7)).json()).toMatchObject({ state: 'committed', handover: { bump: { generation: 7 } } });
+    const at = record(TX).bump.at;
+    expect((await commit(7)).status).toBe(200);
+    expect(record(TX).bump.at).toBe(at);
+    const other = await commit(8);
+    expect(other.status).toBe(409);
+    expect(await other.json()).toMatchObject({ detail: 'generation_conflict', generation: 7 });
+    const read = await call('GET', `/agent/sync/human-handover/${TX}?expectedAccount=${encodeURIComponent(origin + '::alpha')}`);
+    expect(await read.json()).toMatchObject({ state: 'committed', human: true, ownerRevision: rev, handover: { bump: { generation: 7 } } });
+  });
+
+  it('recovers a crash between the persisted intent and the recorded flip without flipping twice', async () => {
+    const before = revision();
+    writeFileSync(recordFile(), JSON.stringify({ version: 1, records: { [TX]: { version: 1, txId: TX, account: origin + '::alpha', state: 'intent', expectedOwnerRevision: null, ownerRevisionBefore: before, createdAt: 1, updatedAt: 1 } } }));
+    expect(claimHumanCutover(alpha, before, { txId: TX, mode: 'flip' })).toBe(true); // the flip landed, the record did not
+    const body = await (await begin()).json();
+    expect(body).toMatchObject({ state: 'drained', handover: { flip: { ownerRevision: before + 1, recovered: true } } });
+    expect(revision()).toBe(before + 1);
+    expect(state.mark).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails closed: stale owner revision, a second txId, unreadable tickets or record, unknown txId', async () => {
+    const before = revision();
+    const stale = await begin({ expectedOwnerRevision: before + 5 });
+    expect(stale.status).toBe(409);
+    expect(existsSync(recordFile())).toBe(false);
+    state.drain.mockResolvedValueOnce({ drained: false, uncertain: [] });
+    expect((await begin()).status).toBe(200);
+    const busy = await call('POST', '/agent/sync/human-handover', { txId: TX2 });
+    expect(busy.status).toBe(409);
+    expect(await busy.json()).toEqual({ detail: 'handover_in_progress', txId: TX });
+    writeFileSync(join(agentsDir(), `.human-write-tickets-${alpha}.json`), '{"version":1');
+    expect((await begin()).status).toBe(500);
+    expect(record(TX).state).toBe('drain-unconfirmed'); // never recorded as drained on an unreadable ledger
+    expect((await call('GET', `/agent/sync/human-handover/${TX}`)).status).toBe(500);
+    expect((await call('GET', '/agent/sync/human-handover/tx-unknown-1')).status).toBe(404);
+    expect((await call('POST', '/agent/sync/human-handover', { txId: 'bad id' })).status).toBe(400);
+    writeFileSync(recordFile(), '{');
+    expect((await begin()).status).toBe(500);
   });
 });

@@ -93,6 +93,8 @@ export const IPC = {
   dbRead: 'db:read',
   dbWrite: 'db:write',
   dbWriteCas: 'db:write-cas',
+  /** Find the table that carries a DbFile.tableId (read only; desktop only, not in the Unit RPC allow list). */
+  dbFindByTableId: 'db:find-by-table-id',
   dbChange: 'db:external-change',
   drawingRead: 'drawing:read',
   drawingWrite: 'drawing:write',
@@ -652,8 +654,13 @@ export type PluginNetIpcResult =
 /** ctx.secrets 的 IPC 回包(electron/pluginSecrets.ts 的 PluginSecretsResult 同形)。 */
 export type PluginSecretsIpcResult = { ok: true; value: string | null | boolean | string[] } | { ok: false; code: string; message: string }
 
+/** A scan with no usable sources and at least one read failure. There is no result row to carry the flag. */
+export const EMPTY_INCOMPLETE_PLUGIN_INVENTORY = 'EMPTY_INCOMPLETE_PLUGIN_INVENTORY'
+
 /** A user (Forsion) plugin discovered under ~/.forsion/plugins/. */
 export interface ExternalPluginSource {
+  /** Desktop list metadata. If set on a source, the scan skipped an installed plugin and absence proves nothing. */
+  inventoryIncomplete?: true
   id: string
   /** 安装目录名(`plugins/<dir>/`)。商店老条目按 install_slug 落目录,可以和插件 id 不同;匿名遥测靠它把已装插件认回商店条目。
    *  只有本机装好的来源带(开发副本 / 远端宿主 / 旧主进程不带)。 */
@@ -904,6 +911,17 @@ export type DbReadResult =
   | { status: 'ok'; path: string; data: DbFile; version?: string } // path = 解析后的 vault 相对路径,后续写回用它
   | { status: 'missing' }
   | { status: 'corrupt'; path: string; message: string }
+
+/** 4th argument of `db:write-cas`. With `table`, the write only goes to the file at that exact path while it is still that
+ *  table (DbFile.tableId), checked in the same critical section as renames, moves and deletes; the file is never created.
+ *  `claim`: the file may also carry no tableId yet (the write tags it). The data written must carry `tableId === table`. */
+export interface DbWriteCasOptions { table?: string; claim?: boolean }
+/** `table` = refused on identity, nothing written: missing (no file at the path), mismatch (another table or no id there),
+ *  unreadable (the file could not be read or parsed). Without `table`, ok:false is an ordinary version conflict. */
+export interface DbWriteCasResult { ok: boolean; version: string; table?: 'missing' | 'mismatch' | 'unreadable' }
+/** `db:find-by-table-id`. none = every .db read and none carries the id; unknown = some could not be read (or no vault);
+ *  ambiguous = more than one carries it (a copy) and the hint is not one of them. */
+export type DbFindResult = { status: 'found'; path: string } | { status: 'none' } | { status: 'ambiguous' } | { status: 'unknown' }
 
 /** `writeTextFile(…, { base })` 的比对交换结果(仅支持 CAS 的宿主、且调用方传了 base 时才有)。
  *  ok:false = 盘上已不是调用方的基线(别的实例 / 窗口 / 外部写者刚写过),本次**没写**;current 是盘上现文。
@@ -1292,7 +1310,7 @@ export interface AmadeusApi {
   readPluginData?(pluginId: string): Promise<string | null>
   /** 只读快照(插件拓展读原插件那份,2026-12-05):不存在 → null,读错误照实抛;和 readPluginData 不同,读到坏文件不记账
    *  (那份记账会让原插件下一次 saveData 先另存原件、另存不成就拒写)。可选:只有本机桌面。 */
-  peekPluginData?(pluginId: string): Promise<string | null>
+  peekPluginData?(pluginId: string, addonId?: string): Promise<string | null>
   /** 原子写某插件的私有 JSON blob。可选:非桌面宿主缺位,ctx.saveData 静默 no-op。
    *  opts.backup:写之前先把现有那份另存成 <id>.json.replaced-<时间>(拷不出来就不写、抛出去);
    *  同步拉云端那份盖「读失败后按默认值存下的」本机数据时用。 */
@@ -1304,6 +1322,7 @@ export interface AmadeusApi {
   pluginStorageUrl?(pluginId: string, rootRel: string): string | null
   /** Discover user plugins under the vault's .amadeus/plugins/ folder. */
   listPlugins(): Promise<ExternalPluginSource[]>
+  inspectLocalPlugins?(): Promise<ExternalPluginSource[]>
   pluginFileExtensions?(): Promise<string[]>
   onPluginFileExtensionsChanged?(cb: (extensions: string[]) => void): () => void
   /** Open the plugins folder in the OS file manager (creating it if needed). dir = one plugin's directory name:
@@ -1340,7 +1359,10 @@ export interface AmadeusApi {
   writeDatabase(dbPath: string, data: DbFile): Promise<void>
   /** 比对交换写(仅本地 vault 宿主提供;缺席=该宿主没有并发写者,渲染端退回 writeDatabase)。
    *  baseVersion 与磁盘现状不符 → 不写,回 { ok:false } 与磁盘最新 version,由调用方重载+重放。 */
-  writeDatabaseCas?(dbPath: string, data: DbFile, baseVersion: string): Promise<{ ok: boolean; version: string }>
+  writeDatabaseCas?(dbPath: string, data: DbFile, baseVersion: string, opts?: DbWriteCasOptions): Promise<DbWriteCasResult>
+  /** Desktop only: which .db now carries this DbFile.tableId (after a rename or move). Its presence also says this bridge
+   *  honours `opts.table` on writeDatabaseCas; bridges that forward only three arguments must not define it. */
+  findDatabaseByTableId?(tableId: string, hintPath?: string): Promise<DbFindResult>
   /** Excalidraw 画板(`.excalidraw.md` / 裸 `.excalidraw`)读原文;ref 与附件同一 basename 语义。 */
   readDrawing(pagePath: string, ref: string): Promise<DrawingReadResult>
   /** 按 `drawing:read` 返回的确切 vault 相对路径原子写回(记自写账本,watcher 不把自己的写当外部改动)。 */

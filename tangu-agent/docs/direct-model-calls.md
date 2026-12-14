@@ -79,6 +79,7 @@ GPT 6 Luna 中档实测：判官一次调用的输出（含推理）最多 344 t
 | 云端 Historian（web / 安卓的 tangu 会话，网关上跑） | `services/historian.ts` `judgeAndWrite` | low | 800 + Claude 余量 | 直接追加进长期记忆（云端没有 Dream），每趟最多 3 条 |
 | 云端 Historian（AI Studio 空闲复盘） | `historian.ts` `summarizeSession` | 关（没传） | 300 + Claude 余量 | 一行日志 |
 | 会话压缩的摘要 | `services/compaction.ts` `summarizeWith` | 设置项 `compaction.thinking`，缺省 `off`；`inherit` = 跟本 run | 6144，另受窗口约束 | 摘要漏了东西，之后每个 run 都从这份摘要接着跑。档位是用户可调的，见 `docs/compaction.md` |
+| Muse 缓存延续 | `services/museCacheKeepalive.ts` | 同上轮 | 8（订阅端点不发上限） | 避免换档改变系统提示和路由，只尝试续用稳定前缀，丢弃响应，不执行工具。失败不重试，等下次间隔 |
 | Muse 代批判官 | `services/pendingApprovals.ts` `judgeApproval` | low | 300 + Claude 余量 | 误批 = 后台 agent 的一个动作在用户不在时被执行；没给出裁决一律按否决（转排队等用户） |
 | `/btw` 旁问 | `services/aside.ts` | 关（没传） | min(4096, 窗口 / 4) + Claude 余量（开了档是 + 余量），连回答不超过窗口一半 | 用户当场看到回答 |
 | 正文里的生成式 AI | `services/inlineAi.ts` | 关（没传） | 同上 | 用户当场看到，自己决定用不用 |

@@ -14,11 +14,12 @@ import { toLocalDate } from '../views/calendar/dateUtils'
 import type { MdMark } from '@amadeus-shared/mdMarks'
 import type { SyncFeedReport } from '../../../shared/vaultSync'
 import { translate } from '../i18n'
-import { ensureVaultSyncSubscribed, feedsOf, useVaultSyncRaw } from '../sync/vaultSyncStore'
-import { takeSyncNotices, type FeedMemo } from '../sync/syncNotices'
+import { claimLegacyStopNotice, ensureVaultSyncSubscribed, feedsOf, useVaultSyncRaw } from '../sync/vaultSyncStore'
+import { newLegacyStopMemo, takeLegacyStopNotice, takeSyncNotices, type FeedMemo } from '../sync/syncNotices'
+import { isFullSync } from '../sync/v2/mode'
 import { requestVaultSyncPanel } from '../sync/panelBus'
 import { openSyncSettings } from '../sync/vaultSyncActions'
-import { failureText } from '../sync/vaultSyncText'
+import { failureCodeKey, failureText } from '../sync/vaultSyncText'
 import { openPenzorSync, penzorSyncReady } from '../services/syncSetup'
 import { checkQuotaAlerts } from './quotaAlerts'
 
@@ -70,6 +71,17 @@ export function takeFreshNominations<T extends { id: string; action: string }>(a
 
 const tr = (k: string, vars?: Record<string, string | number>): string => useApp.getState().tr(k, vars)
 
+function syncRoundErrorText(error: string, errorCode?: string): string {
+  const hint = errorCode === 'server' ? 'vsync.code.server' : errorCode === 'busy' ? 'vsync.code.fileBusy' : failureCodeKey(errorCode)
+  if (hint) return translate(hint)
+  if (!error) return translate('vsync.error')
+  // IPC unwraps Electron errors. A filesystem error can still include "EBUSY: …" and a path.
+  const message = ipcErrorText(error)
+  const code = message.replace(/^Error:\s*/, '').split(':', 1)[0]
+  const key = failureCodeKey(code)
+  return key ? translate(key) : message
+}
+
 let installed = false
 export function installNotificationWiring(): void {
   if (installed) return
@@ -82,12 +94,12 @@ export function installNotificationWiring(): void {
   const vaultName = (v: SyncFeedReport['vault']): string =>
     v.side === 'cloud' || !v.root ? translate('vsync.rec.mirror') : (v.root.split(/[\\/]/).filter(Boolean).pop() ?? v.root)
   const viewAction = { label: tr('ntf.syncView'), run: () => { if (!requestVaultSyncPanel()) openSyncSettings() } }
-  const onFeeds = (): void => {
-    const { notices, memo } = takeSyncNotices(syncMemo, feedsOf(useVaultSyncRaw.getState()))
+  const onFeeds = (errorsOnly: boolean): void => {
+    const { notices, memo } = takeSyncNotices(syncMemo, feedsOf(useVaultSyncRaw.getState()), errorsOnly)
     syncMemo = memo
     for (const n of notices) {
       if (n.kind === 'error') {
-        notifyApp({ event: 'sync.error', level: 'error', text: translate('vsync.ntf.error', { name: vaultName(n.vault), e: n.error ? ipcErrorText(n.error) : translate('vsync.error') }), dedupeKey: `sync.error:${n.feed}`, action: viewAction })
+        notifyApp({ event: 'sync.error', level: 'error', text: translate('vsync.ntf.error', { name: vaultName(n.vault), e: syncRoundErrorText(n.error, n.errorCode) }), dedupeKey: `sync.error:${n.feed}`, action: viewAction })
       } else if (n.kind === 'failed') {
         const first = n.failures[0]
         const reason = failureText(first, n.target)
@@ -103,9 +115,26 @@ export function installNotificationWiring(): void {
       }
     }
   }
+  // 「旧同步已停」:独立于上面的变化检测(首次见到也要说),先认领、拿到 true 才弹一次(syncNotices.ts takeLegacyStopNotice);
+  //  不受「同步出错」开关约束(12-13 用户定:总是弹一次),总开关照旧。
+  //  认领失败的下次状态变化(至少每 30 秒 now 走一格)再试。
+  const legacyStopMemo = newLegacyStopMemo()
+  const onLegacyStop = (): void => {
+    void takeLegacyStopNotice(legacyStopMemo, useVaultSyncRaw.getState().legacyStop, claimLegacyStopNotice, (noticeId) => {
+      notifyApp({
+        event: 'sync.error', level: 'warning',
+        title: translate('ssync.legacy.disabled.title'), text: translate('ssync.legacy.disabled.desc'),
+        dedupeKey: `sync.legacyStop:${noticeId}`, action: viewAction,
+        ignoreEventPref: true, // 总是弹一次:同步通知关了也照样说(认领 true 才到这里,一个 noticeId 一次)
+      })
+    }, isFullSync)
+  }
+  onLegacyStop()
   useVaultSyncRaw.subscribe((st, prev) => {
-    if (st.legacy === prev.legacy && st.entryVaults === prev.entryVaults && st.content === prev.content && st.pinnedRoot === prev.pinnedRoot) return
-    onFeeds()
+    // A binding's first status and its retry can both arrive without a content update.
+    const v2Only = st.legacy === prev.legacy && st.entryVaults === prev.entryVaults && st.content === prev.content && st.pinnedRoot === prev.pinnedRoot
+    if (!v2Only || st.v2 !== prev.v2) onFeeds(v2Only)
+    onLegacyStop()
   })
 
   // B. remotesync:running true→false 收一份报告。

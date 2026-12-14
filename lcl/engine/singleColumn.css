@@ -544,3 +544,15 @@
 .mb-shell[data-phone-page] .mb-body .lcl-float-layer { display: none; }
 /* 挂上时焦点给了这一页(外接键盘从这里开始):程序给的焦点不画框 */
 .mb-phonepage:focus { outline: none; }
+
+/* Android draws the chrome contents over these plates. Home needs just one
+ * sampling surface in the chrome, kept in sync with the browser host. */
+:root:not([data-glass='off']) body:has(.mb-main > .mb-view[data-view='homepage'] .hp-phone) .nc-plate {
+  background: var(--bg-card);
+  -webkit-backdrop-filter: none; backdrop-filter: none;
+}
+:root:not([data-glass='off']) body:has(.mb-main > .mb-view[data-view='homepage'] .hp-phone) .nc-plate[data-plate='dock'] {
+  background: transparent;
+  -webkit-backdrop-filter: blur(calc(14px / var(--uiz, 1))) saturate(1.35);
+  backdrop-filter: blur(calc(14px / var(--uiz, 1))) saturate(1.35);
+}

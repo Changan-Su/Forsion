@@ -39,8 +39,8 @@ export interface CompilerIO {
   exists(relPath: string): Promise<boolean>
   /** File/dir names (not paths) in the given subfolder ('' / omitted = the note's parent folder). */
   listDir(relPath?: string): Promise<string[]>
-  /** Recursively remove a subfolder (best-effort; optional — used by v2 migration cleanup). */
-  removeDir?(relPath: string): Promise<void>
+  /** Remove only an empty directory. Never traverse or delete newly arrived files. */
+  removeEmptyDir?(relPath: string): Promise<void>
 }
 
 export interface SavePageOptions {
@@ -276,17 +276,13 @@ export async function loadPage(
   // resurrect the old note during a read.
   if (raw == null && options.createIfMissing === false) throw new Error(`Note not found: ${pagePath}`)
   const rawFm = raw != null ? parseFrontmatter(raw) : null
-  if (rawFm?.amadeus_page) {
-    const major = schemaMajorOf(rawFm)
-    if (major != null && major > SCHEMA_MAJOR) return futureSchemaPage(pagePath, raw!, rawFm, now)
-  }
+  const major = rawFm && schemaMajorOf(rawFm)
+  if (rawFm?.amadeus_page && major != null && major > SCHEMA_MAJOR) return futureSchemaPage(pagePath, raw!, rawFm, now)
 
-  // note.md 已声明 amadeus.page/3 → 旧文件只是残留,不碰(也不删:留着不伤人,删错了收不回)。
-  // 不看正文里有没有块标记:外部编辑器删掉标记、零块页都还是 v3,拿旧文件盖它就是丢新正文;
-  // 宁可让极少数「头是 v3、正文仍是旧投影」的笔记显示投影(旧文件原样在盘上),也不冒覆盖的险。
-  const alreadyV3 = rawFm != null && schemaMajorOf(rawFm) === SCHEMA_MAJOR
+  // Structured v4 notes need no legacy page ID. Their schema alone rules
+  // out migration, even if a synced v1 sidecar or v2 bundle still exists.
   let legacyHeld = false // 有旧文件但没迁(数据不全):这次打开整篇不落盘
-  if (!alreadyV3) {
+  if (major == null || major < SCHEMA_MAJOR) {
     const legacy = await readLegacy(io, pagePath, now, raw)
     if (legacy.kind === 'unreadable') {
       if (raw == null) throw legacy.error
@@ -532,15 +528,15 @@ async function readV2(io: CompilerIO, pagePath: string, now: string, raw: string
   } catch (error) {
     return { kind: 'unreadable', error }
   }
-  // 逐个删读过的文件;删完复查目录里只剩系统杂项才整目录移除 —— 检查之后同步才落下的块不会被一并删掉。
+  // A sync may add a block after listDir. Only an empty-directory operation can finish cleanup.
   const cleanup = async (): Promise<void> => {
     try {
       for (const n of readFiles) if (n !== 'index.json') await io.deleteFile(`${folder}/${n}`)
       await io.deleteFile(`${folder}/index.json`)
       const rest = await io.listDir(folder)
       if (rest.every((n) => OS_JUNK.has(n))) {
-        if (io.removeDir) await io.removeDir(folder)
-        else for (const n of rest) await io.deleteFile(`${folder}/${n}`)
+        for (const n of rest) await io.deleteFile(`${folder}/${n}`)
+        await io.removeEmptyDir?.(folder)
       }
     } catch {
       /* best-effort cleanup */

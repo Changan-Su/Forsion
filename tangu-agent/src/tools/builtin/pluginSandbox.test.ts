@@ -10,7 +10,8 @@ import { describeAction, describeReturn, describeSamples, describeStatus, format
 import { SANDBOX_STATUS_BUDGET, embedSandboxStatus, extractSandboxStatus, parseSandboxAction, parseSandboxStatus, type SandboxStatus } from '../../contracts/pluginSandbox.js';
 
 const tangu = createTanguProfile({ sandboxMode: 'none' });
-const projectDir = path.join(tmpdir(), 'work', 'proj');
+const workDir = path.resolve(tmpdir(), 'work');
+const projectDir = path.join(workDir, 'proj');
 const readingLogDir = path.join(projectDir, 'reading-log');
 const host: ToolContext = {
   userId: 'u1', sessionId: 's1', appId: tangu.appId, profile: tangu, execMode: 'host', cwd: projectDir,
@@ -438,11 +439,10 @@ describe('契约', () => {
     expect(extractSandboxStatus(text)?.setupError).toBe(st.setupError);
   });
   it('路径:绝对路径原样(规整),相对路径按工作目录,没有工作目录就要绝对路径', () => {
-    const work = path.join(tmpdir(), 'work');
-    const unnormalized = `${work}${path.sep}subdir${path.sep}..${path.sep}c`;
-    expect(resolvePluginDir(unnormalized, undefined)).toBe(path.join(work, 'c'));
-    expect(resolvePluginDir('p', work)).toBe(path.join(work, 'p'));
+    const unnormalized = `${workDir}${path.sep}subdir${path.sep}..${path.sep}c`;
+    expect(resolvePluginDir(unnormalized, undefined)).toBe(path.join(workDir, 'c'));
+    expect(resolvePluginDir('p', workDir)).toBe(path.join(workDir, 'p'));
     expect(resolvePluginDir('p', undefined)).toEqual({ reject: expect.stringMatching(/absolute/) });
-    expect(resolvePluginDir('', work)).toEqual({ reject: expect.stringMatching(/required/) });
+    expect(resolvePluginDir('', workDir)).toEqual({ reject: expect.stringMatching(/required/) });
   });
 });

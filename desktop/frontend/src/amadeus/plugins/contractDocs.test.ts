@@ -20,7 +20,10 @@ import path from 'node:path'
 const HERE = path.dirname(new URL(import.meta.url).pathname)
 const TYPES = path.resolve(HERE, 'types.ts')
 const SKILL = path.resolve(HERE, '../../../../../tangu-agent/skills/forsion-plugin/SKILL.md')
-const GUIDE = path.resolve(HERE, '../../../../../../docs/Function/生态内容制作指南.md')
+const parent = path.resolve(HERE, '../../../../../..')
+const workspace = path.basename(parent) === '.worktrees' && existsSync(path.join(parent, '..', 'repos.tsv'))
+  ? path.dirname(parent) : parent
+const GUIDE = path.join(workspace, 'docs/Function/生态内容制作指南.md')
 
 function membersOf(src: string, iface: string): string[] {
   const start = src.indexOf(`export interface ${iface} `)
@@ -60,6 +63,41 @@ describe('插件契约 ↔ 作者手册漂移', () => {
     expect(members.length).toBeGreaterThan(10)
     const missing = members.filter((m) => !skill.includes(m))
     expect(missing, `手册没提这些接缝:${missing.join(', ')}`).toEqual([])
+  })
+
+  it('documents the five exact host paths in both manuals and the author skill', () => {
+    expect(types).toMatch(/export interface PluginContext \{[^}]*\breadonly host\?: PluginHost\b/)
+    const host = types.split('export interface PluginHost {')[1]?.split('\n}')[0]
+    const manuals = ['plugin-development.md', 'plugin-development.en.md'].map(name =>
+      readFileSync(path.resolve(HERE, '../../../../../docs/customization', name), 'utf8'))
+    for (const group of ['commands', 'signals', 'data', 'ui', 'menu']) {
+      expect(host).toMatch(new RegExp(`^  readonly ${group}:`, 'm'))
+      for (const text of [...manuals, skill]) expect(text).toMatch(new RegExp(`\\bctx\\.host\\.${group}\\b`))
+    }
+    for (const text of [...manuals, skill]) {
+      expect(text).toContain('ctx.host.ui.surface === ctx.ui')
+      expect(text).toContain('ctx.bases[packageId]')
+      expect(text).toContain('hostApi')
+      expect(text).toContain('peekPluginData')
+      expect(text).toContain('addonDataAccess')
+    }
+  })
+
+  const manual = (suffix = '') => readFileSync(path.resolve(HERE,
+    '../../../../../docs/customization/plugin-development' + suffix + '.md'), 'utf8')
+  it('documents per-instance legacy records in both manuals', () => {
+    expect(manual().includes('按实例记录')).toBe(true)
+    expect(/legacy attempts .*each instance/.test(manual('.en'))).toBe(true)
+  })
+
+  it('documents the identity fallback in the Chinese manual', () => {
+    expect(/签发失败.*`ctx\.host`.*可用.*功能照常.*走旧接口.*可能.*记录/.test(manual())).toBe(true)
+  })
+  it.each(['manual', 'more-host-apis', 'plugin-storage', 'addons'])('documents the identity fallback in %s', name => {
+    const text = name === 'manual' ? manual('.en') : readFileSync(path.join(REFS, name + '.md'), 'utf8')
+    const paragraph = text.split(/\n\n/).find(p => p.includes('cannot issue an identity'))
+    expect(paragraph).toMatch(/`ctx\.host` remains available .*work as usual/)
+    expect(paragraph).toMatch(/use the legacy bridge .*may appear in legacy access records/)
   })
 
   it('①b CommandContribution 每个字段都在 SKILL.md 露过面', () => {

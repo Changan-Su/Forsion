@@ -46,7 +46,7 @@ const snapshot = (win) => win.evaluate(() => {
   return {
     tabs: groups.map((g) => g.tabs.join(',')).join(' | '),
     mainTabCount: document.querySelectorAll('.wb-tab-name').length,
-    left: pressed('.dv-prefix .dv-edge-toggle'),
+    left: pressed('.dv-edge-left'),
     right: pressed('.dv-edge-right'),
     bottom: pressed('.dv-edge-bottom'),
     leftPanel: !!document.querySelector('.wb-tab--left'),

@@ -1,10 +1,11 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { it, expect, vi } from 'vitest'
+import { it, expect, vi, afterEach } from 'vitest'
 import { CloudServiceRoutes } from './cloudServiceRoutes'
 import { fetchCloudRoute, canonicalCloud, serviceEdge, selectNode, serviceStatus, routedService, type ServiceRouteState } from '../../tangu-agent/src/contracts/cloudServiceRoutes'
 
+afterEach(() => { vi.restoreAllMocks() })
 const ready = () => Response.json({ node:'hong-kong', ready:true }, {headers:{'X-Forsion-Service-Relay':'hk-api-v1'}})
 const measured = {direct:400,hk:200,pairs:10,hkWins:7}
 it('requires a meaningful paired advantage and keeps manual preferences when availability changes', () => {
@@ -41,17 +42,20 @@ it('routes each eligible request once, keeping credentials off discovery and pre
   expect(routedService(new URL(canonicalCloud+'/api/market/items'),'POST')).toBeUndefined()
 })
 it('preserves concurrent preferences across probes and restarts, and sends only anonymous read probes',async () => {
+  vi.spyOn(performance, 'now').mockReturnValue(1)
   const dir=await mkdtemp(join(tmpdir(),'cloud-routes-')), file=join(dir,'routes.json')
   const send=vi.fn<typeof fetch>(async url => url===serviceStatus ? ready() : new Response(null,{headers:{
     'Content-Type':'application/json','X-Forsion-Relay-Edge':'hk-api-v1',
   }}))
   try {
     const routes=new CloudServiceRoutes(file,()=>true,send)
-    await Promise.all([routes.refresh(),routes.set('market','hk'),routes.set('vault','direct')])
+    await Promise.all([routes.refresh(),routes.refresh(),routes.set('market','hk'),routes.set('vault','direct')])
     const persisted=JSON.parse(await readFile(file,'utf8'))
     expect(persisted.preferences).toEqual({market:'hk',vault:'direct'})
-    for(const reading of Object.values(persisted.readings)) expect(reading).toMatchObject({pairs:6})
+    for(const id of ['chat','tts','catalog']) expect(persisted.readings[id]).toMatchObject({pairs:2,hkWins:0})
+    for(const id of ['market','connect']) expect(persisted.readings[id]).toMatchObject({pairs:6})
     expect(Object.keys(persisted.readings)).toHaveLength(5)
+    expect(send.mock.calls.filter(([url]) => String(url).includes('/api/models'))).toHaveLength(12)
     for(const [url,init] of send.mock.calls){
       expect(init?.headers).toBeUndefined()
       if(url!==serviceStatus) expect(init?.method).toBe('HEAD')
@@ -77,4 +81,24 @@ it('recovers pinned HK after a missed probe and retries only ordinary reads',asy
   const freshSend=vi.fn<typeof fetch>(send.getMockImplementation()!)
   expect((await fetchCloudRoute(metadata,{},read,freshSend)).status).toBe(503)
   expect(freshSend.mock.calls.some(([url])=>url===metadata)).toBe(false)
+})
+
+it('keeps filtered probes independent and collects all six pairs when HK can win', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'route-isolation-'))
+  let call = 0
+  // Two starts followed by direct and relay completion for each pair.
+  vi.spyOn(performance, 'now').mockImplementation(() => [0, 0, 200, 50][call++ % 4])
+  const send: typeof fetch = async url => url === serviceStatus ? ready() : new Response(null, {
+    status: url === canonicalCloud + '/api/models' ? 503 : 200,
+    headers: { 'Content-Type':'application/json', 'X-Forsion-Relay-Edge':'hk-api-v1' },
+  })
+  try {
+    const routes = new CloudServiceRoutes(join(dir, 'routes.json'), () => true, send)
+    const { readings } = await routes.refresh()
+    expect(readings.catalog?.direct).toBeNull()
+    expect(selectNode('direct', readings.chat)).toBe('direct')
+    expect(selectNode('direct', readings.tts)).toBe('direct')
+    expect(readings.chat?.pairs).toBe(6)
+    expect(selectNode('auto', readings.chat)).toBe('hk')
+  } finally { await rm(dir, { recursive:true, force:true }) }
 })

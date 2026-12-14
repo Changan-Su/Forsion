@@ -8,6 +8,7 @@
  *  W  开窗三条路(⌘/Ctrl+点击、右键菜单、拖出条外)都开出 `?window=detached&space=<id>` 的窗;一个 Space 一扇(再触发 = 叫到前面);
  *     那扇窗没有 Ribbon、摆的是这个 Space 存着的布局(不是默认布局);主窗的活动 Space 与共用的活动键不被它改掉。
  *     拖动的三种不该开窗的收尾(贴着条边松手 / 条内松手 / Esc)不开窗;拖到窗口外面松手照样开。
+ *  G  旧 Agents 入口打开 Tangu 内的资料页,重复触发时回到原窗口的资料页。
  *  A  异步就位的用户 Space 也开得出来(窗口等它注册上来再挂界面),摆的是它自己的布局。
  *
  * 拖拽用合成的 DragEvent(同 ribbon-dnd.e2e):验的是「事件 → 判定 → IPC → 开窗」的接线。**真实 OS 拖拽下 dragend 坐标是否可信、
@@ -138,7 +139,8 @@ async function main() {
     // 排在「+N」里的:从浮层挨个进一遍(clickSpace 每次重开浮层)
     await win.locator('.rb-top .rb-more').click()
     await win.waitForTimeout(500)
-    const hidden = (await topSpaces()).filter((id) => !ids.includes(id) && id !== 'space:probe-win').slice(0, 5)
+    const allSpaces = await topSpaces()
+    const hidden = allSpaces.filter((id) => !ids.includes(id) && id !== 'space:probe-win').slice(0, 5)
     if (hidden.length < 5) { console.error(`「…」里只有 ${hidden.length} 个 Space,不够验上限 5`); process.exit(1) }
     for (const h of hidden) await clickSpace(h)
     await win.keyboard.press('Escape')
@@ -341,6 +343,25 @@ async function main() {
         check('H2b 主页没卡在退场动效里、主窗也没被切走', (await wH.locator('.hp-stack.leaving').count()) === 0 && (await wH.locator('.hp-tile').count()) > 0 && (await activeKey(win)) === activeBefore)
       } else check('H1b 主页的窗口开得出来', false)
     } else console.log('SKIP  H 这个产品档案没有主位槽')
+    // 旧桌面快捷方式、独立窗恢复和主位开窗都把原 id 交给这条入口。
+    if (allSpaces.includes('space:tangu')) {
+      const launchAgents = () => win.evaluate(() => window.tangu.openDetached([], undefined, { space: 'agents' }))
+      const agents = await expectWindow(launchAgents)
+      check('G1 旧 Agents 入口能开出独立窗', !!agents && spaceOf(agents) === 'agents')
+      if (agents) {
+        const back = agents.locator('[data-act="agents-back"]')
+        const page = agents.locator('[data-agents-space]')
+        const waitForAgents = () => Promise.all([back.waitFor({ timeout: 20000 }), page.waitFor({ timeout: 20000 })])
+        await waitForAgents()
+        check('G2 名册和资料页一起就位,主窗没切走', await page.isVisible() && await activeKey(win) === activeBefore)
+        await back.click()
+        await agents.locator('.t2o-head [data-act="agents"]').waitFor()
+        await launchAgents()
+        await waitForAgents()
+        check('G3 再点快捷方式回到原窗的资料页', await page.isVisible() && spaceWindows().filter(p => spaceOf(p) === 'agents').length === 1)
+        await agents.close()
+      }
+    }
     // ───────── X 等不到的 Space:一直等、把话说明白,不往布局键里写东西 ─────────
     const wX = await expectWindow(() => win.evaluate(() => { void window.tangu.openDetached([], undefined, { space: 'no-such-space' }) }))
     if (wX) {

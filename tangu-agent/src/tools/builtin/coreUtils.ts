@@ -1,3 +1,4 @@
+import { wallMinute, zoneOffset } from '../../contracts/requestZone.js';
 /**
  * 零依赖纯函数工具:get_datetime / calculator(execute 体从 registry.ts 原样搬移)。
  * 拆成两个 provider 以保持原 TOOLS 字面量的字段顺序(get_datetime 在 memoryLog 组之前、
@@ -14,12 +15,13 @@ export const datetimeProvider: ToolProvider = {
         type: 'function',
         function: {
           name: 'get_datetime',
-          description: 'Get the current date and time (server timezone).',
+          description: 'Get the current date and time (request timezone when available).',
           parameters: { type: 'object', properties: {}, required: [] },
         },
       },
-      execute: () => {
+      execute: (_, ctx) => {
         const now = new Date();
+        if (ctx?.timeZone) return JSON.stringify({ iso: now.toISOString(), local: wallMinute(now, ctx.timeZone), timeZone: ctx.timeZone, offsetMinutes: zoneOffset(now, ctx.timeZone) });
         return JSON.stringify({ iso: now.toISOString(), local: now.toString() });
       },
     },

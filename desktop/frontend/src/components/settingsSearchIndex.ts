@@ -37,6 +37,7 @@ export interface SettingsSearchEntry {
 export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { id: 'workspace-dir', tab: 'general', sub: 'g-basic', anchor: 'workspace-dir', labelKey: 'settings.workspace.label', keywords: '工作目录 工作区 目录 workspace folder directory', needs: ['stored'] },
   { id: 'keep-awake', tab: 'general', sub: 'g-basic', anchor: 'keep-awake', labelKey: 'settingsmodal.keepAwake.title', keywords: '休眠 睡眠 唤醒 sleep awake', needs: ['stored'] },
+  { id: 'muse-cache-keepalive', tab: 'agents', sub: 'ag-special', anchor: 'muse-cache-keepalive', labelKey: 'specialUi.cacheKeepalive', keywords: '卜算子 心跳 续缓存 提示词 前缀 频率 间隔 muse cache keepalive heartbeat prefix', needs: ['host'] },
   { id: 'auto-resume', tab: 'agents', sub: 'ag-roster', anchor: 'auto-resume', labelKey: 'settingsmodal.autoResume.title', keywords: '续跑 接着做 中断 重启 恢复 resume interrupted restart', needs: ['stored', 'desktop'] },
   { id: 'close-action', tab: 'general', sub: 'g-basic', anchor: 'close-action', labelKey: 'settingsmodal.closeAction.title', keywords: '关闭 退出 托盘 后台 close quit tray background', needs: ['stored'] },
   { id: 'cloud-routes', tab: 'general', sub: 'g-conn', anchor: 'cloud-routes', labelKey: 'cloudRoutes.title', keywords: '云服务 后端连接 线路 香港 北京 中转 自动 cloud service routes relay Hong Kong Beijing', needs: ['desktop', 'cloud'] },

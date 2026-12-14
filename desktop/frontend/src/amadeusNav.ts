@@ -6,7 +6,7 @@ import { activePageScope, pageStoreFor, setActivePageScope, usePageStore } from 
 import { UNTITLED_RE } from '@amadeus/chrome/pageChrome'
 import { useWorkspace, activeMainPanel, mainOpensBeside } from '@lcl/engine'
 import { amadeus } from '@amadeus/api'
-import { hasUnifiedInstance, unifiedFocusBody, unifiedFocusTitle, unifiedHeadings, unifiedRevealBlock, unifiedRevealHeading, unifiedRevealText, unifiedScopeFor } from '@amadeus/unified/lifecycle'
+import { hasUnifiedInstance, unifiedFocusBody, unifiedFocusTitle, unifiedHeadings, unifiedRevealBlock, unifiedRevealHeading, unifiedRevealText, unifiedScopeFor, unifiedScopeLive } from '@amadeus/unified/lifecycle'
 import { findHeadingIndex, isMediaPath, parseBlockSubpath } from '@amadeus-shared/pdfLink'
 import { askString } from '@amadeus/components/askString'
 import { askNewDrawing } from '@amadeus/components/askNewDrawing'
@@ -175,20 +175,20 @@ export async function openNoteAtHeading(path: string, heading: string, opts?: Op
 /** openNoteAtHeading 的后半段(「已经在打开了,等实例挂上再滚到标题」),单独导出给不走 openNote 门面的
  *  打开路径复用 —— 编辑器里点 `[[笔记#标题]]` / `[[#标题]]`(pageStore.openWikiLink,评审 L-05)。
  *  重试节拍、600ms 补跳、「找不到就不动」全部与聊天引用条同一份,别在调用方另写一套。 */
-export async function revealHeadingWhenReady(path: string, heading: string): Promise<void> {
+export async function revealHeadingWhenReady(path: string, heading: string, scope?: string): Promise<void> {
   for (let tries = 0; tries < 5; tries++) {
-    const hs = unifiedHeadings(path)
+    const hs = unifiedHeadings(path, scope)
     if (hs && hs.length) {
       const hit = findHeadingIndex(hs, heading)
       if (hit >= 0) {
-        unifiedRevealHeading(path, hit, hs[hit].text)
+        unifiedRevealHeading(path, hit, hs[hit].text, false, scope)
         // 补一跳(600ms 后):当年「立即 reveal 不滚、600ms 后正常」的真因不是布局未稳,而是 reveal 先
         // dispatch scrollIntoView 再 focus —— PM 只在 DOM 选区已在编辑器里时才滚(C-03 已改为先 focus、
         // 显式贴顶滚动,首跳即生效)。补跳留着兜真正的晚到布局:目标上方的嵌入 / 图片异步撑高会把落点
         // 顶下去。reveal 幂等,落点没漂时第二跳视觉上是 no-op。e2e:filecite F7 钉这条。
         // 落点提醒动画只挂在**补跳**这一次:首跳之后落点还可能被晚到布局顶走,那时闪也闪在别处;
         // 两次都闪则是「闪到一半重来」的抖动。代价是反馈晚 600ms,换来必定闪在用户眼前。
-        setTimeout(() => unifiedRevealHeading(path, hit, hs[hit].text, true), 600)
+        setTimeout(() => unifiedRevealHeading(path, hit, hs[hit].text, true, scope), 600)
       }
       return
     }
@@ -207,22 +207,22 @@ export async function openNoteAtBlock(path: string, blockId: string, opts?: Open
   await revealBlockWhenReady(path, blockId)
 }
 
-export async function revealNoteSubpath(path: string, subpath: string): Promise<void> {
-  await waitForActive(path)
+export async function revealNoteSubpath(path: string, subpath: string, scope?: string): Promise<void> {
+  await waitForActive(path, 3000, scope)
   const block = parseBlockSubpath(subpath)
-  if (block) await revealBlockWhenReady(path, block)
-  else if (!subpath.startsWith('^')) await revealHeadingWhenReady(path, subpath)
+  if (block) await revealBlockWhenReady(path, block, scope)
+  else if (!subpath.startsWith('^')) await revealHeadingWhenReady(path, subpath, scope)
 }
 
 /** openNoteAtBlock 的后半段,复用口径同 revealHeadingWhenReady(编辑器里点 `[[笔记#^块]]`,评审 L-05)。 */
-export async function revealBlockWhenReady(path: string, blockId: string): Promise<void> {
+export async function revealBlockWhenReady(path: string, blockId: string, scope?: string): Promise<void> {
   for (let tries = 0; tries < 5; tries++) {
     // 一次调用同时回答「实例挂上了吗」与「这篇里有没有这个块」—— 两种 false 都该再等一拍
     // (编辑器刚挂载时 doc 常常还是空的,与 openNoteAtHeading 轮询 headings 同一个理由)。
-    if (unifiedRevealBlock(path, blockId)) {
+    if (unifiedRevealBlock(path, blockId, false, scope)) {
       // 补跳同标题锚:兜目标上方晚到的布局(嵌入 / 图片异步撑高);首跳本身已即时生效(C-03)。
       // 落点提醒动画只挂在补跳这一次(首跳之后落点还可能漂)。
-      setTimeout(() => unifiedRevealBlock(path, blockId, true), 600)
+      setTimeout(() => unifiedRevealBlock(path, blockId, true, scope), 600)
       return
     }
     await new Promise((r) => setTimeout(r, 250))
@@ -568,13 +568,15 @@ export function openSearch(): void {
 const noteReady = (path: string): boolean =>
   usePageStore.getState().activePage === path || hasUnifiedInstance(path)
 
-function waitForActive(path: string, timeoutMs = 3000): Promise<void> {
-  if (noteReady(path)) return Promise.resolve()
+function waitForActive(path: string, timeoutMs = 3000, scope?: string): Promise<void> {
+  // A link can open another instance of a note that is already mounted behind it.
+  const ready = (): boolean => scope ? unifiedScopeLive(path, scope) : noteReady(path)
+  if (ready()) return Promise.resolve()
   return new Promise((resolve) => {
     // unified 实例的登记不经 store,靠 store 通知轮询它(笔记切换必然带来若干次 store 变更;
     // 真错过了还有 250ms 的兜底轮询,最坏仍受 timeoutMs 封顶)。
     const done = (): boolean => {
-      if (!noteReady(path)) return false
+      if (!ready()) return false
       clearTimeout(t)
       clearInterval(poll)
       off()
