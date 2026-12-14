@@ -7212,11 +7212,17 @@ Then reply with only the command output.`,
     try {
       await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:false}})});
       await feed({op:'state',field:'settings',value:{interests:'',proactive:false,superPosts:true}});
+      // A combined run may already have the manual Luoshu post. It must remain unchanged.
+      const before = await feed({op:'list'});
+      const original = new Map(before.posts.map(p=>[p.id,p.checksum]));
       await prefs({enabled:true,model:MODEL,share:true,autoShare:true});
       const post = await until(async()=> {
         const list = await feed({op:'list'});
         const author = list.people.find(p=>p.key==='agent:aria')?.uid;
-        return author && list.posts.length===1 && list.posts[0].author===author;
+        const added = list.posts.filter(p=>!original.has(p.id));
+        return author && added.length===1 && added[0].author===author &&
+          list.posts.length===original.size+1 &&
+          list.posts.every(p=>!original.has(p.id) || original.get(p.id)===p.checksum);
       },90000);
       return {ok:!!post,detail:'one local post as Aria: '+!!post};
     } finally {
