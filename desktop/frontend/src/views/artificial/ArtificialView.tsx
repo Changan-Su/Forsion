@@ -11,7 +11,7 @@
 import { useEffect, useState } from 'react'
 import { AppWindow, ArrowUpRight, Blocks, Code2, FolderOpen, MonitorDown, MoreHorizontal, Pencil, RotateCw, Trash2 } from 'lucide-react'
 import { lazy, Suspense } from 'react'
-import { getView, setActiveSpace, Skeleton, useSpaceStore, useWorkspace } from '@lcl/engine'
+import { WINDOW_SPACE_ID, getView, setActiveSpace, Skeleton, useSpaceStore, useWorkspace } from '@lcl/engine'
 import { askString } from '@amadeus/components/askString'
 import type { ProductSummary } from '../../../../shared/products'
 import { useApp } from '../../stores/appStore'
@@ -37,6 +37,7 @@ export function ArtificialView() {
   const [fadeIn] = useState(() => useProducts.getState().status !== 'ready')
   const [busy, setBusy] = useState<string | null>(null)
   // 「继续编辑」与空态按钮的去处:Coding Space 没注册(产品档案不点名 / 无本地预览服务器)就不露入口。
+  const sites = useSpaceStore(s => s.spaces.some(sp => sp.id === 'public'))
   const unified = useSpaceStore(s=>s.activeSpaceId === 'tangu')
   const canEdit = useSpaceStore((s) => s.spaces.some((sp) => (sp.id === 'coding' || (sp.id === 'tangu' && !!window.tangu?.codePreviewServe)))) && !!getView('code-studio')
   // 「5 分钟前」的**基准时刻**得自己走:取自渲染期的 Date.now() 只在重渲染时更新,
@@ -167,6 +168,7 @@ export function ArtificialView() {
             <div className="art-title">{t('view.artificial')}</div>
             <div className="art-sub">{t(unified?'artificial.recent':'artificial.subtitle')}</div>
           </div>
+          {sites && !WINDOW_SPACE_ID && !!window.tangu?.connectList && <button className="btn ghost sm" onClick={() => setActiveSpace('public')}>{t('public.sites')}</button>}
           <button className="icon-btn" data-action="refresh" title={t('artificial.refresh')} aria-label={t('artificial.refresh')} onClick={() => { void load() }}>
             <RotateCw size={14} />
           </button>

@@ -81,6 +81,8 @@ describe('native package contribution boundary', () => {
     expect(state.views.has('calendar')).toBe(false)
     expect(state.views.has('automation-detail')).toBe(false)
     expect(state.views.has('public-view')).toBe(false)
+    expect(state.views.has('library-work')).toBe(false)
+    expect(state.views.has('library-shared')).toBe(false)
     expect(sessionsAvailable()).toBe(true)
   })
 
@@ -155,6 +157,8 @@ describe('native package contribution boundary', () => {
     expect(state.views.has('amadeus-editor')).toBe(true)
     expect(state.views.has('calendar')).toBe(true)
     expect(state.views.has('public-view')).toBe(true)
+    expect(state.views.has('library-work')).toBe(true)
+    expect(state.views.has('library-shared')).toBe(true)
     expect(sessionsAvailable()).toBe(true)
     expect(miniFeatureAvailable('amadeus')).toBe(true)
   })

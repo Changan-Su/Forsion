@@ -1,3 +1,5 @@
+import { LibraryBack, LibraryColumn } from './Library'
+import { setActiveSpace, WINDOW_SPACE_ID } from '@lcl/engine'
 import { vaultKindOf, workspaceVaultFilter } from '@amadeus/store/vaultKind'
 import { amadeusAvailable, sessionsAvailable } from '../features/runtime'
 /**
@@ -149,8 +151,10 @@ export function WorkspaceView({ leaf, defaultMode }: ViewProps & { defaultMode?:
   const tangu = readTanguSidebarModes()
   const hasSessions = sessionsAvailable() && !!tangu
   const spaceId = useSpaceStore((s) => s.activeSpaceId)
+  const canReturn = useSpaceStore(s => s.spaces.some(space => space.id === 'amadeus'))
+  const compact = useListFirst()
   const loc = leaf.loc
-  const mainType = useActiveMainType(spaceId === 'tangu' && loc === 'left')
+  const mainType = useActiveMainType((spaceId === 'tangu' || (spaceId === 'amadeus' && !compact)) && loc === 'left')
   // 插件列表源(P2):活着的源集合 —— 写死的档 / 回落档落到已死的源(插件被禁)时回退,
   // 不渲染死模式(与 layoutViewsAllRegistered 同类防线:params.mode 随布局持久化,可能指向已卸载的源)。
   const liveSources = usePluginStore((s) => s.listSources)
@@ -218,10 +222,13 @@ export function WorkspaceView({ leaf, defaultMode }: ViewProps & { defaultMode?:
     : hasNotes ? <AmadeusPagesView />
     : <div className="t2sw-empty">{t('workspace.notesUnavailable')}</div>
 
+  const library = loc === 'left' && spaceId === 'amadeus' && mode === 'notes' && (mainType === 'library-shared' || mainType === 'library-work')
   return (
     <div className="t2sw">
-      {loc === 'left' && !Roster && !AutomationDrill && <VaultSideSwitch />}
-      <div className="t2sw-body">{body}</div>
+      {loc === 'left' && spaceId === 'forsion-penzor' && canReturn && !WINDOW_SPACE_ID && !compact && <LibraryBack back={() => setActiveSpace('amadeus')} />}
+      {loc === 'left' && !library && !Roster && !AutomationDrill && <VaultSideSwitch />}
+      <div className="t2sw-body" style={library ? { display: 'none' } : undefined}>{body}</div>
+      {library && <LibraryColumn />}
     </div>
   )
 }
