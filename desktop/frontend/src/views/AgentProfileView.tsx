@@ -884,6 +884,8 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
             </form>
             {data.goal && <>
               <p>{t(`super.phase.${data.goal.phase}`)} · {data.goal.cursor} / {data.goal.sources.length}</p>
+              {data.goal.skill && <small>{t('super.researchMethod')}</small>}
+              {data.goal.question && <p>{data.goal.question}</p>}
               {data.goal.reason && <p>{t(`super.reason.${data.goal.reason}`)}</p>}
               {(['reading','queued'].includes(data.goal.phase)?['pause','stop']:['paused','blocked'].includes(data.goal.phase)?['resume','stop']:['restart']).map(cmd=><button className="btn ghost sm" key={cmd} disabled={busy} onClick={()=>void save(undefined,undefined,cmd)}>{t(`super.${cmd}`)}</button>)}
               <button className="btn ghost sm" disabled={busy} onClick={()=>void save()}>{t('super.refresh')}</button>

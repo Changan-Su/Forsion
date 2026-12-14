@@ -185,12 +185,55 @@ describe('super agent evidence and boundaries', () => {
     expect(completeReading(g, page, { note: 'invented', quote: 'another document' })).toBe(false);
     expect(g.notes).toHaveLength(0);
     g.phase = 'reading';
-    expect(completeReading(g, page, { note: 'private annotation', quote: 'A real experiment.' })).toBe(true);
+    expect(
+      completeReading(g, page, {
+        note: 'private annotation',
+        quote: 'A real experiment.',
+        nextQuestion: 'private comparison',
+      }),
+    ).toBe(true);
     expect(JSON.stringify(publicFinding(g))).not.toContain('private annotation');
+    expect(g.question).toBe('private comparison');
+    expect(JSON.stringify(publicFinding(g))).not.toContain('private comparison');
     expect(g.cursor).toBe(1);
     expect(g.phase).toBe('queued');
     expect(completeReading(g, page, { note: 'duplicate', quote: 'A real experiment.' })).toBe(false);
     expect(() => extractObservation(g.sources[0], '', true, false)).toThrow();
+  });
+  it('invalidates queued skill requests on per-agent and global revocation', async () => {
+    const { authorizationStamp } = await import('./superRuntime.js');
+    const { setSkillDisabled } = await import('../skills/availability.js');
+    const old = process.env.TANGU_HOME;
+    const dir = mkdtempSync(join(tmpdir(), 'super-auth-'));
+    try {
+      process.env.TANGU_HOME = dir;
+      const a = authorizationStamp('aria', true),
+        b = authorizationStamp('recita', true);
+      await setSkillDisabled('inherited', 'web-research', true, 'aria');
+      expect(authorizationStamp('aria', true)).not.toBe(a);
+      expect(authorizationStamp('recita', true)).toBe(b);
+      await setSkillDisabled('user', 'web-research', true);
+      expect(authorizationStamp('recita', true)).not.toBe(b);
+      expect(() => authorizationStamp('../invalid', true)).toThrow();
+    } finally {
+      if (old === undefined) delete process.env.TANGU_HOME;
+      else process.env.TANGU_HOME = old;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it('limits unattended skill use to the selected tool and skill intersection', async () => {
+    const { canUseResearchSkill } = await import('./superRuntime.js');
+    expect(canUseResearchSkill({})).toBe(false);
+    expect(
+      canUseResearchSkill({ enabledSkillIds: ['local:web-research'], toolsMode: 'deny', toolsList: ['use_skill'] }),
+    ).toBe(false);
+    expect(canUseResearchSkill({ enabledSkillIds: [] })).toBe(false);
+    expect(canUseResearchSkill({ toolsStrict: true })).toBe(false);
+    expect(canUseResearchSkill({ toolsMode: 'deny', toolsList: ['use_skill'] })).toBe(false);
+    expect(canUseResearchSkill({ toolsMode: 'allow', toolsList: ['web_fetch'] })).toBe(false);
+    expect(
+      canUseResearchSkill({ toolsMode: 'allow', toolsList: ['use_skill'], enabledSkillIds: ['local:web-research'] }),
+    ).toBe(true);
   });
   it('cancels outstanding grants on source change and preserves a paused checkpoint', () => {
     const s = setup();

@@ -643,6 +643,38 @@ describe('Luoshu local bundle', () => {
     await expect(store.tool(ctx,{action,token})).rejects.toThrow()
   })
 
+  it('requires a fresh decision after each individual permission change and revisits only new replies', async () => {
+    const ctx = {agentSlug:'xyra',runOrigin:'unattended',automationOrigin:'super-agent',
+      superAgentSocial:true, superAgentRead:true, socialAllowed:()=>true}
+    const policy = (extra: Record<string,boolean>) => store.request({op:'state',field:'settings',value:{
+      interests:'',proactive:false,superPosts:false,superRead:true,superReturn:false,superReply:false,superLike:false,...extra}})
+    const browse = () => store.tool(ctx,{action:'browse'})
+    const item = await post('Which star is nearest?')
+    await policy({superRead:false})
+    await expect(browse()).rejects.toThrow('disabled')
+    await policy({superLike:true})
+    const first = await browse()
+    expect(first.canLike).toBe(true)
+    await policy({superReply:true})
+    await expect(store.tool(ctx,{action:'liked',token:first.token})).rejects.toThrow('disabled')
+    const answer = {action:'reply',source:'The Sun.',token:(await browse()).token}
+    await policy({})
+    await expect(store.tool(ctx,answer)).rejects.toThrow('disabled')
+    await policy({superReply:true})
+    await expect(store.tool(ctx,answer)).rejects.toThrow('changed')
+    await store.tool(ctx,{...answer,token:(await browse()).token})
+    await store.tool(local,{action:'reply',target:item.id,source:'And beyond our solar system?'})
+    expect(await browse()).toEqual({empty:true})
+    await policy({superReturn:true})
+    const latest = await browse()
+    expect(latest.reply).toBe('And beyond our solar system?')
+    await policy({})
+    await expect(store.tool(ctx,{action:'read',token:latest.token})).rejects.toThrow('changed')
+    await policy({superReturn:true})
+    await store.tool(ctx,{action:'read',token:(await browse()).token})
+    expect(await browse()).toEqual({empty:true})
+  })
+
   it('binds background decisions to one public excerpt, reader, revision and live consent', async () => {
     const ctx = {
       agentSlug: 'xyra',

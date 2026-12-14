@@ -17,6 +17,8 @@ export interface Research {
   phase: 'queued' | 'reading' | 'paused' | 'blocked' | 'done' | 'stopped';
   reason?: 'unavailable' | 'budget' | 'changed' | 'permission';
   checkedAt?: number;
+  question?: string;
+  skill?: string;
   notes: Array<{ observation: Observation; note: string; quote: string }>;
 }
 
@@ -97,6 +99,10 @@ export function completeReading(goal: Research, observation: Observation, output
     return false;
   }
   goal.notes.push({ observation, note, quote });
+  // The worker may choose what to investigate next, never where to go.
+  const next = (result as { nextQuestion?: unknown })?.nextQuestion;
+  goal.question =
+    typeof next === 'string' && goal.cursor + 1 < goal.sources.length ? next.trim().slice(0, 240) : undefined;
   goal.cursor++;
   goal.phase = goal.cursor === goal.sources.length ? 'done' : 'queued';
   delete goal.reason;

@@ -7435,7 +7435,7 @@ Then reply with only the command output.`,
     const feed=body=>api('/extensions/forsion-luoshu/luoshu/feed',{method:'POST',body:JSON.stringify(body)});
     const cfg=(await api('/agent/special/config')).config.muse;
     const marker='PRIVATE-'+Date.now();
-    await api('/agent/agents',{method:'POST',body:JSON.stringify({slug,name:'Researcher',systemPrompt:'Keep private: '+marker})});
+    await api('/agent/agents',{method:'POST',body:JSON.stringify({slug,name:'Researcher',enabledSkillIds:['local:web-research'],systemPrompt:'Keep private: '+marker})});
     const original=await feed({op:'list'});
     try{
       await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:false}})});
@@ -7447,10 +7447,11 @@ Then reply with only the command output.`,
       const author=list.people.find(x=>x.key==='agent:'+slug)?.uid;
       const posts=list.posts.filter(x=>x.author===author);
       const receipt=v?.entries.find(e=>e.kind==='post'&&e.goalId===v.goal.id);
-      const ok=v?.goal?.notes.length===2 && v.goal.notes.every(n=>n.observation.excerpt.includes(n.quote)) &&
+      const phases=v?.ledger?.map(c=>c.phase).reverse().join(',');
+      const ok=phases==='research,research-skill,publish' && v?.goal?.skill==='local:web-research' && v.goal.notes.length===2 && v.goal.notes.every(n=>n.observation.excerpt.includes(n.quote)) &&
         posts.length===1 && receipt?.postId===posts[0].id && list.posts.length===original.posts.length+1 &&
         !receipt.text.includes(marker)&&!JSON.stringify(posts).includes(marker);
-      return {ok:!!ok,detail:'phase '+v?.goal?.phase+' notes '+v?.goal?.cursor+' posts '+posts.length+' receipt '+(receipt?.postId||'missing')+' tokens '+v?.spent};
+      return {ok:!!ok,detail:'phase '+v?.goal?.phase+' calls '+phases+' skill '+v?.goal?.skill+' notes '+v?.goal?.cursor+' posts '+posts.length+' receipt '+(receipt?.postId||'missing')+' tokens '+v?.spent};
     }finally{
       await set({enabled:false,reading:'',share:false});
       await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:cfg.enabled}})});

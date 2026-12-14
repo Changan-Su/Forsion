@@ -11,6 +11,7 @@ registerMessages({
   'super.phase.done': { zh: '已整理', en: 'Completed' },
   'super.phase.blocked': { zh: '等待处理', en: 'Needs attention' },
   'super.reason.unavailable': { zh: '无法读取，请检查网址与工具权限', en: 'Check the URL and tool access' },
+  'super.researchMethod': { zh: '本步使用了网络调研技能', en: 'Used the Web Research skill for this step' },
   'super.reason.changed': { zh: '未能核对正文，请重新读取', en: 'Evidence could not be verified. Read again.' },
   'super.reason.budget': { zh: '后台额度不足，等待额度释放', en: 'Waiting for background allowance' },
   'super.pause': { zh: '暂停', en: 'Pause' },
