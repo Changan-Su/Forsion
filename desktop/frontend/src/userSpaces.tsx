@@ -231,9 +231,13 @@ function installPluginSpace(spec: SpaceSpec, pluginId: string, iconUrl?: string)
   const def = specToDefinition(spec, iconUrl)
   registerSpace(def)
   pluginSpaceOwner.set(spec.id, pluginId)
-  const grouped = pluginId === 'forsion-extend' && spec.id === 'forsion-penzor' && !WINDOW_SPACE_ID && !window.tangu?.mobile
+  // Keep the old Tasks Space addressable and respect explicitly pinned icons.
+  // Older bundles lack the integrated left rail and still need their own entry.
+  const parent = pluginId === 'forsion-extend' && spec.id === 'forsion-penzor' ? 'amadeus'
+    : pluginId === 'forsion-calendar' && spec.id === 'forsion-todo' && spec.requires?.views?.includes('plugin:forsion-calendar:config') ? 'calendar'
+    : undefined
   addRibbonIcon({
-    defaultParentSpace: grouped ? 'amadeus' : undefined,
+    defaultParentSpace: !WINDOW_SPACE_ID && !window.tangu?.mobile && UI_MODE !== 'mobile' ? parent : undefined,
     id: `space:${spec.id}`,
     side: 'top',
     ...ribbonPlacement(spec),
