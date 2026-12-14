@@ -1791,3 +1791,20 @@ LCL 统一保留并排的 View。空间不足时滚动工作区内容，Ribbon�
 ```
 
 `mountBoard` / `handle.update` 可选 `roundness: 'sharp' | 'round'`，映射引擎下一笔的 `currentItemRoundness`。省略时保留原默认；此设置不改写scene中已有元素，插件要修改已有矩形须保留完整元素信息并显式更新scene。不要在加载旧scene时统一改圆角。
+
+## 为多维表提供只读数据
+
+在插件初始化时调用可选的 `ctx.registerDatabaseSource`。用户在组合视图的「管理数据源」里选择它。每个订阅都需要发布当前完整快照，后续变化时重新发布，并返回取消订阅函数。多个视图可以同时订阅。停用插件后宿主移除来源，保留视图中的引用。
+
+```js
+ctx.registerDatabaseSource?.({
+  id: 'reading',
+  title: '阅读计划',
+  subscribe(publish) {
+    publish([{ id: 'paper-1', title: '阅读论文', date: '2026-12-14', done: false }])
+    return () => {}
+  }
+})
+```
+
+来源标识在插件内唯一，只含小写英文字母、数字和连字符。记录必须有稳定且唯一的字符串 `id` 和字符串 `title`，可提供本地日期或时间 `date`（YYYY-MM-DD 或 YYYY-MM-DDTHH:mm）和布尔值 `done`。无记录时发布空数组，无法读取时发布 `null`。只发布允许用户在当前工作区查看的内容。组合视图保存来源引用和布局，不保存快照。此接口不授予插件读取其他来源的权限。

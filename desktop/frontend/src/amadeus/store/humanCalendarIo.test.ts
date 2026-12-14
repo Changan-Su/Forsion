@@ -4,12 +4,22 @@ import { describe, it, expect, vi } from 'vitest'
 
 vi.mock('../../services/engine/targets', () => ({
   homeTarget: () => ({ key: 'home' }),
-  engineFetch: async () => new Response(JSON.stringify({ status: 'missing', legacy: null }), { status: 200 }),
+  engineFetch: vi.fn(async () => new Response(JSON.stringify({ status: 'missing', legacy: null }), { status: 200 })),
 }))
 
-const { readHumanCal } = await import('./humanCalendarIo')
+const { engineFetch } = await import('../../services/engine/targets')
+const { readHumanCal, writeHumanCalCas } = await import('./humanCalendarIo')
 
 describe('seeding the default calendar', () => {
+  it('keeps the calendar CAS token separate from the combined view schema version', async () => {
+    const cal = await readHumanCal()
+    if (cal.status !== 'ok') throw new Error('expected a seeded calendar')
+    await writeHumanCalCas({ ...cal.data, views: [{ id: 'a', name: 'A', type: 'combined',
+      combined: { sources: ['self'], left: 'list', linked: false } }] }, 'ticket')
+    expect(JSON.parse(String(vi.mocked(engineFetch).mock.lastCall?.[2]?.body))).toMatchObject({
+      data: { version: 3 }, version: 'ticket',
+    })
+  })
   it('two windows seeding at the same time get the same column ids', async () => {
     const a = await readHumanCal(), b = await readHumanCal()
     if (a.status !== 'ok' || b.status !== 'ok') throw new Error('expected a seeded calendar')

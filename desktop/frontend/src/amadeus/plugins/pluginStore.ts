@@ -56,6 +56,7 @@ import { useUiStore } from '../store/uiStore'
 import { setTheme as applyAccent, toggleMode } from '../theme/ThemeManager'
 import { amadeus } from '../api'
 import { activateXuan, packagedXuan, XUAN_ID } from '../blocks/excalidraw/xuanSource'
+import { registerFeed } from './databaseCore'
 import { BUILTIN_PLUGINS } from './builtins'
 import { getPropertyType, registerPropertyType as registerPropType, unregisterPropertyType as unregisterPropType } from '../blocks/database/propertyTypes'
 import { isBuiltinFileType, isOverridableBuiltinType, OVERRIDABLE_BUILTIN_SUFFIXES } from '@amadeus-shared/builtinTypes'
@@ -2388,6 +2389,9 @@ export const usePluginStore = create<PluginState>((set, get) => {
     },
     registerView: (view) => set((s) => ({ views: [...s.views, { pluginId, item: view }] })),
     // 文本字段包成 getter(8.20):切语言时工作区重画就拿到新语言;empty(8.18)登记成宿主空态,侧栏 / 手机列表照内置源处理
+    registerDatabaseSource: (feed) => {
+      if (ctxAlive()) scope.own('subscription', registerFeed(pluginId, feed), 'databaseSource')
+    },
     registerListSource: (src) => {
       const item = hostListSource(src)
       const empty = src?.empty
