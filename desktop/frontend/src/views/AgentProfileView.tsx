@@ -35,7 +35,11 @@ import './agentProfileMessages'
 import './agentProfile.css'
 import { AgentAvatar } from '../components/AgentAvatar'
 import { AgentStandInGroup, StandInRosterRows, useStandInsByBody } from './AgentStandIns'
-import { homeTarget } from '../services/engine/targets'
+import type { ModelInfo } from '../../../../tangu-agent/src/contracts/clientTypes'
+import type { EngineTarget } from '../services/engine/targets'
+import { superSettings, type SuperSettings } from '../services/backendService'
+import { formatDateTime } from '../format/time'
+import { homeKind, homeTarget } from '../services/engine/targets'
 import { track } from '../achievements/store'
 import { agentName, hasHan } from '../agentName'
 import '../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
@@ -717,6 +721,7 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
         {/* 分身在聊天通道里替它回话,通道消息算远程发起、不交给外部引擎:跑在别处的 Agent 先不显示(第二轮表) */}
         {agent.libraryDir && !agent.standInOf && agent.slug !== 'muse' && !delegated && !savedEngine && <AgentStandInGroup agent={agent} draft={draft} patch={patch} cfg={s.cfg} />}
         <ProfileGroup title={t('agentProfile.quickSettings')} hint={t('agentProfile.defaultsHint')}>{runSettings}</ProfileGroup>
+        {!delegated && !draftEngine && !agent.standInOf && homeKind()!=='cloud' && <SuperAgentPanel key={agent.slug} target={homeTarget()} slug={agent.slug} models={s.models||[]}/>}
         {agentConfiguration}
         {s.usage && <p className="agent-profile-muted">{t('agentProfile.context')} · {s.usage.ctx.toLocaleString()} tokens</p>}
       </>}
@@ -756,4 +761,148 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
     </footer>
     {library && <AgentMemoryModal cfg={s.cfg} slug={agent.slug} name={agentName(agent)} shareDefaultMemory={agent.shareDefaultMemory} onClose={() => setLibrary(false)} />}
   </div>
+}
+
+function SuperAgentPanel({ slug, models, target }: { slug: string; models: ModelInfo[]; target: EngineTarget }) {
+  const { t } = useI18n()
+  const [data, set] = useState<SuperSettings>()
+  const [busy, lock] = useState(false)
+  const [error, fail] = useState(false)
+  useEffect(() => {
+    let live = true
+    superSettings(target, slug)
+      .then((v) => {
+        if (live) set(v)
+      })
+      .catch(() => {
+        if (live) fail(true)
+      })
+    return () => {
+      live = false
+    }
+  }, [slug, target])
+  const save = async (patch?: Partial<SuperSettings>, approve?: string) => {
+    if (busy) return
+    lock(true)
+    try {
+      set(await superSettings(target, slug, patch, approve))
+      fail(false)
+    } catch {
+      fail(true)
+    } finally {
+      lock(false)
+    }
+  }
+  if (!data)
+    return error ? (
+      <button type="button" onClick={() => void save()}>
+        {t('super.retry')}
+      </button>
+    ) : null
+  const toggle = (key: 'enabled' | 'social' | 'share' | 'autoShare') => (
+    <label className="super-toggle">
+      <input
+        type="checkbox"
+        checked={!!data[key]}
+        disabled={busy}
+        onChange={(e) => void save({ [key]: e.target.checked })}
+      />
+      {t(`super.${key}`)}
+    </label>
+  )
+  const field = (key: 'focus' | 'total' | 'cap' | 'life' | 'socialShare' | 'pace') => (
+    <label className="super-field" key={key + data[key]}>
+      {t(`super.${key}`)}
+      <input
+        type={key === 'focus' ? 'text' : 'number'}
+        min={key === 'pace' ? 15 : 0}
+        maxLength={800}
+        disabled={busy}
+        defaultValue={data[key]}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') e.currentTarget.blur()
+        }}
+        onBlur={(e) => {
+          const v = e.target.value
+          if (v !== String(data[key])) {
+            e.currentTarget.value = String(data[key])
+            if (key === 'focus' || v) void save({ [key]: key === 'focus' ? v : Number(v) })
+          }
+        }}
+      />
+    </label>
+  )
+  return (
+    <ProfileGroup title="Super Agent" hint={t('super.hint')}>
+      {toggle('enabled')}
+      {error && <p role="alert">{t('super.error')}</p>}
+      {data.enabled && (
+        <>
+          <ProfileModelField
+            field="superModel"
+            label={t('super.model')}
+            disabled={busy}
+            models={models}
+            value={data.model}
+            onChange={(model) => void save({ model })}
+          />
+          <ProfileSelectField
+            field="autonomy"
+            label={t('super.autonomy')}
+            value={data.autonomy}
+            disabled={busy}
+            options={['work', 'guided', 'independent'].map((value) => ({ value, label: t(`super.${value}`) }))}
+            onChange={(autonomy) => void save({ autonomy })}
+          />
+          {field('focus')}
+          {field('pace')}
+          {data.autonomy !== 'work' && (
+            <>
+              {toggle('social')}
+              {toggle('share')}
+              {data.share && toggle('autoShare')}
+            </>
+          )}
+          <details>
+            <summary>{t('super.budget', { hours: data.hours })}</summary>
+            {field('cap')}
+            {field('total')}
+            {field('life')}
+            {field('socialShare')}
+            <p className="agent-profile-muted">{t('super.workShare', { value: 100 - data.life - data.socialShare })}</p>
+          </details>
+        </>
+      )}
+      <details
+        onToggle={(e) => {
+          if (e.currentTarget.open) void save()
+        }}
+      >
+        <summary>{t('super.activity', { tokens: data.spent })}</summary>
+        <button type="button" disabled={busy} onClick={() => void save()}>
+          {t('super.refresh')}
+        </button>
+        {data.interest && <p>{data.interest}</p>}
+        {data.plan && <p>{data.plan}</p>}
+        {Object.entries(data.impressions).map(([peer, note]) => (
+          <p key={peer}>
+            {peer} · {note}
+          </p>
+        ))}
+        {data.entries.map((e) => (
+          <article key={e.id} className="super-entry">
+            <small>
+              {formatDateTime(e.at)} · {e.from} {e.to.length ? '→ ' + e.to.join(', ') : t(`super.${e.kind}`)}
+            </small>
+            <p>{e.text}</p>
+            {(e.kind === 'draft' || e.kind === 'proposal') && (
+              <button type="button" disabled={busy} onClick={() => void save(undefined, e.id)}>
+                {t(e.kind === 'draft' ? 'super.publish' : 'super.dispatch')}
+              </button>
+            )}
+          </article>
+        ))}
+      </details>
+    </ProfileGroup>
+  )
 }
