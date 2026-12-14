@@ -21,7 +21,7 @@ import { enqueueRun, activeSessionIds } from '../src/services/agentLoop.js';
 import { childSessionsProvider } from '../src/tools/builtin/childSessions.js';
 import { branchSession } from '../src/services/sessionBranch.js';
 import { appendProactiveMessage } from '../src/services/proactiveMessage.js';
-import { startChildSession, CHILD_UPDATE_OPEN, directTopics, deliverPendingChildReports, endsWithQuestion, markAwaitingUser } from '../src/services/childSessions.js';
+import { existingTopic, startChildSession, CHILD_UPDATE_OPEN, directTopics, deliverPendingChildReports, endsWithQuestion, markAwaitingUser } from '../src/services/childSessions.js';
 import { clearRunApprovalCap, setRunApprovalCap } from '../src/services/approvals.js';
 import { NEW_TOPIC_NOTE } from '../src/services/agentLoop.js';
 
@@ -96,6 +96,13 @@ describe('child sessions', () => {
     expect(u).toContain(`<child id="${cid}" title="查 Notion" status="finished">`);
     expect(u).toContain('child result');
     expect((await query<any[]>(`SELECT report_run_id FROM chat_sessions WHERE id = ?`, [cid]))[0].report_run_id).toBeNull();
+  });
+
+  it('does not start a replacement when the user explicitly asks to edit in place',()=>{
+    const rows=[{title:'Report A · budget',id:'1'},{title:'Report B · budget',id:'2'}];
+    expect(existingTopic('继续「Report B」，不要新开任务',rows)).toBe('2');
+    expect(existingTopic('Edit “budget”, do not create a new task',rows)).toBeNull();
+    expect(existingTopic('新开一个「Report B」',rows)).toBeUndefined();
   });
 
   it('resumes a dispatch by source message and makes digest delivery retryable',async()=>{

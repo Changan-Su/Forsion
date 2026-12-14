@@ -81,6 +81,15 @@ export function autoContinueEnabled(): boolean {
 const autoRuns = new Map<string, number>();
 
 /** 在主会话下开一个子会话并起它的第一轮。错误抛英文串(工具原样回给模型)。 */
+// A request to edit an existing topic never grants permission to fork it.
+// Only use the user's actual message and local, owner-scoped metadata.
+export function existingTopic(message:string,topics:{id:string;title:string}[]) {
+  if(!/(?:不要|别|无需|不必|不准|禁止)(?:另|再|重新)?(?:新开|新建|另开|创建)(?:一个)?(?:新)?(?:任务|会话|主题)|(?:do not|don't|never) (?:start|open|create) (?:a |another )?(?:new )?(?:task|session|topic)/iu.test(message))return;
+  const labels=Array.from(message.matchAll(/[「“"《]([^」”"》\n]{2,100})[」”"》]/gu),m=>m[1].trim()).filter(Boolean);
+  const matches=topics.filter(t=>labels.some(label=>t.title.includes(label)));
+  return matches.length===1?matches[0].id:null;
+}
+
 export async function startChildSession(p: {
   dispatchRun?: string;
   parentId: string; userId: string; modelId: string; title: string; message: string; remote?: RemoteInfo;
@@ -127,6 +136,12 @@ export async function startChildSession(p: {
   const replayable = cfg.soloAgentSlug && p.dispatchRun && !p.remote && !p.handoff;
   const [origin]=replayable ? await query<any[]>('SELECT input FROM agent_runs WHERE id=? AND session_id=? AND user_id=?',[p.dispatchRun,p.parentId,p.userId]):[];
   const original=decode(origin?.input);
+  if(replayable && original.origin==='client'){
+    const match=existingTopic(String(original.message||''),await directTopics(p.parentId,p.userId));
+    if(match!==undefined)throw Error(match?
+      'The user requested an existing task. Load send_to_session and use that exact topic id: '+match:
+      'The user ruled out a new session. Use list_linked_sessions and send_to_session, or clarify the intended topic.');
+  }
   const source=original.resumeSourceId||original.userMessageId||p.dispatchRun;
   const sessionId = replayable ? uuidv5(JSON.stringify([p.parentId,source,p.title.trim(),p.message.trim(),p.model,p.fork]),uuidv5.URL) : uuidv4();
   if(replayable){
