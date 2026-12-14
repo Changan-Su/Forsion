@@ -47,3 +47,12 @@
 }
 .act-item small { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-size: var(--ui-font-meta); color: var(--text-muted); }
 .ntf-actions { display: flex; gap: 6px; }
+.act-recipient { min-width: 0; max-width: 48%; color: var(--text); background: var(--bg-hover); border: none; border-radius: var(--radius-sm); padding: 5px; font: inherit; cursor: pointer; }
+.act-observe, .act-discussion small, .act-discussion time { color: var(--text-muted); font-size: var(--ui-font-meta); }
+.act-observe { padding-inline: 6px; }
+.act-discussion { padding: 24px; width: 100%; max-width: 740px; margin-inline: auto; overflow: auto; overflow-wrap: anywhere; }
+.act-discussion h2 { font-size: var(--ui-font-title); margin: 8px 0 20px; }
+.act-discussion article { padding: 16px 0; border-top: 1px solid var(--border); }
+.act-discussion strong { display: inline-flex; align-items: center; gap: 6px; }
+.act-discussion time { margin-inline-start: 10px; }
+.act-discussion p { margin: 12px 0; line-height: 1.6; }

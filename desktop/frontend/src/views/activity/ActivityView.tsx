@@ -1,6 +1,6 @@
 import { Suspense, useId, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Bell, Check, ChevronLeft, Inbox, Mail, Maximize2, MessageCircle, Reply, Search, X } from 'lucide-react'
+import { BookOpen, Bell, Check, ChevronLeft, Inbox, Mail, Maximize2, MessageCircle, Reply, Search, X } from 'lucide-react'
 import { activeMainPanel, closePreview, OverlayAt, setActiveSpace, useWorkspace, type ViewProps } from '@lcl/engine'
 import { registerMessages, useI18n } from '../../i18n'
 import { useInbox, senderOf, parseUtc } from '../../stores/inboxStore'
@@ -18,6 +18,8 @@ import { openSessionFromApproval } from '../../stores/attentionOpen'
 import { activityBadge } from './badge'
 import { inboxSnippet } from '../inbox/inboxListSource'
 import { chooseLetter, openActivity, useActivity } from './activity'
+import { discussions, refreshFeed, resetFeed, useFeed } from '../../stores/activitySource'
+import { RecipientPicker, InteractionReader, useInteractions } from './Interactions'
 import './activity.css'
 
 registerMessages({
@@ -83,7 +85,12 @@ function ActivityList({ compact, close, onSelect, onReply }: { onReply?: (id: st
   const search = useActivity(s => s.query)
   const selected = useActivity(s => s.mail)
   const replying = useActivity(s => s.reply)
-  const filter = compact ? 'all' : filterState
+  const [localRecipient, setLocalRecipient] = useState<string | null>(null)
+  const recipient = useActivity(s => s.recipient)
+  const group = useActivity(s => s.discussion)
+  const uid = compact ? localRecipient : recipient
+  const feed = useInteractions(uid)
+  const filter = compact || uid ? 'all' : filterState
   const query = compact ? '' : search.trim().toLowerCase()
   const inbox = useInbox()
   const sessions = useApp(s => s.sessions)
@@ -94,27 +101,52 @@ function ActivityList({ compact, close, onSelect, onReply }: { onReply?: (id: st
   const dm = useAttention(s => s.dm)
   const list = useRef<HTMLDivElement>(null)
   useEffect(() => {
+    void refreshFeed()
+    if (uid) return
     if (filter === 'archive') void useInbox.getState().refreshArchived()
     else void useInbox.getState().refreshList()
-  }, [filter])
+  }, [filter, uid])
   useLayoutEffect(() => {
-    if (!compact && list.current) list.current.scrollTop = useActivity.getState().listScroll
-  }, [compact, filter, query])
-  const expand = async (id?: string) => { if (await openActivity(id)) close?.() }
+    if (list.current) list.current.scrollTop = compact ? 0 : useActivity.getState().listScroll
+  }, [compact, filter, query, uid])
+  const selectFeed = (user: string | null, discussion: string | null) => {
+    useActivity.setState({ recipient: user, discussion, query: '', filter: 'all', listScroll: 0 })
+  }
+  const expand = async (id?: string, thread?: string) => {
+    if (!await openActivity(id)) return
+    if (!id && (thread || uid !== recipient)) selectFeed(uid, thread ?? null)
+    close?.()
+  }
   const rows: { key: string; date: number; priority: number; element: React.ReactNode }[] = []
   const messages = filter === 'archive' ? inbox.archived : inbox.messages
-  if (filter !== 'chats') for (const m of messages) {
+  if (filter === 'all') for (const [key, items] of discussions(feed.events)) {
+    if (query && !items.some(e => (feed.title(e) + ' ' + (e.excerpt ?? '')).toLowerCase().includes(query))) continue
+    const first = items[0]
+    const unread = items.filter(e => e.unread).length
+    rows.push({ key, date: Date.parse(first.at), priority: unread ? 1 : 0, element:
+      <button className="act-item" data-feed="" data-unread={unread > 0 || undefined}
+        aria-current={!compact && group === key || undefined}
+        onClick={() => {
+          if (compact) void expand(undefined, key)
+          else { useActivity.setState({ discussion: key }); onSelect?.() }
+        }}>
+        <BookOpen size={17}/><span><b>{feed.title(first)}</b><span>{first.excerpt || t('activity.social')}</span>
+          <small>{t('activity.social')}{items.length > 1 && ' · ' + t('activity.group', {total:items.length, unread})}</small>
+        </span><time>{formatListTime(Date.parse(first.at))}</time>
+      </button> })
+  }
+  if (!uid && filter !== 'chats') for (const m of messages) {
     if (filter === 'unread' && m.read_at) continue
     const sender = senderOf(m)
     if (query && ![sender, m.title, m.body].some(v => v?.toLowerCase().includes(query))) continue
     const date = parseUtc(m.created_at)?.getTime() ?? 0
     rows.push({ key: 'mail:' + m.id, date, priority: m.read_at ? 0 : 1, element:
-      <button className="act-item" aria-current={!compact && selected === m.id ? 'true' : undefined} data-unread={!m.read_at || undefined}
+      <button className="act-item" aria-current={!compact && !group && selected === m.id ? 'true' : undefined} data-unread={!m.read_at || undefined}
         onClick={() => { if (compact) void expand(m.id); else { chooseLetter(m.id); onSelect?.() } }}>
         <Mail size={17}/><span><b>{sender}</b><span>{m.title}</span>{!compact && <small>{inboxSnippet(m.body, m.title)}</small>}</span><time>{formatListTime(date)}</time>
       </button> })
   }
-  if (filter === 'all' || filter === 'chats') for (const s of sessions) {
+  if (!uid && (filter === 'all' || filter === 'chats')) for (const s of sessions) {
     const n = attention.get(s.id)?.n ?? 0
     const cfg = configs[s.id] ?? s.agent_config
     const chat = !!(cfg?.soloAgentSlug || cfg?.soloEngineId || solo.has(s.id))
@@ -124,7 +156,7 @@ function ActivityList({ compact, close, onSelect, onReply }: { onReply?: (id: st
     const title = s.title || cfg?.soloAgentSlug || cfg?.soloEngineId || t('activity.chats')
     const reply = () => {
       if (onReply) onReply(s.id)
-      else { useActivity.setState({ reply: s.id, mail: null }); onSelect?.() }
+      else { useActivity.setState({ reply: s.id, mail: null, discussion: null }); onSelect?.() }
     }
     const go = () => {
       if (!compact && chat && !n) return reply()
@@ -132,13 +164,13 @@ function ActivityList({ compact, close, onSelect, onReply }: { onReply?: (id: st
     }
     rows.push({ key: 'session:' + s.id, date: parseUtc(s.updated_at)?.getTime() ?? 0, priority: n ? 3 : fresh || dm[s.id]?.awaiting ? 2 : 0, element:
       <div className="act-session">
-        <button className="act-item" onClick={go} aria-current={!compact && replying === s.id || undefined} data-unread={fresh || undefined}>
+        <button className="act-item" onClick={go} aria-current={!compact && !group && replying === s.id || undefined} data-unread={fresh || undefined}>
           <MessageCircle size={17}/><span><b>{title}</b><span>{n ? t('activity.wait',{n}) : snippet?.content.slice(0,100) || t('activity.latest')}</span></span>
         </button>
         {compact && chat && !n && <button className="act-answer" onClick={reply}><Reply size={14}/>{t('activity.reply')}</button>}
       </div> })
   }
-  if (filter === 'all' && !query) for (const [id, wait] of attention) {
+  if (!uid && filter === 'all' && !query) for (const [id, wait] of attention) {
     if (sessions.some(s => s.id === id)) continue
     rows.push({ key: 'request:' + id, date: 0, priority: 3, element:
       <button className="act-item" onClick={() => {
@@ -148,21 +180,24 @@ function ActivityList({ compact, close, onSelect, onReply }: { onReply?: (id: st
       }}><Bell size={17}/>{t('activity.wait', {n:wait.n})}</button> })
   }
   rows.sort((a,b) => b.priority - a.priority || b.date - a.date)
-  const loading = filter === 'archive' ? !inbox.archivedLoaded : !inbox.listLoaded
+  const loading = uid ? false : filter === 'archive' ? !inbox.archivedLoaded : !inbox.listLoaded
   return <section className="act-list">
     <header><strong>{t('activity.title')}</strong>
+      <RecipientPicker uid={uid} change={next => compact ? setLocalRecipient(next) : selectFeed(next, null)}/>
       {compact && <><button title={t('activity.open')} onClick={() => void expand()}><Maximize2 size={15}/></button>
         <button title={t('activity.close')} onClick={close}><X size={15}/></button></>}
     </header>
+    {uid && <small className="act-observe">{t('activity.observe')}</small>}
+    {feed.unavailable && <button onClick={() => void refreshFeed()}>{t('activity.error')}</button>}
     {!compact && <>
       <label><Search size={14}/><input placeholder={t('activity.find')} value={search}
         onChange={e => useActivity.setState({ query: e.target.value, listScroll: 0 })}/></label>
-      <div className="act-filters">{filters.map(k => <button key={k} aria-pressed={filter === k} onClick={() => useActivity.setState({ filter:k, listScroll:0 })}>{t(`activity.${k}`)}</button>)}</div>
+      {!uid && <div className="act-filters">{filters.map(k => <button key={k} aria-pressed={filter === k} onClick={() => useActivity.setState({ filter:k, listScroll:0 })}>{t(`activity.${k}`)}</button>)}</div>}
       {(filter === 'letters' || filter === 'unread') && inbox.unreadCount > 0 && <button onClick={() => inbox.readAll()}><Check size={14}/>{t('activity.readAll')}</button>}
     </>}
     <div className="act-scroll" ref={list} onScroll={e => { if (!compact) useActivity.setState({ listScroll: e.currentTarget.scrollTop }) }}>
       {rows.map(r => <div key={r.key}>{r.element}</div>)}
-      {!rows.length && <p>{t(loading ? 'activity.loading' : 'activity.none')}</p>}
+      {!rows.length && !feed.unavailable && <p>{t(loading ? 'activity.loading' : 'activity.none')}</p>}
     </div>
   </section>
 }
@@ -176,12 +211,23 @@ export function ActivityButton({ expanded }: { expanded: boolean }) {
   const waits = useSessionAttention()
   const statuses = useSoloStatus()
   const dm = useAttention(s => s.dm)
-  const {count:n, dot} = activityBadge(count, waits, statuses, dm)
+  const source = useFeed(s => s.source)
+  const humanUnread = useFeed(s => s.data?.recipients.find(r => r.key === 'human')?.events?.some(e => e.unread))
+  useEffect(() => {
+    if (!source) return
+    const refresh = () => { if (!document.hidden) void refreshFeed() }
+    refresh()
+    const timer = window.setInterval(refresh, 15000)
+    window.addEventListener('focus', refresh)
+    return () => { window.clearInterval(timer); window.removeEventListener('focus', refresh) }
+  }, [source])
+  const {count:n, dot} = activityBadge(count + (humanUnread ? 1 : 0), waits, statuses, dm)
   const name = t('activity.title')
   const desc = t(n ? 'ribbon.spaceWaiting' : dot ? 'ribbon.spaceDot' : 'activity.title', { name, n })
   const close = () => { setMini(null); setAnchor(null); ref.current?.focus() }
   useEffect(() => {
     const reset = () => {
+      resetFeed()
       setMini(null)
       setAnchor(null)
       useActivity.setState(useActivity.getInitialState(), true)
@@ -218,7 +264,7 @@ export function ActivityButton({ expanded }: { expanded: boolean }) {
       <OverlayAt className="ui-popover act-pop" x={anchor.right + 8} y={anchor.bottom} anchorTop={anchor.bottom} prefer="above">
         {mini ? <ActivityChat key={mini} id={mini} back={() => setMini(null)} expand={() => {
           const state = useActivity.getState()
-          useActivity.setState({ reply: mini, mail: null, filter: 'all', query: '', listScroll: 0 })
+          useActivity.setState({ reply: mini, recipient: null, discussion: null, mail: null, filter: 'all', query: '', listScroll: 0 })
           void openActivity().then(ok => {
             if (ok) close()
             else if (useActivity.getState().reply === mini) useActivity.setState(state)
@@ -233,6 +279,9 @@ export function ActivitySide() { return <div className="act-side"><ActivityList/
 
 export function ActivityView({ leaf }: ViewProps) {
   const { t } = useI18n()
+  const uid = useActivity(s => s.recipient)
+  const group = useActivity(s => s.discussion)
+  const social = !!(uid || group)
   const id = useActivity(s => s.mail)
   const reply = useActivity(s => s.reply)
   // A detached window has its own renderer. Only hand off the lookup key, never a letter body or draft.
@@ -246,7 +295,7 @@ export function ActivityView({ leaf }: ViewProps) {
   const message = useInbox(s => s.messages.find(m => m.id === id) ?? s.archived.find(m => m.id === id))
   const reader = useRef<HTMLDivElement>(null)
   const [list, setList] = useState(!id && !reply)
-  useEffect(() => { if (id || reply) setList(false) }, [id, reply])
+  useEffect(() => { setList(social ? !group : !id && !reply) }, [id, reply, group, uid, social])
   const [inline, setInline] = useState(false)
   const ws = useWorkspace(s => s.mainTabs)
   const left = useWorkspace(s => s.leftVisible)
@@ -280,14 +329,14 @@ export function ActivityView({ leaf }: ViewProps) {
     if (el) el.scrollTop = useActivity.getState().scroll
   }, [id, !!message])
   const ownList = preview || inline
-  return <div className="act-main" data-local={ownList || undefined} data-list={list || (!message && !reply) || undefined}>
+  return <div className="act-main" data-local={ownList || undefined} data-list={list || (!social && !message && !reply) || undefined}>
     {ownList && <ActivityList onSelect={() => setList(false)}/>}
     <div className="act-reader" ref={reader} onScrollCapture={e => {
       const el = e.target as HTMLElement
       if (el.classList.contains('ibx-reader')) useActivity.setState({scroll:el.scrollTop})
     }}>
-      {ownList && !reply && <button className="act-back" onClick={() => setList(true)}><ChevronLeft size={15}/>{t('activity.show')}</button>}
-      {reply ? <ActivityChat key={reply} id={reply} back={() => {
+      {ownList && (social || !reply) && <button className="act-back" onClick={() => setList(true)}><ChevronLeft size={15}/>{t('activity.show')}</button>}
+      {social ? <InteractionReader uid={uid} group={group}/> : reply ? <ActivityChat key={reply} id={reply} back={() => {
         setList(true)
         useActivity.setState({ reply: null })
       }}/> : message ? <InboxReaderView key={message.id} letter={message.id}/> : <div className="act-empty"><Inbox size={26}/>{t('activity.choose')}</div>}

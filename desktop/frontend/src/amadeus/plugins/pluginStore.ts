@@ -106,6 +106,8 @@ import { createSpacesApi } from './pluginSpaces'
 import { createHomeApi } from './pluginHome'
 import { HOST_VIEW_CLAIMS, canClaimHostView } from '../../../../shared/corePlugins'
 import { isFadeOnlyChosen, subscribeMotionTheme, systemReducesMotion } from '../../theme/motionTheme'
+import { desktopActivityAvailable } from '../../features/runtime'
+import { connectFeed, refreshFeed, resetFeed, useFeed, type FeedSource } from '../../stores/activitySource'
 import { clearSpaceProgressOf, setSpaceDot, setSpaceProgress } from '../../stores/spaceProgress'
 import { getSync, markSyncDecided, refreshSync, resolveNotes, runSyncNow, setSync, startSyncSetup, subscribeSync, syncKindSealed } from '../../services/syncSetup'
 import { POPUP_PRIORITY, queuePopup, releasePopupsOf } from '../../stores/popupQueue'
@@ -3357,6 +3359,18 @@ export const usePluginStore = create<PluginState>((set, get) => {
             agents: () => readTangu()?.agents?.() ?? [],
             // Only the bundled local feed can display the same portraits as Chat.
             ...(pluginId === 'forsion-luoshu' && owner.preinstalled ? {
+              // Private adapter for the bundled desktop feed only. Dispose the
+              // projection with this exact activation, including in-flight reads.
+              connectActivity: (source: FeedSource) => {
+                if (ctxAlive() && windowKind() === 'main' && desktopActivityAvailable()) {
+                  scope.own('subscription', connectFeed(source), 'local feed')
+                  return () => {
+                    if (!ctxAlive() || useFeed.getState().source !== source) return
+                    resetFeed()
+                    void refreshFeed()
+                  }
+                }
+              },
               localPortrait: (slug: string | null) => ctxAlive() ? readTangu()?.localPortrait?.(slug) : undefined,
             } : {}),
             activeSpace: () => readTangu()?.activeSpace() ?? null,

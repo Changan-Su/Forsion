@@ -426,7 +426,7 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
   reorderCommandsOnce() // 老存档还是 11-02 默认(反馈在商店上、明暗最后)→ 换成 11-07 默认,只一次
   if (!delegatedAdmin && activityEnabled()) {
     registerView({ type: 'activity', kind: 'page', displayName: () => translate('activity.title'), icon: ActivityIcon,
-      factory: p => <ActivityView {...p}/>, copyParams: () => ({ letter: useActivity.getState().mail }) })
+      factory: p => <ActivityView {...p}/>, copyParams: () => ({ letter: useActivity.getState().recipient || useActivity.getState().discussion ? null : useActivity.getState().mail }) })
     addRibbonIcon({ id: 'rb-activity', side: 'bottom', pinned: true, component: ActivityButton })
     addCommand({ id: 'activity', icon: ActivityIcon, title: () => translate('activity.title'), keywords: 'inbox 收件箱', run: () => { void openActivity() } })
   }

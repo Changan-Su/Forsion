@@ -598,6 +598,57 @@ describe('Luoshu local bundle', () => {
     expect((await list()).notifications).toEqual([])
   })
 
+  it('projects independent receipts and acknowledges only the replies actually delivered to an agent', async () => {
+    const xyra = { ...local, agentSlug: 'xyra' }
+    const { id } = await post('Study')
+    const comment = await store.tool(local, { action: 'reply', target: id, source: 'A' })
+    const reply = await store.tool(xyra, { action: 'reply', target: comment.id, source: 'B' })
+    await store.tool(local, { action: 'reply', target: reply.id, source: 'C' })
+    const inbox = async () => store.request({ op: 'activity' })
+    const counts = async () => Object.fromEntries((await inbox()).recipients.map((r: any) =>
+      [r.key, r.events.filter((e: any) => e.unread).length]))
+    const first = await inbox()
+    expect(first.recipients.every((r: any) => Object.keys(r).sort().join() === 'events,key,uid')).toBe(true)
+    expect(await store.request({ op: 'activity', version: first.version })).toEqual({ version: first.version })
+    expect(await counts()).toEqual({ human: 1, 'agent:muse': 1, 'agent:xyra': 1 })
+    await store.request({ op: 'list', viewer: 'agent:muse' })
+    await read(id)
+    await store.request({ op: 'state', field: 'seen', value: [comment.id, reply.id] })
+    expect(await counts()).toEqual({ human: 0, 'agent:muse': 1, 'agent:xyra': 1 })
+    await expect(store.tool({ ...local, remote: true }, { action: 'read', target: id })).rejects.toThrow('identity')
+    await store.tool(local, { action: 'read', target: id })
+    expect(await counts()).toEqual({ human: 0, 'agent:muse': 0, 'agent:xyra': 1 })
+    store = createStore(home)
+    expect(await counts()).toEqual({ human: 0, 'agent:muse': 0, 'agent:xyra': 1 })
+  })
+
+  it('keeps replies unread when a long thread can be truncated by the engine', async () => {
+    const { id } = await post('Long discussion')
+    const parent = await store.tool(local, { action: 'reply', target: id, source: 'Question' })
+    const xyra = { ...local, agentSlug: 'xyra' }
+    const ids = []
+    for (let i = 0; i < 31; i++) {
+      const reply = await store.tool(xyra, { action: 'reply', target: parent.id, source: 'Part ' + i })
+      ids.push(reply.id)
+    }
+    const result = await store.tool(local, { action: 'read', target: id })
+    expect(result.replies).toHaveLength(30)
+    const { recipients } = await store.request({ op: 'activity' })
+    const muse = recipients.find((r: any) => r.key === 'agent:muse')
+    expect(muse.events.filter((e: any) => e.unread).map((e: any) => e.id).sort()).toEqual(ids.sort())
+  })
+
+  it('invalidates a warm projection after registry removal even without a feed write', async () => {
+    const { id } = await post('Discussion')
+    await store.tool(local, { action: 'reply', target: id, source: 'Temporary' })
+    const before = await store.request({ op: 'activity' })
+    expect(before.recipients).toHaveLength(2)
+    await rm(join(home, 'agents', 'muse'), { recursive: true })
+    const after = await store.request({ op: 'activity', version: before.version })
+    expect(after.recipients.map((r: any) => r.key)).toEqual(['human'])
+    expect(after.recipients[0].events).toEqual([])
+  })
+
   it('keeps a displaced notification read when a newer like is withdrawn', async () => {
     const { id } = await post('Test thread')
     const reply = await store.tool(local, { action: 'reply', target: id, source: 'One' })

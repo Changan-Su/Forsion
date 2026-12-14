@@ -7,6 +7,8 @@ export const activityEnabled = desktopActivityAvailable
 
 // Private to this renderer. Never serialize drafts, search text or receipt state into layout params.
 export const useActivity = create(() => ({
+  recipient: null as string | null,
+  discussion: null as string | null,
   mail: null as string | null,
   filter: 'all' as 'all' | 'letters' | 'chats' | 'archive' | 'unread',
   query: '',
@@ -16,7 +18,7 @@ export const useActivity = create(() => ({
 }))
 
 export function chooseLetter(id: string) {
-  useActivity.setState({ mail: id, reply: null, scroll: 0 })
+  useActivity.setState({ mail: id, recipient: null, discussion: null, reply: null, scroll: 0 })
   useInbox.getState().select(id, { preserveSelection: true })
 }
 
