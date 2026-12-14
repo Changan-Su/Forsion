@@ -3351,6 +3351,10 @@ export const usePluginStore = create<PluginState>((set, get) => {
             // Agent 名册(2026-09-20):同 agentStatus 的姿势 —— 调用时才读探针,探针缺这条(旧宿主 /
             // 台架假探针)给空数组,插件据此退回「只认当前会话的 Agent」。
             agents: () => readTangu()?.agents?.() ?? [],
+            // Only the bundled local feed can display the same portraits as Chat.
+            ...(pluginId === 'forsion-luoshu' && owner.preinstalled ? {
+              localPortrait: (slug: string | null) => ctxAlive() ? readTangu()?.localPortrait?.(slug) : undefined,
+            } : {}),
             activeSpace: () => readTangu()?.activeSpace() ?? null,
             session: () => readTangu()?.session?.() ?? null,
             subscribe: (cb: () => void) => scope.own('subscription', readTangu()?.subscribe(cb) ?? (() => {}), 'tangu'),
