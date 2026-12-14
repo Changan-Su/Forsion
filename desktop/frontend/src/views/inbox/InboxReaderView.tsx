@@ -77,11 +77,12 @@ function InboxReaderEmpty() {
   )
 }
 
-export function InboxReaderView({ leaf }: { leaf?: Leaf }) {
+export function InboxReaderView({ leaf, letter }: { leaf?: Leaf; letter?: string }) {
   const { t, locale } = useI18n()
-  const { messages, archived, selectedId, markRead, markArchived, remove } = useInbox()
+  const { messages, archived, selectedId: selected, markRead, markArchived, remove } = useInbox()
   const agentDefs = useHomeAgentDefs() // 收件箱是本端的(P1-K6:焦点在我的电脑时也按本端的 Agent)
   // 工作区里点开的可能是「已归档」文件夹里的一封 —— 两份都找。
+  const selectedId = letter ?? selected
   const msg = selectedId ? (messages.find((m) => m.id === selectedId) ?? archived.find((m) => m.id === selectedId)) : null
 
   // 标签页显示信的标题;没选中 / 信被删了退回「消息阅读」。这个视图是单例,标题会随布局存下来 ——

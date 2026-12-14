@@ -1483,7 +1483,7 @@ export interface TanguState {
   historyLoading: Record<string, boolean>
   /** A pending run lookup guards the history tail. Known unsuccessful replies are guarded by id. */
   uiRunCheckBySession: Record<string, 'pending' | readonly string[] | undefined>
-  loadSessionHistory(sessionId: string): Promise<void>
+  loadSessionHistory(sessionId: string, options?: { preserveUnread?: boolean }): Promise<void>
   historyTail(sessionId: string): api.ChatPage | undefined
   readTranscriptPage(sessionId: string, cursor: api.ChatPageCursor): Promise<TranscriptPage>
   ensureHistoryDepth(sessionId: string, messageId?: string, needPrompt?: boolean): Promise<boolean>
@@ -2966,11 +2966,11 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     }
   },
 
-  loadSessionHistory: async (sessionId) => {
+  loadSessionHistory: async (sessionId, options) => {
     const generation = host.authGen()
     const t = get().tr
     if (!sessionId || !sessionReachable(get(), sessionId)) return // S4:按会话所在的引擎判,不一律看焦点的连接态
-    if (get().unread.has(sessionId)) {
+    if (!options?.preserveUnread && get().unread.has(sessionId)) {
       const next = new Set(get().unread)
       next.delete(sessionId)
       saveUnread(next)

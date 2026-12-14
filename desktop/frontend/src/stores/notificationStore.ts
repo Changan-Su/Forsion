@@ -38,7 +38,7 @@ export interface NotifyInput {
   force?: boolean
   /** 不看这一类(event)自己的开关,总开关照旧管。只给「每个 id 认领成功后必须说一次」的提示用(旧同步已停,用户 12-13 定)。 */
   ignoreEventPref?: boolean
-  action?: { label: string; run(): void }
+  action?: { label: string; run(): void; reply?: () => void }
   /** 自定义停留时长(ms,>0 才生效);缺省按 level。带撤销钮的提示用它留够反应时间(U-06:约 8 秒)。sticky 优先。 */
   durationMs?: number
   /** 只在应用内显示,不跟发系统通知。给「用户刚在本应用里点出来的即时反馈」用 —— 比如从设置浮窗触发的
@@ -79,7 +79,7 @@ export interface AppNotification {
   sticky: boolean
   count: number
   dedupeKey?: string
-  action?: { label: string; run(): void }
+  action?: { label: string; run(): void; reply?: () => void }
   /** 自定义停留时长(见 NotifyInput.durationMs);缺省按 level。补位 / 去重重置停留时都用它。 */
   durationMs?: number
   onClose?: () => void
