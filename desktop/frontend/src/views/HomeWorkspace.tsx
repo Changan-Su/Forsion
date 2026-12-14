@@ -2,10 +2,11 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { create } from 'zustand'
 import { useBuiltins } from '../builtins'
 import { vaultScopeKey } from '@amadeus/store/vaultKind'
-import { getView } from '@lcl/engine'
+import { getView, useWorkspace } from '@lcl/engine'
+import { IS_VIEW_WINDOW } from '@lcl/engine/uiMode'
 import { ensureAmadeusReady } from '../amadeusPlugins'
 import { openDashboard } from '../amadeusNav'
-import { FolderOpen, House, Star, X } from 'lucide-react'
+import { ChevronRight, FileInput, House, LayoutDashboard, Plus, RefreshCw, Sparkles, Star, X, type LucideIcon } from 'lucide-react'
 import { registerMessages, useI18n } from '../i18n'
 import { useApp } from '../stores/appStore'
 import { museAvailable } from '../features/runtime'
@@ -21,10 +22,13 @@ registerMessages({
   'homeFiles.CannotOpenThisHome': { zh: '无法打开此主页，原文件未改动。', en: 'Cannot open this home. The original file is unchanged.' },
   'homeFiles.SaveFailedDownloadA': { zh: '未保存，请在离开前下载副本。', en: 'Save failed. Download a copy before leaving.' },
   'homeFiles.DownloadCopy': { zh: '下载副本', en: 'Download copy' },
-  'homeFiles.Home': { zh: '主页', en: 'Home' },
   'homeFiles.SetAsDefaultOn': { zh: '设为本机默认主页', en: 'Set as default on this device' },
-  'homeFiles.SetDefault': { zh: '设为默认', en: 'Set default' },
-  'homeFiles.HomeWorkspace': { zh: '主页工作区', en: 'Home workspace' },
+  'homeFiles.Agents': { zh: 'Agent 主页', en: 'Agent dashboards' },
+  'homeFiles.New': { zh: '新建主页', en: 'New home' },
+  'homeFiles.Unavailable': { zh: '引擎未连接，恢复后会自动加载主页。', en: 'Homes will load when the engine reconnects.' },
+  'homeFiles.Refresh': { zh: '刷新主页列表', en: 'Refresh homes' },
+  'homeFiles.Reset': { zh: '恢复经典主页为默认', en: 'Use classic home by default' },
+  'homeFiles.Empty': { zh: '从模板新建你的第一个主页', en: 'Create your first home from a template' },
   'homeFiles.Close': { zh: '关闭', en: 'Close' },
   'homeFiles.ClassicHome': { zh: '经典主页', en: 'Classic home' },
   'homeFiles.MyDashboards': { zh: '我的主页', en: 'My dashboards' },
@@ -51,6 +55,11 @@ const useRecoveries = create<Record<string, Recovery>>(() => ({}))
 function forget(id: string) {
   useRecoveries.setState(({ [id]: _saved, ...rest }) => rest, true)
 }
+// The native sidebar and a pinned home can mount before the managed engine boots.
+function useHomeConnection() {
+  return useApp(s => !s.cfgLoaded ? 'idle' : s.desktopMode === 'managed' ? s.connState : 'ok')
+}
+
 let instance = 0
 function ObjectGrid({ owner, name, fallback }: { owner: HomeOwner; name: string; fallback?: ReactNode }) {
   const { t } = useI18n()
@@ -58,9 +67,13 @@ function ObjectGrid({ owner, name, fallback }: { owner: HomeOwner; name: string;
   const [failed, fail] = useState(false)
   const [wrongVault, mismatch] = useState(false)
   const vault = usePageStore(vaultScopeKey)
+  const connection = useHomeConnection()
+  // A transient reconnect must not dispose an already open editor.
+  const canRead = !!scope || connection === 'ok'
   const path = 'plugin:forsion-home/' + owner + '/' + name
   const account = useApp(s => s.authInfo?.accountId)
   useLayoutEffect(() => {
+    if (!canRead) return
     const target = homeTarget()
     const id = 'plugin:forsion-home:' + ++instance
     let active = true
@@ -98,7 +111,8 @@ function ObjectGrid({ owner, name, fallback }: { owner: HomeOwner; name: string;
       active = false
       if (mounted) disposePageStoreScope(id)
     }
-  }, [name, owner, account, path, vault])
+  }, [name, owner, account, path, vault, canRead])
+  if (!canRead && connection === 'err') return fallback ?? <p role="alert">{t('homeFiles.Unavailable')}</p>
   if (wrongVault) return <p role="alert">{t('homeFiles.OtherVault')}</p>
   if (failed) return fallback ?? <p role="alert">{t('homeFiles.CannotOpenThisHome')}</p>
   if (!scope) return null
@@ -119,48 +133,117 @@ function readDefault(key: string): Destination | null {
   return null
 }
 
-export function HomeWorkspace({ account, children }: { account: string; children: ReactNode }) {
+// Both native panels can unmount independently. Only an explicit selection changes
+// the current home; pinning a default is a separate, persistent preference.
+const useSelection = create<{ scope: string; value: Destination | null }>(() => ({ scope: '', value: null }))
+// A write may outlive its sidebar. Each completion also invalidates a remounted list.
+type WriteState = { status: 'busy' | 'failed' | 'done' }
+const useWrites = create<Record<string, WriteState>>(() => ({}))
+const same = (a: Destination | null, b: Destination | null) => a?.owner === b?.owner && a?.name === b?.name
+
+function useHomeScope(account: string) {
   const vault = usePageStore(s => s.vaultRoot)
-  useEffect(() => { if (getView('amadeus-editor')) ensureAmadeusReady() }, [])
   const identity = usePageStore(vaultScopeKey)
-  return <Workspace key={identity} pref={'forsion.home.default.' + JSON.stringify([account, vault])}>{children}</Workspace>
+  const scope = JSON.stringify([account, identity])
+  const pref = 'forsion.home.default.' + JSON.stringify([account, vault])
+  useEffect(() => { if (getView('amadeus-editor')) ensureAmadeusReady() }, [])
+  return { scope, pref, identity }
 }
 
-function Workspace({ children, pref }: { children: ReactNode; pref: string }) {
-  const { t } = useI18n()
-  const [saved, star] = useState(() => readDefault(pref))
-  const [selected, visit] = useState(saved)
+function useDestination(scope: string, pref: string) {
+  const [initial] = useState(() => readDefault(pref))
+  const selected = useSelection(s => s.scope === scope ? s.value : initial)
   const muse = useBuiltins(s => s.enabled.muse) && museAvailable()
-  const current = !muse && selected?.owner === 'muse' ? null : selected
-  const identity = usePageStore(vaultScopeKey)
+  return { muse, current: !muse && selected?.owner === 'muse' ? null : selected }
+}
+
+export function HomeWorkspace({ account, children }: { account: string; children: ReactNode }) {
+  const context = useHomeScope(account)
+  return <Workspace key={context.scope} {...context} account={account}>{children}</Workspace>
+}
+
+function Workspace({ children, pref, account, scope }: { children: ReactNode; pref: string; account: string; scope: string }) {
+  const { t } = useI18n()
+  const { current } = useDestination(scope, pref)
   const recoveries = useRecoveries()
-  const [panel, open] = useState(false)
+  return <div className="home-workspace">
+    {Object.entries(recoveries).filter(([, r]) => (r.account ?? '') === account).map(([id, r]) =>
+      <div key={id} role="alert" className="home-recovery">
+        {t('homeFiles.SaveFailedDownloadA')} {r.name}
+        <a download={r.name} href={'data:text/markdown;charset=utf-8,' + encodeURIComponent(r.text)}>{t('homeFiles.DownloadCopy')}</a>
+        <button aria-label={t('homeFiles.Close')} onClick={() => forget(id)}><X size={14}/></button>
+      </div>)}
+    {IS_VIEW_WINDOW && <details className="home-detached">
+      <summary>{t('homeFiles.HomeWorkspace')}</summary>
+      <HomePanel/>
+    </details>}
+    <div className="home-content">
+      {!current ? children : <ObjectGrid key={JSON.stringify(current)} owner={current.owner} name={current.name}/>}
+    </div>
+  </div>
+}
+
+export function HomePanel() {
+  const account = useApp(s => s.authInfo?.accountId)
+  const context = useHomeScope(account ?? '')
+  return <Panel key={context.scope} {...context} account={account}/>
+}
+
+function Panel({ account, scope, pref, identity }: ReturnType<typeof useHomeScope> & { account?: string | null }) {
+  const { t } = useI18n()
+  const { current, muse } = useDestination(scope, pref)
+  const [saved, star] = useState(() => readDefault(pref))
+  const [creating, edit] = useState(false)
+  const [revision, refresh] = useState(0)
+  const mounted = useRef(true)
+  useLayoutEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+  const connection = useHomeConnection()
   const [names, list] = useState<string[] | null>(null)
   const [agent, available] = useState<boolean | null>(null)
   const files = usePageStore(s => s.files)
   const [error, report] = useState(false)
-  const [busy, wait] = useState(false)
+  const write = useWrites(s => s[scope])
+  const busy = write?.status === 'busy'
+  const mark = (status: WriteState['status']) => useWrites.setState({ [scope]: { status } })
   const [title, setTitle] = useState('')
   const [template, choose] = useState<Exclude<HomeTemplate, 'muse'>>('today')
   const [dbPath, bind] = useState('')
-  const databases = panel ? files.filter(path => /\.db$/i.test(path)) : []
+  const databases = creating ? files.filter(path => /\.db$/i.test(path)) : []
   const picker = useRef<HTMLInputElement>(null)
-  const account = useApp(s => s.authInfo?.accountId)
-  const pinned = current?.owner === saved?.owner && current?.name === saved?.name
-  const go = (dest: Destination | null) => { visit(dest); open(false) }
+  const dashboards = files.filter(path => /\.dashboard\.md$/i.test(path))
+  const go = (value: Destination | null) => {
+    useSelection.setState({ scope, value })
+    if (mounted.current && !IS_VIEW_WINDOW) useWorkspace.getState().openView('homepage', {}, 'main')
+  }
+  const setDefault = (dest: Destination) => {
+    try {
+      const next = same(saved, dest) ? null : dest
+      if (next) localStorage.setItem(pref, JSON.stringify(next))
+      else localStorage.removeItem(pref)
+      useSelection.setState({ scope, value: current })
+      star(next)
+    } catch { report(true) }
+  }
   useEffect(() => {
-    if (!panel) return
     let live = true
+    if (write?.status === 'busy') return
     report(false); list(null); available(null)
+    if (connection !== 'ok') return
     const target = homeTarget()
     void listHomeDashboards(target, 'human').then(v => { if (live) list(v) }).catch(() => { if (live) report(true) })
     if (muse) void listHomeDashboards(target, 'muse').then(v => { if (live) available(v.includes(museFile)) }).catch(() => { if (live) report(true) })
     return () => { live = false }
-  }, [panel, muse])
+  }, [revision, muse, connection, write])
   const create = async (owner: HomeOwner, imported?: File) => {
-    const name = owner === 'muse' ? museFile : (title.trim() || imported?.name.replace(/\.dashboard\.md$/i, '') || '') + '.dashboard.md'
-    if (busy) return
-    wait(true); report(false)
+    const base = (creating && title.trim()) || imported?.name.replace(/(?:\.dashboard)?\.md$/i, '') || ''
+    const name = owner === 'muse' ? museFile : base + '.dashboard.md'
+    if (busy || connection !== 'ok' || (owner === 'human' ? !names : agent !== false)) return
+    mark('busy'); report(false)
+    const inScope = () => account === useApp.getState().authInfo?.accountId && identity === vaultScopeKey(usePageStore.getState())
+    const selection = useSelection.getState()
     try {
       const target = homeTarget()
       if (owner === 'human' && !imported && template === 'project' && !databases.includes(dbPath)) throw Error('Project database unavailable')
@@ -170,32 +253,34 @@ function Workspace({ children, pref }: { children: ReactNode; pref: string }) {
         calendar: !!getView('home-tasks'), muse: muse && !!getView('home-brief'), project: title.trim(), dbPath,
       })
       decodeHome(text, name, owner === 'muse')
-      if (account !== useApp.getState().authInfo?.accountId || identity !== vaultScopeKey(usePageStore.getState())) throw Error('Workspace changed')
+      if (!inScope()) throw Error('Workspace changed')
       await saveHomeDashboard(target, owner, name, text, null)
-      setTitle('')
-      go({ owner, name })
-    } catch { report(true) } finally { wait(false) }
+      mark('done')
+      if (mounted.current) { setTitle(''); edit(false) }
+      if (inScope() && selection === useSelection.getState()) go({ owner, name })
+    } catch { mark('failed') }
   }
-  return <div className="home-workspace" data-classic={!current}>
-    <div className="home-switch">
-      <button aria-expanded={panel} onClick={() => open(!panel)}><FolderOpen size={15}/>{current?.name.replace(/\.dashboard\.md$/i, '') ?? t('homeFiles.Home')}</button>
-      {!pinned && <button title={t('homeFiles.SetAsDefaultOn')} onClick={() => {
-        try {
-          if (current) localStorage.setItem(pref, JSON.stringify(current))
-          else localStorage.removeItem(pref)
-          star(current)
-        } catch { open(true); report(true) }
-      }}><Star size={14}/>{t('homeFiles.SetDefault')}</button>}
+  const row = (dest: Destination, label: string, Icon: LucideIcon = LayoutDashboard) => {
+    const pinned = same(saved, dest)
+    const action = t(pinned ? 'homeFiles.Reset' : 'homeFiles.SetAsDefaultOn')
+    return <div key={dest.name} className="home-nav-item">
+      <button aria-current={same(current, dest) ? 'page' : undefined} title={label} onClick={() => go(dest)}>
+        <Icon size={16}/><span>{label}</span>
+      </button>
+      <button className="home-nav-pin" aria-pressed={pinned} title={action} aria-label={action + ' · ' + label} onClick={() => setDefault(dest)}>
+        <Star size={14} fill={pinned ? 'currentColor' : 'none'}/>
+      </button>
     </div>
-    {panel && <>
-      <div className="home-shade" onClick={() => open(false)} />
-      <aside className="home-folders" onKeyDown={e => { if (e.key === 'Escape') open(false) }}>
-        <header><strong>{t('homeFiles.HomeWorkspace')}</strong><button aria-label={t('homeFiles.Close')} onClick={() => open(false)}><X size={16}/></button></header>
-        <button onClick={() => go(null)}><House size={15}/>{t('homeFiles.ClassicHome')}</button>
-        <h4>{t('homeFiles.MyDashboards')}</h4>
-        {names?.map(name => <button key={name} onClick={() => go({ owner: 'human', name })}>{name.replace(/\.dashboard\.md$/i, '')}</button>)}
-        <form onSubmit={e => { e.preventDefault(); void create('human') }}>
-          <input required maxLength={64} placeholder={t('homeFiles.NewDashboardName')} value={title} onChange={e => setTitle(e.target.value)}/>
+  }
+  return <nav className="home-nav" aria-label={t('homeFiles.HomeWorkspace')}>
+    <header><strong>{t('homeFiles.HomeWorkspace')}</strong>
+      <button title={t('homeFiles.Refresh')} aria-label={t('homeFiles.Refresh')} disabled={busy}
+        onClick={() => write?.status === 'failed' ? mark('done') : refresh(n => n + 1)}><RefreshCw size={14}/></button>
+      <button title={t('homeFiles.New')} aria-label={t('homeFiles.New')} aria-expanded={creating} onClick={() => edit(!creating)}><Plus size={18}/></button>
+    </header>
+    <div className="home-nav-scroll">
+      {creating && <form onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); edit(false) } }} onSubmit={e => { e.preventDefault(); void create('human') }}>
+          <input aria-label={t('homeFiles.NewDashboardName')} required maxLength={64} placeholder={t('homeFiles.NewDashboardName')} value={title} onChange={e => setTitle(e.target.value)}/>
           <select aria-label={t('homeFiles.Template')} value={template} onChange={e => choose(e.target.value as typeof template)}>
             <option value="today">{t('homeFiles.Today')}</option>
             <option value="clock">{t('homeFiles.Clock')}</option>
@@ -205,31 +290,42 @@ function Workspace({ children, pref }: { children: ReactNode; pref: string }) {
             <option value="">{t('homeFiles.Database')}</option>
             {databases.map(path => <option key={path} value={path}>{path}</option>)}
           </select>}
-          <div><button type="submit" disabled={!names || busy}>{t('homeFiles.Create')}</button>
-            <button type="button" disabled={!names || busy} onClick={() => picker.current?.click()}>{t('homeFiles.ImportCopy')}</button></div>
-          <input ref={picker} type="file" hidden accept=".md" onChange={e => {
-            const file = e.target.files?.[0]
-            if (file) void create('human', file)
-            e.target.value = ''
-          }}/>
-        </form>
-        {muse && <><h4>Muse</h4><button disabled={agent === null || busy}
-          onClick={() => agent ? go({ owner: 'muse', name: museFile }) : void create('muse')}>
-          {agent === false ? t('homeFiles.EnableBriefingDashboard') : t('homeFiles.DailyBriefing')}
-        </button></>}
-        <h4>{t('homeFiles.VaultLinkedFiles')}</h4>
-        {files.filter(path => /\.dashboard\.md$/i.test(path)).map(name => <button key={name} onClick={() => { open(false); openDashboard(name) }}>{name}</button>)}
-        {error && <p role="alert">{t('homeFiles.CheckTheEngineFile')}</p>}
-      </aside>
-    </>}
-    {Object.entries(recoveries).filter(([, r]) => r.account === account).map(([id, r]) =>
-      <div key={id} role="alert" className="home-recovery">
-        {t('homeFiles.SaveFailedDownloadA')} {r.name}
-        <a download={r.name} href={'data:text/markdown;charset=utf-8,' + encodeURIComponent(r.text)}>{t('homeFiles.DownloadCopy')}</a>
-        <button aria-label={t('homeFiles.Close')} onClick={() => forget(id)}><X size={14}/></button>
-      </div>)}
-    <div className="home-content">
-      {!current ? children : <ObjectGrid key={JSON.stringify(current)} owner={current.owner} name={current.name}/>}
+        <div>
+          <button type="button" onClick={() => edit(false)}>{t('homeFiles.Close')}</button>
+          <button type="submit" disabled={!names || busy || !title.trim()}>{t('homeFiles.Create')}</button>
+        </div>
+      </form>}
+      {connection === 'err' && <p role="alert">{t('homeFiles.Unavailable')}</p>}
+      {(error || write?.status === 'failed') && <p role="alert">{t('homeFiles.CheckTheEngineFile')}</p>}
+      <button className="home-nav-classic" aria-current={!current ? 'page' : undefined} onClick={() => go(null)}><House size={16}/>{t('homeFiles.ClassicHome')}</button>
+      {saved && (saved.owner === 'human' ? names && !names.includes(saved.name) : !muse || agent === false) &&
+        <button onClick={() => { setDefault(saved); go(null) }}><Star size={15}/>{t('homeFiles.Reset')}</button>}
+      <details open>
+        <summary><ChevronRight size={14}/>{t('homeFiles.MyDashboards')}</summary>
+        {names?.map(name => row({ owner: 'human', name }, name.replace(/\.dashboard\.md$/i, '')))}
+        {names?.length === 0 && !creating && <button onClick={() => edit(true)}><Plus size={15}/>{t('homeFiles.Empty')}</button>}
+      </details>
+      {muse && <details open>
+        <summary><ChevronRight size={14}/>{t('homeFiles.Agents')}</summary>
+        {agent ? row({ owner: 'muse', name: museFile }, 'Muse · ' + t('homeFiles.DailyBriefing'), Sparkles) :
+          <button disabled={agent === null || busy} onClick={() => void create('muse')}>
+            <Sparkles size={16}/>Muse · {t('homeFiles.EnableBriefingDashboard')}
+          </button>}
+      </details>}
+      {!!dashboards.length && <details open>
+        <summary><ChevronRight size={14}/>{t('homeFiles.VaultLinkedFiles')}</summary>
+        {dashboards.map(path => <button key={path} title={path} onClick={() => openDashboard(path)}>
+          <LayoutDashboard size={16}/><span>{path.replace(/\.dashboard\.md$/i, '')}</span>
+        </button>)}
+      </details>}
     </div>
-  </div>
+    <footer>
+      <button disabled={!names || busy} onClick={() => picker.current?.click()}><FileInput size={16}/>{t('homeFiles.ImportCopy')}</button>
+      <input ref={picker} type="file" hidden accept=".md" onChange={e => {
+        const file = e.target.files?.[0]
+        if (file) void create('human', file)
+        e.target.value = ''
+      }}/>
+    </footer>
+  </nav>
 }

@@ -132,7 +132,7 @@ export const BUILTINS: BuiltinDef[] = [
   },
   {
     id: 'home', icon: House,
-    types: ['homepage', ...cardTypes('home')],
+    types: ['homepage', 'home-workspace', ...cardTypes('home')],
     name: () => tr('space.home'),
     description: () => tr('home.builtinDesc'),
     available: homepageAvailable,
