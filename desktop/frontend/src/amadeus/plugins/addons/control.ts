@@ -525,9 +525,19 @@ export function setOriginalOnly(baseId: string, on: boolean): void {
   host?.reconcile()
 }
 
+/** 只锁本机记录的比较和写回。商店下载、磁盘换包和重载在锁外。 */
+export function withAddonRecordWrite<T>(id: string, write: () => T): T | Promise<T> {
+  return navigator.locks ? navigator.locks.request('addon-record:' + id, write) : write()
+}
+
+export function editAddonRecords(id: string, write: () => void): void {
+  const pending = withAddonRecordWrite(id, write)
+  if (pending) void pending.catch((error) => console.warn('[amadeus] add-on record edit failed', error))
+}
+
 /** 「重新启用」:解开熔断,清掉它的错账(这个窗口的;别的窗口经 storage 事件各自清)。
  *  正在换上适配副本时不放开换上前那一代(staleGens 按 setup 认,重载换成新的才作罢):用户这一下解开的是记录,起来的是换上的那份。 */
-export function reenableAddon(addonId: string): void {
+function resumeAddon(addonId: string): void {
   if (addonControlState().holds[addonId]) {
     memHolds.delete(addonId)
     setHold(addonId, null)
@@ -539,14 +549,23 @@ export function reenableAddon(addonId: string): void {
   host?.reconcile()
 }
 
+export function reenableAddon(addonId: string): void {
+  editAddonRecords(addonId, () => {
+    cache = null
+    resumeAddon(addonId)
+  })
+}
+
 /** 用户亲手打开一个插件(插件卡、详情页、「拓展」一节的开关都走 flipPlugin):是被熔断停住的拓展就一并解开。
  *  开关关着 / 不是拓展:什么都不做(不读不写存储)。 */
 export function addonUserEnabled(p: AmadeusPlugin): void {
   if (!addonsEnabled() || !p.extends?.length) return
   forgetFaults(p.id)
   if (p.dev) return // 开发副本本来就不吃停住记录;别替它把同 id 安装版的那条解了
-  cache = null // 别的窗口可能刚写下停住、storage 事件还没到:重读一遍再判
-  if (addonControlState().holds[p.id]) reenableAddon(p.id)
+  editAddonRecords(p.id, () => {
+    cache = null // 别的窗口可能刚写下停住、storage 事件还没到:重读一遍再判
+    if (addonControlState().holds[p.id]) resumeAddon(p.id)
+  })
 }
 
 /** 拖动排序之后:`ids` 是 `baseId` 上拓展的新先后。 */
@@ -864,7 +883,7 @@ export function addonSwapStaleForTest(): string[] {
 /** 换上之后(本窗口重载成功、广播之后):解开熔断(新代码重新给机会);样例按宿主刚在沙箱里拿这份跑出来的结果记;
  *  用户在「数据格式变了」那张卡上点了「换上」= 确认这一版的数据(confirmData,两边都确认)。重载之前不改这些记录(见上)。 */
 export function applyAddonRebaseSwap(a: AmadeusPlugin, o: { samples?: AddonSampleRun; confirmData: boolean }): void {
-  if (addonControlState().holds[a.id]) reenableAddon(a.id)
+  if (addonControlState().holds[a.id]) resumeAddon(a.id)
   const plugins = host?.snapshot().plugins ?? []
   // 同版本换了代码:「已并入」的旧结论立刻失效、在问的那一次不作数,下一轮按换上的这份重新判(第 3 期 C5;Codex 12-12)
   invalidateAddonAbsorbs(a.id, basesOfAddon(a, plugins).map((b) => addonPairKey(a, b.id)))
@@ -887,27 +906,33 @@ export function applyAddonRebaseSwap(a: AmadeusPlugin, o: { samples?: AddonSampl
  *  (beginAddonRebaseSwap)也写回、不让它失效 —— 换回来的就是换上前那份文件夹,旧包照旧按换上前的结论判,不在重新判出来之前先起一次;
  *  没拍到的(以后才点的「退回适配前」)照旧让它失效、重新判。都写进去了:内存里那一代(重载失败时还是换上前那份)和盘上、记录又对上了,
  *  按写回的记录判,不再按换上前记下的原因钉着(用户点「重新启用」照常管用);有没写进去的照旧钉着,等重载换成别的 setup。
- *  商店同版本重装或手动退回重装前时，`since` 是操作开始时的快照。键未被别的窗口更改才写回，没拍到的键只补空值。
- *  `reinstall` 是换成商店包的路径，即使没有快照也只补空值，并重新判断「已并入」。 */
+ *  商店同版本重装或手动退回重装前时，`since` 是操作开始时的快照。快照中值未变化的键才写回。
+ *  `reinstall` 是换成商店包的路径，没拍到的键只补空值，并重新判断「已并入」。 */
 export function restoreAddonRebaseRecords(a: AmadeusPlugin, snap: Record<string, string | null>, opts?: { reinstall?: boolean; since?: Record<string, string | null> }): boolean {
   let ok = true
   // 只写回这个拓展的那几种 key(主进程交回来的也再筛一遍)
   const mine = new Set(addonRebaseRecordKeys(a))
   const pair = `${ADDON_DATA_OK_PREFIX}${a.id}~`
   const since = opts?.since
+  const guardedUndo = !!since && !opts?.reinstall
   const holdKey = ADDON_HOLD_PREFIX + a.id
-  let restoredHold: string | null | undefined
+  let holdForPin: string | null | undefined
   for (const [k, v] of Object.entries(snap)) {
     if (!mine.has(k) && !(k.startsWith(pair) && !/[.~/\\]/.test(k.slice(pair.length)))) continue
     if (opts?.reinstall || since) {
       let cur: string | null
       try { cur = localStorage.getItem(k) } catch { ok = false; continue }
-      if (since && hasOwn(since, k) ? cur !== since[k] : cur !== null) { console.info(`[amadeus] ${k} changed since the store operation began; the current value is kept`); continue }
+      if (guardedUndo && k === holdKey) holdForPin = cur
+      if (since && hasOwn(since, k) ? cur !== since[k] : guardedUndo || cur !== null) { console.info(`[amadeus] ${k} changed since the store operation began; the current value is kept`); continue }
     }
-    if (k === holdKey) restoredHold = v
-    try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v) } catch { ok = false }
+    if (!guardedUndo && k === holdKey) holdForPin = v
+    try {
+      if (v === null) localStorage.removeItem(k)
+      else localStorage.setItem(k, v)
+      if (guardedUndo && k === holdKey) holdForPin = v
+    } catch { ok = false }
   }
-  memHolds.delete(a.id)
+  if (!guardedUndo || holdForPin !== undefined) memHolds.delete(a.id)
   forgetAddonSampleMemory(a.id)
   const plugins = host?.snapshot().plugins ?? []
   const pairs = basesOfAddon(a, plugins).map((b) => addonPairKey(a, b.id))
@@ -919,9 +944,9 @@ export function restoreAddonRebaseRecords(a: AmadeusPlugin, snap: Record<string,
     forgetAddonAbsorbs(a.id) // 在问的那一次不作数、下一轮重新问;换回来的这一代装上时不当成「同版本换了代码」
   } else invalidateAddonAbsorbs(a.id, pairs)
   if (!opts?.reinstall) {
-    if (ok) staleGens.delete(a.id)
+    if (ok || (guardedUndo && holdForPin === null && staleGens.get(a.id)?.reason === 'faulted')) staleGens.delete(a.id)
     // A later write can fail after the pause was already restored.
-    if (restoredHold) pinPausedCopy(a.id, parseHold(restoredHold) ?? undefined)
+    if (holdForPin) pinPausedCopy(a.id, parseHold(holdForPin) ?? undefined)
   }
   for (const k of pairs) probedAt.delete(k)
   cache = null

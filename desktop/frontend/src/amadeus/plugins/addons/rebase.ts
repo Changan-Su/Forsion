@@ -24,7 +24,7 @@ import { setInboxCard } from '../inboxCards'
 import { pluginSetupSettled, usePluginStore } from '../pluginStore'
 import type { AmadeusPlugin } from '../types'
 import { resolveAddonBases } from './adapter'
-import { ADDON_INBOX_TIMEOUT_MS, addonHookStates, addonStatus, applyAddonRebaseSwap, beginAddonRebaseSwap, endAddonRebaseSwap, restoreAddonRebaseRecords, snapshotAddonRebaseRecords } from './control'
+import { ADDON_INBOX_TIMEOUT_MS, addonHookStates, addonStatus, applyAddonRebaseSwap, beginAddonRebaseSwap, endAddonRebaseSwap, restoreAddonRebaseRecords, snapshotAddonRebaseRecords, withAddonRecordWrite } from './control'
 import { checkRestoredAbsorbs, pendingRestoreHolds } from './absorbs'
 import { addonFailureText } from './failureText'
 import { changelogSection } from './preswap'
@@ -585,7 +585,14 @@ export async function restoreAddonRebase(jobId: string): Promise<boolean> {
   if (!r.ok) { toast(translate('addonRebase.restoreFailed', { name: name(job), error: addonFailureText(r, 'restore') }), true); return false }
   const a = pluginOf(job.addon.id)
   // 退回重装前期间别的窗口可能重新启用了拓展。读不到起始记录时，保留当前选择。
-  if (a && r.records && (!undoReinstall || since)) restoreAddonRebaseRecords(a, r.records, { since })
+  const records = r.records
+  if (a && records) {
+    if (!undoReinstall) restoreAddonRebaseRecords(a, records)
+    else if (since) {
+      try { await withAddonRecordWrite(a.id, () => restoreAddonRebaseRecords(a, records, { since })) }
+      catch (error) { console.warn('[amadeus] could not restore add-on records', error) }
+    }
+  }
   if (a) {
     await checkRestoredAbsorbs(a, () => usePluginStore.getState().plugins)
     await reloadAddon(a.id, true)
