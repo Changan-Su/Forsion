@@ -2727,7 +2727,7 @@ async function samplesScenario(root, label) {
       writeSampleBase(home, '1.1.0', 's')
       const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-addon-smoke-outside-'))
       fs.rmSync(path.join(home, 'samples'), { recursive: true, force: true })
-      fs.symlinkSync(outside, path.join(home, 'samples'))
+      fs.symlinkSync(outside, path.join(home, 'samples'), process.platform === 'win32' ? 'junction' : 'dir')
       const { win } = await start()
       const r = { name: 'second' }
       r.resulted = await waitResult(win, pairOf('1.1.0'), 60000)
