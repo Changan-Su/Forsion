@@ -19,6 +19,7 @@
 import { FONT_UI_KEY, FONT_BODY_KEY, FONT_MONO_KEY } from './types'
 import { getFont, migrateLegacyValue, subscribeFonts } from './fontPresets'
 import { broadcastPrefs } from './uiPrefsBus'
+import { applyWindowsType } from './windowsType'
 
 export type FontSlot = 'ui' | 'body' | 'mono'
 
@@ -91,7 +92,9 @@ export function applyUiFonts(): void {
     subscribed = true
     subscribeFonts(() => applyUiFonts())
   }
-  const css = buildFontCss({ ui: readFont('ui'), body: readFont('body'), mono: readFont('mono') })
+  const ui = readFont('ui')
+  applyWindowsType(ui)
+  const css = buildFontCss({ ui, body: readFont('body'), mono: readFont('mono') })
   let el = document.getElementById(STYLE_ID) as HTMLStyleElement | null
   if (!css) { el?.remove(); return }
   if (!el) {

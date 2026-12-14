@@ -44,6 +44,12 @@ const SPECS = [
   { pkg: '@fontsource-variable/nunito', css: ['wght.css'], family: 'Nunito Variable', familyAs: 'Nunito' },
 ]
 
+// Dedicated variable face for small Windows UI labels. Keep the two text faces
+// above unchanged for documents. The standalone web build supplies --out.
+if (process.platform === 'win32' && argOut < 0) {
+  SPECS.push({ pkg: '@fontsource-variable/noto-sans-sc', css: ['wght.css'], family: 'Noto Sans SC Variable' })
+}
+
 const STAMP = path.join(outDir, '.stamp')
 
 /** 改了生成逻辑(剥 woff 的正则、落盘布局…)就 +1,老产物才会被判过期。 */

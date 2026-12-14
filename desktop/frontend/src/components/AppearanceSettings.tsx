@@ -27,6 +27,7 @@ import { UI_ZOOM_EVENT } from '@lcl/engine'
 import { getUiZoom, setUiZoom } from '../uiZoom'
 import { applyUiFonts, readFont, writeFont, type FontSlot } from '../uiFont'
 import { listFonts, getFont } from '../fontPresets'
+import { canAdjustFont, getStrength, setStrength, subscribeStrength, supportsWindowsType } from '../windowsType'
 import { isSmoothCaretOn, setSmoothCaret as persistSmoothCaret } from '../smoothCaret'
 import { loadHomepageWallpaperPrefs, onHomepageWallpaperPrefsChange, setHomepageWallpaperMotion } from '../views/homepageWallpaper'
 import { selectionBarOrder, setSelectionBarOrder } from '../selectionActions'
@@ -81,6 +82,8 @@ export function AppearanceSettings(p: AppearanceSettingsProps): React.ReactEleme
   const hoverCapable = !!window.matchMedia?.('(hover: hover)').matches
   // 界面字体三档(空 = 跟随主题;uiFont.ts 注入 <style> 即刻生效)
   const [fonts, setFonts] = useState<Record<FontSlot, string>>(() => ({ ui: readFont('ui'), body: readFont('body'), mono: readFont('mono') }))
+  const strength = React.useSyncExternalStore(subscribeStrength, getStrength)
+  const adjustable = canAdjustFont(fonts.ui, p.themeLang)
   const setFont = (slot: FontSlot, v: string): void => { setFonts((f) => ({ ...f, [slot]: v })); writeFont(slot, v); applyUiFonts() }
   // 界面缩放与快捷键 / 命令面板共用 uiZoom 单一真源;面板开着时按 ⌘/Ctrl +/- 也能当场刷新百分比与预设选中态
   const [uiZoom, setUiZoomState] = useState<number>(getUiZoom)
@@ -337,6 +340,18 @@ export function AppearanceSettings(p: AppearanceSettingsProps): React.ReactEleme
           </label>
         )
       })}
+      {supportsWindowsType() && (
+        <div className="settings-font-row win-type-row">
+          <label htmlFor="win-type-strength">
+            {t('settings.theme.typeStrength')}
+            <small id="win-type-help">{t(adjustable ? 'settings.theme.typeStrengthHint' : 'settings.theme.typeStrengthUnavailable')}</small>
+          </label>
+          <input id="win-type-strength" type="range" min={0} max={160} step={5} disabled={!adjustable}
+            value={strength} aria-describedby="win-type-help" aria-valuetext={strength + '%'}
+            onChange={e => setStrength(e.currentTarget.valueAsNumber)} />
+          <output htmlFor="win-type-strength">{adjustable ? strength + '%' : '—'}</output>
+        </div>
+      )}
     </div>
   )
   const typography: HostSettingsGroup = {

@@ -8,6 +8,7 @@ import { Root } from './Root'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { installLocalUnitTaskbarIcon } from './components/localUnits'
 import './styles/base.css'
+import './styles/windowsType.css'
 import './amadeus-host.css' // Amadeus Space:vendored 渲染层样式(均 scoped,不碰 Tangu :root)
 import { applyTheme, preloadAllThemes } from './theme/loader'
 import { resolveInitialEffectiveMode, resolveInitialLang, resolveInitialSkin, resolveInitialBg } from './theme/registry'

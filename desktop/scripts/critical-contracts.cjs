@@ -33,6 +33,7 @@ const suites = {
     'src/contracts/addonRebase.test.ts', 'src/routes/inbox.idempotency.test.ts', 'src/db/migrate.inbox.test.ts',
   ],
   desktop: [
+    'frontend/src/windowsType.test.ts',
     'shared/startupAppearance.test.ts', 'frontend/src/changelog.test.ts',
     'electron/luoshu.test.ts',
     'electron/blankWindowDrag.test.ts',
