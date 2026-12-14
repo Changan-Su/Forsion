@@ -328,7 +328,7 @@ interface PluginState {
   /** force = 跳过「源码没变就不拆装」的快路(开发态显式重载用:setup 因瞬时原因抛过错时要能重试,只改了 manifest 的
    *  name / capabilities / events 时旧实例也得换掉)。strict = 来源列表读不出来时**不许装作成功**:当前若是开发副本就先拆掉
    *  (撤权优先于一切 —— 授权已经撤了而实例还握着笔记库权限,界面却报「已卸载」,这是最坏的组合),再把错误抛给调用方。 */
-  reloadOne(id: string, opts?: { force?: boolean; strict?: boolean }): Promise<void>
+  reloadOne(id: string, opts?: { force?: boolean; strict?: boolean; ifSetup?: AmadeusPlugin['setup'] }): Promise<void>
   /** 最近一次 setup 抛错的信息(按插件 id;成功激活即清)。Agent 自建 Space 的加载失败靠它回写给 agent。 */
   lastSetupError: Record<string, string>
   openPluginsFolder(): void
@@ -1075,6 +1075,9 @@ export const agentSpaceSourceUrl = (pluginId: string): string | null => agentLiv
 
 /** reloadOne 的按 id 串行链。 */
 const reloadChains = new Map<string, Promise<void>>()
+// A failed retry leaves its paused setup pinned. The next successful read
+// must replace that setup even when the entry code itself did not change.
+const failedResumes = new WeakSet<AmadeusPlugin['setup']>()
 
 /** 外置插件最近装入的源码(按 id):reloadOne 用来跳过「磁盘内容没变」的重载(应用刚起第一次看到戳就不用拆装一遍)。 */
 const loadedCode = new Map<string, string>()
@@ -3865,7 +3868,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
     }
     const s0 = get()
     const keep = (cur: AmadeusPlugin, src: ExternalPluginSource | undefined): src is ExternalPluginSource =>
-      !!src && !force && sameRuntime(cur, src) && !s0.lastSetupError[cur.id]
+      !!src && !force && !failedResumes.has(cur.setup) && sameRuntime(cur, src) && !s0.lastSetupError[cur.id]
     const unmarked = sources
     sources = markAddonChains(sources) // 拓展的拓展不做:extends 指到另一个拓展的拒载(pluginDeps.ts)
     const chain = new Set(sources.filter((src, i) => src !== unmarked[i]).map((src) => src.id))
@@ -3954,7 +3957,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
         return true
       }, () => false), // 后端不在(纯网页)就安静放弃:设置页的标签照样在
     // 第 2 期第 2 步:setup 里读原插件数据被「数据格式变了」停住而加载失败的拓展,用户点了「仍然启用」→ 重跑它的 setup
-    retry: (id) => { void get().reloadOne(id, { force: true }).catch((e) => console.warn(`[amadeus] add-on "${id}" retry failed`, e)) },
+    retry: (id, ifSetup) => { void get().reloadOne(id, { force: true, ifSetup }).catch((e) => console.warn(`[amadeus] add-on "${id}" retry failed`, e)) },
   })
 
   return {
@@ -4082,12 +4085,17 @@ export const usePluginStore = create<PluginState>((set, get) => {
       // 同一个 id 的重载**串行**:发起加载的窗口会同时收到「自己那次显式重载」与「主进程的全窗广播」,两个并发的
       // reloadOne 各自 teardown + 装载,谁后落定谁赢,setup 还会白跑两遍(check:sandbox 五跑一红就是它)。
       const run = async (): Promise<void> => {
+        // A queued retry belongs to the paused setup. An earlier reload may have
+        // already replaced it and started the restored add-on.
+        const superseded = () => opts?.ifSetup && get().plugins.find((p) => p.id === id)?.setup !== opts.ifSetup
+        if (superseded()) return
         let sources: ExternalPluginSource[] = []
         try {
           const inventory = await readExternalInventory()
           sources = inventory.sources
           if (!inventory.complete) inventoryComplete = false
         } catch (e) {
+          if (opts?.ifSetup && !superseded()) failedResumes.add(opts.ifSetup)
           if (!opts?.strict) return
           const stale = get().plugins.find((p) => p.id === id)
           if (stale?.dev) { // fail closed:读不到来源 ≠ 来源还在
@@ -4098,6 +4106,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
           }
           throw e
         }
+        if (superseded()) return
         if (get().plugins.find((p) => p.id === id)?.builtin) return // 内置插件不是磁盘来源,没有「重读」可言
         // 来源身份也算运行身份(sameRuntime):刚从安装版复制出来的开发副本,代码可以与安装版一字不差 ——
         // 只比代码的话「在 Forsion 中加载」开了等于没开,撤下开发副本后它也永远拆不掉。
