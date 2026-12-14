@@ -793,7 +793,7 @@ const api = {
   // 不是公开插件 API,不写进插件作者手册;契约见 electron/computerUsePip.ts。open() 只在用户点了「移到悬浮窗」时调:
   // 已开着就叫到原处回 true;插件没装 / 没启用回 false、不开窗。
   computerUsePip: {
-    open: (): Promise<boolean> => ipcRenderer.invoke('computerUsePip:open'),
+    open: (run?: string): Promise<boolean> => ipcRenderer.invoke('computerUsePip:open', run),
     close: (): Promise<void> => ipcRenderer.invoke('computerUsePip:close'),
     isOpen: (): Promise<boolean> => ipcRenderer.invoke('computerUsePip:isOpen'),
   },
