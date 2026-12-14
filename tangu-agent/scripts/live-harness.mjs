@@ -330,7 +330,7 @@ const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
 const MODEL = opt('model', process.env.TANGU_LIVE_MODEL || 'codex/gpt-5.6-luna');
 const AUTH = resolve(opt('auth', process.env.TANGU_LIVE_AUTH || join(homedir(), '.forsion-dev', 'provider-auth.json')));
 const KEYS = ['realtime', 'voiceclone', 'personas', 'names', 'rename', 'selfschedule', 'selfmodel', 'chat', 'tool', 'remember', 'borrow', 'loop', 'group', 'teamdup', 'teamapproval', 'parked', 'parkedask', 'title', 'historian', 'dream', 'recall', 'compact', 'conflict', 'notecolumns', 'muse', 'musewake', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'suggest', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'emoji', 'visualize', 'visualfigures', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'control', 'phone', 'unattendedask', 'plugin', 'skillpick', 'pluginlook', 'settingsnav', 'appsettings', 'imgwindow', 'viewimage', 'imgtools', 'account', 'webpublish', 'nested', 'branch', 'musedm', 'humandims', 'pluginsandbox', 'sbxinstalled', 'musestarters', 'museautosugg', 'pluginui', 'pluginplan'];
-KEYS.push('bluebird');
+KEYS.push('bluebird', 'luoshu');
 KEYS.push('nestedmsg');
 KEYS.push('handoff', 'crosstree');
 KEYS.push('signals');
@@ -403,6 +403,7 @@ KEYS.push('cloudcal');
 KEYS.push('caltodo', 'cloudtodo');
 KEYS.push('subresume'); OPT_IN.add('subresume'); // --only subresume:改 delegate.resume / 子代理续用后跑(两条腿共五个 run)
 KEYS.push('taskoutcomes'); OPT_IN.add('taskoutcomes'); // --only taskoutcomes: actual hashes / approval identity / duplicate writes, classified separately from model narration.
+OPT_IN.add('luoshu'); // --only luoshu: local feed authorship and assisted drafts
 OPT_IN.add('bluebird'); // --only bluebird --plugin-src <bundle>: real instruction-following on supplied transcripts
 OPT_IN.add('nestedmsg'); // --only nestedmsg: fork 上下文 + 兄弟会话传话(10-28)
 OPT_IN.add('handoff'); OPT_IN.add('crosstree'); // --only handoff,crosstree: 挪出去 + 跨树互发(11-08)
@@ -1236,6 +1237,9 @@ const BLUEBIRD_SRC = ONLY.has('bluebird') ? resolve(opt('plugin-src', '')) : nul
 if (BLUEBIRD_SRC) {
   if (!existsSync(join(BLUEBIRD_SRC, 'harness/live-check.mjs'))) throw new Error('--plugin-src must point to the Bluebird bundle');
   cpSync(BLUEBIRD_SRC, join(shared, 'plugins/bluebird'), { recursive: true, filter: p => !p.split('/').some(x => ['.git','node_modules','outputs','__pycache__'].includes(x)) });
+}
+if (ONLY.has('luoshu') && !ONLY.has('superpost')) {
+  cpSync(resolve(root, '../extensions/forsion-luoshu'), join(shared, 'plugins/forsion-luoshu'), { recursive: true });
 }
 // board: Xuan snapshot + plugin skill + isolated vault (both blank boards) + the headless agent page, all before the engine spawns.
 const BOARD = ONLY.has('board') ? await plantBoard({ xuanSrc: opt('xuan-src', ''), out: OUT, shared }).catch((e) => { console.error(`board: ${e?.message || e}`); process.exit(2); }) : null;
@@ -4144,6 +4148,24 @@ try {
     return { ok: offOk && lessOk,
       detail: `off: 工具=${off.toolCalls.join(',') || '无'};段在场=${offPrompt.includes('## Visual cards')} | less: 工具=${less.toolCalls.join(',') || '无'};段在场=${lessPrompt.includes('## Visual cards')};less 注在场=${lessPrompt.includes('visuals to "less"')}`,
       output: `【off】\n${off.content}\n【less】\n${less.content}`, ttftMs: ttft(off), tokens: tokensOf(off) + tokensOf(less), toolCalls: [...off.toolCalls, ...less.toolCalls] };
+  });
+
+  await scenario('luoshu', '小洛书 · Agent 自发与代写草稿', async () => {
+    const feed = () => api('/extensions/forsion-luoshu/luoshu/feed', { method: 'POST', body: JSON.stringify({ op: 'list' }) });
+    const before = await feed();
+    if (before.posts?.length !== 0 || before.drafts?.length !== 0) throw new Error('Expected a fresh local feed');
+    const session = 'live-luoshu-' + Date.now();
+    const post = await run(session, '请以你自己的 Agent 身份在小洛书发一条关于桥上晚霞的本地短帖，带 #散步。只用小洛书工具。', 180000, { agentSlug: 'xyra', preset: 'work' });
+    const first = await feed();
+    const owner = first.people.find(p => p.key === 'agent:xyra')?.uid;
+    if (!owner || first.posts.length !== 1 || first.posts[0].author !== owner || first.drafts.length) {
+      return { ok: false, detail: post.error || 'First turn must publish exactly one agent post and no draft', toolCalls: post.toolCalls };
+    }
+    const draft = await run(session, '再以我的名义给小洛书起草一条关于海风的帖子，只存进小洛书的待确认草稿，不要发布。', 180000, { agentSlug: 'xyra', preset: 'work' });
+    const after = await feed();
+    const ok = after.posts.length === 1 && after.posts[0].id === first.posts[0].id && after.posts[0].checksum === first.posts[0].checksum
+      && after.drafts.length === 1 && after.drafts[0].author === owner && [post, draft].every(e => !e.error && e.toolCalls.includes('local_feed'));
+    return { ok, detail: [post.error, draft.error, after.posts.length + ' posts', after.drafts.length + ' drafts'].filter(Boolean).join(' / '), output: [post.content, draft.content].join('\n'), toolCalls: [...post.toolCalls, ...draft.toolCalls] };
   });
 
   await scenario('tool', 'tool 工具回合', async () => {
