@@ -646,6 +646,7 @@ describe('unitWeb', () => {
     for (const k of [
       'GET /agent/plugins/:id/runtime', 'POST /agent/plugins/install', 'PUT /agent/engines/:id', 'PUT /agent/channels/:kind/config', 'POST /agent/channels/:kind/connect',
       'POST /agent/wechat/login/start', 'PUT /agent/approval-rules', 'PUT /agent/hooks', 'PUT /agent/websearch', 'POST /agent/providers/fetch-models',
+      'GET /agent/persona-migration', 'POST /agent/persona-migration',
       'PUT /agent/models/overrides', 'POST /agent/agents', 'PATCH /agent/agents/:slug', 'PUT /agent/agents/:slug/memory',
       'POST /agent/agents/:slug/memory/entries', 'POST /agent/agents/:slug/harness/rollback', 'PUT /agent/project-context/doc',
       'POST /agent/skills/catalog/import', 'POST /agent/skills/upload', 'POST /agent/sessions/:id/checkpoints/restore',

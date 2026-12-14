@@ -38,6 +38,8 @@ export const ENGINE_ROUTES: readonly EngineRoute[] = [
   { method: 'POST', path: '/agent/agents/:slug/rename', access: 'deny-remote', src: 'routes/agents.ts', why: 'rename Agent' },
   { method: 'GET', path: '/agent/agents/:slug/stand-ins', access: 'deny-remote', src: 'routes/agents.ts', why: 'stand-ins are local-only; lists channel and contact identifiers' },
   { method: 'GET', path: '/agent/agents/:slug/uninstall-preview', access: 'deny-remote', src: 'routes/agents.ts', why: 'uninstall preview (only feeds a local delete)' },
+  { method: 'GET', path: '/agent/persona-migration', access: 'deny-remote', src: 'routes/agents.ts', why: 'Local upgrade preview contains personal names and IDs' },
+  { method: 'POST', path: '/agent/persona-migration', access: 'deny-remote', src: 'routes/agents.ts', why: 'Only the local user may migrate agent folders, memories and chat references' },
   { method: 'GET', path: '/agent/stand-ins', access: 'deny-remote', src: 'routes/agents.ts', why: 'stand-ins are local-only; lists channel and contact identifiers' },
   { method: 'GET', path: '/agent/tool-catalog', access: 'allow', delegatedAdmin: true, src: 'routes/agents.ts', why: 'tool catalog' },
   { method: 'GET', path: '/agent/user-profile', access: 'allow', src: 'routes/agents.ts', why: 'read user profile' },
