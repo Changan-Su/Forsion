@@ -4292,3 +4292,12 @@ export function windowPluginStatus(id: string, source?: ExternalPluginSource) {
     return { status: 'different', loaded } as const
   return { status: loaded === source.version ? 'same' : 'manifest', loaded } as const
 }
+
+/** Host-only lookup for active engine contributions. Uses the same ownership
+ * check as the plugin transport, including custom install directory names. */
+export function activePluginRoute(pluginId: string, engine: string, path: string): string | undefined {
+  const { plugins, activeIds } = usePluginStore.getState()
+  const bundle = plugins.find(p => p.id === pluginId)?.bundle
+  if (!bundle || !activeIds.includes(pluginId)) return
+  return pluginRequestPath(bundle.dir ?? pluginId, engine, path, bundle.enginePlugins ?? [])
+}
