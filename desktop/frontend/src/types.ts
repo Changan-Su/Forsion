@@ -1058,7 +1058,7 @@ declare global {
         onExit(id: string, cb: (code: number) => void): () => void
       }
       listProviders?(): Promise<DirectProviderConfig[]>
-      saveProvider?(provider: DirectProviderConfig): Promise<DirectProviderConfig[]>
+      saveProvider?(provider: DirectProviderConfig, expected?: DirectProviderConfig | null): Promise<DirectProviderConfig[]>
       /** 本机 CC Switch / Claude Code / Codex 里能导入的连接(electron/discovery/providers.ts;只有 key 末 4 位)。 */
       scanLocalProviders?(force?: boolean): Promise<LocalProviderCandidate[]>
       importLocalProviders?(ids: string[]): Promise<DirectProviderConfig[]>

@@ -1,9 +1,10 @@
 /* 设置 → 模型 → 模型与服务(ModelSources.tsx / ModelPickerSettings.tsx)。只读 token;胶囊样子同首启引导的服务商胶囊。 */
 
 /* 来源胶囊(和添加 / 分组 / 刷新同一行,按钮靠右) */
-.model-lib-top { display: flex; align-items: flex-start; gap: 12px; margin: 0 0 12px; }
-.model-lib-actions { display: flex; align-items: center; gap: 6px; flex: none; margin-left: auto; }
-.msvc-sources { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: var(--control-height, 30px); }
+.model-lib-top { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px; margin: 0 0 12px; }
+.model-lib-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; max-width: 100%; margin-left: auto; }
+.msvc-add-pair { display: flex; align-items: center; gap: 6px; }
+.msvc-sources { flex: 1 1 280px; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: var(--control-height, 30px); }
 .msvc-sources-label { color: var(--text-muted); font-size: var(--ui-font-meta); margin-right: 2px; }
 .msvc-chip {
   display: inline-flex; align-items: center; gap: 6px; padding: 4px 11px; border: 0; border-radius: var(--radius-pill);
@@ -55,15 +56,42 @@
 .msvc-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .msvc-search { flex: 1; min-width: 160px; display: flex; align-items: center; gap: 6px; padding: 0 10px; height: var(--control-height, 30px); border-radius: var(--radius-sm); background: var(--overlay-light); color: var(--text-muted); }
 .msvc-search input { flex: 1; min-width: 0; border: 0; background: transparent; padding: 0; height: 100%; outline: none; box-shadow: none; color: var(--text); font: inherit; font-size: var(--ui-font-body); }
-.msvc-models { display: grid; max-height: min(46vh, 380px); overflow-y: auto; }
-.msvc-models-note { display: flex; align-items: center; gap: 6px; margin: 8px 2px; }
-.msvc-model { display: flex; align-items: center; gap: 10px; padding: 8px 2px; border-bottom: var(--border-width) solid var(--border); cursor: pointer; font-size: var(--ui-font-body); }
-.msvc-model:last-child { border-bottom: 0; }
-.msvc-model.is-disabled { cursor: default; }
-.msvc-model.is-disabled .msvc-model-name { color: var(--text-muted); }
-.msvc-dialog .model-lib-count { margin-left: 5px; color: var(--text-faint); }
-.msvc-model-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.msvc-more { justify-self: start; }
+/* Limit the dialog to the actual backdrop, including desktop zoom. */
+.modal.msvc-dialog { max-height: 100%; max-width: 100%; }
+.modal.msvc-dialog.modal-md { width: 670px; height: 674px; }
+.msvc-dialog .modal-head { gap: 8px; flex: none; }
+.msvc-dialog.modal-md .modal-head > span:first-child { flex: none; }
+.msvc-undo { padding: 6px 10px; margin-bottom: 10px; background: var(--overlay-light); border-radius: var(--radius-sm); font-size: var(--ui-font-meta); }
+.msvc-dialog .msvc-provider { width: auto; max-width: 45%; min-width: 0; font-size: var(--ui-font-meta); }
+.msvc-dialog-foot { flex: none; flex-wrap: wrap; }
+.modal-md.msvc-dialog .msvc-dialog-foot { min-height: 62px; border-top: var(--border-width) solid var(--border); }
+.modal-md.msvc-dialog .msvc-dialog-body { display: flex; flex-direction: column; flex: 1; overflow: hidden; }
+.msvc-dialog .msvc-search { flex: none; height: 42px; gap: 10px; }
+.msvc-search:focus-within { outline: var(--border-width) solid var(--text-muted); outline-offset: -1px; }
+.msvc-dialog .msvc-ids { flex: none; width: 100%; height: min(105px, 18vh); resize: none; font-family: var(--font-mono); }
+.msvc-dialog .msvc-toolbar { flex: none; }
+.msvc-filters { display: flex; align-items: center; gap: 4px; }
+.msvc-filters button { font: inherit; font-size: var(--ui-font-meta); color: var(--text-muted); background: transparent; border: none; padding: 6px 9px; border-radius: var(--radius-sm); cursor: pointer; }
+.msvc-filters button:hover { background: var(--overlay-light); }
+.msvc-filters button[aria-pressed=true] { background: var(--overlay-medium); color: var(--text); font-weight: 550; }
+.msvc-models { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.msvc-models-note { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 10px 2px; }
+.msvc-model { display: flex; width: 100%; text-align: left; align-items: center; gap: 12px; padding: 10px; min-height: 58px; border: none; background: transparent; color: var(--text); border-radius: var(--radius-md); font: inherit; font-size: var(--ui-font-meta); }
+button.msvc-model { cursor: pointer; }
+.msvc-model:hover, .msvc-model.active, .msvc-model[aria-pressed=true] { background: var(--overlay-light); }
+.msvc-model:disabled { cursor: default; color: var(--text-muted); }
+.msvc-model .msvc-sub { display: inline-flex; align-items: center; gap: 4px; }
+.msvc-symbol { display: grid; place-items: center; flex: none; width: 34px; height: 34px; background: var(--overlay-light); color: var(--text-muted); border-radius: var(--radius-md); }
+.msvc-model[aria-pressed=true] .msvc-symbol { background: var(--action-fill); color: var(--on-action); }
+.msvc-model-name { min-width: 0; flex: 1; font-size: var(--ui-font-body); font-weight: 550; }
+.msvc-model-name small { display: block; font-size: var(--ui-font-meta); color: var(--text-muted); font-weight: 400; }
+.msvc-model-name, .msvc-model-name small, .msvc-dialog-foot .msvc-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msvc-dialog-body > [role=alert] { overflow: auto; max-height: 5em; overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .msvc-dialog .msvc-dialog-body, .msvc-dialog .modal-head, .msvc-dialog .msvc-dialog-foot { padding-inline: 10px; }
+  .msvc-filters button { padding-inline: 5px; }
+  .msvc-model { padding-inline: 4px; gap: 7px; }
+}
 
 /* 模型库里的新东西 */
 .model-lib-filter { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 9px; border-radius: var(--radius-pill); background: var(--overlay-light); font-size: var(--ui-font-meta); color: var(--text); }

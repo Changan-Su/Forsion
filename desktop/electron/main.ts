@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { skillsShHits, skillsShRef } from '../../tangu-agent/src/contracts/skillsSh'
 import type { WindowDropPoint, WindowView } from '../shared/windowDrop'
 import { applyMcpSnapshot, mergeMcpImport, parseMcpInput } from '../shared/mcpConfig'
@@ -469,25 +470,31 @@ interface DirectProviderConfig {
 
 async function readProvidersFile(): Promise<DirectProviderConfig[]> {
   const sec = (await readHomeConfig()).providers
-  if (sec !== undefined) return Array.isArray(sec) ? sec : []
-  return readLegacyProviders()
+  if (sec === undefined) return readLegacyProviders()
+  if (!Array.isArray(sec)) throw new Error('invalid-providers')
+  return sec
 }
-/** providers 段缺失时回落的 legacy providers.json(引擎首启迁移进 config.json 后就改名 .bak 了)。 */
-async function readLegacyProviders(): Promise<DirectProviderConfig[]> {
+/** Only an absent legacy file means no providers. Never shadow an unreadable list. */
+function readLegacyProviders(): DirectProviderConfig[] {
+  let raw: string
   try {
-    const parsed = JSON.parse(await readFile(join(tanguDataDir(), 'providers.json'), 'utf8')) // legacy 文件在引擎域
-    return Array.isArray(parsed) ? parsed : Array.isArray(parsed?.providers) ? parsed.providers : []
-  } catch {
-    return []
+    raw = readFileSync(join(tanguDataDir(), 'providers.json'), 'utf8')
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw new Error('unreadable-providers')
   }
+  let parsed
+  try { parsed = JSON.parse(raw) } catch { throw new Error('invalid-providers') }
+  const list = Array.isArray(parsed) ? parsed : parsed?.providers
+  if (!Array.isArray(list)) throw new Error('invalid-providers')
+  return list
 }
-
-/** 读改写 providers 段:锁内拿写入那一刻的列表算新列表,返回写入后的列表。legacy 回落文件只读、没有并发写者,锁外先读好。 */
+/** Resolve the fallback only when the locked configuration has no provider section. */
 async function updateProvidersFile(fn: (list: DirectProviderConfig[]) => DirectProviderConfig[]): Promise<DirectProviderConfig[]> {
-  const legacy = await readLegacyProviders()
   let next: DirectProviderConfig[] = []
   await saveHomeSection('providers', (sec: unknown) => { // 唯一真源:落 config.json providers 段(0600)
-    next = fn(sec === undefined ? legacy : Array.isArray(sec) ? sec : [])
+    if (sec !== undefined && !Array.isArray(sec)) throw new Error('invalid-providers')
+    next = fn(sec === undefined ? readLegacyProviders() : sec)
     return next
   })
   return next
@@ -5330,10 +5337,17 @@ app.whenReady().then(async () => {
 
   // ── 直连 provider 管理(写 ~/.tangu/providers.json;managed 模式保存后重启后端加载)──
   ipcMain.handle('providers:list', () => readProvidersFile())
-  ipcMain.handle('providers:save', async (_e, provider: DirectProviderConfig) => {
+  ipcMain.handle('providers:save', async (_e, provider: DirectProviderConfig, expected?: DirectProviderConfig | null) => {
     if (!provider?.providerId || !provider?.baseUrl) throw new Error('providerId 与 baseUrl 必填')
     const list = await updateProvidersFile((cur) => {
       const i = cur.findIndex((p) => p.providerId === provider.providerId)
+      // A snapshot guards edits, null is create-only. Legacy callers omit the precondition.
+      if (expected !== undefined && (
+        !isDeepStrictEqual(i < 0 ? null : cur[i], expected) ||
+        cur.some((p, index) => index !== i && p.providerId === provider.providerId)
+      )) {
+        throw new Error(expected === null ? 'provider-exists' : 'provider-stale')
+      }
       if (i >= 0) cur[i] = provider
       else cur.push(provider)
       return cur

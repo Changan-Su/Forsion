@@ -82,7 +82,7 @@ function CtxWindowInput({ model, onSave }: { model: ModelInfo; onSave: (modelId:
  */
 export type LibKind = ModelKind | 'websearch'
 
-export function ModelPickerSettings({ catalog, kind: rawKind, onKind, subscriptionIds, onContextWindow, onRefresh, loading, autoCompact, sources, webSearch, footer, onAddModels, rowActions, defaultChatId, providerFilter, onProviderFilter }: {
+export function ModelPickerSettings({ catalog, kind: rawKind, onKind, subscriptionIds, onContextWindow, onRefresh, loading, autoCompact, sources, webSearch, footer, additionNotice, onAddConnection, onAddModels, rowActions, defaultChatId, providerFilter, onProviderFilter }: {
   catalog: Record<ModelKind, CatalogItem[]>
   kind: LibKind
   onKind: (k: LibKind) => void
@@ -98,6 +98,8 @@ export function ModelPickerSettings({ catalog, kind: rawKind, onKind, subscripti
   webSearch?: ReactNode
   /** 页底(脱敏设置、导入本机配置之类)。 */
   footer?: ReactNode
+  additionNotice?: ReactNode
+  onAddConnection?: () => void
   onAddModels?: () => void
   /** 每行的 ⋯ 菜单;返回空 = 这行没有 ⋯。 */
   rowActions?: (c: CatalogItem, kind: ModelKind) => CapabilityMenuItem[]
@@ -171,12 +173,16 @@ export function ModelPickerSettings({ catalog, kind: rawKind, onKind, subscripti
 
   // 有来源胶囊(桌面的模型与服务页)时,添加 / 分组 / 刷新挪到胶囊那一行的右端:类型标签多了「联网搜索」,一行放不下
   const actions = <>
-    {!showWebSearch && onAddModels && <button className="btn primary sm" onClick={onAddModels}><Plus size={12} />{t('lib.addModels')}</button>}
+    {(onAddConnection || onAddModels) && <div className="msvc-add-pair">
+      {onAddConnection && <button className="btn ghost sm msvc-chip-add" onClick={onAddConnection}><Plus size={12} />{t('msvc.addConnection')}</button>}
+      {onAddModels && <button className="btn primary sm" onClick={onAddModels}><Plus size={12} />{t('lib.addModels')}</button>}
+    </div>}
     {!showWebSearch && kind === 'llm' && <button className="btn ghost sm" aria-expanded={groupsOpen} onClick={() => setGroupsOpen((o) => !o)}><Layers size={12} />{t('picker.groups')}</button>}
     {!showWebSearch && onRefresh && <button className="btn ghost sm" disabled={loading} onClick={onRefresh}><RefreshCw size={12} className={loading ? 'spin' : ''} />{t('lib.refresh')}</button>}
   </>
   return <div className="model-lib">
     {sources && <div className="model-lib-top">{sources}<div className="model-lib-actions">{actions}</div></div>}
+    {additionNotice}
     <div className="model-lib-bar">
       <div className="seg" role="group" aria-label={t('lib.kinds')}>
         {MODEL_KINDS.map((k) => <button key={k} aria-pressed={!showWebSearch && k === kind} className={!showWebSearch && k === kind ? 'active' : ''} onClick={() => { onKind(k); setQuery('') }}>

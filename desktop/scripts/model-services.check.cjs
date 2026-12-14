@@ -6,7 +6,7 @@
  *  S2 旧深链 model/m-websearch 落到同一页的「联网搜索」标签。
  *  S3 点连接胶囊开浮层:地址、Key 尾号、模型数;「重新检测」走 /agent/providers/test,状态变「已连接」。
  *  S4 「添加连接」:默认 OpenAI,名称被占用时顺延 openai-2;换 Anthropic 填好地址与原生协议、先前粘的 Key 清空不外发;粘 Key 后自动拉清单并检测。
- *  S5 下一步进「添加模型」:模型多时缺省「常用」;勾两个、点添加 → 连接和两个模型一起写进 config.json。
+ *  S5 下一步进「添加模型」:长列表、搜索、粘贴、撤销;勾两个、点添加 → 连接和两个模型一起写进 config.json。
  *  S6 每行 ⋯:自带 Key 的对话模型有设默认 / 能看图 / 类型 / 移除;移除写盘;对话名单只剩一个时「移除」不可点。
  *  S7 英文界面:胶囊、弹窗没有中文残留。
  *  S8 设置搜索「脱敏」落到本页页底的脱敏卡(原在提供方页)。
@@ -49,8 +49,8 @@ const PROVIDERS = [
   { providerId: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: 'sk-demo-openai-0001', modelIds: ['gpt-6.1', 'gpt-6.1-mini'] },
   { providerId: 'deepseek', baseUrl: 'https://api.deepseek.com', apiKey: 'sk-demo-deepseek-9a7c', modelIds: ['deepseek-v4-pro'], noVisionModelIds: ['deepseek-v4-pro'] },
 ]
-// 「拉取模型」回 60 个(过了 40 个的门槛 → 弹窗缺省「常用」)
-const UPSTREAM = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', ...Array.from({ length: 57 }, (_, i) => `claude-legacy-${i}`)]
+// 「拉取模型」回 320 个，覆盖长目录
+const UPSTREAM = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'org/foo', 'org/Foo', ...Array.from({ length: 315 }, (_, i) => `claude-legacy-${i}`)]
 
 async function main() {
   if (!fs.existsSync(path.join(ROOT, 'out/main/main.js'))) {
@@ -90,7 +90,7 @@ async function main() {
 
     const floating = () => app.windows().filter((w) => !w.isClosed() && w.url().includes('window=floating')).pop()
     const look = async (mode, lang) => {
-      await main.evaluate(([m, l]) => { localStorage.setItem('forsion_theme_pref', m); localStorage.setItem('tangu_locale', l) }, [mode, lang])
+      await main.evaluate(([m, l]) => { localStorage.setItem('forsion_ui_zoom', '1.1'); localStorage.setItem('forsion_theme_pref', m); localStorage.setItem('tangu_locale', l) }, [mode, lang])
       const fl = floating()
       if (fl) await fl.close().catch(() => {})
       await main.reload({ waitUntil: 'domcontentloaded' })
@@ -115,7 +115,7 @@ async function main() {
     const nav = await fl.evaluate(() => [...document.querySelectorAll('.settings-nav-subitem')].map((b) => b.textContent.trim()))
     const chips = await fl.evaluate(() => [...document.querySelectorAll('.msvc-sources .msvc-chip')].map((b) => b.textContent.trim()))
     check('S1 旧深链 model/m-providers → 模型与服务;左栏没有提供方 / 联网搜索;有来源胶囊',
-      nav.includes('模型与服务') && !nav.includes('提供方') && !nav.includes('联网搜索') && chips.includes('openai') && chips.includes('deepseek') && chips.some((c) => c.includes('添加连接')), { nav, chips })
+      nav.includes('模型与服务') && !nav.includes('提供方') && !nav.includes('联网搜索') && chips.includes('openai') && chips.includes('deepseek') && (await fl.locator('.msvc-add-pair button').allTextContents()).map(x => x.trim()).join('/') === '添加服务商/添加模型', { nav, chips })
     await fl.screenshot({ path: path.join(shots, 'page-light-zh.png') })
 
     // S3 连接浮层
@@ -152,21 +152,78 @@ async function main() {
     const lastFetch = seen.fetches.at(-1)
     check('S4c 粘 Key 后自动拉清单并检测(带原生协议)', found && lastFetch?.protocol === 'anthropic-messages' && seen.tests.at(-1)?.modelId === 'claude-opus-5-5', { lastFetch, lastTest: seen.tests.at(-1) })
     await fl.screenshot({ path: path.join(shots, 'add-connection-light-zh.png') })
-    await dlg.locator('button', { hasText: '下一步' }).click()
+    await dlg.locator('button', { hasText: '连接并选模型' }).click()
 
     // S5 添加模型
     const md = fl.locator('.msvc-dialog')
     await md.locator('.msvc-models').waitFor({ timeout: 5000 })
+    check('S5 草稿在提交前没有写盘', !savedProviders().some(x => x.providerId === 'anthropic'))
     const rows = await md.locator('.msvc-model').count()
-    const activeFilter = await md.locator('.seg button.active').nth(1).innerText()
-    check('S5a 60 个模型时缺省「常用」,只列认得的 3 个', activeFilter.trim() === '常用' && rows === 3, { activeFilter, rows })
-    await md.locator('.msvc-model', { hasText: 'claude-opus-5-5' }).locator('input').check()
-    await md.locator('.msvc-model', { hasText: 'claude-sonnet-5-5' }).locator('input').check()
+    const geometry = () => md.evaluate(el => {
+      const rect = selector => el.querySelector(selector).getBoundingClientRect()
+      return [rect('.msvc-search').top, rect('.msvc-dialog-foot').top, el.getBoundingClientRect().height]
+    })
+    const start = await geometry()
+    await fl.screenshot({ path: path.join(shots, 'catalog-light-zh.png') })
+    const input = md.locator('.msvc-search input')
+    await input.fill('claude-opus')
+    const filtered = await geometry()
+    await input.fill('')
+    await md.getByText('多选', { exact: true }).click()
+    await md.locator('.msvc-model').first().click()
+    await md.locator('.msvc-model').last().scrollIntoViewIfNeeded()
+    const end = await geometry()
+    check('S5a 320 项、筛至一项、滚到底部，搜索与底栏固定', rows === 320 && [filtered, end].every(g => g.every((v, i) => Math.abs(v - start[i]) < 1)), { rows, start, filtered, end })
+    await input.fill('sonnet')
+    await md.locator('.msvc-model').first().click()
+    await md.getByText('已选 2 个', { exact: true }).click()
     await fl.screenshot({ path: path.join(shots, 'add-models-light-zh.png') })
     await md.locator('.msvc-dialog-foot button.primary').click()
     const wrote = await waitFor(() => savedProviders().some((p) => p.providerId === 'anthropic'), 8000)
     const anthSaved = savedProviders().find((p) => p.providerId === 'anthropic')
     check('S5b 连接和两个模型一起写盘(协议、Key 都在)', wrote && JSON.stringify(anthSaved?.modelIds) === JSON.stringify(['claude-opus-5-5', 'claude-sonnet-5-5']) && anthSaved?.protocol === 'anthropic-messages' && anthSaved?.apiKey === 'sk-ant-demo-not-real' && anthSaved?.baseUrl === 'https://api.anthropic.com/v1', anthSaved)
+
+    const savedIds = () => savedProviders().find(x => x.providerId === 'anthropic')?.modelIds || []
+    await input.fill('org/Foo')
+    await input.press('Enter')
+    check('S5c 回车添加', await waitFor(() => savedIds().includes('org/Foo') && !savedIds().includes('org/foo')))
+    await md.getByText('撤销', { exact: true }).click()
+    check('S5d 撤销只还原本次添加', await waitFor(() => savedIds().join() === anthSaved.modelIds.join()))
+    await input.evaluate(el => {
+      const clipboardData = new DataTransfer()
+      clipboardData.setData('text/plain', 'org/demo-chat, org/demo-chat\nclaude-opus-5-5\norg/another-chat')
+      el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }))
+    })
+    await md.locator('.msvc-ids').waitFor()
+    check('S5e 粘贴按完整 ID 去重并排除已有项', await md.locator('.msvc-model').count() === 2)
+    await md.locator('.msvc-dialog-foot button.primary').click()
+    check('S5f 批量写盘并保留命名空间', await waitFor(() => savedIds().length === 4 && savedIds().includes('org/demo-chat') && savedIds().includes('org/another-chat')))
+    await md.getByText('完成', { exact: true }).click()
+    await fl.locator('.msvc-undo').getByText('撤销', { exact: true }).click()
+    check('S5h 关闭后在模型库撤销批量添加', await waitFor(() => savedIds().join() === anthSaved.modelIds.join()))
+    await fl.locator('.msvc-chip-add').click()
+    await dlg.locator('input[type=password]').fill('sk-only-demo')
+    await dlg.getByText('只保存连接', { exact: true }).click()
+    await dlg.waitFor({ state: 'hidden' })
+    await fl.locator('.msvc-add-pair .primary').click()
+    const only = savedProviders().find(x => x.providerId === 'openai-2')
+    check('S5g 只保存后默认选中新连接', await md.locator('.msvc-provider').inputValue() === 'openai-2' && !!only && !only.modelIds?.length)
+    const guarded = await fl.evaluate(async () => {
+      const api = window.tangu
+      const old = (await api.listProviders()).find(x => x.providerId === 'openai-2')
+      if (!old) return false
+      const refuses = async (expected, error) => {
+        try { await api.saveProvider(old, expected); return false } catch (e) { return String(e).includes(error) }
+      }
+      if (!await refuses(null, 'provider-exists')) return false
+      const updated = { ...old, modelIds: ['other'] }
+      await api.saveProvider(updated, old)
+      if (!await refuses(old, 'provider-stale')) return false
+      await api.deleteProvider(old.providerId)
+      return refuses(updated, 'provider-stale')
+    })
+    check('S5i 同名新建、过期修改、删除后旧快照回写均拒绝', guarded && !savedProviders().some(x => x.providerId === 'openai-2'))
+    await md.getByText('完成', { exact: true }).click()
 
     // S6 每行 ⋯
     fl = await open('model/m-display')
@@ -226,6 +283,27 @@ async function main() {
     check('S7 英文界面:胶囊、类型标签、添加连接弹窗没有中文', !/[一-鿿]/.test(text), text.replace(/\s+/g, ' ').slice(0, 200))
     await fl.keyboard.press('Escape'); await pause(200)
     await fl.screenshot({ path: path.join(shots, 'page-dark-en.png') })
+    await app.evaluate(({ BrowserWindow }) => { for (const w of BrowserWindow.getAllWindows()) if (w.webContents.getURL().includes('window=floating')) { w.setMinimumSize(400, 400); w.setContentSize(680, 550) } })
+    await fl.locator('.msvc-add-pair .primary').click()
+    await fl.locator('.msvc-model').nth(319).waitFor()
+    await fl.screenshot({ path: path.join(shots, 'quick-dark-en.png') })
+    check('S7b 英文窄窗无溢出', await fl.locator('.msvc-dialog').evaluate(el => !/[一-鿿]/.test(el.innerText) && el.getBoundingClientRect().bottom <= innerHeight && el.scrollWidth <= el.clientWidth))
+
+    // Destructive fixtures stay in the temporary home, after the UI tests.
+    const writeFixture = async (cfg, expected, reason) => {
+      const text = JSON.stringify(cfg)
+      fs.writeFileSync(cfgPath, text)
+      const refused = await fl.evaluate(async ({ provider, expected, reason }) => {
+        try { await window.tangu.saveProvider(provider, expected); return false }
+        catch (e) { return String(e).includes(reason) }
+      }, { provider: PROVIDERS[0], expected, reason })
+      return refused && fs.readFileSync(cfgPath, 'utf8') === text
+    }
+    check('S9 同名记录歧义时拒绝写入', await writeFixture({ providers: [PROVIDERS[0], PROVIDERS[0]] }, PROVIDERS[0], 'provider-stale'))
+    const legacy = path.join(home, 'tangu', 'providers.json')
+    fs.mkdirSync(path.dirname(legacy), { recursive: true })
+    fs.writeFileSync(legacy, '{')
+    check('S10 不用新连接覆盖损坏的旧名单', await writeFixture({}, null, 'invalid-providers'))
   } catch (e) {
     check('运行', false, String(e && e.stack || e).slice(0, 600))
   } finally {

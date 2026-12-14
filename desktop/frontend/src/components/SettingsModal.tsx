@@ -63,8 +63,8 @@ import { openWhatsNew } from './WhatsNewDialog'
 import { DefaultModelsPage } from './DefaultModelsPage'
 import { VoiceSettingsPage } from './VoiceSettingsPage'
 import { catalogByKind, type CatalogItem, type ModelKind } from './modelKinds'
-import { AddConnectionDialog, AddModelsDialog, SourceChips, type ConnectionDraft } from './ModelSources'
-import { bareModelId, canDropLlm, changeModelKind, LIST_KINDS, listKindOf, modelsIn, mutateProvider, removeModel, setTextOnly } from './providerModels'
+import { AddConnectionDialog, AddModelsDialog, ModelUndoNotice, SourceChips, type ConnectionDraft } from './ModelSources'
+import { type ModelAddition, bareModelId, canDropLlm, changeModelKind, LIST_KINDS, listKindOf, modelsIn, mutateProvider, removeModel, setTextOnly } from './providerModels'
 import { realtimeCandidates } from './RealtimeVoiceSettings'
 import { AgentSettingsOverview } from './AgentSettingsOverview'
 import { GlobalSkillsLibrary } from './GlobalSkillsLibrary'
@@ -788,6 +788,8 @@ export const SettingsModal: React.FC<{
   /** 装了 Extend 且登录有效:语音通话的云端模型此时才可选(默认模型页、模型库、语音页三处同一口径)。 */
   const realtimeSignedIn = cloudAccount && !!authSt?.loggedIn && authSt.tokenValid !== false
   /** 模型与服务(11-26 C2):添加连接 / 添加模型两个弹窗,和模型清单「只看某条连接」。 */
+  const [lastAddition, setLastAddition] = useState<ModelAddition>()
+  const [lastProvider, setLastProvider] = useState<string>()
   const [addConnOpen, setAddConnOpen] = useState(false)
   const [addModels, setAddModels] = useState<{ draft?: ConnectionDraft; providerId?: string } | null>(null)
   const [libProvider, setLibProvider] = useState<string | null>(null)
@@ -2592,12 +2594,14 @@ export const SettingsModal: React.FC<{
                       defaultChatId={draft.modelId || models?.defaultModelId || undefined}
                       rowActions={rowActions}
                       providerFilter={libProvider} onProviderFilter={setLibProvider}
-                      onAddModels={isDesktop ? () => setAddModels({}) : undefined}
+                      additionNotice={lastAddition && !addModels && isDesktop ? <ModelUndoNotice change={lastAddition}
+                        onSaved={providersChanged} onDismiss={() => setLastAddition(undefined)} /> : undefined}
+                      onAddConnection={isDesktop ? () => setAddConnOpen(true) : undefined}
+                      onAddModels={isDesktop ? () => customProviders.length ? setAddModels({}) : setAddConnOpen(true) : undefined}
                       sources={isDesktop ? <SourceChips target={homeTarget()} providers={customProviders} onProviders={providersChanged}
                         cloud={cloudAccount ? { signedIn: !!authSt?.loggedIn, count: cloudCount } : null} onManageCloud={() => goTab('forsion')}
                         subs={providers || []} subBusy={providerBusy} onSubLogin={(id) => void doProviderLogin(id)}
-                        onAddConnection={() => setAddConnOpen(true)}
-                        onShowModels={(id) => { setLibKind('llm'); setLibProvider(id) }} /> : undefined}
+                        onShowModels={(id) => { setLibKind('llm'); setLibProvider(id); setLastProvider(id) }} /> : undefined}
                       webSearch={isDesktop && wsRed ? <WebSearchSettings target={homeTarget()} cfg={wsRed} setCfg={setWsRed} /> : undefined}
                       footer={isDesktop ? <>
                         {libMsg && <div className="hint model-catalog-error" role="alert">{libMsg}</div>}
@@ -2617,10 +2621,10 @@ export const SettingsModal: React.FC<{
                         useApp.setState((s) => ({ modelsResp: next, ctxInfoBySession: Object.fromEntries(Object.entries(s.ctxInfoBySession).filter(([, v]) => v.modelId !== modelId)) }))
                       } : undefined} />
                     {addConnOpen && <AddConnectionDialog target={homeTarget()} providers={customProviders} onClose={() => setAddConnOpen(false)}
+                      onSaved={(list, id) => { providersChanged(list); setLastProvider(id); setAddConnOpen(false) }}
                       onNext={(d) => { setAddConnOpen(false); setAddModels({ draft: d }) }} />}
-                    {addModels && <AddModelsDialog target={homeTarget()} providers={customProviders} draft={addModels.draft} initialProviderId={addModels.providerId ?? libProvider}
-                      onClose={() => setAddModels(null)} onSaved={providersChanged}
-                      onAddConnection={() => { setAddModels(null); setAddConnOpen(true) }} />}
+                    {addModels && <AddModelsDialog onAddition={setLastAddition} target={homeTarget()} providers={customProviders} draft={addModels.draft} initialProviderId={addModels.providerId ?? lastProvider ?? libProvider}
+                      onClose={() => setAddModels(null)} onSaved={(list, id) => { providersChanged(list); setLastProvider(id) }} />}
                   </>
                 })()}
 
