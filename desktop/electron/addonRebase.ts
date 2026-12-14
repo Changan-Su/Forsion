@@ -818,7 +818,8 @@ export function createAddonRebase(o: AddonRebaseDeps) {
     await remove(join(jobDir(j.id), 'backup'))
     const out = join(jobDir(j.id), 'swapped-out')
     // 只删确认是刚挪出来的副本；要是有别的内容落在这里，就留着。
-    if ((await addonFolderDigest(out)) === j.verify?.copyDigest || j.source.kind === 'dev') await remove(out)
+    const copyDigest = j.verify?.copyDigest
+    if (j.source.kind !== 'dev' && copyDigest && (await addonFolderDigest(out)) === copyDigest) await remove(out)
   }
 
   async function swap(jobId: string, records?: RebaseRecords | null): Promise<{ ok: true; job: RebaseJob } | { ok: false; code: string; error: string; job?: RebaseJob }> {

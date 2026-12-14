@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { dirIdToken, dirIdentity, dirIdentityFromStat, isDirIdentity, sameDirIdentity } from './dirIdentity'
+import { dirIdToken, dirIdentity, dirIdentityFromStat, isDirIdentity, sameDirIdentity, statTimeMs } from './dirIdentity'
 import { isDevLoaded, isDevLoadStale, readDevLoads, setDevLoad } from './devLoadStore'
 import { addExternalCreation, allowExternalLaunch, externalCreationFor, externalCreations, externalLaunchNeedsReauth, isExternalLaunchAllowed } from './productTrust'
 
@@ -58,6 +58,7 @@ describe('dirIdentity:创建时间', () => {
     const legacy = { dev: id.dev, ino, birth: statSync(A.root).birthtimeMs }
     expect(id).toEqual(legacy)
     expect(sameDirIdentity(legacy, id)).toBe(true)
+    expect(statTimeMs(-100n)).toBe(-1000 + 999_999_900 / 1_000_000)
   })
   it('同一个目录两次取身份相等;dev/ino 相同而创建时间不同、或缺创建时间 → 不是同一个', () => {
     const id = dirIdentity(A.root)!

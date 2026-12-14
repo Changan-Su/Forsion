@@ -29,7 +29,9 @@ function isFileId(value: unknown): value is FileId {
 
 /** Match the fractional millisecond timestamp used in existing records. */
 export function statTimeMs(ns: bigint): number {
-  return Number(ns / 1_000_000_000n) * 1000 + Number(ns % 1_000_000_000n) / 1_000_000
+  const perSecond = 1_000_000_000n
+  const seconds = ns < 0n ? (ns - perSecond + 1n) / perSecond : ns / perSecond
+  return Number(seconds) * 1000 + Number(ns - seconds * perSecond) / 1_000_000
 }
 
 export function dirIdentityFromStat(st: BigIntStats): DirIdentity {
