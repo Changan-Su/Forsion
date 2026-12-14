@@ -24,7 +24,7 @@ import { setInboxCard } from '../inboxCards'
 import { pluginSetupSettled, usePluginStore } from '../pluginStore'
 import type { AmadeusPlugin } from '../types'
 import { resolveAddonBases } from './adapter'
-import { ADDON_INBOX_TIMEOUT_MS, addonHookStates, addonStatus, applyAddonRebaseSwap, beginAddonRebaseSwap, endAddonRebaseSwap, restoreAddonRebaseRecords, snapshotAddonRebaseRecords, withAddonRecordWrite } from './control'
+import { ADDON_HOLD_PREFIX, ADDON_INBOX_TIMEOUT_MS, addonEnableIntent, addonHookStates, addonStatus, applyAddonRebaseSwap, beginAddonRebaseSwap, endAddonRebaseSwap, reconcileAddonRestore, restoreAddonRebaseRecords, snapshotAddonRebaseRecords, withAddonRecordWrite } from './control'
 import { checkRestoredAbsorbs, pendingRestoreHolds } from './absorbs'
 import { addonFailureText } from './failureText'
 import { changelogSection } from './preswap'
@@ -578,7 +578,18 @@ export async function restoreAddonRebase(jobId: string): Promise<boolean> {
   if (inflight) await inflight.catch(() => {})
   const undoReinstall = job.origin === 'store-reinstall'
   const before = undoReinstall ? pluginOf(job.addon.id) : undefined
-  const since = before ? snapshotAddonRebaseRecords(before) : undefined
+  let snapshot: { since: Record<string, string | null>; enableIntent: string | null | undefined } | undefined
+  if (before) {
+    try {
+      snapshot = await withAddonRecordWrite(before.id, () => {
+        const since = snapshotAddonRebaseRecords(before)
+        if (!since) return undefined
+        const enableIntent = addonEnableIntent(before.id)
+        if (enableIntent === undefined) delete since[ADDON_HOLD_PREFIX + before.id]
+        return { since, enableIntent }
+      })
+    } catch (error) { console.warn('[amadeus] could not read add-on records before Undo reinstall', error) }
+  }
   const r = await b.restore(jobId, 'user') as { ok: boolean; code?: string; error?: string; records?: Record<string, string | null> | null }
   // 等的那一趟已经因为再体检没过换回去了:用户要的结果已经在了,不报错
   if (!r.ok && inflight && r.code === 'not-swapped' && (r as { job?: { phase?: string } }).job?.phase === 'restored') { await refreshAddonRebaseSwapped(); return true }
@@ -588,8 +599,12 @@ export async function restoreAddonRebase(jobId: string): Promise<boolean> {
   const records = r.records
   if (a && records) {
     if (!undoReinstall) restoreAddonRebaseRecords(a, records)
-    else if (since) {
-      try { await withAddonRecordWrite(a.id, () => restoreAddonRebaseRecords(a, records, { since })) }
+    else if (snapshot) {
+      const observed = { ...snapshot, deferReconcile: true }
+      try {
+        await withAddonRecordWrite(a.id, () => restoreAddonRebaseRecords(a, records, observed))
+        reconcileAddonRestore()
+      }
       catch (error) { console.warn('[amadeus] could not restore add-on records', error) }
     }
   }

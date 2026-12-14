@@ -44,7 +44,7 @@ vi.mock('../../../amadeusPlugins', () => ({ announceExtensionsChanged: vi.fn() }
 
 const { usePluginStore } = await import('../pluginStore')
 const { setAddonsEnabledForTest } = await import('./flag')
-const { resetAddonFaultsForTest } = await import('./attribution')
+const { recordAddonFault, resetAddonFaultsForTest } = await import('./attribution')
 const { resetAddonDataForTest } = await import('./data')
 const { ADDON_ABSORBED_PREFIX } = await import('./absorbs')
 const { useAddonRebase } = await import('./rebaseState')
@@ -324,6 +324,34 @@ describe('换上适配副本:旧包一次都不起(F2 返修第二轮)', () => {
     expect(g.__ups['anki-new']).toBe(1)
   })
 
+  it('keeps an explicit enable that leaves the pause absent while Undo reinstall is in flight', async () => {
+    env.sources = [BASE(), OLD()]
+    await st().loadExternal()
+    const key = control.ADDON_HOLD_PREFIX + 'anki'
+    expect(localStorage.getItem(key)).toBeNull()
+    const job = { ...useAddonRebase.getState().jobs[0]!, origin: 'store-reinstall' as const }
+    useAddonRebase.setState({ jobs: [job] })
+    const response = gate()
+    vi.mocked(window.tangu!.addonsRebase!.restore).mockImplementationOnce(async () => {
+      env.sources = [BASE(), ADAPTED()]
+      response.hit = true
+      await response.wait
+      return { ok: true, records: { [key]: JSON.stringify({ reason: 'faulted', version: '0.1.0' }) } }
+    })
+    const restoring = restoreAddonRebase(job.id)
+    try {
+      await until(() => response.hit)
+      expect(response.hit).toBe(true)
+      control.addonUserEnabled(plugin('anki'))
+      expect(control.addonEnableIntent('anki')).toEqual(expect.any(String))
+      expect(localStorage.getItem(key)).toBeNull()
+    } finally { response.release() }
+    expect(await restoring).toBe(true)
+    expect(localStorage.getItem(key)).toBeNull()
+    expect(active('anki')).toBe(true)
+    expect(g.__ups['anki-new']).toBe(1)
+  })
+
   it('serializes a re-enable queued during the Undo compare and write', async () => {
     await startHeld('faulted')
     const key = control.ADDON_HOLD_PREFIX + 'anki'
@@ -336,14 +364,15 @@ describe('换上适配副本:旧包一次都不起(F2 返修第二轮)', () => {
       env.sources = [BASE(), ADAPTED()]
       return { ok: true, records: { [key]: paused } }
     })
-    let held = false
+    let lockOrdinal = 0, held = 0
     let tail = Promise.resolve()
-    const request = vi.fn((_name: string, task: () => void) => {
+    const request = vi.fn((_name: string, task: () => unknown) => {
+      const ordinal = ++lockOrdinal
       const run = tail.then(() => {
-        held = true
-        try { task() } finally { held = false }
+        held = ordinal
+        try { return task() } finally { held = 0 }
       })
-      tail = run
+      tail = run.then(() => {})
       return run
     })
     const locks = Object.getOwnPropertyDescriptor(navigator, 'locks')
@@ -352,7 +381,7 @@ describe('换上适配副本:旧包一次都不起(F2 返修第二轮)', () => {
     let interleaved = false
     const io = vi.spyOn(localStorage, 'getItem').mockImplementation((k) => {
       const value = read(k)
-      if (held && k === key && !interleaved) {
+      if (held === 2 && k === key && !interleaved) {
         interleaved = true
         control.reenableAddon('anki')
         expect(read(key)).toBe(paused)
@@ -363,12 +392,35 @@ describe('换上适配副本:旧包一次都不起(F2 返修第二轮)', () => {
       expect(await restoreAddonRebase(storeJob.id)).toBe(true)
       await tail
       expect(interleaved).toBe(true)
-      expect(request.mock.calls.map(([name]) => name)).toEqual(['addon-record:anki', 'addon-record:anki'])
+      expect(request.mock.calls.map(([name]) => name)).toEqual(Array(3).fill('addon-record:anki'))
       expect(read(key)).toBeNull()
       await until(() => active('anki'))
       expect(active('anki')).toBe(true)
     } finally {
       io.mockRestore()
+      if (locks) Object.defineProperty(navigator, 'locks', locks)
+      else Reflect.deleteProperty(navigator, 'locks')
+    }
+  })
+
+  it('rechecks the feature switch before a queued re-enable writes', async () => {
+    await startHeld('faulted')
+    const key = control.ADDON_HOLD_PREFIX + 'anki'
+    const paused = localStorage.getItem(key)
+    const lock = gate()
+    const request = vi.fn((_name: string, task: () => void) => lock.wait.then(task))
+    const locks = Object.getOwnPropertyDescriptor(navigator, 'locks')
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: { request } })
+    try {
+      control.reenableAddon('anki')
+      expect(request).toHaveBeenCalledOnce()
+      setAddonsEnabledForTest(false)
+      lock.release()
+      await request.mock.results[0]?.value
+      expect(localStorage.getItem(key)).toBe(paused)
+      expect(control.addonEnableIntent('anki')).toBeNull()
+    } finally {
+      lock.release()
       if (locks) Object.defineProperty(navigator, 'locks', locks)
       else Reflect.deleteProperty(navigator, 'locks')
     }
@@ -611,6 +663,32 @@ describe('换上适配副本:别的窗口(G-ui ⑪)', () => {
     expect(localStorage.getItem(holdKey)).toBeNull()
     expect(control.addonSwapStaleForTest()).not.toContain('anki')
     expect(active('anki')).toBe(true)
+  })
+
+  it('preserves a live in-memory pause when an Undo hold write fails', async () => {
+    await loadedCopy()
+    const write = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('disk full') })
+    try {
+      for (let i = 0; i < 3; i++) recordAddonFault({ addonId: 'anki', hookId: 'test' }, new Error('live fault'))
+      await settle()
+      expect(localStorage.getItem(holdKey)).toBeNull()
+      expect(status('anki').holdReason).toBe('faulted')
+      expect(control.restoreAddonRebaseRecords(plugin('anki'), { [holdKey]: restoredHold }, {
+        since: { [holdKey]: null },
+      })).toBe(false)
+    } finally { write.mockRestore() }
+    expect(status('anki').holdReason).toBe('faulted')
+    expect(active('anki')).toBe(false)
+  })
+
+  it('leaves a fault pin in place when Undo has no hold record to restore', async () => {
+    await loadedCopy()
+    fromOtherWindow(holdKey, restoredHold)
+    expect(control.addonSwapStaleForTest()).toContain('anki')
+    const sample = 'forsion.pluginAddons.samples.v1.anki'
+    expect(control.restoreAddonRebaseRecords(plugin('anki'), { [sample]: '{}' }, { since: { [sample]: null } })).toBe(true)
+    expect(control.addonSwapStaleForTest()).toContain('anki')
+    expect(active('anki')).toBe(false)
   })
 
   it('clears an obsolete pause pin after an Undo skips it even when another record fails', async () => {
