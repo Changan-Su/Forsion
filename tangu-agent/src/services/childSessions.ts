@@ -5,7 +5,7 @@
  *  - 回报挂起:子会话里 input.fromParent 的那一轮**起跑**时 → chat_sessions.report_run_id = 那一轮(起跑就记:退出 / 崩溃时 finally 不跑,
  *    重启后 deliverPendingChildReports 照样认得);那一轮到终态后送达,送达落库后按 (id, run) 比对清空。
  *    用户自己点进子会话聊的轮次不回报(那是用户在驱动,主会话不该被它叫醒)。摘要只取挂起那一轮自己的回答(assistant_message_id)。
- *  - 送达(deliverChildReports):主会话空闲 + 名下没有子会话在跑 → 一条 `<child_sessions_update>` 用户行(界面画成系统行)+ 起一轮。
+ *  - 送达(deliverChildReports):主会话空闲 + (私聊或名下没有子会话在跑) → 一条 `<child_sessions_update>` 用户行(界面画成系统行)+ 起一轮。
  *    连续自动接着做 AUTO_CONTINUE_MAX 次后只写行不起轮,等用户下一句;主会话或子会话有远程污点(remoteTaint.sessionRemoteTainted)
  *    而这批回报又没有可抄的 input.remote 时也只写行(不替用户在本机无污点地自动起轮);重启补送一律只写行。
  *  - 等你:交互 / 父子派生的一轮正常收尾、最后一句以问号结尾 → awaiting_user(markIfAsked;起初是模型调 wait_for_user 声明,
@@ -29,12 +29,12 @@
  * 唯一触发点 = agentLoop.startRun 的 finally(onRunSettled):子会话收尾试着送给主会话,主会话收尾试着收它名下积着的回报。
  */
 import { v4 as uuidv4, v5 as uuidv5 } from 'uuid';
-import { query } from '../core/db.js';
+import { getDbType, query } from '../core/db.js';
 import { getRawSection } from '../core/config.js';
 import { deps } from '../seams/runtime.js';
 import { createRun, getRun } from './runStore.js';
 import { clampApprovalMode, minCapMode, remoteOriginMarker, type RemoteInfo } from './remoteOrigin.js';
-import { sessionRemoteTainted } from './remoteTaint.js';
+import { notRemoteTaintedSql, sessionRemoteTainted } from './remoteTaint.js';
 import { buildTranscript } from './compaction.js';
 import { modelContextWindow } from './contextBudget.js';
 import { clearChildQuestions, peekChildQuestions } from './inquiries.js';
@@ -356,6 +356,29 @@ export async function listLinkedSessions(sessionId: string, userId: string): Pro
   return out;
 }
 
+// Durable index for direct chat. Titles are untrusted data, never task instructions.
+// Use the actual latest run, not the report pointer (cleared on delivery).
+export async function directTopics(parentId: string, userId: string) {
+  const rows = await query<any[]>(
+    `SELECT s.id, s.title, s.awaiting_user, s.agent_config,
+      (SELECT r.status FROM agent_runs r WHERE r.session_id = s.id AND r.user_id = s.user_id
+       ORDER BY r.created_at DESC, ${getDbType() === 'sqlite' ? 'r.rowid' : 'r.id'} DESC LIMIT 1) AS latest
+     FROM chat_sessions s
+     WHERE s.parent_session_id = ? AND s.user_id = ? AND s.kind = 'user'
+       AND s.fork_message_id IS NULL AND COALESCE(s.archived, FALSE) = FALSE AND ${notRemoteTaintedSql("s")}
+     ORDER BY s.updated_at DESC, s.id DESC LIMIT 12`, [parentId, userId]);
+  const topics = [];
+  for (const row of rows) {
+    if (isHandoffRow(row)) continue;
+    topics.push({
+      id: String(row.id),
+      title: String(row.title ?? '').slice(0, 100),
+      status: row.awaiting_user ? 'waiting_for_user' : row.latest || 'unknown',
+    });
+  }
+  return topics;
+}
+
 async function queueFromParent(p: { sessionId: string; userId: string; appId: string; modelId: string; message: string; agentConfig: Record<string, unknown>; remote?: RemoteInfo; handoff?: boolean; approvalCap?: CapMode }): Promise<string> {
   const runId = uuidv4();
   await createRun({
@@ -507,15 +530,18 @@ async function deliverNow(parentId: string, opts: { rowOnly?: boolean }): Promis
     `SELECT id, title, awaiting_user, report_run_id, agent_config FROM chat_sessions WHERE parent_session_id = ? AND kind = 'user' AND fork_message_id IS NULL`,
     [parentId],
   )).filter((k) => !isHandoffRow(k));
-  if (!kids.length || kids.some((k) => busy.has(String(k.id)))) return; // 还有子会话在跑:等最后一个
+  if (!kids.length) return;
   const [parent] = await query<any[]>(`SELECT id, user_id, app_id, model_id, agent_config, kind FROM chat_sessions WHERE id = ?`, [parentId]);
   if (!parent || parent.kind !== 'user') return;
+  // Direct chat topics can finish independently. Keep bundled reports for other sessions.
+  const direct = !!decode(parent.agent_config).soloAgentSlug;
+  if (!direct && kids.some((k) => busy.has(String(k.id)))) return;
   const parts: string[] = [];
   const delivered: Array<[string, string]> = [];
   let remote: RemoteInfo | undefined;
   let tainted = await sessionRemoteTainted(parentId);
   for (const k of kids) {
-    if (!k.report_run_id) continue;
+    if (!k.report_run_id || busy.has(String(k.id))) continue;
     const run = await reportRunOf(String(k.report_run_id));
     if (!reportReady(run)) continue; // 还没到终态(别的引擎进程持有 / 等认领 / 被停下等续跑):下次再送
     delivered.push([String(k.id), String(k.report_run_id)]);

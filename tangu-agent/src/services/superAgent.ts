@@ -228,6 +228,7 @@ export function reserve(
   total: number,
   muse: { billable: number; gross: number },
   estimate: number,
+  active: string[] = Object.keys(s.profiles),
 ) {
   s.charges = s.charges.filter((c) => c.at >= now - 31 * 86400000);
   const p = s.profiles[slug],
@@ -246,6 +247,32 @@ export function reserve(
         u[lane] + (lane === 'work' ? muse.billable : 0) + estimate > (total * share) / 100))
   )
     return;
+  if (total && lane === 'life') {
+    // Half of the life pool is protected. Recompute under the same lock as
+    // admission, so toggling an agent cannot replenish its rolling allowance.
+    const members = [...new Set(active)].filter((name) => {
+      const profile = s.profiles[name];
+      return profile?.enabled && profile.autonomy !== 'work';
+    });
+    if (!members.includes(slug)) return;
+    const pool = Math.floor((total * s.life) / 100);
+    const floor = Math.floor(pool / (2 * members.length));
+    const life = new Map<string, number>();
+    const used = new Map<string, number>([['muse', muse.billable]]);
+    for (const c of s.charges) {
+      if (c.at < since) continue;
+      used.set(c.slug, (used.get(c.slug) ?? 0) + c.tokens);
+      if (c.lane === 'life') life.set(c.slug, (life.get(c.slug) ?? 0) + c.tokens);
+    }
+    let protectedForOthers = 0;
+    for (const name of members) {
+      if (name === slug) continue;
+      const cap = s.profiles[name].cap;
+      const room = cap ? cap - (used.get(name) ?? 0) : floor;
+      protectedForOthers += Math.max(0, Math.min(room, floor - (life.get(name) ?? 0)));
+    }
+    if (u.life + estimate + protectedForOthers > pool) return;
+  }
   const id = randomUUID();
   s.charges.push({ id, at: now, slug, lane, tokens: estimate, gross: estimate });
   s.minds[slug] = { ...mind(s, slug), last: now, next: now + p.pace * 60000 };

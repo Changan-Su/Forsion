@@ -183,7 +183,8 @@ export async function runSuper(
         if (
           !check() ||
           !choose(cur, names, now).some((row) => row.slug === slug && row.lane === lane) ||
-          JSON.stringify(cur.profiles[slug]) !== JSON.stringify(p)
+          JSON.stringify(cur.profiles) !== JSON.stringify(s.profiles) ||
+          cur.life !== s.life || cur.social !== s.social
         )
           return;
         id = reserve(
@@ -195,6 +196,7 @@ export async function runSuper(
           cfg.maxTokensPerWindow,
           spent,
           estimate,
+          names,
         );
       }, file);
       if (!id) continue;

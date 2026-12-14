@@ -7315,19 +7315,24 @@ Then reply with only the command output.`,
   await scenario('supersocial', '两位 Super Agent 独立私聊与可见性', async () => {
     const set = (slug,patch) => api('/agent/special/super',{method:'POST',body:JSON.stringify({slug,patch})});
     const read = slug => api('/agent/special/super?slug='+slug);
-    const before = await read('aria');
+    // Keep Aria free for superpost. A real social turn starts a 15-minute cooldown.
+    const speaker = 'live-social-speaker';
+    await api('/agent/agents', { method: 'POST', body: JSON.stringify({
+      slug: speaker, name: 'Lumen', systemPrompt: 'You enjoy astronomy and writing poetry.',
+    }) });
+    const before = await read(speaker);
     const muse = (await api('/agent/special/config')).config.muse;
     try {
       await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:false}})});
-      await set('aria',{enabled:true,social:true,model:MODEL,life:0,socialShare:100});
+      await set(speaker,{enabled:true,social:true,model:MODEL,life:0,socialShare:100});
       await set('recita',{enabled:true,social:true,model:MODEL});
-      const chat=await until(async()=> (await read('aria')).entries.find(e=>e.kind==='chat'),95000);
+      const chat=await until(async()=> (await read(speaker)).entries.find(e=>e.kind==='chat'),95000);
       const other=await read('recita');
       const third=await read('xyra');
       return {ok:!!chat && other.entries.some(e=>e.id===chat.id) && !third.entries.some(e=>e.id===chat.id),
         detail:'private '+!!chat+', peer entries '+other.entries.length+', outside entries '+third.entries.length};
     } finally {
-      await set('aria',{enabled:false,life:before.life,socialShare:before.socialShare});
+      await set(speaker,{enabled:false,life:before.life,socialShare:before.socialShare});
       await set('recita',{enabled:false});
       await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})});
     }

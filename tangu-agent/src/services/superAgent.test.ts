@@ -21,13 +21,35 @@ describe('Super Agent local runtime', () => {
   it('charges a single pool, protects personal time from work, and enforces caps before starting', () => {
     const s = setup();
     expect(reserve(s, 'aria', 'work', now, 0, 100, zero, 71)).toBeUndefined();
-    expect(reserve(s, 'aria', 'life', now, 0, 100, { billable: 70, gross: 50 }, 15)).toBeTruthy();
+    expect(reserve(s, 'aria', 'life', now, 0, 100, { billable: 70, gross: 50 }, 15, ['aria'])).toBeTruthy();
     expect(reserve(s, 'xyra', 'life', now, 0, 100, zero, 1)).toBeUndefined();
     expect(reserve(s, 'xyra', 'social', now, 0, 100, { billable: 86, gross: 1 }, 1)).toBeUndefined();
     expect(reserve(s, 'xyra', 'social', now, 0, 100, { billable: 0, gross: 600 }, 1)).toBeUndefined();
     updatePreferences(s, 'xyra', { cap: 10 });
     expect(reserve(s, 'xyra', 'social', now, 0, 100, zero, 11)).toBeUndefined();
     expect(usage(s, now + 1).total).toBe(0);
+  });
+  it.each([1, 3, 10])('protects life for %i active agents even when work is full', (count) => {
+    const s = initial();
+    const members = Array.from({ length: count }, (_, i) => 'agent' + i);
+    for (const slug of members) updatePreferences(s, slug, { enabled: true });
+    const take = (slug: string, amount: number) =>
+      reserve(s, slug, 'life', now, 0, 1_000_000, { billable: 700_000, gross: 700_000 }, amount);
+    const floor = 75_000 / count;
+    expect(take(members[0], 75_000 + floor)).toBeTruthy();
+    updatePreferences(s, members[0], { enabled: false });
+    updatePreferences(s, members[0], { enabled: true });
+    expect(take(members[0], 1)).toBeUndefined();
+    for (const other of members.slice(1)) expect(take(other, floor)).toBeTruthy();
+    expect(usage(s, 0).life).toBe(150_000);
+  });
+  it('excludes work-only agents and respects remaining personal caps', () => {
+    const s = setup();
+    updatePreferences(s, 'xyra', { autonomy: 'work' });
+    updatePreferences(s, 'recita', { cap: 10 });
+    expect(reserve(s, 'aria', 'life', now, 0, 1000, zero, 141)).toBeUndefined();
+    expect(reserve(s, 'aria', 'life', now, 0, 1000, zero, 140)).toBeTruthy();
+    expect(reserve(s, 'recita', 'life', now, 0, 1000, zero, 10)).toBeTruthy();
   });
   it('preserves relationships, wakes the recipient only, and suppresses echoes', () => {
     const s = setup(),
