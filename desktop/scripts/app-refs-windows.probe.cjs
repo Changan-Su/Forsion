@@ -137,7 +137,14 @@ public static class Fixture {
       child.once('close', resolve)
       child.kill()
     })))
-    if (path.dirname(path.resolve(tmp)) === path.resolve(os.tmpdir())) fs.rmSync(tmp, { recursive: true, force: true })
+    if (path.dirname(path.resolve(tmp)) === path.resolve(os.tmpdir())) {
+      try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }) }
+      catch (error) {
+        // A system input method can still hold its own log after Electron has exited.
+        if (!['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(error.code)) throw error
+        console.warn(`Fixture cleanup deferred: Windows still holds a file (${error.code}).`)
+      }
+    }
   }
 }
 
