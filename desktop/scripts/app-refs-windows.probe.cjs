@@ -13,6 +13,7 @@
  * 用法(仅 Windows):node scripts/app-refs-windows.probe.cjs
  * --compile-only compiles the embedded helper and verifies the native request rejects null handles. It opens no windows.
  * --modifier-focus-only runs the handoff checks with only disposable WinForms windows.
+ * Add --require-attached on a desktop whose foreground policy denies the direct route.
  * --modifier-electron sends a fixture hotkey event over an isolated named pipe to the built app, with real foreground observation.
  * 由 .github/workflows/probe-app-refs-windows.yml 调用。结果:outputs/app-refs-windows/results.json。
  * 测不到的(要人在真桌面上点):见该 workflow 头注释里列的那几项。
@@ -185,7 +186,8 @@ async function checkOwnedHandoff(focusWinWindowFromHotkey, unframe) {
       return [earlier, current].find((w) => w.hwnd === fg)
     }, 5_000, 300)
     if (!source) throw new Error('No source fixture received foreground; no activation attempted.')
-    if (!native(source.hwnd, 'own-click', String(source.pid)).clicked) {
+    const requireAttached = process.argv.includes('--require-attached')
+    if (requireAttached && !native(source.hwnd, 'own-click', String(source.pid)).clicked) {
       throw new Error('The fixture did not own the clickable foreground; no activation attempted.')
     }
     const stale = source === earlier ? current : earlier
@@ -202,8 +204,10 @@ async function checkOwnedHandoff(focusWinWindowFromHotkey, unframe) {
     result = null
     const accepted = await focusWinWindowFromHotkey(deps, target.hwnd, { windowId: source.hwnd, pid: source.pid }, Date.now())
     const isTarget = !!(await until(() => native(0).fg === target.hwnd, 3_000, 300))
-    check('modifier handoff brings only the verified target forward through the attached queue',
-      accepted && result?.step === 'attached' && isTarget, { handled: accepted, step: result?.step, targetForeground: isTarget })
+    check('modifier handoff brings only the verified target forward',
+      accepted && (result?.step === 'direct' || result?.step === 'attached') && isTarget,
+      { handled: accepted, step: result?.step, targetForeground: isTarget })
+    if (requireAttached) check('the foreground policy exercised the attached fallback', result?.step === 'attached')
   })
 }
 
