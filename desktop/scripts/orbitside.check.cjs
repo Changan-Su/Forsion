@@ -21,6 +21,7 @@
  *  10  Project 行 hover 的 `…` 在 `+` 左边;Project / Agent / Engine / TEAM 等全部一级行整行右键打开各自 `…` 菜单;
  *      全部一级行可 Pin,Pin 区按最近激活排序并持久化(展开折叠不算激活)
  *  11  亮 / 暗 / 375px 三张真实截图(DESIGN.md §8:几何断言全绿 ≠ 看起来对,自己看)
+ *  13  入口行(新建 / Agents / 自动化 / 造物)住在 .t2s-scroll 里随列表滚走,分类胶囊钉在滚动区外(12-13);矮窗滚到底亮 / 暗各截一张
  *
  * 跑法:npm run build && npm run check:orbitside(单实例锁:先退掉 dev 版 Electron)。
  *
@@ -282,6 +283,8 @@ async function run(app, win) {
     narrow: path.join(os.tmpdir(), `forsion-orbitside-375-${process.pid}.png`),
     bar: path.join(os.tmpdir(), `forsion-orbitside-bar-${process.pid}.png`),
     actions: path.join(os.tmpdir(), `forsion-orbitside-actions-${process.pid}.png`),
+    scrollLight: path.join(os.tmpdir(), `forsion-orbitside-scroll-light-${process.pid}.png`),
+    scrollDark: path.join(os.tmpdir(), `forsion-orbitside-scroll-dark-${process.pid}.png`),
   }
 
   // ── 1 档位锁:Tangu Space 进来就是新版会话侧栏,且没有切档入口 ────────────────
@@ -639,6 +642,49 @@ async function run(app, win) {
     console.log('NOTE  375px 下左栏不可见(被折叠),narrow 截的是整窗')
     await win.screenshot({ path: shots.narrow })
   }
+  // ── 13 入口行随列表滚走、分类胶囊钉住(12-13):新建 / Agents / 自动化 / 造物 是 .t2s-scroll 的第一项,胶囊在滚动区外 ──
+  // 矮窗(440px)保证列表溢出;滚到底后胶囊的矩形不动,Agents 行整个滚出滚动区顶边。亮 / 暗各截一张(DESIGN §8)。
+  const scrollProbe = `(() => {
+    const o = document.querySelector('.t2o'); if (!o) return null
+    const sc = o.querySelector('.t2s-scroll'), f = o.querySelector('.t2o-filters'), head = o.querySelector('.t2o-head'), ag = o.querySelector('.t2o-head [data-act="agents"]')
+    if (!sc || !f || !head || !ag) return null
+    const r = (e) => { const b = e.getBoundingClientRect(); return { top: b.top, bottom: b.bottom, left: b.left } }
+    return { inScroll: head.parentElement === sc && sc.firstElementChild === head, chipsOut: !f.closest('.t2s-scroll'),
+      overflow: sc.scrollHeight - sc.clientHeight, scrollTop: sc.scrollTop, sc: r(sc), f: r(f), ag: r(ag), head: r(head),
+      icon: head.querySelector('.t2s-special-ic > svg')?.getBoundingClientRect().width / Number(getComputedStyle(document.body).zoom || 1),
+      nextGap: head.nextElementSibling ? head.nextElementSibling.getBoundingClientRect().top - head.getBoundingClientRect().bottom : null }
+  })()`
+  const scrollEntries = async (label, shot) => {
+    const before = await win.evaluate(scrollProbe)
+    await win.evaluate(`(() => { const sc = document.querySelector('.t2o .t2s-scroll'); sc.scrollTop = sc.scrollHeight })()`)
+    await sleep(400)
+    const after = await win.evaluate(scrollProbe)
+    check(`13${label} 入口块是滚动区第一项、胶囊在滚动区外`, before && before.inScroll && before.chipsOut, JSON.stringify(before && { inScroll: before.inScroll, chipsOut: before.chipsOut }))
+    check(`13${label} 未滚动时胶囊 → 新建行 4px、入口块 → 列表 4px、入口图标 16.9px`, before && near(before.head.top - before.f.bottom, 4, 0.6) && near(before.nextGap, 4, 0.6) && near(before.icon, 16.9, 0.3),
+      JSON.stringify(before && { chipGap: r1(before.head.top - before.f.bottom), listGap: r1(before.nextGap), icon: r1(before.icon) }))
+    check(`13${label} 矮窗下列表溢出、真的滚了`, before && after && before.overflow > 40 && after.scrollTop > 40, JSON.stringify(after && { overflow: r1(before.overflow), scrollTop: r1(after.scrollTop) }))
+    check(`13${label} 滚动后胶囊不动、整个入口块(含自动化 / 造物)滚出滚动区顶边`, before && after && near(after.f.top, before.f.top, 0.5) && after.head.bottom <= after.sc.top + 0.5,
+      JSON.stringify(after && { chipsTop: [r1(before.f.top), r1(after.f.top)], headBottom: r1(after.head.bottom), scrollerTop: r1(after.sc.top) }))
+    await win.mouse.move(1270, 430)
+    await sleep(300)
+    await (await leftPane(win)).screenshot({ path: shot })
+  }
+  await app.evaluate(({ BrowserWindow }) => {
+    const w = BrowserWindow.getAllWindows()[0]
+    w.setMinimumSize(880, 400)
+    w.setContentSize(1280, 440)
+  })
+  await sleep(1500)
+  await dismissToasts(win)
+  await scrollEntries('a', shots.scrollLight)
+  await win.evaluate(`localStorage.setItem('forsion_theme_pref', 'dark')`)
+  await win.reload({ waitUntil: 'domcontentloaded' })
+  await win.waitForSelector('.t2o .t2s-scroll', { timeout: 30_000 })
+  await sleep(2500)
+  await dismissToasts(win)
+  await scrollEntries('b', shots.scrollDark)
+  await win.evaluate(`localStorage.setItem('forsion_theme_pref', 'light')`)
+
   await app.evaluate(({ BrowserWindow }) => {
     const w = BrowserWindow.getAllWindows()[0]
     w.setMinimumSize(880, 600)
