@@ -1084,7 +1084,7 @@ declare global {
       computerUseLiveView?(opts?: { maxDimension?: number; quality?: number; activeWithinMs?: number; image?: boolean; sinceFrame?: string }): Promise<CuLiveFrame>
       /** Computer Use 悬浮小画面(宿主私有桥,不是公开插件 API;只有 Electron 桌面有)。
        *  open() 只在用户点「移到悬浮窗」时调:已开着就叫到原处回 true,插件没装 / 没启用回 false 且不开窗。 */
-      computerUsePip?: { open(): Promise<boolean>; close(): Promise<void>; isOpen(): Promise<boolean> }
+      computerUsePip?: { open(run?: string): Promise<boolean>; close(): Promise<void>; isOpen(): Promise<boolean> }
       /** pip 窗自己用:视图挂上了(带内容高)/ 插件不在;之后内容高变了再报。 */
       pipReady?(ok: boolean, height?: number): void
       pipResize?(height: number): void
