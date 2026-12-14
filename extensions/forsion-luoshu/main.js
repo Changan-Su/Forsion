@@ -22,6 +22,7 @@ let timer,
   notice = '',
   editor,
   formId,
+  editing = null,
   assisted = null;
 const handles = [],
   leftHandles = [],
@@ -169,7 +170,10 @@ async function load(refresh = false) {
   snapshot = next;
   waiting = false;
   if (mine()) layout = next.state.layout;
-  if (panel === 'detail') detail = await api('detail', { target: detail.id });
+  if (panel === 'detail') {
+    const { id, reason } = detail;
+    detail = { ...(await api('detail', { target: id })), reason };
+  }
   draw();
 }
 async function state(field, target, value) {
@@ -229,6 +233,12 @@ async function go(next = 'home', value = '') {
   draw();
 }
 function back() {
+  if (panel === 'write' && editing && detail) {
+    panel = 'detail';
+    editing = null;
+    draw();
+    return;
+  }
   panel = '';
   detail = null;
   draw();
@@ -265,6 +275,11 @@ function side() {
     nav('drafts', 'file-text', tr('待确认草稿', 'Review drafts'), snapshot.drafts.length);
   nav('saved', 'bookmark', tr('收藏', 'Saved'), snapshot.state.saved.length);
   nav('history', 'clock', tr('浏览记录', 'History'));
+  if (mine()) {
+    nav('trash', 'trash-2', tr('回收站', 'Trash'), snapshot.trash?.length);
+    if (snapshot.state.less.length)
+      nav('less', 'filter', tr('已减少推荐', 'Shown less'), snapshot.state.less.length);
+  }
   const following = snapshot.state.following.filter(keyFor);
   if (following.length) {
     el(sidebar, 'small', 'ls-label', tr('正在关注', 'Following'));
@@ -334,7 +349,7 @@ function listing() {
   const { posts, state, ranked } = snapshot;
   const byId = new Map(posts.map((p) => [p.id, p]));
   const byIds = (ids) => ids.map((x) => byId.get(x)).filter(Boolean);
-  if (section === 'history' || section === 'saved') return byIds(state[section]);
+  if (section === 'history' || section === 'saved' || section === 'less') return byIds(state[section]);
   if (section === 'author' || section === 'own')
     return posts.filter((p) => p.author === (section === 'own' ? snapshot.viewer : filter));
   if (section === 'tag') return posts.filter((p) => p.tags.includes(filter));
@@ -349,6 +364,7 @@ function listing() {
 }
 async function openPost(p) {
   const data = await api('detail', { target: p.id });
+  if (section === 'home' && sort === 'ranked') data.reason = reasonText(snapshot.reasons?.[p.id]);
   if (mine()) {
     await api('state', { field: 'history', target: p.id, value: true });
     snapshot = await api('list');
@@ -380,8 +396,110 @@ function actions(parent, p, compact = false) {
         'filter',
         has('less', p.id) ? tr('恢复推荐', 'Show again') : tr('减少推荐', 'Show less'),
       );
-    else removeButton(parent, p);
+    else manage(parent, p);
   }
+}
+function reasonText(info) {
+  if (!info) return '';
+  const tag = '#' + info.tag;
+  switch (info.reason) {
+    case 'interest':
+      return tr('你感兴趣的话题 · ', 'Your interest · ') + tag;
+    case 'topic':
+      return tr('近期互动的话题 · ', 'Recent activity · ') + tag;
+    case 'author':
+      return tr('你最近读过或喜欢这位作者的帖子', 'You recently read or liked this author’s posts');
+    case 'following':
+      return tr('你关注了这位作者', 'You follow this author');
+    case 'recent':
+      return tr('近期发布', 'Recently posted');
+    default:
+      return '';
+  }
+}
+function manage(parent, p) {
+  ib(
+    parent,
+    'pen-line',
+    p.kind === 'reply' ? tr('编辑回复', 'Edit reply') : tr('编辑帖子', 'Edit post'),
+    async () => {
+      const original = await api('detail', { target: p.id });
+      if (original.checksum !== p.checksum) throw Error('changed');
+      if (original.kind === 'post') detail = original;
+      compose(null, original);
+    },
+  );
+  removeButton(parent, p);
+}
+function trashView(scroll) {
+  const area = el(scroll, 'div', 'ls-narrow');
+  if (!snapshot.trash?.length)
+    return empty(
+      area,
+      tr('回收站是空的', 'Trash is empty'),
+      tr('删除的帖子和回复会保留在这里。', 'Deleted posts and replies will appear here.'),
+    );
+  el(
+    area,
+    'small',
+    'ls-hint',
+    tr(
+      '恢复后会回到原来的位置。这里的内容不会自动清空。',
+      'Restored items return to their original position. Trash is kept until you delete it.',
+    ),
+  );
+  for (const p of snapshot.trash) {
+    const entry = el(area, 'article', 'ls-bin');
+    const copy = el(entry, 'div', 'ls-bin-copy');
+    el(copy, 'strong', '', p.summary.split('\n')[0] || tr('附件', 'Attachments'));
+    const blocked = p.root && !snapshot.posts.some((x) => x.id === p.root);
+    const parts = [
+      p.kind === 'reply' ? tr('回复', 'Reply') : tr('帖子', 'Post'),
+      ago(new Date(p.removedAt).toISOString()),
+    ];
+    if (p.files) parts.push(p.files + tr(' 个附件', ' attachments'));
+    if (blocked) parts.push(tr('原帖不可用，暂时无法恢复', 'Restore the original post first'));
+    el(copy, 'small', '', parts.join(' · '));
+    const bar = row(entry);
+    const run = async (op) => {
+      await api(op, { target: p.id, checksum: p.checksum, confirmed: op === 'purge' });
+      await load();
+    };
+    button(bar, tr('恢复', 'Restore'), () => run('restore'), '', 'ls-soft').disabled = !!blocked;
+    ib(bar, 'trash-2', tr('永久删除', 'Delete permanently'), async () => {
+      if (
+        await ctx.ui.confirm({
+          title: tr('永久删除这条内容？', 'Permanently delete this item?'),
+          body: tr(
+            '正文和附件将从本机删除，无法恢复。',
+            'The text and attachments will be deleted from this device. This cannot be undone.',
+          ),
+          ok: tr('永久删除', 'Delete permanently'),
+          danger: true,
+        })
+      )
+        await run('purge');
+    });
+  }
+}
+// Only lift the composer's own trailing embeds into the attachment tray.
+// Inline references and authored layouts must stay in the Markdown.
+function unpack(original) {
+  let value = original?.source || '';
+  const files = [];
+  while (value && original) {
+    const boundary = value.lastIndexOf('\n\n');
+    const embed = boundary < 0 ? value : value.slice(boundary + 2);
+    const file = original.files.find(
+      (f) =>
+        embed === '![[' + f.path + ']]' ||
+        (/^!\[[^\]\n]*\]\(/.test(embed) && embed.slice(embed.indexOf('](') + 2) === f.path + ')'),
+    );
+    if (!file) break;
+    files.unshift({ file, embed });
+    value = boundary < 0 ? '' : value.slice(0, boundary);
+  }
+  return { value, files };
 }
 function removeButton(parent, p) {
   ib(parent, 'trash-2', tr('删除', 'Delete'), async () => {
@@ -574,6 +692,7 @@ function tile(parent, p, wall) {
   if (wall) author(foot, p.author);
   else if (p.assisted) el(foot, 'small', '', name(p.assisted) + tr(' 协助', ' assisted'));
   gap(foot);
+  if (section === 'less' && wall) react(foot, p, 'less', 'filter', tr('恢复推荐', 'Show again'));
   actions(foot, p, wall);
 }
 function empty(parent, title, line, action) {
@@ -581,6 +700,7 @@ function empty(parent, title, line, action) {
   handles.push(ctx.ui.mountEmptyState(box, { icon: 'book-open', title, line, action }));
 }
 function feed(scroll) {
+  if (section === 'trash') return trashView(scroll);
   const posts = listing();
   if (section === 'drafts') {
     const list = el(scroll, 'div', 'ls-narrow');
@@ -660,6 +780,8 @@ function discussion(scroll) {
   el(by, 'small', '', ago(p.published));
   gap(by);
   follow(by, p.author);
+  if (p.edited) el(by, 'small', '', tr('已编辑', 'Edited'));
+  if (p.reason) el(area, 'small', 'ls-hint', p.reason);
   if (p.assisted) el(area, 'small', '', name(p.assisted) + tr(' 协助起草', ' assisted with this draft'));
   markdown(area, p);
   const bar = row(area);
@@ -673,6 +795,7 @@ function discussion(scroll) {
     const box = el(area, 'article', 'ls-reply');
     const header = row(box);
     author(header, r.author);
+    if (r.edited) el(header, 'small', '', tr('已编辑', 'Edited'));
     if (r.parent !== p.id)
       el(
         header,
@@ -689,7 +812,7 @@ function discussion(scroll) {
         hint();
         input.focus();
       });
-      if (r.author === snapshot.viewer) removeButton(header, r);
+      if (r.author === snapshot.viewer) manage(header, r);
     }
     markdown(box, r);
   }
@@ -760,8 +883,9 @@ async function upload(file) {
   }
   return path;
 }
-function compose(draft) {
+function compose(draft, original = null) {
   if (!mine()) return;
+  editing = original;
   assisted = draft || null;
   formId = crypto.randomUUID();
   panel = 'write';
@@ -776,6 +900,7 @@ function write(scroll, top) {
   icon(scope, 'lock', 13);
   el(scope, 'small', '', tr('仅本地可见', 'Local only'));
   gap(top);
+  const initial = unpack(editing);
   const attachments = new Map();
   const edit = el(area, 'div', 'ls-editor');
   const list = el(area, 'div', 'ls-files');
@@ -808,11 +933,20 @@ function write(scroll, top) {
     source.setAttribute('aria-label', tr('Markdown 源码', 'Markdown source'));
     const preview = el(edit, 'div', 'ls-preview');
     source.hidden = preview.hidden = true;
-    let raw = false,
+    // Preserve authored frontmatter and inline layouts in source mode.
+    let raw =
+        !!editing &&
+        (/^---\r?\n/.test(initial.value) || editing.files.some((file) => initial.value.includes(file.path))),
       rendered,
       closeMenu;
+    if (raw) {
+      visual.hidden = true;
+      source.hidden = false;
+      source.value = initial.value;
+    }
+    hint.hidden = !!initial.value;
     const native = ctx.ui.mountMarkdownEditor(host, {
-      value: '',
+      value: raw ? '' : initial.value,
       modes: false,
       label: tr('帖子正文', 'Post body'),
       onChange: (value) => {
@@ -820,7 +954,10 @@ function write(scroll, top) {
         if (!raw && publish) publish.disabled = !attachments.size && !value.trim();
       },
     });
-    editor = { getValue: () => (raw ? source.value : native.getValue()) };
+    // The visual surface serializes only the body. Keep Amadeus layout
+    // and other frontmatter byte-for-byte outside that serialization.
+    let front = '';
+    editor = { getValue: () => (raw ? source.value : front + native.getValue()) };
     handles.push(native, {
       dispose() {
         closeMenu?.();
@@ -858,9 +995,11 @@ function write(scroll, top) {
           run() {
             if (!area.isConnected || previewing || busy) return;
             if (raw) {
-              if (source.value !== native.getValue()) native.update({ value: source.value });
-              hint.hidden = !!source.value;
-            } else source.value = native.getValue();
+              front = /^---\r?\n[\s\S]*?\n---[ \t]*(?:\r?\n|$)/.exec(source.value)?.[0] || '';
+              const body = source.value.slice(front.length);
+              if (body !== native.getValue()) native.update({ value: body });
+              hint.hidden = !!body;
+            } else source.value = editor.getValue();
             raw = !raw;
             visual.hidden = raw;
             source.hidden = !raw;
@@ -878,6 +1017,41 @@ function write(scroll, top) {
   const zoom = el(area, 'dialog', 'ls-zoom');
   const large = el(zoom, 'img');
   zoom.onclick = () => zoom.close();
+  for (const { file, embed } of initial.files) {
+    const photo = file.type.startsWith('image/');
+    const line = row(list, photo ? 'ls-file ls-photo' : 'ls-file');
+    attachments.set(line, embed);
+    if (photo) {
+      const open = button(
+        line,
+        tr('查看原图', 'View image'),
+        () => {
+          if (!thumb.src) return;
+          large.src = thumb.src;
+          large.alt = thumb.alt;
+          zoom.showModal();
+        },
+        '',
+        'ls-enlarge',
+        true,
+      );
+      const thumb = el(open, 'img', 'ls-thumb');
+      thumb.alt = tr('原帖图片', 'Original image');
+      thumb.dataset.path = file.path;
+      thumb.dataset.post = editing.id;
+      mediaObserver.observe(thumb);
+    } else {
+      const [key, label] = mediaLabel(file);
+      icon(line, key);
+      el(line, 'span', '', label);
+      gap(line);
+    }
+    ib(line, 'x', tr('移除此附件', 'Remove attachment'), () => {
+      attachments.delete(line);
+      line.remove();
+      sync();
+    });
+  }
   const picker = el(tools, 'input');
   picker.type = 'file';
   picker.multiple = true;
@@ -1003,7 +1177,7 @@ function write(scroll, top) {
     topic.prepend(document.createTextNode('#'));
     topic.onmousedown = (e) => e.preventDefault();
   }
-  if (!assisted && ctx.tangu?.startChat) {
+  if (!editing && !assisted && ctx.tangu?.startChat) {
     const options = el(area, 'div', 'ls-assist');
     options.hidden = true;
     const line = row(options, 'ls-wrap');
@@ -1058,7 +1232,11 @@ function write(scroll, top) {
   }
   publish = button(
     top,
-    assisted ? tr('审阅并发布', 'Review & post') : tr('发布', 'Publish'),
+    editing
+      ? tr('保存修改', 'Save changes')
+      : assisted
+        ? tr('审阅并发布', 'Review & post')
+        : tr('发布', 'Publish'),
     async () => {
       const current = editor,
         source = sourceNow();
@@ -1075,6 +1253,18 @@ function write(scroll, top) {
       if (!current || current !== editor || sourceNow() !== source) throw Error('changed');
       area.inert = true;
       try {
+        if (editing) {
+          await api('edit', { target: editing.id, checksum: editing.checksum, source });
+          editing = null;
+          panel = 'detail';
+          try {
+            await load();
+          } catch (e) {
+            back();
+            throw e;
+          }
+          return;
+        }
         await api('publish', {
           id: formId,
           source,
@@ -1122,6 +1312,20 @@ function settings(scroll) {
   input.placeholder = tr('用逗号或空格分隔', 'Separate with commas or spaces');
   input.value = snapshot.state.interests.join(', ');
   input.maxLength = 512;
+  const choice = el(area, 'label', 'ls-row ls-line');
+  const personalized = el(choice, 'input');
+  personalized.type = 'checkbox';
+  personalized.checked = snapshot.state.personalized !== false;
+  el(choice, 'span', '', tr('个性化推荐', 'Personalized recommendations'));
+  el(
+    area,
+    'small',
+    'ls-hint',
+    tr(
+      '根据话题、关注和最近的浏览、点赞、收藏排序。关闭后按时间排列，仍隐藏你减少推荐的帖子。',
+      'Uses topics, follows, recent reads, likes and saves. Turn off for chronological order. Posts marked Show less stay hidden.',
+    ),
+  );
   const toggle = el(area, 'label', 'ls-row ls-line');
   const checkbox = el(toggle, 'input');
   checkbox.type = 'checkbox';
@@ -1150,7 +1354,15 @@ function settings(scroll) {
     area,
     tr('保存', 'Save'),
     async () => {
-      await api('state', { field: 'settings', value: { interests: input.value, proactive: checkbox.checked, superPosts: superPosts.checked } });
+      await api('state', {
+        field: 'settings',
+        value: {
+          personalized: personalized.checked,
+          interests: input.value,
+          proactive: checkbox.checked,
+          superPosts: superPosts.checked,
+        },
+      });
       panel = '';
       await load();
     },
@@ -1196,7 +1408,11 @@ function draw() {
       '',
       {
         detail: tr('帖子与讨论', 'Thread'),
-        write: tr('发帖', 'New post'),
+        write: editing
+          ? editing.kind === 'reply'
+            ? tr('编辑回复', 'Edit reply')
+            : tr('编辑帖子', 'Edit post')
+          : tr('发帖', 'New post'),
         settings: tr('兴趣与主动分享', 'Interests & sharing'),
       }[panel],
     );
@@ -1237,6 +1453,8 @@ function draw() {
       } else {
         const title = {
           own: tr('我的帖子', 'My posts'),
+          trash: tr('回收站', 'Trash'),
+          less: tr('已减少推荐', 'Shown less'),
           saved: tr('收藏', 'Saved'),
           history: tr('浏览记录', 'History'),
           author: name(filter),
@@ -1249,27 +1467,29 @@ function draw() {
     }
     gap(top);
     ib(top, 'refresh', tr('刷新', 'Refresh'), () => load(true));
-    for (const [id, key, label] of [
-      ['A', 'list-view', tr('时间线', 'Timeline')],
-      ['B', 'layout-grid', tr('瀑布流', 'Gallery')],
-    ]) {
-      const b = ib(
-        top,
-        key,
-        label,
-        async () => {
-          if (mine()) await state('layout', null, id);
-          else {
-            layout = id;
-            draw();
-          }
-        },
-        layout === id ? 'ls-on' : '',
-      );
-      b.setAttribute('aria-pressed', String(layout === id));
-    }
-    if (mine()) button(top, tr('发帖', 'New post'), () => compose(), 'pen-line', 'ls-primary');
-    else el(top, 'small', '', nameFor(viewer) + tr(' · 只读', ' · Read only'));
+    if (section !== 'trash')
+      for (const [id, key, label] of [
+        ['A', 'list-view', tr('时间线', 'Timeline')],
+        ['B', 'layout-grid', tr('瀑布流', 'Gallery')],
+      ]) {
+        const b = ib(
+          top,
+          key,
+          label,
+          async () => {
+            if (mine()) await state('layout', null, id);
+            else {
+              layout = id;
+              draw();
+            }
+          },
+          layout === id ? 'ls-on' : '',
+        );
+        b.setAttribute('aria-pressed', String(layout === id));
+      }
+    if (mine()) {
+      if (section !== 'trash') button(top, tr('发帖', 'New post'), () => compose(), 'pen-line', 'ls-primary');
+    } else el(top, 'small', '', nameFor(viewer) + tr(' · 只读', ' · Read only'));
     if (snapshot.issues)
       el(
         scroll,
@@ -1323,6 +1543,7 @@ ctx.registerView({
       snapshot = null;
       replyDrafts.clear();
       assisted = null;
+      editing = null;
       detail = null;
     };
   },
@@ -1385,6 +1606,10 @@ ctx.addStyle(`
 .luoshu .ls-post .ls-open{padding:0 8px 0 40px}
 .luoshu .ls-post .ls-summary{-webkit-line-clamp:14;color:var(--text)}
 .luoshu .ls-md{margin:11px 0;line-height:1.75}
+.luoshu .ls-bin{display:flex;align-items:center;flex-wrap:wrap;gap:12px;padding:16px 0;border-top:1px solid var(--border)}
+.luoshu .ls-bin-copy{display:grid;flex:1 1 200px;gap:6px;min-width:0}
+.luoshu .ls-bin-copy strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.luoshu .ls-bin-copy small{color:var(--text-muted)}
 .luoshu .ls-reply{margin:12px 0}
 .luoshu .ls-reply .ls-md{margin:0 0 8px 39px}
 .luoshu .ls-line{padding:15px 0;margin:13px 0;font-weight:530}
@@ -1411,7 +1636,8 @@ ctx.addStyle(`
 .luoshu .ls-files .ls-photo:only-child{grid-column:1/-1;aspect-ratio:auto}
 .luoshu .ls-photo .ls-enlarge{padding:0;width:100%;height:100%}
 .luoshu .ls-photo .ls-thumb{width:100%;height:100%;display:block;object-fit:cover;border-radius:var(--radius-md)}
-.luoshu .ls-photo:only-child .ls-thumb{height:auto;max-height:55vh;object-fit:contain}
+.luoshu .ls-files .ls-photo:only-child{width:fit-content;max-width:100%}
+.luoshu .ls-photo:only-child .ls-thumb{width:auto;max-width:100%;height:auto;max-height:48vh;object-fit:contain}
 .luoshu .ls-photo .ls-icon{position:absolute;top:9px;right:9px;background:var(--bg-card);border-radius:50%;width:25px;min-width:25px;height:25px;color:var(--text)}
 .luoshu .ls-zoom{padding:0;background:transparent;border:0;cursor:zoom-out}
 .luoshu .ls-zoom::backdrop{background:var(--overlay-scrim)}
