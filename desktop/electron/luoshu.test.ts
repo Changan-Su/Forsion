@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { compileV4, parseV4Source } from '../shared/amadeus/compiler/v4'
@@ -163,17 +163,133 @@ describe('Luoshu local bundle', () => {
     expect((await second.request({ op: 'list' })).drafts).toEqual([])
     await expect(second.request(request)).rejects.toThrow('changed')
   })
+  it('packages current image outputs and inline works in order under the real author across restarts', async () => {
+    const name = 'image-abc-1.png'
+    const path = join(home, 'generated', name)
+    await mkdir(join(home, 'generated'))
+    const bytes = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64',
+    )
+    await writeFile(path, bytes)
+    const output = {
+      name,
+      path,
+      source: 'generate_image',
+      mime: 'image/png',
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+    }
+    const context = { ...local, cwd: home, currentImageOutputs: () => [output] }
+    const html = '<p>Morning</p>'
+    // Six milliseconds of PCM and a single 16x16 H.264 frame.
+    const wav =
+      'UklGRoQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YWAAAAAiAT8FSAq2DcEPxA8MDo8K5wV/ABH7MfZ/8mPwIfC/8Q31pfn+/nYEZwk7DX4P7Q96DlAL0AaCAQb8A/cP86TwCfBS8Vf0vPj//X0DkwiiDDkP+g/kDvoLvQd3AhD9vfc='
+    const mp4 =
+      'AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAAIZnJlZQAAAB9tZGF0AAAAE2WIhAAr//7Y5/MsfH5qvDfMMC0AAAMUbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAACgAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAj90cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAACgAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAABAAAAAQAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAAoAAAAAAABAAAAAAG3bWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAAAyAAAAAgBVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAABYm1pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAASJzdGJsAAAAvnN0c2QAAAAAAAAAAQAAAK5hdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAABAAEABIAAAASAAAAAAAAAABFUxhdmM2Mi4xMS4xMDAgbGlieDI2NAAAAAAAAAAAAAAAGP//AAAANGF2Y0MBZAAK/+EAF2dkAAqs2V7ARAAAAwAEAAADAMg8SJZYAQAGaOvjyyLA/fj4AAAAABBwYXNwAAAAAQAAAAEAAAAUYnRydAAAAAAAABH4AAAAAAAAABhzdHRzAAAAAAAAAAEAAAABAAACAAAAABxzdHNjAAAAAAAAAAEAAAABAAAAAQAAAAEAAAAUc3RzegAAAAAAAAAXAAAAAQAAABRzdGNvAAAAAAAAAAEAAAAwAAAAYXVkdGEAAABZbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAbWRpcmFwcGwAAAAAAAAAAAAAAAAsaWxzdAAAACSpdG9vAAAAHGRhdGEAAAABAAAAAExhdmY2Mi4zLjEwMA=='
+    const attachments = [{ image: name }, { ext: 'wav', base64: wav }, { ext: 'mp4', base64: mp4 }, { html }]
+    const args = { action: 'post', source: '---\ncustom: works\n---\n# Morning', attachments }
+    const { id } = await store.tool(context, args)
+    await expect(
+      store.tool({ ...local, cwd: home, listDisplayFiles: async () => [output] }, args),
+    ).rejects.toThrow('media')
+    await writeFile(path, 'modified')
+    await expect(store.tool(context, args)).rejects.toThrow('media')
+    for (const [ext, encoded] of [
+      ['wav', wav],
+      ['mp4', mp4],
+    ]) {
+      const truncated = Buffer.from(encoded, 'base64').subarray(0, -1).toString('base64')
+      await expect(
+        store.tool(context, { action: 'post', attachments: [{ ext, base64: truncated }] }),
+      ).rejects.toThrow('media')
+    }
+    await rm(path)
+    await symlink(join(home, 'agents/muse/config.toml'), path)
+    await expect(store.tool(context, args)).rejects.toThrow('unsafe')
+    store = createStore(home)
+    const data = await read(id)
+    expect(data.files.map((f: { type: string }) => f.type)).toEqual([
+      'image/png',
+      'audio/wav',
+      'video/mp4',
+      'text/html',
+    ])
+    expect(data.cover).toBe(data.files[0].path)
+    const raw = await readFile(join(home, 'agents/muse/plugins/forsion-luoshu/posts', id, 'post.md'), 'utf8')
+    expect(raw).toContain(args.source.slice(4))
+    expect(raw).not.toContain(name)
+    expect(raw).not.toContain(html)
+    expect(raw).toContain('![[' + data.files[3].path + ']]')
+    for (const [i, file] of data.files.entries()) {
+      const result = await store.request({ op: 'media', target: id, path: file.path, offset: 0 })
+      expect(result.data).toBe([bytes.toString('base64'), wav, mp4, Buffer.from(html).toString('base64')][i])
+    }
+    expect((await list()).posts).toHaveLength(1)
+  })
+
+  it('rejects mixed or unowned attachments atomically, including on assisted or human writes', async () => {
+    const args = { action: 'post', attachments: [{ html: '<p>Card</p>' }] }
+    const name = 'edit-abc-1.png'
+    const output = { name, source: 'edit_image', mime: 'image/png', dataUrl: 'data:image/png;base64,YQ==' }
+    const ctx = { ...local, currentImageOutputs: () => [output] }
+    for (const invalid of [
+      { image: '../' + name },
+      { image: name, html: 'x' },
+      { path: '/file.png' },
+      { url: 'https://example.org' },
+      { ext: 'html', base64: 'YQ==' },
+      { ext: 'exe', base64: 'YQ==' },
+      { ext: 'mp3', base64: 'A==' },
+      { html: '   ' },
+      { html: 'a'.repeat(131073) },
+      { ext: 'ogg', base64: Buffer.alloc(131073).toString('base64') },
+    ])
+      await expect(store.tool(ctx, { ...args, attachments: [...args.attachments, invalid] })).rejects.toThrow(
+        'media',
+      )
+    await expect(
+      store.tool(ctx, { ...args, attachments: Array(17).fill(args.attachments[0]) }),
+    ).rejects.toThrow('limit')
+    for (const action of ['draft', 'reply', 'browse'])
+      await expect(store.tool(ctx, { ...args, action })).rejects.toThrow('media')
+    await expect(store.request({ ...args, op: 'publish', id: randomUUID(), source: 'text' })).rejects.toThrow(
+      'media',
+    )
+    const human = await upload('png')
+    await expect(store.tool(ctx, { ...args, source: '![](' + human.path + ')' })).rejects.toThrow('media')
+    expect((await list()).posts).toEqual([])
+    expect((await list()).drafts).toEqual([])
+    const created = await store.tool(ctx, { action: 'post', attachments: [{ image: name }] })
+    expect((await read(created.id)).files).toHaveLength(1)
+    expect((await post('![](' + human.path + ')')).kind).toBe('post')
+  })
+
   it('gates autonomous posts on both settings, keeps the real author and enforces the hourly cap', async () => {
-    const ctx = { agentSlug: 'xyra', runOrigin: 'unattended', automationOrigin: 'super-agent', superAgentShare: true }
-    const post = { action: 'post', source: 'Light and shadow', author: 'human' }
+    const ctx = {
+      agentSlug: 'xyra',
+      runOrigin: 'unattended',
+      automationOrigin: 'super-agent',
+      superAgentShare: true,
+    }
+    const post = {
+      action: 'post',
+      source: 'Light and shadow',
+      author: 'human',
+      attachments: [{ html: '<p>Light</p>' }],
+    }
     await expect(store.tool(ctx, post)).rejects.toThrow('disabled')
     await store.request({ op: 'state', field: 'settings', value: { interests: '', proactive: true } })
     await expect(store.tool(ctx, post)).rejects.toThrow('disabled')
-    await store.request({ op: 'state', field: 'settings', value: { interests: '', proactive: false, superPosts: true } })
+    await store.request({
+      op: 'state',
+      field: 'settings',
+      value: { interests: '', proactive: false, superPosts: true },
+    })
     await expect(store.tool({ ...ctx, superAgentShare: false }, post)).rejects.toThrow('identity')
     await expect(store.tool({ ...ctx, remote: {} }, post)).rejects.toThrow('identity')
     await expect(store.tool(ctx, { action: 'browse' })).rejects.toThrow('disabled')
     const p = await store.tool(ctx, post)
+    expect((await read(p.id)).files[0].type).toBe('text/html')
     expect((await read(p.id)).author).toBe((await store.request({ op: 'list', viewer: 'agent:xyra' })).viewer)
     await expect(store.tool(ctx, post)).rejects.toThrow('limit')
   })

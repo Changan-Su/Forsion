@@ -2425,6 +2425,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   const finalizedWithParked = new Map<string, { content: string; reasoning: string; toolCalls: any[]; toolResults: any[]; displayFiles: DisplayFileItem[] }>();
   // agent 在对话区展示给用户的文件(display_file/generate_image/表情包);函数级声明,使 catch(中止)路径也能持久化。
   const pendingDisplayFiles: DisplayFileItem[] = [];
+  // Segment flushes drain display cards even when the same turn resumes.
+  // Keep only this turn's generated outputs, never the persisted session.
+  const turnImages: DisplayFileItem[] = [];
   // 挂起审批的寿命(托盘 run 的 gateToolCall 信号):随 run 中止,run 收尾(finally)也撤 —— 否则 run 都结束了,
   // 用户再点「批准」还能拿到 200,界面说批了、却什么都不会发生。
   const parkAc = new AbortController();
@@ -3699,6 +3702,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         }
       }
       if (firstUser >= 0) {
+        turnImages.length = 0;
         columns = new ColumnRead();
         auditCurrentTodos = false;
       }
@@ -3770,6 +3774,10 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 累积到下一次 finalize 时随 assistant 消息落库(刷新会话仍在)。不回灌模型上下文、不计费。
     // (pendingDisplayFiles 在函数级声明 → 中止/失败 catch 路径也能持久化。)
     const MAX_DISPLAY_FILES_PER_RUN = 40;
+    const rememberImages = (items: DisplayFileItem[]) => {
+      for (const item of items) if (item.source === 'generate_image' || item.source === 'edit_image') turnImages.push(item);
+      if (turnImages.length > MAX_DISPLAY_FILES_PER_RUN) turnImages.splice(0, turnImages.length - MAX_DISPLAY_FILES_PER_RUN);
+    };
     // Agent Desk 演出:纯 UI 即时事件(不落库不回灌——是状态不是内容,刷新即散场);防 spam 上限。
     const MAX_DESK_PRESENTS_PER_RUN = 30;
     let deskPresentCount = 0;
@@ -3865,6 +3873,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         if (item && typeof item.name === 'string' && (item.path || item.dataUrl) && pendingDisplayFiles.length < MAX_DISPLAY_FILES_PER_RUN) {
           trackCard(item, pendingDisplayFiles.length);
           pendingDisplayFiles.push(item);
+          rememberImages([item]);
           void publish(runId, 'display_file', item); // 即时扇出给在线桌面端
         }
       },
@@ -3880,6 +3889,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           [...allToolCalls], progressOn ? progressResults() : [...allToolResults], files);
         items.forEach((item, i) => trackCard(item, pendingDisplayFiles.length + i));
         pendingDisplayFiles.push(...items);
+        rememberImages(items);
         for (const item of items) await publish(runId, 'display_file', item);
       },
       presentDesk: (spec) => {
@@ -3893,6 +3903,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       getImageInputs: () => imageInputs,
       getImageInputsSentAt: () => imageInputsSentAt,
       // 本 run 还没落库的在前(最新),再接库里本会话的;edit_image 的 previous_outputs 在这里按名字找自己的产出。
+      currentImageOutputs: () => turnImages.slice(),
       listDisplayFiles: async () => [...pendingDisplayFiles].reverse().concat(await deps().state.listSessionDisplayFiles?.(sessionId, DISPLAY_FILE_LOOKUP_ROWS) ?? []),
       thinkingLevel,
       contextWindow: ctxWindowTokens,

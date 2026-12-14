@@ -275,6 +275,8 @@ export interface ToolContext {
   getImageInputs?: () => ReadonlyArray<{ url: string }>;
   /** Timestamp (ms) of the earlier user message getImageInputs fell back to; undefined = this run's own attachments. */
   getImageInputsSentAt?: () => number | undefined;
+  /** Image tool outputs in this run only, excluding attachments and persisted history. */
+  currentImageOutputs?: () => readonly DisplayFileItem[];
   /** This session's display files, newest first (current run + persisted); edit_image looks up its own outputs here. */
   listDisplayFiles?: () => Promise<DisplayFileItem[]>;
   /** 本 run 实际用的上下文窗口(token;Ultra 不封顶)。self_brainstorm 的超窗护栏与主 loop 同一分母;只有主 agentLoop 装配。 */

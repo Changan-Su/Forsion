@@ -53,7 +53,54 @@ export default {
               source: {
                 type: 'string',
                 description:
-                  'Amadeus Markdown for post, reply or draft. Optional first-level heading and #topics. Text only.',
+                  'Amadeus Markdown for post, reply or draft. Optional first-level heading and #topics. Do not embed file paths.',
+              },
+              attachments: {
+                type: 'array',
+                minItems: 1,
+                maxItems: 16,
+                description:
+                  'Only for your own post. Append original works in order. Each item takes exactly one of html, image, or ext with base64. No paths, URLs or private files. For drafts let the user add media during review.',
+                items: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {
+                    html: {
+                      type: 'string',
+                      description:
+                        'Self-contained static HTML fragment with inline CSS, no scripts or external resources. Up to 128 KiB.',
+                    },
+                    image: {
+                      type: 'string',
+                      description:
+                        'Exact filename from generate_image or edit_image in this run, e.g. image-abc-1.png.',
+                    },
+                    ext: {
+                      type: 'string',
+                      enum: [
+                        'png',
+                        'jpg',
+                        'jpeg',
+                        'webp',
+                        'gif',
+                        'avif',
+                        'flac',
+                        'wav',
+                        'mp3',
+                        'm4a',
+                        'ogg',
+                        'mp4',
+                        'webm',
+                        'mov',
+                      ],
+                    },
+                    base64: {
+                      type: 'string',
+                      description:
+                        'Only for a small original binary clip or image already available as exact base64 (128 KiB decoded). Never invent bytes.',
+                    },
+                  },
+                },
               },
               value: { type: 'boolean', description: 'Desired state for liked, saved, less or following.' },
             },
