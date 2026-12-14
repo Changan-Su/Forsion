@@ -297,7 +297,7 @@ const CLAUSES = [
   ] },
   { n: 18, text: '(第 2 期第 3 步)换版前先查,和按插件的「有拓展对不上时先别更新」', parts: [
     { text: '(第 2 期第 3 步)换版前先查:商店暂存了新版、还没换上时只按清单判(听的活动没了 / 门禁过不了 / 退回低于 minVersion),其余「换上后才知道」;只有会停时才发信、同一暂存版本一封;换上后只有汇总信',
-      smoke: ['V19', 'V20', 'V24'], units: [ud('preswap', '① 核对规则', 7), u('preswap', '同一个暂存版本只发一次'), u('preswap', '没有任何会停的'), u('preswap', '暂存包的清单读不到'),
+      smoke: ['V19', 'V20', 'V24'], units: [ud('preswap', '① 核对规则', 7), u('preswap', '同一个暂存版本的同一结论只发一次'), u('preswap', '没有任何会停的'), u('preswap', '暂存包的清单读不到'),
         u('preswap', '这一轮没落定'), u('preswap', '暂存了更新的版本'), u('preswap', '换上了'), u('preswap', '暂存包这次读不到'), u('preswap', '设置页那行提示'),
         u('marketUpdates', 'stagedPlugin reads only the package staged'), u('marketUpdates', 'stagedPlugin reports the app gate')] },
     { text: '(第 2 期第 3 步)按插件「有拓展对不上时先别更新」(缺省关):开着且有会停 → 记进 state.json、下次启动不换上,只认记下的那一版;不再有会停自动放行、「不知道」不放;「仍然更新」;退回不挡;插件拓展关着时什么都不挡',
