@@ -108,6 +108,14 @@ export function ProjectLaunchpad({ root, recentProjects, onOpen, onCreate }: Pro
     ? formatDate(timestamp, { locale, year: 'always' })
     : t('csl.notOpened')
 
+  const intent = useLaunchNavigation(s=>s.intent)
+  useEffect(()=>{
+    if (!intent) return
+    useLaunchNavigation.setState({intent:null})
+    if (intent.plugin) chooseTemplate(STUDIO_TEMPLATES.find(t=>t.kind==='plugin')!)
+    else { setTemplateId(undefined); setIdea(''); setName(''); setCapabilities([]) }
+  },[intent])
+
   function chooseTemplate(template: StudioTemplate) {
     const previous = STUDIO_TEMPLATES.find((v) => v.id === templateId)
     setIdea(t(template.ideaKey))

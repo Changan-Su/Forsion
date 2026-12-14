@@ -81,3 +81,21 @@ describe('Image Studio persistence and ownership', () => {
     expect(store.getState().pending).toBeNull()
   })
 })
+
+it('refreshes external revisions without replaying undo over them or discarding local edits', async () => {
+  const studio = store.getState()
+  const id = studio.create('Local')
+  studio.update(id, b => ({ ...b, name: 'A' }))
+  await studio.flush()
+  const external = { ...store.getState().boards[id], updatedAt: Date.now() + 100, name: 'Other window' }
+  io.loadBoards.mockResolvedValue([external])
+  expect(await studio.refresh()).toBe(true)
+  studio.undo(id)
+  expect(store.getState().boards[id].name).toBe('Other window')
+  studio.update(id, b => ({ ...b, name: 'B' }))
+  io.saveBoard.mockRejectedValueOnce(new Error('IMAGE_BOARD_CONFLICT'))
+  expect(await studio.refresh()).toBe(false)
+  expect(io.saveBoard).toHaveBeenLastCalledWith(expect.objectContaining({ name: 'B' }), external.updatedAt)
+  expect(store.getState().boards[id].name).toBe('B')
+  expect(store.getState().error).toContain('IMAGE_BOARD_CONFLICT')
+})

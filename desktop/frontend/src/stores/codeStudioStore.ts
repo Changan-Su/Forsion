@@ -58,7 +58,7 @@ interface CodeStudioState {
   setProjectsRoot(path: string | null): void
   activeProject: string | null
   projects: Record<string, StudioProjectPrefs>
-  openProject(path: string, name: string): void
+  openProject(path: string, name: string, deferChat?: boolean): void
   bindChatToProject(path: string, name: string): void
   prepareRun(): { sessionId: string | null } | null
   closeProject(): void
@@ -82,13 +82,14 @@ export const useCodeStudio = create<CodeStudioState>((set, get) => ({
   setProjectsRoot: (projectsRoot) => set({ projectsRoot }),
   activeProject: null,
   projects: readPrefs(),
-  openProject: (path, name) => {
+  openProject: (path, name, deferChat) => {
     if (!isProjectRoot(path)) return
     path = normPath(path)
     const prefs = normalizePrefs(path, { ...get().projects[path], openedAt: Date.now() })
     const projects = { ...get().projects, [path]: prefs }
     persist(projects)
     set({ activeProject: path, entry: prefs.entry, activeFile: prefs.activeFile, mode: prefs.mode, projects, pendingPrompt: null })
+    if (deferChat) { get().reload(); return }
     useApp.getState().setActiveWorkspaceKey(path)
     get().bindChatToProject(path, name)
     get().reload()
