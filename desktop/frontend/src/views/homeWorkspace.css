@@ -11,12 +11,12 @@
 .home-workspace :is(.home-switch,.home-folders) button { cursor: pointer; }
 .home-workspace .home-switch button { background: var(--bg-card); }
 .home-workspace :is(.home-switch,.home-folders) button:hover { background: var(--menu-hover, var(--bg)); }
-.home-folders { position: absolute; z-index: var(--z-menu); inset: 0 auto 0 0; width: min(300px,95%); overflow: auto; padding: 16px; background: var(--bg-card); border-right: 1px solid var(--border); color: var(--text); }
+.home-folders { position: absolute; z-index: var(--z-menu); inset: 0 auto 0 0; width: min(300px,95%); overflow: auto; padding: 16px; background: var(--surface-menu, var(--bg-card)); backdrop-filter: var(--surface-blur, none); border-right: 1px solid var(--border); color: var(--text); }
 .home-folders header { justify-content: space-between; margin-bottom: 14px; }
 .home-folders h4 { margin: 20px 0 8px; font-size: var(--font-size-sm); color: var(--text-muted); }
 .home-folders > button { width: 100%; margin-bottom: 4px; }
 .home-folders form { display: grid; gap: 5px; margin-top: 8px; }
-.home-shade { position: absolute; inset: 0; background: color-mix(in srgb, var(--text) 9%, transparent); z-index: var(--z-menu); }
+.home-shade { position: absolute; inset: 0; background: var(--text); opacity: .09; z-index: var(--z-menu); }
 .home-workspace [role=alert] { padding: 8px; color: var(--warning); }
-.home-workspace .home-recovery { position: relative; z-index: var(--z-view-float); background: var(--bg-card); overflow-wrap: anywhere; }
+.home-workspace .home-recovery { position: relative; z-index: var(--z-view-float); background: var(--surface-float, var(--bg-card)); backdrop-filter: var(--surface-blur, none); overflow-wrap: anywhere; }
 .home-recovery a, .home-recovery button { margin-inline-start: 8px; }
