@@ -267,6 +267,29 @@ function encode(source, meta) {
     .join('');
   return '---\n' + front + extra + '---\n' + body;
 }
+function filesIn(body) {
+  return [...new Set([...body.matchAll(assetPattern)].map((x) => x[1] || x[2]))].flatMap((path) => {
+    const match = /^(?:media\/([0-9a-f-]+)\.([a-z0-9]+)|web\/([0-9a-f-]+)\/index\.html)$/.exec(path);
+    const ext = match?.[2] || 'html',
+      key = match?.[1] || match?.[3];
+    return id(key) && Object.hasOwn(formats, ext) && path === mediaPath(key, ext)
+      ? [{ path, type: formats[ext] }]
+      : [];
+  });
+}
+// Keep presentation hints separate from asset paths. Only known, attached files
+// can carry a finite width/height ratio or a duration in seconds.
+function mediaHints(files, values) {
+  const hints = {};
+  for (const { path, type } of files) {
+    const n = values?.[path];
+    if (!Number.isFinite(n) || n <= 0) continue;
+    if (type.startsWith('image/')) hints[path] = Math.min(10, Math.max(0.1, n));
+    else if (/^(audio|video)\//.test(type) && n < 864000) hints[path] = Math.max(1, Math.round(n));
+  }
+  return Object.keys(hints).length ? hints : undefined;
+}
+
 function decode(raw, owner, pid) {
   const [front, body] = split(raw);
   const meta = Object.create(null);
@@ -291,14 +314,7 @@ function decode(raw, owner, pid) {
       (!m.draft || id(m.draft)),
     'damaged',
   );
-  const files = [...new Set([...body.matchAll(assetPattern)].map((x) => x[1] || x[2]))].flatMap((path) => {
-    const match = /^(?:media\/([0-9a-f-]+)\.([a-z0-9]+)|web\/([0-9a-f-]+)\/index\.html)$/.exec(path);
-    const ext = match?.[2] || 'html',
-      key = match?.[1] || match?.[3];
-    return id(key) && Object.hasOwn(formats, ext) && path === mediaPath(key, ext)
-      ? [{ path, type: formats[ext] }]
-      : [];
-  });
+  const files = filesIn(body);
   const tags = [
     ...new Set(Array.from(body.matchAll(/(?:^|\s)#([\p{L}\p{N}_-]{1,32})/gu), (x) => x[1].toLowerCase())),
   ].slice(0, 12);
@@ -327,6 +343,7 @@ function decode(raw, owner, pid) {
     checksum: digest(raw),
     files,
     cover: cover?.path,
+    hints: mediaHints(files, m.hints),
     tags,
     summary: plain.slice(0, 400),
   };
@@ -516,7 +533,12 @@ export function createStore(home) {
     const root = base && (await dir(base, ['plugins', plugin], write));
     let uid = root && (await text(join(root, 'identity'), 128));
     if (root && !uid) {
-      check(!(await stat(join(root, 'posts'))) && !(await stat(join(root, 'state.json'))), 'identity');
+      check(
+        !(await stat(join(root, 'drafts'))) &&
+          !(await stat(join(root, 'posts'))) &&
+          !(await stat(join(root, 'state.json'))),
+        'identity',
+      );
       if (write) {
         check(!(await dir(root, ['trash'])) && !(await dir(root, ['retired'])), 'identity');
         uid = randomUUID();
@@ -790,7 +812,7 @@ export function createStore(home) {
       await fs.rm(join(a.root, 'uploads', k), { force: true }).catch(() => {});
     }
   }
-  async function edit(a, { target, checksum, source }) {
+  async function edit(a, { target, checksum, source, cover, hints }) {
     const p = await find(target);
     check(p.author === a.uid && p.checksum === checksum, 'changed');
     const at = await location(p);
@@ -803,7 +825,7 @@ export function createStore(home) {
       revision: p.revision + 1,
     };
     delete meta.files;
-    delete meta.cover;
+    meta.cover = typeof cover === 'string' ? cover : p.cover;
     const next = decode(encode(source, meta), a.uid, target);
     const retained = new Set(p.files.map((f) => f.path));
     for (const file of next.files) {
@@ -815,7 +837,8 @@ export function createStore(home) {
       check(s?.isFile() && s.nlink === 1 && s.size > 0 && s.size <= maxBytes, 'media');
     }
     const tickets = uploadTickets(a, next, source, retained);
-    if (next.cover) meta.cover = next.cover;
+    meta.cover = next.cover;
+    meta.hints = mediaHints(next.files, { ...p.hints, ...hints });
     // New paths are unique. Until post.md is replaced, no reader can see the
     // new assets. Keep old bytes until after the durable commit.
     const copied = [];
@@ -909,6 +932,149 @@ export function createStore(home) {
     await syncPath(join(a.root, 'trash'));
     return { id: target };
   }
+  // Human working copies are never catalogued as posts or agent review drafts.
+  // Keep incomplete Markdown verbatim below a private envelope. The request ID
+  // doubles as the publish receipt if the engine exits before removing a copy.
+  async function working(a, key) {
+    check(a.key === human && id(key), 'identity');
+    const at = a.root && (await dir(a.root, ['drafts', key]));
+    const raw = at && (await text(join(at, 'draft.md')));
+    if (!raw) return null;
+    const [front, source] = split(raw);
+    const meta = JSON.parse(front);
+    check(
+      meta.owner === a.uid && meta.id === key && source.trim() && typeof meta.updated === 'string',
+      'damaged',
+    );
+    const files = filesIn(source);
+    return {
+      id: key,
+      source,
+      files,
+      cover: meta.cover,
+      hints: mediaHints(files, meta.hints),
+      updated: meta.updated,
+      checksum: digest(raw),
+    };
+  }
+  async function workingList(a, cat) {
+    const drafts = [];
+    let damaged = false;
+    try {
+      const base = a.root && (await dir(a.root, ['drafts']));
+      if (base)
+        for (const key of await fs.readdir(base)) {
+          if (!id(key) || cat.requests.has(key)) continue;
+          try {
+            const copy = await working(a, key);
+            if (copy)
+              drafts.push({
+                id: key,
+                updated: copy.updated,
+                summary: copy.source.replace(assetPattern, '').trim().slice(0, 120),
+                count: copy.files.length,
+                checksum: copy.checksum,
+              });
+          } catch {
+            damaged = true;
+          }
+        }
+    } catch {
+      damaged = true;
+    }
+    return { drafts: drafts.sort((a, b) => b.updated.localeCompare(a.updated)), damaged };
+  }
+  async function saveWorking(a, { target, source, checksum, cover, hints, forkFrom, owner }) {
+    check(id(target) && typeof source === 'string' && Buffer.byteLength(source) <= maxText, 'content');
+    const prior = await working(a, target);
+    check((prior?.checksum ?? null) === (checksum ?? null), 'changed');
+    // Ordinary saves use the generation-aware catalogue. Publication leaves
+    // a marker before its atomic rename so even a crash before the generation
+    // update cannot let a stale editor overwrite a consumed draft.
+    if (!prior || (await stat(join(a.root, 'drafts', target, 'publishing')))) cache = undefined;
+    const cat = await catalogue();
+    check(!cat.issues.includes(human) && !cat.requests.has(target), 'changed');
+    let fork;
+    if (forkFrom !== undefined) {
+      check(owner === a.uid && id(forkFrom) && !prior && source.trim(), 'identity');
+      fork = await working(a, forkFrom);
+      check(!cat.requests.has(forkFrom), 'changed');
+    }
+    if (!source.trim()) {
+      if (prior) {
+        const at = await dir(a.root, ['drafts', target]);
+        await fs.rm(join(at, 'draft.md'));
+        version = randomUUID();
+        await fs.rm(at, { recursive: true, force: true }).catch(() => {});
+      }
+      return { checksum: null };
+    }
+    const files = filesIn(source);
+    if (cover)
+      check(
+        files.some((f) => f.path === cover && f.type.startsWith('image/')),
+        'media',
+      );
+    const retained = new Set((prior || fork)?.files.map((f) => f.path));
+    const tickets = uploadTickets(a, { files }, source, retained);
+    const at = await dir(a.root, ['drafts', target], true);
+    const raw =
+      '---\n' +
+      JSON.stringify({
+        id: target,
+        owner: a.uid,
+        updated: new Date().toISOString(),
+        cover: cover || undefined,
+        hints: mediaHints(files, hints),
+      }) +
+      '\n---\n' +
+      source;
+    const copied = [];
+    let committed = false;
+    try {
+      if (fork)
+        await copyWorking(
+          await dir(a.root, ['drafts', fork.id]),
+          files.filter((f) => retained.has(f.path)),
+          at,
+          copied,
+        );
+      await copyUploads(a, tickets, at, copied);
+      await replace(at, 'draft.md', raw, () => {
+        committed = true;
+        version = randomUUID();
+      });
+    } catch (e) {
+      if (!committed) for (const file of copied) await fs.rm(file, { force: true }).catch(() => {});
+      throw e;
+    }
+    await consume(a, tickets);
+    for (const file of prior?.files || []) {
+      if (!files.some((f) => f.path === file.path)) {
+        const parts = file.path.split('/'),
+          name = parts.pop();
+        const folder = await dir(at, parts).catch(() => null);
+        if (folder) await fs.rm(join(folder, name), { force: true }).catch(() => {});
+      }
+    }
+    return { checksum: digest(raw), owner: a.uid };
+  }
+  async function copyWorking(at, files, tmp, copied = []) {
+    for (const file of files) {
+      const parts = file.path.split('/'),
+        name = parts.pop();
+      const folder = await dir(at, parts);
+      const src = folder && join(folder, name),
+        s = src && (await stat(src));
+      check(s?.isFile() && s.nlink === 1 && s.size > 0 && s.size <= maxBytes, 'media');
+      const dest = await dir(tmp, parts, true);
+      await fs.copyFile(src, join(dest, name), fs.constants.COPYFILE_EXCL);
+      copied.push(join(dest, name));
+      await syncPath(join(dest, name), false);
+      await syncPath(dest);
+    }
+  }
+
   async function publish(a, input, agent = false, assets = [], guard) {
     const { source, parent, draft, checksum } = input;
     const pid = randomUUID();
@@ -948,6 +1114,18 @@ export function createStore(home) {
       meta.assisted_by = p.author;
       meta.draft = p.id;
     }
+    let workingAt;
+    if (!agent && input.working) {
+      check(!parent && !draft, 'identity');
+      const copy = await working(a, input.id);
+      check(copy && copy.checksum === input.working && copy.source === source, 'changed');
+      workingAt = await dir(a.root, ['drafts', input.id]);
+      meta.cover = copy.cover;
+      meta.hints = copy.hints;
+    } else if (!agent) {
+      check(!(await working(a, input.id)), 'changed');
+      if (typeof input.cover === 'string') meta.cover = input.cover;
+    }
     const raw = encode(source, meta);
     const post = decode(raw, a.uid, pid);
     if (agent)
@@ -955,8 +1133,9 @@ export function createStore(home) {
         post.files.length === assets.length && assets.every((asset, i) => post.files[i].path === asset.path),
         'media',
       );
-    const tickets = agent ? [] : uploadTickets(a, post, source);
-    if (post.cover) meta.cover = post.cover;
+    const tickets = agent || workingAt ? [] : uploadTickets(a, post, source);
+    meta.cover = post.cover;
+    if (!workingAt && !agent) meta.hints = mediaHints(post.files, input.hints);
     const posts = await dir(a.root, ['posts'], true);
     const tmp = await fs.mkdtemp(join(posts, '.new-'));
     try {
@@ -967,6 +1146,7 @@ export function createStore(home) {
         await fs.writeFile(join(to, name), asset.data, { flag: 'wx', mode: 0o600, flush: true });
         await syncPath(to);
       }
+      if (workingAt) await copyWorking(workingAt, post.files, tmp);
       await copyUploads(a, tickets, tmp);
       await fs.writeFile(join(tmp, 'post.md'), encode(source, meta), {
         flag: 'wx',
@@ -975,6 +1155,7 @@ export function createStore(home) {
       });
       check(!(await stat(join(posts, pid))), 'changed');
       await syncPath(tmp);
+      if (workingAt) await replace(workingAt, 'publishing', pid);
       guard?.();
       await fs.rename(tmp, join(posts, pid));
       invalidate();
@@ -984,6 +1165,7 @@ export function createStore(home) {
       throw e;
     }
     await consume(a, tickets);
+    if (workingAt) await fs.rm(workingAt, { recursive: true, force: true }).catch(() => {});
     return { id: pid, kind: post.kind };
   }
   async function remove(a, { target, checksum }) {
@@ -1000,13 +1182,16 @@ export function createStore(home) {
     await syncPath(join(a.root, 'posts'));
     return { id: target, deleted: true, revision: post.revision + 1, author: a.uid };
   }
-  async function media({ target, path, offset }) {
-    const p = await find(target);
+  async function media({ target, path, offset }, owner) {
+    const p = owner ? await working(owner, target) : await find(target);
+    check(p, 'missing');
     const file = p.files.find((x) => x.path === path);
     check(file && Number.isSafeInteger(offset) && offset >= 0);
     const parts = path.split('/'),
       name = parts.pop();
-    const parent = await dir(await location(p), parts);
+    const parent = owner
+      ? await dir(owner.root, ['drafts', target, ...parts])
+      : await dir(await location(p), parts);
     check(parent, 'media');
     const src = join(parent, name),
       s = await stat(src);
@@ -1023,6 +1208,7 @@ export function createStore(home) {
   }
   const item = (cat, p) => ({
     ...localRevision(p),
+    hints: p.hints,
     tags: p.tags,
     summary: p.summary,
     likes: cat.counts.get(p.id) || 0,
@@ -1041,6 +1227,7 @@ export function createStore(home) {
       notifications: inbox(cat, a.uid, s),
       people: cat.people.map(({ uid, key }) => ({ uid, key })),
       state: s,
+      ...(a.key === human ? { personal: await workingList(a, cat) } : {}),
       issues: cat.issues.length,
       trash:
         a.key === human
@@ -1086,6 +1273,18 @@ export function createStore(home) {
     if (input.op === 'media') return media(input);
     check(!input.viewer || input.viewer === human, 'identity');
     const a = await actor(human, true);
+    if (input.op === 'saveWorking') return saveWorking(a, input);
+    if (input.op === 'workingMedia' || input.op === 'working') {
+      check(id(input.target), 'identity');
+      if (await stat(join(a.root, 'drafts', input.target, 'publishing'))) cache = undefined;
+      check(!(await catalogue()).requests.has(input.target), 'missing');
+      if (input.op === 'workingMedia') return media(input, a);
+    }
+    if (input.op === 'working') {
+      const copy = await working(a, input.target);
+      check(copy, 'missing');
+      return copy;
+    }
     if (input.op !== 'upload') await resumePurges(a).catch(() => {});
     if (input.op === 'upload') return upload(a, input);
     if (input.op === 'publish') return publish(a, input);
@@ -1236,7 +1435,7 @@ export function createStore(home) {
   async function dispatch(fn, args) {
     const write =
       fn === tool ||
-      ['state', 'publish', 'remove', 'edit', 'restore', 'purge'].includes(args[0]?.op) ||
+      ['saveWorking', 'state', 'publish', 'remove', 'edit', 'restore', 'purge'].includes(args[0]?.op) ||
       (args[0]?.op === 'upload' && !args[0]?.ticket);
     if (!write && args[0]?.op === 'upload') return fn(...args);
     const base = await dir(home, ['plugin-data', plugin], write);

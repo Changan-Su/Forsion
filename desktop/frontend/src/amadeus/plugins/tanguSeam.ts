@@ -248,6 +248,7 @@ export interface TanguProbe {
   /** 用户的 Agent 名册(给「把某个东西绑给某个 Agent」的选择器用)。可选:旧宿主 / 台架假探针不给 →
    *  插件退回「只认当前会话的 Agent」。 */
   agents?(): TanguAgentInfo[]
+  localPortrait?(slug: string | null): string | undefined
   /** Native roster consumers; separate from the model/Space-only subscription. */
   subscribeAgents?(cb: () => void): () => void
   /** 当前 Space id(`tangu` / `home` / 用户 Space …);无 Space 时 null。 */
