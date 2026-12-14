@@ -238,11 +238,12 @@ async function withWriter(base, fn) {
   }
 }
 
-async function replace(base, name, value) {
+async function replace(base, name, value, onCommit) {
   const tmp = join(base, '.' + randomUUID());
   await fs.writeFile(tmp, value, { flag: 'wx', mode: 0o600, flush: true });
   try {
     await fs.rename(tmp, join(base, name));
+    onCommit?.();
     await syncPath(base);
   } finally {
     await fs.rm(tmp, { force: true });
@@ -314,6 +315,7 @@ function decode(raw, owner, pid) {
     revision: m.revision,
     kind: m.kind,
     published: m.published,
+    edited: m.edited,
     root: m.root,
     parent: m.parent,
     assisted: m.assisted_by,
@@ -358,48 +360,79 @@ async function readState(base) {
       keys.every((k) => Array.isArray(s[k]) && s[k].every(id)) &&
       Array.isArray(s.interests) &&
       s.interests.every((x) => typeof x === 'string') &&
-      typeof s.proactive === 'boolean',
+      typeof s.proactive === 'boolean' &&
+      (s.personalized === undefined || typeof s.personalized === 'boolean'),
     'damaged',
   );
   return s;
 }
-function interests(posts, s) {
-  const weights = new Map(s.interests.map((tag) => [tag, 4]));
+// Recent signals carry more weight. A read is deliberately weaker than a
+// like, and multiple hashtags on one post share a single interaction.
+function preferences(posts, s) {
+  const topics = new Map(s.interests.map((tag) => [tag, 4]));
+  const authors = new Map();
   const byId = new Map(posts.map((p) => [p.id, p]));
-  for (const [field, n] of [
-    ['liked', 1],
-    ['saved', 2],
-    ['history', 0.2],
-    ['less', -4],
+  const add = (map, key, n) => map.set(key, (map.get(key) || 0) + n);
+  for (const [field, weight] of [
+    ['history', 0.35],
+    ['liked', 1.5],
+    ['saved', 2.5],
+    ['less', -5],
   ]) {
-    for (const pid of s[field].slice(0, 120))
-      for (const tag of byId.get(pid)?.tags || []) weights.set(tag, (weights.get(tag) || 0) + n);
+    s[field].slice(0, 120).forEach((pid, index) => {
+      const p = byId.get(pid);
+      if (!p) return;
+      const signal = weight / (1 + index / 24);
+      for (const tag of p.tags) add(topics, tag, signal / Math.sqrt(p.tags.length));
+      add(authors, p.author, signal * 0.45);
+    });
   }
-  return weights;
+  return { topics, authors };
 }
-function recommend(posts, s) {
-  const weights = interests(posts, s),
-    following = new Set(s.following),
-    history = new Set(s.history),
-    less = new Set(s.less);
+function recommend(posts, s, viewer) {
+  const less = new Set(s.less);
+  const candidates = posts.filter((p) => !less.has(p.id));
+  if (s.personalized === false) return candidates.map((p) => ({ p, reason: 'latest' }));
+  const { topics, authors } = preferences(posts, s);
+  const following = new Set(s.following),
+    history = new Set(s.history);
   const now = Date.now();
-  const rank = (p) =>
-    Math.max(0, 6 - (now - Date.parse(p.published)) / 3600000 / 8) +
-    (following.has(p.author) ? 2 : 0) -
-    (history.has(p.id) ? 3 : 0) +
-    Math.min(
-      8,
-      p.tags.reduce((n, t) => n + (weights.get(t) || 0), 0),
-    );
-  const ranked = posts
-    .filter((p) => !less.has(p.id))
-    .map((p) => ({ p, n: rank(p) }))
-    .sort((a, b) => b.n - a.n)
-    .map((x) => x.p);
-  // Spread prolific authors out at the top while keeping Latest strictly chronological.
-  for (let i = 1; i < Math.min(ranked.length, 60); i++) {
-    if (ranked[i - 1].author !== ranked[i].author) continue;
-    const j = ranked.slice(i + 1, i + 12).findIndex((p) => p.author !== ranked[i - 1].author);
+  const ranked = candidates
+    .map((p) => {
+      const age = Math.max(0, now - Date.parse(p.published)) / 3600000;
+      const tags = p.tags
+        .map((tag) => ({ tag, weight: topics.get(tag) || 0 }))
+        .sort((a, b) => b.weight - a.weight);
+      const topic = tags.slice(0, 3).reduce((n, t) => n + t.weight, 0);
+      const affinity = viewer === p.author ? 0 : authors.get(p.author) || 0;
+      const follows = following.has(p.author);
+      const score =
+        6 / (1 + age / 48) +
+        (follows ? 2 : 0) +
+        (history.has(p.id) ? -3 : 0) +
+        Math.min(8, Math.max(-8, topic)) +
+        Math.min(3, Math.max(-3, affinity));
+      const tag = topic > 0 && tags[0]?.weight > 0 ? tags[0].tag : undefined;
+      const reason = tag
+        ? s.interests.includes(tag)
+          ? 'interest'
+          : 'topic'
+        : follows
+          ? 'following'
+          : affinity > 0
+            ? 'author'
+            : 'recent';
+      return { p, score, reason, tag };
+    })
+    .sort((a, b) => b.score - a.score);
+  // Keep diversity local to the first few screens. Don't pull a strongly
+  // down-ranked post over a relevant one just to change authors.
+  for (let i = 1; i < Math.min(60, ranked.length); i++) {
+    const last = ranked[i - 1].p.author;
+    if (ranked[i].p.author !== last) continue;
+    const j = ranked
+      .slice(i + 1, i + 12)
+      .findIndex((x) => x.p.author !== last && x.score >= ranked[i].score - 3);
     if (j >= 0) ranked.splice(i, 0, ranked.splice(i + 1 + j, 1)[0]);
   }
   return ranked;
@@ -427,6 +460,7 @@ export function createStore(home) {
     if (root && !uid) {
       check(!(await stat(join(root, 'posts'))) && !(await stat(join(root, 'state.json'))), 'identity');
       if (write) {
+        check(!(await dir(root, ['trash'])) && !(await dir(root, ['retired'])), 'identity');
         uid = randomUUID();
         await fs.writeFile(join(root, 'identity'), uid, { flag: 'wx', mode: 0o600, flush: true });
         await syncPath(root);
@@ -443,6 +477,7 @@ export function createStore(home) {
       counts = new Map(),
       issues = [];
     const used = new Set(),
+      removed = [],
       requests = new Set();
     const agents = await dir(home, ['agents']);
     const names = agents
@@ -472,12 +507,22 @@ export function createStore(home) {
         // A trashed human post still consumed its confirmation. Never allow
         // replaying the draft just because the published copy was withdrawn.
         if (key === human) {
+          const ledger = await dir(a.root, ['retired']);
+          if (ledger)
+            for (const pid of await fs.readdir(ledger)) {
+              if (!id(pid)) continue;
+              const receipt = JSON.parse(await text(join(ledger, pid), 512));
+              check(id(receipt?.request) && (!receipt.draft || id(receipt.draft)), 'damaged');
+              requests.add(receipt.request);
+              if (receipt.draft) used.add(receipt.draft);
+            }
           const trash = await dir(a.root, ['trash']);
           if (trash)
             for (const pid of await fs.readdir(trash)) {
               if (!id(pid)) continue;
               const entry = await dir(trash, [pid]);
               const old = decode(await text(join(entry, 'post.md')), a.uid, pid);
+              if (old.kind !== 'draft') removed.push({ ...old, removedAt: (await stat(entry)).ctimeMs });
               if (old.draft) used.add(old.draft);
               if (old.request) requests.add(old.request);
             }
@@ -498,7 +543,18 @@ export function createStore(home) {
     const drafts = sorted.filter((p) => p.kind === 'draft' && !used.has(p.id));
     const comments = new Map();
     for (const p of replies) comments.set(p.root, (comments.get(p.root) || 0) + 1);
-    cache = { people, posts, all, counts, comments, replies, drafts, issues, requests };
+    cache = {
+      removed: removed.sort((a, b) => b.removedAt - a.removedAt),
+      people,
+      posts,
+      all,
+      counts,
+      comments,
+      replies,
+      drafts,
+      issues,
+      requests,
+    };
     return cache;
   }
   async function find(pid, includeDraft = false) {
@@ -544,6 +600,10 @@ export function createStore(home) {
       if (value.superPosts !== undefined) {
         check(typeof value.superPosts === 'boolean');
         s.superPosts = value.superPosts;
+      }
+      if (value.personalized !== undefined) {
+        check(typeof value.personalized === 'boolean');
+        s.personalized = value.personalized;
       }
       s.proactive = value.proactive;
       s.interests = [
@@ -597,7 +657,10 @@ export function createStore(home) {
           info = await stat(orphan);
         if (info?.isFile() && Date.now() - info.mtimeMs > 86400000) await fs.rm(orphan, { force: true });
       }
-      check(typeof ext === 'string' && Object.hasOwn(formats, ext) && offset === 0 && uploads.size < 48, 'limit');
+      check(
+        typeof ext === 'string' && Object.hasOwn(formats, ext) && offset === 0 && uploads.size < 48,
+        'limit',
+      );
       ticket = randomUUID();
       uploads.set(ticket, { path: mediaPath(ticket, ext), total, offset: 0, time: Date.now(), owner: a.uid });
     }
@@ -612,6 +675,165 @@ export function createStore(home) {
     u.offset += buf.length;
     u.time = Date.now();
     return { ticket, path: u.path, offset: u.offset };
+  }
+  function uploadTickets(a, post, source, retained = new Set()) {
+    const tickets = post.files
+      .filter((f) => !retained.has(f.path))
+      .map((file) => {
+        const pair = [...uploads].find(
+          ([, u]) => u.path === file.path && u.owner === a.uid && u.total === u.offset,
+        );
+        check(pair, 'media');
+        return pair;
+      });
+    for (const u of uploads.values())
+      if (u.owner === a.uid && source.includes(u.path)) {
+        check(
+          post.files.some((file) => file.path === u.path),
+          'media',
+        );
+      }
+    check(post.files.length <= 16, 'limit');
+    return tickets;
+  }
+  async function copyUploads(a, tickets, tmp, copied = []) {
+    for (const [k, u] of tickets) {
+      const from = join(await dir(a.root, ['uploads']), k);
+      const s = await stat(from);
+      check(s?.isFile() && s.nlink === 1 && s.size === u.total, 'media');
+      const bits = u.path.split('/'),
+        name = bits.pop();
+      const to = await dir(tmp, bits, true);
+      await fs.copyFile(from, join(to, name), fs.constants.COPYFILE_EXCL);
+      copied.push(join(to, name));
+      await syncPath(join(to, name), false);
+      await syncPath(to);
+    }
+  }
+  async function consume(a, tickets) {
+    for (const [k] of tickets) {
+      uploads.delete(k);
+      await fs.rm(join(a.root, 'uploads', k), { force: true }).catch(() => {});
+    }
+  }
+  async function edit(a, { target, checksum, source }) {
+    const p = await find(target);
+    check(p.author === a.uid && p.checksum === checksum, 'changed');
+    const at = await location(p);
+    const meta = {
+      ...localRevision(p),
+      request: p.request,
+      draft: p.draft,
+      assisted_by: p.assisted,
+      edited: new Date().toISOString(),
+      revision: p.revision + 1,
+    };
+    delete meta.files;
+    delete meta.cover;
+    const next = decode(encode(source, meta), a.uid, target);
+    const retained = new Set(p.files.map((f) => f.path));
+    for (const file of next.files) {
+      if (!retained.has(file.path)) continue;
+      const bits = file.path.split('/'),
+        name = bits.pop();
+      const folder = await dir(at, bits);
+      const s = folder && (await stat(join(folder, name)));
+      check(s?.isFile() && s.nlink === 1 && s.size > 0 && s.size <= maxBytes, 'media');
+    }
+    const tickets = uploadTickets(a, next, source, retained);
+    if (next.cover) meta.cover = next.cover;
+    // New paths are unique. Until post.md is replaced, no reader can see the
+    // new assets. Keep old bytes until after the durable commit.
+    const copied = [];
+    let committed = false;
+    try {
+      await copyUploads(a, tickets, at, copied);
+      await location(p);
+      await replace(at, 'post.md', encode(source, meta), () => {
+        committed = true;
+        invalidate();
+      });
+    } catch (e) {
+      if (!committed) for (const path of copied) await fs.rm(path, { force: true }).catch(() => {});
+      throw e;
+    }
+    await consume(a, tickets);
+    for (const file of p.files) {
+      if (next.files.some((f) => f.path === file.path)) continue;
+      const parts = file.path.split('/'),
+        name = parts.pop();
+      const folder = await dir(at, parts).catch(() => null);
+      if (folder) await fs.rm(join(folder, name), { force: true }).catch(() => {});
+    }
+    return { id: target, revision: meta.revision };
+  }
+  // Retry only interrupted, explicitly confirmed removals on the next
+  // human write. Never clean unknown directories or follow substituted links.
+  let cleaned = false;
+  async function resumePurges(a) {
+    if (cleaned) return;
+    const ledger = await dir(a.root, ['retired']);
+    if (ledger)
+      for (const name of await fs.readdir(ledger)) {
+        if (!name.startsWith('.purge-')) continue;
+        const pid = name.slice(7);
+        if (!id(pid)) continue;
+        const receipt = JSON.parse(await text(join(ledger, pid), 512));
+        if (!id(receipt?.request)) continue;
+        const folder = await dir(ledger, [name]);
+        if (folder) await fs.rm(folder, { recursive: true, maxRetries: 2 });
+      }
+    cleaned = true;
+  }
+  async function recover(a, { op, target, checksum, confirmed }) {
+    check(id(target));
+    const from = await dir(a.root, ['trash', target]);
+    check(from, 'missing');
+    const raw = await text(join(from, 'post.md'));
+    check(raw && digest(raw) === checksum, 'changed');
+    const p = decode(raw, a.uid, target);
+    check(p.kind !== 'draft', 'invalid');
+    const posts = await dir(a.root, ['posts'], true);
+    check(!(await stat(join(posts, target))), 'changed');
+    if (op === 'purge') {
+      check(confirmed === true, 'confirm');
+      // Keep only the two replay guards. Neither Markdown nor media belongs
+      // in the ledger. A failed ledger write must leave the package intact.
+      check(id(p.request) && (!p.draft || id(p.draft)), 'damaged');
+      const ledger = await dir(a.root, ['retired'], true);
+      await replace(ledger, target, JSON.stringify({ request: p.request, draft: p.draft }));
+      // Move the complete package out of the catalogue before unlinking
+      // anything. A crash midway must never leave a corrupt trash entry.
+      const pending = join(ledger, '.purge-' + target);
+      check(!(await stat(pending)), 'changed');
+      await fs.rename(from, pending);
+      cleaned = false;
+      invalidate();
+      await syncPath(ledger);
+      await syncPath(join(a.root, 'trash'));
+      await fs.rm(pending, { recursive: true, maxRetries: 3 });
+      await syncPath(ledger);
+    } else {
+      if (p.kind === 'reply') check((await find(p.root)).kind === 'post', 'missing');
+      // Delete and restore each consume a revision, invalidating open editors.
+      const restored = raw.replace(/^feed_revision: .*$/m, 'feed_revision: ' + (p.revision + 2));
+      check(decode(restored, a.uid, target).revision === p.revision + 2, 'damaged');
+      let staged = false;
+      try {
+        await replace(from, 'post.md', restored, () => {
+          staged = true;
+        });
+        await fs.rename(from, join(posts, target));
+      } catch (error) {
+        if (staged) await replace(from, 'post.md', raw);
+        throw error;
+      } finally {
+        if (staged) invalidate();
+      }
+      await syncPath(posts);
+    }
+    await syncPath(join(a.root, 'trash'));
+    return { id: target };
   }
   async function publish(a, input, agent = false, assets = []) {
     const { source, parent, draft, checksum } = input;
@@ -659,21 +881,7 @@ export function createStore(home) {
         post.files.length === assets.length && assets.every((asset, i) => post.files[i].path === asset.path),
         'media',
       );
-    const tickets = agent
-      ? []
-      : post.files.map((file) => {
-          const pair = [...uploads].find(([, u]) => u.path === file.path && u.owner === a.uid && u.total === u.offset);
-          check(pair, 'media');
-          return pair;
-        });
-    for (const u of uploads.values())
-      if (u.owner === a.uid && source.includes(u.path)) {
-        check(
-          post.files.some((file) => file.path === u.path),
-          'media',
-        );
-      }
-    check(tickets.length <= 16, 'limit');
+    const tickets = agent ? [] : uploadTickets(a, post, source);
     if (post.cover) meta.cover = post.cover;
     const posts = await dir(a.root, ['posts'], true);
     const tmp = await fs.mkdtemp(join(posts, '.new-'));
@@ -685,18 +893,12 @@ export function createStore(home) {
         await fs.writeFile(join(to, name), asset.data, { flag: 'wx', mode: 0o600, flush: true });
         await syncPath(to);
       }
-      for (const [k, u] of tickets) {
-        const from = join(await dir(a.root, ['uploads']), k);
-        const s = await stat(from);
-        check(s?.isFile() && s.nlink === 1 && s.size === u.total, 'media');
-        const bits = u.path.split('/'),
-          name = bits.pop();
-        const to = await dir(tmp, bits, true);
-        await fs.copyFile(from, join(to, name), fs.constants.COPYFILE_EXCL);
-        await syncPath(join(to, name), false);
-        await syncPath(to);
-      }
-      await fs.writeFile(join(tmp, 'post.md'), encode(source, meta), { flag: 'wx', mode: 0o600, flush: true });
+      await copyUploads(a, tickets, tmp);
+      await fs.writeFile(join(tmp, 'post.md'), encode(source, meta), {
+        flag: 'wx',
+        mode: 0o600,
+        flush: true,
+      });
       check(!(await stat(join(posts, pid))), 'changed');
       await syncPath(tmp);
       await fs.rename(tmp, join(posts, pid));
@@ -706,10 +908,7 @@ export function createStore(home) {
       await fs.rm(tmp, { recursive: true, force: true });
       throw e;
     }
-    for (const [k] of tickets) {
-      uploads.delete(k);
-      await fs.rm(join(a.root, 'uploads', k), { force: true }).catch(() => {});
-    }
+    await consume(a, tickets);
     return { id: pid, kind: post.kind };
   }
   async function remove(a, { target, checksum }) {
@@ -754,19 +953,34 @@ export function createStore(home) {
     likes: cat.counts.get(p.id) || 0,
     comments: cat.comments.get(p.id) || 0,
     assisted: p.assisted,
+    edited: p.edited,
     checksum: p.checksum,
   });
   async function list(a) {
     const cat = await catalogue(),
       s = await readState(a.root);
+    const ranked = recommend(cat.posts, s, a.uid);
     return {
       version,
       viewer: a.uid,
       people: cat.people.map(({ uid, key }) => ({ uid, key })),
       state: s,
       issues: cat.issues.length,
+      trash:
+        a.key === human
+          ? cat.removed.map((p) => ({
+              id: p.id,
+              kind: p.kind,
+              root: p.root,
+              summary: p.summary,
+              checksum: p.checksum,
+              removedAt: p.removedAt,
+              files: p.files.length,
+            }))
+          : [],
       posts: cat.posts.map((p) => item(cat, p)),
-      ranked: recommend(cat.posts, s).map((p) => p.id),
+      ranked: ranked.map((x) => x.p.id),
+      reasons: Object.fromEntries(ranked.map(({ p, reason, tag }) => [p.id, { reason, tag }])),
       drafts:
         a.key === human
           ? cat.drafts.map((p) => ({ id: p.id, author: p.author, summary: p.summary, checksum: p.checksum }))
@@ -796,9 +1010,12 @@ export function createStore(home) {
     if (input.op === 'media') return media(input);
     check(!input.viewer || input.viewer === human, 'identity');
     const a = await actor(human, true);
+    if (input.op !== 'upload') await resumePurges(a).catch(() => {});
     if (input.op === 'upload') return upload(a, input);
     if (input.op === 'publish') return publish(a, input);
     if (input.op === 'state') return action(a, input);
+    if (input.op === 'edit') return edit(a, input);
+    if (input.op === 'restore' || input.op === 'purge') return recover(a, input);
     if (input.op === 'remove') return remove(a, input);
     invalid();
   }
@@ -816,14 +1033,23 @@ export function createStore(home) {
     check(op === 'post' || args.attachments === undefined, 'media');
     if (op === 'browse') {
       const state = await readState(a.root);
-      const topics = [...interests(cat.posts, prefs)]
+      const topics = [
+        ...(prefs.personalized === false
+          ? new Map(prefs.interests.map((t) => [t, 4]))
+          : preferences(cat.posts, prefs).topics),
+      ]
         .filter(([, n]) => n > 0)
         .sort((a, b) => b[1] - a[1])
         .map(([tag]) => tag)
         .slice(0, 8);
-      const feed = recommend(cat.posts, state)
+      const feed = recommend(cat.posts, state, a.uid)
         .slice(0, 16)
-        .map((p) => ({ id: p.id, author: p.author, summary: p.summary, replies: cat.comments.get(p.id) || 0 }));
+        .map(({ p }) => ({
+          id: p.id,
+          author: p.author,
+          summary: p.summary,
+          replies: cat.comments.get(p.id) || 0,
+        }));
       return { self: a.uid, feed, ...(context.muse ? { suggestedTopics: topics } : {}) };
     }
     if (op === 'read') {
@@ -850,8 +1076,15 @@ export function createStore(home) {
       if (op === 'reply') check(id(target));
       const assets = await agentMedia(context, args.attachments);
       check(typeof source === 'string' || (source === undefined && assets.length), 'content');
-      const body = assets.length ? [source, ...assets.map((file) => file.embed)].filter(Boolean).join('\n\n') : source;
-      return publish(a, { source: body, action: op, parent: op === 'reply' ? target : undefined }, true, assets);
+      const body = assets.length
+        ? [source, ...assets.map((file) => file.embed)].filter(Boolean).join('\n\n')
+        : source;
+      return publish(
+        a,
+        { source: body, action: op, parent: op === 'reply' ? target : undefined },
+        true,
+        assets,
+      );
     }
     check(['liked', 'saved', 'less', 'following'].includes(op));
     return action(a, { field: op, target, value: args.value });
@@ -862,7 +1095,7 @@ export function createStore(home) {
   async function dispatch(fn, args) {
     const write =
       fn === tool ||
-      ['state', 'publish', 'remove'].includes(args[0]?.op) ||
+      ['state', 'publish', 'remove', 'edit', 'restore', 'purge'].includes(args[0]?.op) ||
       (args[0]?.op === 'upload' && !args[0]?.ticket);
     if (!write && args[0]?.op === 'upload') return fn(...args);
     const base = await dir(home, ['plugin-data', plugin], write);
