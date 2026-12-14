@@ -11,16 +11,12 @@ export const useActivity = create(() => ({
   filter: 'all' as 'all' | 'letters' | 'chats' | 'archive' | 'unread',
   query: '',
   reply: null as string | null,
-  drafts: new Map<string, string>(),
-  sending: new Set<string>(),
-  failed: new Set<string>(),
-  sent: new Set<string>(),
   scroll: 0,
   listScroll: 0,
 }))
 
 export function chooseLetter(id: string) {
-  useActivity.setState({ mail: id, scroll: 0 })
+  useActivity.setState({ mail: id, reply: null, scroll: 0 })
   useInbox.getState().select(id, { preserveSelection: true })
 }
 

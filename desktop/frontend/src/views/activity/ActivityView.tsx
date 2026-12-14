@@ -1,12 +1,13 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Suspense, useId, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Bell, Check, ChevronLeft, Inbox, Mail, Maximize2, MessageCircle, Reply, Search, Send, X } from 'lucide-react'
+import { Bell, Check, ChevronLeft, Inbox, Mail, Maximize2, MessageCircle, Reply, Search, X } from 'lucide-react'
 import { activeMainPanel, closePreview, OverlayAt, setActiveSpace, useWorkspace, type ViewProps } from '@lcl/engine'
 import { registerMessages, useI18n } from '../../i18n'
 import { useInbox, senderOf, parseUtc } from '../../stores/inboxStore'
 import { useApp } from '../../stores/appStore'
 import { useAttention, useSessionAttention, useSoloStatus } from '../../stores/attentionStore'
 import { subscribeInboxChannel } from '../../services/inboxChannel'
+import { readTanguChatViews } from '../../amadeus/plugins/tanguSeam'
 import { openSession } from '../../sessionNav'
 import { formatListTime } from '../../format/time'
 import { InboxReaderView } from '../inbox/InboxReaderView'
@@ -28,8 +29,6 @@ registerMessages({
   'activity.archive': { zh: '已归档', en: 'Archived' },
   'activity.wait': { zh: '待处理 · {n}', en: 'Needs you · {n}' },
   'activity.reply': { zh: '回复', en: 'Reply' },
-  'activity.sent': { zh: '已回复', en: 'Replied' },
-  'activity.fail': { zh: '未发送，请重试或打开原会话', en: 'Not sent. Retry or open the conversation.' },
   'activity.open': { zh: '展开动态', en: 'Open activity' },
   'activity.close': { zh: '关闭', en: 'Close' },
   'activity.find': { zh: '搜索动态', en: 'Search activity' },
@@ -37,83 +36,35 @@ registerMessages({
   'activity.choose': { zh: '选择一封信阅读', en: 'Select a letter to read' },
   'activity.latest': { zh: '查看最新消息', en: 'View latest message' },
   'activity.loading': { zh: '正在加载…', en: 'Loading…' },
-  'activity.send': { zh: '发送', en: 'Send' },
   'activity.show': { zh: '显示列表', en: 'Show list' },
   'activity.readAll': { zh: '信件全部已读', en: 'Mark all mail read' },
 })
 
 const filters = ['all','chats','letters','unread','archive'] as const
-// A late send completion must never mutate the next account's draft for a reused session id.
-let generation = 0
-function reset() {
-  generation++
-  useActivity.setState(useActivity.getInitialState(), true)
-}
-
-function QuickReply({ id }: { id: string }) {
+function ActivityChat({ id, back, expand }: { id: string; back(): void; expand?(): void }) {
   const { t } = useI18n()
-  const drafts = useActivity(s => s.drafts)
-  const sending = useActivity(s => s.sending)
-  const failed = useActivity(s => s.failed)
-  const text = drafts.get(id) ?? ''
-  const [ready, setReady] = useState(false)
-  const [error, setError] = useState(false)
-  const unread = useAttention(s => s.dm[id]?.unread)
-  const latest = useApp(s => s.messagesBySession[id]?.slice().reverse().find(m => m.role === 'assistant' && (!unread || m.origin?.startsWith('proactive'))))
-  const body = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    let live = true
-    void useApp.getState().loadSessionHistory(id, { preserveUnread: true }).then(() => {
-      if (!live) return
-      const st = useApp.getState()
-      const cfg = st.configBySession[id]
-      if (cfg?.soloAgentSlug || cfg?.soloEngineId) setReady(true)
-      else setError(true)
-    }).catch(() => { if (live) setError(true) })
-    return () => { live = false }
-  }, [id])
-  useEffect(() => {
-    if (!ready || !latest?.content || latest.status === 'streaming') return
-    const check = () => {
-      const el = body.current
-      if (!el || document.hidden || !document.hasFocus() || el.scrollHeight > el.scrollTop + el.clientHeight + 1) return
-      const r = el.getBoundingClientRect()
-      if (r.height && el.contains(document.elementFromPoint(r.left + r.width / 2, r.bottom - 2))) useAttention.getState().markRead(id, latest.id)
-    }
-    const timer = window.setInterval(check, 700)
-    return () => window.clearInterval(timer)
-  }, [ready, latest])
-  const send = async () => {
-    const state = useActivity.getState()
-    if (!ready || !text.trim() || state.sending.has(id)) return
-    const app = useApp.getState()
-    const cfg = app.configBySession[id]
-    if (!app.sessions.some(x => x.id === id) || !(cfg?.soloAgentSlug || cfg?.soloEngineId)) return
-    useActivity.setState({ sending: new Set(state.sending).add(id) })
-    const account = generation
-    let ok = false
-    try { ok = await app.send(text.trim(), [], undefined, undefined, undefined, id) }
-    finally {
-      useActivity.setState(s => {
-        if (account !== generation || !s.sending.has(id)) return s
-        const busy = new Set(s.sending), failed = new Set(s.failed), sent = new Set(s.sent), drafts = new Map(s.drafts)
-        busy.delete(id)
-        if (ok) { drafts.delete(id); failed.delete(id); sent.add(id) }
-        else failed.add(id)
-        return { sending: busy, failed, sent, drafts, reply: ok && s.reply === id ? null : s.reply }
-      })
-    }
+  const instance = useId()
+  const session = useApp(s => s.sessions.find(row => row.id === id))
+  const config = useApp(s => s.configBySession[id]) ?? session?.agent_config
+  const Chat = readTanguChatViews()?.Chat
+  // Pin the original session. The child surface excludes global share/prefill
+  // and the underlying note. Composer2 owns the single per-session draft.
+  const params = { sessionId: id, followActive: false, miniSurface: true, childSurface: true }
+  const leaf: ViewProps['leaf'] = {
+    id: 'activity-chat-' + instance, type: 'activity-chat', loc: 'main', params,
+    setTitle() {}, setParams() {}, close: back,
   }
-  return <div className="act-reply">
-    <div ref={body} className="act-original">{latest?.content || t(ready || error ? 'activity.latest' : 'activity.loading')}</div>
-    <textarea aria-label={t('activity.reply')} autoFocus disabled={sending.has(id)} value={text}
-      onChange={e => useActivity.setState({ drafts: new Map(drafts).set(id, e.target.value) })} />
-    <div className="act-actions">
-      {(error || failed.has(id)) && <small role="alert">{t('activity.fail')}</small>}
-      <button title={t('activity.close')} onClick={() => useActivity.setState({ reply: null })}><X size={15}/></button>
-      <button title={t('activity.send')} disabled={!ready || !text.trim() || sending.has(id)} onClick={() => void send().catch(() => setError(true))}><Send size={15}/></button>
-    </div>
-  </div>
+  const loading = <div className="act-empty">{t('activity.loading')}</div>
+  return <section className="act-chat">
+    <header>
+      <button className="icon-btn" title={t('activity.show')} onClick={back}><ChevronLeft size={16}/></button>
+      <strong>{session?.title || config?.soloAgentSlug || config?.soloEngineId || t('activity.chats')}</strong>
+      {expand && <button className="icon-btn" title={t('activity.open')} onClick={expand}><Maximize2 size={15}/></button>}
+    </header>
+    {Chat && session && (config?.soloAgentSlug || config?.soloEngineId)
+      ? <Suspense fallback={loading}><Chat leaf={leaf} params={params}/></Suspense>
+      : <div className="act-empty">{t('inbox.approvalOpenFail')}</div>}
+  </section>
 }
 
 async function openRequest(id: string) {
@@ -126,13 +77,12 @@ async function openRequest(id: string) {
   return ref.kind === 'unit' ? openRemoteSession(ref.unitId, id) : openSessionFromApproval(id)
 }
 
-function ActivityList({ compact, close, onSelect }: { compact?: boolean; close?: () => void; onSelect?: () => void }) {
+function ActivityList({ compact, close, onSelect, onReply }: { onReply?: (id: string) => void; compact?: boolean; close?: () => void; onSelect?: () => void }) {
   const { t } = useI18n()
   const filterState = useActivity(s => s.filter)
   const search = useActivity(s => s.query)
   const selected = useActivity(s => s.mail)
   const replying = useActivity(s => s.reply)
-  const sent = useActivity(s => s.sent)
   const filter = compact ? 'all' : filterState
   const query = compact ? '' : search.trim().toLowerCase()
   const inbox = useInbox()
@@ -172,14 +122,20 @@ function ActivityList({ compact, close, onSelect }: { compact?: boolean; close?:
     const fresh = !!dm[s.id]?.unread || solo.get(s.id) === 'done'
     const snippet = histories[s.id]?.slice().reverse().find(m => m.role === 'assistant' && m.content && m.status !== 'streaming' && (!dm[s.id]?.unread || m.origin?.startsWith('proactive')))
     const title = s.title || cfg?.soloAgentSlug || cfg?.soloEngineId || t('activity.chats')
-    const go = () => { close?.(); closePreview(); setActiveSpace('tangu'); openSession(s.id) }
-    rows.push({ key: 'session:' + s.id, date: parseUtc(s.updated_at)?.getTime() ?? 0, priority: replying === s.id ? 4 : n ? 3 : fresh || dm[s.id]?.awaiting ? 2 : 0, element:
+    const reply = () => {
+      if (onReply) onReply(s.id)
+      else { useActivity.setState({ reply: s.id, mail: null }); onSelect?.() }
+    }
+    const go = () => {
+      if (!compact && chat && !n) return reply()
+      close?.(); closePreview(); setActiveSpace('tangu'); openSession(s.id)
+    }
+    rows.push({ key: 'session:' + s.id, date: parseUtc(s.updated_at)?.getTime() ?? 0, priority: n ? 3 : fresh || dm[s.id]?.awaiting ? 2 : 0, element:
       <div className="act-session">
-        <button className="act-item" onClick={go} data-unread={fresh || undefined}>
-          <MessageCircle size={17}/><span><b>{title}</b><span>{n ? t('activity.wait',{n}) : sent.has(s.id) && !fresh ? t('activity.sent') : snippet?.content.slice(0,100) || t('activity.latest')}</span></span>
+        <button className="act-item" onClick={go} aria-current={!compact && replying === s.id || undefined} data-unread={fresh || undefined}>
+          <MessageCircle size={17}/><span><b>{title}</b><span>{n ? t('activity.wait',{n}) : snippet?.content.slice(0,100) || t('activity.latest')}</span></span>
         </button>
-        {chat && !n && replying !== s.id && <button className="act-answer" onClick={() => useActivity.setState({ reply: s.id })}><Reply size={14}/>{t('activity.reply')}</button>}
-        {chat && replying === s.id && <QuickReply key={s.id} id={s.id}/>}
+        {compact && chat && !n && <button className="act-answer" onClick={reply}><Reply size={14}/>{t('activity.reply')}</button>}
       </div> })
   }
   if (filter === 'all' && !query) for (const [id, wait] of attention) {
@@ -215,6 +171,7 @@ export function ActivityButton({ expanded }: { expanded: boolean }) {
   const { t } = useI18n()
   const ref = useRef<HTMLButtonElement>(null)
   const [anchor, setAnchor] = useState<DOMRect | null>(null)
+  const [mini, setMini] = useState<string | null>(null)
   const count = useInbox(s => s.unreadCount)
   const waits = useSessionAttention()
   const statuses = useSoloStatus()
@@ -222,14 +179,19 @@ export function ActivityButton({ expanded }: { expanded: boolean }) {
   const {count:n, dot} = activityBadge(count, waits, statuses, dm)
   const name = t('activity.title')
   const desc = t(n ? 'ribbon.spaceWaiting' : dot ? 'ribbon.spaceDot' : 'activity.title', { name, n })
-  const close = () => { setAnchor(null); ref.current?.focus() }
+  const close = () => { setMini(null); setAnchor(null); ref.current?.focus() }
   useEffect(() => {
+    const reset = () => {
+      setMini(null)
+      setAnchor(null)
+      useActivity.setState(useActivity.getInitialState(), true)
+    }
     const offChannel = subscribeInboxChannel(reset)
     const offAccount = onAccountWillChange(reset)
     const open = (e: Event) => {
       const id = (e as CustomEvent<string>).detail
       if (!ref.current || !useApp.getState().sessions.some(s => s.id === id)) return
-      useActivity.setState({ reply: id })
+      setMini(id)
       setAnchor(ref.current.getBoundingClientRect())
     }
     window.addEventListener('activity-reply', open)
@@ -238,14 +200,14 @@ export function ActivityButton({ expanded }: { expanded: boolean }) {
   useEffect(() => {
     if (!anchor) return
     const escape = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.isComposing) return
+      if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return
       e.preventDefault(); e.stopPropagation()
-      if (useActivity.getState().reply) useActivity.setState({ reply:null })
+      if (mini) setMini(null)
       else close()
     }
-    window.addEventListener('keydown', escape, true)
-    return () => window.removeEventListener('keydown', escape, true)
-  }, [anchor])
+    window.addEventListener('keydown', escape)
+    return () => window.removeEventListener('keydown', escape)
+  }, [anchor, mini])
   return <>
     <button ref={ref} className={'rb-btn rb-space'+(anchor?' on':'')} data-activity="" aria-expanded={!!anchor} data-rb-tip={expanded ? undefined : desc} aria-label={desc}
       onClick={e => setAnchor(e.currentTarget.getBoundingClientRect())}>
@@ -254,7 +216,14 @@ export function ActivityButton({ expanded }: { expanded: boolean }) {
     </button>
     {anchor && createPortal(<div className="ui-popover-backdrop" onPointerDown={e => { if (e.target === e.currentTarget) close() }}>
       <OverlayAt className="ui-popover act-pop" x={anchor.right + 8} y={anchor.bottom} anchorTop={anchor.bottom} prefer="above">
-        <ActivityList compact close={close}/>
+        {mini ? <ActivityChat key={mini} id={mini} back={() => setMini(null)} expand={() => {
+          const state = useActivity.getState()
+          useActivity.setState({ reply: mini, mail: null, filter: 'all', query: '', listScroll: 0 })
+          void openActivity().then(ok => {
+            if (ok) close()
+            else if (useActivity.getState().reply === mini) useActivity.setState(state)
+          })
+        }}/> : <ActivityList compact close={close} onReply={setMini}/>}
       </OverlayAt>
     </div>,document.body)}
   </>
@@ -265,18 +234,19 @@ export function ActivitySide() { return <div className="act-side"><ActivityList/
 export function ActivityView({ leaf }: ViewProps) {
   const { t } = useI18n()
   const id = useActivity(s => s.mail)
+  const reply = useActivity(s => s.reply)
   // A detached window has its own renderer. Only hand off the lookup key, never a letter body or draft.
   useEffect(() => {
     const target = leaf.params.letter
-    if (typeof target === 'string' && !useActivity.getState().mail) {
+    if (typeof target === 'string' && !useActivity.getState().mail && !useActivity.getState().reply) {
       useActivity.setState({ mail: target })
       void useInbox.getState().refreshArchived()
     }
   }, [leaf.id])
   const message = useInbox(s => s.messages.find(m => m.id === id) ?? s.archived.find(m => m.id === id))
   const reader = useRef<HTMLDivElement>(null)
-  const [list, setList] = useState(!id)
-  useEffect(() => { if (id) setList(false) }, [id])
+  const [list, setList] = useState(!id && !reply)
+  useEffect(() => { if (id || reply) setList(false) }, [id, reply])
   const [inline, setInline] = useState(false)
   const ws = useWorkspace(s => s.mainTabs)
   const left = useWorkspace(s => s.leftVisible)
@@ -310,14 +280,17 @@ export function ActivityView({ leaf }: ViewProps) {
     if (el) el.scrollTop = useActivity.getState().scroll
   }, [id, !!message])
   const ownList = preview || inline
-  return <div className="act-main" data-local={ownList || undefined} data-list={list || !message || undefined}>
+  return <div className="act-main" data-local={ownList || undefined} data-list={list || (!message && !reply) || undefined}>
     {ownList && <ActivityList onSelect={() => setList(false)}/>}
     <div className="act-reader" ref={reader} onScrollCapture={e => {
       const el = e.target as HTMLElement
       if (el.classList.contains('ibx-reader')) useActivity.setState({scroll:el.scrollTop})
     }}>
-      {ownList && <button className="act-back" onClick={() => setList(true)}><ChevronLeft size={15}/>{t('activity.show')}</button>}
-      {message ? <InboxReaderView key={message.id} letter={message.id}/> : <div className="act-empty"><Inbox size={26}/>{t('activity.choose')}</div>}
+      {ownList && !reply && <button className="act-back" onClick={() => setList(true)}><ChevronLeft size={15}/>{t('activity.show')}</button>}
+      {reply ? <ActivityChat key={reply} id={reply} back={() => {
+        setList(true)
+        useActivity.setState({ reply: null })
+      }}/> : message ? <InboxReaderView key={message.id} letter={message.id}/> : <div className="act-empty"><Inbox size={26}/>{t('activity.choose')}</div>}
     </div>
   </div>
 }

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { AnimatePresence } from 'framer-motion'
 import { ArrowDown, CircleAlert, Folder, MessageCircleQuestion, MessageSquare, Quote, Waypoints } from 'lucide-react'
 import type { AgentConfig, UiMessage } from '../../../../tangu-agent/src/contracts/clientTypes'
-import { appendReviewDraft, setDraftField } from './chat2/composerDrafts'
+import { appendReviewDraft, setDraftField, useDraftField } from './chat2/composerDrafts'
 import type { FailedSend } from '../tangu/store/failedSend'
 import { trackChatReadReceipt } from './chat2/chatReadReceipt'
 import { Composer2 } from './chat2/Composer2'
@@ -191,6 +191,7 @@ export function ChatView({ leaf, params }: ViewProps) {
   const tabInFront = useWorkspace(state => state.mainTabs.find(tab => tab.id === leaf.id)?.front ?? true)
   const pendingCountRef = useRef(0)
   const globalActiveId = useApp((state) => state.activeId)
+  const activityChat = leaf.type === 'activity-chat'
   const followActive = params.followActive !== false
   // Saved Coding layouts predate the studio param; the active Space supplies the same scope.
   const inCodingSpace = useSpaceStore(state => state.activeSpaceId === 'coding')
@@ -306,7 +307,9 @@ export function ChatView({ leaf, params }: ViewProps) {
     setQuotaTailInView(!show)
   }, [])
   // 输入框上方的引用卡,可挂多段;只在挂它们的那个会话里显示、发送(归属见 quotes.ts 的 QuoteDraft)
-  const [quoteDraft, setQuoteDraft] = useState(NO_QUOTE_DRAFT)
+  const localQuotes = useState(NO_QUOTE_DRAFT)
+  const sessionQuotes = useDraftField(activeId ?? NEW_CHAT_DRAFT, 'quoteDraft')
+  const [quoteDraft, setQuoteDraft] = activityChat ? sessionQuotes : localQuotes
   const quoteSid = activeId ?? null
   const quotes = quotesFor(quoteDraft, quoteSid)
   const quoteNotes = notesFor(quoteDraft, quoteSid)
@@ -543,8 +546,8 @@ export function ChatView({ leaf, params }: ViewProps) {
   }, [])
 
   useEffect(() => {
-    if (activeId) void useApp.getState().loadSessionHistory(activeId)
-  }, [activeId])
+    if (activeId) void useApp.getState().loadSessionHistory(activeId, { preserveUnread: activityChat })
+  }, [activeId, activityChat])
 
   const soloAgentSlug = activeSession?.agent_config?.soloAgentSlug
   const soloAgent = soloAgentSlug ? s.agentDefs.find((a) => a.slug === soloAgentSlug) : undefined
@@ -1210,6 +1213,7 @@ export function ChatView({ leaf, params }: ViewProps) {
         </AnimatePresence>
         <Composer2
           sessionId={activeId}
+          activityReply={activityChat}
           // 卡片堆在对话末尾时这里只放「↓ N 件等你」药丸(滚出视野才露);画布模式下卡片堆本身回到这里。
           // 「N 件等你」与子会话药丸(借鉴 Comma 2.2)同一排;两颗都不露时这一排是空的(CSS :empty 收掉)
           approvalTray={canvasOn ? (deck ?? undefined) : (
@@ -1312,7 +1316,7 @@ export function ChatView({ leaf, params }: ViewProps) {
               if (!target) return false
               return useApp.getState().send(text, attachments, workspaceFiles, skillIds, mentions, target.sessionId, false, true, opts)
             }
-            return s.send(text, attachments, workspaceFiles, skillIds, mentions, activeId, false, true, opts)
+            return s.send(text, attachments, workspaceFiles, skillIds, mentions, activeId, false, !activityChat, opts)
           }}
           onStop={() => s.stop(activeId)}
           quotes={quotes}
@@ -1322,7 +1326,7 @@ export function ChatView({ leaf, params }: ViewProps) {
             const list = quotesFor(prev, quoteSid)
             return quoteNoted({ sid: quoteSid, list: list.filter((_, i) => i !== index), notes: notesFor(prev, quoteSid) }, quoteSid, list[index] ?? '', '')
           })}
-          onClearQuote={() => setQuoteDraft({ sid: quoteSid, list: [] })}
+          onClearQuote={() => setQuoteDraft(NO_QUOTE_DRAFT)}
           // /btw [问题]:带本会话上下文旁聊(会话级浮窗);输入框挂着的引用一并带过去
           onBtw={activeId ? (question, quote) => openBtw({ sessionId: activeId, title: activeSession?.title, question, quote, modelId: mvModelId || undefined }) : undefined}
           // 引擎 context_info 报的窗口是真实预算口径(覆盖表/族兜底),优先于模型列表值——两边可能不一致
