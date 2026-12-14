@@ -4,10 +4,10 @@
  * 所以这里不靠真的删建:直接改落盘记录,模拟「dev/ino 对得上、创建时间不同」与「2.11.3/2.11.4 写的、没有创建时间的旧记录」。
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { dirIdToken, dirIdentity, isDirIdentity, sameDirIdentity } from './dirIdentity'
+import { dirIdToken, dirIdentity, dirIdentityFromStat, isDirIdentity, sameDirIdentity } from './dirIdentity'
 import { isDevLoaded, isDevLoadStale, readDevLoads, setDevLoad } from './devLoadStore'
 import { addExternalCreation, allowExternalLaunch, externalCreationFor, externalCreations, externalLaunchNeedsReauth, isExternalLaunchAllowed } from './productTrust'
 
@@ -39,6 +39,26 @@ function rewriteBirth(file: string, birth: number | undefined): void {
 }
 
 describe('dirIdentity:创建时间', () => {
+  it('preserves distinct 64-bit file IDs through JSON and rejects rounded legacy IDs', () => {
+    const stats = statSync(A.root, { bigint: true })
+    const left = dirIdentityFromStat(Object.assign(stats, { ino: 18_014_398_513_073_160n }))
+    const right = dirIdentityFromStat(Object.assign(stats, { ino: 18_014_398_513_073_161n }))
+    const stored = JSON.parse(JSON.stringify(left))
+    expect(stored.ino).toBe('18014398513073160')
+    expect(isDirIdentity(stored)).toBe(true)
+    expect(sameDirIdentity(stored, left)).toBe(true)
+    expect(sameDirIdentity(stored, right)).toBe(false)
+    expect(isDirIdentity({ ...stored, ino: Number(stored.ino) })).toBe(false)
+  })
+
+  it('preserves the format of existing safe integer IDs and fractional creation times', () => {
+    const stats = statSync(A.root, { bigint: true })
+    const ino = Number.MAX_SAFE_INTEGER
+    const id = dirIdentityFromStat(Object.assign(stats, { ino: BigInt(ino) }))
+    const legacy = { dev: id.dev, ino, birth: statSync(A.root).birthtimeMs }
+    expect(id).toEqual(legacy)
+    expect(sameDirIdentity(legacy, id)).toBe(true)
+  })
   it('同一个目录两次取身份相等;dev/ino 相同而创建时间不同、或缺创建时间 → 不是同一个', () => {
     const id = dirIdentity(A.root)!
     expect(typeof id.birth).toBe('number')

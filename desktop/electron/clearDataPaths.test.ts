@@ -25,8 +25,11 @@ const folder = (dir: string, extra: Partial<ClearDataInput> = {}): ClearDataInpu
 
 describe('app:clearData 要删的路径', () => {
   it('默认那台:引擎 home + 工作区 + ~/.tangu、~/Tangu 软链 + 三份壳层文件', () => {
-    expect(clearDataPaths({ home: H, desktopFiles: files, tangu: true, desktop: true, role: 'owner', forsionHome: `${H}/.forsion`, workspace: `${H}/Forsion`, userData: '/ud', unitDirs: [] })).toMatchObject({
-      remove: [`${H}/.forsion`, `${H}/Forsion`, `${H}/.tangu`, `${H}/Tangu`, '/ud/tangu-desktop-config.json', '/ud/amadeus-config.json', '/ud/remote-sessions.json'],
+    const forsionHome = join(H, '.forsion')
+    const workspace = join(H, 'Forsion')
+    const userData = join(T, 'ud')
+    expect(clearDataPaths({ home: H, desktopFiles: files, tangu: true, desktop: true, role: 'owner', forsionHome, workspace, userData, unitDirs: [] })).toMatchObject({
+      remove: [forsionHome, workspace, join(H, '.tangu'), join(H, 'Tangu'), ...files.map((file) => join(userData, file))],
       refused: [],
     })
     // 显式 TANGU_HOME=…/tangu:只删它本身,不删推导出的父目录
@@ -58,7 +61,7 @@ describe('app:clearData 要删的路径', () => {
     const dir = mkUnit(join(H, 'Forsion Units', 'A'))
     const r = clearDataPaths(folder(dir))
     expect(r).toMatchObject({
-      remove: [`${dir}/home`, `${dir}/Forsion`, `${dir}/app-data/tangu-desktop-config.json`, `${dir}/app-data/amadeus-config.json`, `${dir}/app-data/remote-sessions.json`],
+      remove: [join(dir, 'home'), join(dir, 'Forsion'), ...files.map((file) => join(dir, 'app-data', file))],
       refused: [],
     })
     expect(verifyClearTarget(r.targets[0], folder(dir))).toBe('rmdir')

@@ -7,27 +7,47 @@
  * 跨卷移动会换 inode:授权失效,重新「添加到桌面」/「在 Forsion 中加载」一次即可(fail closed,不是数据丢失)。
  * **没记创建时间的旧记录(2.11.3 / 2.11.4 写的)一律不认**:无从分辨它登记之后目录有没有被重建过。
  * 宿主在认不出时给出重新授权的提示(快捷方式:toast;开发态加载:Sandbox 面板里一行),不静默失败。
- * ponytail: ino 用 number —— 超过 2^53 的 inode(某些网络 / 虚拟文件系统)会丢精度,两个目录撞身份的概率可忽略;
- *           真碰上再换 bigint(要同时改落盘格式)。
+ * NTFS 等文件系统的目录编号可能超过 JavaScript 安全整数范围。读 bigint stat，能精确用 number 的沿用旧格式，
+ * 其余用十进制字符串。旧记录里的不安全整数无法还原，仍拒绝授权。
  * ponytail: 文件系统不支持创建时间时 Node 回 0(新内核的 statx)或 ctime(不支持 statx 的老内核)。回 0 就退化成只比 dev/ino;
  *           回 ctime 时目录里增删文件就会让授权失效、再授权一次 —— 只会多问,不会误认。不用 productsRegistry 的 birthOf(它回落 ctime)。
  */
-import { statSync } from 'node:fs'
+import { statSync, type BigIntStats } from 'node:fs'
 
-export interface DirIdentity { dev: number; ino: number; birth?: number }
+type FileId = number | string
+export interface DirIdentity { dev: FileId; ino: FileId; birth?: number }
+
+function fileId(value: bigint): FileId {
+  const numeric = Number(value)
+  return Number.isSafeInteger(numeric) ? numeric : String(value)
+}
+
+function isFileId(value: unknown): value is FileId {
+  return typeof value === 'number' ? Number.isSafeInteger(value)
+    : typeof value === 'string' && /^-?[1-9]\d{15,19}$/.test(value) && !Number.isSafeInteger(Number(value))
+}
+
+/** Match the fractional millisecond timestamp used in existing records. */
+export function statTimeMs(ns: bigint): number {
+  return Number(ns / 1_000_000_000n) * 1000 + Number(ns % 1_000_000_000n) / 1_000_000
+}
+
+export function dirIdentityFromStat(st: BigIntStats): DirIdentity {
+  return { dev: fileId(st.dev), ino: fileId(st.ino), birth: statTimeMs(st.birthtimeNs) }
+}
 
 /** 取不到(不存在 / 不是目录 / 没权限)→ null;调用方一律按「不认」处理。 */
 export function dirIdentity(dir: string): DirIdentity | null {
   try {
-    const st = statSync(dir)
-    return st.isDirectory() ? { dev: st.dev, ino: st.ino, birth: st.birthtimeMs } : null
+    const st = statSync(dir, { bigint: true })
+    return st.isDirectory() ? dirIdentityFromStat(st) : null
   } catch { return null }
 }
 
 /** 落盘记录的形状校验。birth 可缺(旧记录照样读得出来 —— 留着它才能认出「这条要重新授权」),缺了在比对时不认。 */
 export function isDirIdentity(value: unknown): value is DirIdentity {
   const v = value as DirIdentity | null
-  return !!v && typeof v === 'object' && Number.isSafeInteger(v.dev) && Number.isSafeInteger(v.ino)
+  return !!v && typeof v === 'object' && isFileId(v.dev) && isFileId(v.ino)
     && (v.birth === undefined || Number.isFinite(v.birth))
 }
 
