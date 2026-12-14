@@ -338,6 +338,7 @@
     "e2e:cuapproval:windows": "node scripts/windows-computer-use-approval.e2e.mjs",
     "check:uifont": "node scripts/ui-font.check.cjs",
     "check:topchrome": "node scripts/top-chrome.check.cjs",
+    "check:blankdrag": "node scripts/blank-window-drag.e2e.cjs",
     "check:tabtitlebar": "node scripts/tab-titlebar.e2e.cjs",
     "check:tabinput": "node scripts/tab-titlebar.e2e.cjs --parked-only",
     "check:minicard": "node scripts/mini-card.check.cjs",

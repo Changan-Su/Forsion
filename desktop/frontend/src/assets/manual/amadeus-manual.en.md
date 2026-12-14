@@ -3276,7 +3276,7 @@ Settings → "Appearance" → "Appearance". "Appearance" is both the group name 
 | Design language | What it is |
 |---|---|
 | `Genesis` | The default. Paper feel, charcoal accent, soft shadows instead of rules |
-| `Genesis 2.0` | Genesis paper layout with a flat sidebar, an edge-to-edge main view and a hairline between them; on macOS the sidebar shows system glass. Selecting it switches to the "Genesis 2.0" palette, which you can still change |
+| `Genesis 2.0` | Uses the same rounded panels and layout as Genesis. On macOS the sidebar shows system glass. Selecting it switches to the "Genesis 2.0" palette, which you can still change |
 | `Soft · 柔影` | Included on first install; rounded floating panels and a soft stage |
 
 Two buttons sit at the top right of the panel: "Open themes folder", where third-party themes go, and "Reload themes", which makes a newly added one appear in the list. If the selected theme exposes its own options (Genesis 2.0 has "Sidebar opacity" and "Overlay opacity", which apply when glass is on; the sidebar one is macOS only), an options panel appears under the cards.

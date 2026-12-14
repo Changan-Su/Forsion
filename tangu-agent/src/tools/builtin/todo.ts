@@ -40,7 +40,7 @@ export const todoProvider: ToolProvider = {
         function: {
           name: 'todo_write',
           description:
-            'Maintain this session\'s todo list (replaces the whole list). Write a list before planning a multi-step task; update the status after each step before continuing. ' +
+            'Maintain this session\'s todo list (replaces the whole list). Use when requested or useful for tracking separate outcomes. Keep active items current. ' +
             'status ∈ pending | in_progress | completed; at most one item in_progress at a time.',
           parameters: {
             type: 'object',

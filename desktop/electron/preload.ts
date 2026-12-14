@@ -1,3 +1,4 @@
+import { installBlankWindowDrag } from './blankWindowDrag'
 import type { WindowDropPoint, WindowView } from '../shared/windowDrop'
 /**
  * Preload:contextBridge 暴露最小安全 API(配置读写 + 托管后端状态)。
@@ -1169,3 +1170,11 @@ if (sandboxSelf) {
 
 contextBridge.exposeInMainWorld('takePluginHost', hostPreload.take)
 contextBridge.exposeInMainWorld('tangu', api)
+
+if (process.isMainFrame) installBlankWindowDrag((phase, dx, dy) => {
+  // Only the threshold crossing needs an immediate decision (click follows
+  // pointerup in the same task). Never block on individual move events.
+  if (phase === 'start') return ipcRenderer.sendSync('window:beginBlankDrag') === true
+  ipcRenderer.send('window:blankDrag', phase, dx, dy)
+  return true
+})
