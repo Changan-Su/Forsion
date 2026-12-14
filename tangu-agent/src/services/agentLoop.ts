@@ -4747,6 +4747,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // 缓存稳定且多轮可见;旧链路只在第 0 轮注入,前缀分叉还会让模型第 1 轮起丢图)。
       // 有界重试 + 接 run signal:build-payload 是一次真实上传(带图时 body 数 MB),此前在下面的
       // 重试圈**外面**,结构上零重试——一次抖动就报废整个已跑几分钟的 run,且用户点「停」停不掉它。
+      const musePrompt = input.background === 'muse' ? estimateMessagesTokens(workingMessages) + toolsOverhead : 0;
+      const museLimit = input.background === 'muse'
+        ? (await import('./superBudget.js')).outputAllowance(musePrompt) : undefined;
       const payload = await withLlmRetry(
         () => buildProviderPayload({
         model,
@@ -4765,6 +4768,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         attachments: [],
         thinkingLevel,
         // Fast 档只给主循环:压缩 / Historian / 子代理等后台调用不跟(多数模型的 Fast 额度消耗更快)。
+        ...(museLimit?{maxTokens:museLimit}:{}),
         fast: agentConfig.fast === 'ultra' ? 'ultra' : agentConfig.fast === true,
         stream: true,
         usageSessionKey,
@@ -4802,6 +4806,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // 首帧计时仪器(2026-09-06 取证:本机 52% 墙钟在等首帧,用户报「卡住」):requestBytes=本轮上传体量,
       // uploadMs=响应头到达(托管面即上下文送达服务端),ttftMs=首帧,llmMs=整次调用。随 usage 事件落库,
       // scripts/stall-timeline.mjs 据此归属;status:llm_call 让客户端把等待画成「发送 N KB / 等首帧 + 秒数」。
+      let metering:Awaited<ReturnType<typeof import('./superBudget.js').meterMuse>>|undefined;
       let requestBytes = 0;
       try { requestBytes = Buffer.byteLength(JSON.stringify(payload), 'utf-8'); } catch { /* ignore */ }
       let firstResponseMs: number | undefined;
@@ -4857,6 +4862,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           }
           void publish(runId, 'status', { phase: 'llm_call', stage: 'sending', iteration, bytes: requestBytes });
           const heldSlot = slot;
+          metering=undefined;
+          if(input.background==='muse') {
+            const {meterMuse}=await import('./superBudget.js');
+            metering=await meterMuse(modelId,Math.min(requestBytes,Math.ceil(musePrompt*1.25)+128)+(museLimit||8192),'cycle',sampling.signal);
+          }
           res = await streamProviderCompletion({
             apiKey,
             baseUrl,
@@ -4897,6 +4907,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
               }
             },
           });
+          metering?.finish(res.usage);
           heldSlot.release();
           slot = undefined;
           sampling.signal.throwIfAborted();
@@ -4915,11 +4926,12 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           if (slot) { slot.failed(err); slot.release(); slot = undefined; }
           rateLimitedLast = isRateLimitedLlmError(err);
           const failedUsage = (err as LlmError)?.partialUsage;
+          if(failedUsage)metering?.finish(failedUsage);
           // Muse also pays for partial streams. Record the observed tokens once before retry or abort.
           // The cost gate below already prices them. Do not trigger a second billing call.
           if (input.background === 'muse' && (failedUsage?.prompt_tokens || failedUsage?.completion_tokens)) {
             await publish(runId, 'usage', {
-              phase: 'muse-partial', iteration, prompt: failedUsage.prompt_tokens || 0, completion: failedUsage.completion_tokens || 0,
+              phase: 'muse-partial', superReceipt:metering?.id, iteration, prompt: failedUsage.prompt_tokens || 0, completion: failedUsage.completion_tokens || 0,
               cached: failedUsage.cached_tokens ?? 0, cacheReported: failedUsage.cached_tokens != null, cacheWritten: failedUsage.cache_write_tokens,
             }).catch(() => {});
           }
@@ -5136,7 +5148,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         prompt: res.usage.prompt_tokens || 0,
         completion: res.usage.completion_tokens || 0,
         cached: cachedTokens,
-        ...(input.background === 'muse' ? { cacheWritten: res.usage.cache_write_tokens, promptEstimated: res.usage.prompt_estimated } : {}),
+        ...(input.background === 'muse' ? { superReceipt:metering?.id, cacheWritten: res.usage.cache_write_tokens, promptEstimated: res.usage.prompt_estimated } : {}),
         // 首帧/上传/整次调用毫秒 + 上传字节:scripts/stall-timeline.mjs 据此把「等模型」的秒数归属到上传 vs 上游
         ...llmTiming,
         requestBytes,

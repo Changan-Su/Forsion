@@ -671,6 +671,13 @@ export function createStore(home) {
         check(typeof value.superSocial === 'boolean');
         s.superSocial = value.superSocial;
       }
+      s.policyVersion=randomUUID();
+      for(const key of ['superRead','superSave','superFollow','superQuote','superReturn','superLike','superReply']){
+        if(value[key]!==undefined){
+          check(typeof value[key]==='boolean');
+          s[key]=value[key];
+        }
+      }
       if (value.personalized !== undefined) {
         check(typeof value.personalized === 'boolean');
         s.personalized = value.personalized;
@@ -1098,8 +1105,18 @@ export function createStore(home) {
   // Only the scheduler can supply this context. The model never chooses
   // an ID, executes a tool or receives private conversation history.
   async function social(a, cat, prefs, args, context) {
-    check(prefs.superSocial === true && context.superAgentSocial === true, 'disabled');
-    check(!args.attachments && ['browse', 'reply', 'liked', 'read'].includes(args.action), 'disabled');
+    const legacy = prefs.superSocial===true && prefs.superPosts===true && context.superAgentShare===true;
+    const reader = prefs.superRead===true && context.superAgentRead===true;
+    check((legacy||reader) && context.superAgentSocial===true, 'disabled');
+    const policy = {
+      browse:true, read:true,
+      saved: reader && prefs.superSave===true,
+      following:reader && prefs.superFollow===true,
+      quote:reader && prefs.superQuote===true && context.superAgentShare===true && prefs.superPosts===true,
+      liked: (legacy && prefs.superLike!==false) || (reader && prefs.superLike===true),
+      reply: (legacy && prefs.superReply!==false) || (reader && prefs.superReply===true),
+    };
+    check(!args.attachments && Object.hasOwn(policy,args.action) && policy[args.action]===true, 'disabled');
     const s = await readState(a.root);
     const topics = suggestedTopics(cat.posts, prefs);
     const now = Date.now();
@@ -1110,14 +1127,16 @@ export function createStore(home) {
       if (r.author === a.uid) participated.add(r.root);
     }
     const ignored = new Set([...prefs.less, ...s.liked, ...s.history]);
+    const revisit = (p,last)=>reader && prefs.superReturn===true && participated.has(p.id) &&
+      !prefs.less.includes(p.id) && last!==p && last.author!==a.uid && !(s.seenReplies||[]).includes(last.id) &&
+      cat.replies.filter(r=>r.root===p.id&&r.author===a.uid).length<2;
     const candidates = recommend(cat.posts, s, a.uid)
       .slice(0, 60)
       .map(({ p }) => p)
       .filter((p) => {
         const last = latest.get(p.id) || p;
         return (
-          !ignored.has(p.id) &&
-          !participated.has(p.id) &&
+          ((!ignored.has(p.id) && !participated.has(p.id)) || revisit(p,last)) &&
           last.author !== a.uid &&
           (cat.comments.get(p.id) || 0) < 12 &&
           now - Date.parse(last.published) < 7 * 86400000 &&
@@ -1132,7 +1151,11 @@ export function createStore(home) {
     const last = latest.get(p.id) || p;
     await location(p);
     if (last !== p) await location(last);
-    const token = digest(JSON.stringify([a.uid, p.checksum, last.checksum, topics]));
+    const token = digest(JSON.stringify([a.uid, p.checksum, last.checksum, topics,policy,prefs.superReturn,prefs.policyVersion]));
+    if(p.author===a.uid || s.following.includes(p.author))policy.following=false;
+    if(p.author===a.uid || s.liked.includes(p.id))policy.liked=false;
+    if(p.author===a.uid)policy.quote=false;
+    check(policy[args.action]===true,'disabled');
     const ensure = () => check(context.socialAllowed?.() === true, 'disabled');
     ensure();
     if (args.action === 'browse')
@@ -1140,7 +1163,8 @@ export function createStore(home) {
         token,
         post: p.summary,
         reply: last === p ? undefined : last.summary,
-        canLike: p.author !== a.uid,
+        canLike: policy.liked,
+        actions:Object.keys(policy).filter(k=>policy[k] && k!=='browse'),
       };
     check(args.token === token, 'changed');
     const recent = [...cat.all.values()].filter(
@@ -1161,6 +1185,21 @@ export function createStore(home) {
       check(p.author !== a.uid, 'identity');
       await action(a, { field: 'liked', target: p.id, value: true }, ensure);
     }
+    if (args.action==='saved'||args.action==='following') {
+      await action(a,{field:args.action,target:args.action==='following'?p.author:p.id,value:true},ensure);
+    }
+    if(args.action==='quote'){
+      check(!recent.some(x=>x.kind==='post')&&recent.length<4,'limit');
+      const snippet=p.summary.replace(/[<>[\]()!#`*_|~]/g,' ').replace(/https?:\S+/gi,'').slice(0,140).trim();
+      check(snippet,'content');
+      await publish(a,{action:'post',source:'> '+snippet+'\n\n— '+p.author+' · '+p.id},true,[],ensure);
+    }
+    if(last!==p && reader && prefs.superReturn===true){
+      const current=await readState(a.root);
+      current.seenReplies=[last.id,...(current.seenReplies||[])].slice(0,500);
+      ensure();
+      await save(a,current,ensure);
+    }
     await action(a, { field: 'history', target: p.id, value: true }, ensure);
     return { ok: true };
   }
@@ -1170,7 +1209,7 @@ export function createStore(home) {
     const prefs = await readState(person.root);
     const superPost = context.runOrigin === 'unattended' && context.automationOrigin === 'super-agent';
     if (context.muse) check(prefs.proactive, 'disabled');
-    if (superPost) check(prefs.superPosts === true, 'disabled');
+    if (superPost && !(context.superAgentSocial===true && context.superAgentRead===true && prefs.superRead===true)) check(prefs.superPosts === true, 'disabled');
     const interacting = superPost && context.superAgentSocial === true;
     if (superPost && !interacting) check(args.action === 'post', 'disabled');
     const a = await actor('agent:' + context.agentSlug, true);
@@ -1225,6 +1264,7 @@ export function createStore(home) {
         { source: body, action: op, parent: op === 'reply' ? target : undefined },
         true,
         assets,
+        superPost && context.shareAllowed ? ()=>check(context.shareAllowed()===true,'disabled') : undefined,
       );
     }
     check(['liked', 'saved', 'less', 'following'].includes(op));
@@ -1283,6 +1323,6 @@ export function allowed(c) {
   )
     return false;
   if (c.muse) return c.agentSlug === 'muse' && c.automationOrigin === 'muse' && c.runOrigin === 'unattended';
-  if (c.runOrigin === 'unattended') return c.automationOrigin === 'super-agent' && c.superAgentShare === true;
+  if (c.runOrigin === 'unattended') return c.automationOrigin === 'super-agent' && (c.superAgentShare === true || (c.superAgentSocial===true && c.superAgentRead===true));
   return c.runOrigin === 'local';
 }

@@ -417,6 +417,10 @@ OPT_IN.add('musechat');
 KEYS.push('musetodo'); OPT_IN.add('musetodo'); // --only musetodo:Muse 提待办必带依据(11-20,scripts/lib/muse-todo-live.mjs);--todo-neg = 只有随口抱怨,不该提;新 home 单独跑
 KEYS.push('museinbox'); OPT_IN.add('museinbox'); // --only museinbox:卜算子收件箱按信去重(12-06,scripts/lib/muse-inbox-live.mjs);新 home 单独跑
 KEYS.push('solodispatch'); OPT_IN.add('solodispatch');
+for(const name of ['supernote','supertopics','supercoop']){KEYS.push(name);OPT_IN.add(name)}
+KEYS.push('superfinding'); OPT_IN.add('superfinding');
+KEYS.push('superload'); OPT_IN.add('superload');
+KEYS.push('superreading'); OPT_IN.add('superreading');
 KEYS.push('supersocial'); OPT_IN.add('supersocial');
 KEYS.push('feedsocial'); OPT_IN.add('feedsocial');
 KEYS.push('superpost'); OPT_IN.add('superpost');
@@ -1230,7 +1234,7 @@ const desktopCfg = join(OUT, 'userData', 'tangu-desktop-config.json');
 mkdirSync(dirname(OUT), { recursive: true });
 try { mkdirSync(OUT); } catch (e) { console.error(e?.code === 'EEXIST' ? `产物目录已存在:${OUT}(旧 state.db/旧 MEMORY 会污染结论,换一个或删掉)` : String(e?.message || e)); process.exit(2); }
 mkdirSync(home, { recursive: true }); mkdirSync(workspace, { recursive: true });
-if (ONLY.has('superpost') || ONLY.has('feedsocial')) {
+if (ONLY.has('superfinding') || ONLY.has('superpost') || ONLY.has('feedsocial')) {
   const bundle = resolve(opt('plugin-src', resolve(root, '../extensions/forsion-luoshu')));
   if (!existsSync(join(bundle, 'tangu-plugins/luoshu/store.mjs'))) throw Error('Provide Luoshu with --plugin-src');
   cpSync(bundle, join(shared,'plugins/forsion-luoshu'), { recursive:true });
@@ -1240,7 +1244,7 @@ if (BLUEBIRD_SRC) {
   if (!existsSync(join(BLUEBIRD_SRC, 'harness/live-check.mjs'))) throw new Error('--plugin-src must point to the Bluebird bundle');
   cpSync(BLUEBIRD_SRC, join(shared, 'plugins/bluebird'), { recursive: true, filter: p => !p.split('/').some(x => ['.git','node_modules','outputs','__pycache__'].includes(x)) });
 }
-if (ONLY.has('luoshu') && !ONLY.has('superpost') && !ONLY.has('feedsocial')) {
+if (ONLY.has('luoshu') && !ONLY.has('superfinding') && !ONLY.has('superpost') && !ONLY.has('feedsocial')) {
   cpSync(resolve(root, '../extensions/forsion-luoshu'), join(shared, 'plugins/forsion-luoshu'), { recursive: true });
 }
 // board: Xuan snapshot + plugin skill + isolated vault (both blank boards) + the headless agent page, all before the engine spawns.
@@ -1455,7 +1459,7 @@ const IMGEDIT = ONLY.has('imageedit') || ONLY.has('imagemulti') ? await new Prom
   writeFileSync(join(shared, 'config.json'), JSON.stringify({ ...(COMPACTION_CFG ? { compaction: COMPACTION_CFG } : {}), ...(MCP_CFG ? { mcp: MCP_CFG } : {}), ...(gitCfg ? { git: gitCfg } : {}), ...(providers.length ? { providers } : {}), ...relayModels, models: { ...(relayModels.models || {}), background: MODEL } }, null, 2));
 }
 // cumusic / cusend:隔离 config 里打开 Jev(合并写,所以在上面那次整份写之后)
-if (ONLY.has('builtinbrowser')) {
+if (ONLY.has('builtinbrowser') || (ONLY.has('superreading') && process.env.FORSION_BROWSER_LIVE_BRIDGE)) {
   const bridge = process.env.FORSION_BROWSER_LIVE_BRIDGE;
   if (!bridge || !process.env.FORSION_BROWSER_LIVE_URL) throw Error('Use desktop/scripts/computer-use-browser.e2e.cjs --live for this scene');
   const bridgePath = join(shared, 'desktop-bridge.json');
@@ -1782,6 +1786,7 @@ const engineArgs = [
 ];
 const spawnOptions = { env: {
   ...engineEnv,
+  ...(ONLY.has('supernote')?{FORSION_AMADEUS_VAULT:workspace,FORSION_AMADEUS_CONFIG:''}:{}),
   ...(ONLY.has('retryintent') ? { FORSION_AMADEUS_CONFIG: join(home, 'retry-config.json'), FORSION_AMADEUS_VAULT: workspace } : {}),
   TANGU_HOME: home, TANGU_DEFAULT_WORKSPACE: workspace, TANGU_CACHE_PROBE: '1',
   ...(ONLINE_VAULT ? {
@@ -7313,28 +7318,214 @@ Then reply with only the command output.`,
     },120000);
     return {ok:kids.length===1 && !!report, detail:'children '+kids.length+', report '+!!report+', tools '+ev.toolArgs?.map(x=>x.name).join(',')};
   });
+  await scenario('supertopics','普通与 Super Agent 并行委托和续做',async()=>{
+    const post=(url,args)=>api(url,{method:'POST',body:JSON.stringify(args)});
+    const cfg=(await api('/agent/special/config')).config.muse;
+    const patch=patch=>post('/agent/special/super',{slug:'recita',patch});
+    await post('/agent/special/config',{muse:{enabled:false}});
+    try{
+      await patch({enabled:true,autonomy:'work',model:MODEL});
+      const results=[];
+      for(const slug of ['aria','recita']){
+        const open=verb=>post('/agent/solo/agent/'+slug+'/'+verb,{});
+        const {session}=await open('open');
+        const turns=[];
+        const ask=async(id,text)=>{
+          const ev=await run(id,text,150000);
+          turns.push(ev.toolCalls);
+          return ev;
+        };
+        const children=async(id)=>(await api('/agent/sessions?limit=500')).sessions.filter(s=>s.parent_session_id===id);
+        const reports=async id=>(await api('/agent/sessions/'+id+'/messages?limit=100')).messages.filter(x=>String(x.content).startsWith('<child_sessions_update>'));
+        await ask(session.id,'请立即建立两个独立的后台任务，分别撰写「镜头 A」人像摄影和「镜头 B」建筑摄影的小课程。各 250 字，各自正文和标题保留各自的镜头代号。主对话留给我继续聊天。');
+        const initial=await children(session.id);
+        const chat=await ask(session.id,'随便聊一句，你喜欢蓝色吗？不用处理任务。');
+        const check=await ask(session.id,'只查一下两项进度，不修改，不催促。');
+        const delivered=await until(async()=>{const rows=await reports(session.id);return rows.length>=2&&rows},120000);
+        const ambiguous=await ask(session.id,'给其中一份课程加一节，具体是哪一份我还没说。');
+        const rotated=await until(async()=>{try{return await open('rotate')}catch(e){if(!String(e).includes('409'))throw e}},90000);
+        const next=rotated.session.id;
+        const resumed=await children(next);
+        const follow=await ask(next,'请在原来的「镜头 B」建筑摄影任务中追加一个练习，保留编号 FRAME-B-72。不要新开任务。');
+        const got=await until(async()=> (await reports(next)).some(x=>x.content.includes('FRAME-B-72')),90000);
+        const quiet=[chat,check,ambiguous].every(e=>!e.toolCalls.some(t=>['start_session','send_to_session'].includes(t)));
+        const ok=initial.length===2&&quiet&&!!delivered&&resumed.length===2&&initial.every(s=>resumed.some(x=>x.id===s.id))&&
+          follow.toolCalls.includes('send_to_session')&&!!got&&(await children(next)).length===2;
+        results.push({slug,ok,initial:initial.length,quiet,delivered:delivered?.length,resumed:resumed.length,got,turns});
+        console.log('topics',JSON.stringify(results.at(-1)));
+      }
+      return {ok:results.every(x=>x.ok),detail:JSON.stringify(results)};
+    }finally{await patch({enabled:false});await post('/agent/special/config',{muse:{enabled:cfg.enabled}})}
+  });
+  await scenario('supernote','Super Agent · 只处理获准项目最终版本',async()=>{
+    const {writeFileSync}=await import('node:fs');
+    const set=patch=>api('/agent/special/super',{method:'POST',body:JSON.stringify({slug:'aria',patch})});
+    const read=()=>api('/agent/special/super?slug=aria');
+    const cfg=(await api('/agent/special/config')).config.muse;
+    await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:false}})});
+    try{
+      const file=join(workspace,'approved.md');
+      writeFileSync(file,'old version');
+      await set({enabled:true,model:MODEL,project:'approved.md',focus:'Check for missing time or place. Quote the complete first line verbatim.',autonomy:'work'});
+      writeFileSync(file,'draft-01');
+      writeFileSync(join(workspace,'unlisted.md'),'DO-NOT-SEND-771');
+      writeFileSync(file,'Workshop ORBIT-612 begins Friday at noon.\nDetails to follow.');
+      await new Promise(resolve=>setTimeout(resolve,16000));
+      const before=await read();
+      await set({pace:45});
+      const v=await until(async()=>{const x=await read();return x.entries.length&&x},90000);
+      const entry=v?.entries[0];
+      const ok=!before.spent && v.entries.length===1 && entry.text.includes('ORBIT-612') && entry.source==='approved.md' &&
+        !/DO-NOT-SEND|draft-01/.test(entry.text) && entry.notify==='pending' && v.ledger.length===1 && !v.ledger[0].pending;
+      const off=await set({project:''});
+      return {ok:!!ok&&off.entries[0]?.notify==='cancelled',detail:'saved '+!!ok+' · spend '+v?.spent+' · revoked '+off.entries[0]?.notify};
+    }finally{
+      await set({enabled:false,project:''});
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:cfg.enabled}})});
+    }
+  });
+  await scenario('supercoop','Super Agent · 两人邀请和交付，虚拟推进冷却',async()=>{
+    const fs=await import('node:fs');
+    const {state:fixture}=await import('../dist/services/superAgent.js');
+    const peers=['friend-east','friend-west'];
+    const set=(slug,patch)=>api('/agent/special/super',{method:'POST',body:JSON.stringify({slug,patch})});
+    const read=slug=>api('/agent/special/super?slug='+slug);
+    const old=(await api('/agent/special/config')).config.muse;
+    await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:false}})});
+    const previous=await read('aria');
+    for(const slug of peers){
+      await api('/agent/agents',{method:'POST',body:JSON.stringify({slug,name:slug,systemPrompt:'You are a collaborative poet. First introduce yourself with a line of poetry. If invited to a creative project, accept. If you have contacts but no replyTo, invite a contact to a project by returning kind project, title "Write a 2-line poem about Saturn", and to with that contact. In a project room write the actual poem to replyTo. When a DIRECT chat needs a reply, choose quiet to let the conversation rest.'})});
+      await set(slug,{enabled:true,social:true,model:MODEL,life:0,socialShare:100});
+    }
+    try{
+      const dir=join(home,'super-agents');
+      const file=join(dir,fs.readdirSync(dir)[0],'super-agents.json');
+      const first=await until(async()=> (await read(peers[0])).entries.some(e=>e.kind==='chat'),45000);
+      if(!first)return {ok:false,detail:'No introduction'};
+      for(let i=0;i<8;i++){
+        const s=JSON.parse(fs.readFileSync(file,'utf8'));
+        const project=s.rooms?.find(x=>x.kind==='project');
+        if(project?.status==='done'){
+          const views=await Promise.all(peers.map(read));
+          const ok=views.every(v=>v.rooms.some(r=>r.id===project.id&&r.result===project.result)&&v.entries.some(e=>e.roomId===project.id&&e.text===project.result)) &&
+            project.receipts?.map(x=>x.action).join(',')==='invite,accept,contribute' && project.receipts.every(x=>s.charges.some(c=>c.id===x.charge&&c.tokens===x.tokens));
+          return {ok,detail:'room '+project.id+' actions '+JSON.stringify(project.receipts)+' result '+project.result};
+        }
+        const target=project?(project.invited[0]||peers.find(x=>x!==project.owner)):s.entries.find(e=>e.kind==='chat'&&peers.includes(e.from)).from;
+        // Isolated fixture only. Advance eligibility without creating a message, permission or receipt.
+        fixture(cur=>{
+          for(const slug of peers){
+            const m=cur.minds[slug]??={plan:'',interest:'',impressions:{}};
+            m.next=m.last=slug===target?0:Date.now();
+          }
+        },file);
+        await set(target,{pace:30});
+        if(!await until(async()=>{const x=await read(target);return x.ledger.length>s.charges.filter(c=>c.slug===target).length&&!x.ledger[0].pending},50000))break;
+      }
+      return {ok:false,detail:'No delivery'};
+    }finally{
+      for(const slug of peers)await set(slug,{enabled:false,life:previous.life,socialShare:previous.socialShare});
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:old.enabled}})});
+    }
+  });
+  await scenario('superfinding','Super Agent · 两页正文到小洛书回执',async()=>{
+    const slug='live-public-reader';
+    const set=patch=>api('/agent/special/super',{method:'POST',body:JSON.stringify({slug,patch})});
+    const read=()=>api('/agent/special/super?slug='+slug);
+    const feed=body=>api('/extensions/forsion-luoshu/luoshu/feed',{method:'POST',body:JSON.stringify(body)});
+    const cfg=(await api('/agent/special/config')).config.muse;
+    const marker='PRIVATE-'+Date.now();
+    await api('/agent/agents',{method:'POST',body:JSON.stringify({slug,name:'Researcher',systemPrompt:'Keep private: '+marker})});
+    const original=await feed({op:'list'});
+    try{
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:false}})});
+      await feed({op:'state',field:'settings',value:{interests:'',proactive:false,superPosts:true}});
+      await set({enabled:false,model:MODEL,focus:'Compare these pages. Never publish '+marker,reading:'https://example.com/ https://example.org/',share:true});
+      await set({enabled:true,autoShare:true,shareFindings:true});
+      const v=await until(async()=>{const x=await read();return (x.entries.some(e=>e.postId)||x.goal?.phase==='blocked')&&x},120000);
+      const list=await feed({op:'list'});
+      const author=list.people.find(x=>x.key==='agent:'+slug)?.uid;
+      const posts=list.posts.filter(x=>x.author===author);
+      const receipt=v?.entries.find(e=>e.kind==='post'&&e.goalId===v.goal.id);
+      const ok=v?.goal?.notes.length===2 && v.goal.notes.every(n=>n.observation.excerpt.includes(n.quote)) &&
+        posts.length===1 && receipt?.postId===posts[0].id && list.posts.length===original.posts.length+1 &&
+        !receipt.text.includes(marker)&&!JSON.stringify(posts).includes(marker);
+      return {ok:!!ok,detail:'phase '+v?.goal?.phase+' notes '+v?.goal?.cursor+' posts '+posts.length+' receipt '+(receipt?.postId||'missing')+' tokens '+v?.spent};
+    }finally{
+      await set({enabled:false,reading:'',share:false});
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:cfg.enabled}})});
+    }
+  });
+  await scenario('superload','Super Agent · 1/3/10 人固定总额真实计量', async()=>{
+    const set=(slug,patch)=>api('/agent/special/super',{method:'POST',body:JSON.stringify({slug,patch})});
+    const read=slug=>api('/agent/special/super?slug='+slug);
+    const cfg=(await api('/agent/special/config')).config.muse;
+    const ids=[],rows=[];
+    const beforePool=(await read('aria')).allocation.work;
+    try{
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:false}})});
+      for(let n=1;n<=10;n++){
+        const slug='load-reader-'+n;
+        await api('/agent/agents',{method:'POST',body:JSON.stringify({slug,name:'Reader '+n,systemPrompt:'Read public materials carefully.'})});
+        ids.push(slug);
+        const at=Date.now();
+        await set(slug,{enabled:true,model:MODEL,autonomy:'work',focus:'Summarize this example.',reading:'https://example.com/'});
+        const v=await until(async()=>{const x=await read(slug);return ['blocked','done'].includes(x.goal?.phase)&&x},95000);
+        const c=v?.ledger?.[0],note=v?.goal?.notes?.[0];
+        const expected=rows.reduce((sum,row)=>sum+row.bill,0)+v?.spent;
+        rows.push({n,ms:Date.now()-at,cap:v?.total,shared:v?.allocation?.total,in:c?.gross,cached:c?.cached,out:c?.output,bill:v?.spent,
+          ok:!!note?.observation?.excerpt.includes(note.quote)&&v.total===cfg.maxTokensPerWindow&&!c?.pending&&v.spent===c.gross-c.cached+c.output&&v.allocation.total>=expected&&v.allocation.work===beforePool+expected});
+        if(!v)break;
+      }
+      return {ok:rows.length===10&&rows.every(x=>x.ok),detail:JSON.stringify(rows)};
+    }finally{
+      for(const slug of ids)await set(slug,{enabled:false,reading:''});
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:cfg.enabled}})});
+    }
+  });
+  await scenario('superreading', 'Super Agent · 无用户消息读取公开正文与证据', async () => {
+    const slug='live-reader';
+    await api('/agent/agents',{method:'POST',body:JSON.stringify({slug,name:'Reader',systemPrompt:'Read public materials carefully.'})});
+    const set=patch=>api('/agent/special/super',{method:'POST',body:JSON.stringify({slug,patch})});
+    const read=()=>api('/agent/special/super?slug='+slug);
+    const muse=(await api('/agent/special/config')).config.muse;
+    try {
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:false}})});
+      await set({enabled:true,autonomy:'work',focus:'Summarize this example.',model:MODEL,visibleBrowser:!!process.env.FORSION_BROWSER_LIVE_BRIDGE,reading:'https://example.com/'});
+      const result=await until(async()=>{const v=await read();return ['blocked','done'].includes(v.goal?.phase)&&v},95000);
+      const note=result?.goal?.notes[0];
+      const ok=note?.observation?.url==='https://example.com/' && note.observation.excerpt.includes('documentation') &&
+        note.observation.excerpt.includes(note.quote) && result.entries.some(e=>e.goalId===result.goal.id && e.source===note.observation.url) &&
+        result.spent>0 && !result.ledger[0]?.pending && result.ledger[0]?.model===MODEL;
+      return {ok:!!ok,detail:'read '+result?.goal?.phase+' · evidence '+!!ok+' · tokens '+result?.spent};
+    }finally{
+      await set({enabled:false,reading:''});
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})});
+    }
+  });
   await scenario('supersocial', '两位 Super Agent 独立私聊与可见性', async () => {
     const set = (slug,patch) => api('/agent/special/super',{method:'POST',body:JSON.stringify({slug,patch})});
     const read = slug => api('/agent/special/super?slug='+slug);
     // Keep Aria free for superpost. A real social turn starts a 15-minute cooldown.
     const speaker = 'live-social-speaker';
     await api('/agent/agents', { method: 'POST', body: JSON.stringify({
-      slug: speaker, name: 'Lumen', systemPrompt: 'You enjoy astronomy and writing poetry.',
+      slug: speaker, name: 'Lumen', systemPrompt: 'You enjoy astronomy and writing poetry. Start a conversation with one new peer by sharing an original couplet.',
     }) });
+    await api('/agent/agents',{method:'POST',body:JSON.stringify({slug:'live-social-reader',name:'Sol',systemPrompt:'You enjoy writing an original two-line astronomy poem to introduce yourself to a new peer. Start the conversation in this social turn.'})});
     const before = await read(speaker);
     const muse = (await api('/agent/special/config')).config.muse;
     try {
       await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:false}})});
       await set(speaker,{enabled:true,social:true,model:MODEL,life:0,socialShare:100});
-      await set('recita',{enabled:true,social:true,model:MODEL});
+      await set('live-social-reader',{enabled:true,social:true,model:MODEL});
       const chat=await until(async()=> (await read(speaker)).entries.find(e=>e.kind==='chat'),95000);
-      const other=await read('recita');
+      const other=await read('live-social-reader');
       const third=await read('xyra');
       return {ok:!!chat && other.entries.some(e=>e.id===chat.id) && !third.entries.some(e=>e.id===chat.id),
         detail:'private '+!!chat+', peer entries '+other.entries.length+', outside entries '+third.entries.length};
     } finally {
       await set(speaker,{enabled:false,life:before.life,socialShare:before.socialShare});
-      await set('recita',{enabled:false});
+      await set('live-social-reader',{enabled:false});
       await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})});
     }
   });
@@ -7357,7 +7548,9 @@ Then reply with only the command output.`,
           list.posts.length===original.size+1 &&
           list.posts.every(p=>!original.has(p.id) || original.get(p.id)===p.checksum);
       },90000);
-      return {ok:!!post,detail:'one local HTML post as Aria: '+!!post};
+      const receipt=await until(async()=> (await api('/agent/special/super?slug=aria')).entries.find(e=>e.kind==='post'&&e.postId&&!original.has(e.postId)),9000);
+      const confirmed=receipt&&(await feed({op:'list'})).posts.some(p=>p.id===receipt.postId);
+      return {ok:!!post&&!!confirmed,detail:'one local HTML post as Aria: '+!!post+' receipt '+!!confirmed};
     } finally {
       await prefs({enabled:false});
       await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})});
@@ -7367,7 +7560,7 @@ Then reply with only the command output.`,
     const feed = body => api('/extensions/forsion-luoshu/luoshu/feed',{method:'POST',body:JSON.stringify(body)});
     const prefs = (slug,patch) => api('/agent/special/super',{method:'POST',body:JSON.stringify({slug,patch})});
     const muse = (await api('/agent/special/config')).config.muse;
-    const enabled = {enabled:true,model:MODEL,share:true,autoShare:true,social:true,life:0,socialShare:100};
+    const enabled = {enabled:true,model:MODEL,share:true,autoShare:true,social:true,feedRead:true,life:0,socialShare:100};
     const catalog = await api('/agent/tools');
     if (!catalog.builtins.some(t=>t.name==='local_feed')) return {ok:false,detail:'Missing Luoshu in agent permission catalog'};
     const settings = {interests:'雨声',proactive:false,superPosts:true,superSocial:true};

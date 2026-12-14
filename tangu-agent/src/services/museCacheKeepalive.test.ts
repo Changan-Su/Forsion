@@ -7,6 +7,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+// The real database + durable accounting boundary is exercised in museCacheCycle.test.
+vi.mock('./superBudget.js',()=>({meterMuse:async()=>({id:'receipt',finish:vi.fn()})}));
 const llm = {
   resolveModelAndKey: vi.fn(),
   buildProviderPayload: vi.fn(async (opts) => buildOpenAiCompatPayload(opts)),

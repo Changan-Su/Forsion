@@ -6,13 +6,22 @@ import { commitLockedJson, readLockedJson, withConfigLock } from '../core/config
 import { agentsDir, tanguHome } from '../core/tanguHome.js';
 import { isValidSlug } from '../agents/agentRegistry.js';
 
+import { newResearch, sources, type Research } from './superReading.js';
+
+import { available, connect, type Room } from './superRooms.js';
 export const defaults = {
   enabled: false,
   social: false,
+  feedRead: false,
   share: false,
   autoShare: false,
   model: '',
   focus: '',
+  project: '',
+  reading: '',
+  visibleBrowser: false,
+  shareFindings: false,
+  freezeGrowth: false,
   pace: 120,
   cap: 0,
   autonomy: 'independent',
@@ -27,9 +36,25 @@ export interface Entry {
   text: string;
   lane?: Lane;
   claimed?: boolean;
+  source?: string;
+  event?: string;
+  delivered?: number;
+  batch?: string;
+  notify?: 'pending' | 'cancelled' | 'claimed' | 'sent';
+  postId?: string;
+  goalId?: string;
+  roomId?: string;
   kind: 'chat' | 'journal' | 'dm' | 'draft' | 'post' | 'proposal' | 'dispatched';
 }
-interface Mind {
+export interface Mind {
+  scope?: string;
+  reviewed?: string;
+  continuation?: 'work' | 'life';
+  goal?: Research;
+  socialSeen?: Record<string, number>;
+  growth?: { before: string; after: string; evidence: string[]; at: number; reverted?: boolean }[];
+  candidate?: { interest: string; evidence: string };
+  skip?: string;
   next: number;
   last: number;
   interest: string;
@@ -44,9 +69,16 @@ interface Charge {
   lane: Lane;
   tokens: number;
   gross: number;
+  cached?: number;
+  output?: number;
+  model?: string;
+  pending?: boolean;
+  phase?: string;
 }
 export interface State {
   version: 1;
+  rooms?: Room[];
+  blocks?: Record<string, string[]>;
   identities?: Record<string, string>;
   profiles: Record<string, Preferences>;
   minds: Record<string, Mind>;
@@ -87,8 +119,34 @@ export function updatePreferences(s: State, slug: string, patch: Record<string, 
     !['work', 'guided', 'independent'].includes(value.autonomy)
   )
     throw Error('Invalid settings');
+  if (value.project !== (s.profiles[slug]?.project || '')) {
+    const m = (s.minds[slug] ??= mind(s, slug));
+    delete m.scope;
+    delete m.reviewed;
+    m.next = 0;
+  }
+  if (value.reading !== (s.profiles[slug]?.reading || '')) {
+    sources(value.reading);
+    const m = (s.minds[slug] ??= mind(s, slug));
+    m.goal = value.reading.trim() ? newResearch(value.reading) : undefined;
+    value.shareFindings = false;
+    m.next = 0;
+  }
+  if (!value.reading || !value.share) value.shareFindings = false;
+  const m = s.minds[slug];
+  if (
+    m &&
+    (!value.enabled ||
+      !value.reading ||
+      value.reading !== s.profiles[slug]?.reading ||
+      (m.continuation === 'life' && (!value.shareFindings || !value.autoShare || value.autonomy === 'work')))
+  )
+    delete m.continuation;
   if (value.enabled && !s.profiles[slug]?.enabled && s.minds[slug]) s.minds[slug].next = 0;
   if (!value.share) value.autoShare = false;
+  if (!value.enabled || value.project !== s.profiles[slug]?.project || value.reading !== s.profiles[slug]?.reading)
+    for (const e of s.entries)
+      if (e.from === slug && (e.notify === 'pending' || e.notify === 'claimed')) e.notify = 'cancelled';
   s.profiles[slug] = value;
 }
 export function statePath() {
@@ -120,6 +178,12 @@ export function reconcileIdentities(s: State, root: string) {
   if (!names.size) return;
   const name = (k: string) => names.get(k) ?? k;
   const remap = <T>(rows: Record<string, T>) => Object.fromEntries(Object.entries(rows).map(([k, v]) => [name(k), v]));
+  for (const r of s.rooms ?? []) {
+    r.owner = name(r.owner);
+    for (const c of r.receipts ?? []) c.slug = name(c.slug);
+    for (const k of ['members', 'invited', 'muted', 'former'] as const) r[k] = r[k].map(name);
+  }
+  if (s.blocks) s.blocks = remap(Object.fromEntries(Object.entries(s.blocks).map(([k, v]) => [k, v.map(name)])));
   s.identities = remap(identities);
   s.profiles = remap(s.profiles);
   s.minds = remap(s.minds);
@@ -153,6 +217,10 @@ export function state(change?: (s: State) => void, file = statePath()): State {
       Object.keys(s.profiles).some((k) => !valid(k) || typeof s.profiles[k]?.enabled !== 'boolean')
     )
       throw Error('Invalid profile data');
+    for (const [slug, p] of Object.entries(s.profiles)) {
+      const legacy = !Object.hasOwn(p, 'feedRead') && p.social && p.share && p.autoShare;
+      s.profiles[slug] = { ...defaults, ...p, feedRead: legacy || p.feedRead === true };
+    }
     if (s.identities) reconcileIdentities(s, agentsDir());
     if (change) {
       change(s);
@@ -166,9 +234,83 @@ export function mind(s: State, slug: string): Mind {
   return s.minds[slug] ?? { last: 0, next: 0, interest: '', plan: '', impressions: {} };
 }
 export const visible = (e: Entry, slug: string) => e.from === slug || e.to.includes(slug);
+export function control(s: State, slug: string, command: string) {
+  const m = s.minds[slug],
+    p = s.profiles[slug];
+  if (!p || !m) throw Error('Unknown agent');
+  if (command === 'undo') {
+    const change = m.growth
+      ?.slice()
+      .reverse()
+      .find((x) => !x.reverted);
+    if (!change) throw Error('No change');
+    m.interest = change.before;
+    change.reverted = true;
+    delete m.candidate;
+    m.plan = '';
+    p.freezeGrowth = true;
+    return;
+  }
+  const goal = m.goal;
+  delete m.continuation;
+  if (!goal) throw Error('Unknown research');
+  if (command === 'pause' && !['done', 'stopped'].includes(goal.phase)) goal.phase = 'paused';
+  else if (command === 'resume' && ['paused', 'blocked'].includes(goal.phase)) {
+    goal.phase = 'queued';
+    delete goal.reason;
+    m.next = 0;
+  } else if (command === 'stop') {
+    goal.phase = 'stopped';
+    p.shareFindings = false;
+  } else if (command === 'restart') {
+    m.goal = newResearch(p.reading);
+    m.next = 0;
+  } else throw Error('Invalid transition');
+}
+
+export function digest(s: State, names: string[], now: number) {
+  const retry = s.entries.find(
+    (e) => e.notify === 'claimed' && e.batch && names.includes(e.from) && s.profiles[e.from]?.enabled,
+  );
+  if (retry) return s.entries.filter((e) => e.from === retry.from && e.notify === 'claimed' && e.batch === retry.batch);
+  const sent = s.entries.filter((e) => e.delivered && e.delivered > now - 86400000);
+  const pending = s.entries.filter(
+    (e) => e.notify === 'pending' && names.includes(e.from) && s.profiles[e.from]?.enabled,
+  );
+  const first =
+    pending.find((e) => e.kind === 'dm' && /[?？]$/.test(e.text) && !sent.some((x) => x.delivered! > now - 3600000)) ??
+    pending.find((e) => now - e.at >= 86400000 && !sent.some((x) => x.from === e.from));
+  if (!first) return [];
+  const unseen = new Set(sent.map((e) => e.event || e.source || e.text.trim()));
+  return pending
+    .filter((e) => {
+      if (e.from !== first.from) return false;
+      const key = e.event || e.source || e.text.trim();
+      if (unseen.has(key)) return false;
+      unseen.add(key);
+      return true;
+    })
+    .slice(0, 6);
+}
+
+export function activityPage(s: State, slug: string, before?: string) {
+  const entries = s.entries.filter((e) => visible(e, slug));
+  const end = before ? entries.findIndex((e) => e.id === before) : entries.length;
+  if (end < 0) throw Error('Unknown activity cursor');
+  return { entries: entries.slice(Math.max(0, end - 100), end).reverse(), more: end > 100 };
+}
+
+export function roomsFor(s: State, slug: string) {
+  return s.rooms
+    ?.filter((r) => r.members.includes(slug) || r.invited.includes(slug))
+    .slice()
+    .reverse();
+}
+
 export function snapshot(
   slug: string,
   muse: { enabled: boolean; modelId: string; maxTokensPerWindow: number; tokenBudgetWindowHours: number },
+  before?: string,
 ) {
   if (!valid(slug)) throw Error('Invalid agent');
   const s = state();
@@ -182,26 +324,52 @@ export function snapshot(
     life: s.life,
     socialShare: s.social,
     ...mind(s, slug),
-    entries: s.entries
-      .filter((e) => visible(e, slug))
+    ...activityPage(s, slug, before),
+    rooms: roomsFor(s, slug),
+    blocked: s.blocks?.[slug],
+    ledger: s.charges
+      .filter((c) => c.slug === slug && c.at >= since)
       .slice(-100)
       .reverse(),
+    allocation: usage(s, since),
     spent: s.charges.filter((c) => c.slug === slug && c.at > since).reduce((a, c) => a + c.tokens, 0),
   };
 }
-export function choose(s: State, active: string[], now: number) {
+export function choose(s: State, active: string[], now: number, events = new Map<string, string>()) {
   const due = active.flatMap((slug) => {
     const p = s.profiles[slug],
       m = mind(s, slug);
-    if (!p?.enabled || now - m.last < 15 * 60000) return [];
-    const incoming = p.social && p.autonomy !== 'work' && s.entries.some((e) => e.at > m.last && e.to.includes(slug));
+    if (!p?.enabled) return [];
+    if (m.continuation === 'work' && m.goal?.phase === 'queued' && s.life + s.social < 100)
+      return [{ slug, lane: 'work' as Lane, last: m.last }];
+    if (
+      m.continuation === 'life' &&
+      m.goal?.phase === 'done' &&
+      p.autoShare &&
+      p.shareFindings &&
+      s.life &&
+      p.autonomy !== 'work'
+    )
+      return [{ slug, lane: 'life' as Lane, last: m.last }];
+    if (now - m.last < 15 * 60000) return [];
+    if (events.has(slug) && s.life + s.social < 100) return [{ slug, lane: 'work' as Lane, last: -1 }];
+    const incoming =
+      p.social &&
+      p.autonomy !== 'work' &&
+      (s.entries.some((e) => e.at > m.last && e.to.includes(slug)) ||
+        s.rooms?.some((r) => r.status === 'waiting' && r.invited.includes(slug)));
     if (!incoming && m.next > now) return [];
     const turn = s.charges.filter((c) => c.slug === slug).length;
     const chat =
       p.social && active.some((x) => x !== slug && s.profiles[x]?.social && s.profiles[x]?.autonomy !== 'work');
     const lanes: Lane[] = [];
-    if (p.focus && 100 > s.life + s.social) lanes.push('work');
-    if (p.autonomy !== 'work' && (chat || (p.social && p.share && p.autoShare)) && s.social) lanes.push('social');
+    if (
+      ((!p.project && !p.reading && p.focus) ||
+        (p.reading && m.goal && ['reading', 'queued'].includes(m.goal.phase))) &&
+      100 > s.life + s.social
+    )
+      lanes.push('work');
+    if (p.autonomy !== 'work' && (chat || (p.social && p.feedRead)) && s.social) lanes.push('social');
     if (p.autonomy !== 'work' && s.life) lanes.push('life');
     if (!lanes.length) return [];
     const start = incoming && lanes.includes('social') ? lanes.indexOf('social') : turn % lanes.length;
@@ -286,7 +454,7 @@ export function record(s: State, slug: string, peers: string[], reply: any, now:
   if (Number.isFinite(reply.minutes))
     m.next = now + 60000 * Math.max(15, Math.min(1440, Math.round(reply.minutes), p.pace * 2), p.pace / 2);
   if (typeof reply.plan === 'string') m[lane === 'work' ? 'workPlan' : 'plan'] = short(reply.plan, 500);
-  if (lane === 'life' && p.autonomy !== 'work' && reply.interest) m.interest = short(reply.interest, 400);
+
   const to = p.social
     ? peers.filter(
         (x) =>
@@ -298,21 +466,62 @@ export function record(s: State, slug: string, peers: string[], reply: any, now:
       )
     : [];
   const text = short(reply.text, 1800);
-  if (!text || s.entries.slice(-40).some((e) => e.from === slug && e.text === text)) return;
+  if (!text || (!reply.event && !reply.goalId && s.entries.slice(-40).some((e) => e.from === slug && e.text === text)))
+    return;
   let kind: Entry['kind'] = 'journal';
+  let roomId: string | undefined;
   if (reply.kind === 'chat' && to.length && p.autonomy !== 'work') {
-    const room = [...to, slug].sort().join(',');
-    const recent = s.entries.filter(
-      (e) => e.at > now - 3600000 && e.kind === 'chat' && [e.from, ...e.to].sort().join(',') === room,
-    );
+    const room = reply.roomId ? s.rooms?.find((r) => r.id === reply.roomId) : connect(s, slug, to, '', 'direct', now);
+    if (
+      !room ||
+      !available(s, room, slug) ||
+      room.members.length !== to.length + 1 ||
+      !to.every((x) => room.members.includes(x))
+    )
+      return;
+    roomId = room.id;
+    const recent = s.entries.filter((e) => e.at > now - 3600000 && e.kind === 'chat' && e.roomId === room.id);
     if (recent.length >= 6 || recent.at(-1)?.from === slug) return;
     kind = 'chat';
+    if (room.kind === 'project' && room.owner !== slug) {
+      room.result = text;
+      room.status = 'done';
+    }
     if (to.length === 1 && reply.impression) m.impressions[to[0]] = short(reply.impression, 300);
   } else if (reply.kind === 'dm' && !s.entries.some((e) => e.kind === 'dm' && e.at > now - 3600000)) kind = 'dm';
   else if (reply.kind === 'proposal' && p.focus) kind = 'proposal';
   else if (reply.kind === 'post' && p.share && p.autonomy !== 'work') kind = 'draft';
   const entry: Entry = { id: randomUUID(), at: now, from: slug, lane, to: kind === 'chat' ? to : [], kind, text };
+  if (roomId) entry.roomId = roomId;
+  if (
+    kind === 'journal' &&
+    lane === 'life' &&
+    !p.freezeGrowth &&
+    p.autonomy !== 'work' &&
+    !s.entries.some((e) => e.from === slug && e.kind === 'journal' && e.text.trim() === text)
+  ) {
+    const interest = short(reply.interest, 400);
+    if (interest && interest !== m.interest) {
+      if (m.candidate?.interest === interest && m.candidate.evidence !== entry.id) {
+        (m.growth ??= []).push({
+          before: m.interest,
+          after: interest,
+          evidence: [m.candidate.evidence, entry.id],
+          at: now,
+        });
+        m.interest = interest;
+        delete m.candidate;
+      } else m.candidate = { interest, evidence: entry.id };
+    }
+  }
+  if (kind === 'dm') entry.notify = 'pending';
   s.entries.push(entry);
-  if (s.entries.length > 2000) s.entries.splice(0, s.entries.length - 2000);
+  // Retain conversations and source receipts beyond the bounded recent activity view.
+  if (s.entries.length > 2000) {
+    const cutoff = s.entries.length - 2000;
+    s.entries = s.entries.filter(
+      (e, i) => i >= cutoff || e.kind === 'chat' || !!e.goalId || e.kind === 'draft' || e.kind === 'proposal',
+    );
+  }
   return entry;
 }

@@ -493,3 +493,17 @@ div.agent-equipment-item > label { display: flex; align-items: flex-start; gap: 
 }
 .agent-profile .super-entry { overflow-wrap:anywhere; margin-block:12px; }
 .agent-profile .super-entry small { color:var(--text-muted); font-size:var(--ui-font-meta); }
+.agent-profile .super-study textarea {
+  display:block;
+  width:100%;
+  box-sizing:border-box;
+  font:inherit;
+  resize:vertical;
+  padding:6px 8px;
+  color:var(--text);
+  background:var(--bg-card);
+  border:1px solid var(--border);
+  border-radius:var(--radius-sm);
+}
+.agent-profile .super-study button { margin:4px 6px 4px 0; }
+.agent-profile .super-study q { color:var(--text-muted); }

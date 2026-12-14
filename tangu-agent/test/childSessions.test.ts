@@ -20,7 +20,8 @@ import { createRun } from '../src/services/runStore.js';
 import { enqueueRun, activeSessionIds } from '../src/services/agentLoop.js';
 import { childSessionsProvider } from '../src/tools/builtin/childSessions.js';
 import { branchSession } from '../src/services/sessionBranch.js';
-import { CHILD_UPDATE_OPEN, directTopics, deliverPendingChildReports, endsWithQuestion, markAwaitingUser } from '../src/services/childSessions.js';
+import { appendProactiveMessage } from '../src/services/proactiveMessage.js';
+import { startChildSession, CHILD_UPDATE_OPEN, directTopics, deliverPendingChildReports, endsWithQuestion, markAwaitingUser } from '../src/services/childSessions.js';
 import { clearRunApprovalCap, setRunApprovalCap } from '../src/services/approvals.js';
 import { NEW_TOPIC_NOTE } from '../src/services/agentLoop.js';
 
@@ -97,6 +98,25 @@ describe('child sessions', () => {
     expect((await query<any[]>(`SELECT report_run_id FROM chat_sessions WHERE id = ?`, [cid]))[0].report_run_id).toBeNull();
   });
 
+  it('resumes a dispatch by source message and makes digest delivery retryable',async()=>{
+    await setup();
+    await query('UPDATE chat_sessions SET agent_config=? WHERE id=?',[JSON.stringify({soloAgentSlug:'aria'}),P]);
+    const args={parentId:P,userId:'u1',modelId:'m1',title:'Topic',message:'Write briefly'};
+    for(const [id,input] of [['original',{userMessageId:'request'}],['recovery',{userMessageId:'marker',resumeSourceId:'request'}]]){
+      await query("INSERT INTO agent_runs (id,session_id,user_id,status,input) VALUES (?,?,'u1','done',?)",[id,P,JSON.stringify(input)]);
+    }
+    const first=await startChildSession({...args,dispatchRun:'original'});
+    await idle();
+    const again=await startChildSession({...args,dispatchRun:'recovery'});
+    expect(again.sessionId).toBe(first.sessionId);
+    expect(again.runId).toBe(first.runId);
+    expect(await query('SELECT id FROM agent_runs WHERE session_id=?',[first.sessionId])).toHaveLength(1);
+    const receipt={sessionId:P,messageId:'digest-id',agentSlug:'aria',origin:'proactive',ask:false,content:'summary'};
+    await appendProactiveMessage(receipt);
+    await appendProactiveMessage(receipt);
+    expect(await query('SELECT id FROM chat_messages WHERE id=?',[receipt.messageId])).toHaveLength(1);
+  });
+
   it('retains owner-scoped topic status after delivery without exposing message content', async () => {
     await setup();
     const id = idOf(String(await tool('start_session').execute({ title: 'Topic', message: 'private material' }, ctx())));
@@ -131,7 +151,9 @@ describe('child sessions', () => {
       await query(`INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind, parent_session_id, report_run_id) VALUES (?, 'u1', 'tangu', 'Fast', 'm1', 'user', ?, 'RF')`, [fast, P]);
       await query(`INSERT INTO agent_runs (id, session_id, user_id, status, input) VALUES ('RF', ?, 'u1', 'done', '{}')`, [fast]);
       await deliverPendingChildReports();
+      await query("UPDATE chat_sessions SET report_run_id='RF' WHERE id = ?", [fast]);
       await deliverPendingChildReports();
+      expect(await updatesIn(P)).toHaveLength(1);
       expect((await updatesIn(P))[0]).toContain(fast);
       expect(activeSessionIds().has(slow)).toBe(true);
       expect((await updatesIn(P))[0]).not.toContain(slow);

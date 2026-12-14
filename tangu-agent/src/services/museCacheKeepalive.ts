@@ -113,6 +113,8 @@ export async function refreshMuseCache(cfg: MuseConfig, scope: string, poll: () 
         maxTokens: 8, thinkingLevel: prefix.thinkingLevel,
       });
       if (!(await allowed()) || signal.aborted) return;
+      const {meterMuse}=await import('./superBudget.js');
+      const meter=await meterMuse(modelId,Buffer.byteLength(JSON.stringify(payload))+128,'keepalive',signal);
       try {
         // 订阅协议可能不接受 max_tokens。超出简短应答或模型试图调工具时即中断流。
         let chars = 0;
@@ -121,11 +123,13 @@ export async function refreshMuseCache(cfg: MuseConfig, scope: string, poll: () 
           apiKey, baseUrl, payload, provider: model.provider, signal, maskScope: sessionId,
           onToken: limit, onReasoning: limit, onToolCallDelta: () => c.request?.abort(),
         });
-        if (res.usage?.prompt_tokens || res.usage?.completion_tokens) await publishBackgroundUsage('muse-keepalive', modelId, res.usage, { runId, model });
+        meter.finish(res.usage);
+        if (res.usage?.prompt_tokens || res.usage?.completion_tokens) await publishBackgroundUsage('muse-keepalive', modelId, res.usage, { runId, model, superReceipt:meter.id });
         if (!res.usage?.prompt_tokens && cycle === c) clearMuseCache(); // 没拿到输入用量时本轮不再续，避免重复产生不可核算的开销
       } catch (e) {
         const partial = (e as LlmError)?.partialUsage;
-        if (partial?.prompt_tokens || partial?.completion_tokens) await publishBackgroundUsage('muse-keepalive', modelId, partial, { runId, model });
+        meter.finish(partial);
+        if (partial?.prompt_tokens || partial?.completion_tokens) await publishBackgroundUsage('muse-keepalive', modelId, partial, { runId, model, superReceipt:meter.id });
         if (!partial?.prompt_tokens && cycle === c) clearMuseCache();
         throw e;
       } finally {

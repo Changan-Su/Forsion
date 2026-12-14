@@ -95,7 +95,7 @@ async function main() {
       const agent = path.join(root, '..', 'tangu-agent')
       const env = { ...process.env, FORSION_BROWSER_LIVE_URL: liveUrl || url, FORSION_BROWSER_LIVE_BRIDGE: bridgeFile,
         TANGU_BROWSER_ALLOW_PRIVATE_URLS: liveUrl ? '0' : '1' }
-      const task = spawn(process.execPath, ['scripts/live-harness.mjs', '--only', 'builtinbrowser',
+      const task = spawn(process.execPath, ['scripts/live-harness.mjs', '--only', process.argv.includes('--research') ? 'superreading' : 'builtinbrowser',
         '--model', 'codex/gpt-6-luna', '--auth', authPath, '--out', out, '--timeout', '420000'], {
         cwd: agent, env, stdio: 'inherit',
       })
@@ -202,6 +202,17 @@ async function main() {
     await resume.evaluate(el => el.click())
     await resume.waitFor({ state: 'detached' })
     assert.equal((await observe(tab)).tab, tab)
+    await win.getByRole('button',{name:/^(接管此标签|Take over tab)$/}).first().click()
+    await resume.waitFor()
+    assert.equal((await invoke('observe',{tab})).isError,true)
+    await resume.click()
+    await resume.waitFor({state:'detached'})
+    const research=await openPath('/basket',{owner:'research-first'})
+    const second=await openPath('/',{owner:'research-second'})
+    assert.notEqual(research.tab,second.tab)
+    assert.equal(research.observedUrl,new URL('/basket',url).href)
+    assert.equal((await invoke('observe',{owner:'research-second',tab:research.tab})).isError,true)
+    assert.equal((await invoke('fill',{owner:'research-first',tab:research.tab,state:research.state,ref:find(research,'Offer code'),text:'test'})).isError,true)
     assert.equal(await app.evaluate(() => globalThis.browserFixtureFocus), 0)
     console.log('PASS empty 200 waited for content or 403; same background tab verified DYSON10, handed off login and resumed with zero focus events')
   } finally {

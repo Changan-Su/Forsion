@@ -10,7 +10,7 @@
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowLeft, ArrowRight, ExternalLink, GlobeLock, Loader2, MousePointerClick, RotateCw, X } from 'lucide-react'
-import type { ViewProps } from '@lcl/engine'
+import { useWorkspace, type ViewProps } from '@lcl/engine'
 import { BROWSER_PARTITION } from '../../../shared/browser'
 import { taskBrowserPartition } from '../../../shared/browserControl'
 import { registerMessages, useI18n } from '../i18n'
@@ -20,6 +20,7 @@ import { EmptyState } from '../components/EmptyState'
 import './browserView.css'
 
 registerMessages({
+  'browser.assistant.take': { zh: '接管此标签', en: 'Take over tab' },
   'browser.assistant.handoff': { zh: '助手已暂停，登录后可交还这个标签。', en: 'Assistant paused. You can return this tab after signing in.' },
   'browser.assistant.tab': { zh: '待接手 · {title}', en: 'Ready for you · {title}' },
   'browser.assistant.resume': { zh: '交还给助手', en: 'Return to assistant' },
@@ -158,6 +159,7 @@ export const BrowserView: React.FC<ViewProps> = ({ leaf, params }) => {
     }
     const off = control.onChange(event => {
       if (event.id === controlId && event.phase !== 'open') {
+        if(event.phase==='close'){useWorkspace.getState().closeLeaf(leaf.id);return}
         setResumeError(false)
         handoffActive.current = event.phase === 'handoff'
         setTitle(el.getTitle() || shortTitle(el.getURL()))
@@ -166,7 +168,7 @@ export const BrowserView: React.FC<ViewProps> = ({ leaf, params }) => {
     })
     el.addEventListener('dom-ready', attach)
     return () => { el.removeEventListener('dom-ready', attach); off() }
-  }, [controlId, setTitle])
+  }, [controlId, setTitle, leaf])
   // 送进输入框那一步可能要等对话面板摆出来:视图卸载了就别再送
   const delivery = useRef<AbortController | null>(null)
   useEffect(() => () => delivery.current?.abort(), [])
@@ -360,6 +362,9 @@ export const BrowserView: React.FC<ViewProps> = ({ leaf, params }) => {
             <MousePointerClick size={14} />
           </button>
         )}
+        {!handoff && controlId && <button type="button" className="btn ghost sm" onClick={()=>{
+          void window.tangu?.browserControl?.take(controlId).catch(()=>setResumeError(true))
+        }}>{t('browser.assistant.take')}</button>}
         <button className="btn ghost sm" onClick={() => window.tangu?.openExternal?.(err?.url ?? url)} title={t('browser.openExternal')}><ExternalLink size={14} /></button>
       </div>
       {handoff && controlId && (

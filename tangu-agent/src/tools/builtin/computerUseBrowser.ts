@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -73,20 +74,44 @@ export const computerUseBrowserProvider: ToolProvider = {
         } catch { return 'Error: Open requires a valid public HTTP(S) URL.'; }
       }
       ctx.signal?.throwIfAborted();
-      const client = new Client({ name: 'tangu-browser', version: '1.0.0' });
       try {
-        await client.connect(new StreamableHTTPClientTransport(bridge.url, {
-          requestInit: { headers: { Authorization: `Bearer ${bridge.token}` }, signal: ctx.signal, redirect: 'error' },
-        }));
-        const result = await client.callTool({ name: 'computer_use_browser', arguments: input }, undefined,
-          { timeout: 48_000, signal: ctx.signal });
-        const text = Array.isArray(result.content) ? result.content.flatMap(part =>
-          part.type === 'text' && typeof part.text === 'string' ? [part.text] : []).join('\n') : '';
+        const {result,text}=await browserRequest(bridge,input,ctx.signal);
         return (result.isError ? 'Error: ' : '') + fenceMcpText('Forsion browser page', text, 32_000);
       } catch {
         ctx.signal?.throwIfAborted();
         return 'Error: Forsion browser did not confirm the action. Observe the same tab before retrying.';
-      } finally { await client.close().catch(() => {}); }
+      }
     },
   }],
 };
+
+async function browserRequest(bridge: NonNullable<ReturnType<typeof readBridge>>,input:Record<string,string>,signal?:AbortSignal) {
+      const client = new Client({ name: 'tangu-browser', version: '1.0.0' });
+      try {
+        await client.connect(new StreamableHTTPClientTransport(bridge.url, {
+          requestInit: { headers: { Authorization: `Bearer ${bridge.token}` }, signal: signal, redirect: 'error' },
+        }));
+        const result = await client.callTool({ name: 'computer_use_browser', arguments: input }, undefined,
+          { timeout: 48_000, signal: signal });
+        const text = Array.isArray(result.content) ? result.content.flatMap(part =>
+          part.type === 'text' && typeof part.text === 'string' ? [part.text] : []).join('\n') : '';
+
+        return {result,text};
+      } finally { await client.close().catch(() => {}); }
+}
+
+// Separate owner-authorized research path. The model cannot choose a tab,
+// send commands, navigate beyond a grant or reuse an interactive browser identity.
+export async function observeResearchTab(url:string, signal:AbortSignal, granted:()=>boolean) {
+  if(isMultiAccount() || !isPluginEnabledSync('computer-use') || !granted())throw Error('Browser unavailable');
+  const bridge=readBridge();
+  if(!bridge || new URL(url).protocol!=='https:' || await validateBrowserUrl(url)!==url || !granted())throw Error('No grant');
+  signal.throwIfAborted();
+  const owner='research-'+randomUUID();
+  const {result,text}=await browserRequest(bridge,{owner,action:'open',url},signal);
+  if(result.isError || !granted())throw Error('Observation unavailable');
+  const data=JSON.parse(text);
+  if(data.status!=='ready' || data.origin!==new URL(url).origin || data.observedUrl!==url ||
+    data.httpStatus!==200 || typeof data.text!=='string')throw Error('Not verified');
+  return {title:String(data.title??'').slice(0,120),text:data.text};
+}
