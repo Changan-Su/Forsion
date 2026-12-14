@@ -1946,6 +1946,7 @@ export function AmadeusPagesView() {
 
         <div
           ref={scrollRef}
+          onScroll={rootMenu ? () => setMenu(null) : undefined}
           className={`t2s-scroll${dragOver === '' ? ' amx-drop-root' : ''}`}
           // 手机:列表从 Dock 底下穿过去(回收站与智库两行改排在列表末尾,见下),与会话列表同一种让位
           data-under-dock={phone ? '' : undefined}
@@ -1993,19 +1994,21 @@ export function AmadeusPagesView() {
                   <span className="t2s-special-title">{t('amxv.shared.backToMine')}</span>
                 </button>
               </div>}
-              {!phone && !foreignOwner && <div className="t2s-special-group">
-                <div className="t2s-special-row">
-                  <button className="t2s-special" data-guide-anchor="note-new" onClick={() => void ps().createPage()}>
-                    <span className="t2s-special-ic"><SquarePen /></span>
-                    <span className="t2s-special-title">{t('amadeus.new.note')}</span>
-                  </button>
-                  <button className="t2o-plus" title={t('amxv.phone.new')} aria-label={t('amxv.phone.new')} onClick={e => {
-                    e.stopPropagation()
-                    const box = e.currentTarget.getBoundingClientRect()
-                    setMenu(rootMenu ? null : { kind: 'root', path: '', x: box.left, y: box.bottom })
-                  }}><Plus size={14}/></button>
+              {!phone && !foreignOwner && <div className="t2o-head">
+                <div className="t2s-special-group">
+                  <div className="t2s-special-row">
+                    <button className="t2s-special" data-guide-anchor="note-new" onClick={() => void ps().createPage()}>
+                      <span className="t2s-special-ic"><SquarePen /></span>
+                      <span className="t2s-special-title">{t('amadeus.new.note')}</span>
+                    </button>
+                    <button className="t2o-plus" title={t('amxv.phone.new')} aria-label={t('amxv.phone.new')} onClick={e => {
+                      e.stopPropagation()
+                      const box = e.currentTarget.getBoundingClientRect()
+                      setMenu(rootMenu ? null : { kind: 'root', path: '', x: box.left, y: box.bottom })
+                    }}><Plus size={14}/></button>
+                  </div>
+                  <LibraryLinks />
                 </div>
-                <LibraryLinks />
               </div>}
 
               {/* 恢复 Vault 在途(云端首开 GET /vaults+/tree)→ 列表骨架;真没库才提示「打开 Vault」。 */}
