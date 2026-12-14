@@ -57,7 +57,7 @@ export interface SyncSnapshot {
     available: boolean
   }
   /** last = 引擎上一轮 Agent / human/ 文件同步的结果(引擎重启后第一轮跑完前为 null);conflicts = 那一轮新出的冲突副本数 */
-  agents: { on: boolean; count: number; running: boolean; last: { at: number; ok: boolean; pushed: number; pulled: number; conflicts: number; error?: string } | null }
+  agents: { on: boolean; count: number; running: boolean; last: { at: number; ok: boolean; pushed: number; pulled: number; conflicts: number; error?: string; unreadable?: string[] } | null }
   /** pending = 改了还没传上去的插件数;lastAt = 上次和云端对上的时刻 */
   plugins: { on: boolean; count: number; pending: number; lastAt: number | null }
   /** 先封住、暂不同步的那几类(2026-11-27 起两项都是 true)。on 仍是存着的值,界面据这里锁住开关、写「暂不同步」;
@@ -129,7 +129,7 @@ async function readAgents(): Promise<SyncSnapshot['agents']> {
     engineSealed = r.sealed === true
     return {
       on: r.enabled === true, count: r.agents ?? 0, running: !!st?.running,
-      last: st?.lastAt && l ? { at: st.lastAt, ok: l.ok, pushed: l.pushed ?? 0, pulled: l.pulled ?? 0, conflicts: l.conflicts ?? 0, ...(l.ok ? {} : { error: l.error }) } : null,
+      last: st?.lastAt && l ? { at: st.lastAt, ok: l.ok, pushed: l.pushed ?? 0, pulled: l.pulled ?? 0, conflicts: l.conflicts ?? 0, ...(l.ok ? {} : { error: l.error }), ...(l.unreadable?.length ? { unreadable: [...l.unreadable] } : {}) } : null,
     }
   } catch { return AGENTS_OFF } // 老引擎没有这条路由 / 引擎没起:当关着
 }

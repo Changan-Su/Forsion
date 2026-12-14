@@ -40,12 +40,22 @@ async function main() {
     console.error('缺 out/main/main.js —— 先跑 npm run build')
     process.exit(1)
   }
-  // A 的夹具:纯数据的用户 Space,配方走异步 loadUserSpaces —— 开在自己的窗口里时,窗口得等它注册上来。
-  fs.mkdirSync(path.join(home, 'spaces', 'probe'), { recursive: true })
-  fs.writeFileSync(path.join(home, 'spaces', 'probe', 'space.json'), JSON.stringify({
-    id: 'probe-win', name: { zh: '探针空间', en: 'Probe space' }, icon: 'star', version: '1.0.0',
-    layout: { main: [{ type: 'outline', pinned: true }], left: [], right: [] },
-  }), 'utf8')
+  const seedSpace = (folder, id, name) => {
+    const dir = path.join(home, 'spaces', folder)
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'space.json'), JSON.stringify({
+      id, name, icon: 'star', version: '1.0.0',
+      layout: { main: [{ type: 'outline', pinned: true }], left: [], right: [] },
+    }), 'utf8')
+  }
+  // A 单独验异步用户 Space 的开窗与布局。
+  const probeId = 'probe-win'
+  seedSpace('probe', probeId, { zh: '探针空间', en: 'Probe space' })
+  // R2b 要切过五个溢出项。产品档案或内置入口增减时，测试资料仍提供足够的 Space。
+  const recentFixtureIds = Array.from({ length: 5 }, (_, i) => `recent-probe-${i + 1}`)
+  for (const [i, id] of recentFixtureIds.entries()) {
+    seedSpace(id, id, { zh: `最近使用探针 ${i + 1}`, en: `Recent space probe ${i + 1}` })
+  }
 
   const app = await electron.launch({
     args: [`--user-data-dir=${path.join(home, 'userdata')}`, '--lang=zh-CN', ROOT],
@@ -72,7 +82,8 @@ async function main() {
     await win.waitForTimeout(500)
 
     // 上区条上露着的 + 「+N」浮层里的(浮层开着时)
-    const topSpaces = () => win.$$eval('.rb-top .rb-slot, .rb-more-fly[data-rb-more-fly="top"] .rb-slot', (els) => els.map((e) => e.dataset.id).filter((id) => id && id.startsWith('space:')))
+    const topSpaceSlots = '.rb-top .rb-slot, .rb-more-fly[data-rb-more-fly="top"] .rb-slot'
+    const topSpaces = () => win.$$eval(topSpaceSlots, (els) => els.map((e) => e.dataset.id).filter((id) => id && id.startsWith('space:')))
     const recents = () => win.$$eval('.rb-recent .rb-recent-slot', (els) => els.map((e) => e.dataset.recentId))
     // 一个按钮此刻画出来的样子(底色 / 字色 / 透明度)。量之前把鼠标挪出图标条并等过渡走完:悬停会让中间那组的按钮回到全亮。
     const look = async (sel) => { await win.mouse.move(640, 420); await win.waitForTimeout(350); return win.$eval(sel, (e) => { const c = getComputedStyle(e); return `${c.backgroundColor}|${c.color}|${c.opacity}` }) }
@@ -138,10 +149,13 @@ async function main() {
     check('R2a 当前 Space 只在条上亮;中间那一处与旁边的最近项画得一样', midCur === midOther && onBar !== midCur && !/rgba\(0, 0, 0, 0\)|transparent/.test(onBar.split('|')[0]), { onBar, midCur, midOther })
     // 排在「+N」里的:从浮层挨个进一遍(clickSpace 每次重开浮层)
     await win.locator('.rb-top .rb-more').click()
-    await win.waitForTimeout(500)
+    await win.waitForFunction(({ selector, expected }) => {
+      const mounted = new Set(Array.from(document.querySelectorAll(selector), (slot) => slot.dataset.id))
+      return expected.every((id) => mounted.has(id))
+    }, { selector: topSpaceSlots, expected: recentFixtureIds.map((id) => `space:${id}`) }, { timeout: 15000 })
     const allSpaces = await topSpaces()
-    const hidden = allSpaces.filter((id) => !ids.includes(id) && id !== 'space:probe-win').slice(0, 5)
-    if (hidden.length < 5) { console.error(`「…」里只有 ${hidden.length} 个 Space,不够验上限 5`); process.exit(1) }
+    const hidden = allSpaces.filter((id) => !ids.includes(id) && id !== `space:${probeId}`).slice(0, 5)
+    if (hidden.length < 5) throw new Error(`「…」里只有 ${hidden.length} 个 Space,不够验上限 5`)
     for (const h of hidden) await clickSpace(h)
     await win.keyboard.press('Escape')
     await win.waitForTimeout(500)
@@ -294,7 +308,7 @@ async function main() {
     // ───────── A 异步就位的用户 Space(排在「…」里:先把上区展开,再 ⌘ 点它) ─────────
     await win.locator('.rb-top .rb-more').click()
     await win.waitForTimeout(500)
-    const P = 'space:probe-win'
+    const P = `space:${probeId}`
     if ((await topSpaces()).includes(P)) {
       const wP = await expectWindow(() => clickSpace(P, [mod]))
       check('A1 「…」里的用户 Space ⌘ 点击 → 开出它的窗口', !!wP && spaceOf(wP) === sid(P), wP ? spaceOf(wP) : null)
