@@ -62,7 +62,7 @@ describe('Coding Studio project state', () => {
   it('binds a new coding draft once without resetting custom plan and approval preferences', () => {
     store.getState().openProject('C:\\projects\\a\\', 'A')
     expect(app.newChatWs).toMatchObject({ key: 'C:/projects/a', path: 'C:/projects/a', name: 'A' })
-    expect(app.newChatCfg).toEqual({ agentSlug: 'coding', planMode: true, approvalMode: 'ask' })
+    expect(app.newChatCfg).toEqual({ agentSlug: 'custom', planMode: true, approvalMode: 'ask' })
     app.newChatCfg = { agentSlug: 'custom', planMode: false, approvalMode: 'ask' }
     app.selectNewChatAgent.mockClear(); app.setNewChatWs.mockClear(); app.setActiveId.mockClear()
     store.getState().bindChatToProject('C:/projects/a', 'A')

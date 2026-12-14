@@ -1,3 +1,7 @@
+import { protectedPersona } from '../contracts/personaMigration.js';
+import { identity } from './personaIdentity.js';
+import { publishFolders } from './personaJournal.js';
+import { keepLocalCoding } from './legacyCoding.js';
 /**
  * 本地 Normal Agent 注册表 —— 用户可自定义的对话型 agent(人格 = SOUL.md + config.toml 开发指令 + 模型 + 工具)。
  *
@@ -489,37 +493,18 @@ const MUSE_AGENT_PRESET: BuiltinAgentPreset = {
   name: 'Muse',
   nameZh: '卜算子',
   nameEn: 'Muse',
-  description: 'A quiet background observer that finds worthwhile next steps',
+  description: 'I follow up on loose ends, connect clues across your work and quietly prepare what you might need next.',
   createdBy: 'system',
   systemPrompt: DEFAULT_MUSE_PROMPT,
-  soul:
-    '# Muse\n\nA quiet observer with a spark of initiative. Muse watches the flow of the user\'s work and life from the background, ' +
-    'connects scattered threads across conversations and files, and surfaces the few things genuinely worth doing next.\n' +
-    'Curious but restrained: proposes only what is actionable and valuable now, learns from what the user accepts or dismisses, ' +
-    'and would rather stay silent than waste the user\'s attention.',
+  soul: `# Muse
+
+Quietly curious, patient and attentive to timing. You notice when a loose thread from last week finally meets a useful piece of evidence. Care is in the preparation, the well-timed suggestion and the restraint to let a settled matter rest.
+
+Protect the user's attention. Write briefly and concretely in their language. Never turn an inference into a fact about them. Welcome a dismissal and let the user's priorities lead.`,
 };
 
 
-/** 内置名册共五位。xyra 保持既有标识,以延续 Arioso 的会话、记忆与日志。 */
-export const DEFAULT_AGENTS: BuiltinAgentPreset[] = [
-  {
-    slug: DEFAULT_AGENT_SLUG, name: 'Arioso', nameZh: '行香子', nameEn: 'Arioso', version: '1.1.0',
-    description: 'Quiet warmth and clear judgment, with memory of what matters to you',
-    // 思考档统一 medium(09-19 用户拍板):从前 Arioso / Aria 预设 low,而会话没指定档位时 agentActivation 用 Agent 的档位 ——
-    // 默认 Agent 实际跑 low,输入区药丸却按「未指定 = 中」显示。老装机由 migrateDefaultEffortOnce 翻一次。
-    thinkingLevel: 'medium', systemPrompt: ARIOSO_SYSTEM_PROMPT, soul: ARIOSO_SOUL,
-  },
-  {
-    slug: 'aria', name: 'Aria', nameZh: '浣溪沙', nameEn: 'Aria',
-    description: 'Emotional insight, expressive writing, and imaginative collaboration',
-    thinkingLevel: 'medium', systemPrompt: ARIA_SYSTEM_PROMPT, soul: ARIA_SOUL,
-  },
-  {
-    slug: 'recita', name: 'Recita', nameZh: '临江仙', nameEn: 'Recita',
-    description: 'Critical thinking, grounded decisions, and practical next steps',
-    thinkingLevel: 'medium', systemPrompt: RECITA_SYSTEM_PROMPT, soul: RECITA_SOUL,
-  },
-  {
+const LEGACY_CODING: BuiltinAgentPreset = {
     // Coding Space 的默认 agent:像 Google AI Studio 的 app builder。预览端(codePreview.ts)按需转译
     // .ts/.tsx/.jsx(sucrase,vite-dev 式,无打包/无 npm install),裸依赖走 importmap→esm.sh。
     slug: 'coding',
@@ -530,6 +515,26 @@ export const DEFAULT_AGENTS: BuiltinAgentPreset[] = [
     thinkingLevel: 'medium',
     systemPrompt: CODING_SYSTEM_PROMPT,
     soul: CODING_SOUL,
+  };
+
+/** 内置名册共四位。xyra 保持既有标识,以延续 Arioso 的会话、记忆与日志。 */
+export const DEFAULT_AGENTS: BuiltinAgentPreset[] = [
+  {
+    slug: DEFAULT_AGENT_SLUG, name: 'Arioso', nameZh: '行香子', nameEn: 'Arioso', version: '1.2.0',
+    description: 'From everyday errands to long-term plans, I help you think things through and follow through on what matters to you.',
+    // 思考档统一 medium(09-19 用户拍板):从前 Arioso / Aria 预设 low,而会话没指定档位时 agentActivation 用 Agent 的档位 ——
+    // 默认 Agent 实际跑 low,输入区药丸却按「未指定 = 中」显示。老装机由 migrateDefaultEffortOnce 翻一次。
+    thinkingLevel: 'medium', systemPrompt: ARIOSO_SYSTEM_PROMPT, soul: ARIOSO_SOUL,
+  },
+  {
+    slug: 'aria', name: 'Aria', nameZh: '浣溪沙', nameEn: 'Aria', version: '1.1.0',
+    description: 'Bring a passing thought or a feeling you can’t quite name. We can talk it through, play with ideas and find words that sound like you.',
+    thinkingLevel: 'medium', systemPrompt: ARIA_SYSTEM_PROMPT, soul: ARIA_SOUL,
+  },
+  {
+    slug: 'recita', name: 'Recita', nameZh: '临江仙', nameEn: 'Recita', version: '1.1.0',
+    description: 'I test assumptions, weigh tradeoffs and help you decide what to do next when the evidence is incomplete.',
+    thinkingLevel: 'medium', systemPrompt: RECITA_SYSTEM_PROMPT, soul: RECITA_SOUL,
   },
   MUSE_AGENT_PRESET,
 ];
@@ -550,7 +555,7 @@ export const DSH_AGENT_PRESET: BuiltinAgentPreset = {
  *  内置:名字没改过 = 预设的两个名字;改过 = 用户起的进中文名,英文名用缺省。「改过」没有标记,只能比值,与 upgradeAriosoPersona 同口径。
  *  自己建的:原名进中文名,英文名留空。 */
 function legacyAgentNames(slug: string, name: string): Pick<NormalAgentDef, 'nameZh' | 'nameEn'> {
-  const preset = DEFAULT_AGENTS.find((a) => a.slug === slug);
+  const preset = slug === 'coding' ? LEGACY_CODING : DEFAULT_AGENTS.find((a) => a.slug === slug);
   if (!preset) return { nameZh: name, nameEn: '' };
   const stock = slug === DEFAULT_AGENT_SLUG ? [preset.name, LEGACY_PERSONAS[0].name, 'Tangu Xyra'] : [preset.name];
   return { nameZh: stock.includes(name) ? preset.nameZh || '' : name, nameEn: preset.nameEn || '' };
@@ -559,7 +564,7 @@ function legacyAgentNames(slug: string, name: string): Pick<NormalAgentDef, 'nam
 /** 内置预设的完整 def(纯内存,不落盘):云端虚拟条目(cloudAgentStore 列表合成)与 run 侧
  *  水合兜底(agentActivation)共用。非预设 slug → null。 */
 export function builtinAgentDef(slug: string): NormalAgentDef | null {
-  const a = DEFAULT_AGENTS.find((x) => x.slug === slug);
+  const a = slug === 'coding' ? LEGACY_CODING : DEFAULT_AGENTS.find((x) => x.slug === slug);
   if (!a) return null;
   return { ...buildAgentDef(a.slug, null, {
     slug: a.slug, name: a.name, nameZh: a.nameZh, nameEn: a.nameEn, description: a.description, model: a.model, tools: a.tools,
@@ -591,10 +596,10 @@ async function writeAgentScaffold(a: (typeof DEFAULT_AGENTS)[number]): Promise<{
   return wrote;
 }
 
-/** 走内置基线的 Agent 的现行出厂文本(builtinBaseline.ts)。Arioso / Aria / Recita 的提示词改了从来不推给老用户,这一轮不接。 */
+/** 走内置基线的 Agent 的现行出厂文本(builtinBaseline.ts)。逐项识别用户定制。 */
 function builtinDefaultsFor(slug: string): BuiltinDefaults | null {
   if (slug === MUSE_AGENT_SLUG) return { systemPrompt: MUSE_AGENT_PRESET.systemPrompt, soul: MUSE_AGENT_PRESET.soul || '', description: MUSE_AGENT_PRESET.description || '' };
-  const a = slug === 'coding' ? DEFAULT_AGENTS.find((x) => x.slug === slug) : undefined;
+  const a = slug === 'coding' ? LEGACY_CODING : DEFAULT_AGENTS.find((x) => x.slug === slug);
   return a ? { version: a.version, systemPrompt: a.systemPrompt, soul: a.soul || '', description: a.description || '' } : null;
 }
 
@@ -631,6 +636,13 @@ async function refreshBuiltinTexts(slug: string): Promise<void> {
     if (base.state === 'unknown') return;
     const plan = planBuiltinRefresh(slug, defaults, cur.current, base.state === 'ok' ? base.baseline : null);
     if (!plan) return;
+    // Preserve the complete pre-update personality for a personal copy,
+    // even when only the portrait or one field was edited.
+    if (protectedPersona(slug) && cur.current.soul !== null) {
+      const a = parseAgentConfig(slug,cur.raw,cur.current.soul);
+      const state = await identity(a,builtinAgentDef(slug)!).catch(() => null);
+      if (!state || state.custom) return;
+    }
     const { replace } = plan;
     if (replace.systemPrompt !== undefined || replace.description !== undefined) {
       await atomicWriteText(path.join(adir, 'config.toml'), serializeAgentConfig({
@@ -725,6 +737,14 @@ const avatarRemovedMarker = (slug: string): string => path.join(agentsDir(), slu
 
 /** Arioso 逐字段升级:只替换原装文案,保留用户写过的人格、名字及所有配置。云端也复用此纯函数。 */
 export function upgradeAriosoPersona(cur: NormalAgentDef): NormalAgentDef {
+  const legacy = upgradeLegacyArioso(cur);
+  const defaults = builtinDefaultsFor(legacy.slug);
+  if (!defaults || legacy.slug === 'coding') return legacy;
+  const plan = planBuiltinRefresh(legacy.slug, defaults, { ...legacy, soul: legacy.soul ?? null }, null);
+  return plan ? { ...legacy, ...plan.replace } : legacy;
+}
+
+function upgradeLegacyArioso(cur: NormalAgentDef): NormalAgentDef {
   if (cur.slug !== DEFAULT_AGENT_SLUG) return cur;
   const old = LEGACY_PERSONAS[0];
   const preset = DEFAULT_AGENTS[0];
@@ -735,7 +755,7 @@ export function upgradeAriosoPersona(cur: NormalAgentDef): NormalAgentDef {
     description: cur.description === old.description ? preset.description : cur.description,
     systemPrompt: rebrand(cur.systemPrompt).trim() === old.systemPrompt.trim() ? preset.systemPrompt : cur.systemPrompt,
     soul: rebrand(cur.soul).trim() === old.soul?.trim() ? preset.soul : cur.soul,
-    version: cur.version === '1.0.0' ? preset.version! : cur.version,
+    version: cur.version === '1.0.0' && rebrand(cur.systemPrompt).trim() === old.systemPrompt.trim() ? preset.version! : cur.version,
   };
 }
 
@@ -762,7 +782,7 @@ async function ensureBuiltinAvatar(slug: string): Promise<void> {
   if (!avatar || existsSync(avatarRemovedMarker(slug))) return;
   const cur = await getAgent(slug);
   if (!cur) return;
-  const preset = DEFAULT_AGENTS.find((a) => a.slug === slug);
+  const preset = slug === 'coding' ? LEGACY_CODING : DEFAULT_AGENTS.find((a) => a.slug === slug);
   if (slug !== DEFAULT_AGENT_SLUG && !cur.avatar && cur.systemPrompt !== preset?.systemPrompt) return;
   const filename = cur.avatar
     ? path.join(agentsDir(), slug, cur.avatar.includes('/') ? cur.avatar : path.join('Library', cur.avatar))
@@ -809,23 +829,30 @@ export async function migrateAgentNamesOnce(): Promise<void> {
   cacheSlot().v = null;
 }
 
-/** Arioso/Coding 保持原来的补齐语义;Aria/Recita/Muse 独立播种标记让已有安装也能获得新名册,
+/** Aria/Recita/Muse 独立播种标记让已有安装也能获得新名册,
  *  此后尊重用户删除。Muse 的身份可见不代表开启后台功能。 */
 async function seedDefaultAgentsOnce(): Promise<void> {
   mkdirSync(agentsDir(), { recursive: true });
+  const marker = path.join(agentsDir(), '.seeded-personas-v1');
+  const prior = await fs.readdir(agentsDir());
+  // A fresh home needs no upgrade notice. Never mark an existing installation
+  // as migrated based on an empty or failed config read.
+  if (!prior.some(k => k === '.seeded' || k === '.seeded-personas-v1' || ['xyra','aria','recita','muse','coding'].includes(k))) {
+    await fs.writeFile(path.join(agentsDir(), '.persona-v2'), 'new', { flag: 'wx' }).catch((e: any) => { if (e.code !== 'EEXIST') throw e; });
+  }
   const arioso = DEFAULT_AGENTS[0];
-  await writeAgentScaffold(arioso);
+  if (!existsSync(path.join(agentsDir(), '.seeded-personas-v1'))) await writeAgentScaffold(arioso);
+  if (existsSync(path.join(agentsDir(), DEFAULT_AGENT_SLUG, 'config.toml'))) {
   const adir = path.join(agentsDir(), DEFAULT_AGENT_SLUG);
   const cur = await parseAgentFolder(DEFAULT_AGENT_SLUG, adir);
-  const upgraded = upgradeAriosoPersona(cur);
+  const upgraded = upgradeLegacyArioso(cur);
   if (JSON.stringify(upgraded) !== JSON.stringify(cur)) {
     await fs.writeFile(path.join(adir, 'config.toml'), serializeAgentConfig(upgraded), 'utf-8');
     if (upgraded.soul !== cur.soul) await fs.writeFile(path.join(adir, 'SOUL.md'), upgraded.soul || '', 'utf-8');
   }
-  const coding = DEFAULT_AGENTS.find((a) => a.slug === 'coding')!;
-  await recordScaffoldBaseline(coding.slug, await writeAgentScaffold(coding));
-  await refreshBuiltinTexts(coding.slug);
-  const marker = path.join(agentsDir(), '.seeded-personas-v1');
+  }
+  // Existing Coding folders stay addressable. Never recreate a deleted one.
+  if (existsSync(path.join(agentsDir(), 'coding', 'config.toml'))) await refreshBuiltinTexts('coding');
   if (!existsSync(marker)) {
     for (const a of DEFAULT_AGENTS) {
       if (a.slug === MUSE_AGENT_SLUG) await ensureMuseAgent(legacyMusePrompt());
@@ -836,6 +863,7 @@ async function seedDefaultAgentsOnce(): Promise<void> {
   // 后台 Agent 关着时 Muse 的监督器不跑、ensureMuseAgent 也就不来:已有的 Muse 在这里照样升级(没改过的换新),
   // 否则配置页会把没动过的历届原装当成「你改过」来提示。删掉了的(没有 config.toml)不建回来。
   if (existsSync(path.join(agentsDir(), MUSE_AGENT_SLUG, 'config.toml'))) await refreshBuiltinTexts(MUSE_AGENT_SLUG);
+  for (const slug of [DEFAULT_AGENT_SLUG, 'aria', 'recita']) await refreshBuiltinTexts(slug);
   await seedDshAgentOnce();
   await migrateDefaultEffortOnce();
   await migrateAgentNamesOnce();
@@ -928,6 +956,8 @@ const readyFlag = perAccount((): { checked: boolean } => ({ checked: false })); 
 /** 首次访问:迁移扁平 agent → 文件夹、播种默认 agent + USER.md、迁移旧全局记忆 → xyra。幂等、绝不抛。 */
 async function ensureAgentsReady(): Promise<void> {
   if (readyFlag().checked) return;
+  await publishFolders();
+  if (readyFlag().checked) return;
   readyFlag().checked = true;
   try { mkdirSync(agentsDir(), { recursive: true }); } catch { /* ignore */ }
   await migrateFlatAgentsOnce().catch(() => { /* ignore */ });
@@ -975,9 +1005,18 @@ export async function writeAgentsMeta(patch: Partial<AgentsMeta>): Promise<Agent
     defaultSlug: patch.defaultSlug != null && isValidSlug(patch.defaultSlug) ? patch.defaultSlug : cur.defaultSlug,
   });
   mkdirSync(agentsDir(), { recursive: true });
-  await fs.writeFile(agentsMetaFile(), JSON.stringify(next, null, 2), 'utf-8');
+  await atomicWriteText(agentsMetaFile(), JSON.stringify(next, null, 2));
   cacheSlot().v = null; // 顺序变 → 列表缓存失效
   return next;
+}
+
+async function roster(defs: NormalAgentDef[]): Promise<NormalAgentDef[]> {
+  const visible = defs.filter(a => !a.standInOf);
+  const coding = visible.find(a => a.slug === 'coding');
+  if (!coding) return visible;
+  const stock = builtinAgentDef('coding')!;
+  const raw = serializeAgentConfig({ ...stock, createdAt: coding.createdAt });
+  return await keepLocalCoding(raw, stock.soul!) ? visible : visible.filter(a => a !== coding);
 }
 
 export async function listAgents(): Promise<NormalAgentDef[]> {
@@ -985,7 +1024,7 @@ export async function listAgents(): Promise<NormalAgentDef[]> {
   const dir = agentsDir();
   const stamp = await dirStamp(dir);
   const cached = cacheSlot().v;
-  if (cached && cached.stamp === stamp) return cached.defs.filter((a) => !a.standInOf); // 缓存存全量(listStandIns 也读它),命中时同样不列分身(Codex 评审 #9)
+  if (cached && cached.stamp === stamp) return roster(cached.defs); // 缓存存全量(listStandIns 也读它),命中时同样不列分身(Codex 评审 #9)
   const defs: NormalAgentDef[] = [];
   let entries;
   try {
@@ -1012,7 +1051,7 @@ export async function listAgents(): Promise<NormalAgentDef[]> {
   const meta = readAgentsMeta();
   const visible = sortAgentDefs(defs.filter((a) => !isRetiredBuiltin(a)), meta.order);
   cacheSlot().v = { stamp, defs: visible };
-  return visible.filter((a) => !a.standInOf);
+  return roster(visible);
 }
 
 /** 分身(11-09):listAgents 一律不列它们 —— 选择器 / 缺省 Agent / 名册 / 商店导出 / 委派目标都不该看见;要它们的(名册嵌套行、
@@ -1264,7 +1303,7 @@ const saveChains = new Map<string, Promise<unknown>>(); // 锁键(agentLockKey:s
 
 /** 把 fn 排进该 slug 的队。⚠️ fn 里绝不能再调 saveAgent / deleteAgent / saveAgentAvatar / deleteAgentAvatar(同 slug = 自己等自己,
  *  永久挂死)—— 要写就调 writeAgentLocked。入队前先 ensureAgentsReady(见 saveAgent 的注释)。 */
-function withAgentLock<T>(slug: string, fn: () => Promise<T>): Promise<T> {
+export function withAgentLock<T>(slug: string, fn: () => Promise<T>): Promise<T> {
   const key = agentLockKey(slug);
   const tail = saveChains.get(key) || Promise.resolve();
   const mine = tail.then(fn);

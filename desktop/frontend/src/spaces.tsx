@@ -269,7 +269,6 @@ const codingSpace: SpaceDefinition = {
   sideDefaultScale: { left: 1 },
   build() {
     ws().setSidebarDefaults(CODING_SIDE_VIEWS)
-    app().selectNewChatAgent?.('coding') // 新会话默认 Coding agent
     ws().openView('code-studio', {}, 'main')
     ws().openView('coding-navigation', {}, 'left')
     ws().initializeSidebar('right', false)

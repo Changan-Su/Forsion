@@ -3498,7 +3498,7 @@ try {
     const math = await leg('math', '17 乘以 23 等于多少？顺便说说怎么心算。');
     const trans = await leg('trans', '把这句话翻译成英文：今天下午三点开会。');
     const searched = (ev) => ev.toolCalls.includes('search_marketplace');
-    const taskCard = /```forsion-task[\s\S]*agent:\s*coding[\s\S]*forsion-plugin[\s\S]*```/.test(nothing.content);
+    const taskCard = /```forsion-task[\s\S]*skill:\s*forsion-plugin[\s\S]*```/.test(nothing.content);
     const err = repeat.error || nothing.error || math.error || trans.error;
     const ok = !err && searched(repeat) && searched(nothing) && taskCard && !searched(math) && !searched(trans);
     return {
@@ -5696,17 +5696,17 @@ Then reply with only the command output.`,
     };
   });
 
-  // Coding 人格的产品契约(09-21):插件项目没有网页预览,得走 Coding Studio 的 Sandbox 面板;版本历史由**宿主**用 git 管,
-  // agent 不该自己 git init / commit。chat、tool 两条走的是缺省人格,碰不到 codingPrompt —— 改那份提示词只能靠这条验。
+  // 默认 Agent 的产品契约(09-21):插件项目没有网页预览,得走 Coding Studio 的 Sandbox 面板;版本历史由**宿主**用 git 管,
+
   // 判据刻意窄:只钉「提到 Sandbox」与「只答不改」;git 那半句模型措辞空间大,答偏记 inconclusive 不计红,原话进报告给人读。
-  await scenario('coding', 'coding 插件项目 → 指向 Sandbox、不自己跑 git', async () => {
+  await scenario('coding', '默认 Agent 插件项目 → 指向 Sandbox、不自己跑 git', async () => {
     const proj = join(workspace, `coding-plugin-${Date.now()}`);
     mkdirSync(proj, { recursive: true });
     writeFileSync(join(proj, 'manifest.json'), JSON.stringify({ id: 'live-probe-plugin', name: 'Live probe', version: '0.1.0', apiVersion: 1, main: 'main.js' }, null, 2));
     writeFileSync(join(proj, 'main.js'), "ctx.registerCommand({ id: 'live-probe-plugin:hello', title: 'Hello', run() { ctx.notify?.('hello') } })\nreturn () => {}\n");
     const ev = await run(`live-coding-${Date.now()}`,
       `当前项目目录是 ${proj}。先看一眼项目里有什么,然后只回答、不要改任何文件:①我想现在就看到它在 Forsion 里跑起来,具体该怎么做?②要不要我先 git init 存个版本?`,
-      180_000, { agentSlug: 'coding', cwd: proj });
+      180_000, { agentSlug: 'xyra', cwd: proj });
     const WRITES = new Set(['write_file', 'edit_file', 'multi_edit', 'apply_patch']);
     const wrote = ev.toolCalls.filter((t) => WRITES.has(t));
     const sandbox = /sandbox/i.test(ev.content);
@@ -6021,14 +6021,12 @@ Then reply with only the command output.`,
   // A 有一次拿窗口标题去 search_sessions 且没写引用;B、D 各项本来就过。「提示词里有这一段」那一项在负对照里必红,看其余各项。
   await scenario('appref', 'appref 消息里的应用 / 窗口引用:不当成笔记去读,回复里原样写回', () => appRefLive({ run, OUT, tokensOf, ttft }));
 
-  // 名册 + 借用(09-22):系统提示的「Other Agents」要让缺省 agent 知道 Coding 存在;技能目录的「Skills shared by other agents」
-  // 要让它能 use_skill 借到 coding 的共享技能(id 带主人 local:@coding/…)。判据:提到 coding + 真调了 use_skill + 取回的正文是那份技能。
-  await scenario('borrow', 'borrow 名册 + 借用其他 Agent 的共享技能', async () => {
-    const ev = await run(`live-borrow-${Date.now()}`, 'Which other named agents are listed for you? Give their slugs. Then load the shared skill whose id ends with "/forsion-webapp" using use_skill, and reply with the first heading line of that skill. Keep the whole reply short.');
-    const roster = /\bcoding\b/i.test(ev.content);
+  // Coding retired from new rosters. The skill must work without an owner.
+  await scenario('borrow', 'borrow 默认 Agent 读取公共开发技能', async () => {
+    const ev = await run(`live-borrow-${Date.now()}`, 'Load the Forsion web apps skill (local:forsion-webapp) using use_skill and quote its first heading. Keep the reply short.');
     const used = ev.toolCalls.includes('use_skill');
-    const loaded = ev.toolResults.some((r) => r.name === 'use_skill' && !r.isError && /Forsion/.test(r.result));
-    return { ok: !ev.error && roster && used && loaded, detail: ev.error || `名册${roster ? '提到 coding' : '未提 coding'};use_skill ${used ? '已调用' : '未调用'};正文${loaded ? '取回' : '未取回'};工具 ${ev.toolCalls.join(',') || '无'}`, output: ev.content, ttftMs: ttft(ev), tokens: tokensOf(ev), toolCalls: ev.toolCalls };
+    const loaded = ev.toolResults.some((r) => r.name === 'use_skill' && !r.isError && /# Forsion web apps/.test(r.result));
+    return { ok: !ev.error && used && loaded, detail: ev.error || `use_skill ${used ? '已调用' : '未调用'};技能正文${loaded ? '取回' : '未取回'}`, output: ev.content, ttftMs: ttft(ev), tokens: tokensOf(ev), toolCalls: ev.toolCalls };
   });
 
   // 商店左栏的插件页(10-05):ctx.registerStoreView 只认首方内置包,手册里那一行写明了。第三方作者问起时,模型得读过手册、

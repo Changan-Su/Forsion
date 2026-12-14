@@ -1,6 +1,9 @@
+import { PersonaMigration } from '../tangu/PersonaMigration'
+import { protectedPersona } from '../../../../tangu-agent/src/contracts/personaMigration'
+import { suggestAgentName } from '../../../../tangu-agent/src/contracts/agentNames'
 import { agentDescription, isStockAgent } from '../components/builtinAgentDescriptions'
 import { Fragment, useEffect, useId, useMemo, useRef, useState, type ChangeEvent } from 'react'
-import { BookOpen, Bot, CalendarClock, Check, ChevronDown, ChevronRight, ExternalLink, ArrowUp, ArrowDown, Eye, EyeOff, ImageUp, Loader2, MoreHorizontal, Plus, Plug, ScrollText, Search, Settings2, Sparkles, Sprout, Star, Trash2, X } from 'lucide-react'
+import { BookOpen, Bot, Dices, CalendarClock, Check, ChevronDown, ChevronRight, ExternalLink, ArrowUp, ArrowDown, Eye, EyeOff, ImageUp, Loader2, MoreHorizontal, Plus, Plug, ScrollText, Search, Settings2, Sparkles, Sprout, Star, Trash2, X } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
 import { activeMainPanel, startOpenDrag, useListFirst, useWorkspace, ViewErrorBoundary } from '@lcl/engine'
 import { ListFab } from '../components/phoneList'
@@ -133,6 +136,14 @@ export function AgentsSpaceView({ leaf, params, extendView }: ViewProps) {
   const [slugTouched, setSlugTouched] = useState(false) // 没动过 id 栏才跟着英文名推
   const [newPurpose, setNewPurpose] = useState('')
   const [newInstructions, setNewInstructions] = useState('')
+  const copyFrom = creating && typeof params.copyFrom === 'string' ? agents.find(a => a.slug === params.copyFrom) : undefined
+  const [newSoul, setNewSoul] = useState('')
+  useEffect(() => {
+    if (!creating) return
+    setNewInstructions(copyFrom?.systemPrompt || '')
+    setNewPurpose(copyFrom?.description || '')
+    setNewSoul(copyFrom?.soul || '')
+  }, [creating, copyFrom?.slug])
   const [rosterBusy, setRosterBusy] = useState(false)
   const [rosterError, setRosterError] = useState('')
   const slug = typeof params.agentSlug === 'string' ? params.agentSlug : agents[0]?.slug
@@ -157,36 +168,46 @@ export function AgentsSpaceView({ leaf, params, extendView }: ViewProps) {
   const memoryJumpAt = params.section === 'memory' ? Number(params.sectionAt) || 1 : 0
   useEffect(() => { if (jumpAt || memoryJumpAt) leaf.setParams({ section: undefined, sectionAt: undefined }) }, [jumpAt, memoryJumpAt, leaf])
   const emitAgentsChange = () => { window.dispatchEvent(new Event('forsion:agents-changed')); window.tangu?.requestMainAction?.('agents-changed') }
+  const [suggestion, setSuggestion] = useState(() => suggestAgentName(agents))
+  const shuffleNames = () => setSuggestion(suggestAgentName([...agents, suggestion]))
+  useEffect(() => {
+    if (creating && agents.some(a => a.slug === suggestion.slug || a.nameZh === suggestion.nameZh || a.nameEn === suggestion.nameEn)) {
+      setSuggestion(suggestAgentName(agents))
+    }
+  }, [agents, creating, suggestion])
+  const automatic = !newZh.trim() && !newEn.trim()
+  const effectiveSlug = newSlug || suggestion.slug
   const newEnHan = hasHan(newEn)
   const newSlugError = !newSlug ? '' : !SLUG_RE.test(newSlug) ? 'agentProfile.folderInvalid' : agents.some((a) => a.slug === newSlug) ? 'agentProfile.renameExists' : ''
   const createAgent = async () => {
-    const nameZh = newZh.trim()
-    const nameEn = newEn.trim()
+    const nameZh = automatic ? suggestion.nameZh : newZh.trim()
+    const nameEn = automatic ? suggestion.nameEn : newEn.trim()
     const instructions = newInstructions.trim()
-    if ((!nameZh && !nameEn) || newEnHan || !newSlug || newSlugError || !instructions || rosterBusy) return
+    if ((!nameZh && !nameEn) || newEnHan || newSlugError || !instructions || rosterBusy) return
     setRosterBusy(true); setRosterError('')
     try {
-      const created = await saveAgentDef(homeTarget(), { slug: newSlug, name: agentName({ name: '', nameZh, nameEn }), nameZh, nameEn, description: newPurpose.trim(), systemPrompt: instructions })
+      const created = await saveAgentDef(homeTarget(), { slug: effectiveSlug, name: agentName({ name: '', nameZh, nameEn }), nameZh, nameEn, description: newPurpose.trim(), systemPrompt: instructions, soul: newSoul })
       track('agent.create') // 成就 / 使用指南「创建你的 Agent」
       useApp.setState((s) => ({ agentDefs: [...s.agentDefs, created] }))
       useApp.getState().refreshAgents()
       emitAgentsChange()
-      setCreating(false); setNewZh(''); setNewEn(''); setNewSlug(''); setSlugTouched(false); setNewPurpose(''); setNewInstructions('')
+      shuffleNames(); setCreating(false); setNewZh(''); setNewEn(''); setNewSlug(''); setSlugTouched(false); setNewPurpose(''); setNewInstructions('')
       leaf.setParams({ agentSlug: created.slug })
     } catch (error: any) { setRosterError(String(error?.message || error)) } finally { setRosterBusy(false) }
   }
   return <div className="agents-space" data-agents-space>
     <main className="agents-character">{creating ? <form className="agent-create-form" onSubmit={(e) => { e.preventDefault(); void createAgent() }}>
-      <header><Bot size={25} /><div><h2>{t('agentProfile.create')}</h2><p>{t('agentProfile.createHint')}</p></div></header>
+      <header><Bot size={25} /><div><h2>{t('agentProfile.create')}</h2><p>{t('agentProfile.createHint')}</p></div><button className="btn" type="button" disabled={!automatic || rosterBusy} onClick={shuffleNames} title={t('agentProfile.shuffle')} aria-label={t('agentProfile.shuffle')}><Dices size={16} /></button></header>
       <div className="agent-field-row">
-        <label className="agent-field">{t('agentProfile.nameZh')}<input autoFocus maxLength={120} value={newZh} onChange={(e) => setNewZh(e.target.value)} /></label>
-        <label className="agent-field">{t('agentProfile.nameEn')}<input aria-label={t('agentProfile.nameEn')} maxLength={120} value={newEn} aria-invalid={newEnHan || undefined} onChange={(e) => { setNewEn(e.target.value); if (!slugTouched) setNewSlug(slugOf(e.target.value)) }} />{newEnHan && <small className="agent-profile-error" role="alert">{t('agentProfile.nameEnHan')}</small>}</label>
+        <label className="agent-field">{t('agentProfile.nameZh')}<input autoFocus maxLength={120} value={newZh} placeholder={automatic ? suggestion.nameZh : ''} onChange={(e) => setNewZh(e.target.value)} /></label>
+        <label className="agent-field">{t('agentProfile.nameEn')}<input aria-label={t('agentProfile.nameEn')} maxLength={120} value={newEn} placeholder={automatic ? suggestion.nameEn : ''} aria-invalid={newEnHan || undefined} onChange={(e) => { setNewEn(e.target.value); if (!slugTouched) setNewSlug(slugOf(e.target.value)) }} />{newEnHan && <small className="agent-profile-error" role="alert">{t('agentProfile.nameEnHan')}</small>}</label>
       </div>
-      <label className="agent-field">{t('agentProfile.folderField')}<input aria-label={t('agentProfile.folderField')} maxLength={64} spellCheck={false} required value={newSlug} aria-invalid={!!newSlugError || undefined} onChange={(e) => { setNewSlug(e.target.value); setSlugTouched(!!e.target.value) }} />{newSlugError ? <small className="agent-profile-error" role="alert">{t(newSlugError)}</small> : <small>{t('agentProfile.folderFieldHint')}</small>}</label>
+      <label className="agent-field">{t('agentProfile.folderField')}<input aria-label={t('agentProfile.folderField')} maxLength={64} spellCheck={false} placeholder={suggestion.slug} value={newSlug} aria-invalid={!!newSlugError || undefined} onChange={(e) => { setNewSlug(e.target.value); setSlugTouched(!!e.target.value) }} />{newSlugError ? <small className="agent-profile-error" role="alert">{t(newSlugError)}</small> : <small>{t('agentProfile.folderFieldHint')}</small>}</label>
       <label className="agent-field">{t('agentProfile.description')}<input maxLength={300} value={newPurpose} onChange={(e) => setNewPurpose(e.target.value)} placeholder={t('agentProfile.descriptionPlaceholder')} /></label>
       <label className="agent-field">{t('agentProfile.prompt')}<textarea rows={6} required value={newInstructions} onChange={(e) => setNewInstructions(e.target.value)} placeholder={t('agentProfile.createInstructionsPlaceholder')} /></label>
+      {copyFrom && <label className="agent-field">{t('agentProfile.soul')}<textarea rows={5} value={newSoul} onChange={e => setNewSoul(e.target.value)} /></label>}
       {rosterError && <p className="agent-profile-error" role="alert">{rosterError}</p>}
-      <div><button type="button" className="btn" disabled={rosterBusy} onClick={() => setCreating(false)}>{t('agentProfile.cancel')}</button><button type="submit" className="btn primary" disabled={rosterBusy || (!newZh.trim() && !newEn.trim()) || newEnHan || !newSlug || !!newSlugError || !newInstructions.trim()}>{rosterBusy && <Loader2 size={13} className="spin" />}{t('agentProfile.create')}</button></div>
+      <div><button type="button" className="btn" disabled={rosterBusy} onClick={() => setCreating(false)}>{t('agentProfile.cancel')}</button><button type="submit" className="btn primary" disabled={rosterBusy || newEnHan || !!newSlugError || !newInstructions.trim()}>{rosterBusy && <Loader2 size={13} className="spin" />}{t('agentProfile.create')}</button></div>
     </form> : me ? <HumanProfile jump={humanJump} /> : agent ? <AgentProfile key={agent.slug} agent={agent} evolutionJumpAt={jumpAt} memoryJumpAt={memoryJumpAt} extendView={extendView} /> : <p className="agent-profile-muted">{t('agentProfile.noAgent')}</p>}</main>
   </div>
 }
@@ -252,6 +273,7 @@ export function AgentsRosterView() {
   const delegated = isDelegatedAdmin()
   return <aside className="agents-roster">
       {/* 创建入口只留底部那一个(评审 U-25:标题行的 ＋ 与底部链接重复)。 */}
+      {!delegated && <PersonaMigration manual />}
       <div className="agents-roster-heading"><span>{t('agentProfile.roster')} <small>{agents.length}</small></span></div>
       {delegated && <p className="agent-profile-muted" data-delegated-admin>{delegatedAdminName() ? t('delegatedAdmin.signedInAs', { name: delegatedAdminName() }) : t('delegatedAdmin.role')}</p>}
       {/* 「我」置顶(human/ 文件夹),不进搜索、不能拖排序 */}
@@ -276,7 +298,7 @@ export function AgentsRosterView() {
           { id: 'down', label: t('agentProfile.moveDown'), icon: <ArrowDown size={14} />, disabled: rosterBusy || agents.at(-1)?.slug === a.slug, onSelect: () => void reorder(a.slug, agents[agents.indexOf(a) + 1]?.slug || a.slug, true) },
           { id: 'default', label: t('agentProfile.makeDefault'), icon: <Star size={14} />, disabled: rosterBusy || a.slug === defaultSlug || !!a.disabled, onSelect: () => void setDefault(a.slug) },
           ]),
-          { id: 'disable', label: t(a.disabled ? 'agentProfile.enable' : 'agentProfile.disable'), icon: a.disabled ? <Eye size={14} /> : <EyeOff size={14} />, disabled: rosterBusy || (!a.disabled && (a.slug === 'xyra' || a.slug === defaultSlug || a.slug === 'muse')), onSelect: () => void toggleDisabled(a) },
+          { id: 'disable', label: t(a.disabled ? 'agentProfile.enable' : 'agentProfile.disable'), icon: a.disabled ? <Eye size={14} /> : <EyeOff size={14} />, disabled: rosterBusy || (!a.disabled && (a.slug === defaultSlug || a.slug === 'muse')), onSelect: () => void toggleDisabled(a) },
           { id: 'delete', label: t('agentProfile.delete'), icon: <Trash2 size={14} />, danger: true, disabled: rosterBusy || a.slug === 'xyra' || a.slug === defaultSlug, onSelect: () => { setRosterError(''); setRemoving(a) } },
         ]}><MoreHorizontal size={15} /></CapabilityMenu>
       </div><StandInRosterRows rows={standIns.get(a.slug)} onOpen={() => selectAgent(a.slug)} /></Fragment>)}{!filtered.length && <p className="agent-profile-muted">{t('agentProfile.noResults')}</p>}</div>
@@ -305,6 +327,7 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
   const { t, locale } = useI18n()
   const id = useId()
   const draftKey = `${compact ? 'details' : 'space'}:${agent.slug}`
+  const fixed = protectedPersona(agent.slug)
   const storedDraft = profileDrafts.get(draftKey)
   const s = useApp(useShallow((a) => ({ cfg: a.cfg, avatar: a.agentAvatars[agent.slug], models: a.modelsResp?.models,
     config: sessionId ? a.configBySession[sessionId] : undefined, session: a.sessions.find((x) => x.id === sessionId),
@@ -359,7 +382,7 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
   const [builtinUpdate, setBuiltinUpdate] = useState<BuiltinUpdate | null>(null)
   const [builtinBusy, setBuiltinBusy] = useState(false)
   useEffect(() => {
-    if (delegated) { setBuiltinUpdate(null); return }
+    if (delegated || fixed) { setBuiltinUpdate(null); return }
     let live = true
     void getBuiltinUpdate(homeTarget(), agent.slug).then((u) => { if (live) setBuiltinUpdate(u) })
     return () => { live = false }
@@ -542,7 +565,7 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
       if (conflicts.length) throw new Error(t('agentProfile.saveConflict'))
       const changes: Record<string, unknown> = {}
       for (const key of dirtyFields.current) changes[key] = draft[key]
-      if ('nameZh' in changes || 'nameEn' in changes || 'namePref' in changes) changes.name = agentName(draft) // 留给老版本读的显示名
+      if (!fixed && ('nameZh' in changes || 'nameEn' in changes || 'namePref' in changes)) changes.name = agentName(draft) // 留给老版本读的显示名
       if ('enabledSkillIds' in changes && changes.enabledSkillIds === undefined) changes.enabledSkillIds = null
       if ('enabledMcpServers' in changes && changes.enabledMcpServers === undefined) changes.enabledMcpServers = null
       if ('toolsMode' in changes && changes.toolsMode === undefined) changes.toolsMode = null
@@ -647,8 +670,9 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
       {builtinUpdate && <BuiltinUpdateNotice key={builtinUpdate.token} update={builtinUpdate} busy={builtinBusy || busy}
         adoptBlocked={dirty && (dirtyFields.current.has('systemPrompt') || dirtyFields.current.has('soul'))}
         onKeep={() => void resolveBuiltin('keep')} onAdopt={() => void resolveBuiltin('adopt')} />}
-      <ProfileTextEditor label={t('agentProfile.prompt')} value={draft.systemPrompt || ''} onChange={(systemPrompt) => patch({ systemPrompt })} />
-      <ProfileTextEditor label={t('agentProfile.soul')} value={draft.soul || ''} onChange={(soul) => patch({ soul })} />
+      {fixed && <p className="agent-profile-muted">{t('agentProfile.stock')} <button type="button" className="agent-profile-link" onClick={() => openAgentCreation(agent.slug)}>{t('agentProfile.copyIdentity')}</button></p>}
+      <ProfileTextEditor readOnly={fixed} label={t('agentProfile.prompt')} value={draft.systemPrompt || ''} onChange={(systemPrompt) => patch({ systemPrompt })} />
+      <ProfileTextEditor readOnly={fixed} label={t('agentProfile.soul')} value={draft.soul || ''} onChange={(soul) => patch({ soul })} />
     </ProfileGroup>
     <details className="profile-disclosure"><summary>{t('agentProfile.permissions')}</summary><div className="agent-config-fields">
       <label className="agent-field">{t('agentProfile.tools')}<select aria-label={t('agentProfile.tools')} value={draft.toolsMode || ''} onChange={(e) => patch({ toolsMode: e.target.value as NormalAgentDef['toolsMode'] || undefined, toolsList: [] })}><option value="">{t('agentProfile.all')}</option><option value="deny">{t('agentProfile.denyTools')}</option><option value="allow">{t('agentProfile.allowTools')}</option></select></label>
@@ -671,27 +695,27 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
     <header className="agent-character-hero">
       {/* 头部即「基本信息」:头像点开即换(立即保存),名称 / 简介原地编辑、走下方同一保存栏。 */}
       <div className="agent-portrait-slot">
-        <label className="agent-portrait agent-portrait-edit" title={t('agentProfile.avatarHint')} aria-busy={avatarBusy || undefined}>
+        {fixed ? <span className="agent-portrait" title={t('agentProfile.stock')}><AgentAvatar name={agentName(agent)} url={s.avatar} fill /></span> : <label className="agent-portrait agent-portrait-edit" title={t('agentProfile.avatarHint')} aria-busy={avatarBusy || undefined}>
           <AgentAvatar name={agentName(draft) || agentName(agent)} url={s.avatar} fill />
           <span className="agent-portrait-badge" aria-hidden="true">{avatarBusy ? <Loader2 size={12} className="spin" /> : <ImageUp size={12} />}</span>
           <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" aria-label={t('agentProfile.avatarChange')} disabled={avatarBusy} onChange={(e) => void pickAvatar(e)} />
-        </label>
-        {s.avatar && <button type="button" className="agent-portrait-remove" title={t('agentProfile.avatarRemove')} aria-label={t('agentProfile.avatarRemove')} disabled={avatarBusy} onClick={() => void removeAvatar()}><X size={11} /></button>}
+        </label>}
+        {!fixed && s.avatar && <button type="button" className="agent-portrait-remove" title={t('agentProfile.avatarRemove')} aria-label={t('agentProfile.avatarRemove')} disabled={avatarBusy} onClick={() => void removeAvatar()}><X size={11} /></button>}
       </div>
       <div className="agent-character-identity">
         <input className="agent-character-id" aria-label={t('agentProfile.folder')} title={t(canRename ? 'agentProfile.folderHint' : 'agentProfile.folderFixed')} value={slugDraft} maxLength={64} spellCheck={false} readOnly={!canRename} tabIndex={canRename ? undefined : -1} disabled={busy}
           onChange={(e) => setSlugDraft(e.target.value)} onBlur={() => void rename()}
           onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur() } else if (e.key === 'Escape') { e.preventDefault(); setSlugDraft(agent.slug) } }} />
-        <input className="agent-character-name" aria-label={t(NAME_LABEL[mainKey])} placeholder={t(NAME_LABEL[mainKey])} title={draft[mainKey] ?? agentName(agent)} value={draft[mainKey] ?? agentName(agent)} maxLength={120} disabled={busy} onChange={(e) => patch({ [mainKey]: e.target.value })} />
+        <input readOnly={fixed} className="agent-character-name" aria-label={t(NAME_LABEL[mainKey])} placeholder={t(NAME_LABEL[mainKey])} title={draft[mainKey] ?? agentName(agent)} value={draft[mainKey] ?? agentName(agent)} maxLength={120} disabled={busy} onChange={(e) => patch({ [mainKey]: e.target.value })} />
         <div className="agent-character-alt">
-          <input className="agent-character-altname" aria-label={t(NAME_LABEL[altKey])} placeholder={t(NAME_LABEL[altKey])} title={t(NAME_LABEL[altKey])} value={draft[altKey] ?? ''} maxLength={120} disabled={busy} onChange={(e) => patch({ [altKey]: e.target.value })} />
+          <input readOnly={fixed} className="agent-character-altname" aria-label={t(NAME_LABEL[altKey])} placeholder={t(NAME_LABEL[altKey])} title={t(NAME_LABEL[altKey])} value={draft[altKey] ?? ''} maxLength={120} disabled={busy} onChange={(e) => patch({ [altKey]: e.target.value })} />
           <span aria-hidden="true">·</span>
           <CapabilityMenu label={t('agentProfile.nameDisplay')} className="agent-character-pref" selection disabled={busy} items={NAME_PREFS.map(([id, key]) => ({ id, label: t(key), selected: (draft.namePref || 'auto') === id, onSelect: () => patch({ namePref: id }) }))}>
             <span>{t('agentProfile.nameDisplayValue', { value: t(NAME_PREFS.find(([id]) => id === (draft.namePref || 'auto'))![1]) })}</span><ChevronDown size={11} />
           </CapabilityMenu>
         </div>
         {enHan && <p className="agent-profile-error" role="alert">{t('agentProfile.nameEnHan')}</p>}
-        <textarea className="agent-character-desc" aria-label={t('agentProfile.description')} placeholder={t('agentProfile.descriptionPlaceholder')} rows={2} value={agentDescription({ slug: agent.slug, description: draft.description }, t)} disabled={busy} onChange={(e) => patch({ description: e.target.value })} />
+        <textarea readOnly={fixed} className="agent-character-desc" aria-label={t('agentProfile.description')} placeholder={t('agentProfile.descriptionPlaceholder')} rows={2} value={agentDescription({ slug: agent.slug, description: draft.description }, t)} disabled={busy} onChange={(e) => patch({ description: e.target.value })} />
         <span className={`agent-state${s.running ? ' working' : ''}`}><i />{t(!s.connected ? 'agentProfile.offline' : s.running ? 'agentProfile.working' : 'agentProfile.standby')}</span></div>
       {compact && <button className="profile-expand" title={t('agentProfile.full')} aria-label={t('agentProfile.full')} onClick={() => openAgentProfile(agent.slug)}><ExternalLink size={15} /></button>}
     </header>

@@ -2078,3 +2078,9 @@ export interface SuperSettings {
 export const superSettings = (t: EngineTarget, slug:string, patch?:Partial<SuperSettings>,approve?:string) =>
   request<SuperSettings>(t, '/agent/special/super' + (patch||approve?'':'?slug='+encodeURIComponent(slug)),
     patch||approve ? {method:'POST',body:JSON.stringify({slug,patch,approve})} : {})
+
+import type { PersonaPlan, PersonalChoice } from '../../../../tangu-agent/src/contracts/personaMigration'
+export const readPersonaPlan = (t: EngineTarget) =>
+  request<{ plan: PersonaPlan | null }>(t, '/agent/persona-migration').then(r => r.plan)
+export const confirmPersonaPlan = (t: EngineTarget, token: string, choices: PersonalChoice[]) =>
+  request<{ ok: true; moved: Record<string,string[]> }>(t, '/agent/persona-migration', { method: 'POST', body: JSON.stringify({ token, choices }) })

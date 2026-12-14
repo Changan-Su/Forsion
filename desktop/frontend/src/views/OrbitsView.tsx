@@ -1,3 +1,4 @@
+import { PersonaMigration } from '../tangu/PersonaMigration'
 /**
  * 轨道侧栏(新档位 `orbits`)—— 方案 `docs/ToBeImproved/新工作区与轨道体系_方案_2026-09-16.md` §3。
  *
@@ -657,6 +658,7 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
 
   return (
     <div className="t2o">
+      {activeSpaceId === 'tangu' && sideFilter !== 'cloud' && <PersonaMigration />}
       {/* 手机的整屏列表:新建在悬浮主按钮上(见文末),这里只留分类胶囊。 */}
       {phone && <ListChips label={t('orbits.filter.label')} items={FILTERS.map((id) => ({ id, label: t(`orbits.filter.${id}`) }))} value={filter} onChange={pickFilter} />}
       {/* 格数 / 当前格走 --seg-n / --seg-i(同 ⌘P 四格),滑块按左右两条边定位 —— 别在滑块上写 transform / width。 */}

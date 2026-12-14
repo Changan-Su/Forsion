@@ -126,7 +126,7 @@ export function CodeStudioView({ extendView, leaf }: ViewProps) {
   }
   const create = (path: string, name: string, brief: StudioBrief, selection: ChatBoxSelection) => {
     useCodeStudio.getState().openProject(path, name)
-    // Opening the project applies Coding agent defaults first. The visible launchpad
+    // Opening the project applies the selected agent defaults first. The visible launchpad
     // selection wins afterwards and belongs only to this new project draft.
     const app = useApp.getState()
     app.setSessionModel(selection.modelId, null, false)
