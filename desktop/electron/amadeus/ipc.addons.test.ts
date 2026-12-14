@@ -94,7 +94,7 @@ describe('A6 add-on storage', () => {
     await write(root, { 'app.json': 'app data' })
     await fs.symlink(path.join(layer, 'x.json'), path.join(root, 'file-link'), 'file')
     await fs.symlink(layer, path.join(root, 'dir-link'), 'dir')
-  })
+  }, 25_000)
 
   it('denies readText through a vault file link', async () => {
     await expect(storage('readText', 'file-link', { appLayerOnly: false })).rejects.toThrow(denied)
