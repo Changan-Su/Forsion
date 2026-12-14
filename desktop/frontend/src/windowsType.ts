@@ -50,10 +50,10 @@ export function refreshWindowsType(): void {
   if (!installed) return
   const root = document.documentElement
   const enabled = strength > 0 && canAdjustFont(preset, root.dataset.theme ?? '')
-  // UI zoom uses body CSS zoom. The browser's own page zoom is already included in DPR.
-  const scale = (window.devicePixelRatio || 1) * (Number(root.style.getPropertyValue('--uiz')) || 1)
   // Read the live computed style before writing any custom properties.
   const styles = enabled ? getComputedStyle(root) : null
+  // --uiz includes the narrow-touch fallback. Page zoom is already in DPR.
+  const scale = (window.devicePixelRatio || 1) * (Number(styles?.getPropertyValue('--uiz')) || 1)
   const weights = (Object.keys(roles) as Role[]).map(role => {
     const size = parseFloat(styles?.getPropertyValue('--ui-font-' + role) ?? '')
     return { role, weight: adjustedWeight(role, size, scale, strength) }
@@ -98,6 +98,7 @@ export function applyWindowsType(font: string): void {
   })
   window.addEventListener('pageshow', watchResolution)
   window.addEventListener('focus', watchResolution)
+  window.matchMedia?.('(pointer: coarse) and (max-width: 820px)').addEventListener('change', refreshWindowsType)
   new MutationObserver(refreshWindowsType).observe(document.documentElement, {
     attributes: true, attributeFilter: ['data-theme'],
   })

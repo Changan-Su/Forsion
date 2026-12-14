@@ -25,7 +25,7 @@ import { isCalmOn, setCalmOn, type CalmKey } from '../theme/calm'
 import { useTheme } from '../stores/themeStore'
 import { UI_ZOOM_EVENT } from '@lcl/engine'
 import { getUiZoom, setUiZoom } from '../uiZoom'
-import { applyUiFonts, readFont, writeFont, type FontSlot } from '../uiFont'
+import { applyUiFonts, readFont, subscribeAppliedFonts, writeFont, type FontSlot } from '../uiFont'
 import { listFonts, getFont } from '../fontPresets'
 import { canAdjustFont, getStrength, setStrength, subscribeStrength, supportsWindowsType } from '../windowsType'
 import { isSmoothCaretOn, setSmoothCaret as persistSmoothCaret } from '../smoothCaret'
@@ -81,10 +81,14 @@ export function AppearanceSettings(p: AppearanceSettingsProps): React.ReactEleme
   const toggleCalm = (k: CalmKey, on: boolean): void => { setCalmOn(k, on); setCalm((c) => ({ ...c, [k]: on })) }
   const hoverCapable = !!window.matchMedia?.('(hover: hover)').matches
   // 界面字体三档(空 = 跟随主题;uiFont.ts 注入 <style> 即刻生效)
-  const [fonts, setFonts] = useState<Record<FontSlot, string>>(() => ({ ui: readFont('ui'), body: readFont('body'), mono: readFont('mono') }))
+  const fonts = {
+    ui: React.useSyncExternalStore(subscribeAppliedFonts, () => readFont('ui')),
+    body: React.useSyncExternalStore(subscribeAppliedFonts, () => readFont('body')),
+    mono: React.useSyncExternalStore(subscribeAppliedFonts, () => readFont('mono')),
+  }
   const strength = React.useSyncExternalStore(subscribeStrength, getStrength)
   const adjustable = canAdjustFont(fonts.ui, p.themeLang)
-  const setFont = (slot: FontSlot, v: string): void => { setFonts((f) => ({ ...f, [slot]: v })); writeFont(slot, v); applyUiFonts() }
+  const setFont = (slot: FontSlot, v: string): void => { writeFont(slot, v); applyUiFonts() }
   // 界面缩放与快捷键 / 命令面板共用 uiZoom 单一真源;面板开着时按 ⌘/Ctrl +/- 也能当场刷新百分比与预设选中态
   const [uiZoom, setUiZoomState] = useState<number>(getUiZoom)
   useEffect(() => {

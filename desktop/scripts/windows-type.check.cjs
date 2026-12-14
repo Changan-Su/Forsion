@@ -90,6 +90,11 @@ async function run() {
     await select.selectOption('inter')
     assert.ok(await slider.isEnabled())
     assert.equal(await weight(), 520)
+    // The panel stays mounted while another renderer updates preferences.
+    await main.evaluate(() => window.tangu.broadcastUi({ prefs: { forsion_tangu_font_ui: 'system' } }))
+    await settings.waitForFunction(() => !document.documentElement.dataset.winType)
+    assert.equal(await select.inputValue(), 'system')
+    assert.ok(await slider.isDisabled())
     console.log('PASS: variable CJK, DPR round trip, UI zoom, opt-out, strength and explicit font')
   } finally {
     await app?.close().catch(() => {})

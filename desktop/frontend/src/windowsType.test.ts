@@ -45,6 +45,12 @@ describe('Windows small UI type', () => {
       expect(root.dataset.winType).toBe('meta')
       const weight = () => root.style.getPropertyValue('--win-weight-meta')
       expect(weight()).toBe('475')
+      const sheet = document.createElement('style')
+      sheet.textContent = ':root { --uiz: 1.15; }'
+      document.head.appendChild(sheet)
+      refreshWindowsType()
+      expect(weight()).toBe(adjustedWeight('meta', 12, 1.15, 100).toString())
+      sheet.remove()
       root.style.setProperty('--uiz', '1.25')
       refreshWindowsType()
       expect(weight()).toBe('444')

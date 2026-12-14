@@ -45,8 +45,11 @@ const SPECS = [
 ]
 
 // Dedicated variable face for small Windows UI labels. Keep the two text faces
-// above unchanged for documents. The standalone web build supplies --out.
-if (process.platform === 'win32' && argOut < 0) {
+// above unchanged for documents. Cross-host packaging passes its target
+// explicitly. The standalone web build supplies only --out.
+const targetArg = process.argv.indexOf('--desktop-target')
+const target = targetArg > 0 ? process.argv[targetArg + 1] : argOut < 0 ? process.platform : null
+if (target === 'win32') {
   SPECS.push({ pkg: '@fontsource-variable/noto-sans-sc', css: ['wght.css'], family: 'Noto Sans SC Variable' })
 }
 
