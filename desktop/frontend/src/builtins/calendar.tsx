@@ -126,7 +126,7 @@ export function installCalendarViews(): void {
     displayName: () => app().tr('view.todo'), icon: ListTodo,
     workspaceSource: 'plugin:forsion-calendar:lists',
     factory: (props) => <CoreViewSlot type="todo-list" {...props} fallback={<Suspense fallback={<Skeleton variant="list" />}><TodoListView params={props.params} leaf={props.leaf} /></Suspense>} />,
-    dashboard: { sizes: ['wide', 'lg', 'full'], defaultSize: 'lg', surface: 'summary', factory: (_props, ctx) => <TodoDashboardCard size={ctx.size} /> },
+    dashboard: { sizes: ['wide', 'lg', 'full'], defaultSize: 'lg', surface: 'summary', factory: (props, ctx) => <TodoDashboardCard size={ctx.size} params={props.params} /> },
   })
   registerView({
     type: 'calendar', kind: 'collection', embeddable: true,

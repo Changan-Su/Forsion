@@ -30,7 +30,7 @@
 .home-nav .home-nav-classic[aria-current], .home-nav-item:has([aria-current]) { background: var(--sel-fill); }
 .home-nav [aria-current] { font-weight: 550; }
 .home-nav [aria-current] svg { color: var(--accent-ink); }
-.home-nav .home-nav-pin[aria-pressed=true] svg { color: var(--warning); }
+.home-nav .home-nav-pin[aria-pressed=true] svg { color: var(--signal); }
 @media (hover: hover) {
   .home-nav-item:not(:hover,:focus-within) .home-nav-pin[aria-pressed=false] { opacity: 0; }
 }
@@ -41,7 +41,16 @@
 }
 .home-nav form > div { justify-content: flex-end; }
 .home-nav form button { width: auto; min-height: 28px; padding: 5px 12px; }
-.home-nav form button[type=submit] { background: var(--text); color: var(--bg); }
+.home-nav form button[type=submit] { background: var(--action-fill); color: var(--on-action); }
 .home-workspace [role=alert], .home-nav [role=alert] { padding: 8px; color: var(--warning); overflow-wrap: anywhere; }
 .home-detached > summary { cursor: pointer; padding: 6px 12px; font-size: var(--ui-font-body); }
 .home-detached .home-nav { height: 36vh; }
+.home-nav form strong { padding: 4px; }
+.home-nav .home-templates { display: grid; gap: 3px; }
+.home-nav .home-templates button { padding: 7px; width: 100%; }
+.home-templates button[aria-pressed=true] { background: var(--accent-wash); }
+.home-templates button[aria-pressed=true] > svg:last-child { color: var(--signal); }
+.home-templates button span { flex: 1; }
+.home-templates small { display: block; font-size: var(--ui-font-caption); color: var(--text-muted); white-space: normal; }
+.home-nav .home-nav-item:has([aria-current]) { box-shadow: inset 3px 0 var(--signal-mark); }
+.home-nav input:focus-visible, .home-nav select:focus-visible { outline: 2px solid var(--signal-line); }

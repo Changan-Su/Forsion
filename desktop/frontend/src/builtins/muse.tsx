@@ -13,7 +13,7 @@
  */
 import { installHomeCards } from './homeCards'
 import { Suspense } from 'react'
-import { Sparkles } from 'lucide-react'
+import { MuseIcon } from '../components/HomeAgentIcon'
 import {
   registerView, registerSpace, unregisterSpace, addRibbonIcon, removeRibbonIcon,
   setActiveSpace, useSpaceStore, useWorkspace, Skeleton,
@@ -52,7 +52,7 @@ export function agentSpaceFor(slug: 'muse'): SpaceDefinition {
   return {
     id: slug,
     name: () => app().tr('space.muse'),
-    icon: Sparkles,
+    icon: MuseIcon,
     sidebarDefaults: side,
     pinned: { main: [{ type: `${slug}-library`, params: {} }], right: side.right },
     build() {
@@ -71,19 +71,19 @@ export { museAvailable } from '../features/runtime'
 export function installMuseViews(): void {
   installHomeCards('muse')
   registerView({
-    type: 'muse-library', kind: 'page', displayName: () => app().tr('view.museHome'), icon: Sparkles,
+    type: 'muse-library', kind: 'page', displayName: () => app().tr('view.museHome'), icon: MuseIcon,
     factory: (props) => <Suspense fallback={<Skeleton variant="document" />}><MuseDashboard fallback={<MuseHome {...props} />} /></Suspense>, singleton: true,
   })
   registerView({
-    type: 'muse-brief', kind: 'page', displayName: () => app().tr('view.museHome'), icon: Sparkles,
+    type: 'muse-brief', kind: 'page', displayName: () => app().tr('view.museHome'), icon: MuseIcon,
     factory: (props) => <MuseHome {...props} />, embeddable: true,
   })
   registerView({
-    type: 'muse-files', kind: 'page', displayName: () => app().tr('view.museLibrary'), icon: Sparkles,
+    type: 'muse-files', kind: 'page', displayName: () => app().tr('view.museLibrary'), icon: MuseIcon,
     factory: (props) => <Suspense fallback={<Skeleton variant="document" />}><MuseLibraryView {...props} /></Suspense>, singleton: true,
   })
   registerView({
-    type: 'muse-panel', kind: 'aux', displayName: () => app().tr('view.musePanel'), icon: Sparkles,
+    type: 'muse-panel', kind: 'aux', displayName: () => app().tr('view.musePanel'), icon: MuseIcon,
     factory: () => <Suspense fallback={<Skeleton variant="list" />}><div style={{ padding: 12, overflowY: 'auto', height: '100%' }}><MusePanel /></div></Suspense>, singleton: true,
   })
 }

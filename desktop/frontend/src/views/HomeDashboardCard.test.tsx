@@ -29,10 +29,20 @@ vi.mock('./DashboardCompactViews', () => ({}))
 vi.mock('./calendar/dateUtils', () => ({}))
 vi.mock('./homeContinue', () => ({}))
 vi.mock('./openRecent', () => ({}))
-vi.mock('./museBrief/museBriefData', () => ({}))
+vi.mock('../stores/homeCatalog', () => ({ useHomeAgentAvatars: () => ({ muse: 'blob:local-muse' }) }))
+vi.mock('./museBrief/museBriefData', () => ({ useMuseSpaceView: () => ({ view: null }) }))
 vi.mock('./museBrief/MuseBriefView', () => ({}))
 
 describe('native home shortcuts', () => {
+  it('reads the local agent avatar and localized name for the brief', async () => {
+    const container = document.createElement('div')
+    const root = createRoot(container)
+    try {
+      await act(async () => root.render(<HomeCard kind="brief" leaf={{} as Leaf} params={{}}/>))
+      expect(container.querySelector('[data-agent-avatar=muse] image')?.getAttribute('href')).toBe('blob:local-muse')
+      expect(container.querySelector('header')?.textContent).toContain('space.muse')
+    } finally { await act(async () => root.unmount()) }
+  })
   it('uses the active Space and view icons, routes each action and hides an absent Agent', async () => {
     const container = document.createElement('div')
     const root = createRoot(container)

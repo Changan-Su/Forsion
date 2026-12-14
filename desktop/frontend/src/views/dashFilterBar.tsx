@@ -10,7 +10,7 @@
  */
 import { useMemo, useState } from 'react'
 import { Filter, Plus, X } from 'lucide-react'
-import { useDbStore } from '@amadeus/store/dbStore'
+import type { DbFile } from '@amadeus-shared/db/schema'
 import { resolveBaseType } from '@amadeus/blocks/database/propertyTypes'
 import { FILTER_OPS, OP_LABEL, UNARY_OPS } from '@amadeus-shared/db/viewQuery'
 import type { ColumnType } from '@amadeus-shared/db/schema'
@@ -19,7 +19,9 @@ import { useEdgeNudge } from '@lcl/engine'
 import { registerMessages, useI18n } from '../i18n'
 
 registerMessages({
-  'dashfilter.label': { zh: '筛选', en: 'Filter' },
+  'dashfilter.label': { zh: '数据筛选', en: 'Data filters' },
+  'dashfilter.hint': { zh: '只筛选本页有同名字段的数字卡和图表。', en: 'Only applies to metrics and charts on this page with matching fields.' },
+  'dashfilter.inactive': { zh: '当前没有匹配的数据卡', en: 'No matching data cards' },
   'dashfilter.remove': { zh: '去掉这条', en: 'Remove this filter' },
   'dashfilter.addTitle': { zh: '加一条筛选', en: 'Add a filter' },
   'dashfilter.noCards': { zh: '这一页还没有可筛的数据卡', en: 'No filterable data cards on this page yet' },
@@ -36,34 +38,33 @@ interface PropOption {
 }
 
 /** 这一页上真的可筛的维度:已载入的每份 db 的列,按名字去重(同名不同类型 → 先到先得)。 */
-function usePropOptions(): PropOption[] {
-  const entries = useDbStore((s) => s.entries)
+function usePropOptions(sources: DbFile['columns'][]): PropOption[] {
   return useMemo(() => {
     const byName = new Map<string, PropOption>()
-    for (const e of Object.values(entries)) {
-      if (e.status !== 'ok' || !e.data) continue
-      for (const c of e.data.columns) {
+    for (const fields of sources) {
+      for (const c of fields) {
         if (byName.has(c.name)) continue
         byName.set(c.name, { name: c.name, kind: resolveBaseType(c.type), options: c.options ?? [] })
       }
     }
     return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name))
-  }, [entries])
+  }, [sources])
 }
 
-export function DashFilterBar({ filters, editable, onChange }: {
+export function DashFilterBar({ filters, editable, onChange, sources }: {
+  sources: DbFile['columns'][]
   filters: DashFilter[]
   editable: boolean
   onChange: (next: DashFilter[]) => void
 }) {
-  const props = usePropOptions()
+  const props = usePropOptions(sources)
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState<{ prop: string; op: string; value: string } | null>(null)
   const fix = useEdgeNudge(open)
   const { t } = useI18n()
 
   // 锁定态没有筛选、也没得加 → 整条不占位(成品页不该顶着一条空工具条)。
-  if (!filters.length && !editable) return null
+  if (!filters.length && (!editable || !props.length)) return null
 
   const start = (): void => {
     const first = props[0]
@@ -75,7 +76,7 @@ export function DashFilterBar({ filters, editable, onChange }: {
   const ops = cur ? FILTER_OPS[cur.kind] ?? ['eq'] : ['eq']
 
   const commit = (): void => {
-    if (!draft) return
+    if (!draft || !cur) return
     const unary = UNARY_OPS.has(draft.op)
     if (!unary && !draft.value.trim()) return
     onChange([...filters, { prop: draft.prop, op: draft.op, ...(unary ? {} : { value: draft.value.trim() }) }])
@@ -84,9 +85,9 @@ export function DashFilterBar({ filters, editable, onChange }: {
   }
 
   return (
-    <div className="dash-filterbar">
+    <div className="dash-filterbar" title={t('dashfilter.hint')}>
       <Filter size={12} className="dash-filterbar-label" />
-      <span className="dash-filterbar-label">{t('dashfilter.label')}</span>
+      <span className="dash-filterbar-label">{t(props.length ? 'dashfilter.label' : 'dashfilter.inactive')}</span>
       {filters.map((f, i) => (
         <span className="dash-filter-chip" key={`${f.prop}-${f.op}-${i}`}>
           <b>{f.prop}</b>
@@ -99,15 +100,16 @@ export function DashFilterBar({ filters, editable, onChange }: {
           )}
         </span>
       ))}
-      {editable && (
+      {editable && props.length > 0 && (
         <span style={{ position: 'relative', display: 'inline-flex' }}>
-          <button className="dash-filter-add" onClick={start} disabled={!props.length} title={props.length ? t('dashfilter.addTitle') : t('dashfilter.noCards')}>
+          <button className="dash-filter-add" onClick={start} disabled={!props.length} title={t('dashfilter.hint')}>
             <Plus size={11} /> {t('dashfilter.add')}
           </button>
           {open && draft && (
             <>
               <div className="dash-menu-scrim" onClick={() => { setOpen(false); setDraft(null) }} />
               <div ref={fix.ref} className="dash-add-menu dash-filter-editor" style={fix.style}>
+                <small>{t('dashfilter.hint')}</small>
                 <select value={draft.prop} onChange={(e) => {
                   const p = props.find((x) => x.name === e.target.value)
                   setDraft({ prop: e.target.value, op: (p && FILTER_OPS[p.kind]?.[0]) ?? 'eq', value: '' })

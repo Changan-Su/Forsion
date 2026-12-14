@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import { getView, useSpaceStore, useWorkspace, type ViewProps } from '@lcl/engine'
-import { ArrowRight, ArrowUpRight, Circle, FileText, Plus, SquarePen } from 'lucide-react'
+import { ArrowRight, ArrowUpRight, Circle, FileText, SquarePen } from 'lucide-react'
 import { amadeus } from '@amadeus/api'
 import { usePageStore } from '@amadeus/store/pageStore'
 import { readTanguNewChat } from '@amadeus/plugins/tanguSeam'
 import { InlineMarkdownText } from '@amadeus/blocks/database/todoTitle'
+import { MuseIcon } from '../components/HomeAgentIcon'
 import { useAmadeusPrefs } from '../amadeusPrefs'
 import { useRecentViews } from '../recentViews'
 import { watchAccountName } from '../services/accountName'
@@ -35,8 +36,10 @@ registerMessages({
   'homeCard.noTasks': { zh: '今天的待办已经清空', en: 'All clear for today' },
   'homeCard.noEvents': { zh: '这天没有日程', en: 'No events on this day' },
   'homeCard.allDay': { zh: '全天', en: 'All day' },
-  'homeCard.noBrief': { zh: 'Muse 更新简报后，这里会显示摘要和准备好的文件。', en: 'Your next Muse brief and prepared files will appear here.' },
+  'homeCard.noBrief': { zh: '还没有今天的简报。打开卜算子的工作区，查看最近的记录和文件。', en: 'No brief yet today. Open Muse’s workspace to see recent notes and files.' },
   'homeCard.failed': { zh: '暂时无法读取简报', en: 'Could not load the brief' },
+  'homeCard.workspace': { zh: '打开工作区', en: 'Open workspace' },
+  'homeCard.taskDone': { zh: '完成「{name}」', en: 'Complete “{name}”' },
   'homeCard.full': { zh: '查看完整简报', en: 'Read full brief' },
 })
 
@@ -104,13 +107,15 @@ function Week() {
   const day = selected && sameDay(startOfWeek(selected), start) ? selected : now
   const items = useAgendaItems(start.getTime())
   const events = items.filter(item => onDay(item, day))
+  const days = daysRange(start, 7)
   const Calendar = getView('calendar')?.icon
   return <>
     <header><button onClick={() => showView('calendar')}>{t('homeCard.week')}{Calendar && <Calendar size={16}/>}</button></header>
-    <div className="hc-week">{daysRange(start, 7).map(d =>
+    <div className="hc-week">{days.map(d =>
       <button key={d.getTime()} aria-label={formatLongDate(d)} aria-pressed={sameDay(d, day)} aria-current={sameDay(d, now) ? 'date' : undefined}
         onClick={() => select(d)}>
         <small>{formatDateName(d, 'weekdayNarrow')}</small><b>{d.getDate()}</b>
+        <i data-scheduled={items.some(item => onDay(item, d)) || undefined}/>
       </button>)}</div>
     <div className="hc-list">{events.map(item => <button className="hc-row" key={item.key} onClick={() => showView('calendar')}>
       <time>{item.allDay || !sameDay(day, item.start) ? t('homeCard.allDay') : formatTime(item.start)}</time>
@@ -120,16 +125,19 @@ function Week() {
   </>
 }
 
-function Tasks() {
+function Tasks({ params }: Pick<ViewProps, 'params'>) {
   const { t } = useI18n()
-  const rows = todayTasks(usePendingTasks(startOfDay(useMinute()).getTime()))
+  const rows = todayTasks(usePendingTasks(startOfDay(useMinute()).getTime(), params))
+  const Todo = getView('todo-list')?.icon
   return <>
-    <header><button onClick={() => showView('todo-list')}>{t('homeCard.tasks')}<small>{rows.length}</small><Plus size={16} aria-label={t('homeCard.add')}/></button></header>
+    <header><button onClick={() => useWorkspace.getState().openView('todo-list', params, 'main', { newTab: true })}>{t('homeCard.tasks')}<small>{rows.length}</small>{Todo && <Todo size={16}/>}</button></header>
     <div className="hc-list">{rows.map(row =>
-      <button key={row.key} className="hc-row" onClick={row.complete} disabled={row.readonly}>
-        <Circle size={17}/><span>{row.md ? <InlineMarkdownText md={row.name}/> : row.name || t('dashcompact.untitled')}</span>
+      <div key={row.key} className="hc-row hc-task">
+        <button type="button" aria-label={t('homeCard.taskDone', { name: row.name || t('dashcompact.untitled') })}
+          disabled={row.readonly} onClick={row.complete}><Circle size={17}/></button>
+        <span>{row.md ? <InlineMarkdownText md={row.name}/> : row.name || t('dashcompact.untitled')}</span>
         <small className={row.due.tone}>{row.due.label}</small>
-      </button>)}
+      </div>)}
       {!rows.length && <p>{t('homeCard.noTasks')}</p>}
     </div>
   </>
@@ -187,7 +195,7 @@ function Resume() {
         <small>{[row.at && formatDayTime(row.at), row.sub].filter(Boolean).join(' · ')}</small>
         <button className="hc-go" onClick={() => openRecent(row)}>{t(row.kind === 'note' ? 'homeCard.continue' : 'homeCard.open')}<ArrowRight size={15}/></button>
       </section>
-      {excerpt && <blockquote>{excerpt}</blockquote>}
+      {excerpt && <blockquote><p>{excerpt}</p></blockquote>}
     </div>
   </>
 }
@@ -197,21 +205,20 @@ function Brief() {
   const { view, failed } = useMuseSpaceView()
   const hero = view?.hero
   const file = view?.sections?.prepared !== false && view?.prepared[0]
-  const Muse = getView('muse-library')?.icon
   return <>
-    <header><button onClick={() => showView('muse-library')}>{Muse && <Muse size={18}/>}Muse
+    <header><button onClick={() => showView('muse-library')}><MuseIcon size={24}/>{t('space.muse')}
       {hero && hero.at > 0 && <small>{formatDayTime(hero.at)}</small>}<ArrowUpRight size={16}/>
     </button></header>
     <article>{hero ? <HeroText text={hero.text} root={view?.libraryRoot}/> : t(failed ? 'homeCard.failed' : view === undefined ? 'dashcompact.loading' : 'homeCard.noBrief')}</article>
     {file && view?.libraryRoot
       ? <button className="hc-ready" onClick={() => openLibraryFile(view.libraryRoot, file.path)}><FileText size={16}/><span>{file.title || file.path}</span><ArrowUpRight size={15}/></button>
-      : <button className="hc-ready" onClick={() => showView('muse-library')}>{t('homeCard.full')}<ArrowUpRight size={15}/></button>}
+      : <button className="hc-ready" onClick={() => showView('muse-library')}>{t(hero ? 'homeCard.full' : 'homeCard.workspace')}<ArrowUpRight size={15}/></button>}
   </>
 }
 
 export default function HomeCard({ kind, params }: ViewProps & { kind: HomeCardKind }) {
   return <div className="hc" data-card={kind}>
     {kind === 'welcome' || kind === 'clock' ? <Welcome clock={kind === 'clock'} project={typeof params.project === 'string' ? params.project : undefined}/>
-      : kind === 'week' ? <Week/> : kind === 'tasks' ? <Tasks/> : kind === 'brief' ? <Brief/> : kind === 'resume' ? <Resume/> : <Recent/>}
+      : kind === 'week' ? <Week/> : kind === 'tasks' ? <Tasks params={params}/> : kind === 'brief' ? <Brief/> : kind === 'resume' ? <Resume/> : <Recent/>}
   </div>
 }

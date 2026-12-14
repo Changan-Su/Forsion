@@ -1,3 +1,5 @@
+import { embeddedType, viewOptions, withViewMode } from './widgetModes'
+import { parseWidget } from '@amadeus-shared/dashboard'
 import { describe, expect, it } from 'vitest'
 import { decodeHome, homeTemplate, matchesProjectVault, museFile, projectVaultTag } from './homeFile'
 
@@ -15,6 +17,27 @@ describe('native homepage files', () => {
     expect(Object.keys(decodeHome(minimal, 'minimal', false).blocks)).toEqual(['welcome', 'resume', 'recent'])
     expect(minimal).toContain('type: home-welcome')
     expect(minimal).not.toMatch(/home-(tasks|week|brief)/)
+  })
+  it('offers reading and weekly layouts without a specific vault or sample content', () => {
+    const writing = decodeHome(homeTemplate('writing'), 'reading', false)
+    const planner = decodeHome(homeTemplate('planner'), 'weekly', false)
+    expect(Object.keys(writing.blocks)).toEqual(['resume', 'recent'])
+    expect(Object.keys(planner.blocks)).toEqual(['week', 'tasks', 'resume'])
+    expect(() => homeTemplate('planner', undefined, { calendar: false })).toThrow()
+  })
+  it('changes only the presentation of paired native views', () => {
+    const source = '```view\ntype: home-week\nsource: personal\ntitle: Agenda\n```'
+    const full = withViewMode(source, true)
+    expect(embeddedType(parseWidget(full)!.opts)).toBe('calendar')
+    expect(withViewMode(full, false)).toBe(source)
+    expect(embeddedType({ type: 'not-registered', dashMode: 'full' })).toBe('not-registered')
+    expect(embeddedType({ type: 'home-brief', dashMode: 'full' })).toBe('muse-brief')
+  })
+  it('keeps the todo source through tab changes and supports explicit resets', () => {
+    const opts = { type: 'home-tasks', dashMode: 'full', db: 'work.db', src: 'db' }
+    const updated = viewOptions(opts, { view: 'today' })
+    expect(updated).toEqual({ ...opts, view: 'today' })
+    expect(viewOptions(updated, { db: '', src: 'all' })).toEqual({ ...updated, db: '', src: 'all' })
   })
   it('binds an existing database by path without embedding its contents', async () => {
     const opts = { project: 'Writing', dbPath: 'Projects/Sprint 1.db', vaultTag: await projectVaultTag('vault A') }

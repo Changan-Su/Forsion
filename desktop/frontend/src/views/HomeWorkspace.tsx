@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { create } from 'zustand'
+import { MuseIcon } from '../components/HomeAgentIcon'
 import { useBuiltins } from '../builtins'
 import { vaultScopeKey } from '@amadeus/store/vaultKind'
 import { getView, useWorkspace } from '@lcl/engine'
 import { IS_VIEW_WINDOW } from '@lcl/engine/uiMode'
 import { ensureAmadeusReady } from '../amadeusPlugins'
 import { openDashboard } from '../amadeusNav'
-import { ChevronRight, FileInput, House, LayoutDashboard, Plus, RefreshCw, Sparkles, Star, X, type LucideIcon } from 'lucide-react'
+import { CalendarDays, Check, ChevronRight, Clock, FileInput, House, LayoutDashboard, LayoutTemplate, NotebookPen, Plus, Sun, Table2, RefreshCw, Star, X, type LucideIcon } from 'lucide-react'
 import { registerMessages, useI18n } from '../i18n'
 import { useApp } from '../stores/appStore'
 import { museAvailable } from '../features/runtime'
@@ -33,9 +34,16 @@ registerMessages({
   'homeFiles.ClassicHome': { zh: '经典主页', en: 'Classic home' },
   'homeFiles.MyDashboards': { zh: '我的主页', en: 'My dashboards' },
   'homeFiles.NewDashboardName': { zh: '新主页名称', en: 'New dashboard name' },
-  'homeFiles.Template': { zh: '模板', en: 'Template' },
+  'homeFiles.Template': { zh: '内置模板', en: 'Built-in templates' },
+  'homeFiles.Writing': { zh: '阅读与写作', en: 'Reading and writing' },
+  'homeFiles.Planner': { zh: '一周计划', en: 'Weekly planner' },
+  'homeFiles.hint.today': { zh: '概览、快捷操作和最近工作', en: 'Overview, shortcuts and recent work' },
+  'homeFiles.hint.clock': { zh: '大时钟和常用入口', en: 'Large clock and shortcuts' },
+  'homeFiles.hint.writing': { zh: '继续写作和最近文档', en: 'Resume writing and recent files' },
+  'homeFiles.hint.planner': { zh: '并排查看日程和待办', en: 'Calendar and tasks side by side' },
+  'homeFiles.hint.project': { zh: '连接已有多维表', en: 'Connect an existing database' },
   'homeFiles.Today': { zh: '今日安排', en: 'Daily planner' },
-  'homeFiles.Clock': { zh: '时钟主页', en: 'Clock and shortcuts' },
+  'homeFiles.Clock': { zh: '专注时钟', en: 'Focus clock' },
   'homeFiles.Project': { zh: '项目工作台', en: 'Project workspace' },
   'homeFiles.OtherVault': { zh: '请切换到创建此项目主页时使用的智库。', en: 'Switch to the vault where you created this project home.' },
   'homeFiles.Database': { zh: '选择项目多维表', en: 'Choose a project database' },
@@ -212,6 +220,16 @@ function Panel({ account, scope, pref, identity }: ReturnType<typeof useHomeScop
   const [template, choose] = useState<Exclude<HomeTemplate, 'muse'>>('today')
   const [dbPath, bind] = useState('')
   const databases = creating ? files.filter(path => /\.db$/i.test(path)) : []
+  const templates: { id: typeof template; name: string; Icon: LucideIcon }[] = [
+    { id: 'today', name: t('homeFiles.Today'), Icon: Sun },
+    { id: 'clock', name: t('homeFiles.Clock'), Icon: Clock },
+    { id: 'writing', name: t('homeFiles.Writing'), Icon: NotebookPen },
+  ]
+  if (getView('home-tasks')) templates.push({ id: 'planner', name: t('homeFiles.Planner'), Icon: CalendarDays })
+  if (databases.length && getView('amadeus-db')) templates.push({ id: 'project', name: t('homeFiles.Project'), Icon: Table2 })
+  const suggested = templates.find(item => item.id === template)?.name ?? ''
+  let suggestedName = suggested
+  for (let n = 2; suggested && names?.includes(suggestedName + '.dashboard.md'); n++) suggestedName = suggested + ' ' + n
   const picker = useRef<HTMLInputElement>(null)
   const dashboards = files.filter(path => /\.dashboard\.md$/i.test(path))
   const go = (value: Destination | null) => {
@@ -238,7 +256,7 @@ function Panel({ account, scope, pref, identity }: ReturnType<typeof useHomeScop
     return () => { live = false }
   }, [revision, muse, connection, write])
   const create = async (owner: HomeOwner, imported?: File) => {
-    const base = (creating && title.trim()) || imported?.name.replace(/(?:\.dashboard)?\.md$/i, '') || ''
+    const base = (creating && title.trim()) || imported?.name.replace(/(?:\.dashboard)?\.md$/i, '') || suggestedName
     const name = owner === 'muse' ? museFile : base + '.dashboard.md'
     if (busy || connection !== 'ok' || (owner === 'human' ? !names : agent !== false)) return
     mark('busy'); report(false)
@@ -246,11 +264,12 @@ function Panel({ account, scope, pref, identity }: ReturnType<typeof useHomeScop
     const selection = useSelection.getState()
     try {
       const target = homeTarget()
+      if (owner === 'human' && !imported && !suggested) throw Error('Missing template')
       if (owner === 'human' && !imported && template === 'project' && !databases.includes(dbPath)) throw Error('Project database unavailable')
       if (imported && imported.size > 1024 * 1024) throw Error('Too large')
       const text = imported ? new TextDecoder('utf-8', { fatal: true }).decode(await imported.arrayBuffer()) : homeTemplate(owner === 'muse' ? 'muse' : template, undefined, {
         vaultTag: template === 'project' && owner === 'human' ? await projectVaultTag(identity) : undefined,
-        calendar: !!getView('home-tasks'), muse: muse && !!getView('home-brief'), project: title.trim(), dbPath,
+        calendar: !!getView('home-tasks'), muse: muse && !!getView('home-brief'), project: base, dbPath,
       })
       decodeHome(text, name, owner === 'muse')
       if (!inScope()) throw Error('Workspace changed')
@@ -280,23 +299,27 @@ function Panel({ account, scope, pref, identity }: ReturnType<typeof useHomeScop
     </header>
     <div className="home-nav-scroll">
       {creating && <form onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); edit(false) } }} onSubmit={e => { e.preventDefault(); void create('human') }}>
-          <input aria-label={t('homeFiles.NewDashboardName')} required maxLength={64} placeholder={t('homeFiles.NewDashboardName')} value={title} onChange={e => setTitle(e.target.value)}/>
-          <select aria-label={t('homeFiles.Template')} value={template} onChange={e => choose(e.target.value as typeof template)}>
-            <option value="today">{t('homeFiles.Today')}</option>
-            <option value="clock">{t('homeFiles.Clock')}</option>
-            {databases.length > 0 && getView('amadeus-db') && <option value="project">{t('homeFiles.Project')}</option>}
-          </select>
+        <strong>{t('homeFiles.Template')}</strong>
+        <section className="home-templates">
+          {templates.map(({ id, name, Icon }) => <button key={id} type="button" data-template={id}
+            aria-pressed={template === id} onClick={() => choose(id)}>
+            <Icon size={17}/><span>{name}<small>{t(`homeFiles.hint.${id}`)}</small></span>
+            {template === id && <Check size={14}/>}
+          </button>)}
+        </section>
+        <input aria-label={t('homeFiles.NewDashboardName')} maxLength={64} placeholder={suggestedName} value={title} onChange={e => setTitle(e.target.value)}/>
           {template === 'project' && <select required aria-label={t('homeFiles.Database')} value={dbPath} onChange={e => bind(e.target.value)}>
             <option value="">{t('homeFiles.Database')}</option>
             {databases.map(path => <option key={path} value={path}>{path}</option>)}
           </select>}
         <div>
           <button type="button" onClick={() => edit(false)}>{t('homeFiles.Close')}</button>
-          <button type="submit" disabled={!names || busy || !title.trim()}>{t('homeFiles.Create')}</button>
+          <button type="submit" disabled={!names || busy || !suggested || (template === 'project' && !databases.includes(dbPath))}>{t('homeFiles.Create')}</button>
         </div>
       </form>}
       {connection === 'err' && <p role="alert">{t('homeFiles.Unavailable')}</p>}
       {(error || write?.status === 'failed') && <p role="alert">{t('homeFiles.CheckTheEngineFile')}</p>}
+      {!creating && <button onClick={() => edit(true)}><LayoutTemplate size={16}/>{t('homeFiles.Template')}</button>}
       <button className="home-nav-classic" aria-current={!current ? 'page' : undefined} onClick={() => go(null)}><House size={16}/>{t('homeFiles.ClassicHome')}</button>
       {saved && (saved.owner === 'human' ? names && !names.includes(saved.name) : !muse || agent === false) &&
         <button onClick={() => { setDefault(saved); go(null) }}><Star size={15}/>{t('homeFiles.Reset')}</button>}
@@ -307,9 +330,9 @@ function Panel({ account, scope, pref, identity }: ReturnType<typeof useHomeScop
       </details>
       {muse && <details open>
         <summary><ChevronRight size={14}/>{t('homeFiles.Agents')}</summary>
-        {agent ? row({ owner: 'muse', name: museFile }, 'Muse · ' + t('homeFiles.DailyBriefing'), Sparkles) :
+        {agent ? row({ owner: 'muse', name: museFile }, t('space.muse') + ' · ' + t('homeFiles.DailyBriefing'), MuseIcon) :
           <button disabled={agent === null || busy} onClick={() => void create('muse')}>
-            <Sparkles size={16}/>Muse · {t('homeFiles.EnableBriefingDashboard')}
+            <MuseIcon size={18}/>{t('space.muse')} · {t('homeFiles.EnableBriefingDashboard')}
           </button>}
       </details>}
       {!!dashboards.length && <details open>

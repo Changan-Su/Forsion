@@ -8,6 +8,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 const state = vi.hoisted(() => ({ open: vi.fn(), root: 'first', account: 'person', connState: 'idle', detached: false, save: vi.fn(), muse: false, file: false }))
 vi.mock('@lcl/engine', () => ({ getView: () => undefined, useWorkspace: { getState: () => ({ openView: state.open }) } }))
 vi.mock('@lcl/engine/uiMode', () => ({ get IS_VIEW_WINDOW() { return state.detached } }))
+vi.mock('../stores/homeCatalog', () => ({ useHomeAgentAvatars: () => ({}) }))
 vi.mock('../builtins', () => ({ useBuiltins: () => state.muse }))
 vi.mock('../amadeusPlugins', () => ({}))
 vi.mock('../amadeusNav', () => ({}))
@@ -107,7 +108,7 @@ it.each([true, false])('preserves the write outcome across folding and reopening
     await act(async () => finish())
     if (ok) {
       expect(content.textContent).toContain('/Brief.dashboard.md')
-      expect(side.querySelector('[aria-current]')?.textContent).toContain('Muse')
+      expect(side.querySelector('[aria-current]')?.textContent).toContain('space.muse')
     } else {
       expect(side.querySelector('[role=alert]')).toBeTruthy()
       expect(content.textContent).toBe('classic')

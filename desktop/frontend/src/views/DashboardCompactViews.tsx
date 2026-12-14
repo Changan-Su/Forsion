@@ -1,3 +1,5 @@
+import { readTodoParams } from './calendar/todoParams'
+import { bucketOf, inView } from './calendar/todoGroups'
 /** Built-in views 的 Dashboard 卡片面。
  *
  * 完整 Todo / Calendar / Inbox / Activity 都是为整页操作设计的；直接缩进卡片会同时保留工具栏、
@@ -48,36 +50,38 @@ registerMessages({
 const limitFor = (size: DashboardCardSize, compact = 4): number =>
   size === 'full' ? compact + 4 : size === 'lg' ? compact + 2 : compact
 
-export function usePendingTasks(midnight: number) {
+export function usePendingTasks(midnight: number, params?: Record<string, unknown>) {
+  const { db, src, view } = readTodoParams(params)
   const { locale } = useI18n()
   const members = useCalendarMembers()
   const marks = useMdMarks()
   const today = useMemo(() => new Date(midnight), [midnight])
-  // 摘要卡不认时间窗偏好(todoPrefs 已随待办视图重构下线):列出全部未完成,按到期排序。
+  // Use the same scope as the embedded list, before building completion handlers.
   return useMemo(() => {
     const out: Array<{ key: string; name: string; md?: true; readonly?: boolean; complete: () => void; due: ReturnType<typeof todoDueMeta> }> = []
     for (const member of members) {
-      if (!member.checkboxCol) continue
+      if (!member.checkboxCol || src === 'md' || (db && member.db.path !== db)) continue
       const checkCol = member.checkboxCol
       for (const row of todoRowsOf(member)) {
         if (row.cells[checkCol] === true) continue
         const raw = typeof row.cells[member.dateCol] === 'string' ? String(row.cells[member.dateCol]) : ''
+        if (!inView(view, bucketOf(raw, today))) continue
         out.push({ key: `db:${member.db.path}:${row.rowId}`, name: row.name, readonly: member.db.readonly, ...(todoTitleCol(member.db.columns, checkCol) ? { md: true as const } : {}), complete: () => setAggCell(member.db, row.rowId, checkCol, true), due: todoDueMeta(raw, today) })
       }
     }
-    for (const mark of marks) if (mark.isTask && !mark.checked) {
+    for (const mark of marks) if (mark.isTask && !mark.checked && !db && src !== 'db' && inView(view, bucketOf(mark.due ?? '', today))) {
       out.push({ key: `md:${mark.path}:${mark.line}`, name: mark.text, due: todoDueMeta(mark.due, today), complete: () => {
         if (!patchMark(mark, { checked: true })) void openNoteAtHeading(mark.path, mark.heading)
       } })
     }
     const plain = (r: { name: string; md?: true }): string => (r.md ? inlineMarkdownToPlain(r.name) : r.name)
     return out.sort((a, b) => a.due.sortTime - b.due.sortTime || plain(a).localeCompare(plain(b), 'zh'))
-  }, [members, marks, today, locale])
+  }, [members, marks, today, locale, db, src, view])
 }
 
-export function TodoDashboardCard({ size }: { size: DashboardCardSize }) {
+export function TodoDashboardCard({ size, params }: { size: DashboardCardSize; params?: Record<string, unknown> }) {
   const { t } = useI18n()
-  const rows = usePendingTasks(startOfDay(new Date()).getTime())
+  const rows = usePendingTasks(startOfDay(new Date()).getTime(), params)
   const undone = rows.length
   const shown = rows.slice(0, limitFor(size, 4))
   return (
