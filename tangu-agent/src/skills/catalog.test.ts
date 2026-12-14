@@ -14,6 +14,9 @@ describe('user and Agent skill catalog', () => {
     home = path.join(base, 'home');
     source = path.join(base, 'import-me');
     process.env.TANGU_HOME = home;
+    // Existing users can still own a Coding profile, but new homes no longer seed it.
+    const { saveAgent } = await import('../agents/agentRegistry.js');
+    await saveAgent({slug:'coding',name:'Coding',systemPrompt:'Legacy coding assistant'});
     const bundle = path.join(base, 'bundle');
     await fs.mkdir(path.join(bundle, 'skills', 'catalog-sample'), { recursive: true });
     await fs.writeFile(path.join(bundle, 'manifest.json'), '{}');
