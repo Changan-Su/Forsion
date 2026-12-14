@@ -3,4 +3,5 @@
 .addon-rebase-diff { display: flex; flex-direction: column; gap: 10px; margin-top: 4px; }
 .addon-rebase-diff-file { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .addon-rebase-diff-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.addon-rebase-diff-head > code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.addon-rebase-diff-head > code { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.addon-rebase-diff-head > .t2-taskcard-tag { flex: none; }

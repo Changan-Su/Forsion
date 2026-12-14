@@ -105,7 +105,7 @@ import type { AddonHookRecord, AddonHookStatus, AddonPresence } from './types'
 import { addonExtendsEntryFor, addonIdOfPairKey, addonPairKey, installedAddonBases, isAdapterAddon, resolveAddonBases } from './adapter'
 import type { AddonSampleRun } from '../../../../../shared/addonSamples'
 import {
-  ADDON_ABSORBED_OK_PREFIX, ADDON_ABSORBED_PREFIX, addonAbsorbedOn, addonAbsorbedSettledBefore, markAddonAbsorbedTold, addonAbsorbedView, addonAbsorbsInFlight, addonMergedInto, forgetAddonAbsorbs, invalidateAddonAbsorbs, noteAddonLoad, probeAddonAbsorbs,
+  ADDON_ABSORBED_OK_PREFIX, ADDON_ABSORBED_PREFIX, addonAbsorbedOn, addonAbsorbedSettledBefore, markAddonAbsorbedTold, addonAbsorbedView, addonAbsorbsInFlight, addonMergedInto, forgetAddonAbsorbs, invalidateAddonAbsorbs, noteAddonLoad, probeAddonAbsorbs, restoredMatch,
   resetAddonAbsorbsForTest, waiveAddonAbsorbed, type AddonAbsorbedView,
 } from './absorbs'
 import './messages'
@@ -191,7 +191,7 @@ export interface AddonStoreHost {
   /** 发一封收件箱信;发成功了才 resolve true。`senderPluginId` = null:不是哪一个插件发的(跨原插件的汇总信)。 */
   inbox(senderPluginId: string | null, title: string, body: string, idempotencyKey: string): Promise<boolean>
   /** 重跑一个加载失败的插件的 setup(第 2 期第 2 步:用户对 setup 里读数据被停的拓展点了「仍然启用」)。 */
-  retry(id: string): void
+  retry(id: string, ifSetup?: AmadeusPlugin['setup']): void
 }
 
 const isStr = (x: unknown): x is string => typeof x === 'string'
@@ -482,7 +482,13 @@ export function addonHoldReason(p: AmadeusPlugin, plugins: readonly AmadeusPlugi
 /** addonHoldReason 去掉「换上前那一代」之后的那一段:按此刻的记录判。 */
 function liveHoldReason(p: AmadeusPlugin, plugins: readonly AmadeusPlugin[]): AddonHoldReason | null {
   if (originalOnlyBy(p, plugins)) return 'original-only'
-  if (addonMergedInto(p, plugins)) return 'merged'
+  const merged = addonMergedInto(p, plugins)
+  if (merged) {
+    if (host && !host.isMain() && host.snapshot().activeIds.includes(p.id) && restoredMatch(p, merged)) {
+      staleGens.set(p.id, { setup: p.setup, reason: 'merged' })
+    }
+    return 'merged'
+  }
   if (addonHold(p)) return 'faulted'
   if (!p.samples) return null // 快路(同 addonSampleHold):没带样例的不读样例那几把 key
   const sb = sampleBaseOf(p, plugins)
@@ -529,7 +535,7 @@ export function reenableAddon(addonId: string): void {
   }
   forgetFaults(addonId)
   // Keep the old setup pinned during the forced read, including on failure. Only a replacement setup can run.
-  if (canRetryStaleGen(addonId)) { host?.retry(addonId); return }
+  if (retryStaleGen(addonId)) return
   host?.reconcile()
 }
 
@@ -792,9 +798,20 @@ function swapInProgress(id: string): boolean {
     return mark?.restored !== true && mark?.aborted !== true
   } catch { return true }
 }
-function canRetryStaleGen(id: string): boolean {
+function retryStaleGen(id: string): boolean {
   const stale = staleGens.get(id)
-  return !!stale && host?.snapshot().plugins.find((p) => p.id === id)?.setup === stale.setup && !swapInProgress(id)
+  if (!stale || !host || host.snapshot().plugins.find((p) => p.id === id)?.setup !== stale.setup || swapInProgress(id)) return false
+  host.retry(id, stale.setup)
+  return true
+}
+
+/** A restored pause can reach a window before the restored code. Remember exactly
+ *  which setup saw the pause, including when the incoming runtime is the same version. */
+function pinPausedCopy(id: string, hold: AddonHold | undefined): void {
+  if (!hold || swapInProgress(id)) return
+  const p = host?.snapshot().plugins.find((p) => p.id === id)
+  if (!p?.extends?.length || p.dev || !p.setup || p.version !== hold.version) return
+  staleGens.set(id, { setup: p.setup, reason: 'faulted' })
 }
 /** 这个窗口里已经换成别的 setup(重载过了)/ 卸掉了的不再记着。 */
 function pruneStale(): void {
@@ -898,7 +915,12 @@ export function restoreAddonRebaseRecords(a: AmadeusPlugin, snap: Record<string,
     }
     forgetAddonAbsorbs(a.id) // 在问的那一次不作数、下一轮重新问;换回来的这一代装上时不当成「同版本换了代码」
   } else invalidateAddonAbsorbs(a.id, pairs)
-  if (!opts?.reinstall && ok) staleGens.delete(a.id)
+  if (!opts?.reinstall) {
+    if (ok) staleGens.delete(a.id)
+    // A later write can fail after the pause was already restored.
+    const raw = snap[ADDON_HOLD_PREFIX + a.id]
+    if (raw) pinPausedCopy(a.id, parseHold(raw) ?? undefined)
+  }
   for (const k of pairs) probedAt.delete(k)
   cache = null
   bumpViews()
@@ -925,7 +947,10 @@ export function waiveAddonMerged(a: AmadeusPlugin): boolean {
   const base = v.kind === 'merged' || v.kind === 'unsure' ? v.base : undefined
   if (!base) return false
   const ok = waiveAddonAbsorbed(a, base)
-  if (ok) { bumpViews(); host?.reconcile(); scheduleCheckup() }
+  if (ok) {
+    if (staleGens.get(a.id)?.reason === 'merged') retryStaleGen(a.id)
+    bumpViews(); host?.reconcile(); scheduleCheckup()
+  }
   return ok
 }
 
@@ -1874,6 +1899,18 @@ function onStorage(e: StorageEvent): void {
   // 已并入原版的结论(只主窗写)/ 用户点「仍然启用」(第 3 期 C5):设置页重画、对齐(停或放开)、主窗再体检一次。另存的原文什么都不触发
   if (e.key?.startsWith(ADDON_ABSORBED_PREFIX) || e.key?.startsWith(ADDON_ABSORBED_OK_PREFIX)) {
     if (e.key.includes('.unreadable.')) return
+    // The main window can confirm a restored package before its reload IPC
+    // arrives. A waiver must not reactivate the replaced setup in this window.
+    const prefix = e.key.startsWith(ADDON_ABSORBED_PREFIX) ? ADDON_ABSORBED_PREFIX : ADDON_ABSORBED_OK_PREFIX
+    const id = addonIdOfPairKey(e.key.slice(prefix.length))
+    const snap = host?.snapshot()
+    const cur = snap?.plugins.find((p) => p.id === id)
+    if (cur && snap && !swapInProgress(id)) {
+      const base = addonMergedInto(cur, snap.plugins)
+      if (base) {
+        if (restoredMatch(cur, base)) staleGens.set(id, { setup: cur.setup, reason: 'merged' })
+      } else if (staleGens.get(id)?.reason === 'merged') retryStaleGen(id)
+    }
     bumpViews()
     host?.reconcile()
     scheduleCheckup()
@@ -1884,7 +1921,18 @@ function onStorage(e: StorageEvent): void {
   const prev = addonControlState()
   changed()
   const next = addonControlState()
-  for (const id of Object.keys(prev.holds)) if (!next.holds[id]) forgetFaults(id) // 别的窗口点了「重新启用」
+  // Any storage event can be the first to observe a restored pause, or its
+  // removal. A third window can already have cleared it by the time its own
+  // event arrives. Compare the snapshots, not just the event key.
+  const changedHold = e.key?.startsWith(ADDON_HOLD_PREFIX) ? e.key.slice(ADDON_HOLD_PREFIX.length) : undefined
+  for (const [id, hold] of Object.entries(next.holds)) {
+    if (!prev.holds[id] || id === changedHold) pinPausedCopy(id, hold)
+  }
+  for (const id of Object.keys(prev.holds)) {
+    if (next.holds[id]) continue
+    forgetFaults(id)
+    if (staleGens.get(id)?.reason === 'faulted') retryStaleGen(id)
+  }
   host?.reconcile()
   if (e.key === null) { // 整个存储被清了:见过的活动名、拓展面快照、上次体检也在里面
     seenCache = readSeenEvents()

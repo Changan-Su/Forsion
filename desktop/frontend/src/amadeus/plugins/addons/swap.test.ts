@@ -48,7 +48,7 @@ const { resetAddonFaultsForTest } = await import('./attribution')
 const { resetAddonDataForTest } = await import('./data')
 const { ADDON_ABSORBED_PREFIX } = await import('./absorbs')
 const { useAddonRebase } = await import('./rebaseState')
-const { swapAddonRebase, resetAddonRebaseForTest } = await import('./rebase')
+const { swapAddonRebase, restoreAddonRebase, resetAddonRebaseForTest } = await import('./rebase')
 const control = await import('./control')
 
 type G = { __ups: Record<string, number> }
@@ -239,6 +239,61 @@ describe('换上适配副本:旧包一次都不起(F2 返修第二轮)', () => {
     expect(status('anki').state).toBe('merged')
   }, 15_000)
 
+  it.each(['same', 'different', 'unknown', 'upgraded'])('checks the manually restored bytes before starting a previously merged add-on (%s)', async (verdict) => {
+    await startHeld('merged')
+    expect(await swapAddonRebase('j1')).toEqual({ ok: true })
+    await until(() => active('anki'))
+    expect(g.__ups['anki-new']).toBe(1)
+    await settle(10)
+    if (verdict === 'upgraded') {
+      env.sources[0] = { ...BASE(), version: '2.1.0' }
+      await st().reloadOne('flashcards')
+      await settle(10)
+    }
+    if (verdict === 'different') verdictOf = () => ({ kind: 'different', declared: SAME, local: OTHER })
+    if (verdict === 'unknown') verdictOf = () => ({ kind: 'unknown' })
+    expect(await restoreAddonRebase('j1')).toBe(true)
+    await settle(20)
+    if (verdict === 'same' || verdict === 'upgraded') {
+      expect(status('anki').state).toBe('merged')
+      expect(g.__ups.anki).toBeUndefined()
+      expect(control.waiveAddonMerged(plugin('anki'))).toBe(true)
+    }
+    await until(() => active('anki'))
+    expect(g.__ups.anki).toBe(1)
+    expect(g.__ups['anki-new']).toBe(1)
+  }, 15_000)
+
+  it('sends a temporary hold on restore if the digest record cannot be saved', async () => {
+    await startHeld('merged')
+    expect(await swapAddonRebase('j1')).toEqual({ ok: true })
+    await until(() => active('anki'))
+    const key = ADDON_ABSORBED_PREFIX + 'anki'
+    const write = localStorage.setItem.bind(localStorage)
+    const io = vi.spyOn(localStorage, 'setItem').mockImplementation((k, v) => {
+      if (k === key && JSON.parse(v).verdict === 'same') throw new Error('disk full')
+      write(k, v)
+    })
+    try {
+      expect(await restoreAddonRebase('j1')).toBe(true)
+      await settle(10)
+      expect(g.__ups.anki).toBeUndefined()
+      const { announceExtensionsChanged } = await import('../../../amadeusPlugins')
+      const payload = vi.mocked(announceExtensionsChanged).mock.calls.at(-1)
+      expect(payload).toMatchObject(['amadeus-plugin', ['anki'], [{ verdict: 'same', restored: true }]])
+      const { receiveRestoreHolds, resetAddonAbsorbsForTest } = await import('./absorbs')
+      resetAddonAbsorbsForTest()
+      const stored = localStorage.getItem(key)
+      expect(status('anki').state).not.toBe('merged')
+      receiveRestoreHolds(plugin('anki'), payload?.[2])
+      expect(status('anki').state).toBe('merged')
+      expect(localStorage.getItem(key)).toBe(stored)
+      fromOtherWindow(key, JSON.stringify({ v: 1, base: 'flashcards', baseVersion: '2.0.0', addonVersion: '0.1.0', verdict: 'different', declared: SAME, local: OTHER, at: Date.now() + 5000 }))
+      receiveRestoreHolds(plugin('anki'), payload?.[2])
+      expect(status('anki').state).not.toBe('merged')
+    } finally { io.mockRestore() }
+  }, 15_000)
+
   it('⑥ 换完以后不留着旧代的记账', async () => {
     await startHeld('faulted')
     expect(await swapAddonRebase('j1')).toEqual({ ok: true })
@@ -328,6 +383,143 @@ describe('换上适配副本:别的窗口(G-ui ⑪)', () => {
     await settle(10)
     expect(active('anki')).toBe(false)
     expect(g.__ups.anki).toBeUndefined()
+  })
+
+  it.each(['before IPC', 'during reload', 'from sibling'])('manual restore: re-enable %s never starts the removed copy', async (order) => {
+    env.sources = [BASE(), ADAPTED()]
+    await st().loadExternal()
+    await settle()
+    expect(g.__ups['anki-new']).toBe(1)
+
+    // The other window has restored the original directory and its fault record.
+    env.sources = [BASE(), OLD()]
+    const key = control.ADDON_HOLD_PREFIX + 'anki'
+    fromOtherWindow(key, JSON.stringify({ reason: 'faulted', version: '0.1.0', at: Date.now(), errors: ['paused'] }))
+    await settle()
+    expect(active('anki')).toBe(false)
+    const pause = env.listGate = gate()
+    const reload = order === 'during reload' ? st().reloadOne('anki') : undefined
+    if (reload) await until(() => pause.hit)
+    if (order === 'from sibling') fromOtherWindow(key, null)
+    else control.reenableAddon('anki')
+    await settle()
+    const beforeRead = g.__ups['anki-new']
+    pause.release()
+    await reload
+    await st().reloadOne('anki') // queued or late IPC must not run the original twice
+    await settle()
+    expect(beforeRead).toBe(1)
+    expect(g.__ups['anki-new']).toBe(1)
+    expect(g.__ups.anki).toBe(1)
+    expect(active('anki')).toBe(true)
+  })
+
+  const restoredHold = JSON.stringify({ reason: 'faulted', version: '0.1.0', at: 1, errors: ['paused'] })
+  const holdKey = control.ADDON_HOLD_PREFIX + 'anki'
+  async function loadedCopy() {
+    env.sources = [BASE(), ADAPTED()]
+    await st().loadExternal()
+    await settle()
+    expect(g.__ups['anki-new']).toBe(1)
+    env.sources = [BASE(), OLD()]
+  }
+
+  it.each(['local', 'sibling', 'reordered'])('manual restore: a %s waiver before the reload never restarts the adapted copy', async (where) => {
+    await loadedCopy()
+    const rec = { v: 1, base: 'flashcards', baseVersion: '2.0.0', addonVersion: '0.1.0', verdict: 'same', restored: true, declared: SAME, local: SAME, at: Date.now() }
+    if (where === 'reordered') {
+      localStorage.setItem(ADDON_ABSORBED_PREFIX + 'anki', JSON.stringify(rec))
+      fromOtherWindow(control.ADDON_CONTROL_KEY, '{}')
+      await settle()
+    }
+    fromOtherWindow(ADDON_ABSORBED_PREFIX + 'anki', JSON.stringify(rec))
+    await settle()
+    expect(active('anki')).toBe(false)
+    if (where === 'local') expect(control.waiveAddonMerged(plugin('anki'))).toBe(true)
+    else fromOtherWindow('forsion.pluginAddons.absorbedOk.v1.anki', JSON.stringify({
+      v: 1, base: 'flashcards', waived: { [`2.0.0#${SAME}`]: { at: Date.now() } },
+    }))
+    await settle()
+    await st().reloadOne('anki')
+    await until(() => active('anki'))
+    expect(g.__ups['anki-new']).toBe(1)
+    expect(g.__ups.anki).toBe(1)
+  })
+
+  it('a normal absorption waiver uses the loaded code even when inventory cannot be read', async () => {
+    await loadedCopy()
+    env.sources = [BASE(), ADAPTED()]
+    fromOtherWindow(ADDON_ABSORBED_PREFIX + 'anki', JSON.stringify({
+      v: 1, base: 'flashcards', baseVersion: '2.0.0', addonVersion: '0.1.0', verdict: 'same', declared: SAME, local: SAME, at: Date.now(),
+    }))
+    await settle()
+    expect(active('anki')).toBe(false)
+    env.listFailOnce = true
+    expect(control.waiveAddonMerged(plugin('anki'))).toBe(true)
+    await settle()
+    expect(active('anki')).toBe(true)
+    expect(g.__ups['anki-new']).toBe(2)
+    expect(env.listFailOnce).toBe(true)
+  })
+
+  it('pins a restored pause first observed through a different storage event', async () => {
+    await loadedCopy()
+    localStorage.setItem(holdKey, restoredHold)
+    fromOtherWindow(control.ADDON_CONTROL_KEY, '{}')
+    await settle()
+    expect(active('anki')).toBe(false)
+    localStorage.removeItem(holdKey)
+    window.dispatchEvent(new StorageEvent('storage', { key: holdKey, newValue: restoredHold }))
+    await until(() => active('anki'))
+    expect(g.__ups['anki-new']).toBe(1)
+    expect(g.__ups.anki).toBe(1)
+  })
+
+  it('does not force a second setup when a full reload overtakes the pending inventory read', async () => {
+    await loadedCopy()
+    fromOtherWindow(holdKey, restoredHold)
+    const pause = env.listGate = gate()
+    control.reenableAddon('anki')
+    await until(() => pause.hit)
+    expect(pause.hit).toBe(true)
+    env.listGate = null
+    try {
+      await st().reloadExternal()
+      expect(g.__ups.anki).toBe(1)
+    } finally { pause.release() }
+    await st().reloadOne('anki')
+    expect(g.__ups.anki).toBe(1)
+  })
+
+  it('an ordinary pause recovers on a later same-code reload after inventory failed', async () => {
+    await loadedCopy()
+    env.sources = [BASE(), ADAPTED()]
+    fromOtherWindow(holdKey, restoredHold)
+    env.listFailOnce = true
+    fromOtherWindow(holdKey, null)
+    await settle()
+    expect(active('anki')).toBe(false)
+    await st().reloadOne('anki')
+    expect(active('anki')).toBe(true)
+    expect(g.__ups['anki-new']).toBe(2)
+  })
+
+  it('a failed sibling record does not discard the protection for a restored pause', async () => {
+    await loadedCopy()
+    const sample = 'forsion.pluginAddons.samples.v1.anki'
+    const write = localStorage.setItem.bind(localStorage)
+    const io = vi.spyOn(localStorage, 'setItem').mockImplementation((k, v) => {
+      if (k === sample) throw new Error('disk full')
+      write(k, v)
+    })
+    try {
+      expect(control.restoreAddonRebaseRecords(plugin('anki'), { [holdKey]: restoredHold, [sample]: '{}' })).toBe(false)
+    } finally { io.mockRestore() }
+    expect(localStorage.getItem(holdKey)).toBe(restoredHold)
+    fromOtherWindow(holdKey, null)
+    await st().reloadOne('anki')
+    expect(g.__ups['anki-new']).toBe(1)
+    expect(g.__ups.anki).toBe(1)
   })
 
   it.each(['slow', 'failed'])('G2 A5 keep the old setup pinned across a %s retry', async (mode) => {

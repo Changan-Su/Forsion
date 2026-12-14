@@ -8,7 +8,7 @@ vi.mock('./pluginUninstall', () => ({ uninstallForsionPlugin: vi.fn(async () => 
 vi.mock('../amadeus/plugins/pluginStore', async (orig) => ({ ...(await orig<typeof import('../amadeus/plugins/pluginStore')>()), externalPluginsLoaded: () => true }))
 
 import { AddonCountChip, AddonRow, MarketAddons, MarketSubscriptions, type AddonStore } from './MarketAddons'
-import { LocaleProvider } from '../i18n'
+import { LocaleProvider, setLocaleGlobal } from '../i18n'
 import { loadAddonDataChoices, resetAddonDataChoicesForTest } from '../amadeus/plugins/addons/dataAccess'
 import { setAddonsEnabledForTest } from '../amadeus/plugins/addons/flag'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
@@ -216,6 +216,25 @@ describe('collections in the Add-ons tab', () => {
     expect(q('[data-market-addon="gone"] button.mk-addon-name')).toBeNull()
     expect(q('[data-market-addon="cx"] [data-addon-subscribe]')).toBeTruthy() // content: subscribed like the others (C7 flipped "read only")
     expect(q('[data-collection-report]')).toBeNull() // not the plugin's author
+  })
+
+  it.each(['bridge','exists'])('keeps the subscription and translates placement failures (%s)', async (kind) => {
+    const place = (window as any).tangu.marketContentInstall
+    if (kind === 'bridge') place.mockRejectedValueOnce(new Error("Error invoking remote method 'market:contentInstall': Error: install: test"))
+    else place.mockResolvedValueOnce({ ok: false, code: 'exists' })
+    await mountTab()
+    await click(q('[data-collection-open="c1"]'))
+    await click(q('[data-collection-subscribe="c1"]'))
+    await click(q('[data-collection-confirm-go]'))
+    const item = () => q('[data-collection-confirm-entry="cx"]')!
+    expect(item().dataset.collectionConfirmOutcome).toBe('notInstalled')
+    expect(item().textContent).toContain(kind === 'bridge' ? 'Try again later' : 'nothing was overwritten')
+    expect(item().textContent).not.toMatch(/market:|remote method|Error:/)
+    await act(async () => setLocaleGlobal('zh'))
+    expect(item().textContent).toContain(kind === 'bridge' ? '稍后再试' : '没有覆盖')
+    expect(place).toHaveBeenCalledTimes(1)
+    expect(calls('POST')).toHaveLength(1)
+    await act(async () => setLocaleGlobal('en'))
   })
 
   it('subscribe to all: one card says what each entry does; then the call, the skipped ones off again, installs one by one', async () => {
@@ -504,18 +523,26 @@ describe('collections in the Add-ons tab', () => {
     expect(calls('PUT', '/market/collections/c1/items').map((r) => r.body)).toEqual([{ items: ['a1', 'cx', 'own1', 'gone'].map((addonId) => ({ addonId })), rev: 5 }])
   })
 
-  it('edit: the text saved but the list did not — the editor stays open with the list and says so; saving again sends only the list', async () => {
+  it.each([
+    [{ detail: 'Try later' }, 'Try later', 'Try later'],
+    [{ detail: '稍后再试', detailEn: 'Please retry' }, 'Please retry', '稍后再试'],
+    [{}, 'The request failed (503)', '请求失败（503）'],
+  ] as const)('edit: text saved, list failed (%j); translate the reason and retry only the list', async (reply, en, zh) => {
     const own = { ...DETAIL, owner: 'demo-lin', mine: true, status: 'pending', rev: 4, textReview: null }
     routes['GET /market/collections/c1'] = () => ({ status: 200, json: own })
     routes['PATCH /market/collections/c1'] = (req) => ({ status: 200, json: { ...own, ...(req.body as object), rev: 5 } })
-    routes['PUT /market/collections/c1/items'] = () => ({ status: 503, json: { detail: 'Try later' } })
+    routes['PUT /market/collections/c1/items'] = () => ({ status: 503, json: reply })
     await mountTab()
     await click(q('[data-collection-open="c1"]'))
     await click(q('[data-collection-edit="c1"]'))
     await type(q('[data-collection-field="summary"]'), 'Better summary')
     await click(q('[data-collection-remove="a2"]'))
     await click(q('[data-collection-save]'))
-    expect(q('[data-collection-editor-error]')!.textContent).toContain('the add-on list was not: Try later')
+    expect(q('[data-collection-editor-error]')!.textContent).toContain('the add-on list was not: ' + en)
+    await act(async () => setLocaleGlobal('zh'))
+    expect(q('[data-collection-editor-error]')!.textContent).toContain('拓展列表没保存：' + zh)
+    await act(async () => setLocaleGlobal('en'))
+    expect(calls('PUT', '/market/collections/c1/items')).toHaveLength(1)
     expect(q('[data-collection-picked]')!.dataset.collectionPicked).toBe('4')
     routes['PUT /market/collections/c1/items'] = () => ({ status: 200, json: { ...own, summary: 'Better summary', rev: 6 } })
     await click(q('[data-collection-save]'))
@@ -537,6 +564,30 @@ describe('collections in the Add-ons tab', () => {
     expect(calls('DELETE', '/market/collections/c1')).toHaveLength(1)
     expect(q('[data-collection-view="c1"]')).toBeNull()
     expect(q('[data-market-collections]')).toBeTruthy()
+  })
+
+  it.each([false, true])('an open report follows the UI language without resubmitting (duplicate: %s)', async (duplicate) => {
+    const path = '/market/mine/p-tally/collections/c1/report'
+    routes['GET /market/mine'] = () => ({ status: 200, json: { items: [{ id: 'p-tally' }] } })
+    routes['POST ' + path] = () => ({ status: 201, json: { duplicate } })
+    await mountTab()
+    await click(q('[data-collection-open="c1"]'))
+    await click(q('[data-collection-report="c1"]'))
+    const form = '[data-collection-report-form]'
+    const reason = q<HTMLSelectElement>(form + ' select')!
+    await act(async () => { reason.value = 'other'; reason.dispatchEvent(new Event('change', { bubbles: true })) })
+    await click(q(form + ' button[type="submit"]'))
+    expect(q(form + ' [role="alert"]')!.textContent).toContain('Add a few words')
+    await act(async () => setLocaleGlobal('zh'))
+    expect(q(form + ' [role="alert"]')!.textContent).toContain('请写几句说明')
+    expect(calls('POST', path)).toHaveLength(0)
+    await type(q(form + ' textarea'), 'Wrong description')
+    await click(q(form + ' button[type="submit"]'))
+    const message = () => q('[data-collection-report-done] [role="status"]')!.textContent
+    expect(message()).toContain(duplicate ? '已经举报' : '举报已提交')
+    await act(async () => setLocaleGlobal('en'))
+    expect(message()).toContain(duplicate ? 'already reported' : 'Report sent')
+    expect(calls('POST', path)).toHaveLength(1)
   })
 
   it('rejected: the reason shows; the plugin\'s author gets a quiet report link and sends a report', async () => {

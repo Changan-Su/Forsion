@@ -141,9 +141,9 @@ export function installAmadeusPlugins(): void {
 type ExtensionKind = 'plugin-runtime' | 'amadeus-plugin' | 'space' | 'theme'
 
 /** 通知其余窗口(主窗 / 分离窗 / mini / 别的浮窗):磁盘上的插件 · Space · 主题变了。ids = 来源有变的插件 id。 */
-export function announceExtensionsChanged(type: ExtensionKind, ids: string[] = []): void {
+export function announceExtensionsChanged(type: ExtensionKind, ids: string[] = [], restoreHolds?: readonly unknown[]): void {
   if (type === 'plugin-runtime') return announcePluginRuntimeChanged()
-  const payload = JSON.stringify({ type, ids })
+  const payload = JSON.stringify({ type, ids, restoreHolds })
   mobileExtensionUpdates?.postMessage(payload)
   window.tangu?.requestMainAction?.('extensions-changed', payload)
 }
@@ -166,7 +166,7 @@ export function reloadPluginsAndAnnounce(opts?: { all?: boolean; also?: string[]
 
 /** 收方:只重载点名的 id —— 不能 reloadExternal,它会先拆掉**全部**插件,连带关掉用户开着的插件视图。 */
 function applyExtensionsChanged(payload?: string): void {
-  let change: { type?: unknown; ids?: unknown }
+  let change: { type?: unknown; ids?: unknown; restoreHolds?: unknown }
   try { change = JSON.parse(payload || '') } catch { return }
   // LocalPluginCheck observes these directly. Never reload views or spaces for a runtime check.
   if (change.type === 'plugin-runtime') return
@@ -175,7 +175,14 @@ function applyExtensionsChanged(payload?: string): void {
     return
   }
   const ids = Array.isArray(change.ids) ? change.ids.filter((x): x is string => typeof x === 'string') : []
-  void enqueueReconcile(() => Promise.all(ids.map((id) => usePluginStore.getState().reloadOne(id).catch((e) => console.warn(`[amadeus] 插件 ${id} 跨窗重载失败`, e)))))
+  void enqueueReconcile(async () => {
+    if (change.type === 'amadeus-plugin' && ids.length === 1 && Array.isArray(change.restoreHolds)) {
+      const { receiveRestoreHolds } = await import('./amadeus/plugins/addons/absorbs')
+      const current = usePluginStore.getState().plugins.find((p) => p.id === ids[0])
+      if (current) receiveRestoreHolds(current, change.restoreHolds)
+    }
+    await Promise.all(ids.map((id) => usePluginStore.getState().reloadOne(id).catch((e) => console.warn(`[amadeus] 插件 ${id} 跨窗重载失败`, e))))
+  })
     // 捆绑包内嵌 Space 要等插件视图注册完才过得了闸;space 类型没有 id,直接重扫。
     .then(() => import('./userSpaces'))
     .then(async (m) => { await m.loadUserSpaces(); m.settleAsyncStartupSpace() })
