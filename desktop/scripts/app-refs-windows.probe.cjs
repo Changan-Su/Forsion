@@ -76,17 +76,44 @@ Add-Type -IgnoreWarnings -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class FsnProbe {
+  [StructLayout(LayoutKind.Sequential)] public struct Pt { public int x, y; }
+  [StructLayout(LayoutKind.Sequential)] public struct Rect { public int left, top, right, bottom; }
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool SetWindowTextW(IntPtr h, string s);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out Rect r);
+  [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h, ref Pt p);
+  [DllImport("user32.dll")] static extern bool GetCursorPos(out Pt p);
+  [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Pt p);
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint command);
+  [DllImport("user32.dll")] static extern void mouse_event(uint flags, int x, int y, uint data, UIntPtr extra);
+  public static bool ClickOwnedForeground(IntPtr h, uint expectedPid) {
+    uint pid; Rect r; Pt old;
+    if (GetForegroundWindow() != h || GetWindowThreadProcessId(h, out pid) == 0 || pid != expectedPid ||
+        !GetClientRect(h, out r) || !GetCursorPos(out old)) return false;
+    Pt p = new Pt { x = (r.left + r.right) / 2, y = (r.top + r.bottom) / 2 };
+    if (!ClientToScreen(h, ref p) || GetAncestor(WindowFromPoint(p), 2) != h || !SetCursorPos(p.x, p.y)) return false;
+    try {
+      if (GetForegroundWindow() != h || GetAncestor(WindowFromPoint(p), 2) != h) return false;
+      mouse_event(0x0006, 0, 0, 0, UIntPtr.Zero); // Left button down and up, inside the disposable fixture.
+      return true;
+    } finally {
+      Pt now;
+      if (GetCursorPos(out now) && now.x == p.x && now.y == p.y) SetCursorPos(old.x, old.y);
+    }
+  }
 }
 '@
 $h = [IntPtr][long]$env:FSN_PROBE_HWND
 if ($env:FSN_PROBE_CMD -eq 'min') { [void][FsnProbe]::ShowWindow($h, 6) }
 if ($env:FSN_PROBE_CMD -eq 'title') { [void][FsnProbe]::SetWindowTextW($h, $env:FSN_PROBE_TEXT) }
-[Console]::Out.Write((@{ fg = [FsnProbe]::GetForegroundWindow().ToInt64(); iconic = [FsnProbe]::IsIconic($h); alive = [FsnProbe]::IsWindow($h) } | ConvertTo-Json -Compress))
+$clicked = $env:FSN_PROBE_CMD -eq 'own-click' -and [FsnProbe]::ClickOwnedForeground($h, [uint32]$env:FSN_PROBE_TEXT)
+[Console]::Out.Write((@{ fg = [FsnProbe]::GetForegroundWindow().ToInt64(); iconic = [FsnProbe]::IsIconic($h); alive = [FsnProbe]::IsWindow($h); visible = [FsnProbe]::IsWindowVisible($h); clicked = $clicked } | ConvertTo-Json -Compress))
 `
 function native(hwnd, cmd = '', text = '') {
   const out = execFileSync(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', NATIVE.replace(/\r?\n/g, '\r\n')],
@@ -158,6 +185,9 @@ async function checkOwnedHandoff(focusWinWindowFromHotkey, unframe) {
       return [earlier, current].find((w) => w.hwnd === fg)
     }, 5_000, 300)
     if (!source) throw new Error('No source fixture received foreground; no activation attempted.')
+    if (!native(source.hwnd, 'own-click', String(source.pid)).clicked) {
+      throw new Error('The fixture did not own the clickable foreground; no activation attempted.')
+    }
     const stale = source === earlier ? current : earlier
     let result
     const deps = {
@@ -216,6 +246,28 @@ async function checkElectronHandoff() {
       ctx = await launch({ tag: 'appref-foreground', overrideHome: true })
       const { app, win } = ctx
       await boot(app, win, { space: 'tangu', width: 900, height: 620 })
+      await app.evaluate(() => {
+        const child = process.mainModule.require('node:child_process')
+        const sync = process.mainModule.require('node:module').syncBuiltinESMExports
+        const execFile = child.execFile
+        globalThis.__probeActivation = []
+        child.execFile = function (file, args, options, callback) {
+          const input = options?.env?.FSN_APPREFS_IN
+          if (!input || JSON.parse(Buffer.from(input, 'base64').toString('utf8')).op !== 'hotkey-focus') {
+            return execFile.apply(this, arguments)
+          }
+          const started = Date.now()
+          return execFile.call(this, file, args, options, (error, stdout, stderr) => {
+            const frame = /<<FSN:([A-Za-z0-9+/=]+):FSN>>/.exec(stdout)
+            globalThis.__probeActivation.push({
+              ms: Date.now() - started, exit: error?.signal ?? error?.code ?? null,
+              result: frame ? JSON.parse(Buffer.from(frame[1], 'base64').toString('utf8')) : null,
+            })
+            callback(error, stdout, stderr)
+          })
+        }
+        sync()
+      })
       const desktop = await app.evaluate(({ BrowserWindow }, url) => {
         const window = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.getURL() === url)
         if (!window) throw new Error('No owned Forsion window')
@@ -257,9 +309,13 @@ async function checkElectronHandoff() {
       send(source, ref('source'))
       const focused = !!(await until(() => native(0).fg === desktop.hwnd, 4_000, 150))
       const refs = await win.evaluate(() => window.__probeRefs)
+      const application = native(desktop.hwnd)
+      const activation = await app.evaluate(() => globalThis.__probeActivation)
       check('the hidden desktop receives exactly one fixture hotkey reference and reaches native foreground',
         focused && refs.length === 1 && refs[0]?.kind === 'window' && refs[0]?.name === ref('source'),
-        { references: refs.length, targetForeground: focused })
+        { references: refs.length, targetForeground: focused, targetVisible: application.visible,
+          endingForeground: application.fg === desktop.hwnd ? 'target' : application.fg === source.hwnd ? 'source' : 'other',
+          activation })
     } finally {
       if (ctx) await ctx.close()
       for (const socket of clients) socket.destroy()
@@ -279,6 +335,7 @@ async function main() {
   if (process.argv.includes('--compile-only')) {
     const result = parseWinFocus(await ps(PS_NATIVE, { op: 'hotkey-focus', hwnd: 0, origin: 0 }, 20_000))
     if (!check('PowerShell compiles the Windows helper and rejects null window handles', result?.focused === false, result)) process.exitCode = 1
+    if (!check('a separate native observer compiles and reports the null HWND as absent', native(0).alive === false)) process.exitCode = 1
     return
   }
   const electronHandoff = process.argv.includes('--modifier-electron')
