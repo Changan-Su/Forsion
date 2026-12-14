@@ -209,6 +209,8 @@ export interface Command {
 /** ribbon 竖条上的一个图标(≈ Obsidian addRibbonIcon)。 */
 export interface RibbonItem {
   id: string
+  /** Default desktop navigation may group a Space under another live Space. Keep explicit orders and folders. */
+  defaultParentSpace?: string
   /** 普通项:图标钮(component 缺省时必填)。 */
   icon?: LucideIcon
   /** 图标钮的悬浮名;ribbon 展开时也作为图标右侧的名称。 */

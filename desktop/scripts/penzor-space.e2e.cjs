@@ -4,7 +4,7 @@
  * (docs/ToBeImproved/蓬洲云Space方案_2026-10-18)。服务端自己的逻辑由 server 仓的 PGlite 测试钉,这里不重复。
  *
  * 钉住:
- *  ① Ribbon 上有「蓬洲云」,点开先是概览(总量 / 四张账卡 / 占用最多),右栏收起(closeView collapse 接缝);
+ *  ① 笔记工作区有「蓬洲云」,点开先是概览(总量 / 四张账卡 / 占用最多),右栏收起(closeView collapse 接缝);
  *  ② 左栏位置树点同步库 → 主区文件表 + 右栏详情,同步库只给下载、右栏写明为什么;
  *  ③ 应用文件右键 → 宿主 .ctx-menu「移到回收站」→ 不弹确认、吐司、回收站多一项;回收站里恢复;
  *  ④ 设置 › 同步 › 远程同步:下拉项叫「蓬洲云 Penzor Cloud(推荐)」,「在蓬洲云中查看 WMOSv11」把主窗切过来停在那个库;
@@ -94,37 +94,13 @@ async function pluginSnapshot(page, stage) {
 }
 
 async function openCloud(page) {
-  // Expanded overflow is still a virtual window on short native desktops; use the real wheel to reveal later slots.
-  const cloud = page.locator('.rb-slot[data-id="space:forsion-penzor"] button.rb-btn').first()
-  const more = page.locator('.rb-more[data-rb-more="top"]').first()
-  const deadline = Date.now() + 20000
-  const remaining = () => Math.max(1, deadline - Date.now())
+  const timeout = 20000
   await cloudSnapshot(page, 'open-cloud')
-  if (!(await cloud.isVisible())) {
-    await more.waitFor({ state: 'visible', timeout: remaining() })
-    if (await more.getAttribute('aria-expanded', { timeout: remaining() }) !== 'true') await more.click({ timeout: remaining() })
-  }
-  for (let step = 0; !(await cloud.isVisible()) && step < 30 && Date.now() < deadline; step++) {
-    const before = await cloudSnapshot(page, `wheel-${step}-before`)
-    if (await cloud.isVisible()) break
-    const strip = await page.locator('.rb-top .rb-strip').boundingBox()
-    if (!strip) throw new Error('Cloud navigation has no visible Ribbon strip')
-    await page.mouse.move(strip.x + strip.width / 2, strip.y + strip.height / 2)
-    await page.mouse.wheel(0, 120)
-    // Accept late registration as well as scroll progress: at the current boundary the wheel can do nothing until a plugin appends its cell.
-    await page.waitForFunction(({ ids, entries }) => {
-      const target = document.querySelector('.rb-slot[data-id="space:forsion-penzor"] button.rb-btn')
-      return !!target?.getClientRects().length && getComputedStyle(target).visibility !== 'hidden'
-        || document.querySelector('.rb-top .rb-strip-in')?.children.length !== entries
-        || [...document.querySelectorAll('.rb-top .rb-slot')].map(e => e.dataset.id).join('\n') !== ids
-    }, { ids: before.slots.map(e => e.id).join('\n'), entries: before.entries }, { timeout: remaining() })
-  }
-  await cloud.waitFor({ state: 'visible', timeout: remaining() })
-  await cloudSnapshot(page, 'cloud-visible')
-  const label = await cloud.getAttribute('aria-label', { timeout: remaining() })
-  await cloud.click({ timeout: remaining() })
-  await page.evaluate(() => document.querySelector('.rb-more[data-rb-more="top"][aria-expanded="true"]')?.click())
-  await page.waitForSelector('.pz', { timeout: remaining() })
+  await page.locator('button[data-space-id="amadeus"]:visible').first().click({ timeout })
+  const cloud = page.locator('.amx-tree .t2s-special-title:visible', { hasText: /^(蓬洲云|Penzor Cloud)$/ }).first()
+  const label = await cloud.textContent({ timeout })
+  await cloud.click({ timeout })
+  await page.waitForSelector('.pz', { timeout })
   await cloudSnapshot(page, 'cloud-opened')
   return label
 }
@@ -242,6 +218,13 @@ function startFakeCloud() {
       apps: appTotals(),
       largest: [{ id: 'f-v3', appId: 'ai-studio', parentId: 'ROOT', name: '海报_v3_4k.png', size: 31.2 * MB }, { id: 'raw', appId: 'photo-studio', parentId: 'ROOT', name: '外景 RAW.dng', size: 24.8 * MB }].filter((f) => f.id !== 'f-v3' || appFiles['ai-studio'].some((x) => x.id === 'f-v3')),
     })
+    const preview = p.match(/^\/api\/files\/([^/]+)\/content$/)
+    if (preview) {
+      const file = appFiles.penzor.find(f => f.id === preview[1])
+      if (!file) return json(404, {})
+      res.writeHead(200, { 'Content-Type': 'text/plain' })
+      return res.end('Preview ' + file.name)
+    }
     if (p === '/api/files' && req.method === 'GET') {
       const pid = u.searchParams.get('parentId') || 'ROOT'
       return json(200, (appFiles[src] || []).filter((f) => f.parentId === pid).map((f) => ({ ...f, appId: src })))
@@ -293,6 +276,10 @@ function startFakeCloud() {
       }) })
     }
     const fid = p.match(/^\/api\/files\/([^/]+)$/)
+    if (fid && req.method === 'GET') {
+      const file = appFiles.penzor.find(f => f.id === fid[1])
+      return file ? json(200, { ...file, appId: 'penzor' }) : json(404, {})
+    }
     if (fid && req.method === 'DELETE') {
       const list = appFiles[src] || []
       const i = list.findIndex((f) => f.id === decodeURIComponent(fid[1]))
@@ -427,9 +414,9 @@ async function main() {
     await win.waitForTimeout(3000)
     const later = win.getByRole('button', { name: '稍后', exact: true })
     if (await later.count()) await later.first().click()
-    // ① Ribbon → 概览,右栏收起
+    // ① 笔记工作区 → 概览,右栏收起
     const tOpen = await win.evaluate(() => Math.round(performance.now()))
-    check('① Ribbon 上有「蓬洲云」', await openCloud(win) === '蓬洲云')
+    check('① 笔记工作区有「蓬洲云」', await openCloud(win) === '蓬洲云')
     const tOverviewClick = await win.evaluate(() => Math.round(performance.now()))
     await win.locator('.t2s-srow-title', { hasText: /^概览$/ }).first().click()
     await win.waitForSelector('.pz-total', { timeout: 20_000 })
@@ -645,7 +632,7 @@ async function main() {
     const backGeo = await floatGeo()
     check('⑥ 切回蓬洲云:传输卡原样出现、云盘还在「我的文件」', backGeo.shown && backGeo.anchor === 'bottom-end' && await win.locator('.pz input[type=file][multiple]:not(.pz-root-upload)').count() > 0, JSON.stringify(backGeo))
     const ring = await win.evaluate(() => { const r = document.querySelector('.rb .rb-ring'); return r ? r.closest('[aria-label]')?.getAttribute('aria-label') || '?' : '' })
-    check('⑥ Ribbon 上蓬洲云图标外有进度环', /^蓬洲云，进行中 \d+%$/.test(ring), ring)
+    check('⑥ Ribbon 上仍有蓬洲云进度环', /^蓬洲云，进行中 \d+%$/.test(ring), ring)
     check('⑥ 表格里正在传进来的行带进度', await win.locator('.pz-table .pz-txrow').count() > 0)
     await shot('drive-uploading')
     await setMode('dark'); await shot('drive-uploading-dark')
@@ -660,6 +647,13 @@ async function main() {
     check('⑥ 传完进度环收掉', !(await win.locator('.rb .rb-ring').count()))
     await win.waitForFunction(() => document.querySelectorAll('.pz-table td.n b').length >= 5, null, { timeout: 8000 }).catch(() => {})
     check('⑥ 传完表格刷新出四个文件', ['组会纪要.md', 'WMOS 演示录屏.mov', '封面.png', '数据.csv'].every((n) => names1.includes(n)) && (await tableNames()).includes('WMOS 演示录屏.mov'), (await tableNames()).join(' | '))
+    const note = win.locator('.pz-table tbody tr', { hasText: '组会纪要.md' }).first()
+    await note.click()
+    await win.waitForSelector('.pz-preview', { timeout: 5000 })
+    check('⑥ 单击小文件在详情栏预览', await win.locator('.pz-preview').textContent() === 'Preview 组会纪要.md')
+    await shot('drive-preview')
+    await win.keyboard.press('ArrowUp')
+    check('⑥ 方向键切换详情', !(await note.evaluate(el => el.classList.contains('sel'))))
     await shot('drive-done-fail')
     await win.locator('.pz-txfoot button', { hasText: '清除' }).click().catch(() => {})
     await win.waitForTimeout(400)

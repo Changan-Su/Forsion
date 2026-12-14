@@ -376,7 +376,8 @@ export function registerSpaces(): void {
   const spaces = builtInSpaces()
   for (const sp of spaces) {
     registerSpace(sp)
-    addRibbonIcon({ id: `space:${sp.id}`, side: 'top', component: ({ expanded }) => <SpaceButton space={sp} expanded={expanded} /> })
+    const grouped = sp.id === 'public' && !WINDOW_SPACE_ID && window.amadeusCollab?.listAllShares && !window.tangu?.mobile
+    addRibbonIcon({ id: `space:${sp.id}`, side: 'top', defaultParentSpace: grouped ? 'amadeus' : undefined, component: ({ expanded }) => <SpaceButton space={sp} expanded={expanded} /> })
   }
   // 主位槽:把它指着的那个 Space 的图标从上区搬到中间的 home 槽(改 side,不动持久顺序)。
   // 必须在上面那轮 addRibbonIcon 之后 —— 它靠 upsert 覆盖刚注册的那一份。

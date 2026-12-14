@@ -259,6 +259,8 @@ async function main() {
         await page.locator('.bmc-dock [data-space="amadeus"]').click()
         await page.waitForSelector(notesList)
         await page.waitForSelector('.amx-tree .pl-chips')
+        // The list mounts before the asynchronous vault identity reaches the header.
+        await page.locator('.bmc-heading .bmc-title > small').filter({ hasText: vaultName }).waitFor()
         assert.equal(await page.locator('.bmc-heading .bmc-title > small').textContent(), vaultName)
         assert.equal(await page.locator('.amx-tree [data-filter="boards"]').count(), 1)
         assert.equal(await page.locator('[data-chrome-action="search"]').count(), 1)
@@ -416,7 +418,8 @@ async function main() {
       })
       await shot('tablet-1180x820-notes.png')
       await check('landscape board: menu button and tool island clear of both capsules', async () => {
-        await page.locator('.mb-sidecol').getByText('新建白板', { exact: true }).first().click()
+        await page.locator('.mb-sidecol .amx-tree .t2o-plus').click()
+        await page.getByText('新建白板', { exact: true }).first().click()
         await page.getByRole('button', { name: '创建', exact: true }).click()
         await page.waitForSelector('.mb-view[data-view="amadeus-drawing"] .excalidraw .App-menu_top > .shapes-section')
         await page.waitForTimeout(900)
