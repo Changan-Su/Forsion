@@ -672,7 +672,7 @@ export function ChatView({ leaf, params }: ViewProps) {
     }
     // 高度在排版后变化时当帧贴底。再排一个 rAF 会让一帧先按旧的滚动位置画出来。
     const ro = new ResizeObserver(follow)
-    ro.observe(content)
+    ro.observe(content, { box: 'border-box' }) // includes the space reserved above the composer
     ro.observe(el)
     // ResizeObserver handles the first delivered size and later changes; no duplicate
     // synchronous follow here while React is still committing the new page.
