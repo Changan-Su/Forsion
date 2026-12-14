@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import '../i18n.generated'
 import { LocaleProvider, setLocaleGlobal, translate } from '../i18n'
 import type { SyncRunResult, SyncStatusResult } from '../services/backendService'
+import type { StoredDesktopConfig } from '../types'
 
 const rpc = vi.hoisted(() => ({ syncNow: vi.fn(), getSyncStatus: vi.fn() }))
 vi.mock('../product', () => ({ PRODUCT: { agentBackend: true }, PRODUCT_DISPLAY_NAME: 'Forsion' }))
@@ -95,7 +96,10 @@ let lastStatus: SyncStatusResult
 let accountId: string
 let authChanged: (() => void) | undefined
 let setConfig: ReturnType<typeof vi.fn>
-const savedConfig = () => ({ mode: 'managed', ...cfg, forsionSyncEnabled: false, forsionSyncAccountId: accountId, forsionLastSyncedAt: 500 })
+const savedConfig = (): StoredDesktopConfig => ({
+  ...cfg, mode: 'managed', cloudUrl: '', sandbox: 'auto',
+  forsionSyncEnabled: false, forsionSyncAccountId: accountId, forsionLastSyncedAt: 500,
+})
 
 beforeEach(() => {
   ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
