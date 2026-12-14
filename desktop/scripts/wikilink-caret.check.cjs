@@ -99,10 +99,22 @@ async function main() {
         await reset()
         g = await geom()
         const x = dx === null ? g.pmRight - 3 : Math.min(g.pmRight - 3, g.target.right + dx)
-        await page.mouse.click(x, g.target.y)
+        // 给浏览器时间在松手前更新原生选区，瞬时点击会掩盖双链提前露源码的问题。
+        await page.mouse.click(x, g.target.y, { delay: dx === 160 ? 100 : 0 })
         await page.waitForTimeout(250)
         const c = await caretInfo(page)
         check(`${tag} 点行尾后面(${label})`, atEnd(c), JSON.stringify(c))
+      }
+      if (shape.key === 'only') {
+        // 字形上下的行内留白也属于这一行。只测字形中线会漏掉点到 [[ 前面的回归。
+        for (const side of ['top', 'bottom']) {
+          await reset()
+          const row = await page.locator(PM + ' > :nth-child(3)').boundingBox()
+          await page.mouse.click(row.x + row.width - 20, row.y + (side === 'top' ? 2 : row.height - 2), { delay: 100 })
+          await page.waitForTimeout(250)
+          const c = await caretInfo(page)
+          check(`${tag} 行内留白 ${side}`, c.empty && c.before === shape.md && !c.after && !c.revealed, JSON.stringify(c))
+        }
       }
       for (const [from, keyName] of [['above', 'ArrowDown'], ['below', 'ArrowUp']]) {
         g = await geom()
@@ -124,6 +136,14 @@ async function main() {
         await page.waitForTimeout(250)
         const c = await caretInfo(page)
         check(`${tag} 行尾按 ← 一格:走进链接、露出源码(编辑入口不变)`, c.inside && c.revealed, JSON.stringify(c))
+      }
+      if (shape.key === 'only') {
+        await reset()
+        g = await geom()
+        await page.mouse.click(g.target.right + 60, g.target.y, { delay: 100 })
+        await page.keyboard.type('!')
+        const typed = await caretInfo(page)
+        check(`${tag} 松开即输入，文字追加到双链后`, typed.text === shape.md + '!', JSON.stringify(typed))
       }
       await page.close()
     }
