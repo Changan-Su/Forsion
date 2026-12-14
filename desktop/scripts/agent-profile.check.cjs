@@ -78,7 +78,7 @@ let saved = null, sessionModelSaved = null, avatarWrites = 0, avatarDeletes = 0
 const renamed = [] // POST /rename 收到的目标 slug,按序
 let app
 async function run() {
-  const autonomy = {criterion:'',reviewSkill:'',enabled:false, social:false, share:false, autonomy:'independent',pace:120, cap:0,total:1000000,life:15,socialShare:15, hours:5, focus:'',model:'',entries:[],impressions:{},spent:0}
+  const autonomy = {skip:'auth',ledger:[{id:'fixture-hold',at:Date.now(),model:'test',lane:'work',tokens:820,gross:820,pending:true,failure:'auth'}],criterion:'',reviewSkill:'',enabled:false, social:false, share:false, autonomy:'independent',pace:120, cap:0,total:1000000,life:15,socialShare:15, hours:5, focus:'',model:'',entries:[],impressions:{},spent:0}
   const stub = await startStubEngine({ agents, sessions: [main, solo], messages: [{ id: 'main-user', role: 'user', content: 'Plan the research', timestamp: 1 }, { id: 'main-answer', role: 'model', content: 'The team is ready.', timestamp: 2 }], override: async ({ path: p, method, url: u, body }) => {
     const url = new URL(typeof u === 'string' ? u : u.toString(), 'http://stub')
     if (p === '/agent/special/super') return Object.assign(autonomy, method==='POST'?(await body()).patch:{})
@@ -282,6 +282,13 @@ async function run() {
     await study.locator('button[type="button"]').first().waitFor({state:'detached'})
     assert.equal(autonomy.reading,'')
     console.log('Super Agent screenshot',home)
+    await compact.getByText(/后台模型需要重新登录|Sign in to the background model/).first().waitFor({timeout:6000})
+    await compact.getByText(/自主活动与聊天|Activity and chats/).first().click()
+    await compact.getByText(/近期后台用量|Recent background usage/).first().click()
+    await compact.getByText(/登录或权限异常|Authorization failed/).first().waitFor({timeout:6000})
+    const holdReceipt=compact.locator('.super-entry').filter({hasText:/登录或权限异常|Authorization failed/}).first()
+    assert.match(await holdReceipt.innerText(),/预留中或待核对|Reserved or unconfirmed/)
+    await win.screenshot({path:path.join(home,'provider-hold.png')})
     await toggle.click()
     await compact.locator('[data-profile-field="superModel"]').waitFor({state:'detached',timeout:6000})
     assert.equal(autonomy.enabled, false)

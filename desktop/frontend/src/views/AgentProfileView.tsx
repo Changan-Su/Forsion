@@ -855,6 +855,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
             options={['work', 'guided', 'independent'].map((value) => ({ value, label: t(`super.${value}`) }))}
             onChange={(autonomy) => void save({ autonomy })}
           />
+          {(data.skip==='rate'||data.skip==='auth'||data.skip==='quota') && <p>{t('super.'+data.skip)}</p>}
           {field('focus')}
           {field('pace')}
           <details className="super-study">
@@ -947,13 +948,12 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
           </article>)}
           {data.growth?.some(x=>!x.reverted) && <button className="btn ghost sm" disabled={busy} onClick={()=>void save(undefined,undefined,'undo')}>{t('super.undo')}</button>}
         </details>
-        {data.skip==='rate' && <p>{t('super.rate')}</p>}
         {data.skip==='budget' && <p>{t('super.reason.budget')}</p>}
         <details>
           <summary>{t('super.ledger')}</summary>
           {data.ledger?.map(c=><article key={c.id} className="super-entry">
             <small>{formatDateTime(c.at)} · {c.model} · {t(`super.lane.${c.lane}`)}</small>
-            <p>{t('super.usage',{tokens:c.tokens,gross:c.gross,cached:c.cached??0})} {c.pending&&t('super.pending')}</p>
+            <p>{t('super.usage',{tokens:c.tokens,gross:c.gross,cached:c.cached??0})} {c.pending&&t('super.pending')} {c.failure&&t('super.failure.'+c.failure)}</p>
           </article>)}
         </details>
         {Object.entries(data.impressions).map(([peer, note]) => (

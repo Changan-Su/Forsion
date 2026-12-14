@@ -1,3 +1,4 @@
+import { classifyRunError } from '../llm/runErrorKind.js';
 import { join } from 'node:path';
 import { readdirSync, statSync } from 'node:fs';
 import { deps } from '../seams/runtime.js';
@@ -78,6 +79,7 @@ interface Charge {
   output?: number;
   model?: string;
   pending?: boolean;
+  failure?: 'quota' | 'auth' | 'rate';
   group?: string;
   elapsedMs?: number;
   phase?: string;
@@ -424,6 +426,22 @@ export function choose(s: State, active: string[], now: number, events = new Map
   return due.sort((a, b) => a.last - b.last);
 }
 // Only hash identifiers are stored. Never persist a transport key or prompt.
+export function providerHold(error: unknown): Charge['failure'] {
+  const status = (error as { status?: number })?.status;
+  if (status && status >= 400 && status < 500 && ![401, 402, 403, 429].includes(status)) return undefined;
+  const kind = classifyRunError(error);
+  if (kind === 'auth' || kind === 'quota') return kind;
+  if (kind === 'rate_limit' || (error as { status?: number })?.status === 429) return 'rate';
+  return undefined;
+}
+export function logFailure(row: Charge | undefined, error: unknown, elapsedMs: number) {
+  const hold = providerHold(error);
+  if (row) {
+    row.elapsedMs = elapsedMs;
+    row.failure = hold;
+  }
+  return hold;
+}
 export function coolChannel(s: State, hash: string, now: number) {
   const map = (s.cooldowns ??= {});
   for (const key of Object.keys(map)) if (map[key] <= now) delete map[key];

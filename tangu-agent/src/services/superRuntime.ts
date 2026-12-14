@@ -2,7 +2,6 @@ import { runWithUserAgentScope } from '../seams/runContext.js';
 import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import { agentsDir, skillsDir } from '../core/tanguHome.js';
-import { isRateLimitedLlmError } from '../llm/retry.js';
 import { channelKeyOf, withChannelSlot } from '../llm/channelGate.js';
 import { userInvokedOnly } from '../skills/invocation.js';
 import { randomUUID } from 'node:crypto';
@@ -20,6 +19,7 @@ import { loadSpecialAgentsConfig, resolveBackgroundModelId, isWithinActiveHours 
 import {
   choose,
   coolChannel,
+  logFailure,
   naturalPlan,
   digest,
   state,
@@ -654,7 +654,7 @@ export async function runSuper(
           if (submitted)
             state((cur) => {
               const row = cur.charges.find((c) => c.id === id);
-              if (row) row.elapsedMs = Date.now() - now;
+              const hold = logFailure(row, error, Date.now() - now);
               if (row && partial?.prompt_tokens) {
                 row.pending = false;
                 row.gross = partial.prompt_tokens;
@@ -663,13 +663,11 @@ export async function runSuper(
                 row.tokens = Math.max(0, row.gross - (row.cached || 0)) + (row.output || 0);
               }
               const m = cur.minds[slug];
-              if (
-                (error?.status === 429 || isRateLimitedLlmError(error)) &&
-                m &&
-                cur.identities?.[slug] === s.identities?.[slug]
-              ) {
-                m.skip = 'rate';
-                m.retryAfter = coolChannel(cur, bucket, Date.now());
+              if (hold && m && cur.identities?.[slug] === s.identities?.[slug]) {
+                m.skip = hold;
+                // The hold belongs to the resolved channel. A different
+                // authorized channel must remain usable for this same task.
+                coolChannel(cur, bucket, Date.now());
                 if (reading && m.goal?.id === reading.id && m.goal.phase === 'reading') {
                   m.goal.phase = 'queued';
                   m.continuation = 'work';

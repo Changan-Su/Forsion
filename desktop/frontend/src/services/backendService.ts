@@ -2075,7 +2075,7 @@ export interface SuperSettings {
   goal?:{id:string;question?:string;acceptedCriterion?:string;skill?:string;phase:string;reason?:string;cursor:number;sources:string[];notes:Array<{note:string;quote:string;observation:{title:string;url:string;partial:boolean;at:number}}>}
   growth?:Array<{before:string;after:string;at:number;evidence:string[];reverted?:boolean}>
   skip?:string
-  ledger?:Array<{id:string;at:number;lane:string;tokens:number;gross:number;cached?:number;output?:number;model?:string;pending?:boolean}>
+  ledger?:Array<{id:string;at:number;lane:string;tokens:number;gross:number;cached?:number;output?:number;model?:string;pending?:boolean;failure?:'quota'|'auth'|'rate'}>
   enabled:boolean; model:string; focus:string; autonomy:string; pace:number; social:boolean; share:boolean; autoShare:boolean
   total:number; hours:number; cap:number; life:number; socialShare:number; spent:number
   interest:string; plan:string; next:number; impressions:Record<string,string>

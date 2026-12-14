@@ -531,6 +531,30 @@ describe('Super Agent opt-in work', () => {
     changeRoom(restored, 'aria', dm.id, 'block');
     expect(conversation(restored, 'aria', ['recita']).peers).toEqual([]);
   });
+  it('distinguishes an expired session and quota exhaustion from rate limiting without saving raw errors', async () => {
+    const { LlmError } = await import('../core/types.js');
+    const { providerHold, logFailure, coolChannel } = await import('./superAgent.js');
+    expect(providerHold(new LlmError(400, 'invalid rate_limit parameter'))).toBeUndefined();
+    const s = setup();
+    updatePreferences(s, 'aria', { reading: start });
+    const id = reserve(s, 'aria', 'work', now, 0, 1000000, zero, 500);
+    const charge = s.charges.find((c) => c.id === id)!;
+    charge.pending = true;
+    const error = new LlmError(401, 'FIXTURE_PRIVATE_PROVIDER_DATA');
+    expect(logFailure(charge, error, 300)).toBe('auth');
+    expect(JSON.stringify(s)).not.toContain('FIXTURE_PRIVATE_PROVIDER_DATA');
+    expect(charge).toMatchObject({ failure: 'auth', elapsedMs: 300, pending: true, tokens: 500 });
+    s.minds.aria.continuation = 'work';
+    coolChannel(s, 'old', now);
+    updatePreferences(s, 'aria', { model: 'another-provider/other' });
+    expect(choose(s, ['aria'], now + 1000)[0].lane).toBe('work');
+    expect(s.cooldowns?.old).toBeGreaterThan(now + 1000);
+    expect(s.cooldowns?.other).toBeUndefined();
+    expect(providerHold(new LlmError(401, 'private provider message'))).toBe('auth');
+    expect(providerHold(new LlmError(402, 'payment required'))).toBe('quota');
+    expect(providerHold(new LlmError(502, 'Rate limit reached'))).toBe('rate');
+    expect(providerHold(new LlmError(400, 'invalid parameter'))).toBeUndefined();
+  });
   it('keeps a queued task asleep during provider cooldown', () => {
     const s = setup();
     updatePreferences(s, 'aria', { reading: start });
