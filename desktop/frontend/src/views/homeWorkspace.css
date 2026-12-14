@@ -52,5 +52,9 @@
 .home-templates button[aria-pressed=true] > svg:last-child { color: var(--signal); }
 .home-templates button span { flex: 1; }
 .home-templates small { display: block; font-size: var(--ui-font-caption); color: var(--text-muted); white-space: normal; }
-.home-nav .home-nav-item:has([aria-current]) { box-shadow: inset 3px 0 var(--signal-mark); }
+.home-nav .home-nav-item:has([aria-current]) { position: relative; }
+.home-nav .home-nav-item:has([aria-current])::before {
+  content: ""; position: absolute; inset-inline-start: 0; inset-block: 6px;
+  width: 3px; border-radius: var(--radius-pill); background: var(--signal-mark); pointer-events: none;
+}
 .home-nav input:focus-visible, .home-nav select:focus-visible { outline: 2px solid var(--signal-line); }

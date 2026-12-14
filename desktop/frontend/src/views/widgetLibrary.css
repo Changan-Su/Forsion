@@ -12,7 +12,7 @@
 }
 .wl-gallery small, .wl-quick small { display: block; font-size: var(--ui-font-meta); color: var(--text-muted); }
 .wl-quick.ui-popover {
-  position: absolute; z-index: 41; top: calc(100% + 6px); right: 0; padding: 6px;
+  position: fixed; z-index: var(--z-menu); padding: 6px;
   display: flex; flex-direction: column; gap: 4px; width: min(298px, 85vw); max-height: min(65vh, 440px);
   background: var(--surface-float, var(--bg-card)); backdrop-filter: var(--surface-blur, none);
   box-shadow: var(--card-shadow); border: 1px solid var(--border); border-radius: var(--radius-md);
@@ -90,8 +90,6 @@
   .wl-gallery .wl-confirm { margin: 8px; }
   .wl-days { gap: 0; }
 }
-/* The grid's resize handles live above its drag shield. A popover must clear both. */
-.dash3 > .amx-toolbar:has(.wl-quick) { z-index: var(--z-view-float, 10); }
 .wl-gallery .wl-search input:focus-visible, .wl-quick .wl-search input:focus-visible { outline: none; box-shadow: none; }
 .wl-preview[data-shape=tasks] { flex-direction: column; gap: 7px; }
 .wl-check { width: 68%; display: flex; align-items: center; gap: 7px; }

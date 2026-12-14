@@ -599,6 +599,12 @@ async function main() {
     await page.locator('.dash-add-wrap > button').click()
     const addMenu = page.locator('.wl-quick')
     await addMenu.locator('input').fill('笔记编辑器')
+    await addMenu.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)))
+    const triggerBox = await page.locator('.wl-trigger').boundingBox()
+    const menuBox = await addMenu.boundingBox()
+    check('G18 搜索后快选菜单仍贴住添加组件按钮的右下边缘',
+      !!menuBox && !!triggerBox && Math.abs(menuBox.x + menuBox.width - triggerBox.x - triggerBox.width) < 2
+        && Math.abs(menuBox.y - triggerBox.y - triggerBox.height - 6) < 2, JSON.stringify({ triggerBox, menuBox }))
     const menuContract = await addMenu.evaluate((el) => {
       const style = getComputedStyle(el)
       return { animationName: style.animationName, duration: style.animationDuration, text: el.textContent }

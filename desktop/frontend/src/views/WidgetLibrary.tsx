@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, Check, ChevronRight, FileText, LayoutGrid, ListTodo, Plus, SquarePen, Search, X, type LucideIcon } from 'lucide-react'
 import { registerMessages, useI18n } from '../i18n'
-import type { DashboardCardSize } from '@lcl/engine'
+import { OverlayAt, type DashboardCardSize, type TextAnchor } from '@lcl/engine'
 import './widgetLibrary.css'
 
 registerMessages({
@@ -76,8 +76,8 @@ function Preview({ item, full }: { item: LibraryItem; full?: boolean }) {
   </div>
 }
 
-export function WidgetLibrary({ items, editing, dismiss }: {
-  items: LibraryItem[]; editing?: LibraryItem; dismiss: () => void
+export function WidgetLibrary({ items, editing, anchor, dismiss }: {
+  items: LibraryItem[]; editing?: LibraryItem; anchor?: TextAnchor; dismiss: () => void
 }) {
   const { t } = useI18n()
   const [gallery, show] = useState(!!editing)
@@ -109,8 +109,8 @@ export function WidgetLibrary({ items, editing, dismiss }: {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); dismiss() }
     }}/></label>
   if (!gallery) return <>
-    <div className="dash-menu-scrim" onClick={dismiss}/>
-    <div className="wl-quick ui-popover" onKeyDown={e => { if (e.key === 'Escape') dismiss() }}>
+    <div className="ui-popover-backdrop" onClick={dismiss}/>
+    <OverlayAt x={0} y={0} anchor={anchor} gap={6} alignEnd className="wl-quick ui-popover" onKeyDown={e => { if (e.key === 'Escape') dismiss() }}>
       {input}
       {!query && <small>{t('widgets.quick')}</small>}
       <div className="wl-results">
@@ -121,7 +121,7 @@ export function WidgetLibrary({ items, editing, dismiss }: {
         {!visible.length && <small>{t('widgets.none')}</small>}
       </div>
       <button className="wl-browse" onClick={() => show(true)}><LayoutGrid size={16}/><span>{t('widgets.browse')}</span><ArrowRight size={15}/></button>
-    </div>
+    </OverlayAt>
   </>
   return <dialog className="wl-gallery" ref={dialog} data-edit={!!editing || undefined}
     aria-label={t('widgets.library')} onCancel={dismiss} onClick={e => { if (e.target === e.currentTarget) dismiss() }}>

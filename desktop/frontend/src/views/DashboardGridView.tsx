@@ -23,7 +23,7 @@ import {
   MoreHorizontal, Pencil, Pin, Plus, Trash2, Type,
 } from 'lucide-react'
 import type { DashboardCardSize, DashboardCardSurface, ViewProps } from '@lcl/engine'
-import { allViews, getView, label, useEdgeNudge, useWorkspace } from '@lcl/engine'
+import { allViews, getView, label, rectAnchor, type TextAnchor, useEdgeNudge, useWorkspace } from '@lcl/engine'
 import {
   DndContext, DragOverlay, MouseSensor, TouchSensor, pointerWithin, useSensor, useSensors,
   type Announcements, type DragEndEvent, type DragMoveEvent, type DragStartEvent, type UniqueIdentifier,
@@ -315,12 +315,12 @@ function GridInner({ leaf }: ViewProps) {
 
   const [directory, setDirectory] = useState(false)
   const databaseCore = useDatabaseCore(s => s.context)
-  const [addMenu, setAddMenu] = useState(false)
+  const [addMenu, setAddMenu] = useState<TextAnchor | null>(null)
   const [noteMenu, setNoteMenu] = useState<{ x: number; y: number } | null>(null)
   const [cardMenu, setCardMenu] = useState<{ x: number; y: number; id: string } | null>(null)
   const [configure, setConfigure] = useState<string | null>(null)
   useEffect(() => {
-    setConfigure(null); setAddMenu(false); setCardMenu(null); setDirectory(false)
+    setConfigure(null); setAddMenu(null); setCardMenu(null); setDirectory(false)
   }, [dashPath, locked])
   const noteMenuFix = useEdgeNudge(noteMenu ? `${noteMenu.x},${noteMenu.y}` : '')
   const cardMenuFix = useEdgeNudge(cardMenu ? `${cardMenu.x},${cardMenu.y}` : '')
@@ -747,7 +747,7 @@ function GridInner({ leaf }: ViewProps) {
   }
 
   const addCard = (kindKey: (typeof ADD_MENU)[number]['key']): void => {
-    setAddMenu(false)
+    setAddMenu(null)
     void (async () => {
       if (kindKey === 'text') { insertCard('', DASH3_DEFAULT_TEXT); return }
       if (kindKey === 'section') {
@@ -1127,12 +1127,15 @@ function GridInner({ leaf }: ViewProps) {
             exit={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.9, x: -4 }}
             transition={{ duration: reduceMotion ? 0 : 0.18, ease: [0.16, 1, 0.3, 1] }}
           >
-            <button className="amx-mode-btn wl-trigger amx-pin-on" title={t('widgets.add')} aria-expanded={addMenu} onClick={(e) => { e.stopPropagation(); setAddMenu((v) => !v) }}>
+            <button className="amx-mode-btn wl-trigger amx-pin-on" title={t('widgets.add')} aria-expanded={!!addMenu} onClick={(e) => {
+              e.stopPropagation()
+              const button = e.currentTarget
+              setAddMenu(addMenu ? null : rectAnchor(button, () => button.isConnected ? button.getBoundingClientRect() : null))
+            }}>
               <Plus size={14} /><span>{t('widgets.add')}</span>
             </button>
             {directory && databaseCore && <DatabaseDirectory key={dashPath} close={() => setDirectory(false)}
               choose={(dbPath, _, view) => insertCard(widgetSource('view', { type: 'amadeus-db', dbPath, view }), cellForSize('lg'))}/>}
-            {addMenu && <WidgetLibrary items={libraryItems()} dismiss={() => setAddMenu(false)}/>}
           </motion.div>
           )}
         </AnimatePresence>
@@ -1265,6 +1268,8 @@ function GridInner({ leaf }: ViewProps) {
       </DashFiltersCtx.Provider>
       </DashFieldsCtx.Provider>
 
+      {addMenu && !locked &&
+        <WidgetLibrary items={libraryItems()} anchor={addMenu} dismiss={() => setAddMenu(null)}/>}
       {editingItem && !locked &&
         <WidgetLibrary items={[]} editing={editingItem} dismiss={() => setConfigure(null)}/>}
       {cardMenu && !locked && (
