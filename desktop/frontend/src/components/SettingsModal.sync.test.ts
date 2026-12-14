@@ -125,8 +125,8 @@ afterEach(async () => {
   host.remove()
   delete window.tangu
 })
-const render = (open = true) => act(async () => root.render(React.createElement(LocaleProvider, {
-  children: React.createElement(SettingsModal, { ...props, open, initialTab: 'forsion/f-sync', cfg, flatOn: false, onFlatChange: vi.fn(), glassOn: true, onClose: vi.fn(), onConfigChange: vi.fn(), onGlassChange: vi.fn(), onReconnect: vi.fn() }),
+const render = (open = true, config = cfg) => act(async () => root.render(React.createElement(LocaleProvider, {
+  children: React.createElement(SettingsModal, { ...props, open, initialTab: 'forsion/f-sync', cfg: config, flatOn: false, onFlatChange: vi.fn(), glassOn: true, onClose: vi.fn(), onConfigChange: vi.fn(), onGlassChange: vi.fn(), onReconnect: vi.fn() }),
 })))
 const notice = () => host.querySelector<HTMLElement>('[data-agent-sync-result]')
 const syncButton = () => [...host.querySelectorAll<HTMLButtonElement>('[data-setting-anchor="memory-sync"] button')]
@@ -194,6 +194,31 @@ it.each([null, result()])('does not replace the current POST failure with stale 
   expect(notice()?.textContent).toContain('human/')
   expect(notice()?.textContent).not.toContain('已同步（')
   expect(setConfig).not.toHaveBeenCalled()
+  await render(true, { ...cfg })
+  expect(notice()?.textContent).toContain('cloud account/source changed')
+})
+
+it('updates the row after a clean POST even if the follow-up GET fails', async () => {
+  lastStatus = status(result({ unreadable: ['human/'] }))
+  await render()
+  const panel = host.querySelector('[data-setting-anchor="memory-sync"]')!
+  expect(panel.textContent).toContain('上次同步尝试')
+  rpc.getSyncStatus.mockRejectedValueOnce(new Error('status unavailable'))
+  await act(async () => syncButton().click())
+  expect(notice()?.getAttribute('data-agent-sync-result')).toBe('success')
+  expect(panel.textContent).not.toContain('上次同步尝试')
+  expect(panel.textContent).not.toContain('human/')
+})
+
+it('uses the current account from disk when the settings config read is still pending', async () => {
+  await render()
+  const saved = deferred<ReturnType<typeof savedConfig>>()
+  vi.mocked(window.tangu!.getConfig).mockReturnValueOnce(saved.promise)
+  await render(true, { ...cfg })
+  accountId = 'acct-b'
+  await act(async () => syncButton().click())
+  await act(async () => saved.resolve(savedConfig()))
+  expect(setConfig).toHaveBeenCalledExactlyOnceWith({ forsionLastSyncedAt: expect.any(Number), forsionSyncAccountId: 'acct-b' })
 })
 
 it.each([{ label: 'missing', unreadable: undefined }, { label: 'empty', unreadable: [] as string[] }])('preserves complete success for an old or clean engine (unreadable=$label)', async ({ unreadable }) => {
