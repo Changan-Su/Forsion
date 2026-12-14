@@ -80,7 +80,17 @@ export interface SubscriptionList { caps?: string[]; limit: number; items: Subsc
 /** A server answer that is not 2xx, with the server's own wording in both languages when it gave them. */
 export class SubscriptionError extends Error {
   constructor(public status: number, public code: string | null, message: string, public reason?: string,
-    public values?: { dataAccess?: Record<string, unknown>; digest?: unknown }) { super(message) }
+    public values?: { dataAccess?: Record<string, unknown>; digest?: unknown },
+    private readonly wording?: { detail?: string; detailEn?: string }) { super(message) }
+
+  // Keep Error.message as received for existing consumers. Open dialogs can
+  // re-render server-provided translations or the local HTTP fallback.
+  get localizedMessage(): string {
+    if (!this.wording) return this.message
+    const { detail, detailEn } = this.wording
+    return (currentLocale() === 'zh' ? detail || detailEn : detailEn || detail)
+      || translate('market.subs.requestFailed', { status: this.status })
+  }
 }
 
 // A dispatch-time rejection can precede the normal auth broadcast. Discard cards for the previous account now.
@@ -126,7 +136,8 @@ async function dispatch<T>(path: string, method: string, body?: unknown, account
   const en = currentLocale() !== 'zh'
   const text = (en ? j.detailEn ?? j.detail : j.detail ?? j.detailEn)
   throw new SubscriptionError(r.status, typeof j.error === 'string' ? j.error : (r.error ?? null),
-    typeof text === 'string' && text ? text : translate('market.subs.requestFailed', { status: r.status }), r.json?.reason, r.json?.values)
+    typeof text === 'string' && text ? text : translate('market.subs.requestFailed', { status: r.status }), r.json?.reason, r.json?.values,
+    { detail: typeof j.detail === 'string' ? j.detail : undefined, detailEn: typeof j.detailEn === 'string' ? j.detailEn : undefined })
 }
 
 const call = accountCall

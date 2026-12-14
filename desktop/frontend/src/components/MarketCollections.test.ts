@@ -218,6 +218,25 @@ describe('collections in the Add-ons tab', () => {
     expect(q('[data-collection-report]')).toBeNull() // not the plugin's author
   })
 
+  it.each(['bridge','exists'])('keeps the subscription and translates placement failures (%s)', async (kind) => {
+    const place = (window as any).tangu.marketContentInstall
+    if (kind === 'bridge') place.mockRejectedValueOnce(new Error("Error invoking remote method 'market:contentInstall': Error: install: test"))
+    else place.mockResolvedValueOnce({ ok: false, code: 'exists' })
+    await mountTab()
+    await click(q('[data-collection-open="c1"]'))
+    await click(q('[data-collection-subscribe="c1"]'))
+    await click(q('[data-collection-confirm-go]'))
+    const item = () => q('[data-collection-confirm-entry="cx"]')!
+    expect(item().dataset.collectionConfirmOutcome).toBe('notInstalled')
+    expect(item().textContent).toContain(kind === 'bridge' ? 'Try again later' : 'nothing was overwritten')
+    expect(item().textContent).not.toMatch(/market:|remote method|Error:/)
+    await act(async () => setLocaleGlobal('zh'))
+    expect(item().textContent).toContain(kind === 'bridge' ? '稍后再试' : '没有覆盖')
+    expect(place).toHaveBeenCalledTimes(1)
+    expect(calls('POST')).toHaveLength(1)
+    await act(async () => setLocaleGlobal('en'))
+  })
+
   it('subscribe to all: one card says what each entry does; then the call, the skipped ones off again, installs one by one', async () => {
     await mountTab()
     await click(q('[data-collection-open="c1"]'))
@@ -504,18 +523,26 @@ describe('collections in the Add-ons tab', () => {
     expect(calls('PUT', '/market/collections/c1/items').map((r) => r.body)).toEqual([{ items: ['a1', 'cx', 'own1', 'gone'].map((addonId) => ({ addonId })), rev: 5 }])
   })
 
-  it('edit: the text saved but the list did not — the editor stays open with the list and says so; saving again sends only the list', async () => {
+  it.each([
+    [{ detail: 'Try later' }, 'Try later', 'Try later'],
+    [{ detail: '稍后再试', detailEn: 'Please retry' }, 'Please retry', '稍后再试'],
+    [{}, 'The request failed (503)', '请求失败（503）'],
+  ] as const)('edit: text saved, list failed (%j); translate the reason and retry only the list', async (reply, en, zh) => {
     const own = { ...DETAIL, owner: 'demo-lin', mine: true, status: 'pending', rev: 4, textReview: null }
     routes['GET /market/collections/c1'] = () => ({ status: 200, json: own })
     routes['PATCH /market/collections/c1'] = (req) => ({ status: 200, json: { ...own, ...(req.body as object), rev: 5 } })
-    routes['PUT /market/collections/c1/items'] = () => ({ status: 503, json: { detail: 'Try later' } })
+    routes['PUT /market/collections/c1/items'] = () => ({ status: 503, json: reply })
     await mountTab()
     await click(q('[data-collection-open="c1"]'))
     await click(q('[data-collection-edit="c1"]'))
     await type(q('[data-collection-field="summary"]'), 'Better summary')
     await click(q('[data-collection-remove="a2"]'))
     await click(q('[data-collection-save]'))
-    expect(q('[data-collection-editor-error]')!.textContent).toContain('the add-on list was not: Try later')
+    expect(q('[data-collection-editor-error]')!.textContent).toContain('the add-on list was not: ' + en)
+    await act(async () => setLocaleGlobal('zh'))
+    expect(q('[data-collection-editor-error]')!.textContent).toContain('拓展列表没保存：' + zh)
+    await act(async () => setLocaleGlobal('en'))
+    expect(calls('PUT', '/market/collections/c1/items')).toHaveLength(1)
     expect(q('[data-collection-picked]')!.dataset.collectionPicked).toBe('4')
     routes['PUT /market/collections/c1/items'] = () => ({ status: 200, json: { ...own, summary: 'Better summary', rev: 6 } })
     await click(q('[data-collection-save]'))
