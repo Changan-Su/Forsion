@@ -42,20 +42,32 @@ async function main() {
       { lang: 'lovable', mode: 'light', radius: '12px', name: 'genesis-light' },
       { lang: 'soft', mode: 'light', radius: '14px', name: 'soft-light' },
       { lang: 'soft', mode: 'dark', radius: '14px', name: 'soft-dark' },
+      { lang: 'genesis-2', mode: 'dark', palette: 'genesis2', radius: '12px', name: 'genesis2-dark' },
       { lang: 'genesis-2', mode: 'light', radius: '12px', name: 'genesis2-light' }, // 留在最后:设置页的选项面板跟当前语言走
     ]
     for (const item of cases) {
-      await main.evaluate(({ lang, mode }) => {
+      await main.evaluate(({ lang, mode, palette }) => {
         localStorage.setItem('forsion_theme_lang', lang)
-        localStorage.setItem('forsion_theme_skin', 'coral')
-        localStorage.setItem('forsion_theme_bg', 'teal')
+        localStorage.setItem('forsion_theme_skin', palette || 'coral')
+        localStorage.setItem('forsion_theme_bg', palette || 'teal')
         localStorage.setItem('forsion_theme_pref', mode)
         localStorage.removeItem('forsion_theme_forced_scheme')
       }, item)
       await main.reload({ waitUntil: 'domcontentloaded' })
-      await skipOnboarding(main)
+      await skipOnboarding(main, 1200)
       await main.waitForFunction((lang) => document.documentElement.dataset.theme === lang, item.lang, { timeout: 20000 })
       await main.locator('.shell').waitFor({ timeout: 20000 })
+      await main.locator('#tangu-splash').waitFor({ state: 'detached', timeout: 20000 })
+      if (item.lang !== 'soft') {
+        const panel = main.locator('.dv-render-overlay[data-lcl-loc="main"][data-lcl-visible="true"]').first()
+        await panel.waitFor({ timeout: 20000 })
+        const card = await panel.evaluate(e => ({
+          inset: getComputedStyle(e).paddingLeft, radius: getComputedStyle(e.firstElementChild).borderRadius,
+          blur: getComputedStyle(document.documentElement).getPropertyValue('--surface-blur').trim(),
+        }))
+        check(item.name + ' rounded inset panel', card.inset === '8px' && card.radius === '16px', card)
+        if (item.lang === 'genesis-2' && process.platform === 'darwin') check(item.name + ' frosted overlays', card.blur.includes('blur('), card)
+      }
       const actual = await main.evaluate(() => {
         const root = document.documentElement
         const shell = document.querySelector('.shell')
@@ -64,6 +76,8 @@ async function main() {
         return {
           lang: root.dataset.theme,
           mode: root.dataset.mode,
+          skin: root.dataset.skin,
+          bg: root.dataset.bg,
           radius: css.getPropertyValue('--radius-md').trim(),
           shellPad: getComputedStyle(shell).paddingTop,
           ribbonRadius: ribbon ? getComputedStyle(ribbon).borderTopLeftRadius : '',
@@ -72,6 +86,8 @@ async function main() {
         }
       })
       check(`${item.name} theme CSS loaded`, actual.cssEnabled && actual.lang === item.lang && actual.radius === item.radius, actual)
+      check(`${item.name} mode and palette`, actual.mode === item.mode &&
+        actual.skin === (item.palette || 'coral') && actual.bg === (item.palette || 'teal'), actual)
       check(`${item.name} no page overflow`, actual.overflowX <= 1, actual)
       if (item.lang === 'soft') check(`${item.name} floating shell geometry`, actual.shellPad === '8px' && actual.ribbonRadius === '18px', actual)
       await main.screenshot({ path: path.join(shots, `${item.name}.png`) })
@@ -85,7 +101,7 @@ async function main() {
     await settings.locator('.settings-theme-language .theme-card').first().waitFor()
     const names = await settings.locator('.settings-theme-language .theme-name').allTextContents()
     check('retired Zhi and Glass languages absent; Genesis, Genesis 2.0 and Soft available', names.includes('Genesis') && names.includes('Genesis 2.0') && names.includes('Soft') && !names.includes('Glass') && !names.includes('知'), names)
-    check('legacy blue palette is named Clear blue', (await settings.locator('.settings-theme-palette').innerText()).includes('晴蓝'))
+    check('legacy blue palette is named Mist', (await settings.locator('.settings-theme-palette').innerText()).includes('雾蓝'))
     await settings.screenshot({ path: path.join(shots, 'settings-zh.png') })
 
     await settings.evaluate(() => localStorage.setItem('tangu_locale', 'en'))
