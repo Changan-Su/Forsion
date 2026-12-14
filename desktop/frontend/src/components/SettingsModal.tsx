@@ -470,10 +470,6 @@ export const SettingsModal: React.FC<{
   initialSyncFocus?: SyncFocus
 }> = (p) => {
   const { t, locale } = useI18n()
-  const ribbonItems = useRibbonStore(s => s.items)
-  const ribbonOrder = useRibbonStore(s => s.order)
-  const ribbonFolders = useRibbonStore(s => s.folders)
-  const sharingSpace = useSpaceStore(s => s.spaces.some(space => space.id === 'public'))
   const showWaitDetails = useChatWaitDetailsEnabled()
   // 真机、开发者移动预览、手机浏览器统一走两层设置 IA。不能只靠窄屏 media query:
   // 桌面里的手机框宽 390px,但物理 viewport 仍是宽屏,而真机又不经过 Root 的预览框。
@@ -2298,20 +2294,7 @@ export const SettingsModal: React.FC<{
 
                     <SettingsPanel icon={<NotebookPen size={16} />} title={t('settings.notes.behaviorTitle')} description={t('settings.notes.behaviorDescription')}>
                       <div className="settings-control-list">
-                        {sharingSpace && !WINDOW_SPACE_ID && <SettingsRow anchor="notes-sharing" label={t('public.title')} description={t('public.subtitle')} control={
-                          <button className="btn ghost sm" onClick={() => { useApp.getState().closeSettings(); setActiveSpace('public') }}>{t('public.open')}</button>
-                        } />}
-                        {ribbonItems.filter(i => i.defaultParentSpace === 'amadeus' && i.side === 'top' &&
-                          !ribbonFolders.some(f => f.items.includes(i.id))).map(i => {
-                          const label = t('library.ribbon', { name: t(i.id === 'space:public' ? 'public.title' : 'library.cloud') })
-                          return <SettingsRow key={i.id} anchor={`notes-ribbon-${i.id.slice(6)}`} label={label} control={
-                            <SettingsSwitch label={label} checked={ribbonOrder.includes(i.id)} onChange={on => {
-                              const state = useRibbonStore.getState()
-                              const order = state.order.filter(id => id !== i.id)
-                              state.setZoneOrder('top', on ? [...order, i.id] : order)
-                            }}/>
-                          }/>
-                        })}
+                        <NoteNavigationSettings />
                         <SettingsRow anchor="notes-link-preview" label={t('settings.notes.openLinks')} description={t('settings.notes.openLinksHint')} control={<SettingsSwitch checked={previewLinks} onChange={(on) => { setPreviewLinks(on); setLinkPreviewEnabled(on) }} label={t('settings.notes.openLinks')} />} />
                         <SettingsRow label={t('settings.notes.previewLabel')} description={t('settings.notes.previewHint')} control={<SettingsSwitch checked={stored.notesImportPreview !== false} onChange={(on) => void window.tangu!.setConfig({ notesImportPreview: on }).then(setStored)} label={t('settings.notes.previewLabel')} />} />
                         <SettingsRow label={t('settings.notes.upgradeV4Label')} description={t('settings.notes.upgradeV4Hint')} control={<SettingsSwitch checked={stored.notesUpgradeV4 !== false} onChange={(on) => { setUpgradeV4Enabled(on); void window.tangu!.setConfig({ notesUpgradeV4: on }).then(setStored) }} label={t('settings.notes.upgradeV4Label')} />} />
@@ -3576,4 +3559,28 @@ function ConfigRecoveryNotice() {
       <button className="mk-notice-close" onClick={() => { setNotice(null); void window.tangu?.clearConfigRecoveryNotice?.().catch(() => {}) }} aria-label={t('common.close')}><X size={13} /></button>
     </div>
   )
+}
+
+function NoteNavigationSettings() {
+  const { t } = useI18n()
+  const ribbonItems = useRibbonStore(s => s.items)
+  const ribbonOrder = useRibbonStore(s => s.order)
+  const ribbonFolders = useRibbonStore(s => s.folders)
+  const sharingSpace = useSpaceStore(s => s.spaces.some(space => space.id === 'public'))
+  return <>
+    {sharingSpace && !WINDOW_SPACE_ID && <SettingsRow anchor="notes-sharing" label={t('public.title')} description={t('public.subtitle')} control={
+      <button className="btn ghost sm" onClick={() => { useApp.getState().closeSettings(); setActiveSpace('public') }}>{t('public.open')}</button>
+    } />}
+    {ribbonItems.filter(i => i.defaultParentSpace === 'amadeus' && i.side === 'top' &&
+      !ribbonFolders.some(f => f.items.includes(i.id))).map(i => {
+      const label = t('library.ribbon', { name: t(i.id === 'space:public' ? 'public.title' : 'library.cloud') })
+      return <SettingsRow key={i.id} anchor={`notes-ribbon-${i.id.slice(6)}`} label={label} control={
+        <SettingsSwitch label={label} checked={ribbonOrder.includes(i.id)} onChange={on => {
+          const state = useRibbonStore.getState()
+          const order = state.order.filter(id => id !== i.id)
+          state.setZoneOrder('top', on ? [...order, i.id] : order)
+        }}/>
+      }/>
+    })}
+  </>
 }

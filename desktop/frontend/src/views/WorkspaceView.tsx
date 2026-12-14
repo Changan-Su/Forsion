@@ -154,7 +154,7 @@ export function WorkspaceView({ leaf, defaultMode }: ViewProps & { defaultMode?:
   const canReturn = useSpaceStore(s => s.spaces.some(space => space.id === 'amadeus'))
   const compact = useListFirst()
   const loc = leaf.loc
-  const mainType = useActiveMainType(spaceId === 'tangu' && loc === 'left')
+  const mainType = useActiveMainType((spaceId === 'tangu' || (spaceId === 'amadeus' && !compact)) && loc === 'left')
   // 插件列表源(P2):活着的源集合 —— 写死的档 / 回落档落到已死的源(插件被禁)时回退,
   // 不渲染死模式(与 layoutViewsAllRegistered 同类防线:params.mode 随布局持久化,可能指向已卸载的源)。
   const liveSources = usePluginStore((s) => s.listSources)
