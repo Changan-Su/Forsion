@@ -1,9 +1,25 @@
 /* 设置 → 模型 → 模型与服务(ModelSources.tsx / ModelPickerSettings.tsx)。只读 token;胶囊样子同首启引导的服务商胶囊。 */
 
-/* 来源胶囊(和添加 / 分组 / 刷新同一行,按钮靠右) */
-.model-lib-top { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px; margin: 0 0 12px; }
-.model-lib-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; max-width: 100%; margin-left: auto; }
-.msvc-add-pair { display: flex; align-items: center; gap: 6px; }
+/* Creation stays beside sources. List controls belong to the active model kind. */
+.model-lib-top { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.msvc-add-pair { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.model-lib .settings-panel-actions .icon-btn[aria-expanded=true] { background: var(--overlay-medium); color: var(--text); }
+.model-lib .model-lib-groups { max-height: 180px; overflow-y: auto; font-size: var(--ui-font-meta); }
+/* Only rows scroll. Leave the toolbar and the settings that follow the library in the page flow. */
+.model-lib-scroll {
+  isolation: isolate;
+  max-height: clamp(168px, calc(100dvh / var(--uiz, 1) - 530px), 400px);
+  overflow-y: auto;
+  scroll-padding-block: 32px 6px;
+}
+.model-lib-scroll .model-lib-section {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding-block: 7px;
+  background: var(--bg-card);
+}
+.model-lib:has(.model-lib-top) > .settings-panel { margin-bottom: 0; }
 .msvc-sources { flex: 1 1 280px; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: var(--control-height, 30px); }
 .msvc-sources-label { color: var(--text-muted); font-size: var(--ui-font-meta); margin-right: 2px; }
 .msvc-chip {

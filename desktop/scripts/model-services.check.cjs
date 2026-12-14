@@ -58,9 +58,17 @@ async function main() {
     process.exit(2)
   }
   const seen = { tests: [], fetches: [] }
+  let longLibrary = false
+  const extra = Array.from({ length: 316 }, (_, i) => direct('catalog-' + i, 'openai'))
   const stub = await startStubEngine({
     models: MODELS, modelsMeta: { defaultModelId: 'Auto', modelOverridesWritable: true, forsion: { status: 'ok' } },
     directProviders: PROVIDERS.map(({ apiKey, ...p }) => p),
+    override: ({ path: p }) => {
+      if (p === '/agent/models' && longLibrary) return {
+        models: [...MODELS, ...extra], defaultModelId: 'Auto', modelOverridesWritable: true,
+        forsion: { status: 'ok' }, directProviders: PROVIDERS.map(({ apiKey, ...p }) => p),
+      }
+    },
     handle: async ({ path: p, body }) => {
       if (p === '/agent/providers/fetch-models') { seen.fetches.push(await body()); return { models: UPSTREAM.map((id) => ({ id })) } }
       if (p === '/agent/providers/test') { seen.tests.push(await body()); return { success: true, message: 'ok' } }
@@ -75,6 +83,9 @@ async function main() {
     fs.writeFileSync(path.join(dir, 'tangu-desktop-config.json'), JSON.stringify({ mode: 'external', backendUrl: stub.url, token: 'e2e' }))
   }
   for (const d of ['fakehome', 'claude', 'codex']) fs.mkdirSync(path.join(home, d), { recursive: true })
+  fs.writeFileSync(path.join(home, 'codex', 'config.toml'), [
+    '[model_providers.localdemo]', 'base_url = "https://local.example.org/v1"', 'experimental_bearer_token = "sk-demo-not-real"',
+  ].join('\n'))
   const cfgPath = path.join(home, 'config.json')
   fs.writeFileSync(cfgPath, JSON.stringify({ sandbox: 'auto', workspace: path.join(home, 'ws'), providers: PROVIDERS }))
   const savedProviders = () => JSON.parse(fs.readFileSync(cfgPath, 'utf8')).providers || []
@@ -117,6 +128,50 @@ async function main() {
     check('S1 旧深链 model/m-providers → 模型与服务;左栏没有提供方 / 联网搜索;有来源胶囊',
       nav.includes('模型与服务') && !nav.includes('提供方') && !nav.includes('联网搜索') && chips.includes('openai') && chips.includes('deepseek') && (await fl.locator('.msvc-add-pair button').allTextContents()).map(x => x.trim()).join('/') === '添加服务商/添加模型', { nav, chips })
     await fl.screenshot({ path: path.join(shots, 'page-light-zh.png') })
+
+    // S11 Grow the managed library itself, independently of the add dialog.
+    const panelActions = fl.locator('.model-lib .settings-panel-actions')
+    const groups = panelActions.locator('[aria-label="本地分组"]')
+    const refresh = panelActions.locator('[aria-label="刷新"]')
+    await groups.click()
+    await fl.locator('.model-lib-groups').waitFor()
+    await groups.click()
+    check('S11a 添加区只有双入口，分组可展开和收起', await fl.locator('.model-lib-top button:not(.msvc-chip)').count() === 2 && !await fl.locator('.model-lib-groups').count())
+    longLibrary = true
+    await refresh.click()
+    const list = fl.locator('.model-lib-scroll')
+    const row = list.locator('.model-lib-row')
+    await row.nth(319).waitFor({ state: 'attached', timeout: 10000 })
+    await fl.locator('.provider-import-actions').waitFor({ timeout: 5000 })
+    const measure = () => fl.evaluate(() => {
+      const y = selector => document.querySelector(selector).getBoundingClientRect().top
+      const box = document.querySelector('.model-lib-scroll')
+      return { search: y('.model-lib-toolbar'), local: y('.provider-import-actions'), mask: y('[data-setting-anchor="masking"]'),
+        scroll: box.scrollTop, height: box.clientHeight, total: box.scrollHeight, viewport: innerHeight }
+    })
+    const first = await measure()
+    await fl.screenshot({ path: path.join(shots, 'library-320.png') })
+    await row.first().locator('.model-lib-more').click()
+    const menu = fl.locator('.capability-menu')
+    await menu.waitFor()
+    await list.evaluate(el => { el.scrollTop = el.scrollHeight })
+    await menu.waitFor({ state: 'hidden', timeout: 3000 })
+    await list.hover({ position: { x: 40, y: 90 } })
+    await fl.mouse.wheel(0, 500)
+    await pause(150)
+    const last = await measure()
+    check('S11b 管理区独立滚动，搜索、本机导入和脱敏设置位置不随滚动变化',
+      first.total > first.height * 10 && last.scroll > 0 && first.local < first.viewport && first.mask < first.viewport &&
+      ['search', 'local', 'mask'].every(k => Math.abs(first[k] - last[k]) < 1), { first, last })
+    await fl.screenshot({ path: path.join(shots, 'library-end.png') })
+    const query = fl.locator('.model-lib-toolbar input')
+    await query.fill('catalog-1')
+    check('S11c 搜索回到首项', (await measure()).scroll === 0 && await row.count() > 10)
+    await query.fill('')
+    longLibrary = false
+    await refresh.click()
+    await row.nth(4).waitFor({ state: 'detached' })
+    check('S11d 刷新回短列表仍能访问后续面板', (await measure()).mask <= first.mask + 1)
 
     // S3 连接浮层
     await fl.locator('.msvc-chip[data-provider="openai"]').click()
