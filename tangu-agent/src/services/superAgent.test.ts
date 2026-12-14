@@ -498,6 +498,21 @@ describe('Super Agent opt-in work', () => {
     coolChannel(s, 'other', end);
     expect(s.cooldowns?.first).toBeUndefined();
   });
+  it('offers only valid social actions for the current stage', async () => {
+    const { socialInstruction } = await import('./superRuntime.js');
+    const s = setup();
+    const prompt = (actor: string, peer: string) => socialInstruction(conversation(s, actor, [peer]));
+    expect(prompt('aria', 'recita')).not.toMatch(/project|accept|journal/);
+    reserve(s, 'aria', 'social', now, 0, 1000000, zero, 500);
+    record(s, 'aria', ['recita'], { kind: 'chat', to: ['recita'], text: 'Hi' }, now, 'social');
+    expect(prompt('aria', 'recita')).toContain('"kind":"project"');
+    const joint = connect(s, 'aria', ['recita'], 'Moon', 'project', now + 1)!;
+    expect(prompt('recita', 'aria')).toContain('"kind":"accept"');
+    expect(prompt('recita', 'aria')).not.toContain('"kind":"chat"');
+    changeRoom(s, 'recita', joint.id, 'accept');
+    expect(prompt('recita', 'aria')).toContain('actual work');
+    expect(prompt('recita', 'aria')).not.toContain('"kind":"accept"');
+  });
   it('remembers a two-person project across days only in the same pair and stops on block', () => {
     const s = setup();
     const dm = connect(s, 'aria', ['recita'], '', 'direct', now)!;

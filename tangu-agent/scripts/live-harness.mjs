@@ -7394,7 +7394,7 @@ Then reply with only the command output.`,
     await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:false}})});
     const previous=await read('aria');
     for(const slug of peers){
-      await api('/agent/agents',{method:'POST',body:JSON.stringify({slug,name:slug,systemPrompt:'You are a collaborative poet. First introduce yourself with a line of poetry. If invited to a creative project, accept. If you have contacts but no replyTo, invite a contact to a project by returning kind project, title "Write a 2-line poem about Saturn", and to with that contact. In a project room write the actual poem to replyTo. When a DIRECT chat needs a reply, choose quiet to let the conversation rest.'})});
+      await api('/agent/agents',{method:'POST',body:JSON.stringify({slug,name:slug,systemPrompt:'You are a collaborative poet. First introduce yourself with a line of poetry. If invited to a creative project, accept. If you have contacts but no replyTo, invite a contact to a project by returning kind project, title "Write a 2-line poem about Saturn", and to with that contact. In a project room return only the two lines in text separated by a newline, include the word Saturn and address replyTo. When a DIRECT chat needs a reply, choose quiet to let the conversation rest.'})});
       await set(slug,{enabled:true,social:true,model:MODEL,life:0,socialShare:100});
     }
     try{
@@ -7402,15 +7402,19 @@ Then reply with only the command output.`,
       const file=join(dir,fs.readdirSync(dir)[0],'super-agents.json');
       const first=await until(async()=> (await read(peers[0])).entries.some(e=>e.kind==='chat'),45000);
       if(!first)return {ok:false,detail:'No introduction'};
-      for(let i=0;i<8;i++){
+      // Check the outcome after the eighth decision without issuing a ninth.
+      for(let i=0;i<=8;i++){
         const s=JSON.parse(fs.readFileSync(file,'utf8'));
         const project=s.rooms?.find(x=>x.kind==='project');
         if(project?.status==='done'){
           const views=await Promise.all(peers.map(read));
-          const ok=views.every(v=>v.rooms.some(r=>r.id===project.id&&r.result===project.result)&&v.entries.some(e=>e.roomId===project.id&&e.text===project.result)) &&
+          const lines=project.result.split(/\r\n|[\n\r\u2028\u2029]/);
+          const ok=/\bSaturn\b/i.test(project.result)&&lines.length===2&&lines.every(line=>line.trim())&&
+            views.every(v=>v.rooms.some(r=>r.id===project.id&&r.result===project.result)&&v.entries.some(e=>e.roomId===project.id&&e.text===project.result)) &&
             project.receipts?.map(x=>x.action).join(',')==='invite,accept,contribute' && project.receipts.every(x=>s.charges.some(c=>c.id===x.charge&&c.tokens===x.tokens));
           return {ok,detail:'room '+project.id+' actions '+JSON.stringify(project.receipts)+' result '+project.result};
         }
+        if(i===8)break;
         const target=project?(project.invited[0]||peers.find(x=>x!==project.owner)):s.entries.find(e=>e.kind==='chat'&&peers.includes(e.from)).from;
         // Isolated fixture only. Advance eligibility without creating a message, permission or receipt.
         fixture(cur=>{
