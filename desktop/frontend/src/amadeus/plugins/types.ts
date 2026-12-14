@@ -2215,6 +2215,17 @@ export interface PluginDialogHandle {
 }
 
 export interface PluginControlOption { value: string; label: PluginText; icon?: PluginIconName | (string & {}) }
+export interface PluginSurfaceOptions {
+  type: 'card' | 'list' | 'group'
+  elevation?: 'flat' | 'low' | 'raised'
+  /** A plugin-owned, detached wrapper. A group treats its children as rows. */
+  content: HTMLElement
+}
+export interface PluginSurfaceHandle {
+  update(patch: Partial<PluginSurfaceOptions>): void
+  dispose(): void
+}
+
 /** `ctx.ui.mountControl` (2026-10-26+): a control sized for a toolbar or a view head (28px), not a settings row. */
 export type PluginToolbarControl = {
   /** 'segmented' = the same switch as view modes (2–5 options); 'select' = a text button + ▾ that opens a list in the
@@ -2903,6 +2914,8 @@ export interface PluginContext {
      *  in `mount(el)`, buttons at the bottom right with the main one rightmost. The host owns centering, the backdrop,
      *  Escape, the focus trap, and the open / close motion. Closed on disable / reload. Feature-detect: `ctx.ui?.openDialog`. */
     openDialog?(opts: PluginDialogOptions): PluginDialogHandle
+    /** Theme-aware container. The host disposes it on disable or reload. */
+    mountSurface?(el: HTMLElement, options: PluginSurfaceOptions): PluginSurfaceHandle
     /** A segmented switch or a select sized for a toolbar / view head (2026-10-26+) — the settings parts are rows (56px)
      *  and don't belong in a toolbar. See PluginToolbarControl. Feature-detect: `ctx.ui?.mountControl`. */
     mountControl?(el: HTMLElement, control: PluginToolbarControl): PluginControlHandle

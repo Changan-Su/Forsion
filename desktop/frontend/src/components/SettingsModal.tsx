@@ -121,6 +121,7 @@ import { setUpgradeV4Enabled } from '@amadeus/lib/upgradeV4'
 import { deleteAssetsPref, setDeleteAssetsPref } from '@amadeus/components/askDeleteAssets'
 import { canvasDoubleClickFocusEnabled, canvasOverviewZoom, setCanvasDoubleClickFocusEnabled, setCanvasOverviewZoom } from '@amadeus/unified/canvasPrefs'
 import { aiSpaceTriggerEnabled, setAiSpaceTriggerEnabled } from '@amadeus/lib/aiSpaceTrigger'
+import { ComponentGallery } from './ComponentGallery'
 import { SettingsPanel, SettingsRow, SettingsSwitch } from './SettingsPrimitives'
 import { setChatWaitDetailsEnabled, useChatWaitDetailsEnabled } from '../chatWaitDetails'
 import { ipcErrorText } from '../ipcError'
@@ -3274,6 +3275,7 @@ export const SettingsModal: React.FC<{
                 {tab === 'developer' && (
                   <>
                     <div className="panel-note">{t('settings.developer.note')}</div>
+                    <ComponentGallery />
                     {/* cloudURL 去重:统一在「账户」组(Forsion 页)管理,开发者页不再重复 */}
                     <div className="field">
                       <label>{t('settings.developer.relaunchLabel')}</label>

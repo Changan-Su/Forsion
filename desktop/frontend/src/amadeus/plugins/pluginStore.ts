@@ -2005,6 +2005,31 @@ export const usePluginStore = create<PluginState>((set, get) => {
         dispose,
       }
     }
+    const uiMountSurface = (el: HTMLElement, options: import('./types').PluginSurfaceOptions): import('./types').PluginSurfaceHandle => {
+      if (!ctxAlive()) return { update() {}, dispose() {} }
+      if (!(el instanceof HTMLElement)) throw new TypeError('mountSurface needs an HTMLElement')
+      const validate = (o: typeof options, previous?: HTMLElement): typeof options => {
+        if (!o || !['card', 'group', 'list'].includes(o.type) ||
+          (o.elevation !== undefined && !['flat', 'low', 'raised'].includes(o.elevation))) {
+          throw new TypeError('mountSurface needs a valid type and elevation')
+        }
+        if (!(o.content instanceof HTMLElement) || o.content.contains(el) || (o.content !== previous && o.content.parentNode)) {
+          throw new TypeError('mountSurface needs a detached content element')
+        }
+        return { type: o.type, elevation: o.elevation, content: o.content }
+      }
+      let current = validate(options)
+      let disposed = false
+      const h = mountPart('surface', el, current, (m, v) => m.mountPluginSurface(el, v))
+      return {
+        update(patch) {
+          if (disposed || !ctxAlive() || !patch) return
+          current = validate({ ...current, ...patch }, current.content)
+          h.update(current)
+        },
+        dispose() { disposed = true; h.dispose() },
+      }
+    }
     const uiMountControl = (el: HTMLElement, c: import('./types').PluginToolbarControl): import('./types').PluginControlHandle => {
       if (!ctxAlive()) return { update() {}, dispose() {} }
       if (!(el instanceof HTMLElement)) throw new TypeError('mountControl needs an HTMLElement')
@@ -2814,6 +2839,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
       contextMenu: uiContextMenu as NonNullable<PluginContext['ui']>['contextMenu'],
       confirm: uiConfirm,
       openDialog: uiOpenDialog,
+      mountSurface: uiMountSurface,
       mountControl: uiMountControl,
       popover: uiPopover,
       icon: uiIcon,

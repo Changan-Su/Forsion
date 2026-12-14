@@ -887,7 +887,7 @@ export const Composer2: React.FC<{
   const modeFix = useEdgeNudge(openMenu === 'mode' && !layout.compact, { boundary: '.t2-chat-view', subPanels: true })
   // 上下文占比的详情浮层:同款 absolute + 固定宽,窄屏也会捅出边缘。
   // 右边缘贴输入卡右边缘,不越出输入卡(走查 5.13):边界 = 输入卡、边距 0。
-  const ctxPopFix = useEdgeNudge(openMenu === 'ctx' && !layout.compact, { boundary: '.t2c-card', margin: 0 })
+  const ctxPopFix = useEdgeNudge(openMenu === 'ctx' && !layout.compact, { boundary: '.t2c-card', margin: 0, overlapUntil: ctxAnchorRef })
   // 底排按钮的菜单从按钮里流出来(11-16 Chat Box 水滴方案 A):再点 / 点空白 / Esc = 倒放,点了一行照旧直接收
   const modelPanelRef = useRef<HTMLDivElement | null>(null)
   const addPanelRef = useRef<HTMLDivElement | null>(null)
@@ -2002,6 +2002,21 @@ export const Composer2: React.FC<{
   )
 
   const showContext = !isChat && !!ringWindow && ringWindow > 0
+  // Reserve space at the live edge only. ChatView owns following and releasing the tail.
+  const aboveCard = showContext && !layout.compact && openMenu === 'ctx'
+  useLayoutEffect(() => {
+    const panel = ctxPopFix.ref.current
+    const col = cardRef.current?.closest<HTMLElement>('.t2-chat-col')
+    if (!aboveCard || !panel || !col) return
+    const measure = () => col.style.setProperty('--t2-context-space', `${Math.max(0, panel.offsetHeight + 9 - ctxPopFix.shiftY)}px`)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(panel)
+    return () => {
+      observer.disconnect()
+      col.style.removeProperty('--t2-context-space')
+    }
+  }, [aboveCard, ctxPopFix.ref, ctxPopFix.shiftY])
   const contextUsage = (
     <ContextUsagePop
       open={openMenu === 'ctx'}
@@ -2460,10 +2475,6 @@ export const Composer2: React.FC<{
                       <circle className="t2c-ctxring-fill" cx="12" cy="12" r={R} style={{ strokeDasharray: CIRC, strokeDashoffset: CIRC * (1 - pct / 100) }} />
                     </svg>
                   </button>
-                  {/* 点击详情(09-26 对标 Claude 的 Context window 面板):分段条 + 分项 + 登录后的 Forsion 额度,见 ContextUsagePop */}
-                  {!layout.compact && <span ref={ctxPopFix.ref} className="t2c-ctxring-pop" style={ctxPopFix.style}>
-                    {contextUsage}
-                  </span>}
                 </span>
               )
             })()}
@@ -2526,6 +2537,11 @@ export const Composer2: React.FC<{
             {!phoneCard && submitKeys}
             </>)}
           </ChatBoxToolbar>
+          {showContext && !layout.compact && openMenu === 'ctx' && (
+            <span ref={ctxPopFix.ref} className="t2c-ctxring-pop t2c-ctxring-above" data-cmenu style={ctxPopFix.style}>
+              {contextUsage}
+            </span>
+          )}
           {layout.compact && openMenu === 'ctx' && showContext && <ComposerMenuSurface portal
             anchorRef={layout.tight ? addAnchorRef : ctxAnchorRef} innerRef={el => { ctxPopFix.ref.current = el }} className="t2c-ctxring-pop t2c-pour">
             <ComposerMenuHeader title={t('input.ctxLabel')} onClose={() => { capsule.dismiss(); (layout.tight ? addAnchorRef : ctxAnchorRef).current?.querySelector('button')?.focus() }} />

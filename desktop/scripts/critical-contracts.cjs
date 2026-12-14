@@ -99,7 +99,7 @@ const suites = {
     // Plugin add-ons: no stale package runs during a swap, records restored without overwriting user choices,
     // inbox letters not re-sent while the first request is pending, account checked before writing a subscription,
     // samples never released on an unknown data choice.
-    'frontend/src/amadeus/plugins/hostContext.test.ts', 'frontend/src/amadeus/plugins/contractDocs.test.ts',
+    'frontend/src/amadeus/plugins/hostContext.test.ts', 'frontend/src/amadeus/plugins/contractDocs.test.ts', 'frontend/src/amadeus/plugins/partsSurface.test.ts',
     'electron/pluginHostIdentity.test.ts', 'electron/pluginHostUsage.test.ts',
     'frontend/src/components/AmadeusPluginsTab.host.test.ts', 'frontend/src/amadeus/bridgeShell.test.ts',
     'frontend/src/amadeus/plugins/agentSpaceSource.test.ts',

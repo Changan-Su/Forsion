@@ -87,9 +87,6 @@ const INTERACTION_EXCEPTIONS = new Map([
   ['frontend/src/views/dashCanvas.css|.dash2-card[data-interact]|box-shadow', '仪表盘交互期间抬起反馈'],
   ['frontend/src/views/dashCanvas.css|.dash2-card[data-dragging]|box-shadow', '仪表盘拖拽反馈'],
   ['frontend/src/views/dashGrid.css|.dash3-card--lift|box-shadow', '网格仪表盘 DragOverlay 跟手壳抬起反馈(只在浮层这一层,不落到格子里的卡)'],
-  ['frontend/src/views/chat2/chat2.css|.t2-card-lifted|box-shadow', '摘要卡片栈拖拽排序时的抬起反馈(只在拖动期间)'],
-  ['frontend/src/views/homepage.css|.hp-lifted .hp-wcard, .hp-lifted.hp-part-frame|box-shadow', '主页小组件 / 主页组件拖动时的抬起反馈(.hp-lifted 只在拖动期间挂)'],
-  ['frontend/src/views/homepage.css|.hp-lib-ghost|box-shadow', '从收纳拖进主页时跟手的影子(只在拖动期间存在,与 .hp-lifted 同值)'],
 ])
 
 /* LCL 历史展示页保留自己的 token 契约。 */
@@ -168,7 +165,7 @@ baseRoot.walkRules((rule) => {
     rule.walkDecls((decl) => { if (decl.value === 'none') cleared.add(decl.prop) })
   }
 })
-for (const token of ['--card-shadow', '--btn-shadow', '--icon-shadow']) {
+for (const token of ['--card-shadow', '--card-shadow-low', '--card-shadow-front', '--card-shadow-lift', '--btn-shadow', '--icon-shadow']) {
   if (!cleared.has(token)) violations.push({ file: rel(baseFile), line: 1, selector: '[data-flat]',
     prop: token, value: '<missing>', reason: '扁平模式必须清除装饰阴影 token' })
 }
