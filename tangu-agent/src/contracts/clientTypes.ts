@@ -1187,6 +1187,8 @@ export interface RunCompactionNotice {
 }
 
 export interface UiMessage {
+  /** Transient renderer binding only. Never persist window frames or control handles. */
+  operation?: { runId: string; computer?: boolean; hidden?: boolean; previousBrowser?: boolean; startedAt?: number }
   delivery?: import('./delivery.js').Delivery
   id: string
   /** system=客户端本地通知行(斜杠命令反馈等;不持久化,reload 会消失)。 */

@@ -1,3 +1,4 @@
+import { updateTaskTab } from './taskTabs'
 import { refreshCanvasEntry } from '../useCanvasEntry'
 import { requestTerminalFocus } from './terminalFocus'
 import { hasNativeFeature } from '../features/runtime'
@@ -290,12 +291,14 @@ export function installBuiltins(): void {
   // ⚠️外链路由**第一件事**就接上:主进程已经不再自己 openExternal 了,这个 listener 没装成
   // 就等于全应用外链失效。放在视图注册之前,任一 registerView 抛错也炸不到它。
   window.tangu?.onOpenUrl?.(routeExternalUrl)
-  window.tangu?.browserControl?.onChange(({ id, phase }) => {
+  window.tangu?.browserControl?.onChange((event) => {
+    const { id, phase } = event
+    const run = useApp.getState().runningBySession[event.owner]
+    if (phase !== 'open') { updateTaskTab(event, run); return }
     if (!getView('browser') || windowKind() !== 'main') return
     const workspace = useWorkspace.getState()
-    if (phase === 'open') {
-      workspace.openView('browser', { browserControlId: id, url: 'about:blank', __transient: true }, 'main', { newTab: true, background: true })
-    }
+    const leaf = workspace.openView('browser', { browserControlId: id, url: 'about:blank', __transient: true }, 'main', { newTab: true, background: true })
+    if (leaf) updateTaskTab(event, run, leaf.id)
   })
   installed = true // listener 已就位才算装上(装失败允许下次重试)
 

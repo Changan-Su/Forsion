@@ -1,4 +1,5 @@
 /** Agent Desk 纯决策(对标 sessionOpenPlan.ts:策略进纯函数可单测,appStore 只执行)。 */
+import { LIVE_VIEW } from '../tangu/operation'
 import { contentStorageKey } from '@lcl/engine/contentStorageScope'
 
 /** Agent Desk 一格演出项。磁盘态=WsFileView/原生 view 渲染;live 存在=流式演出格(正在生成中的编辑,
@@ -252,6 +253,8 @@ export function packDeskMap(map: Record<string, DeskSnapshot>, cap = DESK_PERSIS
       // 钉住格里的直播(两格都钉时点「正在编辑」请进来的):落盘它顶掉的那样(带钉住),别把钉住的格从快照里丢了
       const items = (s.items || []).map((it) => (it.live && it.pin && it.live.bumped ? { ...unpinned(it.live.bumped), pin: true as const } : it))
       const out: DeskSnapshot = { ...s, items: items.filter(persistable) }
+      // Since inline previews, any saved live view was explicitly requested.
+      if (out.items.some(it => it.view?.type === LIVE_VIEW)) Object.assign(out, { explicitLive: true })
       if (recent.length) out.recent = recent; else delete out.recent
       if (out.fresh?.startsWith('live:')) delete out.fresh // 直播的那颗点是瞬态,同直播格一样不落盘
       return [sid, out] as const
@@ -291,12 +294,19 @@ export function unpackDeskMap(raw: string | null | undefined): Record<string, De
     const parse = (xs: unknown, cap: number): DeskItem[] =>
       (Array.isArray(xs) ? xs : []).map(unpackItem).filter((x): x is DeskItem => !!x).slice(0, cap)
     const items = parse(v.items, 2)
+    // Old automatic half-width live panes used the plugin's default title.
+    // Restore neither an obsolete stream nor its open flag. Keep named,
+    // pinned, resized and mixed presentations, as well as the recent list.
+    const [first] = items
+    const obsolete = !v.explicitLive && v.size === 'half' && !v.note && !v.userResized &&
+      items.length === 1 && !first.pin && first.view?.type === LIVE_VIEW && !first.view.params &&
+      first.key === `view:${LIVE_VIEW}@${first.at}:0` && [LIVE_VIEW, 'Controlled window', '被操控的窗口'].includes(first.name)
     const recent = parse(v.recent, DESK_RECENT_CAP).map(unpinned)
     const noteFor = Array.isArray(v.noteFor) ? v.noteFor.filter((x: unknown): x is string => typeof x === 'string') : null
     out[sid] = {
-      items,
+      items: obsolete ? [] : items,
       size: v.size === 'wide' ? 'wide' : 'half',
-      ...(v.mode === 'open' ? { mode: 'open' as const } : {}),
+      ...(!obsolete && v.mode === 'open' ? { mode: 'open' as const } : {}),
       ...(typeof v.fraction === 'number' && v.fraction > 0 && v.fraction < 1 ? { fraction: v.fraction } : {}),
       ...(v.userResized ? { userResized: true } : {}),
       ...(typeof v.note === 'string' && v.note ? { note: v.note } : {}),

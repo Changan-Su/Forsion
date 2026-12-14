@@ -1,22 +1,26 @@
 /** Computer Use 悬浮小画面(?window=pip)的根:只挂插件的实时画面视图(视图上下文 surface: 'pip'),不画 Mini 的卡头。
  *  主进程把窗先藏着载入,这里等视图注册、挂上后报 ready(带内容高)才上屏;插件被停用 / 不在 → 报不可用,主进程销毁窗口。
  *  顶上一条可拖区,右端「放回去」= 关掉这扇窗(视图坏了也关得掉)。主题 / 明暗 / 语言照其余卫星窗:跟全局外观与 ui:sync 走。 */
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { X } from 'lucide-react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Square, X } from 'lucide-react'
 import { getView, subscribeViews } from '@lcl/engine'
 import { useApp } from './stores/appStore'
 import { useI18n, registerMessages } from './i18n'
 import { ensureAmadeusReady } from './amadeusPlugins'
 import { FloatingViewSurface } from './components/FloatingViewSurface'
 import { pluginWanted, usePluginStore } from './amadeus/plugins/pluginStore'
+import { pipAgentClient } from './computerUsePipAgent'
 import './pipRoot.css'
 
 registerMessages({
+  'pip.stop': { zh: '停止', en: 'Stop' },
   'pip.putBack': { zh: '放回去', en: 'Put back' },
   'pip.title': { zh: '电脑操作', en: 'Computer Use' },
   'pip.dragHint': { zh: '拖动以移动', en: 'Drag to move' },
 })
 
+// Keep the chat view out of the startup bundle of unrelated windows.
+const PreviewBody = lazy(() => import('./views/chat2/OperationCard').then(m => ({ default: m.PreviewBody })))
 const PIP_PLUGIN = 'tangu-computer-use'
 const PIP_VIEW = `plugin:${PIP_PLUGIN}:live`
 
@@ -29,7 +33,25 @@ function pluginRefused(): boolean {
 
 export function PipRoot() {
   const { t } = useI18n()
-  const [available, setAvailable] = useState(() => !!getView(PIP_VIEW))
+  const [run] = useState(() => new URLSearchParams(location.search).get('operationRun'))
+  const [sid, setSid] = useState<string>()
+  const [registered, setRegistered] = useState(() => !!getView(PIP_VIEW))
+  const available = registered && (!run || !!sid)
+  // A satellite has no runningBySession of its own. Wait for the originating
+  // host's positive status before showing it. Other windows may report idle first.
+  useEffect(() => {
+    if (!run) return
+    let active = false
+    return pipAgentClient()?.subscribe(status => {
+      if (status.runId === run && status.sessionId && !['idle', 'done', 'error'].includes(status.phase)) {
+        active = true
+        setSid(status.sessionId)
+      } else if (active) {
+        setSid(undefined)
+        window.tangu?.closeSelf?.()
+      }
+    }, { runId: run })
+  }, [run])
   const rootRef = useRef<HTMLDivElement>(null)
   const reported = useRef(false)
 
@@ -44,7 +66,7 @@ export function PipRoot() {
       const has = !!getView(PIP_VIEW)
       if (has) seen = true
       else if (seen) { window.tangu?.closeSelf?.(); return }
-      setAvailable(has)
+      setRegistered(has)
     })
   }, [])
   useEffect(() => {
@@ -81,7 +103,16 @@ export function PipRoot() {
           <X size={13} strokeWidth={2} />
         </button>
       </div>
-      {available && <FloatingViewSurface target={{ type: PIP_VIEW }} onUnavailable={close} />}
+      {available && (run && sid
+        ? <Suspense fallback={null}>
+            <div className="op-float">
+              <PreviewBody run={run} sid={sid} pip />
+              <button type="button" className="icon-btn" title={t('pip.stop')} onClick={() => void pipAgentClient()?.stop({ runId: run })}>
+                <Square size={10} fill="currentColor" />
+              </button>
+            </div>
+          </Suspense>
+        : <FloatingViewSurface target={{ type: PIP_VIEW }} onUnavailable={close} />)}
     </div>
   </div>
 }
