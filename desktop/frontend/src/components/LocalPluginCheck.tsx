@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { pluginWanted, onPluginSetupSettled, verifiedPluginSwitch, usePluginStore, windowPluginStatus } from '../amadeus/plugins/pluginStore'
-import { readPluginRuntime, type EnginePluginRuntime } from '../pluginRuntimeCheck'
+import { readPluginRuntime, type EnginePluginRuntime } from '../services/engine/pluginRuntime'
 import { listInstalled, type InstalledItem } from '../services/marketService'
 import { registerMessages, useI18n } from '../i18n'
 

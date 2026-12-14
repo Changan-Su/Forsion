@@ -8,7 +8,7 @@ import { PluginsTab } from './PluginsTab'
 import { EnginePluginSettingsHostPage } from './PluginSettingsHost'
 import * as backend from '../services/backendService'
 import type { TanguDesktopConfig } from '../types'
-import { readPluginRuntime } from '../pluginRuntimeCheck'
+import { readPluginRuntime } from '../services/engine/pluginRuntime'
 
 vi.mock('./PluginSettingsPage', () => ({ PluginSettingsPage: () => null }))
 
