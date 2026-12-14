@@ -1,6 +1,9 @@
+import { useStudioSidebar } from './useStudioSidebar'
 /** Coding Studio: project brief → build → real preview → evidence-based iteration → source versions. */
 import { createPortal } from 'react-dom'
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useActiveMainType } from "./activeMainType"
+import { openCreationsPage } from "./tanguPageNav"
+import { Suspense, useLayoutEffect, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Code2, Eye, Columns2, Folder, Globe, Loader2, ExternalLink, RotateCw, Monitor, Tablet, Smartphone, MousePointer2, Puzzle, TerminalSquare, FileText, History, CheckSquare, AlertCircle, Settings2, Square, X, ArrowLeft, PanelLeft, PanelRight, PanelBottom, FolderTree } from 'lucide-react'
 import { getView, useSpaceStore, useWorkspace, useViewModes, ViewModeSwitch, type ViewProps, type ExtendViewController } from '@lcl/engine'
 import { lazyRetry } from '../lazyRetry'
@@ -59,6 +62,28 @@ export function CodeStudioView({ extendView, leaf }: ViewProps) {
   const activate = useCallback(() => useWorkspace.getState().activateLeaf(leaf.id), [leaf.id])
   const root = useCodeStudio(s => s.activeProject)
   const inCodingSpace = useSpaceStore(s => s.activeSpaceId === 'coding')
+  const inTangu = useSpaceStore(s=>s.activeSpaceId==='tangu')
+  const focused = useActiveMainType(true)==='code-studio' && inTangu
+  useStudioSidebar(focused && !!root)
+  useEffect(()=>{if(inTangu) leaf.setTitle(root?projectName(root):t('space.coding'))},[root,inTangu,leaf,t])
+  useLayoutEffect(()=>{
+    if(!focused)return
+    const {activeId,activeWorkspaceKey,newChatModel,newChatWs,newChatCfg}=useApp.getState()
+    return ()=>{
+      const app=useApp.getState()
+      // A command may already have selected a new chat outside the project.
+      const current = app.activeId ? app.sessions.find(s => s.id === app.activeId)?.project_path : app.newChatWs?.path
+      if (!current || normPath(current) !== useCodeStudio.getState().activeProject) return
+      if(activeId && !app.sessions.some(s=>s.id===activeId))return
+      useApp.setState({activeId,activeWorkspaceKey,newChatModel,newChatWs,newChatCfg})
+    }
+  },[focused])
+  useLayoutEffect(()=>{
+    if(focused && root){
+      useApp.getState().setActiveWorkspaceKey(root)
+      useCodeStudio.getState().bindChatToProject(root,projectName(root))
+    }
+  },[focused,root])
   const projectsRoot = useCodeStudio(s => s.projectsRoot)
   const projects = useCodeStudio(s => s.projects)
   const recentProjects = useMemo(() => Object.entries(projects).sort((a, b) => b[1].openedAt - a[1].openedAt).map(([path, prefs]) => ({
@@ -76,7 +101,7 @@ export function CodeStudioView({ extendView, leaf }: ViewProps) {
     void window.tangu.codeProjectsRoot().then(path => { if (live) { useCodeStudio.getState().setProjectsRoot(path); setError('') } }).catch(e => { if (live) setError(String(e.message || e)) })
     return () => { live = false }
   }, [projectsRoot, retry])
-  useEffect(() => { if (!root) useCodeStudio.getState().idleChat() }, [root])
+  useEffect(() => { if (!root && inCodingSpace) useCodeStudio.getState().idleChat() }, [root,inCodingSpace])
   useEffect(() => { if (root) useLaunchNavigation.getState().showProjects() }, [root])
   // 左栏:项目导航是固定 View,一直在;进项目时对话作为第二个标签开在它旁边(收起的左栏只进暂存、保持收起),
   // 回到项目索引再把它关掉。从前是把导航整个换成对话,进了项目就找不回导航。
@@ -122,6 +147,10 @@ function showCodingChat(): void {
   const ws = useWorkspace.getState()
   // A Coding layout may also contain a Chat tab in main. Explicitly create in
   // the left group so singleton reuse cannot steal that main tab instead.
+  if(useSpaceStore.getState().activeSpaceId==='tangu'){
+    if(!ws.leftVisible)ws.toggleSidebar('left')
+    return
+  }
   const leftChat = ws.api?.panels.find(panel => (panel.params as { __loc?: string; __type?: string } | undefined)?.__loc === 'left'
     && (panel.params as { __type?: string } | undefined)?.__type === 'chat')
   if (leftChat) ws.activateLeaf(leftChat.id)
@@ -221,7 +250,8 @@ function ProjectStudio({ root, extendView, onActivate, briefSaveError, retryBrie
   }, [root])
 
   useEffect(() => registerStudioCommands(root, openTool, () => mounted.current && useCodeStudio.getState().activeProject === root), [root, openTool])
-  useEffect(() => { useCodeStudio.getState().bindChatToProject(root, projectName(root)) }, [root, activeId])
+  const owning = useActiveMainType(true)==='code-studio'
+  useEffect(() => { if(owning && useSpaceStore.getState().activeSpaceId === 'coding')useCodeStudio.getState().bindChatToProject(root, projectName(root)) }, [root, activeId, owning])
   useEffect(() => {
     let live = true
     setServeError('')
@@ -370,7 +400,7 @@ function ProjectStudio({ root, extendView, onActivate, briefSaveError, retryBrie
   const FilesPanel = readTanguShell()?.FilesPanel // 工作区文件树是 Tangu 交进来的外壳件;台架页没激活 Tangu 就不画
   return <div className="csx csu" data-mode={mode}>
     <header className="csx-head csu-head">
-      <button className="csu-project" title={t('coding.switchProject')} onClick={() => useCodeStudio.getState().closeProject()}><ArrowLeft size={15} /><span>{projectName(root)}</span></button>
+      <button className="csu-project" title={t('coding.switchProject')} onClick={() => useSpaceStore.getState().activeSpaceId==='tangu' && getView('artificial') ? openCreationsPage() : useCodeStudio.getState().closeProject()}><ArrowLeft size={15} /><span>{projectName(root)}</span></button>
       <ViewModeSwitch leafId={leafId} className="csu-modes" />
       <div className="csu-head-actions">
         {/* 插件不是网页:发布(Forsion Connect 托管静态页)对它没有意义,整颗按钮不出现。有 Extend 的发布命令或宿主自己的发布桥才画。 */}
