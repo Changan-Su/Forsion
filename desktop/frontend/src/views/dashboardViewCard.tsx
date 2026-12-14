@@ -9,6 +9,7 @@ import { getView, subscribeViews } from '@lcl/engine'
 import { setActivePageScope, useScopedPageStore } from '@amadeus/store/pageStore'
 import { useDbStore } from '@amadeus/store/dbStore'
 import { dbId, viewsOf, type DbView } from '@amadeus-shared/db/schema'
+import { InDashboardCard } from '@amadeus/plugins/databaseCore'
 import { widgetSource } from '@amadeus-shared/dashboard'
 import { registerMessages, useI18n } from '../i18n'
 
@@ -90,7 +91,7 @@ export function ViewCard({ dashLeafId, dashPath, blockId, opts, size, onClose }:
         if (type === 'amadeus-editor') setActivePageScope(leaf.id)
       }}
     >
-      {body}
+      <InDashboardCard.Provider value={true}>{body}</InDashboardCard.Provider>
     </div>
   )
 }

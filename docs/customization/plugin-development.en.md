@@ -1807,3 +1807,20 @@ A `mountSelectionBar` tool may declare `menu: { title, open(sel, anchor) }`. The
 ```
 
 `mountBoard` and `handle.update` accept optional `roundness: 'sharp' | 'round'`, forwarded to the engine's next-shape `currentItemRoundness`. Omission preserves the existing default. It never rewrites elements already in the scene. To edit an existing rectangle, preserve its complete element data and explicitly update the scene; do not normalize old scenes to a new corner style.
+
+## Publish a read-only database source
+
+Call the optional `ctx.registerDatabaseSource` during setup. Users can choose the source under Sources in a combined view. Each subscription publishes a full initial snapshot and subsequent replacements and returns a cleanup function. Multiple views can subscribe concurrently. Disabling the plugin removes the source and preserves references to it.
+
+```js
+ctx.registerDatabaseSource?.({
+  id: 'reading',
+  title: 'Reading plan',
+  subscribe(publish) {
+    publish([{ id: 'paper-1', title: 'Read paper', date: '2026-12-14', done: false }])
+    return () => {}
+  }
+})
+```
+
+Use a stable source ID unique within the plugin with lowercase letters, digits and hyphens. Each record needs a stable unique string `id` and string `title`. Optional fields are a local `date` (YYYY-MM-DD or YYYY-MM-DDTHH:mm) and boolean `done`. Publish an empty array for an empty result and `null` when unavailable. Publish only content visible in the current workspace. Combined views store references and layouts without copying snapshots. Registration grants no access to other sources.
