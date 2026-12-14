@@ -759,3 +759,27 @@
 .t2s-branch-path > button:hover, .t2s-branch-open:hover { background: var(--menu-hover); color: var(--text); }
 .t2s-branch-path > button + button::before { content: '›'; margin-right: 6px; }
 .t2s-branch-open { display: flex; align-items: center; gap: 4px; margin-left: 35px; }
+
+/* Shared Notes and Tangu entry rows inside the sidebar scroller. */
+.t2s-scroll > .t2o-head { padding-inline: 0; margin-bottom: 4px; --t2s-icon: 16.9px; }
+/* Entry rows (new chat / Agents / Automation / Creations and the drill-down Back row): 36px tall, 28px leading slot,
+   8px gap. Tightened from 40/30 on 12-12 so four stacked rows read as one group, still a little taller than session rows. */
+.t2o-head .t2s-special { padding-inline: 14px 6px; gap: 8px; min-height: 36px; }
+.t2o-head .t2s-special-ic { width: 28px; height: 28px; align-items: center; justify-content: center; }
+.t2o-head .t2s-special-group { margin-bottom: 0; }
+/* 操作菜单档的 24×24 触发钮(§3.6)。 */
+.t2o-plus {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  border: none;
+  border-radius: var(--radius-sm, 8px);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background var(--duration-fast, 0.15s), color var(--duration-fast, 0.15s);
+}
+.t2o-plus:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.12)); color: var(--text); }

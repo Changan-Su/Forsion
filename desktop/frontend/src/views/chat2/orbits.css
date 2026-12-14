@@ -31,8 +31,6 @@
 }
 /* 横向内边距对齐 `.t2s-scroll` 的 6px,头部与列表的左边缘才在同一条竖线上。 */
 .t2o-head { padding-inline: 6px; }
-/* Notes already sits inside the padded tree scroller. */
-.amx-tree .t2s-scroll > .t2o-head { padding-inline: 0; margin-bottom: 4px; --t2s-icon: 16.9px; }
 .t2o > .agents-roster { flex: 1 1 auto; min-height: 0; }
 .t2o-projects {
   display: flex;
@@ -55,23 +53,6 @@
   margin-inline: 0 4px;
 }
 .t2o .t2s-vaultseg.t2s-mode button { padding: 0; font-size: var(--ui-font-caption, 11px); line-height: 16px; }
-/* 操作菜单档的 24×24 触发钮(§3.6)。 */
-.t2o-plus {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  flex-shrink: 0;
-  border: none;
-  border-radius: var(--radius-sm, 8px);
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-  transition: background var(--duration-fast, 0.15s), color var(--duration-fast, 0.15s);
-}
-.t2o-plus:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.12)); color: var(--text); }
-
 /* ── 一级行(私聊 / 引擎 / 团队):住在 SidebarPane 的 .t2s-scroll 里(6px 内边距),与项目组头同一条 20px 竖线 ── */
 .t2o-row {
   position: relative;
@@ -321,11 +302,6 @@
 .t2-team-summary > summary { cursor: pointer; font-weight: 600; }
 .t2-team-summary .md-body { margin-top: 12px; color: var(--text); }
 
-/* Entry rows (new chat / Agents / Automation / Creations and the drill-down Back row): 36px tall, 28px leading slot,
-   8px gap. Tightened from 40/30 on 12-12 so four stacked rows read as one group, still a little taller than session rows. */
-.t2o-head .t2s-special { padding-inline: 14px 6px; gap: 8px; min-height: 36px; }
-.t2o-head .t2s-special-ic { width: 28px; height: 28px; align-items: center; justify-content: center; }
-.t2o-head .t2s-special-group { margin-bottom: 0; }
 /* Desktop entry rows scroll with the list (12-13): the head is the first child of SidebarPane's .t2s-scroll (via listHead),
    the filter chips stay outside it, pinned. Chips → first entry row = 4px = chips' 2px bottom margin + the scroller's 2px top
    pad (`.t2o-filters ~` = desktop only; phone has no .t2o-filters); the 2px inside the scroller keeps the first row's focus
@@ -333,7 +309,6 @@
    head drops its own 6px; inside .t2s-side --t2s-icon falls back to 13px, so restate the 16.9px entry icon.
    Then keep one 4px gap between the last entry row and the list, matching the selected round-2 demo. */
 .t2o-filters ~ .t2o-projects .t2s-scroll { padding-top: 2px; }
-.t2s-scroll > .t2o-head { padding-inline: 0; margin-bottom: 4px; --t2s-icon: 16.9px; }
 .t2s-scroll > .t2o-head + .t2s-group { margin-top: 0; }
 /* 胶囊左右各 12px(5.17,原先对齐 30px 图标左缘的 20px):880 窄窗下四格各只剩 44px、字贴着格边。 */
 .t2o-filters.t2s-vaultseg { width: auto; height: 28px; margin-block: 4px 2px; margin-inline: 12px; flex-shrink: 0; } /* bottom 2px + scroller's 2px = 4px, see entry-row block above */
