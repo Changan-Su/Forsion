@@ -57,6 +57,7 @@ const suites = {
     'frontend/src/views/AgentProfile.sealed.test.ts',
     'frontend/src/views/agentProfileDock.test.ts', 'frontend/src/spaceWindowLanding.test.ts',
     'frontend/src/spaces.startup.test.ts', 'frontend/src/views/agentProfileNav.test.ts',
+    'frontend/src/views/workFileScope.test.ts', 'frontend/src/features/nativeFeatures.test.ts',
     'frontend/src/views/OrbitsView.test.ts', 'frontend/src/views/workspaceMode.test.ts',
     'frontend/src/amadeus/store/noteViewStore.test.ts',
     'frontend/src/amadeus/blocks/markdown/marks.test.ts',

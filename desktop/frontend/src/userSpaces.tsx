@@ -231,7 +231,9 @@ function installPluginSpace(spec: SpaceSpec, pluginId: string, iconUrl?: string)
   const def = specToDefinition(spec, iconUrl)
   registerSpace(def)
   pluginSpaceOwner.set(spec.id, pluginId)
+  const grouped = pluginId === 'forsion-extend' && spec.id === 'forsion-penzor' && !WINDOW_SPACE_ID && !window.tangu?.mobile
   addRibbonIcon({
+    defaultParentSpace: grouped ? 'amadeus' : undefined,
     id: `space:${spec.id}`,
     side: 'top',
     ...ribbonPlacement(spec),

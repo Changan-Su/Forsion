@@ -1,3 +1,4 @@
+import { LibraryLinks } from './views/Library'
 import { vaultKindOf, vaultScopeKey } from '@amadeus/store/vaultKind'
 import { Image as CoverImageIcon, Smile as PageSmileIcon } from 'lucide-react'
 import { Lock as LockIcon } from 'lucide-react'
@@ -76,7 +77,7 @@ import { fdDirOf, isNoteMd } from '@amadeus/lib/fd'
 import { useSectionOpen } from '@amadeus/lib/sectionOpen'
 import { folderPadLeft, rowPadLeft } from '@amadeus/lib/treeIndent'
 import { compile, parsePageSource } from '@amadeus-shared/compiler'
-import { recordNav, useWorkspace, useSpaceStore, activeMainPanel, Skeleton, zoomOf, UI_MODE, startOpenDrag, inSingleColumnShell } from '@lcl/engine'
+import { recordNav, getView, useWorkspace, useSpaceStore, activeMainPanel, Skeleton, zoomOf, UI_MODE, startOpenDrag, inSingleColumnShell } from '@lcl/engine'
 import { useNoteOutline } from '@amadeus/lib/activeNote'
 import { isCoarsePointer } from './touch'
 import type { ViewProps } from '@lcl/engine'
@@ -1023,6 +1024,8 @@ export function AmadeusPagesView() {
   // ── 手机的整屏列表(两级导航的列表层,布局「二」):四档胶囊 最近 / 文件夹 / 白板 / 标签、一颗悬浮主按钮,
   //    搜索与切换智库在原生顶栏上。「文件夹」就是原来那棵树,「标签」是标签树;另两档是两行的平铺列表。 ──
   const phone = useListFirst()
+  const notesHome = useSpaceStore(s => s.activeSpaceId === 'amadeus')
+  const sharingPage = notesHome && !phone && !foreignOwner && !!window.amadeusCollab?.listAllShares && !!getView('library-shared')
   // 这一行在每个平台上都跑:读法见 notesPhoneTab(存储读不了时不把整块笔记面板带崩)
   const [savedTab, setSavedTab] = useState<NotesPhoneTab | null>(loadNotesPhoneTab)
   // 只有手机这种摆法用得到:桌面上别为它多订阅两份状态(每开一个视图就重画一遍整棵树)
@@ -1991,15 +1994,18 @@ export function AmadeusPagesView() {
                 </button>
               </div>}
               {!phone && !foreignOwner && <div className="t2s-special-group">
-                <button className="t2s-special" data-guide-anchor="note-new" onClick={() => void ps().createPage()}>
-                  <span className="t2s-special-ic"><SquarePen /></span>
-                  <span className="t2s-special-title">{t('amadeus.new.note')}</span>
-                </button>
-                <button className="t2s-special" onClick={() => newDrawing('')}>
-                  <span className="t2s-special-ic"><PenTool /></span>
-                  <span className="t2s-special-title">{t('amadeus.new.drawing')}</span>
-                </button>
-                {/* 「今天」已移除;「Vault」入口移到底部 footer(回收站下方)。 */}
+                <div className="t2s-special-row">
+                  <button className="t2s-special" data-guide-anchor="note-new" onClick={() => void ps().createPage()}>
+                    <span className="t2s-special-ic"><SquarePen /></span>
+                    <span className="t2s-special-title">{t('amadeus.new.note')}</span>
+                  </button>
+                  <button className="t2o-plus" title={t('amxv.phone.new')} aria-label={t('amxv.phone.new')} onClick={e => {
+                    e.stopPropagation()
+                    const box = e.currentTarget.getBoundingClientRect()
+                    setMenu(rootMenu ? null : { kind: 'root', path: '', x: box.left, y: box.bottom })
+                  }}><Plus size={14}/></button>
+                </div>
+                <LibraryLinks />
               </div>}
 
               {/* 恢复 Vault 在途(云端首开 GET /vaults+/tree)→ 列表骨架;真没库才提示「打开 Vault」。 */}
@@ -2009,8 +2015,8 @@ export function AmadeusPagesView() {
                 const secNodes: Record<string, ReactNode> = {
                   pinned: <PinnedSection row={row} dragPath={dragPath} />,
                   cloudsync: vaultKind === 'local' && legacySync ? <CloudSyncSection dragPath={dragPath} /> : null,
-                  sharedby: foreignOwner || onlineVault ? null : <SharedByMeSection />,
-                  shared: onlineVault ? null : <SharedWithMeSection />,
+                  sharedby: sharingPage || foreignOwner || onlineVault ? null : <SharedByMeSection />,
+                  shared: sharingPage || onlineVault ? null : <SharedWithMeSection />,
                   prefs: <PrefsSections row={row} pages={pages} />,
                   tree: secTreeNode,
                 }
