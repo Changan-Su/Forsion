@@ -3539,6 +3539,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     const mentionedProjects: Array<{ name: string; path: string }> = Array.isArray(agentConfig.mentionedProjects)
       ? agentConfig.mentionedProjects.filter((x: any) => x && typeof x.path === 'string' && x.path).map((x: any) => ({ name: String(x.name || x.path), path: String(x.path) })).slice(0, 8)
       : [];
+    if (agentConfig.soloAgentSlug && profile.capabilities.hostExec && !mentionedProjects.length &&
+        !agentConfig.noChildSessions && !agentConfig.planMode && !effectiveRemote({ remote, runId })) {
+      const { activityContext } = await import('./superRuntime.js');
+      appendToLastUserMessage('Direct chat: answer short requests here. For a new substantial task the user asks you to do, keep this chat free by using start_session when available. Give a self-contained brief with context fresh unless prior conversation is essential. On follow-ups use list_linked_sessions and send_to_session to continue the matching topic instead of starting duplicates. Report progress, questions and outcomes briefly. Never dispatch a status question or a child report as a new job.' + activityContext(agentConfig.soloAgentSlug));
+    }
     if (mentionedProjects.length && profile.capabilities.hostExec) {
       const directive =
         '## Mentioned Projects for This Turn\n' +

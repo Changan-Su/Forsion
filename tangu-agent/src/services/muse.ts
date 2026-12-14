@@ -1028,6 +1028,7 @@ function tick(): Promise<void> {
 }
 
 async function tickOutsideRun(): Promise<void> {
+  let allowSuper = false;
   // interval 与 kickMuse 的 setTimeout 会重叠(tick 内多处 await);重入=重复评估/重复起 run。
   if (ticking) { pendingKick = true; return; }
   ticking = true;
@@ -1106,6 +1107,7 @@ async function tickOutsideRun(): Promise<void> {
     }
 
     const cfg = loadSpecialAgentsConfig().muse;
+    allowSuper = !!timer && !wakeRequestedAt && !pendingJournal;
     if (!cfg.enabled || !cfg.cacheKeepalive) clearMuseCache();
     if (!cfg.enabled) { lastRunning = false; dropWake('disabled'); return; }
     // 模型解析:用户显式配置 > admin 后台默认槽 > 对话默认(未选模型=跟随云端,admin 改动下轮生效)。
@@ -1176,15 +1178,17 @@ async function tickOutsideRun(): Promise<void> {
     // 挡的是「后台反复唤醒把一段时间的额度烧穿」;单趟失控由 TANGU_MAX_RUN_COST 兜底,层层不重叠。
     let spent = { billable: 0, gross: 0 };
     const grossCap = cfg.maxTokensPerWindow * GROSS_TOKENS_FACTOR;
-    if (cfg.maxTokensPerWindow > 0) {
+    const { sharedUsage } = await import('./superRuntime.js');
+    const pool = sharedUsage(Date.now()-cfg.tokenBudgetWindowHours*3600000);
+    if (cfg.maxTokensPerWindow > 0 || pool.cap) {
       spent = await tokensInWindow(userId, cfg.tokenBudgetWindowHours);
-      if (spent.billable >= cfg.maxTokensPerWindow) {
+      if (pool.blocked(spent.billable,cfg.maxTokensPerWindow)) {
         dropWake('budget');
         ledger.inc('daily_muse', 'skipBudgetBillable');
         log(`token 预算用尽(近 ${cfg.tokenBudgetWindowHours}h 计费 ${spent.billable}/${cfg.maxTokensPerWindow},未缓存 prompt+completion),本轮跳过`);
         return;
       }
-      if (spent.gross >= grossCap) {
+      if (grossCap && spent.gross + pool.gross >= grossCap) {
         dropWake('budget');
         ledger.inc('daily_muse', 'skipBudgetGross');
         log(`毛 prompt 预算用尽(近 ${cfg.tokenBudgetWindowHours}h 毛量 ${spent.gross}/${grossCap}),本轮跳过`);
@@ -1202,9 +1206,11 @@ async function tickOutsideRun(): Promise<void> {
         const fresh = loadSpecialAgentsConfig().muse;
         if (!fresh.enabled || !fresh.cacheKeepalive || fresh.cacheKeepaliveMinutes !== cfg.cacheKeepaliveMinutes ||
             await resolveBackgroundModelId(fresh.modelId) !== cfg.modelId) return false;
-        if (fresh.maxTokensPerWindow > 0) {
+        const latest = sharedUsage(Date.now()-fresh.tokenBudgetWindowHours*3600000);
+        if (fresh.maxTokensPerWindow > 0 || latest.cap) {
           const used = await tokensInWindow(userId, fresh.tokenBudgetWindowHours);
-          if (used.billable >= fresh.maxTokensPerWindow || used.gross >= fresh.maxTokensPerWindow * GROSS_TOKENS_FACTOR) return false;
+          if (latest.blocked(used.billable,fresh.maxTokensPerWindow) ||
+              (fresh.maxTokensPerWindow && used.gross + latest.gross >= fresh.maxTokensPerWindow * GROSS_TOKENS_FACTOR)) return false;
         }
         return scope === cacheScope() &&
           Date.now() < lastCycleAt + fresh.heartbeatMinutes * 60_000 && isWithinActiveHours(fresh, nowHour()) &&
@@ -1233,6 +1239,15 @@ async function tickOutsideRun(): Promise<void> {
     lastError = e?.message || String(e);
     log(`tick 失败:${lastError}`);
   } finally {
+    if (allowSuper && timer && !pendingKick && !wakeRequestedAt && !pendingJournal) {
+      try {
+        if (remoteLocked()) throw Error('Locked');
+        const {runSuper}=await import('./superRuntime.js');
+        const user=museUserId();
+        await runSuper(user,()=>tokensInWindow(user,loadSpecialAgentsConfig().muse.tokenBudgetWindowHours),
+          async()=>!!timer && !pendingKick && !wakeRequestedAt && !deferForWake() && !await anyUserRunActive() && !await anyMuseRunActive(user));
+      } catch { log('Super Agent activity unavailable'); }
+    }
     ticking = false;
     if (pendingKick) { pendingKick = false; kickMuse(); }
   }
@@ -1263,7 +1278,7 @@ export function startMuseSupervisor(): void {
   if (!isLocal()) return;
   // setTimeout 链而非 setInterval:每轮重读配置,用户把心跳改细/改粗下一轮就生效(改配置的路由还会 kickMuse 催一次)。
   const arm = (): void => {
-    timer = setTimeout(() => { void tick().finally(arm); }, nextPollMs());
+    timer = setTimeout(() => { void tick().finally(() => { if (timer) arm(); }); }, nextPollMs());
     (timer as any).unref?.();
   };
   log(`supervisor 启动(巡检 ${nextPollMs() / 60_000} 分钟;15s 后首次)`);
@@ -1304,6 +1319,7 @@ export const __museTickForTests = (): Promise<void> => tick();
 export const __museAliveBeatForTests = (now: number): void => aliveBeat(now);
 
 export function stopMuseSupervisor(): void {
+  void import('./superRuntime.js').then(m=>m.cancelSuper());
   clearMuseCache();
   if (timer) { clearTimeout(timer); timer = null; }
   if (kickTimer) { clearTimeout(kickTimer); kickTimer = null; }

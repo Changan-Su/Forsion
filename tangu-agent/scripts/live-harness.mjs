@@ -416,6 +416,10 @@ OPT_IN.add('decisiongate'); // --only decisiongate:Historian 决策闸(beta);要
 OPT_IN.add('musechat');
 KEYS.push('musetodo'); OPT_IN.add('musetodo'); // --only musetodo:Muse 提待办必带依据(11-20,scripts/lib/muse-todo-live.mjs);--todo-neg = 只有随口抱怨,不该提;新 home 单独跑
 KEYS.push('museinbox'); OPT_IN.add('museinbox'); // --only museinbox:卜算子收件箱按信去重(12-06,scripts/lib/muse-inbox-live.mjs);新 home 单独跑
+KEYS.push('solodispatch'); OPT_IN.add('solodispatch');
+KEYS.push('supersocial'); OPT_IN.add('supersocial');
+KEYS.push('superpost'); OPT_IN.add('superpost');
+KEYS.push('superagent'); OPT_IN.add('superagent');
 KEYS.push('musecache'); OPT_IN.add('musecache'); // --only musecache:两小时心跳之间续两次缓存，读同一周期的 usage
 KEYS.push('musewakenow'); OPT_IN.add('musewakenow'); // --only musewakenow:面板「叫醒」(11-08)—— 时段外、心跳没到点,点一下就起一轮完整的周期
 OPT_IN.add('museautosugg'); // --only museautosugg:一个 Muse 周期之后,自动化首页有没有它放上的任务建议(--autosugg-off = 负对照:开关关掉,工具不给)
@@ -1225,6 +1229,11 @@ const desktopCfg = join(OUT, 'userData', 'tangu-desktop-config.json');
 mkdirSync(dirname(OUT), { recursive: true });
 try { mkdirSync(OUT); } catch (e) { console.error(e?.code === 'EEXIST' ? `产物目录已存在:${OUT}(旧 state.db/旧 MEMORY 会污染结论,换一个或删掉)` : String(e?.message || e)); process.exit(2); }
 mkdirSync(home, { recursive: true }); mkdirSync(workspace, { recursive: true });
+if (ONLY.has('superpost')) {
+  const bundle = resolve(opt('plugin-src', resolve(root, '../extensions/forsion-luoshu')));
+  if (!existsSync(join(bundle, 'tangu-plugins/luoshu/store.mjs'))) throw Error('Provide Luoshu with --plugin-src');
+  cpSync(bundle, join(shared,'plugins/forsion-luoshu'), { recursive:true });
+}
 const BLUEBIRD_SRC = ONLY.has('bluebird') ? resolve(opt('plugin-src', '')) : null;
 if (BLUEBIRD_SRC) {
   if (!existsSync(join(BLUEBIRD_SRC, 'harness/live-check.mjs'))) throw new Error('--plugin-src must point to the Bluebird bundle');
@@ -7282,6 +7291,74 @@ Then reply with only the command output.`,
   await scenario('shellreal', 'shellreal 真实任务:最近文件 / 批量改名 / 大文件 / git + npm / 删除 + 环境说明', async () => {
     const { shellRealLive } = await import('./lib/shell-real-live.mjs');
     return shellRealLive({ run, workspace, OUT, shared, argv });
+  });
+
+  await scenario('solodispatch', '普通 Agent 私聊独立派遣与回报', async () => {
+    const { session } = await api('/agent/solo/agent/aria/open',{method:'POST',body:'{}'});
+    const ev = await run(session.id,'请帮我在后台独立撰写一份三阶段摄影课程大纲，成果标题带上 LENS-92。我还要在这里继续聊别的。',120000);
+    const kids = (await api('/agent/sessions?limit=500')).sessions.filter(x=>x.parent_session_id===session.id);
+    const report = kids.length && await until(async()=> {
+      const rows = (await api('/agent/sessions/'+session.id+'/messages?limit=100')).messages;
+      return rows.some(x=>String(x.content).startsWith('<child_sessions_update>') && /status="finished">[^<]*LENS-92[^<]*(阶段|摄影)/.test(String(x.content)));
+    },120000);
+    return {ok:kids.length===1 && !!report, detail:'children '+kids.length+', report '+!!report+', tools '+ev.toolArgs?.map(x=>x.name).join(',')};
+  });
+  await scenario('supersocial', '两位 Super Agent 独立私聊与可见性', async () => {
+    const set = (slug,patch) => api('/agent/special/super',{method:'POST',body:JSON.stringify({slug,patch})});
+    const read = slug => api('/agent/special/super?slug='+slug);
+    const before = await read('aria');
+    const muse = (await api('/agent/special/config')).config.muse;
+    try {
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:false}})});
+      await set('aria',{enabled:true,social:true,model:MODEL,life:0,socialShare:100});
+      await set('recita',{enabled:true,social:true,model:MODEL});
+      const chat=await until(async()=> (await read('aria')).entries.find(e=>e.kind==='chat'),95000);
+      const other=await read('recita');
+      const third=await read('xyra');
+      return {ok:!!chat && other.entries.some(e=>e.id===chat.id) && !third.entries.some(e=>e.id===chat.id),
+        detail:'private '+!!chat+', peer entries '+other.entries.length+', outside entries '+third.entries.length};
+    } finally {
+      await set('aria',{enabled:false,life:before.life,socialShare:before.socialShare});
+      await set('recita',{enabled:false});
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})});
+    }
+  });
+  await scenario('superpost', 'Super Agent 双开关自动发帖', async () => {
+    const feed = body => api('/extensions/forsion-luoshu/luoshu/feed',{method:'POST',body:JSON.stringify(body)});
+    const prefs = patch => api('/agent/special/super',{method:'POST',body:JSON.stringify({slug:'aria',patch})});
+    const muse = (await api('/agent/special/config')).config.muse;
+    try {
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:false}})});
+      await feed({op:'state',field:'settings',value:{interests:'',proactive:false,superPosts:true}});
+      // A combined run may already have the manual Luoshu post. It must remain unchanged.
+      const before = await feed({op:'list'});
+      const original = new Map(before.posts.map(p=>[p.id,p.checksum]));
+      await prefs({enabled:true,model:MODEL,share:true,autoShare:true});
+      const post = await until(async()=> {
+        const list = await feed({op:'list'});
+        const author = list.people.find(p=>p.key==='agent:aria')?.uid;
+        const added = list.posts.filter(p=>!original.has(p.id));
+        return author && added.length===1 && added[0].author===author &&
+          list.posts.length===original.size+1 &&
+          list.posts.every(p=>!original.has(p.id) || original.get(p.id)===p.checksum);
+      },90000);
+      return {ok:!!post,detail:'one local post as Aria: '+!!post};
+    } finally {
+      await prefs({enabled:false});
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})});
+    }
+  });
+  await scenario('superagent', 'Super Agent 独立探索与暂停', async () => {
+    const set = patch => api('/agent/special/super',{method:'POST',body:JSON.stringify({slug:'xyra',patch})});
+    const read = () => api('/agent/special/super?slug=xyra');
+    const muse = (await api('/agent/special/config')).config.muse;
+    try {
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:false}})});
+      await set({enabled:true,model:MODEL,focus:'Write a short original journal entry about lunar photography now. Include the word MOONLIGHT.',pace:120});
+      const row=await until(async()=>{const v=await read(); return v.entries.some(e=>e.kind==='journal' && e.text.toUpperCase().includes('MOONLIGHT')) && v.spent>0 ? v:null;},95000);
+      const off=await set({enabled:false});
+      return {ok:!!row && !off.enabled && off.entries.length===row.entries.length,detail:'entries '+off.entries.length+', usage '+off.spent+', enabled '+off.enabled};
+    } finally { await set({enabled:false}); await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})}); }
   });
 
   await scenario('musecache', 'Muse 缓存延续（1 分钟）', async () => {
