@@ -68,6 +68,7 @@ import { hasChatRef, readChatRefs } from '../components/chatDragRef'
 import { useWorkspace, useSpaceStore, UI_MODE, Skeleton, scrollToElement, cancelScrollToElement, SCROLL_TO_ELEMENT_EVENT, useViewModes, ViewHead, inSingleColumnShell, useWideLayout } from '@lcl/engine'
 import { useTranscriptWindow } from './chat2/useTranscriptWindow'
 import { useTailFirst } from './chat2/useTailFirst'
+import { OperationContext, OperationPanel } from './chat2/OperationCard'
 import { AgentDesk, DeskCard, useDeskHome } from './chat2/AgentDesk'
 import { DeskSwitch, HumanDeskCard, HumanDeskPanel, HumanDeskSideCard, useHumanLiveChip } from './chat2/HumanDesk'
 import { HistorianStatus } from './chat2/HistorianStatus'
@@ -959,8 +960,18 @@ export function ChatView({ leaf, params }: ViewProps) {
 
   const [review, setReview] = useState<ReviewTarget>()
   const showReview = review && review.sessionId === activeId && !canvasOn && !params.childSurface
+  const [expandedRun, setExpandedRun] = useState<string>()
+  const activeRun = useApp(state => activeId ? state.runningBySession[activeId] : undefined)
+  const humanOpen = useApp(state => activeId && state.humanDeskBySession[activeId]?.open)
+  const canExpand = !!toolCardDesk && !deskOpenNow && !humanOpen && !childSelections[toolCardDesk] && !showReview
+  const operation = useMemo(() => canExpand && activeRun ? {
+    run: activeRun, expanded: expandedRun === activeRun,
+    toggle: () => setExpandedRun(expandedRun === activeRun ? undefined : activeRun),
+  } : null, [canExpand, activeRun, expandedRun])
+  useEffect(() => { if (!operation?.expanded) setExpandedRun(undefined) }, [operation])
   return (
     <ReviewContext.Provider value={params.childSurface || canvasOn || window.tangu?.remoteCaller || sessionElsewhere ? null : setReview}>
+    <OperationContext.Provider value={operation}>
     <ToolCardDeskContext.Provider value={toolCardDesk}>
     <div
       ref={registerChatView}
@@ -1417,12 +1428,14 @@ export function ChatView({ leaf, params }: ViewProps) {
       </div>
       {showReview && <PullReview key={JSON.stringify(review)} target={review} readOnly={!!params.readOnly} close={() => setReview(undefined)} />}
       {deskEnabled && activeId && !childSelections[activeId] && !canvasOn && !showReview ? (
+        operation?.expanded ? <OperationPanel key={operation.run} sid={activeId} /> :
         <AgentDesk sessionId={activeId} onQuote={deskQuote} switcher={<DeskSwitch sessionId={activeId} />}
           humanPanel={<HumanDeskPanel sessionId={activeId} switcher={<DeskSwitch sessionId={activeId} />} />} />
       ) : null}
       {!params.childSurface && activeId ? <ChildChatPanel key={activeId} parentId={activeId} /> : null}
     </div>
     </ToolCardDeskContext.Provider>
+    </OperationContext.Provider>
     </ReviewContext.Provider>
   )
 }

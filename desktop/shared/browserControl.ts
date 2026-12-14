@@ -1,6 +1,9 @@
 export interface BrowserControlEvent {
   id: string
-  phase: 'open' | 'handoff' | 'resume'
+  owner: string
+  origin: string
+  title?: string
+  phase: 'observed' | 'open' | 'handoff' | 'resume' | 'closed'
 }
 
 export interface BrowserControlClient {
