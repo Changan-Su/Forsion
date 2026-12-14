@@ -398,4 +398,170 @@ describe('Luoshu local bundle', () => {
       code: 'ENOENT',
     })
   })
+  it('edits an Amadeus package in place, guards old checksums and retains discussions and media', async () => {
+    const photo = await upload('png', 'original')
+    const source = '---\ncustom: quiet\n---\n# Morning\n\n![Light](' + photo.path + ')'
+    const { id } = await post(source)
+    const p = await read(id)
+    const { id: reply } = await store.tool(local, { action: 'reply', target: id, source: 'Hello' })
+    await store.request({ op: 'state', field: 'saved', target: id, value: true })
+    const other = createStore(home)
+    await other.request({ op: 'list' })
+    const audio = await upload('wav', 'music')
+    const edit = {
+      op: 'edit',
+      target: id,
+      checksum: p.checksum,
+      source: source.replace('Morning', 'Afternoon') + '\n\n![[' + audio.path + ']]',
+    }
+    await expect(store.request({ ...edit, viewer: 'agent:muse' })).rejects.toThrow('identity')
+    await expect(store.request({ ...edit, source: '---\nfeed_revision: 300\n---\nSpoof' })).rejects.toThrow(
+      'content',
+    )
+    await expect(store.request({ ...edit, source: '![](media/' + randomUUID() + '.png)' })).rejects.toThrow(
+      'media',
+    )
+    await store.request(edit)
+    await expect(other.request({ ...edit, source: 'stale' })).rejects.toThrow('changed')
+    const saved = await other.request({ op: 'detail', target: id })
+    expect(saved).toMatchObject({
+      id,
+      author: p.author,
+      published: p.published,
+      revision: 2,
+      cover: photo.path,
+      source: edit.source,
+    })
+    expect(saved.replies[0].id).toBe(reply)
+    expect((await list()).state.saved).toEqual([id])
+    await expect(
+      store.request({ op: 'edit', target: reply, checksum: saved.replies[0].checksum, source: 'No' }),
+    ).rejects.toThrow('changed')
+    await store.request({ ...edit, checksum: saved.checksum, source: '![[' + audio.path + ']]' })
+    const latest = await read(id)
+    expect(latest.cover).toBeUndefined()
+    expect(latest.files).toHaveLength(1)
+    expect((await store.request({ op: 'media', target: id, path: audio.path, offset: 0 })).data).toBe(
+      Buffer.from('music').toString('base64'),
+    )
+    await expect(readFile(join(root, 'posts', id, photo.path))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('restores posts and replies without reviving stale edits or overwriting a destination', async () => {
+    const { id } = await post('Sunrise')
+    const reply = await store.request({ op: 'publish', parent: id, source: 'Hi', id: randomUUID() })
+    const p = await read(id)
+    const r = await read(reply.id)
+    const item = { target: id, checksum: p.checksum }
+    const child = { target: reply.id, checksum: r.checksum }
+    await store.request({ op: 'remove', ...child })
+    await store.request({ op: 'remove', ...item })
+    store = createStore(home)
+    expect((await list()).trash).toHaveLength(2)
+    expect((await store.request({ op: 'list', viewer: 'agent:muse' })).trash).toEqual([])
+    await expect(store.request({ op: 'restore', ...child })).rejects.toThrow('missing')
+    await expect(store.request({ op: 'restore', ...item, viewer: 'agent:muse' })).rejects.toThrow('identity')
+    await expect(store.request({ op: 'restore', ...item, checksum: 'bad' })).rejects.toThrow('changed')
+    await mkdir(join(root, 'posts', id))
+    await expect(store.request({ op: 'restore', ...item })).rejects.toThrow('changed')
+    await rm(join(root, 'posts', id), { recursive: true })
+    await store.request({ op: 'restore', ...item })
+    await store.request({ op: 'restore', ...child })
+    await expect(store.request({ op: 'edit', ...item, source: 'old' })).rejects.toThrow('changed')
+    const thread = await read(id)
+    expect(thread.revision).toBe(3)
+    expect(thread.replies.map((x: { id: string }) => x.id)).toEqual([reply.id])
+    await store.request({ op: 'edit', ...child, checksum: thread.replies[0].checksum, source: 'Updated' })
+    expect((await read(id)).replies[0].body).toBe('Updated')
+    expect((await list()).trash).toEqual([])
+  })
+
+  it('keeps assisted and request receipts through edits, trash and permanent removal', async () => {
+    const draft = await store.tool(local, { action: 'draft', source: 'For review' })
+    const input = {
+      op: 'publish',
+      source: 'Initial',
+      id: randomUUID(),
+      confirmed: true,
+      draft: draft.id,
+      checksum: (await read(draft.id)).checksum,
+    }
+    const { id } = await store.request(input)
+    await store.request({ op: 'edit', target: id, checksum: (await read(id)).checksum, source: 'Revised' })
+    const p = await read(id)
+    expect(p.assisted).toBeTruthy()
+    const item = { target: id, checksum: p.checksum }
+    await store.request({ op: 'remove', ...item })
+    await expect(store.request({ op: 'purge', ...item, checksum: 'wrong' })).rejects.toThrow('changed')
+    expect((await list()).trash).toHaveLength(1)
+    await expect(store.request({ op: 'purge', ...item })).rejects.toThrow('confirm')
+    await store.request({ op: 'purge', ...item, confirmed: true })
+    store = createStore(home)
+    expect((await list()).drafts).toEqual([])
+    expect((await list()).trash).toEqual([])
+    await expect(store.request(input)).rejects.toThrow('changed')
+    await expect(store.request({ ...input, id: randomUUID() })).rejects.toThrow()
+    await expect(readFile(join(root, 'trash', id, 'post.md'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(JSON.parse(await readFile(join(root, 'retired', id), 'utf8'))).toEqual({
+      draft: draft.id,
+      request: input.id,
+    })
+  })
+
+  it('cleans interrupted purges on a later write without treating partial files as a post', async () => {
+    const ledger = join(root, 'retired')
+    await post('Still here')
+    const id = randomUUID()
+    const pending = join(ledger, '.purge-' + id)
+    const unrelated = join(ledger, '.purge-' + randomUUID())
+    await mkdir(pending, { recursive: true })
+    await mkdir(unrelated)
+    await writeFile(join(pending, 'fragment'), 'left over')
+    await writeFile(join(unrelated, 'keep'), 'unknown')
+    await writeFile(join(ledger, id), JSON.stringify({ request: randomUUID() }))
+    store = createStore(home)
+    expect((await list()).issues).toBe(0)
+    expect((await list()).trash).toEqual([])
+    await post('Another')
+    expect((await list()).posts).toHaveLength(2)
+    await expect(readFile(join(pending, 'fragment'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(join(unrelated, 'keep'), 'utf8')).toBe('unknown')
+  })
+
+  it('explains local topic and author signals, allows opting out and keeps readers isolated', async () => {
+    const share = async (agentSlug: string, source: string) =>
+      (await store.tool({ ...local, agentSlug }, { action: 'post', source })).id
+    const a = await share('muse', 'Evening #art')
+    const b = await share('xyra', 'Sunrise #art')
+    const c = await share('muse', 'Birds')
+    const d = await share('xyra', 'Piano #jazz')
+    const state = (field: string, target: string, value = true) =>
+      store.request({ op: 'state', field, target, value })
+    const prefs = (personalized: boolean) =>
+      store.request({
+        op: 'state',
+        field: 'settings',
+        value: { personalized, proactive: false, interests: 'jazz' },
+      })
+    await state('saved', a)
+    await state('history', a)
+    let result = await list()
+    expect(result.reasons[b]).toEqual({ reason: 'topic', tag: 'art' })
+    expect(result.reasons[c].reason).toBe('author')
+    expect(result.ranked.indexOf(b)).toBeLessThan(result.ranked.indexOf(d))
+    expect((await store.request({ op: 'list', viewer: 'agent:xyra' })).reasons[b].reason).toBe('recent')
+    await prefs(true)
+    expect((await list()).reasons[d]).toEqual({ reason: 'interest', tag: 'jazz' })
+    await state('less', d)
+    await prefs(false)
+    store = createStore(home)
+    result = await list()
+    expect(result.ranked).toEqual(
+      result.posts.map((p: { id: string }) => p.id).filter((id: string) => id !== d),
+    )
+    expect(result.reasons[b].reason).toBe('latest')
+    await state('less', d, false)
+    await prefs(true)
+    expect((await list()).ranked[0]).toBe(d)
+  })
 })
