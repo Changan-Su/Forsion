@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, Layers, MoreHorizontal, Plus, RefreshCw, Trash2, X } from 'lucide-react'
 import { registerMessages, useI18n } from '../i18n'
 import { saveModelPickerPreferences, useModelPickerPreferences, type ModelPickerPreferences } from '../modelPickerPreferences'
@@ -82,7 +82,7 @@ function CtxWindowInput({ model, onSave }: { model: ModelInfo; onSave: (modelId:
  */
 export type LibKind = ModelKind | 'websearch'
 
-export function ModelPickerSettings({ catalog, kind: rawKind, onKind, subscriptionIds, onContextWindow, onRefresh, loading, autoCompact, sources, webSearch, footer, onAddModels, rowActions, defaultChatId, providerFilter, onProviderFilter }: {
+export function ModelPickerSettings({ catalog, kind: rawKind, onKind, subscriptionIds, onContextWindow, onRefresh, loading, autoCompact, sources, webSearch, footer, additionNotice, onAddConnection, onAddModels, rowActions, defaultChatId, providerFilter, onProviderFilter }: {
   catalog: Record<ModelKind, CatalogItem[]>
   kind: LibKind
   onKind: (k: LibKind) => void
@@ -98,6 +98,8 @@ export function ModelPickerSettings({ catalog, kind: rawKind, onKind, subscripti
   webSearch?: ReactNode
   /** 页底(脱敏设置、导入本机配置之类)。 */
   footer?: ReactNode
+  additionNotice?: ReactNode
+  onAddConnection?: () => void
   onAddModels?: () => void
   /** 每行的 ⋯ 菜单;返回空 = 这行没有 ⋯。 */
   rowActions?: (c: CatalogItem, kind: ModelKind) => CapabilityMenuItem[]
@@ -114,6 +116,22 @@ export function ModelPickerSettings({ catalog, kind: rawKind, onKind, subscripti
   const [query, setQuery] = useState('')
   const [source, setSource] = useState<'all' | 'forsion' | 'direct'>('all')
   const [groupsOpen, setGroupsOpen] = useState(false)
+  const listRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (listRef.current) listRef.current.scrollTop = 0
+  }, [kind, query, source, providerFilter])
+  const desktopList = !!sources && !showWebSearch
+  useLayoutEffect(() => {
+    const list = listRef.current
+    if (!desktopList || !list?.firstElementChild) return
+    // Short lists should still let the wheel move the surrounding settings page.
+    const observer = new ResizeObserver(() => {
+      list.style.overscrollBehaviorY = list.scrollHeight > list.clientHeight ? 'contain' : 'auto'
+    })
+    observer.observe(list)
+    observer.observe(list.firstElementChild)
+    return () => observer.disconnect()
+  }, [desktopList])
   const [error, setError] = useState('')
   const save = (next: ModelPickerPreferences) => {
     try { saveModelPickerPreferences(next); setError('') } catch (e) { setError(String(e)) }
@@ -165,18 +183,25 @@ export function ModelPickerSettings({ catalog, kind: rawKind, onKind, subscripti
           {prefs.groups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
         </select>}
         {m && <SettingsSwitch checked={visible} label={t('picker.visibleModel', { name: c.name })} onChange={(on) => save({ ...prefs, hidden: on ? prefs.hidden.filter((id) => id !== c.id) : [...prefs.hidden, c.id] })} />}
-        {actions.length > 0 && <CapabilityMenu label={t('lib.rowActions', { name: c.name })} className="model-lib-more" items={actions}><MoreHorizontal size={15} /></CapabilityMenu>}
+        {actions.length > 0 && <CapabilityMenu label={t('lib.rowActions', { name: c.name })} closeOnScroll={!!sources} className="model-lib-more" items={actions}><MoreHorizontal size={15} /></CapabilityMenu>}
       </div>} />
   }
 
-  // 有来源胶囊(桌面的模型与服务页)时,添加 / 分组 / 刷新挪到胶囊那一行的右端:类型标签多了「联网搜索」,一行放不下
-  const actions = <>
-    {!showWebSearch && onAddModels && <button className="btn primary sm" onClick={onAddModels}><Plus size={12} />{t('lib.addModels')}</button>}
-    {!showWebSearch && kind === 'llm' && <button className="btn ghost sm" aria-expanded={groupsOpen} onClick={() => setGroupsOpen((o) => !o)}><Layers size={12} />{t('picker.groups')}</button>}
-    {!showWebSearch && onRefresh && <button className="btn ghost sm" disabled={loading} onClick={onRefresh}><RefreshCw size={12} className={loading ? 'spin' : ''} />{t('lib.refresh')}</button>}
+  const listActions = <>
+    {kind === 'llm' && <button type="button" className="icon-btn" title={t('picker.groups')} aria-label={t('picker.groups')}
+      aria-expanded={groupsOpen} onClick={() => setGroupsOpen(open => !open)}><Layers size={15} /></button>}
+    {onRefresh && <button type="button" className="icon-btn" title={t('lib.refresh')} aria-label={t('lib.refresh')}
+      disabled={loading} onClick={onRefresh}><RefreshCw size={15} className={loading ? 'spin' : ''} /></button>}
   </>
   return <div className="model-lib">
-    {sources && <div className="model-lib-top">{sources}<div className="model-lib-actions">{actions}</div></div>}
+    {sources && <div className="model-lib-top">
+      {sources}
+      <div className="msvc-add-pair">
+        {onAddConnection && <button type="button" className="btn ghost sm msvc-chip-add" onClick={onAddConnection}><Plus size={12} />{t('msvc.addConnection')}</button>}
+        {onAddModels && <button type="button" className="btn primary sm" onClick={onAddModels}><Plus size={12} />{t('lib.addModels')}</button>}
+      </div>
+    </div>}
+    {additionNotice}
     <div className="model-lib-bar">
       <div className="seg" role="group" aria-label={t('lib.kinds')}>
         {MODEL_KINDS.map((k) => <button key={k} aria-pressed={!showWebSearch && k === kind} className={!showWebSearch && k === kind ? 'active' : ''} onClick={() => { onKind(k); setQuery('') }}>
@@ -184,29 +209,28 @@ export function ModelPickerSettings({ catalog, kind: rawKind, onKind, subscripti
         </button>)}
         {webSearch && <button aria-pressed={showWebSearch} className={showWebSearch ? 'active' : ''} data-kind="websearch" onClick={() => { onKind('websearch'); setQuery('') }}>{t('lib.kind.websearch')}</button>}
       </div>
-      {!sources && <><span className="grow" />{actions}</>}
     </div>
     {showWebSearch ? <div className="model-lib-websearch" data-lib-kind="websearch">{webSearch}</div> : <>
-    {kind === 'llm' && groupsOpen && <SettingsPanel icon={<Layers size={14} />} title={t('picker.groups')}>
-      <div className="model-lib-groups">
-        {prefs.groups.map((g, index) => <div key={g.id} className="model-catalog-group-editor">
-          <input aria-label={t('picker.groupName')} maxLength={100} defaultValue={g.name} onBlur={(e) => {
-            const next = e.currentTarget.value.trim()
-            if (next) save({ ...prefs, groups: prefs.groups.map((x) => x.id === g.id ? { ...x, name: next } : x) })
-            else e.currentTarget.value = g.name
-          }} />
-          <button className="icon-btn" title={t('picker.moveUp')} disabled={index === 0} onClick={() => move(index, -1)}><ArrowUp size={13} /></button>
-          <button className="icon-btn" title={t('picker.moveDown')} disabled={index === prefs.groups.length - 1} onClick={() => move(index, 1)}><ArrowDown size={13} /></button>
-          <button className="icon-btn" title={t('picker.deleteGroup')} onClick={() => save({ ...prefs, groups: prefs.groups.filter((x) => x.id !== g.id) })}><Trash2 size={13} /></button>
-        </div>)}
-        <form className="model-catalog-toolbar" onSubmit={(e) => { e.preventDefault(); if (name.trim()) { save({ ...prefs, groups: [...prefs.groups, { id: crypto.randomUUID(), name: name.trim() }] }); setName('') } }}>
-          <input value={name} onChange={(e) => setName(e.target.value)} maxLength={100} placeholder={t('picker.groupName')} aria-label={t('picker.groupName')} />
-          <button className="btn ghost sm" disabled={!name.trim()}><Plus size={13} />{t('picker.addGroup')}</button>
-        </form>
-      </div>
-    </SettingsPanel>}
     {kind === 'llm' && autoCompact}
-    <SettingsPanel title={t(`lib.kind.${kind}`)} description={kind === 'llm' ? t('lib.hint.llm') : slotOnly ? t('lib.hint.slotOnly') : t('picker.hint')}>
+    <SettingsPanel actions={kind === 'llm' || onRefresh ? listActions : undefined} title={t(`lib.kind.${kind}`)} description={kind === 'llm' ? t('lib.hint.llm') : slotOnly ? t('lib.hint.slotOnly') : t('picker.hint')}>
+      {kind === 'llm' && groupsOpen &&
+        <div className="model-lib-groups" role="group" aria-label={t('picker.groups')}>
+          <strong>{t('picker.groups')}</strong>
+          {prefs.groups.map((g, index) => <div key={g.id} className="model-catalog-group-editor">
+            <input aria-label={t('picker.groupName')} maxLength={100} defaultValue={g.name} onBlur={(e) => {
+              const next = e.currentTarget.value.trim()
+              if (next) save({ ...prefs, groups: prefs.groups.map((x) => x.id === g.id ? { ...x, name: next } : x) })
+              else e.currentTarget.value = g.name
+            }} />
+            <button className="icon-btn" title={t('picker.moveUp')} disabled={index === 0} onClick={() => move(index, -1)}><ArrowUp size={13} /></button>
+            <button className="icon-btn" title={t('picker.moveDown')} disabled={index === prefs.groups.length - 1} onClick={() => move(index, 1)}><ArrowDown size={13} /></button>
+            <button className="icon-btn" title={t('picker.deleteGroup')} onClick={() => save({ ...prefs, groups: prefs.groups.filter((x) => x.id !== g.id) })}><Trash2 size={13} /></button>
+          </div>)}
+          <form className="model-catalog-toolbar" onSubmit={(e) => { e.preventDefault(); if (name.trim()) { save({ ...prefs, groups: [...prefs.groups, { id: crypto.randomUUID(), name: name.trim() }] }); setName('') } }}>
+            <input value={name} onChange={(e) => setName(e.target.value)} maxLength={100} placeholder={t('picker.groupName')} aria-label={t('picker.groupName')} />
+            <button className="btn ghost sm" disabled={!name.trim()}><Plus size={13} />{t('picker.addGroup')}</button>
+          </form>
+        </div>}
       {items.length > 0 && <div className="model-lib-toolbar">
         <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t('model.searchPlaceholder')} aria-label={t('model.searchPlaceholder')} />
         {providerFilter
@@ -217,10 +241,13 @@ export function ModelPickerSettings({ catalog, kind: rawKind, onKind, subscripti
           <button className="btn ghost sm" onClick={() => save({ ...prefs, hidden: [...new Set([...prefs.hidden, ...hideable.map((c) => c.id)])] })}>{t('picker.hideAll')}</button>
         </>}
       </div>}
-      {sections.map((sec) => <div key={sec.key}>
-        <div className="model-lib-section">{sec.title}<span>· {sec.rows.length}</span></div>
-        {sec.rows.map(row)}
-      </div>)}
+      <div ref={listRef} className={sources ? 'model-lib-scroll' : undefined}
+        role="region" aria-label={t(`lib.kind.${kind}`)}>
+        <div>{sections.map((sec) => <div key={sec.key}>
+          <div className="model-lib-section">{sec.title}<span>· {sec.rows.length}</span></div>
+          {sec.rows.map(row)}
+        </div>)}</div>
+      </div>
       {!items.length && <div className="hint model-lib-empty">{t('lib.empty')}</div>}
       {error && <div className="hint model-catalog-error" role="alert">{error}</div>}
     </SettingsPanel>
