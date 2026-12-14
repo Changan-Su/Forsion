@@ -25,7 +25,14 @@ import { saveResponseAs } from '../services/nativeDownload'
 
 export type ExecMode = 'host' | 'sandbox' | undefined
 
+export function imageSourceKey(f: DisplayFile) {
+  return f.source === 'generate_image' || f.source === 'edit_image' || f.source === 'recover_image'
+    ? 'delivery.imageTool' : 'delivery.imageUnknown'
+}
+
 registerMessages({
+  'delivery.imageTool': { zh: '来自图像工具', en: 'From an image tool' },
+  'delivery.imageUnknown': { zh: '图片文件 · 来源未核实', en: 'Image file · Source unverified' },
   'inlineSet.markup': { zh: '标注修改', en: 'Mark up' },
   'inlineSet.useThis': { zh: '用这张继续', en: 'Continue with this' },
   'inlineSet.more': { zh: '再来 {count} 张', en: '{count} more' },
@@ -116,7 +123,9 @@ const InlineMedia: React.FC<{
   )
   if (!imageSrc) return null
   // 点开 = 就地看图(A2);原来的去处(主区文件标签页)挪到看图顶栏的「在标签页打开」
-  return <img className="inline-file-img" src={imageSrc} alt={f.name} title={f.name} draggable={false} onError={() => setFailed(true)} {...viewableProps({ name: f.name, alt: { label: translate('viewer.openTab'), run: onClick }, edit: { sessionId } })} />
+  return <div style={{ maxWidth: '100%' }}><img className="inline-file-img" src={imageSrc} alt={f.name} title={f.name} draggable={false} onError={() => setFailed(true)} {...viewableProps({ name: f.name, alt: { label: translate('viewer.openTab'), run: onClick }, edit: { sessionId } })} />
+    <div style={{ fontSize: 'var(--ui-font-caption)', color: 'var(--text-muted)' }}>{translate(imageSourceKey(f))}</div>
+  </div>
 }
 
 /** 媒体字节 → 可用的 src:dataUrl / 沙箱下载地址直接用,host 文件读出来转 blob URL(卸载时回收)。want = 现在就要(音视频进视口才取)。 */
@@ -139,13 +148,21 @@ export function useMediaSrc(f: DisplayFile, cfg: TanguDesktopConfig, sessionId: 
         const data = await targetFor(f, cfg, sessionId, execMode).load()
         if (cancelled) return
         if (!data || 'tooLarge' in data) { setFailed(true); return }
+        if (kind === 'image' && f.sha256) {
+          const hash = await crypto.subtle.digest('SHA-256', new Uint8Array(data.bytes))
+          if (cancelled) return
+          if (Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('') !== f.sha256) {
+            setFailed(true)
+            return
+          }
+        }
         const type = mimeForExt(f.name) || f.mime || data.mimeType
         url = URL.createObjectURL(new Blob([data.bytes as BlobPart], { type }))
         setSrc(url)
       } catch { if (!cancelled) setFailed(true) }
     })()
     return () => { cancelled = true; if (url) URL.revokeObjectURL(url) }
-  }, [direct, f.path, f.dataUrl, f.name, f.mime, sourceId, execMode, kind, visible]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [direct, f.sha256, f.path, f.dataUrl, f.name, f.mime, sourceId, execMode, kind, visible]) // eslint-disable-line react-hooks/exhaustive-deps
   return { src: direct || src, failed, setFailed }
 }
 
@@ -190,6 +207,7 @@ const ImageSet: React.FC<{ files: DisplayFile[]; cfg: TanguDesktopConfig; sessio
   const more = (): void => { void useApp.getState().send(translate('inlineSet.moreMsg', { count: files.length, name: files[0].name }), [], undefined, undefined, undefined, sessionId) }
   return (
     <div className="inline-set">
+      {mainSrc && <div style={{ fontSize: 'var(--ui-font-caption)', color: 'var(--text-muted)' }}>{translate(imageSourceKey(f))}</div>}
       <div className="inline-set-row">
         <div className="inline-set-main">
           {mainSrc
@@ -237,7 +255,7 @@ export const InlineFiles: React.FC<{
   if (!files.length) return null
   const open = (f: DisplayFile) => onOpenPreview?.(targetFor(f, cfg, sessionId, execMode))
   // 只给生图工具的产出成组:display_file 展示的截图、表情包照旧逐张排(它们没有「再来 N 张」可言)
-  const images = files.filter((f) => (f.source === 'generate_image' || f.source === 'edit_image') && previewKindFor(f.mime || '', f.name) === 'image')
+  const images = files.filter((f) => imageSourceKey(f) === 'delivery.imageTool' && previewKindFor(f.mime || '', f.name) === 'image')
   const rest = images.length >= 2 ? files.filter((f) => !images.includes(f)) : files
   return (
     <div className="inline-file-grid">

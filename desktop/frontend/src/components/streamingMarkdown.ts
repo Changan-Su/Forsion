@@ -33,10 +33,16 @@ export function markdownSnapshot(source: string, previous?: MarkdownSnapshot): M
   if (hasGlobalDefinition(tree)) return { source, chunks: [chunk(source)], whole: true }
   let headingStart = stable.reduce((n, c) => n + c.headings, 0)
   const groups: Array<{ start: number; headings: number }> = []
+  // An unfinished dollar fence renders as prose. Keep its entire suffix mutable
+  // until a closing fence can reclassify all intervening paragraphs as one block.
+  let pendingDollarFence = false
   tree.children.forEach((node, i) => {
     const start = node.position?.start.offset ?? 0
     const gap = i ? tail.slice(tree.children[i - 1].position?.end.offset ?? 0, start).replace(/\r\n?/g, '\n') : ''
-    if (!groups.length || /\n[\t ]*\n/.test(gap)) groups.push({ start: i ? lineStart(tail, start) : 0, headings: 0 })
+    if (!groups.length || (!pendingDollarFence && /\n[\t ]*\n/.test(gap))) groups.push({ start: i ? lineStart(tail, start) : 0, headings: 0 })
+    if (!pendingDollarFence && node.type !== 'math' && node.type !== 'code') {
+      pendingDollarFence = /^[ \t>]*[$]{2,}[^$\r\n]*$/m.test(tail.slice(start, node.position?.end.offset))
+    }
     groups[groups.length - 1].headings += countHeadings(node)
   })
   const chunks = groups.map((group, i) => {

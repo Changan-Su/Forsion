@@ -1210,15 +1210,18 @@ const loadReported = new Set<string>()
 /** Plugins whose current setup generation settled successfully (sync return, or async resolve while still alive).
  *  Host clean-ups that act on "this plugin no longer declares X" wait for it, so a half-registered plugin (async
  *  setup still awaiting, sibling views not yet registered) is never read as its final declaration. */
-const settledSetups = new Set<string>()
+// Keep the activation snapshot. Metadata-only refreshes replace the catalog object.
+const settledSetups = new Map<string, AmadeusPlugin>()
 const settleListeners = new Set<(id: string) => void>()
 export const pluginSetupSettled = (id: string): boolean => settledSetups.has(id)
 export function onPluginSetupSettled(fn: (id: string) => void): () => void {
   settleListeners.add(fn)
   return () => { settleListeners.delete(fn) }
 }
-function markSetupSettled(id: string): void {
-  settledSetups.add(id)
+function markSetupSettled(plugin: AmadeusPlugin, scope: EffectScope): void {
+  const { id } = plugin
+  if (!scope.alive() || liveScopes.get(id) !== scope) return
+  settledSetups.set(id, plugin)
   for (const fn of [...settleListeners]) {
     try { fn(id) } catch (e) { console.error(`[amadeus] setup-settled listener failed`, e) }
   }
@@ -3759,7 +3762,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
     }
     if (r && typeof (r as PromiseLike<unknown>).then === 'function') {
       void Promise.resolve(r).then((d) => {
-        if (scope.alive()) { loaded('ok'); markSetupSettled(id); settleNoteRendererReload(id, true) }
+        if (scope.alive()) { loaded('ok'); markSetupSettled(plugin, scope); settleNoteRendererReload(id, true) }
         if (typeof d !== 'function') return
         if (scope.alive()) set((s) => ({ disposers: { ...s.disposers, [id]: d } }))
         else try { d() } catch (e) { console.error(`[amadeus] plugin "${id}" stale disposer failed`, e) }
@@ -3776,7 +3779,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
       disposers: { ...s.disposers, [id]: typeof r === 'function' ? r : undefined },
       lastSetupError: { ...s.lastSetupError, [id]: undefined as unknown as string },
     }))
-    if (!(r && typeof (r as PromiseLike<unknown>).then === 'function')) markSetupSettled(id)
+    if (!(r && typeof (r as PromiseLike<unknown>).then === 'function')) markSetupSettled(plugin, scope)
     // locked 包:旧开关拨下的「关」留在 localStorage 里没意义(它跟主进程开关走),跑起来就顺手擦掉。
     if (plugin.locked && get().disabledIds.includes(id)) {
       set((s) => ({ disabledIds: s.disabledIds.filter((x) => x !== id) }))
@@ -4225,4 +4228,20 @@ export function listPluginAutomationEvents(): { name: string; label?: string }[]
     for (const ev of p.events) out.push({ name: `plugin:${p.id}:${ev.name}`, label: ev.label })
   }
   return out
+}
+
+/** Compare the local entry point only. This says nothing about engine plugins or feature health. */
+export function windowPluginStatus(id: string, source?: ExternalPluginSource) {
+  const state = usePluginStore.getState()
+  if (state.lastSetupError[id] !== undefined) return { status: 'failed' } as const
+  if (!state.activeIds.includes(id)) return { status: state.initialized ? 'inactive' : 'unknown' } as const
+  const plugin = settledSetups.get(id)
+  if (!plugin) return { status: 'starting' } as const
+  const loaded = plugin.version
+  if (plugin.dev) return { status: 'development', loaded } as const
+  if (!source || source.id !== id || source.inventoryIncomplete || source.blocked || source.dev)
+    return { status: 'unknown', loaded } as const
+  if (plugin.dir !== source.dir || plugin.packageId !== source.packageId || !sameRuntime(plugin, source))
+    return { status: 'different', loaded } as const
+  return { status: loaded === source.version ? 'same' : 'manifest', loaded } as const
 }

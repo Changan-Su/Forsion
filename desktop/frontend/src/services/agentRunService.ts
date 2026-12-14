@@ -145,10 +145,23 @@ export function unitFailureMessage(t: EngineTarget, v: Verdict, code?: unknown, 
   }
 }
 
+export async function checkRunReceipt(t: EngineTarget, sessionId: string, requestId: string, retryOf?: string): Promise<boolean | null> {
+  try {
+    const query = new URLSearchParams({ session_id: sessionId, client_request_id: requestId })
+    if (retryOf) query.set('retry_of', retryOf)
+    const response = await engineRequest(t, '/agent/runs/receipt?' + query, { signal: AbortSignal.timeout(5000) })
+    if (!response.ok) return null
+    const result = await response.json()
+    return typeof result?.accepted === 'boolean' ? result.accepted : null
+  } catch { return null }
+}
+
 export async function startRun(
   t: EngineTarget,
   params: {
     sessionId: string
+    requestId?: string
+    retryOf?: string
     message: string
     modelId?: string
     attachments?: Attachment[]
@@ -169,6 +182,8 @@ export async function startRun(
     method: 'POST',
     body: JSON.stringify({
       session_id: params.sessionId,
+      client_request_id: params.requestId,
+      retry_of: params.retryOf,
       model_id: params.modelId || undefined,
       app_id: AGENT_APP_ID,
       client: currentClientId(),
@@ -176,6 +191,7 @@ export async function startRun(
       // ⚠️ 字段**在场即代表本端会处理 `ui_cmd` 事件**,引擎据此 default-deny 三个界面工具;
       //    所以哪怕目录为空也要送(送空数组 ≠ 不送)。目录随端而异是正确行为。
       ui_commands: buildCommandCatalog(),
+      time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       ui_settings: readUiSettings(),
       ...(sendsAppCardCatalog(currentPlatform()) ? { ui_cards: collectIntelligentCards() } : {}),
       // 同类握手:本端有输入框上方的审批托盘(views/chat2/ApprovalTray),待批卡能攒多张、各自兑现。

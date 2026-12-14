@@ -1322,6 +1322,7 @@ export interface AmadeusApi {
   pluginStorageUrl?(pluginId: string, rootRel: string): string | null
   /** Discover user plugins under the vault's .amadeus/plugins/ folder. */
   listPlugins(): Promise<ExternalPluginSource[]>
+  inspectLocalPlugins?(): Promise<ExternalPluginSource[]>
   pluginFileExtensions?(): Promise<string[]>
   onPluginFileExtensionsChanged?(cb: (extensions: string[]) => void): () => void
   /** Open the plugins folder in the OS file manager (creating it if needed). dir = one plugin's directory name:

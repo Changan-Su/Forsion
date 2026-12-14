@@ -1,3 +1,4 @@
+import { splitZone } from '../../contracts/requestZone.js';
 /**
  * manage_schedule —— agent 管理自己的日程(agents/<slug>/CALENDAR.db,原 SCHEDULE.db;见 services/agentSchedule.ts)。
  *
@@ -13,9 +14,12 @@
 import type { ToolProvider } from '../toolRegistry.js';
 import {
   loadSchedule,
+  nextScheduleOccurrence,
+  scheduleTime,
   entriesOf,
   validateEntryInput,
   upsertEntry,
+  ensureEntry,
   removeEntry,
   ranHere,
   type ScheduleEntry,
@@ -26,13 +30,15 @@ import { effectiveRemote, remoteManagementDenied } from '../../services/remoteOr
 import { standInManageDenied, standInOf } from '../../services/accessDomain.js';
 
 function fmt(e: ScheduleEntry): string {
+  const due = nextScheduleOccurrence(e);
+  const when = due ? ' next due ' + scheduleTime(due, e.timeZone) : e.auto ? ' no confirmed next occurrence' : '';
   const tags = [
     e.repeat ? `every ${e.repeat}` : 'once',
     e.auto ? (ranHere(e) ? 'auto' : 'auto, runs on another device') : 'planning-only', // 日历上云后别的设备排的也列得出来:到点在那台跑
     e.todo ? 'todo' : '',
   ].filter(Boolean).join(', ');
-  return `${e.id} — ${e.name} [${e.date || 'no date'}] (${tags})` +
-    `${e.prompt ? ` prompt: ${e.prompt.slice(0, 80)}` : ''}${e.lastRun ? ` last run ${e.lastRun}` : ''}`;
+  return `${e.id} — ${e.name} [${e.date || 'no date'}${e.timeZone ? ' ' + e.timeZone : ''}] (${tags})` +
+    `${e.prompt ? ` prompt: ${e.prompt.slice(0, 80)}` : ''}${e.lastRun ? ` last trigger ${e.lastRun}` : ''}${when}`;
 }
 
 export const manageScheduleProvider: ToolProvider = {
@@ -51,10 +57,10 @@ export const manageScheduleProvider: ToolProvider = {
           description:
             'Manage your own schedule (per-agent calendar, shown in the user\'s Calendar). Entries are either plain planning items (auto=false, just a calendar record) ' +
             'or automated tasks (auto=true: when due, you are woken up unattended to run the prompt). ' +
-            'Use when the user says e.g. "every morning at 9 summarize the news" → set an entry with date=next 9:00, repeat="1d", auto=true, prompt=the task; ' +
-            'or to plan your own upcoming work as auto=false entries. ' +
+            'Only schedule unattended work explicitly requested by the user. Confirm the agent, local time, zone, expected output and destination. ' +
+            'Do not schedule a current wait or vague deferral. Use one scheduler only. For a fixed local hour across DST use manage_automation daily_at where permitted. ' +
             'date format: YYYY-MM-DD (all-day, due at local 00:00) or YYYY-MM-DDTHH:mm, optionally "/end" for a range. ' +
-            'repeat: empty=one-off, or "<n>h"/"<n>d" (e.g. 1h, 1d, 3d; min 1h) rolling from the date anchor. ' +
+            'repeat: empty=one-off, or "<n>h"/"<n>d" (e.g. 1h, 1d, 3d; min 1h) rolling from the date anchor. One day is exactly 24 hours, so the local hour can change across DST. ' +
             'Your upcoming schedule is injected into your prompt at activation. Entries are evaluated every few minutes at zero cost.',
           parameters: {
             type: 'object',
@@ -63,7 +69,7 @@ export const manageScheduleProvider: ToolProvider = {
               agent: { type: 'string', description: 'agent slug whose schedule to manage (default: yourself)' },
               id: { type: 'string', description: 'set: entry id to update (omit = create new); remove: entry id' },
               name: { type: 'string', description: 'set: entry name (required; shown on the calendar)' },
-              date: { type: 'string', description: 'set: anchor date "YYYY-MM-DD[THH:mm][/end]" (local time)' },
+              date: { type: 'string', description: 'set: anchor date "YYYY-MM-DD[THH:mm][/end]" (request time, append @Area/City to override)' },
               repeat: { type: 'string', description: 'set: repeat interval "<n>h"/"<n>d" rolling from date; omit for one-off' },
               auto: { type: 'boolean', description: 'set: true = run the prompt unattended when due (requires date + prompt); false/omit = planning-only' },
               prompt: { type: 'string', description: 'set: what to do when the entry is due (required when auto=true)' },
@@ -101,15 +107,29 @@ export const manageScheduleProvider: ToolProvider = {
           return (await removeEntry(slug, id)) ? `Removed entry ${id}.` : `Error: entry ${id} not found`;
         }
         if (action !== 'set') return 'Error: action must be set/list/remove';
-        const v = validateEntryInput(args as any, { slug });
-        if (!v.ok) return `Error: ${v.error}`;
         const id = args.id ? String(args.id).trim() : undefined;
-        const r = await upsertEntry(slug, v.value, id, def.name);
+        const existing = id ? await loadSchedule(slug) : null;
+        const prior = existing && entriesOf(existing).find(e => e.id === id);
+        if (id && !prior) return 'Error: schedule entry not found or unreadable. List entries before editing.';
+        const { local: date, zone } = splitZone(args.date);
+        const timeZone = zone ?? (prior ? prior.timeZone : ctx.timeZone);
+        const v = validateEntryInput({ ...args, date, timeZone }, { slug });
+        if (!v.ok) return `Error: ${v.error}`;
+        const value = { ...v.value, ...(ctx.runId && { originRunId: ctx.runId }) };
+        const r = !id && ctx.runId
+          ? await ensureEntry(slug, value, e => Object.entries(value).every(([k, val]) => e[k as keyof ScheduleEntry] === val), def.name)
+          : await upsertEntry(slug, value, id, def.name, prior ?? undefined);
         if (!r.ok) return `Error: ${r.error}`;
-        const note = v.value.auto
-          ? ranHere(r.entry) ? ' (will run unattended when due; evaluated every ~5 minutes)' : ' (will run unattended when due, on the device that scheduled it)'
+        const saved = await loadSchedule(slug);
+        const entry = saved && entriesOf(saved).find(e => e.id === r.entry.id);
+        if (!entry || JSON.stringify(entry) !== JSON.stringify(r.entry)) {
+          return 'Error: schedule write could not be confirmed. List entries before retrying.';
+        }
+        const owner = ranHere(entry) ? 'this device' : 'the originating device';
+        const note = entry.auto
+          ? ` (estimated while awake on ${owner}; ${entry.repeat ? 'repeats until disabled or removed' : 'one occurrence'}; destination depends on the task)`
           : ' (planning-only; shows on the calendar, never runs by itself)';
-        return `${r.created ? 'Created' : 'Updated'} schedule entry ${r.entry.id}: ${fmt(r.entry)}${note}`;
+        return `${r.created ? 'Created' : id ? 'Updated' : 'Found existing'} schedule entry ${entry.id} for ${slug}: ${fmt(entry)}${note}. Scheduling only. Execution and delivery are unverified.`;
       },
     },
   ],

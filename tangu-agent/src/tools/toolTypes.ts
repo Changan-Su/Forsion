@@ -10,6 +10,7 @@ import type { Preset } from '../core/presetTable.js';
 import type { WebSource } from '../contracts/clientTypes.js';
 
 export interface ToolContext {
+  timeZone?: string;
   /** Internal read-only PTC bridge; policy checks remain in the agent loop. */
   supportsReadOnlyCode?: boolean;
   canReadToolOutput?: boolean;
@@ -250,11 +251,15 @@ export interface ToolContext {
   requestClientAction?: (req: ClientActionRequest, opts?: ClientActionOptions) => Promise<ClientActionResult>;
   /** 只在执行 web_search / web_fetch 时由 executeTool 挂上(每次调用一份,并行搜索互不串):工具把结构化来源交给它,
    *  落进 ToolResult.metadata.sources → tool_result 事件与 chat_messages.tool_results,**不进模型那份文字**。 */
+  /** Optional outcome self-report scoped to the registered Computer Use act_ui call. */
+  reportComputerUseOutcome?: (receipt: import('./computerUseOutcome.js').ComputerUseOutcomeReceipt) => void;
   noteWebSources?: (sources: WebSource[]) => void;
   /** Set only on a direct host read. The current run may construct an exact column diff from this snapshot. */
   onNoteRead?: (abs: string, text: string) => void;
   /** Only the native column writer supplies the exact committed text to the checkpoint. */
   onNoteCommit?: (abs: string, text: string) => void;
+  /** Report only a completed, exclusively created revision, with the bytes supplied by the writer. */
+  onRevisionCommit?: (abs: string, text: string) => Promise<void>;
   shellProbeTimeoutMs?: number;
   noteToolFailure?: (failure: { reason: 'credential_read_denied'; path: string } | { reason: 'shell_exit_failed'; timedOut?: boolean }) => void;
   /**
@@ -301,7 +306,7 @@ export interface DisplayFileItem {
   /** 内联数据 URL(data:<mime>;base64,...);用于无工作区路径的小文件。 */
   dataUrl?: string;
   /** 生图工具自己产出的图才打;edit_image 的 previous_outputs 只认带这个标记的(display_file 展示的本机文件不算)。 */
-  source?: 'generate_image' | 'edit_image';
+  source?: 'generate_image' | 'edit_image' | 'recover_image';
   /** path 型产出落盘时的 sha256:previous_outputs 读回来要对得上,防模型事后把文件换成别的图 / 软链。 */
   sha256?: string;
 }
@@ -313,6 +318,8 @@ export interface ToolResult {
   isError: boolean;
   artifactPath?: string;
   metadata?: Record<string, any>;
+  /** Execution-time origin for act_ui, including results without a receipt. */
+  resolvedToolOrigin?: import('./registry.js').ToolOrigin;
 }
 
 export interface ToolCapabilities {

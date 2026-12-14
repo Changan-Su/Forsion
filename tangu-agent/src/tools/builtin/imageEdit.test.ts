@@ -55,6 +55,13 @@ describe('edit_image attachment boundary', () => {
     expect(result).toContain("mentions you used the images from the user's earlier message");
     expect(await tool.execute({ prompt: 'Merge' }, ctx())).toContain('using 1 attached image(s)');
   });
+  it('edits recovered files reloaded from persisted display records', async () => {
+    const files = [{ name: 'image-a.png', mime: 'image/png', dataUrl: input.url, source: 'recover_image' }];
+    const result = await tool.execute({ prompt: 'Edit', previous_outputs: ['image-a.png'] },
+      { ...ctx(), listDisplayFiles: async () => JSON.parse(JSON.stringify(files)) });
+    expect(result).toContain('using image-a.png');
+    expect(edit.mock.calls[0][0].images).toEqual([{ mime: 'image/png', b64: png }]);
+  });
   it('edits its own earlier outputs by file name, without pulling in the visible attachments', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'edit-image-outputs-'));
     fs.writeFileSync(path.join(dir, 'gen.png'), Buffer.from(png, 'base64'));

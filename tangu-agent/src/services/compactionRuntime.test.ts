@@ -168,7 +168,7 @@ describe('current working context compaction', () => {
     const rowA0 = { id: 'a0', ts: 20 };
     const msgs: ChatMessage[] = [
       message('system', 'stable'),
-      tagMessageSource(message('user', 'first ask'), { id: 'u0', ts: 10 }),
+      tagMessageSource(message('user', 'first ask ' + 'detail '.repeat(60)), { id: 'u0', ts: 10 }),
       tagMessageSource({ role: 'assistant', content: 'r1', tool_calls: [call('x1')] } as any, rowA0),
       tagMessageSource({ role: 'tool', tool_call_id: 'x1', content: 'x1 result' } as any, rowA0),
       tagMessageSource({ role: 'assistant', content: 'r2', tool_calls: [call('x2')] } as any, rowA0),
@@ -197,7 +197,7 @@ describe('current working context compaction', () => {
     const rowA = { id: 'A', ts: 40 };
     const msgs: ChatMessage[] = [
       message('system', 'stable'),
-      tagMessageSource(message('user', 'first ask'), { id: 'u0', ts: 10 }),
+      tagMessageSource(message('user', 'first ask ' + 'detail '.repeat(60)), { id: 'u0', ts: 10 }),
       tagMessageSource({ role: 'assistant', content: 'working', tool_calls: [call('x1')] } as any, rowA),
       tagMessageSource({ role: 'tool', tool_call_id: 'x1', content: 'x1 result' } as any, rowA),
       tagMessageSource(message('user', 'steer: also check B'), { id: 'U', ts: 40 }),
@@ -289,5 +289,37 @@ describe('current working context compaction', () => {
     await expect(compactSession('s', 'm', 'tangu', ac.signal)).rejects.toMatchObject({ name: 'AbortError' });
     expect(fake.query).toHaveBeenCalledTimes(2);
     expect(fake.query.mock.calls.every(([sql]) => String(sql).startsWith('SELECT'))).toBe(true);
+  });
+});
+
+describe('checkpoint coverage with the real transcript budget', () => {
+  it('only replaces a contiguous prefix, including when the output retry has less input room', async () => {
+    const msgs = ['NEVER SEND', 'second', 'third'].map((s, i) =>
+      tagMessageSource(message(i ? 'assistant' : 'user', s + 'x'.repeat(12_000)), { id: 'm' + i, ts: i + 1 }));
+    msgs.push(message('user', 'keep'));
+    const original = msgs.slice();
+    fake.stream.mockResolvedValueOnce({ content: 'truncated answer', finishReason: 'length' })
+      .mockResolvedValueOnce({ content: 'Goal: NEVER SEND' });
+    const r = await compactWorkingMessages(msgs, 'm', 'tangu', undefined, {
+      settings: { ...keepLast(msgs, 1), summaryMaxTokens: 512, reserveTokens: 2048 }, windowTokens: 12_000,
+    });
+    expect(r.ok).toBe(true);
+    for (const [request] of fake.build.mock.calls) {
+      expect(request.messages[1].content.includes('NEVER SEND')).toBe(true);
+      expect(request.messages[1].content.includes('omitted')).toBe(false);
+    }
+    expect(r.boundary?.through?.id).toBe('m0');
+    expect(msgs.slice(1)).toEqual(original.slice(1));
+  });
+
+  it('never substitutes a truncated single entry or an expanding wrapped summary', async () => {
+    for (const text of ['x'.repeat(40_000), 'short']) {
+      const msgs = [tagMessageSource(message('user', text), { id: 'u', ts: 1 }), message('assistant', 'tail')];
+      const original = msgs.slice();
+      const r = await compactWorkingMessages(msgs, 'm', 'tangu', undefined, { settings: keepLast(msgs, 1), windowTokens: 8192 });
+      expect(r.ok).toBe(false);
+      expect(r.boundary).toBeUndefined();
+      expect(msgs).toEqual(original);
+    }
   });
 });

@@ -36,6 +36,7 @@ export interface PluginSpaceRecipe { slug: string; json: string; plugin: string;
 
 export interface MobilePluginHost {
   listPlugins(): Promise<ExternalPluginSource[]>
+  inspectLocalPlugins(): Promise<ExternalPluginSource[]>
   listSpaces(): Promise<PluginSpaceRecipe[]>
   /** 「磁盘上是 .md、内容归插件管」的文件后缀(小写、排好序):库这一层据此把它们排出笔记列表。
    *  来源 = 每个已安装插件 manifest 的 fileExtensions(**不看**门禁 / 仅桌面 / 用户关没关)+ 已卸载插件留下的墓碑。 */
@@ -323,59 +324,62 @@ export function createPluginHost(fs: PluginFs, opts: { appVersion: () => string 
     return run
   }
 
-  return {
-    // 整段持锁:先收拾中断的安装,再清点 —— 不与进行中的安装 / 卸载交错(见 withPluginDirLock)。
-    listPlugins: () => withPluginDirLock(fs, async () => {
-      await recoverPluginDirs(fs)
-      const out: ExternalPluginSource[] = []
-      const seen = new Set<string>()
-      // 商店目录 → 它取代的旧普通目录(设置页注记 / 「旧的安装」一节;桌面 readExternalPlugins 同口径,取排在前面的那份)
-      const all = await pluginDirNames(fs)
-      const replaced = supersededPlainInstalls(await Promise.all(all.map(async (dir) => ({ dir, manifestId: (await readManifest(fs, `${PLUGINS_DIR}/${dir}`))?.id }))))
-      const supersededBy = new Map<string, string>()
-      for (const [plain, store] of replaced) if (!supersededBy.has(store)) supersededBy.set(store, plain) // all 已按名排序
-      const supersededInfo = async (store: string): Promise<SupersededInstall | undefined> => {
-        const plain = supersededBy.get(store)
-        const om = plain ? await readManifest(fs, `${PLUGINS_DIR}/${plain}`) : null
-        const oid = plain && om ? effectivePluginId(plain, om.id) : null
-        if (!plain || !om || !oid) return undefined
-        const text = (v: unknown, n: number): string | undefined => (typeof v === 'string' && v.trim() ? v.trim().slice(0, n) : undefined)
-        return { id: oid, dir: plain, version: text(om.version, 40) ?? '0.0.0', name: text(om.name, 120) ?? oid, ...(text(om.nameEn, 120) ? { nameEn: text(om.nameEn, 120) } : {}) }
-      }
-      for (const name of all.filter((n) => !replaced.has(n))) { // = loadablePluginDirNames,这里顺手要用到取代对照
-        const dir = `${PLUGINS_DIR}/${name}`
-        try {
-          const m = await readManifest(fs, dir)
-          if (!m) continue // manifest 缺 / 坏 = 不是插件(或装到一半:manifest 最后落盘)
-          const id = effectivePluginId(name, m.id)
-          if (!id) {
-            console.warn(`[plugins] 插件目录 "${name}" 的 manifest id 与目录名均非法(须 kebab-case),拒载`)
-            continue
-          }
-          if (seen.has(id)) continue
-          // 门禁:apiVersion / minAppVersion 与桌面同一个函数;再加手机独有的一档 —— 声明了只能在桌面跑,
-          // 或依赖一个装在电脑上的应用(requiresApp)。
-          const blocked = gatePluginManifest(m, opts.appVersion()) ?? (m.isDesktopOnly === true || requiredDesktopApp(m) ? 'desktopOnly' : null)
-          let code = ''
-          if (!blocked) {
-            const rel = mainRelOf(m.main)
-            if (!rel) continue
-            code = await readText(fs, `${dir}/${rel}`) // 读不到 main = 整个跳过(桌面同口径:坏插件不伪装成已启用的空壳)
-          }
-          const [readme, changelog, iconUrl] = await Promise.all([
-            readTextOr(fs, `${dir}/README.md`).then((s) => s?.slice(0, DOC_CAP)),
-            readTextOr(fs, `${dir}/CHANGELOG.md`).then((s) => s?.slice(0, DOC_CAP)),
-            readIcon(fs, dir),
-          ])
-          seen.add(id)
-          const supersedes = await supersededInfo(name)
-          out.push({ id, ...installedPluginFields(m, name, id), iconUrl, code, readme, changelog, blocked: blocked ?? undefined, ...(supersedes ? { supersedes } : {}) })
-        } catch {
-          /* skip malformed plugin */
+  const scan = (recover: boolean) => withPluginDirLock(fs, async () => {
+    if (recover) await recoverPluginDirs(fs)
+    const out: ExternalPluginSource[] = []
+    const seen = new Set<string>()
+    // 商店目录 → 它取代的旧普通目录(设置页注记 / 「旧的安装」一节;桌面 readExternalPlugins 同口径,取排在前面的那份)
+    const all = await pluginDirNames(fs)
+    const replaced = supersededPlainInstalls(await Promise.all(all.map(async (dir) => ({ dir, manifestId: (await readManifest(fs, `${PLUGINS_DIR}/${dir}`))?.id }))))
+    const supersededBy = new Map<string, string>()
+    for (const [plain, store] of replaced) if (!supersededBy.has(store)) supersededBy.set(store, plain) // all 已按名排序
+    const supersededInfo = async (store: string): Promise<SupersededInstall | undefined> => {
+      const plain = supersededBy.get(store)
+      const om = plain ? await readManifest(fs, `${PLUGINS_DIR}/${plain}`) : null
+      const oid = plain && om ? effectivePluginId(plain, om.id) : null
+      if (!plain || !om || !oid) return undefined
+      const text = (v: unknown, n: number): string | undefined => (typeof v === 'string' && v.trim() ? v.trim().slice(0, n) : undefined)
+      return { id: oid, dir: plain, version: text(om.version, 40) ?? '0.0.0', name: text(om.name, 120) ?? oid, ...(text(om.nameEn, 120) ? { nameEn: text(om.nameEn, 120) } : {}) }
+    }
+    for (const name of all.filter((n) => !replaced.has(n))) { // = loadablePluginDirNames,这里顺手要用到取代对照
+      const dir = `${PLUGINS_DIR}/${name}`
+      try {
+        const m = await readManifest(fs, dir)
+        if (!m) continue // manifest 缺 / 坏 = 不是插件(或装到一半:manifest 最后落盘)
+        const id = effectivePluginId(name, m.id)
+        if (!id) {
+          console.warn(`[plugins] 插件目录 "${name}" 的 manifest id 与目录名均非法(须 kebab-case),拒载`)
+          continue
         }
+        if (seen.has(id)) continue
+        // 门禁:apiVersion / minAppVersion 与桌面同一个函数;再加手机独有的一档 —— 声明了只能在桌面跑,
+        // 或依赖一个装在电脑上的应用(requiresApp)。
+        const blocked = gatePluginManifest(m, opts.appVersion()) ?? (m.isDesktopOnly === true || requiredDesktopApp(m) ? 'desktopOnly' : null)
+        let code = ''
+        if (!blocked) {
+          const rel = mainRelOf(m.main)
+          if (!rel) continue
+          code = await readText(fs, `${dir}/${rel}`) // 读不到 main = 整个跳过(桌面同口径:坏插件不伪装成已启用的空壳)
+        }
+        const [readme, changelog, iconUrl] = await Promise.all([
+          readTextOr(fs, `${dir}/README.md`).then((s) => s?.slice(0, DOC_CAP)),
+          readTextOr(fs, `${dir}/CHANGELOG.md`).then((s) => s?.slice(0, DOC_CAP)),
+          readIcon(fs, dir),
+        ])
+        seen.add(id)
+        const supersedes = await supersededInfo(name)
+        out.push({ id, dir: name, ...installedPluginFields(m, name, id), iconUrl, code, readme, changelog, blocked: blocked ?? undefined, ...(supersedes ? { supersedes } : {}) })
+      } catch {
+        /* skip malformed plugin */
       }
-      return out
-    }),
+    }
+    return out
+  })
+
+  return {
+    // Inventory checks share the lock but must never recover or rename interrupted installs.
+    listPlugins: () => scan(true),
+    inspectLocalPlugins: () => scan(false),
 
     // 各插件包里的 Space 配方。装不起来的插件(版本门禁 / 声明了仅桌面)不贡献 Space:它的视图不会注册,
     // 一份只摆内置视图的配方却照样过得了渲染层的校验 —— 插件没在跑,它的 Space 不该单独冒出来。
