@@ -5651,7 +5651,7 @@
       "type": "function",
       "function": {
         "name": "preview_document_revision",
-        "description": "Preview selected body lines in UTF-8 .md or .txt as new sibling files. PDF and Office require read_document baseDigest and produce a .txt comparison only. Show changes and preservation limits to the user before saving.",
+        "description": "Preview selected UTF-8 .md body or .txt lines as new siblings. For DOCX use read_document revisionDetails and baseDigest to revise editable paragraphs in a new .docx retaining native comments. For PDF and Office use read_document baseDigest for a .txt comparison. Show differences and limits before saving.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -5669,6 +5669,20 @@
                   "baseDigest": {
                     "type": "string"
                   },
+                  "scope": {
+                    "type": "string",
+                    "enum": [
+                      "body"
+                    ],
+                    "description": "Markdown or native DOCX only. Never change page-wide settings."
+                  },
+                  "lockTitle": {
+                    "type": "boolean",
+                    "enum": [
+                      true
+                    ],
+                    "description": "Always true for Markdown or native DOCX. Titles and properties stay locked."
+                  },
                   "changes": {
                     "type": "array",
                     "items": {
@@ -5681,6 +5695,14 @@
                         "page": {
                           "type": "integer",
                           "description": "Real PDF page only"
+                        },
+                        "paragraph": {
+                          "type": "integer",
+                          "description": "DOCX body paragraph from read_document revisionDetails. Use its full text."
+                        },
+                        "commentId": {
+                          "type": "string",
+                          "description": "DOCX comment ID, with paragraph and exact comment text. Comparison only."
                         },
                         "basis": {
                           "type": "string",
@@ -5750,6 +5772,20 @@
                   "baseDigest": {
                     "type": "string"
                   },
+                  "scope": {
+                    "type": "string",
+                    "enum": [
+                      "body"
+                    ],
+                    "description": "Markdown or native DOCX only. Never change page-wide settings."
+                  },
+                  "lockTitle": {
+                    "type": "boolean",
+                    "enum": [
+                      true
+                    ],
+                    "description": "Always true for Markdown or native DOCX. Titles and properties stay locked."
+                  },
                   "changes": {
                     "type": "array",
                     "items": {
@@ -5762,6 +5798,14 @@
                         "page": {
                           "type": "integer",
                           "description": "Real PDF page only"
+                        },
+                        "paragraph": {
+                          "type": "integer",
+                          "description": "DOCX body paragraph from read_document revisionDetails. Use its full text."
+                        },
+                        "commentId": {
+                          "type": "string",
+                          "description": "DOCX comment ID, with paragraph and exact comment text. Comparison only."
                         },
                         "basis": {
                           "type": "string",
@@ -7242,7 +7286,7 @@
       "type": "function",
       "function": {
         "name": "preview_document_revision",
-        "description": "Preview selected body lines in UTF-8 .md or .txt as new sibling files. PDF and Office require read_document baseDigest and produce a .txt comparison only. Show changes and preservation limits to the user before saving.",
+        "description": "Preview selected UTF-8 .md body or .txt lines as new siblings. For DOCX use read_document revisionDetails and baseDigest to revise editable paragraphs in a new .docx retaining native comments. For PDF and Office use read_document baseDigest for a .txt comparison. Show differences and limits before saving.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -7260,6 +7304,20 @@
                   "baseDigest": {
                     "type": "string"
                   },
+                  "scope": {
+                    "type": "string",
+                    "enum": [
+                      "body"
+                    ],
+                    "description": "Markdown or native DOCX only. Never change page-wide settings."
+                  },
+                  "lockTitle": {
+                    "type": "boolean",
+                    "enum": [
+                      true
+                    ],
+                    "description": "Always true for Markdown or native DOCX. Titles and properties stay locked."
+                  },
                   "changes": {
                     "type": "array",
                     "items": {
@@ -7272,6 +7330,14 @@
                         "page": {
                           "type": "integer",
                           "description": "Real PDF page only"
+                        },
+                        "paragraph": {
+                          "type": "integer",
+                          "description": "DOCX body paragraph from read_document revisionDetails. Use its full text."
+                        },
+                        "commentId": {
+                          "type": "string",
+                          "description": "DOCX comment ID, with paragraph and exact comment text. Comparison only."
                         },
                         "basis": {
                           "type": "string",
@@ -7341,6 +7407,20 @@
                   "baseDigest": {
                     "type": "string"
                   },
+                  "scope": {
+                    "type": "string",
+                    "enum": [
+                      "body"
+                    ],
+                    "description": "Markdown or native DOCX only. Never change page-wide settings."
+                  },
+                  "lockTitle": {
+                    "type": "boolean",
+                    "enum": [
+                      true
+                    ],
+                    "description": "Always true for Markdown or native DOCX. Titles and properties stay locked."
+                  },
                   "changes": {
                     "type": "array",
                     "items": {
@@ -7353,6 +7433,14 @@
                         "page": {
                           "type": "integer",
                           "description": "Real PDF page only"
+                        },
+                        "paragraph": {
+                          "type": "integer",
+                          "description": "DOCX body paragraph from read_document revisionDetails. Use its full text."
+                        },
+                        "commentId": {
+                          "type": "string",
+                          "description": "DOCX comment ID, with paragraph and exact comment text. Comparison only."
                         },
                         "basis": {
                           "type": "string",
@@ -10609,7 +10697,7 @@
       "type": "function",
       "function": {
         "name": "preview_document_revision",
-        "description": "Preview selected body lines in UTF-8 .md or .txt as new sibling files. PDF and Office require read_document baseDigest and produce a .txt comparison only. Show changes and preservation limits to the user before saving.",
+        "description": "Preview selected UTF-8 .md body or .txt lines as new siblings. For DOCX use read_document revisionDetails and baseDigest to revise editable paragraphs in a new .docx retaining native comments. For PDF and Office use read_document baseDigest for a .txt comparison. Show differences and limits before saving.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -10627,6 +10715,20 @@
                   "baseDigest": {
                     "type": "string"
                   },
+                  "scope": {
+                    "type": "string",
+                    "enum": [
+                      "body"
+                    ],
+                    "description": "Markdown or native DOCX only. Never change page-wide settings."
+                  },
+                  "lockTitle": {
+                    "type": "boolean",
+                    "enum": [
+                      true
+                    ],
+                    "description": "Always true for Markdown or native DOCX. Titles and properties stay locked."
+                  },
                   "changes": {
                     "type": "array",
                     "items": {
@@ -10639,6 +10741,14 @@
                         "page": {
                           "type": "integer",
                           "description": "Real PDF page only"
+                        },
+                        "paragraph": {
+                          "type": "integer",
+                          "description": "DOCX body paragraph from read_document revisionDetails. Use its full text."
+                        },
+                        "commentId": {
+                          "type": "string",
+                          "description": "DOCX comment ID, with paragraph and exact comment text. Comparison only."
                         },
                         "basis": {
                           "type": "string",
@@ -10708,6 +10818,20 @@
                   "baseDigest": {
                     "type": "string"
                   },
+                  "scope": {
+                    "type": "string",
+                    "enum": [
+                      "body"
+                    ],
+                    "description": "Markdown or native DOCX only. Never change page-wide settings."
+                  },
+                  "lockTitle": {
+                    "type": "boolean",
+                    "enum": [
+                      true
+                    ],
+                    "description": "Always true for Markdown or native DOCX. Titles and properties stay locked."
+                  },
                   "changes": {
                     "type": "array",
                     "items": {
@@ -10720,6 +10844,14 @@
                         "page": {
                           "type": "integer",
                           "description": "Real PDF page only"
+                        },
+                        "paragraph": {
+                          "type": "integer",
+                          "description": "DOCX body paragraph from read_document revisionDetails. Use its full text."
+                        },
+                        "commentId": {
+                          "type": "string",
+                          "description": "DOCX comment ID, with paragraph and exact comment text. Comparison only."
                         },
                         "basis": {
                           "type": "string",
@@ -12200,7 +12332,7 @@
       "type": "function",
       "function": {
         "name": "preview_document_revision",
-        "description": "Preview selected body lines in UTF-8 .md or .txt as new sibling files. PDF and Office require read_document baseDigest and produce a .txt comparison only. Show changes and preservation limits to the user before saving.",
+        "description": "Preview selected UTF-8 .md body or .txt lines as new siblings. For DOCX use read_document revisionDetails and baseDigest to revise editable paragraphs in a new .docx retaining native comments. For PDF and Office use read_document baseDigest for a .txt comparison. Show differences and limits before saving.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -12218,6 +12350,20 @@
                   "baseDigest": {
                     "type": "string"
                   },
+                  "scope": {
+                    "type": "string",
+                    "enum": [
+                      "body"
+                    ],
+                    "description": "Markdown or native DOCX only. Never change page-wide settings."
+                  },
+                  "lockTitle": {
+                    "type": "boolean",
+                    "enum": [
+                      true
+                    ],
+                    "description": "Always true for Markdown or native DOCX. Titles and properties stay locked."
+                  },
                   "changes": {
                     "type": "array",
                     "items": {
@@ -12230,6 +12376,14 @@
                         "page": {
                           "type": "integer",
                           "description": "Real PDF page only"
+                        },
+                        "paragraph": {
+                          "type": "integer",
+                          "description": "DOCX body paragraph from read_document revisionDetails. Use its full text."
+                        },
+                        "commentId": {
+                          "type": "string",
+                          "description": "DOCX comment ID, with paragraph and exact comment text. Comparison only."
                         },
                         "basis": {
                           "type": "string",
@@ -12299,6 +12453,20 @@
                   "baseDigest": {
                     "type": "string"
                   },
+                  "scope": {
+                    "type": "string",
+                    "enum": [
+                      "body"
+                    ],
+                    "description": "Markdown or native DOCX only. Never change page-wide settings."
+                  },
+                  "lockTitle": {
+                    "type": "boolean",
+                    "enum": [
+                      true
+                    ],
+                    "description": "Always true for Markdown or native DOCX. Titles and properties stay locked."
+                  },
                   "changes": {
                     "type": "array",
                     "items": {
@@ -12311,6 +12479,14 @@
                         "page": {
                           "type": "integer",
                           "description": "Real PDF page only"
+                        },
+                        "paragraph": {
+                          "type": "integer",
+                          "description": "DOCX body paragraph from read_document revisionDetails. Use its full text."
+                        },
+                        "commentId": {
+                          "type": "string",
+                          "description": "DOCX comment ID, with paragraph and exact comment text. Comparison only."
                         },
                         "basis": {
                           "type": "string",
@@ -13830,7 +14006,7 @@
       "type": "function",
       "function": {
         "name": "preview_document_revision",
-        "description": "Preview selected body lines in UTF-8 .md or .txt as new sibling files. PDF and Office require read_document baseDigest and produce a .txt comparison only. Show changes and preservation limits to the user before saving.",
+        "description": "Preview selected UTF-8 .md body or .txt lines as new siblings. For DOCX use read_document revisionDetails and baseDigest to revise editable paragraphs in a new .docx retaining native comments. For PDF and Office use read_document baseDigest for a .txt comparison. Show differences and limits before saving.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -13848,6 +14024,20 @@
                   "baseDigest": {
                     "type": "string"
                   },
+                  "scope": {
+                    "type": "string",
+                    "enum": [
+                      "body"
+                    ],
+                    "description": "Markdown or native DOCX only. Never change page-wide settings."
+                  },
+                  "lockTitle": {
+                    "type": "boolean",
+                    "enum": [
+                      true
+                    ],
+                    "description": "Always true for Markdown or native DOCX. Titles and properties stay locked."
+                  },
                   "changes": {
                     "type": "array",
                     "items": {
@@ -13860,6 +14050,14 @@
                         "page": {
                           "type": "integer",
                           "description": "Real PDF page only"
+                        },
+                        "paragraph": {
+                          "type": "integer",
+                          "description": "DOCX body paragraph from read_document revisionDetails. Use its full text."
+                        },
+                        "commentId": {
+                          "type": "string",
+                          "description": "DOCX comment ID, with paragraph and exact comment text. Comparison only."
                         },
                         "basis": {
                           "type": "string",
@@ -13929,6 +14127,20 @@
                   "baseDigest": {
                     "type": "string"
                   },
+                  "scope": {
+                    "type": "string",
+                    "enum": [
+                      "body"
+                    ],
+                    "description": "Markdown or native DOCX only. Never change page-wide settings."
+                  },
+                  "lockTitle": {
+                    "type": "boolean",
+                    "enum": [
+                      true
+                    ],
+                    "description": "Always true for Markdown or native DOCX. Titles and properties stay locked."
+                  },
                   "changes": {
                     "type": "array",
                     "items": {
@@ -13941,6 +14153,14 @@
                         "page": {
                           "type": "integer",
                           "description": "Real PDF page only"
+                        },
+                        "paragraph": {
+                          "type": "integer",
+                          "description": "DOCX body paragraph from read_document revisionDetails. Use its full text."
+                        },
+                        "commentId": {
+                          "type": "string",
+                          "description": "DOCX comment ID, with paragraph and exact comment text. Comparison only."
                         },
                         "basis": {
                           "type": "string",
@@ -16965,7 +17185,7 @@
       "type": "function",
       "function": {
         "name": "preview_document_revision",
-        "description": "Preview selected body lines in UTF-8 .md or .txt as new sibling files. PDF and Office require read_document baseDigest and produce a .txt comparison only. Show changes and preservation limits to the user before saving.",
+        "description": "Preview selected UTF-8 .md body or .txt lines as new siblings. For DOCX use read_document revisionDetails and baseDigest to revise editable paragraphs in a new .docx retaining native comments. For PDF and Office use read_document baseDigest for a .txt comparison. Show differences and limits before saving.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -16983,6 +17203,20 @@
                   "baseDigest": {
                     "type": "string"
                   },
+                  "scope": {
+                    "type": "string",
+                    "enum": [
+                      "body"
+                    ],
+                    "description": "Markdown or native DOCX only. Never change page-wide settings."
+                  },
+                  "lockTitle": {
+                    "type": "boolean",
+                    "enum": [
+                      true
+                    ],
+                    "description": "Always true for Markdown or native DOCX. Titles and properties stay locked."
+                  },
                   "changes": {
                     "type": "array",
                     "items": {
@@ -16995,6 +17229,14 @@
                         "page": {
                           "type": "integer",
                           "description": "Real PDF page only"
+                        },
+                        "paragraph": {
+                          "type": "integer",
+                          "description": "DOCX body paragraph from read_document revisionDetails. Use its full text."
+                        },
+                        "commentId": {
+                          "type": "string",
+                          "description": "DOCX comment ID, with paragraph and exact comment text. Comparison only."
                         },
                         "basis": {
                           "type": "string",
@@ -17064,6 +17306,20 @@
                   "baseDigest": {
                     "type": "string"
                   },
+                  "scope": {
+                    "type": "string",
+                    "enum": [
+                      "body"
+                    ],
+                    "description": "Markdown or native DOCX only. Never change page-wide settings."
+                  },
+                  "lockTitle": {
+                    "type": "boolean",
+                    "enum": [
+                      true
+                    ],
+                    "description": "Always true for Markdown or native DOCX. Titles and properties stay locked."
+                  },
                   "changes": {
                     "type": "array",
                     "items": {
@@ -17076,6 +17332,14 @@
                         "page": {
                           "type": "integer",
                           "description": "Real PDF page only"
+                        },
+                        "paragraph": {
+                          "type": "integer",
+                          "description": "DOCX body paragraph from read_document revisionDetails. Use its full text."
+                        },
+                        "commentId": {
+                          "type": "string",
+                          "description": "DOCX comment ID, with paragraph and exact comment text. Comparison only."
                         },
                         "basis": {
                           "type": "string",

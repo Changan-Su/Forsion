@@ -169,6 +169,7 @@ export const ENGINE_ROUTES: readonly EngineRoute[] = [
   { method: 'DELETE', path: '/agent/plugins/:id/files', access: 'deny-remote', src: 'routes/plugins.ts', why: 'engine plugins are local-only' },
   { method: 'GET', path: '/agent/plugins/:id/files', access: 'deny-remote', src: 'routes/plugins.ts', why: 'engine plugins are local-only' },
   { method: 'POST', path: '/agent/plugins/:id/files', access: 'deny-remote', src: 'routes/plugins.ts', why: 'engine plugins are local-only' },
+  { method: 'GET', path: '/agent/plugins/:id/runtime', access: 'deny-remote', src: 'routes/plugins.ts', why: 'engine plugins are local-only' },
   { method: 'GET', path: '/agent/plugins/:id/settings', access: 'deny-remote', src: 'routes/plugins.ts', why: 'plugin settings may hold secrets' },
   { method: 'PUT', path: '/agent/plugins/:id/settings', access: 'deny-remote', src: 'routes/plugins.ts', why: 'engine plugins are local-only' },
   { method: 'GET', path: '/agent/plugins/:id/source', access: 'deny-remote', src: 'routes/plugins.ts', why: 'engine plugins are local-only' },

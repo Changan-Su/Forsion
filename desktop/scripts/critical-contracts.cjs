@@ -4,6 +4,7 @@ const { spawnSync } = require('node:child_process');
 const root = path.resolve(__dirname, '../..');
 const suites = {
   'tangu-agent': [
+    'src/services/agentLoop.delivery.test.ts', 'src/tools/documentRevisionDocx.test.ts', 'test/museScheduleDelivery.test.ts', 'src/plugins/lifecycle.test.ts',
     'src/services/delivery.test.ts', 'src/tools/documentRevision.test.ts',
     'src/adapters/standalone/sqliteCopyCheck.test.ts', 'src/mcp/toolPages.test.ts',
     'src/services/checkpoints.changes.test.ts', 'src/tui/approvalPrompt.test.ts',
@@ -35,6 +36,7 @@ const suites = {
     'electron/blankWindowDrag.test.ts',
     'frontend/src/theme/spaceAppearance.test.ts',
     'electron/cloudServiceRoutes.test.ts',
+    'frontend/src/components/LocalPluginCheck.test.ts', 'electron/unitWeb.remoteLock.test.ts', 'frontend/src/components/PluginSettingsHost.test.ts', 'frontend/src/amadeus/plugins/pluginLifecycle.test.ts',
     'frontend/src/components/LocalMigrationCheck.test.ts', 'frontend/src/components/remarkLlmMath.test.ts',
     'frontend/src/components/modelPill.test.ts', 'frontend/src/components/modelPickerHost.test.ts',
     'frontend/src/views/chat2/pullReviewModel.test.ts', 'frontend/src/views/chat2/composerDrafts.test.ts', 'frontend/src/views/homeContinue.test.ts',

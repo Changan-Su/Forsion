@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, unlinkSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, unlinkSync, statSync, utimesSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { HOST_TOOLS } from '../src/tools/hostExec.js';
@@ -132,4 +132,22 @@ it('rechecks the whole note after waiting for an editor save', async () => {
   });
   expect(await pending).toMatch(/^Error: Note changed/);
   expect(disk('WaitingForDesktop.md')).toBe(text + 'Saved in editor');
+});
+
+it('preserves the revision on a byte-identical replay and distinguishes CRLF', async () => {
+  const ctx = ctxFor(`s${n}`);
+  const file = path.join(dir, 'result.txt');
+  const args = { path: 'result.txt', content: 'answer\n' };
+  writeFileSync(file, args.content);
+  utimesSync(file, 1000, 1000);
+  expect(await T.write_file.execute(args, ctxFor('fresh-' + n))).toMatch(/^unchanged /);
+  expect(statSync(file).mtimeMs).toBe(1000000);
+  expect(await T.read_file.execute({ path: args.path }, ctx)).toContain('File ending: LF');
+  expect(await T.write_file.execute(args, ctx)).toMatch(/^unchanged /);
+  expect(statSync(file).mtimeMs).toBe(1000000);
+  writeFileSync(file, 'answer\r\n');
+  expect(await T.write_file.execute(args, ctx)).toMatch(STALE);
+  expect(await T.read_file.execute({ path: args.path }, ctx)).toContain('File ending: CRLF');
+  expect(await T.write_file.execute(args, ctx)).toMatch(/^wrote /);
+  expect(disk(args.path)).toBe(args.content);
 });

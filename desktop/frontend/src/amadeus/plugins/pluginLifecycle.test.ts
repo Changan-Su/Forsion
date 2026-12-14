@@ -16,7 +16,7 @@ const env = vi.hoisted(() => ({ sources: [] as ExternalPluginSource[] }))
 vi.mock('../api', () => ({
   amadeus: { listPlugins: async () => env.sources, listPages: async () => [], listFiles: async () => [] },
 }))
-const { usePluginStore, pluginFootprint, unmetPluginDeps, windowPluginStatus, pluginSetupSettled, onPluginSetupSettled } = await import('./pluginStore')
+const { usePluginStore, pluginFootprint, unmetPluginDeps, windowPluginStatus, writePluginSetting, verifiedPluginSwitch, pluginSetupSettled, onPluginSetupSettled } = await import('./pluginStore')
 const { createEffectScope } = await import('./effectScope')
 
 type Log = string[]
@@ -239,6 +239,26 @@ describe('windowPluginStatus', () => {
     expect(read().loaded).toBeUndefined()
   })
 
+  it('does not carry a setting receipt through same-version code replacement, old callbacks or rollback', async () => {
+    const id = 'window-setting'
+    const v1 = src(id, LOGGED('original'))
+    const v2 = src(id, 'ctx.registerSetting({key:"flag",label:"Only here",type:"boolean",default:false})')
+    env.sources = [v2]
+    await st().loadExternal()
+    const setting = st().settings.find(o => o.pluginId === id && o.item.key === 'flag')!.item
+    expect(verifiedPluginSwitch(id)).toBeUndefined()
+    expect(writePluginSetting(id, setting, 'true')).toBe(true)
+    expect(verifiedPluginSwitch(id)).toBe('Only here')
+    env.sources = [v1]
+    await st().reloadExternal()
+    expect(verifiedPluginSwitch(id)).toBeUndefined()
+    env.sources = [v2]
+    await st().reloadExternal()
+    expect(writePluginSetting(id, setting, 'false')).toBe(false)
+    expect(verifiedPluginSwitch(id)).toBeUndefined()
+    expect(localStorage.getItem('plugin.window-setting.flag')).toBe('true')
+  })
+
   it('ignores stale success after replacement and never confirms a failed setup', async () => {
     const pending = src('delayed', 'return new Promise(resolve => {globalThis.__finishSetup = resolve})')
     env.sources = [pending]
@@ -256,4 +276,30 @@ describe('windowPluginStatus', () => {
     await Promise.resolve()
     expect(windowPluginStatus(pending.id, env.sources[0])).toEqual({ status: 'failed' })
   })
+  it('keeps two renderer generations and their feature receipts separate across shared storage', async () => {
+    const id = 'window-pair'
+    env.sources = [src(id, LOGGED('old'), { dir: 'folder' })]
+    await st().loadExternal()
+    // Each window gets a fresh module graph; disk and preferences remain shared.
+    vi.resetModules()
+    const other = await import('./pluginStore')
+    const second = other.usePluginStore.getState()
+    await second.loadExternal()
+    const latest = src(id, 'ctx.registerSetting({key:"onlyV2",label:"V2",type:"boolean",default:false})', { version: '2', dir: 'folder' })
+    env.sources = [latest]
+    await second.reloadOne(id)
+    expect(windowPluginStatus(id, latest)).toEqual({ status: 'different', loaded: '1.0.0' })
+    expect(other.windowPluginStatus(id, latest)).toEqual({ status: 'same', loaded: '2' })
+    const setting = other.usePluginStore.getState().settings.find(o => o.item.key === 'onlyV2')!.item
+    other.writePluginSetting(id, setting, 'true')
+    expect(other.verifiedPluginSwitch(id)).toBe('V2')
+    await st().reloadOne(id)
+    expect(windowPluginStatus(id, latest)).toEqual({ status: 'same', loaded: '2' })
+    expect(verifiedPluginSwitch(id)).toBeUndefined()
+    env.sources = [{ ...latest, dir: 'moved' }]
+    await second.reloadOne(id)
+    expect(other.windowPluginStatus(id, env.sources[0]).status).toBe('same')
+    expect(other.verifiedPluginSwitch(id)).toBeUndefined()
+  })
+
 })

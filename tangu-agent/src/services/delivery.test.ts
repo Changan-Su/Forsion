@@ -2,13 +2,16 @@ import { expect, it } from 'vitest';
 import { DeliveryTracker } from './delivery.js';
 import { TaskProgressGuard } from './taskProgressGuard.js';
 
+const write = { callId: 'write', sha256: 'a'.repeat(64) };
+const display = { callId: 'display', sha256: write.sha256 };
+
 it('keeps requested captures unverified across steers even with a displayed file', () => {
-  const tracker = new DeliveryTracker();
+  const tracker = new DeliveryTracker('run');
   tracker.request('如何截图？不要生成文件');
   expect(tracker.finish('a', 'normal', 'session', Infinity)).toBeUndefined();
   tracker.request('请给我客户端截图，生成报告');
-  tracker.fileWritten('/out/report.md');
-  tracker.display('first', 0, false, '/out/report.md');
+  tracker.fileWritten('/out/report.md', write);
+  tracker.display('first', 0, false, '/out/report.md', display);
   tracker.request('先给我现稿');
   const d = tracker.finish('last', 'normal', 'session', Infinity)!;
   expect(d).toMatchObject({ finalMessageId: 'last', evidence: [{ messageId: 'first' }],
@@ -35,7 +38,7 @@ it('nudges only after an actual write and never calls it verified', () => {
 });
 
 it('compares overlapping finish gates once without giving unrelated reads credit', () => {
-  const t = new DeliveryTracker();
+  const t = new DeliveryTracker('run');
   t.request('Save the report as a file');
   t.review.result({ name: 'list_dir', isError: false }, 'read');
   const input = { checks: { audit: true, visual: true }, reply: "I've saved the file." };
@@ -52,7 +55,7 @@ it('compares overlapping finish gates once without giving unrelated reads credit
 });
 
 it('keeps waiting, missing checklist data and rejected captures separate from completion', () => {
-  const tracker = new DeliveryTracker();
+  const tracker = new DeliveryTracker('run');
   tracker.request('请给我一张客户端截图');
   const review = tracker.review;
   const input = { checks: { audit: true }, reply: '等你确认后我再继续。' };
@@ -68,7 +71,7 @@ it('keeps waiting, missing checklist data and rejected captures separate from co
 
 it('never promotes an act receipt to capture or final business evidence', () => {
   for (const outcome of ['not_sent', 'partial', 'sent_unverified', 'unknown', 'confirmed']) {
-    const tracker = new DeliveryTracker();
+    const tracker = new DeliveryTracker('run');
     tracker.request('Take a screenshot.');
     const result = { name: 'act_ui', isError: false, metadata: { computerUse: { version: 1, outcome } } };
     tracker.review.result({ ...result, resolvedToolOrigin: { source: 'plugin', pluginId: 'computer-use' } }, 'browser');
@@ -84,7 +87,7 @@ it('never promotes an act receipt to capture or final business evidence', () => 
 });
 
 it('does not clear uncertainty on a later read, retry receipt or successful action', () => {
-  const tracker = new DeliveryTracker();
+  const tracker = new DeliveryTracker('run');
   tracker.request('Send it');
   const input = { checks: { action: true }, reply: 'Done.' };
   expect(tracker.review.assess({ ...input, source: 'recovery' })).toMatchObject({ decision: 'check_prior_effects' });
@@ -97,15 +100,15 @@ it('does not clear uncertainty on a later read, retry receipt or successful acti
 });
 
 it('does not attach an earlier capture preview or duplicate event to a later file request', () => {
-  const t = new DeliveryTracker();
+  const t = new DeliveryTracker('run');
   t.request('Take a screenshot');
   t.display('first', 0);
   t.display('first', 0);
   t.request('Create a report');
   const first = t.finish('last', 'normal', 'session', 1)!;
   expect(first.items[1].missingCode).toBe('file_missing');
-  t.fileWritten('report.md');
-  t.display('last', 0, false, 'report.md');
+  t.fileWritten('report.md', write);
+  t.display('last', 0, false, 'report.md', display);
   expect(first.evidence).toHaveLength(1);
   expect(t.finish('last', 'normal', 'session', 1)!.items[1].evidenceIds).toEqual(['1']);
 });
@@ -125,7 +128,7 @@ it('does not mistake parked, mismatched, partial or ambiguous results for draft 
 });
 
 it('reads recovery flags only from the immediately preceding segment, never its text', () => {
-  const tracker = new DeliveryTracker();
+  const tracker = new DeliveryTracker('run');
   tracker.request('continue');
   const review = tracker.review;
   const row = (tool_results: unknown) => ({ id: 'a', role: 'assistant', tool_results });
@@ -149,7 +152,7 @@ it('records generated previews separately from the requested report and never se
   const collect = (e: unknown) => { events.push(e); };
   diagnostics.subscribe(collect);
   try {
-    const tracker = new DeliveryTracker();
+    const tracker = new DeliveryTracker('run');
     tracker.request('Create a report on private-subject and attach a screenshot');
     tracker.display('a', 0, true);
     tracker.review.observe('run', 1, { checks: { audit: true }, reply: "I've saved private-subject." });
@@ -163,7 +166,7 @@ it('records generated previews separately from the requested report and never se
 
 it('removes only the cancelled capture from the live requirements and review', () => {
   for (const steer of ['不要截图了，只要报告', '截图不用了', '取消截图', 'No screenshots please', "Don't take a screenshot"]) {
-    const t = new DeliveryTracker();
+    const t = new DeliveryTracker('run');
     t.request('Please take a screenshot and create a report');
     t.request(steer);
     expect(t.requiresCapture, steer).toBe(false);
@@ -172,7 +175,7 @@ it('removes only the cancelled capture from the live requirements and review', (
     t.request('请再给我截图');
     expect(t.requiresCapture).toBe(true);
   }
-  const t = new DeliveryTracker();
+  const t = new DeliveryTracker('run');
   t.request('请截图');
   t.request('不用截图了');
   expect(t.finish('a', 'normal', 'session', 1)).toBeUndefined();
@@ -182,17 +185,17 @@ it('removes only the cancelled capture from the live requirements and review', (
 });
 
 it('never gives an unlinked source file credit for the requested report', () => {
-  const t = new DeliveryTracker();
+  const t = new DeliveryTracker('run');
   t.request('Create a report');
-  t.fileWritten('/out/report.md');
+  t.fileWritten('/out/report.md', write);
   t.display('source', 0, false, '/inputs/report.md');
   t.display('source', 1, false);
   t.display('source', 2, true, '/out/report.md');
   expect(t.finish('a', 'normal', 'session', 1)?.items[0]).toMatchObject({ missingCode: 'file_missing', evidenceIds: [] });
   expect(t.review.assess({ checks: {}, reply: '' }).items[0].remaining).toBe('file_missing');
-  t.display('output', 0, false, '/out/report.md');
+  t.display('output', 0, false, '/out/report.md', display);
   expect(t.finish('a', 'normal', 'session', 1)?.items[0]).toMatchObject({ missingCode: 'contents_unverified', evidenceIds: ['3'] });
   t.request('Create another report');
-  t.display('old', 0, false, '/out/report.md');
+  t.display('old', 0, false, '/out/report.md', display);
   expect(t.finish('b', 'normal', 'session', 1)?.items[0].missingCode).toBe('file_missing');
 });

@@ -5,7 +5,9 @@ import { sanitizeComputerUseOutcome } from '../tools/computerUseOutcome.js';
 import type { ToolResult } from '../tools/toolTypes.js';
 import { claimsAction, userRequestedAction } from './actionDeliveryCheck.js';
 import { finishCandidates, waitingForUser, type FinishCandidates } from './finishNudge.js';
-import type { Delivery, DeliveryKind, DeliveryStop } from '../contracts/delivery.js';
+import { digest, type Capture } from './deliveryArtifacts.js';
+import { messageEvidence } from './compactionSources.js';
+import { CAPTURE_TTL_MS, type Delivery, type DeliveryArtifact, type DeliveryKind, type DeliveryStop } from '../contracts/delivery.js';
 
 // Apply withdrawals only to the named requirement. A question, a draft request
 // or a refusal to cancel is not a withdrawal.
@@ -39,51 +41,97 @@ export function requestedDelivery(text: string): DeliveryKind[] {
 export class DeliveryTracker {
   readonly review = new DeliveryReview();
   private kinds = new Set<DeliveryKind>();
-  private fileRefs: string[] = [];
-  private written = new Set<string>();
+  private fileRefs = new Map<string, string>();
+  private written = new Map<string, { callId: string; sha256: string; runId?: string }>();
+  private captures: NonNullable<Delivery['captures']> = [];
+  private frames = new Map<string, number>();
+  private previous?: Delivery['prior'];
+  constructor(private runId?: string, private scopeId?: string) {}
+  get active() { return this.kinds.size > 0; }
+  get notice() {
+    if (!this.requiresCapture) return;
+    return 'Real client screenshot requested. Show input and result together in the intended window. A browser screenshot, Desk preview, image tool output, file name or template cannot independently verify the client or business result. Never prefill success. Ask before substituting a render. If blocked, share only outputs actually reopened, state exactly what remains unverified, and ask the user to bring the target window forward or supply the missing screenshot. This adds no permissions.';
+  }
+  restore(kinds: DeliveryKind[], prior: Delivery['prior']) {
+    for (const kind of kinds) this.kinds.add(kind);
+    this.previous = prior;
+  }
+  capture(callId: string, frame: Capture) {
+    if (!this.runId || !callId || !this.requiresCapture || this.captures.length >= 40) return;
+    if (frame.path) this.frames.set(frame.path, this.captures.length);
+    this.captures.push({ callId, runId: this.runId, source: frame.source, observedAt: Date.now(),
+      targetId: digest(JSON.stringify([this.runId, frame.target])), sha256: frame.digest });
+  }
   private evidence: Delivery['evidence'] = [];
   get requiresCapture() { return this.kinds.has('client_capture'); }
   request(text: string, newTopic = false) {
-    if (newTopic) { this.kinds.clear(); this.evidence = []; }
+    if (newTopic) { this.kinds.clear(); this.evidence = []; this.previous = undefined; }
     const { kinds, cancelCapture } = deliveryChanges(text);
     if (cancelCapture) this.kinds.delete('client_capture');
+    if (newTopic || cancelCapture || kinds.includes('client_capture')) {
+      this.captures = [];
+      this.frames.clear();
+      // Do not reuse a previous target's browser binding after a change of requirements.
+      this.evidence = this.evidence.map(e => e.artifact?.source === 'browser_capture'
+        ? { ...e, artifact: { runId: e.artifact.runId, callId: e.artifact.callId, sha256: e.artifact.sha256, source: 'unknown' } } : e);
+    }
     this.review.request(text, kinds, newTopic, cancelCapture);
     if (newTopic || (kinds.includes('file') && deliveryIntent(text) !== 'draft')) {
-      this.fileRefs = [];
+      this.fileRefs.clear();
       this.written.clear();
     }
     for (const kind of kinds) this.kinds.add(kind);
   }
   // Only successful writes to the active file request can link a later card.
   // No basename fallback: a source file or an old revision may share the name.
-  fileWritten(path: string) {
-    if (path && this.kinds.has('file')) this.written.add(path);
+  fileWritten(path: string, version?: { callId: string; sha256: string; runId?: string }) {
+    for (const [id, file] of this.fileRefs) if (file === path) this.fileRefs.delete(id);
+    this.frames.delete(path);
+    this.written.delete(path);
+    if (path && version && this.kinds.has('file')) this.written.set(path, version);
   }
-  display(messageId: string, index: number, imageTool = false, path?: string) {
+  display(messageId: string, index: number, imageTool = false, path?: string, proof?: { callId: string; sha256: string }) {
     if (!this.kinds.size || !messageId || !Number.isSafeInteger(index) || index < 0 ||
         this.evidence.some(e => e.messageId === messageId && e.index === index)) return;
+    const observedAt = Date.now();
     const id = String(this.evidence.length);
-    if (!imageTool && path && this.written.has(path)) {
-      this.fileRefs.push(id);
+    const write = path ? this.written.get(path) : undefined;
+    let artifact: DeliveryArtifact | undefined;
+    if (this.runId && proof?.callId && /^[a-f0-9]{64}$/.test(proof.sha256)) {
+      const capture = path && this.captures[this.frames.get(path) ?? -1];
+      artifact = { runId: this.runId, ...proof, source: imageTool ? 'image_tool' : 'unknown' };
+      if (!imageTool && capture && capture.sha256 === proof.sha256 && capture.source === 'browser_capture'
+          && observedAt >= capture.observedAt && observedAt - capture.observedAt < CAPTURE_TTL_MS) {
+        artifact = { ...artifact, source: capture.source, producerCallId: capture.callId, targetId: capture.targetId };
+      } else if (!imageTool && write && write.sha256 === proof.sha256) {
+        artifact = { ...artifact, source: 'written_file', producerCallId: write.callId, producerRunId: write.runId || this.runId };
+      }
+    }
+    if (!imageTool && path && write && proof && write.sha256 !== proof.sha256) this.fileWritten(path);
+    if (!imageTool && path && this.written.has(path) && artifact?.source === 'written_file') {
+      this.fileRefs.set(id, path);
       this.review.display();
     }
-    this.evidence.push({ id, messageId, check: 'display', index, observedAt: Date.now() });
+    this.evidence.push({ id, messageId, check: 'display', index, observedAt, ...(artifact && { artifact }) });
   }
   finish(finalMessageId: string, stopReason: DeliveryStop, source: string, turns: number): Delivery | undefined {
     if (!this.kinds.size) return;
-    const shown = this.fileRefs.length > 0;
+    const shown = this.fileRefs.size > 0;
     return {
-      v: 1, finalMessageId, stopReason, evidence: [...this.evidence],
+      v: 1, finalMessageId, stopReason, ...(this.scopeId && { scopeId: this.scopeId }), evidence: [...this.evidence], remainingIds: [...this.kinds],
+      ...(this.captures.length && { captures: [...this.captures] }),
+      ...(this.previous?.length && { prior: this.previous }),
       ...(stopReason === 'iteration_limit' && Number.isFinite(turns) ? { limit: { source, turns } } : {}),
       items: [...this.kinds].map(id => id === 'client_capture'
         ? { id, state: 'handoff', missingCode: 'capture_unverified', nextAction: 'capture_and_read_back', evidenceIds: [] }
         : { id, state: shown ? 'pending' : 'handoff', missingCode: shown ? 'contents_unverified' : 'file_missing',
-          nextAction: shown ? 'check_contents' : 'share_file', evidenceIds: [...this.fileRefs] }),
+          nextAction: shown ? 'check_contents' : 'share_file', evidenceIds: [...this.fileRefs.keys()] }),
     };
   }
 }
 
 export function deliveryIntent(text: string) {
+  if (text.startsWith('<turn_resume>') && messageEvidence({ role: 'user', content: text }).producer === 'recovery') return 'resume';
   if (/先别(?:改|做|动|发|执行)|暂停|停一下|以后再说|只给(?:我)?方案|\b(?:pause|hold off|stop working|plan only|just (?:the )?plan)\b/i.test(text)) return 'pause';
   if (/(?:先|只)(?:要|给我|发我|看).{0,6}(?:现稿|草稿|初稿|版本)|赶紧交稿|现在就交|wrap (it )?up|send (me )?(the )?(current )?draft now|\b(?:only|just) (?:the )?(?:current )?draft\b/i.test(text)) return 'draft';
   if (/^\s*(继续|接着做|续写|continue|resume)[。.!！\s]*$/i.test(text)) return 'resume';

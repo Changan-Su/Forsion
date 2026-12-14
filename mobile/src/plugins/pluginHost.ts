@@ -74,13 +74,14 @@ export async function loadablePluginDirNames(fs: PluginFs): Promise<string[]> {
 }
 
 /** 插件目录下的子目录名(跳过点目录;根不存在 = 一个都没装)。按名排序:同 id 两份时先到先得要确定。 */
-export async function pluginDirNames(fs: PluginFs): Promise<string[]> {
+export async function pluginDirNames(fs: PluginFs, inspect = false): Promise<string[]> {
   try {
     return (await fs.list(PLUGINS_DIR))
       .filter((e) => e.type === 'directory' && !e.name.startsWith('.'))
       .map((e) => e.name)
       .sort()
-  } catch {
+  } catch (error) {
+    if (inspect && await fs.stat(PLUGINS_DIR)) throw error
     return []
   }
 }
@@ -329,7 +330,7 @@ export function createPluginHost(fs: PluginFs, opts: { appVersion: () => string 
     const out: ExternalPluginSource[] = []
     const seen = new Set<string>()
     // 商店目录 → 它取代的旧普通目录(设置页注记 / 「旧的安装」一节;桌面 readExternalPlugins 同口径,取排在前面的那份)
-    const all = await pluginDirNames(fs)
+    const all = await pluginDirNames(fs, !recover)
     const replaced = supersededPlainInstalls(await Promise.all(all.map(async (dir) => ({ dir, manifestId: (await readManifest(fs, `${PLUGINS_DIR}/${dir}`))?.id }))))
     const supersededBy = new Map<string, string>()
     for (const [plain, store] of replaced) if (!supersededBy.has(store)) supersededBy.set(store, plain) // all 已按名排序

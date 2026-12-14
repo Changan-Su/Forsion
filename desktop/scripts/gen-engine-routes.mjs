@@ -361,6 +361,7 @@ export const CLASSIFICATION = {
   'POST /agent/reply-segments': [A, 'chat bubble segmentation helper (read-only)'],
   'POST /agent/plugins/rescan': [D, 'engine plugins are local-only'],
   'POST /agent/plugins/install': [D, 'installs code (design appendix C)'],
+  'GET /agent/plugins/:id/runtime': [D, 'engine plugins are local-only'],
   'GET /agent/plugins/:id/source': [D, 'engine plugins are local-only'],
   'DELETE /agent/plugins/:id': [D, 'engine plugins are local-only'],
   'PUT /agent/plugins/:id/enabled': [D, 'engine plugins are local-only'],

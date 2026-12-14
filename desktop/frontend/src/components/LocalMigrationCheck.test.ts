@@ -6,7 +6,7 @@ import { createRoot } from 'react-dom/client'
 import { createHash } from 'node:crypto'
 import { LocaleProvider, translate } from '../i18n'
 import type { BindingView } from '../sync/v2/types'
-import { LocalMigrationCheck, identityPreview, readLocalFile } from './LocalMigrationCheck'
+import { LocalMigrationCheck, compareSourceDigest, identityPreview, readLocalFile } from './LocalMigrationCheck'
 import { readLocalInventory } from './LocalPluginCheck'
 
 const vault = { current: true, exists: true, root: 'vault' }
@@ -28,7 +28,7 @@ afterEach(() => { vi.unstubAllGlobals(); usePageStore.setState({ vaultRoot: null
 
 it('reads a local revision, rejects a switched vault or a changed file', async () => {
   const host = setup()
-  expect(await readLocalFile('vault', note)).toEqual({ status: 'note', revision: '559aead08264d579' })
+  expect(await readLocalFile('vault', note)).toEqual({ status: 'note', revision: hash })
   host.listVaults.mockResolvedValueOnce([vault]).mockResolvedValueOnce([])
   await expect(readLocalFile('vault', note)).rejects.toThrow('Vault changed')
   host.statPath.mockResolvedValueOnce({ kind: 'file', size: 1, mtime: 124 })
@@ -154,8 +154,24 @@ it('shows the local match and read-only legacy preview separately, leaving sourc
     await click('migration.read')
     await vi.waitFor(() => expect(el.textContent).toContain(translate('migration.local-only')))
     expect(el.textContent).toContain(translate('migration.targetUnknown'))
+    expect(el.textContent).toContain(hash)
+    const field = el.querySelector<HTMLInputElement>('input[type="text"]')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, hash)
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(el.textContent).toContain(translate('migration.sameBytes'))
+    expect(el.textContent).toContain(translate('migration.targetUnknown'))
     expect(invoke.mock.calls).toEqual([['penzor:sync:identityPreview'], ['vaultsync:checkLocalRevision', { bindingId: 'primary', generation: 2, path: note.path }]])
     await render({ ...binding, paused: true })
     expect(el.textContent).not.toContain(translate('migration.local-only'))
   } finally { await act(async () => root.unmount()) }
+})
+
+it('only compares complete digests, including when prefixes match', () => {
+  expect(compareSourceDigest('', hash)).toBeNull()
+  expect(compareSourceDigest(hash.slice(0, 16), hash)).toBe('migration.invalidDigest')
+  expect(compareSourceDigest(hash + 'a', hash)).toBe('migration.invalidDigest')
+  expect(compareSourceDigest(hash.toUpperCase(), hash)).toBe('migration.sameBytes')
+  expect(compareSourceDigest(hash.slice(0, -1) + (hash.endsWith('0') ? '1' : '0'), hash)).toBe('migration.otherBytes')
 })

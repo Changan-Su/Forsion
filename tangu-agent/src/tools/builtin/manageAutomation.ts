@@ -94,12 +94,15 @@ async function fmt(t: MuseTrigger, format: 'list' | 'receipt'): Promise<string> 
         : a.type === 'db_row_add' || a.type === 'db_row_edit' ? `${a.type}(${a.path})`
         : a.type).join(' → ')}`
     : t.agentSlug ? `, runs agent "${t.agentSlug}"` : ', wakes Muse';
+  const tasks = t.actions?.flatMap(a => a.type === 'agent_run' ? [a.prompt] : []) ?? [];
+  if (!t.actions?.length && t.prompt) tasks.push(t.prompt);
+  const expected = format === 'receipt' && tasks.length ? ' Expected work/output: ' + JSON.stringify(tasks) + '.' : '';
   const cd = t.cooldownHours ? `, cooldown ${t.cooldownHours}h` : '';
   const state = !t.enabled ? 'disabled' : t.observe ? 'observing' : '';
   const header = format === 'receipt'
     ? `${t.id}${state ? ` [${state}]` : ''}: ${JSON.stringify(t.desc)}`
     : `${t.id}${state ? ` (${state})` : ''} — ${t.desc}`;
-  return `${header} [${condSummary(t.cond)}]${act}${cd}, last fired ${t.lastFiredAt || 'never'}.${await timing(t)}`;
+  return `${header} [${condSummary(t.cond)}]${act}${cd}, last fired ${t.lastFiredAt || 'never'}.${await timing(t)}${expected}`;
 }
 
 /** 规则命中后会跑 agent、调工具或写表格(只发提醒、通知、叫醒 Muse 的不算)。 */
@@ -306,6 +309,10 @@ export const manageAutomationProvider: ToolProvider = {
             return `Error: agent "${a.agentSlug}" not found (use manage_agent action=list to see agents)`;
           }
         }
+        if (v.value.enabled && senderActions?.some((a, index) =>
+          ['notify', 'remind', 'send_message'].includes(a.type) && senderActions.slice(0, index).some(s => s.type === 'agent_run'))) {
+          return 'Error: agent_run only queues work. Request delivery in the agent task after verification instead of adding a later message step.';
+        }
         if (proposing) return proposeRule(ctx.userId, ctx.cwd, normalized, v.value);
         // auto 档 Muse 自建的会执行动作的规则先观察。
         const forcedObserve = !!ctx.muse && !id && canObserve(v.value.cond) && rewritesThings(v.value) && !v.value.observe;
@@ -323,7 +330,7 @@ export const manageAutomationProvider: ToolProvider = {
           if (badCol) return `Error: ${badCol}`;
         }
         // actor='user':agent 经本工具的启停是**显式**操作(与面板同档),不是插件 ensure 那种幂等重放。
-        const r = await upsertTrigger(v.value, id, { actor: 'user', ...(prev && { expectedRev: triggerRev(prev) }), ...(ctx.muse ? { observeBy: 'muse' as const } : {}) });
+        const r = await upsertTrigger(v.value, id, { actor: 'user', originRunId: ctx.runId, ...(prev && { expectedRev: triggerRev(prev) }), ...(ctx.muse ? { observeBy: 'muse' as const } : {}) });
         if (!r.ok) return `Error: ${r.error}`;
         const saved = (await loadTriggers()).find(x => x.id === r.trigger.id);
         if (!saved || saved.enabled !== v.value.enabled || triggerRev(saved) !== triggerRev(r.trigger)) {
@@ -337,7 +344,7 @@ export const manageAutomationProvider: ToolProvider = {
           : !saved.enabled || saved.observe || paused ? '' : ' Periodically evaluated while awake.';
         // auto 档的 Muse 直接建,用户不会自己翻到这条规则。
         const tell = ctx.muse && r.created ? ' Tell the user in one short message_user line what you set up and how to turn it off.' : '';
-        return `${r.created ? 'Created' : 'Updated'} automation ${await fmt(saved, 'receipt')}${state}${note}${paused}${tell} Rule state only. Execution and delivery are unverified.`;
+        return `${r.created ? 'Created' : id ? 'Updated' : 'Found existing'} automation ${await fmt(saved, 'receipt')}${state}${note}${paused}${tell} Rule state only. Execution and delivery are unverified.`;
       },
     },
   ],

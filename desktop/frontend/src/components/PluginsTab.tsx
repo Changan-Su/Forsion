@@ -15,6 +15,7 @@ import { useI18n } from '../i18n'
 import { PluginLogo } from './PluginLogo'
 import { ReasonSwitch, reportEnginePluginToggle, type LifecycleReason } from './PluginReasons'
 import { homeTarget } from '../services/engine/targets'
+import { announcePluginRuntimeChanged } from '../pluginRuntimeCheck'
 import { dependentsOf, unmetDependencies } from '@amadeus/plugins/pluginDeps'
 
 export const PluginsTab: React.FC<{
@@ -23,6 +24,10 @@ export const PluginsTab: React.FC<{
   onReload: () => void
   onOpenSettings: (id: string) => void
 }> = ({ cfg, plugins, onReload, onOpenSettings }) => {
+  const refreshAfterChange = () => {
+    announcePluginRuntimeChanged()
+    onReload()
+  }
   const { t, locale } = useI18n()
   const nm = (p: PluginInfo): string => (locale === 'en' && p.nameEn ? p.nameEn : p.name)
   const ds = (p: PluginInfo): string => (locale === 'en' && p.descriptionEn ? p.descriptionEn : p.description)
@@ -68,7 +73,7 @@ export const PluginsTab: React.FC<{
     try {
       await setPluginEnabled(homeTarget(), p.id, !p.enabled)
       reportEnginePluginToggle(p, !p.enabled, reason) // 匿名遥测 plugin_lifecycle(v3 补上引擎插件开关的漏报)
-      onReload()
+      refreshAfterChange()
     } catch { /* ignore */ }
   }
 
@@ -81,7 +86,7 @@ export const PluginsTab: React.FC<{
       const n = r.addedIds.length + (r.reloadedIds?.length ?? 0) + (r.removedIds?.length ?? 0)
       const msg = n ? t('settings.plugins.rescanAdded', { n: String(n) }) : t('settings.plugins.rescanNone')
       panelToast(r.needsRestart ? `${msg} · ${t('settings.plugins.needsRestartHint')}` : msg)
-      onReload()
+      refreshAfterChange()
     } catch (e: any) {
       panelToast(e?.message || String(e), true)
     } finally { setRescanning(false) }
@@ -90,7 +95,7 @@ export const PluginsTab: React.FC<{
   // 卸载走统一确认框(components/UninstallDialog):插件文件与设置由引擎挪进回收站(?trash=1;可勾「保留设置」),删完 6 秒内可撤销。
   const [asking, setAsking] = useState<PluginInfo | null>(null)
   const uninstall = async (p: PluginInfo, opts: { keepSettings: boolean; reason?: string }): Promise<void> => {
-    if (await uninstallEnginePlugin(p.id, nm(p), opts)) onReload()
+    if (await uninstallEnginePlugin(p.id, nm(p), opts)) refreshAfterChange()
   }
 
   const doInstall = async (): Promise<void> => {
@@ -103,7 +108,7 @@ export const PluginsTab: React.FC<{
       const r = await installPluginFromNpm(homeTarget(), norm, preferMirror)
       panelToast(t('settings.plugins.installed', { id: r.id, version: r.version }))
       setSpec('')
-      onReload()
+      refreshAfterChange()
     } catch (e: any) {
       panelToast(e?.message || String(e), true)
     } finally { setInstalling(false) }
@@ -196,7 +201,7 @@ export const PluginsTab: React.FC<{
           </div>
           {p.source === 'folder' && userIds.has(p.id) && (
             <LocalPluginVersions type="plugin" pluginId={p.id} name={nm(p)} say={panelToast}
-              onRolledBack={async () => { const r = await rescanPlugins(homeTarget()).catch(() => null); onReload(); return { restart: !r || !!r.needsRestart } }} />
+              onRolledBack={async () => { const r = await rescanPlugins(homeTarget()).catch(() => null); refreshAfterChange(); return { restart: !r || !!r.needsRestart } }} />
           )}
         </div>
       ))}

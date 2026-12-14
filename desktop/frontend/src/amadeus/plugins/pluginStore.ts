@@ -176,6 +176,7 @@ import { provideFeedbackChannel } from '../../feedbackChannel'
 import { provideInboxChannel } from '../../services/inboxChannel'
 import { compileDashboardRecipe } from '@amadeus-shared/dashboardRecipe'
 import { openWebFloatingPanel } from '../../pluginPanelSeam'
+import { announcePluginRuntimeChanged } from '../../pluginRuntimeCheck'
 import { connectionTarget, homeTarget } from '../../services/engine/targets'
 import { sendTelemetry } from '../../telemetrySend'
 import { telemetryPluginRef } from '../../telemetryPluginId'
@@ -1134,6 +1135,7 @@ function pluginMeta(src: ExternalPluginSource): Omit<AmadeusPlugin, 'setup'> {
 function sameRuntime(p: AmadeusPlugin, src: ExternalPluginSource): boolean {
   const caps = (x?: readonly string[]): string => [...(x ?? [])].sort().join(',')
   return loadedCode.get(src.id) === src.code
+    && p.dir === src.dir && p.packageId === src.packageId
     && (p.blocked ?? null) === (src.blocked ?? null)
     && !!p.dev === !!src.dev
     && (p.devRoot ?? null) === (src.devRoot ?? null)
@@ -1212,6 +1214,32 @@ const loadReported = new Set<string>()
  *  setup still awaiting, sibling views not yet registered) is never read as its final declaration. */
 // Keep the activation snapshot. Metadata-only refreshes replace the catalog object.
 const settledSetups = new Map<string, AmadeusPlugin>()
+// A receipt belongs to this renderer and this exact activation, never to the
+// shared preference. Reading another window's localStorage is not evidence.
+const verifiedSwitches = new WeakMap<EffectScope, string>()
+export function verifiedPluginSwitch(id: string): string | undefined {
+  const scope = liveScopes.get(id)
+  return scope?.alive() && settledSetups.has(id) ? verifiedSwitches.get(scope) : undefined
+}
+
+export function writePluginSetting(id: string, def: SettingContribution, next: string): boolean {
+  const key = `plugin.${id}.${def.key}`
+  const scope = liveScopes.get(id)
+  if (!usePluginStore.getState().settings.some(o => o.pluginId === id && o.item === def)) return false
+  const check = scope && def.type === 'boolean' && settledSetups.has(id)
+  if (check) verifiedSwitches.delete(scope)
+  try {
+    const expected = next === String(def.default) ? null : next
+    const before = check ? localStorage.getItem(key) : undefined
+    if (expected === null) localStorage.removeItem(key)
+    else localStorage.setItem(key, expected)
+    if (check && localStorage.getItem(key) !== expected) return false
+    if (check && (before ?? String(def.default)) !== next && scope.alive() && scope === liveScopes.get(id))
+      verifiedSwitches.set(scope, String(def.label || def.key))
+    return true
+  } catch { return false }
+}
+
 const settleListeners = new Set<(id: string) => void>()
 export const pluginSetupSettled = (id: string): boolean => settledSetups.has(id)
 export function onPluginSetupSettled(fn: (id: string) => void): () => void {
@@ -1479,6 +1507,7 @@ export async function syncBundleEngines(attempt = 0): Promise<void> {
   try {
     userOwned = new Set(((await window.tangu?.pluginsUserInstalled?.()) ?? []).map((x) => x.id))
   } catch { /* 桥缺位按空集 */ }
+  let changed = false
   let failed = false
   for (const p of parents) {
     // 与级联同链,链内现读期望**与引擎名单**:排队期间用户又拨了开关、或前一个任务的 PUT 刚落定(暂停→恢复连着来),
@@ -1493,14 +1522,15 @@ export async function syncBundleEngines(attempt = 0): Promise<void> {
       for (const id of p.bundle?.enginePlugins ?? []) {
         if (!enabled.has(id)) continue
         if (!want) {
-          if (enabled.get(id)) await setPluginEnabled(connectionTarget(cfg), id, false).then(() => editOwed((o) => o.add(id)), () => { failed = true })
+          if (enabled.get(id)) await setPluginEnabled(connectionTarget(cfg), id, false).then(() => { changed = true; editOwed((o) => o.add(id)) }, () => { failed = true })
         } else if (readOwed().has(id)) {
           if (enabled.get(id)) editOwed((o) => o.delete(id))
-          else await setPluginEnabled(connectionTarget(cfg), id, true).then(() => editOwed((o) => o.delete(id)), () => { failed = true })
+          else await setPluginEnabled(connectionTarget(cfg), id, true).then(() => { changed = true; editOwed((o) => o.delete(id)) }, () => { failed = true })
         }
       }
     })
   }
+  if (changed) announcePluginRuntimeChanged()
   if (failed && attempt < ENSURE_REPLAY_MAX) {
     setTimeout(() => void syncBundleEngines(attempt + 1).catch((e) => console.warn('[amadeus] 捆绑包内嵌引擎插件对齐失败', e)), ENSURE_REPLAY_MIN_GAP_MS)
   }
@@ -4241,7 +4271,7 @@ export function windowPluginStatus(id: string, source?: ExternalPluginSource) {
   if (plugin.dev) return { status: 'development', loaded } as const
   if (!source || source.id !== id || source.inventoryIncomplete || source.blocked || source.dev)
     return { status: 'unknown', loaded } as const
-  if (plugin.dir !== source.dir || plugin.packageId !== source.packageId || !sameRuntime(plugin, source))
+  if (!sameRuntime(plugin, source))
     return { status: 'different', loaded } as const
   return { status: loaded === source.version ? 'same' : 'manifest', loaded } as const
 }

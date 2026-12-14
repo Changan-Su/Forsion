@@ -288,6 +288,8 @@ export type UpsertActor = 'user' | 'plugin-ensure';
 
 export interface MuseTrigger {
   id: string;
+  /** Hash of the creating tool run and normalized rule. Never shared between independent runs. */
+  creationKey?: string;
   /** 人话描述(面板/列表展示)。 */
   desc: string;
   cond: MuseTriggerCond;
@@ -656,10 +658,19 @@ export function triggerRev(t: MuseTrigger): string {
  * **只有 HTTP 路由传 true**;manage_automation 工具不传——否则聊天 agent 能凭空造出伪装成插件的规则,
  * 还绕过 50 条帽(这条路照样过 MAX_TRIGGERS)。
  */
-export async function upsertTrigger(v: ValidatedTrigger, id?: string, opts: { allowPluginCreate?: boolean; actor?: UpsertActor; observeBy?: 'muse'; expectedRev?: string } = {}):
+export async function upsertTrigger(v: ValidatedTrigger, id?: string, opts: { allowPluginCreate?: boolean; actor?: UpsertActor; observeBy?: 'muse'; expectedRev?: string; originRunId?: string } = {}):
   Promise<{ ok: true; trigger: MuseTrigger; created: boolean } | { ok: false; error: string; conflict?: MuseTrigger }> {
   return withTriggersLock(async () => {
     const list = await loadTriggers();
+    const creationKey = !id && opts.originRunId
+      ? createHash('sha256').update(canonical([opts.originRunId, v])).digest('hex') : undefined;
+    const prior = creationKey && list.find(t => t.creationKey === creationKey);
+    if (prior) {
+      const expected: MuseTrigger = { ...v, id: prior.id, createdAt: prior.createdAt, lastFiredAt: prior.lastFiredAt,
+        actions: v.actions ?? undefined, only: v.only ?? undefined, maxPerDay: v.maxPerDay ?? undefined };
+      if (triggerRev(prior) !== triggerRev(expected)) return { ok: false as const, error: 'The previously created rule changed. List it before retrying.' };
+      return { ok: true as const, trigger: prior, created: false };
+    }
     const cur = id ? list.find((t) => t.id === id) : undefined;
     // 构建器带回的版本对不上 = 编辑期间别人改过:整条拒掉,把现在那份交回去让用户决定(比对在锁内,和写盘同一步)
     if (cur && opts.expectedRev && triggerRev(cur) !== opts.expectedRev) return { ok: false as const, error: 'trigger:conflict', conflict: cur };
@@ -740,6 +751,7 @@ export async function upsertTrigger(v: ValidatedTrigger, id?: string, opts: { al
     await dropCursors([newId]).catch(() => {});
     const rule: MuseTrigger = {
       id: newId,
+      ...(creationKey && { creationKey }),
       desc: v.desc,
       cond: v.cond,
       prompt: v.prompt,

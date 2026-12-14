@@ -1,4 +1,5 @@
 import { setXuanDiscovery } from '@amadeus/blocks/excalidraw/xuanSource'
+import { announcePluginRuntimeChanged } from './pluginRuntimeCheck'
 import { amadeusAvailable } from './features/runtime'
 /** 桌面壳的 Amadeus 插件装载(vendored pluginStore 保持与独立版同构,桌面差异全部收在这里):
  *  - 选择性安装 builtins:callout 标注 + 字数统计。跳过 core-commands(指向未挂载的 Amadeus 面板/与壳重复)、
@@ -137,10 +138,11 @@ export function installAmadeusPlugins(): void {
   })
 }
 
-type ExtensionKind = 'amadeus-plugin' | 'space' | 'theme'
+type ExtensionKind = 'plugin-runtime' | 'amadeus-plugin' | 'space' | 'theme'
 
 /** 通知其余窗口(主窗 / 分离窗 / mini / 别的浮窗):磁盘上的插件 · Space · 主题变了。ids = 来源有变的插件 id。 */
 export function announceExtensionsChanged(type: ExtensionKind, ids: string[] = []): void {
+  if (type === 'plugin-runtime') return announcePluginRuntimeChanged()
   const payload = JSON.stringify({ type, ids })
   mobileExtensionUpdates?.postMessage(payload)
   window.tangu?.requestMainAction?.('extensions-changed', payload)
@@ -166,6 +168,8 @@ export function reloadPluginsAndAnnounce(opts?: { all?: boolean; also?: string[]
 function applyExtensionsChanged(payload?: string): void {
   let change: { type?: unknown; ids?: unknown }
   try { change = JSON.parse(payload || '') } catch { return }
+  // LocalPluginCheck observes these directly. Never reload views or spaces for a runtime check.
+  if (change.type === 'plugin-runtime') return
   if (change.type === 'theme') {
     void import('./stores/themeStore').then((m) => m.useTheme.getState().reloadThemes())
     return

@@ -9,6 +9,10 @@ import { PluginComparison, useLocalInventory } from './LocalPluginCheck'
 
 registerMessages({
   'migration.local': { zh: '换设备核对（本机）', en: 'Check migration on this device' },
+  'migration.sourceDigest': { zh: '源端文件的完整 SHA-256（可选）', en: 'Full SHA-256 of the source file (optional)' },
+  'migration.sameBytes': { zh: '本次读取的内容与输入的摘要一致，上传时间未知。', en: 'The bytes read match the supplied digest. Upload time is unknown.' },
+  'migration.otherBytes': { zh: '本次读取的内容与输入的摘要不同。请核对两端文件版本。', en: 'The bytes read differ from the supplied digest. Check both versions.' },
+  'migration.invalidDigest': { zh: '请使用完整的 64 位十六进制摘要。', en: 'Use all 64 hexadecimal digits.' },
   'migration.targetUnknown': { zh: '没有逐项上传和接收凭据，尚未确认本机收到源端版本。', en: 'No per-item upload or delivery receipts. Receipt of the source revision is unconfirmed.' },
   'migration.agent': { zh: 'Agent 本身暂不同步，保留本机选择。', en: 'Agent sync is paused. Local choices are preserved.' },
   'migration.memory': { zh: 'Agent 记忆暂不同步。「我的资料」单独同步。', en: 'Agent memory sync is paused. My profile syncs separately.' },
@@ -104,13 +108,21 @@ export async function readLocalFile(root: string, entry: Entry, binding?: Bindin
   const after = await statPath?.(entry.path)
   await checkRoot(root)
   if (after?.kind !== 'file' || after.mtime !== stat.mtime || after.ctime !== stat.ctime || after.size !== stat.size) throw new Error('File changed')
-  return { status, revision: hash.slice(0, 16), record }
+  return { status, revision: hash, record }
+}
+
+export function compareSourceDigest(source: string, revision: string) {
+  const expected = source.trim().toLowerCase()
+  if (!expected) return null
+  if (!/^[0-9a-f]{64}$/.test(expected)) return 'migration.invalidDigest'
+  return expected === revision ? 'migration.sameBytes' : 'migration.otherBytes'
 }
 
 function FileCheck({ binding, kind }: { binding: BindingView; kind: Kind }) {
   const { t } = useI18n()
   const [paths, setPaths] = useState<string[] | null>()
   const [filter, setFilter] = useState('')
+  const [source, setSource] = useState('')
   const [selection, select] = useState<{ path: string }>()
   const [result, show] = useState<Awaited<ReturnType<typeof readLocalFile>>>()
   const root = binding.root
@@ -134,16 +146,22 @@ function FileCheck({ binding, kind }: { binding: BindingView; kind: Kind }) {
     return () => { live = false }
   }, [root, kind, selection, binding])
   if (!paths) return <p>{t(paths === null ? 'migration.error' : 'localCheck.reading')}</p>
+  const comparison = result?.revision && compareSourceDigest(source, result.revision)
   const items = paths.filter(p => p.toLowerCase().includes(filter.toLowerCase())).slice(0, 10)
   return <>
-    <input type="search" aria-label={t('migration.find')} placeholder={t('migration.find')} value={filter} onChange={e => { setFilter(e.target.value); select(undefined) }} />
+    <input type="search" aria-label={t('migration.find')} placeholder={t('migration.find')} value={filter} onChange={e => { setFilter(e.target.value); setSource(''); select(undefined) }} />
     {!items.length && <p>{t('migration.none')}</p>}
     {items.map(path => <div key={path}>
       {path} · {t(scopeCovers(binding.scope, path) && !(selection?.path === path && result?.record === 'out') ? 'migration.in' : 'migration.out')}
-      <button type="button" className="btn sm ghost" onClick={() => { show(undefined); select({ path }) }}>{t('migration.read')}</button>
-      {selection?.path === path && <div role="status">{result ? t(`migration.${result.status}`) : t('localCheck.reading')} {result?.revision && <code>SHA-256 {result.revision}…</code>}
+      <button type="button" className="btn sm ghost" onClick={() => { if (selection?.path !== path) setSource(''); show(undefined); select({ path }) }}>{t('migration.read')}</button>
+      {selection?.path === path && <div role="status">{result ? t(`migration.${result.status}`) : t('localCheck.reading')} {result?.revision && <code style={{ userSelect: 'text' }}>SHA-256 {result.revision}</code>}
         {result?.record && result.record !== 'out' && <> · {t(`migration.${result.record}`)}</>}
       </div>}
+      {selection?.path === path && result?.revision && <>
+        <input type="text" autoComplete="off" spellCheck={false} aria-label={t('migration.sourceDigest')} placeholder={t('migration.sourceDigest')}
+          value={source} onChange={e => setSource(e.target.value)} />
+        {comparison && <div role="status">{t(comparison)}</div>}
+      </>}
     </div>)}
   </>
 }
@@ -226,7 +244,7 @@ export function LocalMigrationCheck({ binding: candidate, legacyActive }: { bind
       <button type="button" className="btn sm" key={k} aria-pressed={section === k} disabled={!binding && k !== 'skills' && k !== 'plugins'} onClick={() => setSection(k)}>{t(`migration.${k}`)}</button>)}
     {section && <div>{section === 'skills' || section === 'plugins' ? <Inventory skills={section === 'skills'} /> : binding && <>
       <button type="button" className="btn sm ghost" onClick={() => refresh(n => n + 1)}>{t('localCheck.retry')}</button>
-      <FileCheck key={section + revision} binding={binding} kind={section} />
+      <FileCheck key={JSON.stringify([section, revision, binding.id, binding.generation, binding.root])} binding={binding} kind={section} />
     </>}</div>}
   </details>
 }
