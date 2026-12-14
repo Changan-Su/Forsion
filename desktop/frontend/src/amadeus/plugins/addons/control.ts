@@ -542,8 +542,9 @@ export function addonEnableIntent(id: string): string | null | undefined {
 }
 
 function clearAddonPause(id: string): boolean {
-  if (!addonControlState().holds[id] || !setHold(id, null)) return false
+  if (!addonControlState().holds[id]) return false
   memHolds.delete(id)
+  setHold(id, null)
   cache = null
   return true
 }
