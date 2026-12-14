@@ -16,7 +16,16 @@ describe('startup appearance storage boundary', () => {
     expect(patchAppearance(changed, { showSplash: false }).icon).toEqual(changed.icon)
     expect(patchAppearance(changed, { icon: null }).icon).toBeNull()
   })
-  it('files saved before the scene existed boot with the tree shadow and keep their other choices', () => {
+  it('files saved before the scene existed boot with the crane and keep their other choices', () => {
+    expect(DEFAULT_APPEARANCE.scene).toBeUndefined()
+    const oldChoice = patchAppearance(DEFAULT_APPEARANCE, { scene: 'treeShadow', icon: { id: 'upload', label: 'Mine', image } })
+    expect(patchAppearance(oldChoice, { animation: 'none' }).scene).toBe('treeShadow')
+    const reset = patchAppearance(oldChoice, { scene: DEFAULT_APPEARANCE.scene })
+    const stored = JSON.parse(JSON.stringify(reset))
+    expect(stored).not.toHaveProperty('scene')
+    expect(readAppearance(stored).icon).toEqual(oldChoice.icon)
+    expect(readAppearance({ version: 1, scene: 'treeShadow' }).scene).toBe('treeShadow')
+    expect(patchAppearance(DEFAULT_APPEARANCE, { scene: 'treeShadow' }).scene).toBe('treeShadow')
     expect(readAppearance({ version: 1, showSplash: true, animation: 'spin', icon: null, splash: null, nativeIcon: false }))
       .toEqual({ ...DEFAULT_APPEARANCE, animation: 'spin', nativeIcon: false })
     expect(readAppearance({ version: 1, scene: 'classic' }).scene).toBe('classic')
