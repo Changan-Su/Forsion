@@ -16,6 +16,8 @@
   if (reduce) splash.dataset.reducedMotion = '';
   var softwareRendering = !!(window.tangu && window.tangu.startupAppearance && window.tangu.startupAppearance.softwareRendering);
   var animation = ['default', 'pulse', 'spin', 'none'].indexOf(value.animation) !== -1 ? value.animation : 'default';
+  // Scale the full Fusang timeline, including staggered starts and the exit.
+  var craneTimeScale = 2;
   var style = document.createElement('style');
   style.textContent = '\
     #tangu-splash { animation: none; }\
@@ -52,7 +54,7 @@
     #tangu-splash .fts-verse p + p { margin-block-start:1.05em; padding-inline-start:1.5em; animation-delay:600ms; }\
     #tangu-splash .fts-verse .fts-src { font-size:.5em; letter-spacing:.3em; opacity:.72; margin-block-start:2.4em; padding:0; text-align:end; animation-delay:1000ms; }\
     #tangu-splash .crane-sheet { position:absolute; inset:0; margin:auto; width:min(100vw,177.68vh); height:min(56.28vw,100vh); }\
-    #tangu-splash .crane .fts-brand { animation:fts-in 345ms 50ms both; }\
+    #tangu-splash .crane .fts-brand { animation:fts-in ' + (345 * craneTimeScale) + 'ms ' + (50 * craneTimeScale) + 'ms both; }\
     #tangu-splash .crane-part { position:absolute; background-image:var(--print); background-repeat:no-repeat; }\
     #tangu-splash .crane-inscription { position:absolute; inset:0; }\
     @media (max-aspect-ratio:1/1) {\
@@ -116,7 +118,7 @@
     if (!plate) return false;
     var scene = document.createElement('div');
     scene.className = 'fts crane';
-    scene.style.backgroundColor = dark ? '#1a1a1a' : '#f8ebda';
+    scene.style.backgroundColor = dark ? '#1a1a1a' : '#f8f7f6';
     scene.style.setProperty('--fts-word', dark ? '#d6d6d3' : '#354254');
     scene.style.setProperty('--print', 'url("data:image/webp;base64,' + plate + '")');
     var sheet = document.createElement('div');
@@ -133,8 +135,8 @@
       piece.style.height = height / 941 * 100 + '%';
       piece.style.backgroundSize = 1672 / width * 100 + '% ' + 941 / height * 100 + '%';
       piece.style.backgroundPosition = x / (1672 - width) * 100 + '% ' + y / (941 - height) * 100 + '%';
-      piece.style.animationDelay = delay + 'ms';
-      piece.style.animationDuration = duration + 'ms';
+      piece.style.animationDelay = delay * craneTimeScale + 'ms';
+      piece.style.animationDuration = duration * craneTimeScale + 'ms';
       parent.appendChild(piece);
     }
     part(inscription, 'title-top', 167, 150, 220, 171, 35, 325);
@@ -271,16 +273,27 @@
     // the very flash this prevents. A reply that never comes ends at the ceiling below.
     try { whenShown().then(onShown, onShown); } catch (_) { onShown(); }
   }
-  var ceiling = setTimeout(fade, 10000);
+  var ceiling = setTimeout(function () {
+    // Preserve the watchdog for a missing acknowledgement. If the reveal has just
+    // started, let it finish even when the app itself never becomes ready.
+    var remaining = !hidden && timeScale() > 1 ? 1300 * timeScale() - (Date.now() - shown) : 0;
+    if (remaining > 0) ceiling = setTimeout(fade, remaining);
+    else fade();
+  }, 10000);
   // Every mode leaves the same way. A still scene (reduced motion, software rendering) that vanished the
   // instant the app was ready read as a flash; its descendants do not animate, so only the opacity fades.
+  function timeScale() {
+    return splash.dataset.scene === 'crane' && !reduce && !softwareRendering && animation !== 'none' ? craneTimeScale : 1;
+  }
   function fade() {
     if (done) return;
     done = true;
     clearTimeout(ceiling);
     cancelAnimationFrame(frame);
+    var fadeMs = 380 * timeScale();
+    splash.style.animationDuration = fadeMs + 'ms';
     splash.classList.add('out');
-    setTimeout(function () { splash.remove(); style.remove(); }, 450);
+    setTimeout(function () { splash.remove(); style.remove(); }, fadeMs + 70);
   }
   splash.addEventListener('animationend', function (event) {
     if (event.animationName === 'tangu-splash-out') splash.remove();
@@ -293,7 +306,7 @@
       var now = Date.now(), elapsed = now - start, seen = now - shown;
       // The classic mark leaves at a loop seam, the first one that has kept it on screen for most of a loop.
       // A scene without a loop (Fusang, tree shadow, any still) keeps a short minimum instead.
-      var duration = reduce || splash.dataset.scene ? Math.max(0, 1300 - seen)
+      var duration = reduce || splash.dataset.scene ? Math.max(0, 1300 * timeScale() - seen)
         : Math.ceil((elapsed + Math.max(0, 900 - seen) + 300) / 1600) * 1600 - 300 - elapsed;
       setTimeout(fade, duration);
     });
