@@ -41,6 +41,117 @@ const mediaPath = (uid, ext) => (ext === 'html' ? 'web/' + uid + '/index.html' :
 const assetPattern =
   /!\[[^\]\n]*\]\(\s*<?(media\/[a-z0-9.-]+)>?(?:\s+(?:"[^"\n]*"|'[^'\n]*'|\([^\n)]*\)))?\s*\)|!\[\[((?:web|media)\/[a-z0-9./-]+)(?:\|[^\]\n]*)?\]\]/g;
 
+// Accept only outputs delivered by the image tools during this run. Model text
+// never supplies a path, and the bytes checked here are the bytes published.
+async function generatedImage(context, name) {
+  check(typeof name === 'string' && /^[\w-]{1,160}\.(png|jpg|webp|gif)$/.test(name), 'media');
+  const item = context.currentImageOutputs?.().find((f) => f.name === name);
+  const ext = name.split('.').pop();
+  check(item && ['generate_image', 'edit_image'].includes(item.source) && item.mime === formats[ext], 'media');
+  if (item.dataUrl) {
+    const prefix = 'data:' + item.mime + ';base64,';
+    check(item.dataUrl.startsWith(prefix), 'media');
+    return { ext, data: binary(item.dataUrl.slice(prefix.length), maxBytes) };
+  }
+  check(context.cwd && item.path === join(context.cwd, 'generated', name) && item.sha256, 'media');
+  check(await dir(context.cwd, ['generated']), 'media');
+  const s = await stat(item.path);
+  check(s?.isFile() && s.nlink === 1 && s.size > 0 && s.size <= maxBytes, 'media');
+  const data = await fs.readFile(item.path);
+  check(data.length === s.size && digest(data) === item.sha256, 'media');
+  return { ext, data };
+}
+
+function binary(value, limit) {
+  check(typeof value === 'string' && value.length > 0 && value.length <= 4 * Math.ceil(limit / 3), 'media');
+  const data = Buffer.from(value, 'base64');
+  check(data.length <= limit && data.toString('base64') === value, 'media');
+  return data;
+}
+
+// Check container signatures and declared sizes before accepting model-provided
+// binary data. Playback and codec support remain the viewer's responsibility.
+function containerMatches(ext, data) {
+  const tag = (at, value) => data.toString('latin1', at, at + value.length) === value;
+  if (data.length < 12) return false;
+  switch (ext) {
+    case 'png':
+      return tag(0, '\x89PNG\r\n\x1a\n') && tag(12, 'IHDR') && tag(data.length - 8, 'IEND');
+    case 'jpg':
+    case 'jpeg':
+      return tag(0, '\xff\xd8\xff') && tag(data.length - 2, '\xff\xd9');
+    case 'gif':
+      return (tag(0, 'GIF89a') || tag(0, 'GIF87a')) && data.at(-1) === 0x3b;
+    case 'webp':
+    case 'wav':
+      return (
+        tag(0, 'RIFF') &&
+        data.readUInt32LE(4) + 8 === data.length &&
+        (ext === 'webp'
+          ? tag(8, 'WEBP') && tag(12, 'VP8')
+          : tag(8, 'WAVE') && data.length > 44 && data.includes('fmt ') && data.includes('data'))
+      );
+    case 'mp4':
+    case 'mov':
+    case 'm4a':
+    case 'avif': {
+      if (!tag(4, 'ftyp')) return false;
+      const avif = tag(8, 'avif') || tag(8, 'avis');
+      if (avif !== (ext === 'avif')) return false;
+      const boxes = new Set();
+      for (let offset = 0; offset < data.length;) {
+        if (offset + 8 > data.length) return false;
+        const size = data.readUInt32BE(offset);
+        if (size < 8 || offset + size > data.length) return false;
+        if (size > 8) boxes.add(data.toString('latin1', offset + 4, offset + 8));
+        offset += size;
+      }
+      return boxes.has('mdat') && boxes.has(avif ? 'meta' : 'moov');
+    }
+    case 'ogg':
+      return tag(0, 'OggS') && data.length > 27;
+    case 'flac':
+      return tag(0, 'fLaC') && data.length > 42;
+    case 'webm':
+      return tag(0, '\x1a\x45\xdf\xa3') && data.includes('webm') && data.includes(Buffer.from('1f43b675', 'hex'));
+    case 'mp3': {
+      const offset = tag(0, 'ID3') ? 10 + data.subarray(6, 10).reduce((size, b) => size * 128 + b, 0) : 0;
+      return offset + 4 < data.length && data[offset] === 255 && (data[offset + 1] & 0xe0) === 0xe0;
+    }
+    default:
+      return false;
+  }
+}
+
+async function agentMedia(context, attachments) {
+  if (attachments === undefined) return [];
+  check(Array.isArray(attachments) && attachments.length > 0 && attachments.length <= 16, 'limit');
+  const files = [];
+  let total = 0;
+  for (const item of attachments) {
+    check(item && typeof item === 'object' && !Array.isArray(item), 'media');
+    const keys = Object.keys(item).sort().join(',');
+    let ext, data;
+    if (keys === 'html') {
+      check(typeof item.html === 'string' && item.html.trim() && Buffer.byteLength(item.html) <= maxText, 'media');
+      ext = 'html';
+      data = Buffer.from(item.html);
+    } else if (keys === 'image') {
+      ({ ext, data } = await generatedImage(context, item.image));
+    } else {
+      ext = item.ext;
+      check(keys === 'base64,ext' && typeof ext === 'string' && Object.hasOwn(formats, ext) && ext !== 'html', 'media');
+      data = binary(item.base64, maxText);
+      check(containerMatches(ext, data), 'media');
+    }
+    total += data.length;
+    check(total <= maxBytes, 'limit');
+    const path = mediaPath(randomUUID(), ext);
+    files.push({ path, data, embed: formats[ext].startsWith('image/') ? '![](' + path + ')' : '![[' + path + ']]' });
+  }
+  return files;
+}
+
 async function stat(file) {
   try {
     const s = await fs.lstat(file);
@@ -502,7 +613,7 @@ export function createStore(home) {
     u.time = Date.now();
     return { ticket, path: u.path, offset: u.offset };
   }
-  async function publish(a, input, agent = false) {
+  async function publish(a, input, agent = false, assets = []) {
     const { source, parent, draft, checksum } = input;
     const pid = randomUUID();
     check(agent || id(input.id));
@@ -543,11 +654,18 @@ export function createStore(home) {
     }
     const raw = encode(source, meta);
     const post = decode(raw, a.uid, pid);
-    const tickets = post.files.map((file) => {
-      const pair = [...uploads].find(([, u]) => u.path === file.path && u.owner === a.uid && u.total === u.offset);
-      check(pair && !agent, 'media');
-      return pair;
-    });
+    if (agent)
+      check(
+        post.files.length === assets.length && assets.every((asset, i) => post.files[i].path === asset.path),
+        'media',
+      );
+    const tickets = agent
+      ? []
+      : post.files.map((file) => {
+          const pair = [...uploads].find(([, u]) => u.path === file.path && u.owner === a.uid && u.total === u.offset);
+          check(pair, 'media');
+          return pair;
+        });
     for (const u of uploads.values())
       if (u.owner === a.uid && source.includes(u.path)) {
         check(
@@ -560,6 +678,13 @@ export function createStore(home) {
     const posts = await dir(a.root, ['posts'], true);
     const tmp = await fs.mkdtemp(join(posts, '.new-'));
     try {
+      for (const asset of assets) {
+        const bits = asset.path.split('/');
+        const name = bits.pop();
+        const to = await dir(tmp, bits, true);
+        await fs.writeFile(join(to, name), asset.data, { flag: 'wx', mode: 0o600, flush: true });
+        await syncPath(to);
+      }
       for (const [k, u] of tickets) {
         const from = join(await dir(a.root, ['uploads']), k);
         const s = await stat(from);
@@ -649,6 +774,7 @@ export function createStore(home) {
     };
   }
   async function request(input) {
+    check(input.attachments === undefined, 'media');
     if (input.op === 'version') return { version };
     if (input.op === 'list') {
       if (input.refresh) invalidate();
@@ -687,6 +813,7 @@ export function createStore(home) {
     const a = await actor('agent:' + context.agentSlug, true);
     const cat = await catalogue();
     const { action: op, target, source } = args;
+    check(op === 'post' || args.attachments === undefined, 'media');
     if (op === 'browse') {
       const state = await readState(a.root);
       const topics = [...interests(cat.posts, prefs)]
@@ -721,7 +848,10 @@ export function createStore(home) {
         check(recent.length < 4 && (op !== 'post' || !recent.some((x) => x.kind === 'post')), 'limit');
       }
       if (op === 'reply') check(id(target));
-      return publish(a, { source, action: op, parent: op === 'reply' ? target : undefined }, true);
+      const assets = await agentMedia(context, args.attachments);
+      check(typeof source === 'string' || (source === undefined && assets.length), 'content');
+      const body = assets.length ? [source, ...assets.map((file) => file.embed)].filter(Boolean).join('\n\n') : source;
+      return publish(a, { source: body, action: op, parent: op === 'reply' ? target : undefined }, true, assets);
     }
     check(['liked', 'saved', 'less', 'following'].includes(op));
     return action(a, { field: op, target, value: args.value });

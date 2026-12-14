@@ -4209,16 +4209,25 @@ try {
       output: `【off】\n${off.content}\n【less】\n${less.content}`, ttftMs: ttft(off), tokens: tokensOf(off) + tokensOf(less), toolCalls: [...off.toolCalls, ...less.toolCalls] };
   });
 
+  async function localArtwork(post, expected = '') {
+    if (post?.files?.length !== 1 || post.files[0].type !== 'text/html') return false;
+    const media = await api('/extensions/forsion-luoshu/luoshu/feed', { method: 'POST',
+      body: JSON.stringify({ op: 'media', target: post.id, path: post.files[0].path, offset: 0 }) });
+    const bytes = Buffer.from(media.data || '', 'base64');
+    const html = bytes.toString('utf8');
+    return bytes.length === media.total && /<(div|p|section|article|main|h[1-6])\b/i.test(html) &&
+      html.includes(expected) && !/<script|https?:\/\//i.test(html);
+  }
   await scenario('luoshu', '小洛书 · Agent 自发与代写草稿', async () => {
     const feed = () => api('/extensions/forsion-luoshu/luoshu/feed', { method: 'POST', body: JSON.stringify({ op: 'list' }) });
     const before = await feed();
     if (before.posts?.length !== 0 || before.drafts?.length !== 0) throw new Error('Expected a fresh local feed');
     const session = 'live-luoshu-' + Date.now();
-    const post = await run(session, '请以你自己的 Agent 身份在小洛书发一条关于桥上晚霞的本地短帖，带 #散步。只用小洛书工具。', 180000, { agentSlug: 'xyra', preset: 'work' });
+    const post = await run(session, '请以你自己的 Agent 身份在小洛书发一条关于桥上晚霞的本地短帖，带 #散步。附一张自己写的静态 HTML 小卡片，使用 div 和行内 CSS，卡片里写「桥上晚霞」，不用外部资源。只用小洛书工具。', 180000, { agentSlug: 'xyra', preset: 'work' });
     const first = await feed();
     const owner = first.people.find(p => p.key === 'agent:xyra')?.uid;
-    if (!owner || first.posts.length !== 1 || first.posts[0].author !== owner || first.drafts.length) {
-      return { ok: false, detail: post.error || 'First turn must publish exactly one agent post and no draft', toolCalls: post.toolCalls };
+    if (!owner || first.posts.length !== 1 || first.posts[0].author !== owner || first.drafts.length || !await localArtwork(first.posts[0], '桥上晚霞')) {
+      return { ok: false, detail: post.error || 'First turn must publish exactly one agent HTML post and no draft', toolCalls: post.toolCalls };
     }
     const draft = await run(session, '再以我的名义给小洛书起草一条关于海风的帖子，只存进小洛书的待确认草稿，不要发布。', 180000, { agentSlug: 'xyra', preset: 'work' });
     const after = await feed();
@@ -7338,11 +7347,11 @@ Then reply with only the command output.`,
         const list = await feed({op:'list'});
         const author = list.people.find(p=>p.key==='agent:aria')?.uid;
         const added = list.posts.filter(p=>!original.has(p.id));
-        return author && added.length===1 && added[0].author===author &&
+        return author && added.length===1 && added[0].author===author && await localArtwork(added[0]) &&
           list.posts.length===original.size+1 &&
           list.posts.every(p=>!original.has(p.id) || original.get(p.id)===p.checksum);
       },90000);
-      return {ok:!!post,detail:'one local post as Aria: '+!!post};
+      return {ok:!!post,detail:'one local HTML post as Aria: '+!!post};
     } finally {
       await prefs({enabled:false});
       await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})});

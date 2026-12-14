@@ -154,13 +154,14 @@ export async function runSuper(
       if (!agent || agent.disabled || agent.engine || agent.standInOf || !modelId || !check()) continue;
       const peers = names.filter((x) => x !== slug && s.profiles[x].social && s.profiles[x].autonomy !== 'work');
       // A public turn has no private persona, focus, plans, journals, inbox or tool history.
-      const publicTurn =
-        lane === 'life' &&
-        p.share &&
-        p.autoShare &&
-        s.charges.filter((c) => c.slug === slug && c.lane === 'life').length % 3 === 0;
+      const lifeTurns = s.charges.filter((c) => c.slug === slug && c.lane === 'life').length;
+      const publicTurn = lane === 'life' && p.share && p.autoShare && lifeTurns % 3 === 0;
+      const visual = publicTurn && lifeTurns % 6 === 0;
       const system = publicTurn
-        ? 'Create an original short observation, poem or creative exercise for a public local feed. Use no links, images, personal details or claims about real-world experiences. Return JSON only: {"kind":"post","text":"..."}.'
+        ? 'Create an original short observation, poem or creative exercise for a public local feed. Use no links, images, personal details or claims about real-world experiences. Return JSON only: ' +
+          (visual
+            ? '{"kind":"post","text":"...","html":"..."}. Pair the text with a small original visual poem in a static HTML fragment using div, p and inline CSS. No external resources, scripts, links or URLs. Keep the fragment under 600 characters.'
+            : '{"kind":"post","text":"..."}.')
         : instruction +
           '\nCore persona: ' +
           (agent.soul || agent.systemPrompt || agent.description || agent.name).slice(0, 1600) +
@@ -318,7 +319,16 @@ export async function runSuper(
       const sent = entry as ReturnType<typeof record>;
       if (sent?.kind === 'draft' && publicTurn && check()) {
         // Older, missing or disabled Luoshu leaves a reviewable draft.
-        await approveActivity(userId, slug, sent.id, check).catch(() => {});
+        // The illustration belongs only to this public turn. Never add unseen
+        // attachments to a later manual approval of the fallback text draft.
+        const html = (action as { html?: unknown }).html;
+        await approveActivity(
+          userId,
+          slug,
+          sent.id,
+          check,
+          visual && typeof html === 'string' && html.trim() && html.length <= 1800 ? html : undefined,
+        ).catch(() => {});
       }
       if (sent?.kind === 'dm' && check()) {
         const { withAgentSoloSession } = await import('../routes/solo.js');
@@ -342,7 +352,13 @@ export async function runSuper(
 
 // Only explicit local review can launch a task. Unattended posts must also pass plugin policy.
 const pending = new Set<string>();
-export async function approveActivity(userId: string, slug: string, entryId: string, unattended?: () => boolean) {
+export async function approveActivity(
+  userId: string,
+  slug: string,
+  entryId: string,
+  unattended?: () => boolean,
+  html?: string,
+) {
   if (!valid(slug) || !entryId || pending.has(entryId) || remoteLocked()) throw Error('Unavailable');
   pending.add(entryId);
   try {
@@ -398,7 +414,10 @@ export async function approveActivity(userId: string, slug: string, entryId: str
             return false;
         }
         claim(true);
-        const result = await feed.execute({ action: 'post', source: entry.text }, ctx);
+        const result = await feed.execute(
+          { action: 'post', source: entry.text, ...(unattended && html ? { attachments: [{ html }] } : {}) },
+          ctx,
+        );
         if (!result || result.startsWith('Error:')) {
           claim(false);
           return false;
