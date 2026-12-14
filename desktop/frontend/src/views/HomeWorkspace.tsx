@@ -32,7 +32,7 @@ registerMessages({
   'homeFiles.ImportCopy': { zh: '导入副本', en: 'Import copy' },
   'homeFiles.EnableBriefingDashboard': { zh: '启用简报主页', en: 'Enable briefing dashboard' },
   'homeFiles.DailyBriefing': { zh: '今日简报', en: 'Daily briefing' },
-  'homeFiles.VaultLinkedFiles': { zh: '笔记库 · 引用原文件', en: 'Vault · Linked files' },
+  'homeFiles.VaultLinkedFiles': { zh: '智库 · 打开原文件', en: 'Vault · Open original' },
   'homeFiles.CheckTheEngineFile': { zh: '操作失败。请检查引擎、文件名、重名和原生网格格式。', en: 'Check the engine, file name, duplicates and native grid format.' },
 })
 
