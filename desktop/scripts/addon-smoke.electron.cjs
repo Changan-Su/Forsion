@@ -2583,7 +2583,7 @@ const findMarks = (root, skip = []) => {
     }
   }
   walk(root)
-  return hits.sort()
+  return hits.map((hit) => hit.split(path.sep).join('/')).sort()
 }
 
 async function samplesScenario(root, label) {
