@@ -30,7 +30,11 @@ export default {
       name,
       mode: 'both',
       capabilities: { sideEffect: 'write', parallel: false, approval: 'edit' },
-      isEnabledFor: (profile, c) => !!profile.capabilities.hostExec && enabled() && allowed(c),
+      // /agent/tools lists permissions without an agent. Execution still requires a local identity.
+      isEnabledFor: (profile, c) =>
+        !!profile.capabilities.hostExec &&
+        enabled() &&
+        (allowed(c) || (c?.sessionId === '__list__' && !c.runOrigin && !c.remote && !c.agentSlug)),
       definition: {
         type: 'function',
         function: {

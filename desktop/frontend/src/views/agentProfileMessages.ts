@@ -2,7 +2,7 @@ import { registerMessages } from '../i18n'
 registerMessages({
   'super.hint': { zh: '关闭后停止自主活动，保留私聊、委托和日程。更改立即保存。', en: 'Disabling stops independent activity and keeps chats, assigned tasks and schedules. Changes save immediately.' },
   'super.enabled': { zh: '开启 Super Agent', en: 'Enable Super Agent' },
-  'super.social': { zh: '允许与其他已开启社交的 Agent 私聊和群聊', en: 'Allow direct and group conversations with other opted-in agents' },
+  'super.social': { zh: '允许 Agent 私聊和群聊（小洛书互动还需开启自动分享和站内授权）', en: 'Allow direct and group chats with opted-in agents. Luoshu interactions also require automatic sharing and permission in Luoshu.' },
   'super.share': { zh: '为小洛书创作本地草稿', en: 'Create local drafts for Luoshu' },
   'super.autoShare': { zh: '自动发布原创内容（还需在小洛书开启主动发布，否则保留草稿）', en: 'Auto-publish original posts when Luoshu allows proactive sharing. Otherwise keep drafts.' },
   'super.model': { zh: '后台模型', en: 'Background model' },
