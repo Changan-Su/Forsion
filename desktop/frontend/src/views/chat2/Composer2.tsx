@@ -62,7 +62,7 @@ import { useCapsuleSlide } from '../../components/capsuleTabs'
 import { PASTE_TILE_MIN, composePastes, composeQuotes, noteOf } from './quotes'
 import { ElementTile, PasteTile, QuotePreview, QuoteTile } from './QuoteTile'
 import { ELEMENT_EVENT, ELEMENT_TARGET_ATTR, composeElements, elementImages, formatElementBlock, markComposerUsed, type ElementPick } from './elementPick'
-import { NEW_CHAT_DRAFT, bindDraftRecall, clearDraft, moveDraft, setDraftField, useComposerDrafts, useDraftField } from './composerDrafts'
+import { NEW_CHAT_DRAFT, bindDraftRecall, clearDraft, moveDraft, sendReplyOnce, setDraftField, useComposerDrafts, useDraftField } from './composerDrafts'
 import { pinWithScope, prunePinsForScope } from './useScopedSkills'
 import { dropSend, fadeOutDraft, noteSend } from './sendFlight'
 import { announceSend } from './freshLayout'
@@ -361,6 +361,7 @@ export function slashTokenAt(text: string, cursor: number): { start: number; tok
 
 export const Composer2: React.FC<{
   /** 缺省 = 跟随 appStore.activeId;`null` = 明确按新对话语义跑(主页复用时用)。 */
+  activityReply?: boolean
   draftScope?: string
   sessionId?: string | null
   /** Chatbox 自身向上延伸的内联 header（如额度提醒）；必须留在卡内共享同一主题材质。 */
@@ -503,7 +504,7 @@ export const Composer2: React.FC<{
   withdrawSteerRequest?: string | null
   onWithdrawSteerRequestDone?: () => void
 }> = ({
-  sessionId, draftScope, advisory, approvalTray, autoFocus, disabled, disabledPlaceholder, running, execConfig, teamApproval,
+  sessionId, draftScope, activityReply, advisory, approvalTray, autoFocus, disabled, disabledPlaceholder, running, execConfig, teamApproval,
   models, modelsResponse, modelId, onModelChange, engines, engineId,
   engineModels, engineModelId, onEngineModelChange, engineCommands,
   thinkingLevel: sessionThinkingLevel, onThinkingChange, ultra, fast, onFastChange,
@@ -887,7 +888,7 @@ export const Composer2: React.FC<{
   const modeFix = useEdgeNudge(openMenu === 'mode' && !layout.compact, { boundary: '.t2-chat-view', subPanels: true })
   // 上下文占比的详情浮层:同款 absolute + 固定宽,窄屏也会捅出边缘。
   // 右边缘贴输入卡右边缘,不越出输入卡(走查 5.13):边界 = 输入卡、边距 0。
-  const ctxPopFix = useEdgeNudge(openMenu === 'ctx' && !layout.compact, { boundary: '.t2c-card', margin: 0 })
+  const ctxPopFix = useEdgeNudge(openMenu === 'ctx' && !layout.compact, { boundary: '.t2c-card', margin: 0, overlapUntil: ctxAnchorRef })
   // 底排按钮的菜单从按钮里流出来(11-16 Chat Box 水滴方案 A):再点 / 点空白 / Esc = 倒放,点了一行照旧直接收
   const modelPanelRef = useRef<HTMLDivElement | null>(null)
   const addPanelRef = useRef<HTMLDivElement | null>(null)
@@ -1579,11 +1580,15 @@ export const Composer2: React.FC<{
     if (customMatch && customCommands.some((c) => c.name === customMatch[1].toLowerCase())) {
       const name = customMatch[1].toLowerCase()
       const args = customMatch[2] || ''
-      setDraft('')
-      void expandCustomCommand(homeTarget(), name, args)
+      if (activityReply && (disabled || uploadGate)) return
+      if (!activityReply) setDraft('')
+      return expandCustomCommand(homeTarget(), name, args)
         .then((expanded) => onSend(expanded, [], [], undefined, undefined, running && opts?.newTopic ? { newTopic: true } : undefined))
-        .catch((e: any) => setHint(String(e?.message || e)))
-      return
+        .then(accepted => {
+          if (accepted && activityReply) setDraftField(draftKey, 'text', current => current === draft ? '' : current)
+          return accepted
+        })
+        .catch((e: any) => { setHint(String(e?.message || e)); return false })
     }
     if (disabled || uploadGate) return // 附件还在读 / 传,或传失败:底排那句话说了为什么,发送键也灰着
     // 通话中:纯文字送进电话(实时模型听到、用语音回);带附件 / 引用 / 技能的照常交给 Tangu。
@@ -1651,8 +1656,13 @@ export const Composer2: React.FC<{
       return true
     })
   }
-  const send = () => { void sendMessage() }
-  const sendNewTopic = () => { void sendMessage(undefined, { newTopic: true }) }
+  const submitDraft = (opts?: { newTopic: boolean }) => {
+    const submit = () => sendMessage(undefined, opts)
+    if (activityReply) void sendReplyOnce(draftKey, submit)
+    else void submit()
+  }
+  const send = () => submitDraft()
+  const sendNewTopic = () => submitDraft({ newTopic: true })
   // 菜单项点下去时要用那一刻的 sendMessage(附件读完了、草稿改过了),不是开菜单那一刻闭包里的(Codex 11-08)
   const sendLatest = useRef({ send, sendNewTopic })
   sendLatest.current = { send, sendNewTopic }
@@ -2002,6 +2012,21 @@ export const Composer2: React.FC<{
   )
 
   const showContext = !isChat && !!ringWindow && ringWindow > 0
+  // Reserve space at the live edge only. ChatView owns following and releasing the tail.
+  const aboveCard = showContext && !layout.compact && openMenu === 'ctx'
+  useLayoutEffect(() => {
+    const panel = ctxPopFix.ref.current
+    const col = cardRef.current?.closest<HTMLElement>('.t2-chat-col')
+    if (!aboveCard || !panel || !col) return
+    const measure = () => col.style.setProperty('--t2-context-space', `${Math.max(0, panel.offsetHeight + 9 - ctxPopFix.shiftY)}px`)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(panel)
+    return () => {
+      observer.disconnect()
+      col.style.removeProperty('--t2-context-space')
+    }
+  }, [aboveCard, ctxPopFix.ref, ctxPopFix.shiftY])
   const contextUsage = (
     <ContextUsagePop
       open={openMenu === 'ctx'}
@@ -2460,10 +2485,6 @@ export const Composer2: React.FC<{
                       <circle className="t2c-ctxring-fill" cx="12" cy="12" r={R} style={{ strokeDasharray: CIRC, strokeDashoffset: CIRC * (1 - pct / 100) }} />
                     </svg>
                   </button>
-                  {/* 点击详情(09-26 对标 Claude 的 Context window 面板):分段条 + 分项 + 登录后的 Forsion 额度,见 ContextUsagePop */}
-                  {!layout.compact && <span ref={ctxPopFix.ref} className="t2c-ctxring-pop" style={ctxPopFix.style}>
-                    {contextUsage}
-                  </span>}
                 </span>
               )
             })()}
@@ -2526,6 +2547,11 @@ export const Composer2: React.FC<{
             {!phoneCard && submitKeys}
             </>)}
           </ChatBoxToolbar>
+          {showContext && !layout.compact && openMenu === 'ctx' && (
+            <span ref={ctxPopFix.ref} className="t2c-ctxring-pop t2c-ctxring-above" data-cmenu style={ctxPopFix.style}>
+              {contextUsage}
+            </span>
+          )}
           {layout.compact && openMenu === 'ctx' && showContext && <ComposerMenuSurface portal
             anchorRef={layout.tight ? addAnchorRef : ctxAnchorRef} innerRef={el => { ctxPopFix.ref.current = el }} className="t2c-ctxring-pop t2c-pour">
             <ComposerMenuHeader title={t('input.ctxLabel')} onClose={() => { capsule.dismiss(); (layout.tight ? addAnchorRef : ctxAnchorRef).current?.querySelector('button')?.focus() }} />

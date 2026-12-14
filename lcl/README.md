@@ -18,6 +18,10 @@ Genesis 当前使用这份 LCL。`apps/Archived/Forsion-LCL` 是早期组合引�
 4. 对插件开放采用现有 `ctx.ui` 的 DOM 挂载协议，返回 `update` / `focus` / `dispose`；插件拿不到宿主的 React 实例和组件，`@lcl/components` 不对外发包(走查续八 8.22 定 A):宿主零件一律经 `ctx.ui.*` / 带类型的 `ctx.ui.mount(name, el, props)` 挂进插件给的元素，插件只传数据；插件不打包宿主组件的替身(菜单、浮层、对话框、图标、i18n),自己的画面若用框架画，React 留给它自己那块，不 import 宿主内部路径。禁用、重载、setup 失败由宿主统一清理。挂载一律走 `mountHostReact`,它返回句柄 `{ render, dispose }`,所有权跟着句柄走:树挂在宿主自己加进 `el` 的一层里(`display:contents`),`dispose` 同步摘掉这一层,`el` 立刻归还插件;原地更新调句柄的 `render`;同一个 `el` 上一份没 dispose 就再挂,前一份被收掉、它的句柄此后无效。挂在树外面的资源收在 `mountHostReact` 的 `onDispose` 里;真正挂载要等动态 import 的入口,调用时先 `claimHostMount(el)`,落地时确认还归自己。
 5. 公共接口变更必须同步类型、作者手册、真实消费者与生命周期测试。CSS 同源，并覆盖明暗、窄容器、输入法和菜单。
 
+## Surface
+
+`@lcl/components` 导出 `Surface`。独立信息用 `<Surface type="card">`，长列表用 `<Surface type="group"><div>{rows}</div></Surface>`，普通平铺用 `list`。只有分组为内层容器的直接子元素加行间距和分隔线。层级参数 `elevation` 可选 `flat`、`low`、`raised`。卡片默认 low，其他默认 flat。前景菜单和提起的拖动项由引擎和宿主决定。插件通过 `ctx.ui.mountSurface` 使用同一实现，见 [组件文档](../docs/customization/ui-components.md)。
+
 ## Chat Box
 
 - `@lcl/components`：`ChatBox`、`ChatBoxSurface`、`ChatBoxInput`、`ChatBoxToolbar`、`ChatBoxSubmit`。受控输入、伸缩、键盘提交与插槽；没有会话副作用。

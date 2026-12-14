@@ -225,7 +225,7 @@ async function main() {
     // A4b(09-20):浮层标出自动压缩线 —— 用引擎发的 compactAt(81.6k = 272k × 30%),点开后截图自查(CTXRING_SHOT)。
     await win.locator('.t2c-ctxring-btn').first().click().catch(() => {})
     await win.waitForTimeout(500)
-    const popOpen = await win.locator('.t2c-ctxring.is-open .t2c-ctxring-pop').first().innerText().catch(() => '')
+    const popOpen = await win.locator('.t2c-ctxring-pop:visible').first().innerText().catch(() => '')
     check('A4b 浮层点开后有「到 81.6k tokens(30%)时自动压缩」一行', /自动压缩/.test(popOpen) && /30%/.test(popOpen) && /81\.6/.test(popOpen), `pop=${JSON.stringify(popOpen.slice(0, 160))}`)
     // A4c(09-20「压缩完进度圈不更新,发新消息才更新」):压缩后的占用当场上环,不等下一条 usage。
     check('A4c 压缩后进度环当场回落(13.6k,不是压缩前的 60.0k)', /13\.6k/.test(popOpen) && !/60\.0k/.test(popOpen), `pop=${JSON.stringify(popOpen.slice(0, 80))}`)

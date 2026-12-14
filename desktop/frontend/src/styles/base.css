@@ -207,7 +207,7 @@
   color: var(--text);
   border: var(--border-width) solid var(--surface-edge, var(--border));
   border-radius: var(--radius-md);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   font-family: var(--font-ui);
   font-size: var(--menu-text-size);
   line-height: var(--menu-line-height);
@@ -322,7 +322,9 @@ html[data-glass='off'] * {
 
 /* Raised uses one quiet elevation treatment, independent of language packages.
  * The html:root specificity also wins over older installed first-party theme CSS. */
-html:root[data-mode='light'] {
+html:root[data-mode='light'], .lcl-gallery-preview[data-mode='light'] {
+  --card-shadow-front: 0 1px 3px rgb(0 0 0 / .052), 0 9px 22px -6px rgb(0 0 0 / .124);
+  --card-shadow-lift: 0 2px 4px rgb(0 0 0 / .065), 0 12px 26px -6px rgb(0 0 0 / .135);
   --card-shadow: 0 1px 3px rgba(0, 0, 0, 0.025), 0 8px 24px -6px rgba(0, 0, 0, 0.05);
   --droplet-shadow: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.03)) drop-shadow(0 6px 12px rgba(0, 0, 0, 0.06)); /* 液体的影子 ≈ --card-shadow,跟形状走 */
   /* 半浮:住在纸里、身下没有正文的卡(摘要栏卡片缺省)。影子收近收淡,让输入卡做唯一的主浮(2026-10-28 用户定) */
@@ -331,7 +333,10 @@ html:root[data-mode='light'] {
   --icon-shadow: none;
 }
 /* 暗色同一档「淡」:层次主要靠底色小台阶,阴影只在浮层边缘留一点(10-03 用户定 d3;.35/.6 + 顶边微光被否「太重」,别往重里调)。 */
-html:root[data-mode='dark'] {
+html:root[data-mode='dark'], .lcl-gallery-preview[data-mode='dark'] {
+  --front-paper: color-mix(in srgb, var(--bg-card), white 4%);
+  --card-shadow-front: 0 1px 2px rgb(0 0 0 / .12), 0 8px 22px -6px rgb(0 0 0 / .19);
+  --card-shadow-lift: 0 2px 4px rgb(0 0 0 / .14), 0 12px 26px -6px rgb(0 0 0 / .30);
   --card-shadow: 0 1px 3px rgba(0, 0, 0, 0.10), 0 8px 24px -6px rgba(0, 0, 0, 0.18);
   --droplet-shadow: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.12)) drop-shadow(0 6px 12px rgba(0, 0, 0, 0.2));
   --card-shadow-low: 0 1px 2px rgba(0, 0, 0, 0.12), 0 4px 10px -6px rgba(0, 0, 0, 0.22);
@@ -339,10 +344,21 @@ html:root[data-mode='dark'] {
   --icon-shadow: none;
 }
 
+/* Lift the menu face, keeping material themes and custom surface colors in charge. */
+html:root.dark[data-mode='dark'] :is(.ctx-menu, .ui-popover, .composer-menu, .t2c-ctxring-pop, .amx-db-pop) {
+  background-color: var(--surface-menu, var(--front-paper));
+  backdrop-filter: var(--surface-blur, none);
+}
+
 /* Flat only clears decorative elevation; focus, selection and menu motion stay intact. */
 html:root[data-mode][data-flat='1'] {
   --card-shadow: none;
   --card-shadow-low: none;
+  --card-shadow-front: none;
+  --card-shadow-lift: none;
+  --shadow-sm: none;
+  /* Combined with the goo filter, so this must be a valid filter function. */
+  --droplet-shadow: opacity(1);
   --btn-shadow: none;
   --icon-shadow: none;
   --seg-thumb-shadow: none;
@@ -708,7 +724,7 @@ a:hover { color: var(--accent-ink); }
   background: var(--surface-menu, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none);
   border: var(--border-width) solid var(--surface-edge, var(--border));
   border-radius: var(--radius-lg);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   transform-origin: bottom left;
   animation: pop 0.16s var(--ease-spring);
 }
@@ -860,7 +876,7 @@ a:hover { color: var(--accent-ink); }
 .newtab-card.nt-pchip:hover { background: var(--overlay-light); border-color: var(--accent-ink); }
 
 .memv-modal { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; background: var(--overlay-scrim); }
-.memv-modal-box { width: min(560px, 90vw); max-height: 70vh; display: flex; flex-direction: column; background: var(--surface-float, var(--bg-card)); backdrop-filter: var(--surface-blur, none); border: var(--border-width) solid var(--border); border-radius: var(--radius-md); box-shadow: var(--card-shadow); }
+.memv-modal-box { width: min(560px, 90vw); max-height: 70vh; display: flex; flex-direction: column; background: var(--surface-float, var(--bg-card)); backdrop-filter: var(--surface-blur, none); border: var(--border-width) solid var(--border); border-radius: var(--radius-md); box-shadow: var(--card-shadow-front, var(--card-shadow)); }
 .memv-modal-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px; border-bottom: var(--border-width) solid var(--border); color: var(--text-muted); font-size: var(--ui-font-meta, 12px); }
 .memv-modal-body { padding: 16px; overflow-y: auto; white-space: pre-wrap; line-height: 1.6; font-size: var(--ui-font-body, 13px); color: var(--text-light); }
 /* 工作区拖拽排序:拖起的组半透明,落点组上方画一条 accent 插入线。 */
@@ -1061,7 +1077,7 @@ a:hover { color: var(--accent-ink); }
   background: var(--surface-menu, var(--bg-card)); backdrop-filter: var(--surface-blur, none);
   border: var(--border-width) solid var(--surface-edge, var(--border));
   border-radius: var(--radius-md);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   animation: fade-up var(--duration-fast) var(--ease-out);
 }
 /* 项数不定的菜单(插件的 ctx.ui.contextMenu):限高自己滚,同内置主页的 .hp-cards-menu */
@@ -1203,7 +1219,7 @@ a:hover { color: var(--accent-ink); }
   border-radius: var(--radius-pill, 999px);
   background: var(--surface-menu, var(--bg-card)); backdrop-filter: var(--surface-blur, none);
   border: var(--border-width) solid var(--border);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   color: var(--text-muted);
   z-index: 5;
   animation: fade-up var(--duration-slow) var(--ease-out);
@@ -1225,7 +1241,7 @@ a:hover { color: var(--accent-ink); }
   background: var(--surface-menu, var(--bg-card)); backdrop-filter: var(--surface-blur, none);
   border: var(--border-width) solid var(--border);
   border-radius: var(--radius-pill, 999px);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   z-index: 6;
   animation: fade-up var(--duration-slow) var(--ease-out);
 }
@@ -1463,7 +1479,7 @@ html.sc-on .milkdown .ProseMirror textarea { caret-color: auto; }
   border: var(--border-width) solid var(--border);
   background: var(--tool-bg);
   border-radius: var(--radius-chat-card);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-low, var(--card-shadow));
   font-size: var(--ui-font-meta, 12px);
   overflow: hidden;
 }
@@ -1800,7 +1816,7 @@ button.tool-chip:hover { background: var(--overlay-medium); }
   background: var(--bg-card);
   border-radius: var(--radius-md);
   padding: 10px 12px;
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-low, var(--card-shadow));
 }
 .inquiry-card.resolved { opacity: 0.75; box-shadow: none; }
 /* sketch 内容面:它属于消息正文,不是另一张实底浮卡。透明画布透出当前 Chat View(含 Side Panel),
@@ -2057,7 +2073,7 @@ button.tool-chip:hover { background: var(--overlay-medium); }
   background: var(--surface-menu, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none);
   border: var(--border-width) solid var(--surface-edge, var(--border));
   border-radius: var(--radius-lg);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   z-index: 40;
   transform-origin: bottom;
   animation: pop 0.16s var(--ease-spring);
@@ -2117,7 +2133,7 @@ button.tool-chip:hover { background: var(--overlay-medium); }
   border: var(--border-width) solid var(--surface-edge, var(--border));
   border-radius: var(--radius-md);
   background: var(--surface-menu, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   color: var(--text-light);
   font-size: var(--t2c-font-control, 12px);
   font-weight: 400;
@@ -2587,7 +2603,7 @@ button.tool-chip:hover { background: var(--overlay-medium); }
   background: var(--surface-menu, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none);
   border: var(--border-width) solid var(--surface-edge, var(--border));
   border-radius: var(--radius-lg);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   animation: pop 0.16s var(--ease-spring);
 }
 .cm-sub.left { left: auto; right: calc(100% + 6px); }
@@ -2876,7 +2892,7 @@ button.tool-chip:hover { background: var(--overlay-medium); }
   backdrop-filter: var(--surface-blur, none);
   border: var(--border-width) solid var(--border);
   border-radius: var(--radius-lg);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   overflow: hidden;
 }
 .modal.modal-sm { --modal-w: 460px; --modal-h: 520px; } /* 选择/确认类小弹窗 */
@@ -4804,7 +4820,7 @@ body:has(.mb-shell[data-native-chrome]):has(.vc-bar) .ntf-banner-wrap { top: cal
   background: var(--surface-float, var(--bg-card)); backdrop-filter: var(--surface-blur, none);
   border: var(--border-width) solid var(--surface-edge, var(--border));
   border-radius: var(--radius-lg);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   overflow: hidden;
 }
 .wsfile-panel.expanded { max-width: 1080px; max-height: 82vh; }
@@ -4928,7 +4944,7 @@ body:has(.mb-shell[data-native-chrome]):has(.vc-bar) .ntf-banner-wrap { top: cal
   background: var(--surface-menu, var(--bg-card)); backdrop-filter: var(--surface-blur, none);
   border: var(--border-width) solid var(--surface-edge, var(--border));
   border-radius: var(--radius-md);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   /* 不在菜单进 / 退名单里:开合走液滴(2026-11-05,AccountCard.tsx 调 emergeDroplet,从头像里流出、倒放缩回) */
 }
 .account-pop .ap-head {
@@ -5209,7 +5225,7 @@ body:has(.mb-shell[data-native-chrome]):has(.vc-bar) .ntf-banner-wrap { top: cal
 
 .mk-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(285px, 1fr)); gap: 14px; }
 .mk-recent-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.mk-card { min-width: 0; min-height: 168px; padding: 16px; display: grid; grid-template-columns: 42px minmax(0, 1fr); gap: 12px; cursor: pointer; border: var(--border-width) solid transparent; border-radius: var(--radius-lg); background: var(--bg-card); color: var(--text); box-shadow: var(--card-shadow); transition: transform var(--duration-fast), box-shadow var(--duration-fast), background var(--duration-fast); }
+.mk-card { min-width: 0; min-height: 168px; padding: 16px; display: grid; grid-template-columns: 42px minmax(0, 1fr); gap: 12px; cursor: pointer; border: var(--border-width) solid transparent; border-radius: var(--radius-lg); background: var(--bg-card); color: var(--text); box-shadow: var(--card-shadow-low, var(--card-shadow)); transition: transform var(--duration-fast), box-shadow var(--duration-fast), background var(--duration-fast); }
 .mk-card:hover { transform: translateY(-1px); box-shadow: var(--btn-shadow); background: var(--bg-card); }
 .mk-card:active { transform: translateY(0); }
 .mk-card.compact { min-height: 142px; padding: 14px; grid-template-columns: 36px minmax(0, 1fr); }
@@ -5253,7 +5269,7 @@ body:has(.mb-shell[data-native-chrome]):has(.vc-bar) .ntf-banner-wrap { top: cal
 .mk-detail-main { min-width: 0; padding: 4px 4px 24px; }
 .mk-detail-section-title { color: var(--text); font-size: var(--ui-font-heading, 14px); font-weight: 680; }
 .mk-readme { margin-top: 14px; }
-.mk-detail-sidebar { position: sticky; top: 0; padding: 16px; border: var(--border-width) solid transparent; border-radius: var(--radius-lg); background: var(--bg-card); box-shadow: var(--card-shadow); }
+.mk-detail-sidebar { position: sticky; top: 0; padding: 16px; border: var(--border-width) solid transparent; border-radius: var(--radius-lg); background: var(--bg-card); box-shadow: var(--card-shadow-low, var(--card-shadow)); }
 .mk-detail-actions { display: flex; flex-direction: column; gap: 8px; }
 .mk-detail-actions .btn { display: flex; align-items: center; justify-content: center; gap: 6px; }
 .mk-wide-btn { width: 100%; }
@@ -5435,7 +5451,7 @@ body:has(.mb-shell[data-native-chrome]):has(.vc-bar) .ntf-banner-wrap { top: cal
   overflow: hidden;
   border-radius: var(--radius-lg);
   background: var(--bg-card);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-low, var(--card-shadow));
 }
 .settings-mobile-entry + .settings-mobile-entry { border-top: var(--border-width) solid var(--border); }
 .settings-mobile-row {
@@ -5585,7 +5601,7 @@ body:has(.mb-shell[data-native-chrome]):has(.vc-bar) .ntf-banner-wrap { top: cal
 
 /* ── Coding Space:Forsion Connect 发布对话框 ── */
 .csx-pub-overlay { position: fixed; inset: 0; z-index: 1000; background: rgba(0, 0, 0, 0.42); display: grid; place-items: center; }
-.csx-pub-card { width: 380px; max-width: calc(100vw - 40px); max-height: calc(100vh - 60px); overflow: auto; background: var(--surface-float, var(--bg-card)); backdrop-filter: var(--surface-blur, none); border: var(--border-width) solid var(--border); border-radius: var(--radius-md); padding: 16px 18px; box-shadow: var(--card-shadow); }
+.csx-pub-card { width: 380px; max-width: calc(100vw - 40px); max-height: calc(100vh - 60px); overflow: auto; background: var(--surface-float, var(--bg-card)); backdrop-filter: var(--surface-blur, none); border: var(--border-width) solid var(--border); border-radius: var(--radius-md); padding: 16px 18px; box-shadow: var(--card-shadow-front, var(--card-shadow)); }
 .csx-pub-head { display: flex; align-items: center; gap: 8px; color: var(--text); }
 .csx-pub-title { flex: 1; font-size: var(--ui-font-body, 13px); font-weight: 600; }
 .csx-pub-desc { font-size: var(--ui-font-meta, 12px); line-height: 1.6; color: var(--text-muted); margin: 8px 0 14px; }
@@ -5892,6 +5908,14 @@ body:has(.mb-shell[data-native-chrome]):has(.vc-bar) .ntf-banner-wrap { top: cal
 :root[data-motion-fade='on'] { --cap-open: 0s linear; --cap-close: 0s linear; }
 @media (prefers-reduced-motion: reduce) { :root { --cap-open: 0s linear; --cap-close: 0s linear; } }
 :root[data-motion-theme='droplet'] :is(.t2s-vaultseg-thumb, .lcl-vmode-thumb) { transition: none; }
+/* Anchor-aware menus only. Individual translate leaves the positioning transform intact. */
+@keyframes ui-anchored-in {
+  from { opacity: 0; scale: .985; translate: 0 var(--menu-rise); }
+  to { opacity: 1; scale: 1; translate: 0 0; }
+}
+@keyframes ui-anchored-out {
+  to { opacity: 0; scale: .99; translate: 0 var(--menu-rise); }
+}
 @keyframes ui-menu-enter {
   from { opacity: 0; scale: 0.985; }
   to { opacity: 1; scale: 1; }
@@ -5910,6 +5934,15 @@ html:root :is(.ctx-menu, .ui-popover, .amx-db-pop, .slash-menu, .wiki-suggest, .
   transform-origin: top left;
 }
 html:root :is(.project-menu, .composer-menu, .t2c-menu) { transform-origin: bottom left; }
+html:root .ctx-menu[data-menu-edge] {
+  transform-origin: var(--menu-origin);
+  --menu-rise: -4px;
+}
+html:root .ctx-menu[data-menu-edge="above"] { --menu-rise: 4px; }
+@media (prefers-reduced-motion: no-preference) {
+  html:root:not([data-motion-fade='on']) .ctx-menu[data-menu-edge]:not([data-lcl-exit]) { animation-name: ui-anchored-in; }
+  html:root:not([data-motion-fade='on']) .ctx-menu[data-menu-edge][data-lcl-exit] { animation-name: ui-anchored-out; animation-duration: var(--duration-instant); }
+}
 /* Chat Box 底排按钮的菜单从按钮里流出来(11-16 Chat Box 水滴方案,views/chat2/useCapsuleDroplet):进场由 openPanel 自己放
    (液滴 / 拉伸 / 平移,跟动效主题),这里的淡入微缩撤掉,否则两种进场叠在一起。点了一行的退场替身照旧走下面的退场名单。 */
 html:root .t2c-pour:not([data-lcl-exit]) { animation: none; }
@@ -6029,7 +6062,7 @@ html:root :is(.ctx-menu, .ui-popover, .amx-db-pop, .slash-menu, .wiki-suggest, .
   font-size: var(--ui-font-meta, 12px); color: var(--text-muted); font-variant-numeric: tabular-nums;
   background: var(--surface-float, var(--bg-card)); backdrop-filter: var(--surface-blur, none);
   border: var(--border-width, 1px) solid var(--surface-edge, var(--border)); border-radius: var(--radius-md, 12px);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   opacity: 0; translate: 0 6px; pointer-events: none;
   transition: opacity var(--toast-exit-duration, 140ms) var(--ease-exit, ease-in), translate var(--toast-exit-duration, 140ms) var(--ease-exit, ease-in);
 }
