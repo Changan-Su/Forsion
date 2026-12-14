@@ -700,27 +700,29 @@ function CollectionEditor({ account, parentId, current: opened, onClose, onSaved
     <DialogOverlay onMouseDown={() => { if (!busy) onClose() }}>
       <div className="dialog mk-coll-editor" role="dialog" aria-modal="true" aria-labelledby={titleId} onMouseDown={(e) => e.stopPropagation()}>
         <div className="dialog-title" id={titleId}>{t(current ? 'market.coll.ed.titleEdit' : 'market.coll.ed.titleNew')}</div>
-        <fieldset className="mk-coll-form" disabled={busy}>
-          <label htmlFor={`${fid}-n`}><span>{t('market.coll.ed.name')}</span><input id={`${fid}-n`} data-collection-field="name" value={name} maxLength={NAME_MAX} onChange={(e) => setName(e.target.value.replace(/[\r\n]/g, ''))} /></label>
-          <label htmlFor={`${fid}-s`}><span>{t('market.coll.ed.summary')}</span><input id={`${fid}-s`} data-collection-field="summary" value={summary} maxLength={SUMMARY_MAX} onChange={(e) => setSummary(e.target.value.replace(/[\r\n]/g, ''))} /></label>
-          <label htmlFor={`${fid}-d`}><span>{t('market.coll.ed.description')}</span><textarea id={`${fid}-d`} data-collection-field="description" rows={3} value={description} maxLength={DESCRIPTION_MAX} onChange={(e) => setDescription(e.target.value)} /></label>
-          <div className="mk-coll-pick">
-            <span className="mk-coll-pick-head">{t('market.coll.ed.entries', { n: picked.length, max: ITEMS_MAX })}</span>
-            {!picked.length && <p className="mk-muted">{t('market.coll.ed.noneYet')}</p>}
-            <ol className="mk-coll-picked" data-collection-picked={picked.length}>{picked.map((id, i) => {
-              const k = known.get(id)
-              return <li key={id} data-collection-picked-item={id} data-dim={k?.dim ? '' : undefined}><span className="mk-coll-pick-name">{k?.name ?? id}</span>
-                <button type="button" className="btn sm ghost icon" aria-label={t('market.coll.ed.up')} title={t('market.coll.ed.up')} disabled={i === 0} data-collection-up={id} onClick={() => move(i, -1)}><ArrowUp size={13} /></button>
-                <button type="button" className="btn sm ghost icon" aria-label={t('market.coll.ed.down')} title={t('market.coll.ed.down')} disabled={i === picked.length - 1} data-collection-down={id} onClick={() => move(i, 1)}><ArrowDown size={13} /></button>
-                <button type="button" className="btn sm ghost icon" aria-label={t('market.coll.ed.remove')} title={t('market.coll.ed.remove')} data-collection-remove={id} onClick={() => setPicked((l) => l.filter((x) => x !== id))}><X size={13} /></button></li>
-            })}</ol>
-            <span className="mk-coll-pick-head">{t('market.coll.ed.pick')}</span>
-            {loadFail && <p className="mk-addons-fail">{t('market.coll.ed.loadFail')}</p>}
-            {!all && !loadFail && <p className="mk-muted">{t('market.loading')}</p>}
-            <ul className="mk-coll-candidates">{rest.map((x) => <li key={x.id} data-collection-candidate={x.id}><span className="mk-coll-pick-name">{x.name}</span>
-              <button type="button" className="btn sm ghost" disabled={picked.length >= ITEMS_MAX} data-collection-add={x.id} onClick={() => setPicked((l) => [...l, x.id])}><Plus size={13} />{t('market.coll.ed.add')}</button></li>)}</ul>
-          </div>
-        </fieldset>
+        <div className="mk-coll-form-scroll">
+          <fieldset className="mk-coll-form" disabled={busy}>
+            <label htmlFor={`${fid}-n`}><span>{t('market.coll.ed.name')}</span><input id={`${fid}-n`} data-collection-field="name" value={name} maxLength={NAME_MAX} onChange={(e) => setName(e.target.value.replace(/[\r\n]/g, ''))} /></label>
+            <label htmlFor={`${fid}-s`}><span>{t('market.coll.ed.summary')}</span><input id={`${fid}-s`} data-collection-field="summary" value={summary} maxLength={SUMMARY_MAX} onChange={(e) => setSummary(e.target.value.replace(/[\r\n]/g, ''))} /></label>
+            <label htmlFor={`${fid}-d`}><span>{t('market.coll.ed.description')}</span><textarea id={`${fid}-d`} data-collection-field="description" rows={3} value={description} maxLength={DESCRIPTION_MAX} onChange={(e) => setDescription(e.target.value)} /></label>
+            <div className="mk-coll-pick">
+              <span className="mk-coll-pick-head">{t('market.coll.ed.entries', { n: picked.length, max: ITEMS_MAX })}</span>
+              {!picked.length && <p className="mk-muted">{t('market.coll.ed.noneYet')}</p>}
+              <ol className="mk-coll-picked" data-collection-picked={picked.length}>{picked.map((id, i) => {
+                const k = known.get(id)
+                return <li key={id} data-collection-picked-item={id} data-dim={k?.dim ? '' : undefined}><span className="mk-coll-pick-name">{k?.name ?? id}</span>
+                  <button type="button" className="btn sm ghost icon" aria-label={t('market.coll.ed.up')} title={t('market.coll.ed.up')} disabled={i === 0} data-collection-up={id} onClick={() => move(i, -1)}><ArrowUp size={13} /></button>
+                  <button type="button" className="btn sm ghost icon" aria-label={t('market.coll.ed.down')} title={t('market.coll.ed.down')} disabled={i === picked.length - 1} data-collection-down={id} onClick={() => move(i, 1)}><ArrowDown size={13} /></button>
+                  <button type="button" className="btn sm ghost icon" aria-label={t('market.coll.ed.remove')} title={t('market.coll.ed.remove')} data-collection-remove={id} onClick={() => setPicked((l) => l.filter((x) => x !== id))}><X size={13} /></button></li>
+              })}</ol>
+              <span className="mk-coll-pick-head">{t('market.coll.ed.pick')}</span>
+              {loadFail && <p className="mk-addons-fail">{t('market.coll.ed.loadFail')}</p>}
+              {!all && !loadFail && <p className="mk-muted">{t('market.loading')}</p>}
+              <ul className="mk-coll-candidates">{rest.map((x) => <li key={x.id} data-collection-candidate={x.id}><span className="mk-coll-pick-name">{x.name}</span>
+                <button type="button" className="btn sm ghost" disabled={picked.length >= ITEMS_MAX} data-collection-add={x.id} onClick={() => setPicked((l) => [...l, x.id])}><Plus size={13} />{t('market.coll.ed.add')}</button></li>)}</ul>
+            </div>
+          </fieldset>
+        </div>
         <p className="mk-muted mk-coll-ed-hint">{t(current ? 'market.coll.ed.hintEdit' : 'market.coll.ed.hintNew')}</p>
         {!!error && <p role="alert" className="mk-addon-confirm-note is-block" data-collection-editor-error>{error}</p>}
         <div className="dialog-actions">

@@ -11,6 +11,7 @@
  *
  * Default (switch on): walks the tab — rows and marks, kind chips, sort, paging, empty, closed, a failed load and its
  * retry, opening an add-on's own page, a narrow window — with screenshots.
+ * --collections-shots --compact: check both dialog action rows in a 720 × 520 Store window.
  * --release-stuck: G6 — keep the current copy from Settings after an interrupted swap. Uses the B1 fixtures.
  * --reinstall: B1 — a locally adapted Store add-on reinstalled at the same version (kept, clean, "Undo reinstall"); see its section.
  * --data-access: C3 — may a Store add-on read its original's saved data: the card's row, Settings, an adapter, another device; see its section.
@@ -71,6 +72,7 @@ const check = (name, ok, detail) => { if (!ok) failed++; console.log(`${ok ? 'PA
 const C2_MODE = flag('subscribe') || flag('restore-only') ? 'subscribe' : flag('subscribe-shots') ? 'shots' : flag('switch-off') ? 'switchoff' : arg('restore-neg') ? 'neg' : ''
 const NEG_ADDONS = arg('restore-neg') === 'on'
 const NARROW = flag('narrow')
+const COMPACT = flag('compact')
 const C2 = C2_MODE && fs.existsSync(path.join(FIX, 'ids-c2.json')) ? read('ids-c2.json') : {}
 const S = LANG === 'en'
   ? { subscribe: 'Subscribe', subscribed: 'Subscribed', own: 'You made this', installedNav: 'Installed', withBase: 'Install "Tally", then subscribe', restored: 'Installed 1 subscribed add-ons on this device.', here: 'Installed here', delisted: 'Delisted; the copy here keeps working', unsub: 'Unsubscribe', notHere: 'Not on this device yet', installHere: 'Install here' }
@@ -460,8 +462,46 @@ const S6 = LANG === 'en'
   : { plugins: '插件', count: '8 个拓展', cmd: '改了 1 条命令的样子', code: '带代码', files: '2 个文件 · ', down: '已下架', go: '订阅 4 个', noNew: '没有新增', oneNew: '新增了 1 个', pending: '过审前只有你看得到', textPending: '改过的名称或说明在审核中', reported: '举报已提交', unreadable: '读不到「Ledger aux」的信息，稍后再试', noFit: '装不了', placeFiles: '订阅并放 2 个文件', mine: '跳过：你自己做的', version: '跳过：要更新的 Forsion' }
 async function c6Shot(sp, name) {
   await sp.waitForTimeout(350)
-  const f = path.join(OUT, `${LANG}-${MODE}${NARROW ? '-narrow' : ''}-c6-${name}.png`)
+  const f = path.join(OUT, `${LANG}-${MODE}${COMPACT ? '-compact' : NARROW ? '-narrow' : ''}-c6-${name}.png`)
   await sp.screenshot({ path: f })
+  if (name === '4-confirm' || name === '5-editor') {
+    const dialog = sp.locator('.mk-coll-confirm, .mk-coll-editor')
+    const visible = await dialog.evaluate((el) => {
+      const inside = (node) => {
+        const r = node?.getBoundingClientRect()
+        return !!r && r.width > 0 && r.height > 0 && r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth
+      }
+      const buttons = [...el.querySelectorAll('.dialog-actions button')]
+      const content = el.querySelector('.mk-coll-form-scroll, .mk-coll-form, .un-list')
+      const footer = el.querySelector('.mk-coll-ed-hint, .dialog-actions')
+      const names = [...el.querySelectorAll('.dialog-title, .mk-coll-pick-name, .un-tx')]
+      const fits = (node) => node.scrollWidth <= node.clientWidth + 1
+      const reachable = (button) => {
+        const r = button.getBoundingClientRect()
+        return inside(button) && button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
+      }
+      return [el, content, ...names].every(fits) &&
+        inside(el.querySelector('.dialog-title')) && inside(content) &&
+        content.getBoundingClientRect().bottom <= footer.getBoundingClientRect().top &&
+        buttons.length === 2 && buttons.every(reachable)
+    })
+    check(`${name}: readable content and reachable actions`, visible)
+    if (COMPACT) {
+      // Stress unbroken identifiers without mutating the shared Store fixture.
+      const wrap = await dialog.evaluate((el) => {
+        const labels = [...el.querySelectorAll('.mk-coll-confirm .dialog-title, .un-tx, .mk-coll-pick-name')]
+        const probe = document.createTextNode('W'.repeat(64))
+        try {
+          return labels.every((label) => {
+            label.append(probe)
+            return label.scrollWidth <= label.clientWidth + 1
+          })
+        } finally { probe.remove() }
+      })
+      check(`${name}: unbroken names wrap`, wrap)
+      await dialog.locator('.dialog-actions button[data-primary]').click({ trial: true, timeout: 5000 })
+    }
+  }
   const wide = await sp.evaluate(() => { const vw = document.documentElement.clientWidth; return [...document.querySelectorAll('.mk-addons *, .mk-subs *, .mk-addon-confirm *, .mk-coll-editor *, .mk-card *')].filter((e) => e.getBoundingClientRect().right > vw + 1).length })
   console.log('shot', f, wide ? `overflow in ${wide} element(s)` : '')
   return wide
@@ -513,7 +553,7 @@ async function runC6() {
       const L = await c2Launch(home, stub.url, logs); app = L.app
       await settle(app, L.win)
       let got = await ledgerCard(app, L.win); sp = got.sp; watch(sp)
-      await c2Resize(app, sp, NARROW ? 390 : 1280, NARROW ? 844 : 900)
+      await c2Resize(app, sp, COMPACT ? 720 : NARROW ? 390 : 1280, COMPACT ? 520 : NARROW ? 844 : 900)
       got = await ledgerCard(app, L.win); sp = got.sp
       check('card: "N add-ons" fits', await c6Shot(sp, '0-card') === 0)
       await got.card.locator('[data-addon-count]').click()
@@ -528,7 +568,7 @@ async function runC6() {
       await sp.locator('[data-collection-confirm]').waitFor()
       await waitUntil(async () => await sp.locator('[data-collection-confirm-base="checking"]').count() === 0 && await sp.locator('[data-collection-confirm-go]').getAttribute('data-collection-confirm-go') !== null, 15_000)
       check('the confirm card: nothing sticks out sideways', await c6Shot(sp, '4-confirm') === 0)
-      await sp.keyboard.press('Escape')
+      await sp.locator('.mk-coll-confirm .dialog-actions button:not([data-primary])').click()
       await sp.locator('[data-collection-back]').click()
       await sp.locator('[data-collection-new]').click()
       await sp.locator('[data-collection-editor]').waitFor()
@@ -536,7 +576,7 @@ async function runC6() {
       await sp.locator(`[data-collection-add="${C6.labels}"]`).click()
       await sp.locator(`[data-collection-add="${C6.log}"]`).click()
       check('the editor: nothing sticks out sideways', await c6Shot(sp, '5-editor') === 0)
-      await sp.keyboard.press('Escape')
+      await sp.locator('.mk-coll-editor .dialog-actions button:not([data-primary])').click()
       if (LANG === 'en') check('English: no Chinese in the Add-ons tab', !CJK.test(await sp.locator('[data-market-collections]').innerText()))
     } else {
       // ── part one: lin ──
