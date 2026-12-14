@@ -56,6 +56,7 @@ import { useUiStore } from '../store/uiStore'
 import { setTheme as applyAccent, toggleMode } from '../theme/ThemeManager'
 import { amadeus } from '../api'
 import { activateXuan, packagedXuan, XUAN_ID } from '../blocks/excalidraw/xuanSource'
+import { registerFeed } from './databaseCore'
 import { BUILTIN_PLUGINS } from './builtins'
 import { getPropertyType, registerPropertyType as registerPropType, unregisterPropertyType as unregisterPropType } from '../blocks/database/propertyTypes'
 import { isBuiltinFileType, isOverridableBuiltinType, OVERRIDABLE_BUILTIN_SUFFIXES } from '@amadeus-shared/builtinTypes'
@@ -2388,6 +2389,9 @@ export const usePluginStore = create<PluginState>((set, get) => {
     },
     registerView: (view) => set((s) => ({ views: [...s.views, { pluginId, item: view }] })),
     // 文本字段包成 getter(8.20):切语言时工作区重画就拿到新语言;empty(8.18)登记成宿主空态,侧栏 / 手机列表照内置源处理
+    registerDatabaseSource: (feed) => {
+      if (ctxAlive()) scope.own('subscription', registerFeed(pluginId, feed), 'databaseSource')
+    },
     registerListSource: (src) => {
       const item = hostListSource(src)
       const empty = src?.empty
@@ -4287,4 +4291,13 @@ export function windowPluginStatus(id: string, source?: ExternalPluginSource) {
   if (!sameRuntime(plugin, source))
     return { status: 'different', loaded } as const
   return { status: loaded === source.version ? 'same' : 'manifest', loaded } as const
+}
+
+/** Host-only lookup for active engine contributions. Uses the same ownership
+ * check as the plugin transport, including custom install directory names. */
+export function activePluginRoute(pluginId: string, engine: string, path: string): string | undefined {
+  const { plugins, activeIds } = usePluginStore.getState()
+  const bundle = plugins.find(p => p.id === pluginId)?.bundle
+  if (!bundle || !activeIds.includes(pluginId)) return
+  return pluginRequestPath(bundle.dir ?? pluginId, engine, path, bundle.enginePlugins ?? [])
 }

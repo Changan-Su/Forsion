@@ -15,6 +15,8 @@
  *
  * 落盘防线与前两版同源:换页不写 / 坏 YAML 冻结 / 布局与块全不相交停手 / 迁移绝不自动跑。
  */
+import { DatabaseDirectory } from '@amadeus/blocks/database/DatabaseDirectory'
+import { useDatabaseCore } from '@amadeus/plugins/databaseCore'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import {
   BarChart3, Check, Clock, CloudSun, ExternalLink, Hash, Heading, LayoutGrid,
@@ -103,6 +105,7 @@ registerMessages({
   'dashgrid.editLayoutTip': { zh: '编辑布局（拖动排序 / 改大小 / 增删卡片）', en: 'Edit layout (drag to reorder, resize, add or remove cards)' },
   'dashgrid.done': { zh: '完成', en: 'Done' },
   'dashgrid.addCard': { zh: '添加卡片', en: 'Add card' },
+  'dashgrid.dbViews': { zh: '选择多维表视图…', en: 'Choose database view…' },
   'dashgrid.menuViews': { zh: '视图', en: 'Views' },
   'dashgrid.more': { zh: '更多操作', en: 'More actions' },
   // 横幅与空态
@@ -303,6 +306,8 @@ function GridInner({ leaf }: ViewProps) {
   const pinned = useAmadeusPrefs((s) => !!dashPath && s.pins.includes(dashPath))
   const reduceMotion = useReducedMotionPref()
 
+  const [directory, setDirectory] = useState(false)
+  const databaseCore = useDatabaseCore(s => s.context)
   const [addMenu, setAddMenu] = useState(false)
   const [noteMenu, setNoteMenu] = useState<{ x: number; y: number } | null>(null)
   const [cardMenu, setCardMenu] = useState<{ x: number; y: number; id: string } | null>(null)
@@ -1058,6 +1063,8 @@ function GridInner({ leaf }: ViewProps) {
             <button className="amx-mode-btn" title={t('dashgrid.addCard')} onClick={(e) => { e.stopPropagation(); setAddMenu((v) => !v) }}>
               <Plus size={14} />
             </button>
+            {directory && databaseCore && <DatabaseDirectory key={dashPath} close={() => setDirectory(false)}
+              choose={(dbPath, _, view) => insertCard(widgetSource('view', { type: 'amadeus-db', dbPath, view }), cellForSize('lg'))}/>}
             {addMenu && (
               <>
                 <div className="dash-menu-scrim" onClick={() => setAddMenu(false)} />
@@ -1068,6 +1075,8 @@ function GridInner({ leaf }: ViewProps) {
                     </button>
                   ))}
                   {viewItems.length > 0 && <div className="dash-menu-sep">{t('dashgrid.menuViews')}</div>}
+                  {databaseCore && viewItems.some(item => item.type === 'amadeus-db') &&
+                    <button onClick={() => { setAddMenu(false); setDirectory(true) }}>{t('dashgrid.dbViews')}</button>}
                   {viewItems.map((v) => (
                     <button key={v.type} onClick={() => addViewCard(v)} title={v.type}>
                       <v.Icon size={13} /> {v.name}{v.spec ? '…' : ''}
