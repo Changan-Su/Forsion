@@ -731,7 +731,8 @@ async function main() {
   console.log(`${results.length - failed.length} passed, ${failed.length} failed`)
   process.exitCode = failed.length ? 1 : 0
 }
-if (process.env.GITHUB_ACTIONS === 'true' && process.env.GITHUB_REF === 'refs/heads/codex/qa-787-task-manager') {
+if (process.env.GITHUB_ACTIONS === 'true' && process.env.GITHUB_REF === 'refs/heads/codex/qa-787-task-manager' &&
+    process.env.ImageOS !== 'win22') {
   require('./task-manager-telemetry.qa.cjs')
 } else {
   main().catch((e) => { console.error(e); process.exitCode = 1 })
