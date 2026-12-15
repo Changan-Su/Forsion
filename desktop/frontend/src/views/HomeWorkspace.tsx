@@ -4,7 +4,7 @@ import { MuseIcon } from '../components/HomeAgentIcon'
 import { useBuiltins } from '../builtins'
 import HomeMaintenance, { boardEvent, boardSource } from './HomeMaintenance'
 import { HomeTransfer } from './HomeTransfer'
-import { copyRaw } from './homePortable'
+import { HomeMenu } from './HomeMenu'
 import { previousHome } from '../services/backendService'
 import { HomeVault } from '@amadeus/blocks/database/linkedCards'
 import { vaultScopeKey } from '@amadeus/store/vaultKind'
@@ -12,7 +12,7 @@ import { getView, useWorkspace } from '@lcl/engine'
 import { IS_VIEW_WINDOW } from '@lcl/engine/uiMode'
 import { ensureAmadeusReady } from '../amadeusPlugins'
 import { openDashboard } from '../amadeusNav'
-import { Settings2, CalendarDays, Check, ChevronRight, Clock, FileInput, House, LayoutDashboard, LayoutTemplate, NotebookPen, Plus, Sun, Table2, RefreshCw, Star, X, type LucideIcon } from 'lucide-react'
+import { Settings2, Ellipsis, FileOutput, History, FilePlus, ChevronRight, FileInput, House, LayoutDashboard, LayoutTemplate, Plus, RefreshCw, Star, X, type LucideIcon } from 'lucide-react'
 import { registerMessages, useI18n } from '../i18n'
 import { useApp } from '../stores/appStore'
 import { museAvailable } from '../features/runtime'
@@ -21,18 +21,25 @@ import { listHomeDashboards, readHomeDashboard, saveHomeDashboard, type HomeOwne
 import { disposePageStoreScope, pageStoreFor, usePageStore } from '@amadeus/store/pageStore'
 import { compile } from '@amadeus-shared/compiler/compile'
 import { Surface } from '@amadeus/plugins/dashboardSurface'
-import { decodeHome, homeTemplate, matchesProjectVault, museFile, projectVaultTag, type HomeTemplate } from './homeFile'
+import { decodeHome, homeTemplate, matchesProjectVault, museFile, projectVaultTag } from './homeFile'
 import './homeWorkspace.css'
 
 registerMessages({
+  'homeFiles.blank': {zh:'新建空白主页',en:'New blank home'},
+  'homeFiles.from': {zh:'从内置模板新建',en:'Use a built-in template'},
+  'homeFiles.import': {zh:'导入文件…',en:'Import file…'},
+  'homeFiles.actions': {zh:'更多操作',en:'More actions'},
+  'homeFiles.manage': {zh:'管理主页…',en:'Manage home…'},
+  'homeFiles.noVersion': {zh:'暂无上一版',en:'No previous version'},
+  'homeFiles.failedVersion': {zh:'无法读取上一版',en:'Previous version unavailable'},
   'homeFiles.CannotOpenThisHome': { zh: '无法打开此主页，原文件未改动。', en: 'Cannot open this home. The original file is unchanged.' },
   'homeFiles.SaveFailedDownloadA': { zh: '未保存，请在离开前下载副本。', en: 'Save failed. Download a copy before leaving.' },
   'homeFiles.DownloadCopy': { zh: '下载副本', en: 'Download copy' },
   'homeFiles.SetAsDefaultOn': { zh: '设为本机默认主页', en: 'Set as default on this device' },
   'homeFiles.Agents': { zh: 'Agent 主页', en: 'Agent dashboards' },
-  'homeFiles.export': { zh: '导出模板或备份', en: 'Export template or backup' },
+  'homeFiles.export': { zh: '导出…', en: 'Export…' },
   'homeFiles.agentSettings': {zh:'Agent 主页与授权',en:'Agent dashboards & access'},
-  'homeFiles.previous': { zh: '将上一版恢复为副本', en: 'Restore previous as a copy' },
+  'homeFiles.previous': { zh: '恢复上一版…', en: 'Restore previous version…' },
   'homeFiles.New': { zh: '新建主页', en: 'New home' },
   'homeFiles.Unavailable': { zh: '引擎未连接，恢复后会自动加载主页。', en: 'Homes will load when the engine reconnects.' },
   'homeFiles.Refresh': { zh: '刷新主页列表', en: 'Refresh homes' },
@@ -231,43 +238,77 @@ export function HomePanel() {
   return <Panel key={context.scope} {...context} account={account}/>
 }
 
-function Panel({ account, scope, pref, identity }: ReturnType<typeof useHomeScope> & { account?: string | null }) {
+function Panel({
+  account,
+  scope,
+  pref,
+  identity,
+}: ReturnType<typeof useHomeScope> & { account?: string | null }) {
   const { t } = useI18n()
   const { current, muse } = useDestination(scope, pref)
   const [saved, star] = useState(() => readDefault(pref))
-  const [creating, edit] = useState(false)
-  const [manage,settings]=useState(false)
-  const [transfer, openTransfer] = useState<{file?:File;name?:string}>()
+  const [menu, popup] = useState<{ anchor: HTMLElement; dest?: Destination }>()
+  const [manage, settings] = useState<string>()
+  const [transfer, openTransfer] = useState<{
+    file?: File
+    name?: string
+    restore?: string
+    blank?: boolean
+  }>()
+  const [previous, setPrevious] = useState<string | null>()
+  const targetName = menu?.dest?.owner === 'human' ? menu.dest.name : undefined
+  useEffect(() => {
+    if (!targetName) return
+    let active = true
+    void previousHome(homeTarget(), targetName)
+      .then((file) => {
+        if (active) setPrevious(file?.version ?? null)
+      })
+      .catch(() => {
+        if (active) setPrevious('')
+      })
+    return () => {
+      active = false
+    }
+  }, [targetName])
+  const toggle = (anchor: HTMLElement, dest?: Destination) => {
+    if (menu?.anchor === anchor) {
+      popup(undefined)
+      return
+    }
+    setPrevious(undefined)
+    popup({ anchor, dest })
+  }
   const [revision, refresh] = useState(0)
   const mounted = useRef(true)
   useLayoutEffect(() => {
     mounted.current = true
-    return () => { mounted.current = false }
+    return () => {
+      mounted.current = false
+    }
   }, [])
   const connection = useHomeConnection()
   const [names, list] = useState<string[] | null>(null)
   const [agent, available] = useState<boolean | null>(null)
-  const files = usePageStore(s => s.files)
+  const files = usePageStore((s) => s.files)
   const [error, report] = useState(false)
-  const write = useWrites(s => s[scope])
+  const write = useWrites((s) => s[scope])
   const busy = write?.status === 'busy'
   const mark = (status: WriteState['status']) => useWrites.setState({ [scope]: { status } })
-  const [title, setTitle] = useState('')
-  const [template, choose] = useState<Exclude<HomeTemplate, 'muse'>>('today')
-  const [dbPath, bind] = useState('')
-  const databases = creating ? files.filter(path => /\.db$/i.test(path)) : []
-  const templates: { id: typeof template; name: string; Icon: LucideIcon }[] = [
-    { id: 'today', name: t('homeFiles.Today'), Icon: Sun },
-    { id: 'clock', name: t('homeFiles.Clock'), Icon: Clock },
-    { id: 'writing', name: t('homeFiles.Writing'), Icon: NotebookPen },
+  useEffect(() => {
+    if (menu && !menu.anchor.closest('.home-nav')) popup(undefined)
+  }, [menu, names, agent])
+  const databases = transfer ? files.filter((path) => /\.db$/i.test(path)) : []
+  const templates = [
+    { id: 'today', name: t('homeFiles.Today') },
+    { id: 'clock', name: t('homeFiles.Clock') },
+    { id: 'writing', name: t('homeFiles.Writing') },
   ]
-  if (getView('home-tasks')) templates.push({ id: 'planner', name: t('homeFiles.Planner'), Icon: CalendarDays })
-  if (databases.length && getView('amadeus-db')) templates.push({ id: 'project', name: t('homeFiles.Project'), Icon: Table2 })
-  const suggested = templates.find(item => item.id === template)?.name ?? ''
-  let suggestedName = suggested
-  for (let n = 2; suggested && names?.includes(suggestedName + '.dashboard.md'); n++) suggestedName = suggested + ' ' + n
+  if (getView('home-tasks')) templates.push({ id: 'planner', name: t('homeFiles.Planner') })
+  if (databases.length && getView('amadeus-db'))
+    templates.push({ id: 'project', name: t('homeFiles.Project') })
   const picker = useRef<HTMLInputElement>(null)
-  const dashboards = files.filter(path => /\.dashboard\.md$/i.test(path))
+  const dashboards = files.filter((path) => /\.dashboard\.md$/i.test(path))
   const go = (value: Destination | null) => {
     useSelection.setState({ scope, value })
     if (mounted.current && !IS_VIEW_WINDOW) useWorkspace.getState().openView('homepage', {}, 'main')
@@ -279,144 +320,316 @@ function Panel({ account, scope, pref, identity }: ReturnType<typeof useHomeScop
       else localStorage.removeItem(pref)
       useSelection.setState({ scope, value: current })
       star(next)
-    } catch { report(true) }
+    } catch {
+      report(true)
+    }
   }
   useEffect(() => {
     let live = true
     if (write?.status === 'busy') return
-    report(false); list(null); available(null)
+    report(false)
+    list(null)
+    available(null)
     if (connection !== 'ok') return
     const target = homeTarget()
-    void listHomeDashboards(target, 'human').then(v => { if (live) list(v) }).catch(() => { if (live) report(true) })
-    if (muse) void listHomeDashboards(target, 'muse').then(v => { if (live) available(v.includes(museFile)) }).catch(() => { if (live) report(true) })
-    return () => { live = false }
+    void listHomeDashboards(target, 'human')
+      .then((v) => {
+        if (live) list(v)
+      })
+      .catch(() => {
+        if (live) report(true)
+      })
+    if (muse)
+      void listHomeDashboards(target, 'muse')
+        .then((v) => {
+          if (live) available(v.includes(museFile))
+        })
+        .catch(() => {
+          if (live) report(true)
+        })
+    return () => {
+      live = false
+    }
   }, [revision, muse, connection, write])
-  const availableName = (label: string) => !!names && mounted.current && !busy &&
-    /^[\p{L}\p{N}_-][\p{L}\p{N}_ -]{0,63}$/u.test(label) && !/^(con|prn|aux|nul|com\d|lpt\d)$/i.test(label) &&
-    !names.some(n => n.toLowerCase() === label.toLowerCase()+'.dashboard.md') &&
-    account === useApp.getState().authInfo?.accountId && identity === vaultScopeKey(usePageStore.getState())
+  const availableName = (label: string) =>
+    !!names &&
+    mounted.current &&
+    !busy &&
+    /^[\p{L}\p{N}_-][\p{L}\p{N}_ -]{0,63}$/u.test(label) &&
+    !/^(con|prn|aux|nul|com\d|lpt\d)$/i.test(label) &&
+    !names.some((n) => n.toLowerCase() === label.toLowerCase() + '.dashboard.md') &&
+    account === useApp.getState().authInfo?.accountId &&
+    identity === vaultScopeKey(usePageStore.getState())
   const copy = async (label: string, text: string) => {
     const name = label + '.dashboard.md'
-    if (!mounted.current || busy || !names || names.includes(name) ||
-      account !== useApp.getState().authInfo?.accountId || identity !== vaultScopeKey(usePageStore.getState())) throw Error('Invalid destination')
-    decodeHome(text,name,false)
+    if (
+      !availableName(label) ||
+      useWrites.getState()[scope]?.status === 'busy' ||
+      account !== useApp.getState().authInfo?.accountId ||
+      identity !== vaultScopeKey(usePageStore.getState())
+    )
+      throw Error('Invalid destination')
+    const selection = useSelection.getState()
+    decodeHome(text, name, false)
     mark('busy')
     try {
-      await saveHomeDashboard(homeTarget(),'human',name,text,null)
+      await saveHomeDashboard(homeTarget(), 'human', name, text, null)
       mark('done')
-      if (mounted.current) go({owner:'human',name})
-    } catch (e) { mark('failed'); throw e }
+      if (
+        mounted.current &&
+        selection === useSelection.getState() &&
+        account === useApp.getState().authInfo?.accountId &&
+        identity === vaultScopeKey(usePageStore.getState())
+      )
+        go({ owner: 'human', name })
+    } catch (e) {
+      mark('failed')
+      throw e
+    }
   }
-  const create = async (owner: HomeOwner, imported?: File) => {
-    const base = (creating && title.trim()) || imported?.name.replace(/(?:\.dashboard)?\.md$/i, '') || suggestedName
-    const name = owner === 'muse' ? museFile : base + '.dashboard.md'
-    if (busy || connection !== 'ok' || (owner === 'human' ? !names : agent !== false)) return
-    mark('busy'); report(false)
-    const inScope = () => account === useApp.getState().authInfo?.accountId && identity === vaultScopeKey(usePageStore.getState())
+  const enableBrief = async () => {
+    if (busy || connection !== 'ok' || agent !== false) return
+    mark('busy')
+    report(false)
     const selection = useSelection.getState()
     try {
-      const target = homeTarget()
-      if (owner === 'human' && !imported && !suggested) throw Error('Missing template')
-      if (owner === 'human' && !imported && template === 'project' && !databases.includes(dbPath)) throw Error('Project database unavailable')
-      if (imported && imported.size > 1024 * 1024) throw Error('Too large')
-      const text = imported ? copyRaw(new TextDecoder('utf-8', { fatal: true }).decode(await imported.arrayBuffer())) : homeTemplate(owner === 'muse' ? 'muse' : template, undefined, {
-        vaultTag: template === 'project' && owner === 'human' ? await projectVaultTag(identity) : undefined,
-        calendar: !!getView('home-tasks'), muse: muse && !!getView('home-brief'), project: base, dbPath,
-      })
-      decodeHome(text, name, owner === 'muse')
-      if (!inScope()) throw Error('Workspace changed')
-      await saveHomeDashboard(target, owner, name, text, null)
+      await saveHomeDashboard(homeTarget(), 'muse', museFile, homeTemplate('muse'), null)
       mark('done')
-      if (mounted.current) { setTitle(''); edit(false) }
-      if (inScope() && selection === useSelection.getState()) go({ owner, name })
-    } catch { mark('failed') }
+      if (
+        account === useApp.getState().authInfo?.accountId &&
+        identity === vaultScopeKey(usePageStore.getState()) &&
+        selection === useSelection.getState()
+      )
+        go({ owner: 'muse', name: museFile })
+    } catch {
+      mark('failed')
+    }
   }
   const row = (dest: Destination, label: string, Icon: LucideIcon = LayoutDashboard) => {
     const pinned = same(saved, dest)
-    const action = t(pinned ? 'homeFiles.Reset' : 'homeFiles.SetAsDefaultOn')
-    return <div key={dest.name} className="home-nav-item">
-      <button aria-current={same(current, dest) ? 'page' : undefined} title={label} onClick={() => go(dest)}>
-        <Icon size={16}/><span>{label}</span>
-      </button>
-      <button className="home-nav-pin" aria-pressed={pinned} title={action} aria-label={action + ' · ' + label} onClick={() => setDefault(dest)}>
-        <Star size={14} fill={pinned ? 'currentColor' : 'none'}/>
-      </button>
-    </div>
+    const expanded = same(menu?.dest ?? null, dest)
+    const more = (el: HTMLElement) =>
+      toggle(el.closest('.home-nav-item')!.querySelector<HTMLElement>('.home-more')!, dest)
+    return (
+      <div
+        key={dest.name}
+        className="home-nav-item"
+        onContextMenu={(e) => {
+          e.preventDefault()
+          e.stopPropagation()
+          more(e.currentTarget)
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+            e.preventDefault()
+            more(e.currentTarget)
+          }
+        }}
+      >
+        <button
+          aria-current={same(current, dest) ? 'page' : undefined}
+          title={label}
+          onClick={() => go(dest)}
+        >
+          <Icon size={16} />
+          <span>{label}</span>
+        </button>
+        {pinned && <Star size={12} fill="currentColor" aria-label={t('homeFiles.SetAsDefaultOn')} />}
+        <button
+          className="home-more"
+          aria-expanded={expanded}
+          aria-label={t('homeFiles.actions') + ' · ' + label}
+          onClick={(e) => toggle(e.currentTarget, dest)}
+        >
+          <Ellipsis size={16} />
+        </button>
+      </div>
+    )
   }
-  return <nav className="home-nav" aria-label={t('homeFiles.HomeWorkspace')}>
-    <header><strong>{t('homeFiles.HomeWorkspace')}</strong>
-      <button title={t('homeFiles.agentSettings')} aria-label={t('homeFiles.agentSettings')} onClick={()=>settings(true)} disabled={!names || busy}><Settings2 size={15}/></button>
-      <button title={t('homeFiles.Refresh')} aria-label={t('homeFiles.Refresh')} disabled={busy}
-        onClick={() => write?.status === 'failed' ? mark('done') : refresh(n => n + 1)}><RefreshCw size={14}/></button>
-      <button title={t('homeFiles.New')} aria-label={t('homeFiles.New')} aria-expanded={creating} onClick={() => edit(!creating)}><Plus size={18}/></button>
-    </header>
-    <div className="home-nav-scroll">
-      {creating && <form onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); edit(false) } }} onSubmit={e => { e.preventDefault(); void create('human') }}>
-        <strong>{t('homeFiles.Template')}</strong>
-        <section className="home-templates">
-          {templates.map(({ id, name, Icon }) => <button key={id} type="button" data-template={id}
-            aria-pressed={template === id} onClick={() => choose(id)}>
-            <Icon size={17}/><span>{name}<small>{t(`homeFiles.hint.${id}`)}</small></span>
-            {template === id && <Check size={14}/>}
-          </button>)}
-        </section>
-        <input aria-label={t('homeFiles.NewDashboardName')} maxLength={64} placeholder={suggestedName} value={title} onChange={e => setTitle(e.target.value)}/>
-          {template === 'project' && <select required aria-label={t('homeFiles.Database')} value={dbPath} onChange={e => bind(e.target.value)}>
-            <option value="">{t('homeFiles.Database')}</option>
-            {databases.map(path => <option key={path} value={path}>{path}</option>)}
-          </select>}
-        <div>
-          <button type="button" onClick={() => edit(false)}>{t('homeFiles.Close')}</button>
-          <button type="submit" disabled={!names || busy || !suggested || (template === 'project' && !databases.includes(dbPath))}>{t('homeFiles.Create')}</button>
-        </div>
-      </form>}
-      {connection === 'err' && <p role="alert">{t('homeFiles.Unavailable')}</p>}
-      {(error || write?.status === 'failed') && <p role="alert">{t('homeFiles.CheckTheEngineFile')}</p>}
-      {!creating && <button onClick={() => edit(true)}><LayoutTemplate size={16}/>{t('homeFiles.Template')}</button>}
-      <button className="home-nav-classic" aria-current={!current ? 'page' : undefined} onClick={() => go(null)}><House size={16}/>{t('homeFiles.ClassicHome')}</button>
-      {saved && (saved.owner === 'human' ? names && !names.includes(saved.name) : !muse || agent === false) &&
-        <button onClick={() => { setDefault(saved); go(null) }}><Star size={15}/>{t('homeFiles.Reset')}</button>}
-      <details open>
-        <summary><ChevronRight size={14}/>{t('homeFiles.MyDashboards')}</summary>
-        {names?.map(name => row({ owner: 'human', name }, name.replace(/\.dashboard\.md$/i, '')))}
-        {names?.length === 0 && !creating && <button onClick={() => edit(true)}><Plus size={15}/>{t('homeFiles.Empty')}</button>}
-      </details>
-      {muse && <details open>
-        <summary><ChevronRight size={14}/>{t('homeFiles.Agents')}</summary>
-        {agent ? row({ owner: 'muse', name: museFile }, t('space.muse') + ' · ' + t('homeFiles.DailyBriefing'), MuseIcon) :
-          <button disabled={agent === null || busy} onClick={() => void create('muse')}>
-            <MuseIcon size={18}/>{t('space.muse')} · {t('homeFiles.EnableBriefingDashboard')}
-          </button>}
-      </details>}
-      {!!dashboards.length && <details open>
-        <summary><ChevronRight size={14}/>{t('homeFiles.VaultLinkedFiles')}</summary>
-        {dashboards.map(path => <button key={path} title={path} onClick={() => openDashboard(path)}>
-          <LayoutDashboard size={16}/><span>{path.replace(/\.dashboard\.md$/i, '')}</span>
-        </button>)}
-      </details>}
-    </div>
-    {manage && <HomeMaintenance initial={current?.owner==='human'?current.name:undefined} open={(slug,name)=>go({slug,name,owner:'muse'})} close={()=>settings(false)}/>}
-    {transfer && <HomeTransfer {...transfer} available={availableName} close={() => openTransfer(undefined)} create={copy}/>}
-    <footer>
-      {current?.owner === 'human' && <>
-        <button disabled={busy} onClick={() => openTransfer({name:current.name})}><LayoutTemplate size={16}/>{t('homeFiles.export')}</button>
-        <button disabled={busy} onClick={() => {
-          void previousHome(homeTarget(),current.name).then(file => {
-            if (!file) throw Error()
-            const base = current.name.replace(/\.dashboard\.md$/i,'').slice(0,52)
-            let n = 1
-            while (names?.includes(base+'-'+n+'.dashboard.md')) n++
-            return copy(base+'-'+n,copyRaw(file.text))
-          }).catch(() => report(true))
-        }}><RefreshCw size={16}/>{t('homeFiles.previous')}</button>
-      </>}
-      <button disabled={!names || busy} onClick={() => picker.current?.click()}><FileInput size={16}/>{t('homeFiles.ImportCopy')}</button>
-      <input ref={picker} type="file" hidden accept=".md,.json" onChange={e => {
-        const file = e.target.files?.[0]
-        if (file?.name.endsWith('.json')) openTransfer({file})
-        else if (file) void create('human', file)
-        e.target.value = ''
-      }}/>
-    </footer>
-  </nav>
+  return (
+    <nav className="home-nav" aria-label={t('homeFiles.HomeWorkspace')}>
+      <header>
+        <strong>{t('homeFiles.HomeWorkspace')}</strong>
+        <button
+          title={t('homeFiles.New')}
+          aria-label={t('homeFiles.New')}
+          aria-expanded={!!menu && !menu.dest}
+          onClick={(e) => toggle(e.currentTarget)}
+        >
+          <Plus size={18} />
+        </button>
+      </header>
+      {menu && (
+        <HomeMenu anchor={menu.anchor} close={() => popup(undefined)}>
+          {!menu.dest ? (
+            <>
+              <button disabled={!names || busy} onClick={() => openTransfer({ blank: true })}>
+                <FilePlus size={16} />
+                {t('homeFiles.blank')}
+              </button>
+              <button disabled={!names || busy} onClick={() => openTransfer({})}>
+                <LayoutTemplate size={16} />
+                {t('homeFiles.from')}
+              </button>
+              <button disabled={!names || busy} onClick={() => picker.current?.click()}>
+                <FileInput size={16} />
+                {t('homeFiles.import')}
+              </button>
+              {names?.length === 0 && (
+                <button disabled={busy} onClick={() => settings('')}>
+                  <Settings2 size={16} />
+                  {t('homeFiles.agentSettings')}
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              {targetName && (
+                <button disabled={busy} onClick={() => settings(targetName)}>
+                  <Settings2 size={16} />
+                  {t('homeFiles.manage')}
+                </button>
+              )}
+              <button data-home-default onClick={() => setDefault(menu.dest!)}>
+                <Star size={16} />
+                {t(same(saved, menu.dest) ? 'homeFiles.Reset' : 'homeFiles.SetAsDefaultOn')}
+              </button>
+              {targetName && (
+                <>
+                  <button disabled={busy} onClick={() => openTransfer({ name: targetName })}>
+                    <FileOutput size={16} />
+                    {t('homeFiles.export')}
+                  </button>
+                  <button
+                    disabled={busy || !previous}
+                    onClick={() => openTransfer({ name: targetName, restore: previous! })}
+                  >
+                    <History size={16} />
+                    {previous
+                      ? t('homeFiles.previous')
+                      : previous === undefined
+                        ? '…'
+                        : t(previous === null ? 'homeFiles.noVersion' : 'homeFiles.failedVersion')}
+                  </button>
+                </>
+              )}
+            </>
+          )}
+          {(menu.dest || error) && (
+            <button
+              disabled={busy}
+              onClick={() => (write?.status === 'failed' ? mark('done') : refresh((n) => n + 1))}
+            >
+              <RefreshCw size={16} />
+              {t('homeFiles.Refresh')}
+            </button>
+          )}
+        </HomeMenu>
+      )}
+      <div className="home-nav-scroll">
+        {connection === 'err' && <p role="alert">{t('homeFiles.Unavailable')}</p>}
+        {(error || (!transfer && write?.status === 'failed')) && (
+          <p role="alert">{t('homeFiles.CheckTheEngineFile')}</p>
+        )}
+        <button
+          className="home-nav-classic"
+          aria-current={!current ? 'page' : undefined}
+          onClick={() => go(null)}
+        >
+          <House size={16} />
+          {t('homeFiles.ClassicHome')}
+        </button>
+        {saved &&
+          (saved.owner === 'human' ? names && !names.includes(saved.name) : !muse || agent === false) && (
+            <button
+              onClick={() => {
+                setDefault(saved)
+                go(null)
+              }}
+            >
+              <Star size={15} />
+              {t('homeFiles.Reset')}
+            </button>
+          )}
+        <details open>
+          <summary>
+            <ChevronRight size={14} />
+            {t('homeFiles.MyDashboards')}
+          </summary>
+          {names?.map((name) => row({ owner: 'human', name }, name.replace(/\.dashboard\.md$/i, '')))}
+          {names?.length === 0 && (
+            <button onClick={() => openTransfer({})}>
+              <Plus size={15} />
+              {t('homeFiles.Empty')}
+            </button>
+          )}
+        </details>
+        {muse && (
+          <details open>
+            <summary>
+              <ChevronRight size={14} />
+              {t('homeFiles.Agents')}
+            </summary>
+            {agent ? (
+              row(
+                { owner: 'muse', name: museFile },
+                t('space.muse') + ' · ' + t('homeFiles.DailyBriefing'),
+                MuseIcon,
+              )
+            ) : (
+              <button disabled={agent === null || busy} onClick={() => void enableBrief()}>
+                <MuseIcon size={18} />
+                {t('space.muse')} · {t('homeFiles.EnableBriefingDashboard')}
+              </button>
+            )}
+          </details>
+        )}
+        {!!dashboards.length && (
+          <details open>
+            <summary>
+              <ChevronRight size={14} />
+              {t('homeFiles.VaultLinkedFiles')}
+            </summary>
+            {dashboards.map((path) => (
+              <button key={path} title={path} onClick={() => openDashboard(path)}>
+                <LayoutDashboard size={16} />
+                <span>{path.replace(/\.dashboard\.md$/i, '')}</span>
+              </button>
+            ))}
+          </details>
+        )}
+      </div>
+      {manage !== undefined && (
+        <HomeMaintenance
+          initial={manage || undefined}
+          open={(slug, name) => go({ slug, name, owner: 'muse' })}
+          close={() => settings(undefined)}
+        />
+      )}
+      {transfer && (
+        <HomeTransfer
+          {...transfer}
+          templates={templates}
+          databases={databases}
+          names={names}
+          vault={identity}
+          muse={muse}
+          available={availableName}
+          close={() => openTransfer(undefined)}
+          create={copy}
+        />
+      )}
+      <input
+        ref={picker}
+        type="file"
+        hidden
+        accept=".md,.json"
+        onChange={(e) => {
+          const file = e.target.files?.[0]
+          if (file) openTransfer({ file })
+          e.target.value = ''
+        }}
+      />
+    </nav>
+  )
 }

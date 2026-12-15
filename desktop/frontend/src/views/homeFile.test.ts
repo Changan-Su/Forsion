@@ -148,3 +148,9 @@ describe('portable home packages', () => {
     expect(instantiate(data)).toContain('home-slot')
   })
 })
+
+it('opens an empty editable note without sample text in a blank home',()=>{
+ const blocks=decodeHome(homeTemplate('blank'),'Blank.dashboard.md',false).blocks
+ expect(Object.keys(blocks)).toEqual(['note'])
+ expect(blocks.note.content.trim()).toBe('')
+})

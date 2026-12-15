@@ -1,17 +1,47 @@
 import { formatDateTime } from '../format/time'
-import { useEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
-import { ChevronRight, RefreshCw, X } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { HomeDialog, HomeOption } from './HomeDialog'
+import { MuseIcon } from '../components/HomeAgentIcon'
+import { ChevronRight, RefreshCw } from 'lucide-react'
 import { registerMessages, useI18n } from '../i18n'
 import { homeMaintenance } from '../services/backendService'
 import { homeTarget } from '../services/engine/targets'
 import { useApp } from '../stores/appStore'
 import { useHomeAgentAvatars } from '../stores/homeCatalog'
 import { museAvailable } from '../features/runtime'
-import '@amadeus/blocks/database/combined.css'
+
 import './homeWorkspace.css'
 
 registerMessages({
+  'homeMaintenance.Widgets': { zh: '组件', en: 'Widgets' },
+  'homeMaintenance.AgentAccess': { zh: 'Agent 授权', en: 'Agent access' },
+  'homeMaintenance.Pending': { zh: '待确认', en: 'Pending' },
+  'homeMaintenance.History': { zh: '修改记录', en: 'History' },
+  'homeMaintenance.NoAccessToPersonalDashboards': {
+    zh: '不能修改「我的主页」。',
+    en: 'No access to personal dashboards.',
+  },
+  'homeMaintenance.ReviewEachChangeBeforeApplyingIt': {
+    zh: '每次更新都需要你确认。',
+    en: 'Review each change before applying it.',
+  },
+  'homeMaintenance.AllowUpdatesToSelectedCardsOnly': {
+    zh: '只允许更新你选中的卡片。',
+    en: 'Allow updates to selected cards only.',
+  },
+  'homeMaintenance.ManageBriefingCardsOnThisPage': {
+    zh: '可管理本页的简报卡片，仍受固定和接管限制。',
+    en: 'Manage briefing cards on this page. Pins and takeovers still apply.',
+  },
+  'homeMaintenance.Manage': { zh: '管理', en: 'Manage' },
+  'homeMaintenance.AccessSaved': { zh: '授权已保存', en: 'Access saved' },
+  'homeMaintenance.AppliesToThisAgentAndHome': {
+    zh: '只影响此 Agent 在当前主页的权限。',
+    en: 'Applies to this agent and home only.',
+  },
+  'homeMaintenance.NoPendingChanges': { zh: '没有待确认的修改', en: 'No pending changes' },
+  'homeMaintenance.NoChangesYet': { zh: '暂无修改记录', en: 'No changes yet' },
+
   'homeBoard.SourceCardUnavailable': { zh: '原卡暂不可用', en: 'Source card unavailable' },
   'homeBoard.WaitingForAnAgentUpdate': { zh: '等待 Agent 更新简报', en: 'Waiting for an agent update' },
   'homeBoard.ReviewChanges': { zh: '待我确认', en: 'Review changes' },
@@ -56,8 +86,8 @@ registerMessages({
   },
   'homeBoard.SaveAccess': { zh: '保存授权', en: 'Save access' },
   'homeBoard.CopyABriefingCardBelow': {
-    zh: '从下方复制简报卡后，即可单独授权。',
-    en: 'Copy a briefing card below to grant access to it.',
+    zh: '在「组件」里复制简报卡后，即可单独授权。',
+    en: 'Copy a briefing card in Widgets to grant access to it.',
   },
   'homeBoard.CreateAPersonalDashboardTo': {
     zh: '先在左栏创建个人主页，再引用或授权。',
@@ -149,7 +179,7 @@ export function BriefText({ opts, local }: { opts: Record<string, string>; local
 export function MuseReview() {
   const { t } = useI18n()
   const [page, show] = useState('')
-  const [visible, review] = useState(false)
+  const [visible, review] = useState('')
   useEffect(() => {
     let live = true
     const read = () => {
@@ -174,26 +204,30 @@ export function MuseReview() {
   return (
     <>
       {page && (
-        <button className="hc-ready" onClick={() => review(true)}>
+        <button className="hc-ready" onClick={() => review(page)}>
           {t('homeBoard.ReviewChanges')} · {page.slice(0, -13)}
           <ChevronRight size={15} />
         </button>
       )}
-      {visible && <HomeMaintenance initial={page} close={() => review(false)} />}
+      {visible && <HomeMaintenance pending initial={visible} close={() => review('')} />}
     </>
   )
 }
 export default function HomeMaintenance({
   close,
   initial,
+  pending,
   open,
 }: {
   close: () => void
   initial?: string
+  pending?: boolean
   open?: (slug: string, name: string) => void
 }) {
   const { t } = useI18n()
-  const dialog = useRef<HTMLDialogElement>(null)
+
+  const [tab, switchTo] = useState(pending ? 'pending' : initial ? 'cards' : 'access')
+  const [saved, confirmSave] = useState(false)
   const account = useApp((s) => s.authInfo?.accountId)
   const avatars = useHomeAgentAvatars()
   const [agents, roster] = useState<Agent[]>([])
@@ -231,11 +265,6 @@ export default function HomeMaintenance({
   }
   const name = (a: Agent) => (a.slug === 'muse' ? t('space.muse') : a.name)
   useEffect(() => {
-    const el = dialog.current!
-    el.showModal()
-    return () => el.close()
-  }, [])
-  useEffect(() => {
     let alive = true
     wait(true)
     fail(false)
@@ -247,8 +276,9 @@ export default function HomeMaintenance({
         (a) => a.slug !== 'muse' || museAvailable(),
       )
       const who = all.find((a) => a.slug === slug) || all.find((a) => a.slug === 'muse') || all[0]
-      if (!who) throw Error()
+      if (!who || (slug && who.slug !== slug)) throw Error()
       const p = await send<typeof pages>({ action: 'list', slug: who.slug })
+      if (home && !p.human.includes(home)) throw Error()
       const mine = p.human.includes(home) ? home : p.human[0] || ''
       const theirs = p.agent.includes(source) ? source : p.agent[0] || ''
       const read = (owner: string, name: string) =>
@@ -257,6 +287,7 @@ export default function HomeMaintenance({
       if (!alive) return
       roster(all)
       select(who.slug)
+      if (!p.human.length && !home && !slug) switchTo('cards')
       list(p)
       choose(mine)
       pick(theirs)
@@ -290,6 +321,7 @@ export default function HomeMaintenance({
         baseVersion: board?.baseVersion,
         ...opts,
       })
+      confirmSave(action === 'grant')
       if (action === 'create') {
         pick(String(opts.name))
         rename('')
@@ -331,7 +363,9 @@ export default function HomeMaintenance({
                 onChange={(e) => edit({ own, card: { ...draft, text: e.target.value } })}
               />
             )}
-            <button onClick={() => void run('local', own, { id: c.id, title: draft.title, text: draft.text })}>
+            <button
+              onClick={() => void run('local', own, { id: c.id, title: draft.title, text: draft.text })}
+            >
               {t('homeBoard.Save')}
             </button>
             <button onClick={() => edit(undefined)}>{t('homeBoard.Cancel')}</button>
@@ -343,7 +377,9 @@ export default function HomeMaintenance({
             <button aria-pressed={pinned} onClick={() => void run('pin', own, { id: c.id })}>
               {pinned ? t('homeBoard.Unpin') : t('homeBoard.PinLayout')}
             </button>
-            {!taken && <button onClick={() => void run('take', own, { id: c.id })}>{t('homeBoard.TakeOver')}</button>}
+            {!taken && (
+              <button onClick={() => void run('take', own, { id: c.id })}>{t('homeBoard.TakeOver')}</button>
+            )}
             {own && personal && (
               <div className="home-maint-actions">
                 {(['link', 'copy', 'snapshot'] as const).map((k) => (
@@ -351,7 +387,11 @@ export default function HomeMaintenance({
                     key={k}
                     data-operation={k}
                     onClick={() =>
-                      void run(k, false, { from: board.name, sourceVersion: board.baseVersion, sourceId: c.id })
+                      void run(k, false, {
+                        from: board.name,
+                        sourceVersion: board.baseVersion,
+                        sourceId: c.id,
+                      })
                     }
                   >
                     {k === 'link'
@@ -368,95 +408,177 @@ export default function HomeMaintenance({
       </section>
     )
   }
-  const history = (board: Board, own: boolean) =>
-    board.log.length > 0 && (
-      <details open={board.log.some((e) => e.state === 'pending')}>
-        <summary>
-          {t('homeBoard.Activity')} · {board.log.length}
-        </summary>
-        {board.log.map((e) => (
-          <section key={e.key}>
-            <small>
-              {formatDateTime(e.when)} · {states[e.state]}
-            </small>
-            <p>
-              {actions[e.op.kind]} · {e.op.title || board.cards.find((c) => c.id === e.op.id)?.title || e.op.id}{' '}
-              {e.op.place?.join(' / ')}
-            </p>
-            {e.op.text && <pre>{e.op.text}</pre>}
-            {e.state === 'pending' && (
-              <>
-                <button onClick={() => void run('accept', own, { key: e.key })}>{t('homeBoard.Apply')}</button>
-                <button onClick={() => void run('reject', own, { key: e.key })}>{t('homeBoard.Reject')}</button>
-              </>
-            )}
-            {e.state === 'done' && (
-              <button onClick={() => void run('undo', own, { key: e.key })}>{t('homeBoard.UndoChange')}</button>
-            )}
-          </section>
-        ))}
-      </details>
+  const history = (board: Board, own: boolean) => {
+    const logs = board.log.filter((e) => (e.state === 'pending') === (tab === 'pending'))
+    return (
+      logs.length > 0 && (
+        <details open>
+          <summary>
+            {board.name.slice(0, -13)} · {logs.length}
+          </summary>
+          {logs.map((e) => (
+            <section key={e.key}>
+              <small>
+                {formatDateTime(e.when)} · {states[e.state]}
+              </small>
+              <p>
+                {actions[e.op.kind]} ·{' '}
+                {e.op.title || board.cards.find((c) => c.id === e.op.id)?.title || e.op.id}{' '}
+                {e.op.place?.join(' / ')}
+              </p>
+              {e.op.text && <pre>{e.op.text}</pre>}
+              {e.state === 'pending' && (
+                <>
+                  <button onClick={() => void run('accept', own, { key: e.key })}>
+                    {t('homeBoard.Apply')}
+                  </button>
+                  <button onClick={() => void run('reject', own, { key: e.key })}>
+                    {t('homeBoard.Reject')}
+                  </button>
+                </>
+              )}
+              {e.state === 'done' && (
+                <button onClick={() => void run('undo', own, { key: e.key })}>
+                  {t('homeBoard.UndoChange')}
+                </button>
+              )}
+            </section>
+          ))}
+        </details>
+      )
     )
-  return createPortal(
-    <dialog
-      className="cv-directory home-maint"
-      ref={dialog}
-      onCancel={(e) => {
-        e.preventDefault()
-        if (!busy) close()
-      }}
-    >
-      <header>
-        <strong>{t('homeBoard.AgentDashboardsAccess')}</strong>
-        <button disabled={busy} aria-label={t('homeBoard.Refresh')} onClick={() => bump((n) => n + 1)}>
+  }
+  const records = [...(personal?.log || []), ...(agent?.log || [])]
+  const count = records.filter((e) => e.state === 'pending').length
+  const tabs = {
+    cards: t('homeMaintenance.Widgets'),
+    access: t('homeMaintenance.AgentAccess'),
+    pending: t('homeMaintenance.Pending') + (count ? ' · ' + count : ''),
+    history: t('homeMaintenance.History'),
+  }
+  const detail = {
+    own: t('homeMaintenance.NoAccessToPersonalDashboards'),
+    suggest: t('homeMaintenance.ReviewEachChangeBeforeApplyingIt'),
+    selected: t('homeMaintenance.AllowUpdatesToSelectedCardsOnly'),
+    page: t('homeMaintenance.ManageBriefingCardsOnThisPage'),
+  }
+  const grant = tab === 'access' && personal
+  return (
+    <HomeDialog
+      kind="home-maint"
+      busy={busy}
+      close={close}
+      title={
+        initial
+          ? t('homeMaintenance.Manage') + '「' + initial.slice(0, -13) + '」'
+          : t('homeBoard.AgentDashboardsAccess')
+      }
+      tools={
+        <button
+          disabled={busy || loading}
+          aria-label={t('homeBoard.Refresh')}
+          onClick={() => {
+            confirmSave(false)
+            bump((n) => n + 1)
+          }}
+        >
           <RefreshCw size={15} />
         </button>
-        <button disabled={busy} aria-label={t('homeBoard.Close')} onClick={close}>
-          <X size={17} />
-        </button>
-      </header>
-      {error && <small role="alert">{t('homeBoard.RefreshAndCheckPermissionsNames')}</small>}
-      <div>
-        <fieldset disabled={busy || loading}>
-          <label>
-            {avatars[slug] && <img alt="" src={avatars[slug]} />}
-            <select
-              aria-label="Agent"
-              value={slug}
-              onChange={(e) => {
-                select(e.target.value)
-                pick('')
-              }}
-            >
-              {agents.map((a) => (
-                <option key={a.slug} value={a.slug}>
-                  {name(a)}
-                </option>
-              ))}
-            </select>
-            <ChevronRight size={15} />
-            <select
-              aria-label={t('homeBoard.PersonalDashboard')}
-              value={home}
-              onChange={(e) => choose(e.target.value)}
-            >
-              {pages.human.map((n) => (
-                <option key={n} value={n}>
-                  {n.slice(0, -13)}
-                </option>
-              ))}
-            </select>
-          </label>
-          {personal ? (
+      }
+      hint={
+        grant
+          ? saved
+            ? t('homeMaintenance.AccessSaved')
+            : t('homeMaintenance.AppliesToThisAgentAndHome')
+          : null
+      }
+      action={
+        grant && (
+          <button
+            className="home-primary"
+            disabled={
+              busy ||
+              loading ||
+              (level === 'selected' && !ids.length) ||
+              (level === personal.level && (level !== 'selected' || ids.join() === personal.ids.join()))
+            }
+            onClick={() => void run('grant', false, { level, ids: level === 'selected' ? ids : [] })}
+          >
+            {t('homeBoard.SaveAccess')}
+          </button>
+        )
+      }
+    >
+      <div className="home-tabs">
+        {Object.entries(tabs).map(([id, text]) => (
+          <button
+            key={id}
+            data-tab={id}
+            disabled={busy}
+            aria-pressed={tab === id}
+            onClick={() => switchTo(id)}
+          >
+            {text}
+          </button>
+        ))}
+      </div>
+      {error && <p role="alert">{t('homeBoard.RefreshAndCheckPermissionsNames')}</p>}
+      {loading && <small>…</small>}
+      <fieldset disabled={busy || loading}>
+        <label>
+          {slug === 'muse' ? <MuseIcon size={24} /> : avatars[slug] && <img alt="" src={avatars[slug]} />}
+          <select
+            aria-label="Agent"
+            value={slug}
+            onChange={(e) => {
+              confirmSave(false)
+              select(e.target.value)
+              pick('')
+            }}
+          >
+            {agents.map((a) => (
+              <option key={a.slug} value={a.slug}>
+                {name(a)}
+              </option>
+            ))}
+          </select>
+          {!initial && !!pages.human.length && (
             <>
-              <article>
-                {(Object.keys(levels) as Level[]).map((k) => (
-                  <button key={k} aria-pressed={level === k} onClick={() => change(k)}>
-                    {levels[k]}
-                  </button>
+              {' '}
+              <ChevronRight size={15} />
+              <select
+                aria-label={t('homeBoard.PersonalDashboard')}
+                value={home}
+                onChange={(e) => {
+                  confirmSave(false)
+                  choose(e.target.value)
+                }}
+              >
+                {pages.human.map((n) => (
+                  <option key={n} value={n}>
+                    {n.slice(0, -13)}
+                  </option>
                 ))}
-              </article>
-              <small>{t('homeBoard.SuggestionsAndPageAccessCan')}</small>
+              </select>
+            </>
+          )}
+        </label>
+
+        {tab === 'access' &&
+          (personal ? (
+            <>
+              {(Object.keys(levels) as Level[]).map((k) => (
+                <HomeOption
+                  key={k}
+                  title={levels[k]}
+                  detail={detail[k]}
+                  selected={level === k}
+                  onClick={() => {
+                    change(k)
+                    confirmSave(false)
+                  }}
+                />
+              ))}
               {level === 'selected' &&
                 personal.cards
                   .filter((c) => !c.ref && !personal.taken.includes(c.id))
@@ -465,76 +587,88 @@ export default function HomeMaintenance({
                       <input
                         type="checkbox"
                         checked={ids.includes(c.id)}
-                        onChange={(e) => check(e.target.checked ? [...ids, c.id] : ids.filter((i) => i !== c.id))}
+                        onChange={(e) => {
+                          confirmSave(false)
+                          check(e.target.checked ? [...ids, c.id] : ids.filter((i) => i !== c.id))
+                        }}
                       />
                       {c.title}
                     </label>
                   ))}
-              <button
-                className="cv-apply"
-                disabled={
-                  (level === 'selected' && !ids.length) ||
-                  (level === personal.level && (level !== 'selected' || ids.join() === personal.ids.join()))
-                }
-                onClick={() => void run('grant', false, { level, ids: level === 'selected' ? ids : [] })}
-              >
-                {t('homeBoard.SaveAccess')}
-              </button>
-              {history(personal, false)}
-              {personal.cards.map((c) => row(personal, c, false))}
-              {!personal.cards.length && <p>{t('homeBoard.CopyABriefingCardBelow')}</p>}
+
+              {level === 'selected' &&
+                !personal.cards.some((c) => !c.ref && !personal.taken.includes(c.id)) && (
+                  <p>{t('homeBoard.CopyABriefingCardBelow')}</p>
+                )}
             </>
           ) : (
-            <p>{t('homeBoard.CreateAPersonalDashboardTo')}</p>
-          )}
-          <h3>{t('homeBoard.AgentDashboards')}</h3>
-          {agent && (
-            <>
-              <label>
-                <select
-                  aria-label={t('homeBoard.AgentDashboard')}
-                  value={source}
-                  onChange={(e) => pick(e.target.value)}
-                >
-                  {pages.agent.map((n) => (
-                    <option key={n} value={n}>
-                      {n.slice(6, -13)}
-                    </option>
-                  ))}
-                </select>
-                {open && agent.source && (
-                  <button
-                    onClick={() => {
-                      open(slug, source)
-                      close()
-                    }}
+            !loading && <p>{t('homeBoard.CreateAPersonalDashboardTo')}</p>
+          ))}
+        {tab === 'cards' && (
+          <>
+            {personal?.cards.map((c) => row(personal, c, false))}
+            {personal && !personal.cards.length && <p>{t('homeBoard.CopyABriefingCardBelow')}</p>}
+            <h3>{t('homeBoard.AgentDashboards')}</h3>
+            {agent && (
+              <>
+                <label>
+                  <select
+                    aria-label={t('homeBoard.AgentDashboard')}
+                    value={source}
+                    onChange={(e) => pick(e.target.value)}
                   >
-                    {t('homeBoard.OpenDashboard')}
-                  </button>
-                )}
-              </label>
-              {agent.cards.map((c) => row(agent, c, true))}
-              {history(agent, true)}
-            </>
-          )}
-          <label>
-            <input
-              maxLength={56}
-              value={label}
-              placeholder={t('homeBoard.NewAgentDashboard')}
-              onChange={(e) => rename(e.target.value)}
-            />
-            <button
-              className="cv-apply"
-              disabled={!label.trim()}
-              onClick={() => void run('create', true, { name: 'Board-' + label.trim() + '.dashboard.md' })}
-            >
-              {t('homeBoard.Create')}
-            </button>
-          </label>
-        </fieldset>
-      </div>
-    </dialog>,
-    document.body,
+                    {pages.agent.map((n) => (
+                      <option key={n} value={n}>
+                        {n.slice(6, -13)}
+                      </option>
+                    ))}
+                  </select>
+                  {open && agent.source && (
+                    <button
+                      onClick={() => {
+                        open(slug, source)
+                        close()
+                      }}
+                    >
+                      {t('homeBoard.OpenDashboard')}
+                    </button>
+                  )}
+                </label>
+                {agent.cards.map((c) => row(agent, c, true))}
+              </>
+            )}
+            <label>
+              <input
+                aria-label={t('homeBoard.NewAgentDashboard')}
+                maxLength={56}
+                value={label}
+                placeholder={t('homeBoard.NewAgentDashboard')}
+                onChange={(e) => rename(e.target.value)}
+              />
+              <button
+                className="cv-apply"
+                disabled={!label.trim()}
+                onClick={() => void run('create', true, { name: 'Board-' + label.trim() + '.dashboard.md' })}
+              >
+                {t('homeBoard.Create')}
+              </button>
+            </label>
+          </>
+        )}
+        {(tab === 'pending' || tab === 'history') && (
+          <>
+            {personal && history(personal, false)}
+            {agent && history(agent, true)}
+            {!loading && !error && !(tab === 'pending' ? count : records.length - count) && (
+              <p>
+                {tab === 'pending'
+                  ? t('homeMaintenance.NoPendingChanges')
+                  : t('homeMaintenance.NoChangesYet')}
+              </p>
+            )}
+          </>
+        )}
+      </fieldset>
+    </HomeDialog>
   )
 }

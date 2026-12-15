@@ -27,9 +27,10 @@ vi.mock('@amadeus/store/pageStore', () => ({
 vi.mock('@amadeus/plugins/dashboardSurface', () => ({ Surface: ({ dashPath }: { dashPath: string }) => <main>{dashPath}</main> }))
 vi.mock('./homeFile', () => ({ homeTemplate: () => 'test', museFile: 'Brief.dashboard.md', decodeHome: () => ({ manifest: {} }), projectVaultTag: () => 'hash', matchesProjectVault: () => true }))
 vi.mock('../services/backendService', () => ({
+  previousHome: async () => null,
   saveHomeDashboard: state.save,
   listHomeDashboards: async (_target: string, owner: string) => owner === 'muse' ? (state.file ? ['Brief.dashboard.md'] : []) : ['One.dashboard.md', 'Two.dashboard.md'],
-  readHomeDashboard: async () => ({ text: '', version: 'v' }),
+  readHomeDashboard: async () => ({ text: 'private content', version: 'v' }),
 }))
 
 it('keeps a native sidebar selection through folding, separate from the saved default and other vaults', async () => {
@@ -52,7 +53,10 @@ it('keeps a native sidebar selection through folding, separate from the saved de
     await act(async () => side.querySelector<HTMLButtonElement>('[title="Two"]')!.click())
     expect(state.open).toHaveBeenCalledWith('homepage', {}, 'main')
     expect(content.textContent).toContain('/Two.dashboard.md')
-    await act(async () => side.querySelector<HTMLButtonElement>('.home-nav-pin')!.click())
+    await act(async () => side.querySelector<HTMLButtonElement>('.home-more')!.click())
+    expect(side.querySelector('footer')).toBeNull()
+    expect(document.querySelector('.home-menu')?.textContent).toContain('homeFiles.noVersion')
+    await act(async()=>document.querySelector<HTMLButtonElement>('[data-home-default]')!.click())
     expect(JSON.parse(localStorage.getItem('forsion.home.default.["person","first"]')!)).toEqual({ owner: 'human', name: 'One.dashboard.md' })
     await act(async () => panel.render(null))
     expect(content.textContent).toContain('/Two.dashboard.md')
@@ -109,6 +113,8 @@ it.each([true, false])('preserves the write outcome across folding and reopening
     if (ok) {
       expect(content.textContent).toContain('/Brief.dashboard.md')
       expect(side.querySelector('[aria-current]')?.textContent).toContain('space.muse')
+      await act(async()=>side.querySelector<HTMLButtonElement>('details:last-of-type .home-more')!.click())
+      expect(document.querySelector('.home-menu')?.textContent).not.toContain('homeFiles.manage')
     } else {
       expect(side.querySelector('[role=alert]')).toBeTruthy()
       expect(content.textContent).toBe('classic')
@@ -116,5 +122,19 @@ it.each([true, false])('preserves the write outcome across folding and reopening
   } finally {
     await act(async () => { main.unmount(); panel.unmount() })
     state.muse = false
+  }
+})
+
+it('requires explicit backup selection if a dashboard cannot be shared',async()=>{
+  Object.assign(state,{root:'private',connState:'ok',detached:false,muse:false})
+  const panel=createRoot(document.createElement('div'))
+  const {HomeTransfer}=await import('./HomeTransfer')
+  try {
+    await act(async()=>panel.render(<HomeTransfer name="Private.dashboard.md" templates={[]} databases={[]}
+      names={[]} vault="" muse={false} available={()=>true} create={vi.fn()} close={vi.fn()}/>))
+    expect(document.querySelector('.home-transfer a')).toBeNull()
+    expect(document.querySelector('.home-transfer .home-option')?.getAttribute('aria-pressed')).toBe('false')
+  }finally{
+    await act(async()=>panel.unmount())
   }
 })

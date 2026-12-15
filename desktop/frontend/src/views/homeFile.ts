@@ -7,7 +7,7 @@ import { pageStateFromText } from '../amadeus/plugins/dashboardPage'
 
 export const museFile = 'Muse.dashboard.md'
 const brief = { kind: 'view', id: 'brief', type: 'muse-brief', w: 12, h: 10 } as const
-export type HomeTemplate = 'today' | 'clock' | 'writing' | 'planner' | 'project' | 'muse'
+export type HomeTemplate = 'blank' | 'today' | 'clock' | 'writing' | 'planner' | 'project' | 'muse'
 type Options = { calendar?: boolean; muse?: boolean; project?: string; dbPath?: string; vaultTag?: string }
 
 function workspaceCards(template: Exclude<HomeTemplate, 'muse'>, options: Options): DashboardRecipe['cards'] {
@@ -15,6 +15,7 @@ function workspaceCards(template: Exclude<HomeTemplate, 'muse'>, options: Option
   const cards: DashboardRecipe['cards'] = []
   const add = (id: string, w: number, h: number, params?: Record<string, string>) =>
     cards.push({ kind: 'view', id, type: 'home-' + id, w, h, params })
+  if (template === 'blank') return [{ kind: 'text', id: 'note', md: '', w: 12, h: 3 }]
   if (template === 'writing') {
     add('resume', 12, 3)
     add('recent', 12, 2)
