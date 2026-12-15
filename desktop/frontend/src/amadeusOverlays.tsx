@@ -8,7 +8,7 @@ import type { LinkRequest } from '@amadeus/lib/linkRequest'
 import { chatToastDock } from './lib/chatToastDock'
 import { usePageStore } from '@amadeus/store/pageStore'
 import { useUiStore } from '@amadeus/store/uiStore'
-import { ConfirmDialog } from '@amadeus/components/Dialogs'
+import { ConfirmDialog, ViewportLayer } from '@amadeus/components/Dialogs'
 import { WikiHoverPreview } from '@amadeus/components/WikiHoverPreview'
 import { AskStringHost } from '@amadeus/components/askString'
 import { GitCloneHost } from './components/GitCloneDialog'
@@ -278,7 +278,7 @@ function TemplatePicker({ ctx }: { ctx: TemplateCtx }) {
   }
 
   return (
-    <div className="cmd-overlay" onMouseDown={close}>
+    <ViewportLayer className="cmd-overlay" onMouseDown={close}>
       <div className="cmd-panel" onMouseDown={(e) => e.stopPropagation()}>
         <input
           className="cmd-input"
@@ -313,7 +313,7 @@ function TemplatePicker({ ctx }: { ctx: TemplateCtx }) {
           <span className="cmd-foot-count">{t('amoverlay.templateCount', { n: templates.length })}</span>
         </div>
       </div>
-    </div>
+    </ViewportLayer>
   )
 }
 

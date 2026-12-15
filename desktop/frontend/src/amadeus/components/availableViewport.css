@@ -1,10 +1,53 @@
-.am-app .dialog-overlay.dialog-frame, .mb-sheet-scrim.us-scrim {
-  --frame-zoom: var(--viewport-zoom, var(--uiz, 1));
-  inset: 0 auto auto 0;
-  width: calc(100vw / var(--frame-zoom));
-  height: calc(100dvh / var(--frame-zoom));
-  box-sizing: border-box;
-  padding-top: calc(max(0px, max(env(safe-area-inset-top), var(--nc-top, 0) * 1px) - var(--clipped-top, 0px)) / var(--frame-zoom));
-  padding-bottom: calc(max(0px, max(env(safe-area-inset-bottom), var(--nc-bottom, 0) * 1px) - var(--clipped-bottom, 0px)) / var(--frame-zoom));
-  padding-inline: calc(max(0px, env(safe-area-inset-left) - var(--clipped-left, 0px)) / var(--frame-zoom)) calc(max(0px, env(safe-area-inset-right) - var(--clipped-right, 0px)) / var(--frame-zoom));
+/* Keep form, portal and split-view semantics on existing non-native panels. */
+.am-app .dialog-overlay[data-viewport-layer] {
+  container: existing-dialog / size;
 }
+.am-app .dialog-overlay[data-viewport-layer] > .dialog {
+  box-sizing: border-box;
+  max-width: calc(100% - 24px);
+  max-height: calc(100% - 16px);
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+.am-app .dialog-overlay[data-viewport-layer] > .dialog > * { min-width: 0; flex-shrink: 0; }
+.am-app .dialog-overlay[data-viewport-layer] > .dialog > .amx-hist-body { flex: 1 0 160px; }
+.am-app .dialog-overlay[data-viewport-layer] :is(.dialog-actions, .amx-hist-foot, .git-clone-tabs) { flex-wrap: wrap; }
+.am-app .dialog-overlay[data-viewport-layer] :is(.dialog-btn, .dialog-input, .un-pill) { min-width: 0; max-width: 100%; white-space: normal; }
+@container existing-dialog (max-width: 420px) {
+  .am-app .dialog-overlay > .dialog:not(.amx-hist) { padding: 12px; gap: 8px; }
+  .am-app .dialog-overlay :is(.un-row, .un-foot, .lu-row) { flex-wrap: wrap; }
+  .am-app .dialog-overlay :is(.un-tx, .un-note, .lu-path) { min-width: 0; flex-basis: 120px; }
+  .am-app .dialog-overlay :is(.git-clone-where, .lu-modes) { grid-template-columns: minmax(0, 1fr); }
+}
+[data-viewport-layer].floating-panel-layer {
+  --layer-gap: clamp(8px, 3vmin, 28px);
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+[data-viewport-layer] > .floating-panel-window { max-width: 100%; max-height: 100%; }
+[data-viewport-layer].wn-backdrop:has(.wn-phone) { --layer-gap: 0px; }
+[data-viewport-layer].wn-backdrop > .wn-modal.wn-phone { padding: 0; }
+
+/* Standalone top-layer dialogs use inset + auto margins instead of stretching. */
+dialog[data-viewport-panel][open] {
+  --panel-top: calc(max(var(--clipped-top, 0px), env(safe-area-inset-top), var(--nc-top, 0) * 1px) / var(--viewport-zoom, 1) + 8px);
+  --panel-bottom: calc(max(var(--clipped-bottom, 0px), env(safe-area-inset-bottom), var(--nc-bottom, 0) * 1px) / var(--viewport-zoom, 1) + 8px);
+  --panel-left: calc(max(var(--clipped-left, 0px), env(safe-area-inset-left)) / var(--viewport-zoom, 1) + 12px);
+  --panel-right: calc(max(var(--clipped-right, 0px), env(safe-area-inset-right)) / var(--viewport-zoom, 1) + 12px);
+  position: fixed;
+  inset: var(--panel-top) var(--panel-right) var(--panel-bottom) var(--panel-left);
+  box-sizing: border-box;
+  margin: auto;
+  max-width: calc(100% - var(--panel-left) - var(--panel-right));
+  max-height: calc(100% - var(--panel-top) - var(--panel-bottom));
+  overflow: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+dialog[data-viewport-panel] > * { min-width: 0; flex-shrink: 0; }
+dialog[data-viewport-panel] :is(.plugin-dialog-actions, .ob-history-dialog-foot, footer) { flex-wrap: wrap; }
+dialog[data-viewport-panel] :is(button, input, select, textarea) { min-width: 0; max-width: 100%; }
+dialog[data-viewport-panel] button.btn { white-space: normal; overflow-wrap: anywhere; height: auto; }
+dialog[data-viewport-panel].cv-directory { max-height: min(75vh, 100% - var(--panel-top) - var(--panel-bottom)); }
+dialog[data-viewport-panel] > .ob-history-dialog-body, dialog[data-viewport-panel].cv-directory > div { flex: 1 1 auto; min-height: 6em; }

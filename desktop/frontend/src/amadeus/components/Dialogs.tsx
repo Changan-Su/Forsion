@@ -2,11 +2,13 @@
 // and folder picker (move a page). They share the .dialog-* styles.
 
 import { isImeKeyEvent } from '@lcl/engine/ime'
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode, type RefObject, type HTMLAttributes } from 'react'
 import { nativeSheetPresenter, presentNativeConfirm } from '@lcl/engine'
 import { registerMessages, useI18n } from '../../i18n'
+import { useAvailableViewport } from './useAvailableViewport'
+import { useFocusTrap } from '../../hooks/useFocusTrap'
+import '../../components/viewportLayer.css'
 import { DialogFrame } from './DialogFrame'
-import { DialogOverlay } from './DialogOverlay'
 
 registerMessages({
   'amdlg.delete': { zh: '删除', en: 'Delete' },
@@ -16,10 +18,33 @@ registerMessages({
   'amdlg.noOtherFolders': { zh: '没有其它可移动到的文件夹', en: 'No other folders to move to' },
 })
 
+// Window-wide overlays only. Embedded panes keep their own containing block.
+// Use the non-trapping variant when the owner already manages focus or portals.
+type LayerProps = HTMLAttributes<HTMLDivElement>
+
+export function ViewportLayer({ layerRef, ...props }: LayerProps & { layerRef?: RefObject<HTMLDivElement | null> }) {
+  const local = useRef<HTMLDivElement>(null)
+  const ref = layerRef ?? local
+  useAvailableViewport(ref)
+  return <div {...props} ref={ref} data-viewport-layer="" />
+}
+
+export function ModalLayer({ onEscape, ...props }: Omit<LayerProps, 'onKeyDown'> & { onEscape?: () => void }) {
+  const ref = useRef<HTMLDivElement>(null)
+  useAvailableViewport(ref)
+  useFocusTrap(ref)
+  return <div {...props} ref={ref} tabIndex={-1} data-viewport-layer="" onKeyDown={e => {
+    if (e.key !== 'Escape' || e.defaultPrevented || isImeKeyEvent(e)) return
+    e.preventDefault()
+    e.stopPropagation()
+    onEscape?.()
+  }} />
+}
+
 export function useEscape(onClose: () => void): void {
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape' && !e.defaultPrevented && !isImeKeyEvent(e)) onClose()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -44,9 +69,7 @@ export function ConfirmDialog({
   /** 正文与按钮之间的附加内容(如移除确认里的「同时删除相关文件」勾选项)。 */
   children?: ReactNode
 }) {
-  useEscape(onClose)
   const { t } = useI18n()
-  const titleId = useId()
   // Android 原生半屏确认(lcl nativeSheet 的可选宿主)。带附加内容(勾选项等)的确认原生层画不了,保持 Web;
   // 宿主缺席或呈现失败同样回落 Web 对话框。
   const plain = children === undefined || children === null || children === false || children === ''
@@ -68,30 +91,27 @@ export function ConfirmDialog({
   }, [web, title, message, confirmText, cancelText, danger])
   if (!web) return null
   return (
-    <DialogOverlay onMouseDown={onClose}>
-      <div className="dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} onMouseDown={(e) => e.stopPropagation()}>
-        <div className="dialog-title" id={titleId}>{title}</div>
-        {message && <div className="dialog-msg">{message}</div>}
-        {children}
-        <div className="dialog-actions">
-          <button className="dialog-btn" onClick={onClose}>
-            {t('amdlg.cancel')}
-          </button>
-          <button
-            className="dialog-btn"
-            data-danger={danger || undefined}
-            data-primary={!danger || undefined}
-            autoFocus
-            onClick={() => {
-              onConfirm()
-              onClose()
-            }}
-          >
-            {confirmLabel ?? t('amdlg.delete')}
-          </button>
-        </div>
+    <DialogFrame title={title} onClose={onClose} footer={
+      <div className="dialog-actions">
+        <button className="dialog-btn" onClick={onClose}>
+          {t('amdlg.cancel')}
+        </button>
+        <button
+          className="dialog-btn"
+          data-danger={danger || undefined}
+          data-primary={!danger || undefined}
+          onClick={() => {
+            onConfirm()
+            onClose()
+          }}
+        >
+          {confirmLabel ?? t('amdlg.delete')}
+        </button>
       </div>
-    </DialogOverlay>
+    }>
+      {message && <div className="dialog-msg">{message}</div>}
+      {children}
+    </DialogFrame>
   )
 }
 
@@ -142,7 +162,7 @@ export function PromptDialog({
       {label && <div className="dialog-msg">{label}</div>}
       <input
         className="dialog-input"
-        data-initial-focus
+        data-initial-focus aria-label={label || title}
         value={value}
         onChange={(e) => setValue(e.target.value)}
         onKeyDown={(e) => {
@@ -169,34 +189,31 @@ export function FolderPickerDialog({
   onPick: (folder: string) => void
   onClose: () => void
 }) {
-  useEscape(onClose)
   const { t } = useI18n()
   const options = ['', ...folders].filter((f) => f !== currentFolder)
   return (
-    <DialogOverlay onMouseDown={onClose}>
-      <div className="dialog" onMouseDown={(e) => e.stopPropagation()}>
-        <div className="dialog-title">{title}</div>
-        <div className="dialog-list">
-          {options.map((f) => (
-            <button
-              key={f || '/'}
-              className="dialog-listitem"
-              onClick={() => {
-                onClose()
-                onPick(f)
-              }}
-            >
-              {f === '' ? t('amdlg.rootFolder') : f}
-            </button>
-          ))}
-          {options.length === 0 && <div className="dialog-msg">{t('amdlg.noOtherFolders')}</div>}
-        </div>
-        <div className="dialog-actions">
-          <button className="dialog-btn" onClick={onClose}>
-            {t('amdlg.cancel')}
-          </button>
-        </div>
+    <DialogFrame title={title} onClose={onClose} footer={
+      <div className="dialog-actions">
+        <button className="dialog-btn" onClick={onClose}>
+          {t('amdlg.cancel')}
+        </button>
       </div>
-    </DialogOverlay>
+    }>
+      <div className="dialog-list">
+        {options.map((f) => (
+          <button
+            key={f || '/'}
+            className="dialog-listitem"
+            onClick={() => {
+              onClose()
+              onPick(f)
+            }}
+          >
+            {f === '' ? t('amdlg.rootFolder') : f}
+          </button>
+        ))}
+        {options.length === 0 && <div className="dialog-msg">{t('amdlg.noOtherFolders')}</div>}
+      </div>
+    </DialogFrame>
   )
 }

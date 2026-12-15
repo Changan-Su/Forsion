@@ -105,7 +105,9 @@ async function visualReview() {
   // Exercise the actual command/theme store. Mutating data-mode alone would leave light tokens behind.
   const mode = async (wanted) => {
     if (await win.locator('html').getAttribute('data-mode') === wanted) return
-    await win.keyboard.press('Meta+k')
+    // Inside the editor this shortcut inserts a link instead of opening commands.
+    await win.locator('.amx-more-btn').focus()
+    await win.keyboard.press('ControlOrMeta+k')
     await win.locator('.cmd-input').fill('切换明暗模式')
     await win.locator('.cmd-item').filter({ hasText: '切换明暗模式' }).first().click()
     await win.waitForFunction((value) => document.documentElement.dataset.mode === value, wanted)
@@ -181,9 +183,8 @@ async function visualReview() {
     await win.keyboard.press('Escape')
     // Escape may leave an inert exit animation. Clicking through it opens the directory.
     if (await win.locator('.amx-db-popwrap .amx-db-pop:not([data-lcl-exit])').count()) {
-      const head = table.locator('.amx-db-head')
-      const box = await head.boundingBox()
-      await win.mouse.click(box.x + 5, box.y + box.height / 2)
+      // The first control in the header now opens the database directory.
+      await table.locator('.amx-db-count').click()
     }
     await win.waitForSelector('.amx-db-pop', { state: 'detached' })
   }
@@ -318,14 +319,14 @@ async function visualReview() {
     await viewMenu.locator('.amx-db-autosize, .amx-db-groupbtn, .amx-db-foldbtn').count() === 3)
   await viewMenu.locator('.amx-db-groupbtn').click()
   await win.getByRole('combobox', { name: '按属性分组', exact: true }).selectOption('state')
-  await win.locator('.amx-db-menu-back').click()
+  await win.locator('.amx-db-menu-back:not([data-lcl-exit] *)').click()
   verify('Group submenu returns to settings with its selection intact', await win.locator('.amx-db-groupbtn').getAttribute('data-on') === 'true')
   await win.locator('.amx-db-groupbtn').click()
   await win.getByRole('combobox', { name: '按属性分组', exact: true }).selectOption('')
-  await win.locator('.amx-db-menu-back').click()
+  await win.locator('.amx-db-menu-back:not([data-lcl-exit] *)').click()
   await win.locator('.amx-db-foldbtn').click()
   await shoot('visual-light-fold-menu')
-  await win.locator('.amx-db-menu-back').click()
+  await win.locator('.amx-db-menu-back:not([data-lcl-exit] *)').click()
   verify('Fold submenu returns directly to view settings', await win.locator('.amx-db-autosize').isVisible())
   await viewMenu.locator('.amx-db-opt-danger').scrollIntoViewIfNeeded()
   await shoot('visual-light-view-actions')
@@ -385,6 +386,19 @@ async function visualReview() {
   await mode('light')
   await table.locator('.amx-db-viewbar').scrollIntoViewIfNeeded()
   await checkToolbar('Light / 700')
+  await table.locator('.amx-db-linkbtn[aria-label]').first().click()
+  const directory = win.locator('dialog.cv-directory[open]')
+  await directory.waitFor()
+  await pause()
+  const fits = await directory.evaluate(el => {
+    const r = el.getBoundingClientRect()
+    return r.left >= 0 && r.right <= innerWidth + 1 && r.top >= 0 && r.bottom <= innerHeight + 1 &&
+      el.scrollWidth <= el.clientWidth + 1 && el.contains(document.activeElement)
+  })
+  verify('Database directory fits the narrow window and owns focus', fits)
+  await shoot('visual-light-700-directory')
+  await directory.locator('header button').click()
+  await directory.waitFor({ state: 'detached' })
   await shoot('visual-light-700-table')
   await resize(1440)
   // Deliberately local media fixtures: geometry/focus/persistence do not depend on a remote photo service.

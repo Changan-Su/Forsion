@@ -5,6 +5,7 @@
  * 台架靠的名字:.ob-history-dialog / .ob-history-consent / .ob-history-dialog-foot / .ob-history-dialog-error
  * (check:onboardinghistory 在 computer-history-harness 的 ?ask / ?dialog 里量,check:first-run 在真应用里走)。
  */
+import { observeViewport } from '../amadeus/components/useAvailableViewport'
 import React, { useEffect, useRef } from 'react'
 import { Loader2, Play, X } from 'lucide-react'
 import { useI18n } from '../i18n'
@@ -26,6 +27,7 @@ export function ComputerHistoryDialog({ history, consent, open, onClose, onEnabl
   const { view, busy } = history
   const saving = busy === 'enable'
   const shown = !!view && open
+  useEffect(() => shown && ref.current ? observeViewport(ref.current) : undefined, [shown])
   useEffect(() => {
     const dialog = ref.current
     if (!dialog) return

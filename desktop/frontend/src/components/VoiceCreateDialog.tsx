@@ -4,6 +4,7 @@
  * 铁律:百炼音色只认复刻时的 target_model。云端和通话由打开它的那张卡定模型;朗读默认官方推荐的模型,也可以在「复刻模型」里换。
  * 文字描述(声音设计)只有自带连接能用,出来的音色只能朗读。
  */
+import { ModalLayer } from '../amadeus/components/Dialogs'
 import { useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AudioLines, Check, Loader2, Play, Sparkles, Volume2, X } from 'lucide-react'
@@ -172,5 +173,5 @@ export function VoiceCreateDialog(p: {
       </div>
     </>
   )
-  return createPortal(<div className="voice-create-overlay"><div className="voice-create" role="dialog" aria-modal="true" aria-label={t('voicecreate.title')}>{body}</div></div>, document.body)
+  return createPortal(<ModalLayer onEscape={busy ? () => setHidden(true) : p.onClose} className="voice-create-overlay"><div className="voice-create" role="dialog" aria-modal="true" aria-label={t('voicecreate.title')}>{body}</div></ModalLayer>, document.body)
 }

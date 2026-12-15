@@ -22,3 +22,6 @@
 .us-row-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .us-row-sub { display: flex; align-items: center; gap: 6px; font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); color: var(--text-muted); }
 .us-row-end { flex: none; align-self: center; display: inline-flex; align-items: center; gap: 6px; color: var(--text-faint); }
+.us-sheet .mb-sheet-row { min-width: 0; height: auto; flex-wrap: wrap; white-space: normal; }
+.us-sheet .mb-sheet-row > :is(span, small) { min-width: 0; max-width: 100%; overflow-wrap: anywhere; white-space: normal; }
+.us-sheet .amx-sheet-seg { flex-wrap: wrap; }

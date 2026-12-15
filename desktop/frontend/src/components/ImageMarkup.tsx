@@ -5,6 +5,7 @@
  * 看图器的左右切图、点空白关闭、下拉关闭在这一态都停用 —— 标记在这里,误关就全丢。
  * 数据与发出去的正文见 imageMarkupModel.ts。方案页:docs/ToBeImproved/生图多张与标注改图方案_2026-11-23/index.html
  */
+import { observeViewport } from '../amadeus/components/useAvailableViewport'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type PointerEvent as ReactPointerEvent } from 'react'
 import { ArrowUp, Brush, Circle, MapPin, Plus, Redo2, Undo2, X } from 'lucide-react'
 import { registerMessages, translate as tr } from '../i18n'
@@ -86,6 +87,14 @@ export function ImageMarkup({ src, name, w, h, compact, initial, mode, embedded,
   const [overall, setOverall] = useState('')
   const [space, setSpace] = useState(false)
   const [confirm, setConfirm] = useState(false)
+  const discard = useRef<HTMLDialogElement>(null)
+  useLayoutEffect(() => {
+    const dialog = discard.current
+    if (!dialog || !confirm) return
+    dialog.showModal()
+    const stop = observeViewport(dialog)
+    return () => { stop(); dialog.close() }
+  }, [confirm])
   const [busy, setBusy] = useState(false)
   useLayoutEffect(() => {
     embedded?.remember?.(pop ? marks.map(m => m.id === pop.id ? { ...m, text: pop.text } : m) : marks)
@@ -182,9 +191,10 @@ export function ImageMarkup({ src, name, w, h, compact, initial, mode, embedded,
   useEffect(() => { if (pop) popInput.current?.focus({ preventScroll: true }) }, [pop?.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // 收集模式里标记没动过就直接回去(进来时带着的那些不算「要放弃的」)
+  const dismissConfirm = () => { discard.current?.close(); setConfirm(false) }
   const leave = (): void => { if (marks.length && (mode === 'send' || hist.past.length)) setConfirm(true); else onCancel() }
   const escape = (): void => {
-    if (confirm) setConfirm(false)
+    if (confirm) dismissConfirm()
     else if (pop) dropPop()
     else leave()
   }
@@ -228,13 +238,16 @@ export function ImageMarkup({ src, name, w, h, compact, initial, mode, embedded,
     if (busy) { e.preventDefault(); e.stopPropagation(); return } // 发送途中什么都不动(失败后标记原样回来)
     if (e.key === 'Tab') {
       // aria-modal 不会自己圈住焦点:Tab / ⇧Tab 只在这一层的按钮和输入框之间转
-      const els = [...(rootRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input') ?? [])]
+      const els = [...((discard.current ?? rootRef.current)?.querySelectorAll<HTMLElement>('button:not(:disabled), input') ?? [])]
       const i = els.indexOf(document.activeElement as HTMLElement)
       const n = e.shiftKey ? (i <= 0 ? els.length - 1 : i - 1) : (i < 0 || i === els.length - 1 ? 0 : i + 1)
       els[n]?.focus()
     } else if (e.key === 'Escape') {
       if (typing && t !== popInput.current) t?.blur()
       else escape()
+    } else if (confirm) {
+      e.stopPropagation()
+      return
     } else if (typing) {
       if (e.key === 'Enter' && t === popInput.current) commitPop()
       else if (e.key === 'Enter' && !e.shiftKey && marks.length) void submit()
@@ -493,13 +506,13 @@ export function ImageMarkup({ src, name, w, h, compact, initial, mode, embedded,
           </div>
         )}
         {confirm && (
-          <div className="imk-confirm" role="alertdialog" aria-label={tr('markup.discard')}>
+          <dialog ref={discard} className="imk-confirm" onCancel={e => { e.preventDefault(); dismissConfirm() }} role="alertdialog" aria-modal="true" aria-label={tr('markup.discard')}>
             <p>{tr('markup.discard')}</p>
             <div className="imk-confirm-btns">
-              <button type="button" className="imk-ghost" onClick={() => setConfirm(false)}>{tr('markup.keep')}</button>
-              <button type="button" className="imk-send" onClick={() => { setConfirm(false); onCancel() }}>{tr('markup.drop')}</button>
+              <button type="button" className="imk-ghost" onClick={() => dismissConfirm()}>{tr('markup.keep')}</button>
+              <button type="button" className="imk-send" onClick={() => { dismissConfirm(); onCancel() }}>{tr('markup.drop')}</button>
             </div>
-          </div>
+          </dialog>
         )}
       </div>
     </div>

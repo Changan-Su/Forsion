@@ -404,14 +404,19 @@ export function useClampedMenu(xOpt: number, yOpt: number, opts: AnchorOpts & Fo
     const ro = new ResizeObserver(apply) // 内容异步长高(如共享卡拉到参与者列表)后重新定位
     ro.observe(el)
     if (boundary) ro.observe(boundary)
-    document.addEventListener('scroll', apply, true)
+    // Re-measuring natural width can reflow a wrapped list and clamp its scrollTop.
+    // Only movement outside the menu can move its anchor.
+    const followScroll = (event: Event) => {
+      if (!(event.target instanceof Node && el.contains(event.target))) apply()
+    }
+    document.addEventListener('scroll', followScroll, true)
     const unwatch = watchViewport(apply)
     const unfollow = anchor?.subscribe(apply) // 视图尺寸 / 内容 / 摘下挂回:锚点自己会报
     return () => {
       window.removeEventListener('resize', apply)
       window.removeEventListener(UI_ZOOM_EVENT, apply)
       ro.disconnect()
-      document.removeEventListener('scroll', apply, true)
+      document.removeEventListener('scroll', followScroll, true)
       unwatch()
       unfollow?.()
     }

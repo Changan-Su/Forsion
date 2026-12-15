@@ -1,0 +1,25 @@
+[data-viewport-layer][class], .am-app .cmd-overlay[data-viewport-layer], .am-app .dialog-overlay.dialog-frame, .mb-sheet-scrim.us-scrim {
+  --frame-zoom: var(--viewport-zoom, var(--uiz, 1));
+  inset: 0 auto auto 0;
+  width: calc(100vw / var(--frame-zoom));
+  height: calc(100dvh / var(--frame-zoom));
+  box-sizing: border-box;
+  padding-top: calc(max(var(--layer-gap, 0px), max(env(safe-area-inset-top), var(--nc-top, 0) * 1px) - var(--clipped-top, 0px)) / var(--frame-zoom));
+  padding-bottom: calc(max(var(--layer-gap, 0px), max(env(safe-area-inset-bottom), var(--nc-bottom, 0) * 1px) - var(--clipped-bottom, 0px)) / var(--frame-zoom));
+  padding-inline: calc(max(var(--layer-gap, 0px), env(safe-area-inset-left) - var(--clipped-left, 0px)) / var(--frame-zoom)) calc(max(var(--layer-gap, 0px), env(safe-area-inset-right) - var(--clipped-right, 0px)) / var(--frame-zoom));
+}
+
+.cmd-overlay[data-viewport-layer] { container: command-layer / size; }
+.cmd-overlay[data-viewport-layer] > .cmd-panel {
+  max-width: calc(100% - 24px);
+  margin-top: 14cqh;
+  max-height: 64%;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+.cmd-overlay[data-viewport-layer] :is(.cmd-input, .cmd-foot) { flex: none; min-width: 0; flex-wrap: wrap; }
+.cmd-overlay[data-viewport-layer] .cmd-list { min-height: 4em; }
+@container command-layer (max-height: 420px) {
+  .cmd-overlay[data-viewport-layer] > .cmd-panel { margin-top: 8px; max-height: calc(100% - 16px); }
+}

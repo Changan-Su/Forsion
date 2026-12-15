@@ -674,7 +674,7 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
   const compatKey = compat === 'compatible' ? 'market.compatible' : compat === 'version' ? 'market.requiresUpdate' : compat === 'platform' ? 'market.platformUnavailable' : 'market.requirementsUnknown'
   return createPortal(
     <div className="am-app tangu-lovable" style={{ display: 'contents' }} data-addon-confirm={card.id}>
-      <DialogOverlay onMouseDown={() => { if (!busy) onClose() }}>
+      <DialogOverlay trapFocus onMouseDown={() => { if (!busy) onClose() }}>
         <div className="dialog un-dlg mk-addon-confirm" role="dialog" aria-modal="true" aria-labelledby={titleId} onMouseDown={(e) => e.stopPropagation()}>
           <div className="dialog-title" id={titleId}>{reviewOnly ? t('market.subs.reviewAction') : t(mode === 'install' ? (content ? (version ? 'market.content.titleVersion' : 'market.content.titleHere') : 'market.subs.titleHere') : 'market.subs.title', { name: card.name, version: version ?? '' })}</div>
           {mode === 'subscribe' && <div className="dialog-msg">{t(content ? 'market.content.intro' : 'market.subs.intro')}</div>}
@@ -698,7 +698,7 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
             <span className="un-note">{t(content ? 'market.content.foot' : 'market.subs.foot')}</span>
             <div className="dialog-actions">
               <button className="dialog-btn" disabled={busy} onClick={onClose}>{t('amdlg.cancel')}</button>
-              <button className="dialog-btn" data-primary autoFocus disabled={blocked || busy} data-addon-confirm-go={missing.length ? 'with-bases' : mode} data-addon-confirm-content={content ? target.here : undefined} onClick={() => void go()}>{busy && <Loader2 size={13} className="mk-spin" />}{label}</button>
+              <button className="dialog-btn" data-primary disabled={blocked || busy} data-addon-confirm-go={missing.length ? 'with-bases' : mode} data-addon-confirm-content={content ? target.here : undefined} onClick={() => void go()}>{busy && <Loader2 size={13} className="mk-spin" />}{label}</button>
             </div>
           </div>
         </div>

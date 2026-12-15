@@ -1,3 +1,5 @@
+import { isImeKeyEvent } from '@lcl/engine/ime'
+import { ViewportLayer } from '../amadeus/components/Dialogs'
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { CircleCheck, Copy, Download, FolderInput, Loader2, Undo2, X } from 'lucide-react'
@@ -367,9 +369,9 @@ export function ExternalImportSheet({ engine, onClose }: { engine: EngineTarget;
     foot = <><span className="grow" /><button type="button" className="btn primary sm" onClick={onClose}>{t('aiImport.done.finish')}</button></>
   }
   return createPortal(
-    <div className="u-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose() }}>
+    <ViewportLayer className="u-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose() }}>
       <div className="modal imp-sheet" role="dialog" aria-modal="true" aria-label={t('aiImport.title')} data-ai-import-step={step} ref={boxRef} tabIndex={-1}
-        onKeyDown={(e) => { if (e.key === 'Escape' && !busy && !editing) onClose(); else keepTab(e) }}>
+        onKeyDown={(e) => { if (e.key === 'Escape' && !isImeKeyEvent(e) && !busy && !editing) onClose(); else keepTab(e) }}>
         <div className="modal-head"><span className="grow">{t('aiImport.title')}</span>
           <button type="button" className="icon-btn" aria-label={t('aiImport.close')} onClick={onClose} disabled={busy}><X size={15} /></button></div>
         {sum && <p className="imp-sum">{sum}</p>}
@@ -377,5 +379,5 @@ export function ExternalImportSheet({ engine, onClose }: { engine: EngineTarget;
         <div className="imp-body">{body}</div>
         {foot && <div className="imp-foot">{foot}</div>}
       </div>
-    </div>, document.body)
+    </ViewportLayer>, document.body)
 }

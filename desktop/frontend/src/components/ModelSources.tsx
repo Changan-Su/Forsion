@@ -6,6 +6,8 @@
  *  - AddModelsDialog:按连接搜索、即时添加、多选或粘贴 ID。
  * 写盘一律走 window.tangu.saveProvider(整条连接,带原有的全部字段),和旧编辑器同一条路。
  */
+import { isImeKeyEvent } from '@lcl/engine/ime'
+import { ViewportLayer } from '../amadeus/components/Dialogs'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, ExternalLink, Loader2, LogIn, Plus, RefreshCw, Search, Trash2, X, ChevronRight, ArrowLeft, ClipboardList, MessagesSquare, AudioLines, Image, Undo2, SlidersHorizontal } from 'lucide-react'
@@ -150,7 +152,7 @@ function Popover({ anchor, onClose, children, label }: { anchor: HTMLElement; on
       const next = rectOf()
       if (Math.abs(next.x - at.x) > 1 || Math.abs(next.y - at.y) > 1) setAt(next)
     }
-    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); anchor.focus() } }
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape' && !isImeKeyEvent(e)) { e.stopPropagation(); onClose(); anchor.focus() } }
     document.addEventListener('pointerdown', down)
     document.addEventListener('scroll', move, true)
     window.addEventListener('resize', move)
@@ -314,10 +316,10 @@ function Dialog({ title, size, onClose, children, foot, busy, tools }: { tools?:
     return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true }) }
   }, [previous])
   return createPortal(
-    <div className="u-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose() }}>
+    <ViewportLayer className="u-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose() }}>
       <div ref={dialog} tabIndex={-1} className={`modal modal-${size} msvc-dialog`} role="dialog" aria-modal="true" aria-label={title}
         onKeyDown={(e) => {
-          if (e.key === 'Escape') { e.stopPropagation(); if (!busy && !e.nativeEvent.isComposing) onClose() }
+          if (e.key === 'Escape' && !isImeKeyEvent(e)) { e.stopPropagation(); if (!busy) onClose() }
           if (e.key !== 'Tab') return
           const nodes = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('button:enabled, input:enabled, select:enabled, textarea:enabled'))
             .filter(node => !node.closest('[inert]') && node.getClientRects().length)
@@ -332,7 +334,7 @@ function Dialog({ title, size, onClose, children, foot, busy, tools }: { tools?:
         <div className="msvc-dialog-body" inert={!!busy}>{children}</div>
         <div className="msvc-dialog-foot">{foot}</div>
       </div>
-    </div>, document.body)
+    </ViewportLayer>, document.body)
 }
 
 // ── 添加连接 ──
@@ -593,8 +595,8 @@ function ProviderCatalog({ cp, onAddition, providers, target, draft, onSaved, on
   }
   const keyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.nativeEvent.isComposing) return
-    if (e.key === 'Escape' && query) { e.stopPropagation(); setQuery(''); return }
-    if (e.key === 'Enter') {
+    if (e.key === 'Escape' && !isImeKeyEvent(e) && query) { e.stopPropagation(); setQuery(''); return }
+    if (e.key === 'Enter' && !isImeKeyEvent(e)) {
       e.preventDefault()
       const id = active >= 0 ? shown[active] : shown[0]
       if (id) choose(id)

@@ -1,4 +1,5 @@
 /** Feedback keeps its draft, shows exactly which diagnostics will be sent, and never silently drops a large attachment. */
+import { ViewportLayer } from '../amadeus/components/Dialogs'
 import React, { useEffect, useRef, useState } from 'react'
 import { X, MessageSquare, Loader2, MessagesSquare, Bug, Lightbulb, Check, FileText, ArrowLeft, RefreshCw, Download } from 'lucide-react'
 import { useWorkspace } from '@lcl/engine'
@@ -125,8 +126,9 @@ export const FeedbackModal: React.FC<{
     setTimeout(() => URL.revokeObjectURL(url), 10_000)
   }
 
+  const Layer = surface === 'panel' ? 'div' : ViewportLayer
   return (
-    <div className={surface === 'panel' ? 'feedback-panel-surface' : 'memv-modal feedback-overlay'} onClick={(event) => { if (surface === 'modal' && event.target === event.currentTarget) close() }}>
+    <Layer className={surface === 'panel' ? 'feedback-panel-surface' : 'memv-modal feedback-overlay'} onClick={(event) => { if (surface === 'modal' && event.target === event.currentTarget) close() }}>
       <div ref={dialog} className="modal feedback-modal" role="dialog" aria-modal="true" aria-labelledby="feedback-title" tabIndex={-1}
         onKeyDown={(event) => {
           if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); void submit() }
@@ -199,6 +201,6 @@ export const FeedbackModal: React.FC<{
           </div>
         </>}
       </div>
-    </div>
+    </Layer>
   )
 }

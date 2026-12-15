@@ -1,3 +1,4 @@
+import { observeViewport } from '../../components/useAvailableViewport'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { BindingOptions } from './linkedCards'
@@ -18,6 +19,7 @@ export function DatabaseDirectory({ close, choose, current, note, binding }: {
   const { locale } = useI18n()
   const t = (zh: string, en: string) => locale === 'zh' ? zh : en
   const ref = useRef<HTMLDialogElement>(null)
+  useEffect(() => ref.current ? observeViewport(ref.current) : undefined, [])
   const [query, search] = useState('')
   const [status, report] = useState('')
   const [saving, busy] = useState(false)

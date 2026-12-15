@@ -1,3 +1,4 @@
+import { observeViewport } from '../amadeus/components/useAvailableViewport'
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, X } from 'lucide-react'
@@ -28,7 +29,8 @@ export function HomeDialog({
   useLayoutEffect(() => {
     const el = ref.current!
     el.showModal()
-    return () => el.close()
+    const stop = observeViewport(el)
+    return () => { stop(); el.close() }
   }, [])
   return createPortal(
     <dialog
