@@ -35,4 +35,18 @@ describe('startup appearance storage boundary', () => {
     expect(readAppearance({ version: 2, showSplash: false })).toEqual(DEFAULT_APPEARANCE)
     expect(readAppearance({ version: 1, icon: { image: 'bad' } })).toEqual(DEFAULT_APPEARANCE)
   })
+  it('keeps an ambiguous tree shadow until the user explicitly picks a scene', () => {
+    const legacy = readAppearance({ version: 1, scene: 'treeShadow', animation: 'spin', showSplash: false })
+    expect(legacy).toMatchObject({ scene: 'treeShadow', animation: 'spin', showSplash: false })
+    expect(legacy.treeShadowSelected).toBeUndefined()
+    expect(patchAppearance(legacy, { nativeIcon: false }).treeShadowSelected).toBeUndefined()
+
+    const keep = patchAppearance(legacy, { scene: 'treeShadow' })
+    expect(readAppearance(JSON.parse(JSON.stringify(keep)))).toEqual(keep)
+    expect(keep.treeShadowSelected).toBe(true)
+    const useFusang = patchAppearance(keep, { scene: undefined })
+    expect(useFusang).toMatchObject({ scene: undefined, animation: 'spin', showSplash: false })
+    expect(useFusang.treeShadowSelected).toBeUndefined()
+    expect(readAppearance({ version: 1, scene: 'classic', treeShadowSelected: true }).treeShadowSelected).toBeUndefined()
+  })
 })

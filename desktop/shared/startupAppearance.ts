@@ -21,12 +21,14 @@ export interface StartupAppearance {
   showSplash: boolean
   /** Absence selects Fusang. Keep v1 files readable by older versions that reject unknown scenes. */
   scene?: StartupScene
+  /** Older files stored Tree shadow as the default, without recording a choice. */
+  treeShadowSelected?: true
   animation: StartupAnimation
   icon: AppearanceAsset | null
   splash: AppearanceAsset | null
   nativeIcon: boolean
 }
-export type AppearancePatch = Partial<Omit<StartupAppearance, 'version'>>
+export type AppearancePatch = Partial<Omit<StartupAppearance, 'version' | 'treeShadowSelected'>>
 export const DEFAULT_APPEARANCE: StartupAppearance = {
   version: 1, showSplash: true, scene: undefined, animation: 'default', icon: null, splash: null, nativeIcon: true,
 }
@@ -64,6 +66,8 @@ export function patchAppearance(current: StartupAppearance, input: unknown): Sta
   if ('scene' in p) {
     if (p.scene !== undefined && !SCENES.includes(p.scene)) throw new Error('Invalid scene')
     next.scene = p.scene
+    if (p.scene === 'treeShadow') next.treeShadowSelected = true
+    else delete next.treeShadowSelected
   }
   if ('animation' in p) { if (!ANIMATIONS.includes(p.animation!)) throw new Error('Invalid animation'); next.animation = p.animation! }
   if ('icon' in p) next.icon = asset(p.icon, true)
@@ -72,7 +76,10 @@ export function patchAppearance(current: StartupAppearance, input: unknown): Sta
 }
 export function readAppearance(value: unknown): StartupAppearance {
   try {
-    if ((value as StartupAppearance)?.version !== 1) return { ...DEFAULT_APPEARANCE }
-    return patchAppearance(DEFAULT_APPEARANCE, value)
+    const stored = value as StartupAppearance
+    if (stored?.version !== 1) return { ...DEFAULT_APPEARANCE }
+    const appearance = patchAppearance(DEFAULT_APPEARANCE, stored)
+    if (stored.treeShadowSelected !== true) delete appearance.treeShadowSelected
+    return appearance
   } catch { return { ...DEFAULT_APPEARANCE } }
 }
