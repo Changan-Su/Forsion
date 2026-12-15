@@ -147,10 +147,12 @@ async function main() {
     const target = await until(() => readNative().find(event => event.kind === 'ready' && event.owner === launchResult.info.main && event.renderer > 0), 'native main renderer identity');
     result.target = target;
     check('main renderer is a separate child of the isolated packaging launch', target.owner === launchResult.info.main && target.renderer !== target.owner, target);
+    const pictures = path.join(output, 'taskmgr-screens');
+    fs.mkdirSync(pictures, { recursive: true });
     try {
       const gui = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File',
         path.join(__dirname, 'task-manager-end-renderer.qa.ps1'), '-RendererId', String(target.renderer), '-OwnerId',
-        String(target.owner), '-AppExe', exe, '-CaptureOnly'], { timeout: 95_000, windowsHide: true });
+        String(target.owner), '-AppExe', exe, '-CaptureOnly', '-PictureDir', pictures], { timeout: 95_000, windowsHide: true });
       result.taskManager = gui.stdout.trim();
       console.log(result.taskManager);
     } catch (error) {

@@ -2,7 +2,8 @@
     [ValidateRange(1,2147483647)][int]$RendererId,
     [ValidateRange(1,2147483647)][int]$OwnerId,
     [Parameter(Mandatory)][string]$AppExe,
-    [switch]$CaptureOnly
+    [switch]$CaptureOnly,
+    [string]$PictureDir
 )
 
 $ErrorActionPreference = 'Stop'
@@ -17,8 +18,15 @@ if (!$AppExe.StartsWith($runnerRoot, [StringComparison]::OrdinalIgnoreCase)) {
 }
 $sessionId = (Get-Process -Id $PID).SessionId
 if ($sessionId -eq 0) { throw 'The hosted runner is attached to session 0.' }
-if ($CaptureOnly -and $env:ImageOS -notlike 'win25*') {
-    throw 'Task Manager capture is restricted to the hosted Server 2025 image.'
+if ($CaptureOnly) {
+    if ($env:ImageOS -notlike 'win25*') {
+        throw 'Task Manager capture is restricted to the hosted Server 2025 image.'
+    }
+    $expected = [IO.Path]::GetFullPath((Join-Path (Split-Path -Parent $PSScriptRoot) 'outputs/app-refs-windows/taskmgr-screens'))
+    if (!$PictureDir -or [IO.Path]::GetFullPath($PictureDir) -ne $expected -or ![IO.Directory]::Exists($expected)) {
+        throw 'The existing capture directory must be exactly the workflow artifact directory.'
+    }
+    $PictureDir = $expected
 }
 Write-Output "RUNNER interactive-object session=$sessionId"
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
@@ -244,7 +252,6 @@ function Save-TaskManagerView([string]$phase) {
         throw 'The owned Task Manager window is no longer available.'
     }
     $h = $taskMgr.MainWindowHandle
-    $null = New-Item -ItemType Directory -Force -Path $pictureDir
     [void][TaskManagerProbeNative]::SetForegroundWindow($h)
     Start-Sleep -Milliseconds 500
     foreach ($method in @('print-window', 'foreground-client')) {
@@ -255,7 +262,6 @@ function Save-TaskManagerView([string]$phase) {
 }
 
 Assert-IsolatedRenderer
-$pictureDir = Join-Path $PSScriptRoot '..\outputspp-refs-windows	askmgr-screens'
 $existing = @(Get-Process -Name Taskmgr -ErrorAction SilentlyContinue)
 if ($existing.Count -gt 0) {
     throw 'Existing Task Manager session detected. The probe needs a new owned window.'
