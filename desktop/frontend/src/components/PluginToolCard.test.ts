@@ -167,9 +167,9 @@ describe('③ 没有 Desk', () => {
 describe('③b ChatView 的 Desk 判定(toolCardDeskFor)', () => {
   const base = { sessionId: SID, takesFiles: true, canvas: false, fits: toolCardDeskFits(1100), childOpen: false, deskOpen: false }
   it('only changes placement on crossing the CSS breakpoint in either direction', () => {
-    const widths = [1100, 966.2, 760, 759.9, 759.5, 720, 0, 759, 760, 965]
+    const widths = [1100, 966.2, 760, 759.984375, 759.9, 759.5, 720, 0, 759, 759.984375, 760, 965]
     expect(widths.map(width => toolCardDeskFor({ ...base, fits: toolCardDeskFits(width) })))
-      .toEqual([SID, SID, SID, null, null, null, null, null, SID, SID])
+      .toEqual([SID, SID, SID, null, null, null, null, null, null, null, SID, SID])
   })
   it('Desk 看得见才给会话 id', () => {
     expect(toolCardDeskFor(base)).toBe(SID)
