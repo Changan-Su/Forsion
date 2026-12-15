@@ -335,7 +335,7 @@ function GridInner({ leaf }: ViewProps) {
 
   const [directory, setDirectory] = useState<boolean | string>(false)
   const homeVault = useContext(HomeVault)
-  const art = useDashboardBackground(dashPath,homeVault??'')
+  const art = useDashboardBackground(dashPath, homeVault ?? '')
   const [widgetPicker, chooseOriginal] = useState<string>()
   const [point, pick] = useState<Drill>()
   useEffect(() => { pick(undefined); chooseOriginal(undefined) }, [dashPath,locked])

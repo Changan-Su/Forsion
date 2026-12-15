@@ -211,6 +211,11 @@ function readDefault(raw: string | null | undefined): Destination | null {
 // Both native panels can unmount independently. Only an explicit selection changes
 // the current home; pinning a default is a separate, persistent preference.
 const useSelection = create<{ scope: string; value: Destination | null }>(() => ({ scope: '', value: null }))
+const BriefFallback = lazy(() => import('./museBrief/MuseBriefView').then(m => ({ default: m.MuseBriefView })))
+export function selectMuseHome() {
+  const scope = JSON.stringify([useApp.getState().authInfo?.accountId ?? '', vaultScopeKey(usePageStore.getState())])
+  useSelection.setState({ scope, value: { owner: 'muse', name: museFile } })
+}
 // A write may outlive its sidebar. Each completion also invalidates a remounted list.
 type WriteState = { status: 'busy' | 'failed' | 'done' }
 const useWrites = create<Record<string, WriteState>>(() => ({}))
@@ -314,7 +319,8 @@ function Workspace({ children, pref, account, scope }: { children: ReactNode; pr
     </details>}
     <div className="home-content">
       {needsDefault && failed && <div role="alert">{t('homeFiles.startFailed')} <button onClick={() => refresh(n => n+1)}>{t('homeFiles.Refresh')}</button></div>}
-      {!current ? (needsDefault && accountReady && !failed && connection === 'ok' ? null : children) : current.vault ? <Suspense fallback={null}><VaultHome key={current.name} path={current.name}/></Suspense> : <ObjectGrid key={JSON.stringify(current)} owner={current.owner} name={current.name} slug={current.slug} onMissing={current.automatic ? missing : undefined}/>}
+      {!current ? (needsDefault && accountReady && !failed && connection === 'ok' ? null : children) : current.vault ? <Suspense fallback={null}><VaultHome key={current.name} path={current.name}/></Suspense> : <ObjectGrid key={JSON.stringify(current)} owner={current.owner} name={current.name} slug={current.slug}
+        fallback={current.owner === 'muse' && !current.slug ? <Suspense fallback={null}><BriefFallback previewOnly/></Suspense> : undefined} onMissing={current.automatic ? missing : undefined}/>}
     </div>
   </div>
 }
@@ -670,7 +676,7 @@ function Panel({
                 MuseIcon,
               )
             ) : (
-              <button disabled={agent === null || busy} onClick={() => void enableBrief()}>
+              <button aria-current={current?.owner === 'muse' && !current.slug ? 'page' : undefined} disabled={agent === null || busy} onClick={() => void enableBrief()}>
                 <MuseIcon size={18} />
                 {t('space.muse')} · {t('homeFiles.EnableBriefingDashboard')}
               </button>
