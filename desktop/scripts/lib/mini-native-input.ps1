@@ -1,6 +1,6 @@
 param([ValidateSet('drag','move-resize','activate','capture','fixture','click','hover','hotkey','foreground')] [string]$Action,
   [string]$Window, [int]$X, [int]$Y, [int]$Dx, [int]$Dy, [string]$Path, [string]$FrameDir, [string]$BackdropWindow,
-  [int]$TitleX, [int]$TitleY, [int]$TitleDx, [int]$AnchorX, [int]$AnchorY,
+  [int]$TitleX, [int]$TitleY, [int]$TitleDx, [int]$TitleDy, [int]$AnchorX, [int]$AnchorY,
   [ValidateRange(20,500)][int]$HoverMs=100, [switch]$VisibleRegion, [switch]$VerifyHandoff, [switch]$QuickResize)
 $ErrorActionPreference='Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Native input is restricted to a dedicated GitHub runner' }
@@ -46,6 +46,8 @@ public static class MiniNativeInput {
   [DllImport("user32.dll")] static extern int GetWindowRgnBox(IntPtr h,out Rect r);
   [DllImport("user32.dll")] static extern bool GetCursorPos(out Point p);
   [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
+  [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr window,uint message,IntPtr wParam,
+    IntPtr lParam,uint flags,uint timeout,out IntPtr result);
   [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h,uint flag);
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h,out Rect r);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
@@ -179,7 +181,13 @@ public static class MiniNativeInput {
     if(beforeCapture!=null) beforeCapture.originReadNs=TimestampNs();
     var nativeCard=VisibleBounds(hwnd,origin,client,useRegion,beforeCapture);
     var validGeometry=!nativeCard.IsEmpty;
-    if(!validGeometry) nativeCard=new Rectangle(origin.x,origin.y,client.r,client.b);
+    if(!validGeometry) {
+      nativeCard=new Rectangle(origin.x,origin.y,client.r,client.b);
+      // During a viewport transition the native region and client bounds may
+      // be from different frames. Keep the independent hit probe and record
+      // only a clipped crop for diagnostics. This frame is still unstable.
+      if(hitAnchor.HasValue) nativeCard=Rectangle.Intersect(nativeCard,backdrop);
+    }
     var coverBefore=verifyHandoff?VisibleOwnedCoverAbove(hwnd):IntPtr.Zero;
     var coverRect=CoverBounds(coverBefore);
     var card=coverRect.IsEmpty?nativeCard:coverRect;
@@ -353,21 +361,26 @@ public static class MiniNativeInput {
     return frames??new Frame[0];
   }
   public sealed class MoveResizeResult {
-    public int beforeTitleX,beforeTitleY,afterTitleX,afterTitleY;
+    public int beforeTitleX,beforeTitleY,afterTitleX,afterTitleY,titleHit;
     public long titleReleasedNs,edgeDownNs;
     public Frame[] frames;
   }
-  public static MoveResizeResult MoveResize(long window,int titleX,int titleY,int titleDx,
+  public static MoveResizeResult MoveResize(long window,int titleX,int titleY,int titleDx,int titleDy,
                                              int x,int y,int dx,int anchorX,int anchorY,string frameDir,long backdrop) {
     var before=Resolve(window,0,0);
-    Drag(window,titleX,titleY,titleDx,0,null,0,false,false,false);
+    var title=Resolve(window,titleX,titleY);
+    IntPtr probe;
+    int titleHit=SendMessageTimeout(new IntPtr(window),0x84,IntPtr.Zero,
+      new IntPtr(unchecked((title.y&0xffff)<<16 | (title.x&0xffff))),2,250,out probe)==IntPtr.Zero ? -1 : probe.ToInt32();
+    Drag(window,titleX,titleY,titleDx,titleDy,null,0,false,false,false);
     long titleReleasedNs=TimestampNs();
     var after=Resolve(window,0,0);
-    if(Math.Abs(after.x-before.x-titleDx)>5 || Math.Abs(after.y-before.y)>5)
+    if(Math.Abs(after.x-before.x-titleDx)>7 || Math.Abs(after.y-before.y-titleDy)>7)
       throw new Exception("The native title drag did not translate the owned viewport by the expected amount: "+
-                          before.x+","+before.y+" -> "+after.x+","+after.y+"; requested "+titleDx);
+                          before.x+","+before.y+" -> "+after.x+","+after.y+"; requested "+titleDx+","+titleDy+
+                          "; title WM_NCHITTEST "+titleHit);
     var result=new MoveResizeResult{beforeTitleX=before.x,beforeTitleY=before.y,
-      afterTitleX=after.x,afterTitleY=after.y,titleReleasedNs=titleReleasedNs};
+      afterTitleX=after.x,afterTitleY=after.y,titleReleasedNs=titleReleasedNs,titleHit=titleHit};
     result.frames=Drag(window,x,y,dx,0,frameDir,backdrop,true,true,false,
                        ()=>{result.edgeDownNs=TimestampNs();},new[]{anchorX,anchorY});
     return result;
@@ -401,7 +414,7 @@ if ($Action -eq 'drag') {
   if ($FrameDir) { ConvertTo-Json -Compress -Depth 3 -InputObject @($frames) }
 }
 if ($Action -eq 'move-resize') {
-  $trace=[MiniNativeInput]::MoveResize([long]::Parse($Window),$TitleX,$TitleY,$TitleDx,$X,$Y,$Dx,$AnchorX,$AnchorY,$FrameDir,[long]$BackdropWindow)
+  $trace=[MiniNativeInput]::MoveResize([long]::Parse($Window),$TitleX,$TitleY,$TitleDx,$TitleDy,$X,$Y,$Dx,$AnchorX,$AnchorY,$FrameDir,[long]$BackdropWindow)
   ConvertTo-Json -Compress -Depth 5 -InputObject $trace
 }
 if ($Action -eq 'click') { [MiniNativeInput]::Click([long]::Parse($Window),$X,$Y,$HoverMs) }

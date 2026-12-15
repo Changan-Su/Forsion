@@ -634,15 +634,19 @@ async function verifyTitleMoveThenResize(mini,geometry,backdrop,native,captures,
     initial&&grip&&title&&before.scale===1&&before.zoom===1,{before,initial,grip,title})
 
   const titleDx=-Math.min(140,Math.floor(before.client.x+initial.x-before.area.x-36))
+  // The two warm-up grips can place the card at the top docking threshold.
+  // Move into the interior before the next resize; top docking compacts it.
+  const titleDy=Math.min(70,Math.floor(before.area.y+before.area.height-before.client.y-initial.y-initial.height-36))
   const expectedLeft=before.client.x+initial.x+titleDx
   const targetWidth=Math.min(620,Math.floor(before.area.x+before.area.width-expectedLeft-24))
   const edgeDx=Math.round(targetWidth-initial.width)
   const oldRight=before.client.x+before.client.width+titleDx
   check('ordinary same-display move makes the legal widening cross the translated backing',
-    titleDx<=-80&&edgeDx>=80&&expectedLeft+targetWidth>oldRight+20,
-    {before,initial,titleDx,edgeDx,expectedLeft,oldRight,targetWidth})
+    titleDx<=-80&&titleDy>=32&&edgeDx>=80&&expectedLeft+targetWidth>oldRight+20,
+    {before,initial,titleDx,titleDy,edgeDx,expectedLeft,oldRight,targetWidth})
   const arg=(name,value)=>['-'+name,String(Math.round(value))]
   const args=['-Window',before.hwnd,...arg('TitleX',title.x),...arg('TitleY',title.y),...arg('TitleDx',titleDx),
+    ...arg('TitleDy',titleDy),
     ...arg('X',grip.x+grip.width/2),...arg('Y',grip.y+grip.height/2),...arg('Dx',edgeDx),
     ...arg('AnchorX',initial.x+initial.width/2),...arg('AnchorY',initial.y+initial.height/2)]
   const dir=path.join(captures,name)
@@ -668,7 +672,7 @@ async function verifyTitleMoveThenResize(mini,geometry,backdrop,native,captures,
   const stable=active.filter(frame=>frame.stableGeometry)
   const badPaint=stable.filter(frame=>frame.roundedCorners!==4||frame.filledSides!==4||frame.lightInterior<23)
   fs.writeFileSync(path.join(output,name+'.json'),JSON.stringify({
-    before,initial,after,final,expectedLeft,oldRight,titleDx,edgeDx,backdrop,events,gapMs,trace,
+    before,initial,after,final,expectedLeft,oldRight,titleDx,titleDy,edgeDx,backdrop,events,gapMs,trace,
     first,resizeFrames,hitMisses,badPaint,
   },null,2))
 
