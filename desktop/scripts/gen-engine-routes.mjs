@@ -445,6 +445,7 @@ export const CLASSIFICATION = {
   // ── inbox.ts ──
   'GET /agent/inbox': [A, 'inbox list'],
   'GET /agent/inbox/unread-count': [A, 'inbox badge'],
+  'POST /agent/activity/mail': [D, 'local Agent mailbox inspection and delivery'],
   'POST /agent/inbox': [D, 'posts a system-sender message and forwards it to channels'],
   'PATCH /agent/inbox/:id': [A, 'mark read / star'],
   'POST /agent/inbox/read-all': [A, 'mark all read'],

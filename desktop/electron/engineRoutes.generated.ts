@@ -124,6 +124,7 @@ export const ENGINE_ROUTES: readonly EngineRoute[] = [
   { method: 'GET', path: '/agent/project-context/human', access: 'deny-remote', src: 'routes/human.ts', why: 'host collaboration configuration' },
   { method: 'PUT', path: '/agent/project-context/human', access: 'deny-remote', src: 'routes/human.ts', why: 'host collaboration configuration write' },
   { method: 'POST', path: '/agent/project-context/human/undo', access: 'deny-remote', src: 'routes/human.ts', why: 'host collaboration configuration undo' },
+  { method: 'POST', path: '/agent/activity/mail', access: 'deny-remote', src: 'routes/inbox.ts', why: 'local Agent mailbox inspection and delivery' },
   { method: 'GET', path: '/agent/inbox', access: 'allow', src: 'routes/inbox.ts', why: 'inbox list' },
   { method: 'POST', path: '/agent/inbox', access: 'deny-remote', src: 'routes/inbox.ts', why: 'posts a system-sender message and forwards it to channels' },
   { method: 'DELETE', path: '/agent/inbox/:id', access: 'allow', src: 'routes/inbox.ts', why: 'soft-delete an inbox message' },
