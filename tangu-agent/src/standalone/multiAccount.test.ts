@@ -86,6 +86,15 @@ describe('createMultiAccountApp', () => {
     expect(tools).not.toContain('run_bash');
   });
 
+  it('checks managed probes and uses the same account gates for managed requests', async () => {
+    expect((await call('GET', '/_member/health', { token: 'wrong' })).status).toBe(401);
+    expect((await call('GET', '/_member/health', { as: 'runtime-check' })).status).toBe(200);
+    expect(existsSync(join(env.home, 'accounts', 'runtime-check'))).toBe(false);
+    expect((await call('GET', '/_member/agent/sessions?archived=false')).status).toBe(200);
+    expect((await call('GET', '/_member/agent/sessions', { as: null })).status).toBe(401);
+    expect((await call('GET', '/_member/agent/plugins')).status).toBe(403);
+  });
+
   it('answers /health without credentials', async () => {
     const r = await call('GET', '/health', { token: '', as: null });
     expect(r.status).toBe(200);

@@ -122,6 +122,13 @@ it('lists only live, approved member spaces and never falls back to the owner pr
     try {
       const read = (requested?: string) => host.readMemberSpaces!('a'.repeat(64), 'alice', requested)
       expect(await host.readMemberSpaces!('b'.repeat(64), 'bob')).toBeNull()
+      const catalog = (user: string, internal = true) => fetch('http://127.0.0.1:' + host.port + '/unit/member-catalog', {
+        method: 'POST', headers: internal ? { 'x-unit-internal': host.internalSecret } : {},
+        body: JSON.stringify({ ticket: 'a'.repeat(64), user, requested: 'pages' }),
+      })
+      expect((await catalog('alice', false)).ok).toBe(false)
+      expect((await catalog('bob')).status).toBe(403)
+      expect(await (await catalog('alice')).json()).toMatchObject({ activeSpace: 'pages' })
       const initial = await read()
       expect(initial?.spaces.map(s => s.id)).toEqual(['notes', 'pages', 'reader'])
       expect(initial?.activeSpace).toBe('notes')
@@ -147,6 +154,7 @@ it('lists only live, approved member spaces and never falls back to the owner pr
       await host.disable('reader')
       expect((await read())?.spaces.map(s => s.id)).toEqual(['notes', 'pages'])
       available = false
+      expect((await catalog('alice')).status).toBe(503)
       await expect(read()).rejects.toThrow('policy unavailable')
     } finally { await host.close() }
   } finally {
@@ -164,4 +172,42 @@ it('withholds a same-version replacement that added a Space until approved', () 
   expect(memberSpaces([pack], policy).spaces).toEqual([])
   policy.packages[0].spaceIds.push('extra')
   expect(memberSpaces([pack], policy).spaces.map(s => s.id)).toEqual(['notes', 'extra'])
+})
+
+it('opts in only for the configured device and a separate multi-account runtime', async () => {
+  const { memberRuntime } = await import('../../unit/memberRuntime')
+  expect(await memberRuntime(undefined, 'local')).toEqual({})
+  const dir = await mkdtemp(join(tmpdir(), 'member-runtime-'))
+  const credentialFile = join(dir, 'credential.json')
+  const file = join(dir, 'host.json')
+  let multi = false
+  const calls: unknown[] = []
+  const server = createServer((req, res) => {
+    if (!multi || req.headers.authorization !== 'Bearer ' + 'fixture'.repeat(4)) { res.writeHead(404).end(); return }
+    if (req.url === '/_member/health') { res.end(JSON.stringify({ mode: 'multi-account' })); return }
+    calls.push([req.method, req.url, req.headers['x-forsion-user']])
+    res.end('{}')
+  })
+  try {
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    await writeFile(credentialFile, JSON.stringify({ unitId: 'device', unitSecret: 'fixture' }))
+    await writeFile(file, JSON.stringify({ instanceId: 'local', unitId: 'device', credentialFile,
+      origin: 'https://example.org', engine: { port: (server.address() as AddressInfo).port, token: 'fixture'.repeat(4) },
+      members: { alice: { packages: [], entitlements: [] } } }), { mode: 0o600 })
+    await expect(memberRuntime(file, 'other')).rejects.toThrow('host')
+    await expect(memberRuntime(file, 'local')).rejects.toThrow('unavailable')
+    multi = true
+    const runtime = await memberRuntime(file, 'local')
+    expect(runtime.memberSpaces!('device', 'bob')).toBeNull()
+    expect(runtime.memberSpaces!('device', 'alice')).toMatchObject({ packages: [] })
+    const signal = new AbortController().signal
+    await (await runtime.memberEngine!('alice', '/agent/models?app_id=tangu', signal)).json()
+    multi = false
+    expect((await runtime.memberEngine!('alice', '/agent/runs', signal, {})).status).toBe(404)
+    expect(calls).toEqual([['GET', '/_member/agent/models?app_id=tangu', 'alice']])
+  } finally {
+    server.close()
+    await rm(dir, { recursive: true, force: true })
+  }
 })

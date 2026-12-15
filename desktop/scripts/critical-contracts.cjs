@@ -16,7 +16,7 @@ const suites = {
     'src/profiles/promptSections.test.ts', 'src/services/taskProgressGuard.test.ts', 'src/services/agentLoop.finishNudge.test.ts', 'test/hostExec.test.ts',
     'src/services/pullReview.test.ts', 'test/repoAgentsDoc.test.ts', 'src/services/thinkingCatalog.test.ts', 'src/llm/effortWire.test.ts',
     'src/tools/customHttp.security.test.ts', 'test/publicHttp.security.test.ts',
-    'test/webFetch.test.ts', 'src/standalone/diagnostics.test.ts',
+    'test/webFetch.test.ts', 'src/standalone/diagnostics.test.ts', 'src/standalone/multiAccount.test.ts',
     'src/mcp/redirects.test.ts', 'src/mcp/manager.test.ts',
     'src/tools/registryCancellation.test.ts', 'src/tools/registrySandbox.test.ts',
     'src/tools/registryArgs.test.ts', 'test/taskOutcomes.test.ts',

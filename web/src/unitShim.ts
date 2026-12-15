@@ -13,7 +13,13 @@ import { installScopedStorage } from './scopedStorage'
 import { parseRelayUrl } from '../../mobile/src/relayPaths'
 import { UNIT_ACCOUNT_DATA_LIMIT_BYTES } from '../../desktop/shared/unitPreferences'
 
-interface UnitMeta { instanceId: string; name: string; version: string; projection?: 'public' | 'local'; inheritWebAccount?: boolean; localCapabilities?: { vault: boolean; engine: boolean; host: boolean }; visitorEngine?: boolean; browserStorage?: boolean; account?: { apiBase: string; loginPath: string; loginVia?: string; handoffTargets?: string[] }; capabilities?: UnitCloudCapabilities }
+interface MemberPage {
+  engineAvailable?: boolean
+  userId: string
+  account: { status: () => Promise<unknown>; request: (path: string, init?: RequestInit) => Promise<Response> }
+  spaces: unknown[]
+}
+interface UnitMeta { member?: MemberPage; instanceId: string; name: string; version: string; projection?: 'public' | 'local'; inheritWebAccount?: boolean; localCapabilities?: { vault: boolean; engine: boolean; host: boolean }; visitorEngine?: boolean; browserStorage?: boolean; account?: { apiBase: string; loginPath: string; loginVia?: string; handoffTargets?: string[] }; capabilities?: UnitCloudCapabilities }
 
 const base = (): URL => new URL('.', document.baseURI)
 
@@ -136,6 +142,21 @@ function pluginDataTooLarge(bytes: number, limitBytes: number): Error & { code: 
 export async function installUnitShim(): Promise<boolean> {
   const meta = (window as unknown as { __FORSION_UNIT_PAGE__?: UnitMeta }).__FORSION_UNIT_PAGE__
   if (!meta) return false
+  const member = meta.member
+  if (member) {
+    if (meta.projection !== 'public' || meta.account || meta.visitorEngine || meta.capabilities ||
+        !/^[a-z0-9_-]{1,128}$/.test(meta.instanceId) || !/^[a-z0-9_-]{1,64}$/.test(member.userId) ||
+        !Array.isArray(member.spaces) || !member.account?.request) throw new Error('Invalid member page')
+    const scope = 'member:' + meta.instanceId + ':' + member.userId
+    if (!installScopedStorage(scope + ':')) throw new Error('Member storage unavailable')
+    // The initial viewport script ran before the member storage boundary was installed.
+    // Seed the same mode for the shell and the workspace store, retaining manual overrides.
+    if (!localStorage.getItem('lcl.uiMode') || localStorage.getItem('lcl.uiMode.auto') === '1') {
+      localStorage.setItem('lcl.uiMode', matchMedia('(pointer: coarse)').matches ? 'mobile' : 'desktop')
+      localStorage.setItem('lcl.uiMode.auto', '1')
+    }
+    setContentStorageScope(scope)
+  }
   const local = meta.projection === 'local'
   const tokenKey = local ? `unit_owner_${meta.instanceId}` : `unit_pair_${meta.instanceId}`
   let tokenStorage: Storage | undefined
@@ -147,7 +168,7 @@ export async function installUnitShim(): Promise<boolean> {
   if (hasCloud && !visitor) throw new Error('Cloud services require the Unit account provider')
   if (hasCloud && !visitor!.account.getIdentity()) { await visitor!.login(); return false }
   let token = ''
-  try { token = tokenStorage?.getItem(tokenKey) || '' } catch { /* private mode */ }
+  try { if (!member) token = tokenStorage?.getItem(tokenKey) || '' } catch { /* private mode */ }
 
   if (local && location.hash.startsWith('#unit-owner=')) {
     token = new URLSearchParams(location.hash.slice(1)).get('unit-owner') || ''
@@ -186,7 +207,14 @@ export async function installUnitShim(): Promise<boolean> {
 
   // 桥必须先于 '@/main' 挂载:amadeus/api.ts 与 dbStore 在模块求值时捕获它。
   const fixedToken = token
-  const pluginData = visitor ? {
+  const pluginData = member ? {
+    read: async (id: string) => localStorage.getItem('plugin-data:' + id),
+    write: async (id: string, data: string) => {
+      const bytes = new TextEncoder().encode(data).length
+      if (bytes > UNIT_ACCOUNT_DATA_LIMIT_BYTES) throw pluginDataTooLarge(bytes, UNIT_ACCOUNT_DATA_LIMIT_BYTES)
+      localStorage.setItem('plugin-data:' + id, data)
+    },
+  } : visitor ? {
     read: async (id: string) => {
       if (!visitor.account.getIdentity()) return null
       const response = await visitor.request(`unit/plugin-data/${encodeURIComponent(id)}`)
@@ -224,7 +252,7 @@ export async function installUnitShim(): Promise<boolean> {
     const { createUnitAmadeusBridge } = await import('./amadeus/unitBridge')
     window.amadeus = await createUnitAmadeusBridge({
       base: base().href,
-      browserStorage: published || (local && !meta.localCapabilities?.vault) ? visitor?.scope || meta.instanceId : undefined,
+      browserStorage: published || (local && !meta.localCapabilities?.vault) ? visitor?.scope || (member ? 'member:' + meta.instanceId + ':' + member.userId : meta.instanceId) : undefined,
       pluginData,
       getToken: () => fixedToken,
       onAuthError: createUnitAuthErrorHandler({
@@ -238,10 +266,10 @@ export async function installUnitShim(): Promise<boolean> {
     })
   }
 
-  const engineBase = new URL('engine', base()).href
+  const engineBase = new URL(member ? 'engine/' + member.userId : 'engine', base()).href
   // 连接键恒为本页值(对方的 mode/backendUrl/token 绝不进来 —— 服务端白名单也不会下发它们)。
   // cloudApiBase 显式置空(P1-K6 S1):局域网直连的设备页没有云端 API;连接键压在对方偏好之后,对方也写不进来。
-  const baseCfg = cloud?.config ?? { mode: 'external' as const, backendUrl: engineBase, token: published ? '' : token, cloudUrl: '', cloudApiBase: '', sandbox: 'none' as const }
+  const baseCfg = cloud?.config ?? { mode: 'external' as const, backendUrl: engineBase, token: published && !member?.engineAvailable ? '' : token, cloudUrl: '', cloudApiBase: '', sandbox: 'none' as const }
   // 公开入口带访客引擎(meta.visitorEngine)时,Tangu 一律连本页的 /engine,带访客自己的账号令牌:Unit 先用它验身份,
   // 再换成引擎口令 + X-Forsion-User 转给多账号引擎,对话存在这台 Unit 上。同一页同时声明了云端 Tangu(fleet)也以访客引擎为准;
   // 笔记等其余云端服务照旧走 cloudApiBase。没登录(拿不到令牌)就保持原样,不连引擎。
@@ -287,7 +315,7 @@ export async function installUnitShim(): Promise<boolean> {
       return
     }
     if (published) {
-      remotePrefs = JSON.parse(sessionStorage.getItem(`unit:${meta.instanceId}:preferences`) || '{}')
+      remotePrefs = JSON.parse((member ? localStorage : sessionStorage).getItem(`unit:${meta.instanceId}:preferences`) || '{}')
       return
     }
     const r = await fetch(new URL('unit/config', base()), { headers: authHeaders() })
@@ -330,6 +358,7 @@ export async function installUnitShim(): Promise<boolean> {
     // 商店:网页版装不了插件(marketTypes 空 → 不列目录、不给安装),只开插件提供的页(Extend 的会员 / 积分 / 道具)和投稿。
     // marketList 在这里只当商店入口(rb-market / open-market)的门控键,恒空。
     ...(storePages ? { marketTypes: [], marketList: async () => ({ items: [] }) } : {}),
+    ...(member ? { account: member.account } : {}),
     ...(visitor ? {
       account: visitor.capability,
       forsionLogin: visitor.login,
@@ -368,7 +397,7 @@ export async function installUnitShim(): Promise<boolean> {
       }
       if (published) {
         remotePrefs = { ...remotePrefs, ...patch }
-        sessionStorage.setItem(`unit:${meta.instanceId}:preferences`, JSON.stringify(remotePrefs))
+        ;(member ? localStorage : sessionStorage).setItem(`unit:${meta.instanceId}:preferences`, JSON.stringify(remotePrefs))
         return liveConfig()
       }
       // 委托管理员只读得到 unit/config(写在白名单外):偏好改动只留在这一页。
@@ -383,7 +412,7 @@ export async function installUnitShim(): Promise<boolean> {
       } catch { remotePrefs = { ...remotePrefs, ...patch } } // 掉线:本地先并,下次 getConfig 对齐
       return liveConfig()
     },
-    authStatus: visitor?.account.authStatus || (async () => ({ loggedIn: false, cloudUrl: '', username: meta.name, nickname: meta.name, tokenSource: null })),
+    authStatus: member?.account.status || visitor?.account.authStatus || (async () => ({ loggedIn: false, cloudUrl: '', username: meta.name, nickname: meta.name, tokenSource: null })),
     ...visitor?.accountPresentation,
     ...(!published && !delegated ? {
     // 直连 provider 元数据(对方已剥 apiKey/baseUrl):模型选择器据此认出直连模型 ——
@@ -428,6 +457,7 @@ export async function installUnitShim(): Promise<boolean> {
     // Space 配方(只读):loadUserSpaces 按本方法存在性门控 —— 缺了它插件 Space 全不装,
     // Ribbon 上一个插件图标都没有(2026-08-24 实测)。spacesSave/Delete 刻意不给:设备页不写对方布局。
     ...(delegated ? {} : { spacesList: async () => {
+      if (member) return structuredClone(member.spaces)
       const r = await fetch(new URL('unit/spaces', base()), {
         headers: authHeaders(),
       })

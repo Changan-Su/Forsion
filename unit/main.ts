@@ -1,3 +1,4 @@
+import { memberRuntime } from './memberRuntime'
 import { mkdir, open } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -113,7 +114,7 @@ async function run() {
   const onSignal = () => { shutdownRequested = true; void requestStop?.() }
   for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, onSignal)
   try {
-    unit = await startBasicUnit(config, { execute: async (command, authorize) => {
+    unit = await startBasicUnit(config, { ...await memberRuntime(process.env.UNIT_MEMBER_RUNTIME_FILE, config.instanceId), execute: async (command, authorize) => {
       if (!executeManagement) throw new Error('Unit control is not ready')
       return executeManagement(command, authorize)
     } })
