@@ -20,6 +20,7 @@ import {
   normalizeStoragePath, storageVaultKey,
   type PluginStorageEntry, type PluginStorageImportResult, type PluginStorageRequest, type PluginStorageStat, type PluginStorageUsage,
 } from '@amadeus-shared/pluginStorage'
+import { dirIdentityFromStat, sameDirIdentity, type DirIdentity } from '../dirIdentity'
 
 const SAFE_PLUGIN_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
 /** 写到一半的临时文件(list 不露、usage 照算)。 */
@@ -45,6 +46,37 @@ export const insidePluginData = (child: string, parent: string): boolean => {
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
 }
 const inside = insidePluginData
+
+const addonDataDenied = () => new Error('addon-data-denied: app-layer-only')
+
+async function resolvedDirectoryIdentity(dir: string): Promise<DirIdentity | null> {
+  const stat = await fs.stat(dir, { bigint: true })
+  return stat.isDirectory() && stat.dev !== 0n && stat.ino !== 0n ? dirIdentityFromStat(stat) : null
+}
+
+/** Windows 的 relative 会折叠大小写。实际祖先拼写不同时，核对两个目录的磁盘身份。 */
+export async function insideResolvedWindowsAddonData(
+  child: string,
+  parent: string,
+  identity: (dir: string) => Promise<DirIdentity | null> = resolvedDirectoryIdentity,
+): Promise<boolean> {
+  const windowsPath = path.win32
+  const rel = windowsPath.relative(parent, child)
+  if (rel === '..' || rel.startsWith('..\\') || windowsPath.isAbsolute(rel)) return false
+
+  let ancestor = child
+  for (let levels = rel ? rel.split(windowsPath.sep).length : 0; levels > 0; levels--) {
+    ancestor = windowsPath.dirname(ancestor)
+  }
+  if (ancestor === parent) return true
+
+  const [parentId, ancestorId] = await Promise.all([identity(parent), identity(ancestor)]).catch(() => {
+    throw addonDataDenied()
+  })
+  // 库层的排除判定也用这里；身份未能确认时不能按「不在库层」继续。
+  if (!parentId || !ancestorId) throw addonDataDenied()
+  return sameDirIdentity(parentId, ancestorId)
+}
 
 async function hashFile(abs: string): Promise<string> {
   const h = createHash('sha256')
@@ -307,7 +339,7 @@ export function createPluginStorageHost(deps: PluginStorageHostDeps) {
   async function readForAddon(id: string, op: 'readText' | 'list', raw?: string): Promise<string | null | PluginStorageEntry[]> {
     const listing = op === 'list'
     const { abs, rel, root } = locate(id, undefined, listing ? raw ?? '' : raw, { allowRoot: listing })
-    const denied = () => new Error('addon-data-denied: app-layer-only')
+    const denied = addonDataDenied
     // 只把无法核实边界的错误转为拒绝。打开、读取和枚举的 I/O 错误照实抛。
     const checkPath = async (file: string): Promise<string | null> => {
       try { return await fs.realpath(file) } catch (e) {
@@ -334,7 +366,9 @@ export function createPluginStorageHost(deps: PluginStorageHostDeps) {
       probe = path.dirname(probe)
     }
     const head = path.relative(realRoot, real).split(path.sep)[0].toLowerCase()
-    if (!inside(real, realRoot) || head === STORAGE_VAULTS_DIR || (realVaults !== null && inside(real, realVaults))) throw denied()
+    const containsReal = process.platform === 'win32' ? insideResolvedWindowsAddonData : inside
+    if (!await containsReal(real, realRoot) || head === STORAGE_VAULTS_DIR ||
+        (realVaults !== null && await containsReal(real, realVaults))) throw denied()
     if (probe !== abs) return listing ? [] : null
     if (listing) return listDirectory(real, rel, undefined, { root: realRoot, vaults: realVaults })
 
