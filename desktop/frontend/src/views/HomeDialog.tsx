@@ -1,3 +1,4 @@
+import { observeViewport } from '../amadeus/components/useAvailableViewport'
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, X } from 'lucide-react'
@@ -28,7 +29,8 @@ export function HomeDialog({
   useLayoutEffect(() => {
     const el = ref.current!
     el.showModal()
-    return () => el.close()
+    const stop = observeViewport(el)
+    return () => { stop(); el.close() }
   }, [])
   return createPortal(
     <dialog
@@ -43,7 +45,7 @@ export function HomeDialog({
       <header>
         <strong>{title}</strong>
         {tools}
-        <button disabled={busy} onClick={close} aria-label={t('homeFiles.Close')}>
+        <button disabled={busy} onClick={close} aria-label={t('common.close')}>
           <X size={16} />
         </button>
       </header>
@@ -51,7 +53,7 @@ export function HomeDialog({
       <footer>
         <small>{hint}</small>
         <button disabled={busy} onClick={close}>
-          {t(action ? 'homeBoard.Cancel' : 'homeFiles.Close')}
+          {t(action ? 'common.cancel' : 'common.close')}
         </button>
         {action}
       </footer>

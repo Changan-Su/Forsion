@@ -1,3 +1,4 @@
+import { observeViewport } from '../amadeus/components/useAvailableViewport'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, Check, ChevronRight, FileText, LayoutGrid, ListTodo, Plus, SquarePen, Search, X, type LucideIcon } from 'lucide-react'
 import { registerMessages, useI18n } from '../i18n'
@@ -161,8 +162,10 @@ export function WidgetLibrary({ items, editing, anchor, dismiss }: {
   }
   useEffect(() => {
     const el = dialog.current
-    if (gallery && el && !el.open) el.showModal()
-    return () => { if (el?.open) el.close() }
+    if (!gallery || !el) return
+    if (!el.open) el.showModal()
+    const stop = observeViewport(el)
+    return () => { stop(); el.close() }
   }, [gallery])
   const input = <label className="wl-search"><Search size={16}/><input autoFocus type="search" value={query}
     placeholder={t('widgets.search')} aria-label={t('widgets.search')}

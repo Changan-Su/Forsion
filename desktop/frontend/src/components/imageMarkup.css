@@ -70,9 +70,9 @@
 :where(.forsion-image-viewer) .imk-collect-hint { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: var(--ui-font-meta, 12px); }
 :where(.forsion-image-viewer) .imk-hint { bottom: auto; }
 
-:where(.forsion-image-viewer) .imk-confirm { position: absolute; left: 50%; top: 40%; z-index: 3; transform: translate(-50%, -50%); min-width: 260px; padding: 16px 16px 12px; border-radius: var(--radius-lg, 16px); background: var(--surface-menu, var(--bg-card)); backdrop-filter: var(--surface-blur, none); box-shadow: var(--card-shadow); cursor: default; animation: forsion-image-viewer-fade var(--duration-fast, .15s) var(--ease-surface); }
+:where(.forsion-image-viewer) .imk-confirm { width: fit-content; min-width: min(260px, 75%); border: 0; color: var(--text); padding: 16px 16px 12px; border-radius: var(--radius-lg, 16px); background: var(--surface-menu, var(--bg-card)); backdrop-filter: var(--surface-blur, none); box-shadow: var(--card-shadow); cursor: default; animation: forsion-image-viewer-fade var(--duration-fast, .15s) var(--ease-surface); }
 :where(.forsion-image-viewer) .imk-confirm p { margin: 0 0 14px; color: var(--text); font-size: var(--ui-font-heading, 14px); font-weight: 600; }
-:where(.forsion-image-viewer) .imk-confirm-btns { display: flex; justify-content: flex-end; gap: 6px; }
+:where(.forsion-image-viewer) .imk-confirm-btns { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 :where(.forsion-image-viewer) .imk-confirm .imk-send { height: 30px; padding: 0 14px; }
 
 /* 手机 / 窄窗:图在上,清单和输入在底部抽屉 */
@@ -124,3 +124,9 @@
   :where(.forsion-image-viewer) .imk-confirm { animation: none; }
   :where(.forsion-image-viewer) .imk-send { transition: none; }
 }
+
+.forsion-image-viewer .imk-confirm-btns button { max-width: 100%; height: auto; min-height: 30px; white-space: normal; overflow-wrap: anywhere; }
+.forsion-image-viewer .imk-pop { max-width: calc(100% - 16px); max-height: calc(100% - 8px); overflow: auto; }
+.forsion-image-viewer .imk.is-compact .imk-bar .iv-tools { flex: none; }
+.forsion-image-viewer .imk.is-compact .imk-tools { flex: 0 1 auto; min-width: 0; overflow-x: auto; }
+.forsion-image-viewer .imk.is-compact .imk-tool { flex: none; }

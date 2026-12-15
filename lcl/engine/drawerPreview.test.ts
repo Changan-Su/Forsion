@@ -70,3 +70,30 @@ it('没人抛错时照旧:落定开合、下一帧摘 data-drag', async () => {
   expect(body().hasAttribute('data-drag')).toBe(false)
   expect(main().style.transform).toBe('')
 })
+
+function touch(type: string, ...xs: number[]) {
+  const event = new Event(type, { bubbles: true, cancelable: true })
+  const points = xs.map(clientX => ({ clientX, clientY: 200 }))
+  main().dispatchEvent(Object.assign(event, { touches: type === 'touchend' ? [] : points, changedTouches: points }))
+}
+
+it.each(['touchcancel', 'second', 'outside', 'resize', 'blur'])('interrupted drag (%s) rolls back and allows the next swipe', async reason => {
+  touch('touchstart', 50)
+  touch('touchmove', 310)
+  expect(body().dataset.drag).toBe('left')
+  if (reason === 'second') touch('touchstart', 310, 320)
+  else if (reason === 'outside') document.body.dispatchEvent(Object.assign(new Event('touchstart', { bubbles: true }), { touches: [{}, {}] }))
+  else if (reason === 'touchcancel') touch(reason)
+  else window.dispatchEvent(new Event(reason))
+  touch('touchend', 310)
+  await frame()
+  expect(useWorkspace.getState().leftVisible).toBe(false)
+  expect(body().dataset.drag).toBeUndefined()
+  expect(main().style.transform).toBe('')
+  expect(panel().style.transform).toBe('')
+  touch('touchstart', 50)
+  touch('touchmove', 180)
+  touch('touchend', 310)
+  await frame()
+  expect(useWorkspace.getState().leftVisible).toBe(true)
+})

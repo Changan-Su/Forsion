@@ -6,6 +6,7 @@
  * 卡只是摘要 + 入口:每一行都摘自现成字段(profileCard.ts),动作都走现成命令(私聊 openSolo、资料 openAgentProfile、
  * 账号 = 现有账号面板);只有「记忆几条」「画像第一句」「额度」在打开时现取一次。
  */
+import { ViewportLayer } from '../../amadeus/components/Dialogs'
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { OverlayAt, createTextAnchor, openPanel, type Droplet } from '@lcl/engine'
@@ -190,12 +191,12 @@ export function ProfileCard({ open, onClose, onMention }: {
 
   if (sheet) {
     return createPortal(
-      <div className="pc-sheet-scrim" onClick={dismiss}>
+      <ViewportLayer className="pc-sheet-scrim" onClick={dismiss}>
         <div className="pc-card pc-card--sheet" role="dialog" aria-modal="true" tabIndex={-1} aria-label={t('pc.label', { name: subjectName(open.subject, t) })} onClick={(e) => e.stopPropagation()} ref={popRef}>
           <div className="pc-grip" />
           {body}
         </div>
-      </div>,
+      </ViewportLayer>,
       document.body,
     )
   }

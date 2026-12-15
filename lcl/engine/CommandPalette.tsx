@@ -1,6 +1,8 @@
 /** 命令面板(Cmd/Ctrl+K):跑 commandRegistry 里的命令。移植自 Amadeus,改读引擎 store。 */
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { Check, Plus } from 'lucide-react'
+import { useFocusTrap } from './useFocusTrap'
+import { useAvailableViewport } from './availableViewport'
 import { useExitGhost } from './menuAnchor'
 import { noteCommandUse, useCommandStore } from './commandRegistry'
 import { ribbonActions, useRibbonStore } from './ribbonRegistry'
@@ -27,6 +29,9 @@ export function CommandPalette({ hasRibbon = false }: { hasRibbon?: boolean }) {
   // Scrolling with the arrow keys can fire mouse-enter events under a stationary pointer.
   const keyboardNavigation = useRef(false)
   useExitGhost(overlayRef, open)
+  const input = useRef<HTMLInputElement>(null)
+  useAvailableViewport(overlayRef, open)
+  useFocusTrap(overlayRef, { enabled: open, initial: input })
   // 手机(原生底栏、竖屏的两级导航)上没有键盘可按:行尾的快捷键与底部的按键说明都不画,只留条数(手机走查 2026-11-19)。
   // 桌面、横屏 / 平板的宽屏、网页的抽屉形态照旧。
   const keys = !usePhoneForm()
@@ -86,11 +91,11 @@ export function CommandPalette({ hasRibbon = false }: { hasRibbon?: boolean }) {
   }
 
   return (
-    <div ref={overlayRef} className="cmd-overlay" onMouseDown={close}>
-      <div className="cmd-panel" onMouseDown={(e) => e.stopPropagation()} onKeyDown={onKeyDown}>
+    <div data-viewport-layer="" ref={overlayRef} className="cmd-overlay" onMouseDown={close}>
+      <div className="cmd-panel" role="dialog" aria-modal="true" aria-label={pickCb ? t('lcl.palette.pickCommand') : t('command.placeholder')} onMouseDown={(e) => e.stopPropagation()} onKeyDown={onKeyDown}>
         <input
           className="cmd-input"
-          autoFocus
+          ref={input}
           placeholder={pickCb ? t('lcl.palette.pickCommand') : t('command.placeholder')}
           value={query}
           onChange={(e) => {

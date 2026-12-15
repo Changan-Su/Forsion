@@ -602,7 +602,7 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, sub, store, acc
     return pill(e.skip === 'unavailable' ? t('market.coll.sub.skip.unavailable', { why: unavailableText(t, e.detail) }) : t(`market.coll.sub.skip.${e.skip}`, { name: e.detail ?? '', version: e.storeOld?.version ?? '', need: e.storeOld?.need ?? '' }))
   }
   return <Portal mark={{ 'data-collection-confirm': c.id }}>
-    <DialogOverlay onMouseDown={() => { if (!busy) onClose() }}>
+    <DialogOverlay trapFocus onMouseDown={() => { if (!busy) onClose() }}>
       <div className="dialog un-dlg mk-addon-confirm mk-coll-confirm" role="dialog" aria-modal="true" aria-labelledby={titleId} onMouseDown={(e) => e.stopPropagation()}>
         <div className="dialog-title" id={titleId}>{t(mode === 'all' ? 'market.coll.sub.title' : 'market.coll.sub.titleNew', { name: c.name })}</div>
         <div className="dialog-msg">{t(mode === 'all' ? 'market.coll.sub.intro' : 'market.coll.sub.introNew')}</div>
@@ -638,7 +638,7 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, sub, store, acc
               ? <button className="dialog-btn" data-primary autoFocus data-collection-confirm-done onClick={onClose}><Check size={13} />{t('market.coll.sub.done')}</button>
               : <>
                 <button className="dialog-btn" disabled={busy} onClick={onClose}>{t('amdlg.cancel')}</button>
-                <button className="dialog-btn" data-primary autoFocus disabled={!ready || !switchOn || busy || takeN === 0} data-collection-confirm-go={takeN} onClick={() => void go()}>
+                <button className="dialog-btn" data-primary disabled={!ready || !switchOn || busy || takeN === 0} data-collection-confirm-go={takeN} onClick={() => void go()}>
                   {busy && <Loader2 size={13} className="mk-spin" />}{busy ? t('market.subs.working') : takeN === 1 ? t('market.coll.sub.goOne') : t('market.coll.sub.go', { n: takeN })}</button>
               </>}
           </div>
@@ -712,7 +712,7 @@ function CollectionEditor({ account, parentId, current: opened, onClose, onSaved
   }
   const rest = (all ?? []).filter((x) => !picked.includes(x.id))
   return <Portal mark={{ 'data-collection-editor': current?.id ?? 'new' }}>
-    <DialogOverlay onMouseDown={() => { if (!busy) onClose() }}>
+    <DialogOverlay trapFocus onMouseDown={() => { if (!busy) onClose() }}>
       <div className="dialog mk-coll-editor" role="dialog" aria-modal="true" aria-labelledby={titleId} onMouseDown={(e) => e.stopPropagation()}>
         <div className="dialog-title" id={titleId}>{t(current ? 'market.coll.ed.titleEdit' : 'market.coll.ed.titleNew')}</div>
         <div className="mk-coll-form-scroll">

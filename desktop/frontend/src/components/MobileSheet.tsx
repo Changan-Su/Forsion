@@ -24,7 +24,7 @@ export function MobileSheet({ title, onClose, scrimProps, className, children, f
   usePanelScroll(sheet, body)
   useFocusTrap(sheet, { initial: focusClose ? close : body })
   return (
-    <div {...scrimProps} ref={scrim} className="mb-sheet-scrim us-scrim" onClick={onClose}>
+    <div {...scrimProps} ref={scrim} className={['mb-sheet-scrim', 'us-scrim', scrimProps?.className].filter(Boolean).join(' ')} onClick={onClose}>
       <div ref={sheet} className={`mb-sheet us-sheet${className ? ` ${className}` : ''}`}
         role="dialog" aria-modal="true" aria-label={title}
         onClick={(e) => e.stopPropagation()} onKeyDown={(e) => {

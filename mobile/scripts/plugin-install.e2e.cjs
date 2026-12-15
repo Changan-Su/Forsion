@@ -382,7 +382,7 @@ async function main() {
     const shot = (name) => page.screenshot({ path: path.join(SHOTS, `${NEGATIVE ? 'neg-' : ''}${name}.png`) })
     const boot = async () => {
       await page.waitForSelector('.mb-topbar [aria-label="more"]', { timeout: 30_000 })
-      await page.waitForTimeout(2500)
+      await page.locator('#tangu-splash').waitFor({ state: 'hidden' })
     }
     const openMore = async (ribbonId) => {
       // 从左抽屉底部进的设置,关掉后回到的还是开着的抽屉,它盖住顶栏的「⋯」—— 先收起(被推到右边的那颗左栏钮还点得到)。

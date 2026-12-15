@@ -19,6 +19,7 @@ import { useApp } from '@/stores/appStore'
 import { useAttention } from '@/stores/attentionStore'
 import { useInbox } from '@/stores/inboxStore'
 import { spaceBadges } from './nativeChrome'
+import { QuickTiles, installQuickCommands } from './quickAccess'
 import './phonePages.css'
 
 registerMessages({
@@ -46,7 +47,7 @@ function useSpaceBadges(): ReturnType<typeof spaceBadges> {
 }
 
 // ── 共用的行与格 ────────────────────────────────────────────────────────────────
-function Row({ id, icon, title, detail, value, dot, danger, disabled, chevron = true, onClick }: {
+export function Row({ id, icon, title, detail, value, dot, danger, disabled, chevron = true, onClick }: {
   id: string; icon?: ReactNode; title: string; detail?: string; value?: string; dot?: string; danger?: boolean; disabled?: boolean; chevron?: boolean; onClick?: () => void
 }) {
   return (
@@ -67,7 +68,7 @@ const ribbonRow = (it: RibbonItem, dotted: Set<string>, extra: { detail?: string
   return <Row key={it.id} id={it.id} icon={Icon ? <Icon size={22} /> : null} title={it.tooltip ? moreRowLabel(label(it.tooltip)) : it.id} detail={extra.detail}
     dot={dotted.has(it.id) ? String(it.dot?.label?.() ?? '') : undefined} onClick={() => it.onClick?.()} />
 }
-function Section({ title, children }: { title?: string; children: ReactNode }) {
+export function Section({ title, children }: { title?: string; children: ReactNode }) {
   return <section className="pp-section">{title && <div className="pp-section-title">{title}</div>}{children}</section>
 }
 
@@ -114,6 +115,7 @@ function AppsPage() {
   return (
     <div className="pp-page" data-page="apps">
       {frequent.length > 0 && <Section title={t('phonePages.frequent')}><div className="pp-grid">{frequent.map(tile)}</div></Section>}
+      <QuickTiles />
       {rest.length > 0 && <Section title={t('phonePages.all')}><div className="pp-grid">{rest.map(tile)}</div></Section>}
       <Section>
         {launchers.map((it) => ribbonRow(it, dotted, it.id === 'rb-market' ? { detail: t('phonePages.marketDetail') } : {}))}
@@ -177,5 +179,6 @@ function MePage() {
 
 /** mobileEntry 调一次:外壳从此画五格 Dock,「应用」「我」两页由这里画。 */
 export function installPhonePageViews(): void {
+  installQuickCommands()
   installPhonePages((page) => (page === 'apps' ? <AppsPage /> : <MePage />))
 }

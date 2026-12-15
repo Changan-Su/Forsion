@@ -65,9 +65,9 @@
 .lcl-preview-mask[data-sheet] .lcl-preview {
   align-self: end;
   width: 100%;
-  height: min(92%, calc(100% - env(safe-area-inset-top)));
+  height: 92%;
   border-radius: var(--radius-lg) var(--radius-lg) 0 0;
-  padding-bottom: env(safe-area-inset-bottom);
+
 }
 .lcl-preview-mask[data-sheet] .lcl-preview-head button { min-width: 40px; height: 38px; }
 @media (max-width: 560px) {
@@ -97,3 +97,6 @@
     :root:not([data-motion-fade='on']) .lcl-preview-mask[data-sheet] .lcl-preview { translate: 0 12px; }
   }
 }
+
+.lcl-preview-mask[data-viewport-layer] .lcl-preview-head { flex-wrap: wrap; max-height: 45%; overflow: auto; }
+.lcl-preview-mask[data-viewport-layer] .lcl-preview { min-width: 0; overflow-wrap: anywhere; }

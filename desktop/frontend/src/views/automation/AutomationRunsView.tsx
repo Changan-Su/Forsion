@@ -13,25 +13,12 @@ import './messages'
 import { useApp } from '../../stores/appStore'
 import { useAutomation, sessionForTrigger } from '../../stores/automationStore'
 import { getAutomationExecutions, getAutomationRuns, getHistorianActivity } from '../../services/backendService'
-import { registerMessages, useI18n } from '../../i18n'
+import { executionPhase } from './executionPhase'
+import { useI18n } from '../../i18n'
 import { fmtTime } from './lib'
 import type { AutomationExecutionInfo, AutomationRunInfo, HistorianActivityItem, TanguDesktopConfig } from '../../types'
 import './automation.css'
 import { homeTarget, connectionKey } from '../../services/engine/targets'
-
-registerMessages({
-  'delivery.unverified': { zh: '运行结束，交付未核实', en: 'Run ended, delivery unverified' },
-  'delivery.unknown': { zh: '执行状态未知', en: 'Execution status unknown' },
-})
-
-function executionPhase(r: AutomationExecutionInfo): string {
-  const phases = r.steps.filter(s => s.type === 'agent_run' && !s.observed).map(s => s.executionStatus)
-  if (!phases.length || r.status !== 'done') return r.status
-  if (phases.some(p => p === 'failed' || p === 'interrupted' || p === 'aborted')) return 'failed'
-  if (phases.includes('running')) return 'running'
-  if (phases.includes('queued')) return 'queued'
-  return phases.every(p => p === 'done') ? 'unverified' : 'unknown'
-}
 
 const dotClass = (status: string): string =>
   status === 'observed' ? 'observed' : status === 'running' || status === 'queued' ? 'running' : status === 'completed' || status === 'done' ? 'on' : 'off'

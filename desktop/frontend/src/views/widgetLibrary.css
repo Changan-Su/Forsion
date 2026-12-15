@@ -122,3 +122,17 @@
 .wl-gallery .wl-config:has(.wl-source) > .wl-preview { display: none; }
 .wl-gallery .wl-config:has(.wl-source) > label { margin-top: 4px; }
 .wl-gallery .wl-config:has(.wl-source) .wl-pills button { padding: 5px 8px; }
+
+.wl-gallery { container: gallery / size; }
+.wl-window { overflow: auto; }
+.wl-window > header { flex: none; flex-wrap: wrap; }
+.wl-body { min-height: 200px; }
+.wl-body > section { min-width: 0; }
+@container gallery (max-width: 540px) {
+  .wl-window > header { padding: 10px; gap: 6px; }
+  .wl-window > header > label { order: 1; width: 100%; }
+  .wl-body { flex-direction: column; }
+  .wl-body:has(.wl-tiles) { min-height: 380px; }
+  .wl-body > section { width: 100%; flex: 1.5; min-height: 0; border: 0; }
+  .wl-tiles { padding: 6px; }
+}
