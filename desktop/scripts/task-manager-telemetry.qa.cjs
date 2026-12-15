@@ -34,7 +34,7 @@ const packedVersion = '2.14.7';
 const identity = { id:'forsion-qa', userId:'forsion-qa', username:'forsion-qa', nickname:'Forsion QA', role:'USER', membershipTier:'free' };
 const events = [];
 let app, listenRoot;
-const result = { version: packedVersion, runnerImage: process.env.ImageOS, installerUrl, installerDigest, checks: [] };
+const result = { version: packedVersion, runnerImage: process.env.ImageOS, installerUrl, installerDigest, checks: [], captureOnly:true, manualEndVerified:false };
 
 function check(name, condition, detail) {
   result.checks.push({ name, ok:!!condition, detail });
@@ -83,10 +83,6 @@ async function launch() {
   await skipOnboarding(win);
   await until(() => win.evaluate(async () => (await window.tangu.backendStatus())?.state === 'ready').catch(() => false), 'managed engine ready', 45000);
   return {win, info};
-}
-function killedSignatures(since) {
-  return events.filter(event => event.observedAt >= since && event.event === 'crash' &&
-    event.props?.reason === 'killed' && event.props.process === 'renderer');
 }
 async function stagePublicInstaller() {
   const nsis = path.join(qa, 'forsion.exe');
@@ -145,34 +141,25 @@ async function main() {
   ].join('\n'));
   fs.renameSync(archive,backup);
   try {
-    let launchResult = await launch();
+    const launchResult = await launch();
     const baseline = await until(() => events.length, 'positive opted-in loopback delivery', 75000);
     check('telemetry already delivers to the isolated account endpoint', baseline > 0, baseline);
     const target = await until(() => readNative().find(event => event.kind === 'ready' && event.owner === launchResult.info.main && event.renderer > 0), 'native main renderer identity');
     result.target = target;
     check('main renderer is a separate child of the isolated packaging launch', target.owner === launchResult.info.main && target.renderer !== target.owner, target);
-    const boundary = Date.now();
     try {
       const gui = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File',
         path.join(__dirname, 'task-manager-end-renderer.qa.ps1'), '-RendererId', String(target.renderer), '-OwnerId',
-        String(target.owner), '-AppExe', exe], { timeout: 95_000, windowsHide: true });
+        String(target.owner), '-AppExe', exe, '-CaptureOnly'], { timeout: 95_000, windowsHide: true });
       result.taskManager = gui.stdout.trim();
       console.log(result.taskManager);
     } catch (error) {
       result.taskManager = {stdout:error.stdout,stderr:error.stderr,code:error.code};
       throw error;
     }
-    const gone = await until(() => readNative().find(event => event.kind === 'gone' && event.webContentsId === target.webContentsId), 'Electron native render-process-gone', 30000);
-    check('the exact ended renderer emits a killed event', gone.reason === 'killed', gone);
-    result.nativeRendererGone = gone;
-    if (!killedSignatures(boundary).length) {
-      await app.close();
-      app = null;
-      launchResult = await launch();
-    }
-    const received = await until(() => killedSignatures(boundary)[0], 'loopback account receives the killed telemetry', 90000);
-    check('telemetry receives killed for the isolated renderer', !!received, received);
-    result.receivedRendererKilled = received;
+    result.error = 'Read-only capture completed. The manual End task action remains unverified.';
+    console.log(result.error);
+    process.exitCode = 1;
   } finally {
     if (app) await app.close().catch(() => {});
     fs.renameSync(backup,archive);

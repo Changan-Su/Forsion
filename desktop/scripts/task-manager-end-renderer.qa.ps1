@@ -1,7 +1,8 @@
 ﻿param(
     [ValidateRange(1,2147483647)][int]$RendererId,
     [ValidateRange(1,2147483647)][int]$OwnerId,
-    [Parameter(Mandatory)][string]$AppExe
+    [Parameter(Mandatory)][string]$AppExe,
+    [switch]$CaptureOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -16,6 +17,9 @@ if (!$AppExe.StartsWith($runnerRoot, [StringComparison]::OrdinalIgnoreCase)) {
 }
 $sessionId = (Get-Process -Id $PID).SessionId
 if ($sessionId -eq 0) { throw 'The hosted runner is attached to session 0.' }
+if ($CaptureOnly -and $env:ImageOS -notlike 'win25*') {
+    throw 'Task Manager capture is restricted to the hosted Server 2025 image.'
+}
 Write-Output "RUNNER interactive-object session=$sessionId"
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $ae = [System.Windows.Automation.AutomationElement]
@@ -28,8 +32,11 @@ $selection = [System.Windows.Automation.SelectionPattern]::Pattern
 $scrollItem = [System.Windows.Automation.ScrollItemPattern]::Pattern
 $scroll = [System.Windows.Automation.ScrollPattern]::Pattern
 $controlType = [System.Windows.Automation.ControlType]
-Add-Type -TypeDefinition @'
+Add-Type -ReferencedAssemblies System,System.Drawing -TypeDefinition @'
 using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 public static class TaskManagerProbeNative {
     [StructLayout(LayoutKind.Sequential)]
@@ -40,6 +47,73 @@ public static class TaskManagerProbeNative {
     [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(Point point);
     [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint flag);
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct Rect { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr hwnd, out Rect rect);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr hwnd, ref Point point);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
+    [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out int value, int size);
+
+    static bool OwnsVisibleWindow(IntPtr hwnd, uint pid) {
+        uint process;
+        return GetWindowThreadProcessId(hwnd, out process) != 0 && process == pid &&
+            GetAncestor(hwnd, 2) == hwnd && IsWindowVisible(hwnd) && !IsIconic(hwnd);
+    }
+
+    static bool HasForeignOverlap(IntPtr hwnd, Rectangle crop, uint pid) {
+        var seen = new HashSet<IntPtr>();
+        for (IntPtr item = GetWindow(hwnd, 3); item != IntPtr.Zero; item = GetWindow(item, 3)) {
+            if (!seen.Add(item) || seen.Count > 512) return true;
+            uint owner;
+            if (GetWindowThreadProcessId(item, out owner) == 0 || owner == pid || !IsWindowVisible(item) || IsIconic(item)) continue;
+            int cloaked;
+            if (DwmGetWindowAttribute(item, 14, out cloaked, 4) == 0 && cloaked != 0) continue;
+            Rect other;
+            if (GetWindowRect(item, out other) && crop.IntersectsWith(Rectangle.FromLTRB(other.Left, other.Top, other.Right, other.Bottom))) return true;
+        }
+        return false;
+    }
+
+    public static string Capture(IntPtr hwnd, uint pid, string file, bool foregroundCrop) {
+        if (!OwnsVisibleWindow(hwnd, pid)) return "not-owned-or-visible";
+        Rect size;
+        if (!GetClientRect(hwnd, out size) || size.Right < 200 || size.Bottom < 200 ||
+            size.Right > 4096 || size.Bottom > 4096) return "invalid-client-size";
+        using (var bitmap = new Bitmap(size.Right, size.Bottom, PixelFormat.Format32bppRgb))
+        using (var graphics = Graphics.FromImage(bitmap)) {
+            if (foregroundCrop) {
+                Point origin = new Point();
+                if (!ClientToScreen(hwnd, ref origin)) return "client-position-unavailable";
+                var crop = new Rectangle(origin.X, origin.Y, size.Right, size.Bottom);
+                var desktop = new Rectangle(GetSystemMetrics(76), GetSystemMetrics(77), GetSystemMetrics(78), GetSystemMetrics(79));
+                if (!desktop.Contains(crop) || GetForegroundWindow() != hwnd || HasForeignOverlap(hwnd, crop, pid))
+                    return "not-an-unobscured-owned-foreground-client";
+                graphics.CopyFromScreen(crop.Location, System.Drawing.Point.Empty, crop.Size, CopyPixelOperation.SourceCopy);
+                if (GetForegroundWindow() != hwnd || !OwnsVisibleWindow(hwnd, pid) || HasForeignOverlap(hwnd, crop, pid))
+                    return "owned-foreground-changed-during-capture";
+            } else {
+                IntPtr hdc = graphics.GetHdc();
+                bool printed;
+                try { printed = PrintWindow(hwnd, hdc, 3); } // PW_CLIENTONLY | PW_RENDERFULLCONTENT
+                finally { graphics.ReleaseHdc(hdc); }
+                if (!printed) return "PrintWindow-denied";
+                if (!OwnsVisibleWindow(hwnd, pid)) return "owned-window-changed-during-print";
+            }
+            var colors = new HashSet<int>();
+            for (int y = 0; y < bitmap.Height; y += 13)
+                for (int x = 0; x < bitmap.Width; x += 13)
+                    colors.Add(bitmap.GetPixel(x, y).ToArgb());
+            bitmap.Save(file, ImageFormat.Png);
+            return String.Format("{0}x{1}; sampledColors={2}", bitmap.Width, bitmap.Height, colors.Count);
+        }
+    }
 }
 '@
 
@@ -164,7 +238,24 @@ function Show-ViewState($rootElement) {
         "pidMatches=$(@($labels -match "(?<![\d.])$RendererId(?![\d.])").Count) types=$types")
 }
 
+function Save-TaskManagerView([string]$phase) {
+    $taskMgr.Refresh()
+    if ($taskMgr.HasExited -or $taskMgr.SessionId -ne $sessionId -or $taskMgr.MainWindowHandle.ToInt64() -eq 0) {
+        throw 'The owned Task Manager window is no longer available.'
+    }
+    $h = $taskMgr.MainWindowHandle
+    $null = New-Item -ItemType Directory -Force -Path $pictureDir
+    [void][TaskManagerProbeNative]::SetForegroundWindow($h)
+    Start-Sleep -Milliseconds 500
+    foreach ($method in @('print-window', 'foreground-client')) {
+        $file = Join-Path $pictureDir "$phase-$method.png"
+        $observation = [TaskManagerProbeNative]::Capture($h, [uint32]$taskMgr.Id, $file, ($method -eq 'foreground-client'))
+        Write-Output "CAPTURE phase=$phase method=$method renderer=$RendererId taskMgr=$($taskMgr.Id) hwnd=$($h.ToInt64()) $observation"
+    }
+}
+
 Assert-IsolatedRenderer
+$pictureDir = Join-Path $PSScriptRoot '..\outputspp-refs-windows	askmgr-screens'
 $existing = @(Get-Process -Name Taskmgr -ErrorAction SilentlyContinue)
 if ($existing.Count -gt 0) {
     throw 'Existing Task Manager session detected. The probe needs a new owned window.'
@@ -203,6 +294,53 @@ try {
         Where-Object { Try-Pattern $_ $value } | Select-Object -First 1
     $row = $null
     $searchValue = Try-Pattern $search $value
+    if ($CaptureOnly) {
+        Save-TaskManagerView 'details-initial'
+        if ($searchValue -and !$searchValue.Current.IsReadOnly) {
+            $searchValue.SetValue([string]$RendererId)
+            Start-Sleep -Milliseconds 1800
+            Write-Output "DETAILS searchReadbackMatches=$($searchValue.Current.Value -eq [string]$RendererId)"
+            Save-TaskManagerView 'details-filtered'
+        } else {
+            Write-Output 'DETAILS searchReadbackMatches=unavailable'
+        }
+        Assert-IsolatedRenderer
+        $elements = @(Descendants $taskManagerWindow)
+        $summary = @($elements | ForEach-Object {
+            $element = $_
+            $bounds = $element.Current.BoundingRectangle
+            $matchingLabels = @(Labels $element | Where-Object {
+                $_ -match '(?i)(?<![\w.])Forsion\.exe(?![\w.])' -or $_ -match "(?<![\d.])$RendererId(?![\d.])" -or $_ -match '^(PID|Process ID)$'
+            })
+            if ($matchingLabels.Count) {
+                @{
+                    labels = $matchingLabels
+                    type = $element.Current.ControlType.ProgrammaticName
+                    className = $element.Current.ClassName
+                    offscreen = $element.Current.IsOffscreen
+                    rect = $(if (!$bounds.IsEmpty) { @($bounds.Left,$bounds.Top,$bounds.Width,$bounds.Height) } else { $null })
+                }
+            }
+        })
+        $readbackPath = Join-Path $pictureDir 'details-readback.json'
+        $evidence = [ordered]@{
+            rendererPid = $RendererId
+            ownerPid = $OwnerId
+            taskManagerPid = $taskMgr.Id
+            taskManagerHwnd = $taskMgr.MainWindowHandle.ToInt64()
+            searchReadbackMatches = ($searchValue -and $searchValue.Current.Value -eq [string]$RendererId)
+            detailsSelected = $(if ($selectDetails) { $selectDetails.Current.IsSelected } else { $null })
+            exactUiaRow = $null
+            endTaskInvoked = $false
+            controls = $elements.Count
+            matches = $summary
+        }
+        $evidence | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $readbackPath
+        $evidence.exactUiaRow = [bool](Find-TargetRow $taskManagerWindow)
+        $evidence | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $readbackPath
+        Write-Output "DETAILS exactUiaRow=$($evidence.exactUiaRow) endTaskInvoked=False"
+        return
+    }
     if ($searchValue -and !$searchValue.Current.IsReadOnly) {
         $searchValue.SetValue([string]$RendererId)
         Write-Output "DETAILS searchReadbackMatches=$($searchValue.Current.Value -eq [string]$RendererId)"
