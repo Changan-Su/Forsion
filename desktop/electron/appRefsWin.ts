@@ -412,7 +412,6 @@ public static class FsnAppRefs {
   public static bool FocusFromHotkey(long hwnd, int pid, long origin, int originPid, long deadline, out string step) {
     IntPtr target = new IntPtr(hwnd);
     IntPtr source = new IntPtr(origin);
-    uint targetPid;
     step = "invalid-target";
     if (hwnd <= 0 || origin <= 0 || pid <= 0 || originPid <= 0 || pid == originPid || target == source ||
         !IsOwnedHotkeyTarget(target, (uint)pid))
@@ -445,7 +444,7 @@ public static class FsnAppRefs {
         HotkeyLeaseLive(deadline) && AttachThreadInput(current, sourceThread, true)) {
       try {
         if (HotkeySourceThread(source, (uint)originPid, deadline) == sourceThread &&
-            GetWindowThreadProcessId(target, out targetPid) != 0 && targetPid == (uint)pid && HotkeyLeaseLive(deadline)) {
+            IsOwnedHotkeyTarget(target, (uint)pid) && HotkeyLeaseLive(deadline)) {
           step = "attached";
           BringWindowToTop(target);
         }

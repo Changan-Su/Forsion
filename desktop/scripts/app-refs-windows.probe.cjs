@@ -70,6 +70,7 @@ function checkHotkeyGuards(nativeTypes) {
   const expected = {
     attached: 'True|attached|1|1|1|80',
     'newer-foreground': 'False|direct|1|0|0|-1',
+    'reparent-after-direct': 'False|direct|1|1|1|-1',
     'deadline-boundary': 'False|direct|1|1|1|-1',
     'store-expiry': 'False|direct|1|1|1|-1',
     'revealed-owner-changed': 'False|invalid-target|0|0|0|-1',
