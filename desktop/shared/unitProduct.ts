@@ -1,6 +1,6 @@
 import basic from '../products/basic.json'
 import { resolveProduct } from './product'
-import { isMemberFeature, nativeFeatureSpaceIds, type NativeFeatureId } from './nativeFeatures'
+import { canServeFeature, seatServices, nativeFeatureSpaceIds, type NativeFeatureId } from './nativeFeatures'
 
 export interface UnitContribution {
   ids: readonly string[]
@@ -28,17 +28,18 @@ export interface PackagedUI {
 }
 
 /** The remote host can select identifiers only. Code and layouts must come from this Web build. */
-export function projectWebCatalog(catalog: { spaces: Row[]; activeSpace: string | null; unavailable?: boolean }, bundled: PackagedUI[], requested?: string) {
+export function projectWebCatalog(catalog: { spaces: Row[]; activeSpace: string | null; unavailable?: boolean; memberEngine?: boolean; memberNotes?: boolean }, bundled: PackagedUI[], requested?: string, servicesAvailable?: { market?: boolean; quota?: boolean }) {
   if (!Array.isArray(catalog.spaces) || (requested && (catalog.unavailable || requested !== catalog.activeSpace))) throw Error('Unavailable Unit catalog')
   const packages: UnitContribution[] = []
   const plugins: PackagedUI['plugin'][] = []
   const spaces: Recipe[] = []
   const grants = new Set<string>()
+  const services = seatServices(catalog.memberNotes === true, catalog.memberEngine === true)
   for (const row of catalog.spaces) {
     if (!row || typeof row.id !== 'string' || typeof row.version !== 'string' || grants.has(row.id)) throw Error('Invalid Unit catalog')
     grants.add(row.id)
     const feature = row.plugin
-    if (isMemberFeature(feature) && nativeFeatureSpaceIds([feature]).includes(row.id)) {
+    if (canServeFeature(feature, services) && nativeFeatureSpaceIds([feature]).includes(row.id)) {
       packages.push({ ids: [row.id], features: [feature] })
     }
   }
@@ -51,10 +52,13 @@ export function projectWebCatalog(catalog: { spaces: Row[]; activeSpace: string 
     spaces.push(...entry.spaces)
     packages.push({ ids: rows.map(row => row.id) })
   }
-  if (!packages.length) throw Error('No compatible Unit packages')
+  const market = servicesAvailable?.market === true
+  // A service-only page may show Home, but cannot resolve a deep link or activate a plugin.
+  if (!packages.length && !market && servicesAvailable?.quota !== true) throw Error('No compatible Unit packages')
   const active = catalog.activeSpace
   const compatible = active && packages.some(pack => pack.ids.includes(active))
   if (requested && !compatible) throw Error('Unavailable Unit Space')
   const product = unitProduct(packages, compatible ? active : null)
+  if (market) product.market = true
   return { product, plugins, spaces }
 }

@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { startUnitWeb } from '../desktop/electron/unitWeb'
+import { seatServices } from '../desktop/shared/nativeFeatures'
 import { unitProduct } from '../desktop/shared/unitProduct'
 import { resolveProduct } from '../desktop/shared/product'
 import basic from '../desktop/products/basic.json'
@@ -388,7 +389,11 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
         memberLifetime.signal.throwIfAborted()
         const policy = spaceProvider(unitId, identity.userId)
         if (!policy) throw new Error('Member space policy unavailable')
-        return { version: config.version, unitId, userId: identity.userId, memberData: true, memberNotes: !!memberNotes()?.memberNotes, memberEngine: !!managementOptions.memberEngine, ...memberSpaces(published().map(r => r.package), policy, requested) }
+        const notes = !!memberNotes()?.memberNotes
+        const engine = !!managementOptions.memberEngine
+        const catalog = memberSpaces(published().map(r => r.package), policy, requested, seatServices(notes, engine))
+        return { version: config.version, unitId, userId: identity.userId, memberData: true,
+          memberNotes: notes, memberEngine: engine, ...catalog }
       } : undefined
   const memberNotes = () => {
     const record = records.get('amadeus')

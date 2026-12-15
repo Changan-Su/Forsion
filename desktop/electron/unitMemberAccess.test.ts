@@ -289,8 +289,11 @@ it('projects published member adapters and exact packaged UI without a host pack
   const packs = [native('tangu'), native('automation'), extra]
   const policy = { packages: 'published' as const, entitlements: ['read'], defaultSpace: 'reader' }
   const imitation = { ...extra, manifest: { id: 'tangu', version: '2.0.0', apiVersion: 1 }, spaceIds: new Set(['tangu']) }
-  expect(memberSpaces([imitation], policy).spaces).toEqual([])
-  const catalog = memberSpaces(packs, policy)
+  expect(memberSpaces([imitation], policy, undefined, ['engine']).spaces).toEqual([])
+  const live = (config = policy as typeof policy & { preferredSpace?: string | null }) =>
+    ({ ...memberSpaces(packs, config, undefined, ['engine']), memberEngine: true })
+  expect(memberSpaces(packs, policy).spaces).toEqual([])
+  const catalog = live()
   expect(catalog.spaces.map(s => s.id)).toEqual(['tangu', 'reader'])
   const bundle = { plugin: { id: 'addon', version: '3.0.0', packagedSetup() {} },
     spaces: [{ slug: 'reader', plugin: 'addon', json: '{"id":"reader"}' }] }
@@ -298,21 +301,40 @@ it('projects published member adapters and exact packaged UI without a host pack
   expect(projected.product).toEqual(unitProduct([{ ids: ['tangu'], features: ['tangu'] }, { ids: ['reader'] }], 'reader'))
   expect(projected.plugins).toEqual([bundle.plugin])
   expect(memberSpaces([extra], policy).spaces).toEqual([])
-  expect(memberSpaces(packs, { ...policy, entitlements: [] }).spaces.map(s => s.id)).toEqual(['tangu'])
-  expect(memberSpaces(packs, { ...policy, packages: [] }).spaces).toEqual([])
-  expect(projectWebCatalog(memberSpaces(packs, { ...policy, preferredSpace: null }), [bundle]).product)
+  expect(memberSpaces(packs, { ...policy, entitlements: [] }, undefined, ['engine']).spaces.map(s => s.id)).toEqual(['tangu'])
+  expect(memberSpaces(packs, { ...policy, packages: [] }, undefined, ['engine']).spaces).toEqual([])
+  expect(projectWebCatalog(live({ ...policy, preferredSpace: null }), [bundle]).product)
     .toMatchObject({ defaultSpace: 'home', spaces: ['home'] })
   expect(() => projectWebCatalog({ spaces: [], activeSpace: null }, [])).toThrow()
   extra.manifest.version = '4.0.0'
-  expect(projectWebCatalog(memberSpaces(packs, policy), [bundle])).toMatchObject({
+  expect(projectWebCatalog(live(), [bundle])).toMatchObject({
     plugins: [], product: { defaultSpace: 'home', spaces: ['home'] },
   })
-  expect(() => projectWebCatalog(memberSpaces(packs, policy), [bundle], 'reader')).toThrow()
+  expect(() => projectWebCatalog(live(), [bundle], 'reader')).toThrow()
   bundle.plugin.version = '4.0.0'
-  expect(projectWebCatalog(memberSpaces(packs, policy), [bundle]).plugins).toHaveLength(1)
+  expect(projectWebCatalog(live(), [bundle]).plugins).toHaveLength(1)
   extra.spaceIds.add('unreviewed')
-  expect(projectWebCatalog(memberSpaces(packs, policy), [bundle])).toMatchObject({
+  expect(projectWebCatalog(live(), [bundle])).toMatchObject({
     plugins: [], product: { defaultSpace: 'home', spaces: ['home'] },
   })
-  expect(() => projectWebCatalog(memberSpaces(packs, policy), [bundle], 'reader')).toThrow()
+  expect(() => projectWebCatalog(live(), [bundle], 'reader')).toThrow()
+})
+
+it('requires the native service for every projected feature, including automation', async () => {
+  const { canServeFeature } = await import('../shared/nativeFeatures')
+  const { projectWebCatalog } = await import('../shared/unitProduct')
+  expect(canServeFeature('automation', ['engine'])).toBe(false)
+  expect(canServeFeature('automation', ['engine', 'scheduler'])).toBe(true)
+  const empty = { spaces: [], activeSpace: null }
+  expect(projectWebCatalog(empty, [], undefined, { market: true })).toMatchObject({
+    plugins: [], spaces: [], product: { spaces: ['home'], defaultSpace: 'home', market: true, agentBackend: false },
+  })
+  expect(() => projectWebCatalog(empty, [], 'tangu', { market: true })).toThrow()
+  const spaces = ['tangu', 'amadeus', 'calendar', 'automation', 'public'].map(id => ({ id, plugin: id, version: '1' }))
+  const catalog = { spaces, activeSpace: 'tangu', memberNotes: true, memberEngine: false }
+  expect(projectWebCatalog(catalog, []).product).toMatchObject({
+    defaultSpace: 'home', nativeFeatures: ['amadeus', 'calendar'], agentBackend: false,
+  })
+  expect(projectWebCatalog({ ...catalog, memberEngine: true }, []).product.nativeFeatures)
+    .toEqual(['tangu', 'amadeus', 'calendar'])
 })

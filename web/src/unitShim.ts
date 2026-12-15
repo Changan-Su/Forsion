@@ -1,3 +1,4 @@
+import { unitJsonReader, unitWebServices, type UnitWebServices } from './unitWebServices'
 /**
  * Unit 的网页投射:设备使用配对身份与远端文件桥;服务端投射使用既有 Account 的
  * tab 会话,按已安装插件声明装配云服务。两种形态共用 desktop renderer。
@@ -26,7 +27,7 @@ interface MemberPage {
   account: PluginAccount
   spaces: unknown[]
 }
-interface UnitMeta { member?: MemberPage; instanceId: string; name: string; version: string; projection?: 'public' | 'local'; inheritWebAccount?: boolean; localCapabilities?: { vault: boolean; engine: boolean; host: boolean }; visitorEngine?: boolean; browserStorage?: boolean; account?: { apiBase: string; loginPath: string; loginVia?: string; handoffTargets?: string[] }; capabilities?: UnitCloudCapabilities }
+interface UnitMeta { services?: UnitWebServices; member?: MemberPage; instanceId: string; name: string; version: string; projection?: 'public' | 'local'; inheritWebAccount?: boolean; localCapabilities?: { vault: boolean; engine: boolean; host: boolean }; visitorEngine?: boolean; browserStorage?: boolean; account?: { apiBase: string; loginPath: string; loginVia?: string; handoffTargets?: string[] }; capabilities?: UnitCloudCapabilities }
 
 const base = (): URL => new URL('.', document.baseURI)
 
@@ -399,6 +400,7 @@ export async function installUnitShim(): Promise<boolean> {
   // 服务器 Unit 装了首方包(Forsion Extend)才有商店可开(host.ts refreshProduct 按已装的包写 market)
   const account = member?.account ?? visitor?.capability
   const storePages = !!visitor && w.__FORSION_PRODUCT_RUNTIME__?.market === true
+  const services = meta.services
   w.tangu = {
     /** 设备页标志:共享层据此知道「这是别的设备曝出来的面」(插件清单走 unit/plugins)。 */
     unitPage: true,
@@ -414,7 +416,7 @@ export async function installUnitShim(): Promise<boolean> {
     initialConfig: mergedConfig(),
     // 商店:网页版装不了插件(marketTypes 空 → 不列目录、不给安装),只开插件提供的页(Extend 的会员 / 积分 / 道具)和投稿。
     // marketList 在这里只当商店入口(rb-market / open-market)的门控键,恒空。
-    ...(storePages ? { marketTypes: [], marketList: async () => ({ items: [] }) } : {}),
+    ...(storePages && !services?.market ? { marketTypes: [], marketList: async () => ({ items: [] }) } : {}),
     ...(account ? {
       account,
       ...(typeof account.login === 'function' && typeof account.logout === 'function' ? {
@@ -483,6 +485,7 @@ export async function installUnitShim(): Promise<boolean> {
       return liveConfig()
     },
     authStatus: account?.status || (async () => ({ loggedIn: false, cloudUrl: '', username: meta.name, nickname: meta.name, tokenSource: null })),
+    ...(published && account && services ? unitWebServices(unitJsonReader(account), services) : {}),
     ...visitor?.accountPresentation,
     ...(!published && !delegated ? {
     // 直连 provider 元数据(对方已剥 apiKey/baseUrl):模型选择器据此认出直连模型 ——

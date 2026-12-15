@@ -20,7 +20,23 @@ export function nativeFeatureEnabled(
   return profile.nativeFeatures === undefined ? legacyEnabled : profile.nativeFeatures.includes(feature)
 }
 
-/** Features with member-scoped service adapters. Owner automation and public publishing have no seat adapter. */
-export function isMemberFeature(id: unknown): id is NativeFeatureId {
-  return isNativeFeatureId(id) && (id === 'tangu' || id === 'amadeus' || id === 'calendar')
+// A front-end package declares a feature, not permission to use a service.
+// A transport can offer a subset without maintaining a second Space registry.
+export type UnitService = 'notes' | 'engine' | 'scheduler' | 'publishing'
+const requiredServices: Record<NativeFeatureId, readonly UnitService[]> = {
+  amadeus: ['notes'], calendar: ['notes'], tangu: ['engine'],
+  automation: ['engine', 'scheduler'], public: ['publishing'],
+}
+
+export function canServeFeature(id: unknown, services: readonly UnitService[]): id is NativeFeatureId {
+  return isNativeFeatureId(id) && requiredServices[id].every(service => services.includes(service))
+}
+
+// These are the only isolated transports installed by the seat host. Never
+// infer a scheduler or publishing authority from an installed package.
+export function seatServices(notes: boolean, engine: boolean): UnitService[] {
+  const services: UnitService[] = []
+  if (notes) services.push('notes')
+  if (engine) services.push('engine')
+  return services
 }

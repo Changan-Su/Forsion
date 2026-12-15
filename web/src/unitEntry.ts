@@ -1,8 +1,8 @@
 // Install the profile before any imports that read PRODUCT. Session transport belongs to the host.
 import { projectWebCatalog, type PackagedUI } from '../../desktop/shared/unitProduct'
-type Catalog = Parameters<typeof projectWebCatalog>[0] & { memberEngine?: boolean; memberNotes?: boolean; memberData?: boolean }
+type Catalog = Parameters<typeof projectWebCatalog>[0] & { memberData?: boolean }
 const host = window as unknown as {
-  __FORSION_UNIT_PAGE__?: { inventory?: { plugins: PackagedUI['plugin'][] }; member?: { requested?: string; catalog?: Catalog; bundled?: PackagedUI[] } }
+  __FORSION_UNIT_PAGE__?: { services?: { market?: boolean; quota?: boolean }; inventory?: { plugins: PackagedUI['plugin'][] }; member?: { requested?: string; catalog?: Catalog; bundled?: PackagedUI[] } }
   __FORSION_PRODUCT_RUNTIME__?: ReturnType<typeof projectWebCatalog>['product']
 }
 const page = host.__FORSION_UNIT_PAGE__
@@ -11,11 +11,11 @@ export let unitEntryError: Error | undefined
 try {
   if (page && member?.catalog) {
     const catalog = member.catalog
-    const { product, plugins, spaces } = projectWebCatalog(catalog, member.bundled || [], member.requested)
+    const { product, plugins, spaces } = projectWebCatalog(catalog, member.bundled || [], member.requested, page.services)
     host.__FORSION_PRODUCT_RUNTIME__ = product
     page.inventory = { plugins }
     Object.assign(member, {
-      spaces, data: catalog.memberData === true,
+      spaces, data: catalog.memberData === true && catalog.spaces.length > 0,
       notes: catalog.memberNotes === true && product.nativeFeatures?.includes('amadeus'),
       engineAvailable: catalog.memberEngine === true && product.agentBackend,
     })
@@ -25,6 +25,7 @@ try {
     const legacy = member as { plugins?: PackagedUI['plugin'][] }
     page.inventory = { plugins: legacy.plugins ?? [] }
   }
+  if (!member && page?.services?.market === true && host.__FORSION_PRODUCT_RUNTIME__) host.__FORSION_PRODUCT_RUNTIME__.market = true
 } catch (error) {
   // Let bootstrap show the normal retry UI before any renderer or storage starts.
   unitEntryError = error instanceof Error ? error : new Error('Invalid Unit catalog')

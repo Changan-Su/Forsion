@@ -1,4 +1,4 @@
-import { isMemberFeature, isNativeFeatureId } from '../desktop/shared/nativeFeatures'
+import { canServeFeature, isNativeFeatureId, type UnitService } from '../desktop/shared/nativeFeatures'
 import type { InstalledPackage } from './packages'
 
 /** Supplied by the trusted host for this member on this device. Missing policy is not an empty workspace. */
@@ -12,7 +12,7 @@ export interface MemberSpacePolicy {
 export type MemberSpaceProvider = (unitId: string, userId: string) => MemberSpacePolicy | null
 
 /** Navigation metadata only. This result never authorizes a later plugin, storage or engine operation. */
-export function memberSpaces(published: InstalledPackage[], policy: MemberSpacePolicy, requested?: string) {
+export function memberSpaces(published: InstalledPackage[], policy: MemberSpacePolicy, requested?: string, services: readonly UnitService[] = []) {
   if ((policy.packages !== 'published' && !Array.isArray(policy.packages)) || !Array.isArray(policy.entitlements) ||
       policy.entitlements.some(value => typeof value !== 'string') ||
       (policy.preferredSpace != null && typeof policy.preferredSpace !== 'string') ||
@@ -35,7 +35,7 @@ export function memberSpaces(published: InstalledPackage[], policy: MemberSpaceP
     const features = p.manifest.frontend?.features
     if (isNativeFeatureId(p.manifest.id) || [...p.spaceIds].some(isNativeFeatureId) || features) {
       if (!features || features.length !== 1 || features[0] !== p.manifest.id ||
-          p.spaceIds.size !== 1 || !p.spaceIds.has(features[0]) || !isMemberFeature(features[0])) return false
+          p.spaceIds.size !== 1 || !p.spaceIds.has(features[0]) || !canServeFeature(features[0], services)) return false
     }
     if (policy.packages === 'published') {
       // External UI must also match a trusted bundle in the renderer.
