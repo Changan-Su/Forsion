@@ -414,6 +414,18 @@ async function main() {
     check(`${kind} 卫星窗口从未挂载启动闪屏`, await page.locator('#tangu-splash').count() === 0)
   }
 
+  // The list can be ready before the off-screen main leaf mounts.
+  await open(html({ animation: 'none' }, '../../mobile/index.html'))
+  await page.evaluate(() => {
+    document.getElementById('root').innerHTML = '<div class="shell-host"><div class="mb-shell" data-nav="list"><div class="mb-drawer--left"><div class="mb-view"><button>Session</button></div></div></div></div>'
+  })
+  check('mobile: list-first does not wait for the deferred chat', !!await leaving())
+  await open(html({ animation: 'none' }, '../../mobile/index.html'))
+  await page.evaluate(() => {
+    document.getElementById('root').innerHTML = '<div class="ob-shell" data-step="signin">Sign in</div>'
+  })
+  check('mobile: sign-in does not need a workspace', !!await leaving())
+
   // ═══ 三个真实入口用的是同一份运行时 ═══
   for (const entry of ENTRIES) {
     const at = (config) => open(html(config, entry))

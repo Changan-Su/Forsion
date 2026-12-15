@@ -251,7 +251,7 @@ const ImageSet: React.FC<{ files: DisplayFile[]; cfg: TanguDesktopConfig; sessio
         {mainSrc && !/\.gif$/i.test(f.name) && (
           <button type="button" className="inline-set-link" onClick={() => void continueWithImage(mainSrc, f.name, sessionId)}><CornerDownRight size={12} />{translate('inlineSet.useThis')}</button>
         )}
-        {canvasEnabled && good.length > 0 && good.every(x => !srcs[fileKey(x)] || localChatImage(srcs[fileKey(x)]!)) && <button type="button" className="inline-set-link" disabled={good.some(x=>!srcs[fileKey(x)])} onClick={() => {
+        {canvasEnabled && (!window.tangu?.mobile || entry) && good.length > 0 && good.every(x => !srcs[fileKey(x)] || localChatImage(srcs[fileKey(x)]!)) && <button type="button" className="inline-set-link" disabled={good.some(x=>!srcs[fileKey(x)])} onClick={() => {
           const inputs = good.map(x => ({ name: x.name, src: srcs[fileKey(x)]! }))
           if (entry) void entry.images(inputs, good.indexOf(f))
           else void import('../views/imageStudio/fromChat').then(m => m.editChatImages(sessionId, inputs))

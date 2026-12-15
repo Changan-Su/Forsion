@@ -82,7 +82,7 @@ import { TeamSummary } from './chat2/TeamSummary'
 import { finishedReplyCount, tailTodoOf } from './chat2/tailTodo'
 import { useI18n } from '../i18n'
 import { effectiveTtsConfig, speakMessage, stopSpeaking, subscribeTts, ttsState, type TtsState } from '../services/ttsService'
-import { accountStorageId, focusTarget, homeTarget, targetForSession, useComposerRef, useEngineFocus } from '../services/engine/targets'
+import { accountStorageId, focusTarget, homeTarget, isPhoneRef, targetForSession, useComposerRef, useEngineFocus } from '../services/engine/targets'
 import { skillPinScope, useScopedSkills } from './chat2/useScopedSkills'
 import type { ViewProps } from '@lcl/engine/types'
 import { useShallow } from 'zustand/react/shallow'
@@ -398,7 +398,8 @@ export function ChatView({ leaf, params }: ViewProps) {
   // 否则 appStore 本身没变化时 React 不会重渲染选择器。
   const amadeusRoot = usePageStore((state) => state.vaultRoot)
   // 会话在别的电脑上(桌面作为调用方):这台电脑的笔记库 / 文件夹都不属于它的工作范围,也不许把本机路径写进那台的会话配置
-  const sessionElsewhere = useComposerRef(activeId).kind === 'unit'
+  const sessionRef = useComposerRef(activeId)
+  const sessionElsewhere = sessionRef.kind === 'unit'
 
   // 主区划线后交给侧栏的引用可能先于 chat-panel 挂载；目标承载一出现就消费，其他 ChatView 不碰。
   useEffect(() => {
@@ -661,7 +662,15 @@ export function ChatView({ leaf, params }: ViewProps) {
       if (y > touchY) release(); else if (y < touchY) resumeOnDown = true
       touchY = y
     }
-    const down = (e: PointerEvent): void => { pointerDown = e.pointerType !== 'touch'; previousTop = el.scrollTop; hold.pointer = true }
+    const down = (e: PointerEvent): void => {
+      pointerDown = e.pointerType !== 'touch'
+      previousTop = el.scrollTop
+      hold.pointer = true
+      // Android can scroll to a message without a touchmove (accessibility,
+      // keyboard, or focus). Following on pointerup would move another reply
+      // under the finger before the browser sends the click.
+      if (!pointerDown && window.tangu?.mobile && stickToBottom.current && el.scrollHeight - previousTop - el.clientHeight >= 40) release()
+    }
     const up = (): void => { pointerDown = false; if (hold.pointer) { hold.pointer = false; follow() } }
     // A release in another app never reaches this window.
     const away = (): void => { up() }
@@ -987,11 +996,12 @@ export function ChatView({ leaf, params }: ViewProps) {
     toggle: () => setExpandedRun(expandedRun === activeRun ? undefined : activeRun),
   } : null, [canExpand, activeRun, expandedRun])
   useEffect(() => { if (!operation?.expanded) setExpandedRun(undefined) }, [operation])
-  const creation = useCreationDesk(deskTakesFiles && !activityChat && followActive && leaf.loc === 'main' && !params.miniSurface && !params.readOnly
-    && !canvasOn && !sessionElsewhere && !window.tangu?.remoteCaller && !window.tangu?.mobile && activeId
+  const phoneCanvas = !!window.tangu?.mobile && !params.childSurface && !studioChat && ownerSpace === 'tangu' && isActiveSpace
+  const creation = useCreationDesk((window.tangu?.mobile ? phoneCanvas : deskTakesFiles) && !activityChat && followActive && leaf.loc === 'main' && !params.miniSurface && !params.readOnly
+    && !canvasOn && (!sessionElsewhere || (phoneCanvas && isPhoneRef(sessionRef))) && !window.tangu?.remoteCaller && activeId
     && !childSelections[activeId] && !showReview && !operation?.expanded ? activeId : null)
   const occupied = deskOpenNow || !!humanOpen
-  const full = !!creation.current && (creation.expanded || !creationFits || occupied)
+  const full = !!creation.current && (phoneCanvas || creation.expanded || !creationFits || occupied)
   return (
     <CreationContext.Provider value={creation.entry}>
     <ReviewContext.Provider value={params.childSurface || canvasOn || window.tangu?.remoteCaller || sessionElsewhere ? null : setReview}>
@@ -1452,7 +1462,7 @@ export function ChatView({ leaf, params }: ViewProps) {
       </div>}
       </div>
       {creation.current && <ErrorBoundary key={'creation:' + creation.current.key}>
-        <Suspense fallback={null}><CreationDesk desk={creation} work={creation.current} full={full} canSplit={creationFits && !occupied} /></Suspense>
+        <Suspense fallback={null}><CreationDesk desk={creation} work={creation.current} full={full} canSplit={!phoneCanvas && creationFits && !occupied} /></Suspense>
       </ErrorBoundary>}
       {showReview && <PullReview key={JSON.stringify(review)} target={review} readOnly={!!params.readOnly} close={() => setReview(undefined)} />}
       {deskEnabled && (!creation.current || occupied) && activeId && !childSelections[activeId] && !canvasOn && !showReview ? (

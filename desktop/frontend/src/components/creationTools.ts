@@ -1,7 +1,8 @@
 // Host-owned surfaces exposed through the existing inline file boundary.
 // The plugin supplies draft callbacks. Neither Studio imports the chat store.
 import { lazyRetry } from '../lazyRetry'
-import { codingInTangu, imageInTangu } from '../spaceLanding'
+import { codingInTangu } from '../spaceLanding'
+import { chatCanvasAvailable as imageInTangu } from '../useCanvasEntry'
 import { MAX_ATTACHMENTS, TOTAL_B64_BUDGET } from './imageMarkupModel'
 
 const canvas = () => import('../views/creation/CreationImages')

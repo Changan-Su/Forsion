@@ -1361,6 +1361,20 @@ html[data-glass='off'] .hp-root .hp-composer .project-pill::before {
 }
 .hp-root.hp-phone.hp-composer-focused .hp-title { opacity: 1; transform: none; }
 
+/* Short landscape windows with a navigation row have room for only one
+ * recent item above the input. Put the handle beside it, not over it. */
+@media (orientation: landscape) and (max-height: 500px) {
+  [data-mobile-root] .mb-view[data-navrow] .hp-root.hp-phone {
+    --hp-padding-block: calc(5 * var(--hp-dp));
+  }
+  [data-mobile-root] .mb-view[data-navrow] .hp-phone .hp-wallpaper-button {
+    top: calc(var(--mb-top) + 2px);
+  }
+  [data-mobile-root] .mb-view[data-navrow] .hp-phone .hp-continue { flex-direction: row; gap: 12px; }
+  [data-mobile-root] .mb-view[data-navrow] .hp-phone .hp-continue-title { gap: 12px; }
+  [data-mobile-root] .mb-view[data-navrow] .hp-phone .hp-continue-list { min-width: 0; flex: 1 1 0; }
+}
+
 /* 字阵下关掉两样(须在文件末尾:与上面的聚焦虚化同特异性):四边的边缘模糊会把边上的字糊掉,且字一变就整屏重新取样;
  * 聚焦虚化后的字阵是一片灰。只管主题背景,换成照片 / 必应时(data-wallpaper)照旧。 */
 .hp-root[data-theme-preset='glyph']:not([data-wallpaper='true']) .hp-wallpaper-edge { display: none; }
