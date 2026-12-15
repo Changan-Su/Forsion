@@ -390,14 +390,20 @@ describe('collections in the Add-ons tab', () => {
     await act(async () => root.unmount()); root = createRoot(host)
     down = false
     routes['GET /market/subscriptions'] = () => ({ status: 200, json: { limit: 500, items: [{ itemId: 'a1', available: true, reason: null, item: { ...addon('a1'), installSlug: SL('a1') }, install: { id: 'a1', installSlug: SL('a1'), type: 'amadeus-plugin', version: '1.0.0' }, dataAccess: cell }] } })
-    await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketSubscriptions, { store }))) })
-    await settle()
+    // The list renders after the disk-backed replay finishes, including a no-op replay.
+    const openInstalled = async () => {
+      await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketSubscriptions, { store }))) })
+      await vi.waitFor(async () => {
+        await tick()
+        expect(q('[data-market-subscriptions="1"]')).toBeTruthy()
+      }, { timeout: 3000 })
+    }
+    await openInstalled()
     expect(cell).toEqual({ 'p-tally': false })
     expect(calls('PUT', '/market/items/a1/subscription').map((r) => r.body)).toEqual([{ dataAccess: { 'p-tally': false } }, { dataAccess: { 'p-tally': false } }])
     // sent once: opening it again sends nothing more
     await act(async () => root.unmount()); root = createRoot(host)
-    await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketSubscriptions, { store }))) })
-    await settle()
+    await openInstalled()
     expect(calls('PUT', '/market/items/a1/subscription')).toHaveLength(2)
   })
 
