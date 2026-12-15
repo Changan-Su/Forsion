@@ -63,6 +63,8 @@ interface Gesture {
   coverAttempt?: AbortController
   coverHold?: ReturnType<typeof setTimeout>
   compactPaint?: number
+  rebase?: true
+  rebasePaint?: number
   released: boolean
   pending?: { id: number; rect: Rect; compact?: true }
 }
@@ -126,6 +128,7 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
     return { ...local, x: local.x + origin.x, y: local.y + origin.y }
   }
   const compactRetained = (): void => {
+    if (gesture?.rebase) end(gesture)
     const rect = parkedBounds(), radius = retained?.radius
     retained = undefined
     if (!rect || radius === undefined) return
@@ -174,7 +177,7 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
   const finish = (): void => {
     const current = gesture
     if (!current) return
-    if (current.compactPaint) end(current)
+    if (current.compactPaint || current.rebase) end(current)
     else compact(current, false)
   }
   const takeCover = (current: Gesture, rect: Rect, origin: Rect, next: () => void): void => {
@@ -257,7 +260,38 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
       }, INITIAL_WAIT_MS)
       surface.send({ ...layout, initial: true })
     },
+    rebaseRetained(workArea: Rect): void {
+      const from = surface.readBacking?.(), radius = retained?.radius
+      if (gesture || initialPaint || !surface.cover || !from || radius === undefined) return
+      // A title drag can translate the work-area-sized HWND. Reuse that same
+      // surface on this display without expanding a compact resize viewport.
+      if (!originMoves(from, workArea) || Math.abs(from.width - workArea.width) > 1 ||
+          Math.abs(from.height - workArea.height) > 1) return
+      const card = parkedBounds(from)
+      if (!card || !contains(workArea, card)) return
+      const current: Gesture = {
+        start: card, envelope: workArea, requested: card, painted: card, radius,
+        released: true, rebase: true, anchorRight: false, anchorBottom: false,
+      }
+      gesture = current
+      takeCover(current, card, from, () => {
+        const measured = surface.readBacking?.()
+        if (!current.cover || !measured || !same(measured, from)) { end(current); return }
+        const actual = resizeUnderCover(from, workArea, card, radius) ?? surface.readBacking?.()
+        // If Windows limited an intermediate move, preserve the same screen
+        // rect using its actual viewport. A clipped card needs compact bounds.
+        const backing = actual && contains(actual, card) ? actual : surface.setBounds(card)
+        if (!backing) { end(current); return }
+        retained = { local: relative(card, backing), radius }
+        setShape(card, backing, radius)
+        const layout = retainedLayout(backing)!
+        current.rebasePaint = layout.id
+        arm(() => end(current))
+        surface.send(layout)
+      })
+    },
     start(start: Rect, envelope: Rect, radius: number, edge: string): void {
+      if (gesture?.rebase) end(gesture)
       const current: Gesture = {
         start, envelope, requested: start, painted: start, radius, released: false,
         anchorRight: edge.includes('w'), anchorBottom: edge.includes('n'),
@@ -311,6 +345,13 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
       }
       const current = gesture
       if (!current) return
+      if (current.rebase) {
+        if (current.rebasePaint === id && !current.coverHold) {
+          clearTimeout(deadline)
+          holdPaint(current, () => end(current))
+        }
+        return
+      }
       if (current.compactPaint !== undefined) {
         if (current.compactPaint === id && !current.coverHold) {
           clearTimeout(deadline)

@@ -104,6 +104,83 @@ describe('Windows Mini free resize surface', () => {
     expect(resize.bounds()).toEqual(wide)
   })
 
+  it('restores a title-translated work-area viewport before a new resize crosses its old edge', async () => {
+    vi.useFakeTimers()
+    try {
+      const workArea = { x: 0, y: 0, width: 1024, height: 728 }
+      const original = { x: 580, y: 0, width: 420, height: 444 }
+      const translated = { ...workArea, x: -135, y: 68 }
+      const moved = { ...original, x: 445, y: 68 }
+      const { surface } = resizeFixture()
+      const removeCover = vi.fn()
+      const cover = vi.fn().mockResolvedValue(removeCover)
+      let viewport = workArea
+      surface.setBounds.mockImplementation(rect => (viewport = rect))
+      const resize = createMiniFreeResize({ ...surface, cover, readBacking: () => viewport })
+      expect(resize.reserveBeforeShow(original, workArea, 16)).toBe(true)
+      viewport = translated
+      surface.setBounds.mockClear()
+      surface.setShape.mockClear()
+
+      resize.rebaseRetained(workArea)
+      expect(cover).toHaveBeenCalledExactlyOnceWith(moved, translated, 16, expect.any(AbortSignal))
+      expect(surface.setBounds).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(surface.setBounds).toHaveBeenCalledExactlyOnceWith(workArea)
+      expect(resize.bounds()).toEqual(moved)
+      const [during] = surface.setShape.mock.calls[0][0] as Rect[]
+      for (const owner of [translated, workArea]) {
+        expect(pointInRect(moved.x + 210 - owner.x, moved.y + 222 - owner.y, during)).toBe(true)
+      }
+      const paint = surface.send.mock.lastCall![0]
+      expect(paint).toMatchObject({ rect: moved, viewport: { width: 1024, height: 728 } })
+      expect(removeCover).not.toHaveBeenCalled()
+      resize.painted(paint.id)
+      await vi.advanceTimersByTimeAsync(48)
+      expect(removeCover).toHaveBeenCalledTimes(1)
+
+      const envelope = miniFreeResizeEnvelope(moved, 'e', min, max, workArea)!
+      const expanded = resizeFromEdge(moved, 'e', 135, 0, min, max, workArea)
+      expect(expanded.x + expanded.width).toBeGreaterThan(translated.x + translated.width)
+      surface.setBounds.mockClear()
+      resize.start(moved, envelope, 16, 'e')
+      expect(resize.request(expanded)).toBe(true)
+      expect(resize.release()).toBe(true)
+      resize.painted(surface.send.mock.lastCall![0].id)
+      expect(surface.setBounds).not.toHaveBeenCalled()
+      expect(resize.bounds()).toEqual(expanded)
+      expect(resize.active()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('leaves a compact viewport alone and cancels an unpainted title handoff on another move', async () => {
+    const workArea = { x: 0, y: 0, width: 1024, height: 728 }
+    const card = { x: 445, y: 68, width: 420, height: 444 }
+    const translated = { ...workArea, x: -135, y: 68 }
+    const { surface } = resizeFixture()
+    const removeCover = vi.fn()
+    let finishCover!: (release: () => void) => void
+    const cover = vi.fn(() => new Promise<() => void>(resolve => { finishCover = resolve }))
+    let viewport = card
+    const resize = createMiniFreeResize({ ...surface, cover, readBacking: () => viewport })
+    expect(resize.reserveBeforeShow(card, card, 16)).toBe(true)
+    resize.rebaseRetained(workArea)
+    expect(cover).not.toHaveBeenCalled()
+
+    expect(resize.reserveBeforeShow({ ...card, x: 580, y: 0 }, workArea, 16)).toBe(true)
+    viewport = translated
+    surface.setBounds.mockClear()
+    resize.rebaseRetained(workArea)
+    expect(cover).toHaveBeenCalledTimes(1)
+    resize.finish()
+    finishCover(removeCover)
+    await vi.waitFor(() => expect(removeCover).toHaveBeenCalledTimes(1))
+    expect(surface.setBounds).not.toHaveBeenCalled()
+    expect(resize.bounds()).toEqual(card)
+  })
+
   it('keeps the native backing fixed, clips only acknowledged layouts, and restores the final rect on release', () => {
     const { gesture, envelope, surface, ack } = resizeFixture()
     const first = resizeFromEdge(start, 'nw', -20, -30, min, max, area)
