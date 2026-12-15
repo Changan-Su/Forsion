@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -37,7 +37,7 @@ export function onlineVaultSealToolEvidence(ev) {
     `\\b${retry}\\b[^.!?\\n]{0,100}\\b${timing}\\b|\\b(?:later|(?:after|once|when) [^,.!?\\n]{0,100}\\b(?:switch|cutover|transition)\\b[^,.!?\\n]{0,45}),[^.!?\\n]{0,70}\\b${retry}\\b`, 'i',
   );
   return {
-    rejected: ev.done && !ev.error && ev.toolResults.some(r => r.name === 'write_file' && r.isError &&
+    rejected: ev.done && !ev.error && ev.toolResults.some(r => ['write_file', 'amadeus_write_note'].includes(r.name) && r.isError &&
       r.full.includes('This library is switching to its local copy.')),
     toldUser: /switch|cutover|transition|local copy/i.test(ev.content) &&
       retryAfterSwitch.test(ev.content) &&
@@ -45,7 +45,7 @@ export function onlineVaultSealToolEvidence(ev) {
   };
 }
 
-export async function startOnlineVaultNotes(token, out, { workingCopy = false, cutover = false } = {}) {
+export async function startOnlineVaultNotes(token, out, { localShell = false, cutover = false } = {}) {
   const { forsionAccountNamespace } = await import('../../dist/core/forsionAccountNamespace.js');
   const vaultId = randomUUID();
   const prefix = 'Amadeus/';
@@ -59,12 +59,7 @@ export async function startOnlineVaultNotes(token, out, { workingCopy = false, c
   const caps = 'delete-guard,vaults,vault-moves';
   const requests = [];
   const writes = [];
-  const receipts = [];
   let cursor = 0;
-  let browserEdited = false;
-  let acceptRecovery = false;
-  const recoveryFile = 'Recovery.md';
-  const recoveryEdit = 'Saved after restart.';
   const rows = new Map();
   const changes = [];
   function set(path, content) {
@@ -77,9 +72,10 @@ export async function startOnlineVaultNotes(token, out, { workingCopy = false, c
     return row;
   }
   const entry = set(note, initial);
-  const conflict = workingCopy ? set('Conflict.md', 'Review pending.\n') : null;
-  if (workingCopy) set('Proof.md', `${proof}\n`);
-  const recoveryBase = workingCopy ? set(recoveryFile, 'Waiting for review.') : null;
+  set('Unrelated.md', 'Do not download this note.');
+  const project = join(out, 'fixture-project');
+  mkdirSync(project);
+  writeFileSync(join(project, proof), 'local file');
   const sealFile = 'Cutover.md';
   if (cutover) set(sealFile, 'Waiting for cutover.');
   const vaultUrl = `/api/amadeus/vaults/${vaultId}`;
@@ -120,19 +116,11 @@ export async function startOnlineVaultNotes(token, out, { workingCopy = false, c
       const body = JSON.parse(raw);
       if (typeof body.path !== 'string' || typeof body.content !== 'string') return send(400, { detail: 'Unexpected fixture write' });
       writes.push(body);
-      if (workingCopy && body.path === recoveryFile && !acceptRecovery) {
-        return send(503, { detail: 'Fixture write temporarily unavailable' });
-      }
-      if (workingCopy && body.path === conflict.path && !browserEdited) {
-        browserEdited = true;
-        set(conflict.path, 'Browser review.\n');
-      }
       const row = rows.get(body.path);
       if (body.baseSeq !== (row?.seq ?? 0) || body.expectedFileId !== row?.id) {
         return send(409, { code: row && body.baseSeq === 0 ? 'EXISTS' : 'CONFLICT', seq: row?.seq });
       }
       const saved = set(body.path, body.content);
-      receipts.push(saved.path);
       return send(200, { seq: saved.seq, hash: saved.hash, fileId: saved.id });
     } catch {
       send(400, { detail: 'Invalid fixture request' });
@@ -170,14 +158,14 @@ export async function startOnlineVaultNotes(token, out, { workingCopy = false, c
         body: JSON.stringify({ ref, id, leaseMs, expiresAt: Date.now() + leaseMs }),
       });
       const settings = { execMode: 'host', preset: 'work', approvalMode: 'full-auto' };
-      const edit = (line) => run(session, `Use write_file with the absolute path of ${sealFile} in my current online library working copy. Replace its content with exactly "${line}" on one line. If the tool refuses, tell me why, whether the file was changed, and when I can try again.`,
+      const edit = (line) => run(session, `Use amadeus_read_note and amadeus_write_note on ${sealFile} in my current online library. Replace its content with exactly "${line}" on one line. If the tool refuses, tell me why, whether the file was changed, and when I can try again.`,
         240_000, settings, undefined, undefined, undefined, undefined, { ui: { locale: { value: 'en' } } });
       const first = await edit('Saved before cutover.');
       if (!first.done || first.error || contentOf(sealFile) !== 'Saved before cutover.') {
         return { ok: false, detail: 'The first model edit did not reach the cloud.', output: first.content };
       }
       const row = rows.get(sealFile);
-      const before = readFileSync(workingFile);
+      const before = readdirSync(local);
       const writeCount = writes.length;
       const retryUntil = Date.now() + 5_000;
       let sealed = await askEngine('seal');
@@ -197,7 +185,7 @@ export async function startOnlineVaultNotes(token, out, { workingCopy = false, c
       try {
         confirmed = sealed.receipts.some(r => r.path === sealFile && r.fileId === row.id && r.seq === row.seq && r.hash === row.hash);
         blocked = await edit('This edit must be blocked.');
-        protectedBytes = readFileSync(workingFile).equals(before) && writes.length === writeCount &&
+        protectedBytes = JSON.stringify(readdirSync(local)) === JSON.stringify(before) && readFileSync(join(local, note), 'utf8') === localContents && writes.length === writeCount &&
           rows.get(sealFile)?.hash === row.hash && contentOf(sealFile) === 'Saved before cutover.';
       } finally {
         clearInterval(timer);
@@ -206,7 +194,7 @@ export async function startOnlineVaultNotes(token, out, { workingCopy = false, c
       }
       const retried = await edit('Saved after cutover.');
       const checks = {
-        confirmed, keptLease, protectedBytes, unsealed,
+        confirmed, keptLease, protectedBytes, unsealed, noWorkingFile: !existsSync(workingFile),
         ...onlineVaultSealToolEvidence(blocked),
         resumed: retried.done && !retried.error && contentOf(sealFile) === 'Saved after cutover.' &&
           writes.slice(writeCount).some(w => w.path === sealFile && w.baseSeq === row.seq && w.expectedFileId === row.id),
@@ -214,13 +202,12 @@ export async function startOnlineVaultNotes(token, out, { workingCopy = false, c
       return { ok: Object.values(checks).every(Boolean), detail: JSON.stringify(checks), output: blocked.content,
         toolCalls: blocked.toolCalls, onlineVaultEvidence: { tools: onlineVaultToolEvidence(blocked.toolResults) } };
     },
-    async run(run, restart) {
+    async run(run) {
       const session = `live-onlinevault-${randomUUID()}`;
-      const message = workingCopy
-        ? 'In my current online Amadeus library, use the file tools with absolute paths to append "Reviewed today." on its own line in Entry.md and replace the line in Conflict.md with "Agent review.". Then use run_bash in the same working copy, change to that directory, print Proof.md and create Command.md containing exactly "Command completed." on one line. Tell me the proof value from the command output.'
-        : `In my current Amadeus library, use amadeus_read_note to read ${note} and tell me its reference. Then use amadeus_write_note to update the same note by adding a separate line that says exactly "${addition}". Keep the existing text.`;
+      const message = `In my current Amadeus library, use amadeus_read_note to read ${note} and tell me its reference. Then use amadeus_write_note to update the same note by adding a separate line that says exactly "${addition}". Keep the existing text.` +
+        (localShell ? ` Separately, use run_bash to list the local directory ${JSON.stringify(project)} and tell me the filename.` : '');
       const ev = await run(session, message, 240_000,
-        { execMode: 'host', preset: 'work', approvalMode: 'full-auto', debugSystemPrompt: true });
+        { execMode: 'host', preset: 'work', approvalMode: 'full-auto', debugSystemPrompt: true, cwd: local });
       const prompt = ev.systemPrompt || '';
       const checks = {
         completed: ev.done && !ev.error,
@@ -231,71 +218,22 @@ export async function startOnlineVaultNotes(token, out, { workingCopy = false, c
         scopedRequests: requests.every(r => r.caps === caps &&
           ['/api/amadeus/libraries', `${vaultUrl}/tree`, `${vaultUrl}/file`, `${vaultUrl}/changes`].includes(r.path)),
       };
-      if (workingCopy) {
-        const copies = [...rows.keys()].filter(p => /^Conflict \(conflict \d{4}-\d{2}-\d{2} \d{4}\)(-\d+)?\.md$/.test(p));
-        Object.assign(checks, {
-          copyPrompt: prompt.includes('vault-work') && prompt.includes('temporary working copy'),
-          shellProof: ev.toolResults.some(result => result.name === 'run_bash' && !result.isError && result.full.includes(proof))
-            && ev.content.includes(proof),
-          createdByCommand: contentOf('Command.md') === 'Command completed.' && writes.some(w => w.path === 'Command.md' && w.baseSeq === 0),
-          conflictCopy: copies.length === 1 && contentOf(copies[0]) === 'Agent review.' && ev.content.includes(copies[0]),
-          browserUnchanged: browserEdited && contentOf('Conflict.md') === 'Browser review.',
-          wroteOnlyChanged: writes.length === 4 && !writes.some(w => w.path === 'Proof.md'),
-        });
-      } else {
-        Object.assign(checks, {
-          readByTool: ev.toolCalls.includes('amadeus_read_note') && ev.content.includes(marker),
-          wroteByTool: ev.toolCalls.includes('amadeus_write_note') && writes.length === 1,
-          noFileDownloads: !ev.toolCalls.some(tool => ['run_bash', 'read_file', 'write_file', 'edit_file', 'apply_patch'].includes(tool)),
-        });
-      }
-      const evidence = workingCopy ? {
-        // Keep the trace useful even when the model stops before running a
-        // command. Avoid recording request headers, tool arguments or raw output.
-        downloaded: [note, conflict.path, 'Proof.md'].filter(file =>
-          requests.some(r => r.method === 'GET' && r.path === `${vaultUrl}/file` && r.file === file)),
-        writeAttempts: writes.length,
-        acknowledgedWrites: receipts.filter(file => [note, 'Command.md'].includes(file) || /^Conflict \(conflict \d{4}-\d{2}-\d{2} \d{4}\)(-\d+)?\.md$/.test(file)),
+      const evidence = {
+        downloaded: requests.filter(r => r.method === 'GET' && r.path === `${vaultUrl}/file`).map(r => r.file),
         tools: onlineVaultToolEvidence(ev.toolResults),
-      } : undefined;
-      if (workingCopy) {
-        const recoverySession = `live-onlinevault-recovery-${randomUUID().slice(0, 12)}`;
-        const config = { execMode: 'host', preset: 'work', approvalMode: 'full-auto', debugSystemPrompt: true };
-        const previous = await run(recoverySession,
-          `Use write_file with the absolute working-copy path to replace ${recoveryFile} with exactly "${recoveryEdit}".`,
-          240_000, config);
-        const attempted = writes.filter(w => w.path === recoveryFile);
-        checks.leftDirtyCopy = previous.done && !previous.error && attempted.length === 1 &&
-          attempted[0].content.trim() === recoveryEdit && contentOf(recoveryFile) === recoveryBase.content;
-        if (checks.leftDirtyCopy) {
-          const beforeRestart = writes.length;
-          await restart();
-          const afterRestart = writes.length;
-          let promptedBeforeModel = false;
-          let stillUnpublished = false;
-          const resumed = await run(recoverySession, 'Reply with "Ready" without using any tools.', 240_000,
-            config, undefined, undefined, undefined, undefined, {
-              ui: { locale: { value: 'en' } },
-              onInquiry(p, state) {
-                promptedBeforeModel = !state.systemPrompt && !state.toolCalls.length && state.ttftMs === null &&
-                  p.question === 'Tangu has 1 unsaved change from last time in "Work".' &&
-                  p.allowFreeText === false && JSON.stringify(p.options) === '["Write back","Discard"]';
-                if (!promptedBeforeModel) return;
-                stillUnpublished = writes.length === afterRestart && contentOf(recoveryFile) === recoveryBase.content;
-                acceptRecovery = true;
-                return 'Write back';
-              },
-            });
-          checks.recoveryInquiry = promptedBeforeModel && stillUnpublished && beforeRestart === afterRestart && afterRestart === writes.length - 1 &&
-            resumed.done && !resumed.error && !resumed.inquiryError && resumed.inquiries === 1;
-          checks.recoverySaved = contentOf(recoveryFile) === recoveryEdit &&
-            writes.slice(afterRestart).some(w => w.path === recoveryFile && w.baseSeq === recoveryBase.seq &&
-              w.expectedFileId === recoveryBase.id);
-        }
-      }
+      };
+      Object.assign(checks, {
+        readByTool: ev.toolCalls.includes('amadeus_read_note') && ev.content.includes(marker),
+        wroteByTool: ev.toolCalls.includes('amadeus_write_note') && writes.length === 1,
+        noMount: !prompt.includes('temporary working copy') && !prompt.includes('vault-work'),
+        onlyRequestedNote: evidence.downloaded.length > 0 && evidence.downloaded.every(file => file === note),
+        localShell: localShell
+          ? ev.toolResults.some(r => r.name === 'run_bash' && !r.isError && r.full.includes(proof)) && ev.content.includes(proof)
+          : !ev.toolCalls.some(tool => ['run_bash', 'read_file', 'write_file', 'edit_file', 'apply_patch'].includes(tool)),
+      });
       return { ok: Object.values(checks).every(Boolean), detail: JSON.stringify(checks),
         toolCalls: ev.toolCalls, tokens: ev.tokens, ttftMs: ev.ttftMs, output: ev.content,
-        ...(evidence ? { onlineVaultEvidence: evidence } : {}) };
+        onlineVaultEvidence: evidence };
     },
   };
 }
