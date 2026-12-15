@@ -7,6 +7,7 @@ import { currentPlatform } from './platform'
 
 export interface WidgetRecordRow { id: string; cells: Record<string, unknown> }
 export interface WidgetOriginal {
+  createdAt?: string
   id: string
   rev: number
   name: string
@@ -81,6 +82,7 @@ let listGen = 0
 /** 原件变了(工具结果 / 回前台 / 恢复):重读所有正在看的。旧值留着画,读回来再换,不闪。 */
 export function invalidateWidgets(): void {
   for (const id of cache.keys()) ensure(id, true)
+  if(typeof window!=='undefined') window.dispatchEvent(new Event('forsion-widget-change'))
   listGen++
   emit()
 }

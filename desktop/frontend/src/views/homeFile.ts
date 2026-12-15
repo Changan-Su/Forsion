@@ -91,3 +91,14 @@ export function decodeHome(text: string, name: string, muse: boolean) {
     compile(page.manifest, content) !== text) throw Error('Invalid blocks')
   return page
 }
+
+function validPath(path: string) {
+  return /\.dashboard\.md$/i.test(path) && !/[\\:\x00-\x1f]/.test(path)
+    && path.split('/').every(part => part && part !== '.' && part !== '..')
+}
+export function knownHome(path: string, files: string[], pages: string[] = []) {
+  return validPath(path) && (files.includes(path) || pages.includes(path))
+}
+export function vaultHomes(files: string[], pages: string[] = []) {
+  return [...new Set([...files.filter(validPath), ...pages.filter(validPath)])]
+}

@@ -63,6 +63,7 @@ import { createCaretMemory } from './caretMemory'
 import { findTextHit, unfoldToReveal } from './revealText'
 import { isLoneBlockId, trailingBlockId } from '@amadeus-shared/pdfLink'
 import { editorModeOf, useUiOverlay } from '../../amadeusOverlayStore'
+import { NoteCanvasBackground } from '../../views/DashboardBackground'
 import { CanvasSegPortal, canvasModesSpec } from './CanvasModeSeg'
 import { nestedPanelPlacement, rectAnchor, useViewModes } from '@lcl/engine'
 import { claimCanvasToggle, releaseCanvasToggle } from './canvasToggleCommand'
@@ -4358,6 +4359,20 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         >
           {/* 模式钮(AFFiNE 同位:页面右上)。整篇零画布数据时也照常显示 —— 画布是任意笔记随时
               可用的能力,不是某种文件类型的特权;点进去只是换视角,不写盘(见 toggleCanvas)。 */}
+          {fullCanvas && !readOnly && !compact && <NoteCanvasBackground page={path} binding={{
+            read: () => foreignFmText(pipe.fm),
+            write: async (yaml) => {
+              if (pipe.readOnly || pipe.retired || pipe.dead || pipe.held) throw Error('Inactive document')
+              const next = setForeignFm(pipe.fm, yaml)
+              if (foreignFmText(next).trim() !== yaml.trim()) throw Error('Invalid metadata')
+              pipe.fm = next
+              setFmVer((v) => v + 1)
+              syncSrcDraft()
+              pipe.pending = true
+              await writeNow(true)
+              if (pipe.retired || pipe.dead || pipe.gone != null) throw Error('Document unavailable')
+            },
+          }} />}
           <CanvasStage
             path={path}
             vaultRoot={vaultRoot}

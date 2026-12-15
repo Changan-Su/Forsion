@@ -5,16 +5,17 @@ import { expect, it, vi } from 'vitest'
 import { HomePanel, HomeWorkspace } from './HomeWorkspace'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
-const state = vi.hoisted(() => ({ open: vi.fn(), root: 'first', account: 'person', connState: 'idle', detached: false, save: vi.fn(), muse: false, file: false }))
+const state = vi.hoisted(() => ({ open: vi.fn(), claimed:false, list:vi.fn(), read:vi.fn(), root: 'first', account: 'person', connState: 'idle', detached: false, save: vi.fn(), muse: false, file: false }))
 vi.mock('@lcl/engine', () => ({ getView: () => undefined, useWorkspace: { getState: () => ({ openView: state.open }) } }))
 vi.mock('@lcl/engine/uiMode', () => ({ get IS_VIEW_WINDOW() { return state.detached } }))
 vi.mock('../stores/homeCatalog', () => ({ useHomeAgentAvatars: () => ({}) }))
+vi.mock('../builtins/homepage', () => ({useHomepageClaimed:()=>state.claimed}))
 vi.mock('../builtins', () => ({ useBuiltins: () => state.muse }))
 vi.mock('../amadeusPlugins', () => ({}))
 vi.mock('../amadeusNav', () => ({}))
 vi.mock('../features/runtime', () => ({ museAvailable: () => true }))
 vi.mock('../services/engine/targets', () => ({ homeTarget: () => 'test' }))
-vi.mock('../i18n', () => ({ registerMessages: vi.fn(), useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('../i18n', () => ({ registerMessages: vi.fn(), useI18n: () => ({ t: (key: string) => key==='homeFiles.Today'?'今日安排':key }) }))
 vi.mock('../stores/appStore', () => {
   const getState = () => ({ authInfo: { accountId: state.account }, cfgLoaded: true, desktopMode: 'managed', connState: state.connState })
   return { useApp: Object.assign((select: (s: unknown) => unknown) => select(getState()), { getState }) }
@@ -25,12 +26,12 @@ vi.mock('@amadeus/store/pageStore', () => ({
   pageStoreFor: () => ({ setState: vi.fn() }), disposePageStoreScope: vi.fn(),
 }))
 vi.mock('@amadeus/plugins/dashboardSurface', () => ({ Surface: ({ dashPath }: { dashPath: string }) => <main>{dashPath}</main> }))
-vi.mock('./homeFile', () => ({ homeTemplate: () => 'test', museFile: 'Brief.dashboard.md', decodeHome: () => ({ manifest: {} }), projectVaultTag: () => 'hash', matchesProjectVault: () => true }))
+vi.mock('./homeFile', () => ({ vaultHomes: () => [], homeTemplate: () => 'test', museFile: 'Brief.dashboard.md', decodeHome: () => ({ manifest: {} }), projectVaultTag: () => 'hash', matchesProjectVault: () => true }))
 vi.mock('../services/backendService', () => ({
   previousHome: async () => null,
   saveHomeDashboard: state.save,
-  listHomeDashboards: async (_target: string, owner: string) => owner === 'muse' ? (state.file ? ['Brief.dashboard.md'] : []) : ['One.dashboard.md', 'Two.dashboard.md'],
-  readHomeDashboard: async () => ({ text: 'private content', version: 'v' }),
+  listHomeDashboards: async (_target: string, owner: string) => state.list(owner) ?? (owner === 'muse' ? (state.file ? ['Brief.dashboard.md'] : []) : ['One.dashboard.md', 'Two.dashboard.md']),
+  readHomeDashboard: async () => state.read() ?? ({ text: 'private content', version: 'v' }),
 }))
 
 it('keeps a native sidebar selection through folding, separate from the saved default and other vaults', async () => {
@@ -48,7 +49,7 @@ it('keeps a native sidebar selection through folding, separate from the saved de
     expect(side.querySelector('[title="Two"]')).toBeNull()
     state.connState = 'ok'
     await render()
-    expect(content.textContent).toBe('classic')
+    expect(content.textContent).toContain('/今日安排.dashboard.md')
     expect(content.querySelector('nav, aside')).toBeNull()
     await act(async () => side.querySelector<HTMLButtonElement>('[title="Two"]')!.click())
     expect(state.open).toHaveBeenCalledWith('homepage', {}, 'main')
@@ -64,11 +65,12 @@ it('keeps a native sidebar selection through folding, separate from the saved de
     expect(side.querySelector('[aria-current]')?.textContent).toBe('Two')
     state.root = 'second'
     await render()
-    expect(content.textContent).toBe('classic')
+    expect(content.textContent).toContain('/今日安排.dashboard.md')
     expect(side.querySelector('[aria-pressed=true]')).toBeNull()
   } finally {
     await act(async () => { main.unmount(); panel.unmount() })
     localStorage.removeItem('forsion.home.default.["person","first"]')
+    localStorage.removeItem('forsion.home.default.["person","second"]')
   }
 })
 
@@ -82,7 +84,7 @@ it('lets a detached tab reset a missing default without a shell sidebar', async 
     await act(async () => main.render(<HomeWorkspace account={state.account}>classic</HomeWorkspace>))
     const reset = [...el.querySelectorAll('details.home-detached button')].find(b => b.textContent === 'homeFiles.Reset')
     await act(async () => (reset as HTMLButtonElement).click())
-    expect(localStorage.getItem(key)).toBeNull()
+    expect(localStorage.getItem(key)).toBe('null')
     expect(el.querySelector('.home-content')?.textContent).toBe('classic')
   } finally {
     await act(async () => main.unmount())
@@ -91,50 +93,242 @@ it('lets a detached tab reset a missing default without a shell sidebar', async 
   }
 })
 
-it.each([true, false])('preserves the write outcome across folding and reopening (success %s)', async ok => {
-  Object.assign(state, { root: 'write-' + ok, connState: 'ok', detached: false, muse: true, file: false })
-  let finish!: () => void
-  state.save.mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
-    finish = () => { state.file = ok; if (ok) resolve(); else reject(Error('failed')) }
-  }))
-  const side = document.createElement('div')
-  const content = document.createElement('div')
-  const main = createRoot(content)
-  const panel = createRoot(side)
-  try {
-    await act(async () => {
-      main.render(<HomeWorkspace account={state.account}>classic</HomeWorkspace>)
-      panel.render(<HomePanel/>)
-    })
-    await act(async () => side.querySelector<HTMLButtonElement>('details:last-of-type button')!.click())
-    await act(async () => panel.render(null))
-    await act(async () => panel.render(<HomePanel/>))
-    await act(async () => finish())
-    if (ok) {
-      expect(content.textContent).toContain('/Brief.dashboard.md')
-      expect(side.querySelector('[aria-current]')?.textContent).toContain('space.muse')
-      await act(async()=>side.querySelector<HTMLButtonElement>('details:last-of-type .home-more')!.click())
-      expect(document.querySelector('.home-menu')?.textContent).not.toContain('homeFiles.manage')
-    } else {
-      expect(side.querySelector('[role=alert]')).toBeTruthy()
-      expect(content.textContent).toBe('classic')
+it.each([true, false])(
+  'preserves the write outcome across folding and reopening (success %s)',
+  async (ok) => {
+    Object.assign(state, { root: 'write-' + ok, connState: 'ok', detached: false, muse: true, file: false })
+    localStorage.setItem('forsion.home.default.' + JSON.stringify([state.account, state.root]), 'null')
+    let finish!: () => void
+    state.save.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          finish = () => {
+            state.file = ok
+            if (ok) resolve()
+            else reject(Error('failed'))
+          }
+        }),
+    )
+    const side = document.createElement('div')
+    const content = document.createElement('div')
+    const main = createRoot(content)
+    const panel = createRoot(side)
+    try {
+      await act(async () => {
+        main.render(<HomeWorkspace account={state.account}>classic</HomeWorkspace>)
+        panel.render(<HomePanel />)
+      })
+      await act(async () => side.querySelector<HTMLButtonElement>('details:last-of-type button')!.click())
+      await act(async () => panel.render(null))
+      await act(async () => panel.render(<HomePanel />))
+      await act(async () => finish())
+      if (ok) {
+        expect(content.textContent).toContain('/Brief.dashboard.md')
+        expect(side.querySelector('[aria-current]')?.textContent).toContain('space.muse')
+        await act(async () =>
+          side.querySelector<HTMLButtonElement>('details:last-of-type .home-more')!.click(),
+        )
+        expect(document.querySelector('.home-menu')?.textContent).not.toContain('homeFiles.manage')
+      } else {
+        expect(side.querySelector('[role=alert]')).toBeTruthy()
+        expect(content.textContent).toBe('classic')
+      }
+    } finally {
+      await act(async () => {
+        main.unmount()
+        panel.unmount()
+      })
+      localStorage.removeItem('forsion.home.default.' + JSON.stringify([state.account, state.root]))
+      state.muse = false
     }
+  },
+)
+
+it('requires explicit backup selection if a dashboard cannot be shared', async () => {
+  Object.assign(state, { root: 'private', connState: 'ok', detached: false, muse: false })
+  const panel = createRoot(document.createElement('div'))
+  const { HomeTransfer } = await import('./HomeTransfer')
+  try {
+    await act(async () =>
+      panel.render(
+        <HomeTransfer
+          name="Private.dashboard.md"
+          templates={[]}
+          databases={[]}
+          names={[]}
+          vault=""
+          muse={false}
+          available={() => true}
+          create={vi.fn()}
+          close={vi.fn()}
+        />,
+      ),
+    )
+    expect(document.querySelector('.home-transfer a')).toBeNull()
+    expect(document.querySelector('.home-transfer .home-option')?.getAttribute('aria-pressed')).toBe('false')
   } finally {
-    await act(async () => { main.unmount(); panel.unmount() })
-    state.muse = false
+    await act(async () => panel.unmount())
   }
 })
 
-it('requires explicit backup selection if a dashboard cannot be shared',async()=>{
-  Object.assign(state,{root:'private',connState:'ok',detached:false,muse:false})
-  const panel=createRoot(document.createElement('div'))
-  const {HomeTransfer}=await import('./HomeTransfer')
+it.each([
+  'new',
+  'existing',
+  'custom',
+  'classic',
+  'plugin',
+  'bad-pref',
+  'read-failure',
+  'conflict',
+  'unrelated',
+  'other-account',
+  'deleted',
+])('initializes a home without an open sidebar and respects %s state', async (mode) => {
+  Object.assign(state, {
+    root: mode,
+    connState: 'ok',
+    detached: false,
+    muse: false,
+    claimed: mode === 'plugin',
+  })
+  const key = 'forsion.home.default.' + JSON.stringify([state.account, mode])
+  const today = '今日安排.dashboard.md'
+  const custom = JSON.stringify({ owner: 'human', name: 'One.dashboard.md' })
+  const before =
+    mode === 'custom'
+      ? custom
+      : mode === 'classic'
+        ? 'null'
+        : mode === 'bad-pref'
+          ? '{'
+          : mode === 'deleted'
+            ? JSON.stringify({ owner: 'human', name: today, automatic: true })
+            : null
+  if (before !== null) localStorage.setItem(key, before)
+  state.save.mockReset()
+  state.list.mockReturnValue(
+    mode === 'new'
+      ? []
+      : ['existing', 'read-failure', 'unrelated', 'other-account'].includes(mode)
+        ? [today]
+        : ['One.dashboard.md'],
+  )
+  const starterKey = 'forsion.home.starter.' + JSON.stringify(state.account)
+  localStorage.removeItem(starterKey)
+  const record = JSON.stringify({ name: today, id: 'pg_first' })
+  if (['existing', 'read-failure', 'unrelated'].includes(mode)) localStorage.setItem(starterKey, record)
+  if (mode === 'other-account') localStorage.setItem('forsion.home.starter."another"', record)
+  state.read.mockReturnValue({ text: '---\namadeus_page: pg_first\ntype: home-welcome', version: 'v' })
+  if (mode === 'unrelated') state.read.mockReturnValueOnce({ text: 'type: home-clock', version: 'v' })
+  if (mode === 'read-failure') state.read.mockRejectedValueOnce(Error('offline'))
+  if (mode === 'deleted') state.read.mockResolvedValueOnce(null)
+  if (mode === 'conflict')
+    state.save.mockImplementationOnce(async () => {
+      localStorage.setItem(starterKey, record)
+      throw Error('conflict')
+    })
+  const el = document.createElement('div')
+  const main = createRoot(el)
   try {
-    await act(async()=>panel.render(<HomeTransfer name="Private.dashboard.md" templates={[]} databases={[]}
-      names={[]} vault="" muse={false} available={()=>true} create={vi.fn()} close={vi.fn()}/>))
-    expect(document.querySelector('.home-transfer a')).toBeNull()
-    expect(document.querySelector('.home-transfer .home-option')?.getAttribute('aria-pressed')).toBe('false')
-  }finally{
-    await act(async()=>panel.unmount())
+    await act(async () => main.render(<HomeWorkspace account={state.account}>classic</HomeWorkspace>))
+    const creates = ['new', 'conflict', 'unrelated', 'other-account'].includes(mode)
+    expect(state.save).toHaveBeenCalledTimes(creates ? 1 : 0)
+    const name = ['unrelated', 'other-account'].includes(mode) ? '今日安排 2.dashboard.md' : today
+    if (creates) expect(state.save).toHaveBeenCalledWith('test', 'human', name, 'test', null)
+    if (creates || mode === 'existing') {
+      expect(el.textContent).toContain('/' + name)
+      expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({ owner: 'human', name, automatic: true })
+    } else {
+      expect(localStorage.getItem(key)).toBe(before)
+      if (mode === 'custom') expect(el.textContent).toContain('/One.dashboard.md')
+      else expect(el.textContent).toContain('classic')
+    }
+  } finally {
+    await act(async () => main.unmount())
+    localStorage.removeItem(starterKey)
+    localStorage.removeItem('forsion.home.starter."another"')
+    state.claimed = false
+    state.list.mockReset()
+    state.read.mockReset()
+    localStorage.removeItem(key)
+  }
+})
+
+it('does not seed after a user picks classic while the list is pending', async () => {
+  Object.assign(state, { root: 'slow', connState: 'ok', detached: true, muse: false })
+  const key = 'forsion.home.default.["person","slow"]'
+  let finish!: () => void
+  const pending = new Promise<string[]>((resolve) => {
+    finish = () => resolve([])
+  })
+  state.list.mockImplementationOnce(() => ['One.dashboard.md']).mockReturnValue(pending)
+  state.save.mockReset()
+  const el = document.createElement('div')
+  const main = createRoot(el)
+  try {
+    await act(async () => main.render(<HomeWorkspace account={state.account}>classic</HomeWorkspace>))
+    await act(async () => el.querySelector<HTMLButtonElement>('[title="One"]')!.click())
+    await act(async () => el.querySelector<HTMLButtonElement>('.home-nav-classic')!.click())
+    await act(async () => finish())
+    expect(state.save).not.toHaveBeenCalled()
+    expect(localStorage.getItem(key)).toBe('null')
+    expect(el.querySelector('.home-content')?.textContent).toBe('classic')
+  } finally {
+    await act(async () => main.unmount())
+    state.list.mockReset()
+    state.detached = false
+    localStorage.removeItem(key)
+  }
+})
+
+it('defers an automatic home to a plugin even after unpinning it', async () => {
+  Object.assign(state, {
+    root: 'plugin-switch',
+    connState: 'ok',
+    detached: true,
+    muse: false,
+    claimed: false,
+  })
+  const key = 'forsion.home.default.' + JSON.stringify([state.account, state.root])
+  localStorage.setItem(key, JSON.stringify({ name: 'One.dashboard.md', owner: 'human', automatic: true }))
+  const el = document.createElement('div')
+  const main = createRoot(el)
+  const render = () =>
+    act(async () => main.render(<HomeWorkspace account={state.account}>plugin</HomeWorkspace>))
+  try {
+    await render()
+    await act(async () => el.querySelector<HTMLButtonElement>('.home-more')!.click())
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-home-default]')!.click())
+    state.claimed = true
+    await render()
+    expect(el.querySelector('.home-content')?.textContent).toBe('plugin')
+  } finally {
+    await act(async () => main.unmount())
+    state.detached = false
+    state.claimed = false
+    localStorage.removeItem(key)
+  }
+})
+
+it('starts portable Home on today and remembers classic per account without the local engine', async () => {
+  const {default:PortableHome} = await import('./PortableHome')
+  const el = document.createElement('div')
+  const root = createRoot(el)
+  const render = (account:string) => act(async()=>root.render(<PortableHome account={account}>classic</PortableHome>))
+  state.save.mockClear()
+  try {
+    await render('web-a')
+    expect(el.textContent).toContain('Today.dashboard.md')
+    const select = el.querySelector('select')!
+    await act(async()=>{select.value='classic';select.dispatchEvent(new Event('change',{bubbles:true}))})
+    expect(el.querySelector('.home-content')?.textContent).toBe('classic')
+    await render('web-b')
+    expect(el.textContent).toContain('Today.dashboard.md')
+    await render('web-a')
+    expect(el.querySelector('.home-content')?.textContent).toBe('classic')
+    expect(state.save).not.toHaveBeenCalled()
+  } finally {
+    await act(async()=>root.unmount())
+    for (const key of Object.keys(localStorage)) if(key.startsWith('forsion.home.portable.'))localStorage.removeItem(key)
   }
 })

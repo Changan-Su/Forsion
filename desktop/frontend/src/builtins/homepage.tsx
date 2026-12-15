@@ -39,10 +39,15 @@ import { SpaceButton } from '../components/SpaceButton'
 const HomepageView = lazyRetry(() => import('../views/HomepageView').then((m) => ({ default: m.HomepageView })))
 
 registerMessages({
+  'homeSync.paused':{zh:'组件同步暂时失败，已保留智库中的版本。请在原主页的导出菜单检查同步。',en:'Widget sync failed. The vault version was kept. Check sync in the original home’s Export menu.'},
+  'homeFiles.portableToday': {zh:'今日安排',en:'Daily planner'},
+  'homeFiles.portableClassic': {zh:'经典主页',en:'Classic home'},
+  'homeFiles.localFailure': {zh:'无法读取或保存本机布局，请检查浏览器存储或重新加载。',en:'Cannot read or save the local layout. Check browser storage or reload.'},
+  'homeFiles.missingVault': {zh:'当前智库中找不到这份主页。请检查同步状态或选择其他主页。',en:'Home missing in this vault. Check sync or select another home.'},
   'homeFiles.HomeWorkspace': { zh: '主页工作区', en: 'Home workspace' },
   'home.builtinDesc': {
-    zh: '主页 Space：壁纸、时钟问候、Tangu 完整输入区，以及可收纳、排序的 Spaces。',
-    en: 'Home Space: wallpaper, a clock, the full Tangu composer, and an organized shelf for your Spaces.',
+    zh: '用仪表盘安排今天、继续工作或打开经典主页。',
+    en: 'Plan your day, resume work or switch to classic Home.',
   },
   'home.greet.morning': { zh: '早上好', en: 'Good morning' },
   'home.greet.afternoon': { zh: '下午好', en: 'Good afternoon' },
@@ -100,12 +105,15 @@ registerMessages({
 
 /** 主页视图芯(主页插件化 S1,2026-10-18):核心插件 forsion-home 开着且注册了 `home` 视图 → 画它;
  *  没装、关着、或这一版挂载抛错 → 画内置那份。Space、`homepage` 视图类型、Ribbon 槽位一律不动(见 shared/corePlugins 的 HOST_VIEW_CLAIMS)。 */
+const PortableHome = lazyRetry(() => import('../views/PortableHome'))
 const HomeWorkspace = lazyRetry(() => import('../views/HomeWorkspace').then(m => ({ default: m.HomeWorkspace })))
 const HomePanel = lazyRetry(() => import('../views/HomeWorkspace').then(m => ({ default: m.HomePanel })))
 function HomepageSlot(props: ViewProps) {
   const account = useApp(s => s.authInfo?.accountId ?? '')
   const content = <HomepageContent {...props} />
-  if (!window.tangu?.backendStatus) return content
+  const claimed = useHomepageClaimed()
+  if (!window.tangu?.backendStatus || !window.tangu.platform) return claimed ? content :
+    <Suspense fallback={<Skeleton variant="document" />}><PortableHome account={account}>{content}</PortableHome></Suspense>
   return <Suspense fallback={<Skeleton variant="document" />}>
     <HomeWorkspace key={account} account={account}>{content}</HomeWorkspace>
   </Suspense>
@@ -130,10 +138,10 @@ export const useHomepageClaimed = (): boolean => usePluginStore((s) => !!claimed
 const ws = () => useWorkspace.getState()
 const app = () => useApp.getState()
 
-// The file workspace needs the same local engine as HomepageSlot. Web and phone keep their classic landing.
+// The file workspace needs the same local engine as HomepageSlot. Web and phone use the portable picker.
 const HOME_LEFT: PersistedPanel = { type: 'home-workspace', params: {} }
 const HOME_SIDE_VIEWS: Record<'left' | 'right', PersistedPanel[]> = {
-  left: typeof window !== 'undefined' && window.tangu?.backendStatus ? [HOME_LEFT] : [], right: [],
+  left: typeof window !== 'undefined' && window.tangu?.backendStatus && window.tangu.platform ? [HOME_LEFT] : [], right: [],
 }
 
 export const homepageSpace: SpaceDefinition = {
