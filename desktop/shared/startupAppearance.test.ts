@@ -24,29 +24,26 @@ describe('startup appearance storage boundary', () => {
     const stored = JSON.parse(JSON.stringify(reset))
     expect(stored).not.toHaveProperty('scene')
     expect(readAppearance(stored).icon).toEqual(oldChoice.icon)
-    expect(readAppearance({ version: 1, scene: 'treeShadow' }).scene).toBe('treeShadow')
+    expect(readAppearance({ version: 1, scene: 'treeShadow' }).scene).toBeUndefined()
     expect(patchAppearance(DEFAULT_APPEARANCE, { scene: 'treeShadow' }).scene).toBe('treeShadow')
     expect(readAppearance({ version: 1, showSplash: true, animation: 'spin', icon: null, splash: null, nativeIcon: false }))
       .toEqual({ ...DEFAULT_APPEARANCE, animation: 'spin', nativeIcon: false })
-    expect(readAppearance({ version: 1, scene: 'classic' }).scene).toBe('classic')
+    expect(readAppearance({ version: 1, scene: 'classic' }).scene).toBeUndefined()
     expect(patchAppearance({ ...DEFAULT_APPEARANCE, scene: 'classic' }, { showSplash: false }).scene).toBe('classic')
+  })
+  it('replaces old artwork but keeps new choices across restarts', () => {
+    const asset = { id: 'upload', label: 'Mine', image }
+    const old = { version: 1, scene: 'classic', splash: asset, icon: asset, nativeIcon: false, animation: 'none', showSplash: false }
+    const upgraded = readAppearance(old)
+    expect(upgraded).toEqual({ ...DEFAULT_APPEARANCE, icon: asset, nativeIcon: false, animation: 'none', showSplash: false })
+    expect(old.splash).toBe(asset)
+    for (const choice of [{ scene: 'treeShadow' }, { scene: 'classic' }, { splash: asset }]) {
+      const next = patchAppearance(upgraded, choice)
+      expect(readAppearance(JSON.parse(JSON.stringify(next)))).toEqual(next)
+    }
   })
   it('invalid or unknown persisted versions boot with defaults', () => {
     expect(readAppearance({ version: 2, showSplash: false })).toEqual(DEFAULT_APPEARANCE)
     expect(readAppearance({ version: 1, icon: { image: 'bad' } })).toEqual(DEFAULT_APPEARANCE)
-  })
-  it('keeps an ambiguous tree shadow until the user explicitly picks a scene', () => {
-    const legacy = readAppearance({ version: 1, scene: 'treeShadow', animation: 'spin', showSplash: false })
-    expect(legacy).toMatchObject({ scene: 'treeShadow', animation: 'spin', showSplash: false })
-    expect(legacy.treeShadowSelected).toBeUndefined()
-    expect(patchAppearance(legacy, { nativeIcon: false }).treeShadowSelected).toBeUndefined()
-
-    const keep = patchAppearance(legacy, { scene: 'treeShadow' })
-    expect(readAppearance(JSON.parse(JSON.stringify(keep)))).toEqual(keep)
-    expect(keep.treeShadowSelected).toBe(true)
-    const useFusang = patchAppearance(keep, { scene: undefined })
-    expect(useFusang).toMatchObject({ scene: undefined, animation: 'spin', showSplash: false })
-    expect(useFusang.treeShadowSelected).toBeUndefined()
-    expect(readAppearance({ version: 1, scene: 'classic', treeShadowSelected: true }).treeShadowSelected).toBeUndefined()
   })
 })

@@ -17,13 +17,11 @@ import './startupAppearanceCopy'
 
 /** Built-in picker values; asset ids never collide with it (`upload`, `builtin:*`, `plugin:*`). */
 const TREE = 'treeShadow'
-const SAVED_TREE = 'savedTreeShadow'
 const CLASSIC = 'classic'
 
 export const StartupAppearanceSettings: React.FC = () => {
   const { t, locale } = useI18n()
   const { value, presets } = useAppearance()
-  const savedTree = value.scene === TREE && !value.treeShadowSelected
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [importing, setImporting] = useState<{ image: ImportedAppearance; slot: 'icon' | 'splash' } | null>(null)
@@ -69,9 +67,8 @@ export const StartupAppearanceSettings: React.FC = () => {
   }
   const artworkControl = (slot: 'icon' | 'splash'): React.ReactNode => (
     <div className="startup-appearance-picker">
-      <select id={`startup-${slot}`} value={value[slot]?.id || (slot === 'splash' ? (savedTree ? SAVED_TREE : value.scene ?? '') : '')} onChange={(e) => select(slot, e.target.value)}>
+      <select id={`startup-${slot}`} value={value[slot]?.id || (slot === 'splash' ? value.scene ?? '' : '')} onChange={(e) => select(slot, e.target.value)}>
         <option value="">{t(slot === 'splash' ? 'startupAppearance.scene.crane' : 'startupAppearance.default')}</option>
-        {slot === 'splash' && savedTree && !value.splash && <option value={SAVED_TREE} disabled>{t('startupAppearance.scene.savedTreeShadow')}</option>}
         {value[slot] && ![...BUILTIN_APPEARANCES, ...presets].some((p) => p.key === value[slot]!.id && p[slot]) && <option value={value[slot]!.id}>{label(value[slot]!)}</option>}
         <optgroup label={t('startupAppearance.builtins')}>{slot === 'splash' && <><option value={TREE}>{t('startupAppearance.scene.treeShadow')}</option><option value={CLASSIC}>{t('startupAppearance.scene.classic')}</option></>}{BUILTIN_APPEARANCES.filter((p) => p[slot]).map((p) => <option key={p.key} value={p.key}>{locale === 'en' ? p.labelEn || p.label : p.label}</option>)}</optgroup>
         {presets.some((p) => p[slot]) && <optgroup label={t('startupAppearance.plugins')}>{presets.filter((p) => p[slot]).map((p) => <option key={p.key} value={p.key}>{locale === 'en' ? p.labelEn || p.label : p.label}</option>)}</optgroup>}

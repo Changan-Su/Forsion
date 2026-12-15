@@ -95,6 +95,16 @@ describe('plugin appearance lifecycle', () => {
       expect(update).toHaveBeenCalledWith({}, 'appearance-probe')
     } finally { window.tangu = previous }
   })
+  it('uses old preferences only until the first save in an upgraded tab', async () => {
+    const old = 'forsion_startup_appearance_v1'
+    localStorage.setItem(old, JSON.stringify({ version: 1, scene: 'classic', nativeIcon: false }))
+    await updateAppearance({ animation: 'none' })
+    expect(useAppearance.getState().value).toMatchObject({ scene: undefined, nativeIcon: false })
+    await updateAppearance({ scene: 'treeShadow' })
+    localStorage.setItem(old, JSON.stringify({ version: 1, scene: 'classic' }))
+    await updateAppearance({ showSplash: true })
+    expect(useAppearance.getState().value.scene).toBe('treeShadow')
+  })
   it('a local change merges a newer persisted choice even before its storage event', async () => {
     localStorage.setItem(APPEARANCE_KEY, JSON.stringify({ ...DEFAULT_APPEARANCE, icon: { id: 'upload', label: 'Other tab', image } }))
     await updateAppearance({ showSplash: false })

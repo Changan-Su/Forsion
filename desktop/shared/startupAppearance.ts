@@ -1,5 +1,7 @@
 /** Serializable, image-only startup contract. No plugin code or CSS runs before bootstrap. */
-export const APPEARANCE_KEY = 'forsion_startup_appearance_v1'
+// An older tab can still write the v1 key without the new artwork marker.
+export const LEGACY_APPEARANCE_KEY = 'forsion_startup_appearance_v1'
+export const APPEARANCE_KEY = 'forsion_startup_appearance_v2'
 export const MAX_IMAGE_LENGTH = 2_000_000
 export const MAX_ICON_LENGTH = 800_000
 export const ANIMATIONS = ['default', 'pulse', 'spin', 'none'] as const
@@ -18,19 +20,19 @@ export interface AppearanceAsset {
 }
 export interface StartupAppearance {
   version: 1
+  /** Marks preferences saved after the Fusang rollout. Older v1 readers ignore this field. */
+  fusangRollout?: true
   showSplash: boolean
   /** Absence selects Fusang. Keep v1 files readable by older versions that reject unknown scenes. */
   scene?: StartupScene
-  /** Older files stored Tree shadow as the default, without recording a choice. */
-  treeShadowSelected?: true
   animation: StartupAnimation
   icon: AppearanceAsset | null
   splash: AppearanceAsset | null
   nativeIcon: boolean
 }
-export type AppearancePatch = Partial<Omit<StartupAppearance, 'version' | 'treeShadowSelected'>>
+export type AppearancePatch = Partial<Omit<StartupAppearance, 'version' | 'fusangRollout'>>
 export const DEFAULT_APPEARANCE: StartupAppearance = {
-  version: 1, showSplash: true, scene: undefined, animation: 'default', icon: null, splash: null, nativeIcon: true,
+  version: 1, fusangRollout: true, showSplash: true, scene: undefined, animation: 'default', icon: null, splash: null, nativeIcon: true,
 }
 export interface AppearancePreset {
   id: string
@@ -66,8 +68,6 @@ export function patchAppearance(current: StartupAppearance, input: unknown): Sta
   if ('scene' in p) {
     if (p.scene !== undefined && !SCENES.includes(p.scene)) throw new Error('Invalid scene')
     next.scene = p.scene
-    if (p.scene === 'treeShadow') next.treeShadowSelected = true
-    else delete next.treeShadowSelected
   }
   if ('animation' in p) { if (!ANIMATIONS.includes(p.animation!)) throw new Error('Invalid animation'); next.animation = p.animation! }
   if ('icon' in p) next.icon = asset(p.icon, true)
@@ -76,10 +76,11 @@ export function patchAppearance(current: StartupAppearance, input: unknown): Sta
 }
 export function readAppearance(value: unknown): StartupAppearance {
   try {
-    const stored = value as StartupAppearance
-    if (stored?.version !== 1) return { ...DEFAULT_APPEARANCE }
-    const appearance = patchAppearance(DEFAULT_APPEARANCE, stored)
-    if (stored.treeShadowSelected !== true) delete appearance.treeShadowSelected
-    return appearance
+    if ((value as StartupAppearance)?.version !== 1) return { ...DEFAULT_APPEARANCE }
+    // Migrate in memory before first paint. The next normal save marks the new
+    // choices, without rewriting the profile during startup or touching the icon.
+    const saved = value as StartupAppearance
+    return patchAppearance(DEFAULT_APPEARANCE, saved.fusangRollout === true
+      ? saved : { ...saved, scene: undefined, splash: null })
   } catch { return { ...DEFAULT_APPEARANCE } }
 }

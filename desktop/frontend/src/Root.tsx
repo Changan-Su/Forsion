@@ -5,7 +5,6 @@ import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } fro
 import { AnimatePresence, motion } from 'framer-motion'
 import { Shell, UI_MODE, setActiveSpace, useSpaceStore, useWorkspace } from '@lcl/engine'
 import { useApp } from './stores/appStore'
-import { showSavedStartupNotice } from './appearance/startupNotice'
 import { useTheme, useVisualTheme } from './stores/themeStore'
 import { getLanguage } from './theme/registry'
 import { useBootstrap } from './stores/bootstrap'
@@ -168,9 +167,6 @@ export function Root() {
   }, [a.onboarding])
   // 全屏引导开着时,自己弹出来的弹窗(协议更新 / What's new / 插件公告)先排着,引导结束再按顺序出
   useEffect(() => setPopupsBlocked(!!a.onboarding), [a.onboarding])
-  useEffect(() => {
-    if (!a.onboarding) showSavedStartupNotice()
-  }, [a.onboarding])
 
   // 只有首启引导仍是全屏任务空间。设置/市场/成就/反馈改为 Floating Panel 后主工作台保持可见。
   const overlayOpen = a.settingsOpen || a.marketOpen || a.achievementsOpen || a.feedbackOpen || !!pluginFloating || a.onboarding
