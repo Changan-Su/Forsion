@@ -174,6 +174,15 @@ describe('④ 换上 / 换回时的本机记录', () => {
     restoreAddonRebaseRecords(a, { [OK]: null })
     expect(localStorage.getItem(OK)).toBeNull()
   })
+
+  it('requires an observed snapshot value to restore a record during Undo reinstall', () => {
+    const a = addon()
+    const hold = 'forsion.pluginAddons.hold.review-boost'
+    const waiver = 'forsion.pluginAddons.samplesOk.v1.review-boost'
+    restoreAddonRebaseRecords(a, { [hold]: 'old pause', [waiver]: 'old waiver' }, { since: { [waiver]: null } })
+    expect(localStorage.getItem(hold)).toBeNull()
+    expect(localStorage.getItem(waiver)).toBe('old waiver')
+  })
 })
 
 describe('④b 商店来的拓展:换上前后读原插件数据的判定一致(给 / 不给 / 没表态三档)', () => {

@@ -28,6 +28,7 @@ export interface RebaseJobView {
   createdAt: number
   updatedAt: number
   phase: RebasePhase
+  origin?: 'store-reinstall'
   stuck?: AddonRebaseStuck
   sessionId?: string
   failure?: { code: string; detail?: string; tangu?: string }
