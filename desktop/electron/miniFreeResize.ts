@@ -393,7 +393,6 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
       }
       const request = current.pending
       if (request?.id !== id) return
-      if (current.rebasePaint === id) current.rebasePaint = undefined
       clearTimeout(deadline)
       current.pending = undefined
       if (request.compact) {
@@ -411,6 +410,7 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
         askToPaint(current, current.cover ? current.start : current.requested, actual)
         return
       }
+      if (current.rebasePaint === id) current.rebasePaint = undefined
       const backing = current.backing
       const commit = (): void => {
         current.painted = request.rect

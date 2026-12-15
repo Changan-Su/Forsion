@@ -319,6 +319,52 @@ describe('Windows Mini free resize surface', () => {
     }
   })
 
+  it('keeps the rebased snapshot through the priming ACK of a constrained viewport', async () => {
+    vi.useFakeTimers()
+    try {
+      const workArea = { x: 0, y: 0, width: 1024, height: 728 }
+      const original = { x: 536, y: 77, width: 420, height: 444 }
+      const moved = { ...original, x: 446 }
+      const { surface } = resizeFixture()
+      const releaseCover = vi.fn()
+      const cover = vi.fn().mockResolvedValue(releaseCover)
+      let clampWorkArea = false
+      let viewport = workArea
+      surface.setBounds.mockImplementation(rect => (viewport = clampWorkArea && rect.y === 0 && rect.height === 728
+        ? { ...rect, y: 1, height: 727 } : rect))
+      const resize = createMiniFreeResize({ ...surface, cover, readBacking: () => viewport })
+      expect(resize.reserveBeforeShow(original, workArea, 16)).toBe(true)
+      viewport = { ...workArea, x: -90 }
+      clampWorkArea = true
+      resize.rebaseRetained(workArea)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(viewport).toMatchObject({ y: 1, height: 727 })
+      clampWorkArea = false
+
+      expect(resize.prepareResize()).toEqual(moved)
+      const north = miniFreeResizeEnvelope(moved, 'n', min, max, workArea)!
+      expect(north.y).toBe(0)
+      resize.start(moved, north, 16, 'n')
+      const primePaint = surface.send.mock.lastCall![0].id
+      expect(resize.prepareTitleMove()).toBe(false)
+      resize.painted(primePaint)
+      const viewportPaint = surface.send.mock.lastCall![0].id
+      expect(viewport).toEqual(north)
+      expect(viewportPaint).not.toBe(primePaint)
+      expect(resize.prepareTitleMove()).toBe(false)
+      expect(resize.prepareResize()).toEqual(moved)
+      resize.painted(primePaint)
+      await vi.advanceTimersByTimeAsync(48)
+      expect(releaseCover).not.toHaveBeenCalled()
+      resize.painted(viewportPaint)
+      await vi.advanceTimersByTimeAsync(48)
+      expect(releaseCover).toHaveBeenCalledOnce()
+      expect(resize.prepareTitleMove()).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('keeps the native backing fixed, clips only acknowledged layouts, and restores the final rect on release', () => {
     const { gesture, envelope, surface, ack } = resizeFixture()
     const first = resizeFromEdge(start, 'nw', -20, -30, min, max, area)
