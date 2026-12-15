@@ -389,7 +389,8 @@ async function checkElectronHandoff() {
         child.spawn = function (file, args, options) {
           const worker = spawn.apply(this, arguments)
           if (options?.env?.FSN_APPREF_HOTKEY_OWNER !== String(process.pid)) return worker
-          const receipt = { ready: false, responses: [], exit: null }
+          const started = Date.now()
+          const receipt = { pid: worker.pid, ready: false, readyMs: null, responses: [], exit: null }
           globalThis.__probeHotkeyWorker = receipt
           let output = ''
           worker.stdout.setEncoding('utf8')
@@ -398,11 +399,14 @@ async function checkElectronHandoff() {
             for (let newline; (newline = output.indexOf('\n')) >= 0;) {
               const line = output.slice(0, newline).replace(/\r$/, '')
               output = output.slice(newline + 1)
-              if (line === 'ready') receipt.ready = true
+              if (line === 'ready') {
+                receipt.ready = true
+                receipt.readyMs = Date.now() - started
+              }
               else receipt.responses.push({ step: line.split('\t')[1], focused: line.startsWith('1\t') })
             }
           })
-          worker.once('close', (code, signal) => { receipt.exit = { code, signal } })
+          worker.once('close', (code, signal) => { receipt.exit = { code, signal, ms: Date.now() - started } })
           return worker
         }
         sync()
@@ -417,13 +421,18 @@ async function checkElectronHandoff() {
         window.__probeRefs = []
         window.tangu.appRefs.onHotkey((ref) => window.__probeRefs.push(ref))
         window.tangu.appRefs.setGlobalHotkey('')
-        window.tangu.appRefs.setGlobalHotkey('mod+mod')
       })
+      if (!await until(() => !subscribed || subscribed.socket.destroyed, 3000, 50)) {
+        throw new Error('The previous helper subscription did not turn off')
+      }
+      subscribed = undefined
+      await win.evaluate(() => window.tangu.appRefs.setGlobalHotkey('mod+mod'))
       const connection = await until(() => !subscribed?.socket.destroyed &&
         subscribed?.req.excludePids?.includes(desktop.pid) && subscribed, 15_000, 100)
       if (!connection) throw new Error('Isolated desktop did not subscribe to the fixture hotkey pipe')
       if (!await until(() => app.evaluate(() => globalThis.__probeHotkeyWorker?.ready), 15_000, 100)) {
-        throw new Error('Isolated desktop did not start its resident foreground worker')
+        const observed = await app.evaluate(() => globalThis.__probeHotkeyWorker)
+        throw new Error('No ready resident worker observed: ' + JSON.stringify(observed ?? null))
       }
       await app.evaluate(({ BrowserWindow }, url) => {
         BrowserWindow.getAllWindows().find((window) => window.webContents.getURL() === url)?.hide()
@@ -731,4 +740,55 @@ async function main() {
   console.log(`${results.length - failed.length} passed, ${failed.length} failed`)
   process.exitCode = failed.length ? 1 : 0
 }
-main().catch((e) => { console.error(e); process.exitCode = 1 })
+const HOSTED_REF = 'codex/windows-appref-resident-electron-probe'
+const hostedElectron = process.env.GITHUB_ACTIONS === 'true' && process.env.GITHUB_REF_NAME === HOSTED_REF &&
+  !process.argv.includes('--modifier-electron')
+
+function runHostedElectron() {
+  if (process.platform !== 'win32' || process.env.RUNNER_ENVIRONMENT !== 'github-hosted' ||
+      process.env.GITHUB_WORKFLOW !== 'probe-app-refs-windows' || process.env.GITHUB_JOB !== 'app-refs') {
+    throw new Error('The hosted Electron foreground probe needs the existing isolated Windows job')
+  }
+  const repo = path.dirname(ROOT)
+  const base = 'de5220aaeda56af7b1f46fd1d48f56186bed8bb3'
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true }).trim()
+  const head = git('rev-parse', 'HEAD')
+  git('fetch', '--no-tags', '--depth=1', 'origin', base)
+  if (head !== process.env.GITHUB_SHA || git('diff', '--name-only', base, head) !== 'desktop/scripts/app-refs-windows.probe.cjs') {
+    throw new Error('Expected the exact main source with only this instrument changed')
+  }
+  fs.mkdirSync(OUT, { recursive: true })
+  const npm = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')
+  const runNpm = (cwd, args) => execFileSync(process.execPath, [npm, ...args], { cwd, stdio: 'inherit', windowsHide: true, timeout: 420_000 })
+  runNpm(path.join(repo, 'tangu-agent'), ['ci', '--no-audit', '--no-fund'])
+  runNpm(ROOT, ['run', 'build'])
+  const main = fs.readFileSync(path.join(ROOT, 'out/main/main.js'))
+  if (!main.includes('FSN_APPREF_HOTKEY_PARENT') || main.includes('FSN_HOTKEY_ASSEMBLY')) {
+    throw new Error('Expected the current resident worker in the exact Electron bundle')
+  }
+  const provenance = { base, head, productMerge: '6fd468b3d09cdc3073f13d8925b30a64101ecc17',
+    electron: require('electron/package.json').version,
+    mainSha256: crypto.createHash('sha256').update(main).digest('hex'),
+    productBlobs: Object.fromEntries(['appRefsWin.ts', 'appRefsWinHotkey.ts', 'main.ts']
+      .map((name) => [name, git('rev-parse', `HEAD:desktop/electron/${name}`)])) }
+  fs.writeFileSync(path.join(OUT, 'hosted-electron-provenance.json'), JSON.stringify(provenance, null, 2))
+  const attempts = []
+  for (let number = 1; number <= 2; number++) {
+    const proof = path.join(OUT, 'modifier-electron.json')
+    if (fs.existsSync(proof)) fs.unlinkSync(proof)
+    const run = require('node:child_process').spawnSync(process.execPath, [__filename, '--modifier-electron'], {
+      cwd: ROOT, encoding: 'utf8', windowsHide: true, timeout: 150_000,
+    })
+    console.log(`Owned Electron attempt ${number}`)
+    if (run.stdout) process.stdout.write(run.stdout)
+    if (run.stderr) process.stderr.write(run.stderr)
+    fs.writeFileSync(path.join(OUT, `electron-${number}.log`), (run.stdout ?? '') + (run.stderr ?? ''))
+    const receipt = fs.existsSync(proof) ? JSON.parse(fs.readFileSync(proof, 'utf8')) : null
+    attempts.push({ number, status: run.status, signal: run.signal, error: run.error?.message, receipt })
+    fs.writeFileSync(path.join(OUT, 'hosted-electron-results.json'), JSON.stringify({ provenance, attempts }, null, 2))
+  }
+  if (attempts.some((attempt) => attempt.status !== 0 || !attempt.receipt)) process.exitCode = 1
+}
+
+Promise.resolve().then(hostedElectron ? runHostedElectron : main)
+  .catch((e) => { console.error(e); process.exitCode = 1 })
