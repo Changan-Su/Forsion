@@ -6540,14 +6540,14 @@ app.whenReady().then(async () => {
       ? { x: Math.round(p.x!), y: Math.round(p.y!) } : screen.getCursorScreenPoint()
     if (start === true || !m.resizeFrom) {
       m.resizeUpdates.flush()
-      m.freeResize?.prepareResize()
+      const paintedAnchor = m.freeResize?.prepareResize()
       // 刚拖到边上、还没判贴边就开始拉:那次判定作废,免得拉到一半被折叠
       if (m.settleTimer) { clearTimeout(m.settleTimer); m.settleTimer = null }
       m.dragging = false
       m.resizeDock = m.dock ? { ...m.dock } : null
       if (m.dock || m.dockMotion?.pending()) m.dockMotion?.reset()
       m.dock = null; stopMiniPoll(m)
-      const bounds = miniBounds(m)
+      const bounds = paintedAnchor ?? miniBounds(m)
       const radius = p && Number.isFinite(p.radius) ? Math.max(0, Math.min(64, p.radius!)) : 16
       const envelope = m.freeResize && !m.resizeDock
         ? miniFreeResizeEnvelope(bounds, edge, MINI_MIN, MINI_MAX, screen.getDisplayMatching(bounds).workArea)
