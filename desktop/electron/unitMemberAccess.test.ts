@@ -1,10 +1,11 @@
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { it, expect } from 'vitest'
+import { memberSpaces } from '../../unit/memberSpaces'
 import { startBasicUnit } from '../../unit/host'
 import { createMemberResolver, RemoteAccountUnavailable } from '../../unit/remoteAccount'
 
@@ -80,4 +81,87 @@ it('cancels a pending device read even when the credential adapter ignores cance
     },
   })
   await expect(resolve('a'.repeat(64), 'alice', 'read', controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+})
+
+it('lists only live, approved member spaces and never falls back to the owner preference', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'unit-spaces-'))
+  const unitId = 'device'
+  const server = createServer((req, res) => {
+    req.resume()
+    res.end(JSON.stringify({ version: 1, unit: unitId, userId: 'alice', access: 'read' }))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  try {
+    await writeFile(join(root, 'index.html'), '<html></html>')
+    const plugins = []
+    for (const id of ['notes', 'pages', 'reader', 'owner', 'hidden']) {
+      const path = join(root, id)
+      const requires = id === 'notes' ? { entitlement: 'notes' } : id === 'pages' ? ['notes'] : id === 'reader' ? ['pages'] : []
+      await mkdir(join(path, 'spaces', id), { recursive: true })
+      await writeFile(join(path, 'main.js'), 'ctx.registerView({id:"v"})')
+      await writeFile(join(path, 'manifest.json'), JSON.stringify({ id, version: '1.0.0', apiVersion: 1, main: 'main.js', requires }))
+      await writeFile(join(path, 'spaces', id, 'space.json'), JSON.stringify({ id, name: 'private label' }))
+      plugins.push({ path, publish: id !== 'hidden' })
+    }
+    let available = true
+    let entitlements = ['notes']
+    let preferredSpace: string | null | undefined
+    const packages = ['notes', 'pages', 'reader', 'hidden'].map(id => ({ id, version: '1.0.0', spaceIds: [id], entitlement: id === 'notes' ? 'notes' : undefined }))
+    const host = await startBasicUnit({
+      instanceId: 'local', name: 'Test', version: '3.0.0', port: 0, basePath: '/web/', defaultSpace: 'owner',
+      webDist: root, dataDir: join(root, 'data'), plugins, workspace: { mode: 'local' },
+    }, {
+      memberAuthority: { origin: 'http://127.0.0.1:' + (server.address() as AddressInfo).port,
+        unitId, credential: async () => ({ unitId, unitSecret: 'fixture' }) },
+      memberSpaces: (unit, user) => {
+        expect([unit, user]).toEqual([unitId, 'alice'])
+        return available ? { packages, entitlements, defaultSpace: 'notes', preferredSpace } : null
+      },
+    })
+    try {
+      const read = (requested?: string) => host.readMemberSpaces!('a'.repeat(64), 'alice', requested)
+      expect(await host.readMemberSpaces!('b'.repeat(64), 'bob')).toBeNull()
+      const initial = await read()
+      expect(initial?.spaces.map(s => s.id)).toEqual(['notes', 'pages', 'reader'])
+      expect(initial?.activeSpace).toBe('notes')
+      expect(JSON.stringify(initial)).not.toContain('private label')
+      preferredSpace = 'reader'
+      expect((await read())?.activeSpace).toBe('reader')
+      expect((await read('pages'))?.activeSpace).toBe('pages')
+      expect(await read('owner')).toMatchObject({ activeSpace: null, unavailable: true })
+      preferredSpace = null
+      expect(await read()).toMatchObject({ activeSpace: null, unavailable: false })
+      entitlements = []
+      expect((await read())?.spaces).toEqual([])
+      entitlements = ['notes']
+      packages[0].version = '0.9.0'
+      expect((await read())?.spaces).toEqual([])
+      packages[0].version = '1.0.0'
+      packages[0].spaceIds = []
+      expect((await read())?.spaces).toEqual([])
+      packages[0].spaceIds = ['notes']
+      packages[0].entitlement = undefined
+      expect((await read())?.spaces).toEqual([])
+      packages[0].entitlement = 'notes'
+      await host.disable('reader')
+      expect((await read())?.spaces.map(s => s.id)).toEqual(['notes', 'pages'])
+      available = false
+      await expect(read()).rejects.toThrow('policy unavailable')
+    } finally { await host.close() }
+  } finally {
+    server.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('withholds a same-version replacement that added a Space until approved', () => {
+  const pack = { root: '', manifest: { id: 'notes', apiVersion: 1, version: '1.0.0' },
+    spaces: [], spaceIds: new Set(['notes']) }
+  const policy = { packages: [{ id: 'notes', version: '1.0.0', spaceIds: ['notes'] }], entitlements: [] }
+  expect(memberSpaces([pack], policy).spaces).toHaveLength(1)
+  pack.spaceIds.add('extra')
+  expect(memberSpaces([pack], policy).spaces).toEqual([])
+  policy.packages[0].spaceIds.push('extra')
+  expect(memberSpaces([pack], policy).spaces.map(s => s.id)).toEqual(['notes', 'extra'])
 })

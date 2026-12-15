@@ -17,6 +17,7 @@ import { createManagement, MANAGEMENT_PATH, type ManagementCommand } from './man
 import { OperationError, RollbackIncomplete } from './errors'
 import { validateWebEntries, type WebEntry } from './webEntries'
 import { cloudBundle, createCloudRuntime, DELEGATED_ADMIN_FEATURE } from './cloudHost'
+import { memberSpaces, type MemberSpaceProvider } from './memberSpaces'
 import { createMemberResolver, MEMBER_ACCESS_FEATURE, type MemberAuthority, accessRefusal, createRemoteAccount, validateRemoteAccount, type RemoteAccountConfig } from './remoteAccount'
 import { assertInstallDir } from './config'
 import { createModelTickets, deviceCredentialPath, readDeviceCredential, type ModelTickets } from './modelTickets'
@@ -60,7 +61,7 @@ interface RecordState { package: InstalledPackage; installation: PluginInstallat
 const matches = (path: string, prefix: string) => prefix === '/' || path === prefix || path.startsWith(prefix + '/')
 const pathname = (url: string | undefined) => (url || '/').split('?')[0]
 
-export async function startBasicUnit(config: UnitConfig, managementOptions: { memberAuthority?: MemberAuthority; execute?: (command: ManagementCommand, authorize: () => Promise<void>) => Promise<unknown> } = {}) {
+export async function startBasicUnit(config: UnitConfig, managementOptions: { memberAuthority?: MemberAuthority; memberSpaces?: MemberSpaceProvider; execute?: (command: ManagementCommand, authorize: () => Promise<void>) => Promise<unknown> } = {}) {
   if (!config.instanceId || !config.name || !config.version) throw new Error('Unit identity is required')
   await readFile(resolve(config.webDist, 'index.html'))
   const dataDir = resolve(config.dataDir || resolve(homedir(), '.forsion', 'units', config.instanceId))
@@ -440,9 +441,21 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { me
     throw error
   }
   const memberLifetime = new AbortController()
-  return { ...web,
-    resolveMember: members ? (ticket: string, expectedUser: string, access: 'read' | 'write', signal?: AbortSignal) =>
-      members(ticket, expectedUser, access, signal ? AbortSignal.any([memberLifetime.signal, signal]) : memberLifetime.signal) : undefined,
+  const resolveMember = members ? (ticket: string, expectedUser: string, access: 'read' | 'write', signal?: AbortSignal) =>
+    members(ticket, expectedUser, access, signal ? AbortSignal.any([memberLifetime.signal, signal]) : memberLifetime.signal) : undefined
+  const spaceProvider = managementOptions.memberSpaces
+  const unitId = managementOptions.memberAuthority?.unitId
+  return { ...web, resolveMember,
+    readMemberSpaces: resolveMember && spaceProvider && unitId
+      ? async (ticket: string, expectedUser: string, requested?: string, signal?: AbortSignal) => {
+        const identity = await resolveMember(ticket, expectedUser, 'read', signal)
+        if (!identity) return null
+        signal?.throwIfAborted()
+        memberLifetime.signal.throwIfAborted()
+        const policy = spaceProvider(unitId, identity.userId)
+        if (!policy) throw new Error('Member space policy unavailable')
+        return { unitId, userId: identity.userId, ...memberSpaces(published().map(r => r.package), policy, requested) }
+      } : undefined,
     closeManagement: management.close,
     status: () => [...records.values()].map((r) => ({ id: r.package.manifest.id, version: r.package.manifest.version, state: r.state })),
     account: () => {
