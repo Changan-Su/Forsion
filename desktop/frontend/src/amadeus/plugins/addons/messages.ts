@@ -108,6 +108,12 @@ registerMessages({
   },
   // 第 2 期第 4 步:拓展自带的样例(samples.ts)
   'settings.amadeusPlugins.addons.badge.sampleChecking': { zh: '正在核对样例', en: 'Checking samples' },
+  // F2 返修第二轮:商店拓展的样例要按这台设备的「读取数据」选择跑,那份读不出来 → 核对不了,照旧停着
+  'settings.amadeusPlugins.addons.badge.sampleStalled': { zh: '已暂停 · 核对不了', en: 'Paused · Can\'t check' },
+  'settings.amadeusPlugins.addons.touch.sampleStalled': {
+    zh: '{base} 换到 {version} 了。它的样例要按这台设备上的「读取数据」选择来跑，可那份选择读不出来，核对不了，先停着；读得出来后会自动接着核对。',
+    en: '{base} moved to {version}. Its samples run with this device\'s "Read data" choices, which can\'t be read, so they can\'t be checked and it stays paused. The check picks up on its own once they can be read.',
+  },
   'settings.amadeusPlugins.addons.badge.sampleFailed': { zh: '已暂停 · 样例没过', en: 'Paused · Samples failed' },
   'settings.amadeusPlugins.addons.touch.sampleChecking': {
     zh: '{base} 换到 {version} 了，正在单独的沙箱里跑它自带的样例，跑完就启用。',
@@ -205,5 +211,41 @@ registerMessages({
   'pluginhost.addonCheckup.body': {
     zh: '{base} {version} 起来后核对了上面的拓展：{list}。{base}本身照常；在 设置 › 插件 › {base} 里能看到是哪几处。',
     en: 'Forsion checked the add-ons on {base} {version}: {list}. {base} itself works as usual; see which hooks in Settings › Plugins › {base}.',
+  },
+  // 第 3 期 C5:已并入原版(原插件这一版声明已含这个拓展,absorbs.ts)
+  'pluginhost.addonSummary.merged': { zh: '{n} 个已做进这一版，已停用，可以移除（{names}）', en: '{n} now built into this version and turned off, so you can remove them ({names})' },
+  'pluginhost.addonSummary.similar': {
+    zh: '这一版已经有类似的功能（{names}），你那份改过，照常在用。',
+    en: ' This version already has features similar to {names}; your changed copies keep running.',
+  },
+  'settings.amadeusPlugins.addons.badge.merged': { zh: '已并入原版', en: 'Built into the original' },
+  'settings.amadeusPlugins.addons.touch.merged': {
+    zh: '「{name}」已做进「{base}」{version}，已停用，可以移除。',
+    en: '“{name}” is now built into “{base}” {version}, so it is turned off. You can remove it.',
+  },
+  'settings.amadeusPlugins.addons.remove': { zh: '移除…', en: 'Remove…' },
+  'settings.amadeusPlugins.addons.removeHint': { zh: '到它自己的详情页卸载（会进回收站）', en: 'Uninstall it from its own page (it goes to the Trash)' },
+  'settings.amadeusPlugins.addons.keepMergedHint': {
+    zh: '原版这一版已经有这个功能；仍然启用就两份一起跑。',
+    en: 'This version already has it built in; keeping it on runs both.',
+  },
+  'settings.amadeusPlugins.addons.note.similar': {
+    zh: '「{base}」{version} 已经有类似的功能；你这份改过，照常在用。',
+    en: '“{base}” {version} already has a similar feature; your copy was changed, so it keeps running.',
+  },
+  'settings.amadeusPlugins.addons.note.waived': {
+    zh: '「{base}」{version} 已经有这个功能；你选了仍然启用。',
+    en: '“{base}” {version} already has this built in; you chose to keep it on.',
+  },
+  // Codex 12-12:「仍然启用」那份记录读不出来 —— 不知道用户放没放行:不停、照常跑,请用户重新确认一次
+  'settings.amadeusPlugins.addons.note.unsure': {
+    zh: '「{base}」{version} 已经有这个功能；读不出你之前是否选了仍然启用，先照常在用。要继续用就再点一次「仍然启用」。',
+    en: '“{base}” {version} already has this built in. Your earlier choice to keep it on can’t be read, so it keeps running for now. Choose “Turn on anyway” again to keep it.',
+  },
+  // #1203 走查:适配好了、卡已经进了收件箱,那一行别再回到「让 Tangu 适配」(换上 / 不要都在卡上)
+  'settings.amadeusPlugins.addons.rebaseReady': { zh: '适配好了，去收件箱看卡', en: 'Adapted. See the card in your inbox' },
+  'settings.amadeusPlugins.addons.rebaseReadyHint': {
+    zh: '换上还是不要，在收件箱那张卡上选。',
+    en: 'Choose whether to switch to it on that inbox card.',
   },
 })

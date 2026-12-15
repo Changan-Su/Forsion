@@ -539,8 +539,8 @@ describe('built-in skills.sh source', () => {
   const BASE = 'https://forsion.test'
   const SH_CAT = `${BASE}/api/market/collected/skills-sh/forsion-store.json`
   const SH = '25aae625'
-  const makeSh = (base: string | (() => Promise<string>) = BASE) => createStoreSources({
-    home, mirror: async () => '', defaultLocale: () => 'zh',
+  const makeSh = (base: string | (() => Promise<string>) = BASE, mirror = '') => createStoreSources({
+    home, mirror: async () => mirror, githubProxy: () => 'https://mirror.example', defaultLocale: () => 'zh',
     marketBase: typeof base === 'string' ? async () => base : base,
     fetchFor: () => async (url) => { hits.push(url); const r = routes[url]; if (!r) return new Response('nope', { status: 404 }); return r() },
   })
@@ -682,10 +682,11 @@ describe('built-in skills.sh source', () => {
     routes[SH_CAT] = () => json(shIndex([QUIZ]))
     const PINNED = `https://github.com/lanternworks/skills/archive/${C1}.zip`
     routes[PINNED] = async () => new Response(new Uint8Array(await zipOf({ 'skills-x/skills/quiz-me/SKILL.md': '---\nname: quiz-me\ndescription: d\n---\n', 'skills-x/skills/other/SKILL.md': 'x' }, C1)))
-    const s = makeSh()
+    const s = makeSh(BASE, 'china')
     const cardId = `src_${SH}_quiz-me`
     routes[`${BASE}/api/market/collected/skills-sh/items/quiz-me`] = () => new Response('', { status: 503 })
     const got = await s.download(cardId, { expectedCommit: C1 })
+    expect(hits.some(url => url.includes('mirror.example'))).toBe(false)
     expect(got).toMatchObject({ commit: C1, path: 'skills/quiz-me', collected: { scripts: 2 } })
     expect(Object.keys((await JSZip.loadAsync(got.buf)).files)).toEqual(['SKILL.md'])
     await s.recordInstall({ cardId, type: 'skill', slug: `src-${SH}-quiz-me`, name: 'quiz-me', version: '2026.11.19-1', origin: got.origin, commit: C1, path: got.path, ack: { scripts: 2, audit: true }, tree: 'f'.repeat(64) })

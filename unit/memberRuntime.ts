@@ -1,0 +1,48 @@
+import { readFile, stat } from 'node:fs/promises'
+import { isAbsolute } from 'node:path'
+import type { MemberSpacePolicy } from './memberSpaces'
+import { readDeviceCredential } from './modelTickets'
+
+// Opt in through the service environment only. Keep host credentials out of editable Unit settings.
+export async function memberRuntime(file: string | undefined, instanceId: string) {
+  if (!file) return {}
+  const metadata = await stat(file)
+  if (!isAbsolute(file) || !metadata.isFile() || (process.platform !== 'win32' && (metadata.mode & 0o077))) {
+    throw Error('Member runtime requires a private absolute configuration file')
+  }
+  const config = await readFile(file, 'utf8').then(text => {
+    try { return JSON.parse(text) } catch { throw Error('Invalid member runtime configuration') }
+  })
+  if (config?.instanceId !== instanceId || typeof config.origin !== 'string' || !isAbsolute(config.credentialFile) ||
+      !config.members || typeof config.members !== 'object' || Array.isArray(config.members)) {
+    throw Error('Invalid member runtime host')
+  }
+  const credential = async () => {
+    if (!(await stat(config.credentialFile)).isFile()) throw Error('Invalid device credential file')
+    const current = await readDeviceCredential(config.credentialFile)
+    if (current.state !== 'ok' || current.credential.unitId !== config.unitId) throw Error('Member device unavailable')
+    return current.credential
+  }
+  await credential()
+  const { port, token } = config.engine || {}
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || typeof token !== 'string' || !/^[!-~]{16,1024}$/.test(token)) {
+    throw Error('A dedicated multi-account engine is required')
+  }
+  const root = 'http://127.0.0.1:' + port + '/_member'
+  const headers = (user: string) => ({
+    Authorization: 'Bearer ' + token, 'X-Forsion-User': user, 'Content-Type': 'application/json',
+  })
+  const health = await fetch(root + '/health', { headers: headers('runtime-check'), redirect: 'error', signal: AbortSignal.timeout(3000) })
+  if (!health.ok || (await health.json()).mode !== 'multi-account') throw Error('Member engine unavailable')
+  return {
+    memberAuthority: { origin: config.origin, unitId: config.unitId, credential },
+    memberSpaces: (unit: string, user: string): MemberSpacePolicy | null =>
+      unit === config.unitId && Object.hasOwn(config.members, user) ? config.members[user] : null,
+    memberEngine: async (user: string, path: string, signal: AbortSignal, body?: unknown) => {
+      return fetch(root + path, {
+        method: body === undefined ? 'GET' : 'POST', signal, redirect: 'error', body: JSON.stringify(body),
+        headers: headers(user),
+      })
+    },
+  }
+}

@@ -13,6 +13,7 @@
 
 import { registerMessages, translate } from '../../i18n'
 import type { AmadeusPlugin } from './types'
+import { databaseCore } from './databaseCore'
 import { OutlinePanel } from './components/OutlinePanel'
 
 registerMessages({
@@ -173,6 +174,7 @@ export const extraThemes: AmadeusPlugin = {
 
 export const BUILTIN_PLUGINS: AmadeusPlugin[] = [
   coreCommands,
+  databaseCore,
   wordCount,
   outline,
   calloutBlocks,

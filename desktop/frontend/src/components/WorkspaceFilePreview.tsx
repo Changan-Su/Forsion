@@ -35,6 +35,8 @@ export interface PreviewData { mimeType: string; bytes: Uint8Array; size: number
 /** name=显示名(文件名/相对路径);load=拉取字节(或超限);download=可选下载;
  *  path=本机绝对路径(有则预览可持久化为标签页、可系统打开;云沙箱/内联无)。 */
 export interface PreviewTarget {
+  /** Bound transient targets expire on an account change, even after their data has loaded. */
+  accountScope?: string | null
   name: string
   path?: string
   load: () => Promise<PreviewData | { tooLarge: true; size: number } | null>

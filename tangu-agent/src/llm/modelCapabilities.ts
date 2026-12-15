@@ -72,6 +72,7 @@ export type ThinkingFormat =
   | 'qwen'
   | 'qwen-chat-template'
   | 'zai'
+  | 'deepseek-messages'
   | 'deepseek'
   | 'openrouter'
   | 'none'
@@ -125,7 +126,7 @@ const EFFORT_PRO: LevelMap = {
 /** gpt-5.6 起的公开 API:'max' 是真档(5.5 的档表到 xhigh 为止)。 */
 const EFFORT_FULL_MAX: LevelMap = { ...EFFORT_FULL, max: 'max' };
 
-/** GPT-6 Astra / GPT-6.1 Sol / GPT-6.2 Sol·Astra 只支持 low/medium/high/xhigh/max,不可关闭思考,也不支持 minimal(6.1 Terra 不在此列,见 EFFORT_GPT6)。 */
+/** GPT-6 / 6.3 Astra、GPT-6.1 Sol、GPT-6.2 Sol / Astra 只支持 low/medium/high/xhigh/max,不可关闭思考,也不支持 minimal(6.1 Terra 不在此列,见 EFFORT_GPT6)。 */
 const EFFORT_ASTRA: LevelMap = { ...EFFORT_FULL_MAX, off: null, minimal: null };
 
 /**
@@ -222,9 +223,9 @@ const EFFORT_LHM: LevelMap = {
 
 /**
  * DeepSeek V4 / V4.1:`thinking:{type}` 开关 + `reasoning_effort`,官方只认 low/high/max
- * (deepseek-flash 即 V4.1 Flash 三档齐全;v4-pro 目前把 low 当 high、xhigh 当 max —— 发 low 安全,不会 400)。
+ * (官方 thinking_mode 的兼容映射: minimal → low, medium / xhigh → high)。
  */
-const DEEPSEEK_EFFORT: LevelMap = { ...EFFORT_LHM, off: false };
+const DEEPSEEK_EFFORT: LevelMap = { ...EFFORT_LHM, off: false, xhigh: 'high' };
 
 /**
  * GLM-5.2 的 effort 词表是各家里最全的(none/minimal/low/medium/high/xhigh/max,缺省 **max**),
@@ -348,7 +349,7 @@ const CLAUDE_ALWAYS_ON_CAP: Omit<ModelCapability, 'rule'> = { ...CLAUDE_ADAPTIVE
  * Codex 目录里的 `ultra` 档是客户端概念(max + 自动派子任务),后端直接 400「Invalid value: 'ultra'」,
  * 不收(normalizeThinkingLevel 把 ultra 归到 max)。
  */
-const GPT6_ASTRA = /^gpt-6-astra$/i;
+const GPT6_ASTRA = /^gpt-6(?:\.3)?-astra$/i;
 // 6.2 Sol / Astra 同表(11-17 后端 400 原文:二者都只认 low/medium/high/xhigh/max,none 与 minimal 均拒;官方模型页也写明拒 none)。
 const GPT61_SOL = /^gpt-6\.(1-sol|2-(sol|astra))$/i;
 const GPT6_SOL_LUNA = /^gpt-6(-(sol|luna)|\.1-terra)$/i; // 含 6.1 Terra:档位与 Sol/Luna 同,不随 6.1 Sol
@@ -366,6 +367,18 @@ const GPT6_CAP: Omit<ModelCapability, 'rule'> = { ...ASTRA_CAP, levels: EFFORT_G
 
 /** 首条命中即生效 —— 特例在前,族规则居中,兜底在后。 */
 const RULES: Rule[] = [
+  // The official Messages endpoint ignores budget_tokens. Other hosts can
+  // implement different semantics, even for an identically named model.
+  {
+    id: 'deepseek-messages', host: /^api\.deepseek\.com$/, protocol: /^anthropic-messages$/,
+    model: /^deepseek-(v4|flash)/i,
+    cap: { format: 'deepseek-messages', levels: DEEPSEEK_EFFORT, maxTokensField: 'max_tokens' },
+  },
+  {
+    id: 'deepseek-responses', host: /^api\.deepseek\.com$/, protocol: /^openai-responses$/,
+    model: /^deepseek-(v4|flash)/i,
+    cap: { format: 'openai-effort', levels: { ...DEEPSEEK_EFFORT, off: 'none' }, maxTokensField: 'max_tokens' },
+  },
   // ── 订阅登录(协议已定,不看 host)────────────────────────────────────────
   {
     // 6.1 Sol 与 Astra 同为强制思考;不能复用旧 Sol 的 none 档(10-01 后端 400 实测)。6.1 Terra 反而认 none,走 codex-gpt6。
@@ -779,6 +792,13 @@ const RULES: Rule[] = [
 
   // ── 族规则(仅在已知宽松网关上生效)────────────────────────────────────
   {
+    // Generic gateway support is not evidence of a reasoning knob on Qwen2.5-VL.
+    id: 'gateway-qwen25-vl',
+    host: KNOWN_GATEWAY,
+    model: /(^|\/)qwen2\.5-vl(?:-|$)/i,
+    cap: { format: 'none', levels: FIXED, maxTokensField: 'max_tokens' },
+  },
+  {
     id: 'gateway-qwen38',
     host: KNOWN_GATEWAY,
     model: /qwen-?3\.8/i,
@@ -845,6 +865,8 @@ export interface CapabilityQuery {
   modelId?: string;
   /** 直连协议标记(anthropic-messages / openai-responses)。 */
   protocol?: string;
+  /** Forsion 托管由服务端决定协议,兼容网关地址只用于直连规则。 */
+  hosted?: boolean;
 }
 
 function hostOf(baseUrl: string | undefined): string {
@@ -872,6 +894,11 @@ export function resolveModelCapability(q: CapabilityQuery): ModelCapability {
   const host = hostOf(q.baseUrl);
   const urlPath = pathOf(q.baseUrl);
   const model = q.modelId || '';
+  // 托管服务按真实模型名发送 Responses,包括 OpenAI 命名空间和网关快照。
+  // 此处只对托管目录和状态生效,自带 key 的第三方网关仍保留自己的协议能力。
+  if (q.hosted && /^gpt-6\.3-astra$/i.test(model.replace(/^openai\//i, '').replace(/-\d{4}-\d{2}-\d{2}$/, ''))) {
+    return { rule: 'hosted-astra', ...ASTRA_CAP };
+  }
   const provider = q.provider || '';
   const protocol = q.protocol || '';
 
@@ -985,6 +1012,11 @@ export function applyThinking(
 
     case 'openrouter':
       if (typeof wire === 'string') payload.reasoning = { effort: wire };
+      break;
+
+    case 'deepseek-messages':
+      payload.thinking = { type: on ? 'enabled' : 'disabled' };
+      if (on) payload.output_config = { effort: wire };
       break;
 
     case 'anthropic-effort':

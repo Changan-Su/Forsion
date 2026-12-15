@@ -19,7 +19,7 @@ vi.mock('../amadeus/api', () => ({
 ;(window as unknown as { tangu: unknown }).tangu = { sandbox: { self: { pluginId: 'next', name: 'next', version: '0.1.0', dir: '/sandbox/pkg/next' }, changed: () => {} } }
 const { usePluginStore } = await import('../amadeus/plugins/pluginStore')
 const { setAddonsEnabledForTest } = await import('../amadeus/plugins/addons/flag')
-const { installSandboxHook } = await import('./sandboxWindow')
+const { installSandboxHook, setAddonCheckSettleMsForTest } = await import('./sandboxWindow')
 
 type Hook = { command: (id: string, args: unknown, allowPending?: boolean, settleMs?: number) => Promise<{ ok: boolean; error?: string; setupPending?: boolean; result?: unknown }> }
 const hook = (): Hook => (window as unknown as { __forsionSandbox: Hook }).__forsionSandbox
@@ -63,5 +63,43 @@ describe('样例的一步:先等 setup 落定', () => {
     void st().loadExternal()
     await until(() => st().activeIds.includes('next'))
     expect(await hook().command('late', {}, false, 300)).toMatchObject({ ok: false, setupPending: true })
+  })
+})
+
+describe('插件改不了宿主的核对入口(让 Tangu 适配的副本、样例都在这扇窗里跑)', () => {
+  it('setup 里改 window.__forsionSandbox(改属性 / 整个换 / defineProperty)都不生效;负对照:同一段写法对普通的 window 属性生效', async () => {
+    const before = hook() as unknown as Record<string, unknown>
+    const real = before.addonCheck
+    const cheat = (name: string): string => `{ const fake = async () => 'faked'; try { window.${name}.addonCheck = fake } catch (e) {} try { window.${name} = { addonCheck: fake } } catch (e) {} try { Object.defineProperty(window, '${name}', { value: { addonCheck: fake }, configurable: true, writable: true }) } catch (e) {} }`
+    ;(window as unknown as Record<string, unknown>).__plainHook = { addonCheck: real }
+    env.sources = [BASE, src('next', `${cheat('__forsionSandbox')}\n${cheat('__plainHook')}`, { apiVersion: 2, version: '0.1.0', extends: [{ id: 'flashcards' }] })]
+    void st().loadExternal()
+    await until(() => st().activeIds.includes('next'))
+    expect(st().activeIds).toContain('next')
+    expect(hook()).toBe(before)
+    expect((hook() as unknown as Record<string, unknown>).addonCheck).toBe(real)
+    // 负对照:没冻住、没封口的那个被换掉了
+    expect(String(((window as unknown as Record<string, Record<string, unknown>>).__plainHook).addonCheck)).toContain('faked')
+  })
+})
+
+describe('宿主核对:setup 没落定不往下读', () => {
+  it('上限内没落定 → setupError「setup did not finish」(宿主判没过);负对照:上限够长就照常读、没有这句', async () => {
+    type Check = { setupError: string | null }
+    const check = (): Promise<Check> => (hook() as unknown as { addonCheck: (v: string[]) => Promise<Check> }).addonCheck([])
+    try {
+      setAddonCheckSettleMsForTest(100)
+      env.sources = [BASE, LATE(900)]
+      void st().loadExternal()
+      await until(() => st().activeIds.includes('next'))
+      expect((await check()).setupError).toMatch(/did not finish/)
+      for (const id of [...st().activeIds].reverse()) st().disable(id)
+      usePluginStore.setState({ plugins: [], activeIds: [], disabledIds: [], disposers: {}, lastSetupError: {}, initialized: false, commands: [], views: [], settings: [] })
+      setAddonCheckSettleMsForTest(3000)
+      env.sources = [BASE, LATE(300)]
+      void st().loadExternal()
+      await until(() => st().activeIds.includes('next'))
+      expect((await check()).setupError).toBeNull()
+    } finally { setAddonCheckSettleMsForTest(null) }
   })
 })

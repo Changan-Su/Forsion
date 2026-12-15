@@ -1,6 +1,7 @@
 /**
  * Forsion Market 渲染端服务:全部转发到主进程 IPC（浏览公开、安装走本地 fs，token 留主进程）。
  */
+import { pluginKeepFailed } from '../amadeus/plugins/addons/failureText'
 import { registerMessages, translate } from '../i18n'
 import type { MarketCard, MarketDetail, MarketInstallProgress } from '../types'
 
@@ -48,6 +49,7 @@ export const getMarketDetail = async (id: string): Promise<MarketDetail> => {
 // 主进程只给语言中立的原因码(`resolve: HTTP 502`、`github.com: timeout · …`),这里套上中英文案。
 const unwrapIpcError = (e: unknown): never => {
   const msg = ((e as Error)?.message || String(e)).replace(/^Error invoking remote method '[^']+': (?:\w*Error: )?/, '')
+  if (pluginKeepFailed(e)) throw Object.assign(new Error(translate('addonFail.pluginKeepFailed')), { raw: msg })
   const resolve = /^resolve: (.+)$/.exec(msg)
   // stage='resolve' = 卡在 Forsion 服务器这一步,界面据此不附「开代理 / 开镜像」那条 GitHub 网络指引(那会自相矛盾)。
   // raw = 主进程的原因码原文:遥测只拿它归类成枚举(telemetryInstall.ts),不往外发
@@ -57,8 +59,8 @@ const unwrapIpcError = (e: unknown): never => {
 /** `expect`: for store-source items, what the user saw and confirmed (main refuses if the catalog changed it since).
  *  `ack` = the scripts / audit warning the user confirmed for a source skill; main counts the package and refuses more
  *  (`install: confirm-needed scripts=N audit=0|1`, see confirmNeededOf in marketCollected.ts). */
-export const installMarket = (id: string, version?: string, expect?: { type: string; commit?: string; ack?: { scripts: number; audit: boolean } }): Promise<{ ok: boolean; path: string; type: string; slug: string; id?: string }> =>
-  (expect ? bridge().marketInstall!(id, version, expect) : bridge().marketInstall!(id, version)).catch(unwrapIpcError)
+export const installMarket = (id: string, version?: string, expect?: { type: string; commit?: string; ack?: { scripts: number; audit: boolean } }, extra?: { addonRecords?: Record<string, string | null> }): Promise<{ ok: boolean; path: string; type: string; slug: string; id?: string; addonKept?: { jobId: string; records: Record<string, string | null> | null; adapted: boolean } }> =>
+  (extra ? bridge().marketInstall!(id, version, expect, extra) : expect ? bridge().marketInstall!(id, version, expect) : bridge().marketInstall!(id, version)).catch(unwrapIpcError)
 
 /** 订阅安装进度(旧主进程没有这个事件 → 空退订,按钮退化成只转圈)。 */
 export const onInstallProgress = (cb: (p: MarketInstallProgress) => void): (() => void) =>

@@ -3,12 +3,13 @@
  */
 import { createHash } from 'crypto'
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
-import { mkdtempSync, readFileSync, existsSync, mkdirSync, writeFileSync, statSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, existsSync, mkdirSync, writeFileSync, statSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import JSZip from 'jszip'
 import { planZipFiles, planZipEntries, ZipPlanError } from '../shared/marketPackage'
-import { HEALTH_STORE_SLUG, installMarketZip, skillVersion, isSafeSlug, isJunkPath, computeStripPrefix, safeEntryPath, extractZipToDir, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, detectMarketType, marketItemDir, toArchiveUrl, downloadCandidates, downloadZip, DownloadFailed, matchesIntegrity, INTEGRITY_MISMATCH, packageIntegrityOf, type DownloadProgress } from './marketInstall'
+import { HEALTH_STORE_SLUG, installMarketZip, skillVersion, isSafeSlug, isJunkPath, computeStripPrefix, safeEntryPath, extractZipToDir, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, detectMarketType, marketItemDir, toArchiveUrl, downloadCandidates, downloadZip, DownloadFailed, matchesIntegrity, INTEGRITY_MISMATCH, packageIntegrityOf, writeStorePlugin, storeKeepBefore, removeStaleCrossTypeCopy, ADDON_KEEP_FAILED, PLUGIN_KEEP_FAILED, type DownloadProgress } from './marketInstall'
+import { createFolderLock, type FolderLock } from './addonRebase'
 
 async function zipOf(names: string[]): Promise<Buffer> {
   const z = new JSZip()
@@ -271,15 +272,15 @@ describe('extractZipToDir', () => {
 
 // ── marketItemDir:卸载的安全面(2026-08-25)──────────────────────────────
 describe('marketItemDir', () => {
-  const HOME = '/tmp/forsion-home'
+  const HOME = join(tmpdir(), 'forsion-home')
 
   it('六类各自落到自己的安装目录', () => {
-    expect(marketItemDir(HOME, 'skill', 'my-skill')).toBe(`${HOME}/tangu/skills/my-skill`)
-    expect(marketItemDir(HOME, 'agent', 'my-agent')).toBe(`${HOME}/tangu/agents/my-agent`)
-    expect(marketItemDir(HOME, 'plugin', 'my-plugin')).toBe(`${HOME}/tangu/plugins/my-plugin`)
-    expect(marketItemDir(HOME, 'space', 'my-space')).toBe(`${HOME}/spaces/my-space`)
-    expect(marketItemDir(HOME, 'theme', 'my-theme')).toBe(`${HOME}/themes/my-theme`)
-    expect(marketItemDir(HOME, 'amadeus-plugin', 'my-fp')).toBe(`${HOME}/plugins/my-fp`)
+    expect(marketItemDir(HOME, 'skill', 'my-skill')).toBe(join(HOME, 'tangu', 'skills', 'my-skill'))
+    expect(marketItemDir(HOME, 'agent', 'my-agent')).toBe(join(HOME, 'tangu', 'agents', 'my-agent'))
+    expect(marketItemDir(HOME, 'plugin', 'my-plugin')).toBe(join(HOME, 'tangu', 'plugins', 'my-plugin'))
+    expect(marketItemDir(HOME, 'space', 'my-space')).toBe(join(HOME, 'spaces', 'my-space'))
+    expect(marketItemDir(HOME, 'theme', 'my-theme')).toBe(join(HOME, 'themes', 'my-theme'))
+    expect(marketItemDir(HOME, 'amadeus-plugin', 'my-fp')).toBe(join(HOME, 'plugins', 'my-fp'))
   })
 
   it('未知 type 一律拒绝 —— 不许把任意子目录拼进 rm 的目标', () => {
@@ -462,4 +463,232 @@ it('only replaces the Health store installation with a fully verified archive', 
     expect(readFileSync(join(dest, 'main.js'))).toEqual(original)
     expect(existsSync(join(dest, 'unsigned.js'))).toBe(false)
   } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+describe('writeStorePlugin(商店装 Forsion 插件写目录:本机适配过的拓展同版本重装先留底、整目录换)', () => {
+  const FOLDER = 'market-0f8f3c1e-2d4b-4c6a-9b1e-7a2f5d3c4b1a'
+  const addon = (version = '1.0.0', id = 'review-boost') => ({ id, name: 'Review boost', version, extends: { id: 'flashcards' } })
+  async function pkg(files: Record<string, string>): Promise<Buffer> {
+    const z = new JSZip()
+    for (const [n, t] of Object.entries(files)) z.file(n, t)
+    return Buffer.from(await z.generateAsync({ type: 'nodebuffer' }))
+  }
+  function tree(dir: string): Record<string, string> {
+    const out: Record<string, string> = {}
+    const walk = (d: string, rel: string): void => {
+      for (const n of readdirSync(d)) {
+        const p = join(d, n), r = rel ? `${rel}/${n}` : n
+        if (statSync(p).isDirectory()) walk(p, r); else out[r] = readFileSync(p, 'utf8')
+      }
+    }
+    walk(dir, '')
+    return out
+  }
+  /** 装着的 = 本机适配过的那份(多一个文件);商店的包 = 同版本原版。 */
+  const made: string[] = []
+  afterAll(() => { for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true }) })
+  function home(installed: Record<string, unknown> = addon()): { dest: string; plugins: string } {
+    const h = mkdtempSync(join(tmpdir(), 'store-write-')); made.push(h)
+    const plugins = join(h, 'plugins'), dest = join(plugins, FOLDER)
+    mkdirSync(dest, { recursive: true })
+    writeFileSync(join(dest, 'manifest.json'), JSON.stringify(installed))
+    writeFileSync(join(dest, 'main.js'), 'adapted')
+    writeFileSync(join(dest, 'adapted-extra.js'), 'only in the adapted copy')
+    return { dest, plugins }
+  }
+  const storeZip = (m: Record<string, unknown> = addon()) => pkg({ 'manifest.json': JSON.stringify(m), 'main.js': 'store original' })
+  /** 假的 rebase:记下调用;reinstall 照真的那样把包解进旁边的目录再整目录换。 */
+  function fakeRebase(record: 'adapted' | 'yes' | 'no' | 'unknown', fail?: { code: string }) {
+    const calls: { record: string[]; reinstall: Array<{ folder: string; addonId: string; version: string; records: unknown }> } = { record: [], reinstall: [] }
+    return {
+      calls,
+      rebase: {
+        storeRecord: async (f: string) => { calls.record.push(f); return record },
+        storeReinstall: async (r: Parameters<NonNullable<Parameters<typeof writeStorePlugin>[0]['rebase']>['storeReinstall']>[0]) => {
+          calls.reinstall.push({ folder: r.folder, addonId: r.addonId, version: r.version, records: r.records })
+          if (fail) throw Object.assign(new Error(`rebase ${fail.code}`), fail)
+          const dir = join(dirname(join(tmpdir(), 'x')), `fake-${Date.now()}`) // 只为拿到文件数;真实换法在 addonRebase.test.ts
+          await r.extract(dir); rmSync(dir, { recursive: true, force: true })
+          return { kept: true as const, jobId: '0123456789abcdef', records: { k: 'v' }, adapted: true }
+        },
+      },
+    }
+  }
+  const keepSpy = () => { const calls: boolean[] = []; return { calls, keepBefore: async (replace: boolean) => { calls.push(replace) } } }
+
+  it.each(['unreadable', 'failed'] as const)('手动更新留底失败 %s → PLUGIN_KEEP_FAILED，安装目录不变', async (why) => {
+    const a = home({ id: 'review-boost', version: '1.0.0' })
+    const before = tree(a.dest)
+    const run = writeStorePlugin({ buf: await storeZip({ id: 'review-boost', version: '1.1.0' }), dest: a.dest, slug: FOLDER, keepBefore: async () => ({ kept: false, why }), rebase: null, isBuiltin: () => false })
+    await expect(run).rejects.toThrow(`${PLUGIN_KEEP_FAILED} (${why})`)
+    expect(tree(a.dest)).toEqual(before)
+  })
+  it('按规则无需留版时照常解压', async () => {
+    for (const why of ['too-big', 'version', 'exists', 'not-installed', 'same-version'] as const) {
+      const a = home({ id: 'review-boost', version: '1.0.0' })
+      await writeStorePlugin({ buf: await storeZip({ id: 'review-boost', version: '1.1.0' }), dest: a.dest, slug: FOLDER, keepBefore: async () => ({ kept: false, why }), rebase: null, isBuiltin: () => false })
+      expect(tree(a.dest)['main.js']).toBe('store original')
+    }
+  })
+  it('没给 rebase(开关关着 / 沙箱实例)、记录 = no、来的或装着的不是拓展:和以前一字不差(keepBefore(false) + 原地解压,多出来的文件还在)', async () => {
+    const cases: Array<{ name: string; rebase: 'none' | 'yes' | 'no'; installed?: Record<string, unknown>; incoming?: Record<string, unknown> }> = [
+      { name: 'off', rebase: 'none' },
+      { name: 'no record', rebase: 'no' },
+      { name: 'plain plugin', rebase: 'yes', installed: { id: 'review-boost', version: '1.0.0' }, incoming: { id: 'review-boost', version: '1.0.0' } },
+      { name: 'incoming not an add-on', rebase: 'yes', incoming: { id: 'review-boost', version: '1.0.0' } },
+    ]
+    for (const c of cases) {
+      const a = home(c.installed), b = home(c.installed)
+      const buf = await storeZip(c.incoming)
+      const k = keepSpy()
+      const f = c.rebase === 'none' ? null : fakeRebase(c.rebase)
+      const r = await writeStorePlugin({ buf, dest: a.dest, slug: FOLDER, keepBefore: k.keepBefore, rebase: f?.rebase ?? null, isBuiltin: () => false })
+      const legacy = await installMarketZip(buf, b.dest, ['manifest.json']) // 今天的那一行
+      expect({ name: c.name, r, keep: k.calls, reinstall: f?.calls.reinstall ?? [] }).toEqual({ name: c.name, r: { files: legacy }, keep: [false], reinstall: [] })
+      expect(tree(a.dest)).toEqual(tree(b.dest))
+      expect(tree(a.dest)['adapted-extra.js']).toBe('only in the adapted copy')
+    }
+  })
+  it('有记录 / 记录读不全 + 同版本(或装着的读不出版本):走留底重装,带上筛过的记录', async () => {
+    for (const record of ['adapted', 'yes', 'unknown'] as const) {
+      for (const installed of [addon(), { ...addon(), version: undefined }, { ...addon(), version: '1.0' }]) {
+        const a = home(installed)
+        const k = keepSpy()
+        const f = fakeRebase(record)
+        const r = await writeStorePlugin({ buf: await storeZip(), dest: a.dest, slug: FOLDER, keepBefore: k.keepBefore, rebase: f.rebase, records: { x: 'y' }, isBuiltin: () => false })
+        expect(r).toEqual({ files: 2, kept: { jobId: '0123456789abcdef', records: { k: 'v' }, adapted: true } })
+        expect(k.calls).toEqual([]) // 同版本:不进 .plugin-versions(同版本号两份会互相盖)
+        expect(f.calls.reinstall).toEqual([{ folder: FOLDER, addonId: FOLDER, version: '1.0.0', records: { x: 'y' } }])
+        expect(tree(a.dest)['main.js']).toBe('adapted') // 换法交给 rebase(这里是假的,没动目录)
+      }
+    }
+  })
+  it('有记录 + 不同版本(手动更新):照常原地解压、装着的那份进旧版;只有它此刻正是换上的副本(adapted)才换掉版本库里同版本号的那份', async () => {
+    for (const record of ['adapted', 'yes', 'unknown'] as const) {
+      const a = home()
+      const k = keepSpy()
+      const f = fakeRebase(record)
+      const r = await writeStorePlugin({ buf: await storeZip(addon('1.1.0')), dest: a.dest, slug: FOLDER, keepBefore: k.keepBefore, rebase: f.rebase, isBuiltin: () => false })
+      expect({ record, r, keep: k.calls, reinstall: f.calls.reinstall }).toEqual({ record, r: { files: 2 }, keep: [record === 'adapted'], reinstall: [] })
+      expect(tree(a.dest)['main.js']).toBe('store original')
+    }
+  })
+  // 12-12 返修 E(R1 P0-1)翻面:以前 unknown 时这三种回落原地解压(本机改过的文件被商店的包盖掉),现在一律不装、报 ADDON_KEEP_FAILED
+  it('记录读不全(unknown)而这份走不了留底(不是 market 文件夹 / 摘要认不准 / 换到一半挪回了原样):不回落原地解压 —— 报 ADDON_KEEP_FAILED、keepBefore 没调、目录不动;有记录(yes)时照样报原错', async () => {
+    for (const code of ['source', 'digest', 'untouched']) {
+      for (const record of ['unknown', 'yes'] as const) {
+        const a = home()
+        const before = tree(a.dest)
+        const k = keepSpy()
+        const f = fakeRebase(record, { code })
+        const run = writeStorePlugin({ buf: await storeZip(), dest: a.dest, slug: FOLDER, keepBefore: k.keepBefore, rebase: f.rebase, isBuiltin: () => false })
+        if (record === 'unknown') await expect(run).rejects.toMatchObject({ message: `${ADDON_KEEP_FAILED}: rebase ${code}`, code })
+        else await expect(run).rejects.toThrow(`rebase ${code}`)
+        expect({ code, record, keep: k.calls }).toEqual({ code, record, keep: [] })
+        expect(tree(a.dest)).toEqual(before)
+      }
+    }
+  })
+  it('来的包是内置 id(非 market 编号的文件夹):换之前就拒,目录不动', async () => {
+    const h = mkdtempSync(join(tmpdir(), 'store-write-')); made.push(h)
+    const dest = join(h, 'plugins', 'flashcards-pro')
+    mkdirSync(dest, { recursive: true })
+    writeFileSync(join(dest, 'manifest.json'), JSON.stringify(addon('1.0.0', 'core-pkg'))); writeFileSync(join(dest, 'main.js'), 'adapted')
+    const f = fakeRebase('yes')
+    await expect(writeStorePlugin({ buf: await storeZip(addon('1.0.0', 'core-pkg')), dest, slug: 'flashcards-pro', keepBefore: async () => {}, rebase: f.rebase, isBuiltin: (x) => x === 'core-pkg' })).rejects.toThrow('install: builtin')
+    expect(f.calls.reinstall).toEqual([])
+    expect(readFileSync(join(dest, 'main.js'), 'utf8')).toBe('adapted')
+  })
+
+  // ── B1 收尾(12-11 独立评审的 P2)──
+  it('留底槽写不进(slot):记录读不全(unknown)时也不回落原地解压 —— 报错、keepBefore 没调、目录不动', async () => {
+    for (const record of ['unknown', 'yes', 'adapted'] as const) {
+      const a = home()
+      const before = tree(a.dest)
+      const k = keepSpy()
+      const f = fakeRebase(record, { code: 'slot' })
+      await expect(writeStorePlugin({ buf: await storeZip(), dest: a.dest, slug: FOLDER, keepBefore: k.keepBefore, rebase: f.rebase, isBuiltin: () => false })).rejects.toThrow('rebase slot')
+      expect({ record, keep: k.calls, reinstall: f.calls.reinstall.length }).toEqual({ record, keep: [], reinstall: 1 })
+      expect(tree(a.dest)).toEqual(before)
+    }
+  })
+  it('版本号比不了(1.0.0.1 这类):按「不知道」走留底重装,不按字面判成不同版本后原地盖(同版本 / 字面不同都一样)', async () => {
+    for (const record of ['adapted', 'yes', 'unknown'] as const) {
+      for (const [installed, incoming] of [['1.0.0.1', '1.0.0.1'], ['1.0.0.1', '1.0.0.2'], ['1.0.0', '1.0.0.2']]) {
+        const a = home(addon(installed))
+        const k = keepSpy()
+        const f = fakeRebase(record)
+        const r = await writeStorePlugin({ buf: await storeZip(addon(incoming)), dest: a.dest, slug: FOLDER, keepBefore: k.keepBefore, rebase: f.rebase, isBuiltin: () => false })
+        expect({ record, installed, incoming, kept: !!r.kept, keep: k.calls, reinstall: f.calls.reinstall.map((x) => x.version) }).toEqual({ record, installed, incoming, kept: true, keep: [], reinstall: [incoming] })
+        expect(tree(a.dest)['adapted-extra.js']).toBe('only in the adapted copy') // 没被原地解压盖过(换法交给 rebase)
+      }
+    }
+  })
+  it('keepBefore 拿到的版本 = 比过的包内清单版本(不是商店目录里的);没比过(开关关着 / 不是拓展)不给,调用方照旧用目录里的', async () => {
+    const seen: Array<[boolean, string | undefined]> = []
+    const keepBefore = async (replace: boolean, incoming?: string) => { seen.push([replace, incoming]) }
+    // 比过:不同版本(手动更新)。记录读不全时留底走不了不再回落原地解压(R1 P0-1),keepBefore 不调
+    await writeStorePlugin({ buf: await storeZip(addon('v1.1.0')), dest: home().dest, slug: FOLDER, keepBefore, rebase: fakeRebase('adapted').rebase, isBuiltin: () => false })
+    await expect(writeStorePlugin({ buf: await storeZip(), dest: home().dest, slug: FOLDER, keepBefore, rebase: fakeRebase('unknown', { code: 'digest' }).rebase, isBuiltin: () => false })).rejects.toThrow(ADDON_KEEP_FAILED)
+    // 没比过
+    await writeStorePlugin({ buf: await storeZip(addon('1.1.0')), dest: home().dest, slug: FOLDER, keepBefore, rebase: null, isBuiltin: () => false })
+    await writeStorePlugin({ buf: await storeZip(addon('1.1.0')), dest: home().dest, slug: FOLDER, keepBefore, rebase: fakeRebase('no').rebase, isBuiltin: () => false })
+    expect(seen).toEqual([[true, '1.1.0'], [false, undefined], [false, undefined]])
+    // main.ts 的那一行:给了用给的,没给用商店目录里的
+    const calls: unknown[][] = []
+    const kb = storeKeepBefore(async (...a: unknown[]) => { calls.push(a) }, 'amadeus-plugin', FOLDER, '1.0.0')
+    await kb(true, '1.1.0'); await kb(false)
+    expect(calls).toEqual([['amadeus-plugin', FOLDER, '1.1.0', true], ['amadeus-plugin', FOLDER, '1.0.0', false]])
+  })
+})
+
+
+// 返修 E(12-12,Codex 补评 R1 P1-1):装同 slug 的另一类插件后清「误装的旧副本」:判定(对方类型的清单不存在)和删除包在对方文件夹那把锁里
+// (和「让 Tangu 适配」的换上 / 换回、商店重装同一把,addonRebase.ts folderLock)。以前不拿锁:对方正被挪开换新的时读到 ENOENT,
+// 等 rm 时新的已经落进来,合法插件被删。负对照写在同一条里:不排队的锁(= 改前)在换到一半时当场判成误装。
+describe('removeStaleCrossTypeCopy(R1 P1-1)', () => {
+  const fresh = (): string => { const d = mkdtempSync(join(tmpdir(), 'cross-type-')); return d }
+  it('对方文件夹正在被换(挪走 → 新的落进来):排在换的后面再判,新换上的合法插件不删;负对照:不排队的锁当场判成误装', async () => {
+    for (const queued of [true, false]) {
+      const home = fresh()
+      try {
+        const dir = join(home, 'plugins', 'shared-slug')
+        mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'manifest.json'), '{"id":"shared-slug","version":"1.0.0"}')
+        const shared = createFolderLock()
+        const lock: FolderLock = queued ? shared : (_key, fn) => fn()
+        let open: () => void = () => {}
+        const gate = new Promise<void>((r) => { open = r })
+        let away: () => void = () => {}
+        const movedAway = new Promise<void>((r) => { away = r })
+        const { rename, rm, mkdir, writeFile } = await import('node:fs/promises')
+        const swapping = shared('plugins/shared-slug', async () => {
+          await rename(dir, `${dir}.aside`); away(); await gate
+          await mkdir(dir); await writeFile(join(dir, 'manifest.json'), '{"id":"shared-slug","version":"2.0.0"}'); await rm(`${dir}.aside`, { recursive: true })
+        })
+        await movedAway
+        const cleanup = removeStaleCrossTypeCopy(home, 'plugin', 'shared-slug', lock)
+        if (queued) { open(); await swapping; expect(await cleanup).toBe(false) } else { expect(await cleanup).toBe(true); open(); await swapping }
+        if (queued) expect(JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')).version).toBe('2.0.0')
+      } finally { rmSync(home, { recursive: true, force: true }) }
+    }
+  })
+  it('真误装的(对方类型的清单确实不在)照旧删;读到合法清单的、读不出(不是不存在)的不删;非插件类型不碰', async () => {
+    const home = fresh()
+    try {
+      const lock = createFolderLock()
+      const engineDir = join(home, 'tangu', 'plugins', 'old-copy')
+      mkdirSync(engineDir, { recursive: true }); writeFileSync(join(engineDir, 'index.mjs'), 'stale')
+      expect(await removeStaleCrossTypeCopy(home, 'amadeus-plugin', 'old-copy', lock)).toBe(true)
+      expect(existsSync(engineDir)).toBe(false)
+      const legit = join(home, 'tangu', 'plugins', 'legit')
+      mkdirSync(legit, { recursive: true }); writeFileSync(join(legit, 'tangu-plugin.json'), '{"id":"legit"}')
+      expect(await removeStaleCrossTypeCopy(home, 'amadeus-plugin', 'legit', lock)).toBe(false)
+      expect(existsSync(legit)).toBe(true)
+      const odd = join(home, 'plugins', 'odd')
+      mkdirSync(join(odd, 'manifest.json'), { recursive: true }) // 读出 EISDIR:不知道,不删
+      expect(await removeStaleCrossTypeCopy(home, 'plugin', 'odd', lock)).toBe(false)
+      expect(existsSync(odd)).toBe(true)
+      expect(await removeStaleCrossTypeCopy(home, 'skill', 'odd', lock)).toBe(false)
+    } finally { rmSync(home, { recursive: true, force: true }) }
+  })
 })

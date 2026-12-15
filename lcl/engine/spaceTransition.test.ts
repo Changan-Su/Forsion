@@ -1,3 +1,4 @@
+import fc from 'fast-check'
 import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { spaceSwitchDirection, switchSpace } from './spaceTransition'
@@ -55,4 +56,39 @@ describe('what a switch costs', () => {
     expect(start).toHaveBeenCalledTimes(1)
     expect(run).not.toHaveBeenCalled() // runs in the transition's callback, a frame later
   })
+})
+
+it('27bd0588f 2e1218f00 • only the latest Space request may commit, even if snapshots complete out of order', () => {
+  const original = useSpaceStore.getState()
+  const pending: Array<() => void> = []
+  const startViewTransition = (fn: () => void) => {
+    pending.push(fn)
+    return { skipTransition() {}, ready: Promise.resolve(), finished: Promise.resolve(), updateCallbackDone: Promise.resolve() }
+  }
+  vi.stubGlobal('document', { startViewTransition, visibilityState: 'visible', documentElement: { dataset: {} } })
+  vi.stubGlobal('window', { addEventListener() {} })
+  const spaces = ['a', 'b', 'c'].map(id => ({ id, name: id, sidebarDefaults: { left: [], right: [] }, build() {} }))
+  try {
+    fc.assert(fc.property(
+      fc.array(fc.constantFrom('b', 'c'), { minLength: 1, maxLength: 10 }),
+      fc.constantFrom('a', 'b', 'c'), fc.boolean(), fc.boolean(), fc.boolean(),
+      (requests, last, phone, reverse, intervened) => {
+        useSpaceStore.setState({ spaces, activeSpaceId: 'a' })
+        pending.length = 0
+        const commits: number[] = []
+        requests.forEach((id, i) => switchSpace(id, () => commits.push(i)))
+        expect(commits).toEqual([])
+        switchSpace(last, () => commits.push(requests.length), { axis: phone ? 'x' : 'y' })
+        const immediate = phone || last === 'a'
+        expect(commits).toEqual(immediate ? [requests.length] : [])
+        if (intervened) useSpaceStore.setState({ activeSpaceId: 'c' })
+        if (reverse) pending.reverse()
+        for (const frame of pending) frame()
+        expect(commits).toEqual(!immediate && intervened ? [] : [requests.length])
+      },
+    ), { seed: 270588, numRuns: 80 })
+  } finally {
+    vi.unstubAllGlobals()
+    useSpaceStore.setState(original, true)
+  }
 })

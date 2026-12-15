@@ -227,7 +227,7 @@ export interface UnitWebDeps {
   /** A successful remote write changed the local workspace session list. */
   onSessionsChanged?: () => void
   /** B 侧原生确认框:展示设备名+6 位码,用户点允许=true。 */
-  confirmPair: (info: { name: string; code: string; ip: string; expires: number }) => Promise<boolean>
+  confirmPair: (info: { name: string; code: string; ip: string; expires: number }) => Promise<boolean | 'expired' | 'unavailable'>
   /** Tangu 浏览器控制的连接码(本机引擎的 /agent/browser-extension;拿不到 = null)。只给同一台电脑上已配对的
    *  Forsion Clip(/unit/browser-control):一次配对把剪藏和浏览器控制一起配好。缺省 = 这台不下发(404)。 */
   browserControlCode?: () => Promise<string | null>
@@ -296,6 +296,9 @@ export interface UnitWebDeps {
      *  null = go on; otherwise that reply is sent (an account that must be restored first and could not be, …). Never throws. */
     prepare?: (bearer: string, account: string, signal: AbortSignal) => Promise<{ status: number; code: string; detail: string } | null>
   }
+  memberEngine?: (ticket: string, user: string, path: string, signal: AbortSignal, body?: unknown) => Promise<Response | null>
+  memberData?: ReturnType<typeof import('../../unit/memberData').memberData>
+  memberCatalog?: (ticket: string, user: string, requested?: string, signal?: AbortSignal) => Promise<unknown>
   /** 委托管理员档的本机开关(独立 Unit 的 unit.json cloud.delegatedAdmin;每请求现读)。缺省 / false = 关:
    *  隧道断言里的操作者声明一律无视,按今天的隧道档。桌面不传。 */
   delegatedAdmin?: () => boolean
@@ -317,7 +320,7 @@ export interface UnitWebHandle {
 /** 渲染层上报、经 /unit/appearance 给已配对设备读的外观(只有命名过的颜色;自定义色不下发)。 */
 export interface UnitAppearance { skin: string; bg: string; mode: 'light' | 'dark'; locale: 'zh' | 'en' }
 
-interface PendingPair { id: string; name: string; code: string; ip: string; expires: number; status: 'pending' | 'approved' | 'denied'; token?: string }
+interface PendingPair { id: string; name: string; code: string; ip: string; expires: number; status: 'pending' | 'approved' | 'denied' | 'expired'; codeError?: 'PAIR_START_FAILED'; token?: string }
 /** 配对请求的在途表。主进程在门铃与正式服务之间传同一份:门铃收下的请求,打开互联后由正式服务把令牌交出去。 */
 export type PairStore = { pending: Map<string, PendingPair>; byIp: Map<string, string> }
 export const newPairStore = (): PairStore => ({ pending: new Map(), byIp: new Map() })
@@ -326,6 +329,14 @@ const DOORBELL_PATHS = new Set(['/unit/meta', '/unit/pair/request', '/unit/pair/
 
 const sha256 = (s: string): string => createHash('sha256').update(s).digest('hex')
 const PAIR_TTL_MS = 2 * 60_000
+
+/** An approved prompt needs time to start the device service before the one-shot reply expires. */
+export async function finishDoorbellApproval(expires: number, start: () => Promise<boolean>): Promise<true | 'expired' | 'unavailable'> {
+  if (Date.now() > expires - 10_000) return 'expired'
+  const ready = await start()
+  if (Date.now() >= expires) return 'expired'
+  return ready || 'unavailable'
+}
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript',
@@ -778,6 +789,40 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
     }
     if (delegated) {
       if (!(delegatedPath === '/engine' || delegatedPath.startsWith('/engine/')) && !delegatedNonEngineAllowed(req.method || 'GET', delegatedPath)) { json(res, 403, LOCAL_ONLY_BODY); return }
+    } else if ((req.url === '/unit/member-data' || req.url === '/unit/member-catalog' || req.url === '/unit/member-engine') && deps.memberCatalog) {
+      if (req.method !== 'POST' || authInfo(req).via !== 'tunnel') { json(res, 403, LOCAL_ONLY_BODY); return }
+      const stop = new AbortController()
+      const cancel = () => stop.abort()
+      res.once('close', cancel)
+      try {
+        const body = JSON.parse(await readBody(req, req.url === '/unit/member-data' ? 1100 * 1024 : req.url === '/unit/member-engine' ? 128 * 1024 : 4096))
+        if (typeof body?.ticket !== 'string' || typeof body.user !== 'string' ||
+            (body.requested !== undefined && typeof body.requested !== 'string')) {
+          json(res, 400, { error: 'Invalid catalog request' }); return
+        }
+        if (req.url === '/unit/member-data') {
+          const result = await deps.memberData?.(body, stop.signal)
+          res.setHeader('Cache-Control', 'private, no-store')
+          json(res, result?.status ?? 403, result?.body ?? LOCAL_ONLY_BODY)
+          return
+        }
+        if (req.url === '/unit/member-engine') {
+          const result = typeof body.path === 'string' && await deps.memberEngine?.(body.ticket, body.user, body.path, stop.signal, body.payload)
+          res.setHeader('Cache-Control', 'private, no-store')
+          if (!result) json(res, 403, LOCAL_ONLY_BODY)
+          else if (result.ok && result.body && result.headers.get('content-type')?.startsWith('text/event-stream')) {
+            res.writeHead(200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' })
+            const { pipeline } = await import('node:stream/promises')
+            await pipeline(result.body as unknown as AsyncIterable<Uint8Array>, res, { signal: stop.signal })
+          } else json(res, result.status, await result.json())
+          return
+        }
+        const catalog = await deps.memberCatalog(body.ticket, body.user, body.requested, stop.signal)
+        res.setHeader('Cache-Control', 'private, no-store')
+        json(res, catalog ? 200 : 403, catalog || LOCAL_ONLY_BODY)
+      } catch { if (res.headersSent) res.destroy(); else if (!res.destroyed) json(res, 503, { error: 'Member service unavailable' }) }
+      finally { res.off('close', cancel) }
+      return
     } else if (await deps.routeRequest?.(req, res)) return
     let url = req.url || '/'
     if (deps.projection) {
@@ -835,13 +880,19 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
       void deps.confirmPair({ name: p.name, code: p.code, ip, expires: p.expires }).then(async (ok) => {
         const live = pending.get(p.id)
         if (!live || live.status !== 'pending' || live.expires < Date.now()) return
+        if (ok === 'expired') { live.status = 'expired'; return }
+        if (ok === 'unavailable') { live.status = 'expired'; live.codeError = 'PAIR_START_FAILED'; return }
         if (!ok) { live.status = 'denied'; return }
         const token = randomBytes(32).toString('hex')
         await deps.pairedDevices.add({ id: randomUUID(), name: live.name, tokenHash: sha256(token), createdAt: Date.now() })
         live.status = 'approved'
         live.token = token
         deps.log(`[unit-web] 已配对设备「${live.name}」(${ip})`)
-      }).catch((e) => deps.log(`[unit-web] 配对确认失败: ${e?.message || e}`))
+      }).catch(() => {
+        p.status = 'expired'
+        p.codeError = 'PAIR_START_FAILED'
+        deps.log('[unit-web] pairing could not complete')
+      })
       return
     }
     if (path === '/unit/pair/poll' && req.method === 'GET') {
@@ -851,11 +902,11 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
       if (p.status === 'approved' && p.token) {
         const token = p.token
         pending.delete(id)
-        pendingByIp.delete(p.ip)
+        if (pendingByIp.get(p.ip) === id) pendingByIp.delete(p.ip)
         json(res, 200, { status: 'approved', token }) // 令牌只下发一次
         return
       }
-      json(res, 200, { status: p.status })
+      json(res, 200, { status: p.status, ...(p.codeError ? { code: p.codeError } : {}) })
       return
     }
 
@@ -1174,7 +1225,7 @@ export function startClipEntrance(opts: {
     const path = (req.url || '/').split('?')[0]
     if (path === '/unit/pair/request' && !opts.origins.includes(String(req.headers.origin || ''))) { send(res, 403, { detail: 'Only Forsion Clip can request pairing here', code: 'ORIGIN_REJECTED' }); return }
     const target = opts.target()
-    if (!target) { send(res, 503, HOST_OFF_BODY); return }
+    if (!target) { send(res, 503, { code: 'DESKTOP_STARTING', detail: 'Device service is starting' }); return }
     void target.handleRequest(req, res)
   })
   server.requestTimeout = 5 * 60 * 1000

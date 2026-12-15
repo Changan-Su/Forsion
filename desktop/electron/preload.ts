@@ -1,3 +1,4 @@
+import { installBlankWindowDrag } from './blankWindowDrag'
 import type { WindowDropPoint, WindowView } from '../shared/windowDrop'
 /**
  * Preload:contextBridge 暴露最小安全 API(配置读写 + 托管后端状态)。
@@ -11,6 +12,8 @@ import type { AppearancePatch, StartupAppearance } from '../shared/startupAppear
 import type { DocumentTaskClaimsApi } from '../shared/documentTasks'
 import type { DesktopPermissionId, DesktopPermissionRequestOptions, DesktopPermissionsSnapshot } from '../shared/desktopPermissions'
 import type { ComputerHistoryApi, ComputerHistoryView } from '../shared/computerHistory'
+import type { GrantOperations, AddonDataExpect, AddonDataSetResult } from '../shared/addonDataAccess'
+import type { AddonRebaseAckResult, AddonRebasePendingRecords, AddonRebaseReleaseResult } from '../shared/addonRebaseIpc'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { LocalUnitRow, LocalUnitsApi, LocalUnitsResult, LocalUnitsSnapshot } from '../shared/localUnits'
 import type { SecretStorageStatus } from '../shared/secretStorage' // P1-K5
@@ -20,7 +23,7 @@ import { APPROVAL_OPEN_CHANNEL, type ApprovalOpenPayload } from '../shared/appro
 import { UI_APPEARANCE_CHANNEL, UI_LOCALE_CHANNEL } from '../shared/uiSync' // P1-KF
 import { PRODUCT } from './product'
 import { cloudPresent } from './cloudPresent'
-import './amadeus/preload' // Amadeus Space:暴露 window.amadeusLocal(vault IPC 桥;window.amadeus 由渲染层转发壳装),副作用导入
+import { hostPreload } from './amadeus/preload' // Amadeus Space:暴露 window.amadeusLocal(vault IPC 桥;window.amadeus 由渲染层转发壳装),副作用导入
 import './remotesyncPreload' // 本地库远程同步:暴露 window.remoteSync,副作用导入
 import './syncRecordsPreload' // 同步记录:暴露 window.syncRecords,副作用导入
 
@@ -372,6 +375,7 @@ const api = {
   pickPaths: (): Promise<Array<{ path: string; isDirectory: boolean }>> => ipcRenderer.invoke('dialog:pickPaths'),
   // 插件 ctx.app.pickFolder:只弹框回路径,不登记项目根(与 pickDirectory 分开的一条)
   pickFolder: (opts?: { title?: string; defaultPath?: string }): Promise<string | null> => ipcRenderer.invoke('dialog:pickFolder', opts),
+  pickNewFile: (name: string): Promise<string | null> => ipcRenderer.invoke('dialog:pickNewFile', name),
   /** 另存为文本文件(导出日志等);取消返回 { ok:false }。 */
   saveTextFile: (defaultName: string, content: string): Promise<{ ok: boolean; path: string | null }> =>
     ipcRenderer.invoke('dialog:saveTextFile', defaultName, content),
@@ -385,6 +389,55 @@ const api = {
   pluginAddonsEnabled: (): boolean => { try { return ipcRenderer.sendSync('plugins:addonsEnabled') === true } catch { return false } },
   /** 拓展自带的样例跑一轮(插件拓展第 2 期第 4 步;主进程 addonSamples.ts 在样例自己的沙箱槽位里排队跑)。只有主窗调。 */
   addonsRunSamples: (req: { folder: string; id: string; version: string; baseVersion: string; baseData: boolean; bases?: { id: string; version: string }[]; baseDataBy?: Record<string, boolean> }): Promise<unknown> => ipcRenderer.invoke('addons:runSamples', req),
+  /** 「已并入原版」(插件拓展第 3 期 C5,electron/addonAbsorbs.ts):原插件这一版的 absorbs 有没有本机这份拓展(按文件夹摘要)。只有主窗调,只交两个安装目录名。 */
+  addonsAbsorbs: (req: { base: string; addon: string }): Promise<unknown> => ipcRenderer.invoke('addons:absorbs', req),
+  /** 拓展读原插件另存数据的用户选择(插件拓展 C3,electron/addonDataAccess.ts):get / onChanged 谁都能用;写入与摘要只收主窗、商店窗和设置窗。
+   *  get / onChanged 回 { ok: true, choices: { 拓展: { 原插件包名: 布尔 } } } 或 { ok: false }(读不出 = 不知道)。set 的 patch:原插件包名 → 布尔 / null(删),null = 这个拓展全删。
+   *  set 的 expect(可选,比较后写):原插件包名 → 此刻应是的值(null = 没设过);主进程同一次写盘里比对,回 AddonDataSetResult(shared/addonDataAccess.ts)。
+   *  不带 expect 与以前逐字相同(IPC 也不多带一个参数)。 */
+  addonDataAccess: {
+    confirm: (...args: Parameters<GrantOperations['confirm']>) => hostPreload.grant('confirm', ...args),
+    queueSetting: (...args: Parameters<GrantOperations['queueSetting']>) => hostPreload.grant('queueSetting', ...args),
+    annotate: (...args: Parameters<GrantOperations['annotate']>) => hostPreload.grant('annotate', ...args),
+    settle: (...args: Parameters<GrantOperations['settle']>) => hostPreload.grant('settle', ...args),
+    retire: (...args: Parameters<GrantOperations['retire']>) => hostPreload.grant('retire', ...args),
+    fill: (...args: Parameters<GrantOperations['fill']>) => hostPreload.grant('fill', ...args),
+    unsubscribed: (...args: Parameters<GrantOperations['unsubscribed']>) => hostPreload.grant('unsubscribed', ...args),
+    importLegacy: (...args: Parameters<GrantOperations['importLegacy']>) => hostPreload.grant('importLegacy', ...args),
+    digest: (...args: Parameters<GrantOperations['digest']>) => ipcRenderer.invoke('addons:dataAccess:digest', ...args),
+    get: (): Promise<unknown> => ipcRenderer.invoke('addons:dataAccess:get'),
+    set: hostPreload.set as {
+      (addonId: string, patch: Record<string, boolean | null> | null): Promise<unknown>
+      (addonId: string, patch: Record<string, boolean | null> | null, expect: AddonDataExpect): Promise<AddonDataSetResult>
+    },
+    onChanged: (cb: (r: unknown) => void): (() => void) => {
+      const h = (_e: Electron.IpcRendererEvent, r: unknown): void => cb(r)
+      ipcRenderer.on('addons:dataAccess:changed', h)
+      return () => { ipcRenderer.removeListener('addons:dataAccess:changed', h) }
+    },
+  },
+  /** 让 Tangu 适配(插件拓展第 2 期第 6 步,electron/addonRebase.ts):动作只有主窗收;list / swapped / onChanged 谁都能用。 */
+  addonsRebase: {
+    list: (): Promise<unknown> => ipcRenderer.invoke('addons:rebase:list'),
+    swapped: (): Promise<unknown> => ipcRenderer.invoke('addons:rebase:swapped'),
+    start: (req: unknown): Promise<unknown> => ipcRenderer.invoke('addons:rebase:start', req),
+    verify: (id: string, hooks: unknown): Promise<unknown> => ipcRenderer.invoke('addons:rebase:verify', id, hooks),
+    swap: (id: string, records?: Record<string, string | null> | null): Promise<unknown> => ipcRenderer.invoke('addons:rebase:swap', id, records ?? null),
+    restore: (id: string, why: 'post-check' | 'user', detail?: string): Promise<unknown> => ipcRenderer.invoke('addons:rebase:restore', id, why, detail),
+    report: (id: string, patch: unknown): Promise<unknown> => ipcRenderer.invoke('addons:rebase:report', id, patch),
+    dismiss: (id: string): Promise<unknown> => ipcRenderer.invoke('addons:rebase:dismiss', id),
+    diff: (id: string): Promise<unknown> => ipcRenderer.invoke('addons:rebase:diff', id),
+    /** 记号因摘要算不出而留着(list 条目 stuck: 'digest-unreadable')的「就用现在这份」(只收主窗;shared/addonRebaseIpc.ts)。 */
+    releaseStuck: (id: string): Promise<AddonRebaseReleaseResult> => ipcRenderer.invoke('addons:rebase:releaseStuck', id),
+    /** 商店同版本重装时要写回的本机记录(写回后 ack;ack 收主窗和商店窗)。 */
+    pendingRecords: (): Promise<AddonRebasePendingRecords[]> => ipcRenderer.invoke('addons:rebase:pendingRecords'),
+    ackPendingRecords: (id: string): Promise<AddonRebaseAckResult> => ipcRenderer.invoke('addons:rebase:ackPendingRecords', id),
+    onChanged: (cb: (jobs: unknown) => void): (() => void) => {
+      const h = (_e: Electron.IpcRendererEvent, jobs: unknown): void => cb(jobs)
+      ipcRenderer.on('addons:rebase:changed', h)
+      return () => { ipcRenderer.removeListener('addons:rebase:changed', h) }
+    },
+  },
   /** 本窗口订阅着的在飞 run 数(「有会话运行时不休眠」,开关与判定在主进程 keepAwake.ts)。 */
   reportRunningSessions: (count: number): void => ipcRenderer.send('power:running', count),
   /** 在跑 / 等你的会话(托盘 / 菜单栏列出,借鉴 Comma 2.6);各窗口各报一份、主进程按窗口并起来,清洗在 tray.ts sanitizeTraySessions。 */
@@ -506,7 +559,7 @@ const api = {
     ipcRenderer.invoke('fs:move', srcPath, destDir),
   // ── 直连 provider 管理(~/.tangu/providers.json;managed 模式保存后自动重启后端加载)──
   listProviders: (): Promise<any[]> => ipcRenderer.invoke('providers:list'),
-  saveProvider: (provider: Record<string, any>): Promise<any[]> => ipcRenderer.invoke('providers:save', provider),
+  saveProvider: (provider: Record<string, any>, expected?: Record<string, any> | null): Promise<any[]> => ipcRenderer.invoke('providers:save', provider, expected),
   /** 本机 CC Switch / Claude Code / Codex 里能导入的连接(只有 key 末 4 位)。 */
   scanLocalProviders: (force?: boolean): Promise<any[]> => ipcRenderer.invoke('providers:scanLocal', force),
   importLocalProviders: (ids: string[]): Promise<any[]> => ipcRenderer.invoke('providers:importLocal', ids),
@@ -582,8 +635,14 @@ const api = {
   },
   /** `expect.type`: for store-source items, the type the user confirmed; main refuses the install if it changed.
    *  `expect.ack`: the scripts / audit warning the user confirmed for a source skill (main counts again and refuses more). */
-  marketInstall: (id: string, version?: string, expect?: { type: string; commit?: string; ack?: { scripts: number; audit: boolean } }): Promise<{ ok: boolean; path: string; files: number; type: string; slug: string }> =>
-    ipcRenderer.invoke('market:install', id, version, expect),
+  marketInstall: (id: string, version?: string, expect?: { type: string; commit?: string; ack?: { scripts: number; audit: boolean } }, extra?: { addonRecords?: Record<string, string | null> }): Promise<{ ok: boolean; path: string; files: number; type: string; slug: string; addonKept?: { jobId: string; records: Record<string, string | null> | null; adapted: boolean } }> =>
+    extra ? ipcRenderer.invoke('market:install', id, version, expect, extra) : ipcRenderer.invoke('market:install', id, version, expect),
+  // 内容拓展(C7):放进当前打开的本机智库 / 按本机记录退掉(只动没改过的,进智库回收站)
+  marketContentState: (items: Array<{ itemId: string; folder: string }>): Promise<import('../shared/marketContent').ContentStateAnswer> => ipcRenderer.invoke('market:contentState', items),
+  marketContentInstall: (itemId: string, opts: { folder: string; vault: string; version?: string; copy?: boolean }): Promise<import('../shared/marketContent').ContentInstallResult> => ipcRenderer.invoke('market:contentInstall', itemId, opts),
+  marketContentRemovePlan: (itemId: string, vault: string): Promise<import('../shared/marketContent').ContentRemovePlan> => ipcRenderer.invoke('market:contentRemovePlan', itemId, vault),
+  marketContentRemove: (itemId: string, vault: string): Promise<import('../shared/marketContent').ContentRemoveResult> => ipcRenderer.invoke('market:contentRemove', itemId, vault),
+  marketContentDismiss: (itemId: string, version: string): Promise<boolean> => ipcRenderer.invoke('market:contentDismiss', itemId, version),
   // 安装进度(阶段 + 当前在试第几个下载地址 + 字节):主进程只推给发起窗口,渲染层按 id 过滤。
   onMarketInstallProgress: (cb: (ev: MarketInstallProgress) => void): (() => void) => {
     const listener = (_e: unknown, ev: MarketInstallProgress): void => cb(ev)
@@ -606,6 +665,8 @@ const api = {
   marketSourcesTrust: (id: string): Promise<void> => ipcRenderer.invoke('marketSources:trust', id),
   marketSourcesSetDeclared: (list: import('../shared/storeSources').DeclaredStoreSource[]): Promise<void> => ipcRenderer.invoke('marketSources:setDeclared', list),
   marketSourcesSearchSkillsSh: (query: string) => ipcRenderer.invoke('marketSources:searchSkillsSh', query),
+  marketSourcesSkillsShSummaries: (hits: unknown) => ipcRenderer.invoke('marketSources:skillsShSummaries', hits),
+  marketSourcesPreviewSkillsSh: (repo: string, skill: string) => ipcRenderer.invoke('marketSources:previewSkillsSh', repo, skill),
   marketSourcesResolveSkillsSh: (repo: string, skill: string) => ipcRenderer.invoke('marketSources:resolveSkillsSh', repo, skill),
   marketSourcesCatalog: (id: string, opts?: { refresh?: boolean; locale?: string }): Promise<import('../shared/storeSources').StoreSourceCatalog> => ipcRenderer.invoke('marketSources:catalog', id, opts),
   onMarketSourcesChanged: (cb: () => void): (() => void) => {
@@ -674,6 +735,7 @@ const api = {
       return () => { ipcRenderer.removeListener('browserControl:change', listener) }
     },
     attach: (id: string, guestId: number): Promise<boolean> => ipcRenderer.invoke('browserControl:attach', id, guestId),
+    take: (id: string): Promise<boolean> => ipcRenderer.invoke('browserControl:take', id),
     resume: (id: string): Promise<boolean> => ipcRenderer.invoke('browserControl:resume', id),
   },
   browserPick: {
@@ -732,7 +794,7 @@ const api = {
   // 不是公开插件 API,不写进插件作者手册;契约见 electron/computerUsePip.ts。open() 只在用户点了「移到悬浮窗」时调:
   // 已开着就叫到原处回 true;插件没装 / 没启用回 false、不开窗。
   computerUsePip: {
-    open: (): Promise<boolean> => ipcRenderer.invoke('computerUsePip:open'),
+    open: (run?: string): Promise<boolean> => ipcRenderer.invoke('computerUsePip:open', run),
     close: (): Promise<void> => ipcRenderer.invoke('computerUsePip:close'),
     isOpen: (): Promise<boolean> => ipcRenderer.invoke('computerUsePip:isOpen'),
   },
@@ -840,6 +902,12 @@ const api = {
     return () => ipcRenderer.removeListener('window:miniDockMotion', listener)
   },
   miniDockMotionDone: (id: number): void => ipcRenderer.send('window:miniDockMotionDone', id),
+  onMiniFreeResizeLayout: (cb: (layout: import('../shared/miniFreeResize').MiniFreeResizeLayout) => void): (() => void) => {
+    const listener = (_e: unknown, layout: import('../shared/miniFreeResize').MiniFreeResizeLayout): void => cb(layout)
+    ipcRenderer.on('window:miniFreeResizeLayout', listener)
+    return () => ipcRenderer.removeListener('window:miniFreeResizeLayout', listener)
+  },
+  miniFreeResizePainted: (id: number): void => ipcRenderer.send('window:miniFreeResizePainted', id),
   onComputerUseReturn: (cb: (sessionId: string) => void): (() => void) => {
     const listener = (_event: unknown, id: string) => cb(id)
     ipcRenderer.on('window:computerUseReturn', listener)
@@ -900,8 +968,10 @@ const api = {
    * 以当前用户身份调 Forsion 云端 API。**只收相对路径**(如 '/meeting/rooms'),主进程拼 cloudUrl
    * 并盖上 forsion_token —— token 不下发渲染层,所以渲染层自己拼 URL 打云端一定 401。
    * 返回 { status, json } 或 { status: 0, error }(status 0 = 没发出去:未登录/地址非法/网络断)。
+   * expectAccountId(可选,口径同 authStatus().accountId):Forsion Extend 用这次请求的同一份凭据核账号,对不上回
+   * { status: 0, error: 'account_changed' }、不出网;核过的回包带 accountChecked: true(旧 Extend 不认这个字段:没有 accountChecked = 没核)。
    */
-  cloudFetch: (req: { path: string; method?: string; body?: unknown; timeoutMs?: number }): Promise<{ status: number; json?: any; error?: string }> =>
+  cloudFetch: (req: { path: string; method?: string; body?: unknown; timeoutMs?: number; expectAccountId?: string }): Promise<{ status: number; json?: any; error?: string; accountChecked?: true }> =>
     ipcRenderer.invoke('cloud:fetch', req),
   /** Forsion Extend 的渲染半身调它自己主进程半身注册的通道(2026-09-28):只放行 cloud:present 列出的通道,宿主自己的通道一律拒。
    *  Extend 以后新加的通道随它的 npm 版本走,不用等 Genesis 加专门的桥键。没装载 Extend 时整个键被删(见下)。 */
@@ -1017,7 +1087,7 @@ const AGENT_KEYS = [
   'remoteSafety', // 急停 / 远程锁定管的是本机引擎上的远程 / 通道 / 无人值守 run
 ] as const
 if (!PRODUCT.agentBackend) for (const k of AGENT_KEYS) delete (api as Record<string, unknown>)[k]
-if (!PRODUCT.market) for (const k of ['marketList', 'marketRead', 'marketDetail', 'marketInstall', 'onMarketInstallProgress', 'marketInstalled', 'marketUninstall', 'marketForget', 'marketUpdateStatus', 'marketSetAutoUpdate', 'marketSetAutoUpdateAll', 'marketRollback', 'marketCheckUpdates', 'onMarketUpdateStatus', 'marketSourcesList', 'marketSourcesProbe', 'marketSourcesAdd', 'marketSourcesRemove', 'marketSourcesSetDisabled', 'marketSourcesTrust', 'marketSourcesSetDeclared', 'marketSourcesCatalog', 'marketSourcesSearchSkillsSh', 'marketSourcesResolveSkillsSh', 'marketSourcesInstalls', 'marketSourcesItem', 'onMarketSourcesChanged'] as const) delete (api as Record<string, unknown>)[k]
+if (!PRODUCT.market) for (const k of ['marketList', 'marketRead', 'marketDetail', 'marketInstall', 'marketContentState', 'marketContentInstall', 'marketContentRemovePlan', 'marketContentRemove', 'marketContentDismiss', 'onMarketInstallProgress', 'marketInstalled', 'marketUninstall', 'marketForget', 'marketUpdateStatus', 'marketSetAutoUpdate', 'marketSetAutoUpdateAll', 'marketRollback', 'marketCheckUpdates', 'onMarketUpdateStatus', 'marketSourcesList', 'marketSourcesProbe', 'marketSourcesAdd', 'marketSourcesRemove', 'marketSourcesSetDisabled', 'marketSourcesTrust', 'marketSourcesSetDeclared', 'marketSourcesCatalog', 'marketSourcesSearchSkillsSh', 'marketSourcesSkillsShSummaries', 'marketSourcesPreviewSkillsSh', 'marketSourcesResolveSkillsSh', 'marketSourcesInstalls', 'marketSourcesItem', 'onMarketSourcesChanged'] as const) delete (api as Record<string, unknown>)[k]
 // 云端账号面(个人中心 / 会员页 / 额度与重置卡 / 反馈 / cloud:fetch)由内置包 Forsion Extend 的主进程半身提供
 // (electron/cloudHost.ts);没装载(验签失败 / 单品变体 / 没捆)就删键 —— 调了会 reject "No handler registered",
 // 删掉键渲染层按同一套 window.tangu?.X 门控自动隐藏。主进程在开窗前就答好 cloud:present(Extend 实际注册的通道名),
@@ -1050,6 +1120,10 @@ if (!cloudPresent().size) delete (api as Record<string, unknown>).cloudInvoke
 const hostRole = ipcRenderer.sendSync('host:role') as { machineOwner?: boolean; folderUnit?: boolean } | null
 if (hostRole?.machineOwner === false) delete (api as Record<string, unknown>).clipExtension
 if (hostRole?.folderUnit === true) delete (api as Record<string, unknown>).computerHistory
+if (process.platform === 'win32' && hostRole?.folderUnit === true && api.localUnits) {
+  const localUnits: LocalUnitsApi = api.localUnits
+  localUnits.setTaskbarIcon = (glyph, png) => ipcRenderer.invoke('localUnits:setTaskbarIcon', glyph, png)
+}
 
 // 插件沙箱(electron/pluginSandbox.ts / sandboxChild.ts):用户那份 Forsion 拿控制面 pluginSandbox;沙箱那份拿 sandbox(自身信息 +
 // 沙箱条按钮)。两者互斥:沙箱里不能再起沙箱。主进程两种身份都答 pluginSandbox:self(普通实例答 null),同步问一次就分得清。
@@ -1095,4 +1169,13 @@ if (sandboxSelf) {
   }
 }
 
+contextBridge.exposeInMainWorld('takePluginHost', hostPreload.take)
 contextBridge.exposeInMainWorld('tangu', api)
+
+if (process.isMainFrame) installBlankWindowDrag((phase, dx, dy) => {
+  // Only the threshold crossing needs an immediate decision (click follows
+  // pointerup in the same task). Never block on individual move events.
+  if (phase === 'start') return ipcRenderer.sendSync('window:beginBlankDrag') === true
+  ipcRenderer.send('window:blankDrag', phase, dx, dy)
+  return true
+})

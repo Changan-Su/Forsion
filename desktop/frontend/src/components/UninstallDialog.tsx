@@ -3,11 +3,10 @@
  * 勾选项挂在对应那行下面、缺省不勾;删了之后 6 秒内能撤销,30 天内能在「设置 › 系统 › 回收站」恢复。
  * Agent / 技能 / 插件三类、名册 / 设置 / 商店三个入口都开这一个框。手机(原生外壳)贴底成半屏。
  */
-import { useEffect, useId, useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Bot, Box, Clock, Cloud, FolderClosed, Loader2, MessageCircle, Package, Pause, SlidersHorizontal, Sparkles, Users } from 'lucide-react'
-import { DialogOverlay } from '@amadeus/components/DialogOverlay'
-import { useEscape } from '@amadeus/components/Dialogs'
+import { DialogFrame } from '@amadeus/components/DialogFrame'
 import { registerMessages, translate, useI18n } from '../i18n'
 import { useApp } from '../stores/appStore'
 import { panelToast } from './PanelNotice'
@@ -139,39 +138,36 @@ export function UninstallDialog({ title, message, rows, confirmLabel, note, bloc
   onClose: () => void
 }) {
   const { t } = useI18n()
-  const titleId = useId()
   const [checks, setChecks] = useState<Record<string, boolean>>({})
   const [reason, setReason] = useState<LifecycleReason | null>(null)
-  useEscape(onClose)
   const ic = { size: 15, strokeWidth: 1.8 }
   return createPortal(
     <div className="am-app tangu-lovable" style={{ display: 'contents' }} data-uninstall-dialog>
-      <DialogOverlay className={window.tangu?.mobile ? 'un-sheet' : undefined} onMouseDown={onClose}>
-        <div className="dialog un-dlg" role="dialog" aria-modal="true" aria-labelledby={titleId} onMouseDown={(e) => e.stopPropagation()}>
-          <div className="dialog-title" id={titleId}>{title}</div>
-          {message && <div className="dialog-msg">{message}</div>}
-          {loading
-            ? <div className="un-list"><div className="un-row"><Loader2 {...ic} className="spin" /><div className="un-tx"><small>{t('uninstall.loading')}</small></div></div></div>
-            : rows.length > 0 && <div className="un-list">{rows.map((r) => {
-              const on = !!(r.check && checks[r.check.key])
-              return <div className="un-row" key={r.title} data-un-row={r.check?.key}>
-                {r.icon}
-                <div className="un-tx">{r.title}{r.sub && <small>{r.sub}</small>}
-                  {r.check && <label className="dialog-check"><input type="checkbox" checked={on} onChange={(e) => setChecks({ ...checks, [r.check!.key]: e.target.checked })} /><span>{r.check.label}</span></label>}
-                </div>
-                <span className="un-pill" data-tone={(on ? r.check?.checkedTone : r.tone) || undefined}>{on && r.check?.checkedDest ? r.check.checkedDest : r.dest}</span>
-              </div>
-            })}</div>}
-          {reasons && !blocked && !loading && <UninstallReasonChips value={reason} onChange={setReason} />}
+      <DialogFrame title={title} sheet={!!window.tangu?.mobile} panelClass="un-dlg" onClose={onClose}
+        footer={
           <div className="un-foot">
             <span className="un-note">{!blocked && note}</span>
             <div className="dialog-actions">
-              <button className="dialog-btn" onClick={onClose}>{t(blocked ? 'uninstall.close' : 'amdlg.cancel')}</button>
-              {!blocked && <button className="dialog-btn" data-danger autoFocus disabled={loading} onClick={() => { onConfirm(checks, reason); onClose() }}>{confirmLabel}</button>}
+              <button className="dialog-btn" onClick={onClose}>{t(blocked ? 'uninstall.close' : 'common.cancel')}</button>
+              {!blocked && <button className="dialog-btn" data-danger disabled={loading} onClick={() => { onConfirm(checks, reason); onClose() }}>{confirmLabel}</button>}
             </div>
           </div>
-        </div>
-      </DialogOverlay>
+        }>
+        {message && <div className="dialog-msg">{message}</div>}
+        {loading
+          ? <div className="un-list"><div className="un-row"><Loader2 {...ic} className="spin" /><div className="un-tx"><small>{t('uninstall.loading')}</small></div></div></div>
+          : rows.length > 0 && <div className="un-list">{rows.map((r) => {
+            const on = !!(r.check && checks[r.check.key])
+            return <div className="un-row" key={r.title} data-un-row={r.check?.key}>
+              {r.icon}
+              <div className="un-tx">{r.title}{r.sub && <small>{r.sub}</small>}
+                {r.check && <label className="dialog-check"><input type="checkbox" checked={on} onChange={(e) => setChecks({ ...checks, [r.check!.key]: e.target.checked })} /><span>{r.check.label}</span></label>}
+              </div>
+              <span className="un-pill" data-tone={(on ? r.check?.checkedTone : r.tone) || undefined}>{on && r.check?.checkedDest ? r.check.checkedDest : r.dest}</span>
+            </div>
+          })}</div>}
+        {reasons && !blocked && !loading && <UninstallReasonChips value={reason} onChange={setReason} />}
+      </DialogFrame>
     </div>,
     document.body,
   )

@@ -5,9 +5,14 @@ import { useI18n } from '../i18n'
 import type { UpdaterStatusInfo } from '../types'
 import './whatsNew.css'
 
+/** 更新服务回来的稳定错误代码 → 文案键;其余是原文,照样显示。 */
+export const UPDATE_ERROR_KEYS: Record<string, string> = {
+  unreachable: 'about.update.unreachable', 'disk-full': 'about.update.diskFull', 'no-permission': 'about.update.noPermission', 'file-busy': 'about.update.fileBusy',
+}
+
 const RELEASES_URL = 'https://github.com/Changan-Su/Forsion/releases/latest'
 
-export function UpdateActions({ upd }: { upd: UpdaterStatusInfo }) {
+export function UpdateActions({ upd, showVersion, busy }: { upd: UpdaterStatusInfo; showVersion?: boolean; busy?: boolean }) {
   const { t } = useI18n()
   const core = useCorePluginUpdates()
   // mac 能不能自装由主进程判(Developer ID 签名 + 可写)写进状态;老主进程不带这格 → mac 照旧手动
@@ -28,8 +33,8 @@ export function UpdateActions({ upd }: { upd: UpdaterStatusInfo }) {
       return <button className="btn ghost sm" disabled><Loader2 size={12} className="spin" /> {t('about.update.checking')}</button>
     case 'available':
       return manual
-        ? <button className="btn primary sm" onClick={openInstaller}><Download size={12} /> {t('about.update.downloadInstaller')}</button>
-        : <button className="btn primary sm" onClick={() => window.tangu?.downloadUpdate?.()}><Download size={12} /> {t('about.update.download')}</button>
+        ? <button className="btn primary sm" disabled={busy} onClick={openInstaller}><Download size={12} /> {t('about.update.downloadInstaller')}</button>
+        : <button className="btn primary sm" disabled={busy} onClick={() => window.tangu?.downloadUpdate?.()}><Download size={12} /> {t('about.update.download')}{showVersion && <span className="wn-target">{upd.version}</span>}</button>
     case 'downloading':
       return <button className="btn ghost sm" disabled><Loader2 size={12} className="spin" /> {t('about.update.downloading', { percent: upd.percent ?? 0 })}</button>
     case 'downloaded':
@@ -44,9 +49,9 @@ export function UpdateActions({ upd }: { upd: UpdaterStatusInfo }) {
   }
 }
 
-const mb = (bytes: number): string => `${Math.round(bytes / 1048576)} MB`
+export const mb = (bytes: number): string => `${Math.round(bytes / 1048576)} MB`
 /** 差量的量可能不到 1 MB:别写成「0 MB」 */
-const mbAtLeastOne = (bytes: number): string => `${Math.max(1, Math.round(bytes / 1048576))} MB`
+export const mbAtLeastOne = (bytes: number): string => `${Math.max(1, Math.round(bytes / 1048576))} MB`
 
 /** 按钮旁的一行小字:这次从哪儿下、多大(差量估出来时写真正要下的量)/ 下到哪了 / 自动换过源 / 从哪边下完 / mac 下一步怎么装。
  *  下载前和下载中都带「换 GitHub / 换官网」(主进程给了 canSwitch 才有)。 */

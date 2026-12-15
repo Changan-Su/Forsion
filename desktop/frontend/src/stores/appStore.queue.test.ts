@@ -1,14 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-const service = vi.hoisted(() => ({ start: vi.fn(), steer: vi.fn(), compact: vi.fn(), del: vi.fn(), list: vi.fn() }))
+const service = vi.hoisted(() => ({ upload: vi.fn(), branch: vi.fn(), receipt: vi.fn(), start: vi.fn(), steer: vi.fn(), compact: vi.fn(), del: vi.fn(), list: vi.fn() }))
 vi.mock('../services/agentRunService', async (original) => ({
   ...await original<typeof import('../services/agentRunService')>(),
-  startRun: service.start, steerRun: service.steer,
+  checkRunReceipt: service.receipt, startRun: service.start, steerRun: service.steer,
 }))
 vi.mock('../services/backendService', async (original) => ({
   ...await original<typeof import('../services/backendService')>(),
-  compactSession: service.compact, deleteMessages: service.del, listMessages: service.list,
+  uploadWorkspaceFiles:service.upload, branchSession: service.branch, compactSession: service.compact, deleteMessages: service.del, listMessages: service.list,
 }))
 import { useApp } from './appStore'
+import * as targets from '../services/engine/targets'
 import '../tangu/store/standalone' // 测试不走 activateTangu:自己装 Tangu 的 store 半身(界面热更新 3c)
 
 // 运行中的 /compact、/refine 排到本轮结束后执行(Codex 同款);排在它们后面的消息也跟着排,不插队 steer。
@@ -26,6 +27,7 @@ beforeEach(() => {
   })
   service.steer.mockResolvedValue({ ok: true, userMessageId: 'u-steer' })
   service.list.mockResolvedValue([])
+  service.branch.mockResolvedValue({ id: 'backup', title: 'Previous' })
   service.start.mockResolvedValue({ runId: 'next', assistantMessageId: 'next-a', userMessageId: 'next-u' })
 })
 afterEach(() => { useApp.setState(initial, true); vi.useRealTimers(); vi.unstubAllGlobals() })
@@ -92,6 +94,7 @@ describe('queued commands while a run is active', () => {
   })
 
   it('puts a failed queued send back at the head and retries it before newer messages', async () => {
+    service.receipt.mockResolvedValueOnce(false)
     service.start.mockRejectedValueOnce(new Error('offline'))
     useApp.setState({ steerPendingBySession: { s: [{ id: 'q1', text: 'first', localOnly: true }, { id: 'q2', text: 'second', localOnly: true }] } })
     useApp.getState().reduceEvent('s', 'r', { current: 'a' }, { seq: 1, type: 'done', payload: { content: 'ok' } })
@@ -101,7 +104,7 @@ describe('queued commands while a run is active', () => {
     await useApp.getState().send('third', [], undefined, undefined, undefined, 's') // 空闲时有队 → 入队并重试队首
     await vi.advanceTimersByTimeAsync(0)
     expect(service.start).toHaveBeenCalledTimes(2)
-    expect(service.start.mock.calls[1][1]).toMatchObject({ message: 'first' })
+    expect(service.start.mock.calls[1][1]).toMatchObject({ message: 'first', requestId: service.start.mock.calls[0][1].requestId })
     expect(queued()).toEqual(['second', 'third'])
   })
 
@@ -117,6 +120,7 @@ describe('queued commands while a run is active', () => {
   })
 
   it('queues /retry while running and reruns the last user message once the run ends', async () => {
+    service.list.mockResolvedValue([{ id: 'u1', role: 'user', content: 'fix the bug' }])
     service.del.mockResolvedValue({ ok: true })
     useApp.setState({ messagesBySession: { s: [
       { id: 'u1', role: 'user', content: 'fix the bug', timestamp: 1, status: 'done' },
@@ -134,6 +138,7 @@ describe('queued commands while a run is active', () => {
   })
 
   it('an idle /retry holds the dispatch lock, so /compact during its delete waits instead of racing the resend', async () => {
+    service.list.mockResolvedValue([{ id: 'u1', role: 'user', content: 'again' }])
     let finishDelete!: (r: unknown) => void
     service.del.mockImplementation(() => new Promise((resolve) => { finishDelete = resolve }))
     service.compact.mockResolvedValue({ ok: true })
@@ -180,4 +185,151 @@ describe('new topic while a run is active', () => {
     expect(service.start.mock.calls[0][1]).toMatchObject({ sessionId: 's', message: 'ssh port?' })
     expect(service.start.mock.calls[0][1]).not.toHaveProperty('newTopic')
   })
+})
+
+it('pins the retry at click time and keeps a review copy when a newer question arrives', async () => {
+  const original = { id: 'u', role: 'user' as const, content: 'first', timestamp: 1, status: 'done' as const }
+  useApp.setState({ messagesBySession: { s: [original, ...useApp.getState().messagesBySession.s] } })
+  await useApp.getState().retry('s')
+  useApp.setState({ messagesBySession: { s: [...useApp.getState().messagesBySession.s, { ...original, id: 'u2', content: 'second' }] } })
+  useApp.getState().reduceEvent('s', 'r', { current: 'a' }, { seq: 1, type: 'done', payload: { content: 'ok' } })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(service.del).not.toHaveBeenCalled()
+  expect(service.start).not.toHaveBeenCalled()
+  expect(useApp.getState().failedBySession.s[0].text).toBe('first')
+})
+
+it('keeps an unknown receipt for review and never resends an accepted request', async () => {
+  useApp.setState({ runningBySession: {}, messagesBySession: {}, pollSession: vi.fn() })
+  service.start.mockRejectedValueOnce(new TypeError('fetch failed'))
+  await useApp.getState().send('hello', [], undefined, undefined, undefined, 's', false, true)
+  const failed = useApp.getState().failedBySession.s[0]
+  service.receipt.mockResolvedValueOnce(null).mockResolvedValueOnce(true)
+  await useApp.getState().retryFailed('s', failed.id)
+  expect(useApp.getState().failedBySession.s).toHaveLength(1)
+  await useApp.getState().retryFailed('s', failed.id)
+  expect(service.receipt).toHaveBeenCalledWith(expect.anything(), 's', service.start.mock.calls[0][1].requestId, undefined)
+  expect(useApp.getState().failedBySession.s).toHaveLength(0)
+  expect(service.start).toHaveBeenCalledOnce()
+})
+
+it('retries a failed empty response once without deleting or duplicating the user row', async () => {
+  const attachments = [{ name: 'note', mimeType: 'text/plain', data: 'QQ==', size: 1 }]
+  useApp.setState({ runningBySession: {}, messagesBySession: {} })
+  await useApp.getState().send('first', attachments, undefined, ['skill'], undefined, 's')
+  service.list.mockResolvedValue([{ id: 'next-u', role: 'user', content: 'first' }])
+  service.start.mockResolvedValue({ runId: 'r2', userMessageId: 'next-u', assistantMessageId: 'a2' })
+  useApp.setState({ runningBySession: {}, messagesBySession: { s: useApp.getState().messagesBySession.s.map(m => m.role === 'assistant' ? { ...m, status: 'error' } : m) } })
+  await Promise.all([useApp.getState().retry('s'), useApp.getState().retry('s')])
+  await vi.advanceTimersByTimeAsync(0)
+  expect(service.start).toHaveBeenCalledTimes(2)
+  expect(service.start.mock.calls[1][1]).toMatchObject({ retryOf: 'next', message: 'first', attachments, agentConfig: { requestedSkillIds: ['skill'] } })
+  expect(service.del).not.toHaveBeenCalled()
+  expect(useApp.getState().messagesBySession.s.map(m => m.id)).toEqual(['next-u', 'a2'])
+})
+
+it('keeps the original intent through three errors, a successful fourth run and a failed follow-up', async () => {
+  useApp.setState({ runningBySession: {}, messagesBySession: {} })
+  let n = 0
+  service.start.mockImplementation(async (_target, params) => {
+    n++
+    return { runId: 'r' + n, assistantMessageId: 'a' + n, userMessageId: params.message === 'hello' ? 'u1' : 'u2' }
+  })
+  const failAndRetry = async (attempt: number, userId: string) => {
+    service.list.mockResolvedValue([{ id: userId, role: 'user' }])
+    useApp.getState().reduceEvent('s', 'r' + attempt, { current: 'a' + attempt }, { seq: 1, type: 'error', payload: { error: 'unavailable' } })
+    await useApp.getState().retry('s')
+    useApp.setState({ activeId: 'other' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(service.start.mock.calls[attempt][1]).toMatchObject({ sessionId: 's', retryOf: 'r' + attempt })
+    expect(useApp.getState().messagesBySession.other).toBeUndefined()
+    useApp.setState({ activeId: 's' })
+  }
+  await useApp.getState().send('hello', [], undefined, undefined, undefined, 's')
+  for (const attempt of [1, 2, 3]) await failAndRetry(attempt, 'u1')
+  useApp.getState().reduceEvent('s', 'r4', { current: 'a4' }, { seq: 1, type: 'done', payload: { content: 'hello back' } })
+  await useApp.getState().send('follow-up', [], undefined, undefined, undefined, 's')
+  await failAndRetry(5, 'u2')
+  expect(service.start.mock.calls.map(c => c[1].message)).toEqual(['hello', 'hello', 'hello', 'hello', 'follow-up', 'follow-up'])
+  expect(new Set(service.start.mock.calls.map(c => c[1].requestId)).size).toBe(6)
+  expect(useApp.getState().messagesBySession.s.map(m => m.id)).toEqual(['u1', 'a4', 'u2', 'a6'])
+  expect(service.del).not.toHaveBeenCalled()
+})
+
+describe('pinned retry with only the user message persisted', () => {
+  const user = { id: 'u', role: 'user' as const, content: 'first', timestamp: 1, status: 'done' as const,
+    attachments: [{ name: 'note', mimeType: 'text/plain', data: 'QQ==', size: 1 }] }
+  beforeEach(() => {
+    useApp.setState({ runningBySession: {}, messagesBySession: { s: [user] } })
+    service.list.mockResolvedValue([user])
+  })
+
+  it('backs up the user before DELETE and leaves a changed conversation alone while awaiting its response', async () => {
+    let finish!: () => void
+    service.del.mockImplementation(() => new Promise(resolve => { finish = () => resolve({ ok: true, deleted: 1 }) }))
+    await useApp.getState().retry('s')
+    await vi.advanceTimersByTimeAsync(0)
+    const newer = { ...user, id: 'u2', content: 'second', timestamp: 2 }
+    useApp.setState({ messagesBySession: { s: [user, newer] } })
+    finish()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(service.branch).toHaveBeenCalledWith(expect.anything(), 's', 'u', 'chat.oldVersion', 'u')
+    expect(service.branch.mock.invocationCallOrder[0]).toBeLessThan(service.del.mock.invocationCallOrder[0])
+    expect(useApp.getState().sessions.some(s => s.id === 'backup')).toBe(true)
+    expect(useApp.getState().messagesBySession.s).toEqual([user, newer])
+    expect(service.start).not.toHaveBeenCalled()
+  })
+
+  it.each(['branch', 'delete'])('does not apply results to a new target after %s starts', async phase => {
+    const initialTarget = targets.targetForSession('s')
+    const target = vi.spyOn(targets, 'targetForSession').mockReturnValue(initialTarget)
+    try {
+      const switchTarget = () => target.mockReturnValue({ ...initialTarget, base: 'https://other.test' })
+      if (phase === 'branch') service.branch.mockImplementation(async () => { switchTarget(); return { id: 'old-target-backup' } })
+      else service.del.mockImplementation(async () => { switchTarget(); return { ok: true, deleted: 1 } })
+      await useApp.getState().retry('s')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(service.branch).toHaveBeenCalledOnce()
+      expect(service.del).toHaveBeenCalledTimes(phase === 'branch' ? 0 : 1)
+      expect(useApp.getState().sessions.some(s => s.id === 'old-target-backup')).toBe(false)
+      expect(useApp.getState().messagesBySession.s).toEqual([user])
+      expect(service.start).not.toHaveBeenCalled()
+    } finally { target.mockRestore() }
+  })
+
+  it.each(['unavailable', 'missing'])('does not delete without a verified backup (%s)', async reason => {
+    if (reason === 'missing') service.list.mockResolvedValue([])
+    else service.branch.mockRejectedValue(new Error('unavailable'))
+    await useApp.getState().retry('s')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(service.del).not.toHaveBeenCalled()
+    expect(service.start).not.toHaveBeenCalled()
+    expect(useApp.getState().messagesBySession.s).toEqual([user])
+  })
+})
+
+it('queries a lost retry receipt with the failed run and the original request id', async () => {
+  useApp.setState({ runningBySession: {}, messagesBySession: {}, pollSession: vi.fn() })
+  service.start.mockRejectedValueOnce(new TypeError('offline'))
+  await useApp.getState().send('first', [], undefined, undefined, undefined, 's', false, true, { retryOf: 'failed-run' })
+  const failed = useApp.getState().failedBySession.s[0]
+  service.receipt.mockResolvedValueOnce(true)
+  await useApp.getState().retryFailed('s', failed.id)
+  expect(service.receipt).toHaveBeenCalledWith(expect.anything(), 's', failed.requestId, 'failed-run')
+  expect(service.start).toHaveBeenCalledOnce()
+  expect(useApp.getState().failedBySession.s).toHaveLength(0)
+})
+
+it.each([true,false])('retains input when workspace save fails (running=%s)',async running=>{
+  if(!running)useApp.setState({runningBySession:{}})
+  const files=[{name:'material.txt',size:3,mimeType:'text/plain',data:'QUJD'}]
+  const send=()=>useApp.getState().send('please review',[],files,undefined,undefined,'s')
+  service.upload.mockResolvedValueOnce({success:true,saved:0,total:1,errors:['docker ps: timeout']})
+  expect(await send()).toBe(false)
+  expect(service.start).not.toHaveBeenCalled()
+  expect(service.steer).not.toHaveBeenCalled()
+  expect(useApp.getState().toast).toHaveBeenCalledWith('app.workspaceUploadFail',true)
+  service.upload.mockResolvedValueOnce({success:true,saved:1,total:1,errors:[]})
+  expect(await send()).toBe(true)
+  expect(running?service.steer:service.start).toHaveBeenCalledTimes(1)
 })

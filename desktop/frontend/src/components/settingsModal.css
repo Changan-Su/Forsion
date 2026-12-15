@@ -161,3 +161,6 @@
 .mcp-token-summary { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 10px; padding: 10px 12px; border-radius: var(--radius-md); background: var(--overlay-light); color: var(--text); font-size: var(--ui-font-body); line-height: 1.5; }
 .mcp-token-summary > svg { flex: none; margin-top: 3px; color: var(--text-muted); }
 .mcp-token-summary small { display: block; color: var(--text-muted); font-size: var(--ui-font-caption); }
+
+/* 引擎旧同步这一轮跳过了读不懂同步记录的槽(sync/legacyUnreadable.ts):和「已同步」那句区分开 */
+.settings-row-notes .hint.is-warning { color: var(--warning); }

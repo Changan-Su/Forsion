@@ -25,7 +25,10 @@ export function isPinned(pins: PinnedViews, loc: string, type: string): boolean 
 
 /** 受保护 = (区, 类型) 被固定,且区内只剩这一个。 */
 export function isLastPinned(pins: PinnedViews, panels: PanelRef[], loc: string, type: string): boolean {
-  return isPinned(pins, loc, type) && panels.filter((p) => p.loc === loc && p.type === type).length <= 1
+  if (!isPinned(pins, loc, type)) return false
+  let matches = 0
+  for (const p of panels) if (p.loc === loc && p.type === type && ++matches > 1) return false
+  return true
 }
 
 /** 固定了、类型已注册、但该区没有的条目。panels 由调用方给全:活面板 + 收起侧栏里暂存着的。 */

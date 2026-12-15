@@ -83,10 +83,12 @@ const SKIP = {
   SyncQuitCard: '退出卡问的是桌面主进程的退出门禁(window.remoteSync.quitGate,智库同步第 2 步 5C);手机不落盘、没有本机同步引擎,退出不用等',
   SyncSetupHost: '首登同步卡片管的是本地库远程同步(window.remoteSync,桌面专属);手机没有同步引擎、直接读云端(云同步开启方案 2026-10-20 第六节)',
   pluginOfSpace: '只给 mainAction open-plugin 用(插件沙箱「在我的 Forsion 打开」):这条只由桌面主进程从沙箱安装流程发出,手机没有插件沙箱',
+  revealHere: '只给 mainAction reveal-in-tree 用(商店浮窗放好内容拓展后「在文件树里看看」,C7):放内容拓展只在桌面(手机商店只读,写不了本机智库)',
   // —— 启动序列 ——
   loadTanguEntry: 'Tangu 界面热更新只做桌面(落地计划 §2):桌面 / 网页经它在界面包与编进宿主的那份之间挑;手机照旧静态编进 APK,mobileEntry 直接静态 import activateTangu 交给 installEngine',
   installMultiWindow: '移动端无卫星窗;实现本身对非 electron 天然 no-op',
   installTabTitleBar: 'Windows Electron 主窗与独立窗的原生窗口按钮叠加;手机无桌面标题栏,其余平台在模块入口 no-op',
+  installLocalUnitTaskbarIcon: '只给 Windows 本机文件夹 Unit 的主窗设置任务栏图标，移动端无此窗口',
   installMacTrafficLights: 'macOS Electron 主窗 / 独立窗 / 浮窗的原生红绿灯跟顶条中线重摆;手机没有红绿灯,其余平台在模块入口 no-op',
   installAccountTransition: 'Electron 多窗口切号前保存握手;web/mobile 通过登录跳转和整页重载清理账号缓存,没有 auth:will-change IPC',
   startDesktopOnlineVault: '桌面在线智库恢复及跨窗口接线依赖 amadeusLocal 和主进程代发；网页与手机在自己的入口安装云桥。',

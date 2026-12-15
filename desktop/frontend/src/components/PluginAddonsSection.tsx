@@ -23,23 +23,36 @@
  * 一边关了两边都关);「它碰了什么」只写挂在这一边的;少装一个原插件 → 一枚中性标签「等〈它〉装上」;另一边开着「只跑原版」→ 那行说是哪一边;
  * 没对上 / 少一处的那几处前面标上是哪一边。拓展自己的详情页说它叠在哪两个上面。
  */
-import React, { useState, useSyncExternalStore, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
+import React, { useEffect, useState, useSyncExternalStore, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { AlertCircle, GripVertical, Layers } from 'lucide-react'
 import { usePluginStore } from '@amadeus/plugins/pluginStore'
 import type { AmadeusPlugin } from '@amadeus/plugins/types'
 import { addonsEnabled } from '../amadeus/plugins/addons/flag'
 import { addonHooks } from '../amadeus/plugins/addons/hookTable'
 import {
-  ADDON_FAULT_LIMIT, addonControlRevision, addonStatus, addonsOf, baseOfAddon, confirmAddonDataChange, originalOnly,
-  reenableAddon, sampleBaseOf, setAddonOrder, setOriginalOnly, subscribeAddonControl, waiveAddonSampleFailure, type AddonStatus,
+  ADDON_FAULT_LIMIT, addonControlRevision, addonStatus, addonsOf, baseOfAddon, confirmAddonDataChange, editAddonRecords, originalOnly,
+  reenableAddon, sampleBaseOf, setAddonOrder, setOriginalOnly, subscribeAddonControl, waiveAddonMerged, waiveAddonSampleFailure, type AddonStatus,
 } from '../amadeus/plugins/addons/control'
+import { useApp } from '../stores/appStore'
 import { isAdapterAddon, resolveAddonBases } from '../amadeus/plugins/addons/adapter'
 import type { AddonDataChange } from '../amadeus/plugins/addons/dataCheck'
 import type { AddonHookRecord } from '../amadeus/plugins/addons/types'
 import '../amadeus/plugins/addons/messages'
+import { addonRebaseActive, addonRebaseJob, addonRebaseReason, addonRebaseSwapped, requestAddonRebase, startAddonRebaseSync, useAddonRebase, type RebaseJobView } from '../amadeus/plugins/addons/rebaseState'
+import { setActiveSpace } from '@lcl/engine'
+import { windowKind } from '../windowKind'
+import { useInbox } from '../stores/inboxStore'
+import '../amadeus/plugins/addons/rebaseMessages'
 import { pluginDisplayName } from '../amadeus/plugins/display'
-import { useI18n } from '../i18n'
-import { ipcErrorText } from '../ipcError'
+import { registerMessages, useI18n } from '../i18n'
+import { useAddonDataChoices } from '../amadeus/plugins/addons/dataAccess'
+import { addonExtendsEntryFor } from '../amadeus/plugins/addons/adapter'
+import { SEALED_BASES, UNBOUND_LEGACY_REFUSAL, grantGeneration } from '../../../shared/addonDataAccess'
+import { MARKET_ITEM_ID } from '../../../shared/products'
+import { getMarketDetail } from '../services/marketService'
+import { marketAddonsSupported } from '../services/marketAddons'
+import { accountKeyOf, confirmGrant, currentAccount, pushDataAccess, queueSetting, whileBindingGrant, SubscriptionError, type AddonParentRef } from '../services/marketSubscriptions'
+import { addonFailureText, ipcLocalized } from '../amadeus/plugins/addons/failureText'
 import { addonPreswapNotice, addonPreswapRevision, composeAddonPreswapText, marketItemOfBase, subscribeAddonPreswap } from '../amadeus/plugins/addons/preswap'
 import { useMarketPluginUpdates } from './MarketPluginAutoUpdate'
 import { SettingsRow, SettingsSwitch } from './SettingsPrimitives'
@@ -47,7 +60,7 @@ import './pluginManagement.css'
 
 type T = (k: string, vars?: Record<string, string | number>) => string
 
-const isMarketInstall = (p: AmadeusPlugin): boolean => /^market-[0-9a-f-]{36}$/.test(p.id)
+const isMarketInstall = (p: AmadeusPlugin): boolean => MARKET_ITEM_ID.test(p.id)
 
 /** 挂接表变了 / 停住、排序变了 → 重画。 */
 function useAddonRevisions(): void {
@@ -134,6 +147,8 @@ interface RowView {
   action?: ReactNode
   /** 那行下面另起一行的小字(样例没法自动检查;第 2 期第 4 步)+ 悬停看的详细原因。 */
   note?: { text: string; title?: string }
+  /** 已并入原版那件事的小字(第 3 期 C5):原版这一版有类似的功能 / 用户选了仍然启用。 */
+  absorbed?: string
 }
 
 /** 样例跑不起来的原因 → 那一行小字里的说法。 */
@@ -155,14 +170,42 @@ function dataChangedView(t: T, a: AmadeusPlugin, changes: readonly AddonDataChan
     line: t('settings.amadeusPlugins.addons.touch.dataChanged', { fields: dataChangeLine(t, changes), version: base.version, base: baseName }),
     action: (
       <button type="button" className="btn ghost sm" data-addon-confirm-data={a.id} title={t('settings.amadeusPlugins.addons.confirmDataHint')}
-        onClick={() => { confirmAddonDataChange(a, shown) }}>
+        onClick={() => editAddonRecords(a.id, () => { confirmAddonDataChange(a, shown) })}>
         {t('settings.amadeusPlugins.addons.confirmData')}
       </button>
     ),
   }
 }
 
+/** 已并入原版(第 3 期 C5)那行小字:停着的那种写在那一行正文里,这里只管在跑的三种(类似 / 放行过 / 放行记录读不出来)。 */
+export function absorbedNote(t: T, s: Pick<AddonStatus, 'absorbed'>, locale: 'zh' | 'en'): string | undefined {
+  const v = s.absorbed
+  if (!v || v.kind === 'merged') return undefined
+  const key = v.kind === 'similar' ? 'similar' : v.kind === 'unsure' ? 'unsure' : 'waived'
+  return t(`settings.amadeusPlugins.addons.note.${key}`, { base: pluginDisplayName(v.base, locale), version: v.base.version })
+}
+
 function rowView(t: T, a: AmadeusPlugin, base: AmadeusPlugin, baseName: string, blockedLabel: (p: AmadeusPlugin) => string, locale: 'zh' | 'en'): RowView {
+  const view = rowViewOf(t, a, base, baseName, blockedLabel, locale)
+  const s = addonStatus(a)
+  const absorbed = absorbedNote(t, s, locale)
+  if (!absorbed) return view
+  // 放行记录读不出来(Codex 12-12):照常跑,给「仍然启用」重新确认(写之前照旧先另存读不出来的原文)。
+  // 同一行已经有样例没过 / 数据确认的那颗「仍然启用」时两颗都出(C5 复核 P2-8:原来这一颗被藏掉),各管各的;
+  // 两颗并排时这一颗写明管的是「原版已有」那件事(否则两颗一模一样,分不清点哪颗)
+  if (s.absorbed?.kind === 'unsure') {
+    const keep = (
+      <button type="button" className="btn ghost sm" data-addon-keep-merged={a.id} title={t('settings.amadeusPlugins.addons.keepMergedHint')}
+        onClick={() => { waiveAddonMerged(a) }}>
+        {t(view.action ? 'settings.amadeusPlugins.addons.keepMergedBeside' : 'settings.amadeusPlugins.addons.confirmData')}
+      </button>
+    )
+    return { ...view, absorbed, action: view.action ? <>{view.action}{keep}</> : keep }
+  }
+  return { ...view, absorbed }
+}
+
+function rowViewOf(t: T, a: AmadeusPlugin, base: AmadeusPlugin, baseName: string, blockedLabel: (p: AmadeusPlugin) => string, locale: 'zh' | 'en'): RowView {
   const s = addonStatus(a)
   const plugins = usePluginStore.getState().plugins
   const adapter = isAdapterAddon(a)
@@ -200,7 +243,32 @@ function rowView(t: T, a: AmadeusPlugin, base: AmadeusPlugin, baseName: string, 
       if (s.dataChanges?.length) return { ...dataView(), badge: { text: t('settings.amadeusPlugins.loadFailed'), tone: 'danger', state: 'failed' } }
       return { badge: { text: t('settings.amadeusPlugins.loadFailed'), tone: 'danger', state: 'failed' }, line: s.setupError ?? '' }
     case 'base-too-old': return { badge: { text: t('settings.amadeusPlugins.addons.badge.tooOld'), tone: 'warn', state: 'too-old' }, line: '', faded: true }
-    case 'sample-checking': return {
+    case 'merged': {
+      // 已并入原版(第 3 期 C5):宿主停着它(没卸、没拨开关)。「移除…」去它自己的详情页走现成的卸载(进回收站);「仍然启用」= 放行这一版
+      const into = s.absorbed?.kind === 'merged' ? s.absorbed.base : base
+      return {
+        badge: { text: t('settings.amadeusPlugins.addons.badge.merged'), state: 'merged' },
+        line: t('settings.amadeusPlugins.addons.touch.merged', { name: pluginDisplayName(a, locale), base: pluginDisplayName(into, locale), version: into.version }),
+        faded: true,
+        action: (
+          <>
+            <button type="button" className="btn ghost sm" data-addon-remove-merged={a.id} title={t('settings.amadeusPlugins.addons.removeHint')}
+              onClick={() => useApp.getState().openSettings(`fplugin:${a.id}`)}>
+              {t('settings.amadeusPlugins.addons.remove')}
+            </button>
+            <button type="button" className="btn ghost sm" data-addon-keep-merged={a.id} title={t('settings.amadeusPlugins.addons.keepMergedHint')}
+              onClick={() => { waiveAddonMerged(a) }}>
+              {t('settings.amadeusPlugins.addons.confirmData')}
+            </button>
+          </>
+        ),
+      }
+    }
+    case 'sample-checking': return s.sample?.kind === 'checking' && s.sample.stalled ? {
+      // 核对不了(选择读不出来,F2 返修第二轮):照旧停着,不写「正在核对」
+      badge: { text: t('settings.amadeusPlugins.addons.badge.sampleStalled'), tone: 'warn', state: 'sample-stalled' },
+      line: t('settings.amadeusPlugins.addons.touch.sampleStalled', { base: pair.name, version: pair.version }), faded: true,
+    } : {
       badge: { text: t('settings.amadeusPlugins.addons.badge.sampleChecking'), state: 'sample-checking' },
       line: t('settings.amadeusPlugins.addons.touch.sampleChecking', { base: pair.name, version: pair.version }), faded: true,
     }
@@ -211,7 +279,7 @@ function rowView(t: T, a: AmadeusPlugin, base: AmadeusPlugin, baseName: string, 
         line: f ? t('settings.amadeusPlugins.addons.touch.sampleFailed', { base: pair.name, version: pair.version, case: f.case, expected: f.expected, got: f.got }) : '',
         action: (
           <button type="button" className="btn ghost sm" data-addon-confirm-samples={a.id} title={t('settings.amadeusPlugins.addons.confirmSamplesHint')}
-            onClick={() => { waiveAddonSampleFailure(a) }}>
+            onClick={() => editAddonRecords(a.id, () => { waiveAddonSampleFailure(a) })}>
             {t('settings.amadeusPlugins.addons.confirmData')}
           </button>
         ),
@@ -248,13 +316,164 @@ function withOther(t: T, a: AmadeusPlugin, base: AmadeusPlugin, locale: 'zh' | '
   return t('settings.amadeusPlugins.addons.with', { other: other.base ? pluginDisplayName(other.base, locale) : other.ext.name || other.ext.id })
 }
 
+/** 「让 Tangu 适配」(第 2 期第 6 步):和「仍然启用」同一行同一层级。没对上 / 数据格式变了 / 样例没过 → 按钮;
+ *  正在适配 → 「适配中…」(点了去会话)+ 取消;换上过、还能退 → 「退回适配前」。作业在主窗编排,这里只发请求。 */
+function rebaseAction(t: T, a: AmadeusPlugin): ReactNode {
+  const active = addonRebaseActive(a.id)
+  if (active) {
+    return (
+      <>
+        <button type="button" className="btn ghost sm" data-addon-rebase-running={a.id} title={t('addonRebase.runningHint')}
+          onClick={() => requestAddonRebase({ op: 'open', jobId: active.id })}>{t('addonRebase.running')}</button>
+        <button type="button" className="btn ghost sm" data-addon-rebase-cancel={a.id}
+          onClick={() => requestAddonRebase({ op: 'cancel', jobId: active.id })}>{t('addonRebase.cancel')}</button>
+      </>
+    )
+  }
+  const swapped = addonRebaseSwapped(a.id)
+  // 商店重装时留了底(本机适配过的那份):「退回重装前」= 那条留底作业的换回
+  const reinstalled = useAddonRebase.getState().swapped[a.id]
+  const restore = swapped?.canRestore ? (
+    <button type="button" className="btn ghost sm" data-addon-rebase-restore={a.id}
+      onClick={() => requestAddonRebase({ op: 'restore', jobId: swapped.jobId })}>{t('addonRebase.restore')}</button>
+  ) : reinstalled?.reinstalled && reinstalled.canRestore ? (
+    <button type="button" className="btn ghost sm" data-addon-rebase-undo-reinstall={a.id} title={t('addonRebase.undoReinstallHint')}
+      onClick={() => requestAddonRebase({ op: 'restore', jobId: reinstalled.jobId })}>{t('addonRebase.undoReinstall')}</button>
+  ) : null
+  const reason = addonRebaseReason(a, addonStatus(a))
+  if (!reason) return restore
+  // 适配好了、那封「适配好了」已经进了收件箱:换上 / 不要都在卡上,这一行先指过去(#1203 走查);
+  // 「重新适配」照样留着(信被删了、卡找不到时还有路,独立评审 12-11)
+  const latest = addonRebaseReadyInInbox(a, usePluginStore.getState().plugins)
+  if (latest) {
+    return (
+      <>
+        {restore}
+        <button type="button" className="btn ghost sm" data-addon-rebase-ready={a.id} title={t('settings.amadeusPlugins.addons.rebaseReadyHint')}
+          onClick={() => openInboxAt(latest.inbox[latest.inbox.length - 1])}>{t('settings.amadeusPlugins.addons.rebaseReady')}</button>
+        <button type="button" className="btn ghost sm" data-addon-rebase={a.id} data-addon-rebase-reason={reason} title={t('addonRebase.buttonHint')}
+          onClick={() => requestAddonRebase({ op: 'start', addonId: a.id })}>{t('addonRebase.card.retry')}</button>
+      </>
+    )
+  }
+  return (
+    <>
+      {restore}
+      <button type="button" className="btn ghost sm" data-addon-rebase={a.id} data-addon-rebase-reason={reason} title={t('addonRebase.buttonHint')}
+        onClick={() => requestAddonRebase({ op: 'start', addonId: a.id })}>{t('addonRebase.button')}</button>
+    </>
+  )
+}
+
+/** 这个拓展最近一次适配作业是「适配好了」、那封信已经进了收件箱(记下了信的 id)、作业核对的还是此刻装着的版本
+ *  (拓展和每个原插件;之后又换了版的,卡上换上只会变「已过期」,这一行就不往那儿指)→ 那个作业;否则 undefined。 */
+export function addonRebaseReadyInInbox(a: Pick<AmadeusPlugin, 'id' | 'version'>, plugins: readonly Pick<AmadeusPlugin, 'id' | 'version'>[], jobs = useAddonRebase.getState().jobs): RebaseJobView | undefined {
+  const latest = addonRebaseJob(a.id, jobs)
+  if (latest?.phase !== 'ready' || latest.noticed !== 'ready' || !latest.inbox.length) return undefined
+  if (latest.addon.version !== a.version) return undefined
+  return latest.bases.every((b) => plugins.find((p) => p.id === b.id)?.version === b.version) ? latest : undefined
+}
+
+/** 打开收件箱(设置在单独的窗口里 → 请主窗切过去;在主窗里 → 切过去、选中那封、收起设置)。 */
+function openInboxAt(messageId?: string): void {
+  if (windowKind() !== 'main' && window.tangu?.requestMainAction) { window.tangu.requestMainAction('open-space', 'inbox'); return }
+  setActiveSpace('inbox')
+  if (messageId) useInbox.getState().select(messageId)
+  useApp.getState().closeSettings()
+}
+
 /** 状态小标签:和页头「外部」那枚同一种(细描边、小圆角),只换颜色。 */
 const Badge: React.FC<{ tone?: Tone; state?: string; children: React.ReactNode }> = ({ tone, state, children }) => (
   <span className={`plugin-addon-badge${tone ? ` plugin-addon-badge--${tone}` : ''}`} data-addon-state={state}>{children}</span>
 )
 
+registerMessages({
+  // 「仍然启用」和样例没过 / 数据确认的那颗并排时,「原版已有」这一颗的字(C5 复核 P2-8)
+  'settings.amadeusPlugins.addons.keepMergedBeside': { zh: '仍然启用（原版已有）', en: 'Turn on anyway (built in)' },
+  'settings.amadeusPlugins.addons.data.label': { zh: '读取数据', en: 'Read data' },
+  'settings.amadeusPlugins.addons.data.hint': { zh: '读取「{name}」另存的数据（只读）', en: 'Read the data "{name}" saves (read-only)' },
+  'settings.amadeusPlugins.addons.data.allow': { zh: '允许读取', en: 'Allow reading' },
+  'settings.amadeusPlugins.addons.data.deny': { zh: '拒绝读取', en: 'Deny reading' },
+  'settings.amadeusPlugins.addons.data.decide': { zh: '要你决定', en: 'Your call' },
+  'settings.amadeusPlugins.addons.data.decideHint': { zh: '这台设备还没定它能不能读「{name}」另存的数据；定之前读不到。', en: 'This device has not decided whether it may read the data "{name}" saves; until then it can\'t.' },
+  'settings.amadeusPlugins.addons.data.unknown': { zh: '读不出这台设备上的选择，暂时都读不到。', en: 'The choices on this device can\'t be read, so nothing can read it for now.' },
+  'settings.amadeusPlugins.addons.data.accountChanged': { zh: '这次的选择还没推给账号时账号换了，只存在这台设备上。要推给现在登录的账号，关掉再打开一次。', en: 'The account changed before this choice reached it, so it was kept on this device only. Turn it off and on again to send it to the account you\'re signed in to now.' },
+})
+
+/** C3:商店来的拓展在这个原插件页上的「读取数据」开关(适配拓展两边各一个,在各自原插件的页上)。没表态 = 关 + 「要你决定」;
+ *  这台设备的选择读不出 = 开关灰着(不往回写)。改了立刻生效于闸(主进程那份 + 广播),再推给账号(只在还订阅着时,带全两边)。 */
+export function AddonDataSwitch({ addon, pkg, baseName, grantAccount }: {
+  addon: AmadeusPlugin; pkg: string; baseName: string; grantAccount?: string | null
+}) {
+  const { t } = useI18n()
+  const st = useAddonDataChoices()
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+  const [errKind, setErrKind] = useState('')
+  if (SEALED_BASES.has(pkg)) return null
+  const known = st.status === 'ok'
+  const value = known ? st.choices[addon.id]?.[pkg] : undefined
+  const review = known && Object.values(st.records ?? {}).some((rows) => {
+    const row = rows[addon.id]
+    const gen = grantGeneration(st.gens, addon.id, pkg)
+    return (row?.[pkg]?.state === 'review' && row[pkg].gen === gen) ||
+      (gen === 0 && !!row?.[UNBOUND_LEGACY_REFUSAL])
+  })
+  const set = async (on: boolean): Promise<void> => {
+    setBusy(true); setErr(''); setErrKind('')
+    const cachedAccount = grantAccount === undefined ? accountKeyOf(useApp.getState().authInfo) : grantAccount
+    const itemId = addon.id.slice('market-'.length)
+    const changed = () => {
+      const msg = t('settings.amadeusPlugins.addons.data.accountChanged')
+      setErr(msg); setErrKind('account-changed')
+      try { useApp.getState().toast(msg, true) } catch { /* no app store */ }
+    }
+    try {
+      // Send the IPC in click order, before auth or the replay coordination lock.
+      const local = confirmGrant({
+        account: cachedAccount, itemId, slug: addon.id, mode: 'settings',
+        parents: [{ id: '@' + pkg, packageId: pkg }], data: { [pkg]: on },
+      })
+      const checkedAccount = currentAccount()
+      await whileBindingGrant(itemId, async () => {
+        const saved = await local
+        const account = await checkedAccount
+        if (cachedAccount && account !== cachedAccount) return changed()
+        if (!(await marketAddonsSupported())) return
+        if (!account) return
+        const parents = ((await getMarketDetail(itemId).catch(() => null)) as { addon?: { parents?: AddonParentRef[] } } | null)?.addon?.parents ?? []
+        const parent = parents.find((p) => p.packageId === pkg)
+        if (!parent?.id) return // No Store key: this choice stays local.
+        if (await currentAccount() !== account) return changed()
+        // only this side; the other keeps the account's answer. Didn't land (offline, the Store busy): noted for this account and
+        // sent again later (replayDataChoices, G-ui ⑯)
+        const queued = await queueSetting(account, addon.id, pkg, saved, parent.id, on)
+        if (!queued) return
+        await pushDataAccess(account, addon.id, pkg, queued, parents).catch((e) => {
+          if (e instanceof SubscriptionError && e.code === 'account_changed') changed()
+          else if (!(e instanceof SubscriptionError)) throw e
+        })
+      })
+    } catch (e) { setErr(addonFailureText(e, 'data access', ipcLocalized)) } finally { setBusy(false) }
+  }
+  const state = !known ? 'unknown' : review ? 'review' : value === undefined ? 'undecided' : value ? 'on' : 'off'
+  const title = !known ? t('settings.amadeusPlugins.addons.data.unknown') : value === undefined ? t('settings.amadeusPlugins.addons.data.decideHint', { name: baseName }) : t('settings.amadeusPlugins.addons.data.hint', { name: baseName })
+  return (
+    <span className="plugin-addons-only" data-addon-data={addon.id} data-addon-data-base={pkg} data-addon-data-state={state} data-addon-data-error={errKind || undefined} title={err || title}>
+      {err && <span role="alert">{err}</span>}
+      {(state === 'undecided' || review) && <Badge tone="warn" state="data-undecided">{t('settings.amadeusPlugins.addons.data.decide')}</Badge>}
+      <span>{t('settings.amadeusPlugins.addons.data.label')}</span>
+      {review ? <>
+        <button type="button" className="btn sm" data-grant-deny disabled={busy} onClick={() => void set(false)}>{t('settings.amadeusPlugins.addons.data.deny')}</button>
+        <button type="button" className="btn sm" data-grant-allow disabled={busy} onClick={() => void set(true)}>{t('settings.amadeusPlugins.addons.data.allow')}</button>
+      </> : <SettingsSwitch data-addon-data-switch={addon.id} checked={value === true} disabled={!known || busy} label={t('settings.amadeusPlugins.addons.data.hint', { name: baseName })} onChange={(on) => void set(on)} />}
+    </span>
+  )
+}
+
 type SectionProps = {
   base: AmadeusPlugin
+  grantAccount?: string | null
   /** 拓展的开关:和插件卡同一颗(停用先问理由、按意图翻、亲手打开时解开熔断)。 */
   renderSwitch: (addon: AmadeusPlugin) => React.ReactNode
   blockedLabel: (p: AmadeusPlugin) => string
@@ -267,7 +486,7 @@ const whenOn = <P extends object>(Inner: React.FC<P>): React.FC<P> => {
 }
 
 /** 详情页「拓展」一节。不是给拓展自己的详情页用的(那边见 `PluginAddonOf`)。 */
-export const PluginAddonsSection = whenOn<SectionProps>(({ base, renderSwitch, blockedLabel }) => {
+export const PluginAddonsSection = whenOn<SectionProps>(({ base, grantAccount, renderSwitch, blockedLabel }) => {
   const { t, locale } = useI18n()
   useAddonRevisions()
   usePluginStore((s) => s.plugins)
@@ -279,6 +498,9 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, renderSwitch, b
   const market = useMarketPluginUpdates()
   useSyncExternalStore(subscribeAddonPreswap, addonPreswapRevision)
   const [holdError, setHoldError] = useState<string | null>(null)
+  const jobs = useAddonRebase((s) => s.jobs)
+  useAddonRebase((s) => s.swapped)
+  useEffect(() => { startAddonRebaseSync() }, [])
   if (base.extends?.length) return null
   const plugins = usePluginStore.getState().plugins
   const addons = addonsOf(base.id, plugins)
@@ -290,12 +512,13 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, renderSwitch, b
   const setHold = (on: boolean): void => {
     if (!item) return
     setHoldError(null)
-    void window.tangu?.marketSetHoldOnAddonMismatch?.(item.id, on).catch((e) => setHoldError(t('settings.amadeusPlugins.addons.holdFailed', { error: ipcErrorText(e) })))
+    void window.tangu?.marketSetHoldOnAddonMismatch?.(item.id, on).catch((e) => setHoldError(t('settings.amadeusPlugins.addons.holdFailed', { error: addonFailureText(e, 'hold', ipcLocalized) })))
   }
   const updateAnyway = (version: string): void => {
     if (!item) return
     setHoldError(null)
-    void window.tangu?.marketUpdateAnyway?.(item.id, version).catch((e) => setHoldError(t('settings.amadeusPlugins.addons.holdFailed', { error: ipcErrorText(e) })))
+    // 主进程的英文原文(留不了底、读不出装着的那份……)不上界面:说人话,认不出的原文进开发日志(G-ui ⑦)
+    void window.tangu?.marketUpdateAnyway?.(item.id, version).catch((e) => setHoldError(t('settings.amadeusPlugins.addons.holdFailed', { error: addonFailureText(e, 'update anyway', ipcLocalized) })))
   }
 
   const move = (id: string, target: string, after: boolean): void => {
@@ -374,6 +597,7 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, renderSwitch, b
                 </span>
               )} />
             {addons.map((a) => {
+              const stuck = jobs.find((j) => j.addon.id === a.id && j.stuck === 'digest-unreadable')
               const view = rowView(t, a, base, baseName, blockedLabel, locale)
               const name = pluginDisplayName(a, locale)
               const withText = withOther(t, a, base, locale)
@@ -393,19 +617,25 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, renderSwitch, b
                       )}
                       <span>{name}</span>
                       <Badge>{t(isMarketInstall(a) ? 'settings.amadeusPlugins.addons.source.subscribed' : 'settings.amadeusPlugins.addons.source.mine')}</Badge>
+                      {addonRebaseSwapped(a.id) && <span title={t('addonRebase.adaptedHint')} data-addon-rebase-adapted={a.id}><Badge>{t('addonRebase.adapted')}</Badge></span>}
                     </span>
                   )}
-                  description={view.line || view.note || withText ? (
+                  description={stuck || view.line || view.note || view.absorbed || withText ? (
                     <>
+                      {stuck && <span className="plugin-addon-note" data-addon-rebase-stuck={a.id}>{t('addonRebase.stuck')}</span>}
                       {view.line && <span data-addon-touched={a.id}>{view.line}</span>}
                       {view.note && <span className="plugin-addon-note" data-addon-samples-note={a.id} title={view.note.title}>{view.note.text}</span>}
+                      {view.absorbed && <span className="plugin-addon-note" data-addon-absorbed-note={a.id}>{view.absorbed}</span>}
                       {withText && <span className="plugin-addon-note" data-addon-with={a.id}>{withText}</span>}
                     </>
                   ) : undefined}
                   control={(
                     <span className="plugin-addon-controls" data-addon-controls={a.id}>
                       {view.action}
+                      {stuck ? <button type="button" className="btn ghost sm" data-addon-rebase-release={a.id}
+                        onClick={() => requestAddonRebase({ op: 'release', jobId: stuck.id })}>{t('addonRebase.release')}</button> : rebaseAction(t, a)}
                       {view.badge && <Badge tone={view.badge.tone} state={view.badge.state}>{view.badge.text}</Badge>}
+                      {isMarketInstall(a) && <AddonDataSwitch addon={a} pkg={addonExtendsEntryFor(a, base.id, usePluginStore.getState().plugins)?.id ?? base.packageId ?? base.id} baseName={baseName} grantAccount={grantAccount} />}
                       {renderSwitch(a)}
                     </span>
                   )} />
@@ -527,10 +757,12 @@ export const PluginAddonHeldBadge = whenOn<{ p: AmadeusPlugin }>(({ p }) => {
   usePluginStore((s) => s.plugins)
   usePluginStore((s) => s.disabledIds)
   if (!p.extends?.length) return null
-  const { state } = addonStatus(p)
+  const { state, sample } = addonStatus(p)
   if (state === 'faulted') return <Badge tone="danger" state="faulted">{t('settings.amadeusPlugins.addons.badge.faulted')}</Badge>
   if (state === 'original-only') return <Badge state="original-only">{t('settings.amadeusPlugins.addons.badge.originalOnly')}</Badge>
+  if (state === 'merged') return <Badge state="merged">{t('settings.amadeusPlugins.addons.badge.merged')}</Badge>
   if (state === 'sample-failed') return <Badge tone="warn" state="sample-failed">{t('settings.amadeusPlugins.addons.badge.sampleFailed')}</Badge>
+  if (state === 'sample-checking' && sample?.kind === 'checking' && sample.stalled) return <Badge tone="warn" state="sample-stalled">{t('settings.amadeusPlugins.addons.badge.sampleStalled')}</Badge>
   if (state === 'sample-checking') return <Badge state="sample-checking">{t('settings.amadeusPlugins.addons.badge.sampleChecking')}</Badge>
   if (state === 'base-waiting') {
     const w = addonStatus(p).waitingFor?.[0]

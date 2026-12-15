@@ -223,20 +223,49 @@ function EngineNoticeCard({ item, sessionId }: { item: EngineNoticeItem; session
 
 /** 卡片堆滚出视野时(往上翻历史)输入框上方一枚药丸:「↓ N 件等你 · 任务清单 x/y」,点了回到对话末尾。
  *  卡片堆跟着内容走,新来一张不把人拽下去(在底部时照旧吸底),所以要这枚药丸告诉你底下有事。
- *  自己盯卡片堆进没进视口(IntersectionObserver),不让整个 ChatView 跟着滚动重渲。 */
-export function DeckPill({ rootRef, count, todos, onClick }: { rootRef: RefObject<HTMLElement | null>; count: number; todos?: TodoItem[]; onClick: () => void }) {
+ *  卡片和悬浮输入区用同一套视口坐标,避免固定的 rootMargin 沿用旧草稿高度,也兼容界面缩放。 */
+export function DeckPill({ rootRef, composerRef, count, todos, onClick }: {
+  rootRef: RefObject<HTMLElement | null>
+  composerRef: RefObject<HTMLElement | null>
+  count: number
+  todos?: TodoItem[]
+  onClick: () => void
+}) {
   const { t } = useI18n()
   const [away, setAway] = useState(false)
   useEffect(() => {
     const root = rootRef.current
+    const composer = composerRef.current
     const deck = root?.querySelector('[data-pending-deck] .t2c-apv')
-    if (!root || !deck) return
-    // 流的底下那一截压在悬浮的输入区后面:看得见的范围扣掉它
-    const cover = parseFloat(getComputedStyle(root).getPropertyValue('--t2-composer-h')) || 96
-    const io = new IntersectionObserver(([e]) => setAway(!e.isIntersecting), { root, rootMargin: `0px 0px -${Math.round(cover)}px 0px` })
-    io.observe(deck)
-    return () => io.disconnect()
-  }, [rootRef, count])
+    if (!root || !composer || !deck) { setAway(false); return }
+    const row = composer.querySelector('.t2-deckpill-row')
+    const check = (): void => {
+      const view = root.getBoundingClientRect()
+      const card = deck.getBoundingClientRect()
+      // 先还原没有提示行时的输入区上沿。量到下一项为止,包含行间距和折行,保留草稿和排队消息的遮挡。
+      const pills = row?.getBoundingClientRect()
+      const extra = pills?.height && row?.nextElementSibling
+        ? row.nextElementSibling.getBoundingClientRect().top - pills.top : 0
+      const bottom = Math.min(view.bottom, composer.getBoundingClientRect().top + extra)
+      setAway(card.height > 0 && view.height > 0 && (card.top >= bottom || card.bottom <= view.top))
+    }
+    // 草稿、附件、提示行会改变遮挡高度。上方的消息排版也能推走卡片,即使没有发生滚动。
+    const ro = new ResizeObserver(check)
+    ro.observe(composer)
+    ro.observe(root)
+    ro.observe(deck)
+    if (row) ro.observe(row)
+    const content = root.querySelector('.t2-stream-inner')
+    if (content) ro.observe(content)
+    root.addEventListener('scroll', check, { passive: true })
+    deck.addEventListener('animationend', check) // 入场的 translate 不改变尺寸
+    check()
+    return () => {
+      ro.disconnect()
+      root.removeEventListener('scroll', check)
+      deck.removeEventListener('animationend', check)
+    }
+  }, [rootRef, composerRef, count])
   if (!away) return null
   const done = todos?.filter((x) => x.status === 'completed').length ?? 0
   // 外面那一排 .t2-deckpill-row 由 ChatView 包(和子会话药丸同排)

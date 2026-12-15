@@ -3,10 +3,12 @@
  *  组件随 overlay 状态整体卸载 → 每次打开都是干净的输入态,无需重置。 */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
+import { followLink } from './linkNavigation'
+import type { LinkRequest } from '@amadeus/lib/linkRequest'
 import { chatToastDock } from './lib/chatToastDock'
 import { usePageStore } from '@amadeus/store/pageStore'
 import { useUiStore } from '@amadeus/store/uiStore'
-import { ConfirmDialog } from '@amadeus/components/Dialogs'
+import { ConfirmDialog, ViewportLayer } from '@amadeus/components/Dialogs'
 import { WikiHoverPreview } from '@amadeus/components/WikiHoverPreview'
 import { AskStringHost } from '@amadeus/components/askString'
 import { GitCloneHost } from './components/GitCloneDialog'
@@ -105,6 +107,13 @@ export function AmadeusOverlays() {
     window.addEventListener('amadeus:open-tag', onOpenTag)
     return () => window.removeEventListener('amadeus:open-tag', onOpenTag)
   }, [])
+  useEffect(() => {
+    const onLink = (e: Event): void => {
+      if (!e.defaultPrevented && followLink((e as CustomEvent<LinkRequest>).detail)) e.preventDefault()
+    }
+    window.addEventListener('amadeus:follow-link', onLink)
+    return () => window.removeEventListener('amadeus:follow-link', onLink)
+  }, [])
   // [[xxx.db]] 点击应用内开 db tab(pageStore 发事件解耦,同模板选择器模式)。
   useEffect(() => {
     const onOpenDb = (e: Event): void => {
@@ -129,6 +138,7 @@ export function AmadeusOverlays() {
       const st = usePageStore.getState()
       const src = d?.sourcePath ?? st.activePage ?? undefined
       const newTab = !!d?.newTab
+      if (followLink({ inner: inner.split('|')[0], src, newTab })) return
       const page = resolvePageName(raw, st.pages, src)
       if (page) { void openNote(page, { newTab }); return }
       const file = resolveFileName(raw, st.files, src)
@@ -268,7 +278,7 @@ function TemplatePicker({ ctx }: { ctx: TemplateCtx }) {
   }
 
   return (
-    <div className="cmd-overlay" onMouseDown={close}>
+    <ViewportLayer className="cmd-overlay" onMouseDown={close}>
       <div className="cmd-panel" onMouseDown={(e) => e.stopPropagation()}>
         <input
           className="cmd-input"
@@ -303,7 +313,7 @@ function TemplatePicker({ ctx }: { ctx: TemplateCtx }) {
           <span className="cmd-foot-count">{t('amoverlay.templateCount', { n: templates.length })}</span>
         </div>
       </div>
-    </div>
+    </ViewportLayer>
   )
 }
 

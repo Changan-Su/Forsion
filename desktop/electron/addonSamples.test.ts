@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,6 +8,8 @@ import type { AddonSampleStepAnswer } from '../shared/addonSamples'
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'smp-'))
 const MARKET = 'market-7c1f0d2e-4b6a-4c3e-9f1a-2d5b8e6a0c41'
+
+afterEach(() => { if (vi.isFakeTimers()) vi.useRealTimers() })
 
 /** 用户那份里装着的原插件(商店装的,清单 id = flashcards)。 */
 function installBase(home: string, version = '2.0.0'): void {
@@ -140,11 +142,31 @@ describe('样例运行器', () => {
     expect(fake.log[1]).toBe(`start ${join(sandboxPaths(home, 'flashcards-next', 'samples').root, 'pkg', 'flashcards-next')}`)
   })
 
+  it('C3:商店来的拓展按主进程那份用户选择(给 → 给;没表态 / 不给 / 读不出 → 不给);渲染层说不给照样不给;手装的拓展给了也不算', async () => {
+    const ADDON = 'market-5d5d5d5d-4b6a-4c3e-9f1a-2d5b8e6a0c41'
+    const home = tmp(); installBase(home)
+    const d = join(home, 'plugins', ADDON)
+    mkdirSync(d, { recursive: true })
+    writeFileSync(join(d, 'manifest.json'), JSON.stringify({ id: 'flashcards-next', name: 'Next review', version: '0.2.0', main: 'main.js', apiVersion: 2, extends: { id: 'flashcards' }, samples: 'samples.json' }))
+    writeFileSync(join(d, 'main.js'), ''); writeFileSync(join(d, 'samples.json'), JSON.stringify(CASES))
+    const req: AddonSampleRequest = { folder: ADDON, id: ADDON, version: '0.2.0', baseVersion: '2.0.0', baseData: true }
+    const starts: unknown[] = []
+    for (const [answer, asked] of [[true, true], [undefined, true], [false, true], [true, false]] as const) {
+      const fake = fakeSandbox(home)
+      const r = createAddonSampleRunner({ sandbox: fake.sandbox, forsionHome: () => home, addonsEnabled: () => true, copyPackage: copy, log: () => {}, dataGrant: async (a, b) => (a === ADDON && b === 'flashcards' ? answer : undefined) })
+      expect(await r.run({ ...req, baseData: asked })).toEqual({ result: 'passed', cases: 2 })
+      starts.push(fake.starts[0].opts)
+    }
+    expect(starts).toEqual([{ baseData: true }, { baseData: false }, { baseData: false }, { baseData: false }])
+    // 手装的拓展(不是 market-…):主进程的选择不管它,照旧不给
+    expect(await installedAddonBaseDataGrant('flashcards', 'flashcards-next', async () => true)).toBe(false)
+    expect(await installedAddonBaseDataGrant('server-admin', ADDON, async () => true)).toBe(false) // 封存
+  })
   it('读原插件数据的闸只能被渲染层收窄:请求里带 baseData: true,沙箱照样按主进程的结论(装在 plugins/ 里的不是开发副本 → 不给)起(12-09 Codex)', async () => {
     const home = tmp(); installBase(home); const req = installAddon(home)
     const fake = fakeSandbox(home)
     const { r } = runner(home, fake)
-    expect(installedAddonBaseDataGrant('flashcards')).toBe(false)
+    expect(await installedAddonBaseDataGrant('flashcards')).toBe(false)
     expect(await r.run({ ...req, baseData: true })).toEqual({ result: 'passed', cases: 2 })
     expect(await r.run({ ...req, baseData: 'yes' as unknown as boolean })).toEqual({ result: 'passed', cases: 2 })
     expect(fake.starts.map((x) => x.baseData)).toEqual([false, false])
@@ -211,13 +233,36 @@ describe('样例运行器', () => {
     writeFileSync(join(home, 'plugins', 'flashcards-other', 'manifest.json'), JSON.stringify({ ...m2, id: 'flashcards-other' }))
     const req2 = { ...req, folder: 'flashcards-other', id: 'flashcards-other' }
     let active = 0; let peak = 0
+    const markEntered: Array<() => void> = []
+    const entered = Array.from({ length: 2 }, () => new Promise<void>((resolve) => { markEntered.push(resolve) }))
     const slow = fakeSandbox(home, { startDelayMs: 120 })
-    const orig = slow.sandbox.startQuiet
-    slow.sandbox.startQuiet = async (dir: string) => { active++; peak = Math.max(peak, active); try { return await orig(dir) } finally { active-- } }
+    const start = slow.sandbox.startQuiet
+    slow.sandbox.startQuiet = async (dir: string) => {
+      active++
+      peak = Math.max(peak, active)
+      try {
+        const notify = markEntered[slow.starts.length]
+        const result = start(dir)
+        notify?.()
+        return await result
+      } finally { active-- }
+    }
     const { r } = runner(home, slow, { roundMs: 60 })
-    const [a, b] = await Promise.all([r.run(req), r.run(req2)])
-    expect(a).toMatchObject({ result: 'unrunnable', reason: 'timeout', detail: expect.stringMatching(/did not finish within 0 s/) })
-    expect(b).toMatchObject({ result: 'unrunnable', reason: 'timeout' })
+    // Let real filesystem staging finish before advancing the startup deadline.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const rounds = [r.run(req), r.run(req2)]
+      for (const [i, ready] of entered.entries()) {
+        await Promise.race([
+          ready,
+          rounds[i].then(() => { throw new Error('Samples round ' + (i + 1) + ' ended before the sandbox started') }),
+        ])
+        await vi.advanceTimersByTimeAsync(120)
+      }
+      const [a, b] = await Promise.all(rounds)
+      expect(a).toMatchObject({ result: 'unrunnable', reason: 'timeout', detail: expect.stringMatching(/did not finish within 0 s/) })
+      expect(b).toMatchObject({ result: 'unrunnable', reason: 'timeout' })
+    } finally { vi.useRealTimers() }
     expect(peak).toBe(1)
     // 每一轮都清了槽位(起之前一次、超时时一次、收尾一次),第二轮在第一轮收尾之后才起
     const starts = slow.log.flatMap((x, i) => (x.startsWith('start') ? [i] : []))
@@ -291,7 +336,7 @@ describe('样例运行器 · 适配拓展', () => {
 
   it('过了:两个原插件都核过版本、起来后按包名核 status.addons;闸逐个收窄(请求说给,主进程不给),baseData = 第一个那一项;日志写两个版本', async () => {
     const { home, req } = setup()
-    expect(installedAddonBaseDataGrant('reading-log')).toBe(false)
+    expect(await installedAddonBaseDataGrant('reading-log')).toBe(false)
     const fake = fakeSandbox(home, { status: { addon: null, addons: [...BOTH.addons].reverse() } }) // 不按下标:倒着报也认
     const { r, logs } = runner(home, fake)
     expect(await r.run({ ...req, baseData: true, baseDataBy: { flashcards: true, 'reading-log': true } })).toEqual({ result: 'passed', cases: 2 })

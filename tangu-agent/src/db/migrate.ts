@@ -5,6 +5,7 @@
  * 注：agent_sandboxes 表在 Phase B 沙箱落地时追加。
  */
 import { query, ddl, getDbType } from '../core/db.js';
+import { deps } from '../seams/runtime.js';
 
 /**
  * 两方言通吃的存量库补列:发裸 ALTER(经 ddl() 做 JSONB→TEXT 方言转换),只吞「列已存在」
@@ -261,6 +262,21 @@ export async function runMigration(): Promise<void> {
   // DELETE=软删(deleted_at):广播行硬删会破坏去重锚(唯一索引)与 MAX(created_at) 拉取游标 → 消息复活。
   // 广播行 created_at 存服务端 to_char 微秒原文(拉取游标原料);本地行走 DEFAULT CURRENT_TIMESTAMP。
   await query(ddl(`
+    CREATE TABLE IF NOT EXISTS agent_mail (
+      id VARCHAR(32) PRIMARY KEY,
+      owner_key VARCHAR(64) NOT NULL,
+      recipient VARCHAR(64) NOT NULL,
+      sender TEXT NOT NULL,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL,
+      sent_at VARCHAR(32) NOT NULL,
+      read_at VARCHAR(32),
+      archived_at VARCHAR(32)
+    )
+  `));
+  await query('CREATE INDEX IF NOT EXISTS idx_agent_mail_recipient ON agent_mail(owner_key,recipient,archived_at,sent_at)');
+
+  await query(ddl(`
     CREATE TABLE IF NOT EXISTS inbox_messages (
       id VARCHAR(36) PRIMARY KEY,
       user_id VARCHAR(36) NOT NULL,
@@ -294,6 +310,21 @@ export async function runMigration(): Promise<void> {
   // 谁标的已读:'muse' = Muse 替用户标的(收件箱行尾「Muse 已读」、撤回只认这个);用户自己碰过就清掉。
   await addColumnIfMissing('inbox_messages', 'read_by VARCHAR(16)');
   await addColumnIfMissing('inbox_messages', 'broadcast_kind VARCHAR(16)');
+  // 本地系统信的重试键随原行保留（包括软删）。旧行和不带键的消息不进索引。
+  await addColumnIfMissing('inbox_messages', 'idempotency_key TEXT');
+  const inboxIndex = `CREATE UNIQUE INDEX IF NOT EXISTS idx_inbox_messages_idempotency
+    ON inbox_messages(user_id, sender_kind, sender_id, idempotency_key) WHERE idempotency_key IS NOT NULL`;
+  if (getDbType() === 'postgres' && !deps().host.isPGlite) {
+    // IF NOT EXISTS 的查名与建索引之间有窗口。一个 DO 语句让连接池在同一连接、同一事务内先取锁再查名。
+    await query(`DO $migration$
+      BEGIN
+        PERFORM pg_advisory_xact_lock(hashtext('tangu.migrate'), hashtext('idx_inbox_messages_idempotency'));
+        ${inboxIndex};
+      END
+    $migration$`);
+  } else {
+    await query(inboxIndex);
+  }
 
   // 自动化动作链执行账本(本地特性,同 inbox 纪律直连 query())。真源在此;常驻 automation 会话里的
   // role='model' 合成消息只是它的人读投影。steps=JSON 数组 [{type,tool?,ok,summary}](TEXT,方言无关)。

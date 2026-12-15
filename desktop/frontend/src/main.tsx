@@ -1,11 +1,14 @@
 import './sandbox/seed' // 插件沙箱首屏的语言 / 主题:必须排第一,store 一被 import 就读 localStorage(普通实例 no-op)
 import './amadeus/bridgeShell' // window.amadeus 转发壳(桌面):必须早于任何走到 amadeus/api.ts 的模块(它在求值时捕获);网页 / 台架 no-op
 import './styles/layers.css' // 层序:第一份 CSS(seed 不带样式),forsion-guard 最先声明
+import './spaceWindowLanding'
 import { createRoot } from 'react-dom/client'
 import { HostMotionConfig } from './theme/motionTheme'
 import { Root } from './Root'
 import { ErrorBoundary } from './components/ErrorBoundary'
+import { installLocalUnitTaskbarIcon } from './components/localUnits'
 import './styles/base.css'
+import './styles/windowsType.css'
 import './amadeus-host.css' // Amadeus Space:vendored 渲染层样式(均 scoped,不碰 Tangu :root)
 import { applyTheme, preloadAllThemes } from './theme/loader'
 import { resolveInitialEffectiveMode, resolveInitialLang, resolveInitialSkin, resolveInitialBg } from './theme/registry'
@@ -37,9 +40,11 @@ import { installAccountTransition } from './services/accountTransition'
 import { installTabTitleBar, installMacTrafficLights } from './tabTitleBar'
 import { installSandboxHook } from './sandbox/sandboxWindow'
 import { installPluginSandboxSurface } from './services/pluginSandboxSurface'
+import { installBoardAgentSurface } from './amadeus/boardAgent/surface'
 
 installSandboxHook() // 插件沙箱那份:主进程经 executeJavaScript 调的钩子(普通实例 no-op)
 installPluginSandboxSurface() // 用户那份:声明 plugin.sandbox,接 plugin_sandbox 工具的 client_cmd
+installBoardAgentSurface() // Tangu 白板工具:Xuan 带 agent 核心时声明 board.agent,接 board_edit / board_look 的 client_cmd
 
 // Register for all desktop windows before workspace/Amadeus initialization.
 installAccountTransition()
@@ -56,6 +61,7 @@ const isPreview = (() => { try { return location.hash === '#preview' } catch { r
 // 多窗口分流:主进程开卫星窗时经 ?window= 注入(detached=无 ribbon dockview / mini=悬浮卡片)。
 const kind = windowKind()
 try { document.documentElement.dataset.window = kind } catch { /* ignore */ }
+if (!isPreview && kind === 'main') installLocalUnitTaskbarIcon()
 
 // 首屏即按持久化 locale 设 <html lang>(同 FOUC 主题)。
 try { document.documentElement.lang = resolveInitialLocale() === 'zh' ? 'zh-CN' : 'en' } catch { /* ignore */ }

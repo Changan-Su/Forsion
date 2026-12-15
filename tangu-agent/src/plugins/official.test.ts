@@ -205,6 +205,46 @@ describe('ctx.cloud 路径白名单', () => {
     expect(await c.request({ path: '/api/market/mine' })).toEqual({ status: 0, error: 'plugin_disabled' });
     expect(sent.length).toBe(2);
   });
+
+  it('首次上架:POST /api/market/submit 放行(无 query / ?dryRun=1),其它 query 与 GET 拒', () => {
+    expect(cloudPathAllowed('/api/market/submit', 'POST')).toBe(true);
+    expect(cloudPathAllowed('/api/market/submit?dryRun=1', 'POST')).toBe(true);
+    for (const [p, m] of [
+      ['/api/market/submit?dryRun=0', 'POST'], ['/api/market/submit?x=1', 'POST'], ['/api/market/submit?dryRun=1&x=1', 'POST'],
+      ['/api/market/submit', 'GET'], ['/api/market/submit', 'PUT'], ['/api/market/submit/', 'POST'],
+    ] as const) expect(cloudPathAllowed(p, m), `${m} ${p}`).toBe(false);
+    expect(cloudPathAllowed('/api/market/submit', 'POST', 'forsion-health')).toBe(false);
+  });
+
+  it('multipart:只给 POST submit、与 body 互斥、超 50MB 拒;合法的拷贝后往下传', async () => {
+    const { configureTangu } = await import('../seams/runtime.js');
+    const { createTanguProfile } = await import('../profiles/index.js');
+    const { CLOUD_MULTIPART_MAX_BYTES } = await import('../seams/cloudBrain.js');
+    const sent: any[] = [];
+    const stub: any = new Proxy({}, { get: () => () => { throw new Error('stub'); } });
+    const profile = createTanguProfile({ sandboxMode: 'none' });
+    configureTangu({ host: stub, brain: { cloud: { request: async (r: any) => { sent.push(r); return { status: 200, json: { ok: 1 } }; } } } as any, billing: stub, profile });
+    const c = createOfficialCloud(() => true);
+    const data = new Uint8Array([1, 2, 3]);
+    const mp = { fields: { kind: 'plugin', name: 'X' }, file: { field: 'file', name: 'x.zip', data } };
+    expect(await c.request({ path: '/api/market/mine/x1/update', method: 'POST', multipart: mp })).toEqual({ status: 0, error: 'multipart_not_allowed' });
+    expect(await c.request({ path: '/api/market/submit', method: 'POST', body: { a: 1 }, multipart: mp })).toEqual({ status: 0, error: 'body_and_multipart' });
+    expect(await c.request({ path: '/api/market/submit', method: 'POST', multipart: { fields: { a: 1 as any } } })).toEqual({ status: 0, error: 'invalid_multipart' });
+    expect(await c.request({ path: '/api/market/submit', method: 'POST', multipart: { fields: {}, file: { field: '', name: 'x.zip', data } } })).toEqual({ status: 0, error: 'invalid_multipart' });
+    const big = new Uint8Array(CLOUD_MULTIPART_MAX_BYTES + 1);
+    expect(await c.request({ path: '/api/market/submit', method: 'POST', multipart: { fields: {}, file: { field: 'file', name: 'x.zip', data: big } } })).toEqual({ status: 0, error: 'file_too_large' });
+    expect(sent).toEqual([]);
+
+    expect((await c.request({ path: '/api/market/submit?dryRun=1', method: 'POST', multipart: mp })).status).toBe(200);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toEqual({ path: '/api/market/submit?dryRun=1', method: 'POST', multipart: { fields: { kind: 'plugin', name: 'X' }, file: { field: 'file', name: 'x.zip', data: new Uint8Array([1, 2, 3]) } } });
+    expect('body' in sent[0]).toBe(false);
+    expect(sent[0].multipart).not.toBe(mp);
+    expect(sent[0].multipart.fields).not.toBe(mp.fields);
+    expect(sent[0].multipart.file.data).not.toBe(data);
+    data[0] = 9;
+    expect(sent[0].multipart.file.data[0]).toBe(1);
+  });
 });
 
 // ── 接进宿主:真捆绑包目录 + bootstrap 激活 ─────────────────────────────────────────

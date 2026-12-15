@@ -184,7 +184,9 @@ export function mergeDbFile(ours: string, base: string | null, theirs: string, o
       out[k] = merged;
       continue;
     }
-    const v = pick(o, b, t, !!B);
+    // Schema versions only advance. A simultaneous page body (v2) and combined view (v3)
+    // must retain the forward-read guard in either merge direction, just like cell mode.
+    const v = k === 'version' && typeof o === 'number' && typeof t === 'number' ? Math.max(o, t) : pick(o, b, t, !!B);
     if (v !== undefined) out[k] = v;
   }
   return { content: `${JSON.stringify(out, null, 2)}\n`, conflict };

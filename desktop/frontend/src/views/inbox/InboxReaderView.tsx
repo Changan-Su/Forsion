@@ -17,9 +17,12 @@ import { useApp } from '../../stores/appStore'
 import { useHomeAgentDefs } from '../../stores/homeCatalog'
 import { useInbox, inboxDeleteConfirm, senderOf, parseUtc, type InboxMessage } from '../../stores/inboxStore'
 import { useWorkspace, setActiveSpace, type Leaf } from '@lcl/engine'
+import { LetterActions } from '../activity/LetterActions'
+import { desktopActivityAvailable } from '../../features/runtime'
 import { InboxBody } from './InboxBody'
 import { SenderGlyph } from './SenderGlyph'
 import { FeedbackThread, feedbackThreadAvailable } from './FeedbackThread'
+import { AddonProposalCard } from './AddonProposalCard'
 import { inboxThreadOf } from './feedbackThreadLib'
 import { approvalThreadOf } from './approvalThreadLib'
 import { openSessionFromApproval } from '../../stores/attentionOpen'
@@ -76,11 +79,12 @@ function InboxReaderEmpty() {
   )
 }
 
-export function InboxReaderView({ leaf }: { leaf?: Leaf }) {
+export function InboxReaderView({ leaf, letter }: { leaf?: Leaf; letter?: string }) {
   const { t, locale } = useI18n()
-  const { messages, archived, selectedId, markRead, markArchived, remove } = useInbox()
+  const { messages, archived, selectedId: selected, markRead, markArchived, remove } = useInbox()
   const agentDefs = useHomeAgentDefs() // 收件箱是本端的(P1-K6:焦点在我的电脑时也按本端的 Agent)
   // 工作区里点开的可能是「已归档」文件夹里的一封 —— 两份都找。
+  const selectedId = letter ?? selected
   const msg = selectedId ? (messages.find((m) => m.id === selectedId) ?? archived.find((m) => m.id === selectedId)) : null
 
   // 标签页显示信的标题;没选中 / 信被删了退回「消息阅读」。这个视图是单例,标题会随布局存下来 ——
@@ -142,6 +146,7 @@ export function InboxReaderView({ leaf }: { leaf?: Leaf }) {
               </span>
             </span>
             <span className="ibx-reader-actions">
+              {desktopActivityAvailable() && <LetterActions key={msg.id} id={msg.id} title={msg.title} body={msg.body ?? ''}/>}
               {senderAgent && (
                 <button className="ibx-iconbtn" title={t('inbox.action.chat', { name: agentName(senderAgent) })} onClick={chatWithSender}>
                   <MessageCircle size={14} />
@@ -182,6 +187,7 @@ export function InboxReaderView({ leaf }: { leaf?: Leaf }) {
           </div>
         )}
         <MarketCommentNotice message={msg} />
+        <AddonProposalCard msg={msg} />
         {thread && <FeedbackThread key={thread.ticketId} ticketId={thread.ticketId} event={thread.event} />}
       </div>
     </div>

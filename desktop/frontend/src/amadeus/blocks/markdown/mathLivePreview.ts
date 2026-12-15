@@ -8,14 +8,15 @@ import { $prose, $remark } from '@milkdown/kit/utils'
 import { Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from '@milkdown/kit/prose/state'
 import { Decoration, DecorationSet, type EditorView } from '@milkdown/kit/prose/view'
 import { ReplaceStep } from '@milkdown/kit/prose/transform'
-import type { Mark, Node as PMNode } from '@milkdown/kit/prose/model'
+import { inlinePreviewMarks, marksKey } from './inlinePreviewMarks'
+import type { Node as PMNode } from '@milkdown/kit/prose/model'
 import katex from 'katex'
 import 'katex/dist/katex.min.css'
 import { attachCopyButton, attachSourceButton, revealSource } from './sourceToggle'
 import { editorFocusKey, editorFocused } from './editorFocus'
 import { registerMessages, translate } from '../../../i18n'
 import { mathDollarInput, mathPairBackspace, mathBracketInput, mathBracketBackspace } from './mathTyping'
-import { inlinePreviewCaret, inlinePreviewEdgeClick, inlinePreviewEdgeKeyDown } from './inlinePreviewCaret'
+import { clearPreviewPress, dragPreviewEdge, inlinePreviewCaret, inlinePreviewEdgeClick, inlinePreviewEdgeKeyDown, rememberPreviewEdge } from './inlinePreviewCaret'
 import { mathSourceHighlights } from './mathSourceHighlight'
 import { UI_ZOOM_EVENT } from '../../lib/clampMenu'
 
@@ -291,6 +292,7 @@ class InlineMathFloat {
   }
 
   destroy(): void {
+    clearPreviewPress(this.view)
     this.hide()
     this.el = null
   }
@@ -951,21 +953,6 @@ function localMathEdit(tr: Transaction) {
 }
 const mathKey = new PluginKey<ReturnType<typeof localMathEdit>>('amadeus-math-live-preview')
 
-/** 渲染后的公式要包进的行内标记(背景色 / 文字色 / 下划线 / 删除线等):公式源码整段都带着的那几个。
- *  渲染件是挂在源码前的 widget,PM 缺省只给 side ≥ 0 的 widget 套后一段文字的标记;side -1 的拿不到 ——
- *  于是整段划了背景色,公式那块却是白底。链接、行内代码类标记不套:套上 `<a>` 点公式会跳走。 */
-const WRAP_SKIP = /link|code/i
-export function formulaMarks(doc: PMNode, from: number, to: number): readonly Mark[] {
-  const acc: { marks: readonly Mark[] | null } = { marks: null }
-  doc.nodesBetween(from, to, (n) => {
-    if (!n.isInline) return true
-    acc.marks = acc.marks === null ? n.marks : acc.marks.filter((m) => m.isInSet(n.marks))
-    return false
-  })
-  return (acc.marks ?? []).filter((m) => !WRAP_SKIP.test(m.type.name))
-}
-const marksKey = (marks: readonly Mark[]): string => marks.map((m) => `${m.type.name}${JSON.stringify(m.attrs)}`).join('|')
-
 type MathRange = { from: number; to: number }
 
 function collectMathDecorations(doc: PMNode, selection: MathRange | null, from: number, to: number, decos: Decoration[]): void {
@@ -1008,7 +995,7 @@ function collectMathDecorations(doc: PMNode, selection: MathRange | null, from: 
       //    整批销毁重建、逐个重跑 KaTeX(120 个公式每键 ~78ms)。位置改由 widget 的 getPos 在点击时现算。
       // 行内公式套上源码的标记(背景色划线要连公式一起);块公式独占一块,不套。行内的一律显式给 marks(交集空也给 []):
       // 不给的话 side -1 的 widget 沿用前一段文字的标记 —— `<mark>前文</mark>$x$` 里没划线的公式也被涂上底色(Codex 评审)。
-      const marks = display ? [] : formulaMarks(node, sp.from, sp.to)
+      const marks = display ? [] : inlinePreviewMarks(node, sp.from, sp.to)
       decos.push(Decoration.widget(from, (v, getPos) => renderMath(v, latex, display, getPos), {
         side: -1,
         ignoreSelection: true,
@@ -1111,6 +1098,8 @@ export function mathLivePreviewPlugin() {
         props: {
           handleTextInput: (view, from, to, text) => mathDollarInput(view, from, to, text) || mathBracketInput(view, from, to, text),
           handleKeyDown: (view, event) => mathPairBackspace(view, event) || mathBracketBackspace(view, event) || inlinePreviewEdgeKeyDown(view, event),
+          handleDOMEvents: { mousedown: rememberPreviewEdge },
+          createSelectionBetween: (view, _anchor, head) => dragPreviewEdge(view, head),
           handleClick: (view, _pos, event) => inlinePreviewEdgeClick(view, event),
           // 失焦 → 全部渲染(每个 Amadeus 块独立编辑器:点别的块 = 本块失焦,公式即渲染)。焦点态读 editorFocus。
           decorations: cachedMathDecorations(),

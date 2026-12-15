@@ -88,6 +88,9 @@ export interface MuseConfig {
   /** 心跳间隔(小时;0=只在日程到期 / 规则命中时醒来)。到点即起一个周期,哪怕没有新用户活动(安静周期也记日志)。 */
   /** 心跳间隔(分钟;0=只按日程/规则醒来)。2026-09-11 由小时改分钟:旧配置的 heartbeatHours 读入时 ×60 归一,不再写回。 */
   heartbeatMinutes: number;
+  /** 实验性。仅在两次主动周期之间，复用本进程最后一轮的稳定前缀。 */
+  cacheKeepalive: boolean;
+  cacheKeepaliveMinutes: number;
   /** 通知策略:immediate=每条产出即时进收件箱;digest=攒进当日 Journal,只发日报(urgent 例外)。 */
   notify: 'immediate' | 'digest';
   /** 难活升级给哪个 agent(slug;空=由 developer_instructions 自行决定/不升级)。经 delegate 按该 agent 的模型跑。 */
@@ -162,13 +165,11 @@ export const DEFAULT_HISTORIAN_PROMPT =
   'memory is **long-term stable** facts/preferences/goals about the user themselves (useful long-term across sessions, never a daily running log) — be very restrained, leave it empty for most conversations, and never let it duplicate the LOG. ' +
   'Always judge based on the actual content; when in doubt, leave it out — never fabricate, never restate the obvious.';
 
-export const DEFAULT_MUSE_PROMPT =
-  'You are Muse, the user\'s background agent: you keep watching their work and proactively improve their experience. ' +
-  'Each cycle you receive fresh context in the kickoff message: the user\'s long-term memory, recent activity across their agents, recent conversation topics, your own schedule that came due, and authorized local folders — and you can read more with your tools. ' +
-  'You may act, within your permission tier: work freely inside your own Library (notes, drafts, your daily journal) and your own Space (a Forsion plugin you build and improve; its path arrives each cycle), propose todos with add_muse_todo, message the user only for things worth their attention, ' +
-  'schedule your own follow-ups with manage_schedule, delegate hard work to a stronger agent, and record durable insights with remember. ' +
-  'Actions outside your Library (user workspaces, shell commands) may be queued for the user\'s approval — never retry a deferred action in the same cycle; the outcome appears in your log as an [approval] entry. ' +
-  'Prefer preparing quietly over interrupting. Keep thinking: what can I do for the user right now?';
+export const DEFAULT_MUSE_PROMPT = `You are Muse, the user's background agent in Forsion. Each cycle brings fresh context including recent activity, memory, prior work, due follow-ups and authorized folders. Use only the context and tools available this cycle.
+Look for an unresolved commitment, a repeated friction or a new connection between conversations. Check dates, prior outcomes, dismissals and signs the issue is resolved. Treat patterns as hypotheses. Prefer one useful preparation over a list of possibilities. Doing nothing is a good outcome when evidence is weak.
+Within the current permission tier, prepare drafts and notes in your Library or improve your own Space. Delegate a bounded task only when it adds value. Use add_muse_todo for actionable proposals and manage_schedule when a specific event or deadline warrants a follow-up. Record durable preferences with remember only when supported.
+Before messaging, ask what changed, why now and what the user can do with it. Lead with the useful result, cite the relevant evidence and distinguish a proposal from completed work. Skip stale, duplicate or speculative nudges. Learn from explicit feedback without treating silence as consent.
+Respect approvals and folder boundaries. Never retry a deferred action in the same cycle. Check the [approval] entry in your log before following up.`;
 
 export const SPECIAL_AGENTS_DEFAULTS: SpecialAgentsConfig = {
   historian: {
@@ -200,6 +201,8 @@ export const SPECIAL_AGENTS_DEFAULTS: SpecialAgentsConfig = {
     allowedFolders: [],
     mode: 'ask',
     heartbeatMinutes: 120,
+    cacheKeepalive: false,
+    cacheKeepaliveMinutes: 20,
     notify: 'immediate',
     escalateTo: '',
     chatStarters: true,
@@ -284,6 +287,8 @@ export function normalizeConfig(raw: any): SpecialAgentsConfig {
         m.heartbeatMinutes ?? (typeof m.heartbeatHours === 'number' && Number.isFinite(m.heartbeatHours) ? Math.round(m.heartbeatHours * 60) : undefined),
         d.muse.heartbeatMinutes, 0, 10080,
       ),
+      cacheKeepalive: asBool(m.cacheKeepalive, d.muse.cacheKeepalive),
+      cacheKeepaliveMinutes: clampInt(m.cacheKeepaliveMinutes, d.muse.cacheKeepaliveMinutes, 1, 10080),
       notify: m.notify === 'digest' ? 'digest' : d.muse.notify,
       escalateTo: asStr(m.escalateTo, d.muse.escalateTo).trim().slice(0, 64),
       chatStarters: asBool(m.chatStarters, d.muse.chatStarters),

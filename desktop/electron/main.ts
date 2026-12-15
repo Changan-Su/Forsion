@@ -1,8 +1,13 @@
+import { isDeepStrictEqual } from 'node:util'
 import { skillsShHits, skillsShRef } from '../../tangu-agent/src/contracts/skillsSh'
 import type { WindowDropPoint, WindowView } from '../shared/windowDrop'
 import { applyMcpSnapshot, mergeMcpImport, parseMcpInput } from '../shared/mcpConfig'
 import { assertMarketplaceRequirements } from '../shared/marketplace'
-import { mergeSyncContent,withContentWriteLock,contentSyncOwnership,contentSyncOwnershipV2,contentSyncOwnedStrict,agentContentHooks,CONTENT_MERGE_FAMILIES,CONTENT_SETTINGS_PARTITION,MIRROR_RETIRE } from './contentSyncHost'
+import { pickRecoveryDestination } from './recoveryDestination'
+import { createContentSyncHost } from './createContentSyncHost'
+import { createLegacyHumanGate } from './legacyHumanGate'
+/** 卡三 §7:旧的账号级内容同步跟不上 Human 库时的最低 Extend 版本闸(记录在 forsionHome;装载 Extend 时记下实际版本)。 */
+const legacyHumanGate = createLegacyHumanGate(() => forsionHomeDir())
 import { asrBackendFor } from './asrSelection'
 import { qwenVoiceInputUrl, registerVoiceInputStream } from './voiceInputStream'
 import { voiceInputCloudUrl } from '../shared/voiceInputStream'
@@ -20,6 +25,8 @@ import { startMiniPassThrough, readComputerUseForeground, topRightPosition } fro
 import { createMiniResizeQueue } from './miniResizeQueue'
 import { miniResizeShape } from './miniResizeShape'
 import { createMiniResizeBacking, miniFrameCoversEdges } from './miniResizeBacking'
+import { createMiniFreeResize, miniFreeResizeEnvelope } from './miniFreeResize'
+import { showMiniResizeCover } from './miniResizeCover'
 import { protectWindowsAudioClock } from './windowsAudioClock'
 import { startMiniAutoPanel } from './miniAutoPanel'
 import { WindowsCuLink } from './windowsCuLink'
@@ -32,7 +39,15 @@ import { createComputerUsePip, createPipAgentRelay, PIP_AGENT_CHANNELS, PIP_MARG
 import { createPluginSandbox, readSandboxManifest, sandboxSeedPlugins, type PluginSandboxUiSeed, type SandboxInstallResult } from './pluginSandbox'
 import { copyPluginPackage, createPluginStage, StageError, STAGE_MESSAGES } from './pluginStage'
 import { createAddonSampleRunner } from './addonSamples'
+import { createAddonRebase, createFolderLock, sanitizeRebaseRecords, type RebaseJob } from './addonRebase'
+import { pluginHostIdentity } from './pluginHostIdentity'
+import { createAddonDataAccess, type AddonDataPatch } from './addonDataAccess'
+import type { GrantOperations, AddonDataExpect } from '../shared/addonDataAccess'
+import { getProduct } from './productsRegistry'
+import { externalCreations } from './productTrust'
+import { isDevLoaded, readDevLoads } from './devLoadStore'
 import { addonSampleAdapterFields } from './addonSamples'
+import { checkAddonAbsorbedShared } from './addonAbsorbs'
 import { parseStageCalendar, parseStageScript, startStageEngine } from './stageEngine'
 import { sandboxSelf, startSandboxChild, sandboxForward, SANDBOX_SWITCHES } from './sandboxChild'
 import { MINI_WINDOW_LIMIT, VOICE_CALL_VIEW, miniEntityKey, normalizeMiniOpenOptions, normalizeMiniSessionContext, type MiniSessionContext, type MiniOpenOptions, type MiniOpenResult, type MainPanelTarget } from '../shared/miniPanel'
@@ -45,7 +60,7 @@ import { normalizeUiAppearance, normalizeUiSync, UI_APPEARANCE_CHANNEL, UI_LOCAL
  * agent 调用由 renderer 直连 HTTP/SSE(localhost),不经主进程代理。
  */
 import { app, BaseWindow, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, net, powerMonitor, powerSaveBlocker, screen, globalShortcut, session, shell, nativeImage, Notification, systemPreferences, webContents } from 'electron'
-import { basename, dirname, isAbsolute, join, relative } from 'path'
+import { basename, dirname, isAbsolute, join, relative, toNamespacedPath } from 'path'
 import { pathToFileURL } from 'url'
 import { readFile, writeFile, mkdir, readdir, stat, lstat, rename, cp, rm } from 'fs/promises'
 import { writeHostTextFile } from './hostTextWrite'
@@ -101,7 +116,7 @@ import './editContextMenu' // 编辑区系统右键菜单(评审 G4-08):导入�
 import { readThemesDir } from './themes'
 import { migrateDiskSoft } from './themeMigrations'
 import { registerXuanProtocol } from './xuanProtocol'
-import { builtinBundleSources, builtinPluginIds, bundleOff, bundleRestartPending, initBundleSwitches, lockedPluginIds, seedBuiltinBundles, seedOneBundle, setBundleOff } from './builtinPlugins'
+import { sourceBundles, builtinBundleSources, builtinPluginIds, bundleOff, bundleRestartPending, initBundleSwitches, lockedPluginIds, seedBuiltinBundles, seedOneBundle, setBundleOff } from './builtinPlugins'
 import { createCorePluginUpdater, prefetchOnFirstBoot } from './corePluginUpdates'
 import { createMarketPluginUpdater, type MarketUpdateItem } from './marketPluginUpdates'
 import { createStoreSources, packageManifest, packageManifestId, type StoreSources } from './storeSources'
@@ -119,7 +134,7 @@ import { canonicalCloud, fetchCloudRoute } from '../../tangu-agent/src/contracts
 import { loadBuiltinDesktopEntries, type CloudHost } from './cloudHost'
 import { appUpdateProps, coreUpdateProps, createStartupTracker, createTelemetryHost, crashFromError, engineExitProps, processGoneProps, storeUpdateTelemetry, telemetryPackaged, updateProps } from './telemetryHost'
 import { npmDownloadCandidates, npmTarballToZip, type NpmInstallSnapshot } from './npmMarketInstall'
-import { installMarketZip, checkMarketPackage, assertAddonInstallTarget, detectMarketType, MARKET_SUBDIR, MARKET_MANIFEST, isSafeSlug, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, marketItemDir, downloadCandidates, downloadZip, packageIntegrityOf, GZIP_MAGIC, ZIP_MAGIC, type DownloadProgress } from './marketInstall'
+import { installMarketZip, writeStorePlugin, storeKeepBefore, assertKeptBefore, removeStaleCrossTypeCopy, checkMarketPackage, assertAddonInstallTarget, detectMarketType, MARKET_SUBDIR, MARKET_MANIFEST, isSafeSlug, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, marketItemDir, downloadCandidates, downloadZip, packageIntegrityOf, GZIP_MAGIC, ZIP_MAGIC, type DownloadProgress } from './marketInstall'
 import { servePathRoot, serveInlineHtml, stopCodePreview, setForsionPreviewHooks, transpileForServe, MIME } from './codePreview'
 import { createCodeStudioProjectWatcher, createCodeStudioSnapshot, listCodeStudioSnapshots, restoreCodeStudioSnapshot } from './codeStudioProjects'
 import { installPreviewPersistence, previewOriginFor, registerProductsIpc } from './productsIpc'
@@ -132,6 +147,7 @@ import { createAppRefs } from './appRefs'
 import { createAppRefHotkey, frontToAppRef, hotkeyToAccelerator, HOTKEY_GESTURES } from './appRefHotkey'
 import { normalizeAppRef, type AppRef } from '../shared/appRefs'
 import { focusWinWindowFromOwner, winAppIdOf, type WinRunOpts } from './appRefsWin'
+import { createWinHotkeyActivation } from './appRefsWinHotkey'
 import { appIconDataUrls } from './appIcons'
 import { chooseSide, makeRoom, panelRectFor, startDockFollow, DOCK_PANEL_WIDTH, DOCK_PANEL_MIN_WIDTH, DOCK_PANEL_MIN_HEIGHT, normalizeProbe } from './appDock'
 import { normalizeDockCandidates, normalizeDockSelection, normalizeDockWindow, type DockState, type DockWindow } from '../shared/appDock'
@@ -147,7 +163,7 @@ import { parseSharedUnits } from '../shared/sharedUnits'
 import { engineCapsState, pairingWriters, selfUnitIdMemo, type UnitHubFactory, type UnitHubInstance } from './unitHubSeam' // 设备互联云端通道的接缝(Forsion Extend 0.6 起)
 import { probeUnitLan } from './unitLanProbe'
 import { makeCallerHeaders } from './unitCaller'
-import { newPairStore, startUnitWeb, type UnitWebHandle, type PairedDevice, startClipEntrance, CLIP_ENTRANCE_PORTS, type ClipEntranceHandle } from './unitWeb'
+import { finishDoorbellApproval, newPairStore, startUnitWeb, type UnitWebHandle, type PairedDevice, startClipEntrance, CLIP_ENTRANCE_PORTS, type ClipEntranceHandle } from './unitWeb'
 import { createRemoteSessions, lookupRosterUnit, registerRemoteSessionsIpc, REMOTE_SESSIONS_FILE, withRemoteCap } from './remoteSessions' // P1-K4
 import { normalizeCap } from '../shared/remoteSessions' // P1-K4
 import { createRemoteSafety } from './remoteSafety' // P1-K2
@@ -159,15 +175,16 @@ import { REMOTE_LOCK_FILE } from '../shared/remoteSafety' // P1-K2
 import { attachHostChannel, startP2pProxy, type P2pProxyHandle } from './unitP2p'
 import { P2pManager, DEFAULT_STUN } from './p2pWindow'
 import type { ExternalPluginSource } from '@amadeus-shared/ipc'
-import { gatePluginManifest } from '@amadeus-shared/ipc'
-import { bumpSyncOwnershipHumanGeneration, currentCloudAccountId as currentAmadeusAccountId, patchSyncOwnershipMirrorRetired, readConfig as readAmadeusConfig, readSyncOwnershipV2, writeSyncOwnershipV2 } from './amadeus/settings'
-import { cloudVaultDir } from './amadeus/cloudPaths'
+import { gatePluginManifest, gateDesktopPlugin, IPC as AMADEUS_IPC } from '@amadeus-shared/ipc'
+import { assertNotContentAddon, registerMarketContentIpc, storeItemAddonKind } from './marketContentIpc'
+import { currentOnlineOpened } from './amadeus/activeVault'
+import { currentCloudAccountId as currentAmadeusAccountId, readConfig as readAmadeusConfig } from './amadeus/settings'
 import { createOnlineLandingHost } from './amadeus/onlineLanding'
 import { createOnlineLandingEngine } from './amadeus/onlineLandingEngine'
 import { cloudAccountNamespace } from './amadeus/settings'
 import { createActiveVaultHost } from './amadeus/activeVault'
 import { syncVaultRoot } from './amadeus/vaultList'
-import { legacyRemoteSync, registerRemoteSync } from './remotesyncIpc'
+import { legacyRemoteSync, registerRemoteSync, syncConfigPaths } from './remotesyncIpc'
 import { createSyncTargets, registerSyncTargetsIpc } from './syncTargets'
 import { flushPendingSyncRecords, flushSyncRecords, registerSyncRecordsIpc, syncRecordSink } from './syncRecordsIpc'
 import { registerRemoteSyncBackend } from './remotesync/backends'
@@ -203,6 +220,8 @@ setDevMode(!app.isPackaged) // dev 数据目录 ~/.forsion-dev,与正式版隔�
 /** 本进程是插件沙箱(用户那份 Forsion 按需另起的,见 pluginSandbox.ts)。沙箱不碰整机共享的东西:协议注册、托盘、全局快捷键、
  *  CLI、MCP 固定端口、更新检查、自动 Mini;关窗即退出。数据目录由父进程经 --user-data-dir / TANGU_HOME / FORSION_WORKSPACE_DIR 指进去。 */
 const SANDBOX = sandboxSelf()
+// Windows 的 Chromium 可能忽略过长的 --user-data-dir。显式使用已准备的沙箱目录，扩展路径也让单实例锁能创建锁文件。
+if (process.platform === 'win32' && SANDBOX?.root) app.setPath('userData', toNamespacedPath(join(SANDBOX.root, 'userdata')))
 
 // ── 本机多 Unit(localUnits.ts):`--forsion-unit=<id>` 必须在决定 userData / home 之前读 ─────────────────────────
 // 名册在**默认那台**的 userData 下:先记下它(此刻还没改 userData;开发版同下面那行挂 -dev),再按名册 + 标记文件核对 id 与通道。
@@ -454,25 +473,31 @@ interface DirectProviderConfig {
 
 async function readProvidersFile(): Promise<DirectProviderConfig[]> {
   const sec = (await readHomeConfig()).providers
-  if (sec !== undefined) return Array.isArray(sec) ? sec : []
-  return readLegacyProviders()
+  if (sec === undefined) return readLegacyProviders()
+  if (!Array.isArray(sec)) throw new Error('invalid-providers')
+  return sec
 }
-/** providers 段缺失时回落的 legacy providers.json(引擎首启迁移进 config.json 后就改名 .bak 了)。 */
-async function readLegacyProviders(): Promise<DirectProviderConfig[]> {
+/** Only an absent legacy file means no providers. Never shadow an unreadable list. */
+function readLegacyProviders(): DirectProviderConfig[] {
+  let raw: string
   try {
-    const parsed = JSON.parse(await readFile(join(tanguDataDir(), 'providers.json'), 'utf8')) // legacy 文件在引擎域
-    return Array.isArray(parsed) ? parsed : Array.isArray(parsed?.providers) ? parsed.providers : []
-  } catch {
-    return []
+    raw = readFileSync(join(tanguDataDir(), 'providers.json'), 'utf8')
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw new Error('unreadable-providers')
   }
+  let parsed
+  try { parsed = JSON.parse(raw) } catch { throw new Error('invalid-providers') }
+  const list = Array.isArray(parsed) ? parsed : parsed?.providers
+  if (!Array.isArray(list)) throw new Error('invalid-providers')
+  return list
 }
-
-/** 读改写 providers 段:锁内拿写入那一刻的列表算新列表,返回写入后的列表。legacy 回落文件只读、没有并发写者,锁外先读好。 */
+/** Resolve the fallback only when the locked configuration has no provider section. */
 async function updateProvidersFile(fn: (list: DirectProviderConfig[]) => DirectProviderConfig[]): Promise<DirectProviderConfig[]> {
-  const legacy = await readLegacyProviders()
   let next: DirectProviderConfig[] = []
   await saveHomeSection('providers', (sec: unknown) => { // 唯一真源:落 config.json providers 段(0600)
-    next = fn(sec === undefined ? legacy : Array.isArray(sec) ? sec : [])
+    if (sec !== undefined && !Array.isArray(sec)) throw new Error('invalid-providers')
+    next = fn(sec === undefined ? readLegacyProviders() : sec)
     return next
   })
   return next
@@ -959,6 +984,15 @@ function openRemoteSafetySettings(): void {
   openFloatingPanel({ id: 'settings', title: mt('main.remoteSafety.settingsTitle'), builtin: 'settings', params: { tab: 'remote-sessions', skillKey: null, nonce: Date.now() } }) // nonce:设置窗口开着、停在别的页时也落得回来(同渲染层 openSettings)
 }
 
+/** The shell mode is on disk after startup migration; unknown modes fence legacy cutover. */
+function cutoverEngine() {
+  if (!PRODUCT.agentBackend || SANDBOX) return 'external'
+  try {
+    const mode = (JSON.parse(readFileSync(configPath(), 'utf8')) as { mode?: unknown })?.mode
+    return mode === 'managed' || mode === 'unit' ? 'local' : 'external'
+  } catch { return 'external' }
+}
+
 async function readShellConfig(): Promise<Partial<TanguStoredConfig>> {
   let cur: Partial<TanguStoredConfig> = {}
   try { cur = JSON.parse(await readFile(configPath(), 'utf8')) } catch { /* 无文件 → 空 */ }
@@ -1287,7 +1321,13 @@ let unitDoorbell: UnitWebHandle | null = null
 /** 互联开着、互联口又不在 Clip 的固定口上时,回环固定口上的转发入口(startClipEntrance);门铃 / 互联口本身就在固定口上时不开。 */
 let unitEntrance: ClipEntranceHandle | null = null
 /** Forsion Clip 的本机固定口(安装版 8791 / 8793,开发版 8792 / 8794;Clip 四个都探)。FORSION_CLIP_ENTRANCE=0 关掉(台架缺省关)。 */
-const clipEntrancePorts = (): readonly number[] => (app.isPackaged ? CLIP_ENTRANCE_PORTS.packaged : CLIP_ENTRANCE_PORTS.dev)
+const clipEntrancePorts = (): readonly number[] => {
+  // Keep automatic approval fixtures invisible to real browser profiles.
+  const testPort = Number(process.env.FORSION_CLIP_TEST_PORT)
+  if (!app.isPackaged && process.env.FORSION_UNIT_BIND_LOOPBACK === '1' && process.env.TANGU_HARNESS_QUIET === '1'
+    && Number.isInteger(testPort) && testPort >= 1024 && testPort <= 65535) return [testPort]
+  return app.isPackaged ? CLIP_ENTRANCE_PORTS.packaged : CLIP_ENTRANCE_PORTS.dev
+}
 const clipEntranceOn = (): boolean => process.env.FORSION_CLIP_ENTRANCE !== '0'
 /** 配对在途表:门铃收下的请求,打开互联后由正式服务交出令牌(两者共用这一份)。 */
 const unitPairStore = newPairStore()
@@ -1584,7 +1624,7 @@ async function askPair(info: { name: string; code: string; ip: string }, doorbel
   // 少了它同网段任何设备都能无验证接管本机(引擎执行 + 读写库)。打包版 isPackaged 恒 true,
   // 后门天然失效;env 需人显式设,不会误触。
   if (!app.isPackaged && process.env.FORSION_UNIT_AUTO_PAIR === '1') {
-    console.log(`[unit-web] AUTO-PAIR(dev 后门):自动批准「${info.name}」(${info.ip}) 码=${info.code}`)
+    console.log(`[unit-web] AUTO-PAIR(dev 后门):自动批准「${info.name}」(${info.ip})`)
     return true
   }
   showMainWindow()
@@ -1608,14 +1648,13 @@ async function askPair(info: { name: string; code: string; ip: string }, doorbel
 /** 门铃上点了「允许并打开」:打开互联(落盘 + 引擎常驻 + 重建 Unit 口),等正式服务起来才返回。返回 false = 不批准这次配对:
  *  请求快过期了(先不开互联,Clip 会重新请求)/ 正式服务没在 Clip 找的那个口上起来(被挤到别的端口、期间又被关掉)。
  *  和设置里拨开关不同:引擎已就绪就不重启(backend.start 恒先停再起 —— 会断掉在跑的会话,Clip 紧接着领连接码也会扑空)。 */
-async function enableUnitHostFromDoorbell(expires: number, port: number): Promise<boolean> {
-  if (Date.now() > expires - 10_000) return false
+async function enableUnitHostFromDoorbell(port: number): Promise<boolean> {
   await saveConfig({ unitHostEnabled: true })
   for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send('config:changed') // 开着的设置页跟着翻成「开」
   if (backend.getStatus().state !== 'ready') await ensureBackend('engine_restart') // 没起 / 崩了才拉起(外部引擎模式下本机引擎也要常驻)
   await refreshUnitHost()
   // Clip 在门铃那个固定口上等:互联口就落在它上面,或固定口上已换成转发入口,都算接上了
-  return (unitWeb?.port === port || unitEntrance?.port === port) && Date.now() < expires
+  return unitWeb?.port === port || unitEntrance?.port === port
 }
 async function doRefreshUnitHost(): Promise<void> {
   const stored = await loadConfig()
@@ -1654,13 +1693,14 @@ async function doRefreshUnitHost(): Promise<void> {
       const st = backend.getStatus()
       return { url: st.state === 'ready' ? (st.url ?? null) : null, token: backend.getToken(), remoteMark: backend.remoteMarkSecret() }
     }, unitSessionRootsSource()),
-    confirmPair: async (info: { name: string; code: string; ip: string; expires: number }): Promise<boolean> => {
+    confirmPair: async (info: { name: string; code: string; ip: string; expires: number }): Promise<boolean | 'expired' | 'unavailable'> => {
       // 门铃实际开在的固定口(第一个被占会落到第二个):Clip 在这个口上等令牌。先记下 —— 打开互联会关掉门铃
       const bellPort = unitDoorbell?.port ?? want
       if (!(await askPair(info, doorbell))) return false
       // 门铃上点了「允许并打开」:先打开互联、等正式服务(或转发入口)在门铃那个口上起来,再放行批准 ——
       // 令牌经共用的 unitPairStore 由正式服务交出,Clip 拿到令牌后紧接着的 /unit/meta、/unit/browser-control 不会撞上换服务的空档
-      return doorbell ? enableUnitHostFromDoorbell(info.expires, bellPort) : true
+      if (!doorbell) return true
+      return finishDoorbellApproval(info.expires, () => enableUnitHostFromDoorbell(bellPort))
     },
     browserControlCode: () => browserControlCode(localEngineRef),
     pairedDevices: {
@@ -2016,6 +2056,11 @@ function present(win: BrowserWindow): void {
   else { win.show(); win.focus() }
 }
 
+function restoreAndPresent(win: BrowserWindow): void {
+  if (win.isMinimized()) win.restore()
+  present(win)
+}
+
 /** 台架的大窗(主窗 / 独立窗)压到所有普通窗口之下(macOS 窗口层级 -1)。showInactive 只是不抢键盘焦点,
  *  窗口照样盖在用户正在用的 App 上面;压下去之后它仍然可见,isVisible / 截图 / 点击 / 动画帧照常
  *  (仪器 npm run check:quietfocus 读系统窗口列表里的层级)。子窗(浮动面板)跟随父窗;Mini / App Dock /
@@ -2213,7 +2258,7 @@ function setWholeUnitMinimumWidth(win: BrowserWindow, wholeUnit: boolean): void 
   if (!wholeUnit) fitMainWindowToMinimumWidth(win)
 }
 
-function createWindow(): void {
+function createWindow(presentEarly?: (win: BrowserWindow) => void): void {
   // Windows/Linux 默认会渲染 File/Edit/View/Window 菜单条;macOS 菜单在系统栏(不在窗口内)。
   // 置空菜单让 Windows/Linux 与 macOS 观感一致(无窗口内菜单条);文本框的复制/粘贴等由 Chromium 原生处理,不依赖菜单。
   if (process.platform !== 'darwin') Menu.setApplicationMenu(null)
@@ -2222,6 +2267,9 @@ function createWindow(): void {
   const stage = SANDBOX?.stage
   const stageDark = (SANDBOX?.ui as { storage?: Record<string, string> } | undefined)?.storage?.forsion_theme === 'dark'
   mainWindow = new BrowserWindow({
+    // mac 原生玻璃(设计语言的 windowMaterial: system-glass)缺省「窗口不激活就变实心灰」;用户边看别的窗口边用(或在 Claude 里
+    // 说话时看它)整片侧栏都是死灰,壁纸颜色透不上来(12-11 实拍)。照 Claude 桌面端常亮。没开原生材质时这项不起作用。
+    visualEffectState: 'active',
     width: stage ? stage.window.width : 1200,
     height: stage ? stage.window.height : 820,
     minWidth: stage ? 640 : MAIN_WINDOW_MIN_WIDTH,
@@ -2241,11 +2289,14 @@ function createWindow(): void {
   watchTabTitleBar(mainWindow)
   attachViewNavigation(mainWindow)
   sinkForHarness(mainWindow)
-  mainWindow.once('ready-to-show', () => {
+  const created = mainWindow
+  // An explicit shortcut has a short-lived Windows foreground source. Hand it off once the HWND exists.
+  presentEarly?.(created)
+  created.once('ready-to-show', () => {
     telemetryStartup.firstFrame(process.uptime() * 1000) // 只认第一次(主窗被销毁重建时这里会再来)
     // 由 Space 桌面快捷方式冷启动:主窗照建(托盘 / 引擎 / Dock 点开都靠它),只是先不显示;之后任何 showMainWindow 照常叫出来。
     if (hideMainOnLaunch) { hideMainOnLaunch = false; return }
-    if (mainWindow && !mainWindow.isDestroyed()) present(mainWindow)
+    if (!presentEarly && created === mainWindow && !created.isDestroyed()) present(created)
   })
 
   {
@@ -2351,6 +2402,7 @@ function loadRendererWith(win: BrowserWindow, params: Record<string, string>): v
 // 启动流程建主窗之前不建窗:那时 IPC 还没登记完、内置包可能还没播种(首次启动的 npm 预取最多等 10 秒,
 // 用户这时多半会再点一次图标 → second-instance)。主窗由启动流程自己建,唤起请求那时自然满足。
 let startupWindowGate = true
+let startupMainPresentation: ((win: BrowserWindow) => void) | undefined
 /** 召回主窗:隐藏则显示、最小化则还原、销毁则重建。托盘/通知/单实例/activate 共用。 */
 /** before-quit fired since the unattended install's commit point (beginQuit resets it): its hand-off watchdog reads it.
  *  A flag, not a listener added afterwards: quitAndInstall may call app.quit() synchronously, before anyone could subscribe. */
@@ -2391,13 +2443,16 @@ async function readVoiceCallActive(): Promise<boolean | null> {
   } catch { return null } finally { if (timer) clearTimeout(timer) }
 }
 
-function showMainWindow(): void {
+function showMainWindow(presentEarly?: (win: BrowserWindow) => void): void {
   // 有人明确要主窗(正常二启 / 托盘 / 通知……):Space 快捷方式冷启动的「先不显示主窗」作废,启动途中来的也算(Codex 评审)。
   mainRequested = true
   hideMainOnLaunch = false
-  if (!mainWindow || mainWindow.isDestroyed()) { if (!startupWindowGate) createWindow(); return }
-  if (mainWindow.isMinimized()) mainWindow.restore()
-  present(mainWindow)
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    if (startupWindowGate) startupMainPresentation = presentEarly
+    else createWindow(presentEarly)
+    return
+  }
+  (presentEarly ?? restoreAndPresent)(mainWindow)
 }
 
 // ══ 卫星窗口:独立窗(拖出的 dockview,无 ribbon)+ mini 悬浮卡片 + floating 面板 ════════
@@ -2530,11 +2585,16 @@ function createDetachedWindow(opts: { id?: string; views?: ViewDesc[]; bounds?: 
     if (space) showSpaceDockIcon(space)
     if (unit && process.platform === 'win32') applyShortcutTaskbarIdentity(open, UNIT_SHORTCUT, unit)
     if (open.isMinimized()) open.restore()
-    if (readyDetachedWindows.has(open)) present(open)
+    if (readyDetachedWindows.has(open)) {
+      // 这些旧 Space 的窗口落在 Tangu 里(渲染层 spaceLanding),再叫到前面时把对应的页开到前台。
+      if (space === 'agents' || space === 'automation' || space === 'artificial' || space === 'coding' || space === 'image-studio') open.webContents.send('window:mainAction', `open-${space}`)
+      present(open)
+    }
     return id
   }
   if (opts.views?.length) pendingDetachedViews.set(id, opts.views)
   const win = new BrowserWindow({
+    visualEffectState: 'active', // 同主窗:原生玻璃不随窗口失焦变灰
     width: opts.bounds?.width ?? (space || unit ? 1100 : 900),
     height: opts.bounds?.height ?? (space || unit ? 760 : 680),
     x: opts.bounds?.x,
@@ -2851,11 +2911,12 @@ interface MiniEntry {
   movedTimer: NodeJS.Timeout | null
   pollTimer: NodeJS.Timeout | null
   /** 正在拖缩放边:起手时的窗口与光标;null = 没在拖。 */
-  resizeFrom: { bounds: Rect; cursor: Electron.Point; radius: number } | null
+  resizeFrom: { bounds: Rect; cursor: Electron.Point; radius: number; edge: string; envelope?: Rect } | null
   resizeDock: MiniDockState | null
   resizeMaskActive: boolean
   resizeUpdates: ReturnType<typeof createMiniResizeQueue>
   resizeBacking: ReturnType<typeof createMiniResizeBacking> | null
+  freeResize: ReturnType<typeof createMiniFreeResize> | null
   stopPassThrough: (() => void) | null
 }
 const minis = new Map<string, MiniEntry>()
@@ -3051,7 +3112,7 @@ const pipAgentRelay = createPipAgentRelay({
 })
 const computerUsePip = createComputerUsePip({
   primaryWorkArea: () => screen.getPrimaryDisplay().workArea,
-  create: (bounds, onClosed) => {
+  create: (bounds, onClosed, runId) => {
     // focus 'keep':出现、更新都不抢焦点(mac = panel 型窗 + focusable:false + showInactive;点它照样会激活 Forsion,见 desktopFloat.ts)
     const win = createDesktopFloat({
       anchor: 'top-end', role: 'panel', focus: 'keep', pin: true, movable: true,
@@ -3073,7 +3134,7 @@ const computerUsePip = createComputerUsePip({
       if (isMainFrame && !isInPlace && pipWindow === win) pipAgentRelay.clear()
     })
     win.webContents.on('render-process-gone', () => { if (pipWindow === win) pipAgentRelay.clear() })
-    loadRendererWith(win, { window: 'pip' })
+    loadRendererWith(win, { window: 'pip', ...(runId ? { operationRun: runId } : {}) })
     return win
   },
   onGone: () => pipAgentRelay.clear(),
@@ -3130,8 +3191,40 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
   const m: MiniEntry = {
     id, win, key, target: opts, gen: 0, dock: null, pinned, dockMotion: null, suppressMoved: false, dragging: false,
     settleTimer: null, movedTimer: null, pollTimer: null, resizeFrom: null, resizeDock: null, resizeMaskActive: false,
-    resizeUpdates: createMiniResizeQueue((bounds) => setMiniBounds(m, bounds, false)), resizeBacking, stopPassThrough: null,
+    resizeUpdates: createMiniResizeQueue((bounds) => {
+      if (m.freeResize?.request(bounds)) return
+      const from = m.resizeFrom, envelope = from?.envelope
+      if (from && envelope && (bounds.width !== from.bounds.width || bounds.height !== from.bounds.height)) {
+        from.envelope = undefined
+        m.freeResize?.start(from.bounds, envelope, from.radius, from.edge)
+        m.resizeBacking?.begin()
+        if (m.freeResize?.request(bounds)) return
+      }
+      setMiniBounds(m, bounds, false)
+    }),
+    resizeBacking, freeResize: null, stopPassThrough: null,
   }
+  if (process.platform === 'win32') m.freeResize = createMiniFreeResize({
+    cover: (rect, backing, radius, signal) => showMiniResizeCover(win, rect, backing, radius, signal),
+    setBounds: (rect) => {
+      if (win.isDestroyed()) return
+      m.suppressMoved = true
+      win.setContentBounds(rect)
+      if (m.movedTimer) clearTimeout(m.movedTimer)
+      m.movedTimer = setTimeout(() => { m.suppressMoved = false }, 60)
+      return win.getContentBounds()
+    },
+    setShape: (rects) => win.setShape(rects),
+    send: (layout) => {
+      if (!contents.isDestroyed() && !contents.isCrashed()) contents.send('window:miniFreeResizeLayout', layout)
+    },
+    finished: (bounds, radius) => {
+      m.resizeMaskActive = true
+      if (!m.resizeFrom) rememberMiniLayout(m, true)
+      const scale = screen.getDisplayMatching(bounds).scaleFactor
+      m.resizeBacking?.settle(screen.dipToScreenRect(win, bounds), radius * scale)
+    },
+  })
   minis.set(id, m)
   touchMini(m)
   // The transparent Windows HWND can start a few DIP larger than constructor
@@ -3144,6 +3237,7 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
   hardenNav(win.webContents)
   win.webContents.on('did-finish-load', () => {
     m.resizeUpdates.cancel()
+    m.freeResize?.finish()
     m.resizeBacking?.clear()
     m.resizeFrom = null // 拖到一半页面重载:收不到松手,这里收场
     m.resizeDock = null
@@ -3156,20 +3250,30 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
   if (process.platform === 'win32') m.dockMotion = createMiniDockMotion(win)
   win.webContents.on('did-start-navigation', (_e, _url, isInPlace, isMainFrame) => {
     if (!isMainFrame || isInPlace) return // SketchCard/media iframe loads are not Mini reloads
+    m.freeResize?.finish()
     m.resizeBacking?.clear()
     m.resizeUpdates.cancel(); m.resizeFrom = null; m.resizeDock = null
     if (m.dock && !m.dockMotion) setMiniBounds(m, expandedBounds(miniBounds(m), m.dock.edge, m.dock.workArea), false)
     m.dockMotion?.reset(false); m.dock = null; stopMiniPoll(m)
   })
+  win.webContents.on('render-process-gone', () => {
+    m.freeResize?.finish()
+    m.resizeUpdates.cancel()
+    m.resizeFrom = null
+    m.resizeDock = null
+    m.resizeBacking?.clear()
+  })
   win.on('move', () => onMiniMoved(m))
   // Chromium stores this region in physical pixels. Drop it BEFORE ordinary
   // native dragging can cross to a monitor with another scale.
   win.on('will-move', () => {
+    if (!m.resizeFrom && !m.suppressMoved) m.freeResize?.finish()
     if (!m.resizeFrom) m.resizeBacking?.clear()
     clearIdleMiniResizeMask(m)
   })
   win.on('resize', () => { if (!m.suppressMoved) clearIdleMiniResizeMask(m) })
   win.on('hide', () => {
+    m.freeResize?.finish()
     m.resizeUpdates.cancel()
     m.resizeFrom = null
     m.resizeDock = null
@@ -3180,6 +3284,7 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
   win.on('page-title-updated', () => refreshTrayMenu())
   win.on('close', () => rememberMiniLayout(m))
   win.on('closed', () => {
+    m.freeResize?.dispose()
     m.resizeUpdates.cancel()
     m.resizeBacking?.clear()
     m.resizeMaskActive = false
@@ -3390,7 +3495,7 @@ function createMini(target: MiniOpenOptions | undefined, key: string): MiniOpenR
 
 /** Windows getBounds encloses fractional-DPI rounding; content bounds match the painted card. */
 function miniBounds(m: MiniEntry): Rect {
-  return process.platform === 'win32' ? m.win.getContentBounds() : m.win.getBounds()
+  return m.freeResize?.bounds() ?? (process.platform === 'win32' ? m.win.getContentBounds() : m.win.getBounds())
 }
 
 /** Native geometry changes only for snap/drag/resize. Windows docking animation stays in the renderer. */
@@ -3426,7 +3531,7 @@ function setMiniBounds(m: MiniEntry, r: Rect, animate = true): void {
 
 // moved 连发 = 用户在拖窗;只在**停稳 200ms 后**才判贴边(拖拽过程中绝不折叠 → 能自由拖出)。
 function onMiniMoved(m: MiniEntry): void {
-  if (m.win.isDestroyed() || m.suppressMoved || m.resizeFrom) return // 程序化移动 / 拖缩放边不算用户拖窗
+  if (m.win.isDestroyed() || m.suppressMoved || m.resizeFrom || m.freeResize?.bounds()) return // 程序化移动 / 拖缩放边不算用户拖窗
   m.resizeBacking?.clear()
   clearIdleMiniResizeMask(m)
   if (m.dock) { m.dockMotion?.reset(); m.dock = null; stopMiniPoll(m) }
@@ -3679,6 +3784,14 @@ async function installedPluginIds(type: 'plugin' | 'amadeus-plugin'): Promise<Ar
   return out
 }
 
+/** 服务端对一个商店条目的拓展种类(按现在那一版问;内容拓展 C7:内容拓展的哪一版都不走插件安装)。读不出 = null。 */
+async function marketItemKind(id: string): Promise<{ kind: string | null } | null> {
+  const r = await desktopServiceFetch(`${await marketBase()}/api/market/items/${encodeURIComponent(id)}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(15_000) }).catch(() => null)
+  if (!r?.ok) return null
+  const j = await r.json().catch(() => null) as { addon?: { kind?: unknown } | null } | null
+  return j && typeof j === 'object' ? { kind: typeof j.addon?.kind === 'string' ? j.addon.kind : null } : null
+}
+
 async function downloadMarketPackage(id: string, report: (phase: 'resolve' | 'download' | 'install', progress?: DownloadProgress) => void = () => {}, version?: string, expectedCommit?: string): Promise<{ info: { type: string; installSlug: string; downloadUrl: string; source: string; version?: string; minAppVersion?: string; maxAppVersion?: string; platforms?: string[]; tags?: string[] } & Partial<NpmInstallSnapshot>; buf: Buffer; origin?: string; commit?: string | null; path?: string; adaptNote?: string | null; auditWarn?: boolean }> {
   if (isSourceCardId(id)) return downloadSourcePackage(id, { version, report, expectedCommit })
   const base = await marketBase()
@@ -3716,7 +3829,6 @@ async function downloadMarketPackage(id: string, report: (phase: 'resolve' | 'do
 app.whenReady().then(async () => {
   deviceRoutes = new CloudServiceRoutes(join(app.getPath('userData'), 'cloud-service-routes.json'),
     async () => ((await loadConfig()).cloudUrl || loadTanguCreds().cloudUrl || DEFAULT_CLOUD_URL).replace(/\/+$/, '') === canonicalCloud)
-  const refreshRoutes = () => deviceRoutes.refresh().catch(err => console.warn('[cloud-routes]', String(err)))
   ipcMain.handle('cloudRoutes:get', (event, refresh) => {
     if (!isTrustedSender(event)) throw new Error('forbidden')
     return (refresh === true ? deviceRoutes.refresh() : deviceRoutes.get()).then(state => ({ ...state, extendReady: extendServiceRoutesReady }))
@@ -3750,7 +3862,7 @@ app.whenReady().then(async () => {
   loadMiniLayouts() // Mini 按实体键记的位置和大小:放在最前、同步读,任何窗口 / 快捷键能开 Mini 之前就读完
   miniSessionFile = miniSessionState(join(app.getPath('userData'), 'mini-session.json'))
   savedMiniSession = miniSessionFile.read()
-  await registerStartupAppearance(isTrustedSender)
+  const setWindowIcon = await registerStartupAppearance(isTrustedSender)
   const desktopPermissions = registerDesktopPermissions({
     isTrustedSender, computerUseAvailable: PRODUCT.agentBackend, returnToApp: showMainWindow,
     // 电脑历史开着时,运行中的 helper 协议太老也判「需要更新」→ 权限卡的「更新并重启助手」把老进程换掉。
@@ -3964,6 +4076,11 @@ app.whenReady().then(async () => {
     paused: (id) => sources.updatesPaused(id),
     // 「有拓展对不上时先别更新」只在「插件拓展」开着时算数(init 在 initPluginAddons 之前跑,这里自己读一次配置;读不到 = 关、不挡)
     addonsOn: async () => (await loadConfig()).pluginAddonsEnabled === true,
+    // 自动更新暂存拓展包时过手动安装那同一道「服务端标成内容的条目不当代码装」(读不出种类也不装;来源条目不问,同手动安装)。
+    // 更新器只在开关开着时调(R1 P0-4)
+    assertAddonKind: (id, buf) => (isSourceCardId(id) ? Promise.resolve() : assertNotContentAddon(buf, id, marketItemKind)),
+    // 每次检查 lookup 到的条目种类不是带代码的 → 已暂存那版的过闸记号作废(后续小包 G ⑨;来源条目不问,同上)
+    addonKindOf: (item) => storeItemAddonKind(item, isSourceCardId),
     lookup: async (id) => {
       if (isSourceCardId(id)) return sources.lookup(id)
       const base = await marketBase()
@@ -4011,6 +4128,10 @@ app.whenReady().then(async () => {
     .catch((e) => console.warn('[store-sources] skill updates:', e))
   // The updater asks the source table whether an item's source is gone before swapping in a staged update.
   if (PRODUCT.market) await sources.load()
+  // 换上 / 换回 / 商店重装做到一半进程没了:先收拾(插件拓展关着时渲染层不会来载入作业)。
+  // 在商店启动换版之前:原位正挪在留底里时,换版会把它当「没装」跳过,收拾完再换才接得上。
+  // 这时开关还没定(initPluginAddons 在后面),只做必要的两件;开着的在 initPluginAddons 之后补上其余(见那里)
+  await addonRebase?.ready().catch(() => {})
   if (PRODUCT.market) await marketPluginUpdater.init().catch((e) => console.warn('[market-updates] initialization failed:', e))
   // 手动拷进插件目录的插件:每出现一个新版本就留一份,换版后能在 设置 → 插件 里回退。后台跑,排在安装 / 卸载同一条队列里。
   if (PRODUCT.market) void marketPluginUpdater.exclusive(() => marketPluginUpdater.keepLocalVersions()).catch((e) => console.warn('[market-updates] keep local versions:', e))
@@ -4019,7 +4140,9 @@ app.whenReady().then(async () => {
   await migrateDiskSoft(themesDir()).catch((e) => console.warn('[themes] Soft migration:', e))
   // 内置插件捆绑包(电脑操作 / Forsion Extend)播种进 <home>/plugins/:须在 ensureBackend 之前 await 完 —— 引擎只在启动时扫一次
   // bundle 根;随包版本更新才替换,不降级;逐包吞错不阻塞启动(见 builtinPlugins.ts)。单品变体不捆内置包 → 不播。
-  const allBundleSources = builtinBundleSources({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, appPath: app.getAppPath(), agentBackend: PRODUCT.agentBackend, spaces: PRODUCT.spaces })
+  const bundleOptions = { isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, appPath: app.getAppPath(), agentBackend: PRODUCT.agentBackend, spaces: PRODUCT.spaces }
+  const npmBundles = builtinBundleSources(bundleOptions)
+  const allBundleSources = [...npmBundles, ...sourceBundles(bundleOptions)]
   // 插件沙箱只装被测插件 requiresPlugins 点名的内置包:别的(Extend / 日历 / 电脑操作)会把自己的 Space、Ribbon 图标带进来,
   // 沙箱里看到的就不是「只有这一个插件」(11-03 反馈)。旧版沙箱播种过的也撤掉 —— 删的是沙箱自己的 home。
   // 演示舞台:点名的插件就是要的那几个(父进程已把用户装的那份包拷进来;随包的更新才替换、不降级)
@@ -4030,6 +4153,7 @@ app.whenReady().then(async () => {
   const sandboxNeeds = SANDBOX ? (SANDBOX.stage ? new Set(SANDBOX.stage.plugins) : await sandboxSeedPlugins(SANDBOX.dir, forsionHomeDir(), { seedBase: seedSandboxBase })) : null
   if (sandboxNeeds && /[\\/](sandbox|stages)[\\/][a-z0-9-]+[\\/]home$/.test(forsionHomeDir())) for (const s of allBundleSources) if (!sandboxNeeds.has(s.id)) await rm(join(forsionHomeDir(), 'plugins', s.id), { recursive: true, force: true }).catch(() => {})
   const bundleSources = sandboxNeeds ? allBundleSources.filter((s) => sandboxNeeds.has(s.id)) : allBundleSources
+  const updatableBundles = npmBundles.filter((s) => bundleSources.includes(s))
   // 云端账号面(个人中心 / 会员 / 额度 / 反馈 / cloud:fetch)住在 Forsion Extend 的主进程半身里(cloudHost.ts):播种后、开窗前
   // 验签装载;缺席 / 验签失败就没有这一面,preload 按 `cloud:present` 删键,渲染层门控自动隐藏。
   // 记下 Extend 实际注册的通道:preload 只保留有人接的桥键(账号面 / Connect 各自独立,Extend 版本与宿主接缝不同步时不会留下悬空键)。
@@ -4060,7 +4184,7 @@ app.whenReady().then(async () => {
   const corePluginUpdater = createCorePluginUpdater({
     items: [
       ...(PRODUCT.agentBackend ? [{ id: ENGINE_UPDATE_ID, packageName: ENGINE_PACKAGE, phase: 'idle' as const }] : []),
-      ...bundleSources.map((s) => ({ id: s.id, packageName: s.pkg, phase: 'idle' as const })),
+      ...updatableBundles.map((s) => ({ id: s.id, packageName: s.pkg, phase: 'idle' as const })),
     ],
     enabled: app.isPackaged,
     broadcast: (status) => {
@@ -4082,7 +4206,7 @@ app.whenReady().then(async () => {
       // 两条通道各查各的、各报各的状态,谁也不等谁;两边内部都吞错。
       await Promise.all([
         checkBuiltinUpdates({
-          pluginsRoot: join(forsionHomeDir(), 'plugins'), sources: bundleSources,
+          pluginsRoot: join(forsionHomeDir(), 'plugins'), sources: updatableBundles,
           appVersion: app.getVersion(), registries, onStatus, fetch: registryFetch,
         }),
         !PRODUCT.agentBackend ? undefined
@@ -4114,6 +4238,7 @@ app.whenReady().then(async () => {
     if (firstBootPrefetch !== 'skipped') corePluginUpdater.reset()
     activeVaultHost.register(ipcMain)
     onlineLandingHost.register(ipcMain)
+    const contentAccountId = (): string | null => { const c = loadTanguCreds(); return forsionAccountId(c.cloudUrl || '', c.token || '') }
     const host: CloudHost = {
       serviceRoutesReady: () => { extendServiceRoutesReady = true },
       vaultRoutePreference: async () => (await deviceRoutes.get()).preferences.vault || 'auto',
@@ -4169,39 +4294,13 @@ app.whenReady().then(async () => {
       telemetry: telemetry.seam,
       // ── 智库同步第 1 步起:两套引擎每轮交一行同步记录(存取在 syncRecords.ts,按账号一份)──
       syncRecords: syncRecordSink,
-      contentSync: {
-        roots: async () => {
-          const cfg=await readAmadeusConfig()
-          return [{prefix:'',root:forsionWorkspaceDir()},{prefix:'agents',root:join(tanguDataDir(),'agents')},
-            {prefix:'human',root:join(tanguDataDir(),'human')},{prefix:'Amadeus',root:syncVaultRoot(cfg)??join(forsionWorkspaceDir(),'Amadeus')}] // 切库不换同步根(vaultList.ts)
-        },
-        ...contentSyncOwnership({
-          accountId: () => { const c = loadTanguCreds(); return forsionAccountId(c.cloudUrl || '', c.token || '') },
-          // 认领同步归属要等新引擎起来再写:不延后(engine_restart)
-          ensureBackend: () => ensureBackend('engine_restart'), loadConfig, backendStatus: () => backend.getStatus(), engineToken: () => backend.getToken(),
-          dataDir: tanguDataDir, stopSync: () => stopAmadeusSync?.(), restartSync: () => restartAmadeusSync?.(),
-        }),
-        // 智库同步第 2 步:按库根认领(契约 §3.7)。新 Extend 有它就不调上面的 claim / changed
-        ownership: contentSyncOwnershipV2({
-          accountId: () => { const c = loadTanguCreds(); return forsionAccountId(c.cloudUrl || '', c.token || '') },
-          ensureBackend: () => ensureBackend('engine_restart'), loadConfig, backendStatus: () => backend.getStatus(), engineToken: () => backend.getToken(),
-          dataDir: tanguDataDir, stopSync: () => stopAmadeusSync?.(), restartSync: () => restartAmadeusSync?.(),
-          readV2: (account) => readSyncOwnershipV2(account),
-          writeV2: (account, next) => writeSyncOwnershipV2(account, next),
-          bumpHumanGeneration: (account) => bumpSyncOwnershipHumanGeneration(account), // 卡三:ownership.handoverHuman
-          patchMirrorRetired: (account, patch, canCommit) => patchSyncOwnershipMirrorRetired(account, patch, canCommit, cloudVaultDir, contentSyncOwnedStrict),
-          entryRoots: async (account) => (await readAmadeusConfig(account)).entrySync?.map((v) => v.vaultRoot) ?? [],
-          legacyOwned: (account) => contentSyncOwnedStrict(account),
-          log: (m) => console.warn(m),
-        }),
-        merge: (path,ours,base,theirs) => mergeSyncContent(path,ours,base,theirs,tanguDataDir()),
-        mergeFamilies: CONTENT_MERGE_FAMILIES,
-        settingsPartition: CONTENT_SETTINGS_PARTITION,
-        mirrorRetire: MIRROR_RETIRE, // 智库同步第 3 步:认 ownership 的 mirrorRetired(只停镜像)
-        agentFiles: agentContentHooks(tanguDataDir(),()=>{const c=loadTanguCreds();return forsionAccountId(c.cloudUrl||'',c.token||'')}),
-        withWriteLock:(path,commit)=>withContentWriteLock(path,tanguDataDir(),commit),
+      contentSync: createContentSyncHost({
+        gate: legacyHumanGate, accountId: contentAccountId, workspaceDir: forsionWorkspaceDir, dataDir: tanguDataDir,
+        ensureBackend: () => ensureBackend('engine_restart'), loadConfig, backendStatus: () => backend.getStatus(), engineToken: () => backend.getToken(),
+        stopSync: () => stopAmadeusSync?.(), restartSync: () => restartAmadeusSync?.(),
+        cutoverEngine, cutoverConfigPaths: syncConfigPaths,
         trash: (p) => shell.trashItem(p),
-      },
+      }),
       // ── 智库同步第 2 步:「同步到哪」(凭据留在宿主,Extend 只拿句柄;接手旧 remotesync 的封口 / 归档也在这里)──
       syncTargets: createSyncTargets(),
       // ── 智库同步第 3 步:在主窗里打开在线库(amadeus/activeVault.ts)──
@@ -4212,7 +4311,8 @@ app.whenReady().then(async () => {
     const off = (await loadConfig()).disabledBundles
     initBundleSwitches(Array.isArray(off) ? off.filter((x): x is string => typeof x === 'string') : [])
     for (const s of bundleSources) if (s.desktop && bundleOff(s.id)) console.log(`[cloud-host] ${s.id} 已在插件页停用,不装载主进程半身`)
-    const loaded = await loadBuiltinDesktopEntries({ pluginsRoot: join(forsionHomeDir(), 'plugins'), sources: bundleSources.filter((s) => !bundleOff(s.id)), appVersion: app.getVersion(), host, tempRoot: app.getPath('userData') })
+    const loaded = await loadBuiltinDesktopEntries({ pluginsRoot: join(forsionHomeDir(), 'plugins'), sources: bundleSources.filter((s) => !bundleOff(s.id)), appVersion: app.getVersion(), host, tempRoot: app.getPath('userData'),
+      beforeRegister: (id, version) => { if (id === 'forsion-extend') legacyHumanGate.setLoadedExtend(version) } }) // 卡三 §7:按验签通过、实际装载的版本放闸
     if (!loaded.includes('forsion-extend')) { cloudChannels.clear(); unitsListHandler = null }
     // 旧 remotesync 的握手(remotesync/legacySeal.ts):Extend 不在 = 这次启动没有新同步,交还给 remotesync;在 = 等它在 60 秒内握手
     legacyRemoteSync.extendLoaded(loaded.includes('forsion-extend'))
@@ -4356,6 +4456,8 @@ app.whenReady().then(async () => {
     void pruneActivity()
     logActivity('app.start', { v: app.getVersion() })
   } catch { /* 装饰性,不阻塞启动 */ }
+  // 上面那次收拾时开关还没定(initPluginAddons 在这里):插件拓展开着的,开窗前补上「核过了」降回重核和清扫(addonRebase.ts load 第二段)
+  if (pluginAddonsEnabled()) await addonRebase?.ready().catch(() => {})
   // 电脑历史:按配置开录 / 保持关闭;7 天保留期启动时与每小时各清一次。配置读挂了也要 start(IPC 在等 ready),按全关起步。
   if (computerHistory) {
     const ch = computerHistory
@@ -4696,6 +4798,16 @@ app.whenReady().then(async () => {
     })))
   })
 
+  // Pick only. Recovery verifies sync roots and creates the file exclusively.
+  ipcMain.handle('dialog:pickNewFile', async (e, name: string) => {
+    if (!isTrustedSender(e)) throw new Error('forbidden')
+    const win = BrowserWindow.fromWebContents(e.sender) ?? mainWindow
+    return pickRecoveryDestination(name, defaultPath => {
+      const opts = { title: mt('main.dialog.export'), defaultPath }
+      return win ? dialog.showSaveDialog(win, opts) : dialog.showSaveDialog(opts)
+    })
+  })
+
   // 另存为文本文件(导出日志等):弹系统保存框,用户选位置后写盘。canceled → { ok:false }。
   ipcMain.handle('dialog:saveTextFile', async (_e, defaultName: string, content: string) => {
     if (typeof content !== 'string') return { ok: false, path: null }
@@ -4983,6 +5095,7 @@ app.whenReady().then(async () => {
     home: homedir(),
     isMainSender: (e) => isTrustedSender(e) && !!mainWindow && !mainWindow.isDestroyed() && e.sender === mainWindow.webContents,
     mainWindow: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null),
+    setTaskbarIcon: LOCAL_UNIT && process.platform === 'win32' ? setWindowIcon : undefined,
     showMainWindow,
     spawnInstance: (o) => spawnForsionInstance(o),
     addToDesktop: (unit, o) => createWindowShortcut(LOCAL_UNIT_SHORTCUT, unit, {
@@ -5244,10 +5357,17 @@ app.whenReady().then(async () => {
 
   // ── 直连 provider 管理(写 ~/.tangu/providers.json;managed 模式保存后重启后端加载)──
   ipcMain.handle('providers:list', () => readProvidersFile())
-  ipcMain.handle('providers:save', async (_e, provider: DirectProviderConfig) => {
+  ipcMain.handle('providers:save', async (_e, provider: DirectProviderConfig, expected?: DirectProviderConfig | null) => {
     if (!provider?.providerId || !provider?.baseUrl) throw new Error('providerId 与 baseUrl 必填')
     const list = await updateProvidersFile((cur) => {
       const i = cur.findIndex((p) => p.providerId === provider.providerId)
+      // A snapshot guards edits, null is create-only. Legacy callers omit the precondition.
+      if (expected !== undefined && (
+        !isDeepStrictEqual(i < 0 ? null : cur[i], expected) ||
+        cur.some((p, index) => index !== i && p.providerId === provider.providerId)
+      )) {
+        throw new Error(expected === null ? 'provider-exists' : 'provider-stale')
+      }
       if (i >= 0) cur[i] = provider
       else cur.push(provider)
       return cur
@@ -5428,6 +5548,10 @@ app.whenReady().then(async () => {
     // 问到一半用户换了键:那次作废(新手势要的版本可能更高,换键时已重置,会按新的再问)
     void desktopPermissions.updateHelperForHotkey(mainLocale(), g.version, () => appRefGesture === g).then((r) => { if (r === 'busy' && appRefGesture === g) appRefHelperAsked = false })
   }
+  const winHotkeyActivation = process.platform === 'win32' && MACHINE_OWNER && !QUIET_WINDOWS
+    ? createWinHotkeyActivation({ ownPid: process.pid })
+    : null
+  app.once('will-quit', () => winHotkeyActivation?.setEnabled(false))
   const appRefHotkey = createAppRefHotkey({
     target: async () => {
       if (process.platform === 'darwin') return { path: helperSocketPath() } // 只连已经在听的,绝不为这个拉起助手(会带出权限框)
@@ -5437,29 +5561,40 @@ app.whenReady().then(async () => {
     },
     ownPid: process.pid,
     onOutdated: () => { appRefHelperOutdated = true; askAppRefHelperUpdate() },
-    onFire: (front) => fireAppRef(front),
+    onFire: fireAppRef,
   })
   /** front = 助手报的最前面的窗口;null = 没有(普通组合键那条路,或助手判断不出来)→ 自己问一次「Forsion 后面最前的是谁」。 */
-  function fireAppRef(front: Record<string, unknown> | null): void {
+  function fireAppRef(front: Record<string, unknown> | null, firedAt?: number | null): void {
     void (async () => {
       const win = process.platform === 'win32'
-      // Windows 的标识由 exe 路径算;算不出来(商店应用挂在外框进程名下)或助手没报出窗口 → 趁自己还没到前台,问一次「最前面是谁」
+      const windowsGesture = win && firedAt !== undefined
+      // Windows 助手的标识由 exe 路径算。商店应用等无法直接解析时，仍按事件中的原句柄查找。
       const hit = front ? frontToAppRef(front, win ? (f) => winAppIdOf(String(f.path || f.exe || '')) : undefined) : null
-      const ref = hit?.ref ?? await appRefs.frontmost(false).catch(() => null)
+      const ref = hit?.ref ?? (windowsGesture && 'observedWindow' in appRefs
+        ? await appRefs.observedWindow(front)
+        : await appRefs.frontmost(false).catch(() => null))
       if (!ref) return
       if (hit && ref.kind === 'window') appRefs.remember(ref.id, ref.name, hit.pid, hit.windowId)
-      if (!QUIET_WINDOWS) app.focus({ steal: true })
+      // Registered accelerators receive a Windows hotkey message. The helper's modifier gesture does not,
+      // so Windows only gets the guarded native request to activate Forsion while the same source is foreground.
+      let presentWindow: ((window: BrowserWindow) => void) | undefined
+      if (windowsGesture && !QUIET_WINDOWS) {
+        presentWindow = (window) => {
+          const handle = window.getNativeWindowHandle()
+          const hwnd = handle.length === 8 ? Number(handle.readBigUInt64LE()) : handle.readUInt32LE()
+          void winHotkeyActivation?.focus(hwnd, front, firedAt)
+        }
+      } else if (!QUIET_WINDOWS) app.focus({ steal: true })
       // 送到用户最后在用的那个 Forsion 窗口,只认放得下输入框的(独立窗 / Mini / App Dock);设置浮窗之类回主窗
       const w = lastFocusedWindow
       const last = w && !w.isDestroyed() && (isMiniWindow(w) || w === dockWindow || [...detachedWindows.values()].includes(w)) ? w : null
       if (last) {
-        if (last.isMinimized()) last.restore()
-        present(last)
+        (presentWindow ?? restoreAndPresent)(last)
         last.webContents.send('appRefs:hotkey', ref)
         return
       }
       const fresh = !mainWindow || mainWindow.isDestroyed()
-      showMainWindow()
+      showMainWindow(presentWindow)
       // 主窗关着:页面还没起来,先存着,渲染层装好快捷键时来取(取的时候没有输入框就开新会话)
       if (fresh) pendingAppRefHotkey = { ref, at: Date.now() }
       else mainWindow?.webContents.send('appRefs:hotkey', ref)
@@ -5482,6 +5617,7 @@ app.whenReady().then(async () => {
     const next = Object.hasOwn(HOTKEY_GESTURES, hk) ? HOTKEY_GESTURES[hk] : null
     if (next !== appRefGesture) { appRefHelperAsked = false; appRefHelperOutdated = false }
     appRefGesture = next
+    winHotkeyActivation?.setEnabled(next !== null)
     appRefHotkey.setGesture(next?.gesture ?? null)
     appRefWantedAccel = next ? null : hotkeyToAccelerator(hk)
     syncAppRefAccelerator()
@@ -5761,7 +5897,7 @@ app.whenReady().then(async () => {
   // 安装进度推回发起窗口('market:installProgress',同 asr:localProgress 口径):市场住在独立浮窗里,
   // 全局通知在那里不渲染,按钮上的阶段/字节 + 市场自己的提示条是用户唯一看得见的反馈。
   // expect.ack = the scripts / audit warning the user confirmed for a source skill (counted again here from the package).
-  ipcMain.handle('market:install', async (e, id: string, version?: string, expect?: { type?: unknown; commit?: unknown; ack?: unknown }) => marketPluginUpdater.exclusive(async () => {
+  ipcMain.handle('market:install', async (e, id: string, version?: string, expect?: { type?: unknown; commit?: unknown; ack?: unknown }, extra?: { addonRecords?: unknown }) => marketPluginUpdater.exclusive(async () => {
     if (!isTrustedSender(e)) throw new Error('Untrusted sender')
     let lastSent = 0
     const report = (phase: 'resolve' | 'download' | 'install', p?: DownloadProgress): void => {
@@ -5810,29 +5946,40 @@ app.whenReady().then(async () => {
       const incoming = effectivePluginId(info.installSlug, await packageManifestId(buf, effType))
       if (incoming && (await installedPluginIds(effType)).some((x) => x.id === incoming && x.slug !== info.installSlug)) throw new Error('install: plugin id taken')
     }
+    // 服务端标成内容的条目绝不当代码装(内容拓展 C7,不管包里的清单怎么写);种类读不出也不装
+    // 只在本机「插件拓展」开着时问(关着 = 与没有拓展时同一组请求);服务端认内容拓展的前提是清单写了 extends + content,所以按清单的 extends 判要不要问
+    if (effType === 'amadeus-plugin' && !isSourceCardId(id) && pluginAddonsEnabled()) await assertNotContentAddon(buf, id, marketItemKind)
     if (effType === 'amadeus-plugin') await assertAddonInstallTarget(buf, dest) // 插件拓展:不把装着的普通插件原地改成拓展(marketInstall.ts)
-    // 解压是原地覆盖:先把装着的那一版留进版本库(.plugin-versions),之后能一键回退。
-    if (effType === 'plugin' || effType === 'amadeus-plugin') await marketPluginUpdater.keepBeforeInstall(effType, info.installSlug, info.version)
     // 解压是原地覆盖:先删掉上一版留下的适配说明(这一版没有就不该再被读到;是符号链接也只删链接,不写穿到别处)。
     if (effType === 'skill') {
       // 技能文件夹本身是链接 / 联接点:删说明、解包都会落到别处,先拒(用户自己的文件夹不该被商店安装改写)
       if ((await lstat(dest).catch(() => null))?.isSymbolicLink()) throw new Error('install: destination is a link')
       await rm(join(dest, ADAPT_FILE), { force: true })
     }
-    const files = await installMarketZip(buf, dest, MARKET_MANIFEST[effType] || [])
+    // 写目录这一段按文件夹排队:和「让 Tangu 适配」的换上 / 换回不同时动同一个文件夹(addonRebase.ts folderLock)。
+    // 解压是原地覆盖:先把装着的那一版留进版本库(.plugin-versions),之后能一键回退;
+    // 本机适配过的商店拓展同版本重装:先留底、整目录换成商店的包(marketInstall.ts writeStorePlugin)
+    const rebase = effType === 'amadeus-plugin' && pluginAddonsEnabled() && addonRebase ? addonRebase : null
+    if (rebase) await rebase.ready() // 头一次载入会收拾中断的换上 / 换回(拿同一把锁):先载完再排队
+    const { files, kept: addonKept } = await pluginFolderLock(`${MARKET_SUBDIR[effType]}/${info.installSlug}`, async () => {
+      if (effType === 'amadeus-plugin') {
+        return writeStorePlugin({
+          buf, dest, slug: info.installSlug, rebase, isBuiltin: (x) => builtinPluginIds().has(x),
+          records: rebase ? sanitizeRebaseRecords(extra?.addonRecords, effectivePluginId(info.installSlug, occupant) ?? '') : null,
+          // 留不留同版本按包内清单的版本判(和 writeStorePlugin 比的是同一个),不用商店目录里的 info.version
+          keepBefore: storeKeepBefore(marketPluginUpdater.keepBeforeInstall, effType, info.installSlug, info.version),
+        })
+      }
+      // 没留成底(读不出 / 留不成)就不原地解压:PLUGIN_KEEP_FAILED(后续小包 G)
+      if (effType === 'plugin') assertKeptBefore(await marketPluginUpdater.keepBeforeInstall(effType, info.installSlug, info.version))
+      return { files: await installMarketZip(buf, dest, MARKET_MANIFEST[effType] || []), kept: undefined }
+    })
     // 插件家族:清掉同 slug 在「另一插件目录」里那份**误装的旧副本**(修复前 Forsion 插件被装进引擎位等),
     // 消除 split-brain 双份。⚠ 身份守卫:若那份带对方类型的合法 manifest(是恰好同 slug 的**另一个合法插件**),
     // 绝不删 —— 宁可留一份陈旧也不误删他人插件(install_slug 无全局唯一约束,跨类型可能撞名)。
-    if (effType === 'plugin' || effType === 'amadeus-plugin') {
-      const otherType = effType === 'plugin' ? 'amadeus-plugin' : 'plugin'
-      const otherDir = join(tanguHomeDir(), MARKET_SUBDIR[otherType], info.installSlug)
-      // 仅当「对方类型 manifest 确实不存在(ENOENT)」才判为误装旧副本并删除:读到=合法插件保留;
-      // 其它错误(EACCES/EIO/锁定等)不确定 → 保守保留,绝不因一时读不到就删掉可能合法的插件(codex R3)。
-      const staleMisinstall = await readFile(join(otherDir, MARKET_MANIFEST[otherType][0]), 'utf8')
-        .then(() => false)
-        .catch((e: NodeJS.ErrnoException) => e?.code === 'ENOENT')
-      if (staleMisinstall) await rm(otherDir, { recursive: true, force: true }).catch(() => {})
-    }
+    // 仅当「对方类型 manifest 确实不存在(ENOENT)」才删;其它读错 = 不确定,保留(codex R3)。
+    // 判定和删除在对方文件夹那把锁里(本目录的锁上面已经放了,不嵌套):对方正被「让 Tangu 适配」换上 / 换回时不会把刚落进来的删掉(R1 P1-1)
+    if (effType === 'plugin' || effType === 'amadeus-plugin') await removeStaleCrossTypeCopy(tanguHomeDir(), effType, info.installSlug, pluginFolderLock)
     // Forsion 插件带回装载器认的那个 id(manifest id 不合法时回落目录名,与 listPlugins 同一条规则):
     // 渲染层要按 id 通知别的窗口重载 —— 同版本重装比不出版本差,只能点名。
     const pluginId = effType === 'amadeus-plugin'
@@ -5840,7 +5987,7 @@ app.whenReady().then(async () => {
       : null
     // 包内 manifest 的 id 是内置 id(slug 不同的第二份同 id 副本,两边加载器谁先扫到谁赢)→ 也拒;上面已保证 dest 不是内置那份,删它安全。
     if (pluginId && builtinPluginIds().has(pluginId)) {
-      await rm(dest, { recursive: true, force: true }).catch(() => {})
+      await pluginFolderLock(`${MARKET_SUBDIR[effType]}/${info.installSlug}`, () => rm(dest, { recursive: true, force: true })).catch(() => {})
       throw new Error('install: builtin')
     }
     // 来源装的(所有类型):先记下出处,再交给更新器 —— 没有出处记录的条目不会被自动更新(换出处保护靠它)。
@@ -5860,8 +6007,28 @@ app.whenReady().then(async () => {
       const pinned = !!version && (compareMarketVersions(version, latest?.latestVersion) ?? -1) < 0
       await marketPluginUpdater.recordInstall({ id, name: latest?.name, type: effType, slug: info.installSlug, pinned })
     } else await marketPluginUpdater.forget(effType, info.installSlug, false)
-    return { ok: true, path: dest, files, type: effType, slug: info.installSlug, ...(pluginId ? { id: pluginId } : {}) }
+    return { ok: true, path: dest, files, type: effType, slug: info.installSlug, ...(pluginId ? { id: pluginId } : {}), ...(addonKept ? { addonKept } : {}) }
   }))
+
+  // 内容拓展(C7):放进当前打开的本机智库、按记录退掉;安装记录在本机(不跟智库同步)
+  registerMarketContentIpc(ipcMain, {
+    isTrusted: isTrustedSender,
+    vaultRoot: () => amadeusVaultFace?.root() ?? null,
+    onlineVault: () => !!currentOnlineOpened(),
+    trash: async (items, root) => {
+      const face = amadeusVaultFace
+      const now = face?.root()
+      if (!face || !now || realpathSync(now) !== root) throw new Error('The active vault changed')
+      const moved = await face.call(AMADEUS_IPC.trashIfSame, [items], 'host:market-content')
+      return Array.isArray(moved) ? items.map((_, i) => moved[i] === true) : items.map(() => false)
+    },
+    kind: marketItemKind,
+    download: (itemId, report, version) => downloadMarketPackage(itemId, report, version),
+    ledgerFile: join(forsionHomeDir(), '.market-content', 'installs.json'),
+    addonsOn: pluginAddonsEnabled,
+    failAt: () => (app.isPackaged ? 0 : Number(process.env.FORSION_TEST_CONTENT_FAIL_AT) || 0),
+    log: (line) => { if (!app.isPackaged) console.log(line) },
+  })
 
   ipcMain.handle('market:updateStatus', (e) => {
     if (!isTrustedSender(e)) throw new Error('Untrusted sender')
@@ -5903,7 +6070,7 @@ app.whenReady().then(async () => {
     if (!isTrustedSender(e)) throw new Error('Untrusted sender')
     // 商店页知道这一项的商店 ID:还没被目录认领的也先登记上,回退后的固定才落得了盘。
     const identity = market && typeof market.id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(market.id) ? { id: market.id, name: typeof market.name === 'string' ? market.name.slice(0, 200) : undefined } : undefined
-    const r = await marketPluginUpdater.rollback(type, slug, version, identity)
+    const r = await pluginFolderLock(`${MARKET_SUBDIR[type]}/${slug}`, () => marketPluginUpdater.rollback(type, slug, version, identity))
     const dest = marketItemDir(tanguHomeDir(), r.type, r.slug)!
     const pluginId = r.type === 'amadeus-plugin'
       ? effectivePluginId(r.slug, await readFile(join(dest, 'manifest.json'), 'utf8').then((s) => JSON.parse(s)?.id, () => undefined))
@@ -5954,7 +6121,7 @@ app.whenReady().then(async () => {
     if (!existsSync(dir)) throw new Error('该项不在已安装目录中')
     // Space 带回配方 id(目录名可 ≠ id):各窗 ribbon 按它撤 —— loadUserSpaces 只增不撤用户 Space,删除一律走 space-removed。
     const spaceId = type === 'space' && /^market-[0-9a-f-]{36}$/.test(slug) ? slug : type === 'space' ? await readFile(join(dir, 'space.json'), 'utf8').then((s) => JSON.parse(s)?.id, () => undefined) : undefined
-    await rm(dir, { recursive: true, force: true })
+    await pluginFolderLock(`${MARKET_SUBDIR[type]}/${slug}`, () => rm(dir, { recursive: true, force: true }))
     // 来源技能自动更新留在旁边的上一版 / 中断残留(.skill-stage-<slug>.*)一起删
     if (type === 'skill') for (const n of await readdir(dirname(dir)).catch(() => [] as string[])) if (isSkillStageOf(n, slug)) await rm(join(dirname(dir), n), { recursive: true, force: true }).catch(() => {})
     await marketPluginUpdater.forget(type, slug)
@@ -6059,6 +6226,30 @@ app.whenReady().then(async () => {
     if (!r.ok) throw new Error(`skills.sh: HTTP ${r.status}`)
     return skillsShHits((await r.json()).items)
   })
+  ipcMain.handle('marketSources:skillsShSummaries', async (e, hits: unknown) => {
+    trusted(e)
+    if (!await storeSources!.collectedOn()) return []
+    const items = skillsShHits(hits).slice(0, 6).map(({ repo, skill }) => ({ repo, skill }))
+    if (!items.length) return []
+    const params = new URLSearchParams()
+    for (const { repo, skill } of items) params.append('item', `${repo}/${skill}`)
+    const response = await fetch(`${await marketBase()}/api/market/skills-sh/summaries?${params}`, { signal: AbortSignal.timeout(10000) })
+    if (!response.ok) throw new Error('skills.sh summaries unavailable')
+    const result: unknown = (await response.json()).items
+    return Array.isArray(result) ? result.flatMap(row => typeof row?.summary === 'string' && typeof row.repo === 'string' && typeof row.skill === 'string'
+      ? [{ repo: row.repo, skill: row.skill, summary: row.summary.slice(0, 600) }] : []) : []
+  })
+  ipcMain.handle('marketSources:previewSkillsSh', async (e, repo: string, skill: string) => {
+    trusted(e)
+    const ref = skillsShRef('skills.sh/' + repo + '/' + skill)
+    if (!ref || !await storeSources!.collectedOn()) throw new Error('resolve: source-removed')
+    const params = new URLSearchParams(ref)
+    const response = await fetch(`${await marketBase()}/api/market/skills-sh/preview?${params}`, { signal: AbortSignal.timeout(10000) })
+    if (response.status === 404) return null
+    if (!response.ok) throw new Error('skills.sh preview unavailable')
+    const { summary, readme, excerpt } = await response.json()
+    return { excerpt: excerpt === true, summary: typeof summary === 'string' ? summary.slice(0, 600) : '', readme: typeof readme === 'string' ? readme.slice(0, 60000) : '' }
+  })
   ipcMain.handle('marketSources:resolveSkillsSh', async (e, repo: string, skill: string) => {
     trusted(e)
     if (!await storeSources!.collectedOn() || !skillsShRef('skills.sh/' + repo + '/' + skill)) throw new Error('resolve: source-removed')
@@ -6142,6 +6333,31 @@ app.whenReady().then(async () => {
   }
 
   // ── 多窗口 IPC:独立窗 + mini 卡片 + floating 面板 ──
+  // Absolute displacement from mouse-down avoids cumulative drift as the frame moves.
+  const dragOrigins = new WeakMap<BrowserWindow, number[]>()
+  const ozone = app.commandLine.getSwitchValue('ozone-platform')
+  const wayland = process.platform === 'linux' && ozone !== 'x11' &&
+    (ozone === 'wayland' || process.env.XDG_SESSION_TYPE === 'wayland' || !!process.env.WAYLAND_DISPLAY)
+  ipcMain.on('window:beginBlankDrag', e => {
+    const win = !wayland && isTrustedSender(e) && e.senderFrame === e.sender.mainFrame
+      ? dockviewWindows().find(w => w.webContents === e.sender) : undefined
+    const allowed = !!win && win.isFocused() && !win.isFullScreen() && !win.isMaximized()
+    if (allowed) dragOrigins.set(win, win.getPosition())
+    e.returnValue = allowed
+  })
+  ipcMain.on('window:blankDrag', (e, phase: unknown, dx: unknown, dy: unknown) => {
+    if (!isTrustedSender(e) || e.senderFrame !== e.sender.mainFrame) return
+    const win = dockviewWindows().find(w => w.webContents === e.sender)
+    if (!win) return
+    if (phase === 'end' || !win.isFocused() || win.isFullScreen() || win.isMaximized()) {
+      dragOrigins.delete(win)
+      return
+    }
+    const origin = dragOrigins.get(win)
+    if (phase !== 'move' || !origin || typeof dx !== 'number' || typeof dy !== 'number' ||
+        !Number.isFinite(dx) || !Number.isFinite(dy)) return
+    win.setPosition(origin[0] + Math.round(dx), origin[1] + Math.round(dy), false)
+  })
   ipcMain.on('window:cursorScreenPoint', (e) => {
     const point = isTrustedSender(e) ? screen.getCursorScreenPoint() : { x: 0, y: 0 }
     e.returnValue = { screenX: point.x, screenY: point.y }
@@ -6319,6 +6535,10 @@ app.whenReady().then(async () => {
     const m = isTrustedSender(e) ? miniBySender(e.sender) : undefined
     if (m && typeof id === 'number' && Number.isSafeInteger(id)) m.dockMotion?.finish(id)
   })
+  ipcMain.on('window:miniFreeResizePainted', (e, id: unknown) => {
+    const m = isTrustedSender(e) ? miniBySender(e.sender) : undefined
+    if (m && typeof id === 'number' && Number.isSafeInteger(id)) m.freeResize?.painted(id)
+  })
   // 屏幕坐标不受界面缩放影响;保留读光标的兼容路径。edge 不合法 = 松手。
   ipcMain.on('window:miniResize', (e, edge: unknown, start: unknown, point: unknown) => {
     const m = isTrustedSender(e) ? miniBySender(e.sender) : undefined
@@ -6329,6 +6549,7 @@ app.whenReady().then(async () => {
       const radius = m.resizeFrom?.radius ?? 16
       m.resizeFrom = null
       m.resizeDock = null
+      if (m.freeResize?.release()) return
       if (dock) {
         const display = screen.getAllDisplays().find(d => d.id === dock.displayId)
         // Resizing an expanded docked card pauses docking only for the gesture.
@@ -6354,12 +6575,18 @@ app.whenReady().then(async () => {
       ? { x: Math.round(p.x!), y: Math.round(p.y!) } : screen.getCursorScreenPoint()
     if (start === true || !m.resizeFrom) {
       m.resizeUpdates.flush()
+      m.freeResize?.finish()
       // 刚拖到边上、还没判贴边就开始拉:那次判定作废,免得拉到一半被折叠
       if (m.settleTimer) { clearTimeout(m.settleTimer); m.settleTimer = null }
       m.dragging = false
       m.resizeDock = m.dock ? { ...m.dock } : null
       m.dockMotion?.reset(); m.dock = null; stopMiniPoll(m)
-      m.resizeFrom = { bounds: miniBounds(m), cursor, radius: p && Number.isFinite(p.radius) ? Math.max(0, Math.min(64, p.radius!)) : 16 }
+      const bounds = miniBounds(m)
+      const radius = p && Number.isFinite(p.radius) ? Math.max(0, Math.min(64, p.radius!)) : 16
+      const envelope = m.freeResize && !m.resizeDock
+        ? miniFreeResizeEnvelope(bounds, edge, MINI_MIN, MINI_MAX, screen.getDisplayMatching(bounds).workArea)
+        : undefined
+      m.resizeFrom = { bounds, cursor, radius, edge, envelope }
     }
     const from = m.resizeFrom
     const next = resizeFromEdge(from.bounds, edge, cursor.x - from.cursor.x, cursor.y - from.cursor.y, MINI_MIN, MINI_MAX,
@@ -6425,7 +6652,9 @@ app.whenReady().then(async () => {
     if (req.action === 'extensions-changed') pluginSandbox?.hostPluginsChanged()
     // 只有要用户回主窗看结果的才把主窗抢到前面:重开引导、带着草稿 / 引用去聊天、打开 Agent、设置 › 设备里选了去处、设置里点「在蓬洲云中查看」(open-space)。其余(⌘K 重算、测试通知卡、恢复布局、
     // 成就弹窗、撤 Space)用户还在设置浮窗里,别打断。
-    if (req.action === 'onboarding' || req.action === 'chat-draft' || req.action === 'chat-quote' || req.action === 'open-agents' || req.action === 'open-agent' || req.action === 'unit-route' || req.action === 'open-space' || req.action === 'open-link' || req.action === 'open-me' || req.action === 'open-agent-memory' || req.action === 'open-project-memory') showMainWindow()
+    if (req.action === 'onboarding' || req.action === 'chat-draft' || req.action === 'chat-quote' || req.action === 'open-agents' || req.action === 'open-agent' || req.action === 'unit-route' || req.action === 'open-space' || req.action === 'open-studio-item' || req.action === 'open-link' || req.action === 'open-me' || req.action === 'open-agent-memory' || req.action === 'open-project-memory' || req.action === 'reveal-in-tree') showMainWindow()
+    // 设置里点「让 Tangu 适配」/ 卡外的「去会话」:作业在主窗编排;只有要看会话(op = open)才把主窗抢到前面
+    if (req.action === 'addon-rebase' && /"op":"open"/.test(req.payload ?? '')) showMainWindow()
     const deliver = (): void => {
       // extensions-changed 也要到两扇 mini(手开的 / 自动弹的):它们和分离窗一样各握一份插件实例(见 amadeusPlugins.ts)。
       const recipients = req.action === 'skills-changed' || req.action === 'agents-changed' || req.action === 'extensions-changed'
@@ -6467,7 +6696,11 @@ app.whenReady().then(async () => {
   })
   ipcMain.on('window:closeSelf', (e) => BrowserWindow.fromWebContents(e.sender)?.close())
   // Computer Use 悬浮小画面(宿主私有桥;插件作者手册里没有它):只响应 open(),插件不在 → false、不上屏
-  ipcMain.handle('computerUsePip:open', (e) => (isTrustedSender(e) && !computerUsePip.owns(e.sender.id) ? computerUsePip.open() : false))
+  ipcMain.handle('computerUsePip:open', (e, run?: unknown) => {
+    if (!isTrustedSender(e) || computerUsePip.owns(e.sender.id)) return false
+    if (run !== undefined && (typeof run !== 'string' || !run || run.length > 128)) return false
+    return computerUsePip.open(run)
+  })
   ipcMain.handle('computerUsePip:close', (e) => { if (isTrustedSender(e)) computerUsePip.close() })
   ipcMain.handle('computerUsePip:isOpen', (e) => isTrustedSender(e) && computerUsePip.isOpen())
   ipcMain.on('computerUsePip:ready', (e, ok: unknown, height: unknown) => { if (isTrustedSender(e)) computerUsePip.ready(e.sender.id, ok === true, height) })
@@ -6664,7 +6897,8 @@ app.whenReady().then(async () => {
   }
   startupWindowGate = false
   hideMainOnLaunch = (pendingSpaceWindows.length > 0 || pendingUnitWindows.length > 0) && !mainRequested
-  createWindow()
+  createWindow(startupMainPresentation)
+  startupMainPresentation = undefined
   if (MACHINE_OWNER) restoreMiniWindows()
   if (SANDBOX) {
     startSandboxChild(SANDBOX, {
@@ -6736,10 +6970,11 @@ app.whenReady().then(async () => {
   registerRemoteSync() // 本地库远程同步(remotely-save 式;隔离层见 electron/remotesync/)
   registerSyncTargetsIpc() // 「同步到哪」的网盘列表(设置 › 同步;凭据只进主进程,见 syncTargets.ts)
   if (cloudChannels.has('cloud:fetch')) {
-    void refreshRoutes()
-    const timer = setInterval(refreshRoutes, 120_000)
-    timer.unref()
-    app.once('will-quit', () => clearInterval(timer))
+    const stop = deviceRoutes.startAutomatic({
+      isPackaged: app.isPackaged, harness: QUIET_WINDOWS || !!process.env.TANGU_HARNESS_QUIET,
+      sandbox: !!SANDBOX, customProfile: !!USER_DATA_DIR_SWITCH,
+    })
+    if (stop) app.once('will-quit', stop)
   }
   registerSyncRecordsIpc() // 同步记录(同步面板 / 全部记录读;Extend 经 cloudHost.syncRecords 写)
   app.on('activate', () => showMainWindow()) // dock/tray 唤起:隐藏则显示,销毁则重建
@@ -6759,6 +6994,7 @@ ipcMain.on('pluginSandbox:self', (e) => { e.returnValue = SANDBOX ? { ...SANDBOX
 // 角色(hostRole.ts):preload 同步问一次,收掉不归这一份管的桥键(Clip 安装只归默认那台;文件夹 Unit 不录电脑历史)。
 ipcMain.on('host:role', (e) => { e.returnValue = { machineOwner: MACHINE_OWNER, folderUnit: !!LOCAL_UNIT } })
 // 「插件拓展」本次启动的值(同步:渲染层登记第一条插件命令之前就要知道包不包一层)。拨开关不改它,重启才生效。
+pluginHostIdentity.register(ipcMain, isTrustedSender, builtinPluginIds, app)
 ipcMain.on('plugins:addonsEnabled', (e) => { e.returnValue = pluginAddonsEnabled() })
 /** 父进程渲染层最近一次带来的主题键(起沙箱时随 exec 报上来)。 */
 let sandboxStorage: Record<string, string> = {}
@@ -6948,7 +7184,46 @@ const sampleSandbox = SANDBOX ? null : createPluginSandbox({
   idleMs: 5 * 60_000,
   base: 'samples',
 })
+// 「读取原插件另存的数据」的用户选择(插件拓展 C3,addonDataAccess.ts):主进程这一份;改了广播给所有窗口(渲染层的闸读缓存)
+const addonDataAccess = createAddonDataAccess({
+  home: forsionHomeDir,
+  broadcast: (r) => {
+    for (const w of BrowserWindow.getAllWindows()) {
+      try {
+        if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send('addons:dataAccess:changed', r)
+      } catch { /* a window closed while notifying it */ }
+    }
+  },
+})
+ipcMain.handle('addons:dataAccess:get', (e) => (isTrustedSender(e) && pluginAddonsEnabled() ? addonDataAccess.read() : { ok: false }))
+// 只收主窗、商店窗(确认卡;桌面上商店是 id 为 market 的浮窗)和设置窗(原插件页「拓展」一节),插件拓展开着时
+function requireGrantWindow(e: Electron.IpcMainInvokeEvent) {
+  const builtinWin = (id: 'settings' | 'market'): BrowserWindow | null => {
+    const w = floatingTargets.get(id)?.builtin === id ? floatingWindows.get(id) : undefined
+    return w && !w.isDestroyed() ? w : null
+  }
+  const fromUi = [mainWindow, builtinWin('settings'), builtinWin('market')].some((w) => !!w && !w.isDestroyed() && e.sender === w.webContents)
+  if (!isTrustedSender(e) || !fromUi || !pluginAddonsEnabled()) throw new Error('not available here')
+}
+ipcMain.handle('addons:dataAccess:confirm', pluginHostIdentity.observeGrant('confirm', (e, ...args: Parameters<GrantOperations['confirm']>) => { requireGrantWindow(e); return addonDataAccess.confirm(...args) }))
+ipcMain.handle('addons:dataAccess:queueSetting', pluginHostIdentity.observeGrant('queueSetting', (e, ...args: Parameters<GrantOperations['queueSetting']>) => { requireGrantWindow(e); return addonDataAccess.queueSetting(...args) }))
+ipcMain.handle('addons:dataAccess:annotate', pluginHostIdentity.observeGrant('annotate', (e, ...args: Parameters<GrantOperations['annotate']>) => { requireGrantWindow(e); return addonDataAccess.annotate(...args) }))
+ipcMain.handle('addons:dataAccess:settle', pluginHostIdentity.observeGrant('settle', (e, ...args: Parameters<GrantOperations['settle']>) => { requireGrantWindow(e); return addonDataAccess.settle(...args) }))
+ipcMain.handle('addons:dataAccess:retire', pluginHostIdentity.observeGrant('retire', (e, ...args: Parameters<GrantOperations['retire']>) => { requireGrantWindow(e); return addonDataAccess.retire(...args) }))
+ipcMain.handle('addons:dataAccess:fill', pluginHostIdentity.observeGrant('fill', (e, ...args: Parameters<GrantOperations['fill']>) => { requireGrantWindow(e); return addonDataAccess.fill(...args) }))
+ipcMain.handle('addons:dataAccess:unsubscribed', pluginHostIdentity.observeGrant('unsubscribed', (e, ...args: Parameters<GrantOperations['unsubscribed']>) => { requireGrantWindow(e); return addonDataAccess.unsubscribed(...args) }))
+ipcMain.handle('addons:dataAccess:importLegacy', pluginHostIdentity.observeGrant('importLegacy', (e, ...args: Parameters<GrantOperations['importLegacy']>) => { requireGrantWindow(e); return addonDataAccess.importLegacy(...args) }))
+ipcMain.handle('addons:dataAccess:digest', (e, ...args: Parameters<GrantOperations['digest']>) => { requireGrantWindow(e); return addonDataAccess.digest(...args) })
+ipcMain.handle('addons:dataAccess:set', pluginHostIdentity.observeGrant('set', (e, addonId: unknown, patch: unknown, expect?: unknown) => {
+  requireGrantWindow(e)
+  if (typeof addonId !== 'string' || (patch !== null && (!patch || typeof patch !== 'object' || Array.isArray(patch)))) throw new Error('bad request')
+  if (expect === undefined) return addonDataAccess.update(addonId, patch as AddonDataPatch)
+  // 比较后写(后续小包 G ⑯):expect = 原插件包名 → 此刻应是的值(null = 没设过),同一次写盘里比对,不等不写
+  if (!expect || typeof expect !== 'object' || Array.isArray(expect)) throw new Error('bad request')
+  return addonDataAccess.update(addonId, patch as AddonDataPatch, expect as AddonDataExpect)
+}))
 const addonSampleRunner = sampleSandbox ? createAddonSampleRunner({
+  dataGrant: (addonId, basePackage) => addonDataAccess.grant(addonId, basePackage),
   sandbox: sampleSandbox,
   forsionHome: forsionHomeDir,
   addonsEnabled: pluginAddonsEnabled,
@@ -6962,6 +7237,92 @@ ipcMain.handle('addons:runSamples', (e, req: unknown) => {
   const r = (req && typeof req === 'object' ? req : {}) as Record<string, unknown>
   const str = (v: unknown): string => (typeof v === 'string' ? v.slice(0, 200) : '')
   return addonSampleRunner.run({ folder: str(r.folder), id: str(r.id), version: str(r.version), baseVersion: str(r.baseVersion), baseData: r.baseData === true, ...addonSampleAdapterFields(r) })
+})
+// 「已并入原版」(插件拓展第 3 期 C5,addonAbsorbs.ts):主窗体检时问「plugins/<base> 这一版并入了 plugins/<addon> 没有」。
+// 只收两个安装目录名(主进程现读两份 manifest、现算文件夹摘要);插件拓展关着 / 不是主窗 = 不知道
+ipcMain.handle('addons:absorbs', async (e, req: unknown) => {
+  const off = { baseVersion: '', addonVersion: '', addonPackage: '', verdict: { kind: 'unknown', reason: 'not available here' } }
+  if (!isTrustedSender(e) || !pluginAddonsEnabled() || !mainWindow || mainWindow.isDestroyed() || e.sender !== mainWindow.webContents) return off
+  const r = (req && typeof req === 'object' ? req : {}) as Record<string, unknown>
+  // 读清单、算摘要和换上 / 换回 / 商店重装排同一把文件夹锁(读不到换到一半的目录;等不到锁 = 不知道)
+  return checkAddonAbsorbedShared(join(forsionHomeDir(), 'plugins'), String(r.base ?? ''), String(r.addon ?? ''), { lock: pluginFolderLock })
+})
+// ── 让 Tangu 适配(插件拓展第 2 期第 6 步,addonRebase.ts):作业的事实在主进程;核对和样例共用样例实例、排同一个队。
+// 动作只收主窗(卡上的按钮 / 主窗发起);列表和商店来源谁都能读(设置窗那一行的按钮状态、「本机适配过」标记)。
+// 插件文件夹的写排一个队(按文件夹):商店安装 / 回退 / 卸载和「让 Tangu 适配」的换上 / 换回 / 收拾不同时动同一个文件夹
+const pluginFolderLock = createFolderLock()
+const addonRebase = sampleSandbox && addonSampleRunner ? createAddonRebase({
+  folderLock: pluginFolderLock,
+  forsionHome: forsionHomeDir,
+  addonsEnabled: pluginAddonsEnabled,
+  sandbox: sampleSandbox,
+  enqueue: (fn) => addonSampleRunner.enqueue(fn),
+  devRootOf: async (pluginId) => {
+    const loads = readDevLoads(forsionHomeDir())
+    for (const [pid, grant] of Object.entries(loads)) {
+      if (grant.pluginId !== pluginId) continue
+      const product = await getProduct(join(forsionWorkspaceDir(), 'Project'), pid, externalCreations(forsionHomeDir())).catch(() => null)
+      if (product && isDevLoaded(loads, product)) { try { return realpathSync(product.root) } catch { return null } }
+    }
+    return null
+  },
+  gate: (m, folderId) => {
+    const g = gateDesktopPlugin({ id: m.id, apiVersion: m.apiVersion, minAppVersion: m.minAppVersion, extends: m.extends, overlay: m.overlay }, app.getVersion(), { addons: true, selfId: folderId })
+    return g.blocked ? `${g.blocked}${g.reason ? `: ${g.reason}` : ''}` : null
+  },
+  broadcast: (list: RebaseJob[]) => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send('addons:rebase:changed', list) },
+  log: (m) => console.log(m),
+}) : null
+const rebaseMain = (e: Electron.IpcMainInvokeEvent): boolean => isTrustedSender(e) && !!addonRebase && !!mainWindow && !mainWindow.isDestroyed() && e.sender === mainWindow.webContents
+const rebaseId = (v: unknown): string => (typeof v === 'string' && /^[a-f0-9]{16}$/.test(v) ? v : '')
+ipcMain.handle('addons:rebase:list', (e) => (isTrustedSender(e) && addonRebase ? addonRebase.list() : []))
+ipcMain.handle('addons:rebase:swapped', (e) => (isTrustedSender(e) && addonRebase ? addonRebase.swapped() : {}))
+ipcMain.handle('addons:rebase:start', (e, req: unknown) => {
+  if (!rebaseMain(e)) return { ok: false, code: 'off', error: 'not available here' }
+  const r = (req && typeof req === 'object' ? req : {}) as Record<string, unknown>
+  const str = (v: unknown, n = 200): string => (typeof v === 'string' ? v.slice(0, n) : '')
+  const bases = Array.isArray(r.bases) ? r.bases.slice(0, 3).map((b) => ({ id: str((b as Record<string, unknown>)?.id, 64), version: str((b as Record<string, unknown>)?.version, 40) })) : []
+  const reason = (['mismatch', 'data-changed', 'sample-failed', 'partial'] as const).find((x) => x === r.reason) ?? 'mismatch'
+  return addonRebase!.start({ addonId: str(r.addonId), packageId: str(r.packageId, 64), name: str(r.name, 120), version: str(r.version, 40), source: r.source === 'dev' ? 'dev' : 'installed', folder: str(r.folder), bases, reason })
+})
+ipcMain.handle('addons:rebase:verify', (e, id: unknown, hooks: unknown) => {
+  if (!rebaseMain(e) || !rebaseId(id)) return { error: 'not available here' }
+  const list = Array.isArray(hooks) ? hooks.slice(0, 400).flatMap((x) => {
+    const h = x && typeof x === 'object' ? (x as Record<string, unknown>) : null
+    return h && typeof h.kind === 'string' && typeof h.base === 'string' && typeof h.target === 'string'
+      ? [{ kind: h.kind.slice(0, 40), base: h.base.slice(0, 64), target: h.target.slice(0, 300), ...(typeof h.selector === 'string' ? { selector: h.selector.slice(0, 300) } : {}), optional: h.optional === true }] : []
+  }) : null
+  return addonRebase!.verify(rebaseId(id), list)
+})
+ipcMain.handle('addons:rebase:swap', async (e, id: unknown, records: unknown) => {
+  if (!rebaseMain(e) || !rebaseId(id)) return { ok: false, code: 'off', error: 'not available here' }
+  const job = (await addonRebase!.list()).find((j) => j.id === rebaseId(id))
+  return addonRebase!.swap(rebaseId(id), job ? sanitizeRebaseRecords(records, job.addon.id) : null)
+})
+ipcMain.handle('addons:rebase:restore', (e, id: unknown, why: unknown, detail: unknown) => (rebaseMain(e) && rebaseId(id)
+  ? addonRebase!.restore(rebaseId(id), why === 'post-check' ? 'post-check' : 'user', typeof detail === 'string' ? detail.slice(0, 400) : undefined) : { ok: false, code: 'off' }))
+ipcMain.handle('addons:rebase:report', (e, id: unknown, patch: unknown) => {
+  if (!rebaseMain(e) || !rebaseId(id)) return null
+  const p = (patch && typeof patch === 'object' ? patch : {}) as Record<string, unknown>
+  const f = p.failure && typeof p.failure === 'object' ? (p.failure as Record<string, unknown>) : null
+  return addonRebase!.report(rebaseId(id), {
+    ...(typeof p.phase === 'string' ? { phase: p.phase as RebaseJob['phase'] } : {}),
+    ...(typeof p.sessionId === 'string' ? { sessionId: p.sessionId } : {}),
+    ...(typeof p.inbox === 'string' ? { inbox: p.inbox } : {}),
+    ...(typeof p.noticed === 'string' ? { noticed: p.noticed } : {}),
+    ...(f && typeof f.code === 'string' ? { failure: { code: f.code, ...(typeof f.detail === 'string' ? { detail: f.detail } : {}), ...(typeof f.tangu === 'string' ? { tangu: f.tangu } : {}) } } : {}),
+  })
+})
+ipcMain.handle('addons:rebase:dismiss', (e, id: unknown) => (rebaseMain(e) && rebaseId(id) ? addonRebase!.dismiss(rebaseId(id)) : { ok: false }))
+ipcMain.handle('addons:rebase:diff', (e, id: unknown) => (rebaseMain(e) && rebaseId(id) ? addonRebase!.diff(rebaseId(id)) : { error: 'not available here' }))
+// 后续小包 G:记号因摘要算不出而留着的「就用现在这份」(⑥,只收主窗);商店重装时要写回的记录(⑩):谁都能读,写回后的 ack 收主窗和商店窗
+// (重装在商店窗里点,MarketModal 在那里写回)
+ipcMain.handle('addons:rebase:releaseStuck', (e, id: unknown) => (rebaseMain(e) && rebaseId(id) ? addonRebase!.releaseStuck(rebaseId(id)) : { ok: false, reason: 'unknown' }))
+ipcMain.handle('addons:rebase:pendingRecords', (e) => (isTrustedSender(e) && addonRebase ? addonRebase.pendingRecords() : []))
+ipcMain.handle('addons:rebase:ackPendingRecords', (e, id: unknown) => {
+  const market = floatingTargets.get('market')?.builtin === 'market' ? floatingWindows.get('market') : undefined
+  const fromUi = [mainWindow, market].some((w) => !!w && !w.isDestroyed() && e.sender === w.webContents)
+  return isTrustedSender(e) && addonRebase && fromUi && rebaseId(id) ? addonRebase.ackPendingRecords(rebaseId(id)) : { ok: false, reason: 'unknown' }
 })
 const pluginStage = stageSandbox ? createPluginStage({
   forsionHome: forsionHomeDir,

@@ -34,10 +34,10 @@ async function restart() {
 }
 
 describe('built-in roster and non-destructive upgrades', () => {
-  it('seeds exactly five agents in order, three portraits, and keeps Arioso as default', async () => {
+  it('seeds exactly four agents in order, three portraits, and keeps Arioso as default', async () => {
     const agents = await registry.listAgents();
-    expect(agents.map((a) => a.slug)).toEqual(['xyra', 'aria', 'recita', 'coding', 'muse']);
-    expect(agents.map((a) => a.name)).toEqual(['Arioso', 'Aria', 'Recita', 'Coding', 'Muse']);
+    expect(agents.map((a) => a.slug)).toEqual(['xyra', 'aria', 'recita', 'muse']);
+    expect(agents.map((a) => a.name)).toEqual(['Arioso', 'Aria', 'Recita', 'Muse']);
     expect(registry.readAgentsMeta().defaultSlug).toBe('xyra');
     for (const slug of ['xyra', 'aria', 'recita']) {
       const avatar = await registry.readAgentAvatar(slug);
@@ -59,7 +59,7 @@ describe('built-in roster and non-destructive upgrades', () => {
     mkdirSync(join(dir, 'LOG'));
     writeFileSync(join(dir, 'LOG', '2026-09-01.md'), 'Keep this log');
     const agents = await registry.listAgents();
-    expect(agents.map((a) => a.slug)).toEqual(['xyra', 'aria', 'recita', 'coding', 'muse']);
+    expect(agents.map((a) => a.slug)).toEqual(['xyra', 'aria', 'recita', 'muse']);
     const arioso = agents[0];
     expect(arioso.systemPrompt).toContain('quiet sensitivity');
     expect(arioso.soul).toContain('A steady presence');
@@ -78,7 +78,7 @@ describe('built-in roster and non-destructive upgrades', () => {
     writeFileSync(join(home, 'agents', '.meta.json'), JSON.stringify({ order: ['code-reviewer', 'aria'], defaultSlug: 'code-reviewer' }));
     const agents = await registry.listAgents();
     expect(agents.find((a) => a.slug === 'xyra')).toMatchObject({ name: 'My companion', systemPrompt: 'My instructions', soul: '# My persona' });
-    expect(agents.map((a) => a.slug).sort()).toEqual(['aria', 'coding', 'muse', 'recita', 'xyra']);
+    expect(agents.map((a) => a.slug).sort()).toEqual(['aria', 'muse', 'recita', 'xyra']);
     expect(registry.readAgentsMeta()).toEqual({ order: ['aria'], defaultSlug: 'xyra' });
     expect(await registry.writeAgentsMeta({ defaultSlug: 'general-assistant', order: ['writing-polish', 'recita'] }))
       .toEqual({ order: ['recita'], defaultSlug: 'xyra' });

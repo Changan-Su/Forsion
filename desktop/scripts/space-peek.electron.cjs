@@ -15,7 +15,7 @@ const path = require('path')
 const { sleep, shotDir, makeReporter, launch, boot, enterSpace, activeSpace, captureWindow } = require('./lib/uiux-electron.cjs')
 
 const SHOT = process.argv.includes('--shot')
-const MUST = ['amadeus', 'calendar', 'inbox', 'agents']
+const MUST = ['amadeus', 'calendar', 'inbox']
 const { check, note, summary } = makeReporter()
 
 const peek = (win) => win.evaluate(() => {
@@ -76,6 +76,7 @@ async function main() {
     // ── 每个有左栏的内置 Space 过一遍:真 View 都得能在卡里活着 ──
     const ids = await win.evaluate(() => [...new Set([...document.querySelectorAll('.rb [data-space-id]')].filter((x) => x.getBoundingClientRect().height > 0).map((x) => x.dataset.spaceId))])
     note('条上露出的 Space', ids.join(', '))
+    check('S 普通用户没有独立的 Agents 图标', !ids.includes('agents'))
     let n = 2
     for (const id of ids.filter((x) => x !== 'tangu')) {
       await hoverSpace(win, id)
@@ -102,23 +103,25 @@ async function main() {
       check('⚠️X2 点会话 = 人还在笔记里,会话开成新标签(原来的标签都还在)',
         (await activeSpace(win)) === 'amadeus' && tabs1.length === tabs0.length + 1 && tabs1.some((t) => /Probe session three/.test(t)) && tabs0.every((t) => tabs1.includes(t)),
         `${await activeSpace(win)} / ${JSON.stringify(tabs0)} → ${JSON.stringify(tabs1)}`)
-      await hoverSpace(win, 'agents')
-      const roster = win.locator('.rb-peek .agents-roster-item').first()
-      if (await roster.count()) {
-        await roster.click()
+      await hoverSpace(win, 'tangu')
+      const agentsEntry = win.locator('.rb-peek [data-act="agents"]')
+      if (await agentsEntry.count()) {
+        await agentsEntry.click()
         await sleep(1500)
         const tabs2 = await mainTabs(win)
-        check('⚠️X3 点 Agent 名册 = 人还在笔记里,资料页开成新标签(它自己「先切到 Agents」那一下被拦下)',
+        check('⚠️X3 点 Tangu 里的 Agents,人还在笔记里,资料页开成新标签',
           (await activeSpace(win)) === 'amadeus' && tabs2.length === tabs1.length + 1, `${await activeSpace(win)} / ${JSON.stringify(tabs2)}`)
         // 资料页是单例、带 reuseKey:'primary':照单例复用的老路,已开着的 A 会被就地换成 B(Codex 评审实证)
-        await hoverSpace(win, 'agents')
-        await win.locator('.rb-peek .agents-roster-item').nth(1).click()
+        await hoverSpace(win, 'tangu')
+        await win.locator('.rb-peek [data-filter="agent"]').click()
+        await win.locator('.rb-peek .t2o-head [data-act="new-agent"]').click()
         await sleep(1500)
         const tabs3 = await mainTabs(win)
-        check('⚠️X3b 已经开着一个 Agent 的资料页,卡里再点另一个:再开一个标签,不把开着的那个换掉',
-          (await activeSpace(win)) === 'amadeus' && tabs3.length === tabs2.length + 1, JSON.stringify(tabs3))
-      } else check('X3 Agents 的卡里有名册行', false)
+        check('⚠️X3b 已有资料页时点新 Agent,另开创建表单,原有资料页保留',
+          (await activeSpace(win)) === 'amadeus' && tabs3.length === tabs2.length + 1 && await win.locator('.agent-create-form').isVisible(), JSON.stringify(tabs3))
+      } else check('X3 Tangu 的卡里有 Agents 行', false)
       await hoverSpace(win, 'tangu')
+      await win.locator('.rb-peek [data-filter="all"]').click()
       const beforeNew = await mainTabs(win)
       await win.locator('.rb-peek [data-act="new-chat"]').first().click()
       await sleep(1500)
@@ -209,11 +212,11 @@ async function main() {
     await sleep(500)
     check('L3 指针回主区 → 收起,眼前还是原来那块左栏', (await peek(win)) === null && (await activeSpace(win)) === here)
 
-    // ── 另外两档只截图(观感自己看):当前主题的暗色、玻璃主题(材质画在 ::before 上,模糊要采得到卡片身后的像素) ──
+    // ── 另一档只截图(观感自己看):当前主题的暗色 ──
+    // 原先还截一档玻璃主题(它给 .rb-peek::before 上磨砂);那套规则 12-11 随 Glass 主题退役,genesis-2 不碰 .rb-peek,删掉。
     if (shots) {
       const theme0 = await win.evaluate(() => document.documentElement.dataset.theme || '')
-      // 玻璃主题的明暗由主题自己锁(跟系统),所以只截它当下那一档。
-      for (const [lang, mode] of [[theme0, 'dark'], ['genesis-glass', 'light']]) {
+      for (const [lang, mode] of [[theme0, 'dark']]) {
         await win.evaluate(([l, m]) => { if (l) localStorage.setItem('forsion_theme_lang', l); localStorage.setItem('forsion_theme_pref', m) }, [lang, mode])
         await win.reload({ waitUntil: 'domcontentloaded' })
         await win.waitForSelector('.dv-groupview', { timeout: 30_000 })

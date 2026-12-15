@@ -1,6 +1,6 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import type { ImageBoard } from '../views/imageStudio/model'
-const io = vi.hoisted(() => ({ loadBoards: vi.fn(), saveBoard: vi.fn() }))
+const io = vi.hoisted(() => ({ loadBoards: vi.fn(), saveBoard: vi.fn(), boardStorage: vi.fn() }))
 vi.mock('../views/imageStudio/storage', () => io)
 let store: typeof import('./imageStudioStore').useImageStudio
 beforeEach(async () => {
@@ -80,4 +80,68 @@ describe('Image Studio persistence and ownership', () => {
     store.getState().queue('session-a', 'next'); store.getState().open(b)
     expect(store.getState().pending).toBeNull()
   })
+})
+
+it('refreshes external revisions without replaying undo over them or discarding local edits', async () => {
+  const studio = store.getState()
+  const id = studio.create('Local')
+  studio.update(id, b => ({ ...b, name: 'A' }))
+  await studio.flush()
+  const external = { ...store.getState().boards[id], updatedAt: Date.now() + 100, name: 'Other window' }
+  io.loadBoards.mockResolvedValue([external])
+  expect(await studio.refresh()).toBe(true)
+  studio.undo(id)
+  expect(store.getState().boards[id].name).toBe('Other window')
+  studio.update(id, b => ({ ...b, name: 'B' }))
+  io.saveBoard.mockRejectedValueOnce(new Error('IMAGE_BOARD_CONFLICT'))
+  expect(await studio.refresh()).toBe(false)
+  expect(io.saveBoard).toHaveBeenLastCalledWith(expect.objectContaining({ name: 'B' }), external.updatedAt)
+  expect(store.getState().boards[id].name).toBe('B')
+  expect(store.getState().error).toContain('IMAGE_BOARD_CONFLICT')
+})
+
+it('keeps an in-flight mobile write and a failed retry with their original account', async () => {
+  const { switchMobileStudio } = await import('./imageStudioStore')
+  const a = { loadBoards: vi.fn().mockResolvedValue([]), saveBoard: vi.fn() }
+  const b = { loadBoards: vi.fn().mockResolvedValue([]), saveBoard: vi.fn().mockResolvedValue(undefined) }
+  io.boardStorage.mockImplementation(id => id === 'A' ? a : b)
+  switchMobileStudio('A')
+  await store.getState().hydrate()
+  let reject!: (e: Error) => void
+  a.saveBoard.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail }))
+  const id = store.getState().create('private draft')
+  const saving = store.getState().flush()
+  switchMobileStudio('B')
+  await store.getState().hydrate()
+  reject(new Error('disk full'))
+  await saving
+  expect(store.getState().boards).toEqual({})
+  expect(store.getState().error).toBe('')
+  expect(store.getState().activeId).toBeNull()
+  expect(b.saveBoard).not.toHaveBeenCalled()
+  switchMobileStudio('A')
+  expect(store.getState().boards[id].name).toBe('private draft')
+  await store.getState().flush()
+  expect(a.saveBoard).toHaveBeenCalledTimes(2)
+  expect(store.getState().error).toBe('')
+})
+
+it('discards a project decoded across an account switch and accepts a fresh restore', async () => {
+  const { switchMobileStudio, restoreStudioProject } = await import('./imageStudioStore')
+  const project = store.getState().boards[store.getState().create('A only')]
+  const b = { loadBoards: vi.fn().mockResolvedValue([]), saveBoard: vi.fn().mockResolvedValue(undefined) }
+  io.boardStorage.mockReturnValue(b)
+  let resolve!: (board: ImageBoard) => void
+  const pending = restoreStudioProject(() => new Promise(done => { resolve = done }))
+  switchMobileStudio('B')
+  await store.getState().hydrate()
+  resolve(project)
+  await pending
+  await store.getState().flush()
+  expect(store.getState().boards).toEqual({})
+  expect(b.saveBoard).not.toHaveBeenCalled()
+  await restoreStudioProject(async () => ({ ...project, name: 'B only' }))
+  await store.getState().flush()
+  expect(Object.values(store.getState().boards).map(board => board.name)).toEqual(['B only'])
+  expect(b.saveBoard).toHaveBeenCalledTimes(1)
 })

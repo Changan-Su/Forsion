@@ -137,7 +137,7 @@ async function main() {
     await toggle('7 撤销后收起', false)
 
     // 6 左右栏:仍删组,只记不判
-    for (const [name, sel] of [['右栏', '.dv-edge-right'], ['左栏', '.dv-prefix .dv-edge-toggle']]) {
+    for (const [name, sel] of [['右栏', '.dv-edge-right'], ['左栏', '.dv-edge-left']]) {
       for (const phase of ['收', '开']) {
         const b = await state()
         await win.locator(sel).first().click().catch(() => {})

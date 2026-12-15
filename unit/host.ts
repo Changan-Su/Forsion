@@ -17,8 +17,10 @@ import { createManagement, MANAGEMENT_PATH, type ManagementCommand } from './man
 import { OperationError, RollbackIncomplete } from './errors'
 import { validateWebEntries, type WebEntry } from './webEntries'
 import { cloudBundle, createCloudRuntime, DELEGATED_ADMIN_FEATURE } from './cloudHost'
-import { accessRefusal, createRemoteAccount, validateRemoteAccount, type RemoteAccountConfig } from './remoteAccount'
-import { assertInstallDir } from './config'
+import { memberData } from './memberData'
+import { memberSpaces, type MemberSpaceProvider } from './memberSpaces'
+import { createMemberResolver, MEMBER_ACCESS_FEATURE, type MemberAuthority, accessRefusal, createRemoteAccount, validateRemoteAccount, type RemoteAccountConfig } from './remoteAccount'
+import { assertInstallDir, assertMemberWorkspace } from './config'
 import { createModelTickets, deviceCredentialPath, readDeviceCredential, type ModelTickets } from './modelTickets'
 import { openEnginePathToScripts } from './scriptAccess'
 import { backupSettings, createVisitorBackups, type VisitorBackups } from './visitorBackups'
@@ -60,7 +62,13 @@ interface RecordState { package: InstalledPackage; installation: PluginInstallat
 const matches = (path: string, prefix: string) => prefix === '/' || path === prefix || path.startsWith(prefix + '/')
 const pathname = (url: string | undefined) => (url || '/').split('?')[0]
 
-export async function startBasicUnit(config: UnitConfig, managementOptions: { execute?: (command: ManagementCommand, authorize: () => Promise<void>) => Promise<unknown> } = {}) {
+export async function startBasicUnit(config: UnitConfig, managementOptions: {
+  memberAuthority?: MemberAuthority
+  memberSpaces?: MemberSpaceProvider
+  /** Separate multi-account runtime supplied by the host. Never use the local engine as fallback. */
+  memberEngine?: (user: string, path: string, signal: AbortSignal, body?: unknown) => Promise<Response>
+  execute?: (command: ManagementCommand, authorize: () => Promise<void>) => Promise<unknown>
+} = {}) {
   if (!config.instanceId || !config.name || !config.version) throw new Error('Unit identity is required')
   await readFile(resolve(config.webDist, 'index.html'))
   const dataDir = resolve(config.dataDir || resolve(homedir(), '.forsion', 'units', config.instanceId))
@@ -71,6 +79,9 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
   if (local && (config.remoteAccount || config.visitorEngine)) throw new Error('remoteAccount and visitorEngine require a public Unit')
   // Packages copied by install / update land here; refuse a folder that overlaps plugin or visitor data before anything starts.
   if (config.management?.installDir !== undefined) await assertInstallDir(config.management.installDir, dataDir)
+  // Host-only opt-in. Neither the owner engine nor the public account provider can resolve member requests.
+  if (managementOptions.memberAuthority && !local) throw new Error('Member authority requires a local Unit')
+  const members = managementOptions.memberAuthority ? createMemberResolver(managementOptions.memberAuthority) : undefined
   const remoteAccountConfig = config.remoteAccount ? validateRemoteAccount(config.remoteAccount) : undefined
   const visitorEnginePlugin = config.visitorEngine?.plugin
   if (config.visitorEngine && (typeof visitorEnginePlugin !== 'string' || !visitorEnginePlugin)) throw new Error('visitorEngine.plugin must name an installed plugin')
@@ -105,6 +116,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
   const records = new Map<string, RecordState>()
   const runtimeVault = () => [...records.values()].find((r) => usable(r) && r.runtime?.vault)?.runtime?.vault || null
   const runtimeEngine = () => [...records.values()].find((r) => usable(r) && r.runtime?.engine)?.runtime?.engine
+  if (managementOptions.memberAuthority && managementOptions.memberSpaces) await assertMemberWorkspace(dataDir, workspaceDir)
   const localWorkspace = local ? await createLocalWorkspace(dataDir, workspaceDir, () => runtimeVault()?.root() || null) : null
   const prefix = config.basePath.replace(/\/$/, '') || '/'
   const protectedPaths = ['unit', 'vault', 'engine'].map((name) => (prefix === '/' ? '' : prefix) + '/' + name)
@@ -252,7 +264,11 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
       if (local && cloudBundle(id)) {
         runtime = await createCloudRuntime({ packageDir: rec.package.root, dataDir, workspaceDir, version: config.version,
           relay: config.cloud?.relay !== false, syncVault: config.cloud?.syncVault === true, vault: () => runtimeVault(), engine: () => runtimeEngine(),
-          capsFeatures: () => delegatedAdmin() ? [DELEGATED_ADMIN_FEATURE] : [],
+          capsFeatures: () => [
+            ...(delegatedAdmin() ? [DELEGATED_ADMIN_FEATURE] : []),
+            ...(members ? [MEMBER_ACCESS_FEATURE] : []),
+            ...(members && managementOptions.memberSpaces ? ['member-catalog-v1'] : []),
+          ],
           web: () => ({ url: `http://${localHost}:${web.port}`, internalSecret: web.internalSecret, proxyCallerKey: web.proxyCallerKey }),
           log: (m) => console.log(`[plugin:${id}] ${m}`) })
       }
@@ -362,7 +378,45 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
   }, { port: 0, mountOnly: true }) })))
   // The Server Admin package owns this workspace. Its browser branding is independent of the Unit's device name.
   const adminPanel = config.defaultSpace === 'server-admin' && records.get('server-admin')?.package.spaceIds.has('server-admin')
+  const memberLifetime = new AbortController()
+  const resolveMember = members ? (ticket: string, expectedUser: string, access: 'read' | 'write', signal?: AbortSignal) =>
+    members(ticket, expectedUser, access, signal ? AbortSignal.any([memberLifetime.signal, signal]) : memberLifetime.signal) : undefined
+  const spaceProvider = managementOptions.memberSpaces
+  const unitId = managementOptions.memberAuthority?.unitId
+  const readMemberSpaces = resolveMember && spaceProvider && unitId
+      ? async (ticket: string, expectedUser: string, requested?: string, signal?: AbortSignal, access: 'read' | 'write' = 'read') => {
+        const identity = await resolveMember(ticket, expectedUser, access, signal)
+        if (!identity) return null
+        signal?.throwIfAborted()
+        memberLifetime.signal.throwIfAborted()
+        const policy = spaceProvider(unitId, identity.userId)
+        if (!policy) throw new Error('Member space policy unavailable')
+        return { unitId, userId: identity.userId, memberData: true, memberNotes: !!memberNotes()?.memberNotes, memberEngine: !!managementOptions.memberEngine, ...memberSpaces(published().map(r => r.package), policy, requested) }
+      } : undefined
+  const memberNotes = () => {
+    const record = records.get('amadeus')
+    return record && usable(record) ? record.runtime : undefined
+  }
   const web = await startUnitWeb({
+    memberData: readMemberSpaces && unitId ? memberData(dataDir, unitId, readMemberSpaces, memberNotes, memberLifetime.signal) : undefined,
+    memberCatalog: readMemberSpaces,
+    memberEngine: readMemberSpaces && managementOptions.memberEngine ? async (ticket, user, path, signal, body) => {
+      const write = body !== undefined
+      const [route, query] = path.split('?')
+      if (path.length > 8192 || path.split('?').length > 2) return null
+      if (write) {
+        if (!/^\/agent\/runs(?:\/[\w-]{1,100}\/abort)?$/.test(path) || !body || typeof body !== 'object' || Array.isArray(body)) return null
+      } else {
+        if (!/^\/(?:health|agent\/(?:agents|models|skills|runs(?:\/[\w-]{1,100}\/events)?|sessions(?:\/[\w-]{1,100}\/(?:messages|detail|config))?))$/.test(route)) return null
+        const params = new URLSearchParams(query)
+        const allowed = ['app_id', 'archived', 'session_id', 'fromSeq', 'limit', 'before', 'view', 'before_id', 'after_id', 'around_id', 'known']
+        for (const key of params.keys()) if (!allowed.includes(key)) return null
+        path = route + (params.size ? '?' + params : '')
+      }
+      const catalog = await readMemberSpaces(ticket, user, 'tangu', signal, write ? 'write' : 'read')
+      if (!catalog?.spaces.some(row => row.id === 'tangu' && row.plugin === 'tangu')) return null
+      return managementOptions.memberEngine!(catalog.userId, path, AbortSignal.any([memberLifetime.signal, signal]), body)
+    } : undefined,
     delegatedAdmin,
     account: local ? undefined : { metadata: accountMetadata, handle: accountHttp },
     visitorEngine: visitorEnginePlugin ? { identify: async (bearer, signal) => {
@@ -433,7 +487,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
     await Promise.allSettled([...records.values()].map(async (rec) => { try { await rec.runtime?.close() } finally { await rec.backend?.stop() } }))
     throw error
   }
-  return { ...web,
+  return { ...web, resolveMember, readMemberSpaces,
     closeManagement: management.close,
     status: () => [...records.values()].map((r) => ({ id: r.package.manifest.id, version: r.package.manifest.version, state: r.state })),
     account: () => {
@@ -538,7 +592,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
       if (!rec.package.backendEntry) throw new Error('Plugin has no backend migration')
       await migrateBackend(options(id, rec))
     }),
-    close: async () => { await management.close(); return serialize(async () => {
+    close: async () => { memberLifetime.abort(); await management.close(); return serialize(async () => {
       if (closing) return
       closing = true
       await web.close()

@@ -33,12 +33,20 @@ button.mk-addon-name:hover { color: var(--accent-ink); }
 .mk-addon-own { display: inline-flex; align-items: center; gap: 4px; color: var(--text-muted); font-size: var(--ui-font-meta); white-space: nowrap; }
 .mk-addon-own svg { color: var(--text-faint); }
 .mk-addon-own.is-wide { justify-content: center; padding: 4px 0; }
-/* The confirm card reuses the uninstall dialog's rows; these are its notes under the rows. */
+/* Use the overlay's actual height, including in zoomed floating windows.
+   Keep the actions in view and let the rows scroll before the whole dialog. */
+.am-app .dialog.mk-addon-confirm { max-height: calc(100% - 32px); overflow-y: auto; }
+.mk-addon-confirm .dialog-title, .mk-addon-confirm .un-tx { overflow-wrap: anywhere; }
+.mk-addon-confirm .un-list { min-height: 3.5em; overflow-y: auto; }
+.mk-addon-confirm .un-list > .un-row { flex-shrink: 0; }
 .mk-addon-confirm .un-pill svg { vertical-align: -2px; }
 .mk-addon-confirm-note { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin: 0; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--overlay-light); color: var(--text-sec); font-size: var(--ui-font-meta); line-height: 1.5; }
 .mk-addon-confirm-note.is-block { color: var(--text); }
 .mk-addon-confirm-note .btn { margin-left: auto; }
 .mk-addon-confirm .dialog-btn svg { margin-right: 4px; vertical-align: -2px; }
+/* C7: a content add-on's notes in one block, a line each (own copy, open once, sync). */
+ul.mk-addon-confirm-note.mk-content-notes { display: grid; gap: 4px; padding: 8px 10px 8px 26px; list-style: disc; }
+.mk-addon-confirm .un-tx small code { font-family: var(--font-mono, ui-monospace, monospace); font-size: inherit; word-break: break-all; }
 /* Blocked cards keep the go button but dim it (the shared dialog button has no disabled look of its own). */
 .am-app .mk-addon-confirm .dialog-btn:disabled { opacity: .5; cursor: default; }
 /* Store › Installed → "Subscribed add-ons": the add-ons tab's rows, under a small heading. */

@@ -63,5 +63,6 @@ export interface BillingServices {
     origin?: undefined,
     /** 缓存写入量,后台「扣费详情」按它重算;server 签名末位(第 16 个位置参数)。 */
     cacheWrite?: CacheWriteUsage,
+    analytics?: { sessionKey?: string; firstResponseMs?: number; funding?: QuotaResult },
   ): Promise<void>;
 }

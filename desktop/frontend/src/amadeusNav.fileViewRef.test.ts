@@ -8,9 +8,37 @@ vi.mock('@amadeus/plugins/pluginStore', async (orig) => ({
 }))
 
 const { fileViewRef } = await import('./amadeusNav')
+const { attachmentPath, linkView } = await import('./linkNavigation')
 
 // 11-23 Desk 标签栏互通:拆分 / 新窗口先算「会开成哪个视图」。次序必须与 openNote / openFile 一致 ——
 // 插件文件类型(.mindmap.md)或 .db 开进笔记编辑器 = 毁档。
+describe('link destinations', () => {
+  it('does not choose a different duplicate attachment when preview is enabled', () => {
+    const files = ['paper.pdf', 'z/paper.pdf', 'assets/photo.png']
+    expect(attachmentPath(files, 'z/note.md', 'paper.pdf')).toBeUndefined()
+    expect(attachmentPath(files, 'z/note.md', './paper.pdf')).toBe('z/paper.pdf')
+    expect(attachmentPath(files, 'z/note.md', '../paper.pdf')).toBe('paper.pdf')
+    expect(attachmentPath(files, 'z/note.md', 'photo.png')).toBe('assets/photo.png')
+  })
+  it('preserves note, plugin PDF and media anchors while leaving unknown files to the system', () => {
+    expect(linkView({ kind: 'note', path: 'a.md', subpath: '^ref' }, 'a#^ref')).toEqual({
+      type: 'amadeus-editor', params: { notePath: 'a.md', wikiSubpath: '^ref' },
+    })
+    expect(linkView({ kind: 'file', path: 'b.mp4' }, 'b.mp4#t=95,120')).toEqual({
+      type: 'amadeus-media', params: { path: 'b.mp4', at: 95, to: 120 },
+    })
+    expect(linkView({ kind: 'file', path: 'c.zip' }, 'c.zip')).toBeNull()
+    expect(linkView({ kind: 'external' }, 'https://example.org/a.pdf')).toBeNull()
+    expect(linkView({ kind: 'missing', name: 'New note' }, 'New note')).toBeNull()
+    claimed.pdf = true
+    try {
+      expect(linkView({ kind: 'file', path: 'dir/report.pdf' }, 'report.pdf#page=7')).toMatchObject({
+        type: 'amadeus-plugin-file', params: { filePath: 'dir/report.pdf', page: 7 },
+      })
+    } finally { claimed.pdf = false }
+  })
+})
+
 describe('fileViewRef', () => {
   it.each([
     ['boards/格局.excalidraw.md', 'amadeus-drawing', { drawingPath: 'boards/格局.excalidraw.md' }],

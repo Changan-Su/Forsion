@@ -61,7 +61,7 @@
   /* 底部留白 = 输入卡实高:滚到底时最后一条完整浮在卡**上方**(用户选的)。渐隐带在视图最底边、
      整条压在卡后面,够不着末行,故不必再加它。 */
   --t2-pad: 28px;
-  padding: 28px var(--t2-pad) calc(var(--t2-composer-h, 96px) + 8px);
+  padding: 28px var(--t2-pad) calc(var(--t2-composer-h, 96px) + 8px + var(--t2-context-space, 0px));
   display: flex;
   flex-direction: column;
   gap: 26px;
@@ -72,6 +72,16 @@
    内容宽算,右栏车道占掉的 padding-right 自动扣掉。属性由 FloatingToc 打,所以目录藏起来的窄栏不让。 */
 .t2-stream[data-lcl-ftoc] .t2-stream-inner {
   padding-left: max(var(--t2-pad), calc(var(--lcl-ftoc-gutter) - max(0px, (100% - 820px) / 2)));
+}
+
+/* During a sidebar resize the masked viewport changes width while the centered
+   transcript often just moves. Let Windows reuse both surfaces. An opacity
+   hint doesn't introduce a containing block for fixed menus as transform does. */
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-platform='win']:not([data-motion-fade='on']) .dv-render-overlay[data-lcl-loc='main'][data-lcl-visible='true'] .t2-stream,
+  :root[data-platform='win']:not([data-motion-fade='on']) .dv-render-overlay[data-lcl-loc='main'][data-lcl-visible='true'] .t2-stream-inner {
+    will-change: opacity;
+  }
 }
 
 /* ====== 助手消息(纸面流动) ====== */
@@ -554,7 +564,7 @@
   /* ⚠️ 底部**必须**照抄基础规则那条 calc:输入卡是悬浮的,留白少一点末条就钻到卡底下去。
      原来这里是 `6px` 简写 —— 窄栏(侧栏对话)末条被卡压住 178px,用户 08-14 报的就是它。
      以后改这条:要么只写 padding-inline / padding-block-start,要么把 calc 一起带上。 */
-  .t2-stream-inner { padding: 20px 12px calc(var(--t2-composer-h, 96px) + 8px); gap: 20px; }
+  .t2-stream-inner { padding: 20px 12px calc(var(--t2-composer-h, 96px) + 8px + var(--t2-context-space, 0px)); gap: 20px; }
   .t2-toolbar { padding-inline: 8px; gap: 4px; }
   .t2-toolbar-title { max-width: 120px; }
   .t2-toolbar-pill { display: none; }
@@ -892,6 +902,7 @@
   font-size: var(--ui-font-meta, 12px); color: var(--text);
   /* 高度 auto 的过渡需要显式开;设在卡上(可继承属性)而不是 :root,免得波及全应用 */
   interpolate-size: allow-keywords;
+  transition: scale var(--land-duration) var(--lcl-drop-ease), box-shadow var(--land-duration) var(--lcl-drop-ease);
 }
 .t2-card[hidden] { display: none; }
 .t2-card-head {
@@ -924,9 +935,11 @@
 .t2-card-head:hover .t2-card-grip, .t2-card-lifted .t2-card-grip { opacity: 1; }
 .t2-card-head:hover .t2-card-slot > .t2-tsum-count, .t2-card-lifted .t2-card-slot > .t2-tsum-count { opacity: 0; }
 .t2-card-lifted {
-  z-index: 3; cursor: grabbing; scale: 1.015;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.06), 0 18px 40px rgba(0, 0, 0, 0.14);
+  z-index: 3; cursor: grabbing; scale: 1.008;
+  transition-duration: var(--palette-enter-duration);
+  box-shadow: var(--card-shadow-lift, var(--card-shadow));
 }
+:root[data-motion-fade='on'] .t2-card-lifted { scale: none; }
 .t2-card-lifted .t2-card-grip { opacity: 1; cursor: grabbing; }
 /* 立体感三档(开发者选项,summaryPrefs 的 SummaryElevation;2026-10-28 用户定缺省「半浮」):上面 .t2-card 本身就是「浮」。
  * 半浮:影子收近收淡、圆角降一档,不再和输入卡同族,输入卡做唯一的主浮。平:不投影,只靠卡片色 + 圆角 + 间距。
@@ -959,8 +972,8 @@
   block-size: 0;
   overflow: hidden;
   transition:
-    block-size var(--duration-slow, .25s) var(--ease-spring, ease),
-    content-visibility var(--duration-slow, .25s) allow-discrete;
+    block-size var(--collapse-duration) var(--collapse-ease),
+    content-visibility var(--collapse-duration) allow-discrete;
 }
 .t2-card[open]::details-content { block-size: auto; }
 @media (prefers-reduced-motion: reduce) {
@@ -993,7 +1006,7 @@
 /* 折叠箭头(紧跟在卡头标题后面) */
 .t2-tsum-chev {
   flex-shrink: 0; color: var(--text-faint, var(--text-muted));
-  transition: transform var(--duration-slow, .25s) var(--ease-spring, ease);
+  transition: transform var(--collapse-duration) var(--collapse-ease);
 }
 @media (prefers-reduced-motion: reduce) { .t2-tsum-chev { transition: none; } }
 /* 卡头右侧的小动作(如「＋ 添加工作文件夹」),挨着计数左边 */
@@ -1290,7 +1303,7 @@ button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.
   position: fixed; z-index: 100; width: 340px; max-width: calc(100vw - 32px); box-sizing: border-box; padding: 8px 10px 8px;
   overflow-y: auto; /* left / top / max-height 由 followAnchor 写:窗口矮到上下都放不下时封顶,在这里滚 */
   background: var(--surface-menu, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none); border: var(--border-width, 1px) solid var(--surface-edge, var(--border));
-  border-radius: var(--radius-md, 12px); box-shadow: var(--card-shadow);
+  border-radius: var(--radius-md, 12px); box-shadow: var(--card-shadow-front, var(--card-shadow));
   font-size: var(--ui-font-meta, 12px); color: var(--text);
 }
 .t2-bgpop-title { margin: 0 0 4px; font-size: var(--ui-font-meta, 12px); color: var(--text-muted); }
@@ -1310,7 +1323,7 @@ button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.
  * 阈值与卡片的 760 对齐:错开会出现「侧板已藏、卡片又因 mode=open 不渲染」的内容消失带(Codex #3)。 */
 /* 子会话 / 顺便问面板借了 .agent-desk 的壳,但不跟 Desk 一起藏:窄了由 childChat.css 让它顶掉聊天列(≤700),
  * 一起藏就是「开右栏后主区整块空白」(10-26)。 */
-@container (max-width: 759.9px) { .agent-desk:not(.child-chat-panel) { display: none; } }
+@container (width < 760px) { .agent-desk:not(.child-chat-panel) { display: none; } }
 
 /* ====== 卡片一律不描边(2026-08-14 用户要求)—— 必须留在文件最末 ==================
  * 输入卡(在 composer2.css 里就地改了)/ 任务概览 / Agent Desk / 工具调用等折叠块:
@@ -1612,6 +1625,11 @@ button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.
 .t2-apv-update-what.is-question + .t2-apv-update-preview { flex: 0 1 auto; max-width: 40%; }
 /* 别处答的(执行的电脑本机 / 另一台设备 / 通道):结局行下一行说明「在哪批的」(M1B)。字号随 .t2-sys,只降一级颜色 */
 .t2-apv-update-by { max-width: 100%; color: var(--text-faint, var(--text-muted)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 回答提问(<inquiry_update>)画成你的气泡(12-11 方案 answered.html 选 A):气泡只放答案,上方一行引用问题,同「来自顺便问」小标的灰字。 */
+.t2-inquiry-answer { margin: 4px 0; }
+.t2-inquiry-quote { display: flex; align-items: center; gap: 4px; max-width: 100%; min-width: 0; font-family: var(--font-ui); font-size: var(--ui-font-caption, 11px); line-height: 1.6; color: var(--text-faint, var(--text-muted)); }
+.t2-inquiry-quote > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.t2-inquiry-quote > svg { flex: none; }
 
 /* ====== P1-K6 焦点目标连接态提示(components/TargetHealthNotice)======
  * 完全派生额度提示条 .t2-quota-advisory(同一段 Chatbox 延伸、同材质);只在图标色上分态:
@@ -1641,7 +1659,10 @@ html[data-chat-avatars='off'] .t2-username { display: none; }
 }
 .mb-shell[data-native-chrome] .t2-userwrap:not(.t2-userwrap--inline) .t2-user { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .mb-shell[data-native-chrome] .t2-asst .t2-actions .t2-iconbtn { position: relative; }
+/* Preserve the 28px glyph plates. In the app each adjacent action owns half the gap. */
+[data-mobile-root] .mb-shell[data-native-chrome] .t2-asst .t2-actions { flex-wrap: wrap; gap: 16px 12px; }
 .mb-shell[data-native-chrome] .t2-asst .t2-actions .t2-iconbtn::after { content: ''; position: absolute; inset: -8px 0; }
+[data-mobile-root] .mb-shell[data-native-chrome] .t2-asst .t2-actions .t2-iconbtn::after { inset-inline: -6px; }
 
 /* ── 手机(Android 原生外壳):键盘弹出时聊天列不换版式;列表给圆点 / 序号留位 ──
    聊天列在手机上吃的是前面两条「细长列」规则(@container aspect-ratio < 9/16:不画头像、短对话贴着输入区)。
@@ -1948,7 +1969,7 @@ html[data-chat-avatars='off'] .t2-username { display: none; }
 /* 「?」点开的那几行说明:同菜单的卡面(base.css .ctx-menu) */
 .t2cv-helppop {
   position: fixed; z-index: 100; display: flex; flex-direction: column; gap: 4px; width: 280px; box-sizing: border-box; padding: 10px 12px;
-  background: var(--surface-menu, var(--bg-card)); backdrop-filter: var(--surface-blur, none); border: var(--border-width, 1px) solid var(--surface-edge, var(--border)); border-radius: var(--radius-md, 12px); box-shadow: var(--card-shadow);
+  background: var(--surface-menu, var(--bg-card)); backdrop-filter: var(--surface-blur, none); border: var(--border-width, 1px) solid var(--surface-edge, var(--border)); border-radius: var(--radius-md, 12px); box-shadow: var(--card-shadow-front, var(--card-shadow));
   font-size: var(--ui-font-meta, 12px); line-height: 1.5; color: var(--text-sec, var(--text-muted)); animation: fade-up var(--duration-fast) var(--ease-out);
 }
 

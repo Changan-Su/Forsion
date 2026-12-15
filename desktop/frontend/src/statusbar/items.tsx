@@ -1,3 +1,4 @@
+import { activityEnabled } from '../views/activity/activity'
 import { vaultKindOf } from '@amadeus/store/vaultKind'
 /** 底部状态栏:内置项目 + 设置感知的 DesktopStatusBar 包装。
  *  每个项目自带 context 敏感性(不适用时返回 null 整项消失):同步项无同步源即隐藏、
@@ -165,7 +166,7 @@ function InboxItem() {
   const { t } = useI18n()
   const n = useInbox((s) => s.unreadCount)
   const inbox = useSpaceStore((s) => s.spaces.find((x) => x.id === 'inbox'))
-  if (!n) return null
+  if (!n || activityEnabled()) return null
   const desc = t('ribbon.spaceUnread', { name: inbox ? label(inbox.name) : t('sb.item.inbox'), n })
   return (
     <button type="button" className="sb-click" title={desc} aria-label={desc} onClick={() => switchSpace('inbox')}>

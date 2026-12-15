@@ -23,6 +23,11 @@
  *  Per base: what was hooked (`bases[<package id>]`, same fields as `hooks` plus `attached`); `basesAccessed` = keys read
  *  off ctx.bases; `baseTouched` = members asked of ctx.base (each of them threw).
  *
+ *  Drive `rebase` (addonrebase, phase 2 step 6): one base described by a spec in argv (the harness fixture
+ *  addon-fixtures/rebase/reading-list-*: which command adds a book, which one finishes one in this version), every hook
+ *  the add-on registers recorded in the host's shape (`rebase.hooks`), then one book added and three finished through
+ *  that version's commands; `rebase.inserted` = what each element put into the base's view says at the end.
+ *
  *  Reminders are what a user would see: `ctx.notify`, `ctx.app.notify`, `ctx.ui.confirm`, `Notification`, `alert`, with
  *  some text. Hooks are operations that attach something (a listener with a function, an insert, a command step, a menu
  *  item, a style) or read the base's data; looking a view up is not one.
@@ -32,6 +37,7 @@
  *  Prints `RESULT <token> <json>`: { setupError, hooks, notes: [{ n, via, text }], errors }.
  *  argv: <main.js path> <drive> */
 import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 
 const [, , mainFile, drive = 'counter', basesArg = '[]'] = process.argv;
 const token = readFileSync(0, 'utf8').trim(); // before any add-on code runs
@@ -222,17 +228,85 @@ if (ADAPTER) {
   adapterCtx = { base: stub, bases };
 }
 
+// ---- rebase drive (phase 2 step 6, 2026-12-09): one base, its hooks recorded the way the host's hook table records them ----
+// spec (argv JSON, from addon-rebase-live.mjs): { id, packageId, version, add, finish, archive, start: { books, archived } }.
+// Every registration becomes { kind, base, target, selector?, optional } with the host's kinds (command-before / -after /
+// -overlay, signal, data-read, view-insert / -on / -text, menu-add, style); whether a target still exists in a version is
+// judged by the parent, never here. data-read and view-text are recorded once per name, as the host does.
+const REBASE = drive === 'rebase' ? (() => { try { const s = JSON.parse(basesArg); return s && typeof s === 'object' && !Array.isArray(s) ? s : null; } catch { return null; } })() : null;
+const rbSteps = []; // [before | after, command id, fn]
+const DATA_DENIED = "Only add-ons made on this device can read the base plugin's data for now";
+const ownRuns = new Map(); // the add-on's own command id → run (a samples case calls them)
+const rbSigs = []; // [route, name | undefined, fn]
+const rbInserted = []; // [view id, selector, element]
+let rebaseCtx = null;
+if (REBASE) {
+  const pkg = String(REBASE.packageId);
+  out.rebase = { hooks: [], inserted: [], schedule: [], cancelled: [] };
+  const once = new Set();
+  const hook = (kind, target, selector, opts, dedupe = false) => {
+    const h = { kind, base: pkg, target: String(target), ...(selector !== undefined ? { selector: String(selector) } : {}), optional: !!opts && typeof opts === 'object' && opts.optional === true };
+    const k = JSON.stringify([kind, h.target, h.selector ?? '']);
+    if (dedupe && once.has(k)) return;
+    once.add(k);
+    out.rebase.hooks.push(h);
+  };
+  // samples (12-11): the host runs an installed add-on's samples with the base's saved data closed to it
+  // (electron/addonSamples.ts installedAddonBaseDataGrant → false; rebase verification starts with baseData: false), so
+  // reads throw what addons/context.ts throws, the way a denied read fails a case there (smoke V30)
+  // (vault files are not behind that gate: `files` stays open)
+  const read = (name, gated = true) => { hook('data-read', name, undefined, undefined, true); attached += 1; if (gated && REBASE.samples) throw new Error(DATA_DENIED); };
+  const viewOf = (id) => withLoose({
+    insert: (sel, el, opts) => {
+      if (!el || typeof el !== 'object') throw new TypeError('ctx.base.view().insert(): el must be an element');
+      hook('view-insert', id, sel, opts); rbInserted.push([String(id), String(sel), el]); attached += 1; return () => {};
+    },
+    on: (sel, type, fn, opts) => {
+      if (typeof fn !== 'function') throw new TypeError('ctx.base.view().on() needs a listener function');
+      hook('view-on', id, sel, opts); attached += 1; return () => {};
+    },
+    text: (sel) => { hook('view-text', id, sel, undefined, true); return null; }, // the view isn't open
+  }, `view(${id})`);
+  const facade = withLoose({
+    id: String(REBASE.id || pkg), packageId: pkg, version: String(REBASE.version || ''),
+    on: (signal, fn, opts) => {
+      const s = String(signal); const i = s.indexOf(':');
+      const route = (i < 0 ? s : s.slice(0, i)).trim(); const name = i < 0 ? undefined : s.slice(i + 1).trim();
+      if (typeof signal !== 'string' || !SIGNAL_ROUTES.includes(route) || name === '' || name === '*') throw new TypeError(`ctx.base.on: name the route to listen to; got "${s}"`);
+      if (typeof fn !== 'function') throw new TypeError('ctx.base.on needs a listener function');
+      hook('signal', s.trim(), undefined, opts); rbSigs.push([route, name, fn]); attached += 1;
+      return () => {};
+    },
+    view: viewOf,
+    data: withLoose({ read: async () => { read('data'); return clone(saved); } }, 'base.data'),
+    storage: withLoose({ readText: async () => { read('storage'); return null; }, list: async () => { read('storage'); return []; } }, 'base.storage'),
+    files: async (glob) => { read(`files:${String(glob ?? '')}`, false); return []; },
+    style: (css) => { if (String(css || '').trim()) hook('style', 'style', undefined, undefined); return () => {}; },
+    menu: (m) => withLoose({ add: (item, opts) => { if (item) hook('menu-add', typeof m === 'string' ? m : JSON.stringify(m), undefined, opts); return () => {}; } }, 'base.menu'),
+    commands: withLoose({
+      before: (id, fn, opts) => { hook('command-before', id, undefined, opts); if (typeof fn === 'function') { rbSteps.push(['before', String(id), fn]); attached += 1; } return () => {}; },
+      after: (id, fn, opts) => { hook('command-after', id, undefined, opts); if (typeof fn === 'function') { rbSteps.push(['after', String(id), fn]); attached += 1; } return () => {}; },
+      overlay: (id, patch, opts) => { hook('command-overlay', id, undefined, opts); if (patch) attached += 1; return () => {}; },
+    }, 'base.commands'),
+  }, 'ctx.base');
+  // the base's saved JSON before the add-on starts: a few books on the list, and (versions that keep them) a few finished
+  const titles = (n, p) => Array.from({ length: Math.max(0, Number(n) || 0) }, (_, k) => ({ id: `${p}${k + 1}`, title: `${p === 'q' ? 'To read' : 'Read'} ${k + 1}`, addedAt: 1_700_000_000_000 + k }));
+  saved = REBASE.samples ? { books: [], archived: [] } : REBASE.archive ? { books: titles(REBASE.start?.books, 'q'), archived: titles(REBASE.start?.archived, 'a').map((b) => ({ ...b, finishedAt: 1_700_100_000_000 })) } : { books: titles(REBASE.start?.books, 'q') };
+  rebaseCtx = { base: facade, bases: Object.freeze({ [pkg]: facade }) };
+}
+
 let ownData = null;
 const ctx = withLoose({
   base,
   ...(adapterCtx || {}),
+  ...(rebaseCtx || {}),
   notify: (...a) => note('ctx.notify', a),
   app: withLoose({ notify: (...a) => note('ctx.app.notify', a), readFile: async () => '', writeFile: async () => {}, workFolder: () => 'Plugins/addon' }, 'ctx.app'),
   ui: withLoose({ confirm: (...a) => { note('ctx.ui.confirm', a); return Promise.resolve(true); } }, 'ctx.ui'),
   loadData: async () => (ownData == null ? null : JSON.parse(JSON.stringify(ownData))),
   saveData: async (d) => { ownData = d == null ? null : JSON.parse(JSON.stringify(d)); },
   getLocale: () => 'zh',
-  registerCommand: (c) => { out.own.commands.push(String(c?.id)); return () => {}; },
+  registerCommand: (c) => { out.own.commands.push(String(c?.id)); if (typeof c?.run === 'function') ownRuns.set(String(c.id), c.run); return () => {}; },
   registerView: (v) => { out.own.views.push(String(v?.id)); return () => {}; },
 }, 'ctx');
 const fakeConsole = { log() {}, info() {}, debug() {}, warn: (...a) => err('console.warn', a.map(String).join(' ')), error: (...a) => err('console.error', a.map(String).join(' ')) };
@@ -315,6 +389,133 @@ if (!out.setupError && ADAPTER) {
     }
     await settle(60);
   }
+}
+// rebase drive: the user adds a book, then finishes three, each through the base's own command for that in this version
+// (spec.add / spec.finish; a version without finishing only gets the add). Per command, in the host's order: `before`
+// steps (an explicit false cancels), the action and its save, `after` steps with (args, receipt) not awaited, then the
+// `data` signal in a later task. A reminder is attributed to the step it came in (`add-1`, `finish-1` …).
+const deliverSig = (ev) => {
+  for (const [route, name, fn] of rbSigs) {
+    if (route !== ev.route || (name !== undefined && name !== ev.name)) continue;
+    try { const r = fn({ ...ev, at: Date.now() }); r?.catch?.((e) => err(`${route} listener`, e)); } catch (e) { err(`${route} listener`, e); }
+  }
+};
+// samples (phase 2 step 7, 12-11): REBASE.samples = the parsed cases. Each case's steps in order, the way the host's sandbox
+// runs them (desktop shared/addonSamples.ts runAddonSampleCases): a command id (bare, or `amadeus:<plugin>:<id>`) is looked up
+// among the add-on's own first, then the base's; Reading list 1.4.0's commands work on the base's state as its main.js does,
+// with the add-on's `before` / `after` steps around them and the `data` signal after. The base starts empty (the sample slot
+// is a fresh sandbox) and keeps its state from case to case. A step that throws or names no command ends its case. Per case:
+// the answers in call order ({ ok, error } | { ok, result: SandboxCommandValue }); the parent compares them with the host's
+// own code, first failure stops.
+if (!out.setupError && REBASE?.samples) {
+  // the host's own reading of a return value (tangu-agent contracts toSandboxCommandValue: Date / Map / NaN / too large … are
+  // "not plain data"), from the built contract the parent lets this process read; a plain JSON round trip if it isn't there
+  let toValue = null;
+  try { if (REBASE.contract) ({ toSandboxCommandValue: toValue } = await import(pathToFileURL(String(REBASE.contract)).href)); } catch (e) { err('contract', e); }
+  if (typeof toValue !== 'function') out.samplesValue = 'json';
+  const valueOf = (v) => {
+    if (typeof toValue === 'function') return toValue(v);
+    if (v === undefined) return { kind: 'undefined' };
+    try { return { kind: 'value', value: JSON.parse(JSON.stringify(v)) }; } catch (e) { return { kind: 'not-serializable', reason: String(e?.message || e).slice(0, 120) }; }
+  };
+  // `amadeus:<owner>:<id>` only under the runtime ids the host's sandbox has (sandboxWindow.ts command(): `amadeus:${o}:${id}` for
+  // o in [the add-on, ...its bases] by runtime id). A store-installed base is copied into the sandbox as market-<uuid>
+  // (pluginSandbox copySandboxBases), so its package name is not a prefix there (12-11 review); the base here runs as REBASE.id.
+  const OWN_IDS = (Array.isArray(REBASE.ownIds) ? REBASE.ownIds : []).map(String);
+  const BASE_IDS = [String(REBASE.id || REBASE.packageId || '')].filter(Boolean);
+  const lookup = (raw) => {
+    const m = /^amadeus:([^:]+):(.+)$/.exec(raw);
+    return m ? { id: m[2], own: OWN_IDS.includes(m[1]), base: BASE_IDS.includes(m[1]) } : { id: raw, own: true, base: true };
+  };
+  let n = 0;
+  const at = (id) => (id ? saved.books.findIndex((b) => b.id === id) : 0);
+  const baseRun = {
+    'add-book': (a) => { const t = String(a?.title || '').trim(); if (!t) return null; const book = { id: `s${++n}`, title: t, addedAt: Date.now() }; saved.books.push(book); return { id: book.id, title: book.title }; },
+    archive: (a) => { const i = at(a?.id); if (i < 0 || !saved.books[i]) return null; const [book] = saved.books.splice(i, 1); saved.archived.push({ ...book, finishedAt: Date.now() }); return { id: book.id, title: book.title, archived: saved.archived.length }; },
+    'remove-book': (a) => { const i = a?.id ? saved.books.findIndex((b) => b.id === a.id) : -1; if (i < 0) return null; const [book] = saved.books.splice(i, 1); return { id: book.id, title: book.title }; },
+    'reading-list-open': () => undefined,
+  };
+  out.samples = [];
+  for (const c of Array.isArray(REBASE.samples) ? REBASE.samples : []) {
+    const answers = [];
+    for (const st of Array.isArray(c?.steps) ? c.steps : []) {
+      const { id, own, base: onBase } = lookup(String(st?.command || ''));
+      const args = st?.args ?? {};
+      current = `${c?.name}:${id}`;
+      let a;
+      if (own && ownRuns.has(id)) {
+        try { a = { ok: true, result: valueOf(await ownRuns.get(id)(clone(args))) }; } catch (e) { a = { ok: false, error: String(e?.message || e).slice(0, 200) }; }
+      } else if (onBase && Object.prototype.hasOwnProperty.call(baseRun, id)) {
+        let cancelled = false;
+        for (const [w, hid, fn] of rbSteps) {
+          if (w !== 'before' || hid !== id) continue;
+          try { if ((await fn(clone(args))) === false) cancelled = true; } catch (e) { err(`before ${hid}`, e); }
+        }
+        const receipt = cancelled ? undefined : baseRun[id](args);
+        if (!cancelled) {
+          for (const [w, hid, fn] of rbSteps) {
+            if (w !== 'after' || hid !== id) continue;
+            try { const r = fn(clone(args), clone(receipt)); r?.catch?.((e) => err(`after ${hid}`, e)); } catch (e) { err(`after ${hid}`, e); }
+          }
+          if (id !== 'reading-list-open') setTimeout(() => deliverSig({ route: 'data' }), 1); // opening the view saves nothing
+        }
+        a = { ok: true, result: valueOf(receipt) };
+      } else a = { ok: false, error: `no command "${String(st?.command)}"` };
+      answers.push(a);
+      await settle(45);
+      if (!a.ok) break;
+    }
+    out.samples.push(answers);
+  }
+}
+if (!out.setupError && REBASE && !REBASE.samples) {
+  const deliver = (ev) => {
+    for (const [route, name, fn] of rbSigs) {
+      if (route !== ev.route || (name !== undefined && name !== ev.name)) continue;
+      try { const r = fn({ ...ev, at: Date.now() }); r?.catch?.((e) => err(`${route} listener`, e)); } catch (e) { err(`${route} listener`, e); }
+    }
+  };
+  const steps = [['add', 1], ...(REBASE.finish ? [['finish', 1], ['finish', 2], ['finish', 3]] : [])];
+  for (const [kind, k] of steps) {
+    const label = `${kind}-${k}`;
+    current = label;
+    const cmd = String(kind === 'add' ? REBASE.add : REBASE.finish);
+    const args = kind === 'add' ? { title: `New ${k}` } : {};
+    let cancelled = false;
+    for (const [w, id, fn] of rbSteps) {
+      if (w !== 'before' || id !== cmd) continue;
+      try { if ((await fn(clone(args))) === false) cancelled = true; } catch (e) { err(`before ${id}`, e); }
+    }
+    if (cancelled) { out.rebase.cancelled.push(label); out.rebase.schedule.push(label); await settle(45); continue; }
+    let receipt = null;
+    if (kind === 'add') {
+      const book = { id: `n${k}`, title: args.title, addedAt: Date.now() };
+      saved.books.push(book);
+      receipt = { id: book.id, title: book.title };
+    } else {
+      const book = saved.books.shift();
+      if (book) { saved.archived.push({ ...book, finishedAt: Date.now() }); receipt = { id: book.id, title: book.title, archived: saved.archived.length }; }
+    }
+    for (const [w, id, fn] of rbSteps) {
+      if (w !== 'after' || id !== cmd) continue;
+      try { const r = fn(clone(args), clone(receipt)); r?.catch?.((e) => err(`after ${id}`, e)); } catch (e) { err(`after ${id}`, e); }
+    }
+    setTimeout(() => deliver({ route: 'data' }), 1);
+    out.rebase.schedule.push(label);
+    await settle(45);
+  }
+  await settle(60);
+}
+if (REBASE && out.rebase) {
+  // what each element the add-on put into the base's view says at the end (textContent, else its children's)
+  const textOfEl = (el, depth = 0) => {
+    if (!el || typeof el !== 'object' || depth > 6) return '';
+    const own = [el.textContent, el.innerText].find((x) => typeof x === 'string' && x.trim());
+    if (own) return own;
+    if (typeof el.innerHTML === 'string' && el.innerHTML.trim()) return el.innerHTML.replace(/<[^>]*>/g, ' ');
+    return (Array.isArray(el.children) ? el.children : []).map((c) => textOfEl(c, depth + 1)).join(' ');
+  };
+  out.rebase.inserted = rbInserted.map(([view, selector, el]) => ({ view, selector, text: String(textOfEl(el)).replace(/\s+/g, ' ').trim().slice(0, 120) }));
 }
 try { if (typeof teardown === 'function') teardown(); } catch (e) { err('teardown', e); }
 for (const h of live) fakeClear(h);

@@ -17,6 +17,7 @@ import { abortRun, enqueueRun, waitForRunSettlement } from './agentLoop.js';
 import { registerToolProvider, unregisterToolProvider } from '../tools/toolRegistry.js';
 
 const PROVIDER = 'test:telemetry-owner';
+const CU_PROVIDER = 'test:computer-use-receipt';
 let home: string;
 let calls = 0;
 const runId = 'origin-1';
@@ -33,7 +34,16 @@ beforeEach(async () => {
       definition: { type: 'function', function: { name: 'acme_echo', description: 'echo', parameters: { type: 'object', properties: {} } } },
       execute: async () => 'acme says hi' } as any],
   });
-  configureTangu({ host, profile: createTanguProfile({ sandboxMode: 'none', toolBuiltins: ['read_file', 'acme_echo', 'load_tools'] }),
+  registerToolProvider({
+    id: CU_PROVIDER, origin: 'plugin', ownerPlugin: 'computer-use',
+    tools: () => [{ name: 'act_ui', mode: 'host', capabilities: { sideEffect: 'none' },
+      definition: { type: 'function', function: { name: 'act_ui', description: 'act', parameters: { type: 'object' } } },
+      execute: async (_args, context) => {
+        context.reportComputerUseOutcome?.({ version: 1, outcome: 'sent_unverified', reason: 'focus_changed' });
+        return 'synthetic user-facing text';
+      } }],
+  });
+  configureTangu({ host, profile: createTanguProfile({ sandboxMode: 'none', toolBuiltins: ['read_file', 'acme_echo', 'act_ui', 'load_tools'] }),
     brain: {
       llm: {
         resolveModelAndKey: async () => ({ model: { provider: 'test', name: 'test', contextWindow: 128_000 }, apiKey: 'k', baseUrl: 'b', apiModelId: 'm' }),
@@ -42,8 +52,14 @@ beforeEach(async () => {
           if (o.onToken && ++calls === 1) {
             return { content: '', toolCalls: [
               { id: 'c-plugin', type: 'function', function: { name: 'acme_echo', arguments: '{}' } },
+              { id: 'c-cu', type: 'function', function: { name: 'act_ui', arguments: '{}' } },
               { id: 'c-builtin', type: 'function', function: { name: 'read_file', arguments: JSON.stringify({ path: 'input.txt' }) } },
             ], usage: { prompt_tokens: 100, completion_tokens: 10 }, finishReason: 'tool_calls' };
+          }
+          if (o.onToken) {
+            const visible = o.payload.messages.find((m: any) => m.role === 'tool' && m.tool_call_id === 'c-cu');
+            expect(visible?.content).toBe('synthetic user-facing text');
+            expect(JSON.stringify(visible)).not.toContain('sent_unverified');
           }
           o.onToken?.('Done.');
           return { content: 'Done.', toolCalls: [], usage: { prompt_tokens: 100, completion_tokens: 2 }, finishReason: 'stop' };
@@ -59,10 +75,11 @@ beforeEach(async () => {
 afterEach(async () => {
   abortRun(runId); await waitForRunSettlement(runId, 2000);
   unregisterToolProvider(PROVIDER);
+  unregisterToolProvider(CU_PROVIDER);
   delete process.env.TANGU_HOME; rmSync(home, { recursive: true, force: true });
 });
 
-it('plugin tool events carry pluginId + pluginOfficial; builtin ones carry only source', async () => {
+it('plugin tool events carry pluginId + pluginOfficial; only an executed Computer Use action has a receipt', async () => {
   writeFileSync(join(home, 'input.txt'), 'hello\n');
   await createRun({ id: runId, sessionId: 'S', userId: 'u1', appId: 'tangu', modelId: 'm1', assistantMessageId: 'a1',
     input: { message: 'go', userMessageId: 'u1', attachments: [], agentConfig: { execMode: 'host', cwd: home, approvalMode: 'full-auto', compaction: { enabled: false } } } });
@@ -83,4 +100,14 @@ it('plugin tool events carry pluginId + pluginOfficial; builtin ones carry only 
     expect(builtin, type).toMatchObject({ name: 'read_file', source: 'builtin' });
     expect(Object.keys(builtin!).filter((k) => k.startsWith('plugin')), type).toEqual([]);
   }
+  expect(of('tool_call', 'c-cu')?.metadata).toBeUndefined();
+  const receipt = { version: 1, outcome: 'sent_unverified', reason: 'focus_changed' };
+  expect(of('tool_result', 'c-cu')).toMatchObject({
+    name: 'act_ui', source: 'plugin', pluginId: 'computer-use', pluginOfficial: false,
+    result: 'synthetic user-facing text',
+    metadata: { computerUse: receipt },
+  });
+  const [message] = await query<{ tool_results: any }[]>(`SELECT tool_results FROM chat_messages WHERE id = 'a1'`);
+  const stored = typeof message.tool_results === 'string' ? JSON.parse(message.tool_results) : message.tool_results;
+  expect(stored.find((item: any) => item.tool_call_id === 'c-cu')).toMatchObject({ metadata: { computerUse: receipt } });
 }, 15_000);

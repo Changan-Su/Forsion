@@ -16,6 +16,7 @@ import { App as CapApp } from '@capacitor/app'
 import { useApp } from '@/stores/appStore'
 import { useTheme, useVisualTheme } from '@/stores/themeStore'
 import { useBootstrap } from '@/stores/bootstrap'
+import { QuickHost } from './quickAccess'
 import { SettingsModal } from '@/components/SettingsModal'
 import { MarketModal } from '@/components/MarketModal'
 import { PluginOnboardingHost } from '@/components/PluginOnboardingModal'
@@ -38,11 +39,12 @@ import { installNotificationWiring } from '@/stores/notificationWiring'
 import { ensureAmadeusReady } from '@/amadeusPlugins'
 import { AnimatePresence, motion } from 'framer-motion'
 import { useShallow } from 'zustand/react/shallow'
-import { SingleColumnHost, WINDOW_SPACE_ID, listFirstNow, useCommandStore, useWorkspace, useNav, useNativeChromeClaim, useNativeChromeSpaces, useRibbonStore, useSpaceStore, setActiveSpace, drawerPreview, phonePageShown, closePhonePage, usePhonePage, returnTripOrigin, returnFromTrip, subscribeReturnTrip, type NativeChromeClaim } from '@lcl/engine'
+import { SingleColumnHost, subscribePreview, WINDOW_SPACE_ID, listFirstNow, useCommandStore, useWorkspace, useNav, useNativeChromeClaim, useNativeChromeSpaces, useRibbonStore, useSpaceStore, setActiveSpace, drawerPreview, phonePageShown, closePhonePage, usePhonePage, returnTripOrigin, returnFromTrip, subscribeReturnTrip, type NativeChromeClaim } from '@lcl/engine'
 // 命令面板:desktop 由 `Shell.tsx` 渲染,而移动端把 Shell 换成了空壳(vite.config engineSwap)——
 // 于是 ribbon 的 rb-cmd 项(无条件注册,移动端经头像菜单 / 「⋯」可点)点了只是把 paletteOpen 置 true,
 // 没有任何东西渲染它。宿主责任随外壳一起被换掉了,得在这儿接回来。
 import { CommandPalette } from '@lcl/engine/CommandPalette'
+import { finishRestoreLanding } from './restoreSnapshot'
 import { useWindowSpace } from '@/useWindowSpace'
 import { buildDefaultLayout } from '@/bootstrapEngine'
 import { MobileUnitsSheet, useUnitsSheet } from './UnitsSheet'
@@ -163,7 +165,7 @@ function useBrowserBack(): void {
       window.addEventListener('forsion:mobile-list-back-change', changed)
       const offs = [
         () => window.removeEventListener('forsion:mobile-list-back-change', changed),
-        useWorkspace.subscribe(changed), useNav.subscribe(changed), useSpaceStore.subscribe(changed), usePhonePage.subscribe(changed), subscribeReturnTrip(changed),
+        subscribePreview(changed), useWorkspace.subscribe(changed), useNav.subscribe(changed), useSpaceStore.subscribe(changed), usePhonePage.subscribe(changed), subscribeReturnTrip(changed),
         useQuickFind.subscribe(changed), readTanguShell()?.subscribeBtw(changed) ?? (() => {}), subscribeBrowserSheet(changed),
         useCommandStore.subscribe((s, prev) => { if (s.paletteOpen !== prev.paletteOpen) changed() }),
         useFind.subscribe((s, prev) => { if (s.open !== prev.open) changed() }),
@@ -281,6 +283,9 @@ export function MobileRoot() {
   // 原生外壳(Android)把账号入口画成顶栏右侧的头像,左栏底部那一排不再渲染 —— 账号卡在这儿隐身挂着:
   // 它自管登录态与菜单,头像显示什么、点了做什么由它发布(services/accountChip.ts → mobile/src/nativeChrome.ts)。
   const spaceState = useWindowSpace()
+  useEffect(() => {
+    if (spaceState === 'plain' || spaceState === 'ready') finishRestoreLanding()
+  }, [spaceState])
   const { t } = useI18n()
   const nativeSpaces = useNativeChromeSpaces()
   const AccountC = useRibbonStore((s) => s.items.find((i) => i.id === 'rb-account'))?.component
@@ -318,6 +323,7 @@ export function MobileRoot() {
           返回键也不归它管 —— 挂断只走条上的按钮。设置 / 商店这类整屏页(z 50)盖在它上面,电话不断。 */}
       {callLayer && <VoiceCallBar params={callLayer} onClose={() => openCallLayer(null)} />}
 
+      <QuickHost />
       <AnimatePresence>
         {a.achievementsOpen && (
           <motion.div

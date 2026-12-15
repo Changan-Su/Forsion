@@ -97,6 +97,16 @@ describe('ensureClipCopy', () => {
     expect(ensureClipCopy(ext(root, '2.2.0'), dst, true)).toEqual({ dir: dst, version: '2.2.0', bundled: '2.2.0' })
     expect(existsSync(join(dst, 'marker'))).toBe(false)
     expect(readdirSync(join(root, 'Forsion'))).toEqual(['Forsion Clip'])
+    expect(ensureClipCopy(ext(root, '2.0.0'), dst, true)).toMatchObject({ version: '2.2.0' })
+    for (const version of [{}, 3, '01.02', '70000', '0.0', '2.3.foo']) {
+      const raw = JSON.stringify({ version })
+      writeFileSync(join(dst, 'manifest.json'), raw)
+      expect(ensureClipCopy(ext(root, '2.3.0'), dst, true)).toHaveProperty('error')
+      expect(readFileSync(join(dst, 'manifest.json'), 'utf8')).toBe(raw)
+    }
+    writeFileSync(join(dst, 'manifest.json'), 'truncated')
+    expect(ensureClipCopy(ext(root, '2.3.0'), dst, true)).toHaveProperty('error')
+    expect(readFileSync(join(dst, 'manifest.json'), 'utf8')).toBe('truncated')
   })
 
   it('新副本就位那一下失败:旧副本放回原处,不丢', () => {

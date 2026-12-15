@@ -1,3 +1,4 @@
+import { requestLink } from '@amadeus/lib/linkRequest'
 // The markdown BlockType: a per-block Milkdown (WYSIWYG) editor.
 // Milkdown is built on ProseMirror + remark, so a block's content serializes back to
 // markdown through the SAME AST the compiler speaks — no lossy export into main.md.
@@ -114,7 +115,6 @@ import { openAppRef } from '../../../components/appRefs'
 import { readTangu } from '../../plugins/tanguSeam'
 import { OverlayPortal } from '../../lib/overlayPortal'
 import { OverlayAt, UI_ZOOM_EVENT } from '../../lib/clampMenu'
-import { getRecentPages } from '../../lib/recents'
 import { fdDirOf } from '../../lib/fd'
 import { fuzzyScore } from '../../lib/fuzzy'
 import { WikiSuggest } from './WikiSuggest'
@@ -143,6 +143,8 @@ import { useBlockSelection } from '../../store/blockSelection'
 import { unescapeTagAtLineStart } from './tagEscape' // R-25:行首 #标签落盘不带反斜杠(I-17 行首 ==高亮== 在 text handler 里,见 textSafe.ts)
 import { mathLivePreviewPlugin, unescapeMathSource } from './mathLivePreview' // LaTeX 实况预览:公式常驻纯文本,离行才渲染(见该文件）
 import { pluginEditorExtensions } from '../../plugins/editorExtensions'
+import { DatabaseDirectory } from '../database/DatabaseDirectory'
+import { useDatabaseCore } from '../../plugins/databaseCore'
 import { registerMessages, subscribeLocale, translate, useI18n } from '../../../i18n'
 import { track } from '../../../achievements/store'
 
@@ -226,6 +228,7 @@ registerMessages({
   'mdblock.slash.page': { zh: '页面', en: 'Page' },
   'mdblock.slash.database': { zh: '多维表', en: 'Database' },
   'mdblock.slash.drawing': { zh: '画板', en: 'Drawing' },
+  'mdblock.linkView': { zh: '选择命名视图…', en: 'Choose a named view…' },
   'mdblock.slash.linkdb': { zh: '链接多维表', en: 'Link database' },
   'mdblock.slash.noteview': { zh: '笔记视图', en: 'Note view' },
   'mdblock.slash.template': { zh: '模板', en: 'Template' },
@@ -1123,7 +1126,7 @@ export function MilkdownInner({
       const kind = hrefKind(t.href)
       if (kind === 'note') return wikiRef.current(noteLinkTarget(t.href, pagePathRef.current, pageNamesRef.current()), o)
       if (kind === 'file') {
-        if (pagePathRef.current) void amadeus.openAttachment(pagePathRef.current, t.href)
+        if (pagePathRef.current && !requestLink({ inner: t.href, src: pagePathRef.current, attachment: true, newTab })) void amadeus.openAttachment(pagePathRef.current, t.href)
         return
       }
       const href = normalizeHref(t.href)
@@ -1731,15 +1734,6 @@ export function MilkdownInner({
     setEmojiQ(null)
   }
 
-  // @ 与 [[ 候选:最近打开的页面排最前(宿主经 setRecentsProvider 注入),其余页面跟后;空查询即按此序展示(L-13)。
-  const mentionPageNames = (): string[] => {
-    const all = getPageNames()
-    const inVault = new Set(all)
-    const rec = getRecentPages().filter((p) => inVault.has(p))
-    const recSet = new Set(rec)
-    return [...rec, ...all.filter((p) => !recSet.has(p))]
-  }
-
   // 工具栏动作 → Milkdown 命令(单事务,执行后 view.focus 留在编辑器,选区仍在)。
   const runCmd = <T,>(key: CmdKey<T>, payload?: T): void => {
     getInstance()?.action((ctx) => {
@@ -1914,7 +1908,7 @@ export function MilkdownInner({
           left={wiki.left}
           top={wiki.top}
           anchorTop={wiki.anchorTop}
-          getPageNames={mentionPageNames}
+          getPageNames={getPageNames}
           getFiles={getFiles}
           onPick={pickWiki}
           onClose={() => {
@@ -1936,7 +1930,7 @@ export function MilkdownInner({
           left={mention.left}
           top={mention.top}
           anchorTop={mention.anchorTop}
-          getPageNames={mentionPageNames}
+          getPageNames={getPageNames}
           getFiles={getFiles}
           onPick={pickMention}
           onPickRaw={pickMentionRaw}
@@ -2430,7 +2424,7 @@ function openVaultWiki(name: string, o?: { newTab?: boolean }): void {
     const heading = subpath && !block && !subpath.startsWith('^') ? subpath : null // 同 ChatWikiLink:块锚 → 标题 → 只开笔记
     void import('../../../amadeusNav').then((m) => block ? m.openNoteAtBlock(note, block, where) : heading ? m.openNoteAtHeading(note, heading, where) : m.openNote(note, where))
   }
-  else ps.openWikiLink(name, undefined, { newTab: o?.newTab, split: !o?.newTab })
+  else ps.openWikiLink(name, undefined, { newTab: o?.newTab, legacySplit: !o?.newTab })
 }
 
 /** Immediate editors hold emits during IME composition at most this long (a lost compositionend). */
@@ -3265,6 +3259,8 @@ export function DbLinkPicker({ onPick, onClose }: { onPick: (inner: string) => v
   const { t } = useI18n()
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
+  const [directory, setDirectory] = useState(false)
+  const databaseCore = useDatabaseCore(s => s.context)
   // 响应式订阅(getState 快照在 files 异步补齐前打开会一直空列表)+ 挂载强制刷一次结构兜底。
   const files = usePageStore((s) => s.files)
   useEffect(() => {
@@ -3296,6 +3292,7 @@ export function DbLinkPicker({ onPick, onClose }: { onPick: (inner: string) => v
   }, [query])
 
   useEffect(() => {
+    if (directory) return
     const stop = (e: KeyboardEvent): void => {
       e.preventDefault()
       e.stopPropagation()
@@ -3325,13 +3322,19 @@ export function DbLinkPicker({ onPick, onClose }: { onPick: (inner: string) => v
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [items, active, onPick, onClose])
+  }, [items, active, onPick, onClose, directory])
+
+  if (directory) return <DatabaseDirectory note close={onClose}
+    choose={(path, _, selector) => onPick(inner(path) + '|' + selector)}/>
 
   return (
     <>
       <div className="slash-backdrop" onMouseDown={onClose} />
       <div className="slash-menu" role="menu">
         {query && <div className="slash-query">{query}</div>}
+        {databaseCore && <button className="slash-item" role="menuitem" onClick={() => setDirectory(true)}>
+          <span className="slash-icon"><DatabaseTableViewIcon /></span>{t('mdblock.linkView')}
+        </button>}
         {all.length === 0 && <div className="slash-empty">{t('mdblock.menu.noDatabase')}</div>}
         {all.length > 0 && items.length === 0 && <div className="slash-empty">{t('mdblock.menu.noMatch')}</div>}
         <div className="slash-scroll">

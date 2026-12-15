@@ -32,7 +32,15 @@ export interface DeskPresentSpec {
   note?: string;
 }
 
+export interface ComputerUseOutcomeReceipt {
+  version: 1;
+  outcome: 'not_sent' | 'sent_unverified' | 'confirmed' | 'partial' | 'unknown';
+  reason?: 'focus_changed' | 'stale_state' | 'policy' | 'helper_unavailable' | 'unsafe_text' | 'cancelled';
+}
+
 export interface ToolContext {
+  /** Optional outcome self-report scoped to the registered Computer Use act_ui call. */
+  reportComputerUseOutcome?: (receipt: ComputerUseOutcomeReceipt) => void;
   userId: string;
   sessionId: string;
   appId: string;
@@ -120,6 +128,10 @@ export interface ToolCapabilities {
   /** 审批卡文案(同步,收到本次调用的参数)。**只对官方签名捆绑包里的插件生效**,第三方插件写了也被忽略(卡上照旧是整份参数)。
    *  抛错或返回非字符串 → 退回整份参数。 */
   approvalPreview?: (args: any) => string;
+  /** Pre-approval check (sync, receives this call's args). **Only honored for plugins in an official signed bundle**;
+   *  ignored for third-party plugins. Return a non-empty string to skip the approval card and send that string back
+   *  to the model as the error result (e.g. "nothing to submit"); throwing or returning a non-string → the card shows as usual. */
+  preflight?: (args: any) => string | null | undefined;
 }
 
 export interface ToolDef {
@@ -524,11 +536,16 @@ export interface TanguPluginContext {
   paths: { pluginDir: string; dataDir: string; bundleDataDir?: string };
   /**
    * 以用户的 Forsion 账号请求云端。**只有官方签名捆绑包里的插件有**,第三方插件恒为 undefined。
-   * 路径白名单:`GET /api/market/mine`、`POST /api/market/mine/<id>/update`(可带 `?dryRun=1`);其余 → `{ status: 403, error: 'path_not_allowed' }`。
+   * 路径白名单:`GET /api/market/mine`、`POST /api/market/mine/<id>/update`(可带 `?dryRun=1`)、`POST /api/market/submit`(首次上架,可带 `?dryRun=1`);其余 → `{ status: 403, error: 'path_not_allowed' }`。
+   * `multipart` 只给 `POST /api/market/submit`:与 `body` 互斥,总量上限 50 MB;`file.data` 为原始字节。
    * 没有云端 → `{ status: 0, error: 'no_cloud' }`。令牌由宿主带、插件拿不到;永不抛。
    */
   cloud?: {
-    request(req: { path: string; method?: 'GET' | 'POST'; body?: unknown; timeoutMs?: number; signal?: AbortSignal }): Promise<{ status: number; json?: any; error?: string }>;
+    request(req: {
+      path: string; method?: 'GET' | 'POST'; body?: unknown;
+      multipart?: { fields: Record<string, string>; file?: { field: string; name: string; data: Uint8Array; type?: string } };
+      timeoutMs?: number; signal?: AbortSignal;
+    }): Promise<{ status: number; json?: any; error?: string }>;
   };
   /** 发用户活动事件(宿主强制加 `plugin:<id>:` 前缀)——自动化 event_seen 可盯;云端 worker no-op。 */
   activity: { append(event: string, detail?: Record<string, unknown>): void };

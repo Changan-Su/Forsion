@@ -26,7 +26,7 @@ export interface StatusBindingExtras {
     differsToken?: string
     deletes?: { count: number; latched?: boolean; token: string; items: Array<{ path: string; side: 'cloud' | 'local' }> } | null
   }
-  failures?: Array<{ path: string; reason: SyncFailure['reason']; code?: string; retryAt?: number | null; size?: number; maxBytes?: number }>
+  failures?: SyncFailure[]
   failuresTotal?: number
   rateLimitedUntil?: number | null
 }
@@ -77,9 +77,15 @@ export function v2Feed(b: StatusBinding & StatusBindingExtras): SyncFeedReport {
   const dels = b.review?.deletes
   if (dels && dels.count > 0) review.push({ kind: 'deletes', count: dels.count, items: dels.items, canRestore: true, accountWide: false, ref: { feed: id, bindingId: b.id, token: dels.token } })
   else if (!dels && st.deletesPending > 0) review.push({ kind: 'deletes', count: st.deletesPending, items: [], canRestore: true, accountWide: false, ref: { feed: id, bindingId: b.id } })
-  const failures: SyncFailure[] = b.failures
-    ? b.failures.map((f) => ({ path: f.path, reason: f.reason, ...(f.code ? { code: f.code } : {}), ...(f.retryAt !== undefined ? { retryAt: f.retryAt } : {}), ...(f.size !== undefined ? { size: f.size } : {}), ...(f.maxBytes !== undefined ? { maxBytes: f.maxBytes } : {}) }))
-    : []
+  const failures = (b.failures ?? []).map((f) => ({
+    path: f.path, reason: f.reason,
+    ...(f.code ? { code: f.code } : {}),
+    ...(f.retryAt !== undefined ? { retryAt: f.retryAt } : {}),
+    ...(f.size !== undefined ? { size: f.size } : {}),
+    ...(f.maxBytes !== undefined ? { maxBytes: f.maxBytes } : {}),
+    ...(f.quiet === true ? { quiet: true } : {}),
+  }))
+  const failuresTotal = Math.max(st.failures, b.failuresTotal ?? 0)
   return {
     id,
     engine: 'content',
@@ -93,7 +99,10 @@ export function v2Feed(b: StatusBinding & StatusBindingExtras): SyncFeedReport {
     rateLimitedUntil: b.rateLimitedUntil ?? null,
     review,
     failures,
+    ...(failuresTotal > failures.length ? { failuresTotal } : {}),
     error: phase === 'error' || phase === 'signed-out' ? err ?? st.reason ?? 'error' : null,
+    ...(phase === 'error' && (st.errorCode || st.errorClass) ? { errorCode: st.errorCode || st.errorClass } : {}),
+    ...(st.errorQuiet === true ? { errorQuiet: true } : {}),
     canSyncNow: phase !== 'off' && phase !== 'paused' && b.state === 'active',
     ...(st.notice ? { notice: st.notice } : {}),
   }

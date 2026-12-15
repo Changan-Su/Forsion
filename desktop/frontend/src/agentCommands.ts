@@ -89,7 +89,7 @@ export const UI_SETTINGS: Record<string, SettingSpec> = {
   },
   color_mode: {
     values: () => ['light', 'dark', 'system'],
-    // ⚠️ 当前设计语言锁死配色方案时(如 genesis-glass 强制 system),setModePref **静默返回**。
+    // ⚠️ 当前设计语言锁死配色方案时(manifest 的 colorScheme;随包的语言都不锁,只有磁盘主题会写),setModePref **静默返回**。
     //    照旧报 modePref 会变成「返回 ok+dark、界面还是亮的」。这里如实抛,让模型说得出真话
     //    (Codex 评审 P2-9)。
     apply: (v) => {

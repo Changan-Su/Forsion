@@ -58,7 +58,7 @@ const OFFICIAL_FAST: Record<string, Array<[RegExp, string]>> = {
     [/^(gpt-4\.1(-mini)?|o3)$/, '1.75'],
     [/^gpt-4o$/, '1.7'],
     [/^gpt-4o-mini$/, '1.67'],
-    [/^(gpt-6(\.[12])?-(astra|sol|luna|terra)|gpt-5\.6-(sol|terra|luna)|gpt-5\.4(-mini)?|gpt-5\.[12]|gpt-5|gpt-5\.3-codex)$/, '2'],
+    [/^(gpt-6(\.[12])?-(astra|sol|luna|terra)|gpt-6\.3-astra|gpt-5\.6-(sol|terra|luna)|gpt-5\.4(-mini)?|gpt-5\.[12]|gpt-5|gpt-5\.3-codex)$/, '2'],
   ],
   'api.anthropic.com': [[/^claude-opus-5-5$/, '2']],
 };

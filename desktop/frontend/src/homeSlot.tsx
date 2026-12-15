@@ -14,8 +14,10 @@
  */
 import { useSpaceStore, useRibbonStore, addRibbonIcon, label, useObjectMenu } from '@lcl/engine'
 import type { SpaceDefinition } from '@lcl/engine'
-import { spaceRef } from './objects/space'
+import { openSpace, spaceRef } from './objects/space'
 import { SpaceButton } from './components/SpaceButton'
+import { HOME_SLOT_KEY, homeSlotChoice, homeSlotRequest, resolveSpaceLanding } from './spaceLanding'
+export { HOME_SLOT_KEY, homeSlotChoice } from './spaceLanding'
 import { PRODUCT } from './product'
 import { registerMessages, useI18n } from './i18n'
 
@@ -23,14 +25,8 @@ registerMessages({
   'homeSlot.menuHead': { zh: '主位放哪个 Space', en: 'Space in the home slot' },
 })
 
-export const HOME_SLOT_KEY = 'forsion_home_slot_space'
 /** 缺省主位 = 主页 Space。插件关掉 / 单品档案没有它时,由 homeSlotSpaceId 的回落链兜。 */
 const DEFAULT_HOME_SLOT = 'home'
-
-/** 用户**自己放进**主位的 Space id(可能指向一个当前没注册的 Space);没设过 = null。 */
-export function homeSlotChoice(): string | null {
-  try { return localStorage.getItem(HOME_SLOT_KEY) || null } catch { return null } // 隐私模式
-}
 
 /** 用户**设定**的主位 Space id:自己放的那个,没设过就是主页。 */
 export function homeSlotPref(): string {
@@ -41,7 +37,8 @@ export function homeSlotPref(): string {
 export function homeSlotSpaceId(): string | null {
   const spaces = useSpaceStore.getState().spaces
   const has = (id: string): boolean => spaces.some((s) => s.id === id)
-  for (const id of [homeSlotPref(), DEFAULT_HOME_SLOT, PRODUCT.defaultSpace]) if (id && has(id)) return id
+  const pref = resolveSpaceLanding(homeSlotPref()).id
+  for (const id of [pref, DEFAULT_HOME_SLOT, PRODUCT.defaultSpace]) if (id && has(id)) return id
   return spaces[0]?.id ?? null
 }
 
@@ -72,7 +69,9 @@ function HomeSlotButton({ space, expanded }: { space: SpaceDefinition; expanded:
   })
   return (
     <span className="rb-homeslot" onContextMenu={menu.onContextMenu}>
-      <SpaceButton space={space} expanded={expanded} />
+      <SpaceButton space={space} expanded={expanded} onOpen={space.id === 'tangu'
+        ? how => openSpace(homeSlotRequest(space.id), how, true)
+        : undefined} />
     </span>
   )
 }

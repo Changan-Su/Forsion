@@ -20,5 +20,9 @@ links=$(git ls-files -s | awk '$1=="160000"{print $4}')
 hits=$(grep -rnE 'Tangu-Worker|ssh-key:|DEPLOY_KEY' .github/workflows || true)
 [ -n "$hits" ] && bad "workflow touches a private repo / deploy key:"$'\n'"$hits"
 
+# AGENTS.md 的生成块从维护者工作区的规矩导出,导出那一侧已按名单过滤;这里只兜通用形状:本机路径、IP、邮箱、私有 worker 仓名。
+hits=$(grep -nE '/Users/|/home/[a-z]|Tangu-Worker|forsion-worker|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[a-z]{2,}|\b[0-9]{1,3}(\.[0-9]{1,3}){3}\b' AGENTS.md 2>/dev/null || true)
+[ -n "$hits" ] && bad "AGENTS.md mentions local paths, addresses or the private worker repo (it is published with this repo):"$'\n'"$hits"
+
 [ "$fail" = 0 ] && echo '✓ public boundary ok'
 exit "$fail"

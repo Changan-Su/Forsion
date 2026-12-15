@@ -14,7 +14,7 @@ import {
   chartAggOf, chartKindOf, computeChartSlices, resolveDashFilters, type Slice,
 } from '@amadeus-shared/dashboardData'
 import { resolveBaseType } from './propertyTypes'
-import { DashFiltersCtx } from '../../dashboard/dashFiltersCtx'
+import { DashFiltersCtx, useDashFields } from '../../dashboard/dashFiltersCtx'
 import './chartBody.css'
 
 /** chart 视图的分组列解析:记的列还在则用之;缺/失效 → 首个单选列 → 首个非身份列 → 首列。
@@ -40,6 +40,7 @@ export function ChartViewBody({ db, rows, view, kindOf }: {
 }) {
   const dashFilters = useContext(DashFiltersCtx)
   const groupCol = resolveChartGroupCol(db, view)
+  useDashFields(groupCol ? db.columns : undefined)
   const valueCol = view.valueCol ? db.columns.find((c) => c.id === view.valueCol) ?? null : null
   const agg = chartAggOf(view.agg)
   const kind = chartKindOf(view.chartKind)

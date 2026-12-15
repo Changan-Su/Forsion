@@ -577,16 +577,22 @@ describe('⑦ 评审补的几条', () => {
       if (k.startsWith(control.ADDON_HOLD_PREFIX)) throw new Error('quota')
       return setItem(k, v)
     })
+    const removeItem = localStorage.removeItem.bind(localStorage)
+    const remove = vi.spyOn(localStorage, 'removeItem').mockImplementation((k: string) => {
+      if (k === `${control.ADDON_HOLD_PREFIX}speak`) throw new Error('unavailable')
+      removeItem(k)
+    })
     try {
       for (let i = 0; i < 3; i++) await asyncFault('speak')
       await tick()
       expect(st().activeIds).not.toContain('speak')
       expect(localStorage.getItem(`${control.ADDON_HOLD_PREFIX}speak`)).toBeNull()
+      control.reenableAddon('speak')
+      expect(st().activeIds).toContain('speak')
     } finally {
+      remove.mockRestore()
       spy.mockRestore()
     }
-    control.reenableAddon('speak')
-    expect(st().activeIds).toContain('speak')
   })
 
   it('收件箱信发失败:不记「发过」(下次运行还会发),这次运行不反复敲', async () => {
@@ -607,6 +613,26 @@ describe('⑦ 评审补的几条', () => {
     control.runAddonCheckup(); await tick()
     expect(env.inbox).toHaveLength(1)
     expect(JSON.parse(localStorage.getItem('forsion.pluginAddons.notified')!).flashcards).toMatchObject({ version: '1.4.2' })
+  })
+
+  it('收件箱信发失败(引擎晚起,12-11):同一次运行里按退避补发,补上之后记「发过」,同一结果不再发', async () => {
+    const { postInboxMessage } = await import('../../../services/backendService')
+    const post = vi.mocked(postInboxMessage)
+    post.mockClear()
+    post.mockRejectedValueOnce(new Error('offline'))
+    control.resetAddonControlForTest({ check: () => 'absent', inboxRetryMs: 20 })
+    env.hooksFor = { backup: [{ kind: 'command-after', target: { name: 'export' } }] }
+    env.sources = [BASE(), ADDON('backup')]
+    await st().loadExternal()
+    control.runAddonCheckup(); await tick()
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(env.inbox).toHaveLength(0)
+    for (let i = 0; i < 300 && env.inbox.length === 0; i++) await new Promise((r) => setTimeout(r, 10))
+    expect(env.inbox).toHaveLength(1)
+    expect(JSON.parse(localStorage.getItem('forsion.pluginAddons.notified')!).flashcards).toMatchObject({ version: '1.4.2' })
+    await new Promise((r) => setTimeout(r, 100))
+    control.runAddonCheckup(); await tick()
+    expect(post).toHaveBeenCalledTimes(2)
   })
 })
 

@@ -5,6 +5,7 @@
  * 提示段级——Conversation Contract 按 D11 两形态分裁、chat 指引不提硬拒工具、「引擎直注段提到的工具 ∈ 常驻集」;
  * loop 级——preset 写一次进 chat_sessions.agent_config、跑过一轮后锁定(run 带别的值只警告不切)、空白会话跟 run。
  */
+import { ARIOSO_SYSTEM_PROMPT } from '../src/agents/personaPrompts.js';
 import { describe, it, expect, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -86,7 +87,9 @@ describe('registry 级:chat 正向工具面', () => {
     // 28 → 23:E2(§五「延迟候选」)把 amadeus 日历 CRUD ×5 转成静态 deferred,云端 sandbox 面同受影响。
     // chat 面本身逐字未变(上面那条 toEqual 仍绿):两个日历读工具本就在 CHAT_PRESET_DEFERRED 里。
     const work = names(base);
-    expect(work.length).toBe(26); // 11-13 +1:read_tool_output
+    // 12-11 +1:board_read(#1206 白板工具)。设计上常驻、云端库也能读(看板子是日常动作,不该先绕一趟 load_tools);
+    // 它不在 chat 面里(下一行照旧绿)。board_edit 要窗口声明 board.agent 才出现,board_look / board_create 是 deferred,都不进这个面。
+    expect(work.length).toBe(27); // 11-13 +1:read_tool_output;12-11 +1:board_read
     expect(work.filter((n) => chat.includes(n))).toEqual(chat);
   });
 
@@ -248,8 +251,7 @@ describe('提示段级:Conversation Contract 与一致性', () => {
   });
 
   it('§3.8 一致性:引擎直注段提到的每个工具 ∈ 常驻集;记忆操作与按需历史搜索必须可达', () => {
-    // 契约段里「不可达工具不适用」那一行刻意点名 remember/log_event/apply_patch/view_image(creview 09-07 E7 + 二轮 #1/#3:
-    // 默认人格明文要求调前两个,工具描述提到后两个);它必须住在引擎直注的契约段(profile 的 promptGuidance 覆盖不掉、且在人格之后),
+    // 无工具视图的兼容契约明确点名 apply_patch/view_image。实际 run 按本轮工具面覆盖人格要求(见 loop 用例)。
     // 判据:该行必须同时说 not available;其余直注文本提到的每个工具 ∈ 常驻集。
     const contract = chatContractSection({ pyExec: true, workspace: true });
     const overrides = contract.split('\n').filter((l) => l.includes('not available'));
@@ -264,8 +266,7 @@ describe('提示段级:Conversation Contract 与一致性', () => {
     for (const sec of direct) {
       for (const n of mentionedTools(sec)) expect(CHAT_PRESET_RESIDENT.has(n), `直注段提到了非常驻工具 ${n}`).toBe(true);
     }
-    // 记忆指引(可被 profile 覆盖的 guidance)只准提 deferred 的 search_sessions,绝不提 remember/log_event/read_log 工具名
-    // (自然语的 "do you remember" 不算);覆盖句不住这里(二轮 #1:promptGuidance 整段替换会把它丢掉)。
+    // 记忆指引只准提常驻或可加载的工具。覆盖句不住这里，避免被 profile 的 promptGuidance 整段替换。
     expect(CHAT_MEMORY_GUIDANCE).not.toContain('not available');
     for (const n of mentionedTools(CHAT_MEMORY_GUIDANCE)) {
       expect(CHAT_PRESET_RESIDENT.has(n) || CHAT_PRESET_DEFERRED.has(n), `记忆指引提到了 chat 够不到的 ${n}`).toBe(true);
@@ -316,10 +317,10 @@ async function setupLoop(): Promise<void> {
   await runMigration();
 }
 
-async function runToDone(sessionId: string, runId: string, agentConfig: Record<string, unknown>): Promise<void> {
+async function runToDone(sessionId: string, runId: string, agentConfig: Record<string, unknown>, extraInput: Record<string, unknown> = {}): Promise<void> {
   await createRun({
     id: runId, sessionId, userId: 'u1', appId: 'tangu', modelId: 'm1', assistantMessageId: `${runId}-a`,
-    input: { message: `hi ${runId}`, userMessageId: `${runId}-u`, attachments: [], agentConfig },
+    input: { message: `hi ${runId}`, userMessageId: `${runId}-u`, attachments: [], agentConfig, ...extraInput },
   });
   enqueueRun(sessionId, runId);
   const t0 = Date.now();
@@ -355,12 +356,21 @@ describe('loop 级:preset 是会话事实(空白会话锁,替换 D9)', () => {
     expect(lastSystem()).toContain('## Conversation Contract');
     expect(lastSystem()).not.toContain(PERSISTENCE_SECTION.split('\n')[0]);
     expect(lastSystem().split('\n').filter((l) => l.includes('apply_patch')).every((l) => l.includes('not available'))).toBe(true); // 只准出现在覆盖句里
-    // 默认人格保留(persona:'keep'),其 systemPrompt 明文要求调 remember/log_event → 记忆指引里的「不适用」句必须在人格之后压过它
+    // 人格里的用工具要求不能扩张权限。契约必须在人格之后，且在可被 profile 替换的记忆指引之前。
     const sys = lastSystem();
-    const personaAt = sys.indexOf("the user's default assistant in Forsion");
-    const overrideAt = sys.indexOf('do not apply in this conversation');
+    const personaAt = sys.indexOf(ARIOSO_SYSTEM_PROMPT.trim());
+    const personaToolAt = sys.indexOf('Use available skills and tools within permissions');
+    const contractAt = sys.indexOf('## Conversation Contract');
+    const overrideAt = sys.indexOf('Use only tools listed for this conversation, even if other instructions mention more.');
     expect(personaAt).toBeGreaterThan(-1);
-    expect(overrideAt).toBeGreaterThan(personaAt);
+    expect(personaToolAt).toBeGreaterThan(personaAt);
+    expect(contractAt).toBeGreaterThan(personaToolAt);
+    expect(overrideAt).toBeGreaterThan(contractAt);
+    expect(sys.indexOf(CHAT_MEMORY_GUIDANCE)).toBeGreaterThan(overrideAt);
+    expect(lastTools()).not.toContain('log_event');
+    expect(lastTools()).toContain('load_tools');
+    expect(sys).toContain('\n- log_event: ');
+    expect(sys).not.toContain('\n- apply_patch: ');
     // creview E1:chat 会话(存值已锁)绝不委托外部引擎——run 不带 preset 也算
     expect(await chatPresetLocked('S', {})).toBe(true);
     expect(await chatPresetLocked('S', { preset: 'coding' })).toBe(true);
@@ -397,5 +407,48 @@ describe('loop 级:preset 是会话事实(空白会话锁,替换 D9)', () => {
     await runToDone('B', 'R3', { execMode: 'sandbox' });
     expect(await storedPreset('B')).toBeNull();
     expect(lastTools()).toContain('remember');
+  });
+});
+
+// #1085:手机 App(client=mobile/*)报了原生渲染器 → 这一发有 intelligent_ui 与原生段,没有 HTML 卡;发给模型的系统提示与
+// 工具描述里一个字都不提 intelligent_ui_html / list_intelligent_cards(工具不在,提了就是让模型调不存在的工具)。visuals=off 两样一起没有。
+describe('loop 级:手机 App 的原生卡(#1085)', () => {
+  const PHONE = { client: 'mobile/2.14.7', clientCapabilities: ['intelligent-ui.v1', 'intelligent-ui.v2'] };
+  const sentText = (): string => JSON.stringify(llmPayloads[llmPayloads.length - 1]);
+  const addSession = (id: string) => query(`INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind) VALUES (?, 'u1', 'tangu', 't', 'm1', 'user')`, [id]);
+
+  it('手机:原生工具与段在、HTML 卡与应用卡目录都不在;关掉可视化后原生也一起撤', async () => {
+    await setupLoop();
+    await addSession('P1');
+    await runToDone('P1', 'P1R1', { execMode: 'sandbox' }, { ...PHONE, uiSettings: { visuals: { value: 'auto' } } });
+    expect(lastTools()).toContain('intelligent_ui');
+    for (const absent of ['intelligent_ui_html', 'list_intelligent_cards', 'manage_widget']) expect(lastTools()).not.toContain(absent);
+    expect(lastSystem()).toContain('## Intelligent UI');
+    expect(lastSystem()).toContain('## Computed Intelligent UI (version 2)');
+    expect(lastSystem()).not.toContain('## Visual cards');
+    expect(sentText()).not.toContain('intelligent_ui_html');
+    expect(sentText()).not.toContain('list_intelligent_cards');
+
+    await addSession('P2');
+    await runToDone('P2', 'P2R1', { execMode: 'sandbox' }, { ...PHONE, uiSettings: { visuals: { value: 'off' } } });
+    expect(lastTools()).not.toContain('intelligent_ui');
+    expect(lastSystem()).not.toContain('## Intelligent UI');
+
+    // 老手机(没报渲染器):和改造前一样什么都没有
+    await addSession('P3');
+    await runToDone('P3', 'P3R1', { execMode: 'sandbox' }, { client: 'mobile/2.13.0' });
+    expect(lastTools()).not.toContain('intelligent_ui');
+    expect(lastSystem()).not.toContain('## Intelligent UI');
+  });
+
+  it('桌面负对照:同一份能力在桌面上 HTML 卡与原生卡都在,段的次序照旧', async () => {
+    await setupLoop();
+    await addSession('D1');
+    await runToDone('D1', 'D1R1', { execMode: 'sandbox' }, { client: 'desktop/2.14.7', clientCapabilities: PHONE.clientCapabilities });
+    expect(lastTools()).toEqual(expect.arrayContaining(['intelligent_ui', 'intelligent_ui_html']));
+    const sys = lastSystem();
+    expect(sys.indexOf('## Visual cards')).toBeGreaterThan(-1);
+    expect(sys.indexOf('## Intelligent UI')).toBeGreaterThan(sys.indexOf('## Visual cards'));
+    expect(sys.indexOf('## Computed Intelligent UI')).toBeGreaterThan(sys.indexOf('## Intelligent UI'));
   });
 });

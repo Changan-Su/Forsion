@@ -267,3 +267,10 @@ describe('placeholder tool results (cut off mid-call)', () => {
     expect(inflightOf(odd)).toEqual({ state: 'started' })
   })
 })
+
+describe('an interrupted Intelligent UI call (#1090 07a)', () => {
+  it('still draws the card: no side effects, the part that arrived stays readable', () => {
+    const ui = { id: 'ui1', name: 'intelligent_ui', arguments: '{"document":"{\\"version\\":1', done: true, isError: false, inflight: { state: 'started' } } as never
+    expect(partitionToolSegment([ui])).toEqual([{ t: 'intelligent', event: ui }])
+  })
+})

@@ -1,9 +1,10 @@
+import { windowLayoutKey } from './windowSpace'
 import { WINDOW_SPACE_ID } from './uiMode'
 import { contentStorageKey } from './contentStorageScope'
 
 export function singleColumnKey(base: string): string {
   try {
-    if (WINDOW_SPACE_ID) return `${base}_space_${WINDOW_SPACE_ID}`
+    if (WINDOW_SPACE_ID) return windowLayoutKey(`${base}_space_${WINDOW_SPACE_ID}`)
     const w = new URLSearchParams(location.search).get('window')
     return w && w !== 'main' ? `${base}_${w}` : base
   } catch { return base } // node 测试无 location

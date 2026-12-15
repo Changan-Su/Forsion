@@ -57,14 +57,14 @@ async function main() {
   await win.waitForTimeout(2000)
 
   const g = await win.evaluate(() => {
-    const groups = [...document.querySelectorAll('.dv-groupview')]
+    const groups = [...document.querySelectorAll('.dv-groupview')].filter((el) => el.getBoundingClientRect().height > 0)
     const main = groups.find((x) => !x.querySelector('.wb-tab--icon'))
     const side = groups.find((x) => x.querySelector('.wb-tab--icon'))
     const box = (el) => (el ? el.getBoundingClientRect() : null)
-    // ⚠️.dv-tab 内部也有一个 .dv-react-part(自定义 tab 渲染器)—— 直接 querySelector 会抓到它
-    //   而不是内容区。必须用 > 直系选择器。踩过。
-    const card = main.querySelector('.dv-content-container > .dv-react-part')
-    const content = main.querySelector('.dv-content-container')
+    // Dockview 的常驻视图渲染在独立 overlay 上。只量可见正文，避免抓到 tab 内的 .dv-react-part。
+    const content = document.querySelector('.dv-render-overlay[data-lcl-loc="main"][data-lcl-visible="true"]')
+      ?? main.querySelector('.dv-content-container')
+    const card = content.querySelector(':scope > .dv-react-part')
     const tabs = main.querySelector('.dv-tabs-and-actions-container')
     const pill = main.querySelector('.dv-tab')
     const cs = getComputedStyle(content)
@@ -78,7 +78,7 @@ async function main() {
       rbBtnTop: +box(document.querySelector('.rb .rb-btn')).top.toFixed(1),
       sidePadTop: side ? getComputedStyle(side.querySelector('.dv-content-container')).paddingTop : 'n/a',
       // 各列视图容器的上边界(应当同线)+ 左侧栏第一个可见元素(它的内部留白最容易掉队)
-      viewTops: [...document.querySelectorAll('.wb-view')].map((v) => +box(v).top.toFixed(1)),
+      viewTops: [...document.querySelectorAll('.wb-view')].filter((v) => box(v).height > 0).map((v) => +box(v).top.toFixed(1)),
       sideFirstTop: (() => {
         const v = document.querySelector('.wb-view--left')
         if (!v) return null

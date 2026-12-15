@@ -10,6 +10,7 @@
  * 改之前(实跑过):原 rewriteDbRefs 按裸名一律改写 —— 同名两夹改 B 那份,A 里的 `[[Budget.db]]` 被改成 B 的新名,
  * 嵌入则两边一起换成 B 那张表;新名与别处同名时裸名写回会落到别处那份;新出现的同名文件抢走别人的裸链接也没人管。
  */
+import fc from 'fast-check'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
@@ -179,4 +180,20 @@ it('代码块里的不是引用,不改', async () => {
   await seed({ 'Budget.db': db('Budget'), 'Notes.md': '[[Budget.db]]\n\n```\n[[Budget.db]]\n```\n' })
   expect(await invoke(IPC.renameDbFile, 'Budget.db', 'Report')).toMatchObject({ newPath: 'Report.db', rewrittenPages: ['Notes.md'] })
   expect(await read('Notes.md')).toBe('[[Report.db]]\n\n```\n[[Budget.db]]\n```\n')
+})
+
+it('28822d7f8 / 319644399 • renaming a table preserves all bytes outside its title and relation paths', async () => {
+  let i = 0
+  await fc.assert(fc.asyncProperty(fc.constantFrom(' ', '\n  ', '\t'), fc.string(), async (space, value) => {
+    const dir = 'case' + ++i + '/'
+    const old = dir + 'Old.db', next = dir + 'New.db', ref = dir + 'Refs.db'
+    const table = (name: string, target: string) =>
+      '{"version":1,' + space + '"name":"' + name + '","future":{"name":' + JSON.stringify(value) +
+      ',"refDb":"' + old + '","id":9007199254740993},"columns":[{"id":"a","name":"Name","type":"text","refDb":' +
+      JSON.stringify(target) + ',"detail":{"refDb":"never"}}],"rows":[]}\n'
+    await seed({ [old]: table('Old', ref), [ref]: table('Refs', old) })
+    await invoke(IPC.renameDbFile, old, 'New')
+    expect(await read(next)).toBe(table('New', ref))
+    expect(await read(ref)).toBe(table('Refs', next))
+  }), { seed: 121219, numRuns: 8 })
 })

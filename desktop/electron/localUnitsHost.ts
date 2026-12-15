@@ -8,7 +8,7 @@
  *   · 本进程自己的写操作做完立刻核一次。
  * 每次都算一遍快照、和上一次比,真变了才广播(一次广播 = 渲染层重新 list 一次)。
  */
-import { BrowserWindow, app, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron'
+import { BrowserWindow, app, dialog, ipcMain, nativeImage, shell, type IpcMainInvokeEvent } from 'electron'
 import { existsSync, unwatchFile, watch, watchFile } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { LocalUnitChannel, LocalUnitsResult, LocalUnitsSnapshot } from '../shared/localUnits'
@@ -16,10 +16,10 @@ import { LOCAL_UNIT_MARKER, LOCAL_UNIT_REGISTRY } from '../shared/localUnits'
 import { defineMainMessages, mt } from './mainI18n'
 import {
   LOCAL_UNIT_RUN_FILE, addExistingLocalUnit, createLocalUnit, isLocalUnitId, listLocalUnits, localUnitDisplayPath, localUnitPaths,
-  lookupLocalUnit, quitLocalUnitsForInstall, readLocalUnitRegistry, removeLocalUnit, renameLocalUnit, type LocalUnitsContext,
+  lookupLocalUnit, quitLocalUnitsForInstall, readLocalUnitMarker, readLocalUnitRegistry, removeLocalUnit, renameLocalUnit, type LocalUnitsContext,
 } from './localUnits'
 import type { PathGuard } from './pathOverlap'
-import type { WindowShortcutResult } from './spaceShortcut'
+import { iconPngFromDataUrl, type WindowShortcutResult } from './spaceShortcut'
 
 export const LOCAL_UNITS_MESSAGES = defineMainMessages({
   'main.localUnits.refuseTitle': { zh: '无法打开这台 Unit', en: "Can't open this Unit" },
@@ -62,6 +62,7 @@ export interface LocalUnitsHostDeps {
   /** 发起方是主窗(且可信)。 */
   isMainSender: (e: IpcMainInvokeEvent) => boolean
   mainWindow: () => BrowserWindow | null
+  setTaskbarIcon?: (window: BrowserWindow, icon: Electron.NativeImage) => void
   showMainWindow: () => void
   /** 拉起一份 Forsion(不给 unitId = 默认那台;quit = 叫那台退出)。拉不起来 = false。 */
   spawnInstance: (o: { unitId?: string; quit?: boolean }) => boolean
@@ -212,6 +213,27 @@ export function createLocalUnitsHost(d: LocalUnitsHostDeps): LocalUnitsHost {
     if (r.ok) return { ok: true }
     return { ok: false, code: 'io', detail: 'detail' in r && r.detail ? `${r.code}: ${r.detail}` : r.code }
   })
+  const { self, setTaskbarIcon } = d
+  if (process.platform === 'win32' && self && setTaskbarIcon) {
+    ipcMain.handle('localUnits:setTaskbarIcon', (e, glyph: unknown, png: unknown): boolean => {
+      if (!d.isMainSender(e) || typeof glyph !== 'string') return false
+      const win = d.mainWindow()
+      if (!win) return false
+      const data = iconPngFromDataUrl(png, 1024 * 1024)
+      if (!data) return false
+      const width = data.readUInt32BE(16)
+      const height = data.readUInt32BE(20)
+      if (width < 1 || width > 1024 || height !== width) return false
+      const image = nativeImage.createFromBuffer(data)
+      if (image.isEmpty()) return false
+      const resized = image.resize({ width: 256, height: 256, quality: 'best' })
+      // Rendering and decoding can outlast a rename from another Unit window.
+      const marker = readLocalUnitMarker(self.dir)
+      if (marker?.id !== self.id || marker.channel !== d.channel || marker.icon !== glyph) return false
+      setTaskbarIcon(win, resized)
+      return true
+    })
+  }
 
   return {
     async quitRunningForInstall(timeoutMs = 15_000) {

@@ -13,7 +13,7 @@
  * 用法:cd desktop && npx electron-vite build && npm run check:r5narrow
  */
 const path = require('path')
-const { launch, boot, enterSpace, sleep, shotDir, makeReporter } = require('./lib/uiux-electron.cjs')
+const { launch, boot, enterSpace, openAutomation, sleep, shotDir, makeReporter } = require('./lib/uiux-electron.cjs')
 
 const OUT = shotDir('r5narrow')
 const { check, note, summary } = makeReporter()
@@ -38,7 +38,9 @@ const resize = async (app, w, h) => { await app.evaluate(({ BrowserWindow }, [w,
 async function tabNames(win, lang) {
   const want = lang === 'en' ? { inbox: 'Inbox', automation: 'Automation', public: 'Published' } : { inbox: '收件箱', automation: '自动化', public: '已发布' }
   for (const [space, name] of Object.entries(want)) {
-    if (!(await enterSpace(win, space))) { note(`A ${lang} ${space} Space 不在(本构建没开)`); continue }
+    // 自动化 12-12 并进 Tangu:走左栏「自动化」行(主区标签照旧叫「自动化」),行不在就红。
+    if (space === 'automation') { check(`A ${lang} 进入自动化(Tangu 左栏行)`, await openAutomation(win)) }
+    else if (!(await enterSpace(win, space))) { note(`A ${lang} ${space} Space 不在(本构建没开)`); continue }
     await sleep(500)
     const seen = await tabs(win)
     check(`A ${lang} ${space}:主区标签叫「${name}」`, seen.includes(name), JSON.stringify(seen))
@@ -60,12 +62,13 @@ async function main() {
     check('A en 笔记 Space 叫 Notes', notes.some((n) => /^Notes\b/.test(n)), JSON.stringify(notes))
 
     // ── C 自动化工具栏:宽窗字露着 ──
-    if (await enterSpace(win, 'automation')) {
+    check('C 进入自动化(Tangu 左栏行)', await openAutomation(win))
+    {
       await sleep(500)
       const btn = win.locator('.t2sw-plug-toolbar .t2sw-plug-btn').first()
       const wide = await btn.evaluate((b) => ({ bar: b.parentElement.getBoundingClientRect().width, label: !!b.querySelector('.t2sw-plug-btn-label')?.offsetParent, name: b.getAttribute('aria-label') }))
       check('C 宽窗:工具栏 ≥ 260 时「New automation」字露着', wide.bar < 260 || wide.label, JSON.stringify(wide))
-    } else note('C 自动化 Space 不在(本构建没开)')
+    }
 
     // ── E 笔记空态提示(5.18):首列固定 26px,三行文字起点对齐 ──
     if (await enterSpace(win, 'amadeus')) {
@@ -80,7 +83,7 @@ async function main() {
       else note('E 没看到笔记空态(库里已开着笔记)')
       await shoot(win, 'notes-empty-1512-en')
     }
-    for (const sp of ['home', 'tangu', 'automation']) if (await enterSpace(win, sp)) { await sleep(500); await shoot(win, `${sp}-1512-en`) }
+    for (const sp of ['home', 'tangu', 'automation']) if (sp === 'automation' ? await openAutomation(win) : await enterSpace(win, sp)) { await sleep(500); await shoot(win, `${sp}-1512-en`) }
 
     // ── 880 窄窗 ──
     await resize(app, 880, 900)
@@ -106,7 +109,8 @@ async function main() {
     } else note('B 主页 Space 不在')
 
     // C 自动化工具栏:窄
-    if (await enterSpace(win, 'automation')) {
+    check('C 880 进入自动化(Tangu 左栏行)', await openAutomation(win))
+    {
       await sleep(600)
       const btn = win.locator('.t2sw-plug-toolbar .t2sw-plug-btn').first()
       const narrow = await btn.evaluate((b) => ({ bar: b.parentElement.getBoundingClientRect().width, label: !!b.querySelector('.t2sw-plug-btn-label')?.offsetParent, icon: !!b.querySelector('.t2sw-plug-btn-ic')?.offsetParent, w: b.getBoundingClientRect().width, name: b.getAttribute('aria-label') }))

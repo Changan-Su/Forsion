@@ -31,7 +31,8 @@ import { WRITE_TOOLS, writeTargetsOf } from '../tools/writeTargets.js';
 import type { ToolCall } from '../core/types.js';
 import { runHooks } from '../hooks/index.js';
 import { currentAgentSlug } from '../seams/runContext.js';
-import { canonicalToolName, declaredApproval, declaredApprovalPreview, toolNameSpellings } from '../tools/toolRegistry.js';
+import { canonicalToolName, declaredApproval, declaredApprovalPreview, declaredPreflight, declaredToolSchemas, toolNameSpellings } from '../tools/toolRegistry.js';
+import { invalidArgsMessage, parseArgsForPreflight } from './approvalArgs.js';
 import { SITE_GRANT_ACTIONS, USER_BROWSER_ACTIONS, userBrowserActionGated, userBrowserSite } from '../tools/builtin/browserTools.js';
 import { grantSite, isSiteGranted } from './browserSiteGrants.js';
 import { getRawSection } from '../core/config.js';
@@ -79,6 +80,9 @@ export interface ApprovalDecision {
   action: ApprovalAction;
   /** Set only when the user approves an interactive card. */
   userConfirmed?: true;
+  /** 插件参数校验没过(缺必填参数 / 顶层类型明显错 / 官方插件 preflight 回了错误):拒绝来自引擎,
+   *  rejectReason 是给模型的 `Error: Not run — …`。调用方据此别记成「用户拒绝」。 */
+  invalidArgs?: true;
   /** 用户在审批时修改了参数（如改 bash 命令）：用这份覆盖原 call 的 arguments 执行。 */
   argsOverride?: Record<string, any>;
   /** 拒绝原因（仅规则自动拒绝时有）：让模型与用户都看得见是**哪条规则**挡的，否则无从调起。 */
@@ -644,6 +648,12 @@ export const UNATTENDED_REJECT_REASON = 'This unattended run cannot ask for appr
 // 同 run 审批串行化(Codex 评审 07-30 #2):TUI 的审批 UI 是单槽,通道端收到首个决定即退订——
 // 并行子代理同时弹审批会互相顶掉,后到的一直挂到超时。同 run 的请求排队逐个发布。
 const approvalQueues = new Map<string, Promise<unknown>>(); // runId -> 队尾
+const SUPERSEDED_REJECT_REASON = 'The user changed the request before approval. Reassess the current turn.';
+interface ApprovalRequestOptions {
+  parked?: boolean;
+  browser?: BrowserApprovalInfo;
+  approvalTurnIsCurrent?: () => boolean;
+}
 // 审批托盘客户端起的 run(POST /agent/runs 带 approval_tray,agentLoop 登记):桌面把待批卡攒在输入框上方、
 // 按 approvalId 各自兑现,不怕互相顶掉 → 同 run 的审批一起发出去,不再排队。TUI / 通道 / 其它入口照旧串行。
 const trayRuns = new Set<string>();
@@ -665,7 +675,7 @@ export function requestApproval(
   previewI18n?: ApprovalPreviewI18n,
   /** parked:调用方不等这个决定、这一轮照常往下跑(gateToolCall 带 park)—— 多账号模式的名额不在这里还。
    *  browser:动作落在用户自己的浏览器上(审批卡的网站栏与「允许这个网站」)。 */
-  opts?: { parked?: boolean; browser?: BrowserApprovalInfo },
+  opts?: ApprovalRequestOptions,
 ): Promise<ApprovalDecision> {
   // 无人值守 run 没人答:当场拒(gateToolCall 的同名分支只管自己那条路;引擎委派中继 / 外部引擎主循环直调这里)。
   if (isUnattendedRun(runId)) return Promise.resolve({ action: 'reject', rejectReason: UNATTENDED_REJECT_REASON });
@@ -686,10 +696,12 @@ function requestApprovalNow(
   reason?: ApprovalReason,
   origin?: RemoteInfo,
   previewI18n?: ApprovalPreviewI18n,
-  opts?: { parked?: boolean; browser?: BrowserApprovalInfo },
+  opts?: ApprovalRequestOptions,
 ): Promise<ApprovalDecision> {
   // 中止 ≠ 用户拒绝:按拒绝兑现,但原因写清(主 loop 随后抛 AbortLikeError 不会读到;子代理等其它消费方会)
   if (signal?.aborted) return Promise.resolve({ action: 'reject', rejectReason: ABORTED_REJECT_REASON });
+  // The previous prompt can hold this run's queue across a change of turn.
+  if (opts?.approvalTurnIsCurrent?.() === false) return Promise.resolve({ action: 'reject', rejectReason: SUPERSEDED_REJECT_REASON });
   const approvalId = nextApprovalId();
   // P1 · K3:受保护路径的审批只在执行设备本机批准 —— 兑现路由 / 异步审批 / 通道据此拒远端「批准」,卡片据此不给远端批准键。
   const localOnly = reason?.kind === 'protected';
@@ -1380,6 +1392,22 @@ export async function gateToolCall(
   if (permV.block) return { action: 'reject', rejectReason: 'Denied by a PermissionRequest hook.' };
   // hook 的 allow 对远程污点 run 同样不越过上限档(C3):上限档本身要问的,hook 也不代答;block 照常生效。
   if (permV.allow && !protectedAsk && !alwaysAsk && !(cap && (await capWouldAsk(call, cap, escCtx, remote)))) return { action: 'approve' };
+  // 弹卡前和改参重闸都校验插件参数,错误直接回模型。没人能答的 run 走下面的无人值守拒绝。
+  if (!(ctx.unattended && !ctx.approvalDeferral)) {
+    const schemas = declaredToolSchemas(name, ctx.profile, profileOrUndefined());
+    const invalid = schemas && invalidArgsMessage(name, call.function.arguments, schemas);
+    if (invalid) return { action: 'reject', rejectReason: invalid, invalidArgs: true };
+    const preflight = declaredPreflight(name, ctx.profile, profileOrUndefined());
+    const pfArgs = preflight ? parseArgsForPreflight(call.function.arguments) : null;
+    if (preflight && pfArgs) {
+      let msg: unknown;
+      try { msg = preflight(pfArgs); } catch { msg = undefined; }
+      if (typeof msg === 'string' && msg.trim()) {
+        return { action: 'reject', rejectReason: /^Error:/.test(msg) ? msg : `Error: ${msg}`, invalidArgs: true };
+      }
+    }
+  }
+
   // 改参重闸:「这个档位下这个工具要不要问」刚在审批卡上被答过(批准者就是在那张卡上改的参数),不问第二遍 ——
   // 否则桌面 / TUI 改完 bash 命令还得再批一次。越界写与 custom ask 规则看的是**参数**,照新参数重问(上面的 deny 规则与 hook 也已按新参数判过)。
   if (editedOnCard && !escalate && !forceAsk && !protectedAsk) return { action: 'approve' };
@@ -1404,6 +1432,9 @@ export async function gateToolCall(
         : escalate
           ? { kind: 'escalate', mode }
           : control ? { kind: 'control', mode } : { kind: 'mode', mode };
+  if (ctx.approvalTurnIsCurrent?.() === false) {
+    return { action: 'reject', rejectReason: SUPERSEDED_REJECT_REASON };
+  }
   // 无人值守且没有异步审批通道(自动化 / Muse 完全通行档,被远端 steer 染色后才会走到这里):没人答,await 就是永久挂起 → 直接拒。
   if (ctx.unattended && !ctx.approvalDeferral) {
     return { action: 'reject', rejectReason: UNATTENDED_REJECT_REASON };
@@ -1411,13 +1442,16 @@ export async function gateToolCall(
   // 无人值守 run:没有订阅者能应答 approval_request,await 就是永久卡死 → 排队 / 代批(动态 import 防模块环)。
   if (ctx.approvalDeferral) {
     const { deferApproval } = await import('./pendingApprovals.js');
+    if (ctx.approvalTurnIsCurrent?.() === false) return { action: 'reject', rejectReason: SUPERSEDED_REJECT_REASON };
     // 控制面不交给代批判官(评审 #2):判官的放行口径是「可逆 / 在工作区内」,答不了「要不要让某个 agent 到点无人值守全开跑」,
     // 而 H1 的约定是这类调用必须由用户本人点头 → 'agent' 档也按 'queue' 排队进收件箱。
     return deferApproval(runId, call, preview, reason, control ? { ...ctx, approvalDeferral: 'queue' } : ctx);
   }
   // 挂起(park)的这张,以及它兑现途中改参数后的重闸(主循环同样不等它):名额不在审批这里还(services/runAdmission.ts)
   const parkedWait = !!ctx.park || !!ctx.parkedWait;
-  const decided = requestApproval(runId, call, preview, signal, reason, remote, previewI18n, { parked: parkedWait, ...(browserCard ? { browser: browserCard } : {}) }).then(async (d): Promise<ApprovalDecision> => {
+  const decided = requestApproval(runId, call, preview, signal, reason, remote, previewI18n, {
+    parked: parkedWait, approvalTurnIsCurrent: ctx.approvalTurnIsCurrent, ...(browserCard ? { browser: browserCard } : {}),
+  }).then(async (d): Promise<ApprovalDecision> => {
     if (d.action === 'reject') return d;
     let out: ApprovalDecision = { action: 'approve' };
     if (d.argsOverride) {

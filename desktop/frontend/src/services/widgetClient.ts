@@ -3,6 +3,7 @@
 // ⚠️ 读不到 ≠ 删了:unreadable / missing 只画占位,摆放原样留着。
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { engineFetch, homeTarget } from './engine/targets'
+import { currentPlatform } from './platform'
 
 export interface WidgetRecordRow { id: string; cells: Record<string, unknown> }
 export interface WidgetOriginal {
@@ -129,6 +130,11 @@ export function savedWidgetOf(result: unknown): SavedWidget | null {
   if (!m) return null
   const scope = m[4] === 'saved to this project' ? 'project' : m[4] === 'saved to you' ? 'agent' : 'user'
   return { name: m[1], id: m[2], rev: Number(m[3]), scope }
+}
+
+/** Saved calls use the widget's identity instead of a chat anchor on desktop only. */
+export function savedChatWidget(event: { done?: boolean; isError?: boolean; result?: unknown }): SavedWidget | null {
+  return event.done && !event.isError && currentPlatform() === 'desktop' ? savedWidgetOf(event.result) : null
 }
 
 const WIDGET_TOOLS = new Set(['intelligent_ui', 'sketch', 'manage_widget'])

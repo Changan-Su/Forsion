@@ -53,10 +53,10 @@ const safeDecode = (s: string): string => { try { return decodeURIComponent(s) }
  *  去掉强调等标记后的文字恰好是 `![[..]]`)。按行近似:前面只有列表 / 任务 / 引用标记,GFM 表格行里看它所在的那一格;
  *  两侧可以包着成对的强调符号(`**![[x.db]]**`)。和编辑器的对照钉在 unified/dbRefEmbedParity.test.ts。 */
 const BLOCK_PREFIX = /^\s*(?:(?:>\s?)|(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)*([*_~=]*)$/
-export function isBlockEmbedAt(line: string, at: number, len: number): boolean {
+export function isBlockEmbedAt(line: string, at: number, len: number, table = false): boolean {
   let before = line.slice(0, at)
   let after = line.slice(at + len)
-  if (/^\s*\|/.test(line)) {
+  if (table || /^\s*\|/.test(line)) {
     // 表格行:只看这一格(未转义的 `|` 是格界)
     const bars = (t: string): number[] => {
       const out: number[] = []
@@ -75,6 +75,29 @@ export function isBlockEmbedAt(line: string, at: number, len: number): boolean {
   const close = /^([*_~=]*)\s*$/.exec(after)
   return !!open && !!close && open[1] === [...close[1]].reverse().join('')
 }
+/** GFM tables also allow rows without an outer pipe. Only treat a pipe in prose
+ * as a cell boundary when the header and delimiter have the same column count. */
+export function mapDbLines(source: string, edit: (line: string, table: boolean) => string): string {
+  let lastRow = -2
+  const cells = (s: string) => s.trim().replace(/\\\|/g, 'x').replace(/^\||\|$/g, '').split('|')
+  return mapOutsideFences(source, (line, index, next) => {
+    if (!line.trim()) return line
+    // A thematic break terminates a table even without an intervening blank line.
+    if (lastRow === index - 1 && /^(?:\*{3,}|-{3,}|_{3,})$/.test(line.replace(/[ \t\r]/g, ''))) return line
+    let table = lastRow === index - 1 && !/^ {0,3}(?:>|#{1,6}\s|[*+-]\s|\d+[.)]\s)/.test(line)
+    if (!table && next?.includes('|') && next.includes('-') && line.includes('|')) {
+      const bars = cells(next)
+      table = bars.every(c => /^\s*:?-+:?\s*$/.test(c)) && cells(line).length === bars.length
+    }
+    if (table) lastRow = index
+    return edit(line, table)
+  }, true)
+}
+
+// Only qualified embed paths get URI decoded. Encode the new segments once,
+// leaving the original reference's directory (which may already be encoded) alone.
+const encodePath = (s: string) => s.replace(/[%#|\[\]]/g, encodeURIComponent)
+
 /** dir + rel 拼成库相对路径(消 '.'/'..');越出库根 → null(resolveAttachment 同样拒绝库外)。 */
 const joinRel = (dir: string, rel: string): string | null => {
   const out: string[] = []
@@ -145,11 +168,11 @@ export function rewriteDbRefs(source: string, pageRel: string, plan: DbRenamePla
   const newRel = canon(plan.newRel, plan.after)
   const names = new Set(dbRenameBareNames(oldRel, newRel).map(lower))
   const pageDir = dirOf(norm(pageRel))
-  return mapOutsideFences(source, (line) => {
+  return mapDbLines(source, (line, table) => {
     const masked = line.includes('`') ? outsideCodeSpans(line, s => s, code => CODE_MASK.repeat(code.length)) : line
     return line.replace(/(!?)\[\[([^\]\n]+)\]\]/g, (m, bang: string, inner: string, at: number) => {
       if (masked[at] === CODE_MASK) return m
-      const embed = bang === '!' && isBlockEmbedAt(line, at, m.length)
+      const embed = bang === '!' && isBlockEmbedAt(line, at, m.length, table)
       // 名字止于第一个 `|`、表格里的 `\|`,双链还止于 `#`(同 rewriteNoteRefs.splitInner / resolveWikiTarget):
       // 尾巴(别名 / 视图 / 锚点)原样接回。带 `#` 的独占一段的 `![[..]]` 编辑器不当表格嵌入,不管。
       const cut = inner.search(embed ? /\\\||\|/ : /\\\||[#|]/)
@@ -168,13 +191,17 @@ export function rewriteDbRefs(source: string, pageRel: string, plan: DbRenamePla
       const wantBase = baseOf(want)
       // 原文带路径 → 保持带路径(只换最后一段),不替用户降级成裸名;再试库根全路径;嵌入还能写页相对路径
       // (`./Report.db` 能钉住库根那份,双链没有这种写法)。
-      const cands = [t.includes('/') ? t.slice(0, t.lastIndexOf('/') + 1) + wantBase : wantBase, want]
-      if (embed) cands.push(relFrom(pageDir, want))
-      const hit = cands.find(points)
+      const pathRef = (path: string) => embed && path.includes('/') ? encodePath(path) : path
+      const first = t.includes('/') ? t.slice(0, t.lastIndexOf('/') + 1) + (embed ? encodePath(wantBase) : wantBase) : wantBase
+      const cands = [first, pathRef(want)]
+      if (embed) cands.push(encodePath(relFrom(pageDir, want)))
+      // Delimiters would terminate the target before the resolver ever sees it.
+      const usable = (ref: string) => !/[#|\]]/.test(ref) && !(embed && ref.includes('['))
+      const hit = cands.find(ref => usable(ref) && points(ref))
       if (hit) return `${bang}[[${hit}${suffix}]]`
       // 写不出精确指得到它的形态(只剩双链指库根文件、被别处同名文件遮蔽这一种):原本指旧文件的,旧名已不再指它,
       // 换成新名(至少名字对,同改前的行为);只是被遮蔽的那些不动,不比原样更好。
-      return toOld ? `${bang}[[${cands[0]}${suffix}]]` : m
+      return toOld && !embed && usable(first) ? `${bang}[[${cands[0]}${suffix}]]` : m
     })
   })
 }

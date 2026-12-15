@@ -24,6 +24,7 @@ import { normalizeClientResult, normalizeUiValues, sanitizeText } from './runs.j
 import { parseRemoteOrigin, remoteArgsOverrideRejected, remoteArgsOverrideBody, taintRunRemote, type RemoteInfo } from '../services/remoteOrigin.js';
 import { listPrompts, onPromptChange, promptsRev, sessionAttention, sweepTerminal, type AnswerBy, type PendingPrompt } from '../services/pendingPromptIndex.js';
 import { resolveClientAction } from '../services/clientAck.js';
+import { resolveRenderReceipt } from '../services/renderReceipts.js';
 
 const router = Router();
 
@@ -218,6 +219,20 @@ router.post('/agent/runs/:runId/inquiries/:inquiryId', authMiddleware, async (re
         : null;
       if (!out) return res.status(410).json({ detail: 'client action is no longer pending' });
       return res.json({ ok: true, ...out });
+    }
+    // HTML 卡的渲染回执(#1089):rr_<callId>,电文 { phase, stage?, message?, count?, rev?, beforeAccept?, blank? }。同样没有 answer,
+    // 同样排在 answer 必填判定之前。404 = run 不属于调用者;不在等待 / 已终态 / 次数用完 / 迟到(run 已收尾)一律 410。
+    if (req.params.inquiryId.startsWith('rr_')) {
+      const run0 = await getRunForUser(req.params.runId, userId);
+      if (!run0) return res.status(404).json({ detail: 'Run not found' });
+      const callId = req.params.inquiryId.slice(3);
+      if (!callId || callId.length > 256 || !resolveRenderReceipt(req.params.runId, callId, req.body)) {
+        return res.status(410).json({ detail: 'render receipt is no longer pending' });
+      }
+      // 失败回执里的诊断文本会进这条 run 后续的模型上下文 → 与 ui_ 分支同理染色。
+      const remoteRr = parseRemoteOrigin(req.headers);
+      if (remoteRr) taintRunRemote(req.params.runId, remoteRr);
+      return res.json({ ok: true });
     }
     // 界面动作回执(set_ui_setting / run_ui_command)搭这条路进来 —— **只借路由,不借电文**。
     // 为什么不自开一条:云端网关(server/microserver/agent-core/fleetDispatch.ts)只代理

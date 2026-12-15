@@ -7,12 +7,13 @@
  * 行只带元信息(时间/状态/摘要),不按 run 切片消息——主区恒显完整会话尾部。
  */
 import React, { useEffect, useState } from 'react'
-import { CheckCircle2, CircleAlert, Eye } from 'lucide-react'
+import { Clock, CheckCircle2, CircleAlert, Eye } from 'lucide-react'
 import { Skeleton } from '@lcl/engine'
 import './messages'
 import { useApp } from '../../stores/appStore'
 import { useAutomation, sessionForTrigger } from '../../stores/automationStore'
 import { getAutomationExecutions, getAutomationRuns, getHistorianActivity } from '../../services/backendService'
+import { executionPhase } from './executionPhase'
 import { useI18n } from '../../i18n'
 import { fmtTime } from './lib'
 import type { AutomationExecutionInfo, AutomationRunInfo, HistorianActivityItem, TanguDesktopConfig } from '../../types'
@@ -110,23 +111,32 @@ export const ExecutionsList: React.FC<{ triggerId: string }> = ({ triggerId }) =
   if (!rows.length) return <div className="auto-runs-empty">{t('automation.ux.runEmpty')}</div>
   return <>{rule?.observe && <div className="auto-hint">{t('automation.ux.observeSummary', {
     days: String(Math.max(1, Math.floor((Date.now() - Date.parse(rule.observeSince || '')) / 86_400_000) || 1)), hits: String(rule.observeHits ?? 0),
-  })}</div>}<div className="auto-executions">{rows.map((r, index) => (
+  })}</div>}<div className="auto-executions">{rows.map((r, index) => {
+    const phase = executionPhase(r)
+    return (
     <details key={r.id} className="auto-execution" open={index === 0 ? true : undefined}>
       <summary>
-        <span className={`auto-dot ${dotClass(r.status)}`} />
+        <span className={`auto-dot ${dotClass(phase)}`} />
         <time>{fmtTime(r.created_at)}</time>
-        <span className="auto-execution-status">{['done', 'failed', 'running', 'queued', 'observed'].includes(r.status) ? t(`automation.ux.${r.status}`) : r.status}</span>
+        <span className="auto-execution-status">{phase === 'unverified' ? t('delivery.unverified') : phase === 'unknown' ? t('delivery.unknown')
+          : ['done', 'failed', 'running', 'queued', 'observed'].includes(phase) ? t(`automation.ux.${phase}`) : phase}</span>
         <span className="auto-hint">{t(r.status === 'observed' ? 'automation.ux.observeOrigin' : r.origin === 'auto' ? 'automation.ux.autoOrigin' : 'automation.ux.manualOrigin')}</span>
       </summary>
       {r.error && <p className="auto-execution-error">{r.error}</p>}
       <ol>{r.steps.map((step, i) => <li key={i}>
-        {step.observed ? <Eye size={14} /> : step.ok ? <CheckCircle2 size={14} /> : <CircleAlert size={14} />}
-        <div><strong>{t('automation.ux.stepResult', { n: String(i + 1), type: t(`automation.step.${step.type}`) })}{step.tool ? ` · ${step.tool}` : ''}</strong><p>{[step.row && t('automation.ux.hitRow', { row: step.row }), step.target, step.summary].filter(Boolean).join(' · ')}</p></div>
+        {step.observed ? <Eye size={14} /> : step.type === 'agent_run' && step.ok
+          ? ['failed', 'aborted', 'interrupted'].includes(step.executionStatus || '') ? <CircleAlert size={14} /> : <Clock size={14} />
+          : step.ok ? <CheckCircle2 size={14} /> : <CircleAlert size={14} />}
+        <div><strong>{t('automation.ux.stepResult', { n: String(i + 1), type: t(`automation.step.${step.type}`) })}{step.tool ? ` · ${step.tool}` : ''}</strong><p>{[step.row && t('automation.ux.hitRow', { row: step.row }), step.target, step.type === 'agent_run' && !step.observed && step.ok
+          ? step.executionStatus === 'done' ? t('delivery.unverified')
+            : ['interrupted', 'aborted'].includes(step.executionStatus || '') ? t('automation.ux.failed')
+            : ['running', 'queued', 'failed'].includes(step.executionStatus || '') ? t(`automation.ux.${step.executionStatus}`) : t('delivery.unknown')
+          : step.summary].filter(Boolean).join(' · ')}</p></div>
       </li>)}</ol>
       {r.status === 'observed' && <p className="auto-hint">{t(r.steps.some((s) => s.type.startsWith('db_row')) ? 'automation.ux.observedNoteDb' : 'automation.ux.observedNote')}</p>}
       {!r.steps.length && <p className="auto-hint">{t('automation.ux.noSteps')}</p>}
     </details>
-  ))}</div></>
+  )})}</div></>
 }
 
 const RunsList: React.FC<{ sessionId: string }> = ({ sessionId }) => {

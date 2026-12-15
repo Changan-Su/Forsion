@@ -353,6 +353,8 @@ export function installNativeChrome(): void {
   }
 
   void plugin.addListener('action', (e) => {
+    // Native Dock and capsule taps bypass the DOM pointer listeners.
+    window.dispatchEvent(new Event('forsion:chrome-interaction'))
     if ((e.action === 'space' || e.action === 'spaceLong') && typeof e.id === 'string') dispatchNativeChromeSpace(e.id, e.action === 'spaceLong')
     // The avatar exists only on a first-level shell page: a tap that arrives after a page / overlay took the bar
     // (settings, a sheet) or after the shell went one level down must not open the account menu over it.

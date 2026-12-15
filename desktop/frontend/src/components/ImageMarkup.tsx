@@ -5,6 +5,7 @@
  * 看图器的左右切图、点空白关闭、下拉关闭在这一态都停用 —— 标记在这里,误关就全丢。
  * 数据与发出去的正文见 imageMarkupModel.ts。方案页:docs/ToBeImproved/生图多张与标注改图方案_2026-11-23/index.html
  */
+import { observeViewport } from '../amadeus/components/useAvailableViewport'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type PointerEvent as ReactPointerEvent } from 'react'
 import { ArrowUp, Brush, Circle, MapPin, Plus, Redo2, Undo2, X } from 'lucide-react'
 import { registerMessages, translate as tr } from '../i18n'
@@ -51,6 +52,9 @@ interface Props {
   compact: boolean
   initial?: Mark[]
   /** send = 直接发出去(单张);collect = 标完交回给总览(多张一起改) */
+  collectLabel?: string
+  collectHint?: string
+  embedded?: { remember: (marks: Mark[]) => void }
   mode: 'send' | 'collect'
   onCancel: () => void
   onSubmit?: (marks: Mark[], overall: string) => Promise<boolean>
@@ -66,7 +70,7 @@ type Draft = { kind: MarkKind; x0: number; y0: number; pts: Array<[number, numbe
 const PW = 280, GAP = 24, DOCK = 50, MAX_ZOOM = 6
 const TOOLS: Array<{ k: MarkKind; icon: typeof Circle }> = [{ k: 'ellipse', icon: Circle }, { k: 'pin', icon: MapPin }, { k: 'stroke', icon: Brush }]
 
-export function ImageMarkup({ src, name, w, h, compact, initial, mode, onCancel, onSubmit, onCollect, backRef }: Props) {
+export function ImageMarkup({ src, name, w, h, compact, initial, mode, embedded, collectLabel, collectHint, onCancel, onSubmit, onCollect, backRef }: Props) {
   const rootRef = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
   const sheetRef = useRef<HTMLDivElement>(null)
@@ -83,7 +87,18 @@ export function ImageMarkup({ src, name, w, h, compact, initial, mode, onCancel,
   const [overall, setOverall] = useState('')
   const [space, setSpace] = useState(false)
   const [confirm, setConfirm] = useState(false)
+  const discard = useRef<HTMLDialogElement>(null)
+  useLayoutEffect(() => {
+    const dialog = discard.current
+    if (!dialog || !confirm) return
+    dialog.showModal()
+    const stop = observeViewport(dialog)
+    return () => { stop(); dialog.close() }
+  }, [confirm])
   const [busy, setBusy] = useState(false)
+  useLayoutEffect(() => {
+    embedded?.remember?.(pop ? marks.map(m => m.id === pop.id ? { ...m, text: pop.text } : m) : marks)
+  }, [embedded, marks, pop])
 
   useLayoutEffect(() => {
     const el = bodyRef.current
@@ -176,9 +191,10 @@ export function ImageMarkup({ src, name, w, h, compact, initial, mode, onCancel,
   useEffect(() => { if (pop) popInput.current?.focus({ preventScroll: true }) }, [pop?.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // 收集模式里标记没动过就直接回去(进来时带着的那些不算「要放弃的」)
+  const dismissConfirm = () => { discard.current?.close(); setConfirm(false) }
   const leave = (): void => { if (marks.length && (mode === 'send' || hist.past.length)) setConfirm(true); else onCancel() }
   const escape = (): void => {
-    if (confirm) setConfirm(false)
+    if (confirm) dismissConfirm()
     else if (pop) dropPop()
     else leave()
   }
@@ -196,7 +212,12 @@ export function ImageMarkup({ src, name, w, h, compact, initial, mode, onCancel,
     if (busy) return
     const final = pop ? marks.map((m) => (m.id === pop.id ? { ...m, text: pop.text.trim() } : m)) : marks
     setPop(null)
-    if (mode === 'collect') { onCollect?.(final); return }
+    if (mode === 'collect') {
+      // The owner may close while rendering the marked copy. Retain the last open note.
+      setMarks(final)
+      onCollect?.(final)
+      return
+    }
     if (!final.length || !onSubmit) return
     setBusy(true)
     const ok = await onSubmit(final, overall).catch(() => false)
@@ -209,6 +230,7 @@ export function ImageMarkup({ src, name, w, h, compact, initial, mode, onCancel,
   keyRef.current = (e: KeyboardEvent): void => {
     if (e.isComposing || e.keyCode === 229) return
     const t = e.target as HTMLElement | null
+    if (embedded && (!rootRef.current?.contains(t) || e.key === 'Tab')) return
     // 只认这一层里的输入框:焦点若跑到底下的聊天输入框,回车不能当成这里的「发送」
     const typing = !!t && rootRef.current?.contains(t) === true && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)
     const mod = e.metaKey || e.ctrlKey
@@ -216,13 +238,16 @@ export function ImageMarkup({ src, name, w, h, compact, initial, mode, onCancel,
     if (busy) { e.preventDefault(); e.stopPropagation(); return } // 发送途中什么都不动(失败后标记原样回来)
     if (e.key === 'Tab') {
       // aria-modal 不会自己圈住焦点:Tab / ⇧Tab 只在这一层的按钮和输入框之间转
-      const els = [...(rootRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input') ?? [])]
+      const els = [...((discard.current ?? rootRef.current)?.querySelectorAll<HTMLElement>('button:not(:disabled), input') ?? [])]
       const i = els.indexOf(document.activeElement as HTMLElement)
       const n = e.shiftKey ? (i <= 0 ? els.length - 1 : i - 1) : (i < 0 || i === els.length - 1 ? 0 : i + 1)
       els[n]?.focus()
     } else if (e.key === 'Escape') {
       if (typing && t !== popInput.current) t?.blur()
       else escape()
+    } else if (confirm) {
+      e.stopPropagation()
+      return
     } else if (typing) {
       if (e.key === 'Enter' && t === popInput.current) commitPop()
       else if (e.key === 'Enter' && !e.shiftKey && marks.length) void submit()
@@ -396,7 +421,7 @@ export function ImageMarkup({ src, name, w, h, compact, initial, mode, onCancel,
     popPos = { left: Math.max(8, Math.min(box.W - 290, sx - 140)), top: sy + 14 > box.H - 90 ? Math.max(8, sy - 96) : sy + 14 }
   }
 
-  const sendLabel = busy ? tr('markup.sending') : mode === 'collect' ? tr('markup.done') : tr('markup.send', { count: marks.length })
+  const sendLabel = busy ? tr('markup.sending') : mode === 'collect' ? collectLabel || tr('markup.done') : tr('markup.send', { count: marks.length })
   const canSend = mode === 'collect' || (marks.length > 0 && !busy)
   const noteRow = (m: Mark) => (
     <div key={m.id} className={`imk-note${hover === m.id || pop?.id === m.id ? ' is-on' : ''}`}
@@ -422,13 +447,13 @@ export function ImageMarkup({ src, name, w, h, compact, initial, mode, onCancel,
     <>
       {mode === 'send'
         ? <input className="imk-overall" value={overall} placeholder={tr('markup.overallPh')} onChange={(e) => setOverall(e.target.value)} />
-        : <span className="imk-collect-hint">{tr('markup.collectHint')}</span>}
+        : <span className="imk-collect-hint">{collectHint || tr('markup.collectHint')}</span>}
       <button type="button" className="imk-send" disabled={!canSend} onClick={() => void submit()}>{mode === 'send' && !busy && <ArrowUp size={15} />}{sendLabel}</button>
     </>
   )
 
   return (
-    <div ref={rootRef} tabIndex={-1} className={`imk${compact ? ' is-compact' : ''}${busy ? ' is-busy' : ''}`} role="dialog" aria-modal="true" aria-label={`${tr('markup.title')} ${name}`}>
+    <div ref={rootRef} tabIndex={-1} className={`imk${compact ? ' is-compact' : ''}${busy ? ' is-busy' : ''}`} role="dialog" aria-modal={!embedded} aria-label={`${tr('markup.title')} ${name}`}>
       <div className="iv-bar imk-bar">
         <div className="iv-title"><b>{tr('markup.title')}</b><span title={name}>{name}</span></div>
         <div className="imk-tools" role="toolbar">
@@ -481,13 +506,13 @@ export function ImageMarkup({ src, name, w, h, compact, initial, mode, onCancel,
           </div>
         )}
         {confirm && (
-          <div className="imk-confirm" role="alertdialog" aria-label={tr('markup.discard')}>
+          <dialog ref={discard} className="imk-confirm" onCancel={e => { e.preventDefault(); dismissConfirm() }} role="alertdialog" aria-modal="true" aria-label={tr('markup.discard')}>
             <p>{tr('markup.discard')}</p>
             <div className="imk-confirm-btns">
-              <button type="button" className="imk-ghost" onClick={() => setConfirm(false)}>{tr('markup.keep')}</button>
-              <button type="button" className="imk-send" onClick={() => { setConfirm(false); onCancel() }}>{tr('markup.drop')}</button>
+              <button type="button" className="imk-ghost" onClick={() => dismissConfirm()}>{tr('markup.keep')}</button>
+              <button type="button" className="imk-send" onClick={() => { dismissConfirm(); onCancel() }}>{tr('markup.drop')}</button>
             </div>
-          </div>
+          </dialog>
         )}
       </div>
     </div>

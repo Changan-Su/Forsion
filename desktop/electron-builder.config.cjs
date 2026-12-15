@@ -136,6 +136,7 @@ module.exports = {
     })),
     ...(product.agentBackend
       ? [
+          { from: '../extensions/forsion-luoshu', to: 'bundled-plugins/forsion-luoshu' },
           { from: '../tangu-agent/dist', to: 'tangu-server/dist' },
           {
             from: '../tangu-agent/node_modules',

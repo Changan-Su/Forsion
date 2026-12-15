@@ -5,7 +5,7 @@
  * 用户自己在子会话里聊的轮次不回报;收尾问句置「等你」、下一轮清;子会话不能再开子会话。
  */
 import { describe, it, expect, afterEach } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configureTangu } from '../src/seams/runtime.js';
@@ -20,7 +20,8 @@ import { createRun } from '../src/services/runStore.js';
 import { enqueueRun, activeSessionIds } from '../src/services/agentLoop.js';
 import { childSessionsProvider } from '../src/tools/builtin/childSessions.js';
 import { branchSession } from '../src/services/sessionBranch.js';
-import { CHILD_UPDATE_OPEN, deliverPendingChildReports, endsWithQuestion, markAwaitingUser } from '../src/services/childSessions.js';
+import { appendProactiveMessage } from '../src/services/proactiveMessage.js';
+import { existingTopic, startChildSession, CHILD_UPDATE_OPEN, directTopics, deliverPendingChildReports, endsWithQuestion, markAwaitingUser } from '../src/services/childSessions.js';
 import { clearRunApprovalCap, setRunApprovalCap } from '../src/services/approvals.js';
 import { NEW_TOPIC_NOTE } from '../src/services/agentLoop.js';
 
@@ -95,6 +96,79 @@ describe('child sessions', () => {
     expect(u).toContain(`<child id="${cid}" title="查 Notion" status="finished">`);
     expect(u).toContain('child result');
     expect((await query<any[]>(`SELECT report_run_id FROM chat_sessions WHERE id = ?`, [cid]))[0].report_run_id).toBeNull();
+  });
+
+  it('does not start a replacement when the user explicitly asks to edit in place',()=>{
+    const rows=[{title:'Report A · budget',id:'1'},{title:'Report B · budget',id:'2'}];
+    expect(existingTopic('继续「Report B」，不要新开任务',rows)).toBe('2');
+    expect(existingTopic('Edit “budget”, do not create a new task',rows)).toBeNull();
+    expect(existingTopic('新开一个「Report B」',rows)).toBeUndefined();
+  });
+
+  it('resumes a dispatch by source message and makes digest delivery retryable',async()=>{
+    await setup();
+    await query('UPDATE chat_sessions SET agent_config=? WHERE id=?',[JSON.stringify({soloAgentSlug:'aria'}),P]);
+    const args={parentId:P,userId:'u1',modelId:'m1',title:'Topic',message:'Write briefly'};
+    for(const [id,input] of [['original',{userMessageId:'request'}],['recovery',{userMessageId:'marker',resumeSourceId:'request'}]]){
+      await query("INSERT INTO agent_runs (id,session_id,user_id,status,input) VALUES (?,?,'u1','done',?)",[id,P,JSON.stringify(input)]);
+    }
+    const first=await startChildSession({...args,dispatchRun:'original'});
+    await idle();
+    const again=await startChildSession({...args,dispatchRun:'recovery'});
+    expect(again.sessionId).toBe(first.sessionId);
+    expect(again.runId).toBe(first.runId);
+    expect(await query('SELECT id FROM agent_runs WHERE session_id=?',[first.sessionId])).toHaveLength(1);
+    const receipt={sessionId:P,messageId:'digest-id',agentSlug:'aria',origin:'proactive',ask:false,content:'summary'};
+    await appendProactiveMessage(receipt);
+    await appendProactiveMessage(receipt);
+    expect(await query('SELECT id FROM chat_messages WHERE id=?',[receipt.messageId])).toHaveLength(1);
+  });
+
+  it('retains owner-scoped topic status after delivery without exposing message content', async () => {
+    await setup();
+    const id = idOf(String(await tool('start_session').execute({ title: 'Topic', message: 'private material' }, ctx())));
+    await idle();
+    expect(await directTopics(P, 'u1')).toEqual([{ id, title: 'Topic', status: 'done' }]);
+    expect(await directTopics(P, 'other')).toEqual([]);
+    await query(`INSERT INTO agent_runs (id, session_id, user_id, status, input, created_at)
+      VALUES ('zzz', ?, 'u1', 'done', '{}', '2099-01-01 01:00:00'),
+             ('aaa', ?, 'u1', 'queued', '{}', '2099-01-01 01:00:00')`, [id, id]);
+    expect((await directTopics(P, 'u1'))[0].status).toBe('queued');
+    await query('UPDATE chat_sessions SET archived = TRUE WHERE id = ?', [id]);
+    expect(await directTopics(P, 'u1')).toEqual([]);
+  });
+
+  it('delivers a completed direct-chat topic while a sibling is still running', async () => {
+    await setup();
+    await query('UPDATE chat_sessions SET agent_config = ? WHERE id = ?', [JSON.stringify({ soloAgentSlug: 'aria' }), P]);
+    writeFileSync(join(home!, "config.json"), JSON.stringify({ childSessions: { autoContinue: false } }));
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let held = false;
+    hook = () => {
+      if (held) return;
+      held = true;
+      return gate.then(() => ({ content: 'slow', usage: { prompt_tokens: 5, completion_tokens: 5 }, toolCalls: [], finishReason: 'stop' }));
+    };
+    try {
+      const slow = idOf(String(await tool('start_session').execute({ title: 'Slow', message: 'slow' }, ctx())));
+      await until(async () => held);
+      // Resume delivery of a durable completed report without competing for the model slot.
+      const fast = P + '-fast';
+      await query(`INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind, parent_session_id, report_run_id) VALUES (?, 'u1', 'tangu', 'Fast', 'm1', 'user', ?, 'RF')`, [fast, P]);
+      await query(`INSERT INTO agent_runs (id, session_id, user_id, status, input) VALUES ('RF', ?, 'u1', 'done', '{}')`, [fast]);
+      await deliverPendingChildReports();
+      await query("UPDATE chat_sessions SET report_run_id='RF' WHERE id = ?", [fast]);
+      await deliverPendingChildReports();
+      expect(await updatesIn(P)).toHaveLength(1);
+      expect((await updatesIn(P))[0]).toContain(fast);
+      expect(activeSessionIds().has(slow)).toBe(true);
+      expect((await updatesIn(P))[0]).not.toContain(slow);
+    } finally {
+      release();
+      await idle();
+    }
+    expect(await updatesIn(P)).toHaveLength(2);
   });
 
   it('两个子会话:等最后一个收尾再送,一条回报带两个', async () => {

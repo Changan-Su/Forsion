@@ -1,3 +1,4 @@
+import { useDashFields } from '@amadeus/dashboard/dashFiltersCtx'
 /**
  * 数据卡:数字卡(stat)与图表卡(chart)。
  *
@@ -111,6 +112,7 @@ function StatBody({ spec, entry, filters }: { spec: StatSpec; entry: ReturnType<
     return computeStatCard(entry.data.rows, entry.data.columns, spec, filters, kindOf, entry.data.views)
   }, [entry?.data, spec, filters, dayKey])
 
+  useDashFields(entry?.status === 'ok' && value && !value.error ? entry.data?.columns : undefined)
   if (!entry || entry.status === 'loading') return <Note>{t('dashcards.loading')}</Note>
   if (entry.status === 'missing') return <Note>{t('dashcards.missing', { source: spec.source })}</Note>
   if (entry.status === 'corrupt') return <Note>{t('dashcards.corrupt', { source: spec.source, err: entry.message })}</Note>
@@ -151,6 +153,7 @@ function ChartBody({ spec, entry, filters }: { spec: ChartSpec; entry: ReturnTyp
     return computeChartCard(entry.data.rows, entry.data.columns, spec, filters, kindOf, entry.data.views)
   }, [entry?.data, spec, filters, dayKey])
 
+  useDashFields(entry?.status === 'ok' && res && !res.error ? entry.data?.columns : undefined)
   if (!entry || entry.status === 'loading') return <Note>{t('dashcards.loading')}</Note>
   if (entry.status === 'missing') return <Note>{t('dashcards.missing', { source: spec.source })}</Note>
   if (entry.status === 'corrupt') return <Note>{t('dashcards.corrupt', { source: spec.source, err: entry.message })}</Note>

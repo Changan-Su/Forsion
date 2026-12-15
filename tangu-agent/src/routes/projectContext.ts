@@ -64,6 +64,7 @@ import { GitActionError, generateCommitMessage, gitCommit, gitCreateBranch, gitE
 import { extraRootsOf, invalidateRepos, repoCwd, resolveRepo, type ProjectRepo } from '../services/gitRepos.js';
 import { DEFAULT_GIT_SETTINGS, gitSettings, updateGitSettings } from '../services/gitSettings.js';
 import { forsionPublishInfo, publishToForsionGit } from '../services/forsionGitPublish.js';
+import { readPullReview } from '../services/pullReview.js';
 import { GITHUB_ORIGIN, githubLinkInfo } from '../services/githubGit.js';
 import { githubRepoName, publishToGithub } from '../services/githubPublish.js';
 import { gitClone, listForsionGitRepos, listGithubRepos } from '../services/gitClone.js';
@@ -492,6 +493,21 @@ router.get('/agent/project-context/git/hosting', authMiddleware, async (req: Aut
 router.get('/agent/project-context/git/reviews', authMiddleware, async (req: AuthRequest, res) => {
   if (!(await projectDirOf(req, res, req.query.sessionId))) return;
   res.json({ reviews: await Promise.resolve(forsionGit()?.reviewRequests() ?? null).catch(() => null) });
+});
+
+router.get('/agent/project-context/git/pull-review', authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const project = await projectDirOf(req, res, req.query.sessionId);
+    if (!project) return;
+    const repo = await repoFor(req, res, project, req.query.sessionId, req.query.repo);
+    if (repo === undefined) return;
+    if (typeof req.query.web !== 'string') return res.sendStatus(400);
+    const git = await gitSummary(repo ? repoCwd(repo) : project);
+    const number = req.query.number === undefined ? undefined : Number(req.query.number);
+    res.set('Cache-Control', 'no-store').json(await readPullReview(git, req.query.web, number));
+  } catch {
+    res.status(502).json({ detail: 'Pull request unavailable' });
+  }
 });
 
 /** 待提交清单(提交框完整列出;有已暂存的只列已暂存的)。只读,不排队。 */
