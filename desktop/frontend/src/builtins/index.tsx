@@ -298,7 +298,9 @@ export function installBuiltins(): void {
     if (phase !== 'open') { updateTaskTab(event, run); return }
     if (!getView('browser') || windowKind() !== 'main') return
     const workspace = useWorkspace.getState()
-    const leaf = workspace.openView('browser', { browserControlId: id, url: 'about:blank', __transient: true }, 'main', { newTab: true, background: true })
+    const browserAgent = /^research-[a-f0-9-]{36}-(.+)$/.exec(event.owner)?.[1]
+      ?? useApp.getState().sessions.find(s => s.id === event.owner)?.agent_config?.soloAgentSlug
+    const leaf = workspace.openView('browser', { browserControlId: id, browserOrigin: event.origin, browserAgent, url: 'about:blank', __transient: true }, 'main', { newTab: true, background: true })
     if (leaf) updateTaskTab(event, run, leaf.id)
   })
   installed = true // listener 已就位才算装上(装失败允许下次重试)

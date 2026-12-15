@@ -27,6 +27,8 @@ export const defaults = {
   exchange: false,
   shareFindings: false,
   freezeGrowth: false,
+  repeatHours: 0,
+  localOnly: false,
   pace: 120,
   cap: 0,
   autonomy: 'independent',
@@ -59,6 +61,7 @@ export interface Mind {
   socialSeen?: Record<string, number>;
   growth?: { before: string; after: string; evidence: string[]; at: number; reverted?: boolean }[];
   candidate?: { interest: string; evidence: string };
+  holdUntil?: number;
   skip?: string;
   retryAfter?: number;
   next: number;
@@ -119,6 +122,8 @@ export function updatePreferences(s: State, slug: string, patch: Record<string, 
   if (
     s.life + s.social > 100 ||
     !Number.isInteger(value.cap) ||
+    ![0, 6, 24, 168].includes(value.repeatHours) ||
+    (value.localOnly && (slug === 'muse' || !value.model.trim())) ||
     value.cap < 0 ||
     value.cap > 100000000 ||
     !Number.isInteger(value.pace) ||
@@ -163,6 +168,19 @@ export function updatePreferences(s: State, slug: string, patch: Record<string, 
     value.discover = false;
     value.exchange = false;
   }
+  if (value.model !== s.profiles[slug]?.model && s.minds[slug]) {
+    delete s.minds[slug].holdUntil;
+    delete s.minds[slug].skip;
+  }
+  if (
+    !value.reading ||
+    value.reading !== s.profiles[slug]?.reading ||
+    value.discover ||
+    value.visibleBrowser ||
+    value.shareFindings ||
+    !value.enabled
+  )
+    value.repeatHours = 0;
   if (value.visibleBrowser) value.discover = false;
   if (!value.social || value.autonomy === 'work' || value.discover) value.exchange = false;
   if (!value.discover && s.minds[slug]?.goal?.discovered?.length) {
@@ -308,6 +326,7 @@ export function control(s: State, slug: string, command: string) {
     m.next = 0;
   } else if (command === 'stop') {
     goal.phase = 'stopped';
+    p.repeatHours = 0;
     p.shareFindings = false;
   } else if (command === 'restart') {
     m.goal = newResearch(p.reading);
@@ -355,11 +374,97 @@ export function roomsFor(s: State, slug: string) {
     .reverse();
 }
 
-export function snapshot(
-  slug: string,
-  muse: { enabled: boolean; modelId: string; maxTokensPerWindow: number; tokenBudgetWindowHours: number },
-  before?: string,
-) {
+export function repeatAt(s: State, slug: string) {
+  const p = s.profiles[slug],
+    g = s.minds[slug]?.goal;
+  if (
+    !p?.enabled ||
+    !p.repeatHours ||
+    !p.reading ||
+    p.visibleBrowser ||
+    p.discover ||
+    p.shareFindings ||
+    g?.phase !== 'done' ||
+    !g.notes.length
+  )
+    return;
+  return g.notes[g.notes.length - 1].observation.at + p.repeatHours * 3600000;
+}
+// Plan without writing. A new round replaces the goal only after admission.
+export function planRepeat(s: State, slug: string, now: number) {
+  return (repeatAt(s, slug) ?? Infinity) <= now ? newResearch(s.profiles[slug].reading) : undefined;
+}
+type WindowConfig = {
+  enabled: boolean;
+  modelId: string;
+  maxTokensPerWindow: number;
+  tokenBudgetWindowHours: number;
+  activeHours?: { start: number; end: number } | null;
+};
+// Only a portable scheduling template. No grants, model endpoints, activity,
+// identities, or automatic activation can follow a profile to another host.
+export function portableProfile(p: Preferences) {
+  return { version: 1, enabled: false, pace: p.pace, autonomy: p.autonomy, freezeGrowth: p.freezeGrowth, cap: p.cap };
+}
+export function overview(s: State, cfg: WindowConfig, now: number, legacy = 0) {
+  const windowMs = cfg.tokenBudgetWindowHours * 3600000;
+  const rows = s.charges.filter((c) => c.at >= now - windowMs && c.at <= now);
+  const total = cfg.maxTokensPerWindow;
+  const remaining = total ? Math.max(0, total - rows.reduce((v, r) => v + r.tokens, legacy)) : null;
+  const ah = cfg.activeHours,
+    h = new Date(now).getHours();
+  const quiet =
+    ah && ah.start !== ah.end && (ah.start < ah.end ? h < ah.start || h >= ah.end : h >= ah.end && h < ah.start);
+  const open = new Date(now);
+  if (ah) open.setHours(ah.start, 0, 0, 0);
+  if (open.getTime() <= now) open.setDate(open.getDate() + 1);
+  const agents = [...new Set(['muse', ...Object.keys(s.profiles), ...rows.map((c) => c.slug)])].map((slug) => {
+    const p = s.profiles[slug],
+      m = mind(s, slug),
+      mine = rows.filter((c) => c.slug === slug);
+    const settled = mine.filter((r) => !r.pending);
+    const used = settled.reduce((v, r) => v + r.tokens, slug === 'muse' ? legacy : 0);
+    const pending = mine.filter((r) => r.pending).reduce((v, r) => v + r.tokens, 0);
+    const cached = settled.reduce((v, r) => v + (r.cached || 0), 0);
+    const gross = settled.reduce((v, r) => v + r.gross, 0);
+    const left = p?.cap ? Math.max(0, Math.min(remaining ?? Infinity, p.cap - used - pending)) : remaining;
+    const projected = Math.round(
+      settled.filter((r) => r.at >= now - 3600000).reduce((v, r) => v + r.tokens, 0) * cfg.tokenBudgetWindowHours,
+    );
+    const recent = mine.find((r) => r.pending && !r.failure && r.at > now - 90000);
+    const enabled = slug === 'muse' ? cfg.enabled : p?.enabled;
+    const due = repeatAt(s, slug);
+    const next = m.continuation ? 0 : Math.max(m.last + 900000, m.next);
+    const blocked = m.goal?.phase === 'blocked' || m.goal?.phase === 'paused';
+    const status = !enabled
+      ? 'off'
+      : recent
+        ? 'request'
+        : quiet
+          ? 'quiet'
+          : (m.holdUntil || 0) > now
+            ? 'hold'
+            : left === 0 || m.skip === 'budget'
+              ? 'limit'
+              : m.skip === 'route'
+                ? 'route'
+                : m.skip === 'skill'
+                  ? 'missing'
+                  : m.continuation
+                    ? 'queued'
+                    : blocked
+                      ? m.goal!.phase
+                      : next > now
+                        ? 'waiting'
+                        : 'idle';
+    const wake =
+      status === 'quiet' ? open.getTime() : status === 'hold' ? m.holdUntil : status === 'waiting' ? next : undefined;
+    return { slug, used, pending, left, cached, gross, projected, status, wake, due, lane: recent?.lane };
+  });
+  return { agents, remaining, legacy };
+}
+
+export function snapshot(slug: string, muse: WindowConfig, before?: string, legacy: number | null = 0) {
   if (!valid(slug)) throw Error('Invalid agent');
   const s = state();
   const since = Date.now() - muse.tokenBudgetWindowHours * 3600000;
@@ -367,12 +472,43 @@ export function snapshot(
     ...defaults,
     ...s.profiles[slug],
     ...(slug === 'muse' ? { enabled: muse.enabled, model: muse.modelId } : {}),
+    overview: legacy === null ? undefined : overview(s, muse, Date.now(), legacy),
+    portable: portableProfile(s.profiles[slug] ?? defaults),
     total: muse.maxTokensPerWindow,
     hours: muse.tokenBudgetWindowHours,
     life: s.life,
     socialShare: s.social,
     ...mind(s, slug),
+    skip: (s.minds[slug]?.holdUntil ?? Infinity) <= Date.now() ? undefined : s.minds[slug]?.skip,
     ...activityPage(s, slug, before),
+    milestones: s.entries
+      .filter((e) => visible(e, slug) && (e.kind === 'post' || e.kind === 'journal' || e.kind === 'dispatched'))
+      .slice(-12)
+      .reverse()
+      .map(({ id, at, text, kind, source }) => ({ id, at, kind, text: text.slice(0, 180), source })),
+    connections: (s.rooms ?? [])
+      .filter((r) => r.kind === 'direct' && available(s, r, slug) && r.members.length === 2)
+      .map((r) => {
+        const peer = r.members.find((x) => x !== slug)!;
+        const chats = s.entries.filter((e) => e.roomId === r.id && visible(e, slug));
+        const projects = (s.rooms ?? []).filter(
+          (a) =>
+            a.kind === 'project' &&
+            a.status === 'done' &&
+            !a.muted.length &&
+            !a.former.length &&
+            a.members.length === 2 &&
+            a.members.includes(peer) &&
+            a.members.includes(slug),
+        );
+        return {
+          peer,
+          since: r.created,
+          last: chats.at(-1)?.at,
+          messages: chats.length,
+          projects: projects.slice(-5).map((a) => a.title),
+        };
+      }),
     rooms: roomsFor(s, slug),
     blocked: s.blocks?.[slug],
     ledger: s.charges
@@ -388,7 +524,10 @@ export function choose(s: State, active: string[], now: number, events = new Map
     const p = s.profiles[slug],
       m = mind(s, slug);
     if (!p?.enabled || (m.retryAfter ?? 0) > now) return [];
-    if (m.continuation === 'work' && m.goal?.phase === 'queued' && s.life + s.social < 100)
+    if (
+      ((repeatAt(s, slug) ?? Infinity) <= now || (m.continuation === 'work' && m.goal?.phase === 'queued')) &&
+      s.life + s.social < 100
+    )
       return [{ slug, lane: 'work' as Lane, last: m.last }];
     if (
       m.continuation === 'life' &&

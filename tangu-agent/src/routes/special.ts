@@ -487,12 +487,19 @@ router.post('/agent/special/muse/wake', authMiddleware, async (req: AuthRequest,
   }
 });
 
+async function superView(req:AuthRequest,slug:string,before?:string) {
+  const { snapshot,statePath }=await import('../services/superAgent.js');
+  const file=statePath();
+  const cfg=loadSpecialAgentsConfig().muse;
+  const legacy=await (await import('../services/muse.js')).tokensInWindow(req.user!.userId,cfg.tokenBudgetWindowHours,true).catch(()=>null);
+  if(file!==statePath())throw Error('Account changed');
+  return snapshot(slug,cfg,before,legacy?.billable??null);
+}
 router.get('/agent/special/super', authMiddleware, async (req: AuthRequest, res) => {
   if (!ensureLocal(res)) return;
   if (parseRemoteOrigin(req.headers)) return void res.sendStatus(403);
   try {
-    const { snapshot } = await import('../services/superAgent.js');
-    res.json(snapshot(String(req.query.slug), loadSpecialAgentsConfig().muse, typeof req.query.before === 'string' ? req.query.before : undefined));
+    res.json(await superView(req,String(req.query.slug), typeof req.query.before === 'string' ? req.query.before : undefined));
   } catch {
     res.sendStatus(503);
   }
@@ -502,7 +509,7 @@ router.post('/agent/special/super', authMiddleware, async (req: AuthRequest, res
   if (parseRemoteOrigin(req.headers)) return void res.sendStatus(403);
   try {
     const { slug, patch, approve, command } = req.body;
-    const { snapshot, state, updatePreferences, valid, bindIdentity } = await import('../services/superAgent.js');
+    const { state, updatePreferences, valid, bindIdentity } = await import('../services/superAgent.js');
     if (!valid(slug) || !(await (await import('../agents/agentRegistry.js')).getAgent(slug)))
       return void res.sendStatus(400);
     if(typeof command==='string' && !patch && !approve) {
@@ -515,11 +522,11 @@ router.post('/agent/special/super', authMiddleware, async (req: AuthRequest, res
       });
       (await import('../services/superRuntime.js')).cancelSuper(slug);
       kickMuse();
-      return void res.json(snapshot(slug,loadSpecialAgentsConfig().muse));
+      return void res.json(await superView(req,slug));
     }
     if (typeof approve === 'string' && !patch) {
       await (await import('../services/superRuntime.js')).approveActivity(req.user!.userId, slug, approve);
-      return void res.json(snapshot(slug, loadSpecialAgentsConfig().muse));
+      return void res.json(await superView(req,slug));
     }
     const cfg = loadSpecialAgentsConfig().muse;
     const { total, ...prefs } = patch;
@@ -543,7 +550,7 @@ router.post('/agent/special/super', authMiddleware, async (req: AuthRequest, res
     if (slug==='muse' && (prefs.model!==undefined || !p.enabled)) clearMuseCache();
     (await import('../services/superRuntime.js')).cancelSuper(total!==undefined || prefs.life!==undefined || prefs.socialShare!==undefined ? undefined:slug);
     kickMuse();
-    res.json(snapshot(slug, loadSpecialAgentsConfig().muse));
+    res.json(await superView(req,slug));
   } catch {
     res.sendStatus(400);
   }

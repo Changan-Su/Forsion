@@ -102,12 +102,12 @@ async function browserRequest(bridge: NonNullable<ReturnType<typeof readBridge>>
 
 // Separate owner-authorized research path. The model cannot choose a tab,
 // send commands, navigate beyond a grant or reuse an interactive browser identity.
-export async function observeResearchTab(url:string, signal:AbortSignal, granted:()=>boolean) {
+export async function observeResearchTab(url:string, signal:AbortSignal, granted:()=>boolean, agentSlug="" ) {
   if(isMultiAccount() || !isPluginEnabledSync('computer-use') || !granted())throw Error('Browser unavailable');
   const bridge=readBridge();
   if(!bridge || new URL(url).protocol!=='https:' || await validateBrowserUrl(url)!==url || !granted())throw Error('No grant');
   signal.throwIfAborted();
-  const owner='research-'+randomUUID();
+  const owner='research-'+randomUUID()+(agentSlug?'-'+agentSlug:'');
   const {result,text}=await browserRequest(bridge,{owner,action:'open',url},signal);
   if(result.isError || !granted())throw Error('Observation unavailable');
   const data=JSON.parse(text);

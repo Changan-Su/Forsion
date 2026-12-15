@@ -193,6 +193,10 @@ async function main() {
     if (process.env.FORSION_BROWSER_HANDOFF_SCREENSHOT) {
       await win.screenshot({ path: process.env.FORSION_BROWSER_HANDOFF_SCREENSHOT })
     }
+    await win.locator('.browser-actor:visible').last().click()
+    await win.locator('.browser-task:visible').waitFor({timeout:5000})
+    await win.screenshot({path:require('node:path').join(require('node:os').tmpdir(),'super-browser-panel.png')})
+    await win.locator('.browser-task:visible header button').click()
     const idAtLogin = await app.evaluate(({ webContents }, id) => webContents.fromId(id)?.getURL(), guestBefore)
     assert.match(idAtLogin, /\/login$/)
     assert.equal(await app.evaluate(() => globalThis.browserFixtureFocus), 0)

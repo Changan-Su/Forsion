@@ -20,6 +20,7 @@ interface Prefix {
   tools?: Tool[];
 }
 interface Cycle {
+  losses?: number;
   runId: string;
   sessionId: string;
   modelId: string;
@@ -51,6 +52,7 @@ export function rememberMusePrefix(runId: string, modelId: string, resolved: Res
   system: string, thinkingLevel: ThinkingLevel, tools?: Tool[]): void {
   if (!cycle || cycle.runId !== runId) return;
   if (cycle.modelId !== modelId) return clearMuseCache();
+  cycle.losses=0;
   cycle.lastAt = Date.now();
   if (!system) return clearMuseCache();
   const { model, apiModelId, baseUrl, apiKey } = resolved;
@@ -109,6 +111,15 @@ export async function refreshMuseCache(cfg: MuseConfig, scope: string, poll: () 
   c.request = new AbortController();
   const signal = AbortSignal.any([c.request.signal, AbortSignal.timeout(20_000)]);
   const { modelId, sessionId, runId } = c;
+  const assess=(usage?:{prompt_tokens?:number;cached_tokens?:number;completion_tokens?:number})=>{
+    // Compare quota tokens spent against the cached portion. A missing
+    // hit report cannot justify more speculative refreshes indefinitely.
+    const input=usage?.prompt_tokens || 0;
+    const cached=Math.max(0,Math.min(input,usage?.cached_tokens || 0));
+    const cost=input-cached+(usage?.completion_tokens || 0);
+    c.losses=cost>=cached?(c.losses??0)+1:0;
+    if(c.losses>=2 && cycle===c)clearMuseCache();
+  };
   try {
     const llm = deps().brain.llm;
     const { model, apiModelId, baseUrl, apiKey } = await llm.resolveModelAndKey(modelId);
@@ -139,11 +150,13 @@ export async function refreshMuseCache(cfg: MuseConfig, scope: string, poll: () 
           onToken: limit, onReasoning: limit, onToolCallDelta: () => c.request?.abort(),
         });
         meter.finish(res.usage);
+        assess(res.usage);
         if (res.usage?.prompt_tokens || res.usage?.completion_tokens) await publishBackgroundUsage('muse-keepalive', modelId, res.usage, { runId, model, superReceipt:meter.id });
         if (!res.usage?.prompt_tokens && cycle === c) clearMuseCache(); // 没拿到输入用量时本轮不再续，避免重复产生不可核算的开销
       } catch (e) {
         const partial = (e as LlmError)?.partialUsage;
         meter.finish(partial);
+        assess(partial);
         if (partial?.prompt_tokens || partial?.completion_tokens) await publishBackgroundUsage('muse-keepalive', modelId, partial, { runId, model, superReceipt:meter.id });
         if (!partial?.prompt_tokens && cycle === c) clearMuseCache();
         throw e;

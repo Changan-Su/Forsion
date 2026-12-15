@@ -207,3 +207,23 @@ describe('Muse prompt cache', () => {
     expect(due()).toBe(false);
   });
 });
+
+it('stops the current cycle after two costly refreshes', async () => {
+  capture();
+  llm.streamProviderCompletion.mockResolvedValue({ usage: { ...usage, cached_tokens: 0 } });
+  for(let i=0;i<4;i++){
+    vi.advanceTimersByTime(20*minute);
+    await refresh();
+  }
+  expect(llm.streamProviderCompletion).toHaveBeenCalledTimes(2);
+});
+
+it('counts partial usage toward the consecutive loss limit',async()=>{
+  capture();
+  llm.streamProviderCompletion.mockRejectedValue({partialUsage:{...usage,cached_tokens:10}});
+  for(let i=0;i<3;i++){
+    vi.advanceTimersByTime(20*minute);
+    await refresh();
+  }
+  expect(llm.streamProviderCompletion).toHaveBeenCalledTimes(2);
+});

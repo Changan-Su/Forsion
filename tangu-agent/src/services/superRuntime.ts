@@ -17,6 +17,8 @@ import { remoteLocked } from './remoteLock.js';
 import { appendProactiveMessage, asksUser } from './proactiveMessage.js';
 import { loadSpecialAgentsConfig, resolveBackgroundModelId, isWithinActiveHours } from './specialAgentsConfig.js';
 import {
+  planRepeat,
+  repeatAt,
   choose,
   coolChannel,
   logFailure,
@@ -232,6 +234,14 @@ async function researchMethod(a: Policy, userId: string, slug: string, id: strin
     ? skill.content
     : '';
 }
+export function localEndpoint(address: string) {
+  try {
+    const url = new URL(address);
+    return ['http:', 'https:'].includes(url.protocol) && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  } catch {
+    return false;
+  }
+}
 let activeSlug: string | undefined;
 let active: AbortController | undefined;
 export function cancelSuper(slug?: string) {
@@ -325,7 +335,7 @@ export async function runSuper(
     for (const { slug, lane } of due) {
       activeSlug = slug;
       const p = s.profiles[slug];
-      const modelId = await resolveBackgroundModelId(slug === 'muse' ? cfg.modelId : p.model);
+      const modelId = p.localOnly ? p.model : await resolveBackgroundModelId(slug === 'muse' ? cfg.modelId : p.model);
       const agent = await getAgent(slug);
       if (!agent || agent.disabled || agent.engine || agent.standInOf || !modelId || !check()) continue;
       const peers = names.filter(
@@ -365,8 +375,12 @@ export async function runSuper(
       const visual = publicTurn && lifeTurns % 6 === 0;
       const goal = mind(s, slug).goal;
       const event = lane === 'work' ? events.get(slug) : undefined;
+      const repeat = !event && lane === 'work' ? planRepeat(s, slug, now) : undefined;
       const reading =
-        !event && lane === 'work' && p.reading && goal && ['reading', 'queued'].includes(goal.phase) ? goal : undefined;
+        repeat ??
+        (!event && lane === 'work' && p.reading && goal && ['reading', 'queued'].includes(goal.phase)
+          ? goal
+          : undefined);
       const finding =
         publicTurn &&
         p.shareFindings &&
@@ -391,7 +405,25 @@ export async function runSuper(
       }
       const llm = deps().brain.llm;
       const resolution = await llm.resolveModelAndKey(modelId).catch(() => undefined);
-      if (!resolution || !check()) continue;
+      if (!check()) continue;
+      if (
+        p.localOnly &&
+        (!resolution ||
+          modelId !== p.model ||
+          !resolution.model[DIRECT_MARK] ||
+          !localEndpoint(resolution.baseUrl) ||
+          !['', 'openai', 'openai-compatible', 'openai-chat', 'openai-completions'].includes(
+            String(resolution.model[PROTOCOL_MARK] || ''),
+          ))
+      ) {
+        if (s.minds[slug]?.skip !== 'route')
+          state((cur) => {
+            if (cur.profiles[slug]?.localOnly && cur.profiles[slug].model === p.model)
+              (cur.minds[slug] ??= mind(cur, slug)).skip = 'route';
+          }, file);
+        continue;
+      }
+      if (!resolution) continue;
       const { model, apiKey, apiModelId, baseUrl } = resolution;
       const channel = channelKeyOf(model, baseUrl, apiKey, modelId);
       const bucket = createHash('sha256').update(channel).digest('hex');
@@ -481,6 +513,7 @@ export async function runSuper(
           !check() ||
           (cur.cooldowns?.[bucket] ?? 0) > now ||
           naturalPlan(cur, group, now - 90000).occupied ||
+          (repeat && (cur.minds[slug]?.goal?.id !== goal?.id || (repeatAt(cur, slug) ?? Infinity) > now)) ||
           !choose(cur, names, now, projectEvents(cur, names, vault, Date.now(), true)).some(
             (row) => row.slug === slug && row.lane === lane,
           ) ||
@@ -502,6 +535,7 @@ export async function runSuper(
         );
         const charge = cur.charges.find((c) => c.id === id);
         if (charge) {
+          if (repeat) cur.minds[slug].goal = repeat;
           delete cur.minds[slug].continuation;
           charge.pending = true;
           charge.group = group;
@@ -521,6 +555,7 @@ export async function runSuper(
         const m = cur.minds[slug];
         if (m) {
           m.skip = id ? undefined : 'budget';
+          delete m.holdUntil;
           delete m.retryAfter;
         }
         if (reading && id && m?.goal?.id === reading.id) {
@@ -577,7 +612,7 @@ export async function runSuper(
             if (!deps().profile.capabilities.hostExec) return;
             const { observeResearchTab } = await import('../tools/builtin/computerUseBrowser.js');
             const { extractObservation } = await import('./superReading.js');
-            const page = await observeResearchTab(url, signal, granted);
+            const page = await observeResearchTab(url, signal, granted, slug);
             observation = extractObservation(url, page.text, false, true);
             if (page.title) observation.title = page.title;
           } else observation = await observePublic(url, signal);
@@ -658,9 +693,21 @@ export async function runSuper(
             channelKeyOf(currentRoute.model, currentRoute.baseUrl, currentRoute.apiKey, modelId) !== channel
           )
             return;
+          if (
+            p.localOnly &&
+            (!payload[DIRECT_MARK] || ['anthropic-messages', 'openai-responses'].includes(payload[PROTOCOL_MARK]))
+          )
+            return;
           submitted = true;
           try {
-            return await llm.streamProviderCompletion({ apiKey, baseUrl, payload, provider: model.provider, signal });
+            return await llm.streamProviderCompletion({
+              apiKey,
+              baseUrl,
+              payload,
+              provider: model.provider,
+              signal,
+              rejectRedirects: p.localOnly,
+            });
           } catch (error) {
             if (
               error instanceof Error &&
@@ -690,7 +737,7 @@ export async function runSuper(
                 m.skip = hold;
                 // The hold belongs to the resolved channel. A different
                 // authorized channel must remain usable for this same task.
-                coolChannel(cur, bucket, Date.now());
+                m.holdUntil = coolChannel(cur, bucket, Date.now());
                 if (reading && m.goal?.id === reading.id && m.goal.phase === 'reading') {
                   m.goal.phase = 'queued';
                   m.continuation = 'work';

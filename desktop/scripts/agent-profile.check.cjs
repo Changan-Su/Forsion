@@ -78,7 +78,7 @@ let saved = null, sessionModelSaved = null, avatarWrites = 0, avatarDeletes = 0
 const renamed = [] // POST /rename 收到的目标 slug,按序
 let app
 async function run() {
-  const autonomy = {skip:'auth',ledger:[{id:'fixture-hold',at:Date.now(),model:'test',lane:'work',tokens:820,gross:820,pending:true,failure:'auth'}],criterion:'',reviewSkill:'',enabled:false, social:false, share:false, autonomy:'independent',pace:120, cap:0,total:1000000,life:15,socialShare:15, hours:5, focus:'',model:'',entries:[],impressions:{},spent:0}
+  const autonomy = {portable:{version:1,enabled:false,pace:120,autonomy:'independent',cap:0,freezeGrowth:false},overview:{remaining:999180,agents:[{slug:'research',used:0,pending:820,gross:0,cached:0,projected:0,left:999180,status:'hold'}]},skip:'auth',ledger:[{id:'fixture-hold',at:Date.now(),model:'test',lane:'work',tokens:820,gross:820,pending:true,failure:'auth'}],criterion:'',reviewSkill:'',enabled:false, social:false, share:false, autonomy:'independent',pace:120, cap:0,total:1000000,life:15,socialShare:15, hours:5, focus:'',model:'',entries:[],impressions:{},spent:0}
   const stub = await startStubEngine({ agents, sessions: [main, solo], messages: [{ id: 'main-user', role: 'user', content: 'Plan the research', timestamp: 1 }, { id: 'main-answer', role: 'model', content: 'The team is ready.', timestamp: 2 }], override: async ({ path: p, method, url: u, body }) => {
     const url = new URL(typeof u === 'string' ? u : u.toString(), 'http://stub')
     if (p === '/agent/special/super') return Object.assign(autonomy, method==='POST'?(await body()).patch:{})
@@ -276,6 +276,16 @@ async function run() {
     await study.locator('button[type="submit"]').click()
     await study.locator('button[type="button"]').first().waitFor({timeout:6000})
     assert.equal(autonomy.reading, 'https://example.com/')
+    await study.locator('select').selectOption('24')
+    await study.locator('select:not(:disabled)').waitFor()
+    assert.equal(autonomy.repeatHours,24)
+    const dashboard=compact.locator('.super-overview')
+    await dashboard.locator('summary').click()
+    await dashboard.locator('button:enabled').waitFor()
+    assert.match(await dashboard.innerText(),/820/)
+    await dashboard.scrollIntoViewIfNeeded()
+    await win.screenshot({path:path.join(home,'overview.png')})
+    await dashboard.locator('summary').click()
     await study.scrollIntoViewIfNeeded()
     await win.screenshot({path:path.join(home,'super-agent.png')})
     await study.locator('button[type="button"]').first().click()
@@ -292,6 +302,16 @@ async function run() {
     await toggle.click()
     await compact.locator('[data-profile-field="superModel"]').waitFor({state:'detached',timeout:6000})
     assert.equal(autonomy.enabled, false)
+    await dashboard.locator('summary').click()
+    await dashboard.locator('input[type=file]:enabled').setInputFiles({
+      name:'schedule.json',mimeType:'application/json',
+      buffer:Buffer.from(JSON.stringify({...autonomy.portable,pace:90,social:true,reading:'https://example.org/'}))
+    })
+    await dashboard.getByText(/应用并保持关闭|Apply and keep disabled/).click()
+    await dashboard.locator('input[type=file]:enabled').waitFor()
+    assert.equal(autonomy.pace,90)
+    assert.equal(autonomy.reading,'')
+    assert.equal(autonomy.enabled,false)
     console.log('PASS Super Agent settings remain independent of chat defaults')
     if (process.argv.includes('--super-only')) return
     await compact.locator('.agent-current-session .profile-model-trigger').click()

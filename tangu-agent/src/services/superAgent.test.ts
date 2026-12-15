@@ -581,3 +581,75 @@ describe('Super Agent opt-in work', () => {
     expect(() => updatePreferences(s, 'aria', { reviewSkill: 'local:git-workflow' })).toThrow();
   });
 });
+
+import { overview, planRepeat, portableProfile, control } from './superAgent.js';
+describe('shared dashboard and scoped recurrence', () => {
+  it('requires an explicit locally routed model and cannot override Muse billing', async () => {
+    const { localEndpoint } = await import('./superRuntime.js');
+    expect(localEndpoint('http://127.0.0.1:11434/v1')).toBe(true);
+    expect(localEndpoint('http://localhost.example.org/v1')).toBe(false);
+    expect(localEndpoint('https://example.org/')).toBe(false);
+    const s = setup();
+    expect(() => updatePreferences(s, 'aria', { localOnly: true })).toThrow();
+    expect(() => updatePreferences(s, 'muse', { model: 'test', localOnly: true })).toThrow();
+    updatePreferences(s, 'aria', { model: 'test', localOnly: true });
+    expect(s.profiles.aria.localOnly).toBe(true);
+  });
+  it('excludes pending reservations and legacy costs from rate projections but reserves both', () => {
+    const s = setup();
+    updatePreferences(s, 'aria', { cap: 100 });
+    s.charges = [
+      { id: '1', at: now, slug: 'aria', lane: 'life', tokens: 30, gross: 120, cached: 100 },
+      { id: '2', at: now, slug: 'aria', lane: 'work', tokens: 45, gross: 45, pending: true },
+      { id: '3', at: now - 7 * 3600000, slug: 'aria', lane: 'work', tokens: 55, gross: 55 },
+    ];
+    const report = overview(
+      s,
+      { enabled: false, modelId: '', maxTokensPerWindow: 200, tokenBudgetWindowHours: 5 },
+      now,
+      20,
+    );
+    expect(report.remaining).toBe(105);
+    expect(report.agents.find((a) => a.slug === 'aria')).toMatchObject({
+      status: 'request',
+      left: 25,
+      pending: 45,
+      used: 30,
+      cached: 100,
+      projected: 150,
+    });
+    expect(report.agents.find((a) => a.slug === 'muse')).toMatchObject({ status: 'off', used: 20 });
+  });
+  it('rechecks the exact grant, never carries recurring consent across a change or stop', () => {
+    const s = setup();
+    updatePreferences(s, 'aria', { reading: 'https://example.com/', repeatHours: 6 });
+    expect(s.profiles.aria.repeatHours).toBe(0);
+    updatePreferences(s, 'aria', { repeatHours: 6 });
+    const g = s.minds.aria.goal!;
+    g.phase = 'done';
+    g.notes.push({ observation: { at: now } } as (typeof g.notes)[number]);
+    expect(planRepeat(s, 'aria', now + 6 * 3600000 - 1)).toBeUndefined();
+    expect(s.minds.aria.goal?.id).toBe(g.id);
+    const due = now + 6 * 3600000;
+    const next = planRepeat(s, 'aria', due);
+    expect(next?.id).not.toBe(g.id);
+    expect(next?.sources).toEqual(g.sources);
+    expect(choose(s, ['aria'], due)[0].lane).toBe('work');
+    expect(reserve(s, 'aria', 'work', due, now, 100, zero, 200)).toBeUndefined();
+    expect(s.minds.aria.goal).toBe(g);
+    expect(s.minds.aria.goal?.sources).toEqual(g.sources);
+    control(s, 'aria', 'stop');
+    expect(s.profiles.aria.repeatHours).toBe(0);
+    updatePreferences(s, 'aria', { repeatHours: 6 });
+    updatePreferences(s, 'aria', { reading: 'https://example.org/' });
+    expect(s.profiles.aria.repeatHours).toBe(0);
+    expect(portableProfile(s.profiles.aria)).toEqual({
+      version: 1,
+      enabled: false,
+      pace: 120,
+      autonomy: 'independent',
+      freezeGrowth: false,
+      cap: 0,
+    });
+  });
+});

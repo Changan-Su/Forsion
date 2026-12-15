@@ -2070,6 +2070,11 @@ export async function fetchProjectIcon(t: EngineTarget, ref: { sessionId: string
 }
 
 export interface SuperSettings {
+  overview?:{remaining:number|null;legacy:number;agents:Array<{slug:string;used:number;pending:number;cached:number;gross:number;left:number|null;projected:number;status:string;lane?:string;wake?:number;due?:number}>}
+  portable?:{version:number;enabled:false;pace:number;autonomy:string;cap:number;freezeGrowth:boolean}
+  milestones?:Array<{id:string;at:number;text:string;kind:string;source?:string}>
+  connections?:Array<{peer:string;since:number;last?:number;messages:number;projects:string[]}>
+  repeatHours?:number; localOnly?:boolean
   rooms?:Array<{id:string;title:string;members:string[];owner:string;invited:string[];former:string[];muted:string[];following?:string[];status:string;kind:string;result?:string;receipts?:Array<{slug:string;action:string;charge:string;tokens:number}>}>
   project:string;criterion:string;reviewSkill:string;feedRead:boolean; discover:boolean; exchange:boolean; visibleBrowser:boolean; reading:string; shareFindings:boolean; freezeGrowth:boolean; more?:boolean
   goal?:{id:string;question?:string;acceptedCriterion?:string;skill?:string;phase:string;reason?:string;cursor:number;sources:string[];notes:Array<{note:string;quote:string;observation:{title:string;url:string;partial:boolean;at:number}}>}
