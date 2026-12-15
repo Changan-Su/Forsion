@@ -29,6 +29,9 @@
 }
 .ibx-prop-input::placeholder { color: var(--text-muted); opacity: 1; }
 .ibx-prop-input:focus { outline: var(--focus-ring) solid var(--signal-line); outline-offset: 1px; }
+@supports (color: color-mix(in srgb, red 50%, transparent)) {
+  .ibx-prop-input:focus { outline-color: color-mix(in oklab, var(--signal-line), var(--text) 25%); }
+}
 .t2-taskcard-actions > button.is-current:disabled { opacity: 1; color: var(--text-faint); }
 .t2-taskcard-actions > button:disabled { opacity: 0.45; cursor: default; }
 .ibx-prop-err { color: var(--danger, var(--warning)); overflow-wrap: anywhere; }
