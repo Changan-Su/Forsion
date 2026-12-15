@@ -25,6 +25,7 @@ async function main() {
   const stub = await startStubEngine({ sessions: [], messages: [], models: [] })
   for (const dir of [userdata, `${userdata}-dev`]) {
     fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'startup-appearance.json'), JSON.stringify({ version: 1, scene: 'treeShadow', showSplash: true, animation: 'pulse' }))
     fs.writeFileSync(path.join(dir, 'tangu-desktop-config.json'), JSON.stringify({ mode: 'external', backendUrl: stub.url, token: 'e2e' }))
   }
   let app, win, settings
@@ -54,6 +55,9 @@ async function main() {
   }
   try {
     await launch()
+    check('the old profile loaded with its motion preference', await win.evaluate(() => window.tangu.startupAppearance.initial.animation === 'pulse'))
+    await win.locator('#tangu-splash .crane .feather').waitFor({ state: 'attached', timeout: 5000 })
+    check('the first startup uses Fusang without opening settings', true)
     await win.evaluate(() => localStorage.setItem('forsion_default_space', 'tangu'))
     await win.reload()
     await openSettings()
@@ -77,7 +81,7 @@ async function main() {
       for (let i = 3; i < data.length; i += 4) if (data[i] > 0 && data[i] < 255) { edge = [...data.slice(i - 3, i + 1)]; break }
       return { width: c.width, height: c.height, edge, corner: [...ctx.getImageData(0, 0, 1, 1).data], center: [...ctx.getImageData(Math.floor(c.width / 2), Math.floor(c.height / 2), 1, 1).data] }
     }, src)
-    check('new installations still use the tree icon despite available built-in artwork', await settings.inputValue('#startup-icon') === '' && await settings.inputValue('#startup-splash') === '')
+    check('upgrades start with Fusang and retain the default app icon', await settings.inputValue('#startup-icon') === '' && await settings.inputValue('#startup-splash') === '')
     // Check the default print and the previous scenes through the real picker and preview.
     const sceneFrame = settings.frameLocator('.startup-appearance-preview iframe')
     await settings.locator('.startup-appearance').screenshot({ path: path.join(OUT, 'crane-settings-zh-light.png'), animations: 'disabled' })

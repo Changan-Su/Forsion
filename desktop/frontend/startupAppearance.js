@@ -8,8 +8,12 @@
   try {
     var saved = window.tangu && window.tangu.startupAppearance
       ? window.tangu.startupAppearance.initial
-      : JSON.parse(localStorage.getItem('forsion_startup_appearance_v1') || 'null');
-    if (saved && saved.version === 1) value = saved;
+      : JSON.parse(localStorage.getItem('forsion_startup_appearance_v2') ?? localStorage.getItem('forsion_startup_appearance_v1') ?? 'null');
+    if (saved && saved.version === 1) {
+      // Web and mobile read storage before the settings store initializes.
+      value = !window.tangu?.startupAppearance && saved.fusangRollout !== true
+        ? { ...saved, scene: undefined, splash: null } : saved;
+    }
   } catch (_) { /* Default brand remains visible. */ }
   if (value.showSplash === false) { splash.remove(); return; }
   var reduce = matchMedia('(prefers-reduced-motion: reduce)').matches || !!(window.tangu && window.tangu.startupAppearance && window.tangu.startupAppearance.prefersReducedMotion);
