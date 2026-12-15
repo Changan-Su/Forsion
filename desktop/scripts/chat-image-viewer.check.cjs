@@ -34,6 +34,10 @@ const CHART = b64(png(760, 440, [120, 150, 125]))
 const AGENT = b64(png(400, 300, [180, 140, 110]))
 
 const SID = 'image-viewer'
+const GIF_SID = 'image-viewer-gifs'
+const EDIT_MENU = ['标注修改', '在画布中编辑', '用这张继续', '全部图片 (G)', '复制图片', '下载']
+const READ_ONLY_MENU = ['复制图片', '下载']
+const GIF = 'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'
 const T = Date.UTC(2026, 9, 17, 9)
 const messages = [
   { id: 'u1', role: 'user', content: '这几张截图帮我看看', timestamp: T, attachments: [
@@ -44,9 +48,18 @@ const messages = [
   { id: 'a1', role: 'model', content: '我画了一张对比图。', timestamp: T + 1000, display_files: [{ name: 'agent.png', mime: 'image/png', dataUrl: `data:image/png;base64,${AGENT}` }] },
 ]
 const SESSION = { id: SID, title: '看图', summary: '', model_id: 'm1', archived: false, agent_config: null, projectless: true, created_at: '2026-10-17 09:00:00', updated_at: '2026-10-17 09:10:00' }
+const GIF_SESSION = { ...SESSION, id: GIF_SID, title: '只读 GIF' }
+const gifMessages = [{
+  id: 'g1', role: 'user', content: 'GIF 对照', timestamp: T,
+  attachments: ['first.gif', 'second.gif'].map(name => ({ name, mimeType: 'image/gif', data: GIF, size: Buffer.from(GIF, 'base64').length })),
+}]
 
 async function main() {
-  const ctx = await launch({ tag: 'image-viewer', fixtures: { agents: [], sessions: [SESSION] }, messages })
+  const ctx = await launch({
+    tag: 'image-viewer', fixtures: { agents: [], sessions: [SESSION, GIF_SESSION] }, messages,
+    stubOverride: ({ path: route, method }) => method === 'GET' && route === `/agent/sessions/${GIF_SID}/messages`
+      ? { messages: gifMessages } : undefined,
+  })
   const shots = process.env.SHOTS
   if (shots) fs.mkdirSync(shots, { recursive: true })
   const { win, app } = ctx
@@ -73,6 +86,31 @@ async function main() {
       }
     })
     const closed = () => win.waitForFunction(() => !document.querySelector('.forsion-image-viewer'), null, { timeout: 3000 })
+    const openCompactMenu = async (label, expected) => {
+      await win.locator('.iv-more > button').click()
+      const menu = win.locator('.iv-menu[role="menu"]')
+      await menu.waitFor()
+      const items = await menu.getByRole('menuitem').evaluateAll(buttons => buttons.map(button => {
+        const rect = button.getBoundingClientRect()
+        const x = rect.x + rect.width / 2
+        const y = rect.y + rect.height / 2
+        const hit = document.elementFromPoint(x, y)
+        return {
+          name: button.textContent, x, y,
+          reachable: !button.disabled && rect.width > 0 && rect.height > 0
+            && rect.left >= 0 && rect.top >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight
+            && !!hit && button.contains(hit),
+        }
+      }))
+      check(`${label}: 菜单项目与顺序`, JSON.stringify(items.map(item => item.name)) === JSON.stringify(expected), items)
+      check(`${label}: 每一行在视口内且中心可命中`, items.every(item => item.reachable), items)
+      return items.map(({ name, x, y }) => ({ name, x, y }))
+    }
+    const checkMenuEscape = async (label) => {
+      await win.keyboard.press('Escape')
+      check(`${label}: Esc 先关菜单并保留看图`,
+        await win.evaluate(() => !!document.querySelector('.forsion-image-viewer') && !document.querySelector('.iv-menu')), null)
+    }
 
     // ── 打开:点用户消息里的第二张 ──
     check('输入卡里待发的磁贴不开看图', await win.evaluate(() => !document.querySelector('.t2c-tilerow [data-viewable]')), null)
@@ -213,14 +251,30 @@ async function main() {
     await win.waitForTimeout(400)
     const narrow = await win.evaluate(() => ({ compact: !!document.querySelector('.forsion-image-viewer.is-compact'), zoomUi: !!document.querySelector('.iv-zoom'), arrows: document.querySelectorAll('.iv-arrow').length, more: !!document.querySelector('.iv-more') }))
     check('窄窗:收起缩放按钮和箭头,留「更多」', narrow.compact && !narrow.zoomUi && narrow.arrows === 0 && narrow.more, narrow)
-    await win.locator('.iv-more .iv-btn').click()
-    const items = await win.evaluate(() => [...document.querySelectorAll('.iv-menu button')].map((b) => b.textContent))
-    // 对话里有 ≥2 张图:窄窗把「全部图片」也收进「更多」(11-23 生图多张与标注改图)
-    check('「更多」里是全部图片、复制、下载', items.length === 3 && items[0] === '全部图片 (G)' && items[1] === '复制图片' && items[2] === '下载', items)
+    await openCompactMenu('窄窗可编辑图片', EDIT_MENU)
+    await win.locator('.iv-more > button').focus()
+    const tabOrder = []
+    for (const label of EDIT_MENU) {
+      await win.keyboard.press('Tab')
+      const focused = await win.evaluate(() => document.activeElement?.closest('.iv-menu') && document.activeElement.textContent)
+      tabOrder.push(focused)
+      check(`窄窗 Tab 到「${label}」`, focused === label, tabOrder)
+    }
     if (shots) await shot('viewer-compact')
-    await win.keyboard.press('Escape')
-    check('Esc 先关「更多」菜单', await win.evaluate(() => !!document.querySelector('.forsion-image-viewer') && !document.querySelector('.iv-menu')), null)
+    await checkMenuEscape('窄窗可编辑图片')
     await win.keyboard.press('Escape'); await closed()
+
+    // 两张真实 GIF 都只能查看，走相同的附件入口和窄窗菜单。
+    await win.locator(`.t2s-srow[data-sel-id="${GIF_SID}"]`).first().click()
+    await win.locator('#tocmsg-g1 .att-tile--img img').first().click()
+    await win.locator('.forsion-image-viewer.is-compact').waitFor()
+    const gif = await state()
+    check('窄窗只读对照使用真 GIF', gif?.name === 'first.gif' && gif?.count === '1 / 2', gif)
+    await openCompactMenu('窄窗只读 GIF', READ_ONLY_MENU)
+    await shot('viewer-compact-no-creation')
+    await checkMenuEscape('窄窗只读 GIF')
+    await win.keyboard.press('Escape'); await closed()
+    await win.locator(`.t2s-srow[data-sel-id="${SID}"]`).first().click()
 
     if (process.platform === 'win32') {
       // Negative control recreates pre-#155 spacing without rebuilding product code.
@@ -235,7 +289,11 @@ async function main() {
         }
         if (!removed) throw new Error('Viewer no-drag declaration was not found')
       })
-      await require('./lib/image-viewer-caption.cjs').checkWindowsCaption({ app, win, check, closed, shots })
+      await require('./lib/image-viewer-caption.cjs').checkWindowsCaption({
+        app, win, check, closed, shots,
+        openMenu: label => openCompactMenu(label, EDIT_MENU),
+        closeMenu: checkMenuEscape,
+      })
     }
 
     console.log(`\n${count} checks passed`)
