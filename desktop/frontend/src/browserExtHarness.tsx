@@ -69,6 +69,7 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Res
     harness.resets++; harness.code = `tangu:47655:${'ab'.repeat(24)}`; return json(status())
   }
   if (path === '/agent/browser-extension') {
+    if (params.has('offline')) return new Response(null, { status: 503 })
     const snap = status() // 请求发出那一刻的状态(含当时的码)
     if (harness.holdPolls) await new Promise<void>((r) => harness.held.push(r))
     return json(snap)
@@ -84,7 +85,7 @@ window.tangu = {
     clipExtension: {
       prepare: async (update?: boolean) => {
         harness.prepares.push(!!update)
-        if (params.has('copyfail')) return { error: 'EACCES' }
+        if (params.has('copyfail')) return { error: 'EACCES', fallbackDir: status().extensionDir }
         return { dir: CLIP_DIR, version: params.has('stale') && !update ? '2.0.9' : '2.1.0', bundled: '2.1.0' }
       },
       browsers: async () => (params.has('nobrowser') ? [] : params.has('edgeonly') ? ['edge'] : params.has('both') ? ['chrome', 'edge'] : ['chrome']),

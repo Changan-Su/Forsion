@@ -489,7 +489,10 @@ export class LayoutCoordinator {
     // Read all native group geometry before writing any overlay styles. Updating
     // data-lcl-visible also wakes each View's layout observer, even for equal values.
     const roots = new Map<HTMLElement, { rect: DOMRect; zoom: number }>()
-    const slots = []
+    const slots: Array<{
+      overlay: HTMLElement; group: LayoutGroup; visible: boolean; active: boolean
+      minWidth?: number; minHeight?: number; bounds?: { x: number; y: number; w: number; h: number }
+    }> = []
     for (const panel of this.api.panels) {
       const overlay = panel.view.content.element.closest<HTMLElement>('.dv-render-overlay')
       if (!overlay) continue
