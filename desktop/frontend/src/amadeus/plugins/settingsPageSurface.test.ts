@@ -159,7 +159,8 @@ describe('settings page description', () => {
     expect(r.querySelectorAll('.btn')).toHaveLength(1)
     await click(r.querySelector('.btn'))
     const sheet = document.body.querySelector('.settings-parts-sheet')!
-    expect(sheet.querySelector('.mb-sheet-head')?.textContent).toBe('从 AI 额度转入')
+    expect(sheet.querySelector('[role="dialog"]')?.getAttribute('aria-label')).toBe('从 AI 额度转入')
+    expect(sheet.querySelector('.us-head-title')?.textContent).toBe('从 AI 额度转入')
     expect(sheet.querySelector('.mb-sheet-row small')?.textContent).toBe('+50k')
     await click(sheet.querySelectorAll('.mb-sheet-row')[1])
     expect(onPick).toHaveBeenCalledWith('10')

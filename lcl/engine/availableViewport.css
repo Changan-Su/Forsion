@@ -5,7 +5,7 @@
   height: calc(100dvh / var(--frame-zoom));
   box-sizing: border-box;
   padding-top: calc(max(var(--layer-gap, 0px), max(env(safe-area-inset-top), var(--nc-top, 0) * 1px) - var(--clipped-top, 0px)) / var(--frame-zoom));
-  padding-bottom: calc(max(var(--layer-gap, 0px), max(env(safe-area-inset-bottom), var(--nc-bottom, 0) * 1px) - var(--clipped-bottom, 0px)) / var(--frame-zoom));
+  padding-bottom: calc(max(var(--layer-gap, 0px), max(env(safe-area-inset-bottom), var(--viewport-dock, var(--nc-bottom, 0)) * 1px) - var(--clipped-bottom, 0px)) / var(--frame-zoom));
   padding-inline: calc(max(var(--layer-gap, 0px), env(safe-area-inset-left) - var(--clipped-left, 0px)) / var(--frame-zoom)) calc(max(var(--layer-gap, 0px), env(safe-area-inset-right) - var(--clipped-right, 0px)) / var(--frame-zoom));
 }
 

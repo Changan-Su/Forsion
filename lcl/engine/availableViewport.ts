@@ -1,5 +1,5 @@
 import { useLayoutEffect, type RefObject } from 'react'
-import { UI_ZOOM_EVENT, zoomOf } from './menuAnchor'
+import { dockIsHidden, UI_ZOOM_EVENT, zoomOf } from './menuAnchor'
 import './availableViewport.css'
 
 // For a fixed, window-wide surface. The visual viewport already excludes the
@@ -29,6 +29,8 @@ export function observeViewport(el: HTMLElement) {
     const zoom = zoomOf(el)
     const style = el.style
     style.setProperty('--viewport-zoom', String(zoom))
+    if (dockIsHidden(el.ownerDocument)) style.setProperty('--viewport-dock', '0')
+    else style.removeProperty('--viewport-dock')
     if (!viewport) return
     // Insets originate at layout viewport edges. Consume only the portion
     // still intersecting the visible rectangle after panning or keyboard resize.

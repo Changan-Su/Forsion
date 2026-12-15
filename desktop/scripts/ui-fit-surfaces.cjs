@@ -80,6 +80,27 @@ module.exports = async function surfaces(page, url, settle, reachable) {
     await restore()
     await settle()
     assert.ok((await surface.boundingBox()).height > box.height + 30)
+    if (id === 'sheet') {
+      await page.evaluate(() => {
+        document.body.style.setProperty('--nc-bottom', '48')
+        const shell = document.createElement('div')
+        shell.className = 'mb-shell'
+        shell.dataset.nativeChrome = shell.dataset.listFirst = ''
+        shell.dataset.nav = 'list'
+        document.body.append(shell)
+        visualViewport.dispatchEvent(new Event('resize'))
+      })
+      await settle()
+      const padding = () => surface.evaluate(el => parseFloat(getComputedStyle(el.parentElement).paddingBottom))
+      assert.ok(await padding() >= 38)
+      await page.evaluate(() => {
+        document.querySelector('.mb-shell').dataset.nav = 'detail'
+        visualViewport.dispatchEvent(new Event('resize'))
+      })
+      await settle()
+      assert.equal(await padding(), 0)
+      await page.evaluate(() => document.querySelector('.mb-shell').remove())
+    }
     await shrink()
     await settle()
     if (id === 'sheet') {

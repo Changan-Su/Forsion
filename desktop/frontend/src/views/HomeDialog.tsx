@@ -45,7 +45,7 @@ export function HomeDialog({
       <header>
         <strong>{title}</strong>
         {tools}
-        <button disabled={busy} onClick={close} aria-label={t('homeFiles.Close')}>
+        <button disabled={busy} onClick={close} aria-label={t('common.close')}>
           <X size={16} />
         </button>
       </header>
@@ -53,7 +53,7 @@ export function HomeDialog({
       <footer>
         <small>{hint}</small>
         <button disabled={busy} onClick={close}>
-          {t(action ? 'homeBoard.Cancel' : 'homeFiles.Close')}
+          {t(action ? 'common.cancel' : 'common.close')}
         </button>
         {action}
       </footer>

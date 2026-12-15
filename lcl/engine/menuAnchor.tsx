@@ -24,6 +24,13 @@ import type { TextAnchor } from './textAnchor'
  *  由 app 的 uiZoom.apply() 派发(引擎不反向依赖 app,只约定事件名)。 */
 export const UI_ZOOM_EVENT = 'forsion:uizoom'
 
+// Native list-first navigation retains the dock inset for its off-screen list.
+// Body portals cannot inherit the detail pane's --mb-bottom override.
+export function dockIsHidden(doc: Document) {
+  return !!doc.body.style.getPropertyValue('--nc-bottom') &&
+    !!doc.querySelector('.mb-shell[data-native-chrome][data-list-first][data-nav="detail"]')
+}
+
 // getBoundingClientRect uses layout viewport coordinates. A keyboard or pinch
 // zoom can move and shrink the visible rectangle without resizing the window.
 function visibleMenuRect() {
@@ -33,7 +40,7 @@ function visibleMenuRect() {
   return menuViewport(window.innerWidth, window.innerHeight, vv, {
     left: inset('--menu-safe-left'), right: inset('--menu-safe-right'),
     top: Math.max(inset('--menu-safe-top'), inset('--nc-top')),
-    bottom: Math.max(inset('--menu-safe-bottom'), inset('--nc-bottom')),
+    bottom: Math.max(inset('--menu-safe-bottom'), dockIsHidden(document) ? 0 : inset('--nc-bottom')),
   })
 }
 

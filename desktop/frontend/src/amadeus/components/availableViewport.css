@@ -32,7 +32,7 @@
 /* Standalone top-layer dialogs use inset + auto margins instead of stretching. */
 dialog[data-viewport-panel][open] {
   --panel-top: calc(max(var(--clipped-top, 0px), env(safe-area-inset-top), var(--nc-top, 0) * 1px) / var(--viewport-zoom, 1) + 8px);
-  --panel-bottom: calc(max(var(--clipped-bottom, 0px), env(safe-area-inset-bottom), var(--nc-bottom, 0) * 1px) / var(--viewport-zoom, 1) + 8px);
+  --panel-bottom: calc(max(var(--clipped-bottom, 0px), env(safe-area-inset-bottom), var(--viewport-dock, var(--nc-bottom, 0)) * 1px) / var(--viewport-zoom, 1) + 8px);
   --panel-left: calc(max(var(--clipped-left, 0px), env(safe-area-inset-left)) / var(--viewport-zoom, 1) + 12px);
   --panel-right: calc(max(var(--clipped-right, 0px), env(safe-area-inset-right)) / var(--viewport-zoom, 1) + 12px);
   position: fixed;

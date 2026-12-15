@@ -44,6 +44,7 @@ module.exports = async function dialogs(page, settle, bounds, height) {
     await active.waitFor()
     await settle()
     if (id === 'library') await active.locator('[data-widget="fit-7"]').click()
+    else assert.match(await active.locator('footer button').first().innerText(), /^(Cancel|取消)$/)
     await settle()
     const fits = await active.evaluate(el => {
       const r = el.getBoundingClientRect()
