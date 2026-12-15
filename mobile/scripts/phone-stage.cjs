@@ -548,6 +548,12 @@ const SCENES = {
     return rows
   },
   'quick-canvas': async (page) => {
+    await page.evaluate(async ([targetsUrl, phoneUrl]) => {
+      const { isPhoneRef } = await import(/* @vite-ignore */ targetsUrl)
+      const { PHONE_ENGINE_ID } = await import(/* @vite-ignore */ phoneUrl)
+      if (!isPhoneRef({ kind: 'unit', unitId: PHONE_ENGINE_ID }) ||
+          isPhoneRef({ kind: 'unit', unitId: '00000000-0000-4000-8000-000000000002' })) throw Error('phone canvas target classification')
+    }, [moduleUrl('../desktop/frontend/src/services/engine/targets.ts'), moduleUrl('../desktop/frontend/src/services/engine/phoneEngine.ts')])
     await openChat(page, '发版说明草稿')
     await page.evaluate(async url => {
       const { useApp } = await import(/* @vite-ignore */ url)
