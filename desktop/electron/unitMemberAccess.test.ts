@@ -1,6 +1,9 @@
+import { memberData } from '../../unit/memberData'
+import { assertMemberWorkspace } from '../../unit/config'
+import { IPC } from '../shared/amadeus/ipc'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -210,4 +213,54 @@ it('opts in only for the configured device and a separate multi-account runtime'
     server.close()
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+it('isolates device member data, rejects stale or revoked saves and never resets an unreadable record', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'member-records-'))
+  const open = (unit: string) => memberData(dir, unit, async ticket => ticket === 'expired' ? null :
+    { spaces: [{ id: 'notes', plugin: 'example' }] }, () => undefined)
+  const signal = new AbortController().signal
+  const read = { ticket: 'read', user: 'alice', channel: 'preferences.get', args: [] }
+  const device = open('one')
+  try {
+    await expect(assertMemberWorkspace(dir, join(dir, 'accounts'))).rejects.toThrow()
+    const first = await device(read, signal)
+    expect(first.body).toMatchObject({ exists: false, result: {} })
+    const save = { ...read, channel: 'preferences.patch', commit: 'fresh', ticket: 'write',
+      revision: (first.body as any).revision, args: [{ notesDailyFolder: 'Weekly', token: 'never' }] }
+    const pair = await Promise.all([device(save, signal), device(save, signal)])
+    expect(pair.map(x => x.status)).toEqual([200, 409])
+    const confirmed = await open('one')(read, signal)
+    expect((confirmed.body as any).result).toEqual({ notesDailyFolder: 'Weekly' })
+    expect((await device({ ...read, user: 'bob' }, signal)).body).toMatchObject({ exists: false })
+    expect((await open('two')(read, signal)).body).toMatchObject({ exists: false })
+    const clear = { ...save, revision: (confirmed.body as any).revision, args: [{ notesDailyFolder: '' }] }
+    expect((await device({ ...clear, commit: 'expired' }, signal)).status).toBe(403)
+    expect(await device(read, signal)).toEqual(confirmed)
+    expect((await device(clear, signal)).status).toBe(200)
+    expect((await open('one')(read, signal)).body).toMatchObject({ exists: true, result: { notesDailyFolder: '' } })
+    expect((await device({ ...read, channel: 'unknown' }, signal)).status).toBe(400)
+    expect((await device({ ...read, channel: IPC.pluginDataRead, args: ['other'] }, signal)).status).toBe(403)
+    const root = join(dir, 'accounts', 'members')
+    const memberDir = join(root, (await readdir(root))[0])
+    const file = join(memberDir, 'preferences.json')
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ notesDailyFolder: '' })
+    for (const channel of [IPC.savePage, IPC.renamePage, IPC.dbWriteCas]) {
+      expect((await device({ ...save, channel }, signal)).status).toBe(400)
+    }
+    const plugin = { ...read, channel: IPC.pluginDataRead, args: ['example'] }
+    const initial = await device(plugin, signal)
+    const store = { ...save, channel: IPC.pluginDataWrite, revision: (initial.body as any).revision }
+    expect((await device({ ...store, args: ['example', '{'] }, signal)).status).toBe(400)
+    expect((await device({ ...store, args: ['example', '{}'] }, signal)).status).toBe(200)
+    const pluginName = (await readdir(memberDir)).find(n => n !== 'preferences.json')!
+    const pluginFile = join(memberDir, pluginName)
+    await writeFile(pluginFile, JSON.stringify('{'))
+    await expect(device(plugin, signal)).rejects.toThrow()
+    await expect(device({ ...store, args: ['example', '{}'] }, signal)).rejects.toThrow()
+    expect(await readFile(pluginFile, 'utf8')).toBe(JSON.stringify('{'))
+    await writeFile(file, '{')
+    await expect(device(save, signal)).rejects.toThrow()
+    expect(await readFile(file, 'utf8')).toBe('{')
+  } finally { await rm(dir, { recursive: true, force: true }) }
 })

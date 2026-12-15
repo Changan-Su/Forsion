@@ -11,9 +11,14 @@ import { createUnitAuthErrorHandler } from './unitAuthReload'
 import { setContentStorageScope } from '@lcl/engine/contentStorageScope'
 import { installScopedStorage } from './scopedStorage'
 import { parseRelayUrl } from '../../mobile/src/relayPaths'
-import { UNIT_ACCOUNT_DATA_LIMIT_BYTES } from '../../desktop/shared/unitPreferences'
+import { IPC } from '@amadeus-shared/ipc'
+import { memberDataAccess } from '../../desktop/shared/memberData'
+import { UNIT_ACCOUNT_DATA_LIMIT_BYTES, pickUnitPreferences } from '../../desktop/shared/unitPreferences'
 
 interface MemberPage {
+  data?: boolean
+  notes?: boolean
+  readOnly?: boolean
   engineAvailable?: boolean
   userId: string
   account: { status: () => Promise<unknown>; request: (path: string, init?: RequestInit) => Promise<Response> }
@@ -207,12 +212,55 @@ export async function installUnitShim(): Promise<boolean> {
 
   // 桥必须先于 '@/main' 挂载:amadeus/api.ts 与 dbStore 在模块求值时捕获它。
   const fixedToken = token
+  let legacyPreferences: Record<string, unknown> | undefined
+  const revisions = new Map<string, string>()
+  const pending = new Map<string, Promise<unknown>>()
+  const operation = async (channel: string, args: unknown[], key?: string): Promise<unknown> => {
+    if (channel === IPC.loadPage) channel = IPC.readPage
+    const access = memberDataAccess(channel)
+    if (!member?.data || !access || (member.readOnly && access === 'write')) throw Error('Member storage unavailable')
+    // Freeze the snapshot when a plugin starts a save, before waiting on other saves.
+    const pluginRevision = key && channel === IPC.pluginDataWrite ? revisions.get(key) : undefined
+    const request = async () => {
+      const revision = channel === IPC.pluginDataWrite ? pluginRevision : key && access === 'write' ? revisions.get(key) : undefined
+      if (key && access === 'write' && !revision) throw Error('Read member data before saving')
+      if (key === 'prefs' && access === 'write' && legacyPreferences) args = [{ ...legacyPreferences, ...args[0] as object }]
+      const response = await fetch(new URL('data', base()), {
+        method: 'POST', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(30000),
+        headers: { 'Content-Type': 'application/json', 'X-Island-Member': member.userId },
+        body: JSON.stringify({ access, channel, args, revision }),
+      })
+      if (!response.ok) throw Error('Member data HTTP ' + response.status)
+      const body = await response.json()
+      if (key) {
+        if (typeof body.revision !== 'string') throw Error('Missing member revision')
+        revisions.set(key, body.revision)
+      }
+      if (key === 'prefs') legacyPreferences = undefined
+      // Only consult the old, already scoped browser copy after a confirmed missing record.
+      if (key && access === 'read' && body.exists === false) {
+        if (key === 'prefs') {
+          legacyPreferences = pickUnitPreferences(JSON.parse(localStorage.getItem(`unit:${meta.instanceId}:preferences`) || '{}'))
+          return legacyPreferences
+        }
+        const localCopy = localStorage.getItem('plugin-data:' + args[0])
+        if (localCopy !== null) JSON.parse(localCopy)
+        return localCopy
+      }
+      return body.result
+    }
+    if (!key) return request()
+    const job = (pending.get(key) || Promise.resolve()).catch(() => {}).then(request)
+    pending.set(key, job)
+    try { return await job } catch (error) { revisions.delete(key); throw error } finally { if (pending.get(key) === job) pending.delete(key) }
+  }
   const pluginData = member ? {
-    read: async (id: string) => localStorage.getItem('plugin-data:' + id),
+    read: async (id: string) => !member.data ? localStorage.getItem('plugin-data:' + id) : await operation(IPC.pluginDataRead, [id], 'plugin:' + id) as string | null,
     write: async (id: string, data: string) => {
       const bytes = new TextEncoder().encode(data).length
       if (bytes > UNIT_ACCOUNT_DATA_LIMIT_BYTES) throw pluginDataTooLarge(bytes, UNIT_ACCOUNT_DATA_LIMIT_BYTES)
-      localStorage.setItem('plugin-data:' + id, data)
+      if (!member.data) return localStorage.setItem('plugin-data:' + id, data)
+      await operation(IPC.pluginDataWrite, [id, data], 'plugin:' + id)
     },
   } : visitor ? {
     read: async (id: string) => {
@@ -254,6 +302,7 @@ export async function installUnitShim(): Promise<boolean> {
       base: base().href,
       browserStorage: published || (local && !meta.localCapabilities?.vault) ? visitor?.scope || (member ? 'member:' + meta.instanceId + ':' + member.userId : meta.instanceId) : undefined,
       pluginData,
+      memberNotes: member?.notes ? operation : undefined,
       getToken: () => fixedToken,
       onAuthError: createUnitAuthErrorHandler({
         token: fixedToken,
@@ -314,8 +363,13 @@ export async function installUnitShim(): Promise<boolean> {
       remotePrefs = (await response.json()).config || {}
       return
     }
+    if (member) {
+      remotePrefs = !member.data ? JSON.parse(localStorage.getItem(`unit:${meta.instanceId}:preferences`) || '{}')
+        : await operation('preferences.get', [], 'prefs') as Record<string, unknown>
+      return
+    }
     if (published) {
-      remotePrefs = JSON.parse((member ? localStorage : sessionStorage).getItem(`unit:${meta.instanceId}:preferences`) || '{}')
+      remotePrefs = JSON.parse(sessionStorage.getItem(`unit:${meta.instanceId}:preferences`) || '{}')
       return
     }
     const r = await fetch(new URL('unit/config', base()), { headers: authHeaders() })
@@ -395,9 +449,19 @@ export async function installUnitShim(): Promise<boolean> {
         remotePrefs = (await response.json()).config || {}
         return liveConfig()
       }
+      if (member) {
+        const selected = pickUnitPreferences(await ownPatch(patch))
+        if (!member.data) {
+          remotePrefs = { ...remotePrefs, ...selected }
+          localStorage.setItem(`unit:${meta.instanceId}:preferences`, JSON.stringify(remotePrefs))
+        } else if (Object.keys(selected).length) {
+          remotePrefs = await operation('preferences.patch', [selected], 'prefs') as Record<string, unknown>
+        }
+        return liveConfig()
+      }
       if (published) {
         remotePrefs = { ...remotePrefs, ...patch }
-        ;(member ? localStorage : sessionStorage).setItem(`unit:${meta.instanceId}:preferences`, JSON.stringify(remotePrefs))
+        sessionStorage.setItem(`unit:${meta.instanceId}:preferences`, JSON.stringify(remotePrefs))
         return liveConfig()
       }
       // 委托管理员只读得到 unit/config(写在白名单外):偏好改动只留在这一页。

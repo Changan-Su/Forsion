@@ -297,6 +297,7 @@ export interface UnitWebDeps {
     prepare?: (bearer: string, account: string, signal: AbortSignal) => Promise<{ status: number; code: string; detail: string } | null>
   }
   memberEngine?: (ticket: string, user: string, path: string, signal: AbortSignal, body?: unknown) => Promise<Response | null>
+  memberData?: ReturnType<typeof import('../../unit/memberData').memberData>
   memberCatalog?: (ticket: string, user: string, requested?: string, signal?: AbortSignal) => Promise<unknown>
   /** 委托管理员档的本机开关(独立 Unit 的 unit.json cloud.delegatedAdmin;每请求现读)。缺省 / false = 关:
    *  隧道断言里的操作者声明一律无视,按今天的隧道档。桌面不传。 */
@@ -788,16 +789,22 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
     }
     if (delegated) {
       if (!(delegatedPath === '/engine' || delegatedPath.startsWith('/engine/')) && !delegatedNonEngineAllowed(req.method || 'GET', delegatedPath)) { json(res, 403, LOCAL_ONLY_BODY); return }
-    } else if ((req.url === '/unit/member-catalog' || req.url === '/unit/member-engine') && deps.memberCatalog) {
+    } else if ((req.url === '/unit/member-data' || req.url === '/unit/member-catalog' || req.url === '/unit/member-engine') && deps.memberCatalog) {
       if (req.method !== 'POST' || authInfo(req).via !== 'tunnel') { json(res, 403, LOCAL_ONLY_BODY); return }
       const stop = new AbortController()
       const cancel = () => stop.abort()
       res.once('close', cancel)
       try {
-        const body = JSON.parse(await readBody(req, req.url === '/unit/member-engine' ? 128 * 1024 : 4096))
+        const body = JSON.parse(await readBody(req, req.url === '/unit/member-data' ? 1100 * 1024 : req.url === '/unit/member-engine' ? 128 * 1024 : 4096))
         if (typeof body?.ticket !== 'string' || typeof body.user !== 'string' ||
             (body.requested !== undefined && typeof body.requested !== 'string')) {
           json(res, 400, { error: 'Invalid catalog request' }); return
+        }
+        if (req.url === '/unit/member-data') {
+          const result = await deps.memberData?.(body, stop.signal)
+          res.setHeader('Cache-Control', 'private, no-store')
+          json(res, result?.status ?? 403, result?.body ?? LOCAL_ONLY_BODY)
+          return
         }
         if (req.url === '/unit/member-engine') {
           const result = typeof body.path === 'string' && await deps.memberEngine?.(body.ticket, body.user, body.path, stop.signal, body.payload)

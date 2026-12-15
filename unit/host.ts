@@ -17,9 +17,10 @@ import { createManagement, MANAGEMENT_PATH, type ManagementCommand } from './man
 import { OperationError, RollbackIncomplete } from './errors'
 import { validateWebEntries, type WebEntry } from './webEntries'
 import { cloudBundle, createCloudRuntime, DELEGATED_ADMIN_FEATURE } from './cloudHost'
+import { memberData } from './memberData'
 import { memberSpaces, type MemberSpaceProvider } from './memberSpaces'
 import { createMemberResolver, MEMBER_ACCESS_FEATURE, type MemberAuthority, accessRefusal, createRemoteAccount, validateRemoteAccount, type RemoteAccountConfig } from './remoteAccount'
-import { assertInstallDir } from './config'
+import { assertInstallDir, assertMemberWorkspace } from './config'
 import { createModelTickets, deviceCredentialPath, readDeviceCredential, type ModelTickets } from './modelTickets'
 import { openEnginePathToScripts } from './scriptAccess'
 import { backupSettings, createVisitorBackups, type VisitorBackups } from './visitorBackups'
@@ -115,6 +116,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
   const records = new Map<string, RecordState>()
   const runtimeVault = () => [...records.values()].find((r) => usable(r) && r.runtime?.vault)?.runtime?.vault || null
   const runtimeEngine = () => [...records.values()].find((r) => usable(r) && r.runtime?.engine)?.runtime?.engine
+  if (managementOptions.memberAuthority && managementOptions.memberSpaces) await assertMemberWorkspace(dataDir, workspaceDir)
   const localWorkspace = local ? await createLocalWorkspace(dataDir, workspaceDir, () => runtimeVault()?.root() || null) : null
   const prefix = config.basePath.replace(/\/$/, '') || '/'
   const protectedPaths = ['unit', 'vault', 'engine'].map((name) => (prefix === '/' ? '' : prefix) + '/' + name)
@@ -389,9 +391,14 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
         memberLifetime.signal.throwIfAborted()
         const policy = spaceProvider(unitId, identity.userId)
         if (!policy) throw new Error('Member space policy unavailable')
-        return { unitId, userId: identity.userId, memberEngine: !!managementOptions.memberEngine, ...memberSpaces(published().map(r => r.package), policy, requested) }
+        return { unitId, userId: identity.userId, memberData: true, memberNotes: !!memberNotes()?.memberNotes, memberEngine: !!managementOptions.memberEngine, ...memberSpaces(published().map(r => r.package), policy, requested) }
       } : undefined
+  const memberNotes = () => {
+    const record = records.get('amadeus')
+    return record && usable(record) ? record.runtime : undefined
+  }
   const web = await startUnitWeb({
+    memberData: readMemberSpaces && unitId ? memberData(dataDir, unitId, readMemberSpaces, memberNotes, memberLifetime.signal) : undefined,
     memberCatalog: readMemberSpaces,
     memberEngine: readMemberSpaces && managementOptions.memberEngine ? async (ticket, user, path, signal, body) => {
       const write = body !== undefined
