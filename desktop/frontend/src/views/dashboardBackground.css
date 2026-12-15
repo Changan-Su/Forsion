@@ -39,7 +39,9 @@
   max-height: calc(100% - 24px);
   display: flex;
   flex-direction: column;
-  background: var(--bg-card);
+  background: var(--surface-float, var(--bg-card));
+  -webkit-backdrop-filter: var(--surface-blur, none);
+  backdrop-filter: var(--surface-blur, none);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
