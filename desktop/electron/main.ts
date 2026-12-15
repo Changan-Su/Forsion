@@ -145,7 +145,8 @@ import { computerUseLiveView, helperSocketPath, askHelper, ensureHelperRunning, 
 import { createAppRefs } from './appRefs'
 import { createAppRefHotkey, frontToAppRef, hotkeyToAccelerator, HOTKEY_GESTURES } from './appRefHotkey'
 import { normalizeAppRef, type AppRef } from '../shared/appRefs'
-import { focusWinWindowFromHotkey, focusWinWindowFromOwner, winAppIdOf, type WinRunOpts } from './appRefsWin'
+import { focusWinWindowFromOwner, winAppIdOf, type WinRunOpts } from './appRefsWin'
+import { createWinHotkeyActivation } from './appRefsWinHotkey'
 import { appIconDataUrls } from './appIcons'
 import { chooseSide, makeRoom, panelRectFor, startDockFollow, DOCK_PANEL_WIDTH, DOCK_PANEL_MIN_WIDTH, DOCK_PANEL_MIN_HEIGHT, normalizeProbe } from './appDock'
 import { normalizeDockCandidates, normalizeDockSelection, normalizeDockWindow, type DockState, type DockWindow } from '../shared/appDock'
@@ -5526,6 +5527,10 @@ app.whenReady().then(async () => {
     // 问到一半用户换了键:那次作废(新手势要的版本可能更高,换键时已重置,会按新的再问)
     void desktopPermissions.updateHelperForHotkey(mainLocale(), g.version, () => appRefGesture === g).then((r) => { if (r === 'busy' && appRefGesture === g) appRefHelperAsked = false })
   }
+  const winHotkeyActivation = process.platform === 'win32' && MACHINE_OWNER && !QUIET_WINDOWS
+    ? createWinHotkeyActivation({ ownPid: process.pid })
+    : null
+  app.once('will-quit', () => winHotkeyActivation?.setEnabled(false))
   const appRefHotkey = createAppRefHotkey({
     target: async () => {
       if (process.platform === 'darwin') return { path: helperSocketPath() } // 只连已经在听的,绝不为这个拉起助手(会带出权限框)
@@ -5556,7 +5561,7 @@ app.whenReady().then(async () => {
         presentWindow = (window) => {
           const handle = window.getNativeWindowHandle()
           const hwnd = handle.length === 8 ? Number(handle.readBigUInt64LE()) : handle.readUInt32LE()
-          void focusWinWindowFromHotkey({ ownPid: process.pid, run: runAppRefCommand }, hwnd, front, firedAt)
+          void winHotkeyActivation?.focus(hwnd, front, firedAt)
         }
       } else if (!QUIET_WINDOWS) app.focus({ steal: true })
       // 送到用户最后在用的那个 Forsion 窗口,只认放得下输入框的(独立窗 / Mini / App Dock);设置浮窗之类回主窗
@@ -5591,6 +5596,7 @@ app.whenReady().then(async () => {
     const next = Object.hasOwn(HOTKEY_GESTURES, hk) ? HOTKEY_GESTURES[hk] : null
     if (next !== appRefGesture) { appRefHelperAsked = false; appRefHelperOutdated = false }
     appRefGesture = next
+    winHotkeyActivation?.setEnabled(next !== null)
     appRefHotkey.setGesture(next?.gesture ?? null)
     appRefWantedAccel = next ? null : hotkeyToAccelerator(hk)
     syncAppRefAccelerator()

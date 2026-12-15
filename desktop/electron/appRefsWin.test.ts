@@ -152,6 +152,7 @@ describe('Windows hotkey foreground handoff', () => {
     }
     expect(calls).toHaveLength(0)
   })
+
 })
 
 describe('标识', () => {

@@ -56,7 +56,7 @@
  *   app.getFileIcon(Windows 上它按文件取 exe 自带的图标;「所有 .app 都是通用图标」是 macOS 才有的问题)。
  *   没在跑的打包应用没有 exe 路径,回 null,渲染层画通用图标。
  *
- * ⚠️ 两段脚本都是常量,任何外部文本都不拼进脚本:数据经环境变量 FSN_APPREFS_IN(base64 的 JSON)进去,
+ * ⚠️ 脚本都是常量,任何外部文本都不拼进脚本:数据经环境变量进去,
  *    结果以 `<<FSN:base64:FSN>>` 一帧出来(base64 = 不受控制台代码页影响,中文标题不会乱码)。
  * ⚠️ 本机(macOS)跑不了这些脚本:解析与判定有夹具测试;真机那半靠 scripts/app-refs-windows.probe.cjs
  *    (.github/workflows/probe-app-refs-windows.yml 在 windows-latest 上跑)。C# 那段要保持 C# 5 语法、
@@ -146,15 +146,7 @@ export function unframe(stdout: unknown): unknown {
   try { return JSON.parse(Buffer.from(m[1], 'base64').toString('utf8')) } catch { return null }
 }
 
-/**
- * 窗口 / 进程快照与提窗口。op = snapshot:{ own } → { v, fg, apps:[{exe,aumid,desc}], wins:[…] };
- * op = focus:{ hwnd, wpid } → { gone, focused, step, min }。字段含义见 parseWinSnapshot / parseWinFocus。
- * ⚠️ 这里不做任何「算不算数」的判断,只照实报;判定在 resolveWinView。
- */
-export const PS_NATIVE = String.raw`
-$ErrorActionPreference = 'Stop'
-$req = ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:FSN_APPREFS_IN)))
-Add-Type -IgnoreWarnings -WarningAction SilentlyContinue -TypeDefinition @'
+export const NATIVE_WINDOW_TYPES = String.raw`
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -494,6 +486,18 @@ public static class FsnAppRefs {
     return "{\"gone\":false,\"focused\":" + (ok ? "true" : "false") + ",\"step\":" + step + ",\"min\":" + (min ? "true" : "false") + "}";
   }
 }
+`
+
+/**
+ * 窗口 / 进程快照与提窗口。op = snapshot:{ own } → { v, fg, apps:[{exe,aumid,desc}], wins:[…] };
+ * op = focus:{ hwnd, wpid } → { gone, focused, step, min }。字段含义见 parseWinSnapshot / parseWinFocus。
+ * ⚠️ 这里不做任何「算不算数」的判断,只照实报;判定在 resolveWinView。
+ */
+export const PS_NATIVE = String.raw`
+$ErrorActionPreference = 'Stop'
+$req = ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:FSN_APPREFS_IN)))
+Add-Type -IgnoreWarnings -WarningAction SilentlyContinue -TypeDefinition @'
+${NATIVE_WINDOW_TYPES}
 '@
 if ($req.op -eq 'hotkey-focus') {
   $step = ''
@@ -817,7 +821,12 @@ const MAX_ICON_IDS = 64
 
 type OpenResult = { ok: boolean; landed?: 'window' | 'app'; error?: string }
 
-function runAppRefsPowerShell(deps: Pick<WinAppRefDeps, 'run' | 'env'>, script: string, req: Record<string, unknown>, timeoutMs: number): Promise<string> {
+function runAppRefsPowerShell(
+  deps: Pick<WinAppRefDeps, 'run' | 'env'>,
+  script: string,
+  req: Record<string, unknown>,
+  timeoutMs: number,
+): Promise<string> {
   const env = deps.env ?? process.env
   const powershell = `${env.SystemRoot || env.windir || 'C:\\Windows'}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`
   // 换行统一成 CRLF 再交出去:模板字面量里的换行按语言规范恒为 LF(源码检出成 CRLF 也一样),而这是给 Windows PowerShell 解析的脚本
@@ -831,22 +840,34 @@ export async function focusWinWindowFromOwner(deps: WinAppRefDeps, hwnd: number,
   return parseWinFocus(out)?.focused === true
 }
 
-/** A delayed modifier-pair notification can foreground only our own window, and only while its source is still foreground. */
-export async function focusWinWindowFromHotkey(
-  deps: WinAppRefDeps,
+export const WIN_HOTKEY_LEASE_MS = 1500
+
+export function winHotkeyRequest(
+  ownPid: number,
   hwnd: number,
   source: Record<string, unknown> | null,
   firedAt: number | null,
-): Promise<boolean> {
+  now: number,
+) {
   const origin = source?.windowId, originPid = source?.pid
   if (typeof origin !== 'number' || !Number.isSafeInteger(origin) || origin <= 0 || origin === hwnd ||
       typeof originPid !== 'number' || !Number.isSafeInteger(originPid) || originPid <= 0 || originPid > 0x7fffffff ||
-      originPid === deps.ownPid || !Number.isSafeInteger(hwnd) || hwnd <= 0 || firedAt === null || !Number.isSafeInteger(firedAt)) return false
+      originPid === ownPid || !Number.isSafeInteger(hwnd) || hwnd <= 0 ||
+      firedAt === null || !Number.isSafeInteger(firedAt) || firedAt <= 0) return null
+  const deadline = firedAt + WIN_HOTKEY_LEASE_MS
+  if (firedAt > now || now >= deadline) return null
+  return { hwnd, wpid: ownPid, origin, originPid, firedAt, deadline }
+}
+
+/** Cold-path control for the Windows foreground probe. The desktop hotkey uses the worker. */
+export async function focusWinWindowFromHotkey(
+  deps: WinAppRefDeps, hwnd: number, source: Record<string, unknown> | null, firedAt: number | null,
+): Promise<boolean> {
   const now = (deps.now ?? Date.now)()
-  const deadline = firedAt + 1500
-  if (firedAt > now || now >= deadline) return false
+  const request = winHotkeyRequest(deps.ownPid, hwnd, source, firedAt, now)
+  if (!request) return false
   const out = await runAppRefsPowerShell(deps, PS_NATIVE,
-    { op: 'hotkey-focus', hwnd, wpid: deps.ownPid, origin, originPid, deadline }, deadline - now).catch(() => null)
+    { op: 'hotkey-focus', ...request }, request.deadline - now).catch(() => null)
   return parseWinFocus(out)?.focused === true
 }
 

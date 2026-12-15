@@ -11,8 +11,9 @@
  * 只打印字段名、数量和自己建的那两扇窗口的标题,不打印机器上别的窗口 / 应用的名字。
  *
  * 用法(仅 Windows):node scripts/app-refs-windows.probe.cjs
- * --compile-only compiles the embedded helper and verifies the native request rejects null handles. It opens no windows.
+ * --compile-only checks the native helper and resident worker lifecycle. It opens no windows.
  * --modifier-focus-only runs the handoff checks with only disposable WinForms windows.
+ * Add --cold-control to compare the same WinForms checks without the resident worker.
  * Add --require-attached on a desktop whose foreground policy denies the direct route.
  * --modifier-electron sends a fixture hotkey event over an isolated named pipe to the built app, with real foreground observation.
  * 由 .github/workflows/probe-app-refs-windows.yml 调用。结果:outputs/app-refs-windows/results.json。
@@ -48,7 +49,10 @@ async function until(fn, timeout = 30_000, interval = 500) {
 
 function loadBackend() {
   const { buildSync } = require('esbuild')
-  const src = buildSync({ entryPoints: [path.join(ROOT, 'electron', 'appRefsWin.ts')], bundle: true, write: false, logLevel: 'silent', platform: 'node', format: 'cjs' }).outputFiles[0].text
+  const src = buildSync({
+    stdin: { contents: 'export * from "./appRefsWin"; export * from "./appRefsWinHotkey"', resolveDir: path.join(ROOT, 'electron') },
+    bundle: true, write: false, logLevel: 'silent', platform: 'node', format: 'cjs',
+  }).outputFiles[0].text
   const mod = { exports: {} }
   new Function('module', 'exports', 'require', src)(mod, mod.exports, require)
   return mod.exports
@@ -72,8 +76,7 @@ const run = (file, args, opts) => new Promise((resolve, reject) => {
 })
 
 // ── 独立于后端的观测 / 摆布:前台窗口是谁、某个句柄还在不在 / 是不是最小化;最小化它、改它的标题 ──
-const NATIVE = `
-Add-Type -IgnoreWarnings -TypeDefinition @'
+const NATIVE_TYPE = String.raw`
 using System;
 using System.Runtime.InteropServices;
 public static class FsnProbe {
@@ -109,6 +112,10 @@ public static class FsnProbe {
     }
   }
 }
+`
+const NATIVE = `
+Add-Type -IgnoreWarnings -TypeDefinition @'
+${NATIVE_TYPE}
 '@
 $h = [IntPtr][long]$env:FSN_PROBE_HWND
 if ($env:FSN_PROBE_CMD -eq 'min') { [void][FsnProbe]::ShowWindow($h, 6) }
@@ -120,6 +127,32 @@ function native(hwnd, cmd = '', text = '') {
   const out = execFileSync(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', NATIVE.replace(/\r?\n/g, '\r\n')],
     { encoding: 'utf8', windowsHide: true, timeout: 30_000, env: { ...process.env, FSN_PROBE_HWND: String(hwnd || 0), FSN_PROBE_CMD: cmd, FSN_PROBE_TEXT: text } })
   return JSON.parse(out.trim())
+}
+
+/** Compile before the short activation lease starts, then observe without launching another compiler. */
+function buildForegroundObserver(directory) {
+  const exe = path.join(directory, 'ForegroundObserver.exe')
+  const script = `
+$ErrorActionPreference = 'Stop'
+Add-Type -OutputType ConsoleApplication -OutputAssembly $env:FSN_FIXTURE -IgnoreWarnings -TypeDefinition @'
+${NATIVE_TYPE}
+public static class ForegroundObserver {
+  public static void Main(string[] args) {
+    IntPtr target = new IntPtr(long.Parse(args[0]));
+    Console.Write(FsnProbe.GetForegroundWindow().ToInt64());
+    Console.Write(" ");
+    Console.Write(FsnProbe.IsWindowVisible(target) ? "visible" : "hidden");
+  }
+}
+'@
+`
+  execFileSync(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', script.replace(/\r?\n/g, '\r\n')],
+    { windowsHide: true, timeout: 30_000, env: { ...process.env, FSN_FIXTURE: exe } })
+  return (hwnd) => {
+    const out = execFileSync(exe, [String(hwnd)], { encoding: 'utf8', windowsHide: true, timeout: 3_000 })
+    const [foreground, visibility] = out.trim().split(' ')
+    return { fg: Number(foreground), visible: visibility === 'visible' }
+  }
 }
 /** 标题里带口令的进程(系统自己报的 pid / 主窗口句柄,不经后端)。口令是本脚本生成的十六进制串。 */
 function processByTitle(needle) {
@@ -176,38 +209,104 @@ public static class Fixture {
   }
 }
 
-async function checkOwnedHandoff(focusWinWindowFromHotkey, unframe) {
+function startResidentWorker(createWinHotkeyActivation, ownPid) {
+  const receipt = { ready: false, responses: [], child: null, exit: null }
+  const controller = createWinHotkeyActivation({
+    ownPid,
+    spawn: (file, args, opts) => {
+      const child = spawn(file, args, opts)
+      receipt.child = child
+      let output = ''
+      child.stdout.setEncoding('utf8')
+      child.stdout.on('data', (chunk) => {
+        output += chunk
+        for (let newline; (newline = output.indexOf('\n')) >= 0;) {
+          const line = output.slice(0, newline).replace(/\r$/, '')
+          output = output.slice(newline + 1)
+          if (line === 'ready') receipt.ready = true
+          else receipt.responses.push({ step: line.split('\t')[1], focused: line.startsWith('1\t') })
+        }
+      })
+      child.once('close', (code, signal) => { receipt.exit = { code, signal } })
+      return child
+    },
+  })
+  controller.setEnabled(true)
+  return {
+    controller, receipt,
+    ready: () => until(() => receipt.ready, 11_000, 40),
+    close: () => {
+      controller.setEnabled(false)
+      return until(() => receipt.exit, 4_000, 40)
+    },
+  }
+}
+
+async function stopsWithParent() {
+  const fixture = spawn(process.execPath, [__filename, '--hotkey-worker-parent-fixture'], {
+    windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  })
+  let workerPid
+  fixture.on('message', (msg) => { if (msg.parent === fixture.pid) workerPid = msg.worker })
+  fixture.on('error', () => {})
+  try {
+    if (!await until(() => Number.isSafeInteger(workerPid) && workerPid > 0, 15_000, 50)) return false
+  } finally {
+    fixture.kill()
+  }
+  return !!await until(() => {
+    try { process.kill(workerPid, 0); return false }
+    catch (error) { return error.code === 'ESRCH' }
+  }, 4000, 50)
+}
+
+async function checkOwnedHandoff(focusWinWindowFromHotkey, createWinHotkeyActivation, unframe) {
+  const coldControl = process.argv.includes('--cold-control')
+  if (coldControl) console.log('Running the original cold compilation path with the same 1500 ms deadline.')
   await withOwnedWindows(async (start) => {
     const target = await start('target')
-    const earlier = await start('earlier')
-    const current = await start('current')
-    const source = await until(() => {
-      const { fg } = native(0)
-      return [earlier, current].find((w) => w.hwnd === fg)
-    }, 5_000, 300)
-    if (!source) throw new Error('No source fixture received foreground; no activation attempted.')
-    const requireAttached = process.argv.includes('--require-attached')
-    if (requireAttached && !native(source.hwnd, 'own-click', String(source.pid)).clicked) {
-      throw new Error('The fixture did not own the clickable foreground; no activation attempted.')
-    }
-    const stale = source === earlier ? current : earlier
-    let result
-    const deps = {
-      ownPid: target.pid,
-      run: async (...args) => { const stdout = await run(...args); result = unframe(stdout); return stdout },
-    }
-    const denied = await focusWinWindowFromHotkey(deps, target.hwnd, { windowId: stale.hwnd, pid: source.pid }, Date.now())
-    const stillSource = native(0).fg === source.hwnd
-    if (!check('modifier handoff denies a stale HWND despite the matching foreground PID',
-      !denied && result?.step === 'source-changed' && stillSource,
-      { handled: denied, step: result?.step, sourceStillForeground: stillSource })) return
-    result = null
-    const accepted = await focusWinWindowFromHotkey(deps, target.hwnd, { windowId: source.hwnd, pid: source.pid }, Date.now())
-    const isTarget = !!(await until(() => native(0).fg === target.hwnd, 3_000, 300))
-    check('modifier handoff brings only the verified target forward',
-      accepted && (result?.step === 'direct' || result?.step === 'attached') && isTarget,
-      { handled: accepted, step: result?.step, targetForeground: isTarget })
-    if (requireAttached) check('the foreground policy exercised the attached fallback', result?.step === 'attached')
+    const resident = coldControl ? null : startResidentWorker(createWinHotkeyActivation, target.pid)
+    try {
+      if (resident && !check('the resident foreground worker is ready', await resident.ready())) return
+      const earlier = await start('earlier')
+      const current = await start('current')
+      const source = await until(() => {
+        const { fg } = native(0)
+        return [earlier, current].find((w) => w.hwnd === fg)
+      }, 5_000, 300)
+      if (!source) throw new Error('No source fixture received foreground; no activation attempted.')
+      const requireAttached = process.argv.includes('--require-attached')
+      if (requireAttached && !native(source.hwnd, 'own-click', String(source.pid)).clicked) {
+        throw new Error('The fixture did not own the clickable foreground; no activation attempted.')
+      }
+      const stale = source === earlier ? current : earlier
+      let result
+      const deps = {
+        ownPid: target.pid,
+        run: async (...args) => { const stdout = await run(...args); result = unframe(stdout); return stdout },
+      }
+      const invoke = async (from) => {
+        const original = { windowId: from.hwnd, pid: source.pid }
+        // Make the synthetic event just older than either runtime's millisecond clock read.
+        const firedAt = Date.now() - 5
+        if (!resident) return focusWinWindowFromHotkey(deps, target.hwnd, original, firedAt)
+        const focused = await resident.controller.focus(target.hwnd, original, firedAt)
+        result = resident.receipt.responses.at(-1)
+        return focused
+      }
+      const denied = await invoke(stale)
+      const stillSource = native(0).fg === source.hwnd
+      if (!check('modifier handoff denies a stale HWND despite the matching foreground PID',
+        !denied && result?.step === 'source-changed' && stillSource,
+        { handled: denied, step: result?.step, sourceStillForeground: stillSource, resident: !coldControl })) return
+      result = null
+      const accepted = await invoke(source)
+      const isTarget = !!(await until(() => native(0).fg === target.hwnd, 3_000, 300))
+      check('modifier handoff brings only the verified target forward',
+        (result?.step === 'direct' || result?.step === 'attached') && isTarget,
+        { nativeReportedFocused: accepted, step: result?.step, targetForeground: isTarget, resident: !coldControl })
+      if (requireAttached) check('the foreground policy exercised the attached fallback', result?.step === 'attached')
+    } finally { if (resident) await resident.close() }
   })
 }
 
@@ -246,6 +345,7 @@ async function checkElectronHandoff() {
     })
     let ctx
     try {
+      const observe = buildForegroundObserver(tmp)
       await new Promise((resolve, reject) => { server.once('error', reject); server.listen(pipe, resolve) })
       ctx = await launch({ tag: 'appref-foreground', overrideHome: true })
       const { app, win } = ctx
@@ -253,22 +353,25 @@ async function checkElectronHandoff() {
       await app.evaluate(() => {
         const child = process.mainModule.require('node:child_process')
         const sync = process.mainModule.require('node:module').syncBuiltinESMExports
-        const execFile = child.execFile
-        globalThis.__probeActivation = []
-        child.execFile = function (file, args, options, callback) {
-          const input = options?.env?.FSN_APPREFS_IN
-          if (!input || JSON.parse(Buffer.from(input, 'base64').toString('utf8')).op !== 'hotkey-focus') {
-            return execFile.apply(this, arguments)
-          }
-          const started = Date.now()
-          return execFile.call(this, file, args, options, (error, stdout, stderr) => {
-            const frame = /<<FSN:([A-Za-z0-9+/=]+):FSN>>/.exec(stdout)
-            globalThis.__probeActivation.push({
-              ms: Date.now() - started, exit: error?.signal ?? error?.code ?? null,
-              result: frame ? JSON.parse(Buffer.from(frame[1], 'base64').toString('utf8')) : null,
-            })
-            callback(error, stdout, stderr)
+        const spawn = child.spawn
+        child.spawn = function (file, args, options) {
+          const worker = spawn.apply(this, arguments)
+          if (options?.env?.FSN_APPREF_HOTKEY_OWNER !== String(process.pid)) return worker
+          const receipt = { ready: false, responses: [], exit: null }
+          globalThis.__probeHotkeyWorker = receipt
+          let output = ''
+          worker.stdout.setEncoding('utf8')
+          worker.stdout.on('data', (chunk) => {
+            output += chunk
+            for (let newline; (newline = output.indexOf('\n')) >= 0;) {
+              const line = output.slice(0, newline).replace(/\r$/, '')
+              output = output.slice(newline + 1)
+              if (line === 'ready') receipt.ready = true
+              else receipt.responses.push({ step: line.split('\t')[1], focused: line.startsWith('1\t') })
+            }
           })
+          worker.once('close', (code, signal) => { receipt.exit = { code, signal } })
+          return worker
         }
         sync()
       })
@@ -281,16 +384,21 @@ async function checkElectronHandoff() {
       await win.evaluate(() => {
         window.__probeRefs = []
         window.tangu.appRefs.onHotkey((ref) => window.__probeRefs.push(ref))
+        window.tangu.appRefs.setGlobalHotkey('')
         window.tangu.appRefs.setGlobalHotkey('mod+mod')
       })
-      const connection = await until(() => subscribed?.req.excludePids?.includes(desktop.pid) && subscribed, 15_000, 100)
+      const connection = await until(() => !subscribed?.socket.destroyed &&
+        subscribed?.req.excludePids?.includes(desktop.pid) && subscribed, 15_000, 100)
       if (!connection) throw new Error('Isolated desktop did not subscribe to the fixture hotkey pipe')
+      if (!await until(() => app.evaluate(() => globalThis.__probeHotkeyWorker?.ready), 15_000, 100)) {
+        throw new Error('Isolated desktop did not start its resident foreground worker')
+      }
       await app.evaluate(({ BrowserWindow }, url) => {
         BrowserWindow.getAllWindows().find((window) => window.webContents.getURL() === url)?.hide()
       }, win.url())
       const earlier = await start('electron-earlier')
       const source = await start('electron-source')
-      if (!(await until(() => native(0).fg === source.hwnd, 6_000, 300))) {
+      if (!(await until(() => observe(0).fg === source.hwnd, 6_000, 300))) {
         throw new Error('The source fixture did not receive foreground; no hotkey event sent')
       }
       const send = (source, title) => connection.socket.write(JSON.stringify({
@@ -308,18 +416,24 @@ async function checkElectronHandoff() {
       }, 2500, 70)
       await sleep(1600)
       if (!check('a stale source keeps the original ref but leaves the newer foreground in place',
-        !!oldRef && native(0).fg === source.hwnd)) return
+        !!oldRef && observe(0).fg === source.hwnd)) return
       await win.evaluate(() => { window.__probeRefs = [] })
       send(source, ref('source'))
-      const focused = !!(await until(() => native(0).fg === desktop.hwnd, 4_000, 150))
+      const focused = !!(await until(() => observe(desktop.hwnd).fg === desktop.hwnd, 4_000, 150))
       const refs = await win.evaluate(() => window.__probeRefs)
-      const application = native(desktop.hwnd)
-      const activation = await app.evaluate(() => globalThis.__probeActivation)
+      const application = observe(desktop.hwnd)
+      const worker = await app.evaluate(() => globalThis.__probeHotkeyWorker)
       check('the hidden desktop receives exactly one fixture hotkey reference and reaches native foreground',
-        focused && refs.length === 1 && refs[0]?.kind === 'window' && refs[0]?.name === ref('source'),
+        focused && worker?.ready && worker.responses.length === 2 && refs.length === 1 &&
+          worker.responses[0].step === 'source-changed' && !worker.responses[0].focused &&
+          ['direct', 'attached'].includes(worker.responses[1].step) &&
+          refs[0]?.kind === 'window' && refs[0]?.name === ref('source'),
         { references: refs.length, targetForeground: focused, targetVisible: application.visible,
           endingForeground: application.fg === desktop.hwnd ? 'target' : application.fg === source.hwnd ? 'source' : 'other',
-          activation })
+          worker })
+      await win.evaluate(() => window.tangu.appRefs.setGlobalHotkey(''))
+      check('disabling the modifier pair stops its resident foreground worker',
+        !!await until(() => app.evaluate(() => globalThis.__probeHotkeyWorker?.exit), 4000, 50))
     } finally {
       if (ctx) await ctx.close()
       for (const socket of clients) socket.destroy()
@@ -332,20 +446,75 @@ async function main() {
   if (process.platform !== 'win32') { console.error('This probe requires Windows'); process.exit(2) }
   fs.mkdirSync(OUT, { recursive: true })
   const backend = loadBackend()
-  const { PS_NATIVE, PS_SHELL, parseWinFocus, parseWinInstalled, parseWinSnapshot, resolveWinView, buildWinIndex, canonWinId, createWinAppRefs, focusWinWindowFromHotkey } = backend
+  const { PS_NATIVE, PS_SHELL, parseWinFocus, parseWinInstalled, parseWinSnapshot, resolveWinView, buildWinIndex, canonWinId,
+    createWinAppRefs, focusWinWindowFromHotkey, createWinHotkeyActivation, unframe } = backend
+  if (process.argv.includes('--hotkey-worker-parent-fixture') && process.send) {
+    const resident = startResidentWorker(createWinHotkeyActivation, process.pid)
+    if (await resident.ready()) process.send({ parent: process.pid, worker: resident.receipt.child.pid })
+    else { await resident.close(); process.exitCode = 1 }
+    return
+  }
   const refs = createWinAppRefs({ ownPid: process.pid, run, fileIcon: async (p) => (fs.existsSync(p) ? 'data:probe' : null) })
   const ps = (script, req, timeoutMs) => run(POWERSHELL, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script.replace(/\r?\n/g, '\r\n')],
     { env: { FSN_APPREFS_IN: Buffer.from(JSON.stringify(req), 'utf8').toString('base64') }, timeoutMs })
   if (process.argv.includes('--compile-only')) {
     const result = parseWinFocus(await ps(PS_NATIVE, { op: 'hotkey-focus', hwnd: 0, origin: 0 }, 20_000))
     if (!check('PowerShell compiles the Windows helper and rejects null window handles', result?.focused === false, result)) process.exitCode = 1
+    const resident = startResidentWorker(createWinHotkeyActivation, process.pid)
+    try {
+      if (!check('the native foreground worker compiles and becomes ready', await resident.ready())) process.exitCode = 1
+      else {
+        // The headless Node runner owns no windows, and these handles are outside the Win32 HWND range.
+        for (let i = 0; i < 2; i++) {
+          await resident.controller.focus(0x1ffff_ffff, { windowId: 0x1ffff_fffe, pid: 4 }, Date.now() - 5)
+        }
+        if (!check('the same resident worker declines two invalid HWNDs within their original leases',
+          resident.receipt.responses.length === 2 && resident.receipt.responses.every(reply => !reply.focused && reply.step === 'invalid-target'),
+          resident.receipt.responses)) process.exitCode = 1
+        resident.receipt.child.stdin.write('malformed\n')
+        if (!check('a malformed request closes the private worker', (await until(() => resident.receipt.exit, 4000, 40))?.code === 0)) {
+          process.exitCode = 1
+        }
+      }
+    } finally { await resident.close() }
+    const used = startResidentWorker(createWinHotkeyActivation, process.pid)
+    try {
+      const ready = await used.ready()
+      if (!check('disabling the worker closes its child process', ready && !!await used.close())) process.exitCode = 1
+    } finally {
+      await used.close()
+    }
+    if (!check('the resident worker exits when only its fixture parent is stopped', await stopsWithParent())) process.exitCode = 1
+    const missingRoot = path.join(os.tmpdir(), `fsn-missing-system-root-${TOKEN}`)
+    if (fs.existsSync(missingRoot)) throw new Error('Unexpected path at the nonexistent SystemRoot test location')
+    let attempts = 0
+    const missing = createWinHotkeyActivation({
+      ownPid: process.pid, env: { ...process.env, SystemRoot: missingRoot },
+      spawn: (...args) => {
+        if (++attempts > 2) throw new Error('Unexpected extra startup attempt')
+        return spawn(...args)
+      },
+    })
+    try {
+      missing.setEnabled(true)
+      const activated = await missing.focus(0x1ffff_ffff, { windowId: 0x1ffff_fffe, pid: 4 }, Date.now() - 5)
+      if (!check('an asynchronous Windows launch failure settles without restarting', !activated && attempts === 1, { attempts })) {
+        process.exitCode = 1
+      }
+    } finally { missing.setEnabled(false) }
     if (!check('a separate native observer compiles and reports the null HWND as absent', native(0).alive === false)) process.exitCode = 1
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fsn-appref-observer-'))
+    try {
+      const compiled = buildForegroundObserver(tmp)(0)
+      if (!check('the precompiled observer reports a numeric foreground and a hidden null HWND',
+        Number.isSafeInteger(compiled.fg) && compiled.fg >= 0 && compiled.visible === false)) process.exitCode = 1
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }) }
     return
   }
   const electronHandoff = process.argv.includes('--modifier-electron')
   if (electronHandoff || process.argv.includes('--modifier-focus-only')) {
     if (electronHandoff) await checkElectronHandoff()
-    else await checkOwnedHandoff(focusWinWindowFromHotkey, backend.unframe)
+    else await checkOwnedHandoff(focusWinWindowFromHotkey, createWinHotkeyActivation, unframe)
     const file = electronHandoff ? 'modifier-electron.json' : 'modifier-focus.json'
     fs.writeFileSync(path.join(OUT, file), JSON.stringify({ results, timings }, null, 2))
     if (results.some((entry) => !entry.ok)) process.exitCode = 1
