@@ -9,6 +9,7 @@ import { createMarketPluginUpdater, type MarketUpdateItem } from './marketPlugin
 import { compareMarketVersions, type MarketPluginType } from '../shared/marketPluginUpdates'
 import { MARKET_MANIFEST, marketItemDir, storeKeepBefore, writeStorePlugin } from './marketInstall'
 import { assertNotContentAddon } from './marketContentIpc'
+import { denyFixtureReads } from './fsPermissions.testutil'
 
 const homes: string[] = []
 afterEach(async () => { await Promise.all(homes.splice(0).map((h) => rm(h, { recursive: true, force: true }))) })
@@ -716,9 +717,9 @@ describe('add-on packages: automatic updates pass the same gates as a manual ins
     const next = createMarketPluginUpdater(f.options); await next.init()
     expect(JSON.parse(await readFile(join(store, '0.9.0', 'manifest.json'), 'utf8').catch((e) => `"${e.code}"`))).toMatchObject({ version: '0.9.0' })
   })
-  // 返修 E 第二轮第 5 条:暂存清单读一次失败(暂时的读错,这里用 chmod 造 EACCES;不是坏文件)= 不知道:回退意图、钉版、暂存包都留着,
+  // 返修 E 第二轮第 5 条:暂存清单读一次失败(真实权限错误，不是坏文件)= 不知道:回退意图、钉版、暂存包都留着,
   // 下次再判;读得到了照常回退。开关开着关着都一样。负对照:照旧落进外层 catch → pendingRollback / pendingVersion 清掉、钉版留着(红)。
-  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a staged manifest that can\'t be read this time (a read error, not a bad file) keeps the queued rollback, its pin and the package for the next launch (R1 P1-3)', async () => {
+  it.skipIf(process.getuid?.() === 0)('a staged manifest that can\'t be read this time (a read error, not a bad file) keeps the queued rollback, its pin and the package for the next launch (R1 P1-3)', async () => {
     for (const on of [true, false]) {
       const f = await addonFixture(true)
       await f.updater.setAutoUpdate(f.item.id, true); await f.updater.check()
@@ -728,12 +729,14 @@ describe('add-on packages: automatic updates pass the same gates as a manual ins
       const st = JSON.parse(await readFile(stateFile, 'utf8'))
       st.items[0] = { ...st.items[0], pendingVersion: '1.0.0', pendingRollback: true, pinnedVersion: '1.0.0', phase: 'staged' }
       await writeFile(stateFile, JSON.stringify(st))
-      await chmod(join(pendingDir(f), 'manifest.json'), 0o000)
+      const manifest = join(pendingDir(f), 'manifest.json')
+      const restore = denyFixtureReads(manifest)
       try {
+        await expect(readFile(manifest)).rejects.toMatchObject({ code: expect.stringMatching(/^(EACCES|EPERM)$/) })
         const u = createMarketPluginUpdater({ ...f.options, addonsOn: async () => on }); await u.init()
         expect({ on, item: u.snapshot().items[0] }).toMatchObject({ on, item: { pendingVersion: '1.0.0', pendingRollback: true, pinnedVersion: '1.0.0' } })
         expect(await mainJs(f)).toBe('new')
-      } finally { await chmod(join(pendingDir(f), 'manifest.json'), 0o644).catch(() => {}) }
+      } finally { restore() }
       const again = createMarketPluginUpdater(f.options); await again.init()
       expect({ on, main: await mainJs(f) }).toEqual({ on, main: 'old' })
     }
@@ -864,19 +867,21 @@ it('switch off, a damaged .previous (an ordinary plugin missing main.js) never r
   expect(await quarantined(f.home)).toHaveLength(1)
 })
 
-// 第 2 条(关态行为变了):普通插件的暂存清单读出错(这里 chmod 造 EACCES),改前清掉自动更新指针、下次重新检查下载;第二轮保留了指针,
+// 第 2 条(关态行为变了):普通插件的暂存清单因权限不可读,改前清掉自动更新指针、下次重新检查下载;第二轮保留了指针,
 // 下次启动会不经新检查就换上旧下载。读失败保留只给回退意图和拓展包。这条在改前代码上绿,在第二轮代码上红。
-it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('an ordinary plugin whose staged manifest can\'t be read: the automatic update pointer is cleared as before, switch on or off (a fresh check downloads it again)', async () => {
+it.skipIf(process.getuid?.() === 0)('an ordinary plugin whose staged manifest can\'t be read: the automatic update pointer is cleared as before, switch on or off (a fresh check downloads it again)', async () => {
   for (const on of [true, false]) {
     const f = await catalogFixture()
     await f.updater.check()
     expect(f.updater.snapshot().items[0]).toMatchObject({ phase: 'staged', pendingVersion: '1.1.0' })
-    await chmod(join(pendingOf(f.home), 'manifest.json'), 0o000)
+    const manifest = join(pendingOf(f.home), 'manifest.json')
+    const restore = denyFixtureReads(manifest)
     try {
+      await expect(readFile(manifest)).rejects.toMatchObject({ code: expect.stringMatching(/^(EACCES|EPERM)$/) })
       const u = createMarketPluginUpdater({ ...f.options, addonsOn: async () => on }); await u.init()
       expect({ on, phase: u.snapshot().items[0].phase, pending: u.snapshot().items[0].pendingVersion }).toEqual({ on, phase: 'error', pending: undefined })
       expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('old')
-    } finally { await chmod(join(pendingOf(f.home), 'manifest.json'), 0o644).catch(() => {}) }
+    } finally { restore() }
   }
 })
 
@@ -910,7 +915,7 @@ it('an installed version written with a stray space ("1.0.0 ") is still kept as 
 
 // 第 6 条:排着的回退在查入口文件时读出错(入口放在子目录 lib/ 里,lib 不可进入 → EACCES;清单本身读得到)。第二轮把它当一般校验错误
 // (plugin entry missing)清掉了回退意图、留下钉版。现在和清单读出错同一个口径:意图、钉版、暂存都留着,下次再判。负对照:照旧清掉(红)。
-it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a queued rollback whose entry file can\'t be checked this time (a read error) keeps its intent and pin for the next launch', async () => {
+it.skipIf(process.getuid?.() === 0)('a queued rollback whose entry file can\'t be checked this time (a read error) keeps its intent and pin for the next launch', async () => {
   const f = await catalogFixture()
   const m = (version: string) => ({ id: 'different-id', version, apiVersion: 1, main: 'lib/main.js' })
   await rm(join(f.target, 'main.js'))
@@ -924,11 +929,13 @@ it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a queued ro
   const st = JSON.parse(await readFile(stateFile, 'utf8'))
   st.items[0] = { ...st.items[0], pendingVersion: '1.0.0', pendingRollback: true, pinnedVersion: '1.0.0', phase: 'staged' }
   await writeFile(stateFile, JSON.stringify(st))
-  await chmod(join(pendingOf(f.home), 'lib'), 0o600)
+  const lib = join(pendingOf(f.home), 'lib')
+  const restore = denyFixtureReads(lib)
   try {
+    await expect(lstat(join(lib, 'main.js'))).rejects.toMatchObject({ code: expect.stringMatching(/^(EACCES|EPERM)$/) })
     const u = createMarketPluginUpdater(f.options); await u.init()
     expect(u.snapshot().items[0]).toMatchObject({ pendingVersion: '1.0.0', pendingRollback: true, pinnedVersion: '1.0.0' })
-  } finally { await chmod(join(pendingOf(f.home), 'lib'), 0o755).catch(() => {}) }
+  } finally { restore() }
   const again = createMarketPluginUpdater(f.options); await again.init()
   expect(await readFile(join(f.target, 'lib', 'main.js'), 'utf8')).toBe('old')
 })
