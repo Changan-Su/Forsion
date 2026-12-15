@@ -43,14 +43,7 @@ async function fixture(empty, stub) {
   try {
   win.on('pageerror', (e) => errors.push(e.message))
   await win.setViewportSize({ width: 1440, height: 900 }); await win.waitForSelector('#root')
-  await win.evaluate(() => localStorage.setItem('forsion_tangu_onboarding_done', '1')); await win.reload()
-  // Version-update onboarding is separate from first-run onboarding.
-  for (let i = 0; i < 100; i++) {
-    const skip = win.getByText('跳过引导', { exact: true }).first()
-    if (await skip.isVisible().catch(() => false)) { await skip.click(); break }
-    if (await win.locator('button.rb-space[data-space-id="calendar"]').isVisible().catch(() => false)) break
-    await win.waitForTimeout(200)
-  }
+  assert.ok(await require('./lib/skip-onboarding.cjs').skipOnboarding(win), 'Workspace is visible')
   await win.locator('button.rb-space[data-space-id="calendar"]').waitFor({ timeout: 45000 })
   await win.locator('style[data-plugin="forsion-calendar"]').waitFor({ state: 'attached', timeout: 30000 })
   return { app, win, home, vault, errors, cleanup: async () => { await app.close(); fs.rmSync(home, { recursive: true, force: true }) } }
@@ -58,7 +51,11 @@ async function fixture(empty, stub) {
 }
 async function main() {
   fs.mkdirSync(OUT, { recursive: true })
-  const stub = await startStubEngine({ models: [{ id: 'test', name: 'Test', provider: 'stub', contextWindow: 128000, thinkingLevels: ['off'] }] })
+  // This fixture verifies vault writes. The generic stub's empty 200 advertises
+  // a personal calendar that accepts writes without persisting them.
+  const stub = await startStubEngine({
+    override: ({ path }) => path.endsWith('/agent/human/CALENDAR.db') ? { __code: 404, body: {} } : undefined,
+    models: [{ id: 'test', name: 'Test', provider: 'stub', contextWindow: 128000, thinkingLevels: ['off'] }] })
   let f
   try {
     f = await fixture(false, stub); const { win, vault } = f
@@ -93,13 +90,13 @@ async function main() {
     await root.locator('[data-task="db:Tasks.db:one"]').waitFor()
     pass('The legacy Tasks link opens the same new renderer')
     const input = root.getByRole('textbox', { name: '添加待办', exact: true })
-    await input.fill('记录一个想法'); await input.press('Enter')
+    await input.click(); await win.keyboard.insertText('记录一个想法'); await win.keyboard.press('Enter')
     await root.getByText('记录一个想法', { exact: true }).waitFor()
     await win.waitForTimeout(900)
     const db = () => JSON.parse(fs.readFileSync(path.join(vault, 'Tasks.db'), 'utf8'))
     pass('Quick add persists without inventing a date', db().rows.some((r) => r.cells.name === '记录一个想法' && !r.cells.date))
-    pass('Input clears and keeps focus for the next task', await input.inputValue() === '' && await input.evaluate((e) => document.activeElement === e))
-    await input.fill('明天 提交材料'); await input.press('Enter')
+    pass('Input clears and keeps focus for the next task', await input.evaluate(e => !(e.isContentEditable ? e.innerText.trim() : e.value) && document.activeElement === e))
+    await win.keyboard.insertText('明天 提交材料'); await win.keyboard.press('Enter')
     await root.getByText('提交材料', { exact: true }).waitFor(); await win.waitForTimeout(800)
     pass('Natural-language date persists', !!db().rows.find((r) => r.cells.name === '提交材料')?.cells.date)
     const one = root.locator('[data-task="db:Tasks.db:one"]')
