@@ -14,8 +14,8 @@
 const MATCH = "button, a, summary, [role='button'], [role='tab'], [role='menuitem'], [role='option']"
 const ARM_MS = 80 // 能滚的容器里:等这么久再画
 const SLOP = 8 // 等的时候手指挪出这么远(px)= 在滑,不画
-const GROW_MS = 260
-const FADE_MS = 200
+const GROW_MS = 170
+const FADE_MS = 120
 const TINT = 'rgba(128, 128, 128, 0.2)' // 与 base.css 状态层同一个灰:亮暗两种底上都看得见
 
 let installed = false
@@ -30,7 +30,7 @@ export function installTapRipple(): void {
   dot.style.cssText = `position:absolute;border-radius:50%;background:${TINT};will-change:transform`
   box.appendChild(dot)
   document.documentElement.appendChild(box)
-  document.documentElement.dataset.ripple = ''
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)')
 
   const modern = 'currentCSSZoom' in Element.prototype
   /** 这个元素在不在能滚的容器里,以及它的累计 CSS 缩放(一趟祖先走完两件事)。 */
@@ -81,10 +81,23 @@ export function installTapRipple(): void {
     cur = null
     if (!p) return
     if (p.timer) { window.clearTimeout(p.timer); if (!drawn) return; show(p); if (!p.shownAt) return }
+    if (!drawn) { box.style.display = 'none'; return }
     release(p)
   }
 
+  const reset = () => {
+    end(false)
+    fade?.cancel()
+    fade = null
+    box.style.display = 'none'
+    document.documentElement.toggleAttribute('data-ripple', !reduced.matches)
+  }
+  reset()
+  reduced.addEventListener('change', reset)
+  window.addEventListener('blur', reset)
+  document.addEventListener('visibilitychange', reset)
   window.addEventListener('pointerdown', (e) => {
+    if (reduced.matches) return
     if (e.pointerType !== 'touch' || !e.isPrimary) return
     end(false)
     const el = (e.target as Element | null)?.closest?.(MATCH)
@@ -95,7 +108,7 @@ export function installTapRipple(): void {
     else show(p)
   }, { capture: true, passive: true })
   window.addEventListener('pointermove', (e) => {
-    if (cur?.timer && e.isPrimary && Math.hypot(e.clientX - cur.x, e.clientY - cur.y) > SLOP) end(false)
+    if (cur && e.isPrimary && Math.hypot(e.clientX - cur.x, e.clientY - cur.y) > SLOP) end(false)
   }, { capture: true, passive: true })
   window.addEventListener('pointerup', (e) => { if (e.isPrimary) end(true) }, { capture: true, passive: true })
   window.addEventListener('pointercancel', (e) => { if (e.isPrimary) end(false) }, { capture: true, passive: true })

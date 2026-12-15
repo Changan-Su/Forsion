@@ -9,6 +9,7 @@
 - **Tangu and Creations** — Preview a page, select elements or annotate images beside a chat, then send feedback in the same conversation. Find coding and image projects together in Creations.
 - **Agents** — Resume a private chat by topic. Choose which pages and notes a Super Agent can research and allocate its budget across work, life and social activity. Copy a built-in persona to create a personal agent.
 - **Windows and connections** — Smoother sidebar transitions and long chats on Windows. Dialog actions stay within reach when you zoom in. Fewer background connection checks and clearer explanations when browser pairing stops.
+- **Android** — Open Projects, Activity, Creations and Automations from the Apps page. Mark up local images and save them. Each account keeps its own canvases on this device.
 
 ## 2.14.7 (2026-12-10)
 

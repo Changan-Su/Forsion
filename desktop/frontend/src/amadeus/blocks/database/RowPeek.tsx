@@ -1,3 +1,4 @@
+import { ViewportLayer } from '../../components/Dialogs'
 import { lazy, Suspense, useEffect, useRef, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, Maximize2, PanelRight, Square, X } from 'lucide-react'
 import { registerMessages, useI18n } from '../../../i18n'
@@ -58,7 +59,7 @@ export function RowPeek({ title, titleInProperties = false, databaseName, mode, 
     onClose()
   }
   return <OverlayPortal>
-    <div className="amx-db-peek-shade" data-mode={mode} contentEditable={false}
+    <ViewportLayer className="amx-db-peek-shade" data-mode={mode} contentEditable={false}
       onPointerDown={(e) => { e.stopPropagation(); if (e.target === e.currentTarget) close() }}
       onMouseDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}
       onKeyDown={(e) => {
@@ -96,6 +97,6 @@ export function RowPeek({ title, titleInProperties = false, databaseName, mode, 
           </section>}
         </div>
       </div>
-    </div>
+    </ViewportLayer>
   </OverlayPortal>
 }

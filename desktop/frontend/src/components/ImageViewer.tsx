@@ -529,7 +529,7 @@ function Viewer({ items, start, markupAtStart, onDone }: { items: Item[]; start:
     ? [{ key: 'grid', icon: <LayoutGrid size={14} />, label: tr('viewer.allOpen'), run: () => { setMenu(false); setGrid(true) } }] : []
   const editActs = editable ? [
     { key: 'markup', icon: <PenLine size={14} />, label: tr('viewer.markup'), run: () => { setMenu(false); setMarkup(true) } },
-    ...(canvasEnabled && item.edit && localChatImage(item.src) ? [{key:'canvas',icon:<Images size={14}/>,label:tr('viewer.canvas'),run: async () => {
+    ...(canvasEnabled && item.edit && (!window.tangu?.mobile || item.edit.canvas) && localChatImage(item.src) ? [{key:'canvas',icon:<Images size={14}/>,label:tr('viewer.canvas'),run: async () => {
       const edit = item.edit!
       const ok = edit.canvas ? await edit.canvas([item], 0) : await import('../views/imageStudio/fromChat').then(m => m.editChatImages(edit.sessionId, [item]))
       if (ok) close()

@@ -5,8 +5,8 @@ import { parse, stringify } from 'smol-toml';
 import { agentSlugLocalOnly } from '../contracts/agentSyncRules.js';
 import { agentsDir } from '../core/tanguHome.js';
 import { withKeyLock } from '../core/keyLock.js';
-import { protectedPersonas, validPersonalId, type PersonalChoice, type PersonaPlan } from '../contracts/personaMigration.js';
-import { atomicWriteText } from './builtinBaseline.js';
+import { validInPlace, protectedPersonas, validPersonalId, type PersonalChoice, type PersonaPlan } from '../contracts/personaMigration.js';
+import { atomicWriteText, writeBuiltinBaseline } from './builtinBaseline.js';
 import { builtinAgentAvatar } from './builtinAvatars.js';
 import { builtinAgentDef, getAgent, invalidateAgentCache, listAgents, withAgentLock } from './agentRegistry.js';
 import { busyPersonaSlugs, prepareReferenceMove, captureReferences, type ReferenceScope } from './agentRename.js';
@@ -48,6 +48,9 @@ export async function personaPlan(): Promise<PersonaPlan | null> {
     const nameEn = a?.nameEn || a?.name || originalEn;
     const item: PersonaPlan['items'][number] = {slug, id, name: name === original ? name + '（个人）' : name,
       nameEn: nameEn === originalEn ? nameEn + ' (personal)' : nameEn, original, originalEn, memory:true, skills:true};
+    if (!state) item.unverified = true;
+    else item.changed = state.changed;
+    if (a?.shareDefaultMemory && slug !== 'xyra') item.linked = true;
     try {
       if (!state || !a || a.standInOf) throw new Error('Unknown identity');
       const children = await inspectStandIns(slug);
@@ -66,9 +69,9 @@ export async function personaPlan(): Promise<PersonaPlan | null> {
     const shared = items.find(c => c.slug === 'xyra');
     if (shared) shared.blocked = true;
   }
-  if (!items.length && await exists(marker())) return null;
+  if (!items.length) return null;
   hash.update(JSON.stringify(items));
-  return { items, stock:unchanged, token: hash.digest('hex'), coding: agents.some(a => a.slug === 'coding'), taken: taken.filter(id => !id.includes('-standin-') && /^[a-z0-9-]+$/.test(id)) };
+  return { supportsInPlace:true, items, stock:unchanged, token: hash.digest('hex'), coding: agents.some(a => a.slug === 'coding'), taken: taken.filter(id => !id.includes('-standin-') && /^[a-z0-9-]+$/.test(id)) };
 }
 
 async function copyTree(src: string, dest: string, top: (key: string) => boolean) {
@@ -116,15 +119,35 @@ async function stage(item: PersonaPlan['items'][number], work: string, children:
   const root = agentsDir();
   const src = path.join(root, slug);
   const dst = path.join(root, id);
-  if (await exists(dst) || await exists(dst + '.md')) throw new Error('Agent in use');
+  if (!item.inPlace && (await exists(dst) || await exists(dst + '.md'))) throw new Error('Agent in use');
   const a = await getAgent(slug);
   if (!a || a.standInOf) throw new Error('Agent unavailable');
-  const stock = builtinAgentDef(slug)!;
-
   const backup = path.join(work, slug + '-original');
   const fresh = path.join(work, slug + '-stock');
 
   const meta = parse(await fs.readFile(path.join(src,'config.toml'),'utf8'));
+  // Direct updates publish just the identity files. Never rename the owner's
+  // directory or copy a live database, schedule, plugin or stand-in to a new ID.
+  const stat = await fs.stat(src,{bigint:true});
+  await atomicWriteText(path.join(work,slug+'-identity'),[stat.dev,stat.ino,stat.birthtimeNs].join(':'));
+  if (item.inPlace) {
+    await fs.mkdir(backup);
+    await fs.mkdir(fresh);
+    for (const file of ['config.toml','SOUL.md','.avatar-removed','.builtin-baseline.json']) {
+      if (await exists(path.join(src,file))) await copyTree(path.join(src,file),path.join(backup,file),()=>true);
+    }
+    const lib = path.join(src,'Library');
+    await exists(lib);
+    if (a.avatar) {
+      const filename = path.basename(a.avatar);
+      await copyTree(path.join(lib,filename),path.join(backup,filename),()=>true);
+    }
+    if (builtinAgentAvatar(slug) && path.basename(a.avatar || '') !== 'avatar.jpg' && await exists(path.join(lib,'avatar.jpg'))) {
+      throw new Error('Portrait filename occupied');
+    }
+    await stageIdentity(slug,meta,fresh);
+    return;
+  }
   await copyTree(src, backup, () => true);
   const custom: Record<string,unknown> = { ...meta, name: a.name === a.nameEn ? item.nameEn : item.name, name_zh: item.name, name_en: item.nameEn, created_by:'user' };
   // Keep the original directory (and thus its Super Agent identity) with the
@@ -147,9 +170,6 @@ async function stage(item: PersonaPlan['items'][number], work: string, children:
   const lib = path.join(fresh,'Library');
   await fs.mkdir(lib, { recursive:true });
   if (a.avatar) await fs.rm(path.join(lib,path.basename(a.avatar)),{force:true});
-  const portrait = builtinAgentAvatar(slug);
-  if (portrait) await fs.writeFile(path.join(lib,'avatar.jpg'),portrait.data,{flag:'wx'});
-  for (const key of ['name_zh','name_en','name_pref','avatar']) delete meta[key];
   if (!memory) for (const key of ['library_order','share_default_memory']) delete meta[key];
   if (a.shareDefaultMemory && slug !== 'xyra') {
     // Snapshot before publishing any of the built-ins, including xyra.
@@ -176,13 +196,23 @@ async function stage(item: PersonaPlan['items'][number], work: string, children:
     meta.enabled_skill_ids = [];
     meta.enabled_mcp_servers = [];
   }
+  await stageIdentity(slug,meta,fresh);
+}
+
+async function stageIdentity(slug: string, meta: Record<string,unknown>, fresh: string) {
+  const stock = builtinAgentDef(slug)!;
+  const lib = path.join(fresh,'Library');
+  await fs.mkdir(lib,{recursive:true});
+  const portrait = builtinAgentAvatar(slug);
+  if (portrait) await fs.writeFile(path.join(lib,'avatar.jpg'),portrait.data,{flag:'wx'});
+  for (const key of ['name_zh','name_en','name_pref','avatar']) delete meta[key];
   Object.assign(meta,{name:stock.name, name_zh:stock.nameZh || '',name_en:stock.nameEn || stock.name,
     description:stock.description, developer_instructions:stock.systemPrompt, version:stock.version,created_by:stock.createdBy});
   if (portrait) meta.avatar='avatar.jpg';
   await atomicWriteText(path.join(fresh,'config.toml'),stringify(meta));
   await atomicWriteText(path.join(fresh,'SOUL.md'),stock.soul || '');
-  const stat = await fs.stat(src,{bigint:true});
-  await atomicWriteText(path.join(work,slug+'-identity'),[stat.dev,stat.ino,stat.birthtimeNs].join(':'));
+  const entry = (text: string) => ({text,version:stock.version});
+  await writeBuiltinBaseline(fresh,{systemPrompt:entry(stock.systemPrompt),soul:entry(stock.soul || ''),description:entry(stock.description || '')});
 }
 
 export async function confirmPersonas(token: string, choices: PersonalChoice[]) {
@@ -194,12 +224,21 @@ export async function confirmPersonas(token: string, choices: PersonalChoice[]) 
     if (choices.length !== available.length || (plan.items.length && !available.length)) throw new Error('Invalid selection');
     const items = available.map(item => {
       const c = choices.find(x => x.slug === item.slug);
-      if (plan.resume && (c?.id !== item.id || c?.skills !== item.skills || c?.memory !== item.memory)) throw new Error('Invalid migration');
+      if (c?.inPlace !== undefined && c.inPlace !== true) throw new Error('Invalid mode');
+      if (plan.resume && (c?.inPlace !== item.inPlace || c?.id !== item.id || c?.skills !== item.skills || c?.memory !== item.memory)) throw new Error('Invalid migration');
+      if (c?.inPlace) {
+        if (!plan.supportsInPlace || !validInPlace(c)) throw new Error('Invalid direct update');
+        return {...item,id:item.slug,inPlace:true,memory:true,skills:true};
+      }
       if (!c || typeof c.id !== 'string' || !validPersonalId(c.id,plan,choices) ||
           typeof c.skills !== 'boolean' || typeof c.memory !== 'boolean') throw new Error('Invalid migration choice');
       return {...item,id:c.id,skills:c.skills,memory:c.memory};
     });
+    if (items.some(i=>i.inPlace && i.linked) && items.some(i=>i.slug==='xyra' && !i.memory)) {
+      throw new Error('Shared memory is still in use');
+    }
     const pending = await pendingPlan();
+    const journalFile = journalPath(items.some(i => i.inPlace));
     const children: Record<string, StandInMove[]> = pending?.children ?? {};
     if (!pending) for (const item of items) children[item.slug] = await inspectStandIns(item.slug);
     const keys = [...new Set([...items.flatMap(a => [a.slug,a.id]).sort(),
@@ -215,6 +254,7 @@ export async function confirmPersonas(token: string, choices: PersonalChoice[]) 
       }
       const scopes:Record<string,ReferenceScope> = pending?.scopes ?? {};
       for (const item of items) {
+        if (item.inPlace) continue;
         const scope = scopes[item.slug] ??= await captureReferences(item.slug,item.id);
         moved[item.slug] = scope.sessions;
         moves.push(await prepareReferenceMove(item.slug,item.id,scope));
@@ -231,7 +271,7 @@ export async function confirmPersonas(token: string, choices: PersonalChoice[]) 
           const journal = {dir,scopes,children,plan:{...plan,items,resume:true}};
           const staged = path.join(work,'plan.json');
           await atomicWriteText(staged,JSON.stringify(journal));
-          await fs.link(staged,journalPath());
+          await fs.link(staged,journalFile);
         } catch (e) {
           await fs.rm(work,{force:true,recursive:true});
           throw e;
@@ -245,7 +285,7 @@ export async function confirmPersonas(token: string, choices: PersonalChoice[]) 
         for (const move of moves) if ((await move()).length) throw new Error('Reference migration incomplete');
       }
       await atomicWriteText(marker(),JSON.stringify({version:2,items:items.map(({slug,id}) => ({slug,id}))}));
-      if (items.length) await fs.unlink(journalPath());
+      if (items.length) await fs.unlink(journalFile);
     };
     await locked(0);
     return moved;

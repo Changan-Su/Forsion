@@ -12,6 +12,9 @@
  *   带 `detail.probe` 的那一种只是问「你接不接」:preventDefault 作答,**不许动手**(新加监听方照这个写)。
  * mobile 构建直接渲染它(MobileRoot);desktop/web 由 Shell 在 UI_MODE==='mobile' 时套「手机框」渲染。
  */
+import { useAvailableViewport } from './availableViewport'
+import { useFocusTrap } from './useFocusTrap'
+import { isImeKeyEvent } from './ime'
 import { WINDOW_SPACE_ID } from './uiMode'
 import { Suspense, createElement, isValidElement, startTransition, useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
@@ -30,7 +33,7 @@ import { bindNativeSheetMark, nativeSheetPresenter, presentNativeChecklist, pres
 import type { SheetMenuItem } from './nativeSheetMenu'
 import { setNativeChromeShell, useNativeChromeInstalled, useNativeChromeSpaces, nativeChromeDrawsSpaces, nativeChromeExtras, subscribeNativeChromeExtras, type NativeChromePageAction, type NativeChromeShellLabels, type NativeChromeSpace } from './nativeChrome'
 import { DOCK_CELLS, DOCK_PICKS, dockSpaceIds, setDockPicks, subscribeDockPicks } from './spaceDock'
-import { SPRING_PAGE, springEasing } from './spring'
+import { reducedMotion, SPRING_PAGE, springEasing } from './spring'
 import { ExtendViewHost } from './ExtendViewHost'
 import { presentInlineExtension } from './extendView'
 import { NativeExtendView } from './nativeExtendView'
@@ -406,8 +409,9 @@ export function useDrawerDrag(
       const target = (dr.side === 'left' ? ws.leftVisible : ws.rightVisible) ? 1 : 0
       const span = target - dr.p
       if (Math.abs(span) < 0.002) return
-      const spring = springEasing((vp * 1000) / span, SPRING_PAGE, { clamp: true })
-      const ms = spring?.ms ?? Math.round(340 * Math.max(0.35, Math.abs(span)))
+      const phone = !!body.closest('[data-mobile-root]')
+      const spring = springEasing((vp * 1000) / span, phone ? { ...SPRING_PAGE, response: 0.32 } : SPRING_PAGE, { clamp: true })
+      const ms = reducedMotion() ? 0 : spring?.ms ?? Math.round((phone ? 260 : 340) * Math.max(0.35, Math.abs(span)))
       const ease = spring?.easing ?? 'var(--mb-ease)'
       for (const el of painted) {
         const own = el === dr.dim ? `opacity ${ms}ms ${ease}` : `transform ${ms}ms ${ease}`
@@ -448,8 +452,19 @@ export function useDrawerDrag(
       return true
     }
 
-    const onStart = (e: TouchEvent): void => {
+    // An interrupted page drag never commits navigation. System Back owns its own preview.
+    const cancelTouch = (): void => {
+      const cur = d
       d = null
+      if (!cur?.side) return
+      release(cur, 0)
+      clearDrag()
+    }
+    // A second finger can land on an overlay outside the drawer subtree.
+    const checkTouches = (e: TouchEvent): void => { if (d && e.touches.length > 1) cancelTouch() }
+    const onStart = (e: TouchEvent): void => {
+      cancelTouch()
+      if (sys) return
       const t = e.touches[0]
       if (!t || e.touches.length > 1) return
       const target = e.target as HTMLElement | null
@@ -457,7 +472,7 @@ export function useDrawerDrag(
       // `.amx-stage-off`(文档模式那份 `display: contents` 的空壳仍在 DOM 里,认它 = 普通笔记也
       // 划不出抽屉)。屏幕边缘 24px 起手仍抢得回来,见下面的 edgeStart。
       // 列表的一行(.pl-swipe)也是:左滑出操作是它自己的手势(10-14 起它不再是横向滚动器,下面那条认不出它)。
-      let exempt = !!target?.closest?.('.amx-draw, .pdfa-container, .amx-stage:not(.amx-stage-off), .pl-swipe')
+      let exempt = !!target?.closest?.('.amx-draw, .pdfa-container, .amx-stage:not(.amx-stage-off), .pl-swipe, .ims-stage, .creation-markup')
       if (!exempt) {
         for (let el = target; el && el !== body; el = el.parentElement) {
           const cs = getComputedStyle(el)
@@ -471,6 +486,7 @@ export function useDrawerDrag(
 
     const onMove = (e: TouchEvent): void => {
       if (!d || sys) return
+      if (e.touches.length !== 1) return cancelTouch()
       const t = e.touches[0]
       if (!t) return
       const dx = t.clientX - d.x0
@@ -506,11 +522,14 @@ export function useDrawerDrag(
     }
 
     const onEnd = (e: TouchEvent): void => {
+      if (e.touches.length) return cancelTouch()
       const cur = d
       d = null
       if (!cur || !cur.side) return
       const sign = cur.side === 'left' ? 1 : -1
-      const p = cur.p
+      // WebView may coalesce the last moves. Only finish an already locked gesture.
+      const end = e.changedTouches[0]
+      const p = end ? clamp((cur.opening ? 0 : 1) + sign * (end.clientX - cur.x0) / cur.w) : cur.p
       // 正 = 朝「开」的方向甩;手指停住再抬起不算甩(vx 是最后一次移动时的速度)
       const v = e.timeStamp - cur.lastT > 100 ? 0 : sign * cur.vx
       const wantOpen = v > FLING ? true : v < -FLING ? false : p > 0.5
@@ -568,15 +587,23 @@ export function useDrawerDrag(
       },
     }
 
+    window.addEventListener('touchstart', checkTouches, { capture: true, passive: true })
     body.addEventListener('touchstart', onStart, { passive: true })
     body.addEventListener('touchmove', onMove, { passive: false })
     body.addEventListener('touchend', onEnd)
-    body.addEventListener('touchcancel', onEnd)
+    body.addEventListener('touchcancel', cancelTouch)
+    window.addEventListener('blur', cancelTouch)
+    window.addEventListener('resize', cancelTouch)
+    document.addEventListener('visibilitychange', cancelTouch)
     return () => {
+      window.removeEventListener('touchstart', checkTouches, true)
       body.removeEventListener('touchstart', onStart)
       body.removeEventListener('touchmove', onMove)
       body.removeEventListener('touchend', onEnd)
-      body.removeEventListener('touchcancel', onEnd)
+      body.removeEventListener('touchcancel', cancelTouch)
+      window.removeEventListener('blur', cancelTouch)
+      window.removeEventListener('resize', cancelTouch)
+      document.removeEventListener('visibilitychange', cancelTouch)
       if (previewImpl === mine) previewImpl = null
       clearDrag()
       unspring()
@@ -961,6 +988,24 @@ async function presentNativeMore(tr: Tr): Promise<boolean> {
   return true
 }
 
+function SheetFrame({ title, onClose, children }: { title: string; onClose(): void; children: ReactNode }) {
+  const scrim = useRef<HTMLDivElement>(null)
+  const sheet = useRef<HTMLDivElement>(null)
+  useAvailableViewport(scrim)
+  useFocusTrap(sheet)
+  return <div ref={scrim} className="mb-sheet-scrim" data-viewport-layer="" onClick={onClose}>
+    <div ref={sheet} className="mb-sheet" role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}
+      onClick={e => e.stopPropagation()} onKeyDown={e => {
+        if (e.key !== 'Escape' || e.defaultPrevented || isImeKeyEvent(e)) return
+        e.stopPropagation()
+        onClose()
+      }}>
+      <div className="mb-sheet-grip" />
+      {children}
+    </div>
+  </div>
+}
+
 /** 底部弹出的「⋯」菜单:渲染 ribbon 底部注册项(明暗/语言/命令/反馈…)+ 声明了 `moreGroup` 的命令组(插件命令)。
  *  账号(rb-account)与设置(rb-settings)住在左抽屉底部常驻(用户拍板 2026-08-05),此处滤掉防重复;
  *  原生宿主画底栏时它们跟着头像走(见 moreSheet.ts 的 moreItems)。 */
@@ -974,9 +1019,7 @@ function MoreSheet({ onClose }: { onClose: () => void }) {
   const nativeChrome = useNativeChromeInstalled()
   const { t: tr } = useEngineI18n()
   return (
-    <div className="mb-sheet-scrim" onClick={onClose}>
-      <div className="mb-sheet" onClick={(e) => e.stopPropagation()} style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
-        <div className="mb-sheet-grip" />
+    <SheetFrame title={tr('lcl.mobile.more')} onClose={onClose}>
         {pageSections(page).map((rows, i) => (
           <div key={`page-${i}`} className="mb-sheet-group" data-more-page="">
             {rows.map((a) => (
@@ -1024,8 +1067,7 @@ function MoreSheet({ onClose }: { onClose: () => void }) {
             })}
           </div>
         ))}
-      </div>
-    </div>
+    </SheetFrame>
   )
 }
 
@@ -1040,33 +1082,27 @@ function TabSheet({ onClose }: { onClose: () => void }) {
     onClose()
   }
   return (
-    <div className="mb-sheet-scrim" onClick={onClose}>
-      <div className="mb-sheet" onClick={(e) => e.stopPropagation()} style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
-        <div className="mb-sheet-grip" />
+    <SheetFrame title={tr('lcl.mobile.tabs')} onClose={onClose}>
         {tabs.map((t) => {
           const tdef = getView(t.type)
           const Icon = tdef?.icon
           const TabIcon = tdef?.TabIcon // 与桌面 tab 同一接缝(笔记 tab 显示用户设的 emoji)
           return (
-            <div
-              key={t.id}
-              role="button"
-              className={`mb-sheet-row mb-tabrow${t.active ? ' on' : ''}`}
-              onClick={() => { useWorkspace.getState().activateLeaf(t.id); onClose() }}
-            >
-              {TabIcon
-                ? <TabIcon params={{ notePath: t.filePath }} size={18} />
-                : Icon ? <Icon size={18} /> : null}
-              <span className="mb-tabrow-label">{t.title}</span>
+            <div key={t.id} className={`mb-sheet-row mb-tabrow${t.active ? ' on' : ''}`}>
+              <button type="button" className="mb-tabrow-open" onClick={() => { useWorkspace.getState().activateLeaf(t.id); onClose() }}>
+                {TabIcon
+                  ? <TabIcon params={{ notePath: t.filePath }} size={18} />
+                  : Icon ? <Icon size={18} /> : null}
+                <span className="mb-tabrow-label" title={t.title}>{t.title}</span>
+              </button>
               {t.closable && tabs.length > 1 ? (
-                <span
+                <button type="button"
                   className="mb-tabrow-x"
-                  role="button"
                   aria-label={tr('lcl.mobile.closeTab')}
-                  onClick={(e) => { e.stopPropagation(); useWorkspace.getState().closeLeaf(t.id) }}
+                  onClick={e => { e.currentTarget.closest<HTMLElement>('.mb-sheet')?.focus({ preventScroll: true }); useWorkspace.getState().closeLeaf(t.id) }}
                 >
                   <X size={17} />
-                </span>
+                </button>
               ) : null}
             </div>
           )
@@ -1076,8 +1112,7 @@ function TabSheet({ onClose }: { onClose: () => void }) {
             <Plus size={18} /> <span>{tr('lcl.tab.new')}</span>
           </button>
         )}
-      </div>
-    </div>
+    </SheetFrame>
   )
 }
 

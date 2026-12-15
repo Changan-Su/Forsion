@@ -188,7 +188,12 @@ async function waitNodes(pred, { timeout = 8000, out } = {}) {
   const end = Date.now() + timeout
   let last = []
   while (Date.now() < end) {
-    last = nodes(out)
+    try { last = nodes(out) } catch (error) {
+      // UiAutomation can briefly have no active window during a native activity transition.
+      if (error.message !== 'no active window') throw error
+      await pause(250)
+      continue
+    }
     const hit = pred(last)
     if (hit) return { hit, nodes: last }
     await pause(250)

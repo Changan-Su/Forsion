@@ -41,3 +41,5 @@
   .am-app .dialog-frame .un-row .un-tx { flex-basis: 80%; }
   .am-app .dialog-frame .un-pill { max-width: 100%; }
 }
+.am-app .dialog-frame .dialog-list { max-height: none; overflow: visible; }
+.am-app .dialog-frame .dialog-listitem { min-width: 0; white-space: normal; overflow-wrap: anywhere; }

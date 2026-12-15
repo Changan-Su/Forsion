@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { agentsDir } from '../core/tanguHome.js';
 import { readBuiltinCurrent, readBuiltinBaseline, isStockText, type BuiltinTextField } from './builtinBaseline.js';
 import { builtinAgentAvatar } from './builtinAvatars.js';
+import type { IdentityField } from '../contracts/personaMigration.js';
 import type { NormalAgentDef } from './agentRegistry.js';
 
 const norm = (s = '') => s.trim().replace(/\r\n/g, '\n');
@@ -34,8 +35,12 @@ export async function identity(a: NormalAgentDef, stock: NormalAgentDef) {
     if (norm(value) === norm(stock[field]) || isStockText(a.slug, field, value)) return false;
     return base.state !== 'ok' || !base.baseline[field] || norm(base.baseline[field]?.text) !== norm(value);
   };
-  const custom = named || removed || !!(bytes && !photo?.equals(bytes)) ||
-    edited('systemPrompt') || edited('soul') || edited('description');
+  const changed: IdentityField[] = [];
+  if (named) changed.push('name');
+  if (removed || (bytes && !photo?.equals(bytes))) changed.push('avatar');
+  for (const field of ['description','systemPrompt','soul'] as const) {
+    if (edited(field)) changed.push(field);
+  }
   const hash = createHash('sha256').update(current.raw).update(current.current.soul).update(bytes || '').update(String(removed)).digest('hex');
-  return { named, custom, hash };
+  return { named, custom: changed.length > 0, changed, hash };
 }

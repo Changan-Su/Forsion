@@ -34,6 +34,17 @@ export default function CreationDesk({ desk, work, full, canSplit }: Props) {
   const grip = useDeskGrip(work.sid, root, resize)
   const [inspecting, inspect] = useState(false)
   useLayoutEffect(() => { root.current?.focus({ preventScroll: true }) }, [])
+  useEffect(() => {
+    if (!window.tangu?.mobile) return
+    const back = (event: Event) => {
+      if (event.defaultPrevented || !root.current?.getClientRects().length || document.querySelector('dialog[open], .mb-phonepage, .mb-drawer.open')) return
+      event.preventDefault()
+      if ((event as CustomEvent).detail?.probe) return
+      desk.open(null) // Keep draft marks with this work when returning to the chat.
+    }
+    window.addEventListener('forsion:mobile-back', back)
+    return () => window.removeEventListener('forsion:mobile-back', back)
+  }, [desk, work])
   return <div className="creation-desk" data-kind={work.kind} ref={root} tabIndex={-1}
     style={{ flexBasis: fraction * 100 + '%' }}
     onKeyDown={e => {

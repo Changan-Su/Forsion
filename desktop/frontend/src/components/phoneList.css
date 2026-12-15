@@ -78,6 +78,9 @@
 .mb-shell[data-list-first] .pl-fab[data-away] { transform: translateY(calc(100% + 24 * var(--pl-dp))); opacity: 0; pointer-events: none; }
 @media (prefers-reduced-motion: reduce) { .mb-shell[data-list-first] .pl-fab { transition: none; } }
 .mb-shell[data-list-first] .pl-fab > svg { width: calc(24 * var(--pl-dp)); height: calc(24 * var(--pl-dp)); }
+/* The Agents roster has no Dock. Reserve the gesture strip even on hosts reporting zero Dock height. */
+.mb-shell[data-list-first] .agents-roster .pl-fab { bottom: max(calc(34 * var(--pl-dp)), calc(env(safe-area-inset-bottom, 0px) + 8 * var(--pl-dp))); }
+.mb-shell[data-list-first] .mb-drawer-body .agents-roster:has(.pl-fab) .pl-fab-room { padding-bottom: calc(104 * var(--pl-dp) + env(safe-area-inset-bottom, 0px)); }
 .mb-shell[data-list-first] .mb-drawer:has([data-under-dock]) .pl-fab { bottom: calc(var(--pl-bottom) + 8 * var(--pl-dp)); }
 /* 按钮压住右下角一块:列表多留一段,最后一行(和它的操作)滚得出来。从 Dock 底下穿过去的滚动器把这段并进让位;
  * 抽屉整块止于 Dock 之上的列表(Agents 名册、图像工作室的导航),在自己的滚动器上标 .pl-fab-room。 */

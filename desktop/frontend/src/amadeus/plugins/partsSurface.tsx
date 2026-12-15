@@ -4,6 +4,7 @@
  * 生命周期由 pluginStore 记账(停用 / 重载统一收);这里只管画与关。
  */
 import type { PluginSurfaceOptions, PluginSurfaceHandle } from './types'
+import { observeViewport } from '../components/useAvailableViewport'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronDown, Check } from 'lucide-react'
@@ -86,11 +87,13 @@ export function openPluginDialog(opts: PluginDialogOptions, guard: Guard, onClos
     if (keep) paint(); else close()
   }
   const unsub = subscribeLocale(paint)
+  let stopViewport: (() => void) | undefined
   let cleanup: unknown
   const close = (): void => {
     if (!open) return
     open = false
     unsub()
+    stopViewport?.()
     runCleanup(cleanup)
     if (dlg.open) dlg.close()
     dlg.remove()
@@ -114,6 +117,7 @@ export function openPluginDialog(opts: PluginDialogOptions, guard: Guard, onClos
   if (owner) markPluginSurface(dlg, owner)
   cleanup = guard(() => cur.mount?.(content))
   dlg.showModal()
+  stopViewport = observeViewport(dlg)
   const first = focus === 'cancel' ? bar.querySelector<HTMLButtonElement>('[data-secondary]') : null
   ;(first ?? primaryBtn ?? bar.querySelector('button'))?.focus()
   return {

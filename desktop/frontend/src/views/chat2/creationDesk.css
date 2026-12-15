@@ -18,3 +18,9 @@
 .t2-chat-view[data-creation="full"] > .agent-desk { display: none; }
 .creation-board .ims-toolbar small { font-size: var(--ui-font-caption); color: var(--text-muted); }
 .creation-board .ims-toolbar input[type="range"] { accent-color: var(--accent-ink); }
+
+.mb-shell .creation-desk .ims-toolbar { flex-wrap: nowrap; overflow-x: auto; min-height: 48px; padding: 4px 8px; }
+.mb-shell .creation-desk .ims-toolbar > :not(.ims-toolbar-space) { flex: none; white-space: nowrap; }
+.mb-shell .creation-desk .ims-toolbar button, .mb-shell .creation-desk .agent-desk-head button { min-width: 40px; min-height: 40px; }
+.mb-shell .t2-chat-view[data-creation="full"] > .creation-desk { top: var(--mb-top, 0px); }
+.mb-shell .mb-view[data-navrow] .t2-chat-view[data-creation="full"] > .creation-desk { top: calc(var(--mb-top, 0px) + 40px); }
