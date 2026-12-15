@@ -27,7 +27,7 @@ import { askOriginOf, insertReplyToNote } from './chat2/insertToNote'
 import { amadeusAvailable } from '../features/runtime'
 import { resolveDeskPath } from '../stores/deskPlan'
 import { useDeskAcceptsFiles } from '../amadeus/plugins/deskCompanion'
-import { ToolCardDeskContext, toolCardDeskFor } from '../components/PluginToolCard'
+import { ToolCardDeskContext, toolCardDeskFor, toolCardDeskFits } from '../components/PluginToolCard'
 import { ErrorBoundary } from '../components/ErrorBoundary'
 import { EditorialMessage, type MessageHandlers, type PendingSend } from './chat2/EditorialMessage'
 import { EditBubble } from './chat2/EditBubble'
@@ -530,6 +530,7 @@ export function ChatView({ leaf, params }: ViewProps) {
     chatScrollRef.current = el
     useWorkspace.getState().registerChatSurface(leaf.id, el)
   }, [leaf.id])
+  const newerHistoryRef = useRef<HTMLButtonElement>(null)
 
   // 输入卡悬浮在正文之上(不占布局)→ 它的实高得回传给 CSS:正文底部留白、底部渐隐止点、
   // 「回到底」按钮三处都按 --t2-composer-h 让位。高度随芯片行/多行草稿/steer 队列实时变,
@@ -539,7 +540,13 @@ export function ChatView({ leaf, params }: ViewProps) {
     const el = composerRef.current
     if (!el || typeof ResizeObserver === 'undefined') return
     const col = el.parentElement
-    const apply = (): void => col?.style.setProperty('--t2-composer-h', `${el.offsetHeight}px`)
+    let lastHeight = -1
+    const apply = (): void => {
+      const height = el.offsetHeight
+      if (height === lastHeight) return
+      lastHeight = height
+      col?.style.setProperty('--t2-composer-h', `${height}px`)
+    }
     apply()
     const ro = new ResizeObserver(apply)
     ro.observe(el)
@@ -638,9 +645,12 @@ export function ChatView({ leaf, params }: ViewProps) {
         if (top < previousTop) release()
         else if (top > previousTop) resumeOnDown = true
       }
-      if (atBottom && resumeOnDown && !el.querySelector('[data-history-newer]')) stickToBottom.current = true
+      // This button is after the entire transcript. A selector walk on every
+      // scroll frame visits every message even when no newer history exists.
+      const hasNewer = !!newerHistoryRef.current
+      if (atBottom && resumeOnDown && !hasNewer) stickToBottom.current = true
       previousTop = top
-      setShowJump((!atBottom || !!el.querySelector('[data-history-newer]')) && (!stickToBottom.current || holding()))
+      setShowJump((!atBottom || hasNewer) && (!stickToBottom.current || holding()))
     }
     const onWheel = (e: WheelEvent): void => { if (e.deltaY < 0) release(); else if (e.deltaY > 0) resumeOnDown = true }
     let touchY = 0
@@ -853,11 +863,13 @@ export function ChatView({ leaf, params }: ViewProps) {
     readReceiptCleanup.current = el && activeId && !params.readOnly ? trackChatReadReceipt(el, activeId) : null
   }, [activeId, params.readOnly])
   const chatColRef = useRef<HTMLDivElement>(null)
-  const [chatViewW, setChatViewW] = useState(Infinity)
+  // The sidebar tween changes the width every frame. Only crossing the Desk
+  // breakpoint can change card placement; keep pixel values out of ChatView state.
+  const [deskFits, setDeskFits] = useState(true)
   useEffect(() => {
     const el = chatViewRef.current
     if (!el || typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(([entry]) => setChatViewW(Math.round(entry.contentRect.width)))
+    const ro = new ResizeObserver(([entry]) => setDeskFits(toolCardDeskFits(entry.contentRect.width)))
     ro.observe(el)
     return () => ro.disconnect()
   }, [])
@@ -908,7 +920,7 @@ export function ChatView({ leaf, params }: ViewProps) {
       onTask={(card, landing) => runTaskCard(card, landing, activeId)}
     />
   ) : null
-  const toolCardDesk = toolCardDeskFor({ sessionId: activeId, takesFiles: deskTakesFiles, canvas: canvasOn, width: chatViewW, childOpen: !!(activeId && childSelections[activeId]), deskOpen: deskOpenNow })
+  const toolCardDesk = toolCardDeskFor({ sessionId: activeId, takesFiles: deskTakesFiles, canvas: canvasOn, fits: deskFits, childOpen: !!(activeId && childSelections[activeId]), deskOpen: deskOpenNow })
   // 「对话 / 画布」= 视图模式(lcl viewModes):胶囊在这一列的头行左端,⌥⌘V 切换;记忆照旧按树根
   useViewModes(leaf.id, canvasAllowed ? {
     modes: [
@@ -1069,7 +1081,7 @@ export function ChatView({ leaf, params }: ViewProps) {
               })
             )}
             {/* 借 Comma:没发出去的那几条留在末尾,淡掉的气泡 + 原因 · 丢弃 · 重试(原因的原文在悬停提示里) */}
-            {transcript.hasNewer && !canvasOn && <button type="button" className="t2-history-page" data-history-newer onClick={transcript.newer}>{t('chat.history.newer')}</button>}
+            {transcript.hasNewer && !canvasOn && <button ref={newerHistoryRef} type="button" className="t2-history-page" data-history-newer onClick={transcript.newer}>{t('chat.history.newer')}</button>}
             {s.failedSends.map((f) => (
               <EditorialMessage
                 key={f.id}
