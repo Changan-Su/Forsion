@@ -3810,7 +3810,6 @@ async function downloadMarketPackage(id: string, report: (phase: 'resolve' | 'do
 app.whenReady().then(async () => {
   deviceRoutes = new CloudServiceRoutes(join(app.getPath('userData'), 'cloud-service-routes.json'),
     async () => ((await loadConfig()).cloudUrl || loadTanguCreds().cloudUrl || DEFAULT_CLOUD_URL).replace(/\/+$/, '') === canonicalCloud)
-  const refreshRoutes = () => deviceRoutes.refresh().catch(err => console.warn('[cloud-routes]', String(err)))
   ipcMain.handle('cloudRoutes:get', (event, refresh) => {
     if (!isTrustedSender(event)) throw new Error('forbidden')
     return (refresh === true ? deviceRoutes.refresh() : deviceRoutes.get()).then(state => ({ ...state, extendReady: extendServiceRoutesReady }))
@@ -6935,10 +6934,11 @@ app.whenReady().then(async () => {
   registerRemoteSync() // 本地库远程同步(remotely-save 式;隔离层见 electron/remotesync/)
   registerSyncTargetsIpc() // 「同步到哪」的网盘列表(设置 › 同步;凭据只进主进程,见 syncTargets.ts)
   if (cloudChannels.has('cloud:fetch')) {
-    void refreshRoutes()
-    const timer = setInterval(refreshRoutes, 120_000)
-    timer.unref()
-    app.once('will-quit', () => clearInterval(timer))
+    const stop = deviceRoutes.startAutomatic({
+      isPackaged: app.isPackaged, harness: QUIET_WINDOWS || !!process.env.TANGU_HARNESS_QUIET,
+      sandbox: !!SANDBOX, customProfile: !!USER_DATA_DIR_SWITCH,
+    })
+    if (stop) app.once('will-quit', stop)
   }
   registerSyncRecordsIpc() // 同步记录(同步面板 / 全部记录读;Extend 经 cloudHost.syncRecords 写)
   app.on('activate', () => showMainWindow()) // dock/tray 唤起:隐藏则显示,销毁则重建
