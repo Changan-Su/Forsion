@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { create } from 'zustand'
 import { MuseIcon } from '../components/HomeAgentIcon'
 import { useBuiltins } from '../builtins'
+import { HomeVault } from '@amadeus/blocks/database/linkedCards'
 import { vaultScopeKey } from '@amadeus/store/vaultKind'
 import { getView, useWorkspace } from '@lcl/engine'
 import { IS_VIEW_WINDOW } from '@lcl/engine/uiMode'
@@ -71,6 +72,7 @@ function useHomeConnection() {
 let instance = 0
 function ObjectGrid({ owner, name, fallback }: { owner: HomeOwner; name: string; fallback?: ReactNode }) {
   const { t } = useI18n()
+  const [tag, setTag] = useState('')
   const [scope, show] = useState('')
   const [failed, fail] = useState(false)
   const [wrongVault, mismatch] = useState(false)
@@ -94,6 +96,9 @@ function ObjectGrid({ owner, name, fallback }: { owner: HomeOwner; name: string;
       const matches = await matchesProjectVault(page.manifest.fmExtra ?? '', vault)
       if (!active) return
       if (!matches) { mismatch(true); return }
+      const vaultTag = await projectVaultTag(vault)
+      if (!active) return
+      setTag(vaultTag)
       let expected = file.version
       const store = pageStoreFor(id, {
         sink: async (_, manifest, contents) => {
@@ -125,7 +130,7 @@ function ObjectGrid({ owner, name, fallback }: { owner: HomeOwner; name: string;
   if (failed) return fallback ?? <p role="alert">{t('homeFiles.CannotOpenThisHome')}</p>
   if (!scope) return null
   return <div className="home-grid">
-    <div><Surface scope={scope} dashPath={path} locked /></div>
+    <div><HomeVault.Provider value={tag}><Surface scope={scope} dashPath={path} locked /></HomeVault.Provider></div>
   </div>
 }
 

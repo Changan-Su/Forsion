@@ -5,6 +5,7 @@ import { localDayKey } from '@amadeus-shared/db/viewQuery'
 import { useI18n } from '../../../i18n'
 import { findMdMark } from '../../store/mdMarkStore'
 import { useDatabaseCore } from '../../plugins/databaseCore'
+import { Projection, inRange, useBinding, useBoundDay } from './linkedCards'
 import { useInputs } from './combinedInputs'
 import type { PluginContext, PluginDatabase } from '../../plugins/types'
 import { localOverrides, readLayout, writeLayout } from './combinedLocal'
@@ -57,7 +58,9 @@ export function CombinedView({ placement, embedded, context, self, spec, save, o
   const [pageSize, more] = useState(100)
   const [source, limit] = useState(stored?.data?.source ?? '')
   const providers = useDatabaseCore(s => s.feeds)
-  const config = shared ? spec : { ...spec, ...local }
+  const { card, point, mine } = useBinding()
+  const today = useBoundDay(!!card?.opts.dashRange)
+  const config = card || shared ? spec : { ...spec, ...local }
   const input = useInputs(context, config.sources, !!draft)
   const tables = new Map(input.databases.map(db => ['db:' + db.path, db]))
   const labels = new Map<string, string>([
@@ -91,7 +94,14 @@ export function CombinedView({ placement, embedded, context, self, spec, save, o
   }
   const dates = week(offset)
   const needle = search.trim().toLowerCase()
-  const visible = !needle && !source ? items : items.filter(r => (!source || r.via.includes(source)) && (!needle || r.title.toLowerCase().includes(needle)))
+  const groupKey = (r: Item, key: string) => key === 'day' ? r.day : key === 'status'
+    ? r.done === undefined ? 'other' : r.done ? 'done' : 'open' : r.source
+  const opts = card?.opts
+  const field = opts?.dashField || 'source'
+  const scoped = opts ? items.filter(r => inRange(r.day, opts.dashRange, today)
+    && (!opts.dashEquals || groupKey(r, field) === opts.dashEquals)
+    && (!point || mine || groupKey(r, point.field) === point.value)) : items
+  const visible = opts ? scoped : !needle && !source ? items : items.filter(r => (!source || r.via.includes(source)) && (!needle || r.title.toLowerCase().includes(needle)))
   const selected = items.find(r => r.key === detail)
   const update = (patch: Partial<CombinedSpec>) => {
     if (save && shared) save(patch)
@@ -166,6 +176,17 @@ export function CombinedView({ placement, embedded, context, self, spec, save, o
       {style !== 'chart' && data.length > pageSize && <button onClick={() => more(n => n + 100)}>{t('加载更多','Show more')}</button>}
     </section>
   }
+  if (opts) return <div className="cv">
+    {message && <p role="alert">{message}</p>}
+    {opts.dashFace === 'native' ? <>
+      {unavailable.size > 0 && <p role="status">{t('部分来源未连接','Some sources are unavailable')}</p>}
+      {(!unavailable.size || visible.length > 0) && <div className="cv-panes">{pane(config.left, 0)}{config.right && pane(config.right, 1)}</div>}
+      {detail && <button onClick={() => { selected?.open?.(); inspect('') }}>{selected?.title} ↗</button>}
+    </> : <Projection name={opts.view || self.name} field={field} unavailable={!!unavailable.size}
+      labels={v => field === 'source' ? name(v) : field === 'status' ? (v === 'open' ? t('未完成','Open') : v === 'done' ? t('已完成','Done') : t('其他','Other')) : day(v)}
+      toggle={save ? r => run(r.toggle!) : undefined}
+      rows={visible.map(r => ({ key: r.key, title: r.title, group: groupKey(r,field), item: r }))}/>}
+  </div>
   return <div className="cv" onKeyDown={e => { if (e.key === 'Escape') { inspect(''); edit(null); select(undefined) } }}>
     <div className="cv-bar">
       <button className="cv-more" aria-expanded={expanded} onClick={() => expand(!expanded)}>{t('选项','Options')}</button>
@@ -234,8 +255,8 @@ export function CombinedView({ placement, embedded, context, self, spec, save, o
     </div>}
     {unavailable.size > 0 && <p role="status">{t('部分来源未就绪，当前只显示已加载的记录','Partial data, some sources are unavailable')} · {[...unavailable].map(name).join(', ')}</p>}
     <div className="cv-bar">
-      <b>{visible.length} {t('项', 'items')}</b>
-      {visible.filter(r => r.done === false).length} {t('项待办未完成', 'open tasks')}
+      {(!unavailable.size || visible.length > 0) && <b>{visible.length} {t('项', 'items')}</b>}
+      {(!unavailable.size || visible.length > 0) && <>{visible.filter(r => r.done === false).length} {t('项待办未完成', 'open tasks')}</>}
       {duplicates > 0 && <span>{t('已合并重复项','Duplicates merged')} · {duplicates}</span>}
       <button className="cv-secondary" data-expanded={expanded} aria-pressed={!!config.unfinished} onClick={() => update({ unfinished: !config.unfinished })}>{t('隐藏已完成','Hide completed')}</button>
     </div>
@@ -270,6 +291,6 @@ export function CombinedView({ placement, embedded, context, self, spec, save, o
       {selected.open && <button onClick={() => { inspect(''); selected.open!() }}>{t('打开记录','Open record')}</button>}
       <button onClick={() => inspect('')}><X/></button>
     </div>}
-    {!summary && <div className="cv-panes">{pane(config.left, 0)}{config.right && pane(config.right, 1)}</div>}
+    {!summary && (!unavailable.size || visible.length > 0) && <div className="cv-panes">{pane(config.left, 0)}{config.right && pane(config.right, 1)}</div>}
   </div>
 }

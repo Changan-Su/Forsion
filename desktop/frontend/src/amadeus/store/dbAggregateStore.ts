@@ -205,7 +205,8 @@ export function setAggCell(db: AggDb, rowId: string, colId: string, value: CellV
     useNoteViewStore.getState().setProp(db.folder, rowId, colId, value, base)
     return
   }
-  useDbStore.getState().mutate(db.path, (d) => ({
+  const expectedTable = useDbStore.getState().entries[db.path]?.data?.tableId
+  useDbStore.getState().mutate(db.path, (d) => expected && d.tableId !== expectedTable ? d : ({
     ...d,
     rows: d.rows.map((r) => {
       if (r.id !== rowId) return r

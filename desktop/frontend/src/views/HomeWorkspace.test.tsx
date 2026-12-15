@@ -25,7 +25,7 @@ vi.mock('@amadeus/store/pageStore', () => ({
   pageStoreFor: () => ({ setState: vi.fn() }), disposePageStoreScope: vi.fn(),
 }))
 vi.mock('@amadeus/plugins/dashboardSurface', () => ({ Surface: ({ dashPath }: { dashPath: string }) => <main>{dashPath}</main> }))
-vi.mock('./homeFile', () => ({ homeTemplate: () => 'test', museFile: 'Brief.dashboard.md', decodeHome: () => ({ manifest: {} }), matchesProjectVault: () => true }))
+vi.mock('./homeFile', () => ({ homeTemplate: () => 'test', museFile: 'Brief.dashboard.md', decodeHome: () => ({ manifest: {} }), projectVaultTag: () => 'hash', matchesProjectVault: () => true }))
 vi.mock('../services/backendService', () => ({
   saveHomeDashboard: state.save,
   listHomeDashboards: async (_target: string, owner: string) => owner === 'muse' ? (state.file ? ['Brief.dashboard.md'] : []) : ['One.dashboard.md', 'Two.dashboard.md'],

@@ -15,6 +15,9 @@
  *
  * 落盘防线与前两版同源:换页不写 / 坏 YAML 冻结 / 布局与块全不相交停手 / 迁移绝不自动跑。
  */
+import { useContext } from 'react'
+import { LinkedCards, HomeVault, Binding, type Drill } from '@amadeus/blocks/database/linkedCards'
+import { patchViewFields } from './widgetModes'
 import { DatabaseDirectory } from '@amadeus/blocks/database/DatabaseDirectory'
 import { useDatabaseCore } from '@amadeus/plugins/databaseCore'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
@@ -143,6 +146,8 @@ registerMessages({
   // 卡片外壳
   'dashgrid.viewUnavailable': { zh: '视图「{type}」不可用', en: 'View "{type}" is unavailable' },
   'dashgrid.viewNotEmbeddable': { zh: '视图「{type}」不支持嵌入卡片', en: 'View "{type}" cannot be embedded in a card' },
+  'dashgrid.reconnect': { zh: '来源未连接，请在卡片菜单中重新关联。', en: 'Source unavailable. Reconnect from the card menu.' },
+  'dashgrid.bindHere': { zh: '数据源与联动', en: 'Source and linked cards' },
   'dashgrid.openInTab': { zh: '在标签页里打开', en: 'Open in a tab' },
   'dashgrid.openInTabAria': { zh: '在标签页里打开{title}', en: 'Open {title} in a tab' },
   'dashgrid.dragToReorder': { zh: '拖动排序', en: 'Drag to reorder' },
@@ -243,6 +248,9 @@ function profileOf(content: string): CardProfile {
   if (parseWidgetRef(content)) return WIDGET_REF_PROFILE
   const widget = parseWidget(content)
   if (widget?.kind === 'view') {
+    if (widget.opts.type === 'amadeus-db' && ['list','number','chart'].includes(widget.opts.dashFace)) {
+      return { sizes: ['md', 'wide', 'lg', 'full'], defaultSize: 'md', surface: 'summary', min: VIEW_MIN }
+    }
     if (widget.opts.dashMode === 'full' && fullViewFor(widget.opts.type)) {
       return { ...DEFAULT_VIEW_PROFILE, sizes: fullSizes, defaultSize: 'workspace' }
     }
@@ -314,7 +322,12 @@ function GridInner({ leaf }: ViewProps) {
   const pinned = useAmadeusPrefs((s) => !!dashPath && s.pins.includes(dashPath))
   const reduceMotion = useReducedMotionPref()
 
-  const [directory, setDirectory] = useState(false)
+  const [directory, setDirectory] = useState<boolean | string>(false)
+  const homeVault = useContext(HomeVault)
+  const [point, pick] = useState<Drill>()
+  useEffect(() => pick(undefined), [dashPath])
+  const boundOptions = (id: string) => parseWidget(blocks[id]?.content || '')?.opts
+  const rebind = typeof directory === 'string' ? directory : ''
   const databaseCore = useDatabaseCore(s => s.context)
   const [addMenu, setAddMenu] = useState<TextAnchor | null>(null)
   const [noteMenu, setNoteMenu] = useState<{ x: number; y: number } | null>(null)
@@ -967,12 +980,18 @@ function GridInner({ leaf }: ViewProps) {
     const { type: _t, ...params } = widget.opts
     const openType = fullViewFor(vt)
     if (openType) delete params.dashMode
+    if (vt === 'amadeus-db' && widget.opts.dashViewId) {
+      for (const key of Object.keys(params)) if (key.startsWith('dash')) delete params[key]
+      params.view = '@view/' + encodeURIComponent(widget.opts.dashViewId)
+      params.requiredTable = widget.opts.dashTableId
+      params.requiredRevision = widget.opts.dashRevision
+    }
     if (vt === 'home-tasks' && !params.view) params.view = defaultTaskView(vt, widget.opts.dashMode)
     return {
       widget,
-      title: viewCardTitle(widget.opts, label(def.displayName)),
+      title: widget.opts.dashFace && !widget.opts.title ? (widget.opts.dbPath || label(def.displayName)).replace(/\.db$/i,'') : viewCardTitle(widget.opts, label(def.displayName)),
       Icon: def.icon ?? LayoutGrid,
-      openable: () => useWorkspace.getState().openView(openType && getView(openType)?.embeddable ? openType : vt, params, 'main', { newTab: true }),
+      openable: widget.opts.dashUnbound || (widget.opts.dashVault && widget.opts.dashVault !== homeVault) ? null : () => useWorkspace.getState().openView(openType && getView(openType)?.embeddable ? openType : vt, params, 'main', { newTab: true }),
     }
   }
 
@@ -987,7 +1006,13 @@ function GridInner({ leaf }: ViewProps) {
       if (!def || EMBED_DENY.has(vt) || !def.embeddable) {
         return <div className="dash-widget"><div className="dash-widget-note">{t('dashgrid.viewNotEmbeddable', { type: vt })}</div></div>
       }
-      return <ViewCard dashLeafId={leaf.id} dashPath={dashPath} blockId={id} opts={widget.opts} size={size} frame={{ width, height, open, moving: !!sizing || !!dragId }} onClose={() => removeCard(id)} />
+      const opts = widget.opts
+      const bound = vt === 'amadeus-db' && !!opts.dashFace
+      if (opts.dashUnbound || (opts.dashVault && opts.dashVault !== homeVault)) {
+        return <div className="dash-widget"><div className="dash-widget-note">{t('dashgrid.reconnect')}</div></div>
+      }
+      const body = <ViewCard dashLeafId={leaf.id} dashPath={dashPath} blockId={id} opts={widget.opts} size={size} frame={{ width, height, open, moving: !!sizing || !!dragId }} onClose={() => removeCard(id)} />
+      return bound ? <Binding.Provider value={{ id, opts, open: () => open?.() }}>{body}</Binding.Provider> : body
     }
     if (widget) return <WidgetCard widget={widget} filters={dashFilters} />
     // 布局锁只控制排版控件；内容在两态里都可编辑。拖拽只从专用把手开始，不再覆盖正文。
@@ -1149,7 +1174,20 @@ function GridInner({ leaf }: ViewProps) {
               <Plus size={14} /><span>{t('widgets.add')}</span>
             </button>
             {directory && databaseCore && <DatabaseDirectory key={dashPath} close={() => setDirectory(false)}
-              choose={(dbPath, _, view) => insertCard(widgetSource('view', { type: 'amadeus-db', dbPath, view }), cellForSize('lg'))}/>}
+              binding={boundOptions(rebind) ?? {}}
+              choose={(dbPath, _, view, config) => {
+                if (isObject && !homeVault) return
+                const patch = { dbPath, view, ...config, ...(homeVault ? {dashVault: homeVault} : {}) }
+                if (!rebind) {
+                  insertCard(widgetSource('view', { type: 'amadeus-db', ...Object.fromEntries(Object.entries(patch).filter(([,v]) => !!v)) }),
+                    cellForSize(config?.dashFace === 'native' ? 'lg' : 'md'))
+                  return
+                }
+                const st = store.getState()
+                const old = st.blocks[rebind]?.content
+                if (!freshLayout() || !old || st.activePage !== dashPath || parseWidget(old)?.opts.type !== 'amadeus-db') return
+                st.setBlockContent(rebind, patchViewFields(old, { ...patch, dashUnbound: '' }))
+              }}/>}
           </motion.div>
           )}
         </AnimatePresence>
@@ -1182,6 +1220,7 @@ function GridInner({ leaf }: ViewProps) {
 
       {/* 页面级筛选下发接缝:卡里的多维表 chart 视图经 DashFiltersCtx 消费(围栏数据卡走
           WidgetCard 的 filters prop,两条都吃 —— 一处改、全页跟随)。 */}
+      <LinkedCards.Provider value={{point,pick}}>
       <DashFieldsCtx.Provider value={fields.register}>
       <DashFiltersCtx.Provider value={dashFilters}>
       <div ref={hostRef} className="dash3-host" data-locked={locked || undefined} onPointerMove={onGripMove} onPointerUp={onGripUp} onPointerCancel={onGripUp}>
@@ -1280,7 +1319,7 @@ function GridInner({ leaf }: ViewProps) {
         )}
       </div>
       </DashFiltersCtx.Provider>
-      </DashFieldsCtx.Provider>
+      </DashFieldsCtx.Provider></LinkedCards.Provider>
 
       {addMenu && !locked &&
         <WidgetLibrary items={libraryItems()} anchor={addMenu} dismiss={() => setAddMenu(null)}/>}
@@ -1290,6 +1329,9 @@ function GridInner({ leaf }: ViewProps) {
         <>
           <div className="dash-menu-scrim" onClick={() => setCardMenu(null)} />
           <div ref={cardMenuFix.ref} className="dash-add-menu" style={{ position: 'fixed', left: cardMenu.x, top: cardMenu.y, ...cardMenuFix.style }}>
+            {databaseCore && boundOptions(cardMenu.id)?.type === 'amadeus-db' && <button onClick={() => {
+              setDirectory(cardMenu.id); setCardMenu(null)
+            }}><LayoutGrid size={14}/>{t('dashgrid.bindHere')}</button>}
             {configFor(cardMenu.id) && <button className="wl-edit" onClick={() => { setConfigure(cardMenu.id); setCardMenu(null) }}>
               <Pencil size={14}/>{t('widgets.configure')}
             </button>}

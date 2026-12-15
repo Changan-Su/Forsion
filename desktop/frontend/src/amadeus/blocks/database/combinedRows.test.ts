@@ -246,3 +246,19 @@ describe('combined source subscriptions', () => {
     expect(stop).toHaveBeenCalledTimes(2)
   })
 })
+
+describe('dashboard views', () => {
+  it('intersects local and transient selections without changing the source', async () => {
+    const { scopedRows, inRange } = await import('./linkedCards')
+    const rows = ['A','B','C'].map((name,i) => ({id:name,cells:{name,priority:i===2?'low':'high'}}))
+    const data = { ...file, columns: [...file.columns,{id:'priority',name:'Priority',type:'text'}] }
+    const local = {dashField:'priority',dashEquals:'high'}
+    expect(scopedRows(rows,data,local)).toHaveLength(2)
+    expect(scopedRows(rows,data,local,{owner:'chart',scope:'',field:'name',value:'B'})).toEqual([rows[1]])
+    expect(scopedRows(rows,data,{dashField:'missing'})).toEqual([])
+    expect(rows).toHaveLength(3)
+    expect(inRange('2026-12-20','week','2026-12-15')).toBe(true)
+    expect(inRange('2026-12-21','week','2026-12-15')).toBe(false)
+    expect(inRange('2026-12-14','today','2026-12-15')).toBe(false)
+  })
+})
