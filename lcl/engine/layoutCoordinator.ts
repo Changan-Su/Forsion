@@ -485,7 +485,7 @@ export class LayoutCoordinator {
   /** Dockview 7 always-renderer positions in physical pixels on a later RAF. Keep its stable
    * containers, but own their logical-pixel geometry in the same frame as their native groups.
    * CSS properties are non-inheriting: heavy View subtrees are not restyled by every frame. */
-  private updateOverlays(): void {
+  updateOverlays(): void {
     // Read all native group geometry before writing any overlay styles. Updating
     // data-lcl-visible also wakes each View's layout observer, even for equal values.
     const roots = new Map<HTMLElement, { rect: DOMRect; zoom: number }>()

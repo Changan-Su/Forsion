@@ -609,6 +609,7 @@ export const WorkspaceHost: React.FC<{
   const edgeRef = useRef<HTMLDivElement>(null)
   const leftEdgeRef = useRef<HTMLDivElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
+  const coordinatorRef = useRef<ReturnType<typeof attachLayoutCoordinator> | null>(null)
   // 面板开合和分屏会换掉浮钮组下方的标签头。按实际位置让位，保留标签和导航按钮的点击区。
   useEffect(() => {
     const edge = edgeRef.current
@@ -630,6 +631,7 @@ export const WorkspaceHost: React.FC<{
           if (leftEdge.style.getPropertyValue('--dv-work-left') !== workLeft) leftEdge.style.setProperty('--dv-work-left', workLeft)
         }
         const leftRect = leftEdge?.getBoundingClientRect()
+        let stackingChanged = false
         host.querySelectorAll<HTMLElement>('.dv-tabs-and-actions-container').forEach((el) => {
           // 标签头自己也盯着:侧栏开合是补间出来的,store 变的那一帧量到的还是旧位置(实测:左栏展开后主区标签头仍带着让位)。
           if (!watched.has(el)) { watched.add(el); ro.observe(el) }
@@ -644,6 +646,7 @@ export const WorkspaceHost: React.FC<{
           el.classList.toggle('dv-under-edge', under)
           // 浮钮组左边剩下的宽度放不下这条标签头的内容(Windows 上浮钮组还带着系统按钮的让位,窄右栏只剩几十 px)
           // → 让标签落到第二行。留在一行时只让出被压住的尾部，两条标签头都有可能被同一个浮钮组压住。
+          const wasStacked = el.classList.contains('dv-edge-stacked')
           let stacked = false
           const previousInset = el.style.getPropertyValue('--dv-edge-actions-w')
           if (under) {
@@ -662,7 +665,7 @@ export const WorkspaceHost: React.FC<{
               const firstTab = tabs?.querySelector<HTMLElement>('.dv-tab')
               // 一张标签都露不出来才强制换行。下拉随后消失时保留换行，直至多出 40px，避免两行来回跳。
               if (Number.isFinite(forcedAt) && available < forcedAt + 40) stacked = true
-              else if (!el.classList.contains('dv-edge-stacked') && dropdown && tabs && firstTab && tabs.clientWidth < firstTab.offsetWidth) {
+              else if (!wasStacked && dropdown && tabs && firstTab && tabs.clientWidth < firstTab.offsetWidth) {
                 stacked = true
                 el.dataset.edgeForcedAt = String(available)
               }
@@ -677,12 +680,18 @@ export const WorkspaceHost: React.FC<{
             if (leftInset) el.style.setProperty('--dv-left-edge-inset', leftInset)
             else el.style.removeProperty('--dv-left-edge-inset')
           }
-          el.classList.toggle('dv-edge-stacked', stacked)
+          if (wasStacked !== stacked) {
+            el.classList.toggle('dv-edge-stacked', stacked)
+            stackingChanged = true
+          }
           // mac 独立窗 / Space 窗口没有 ribbon,交通灯直接落在左上角那条标签头上 → 同样按几何标出来让位(engine.css 末尾)。
           // 不按「左栏开没开」猜:没有左栏组的 Space(主页)主区标签头就在最左,而 leftVisible 照样是 true。
           // 70×28 = 交通灯占的原生区域,不随界面缩放;getBoundingClientRect 也是缩放后的读数,两边同一把尺。
           el.classList.toggle('dv-under-lights', r.width > 0 && r.left < 70 && r.top < 28)
         })
+        // CSS can change a header's height without resizing the Dockview grid.
+        // Move the stable content layer before it paints over the second row.
+        if (stackingChanged) coordinatorRef.current?.updateOverlays()
       })
     }
     const watched = new WeakSet<Element>() // observe 同一个元素两次会重发首帧回调 → 记着,别重复挂
@@ -845,7 +854,6 @@ export const WorkspaceHost: React.FC<{
     return () => window.removeEventListener('keydown', onKey, true)
   }, [])
 
-  const coordinatorRef = useRef<ReturnType<typeof attachLayoutCoordinator> | null>(null)
   useEffect(() => () => coordinatorRef.current?.dispose(), [])
 
   const onReady = (e: DockviewReadyEvent): void => {
