@@ -65,6 +65,7 @@ interface Gesture {
   compactPaint?: number
   rebase?: true
   rebasePaint?: number
+  restartOnResize?: true
   released: boolean
   pending?: { id: number; rect: Rect; compact?: true }
 }
@@ -200,6 +201,7 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
   }
   const askToPaint = (current: Gesture, rect: Rect, origin: Rect): void => {
     const id = ++sequence
+    if (current.rebasePaint !== undefined) current.rebasePaint = id
     current.pending = { id, rect }
     arm(() => compact(current, current.released))
     const layout: MiniFreeResizeLayout = { id, rect: relative(rect, origin) }
@@ -220,7 +222,7 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
   }
   const next = (current: Gesture): void => {
     const backing = current.backing
-    if (current.pending || current.coverAttempt || current.coverHold || current.compactPaint || !backing) return
+    if (current.pending || current.coverAttempt || current.coverHold || current.compactPaint || current.restartOnResize || !backing) return
     if (!same(current.requested, current.painted)) {
       askToPaint(current, current.requested, backing)
     } else if (current.released) {
@@ -293,33 +295,38 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
     },
     prepareTitleMove(): boolean {
       const current = gesture
-      if (!current?.rebase) return true
       // An owned snapshot is still at the previous screen position. A new
       // native move can continue once the rebased card has actually painted.
-      if (current.rebasePaint !== undefined && !current.coverHold) return false
-      end(current)
+      if (current?.rebasePaint !== undefined && !current.coverHold) return false
+      if (current?.rebase) end(current)
       return true
     },
-    prepareResize(): void {
+    prepareResize(): Rect | undefined {
       // The down event establishes its anchor. Preserve an already rebased
-      // cover until the first real size change takes over its paint handshake.
-      if (gesture?.rebasePaint === undefined) finish()
+      // cover and its visible anchor until the first size change takes over.
+      if (gesture?.rebasePaint !== undefined) {
+        gesture.restartOnResize = true
+        return gesture.painted
+      }
+      finish()
     },
     start(start: Rect, envelope: Rect, radius: number, edge: string): void {
       let rebaseCover: (() => void) | undefined
-      if (gesture?.rebase) {
-        if (gesture.rebasePaint !== undefined) {
+      let rebasePaint: number | undefined
+      if (gesture?.rebase || gesture?.restartOnResize) {
+        if (gesture.rebasePaint !== undefined && gesture.cover) {
+          rebasePaint = gesture.rebasePaint
           rebaseCover = gesture.cover
           gesture.cover = undefined
         }
         end(gesture)
       }
       const current: Gesture = {
-        start, envelope, requested: start, painted: start, radius, released: false, cover: rebaseCover,
+        start, envelope, requested: start, painted: start, radius, released: false, cover: rebaseCover, rebasePaint,
         anchorRight: edge.includes('w'), anchorBottom: edge.includes('n'),
       }
       gesture = current
-      const backing = retained && surface.readBacking?.()
+      const backing = (retained || rebaseCover) && surface.readBacking?.()
       if (backing && contains(backing, envelope)) {
         retained = undefined
         current.backing = backing
@@ -338,7 +345,7 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
       else prime()
     },
     request(rect: Rect): boolean {
-      if (!gesture || gesture.rebase) return false
+      if (!gesture || gesture.rebase || gesture.restartOnResize) return false
       if (gesture.released) return true
       if (!contains(gesture.envelope, rect)) {
         finish()
@@ -350,8 +357,10 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
     },
     release(): boolean {
       const current = gesture
-      if (!current || current.rebase) return false
-      if (current.released) return true
+      if (!current) return false
+      current.restartOnResize = undefined
+      if (current.rebase) return false
+      if (current.released) { next(current); return true }
       current.released = true
       if (!current.backing) {
         if (same(current.start, current.requested) || (!current.coverAttempt && !current.cover)) compact(current, false)
@@ -384,6 +393,7 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
       }
       const request = current.pending
       if (request?.id !== id) return
+      if (current.rebasePaint === id) current.rebasePaint = undefined
       clearTimeout(deadline)
       current.pending = undefined
       if (request.compact) {
@@ -411,7 +421,7 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
       if (current.cover) holdPaint(current, commit)
       else commit()
     },
-    bounds: () => gesture?.requested ?? parkedBounds(),
+    bounds: () => (gesture?.restartOnResize ? gesture.painted : gesture?.requested) ?? parkedBounds(),
     active: () => gesture !== undefined,
     hasRetained: () => retained !== undefined,
     refreshRetainedShape(): void {
