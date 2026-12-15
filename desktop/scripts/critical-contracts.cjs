@@ -35,7 +35,7 @@ const suites = {
     'src/contracts/addonRebase.test.ts', 'src/routes/inbox.idempotency.test.ts', 'src/db/migrate.inbox.test.ts',
   ],
   desktop: [
-    'electron/unitMemberAccess.test.ts', 'electron/unitWeb.test.ts', 'electron/clipExtension.test.ts',
+    'electron/unitMemberAccess.test.ts', 'electron/unitModelTickets.test.ts', 'electron/unitWeb.test.ts', 'electron/clipExtension.test.ts',
     'frontend/src/views/activity/badge.test.ts',
     'frontend/src/views/activity/references.test.ts',
     'frontend/src/stores/activitySource.test.ts',

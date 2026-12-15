@@ -1,3 +1,5 @@
+import { accountJsonRoute } from '../tangu-agent/src/contracts/accountRoutes'
+import { dispatchTask, taskPath, validTaskRequest, visitorTasks } from './accountTasks'
 import { selectPackages } from './packageProjection'
 /** Basic Unit owns the listener, packages, and backend plugin lifecycle. */
 import { readFile, mkdir } from 'node:fs/promises'
@@ -72,7 +74,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
   memberSpaces?: MemberSpaceProvider
   memberScheduler?: boolean
   /** Separate multi-account runtime supplied by the host. Never use the local engine as fallback. */
-  memberEngine?: (user: string, path: string, signal: AbortSignal, body?: unknown, modelTicket?: string) => Promise<Response>
+  memberEngine?: (user: string, path: string, signal: AbortSignal, body?: unknown, modelTicket?: string, method?: string) => Promise<Response>
   execute?: (command: ManagementCommand, authorize: () => Promise<void>) => Promise<unknown>
 } = {}) {
   if (!config.instanceId || !config.name || !config.version) throw new Error('Unit identity is required')
@@ -430,40 +432,31 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
     const record = records.get('amadeus')
     return record && usable(record) ? record.runtime : undefined
   }
+  // The visitor authority and the member authority supply different proofs to one account runtime.
+  const visitorClocks = visitorEnginePlugin && remoteAccountConfig && modelTickets && remoteAccount
+    ? visitorTasks(dataDir, remoteAccountConfig.origin, () => modelTickets.credential({ reload: true }), memberLifetime.signal, () => {
+      const engine = runtimeEngine()?.endpoint()
+      if (!engine?.multiAccount || !engine.url || !engine.token || accountProvider()?.account !== remoteAccount) return null
+      const features = published().flatMap(r => r.package.manifest.frontend?.features ?? [])
+      return features.includes('automation') && features.includes('tangu') ? { url: engine.url, token: engine.token } : null
+    }, user => visitorBackups?.changed(user)) : undefined
   const web = await startUnitWeb({
     memberData: readMemberSpaces && unitId ? memberData(dataDir, unitId, readMemberSpaces, memberNotes, memberLifetime.signal, market) : undefined,
     memberCatalog: readMemberSpaces,
-    memberEngine: readMemberSpaces && managementOptions.memberEngine ? async (ticket, user, path, signal, body) => {
+    memberEngine: readMemberSpaces && managementOptions.memberEngine ? async (ticket, user, path, signal, body, verb) => {
+      if (verb === 'DELETE' && body === undefined) body = {}
       const write = body !== undefined
       const [route, query] = path.split('?')
       if (path.length > 8192 || path.split('?').length > 2) return null
-      const inbox = route === '/agent/inbox' || route.startsWith('/agent/inbox/')
-      const automation = inbox || route.startsWith('/agent/special/')
-      if (inbox) {
-        if (!scheduler) return null
-        if (write) {
-          if (!/^\/agent\/inbox\/(?:read-all|[\w-]{1,100}\/(?:patch|remove))$/.test(path) ||
-              !body || typeof body !== 'object' || Array.isArray(body)) return null
-        } else {
-          if (route !== '/agent/inbox' && route !== '/agent/inbox/unread-count') return null
-          for (const key of new URLSearchParams(query).keys())
-            if (!['filter', 'limit', 'offset', 'projection', 'include'].includes(key)) return null
-        }
-      } else if (automation) {
-        if (!scheduler) return null
-        for (const [key, value] of new URLSearchParams(query)) {
-          if (!(key === 'limit' && /^\d{1,3}$/.test(value)) && !(key === 'triggerId' && /^[\w-]{1,100}$/.test(value))) return null
-        }
-        if (write) {
-          if (!/^\/agent\/special\/(?:muse\/triggers(?:\/[\w-]{1,100}\/remove)?|automation\/(?:triggers\/[\w-]{1,100}\/fire))$/.test(path) ||
-              !body || typeof body !== 'object' || Array.isArray(body)) return null
-        } else if (route !== '/agent/special/muse/triggers' && route !== '/agent/special/automation/executions') return null
-      } else if (write) {
-        if (!/^\/agent\/runs(?:\/[\w-]{1,100}\/abort)?$/.test(path) || !body || typeof body !== 'object' || Array.isArray(body)) return null
+      const method = verb ?? (write ? 'POST' : 'GET')
+      if ((method !== 'GET') !== write || (write && (!body || typeof body !== 'object' || Array.isArray(body) || query !== undefined))) return null
+      const automation = taskPath(route)
+      if (automation) {
+        if (verb !== undefined || !scheduler || !validTaskRequest(path, body)) return null
       } else {
-        if (!/^\/(?:health|agent\/(?:agents|models|skills|runs(?:\/[\w-]{1,100}\/events)?|sessions(?:\/[\w-]{1,100}\/(?:messages|detail|config))?))$/.test(route)) return null
+        if (!accountJsonRoute(method, route)) return null
         const params = new URLSearchParams(query)
-        const allowed = ['app_id', 'archived', 'session_id', 'fromSeq', 'limit', 'before', 'view', 'before_id', 'after_id', 'around_id', 'known']
+        const allowed = ['app_id', 'archived', 'session_id', 'fromSeq', 'limit', 'before', 'view', 'before_id', 'after_id', 'around_id', 'known', 'slug', 'date', 'kind', 'rev']
         for (const key of params.keys()) if (!allowed.includes(key)) return null
         path = route + (params.size ? '?' + params : '')
       }
@@ -474,17 +467,16 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
       if (!catalog?.spaces.some(row => row.id === 'tangu' && row.plugin === 'tangu')) return null
       if (automation && !catalog.spaces.some(row => row.id === 'automation' && row.plugin === 'automation')) return null
       const dispatch = (payload: unknown) => managementOptions.memberEngine!(catalog.userId, path,
-        AbortSignal.any([memberLifetime.signal, signal]), payload, modelTicket)
-      if (write && route === '/agent/special/muse/triggers' && scheduler)
-        return scheduler.save(user, stamp, () => dispatch({ ...body as object, scheduleStamp: stamp }))
+        AbortSignal.any([memberLifetime.signal, signal]), payload, modelTicket, automation ? undefined : method)
+      if (automation && scheduler) return dispatchTask(scheduler, user, path, body, stamp, dispatch)
       return dispatch(body)
     } : undefined,
     delegatedAdmin,
     account: local ? undefined : { metadata: accountMetadata, handle: accountHttp },
-    visitorEngine: visitorEnginePlugin ? { identify: async (bearer, signal) => {
+    visitorEngine: visitorEnginePlugin ? { tasks: visitorClocks, identify: async (bearer, signal, fresh) => {
       const provider = accountProvider()
       if (!provider) throw new Error('No account authority is active')
-      const identity = await provider.account.resolve(bearer, { signal })
+      const identity = await provider.account.resolve(bearer, { signal, fresh })
       // The account service stopped this visitor's access to this Unit: a refusal of its own, not "signed out".
       if (!identity) return accessRefusal(provider.account, bearer) === 'ACCESS_STOPPED' ? { stopped: true as const } : null
       if (accountProvider()?.account !== provider.account) throw new Error('Account provider changed')
@@ -549,7 +541,8 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
     await Promise.allSettled([...records.values()].map(async (rec) => { try { await rec.runtime?.close() } finally { await rec.backend?.stop() } }))
     throw error
   }
-  return { ...web, resolveMember, readMemberSpaces, tickSchedules: scheduler?.tick,
+  await visitorClocks?.refresh()
+  return { ...web, resolveMember, readMemberSpaces, tickSchedules: scheduler?.tick ?? visitorClocks?.tick,
     closeManagement: management.close,
     status: () => [...records.values()].map((r) => ({ id: r.package.manifest.id, version: r.package.manifest.version, state: r.state })),
     account: () => {

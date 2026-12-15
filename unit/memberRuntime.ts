@@ -1,3 +1,4 @@
+import { callAccountEngine } from './accountTasks'
 import { readFile, stat } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import type { MemberSpacePolicy } from './memberSpaces'
@@ -40,16 +41,11 @@ export async function memberRuntime(file: string | undefined, instanceId: string
     memberAuthority: { origin: config.origin, unitId: config.unitId, credential },
     memberSpaces: (unit: string, user: string): MemberSpacePolicy | null =>
       unit !== config.unitId ? null : Object.hasOwn(config.members, user) ? config.members[user] : config.defaultMemberPolicy ?? null,
-    memberEngine: async (user: string, path: string, signal: AbortSignal, body?: unknown, modelTicket?: string) => {
+    memberEngine: async (user: string, path: string, signal: AbortSignal, body?: unknown, modelTicket?: string, method?: string) => {
       if (config.requireModelTicket && ((path === '/agent/runs' && body !== undefined) || path.split('?')[0] === '/agent/models') && !modelTicket) {
         throw Error('Member model authorization unavailable')
       }
-      const inbox = /^\/agent\/inbox\/[\w-]{1,100}\/(patch|remove)$/.exec(path)
-      const method = body === undefined ? 'GET' : !inbox ? 'POST' : inbox[1] === 'patch' ? 'PATCH' : 'DELETE'
-      return fetch(root + (inbox ? path.slice(0, path.lastIndexOf('/')) : path), {
-        method, signal, redirect: 'error', body: JSON.stringify(body),
-        headers: { ...headers(user), ...(modelTicket && { 'X-Forsion-Model-Ticket': modelTicket }) },
-      })
+      return callAccountEngine(root, token, user, path, signal, body, modelTicket, method)
     },
   }
 }
