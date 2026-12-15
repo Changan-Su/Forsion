@@ -18,16 +18,20 @@ function start(platform = 'win32', search = '', startupAppearance = {}, reduced 
 afterEach(() => { document.body.replaceChildren(); vi.useRealTimers() })
 
 describe('Windows first paint', () => {
-  it('reuses the same liquid filter and drops the clipped surface after painting once', () => {
+  it('reuses the liquid filter and drops the non-interactive surface after painting once', () => {
     const advance = start()
     start()
     expect(document.querySelectorAll('#' + FILTER_ID)).toHaveLength(1)
     const filter = document.getElementById(FILTER_ID)!
     expect(filter.getAttribute('color-interpolation-filters')).toBe('sRGB')
     expect(filter.children).toHaveLength(2)
-    expect(document.querySelectorAll('.lcl-droplet')).toHaveLength(1)
-    const parent = document.querySelector<HTMLElement>('.lcl-droplet')!.parentElement!
+    expect(document.querySelectorAll('[data-motion-primer]')).toHaveLength(1)
+    const parent = document.querySelector<HTMLElement>('[data-motion-primer]')!
     expect(parent.style.pointerEvents).toBe('none')
+    expect(parent.inert).toBe(true)
+    expect(parent.style.width).toBe('272px')
+    expect(parent.style.height).toBe('448px')
+    expect(Number(parent.style.opacity)).toBeLessThanOrEqual(0.004)
     expect(parent.getAttribute('aria-hidden')).toBe('true')
     advance()
     expect(parent.isConnected).toBe(true)
@@ -36,11 +40,27 @@ describe('Windows first paint', () => {
     expect(filter.isConnected).toBe(true)
   })
 
+  it('ignores callbacks from the hidden window and releases after a visible paint', async () => {
+    let show!: () => void
+    const shown = new Promise<void>(resolve => { show = resolve })
+    const advance = start('win32', '', { whenShown: () => shown })
+    const host = document.querySelector('[data-motion-primer]')!
+    advance()
+    advance()
+    expect(host.isConnected).toBe(true)
+    show()
+    await shown
+    advance()
+    expect(host.isConnected).toBe(true)
+    advance()
+    expect(host.isConnected).toBe(false)
+  })
+
   it('clears temporary surfaces even if frame callbacks are suspended', () => {
     vi.useFakeTimers()
     start()
-    vi.advanceTimersByTime(1000)
-    expect(document.querySelector('.lcl-droplet')).toBeNull()
+    vi.advanceTimersByTime(10000)
+    expect(document.querySelector('[data-motion-primer]')).toBeNull()
   })
 
   it('skips other platforms, satellite windows, software rendering and reduced motion', () => {
