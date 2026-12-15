@@ -28,13 +28,13 @@ export interface PackagedUI {
 }
 
 /** The remote host can select identifiers only. Code and layouts must come from this Web build. */
-export function projectWebCatalog(catalog: { spaces: Row[]; activeSpace: string | null; unavailable?: boolean; memberEngine?: boolean; memberNotes?: boolean }, bundled: PackagedUI[], requested?: string, servicesAvailable?: { market?: boolean; quota?: boolean }) {
+export function projectWebCatalog(catalog: { spaces: Row[]; activeSpace: string | null; unavailable?: boolean; memberEngine?: boolean; memberNotes?: boolean; memberScheduler?: boolean }, bundled: PackagedUI[], requested?: string, servicesAvailable?: { market?: boolean; quota?: boolean }) {
   if (!Array.isArray(catalog.spaces) || (requested && (catalog.unavailable || requested !== catalog.activeSpace))) throw Error('Unavailable Unit catalog')
   const packages: UnitContribution[] = []
   const plugins: PackagedUI['plugin'][] = []
   const spaces: Recipe[] = []
   const grants = new Set<string>()
-  const services = seatServices(catalog.memberNotes === true, catalog.memberEngine === true)
+  const services = seatServices(catalog.memberNotes === true, catalog.memberEngine === true, catalog.memberScheduler === true)
   for (const row of catalog.spaces) {
     if (!row || typeof row.id !== 'string' || typeof row.version !== 'string' || grants.has(row.id)) throw Error('Invalid Unit catalog')
     grants.add(row.id)

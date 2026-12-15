@@ -1154,6 +1154,10 @@ declare global {
       openSkillsDir?(): Promise<{ ok: boolean }>
       openPluginsDir?(): Promise<{ ok: boolean }>
       /** Forsion Market:浏览(公开)/ 详情含 README / 安装(下载+按类型解压到 ~/.tangu)/ 已装列表。 */
+      engineInbox?: boolean
+      automationActions?: readonly string[]
+      unitMarketReleases?: () => Promise<UnitMarketRelease[]>
+      unitMarketApply?: (release: UnitMarketRelease) => Promise<{ ok: boolean }>
       marketBrowseOnly?: boolean
       marketList?(type?: string): Promise<{ items: MarketCard[] }>
       marketRead?(id: string, resource: string, offset?: number): Promise<any>
@@ -1628,6 +1632,13 @@ export interface AmadeusSyncStatus {
 }
 
 /** 市场卡片(浏览列表)。 */
+export interface UnitMarketRelease {
+  item: string
+  plugin: string
+  version: string
+  previous: string | null
+  releaseId: string
+}
 export interface MarketCard {
   description?: string
   minAppVersion?: string | null

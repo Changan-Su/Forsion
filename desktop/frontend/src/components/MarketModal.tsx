@@ -68,6 +68,10 @@ import { AdaptationTab, CollectedFacts, CollectedNeeds, CollectedTrustRow, Count
 import { sanitizeNetworkPatterns } from '../../../shared/pluginNetwork'
 
 registerMessages({
+  'market.unitInstall': { zh: '安装到此 Unit', en: 'Install on this Unit' },
+  'market.unitUpdate': { zh: '升级此 Unit 的插件', en: 'Update on this Unit' },
+  'market.unitConfirm': { zh: '确认对所有成员生效', en: 'Confirm for all members' },
+  'market.unitFailed': { zh: '未能确认安装结果，请刷新后检查版本和权限', en: 'Could not confirm installation. Refresh and check version and permissions.' },
   'market.browseOnly': { zh: '仅供浏览', en: 'View only' },
   // 插件声明的 ctx.net 域名(manifest network,2026-11-16+):装好的按本机 manifest 列,目录里带了的也列
   'market.network': { zh: '会访问', en: 'Accesses' },
@@ -255,6 +259,14 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
     if (firstStoreView) setStoreViewKey(storeViewKeyOf(firstStoreView))
     else if (storeOnly && tab === 'discover' && !storeViewKey && submissionView) setTab('submit')
   }, [firstStoreView, storeOnly, tab, storeViewKey, submissionView])
+  const [releases, setReleases] = useState<import('../types').UnitMarketRelease[]>([])
+  const [approval, setApproval] = useState('')
+  const [applying, setApplying] = useState(false)
+  useEffect(() => {
+    let active = true
+    window.tangu?.unitMarketReleases?.().then(rows => { if (active) setReleases(rows) }).catch(() => {})
+    return () => { active = false }
+  }, [])
   const [catalog, setCatalog] = useState<MarketCard[]>([])
   const [catalogError, setCatalogError] = useState('')
   const [installed, setInstalled] = useState<Record<string, InstalledItem[]>>({})
@@ -822,6 +834,22 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
     } catch (e) { toast(sourceErrorText(e, t) ?? String((e as Error)?.message || e), true) } finally { setTrusting(false) }
   }
   const installBtn = (c: MarketCard, extraClass = '') => {
+    const release = releases.find(r => r.item === c.id && r.plugin === c.installSlug && r.version === c.latestVersion)
+    const apply = window.tangu?.unitMarketApply
+    if (release && apply) {
+      const confirm = approval === release.releaseId
+      return <button className={`btn sm ${extraClass}`} data-market-install={c.id} disabled={applying} onClick={async e => {
+        e.stopPropagation()
+        if (!confirm) { setApproval(release.releaseId); return }
+        setApplying(true)
+        try {
+          if (!(await apply(release)).ok) throw Error()
+          setReleases(rows => rows.filter(r => r.plugin !== release.plugin))
+          toast(t('market.installOk', { name: c.name }))
+        } catch { toast(t('market.unitFailed'), true) }
+        finally { setApplying(false); setApproval('') }
+      }}>{confirm ? t('market.unitConfirm') : t(release.previous ? 'market.unitUpdate' : 'market.unitInstall')} {release.version}</button>
+    }
     if (window.tangu?.marketBrowseOnly) return <span className="mk-dim">{t('market.browseOnly')}</span>
     if (isSourceCardId(c.id) && removedSourceCards.has(c.id)) return null // 来源已移除:不再更新,卡片角标说明
     // 上游仓库已删:没装的不给装(下不到了),装着的照常用

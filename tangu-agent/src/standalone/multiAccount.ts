@@ -18,6 +18,7 @@
  * - 模型调用:没有进程凭据。宿主随访客的请求带来这个账号的模型票(X-Forsion-Model-Ticket),每个账号存最新一张,发往 server 的模型请求
  *   一律用当前账号的票(standalone/modelTickets.ts);没有账号上下文 / 没票 / 票过期 → 401 报错,不回落。出站脱敏层包在这里面(注入的 brain 也包)。
  */
+import { registerAccountAutomation } from './accountAutomation.js';
 import express, { type Express, type NextFunction, type Request, type RequestHandler, type Response, type Router } from 'express';
 import { existsSync, mkdirSync } from 'node:fs';
 import { createTanguModule } from '../index.js';
@@ -335,7 +336,16 @@ export async function createMultiAccountApp(opts: MultiAccountAppOptions): Promi
   mod.startBackgroundTasks(); // 多账号分支只起睡眠检测(index.ts)
 
   const allowed = collectAllowedRoutes([mod.userRouter, mod.dataRouter], ROUTE_ALLOWLIST);
+  const inbox = await import('../routes/inbox.js');
+  allowed.push(...collectAllowedRoutes([inbox.default], [
+    { method: 'GET', path: '/agent/inbox', why: 'account-local messages only' },
+    { method: 'GET', path: '/agent/inbox/unread-count', why: 'account-local counter' },
+    { method: 'POST', path: '/agent/inbox/read-all', why: 'mark own messages read' },
+    { method: 'PATCH', path: '/agent/inbox/:id', why: 'own read and archive flags' },
+    { method: 'DELETE', path: '/agent/inbox/:id', why: 'soft delete own message' },
+  ]));
   const allowRouter = express.Router();
+  registerAccountAutomation(allowRouter, storageGuard(true));
   for (const { rule, handlers } of allowed) {
     (allowRouter as any)[rule.method.toLowerCase()](rule.path, ownershipGuard(mh, rule.own), cwdClamp(rule.clamp), storageGuard(rule.quota), ...handlers);
   }
@@ -374,10 +384,11 @@ export async function createMultiAccountApp(opts: MultiAccountAppOptions): Promi
     // A dedicated path keeps managed calls out of a single-account service even if the port is reused.
     // Probe before allocating a database. All other requests still pass the standard route and account gates.
     if (req.method === 'GET' && req.url === '/_member/health') {
-      res.json({ ok: true, mode: 'multi-account' });
+      res.json({ ok: true, mode: 'multi-account', scheduler: 'notifications-v1' });
       return;
     }
     const managed = req.url.startsWith('/_member/agent/');
+    if (!managed && /^\/agent\/(?:special|inbox)(?:[/?]|$)/i.test(req.path)) return void res.status(403).json(NOT_AVAILABLE);
     if (managed) req.url = req.url.slice('/_member'.length);
     (req as any).accountId = who.accountId;
     (req as any).user = { userId: who.accountId, username: who.accountId, role: 'USER' };

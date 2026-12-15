@@ -95,6 +95,59 @@ describe('createMultiAccountApp', () => {
     expect((await call('GET', '/_member/agent/plugins')).status).toBe(403);
   });
 
+  it('keeps managed rules, inbox actions and their history account local', async () => {
+    const prefix = '/_member/agent/special/';
+    const path = prefix + 'muse/triggers';
+    const body = { desc: 'Notice', cond_type: 'manual', enabled: true, actions: [{ type: 'notify', title: 'Hello' }] };
+    expect((await call('GET', '/agent/special/muse/triggers')).status).toBe(403);
+    expect((await call('POST', path, { body: { ...body, actions: [{ type: 'agent_run' }] } })).status).toBe(400);
+    const res = await call('POST', path, { body });
+    expect(res.status).toBe(200);
+    const { id } = res.json.trigger;
+    const fire = prefix + 'automation/triggers/' + id + '/fire';
+    expect((await call('GET', path, { as: 'bob' })).json.triggers).toEqual([]);
+    expect((await call('POST', fire, { as: 'bob', body: {} })).status).toBe(404);
+    expect((await call('POST', fire, { body: {} })).json.ok).toBe(true);
+    const inbox = '/_member/agent/inbox';
+    expect((await call('GET', '/agent/inbox')).status).toBe(403);
+    const mail = (await call('GET', inbox)).json.messages;
+    expect(mail[0].title).toBe('Hello');
+    expect((await call('GET', inbox, { as: 'bob' })).json.messages).toEqual([]);
+    expect((await call('DELETE', inbox + '/' + mail[0].id, { as: 'bob' })).status).toBe(404);
+    const history = prefix + 'automation/executions?triggerId=' + id;
+    expect((await call('GET', history)).json.executions).toHaveLength(1);
+    expect((await call('GET', history, { as: 'bob' })).json.executions).toEqual([]);
+    expect((await call('POST', path + '/' + id + '/remove', { body: {} })).status).toBe(200);
+  });
+
+  it('retries only the missing clock delivery and never runs a prior membership', async () => {
+    const base = '/_member/agent/special/';
+    const stamp = 'a'.repeat(64);
+    const post = (path: string, body: unknown) => call('POST', base + path, { as: 'scheduler', body });
+    const make = (cond: object) => post('muse/triggers', { ...cond, scheduleStamp: stamp,
+      desc: 'Timer', enabled: true, actions: [{type: 'notify', title: 'First'}, {type: 'notify', title: 'Second'}] });
+    const every = (await make({cond_type: 'every', interval: '15m'})).json.trigger;
+    expect(Date.parse(every.nextRunAt) - Date.parse(every.createdAt)).toBe(15 * 60000);
+    const when = new Date(Date.now() - 60000).toISOString().slice(0, 16);
+    const at = (await make({cond_type: 'at', datetime: when, time_zone: 'UTC'})).json.trigger;
+    expect(at.scheduleStamp).toBeUndefined();
+    const inbox = async () => (await call('GET', '/_member/agent/inbox', { as: 'scheduler' })).json.messages;
+    const tick = (id = stamp) => post('automation/kick', { stamp: id });
+    await tick('b'.repeat(64));
+    expect(await inbox()).toHaveLength(0);
+    const delivery = await import('../tools/builtin/inboxSend.js');
+    const send = delivery.sendInboxMessage;
+    const spy = vi.spyOn(delivery, 'sendInboxMessage').mockImplementationOnce(send)
+      .mockResolvedValueOnce({ ok: false, error: 'Temporary' });
+    try {
+      expect((await tick()).status).toBe(503);
+      expect(await inbox()).toHaveLength(1);
+    } finally { spy.mockRestore(); }
+    expect((await tick()).status).toBe(200);
+    await tick();
+    expect((await inbox()).map((m: any) => m.title).sort()).toEqual(['First', 'Second']);
+  });
+
   it('answers /health without credentials', async () => {
     const r = await call('GET', '/health', { token: '', as: null });
     expect(r.status).toBe(200);

@@ -188,7 +188,7 @@ export const MEMBER_ACCESS_FEATURE = 'member-access-v1'
 export function createMemberResolver({ origin, unitId, credential }: MemberAuthority) {
   if (!/^[a-z0-9][a-z0-9_-]{0,127}$/.test(unitId) || typeof credential !== 'function') throw new Error('Invalid member authority')
   const url = new URL(`/api/units/${unitId}/member-identity`, validateRemoteAccount({ origin }).origin)
-  return async (ticket: string, expectedUser: string, access: 'read' | 'write', signal?: AbortSignal, onModel?: (ticket: string) => void) => {
+  return async (ticket: string, expectedUser: string, access: 'read' | 'write', signal?: AbortSignal, onModel?: (ticket: string) => void, selection?: { item: string; plugin: string; version: string }) => {
     if (typeof ticket !== 'string' || !/^[a-f0-9]{64}$/.test(ticket) ||
         typeof expectedUser !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(expectedUser) ||
         (access !== 'read' && access !== 'write')) return null
@@ -206,7 +206,7 @@ export function createMemberResolver({ origin, unitId, credential }: MemberAutho
       const response = await fetch(url, {
         method: 'POST', redirect: 'error', credentials: 'omit',
         headers: { 'Content-Type': 'application/json', 'X-Unit-Secret': device.unitSecret },
-        body: JSON.stringify({ ticket }),
+        body: JSON.stringify({ ticket, selection }),
         signal: deadline,
       })
       if (response.status !== 200) {
@@ -225,7 +225,9 @@ export function createMemberResolver({ origin, unitId, credential }: MemberAutho
             grant.aud === 'forsion:model-ticket' && grant.scope === (access === 'write' ? 'model-ticket' : 'member-model-list') &&
             Number.isSafeInteger(grant.exp) && grant.exp * 1000 > Date.now() + 5000) onModel(body.modelTicket)
       }
-      return { userId: expectedUser, access }
+      return { userId: expectedUser, access,
+        ...(body.operator === true && (!selection || body.releaseApproved === true) && { operator: true }),
+        ...(typeof body.schedule === 'string' && /^[0-9a-f]{64}$/.test(body.schedule) && { schedule: body.schedule }) }
     } catch {
       signal?.throwIfAborted()
       throw new RemoteAccountUnavailable('Member authority unavailable')

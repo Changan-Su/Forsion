@@ -1,3 +1,4 @@
+import type { UnitMarketRelease } from '../../desktop/frontend/src/types'
 import { unitJsonReader, unitWebServices, type UnitWebServices } from './unitWebServices'
 /**
  * Unit 的网页投射:设备使用配对身份与远端文件桥;服务端投射使用既有 Account 的
@@ -23,6 +24,8 @@ interface MemberPage {
   notes?: boolean
   readOnly?: boolean
   engineAvailable?: boolean
+  scheduler?: boolean
+  releases?: boolean
   userId: string
   account: PluginAccount
   spaces: unknown[]
@@ -404,6 +407,12 @@ export async function installUnitShim(): Promise<boolean> {
   w.tangu = {
     /** 设备页标志:共享层据此知道「这是别的设备曝出来的面」(插件清单走 unit/plugins)。 */
     unitPage: true,
+    ...(member?.releases && !member.readOnly && services?.market ? {
+      unitMarketReleases: () => operation('market.releases', []) as Promise<UnitMarketRelease[]>,
+      unitMarketApply: (r: UnitMarketRelease) => operation('market.apply',
+        [r.item, r.plugin, r.version, r.releaseId, r.previous]) as Promise<{ ok: boolean }>,
+    } : {}),
+    ...(member?.scheduler ? { engineInbox: true, automationActions: member.readOnly ? [] : ['notify'] } : {}),
     /** 服务器 Unit 的网页主入口(不是看别的设备):页面账号 = 来访者本人,Extend 的账号 / 商店页据此放行。 */
     ...(published ? { unitPublicEntry: true } : {}),
     /** 远端身份:unitWeb 给本页的 /engine 请求盖 x-forsion-remote(工作区主人的本地投影除外,那是直通)。

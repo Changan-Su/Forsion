@@ -1,3 +1,4 @@
+import { isMultiAccount } from '../core/accountScope.js';
 import { validZone, wallError, wallInstants, wallMinute, uniqueInstant } from '../contracts/requestZone.js';
 /**
  * Muse 触发规则(watch)—— `~/.tangu/agents/muse/triggers.json`。
@@ -287,6 +288,7 @@ export type TriggerDisabledBy = 'engine' | 'user';
 export type UpsertActor = 'user' | 'plugin-ensure';
 
 export interface MuseTrigger {
+  scheduleStamp?: string;
   id: string;
   /** Hash of the creating tool run and normalized rule. Never shared between independent runs. */
   creationKey?: string;
@@ -354,13 +356,16 @@ export async function loadTriggers(): Promise<MuseTrigger[]> {
   let raw: string;
   try {
     raw = await fs.readFile(triggersFile(), 'utf8');
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     return []; // 无文件 → 空(manage_automation set 时重建)
   }
   try {
     const arr = JSON.parse(raw);
+    if (isMultiAccount() && (!Array.isArray(arr) || arr.some(t => !t || typeof t.id !== 'string' || !t.cond?.type))) throw Error('Invalid rule storage');
     return Array.isArray(arr) ? arr.filter((t) => t && typeof t.id === 'string' && t.cond?.type) : [];
-  } catch {
+  } catch (error) {
+    if (isMultiAccount()) throw error;
     // 损坏:先把原文挪去备份再空启——否则「读空→下次保存」会把整份规则静默抹成新文件。
     await fs.rename(triggersFile(), `${triggersFile()}.bad-${Date.now()}`).catch(() => {});
     return [];
@@ -658,7 +663,7 @@ export function triggerRev(t: MuseTrigger): string {
  * **只有 HTTP 路由传 true**;manage_automation 工具不传——否则聊天 agent 能凭空造出伪装成插件的规则,
  * 还绕过 50 条帽(这条路照样过 MAX_TRIGGERS)。
  */
-export async function upsertTrigger(v: ValidatedTrigger, id?: string, opts: { allowPluginCreate?: boolean; actor?: UpsertActor; observeBy?: 'muse'; expectedRev?: string; originRunId?: string } = {}):
+export async function upsertTrigger(v: ValidatedTrigger, id?: string, opts: { scheduleStamp?: string; allowPluginCreate?: boolean; actor?: UpsertActor; observeBy?: 'muse'; expectedRev?: string; originRunId?: string } = {}):
   Promise<{ ok: true; trigger: MuseTrigger; created: boolean } | { ok: false; error: string; conflict?: MuseTrigger }> {
   return withTriggersLock(async () => {
     const list = await loadTriggers();
@@ -740,6 +745,7 @@ export async function upsertTrigger(v: ValidatedTrigger, id?: string, opts: { al
       }
       if (goesLive) endObservation(cur);
       else if (v.observe && !cur.observe) startObservation(cur, opts.observeBy);
+      if (opts.scheduleStamp) cur.scheduleStamp = opts.scheduleStamp;
       await saveTriggers(list);
       if (goesLive) ledger.inc('daily_muse', 'rulePromoted'); // 面板 / 构建器里把观察中的规则转正
       return { ok: true as const, trigger: cur, created: false };
@@ -751,6 +757,7 @@ export async function upsertTrigger(v: ValidatedTrigger, id?: string, opts: { al
     await dropCursors([newId]).catch(() => {});
     const rule: MuseTrigger = {
       id: newId,
+      ...(opts.scheduleStamp && { scheduleStamp: opts.scheduleStamp }),
       ...(creationKey && { creationKey }),
       desc: v.desc,
       cond: v.cond,
@@ -1654,7 +1661,7 @@ registerTriggerSource({
     const latest = anchor + Math.max(1, k) * ivl;
     const lastMs = t.lastFiredAt ? Date.parse(t.lastFiredAt) : 0;
     // 有欠账(latest 未触)→ 下个 tick 就补,报 latest;否则报下一格。
-    return new Date(k >= 1 && lastMs < latest ? latest : anchor + (Math.max(1, k) + 1) * ivl).toISOString();
+    return new Date(k >= 1 && lastMs < latest ? latest : anchor + (Math.max(0, k) + 1) * ivl).toISOString();
   },
 });
 

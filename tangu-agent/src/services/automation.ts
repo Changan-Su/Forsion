@@ -1,3 +1,4 @@
+import { isMultiAccount, requireAccountId } from '../core/accountScope.js';
 /**
  * Agent 自动化 launcher —— 两类到期任务共用一条无人值守管道:
  *   ① manage_automation 规则(动作链 runActions,或旧式 agentSlug 单 run;triggerKey=规则 id);
@@ -51,6 +52,7 @@ function log(msg: string): void {
   try { deps().host.log(`[automation] ${msg}`); } catch { console.log(`[automation] ${msg}`); }
 }
 function automationUserId(): string {
+  if (isMultiAccount()) return requireAccountId('automation');
   return process.env.TANGU_USER_ID || 'local';
 }
 
@@ -328,15 +330,17 @@ export interface RunActionsResult {
 }
 
 export async function runActions(t: MuseTrigger, origin: ActionOrigin, ctx?: TriggerContext, vaultRoot = amadeusVaultPath()): Promise<RunActionsResult> {
-  if (inFlight.has(t.id)) {
+  const key = isMultiAccount() ? JSON.stringify([automationUserId(), t.id]) : t.id;
+  if (isMultiAccount() && (!t.actions?.length || t.actions.some(a => a.type !== 'notify'))) throw Error('Unsupported account action');
+  if (inFlight.has(key)) {
     log(`规则 ${t.id} 上一次动作链仍在执行,本次忽略(单飞)`);
     return { execId: '', status: 'busy', steps: [], touched: {} };
   }
-  inFlight.add(t.id);
+  inFlight.add(key);
   try {
     return await runActionsInner(t, origin, vaultRoot, ctx);
   } finally {
-    inFlight.delete(t.id);
+    inFlight.delete(key);
   }
 }
 
@@ -353,7 +357,7 @@ async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: 
   const userId = automationUserId();
   const actions: ActionSpec[] = t.actions || [];
   const firstAgent = actions.find((a): a is Extract<ActionSpec, { type: 'agent_run' }> => a.type === 'agent_run');
-  const sessionId = await ensureAutomationSession(t.id, firstAgent?.agentSlug || '', String(t.desc), '');
+  const sessionId = isMultiAccount() ? '' : await ensureAutomationSession(t.id, firstAgent?.agentSlug || '', String(t.desc), '');
   const steps: ExecStepRecord[] = [];
   const touched: TouchedDbs = {};
   const clockId = origin === 'auto' ? clockExecutionId(t) : undefined;
@@ -365,8 +369,12 @@ async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: 
       VALUES (?, ?, ?, ?, 'running', '[]') ON CONFLICT (id) DO NOTHING RETURNING id`, [execId, userId, t.id, origin]);
     if (!claim.length) {
       const [prior] = await query<any[]>('SELECT status, steps FROM automation_executions WHERE id=? AND user_id=? AND trigger_id=?', [execId, userId, t.id]);
-      if (prior?.status !== 'done' && prior?.status !== 'failed') return { execId, status: 'busy', steps, touched };
-      return { execId, status: prior.status, steps: JSON.parse(prior.steps), touched };
+      // Account clock actions have stable per-step inbox IDs. A failed or interrupted delivery
+      // can repeat the insert safely, unlike a general tool or model action.
+      if (!isMultiAccount() || !prior || prior.status === 'done') {
+        if (prior?.status !== 'done' && prior?.status !== 'failed') return { execId, status: 'busy', steps, touched };
+        return { execId, status: prior.status, steps: JSON.parse(prior.steps), touched };
+      }
     }
   }
   let error: string | undefined;
@@ -384,7 +392,8 @@ async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: 
         // 模板白名单之一:通知文本。展开在 automationTemplate 里做了消毒(块标记打断、单值截断)。
         const title = expandTemplate(a.title, tctx);
         const body = a.body ? expandTemplate(a.body, tctx) : undefined;
-        const r = await sendInboxMessage(userId, { title, body, senderId: `automation:${t.id}` });
+        const r = await sendInboxMessage(userId, { title, body, senderId: `automation:${t.id}`, ...(isMultiAccount() && { forward: false }) },
+          isMultiAccount() && clockId ? uuidv5('notice:' + steps.length, clockId) : undefined);
         steps.push({ type: 'notify', ok: r.ok, summary: r.ok ? `notified: ${title}` : String(r.error || 'failed').slice(0, 300) });
         if (!r.ok) { error = r.error || 'notify failed'; break; }
       } else if (a.type === 'remind') {
@@ -464,6 +473,7 @@ async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: 
         [status, JSON.stringify(steps), error || null, execId, userId])
     : query(`INSERT INTO automation_executions (id, user_id, trigger_id, origin, status, steps, error)
         VALUES (?, ?, ?, ?, ?, ?, ?)`, [execId, userId, t.id, origin, status, JSON.stringify(steps), error || null]);
+  if (isMultiAccount()) { await persist; return { execId, status, steps, touched }; }
   await persist.catch((e: any) => log(`执行账本写入失败:${e?.message || e}`));
   // 人读投影:常驻会话里插一条 model 消息(桌面 Detail 的 transcript 白得展示;账本才是真源)。
   const lines = steps.map((s, i) => `${s.executionRunId ? '…' : s.ok ? '✓' : '✗'} ${i + 1}. ${s.type}${s.tool ? `(${s.tool})` : ''} — ${s.summary}`);

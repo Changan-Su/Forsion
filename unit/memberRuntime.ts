@@ -33,8 +33,10 @@ export async function memberRuntime(file: string | undefined, instanceId: string
     Authorization: 'Bearer ' + token, 'X-Forsion-User': user, 'Content-Type': 'application/json',
   })
   const health = await fetch(root + '/health', { headers: headers('runtime-check'), redirect: 'error', signal: AbortSignal.timeout(3000) })
-  if (!health.ok || (await health.json()).mode !== 'multi-account') throw Error('Member engine unavailable')
+  const features = health.ok && await health.json()
+  if (features?.mode !== 'multi-account') throw Error('Member engine unavailable')
   return {
+    memberScheduler: features.scheduler === 'notifications-v1',
     memberAuthority: { origin: config.origin, unitId: config.unitId, credential },
     memberSpaces: (unit: string, user: string): MemberSpacePolicy | null =>
       unit !== config.unitId ? null : Object.hasOwn(config.members, user) ? config.members[user] : config.defaultMemberPolicy ?? null,
@@ -42,8 +44,10 @@ export async function memberRuntime(file: string | undefined, instanceId: string
       if (config.requireModelTicket && ((path === '/agent/runs' && body !== undefined) || path.split('?')[0] === '/agent/models') && !modelTicket) {
         throw Error('Member model authorization unavailable')
       }
-      return fetch(root + path, {
-        method: body === undefined ? 'GET' : 'POST', signal, redirect: 'error', body: JSON.stringify(body),
+      const inbox = /^\/agent\/inbox\/[\w-]{1,100}\/(patch|remove)$/.exec(path)
+      const method = body === undefined ? 'GET' : !inbox ? 'POST' : inbox[1] === 'patch' ? 'PATCH' : 'DELETE'
+      return fetch(root + (inbox ? path.slice(0, path.lastIndexOf('/')) : path), {
+        method, signal, redirect: 'error', body: JSON.stringify(body),
         headers: { ...headers(user), ...(modelTicket && { 'X-Forsion-Model-Ticket': modelTicket }) },
       })
     },

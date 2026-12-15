@@ -34,9 +34,10 @@ export function canServeFeature(id: unknown, services: readonly UnitService[]): 
 
 // These are the only isolated transports installed by the seat host. Never
 // infer a scheduler or publishing authority from an installed package.
-export function seatServices(notes: boolean, engine: boolean): UnitService[] {
+export function seatServices(notes: boolean, engine: boolean, scheduler = false): UnitService[] {
   const services: UnitService[] = []
   if (notes) services.push('notes')
   if (engine) services.push('engine')
+  if (engine && scheduler) services.push('scheduler')
   return services
 }

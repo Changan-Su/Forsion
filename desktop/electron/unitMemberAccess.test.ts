@@ -338,3 +338,90 @@ it('requires the native service for every projected feature, including automatio
   expect(projectWebCatalog({ ...catalog, memberEngine: true }, []).product.nativeFeatures)
     .toEqual(['tangu', 'amadeus', 'calendar'])
 })
+
+it('persists only rule references and rechecks live policy and original membership on every wake', async () => {
+  const { memberScheduler } = await import('../../unit/memberScheduler')
+  const root = await mkdtemp(join(tmpdir(), 'unit-member-'))
+  const calls: unknown[] = []
+  let admitted = true, active = false
+  const stamp = 'd'.repeat(64)
+  const server = createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    const ref = JSON.parse(body)
+    res.writeHead(active && ref.user === 'alice' && ref.stamp === stamp ? 204 : 403).end()
+  }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const open = (stop: AbortController) => memberScheduler(root, {
+    unitId: 'device', origin: 'http://127.0.0.1:' + (server.address() as AddressInfo).port,
+    credential: async () => ({ unitId: 'device', unitSecret: 'test' }),
+  }, stop.signal, () => admitted, async (user, token) => {
+    calls.push([user, token])
+    return Response.json({ ok: true })
+  })
+  const a = new AbortController(), b = new AbortController()
+  try {
+    const first = open(a)
+    await first.save('alice', stamp, async () => Response.json({ ok: true }))
+    await first.tick()
+    a.abort()
+    const next = open(b)
+    active = true
+    admitted = false
+    await next.tick()
+    expect(calls).toEqual([])
+    admitted = true
+    await next.tick()
+    await next.save('alice', 'c'.repeat(64), async () => Response.json({ ok: true }))
+    await next.tick()
+    expect(calls).toEqual([['alice', stamp], ['alice', stamp]])
+  } finally {
+    a.abort(); b.abort(); server.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('requires a fresh operator grant and exact staged bytes before changing a shared package', async () => {
+  const { memberMarket } = await import('../../unit/memberMarket')
+  const { stageRelease } = await import('../../unit/releases')
+  const { signDir, testKeyPair } = await import('./bundleSignature.testutil')
+  const dir = await mkdtemp(join(tmpdir(), 'unit-market-'))
+  const keys = testKeyPair()
+  try {
+    const source = join(dir, 'fixture')
+    await mkdir(source)
+    await writeFile(join(source, 'manifest.json'), JSON.stringify({ id: 'clock', version: '2.0.0', apiVersion: 1, backend: { apiVersion: 1, main: 'main.js' } }))
+    await writeFile(join(source, 'main.js'), 'export default () => ({})')
+    await signDir(source, keys.privateKey)
+    const staged = await stageRelease(dir, source, '2.15.0')
+    let version = '1.0.0'
+    const market = memberMarket({ dataDir: dir, version: '2.15.0', keys: [keys.publicKeyPem],
+      items: { time: { plugin: 'clock', digests: { '2.0.0': staged.sha256 } } }, installed: () => version, available: () => true,
+      authorize: async ticket => ticket === 'operator',
+      execute: async (command, commit) => {
+        expect(command.action).toBe('update')
+        await commit()
+        version = '2.0.0'
+      } })
+    const apply = (commit: string, previous = '1.0.0') => market('market.apply',
+      ['time', 'clock', '2.0.0', staged.releaseId, previous], 'alice', 'operator', commit, new AbortController().signal)
+    const alternate = join(dir, 'other')
+    await mkdir(alternate)
+    await writeFile(join(alternate, 'manifest.json'), await readFile(join(source, 'manifest.json')))
+    await writeFile(join(alternate, 'main.js'), 'export default () => ({ different: true })')
+    await signDir(alternate, keys.privateKey)
+    const other = await stageRelease(dir, alternate, '2.15.0')
+    await expect(market('market.apply', ['time', 'clock', '2.0.0', other.releaseId, '1.0.0'],
+      'alice', 'operator', 'operator', new AbortController().signal)).rejects.toThrow('Stale')
+    await expect(apply('demoted')).rejects.toThrow('permission changed')
+    await expect(apply('operator', '0.9.0')).rejects.toThrow('Stale')
+    expect(version).toBe('1.0.0')
+    await apply('operator')
+    expect(version).toBe('2.0.0')
+    await expect(apply('operator', version)).rejects.toThrow('Stale')
+    version = '1.0.0'
+    await writeFile(join(dir, 'releases', staged.releaseId, 'package', 'main.js'), 'changed')
+    await expect(apply('operator')).rejects.toThrow()
+    expect(version).toBe('1.0.0')
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
