@@ -3887,6 +3887,10 @@ export function __dictSnapshot(): Record<Locale, Dict> {
  * (builtinAgentDescriptions)。
  */
 const LEGACY_VALUES: Record<string, readonly string[]> = {
+  'agent.builtin.arioso': ['克制温柔，清醒理智，记得对你重要的事', 'Quiet warmth and clear judgment, with memory of what matters to you'],
+  'agent.builtin.aria': ['细腻洞察情绪，以想象力陪你表达与创作', 'Emotional insight, expressive writing, and imaginative collaboration'],
+  'agent.builtin.recita': ['理智审视假设，依据事实判断，让建议落到实处', 'Critical thinking, grounded decisions, and practical next steps'],
+  'agent.builtin.muse': ['安静的后台观察者，发现值得推进的下一步', 'A quiet background observer that finds worthwhile next steps'],
   // 09-26 起「工作区」这个文件夹对象改叫「项目」(UI/UX 评审 W-09);老会话落盘的 project_name 仍是旧名。
   'app.defaultWorkspace': ['Tangu Default Workspace', 'Tangu 默认工作区', 'Tangu default workspace'],
   'app.cloudWorkspace': ['Cloud Workspace', 'Cloud 工作区', 'Cloud workspace'],

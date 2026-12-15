@@ -122,7 +122,7 @@ describe('分身:注册表、解析器、人设白名单', () => {
     const a = await resolveRunIdentity(b.slug, { kind: 'livechan', accountId: 'acc', peerId: 'peer-a', multiPeer: true });
     expect(a.kind === 'standin' && a.bodySlug === 'nova' && a.slug !== b.slug).toBe(true);
     // 不是通道的 run 选中的就是分身:仍是分身(持久身份)
-    expect(await resolveRunIdentity(b.slug, null)).toEqual({ kind: 'standin', slug: b.slug, bodySlug: 'nova', channel: 'livechan' });
+    expect(await resolveRunIdentity(b.slug, null)).toEqual({ kind: 'standin', slug: b.slug, bodySlug: 'nova', channel: 'livechan', peerKey:b.peerKey });
   });
 
   it('人设白名单每次从本体现读;共用默认记忆 / 云同步 / MCP / Library 顺序强制关;改了本体下一次就跟上', async () => {

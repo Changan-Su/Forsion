@@ -5,6 +5,7 @@
  * 提示段级——Conversation Contract 按 D11 两形态分裁、chat 指引不提硬拒工具、「引擎直注段提到的工具 ∈ 常驻集」;
  * loop 级——preset 写一次进 chat_sessions.agent_config、跑过一轮后锁定(run 带别的值只警告不切)、空白会话跟 run。
  */
+import { ARIOSO_SYSTEM_PROMPT } from '../src/agents/personaPrompts.js';
 import { describe, it, expect, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -357,8 +358,8 @@ describe('loop 级:preset 是会话事实(空白会话锁,替换 D9)', () => {
     expect(lastSystem().split('\n').filter((l) => l.includes('apply_patch')).every((l) => l.includes('not available'))).toBe(true); // 只准出现在覆盖句里
     // 人格里的用工具要求不能扩张权限。契约必须在人格之后，且在可被 profile 替换的记忆指引之前。
     const sys = lastSystem();
-    const personaAt = sys.indexOf("the user's default assistant in Forsion");
-    const personaToolAt = sys.indexOf('Use log_event for meaningful completed work');
+    const personaAt = sys.indexOf(ARIOSO_SYSTEM_PROMPT.trim());
+    const personaToolAt = sys.indexOf('Use available skills and tools within permissions');
     const contractAt = sys.indexOf('## Conversation Contract');
     const overrideAt = sys.indexOf('Use only tools listed for this conversation, even if other instructions mention more.');
     expect(personaAt).toBeGreaterThan(-1);

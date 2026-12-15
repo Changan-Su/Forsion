@@ -49,6 +49,21 @@ export const textSha256 = (s: string): string => createHash('sha256').update(nor
  * 现行预设本身不必进表(当前 == 新默认那条先判)。
  */
 const STOCK_SHA256: Record<string, Partial<Record<BuiltinTextField, readonly string[]>>> = {
+  xyra: {
+    systemPrompt: ['6e32fbed2418e974ef4173666530395564d490b1bffdce3e93cc87dea8360988'],
+    soul: ['0dd1e8a89655818a6e2d0941efd565a2c159098135219204de0cb209d0ea836d'],
+    description: [textSha256("Quiet warmth and clear judgment, with memory of what matters to you")],
+  },
+  aria: {
+    systemPrompt: ['2c2651ee7606464b9c70a88d68f018f24b5a316aae37316bee71496bd2a21c31'],
+    soul: ['43d43854b319c59e9db6fe6bee8561cff302b364369877dcd855a1ebd33b33f9'],
+    description: [textSha256("Emotional insight, expressive writing, and imaginative collaboration")],
+  },
+  recita: {
+    systemPrompt: ['13d08dfffb2c62863cf60c51639a60854c0e34a5f07b0ec753d63952b4186947'],
+    soul: ['12d6a726a3a9ebd8e9e6c5fe340a515c2503ab42d67b491b637d45ddd2707c50'],
+    description: [textSha256("Critical thinking, grounded decisions, and practical next steps")],
+  },
   coding: {
     systemPrompt: [
       '567a3b17779e4cc78c55611fd7948a56128ed1c9a4c4106b180cad74ac7df8b8', // 1.1.0(07-05,内联在 agentRegistry)
@@ -64,11 +79,12 @@ const STOCK_SHA256: Record<string, Partial<Record<BuiltinTextField, readonly str
   },
   muse: {
     systemPrompt: [
+      '6ac0c3a51817a0e38aeb9ed7c0d13a036cefa9f1f72378c51b1724e233527936',
       ...LEGACY_MUSE_PROMPTS.map(textSha256), // 06-18 中文 / 英文版、07-05 版
       'cdcc66f7375a722c8cbb3fa9f65a20ff9b45491a5bd5d49ea5ce6329fcad9915', // 09-11 版(写这张表时的现行版)
     ],
-    soul: ['f38142421a3b53470236c7e863d8ff1454d2cd147583b9e1b318bde0f944521f'], // 07-05 起唯一一版
-    description: [textSha256(LEGACY_MUSE_DESCRIPTION)],
+    soul: ['da0f745ccb994a2ad7a1317b1bca7ccd95d1ddd5b6df9cd9acdd4179ef2f8957', 'f38142421a3b53470236c7e863d8ff1454d2cd147583b9e1b318bde0f944521f'], // 07-05 起唯一一版
+    description: [textSha256(LEGACY_MUSE_DESCRIPTION), textSha256('A quiet background observer that finds worthwhile next steps')],
   },
 };
 
