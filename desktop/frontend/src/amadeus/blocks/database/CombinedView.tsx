@@ -1,76 +1,19 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { ArrowLeftRight, ChevronLeft, ChevronRight, Circle, CircleCheck, Link2, Link2Off, LockKeyhole, Settings2, X } from 'lucide-react'
 import type { CombinedSpec } from '@amadeus-shared/db/schema'
 import { localDayKey } from '@amadeus-shared/db/viewQuery'
 import { useI18n } from '../../../i18n'
 import { findMdMark } from '../../store/mdMarkStore'
 import { useDatabaseCore } from '../../plugins/databaseCore'
-import type { DatabaseSourceRecord, PluginContext, PluginDatabase } from '../../plugins/types'
+import { useInputs } from './combinedInputs'
+import type { PluginContext, PluginDatabase } from '../../plugins/types'
 import { localOverrides, readLayout, writeLayout } from './combinedLocal'
-import { collectRows, fieldChoices, type Mapping, type Inputs, type Item, type Layout } from './combinedRows'
+import { collectRows, fieldChoices, type Mapping, type Item, type Layout } from './combinedRows'
 import './combined.css'
 
 const layouts: Record<Layout, [string, string]> = {
   chart: ['图表', 'Chart'], list: ['清单', 'List'], week: ['周历', 'Week'],
   board: ['看板', 'Board'], timeline: ['时间线', 'Timeline'], table: ['表格', 'Table'], gallery: ['画廊', 'Gallery'],
-}
-const empty: Inputs = { databases: [], notes: [], feeds: new Map(), ready: false, notesReady: false }
-
-function useInputs(context: PluginContext, sources: string, managing: boolean) {
-  const feeds = useDatabaseCore(s => s.feeds)
-  const [input, set] = useState(empty)
-  useEffect(() => {
-    const ids: string[] = JSON.parse(sources)
-    const calendar = ids.includes('tasks') || ids.includes('calendar')
-    let alive = true
-    const off: (() => void)[] = []
-    set(empty)
-    const paths = ids.filter(id => id.startsWith('db:')).map(id => id.slice(3))
-    if (managing || calendar || paths.length) {
-      if (context.databases) off.push(context.databases.subscribe(({ databases, ready }) => {
-        if (alive) set(prev => ({ ...prev, databases, ready }))
-      }, managing || calendar ? undefined : paths))
-    }
-    if (calendar) {
-      if (context.calendar?.subscribe) off.push(context.calendar.subscribe(snapshot => {
-        if (alive) set(prev => ({ ...prev, calendar: snapshot }))
-      }))
-      if (context.noteTasks) off.push(context.noteTasks.subscribe(({ tasks, ready }) => {
-        if (alive) set(prev => ({ ...prev, notes: ready ? tasks : [], notesReady: ready }))
-      }))
-    }
-    for (const id of new Set(ids)) {
-      const feed = feeds.get(id)
-      if (!feed) continue
-      const publish = (rows: readonly DatabaseSourceRecord[] | null) => {
-        if (!alive) return
-        let snapshot: DatabaseSourceRecord[] | undefined
-        try {
-          if (Array.isArray(rows)) {
-            const keys = new Set<string>()
-            snapshot = rows.map(r => {
-              const { id, title, date, done } = r
-              if (typeof id !== 'string' || !id || keys.has(id) || typeof title !== 'string') throw Error()
-              keys.add(id)
-              return { id, title, date: typeof date === 'string' ? date : undefined, done: typeof done === 'boolean' ? done : undefined }
-            })
-          }
-        } catch { snapshot = undefined }
-        set(prev => {
-          const feeds = new Map(prev.feeds)
-          if (snapshot) feeds.set(id, snapshot)
-          else feeds.delete(id)
-          return { ...prev, feeds }
-        })
-      }
-      try { off.push(feed.subscribe(publish)) } catch { publish(null) }
-    }
-    return () => {
-      alive = false
-      for (const stop of off) { try { stop() } catch { /* isolate plugin teardown */ } }
-    }
-  }, [context, feeds, sources, managing])
-  return input
 }
 
 type Pick = { side: number; key: 'source' | 'day'; value: string }
@@ -115,7 +58,7 @@ export function CombinedView({ placement, embedded, context, self, spec, save, o
   const [source, limit] = useState(stored?.data?.source ?? '')
   const providers = useDatabaseCore(s => s.feeds)
   const config = shared ? spec : { ...spec, ...local }
-  const input = useInputs(context, JSON.stringify(config.sources), !!draft)
+  const input = useInputs(context, config.sources, !!draft)
   const tables = new Map(input.databases.map(db => ['db:' + db.path, db]))
   const labels = new Map<string, string>([
     ['self', self.name || self.path], ['tasks', t('待办', 'Tasks')], ['calendar', t('日历', 'Calendar')],

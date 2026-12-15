@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { renameDbMetadata } from '@amadeus-shared/db/renameMetadata'
 import { parseDb, serializeDb, type DbFile } from '@amadeus-shared/db/schema'
-import type { PluginCalendarSnapshot, PluginContext, PluginDatabase } from '../../plugins/types'
+import { combinedInputs } from './combinedInputs'
+import type { DatabaseSourceRecord, PluginCalendarSnapshot, PluginContext, PluginDatabase } from '../../plugins/types'
 import { basePair, collectRows, type Inputs } from './combinedRows'
 import { registerFeed, useDatabaseCore } from '../../plugins/databaseCore'
 
@@ -135,5 +136,113 @@ describe('combined field mappings', () => {
     expect(JSON.parse(renameDbMetadata(raw, () => 'new.db')).views[0].combined).toMatchObject({
       sources: ['db:new.db'], mappings: [{ source: 'db:new.db', title: source }],
     })
+  })
+})
+
+describe('combined source subscriptions', () => {
+  it('shares reads across three placements, releasing only on last unmount', () => {
+    const stop = vi.fn()
+    const subscribe = vi.fn((publish: (state: { databases: PluginDatabase[]; ready: boolean }) => void) => {
+      publish({ databases: [db], ready: true })
+      return stop
+    })
+    const context = { databases: { subscribe } } as unknown as PluginContext
+    const a = combinedInputs(context, ['db:b.db', 'db:work.db'], false)
+    const b = combinedInputs(context, ['db:work.db', 'db:b.db', 'db:work.db'], false)
+    const c = combinedInputs(context, ['db:b.db', 'db:work.db'], false)
+    expect(subscribe).not.toHaveBeenCalled()
+    const listeners = [vi.fn(), vi.fn(), vi.fn()]
+    const disconnect = [a, b, c].map((store, i) => store.subscribe(listeners[i]))
+    expect(subscribe).toHaveBeenCalledOnce()
+    expect(subscribe).toHaveBeenCalledWith(expect.any(Function), ['b.db', 'work.db'])
+    expect(a.read()).toBe(b.read())
+    expect(c.read().databases).toEqual([db])
+    disconnect[1]()
+    subscribe.mock.calls[0][0]({ databases: [], ready: true })
+    expect(listeners.map(fn => fn.mock.calls.length)).toEqual([1, 0, 1])
+    disconnect[0]()
+    expect(stop).not.toHaveBeenCalled()
+    disconnect[2]()
+    disconnect[2]()
+    expect(stop).toHaveBeenCalledOnce()
+    expect(a.read().ready).toBe(false)
+    const unmount = b.subscribe(vi.fn())
+    subscribe.mock.calls[0][0]({ databases: [], ready: true })
+    expect(b.read().databases).toEqual([db])
+    unmount()
+  })
+
+  it('keeps different contexts, requested tables and management subscriptions independent', () => {
+    const subscribe = vi.fn(() => vi.fn())
+    const context = { databases: { subscribe } } as unknown as PluginContext
+    const a = combinedInputs(context, ['db:work.db'], false)
+    const b = combinedInputs({ ...context }, ['db:work.db'], false)
+    const c = combinedInputs(context, ['db:private.db'], false)
+    const d = combinedInputs(context, ['db:work.db'], true)
+    const off = [a, b, c, d].map(store => store.subscribe(vi.fn()))
+    expect(subscribe).toHaveBeenCalledTimes(4)
+    expect(subscribe).toHaveBeenLastCalledWith(expect.any(Function), undefined)
+    off.forEach(fn => fn())
+  })
+
+  it('waits for registration to finish and skips cancelled plugin starts', async () => {
+    const store = combinedInputs(ctx, ['plugin:demo:late'], false)
+    const off = store.subscribe(vi.fn())
+    let initialized = false
+    const subscribe = vi.fn((send: (rows: readonly DatabaseSourceRecord[]) => void) => {
+      if (!initialized) throw Error('Registration is still running')
+      send([{ id: 'one', title: 'Ready' }])
+      return vi.fn()
+    })
+    const plugin = { id: 'late', title: 'Late', subscribe }
+    registerFeed('demo', plugin)()
+    const stop = registerFeed('demo', plugin)
+    try {
+      expect(subscribe).not.toHaveBeenCalled()
+      initialized = true
+      await Promise.resolve()
+      expect(subscribe).toHaveBeenCalledOnce()
+      expect(store.read().feeds.get('plugin:demo:late')?.[0].title).toBe('Ready')
+    } finally { stop(); off() }
+  })
+
+  it('reconnects only the affected read-only plugin and rejects stale results', async () => {
+    const key = 'plugin:demo:agenda'
+    const sources = [key, 'tasks']
+    const notes = vi.fn(() => vi.fn())
+    const scope = { noteTasks: { subscribe: notes } } as unknown as PluginContext
+    const stores = [0, 1, 2].map(() => combinedInputs(scope, sources, false))
+    const unsub = stores.map(store => store.subscribe(vi.fn()))
+    const read = stores[0].read
+    const stop = vi.fn()
+    const subscribe = vi.fn((publish: (rows: readonly DatabaseSourceRecord[] | null) => void) => {
+      publish([{ id: 'a', title: 'First', done: true }])
+      return stop
+    })
+    const plugin = { id: 'agenda', title: 'Agenda', subscribe }
+    const result = () => run([key], read())
+    let disable = registerFeed('demo', plugin)
+    try {
+      await Promise.resolve()
+      expect(subscribe).toHaveBeenCalledOnce()
+      expect(result().items[0].toggle).toBeUndefined()
+      disable()
+      expect(stop).toHaveBeenCalledOnce()
+      expect(result().unavailable.has(key)).toBe(true)
+      disable = registerFeed('demo', plugin)
+      await Promise.resolve()
+      expect(subscribe).toHaveBeenCalledTimes(2)
+      subscribe.mock.calls[0][0](null)
+      expect(result().items[0].title).toBe('First')
+      subscribe.mock.calls[1][0]([{ id: 'a', title: 'A' }, { id: 'a', title: 'B' }])
+      expect(result().unavailable.has(key)).toBe(true)
+      subscribe.mock.calls[1][0]([])
+      expect(result().unavailable.has(key)).toBe(false)
+      expect(notes).toHaveBeenCalledOnce()
+    } finally {
+      unsub.forEach(fn => fn())
+      disable()
+    }
+    expect(stop).toHaveBeenCalledTimes(2)
   })
 })
