@@ -3,6 +3,7 @@
     [ValidateRange(1,2147483647)][int]$OwnerId,
     [Parameter(Mandatory)][string]$AppExe,
     [switch]$CaptureOnly,
+    [switch]$VerifyVisualEnd,
     [string]$PictureDir
 )
 
@@ -18,7 +19,7 @@ if (!$AppExe.StartsWith($runnerRoot, [StringComparison]::OrdinalIgnoreCase)) {
 }
 $sessionId = (Get-Process -Id $PID).SessionId
 if ($sessionId -eq 0) { throw 'The hosted runner is attached to session 0.' }
-if ($CaptureOnly) {
+if ($CaptureOnly -or $VerifyVisualEnd) {
     if ($env:ImageOS -notlike 'win25*') {
         throw 'Task Manager capture is restricted to the hosted Server 2025 image.'
     }
@@ -68,6 +69,54 @@ public static class TaskManagerProbeNative {
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
     [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out int value, int size);
+
+    public static bool IsOwnedForeground(IntPtr hwnd, uint pid) {
+        return OwnsVisibleWindow(hwnd, pid) && GetForegroundWindow() == hwnd;
+    }
+    public static bool IsOwnedForegroundDialog(IntPtr dialog, IntPtr root, uint pid) {
+        uint actual;
+        return dialog != IntPtr.Zero && dialog != root && GetForegroundWindow() == dialog &&
+            GetAncestor(dialog, 3) == root && GetWindowThreadProcessId(dialog, out actual) != 0 && actual == pid;
+    }
+
+    public static bool ClientPoint(IntPtr hwnd, uint pid, int x, int y, out Point point) {
+        point = new Point { X = x, Y = y };
+        Rect size;
+        if (!IsOwnedForeground(hwnd, pid) || !GetClientRect(hwnd, out size) ||
+            x < 0 || x >= size.Right || y < 0 || y >= size.Bottom || !ClientToScreen(hwnd, ref point)) return false;
+        IntPtr actual = WindowFromPoint(point);
+        return actual != IntPtr.Zero && GetAncestor(actual, 2) == hwnd;
+    }
+
+    public static bool SelectClientPoint(IntPtr hwnd, uint pid, int x, int y, int leaveX, int leaveY) {
+        Point row, leave, check;
+        if (!ClientPoint(hwnd, pid, x, y, out row) || !ClientPoint(hwnd, pid, leaveX, leaveY, out leave) ||
+            !SetCursorPos(row.X, row.Y) || !ClientPoint(hwnd, pid, x, y, out check) ||
+            row.X != check.X || row.Y != check.Y) return false;
+        mouse_event(2, 0, 0, 0, UIntPtr.Zero);
+        mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+        return ClientPoint(hwnd, pid, leaveX, leaveY, out leave) && SetCursorPos(leave.X, leave.Y);
+    }
+
+    static int PixelDifference(Bitmap before, Bitmap after, int x, int y) {
+        var a = before.GetPixel(x, y);
+        var b = after.GetPixel(x, y);
+        return Math.Max(Math.Abs(a.R-b.R), Math.Max(Math.Abs(a.G-b.G), Math.Abs(a.B-b.B)));
+    }
+    public static bool SelectionBandsChanged(string beforeFile, string afterFile, int xName, int xPid, int y) {
+        using (var before = new Bitmap(beforeFile))
+        using (var after = new Bitmap(afterFile)) {
+            if (before.Width != after.Width || before.Height != after.Height ||
+                xName < 3 || xPid <= xName || xPid > before.Width-3 || y < 3 || y + 40 >= before.Height) return false;
+            foreach (int x in new int[]{xName, xPid}) {
+                int changed = 0;
+                for (int dx = -2; dx <= 2; dx++)
+                    if (PixelDifference(before, after, x+dx, y) >= 6) changed++;
+                if (changed < 4 || PixelDifference(before, after, x, y+40) > 3) return false;
+            }
+            return true;
+        }
+    }
 
     static bool OwnsVisibleWindow(IntPtr hwnd, uint pid) {
         uint process;
@@ -125,12 +174,16 @@ public static class TaskManagerProbeNative {
 }
 '@
 
+$script:rendererCreated = $null
 function Assert-IsolatedRenderer {
     $winProcess = Get-CimInstance Win32_Process -Filter "ProcessId=$RendererId"
     if (!$winProcess -or $winProcess.SessionId -ne $sessionId -or $winProcess.ParentProcessId -ne $OwnerId -or
         $winProcess.ExecutablePath -ne $AppExe -or $winProcess.CommandLine -notmatch '(?:^| )--type=renderer(?: |$)') {
         throw 'Renderer PID no longer belongs to the isolated packaged test instance.'
     }
+    if (!$winProcess.CreationDate) { throw 'Missing isolated renderer creation timestamp.' }
+    if ($null -eq $script:rendererCreated) { $script:rendererCreated = $winProcess.CreationDate }
+    elseif ($winProcess.CreationDate -ne $script:rendererCreated) { throw 'The renderer PID was reused.' }
 }
 
 function Descendants($rootElement) {
@@ -261,6 +314,77 @@ function Save-TaskManagerView([string]$phase) {
     }
 }
 
+function Find-VisualEndButton($visual, [bool]$enabled) {
+    $handle = $taskMgr.MainWindowHandle
+    $point = [TaskManagerProbeNative+Point]::new()
+    if (![TaskManagerProbeNative]::ClientPoint($handle, [uint32]$taskMgr.Id, [int]$visual.toolbar.x, [int]$visual.toolbar.y, [ref]$point)) {
+        return
+    }
+    $isEndButton = {
+        $_.Current.Name -ceq 'End task' -and $_.Current.ProcessId -eq $taskMgr.Id -and
+        $_.Current.ControlType -eq $controlType::Button -and $_.Current.IsEnabled -eq $enabled -and
+        !$_.Current.IsOffscreen -and $_.Current.BoundingRectangle.Contains([double]$point.X, [double]$point.Y)
+    }
+    $hitElement = $ae::FromPoint([System.Windows.Point]::new($point.X, $point.Y))
+    $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+    for ($depth=0; $hitElement -and $hitElement.Current.ProcessId -eq $taskMgr.Id -and $depth -lt 10; $depth++) {
+        $matched = $hitElement | Where-Object $isEndButton
+        if ($matched) { return $matched }
+        $hitElement = $walker.GetParent($hitElement)
+    }
+    $matchingButtons = @(Descendants $taskManagerWindow | Where-Object $isEndButton)
+    if ($matchingButtons.Count -eq 1) { return $matchingButtons[0] }
+}
+
+function Invoke-RendererFromVisualProof($searchValue) {
+    if (!$searchValue -or $searchValue.Current.IsReadOnly) { throw 'No Details filter input was available; no selection was sent.' }
+    Save-TaskManagerView 'details-initial'
+    $searchValue.SetValue([string]$RendererId)
+    Start-Sleep -Milliseconds 1800
+    if ($searchValue.Current.Value -ne [string]$RendererId) { throw 'The Details filter did not retain the renderer PID.' }
+    Save-TaskManagerView 'details-filtered'
+    . (Join-Path $PSScriptRoot 'task-manager-visual-proof.qa.ps1')
+    $beforeFile = Join-Path $PictureDir 'details-filtered-foreground-client.png'
+    $before = Read-TaskManagerVisualRow $beforeFile $RendererId (Join-Path $PictureDir 'ocr-before.json')
+    if (!(Find-VisualEndButton $before $false)) { throw 'The matching End task button was not independently disabled before selection.' }
+
+    Assert-IsolatedRenderer
+    $handle = $taskMgr.MainWindowHandle
+    if (![TaskManagerProbeNative]::SelectClientPoint($handle, [uint32]$taskMgr.Id,
+        [int]$before.image.x, [int]$before.image.y, [int]$before.title.x, [int]$before.title.y)) {
+        throw 'The verified renderer row selection did not stay in the owned foreground Task Manager.'
+    }
+    $null = Wait-UI { Find-VisualEndButton $before $true } 4 'the matching End task button to enable'
+    Save-TaskManagerView 'details-selected'
+    $afterFile = Join-Path $PictureDir 'details-selected-foreground-client.png'
+    $after = Read-TaskManagerVisualRow $afterFile $RendererId (Join-Path $PictureDir 'ocr-selected.json')
+    if ([Math]::Abs($before.image.y-$after.image.y) -gt 2 -or [Math]::Abs($before.pidCell.x-$after.pidCell.x) -gt 3 -or
+        ![TaskManagerProbeNative]::SelectionBandsChanged($beforeFile, $afterFile, $before.nameSample, $before.pidSample, [int]$before.image.y)) {
+        throw 'The verified PID row did not have a persistent visual selection in both columns.'
+    }
+    $focus = $ae::FocusedElement
+    if (!$focus -or $focus.Current.ProcessId -ne $taskMgr.Id -or $searchValue.Current.Value -ne [string]$RendererId) {
+        throw 'The verified selected renderer no longer had safe focus in Task Manager.'
+    }
+    Assert-IsolatedRenderer
+    [ordered]@{ rendererPid=$RendererId; rendererCreated=$script:rendererCreated; ownerPid=$OwnerId;
+        taskManagerPid=$taskMgr.Id; taskManagerHwnd=$handle.ToInt64(); exactImage=$before.image.text; exactPid=$before.pidCell.text;
+        visualSelection=$true; enabledFromDisabled=$true; focusOwnerPid=$focus.Current.ProcessId } |
+        ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $PictureDir 'verified-selection.json')
+    if ($taskMgr.MainWindowHandle -ne $handle -or ![TaskManagerProbeNative]::IsOwnedForeground($handle, [uint32]$taskMgr.Id)) {
+        throw 'The Task Manager foreground changed before the action.'
+    }
+    $button = Find-VisualEndButton $after $true
+    $action = Try-Pattern $button $invoke
+    if (!$action) { throw 'The verified End task control is no longer enabled.' }
+    Assert-IsolatedRenderer
+    if (![TaskManagerProbeNative]::IsOwnedForeground($handle, [uint32]$taskMgr.Id)) {
+        throw 'The verified foreground was lost before the End task action.'
+    }
+    Write-Output "SELECTED visual exact Forsion.exe PID=$RendererId owner=$OwnerId TaskManager=$($taskMgr.Id)"
+    $action.Invoke()
+}
+
 Assert-IsolatedRenderer
 $existing = @(Get-Process -Name Taskmgr -ErrorAction SilentlyContinue)
 if ($existing.Count -gt 0) {
@@ -277,7 +401,8 @@ try {
             if ($window.Current.ProcessId -eq $taskMgr.Id -and $taskMgr.SessionId -eq $sessionId) { return $window }
         }
     } 15 'the Task Manager window we launched'
-    Write-Output "TASKMGR owned pid=$($taskMgr.Id) hwnd=$($taskMgr.MainWindowHandle.ToInt64()) controls=$(@(Descendants $taskManagerWindow).Count)"
+    $ownedTaskMgrHandle = $taskMgr.MainWindowHandle
+    Write-Output "TASKMGR owned pid=$($taskMgr.Id) hwnd=$($ownedTaskMgrHandle.ToInt64()) controls=$(@(Descendants $taskManagerWindow).Count)"
     $expand = Descendants $taskManagerWindow |
         Where-Object { $_.Current.Name -match '^(More details|详细信息)$' -and $_.Current.ControlType -eq $controlType::Button } |
         Where-Object { Try-Pattern $_ $invoke } | Select-Object -First 1
@@ -300,7 +425,9 @@ try {
         Where-Object { Try-Pattern $_ $value } | Select-Object -First 1
     $row = $null
     $searchValue = Try-Pattern $search $value
-    if ($CaptureOnly) {
+    if ($VerifyVisualEnd) {
+        Invoke-RendererFromVisualProof $searchValue
+    } elseif ($CaptureOnly) {
         Save-TaskManagerView 'details-initial'
         if ($searchValue -and !$searchValue.Current.IsReadOnly) {
             $searchValue.SetValue([string]$RendererId)
@@ -346,58 +473,60 @@ try {
         $evidence | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $readbackPath
         Write-Output "DETAILS exactUiaRow=$($evidence.exactUiaRow) endTaskInvoked=False"
         return
-    }
-    if ($searchValue -and !$searchValue.Current.IsReadOnly) {
-        $searchValue.SetValue([string]$RendererId)
-        Write-Output "DETAILS searchReadbackMatches=$($searchValue.Current.Value -eq [string]$RendererId)"
-        try { $row = Wait-UI { Find-TargetRow $taskManagerWindow } 9 'exact filtered Details row' }
-        catch {
-            Show-ViewState $taskManagerWindow
-            if ($_.Exception.Message -ne 'Timed out waiting for exact filtered Details row.') { throw }
-            $searchValue.SetValue('')
+    } else {
+        if ($searchValue -and !$searchValue.Current.IsReadOnly) {
+            $searchValue.SetValue([string]$RendererId)
+            Write-Output "DETAILS searchReadbackMatches=$($searchValue.Current.Value -eq [string]$RendererId)"
+            try { $row = Wait-UI { Find-TargetRow $taskManagerWindow } 9 'exact filtered Details row' }
+            catch {
+                Show-ViewState $taskManagerWindow
+                if ($_.Exception.Message -ne 'Timed out waiting for exact filtered Details row.') { throw }
+                $searchValue.SetValue('')
+            }
         }
-    }
-    if (!$row) {
-        try {
-            $row = Wait-UI {
-                $found = Find-TargetRow $taskManagerWindow
-                if ($found) { return $found }
-                $view = Descendants $taskManagerWindow |
-                    Where-Object {
-                        !$_.Current.IsOffscreen -and
-                        $_.Current.ControlType -in @($controlType::DataGrid, $controlType::List, $controlType::Table, $controlType::Pane)
-                    } |
-                    ForEach-Object { Try-Pattern $_ $scroll } |
-                    Where-Object { $_ -and $_.Current.VerticallyScrollable } | Select-Object -First 1
-                if ($view -and $view.Current.VerticalScrollPercent -lt 100) {
-                    $view.Scroll([System.Windows.Automation.ScrollAmount]::NoAmount, [System.Windows.Automation.ScrollAmount]::LargeIncrement)
-                }
-            } 20 'one Details row with the exact renderer PID'
-        } catch {
-            Show-ViewState $taskManagerWindow
-            throw
+        if (!$row) {
+            try {
+                $row = Wait-UI {
+                    $found = Find-TargetRow $taskManagerWindow
+                    if ($found) { return $found }
+                    $view = Descendants $taskManagerWindow |
+                        Where-Object {
+                            !$_.Current.IsOffscreen -and
+                            $_.Current.ControlType -in @($controlType::DataGrid, $controlType::List, $controlType::Table, $controlType::Pane)
+                        } |
+                        ForEach-Object { Try-Pattern $_ $scroll } |
+                        Where-Object { $_ -and $_.Current.VerticallyScrollable } | Select-Object -First 1
+                    if ($view -and $view.Current.VerticalScrollPercent -lt 100) {
+                        $view.Scroll([System.Windows.Automation.ScrollAmount]::NoAmount, [System.Windows.Automation.ScrollAmount]::LargeIncrement)
+                    }
+                } 20 'one Details row with the exact renderer PID'
+            } catch {
+                Show-ViewState $taskManagerWindow
+                throw
+            }
         }
+        if ($row.Current.IsOffscreen) {
+            $visible = Try-Pattern $row $scrollItem
+            if (!$visible) { throw 'The exact Task Manager row is outside the visible Details pane.' }
+            $visible.ScrollIntoView()
+        }
+        Assert-IsolatedRenderer
+        Select-ExactRendererRow $row
+        $null = Wait-UI { if (!$row.Current.IsOffscreen -and (Is-Selected $row)) { $true } } 4 'Task Manager to select the visible match'
+        Assert-IsolatedRenderer
+        $end = Wait-UI {
+            Descendants $taskManagerWindow |
+                Where-Object { $_.Current.Name -match '^(End process|End task|结束进程|结束任务)$' -and $_.Current.ControlType -eq $controlType::Button -and $_.Current.IsEnabled -and !$_.Current.IsOffscreen } |
+                Where-Object { Try-Pattern $_ $invoke } |
+                Select-Object -First 1
+        } 6 'the enabled End task button'
+        $selected = Find-TargetRow $taskManagerWindow
+        if (!$selected -or !(Is-Selected $selected)) { throw 'Exact PID selection changed.' }
+        Assert-IsolatedRenderer
+        Write-Output "SELECTED Forsion.exe PID=$RendererId owner=$OwnerId TaskManager=$($taskMgr.Id)"
+        (Try-Pattern $end $invoke).Invoke()
     }
-    if ($row.Current.IsOffscreen) {
-        $visible = Try-Pattern $row $scrollItem
-        if (!$visible) { throw 'The exact Task Manager row is outside the visible Details pane.' }
-        $visible.ScrollIntoView()
-    }
-    Assert-IsolatedRenderer
-    Select-ExactRendererRow $row
-    $null = Wait-UI { if (!$row.Current.IsOffscreen -and (Is-Selected $row)) { $true } } 4 'Task Manager to select the visible match'
-    Assert-IsolatedRenderer
-    $end = Wait-UI {
-        Descendants $taskManagerWindow |
-            Where-Object { $_.Current.Name -match '^(End process|End task|结束进程|结束任务)$' -and $_.Current.ControlType -eq $controlType::Button -and $_.Current.IsEnabled -and !$_.Current.IsOffscreen } |
-            Where-Object { Try-Pattern $_ $invoke } |
-            Select-Object -First 1
-    } 6 'the enabled End task button'
-    $selected = Find-TargetRow $taskManagerWindow
-    if (!$selected -or !(Is-Selected $selected)) { throw 'Exact PID selection changed.' }
-    Assert-IsolatedRenderer
-    Write-Output "SELECTED Forsion.exe PID=$RendererId owner=$OwnerId TaskManager=$($taskMgr.Id)"
-    (Try-Pattern $end $invoke).Invoke()
+    $confirmed = $false
     $limit = (Get-Date).AddSeconds(12)
     do {
         if (!(Get-Process -Id $RendererId -ErrorAction SilentlyContinue)) {
@@ -414,7 +543,13 @@ try {
             Select-Object -First 1
         if ($modal) {
             $modalLabels = @(Descendants $modal | ForEach-Object { $_.Current.Name })
-            if (!($modalLabels -match 'Forsion\.exe')) { throw 'Unexpected confirmation text. No confirmation was sent.' }
+            if ($confirmed -or !($modalLabels -match '(?i)(?<![\w.])Forsion\.exe(?![\w.])')) {
+                throw 'The exact Task Manager confirmation was not unambiguous. No confirmation was sent.'
+            }
+            if ($VerifyVisualEnd -and ![TaskManagerProbeNative]::IsOwnedForegroundDialog(
+                [IntPtr]$modal.Current.NativeWindowHandle, $ownedTaskMgrHandle, [uint32]$taskMgr.Id)) {
+                throw 'The confirmation is not the owned foreground Task Manager dialog.'
+            }
             Assert-IsolatedRenderer
             $confirm = Descendants $modal |
                 Where-Object { $_.Current.ControlType -eq $controlType::Button -and $_.Current.Name -match '^(End process|End task|结束进程|结束任务)$' } |
@@ -422,6 +557,7 @@ try {
                 Select-Object -First 1
             if (!$confirm) { throw 'The confirmed app name is correct, but there is no matching action.' }
             Write-Output "CONFIRMED Task Manager dialog for Forsion.exe PID=$RendererId"
+            $confirmed = $true
             (Try-Pattern $confirm $invoke).Invoke()
         }
         Start-Sleep -Milliseconds 250
