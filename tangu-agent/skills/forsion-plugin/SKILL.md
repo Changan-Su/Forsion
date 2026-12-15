@@ -9,7 +9,7 @@ metadata:
 
 # Forsion 扩展开发
 
-For an explicit request to install a supplied local Forsion plugin ZIP, load `plugin_sandbox` and use `install_zip` if offered. Pass the archive directly. The desktop confirms, installs and checks both runtimes. Report its result, respect cancellation and disabled plugins. Do not unpack into the plugins folder, automate settings or call private endpoints. Keep development copies in the sandbox.
+For requested local ZIP installs use `plugin_sandbox` with `install_zip`.
 
 扩展**默认按 bundle 发行**：一个 Forsion 插件目录内嵌 UI / 引擎插件 / Agent / 技能 / Space，后续追加其他层无需迁移。四类单体形态仍支持，纯数据主题或 Space 可单独发行。**先复制 `samples/` 中对应的官方模板再改。** Never edit `samples/` in place. Look a plugin the user names up among the installed ones first (add-on chapter, step 1), even when a sample has that name.
 
