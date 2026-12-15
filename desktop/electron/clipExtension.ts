@@ -56,7 +56,12 @@ export function clipCopyDir(): string {
 }
 
 const versionOf = (dir: string): string | null => {
-  try { return String(JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')).version || '') || null } catch { return null }
+  try {
+    const v = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')).version
+    if (typeof v !== 'string' || !/^(?:0|[1-9]\d{0,4})(?:\.(?:0|[1-9]\d{0,4})){0,3}$/.test(v)) return null
+    const parts = v.split('.').map(Number)
+    return parts.some(Boolean) && parts.every(n => n <= 65535) ? v : null
+  } catch { return null }
 }
 
 export type ClipCopy = { dir: string; version: string; bundled: string }
@@ -74,7 +79,8 @@ export function ensureClipCopy(src: string, dst: string, update = false): ClipCo
   try {
     if (!existsSync(dst) && existsSync(bak)) renameSync(bak, dst)
     const current = versionOf(dst)
-    if (current && (current === bundled || !update)) return { dir: dst, version: current, bundled }
+    if (!current && existsSync(dst)) return { error: 'Existing extension version is unreadable' }
+    if (current && (!older(current, bundled) || !update)) return { dir: dst, version: current, bundled }
     rmSync(tmp, { recursive: true, force: true })
     mkdirSync(dirname(dst), { recursive: true })
     cpSync(src, tmp, { recursive: true, dereference: true })
@@ -176,7 +182,11 @@ export function startClipVersionSync(engine: EngineRef): void {
 }
 
 export function registerClipExtensionIpc(): void {
-  ipcMain.handle('clipExt:prepare', (_e, update?: boolean) => ensureClipCopy(clipSourceDir(), clipCopyDir(), update === true))
+  ipcMain.handle('clipExt:prepare', (_e, update?: boolean) => {
+    const src = clipSourceDir()
+    const result = ensureClipCopy(src, clipCopyDir(), update === true)
+    return 'error' in result && versionOf(src) ? { ...result, fallbackDir: src } : result
+  })
   ipcMain.handle('clipExt:browsers', () => detectBrowsers())
   ipcMain.handle('clipExt:openExtensions', (_e, browser?: unknown) => openExtensionsPage(browser === 'edge' ? 'edge' : 'chrome'))
 }

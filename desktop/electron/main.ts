@@ -162,7 +162,7 @@ import { parseSharedUnits } from '../shared/sharedUnits'
 import { engineCapsState, pairingWriters, selfUnitIdMemo, type UnitHubFactory, type UnitHubInstance } from './unitHubSeam' // 设备互联云端通道的接缝(Forsion Extend 0.6 起)
 import { probeUnitLan } from './unitLanProbe'
 import { makeCallerHeaders } from './unitCaller'
-import { newPairStore, startUnitWeb, type UnitWebHandle, type PairedDevice, startClipEntrance, CLIP_ENTRANCE_PORTS, type ClipEntranceHandle } from './unitWeb'
+import { finishDoorbellApproval, newPairStore, startUnitWeb, type UnitWebHandle, type PairedDevice, startClipEntrance, CLIP_ENTRANCE_PORTS, type ClipEntranceHandle } from './unitWeb'
 import { createRemoteSessions, lookupRosterUnit, registerRemoteSessionsIpc, REMOTE_SESSIONS_FILE, withRemoteCap } from './remoteSessions' // P1-K4
 import { normalizeCap } from '../shared/remoteSessions' // P1-K4
 import { createRemoteSafety } from './remoteSafety' // P1-K2
@@ -1320,7 +1320,13 @@ let unitDoorbell: UnitWebHandle | null = null
 /** 互联开着、互联口又不在 Clip 的固定口上时,回环固定口上的转发入口(startClipEntrance);门铃 / 互联口本身就在固定口上时不开。 */
 let unitEntrance: ClipEntranceHandle | null = null
 /** Forsion Clip 的本机固定口(安装版 8791 / 8793,开发版 8792 / 8794;Clip 四个都探)。FORSION_CLIP_ENTRANCE=0 关掉(台架缺省关)。 */
-const clipEntrancePorts = (): readonly number[] => (app.isPackaged ? CLIP_ENTRANCE_PORTS.packaged : CLIP_ENTRANCE_PORTS.dev)
+const clipEntrancePorts = (): readonly number[] => {
+  // Keep automatic approval fixtures invisible to real browser profiles.
+  const testPort = Number(process.env.FORSION_CLIP_TEST_PORT)
+  if (!app.isPackaged && process.env.FORSION_UNIT_BIND_LOOPBACK === '1' && process.env.TANGU_HARNESS_QUIET === '1'
+    && Number.isInteger(testPort) && testPort >= 1024 && testPort <= 65535) return [testPort]
+  return app.isPackaged ? CLIP_ENTRANCE_PORTS.packaged : CLIP_ENTRANCE_PORTS.dev
+}
 const clipEntranceOn = (): boolean => process.env.FORSION_CLIP_ENTRANCE !== '0'
 /** 配对在途表:门铃收下的请求,打开互联后由正式服务交出令牌(两者共用这一份)。 */
 const unitPairStore = newPairStore()
@@ -1617,7 +1623,7 @@ async function askPair(info: { name: string; code: string; ip: string }, doorbel
   // 少了它同网段任何设备都能无验证接管本机(引擎执行 + 读写库)。打包版 isPackaged 恒 true,
   // 后门天然失效;env 需人显式设,不会误触。
   if (!app.isPackaged && process.env.FORSION_UNIT_AUTO_PAIR === '1') {
-    console.log(`[unit-web] AUTO-PAIR(dev 后门):自动批准「${info.name}」(${info.ip}) 码=${info.code}`)
+    console.log(`[unit-web] AUTO-PAIR(dev 后门):自动批准「${info.name}」(${info.ip})`)
     return true
   }
   showMainWindow()
@@ -1641,14 +1647,13 @@ async function askPair(info: { name: string; code: string; ip: string }, doorbel
 /** 门铃上点了「允许并打开」:打开互联(落盘 + 引擎常驻 + 重建 Unit 口),等正式服务起来才返回。返回 false = 不批准这次配对:
  *  请求快过期了(先不开互联,Clip 会重新请求)/ 正式服务没在 Clip 找的那个口上起来(被挤到别的端口、期间又被关掉)。
  *  和设置里拨开关不同:引擎已就绪就不重启(backend.start 恒先停再起 —— 会断掉在跑的会话,Clip 紧接着领连接码也会扑空)。 */
-async function enableUnitHostFromDoorbell(expires: number, port: number): Promise<boolean> {
-  if (Date.now() > expires - 10_000) return false
+async function enableUnitHostFromDoorbell(port: number): Promise<boolean> {
   await saveConfig({ unitHostEnabled: true })
   for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send('config:changed') // 开着的设置页跟着翻成「开」
   if (backend.getStatus().state !== 'ready') await ensureBackend('engine_restart') // 没起 / 崩了才拉起(外部引擎模式下本机引擎也要常驻)
   await refreshUnitHost()
   // Clip 在门铃那个固定口上等:互联口就落在它上面,或固定口上已换成转发入口,都算接上了
-  return (unitWeb?.port === port || unitEntrance?.port === port) && Date.now() < expires
+  return unitWeb?.port === port || unitEntrance?.port === port
 }
 async function doRefreshUnitHost(): Promise<void> {
   const stored = await loadConfig()
@@ -1687,13 +1692,14 @@ async function doRefreshUnitHost(): Promise<void> {
       const st = backend.getStatus()
       return { url: st.state === 'ready' ? (st.url ?? null) : null, token: backend.getToken(), remoteMark: backend.remoteMarkSecret() }
     }, unitSessionRootsSource()),
-    confirmPair: async (info: { name: string; code: string; ip: string; expires: number }): Promise<boolean> => {
+    confirmPair: async (info: { name: string; code: string; ip: string; expires: number }): Promise<boolean | 'expired' | 'unavailable'> => {
       // 门铃实际开在的固定口(第一个被占会落到第二个):Clip 在这个口上等令牌。先记下 —— 打开互联会关掉门铃
       const bellPort = unitDoorbell?.port ?? want
       if (!(await askPair(info, doorbell))) return false
       // 门铃上点了「允许并打开」:先打开互联、等正式服务(或转发入口)在门铃那个口上起来,再放行批准 ——
       // 令牌经共用的 unitPairStore 由正式服务交出,Clip 拿到令牌后紧接着的 /unit/meta、/unit/browser-control 不会撞上换服务的空档
-      return doorbell ? enableUnitHostFromDoorbell(info.expires, bellPort) : true
+      if (!doorbell) return true
+      return finishDoorbellApproval(info.expires, () => enableUnitHostFromDoorbell(bellPort))
     },
     browserControlCode: () => browserControlCode(localEngineRef),
     pairedDevices: {

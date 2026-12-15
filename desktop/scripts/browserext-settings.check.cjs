@@ -123,12 +123,23 @@ async function main() {
   await page.waitForFunction(() => window.__extHarness.dragged.length === 1)
   check('副本旧版:拖之前先换成随包版本', (await page.evaluate(() => window.__extHarness.prepares)).includes(true) && (await page.locator('[data-testid="browser-extension-update-hint"]').count()) === 0)
 
+  await open('?stale&installed')
+  await panel.getByRole('button', { name: '更新扩展副本' }).click()
+  await panel.getByText(/副本已更新/).waitFor()
+  check('Disconnected users can repair without an active browser bridge', (await panel.textContent()).includes('副本 2.1.0') && (await page.evaluate(() => window.__extHarness.prepares)).includes(true))
+  if (shot) await page.screenshot({ path: path.join(out, 'repair.png') })
+
   // 副本准备失败:退回打开随包目录,写明原因(Codex 10-20)
   await open('?copyfail')
   await page.locator('[data-testid="browser-extension-copy-error"]').waitFor()
   await panel.getByRole('button', { name: '打开扩展文件夹' }).click()
   const openedFail = await page.evaluate(() => window.__extHarness.opened)
   check('副本准备失败:退回打开随包目录,不给拖拽把手', openedFail[0]?.endsWith('/tangu-server/browser-extension') && (await page.locator('[data-testid="browser-extension-drag"]').count()) === 0, openedFail)
+
+  await open('?copyfail&offline')
+  await page.locator('[data-testid="browser-extension-copy-error"]').waitFor()
+  await panel.getByRole('button', { name: '打开扩展文件夹' }).click()
+  check('副本损坏且引擎离线仍可定位随包目录', (await page.evaluate(() => window.__extHarness.opened))[0]?.endsWith('/tangu-server/browser-extension'))
 
   await open('?noclip')
   await panel.getByRole('button', { name: '打开扩展文件夹' }).click()

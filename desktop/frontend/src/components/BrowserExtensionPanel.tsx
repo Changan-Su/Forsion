@@ -1,3 +1,4 @@
+import { formatDateTime } from '../format/time'
 import { homeTarget } from '../services/engine/targets'
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Check, ChevronDown, ChevronRight, Copy, ExternalLink, FolderOpen, GripVertical, Puzzle, RefreshCw } from 'lucide-react'
@@ -14,6 +15,10 @@ registerMessages({
     en: 'Forsion Clip saves web pages to your vault. Once paired, Tangu can also see your open tabs and the one you are looking at, and works in its own “Tangu” tab group in the background, without taking over your page or asking to allow remote debugging.',
   },
   'settings.browserExt.status': { zh: '状态', en: 'Status' },
+  'settings.browserExt.repair': { zh: '更新扩展副本', en: 'Update extension copy' },
+  'settings.browserExt.reloaded': { zh: '副本已更新。请在使用此目录的浏览器扩展页重新加载 Clip。', en: 'Copy updated. Reload Clip on the extensions page of the browser using this folder.' },
+  'settings.browserExt.versions': { zh: '副本 {copy} · 随包 {bundled}', en: 'Copy {copy} · Bundled {bundled}' },
+  'settings.browserExt.lastSeen': { zh: '上次连接 {version} · {time}', en: 'Last connected {version} · {time}' },
   'settings.browserExt.connected': { zh: '已连接', en: 'Connected' },
   'settings.browserExt.notConnected': { zh: '未连接', en: 'Not connected' },
   'settings.browserExt.connectedVersion': { zh: '已连接 · Forsion Clip {version}', en: 'Connected · Forsion Clip {version}' },
@@ -97,6 +102,9 @@ export function BrowserExtensionPanel({ cfg, managed = true }: { cfg: TanguDeskt
   const [openNote, setOpenNote] = useState('')
   // 随包扩展复制到用户找得到的位置(主进程);只有本机引擎 + 桌面壳才有。挂载时只补缺,换版本留到用户(重新)装的那一下
   const [clipCopy, setClipCopy] = useState<{ dir: string; version: string; bundled: string } | null>(null)
+  const updateAvailable = clipCopy && clipCopy.version.localeCompare(clipCopy.bundled, 'en', { numeric: true }) < 0
+  const [reloadNeeded, setReloadNeeded] = useState(false)
+  const [fallbackDir, setFallbackDir] = useState('')
   const [clipError, setClipError] = useState('')
   const clipApi = managed ? window.tangu?.clipExtension : undefined
   const [browsers, setBrowsers] = useState<ClipBrowser[] | null>(null) // null = 还在问主进程
@@ -127,6 +135,7 @@ export function BrowserExtensionPanel({ cfg, managed = true }: { cfg: TanguDeskt
   }, [load])
 
   const applyClip = (r: { dir: string; version: string; bundled: string } | { error: string }): string | null => {
+    setFallbackDir('fallbackDir' in r && typeof r.fallbackDir === 'string' ? r.fallbackDir : '')
     if ('dir' in r) { setClipCopy(r); setClipError(''); return r.dir }
     setClipCopy(null); setClipError(r.error) // 准备失败:退回打开随包目录(Codex 10-20)
     return null
@@ -142,8 +151,11 @@ export function BrowserExtensionPanel({ cfg, managed = true }: { cfg: TanguDeskt
   /** 用户要(重新)装的那一下:副本换成随包版本(浏览器拖进 / 加载已解压时会整份重新加载),返回能用的目录。 */
   const freshClipDir = async (): Promise<string | null> => {
     if (!clipApi || !clipCopy) return null
-    if (clipCopy.version === clipCopy.bundled) return clipCopy.dir
-    return applyClip(await clipApi.prepare(true).catch((e: unknown) => ({ error: String((e as Error)?.message || e) })))
+    if (!updateAvailable) return clipCopy.dir
+    const result = await clipApi.prepare(true).catch((e: unknown) => ({ error: String((e as Error)?.message || e) }))
+    if ('error' in result) { setClipError(result.error); return null }
+    setReloadNeeded(true)
+    return applyClip(result)
   }
   const openPage = async (browser: ClipBrowser): Promise<void> => {
     const r = await clipApi?.openExtensionsPage(browser).catch(() => null)
@@ -180,6 +192,17 @@ export function BrowserExtensionPanel({ cfg, managed = true }: { cfg: TanguDeskt
     <SettingsPanel className="settings-browser-ext-panel" icon={<Puzzle size={16} />} title={t('settings.browserExt.title')} description={t('settings.browserExt.hint')}>
       <div className="settings-control-list" data-testid="browser-extension-panel">
         <SettingsRow label={t('settings.browserExt.status')} control={<span className="hint" data-testid="browser-extension-status">{status}</span>} />
+        {(unavailable || !info) && clipApi && clipError && !clipCopy && (
+          <SettingsRow
+            label={t('settings.browserExt.install')}
+            description={<span data-testid="browser-extension-copy-error">{t('settings.browserExt.copyFailed', { error: clipError })}</span>}
+            control={fallbackDir ? (
+              <button type="button" className="btn ghost sm" onClick={() => { void window.tangu?.openHostPath?.(fallbackDir) }}>
+                <FolderOpen size={12} />{t('settings.browserExt.openFolder')}
+              </button>
+            ) : undefined}
+          />
+        )}
         {!unavailable && info && (
           <SettingsRow
             label={t('settings.browserExt.install')}
@@ -193,7 +216,7 @@ export function BrowserExtensionPanel({ cfg, managed = true }: { cfg: TanguDeskt
               // 装了 Edge 才提醒:Edge 装好已解压扩展后会弹「关闭开发人员模式下的扩展」,醒目的主按钮就是把 Clip 停用(10-23 CI 截图)
               .concat(browsers?.includes('edge') ? [<React.Fragment key="edge"><br /><span data-testid="browser-extension-edge-warning">{t('settings.browserExt.edgeWarning')}</span></React.Fragment>] : [])
               .concat(openNote ? [<React.Fragment key="note"><br /><span data-testid="browser-extension-open-note">{openNote}</span></React.Fragment>] : [])
-              .concat(clipError ? [<React.Fragment key="err"><br /><span data-testid="browser-extension-copy-error">{t('settings.browserExt.copyFailed', { error: clipError })}</span></React.Fragment>] : [])}
+              .concat(clipError && !clipCopy ? [<React.Fragment key="err"><br /><span data-testid="browser-extension-copy-error">{t('settings.browserExt.copyFailed', { error: clipError })}</span></React.Fragment>] : [])}
             control={managed ? (
               <div className="settings-inline-actions">
                 {clipApi && openTargets.map((b) => (
@@ -210,17 +233,22 @@ export function BrowserExtensionPanel({ cfg, managed = true }: { cfg: TanguDeskt
             ) : undefined}
           />
         )}
-        {!unavailable && info && clipApi && clipCopy && (
+        {clipApi && clipCopy && (
           <SettingsRow
             label={t('settings.browserExt.folder')}
             description={(
               <>
                 <code className="settings-path-text">{clipCopy.dir}</code>
-                {clipCopy.version !== clipCopy.bundled && <><br /><span data-testid="browser-extension-update-hint">{t('settings.browserExt.updateHint', { version: clipCopy.bundled })}</span></>}
+                <br />{t('settings.browserExt.versions', { copy: clipCopy.version, bundled: clipCopy.bundled })}
+                {info?.lastClient && !info.connected && <><br />{t('settings.browserExt.lastSeen', { version: info.lastClient.version, time: formatDateTime(info.lastClient.at) })}</>}
+                {reloadNeeded && !info?.clients.some(c => c.version === clipCopy.bundled) && <><br />{t('settings.browserExt.reloaded')}</>}
+                {clipError && <><br />{t('settings.browserExt.copyFailed', { error: clipError })}</>}
+                {updateAvailable && <><br /><span data-testid="browser-extension-update-hint">{t('settings.browserExt.updateHint', { version: clipCopy.bundled })}</span></>}
               </>
             )}
             control={(
               <div className="settings-inline-actions">
+                {updateAvailable && <button type="button" className="btn ghost sm" onClick={() => void freshClipDir()}>{t('settings.browserExt.repair')}</button>}
                 {/* 原生拖出(fs:startDrag):拖进 Chrome / Edge 扩展页即「加载已解压」,只在开发者模式下生效 */}
                 <div
                   className="settings-drag-chip"
@@ -229,7 +257,7 @@ export function BrowserExtensionPanel({ cfg, managed = true }: { cfg: TanguDeskt
                   data-testid="browser-extension-drag"
                   onDragStart={(e) => {
                     e.preventDefault()
-                    if (clipCopy.version === clipCopy.bundled) window.tangu?.startHostDrag?.(clipCopy.dir)
+                    if (!updateAvailable) window.tangu?.startHostDrag?.(clipCopy.dir)
                     else void freshClipDir().then((dir) => { if (dir) window.tangu?.startHostDrag?.(dir) }) // 先换成随包版本再拖(按键还按着,原生拖出照样接得上)
                   }}
                 >
