@@ -459,20 +459,26 @@ export class LayoutCoordinator {
       if (generation !== this.generation || this.disposed) return
       const progress = Math.min(1, Math.max(0, (now - started) / duration)), k = ease(progress)
       const boxes = new Map([...target.boxes].map(([id, b]) => { const a = from.get(id)!; return [id, { x: mix(a.x, b.x, k), y: mix(a.y, b.y, k), width: mix(a.width, b.width, k), height: mix(a.height, b.height, k) }] }))
-      this.apply(tree, boxes, { width: mix(startExtent.width, target.size.width, k), height: mix(startExtent.height, target.size.height, k) })
+      this.apply(tree, boxes, { width: mix(startExtent.width, target.size.width, k), height: mix(startExtent.height, target.size.height, k) }, progress === 1)
       if (progress < 1) this.frame = requestAnimationFrame(tick); else finish()
     }
     tick(started)
   }
-  private apply(tree: LayoutNode, boxes: Map<string, LayoutRect>, size: LayoutBox): void {
+  private apply(tree: LayoutNode, boxes: Map<string, LayoutRect>, size: LayoutBox, commit = true): void {
     this.applying = true
     try {
       this.canvas.style.width = `${size.width}px`; this.canvas.style.height = `${size.height}px`
       for (const [id, r] of boxes) this.api.getGroup(id)?.api.setConstraints({ minimumWidth: r.width, maximumWidth: r.width, minimumHeight: r.height, maximumHeight: r.height })
       this.api.layout(size.width, size.height, true)
-      // Commit native split proportions while exact frame constraints still hold.
-      // Otherwise Dockview's next layout restores its pre-transaction proportions.
-      for (const [id, r] of boxes) this.api.getGroup(id)?.api.setSize({ width: r.width, height: r.height })
+      // Dockview's setSize triggers another layout of every sibling, even for
+      // the same size. Intermediate frames only need corrections. Always commit
+      // final proportions (and drag positions) before releasing constraints.
+      for (const [id, r] of boxes) {
+        const group = this.api.getGroup(id)?.api
+        if (group && (commit || group.width !== r.width || group.height !== r.height)) {
+          group.setSize({ width: r.width, height: r.height })
+        }
+      }
       this.updateOverlays()
       const release = (n: LayoutNode): void => {
         if ('id' in n) this.api.getGroup(n.id)?.api.setConstraints({ minimumWidth: n.visible ? n.min.width : 0, minimumHeight: n.visible ? n.min.height : 0, maximumWidth: Number.MAX_SAFE_INTEGER, maximumHeight: Number.MAX_SAFE_INTEGER })

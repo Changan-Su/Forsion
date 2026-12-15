@@ -126,8 +126,15 @@ function judge(tag, f) {
     const vis = await win.evaluate(() => [...document.querySelectorAll('.rb > :is(.rb-head, .rb-group) .rb-btn > .rb-label')].map((l) => getComputedStyle(l).visibility))
     check(`展开后名字可见(${vis.filter((v) => v === 'visible').length}/${vis.length})`, vis.length > 3 && vis.every((v) => v === 'visible'), vis)
     // 淡入读 .rb 上的 --rb-ink:卡在 0 时 visibility 照样是 visible,整列名字却是透明的
-    const ink = await win.evaluate(() => [...document.querySelectorAll('.rb > :is(.rb-head, .rb-group) .rb-btn > .rb-label')].map((l) => getComputedStyle(l).filter))
-    check(`展开后名字不透明(filter 全为 opacity(1):${ink.filter((f) => f === 'opacity(1)').length}/${ink.length})`, ink.length > 3 && ink.every((f) => f === 'opacity(1)'), ink)
+    const ink = await win.evaluate(() => [...document.querySelectorAll('.rb > :is(.rb-head, .rb-group) .rb-btn > .rb-label')].map(l => {
+      const style = getComputedStyle(l)
+      const full = style.getPropertyValue('--rb-ink').trim() === '1'
+      const opaque = document.documentElement.dataset.platform === 'win'
+        ? style.filter === 'none' && style.maskImage.includes('rgb(0, 0, 0) calc(100% - 12px)')
+        : style.filter === 'opacity(1)'
+      return { ok: full && opaque, filter: style.filter, mask: style.maskImage }
+    }))
+    check(`展开后名字不透明(${ink.filter(f => f.ok).length}/${ink.length})`, ink.length > 3 && ink.every(f => f.ok), ink)
     judge('展开', open)
     const close = await film(win, 520)
     await win.waitForTimeout(300)

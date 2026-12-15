@@ -1209,6 +1209,12 @@ html[data-space-switch-axis='x'][data-space-switch]::view-transition-new(space-w
   visibility: visible;
   transition: visibility 0s, opacity var(--frame-reveal-duration, var(--duration-fast, 0.15s));
 }
+/* The Windows raster path can apply the same ink alpha in the existing
+   edge mask. Leave the separate calm-mode opacity transition intact. */
+[data-platform='win'] .rb > :is(.rb-head, .rb-group) .rb-btn > .rb-label {
+  filter: none;
+  mask-image: linear-gradient(to right, rgb(0 0 0 / var(--rb-ink)) calc(100% - 12px), transparent);
+}
 /* 折叠钮:一枚 »,展开转 180° 成 «,跟条宽同一只表。特异性压过 calm.css 的 `.rb .rb-btn > *`(它的 transition 只写 opacity,会把旋转吞成一跳),
  * 所以它那条 opacity 过渡也一并带上。 */
 .rb > .rb-head .rb-btn > .rb-toggle-ic { transition: rotate var(--duration-base, 0.2s) var(--ease-surface, ease), opacity var(--frame-reveal-duration, var(--duration-fast, 0.15s)); }

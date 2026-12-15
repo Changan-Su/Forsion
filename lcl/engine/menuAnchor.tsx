@@ -523,7 +523,7 @@ interface EdgeNudgeOptions {
  *  里面标了 `data-edge-pin` 的头部(搜索框)钉在顶上、只滚其余部分(engine.css)。 */
 interface EdgeFix { dx: number; maxWidth?: number; dy: number; side?: 'up' | 'down'; gap?: number; maxHeight?: number; scroll?: boolean }
 const sameFix = (a: EdgeFix, b: EdgeFix): boolean => Math.abs(a.dx - b.dx) < 0.5 && Math.abs(a.dy - b.dy) < 0.5 && a.maxWidth === b.maxWidth
-  && a.side === b.side && Math.abs((a.gap ?? 0) - (b.gap ?? 0)) < 0.5 && Math.abs((a.maxHeight ?? -1) - (b.maxHeight ?? -1)) < 0.5 && a.scroll === b.scroll
+  && a.side === b.side && Math.abs((a.gap ?? 0) - (b.gap ?? 0)) < 0.5 && Math.abs((a.maxHeight ?? -1) - (b.maxHeight ?? -1)) < 0.5 && !!a.scroll === !!b.scroll
 /** 测量前要撤掉的、本钩子写过的内联样式(写回由 React 按返回的 style 渲染,这里只临时撤、量完原样放回)。 */
 const EDGE_OWNED = ['translate', 'maxWidth', 'maxHeight', 'top', 'bottom', 'marginTop', 'marginBottom', 'overflowY', 'transformOrigin'] as const
 type EdgeOwnedKey = (typeof EDGE_OWNED)[number]
@@ -557,6 +557,7 @@ export function useEdgeNudge(
       const saved: Array<[EdgeOwnedKey, string]> = []
       for (const k of EDGE_OWNED) {
         if (k !== 'translate' && k !== 'maxWidth' && !owned.current.has(k)) continue
+        if (!el.style[k]) continue
         saved.push([k, el.style[k]])
         el.style[k] = ''
       }
