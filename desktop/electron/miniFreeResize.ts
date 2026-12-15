@@ -282,18 +282,40 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
         // rect using its actual viewport. A clipped card needs compact bounds.
         const backing = actual && contains(actual, card) ? actual : surface.setBounds(card)
         if (!backing) { end(current); return }
-        retained = { local: relative(card, backing), radius }
-        setShape(card, backing, radius)
+        const visible = contains(backing, card) ? card : backing
+        retained = { local: relative(visible, backing), radius }
+        setShape(visible, backing, radius)
         const layout = retainedLayout(backing)!
         current.rebasePaint = layout.id
         arm(() => end(current))
         surface.send(layout)
       })
     },
+    prepareTitleMove(): boolean {
+      const current = gesture
+      if (!current?.rebase) return true
+      // An owned snapshot is still at the previous screen position. A new
+      // native move can continue once the rebased card has actually painted.
+      if (current.rebasePaint !== undefined && !current.coverHold) return false
+      end(current)
+      return true
+    },
+    prepareResize(): void {
+      // The down event establishes its anchor. Preserve an already rebased
+      // cover until the first real size change takes over its paint handshake.
+      if (gesture?.rebasePaint === undefined) finish()
+    },
     start(start: Rect, envelope: Rect, radius: number, edge: string): void {
-      if (gesture?.rebase) end(gesture)
+      let rebaseCover: (() => void) | undefined
+      if (gesture?.rebase) {
+        if (gesture.rebasePaint !== undefined) {
+          rebaseCover = gesture.cover
+          gesture.cover = undefined
+        }
+        end(gesture)
+      }
       const current: Gesture = {
-        start, envelope, requested: start, painted: start, radius, released: false,
+        start, envelope, requested: start, painted: start, radius, released: false, cover: rebaseCover,
         anchorRight: edge.includes('w'), anchorBottom: edge.includes('n'),
       }
       gesture = current
@@ -302,6 +324,7 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
         retained = undefined
         current.backing = backing
         setShape(start, backing, radius)
+        if (current.cover) askToPaint(current, start, backing)
         return
       }
       compactRetained()
@@ -311,11 +334,11 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
         if (current.released && !current.cover) compact(current, false)
         else askToPaint(current, start, start)
       }
-      if (originMoves(start, envelope)) takeCover(current, start, start, prime)
+      if (!current.cover && originMoves(start, envelope)) takeCover(current, start, start, prime)
       else prime()
     },
     request(rect: Rect): boolean {
-      if (!gesture) return false
+      if (!gesture || gesture.rebase) return false
       if (gesture.released) return true
       if (!contains(gesture.envelope, rect)) {
         finish()
@@ -327,7 +350,7 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
     },
     release(): boolean {
       const current = gesture
-      if (!current) return false
+      if (!current || current.rebase) return false
       if (current.released) return true
       current.released = true
       if (!current.backing) {

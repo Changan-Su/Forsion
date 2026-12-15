@@ -174,11 +174,59 @@ describe('Windows Mini free resize surface', () => {
     surface.setBounds.mockClear()
     resize.rebaseRetained(workArea)
     expect(cover).toHaveBeenCalledTimes(1)
-    resize.finish()
+    expect(resize.prepareTitleMove()).toBe(true)
     finishCover(removeCover)
     await vi.waitFor(() => expect(removeCover).toHaveBeenCalledTimes(1))
     expect(surface.setBounds).not.toHaveBeenCalled()
     expect(resize.bounds()).toEqual(card)
+  })
+
+  it('keeps the title snapshot through a second grip before the rebased layout paints', async () => {
+    vi.useFakeTimers()
+    try {
+      const workArea = { x: 0, y: 0, width: 1024, height: 728 }
+      const original = { x: 536, y: 77, width: 420, height: 444 }
+      const moved = { ...original, x: 446 }
+      const { surface } = resizeFixture()
+      const releaseCover = vi.fn()
+      const cover = vi.fn().mockResolvedValue(releaseCover)
+      let viewport = workArea
+      surface.setBounds.mockImplementation(rect => (viewport = rect))
+      const resize = createMiniFreeResize({ ...surface, cover, readBacking: () => viewport })
+      expect(resize.reserveBeforeShow(original, workArea, 16)).toBe(true)
+      viewport = { ...workArea, x: -90 }
+      resize.rebaseRetained(workArea)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(viewport).toEqual(workArea)
+      expect(resize.prepareTitleMove()).toBe(false)
+      const rebasePaint = surface.send.mock.lastCall![0].id
+      surface.setBounds.mockClear()
+
+      // The IPC anchor resets the grip, then the queue starts it only when
+      // actual pointer movement reports a new size.
+      resize.prepareResize()
+      expect(resize.request(moved)).toBe(false)
+      expect(releaseCover).not.toHaveBeenCalled()
+      const envelope = miniFreeResizeEnvelope(moved, 'n', min, max, workArea)!
+      resize.start(moved, envelope, 16, 'n')
+      const firstGripPaint = surface.send.mock.lastCall![0].id
+      const changed = resizeFromEdge(moved, 'n', 0, 35, min, max, workArea)
+      expect(resize.request(changed)).toBe(true)
+      resize.painted(rebasePaint)
+      await vi.advanceTimersByTimeAsync(48)
+      expect(releaseCover).not.toHaveBeenCalled()
+      expect(surface.send.mock.lastCall![0].id).toBe(firstGripPaint)
+      resize.painted(firstGripPaint)
+      await vi.advanceTimersByTimeAsync(48)
+      expect(releaseCover).toHaveBeenCalledOnce()
+      expect(cover).toHaveBeenCalledOnce()
+      expect(surface.setBounds).not.toHaveBeenCalled()
+      expect(resize.release()).toBe(true)
+      resize.painted(surface.send.mock.lastCall![0].id)
+      expect(resize.bounds()).toEqual(changed)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('keeps the native backing fixed, clips only acknowledged layouts, and restores the final rect on release', () => {
