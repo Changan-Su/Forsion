@@ -28,6 +28,8 @@ import { unitWindowId, windowKind } from '../windowKind'
 import { PluginLogo } from '../components/PluginLogo'
 import { cardTypes } from './homeCardTypes'
 import { calendarAvailable, installCalendarSpace, installCalendarViews, removeCalendarSpace } from './calendar'
+export { openMuseHome } from '../views/openMuseHome'
+import { MUSE_SPACE_KEY, standaloneMuse } from './musePreference'
 import { museAvailable, installMuseSpace, installMuseViews, removeMuseSpace } from './muse'
 
 import { homepageAvailable, installHomepageSpace, installHomepageViews, removeHomepageSpace, useHomepageClaimed } from './homepage'
@@ -55,6 +57,7 @@ registerMessages({
   'browser.stop': { zh: '停止', en: 'Stop' },
   'browser.placeholder': { zh: '输入网址或搜索词', en: 'Enter a URL or search' },
   'browser.openExternal': { zh: '用系统浏览器打开', en: 'Open in system browser' },
+  'muse.standalone': { zh: '显示独立的卜算子 Space', en: 'Show a separate Muse Space' },
   'browser.inAppLinks': { zh: '应用内链接用内置浏览器打开', en: 'Open in-app links in the built-in browser' },
   'terminal.title': { zh: '终端', en: 'Terminal' },
   'terminal.desc': { zh: '应用内的真终端（登录 shell，支持 vim/top/ssh）。', en: 'A real terminal inside the app (login shell; vim/top/ssh work).' },
@@ -171,7 +174,11 @@ export const BUILTINS: BuiltinDef[] = [
     description: () => tr('muse.builtinDesc'),
     available: museAvailable,
     install: installMuseViews,
-    installSpace: installMuseSpace,
+    installSpace: () => {
+      const separate = standaloneMuse()
+      useBuiltins.setState({ standaloneMuse: separate })
+      if (separate) installMuseSpace()
+    },
     removeSpace: removeMuseSpace,
   },
 ]
@@ -197,6 +204,7 @@ function applyBuiltin(def: BuiltinDef, on: boolean): void {
 interface BuiltinState {
   enabled: Record<string, boolean>
   /** 应用内 http(s) 链接是否走内置浏览器(缺省关 = 交给系统浏览器,见 linksOn)。 */
+  standaloneMuse: boolean
   inAppLinks: boolean
   toggle(id: string, on: boolean): void
   setInAppLinks(on: boolean): void
@@ -204,6 +212,7 @@ interface BuiltinState {
 
 export const useBuiltins = create<BuiltinState>((set, get) => ({
   enabled: Object.fromEntries(BUILTINS.map((b) => [b.id, builtinEnabled(b.id)])),
+  standaloneMuse: standaloneMuse(),
   inAppLinks: linksOn(),
   toggle: (id, on) => {
     if (id === 'calendar' && PRODUCT.nativeFeatures !== undefined) return
@@ -215,6 +224,14 @@ export const useBuiltins = create<BuiltinState>((set, get) => ({
   },
   setInAppLinks: (on) => { writeFlag(LINKS_KEY, on); set({ inAppLinks: on }) },
 }))
+
+function setStandaloneMuse(on: boolean) {
+  const { enabled } = useBuiltins.getState()
+  useBuiltins.setState({ standaloneMuse: on })
+  if (!enabled.muse || !museAvailable()) return
+  if (on) installMuseSpace()
+  else removeMuseSpace()
+}
 
 function applyToggle(def: BuiltinDef, on: boolean): void {
   applyBuiltin(def, on)
@@ -311,6 +328,7 @@ export function installBuiltins(): void {
   // 另一个窗口改了开关 → 本窗口跟着生效(每个渲染进程各有一份 store,只读 localStorage 快照
   // 会让 detached 窗继续用早已被关掉的内置能力)。
   window.addEventListener('storage', (e) => {
+    if (e.key === MUSE_SPACE_KEY) { setStandaloneMuse(standaloneMuse()); return }
     if (e.key === LINKS_KEY) { useBuiltins.setState({ inAppLinks: linksOn() }); return }
     const def = BUILTINS.find((b) => key(b.id) === e.key)
     if (!def || !def.available() || (def.id === 'calendar' && PRODUCT.nativeFeatures !== undefined)) return
@@ -331,6 +349,7 @@ export function installBuiltins(): void {
 export const BuiltinPluginsSection: React.FC = () => {
   const { t } = useI18n()
   const enabled = useBuiltins((s) => s.enabled)
+  const separate = useBuiltins(s => s.standaloneMuse)
   const inAppLinks = useBuiltins((s) => s.inAppLinks)
   const calendarClaimed = usePluginStore((s) => !!claimedHostView(s, 'calendar'))
   const homeClaimed = useHomepageClaimed()
@@ -352,6 +371,15 @@ export const BuiltinPluginsSection: React.FC = () => {
             </div>
             <SettingsSwitch checked={!!enabled[b.id]} label={b.name()} onChange={(on) => toggle(b.id, on)} />
           </div>
+          {b.id === 'muse' && enabled.muse && (
+            <div className="plugin-card-subrow">
+              <span>{t('muse.standalone')}</span>
+              <SettingsSwitch checked={separate} label={t('muse.standalone')} onChange={on => {
+                writeFlag(MUSE_SPACE_KEY, on)
+                setStandaloneMuse(on)
+              }}/>
+            </div>
+          )}
           {b.id === 'home' && enabled.home && !homeClaimed && <>
             <button className="btn ghost sm" onClick={()=>settings(true)}>{t('home.manageDashboards')}</button>
             {manage && <Suspense fallback={null}><HomeMaintenance close={()=>settings(false)}/></Suspense>}

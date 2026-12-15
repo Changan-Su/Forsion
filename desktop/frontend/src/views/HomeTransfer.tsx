@@ -7,19 +7,52 @@ import { getView } from '@lcl/engine'
 import { registerMessages, useI18n } from '../i18n'
 import { homeTarget } from '../services/engine/targets'
 import { previousHome, readHomeDashboard, importHomeWidget } from '../services/backendService'
-import { useWidget } from '../services/widgetClient'
+import {
+  linkedSource,
+  preparePublication,
+  publisherScope,
+  startPublishing,
+  stopPublishing,
+} from './homeWidgetPublisher'
+import { serializeWidget } from './homeWidgetSync'
+import { useWidget, type WidgetOriginal } from '../services/widgetClient'
 import {
   copyRaw,
   describeTemplate,
   digest,
   inspectTemplate,
   instantiate,
+  vaultCopy,
   packageOf,
   type TemplateCard,
 } from './homePortable'
 import { portableWidget } from '../../../../tangu-agent/src/contracts/portableWidget'
 
 registerMessages({
+  'homeSync.publish': { zh: '自动同步原件', en: 'Sync original automatically' },
+  'homeSync.disclose': {
+    zh: '当前智库成员将看到组件定义和今后的修改。此设备打开该智库时自动更新，不包含记录和本地操作状态。请先检查定义中的私人内容。',
+    en: 'Vault members can see this definition and future edits. Updates run while this vault is open here. Excludes records and local state. Review definitions for private content.',
+  },
+  'homeSync.stop': { zh: '停止同步，保留已存副本', en: 'Stop syncing and keep the last copy' },
+  'homeSync.unavailable': {
+    zh: '含外部资源或不支持的操作，仅保留位置。',
+    en: 'External resources or unsupported actions. Position only.',
+  },
+  'homeSync.error': {
+    zh: '组件同步失败。请检查原件是否变更、智库文件是否冲突。已保存的原件不会被覆盖。',
+    en: 'Sync failed. Check the original and vault for conflicts. Existing copies are preserved.',
+  },
+  'homeTransfer.genericName': { zh: '主页', en: 'Home' },
+  'homeTransfer.store': { zh: '存入当前智库', en: 'Save to current vault' },
+  'homeTransfer.sync': {
+    zh: '创建独立仪表盘。启用同步后，其他设备及智库成员也能看到副本和勾选的组件原件。数据源需重新关联。',
+    en: 'Create a separate dashboard. With sync enabled, other devices and vault members can see this copy and selected widget definitions. Reconnect data sources.',
+  },
+  'homeTransfer.storeFailed': {
+    zh: '无法确认写入，请先检查当前智库中的文件。',
+    en: 'Could not confirm the save. Check your vault files first.',
+  },
   'homeTransfer.PositionOnlyReconnectAfterImport': {
     zh: '仅保留位置，需重新关联',
     en: 'Position only. Reconnect after import.',
@@ -88,6 +121,65 @@ registerMessages({
 })
 
 type Row = { card: TemplateCard; widgetId?: string }
+function DynamicCandidate({
+  id,
+  selected,
+  choose,
+}: {
+  id: string
+  selected: boolean
+  choose: (w?: WidgetOriginal) => void
+}) {
+  const state = useWidget(id)
+  const { t } = useI18n()
+  const [scope] = useState(() => publisherScope())
+  const [linked, set] = useState(() => linkedSource(scope, id))
+  const [stopping, stop] = useState(false)
+  const [stopError, setStopError] = useState(false)
+  if (state.status === 'loading' && !linked) return <small>…</small>
+  const widget = state.status === 'ok' ? state.widget : undefined
+  let valid = false
+  try {
+    if (widget && widget.createdAt && scope) valid = !!serializeWidget(widget, '0'.repeat(32))
+  } catch {
+    /* unsupported */
+  }
+  return (
+    <section>
+      {valid && widget ? (
+        <label>
+          <input type="checkbox" checked={selected} onChange={(e) => choose(e.target.checked ? widget : undefined)} />
+          {t('homeSync.publish')} · {widget.title || widget.name}
+        </label>
+      ) : (
+        <small>{t('homeSync.unavailable')}</small>
+      )}
+      {linked && (
+        <button
+          type="button"
+          disabled={stopping}
+          onClick={async () => {
+            stop(true)
+            setStopError(false)
+            try {
+              await stopPublishing(scope, id)
+              set(undefined)
+              choose()
+            } catch {
+              setStopError(true)
+            } finally {
+              stop(false)
+            }
+          }}
+        >
+          {t('homeSync.stop')}
+        </button>
+      )}
+      {stopError && <small role="alert">{t('homeSync.error')}</small>}
+      {selected && <small>{t('homeSync.disclose')}</small>}
+    </section>
+  )
+}
 function Candidate({ row, select }: { row: Row; select: (content?: string) => void }) {
   const state = useWidget(row.widgetId)
   const { t } = useI18n()
@@ -99,8 +191,7 @@ function Candidate({ row, select }: { row: Row; select: (content?: string) => vo
       /* keep only a slot */
     }
   }
-  if (!content && !row.card.definition)
-    return <small>{t('homeTransfer.PositionOnlyReconnectAfterImport')}</small>
+  if (!content && !row.card.definition) return <small>{t('homeTransfer.PositionOnlyReconnectAfterImport')}</small>
   return (
     <label>
       <input
@@ -135,15 +226,9 @@ function Preview({ rows, portable }: { rows: Row[]; portable: boolean }) {
         const missing = !view && !['slot', 'widget'].includes(c.kind)
         const reconnect =
           portable &&
-          (c.needsSource ||
-            c.kind === 'amadeus-db' ||
-            c.kind === 'slot' ||
-            (c.kind === 'widget' && !c.definition))
+          (c.needsSource || c.kind === 'amadeus-db' || c.kind === 'slot' || (c.kind === 'widget' && !c.definition))
         return (
-          <div
-            key={i}
-            style={{ gridColumn: 'span ' + c.w, gridRow: 'span ' + Math.min(5, Math.max(2, c.h)) }}
-          >
+          <div key={i} style={{ gridColumn: 'span ' + c.w, gridRow: 'span ' + Math.min(5, Math.max(2, c.h)) }}>
             <strong>
               <Icon size={13} />
               {label ||
@@ -180,6 +265,7 @@ export function HomeTransfer({
   databases,
   names,
   vault,
+  storeCopy,
   muse,
   close,
   create,
@@ -193,6 +279,7 @@ export function HomeTransfer({
   databases: string[]
   names: string[] | null
   vault: string
+  storeCopy?: (base: string, text: string) => Promise<void>
   muse: boolean
   close: () => void
   available: (title: string) => boolean
@@ -208,13 +295,14 @@ export function HomeTransfer({
   const [error, fail] = useState(false)
   const [busy, mark] = useState(false)
   const [raw, remember] = useState('')
-  const [backup, privateCopy] = useState(false)
+  const [output, setOutput] = useState<'share' | 'vault' | 'backup'>('share')
+  const backup = output === 'backup'
+  const syncing = output === 'vault'
   const [edited, rename] = useState<string>()
   const [revision, retry] = useState(0)
   const [checking, check] = useState(false)
   const saving = useRef(false)
-  const base =
-    stem(name || file?.name || '') || templates.find((x) => x.id === template)?.name || t('homeFiles.New')
+  const base = stem(name || file?.name || '') || templates.find((x) => x.id === template)?.name || t('homeFiles.New')
   const seed =
     base
       .replace(/[^\p{L}\p{N}_ -]/gu, ' ')
@@ -228,8 +316,7 @@ export function HomeTransfer({
   const brief = muse && !!getView('home-brief')
   const project = template === 'project'
   const ready =
-    (!project || databases.includes(dbPath)) &&
-    (!builtin || blank || templates.some((item) => item.id === template))
+    (!project || databases.includes(dbPath)) && (!builtin || blank || templates.some((item) => item.id === template))
   useEffect(() => {
     let active = true
     show(undefined)
@@ -247,9 +334,7 @@ export function HomeTransfer({
       }
       let text = ''
       if (name) {
-        const page = await (restore
-          ? previousHome(homeTarget(), name)
-          : readHomeDashboard(homeTarget(), 'human', name))
+        const page = await (restore ? previousHome(homeTarget(), name) : readHomeDashboard(homeTarget(), 'human', name))
         if (!page || (restore && page.version !== restore)) throw Error()
         text = page.text
       } else if (file) text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
@@ -274,21 +359,7 @@ export function HomeTransfer({
     return () => {
       active = false
     }
-  }, [
-    file,
-    name,
-    restore,
-    json,
-    template,
-    calendar,
-    brief,
-    dbPath,
-    vault,
-    project,
-    ready,
-    exporting,
-    revision,
-  ])
+  }, [file, name, restore, json, template, calendar, brief, dbPath, vault, project, ready, exporting, revision])
   const save = async () => {
     if (exporting || saving.current || !rows || !available(title) || !ready) return
     rename(title)
@@ -339,13 +410,53 @@ export function HomeTransfer({
   let data = backup ? raw : ''
   if (exporting && rows?.length && !backup) {
     try {
-      const value = JSON.stringify(packageOf(rows.map((r) => r.card)))
+      const value = JSON.stringify(
+        packageOf(rows.map((r) => (syncing ? { ...r.card, definition: undefined } : r.card))),
+      )
       if (new Blob([value]).size <= 1024 * 1024) data = value
     } catch {
       /* private backup remains available */
     }
   }
-  const filename = backup ? name : 'Home.forsion-home.json'
+  const [links, setLinks] = useState<Record<string, WidgetOriginal>>({})
+  const [syncError, reportSync] = useState(false)
+  const copyName = t('homeTransfer.genericName')
+  const store = async () => {
+    if (!storeCopy || !data || saving.current) return
+    saving.current = true
+    mark(true)
+    try {
+      const linked = new Map<number, string>()
+      reportSync(false)
+      const scope = publisherScope()
+      const prepared = new Map<string, Awaited<ReturnType<typeof preparePublication>>>()
+      try {
+        for (const [i, r] of (rows ?? []).entries()) {
+          if (r.widgetId && links[r.widgetId]) {
+            const result = prepared.get(r.widgetId) ?? (await preparePublication(scope, r.widgetId, links[r.widgetId]))
+            prepared.set(r.widgetId, result)
+            linked.set(i, result.key)
+          }
+        }
+      } catch {
+        reportSync(true)
+        return
+      }
+      await storeCopy(copyName, await vaultCopy(data, linked))
+      const results = await Promise.allSettled([...prepared].map(([id, result]) => startPublishing(scope, id, result)))
+      if (results.some((r) => r.status === 'rejected')) {
+        const { panelToast } = await import('../components/PanelNotice')
+        panelToast(t('homeSync.paused'), true)
+      }
+      close()
+    } catch {
+      fail(true)
+    } finally {
+      saving.current = false
+      mark(false)
+    }
+  }
+  const filename = syncing ? copyName + '.dashboard.md' : backup ? name : 'Home.forsion-home.json'
   const heading = exporting
     ? t('homeTransfer.Export') + '「' + base + '」'
     : restore
@@ -369,9 +480,7 @@ export function HomeTransfer({
             }
           }}
         />
-        {names && !busy && !available(title) && (
-          <small role="alert">{t('homeTransfer.EnterAValidUnusedName')}</small>
-        )}
+        {names && !busy && !available(title) && <small role="alert">{t('homeTransfer.EnterAValidUnusedName')}</small>}
       </label>
       <div className="home-folder">
         <FolderOpen size={16} />
@@ -405,7 +514,11 @@ export function HomeTransfer({
       }
       action={
         exporting ? (
-          data && !checking ? (
+          syncing ? (
+            <button className="home-primary" disabled={!data || checking || busy} onClick={() => void store()}>
+              {t('homeTransfer.store')}
+            </button>
+          ) : data && !checking ? (
             <a
               className="home-primary"
               href={'data:application/octet-stream;charset=utf-8,' + encodeURIComponent(data)}
@@ -426,27 +539,37 @@ export function HomeTransfer({
         )
       }
     >
+      {syncError && syncing && <p role="alert">{t('homeSync.error')}</p>}
       {error && (
         <p role="alert">
-          {t('homeFiles.CheckTheEngineFile')}{' '}
+          {t(syncing ? 'homeTransfer.storeFailed' : 'homeFiles.CheckTheEngineFile')}{' '}
           {!rows && <button onClick={() => retry((n) => n + 1)}>{t('homeFiles.Refresh')}</button>}
         </p>
       )}
       {!rows && !error && ready && <small>…</small>}
       {exporting && rows ? (
-        <fieldset disabled={checking}>
+        <fieldset disabled={checking || busy}>
           {!!rows.length && (
             <HomeOption
-              selected={!backup}
-              onClick={() => privateCopy(false)}
+              selected={output === 'share'}
+              onClick={() => setOutput('share')}
               icon={<LayoutTemplate size={16} />}
               title={t('homeTransfer.ShareTemplate')}
               detail={t('homeTransfer.KeepsTheLayoutAndDisplaySettings')}
             />
           )}
+          {storeCopy && !!rows.length && (
+            <HomeOption
+              selected={syncing}
+              icon={<FolderOpen size={16} />}
+              title={t('homeTransfer.store')}
+              detail={t('homeTransfer.sync')}
+              onClick={() => setOutput('vault')}
+            />
+          )}
           <HomeOption
             selected={backup}
-            onClick={() => privateCopy(true)}
+            onClick={() => setOutput('backup')}
             icon={<Archive size={16} />}
             title={t('homeTransfer.PrivateBackup')}
             detail={t('homeTransfer.IncludesOriginalSettingsAndPathsKeep')}
@@ -454,7 +577,22 @@ export function HomeTransfer({
           {!backup &&
             rows.map(
               (row, i) =>
-                row.widgetId && (
+                row.widgetId &&
+                (syncing ? (
+                  <DynamicCandidate
+                    key={i}
+                    id={row.widgetId}
+                    selected={!!links[row.widgetId]}
+                    choose={(widget) =>
+                      setLinks((prev) => {
+                        const copy = { ...prev }
+                        if (widget) copy[widget.id] = widget
+                        else delete copy[row.widgetId!]
+                        return copy
+                      })
+                    }
+                  />
+                ) : (
                   <Candidate
                     key={i}
                     row={row}
@@ -462,9 +600,7 @@ export function HomeTransfer({
                       check(true)
                       try {
                         const definition = content ? { content, sha256: await digest(content) } : undefined
-                        show((prev) =>
-                          prev?.map((r, j) => (i === j ? { ...r, card: { ...r.card, definition } } : r)),
-                        )
+                        show((prev) => prev?.map((r, j) => (i === j ? { ...r, card: { ...r.card, definition } } : r)))
                       } catch {
                         fail(true)
                       } finally {
@@ -472,7 +608,7 @@ export function HomeTransfer({
                       }
                     }}
                   />
-                ),
+                )),
             )}
           {!backup && !data && <p role="alert">{t('homeTransfer.TemplateExceedsLimitsDownloadAPrivate')}</p>}
         </fieldset>

@@ -1,4 +1,4 @@
-import { VAULT_WORK_MAX_BYTES, VaultCutoverWriteError, vaultWorkSizeMessage } from '../../core/amadeusWorkProtocol.js';
+import { VaultCutoverWriteError } from '../../core/amadeusWorkProtocol.js';
 import { amadeusWorkLifecycle } from '../../services/amadeusWorkLifecycle.js';
 /**
  * Amadeus 笔记库 + Calendar 日程工具(双后端:host 本地磁盘 / 云端 brain.amadeus)。
@@ -1128,8 +1128,7 @@ export function amadeusOnlinePromptSection(ctx?: VaultContext, notesAllowed = tr
   const name = JSON.stringify(vault.ref.name);
   const access = workRoot
     ? `For file tools and foreground commands use the temporary working copy at ${JSON.stringify(workRoot)}. Pass absolute paths to file tools, and use an explicit cd to this path in run_bash when the session has its own working directory. The copy downloads on first use and changes are saved online at the end of the turn. For work on the same note, stick with either the file tools or the note tools. Load the amadeus-note-format skill before editing a structured note with file tools. `
-    : 'You cannot run commands or use filesystem tools in this library. ' +
-      ((vault.notes?.work?.bytes ?? 0) > VAULT_WORK_MAX_BYTES ? `${vaultWorkSizeMessage(false)} ` : '');
+    : 'You cannot run commands or use filesystem tools in this library. Local project files and shell commands are independent of the online library. ';
   return '## Amadeus notes (online)\n' +
     `The current Amadeus library is ${name} (online). ` + access +
     (vault.notes && notesAllowed

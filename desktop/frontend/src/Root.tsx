@@ -68,6 +68,13 @@ function MobilePreviewFrame({ children }: { children: ReactNode }) {
 }
 
 export function Root() {
+  useEffect(()=>{
+    if (!window.tangu?.platform || !window.tangu.backendStatus) return
+    let active=true
+    let stop:(()=>void)|undefined
+    void import('./views/homeWidgetPublisher').then(m=>{if(active)stop=m.installPublisher()})
+    return ()=>{active=false;stop?.()}
+  },[])
   useBootstrap()
   useEffect(() => installFileDropGuard(), []) // 全局 OS 文件拖放守卫:未被任何视图接手的拖放不再把 SPA 导航冲掉
   useEffect(() => { installStatusBarItems(); installNotificationWiring() }, []) // 状态栏内置项 + 通知事件接线(幂等)

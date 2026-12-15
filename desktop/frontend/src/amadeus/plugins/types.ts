@@ -3963,12 +3963,18 @@ export interface AmadeusPlugin {
 }
 
 /** IDs are stable within the providing plugin. null signals unavailable, [] means empty. */
+export type DatabaseSourceChange = { done: boolean } | { date: string }
 export interface DatabaseSourceContribution {
   id: string
   title: string
+  /** Optional. Compare revision atomically, return false on conflict, and publish a new snapshot after success.
+   * The host only offers fields that are present on the published record and explicitly enabled here. */
+  writable?: readonly ('done' | 'date')[]
+  update?(id: string, revision: string, change: DatabaseSourceChange): boolean | Promise<boolean>
   subscribe(publish: (rows: readonly DatabaseSourceRecord[] | null) => void): () => void
 }
 export interface DatabaseSourceRecord {
+  revision?: string
   id: string
   title: string
   date?: string

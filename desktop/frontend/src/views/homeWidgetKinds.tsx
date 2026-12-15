@@ -3,6 +3,7 @@
  *  卡头(图标 / 标题 / 归属 / 点了去哪)与卡身按 id 前缀分派 —— 只有 w_… 才去问引擎要原件。 */
 import { createContext, Fragment, useContext, useEffect, useState, useSyncExternalStore } from 'react'
 import { CalendarDays, Check, FileText, Globe, Inbox, LayoutGrid, ListTodo, MessagesSquare, Radar, RefreshCw, Sparkles } from 'lucide-react'
+import { openMuseHome } from './openMuseHome'
 import { launchSpace } from '../objects/space'
 import { registerMessages, useI18n } from '../i18n'
 import { WidgetHost, useWidgetTitle } from '../components/WidgetHost'
@@ -94,7 +95,7 @@ export function useHomeWidgetHead(id: string, size = 13): HomeWidgetHead {
   if (isBuiltinWidget(id)) {
     const Icon = BUILTIN_ICON[id]
     const space = BUILTIN_SPACE[id]
-    return { show: true, title: t(builtinKey(id)), owner: '', icon: <Icon size={size} />, open: space ? () => launchSpace(space) : undefined }
+    return { show: true, title: t(builtinKey(id)), owner: '', icon: <Icon size={size} />, open: space === 'muse' ? () => void openMuseHome() : space ? () => launchSpace(space) : undefined }
   }
   if (plug) {
     const spec = plugin?.widgets?.find((w) => w.id === plug.widgetId)
@@ -107,7 +108,7 @@ export function useHomeWidgetHead(id: string, size = 13): HomeWidgetHead {
       title: locale === 'en' && spec.titleEn ? spec.titleEn : spec.title,
       owner: pluginDisplayName(plugin, locale),
       icon: Vocab ? <Vocab size={size} /> : plugin.iconUrl ? <img className="hp-wcard-pic" src={plugin.iconUrl} alt="" style={{ width: size, height: size }} /> : <LayoutGrid size={size} />,
-      open: space ? () => launchSpace(space) : undefined,
+      open: space === 'muse' ? () => void openMuseHome() : space ? () => launchSpace(space) : undefined,
     }
   }
   return { show: true, title: agent.title, owner: agent.owner, icon: <LayoutGrid size={size} /> }
@@ -295,7 +296,7 @@ function PluginBody({ pluginId, widgetId }: { pluginId: string; widgetId: string
 function MuseTodosBody(): React.JSX.Element {
   const { t } = useI18n()
   const { todos } = useMuseTodosLive(20_000)
-  const go = (): void => launchSpace('muse')
+  const go = (): void => { void openMuseHome() }
   const shown = (todos ?? []).slice(0, 4)
   return (
     <HomeList empty={todos ? t('home.w.museTodosEmpty') : ''}
@@ -306,7 +307,7 @@ function MuseTodosBody(): React.JSX.Element {
 function MuseTrackingBody(): React.JSX.Element {
   const { t } = useI18n()
   const tracks = useMuseTracksLive(60_000)
-  const go = (): void => launchSpace('muse')
+  const go = (): void => { void openMuseHome() }
   return (
     <HomeList empty={tracks ? t('home.w.museTrackingEmpty') : ''}
       rows={(tracks ?? []).slice(0, 4).map((e, i) => ({ key: e.id, time: trackWhen(e.date), now: i === 0, title: e.name, onClick: go }))} />
