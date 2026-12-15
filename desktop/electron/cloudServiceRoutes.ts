@@ -46,10 +46,21 @@ export class CloudServiceRoutes {
       return next
     })
   }
-  private async time(origin: string, path: string) {
+  startAutomatic(profile: { isPackaged: boolean; harness: boolean; sandbox: boolean; customProfile: boolean }) {
+    // Isolated test profiles each own a main process and would otherwise all
+    // probe the same cloud from the same network. Manual refresh stays available.
+    if (!profile.isPackaged || profile.harness || profile.sandbox || profile.customProfile) return
+    const run = () => this.refresh().catch(err => console.warn('[cloud-routes]', String(err)))
+    void run()
+    const timer = setInterval(run, 120_000)
+    timer.unref()
+    return () => clearInterval(timer)
+  }
+  private async time(origin: string, path: string): Promise<number | null | 'limited'> {
     const start = performance.now()
     try {
       const r = await this.transport(origin + path, { method:'HEAD', redirect:'error', signal:AbortSignal.timeout(3500) })
+      if (r.status === 429) return 'limited'
       if (!r.ok || !r.headers.get('content-type')?.includes('application/json') ||
           (origin === serviceEdge && r.headers.get('X-Forsion-Relay-Edge') !== 'hk-api-v1')) return null
       return Math.round(performance.now() - start)
@@ -61,20 +72,20 @@ export class CloudServiceRoutes {
     const readings: ServiceRouteState['readings'] = {}
     // One pair at a time. HEAD probes never run inference or duplicate a user request.
     for (const id of Object.keys(probePaths) as ApiService[]) {
-      const modelProbe = id === 'chat' || id === 'tts' || id === 'catalog'
       const direct: number[] = [], hk: number[] = [], pairedDirect: number[] = [], pairedHk: number[] = []
       let wins = 0
       for (let i=0; i<(available ? 6 : 1); i++) {
         const [a,b] = await Promise.all([this.time(canonicalCloud, probePaths[id]),
           available ? this.time(serviceEdge, probePaths[id]) : null])
+        // A quota response says nothing about latency. Stop this round without
+        // overwriting the last complete measurements or extending their lifetime.
+        if (a === 'limited' || b === 'limited') return
         if (a !== null) direct.push(a)
         if (b !== null) hk.push(b)
         if (a !== null && b !== null) { pairedDirect.push(a); pairedHk.push(b); if (b<a) wins++ }
-        if (i === 1 && (!hk.length || !direct.length)) break
-        // selectNode needs six pairs and at least five HK wins. Once two
-        // complete pairs favour direct, no remaining sample can switch it.
-        // Keep each filter independent: one catalog can be unavailable.
-        if (modelProbe && pairedDirect.length - wins >= 2) break
+        // Allow a second attempt to determine availability. After that a
+        // missed pair or two direct wins rule out six pairs with five HK wins.
+        if (i >= 1 && (pairedDirect.length < i + 1 || pairedDirect.length - wins >= 2)) break
       }
       const reading: RouteReading = { direct:median(pairedDirect.length ? pairedDirect : direct),
         hk:median(pairedHk.length ? pairedHk : hk), pairs:pairedDirect.length, hkWins:wins }
