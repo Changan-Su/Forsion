@@ -4,7 +4,7 @@ const { spawnSync } = require('node:child_process');
 const root = path.resolve(__dirname, '../..');
 const suites = {
   'tangu-agent': [
-    'test/personaMigration.test.ts',
+    'test/personaMigration.test.ts', 'src/services/agentLoop.amadeusVault.test.ts',
     'src/services/dbRowMerge.test.ts',
     'test/agentMail.test.ts',
     'src/services/agentLoop.delivery.test.ts', 'src/tools/documentRevisionDocx.test.ts', 'test/museScheduleDelivery.test.ts', 'src/plugins/lifecycle.test.ts',

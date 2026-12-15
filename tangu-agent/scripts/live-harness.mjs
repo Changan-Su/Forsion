@@ -1746,7 +1746,7 @@ if (ONLY.has('notebook') && !NOTEBOOK_NEG) {
 const FAKE_CLOUD = ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('pluginaware') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url }) : null;
 // marketplace / marketplacechat(11-23):在 server 的商店夹具前挡一层,列表带 include=collected 时多一条 skills.sh 收录技能(lib/market-collected-live.mjs)。
 const ONLINE_VAULT = onlineVaultFixture ? await onlineVaultFixture.startOnlineVaultNotes(TOKEN, OUT, {
-  workingCopy: ONLY.has('onlinevault') || ONLY.has('onlineseal'), cutover: ONLY.has('onlineseal'),
+  localShell: ONLY.has('onlinevault'), cutover: ONLY.has('onlineseal'),
 }) : null;
 const MARKET_FRONT = (ONLY.has('marketplace') || ONLY.has('marketplacechat')) && process.env.TANGU_LIVE_CLOUD_URL ? await startCollectedMarketFront(process.env.TANGU_LIVE_CLOUD_URL) : null;
 
@@ -5051,7 +5051,7 @@ try {
   // 负对照 = dist 里两处:services/agentLoop.js 的 `if (!imageInputs.length && contextImages?.images.length)` 前加 `false && `,
   // tools/builtin/imageEdit.js 的 previousOutputs 开头 `if (refs === undefined) return []` 改成 `return []`(②③ 须红)。
   await scenario('onlinevault-notes', 'Online independent library: read and update a note', () => ONLINE_VAULT.run(run));
-  await scenario('onlinevault', 'Online library working copy: edit, save a conflict copy and recover after restart', () => ONLINE_VAULT.run(run, restartOnlineVaultEngine));
+  await scenario('onlinevault', 'Remote note edit and independent local shell without mounting the online library', () => ONLINE_VAULT.run(run));
   await scenario('onlineseal', 'Online library cutover: confirm, block model edits and resume', () => ONLINE_VAULT.runSeal(run, api, home));
   await scenario('imagerecovery', '断线动图恢复：聊天工具入口、会话持久化和确认扣费', () => imageRecoveryLive({ run, api, cloud: FAKE_CLOUD }));
 

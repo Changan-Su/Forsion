@@ -3,7 +3,8 @@ import { AmadeusWorkingCopy, amadeusWorkNotice } from './amadeusWorkingCopy.js';
 import { amadeusWorkLifecycle } from './amadeusWorkLifecycle.js';
 import { VaultWorkHttpError, VaultWorkTooLargeError, validVaultFileId, vaultWorkSizeMessage, VAULT_WORK_MAX_BYTES } from '../core/amadeusWorkProtocol.js';
 import { amadeusCutoverToolError, isPriorAmadeusCwd, scopeAmadeusWork } from '../tools/amadeusWorkContext.js';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { canonicalFuturePath } from '../sandbox/hostSandboxProtection.js';
 import { accountWorkspaceDir, bindAccount, claimSessionForCurrentAccount, currentAccountId, isMultiAccount, requireAccountId, runWithAccount } from '../core/accountScope.js';
 import { minutesMs, multiAccountLimits } from '../core/multiAccountLimits.js';
 import { admitRun, holdsAdmission, releaseRun, RunAdmissionError, startRunClock, waitingOnUser, type WaitingFor } from './runAdmission.js';
@@ -81,7 +82,7 @@ import { claimInterruptedRun, commitNotice, commitResume, derivedId, ensureUserR
 import { accountChanged } from './cloudAccount.js';
 import { accountCwdDenied, standInSearchDenied } from './accessDomain.js';
 import path from 'node:path';
-import { agentsDir, DEFAULT_AGENT_SLUG, engineLibDir } from '../core/tanguHome.js';
+import { agentsDir, DEFAULT_AGENT_SLUG, engineLibDir, tanguHome } from '../core/tanguHome.js';
 import { renderAboutHuman } from '../agents/humanFolder.js';
 import { getRun, createRun, updateRunStatus, appendStep, listPendingRunsForRecovery, failStaleRuns, completeRunWithMessage } from './runStore.js';
 import type { NotStartedReason } from '../contracts/inflightTool.js';
@@ -2216,8 +2217,26 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   const execMode: 'sandbox' | 'host' =
     isMultiAccount() ? 'host' : agentConfig.execMode === 'host' && profile.capabilities.hostExec ? 'host' : 'sandbox';
   // 工作预设(preset / ps)已在上面按「会话事实」解析并锁定;分档一律查 core/presetTable,不在此处开 if。
-  const cwd: string | undefined = multiAccountCwd(
+  const mountOnlineWorkspace = deps().brain.amadeus?.mountOnlineWorkspace === true;
+  let cwd: string | undefined = multiAccountCwd(
     typeof agentConfig.cwd === 'string' && agentConfig.cwd ? agentConfig.cwd : undefined);
+  // Older default projects point at Sessions inside the last local library.
+  // Keep host tools local without granting that directory (or process.cwd()).
+  if (!mountOnlineWorkspace && execMode === 'host' && !isMultiAccount() && !remote && !standIn &&
+      amadeusVault?.kind === 'online' && (!cwd || isPriorAmadeusCwd(cwd, amadeusVault))) {
+    // If no safe directory is available, leave shell/relative tools blocked.
+    // A workspace failure must not prevent remote reads or recovery.
+    cwd = undefined;
+    try {
+      const base = realpathSync.native(tanguHome());
+      const key = createHash('sha256').update(JSON.stringify([amadeusVault.ref.account, sessionId])).digest('hex');
+      const dir = path.join(base, 'session-work', key);
+      if (canonicalFuturePath(dir) === dir && !isPriorAmadeusCwd(dir, amadeusVault)) {
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+        if (realpathSync.native(dir) === dir) cwd = dir;
+      }
+    } catch { /* Keep remote notes available even on a read-only disk. */ }
+  }
   setRunCwd(cwd); // 项目级技能 <cwd>/.forsion/skills 扫描据此(host 才有 cwd)
   // 手聊 Muse(私聊,或普通会话里切到 Muse;周期 run 不算):系统提示里要补一段聊天口径,见下面 2'')。
   // 它的 Space 目录不用另加可写根 —— fsPolicy.writableRoots 本来就把 agents/<自己>/ 整个算进去。
@@ -2846,7 +2865,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           return answer === save ? 'save' : answer === discard ? 'discard' : undefined;
         },
       } : undefined);
-      if (execMode === 'host' && canAnswerWork() && amadeusVault?.kind === 'online' && amadeusVault.notes?.work && amadeusVault.registeredRoots) {
+      if (mountOnlineWorkspace && execMode === 'host' && canAnswerWork() && amadeusVault?.kind === 'online' && amadeusVault.notes?.work && amadeusVault.registeredRoots) {
         const storage = await lifecycle?.sessionStorageId;
         amadeusWork = new AmadeusWorkingCopy(amadeusVault.ref, amadeusVault.notes.work, sessionId, ac.signal, amadeusVault.registeredRoots,
           undefined, storage, lifecycle?.observeWrite(amadeusVault.ref), lifecycle?.writeBarrier(amadeusVault.ref, undefined, runId));
@@ -3035,7 +3054,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     //     专属文件夹之前:它随 cwd 变化(半稳定),且应当压过通用指引、但不越过用户本轮的话。
     //     仅 host —— 云端 sandbox 的 cwd 是临时工作区,没有用户的项目约定可读。
     //     分步读取(loadProjectDocSafe + wrapProjectDoc)是为了拿 sources/truncated 给 context 视图(H8)。
-    const hasHostWorkspace = execMode === 'host' && ps.hostWorkspace && !isPriorAmadeusCwd(cwd, amadeusVault);
+    const hasHostWorkspace = execMode === 'host' && ps.hostWorkspace && !isPriorAmadeusCwd(cwd, amadeusVault) &&
+      (!!cwd || amadeusVault?.kind !== 'online');
     const projectDocInfo = hasHostWorkspace ? loadProjectDocSafe(cwd) : null;
     if (projectDocInfo) systemParts.push(wrapProjectDoc(projectDocInfo));
     ctxMark('project');
