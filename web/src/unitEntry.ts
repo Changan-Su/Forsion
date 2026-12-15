@@ -1,0 +1,31 @@
+// Install the profile before any imports that read PRODUCT. Session transport belongs to the host.
+import { projectWebCatalog, type PackagedUI } from '../../desktop/shared/unitProduct'
+type Catalog = Parameters<typeof projectWebCatalog>[0] & { memberEngine?: boolean; memberNotes?: boolean; memberData?: boolean }
+const host = window as unknown as {
+  __FORSION_UNIT_PAGE__?: { inventory?: { plugins: PackagedUI['plugin'][] }; member?: { requested?: string; catalog?: Catalog; bundled?: PackagedUI[] } }
+  __FORSION_PRODUCT_RUNTIME__?: ReturnType<typeof projectWebCatalog>['product']
+}
+const page = host.__FORSION_UNIT_PAGE__
+const member = page?.member
+export let unitEntryError: Error | undefined
+try {
+  if (page && member?.catalog) {
+    const catalog = member.catalog
+    const { product, plugins, spaces } = projectWebCatalog(catalog, member.bundled || [], member.requested)
+    host.__FORSION_PRODUCT_RUNTIME__ = product
+    page.inventory = { plugins }
+    Object.assign(member, {
+      spaces, data: catalog.memberData === true,
+      notes: catalog.memberNotes === true && product.nativeFeatures?.includes('amadeus'),
+      engineAvailable: catalog.memberEngine === true && product.agentBackend,
+    })
+    delete member.bundled
+  } else if (page && member) {
+    // Existing gateways supply a precomputed profile and trusted plugin inventory.
+    const legacy = member as { plugins?: PackagedUI['plugin'][] }
+    page.inventory = { plugins: legacy.plugins ?? [] }
+  }
+} catch (error) {
+  // Let bootstrap show the normal retry UI before any renderer or storage starts.
+  unitEntryError = error instanceof Error ? error : new Error('Invalid Unit catalog')
+}

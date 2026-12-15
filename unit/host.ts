@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { startUnitWeb } from '../desktop/electron/unitWeb'
+import { unitProduct } from '../desktop/shared/unitProduct'
 import { resolveProduct } from '../desktop/shared/product'
 import basic from '../desktop/products/basic.json'
 import { readPackage, type InstalledPackage, type CloudServices } from './packages'
@@ -196,13 +197,9 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
   const entryRecords = (entry: WebEntry) => [...records.entries()].filter(([id, r]) => entry.plugins.includes(id) && usable(r)).map(([, r]) => r)
   const entryProducts = new Map(webEntries.map((entry) => [entry, resolveProduct(undefined, { ...basic, market: false, onboarding: false, nativeFeatures: [] })]))
   const refreshOneProduct = (product: ReturnType<typeof resolveProduct>, visible: RecordState[], defaultSpace?: string) => {
-    const spaces = visible.flatMap((r) => [...r.package.spaceIds])
-    product.nativeFeatures = visible.flatMap((r) => r.package.manifest.frontend?.features || [])
-    product.agentBackend = product.nativeFeatures.includes('tangu')
-    product.spaces = spaces.length ? [] : ['home']
-    product.defaultSpace = spaces.includes(defaultSpace || '') ? defaultSpace! : spaces[0] || 'home'
-    // 网页主入口的商店只装首方包(Forsion Extend)提供的页:装了它才开商店入口,没装(如 /admin/)就没有空商店
-    product.market = visible.some((r) => !!r.package.ui?.locked)
+    Object.assign(product, unitProduct(visible.map(({ package: pack }) => ({
+      ids: [...pack.spaceIds], features: pack.manifest.frontend?.features, locked: pack.ui?.locked === true,
+    })), defaultSpace))
   }
   const refreshProduct = () => {
     refreshOneProduct(product, published(), config.defaultSpace)
@@ -391,7 +388,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
         memberLifetime.signal.throwIfAborted()
         const policy = spaceProvider(unitId, identity.userId)
         if (!policy) throw new Error('Member space policy unavailable')
-        return { unitId, userId: identity.userId, memberData: true, memberNotes: !!memberNotes()?.memberNotes, memberEngine: !!managementOptions.memberEngine, ...memberSpaces(published().map(r => r.package), policy, requested) }
+        return { version: config.version, unitId, userId: identity.userId, memberData: true, memberNotes: !!memberNotes()?.memberNotes, memberEngine: !!managementOptions.memberEngine, ...memberSpaces(published().map(r => r.package), policy, requested) }
       } : undefined
   const memberNotes = () => {
     const record = records.get('amadeus')

@@ -4,6 +4,7 @@
  * 主模块求值」——静态 import 会被提升到 body 之前执行,而 amadeus/api.ts 在模块求值时就捕获
  * window.amadeus,dbStore/noteViewStore 也在模块级判断 window.amadeus 并订阅事件。
  */
+import { unitEntryError } from './unitEntry'
 import { getApiBase, getToken, getWebAccount, installWebShim, redirectToLogin, requireLoginForPage } from './webShim'
 import { createCloudAmadeusBridge, setCloudNotify } from './amadeus/cloudBridge'
 import { installCloudCollab } from './amadeus/cloudCollab'
@@ -30,6 +31,7 @@ function loadApp(uiMobile: boolean): Promise<unknown> { return APP_ENTRIES[uiMob
 installStaleBuildRecovery()
 
 async function bootstrap(): Promise<void> {
+  if (unitEntryError) throw unitEntryError
   const path = location.pathname
 
   if ((window as unknown as { __FORSION_UNIT_PAGE__?: unknown }).__FORSION_UNIT_PAGE__) {

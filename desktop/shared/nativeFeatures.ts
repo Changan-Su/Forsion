@@ -19,3 +19,8 @@ export function nativeFeatureEnabled(
 ): boolean {
   return profile.nativeFeatures === undefined ? legacyEnabled : profile.nativeFeatures.includes(feature)
 }
+
+/** Features with member-scoped service adapters. Owner automation and public publishing have no seat adapter. */
+export function isMemberFeature(id: unknown): id is NativeFeatureId {
+  return isNativeFeatureId(id) && (id === 'tangu' || id === 'amadeus' || id === 'calendar')
+}

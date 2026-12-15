@@ -15,13 +15,15 @@ import { IPC } from '@amadeus-shared/ipc'
 import { memberDataAccess } from '../../desktop/shared/memberData'
 import { UNIT_ACCOUNT_DATA_LIMIT_BYTES, pickUnitPreferences } from '../../desktop/shared/unitPreferences'
 
+import type { PluginAccount } from '../../desktop/frontend/src/amadeus/plugins/types'
+
 interface MemberPage {
   data?: boolean
   notes?: boolean
   readOnly?: boolean
   engineAvailable?: boolean
   userId: string
-  account: { status: () => Promise<unknown>; request: (path: string, init?: RequestInit) => Promise<Response> }
+  account: PluginAccount
   spaces: unknown[]
 }
 interface UnitMeta { member?: MemberPage; instanceId: string; name: string; version: string; projection?: 'public' | 'local'; inheritWebAccount?: boolean; localCapabilities?: { vault: boolean; engine: boolean; host: boolean }; visitorEngine?: boolean; browserStorage?: boolean; account?: { apiBase: string; loginPath: string; loginVia?: string; handoffTargets?: string[] }; capabilities?: UnitCloudCapabilities }
@@ -395,6 +397,7 @@ export async function installUnitShim(): Promise<boolean> {
   }
   const w = window as unknown as { tangu?: Record<string, unknown>; __FORSION_PRODUCT_RUNTIME__?: { market?: boolean } }
   // 服务器 Unit 装了首方包(Forsion Extend)才有商店可开(host.ts refreshProduct 按已装的包写 market)
+  const account = member?.account ?? visitor?.capability
   const storePages = !!visitor && w.__FORSION_PRODUCT_RUNTIME__?.market === true
   w.tangu = {
     /** 设备页标志:共享层据此知道「这是别的设备曝出来的面」(插件清单走 unit/plugins)。 */
@@ -412,12 +415,15 @@ export async function installUnitShim(): Promise<boolean> {
     // 商店:网页版装不了插件(marketTypes 空 → 不列目录、不给安装),只开插件提供的页(Extend 的会员 / 积分 / 道具)和投稿。
     // marketList 在这里只当商店入口(rb-market / open-market)的门控键,恒空。
     ...(storePages ? { marketTypes: [], marketList: async () => ({ items: [] }) } : {}),
-    ...(member ? { account: member.account } : {}),
+    ...(account ? {
+      account,
+      ...(typeof account.login === 'function' && typeof account.logout === 'function' ? {
+        forsionLogin: account.login,
+        forsionLogout: async () => { await account.logout(); return { ok: true } },
+      } : {}),
+      onAuthChanged: account.subscribe,
+    } : {}),
     ...(visitor ? {
-      account: visitor.capability,
-      forsionLogin: visitor.login,
-      forsionLogout: async () => { await visitor.account.logout(); return { ok: true } },
-      onAuthChanged: visitor.capability.subscribe,
       onAuthWillChange: visitor.onAuthWillChange,
       // Public Unit directory of this operator (account panel). Fixed read-only path, like accountQuota.
       ...(published ? { unitWebEntries: async () => {
@@ -476,7 +482,7 @@ export async function installUnitShim(): Promise<boolean> {
       } catch { remotePrefs = { ...remotePrefs, ...patch } } // 掉线:本地先并,下次 getConfig 对齐
       return liveConfig()
     },
-    authStatus: member?.account.status || visitor?.account.authStatus || (async () => ({ loggedIn: false, cloudUrl: '', username: meta.name, nickname: meta.name, tokenSource: null })),
+    authStatus: account?.status || (async () => ({ loggedIn: false, cloudUrl: '', username: meta.name, nickname: meta.name, tokenSource: null })),
     ...visitor?.accountPresentation,
     ...(!published && !delegated ? {
     // 直连 provider 元数据(对方已剥 apiKey/baseUrl):模型选择器据此认出直连模型 ——

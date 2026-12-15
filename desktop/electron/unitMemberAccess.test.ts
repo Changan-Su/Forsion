@@ -279,3 +279,40 @@ it('isolates device member data, rejects stale or revoked saves and never resets
     expect(await readFile(file, 'utf8')).toBe('{')
   } finally { await rm(dir, { recursive: true, force: true }) }
 })
+
+it('projects published member adapters and exact packaged UI without a host package list', async () => {
+  const { projectWebCatalog, unitProduct } = await import('../shared/unitProduct')
+  const native = (id: 'tangu' | 'automation') => ({ root: '', spaces: [], spaceIds: new Set([id]),
+    manifest: { id, version: '2.0.0', apiVersion: 1, frontend: { features: [id] } } })
+  const extra = { root: '', spaces: [], spaceIds: new Set(['reader']), entitlement: 'read',
+    manifest: { id: 'addon', version: '3.0.0', apiVersion: 1, requires: ['tangu'] } }
+  const packs = [native('tangu'), native('automation'), extra]
+  const policy = { packages: 'published' as const, entitlements: ['read'], defaultSpace: 'reader' }
+  const imitation = { ...extra, manifest: { id: 'tangu', version: '2.0.0', apiVersion: 1 }, spaceIds: new Set(['tangu']) }
+  expect(memberSpaces([imitation], policy).spaces).toEqual([])
+  const catalog = memberSpaces(packs, policy)
+  expect(catalog.spaces.map(s => s.id)).toEqual(['tangu', 'reader'])
+  const bundle = { plugin: { id: 'addon', version: '3.0.0', packagedSetup() {} },
+    spaces: [{ slug: 'reader', plugin: 'addon', json: '{"id":"reader"}' }] }
+  const projected = projectWebCatalog(catalog, [bundle])
+  expect(projected.product).toEqual(unitProduct([{ ids: ['tangu'], features: ['tangu'] }, { ids: ['reader'] }], 'reader'))
+  expect(projected.plugins).toEqual([bundle.plugin])
+  expect(memberSpaces([extra], policy).spaces).toEqual([])
+  expect(memberSpaces(packs, { ...policy, entitlements: [] }).spaces.map(s => s.id)).toEqual(['tangu'])
+  expect(memberSpaces(packs, { ...policy, packages: [] }).spaces).toEqual([])
+  expect(projectWebCatalog(memberSpaces(packs, { ...policy, preferredSpace: null }), [bundle]).product)
+    .toMatchObject({ defaultSpace: 'home', spaces: ['home'] })
+  expect(() => projectWebCatalog({ spaces: [], activeSpace: null }, [])).toThrow()
+  extra.manifest.version = '4.0.0'
+  expect(projectWebCatalog(memberSpaces(packs, policy), [bundle])).toMatchObject({
+    plugins: [], product: { defaultSpace: 'home', spaces: ['home'] },
+  })
+  expect(() => projectWebCatalog(memberSpaces(packs, policy), [bundle], 'reader')).toThrow()
+  bundle.plugin.version = '4.0.0'
+  expect(projectWebCatalog(memberSpaces(packs, policy), [bundle]).plugins).toHaveLength(1)
+  extra.spaceIds.add('unreviewed')
+  expect(projectWebCatalog(memberSpaces(packs, policy), [bundle])).toMatchObject({
+    plugins: [], product: { defaultSpace: 'home', spaces: ['home'] },
+  })
+  expect(() => projectWebCatalog(memberSpaces(packs, policy), [bundle], 'reader')).toThrow()
+})
