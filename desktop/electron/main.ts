@@ -3272,7 +3272,8 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
   }
   // Chromium stores this region in physical pixels. Drop it BEFORE ordinary
   // native dragging can cross to a monitor with another scale.
-  win.on('will-move', () => {
+  win.on('will-move', (event) => {
+    if (!m.resizeFrom && m.freeResize?.prepareTitleMove() === false) { event.preventDefault(); return }
     if (!m.resizeFrom && !m.suppressMoved) m.freeResize?.finish()
     if (!m.resizeFrom) m.resizeBacking?.clear()
     clearIdleMiniResizeMask(m)
@@ -6539,7 +6540,7 @@ app.whenReady().then(async () => {
       ? { x: Math.round(p.x!), y: Math.round(p.y!) } : screen.getCursorScreenPoint()
     if (start === true || !m.resizeFrom) {
       m.resizeUpdates.flush()
-      m.freeResize?.finish()
+      m.freeResize?.prepareResize()
       // 刚拖到边上、还没判贴边就开始拉:那次判定作废,免得拉到一半被折叠
       if (m.settleTimer) { clearTimeout(m.settleTimer); m.settleTimer = null }
       m.dragging = false
