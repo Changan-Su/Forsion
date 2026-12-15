@@ -1,8 +1,4 @@
 .am-app dialog.dialog-overlay.dialog-frame {
-  --frame-zoom: var(--viewport-zoom, var(--uiz, 1));
-  inset: 0 auto auto 0;
-  width: calc(100vw / var(--frame-zoom));
-  height: calc(100dvh / var(--frame-zoom));
   max-width: none;
   max-height: none;
   margin: 0;
@@ -11,9 +7,6 @@
   color: inherit;
   overflow: hidden;
   container: dialog-frame / size;
-  padding-top: calc(max(0px, max(env(safe-area-inset-top), var(--nc-top, 0) * 1px) - var(--clipped-top, 0px)) / var(--frame-zoom));
-  padding-bottom: calc(max(0px, max(env(safe-area-inset-bottom), var(--nc-bottom, 0) * 1px) - var(--clipped-bottom, 0px)) / var(--frame-zoom));
-  padding-inline: calc(max(0px, env(safe-area-inset-left) - var(--clipped-left, 0px)) / var(--frame-zoom)) calc(max(0px, env(safe-area-inset-right) - var(--clipped-right, 0px)) / var(--frame-zoom));
 }
 .dialog-frame::backdrop { background: transparent; }
 .am-app .dialog-overlay.dialog-frame > .dialog {

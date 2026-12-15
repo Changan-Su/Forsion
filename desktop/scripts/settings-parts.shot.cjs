@@ -61,10 +61,12 @@ const rows = (page) => page.evaluate(() => [...document.querySelectorAll('.setti
   const ctl = r.querySelector('.settings-row-control')
   const row = box(r)
   const c = box(ctl)
+  const choices = [...ctl.querySelectorAll('.seg [role=radio]')].map(box)
+  const contained = choices.every(b => b.w > 0 && b.h > 0 && b.l >= row.l && b.r <= row.r && b.t >= row.t && b.b <= row.b)
   // 内边距按标题的左缩进量(手机设置页整体有 zoom,computed padding 是缩放前的数)
   const pad = r.querySelector('.settings-control-copy').getBoundingClientRect().left - row.l
   const tall = [...ctl.querySelectorAll('.btn, input, select, .settings-stepper')].map((n) => n.getBoundingClientRect().height)
-  return { title: r.querySelector('.settings-control-copy strong').textContent, fit: r.dataset.fit, kind: ctl.firstElementChild?.className || ctl.firstElementChild?.tagName,
+  return { choices, contained, title: r.querySelector('.settings-control-copy strong').textContent, fit: r.dataset.fit, kind: ctl.firstElementChild?.className || ctl.firstElementChild?.tagName,
     sameLine: c.t < title.b && c.b > title.t, right: Math.abs(row.r - pad - c.r) < 2, below: c.t >= title.b - 1, fullWidth: Math.abs(c.w - (row.w - 2 * pad)) < 2, tall }
 }))
 const overflow = (page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
@@ -72,14 +74,29 @@ const overflow = (page) => page.evaluate(() => document.documentElement.scrollWi
 ;(async () => {
   const browser = await chromium.launch({ executablePath: exe(), headless: true })
   try {
-    // ── 手机「通知」:全是开关,和标题同一行、靠右(旧规则:一律掉到下一行靠左) ──
+    // ── 手机「通知」:开关和标题同行靠右。额度提醒有四个选项，空间不足可换行。 ──
     for (const mode of ['light', 'dark']) {
       const { ctx, page, errors } = await open(browser, { form: 'phone', mode, query: 'tab=notifications' })
       const rs = await rows(page)
-      const bad = rs.filter((r) => !(r.fit === 'inline' && r.sameLine && r.right))
-      check(`手机 · 通知(${mode}):${rs.length} 个开关都和标题同一行、靠右`, rs.length >= 5 && !bad.length, bad.map((r) => r.title).join(',') || '')
+      const switches = rs.filter(r => !r.choices.length)
+      const bad = switches.filter((r) => !(r.fit === 'inline' && r.sameLine && r.right))
+      check(`手机 · 通知(${mode}):${switches.length} 个开关都和标题同一行、靠右`, switches.length >= 5 && !bad.length, bad.map((r) => r.title).join(',') || '')
+      const segmented = rs.filter(r => r.choices.length)
+      check(`手机 · 通知(${mode}):额度提醒四项完整可见`, segmented.length === 1 && segmented[0].choices.length === 4
+        && segmented[0].contained && ((segmented[0].sameLine && segmented[0].right) || segmented[0].below), JSON.stringify(segmented))
+      const radios = page.locator('.settings-control-row .seg [role=radio]')
+      for (const button of await radios.all()) {
+        await button.scrollIntoViewIfNeeded()
+        check(`手机 · 通知(${mode}):分段选项未被遮挡`, await button.evaluate(el => {
+          const r = el.getBoundingClientRect()
+          return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
+        }))
+      }
       check(`手机 · 通知(${mode}):不横向溢出、无页面错误`, (await overflow(page)) <= 0 && !errors.length, errors[0] || '')
       await page.screenshot({ path: path.join(OUT, `phone-notifications-${mode}.png`) })
+      await page.setViewportSize({ width: 280, height: 560 })
+      const narrow = (await rows(page)).find(r => r.choices.length)
+      check(`手机 · 通知(${mode}):极窄时四项留在行内`, narrow?.choices.length === 4 && narrow.contained && (await overflow(page)) <= 0)
       await ctx.close()
     }
     // ── 手机演示页:紧凑留右、宽控件换行占满、触屏 36、选了就执行 → 半屏 ──

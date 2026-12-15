@@ -2,7 +2,7 @@ import { tabbables } from '../../hooks/useFocusTrap'
 import { isImeKeyEvent } from '@lcl/engine/ime'
 import { useId, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { useExitGhost } from '@lcl/engine'
-import { useAvailableViewport } from './useAvailableViewport'
+import { useAvailableViewport, usePanelScroll } from './useAvailableViewport'
 import './dialogFrame.css'
 
 // Mount inside the host's .am-app theme scope. Native modality keeps background
@@ -29,33 +29,7 @@ export function DialogFrame({ title, children, footer, onClose, sheet, panelClas
     return () => dialog.close()
   }, [])
   useAvailableViewport(overlay)
-  useLayoutEffect(() => {
-    const box = panel.current!
-    const content = body.current!
-    const reveal = () => {
-      const target = document.activeElement
-      if (target instanceof HTMLElement && box.contains(target) && target !== content)
-        target.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
-    }
-    const fit = () => {
-      // Measure the real chrome, including wrapped actions. Never derive the
-      // threshold from the scroll mode itself (that would oscillate).
-      const css = getComputedStyle(box)
-      const room = box.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom)
-        - 2 * parseFloat(css.rowGap) - box.firstElementChild!.clientHeight - box.lastElementChild!.clientHeight
-      box.toggleAttribute('data-scroll-panel', room < 4 * parseFloat(css.fontSize))
-      reveal()
-    }
-    const observer = new ResizeObserver(fit)
-    observer.observe(box)
-    for (const child of box.children) observer.observe(child)
-    observer.observe(content.firstElementChild!)
-    box.addEventListener('focusin', reveal)
-    return () => {
-      observer.disconnect()
-      box.removeEventListener('focusin', reveal)
-    }
-  }, [])
+  usePanelScroll(panel, body)
   return (
     <dialog ref={overlay} className={sheet ? 'dialog-overlay dialog-frame un-sheet' : 'dialog-overlay dialog-frame'}
       aria-labelledby={titleId} aria-modal="true"

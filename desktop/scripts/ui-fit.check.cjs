@@ -52,6 +52,7 @@ async function run() {
       const [l,r,t,b,...overflow] = result
       assert.ok(l >= -1 && r <= page.viewportSize().width + 1 && t >= top - 1 && b <= bottom + 1 && Math.max(...overflow) <= 1, JSON.stringify(result))
     }
+    await require('./ui-fit-surfaces.cjs')(page, url, settle, reachable)
     for (const [width,height,zoom,lang] of [[960,540,1.1,'zh'],[720,450,1.25,'en'],[360,320,1.25,'en']]) {
       await page.setViewportSize({ width, height })
       await page.goto(url + '?' + lang)
