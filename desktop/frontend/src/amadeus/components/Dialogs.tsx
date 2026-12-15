@@ -1,9 +1,11 @@
 // Small modal dialogs for file-management flows: confirm (delete), prompt (folder name),
 // and folder picker (move a page). They share the .dialog-* styles.
 
+import { isImeKeyEvent } from '@lcl/engine/ime'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { nativeSheetPresenter, presentNativeConfirm } from '@lcl/engine'
 import { registerMessages, useI18n } from '../../i18n'
+import { DialogFrame } from './DialogFrame'
 import { DialogOverlay } from './DialogOverlay'
 
 registerMessages({
@@ -122,39 +124,35 @@ export function PromptDialog({
     onClose()
   }
   return (
-    <DialogOverlay onMouseDown={onClose}>
-      <div className="dialog" onMouseDown={(e) => e.stopPropagation()}>
-        <div className="dialog-title">{title}</div>
-        {label && <div className="dialog-msg">{label}</div>}
-        <input
-          className="dialog-input"
-          autoFocus
-          value={value}
-          onChange={(e) => setValue(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault()
-              submit()
-            } else if (e.key === 'Escape') {
-              onClose()
-            }
-          }}
-        />
-        <div className="dialog-actions">
-          {altLabel && onAlt && (
-            <button className="dialog-btn" data-alt onClick={() => { onAlt(); onClose() }}>
-              {altLabel}
-            </button>
-          )}
-          <button className="dialog-btn" onClick={onClose}>
-            {t('amdlg.cancel')}
+    <DialogFrame title={title} onClose={onClose} footer={
+      <div className="dialog-actions">
+        {altLabel && onAlt && (
+          <button className="dialog-btn" data-alt onClick={() => { onAlt(); onClose() }}>
+            {altLabel}
           </button>
-          <button className="dialog-btn" data-primary onClick={submit}>
-            {confirmLabel ?? t('amdlg.confirm')}
-          </button>
-        </div>
+        )}
+        <button className="dialog-btn" onClick={onClose}>
+          {t('amdlg.cancel')}
+        </button>
+        <button className="dialog-btn" data-primary onClick={submit}>
+          {confirmLabel ?? t('amdlg.confirm')}
+        </button>
       </div>
-    </DialogOverlay>
+    }>
+      {label && <div className="dialog-msg">{label}</div>}
+      <input
+        className="dialog-input"
+        data-initial-focus
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !isImeKeyEvent(e)) {
+            e.preventDefault()
+            submit()
+          }
+        }}
+      />
+    </DialogFrame>
   )
 }
 
