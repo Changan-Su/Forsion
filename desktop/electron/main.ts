@@ -2863,6 +2863,7 @@ interface MiniEntry {
   resizeDock: MiniDockState | null
   resizeMaskActive: boolean
   retainedResizeScale?: number
+  retainedResizeDisplay?: number
   initialVisibility?: 'focus' | 'inactive' | 'hidden'
   initialShowTimer?: ReturnType<typeof setTimeout>
   resizeUpdates: ReturnType<typeof createMiniResizeQueue>
@@ -3123,7 +3124,7 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
   const pinned = restored?.pinned ?? (opts?.pin !== false)
   const card = { x: pos.x, y: pos.y, width, height }
   const display = process.platform === 'win32' ? screen.getDisplayMatching(card) : undefined
-  const initialBacking = display && miniInitialResizeBacking(card, MINI_MAX, display.workArea)
+  const initialBacking = display && miniInitialResizeBacking(card, display.workArea)
   const win = new BrowserWindow({
     width, height,
     x: pos.x,
@@ -3199,6 +3200,7 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
       if (!m.resizeFrom) rememberMiniLayout(m, true)
       const scale = screen.getDisplayMatching(retained ? win.getContentBounds() : bounds).scaleFactor
       m.retainedResizeScale = retained ? scale : undefined
+      m.retainedResizeDisplay = retained ? screen.getDisplayMatching(bounds).id : undefined
       if (retained) m.resizeBacking?.clear()
       else m.resizeBacking?.settle(screen.dipToScreenRect(win, bounds), radius * scale)
     },
@@ -3210,6 +3212,7 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
   // native creation, just as the resize path does, before the renderer paints.
   if (initialBacking && m.freeResize?.reserveBeforeShow(card, initialBacking, 16)) {
     m.retainedResizeScale = display?.scaleFactor
+    m.retainedResizeDisplay = display?.id
     m.initialVisibility = restored?.visible === false ? 'hidden' : QUIET_WINDOWS ? 'inactive' : 'focus'
     // Renderer startup may fail without delivering miniReady or crashing its
     // process. Preserve the ability to see, reload, or close that Mini.
@@ -3262,9 +3265,15 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
     finishMiniInitialVisibility(m)
   })
   win.on('move', () => onMiniMoved(m))
+  if (process.platform === 'win32') {
+    // Electron emits moved from WM_EXITSIZEMOVE, before closing the native
+    // move loop. Wait until programmatic bounds can be applied immediately.
+    win.on('moved', () => setImmediate(() => rebaseMiniBackingAfterMove(m)))
+  }
   // Chromium stores this region in physical pixels. Drop it BEFORE ordinary
   // native dragging can cross to a monitor with another scale.
-  win.on('will-move', () => {
+  win.on('will-move', (event) => {
+    if (!m.resizeFrom && m.freeResize?.prepareTitleMove() === false) { event.preventDefault(); return }
     if (!m.resizeFrom && !m.suppressMoved) m.freeResize?.finish()
     if (!m.resizeFrom) m.resizeBacking?.clear()
     clearIdleMiniResizeMask(m)
@@ -3539,6 +3548,7 @@ function onMiniMoved(m: MiniEntry): void {
     const scale = screen.getDisplayMatching(m.win.getContentBounds()).scaleFactor
     if (m.retainedResizeScale !== scale) {
       m.retainedResizeScale = scale
+      m.retainedResizeDisplay = undefined
       m.freeResize.refreshRetainedShape()
     }
   }
@@ -3548,6 +3558,15 @@ function onMiniMoved(m: MiniEntry): void {
   m.dragging = true
   if (m.settleTimer) clearTimeout(m.settleTimer)
   m.settleTimer = setTimeout(() => onMiniSettled(m), 200)
+}
+
+function rebaseMiniBackingAfterMove(m: MiniEntry): void {
+  if (m.win.isDestroyed() || !m.win.isVisible() || m.suppressMoved || m.dock || m.resizeFrom || !m.freeResize?.hasRetained()) return
+  const card = miniBounds(m)
+  const display = screen.getDisplayMatching(card)
+  if (m.retainedResizeDisplay !== display.id || m.retainedResizeScale !== display.scaleFactor) return
+  if (m.pinned && nearestEdge(card, display.workArea)) return
+  m.freeResize.rebaseRetained(display.workArea)
 }
 
 function onMiniSettled(m: MiniEntry): void {
@@ -6521,14 +6540,14 @@ app.whenReady().then(async () => {
       ? { x: Math.round(p.x!), y: Math.round(p.y!) } : screen.getCursorScreenPoint()
     if (start === true || !m.resizeFrom) {
       m.resizeUpdates.flush()
-      m.freeResize?.finish()
+      const paintedAnchor = m.freeResize?.prepareResize()
       // 刚拖到边上、还没判贴边就开始拉:那次判定作废,免得拉到一半被折叠
       if (m.settleTimer) { clearTimeout(m.settleTimer); m.settleTimer = null }
       m.dragging = false
       m.resizeDock = m.dock ? { ...m.dock } : null
       if (m.dock || m.dockMotion?.pending()) m.dockMotion?.reset()
       m.dock = null; stopMiniPoll(m)
-      const bounds = miniBounds(m)
+      const bounds = paintedAnchor ?? miniBounds(m)
       const radius = p && Number.isFinite(p.radius) ? Math.max(0, Math.min(64, p.radius!)) : 16
       const envelope = m.freeResize && !m.resizeDock
         ? miniFreeResizeEnvelope(bounds, edge, MINI_MIN, MINI_MAX, screen.getDisplayMatching(bounds).workArea)

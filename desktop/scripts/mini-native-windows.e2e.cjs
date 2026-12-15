@@ -558,8 +558,8 @@ async function verifyInitialBacking(app,mini,native,captures,check,reopen) {
     check('the same Mini reopens at the saved logical dimensions',
       Math.abs(actual.width-logical.width)<=1&&Math.abs(actual.height-logical.height)<=1,{logical,actual})
 
-    // A narrower card leaves more room to grow on its other side. This
-    // deliberately requests a legal left edge outside the original backing.
+    // A narrower card leaves more room to grow on its other side. Replay the
+    // westward gesture that crossed the old viewport after an east-edge drag.
     const dragReopenedSide=async(edge,dx,frameDir)=>{
       const state=await geometry()
       const grip=await opened.locator('.mini-card-edge[data-edge="'+edge+'"]').boundingBox()
@@ -574,7 +574,9 @@ async function verifyInitialBacking(app,mini,native,captures,check,reopen) {
     const beforeOverflow=await geometry(),narrow=await reopenedCard.boundingBox()
     check('the first resize fits within the original backing and changes logical width',
       narrow.width<=actual.width-90, {actual,narrow,beforeOverflow})
-    const delta=-Math.round(narrow.x*beforeOverflow.zoom)-40
+    const oldLeft=Math.max(beforeOverflow.area.x,
+      beforeOverflow.client.x+Math.round((narrow.x+actual.width)*beforeOverflow.zoom)-640)
+    const delta=oldLeft-beforeOverflow.client.x-Math.round(narrow.x*beforeOverflow.zoom)-40
     const overflowFrames=path.join(captures,'resize-beyond-original-viewport')
     let frames
     try {
@@ -586,20 +588,23 @@ async function verifyInitialBacking(app,mini,native,captures,check,reopen) {
     const afterOverflow=await geometry(),wide=await reopenedCard.boundingBox()
     const newLeft=afterOverflow.client.x+Math.round(wide.x*afterOverflow.zoom)
     const active=frames.filter(frame=>frame.phase!=='before')
-    const coverReads=active.filter(frame=>frame.coverCenterReadNs)
+    const initialFrame=frames.find(frame=>frame.phase==='before'&&frame.stableGeometry)
     const owner=Number(beforeOverflow.hwnd)
-    const missed=coverReads.filter(frame=>{
-      const samePoint=frame.coverCenterX===frame.x+Math.floor(frame.width/2)&&frame.coverCenterY===frame.y+Math.floor(frame.height/2)
-      return frame.coverCenterHit!==owner||(samePoint&&frame.hitOwner!==owner)
-    })
+    const missed=active.filter(frame=>frame.hitOwner!==owner||frame.coverHwnd)
     fs.writeFileSync(path.join(output,'resize-beyond-original-viewport.json'),
-      JSON.stringify({beforeOverflow,afterOverflow,narrow,wide,newLeft,delta,backdrop,frames},null,2))
-    check('westward resize can extend the card beyond the original native viewport',
-      newLeft<beforeOverflow.client.x-20&&afterOverflow.hwnd===beforeOverflow.hwnd&&wide.width>=narrow.width+35,
-      {beforeOverflow,afterOverflow,narrow,wide,newLeft,delta})
-    check('the visible Mini center remains hittable even while the backing has to move',
-      coverReads.length>0&&missed.length===0&&active.filter(frame=>frame.stableGeometry).every(frame=>frame.hitOwner===Number(beforeOverflow.hwnd)),
-      {owner:beforeOverflow.hwnd,coverReads:coverReads.length,missed})
+      JSON.stringify({beforeOverflow,afterOverflow,narrow,wide,newLeft,oldLeft,delta,backdrop,frames},null,2))
+    check('westward resize crosses the former viewport boundary while the native viewport stays fixed',
+      newLeft<oldLeft-20&&afterOverflow.hwnd===beforeOverflow.hwnd&&wide.width>=narrow.width+35&&
+      JSON.stringify(beforeOverflow.client)===JSON.stringify(afterOverflow.client)&&
+      initialFrame&&active.every(frame=>frame.clientX===initialFrame.clientX&&frame.clientY===initialFrame.clientY&&
+        frame.clientWidth===initialFrame.clientWidth&&frame.clientHeight===initialFrame.clientHeight&&
+        frame.nextClientWidth===frame.clientWidth&&frame.nextClientHeight===frame.clientHeight),
+      {beforeOverflow,afterOverflow,narrow,wide,newLeft,oldLeft,delta})
+    check('every sampled center remains owned by the Mini through the reverse drag',
+      active.length>0&&missed.length===0, {owner:beforeOverflow.hwnd,samples:active.length,missed})
+    const stable=active.filter(frame=>frame.stableGeometry)
+    check('the reverse drag keeps the rounded, painted card across stable samples',
+      stable.length>0&&stable.every(frame=>frame.roundedCorners===4&&frame.filledSides===4), stable)
   } finally {
     await app.evaluate(({BrowserWindow},id)=>BrowserWindow.fromId(id)?.destroy(),backdrop.id)
   }

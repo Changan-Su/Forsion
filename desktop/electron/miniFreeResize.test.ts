@@ -20,7 +20,7 @@ function resizeFixture() {
 describe('Windows Mini free resize surface', () => {
   it('prepares all eight grip envelopes before showing and retains the painted viewport on release', () => {
     const { surface } = resizeFixture()
-    const backing = miniInitialResizeBacking(start, max, area)!
+    const backing = miniInitialResizeBacking(start, area)!
     const cover = vi.fn()
     const resize = createMiniFreeResize({ ...surface, cover, readBacking: () => backing })
     expect(resize.reserveBeforeShow(start, backing, 0)).toBe(true)
@@ -72,6 +72,297 @@ describe('Windows Mini free resize surface', () => {
     }
     expect(miniFreeResizeEnvelope({ ...start, x: -500 }, 'nw', min, max, area)).toBeUndefined()
     expect(miniFreeResizeEnvelope({ ...start, width: 650 }, 'w', min, max, area)).toBeUndefined()
+  })
+
+  it('keeps both grip directions on the original viewport after narrowing the opposite edge', () => {
+    const { surface } = resizeFixture()
+    const original = { x: 536, y: 77, width: 420, height: 444 }
+    const workArea = { x: 0, y: 0, width: 1024, height: 728 }
+    const backing = miniInitialResizeBacking(original, workArea)!
+    const cover = vi.fn()
+    const resize = createMiniFreeResize({ ...surface, cover, readBacking: () => backing })
+    expect(resize.reserveBeforeShow(original, backing, 16)).toBe(true)
+
+    const east = miniFreeResizeEnvelope(original, 'e', min, max, workArea)!
+    const narrow = resizeFromEdge(original, 'e', -100, 0, min, max, workArea)
+    resize.start(original, east, 16, 'e')
+    expect(resize.request(narrow)).toBe(true)
+    expect(resize.release()).toBe(true)
+    resize.painted(surface.send.mock.lastCall![0].id)
+
+    const west = miniFreeResizeEnvelope(narrow, 'w', min, max, workArea)!
+    const wide = resizeFromEdge(narrow, 'w', -260, 0, min, max, workArea)
+    resize.start(narrow, west, 16, 'w')
+    expect(resize.request(wide)).toBe(true)
+    expect(resize.release()).toBe(true)
+    resize.painted(surface.send.mock.lastCall![0].id)
+
+    expect(wide.x).toBeLessThan(original.x + original.width - max.width)
+    expect(wide.x + wide.width).toBe(narrow.x + narrow.width)
+    expect(surface.setBounds).toHaveBeenCalledExactlyOnceWith(backing)
+    expect(cover).not.toHaveBeenCalled()
+    expect(resize.bounds()).toEqual(wide)
+  })
+
+  it('restores a title-translated work-area viewport before a new resize crosses its old edge', async () => {
+    vi.useFakeTimers()
+    try {
+      const workArea = { x: 0, y: 0, width: 1024, height: 728 }
+      const original = { x: 580, y: 0, width: 420, height: 444 }
+      const translated = { ...workArea, x: -135, y: 68 }
+      const moved = { ...original, x: 445, y: 68 }
+      const { surface } = resizeFixture()
+      const removeCover = vi.fn()
+      const cover = vi.fn().mockResolvedValue(removeCover)
+      let viewport = workArea
+      surface.setBounds.mockImplementation(rect => (viewport = rect))
+      const resize = createMiniFreeResize({ ...surface, cover, readBacking: () => viewport })
+      expect(resize.reserveBeforeShow(original, workArea, 16)).toBe(true)
+      viewport = translated
+      surface.setBounds.mockClear()
+      surface.setShape.mockClear()
+
+      resize.rebaseRetained(workArea)
+      expect(cover).toHaveBeenCalledExactlyOnceWith(moved, translated, 16, expect.any(AbortSignal))
+      expect(surface.setBounds).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(surface.setBounds).toHaveBeenCalledExactlyOnceWith(workArea)
+      expect(resize.bounds()).toEqual(moved)
+      const [during] = surface.setShape.mock.calls[0][0] as Rect[]
+      for (const owner of [translated, workArea]) {
+        expect(pointInRect(moved.x + 210 - owner.x, moved.y + 222 - owner.y, during)).toBe(true)
+      }
+      const paint = surface.send.mock.lastCall![0]
+      expect(paint).toMatchObject({ rect: moved, viewport: { width: 1024, height: 728 } })
+      expect(removeCover).not.toHaveBeenCalled()
+      resize.painted(paint.id)
+      await vi.advanceTimersByTimeAsync(48)
+      expect(removeCover).toHaveBeenCalledTimes(1)
+
+      const envelope = miniFreeResizeEnvelope(moved, 'e', min, max, workArea)!
+      const expanded = resizeFromEdge(moved, 'e', 135, 0, min, max, workArea)
+      expect(expanded.x + expanded.width).toBeGreaterThan(translated.x + translated.width)
+      surface.setBounds.mockClear()
+      resize.start(moved, envelope, 16, 'e')
+      expect(resize.request(expanded)).toBe(true)
+      expect(resize.release()).toBe(true)
+      resize.painted(surface.send.mock.lastCall![0].id)
+      expect(surface.setBounds).not.toHaveBeenCalled()
+      expect(resize.bounds()).toEqual(expanded)
+      expect(resize.active()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('leaves a compact viewport alone and cancels an unpainted title handoff on another move', async () => {
+    const workArea = { x: 0, y: 0, width: 1024, height: 728 }
+    const card = { x: 445, y: 68, width: 420, height: 444 }
+    const translated = { ...workArea, x: -135, y: 68 }
+    const { surface } = resizeFixture()
+    const removeCover = vi.fn()
+    let finishCover!: (release: () => void) => void
+    const cover = vi.fn(() => new Promise<() => void>(resolve => { finishCover = resolve }))
+    let viewport = card
+    const resize = createMiniFreeResize({ ...surface, cover, readBacking: () => viewport })
+    expect(resize.reserveBeforeShow(card, card, 16)).toBe(true)
+    resize.rebaseRetained(workArea)
+    expect(cover).not.toHaveBeenCalled()
+
+    expect(resize.reserveBeforeShow({ ...card, x: 580, y: 0 }, workArea, 16)).toBe(true)
+    viewport = translated
+    surface.setBounds.mockClear()
+    resize.rebaseRetained(workArea)
+    expect(cover).toHaveBeenCalledTimes(1)
+    expect(resize.prepareTitleMove()).toBe(true)
+    finishCover(removeCover)
+    await vi.waitFor(() => expect(removeCover).toHaveBeenCalledTimes(1))
+    expect(surface.setBounds).not.toHaveBeenCalled()
+    expect(resize.bounds()).toEqual(card)
+  })
+
+  it('keeps the title snapshot through a second grip before the rebased layout paints', async () => {
+    vi.useFakeTimers()
+    try {
+      const workArea = { x: 0, y: 0, width: 1024, height: 728 }
+      const original = { x: 536, y: 77, width: 420, height: 444 }
+      const moved = { ...original, x: 446 }
+      const { surface } = resizeFixture()
+      const releaseCover = vi.fn()
+      const cover = vi.fn().mockResolvedValue(releaseCover)
+      let viewport = workArea
+      surface.setBounds.mockImplementation(rect => (viewport = rect))
+      const resize = createMiniFreeResize({ ...surface, cover, readBacking: () => viewport })
+      expect(resize.reserveBeforeShow(original, workArea, 16)).toBe(true)
+      viewport = { ...workArea, x: -90 }
+      resize.rebaseRetained(workArea)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(viewport).toEqual(workArea)
+      expect(resize.prepareTitleMove()).toBe(false)
+      const rebasePaint = surface.send.mock.lastCall![0].id
+      surface.setBounds.mockClear()
+
+      // The IPC anchor resets the grip, then the queue starts it only when
+      // actual pointer movement reports a new size.
+      resize.prepareResize()
+      expect(resize.request(moved)).toBe(false)
+      expect(releaseCover).not.toHaveBeenCalled()
+      const envelope = miniFreeResizeEnvelope(moved, 'n', min, max, workArea)!
+      resize.start(moved, envelope, 16, 'n')
+      const firstGripPaint = surface.send.mock.lastCall![0].id
+      const changed = resizeFromEdge(moved, 'n', 0, 35, min, max, workArea)
+      expect(resize.request(changed)).toBe(true)
+      resize.painted(rebasePaint)
+      await vi.advanceTimersByTimeAsync(48)
+      expect(releaseCover).not.toHaveBeenCalled()
+      expect(surface.send.mock.lastCall![0].id).toBe(firstGripPaint)
+      resize.painted(firstGripPaint)
+      await vi.advanceTimersByTimeAsync(48)
+      expect(releaseCover).toHaveBeenCalledOnce()
+      expect(cover).toHaveBeenCalledOnce()
+      expect(surface.setBounds).not.toHaveBeenCalled()
+      expect(resize.release()).toBe(true)
+      resize.painted(surface.send.mock.lastCall![0].id)
+      expect(resize.bounds()).toEqual(changed)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('holds the snapshot across release and a third action until the latest layout paints', async () => {
+    vi.useFakeTimers()
+    try {
+      const workArea = { x: 0, y: 0, width: 1024, height: 728 }
+      const original = { x: 536, y: 77, width: 420, height: 444 }
+      const moved = { ...original, x: 446 }
+      const { surface } = resizeFixture()
+      const releaseCover = vi.fn()
+      const cover = vi.fn().mockResolvedValue(releaseCover)
+      let viewport = workArea
+      surface.setBounds.mockImplementation(rect => (viewport = rect))
+      const resize = createMiniFreeResize({ ...surface, cover, readBacking: () => viewport })
+      expect(resize.reserveBeforeShow(original, workArea, 16)).toBe(true)
+      viewport = { ...workArea, x: -90 }
+      resize.rebaseRetained(workArea)
+      await vi.advanceTimersByTimeAsync(0)
+      surface.setBounds.mockClear()
+      const rebasePaint = surface.send.mock.lastCall![0].id
+      const north = miniFreeResizeEnvelope(moved, 'n', min, max, workArea)!
+      expect(resize.prepareResize()).toEqual(moved)
+      resize.start(moved, north, 16, 'n')
+      const northPaint = surface.send.mock.lastCall![0].id
+      expect(resize.request(resizeFromEdge(moved, 'n', 0, 35, min, max, workArea))).toBe(true)
+      expect(resize.release()).toBe(true)
+
+      expect(resize.prepareTitleMove()).toBe(false)
+      expect(resize.prepareResize()).toEqual(moved)
+      expect(resize.bounds()).toEqual(moved)
+      expect(resize.request(moved)).toBe(false)
+      const east = miniFreeResizeEnvelope(moved, 'e', min, max, workArea)!
+      resize.start(moved, east, 16, 'e')
+      const eastPaint = surface.send.mock.lastCall![0].id
+      const expanded = resizeFromEdge(moved, 'e', 115, 0, min, max, workArea)
+      expect(resize.request(expanded)).toBe(true)
+      resize.painted(rebasePaint)
+      resize.painted(northPaint)
+      await vi.advanceTimersByTimeAsync(48)
+      expect(releaseCover).not.toHaveBeenCalled()
+      expect(resize.prepareTitleMove()).toBe(false)
+      resize.painted(eastPaint)
+      expect(resize.prepareTitleMove()).toBe(true)
+      await vi.advanceTimersByTimeAsync(48)
+      expect(releaseCover).toHaveBeenCalledOnce()
+      expect(cover).toHaveBeenCalledOnce()
+      expect(surface.setBounds).not.toHaveBeenCalled()
+      expect(resize.release()).toBe(true)
+      resize.painted(surface.send.mock.lastCall![0].id)
+      expect(resize.bounds()).toEqual(expanded)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['dispose', 'timeout'] as const)('releases a pending title snapshot once on %s', async endBy => {
+    vi.useFakeTimers()
+    try {
+      const workArea = { x: 0, y: 0, width: 1024, height: 728 }
+      const original = { x: 536, y: 77, width: 420, height: 444 }
+      const { surface } = resizeFixture()
+      const releaseCover = vi.fn()
+      const cover = vi.fn().mockResolvedValue(releaseCover)
+      let viewport = workArea
+      surface.setBounds.mockImplementation(rect => (viewport = rect))
+      const resize = createMiniFreeResize({ ...surface, cover, readBacking: () => viewport })
+      expect(resize.reserveBeforeShow(original, workArea, 16)).toBe(true)
+      viewport = { ...workArea, x: -90 }
+      resize.rebaseRetained(workArea)
+      await vi.advanceTimersByTimeAsync(0)
+      const moved = { ...original, x: 446 }
+      expect(resize.prepareResize()).toEqual(moved)
+      resize.start(moved, miniFreeResizeEnvelope(moved, 'n', min, max, workArea)!, 16, 'n')
+      expect(resize.release()).toBe(true)
+      expect(resize.prepareTitleMove()).toBe(false)
+      if (endBy === 'dispose') resize.dispose()
+      else {
+        await vi.advanceTimersByTimeAsync(600)
+        // The original resize watchdog gives the compact fallback its own
+        // bounded paint interval while the matching cover still protects it.
+        expect(releaseCover).not.toHaveBeenCalled()
+        expect(resize.prepareTitleMove()).toBe(false)
+      }
+      await vi.advanceTimersByTimeAsync(500)
+      expect(releaseCover).toHaveBeenCalledOnce()
+      expect(resize.prepareTitleMove()).toBe(true)
+      expect(resize.active()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps the rebased snapshot through the priming ACK of a constrained viewport', async () => {
+    vi.useFakeTimers()
+    try {
+      const workArea = { x: 0, y: 0, width: 1024, height: 728 }
+      const original = { x: 536, y: 77, width: 420, height: 444 }
+      const moved = { ...original, x: 446 }
+      const { surface } = resizeFixture()
+      const releaseCover = vi.fn()
+      const cover = vi.fn().mockResolvedValue(releaseCover)
+      let clampWorkArea = false
+      let viewport = workArea
+      surface.setBounds.mockImplementation(rect => (viewport = clampWorkArea && rect.y === 0 && rect.height === 728
+        ? { ...rect, y: 1, height: 727 } : rect))
+      const resize = createMiniFreeResize({ ...surface, cover, readBacking: () => viewport })
+      expect(resize.reserveBeforeShow(original, workArea, 16)).toBe(true)
+      viewport = { ...workArea, x: -90 }
+      clampWorkArea = true
+      resize.rebaseRetained(workArea)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(viewport).toMatchObject({ y: 1, height: 727 })
+      clampWorkArea = false
+
+      expect(resize.prepareResize()).toEqual(moved)
+      const north = miniFreeResizeEnvelope(moved, 'n', min, max, workArea)!
+      expect(north.y).toBe(0)
+      resize.start(moved, north, 16, 'n')
+      const primePaint = surface.send.mock.lastCall![0].id
+      expect(resize.prepareTitleMove()).toBe(false)
+      resize.painted(primePaint)
+      const viewportPaint = surface.send.mock.lastCall![0].id
+      expect(viewport).toEqual(north)
+      expect(viewportPaint).not.toBe(primePaint)
+      expect(resize.prepareTitleMove()).toBe(false)
+      expect(resize.prepareResize()).toEqual(moved)
+      resize.painted(primePaint)
+      await vi.advanceTimersByTimeAsync(48)
+      expect(releaseCover).not.toHaveBeenCalled()
+      resize.painted(viewportPaint)
+      await vi.advanceTimersByTimeAsync(48)
+      expect(releaseCover).toHaveBeenCalledOnce()
+      expect(resize.prepareTitleMove()).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('keeps the native backing fixed, clips only acknowledged layouts, and restores the final rect on release', () => {
