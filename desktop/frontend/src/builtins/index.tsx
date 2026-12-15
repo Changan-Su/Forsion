@@ -28,6 +28,7 @@ import { unitWindowId, windowKind } from '../windowKind'
 import { PluginLogo } from '../components/PluginLogo'
 import { cardTypes } from './homeCardTypes'
 import { calendarAvailable, installCalendarSpace, installCalendarViews, removeCalendarSpace } from './calendar'
+export { openMuseHome } from '../views/openMuseHome'
 import { MUSE_SPACE_KEY, standaloneMuse } from './musePreference'
 import { museAvailable, installMuseSpace, installMuseViews, removeMuseSpace } from './muse'
 
