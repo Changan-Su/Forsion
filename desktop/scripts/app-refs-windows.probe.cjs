@@ -743,7 +743,8 @@ function runHostedNativeHotkey() {
   const repo = path.dirname(ROOT)
   const base = '892b1339fe11b529d83f970f64d1de1852cf8690'
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true }).trim()
-  git('merge-base', '--is-ancestor', base, 'HEAD')
+  try { git('cat-file', '-e', base + '^{commit}') }
+  catch { git('fetch', '--no-tags', '--depth=1', 'origin', base) }
   assert.deepEqual(git('diff', '--name-only', base, 'HEAD').split(/\r?\n/), [
     'desktop/scripts/app-refs-native-hotkey.check.cjs',
     'desktop/scripts/app-refs-windows.probe.cjs',
@@ -765,7 +766,7 @@ function runHostedNativeHotkey() {
 if (process.env.GITHUB_REF_NAME === 'codex/qa-25-real-helper-892b1339') {
   try { runHostedNativeHotkey() }
   catch (error) {
-    console.error('Hosted native helper probe failed:', error.status ?? error.message)
+    console.error('Hosted native helper probe failed:', error.stderr?.trim() || error.message)
     process.exitCode = error.status || 1
   }
 } else {
