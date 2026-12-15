@@ -60,6 +60,7 @@ import { appRefToken, type AppRef, type AppRefList } from '../../../../shared/ap
 import { AppRefIcon } from '../../components/appRefs'
 import { useCapsuleSlide } from '../../components/capsuleTabs'
 import { PASTE_TILE_MIN, composePastes, composeQuotes, noteOf } from './quotes'
+import { creationTools } from '../../components/InlineFiles'
 import { ElementTile, PasteTile, QuotePreview, QuoteTile } from './QuoteTile'
 import { ELEMENT_EVENT, ELEMENT_TARGET_ATTR, composeElements, elementImages, formatElementBlock, markComposerUsed, type ElementPick } from './elementPick'
 import { NEW_CHAT_DRAFT, bindDraftRecall, clearDraft, moveDraft, sendReplyOnce, setDraftField, useComposerDrafts, useDraftField } from './composerDrafts'
@@ -138,6 +139,7 @@ registerMessages({
   'input.tip': { zh: '小贴士：{tip}', en: 'Tip: {tip}' },
   'input.placeholderCompact': { zh: '输入消息…', en: 'Message…' },
   'input.runningPlaceholder': { zh: '运行中，可继续输入…', en: 'Working… You can keep typing' },
+  'input.creationLimit': { zh: '图片过多或过大，请移除部分图片再发送', en: 'Remove some images to stay within the attachment limit' },
   'input.steer.queuedHint': { zh: '排队项在本轮结束后依次执行 · ↑ 取回编辑', en: 'Queued items run in order after this turn · ↑ to recall' },
   'input.tip.steer': { zh: '运行中也能继续发消息，会在下一步交给 Agent', en: 'You can send while it runs: the agent reads it at the next step' },
   'input.tip.switchChat': { zh: '可以先切去别的会话，运行不会中断，侧栏圆点标出运行中', en: 'Switch chats meanwhile; this run keeps going, marked by a sidebar dot' },
@@ -1608,7 +1610,13 @@ export const Composer2: React.FC<{
     // 句子里已经写了的引用不再进这一行(否则模型看到两遍、气泡也画两遍)。
     const leadChips = allRefChips.filter((c) => !(c.run && inlined?.used.has(c.run)))
     const refs = leadChips.length ? leadChips.map((c) => c.token).join(' ') + '\n' : ''
-    const outgoing = composeOutgoing(refs, quoted, composeElements(composePastes(text, pastes), elements))
+    const sentAtts = attachments.filter((a) => !isLeaving(a))
+    const allAttachments = [...sentAtts, ...elementImages(elements)]
+    if (elements.some(el => el.canvas) && (allAttachments.length > creationTools.MAX_ATTACHMENTS || allAttachments.reduce((n, a) => n + a.data.length, 0) > creationTools.TOTAL_B64_BUDGET)) {
+      setHint(t('input.creationLimit'))
+      return
+    }
+    const outgoing = composeOutgoing(refs, quoted, composeElements(composePastes(text, pastes), elements, sentAtts.length))
     if (outgoing.length > MAX_INPUT_CHARS) {
       setHint(t('input.tooLong', { len: outgoing.length.toLocaleString(), max: MAX_INPUT_CHARS.toLocaleString() }))
       return
@@ -1625,11 +1633,10 @@ export const Composer2: React.FC<{
     const known = sentKey === NEW_CHAT_DRAFT || sentKey === draftScope ? new Set(useApp.getState().sessions.map((x) => x.id)) : null
     noteSend(outgoing, taRef.current) // 发送动效:气泡从这一行升上去(sendFlight.ts)
     announceSend('press', sentKey, taRef.current) // 空对话居中的那一块此刻落底(freshLayout.ts / EmptyState2)
-    const sentAtts = attachments.filter((a) => !isLeaving(a))
     const sentWs = wsFiles.filter((a) => !isLeaving(a))
     const toUpload = sentWs.filter((a) => !isInWorkspace(a)) // 已经传进工作区的不再传
     if (toUpload.length) setSendingFiles(toUpload)
-    return onSend(outgoing, [...sentAtts, ...elementImages(elements)], toUpload, pinnedSkills.map((s) => s.id), mentions, running && opts?.newTopic ? { newTopic: true } : undefined).finally(() => setSendingFiles(null)).then((accepted) => {
+    return onSend(outgoing, allAttachments, toUpload, pinnedSkills.map((s) => s.id), mentions, running && opts?.newTopic ? { newTopic: true } : undefined).finally(() => setSendingFiles(null)).then((accepted) => {
       if (accepted) release([...sentAtts, ...sentWs])
       if (!accepted) {
         dropSend(outgoing)
@@ -1647,7 +1654,7 @@ export const Composer2: React.FC<{
       const cur = useComposerDrafts.getState()[sentKey]
       const keep = (list: Attachment[] = []) => list.filter((a) => !sent.has(a) && !isLeaving(a))
       const lateAtts = keep(cur?.attachments), lateWs = keep(cur?.wsFiles)
-      clearDraft(sentKey, !!override, draft) // 引用里自动那条不在草稿里 —— 它是 activePage 的派生量,下一条消息照旧自动挂上
+      clearDraft(sentKey, !!override, draft, elements) // 引用里自动那条不在草稿里 —— 它是 activePage 的派生量,下一条消息照旧自动挂上
       if (lateAtts.length) setDraftField(sentKey, 'attachments', lateAtts)
       if (lateWs.length) setDraftField(sentKey, 'wsFiles', lateWs)
       if (!override) { setHistPos(0); nativeHaptic('tick') } // 手机:自己发出去的那一下给个轻震(桌面 / 网页无宿主,空操作)
@@ -2580,7 +2587,13 @@ export const Composer2: React.FC<{
         )}
         {(() => {
           const el = previewElement !== null ? elements.find((x) => x.id === previewElement) : undefined
-          return el ? <QuotePreview text={formatElementBlock(el)} paste title={t('element.preview.title')} onClose={() => setPreviewElement(null)} /> : null
+          if (el?.canvas && el.image) return <React.Suspense fallback={null}>
+            <creationTools.PickEditor key={el.id} pick={el} close={() => setPreviewElement(null)}
+              replace={next => setDraftField(draftKey, 'elements', prev => prev.flatMap(x => x !== el ? [x] : next ? [{ ...next, id: el.id }] : []))} />
+          </React.Suspense>
+          return el ? <QuotePreview text={formatElementBlock({ ...el, note: undefined })} paste
+            note={el.note} onNote={el.note === undefined ? undefined : note => setDraftField(draftKey, 'elements', prev => prev.map(x => x.id === el.id ? { ...x, note } : x))}
+            title={t('element.preview.title')} onClose={() => setPreviewElement(null)} /> : null
         })()}
         {previewQuote !== null && <QuotePreview text={previewQuote} note={noteOf(quoteNotes, previewQuote)} onNote={onQuoteNote ? (note) => onQuoteNote(previewQuote, note) : undefined} onClose={() => setPreviewQuote(null)} />}
       </div>

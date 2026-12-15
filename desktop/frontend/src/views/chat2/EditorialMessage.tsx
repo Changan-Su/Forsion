@@ -37,7 +37,7 @@ import { splitLeadingQuotes } from './quotes'
 import { refusedBody } from './safetyStop'
 import { QuotePreview, QuoteTile, findQuoteSource } from './QuoteTile'
 import { VoiceBubble } from '../../components/VoiceBubble'
-import { InlineFiles } from '../../components/InlineFiles'
+import { InlineFiles, useCreationEntry } from '../../components/InlineFiles'
 import { ChatIntelligentUi } from '../../components/WidgetHost'
 import { CarryReceipt } from '../../components/intelligentUiCarry'
 import { SketchCards } from '../../components/SketchCard'
@@ -779,6 +779,8 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
   // shell 代码块「运行」的回传:结果作为用户消息发回**这条消息所在**的会话(run 活着自动变 steer)。
   // cwd 跟会话走(agent 的工作目录),没有就家目录。对象按会话 memo,别每次渲染新造一个(Markdown 是 React.memo)。
   const runSid = fileCtx?.sessionId
+  const creation = useCreationEntry(runSid || '')
+  const imageEdit = creation && !pending ? { sessionId: creation.sid, canvas: creation.images } : undefined
   const runCtx = useMemo(() => runSid ? {
     cwd: useApp.getState().configBySession[runSid]?.cwd || useApp.getState().sessions.find((s) => s.id === runSid)?.project_path || undefined,
     onRun: (r: RunResult) => { void useApp.getState().send(runResultText(r), [], undefined, undefined, undefined, runSid) },
@@ -1031,9 +1033,9 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
               )}
               {[atts.filter(isImageAtt), atts.filter((a) => !isImageAtt(a))].map((row, r) => row.length > 0 && (
                 // 图片超过 3 张叠成一摞(ImageStack.tsx);3 张以内照旧平铺
-                r === 0 && stackable(row.length) ? <ImageStack key={r} files={row} /> :
+                r === 0 && stackable(row.length) ? <ImageStack key={r} files={row} edit={imageEdit} /> :
                 <div key={r} className="t2-user-atts-row">
-                  {row.map((a, i) => <AttachmentTile key={`${a.name}-${i}`} file={a} view />)}
+                  {row.map((a, i) => <AttachmentTile key={`${a.name}-${i}`} file={a} view edit={imageEdit} />)}
                 </div>
               ))}
             </div>

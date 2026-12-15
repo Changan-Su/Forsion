@@ -53,3 +53,16 @@ it('does not write on disabled plugins, unavailable storage or nonlocal URLs', a
   expect(state.create).not.toHaveBeenCalled()
   expect(state.navigate).not.toHaveBeenCalled()
 })
+
+it('only collects after an explicit action on an active canvas and preserves its layout', async () => {
+  const { saveChatCanvas } = await import('./fromChat')
+  const layer = { id: 'first', name: 'photo', blob: new Blob(['photo']), width: 40, height: 40, x: 20, y: 16, w: 120, h: 120, rotation: 90, brightness: 80 } as import('./model').StudioImage
+  expect(await saveChatCanvas('A', [layer], () => false)).toBe(false)
+  expect(state.create).not.toHaveBeenCalled()
+  expect(await saveChatCanvas('A', [layer], () => true)).toBe(true)
+  expect(state.boards.board).toMatchObject({ images: [layer] })
+  await saveChatCanvas('A', [layer], () => true)
+  expect(state.create).toHaveBeenCalledTimes(1)
+  await saveChatCanvas('A', [{ ...layer, brightness: 90 }], () => true)
+  expect(state.create).toHaveBeenCalledTimes(2)
+})
