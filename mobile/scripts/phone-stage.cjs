@@ -459,6 +459,30 @@ async function seedTags(page) {
 }
 
 const SCENES = {
+  ...(ONLY.includes('paint') ? { paint: async page => {
+    await page.locator('#tangu-splash').waitFor({ state: 'hidden', timeout: 4000 })
+    await page.evaluate(() => {
+      const first = window.__firstPaint = []
+      const seen = new WeakSet()
+      window.__paintObserver = new MutationObserver(() => {
+        for (const view of document.querySelectorAll('.mb-main > .mb-view, .mb-drawer--left .mb-view')) {
+          if (seen.has(view)) continue
+          seen.add(view)
+          first.push([view.dataset.view || "list", Number(getComputedStyle(view).opacity)])
+        }
+      })
+      window.__paintObserver.observe(document.querySelector('.mb-shell'), { subtree: true, childList: true })
+    })
+    for (const space of ['tangu', 'calendar', 'home']) await stage.space(page, space)
+    const [covered, first] = await page.evaluate(() => {
+      window.__paintObserver.disconnect()
+      return [window.__covered, window.__firstPaint]
+    })
+    return [
+      ['empty shell stays covered during slow startup', covered === true, String(covered)],
+      ['new main and list views start opaque', ['chat', 'calendar', 'homepage', 'list'].every(id => first.some(([name]) => name === id)) && first.every(([, alpha]) => alpha === 1), JSON.stringify(first)],
+    ]
+  } } : {}),
   home: async (page) => {
     await stage.space(page, 'home')
     await seedNotes(page)
@@ -2416,6 +2440,31 @@ async function main() {
     await stubApi(page, unknown)
     page.on('pageerror', (e) => fails.push(`uncaught: ${e.message}`))
     page.on('request', (r) => { const u = new URL(r.url()); if (/\.(tsx?|jsx?)$/.test(u.pathname)) loaded.set(u.pathname, u.pathname + u.search) })
+    if (ONLY.includes('paint')) {
+      // Hold the entry until the default crane scene would have finished fading over an empty host.
+      await page.route('**/src/windowEntry.ts*', async route => {
+        await page.waitForSelector('#root', { state: 'attached' })
+        await page.evaluate(() => {
+          document.querySelector('#root').innerHTML = '<div class="shell-host"><div class="mb-shell"></div></div>'
+        })
+        await page.waitForTimeout(3400)
+        await page.evaluate(() => {
+          document.querySelector('.mb-shell').innerHTML = '<main class="mb-main"><div class="mb-view"><div class="sk" style="opacity:0">Loading</div></div></main>'
+          window.__covered = true
+          function sample() {
+            const surface = document.querySelector('.mb-shell[data-nav="list"] .mb-drawer--left .mb-view, .mb-shell:not([data-nav="list"]) .mb-main > .mb-view')
+            if (surface && [...surface.children].some(el => el.getBoundingClientRect().height && Number(getComputedStyle(el).opacity))) return
+            const splash = document.querySelector('#tangu-splash')
+            if (!splash || getComputedStyle(splash).opacity !== '1' || splash.classList.contains('out')) window.__covered = false
+            else requestAnimationFrame(sample)
+          }
+          sample()
+        })
+        await page.waitForTimeout(400)
+        await page.evaluate(() => document.querySelector('#root').replaceChildren())
+        await route.continue()
+      }, { times: 1 })
+    }
     await page.goto(URL_, { waitUntil: 'domcontentloaded', timeout: 60_000 })
     // the first load after a dependency change re-bundles and reloads the page once or twice
     await page.waitForSelector('.mb-shell', { timeout: 180_000 })

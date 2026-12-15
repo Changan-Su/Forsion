@@ -137,6 +137,8 @@
   overflow: hidden;
   animation: mb-view-in 0.22s var(--ease-out, ease-out);
 }
+/* 手机换页会立即卸掉上一页。新页从首帧就保持可见，进退位移由外层抽屉负责。 */
+[data-mobile-root] .mb-shell .mb-view { animation: none; }
 /* 浮动胶囊顶栏之下的**安全默认**:整块视图往下让 --mb-top,谁都不会被胶囊盖住。
    本壳自己不持有滚动容器(每个 feature 视图自带一份),没有「一处加内边距」的落点,所以真正的
    「面顶满、字不被压」是逐视图把这段留白还给**视图顶端那个元素**——退订名单与逐条规则在

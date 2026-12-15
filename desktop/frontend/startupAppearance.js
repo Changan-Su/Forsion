@@ -118,7 +118,7 @@
     if (!plate) return false;
     var scene = document.createElement('div');
     scene.className = 'fts crane';
-    scene.style.backgroundColor = dark ? '#1a1a1a' : '#f8f7f6';
+    scene.style.backgroundColor = dark ? 'var(--mobile-launch-bg, #1a1a1a)' : 'var(--mobile-launch-bg, #f8f7f6)';
     scene.style.setProperty('--fts-word', dark ? '#d6d6d3' : '#354254');
     scene.style.setProperty('--print', 'url("data:image/webp;base64,' + plate + '")');
     var sheet = document.createElement('div');
@@ -298,17 +298,39 @@
   splash.addEventListener('animationend', function (event) {
     if (event.animationName === 'tangu-splash-out') splash.remove();
   });
+  // A mounted mobile host can still be waiting for its Space. On list-first screens
+  // the main leaf is deliberately deferred. Login and fatal errors have no shell.
+  function paintedRoot() {
+    var root = document.getElementById('root');
+    if (!root || !root.firstChild) return false;
+    if (!root.hasAttribute('data-mobile-root')) return true;
+    var host = root.querySelector(':scope > .shell-host');
+    if (!host || host.querySelector(':scope > [role="status"]')) return true;
+    var shell = host.querySelector('.mb-shell');
+    if (!shell) return false;
+    var surface = shell.hasAttribute('data-phone-page') ? '.mb-phonepage'
+      : shell.dataset.nav === 'list' ? '.mb-drawer--left .mb-view' : '.mb-main > .mb-view';
+    // Suspense may retain hidden content and show a delayed skeleton. Neither
+    // should start the fade while the whole visible surface is still transparent.
+    return Array.prototype.some.call(shell.querySelectorAll(surface + ' > *'), function (child) {
+      var css = getComputedStyle(child);
+      return css.visibility === 'visible' && Number(css.opacity) > 0 && child.getClientRects().length > 0;
+    });
+  }
   function waitForPaint() {
     if (done) return;
-    var root = document.getElementById('root');
-    if (hidden || !root || !root.firstChild) { frame = requestAnimationFrame(waitForPaint); return; }
+    if (hidden || !paintedRoot()) { frame = requestAnimationFrame(waitForPaint); return; }
     frame = requestAnimationFrame(function () {
       var now = Date.now(), elapsed = now - start, seen = now - shown;
       // The classic mark leaves at a loop seam, the first one that has kept it on screen for most of a loop.
       // A scene without a loop (Fusang, tree shadow, any still) keeps a short minimum instead.
       var duration = reduce || splash.dataset.scene ? Math.max(0, 1300 * timeScale() - seen)
         : Math.ceil((elapsed + Math.max(0, 900 - seen) + 300) / 1600) * 1600 - 300 - elapsed;
-      setTimeout(fade, duration);
+      setTimeout(function () {
+        if (done) return;
+        if (paintedRoot()) fade();
+        else frame = requestAnimationFrame(waitForPaint);
+      }, duration);
     });
   }
   waitForPaint();
