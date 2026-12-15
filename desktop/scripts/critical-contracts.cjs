@@ -88,6 +88,7 @@ const suites = {
     'frontend/src/amadeusNav.fileViewRef.test.ts', 'frontend/src/workspaceOpen.test.ts', 'frontend/src/amadeus/plugins/workspaceOpenCtx.test.ts',
     'frontend/src/services/workbookParser.test.ts', 'frontend/src/services/workbookBudget.review.test.ts', 'frontend/src/services/workbookPreview.test.ts',
     // Agent-facing invariants: each failure message states the rule.
+    'frontend/src/dialogFrame.guard.test.ts',
     'frontend/src/reloadGuard.test.ts', 'frontend/src/scrollbarGuard.test.ts', 'frontend/src/reducedMotionGuard.test.ts',
     'frontend/src/appIdentityGuard.test.ts', 'frontend/src/bundledGitEnvGuard.test.ts', 'frontend/src/clipPortsGuard.test.ts',
     'frontend/src/amadeus/plugins/pluginLocalData.test.ts', 'electron/spaceShortcut.test.ts', 'frontend/src/components/onboardingFlow.test.ts',
