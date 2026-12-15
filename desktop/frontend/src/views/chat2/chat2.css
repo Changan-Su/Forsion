@@ -1659,7 +1659,10 @@ html[data-chat-avatars='off'] .t2-username { display: none; }
 }
 .mb-shell[data-native-chrome] .t2-userwrap:not(.t2-userwrap--inline) .t2-user { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .mb-shell[data-native-chrome] .t2-asst .t2-actions .t2-iconbtn { position: relative; }
+/* Preserve the 28px glyph plates. In the app each adjacent action owns half the gap. */
+[data-mobile-root] .mb-shell[data-native-chrome] .t2-asst .t2-actions { flex-wrap: wrap; gap: 16px 12px; }
 .mb-shell[data-native-chrome] .t2-asst .t2-actions .t2-iconbtn::after { content: ''; position: absolute; inset: -8px 0; }
+[data-mobile-root] .mb-shell[data-native-chrome] .t2-asst .t2-actions .t2-iconbtn::after { inset-inline: -6px; }
 
 /* ── 手机(Android 原生外壳):键盘弹出时聊天列不换版式;列表给圆点 / 序号留位 ──
    聊天列在手机上吃的是前面两条「细长列」规则(@container aspect-ratio < 9/16:不画头像、短对话贴着输入区)。

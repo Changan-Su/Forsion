@@ -91,7 +91,8 @@ function Sessions({ rows, unit }: { rows: SessionRecord[]; unit?: string }) {
     detail={s.awaiting_user ? t('quick.waiting') : s.summary?.slice(0, 100)} onClick={() => resume(s.id, unit)}/>)}
     {rows.length > limit && <Row id="more" title={t('quick.more')} onClick={() => setLimit(n => n + 20)} />}</>
 }
-function Projects() {
+type RefreshProps = { revision: number }
+function Projects({ revision }: RefreshProps) {
   const { t } = useI18n()
   const list = useWorkspaceList(usePageStore(s => s.vaultRoot))
   const sessions = useApp(s => s.sessions)
@@ -111,7 +112,7 @@ function Projects() {
     }
     return result
   }, [sessions, list, configs])
-  useEffect(() => { void devices.refresh() }, [devices.refresh])
+  useEffect(() => { void devices.refresh() }, [devices.refresh, revision])
   const group = (key: string, name: string, rows: SessionRecord[], unit?: string, start?: () => void) => {
     const matches = name.toLowerCase().includes(q) ? rows : rows.filter(s => s.title?.toLowerCase().includes(q))
     if (!matches.length && (!start || (q && !name.toLowerCase().includes(q)))) return null
@@ -145,7 +146,7 @@ function Projects() {
     <Row id="agents" title="Agents" onClick={() => { go('tangu'); openPhoneAgentsRoster() }} />
   </>
 }
-function Activity() {
+function Activity({ revision }: RefreshProps) {
   const { t } = useI18n()
   const messages = useInbox(s => s.messages)
   const targets = useAttention(s => s.byTarget)
@@ -154,7 +155,12 @@ function Activity() {
   const [limit, more] = useState(25)
   const [busy, loading] = useState(true)
   const loaded = useInbox(s => s.listLoaded)
-  useEffect(() => { void useInbox.getState().refreshList().finally(() => loading(false)) }, [])
+  useEffect(() => {
+    let current = true
+    loading(true)
+    void useInbox.getState().refreshList().finally(() => { if (current) loading(false) })
+    return () => { current = false }
+  }, [revision])
   const visible = messages.filter(m => !only || !m.read_at)
   const known = knownTargets()
   const requests = Object.entries(targets).flatMap(([key, v]) => v.disabled ? [] : v.sessions.map(s => {
@@ -181,11 +187,13 @@ function Boards() {
   const boards = useImageStudio(s => s.boards)
   const [state, set] = useState<'loading' | 'ready' | 'failed'>('loading')
   useEffect(() => { void useImageStudio.getState().refresh().then(ok => set(ok ? 'ready' : 'failed'), () => set('failed')) }, [])
-  const recent = Object.values(boards).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 12)
+  const [limit, more] = useState(12)
+  const recent = Object.values(boards).sort((a, b) => b.updatedAt - a.updatedAt)
   return <Section title={t('quick.boards')}>
     <Row id="studio" title={t('imageStudio.open')} onClick={() => go('image-studio')}/>
-    {state !== 'ready' ? <Note id={state}/> : recent.map(b => <Row key={b.id} id="board" title={b.name}
+    {state !== 'ready' ? <Note id={state}/> : recent.slice(0, limit).map(b => <Row key={b.id} id="board" title={b.name}
       detail={new Date(b.updatedAt).toLocaleString()} onClick={() => { useImageStudio.getState().open(b.id); go('image-studio') }} />)}
+    {state === 'ready' && recent.length > limit && <Row id="more" title={t('quick.more')} onClick={() => more(n => n + 12)}/>}
   </Section>
 }
 // Keep the actual post and the publish confirmation in the local Luoshu plugin.
@@ -194,7 +202,8 @@ function LuoshuDrafts() {
   const { t } = useI18n()
   const vault = usePageStore(s => s.vaultRoot)
   const pages = usePageStore(s => s.pages)
-  const drafts = pages.filter(p => /^Luoshu-\d{8}-\d{6}-[a-f0-9]{8}\.md$/.test(p)).sort().reverse().slice(0, 8)
+  const [limit, more] = useState(8)
+  const drafts = pages.filter(p => /^Luoshu-\d{8}-\d{6}-[a-f0-9]{8}\.md$/.test(p)).sort().reverse()
   function create() {
     if (!vault || usePageStore.getState().vaultRoot !== vault) return failed()
     const time = new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-')
@@ -205,11 +214,12 @@ function LuoshuDrafts() {
     <Note id="publish" />
     {vault ? <Row id="luoshu-draft" title={t('quick.write')} onClick={create}/> :
       <Row id="notes" title={t('quick.notes')} onClick={() => go('amadeus')}/>}
-    {vault && drafts.map(path => <Row key={path} id="draft" title={path.slice(0, -3)} onClick={() => {
+    {vault && drafts.slice(0, limit).map(path => <Row key={path} id="draft" title={path.slice(0, -3)} onClick={() => {
       if (usePageStore.getState().vaultRoot !== vault) return failed()
       go('amadeus')
       if (!navigateToNote(path)) void usePageStore.getState().loadPage(path)
     }}/>)}
+    {vault && drafts.length > limit && <Row id="more" title={t('quick.more')} onClick={() => more(n => n + 8)}/>}
   </Section>
 }
 function Creations() {
@@ -218,23 +228,27 @@ function Creations() {
   const notes = useSpaceStore(s => s.spaces.some(x => x.id === 'amadeus'))
   const messages = useApp(s => s.messagesBySession)
   const sessions = useApp(s => s.sessions)
+  const [limit, more] = useState(40)
   const rows = []
   for (const s of sessions) {
     const unit = s.location?.kind === 'unit' ? s.location.unitId : undefined
     const thread = messages[s.id] ?? []
-    for (let i = thread.length - 1; i >= 0 && rows.length < 40; i--) {
+    for (let i = thread.length - 1; i >= 0 && rows.length <= limit; i--) {
       const m = thread[i]
       for (const [index, f] of (m.displayFiles ?? []).entries()) {
-        if (rows.length >= 40) break
+        if (rows.length > limit) break
         const pending = m.delivery?.items.some(item => item.state === 'pending')
         rows.push(<Row key={JSON.stringify([s.id, m.id, index])} id="file" title={f.name}
           icon={f.dataUrl && /^data:image\/(jpeg|png|webp);base64,/i.test(f.dataUrl) ? <img loading="lazy" alt="" src={f.dataUrl}/> : undefined}
           detail={[unit && nameOfRef({ kind: 'unit', unitId: unit }), s.title, pending && t('quick.incomplete')].filter(Boolean).join(' · ')} onClick={() => resume(s.id, unit, m.id)}/>)
       }
     }
-    if (rows.length >= 40) break
+    if (rows.length > limit) break
   }
-  return <>{studio && <Boards/>}<Section title={t('quick.files')}>{rows.length ? rows : <Note id="empty"/>}</Section>{notes && <LuoshuDrafts/>}</>
+  return <>{studio && <Boards/>}<Section title={t('quick.files')}>
+    {rows.length ? rows.slice(0, limit) : <Note id="empty"/>}
+    {rows.length > limit && <Row id="more" title={t('quick.more')} onClick={() => more(n => n + 40)}/>}
+  </Section>{notes && <LuoshuDrafts/>}</>
 }
 function Automation({ revision }: { revision: number }) {
   const { t } = useI18n()
@@ -307,9 +321,9 @@ function Rules({ targetRef: ref }: { targetRef: TargetRef }) {
 export default function QuickContent({ page, revision }: { page: QuickPage; revision: number }) {
   const ref = useEngineFocus(s => s.ref)
   switch (page) {
-    case 'projects': return <Projects/>
-    case 'activity': return <Activity/>
-    case 'creations': return <Creations/>
+    case 'projects': return <Projects revision={revision}/>
+    case 'activity': return <Activity revision={revision}/>
+    case 'creations': return <Creations key={revision}/>
     case 'automation': return <Automation revision={revision} key={ref.kind === 'home' ? 'home' : ref.unitId}/>
   }
 }

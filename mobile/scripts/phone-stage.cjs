@@ -531,11 +531,22 @@ const SCENES = {
     }
     await quick('projects')
     await page.locator('dialog input').fill('发版')
+    const refresh = async () => {
+      await page.locator('.pp-quick header button').last().tap()
+      await page.waitForTimeout(450)
+    }
+    await refresh()
+    rows.push(['project refresh keeps query', await page.locator('dialog input').inputValue() === '发版', 'search'])
     await page.locator('dialog [data-row=st-1]').tap({ timeout: 5000 })
     await page.waitForTimeout(950)
     const session = await page.evaluate(async url => (await import(/* @vite-ignore */ url)).useApp.getState().activeId, moduleUrl('../desktop/frontend/src/stores/appStore.ts'))
     rows.push(['project → correct chat', session === 'st-1' && await stage.nav(page) === 'detail', session])
     await quick('activity')
+    const unread = page.locator('dialog input[type=checkbox]').first()
+    await unread.check()
+    await refresh()
+    rows.push(['activity refresh keeps unread filter', await unread.isChecked(), 'unread'])
+    await unread.uncheck()
     await page.locator('dialog [data-row=letter]').first().tap({ timeout: 5000 })
     await page.waitForTimeout(950)
     const id = await page.evaluate(async url => (await import(/* @vite-ignore */ url)).useInbox.getState().selectedId, moduleUrl('../desktop/frontend/src/stores/inboxStore.ts'))
@@ -1124,6 +1135,40 @@ const SCENES = {
   },
   // Two small keys a finger has to find: the "thinking" row (22 dp tall) and a code block's copy key (28 dp). They look
   // the same; a touch a little outside them still lands.
+  ...(ONLY.includes('interrupt') ? { interrupt: async page => {
+    await openChat(page, '发版说明草稿')
+    const rows = []
+    for (const [dx, reason] of [[82, 'cancel'], [260, 'cancel'], [260, 'second'], [260, 'end'], [82, 'fling']]) {
+      if (reason === 'fling') await openChat(page, '发版说明草稿')
+      const moved = await page.evaluate(async ({ dx, reason }) => {
+        const el = document.querySelector('.mb-body > .mb-main')
+        const fire = (type, xs, ended = false) => {
+          const points = xs.map((clientX, identifier) => new Touch({ identifier, target: el, clientX, clientY: 420 }))
+          const target = xs.length > 1 ? document.body : el
+          const event = new TouchEvent(type, { touches: ended ? [] : points, changedTouches: points, bubbles: true, cancelable: true })
+          if (reason === 'fling') Object.defineProperty(event, 'timeStamp', { value: { touchstart: 100, touchmove: 140, touchend: 150 }[type] })
+          target.dispatchEvent(event)
+        }
+        fire('touchstart', [50])
+        fire('touchmove', [50 + dx])
+        const moved = el.style.transform
+        if (reason === 'second') fire('touchstart', [50 + dx, 60 + dx])
+        await new Promise(resolve => setTimeout(resolve, 140))
+        fire(reason === 'cancel' ? 'touchcancel' : 'touchend', [50 + dx], true)
+        return moved
+      }, { dx, reason })
+      await page.waitForTimeout(800)
+      const state = await page.evaluate(() => {
+        const body = document.querySelector('.mb-body')
+        const el = body.querySelector(':scope > .mb-main')
+        return { drag: body.dataset.drag, inline: el.style.transform, x: Math.round(el.getBoundingClientRect().left) }
+      })
+      const done = reason === 'end' || reason === 'fling'
+      const ok = !!moved && !state.drag && !state.inline && (done || !state.x) && await stage.nav(page) === (done ? 'list' : 'detail')
+      rows.push([reason + ' after ' + dx + 'px', ok, JSON.stringify({ moved, state })])
+    }
+    return rows
+  } } : {}),
   'chat-touch': async (page) => {
     await openChat(page, '登录页验证码不显示')
     await page.waitForSelector(`${CHAT} .t2-asst .t2-content pre`, { timeout: 10_000 })
@@ -1133,11 +1178,14 @@ const SCENES = {
       // the thinking is the head of the answer's process row since 10-17 (b16e945ed): one row for thinking and tools
       const heads = root.querySelectorAll('.t2-asst .tool-group-head'); const think = heads.length === 1 ? heads[0] : null
       const copy = root.querySelector('.t2-asst .t2-content pre ~ .icon-btn')
-      return { heads: heads.length, think: think && [takes(think, 0, -22), takes(think, 0, 22)], copy: copy && [takes(copy, 0, 23), takes(copy, -23, 0)] }
+      const reply = root.querySelector('#tocmsg-st-c4 .t2-actions .t2-iconbtn')
+      const hit = reply && [takes(reply, -21, 0), takes(reply, 21, 0), takes(reply, 0, 21)]
+      return { hit, heads: heads.length, think: think && [takes(think, 0, -22), takes(think, 0, 22)], copy: copy && [takes(copy, 0, 23), takes(copy, -23, 0)] }
     }, CHAT)
     const d = JSON.stringify(m)
     return [
       ['the thinking row (the process row\'s head) takes a touch 22 dp above and below its middle', !!m.think && m.think.every((x) => x.ok), d],
+      ['reply action owns the sides and lower edge of its touch target', !!m.hit && m.hit.every(x => x.ok), d],
       ['the copy key of a code block takes a touch 23 dp below and beside its middle', !!m.copy && m.copy.every((x) => x.ok), d],
     ]
   },
@@ -1284,7 +1332,11 @@ const SCENES = {
       await turn(true)
       const cont = page.locator('.mb-view[data-view="homepage"] .hp-continue-row[data-continue^="chat:"]').first()
       contKey = await cont.getAttribute('data-continue', { timeout: 4000 }).catch(() => null)
-      if (contKey) { await cont.tap(); await page.waitForTimeout(900) }
+      if (contKey) {
+        await page.screenshot({ path: path.join(OUT, 'rotate-home.png') })
+        await cont.tap({ timeout: 5000 })
+        await page.waitForTimeout(900)
+      }
       await turn(false)
       back4 = { ...(await where()), space: await page.evaluate(() => document.querySelector('.mb-shell')?.dataset.space) }
     } finally {

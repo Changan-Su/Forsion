@@ -30,7 +30,7 @@ import { bindNativeSheetMark, nativeSheetPresenter, presentNativeChecklist, pres
 import type { SheetMenuItem } from './nativeSheetMenu'
 import { setNativeChromeShell, useNativeChromeInstalled, useNativeChromeSpaces, nativeChromeDrawsSpaces, nativeChromeExtras, subscribeNativeChromeExtras, type NativeChromePageAction, type NativeChromeShellLabels, type NativeChromeSpace } from './nativeChrome'
 import { DOCK_CELLS, DOCK_PICKS, dockSpaceIds, setDockPicks, subscribeDockPicks } from './spaceDock'
-import { SPRING_PAGE, springEasing } from './spring'
+import { reducedMotion, SPRING_PAGE, springEasing } from './spring'
 import { ExtendViewHost } from './ExtendViewHost'
 import { presentInlineExtension } from './extendView'
 import { NativeExtendView } from './nativeExtendView'
@@ -406,8 +406,9 @@ export function useDrawerDrag(
       const target = (dr.side === 'left' ? ws.leftVisible : ws.rightVisible) ? 1 : 0
       const span = target - dr.p
       if (Math.abs(span) < 0.002) return
-      const spring = springEasing((vp * 1000) / span, SPRING_PAGE, { clamp: true })
-      const ms = spring?.ms ?? Math.round(340 * Math.max(0.35, Math.abs(span)))
+      const phone = !!body.closest('[data-mobile-root]')
+      const spring = springEasing((vp * 1000) / span, phone ? { ...SPRING_PAGE, response: 0.32 } : SPRING_PAGE, { clamp: true })
+      const ms = reducedMotion() ? 0 : spring?.ms ?? Math.round((phone ? 260 : 340) * Math.max(0.35, Math.abs(span)))
       const ease = spring?.easing ?? 'var(--mb-ease)'
       for (const el of painted) {
         const own = el === dr.dim ? `opacity ${ms}ms ${ease}` : `transform ${ms}ms ${ease}`
@@ -448,8 +449,19 @@ export function useDrawerDrag(
       return true
     }
 
-    const onStart = (e: TouchEvent): void => {
+    // An interrupted page drag never commits navigation. System Back owns its own preview.
+    const cancelTouch = (): void => {
+      const cur = d
       d = null
+      if (!cur?.side) return
+      release(cur, 0)
+      clearDrag()
+    }
+    // A second finger can land on an overlay outside the drawer subtree.
+    const checkTouches = (e: TouchEvent): void => { if (d && e.touches.length > 1) cancelTouch() }
+    const onStart = (e: TouchEvent): void => {
+      cancelTouch()
+      if (sys) return
       const t = e.touches[0]
       if (!t || e.touches.length > 1) return
       const target = e.target as HTMLElement | null
@@ -471,6 +483,7 @@ export function useDrawerDrag(
 
     const onMove = (e: TouchEvent): void => {
       if (!d || sys) return
+      if (e.touches.length !== 1) return cancelTouch()
       const t = e.touches[0]
       if (!t) return
       const dx = t.clientX - d.x0
@@ -506,12 +519,13 @@ export function useDrawerDrag(
     }
 
     const onEnd = (e: TouchEvent): void => {
+      if (e.touches.length) return cancelTouch()
       const cur = d
       d = null
       if (!cur || !cur.side) return
       const sign = cur.side === 'left' ? 1 : -1
       // WebView may coalesce the last moves. Only finish an already locked gesture.
-      const end = e.type === 'touchend' ? e.changedTouches[0] : undefined
+      const end = e.changedTouches[0]
       const p = end ? clamp((cur.opening ? 0 : 1) + sign * (end.clientX - cur.x0) / cur.w) : cur.p
       // 正 = 朝「开」的方向甩;手指停住再抬起不算甩(vx 是最后一次移动时的速度)
       const v = e.timeStamp - cur.lastT > 100 ? 0 : sign * cur.vx
@@ -570,15 +584,23 @@ export function useDrawerDrag(
       },
     }
 
+    window.addEventListener('touchstart', checkTouches, { capture: true, passive: true })
     body.addEventListener('touchstart', onStart, { passive: true })
     body.addEventListener('touchmove', onMove, { passive: false })
     body.addEventListener('touchend', onEnd)
-    body.addEventListener('touchcancel', onEnd)
+    body.addEventListener('touchcancel', cancelTouch)
+    window.addEventListener('blur', cancelTouch)
+    window.addEventListener('resize', cancelTouch)
+    document.addEventListener('visibilitychange', cancelTouch)
     return () => {
+      window.removeEventListener('touchstart', checkTouches, true)
       body.removeEventListener('touchstart', onStart)
       body.removeEventListener('touchmove', onMove)
       body.removeEventListener('touchend', onEnd)
-      body.removeEventListener('touchcancel', onEnd)
+      body.removeEventListener('touchcancel', cancelTouch)
+      window.removeEventListener('blur', cancelTouch)
+      window.removeEventListener('resize', cancelTouch)
+      document.removeEventListener('visibilitychange', cancelTouch)
       if (previewImpl === mine) previewImpl = null
       clearDrag()
       unspring()

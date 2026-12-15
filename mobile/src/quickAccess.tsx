@@ -78,7 +78,7 @@ function QuickDialog({ page }: { page: QuickPage }) {
     <header><button type="button" aria-label={t('quick.back')} onClick={closeQuick}><ArrowLeft /></button>
       <strong id="quick-title">{t(pageKeys[page])}</strong>
       <button type="button" onClick={() => reload(v => v + 1)}>↻<span>{t('quick.refresh')}</span></button></header>
-    <div className="pp-page"><Suspense fallback={<p role="status">{t('quick.loading')}</p>}><Content key={page === 'automation' ? page : revision} revision={revision} page={page}/></Suspense></div>
+    <div className="pp-page"><Suspense fallback={<p role="status">{t('quick.loading')}</p>}><Content revision={revision} page={page}/></Suspense></div>
   </dialog>
 }
 export function QuickHost() {

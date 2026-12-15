@@ -1227,8 +1227,11 @@ const tabCountText = (list) => {
     await goHome()
     const track = `(() => { const log = window.__plates = []; const t0 = performance.now(); const tick = () => { const el = document.querySelector('.nc-plate[data-plate="dock"]'); const s = el && getComputedStyle(el); log.push(el ? [Math.round(performance.now() - t0), +(+s.opacity).toFixed(2), s.transform] : [Math.round(performance.now() - t0), null]); if (performance.now() - t0 < 2500) requestAnimationFrame(tick) }; tick(); return true })()`
     await tanguDrawer()
+    // Already on the list. Re-entering it via openChat spends the frame
+    // recorder's window on setup rather than the actual transition.
     await cdp.eval(track)
-    await openChat('E2E Session One')
+    await tapEl(rowExpr('E2E Session One'))
+    assert.ok(await h.waitPage(cdp, `!(${drawerOpen}) && !!document.querySelector('.model-pill-btn')`, 8000), 'chat did not open')
     await h.pause(1800)
     const out = await cdp.eval('window.__plates')
     assert.ok(out.some((f) => f[1] !== null && f[1] > 0.04 && f[1] < 0.96), `the plate did not fade on its way out: ${JSON.stringify(out.slice(0, 12))}`)

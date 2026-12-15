@@ -662,7 +662,15 @@ export function ChatView({ leaf, params }: ViewProps) {
       if (y > touchY) release(); else if (y < touchY) resumeOnDown = true
       touchY = y
     }
-    const down = (e: PointerEvent): void => { pointerDown = e.pointerType !== 'touch'; previousTop = el.scrollTop; hold.pointer = true }
+    const down = (e: PointerEvent): void => {
+      pointerDown = e.pointerType !== 'touch'
+      previousTop = el.scrollTop
+      hold.pointer = true
+      // Android can scroll to a message without a touchmove (accessibility,
+      // keyboard, or focus). Following on pointerup would move another reply
+      // under the finger before the browser sends the click.
+      if (!pointerDown && window.tangu?.mobile && stickToBottom.current && el.scrollHeight - previousTop - el.clientHeight >= 40) release()
+    }
     const up = (): void => { pointerDown = false; if (hold.pointer) { hold.pointer = false; follow() } }
     // A release in another app never reaches this window.
     const away = (): void => { up() }
