@@ -168,4 +168,69 @@ describe('G-ui 12 结局信的收件箱期限', () => {
     expect(release).toHaveBeenCalledWith(A)
     expect(toast.mock.calls[0][0]).toBe(expected)
   })
+
+  it.each([
+    ['zh', '没能清理这次适配的副本。可以稍后到「动态」打开这次适配的通知，点「不要」再试。', '不要'],
+    ['en', 'Couldn’t clean up the adaptation copy. Open the adaptation notification in Activity and try Discard again later.', 'Discard'],
+  ] as const)('B2e a locked copy can be discarded from the inbox after cancellation (%s)', async (locale, message, discardLabel) => {
+    const previousLocale = currentLocale()
+    const previousAppState = useApp.getState()
+    const sessionId = 'adaptation-session'
+    const draft = job({ sessionId, inbox: ['letter'] })
+    const ipcError = new Error("Error invoking remote method 'addons:rebase:dismiss': Error: EBUSY: resource busy or locked, rmdir '/fixture/copy'")
+    const stop = vi.fn(async () => {
+      useAddonRebase.setState({ jobs: [{ ...draft, phase: 'failed', failure: { code: 'stopped' } }] })
+      return true
+    })
+    useApp.setState({ runningBySession: { [sessionId]: 'adaptation-run' }, stop })
+    const dismiss = vi.fn().mockRejectedValueOnce(ipcError).mockImplementationOnce(async () => {
+      useAddonRebase.setState({ jobs: [{ ...draft, phase: 'dismissed' }] })
+      return { ok: true }
+    })
+    Object.assign(window.tangu!.addonsRebase!, { dismiss })
+    useAddonRebase.setState({ jobs: [draft] })
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const el = document.createElement('div')
+    const root = createRoot(el)
+    try {
+      setLocaleGlobal(locale)
+      const req = parseAddonRebaseRequest(JSON.stringify({ op: 'cancel', jobId: A }))!
+      await expect(handleAddonRebaseRequest(req)).resolves.toBeUndefined()
+      expect(stop).toHaveBeenCalledExactlyOnceWith(sessionId)
+      expect(stop).toHaveBeenCalledBefore(dismiss)
+      expect(dismiss).toHaveBeenCalledExactlyOnceWith(A)
+      expect(toast).toHaveBeenCalledExactlyOnceWith(message, true)
+      expect(console.warn).toHaveBeenCalledWith(expect.stringContaining(A), ipcError)
+      expect(report).not.toHaveBeenCalled()
+      expect(useAddonRebase.getState().jobs[0]).toMatchObject({ phase: 'failed', failure: { code: 'stopped' } })
+
+      await act(async () => root.render(React.createElement(HostLocaleProvider, null, React.createElement(AddonRebaseCard, { msgId: 'letter' }))))
+      const discard = el.querySelector<HTMLButtonElement>('[data-addon-rebase-act="discard"]')!
+      expect(discard.textContent).toBe(discardLabel)
+      await act(async () => discard.click())
+      expect(dismiss.mock.calls).toEqual([[A], [A]])
+      expect(stop).toHaveBeenCalledTimes(1)
+      expect(toast).toHaveBeenCalledTimes(1)
+      expect(useAddonRebase.getState().jobs[0]?.phase).toBe('dismissed')
+    } finally {
+      await act(async () => root.unmount())
+      useApp.setState(previousAppState, true)
+      setLocaleGlobal(previousLocale)
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it.each([true, false])('B2e preserves the normal dismiss reply (ok=%s)', async (ok) => {
+    const draft = job({})
+    const dismiss = vi.fn(async () => {
+      if (ok) useAddonRebase.setState({ jobs: [{ ...draft, phase: 'dismissed' }] })
+      return { ok }
+    })
+    Object.assign(window.tangu!.addonsRebase!, { dismiss })
+    useAddonRebase.setState({ jobs: [draft] })
+    await handleAddonRebaseRequest({ op: 'cancel', jobId: A })
+    expect(dismiss).toHaveBeenCalledExactlyOnceWith(A)
+    expect(toast).not.toHaveBeenCalled()
+    expect(useAddonRebase.getState().jobs[0]?.phase).toBe(ok ? 'dismissed' : draft.phase)
+  })
 })
