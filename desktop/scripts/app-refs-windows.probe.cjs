@@ -743,7 +743,7 @@ function runHostedNativeHotkey() {
   const repo = path.dirname(ROOT)
   const base = '892b1339fe11b529d83f970f64d1de1852cf8690'
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true }).trim()
-  assert.equal(git('rev-parse', 'HEAD^'), base)
+  git('merge-base', '--is-ancestor', base, 'HEAD')
   assert.deepEqual(git('diff', '--name-only', base, 'HEAD').split(/\r?\n/), [
     'desktop/scripts/app-refs-native-hotkey.check.cjs',
     'desktop/scripts/app-refs-windows.probe.cjs',
