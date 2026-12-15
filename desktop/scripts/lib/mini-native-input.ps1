@@ -354,7 +354,7 @@ public static class MiniNativeInput {
         int steps=quickResize?5:recorder==null?24:40;
         for(int i=1;i<=steps;i++) {
           Move(start.x+(end.x-start.x)*i/steps,start.y+(end.y-start.y)*i/steps);
-          Thread.Sleep(quickResize?12:25);
+          Thread.Sleep(quickResize?22:25);
           // Keep the fast native moves and give the independent recorder
           // time at several distinct intermediate rects before the next burst.
           if(recorder!=null && !quickResize && i<steps && i%4==0) Thread.Sleep(220);
