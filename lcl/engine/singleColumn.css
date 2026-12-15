@@ -556,3 +556,9 @@
   -webkit-backdrop-filter: blur(calc(14px / var(--uiz, 1))) saturate(1.35);
   backdrop-filter: blur(calc(14px / var(--uiz, 1))) saturate(1.35);
 }
+.mb-sheet-scrim[data-viewport-layer] .mb-sheet { box-sizing: border-box; overscroll-behavior: contain; overflow-wrap: anywhere; }
+.mb-sheet-scrim[data-viewport-layer] .mb-sheet-row > span { min-width: 0; }
+.mb-sheet-scrim[data-viewport-layer] .mb-tabrow { padding: 0; gap: 0; }
+.mb-sheet-scrim[data-viewport-layer] .mb-tabrow button { border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.mb-tabrow-open { display: flex; flex: 1; min-width: 0; align-items: center; gap: 12px; padding: 13px 12px; text-align: left; }
+.mb-sheet-scrim[data-viewport-layer] .mb-tabrow-x { padding: 12px; }

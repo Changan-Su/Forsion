@@ -1,3 +1,4 @@
+import { MobileSheet } from './components/MobileSheet'
 import { LibraryLinks } from './views/Library'
 import { vaultKindOf, vaultScopeKey } from '@amadeus/store/vaultKind'
 import { Image as CoverImageIcon, Smile as PageSmileIcon } from 'lucide-react'
@@ -2281,9 +2282,7 @@ export function AmxMobileBar({ actions, objectRows, onUpload, undo, redo, indent
       </div>
       {pickLocal > 0 && <AmxBlockPicker height={pickLocal} onClose={() => setPick(0)} />}
       {sheet && (
-        <div className="mb-sheet-scrim" onClick={() => setSheet(false)}>
-          <div className="mb-sheet" onClick={(e) => e.stopPropagation()} style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
-            <div className="mb-sheet-grip" />
+        <MobileSheet title={t('amxv.moreActions')} onClose={() => setSheet(false)}>
             {[...actions, ...frozenRows].map((a) => a.choices ? (
               <div key={a.id} className="mb-sheet-row amx-sheet-choice" role="group" aria-label={a.label} data-action={a.id}>
                 {a.icon}
@@ -2308,8 +2307,7 @@ export function AmxMobileBar({ actions, objectRows, onUpload, undo, redo, indent
                 {a.checked && <Check size={16} className="amx-sheet-check" />}
               </button>
             ))}
-          </div>
-        </div>
+        </MobileSheet>
       )}
     </>
   )

@@ -62,6 +62,7 @@ async function run() {
         document.body.style.zoom = String(z)
         document.documentElement.style.setProperty('--uiz', String(z))
       }, zoom)
+      await require("./ui-fit-dialogs.cjs")(page, settle, bounds, height)
       await page.click('#remove')
       await dialog.waitFor()
       await settle()

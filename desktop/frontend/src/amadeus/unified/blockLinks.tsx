@@ -2,6 +2,7 @@
 //  · 标题链接 = `[[笔记#标题]]`(Obsidian 同形,L-05 起点击能落到标题);
 //  · 块链接只给**已有** `^id` 的块 —— 不为了复制链接去给用户的文件铸块 ID(评审 §3);
 //  · 移动到 = 先把这几块追加到目标笔记末尾,成功了再从本篇删掉(反过来会在写失败时丢内容)。
+import { ViewportLayer } from '../components/Dialogs'
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { Fragment, Node as ProseNode } from '@milkdown/kit/prose/model'
@@ -215,7 +216,7 @@ export function NotePicker({ pages, exclude, onPick, onClose }: {
   const results = fuzzyRank(query, pages.filter((p) => p !== exclude && /\.md$/i.test(p)), pageKey).slice(0, 30)
   useEffect(() => { setActive(0) }, [query])
   return createPortal(
-    <div className="cmd-overlay" onMouseDown={onClose}>
+    <ViewportLayer className="cmd-overlay" onMouseDown={onClose}>
       <div className="cmd-panel" role="dialog" aria-label={t('blocklinks.pickTitle')} data-testid="note-picker" onMouseDown={(e) => e.stopPropagation()}>
         <input
           className="cmd-input"
@@ -243,7 +244,7 @@ export function NotePicker({ pages, exclude, onPick, onClose }: {
           {!results.length && <div className="cmd-empty">{t('blocklinks.noMatch')}</div>}
         </div>
       </div>
-    </div>,
+    </ViewportLayer>,
     document.body,
   )
 }

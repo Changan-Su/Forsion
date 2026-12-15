@@ -1746,12 +1746,12 @@ html.dark .amx-cal-chip-ev, html.dark .amx-cal-event {
 
 /* 月格溢出事件列表：保留格内密度，又让“还有 N 项”可操作。 */
 .amx-cal-agenda-overlay { position: fixed; inset: 0; z-index: 70; background: transparent; }
-.amx-cal-agenda { position: fixed; max-height: 344px; overflow: hidden; display: flex; flex-direction: column; padding: 6px; background: var(--surface-menu, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none); border: 1px solid var(--surface-edge, var(--border)); border-radius: var(--radius-md, 12px); box-shadow: var(--card-shadow-front, var(--card-shadow)); }
-.amx-cal-agenda > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 6px 8px; font-size: var(--ui-font-body, 13px); }
+.amx-cal-agenda { position: fixed; max-height: 344px; overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; display: flex; flex-direction: column; padding: 6px; background: var(--surface-menu, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none); border: 1px solid var(--surface-edge, var(--border)); border-radius: var(--radius-md, 12px); box-shadow: var(--card-shadow-front, var(--card-shadow)); }
+.amx-cal-agenda > header { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 6px 8px; font-size: var(--ui-font-body, 13px); }
 .amx-cal-agenda > header button { width: 28px; height: 28px; border: none; border-radius: var(--radius-sm, 8px); background: transparent; color: var(--text-muted); font-size: var(--ui-font-title, 16px); cursor: pointer; }
 .amx-cal-agenda > header button:hover { background: var(--bg-hover, var(--overlay-light)); color: var(--text); }
-.amx-cal-agenda-list { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
-.amx-cal-agenda-list > button { display: grid; grid-template-columns: 48px 1fr; gap: 8px; align-items: center; width: 100%; min-height: 30px; border: none; border-radius: var(--radius-sm, 8px); background: color-mix(in srgb, var(--amx-event-color) 16%, transparent); box-shadow: inset 3px 0 0 var(--amx-event-color); color: var(--text); font: inherit; font-size: var(--ui-font-meta, 12px); text-align: left; padding: 5px 8px; cursor: pointer; }
+.amx-cal-agenda-list { min-height: 44px; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
+.amx-cal-agenda-list > button { flex: none; display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 8px; align-items: center; width: 100%; min-height: 30px; border: none; border-radius: var(--radius-sm, 8px); background: color-mix(in srgb, var(--amx-event-color) 16%, transparent); box-shadow: inset 3px 0 0 var(--amx-event-color); color: var(--text); font: inherit; font-size: var(--ui-font-meta, 12px); text-align: left; padding: 5px 8px; cursor: pointer; }
 .amx-cal-agenda-list > button:hover { background: color-mix(in srgb, var(--amx-event-color) 24%, var(--bg-hover, var(--overlay-light))); }
 .amx-cal-agenda-time { color: var(--text-muted); font-size: var(--ui-font-caption, 11px); font-variant-numeric: tabular-nums; }
 

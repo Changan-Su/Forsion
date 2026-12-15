@@ -1,3 +1,4 @@
+import { ViewportLayer } from '../amadeus/components/Dialogs'
 import { useEffect, useMemo, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { createRoot } from 'react-dom/client'
@@ -72,7 +73,7 @@ export function ResetCardCeremony({ result, onClose, returnFocusSelector }: { re
   }, [returnFocusSelector])
 
   return createPortal(
-    <div className="reset-ceremony-backdrop">
+    <ViewportLayer className="reset-ceremony-backdrop">
       <section className="reset-ceremony" role="dialog" aria-modal="true" aria-labelledby="reset-ceremony-title" aria-describedby="reset-ceremony-description">
         <button ref={closeRef} className="reset-ceremony-close" aria-label={t('reset.ceremony.close')} onClick={onClose}><X size={16} aria-hidden="true" /></button>
         <div className="reset-ceremony-scene" aria-hidden="true">
@@ -102,7 +103,7 @@ export function ResetCardCeremony({ result, onClose, returnFocusSelector }: { re
           <button ref={continueRef} className="reset-ceremony-continue" onClick={onClose}>{t('reset.ceremony.continue')}</button>
         </div>
       </section>
-    </div>, document.body,
+    </ViewportLayer>, document.body,
   )
 }
 

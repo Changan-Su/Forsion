@@ -12,6 +12,9 @@
  *   带 `detail.probe` 的那一种只是问「你接不接」:preventDefault 作答,**不许动手**(新加监听方照这个写)。
  * mobile 构建直接渲染它(MobileRoot);desktop/web 由 Shell 在 UI_MODE==='mobile' 时套「手机框」渲染。
  */
+import { useAvailableViewport } from './availableViewport'
+import { useFocusTrap } from './useFocusTrap'
+import { isImeKeyEvent } from './ime'
 import { WINDOW_SPACE_ID } from './uiMode'
 import { Suspense, createElement, isValidElement, startTransition, useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
@@ -961,6 +964,24 @@ async function presentNativeMore(tr: Tr): Promise<boolean> {
   return true
 }
 
+function SheetFrame({ title, onClose, children }: { title: string; onClose(): void; children: ReactNode }) {
+  const scrim = useRef<HTMLDivElement>(null)
+  const sheet = useRef<HTMLDivElement>(null)
+  useAvailableViewport(scrim)
+  useFocusTrap(sheet)
+  return <div ref={scrim} className="mb-sheet-scrim" data-viewport-layer="" onClick={onClose}>
+    <div ref={sheet} className="mb-sheet" role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}
+      onClick={e => e.stopPropagation()} onKeyDown={e => {
+        if (e.key !== 'Escape' || e.defaultPrevented || isImeKeyEvent(e)) return
+        e.stopPropagation()
+        onClose()
+      }}>
+      <div className="mb-sheet-grip" />
+      {children}
+    </div>
+  </div>
+}
+
 /** 底部弹出的「⋯」菜单:渲染 ribbon 底部注册项(明暗/语言/命令/反馈…)+ 声明了 `moreGroup` 的命令组(插件命令)。
  *  账号(rb-account)与设置(rb-settings)住在左抽屉底部常驻(用户拍板 2026-08-05),此处滤掉防重复;
  *  原生宿主画底栏时它们跟着头像走(见 moreSheet.ts 的 moreItems)。 */
@@ -974,9 +995,7 @@ function MoreSheet({ onClose }: { onClose: () => void }) {
   const nativeChrome = useNativeChromeInstalled()
   const { t: tr } = useEngineI18n()
   return (
-    <div className="mb-sheet-scrim" onClick={onClose}>
-      <div className="mb-sheet" onClick={(e) => e.stopPropagation()} style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
-        <div className="mb-sheet-grip" />
+    <SheetFrame title={tr('lcl.mobile.more')} onClose={onClose}>
         {pageSections(page).map((rows, i) => (
           <div key={`page-${i}`} className="mb-sheet-group" data-more-page="">
             {rows.map((a) => (
@@ -1024,8 +1043,7 @@ function MoreSheet({ onClose }: { onClose: () => void }) {
             })}
           </div>
         ))}
-      </div>
-    </div>
+    </SheetFrame>
   )
 }
 
@@ -1040,33 +1058,27 @@ function TabSheet({ onClose }: { onClose: () => void }) {
     onClose()
   }
   return (
-    <div className="mb-sheet-scrim" onClick={onClose}>
-      <div className="mb-sheet" onClick={(e) => e.stopPropagation()} style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
-        <div className="mb-sheet-grip" />
+    <SheetFrame title={tr('lcl.mobile.tabs')} onClose={onClose}>
         {tabs.map((t) => {
           const tdef = getView(t.type)
           const Icon = tdef?.icon
           const TabIcon = tdef?.TabIcon // 与桌面 tab 同一接缝(笔记 tab 显示用户设的 emoji)
           return (
-            <div
-              key={t.id}
-              role="button"
-              className={`mb-sheet-row mb-tabrow${t.active ? ' on' : ''}`}
-              onClick={() => { useWorkspace.getState().activateLeaf(t.id); onClose() }}
-            >
-              {TabIcon
-                ? <TabIcon params={{ notePath: t.filePath }} size={18} />
-                : Icon ? <Icon size={18} /> : null}
-              <span className="mb-tabrow-label">{t.title}</span>
+            <div key={t.id} className={`mb-sheet-row mb-tabrow${t.active ? ' on' : ''}`}>
+              <button type="button" className="mb-tabrow-open" onClick={() => { useWorkspace.getState().activateLeaf(t.id); onClose() }}>
+                {TabIcon
+                  ? <TabIcon params={{ notePath: t.filePath }} size={18} />
+                  : Icon ? <Icon size={18} /> : null}
+                <span className="mb-tabrow-label" title={t.title}>{t.title}</span>
+              </button>
               {t.closable && tabs.length > 1 ? (
-                <span
+                <button type="button"
                   className="mb-tabrow-x"
-                  role="button"
                   aria-label={tr('lcl.mobile.closeTab')}
-                  onClick={(e) => { e.stopPropagation(); useWorkspace.getState().closeLeaf(t.id) }}
+                  onClick={e => { e.currentTarget.closest<HTMLElement>('.mb-sheet')?.focus({ preventScroll: true }); useWorkspace.getState().closeLeaf(t.id) }}
                 >
                   <X size={17} />
-                </span>
+                </button>
               ) : null}
             </div>
           )
@@ -1076,8 +1088,7 @@ function TabSheet({ onClose }: { onClose: () => void }) {
             <Plus size={18} /> <span>{tr('lcl.tab.new')}</span>
           </button>
         )}
-      </div>
-    </div>
+    </SheetFrame>
   )
 }
 

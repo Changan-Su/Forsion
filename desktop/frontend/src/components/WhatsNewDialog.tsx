@@ -6,6 +6,7 @@
  * 设置是独立浮窗 —— 在那里点会经主进程转到主窗弹(window.tangu.openWhatsNew),不在设置窗里弹。
  * 方案页:docs/ToBeImproved/更新弹窗方案_2026-10-17/(用户选 B,并要求历史版本也能看)。
  */
+import { useAvailableViewport } from '../amadeus/components/useAvailableViewport'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { create } from 'zustand'
 import { ArrowUpRight, Ellipsis, X } from 'lucide-react'
@@ -145,6 +146,7 @@ function WhatsNewDialog({ onClose }: { onClose: () => void }) {
   const backdropRef = useRef<HTMLDivElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null) // 打开时焦点落在正文滚动区:键盘直接能翻页,遮罩本身不可聚焦
+  useAvailableViewport(backdropRef)
   useFocusTrap(backdropRef, { scope: menuRef, initial: scrollRef })
   // Discovering a second APK may finish while the user is reading history.
   useEffect(() => {
@@ -202,7 +204,7 @@ function WhatsNewDialog({ onClose }: { onClose: () => void }) {
 
   return (
     // 对话框语义挂在遮罩这一层:它同时包住面板和下面的「更多操作」菜单,菜单里的「跳过」仍在 aria-modal 范围内。
-    <div ref={backdropRef} className="u-backdrop wn-backdrop" onMouseDown={onClose}
+    <div data-viewport-layer="" ref={backdropRef} className="u-backdrop wn-backdrop" onMouseDown={onClose}
       role="dialog" aria-modal="true" aria-label={t('whatsNew.title')}>
       <div ref={modalRef} className={`modal wn-modal${compact ? ' wn-compact' : ''}${window.tangu?.mobile ? ' wn-phone' : ''}`}
         onMouseDown={e => e.stopPropagation()}>

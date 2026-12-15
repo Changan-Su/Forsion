@@ -4,9 +4,8 @@
  *  别的笔记也引用的一律不算)。勾「下次不再问」则把选择记进本机 localStorage,设置→笔记可改回「每次询问」。 */
 import { useState } from 'react'
 import { create } from 'zustand'
-import { useEscape } from './Dialogs'
 import { registerMessages, useI18n } from '../../i18n'
-import { DialogOverlay } from './DialogOverlay'
+import { DialogFrame } from './DialogFrame'
 
 registerMessages({
   'delassets.blockTitle': { zh: '引用块已删除', en: 'Reference block deleted' },
@@ -84,39 +83,36 @@ function Dialog({ req }: { req: Req }) {
     useStore.getState().clear()
     req.resolve(v)
   }
-  useEscape(() => settle(null))
   const shown = req.assets.slice(0, 6)
   return (
-    <DialogOverlay onMouseDown={() => settle(null)}>
-      <div className="dialog" onMouseDown={(e) => e.stopPropagation()}>
-        <div className="dialog-title">{req.block ? t('delassets.blockTitle') : t('delassets.noteTitle', { name: req.note })}</div>
-        <div className="dialog-msg">
-          {req.block
-            ? t('delassets.blockMsg', { n: req.assets.length })
-            : t('delassets.noteMsg', { n: req.assets.length })}
-          <ul style={{ margin: '6px 0 0', paddingLeft: 18, opacity: 0.8 }}>
-            {shown.map((a) => <li key={a}>{a}</li>)}
-            {req.assets.length > shown.length && <li>{t('delassets.more', { n: req.assets.length - shown.length })}</li>}
-          </ul>
-        </div>
-        {!req.block && (
-          <label className="inline-check" style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 10 }}>
-            <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
-            {t('delassets.remember')}
-          </label>
-        )}
-        <div className="dialog-actions">
-          {req.block
-            ? <button className="dialog-btn" autoFocus onClick={() => settle('only')}>{t('delassets.keepFiles')}</button>
-            : (
-              <>
-                <button className="dialog-btn" onClick={() => settle(null)}>{t('delassets.cancel')}</button>
-                <button className="dialog-btn" onClick={() => settle('only')}>{t('delassets.noteOnly')}</button>
-              </>
-            )}
-          <button className="dialog-btn" data-danger autoFocus={!req.block} onClick={() => settle('with')}>{t('delassets.deleteAll')}</button>
-        </div>
+    <DialogFrame title={req.block ? t('delassets.blockTitle') : t('delassets.noteTitle', { name: req.note })} onClose={() => settle(null)} footer={
+      <div className="dialog-actions">
+        {req.block
+          ? <button className="dialog-btn" onClick={() => settle('only')}>{t('delassets.keepFiles')}</button>
+          : (
+            <>
+              <button className="dialog-btn" onClick={() => settle(null)}>{t('delassets.cancel')}</button>
+              <button className="dialog-btn" onClick={() => settle('only')}>{t('delassets.noteOnly')}</button>
+            </>
+          )}
+        <button className="dialog-btn" data-danger onClick={() => settle('with')}>{t('delassets.deleteAll')}</button>
       </div>
-    </DialogOverlay>
+    }>
+      <div className="dialog-msg">
+        {req.block
+          ? t('delassets.blockMsg', { n: req.assets.length })
+          : t('delassets.noteMsg', { n: req.assets.length })}
+        <ul style={{ margin: '6px 0 0', paddingLeft: 18, opacity: 0.8 }}>
+          {shown.map((a) => <li key={a}>{a}</li>)}
+          {req.assets.length > shown.length && <li>{t('delassets.more', { n: req.assets.length - shown.length })}</li>}
+        </ul>
+      </div>
+      {!req.block && (
+        <label className="inline-check" style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 10 }}>
+          <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+          {t('delassets.remember')}
+        </label>
+      )}
+    </DialogFrame>
   )
 }
