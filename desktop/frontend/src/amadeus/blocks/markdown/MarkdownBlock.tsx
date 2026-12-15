@@ -115,7 +115,6 @@ import { openAppRef } from '../../../components/appRefs'
 import { readTangu } from '../../plugins/tanguSeam'
 import { OverlayPortal } from '../../lib/overlayPortal'
 import { OverlayAt, UI_ZOOM_EVENT } from '../../lib/clampMenu'
-import { getRecentPages } from '../../lib/recents'
 import { fdDirOf } from '../../lib/fd'
 import { fuzzyScore } from '../../lib/fuzzy'
 import { WikiSuggest } from './WikiSuggest'
@@ -1735,15 +1734,6 @@ export function MilkdownInner({
     setEmojiQ(null)
   }
 
-  // @ 与 [[ 候选:最近打开的页面排最前(宿主经 setRecentsProvider 注入),其余页面跟后;空查询即按此序展示(L-13)。
-  const mentionPageNames = (): string[] => {
-    const all = getPageNames()
-    const inVault = new Set(all)
-    const rec = getRecentPages().filter((p) => inVault.has(p))
-    const recSet = new Set(rec)
-    return [...rec, ...all.filter((p) => !recSet.has(p))]
-  }
-
   // 工具栏动作 → Milkdown 命令(单事务,执行后 view.focus 留在编辑器,选区仍在)。
   const runCmd = <T,>(key: CmdKey<T>, payload?: T): void => {
     getInstance()?.action((ctx) => {
@@ -1918,7 +1908,7 @@ export function MilkdownInner({
           left={wiki.left}
           top={wiki.top}
           anchorTop={wiki.anchorTop}
-          getPageNames={mentionPageNames}
+          getPageNames={getPageNames}
           getFiles={getFiles}
           onPick={pickWiki}
           onClose={() => {
@@ -1940,7 +1930,7 @@ export function MilkdownInner({
           left={mention.left}
           top={mention.top}
           anchorTop={mention.anchorTop}
-          getPageNames={mentionPageNames}
+          getPageNames={getPageNames}
           getFiles={getFiles}
           onPick={pickMention}
           onPickRaw={pickMentionRaw}

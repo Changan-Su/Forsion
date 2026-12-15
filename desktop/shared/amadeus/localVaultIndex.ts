@@ -13,6 +13,8 @@ interface Entry {
   key: string
   /** 剥 frontmatter / 注释后的**原文**:`@` 标记(按原文 raw+occ 回写)、嵌入转写、附件引用读它。 */
   text: string
+  /** True only if no metadata or comments were stripped from the original. */
+  verbatim: boolean
   /** text 解开数字字符引用后的副本(与 text 逐行对齐):搜索 / 摘要 / 标签 / 双链读它,见 decodeCharRefs。 */
   plain: string
   lower: string
@@ -68,6 +70,7 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
   protected entries = new Map<string, Entry>()
   private sortedPages?: string[]
   private legacyBlocks?: Map<string, { entry: Entry; content: string }[]>
+  private incoming?: Map<string, string[]>
 
   protected get pages(): readonly string[] {
     return this.sortedPages ??= [...this.entries.keys()].sort()
@@ -75,11 +78,17 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
 
   private publish(entries: Map<string, Entry>): void {
     this.entries = entries
-    this.sortedPages = this.legacyBlocks = undefined
+    this.sortedPages = this.legacyBlocks = this.incoming = undefined
   }
 
   private replace(path: string, entry: Entry | null): void {
-    if (this.entries.has(path) !== !!entry) this.sortedPages = undefined
+    const old = this.entries.get(path)
+    if (!!old !== !!entry) {
+      // Adding a nearby note can redirect other notes' bare links.
+      this.sortedPages = this.incoming = undefined
+    } else if (old && entry && (old.links.length !== entry.links.length || old.links.some((link, i) => link !== entry.links[i]))) {
+      this.incoming = undefined
+    }
     if (entry) this.entries.set(path, entry)
     else this.entries.delete(path)
     this.legacyBlocks = undefined
@@ -136,7 +145,7 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
       try {
         pages = await this.vault.listPages()
       } catch {
-        // 只有「还没开库」会抛(collectFiles 逐目录吞掉 fs 错误),此时空表就是对的
+        // 只有「还没开库」会抛(扫描逐目录吞掉 fs 错误),此时空表就是对的
         if (snapshot === this.entries) this.publish(new Map())
         return
       }
@@ -194,6 +203,10 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
     } catch {
       return null
     }
+    // Always reread the file, including notes beyond the watcher's depth limit.
+    // Reuse parsing only on an exact match; never trust timestamps or a stripped body.
+    const old = this.entries.get(p)
+    if (old?.verbatim && raw === old.text) return old
     const text = stripForIndex(raw) // frontmatter + marker comments stripped → clean content
     const plain = decodeCharRefs(text) // `**注意：**&#x540E;面` → 能搜到「后面」、`#项&#x76EE;` → 标签 `#项目`
     const blocks = parseBody(stripFrontmatter(raw))
@@ -206,6 +219,7 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
       title,
       key: pageKey(p),
       text,
+      verbatim: raw === text,
       plain,
       lower: plain.toLowerCase(),
       links: mergeCi(noteLinkTargets(plain), meta.links.flatMap((l) => l.targets)),
@@ -354,17 +368,37 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
     return { path: e.path, title: e.title, snippet, line, score }
   }
 
+  // Build once on first use. Store only paths, never excerpts or Entry objects:
+  // an ordinary save with unchanged targets still needs fresh lines and frontmatter.
+  private backlinkSources(target: string): readonly string[] {
+    if (!this.incoming) {
+      const incoming = new Map<string, string[]>()
+      const pages = this.pages
+      for (const e of this.entries.values()) {
+        for (const link of e.links) {
+          const path = resolveSnapshotPage(link, pages, e.path)
+          if (!path || path === e.path) continue
+          const sources = incoming.get(path)
+          if (!sources) incoming.set(path, [e.path])
+          // All links from one source are visited together (bare and qualified
+          // spellings can point to the same file). Preserve insertion order on ties.
+          else if (sources[sources.length - 1] !== e.path) sources.push(e.path)
+        }
+      }
+      this.incoming = incoming
+    }
+    return this.incoming.get(target) ?? []
+  }
+
   backlinks(targetPathIn: string): BacklinkRef[] {
     const targetPath = this.relative(targetPathIn)
     if (!pageKey(targetPath)) return []
-    // 逐条把原始链接按「源笔记上下文」重解析,只有真正解析到 targetPath 的才算反链
-    // (重名笔记不再互相污染)。pages 排序 = 解析规则(4)的确定性并列序。
+    if (!this.entries.has(targetPath)) return []
     const pages = this.pages
     const out: BacklinkRef[] = []
-    for (const e of this.entries.values()) {
-      if (e.path === targetPath) continue
+    for (const path of this.backlinkSources(targetPath)) {
+      const e = this.entries.get(path)!
       const isMatch = (l: string): boolean => resolveSnapshotPage(l, pages, e.path) === targetPath
-      if (!e.links.some(isMatch)) continue
       // 逐处命中(L-16):属性区的链接排最前(line 0),正文按行;摘录去掉 md 语法。
       const hits: BacklinkHit[] = [
         ...e.fmLinks.filter((l) => l.targets.some(isMatch)).map((l) => ({ line: 0, text: `${l.key}: ${plainSnippet(l.text)}` })),
